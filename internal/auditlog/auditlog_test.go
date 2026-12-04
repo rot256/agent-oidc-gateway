@@ -6,6 +6,33 @@ import (
 	"testing"
 )
 
+func TestAuditLog_RedactsClientTokenInBothSinks(t *testing.T) {
+	var buf bytes.Buffer
+	log := New(&buf, 10)
+
+	const clientTok = "gwc_secret_client_bearer_0123456789"
+	log.Warn("request_failed",
+		"path", "/mcp?bearer="+clientTok,
+		"cmd", "curl -H 'Authorization: Bearer "+clientTok+"'",
+		"plain", clientTok,
+	)
+
+	out := buf.String()
+	if strings.Contains(out, clientTok) || strings.Contains(out, "gwc_") {
+		t.Fatalf("client token leaked to JSON log output: %s", out)
+	}
+
+	tail := log.Tail()
+	if len(tail) != 1 {
+		t.Fatalf("tail len = %d, want 1", len(tail))
+	}
+	for _, a := range tail[0].Attrs {
+		if a.Value != "[REDACTED]" {
+			t.Errorf("tail attr %s = %q, want [REDACTED]", a.Key, a.Value)
+		}
+	}
+}
+
 func TestAuditLog_RedactsSecretsAndKeepsRollingTail(t *testing.T) {
 	var buf bytes.Buffer
 	log := New(&buf, 3)
