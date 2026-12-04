@@ -9,7 +9,7 @@ Phase 1 is implemented:
 - SOPS-encrypted configuration loader with strict YAML validation, recipient/backend allowlists, and in-process `age-plugin-sym` passphrase unlock
 - OIDC UI login via discovery, authorization code + PKCE `S256` + `state` + `nonce`, asymmetric ID-token verification, and configurable groups/username claims (see [docs/identity-providers.md](docs/identity-providers.md))
 - In-memory session, grant, refresh, lease renewal, and revocation service (re-checking approver policy on refresh and renewal)
-- Streamable HTTP MCP server (`capabilities`, `request_access`, `access_status`, `refresh_access`, `release_access`, `docs`) over TLS 1.3 (`X25519MLKEM768`)
+- Streamable HTTP MCP server (`capabilities`, `request_access`, `access_status`, `refresh_access`, `release_access`, `docs`) over TLS 1.3 (`X25519MLKEM768`), authenticated per client with `Authorization: Bearer gwc_…` tokens (`sha256:` digests) and session-to-client binding
 - Owner and approver web UI (OIDC login, unlock, approve/decline, live sessions, revocation, log tail)
 
 Upstream credential serving (direct SSH server, GitHub git worker and typed REST tools, commit signing, box SSH proxying, and tokenized API secret forwarding) is planned for later phases.

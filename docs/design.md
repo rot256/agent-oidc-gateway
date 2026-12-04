@@ -98,6 +98,44 @@ The gateway accepts SSH directly so agents use plain `ssh` and `git` without a h
   - `sign@gateway.internal` for commit signing (§7), where `gpg.ssh.program` is a small wrapper running `ssh sign@gateway.internal < payload > payload.sig`.
 - **Agent configuration:** an SSH config file and `GIT_SSH_COMMAND` set by the harness with `IdentityFile`, `CertificateFile`, `UserKnownHostsFile` for the pinned host key, and `ProxyCommand` through the sandbox HTTP proxy where direct connections are blocked.
 
+## 3b. MCP client authentication
+
+Every MCP HTTP request carries a static client bearer token (`Authorization: Bearer gwc_…`), so only configured harnesses can talk to the gateway.
+
+- **Configuration:** `clients: { <name>: { token_hash: "sha256:<64 lowercase hex>" } }`, an OCI-style algorithm-prefixed SHA-256 digest of the full token string (including `gwc_`). Any other prefix or malformed digest is refused at startup; verification uses constant-time comparison.
+- **Generating a token and hash:**
+
+```sh
+TOKEN="gwc_$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
+printf 'sha256:%s\n' "$(printf %s "$TOKEN" | sha256sum | awk '{print $1}')"
+```
+
+- **Claude Code (`.mcp.json`):** pass the token via `headers` with `${ENV}` expansion:
+
+```json
+{
+  "mcpServers": {
+    "gateway": {
+      "type": "http",
+      "url": "https://gateway.internal:8443/mcp",
+      "headers": {
+        "Authorization": "Bearer ${GATEWAY_MCP_TOKEN}"
+      }
+    }
+  }
+}
+```
+
+- **Codex (`~/.codex/config.toml`):** point `bearer_token_env_var` at the environment variable holding the token (or run `codex mcp add gateway --url https://gateway.internal:8443/mcp --bearer-token-env-var GATEWAY_MCP_TOKEN`):
+
+```toml
+[mcp_servers.gateway]
+url = "https://gateway.internal:8443/mcp"
+bearer_token_env_var = "GATEWAY_MCP_TOKEN"
+```
+
+- **Enforcement and binding:** missing or unknown tokens fail with HTTP `401 Unauthorized` before any MCP method or tool runs. Each session records the client that created it; its session key is accepted only from that client and refused from any other client.
+
 ## 4. Sessions and session keys
 
 - **A session represents one agent context** (such as one agent thread or batch job). Each session has a random 256-bit ID used in branch prefixes (`agent/<id>/…`), PR ownership, and signing records, so restarts cannot hand one session's branches or PRs to another.
@@ -381,6 +419,12 @@ idp:
   groups_claim: groups
   groups_scope: groups
   username_claim: sub
+
+clients:
+  claude:
+    token_hash: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  codex:
+    token_hash: "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 
 unlock:
   - "user:alice"
