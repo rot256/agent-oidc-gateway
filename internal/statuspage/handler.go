@@ -3,10 +3,13 @@ package statuspage
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -25,15 +28,15 @@ import (
 )
 
 const (
-	cspHeaderValue       = "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
-	sessionCookieName    = "__Host-gw_session"
-	loginCSRFCookieName  = "__Host-gw_login_csrf"
-	loginTxCookieName    = "__Host-gw_login_tx"
-	sessionLifetime      = 12 * time.Hour
-	loginStateTTL        = 10 * time.Minute
-	csrfTTL              = 30 * time.Minute
-	maxSessionCSRFTokens = 64
-	maxLoginStates       = 256
+	cspHeaderValue         = "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+	sessionCookieName      = "__Host-gw_session"
+	loginCSRFCookieName    = "__Host-gw_login_csrf"
+	loginTxCookieName      = "__Host-gw_login_tx"
+	sessionLifetime        = 12 * time.Hour
+	loginStateTTL          = 10 * time.Minute
+	csrfTTL                = 30 * time.Minute
+	maxSessionCSRFTokens   = 64
+	maxConsumedLoginStates = 1024
 )
 
 // UIAuthClient is the public Pocket ID OIDC login client used by the owner UI (§10b).
@@ -52,13 +55,13 @@ type uiSession struct {
 	csrfTokens map[string]time.Time
 }
 
-type pendingLogin struct {
-	txHash       [32]byte
-	codeVerifier string
-	nonce        string
-	redirectURI  string
-	nextPath     string
-	expiresAt    time.Time
+type loginCookiePayload struct {
+	State        string `json:"s"`
+	CodeVerifier string `json:"v"`
+	Nonce        string `json:"n"`
+	RedirectURI  string `json:"r"`
+	NextPath     string `json:"p"`
+	ExpiresUnix  int64  `json:"e"`
 }
 
 // Handler serves the owner/approver listener: Pocket ID UI login (/login,
@@ -79,9 +82,11 @@ type Handler struct {
 	sessionsTmpl *template.Template
 	logTmpl      *template.Template
 
-	sessMu      sync.Mutex
-	sessions    map[[32]byte]*uiSession
-	loginStates map[string]pendingLogin
+	loginAEAD cipher.AEAD
+
+	sessMu              sync.Mutex
+	sessions            map[[32]byte]*uiSession
+	consumedLoginStates map[[32]byte]time.Time
 }
 
 // NewHandler constructs the owner status/approval HTTP handler requiring
@@ -155,20 +160,34 @@ func NewHandler(svc credservice.Service, auth UIAuthClient, log *auditlog.Logger
 		},
 	}
 
+	var key [32]byte
+	if _, err := rand.Read(key[:]); err != nil {
+		panic("statuspage: crypto/rand failed: " + err.Error())
+	}
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		panic("statuspage: aes.NewCipher failed: " + err.Error())
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		panic("statuspage: cipher.NewGCM failed: " + err.Error())
+	}
+
 	return &Handler{
-		svc:          svc,
-		auth:         auth,
-		log:          log,
-		instance:     instance,
-		now:          time.Now,
-		loginTmpl:    template.Must(template.New("login").Funcs(funcMap).Parse(loginPageHTML)),
-		unlockTmpl:   template.Must(template.New("unlock").Funcs(funcMap).Parse(unlockPageHTML)),
-		approveTmpl:  template.Must(template.New("approve").Funcs(funcMap).Parse(approvePageHTML)),
-		callbackTmpl: template.Must(template.New("callback").Funcs(funcMap).Parse(callbackPageHTML)),
-		sessionsTmpl: template.Must(template.New("sessions").Funcs(funcMap).Parse(sessionsPageHTML)),
-		logTmpl:      template.Must(template.New("log").Funcs(funcMap).Parse(logPageHTML)),
-		sessions:     make(map[[32]byte]*uiSession),
-		loginStates:  make(map[string]pendingLogin),
+		svc:                 svc,
+		auth:                auth,
+		log:                 log,
+		instance:            instance,
+		now:                 time.Now,
+		loginTmpl:           template.Must(template.New("login").Funcs(funcMap).Parse(loginPageHTML)),
+		unlockTmpl:          template.Must(template.New("unlock").Funcs(funcMap).Parse(unlockPageHTML)),
+		approveTmpl:         template.Must(template.New("approve").Funcs(funcMap).Parse(approvePageHTML)),
+		callbackTmpl:        template.Must(template.New("callback").Funcs(funcMap).Parse(callbackPageHTML)),
+		sessionsTmpl:        template.Must(template.New("sessions").Funcs(funcMap).Parse(sessionsPageHTML)),
+		logTmpl:             template.Must(template.New("log").Funcs(funcMap).Parse(logPageHTML)),
+		loginAEAD:           aead,
+		sessions:            make(map[[32]byte]*uiSession),
+		consumedLoginStates: make(map[[32]byte]time.Time),
 	}
 }
 
@@ -609,6 +628,36 @@ func (h *Handler) renderLogin(w http.ResponseWriter, r *http.Request, status int
 	_, _ = w.Write(buf.Bytes())
 }
 
+func (h *Handler) sealLoginCookie(p loginCookiePayload) (string, error) {
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return "", err
+	}
+	nonce := make([]byte, h.loginAEAD.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	sealed := h.loginAEAD.Seal(nonce, nonce, raw, []byte(loginTxCookieName))
+	return base64.RawURLEncoding.EncodeToString(sealed), nil
+}
+
+func (h *Handler) openLoginCookie(val string) (loginCookiePayload, bool) {
+	raw, err := base64.RawURLEncoding.DecodeString(val)
+	if err != nil || len(raw) <= h.loginAEAD.NonceSize() {
+		return loginCookiePayload{}, false
+	}
+	ns := h.loginAEAD.NonceSize()
+	plain, err := h.loginAEAD.Open(nil, raw[:ns], raw[ns:], []byte(loginTxCookieName))
+	if err != nil {
+		return loginCookiePayload{}, false
+	}
+	var p loginCookiePayload
+	if err := json.Unmarshal(plain, &p); err != nil {
+		return loginCookiePayload{}, false
+	}
+	return p, true
+}
+
 func (h *Handler) handleStartLogin(w http.ResponseWriter, r *http.Request) {
 	if h.auth == nil {
 		http.Error(w, "login unavailable", http.StatusServiceUnavailable)
@@ -643,40 +692,31 @@ func (h *Handler) handleStartLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	txToken, err := randomToken()
+
+	redirectURI := expectedOrigin(r) + "/login/callback"
+	nextPath := h.sanitizeNextPath(r.PostForm.Get("next"))
+	now := h.now().UTC()
+	exp := now.Add(loginStateTTL)
+
+	// Store the pending login state in an AEAD-sealed __Host- browser cookie
+	// so POST /login holds no server-side table that could be filled to lock
+	// out sign-in, and the callback is cryptographically bound to this browser.
+	sealed, err := h.sealLoginCookie(loginCookiePayload{
+		State:        state,
+		CodeVerifier: verifier,
+		Nonce:        nonce,
+		RedirectURI:  redirectURI,
+		NextPath:     nextPath,
+		ExpiresUnix:  exp.Unix(),
+	})
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 
-	redirectURI := expectedOrigin(r) + "/login/callback"
-	nextPath := h.sanitizeNextPath(r.PostForm.Get("next"))
-	now := h.now().UTC()
-
-	h.sessMu.Lock()
-	for k, pl := range h.loginStates {
-		if !now.Before(pl.expiresAt) {
-			delete(h.loginStates, k)
-		}
-	}
-	if len(h.loginStates) >= maxLoginStates {
-		h.sessMu.Unlock()
-		http.Error(w, "too many login attempts", http.StatusTooManyRequests)
-		return
-	}
-	h.loginStates[state] = pendingLogin{
-		txHash:       sha256.Sum256([]byte(txToken)),
-		codeVerifier: verifier,
-		nonce:        nonce,
-		redirectURI:  redirectURI,
-		nextPath:     nextPath,
-		expiresAt:    now.Add(loginStateTTL),
-	}
-	h.sessMu.Unlock()
-
 	http.SetCookie(w, &http.Cookie{
 		Name:     loginTxCookieName,
-		Value:    txToken,
+		Value:    sealed,
 		Path:     "/",
 		MaxAge:   int(loginStateTTL / time.Second),
 		HttpOnly: true,
@@ -714,44 +754,65 @@ func (h *Handler) handleLoginCallback(w http.ResponseWriter, r *http.Request) {
 		h.renderLogin(w, r, http.StatusForbidden, "/", "Sign in failed")
 		return
 	}
-	gotTxHash := sha256.Sum256([]byte(txCookie.Value))
 
-	now := h.now().UTC()
-	h.sessMu.Lock()
-	pl, ok := h.loginStates[state]
-	if ok && !now.Before(pl.expiresAt) {
-		delete(h.loginStates, state)
-		ok = false
-	}
-	if ok && subtle.ConstantTimeCompare(gotTxHash[:], pl.txHash[:]) != 1 {
-		// Wrong browser transaction cookie: do not consume the original browser's pending login.
-		h.sessMu.Unlock()
+	pl, ok := h.openLoginCookie(txCookie.Value)
+	if !ok || subtle.ConstantTimeCompare([]byte(pl.State), []byte(state)) != 1 {
 		h.renderLogin(w, r, http.StatusForbidden, "/", "Sign in failed")
 		return
 	}
-	if ok {
-		delete(h.loginStates, state) // consume state and browser cookie together
-	}
-	h.sessMu.Unlock()
 
-	if !ok {
+	now := h.now().UTC()
+	exp := time.Unix(pl.ExpiresUnix, 0).UTC()
+	if !now.Before(exp) {
 		h.renderLogin(w, r, http.StatusBadRequest, "/", "Sign in expired")
 		return
 	}
+
+	stateHash := sha256.Sum256([]byte(state))
+	h.sessMu.Lock()
+	for k, e := range h.consumedLoginStates {
+		if !now.Before(e) {
+			delete(h.consumedLoginStates, k)
+		}
+	}
+	if _, used := h.consumedLoginStates[stateHash]; used {
+		h.sessMu.Unlock()
+		h.renderLogin(w, r, http.StatusBadRequest, "/", "Sign in expired")
+		return
+	}
+	if len(h.consumedLoginStates) >= maxConsumedLoginStates {
+		// Evict oldest entry so consumed-state tracking can never lock out sign-in.
+		var oldestKey [32]byte
+		var oldestExp time.Time
+		first := true
+		for k, e := range h.consumedLoginStates {
+			if first || e.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = e
+				first = false
+			}
+		}
+		if !first {
+			delete(h.consumedLoginStates, oldestKey)
+		}
+	}
+	h.consumedLoginStates[stateHash] = exp
+	h.sessMu.Unlock()
+
 	if q.Get("error") != "" {
 		if h.log != nil {
 			h.log.Warn("ui_login_failed", "code", "provider_denied")
 		}
-		h.renderLogin(w, r, http.StatusForbidden, pl.nextPath, "Sign in denied")
+		h.renderLogin(w, r, http.StatusForbidden, pl.NextPath, "Sign in denied")
 		return
 	}
 
-	user, err := h.auth.ExchangeAndVerifyUser(r.Context(), q.Get("code"), pl.redirectURI, pl.codeVerifier, pl.nonce)
+	user, err := h.auth.ExchangeAndVerifyUser(r.Context(), q.Get("code"), pl.RedirectURI, pl.CodeVerifier, pl.Nonce)
 	if err != nil {
 		if h.log != nil {
 			h.log.Warn("ui_login_failed", "code", "exchange_failed")
 		}
-		h.renderLogin(w, r, http.StatusForbidden, pl.nextPath, "Sign in failed")
+		h.renderLogin(w, r, http.StatusForbidden, pl.NextPath, "Sign in failed")
 		return
 	}
 
@@ -771,7 +832,7 @@ func (h *Handler) handleLoginCallback(w http.ResponseWriter, r *http.Request) {
 	if h.log != nil {
 		h.log.Info("ui_login_succeeded", "sub", user.Sub)
 	}
-	http.Redirect(w, r, h.sanitizeNextPath(pl.nextPath), http.StatusSeeOther)
+	http.Redirect(w, r, h.sanitizeNextPath(pl.NextPath), http.StatusSeeOther)
 }
 
 func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request, sess *uiSession) {

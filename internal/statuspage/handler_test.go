@@ -1088,4 +1088,29 @@ func TestUnlockEmptyPassphrase_InvalidCallbackNoSnapshot_LogHidesPending(t *test
 	if !strings.Contains(logHTML, "ui_login_succeeded") {
 		t.Errorf("browser /log missing expected ui_login_succeeded event:\n%s", logHTML)
 	}
+
+	// 4. Hundreds of unauthenticated POST /login attempts cannot fill a table or lock out sign-in (V2-09).
+	for i := 0; i < 300; i++ {
+		rL, _ := client.Get(tsLive.URL + "/login")
+		bL, _ := io.ReadAll(rL.Body)
+		rL.Body.Close()
+		csrfTok := extractCSRF(t, string(bL))
+		var lc *http.Cookie
+		for _, c := range rL.Cookies() {
+			if c.Name == loginCSRFCookieName {
+				lc = c
+			}
+		}
+		reqS, _ := http.NewRequest(http.MethodPost, tsLive.URL+"/login", strings.NewReader(url.Values{"csrf_token": {csrfTok}}.Encode()))
+		reqS.AddCookie(lc)
+		reqS.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		reqS.Header.Set("Origin", tsLive.URL)
+		rS, _ := client.Do(reqS)
+		rS.Body.Close()
+		if rS.StatusCode != http.StatusSeeOther {
+			t.Fatalf("POST /login #%d = %d, want 303 (login must not lock out)", i, rS.StatusCode)
+		}
+	}
+	// Owner can still complete full sign-in immediately afterwards.
+	_ = signIn(t, client, tsLive.URL, uiAuth2)
 }
