@@ -329,6 +329,25 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 		if r.Permission != "github:*" && r.Permission != pair.Permission {
 			return false
 		}
+		switch pair.Target.Kind {
+		case grants.TargetRepo:
+		case grants.TargetRepoBranch:
+			if pair.Target.Branch == "" {
+				return false
+			}
+		case grants.TargetRepoPR:
+			if pair.Target.PR <= 0 {
+				return false
+			}
+		default:
+			return false
+		}
+		if pair.Target.Owner == "" || pair.Target.Repo == "" {
+			return false
+		}
+		if strings.ContainsAny(pair.Target.Owner, "/@#") || strings.ContainsAny(pair.Target.Repo, "/@#") {
+			return false
+		}
 		if r.Target == "" || r.Target == "*" {
 			return true
 		}
@@ -361,6 +380,12 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 		if pair.Permission != grants.PermTokenUse {
 			return false
 		}
+		if pair.Target.Kind != grants.TargetDestination {
+			return false
+		}
+		if pair.Target.Secret == "" && pair.Target.Destination == "" {
+			return false
+		}
 		if r.Target == "" || r.Target == "*" {
 			return true
 		}
@@ -370,12 +395,17 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 			}
 		}
 		if r.HasOrigin {
-			return matchGlob(r.OriginPattern, pair.Target.Destination)
+			if pair.Target.Destination == "" || !matchGlob(r.OriginPattern, pair.Target.Destination) {
+				return false
+			}
 		}
 		return true
 
 	case strings.HasPrefix(r.Permission, "ssh:"):
 		if !strings.HasPrefix(pair.Permission, "ssh:") {
+			return false
+		}
+		if pair.Target.Kind != grants.TargetBox || pair.Target.Box == "" {
 			return false
 		}
 		if !matchSSHPermission(r.Permission, pair.Permission) {
@@ -392,14 +422,20 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 }
 
 func matchSSHPermission(pattern, actual string) bool {
-	if pattern == "ssh:*" {
-		return true
-	}
-	patParts := strings.Split(pattern, ":")
 	actParts := strings.Split(actual, ":")
 	if len(actParts) < 3 || len(actParts) > 4 {
 		return false
 	}
+	if actParts[1] == "" || actParts[2] == "" {
+		return false
+	}
+	if len(actParts) == 4 && actParts[3] == "" {
+		return false
+	}
+	if pattern == "ssh:*" {
+		return true
+	}
+	patParts := strings.Split(pattern, ":")
 	// A 3-part rule like "ssh:box1:agent" covers both exec and sftp modes.
 	if len(patParts) == 3 {
 		return matchGlob(patParts[1], actParts[1]) && matchGlob(patParts[2], actParts[2])
