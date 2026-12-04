@@ -28,6 +28,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/statuspage"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy"
 )
 
 type stringSliceFlag []string
@@ -63,6 +64,8 @@ type gatewayOptions struct {
 	allowInsecureOIDC bool
 	oidcHTTPClient    *http.Client
 	managerOpts       []credservice.ManagerOption
+	tokenProxyOpts    []tokenproxy.Option
+	uiAuthOverride    statuspage.UIAuthClient
 }
 
 type runningGateway struct {
@@ -71,6 +74,7 @@ type runningGateway struct {
 	agentReloader  *tlsutil.CertReloader
 	statusServer   *http.Server
 	agentServer    *http.Server
+	tokenProxy     *tokenproxy.Handler
 	statusAddr     string
 	agentAddr      string
 	sshMu          sync.Mutex
@@ -160,6 +164,9 @@ func (g *runningGateway) shutdown(ctx context.Context) {
 	}
 	if g.agentServer != nil {
 		_ = g.agentServer.Shutdown(ctx)
+	}
+	if g.tokenProxy != nil {
+		g.tokenProxy.CloseIdleConnections()
 	}
 	if g.svc != nil {
 		_ = g.svc.Close()
@@ -377,27 +384,31 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		}
 	}
 
-	uiAuth, err := idp.NewClient(idp.Config{
-		Issuer:              statusBS.Issuer,
-		ClientID:            statusBS.UIClientID,
-		ClientSecret:        statusBS.ClientSecret,
-		GroupsClaim:         statusBS.GroupsClaim,
-		GroupsScope:         statusBS.GroupsScope,
-		UsernameClaim:       statusBS.UsernameClaim,
-		UsernameClaimUnique: statusBS.UsernameClaimUnique,
-		HTTPClient:          opts.oidcHTTPClient,
-		AllowInsecureHTTP:   opts.allowInsecureOIDC,
-	})
-	if err != nil {
-		_ = svc.Close()
-		return nil, fmt.Errorf("initialize owner UI login client: %w", err)
-	}
-	capCtx, cancelCap := context.WithTimeout(context.Background(), 15*time.Second)
-	capErr := uiAuth.CheckCapabilities(capCtx)
-	cancelCap()
-	if capErr != nil {
-		_ = svc.Close()
-		return nil, fmt.Errorf("verify identity provider capabilities: %w", capErr)
+	uiAuth := opts.uiAuthOverride
+	if uiAuth == nil {
+		idpClient, err := idp.NewClient(idp.Config{
+			Issuer:              statusBS.Issuer,
+			ClientID:            statusBS.UIClientID,
+			ClientSecret:        statusBS.ClientSecret,
+			GroupsClaim:         statusBS.GroupsClaim,
+			GroupsScope:         statusBS.GroupsScope,
+			UsernameClaim:       statusBS.UsernameClaim,
+			UsernameClaimUnique: statusBS.UsernameClaimUnique,
+			HTTPClient:          opts.oidcHTTPClient,
+			AllowInsecureHTTP:   opts.allowInsecureOIDC,
+		})
+		if err != nil {
+			_ = svc.Close()
+			return nil, fmt.Errorf("initialize owner UI login client: %w", err)
+		}
+		capCtx, cancelCap := context.WithTimeout(context.Background(), 15*time.Second)
+		capErr := idpClient.CheckCapabilities(capCtx)
+		cancelCap()
+		if capErr != nil {
+			_ = svc.Close()
+			return nil, fmt.Errorf("verify identity provider capabilities: %w", capErr)
+		}
+		uiAuth = idpClient
 	}
 
 	// Bind the owner UI HTTPS listener (external TLS cert outside SOPS, §10b).
@@ -467,10 +478,11 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		MaxHeaderBytes:    64 << 10,
 	}
 
+	tokenProxyHandler := tokenproxy.NewHandler(svc, log, opts.tokenProxyOpts...)
 	agentMux := http.NewServeMux()
 	agentMux.Handle("/mcp", mcpserver.NewHTTPHandler(svc, log))
-	// TODO(phase-2): mount commit signing (§7), git transport (§6.2),
-	// and tokenized secrets forwarding proxy (/fwd/... and /p/..., §6a).
+	agentMux.Handle("/fwd/", tokenProxyHandler)
+	// TODO(phase-2): mount commit signing (§7) and git transport (§6.2).
 	agentSrv := &http.Server{
 		Handler:           agentMux,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -485,6 +497,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		agentReloader:  agentReloader,
 		statusServer:   statusSrv,
 		agentServer:    agentSrv,
+		tokenProxy:     tokenProxyHandler,
 		statusAddr:     addrString(statusLn),
 		agentAddr:      addrString(agentLn),
 		doneCh:         make(chan struct{}),

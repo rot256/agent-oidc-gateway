@@ -305,6 +305,7 @@ func (c *memoryCore) dropGrantTokensLocked(g *grantState) {
 	}
 	g.tokenHashes = nil
 }
+
 // generateRandomID allocates a 256-bit random hex identifier without keeping an
 // unbounded historical ID set in memory (§4, §5.2).
 func generateRandomID(prefix string) (string, error) {

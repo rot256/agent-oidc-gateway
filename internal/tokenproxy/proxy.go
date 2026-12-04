@@ -1,0 +1,796 @@
+package tokenproxy
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/textproto"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+)
+
+const (
+	forwardPrefix = "/fwd/https/"
+	tokenPrefix   = "gwt_"
+	// tokenLength is len("gwt_") + 43 base64url chars (256 random bits).
+	tokenLength  = 4 + 43
+	preScanLimit = 32 << 10
+)
+
+// TokenAuthorizer is the credential-service subset needed by the token proxy.
+type TokenAuthorizer interface {
+	IsLocked() bool
+	AuthorizeToken(ctx context.Context, rawToken, requestedDest string) (*credservice.TokenAuthResult, error)
+}
+
+// Option customizes a Handler (primarily for tests).
+type Option func(*Handler)
+
+// WithResolver overrides DNS resolution used by the outbound dialer.
+func WithResolver(r IPResolver) Option {
+	return func(h *Handler) {
+		h.resolver = r
+	}
+}
+
+type transportKey struct {
+	hasCA  bool
+	caHash [32]byte
+}
+
+// Handler serves the explicit reverse-proxy endpoint /fwd/https/<host[:port]>/<path>
+// for tokenized API secrets (§6a).
+type Handler struct {
+	auth     TokenAuthorizer
+	log      *auditlog.Logger
+	resolver IPResolver
+
+	mu         sync.Mutex
+	transports map[transportKey]*http.Transport
+}
+
+// NewHandler constructs a tokenized-secret forwarding handler backed by auth.
+func NewHandler(auth TokenAuthorizer, log *auditlog.Logger, opts ...Option) *Handler {
+	h := &Handler{
+		auth:       auth,
+		log:        log,
+		resolver:   net.DefaultResolver,
+		transports: make(map[transportKey]*http.Transport),
+	}
+	for _, opt := range opts {
+		opt(h)
+	}
+	return h
+}
+
+// CloseIdleConnections closes idle upstream connections across all cached transports.
+func (h *Handler) CloseIdleConnections() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, tr := range h.transports {
+		tr.CloseIdleConnections()
+	}
+}
+
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			h.logWarn("token_proxy_panic", "method", r.Method)
+			http.Error(w, "internal server error", http.StatusInternalServerError)
+		}
+	}()
+
+	if h.auth.IsLocked() {
+		http.Error(w, "locked", http.StatusServiceUnavailable)
+		return
+	}
+
+	destOrigin, destHost, upstreamPath, rawUpstreamPath, err := parseForwardPath(r.URL)
+	if err != nil {
+		h.logWarn("token_proxy_denied",
+			"reason", "invalid_path",
+			"method", r.Method,
+			"status", http.StatusBadRequest,
+		)
+		http.Error(w, "invalid forward path", http.StatusBadRequest)
+		return
+	}
+
+	if strings.ContainsRune(r.URL.RawQuery, ';') {
+		h.logWarn("token_proxy_denied",
+			"reason", "invalid_query",
+			"destination", destOrigin,
+			"method", r.Method,
+			"path", upstreamPath,
+			"status", http.StatusBadRequest,
+		)
+		http.Error(w, "invalid query string", http.StatusBadRequest)
+		return
+	}
+	parsedQuery, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		h.logWarn("token_proxy_denied",
+			"reason", "invalid_query",
+			"destination", destOrigin,
+			"method", r.Method,
+			"path", upstreamPath,
+			"status", http.StatusBadRequest,
+		)
+		http.Error(w, "invalid query string", http.StatusBadRequest)
+		return
+	}
+
+	rawToken, tokCount := extractCandidateToken(r.Header, parsedQuery, r.URL.RawQuery)
+	if tokCount == 0 {
+		h.logWarn("token_proxy_denied",
+			"reason", "missing_token",
+			"destination", destOrigin,
+			"method", r.Method,
+			"path", upstreamPath,
+			"status", http.StatusUnauthorized,
+		)
+		http.Error(w, "missing token", http.StatusUnauthorized)
+		return
+	}
+	if tokCount > 1 {
+		h.logWarn("token_proxy_denied",
+			"reason", "multiple_tokens",
+			"destination", destOrigin,
+			"method", r.Method,
+			"path", upstreamPath,
+			"status", http.StatusForbidden,
+		)
+		http.Error(w, "multiple tokens in request", http.StatusForbidden)
+		return
+	}
+
+	authRes, err := h.auth.AuthorizeToken(r.Context(), rawToken, destOrigin)
+	if err != nil {
+		switch {
+		case errors.Is(err, credservice.ErrLocked):
+			http.Error(w, "locked", http.StatusServiceUnavailable)
+		case errors.Is(err, credservice.ErrDestinationMismatch):
+			h.logAlert("token_destination_mismatch",
+				"alert", true,
+				"session", authRes.SessionID,
+				"grant", authRes.GrantID,
+				"secret_name", authRes.SecretName,
+				"destination", destOrigin,
+				"approved_destination", authRes.Destination,
+				"method", r.Method,
+				"path", upstreamPath,
+				"status", http.StatusForbidden,
+			)
+			http.Error(w, "destination mismatch", http.StatusForbidden)
+		case errors.Is(err, credservice.ErrInvalidToken):
+			h.logWarn("token_proxy_denied",
+				"reason", "invalid_token",
+				"destination", destOrigin,
+				"method", r.Method,
+				"path", upstreamPath,
+				"status", http.StatusUnauthorized,
+			)
+			http.Error(w, "invalid token", http.StatusUnauthorized)
+		default:
+			args := []any{
+				"reason", "access_denied",
+				"destination", destOrigin,
+				"method", r.Method,
+				"path", upstreamPath,
+				"status", http.StatusForbidden,
+			}
+			if authRes != nil {
+				args = append(args,
+					"session", authRes.SessionID,
+					"grant", authRes.GrantID,
+					"secret_name", authRes.SecretName,
+				)
+			}
+			h.logWarn("token_proxy_denied", args...)
+			http.Error(w, "access denied", http.StatusForbidden)
+		}
+		return
+	}
+
+	// Verify the token is in the exact declared inject position and appears
+	// nowhere else in headers, path, or query string.
+	injectedHeaderKey, injectedHeaderVal, upstreamRawQuery, reason := substituteAndCheckNoLeak(r, parsedQuery, rawToken, authRes)
+	if reason != "" {
+		h.logWarn("token_proxy_denied",
+			"reason", reason,
+			"session", authRes.SessionID,
+			"grant", authRes.GrantID,
+			"secret_name", authRes.SecretName,
+			"destination", destOrigin,
+			"method", r.Method,
+			"path", upstreamPath,
+			"status", http.StatusForbidden,
+		)
+		http.Error(w, "token placement rejected", http.StatusForbidden)
+		return
+	}
+
+	upstreamCtx, cancelUpstream := context.WithCancel(r.Context())
+	defer cancelUpstream()
+
+	var (
+		outBody io.Reader = http.NoBody
+		scanner *tokenScanReader
+	)
+	hasBody := r.Body != nil && r.Body != http.NoBody && (r.ContentLength != 0 || len(r.TransferEncoding) > 0)
+	if hasBody {
+		scanner = newTokenScanReader(r.Body, []byte(rawToken), cancelUpstream)
+		defer scanner.Close()
+		if err := scanner.PreScan(preScanLimit); err != nil {
+			if errors.Is(err, errTokenInBody) {
+				h.logWarn("token_proxy_denied",
+					"reason", "token_in_body",
+					"session", authRes.SessionID,
+					"grant", authRes.GrantID,
+					"secret_name", authRes.SecretName,
+					"destination", destOrigin,
+					"method", r.Method,
+					"path", upstreamPath,
+					"status", http.StatusForbidden,
+				)
+				http.Error(w, "token not allowed in request body", http.StatusForbidden)
+				return
+			}
+			h.logWarn("token_proxy_denied",
+				"reason", "body_read_error",
+				"session", authRes.SessionID,
+				"grant", authRes.GrantID,
+				"secret_name", authRes.SecretName,
+				"destination", destOrigin,
+				"method", r.Method,
+				"path", upstreamPath,
+				"status", http.StatusBadRequest,
+			)
+			http.Error(w, "failed to read request body", http.StatusBadRequest)
+			return
+		}
+		outBody = scanner
+	}
+
+	outURL := &url.URL{
+		Scheme:   "https",
+		Host:     destHost,
+		Path:     upstreamPath,
+		RawQuery: upstreamRawQuery,
+	}
+	if rawUpstreamPath != upstreamPath {
+		outURL.RawPath = rawUpstreamPath
+	}
+
+	outReq, err := http.NewRequestWithContext(upstreamCtx, r.Method, outURL.String(), outBody)
+	if err != nil {
+		h.logWarn("token_proxy_denied",
+			"reason", "invalid_request",
+			"session", authRes.SessionID,
+			"grant", authRes.GrantID,
+			"secret_name", authRes.SecretName,
+			"destination", destOrigin,
+			"method", r.Method,
+			"path", upstreamPath,
+			"status", http.StatusBadRequest,
+		)
+		http.Error(w, "invalid upstream request", http.StatusBadRequest)
+		return
+	}
+	outReq.URL = outURL
+	outReq.Host = destHost
+	if hasBody {
+		outReq.ContentLength = r.ContentLength
+	} else {
+		outReq.ContentLength = 0
+	}
+	outReq.GetBody = nil
+
+	copySanitizedRequestHeaders(outReq.Header, r.Header)
+	if injectedHeaderKey != "" {
+		outReq.Header.Set(injectedHeaderKey, injectedHeaderVal)
+	}
+
+	tr, err := h.transportForCA(authRes.UpstreamCA)
+	if err != nil {
+		h.logWarn("token_proxy_denied",
+			"reason", "invalid_upstream_ca",
+			"session", authRes.SessionID,
+			"grant", authRes.GrantID,
+			"secret_name", authRes.SecretName,
+			"destination", destOrigin,
+			"method", r.Method,
+			"path", upstreamPath,
+			"status", http.StatusInternalServerError,
+		)
+		http.Error(w, "upstream configuration error", http.StatusInternalServerError)
+		return
+	}
+
+	// RoundTrip never follows redirects; 3xx responses are returned as-is.
+	resp, err := tr.RoundTrip(outReq)
+	if err != nil {
+		if (scanner != nil && scanner.Found()) || errors.Is(err, errTokenInBody) {
+			h.logWarn("token_proxy_denied",
+				"reason", "token_in_body",
+				"session", authRes.SessionID,
+				"grant", authRes.GrantID,
+				"secret_name", authRes.SecretName,
+				"destination", destOrigin,
+				"method", r.Method,
+				"path", upstreamPath,
+				"status", http.StatusForbidden,
+			)
+			http.Error(w, "token not allowed in request body", http.StatusForbidden)
+			return
+		}
+		if errors.Is(err, errPrivateAddress) {
+			h.logWarn("token_proxy_denied",
+				"reason", "private_address",
+				"session", authRes.SessionID,
+				"grant", authRes.GrantID,
+				"secret_name", authRes.SecretName,
+				"destination", destOrigin,
+				"method", r.Method,
+				"path", upstreamPath,
+				"status", http.StatusForbidden,
+			)
+			http.Error(w, "destination address is not public", http.StatusForbidden)
+			return
+		}
+		// Never log raw err.Error() since *url.Error includes outReq.URL, which
+		// may carry a query-injected secret.
+		h.logWarn("token_proxy_denied",
+			"reason", "upstream_error",
+			"session", authRes.SessionID,
+			"grant", authRes.GrantID,
+			"secret_name", authRes.SecretName,
+			"destination", destOrigin,
+			"method", r.Method,
+			"path", upstreamPath,
+			"status", http.StatusBadGateway,
+		)
+		http.Error(w, "upstream request failed", http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+
+	if scanner != nil && scanner.Found() {
+		h.logWarn("token_proxy_denied",
+			"reason", "token_in_body",
+			"session", authRes.SessionID,
+			"grant", authRes.GrantID,
+			"secret_name", authRes.SecretName,
+			"destination", destOrigin,
+			"method", r.Method,
+			"path", upstreamPath,
+			"status", http.StatusForbidden,
+		)
+		http.Error(w, "token not allowed in request body", http.StatusForbidden)
+		return
+	}
+
+	h.logInfo("token_proxy_request",
+		"session", authRes.SessionID,
+		"grant", authRes.GrantID,
+		"secret_name", authRes.SecretName,
+		"destination", destOrigin,
+		"method", r.Method,
+		"path", upstreamPath,
+		"status", resp.StatusCode,
+	)
+
+	copySanitizedResponseHeaders(w.Header(), resp.Header)
+	w.WriteHeader(resp.StatusCode)
+
+	rc := http.NewResponseController(w)
+	_ = rc.Flush()
+
+	buf := make([]byte, 32<<10)
+	for {
+		n, readErr := resp.Body.Read(buf)
+		if n > 0 {
+			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
+				return
+			}
+			_ = rc.Flush()
+		}
+		if readErr != nil {
+			break
+		}
+	}
+	for k, vals := range resp.Trailer {
+		for _, v := range vals {
+			w.Header().Add(http.TrailerPrefix+k, v)
+		}
+	}
+}
+
+func parseForwardPath(u *url.URL) (destOrigin, destHost, upstreamPath, rawUpstreamPath string, err error) {
+	escaped := u.EscapedPath()
+	rest, ok := strings.CutPrefix(escaped, forwardPrefix)
+	if !ok || rest == "" {
+		return "", "", "", "", errors.New("path must start with /fwd/https/<host[:port]>")
+	}
+	rawHost, tail, hasSlash := strings.Cut(rest, "/")
+	if rawHost == "" || strings.ContainsAny(rawHost, "%\\@#? \t\r\n") {
+		return "", "", "", "", errors.New("invalid destination host")
+	}
+	destOrigin, err = grants.CanonicalHTTPSOrigin("https://" + rawHost)
+	if err != nil {
+		return "", "", "", "", err
+	}
+	destHost = strings.TrimPrefix(destOrigin, "https://")
+	if !hasSlash || tail == "" {
+		return destOrigin, destHost, "/", "/", nil
+	}
+	rawUpstreamPath = "/" + tail
+	upstreamPath, err = url.PathUnescape(rawUpstreamPath)
+	if err != nil {
+		return "", "", "", "", err
+	}
+	return destOrigin, destHost, upstreamPath, rawUpstreamPath, nil
+}
+
+// extractCandidateToken scans all request headers and query parameters for
+// valid-length gwt_ tokens. Returns the sole distinct token and count (capped at 2).
+func extractCandidateToken(hdr http.Header, parsedQuery url.Values, rawQuery string) (token string, distinctCount int) {
+	seen := make(map[string]struct{}, 2)
+	scan := func(s string) {
+		for offset := 0; offset < len(s); {
+			idx := strings.Index(s[offset:], tokenPrefix)
+			if idx < 0 {
+				return
+			}
+			start := offset + idx
+			if start+tokenLength <= len(s) {
+				cand := s[start : start+tokenLength]
+				if isBase64URL(cand[len(tokenPrefix):]) {
+					seen[cand] = struct{}{}
+					if len(seen) > 1 {
+						return
+					}
+				}
+			}
+			offset = start + len(tokenPrefix)
+		}
+	}
+	for k, vals := range hdr {
+		scan(k)
+		for _, v := range vals {
+			scan(v)
+		}
+		if len(seen) > 1 {
+			return "", 2
+		}
+	}
+	scan(rawQuery)
+	for k, vals := range parsedQuery {
+		scan(k)
+		for _, v := range vals {
+			scan(v)
+		}
+		if len(seen) > 1 {
+			return "", 2
+		}
+	}
+	for tok := range seen {
+		return tok, 1
+	}
+	return "", 0
+}
+
+func isBase64URL(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func substituteAndCheckNoLeak(r *http.Request, parsedQuery url.Values, rawToken string, auth *credservice.TokenAuthResult) (headerKey, headerVal, upstreamRawQuery, denyReason string) {
+	// Token must never appear in the URL path.
+	if strings.Contains(r.URL.Path, rawToken) || strings.Contains(r.URL.RawPath, rawToken) {
+		return "", "", "", "token_leakage"
+	}
+
+	format := auth.Inject.Format
+	if auth.Inject.Query != "" && format == "" {
+		format = "{}"
+	}
+	prefix, suffix, ok := strings.Cut(format, "{}")
+	if !ok {
+		return "", "", "", "invalid_inject_format"
+	}
+	expectedVal := prefix + rawToken + suffix
+	realVal := prefix + auth.SecretValue + suffix
+
+	if auth.Inject.Header != "" {
+		canonKey := textproto.CanonicalMIMEHeaderKey(auth.Inject.Header)
+		vals := r.Header[canonKey]
+		if len(vals) != 1 || vals[0] != expectedVal {
+			return "", "", "", "token_misplaced"
+		}
+		// Ensure token appears in no other header name or value.
+		for k, hvals := range r.Header {
+			if strings.Contains(k, rawToken) {
+				return "", "", "", "token_leakage"
+			}
+			for i, v := range hvals {
+				if k == canonKey && i == 0 {
+					continue
+				}
+				if strings.Contains(v, rawToken) {
+					return "", "", "", "token_leakage"
+				}
+			}
+		}
+		// Ensure token appears nowhere in the query string.
+		if strings.Contains(r.URL.RawQuery, rawToken) {
+			return "", "", "", "token_leakage"
+		}
+		for k, qvals := range parsedQuery {
+			if strings.Contains(k, rawToken) {
+				return "", "", "", "token_leakage"
+			}
+			for _, v := range qvals {
+				if strings.Contains(v, rawToken) {
+					return "", "", "", "token_leakage"
+				}
+			}
+		}
+		return canonKey, realVal, r.URL.RawQuery, ""
+	}
+
+	// Query parameter injection.
+	qvals := parsedQuery[auth.Inject.Query]
+	if len(qvals) != 1 || qvals[0] != expectedVal {
+		return "", "", "", "token_misplaced"
+	}
+	// Ensure token appears in no header.
+	for k, hvals := range r.Header {
+		if strings.Contains(k, rawToken) {
+			return "", "", "", "token_leakage"
+		}
+		for _, v := range hvals {
+			if strings.Contains(v, rawToken) {
+				return "", "", "", "token_leakage"
+			}
+		}
+	}
+	// Ensure token appears in no other query parameter.
+	for k, vals := range parsedQuery {
+		if strings.Contains(k, rawToken) {
+			return "", "", "", "token_leakage"
+		}
+		for i, v := range vals {
+			if k == auth.Inject.Query && i == 0 {
+				continue
+			}
+			if strings.Contains(v, rawToken) {
+				return "", "", "", "token_leakage"
+			}
+		}
+	}
+	// Rebuild raw query replacing the single inject parameter in place while
+	// verifying no raw segment outside it contains the token.
+	parts := strings.Split(r.URL.RawQuery, "&")
+	replaced := 0
+	for i, part := range parts {
+		rawK, _, hasEq := strings.Cut(part, "=")
+		decK, err := url.QueryUnescape(rawK)
+		if err != nil {
+			return "", "", "", "invalid_query"
+		}
+		if decK == auth.Inject.Query && hasEq {
+			replaced++
+			if replaced > 1 {
+				return "", "", "", "token_misplaced"
+			}
+			parts[i] = url.QueryEscape(auth.Inject.Query) + "=" + url.QueryEscape(realVal)
+			continue
+		}
+		if strings.Contains(part, rawToken) {
+			return "", "", "", "token_leakage"
+		}
+	}
+	if replaced != 1 {
+		return "", "", "", "token_misplaced"
+	}
+	return "", "", strings.Join(parts, "&"), ""
+}
+
+func (h *Handler) transportForCA(caPEM string) (*http.Transport, error) {
+	trimmed := strings.TrimSpace(caPEM)
+	var key transportKey
+	if trimmed != "" {
+		key = transportKey{
+			hasCA:  true,
+			caHash: sha256.Sum256([]byte(trimmed)),
+		}
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if tr, ok := h.transports[key]; ok {
+		return tr, nil
+	}
+
+	tlsCfg := tlsutil.OutboundClientConfig()
+	if key.hasCA {
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM([]byte(trimmed)) {
+			return nil, errors.New("invalid upstream CA PEM")
+		}
+		tlsCfg.RootCAs = pool
+	}
+
+	dialer := &net.Dialer{
+		Timeout:   15 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	tr := &http.Transport{
+		DialContext:           safeDialContext(dialer, h.resolver, key.hasCA),
+		TLSClientConfig:       tlsCfg,
+		ForceAttemptHTTP2:     true,
+		DisableCompression:    true,
+		MaxIdleConns:          64,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+	h.transports[key] = tr
+	return tr, nil
+}
+
+var hopByHopHeaders = map[string]struct{}{
+	"Connection":          {},
+	"Keep-Alive":          {},
+	"Proxy-Authenticate":  {},
+	"Proxy-Authorization": {},
+	"Proxy-Connection":    {},
+	"Te":                  {},
+	"Trailer":             {},
+	"Transfer-Encoding":   {},
+	"Upgrade":             {},
+}
+
+var strippedForwardHeaders = map[string]struct{}{
+	"Expect":            {},
+	"Forwarded":         {},
+	"X-Forwarded-For":   {},
+	"X-Forwarded-Host":  {},
+	"X-Forwarded-Proto": {},
+}
+
+func collectConnectionTokens(h http.Header) map[string]struct{} {
+	var extra map[string]struct{}
+	for _, val := range h.Values("Connection") {
+		for tok := range strings.SplitSeq(val, ",") {
+			if tok = strings.TrimSpace(tok); tok != "" {
+				if extra == nil {
+					extra = make(map[string]struct{})
+				}
+				extra[textproto.CanonicalMIMEHeaderKey(tok)] = struct{}{}
+			}
+		}
+	}
+	return extra
+}
+
+func isCredentialHeader(canonName string) bool {
+	lower := strings.ToLower(canonName)
+	switch lower {
+	case "authorization",
+		"proxy-authorization",
+		"cookie",
+		"x-api-key",
+		"api-key",
+		"x-auth-token",
+		"x-access-token",
+		"x-secret-key",
+		"x-token",
+		"x-session-token",
+		"x-session-key",
+		"x-csrf-token",
+		"x-xsrf-token",
+		"x-goog-api-key",
+		"x-functions-key",
+		"ocp-apim-subscription-key",
+		"private-token",
+		"api-token",
+		"auth-token":
+		return true
+	}
+	for _, substr := range []string{
+		"authorization",
+		"cookie",
+		"api-key",
+		"apikey",
+		"auth-token",
+		"access-token",
+		"session-token",
+		"session-key",
+		"private-token",
+		"api-token",
+		"secret",
+		"password",
+		"passwd",
+		"credential",
+	} {
+		if strings.Contains(lower, substr) {
+			return true
+		}
+	}
+	return false
+}
+
+func copySanitizedRequestHeaders(dst, src http.Header) {
+	connTokens := collectConnectionTokens(src)
+	for k, vals := range src {
+		canon := textproto.CanonicalMIMEHeaderKey(k)
+		if _, hop := hopByHopHeaders[canon]; hop {
+			continue
+		}
+		if _, listed := connTokens[canon]; listed {
+			continue
+		}
+		if _, strip := strippedForwardHeaders[canon]; strip {
+			continue
+		}
+		if isCredentialHeader(canon) {
+			continue
+		}
+		for _, v := range vals {
+			dst.Add(canon, v)
+		}
+	}
+}
+
+func copySanitizedResponseHeaders(dst, src http.Header) {
+	connTokens := collectConnectionTokens(src)
+	for k, vals := range src {
+		canon := textproto.CanonicalMIMEHeaderKey(k)
+		if _, hop := hopByHopHeaders[canon]; hop {
+			continue
+		}
+		if _, listed := connTokens[canon]; listed {
+			continue
+		}
+		for _, v := range vals {
+			dst.Add(canon, v)
+		}
+	}
+}
+
+func (h *Handler) logInfo(msg string, args ...any) {
+	if h.log != nil {
+		h.log.Info(msg, args...)
+	}
+}
+
+func (h *Handler) logWarn(msg string, args ...any) {
+	if h.log != nil {
+		h.log.Warn(msg, args...)
+	}
+}
+
+func (h *Handler) logAlert(msg string, args ...any) {
+	if h.log != nil {
+		h.log.Error(msg, args...)
+	}
+}

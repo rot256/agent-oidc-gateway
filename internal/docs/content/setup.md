@@ -39,6 +39,20 @@ sftp -F .gw/ssh_config box1+agent@gateway.internal
 
 Only `exec` and the `sftp` subsystem are permitted; interactive shells, PTYs, port forwarding, agent forwarding, X11, and environment variables are refused. Certificates are valid at most until the session's idle timeout; call `ssh_certificate` again when a certificate expires.
 
+## Tokenized API Secrets
+
+1. Call `capabilities()` to see registered secret names and their allowed `https://host[:port]` destinations.
+2. Request `token:use` with target `<secret>@https://host[:port]` via `request_access`.
+3. After approval, `access_status` (or `request_access` for immediate grants) returns one `gwt_...` token per approved pair, shown once.
+4. Point your HTTP client or SDK at the gateway's forwarding path and pass the `gwt_` token in the secret's configured position:
+
+```sh
+EXAMPLE_API_BASE_URL=https://<gateway>/fwd/https/api.example.com/v1
+EXAMPLE_API_KEY=gwt_...
+```
+
+Each token works only for its exact approved destination while its grant and session remain live. Place the token only in its declared header or query parameter; requests that echo the token in another header, the query string, or the request body are refused.
+
 ## Git and Commit Signing
 
 When enabled in later phases, the harness configures `GIT_SSH_COMMAND` and `gpg.format=ssh` to connect directly to the gateway over SSH (`git@` and `sign@`).

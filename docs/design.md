@@ -269,6 +269,13 @@ EXAMPLE_API_BASE_URL=https://gateway.internal/fwd/https/api.example.com/v1
 EXAMPLE_API_KEY=gwt_…
 ```
 
+### Agent token usage
+
+1. Call `capabilities()` to discover registered secret names and their allowed `https://host[:port]` destinations.
+2. Request `token:use` with target `<secret>@https://host[:port]` via `request_access`.
+3. Once approved, `access_status` (or `request_access` for immediate grants) returns one `gwt_…` token per approved pair, shown once; the gateway stores only its SHA-256 hash.
+4. Send requests to `/fwd/https/<host[:port]>/<path>` on the agent listener with the `gwt_…` token placed solely in the secret's declared `inject` header or query parameter. Any request carrying the token for another destination, in another header, in the query string outside its parameter, or in the request body is refused. The token stops working as soon as its grant expires or is revoked, or when the session ends.
+
 ### Registered secrets and per-credential policy
 
 | Field | Meaning |
@@ -426,8 +433,9 @@ secrets:
     inject: { header: Authorization, format: "Bearer {}" }
   internal-k8s:
     value: !secret k8s_token
-    destinations: [https://k8s.example.internal:6443]
-    upstream_ca: !secret k8s_ca
+    destinations:
+      - origin: https://k8s.example.internal:6443
+        ca: !secret k8s_ca
     inject: { header: Authorization, format: "Bearer {}" }
     upgrade: true
 
