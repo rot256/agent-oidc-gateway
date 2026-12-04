@@ -13,7 +13,11 @@ type IPResolver interface {
 	LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, error)
 }
 
-var errPrivateAddress = errors.New("destination resolved to non-public IP address")
+// ErrPrivateAddress is returned by SafeDialContext when an upstream destination
+// resolves to a non-public IP address without a pinned custom CA.
+var ErrPrivateAddress = errors.New("destination resolved to non-public IP address")
+
+var errPrivateAddress = ErrPrivateAddress
 
 var nonPublicPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),       // "This network" (RFC 1122)
