@@ -107,6 +107,21 @@ func isClosed(ch <-chan struct{}) bool {
 	}
 }
 
+func grantDoneChans(authRes *credservice.TokenAuthResult) (ctxDone, grantDone <-chan struct{}) {
+	if authRes == nil {
+		return nil, nil
+	}
+	if authRes.Ctx != nil {
+		ctxDone = authRes.Ctx.Done()
+	}
+	return ctxDone, authRes.Done
+}
+
+func isGrantEnded(authRes *credservice.TokenAuthResult) bool {
+	ctxDone, grantDone := grantDoneChans(authRes)
+	return isClosed(ctxDone) || isClosed(grantDone)
+}
+
 func (h *Handler) handleUpgradeResponse(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -114,6 +129,7 @@ func (h *Handler) handleUpgradeResponse(
 	rawToken, destOrigin, upstreamPath string,
 	authRes *credservice.TokenAuthResult,
 	reqProtos []string,
+	redactor *secretRedactor,
 ) {
 	respProto, ok := matchResponseUpgradeProtocol(resp.Header, reqProtos)
 	if !ok {
@@ -148,7 +164,7 @@ func (h *Handler) handleUpgradeResponse(
 		return
 	}
 
-	if isClosed(authRes.Done) {
+	if isGrantEnded(authRes) {
 		h.logWarn("token_proxy_denied",
 			"reason", "grant_ended",
 			"session", authRes.SessionID,
@@ -198,6 +214,18 @@ func (h *Handler) handleUpgradeResponse(
 
 	outHdr := make(http.Header, len(resp.Header)+2)
 	copySanitizedResponseHeaders(outHdr, resp.Header)
+	if redactor != nil && redactor.RedactHeader(outHdr) {
+		h.logAlert("token_response_secret_redacted",
+			"alert", true,
+			"session", authRes.SessionID,
+			"grant", authRes.GrantID,
+			"secret_name", authRes.SecretName,
+			"destination", destOrigin,
+			"method", r.Method,
+			"path", upstreamPath,
+			"location", "headers",
+		)
+	}
 	outHdr.Set("Connection", "Upgrade")
 	outHdr.Set("Upgrade", respProto)
 
@@ -259,7 +287,7 @@ func (h *Handler) handleUpgradeResponse(
 	watchWG.Add(1)
 	go func() {
 		defer watchWG.Done()
-		h.watchUpgradeGrant(spliceCtx, rawToken, destOrigin, authRes, closeBoth)
+		h.watchGrant(spliceCtx, nil, rawToken, destOrigin, authRes, true, closeBoth)
 	}()
 
 	type copyResult struct {
@@ -336,11 +364,13 @@ func (h *Handler) handleUpgradeResponse(
 	)
 }
 
-func (h *Handler) watchUpgradeGrant(
+func (h *Handler) watchGrant(
 	ctx context.Context,
+	stopCh <-chan struct{},
 	rawToken, destOrigin string,
 	initial *credservice.TokenAuthResult,
-	closeBoth func(string),
+	requireUpgrade bool,
+	onEnd func(string),
 ) {
 	current := initial
 	recheckTicker := time.NewTicker(h.recheckInterval)
@@ -366,26 +396,47 @@ func (h *Handler) watchUpgradeGrant(
 			}
 		}
 
+		ctxDone, grantDone := grantDoneChans(current)
+
+		endReason := func() string {
+			if !current.ExpiresAt.IsZero() && !h.now().Before(current.ExpiresAt) {
+				return "grant_expired"
+			}
+			return "grant_ended"
+		}
+
 		select {
 		case <-ctx.Done():
 			stopExp()
 			return
-		case <-current.Done:
+		case <-stopCh:
 			stopExp()
-			closeBoth("grant_ended")
+			return
+		case <-ctxDone:
+			stopExp()
+			onEnd(endReason())
+			return
+		case <-grantDone:
+			stopExp()
+			onEnd(endReason())
 			return
 		case <-expC:
 			next, err := h.auth.AuthorizeToken(ctx, rawToken, destOrigin)
-			if err != nil || !next.Upgrade {
-				closeBoth("grant_expired")
+			if err != nil || (requireUpgrade && !next.Upgrade) {
+				onEnd("grant_expired")
 				return
 			}
 			if !next.ExpiresAt.IsZero() && !next.ExpiresAt.After(current.ExpiresAt) {
 				select {
 				case <-ctx.Done():
 					return
-				case <-current.Done:
-					closeBoth("grant_ended")
+				case <-stopCh:
+					return
+				case <-ctxDone:
+					onEnd("grant_ended")
+					return
+				case <-grantDone:
+					onEnd("grant_ended")
 					return
 				case <-time.After(10 * time.Millisecond):
 				}
@@ -394,8 +445,8 @@ func (h *Handler) watchUpgradeGrant(
 		case <-recheckTicker.C:
 			stopExp()
 			next, err := h.auth.AuthorizeToken(ctx, rawToken, destOrigin)
-			if err != nil || !next.Upgrade {
-				closeBoth("grant_expired")
+			if err != nil || (requireUpgrade && !next.Upgrade) {
+				onEnd("grant_expired")
 				return
 			}
 			current = next

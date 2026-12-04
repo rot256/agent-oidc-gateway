@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
@@ -118,6 +119,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if h.auth.IsLocked() {
 		http.Error(w, "locked", http.StatusServiceUnavailable)
+		return
+	}
+
+	if strings.EqualFold(r.Method, http.MethodTrace) || strings.EqualFold(r.Method, http.MethodConnect) {
+		h.logWarn("token_proxy_denied",
+			"reason", "method_not_allowed",
+			"method", r.Method,
+			"status", http.StatusMethodNotAllowed,
+		)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
@@ -250,6 +261,46 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancelUpstream()
 
 	var (
+		grantRevoked atomic.Bool
+		onRevokeMu   sync.Mutex
+		onRevokeFn   func()
+		watchStopCh  = make(chan struct{})
+		watchStopped sync.Once
+		watchWG      sync.WaitGroup
+	)
+	setOnRevoke := func(fn func()) {
+		onRevokeMu.Lock()
+		onRevokeFn = fn
+		already := grantRevoked.Load()
+		onRevokeMu.Unlock()
+		if already && fn != nil {
+			fn()
+		}
+	}
+	stopGrantWatch := func() {
+		watchStopped.Do(func() { close(watchStopCh) })
+		watchWG.Wait()
+	}
+	triggerGrantEnd := func(_ string) {
+		grantRevoked.Store(true)
+		cancelUpstream()
+		onRevokeMu.Lock()
+		fn := onRevokeFn
+		onRevokeMu.Unlock()
+		if fn != nil {
+			fn()
+		}
+	}
+	watchWG.Add(1)
+	go func(initial *credservice.TokenAuthResult) {
+		defer watchWG.Done()
+		h.watchGrant(upstreamCtx, watchStopCh, rawToken, destOrigin, initial, false, triggerGrantEnd)
+	}(authRes)
+	defer stopGrantWatch()
+
+	rc := http.NewResponseController(w)
+
+	var (
 		outBody io.Reader = http.NoBody
 		scanner *tokenScanReader
 	)
@@ -257,8 +308,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if hasBody {
 		scanner = newTokenScanReader(r.Body, []byte(rawToken), cancelUpstream)
 		defer scanner.Close()
-		if err := scanner.PreScan(preScanLimit); err != nil {
-			if errors.Is(err, errTokenInBody) {
+		setOnRevoke(func() {
+			_ = rc.SetReadDeadline(time.Now())
+			_ = scanner.Close()
+		})
+		preScanErr := scanner.PreScan(preScanLimit)
+		setOnRevoke(nil)
+		if preScanErr != nil {
+			if errors.Is(preScanErr, errTokenInBody) {
 				h.logWarn("token_proxy_denied",
 					"reason", "token_in_body",
 					"session", authRes.SessionID,
@@ -270,6 +327,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					"status", http.StatusForbidden,
 				)
 				http.Error(w, "token not allowed in request body", http.StatusForbidden)
+				return
+			}
+			if grantRevoked.Load() || isGrantEnded(authRes) {
+				h.logWarn("token_proxy_denied",
+					"reason", "grant_ended",
+					"session", authRes.SessionID,
+					"grant", authRes.GrantID,
+					"secret_name", authRes.SecretName,
+					"destination", destOrigin,
+					"method", r.Method,
+					"path", upstreamPath,
+					"status", http.StatusForbidden,
+				)
+				http.Error(w, "access denied", http.StatusForbidden)
 				return
 			}
 			h.logWarn("token_proxy_denied",
@@ -337,7 +408,28 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "upgrade requires HTTP/1.1", http.StatusHTTPVersionNotSupported)
 			return
 		}
-		if isClosed(authRes.Done) {
+	}
+
+	// Re-verify authorization immediately before dialing upstream so a grant
+	// revoked or expired during body pre-scan never initiates upstream work.
+	recheckRes, recheckErr := h.auth.AuthorizeToken(upstreamCtx, rawToken, destOrigin)
+	if recheckErr != nil {
+		switch {
+		case errors.Is(recheckErr, credservice.ErrLocked):
+			http.Error(w, "locked", http.StatusServiceUnavailable)
+		case errors.Is(recheckErr, credservice.ErrInvalidToken):
+			h.logWarn("token_proxy_denied",
+				"reason", "invalid_token",
+				"session", authRes.SessionID,
+				"grant", authRes.GrantID,
+				"secret_name", authRes.SecretName,
+				"destination", destOrigin,
+				"method", r.Method,
+				"path", upstreamPath,
+				"status", http.StatusUnauthorized,
+			)
+			http.Error(w, "invalid token", http.StatusUnauthorized)
+		default:
 			h.logWarn("token_proxy_denied",
 				"reason", "grant_ended",
 				"session", authRes.SessionID,
@@ -346,13 +438,42 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"destination", destOrigin,
 				"method", r.Method,
 				"path", upstreamPath,
-				"protocol", strings.Join(reqUpgradeProtos, ", "),
 				"status", http.StatusForbidden,
 			)
 			http.Error(w, "access denied", http.StatusForbidden)
-			return
 		}
+		return
 	}
+	if grantRevoked.Load() || isGrantEnded(recheckRes) {
+		h.logWarn("token_proxy_denied",
+			"reason", "grant_ended",
+			"session", authRes.SessionID,
+			"grant", authRes.GrantID,
+			"secret_name", authRes.SecretName,
+			"destination", destOrigin,
+			"method", r.Method,
+			"path", upstreamPath,
+			"status", http.StatusForbidden,
+		)
+		http.Error(w, "access denied", http.StatusForbidden)
+		return
+	}
+	if isUpgrade && !recheckRes.Upgrade {
+		h.logWarn("token_proxy_denied",
+			"reason", "upgrade_not_allowed",
+			"session", authRes.SessionID,
+			"grant", authRes.GrantID,
+			"secret_name", authRes.SecretName,
+			"destination", destOrigin,
+			"method", r.Method,
+			"path", upstreamPath,
+			"protocol", strings.Join(reqUpgradeProtos, ", "),
+			"status", http.StatusForbidden,
+		)
+		http.Error(w, "upgrade not permitted", http.StatusForbidden)
+		return
+	}
+	authRes = recheckRes
 
 	outURL := &url.URL{
 		Scheme:   "https",
@@ -389,6 +510,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	outReq.GetBody = nil
 
 	copySanitizedRequestHeaders(outReq.Header, r.Header)
+	outReq.Header.Set("Accept-Encoding", "identity")
 	if injectedHeaderKey != "" {
 		outReq.Header.Set(injectedHeaderKey, injectedHeaderVal)
 	}
@@ -413,24 +535,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var stopDoneWatch chan struct{}
-	if authRes.Done != nil {
-		stopDoneWatch = make(chan struct{})
-		go func() {
-			select {
-			case <-authRes.Done:
-				cancelUpstream()
-			case <-stopDoneWatch:
-			case <-upstreamCtx.Done():
-			}
-		}()
-	}
-
 	// RoundTrip never follows redirects; 3xx responses are returned as-is.
 	resp, err := tr.RoundTrip(outReq)
-	if stopDoneWatch != nil {
-		close(stopDoneWatch)
-	}
 	if err != nil {
 		if (scanner != nil && scanner.Found()) || errors.Is(err, errTokenInBody) {
 			h.logWarn("token_proxy_denied",
@@ -460,7 +566,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "destination address is not public", http.StatusForbidden)
 			return
 		}
-		if isClosed(authRes.Done) {
+		if grantRevoked.Load() || isGrantEnded(authRes) {
 			h.logWarn("token_proxy_denied",
 				"reason", "grant_ended",
 				"session", authRes.SessionID,
@@ -506,6 +612,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	redactor := newSecretRedactor(authRes.SecretValue)
+
 	if resp.StatusCode == http.StatusSwitchingProtocols {
 		if !isUpgrade {
 			h.logWarn("token_proxy_denied",
@@ -521,7 +629,23 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "unexpected protocol upgrade from upstream", http.StatusBadGateway)
 			return
 		}
-		h.handleUpgradeResponse(w, r, resp, rawToken, destOrigin, upstreamPath, authRes, reqUpgradeProtos)
+		stopGrantWatch()
+		h.handleUpgradeResponse(w, r, resp, rawToken, destOrigin, upstreamPath, authRes, reqUpgradeProtos, redactor)
+		return
+	}
+
+	if grantRevoked.Load() || isGrantEnded(authRes) {
+		h.logWarn("token_proxy_denied",
+			"reason", "grant_ended",
+			"session", authRes.SessionID,
+			"grant", authRes.GrantID,
+			"secret_name", authRes.SecretName,
+			"destination", destOrigin,
+			"method", r.Method,
+			"path", upstreamPath,
+			"status", http.StatusForbidden,
+		)
+		http.Error(w, "access denied", http.StatusForbidden)
 		return
 	}
 
@@ -536,27 +660,151 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	)
 
 	copySanitizedResponseHeaders(w.Header(), resp.Header)
+	if redactor.RedactHeader(w.Header()) {
+		h.logAlert("token_response_secret_redacted",
+			"alert", true,
+			"session", authRes.SessionID,
+			"grant", authRes.GrantID,
+			"secret_name", authRes.SecretName,
+			"destination", destOrigin,
+			"method", r.Method,
+			"path", upstreamPath,
+			"location", "headers",
+		)
+	}
+	if r.Method != http.MethodHead &&
+		resp.StatusCode != http.StatusNoContent &&
+		resp.StatusCode != http.StatusNotModified &&
+		(resp.StatusCode < 100 || resp.StatusCode >= 200) {
+		// Streaming redaction may alter body length; let net/http frame via chunking.
+		w.Header().Del("Content-Length")
+	}
 	w.WriteHeader(resp.StatusCode)
-
-	rc := http.NewResponseController(w)
 	_ = rc.Flush()
 
+	setOnRevoke(func() { _ = resp.Body.Close() })
+	defer setOnRevoke(nil)
+
+	stream := newStreamRedactor(redactor)
+	defer stream.Clear()
+
 	buf := make([]byte, 32<<10)
+	bodyAlerted := false
+	cleanEOF := false
 	for {
+		if grantRevoked.Load() || isGrantEnded(authRes) {
+			h.logWarn("token_proxy_stream_aborted",
+				"reason", "grant_ended",
+				"session", authRes.SessionID,
+				"grant", authRes.GrantID,
+				"secret_name", authRes.SecretName,
+				"destination", destOrigin,
+				"method", r.Method,
+				"path", upstreamPath,
+			)
+			return
+		}
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
-			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
+			if grantRevoked.Load() || isGrantEnded(authRes) {
+				h.logWarn("token_proxy_stream_aborted",
+					"reason", "grant_ended",
+					"session", authRes.SessionID,
+					"grant", authRes.GrantID,
+					"secret_name", authRes.SecretName,
+					"destination", destOrigin,
+					"method", r.Method,
+					"path", upstreamPath,
+				)
+				return
+			}
+			out, hit := stream.Process(buf[:n])
+			if hit && !bodyAlerted {
+				bodyAlerted = true
+				h.logAlert("token_response_secret_redacted",
+					"alert", true,
+					"session", authRes.SessionID,
+					"grant", authRes.GrantID,
+					"secret_name", authRes.SecretName,
+					"destination", destOrigin,
+					"method", r.Method,
+					"path", upstreamPath,
+					"location", "body",
+				)
+			}
+			if len(out) > 0 {
+				if _, writeErr := w.Write(out); writeErr != nil {
+					return
+				}
+				_ = rc.Flush()
+			}
+		}
+		if readErr == io.EOF {
+			cleanEOF = true
+			break
+		}
+		if readErr != nil {
+			if grantRevoked.Load() || isGrantEnded(authRes) {
+				h.logWarn("token_proxy_stream_aborted",
+					"reason", "grant_ended",
+					"session", authRes.SessionID,
+					"grant", authRes.GrantID,
+					"secret_name", authRes.SecretName,
+					"destination", destOrigin,
+					"method", r.Method,
+					"path", upstreamPath,
+				)
+			}
+			return
+		}
+	}
+
+	if cleanEOF {
+		if grantRevoked.Load() || isGrantEnded(authRes) {
+			return
+		}
+		if tail := stream.Flush(); len(tail) > 0 {
+			if _, writeErr := w.Write(tail); writeErr != nil {
 				return
 			}
 			_ = rc.Flush()
 		}
-		if readErr != nil {
-			break
-		}
 	}
+
+	trailerAlerted := false
 	for k, vals := range resp.Trailer {
+		if _, keyHit := redactor.RedactString(k); keyHit {
+			if !trailerAlerted {
+				trailerAlerted = true
+				h.logAlert("token_response_secret_redacted",
+					"alert", true,
+					"session", authRes.SessionID,
+					"grant", authRes.GrantID,
+					"secret_name", authRes.SecretName,
+					"destination", destOrigin,
+					"method", r.Method,
+					"path", upstreamPath,
+					"location", "trailers",
+				)
+			}
+			continue
+		}
 		for _, v := range vals {
-			w.Header().Add(http.TrailerPrefix+k, v)
+			cleaned, hit := redactor.RedactString(v)
+			if hit && !trailerAlerted {
+				trailerAlerted = true
+				h.logAlert("token_response_secret_redacted",
+					"alert", true,
+					"session", authRes.SessionID,
+					"grant", authRes.GrantID,
+					"secret_name", authRes.SecretName,
+					"destination", destOrigin,
+					"method", r.Method,
+					"path", upstreamPath,
+					"location", "trailers",
+				)
+			}
+			w.Header().Add(http.TrailerPrefix+k, cleaned)
 		}
 	}
 }
@@ -817,6 +1065,7 @@ var hopByHopHeaders = map[string]struct{}{
 }
 
 var strippedForwardHeaders = map[string]struct{}{
+	"Accept-Encoding":   {},
 	"Expect":            {},
 	"Forwarded":         {},
 	"X-Forwarded-For":   {},
