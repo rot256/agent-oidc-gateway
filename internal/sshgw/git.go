@@ -1,0 +1,208 @@
+package sshgw
+
+import (
+	"context"
+	"strings"
+	"sync"
+
+	"golang.org/x/crypto/ssh"
+)
+
+type gitConn struct {
+	srv       *Server
+	sconn     *ssh.ServerConn
+	sessionID string
+	sessDone  <-chan struct{}
+
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	mu     sync.Mutex
+	closed bool
+	wg     sync.WaitGroup
+}
+
+func (gc *gitConn) closeAll() {
+	gc.mu.Lock()
+	if gc.closed {
+		gc.mu.Unlock()
+		return
+	}
+	gc.closed = true
+	gc.mu.Unlock()
+
+	gc.cancel()
+	_ = gc.sconn.Close()
+}
+
+func (s *Server) handleGitConn(sconn *ssh.ServerConn, chans <-chan ssh.NewChannel, reqs <-chan *ssh.Request, sessionID string) {
+	sessDone, live := s.svc.SessionLive(sessionID)
+	if !live {
+		_ = sconn.Close()
+		return
+	}
+
+	connCtx, cancelConn := context.WithCancel(s.baseCtx)
+	gc := &gitConn{
+		srv:       s,
+		sconn:     sconn,
+		sessionID: sessionID,
+		sessDone:  sessDone,
+		ctx:       connCtx,
+		cancel:    cancelConn,
+	}
+	if !s.registerConn(gc) {
+		gc.closeAll()
+		return
+	}
+	defer func() {
+		gc.closeAll()
+		gc.wg.Wait()
+		s.unregisterConn(gc)
+	}()
+
+	// Close the SSH connection immediately when the session ends or is revoked.
+	gc.wg.Add(1)
+	go func() {
+		defer gc.wg.Done()
+		select {
+		case <-gc.sessDone:
+			gc.closeAll()
+		case <-gc.ctx.Done():
+		}
+	}()
+
+	// Cancel in-flight handlers if the client disconnects.
+	gc.wg.Add(1)
+	go func() {
+		defer gc.wg.Done()
+		_ = sconn.Wait()
+		gc.closeAll()
+	}()
+
+	// Refuse all global requests (remote port forwarding tcpip-forward, etc.).
+	gc.wg.Add(1)
+	go func() {
+		defer gc.wg.Done()
+		for req := range reqs {
+			s.log.Warn("ssh_global_request_refused",
+				"session", gc.sessionID,
+				"user", "git",
+				"type", req.Type,
+			)
+			replyRequest(req, false)
+		}
+	}()
+
+	for newChannel := range chans {
+		if newChannel.ChannelType() != "session" {
+			s.log.Warn("ssh_channel_refused",
+				"session", gc.sessionID,
+				"user", "git",
+				"type", newChannel.ChannelType(),
+			)
+			_ = newChannel.Reject(ssh.Prohibited, "channel type not permitted")
+			continue
+		}
+
+		// Re-check session liveness on every channel (§3a).
+		if _, live := s.svc.SessionLive(gc.sessionID); !live {
+			_ = newChannel.Reject(ssh.Prohibited, "session ended")
+			gc.closeAll()
+			return
+		}
+
+		ch, inReqs, err := newChannel.Accept()
+		if err != nil {
+			continue
+		}
+		gc.wg.Add(1)
+		go func(c ssh.Channel, r <-chan *ssh.Request) {
+			defer gc.wg.Done()
+			gc.handleSessionChannel(c, r)
+		}(ch, inReqs)
+	}
+}
+
+func (gc *gitConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.Request) {
+	defer ch.Close()
+
+	var gitProtocol string
+
+	for req := range inReqs {
+		switch req.Type {
+		case "env":
+			var payload struct {
+				Name  string
+				Value string
+			}
+			if err := ssh.Unmarshal(req.Payload, &payload); err != nil || payload.Name != "GIT_PROTOCOL" || !validGitProtocol(payload.Value) {
+				gc.srv.log.Warn("ssh_request_refused",
+					"session", gc.sessionID,
+					"user", "git",
+					"type", req.Type,
+				)
+				replyRequest(req, false)
+				continue
+			}
+			gitProtocol = payload.Value
+			replyRequest(req, true)
+
+		case "exec":
+			var payload struct {
+				Command string
+			}
+			if err := ssh.Unmarshal(req.Payload, &payload); err != nil || strings.TrimSpace(payload.Command) == "" {
+				replyRequest(req, false)
+				return
+			}
+
+			// Refuse any further requests on this session channel while exec runs.
+			gc.wg.Add(1)
+			go func() {
+				defer gc.wg.Done()
+				for extra := range inReqs {
+					gc.srv.log.Warn("ssh_request_refused",
+						"session", gc.sessionID,
+						"user", "git",
+						"type", extra.Type,
+					)
+					replyRequest(extra, false)
+				}
+			}()
+
+			gc.srv.gitHandler.HandleExec(gc.ctx, GitExecRequest{
+				SessionID:   gc.sessionID,
+				Command:     payload.Command,
+				GitProtocol: gitProtocol,
+				Channel:     ch,
+				Request:     req,
+			})
+			return
+
+		default:
+			// Refuse shell, pty-req, subsystem (including sftp), agent/X11 forwarding, etc.
+			gc.srv.log.Warn("ssh_request_refused",
+				"session", gc.sessionID,
+				"user", "git",
+				"type", req.Type,
+			)
+			replyRequest(req, false)
+		}
+	}
+}
+
+func validGitProtocol(v string) bool {
+	if v == "" || len(v) > 128 {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '=' || c == ':' || c == '_' || c == '.' || c == '-' || c == ',' {
+			continue
+		}
+		return false
+	}
+	return true
+}

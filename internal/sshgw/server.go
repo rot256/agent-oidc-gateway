@@ -41,12 +41,32 @@ const (
 
 	connModeBox  = "box"
 	connModeSign = "sign"
+	connModeGit  = "git"
 )
 
-// Config configures the direct SSH listener, bastion, and signing server (§3a, §7, §8).
+// GitExecRequest carries an authenticated git@ SSH exec request (§3a, §6.2).
+type GitExecRequest struct {
+	SessionID   string
+	Command     string
+	GitProtocol string
+	Channel     ssh.Channel
+	Request     *ssh.Request
+}
+
+// GitHandler serves authenticated git@ SSH exec requests.
+type GitHandler interface {
+	HandleExec(ctx context.Context, req GitExecRequest)
+}
+
+type closableConn interface {
+	closeAll()
+}
+
+// Config configures the direct SSH listener, bastion, git, and signing server (§3a, §6.2, §7, §8).
 type Config struct {
 	HostKeyPEM       string
 	CAKeyPEM         string
+	GitHandler       GitHandler
 	Now              func() time.Time
 	HandshakeTimeout time.Duration
 	DialTimeout      time.Duration
@@ -55,9 +75,11 @@ type Config struct {
 }
 
 // Server serves direct SSH connections for authorized box bastion channels
-// (exec and sftp only) and commit signing (`sign@`, exec `sign` only).
+// (exec and sftp only), commit signing (`sign@`, exec `sign` only), and
+// `git@` exec channels when a GitHandler is configured.
 type Server struct {
 	svc              credservice.Service
+	gitHandler       GitHandler
 	log              *auditlog.Logger
 	now              func() time.Time
 	handshakeTimeout time.Duration
@@ -75,7 +97,7 @@ type Server struct {
 	mu     sync.Mutex
 	closed bool
 	ln     net.Listener
-	conns  map[*bastionConn]struct{}
+	conns  map[closableConn]struct{}
 	wg     sync.WaitGroup
 }
 
@@ -130,6 +152,7 @@ func NewServer(cfg Config, svc credservice.Service, log *auditlog.Logger) (*Serv
 	baseCtx, cancel := context.WithCancel(context.Background())
 	s := &Server{
 		svc:              svc,
+		gitHandler:       cfg.GitHandler,
 		log:              log,
 		now:              nowFn,
 		handshakeTimeout: handshakeTimeout,
@@ -140,7 +163,7 @@ func NewServer(cfg Config, svc credservice.Service, log *auditlog.Logger) (*Serv
 		hostPublicKey:    hostSigner.PublicKey(),
 		baseCtx:          baseCtx,
 		cancelBase:       cancel,
-		conns:            make(map[*bastionConn]struct{}),
+		conns:            make(map[closableConn]struct{}),
 	}
 
 	srvCfg := &ssh.ServerConfig{
@@ -202,9 +225,9 @@ func (s *Server) Close() error {
 	}
 	s.closed = true
 	ln := s.ln
-	active := make([]*bastionConn, 0, len(s.conns))
-	for bc := range s.conns {
-		active = append(active, bc)
+	active := make([]closableConn, 0, len(s.conns))
+	for c := range s.conns {
+		active = append(active, c)
 	}
 	s.mu.Unlock()
 
@@ -213,8 +236,8 @@ func (s *Server) Close() error {
 	if ln != nil {
 		lnErr = ln.Close()
 	}
-	for _, bc := range active {
-		bc.closeAll()
+	for _, c := range active {
+		c.closeAll()
 	}
 	s.wg.Wait()
 	return lnErr
@@ -276,6 +299,23 @@ func (s *Server) verifySessionCert(pubKey ssh.PublicKey) (string, error) {
 func (s *Server) authenticatePublicKey(conn ssh.ConnMetadata, pubKey ssh.PublicKey) (*ssh.Permissions, error) {
 	if conn.User() == "sign" {
 		return s.authenticateSignUser(pubKey)
+	}
+	if conn.User() == "git" && s.gitHandler != nil {
+		sessionID, err := s.verifySessionCert(pubKey)
+		if err != nil {
+			s.log.Warn("ssh_auth_rejected", "reason", "invalid_certificate", "user", "git")
+			return nil, errors.New("invalid certificate")
+		}
+		if _, live := s.svc.SessionLive(sessionID); !live {
+			s.log.Warn("ssh_auth_rejected", "session", sessionID, "reason", "session_not_live", "user", "git")
+			return nil, errors.New("session is not live")
+		}
+		return &ssh.Permissions{
+			Extensions: map[string]string{
+				extSessionID: sessionID,
+				extMode:      connModeGit,
+			},
+		}, nil
 	}
 
 	box, account, ok := parseBastionUser(conn.User())
@@ -361,19 +401,19 @@ type bastionConn struct {
 	wg sync.WaitGroup
 }
 
-func (s *Server) registerConn(bc *bastionConn) bool {
+func (s *Server) registerConn(c closableConn) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return false
 	}
-	s.conns[bc] = struct{}{}
+	s.conns[c] = struct{}{}
 	return true
 }
 
-func (s *Server) unregisterConn(bc *bastionConn) {
+func (s *Server) unregisterConn(c closableConn) {
 	s.mu.Lock()
-	delete(s.conns, bc)
+	delete(s.conns, c)
 	s.mu.Unlock()
 }
 
@@ -496,6 +536,14 @@ func (s *Server) handleConn(rawConn net.Conn) {
 		mode = sconn.Permissions.Extensions[extMode]
 		box = sconn.Permissions.Extensions[extBox]
 		account = sconn.Permissions.Extensions[extAccount]
+	}
+	if mode == connModeGit && s.gitHandler != nil {
+		if sessionID == "" {
+			_ = sconn.Close()
+			return
+		}
+		s.handleGitConn(sconn, chans, reqs, sessionID)
+		return
 	}
 	valid := sessionID != "" && (mode == connModeSign || (mode == connModeBox && box != "" && account != ""))
 	if !valid {

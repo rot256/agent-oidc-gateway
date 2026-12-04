@@ -579,9 +579,6 @@ func (c *Config) Validate() error {
 	if strings.TrimSpace(c.GitHub.SSHKey) == "" {
 		return errors.New("config: github.ssh_key is required")
 	}
-	if len(c.GitHub.HostKeys) == 0 {
-		return errors.New("config: github.host_keys must not be empty")
-	}
 	if strings.TrimSpace(c.GitHub.Identity.Name) == "" {
 		return errors.New("config: github.identity.name is required")
 	}
