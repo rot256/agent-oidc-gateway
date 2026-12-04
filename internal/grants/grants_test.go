@@ -1,6 +1,7 @@
 package grants
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -127,5 +128,37 @@ func TestScopesForRequest(t *testing.T) {
 
 	if _, err := ScopesForRequest([]Pair{p1}, "30d", false); err == nil {
 		t.Fatalf("expected invalid lifetime error for 30d")
+	}
+}
+
+func TestTargetRejectsBidiControlFormatAndOversized(t *testing.T) {
+	badTargets := []struct {
+		name   string
+		perm   string
+		target string
+	}{
+		{"RLO U+202E in branch", "github:merge", "acme/infra@agent/\u202etxet"},
+		{"LRI U+2066 in branch", "github:write", "acme/infra@feat/\u2066abc"},
+		{"ZWSP U+200B in branch", "github:merge", "acme/infra@ma\u200bin"},
+		{"BOM U+FEFF in branch", "github:merge", "acme/infra@\ufeffmain"},
+		{"soft hyphen U+00AD in branch", "github:merge", "acme/infra@ma\u00adin"},
+		{"C1 control U+0085 in branch", "github:merge", "acme/infra@ma\u0085in"},
+		{"NBSP U+00A0 in branch", "github:merge", "acme/infra@main\u00a0extra"},
+		{"invalid UTF-8 in branch", "github:merge", "acme/infra@main\xff"},
+		{"ZWSP in destination", "token:use", "https://api.open\u200bai.com"},
+		{"RLO in destination", "token:use", "https://\u202eapi.openai.com"},
+		{"C0 control in box", "ssh:box1:agent", "box1\x00"},
+		{"oversized destination", "token:use", "https://" + strings.Repeat("a", MaxTargetLength) + ".example"},
+		{"oversized branch", "github:write", "acme/infra@" + strings.Repeat("a", MaxTargetLength)},
+	}
+	for _, tc := range badTargets {
+		if p, err := ParsePair(tc.perm, tc.target, nil); err == nil {
+			t.Errorf("%s: ParsePair(%q, %q) unexpectedly succeeded: %v", tc.name, tc.perm, tc.target, p)
+		}
+	}
+
+	// Normal printable Unicode letters in branch names remain valid.
+	if _, err := ParsePair("github:write", "acme/infra@feat/løsning", nil); err != nil {
+		t.Errorf("valid UTF-8 branch rejected: %v", err)
 	}
 }
