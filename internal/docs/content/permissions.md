@@ -8,7 +8,7 @@ Targets must be one of `owner/name`, `owner/name@branch`, or `owner/name#123`:
 - `github:read`: fetch and read PRs, issues, CI runs, and CI logs.
 - `github:write`: push to your session branch prefix (`agent/<session-id>/...`).
 - `github:pr`: create PRs from your session branches, and edit/comment on PRs you created.
-- `github:comment`: comment on issues and PRs.
+- `github:comment`: comment on issues.
 - `github:merge`: merge PRs within the granted target (repo, base branch, or PR number).
 - `github:ci-rerun`: re-run workflow runs within the granted target.
 - `github:issue`: create issues and update issue state.

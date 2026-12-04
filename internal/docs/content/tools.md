@@ -36,9 +36,9 @@ All GitHub tools take `session_key` and `repo` (`owner/repo`). Numeric IDs (`num
 | `pr_view(session_key, repo, number, include_comments?)` | `github:read` | Read a pull request and optionally its comments. |
 | `ci_runs(session_key, repo, branch?, event?, status?, per_page?)` | `github:read` | List workflow runs for a repository. |
 | `ci_log(session_key, repo, run_id \| job_id)` | `github:read` | Fetch a bounded failed-job excerpt of a run or job log. |
-| `issue_comment(session_key, repo, number, body)` | `github:comment` | Comment on an issue or pull request. |
+| `issue_comment(session_key, repo, number, body)` | `github:comment` | Comment on an issue (refuses pull requests). |
 | `issue_create(session_key, repo, title, body?, labels?)` | `github:issue` | Create a new issue. |
-| `issue_set_state(session_key, repo, number, state, state_reason?)` | `github:issue` | Set an issue's state (`open` or `closed`). |
+| `issue_set_state(session_key, repo, number, state, state_reason?)` | `github:issue` | Set an issue's state (`open` or `closed`; refuses pull requests). |
 | `pr_create(session_key, repo, title, head, base?, body?, draft?)` | `github:pr` | `head` must be under your session's `branch_prefix` (`agent/<session-id>/...`); `base` must be the repo's default branch. |
 | `pr_edit(session_key, repo, number, title?, body?, state?)` | `github:pr` | Edit only pull requests created by this session. |
 | `pr_comment(session_key, repo, number, body)` | `github:pr` | Comment only on pull requests created by this session. |

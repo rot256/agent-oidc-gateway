@@ -165,7 +165,7 @@ Permissions represent fixed gateway capabilities. Concrete targets live in the g
 | `github:read` | Fetch and read tools (PRs, issues, CI runs, CI logs) on the named repositories |
 | `github:write` | Push to the session's own branch prefix on the named repositories |
 | `github:pr` | Create a PR from the session's own branch, and edit or comment on the session's own PRs |
-| `github:comment` | Comment on issues and PRs |
+| `github:comment` | Comment on issues |
 | `github:merge` | Merge PRs within the target (repo, base branch, or PR number) |
 | `github:ci-rerun` | Re-run workflow runs within the target (never dispatch, cancel, or delete) |
 | `github:issue` | Create issues and update issue state |
@@ -291,8 +291,8 @@ No general-purpose SSH agent is exposed. The credential service issues short-liv
 | `pr_edit`, `pr_comment`, `pr_review_reply` | `github:pr` | Only PRs created by the session; head and base revalidated |
 | `issue_view`, `pr_view`, `ci_runs`, `ci_log` | `github:read` | Read items include author and `author_association`; gateway-created items are labeled with their session |
 | `issue_comment` | `github:comment` | Verifies target is an issue, not a PR |
-| `issue_create`, `issue_set_state` | `github:issue` | Minimal endpoint-specific payloads |
-| `pr_merge(number, method, expected_head_sha)` | `github:merge` | Within granted target; `expected_head_sha` guards against races |
+| `issue_create`, `issue_set_state` | `github:issue` | Minimal endpoint-specific payloads; `issue_set_state` verifies target is an issue, not a PR |
+| `pr_merge(number, method, expected_head_sha)` | `github:merge` | Within granted target; re-fetches PR before PUT on branch grants; `expected_head_sha` guards against head races |
 | `ci_rerun` | `github:ci-rerun` | Never re-runs `workflow_dispatch`, `schedule`, `release`, or tag runs |
 | `fork_create` | `github:write` | Creates a fork for upstream PRs |
 
@@ -495,6 +495,7 @@ limits:
 - Commit signing (`sign:commit`) is independent of repository access; signed commits can be pushed anywhere, and attribution rests on the gateway's audit log.
 - The gateway enforces nothing about which parts of the SOPS file are encrypted. SOPS's MAC does not bind the key names of plaintext entries, and bootstrap fields are read before decryption. Someone who can write the deployed file can therefore move plaintext approval rules or change plaintext bootstrap fields undetected. Encrypting those sections (SOPS's default) binds them.
 - A grant with `gateway:refresh` (the default) can be refreshed indefinitely without re-approval; revocation, policy removal (re-checked on refresh and lease renewal), or the session's end stops it.
+- For branch-scoped `pr_merge` grants, GitHub's merge API binds only `expected_head_sha` and not the base branch, so a collaborator with write access who retargets the PR in the instant between the gateway's final re-fetch and the merge PUT is an accepted race (`pr_edit` cannot retarget bases).
 
 ## 14. Open decisions
 
