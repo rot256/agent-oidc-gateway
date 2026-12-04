@@ -11,6 +11,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
 )
 
 const (
@@ -49,6 +51,7 @@ const (
 	TargetRepoPR
 	TargetBox
 	TargetDestination
+	TargetAWS
 )
 
 // Target is a strictly validated, canonicalized target for a grant pair.
@@ -63,6 +66,8 @@ type Target struct {
 
 	// Box target field (boxes.<name>).
 	Box string
+
+	AWS aws.Target
 
 	// Destination target fields (token:use).
 	Secret      string // optional registered secret name
@@ -82,6 +87,8 @@ func (t Target) String() string {
 		return fmt.Sprintf("%s/%s#%d", t.Owner, t.Repo, t.PR)
 	case TargetBox:
 		return t.Box
+	case TargetAWS:
+		return t.AWS.String()
 	case TargetDestination:
 		if t.Secret != "" {
 			return t.Secret + "@" + t.Destination
@@ -110,6 +117,7 @@ func (p Pair) String() string {
 // targets referencing them can be strictly validated against the instance config.
 // A nil Catalog validates syntax only.
 type Catalog struct {
+	AWSTemplates map[string]struct{}
 	// Boxes maps box name -> set of configured account names.
 	Boxes map[string]map[string]struct{}
 	// Secrets maps secret name -> set of canonical https://host[:port] origins.
@@ -159,7 +167,7 @@ func ValidateScope(scope string, cat *Catalog) error {
 		return nil
 	}
 	switch scope {
-	case PermSignCommit, PermTokenUse, PermRefresh, PermLifetime3d, PermLifetime7d:
+	case aws.Permission, PermSignCommit, PermTokenUse, PermRefresh, PermLifetime3d, PermLifetime7d:
 		return nil
 	}
 	if strings.HasPrefix(scope, "ssh:") {
@@ -202,6 +210,19 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 			return Pair{}, fmt.Errorf("permission %q does not take a target (got %q)", permission, rawTarget)
 		}
 		return Pair{Permission: permission, Target: Target{Kind: TargetNone}}, nil
+	}
+
+	if permission == aws.Permission {
+		target, err := aws.ParseTarget(rawTarget)
+		if err != nil {
+			return Pair{}, err
+		}
+		if cat != nil {
+			if _, ok := cat.AWSTemplates[target.Template]; !ok {
+				return Pair{}, fmt.Errorf("unknown AWS template %q", target.Template)
+			}
+		}
+		return Pair{Permission: permission, Target: Target{Kind: TargetAWS, AWS: target}}, nil
 	}
 
 	if permission == PermTokenUse {

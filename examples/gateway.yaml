@@ -70,6 +70,8 @@ unlock:
 
 # Named sets of "<permission> [target]" rules referenced by access: below.
 credential_groups:
+  aws-read:
+    - "aws:assume example-role"
   # Blanket read access across all repositories.
   github-read-all:
     - "github:read *"
@@ -114,6 +116,7 @@ credential_groups:
 
 # Approver policy mapping built-in permissions and credential groups to principals or "none".
 access:
+  aws-read: ["user:alice"]
   # Built-in permission to view active sessions (/) and the audit log (/log).
   "gateway:sessions": ["user:alice", "idp:gateway-ops"]
   # Built-in permission to revoke any session or grant and to revoke all sessions.
@@ -305,6 +308,22 @@ secrets:
     # Inject token into the Authorization header.
     inject:
       header: "Authorization: Bearer {}"
+
+# AWS credential vending. See internal/aws/README.md for role setup.
+aws:
+  region: us-east-1
+  # Leave both key fields unset to use the standard AWS credential chain.
+  # access_key_id: REPLACE_ME_AWS_ACCESS_KEY_ID
+  # secret_access_key: REPLACE_ME_AWS_SECRET_ACCESS_KEY
+  templates:
+    example-role:
+      role_arn: arn:aws:iam::123456789012:role/example-role
+      # external_id: REPLACE_ME_EXTERNAL_ID
+      max_duration_seconds: 900
+      allowed_regions: [us-east-1]
+      description: Read objects from the example bucket.
+      session_policy: |
+        {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::example-bucket/*"}]}
 
 # Operational resource limits.
 limits:

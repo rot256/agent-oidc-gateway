@@ -1372,6 +1372,8 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 // events are dropped so `/log` never acts as a pending-request discovery
 // channel (§5.2, §10b).
 var uiAllowedLogEvents = map[string]struct{}{
+	"aws_credentials_issued":        {},
+	"aws_credentials_unavailable":   {},
 	"access_released":               {},
 	"agent_cert_reload_failed":      {},
 	"agent_cert_reloaded":           {},
@@ -1512,6 +1514,9 @@ func pairToApproveRow(p grants.Pair, lifetime string) approveRow {
 		row.Detail = fmt.Sprintf("#%d", p.Target.PR)
 	case grants.TargetBox:
 		row.Target = p.Target.Box
+	case grants.TargetAWS:
+		row.Target = p.Target.AWS.Template
+		row.Detail = p.Target.AWS.Resource
 	case grants.TargetDestination:
 		host := p.Target.Destination
 		if u, err := url.Parse(p.Target.Destination); err == nil && u.Host != "" {

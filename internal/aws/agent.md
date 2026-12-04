@@ -1,0 +1,30 @@
+Request access through the gateway as usual. On approval, take the entry in
+`tokens` whose `aws_target` matches your request. For an approval-free rule,
+`request_access` returns the token. For a human approval, `access_status` returns
+it. Save it when returned. The endpoint accepts the raw `gwt_…` token in the
+`Authorization` header.
+
+Set these in the environment of the AWS CLI or SDK:
+
+```sh
+export AWS_CONTAINER_CREDENTIALS_FULL_URI=https://agent.example.com/aws/creds/example-role
+export AWS_CONTAINER_AUTHORIZATION_TOKEN="$GATEWAY_AWS_TOKEN"
+export AWS_REGION=us-east-1
+```
+
+Use the agent listener's HTTPS origin and the returned token's `destination`.
+Use a Region allowed by the template and an AWS profile without competing
+credentials. The Go v2 SDK and botocore accept remote HTTPS endpoints and restrict plain
+HTTP to loopback and ECS/EKS credential addresses. The SDK fetches temporary
+credentials again as they expire while the gateway grant is active.
+
+An exact resource ARN narrows the template to calls AWS can authorize against
+that ARN alone. Calls that need other ARNs or require `Resource: "*"` may fail.
+Omitting the ARN requests the whole template. Each returned token is tied to
+its approved template and scope.
+
+AWS requires at least 15 minutes of remaining grant time to open a new STS
+session. Near the end of the grant the gateway can return a still-valid cached
+credential. Once the grant ends or is revoked, the endpoint stops vending.
+Credentials already issued can work until their STS expiration or the IAM
+policy's grant deadline, whichever comes first.

@@ -11,6 +11,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
@@ -191,6 +192,12 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 		}
 		return parseGitHubCredentialRule(raw, perm, target)
 
+	case perm == aws.Permission:
+		if _, err := aws.ParseTarget(target); err != nil {
+			return CredentialRule{}, fmt.Errorf("credential group rule %q: %w", raw, err)
+		}
+		return CredentialRule{Raw: raw, Permission: perm, Target: target}, nil
+
 	case perm == grants.PermTokenUse:
 		return parseTokenUseCredentialRule(raw, perm, target)
 
@@ -319,6 +326,11 @@ func validateSSHRulePerm(perm string) error {
 // MatchesPair reports whether pair falls inside this credential group rule (§5.7).
 func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 	switch {
+	case r.Permission == aws.Permission:
+		rule, err := aws.ParseTarget(r.Target)
+		return err == nil && pair.Permission == aws.Permission && pair.Target.Kind == grants.TargetAWS &&
+			rule.Matches(pair.Target.AWS)
+
 	case r.Permission == grants.PermSignCommit:
 		return pair.Permission == grants.PermSignCommit
 

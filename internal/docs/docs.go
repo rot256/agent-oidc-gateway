@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
 )
 
 //go:embed content/*.md
@@ -39,8 +41,9 @@ type BoxDoc struct {
 
 // Catalog holds the instance's configured credentials for dynamic docs topics.
 type Catalog struct {
-	Secrets []SecretDoc
-	Boxes   []BoxDoc
+	Secrets      []SecretDoc
+	Boxes        []BoxDoc
+	AWSTemplates []aws.TemplateDescription
 }
 
 // Instructions returns the static MCP server instructions built into the binary.
@@ -94,6 +97,14 @@ func TopicWithCatalog(topic string, cat Catalog) (string, error) {
 	if slices.Contains(Topics, lower) {
 		return Topic(lower)
 	}
+	if strings.HasPrefix(lower, "aws:") {
+		for _, template := range cat.AWSTemplates {
+			if template.Name == raw[len("aws:"):] {
+				return aws.RenderDocs(template), nil
+			}
+		}
+		return "", fmt.Errorf("unknown docs topic %q (available: %s)", topic, strings.Join(availableTopics(cat), ", "))
+	}
 	if strings.HasPrefix(lower, "secret:") {
 		name := raw[len("secret:"):]
 		for _, sec := range cat.Secrets {
@@ -123,13 +134,16 @@ func availableTopics(cat Catalog) []string {
 	for _, box := range sortedBoxes(cat.Boxes) {
 		out = append(out, "box:"+box.Name)
 	}
+	for _, template := range cat.AWSTemplates {
+		out = append(out, "aws:"+template.Name)
+	}
 	return out
 }
 
 func renderIndexWithCatalog(base string, cat Catalog) string {
 	secrets := sortedSecrets(cat.Secrets)
 	boxes := sortedBoxes(cat.Boxes)
-	if len(secrets) == 0 && len(boxes) == 0 {
+	if len(secrets) == 0 && len(boxes) == 0 && len(cat.AWSTemplates) == 0 {
 		return base
 	}
 	var b strings.Builder
@@ -156,6 +170,12 @@ func renderIndexWithCatalog(base string, cat Catalog) string {
 			if len(accts) > 0 {
 				fmt.Fprintf(&b, " (accounts: %s)", formatCodeList(accts))
 			}
+		}
+	}
+	if len(cat.AWSTemplates) > 0 {
+		b.WriteString("\n\n## AWS Templates\n")
+		for _, template := range cat.AWSTemplates {
+			fmt.Fprintf(&b, "\n- `aws:%s`", template.Name)
 		}
 	}
 	return b.String()

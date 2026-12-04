@@ -18,6 +18,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
@@ -126,6 +127,7 @@ type memoryCore struct {
 	sessionsByID   map[string]*sessionState
 	pendingByHash  map[[32]byte]*pendingRequest
 	tokensByHash   map[[32]byte]*tokenRecord
+	awsCredentials *aws.Handler
 }
 
 type tokenRecord struct {
@@ -134,12 +136,12 @@ type tokenRecord struct {
 	grantID     string
 	secretName  string
 	destination string
+	awsLease    *aws.Lease
 }
 
 type approvedTokenPair struct {
-	grantID     string
-	secretName  string
-	destination string
+	grantID string
+	pair    grants.Pair
 }
 
 type sessionState struct {
@@ -281,6 +283,7 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.T
 		pendingByHash:   make(map[[32]byte]*pendingRequest),
 		tokensByHash:    make(map[[32]byte]*tokenRecord),
 	}
+	c.awsCredentials = aws.NewHandler(cfg.AWS, c.authorizeAWSToken, log, nowFn)
 	c.wg.Add(1)
 	go c.sweeperLoop()
 	return c
@@ -306,8 +309,12 @@ func (c *memoryCore) sweeperLoop() {
 
 func buildCatalog(cfg *config.Config) *grants.Catalog {
 	cat := &grants.Catalog{
-		Boxes:   make(map[string]map[string]struct{}, len(cfg.Boxes)),
-		Secrets: make(map[string]map[string]struct{}, len(cfg.Secrets)),
+		AWSTemplates: make(map[string]struct{}, len(cfg.AWS.Templates)),
+		Boxes:        make(map[string]map[string]struct{}, len(cfg.Boxes)),
+		Secrets:      make(map[string]map[string]struct{}, len(cfg.Secrets)),
+	}
+	for name := range cfg.AWS.Templates {
+		cat.AWSTemplates[name] = struct{}{}
 	}
 	for boxName, box := range cfg.Boxes {
 		accts := make(map[string]struct{}, len(box.Accounts))
@@ -370,24 +377,27 @@ func generateSecretToken() (plain string, hash [32]byte, err error) {
 	return plain, sha256.Sum256([]byte(plain)), nil
 }
 
-func (c *memoryCore) mintGrantTokenLocked(g *grantState, secretName, destination string) (IssuedToken, error) {
+func (c *memoryCore) mintGrantTokenLocked(g *grantState, pair grants.Pair) (IssuedToken, error) {
 	plain, hash, err := generateSecretToken()
 	if err != nil {
 		return IssuedToken{}, err
 	}
-	c.tokensByHash[hash] = &tokenRecord{
+	rec := &tokenRecord{
 		hash:        hash,
 		sessionID:   g.sessionID,
 		grantID:     g.id,
-		secretName:  secretName,
-		destination: destination,
+		secretName:  pair.Target.Secret,
+		destination: pair.Target.Destination,
 	}
+	token := IssuedToken{Secret: rec.secretName, Destination: rec.destination, Token: plain}
+	if pair.Permission == aws.Permission {
+		rec.awsLease = aws.NewLease(pair.Target.AWS)
+		token.Destination = aws.Endpoint + pair.Target.AWS.Template
+		token.AWSTarget = pair.Target.AWS.String()
+	}
+	c.tokensByHash[hash] = rec
 	g.tokenHashes = append(g.tokenHashes, hash)
-	return IssuedToken{
-		Secret:      secretName,
-		Destination: destination,
-		Token:       plain,
-	}, nil
+	return token, nil
 }
 
 func (c *memoryCore) dropGrantTokensLocked(g *grantState) {
@@ -1023,6 +1033,7 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 		RepoPolicies:     repoPolicies,
 		Boxes:            boxes,
 		Secrets:          secrets,
+		AWSTemplates:     c.cfg.AWS.DescribeTemplates(),
 		ApprovalFree:     c.cfg.ApprovalFreeRules(),
 		SigningPublicKey: c.signingPubKey,
 		Lifetimes: LifetimesCapability{
@@ -1229,8 +1240,8 @@ func (c *memoryCore) RequestAccess(_ context.Context, req RequestAccessInput) (*
 				cancel:           gCancel,
 			}
 			for _, p := range bucket.pairs {
-				if p.Permission == grants.PermTokenUse {
-					tok, tokErr := c.mintGrantTokenLocked(g, p.Target.Secret, p.Target.Destination)
+				if p.Permission == grants.PermTokenUse || p.Permission == aws.Permission {
+					tok, tokErr := c.mintGrantTokenLocked(g, p)
 					if tokErr != nil {
 						c.dropGrantTokensLocked(g)
 						return nil, tokErr
@@ -1560,11 +1571,10 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		c.scheduleLeaseRefreshLocked(g, now)
 		c.scheduleGrantExpiryLocked(g, now)
 		for _, p := range bucket.pairs {
-			if p.Permission == grants.PermTokenUse {
+			if p.Permission == grants.PermTokenUse || p.Permission == aws.Permission {
 				pr.approvedTokenPairs = append(pr.approvedTokenPairs, approvedTokenPair{
-					grantID:     grantID,
-					secretName:  p.Target.Secret,
-					destination: p.Target.Destination,
+					grantID: grantID,
+					pair:    p,
 				})
 			}
 		}
@@ -1733,7 +1743,7 @@ func (c *memoryCore) issueApprovedTokensLocked(s *sessionState, pr *pendingReque
 		if !ok || !c.isGrantLiveLocked(g, now) {
 			continue
 		}
-		tok, err := c.mintGrantTokenLocked(g, ap.secretName, ap.destination)
+		tok, err := c.mintGrantTokenLocked(g, ap.pair)
 		if err != nil {
 			return nil, err
 		}
@@ -2007,7 +2017,7 @@ func (c *memoryCore) AuthorizeToken(_ context.Context, rawToken, requestedDest s
 	defer c.mu.Unlock()
 
 	rec, ok := c.tokensByHash[hash]
-	if !ok {
+	if !ok || rec.awsLease != nil {
 		return nil, ErrInvalidToken
 	}
 	meta := &TokenAuthResult{

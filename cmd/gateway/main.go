@@ -21,6 +21,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/gitgw"
@@ -559,6 +560,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 	agentMux := http.NewServeMux()
 	agentMux.Handle("/mcp", mcpserver.NewHTTPHandler(svc, log))
 	agentMux.Handle("/fwd/", tokenProxyHandler)
+	agentMux.HandleFunc(aws.Endpoint, svc.ServeAWSCredentials)
 	// TODO(phase-2): mount commit signing (§7) and git transport (§6.2).
 	agentSrv := &http.Server{
 		Handler:           agentMux,

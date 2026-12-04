@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
@@ -154,16 +155,17 @@ type LifetimesCapability struct {
 
 // CapabilitiesResult is the inventory returned by the MCP capabilities() tool (§5.1a).
 type CapabilitiesResult struct {
-	Permissions      []PermissionCapability `json:"permissions"`
-	GitHubScope      string                 `json:"github_scope"`
-	RepoPolicies     []RepoPolicyCapability `json:"repo_policies"`
-	Boxes            []BoxCapability        `json:"boxes"`
-	Secrets          []SecretCapability     `json:"secrets"`
-	ApprovalFree     []string               `json:"approval_free,omitempty"`
-	SigningPublicKey string                 `json:"signing_public_key,omitempty"`
-	Lifetimes        LifetimesCapability    `json:"lifetimes"`
-	BranchPrefix     string                 `json:"branch_prefix,omitempty"`
-	LiveGrants       []GrantView            `json:"live_grants,omitempty"`
+	Permissions      []PermissionCapability    `json:"permissions"`
+	GitHubScope      string                    `json:"github_scope"`
+	RepoPolicies     []RepoPolicyCapability    `json:"repo_policies"`
+	Boxes            []BoxCapability           `json:"boxes"`
+	AWSTemplates     []aws.TemplateDescription `json:"aws_templates,omitempty"`
+	Secrets          []SecretCapability        `json:"secrets"`
+	ApprovalFree     []string                  `json:"approval_free,omitempty"`
+	SigningPublicKey string                    `json:"signing_public_key,omitempty"`
+	Lifetimes        LifetimesCapability       `json:"lifetimes"`
+	BranchPrefix     string                    `json:"branch_prefix,omitempty"`
+	LiveGrants       []GrantView               `json:"live_grants,omitempty"`
 }
 
 // PairInput is an unparsed (permission, target) pair submitted by an agent.
@@ -191,10 +193,11 @@ const (
 	RequestExpired  RequestState = "expired"
 )
 
-// IssuedToken is a one-time tokenized secret handle returned to an agent when
-// a token:use pair is granted (§6a). The gateway stores only its SHA-256 hash.
+// IssuedToken is a grant token shown once to the agent. The gateway stores only
+// its SHA-256 hash.
 type IssuedToken struct {
-	Secret      string `json:"secret"`
+	AWSTarget   string `json:"aws_target,omitempty"`
+	Secret      string `json:"secret,omitempty"`
 	Destination string `json:"destination"`
 	Token       string `json:"token"`
 }

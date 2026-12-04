@@ -14,6 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/docs"
@@ -67,6 +68,7 @@ type CapabilitiesOutput struct {
 	GitHubScope      string                             `json:"github_scope"`
 	RepoPolicies     []credservice.RepoPolicyCapability `json:"repo_policies"`
 	Boxes            []credservice.BoxCapability        `json:"boxes"`
+	AWSTemplates     []aws.TemplateDescription          `json:"aws_templates,omitempty"`
 	Secrets          []credservice.SecretCapability     `json:"secrets"`
 	ApprovalFree     []string                           `json:"approval_free,omitempty"`
 	SigningPublicKey string                             `json:"signing_public_key,omitempty"`
@@ -77,8 +79,8 @@ type CapabilitiesOutput struct {
 
 // PairArg is one (permission, target) pair passed to request_access.
 type PairArg struct {
-	Permission string `json:"permission" jsonschema:"Gateway permission name, e.g. github:read, github:write, github:pr, sign:commit, token:use, ssh:<box>:<account>"`
-	Target     string `json:"target,omitempty" jsonschema:"Target in canonical form: owner/name, owner/name@branch, owner/name#123, box name, https://host[:port], or empty for sign:commit"`
+	Permission string `json:"permission" jsonschema:"Gateway permission name, e.g. github:read, github:write, github:pr, sign:commit, token:use, aws:assume, ssh:<box>:<account>"`
+	Target     string `json:"target,omitempty" jsonschema:"Target in canonical form: owner/name, owner/name@branch, owner/name#123, box name, https://host[:port], AWS template optionally followed by @ and an exact ARN, or empty for sign:commit"`
 }
 
 // RequestAccessArgs are the input arguments to the request_access tool (§5.2).
@@ -89,10 +91,10 @@ type RequestAccessArgs struct {
 	Refresh    *bool     `json:"refresh,omitempty" jsonschema:"Include gateway:refresh so the grant can be renewed within its refresh window (default true)"`
 }
 
-// IssuedTokenOutput is a one-time tokenized secret handle returned to an agent
-// when a token:use pair is granted (§6a).
+// IssuedTokenOutput is a grant token shown once to the agent.
 type IssuedTokenOutput struct {
-	Secret      string `json:"secret"`
+	AWSTarget   string `json:"aws_target,omitempty"`
+	Secret      string `json:"secret,omitempty"`
 	Destination string `json:"destination"`
 	Token       string `json:"token"`
 }
@@ -164,7 +166,7 @@ type SSHCertificateOutput struct {
 
 // DocsArgs selects a documentation topic.
 type DocsArgs struct {
-	Topic string `json:"topic,omitempty" jsonschema:"Documentation topic: index, setup, tools, permissions, flow, errors, limits, secret:<name>, or box:<name>"`
+	Topic string `json:"topic,omitempty" jsonschema:"Documentation topic: index, setup, tools, permissions, flow, errors, limits, secret:<name>, box:<name>, or aws:<template>"`
 }
 
 // DocsOutput returns documentation text.
@@ -272,6 +274,7 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 			RepoPolicies:     res.RepoPolicies,
 			Boxes:            res.Boxes,
 			Secrets:          res.Secrets,
+			AWSTemplates:     res.AWSTemplates,
 			ApprovalFree:     res.ApprovalFree,
 			SigningPublicKey: res.SigningPublicKey,
 			Lifetimes:        res.Lifetimes,
@@ -440,7 +443,7 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "docs",
-		Description: "Read gateway documentation for a topic (index, setup, tools, permissions, flow, errors, limits, secret:<name>, or box:<name>). Requires no session key or grant.",
+		Description: "Read gateway documentation for a topic (index, setup, tools, permissions, flow, errors, limits, secret:<name>, box:<name>, or aws:<template>). Requires no session key or grant.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in DocsArgs) (*mcp.CallToolResult, DocsOutput, error) {
 		if svc.IsLocked() {
 			return nil, DocsOutput{}, credservice.ErrLocked
@@ -644,7 +647,7 @@ func renderRequestResult(res *credservice.RequestAccessResult) string {
 			fmt.Fprintf(&b, "session_key (save to .gw/session; shown once): %s\n", res.SessionKey)
 		}
 		for _, tok := range res.Tokens {
-			fmt.Fprintf(&b, "token (%s@%s; shown once): %s\n", tok.Secret, tok.Destination, tok.Token)
+			writeIssuedToken(&b, tok)
 		}
 		return strings.TrimRight(b.String(), "\n")
 	}
@@ -653,7 +656,7 @@ func renderRequestResult(res *credservice.RequestAccessResult) string {
 		fmt.Fprintf(&b, "Granted immediately (no approval required): %s\n", strings.Join(formatPairs(res.AutoGrantedPairs), ", "))
 	}
 	for _, tok := range res.Tokens {
-		fmt.Fprintf(&b, "token (%s@%s; shown once): %s\n", tok.Secret, tok.Destination, tok.Token)
+		writeIssuedToken(&b, tok)
 	}
 	fmt.Fprintf(&b, "Ask the owner to approve this request: %s\n", res.ApproveURL)
 	fmt.Fprintf(&b, "request_id: %s\n", res.RequestID)
@@ -662,6 +665,14 @@ func renderRequestResult(res *credservice.RequestAccessResult) string {
 		fmt.Fprintf(&b, "session_key (save to .gw/session; shown once): %s\n", res.SessionKey)
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+func writeIssuedToken(b *strings.Builder, token credservice.IssuedToken) {
+	if token.AWSTarget != "" {
+		fmt.Fprintf(b, "token (%s %s, %s; shown once): %s\n", aws.Permission, token.AWSTarget, token.Destination, token.Token)
+		return
+	}
+	fmt.Fprintf(b, "token (%s@%s; shown once): %s\n", token.Secret, token.Destination, token.Token)
 }
 
 func renderCapabilities(out CapabilitiesOutput) string {
@@ -710,6 +721,13 @@ func renderCapabilities(out CapabilitiesOutput) string {
 			writeIndentedDescription(&b, sec.Description, "    ")
 		}
 	}
+	if len(out.AWSTemplates) > 0 {
+		b.WriteString("\nAWS role templates:\n")
+		for _, template := range out.AWSTemplates {
+			fmt.Fprintf(&b, "  - %s %s (docs: aws:%s)\n", aws.Permission, template.Name, template.Name)
+			writeIndentedDescription(&b, template.Description, "    ")
+		}
+	}
 	if out.SigningPublicKey != "" {
 		fmt.Fprintf(&b, "\nCommit signing public key:\n  %s\n", out.SigningPublicKey)
 	}
@@ -747,8 +765,9 @@ func docsCatalogFromCapabilities(caps *credservice.CapabilitiesResult) docs.Cata
 		return docs.Catalog{}
 	}
 	cat := docs.Catalog{
-		Secrets: make([]docs.SecretDoc, len(caps.Secrets)),
-		Boxes:   make([]docs.BoxDoc, len(caps.Boxes)),
+		AWSTemplates: caps.AWSTemplates,
+		Secrets:      make([]docs.SecretDoc, len(caps.Secrets)),
+		Boxes:        make([]docs.BoxDoc, len(caps.Boxes)),
 	}
 	for i, sec := range caps.Secrets {
 		cat.Secrets[i] = docs.SecretDoc{
@@ -783,6 +802,7 @@ func formatIssuedTokens(tokens []credservice.IssuedToken) []IssuedTokenOutput {
 	out := make([]IssuedTokenOutput, len(tokens))
 	for i, t := range tokens {
 		out[i] = IssuedTokenOutput{
+			AWSTarget:   t.AWSTarget,
 			Secret:      t.Secret,
 			Destination: t.Destination,
 			Token:       t.Token,

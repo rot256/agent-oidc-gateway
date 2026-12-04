@@ -20,6 +20,7 @@ import (
 	"go.yaml.in/yaml/v3"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
@@ -38,6 +39,7 @@ type Config struct {
 	GitHub           GitHubConfig                `yaml:"github"`
 	Signing          SigningConfig               `yaml:"signing,omitempty"`
 	Boxes            map[string]BoxConfig        `yaml:"boxes"`
+	AWS              aws.Config                  `yaml:"aws,omitempty"`
 	Secrets          map[string]SecretConfig     `yaml:"secrets"`
 	Limits           LimitsConfig                `yaml:"limits"`
 	LoadedAt         time.Time                   `yaml:"-"`
@@ -540,6 +542,9 @@ func (c *Config) Validate() error {
 	}
 	if c.IDP.EffectiveUsernameClaim() != "sub" && !c.IDP.UsernameClaimUnique {
 		return fmt.Errorf("config: idp.username_claim %q requires idp.username_claim_unique: true", c.IDP.EffectiveUsernameClaim())
+	}
+	if err := c.AWS.Validate(); err != nil {
+		return err
 	}
 	if err := c.validateACL(); err != nil {
 		return err

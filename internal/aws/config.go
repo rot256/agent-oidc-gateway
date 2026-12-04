@@ -1,0 +1,81 @@
+package aws
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+)
+
+const (
+	Permission         = "aws:assume"
+	Endpoint           = "/aws/creds/"
+	minDurationSeconds = 900
+	// The default credential chain may use a role, which limits chaining to an hour.
+	maxDurationSeconds = 3600
+)
+
+type Config struct {
+	Region          string              `yaml:"region,omitempty"`
+	AccessKeyID     string              `yaml:"access_key_id,omitempty"`
+	SecretAccessKey string              `yaml:"secret_access_key,omitempty"`
+	Templates       map[string]Template `yaml:"templates,omitempty"`
+}
+
+type Template struct {
+	RoleARN            string   `yaml:"role_arn"`
+	ExternalID         string   `yaml:"external_id,omitempty"`
+	SessionPolicy      string   `yaml:"session_policy"`
+	AllowedRegions     []string `yaml:"allowed_regions,omitempty"`
+	MaxDurationSeconds int      `yaml:"max_duration_seconds,omitempty"`
+	Description        string   `yaml:"description,omitempty"`
+}
+
+var roleARN = regexp.MustCompile(`^arn:[a-z0-9-]+:iam::[0-9]{12}:role/[A-Za-z0-9_+=,.@/-]+$`)
+
+func (c Config) Validate() error {
+	if (c.AccessKeyID == "") != (c.SecretAccessKey == "") {
+		return fmt.Errorf("aws: set both access_key_id and secret_access_key or leave both unset")
+	}
+	for name, template := range c.Templates {
+		if !templateName.MatchString(name) {
+			return fmt.Errorf("aws: invalid template name %q", name)
+		}
+		if !roleARN.MatchString(template.RoleARN) {
+			return fmt.Errorf("aws: template %q requires an IAM role ARN", name)
+		}
+		if template.MaxDurationSeconds != 0 &&
+			(template.MaxDurationSeconds < minDurationSeconds || template.MaxDurationSeconds > maxDurationSeconds) {
+			return fmt.Errorf("aws: template %q max_duration_seconds must be between %d and %d", name, minDurationSeconds, maxDurationSeconds)
+		}
+		if _, err := parsePolicy(template.SessionPolicy); err != nil {
+			return fmt.Errorf("aws: template %q: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func (t Template) durationLimit() int {
+	if t.MaxDurationSeconds == 0 {
+		return minDurationSeconds
+	}
+	return t.MaxDurationSeconds
+}
+
+// TemplateDescription is the public inventory of a role template.
+type TemplateDescription struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+func (c Config) DescribeTemplates() []TemplateDescription {
+	names := make([]string, 0, len(c.Templates))
+	for name := range c.Templates {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	out := make([]TemplateDescription, 0, len(names))
+	for _, name := range names {
+		out = append(out, TemplateDescription{Name: name, Description: c.Templates[name].Description})
+	}
+	return out
+}
