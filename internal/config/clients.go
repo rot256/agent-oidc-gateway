@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -74,18 +73,7 @@ func validateClientName(name string) error {
 }
 
 func (c *Config) validateClients() error {
-	if len(c.Clients) == 0 {
-		return errors.New("config: clients must configure at least one client")
-	}
-	names := make([]string, 0, len(c.Clients))
-	for name := range c.Clients {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-
-	seenHashes := make(map[[32]byte]string, len(c.Clients))
-	for _, name := range names {
-		client := c.Clients[name]
+	for name, client := range c.Clients {
 		if err := validateClientName(name); err != nil {
 			return fmt.Errorf("config: clients: %w", err)
 		}
@@ -93,10 +81,6 @@ func (c *Config) validateClients() error {
 		if err != nil {
 			return fmt.Errorf("config: clients.%s: %w", name, err)
 		}
-		if prev, dup := seenHashes[digest]; dup {
-			return fmt.Errorf("config: clients.%s: duplicate token_hash (already used by %q)", name, prev)
-		}
-		seenHashes[digest] = name
 		client.digest = digest
 		client.parsed = true
 		c.Clients[name] = client

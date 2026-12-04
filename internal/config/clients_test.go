@@ -79,14 +79,13 @@ func TestParseStrict_ClientTokenHashValidation(t *testing.T) {
 	sampleHash := HashClientToken("gwc_sample_config_test_token_0123456789")
 	baseNoClients := strings.Replace(base, "clients:\n  claude:\n    token_hash: \""+sampleHash+"\"\n", "", 1)
 
-	// Missing clients block is refused at startup.
-	if _, err := ParseStrict([]byte(baseNoClients)); err == nil || !strings.Contains(err.Error(), "at least one client") {
-		t.Fatalf("expected missing clients error, got %v", err)
+	// Missing or empty clients is accepted at startup (every /mcp request gets 401).
+	cfgEmpty, err := ParseStrict([]byte(baseNoClients))
+	if err != nil {
+		t.Fatalf("ParseStrict without clients: %v", err)
 	}
-
-	// Empty clients map is refused at startup.
-	if _, err := ParseStrict([]byte(baseNoClients + "\nclients: {}\n")); err == nil || !strings.Contains(err.Error(), "at least one client") {
-		t.Fatalf("expected empty clients error, got %v", err)
+	if _, ok := cfgEmpty.AuthenticateClient("gwc_test_token_value_1234567890"); ok {
+		t.Fatalf("AuthenticateClient with no configured clients should fail")
 	}
 
 	goodHash := HashClientToken("gwc_test_token_value_1234567890")
@@ -97,12 +96,6 @@ func TestParseStrict_ClientTokenHashValidation(t *testing.T) {
 	}
 	if name, ok := cfg.AuthenticateClient("gwc_test_token_value_1234567890"); !ok || name != "claude" {
 		t.Fatalf("AuthenticateClient after ParseStrict = (%q, %v)", name, ok)
-	}
-
-	// Duplicate token_hash across two clients is refused at startup.
-	withDup := baseNoClients + "\nclients:\n  claude:\n    token_hash: \"" + goodHash + "\"\n  codex:\n    token_hash: \"" + goodHash + "\"\n"
-	if _, err := ParseStrict([]byte(withDup)); err == nil || !strings.Contains(err.Error(), "duplicate token_hash") {
-		t.Fatalf("expected duplicate token_hash error, got %v", err)
 	}
 
 	withUnknownPrefix := baseNoClients + "\nclients:\n  claude:\n    token_hash: \"sha512:" + strings.Repeat("a", 64) + "\"\n"
