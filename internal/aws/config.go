@@ -1,9 +1,11 @@
 package aws
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 )
 
 const (
@@ -47,8 +49,8 @@ func (c Config) Validate() error {
 			(template.MaxDurationSeconds < minDurationSeconds || template.MaxDurationSeconds > maxDurationSeconds) {
 			return fmt.Errorf("aws: template %q max_duration_seconds must be between %d and %d", name, minDurationSeconds, maxDurationSeconds)
 		}
-		if _, err := parsePolicy(template.SessionPolicy); err != nil {
-			return fmt.Errorf("aws: template %q: %w", name, err)
+		if !strings.HasPrefix(strings.TrimSpace(template.SessionPolicy), "{") || !json.Valid([]byte(template.SessionPolicy)) {
+			return fmt.Errorf("aws: template %q session_policy must be a JSON object", name)
 		}
 	}
 	return nil

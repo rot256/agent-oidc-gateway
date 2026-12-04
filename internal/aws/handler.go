@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,14 +22,18 @@ import (
 const (
 	refreshBefore   = 30 * time.Second
 	maxScopeSeconds = 900
+	initialBackoff  = 5 * time.Second
+	maxBackoff      = time.Minute
 )
 
 // Lease stores AWS credentials for one grant target. The gateway drops it with
 // the grant's token. Its gate lets concurrent requests share a refresh.
 type Lease struct {
-	Target Target
-	gate   chan struct{}
-	cached response
+	Target     Target
+	gate       chan struct{}
+	cached     response
+	retryAfter time.Time
+	backoff    time.Duration
 }
 
 func NewLease(target Target) *Lease {
@@ -110,12 +115,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := h.now()
-	result := grant.Lease.cached
-	remaining := grant.ExpiresAt.Truncate(time.Second).Sub(now)
-	if result.Expiration.Sub(now) <= refreshBefore && remaining >= minDurationSeconds*time.Second {
+	lease := grant.Lease
+	if lease.cached.Expiration.Sub(now) <= refreshBefore && !now.Before(lease.retryAfter) {
 		if refreshed, issued := h.issue(ctx, grant); issued {
-			result = refreshed
-			grant.Lease.cached = refreshed
+			lease.cached = refreshed
+			lease.retryAfter = time.Time{}
+			lease.backoff = 0
+		} else {
+			lease.backoff = min(maxBackoff, max(initialBackoff, lease.backoff*2))
+			lease.retryAfter = h.now().Add(lease.backoff)
 		}
 	}
 
@@ -125,8 +133,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "AWS grant required", http.StatusForbidden)
 		return
 	}
-	if !h.now().Before(result.Expiration) || result.Expiration.After(current.ExpiresAt) {
-		http.Error(w, "AWS credentials unavailable", http.StatusServiceUnavailable)
+	result := lease.cached
+	if now := h.now(); !now.Before(result.Expiration) {
+		if remaining := lease.retryAfter.Sub(now); remaining > 0 {
+			w.Header().Set("Retry-After", strconv.FormatInt(int64((remaining+time.Second-1)/time.Second), 10))
+		}
+		http.Error(w, "AWS credential issuance failed; retry later", http.StatusServiceUnavailable)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -172,26 +184,14 @@ func (h *Handler) issue(ctx context.Context, grant Authorization) (response, boo
 		return response{}, false
 	}
 
-	expiry := grant.ExpiresAt.UTC().Truncate(time.Second)
-	parentPolicy, err := sessionPolicy(template, target, expiry, true)
-	if err != nil {
-		return fail("assume_role_policy")
-	}
-	scopePolicy, err := sessionPolicy(template, target, expiry, false)
-	if err != nil {
-		return fail("scope_down_policy")
-	}
 	client, err := h.stsClient(ctx)
 	if err != nil {
 		return fail("load_config")
 	}
-	duration := min(template.durationLimit(), int(expiry.Sub(h.now())/time.Second))
-	if duration < minDurationSeconds {
-		return fail("grant_lifetime")
-	}
+	duration := min(template.durationLimit(), max(minDurationSeconds, int(grant.ExpiresAt.Sub(h.now())/time.Second)))
 	input := &sts.AssumeRoleInput{
 		RoleArn: sdk.String(template.RoleARN), RoleSessionName: sdk.String(name),
-		SourceIdentity: sdk.String(source), Policy: sdk.String(parentPolicy),
+		SourceIdentity: sdk.String(source), Policy: sdk.String(template.SessionPolicy),
 		DurationSeconds: sdk.Int32(int32(duration)),
 	}
 	if template.ExternalID != "" {
@@ -202,21 +202,24 @@ func (h *Handler) issue(ctx context.Context, grant Authorization) (response, boo
 		return fail("assume_role")
 	}
 
-	// Leave room for transmission and clock skew when STS checks remaining
-	// parent lifetime. Both policies also enforce the absolute grant deadline.
-	bound := minTime(*parent.Credentials.Expiration, expiry)
+	// The session policy alone cannot limit some same-account resource policies.
+	// Reapply the verbatim template as a scope-down layer before adding the
+	// grant's restrictions. Each GetScopedCredentials call accepts one policy.
+	base, err := scopeCredentials(ctx, client, parent.Credentials, template.SessionPolicy, nil)
+	if err != nil || !validCredentials(base.Credentials) {
+		return fail("scope_template")
+	}
+
+	// Leave room for STS to check the remaining lifetime of its input.
+	bound := minTime(*parent.Credentials.Expiration, *base.Credentials.Expiration)
 	duration = min(maxScopeSeconds, int((bound.Sub(h.now())-5*time.Second)/time.Second))
 	if duration < 1 {
 		return fail("parent_lifetime")
 	}
-	child, err := client.GetScopedCredentials(ctx, &sts.GetScopedCredentialsInput{
-		Policy: sdk.String(scopePolicy), DurationSeconds: sdk.Int32(int32(duration)),
-	}, func(o *sts.Options) {
-		o.Credentials = credentials.NewStaticCredentialsProvider(sdk.ToString(parent.Credentials.AccessKeyId),
-			sdk.ToString(parent.Credentials.SecretAccessKey), sdk.ToString(parent.Credentials.SessionToken))
-	})
+	child, err := scopeCredentials(ctx, client, base.Credentials,
+		grantPolicy(template, target, grant.ExpiresAt.Truncate(time.Second)), sdk.Int32(int32(duration)))
 	if err != nil || !validCredentials(child.Credentials) {
-		return fail("get_scoped_credentials")
+		return fail("scope_grant")
 	}
 	if ctx.Err() != nil || grant.Context.Err() != nil {
 		return response{}, false
@@ -231,6 +234,15 @@ func (h *Handler) issue(ctx context.Context, grant Authorization) (response, boo
 		"assume_role_session_utilization", sdk.ToInt32(parent.SessionTokenUtilization),
 		"scoped_session_utilization", sdk.ToInt32(child.SessionTokenUtilization))...)
 	return result, true
+}
+
+func scopeCredentials(ctx context.Context, client *sts.Client, input *types.Credentials, policy string, duration *int32) (*sts.GetScopedCredentialsOutput, error) {
+	return client.GetScopedCredentials(ctx, &sts.GetScopedCredentialsInput{
+		Policy: sdk.String(policy), DurationSeconds: duration,
+	}, func(o *sts.Options) {
+		o.Credentials = credentials.NewStaticCredentialsProvider(sdk.ToString(input.AccessKeyId),
+			sdk.ToString(input.SecretAccessKey), sdk.ToString(input.SessionToken))
+	})
 }
 
 func validCredentials(c *types.Credentials) bool {

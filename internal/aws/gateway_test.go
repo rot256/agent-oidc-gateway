@@ -30,7 +30,14 @@ import (
 const (
 	testAWSRole     = "arn:aws:iam::123456789012:role/example-role"
 	testAWSResource = "arn:aws:s3:::example-bucket/report.txt"
-	testAWSPolicy   = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::example-bucket/*","Condition":{"Bool":{"aws:SecureTransport":"true"}}}]}`
+	testAWSPolicy   = `{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::example-bucket/*","Condition":{"Bool":{"aws:SecureTransport":"true"}}},
+    {"Effect":"Allow","Action":"sts:GetScopedCredentials","Resource":"*"}
+  ]
+}
+`
 )
 
 func TestAWSGrantCredentials(t *testing.T) {
@@ -46,6 +53,7 @@ func TestAWSGrantCredentials(t *testing.T) {
 	}
 	calls := make(chan call, 32)
 	var block atomic.Bool
+	var parentDuration atomic.Int64
 	started := make(chan struct{})
 	unblock := make(chan struct{})
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -56,9 +64,13 @@ func TestAWSGrantCredentials(t *testing.T) {
 		}
 		calls <- call{r.Form, r.Header.Get("Authorization"), r.Header.Get("X-Amz-Security-Token")}
 		action := r.Form.Get("Action")
-		duration, err := strconv.Atoi(r.Form.Get("DurationSeconds"))
-		if err != nil {
-			t.Errorf("parse STS duration: %v", err)
+		duration := int(parentDuration.Load())
+		if raw := r.Form.Get("DurationSeconds"); raw != "" {
+			var err error
+			duration, err = strconv.Atoi(raw)
+			if err != nil {
+				t.Errorf("parse STS duration: %v", err)
+			}
 		}
 		if action == "AssumeRole" && block.Load() {
 			close(started)
@@ -73,8 +85,12 @@ func TestAWSGrantCredentials(t *testing.T) {
 		switch action {
 		case "AssumeRole":
 			key = "parent"
+			parentDuration.Store(int64(duration))
 		case "GetScopedCredentials":
 			key = "scoped"
+			if r.Form.Get("DurationSeconds") == "" {
+				key = "base"
+			}
 		default:
 			t.Errorf("unexpected STS operation %q", action)
 			http.Error(w, "bad request", http.StatusBadRequest)
@@ -241,7 +257,7 @@ func TestAWSGrantCredentials(t *testing.T) {
 		t.Fatalf("container credentials: %v", err)
 	}
 
-	parent, child := nextCall(), nextCall()
+	parent, base, child := nextCall(), nextCall(), nextCall()
 	sourceIdentity := "gateway-" + grantA
 	wantParams := map[string]string{
 		"Action": "AssumeRole", "RoleArn": testAWSRole,
@@ -254,17 +270,16 @@ func TestAWSGrantCredentials(t *testing.T) {
 		}
 	}
 	if !strings.Contains(parent.auth, "Credential=example-gateway-key/") ||
+		base.form.Get("Action") != "GetScopedCredentials" || base.form.Get("DurationSeconds") != "" ||
+		!strings.Contains(base.auth, "Credential=parent-access-key/") || base.token != "parent-session-token" ||
 		child.form.Get("Action") != "GetScopedCredentials" || child.form.Get("DurationSeconds") != "900" ||
-		!strings.Contains(child.auth, "Credential=parent-access-key/") || child.token != "parent-session-token" {
+		!strings.Contains(child.auth, "Credential=base-access-key/") || child.token != "base-session-token" {
 		t.Fatal("unexpected STS authentication or scope-down duration")
 	}
-	for _, policy := range []string{parent.form.Get("Policy"), child.form.Get("Policy")} {
-		assertNarrowAWSPolicy(t, policy, start.Add(40*time.Minute))
+	if parent.form.Get("Policy") != testAWSPolicy || base.form.Get("Policy") != testAWSPolicy {
+		t.Fatal("template policy changed on its way to STS")
 	}
-	if !strings.Contains(parent.form.Get("Policy"), `"Effect":"Allow","Action":"sts:GetScopedCredentials"`) ||
-		!strings.Contains(child.form.Get("Policy"), `"Effect":"Deny","Action":"sts:*"`) {
-		t.Fatal("scope-down action must be allowed only on the parent")
-	}
+	assertNarrowAWSPolicy(t, child.form.Get("Policy"), start.Add(40*time.Minute))
 
 	cached := assertStatus(path, "Bearer "+tokenA.Token, http.StatusOK)
 	if cached.Header().Get("Cache-Control") != "no-store" || len(calls) != 0 {
@@ -274,10 +289,12 @@ func TestAWSGrantCredentials(t *testing.T) {
 	assertStatus(path, tokenA.Token, http.StatusOK)
 	_ = nextCall() // Refresh uses another AssumeRole.
 	_ = nextCall()
+	_ = nextCall()
 	assertStatus(tokenB.Destination, tokenB.Token, http.StatusOK)
 	if got := nextCall().form.Get("DurationSeconds"); got != "1520" {
 		t.Errorf("AssumeRole should be bounded by remaining grant lifetime: %s", got)
 	}
+	_ = nextCall()
 	_ = nextCall()
 	if err := mgr.RevokeGrant(ctx, requestA.SessionID, grantA, "approver-1", nil); err != nil {
 		t.Fatal(err)
@@ -314,19 +331,28 @@ func TestAWSGrantCredentials(t *testing.T) {
 		t.Fatal("concurrent requests made more than one AssumeRole call")
 	}
 
-	seconds.Store(1501)
-	assertStatus(path, lateToken.Token, http.StatusServiceUnavailable)
-	if len(calls) != 0 {
-		t.Fatal("late request tried to assume a role with less than 15 minutes remaining")
+	block.Store(false)
+	for _, elapsed := range []int64{1500, 2399} {
+		seconds.Store(elapsed)
+		assertStatus(path, lateToken.Token, http.StatusOK)
+		if got := nextCall().form.Get("DurationSeconds"); got != "900" {
+			t.Errorf("AssumeRole at %ds elapsed used duration %s, want 900", elapsed, got)
+		}
+		_ = nextCall()
+		scope := nextCall()
+		assertNarrowAWSPolicy(t, scope.form.Get("Policy"), start.Add(40*time.Minute))
 	}
 	seconds.Store(2401)
+	assertStatus(path, lateToken.Token, http.StatusForbidden)
 	assertStatus(tokenB.Destination, tokenB.Token, http.StatusForbidden)
+
 	if grantB == grantA {
 		t.Fatal("sessions should have different AWS grants")
 	}
 	for _, value := range []string{tokenA.Token, tokenB.Token, tokenC.Token, lateToken.Token,
 		"example-gateway-key", "example-gateway-secret", "example-external-id",
 		"parent-access-key", "parent-secret-key", "parent-session-token",
+		"base-access-key", "base-secret-key", "base-session-token",
 		"scoped-access-key", "scoped-secret-key", "scoped-session-token"} {
 		if strings.Contains(audit.String(), value) {
 			t.Fatal("AWS key material leaked to the audit log")
@@ -347,10 +373,10 @@ func assertNarrowAWSPolicy(t *testing.T, policy string, expiry time.Time) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`"Action":"s3:GetObject"`, `"Resource":"arn:aws:s3:::example-bucket/*"`,
-		`"aws:SecureTransport":"true"`, `"NotResource":"` + testAWSResource + `"`,
+		`{"Effect":"Deny","Action":"sts:*","Resource":"*"}`,
+		`"NotResource":"` + testAWSResource + `"`,
 		`"StringNotEquals":{"aws:RequestedRegion":["us-east-1"]}`,
-		`"DateGreaterThanEquals":{"aws:CurrentTime":"` + expiry.Format(time.RFC3339) + `"}`,
+		`"DateGreaterThanEquals":{"aws:CurrentTime":["` + expiry.Format(time.RFC3339) + `"]}`,
 	} {
 		if !strings.Contains(policy, want) {
 			t.Errorf("missing policy restriction %s in %s", want, policy)

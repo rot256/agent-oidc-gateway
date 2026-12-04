@@ -323,7 +323,7 @@ aws:
       allowed_regions: [us-east-1]
       description: Read objects from the example bucket.
       session_policy: |
-        {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::example-bucket/*"}]}
+        {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::example-bucket/*"},{"Effect":"Allow","Action":"sts:GetScopedCredentials","Resource":"*"}]}
 
 # Operational resource limits.
 limits:
