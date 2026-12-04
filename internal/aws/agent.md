@@ -23,8 +23,9 @@ that ARN alone. Calls that need other ARNs or require `Resource: "*"` may fail.
 Omitting the ARN requests the whole template. Each returned token is tied to
 its approved template and scope.
 
-AWS requires at least 15 minutes of remaining grant time to open a new STS
-session. Near the end of the grant the gateway can return a still-valid cached
-credential. Once the grant ends or is revoked, the endpoint stops vending.
-Credentials already issued can work until their STS expiration or the IAM
-policy's grant deadline, whichever comes first.
+AWS requires an AssumeRole session of at least 15 minutes. The gateway can
+still issue credentials with less grant time remaining. Once the grant ends
+or is revoked, the endpoint stops vending. Delivered STS credentials last up
+to 15 minutes and their policy denies AWS actions requiring authorization
+from the grant deadline onward. Derived access, such as an open connection
+or service token, can have a separate lifetime.
