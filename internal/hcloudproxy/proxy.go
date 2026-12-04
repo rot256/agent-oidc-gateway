@@ -457,6 +457,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	redactor := tokenproxy.NewSecretRedactor(authRes.TokenValue)
+
+	// Every DNS zone response, for every method and status, is buffered and
+	// rewritten before any header is sent: TSIG keys are redacted wherever
+	// they appear and record-scoped grants get minimal zone metadata. A body
+	// that cannot be parsed is refused rather than passed through (N3).
+	if isZoneRoute(matched.Route) {
+		h.serveZoneResponse(w, resp, matched, authRes, project, redactor, func() bool {
+			return grantRevoked.Load() || h.isGrantEnded(authRes)
+		})
+		return
+	}
+
 	tokenproxy.CopySanitizedResponseHeaders(w.Header(), resp.Header)
 	if redactor.RedactHeader(w.Header()) {
 		h.logAlert("hcloud_response_secret_redacted",
@@ -481,36 +493,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	setOnRevoke(func() { _ = resp.Body.Close() })
 	defer setOnRevoke(nil)
-
-	// On GET /zones and GET /zones/{id_or_name} (200 OK), buffer and filter the
-	// JSON response to scrub secondary TSIG transfer keys and project minimal
-	// zone metadata for record-scoped DNS grants (Astra 6).
-	if resp.StatusCode == http.StatusOK &&
-		matched.Route.Method == http.MethodGet &&
-		(matched.Route.Template == "/zones" || matched.Route.Template == "/zones/{id_or_name}") {
-		rawResp, readErr := io.ReadAll(io.LimitReader(resp.Body, maxPreflightBytes+1))
-		if readErr != nil || len(rawResp) > maxPreflightBytes || grantRevoked.Load() || h.isGrantEnded(authRes) {
-			return
-		}
-		caps := summarizeGrantCapabilities(authRes.Pairs, project)
-		filtered, _ := filterZoneGetResponse(matched, caps, rawResp)
-		cleaned, hit := redactor.RedactString(string(filtered))
-		if hit {
-			h.logAlert("hcloud_response_secret_redacted",
-				"alert", true,
-				"session", authRes.SessionID,
-				"grant", authRes.GrantID,
-				"project", project,
-				"method", r.Method,
-				"route", matched.Route.Template,
-				"resource_id", matched.PrimaryID,
-				"location", "body",
-			)
-		}
-		_, _ = io.WriteString(w, cleaned)
-		_ = rc.Flush()
-		return
-	}
 
 	stream := tokenproxy.NewStreamRedactor(redactor)
 	defer stream.Clear()
@@ -614,6 +596,63 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.Header().Add(http.TrailerPrefix+k, cleaned)
 		}
 	}
+}
+
+func isZoneRoute(rt Route) bool {
+	return rt.API == APICloud && (rt.Template == "/zones" || strings.HasPrefix(rt.Template, "/zones/"))
+}
+
+func (h *Handler) serveZoneResponse(
+	w http.ResponseWriter,
+	resp *http.Response,
+	matched *MatchedRoute,
+	authRes *credservice.HetznerAuthResult,
+	project string,
+	redactor *tokenproxy.SecretRedactor,
+	ended func() bool,
+) {
+	rawResp, readErr := io.ReadAll(io.LimitReader(resp.Body, maxPreflightBytes+1))
+	if ended() {
+		h.logDecision(authRes.SessionID, authRes.GrantID, project, matched.Route.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
+		http.Error(w, "access denied", http.StatusForbidden)
+		return
+	}
+	caps := summarizeGrantCapabilities(authRes.Pairs, project)
+	var filtered []byte
+	err := readErr
+	if err == nil && len(rawResp) > maxPreflightBytes {
+		err = errors.New("zone response too large")
+	}
+	if err == nil {
+		filtered, err = filterZoneResponse(matched, caps, rawResp)
+	}
+	if err != nil {
+		h.logDecision(authRes.SessionID, authRes.GrantID, project, matched.Route.Method, matched.Route.Template, matched.PrimaryID, "deny", "invalid_zone_response", http.StatusBadGateway)
+		http.Error(w, "upstream returned an invalid zone response", http.StatusBadGateway)
+		return
+	}
+	cleaned, hit := redactor.RedactString(string(filtered))
+	tokenproxy.CopySanitizedResponseHeaders(w.Header(), resp.Header)
+	headerHit := redactor.RedactHeader(w.Header())
+	if hit || headerHit {
+		location := "body"
+		if headerHit {
+			location = "headers"
+		}
+		h.logAlert("hcloud_response_secret_redacted",
+			"alert", true,
+			"session", authRes.SessionID,
+			"grant", authRes.GrantID,
+			"project", project,
+			"method", matched.Route.Method,
+			"route", matched.Route.Template,
+			"resource_id", matched.PrimaryID,
+			"location", location,
+		)
+	}
+	w.Header().Del("Content-Length")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.WriteString(w, cleaned)
 }
 
 func (h *Handler) baseURLForAPI(api APIGroup) (string, error) {

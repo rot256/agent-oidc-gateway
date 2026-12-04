@@ -349,7 +349,7 @@ func evaluateWrite(
 
 	// 2. Managed certificate creation requires hcloud:dns covering every domain (F8 / Astra 5).
 	if rt.ResourceType == "certificate" && rt.Class == ClassCreate && col.isManagedCert {
-		if pErr := checkManagedCertificateDNS(caps, col.managedCertDomains); pErr != nil {
+		if pErr := checkManagedCertificateDNS(ctx, caps, resolver, col.managedCertDomains); pErr != nil {
 			return nil, pErr
 		}
 	}
@@ -370,7 +370,7 @@ func evaluateWrite(
 					message: "upstream certificate returned invalid domain_names",
 				}
 			}
-			if pErr := checkManagedCertificateDNS(caps, domains); pErr != nil {
+			if pErr := checkManagedCertificateDNS(ctx, caps, resolver, domains); pErr != nil {
 				return nil, pErr
 			}
 		}
@@ -526,7 +526,7 @@ func evaluateWrite(
 	}
 }
 
-func checkManagedCertificateDNS(caps grantCapabilities, domains []string) *policyError {
+func checkManagedCertificateDNS(ctx context.Context, caps grantCapabilities, resolver *scopeResolver, domains []string) *policyError {
 	if len(domains) == 0 {
 		return &policyError{
 			status:  http.StatusBadRequest,
@@ -541,8 +541,12 @@ func checkManagedCertificateDNS(caps grantCapabilities, domains []string) *polic
 			message: "managed certificate requires hcloud:dns grant covering every domain name",
 		}
 	}
+	zones, pErr := resolver.projectZoneNames(ctx)
+	if pErr != nil {
+		return pErr
+	}
 	for _, d := range domains {
-		if !caps.coversCertificateDomain(d) {
+		if !caps.coversCertificateDomain(d, zones) {
 			return &policyError{
 				status:  http.StatusForbidden,
 				reason:  "dns_zone_denied",

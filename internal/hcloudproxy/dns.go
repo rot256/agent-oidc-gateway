@@ -1,10 +1,12 @@
 package hcloudproxy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
@@ -61,9 +63,38 @@ func isForbiddenRecordScopedRRType(rrType string) bool {
 	}
 }
 
+// projectZoneNames lists the canonical names of every DNS zone in the project.
+func (r *scopeResolver) projectZoneNames(ctx context.Context) ([]string, *policyError) {
+	if r.zoneNamesLoaded {
+		return r.zoneNames, nil
+	}
+	items, err := r.client.ListResources(ctx, "/zones", "zones", nil)
+	if err != nil {
+		return nil, mapUpstreamFetchError(err, "dns_zone_denied", "failed to list DNS zones")
+	}
+	names := make([]string, 0, len(items))
+	for _, item := range items {
+		raw, ok, err := extractOptionalString(item, "name")
+		if err != nil || !ok {
+			return nil, invalidUpstreamResource("zone", "name")
+		}
+		name, err := grants.CanonicalDNSZoneName(raw)
+		if err != nil {
+			return nil, invalidUpstreamResource("zone", "name")
+		}
+		names = append(names, name)
+	}
+	r.zoneNames, r.zoneNamesLoaded = names, true
+	return names, nil
+}
+
 // coversCertificateDomain reports whether the grant's hcloud:dns capabilities
-// cover the requested managed TLS certificate domain (F8 / Astra 5).
-func (c grantCapabilities) coversCertificateDomain(rawDomain string) bool {
+// cover the requested managed TLS certificate domain (F8 / Astra 5). The
+// provider validates a name through the most specific zone hosting it, so
+// coverage is decided on that zone: the longest zone in zones that equals or
+// contains the name (N6). A grant on example.com therefore does not cover a
+// name in a separate child zone prod.example.com.
+func (c grantCapabilities) coversCertificateDomain(rawDomain string, zones []string) bool {
 	if !c.hasAnyDNS() {
 		return false
 	}
@@ -94,26 +125,34 @@ func (c grantCapabilities) coversCertificateDomain(rawDomain string) bool {
 		return false
 	}
 
+	zone := ""
+	for _, z := range zones {
+		if (canonBase == z || strings.HasSuffix(canonBase, "."+z)) && len(z) > len(zone) {
+			zone = z
+		}
+	}
+	if zone == "" {
+		return false
+	}
+
 	for _, g := range c.dnsGrants {
-		if g.recordName == "" {
-			// Zone-wide grant covers zone apex, any subdomain, and wildcards inside zone.
-			if canonBase == g.zone || strings.HasSuffix(canonBase, "."+g.zone) {
-				return true
-			}
+		if g.zone != zone {
 			continue
+		}
+		if g.recordName == "" {
+			// Zone-wide grant covers the apex, any name in the zone, and wildcards.
+			return true
 		}
 		// Wildcards always require a zone-wide DNS grant.
 		if isWildcard {
 			continue
 		}
 		if g.recordName == "@" {
-			if canonBase == g.zone {
+			if canonBase == zone {
 				return true
 			}
-		} else {
-			if canonBase == g.recordName+"."+g.zone {
-				return true
-			}
+		} else if canonBase == g.recordName+"."+zone {
+			return true
 		}
 	}
 	return false
@@ -196,6 +235,14 @@ func evaluateDNSWrite(
 ) ([]byte, *policyError) {
 	rt := matched.Route
 
+	// Zone labels are policy-bearing: label-scoped dangerous DNS operations
+	// check them. DNS grants never change them; PUT /zones/{id_or_name} (whose
+	// only field is labels) follows the ordinary label rules under hcloud:write
+	// with label scope and agent_label_keys (N2).
+	if rt.Template == "/zones/{id_or_name}" && rt.Method == http.MethodPut {
+		return evaluateZoneLabelUpdate(ctx, caps, agentLabelKeys, matched, rawBody, resolver)
+	}
+
 	// DNS writes (including dangerous DNS operations: POST /zones, DELETE /zones/{z},
 	// import_zonefile, change_protection) ALWAYS require a covering hcloud:dns grant (F7, F9).
 	if !caps.hasAnyDNS() {
@@ -268,6 +315,13 @@ func evaluateDNSWrite(
 					message: err.Error(),
 				}
 			}
+		} else if labels, _ := extractLabelsMap(bodyObj["labels"]); len(labels) > 0 && !caps.writeAll {
+			// Caller-chosen zone labels need the same authority as changing them.
+			return nil, &policyError{
+				status:  http.StatusForbidden,
+				reason:  "write_not_granted",
+				message: "setting zone labels requires hcloud:write",
+			}
 		}
 		bodyObj["name"] = zoneName
 
@@ -292,6 +346,9 @@ func evaluateDNSWrite(
 				return nil, pErr
 			}
 		}
+		if pErr := pinZonePath(matched, zoneObj); pErr != nil {
+			return nil, pErr
+		}
 
 	case "/zones/{id_or_name}/rrsets":
 		// POST /zones/{id_or_name}/rrsets: zone from path (resolved), record name & type from body.
@@ -302,8 +359,11 @@ func evaluateDNSWrite(
 				message: "create RRSet requires a JSON body",
 			}
 		}
-		zoneName, _, pErr := resolveCanonicalZone(ctx, caps, matched.Params["id_or_name"], resolver)
+		zoneName, zoneObj, pErr := resolveCanonicalZone(ctx, caps, matched.Params["id_or_name"], resolver)
 		if pErr != nil {
+			return nil, pErr
+		}
+		if pErr := pinZonePath(matched, zoneObj); pErr != nil {
 			return nil, pErr
 		}
 		rawRRName, ok, err := extractOptionalString(bodyObj, "name")
@@ -398,6 +458,9 @@ func evaluateDNSWrite(
 				return nil, pErr
 			}
 		}
+		if pErr := pinZonePath(matched, zoneObj); pErr != nil {
+			return nil, pErr
+		}
 
 	default:
 		return nil, &policyError{
@@ -411,6 +474,88 @@ func evaluateDNSWrite(
 		return nil, nil
 	}
 	return marshalCanonicalBody(bodyObj)
+}
+
+// evaluateZoneLabelUpdate authorizes PUT /zones/{id_or_name} like a label
+// update on any other resource (N2).
+func evaluateZoneLabelUpdate(
+	ctx context.Context,
+	caps grantCapabilities,
+	agentLabelKeys []string,
+	matched *MatchedRoute,
+	rawBody []byte,
+	resolver *scopeResolver,
+) ([]byte, *policyError) {
+	if !caps.writeAll && len(caps.writeLabels) == 0 {
+		return nil, &policyError{
+			status:  http.StatusForbidden,
+			reason:  "write_not_granted",
+			message: "changing zone labels requires hcloud:write",
+		}
+	}
+	bodyObj, _, _, pErr := decodeAndValidateRouteBody(matched.Route, rawBody)
+	if pErr != nil {
+		return nil, pErr
+	}
+	if bodyObj == nil {
+		return nil, &policyError{
+			status:  http.StatusBadRequest,
+			reason:  "missing_body",
+			message: "modify operation requires a JSON body",
+		}
+	}
+	zoneObj, err := resolver.getSingle(ctx, "/zones", matched.Params["id_or_name"], "zone")
+	if err != nil {
+		return nil, mapUpstreamFetchError(err, "resource_not_in_scope", "DNS zone not found or outside grant scope")
+	}
+	if !caps.writeAll {
+		existing, err := extractLabelsMap(zoneObj["labels"])
+		if err != nil {
+			return nil, &policyError{
+				status:  http.StatusBadGateway,
+				reason:  "preflight_invalid_labels",
+				message: "upstream zone returned invalid labels",
+			}
+		}
+		if !labelsMatchGranted(existing, caps.writeLabels) {
+			return nil, &policyError{
+				status:  http.StatusForbidden,
+				reason:  "label_mismatch",
+				message: "zone does not carry required grant label",
+			}
+		}
+		if err := checkModifyOwnershipLabels(bodyObj, existing, caps.writeLabels, agentLabelKeys); err != nil {
+			return nil, &policyError{
+				status:  http.StatusForbidden,
+				reason:  "label_immutable",
+				message: err.Error(),
+			}
+		}
+	}
+	if pErr := pinZonePath(matched, zoneObj); pErr != nil {
+		return nil, pErr
+	}
+	return marshalCanonicalBody(bodyObj)
+}
+
+// pinZonePath forwards a zone request to the zone's numeric ID, so the
+// mutation reaches the zone whose name and labels were checked even if a zone
+// with the same name is deleted and recreated in between (Astra 8).
+func pinZonePath(matched *MatchedRoute, zoneObj map[string]any) *policyError {
+	id, ok, err := extractOptionalPositiveInt(zoneObj, "id")
+	if err != nil || !ok {
+		return invalidUpstreamResource("zone", "id")
+	}
+	idStr := strconv.FormatInt(id, 10)
+	for _, p := range []*string{&matched.CanonicalPath, &matched.EscapedPath} {
+		segs := strings.Split(*p, "/")
+		if len(segs) < 3 || segs[0] != "" || segs[1] != "zones" {
+			return invalidUpstreamResource("zone", "path")
+		}
+		segs[2] = idStr
+		*p = strings.Join(segs, "/")
+	}
+	return nil
 }
 
 func verifyZoneObjectLabels(zoneObj map[string]any, granted []LabelRequirement) *policyError {
@@ -483,33 +628,34 @@ func resolveCanonicalZone(
 	return canonZone, zoneObj, nil
 }
 
-// filterZoneGetResponse strips secondary-zone TSIG transfer keys from GET /zones
-// and GET /zones/{id_or_name} responses (unless the caller holds unscoped
-// hcloud:dangerous) and projects minimal zone metadata for record-scoped-only
-// DNS grants (Astra 6).
-func filterZoneGetResponse(matched *MatchedRoute, caps grantCapabilities, body []byte) ([]byte, bool) {
-	if matched.Route.Method != http.MethodGet {
-		return body, false
+// filterZoneResponse rewrites a DNS zone response before it reaches the
+// agent (N3, Astra 6):
+//   - every "tsig_key" value anywhere in the document is redacted, for every
+//     route, method and status, whatever grant the caller holds;
+//   - GET /zones/{id_or_name} returns only minimal zone metadata to callers
+//     holding neither project read nor a zone-wide grant on that zone.
+//
+// An empty body is passed through. A body that is not a JSON object is an
+// error so the caller can refuse it instead of forwarding unfiltered bytes.
+func filterZoneResponse(matched *MatchedRoute, caps grantCapabilities, body []byte) ([]byte, error) {
+	if isJSONContentEmpty(body) {
+		return body, nil
 	}
-	if matched.Route.Template != "/zones" && matched.Route.Template != "/zones/{id_or_name}" {
-		return body, false
-	}
-	dangerAll, _, _ := effectiveDangerousScope(caps)
-
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
 	var root map[string]any
-	if err := json.Unmarshal(body, &root); err != nil {
-		return body, false
+	if err := dec.Decode(&root); err != nil {
+		return nil, err
 	}
-
-	modified := false
-	if matched.Route.Template == "/zones/{id_or_name}" {
+	if dec.More() {
+		return nil, errors.New("trailing data after zone response")
+	}
+	if matched.Route.Method == http.MethodGet && matched.Route.Template == "/zones/{id_or_name}" {
 		if zone, ok := root["zone"].(map[string]any); ok {
 			zoneName := ""
 			if rawName, ok := zone["name"].(string); ok {
 				zoneName, _ = grants.CanonicalDNSZoneName(rawName)
 			}
-			// Record-scoped DNS grant (no project read and no zone-wide grant):
-			// return only minimal zone metadata so secondary nameservers/labels/etc. are never disclosed.
 			if !caps.canRead && !caps.allowsDNSZoneWide(zoneName) {
 				projected := make(map[string]any, 5)
 				for _, k := range []string{"id", "name", "mode", "status", "ttl"} {
@@ -518,57 +664,27 @@ func filterZoneGetResponse(matched *MatchedRoute, caps grantCapabilities, body [
 					}
 				}
 				root["zone"] = projected
-				modified = true
-			} else if !dangerAll {
-				if scrubZoneTSIGKeys(zone) {
-					modified = true
-				}
-			}
-		}
-	} else if !dangerAll {
-		if arr, ok := root["zones"].([]any); ok {
-			for _, item := range arr {
-				if zone, ok := item.(map[string]any); ok {
-					if scrubZoneTSIGKeys(zone) {
-						modified = true
-					}
-				}
 			}
 		}
 	}
-
-	if !modified {
-		return body, false
-	}
-	out, err := json.Marshal(root)
-	if err != nil {
-		return body, false
-	}
-	return out, true
+	redactTSIGKeys(root)
+	return json.Marshal(root)
 }
 
-func scrubZoneTSIGKeys(zone map[string]any) bool {
-	rawNS, ok := zone["primary_nameservers"]
-	if !ok || rawNS == nil {
-		return false
-	}
-	arr, ok := rawNS.([]any)
-	if !ok {
-		return false
-	}
-	scrubbed := false
-	for _, item := range arr {
-		m, ok := item.(map[string]any)
-		if !ok {
-			continue
+// redactTSIGKeys replaces every non-null "tsig_key" value in v.
+func redactTSIGKeys(v any) {
+	switch tv := v.(type) {
+	case map[string]any:
+		for k, child := range tv {
+			if k == "tsig_key" && child != nil {
+				tv[k] = "[REDACTED]"
+				continue
+			}
+			redactTSIGKeys(child)
 		}
-		if key, ok := m["tsig_key"].(string); ok && key != "" {
-			m["tsig_key"] = "[REDACTED]"
-			scrubbed = true
+	case []any:
+		for _, child := range tv {
+			redactTSIGKeys(child)
 		}
 	}
-	return scrubbed
 }
-
-// Keep errors import used if needed.
-var _ = errors.New

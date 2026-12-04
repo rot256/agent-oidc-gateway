@@ -66,6 +66,38 @@ type fakeHetznerAPI struct {
 	listMangle     string // "page_mismatch", "skip", "early_end" or "trailing": corrupt list responses
 	getMangle      string // "wrong_id" or "trailing": corrupt single-resource responses
 	keepOnDelete   bool   // DELETE succeeds but the resource stays (asynchronous deletion)
+	zoneSecret     string // when set, every zone route response carries this TSIG key
+	zoneGarbage    string // "mutations" or "all": those zone route responses are not JSON
+}
+
+func (f *fakeHetznerAPI) setZoneResponseMode(secret string, garbage string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.zoneSecret = secret
+	f.zoneGarbage = garbage
+}
+
+// rewriteZoneResponse adds a zone carrying secret as a TSIG key to a zone
+// route response, or replaces the body with non-JSON bytes.
+func rewriteZoneResponse(w http.ResponseWriter, rec *httptest.ResponseRecorder, secret string, garbage bool) {
+	for k, v := range rec.Header() {
+		w.Header()[k] = v
+	}
+	w.Header().Del("Content-Length")
+	w.WriteHeader(rec.Code)
+	if garbage {
+		_, _ = w.Write([]byte("<html>not json</html>"))
+		return
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &obj); err != nil || obj == nil {
+		obj = map[string]any{}
+	}
+	obj["zone"] = map[string]any{
+		"id": 202, "name": "sec.org", "mode": "secondary",
+		"primary_nameservers": []any{map[string]any{"address": "198.51.100.1", "port": 53, "tsig_algorithm": "hmac-sha256", "tsig_key": secret}},
+	}
+	_ = json.NewEncoder(w).Encode(obj)
 }
 
 func startFakeHetznerAPI(t testing.TB, projectTokens map[string]string, routes ...[]Route) *fakeHetznerAPI {
@@ -273,6 +305,17 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		hook(r, matched)
 	}
 
+	f.mu.Lock()
+	zoneSecret, zoneGarbage := f.zoneSecret, f.zoneGarbage
+	f.mu.Unlock()
+	garble := zoneGarbage == "all" || (zoneGarbage == "mutations" && r.Method != http.MethodGet)
+	if found && strings.HasPrefix(matched.Route.Template, "/zones") && (zoneSecret != "" || garble) {
+		out := w
+		rec := httptest.NewRecorder()
+		w = rec
+		defer rewriteZoneResponse(out, rec, zoneSecret, garble)
+	}
+
 	if echoHdr {
 		w.Header().Set("X-Debug-Auth", auth)
 	}
@@ -427,6 +470,11 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Create POST
+	if rt.ResourceType == "zone_rrset" && rt.Method == http.MethodPost && rt.Action == "" {
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"rrset": map[string]any{"name": "created"}})
+		return
+	}
 	if rt.Class == ClassCreate {
 		var body map[string]any
 		_ = json.Unmarshal(bodyBytes, &body)

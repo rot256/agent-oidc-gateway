@@ -52,6 +52,8 @@ type scopeResolver struct {
 	scopedByName     map[string]map[string]map[string]any // collectionPath -> name -> obj
 	imagesByName     map[string][]map[string]any          // name -> images
 	sshKeysByName    map[string][]map[string]any          // name -> ssh keys
+	zoneNames        []string                             // canonical names of every zone in the project
+	zoneNamesLoaded  bool
 }
 
 func newScopeResolver(client upstreamClient) *scopeResolver {

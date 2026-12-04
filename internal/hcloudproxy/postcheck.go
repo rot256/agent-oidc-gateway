@@ -133,7 +133,12 @@ func postDispatchScopeCheck(
 // postDispatchScope returns the label scope a request was authorized under,
 // or nil when the grant is unscoped for this route.
 func postDispatchScope(pairs []grants.Pair, project string, rt Route) []LabelRequirement {
-	if rt.DNSRoute || rt.Class == ClassRead || rt.Class == ClassRefused {
+	if rt.Class == ClassRead || rt.Class == ClassRefused {
+		return nil
+	}
+	// DNS routes are scoped by zone name, except zone label updates (write
+	// label scope) and dangerous zone operations (dangerous label scope).
+	if rt.DNSRoute && rt.Class != ClassDangerous && !(rt.Template == "/zones/{id_or_name}" && rt.Method == http.MethodPut) {
 		return nil
 	}
 	caps := summarizeGrantCapabilities(pairs, project)

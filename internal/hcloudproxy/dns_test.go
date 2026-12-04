@@ -31,8 +31,6 @@ func TestHCloudDNSZoneAndRecordLimits(t *testing.T) {
 			{http.MethodGet, "/hcloud/staging/v1/zones/200", "", http.StatusOK},
 			{http.MethodGet, "/hcloud/staging/v1/zones/example.com/rrsets", "", http.StatusOK},
 			{http.MethodGet, "/hcloud/staging/v1/zones/example.com/zonefile", "", http.StatusOK},
-			{http.MethodPut, "/hcloud/staging/v1/zones/example.com", `{"labels":{"env":"dev"}}`, http.StatusOK},
-			{http.MethodPut, "/hcloud/staging/v1/zones/200", `{"labels":{"env":"dev"}}`, http.StatusOK},
 			{http.MethodPost, "/hcloud/staging/v1/zones/example.com/actions/change_ttl", `{"ttl":300}`, http.StatusCreated},
 			{http.MethodPost, "/hcloud/staging/v1/zones/example.com/rrsets", `{"name":"www","type":"A","records":[{"value":"198.51.100.1"}]}`, http.StatusCreated},
 			{http.MethodPost, "/hcloud/staging/v1/zones/200/rrsets", `{"name":"api","type":"A","records":[{"value":"198.51.100.2"}]}`, http.StatusCreated},
@@ -58,6 +56,9 @@ func TestHCloudDNSZoneAndRecordLimits(t *testing.T) {
 			path   string
 			body   string
 		}{
+			// DNS grants never change zone labels (N2).
+			{http.MethodPut, "/hcloud/staging/v1/zones/example.com", `{"labels":{"env":"dev"}}`},
+			{http.MethodPut, "/hcloud/staging/v1/zones/200", `{"labels":{"env":"dev"}}`},
 			{http.MethodGet, "/hcloud/staging/v1/zones/other.example.net", ""},
 			{http.MethodGet, "/hcloud/staging/v1/zones/201", ""},
 			{http.MethodGet, "/hcloud/staging/v1/zones", ""},

@@ -68,6 +68,10 @@ func FuzzPolicyProxy(f *testing.F) {
 	f.Add(uint8(3), "POST", "/hcloud/staging/v1/zones/example.com/rrsets", `{"name":"api","type":"A","records":[]}`)
 	f.Add(uint8(3), "POST", "/hcloud/staging/v1/zones/201/rrsets", `{"name":"www","type":"A","records":[]}`)
 	f.Add(uint8(3), "DELETE", "/hcloud/staging/v1/zones/example.com", "")
+	f.Add(uint8(3), "PUT", "/hcloud/staging/v1/zones/example.com", `{"labels":{"env":"dev"}}`)
+	f.Add(uint8(1), "PUT", "/hcloud/staging/v1/zones/example.com", `{"labels":{"env":"dev"}}`)
+	f.Add(uint8(1), "PUT", "/hcloud/staging/v1/zones/201", `{"labels":{"env":"dev"}}`)
+	f.Add(uint8(1), "PUT", "/hcloud/staging/v1/zones/example.com", `{"labels":{"env":"dev","x":"y"}}`)
 	f.Add(uint8(3), "POST", "/hcloud/staging/v1/zones/example.com/actions/import_zonefile", `{"zonefile":""}`)
 	f.Add(uint8(3), "POST", "/hcloud/staging/v1/zones/example.com/rrsets", `{"name":"www","type":"NS","records":[{"value":"ns1.attacker.example."}]}`)
 	f.Add(uint8(3), "POST", "/hcloud/staging/v1/zones/example.com/rrsets", `{"name":"www","type":"SOA","records":[]}`)
@@ -221,8 +225,13 @@ func FuzzPolicyProxy(f *testing.F) {
 					if r.Class == ClassDangerous || r.Class == ClassRefused {
 						t.Fatalf("write grant sent %s route %s %s to upstream", r.Class, r.Method, r.Path)
 					}
-					if strings.HasPrefix(r.Route, "/zones") {
-						t.Fatalf("write grant sent DNS route %s %s to upstream", r.Method, r.Path)
+					// The only zone mutation a label-scoped write grant may send is a
+					// label update on its own zone that keeps the labels unchanged
+					// (agent_label_keys is empty here).
+					zoneLabelUpdate := r.Route == "/zones/{id_or_name}" && r.Method == http.MethodPut &&
+						r.Path == "/v1/zones/200" && r.Body == `{"labels":{"env":"dev"}}`
+					if strings.HasPrefix(r.Route, "/zones") && !zoneLabelUpdate {
+						t.Fatalf("write grant sent DNS route %s %s to upstream: %s", r.Method, r.Path, r.Body)
 					}
 					if r.ResourceID == "12" || r.ResourceID == "21" || r.ResourceID == "61" || r.ResourceID == "41" || r.ResourceID == "81" || r.ResourceID == "91" {
 						t.Fatalf("labeled write grant mutated out-of-scope resource %s via %s %s", r.ResourceID, r.Method, r.Path)
