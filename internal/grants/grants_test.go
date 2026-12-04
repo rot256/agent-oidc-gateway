@@ -1,0 +1,131 @@
+package grants
+
+import (
+	"testing"
+)
+
+func testCatalog() *Catalog {
+	return &Catalog{
+		Boxes: map[string]map[string]struct{}{
+			"box1": {"agent": {}},
+		},
+		Secrets: map[string]map[string]struct{}{
+			"openai":     {"https://api.openai.com": {}},
+			"openrouter": {"https://openrouter.ai": {}},
+		},
+	}
+}
+
+func TestParsePair_ValidAndCanonical(t *testing.T) {
+	cat := testCatalog()
+	tests := []struct {
+		perm   string
+		target string
+		want   string
+	}{
+		{"github:read", "Acme/Infra", "github:read acme/infra"},
+		{"github:write", "acme/infra@agent/7f3a/fix-backup", "github:write acme/infra@agent/7f3a/fix-backup"},
+		{"github:merge", "acme/infra#41", "github:merge acme/infra#41"},
+		{"sign:commit", "", "sign:commit"},
+		{"ssh:box1:agent", "box1", "ssh:box1:agent box1"},
+		{"ssh:box1:agent:exec", "box1", "ssh:box1:agent:exec box1"},
+		{"ssh:box1:agent:sftp", "box1", "ssh:box1:agent:sftp box1"},
+		{"token:use", "https://API.OpenAI.com:443", "token:use openai@https://api.openai.com"},
+		{"token:use", "openai@https://api.openai.com/", "token:use openai@https://api.openai.com"},
+	}
+
+	for _, tc := range tests {
+		p, err := ParsePair(tc.perm, tc.target, cat)
+		if err != nil {
+			t.Errorf("ParsePair(%q, %q) unexpected error: %v", tc.perm, tc.target, err)
+			continue
+		}
+		if got := p.String(); got != tc.want {
+			t.Errorf("ParsePair(%q, %q) = %q, want %q", tc.perm, tc.target, got, tc.want)
+		}
+	}
+}
+
+func TestParsePair_InvalidRejected(t *testing.T) {
+	cat := testCatalog()
+	badCases := []struct {
+		perm   string
+		target string
+	}{
+		{"openid", ""},
+		{"profile", ""},
+		{"email", ""},
+		{"groups", ""},
+		{"offline_access", ""},
+		{"gateway:refresh", ""},
+		{"gateway:lifetime:3d", ""},
+		{"unknown:perm", "acme/infra"},
+		{"github:read", ""},
+		{"github:read", "acme"},
+		{"github:read", "acme/infra/extra"},
+		{"github:read", "acme/.."},
+		{"github:read", "acme/infra.git"},
+		{"github:write", "acme/infra@bad..branch"},
+		{"github:write", "acme/infra@/leading"},
+		{"github:write", "acme/infra@bad.lock"},
+		{"github:write", "acme/infra@-x"},
+		{"github:write", "acme/infra@--force"},
+		{"github:write", "acme/infra@HEAD"},
+		{"github:write", "acme/infra@refs/heads/main"},
+		{"github:merge", "acme/infra#0"},
+		{"github:merge", "acme/infra#01"},
+		{"github:merge", "acme/infra#abc"},
+		{"github:merge", "acme/infra@main#12"},
+		{"sign:commit", "acme/infra"},
+		{"ssh:box1:agent", "otherbox"},
+		{"ssh:box1:root", "box1"},
+		{"ssh:unknown:agent", "unknown"},
+		{"ssh:box1:agent:shell", "box1"},
+		{"token:use", "http://api.openai.com"},
+		{"token:use", "https://api.openai.com/v1"},
+		{"token:use", "https://evil.example"},
+		{"token:use", "openai@https://openrouter.ai"},
+	}
+
+	for _, tc := range badCases {
+		if p, err := ParsePair(tc.perm, tc.target, cat); err == nil {
+			t.Errorf("ParsePair(%q, %q) unexpectedly succeeded: %v", tc.perm, tc.target, p)
+		}
+	}
+}
+
+func TestSubtractHeldAndCovers(t *testing.T) {
+	repoWrite, _ := ParsePair("github:write", "acme/infra", nil)
+	branchWrite, _ := ParsePair("github:write", "acme/infra@agent/abc/work", nil)
+	prMerge, _ := ParsePair("github:merge", "acme/infra#41", nil)
+	repoRead, _ := ParsePair("github:read", "acme/infra", nil)
+
+	missing := SubtractHeld([]Pair{branchWrite, prMerge, repoRead}, []Pair{repoWrite})
+	if len(missing) != 2 || missing[0] != prMerge || missing[1] != repoRead {
+		t.Fatalf("SubtractHeld = %v, want [%v, %v]", missing, prMerge, repoRead)
+	}
+}
+
+func TestScopesForRequest(t *testing.T) {
+	p1, _ := ParsePair("github:write", "acme/infra", nil)
+	p2, _ := ParsePair("github:write", "acme/other", nil)
+	p3, _ := ParsePair("github:pr", "acme/infra", nil)
+
+	scopes, err := ScopesForRequest([]Pair{p1, p2, p3}, "3d", true)
+	if err != nil {
+		t.Fatalf("ScopesForRequest error: %v", err)
+	}
+	want := []string{"gateway:lifetime:3d", "gateway:refresh", "github:pr", "github:write"}
+	if len(scopes) != len(want) {
+		t.Fatalf("scopes = %v, want %v", scopes, want)
+	}
+	for i := range want {
+		if scopes[i] != want[i] {
+			t.Fatalf("scopes[%d] = %q, want %q", i, scopes[i], want[i])
+		}
+	}
+
+	if _, err := ScopesForRequest([]Pair{p1}, "30d", false); err == nil {
+		t.Fatalf("expected invalid lifetime error for 30d")
+	}
+}
