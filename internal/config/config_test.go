@@ -1,0 +1,738 @@
+package config
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/pem"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"filippo.io/age"
+	"filippo.io/age/armor"
+	"github.com/getsops/sops/v3"
+	"github.com/getsops/sops/v3/aes"
+	sopsage "github.com/getsops/sops/v3/age"
+	sopsconfig "github.com/getsops/sops/v3/config"
+	"github.com/getsops/sops/v3/keys"
+	"github.com/getsops/sops/v3/keyservice"
+	sopsyaml "github.com/getsops/sops/v3/stores/yaml"
+	"golang.org/x/crypto/chacha20poly1305"
+	"golang.org/x/crypto/ssh"
+)
+
+type testAgeKey struct {
+	identity  string
+	recipient string
+}
+
+func generateTestAgeKey(t *testing.T) testAgeKey {
+	t.Helper()
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatalf("generate age x25519 identity: %v", err)
+	}
+	return testAgeKey{
+		identity:  id.String(),
+		recipient: id.Recipient().String(),
+	}
+}
+
+func encryptSOPSFixture(t *testing.T, plaintext []byte, groups [][]string, threshold int) []byte {
+	t.Helper()
+	store := sopsyaml.NewStore(&sopsconfig.YAMLStoreConfig{})
+	branches, err := store.LoadPlainFile(plaintext)
+	if err != nil {
+		t.Fatalf("load plain yaml: %v", err)
+	}
+
+	keyGroups := make([]sops.KeyGroup, 0, len(groups))
+	for _, g := range groups {
+		var kg sops.KeyGroup
+		for _, rec := range g {
+			mk, err := sopsage.MasterKeyFromRecipient(rec)
+			if err != nil {
+				t.Fatalf("age master key %s: %v", rec, err)
+			}
+			kg = append(kg, mk)
+		}
+		keyGroups = append(keyGroups, kg)
+	}
+
+	tree := sops.Tree{
+		Branches: branches,
+		Metadata: sops.Metadata{
+			KeyGroups:       keyGroups,
+			ShamirThreshold: threshold,
+			LastModified:    time.Now().UTC(),
+			Version:         "3.13.3",
+		},
+	}
+
+	dataKey, errs := tree.GenerateDataKey()
+	if len(errs) > 0 {
+		t.Fatalf("generate data key: %v", errs)
+	}
+	cipher := aes.NewCipher()
+	unencryptedMAC, err := tree.Encrypt(dataKey, cipher)
+	if err != nil {
+		t.Fatalf("encrypt tree: %v", err)
+	}
+	tree.Metadata.LastModified = time.Now().UTC()
+	tree.Metadata.MessageAuthenticationCode, err = cipher.Encrypt(
+		unencryptedMAC,
+		dataKey,
+		tree.Metadata.LastModified.Format(time.RFC3339),
+	)
+	if err != nil {
+		t.Fatalf("encrypt MAC: %v", err)
+	}
+
+	out, err := store.EmitEncryptedFile(tree)
+	if err != nil {
+		t.Fatalf("emit encrypted yaml: %v", err)
+	}
+	return out
+}
+
+func testSSHPrivateKeyPEM(t *testing.T) (string, string) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate ed25519 key: %v", err)
+	}
+	block, err := ssh.MarshalPrivateKey(priv, "test-key")
+	if err != nil {
+		t.Fatalf("marshal ssh private key: %v", err)
+	}
+	sshPub, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatalf("new ssh public key: %v", err)
+	}
+	return string(pem.EncodeToMemory(block)), ssh.FingerprintSHA256(sshPub)
+}
+
+func sampleConfigYAML(t *testing.T, githubKeyPEM, signKeyPEM string) []byte {
+	t.Helper()
+	indent := func(s string) string {
+		lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+		for i := range lines {
+			lines[i] = "    " + lines[i]
+		}
+		return strings.Join(lines, "\n")
+	}
+
+	return []byte(`instance: finbox
+listen:
+  addr: 100.64.0.10:8443
+  cert: /etc/gateway/tls/cert.pem
+  key: test-tls-private-key-pem
+status_page:
+  addr: 100.64.0.10:8444
+  cert: /var/lib/tailscale/certs/finbox.tailnet.ts.net.crt
+  key: /var/lib/tailscale/certs/finbox.tailnet.ts.net.key
+pocketid:
+  issuer: https://auth.hall-andersen.dk
+  api: https://gateway.hall-andersen.dk
+  client_id: gateway-finbox
+  client_secret: test-pocketid-secret
+  approver_sub: 6f1c0000-0000-0000-0000-000000000001
+lifetimes:
+  access: 12h
+  refresh_window: 24h
+  session_idle: 60m
+github:
+  token: ghp_test_token_value
+  ssh_key: |
+` + indent(githubKeyPEM) + `
+  host_keys:
+    - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+  identity:
+    name: Mathias Hall-Andersen
+    email: mathias@hall-andersen.dk
+  repos:
+    rot256/infra:
+      protected_paths: [roles/gateway/, roles/pocketid/, .sops.yaml, secrets/]
+      allowed_bases: [main]
+  push:
+    force_own_prefix: false
+    deny_github_dir: true
+signing:
+  key: |
+` + indent(signKeyPEM) + `
+boxes:
+  buildbox:
+    host: buildbox.tailnet:22
+    host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBuildBoxHostKey"
+    accounts:
+      agent:
+        key: test-box-agent-ssh-key
+secrets:
+  openai:
+    value: sk-proj-test-openai
+    destinations: [https://api.openai.com]
+    inject:
+      header: Authorization
+      format: "Bearer {}"
+    profile: inference
+    models: [gpt-6.2-sol, gpt-6-luna]
+  openrouter:
+    value: sk-or-test-openrouter
+    destinations: [https://openrouter.ai]
+    inject:
+      header: Authorization
+      format: "Bearer {}"
+    profile: inference
+limits:
+  mirror_disk: 50GiB
+`)
+}
+
+func TestDecryptAndLoad_SingleAgeKey(t *testing.T) {
+	ghKey, ghFP := testSSHPrivateKeyPEM(t)
+	signKey, signFP := testSSHPrivateKeyPEM(t)
+	plain := sampleConfigYAML(t, ghKey, signKey)
+	k := generateTestAgeKey(t)
+
+	enc := encryptSOPSFixture(t, plain, [][]string{{k.recipient}}, 0)
+
+	// Write identity to a temp file to exercise AgeIdentityFiles too.
+	idFile := filepath.Join(t.TempDir(), "age.key")
+	if err := os.WriteFile(idFile, []byte("# comment\n"+k.identity+"\n"), 0o600); err != nil {
+		t.Fatalf("write identity file: %v", err)
+	}
+
+	// Poison SOPS_* env vars to verify they are cleared before decrypt.
+	t.Setenv("SOPS_AGE_KEY_CMD", "false")
+	t.Setenv("SOPS_AGE_KEY_FILE", "/nonexistent/poison")
+	t.Setenv("SOPS_AGE_KEY", "AGE-SECRET-KEY-INVALID")
+
+	cfg, err := DecryptAndLoad(enc, LoadOptions{
+		Policy: LoadPolicy{
+			AllowedKeyTypes:   []string{"age"},
+			AllowedRecipients: []string{k.recipient},
+		},
+		AgeIdentityFiles: []string{idFile},
+	})
+	if err != nil {
+		t.Fatalf("DecryptAndLoad failed: %v", err)
+	}
+
+	if cfg.Instance != "finbox" {
+		t.Errorf("instance = %q, want finbox", cfg.Instance)
+	}
+	if cfg.Lifetimes.Access.Std() != 12*time.Hour {
+		t.Errorf("access lifetime = %v, want 12h", cfg.Lifetimes.Access.Std())
+	}
+	if cfg.Lifetimes.RefreshWindow.Std() != 24*time.Hour {
+		t.Errorf("refresh window = %v, want 24h", cfg.Lifetimes.RefreshWindow.Std())
+	}
+	if cfg.Lifetimes.SessionIdle.Std() != 60*time.Minute {
+		t.Errorf("session idle = %v, want 60m", cfg.Lifetimes.SessionIdle.Std())
+	}
+	if cfg.Limits.MirrorDisk != 50*(1<<30) {
+		t.Errorf("mirror_disk = %d, want %d", cfg.Limits.MirrorDisk, uint64(50*(1<<30)))
+	}
+	if _, ok := os.LookupEnv("SOPS_AGE_KEY"); ok {
+		t.Errorf("SOPS_AGE_KEY leaked into environment after DecryptAndLoad")
+	}
+	if _, ok := os.LookupEnv("SOPS_AGE_KEY_CMD"); ok {
+		t.Errorf("SOPS_AGE_KEY_CMD was not cleared")
+	}
+
+	// Verify credential summaries expose fingerprints without secrets.
+	summaries := cfg.CredentialSummaries()
+	var sawGH, sawSign bool
+	for _, s := range summaries {
+		if s.Name == "github_ssh_key" {
+			sawGH = true
+			if s.Fingerprint != ghFP {
+				t.Errorf("github_ssh_key fingerprint = %q, want %q", s.Fingerprint, ghFP)
+			}
+		}
+		if s.Name == "signing_key" {
+			sawSign = true
+			if s.Fingerprint != signFP {
+				t.Errorf("signing_key fingerprint = %q, want %q", s.Fingerprint, signFP)
+			}
+		}
+	}
+	if !sawGH || !sawSign {
+		t.Fatalf("missing expected credential summaries: sawGH=%v sawSign=%v", sawGH, sawSign)
+	}
+}
+
+func TestDecryptAndLoad_TwoOfTwoKeyGroups(t *testing.T) {
+	ghKey, _ := testSSHPrivateKeyPEM(t)
+	signKey, _ := testSSHPrivateKeyPEM(t)
+	plain := sampleConfigYAML(t, ghKey, signKey)
+
+	tpmKey := generateTestAgeKey(t)
+	volKey := generateTestAgeKey(t)
+	ownerKey := generateTestAgeKey(t)
+
+	// Per §12a: Group A = {TPM, owner}, Group B = {container volume, owner}, threshold = 2.
+	enc := encryptSOPSFixture(t, plain, [][]string{
+		{tpmKey.recipient, ownerKey.recipient},
+		{volKey.recipient, ownerKey.recipient},
+	}, 2)
+
+	policy := LoadPolicy{
+		AllowedKeyTypes:    []string{"age"},
+		AllowedRecipients:  []string{tpmKey.recipient, volKey.recipient, ownerKey.recipient},
+		MinKeyGroups:       2,
+		MinShamirThreshold: 2,
+	}
+
+	// 1. Both instance keys (TPM + container volume) succeed.
+	if _, err := DecryptAndLoad(enc, LoadOptions{
+		Policy:        policy,
+		AgeIdentities: []string{tpmKey.identity, volKey.identity},
+	}); err != nil {
+		t.Fatalf("2-of-2 with TPM + volume keys failed: %v", err)
+	}
+
+	// 2. Owner key alone (present in both groups) succeeds.
+	if _, err := DecryptAndLoad(enc, LoadOptions{
+		Policy:        policy,
+		AgeIdentities: []string{ownerKey.identity},
+	}); err != nil {
+		t.Fatalf("2-of-2 with owner key alone failed: %v", err)
+	}
+
+	// 3. Only one instance key (TPM alone) MUST fail.
+	if _, err := DecryptAndLoad(enc, LoadOptions{
+		Policy:        policy,
+		AgeIdentities: []string{tpmKey.identity},
+	}); err == nil {
+		t.Fatalf("2-of-2 with only TPM key unexpectedly succeeded")
+	}
+
+	// 4. Only container volume key MUST fail.
+	if _, err := DecryptAndLoad(enc, LoadOptions{
+		Policy:        policy,
+		AgeIdentities: []string{volKey.identity},
+	}); err == nil {
+		t.Fatalf("2-of-2 with only volume key unexpectedly succeeded")
+	}
+}
+
+func TestDecryptAndLoad_TamperedValueAndTamperedMAC(t *testing.T) {
+	ghKey, _ := testSSHPrivateKeyPEM(t)
+	signKey, _ := testSSHPrivateKeyPEM(t)
+	plain := sampleConfigYAML(t, ghKey, signKey)
+	k := generateTestAgeKey(t)
+	enc := encryptSOPSFixture(t, plain, [][]string{{k.recipient}}, 0)
+
+	opts := LoadOptions{
+		Policy: LoadPolicy{
+			AllowedKeyTypes:   []string{"age"},
+			AllowedRecipients: []string{k.recipient},
+		},
+		AgeIdentities: []string{k.identity},
+	}
+
+	// Tamper with an encrypted value's ciphertext payload.
+	encStr := string(enc)
+	idx := strings.Index(encStr, "ENC[AES256_GCM,data:")
+	if idx < 0 {
+		t.Fatalf("expected ENC[AES256_GCM,data: in fixture")
+	}
+	tamperedVal := []byte(encStr)
+	flipPos := idx + len("ENC[AES256_GCM,data:") + 2
+	if tamperedVal[flipPos] == 'A' {
+		tamperedVal[flipPos] = 'B'
+	} else {
+		tamperedVal[flipPos] = 'A'
+	}
+	if _, err := DecryptAndLoad(tamperedVal, opts); err == nil {
+		t.Fatalf("tampered encrypted value unexpectedly succeeded")
+	}
+
+	// Tamper with the SOPS MAC specifically.
+	macIdx := strings.Index(encStr, "mac: ENC[AES256_GCM,data:")
+	if macIdx < 0 {
+		t.Fatalf("expected mac: ENC[AES256_GCM,data: in fixture")
+	}
+	tamperedMAC := []byte(encStr)
+	macFlipPos := macIdx + len("mac: ENC[AES256_GCM,data:") + 2
+	if tamperedMAC[macFlipPos] == 'A' {
+		tamperedMAC[macFlipPos] = 'B'
+	} else {
+		tamperedMAC[macFlipPos] = 'A'
+	}
+	if _, err := DecryptAndLoad(tamperedMAC, opts); err == nil {
+		t.Fatalf("tampered MAC unexpectedly succeeded")
+	}
+}
+
+func TestValidateSOPSMetadata_RejectsDisallowedRecipientAndBackend(t *testing.T) {
+	ghKey, _ := testSSHPrivateKeyPEM(t)
+	signKey, _ := testSSHPrivateKeyPEM(t)
+	plain := sampleConfigYAML(t, ghKey, signKey)
+	allowedKey := generateTestAgeKey(t)
+	rogueKey := generateTestAgeKey(t)
+
+	enc := encryptSOPSFixture(t, plain, [][]string{{allowedKey.recipient, rogueKey.recipient}}, 0)
+
+	// Policy allows only allowedKey; rogueKey must be rejected before decryption.
+	err := ValidateSOPSMetadata(enc, LoadPolicy{
+		AllowedKeyTypes:   []string{"age"},
+		AllowedRecipients: []string{allowedKey.recipient},
+	})
+	if err == nil || !strings.Contains(err.Error(), "disallowed recipient") {
+		t.Fatalf("expected disallowed recipient error, got: %v", err)
+	}
+
+	// Inject a disallowed KMS backend into the sops metadata; must fail before decryption.
+	withKMS := strings.Replace(
+		string(enc),
+		"sops:\n",
+		"sops:\n    kms:\n        - arn: arn:aws:kms:us-east-1:123456789012:key/deadbeef\n          enc: fake\n",
+		1,
+	)
+	err = ValidateSOPSMetadata([]byte(withKMS), LoadPolicy{
+		AllowedKeyTypes:   []string{"age"},
+		AllowedRecipients: []string{allowedKey.recipient, rogueKey.recipient},
+	})
+	if err == nil || !strings.Contains(err.Error(), "disallowed key backend") {
+		t.Fatalf("expected disallowed key backend error, got: %v", err)
+	}
+
+	// Ensure unused keys package import check: verify MasterKey type identifier is "age".
+	mk, err := sopsage.MasterKeyFromRecipient(allowedKey.recipient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var iface keys.MasterKey = mk
+	if iface.TypeToIdentifier() != "age" {
+		t.Fatalf("expected age identifier, got %q", iface.TypeToIdentifier())
+	}
+}
+
+func TestParseStrict_RejectsUnknownDuplicateAndMissingFields(t *testing.T) {
+	ghKey, _ := testSSHPrivateKeyPEM(t)
+	signKey, _ := testSSHPrivateKeyPEM(t)
+	valid := string(sampleConfigYAML(t, ghKey, signKey))
+
+	if _, err := ParseStrict([]byte(valid)); err != nil {
+		t.Fatalf("valid config failed ParseStrict: %v", err)
+	}
+
+	// Unknown top-level key.
+	if _, err := ParseStrict([]byte(valid + "\nextra_unknown_field: true\n")); err == nil {
+		t.Fatalf("unknown field unexpectedly passed ParseStrict")
+	}
+
+	// Duplicate key.
+	if _, err := ParseStrict([]byte(valid + "\ninstance: finbox2\n")); err == nil || !strings.Contains(err.Error(), "duplicate key") {
+		t.Fatalf("expected duplicate key error, got: %v", err)
+	}
+
+	// Missing required field (approver_sub).
+	missing := strings.Replace(valid, "  approver_sub: 6f1c0000-0000-0000-0000-000000000001\n", "", 1)
+	if _, err := ParseStrict([]byte(missing)); err == nil || !strings.Contains(err.Error(), "approver_sub") {
+		t.Fatalf("expected missing approver_sub error, got: %v", err)
+	}
+}
+
+// stubSymRecipient and stubSymIdentity stand in for github.com/rot256/age-plugin-sym/sym
+// in unit tests until the importable sym package is published upstream.
+type stubSymRecipient struct {
+	passphrase string
+}
+
+func (r stubSymRecipient) Wrap(fileKey []byte) ([]*age.Stanza, error) {
+	key := sha256.Sum256([]byte("stub-sym:" + r.passphrase))
+	aead, err := chacha20poly1305.New(key[:])
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, aead.NonceSize())
+	return []*age.Stanza{{
+		Type: "sym-stub",
+		Body: aead.Seal(nil, nonce, fileKey, nil),
+	}}, nil
+}
+
+type stubSymIdentity struct {
+	passphrase string
+}
+
+func (i stubSymIdentity) Unwrap(stanzas []*age.Stanza) ([]byte, error) {
+	key := sha256.Sum256([]byte("stub-sym:" + i.passphrase))
+	aead, err := chacha20poly1305.New(key[:])
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, aead.NonceSize())
+	for _, s := range stanzas {
+		if s.Type != "sym-stub" {
+			continue
+		}
+		plain, err := aead.Open(nil, nonce, s.Body, nil)
+		if err != nil {
+			return nil, age.ErrIncorrectIdentity
+		}
+		return plain, nil
+	}
+	return nil, age.ErrIncorrectIdentity
+}
+
+type stubSymEncryptKeyService struct {
+	keyservice.Server
+	symPassphrases map[string]string
+}
+
+func (s *stubSymEncryptKeyService) Encrypt(ctx context.Context, req *keyservice.EncryptRequest) (*keyservice.EncryptResponse, error) {
+	if ak, ok := req.Key.KeyType.(*keyservice.Key_AgeKey); ok {
+		if pass, found := s.symPassphrases[ak.AgeKey.Recipient]; found {
+			var buf bytes.Buffer
+			aw := armor.NewWriter(&buf)
+			w, err := age.Encrypt(aw, stubSymRecipient{passphrase: pass})
+			if err != nil {
+				return nil, err
+			}
+			if _, err := w.Write(req.Plaintext); err != nil {
+				return nil, err
+			}
+			if err := w.Close(); err != nil {
+				return nil, err
+			}
+			if err := aw.Close(); err != nil {
+				return nil, err
+			}
+			return &keyservice.EncryptResponse{Ciphertext: buf.Bytes()}, nil
+		}
+	}
+	return s.Server.Encrypt(ctx, req)
+}
+
+func encryptSOPSWithSym(t *testing.T, plainYAML []byte, groups [][]string, threshold int, symPassphrases map[string]string) []byte {
+	t.Helper()
+	store := sopsyaml.NewStore(&sopsconfig.YAMLStoreConfig{})
+	branches, err := store.LoadPlainFile(plainYAML)
+	if err != nil {
+		t.Fatalf("LoadPlainFile: %v", err)
+	}
+	keyGroups := make([]sops.KeyGroup, 0, len(groups))
+	for _, g := range groups {
+		var kg sops.KeyGroup
+		for _, rec := range g {
+			if _, isSym := symPassphrases[rec]; isSym {
+				kg = append(kg, &sopsage.MasterKey{Recipient: rec})
+				continue
+			}
+			mk, err := sopsage.MasterKeyFromRecipient(rec)
+			if err != nil {
+				t.Fatalf("MasterKeyFromRecipient(%q): %v", rec, err)
+			}
+			kg = append(kg, mk)
+		}
+		keyGroups = append(keyGroups, kg)
+	}
+	tree := sops.Tree{
+		Branches: branches,
+		Metadata: sops.Metadata{
+			KeyGroups:       keyGroups,
+			ShamirThreshold: threshold,
+			LastModified:    time.Now().UTC(),
+			Version:         "3.13.3",
+		},
+	}
+	ks := keyservice.NewCustomLocalClient(&stubSymEncryptKeyService{symPassphrases: symPassphrases})
+	dataKey, errs := tree.GenerateDataKeyWithKeyServices([]keyservice.KeyServiceClient{ks})
+	if len(errs) > 0 {
+		t.Fatalf("GenerateDataKeyWithKeyServices: %v", errs)
+	}
+	cipher := aes.NewCipher()
+	mac, err := tree.Encrypt(dataKey, cipher)
+	if err != nil {
+		t.Fatalf("tree.Encrypt: %v", err)
+	}
+	tree.Metadata.MessageAuthenticationCode, err = cipher.Encrypt(
+		mac,
+		dataKey,
+		tree.Metadata.LastModified.Format(time.RFC3339),
+	)
+	if err != nil {
+		t.Fatalf("encrypt mac: %v", err)
+	}
+	out, err := store.EmitEncryptedFile(tree)
+	if err != nil {
+		t.Fatalf("EmitEncryptedFile: %v", err)
+	}
+	return out
+}
+
+func TestDecryptAndLoad_TwoOfTwoFileAndPassphraseIdentity(t *testing.T) {
+	ghKey, _ := testSSHPrivateKeyPEM(t)
+	signKey, _ := testSSHPrivateKeyPEM(t)
+	plain := sampleConfigYAML(t, ghKey, signKey)
+
+	fileKey := generateTestAgeKey(t)
+	ownerKey := generateTestAgeKey(t)
+
+	const passphrase = "correct-horse-battery-staple-passphrase"
+	const symRecipient = "age1sym1stubrecipientfortestingonly000000000000000000000"
+
+	// 2-of-2 policy: Group A = {file key (TPM), owner}, Group B = {age-plugin-sym, owner}.
+	enc := encryptSOPSWithSym(t, plain, [][]string{
+		{fileKey.recipient, ownerKey.recipient},
+		{symRecipient, ownerKey.recipient},
+	}, 2, map[string]string{symRecipient: passphrase})
+
+	hasSym, err := HasSymRecipient(enc)
+	if err != nil || !hasSym {
+		t.Fatalf("HasSymRecipient = (%v, %v), want (true, nil)", hasSym, err)
+	}
+
+	dir := t.TempDir()
+	plainIDPath := filepath.Join(dir, "tpm.agekey")
+	if err := os.WriteFile(plainIDPath, []byte(fileKey.identity+"\n"), 0o600); err != nil {
+		t.Fatalf("write plain age key: %v", err)
+	}
+
+	symFactory := SymIdentityFunc(func(pass string) (age.Identity, error) {
+		return stubSymIdentity{passphrase: pass}, nil
+	})
+
+	baseOpts := LoadOptions{
+		Policy: LoadPolicy{
+			AllowedKeyTypes:    []string{"age"},
+			AllowedRecipients:  []string{fileKey.recipient, symRecipient, ownerKey.recipient},
+			MinKeyGroups:       2,
+			MinShamirThreshold: 2,
+		},
+		Providers: []IdentityProvider{
+			FileIdentityProvider{Path: plainIDPath},
+			PassphraseIdentityProvider{Factory: symFactory},
+		},
+	}
+
+	// 1. Without a passphrase, returns ErrPassphraseRequired (gateway starts locked).
+	if _, err := DecryptAndLoad(enc, baseOpts); !errors.Is(err, ErrPassphraseRequired) {
+		t.Fatalf("expected ErrPassphraseRequired without passphrase, got: %v", err)
+	}
+
+	// 2. Wrong passphrase fails unlock in-process without running any plugin binary.
+	wrongOpts := baseOpts
+	wrongOpts.Passphrase = "wrong-passphrase"
+	if _, err := DecryptAndLoad(enc, wrongOpts); err == nil {
+		t.Fatalf("wrong passphrase unexpectedly succeeded")
+	}
+
+	// 3. Correct passphrase unlocks and loads config via SOPS parsed identities API (no SOPS_AGE_KEY env).
+	t.Setenv("SOPS_AGE_KEY", ownerKey.identity)
+	goodOpts := baseOpts
+	goodOpts.Passphrase = passphrase
+	cfg, err := DecryptAndLoad(enc, goodOpts)
+	if err != nil {
+		t.Fatalf("correct passphrase failed: %v", err)
+	}
+	if cfg.Instance != "finbox" {
+		t.Fatalf("instance = %q, want finbox", cfg.Instance)
+	}
+	if v := os.Getenv("SOPS_AGE_KEY"); v != "" {
+		t.Fatalf("SOPS_AGE_KEY remained set in environment after DecryptAndLoad")
+	}
+}
+
+func TestParseBootstrapStatusPage(t *testing.T) {
+	raw := []byte(`
+status_page:
+  addr: 100.64.0.10:8444
+  cert: /var/lib/tailscale/certs/finbox.tailnet.ts.net.crt
+  key: /var/lib/tailscale/certs/finbox.tailnet.ts.net.key
+`)
+	bs, err := ParseBootstrapStatusPage(raw)
+	if err != nil {
+		t.Fatalf("ParseBootstrapStatusPage failed: %v", err)
+	}
+	if bs.Addr != "100.64.0.10:8444" || bs.Cert != "/var/lib/tailscale/certs/finbox.tailnet.ts.net.crt" || bs.Key != "/var/lib/tailscale/certs/finbox.tailnet.ts.net.key" {
+		t.Fatalf("unexpected bootstrap values: %+v", bs)
+	}
+
+	// Encrypted status_page.key must be rejected.
+	encKey := strings.Replace(string(raw), "/var/lib/tailscale/certs/finbox.tailnet.ts.net.key", "ENC[AES256_GCM,data:xyz,iv:def,tag:ghi,type:str]", 1)
+	if _, err := ParseBootstrapStatusPage([]byte(encKey)); err == nil {
+		t.Fatalf("expected error when status_page.key is SOPS-encrypted")
+	}
+}
+
+func TestDecryptAndLoad_MissingFileIdentityFallsBackToPassphrase(t *testing.T) {
+	ghKey, _ := testSSHPrivateKeyPEM(t)
+	signKey, _ := testSSHPrivateKeyPEM(t)
+	plain := sampleConfigYAML(t, ghKey, signKey)
+
+	fileKey := generateTestAgeKey(t)
+	const passphrase = "fallback-passphrase"
+	const symRecipient = "age1sym1fallbackrecipientfortesting00000000000000000000"
+
+	// OR policy: either file key OR age-plugin-sym passphrase key can decrypt.
+	enc := encryptSOPSWithSym(t, plain, [][]string{{fileKey.recipient, symRecipient}}, 0, map[string]string{symRecipient: passphrase})
+
+	symFactory := SymIdentityFunc(func(pass string) (age.Identity, error) {
+		return stubSymIdentity{passphrase: pass}, nil
+	})
+
+	opts := LoadOptions{
+		Policy: LoadPolicy{
+			AllowedKeyTypes:   []string{"age"},
+			AllowedRecipients: []string{fileKey.recipient, symRecipient},
+		},
+		Providers: []IdentityProvider{
+			FileIdentityProvider{Path: "/nonexistent/missing-tpm-key.age"},
+			PassphraseIdentityProvider{Factory: symFactory},
+		},
+	}
+
+	// Without passphrase: missing file must NOT exit fatally; returns ErrPassphraseRequired.
+	if _, err := DecryptAndLoad(enc, opts); !errors.Is(err, ErrPassphraseRequired) {
+		t.Fatalf("expected ErrPassphraseRequired on missing file with passphrase fallback, got: %v", err)
+	}
+
+	// With passphrase: unlocks cleanly despite missing file identity.
+	opts.Passphrase = passphrase
+	cfg, err := DecryptAndLoad(enc, opts)
+	if err != nil {
+		t.Fatalf("passphrase fallback unlock failed: %v", err)
+	}
+	if cfg.Instance != "finbox" {
+		t.Fatalf("instance = %q, want finbox", cfg.Instance)
+	}
+}
+
+func TestParseStrict_ApproversAndPerCredentialPolicies(t *testing.T) {
+	ghKey, _ := testSSHPrivateKeyPEM(t)
+	signKey, _ := testSSHPrivateKeyPEM(t)
+	raw := string(sampleConfigYAML(t, ghKey, signKey)) + `
+ui:
+  owners: ["owner-1"]
+  group: gateway-ui
+approvals:
+  "github:write": ["owner-1", "reviewer-2"]
+`
+	raw = strings.Replace(raw, "    profile: inference\n", "    profile: inference\n    approval: none\n", 1)
+	raw = strings.Replace(raw, "        key: test-box-agent-ssh-key\n", "        key: test-box-agent-ssh-key\n        approval: [\"ops-3\"]\n", 1)
+
+	cfg, err := ParseStrict([]byte(raw))
+	if err != nil {
+		t.Fatalf("ParseStrict with approval policies failed: %v", err)
+	}
+	if !cfg.IsOwner("owner-1") || cfg.IsOwner("reviewer-2") {
+		t.Errorf("unexpected owner role checks")
+	}
+	if !cfg.IsConfiguredApprover("reviewer-2", nil) || !cfg.IsConfiguredApprover("ops-3", nil) || cfg.IsConfiguredApprover("stranger", nil) {
+		t.Errorf("unexpected configured approver checks")
+	}
+	if cfg.Secrets["openai"].Approval == nil || !cfg.Secrets["openai"].Approval.None {
+		t.Errorf("expected openai approval: none")
+	}
+}
