@@ -7,10 +7,11 @@ Complete example configuration files live in [examples/gateway.yaml](../examples
 Download a release binary (the release workflow publishes static Linux `amd64` and `arm64` binaries):
 
 ```sh
+REPO=<owner>/agent-oidc-gateway
 TAG=v0.1.0
 ARCH=amd64 # or arm64
 gh release download "$TAG" \
-  --repo rot256/agent-oidc-gateway \
+  --repo "$REPO" \
   -p "agent-oidc-gateway_${TAG}_linux_${ARCH}"
 install -m 0755 "agent-oidc-gateway_${TAG}_linux_${ARCH}" /usr/local/bin/gateway
 ```
