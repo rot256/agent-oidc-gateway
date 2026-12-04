@@ -14,7 +14,7 @@ Assumptions:
 
 - **Agents are untrusted.** They run untrusted model output, can be prompt-injected through issue text, web pages, and repository content, and may have general internet egress. Isolating agent workspaces and transcripts from one another is the responsibility of the agent host and harness, outside the gateway; the gateway must not be the weak link between agent sessions.
 - **An agent may hold its own gateway session key in its context.** That is by design.
-- **Approvers** are humans authenticating with passkeys at an OIDC identity provider (such as Pocket ID at `idp.example.com`). One or more subjects are configured as owners; additional subjects or groups may be configured as approvers for specific credentials or permissions.
+- **Approvers** are humans authenticating with passkeys at an OIDC identity provider (such as Pocket ID at `idp.example.com`). A top-level access list maps credential groups and built-in UI permissions (`gateway:sessions`, `gateway:revoke`) to `user:` and `idp:` principals (§5.6).
 - **The gateway runs on a host separate from the agents.** It is never exposed to the public internet. Apart from the owner/approver web UI (§10b, reachable only from operator devices), it only connects out (to the OIDC provider, GitHub, registered API destinations, and configured SSH hosts), and only agents connect in over a private network or overlay.
 
 Out of scope for the gateway: what CI workflows do with code an agent pushes (§9), and isolating agent processes on the agent host.
@@ -154,7 +154,7 @@ It never exposes credentials, other sessions, or owner UI details.
 1. **Request everything up front:** the agent calls `request_access(pairs, lifetime, refresh, session_key?)` with all `(permission, target)` pairs needed for the task (capped at 128 pairs per request and bounded request/target sizes).
    - Grants store exact pairs rather than a Cartesian product.
    - Pairs already covered by the session's live grants (meeting the effective lifetime and refresh requirements) are subtracted automatically; if nothing new is needed, no approval is created.
-   - Pairs whose policy specifies `approval: none` are granted immediately without a browser step.
+   - Pairs covered by a credential group with `access: none` are granted immediately without a browser step.
    - OIDC identity scopes (`openid`, `profile`, `email`, `groups`, `offline_access`) are always rejected.
 2. **Record the request:** the gateway stores a pending request with a 256-bit random request ID and returns `{request_id, approve_url, status: "pending", session_key (first call only)}`.
    - `approve_url` points to `https://<ui-host>/approve/<request_id>` on the separate owner/approver listener (§10b). Agents never have network access to that listener; to an agent the URL is opaque text to pass to a human.
@@ -191,6 +191,35 @@ The gateway uses its OpenID Connect provider only to sign people into the owner 
 - **UI login:** authorization code flow with PKCE `S256`, `state`, and `nonce`. The gateway verifies every ID token signature itself against `jwks_uri` using asymmetric algorithms only (`RS256`, `ES256`, `ES384`, `EdDSA`), checking `iss`, `aud`, `exp`, `iat`, and `nonce`.
 - **Approval:** a logged-in person allowed by the policy presses **Approve** (`POST` with session-bound CSRF token and `Origin` check). There is no approval-time OIDC redirect, no PAR, no token introspection, and no provider-held grant tokens.
 - **Provider setup:** register one standard OIDC login client (public with PKCE, or confidential with `client_secret`) with redirect URI `https://<ui-host>/login/callback`. Configure the provider to require passkeys (or your preferred MFA) and optionally emit a groups claim. Block unused provider endpoints such as `/api/device-login/*` at your reverse proxy.
+
+### 5.6 Access control list
+
+Credential groups and a top-level access list replace per-credential `approval` fields and any special owner role:
+
+```yaml
+credential_groups:
+  github-write: ["github:write acme/*", "github:pr acme/*"]
+  boxes:        ["ssh:box1:agent"]
+  inference:    ["token:use openai"]
+  automation:   ["token:use internal-k8s"]
+
+access:
+  "gateway:sessions": ["user:alice", "idp:gateway-ops"]
+  "gateway:revoke":   ["user:alice"]
+  github-write:       ["user:alice", "idp:gateway-github"]
+  boxes:              ["idp:gateway-ops"]
+  inference:          ["user:alice", "user:bob"]
+  automation:         none # granted without approval
+```
+
+- **Principals and prefix separation:** each logged-in person matches `user:<name>` (from `idp.username_claim`, defaulting to `sub`) plus `idp:<group>` for every group reported in `idp.groups_claim`. The `user:` and `idp:` prefixes keep a username and a provider group of the same name apart; bare names are refused at startup (reserved for future gateway-defined groups).
+- **Username claim safety:** `idp.username_claim` defaults to `sub`. Any other claim (such as `preferred_username`) is refused at startup unless the operator explicitly sets `idp.username_claim_unique: true` for a provider that guarantees usernames are unique and never reassigned.
+- **Approval:** a person may approve or decline a request only if every `(permission, target)` pair in it falls inside a credential group whose `access:` list includes one of their principals. Pairs in a group with `access: none` are granted immediately without a browser step.
+- **No special owner role:** the gateway's own UI actions are built-in permissions in the same `access:` map:
+  - `gateway:sessions`: view the sessions page (`/`) and audit log (`/log`);
+  - `gateway:revoke`: revoke any grant or session and revoke all.
+  Without `gateway:revoke`, a logged-in person can still revoke grants they approved themselves.
+- **Unlock:** while the SOPS config is locked, the encrypted `access:` list is not readable yet. The cleartext `unlock: ["user:…", "idp:…"]` list (or `-unlock` flag) names who may open the unlock page; the SOPS passphrase or age key remains the real unlock credential.
 
 ## 6. GitHub (planned)
 
@@ -247,7 +276,6 @@ EXAMPLE_API_KEY=gwt_…
 | `destinations` | Exact `https://host[:port]` origins allowed for the secret. Explicitly configured private origins may carry a pinned `upstream_ca` (for example an internal Kubernetes API `https://k8s.example.internal:6443`). |
 | `inject` | Single injection point: header + format (e.g. `Authorization: Bearer {}`) or query parameter. Never body, path, or host. |
 | `paths` | Optional method and path allowlist or denylist. |
-| `approval` | `none` (immediate grant, still logged and revocable), or a list of OIDC subjects and/or `group:<name>` entries. Defaults to owners only. Applies to any permission class as well. |
 | `lifetime`, `refresh` | Per-credential defaults overriding the instance defaults. |
 | `upgrade` | Optional flag permitting HTTP `Upgrade` connections (WebSocket/SPDY). |
 | `profile` | Optional `inference` profile adding OpenAI-compatible path allowlists, model allowlists, output-token caps, `store: false`, and usage budgets at `/p/<name>/v1`. |
@@ -297,12 +325,12 @@ A separate HTTPS listener (TLS 1.3 + `X25519MLKEM768`, external TLS certificate 
 - **Authentication:** every page and `POST` action (except `/login` and `/login/callback`) requires an OIDC login session (`idp.client_id`, PKCE `S256`, `state`, `nonce`, scope `openid` plus any configured `idp.groups_scope`).
   - Pending login state (`state`, PKCE verifier, `nonce`, `redirect_uri`, `next`, expiry) is stored in an AES-256-GCM sealed `__Host-` cookie, so unauthenticated `POST /login` requests cannot fill a server-side table and `/login/callback` is cryptographically bound to the initiating browser.
   - Session cookies use `__Host-`, `Secure`, `HttpOnly`, and `SameSite=Lax`.
-  - Three authorization layers: provider group restriction, gateway role check (`ui.owners` → owner; any credential/permission policy → approver; all others → 403), and network ACL.
-- **Locked state:** present only when the SOPS config has an interactive unlock key (a passphrase `age-plugin-sym` recipient or UI-supplied age key). While locked, only owners may sign in and only the unlock form is served; when no interactive key is configured, `/unlock` is not registered and startup fails if decryption fails.
+  - Three authorization layers: provider group restriction, gateway access-list checks (`unlock:` while locked; `access:` once unlocked; all others → 403), and network ACL.
+- **Locked state:** present only when the SOPS config has an interactive unlock key (a passphrase `age-plugin-sym` recipient or UI-supplied age key). While locked, only principals in the cleartext `unlock:` list may sign in and only the unlock form is served; when no interactive key is configured, `/unlock` is not registered and startup fails if decryption fails.
 - **Unlocked views:**
-  - **Sessions (`/`):** owner-only tree of live sessions, grants, pairs, and revoke buttons (per grant, per session, revoke all), plus non-secret inventory. Pending requests are never listed.
-  - **Log (`/log`):** owner-only rolling tail of gateway audit events (excluding MCP SDK lifecycle logs and filtering out pending-request details while keeping full off-host audit logs).
-  - **Approve (`/approve/<id>`):** accessible to owners and approvers; renders exact pairs and enforces per-pair authorization on both **Approve** and **Decline**.
+  - **Sessions (`/`):** requires `gateway:sessions`; shows the tree of live sessions, grants, pairs, and non-secret inventory. "Revoke all" and "Revoke session" appear with `gateway:revoke`; per-grant "Revoke" appears with `gateway:revoke` or on grants the signed-in user approved themselves. Pending requests are never listed.
+  - **Log (`/log`):** requires `gateway:sessions`; shows a rolling tail of gateway audit events (excluding MCP SDK lifecycle logs and filtering out pending-request details while keeping full off-host audit logs).
+  - **Approve (`/approve/<id>`):** accessible to any signed-in user on the `access:` list; renders exact pairs and enforces per-pair credential-group authorization on both **Approve** and **Decline**.
 - **Security controls:** embedded CSS only (no external fonts, no JavaScript), strict CSP (`default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`), `Referrer-Policy: same-origin`, `Cache-Control: no-store`, exact `Origin` checks, single-use session-bound CSRF tokens, and `html/template` escaping on all agent-supplied text. See [ui-mockup.html](ui-mockup.html) and [ui-login-mockup.html](ui-login-mockup.html).
 
 ## 11. Logging
@@ -339,9 +367,6 @@ status_page:
   key: /etc/gateway/certs/ui.example.internal.key
   base_url: https://ui.example.internal
 
-ui:
-  owners: [alice]
-
 idp:
   issuer: https://idp.example.com
   client_id: gateway-main
@@ -349,6 +374,24 @@ idp:
   groups_claim: groups
   groups_scope: groups
   username_claim: sub
+
+unlock:
+  - "user:alice"
+  - "idp:gateway-ops"
+
+credential_groups:
+  github-write: ["github:write acme/*", "github:pr acme/*"]
+  boxes:        ["ssh:box1:agent"]
+  inference:    ["token:use example-api"]
+  automation:   ["token:use internal-k8s"]
+
+access:
+  "gateway:sessions": ["user:alice", "idp:gateway-ops"]
+  "gateway:revoke":   ["user:alice"]
+  github-write:       ["user:alice", "idp:gateway-github"]
+  boxes:              ["idp:gateway-ops"]
+  inference:          ["user:alice", "user:bob"]
+  automation:         none
 
 lifetimes:
   access: 12h
@@ -381,13 +424,11 @@ secrets:
     value: !secret example_api_key
     destinations: [https://api.example.com]
     inject: { header: Authorization, format: "Bearer {}" }
-    approval: [alice, bob]
   internal-k8s:
     value: !secret k8s_token
     destinations: [https://k8s.example.internal:6443]
     upstream_ca: !secret k8s_ca
     inject: { header: Authorization, format: "Bearer {}" }
-    approval: none
     upgrade: true
 
 limits:
@@ -401,8 +442,7 @@ limits:
 - Repository CI behaviour is not enforced by the gateway (§9).
 - Commit signing (`sign:commit`) is independent of repository access; signed commits can be pushed anywhere, and attribution rests on the gateway's audit log.
 - The gateway enforces nothing about which parts of the SOPS file are encrypted. SOPS's MAC does not bind the key names of plaintext entries, and bootstrap fields are read before decryption. Someone who can write the deployed file can therefore move plaintext approval rules or change plaintext bootstrap fields undetected. Encrypting those sections (SOPS's default) binds them.
-- A grant with `gateway:refresh` (the default) can be refreshed indefinitely without re-approval; only revocation or the session's end stops it.
-- The OIDC provider's consent screen shows permission classes; exact repositories, branches, and PRs are shown only on the gateway's approve page.
+- A grant with `gateway:refresh` (the default) can be refreshed indefinitely without re-approval; revocation, policy removal (re-checked on refresh and lease renewal), or the session's end stops it.
 
 ## 14. Open decisions
 
