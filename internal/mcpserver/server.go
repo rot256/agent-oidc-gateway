@@ -65,18 +65,19 @@ type LiveGrantOutput struct {
 
 // CapabilitiesOutput is the structured inventory returned by capabilities() (§5.1a).
 type CapabilitiesOutput struct {
-	Permissions      []credservice.PermissionCapability `json:"permissions"`
-	GitHubScope      string                             `json:"github_scope"`
-	RepoPolicies     []credservice.RepoPolicyCapability `json:"repo_policies"`
-	Boxes            []credservice.BoxCapability        `json:"boxes"`
-	AWSTemplates     []aws.TemplateDescription          `json:"aws_templates,omitempty"`
-	Secrets          []credservice.SecretCapability     `json:"secrets"`
-	ApprovalFree     []string                           `json:"approval_free,omitempty"`
-	SigningPublicKey string                             `json:"signing_public_key,omitempty"`
-	Lifetimes        credservice.LifetimesCapability    `json:"lifetimes"`
-	BranchPrefix     string                             `json:"branch_prefix,omitempty"`
-	LiveGrants       []LiveGrantOutput                  `json:"live_grants,omitempty"`
-	Cloudflare       *cloudflare.Capability             `json:"cloudflare,omitempty"`
+	Permissions      []credservice.PermissionCapability     `json:"permissions"`
+	GitHubScope      string                                 `json:"github_scope"`
+	RepoPolicies     []credservice.RepoPolicyCapability     `json:"repo_policies"`
+	Boxes            []credservice.BoxCapability            `json:"boxes"`
+	AWSTemplates     []aws.TemplateDescription              `json:"aws_templates,omitempty"`
+	Secrets          []credservice.SecretCapability         `json:"secrets"`
+	HetznerProjects  []credservice.HetznerProjectCapability `json:"hetzner_projects,omitempty"`
+	ApprovalFree     []string                               `json:"approval_free,omitempty"`
+	SigningPublicKey string                                 `json:"signing_public_key,omitempty"`
+	Lifetimes        credservice.LifetimesCapability        `json:"lifetimes"`
+	BranchPrefix     string                                 `json:"branch_prefix,omitempty"`
+	LiveGrants       []LiveGrantOutput                      `json:"live_grants,omitempty"`
+	Cloudflare       *cloudflare.Capability                 `json:"cloudflare,omitempty"`
 }
 
 // PairArg is one (permission, target) pair passed to request_access.
@@ -171,7 +172,7 @@ type SSHCertificateOutput struct {
 
 // DocsArgs selects a documentation topic.
 type DocsArgs struct {
-	Topic string `json:"topic,omitempty" jsonschema:"Documentation topic: index, setup, tools, permissions, flow, errors, limits, secret:<name>, box:<name>, aws:<template>, or cloudflare"`
+	Topic string `json:"topic,omitempty" jsonschema:"Documentation topic: index, setup, tools, permissions, flow, errors, limits, secret:<name>, box:<name>, aws:<template>, cloudflare, or hetzner:<project>"`
 }
 
 // DocsOutput returns documentation text.
@@ -280,6 +281,7 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 			Boxes:            res.Boxes,
 			Secrets:          res.Secrets,
 			AWSTemplates:     res.AWSTemplates,
+			HetznerProjects:  res.HetznerProjects,
 			ApprovalFree:     res.ApprovalFree,
 			SigningPublicKey: res.SigningPublicKey,
 			Lifetimes:        res.Lifetimes,
@@ -451,7 +453,7 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "docs",
-		Description: "Read gateway documentation for a topic (index, setup, tools, permissions, flow, errors, limits, secret:<name>, box:<name>, aws:<template>, or cloudflare). Requires no session key or grant.",
+		Description: "Read gateway documentation for a topic (index, setup, tools, permissions, flow, errors, limits, secret:<name>, box:<name>, aws:<template>, cloudflare, or hetzner:<project>). Requires no session key or grant.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in DocsArgs) (*mcp.CallToolResult, DocsOutput, error) {
 		if svc.IsLocked() {
 			return nil, DocsOutput{}, credservice.ErrLocked
@@ -745,6 +747,13 @@ func renderCapabilities(out CapabilitiesOutput) string {
 	if out.Cloudflare != nil {
 		fmt.Fprintf(&b, "\n%s\n", out.Cloudflare.Render())
 	}
+	if len(out.HetznerProjects) > 0 {
+		b.WriteString("\nConfigured Hetzner projects:\n")
+		for _, proj := range out.HetznerProjects {
+			fmt.Fprintf(&b, "  - %s (endpoint: /hcloud/%s/v1)\n", proj.Name, proj.Name)
+			writeIndentedDescription(&b, proj.Description, "    ")
+		}
+	}
 	if out.SigningPublicKey != "" {
 		fmt.Fprintf(&b, "\nCommit signing public key:\n  %s\n", out.SigningPublicKey)
 	}
@@ -782,9 +791,10 @@ func docsCatalogFromCapabilities(caps *credservice.CapabilitiesResult) docs.Cata
 		return docs.Catalog{}
 	}
 	cat := docs.Catalog{
-		AWSTemplates: caps.AWSTemplates,
-		Secrets:      make([]docs.SecretDoc, len(caps.Secrets)),
-		Boxes:        make([]docs.BoxDoc, len(caps.Boxes)),
+		AWSTemplates:    caps.AWSTemplates,
+		Secrets:         make([]docs.SecretDoc, len(caps.Secrets)),
+		Boxes:           make([]docs.BoxDoc, len(caps.Boxes)),
+		HetznerProjects: make([]docs.HetznerProjectDoc, len(caps.HetznerProjects)),
 	}
 	for i, sec := range caps.Secrets {
 		cat.Secrets[i] = docs.SecretDoc{
@@ -803,6 +813,12 @@ func docsCatalogFromCapabilities(caps *credservice.CapabilitiesResult) docs.Cata
 	}
 	if caps.Cloudflare != nil {
 		cat.Cloudflare = caps.Cloudflare.Docs()
+	}
+	for i, proj := range caps.HetznerProjects {
+		cat.HetznerProjects[i] = docs.HetznerProjectDoc{
+			Name:        proj.Name,
+			Description: proj.Description,
+		}
 	}
 	return cat
 }

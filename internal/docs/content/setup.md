@@ -81,6 +81,34 @@ users:
 
 The gateway verifies the upstream cluster certificate against its configured CA, injects the real bearer token, and closes active upgraded connections when the grant is revoked or expires, or the session ends.
 
+## Hetzner Cloud (`hcloud` CLI and Terraform)
+
+1. Call `capabilities()` to see configured Hetzner projects and their descriptions.
+2. Request the minimum `hcloud:*` permissions you need via `request_access` (for example `hcloud:read staging` or `hcloud:write staging[env=dev]`).
+3. After approval, `access_status` (or `request_access` for immediate grants) returns one `gwt_...` token per project in that grant, shown once.
+4. Point the `hcloud` CLI or Terraform at the gateway's policy-aware endpoint:
+
+### `hcloud` CLI
+
+```sh
+export HCLOUD_ENDPOINT="https://<gateway>/hcloud/<project>/v1"
+export HCLOUD_TOKEN="gwt_..."
+hcloud server list
+```
+
+### Terraform (`hetznercloud/hcloud` provider)
+
+```hcl
+provider "hcloud" {
+  endpoint = "https://<gateway>/hcloud/<project>/v1"
+  token    = var.hcloud_token # gwt_...
+}
+```
+
+Or pass `HCLOUD_ENDPOINT` and `HCLOUD_TOKEN` in the environment with an empty `provider "hcloud" {}` block.
+
+Requests must send the `gwt_` token only in `Authorization: Bearer gwt_...` and never echo it in another header, the URL, or the body. Unknown routes, out-of-scope resources, label-stripping updates, and ungranted dangerous actions are refused by the gateway.
+
 ## Commit Signing
 
 Commit signing uses `sign@gateway.internal` over the same direct SSH listener and session certificate. It requires a live `sign:commit` grant (separate from repository access) and a configured signing key on the gateway.

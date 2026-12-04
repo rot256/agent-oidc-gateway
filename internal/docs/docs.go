@@ -39,11 +39,18 @@ type BoxDoc struct {
 	Description string
 }
 
+// HetznerProjectDoc describes one configured Hetzner project for dynamic docs topics.
+type HetznerProjectDoc struct {
+	Name        string
+	Description string
+}
+
 // Catalog holds the instance's configured credentials for dynamic docs topics.
 type Catalog struct {
-	Secrets      []SecretDoc
-	Boxes        []BoxDoc
-	AWSTemplates []aws.TemplateDescription
+	Secrets         []SecretDoc
+	Boxes           []BoxDoc
+	AWSTemplates    []aws.TemplateDescription
+	HetznerProjects []HetznerProjectDoc
 	// Cloudflare is the rendered "cloudflare" topic, empty when not configured.
 	Cloudflare string
 }
@@ -128,6 +135,15 @@ func TopicWithCatalog(topic string, cat Catalog) (string, error) {
 		}
 		return "", fmt.Errorf("unknown docs topic %q (available: %s)", topic, strings.Join(availableTopics(cat), ", "))
 	}
+	if strings.HasPrefix(lower, "hetzner:") {
+		name := raw[len("hetzner:"):]
+		for _, proj := range cat.HetznerProjects {
+			if proj.Name == name {
+				return renderHetznerProjectDoc(proj), nil
+			}
+		}
+		return "", fmt.Errorf("unknown docs topic %q (available: %s)", topic, strings.Join(availableTopics(cat), ", "))
+	}
 	return "", fmt.Errorf("unknown docs topic %q (available: %s)", topic, strings.Join(availableTopics(cat), ", "))
 }
 
@@ -145,13 +161,17 @@ func availableTopics(cat Catalog) []string {
 	for _, template := range cat.AWSTemplates {
 		out = append(out, "aws:"+template.Name)
 	}
+	for _, proj := range sortedHetznerProjects(cat.HetznerProjects) {
+		out = append(out, "hetzner:"+proj.Name)
+	}
 	return out
 }
 
 func renderIndexWithCatalog(base string, cat Catalog) string {
 	secrets := sortedSecrets(cat.Secrets)
 	boxes := sortedBoxes(cat.Boxes)
-	if len(secrets) == 0 && len(boxes) == 0 && len(cat.AWSTemplates) == 0 && cat.Cloudflare == "" {
+	projects := sortedHetznerProjects(cat.HetznerProjects)
+	if len(secrets) == 0 && len(boxes) == 0 && len(cat.AWSTemplates) == 0 && cat.Cloudflare == "" && len(projects) == 0 {
 		return base
 	}
 	var b strings.Builder
@@ -187,6 +207,12 @@ func renderIndexWithCatalog(base string, cat Catalog) string {
 		b.WriteString("\n\n## AWS Templates\n")
 		for _, template := range cat.AWSTemplates {
 			fmt.Fprintf(&b, "\n- `aws:%s`", template.Name)
+		}
+	}
+	if len(projects) > 0 {
+		b.WriteString("\n\n## Configured Hetzner Projects\n")
+		for _, proj := range projects {
+			fmt.Fprintf(&b, "\n- `hetzner:%s`: `/hcloud/%s/v1`", proj.Name, proj.Name)
 		}
 	}
 	return b.String()
@@ -232,6 +258,26 @@ func renderBoxDoc(box BoxDoc) string {
 		fmt.Fprintf(&b, "\n## Description\n\n%s\n", desc)
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+func renderHetznerProjectDoc(proj HetznerProjectDoc) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Hetzner Project: %s\n\n", proj.Name)
+	fmt.Fprintf(&b, "- **Name:** `%s`\n", proj.Name)
+	fmt.Fprintf(&b, "- **Cloud API endpoint:** `/hcloud/%s/v1`\n", proj.Name)
+	fmt.Fprintf(&b, "- **Permissions:** `hcloud:read %s`, `hcloud:write %s` (or `%s[<label>=<value>]`), `hcloud:dangerous %s` (or `%s[<label>=<value>]`)\n", proj.Name, proj.Name, proj.Name, proj.Name, proj.Name)
+	if desc := strings.TrimRight(proj.Description, "\r\n"); strings.TrimSpace(desc) != "" {
+		fmt.Fprintf(&b, "\n## Description\n\n%s\n", desc)
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func sortedHetznerProjects(in []HetznerProjectDoc) []HetznerProjectDoc {
+	out := append([]HetznerProjectDoc(nil), in...)
+	slices.SortFunc(out, func(a, b HetznerProjectDoc) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
+	return out
 }
 
 func sortedSecrets(in []SecretDoc) []SecretDoc {

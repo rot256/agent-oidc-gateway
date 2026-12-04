@@ -1,0 +1,90 @@
+package grants
+
+import "testing"
+
+func TestHetznerPermissionsAndTargets(t *testing.T) {
+	cat := &Catalog{
+		HetznerProjects: map[string]struct{}{
+			"staging": {},
+			"prod":    {},
+		},
+	}
+
+	valid := []struct {
+		perm   string
+		target string
+		want   string
+	}{
+		{"hcloud:read", "staging", "hcloud:read staging"},
+		{"hcloud:write", "staging", "hcloud:write staging"},
+		{"hcloud:write", "staging[env=dev]", "hcloud:write staging[env=dev]"},
+		{"hcloud:write", "staging[example.com/team=core-1]", "hcloud:write staging[example.com/team=core-1]"},
+		{"hcloud:dangerous", "prod", "hcloud:dangerous prod"},
+		{"hcloud:dangerous", "prod[env=dev]", "hcloud:dangerous prod[env=dev]"},
+	}
+	for _, tc := range valid {
+		p, err := ParsePair(tc.perm, tc.target, cat)
+		if err != nil {
+			t.Errorf("ParsePair(%q, %q) unexpected error: %v", tc.perm, tc.target, err)
+			continue
+		}
+		if p.String() != tc.want {
+			t.Errorf("ParsePair(%q, %q).String() = %q, want %q", tc.perm, tc.target, p.String(), tc.want)
+		}
+	}
+
+	invalid := []struct {
+		perm   string
+		target string
+	}{
+		{"hcloud:read", ""},
+		{"hcloud:read", "unknown-proj"},
+		{"hcloud:read", "staging[env=dev]"},
+		{"hcloud:write", "staging[]"},
+		{"hcloud:write", "staging[env=]"},
+		{"hcloud:write", "staging[=dev]"},
+		{"hcloud:write", "staging[env=dev=extra]"},
+		{"hcloud:write", "staging[hetzner.cloud/k=v]"},
+		{"hcloud:write", "staging[env=*]"},
+		{"hcloud:write", "staging*"},
+		{"hcloud:write", "staging[env=dev]extra"},
+		{"hcloud:dangerous", "staging[bad key=v]"},
+		{"hcloud:unknown", "staging"},
+	}
+	for _, tc := range invalid {
+		if p, err := ParsePair(tc.perm, tc.target, cat); err == nil {
+			t.Errorf("ParsePair(%q, %q) unexpectedly succeeded: %+v", tc.perm, tc.target, p)
+		}
+	}
+}
+
+func TestHetznerCovers(t *testing.T) {
+	readStaging, _ := ParsePair("hcloud:read", "staging", nil)
+	writeStaging, _ := ParsePair("hcloud:write", "staging", nil)
+	writeDev, _ := ParsePair("hcloud:write", "staging[env=dev]", nil)
+	writeProd, _ := ParsePair("hcloud:write", "staging[env=prod]", nil)
+	dangerStaging, _ := ParsePair("hcloud:dangerous", "staging", nil)
+	dangerDev, _ := ParsePair("hcloud:dangerous", "staging[env=dev]", nil)
+
+	if !Covers(writeStaging, readStaging) {
+		t.Errorf("hcloud:write staging should cover hcloud:read staging")
+	}
+	if !Covers(writeStaging, writeDev) {
+		t.Errorf("hcloud:write staging should cover hcloud:write staging[env=dev]")
+	}
+	if Covers(writeDev, writeStaging) {
+		t.Errorf("labeled write must not cover project-wide write")
+	}
+	if Covers(writeDev, writeProd) {
+		t.Errorf("staging[env=dev] must not cover staging[env=prod]")
+	}
+	if Covers(writeStaging, dangerStaging) {
+		t.Errorf("hcloud:write must not cover hcloud:dangerous")
+	}
+	if !Covers(dangerStaging, dangerDev) {
+		t.Errorf("hcloud:dangerous staging should cover hcloud:dangerous staging[env=dev]")
+	}
+	if Covers(dangerDev, dangerStaging) {
+		t.Errorf("labeled dangerous must not cover project-wide dangerous")
+	}
+}

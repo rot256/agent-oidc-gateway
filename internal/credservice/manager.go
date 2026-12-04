@@ -387,6 +387,14 @@ func (m *Manager) AuthorizeToken(ctx context.Context, rawToken, requestedDest st
 	return c.AuthorizeToken(ctx, rawToken, requestedDest)
 }
 
+func (m *Manager) AuthorizeHetznerToken(ctx context.Context, rawToken, project string) (*HetznerAuthResult, error) {
+	c, err := m.getCore()
+	if err != nil {
+		return nil, err
+	}
+	return c.AuthorizeHetznerToken(ctx, rawToken, project)
+}
+
 func (m *Manager) IssueSSHCertificate(ctx context.Context, client, sessionKey, publicKey string) (*SSHCertificateResult, error) {
 	c, err := m.getCore()
 	if err != nil {

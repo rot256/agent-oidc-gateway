@@ -67,13 +67,19 @@ func TestTopicWithCatalog_CredentialsAndErrors(t *testing.T) {
 				Accounts: []string{"agent"},
 			},
 		},
+		HetznerProjects: []HetznerProjectDoc{
+			{
+				Name:        "staging",
+				Description: "Staging cloud project.",
+			},
+		},
 	}
 
 	idx, err := TopicWithCatalog("", cat)
 	if err != nil {
 		t.Fatalf("TopicWithCatalog index error: %v", err)
 	}
-	for _, want := range []string{"secret:example-api", "secret:plain-api", "box:box1", "box:box2"} {
+	for _, want := range []string{"secret:example-api", "secret:plain-api", "box:box1", "box:box2", "hetzner:staging"} {
 		if !strings.Contains(idx, want) {
 			t.Errorf("index missing %q:\n%s", want, idx)
 		}
@@ -132,6 +138,16 @@ func TestTopicWithCatalog_CredentialsAndErrors(t *testing.T) {
 	}
 	if strings.Contains(plainBoxDoc, "## Description") {
 		t.Errorf("undescribed box should omit Description section:\n%s", plainBoxDoc)
+	}
+
+	hzDoc, err := TopicWithCatalog("hetzner:staging", cat)
+	if err != nil {
+		t.Fatalf("TopicWithCatalog hetzner:staging error: %v", err)
+	}
+	for _, want := range []string{"staging", "/hcloud/staging/v1", "hcloud:read staging", "Staging cloud project."} {
+		if !strings.Contains(hzDoc, want) {
+			t.Errorf("hetzner doc missing %q:\n%s", want, hzDoc)
+		}
 	}
 
 	for _, bad := range []string{"nonexistent", "secret:missing", "box:missing", "secret:", "box:"} {

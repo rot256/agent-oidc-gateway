@@ -43,6 +43,7 @@ type Config struct {
 	AWS              aws.Config                  `yaml:"aws,omitempty"`
 	Secrets          map[string]SecretConfig     `yaml:"secrets"`
 	Cloudflare       *cloudflare.Config          `yaml:"cloudflare,omitempty"`
+	Hetzner          HetznerConfig               `yaml:"hetzner,omitempty"`
 	Limits           LimitsConfig                `yaml:"limits"`
 	LoadedAt         time.Time                   `yaml:"-"`
 	compiledGroups   map[string][]CredentialRule `yaml:"-"`
@@ -329,6 +330,18 @@ func (s SecretConfig) CAForDestination(canonicalOrigin string) string {
 		return s.UpstreamCA
 	}
 	return ""
+}
+
+// HetznerConfig holds Hetzner Console project tokens served through the
+// policy-aware /hcloud/<project>/v1/... and /hetzner/<project>/v1/... proxies.
+type HetznerConfig struct {
+	Projects map[string]HetznerProjectConfig `yaml:"projects,omitempty"`
+}
+
+// HetznerProjectConfig configures one Hetzner Console project token.
+type HetznerProjectConfig struct {
+	Token       string `yaml:"token"`
+	Description string `yaml:"description,omitempty"`
 }
 
 // LimitsConfig defines operational resource limits.
@@ -725,6 +738,18 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	for projName, proj := range c.Hetzner.Projects {
+		if !grants.ValidHetznerProjectName(projName) {
+			return fmt.Errorf("config: invalid hetzner project name %q", projName)
+		}
+		if strings.TrimSpace(proj.Token) == "" {
+			return fmt.Errorf("config: hetzner.projects.%s.token is required", projName)
+		}
+		if strings.ContainsAny(proj.Token, "\r\n\x00") {
+			return fmt.Errorf("config: hetzner.projects.%s.token must not contain CR, LF, or NUL bytes", projName)
+		}
+	}
+
 	if c.Limits.MirrorDisk == 0 {
 		return errors.New("config: limits.mirror_disk is required")
 	}
@@ -944,6 +969,13 @@ func (c *Config) CredentialSummaries() []CredentialSummary {
 		out = append(out, CredentialSummary{
 			Name:     "secret:" + secName,
 			Type:     "tokenized-secret",
+			LoadedAt: c.LoadedAt,
+		})
+	}
+	for projName := range c.Hetzner.Projects {
+		out = append(out, CredentialSummary{
+			Name:     "hetzner:" + projName,
+			Type:     "hetzner-project-token",
 			LoadedAt: c.LoadedAt,
 		})
 	}

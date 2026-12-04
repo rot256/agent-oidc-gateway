@@ -54,6 +54,7 @@ const (
 	TargetDestination
 	TargetAWS
 	TargetCloudflare
+	TargetHetznerProject
 )
 
 // Target is a strictly validated, canonicalized target for a grant pair.
@@ -77,6 +78,11 @@ type Target struct {
 
 	// Cloudflare target field (cloudflare:<scope>): a lowercase zone name or "account".
 	Cloudflare string
+	// Hetzner project target fields (hcloud:*).
+	Project    string
+	LabelKey   string
+	LabelValue string
+	HasLabel   bool
 }
 
 // String returns the canonical string form of Target.
@@ -101,6 +107,11 @@ func (t Target) String() string {
 		return t.Destination
 	case TargetCloudflare:
 		return t.Cloudflare
+	case TargetHetznerProject:
+		if t.HasLabel {
+			return t.Project + "[" + t.LabelKey + "=" + t.LabelValue + "]"
+		}
+		return t.Project
 	default:
 		return ""
 	}
@@ -131,6 +142,8 @@ type Catalog struct {
 	Secrets map[string]map[string]struct{}
 	// CloudflareScopes is the set of configured Cloudflare scope names.
 	CloudflareScopes map[string]struct{}
+	// HetznerProjects is the set of configured Hetzner project names.
+	HetznerProjects map[string]struct{}
 }
 
 // Forbidden OIDC/identity scopes that the gateway must never accept or forward (§5.2).
@@ -155,12 +168,25 @@ var repoPermissions = map[string]struct{}{
 
 // Meta permissions set via lifetime/refresh options, not as raw (permission, target) pairs.
 const (
-	PermRefresh    = "gateway:refresh"
-	PermLifetime3d = "gateway:lifetime:3d"
-	PermLifetime7d = "gateway:lifetime:7d"
-	PermSignCommit = "sign:commit"
-	PermTokenUse   = "token:use"
+	PermRefresh         = "gateway:refresh"
+	PermLifetime3d      = "gateway:lifetime:3d"
+	PermLifetime7d      = "gateway:lifetime:7d"
+	PermSignCommit      = "sign:commit"
+	PermTokenUse        = "token:use"
+	PermHCloudRead      = "hcloud:read"
+	PermHCloudWrite     = "hcloud:write"
+	PermHCloudDangerous = "hcloud:dangerous"
 )
+
+// IsHetznerPermission reports whether permission governs Hetzner API proxy access.
+func IsHetznerPermission(permission string) bool {
+	switch permission {
+	case PermHCloudRead, PermHCloudWrite, PermHCloudDangerous:
+		return true
+	default:
+		return false
+	}
+}
 
 // ValidateScope validates a single Pocket ID permission/scope string before
 // sending it to Pocket ID (§5.1, §5.2). Allows gateway permissions including
@@ -176,7 +202,8 @@ func ValidateScope(scope string, cat *Catalog) error {
 		return nil
 	}
 	switch scope {
-	case aws.Permission, PermSignCommit, PermTokenUse, PermRefresh, PermLifetime3d, PermLifetime7d:
+	case aws.Permission, PermSignCommit, PermTokenUse, PermRefresh, PermLifetime3d, PermLifetime7d,
+		PermHCloudRead, PermHCloudWrite, PermHCloudDangerous:
 		return nil
 	}
 	if strings.HasPrefix(scope, "ssh:") {
@@ -246,6 +273,21 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 		return Pair{Permission: permission, Target: target}, nil
 	}
 
+	switch permission {
+	case PermHCloudRead:
+		target, err := ParseHetznerProjectTarget(rawTarget, false, cat)
+		if err != nil {
+			return Pair{}, fmt.Errorf("permission %q: %w", permission, err)
+		}
+		return Pair{Permission: permission, Target: target}, nil
+	case PermHCloudWrite, PermHCloudDangerous:
+		target, err := ParseHetznerProjectTarget(rawTarget, true, cat)
+		if err != nil {
+			return Pair{}, fmt.Errorf("permission %q: %w", permission, err)
+		}
+		return Pair{Permission: permission, Target: target}, nil
+	}
+
 	if strings.HasPrefix(permission, "ssh:") {
 		box, _, _, err := parseSSHPermission(permission, cat)
 		if err != nil {
@@ -291,13 +333,111 @@ func cloudflareScopes(cat *Catalog) map[string]struct{} {
 }
 
 var (
-	reOwner    = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
-	reRepo     = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
-	reBox      = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
-	reAccount  = regexp.MustCompile(`^[a-z_][a-z0-9._-]{0,31}$`)
-	reSecret   = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
-	rePRNumber = regexp.MustCompile(`^[1-9][0-9]{0,9}$`)
+	reOwner           = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
+	reRepo            = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
+	reBox             = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
+	reAccount         = regexp.MustCompile(`^[a-z_][a-z0-9._-]{0,31}$`)
+	reSecret          = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
+	reHetznerProject  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
+	reHetznerLabelSeg = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,61}[A-Za-z0-9])?$`)
+	reDNSLabel        = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+	rePRNumber        = regexp.MustCompile(`^[1-9][0-9]{0,9}$`)
 )
+
+// ValidHetznerProjectName reports whether s is a valid configured Hetzner project identifier.
+func ValidHetznerProjectName(s string) bool {
+	return reHetznerProject.MatchString(s)
+}
+
+// ValidHetznerLabelKey reports whether key satisfies Hetzner's label key rules
+// (optional DNS subdomain prefix up to 253 chars + "/" + 1..63 char name; the
+// "hetzner.cloud/" prefix is reserved).
+func ValidHetznerLabelKey(key string) bool {
+	if key == "" || containsDisallowedRune(key) {
+		return false
+	}
+	if prefix, name, hasSlash := strings.Cut(key, "/"); hasSlash {
+		if strings.Contains(name, "/") || prefix == "" || len(prefix) > 253 {
+			return false
+		}
+		if strings.EqualFold(prefix, "hetzner.cloud") {
+			return false
+		}
+		for seg := range strings.SplitSeq(prefix, ".") {
+			if !reDNSLabel.MatchString(seg) {
+				return false
+			}
+		}
+		return reHetznerLabelSeg.MatchString(name)
+	}
+	return reHetznerLabelSeg.MatchString(key)
+}
+
+// ValidHetznerLabelValue reports whether val satisfies Hetzner's label value rules.
+// When allowEmpty is false (e.g. in ownership grants), empty values are rejected.
+func ValidHetznerLabelValue(val string, allowEmpty bool) bool {
+	if val == "" {
+		return allowEmpty
+	}
+	if containsDisallowedRune(val) {
+		return false
+	}
+	return reHetznerLabelSeg.MatchString(val)
+}
+
+// ParseHetznerProjectTarget parses `<project>` or (when allowLabel is true)
+// `<project>[<label>=<value>]` into a canonical TargetHetznerProject.
+func ParseHetznerProjectTarget(raw string, allowLabel bool, cat *Catalog) (Target, error) {
+	if raw == "" || len(raw) > MaxTargetLength || containsDisallowedRune(raw) {
+		return Target{}, fmt.Errorf("invalid hetzner project target %q", raw)
+	}
+	openIdx := strings.IndexByte(raw, '[')
+	closeIdx := strings.IndexByte(raw, ']')
+	if openIdx < 0 && closeIdx < 0 {
+		if !ValidHetznerProjectName(raw) {
+			return Target{}, fmt.Errorf("invalid hetzner project name %q", raw)
+		}
+		if cat != nil {
+			if _, ok := cat.HetznerProjects[raw]; !ok {
+				return Target{}, fmt.Errorf("unknown hetzner project %q", raw)
+			}
+		}
+		return Target{Kind: TargetHetznerProject, Project: raw}, nil
+	}
+	if !allowLabel {
+		return Target{}, fmt.Errorf("label selector not allowed on target %q", raw)
+	}
+	if openIdx <= 0 || closeIdx != len(raw)-1 || strings.IndexByte(raw[openIdx+1:], '[') >= 0 {
+		return Target{}, fmt.Errorf("invalid hetzner label target %q (expected <project>[<label>=<value>])", raw)
+	}
+	project := raw[:openIdx]
+	if !ValidHetznerProjectName(project) {
+		return Target{}, fmt.Errorf("invalid hetzner project name %q", project)
+	}
+	if cat != nil {
+		if _, ok := cat.HetznerProjects[project]; !ok {
+			return Target{}, fmt.Errorf("unknown hetzner project %q", project)
+		}
+	}
+	inner := raw[openIdx+1 : closeIdx]
+	labelKey, labelVal, ok := strings.Cut(inner, "=")
+	if !ok || strings.Contains(labelVal, "=") {
+		return Target{}, fmt.Errorf("invalid hetzner label selector %q (expected <label>=<value>)", inner)
+	}
+	if !ValidHetznerLabelKey(labelKey) {
+		return Target{}, fmt.Errorf("invalid hetzner label key %q", labelKey)
+	}
+	if !ValidHetznerLabelValue(labelVal, false) {
+		return Target{}, fmt.Errorf("invalid hetzner label value %q", labelVal)
+	}
+	return Target{
+		Kind:       TargetHetznerProject,
+		Project:    project,
+		LabelKey:   labelKey,
+		LabelValue: labelVal,
+		HasLabel:   true,
+	}, nil
+}
 
 // ValidBoxName reports whether s is a valid configured box identifier.
 func ValidBoxName(s string) bool {
@@ -550,6 +690,17 @@ func Covers(held, req Pair) bool {
 		strings.HasPrefix(held.Permission, "ssh:") && strings.Count(held.Permission, ":") == 2 &&
 		(req.Permission == held.Permission+":exec" || req.Permission == held.Permission+":sftp") {
 		return true
+	}
+	if held.Target.Kind == TargetHetznerProject && req.Target.Kind == TargetHetznerProject &&
+		held.Target.Project == req.Target.Project && !held.Target.HasLabel {
+		// Unlabeled project-wide hcloud:write covers hcloud:read and labeled hcloud:write.
+		if held.Permission == PermHCloudWrite && (req.Permission == PermHCloudRead || req.Permission == PermHCloudWrite) {
+			return true
+		}
+		// Unlabeled project-wide hcloud:dangerous covers labeled hcloud:dangerous.
+		if held.Permission == PermHCloudDangerous && req.Permission == PermHCloudDangerous {
+			return true
+		}
 	}
 	if held.Permission != req.Permission {
 		return false

@@ -117,18 +117,29 @@ func MatchesPrincipals(principals []string, username string, groups []string) bo
 
 // CredentialRule is a parsed pattern from `credential_groups:` (§5.7).
 type CredentialRule struct {
-	Raw           string
-	Permission    string
-	Target        string
-	RepoPattern   string // lowercased owner/repo pattern (github:*)
-	BranchPattern string // case-preserved branch pattern (github:* with '@')
-	HasBranch     bool
-	PRPattern     string // PR number pattern (github:* with '#')
-	HasPR         bool
-	SecretPattern string // secret name pattern (token:use)
-	OriginPattern string // canonical https:// origin pattern (token:use)
-	HasOrigin     bool
-	Cloudflare    cloudflare.Rule // cloudflare:<scope> <target>
+	Raw             string
+	Permission      string
+	Target          string
+	RepoPattern     string // lowercased owner/repo pattern (github:*)
+	BranchPattern   string // case-preserved branch pattern (github:* with '@')
+	HasBranch       bool
+	PRPattern       string // PR number pattern (github:* with '#')
+	HasPR           bool
+	SecretPattern   string // secret name pattern (token:use)
+	OriginPattern   string // canonical https:// origin pattern (token:use)
+	HasOrigin       bool
+	Cloudflare      cloudflare.Rule // cloudflare:<scope> <target>
+	ProjectPattern  string          // Hetzner project name pattern (hcloud:*)
+	LabelKeyPattern string          // Hetzner label key pattern (hcloud:* with '[k=v]')
+	LabelValPattern string          // Hetzner label value pattern (hcloud:* with '[k=v]')
+	HasLabel        bool
+}
+
+var validHCloudRulePerms = map[string]struct{}{
+	"hcloud:*":         {},
+	"hcloud:read":      {},
+	"hcloud:write":     {},
+	"hcloud:dangerous": {},
 }
 
 var validGitHubRulePerms = map[string]struct{}{
@@ -209,6 +220,11 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 			return CredentialRule{}, fmt.Errorf("credential group rule %q: %w", raw, err)
 		}
 		return CredentialRule{Raw: raw, Permission: perm, Target: cf.Target, Cloudflare: cf}, nil
+	case strings.HasPrefix(perm, "hcloud:"):
+		if _, ok := validHCloudRulePerms[perm]; !ok {
+			return CredentialRule{}, fmt.Errorf("credential group rule %q: unknown hcloud permission %q", raw, perm)
+		}
+		return parseHCloudCredentialRule(raw, perm, target)
 
 	case strings.HasPrefix(perm, "ssh:"):
 		if err := validateSSHRulePerm(perm); err != nil {
@@ -312,6 +328,49 @@ func parseTokenUseCredentialRule(raw, perm, target string) (CredentialRule, erro
 		Permission:    perm,
 		Target:        target,
 		SecretPattern: target,
+	}, nil
+}
+
+func parseHCloudCredentialRule(raw, perm, target string) (CredentialRule, error) {
+	if target == "" || target == "*" {
+		return CredentialRule{Raw: raw, Permission: perm, Target: target, ProjectPattern: "*"}, nil
+	}
+	openIdx := strings.IndexByte(target, '[')
+	closeIdx := strings.IndexByte(target, ']')
+	if openIdx >= 0 || closeIdx >= 0 {
+		if perm == grants.PermHCloudRead {
+			return CredentialRule{}, fmt.Errorf("credential group rule %q: hcloud:read does not take a label selector", raw)
+		}
+		if openIdx <= 0 || closeIdx != len(target)-1 || strings.IndexByte(target[openIdx+1:], '[') >= 0 {
+			return CredentialRule{}, fmt.Errorf("credential group rule %q: invalid label target %q", raw, target)
+		}
+		projPat := target[:openIdx]
+		if strings.ContainsAny(projPat, "/=") {
+			return CredentialRule{}, fmt.Errorf("credential group rule %q: invalid project pattern %q", raw, projPat)
+		}
+		inner := target[openIdx+1 : closeIdx]
+		kPat, vPat, ok := strings.Cut(inner, "=")
+		if !ok || kPat == "" || vPat == "" || strings.Contains(vPat, "=") {
+			return CredentialRule{}, fmt.Errorf("credential group rule %q: invalid label selector %q", raw, inner)
+		}
+		return CredentialRule{
+			Raw:             raw,
+			Permission:      perm,
+			Target:          target,
+			ProjectPattern:  projPat,
+			LabelKeyPattern: kPat,
+			LabelValPattern: vPat,
+			HasLabel:        true,
+		}, nil
+	}
+	if strings.ContainsAny(target, "/=") {
+		return CredentialRule{}, fmt.Errorf("credential group rule %q: invalid project target %q", raw, target)
+	}
+	return CredentialRule{
+		Raw:            raw,
+		Permission:     perm,
+		Target:         target,
+		ProjectPattern: target,
 	}, nil
 }
 
@@ -422,6 +481,38 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 		}
 		return true
 
+	case strings.HasPrefix(r.Permission, "hcloud:"):
+		if !strings.HasPrefix(pair.Permission, "hcloud:") {
+			return false
+		}
+		if r.Permission != "hcloud:*" && r.Permission != pair.Permission {
+			return false
+		}
+		if pair.Target.Kind != grants.TargetHetznerProject || pair.Target.Project == "" {
+			return false
+		}
+		if strings.ContainsAny(pair.Target.Project, "[]=/") {
+			return false
+		}
+		if r.Target == "" || r.Target == "*" {
+			return true
+		}
+		if !matchGlobNoHetznerSep(r.ProjectPattern, pair.Target.Project) {
+			return false
+		}
+		if r.HasLabel {
+			if !pair.Target.HasLabel {
+				return false
+			}
+			if !matchExactOrGlob(r.LabelKeyPattern, pair.Target.LabelKey) {
+				return false
+			}
+			if !matchExactOrGlob(r.LabelValPattern, pair.Target.LabelValue) {
+				return false
+			}
+		}
+		return true
+
 	case strings.HasPrefix(r.Permission, "ssh:"):
 		if !strings.HasPrefix(pair.Permission, "ssh:") {
 			return false
@@ -478,16 +569,28 @@ func matchSSHPermission(pattern, actual string) bool {
 
 // matchGlobNoSep matches pattern against s with '*' never crossing '@' or '#'.
 func matchGlobNoSep(pattern, s string) bool {
-	return matchGlobWithDeny(pattern, s, true)
+	return matchGlobWithDeny(pattern, s, "@#")
+}
+
+// matchGlobNoHetznerSep matches pattern against s with '*' never crossing '[', ']', '/', or '='.
+func matchGlobNoHetznerSep(pattern, s string) bool {
+	return matchGlobWithDeny(pattern, s, "[]/=")
+}
+
+func matchExactOrGlob(pattern, s string) bool {
+	if !strings.Contains(pattern, "*") {
+		return s == pattern
+	}
+	return matchGlob(pattern, s)
 }
 
 // matchGlob matches pattern (supporting '*' wildcards) against s in linear/quadratic
 // worst-case time without recursion.
 func matchGlob(pattern, s string) bool {
-	return matchGlobWithDeny(pattern, s, false)
+	return matchGlobWithDeny(pattern, s, "")
 }
 
-func matchGlobWithDeny(pattern, s string, denySep bool) bool {
+func matchGlobWithDeny(pattern, s, denyChars string) bool {
 	pi, si := 0, 0
 	starIdx, matchIdx := -1, 0
 	for si < len(s) {
@@ -499,7 +602,7 @@ func matchGlobWithDeny(pattern, s string, denySep bool) bool {
 			matchIdx = si
 			pi++
 		} else if starIdx != -1 {
-			if denySep && (s[matchIdx] == '@' || s[matchIdx] == '#') {
+			if denyChars != "" && strings.IndexByte(denyChars, s[matchIdx]) >= 0 {
 				return false
 			}
 			pi = starIdx + 1

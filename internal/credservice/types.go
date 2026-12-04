@@ -147,6 +147,12 @@ type SecretCapability struct {
 	Upgrade      bool     `json:"upgrade,omitempty"`
 }
 
+// HetznerProjectCapability describes a configured Hetzner project without its token.
+type HetznerProjectCapability struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
 // LifetimesCapability describes the instance's grant lifetime and refresh policy.
 type LifetimesCapability struct {
 	Default         string   `json:"default"`
@@ -156,18 +162,19 @@ type LifetimesCapability struct {
 
 // CapabilitiesResult is the inventory returned by the MCP capabilities() tool (§5.1a).
 type CapabilitiesResult struct {
-	Permissions      []PermissionCapability    `json:"permissions"`
-	GitHubScope      string                    `json:"github_scope"`
-	RepoPolicies     []RepoPolicyCapability    `json:"repo_policies"`
-	Boxes            []BoxCapability           `json:"boxes"`
-	AWSTemplates     []aws.TemplateDescription `json:"aws_templates,omitempty"`
-	Secrets          []SecretCapability        `json:"secrets"`
-	ApprovalFree     []string                  `json:"approval_free,omitempty"`
-	SigningPublicKey string                    `json:"signing_public_key,omitempty"`
-	Lifetimes        LifetimesCapability       `json:"lifetimes"`
-	BranchPrefix     string                    `json:"branch_prefix,omitempty"`
-	LiveGrants       []GrantView               `json:"live_grants,omitempty"`
-	Cloudflare       *cloudflare.Capability    `json:"cloudflare,omitempty"`
+	Permissions      []PermissionCapability     `json:"permissions"`
+	GitHubScope      string                     `json:"github_scope"`
+	RepoPolicies     []RepoPolicyCapability     `json:"repo_policies"`
+	Boxes            []BoxCapability            `json:"boxes"`
+	AWSTemplates     []aws.TemplateDescription  `json:"aws_templates,omitempty"`
+	Secrets          []SecretCapability         `json:"secrets"`
+	HetznerProjects  []HetznerProjectCapability `json:"hetzner_projects,omitempty"`
+	ApprovalFree     []string                   `json:"approval_free,omitempty"`
+	SigningPublicKey string                     `json:"signing_public_key,omitempty"`
+	Lifetimes        LifetimesCapability        `json:"lifetimes"`
+	BranchPrefix     string                     `json:"branch_prefix,omitempty"`
+	LiveGrants       []GrantView                `json:"live_grants,omitempty"`
+	Cloudflare       *cloudflare.Capability     `json:"cloudflare,omitempty"`
 }
 
 // PairInput is an unparsed (permission, target) pair submitted by an agent.
@@ -223,6 +230,21 @@ type TokenAuthResult struct {
 	// OnUpstreamStatus, when set, is called with the upstream response status
 	// (used to notice a minted credential the provider no longer accepts).
 	OnUpstreamStatus func(status int)
+}
+
+// HetznerAuthResult holds the authorized project token and grant pairs for one
+// policy-proxied Hetzner API request. TokenValue is populated only on success.
+// Ctx is cancelled (and Done closed) when the authorizing grant is revoked or
+// expires, or when its session ends.
+type HetznerAuthResult struct {
+	SessionID  string
+	GrantID    string
+	Project    string
+	TokenValue string
+	Pairs      []grants.Pair
+	ExpiresAt  time.Time
+	Ctx        context.Context
+	Done       <-chan struct{}
 }
 
 // RequestAccessResult holds the result returned to request_access (§5.2 step 2).

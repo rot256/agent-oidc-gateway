@@ -171,6 +171,7 @@ Permissions represent fixed gateway capabilities. Concrete targets live in the g
 | `github:issue` | Create issues and update issue state |
 | `sign:commit` | Sign git commits with the configured signing key (§7) |
 | `token:use` | Use registered secrets through tokens bound to exact destinations (§6a) |
+| `hcloud:read`, `hcloud:write`, `hcloud:dangerous` | Policy-enforced Hetzner Cloud API access per project or label scope (§6b) |
 | `ssh:<box>:<account>` | Run commands (`exec`) and transfer files (`sftp`) on a configured box as that account; no interactive shell (`:exec` or `:sftp` narrows to one mode) |
 | `gateway:refresh` | Renew the grant after access expiry within the refresh window |
 | `gateway:lifetime:3d`, `gateway:lifetime:7d` | A longer lease than the default access lifetime |
@@ -361,6 +362,16 @@ Per-request checks (performed in the separate forwarder process):
 5. Per-token rate limits and audit logging (no request/response bodies).
 
 GitHub tokens are not eligible for generic tokenization and stay behind typed tools (§6.5).
+
+## 6b. Hetzner policy-aware API proxy
+
+Hetzner Console projects have no IAM: a project API token is either Read (all `GET` requests) or Read & Write (every action on every resource in the project, including `reset_password`, `request_console`, `enable_rescue`, `attach_iso`, `rebuild`, `disable_backup`, and `change_protection`). **The gateway is the security boundary here.** Hetzner itself does not enforce label ownership, dangerous-action separation, or cross-resource scope; the gateway holds the project's Read & Write token under `hetzner.projects.<name>.token` and enforces policy on every request sent to `/hcloud/<project>/v1/...`.
+
+- **Authentication and isolation:** each approved grant mints one `gwt_…` token per `(grant, project)` bound to `(session, grant, project)`. A token for project A is rejected on project B (with an audit alert), cannot be used on `/fwd/https/...`, and stops working immediately when its grant or session expires or is revoked, cancelling in-flight pre-flight checks and upstream requests.
+- **Deny-by-default route table:** every operation in the vendored Hetzner Cloud OpenAPI specification is classified into `read`, `create`, `modify`, `delete`, `action:<name>`, `dangerous`, or `refused`. Unknown paths, methods, path-traversal segments, and duplicate JSON keys are refused before reaching Hetzner.
+- **Label ownership (`<project>[<label>=<value>]`):** creates inject the required ownership label (or verify it matches); modifies, deletes, and actions pre-fetch the target resource with the gateway's token to verify its labels and prevent stripping or changing the ownership label. Cross-resource operations verify every referenced resource ID and refuse label selectors that cannot be mathematically proven to imply the grant's label scope.
+- **Transport and scrubbing:** upstream connections reuse the token proxy's TLS 1.3 transport, public-IP dial guard, no-redirect policy, header sanitization, and streaming response redaction so the real project token cannot leak back to agents.
+- **Accepted caveat:** Hetzner firewalls can target servers by label selector; a label-scoped write grant prevents removing or altering the ownership label itself, but operators should not rely on other mutable labels on agent-owned servers as security boundaries for shared firewalls.
 
 ## 7. Commit signing (planned)
 
