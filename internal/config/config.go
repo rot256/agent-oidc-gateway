@@ -3,11 +3,14 @@ package config
 import (
 	"bytes"
 	"cmp"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +18,8 @@ import (
 
 	"go.yaml.in/yaml/v3"
 	"golang.org/x/crypto/ssh"
+
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
 // Config is the decrypted gateway instance configuration (§12a).
@@ -191,16 +196,129 @@ type BoxAccountConfig struct {
 
 // SecretConfig describes a registered tokenized API secret (§6a).
 type SecretConfig struct {
-	Value        string       `yaml:"value"`
-	Destinations []string     `yaml:"destinations"`
-	UpstreamCA   string       `yaml:"upstream_ca,omitempty"`
-	Inject       InjectConfig `yaml:"inject"`
-	Paths        *PathRules   `yaml:"paths,omitempty"`
-	Profile      string       `yaml:"profile,omitempty"`
-	Models       []string     `yaml:"models,omitempty"`
-	Upgrade      bool         `yaml:"upgrade,omitempty"`
-	Lifetime     Duration     `yaml:"lifetime,omitempty"`
-	Refresh      *bool        `yaml:"refresh,omitempty"`
+	Value          string            `yaml:"value"`
+	Destinations   []string          `yaml:"destinations"`
+	DestinationCAs map[string]string `yaml:"destination_cas,omitempty"`
+	UpstreamCA     string            `yaml:"upstream_ca,omitempty"`
+	Inject         InjectConfig      `yaml:"inject"`
+	Paths          *PathRules        `yaml:"paths,omitempty"`
+	Profile        string            `yaml:"profile,omitempty"`
+	Models         []string          `yaml:"models,omitempty"`
+	Upgrade        bool              `yaml:"upgrade,omitempty"`
+	Lifetime       Duration          `yaml:"lifetime,omitempty"`
+	Refresh        *bool             `yaml:"refresh,omitempty"`
+}
+
+func mustMarshalNode(n *yaml.Node) []byte {
+	b, _ := yaml.Marshal(n)
+	return b
+}
+
+// UnmarshalYAML accepts destinations as either plain "https://host[:port]" strings
+// or "{ origin: https://host[:port], ca: PEM }" objects while preserving strict
+// decoding of all other SecretConfig fields.
+func (s *SecretConfig) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind != yaml.MappingNode {
+		return errors.New("secret config must be a YAML mapping")
+	}
+
+	rewritten := *value
+	rewritten.Content = make([]*yaml.Node, len(value.Content))
+	copy(rewritten.Content, value.Content)
+
+	var inlineCAs map[string]string
+	for i := 0; i+1 < len(rewritten.Content); i += 2 {
+		if rewritten.Content[i].Value != "destinations" {
+			continue
+		}
+		destNode := rewritten.Content[i+1]
+		if destNode.Kind == yaml.ScalarNode && destNode.Tag == "!!null" {
+			continue
+		}
+		if destNode.Kind != yaml.SequenceNode {
+			return errors.New("secret destinations must be a sequence")
+		}
+		seqCopy := *destNode
+		seqCopy.Content = make([]*yaml.Node, len(destNode.Content))
+		for j, item := range destNode.Content {
+			switch item.Kind {
+			case yaml.ScalarNode:
+				seqCopy.Content[j] = item
+			case yaml.MappingNode:
+				var entry struct {
+					Origin string `yaml:"origin"`
+					CA     string `yaml:"ca,omitempty"`
+				}
+				dec := yaml.NewDecoder(bytes.NewReader(mustMarshalNode(item)))
+				dec.KnownFields(true)
+				if err := dec.Decode(&entry); err != nil {
+					return fmt.Errorf("decode destination entry: %w", err)
+				}
+				if strings.TrimSpace(entry.Origin) == "" {
+					return errors.New("destination object requires origin")
+				}
+				if strings.TrimSpace(entry.CA) != "" {
+					if inlineCAs == nil {
+						inlineCAs = make(map[string]string)
+					}
+					if _, dup := inlineCAs[entry.Origin]; dup {
+						return fmt.Errorf("duplicate destination CA for %q", entry.Origin)
+					}
+					inlineCAs[entry.Origin] = entry.CA
+				}
+				seqCopy.Content[j] = &yaml.Node{
+					Kind:  yaml.ScalarNode,
+					Tag:   "!!str",
+					Value: entry.Origin,
+				}
+			default:
+				return errors.New("each destination must be an origin string or {origin, ca} mapping")
+			}
+		}
+		rewritten.Content[i+1] = &seqCopy
+	}
+
+	type plainSecretConfig SecretConfig
+	var decoded plainSecretConfig
+	dec := yaml.NewDecoder(bytes.NewReader(mustMarshalNode(&rewritten)))
+	dec.KnownFields(true)
+	if err := dec.Decode(&decoded); err != nil {
+		return err
+	}
+	*s = SecretConfig(decoded)
+
+	if len(inlineCAs) > 0 {
+		if s.DestinationCAs == nil {
+			s.DestinationCAs = make(map[string]string, len(inlineCAs))
+		}
+		for origin, ca := range inlineCAs {
+			if _, exists := s.DestinationCAs[origin]; exists {
+				return fmt.Errorf("duplicate CA configured for destination %q", origin)
+			}
+			s.DestinationCAs[origin] = ca
+		}
+	}
+	return nil
+}
+
+// CAForDestination returns the pinned CA PEM for canonicalOrigin if one is
+// configured on this secret (per-destination CA takes precedence over upstream_ca).
+func (s SecretConfig) CAForDestination(canonicalOrigin string) string {
+	if ca, ok := s.DestinationCAs[canonicalOrigin]; ok && strings.TrimSpace(ca) != "" {
+		return ca
+	}
+	for origin, ca := range s.DestinationCAs {
+		if strings.TrimSpace(ca) == "" {
+			continue
+		}
+		if canon, err := grants.CanonicalHTTPSOrigin(origin); err == nil && canon == canonicalOrigin {
+			return ca
+		}
+	}
+	if strings.TrimSpace(s.UpstreamCA) != "" {
+		return s.UpstreamCA
+	}
+	return ""
 }
 
 // InjectConfig specifies where a tokenized secret is substituted (§6a).
@@ -528,37 +646,188 @@ func (c *Config) Validate() error {
 	}
 
 	for secName, sec := range c.Secrets {
-		if strings.TrimSpace(secName) == "" {
-			return errors.New("config: empty secret name")
+		if !reSecretName.MatchString(secName) {
+			return fmt.Errorf("config: invalid secret name %q", secName)
 		}
 		if strings.TrimSpace(sec.Value) == "" {
 			return fmt.Errorf("config: secrets.%s.value is required", secName)
 		}
+		if strings.ContainsRune(sec.Value, '\x00') {
+			return fmt.Errorf("config: secrets.%s.value must not contain NUL bytes", secName)
+		}
 		if len(sec.Destinations) == 0 {
 			return fmt.Errorf("config: secrets.%s.destinations must not be empty", secName)
 		}
+		destSet := make(map[string]struct{}, len(sec.Destinations))
+		canonDests := make([]string, 0, len(sec.Destinations))
 		for _, dest := range sec.Destinations {
-			if err := validateHTTPSOrigin("secrets."+secName+".destinations", dest); err != nil {
-				return err
+			canon, err := grants.CanonicalHTTPSOrigin(dest)
+			if err != nil {
+				return fmt.Errorf("config: secrets.%s.destinations: %w", secName, err)
+			}
+			if _, dup := destSet[canon]; dup {
+				return fmt.Errorf("config: secrets.%s.destinations contains duplicate origin %q", secName, canon)
+			}
+			destSet[canon] = struct{}{}
+			canonDests = append(canonDests, canon)
+		}
+		sec.Destinations = canonDests
+
+		if len(sec.DestinationCAs) > 0 {
+			canonCAs := make(map[string]string, len(sec.DestinationCAs))
+			for origin, caPEM := range sec.DestinationCAs {
+				canon, err := grants.CanonicalHTTPSOrigin(origin)
+				if err != nil {
+					return fmt.Errorf("config: secrets.%s.destination_cas: %w", secName, err)
+				}
+				if _, listed := destSet[canon]; !listed {
+					return fmt.Errorf("config: secrets.%s has CA for unlisted destination %q", secName, canon)
+				}
+				if _, dup := canonCAs[canon]; dup {
+					return fmt.Errorf("config: secrets.%s has duplicate CA for destination %q", secName, canon)
+				}
+				if err := validateCAPEM(caPEM); err != nil {
+					return fmt.Errorf("config: secrets.%s CA for %q: %w", secName, canon, err)
+				}
+				canonCAs[canon] = caPEM
+			}
+			sec.DestinationCAs = canonCAs
+		}
+		if strings.TrimSpace(sec.UpstreamCA) != "" {
+			if err := validateCAPEM(sec.UpstreamCA); err != nil {
+				return fmt.Errorf("config: secrets.%s.upstream_ca: %w", secName, err)
 			}
 		}
-		hasHeader := strings.TrimSpace(sec.Inject.Header) != ""
-		hasQuery := strings.TrimSpace(sec.Inject.Query) != ""
+
+		sec.Inject.Header = strings.TrimSpace(sec.Inject.Header)
+		sec.Inject.Query = strings.TrimSpace(sec.Inject.Query)
+		hasHeader := sec.Inject.Header != ""
+		hasQuery := sec.Inject.Query != ""
 		if hasHeader == hasQuery {
 			return fmt.Errorf("config: secrets.%s.inject must set exactly one of header or query", secName)
 		}
-		if !strings.Contains(sec.Inject.Format, "{}") {
-			return fmt.Errorf("config: secrets.%s.inject.format must contain {}", secName)
+		if hasHeader {
+			if err := validateInjectHeaderName(sec.Inject.Header); err != nil {
+				return fmt.Errorf("config: secrets.%s.inject.header: %w", secName, err)
+			}
+			if strings.ContainsAny(sec.Value, "\r\n") {
+				return fmt.Errorf("config: secrets.%s.value must not contain CR or LF for header injection", secName)
+			}
+			if strings.Count(sec.Inject.Format, "{}") != 1 {
+				return fmt.Errorf("config: secrets.%s.inject.format must contain {} exactly once", secName)
+			}
+			if strings.ContainsAny(sec.Inject.Format, "\r\n\x00") {
+				return fmt.Errorf("config: secrets.%s.inject.format must not contain control characters", secName)
+			}
+		} else {
+			if err := validateInjectQueryName(sec.Inject.Query); err != nil {
+				return fmt.Errorf("config: secrets.%s.inject.query: %w", secName, err)
+			}
+			if sec.Inject.Format == "" {
+				sec.Inject.Format = "{}"
+			}
+			if strings.Count(sec.Inject.Format, "{}") != 1 {
+				return fmt.Errorf("config: secrets.%s.inject.format must contain {} exactly once", secName)
+			}
+			if strings.ContainsAny(sec.Inject.Format, "\r\n\x00") {
+				return fmt.Errorf("config: secrets.%s.inject.format must not contain control characters", secName)
+			}
 		}
 		if sec.Profile != "" && sec.Profile != "inference" {
 			return fmt.Errorf("config: secrets.%s.profile %q is unsupported", secName, sec.Profile)
 		}
+		c.Secrets[secName] = sec
 	}
 
 	if c.Limits.MirrorDisk == 0 {
 		return errors.New("config: limits.mirror_disk is required")
 	}
 
+	return nil
+}
+
+var reSecretName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
+
+var forbiddenInjectHeaders = map[string]struct{}{
+	"host":              {},
+	"content-length":    {},
+	"transfer-encoding": {},
+	"connection":        {},
+	"keep-alive":        {},
+	"te":                {},
+	"trailer":           {},
+	"upgrade":           {},
+	"proxy-connection":  {},
+}
+
+func validateInjectHeaderName(name string) error {
+	if name == "" {
+		return errors.New("header name is required")
+	}
+	if _, bad := forbiddenInjectHeaders[strings.ToLower(name)]; bad {
+		return fmt.Errorf("header %q cannot be used for secret injection", name)
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if !isHTTPTokenByte(c) {
+			return fmt.Errorf("invalid HTTP header name %q", name)
+		}
+	}
+	return nil
+}
+
+func isHTTPTokenByte(c byte) bool {
+	if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+		return true
+	}
+	switch c {
+	case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+		return true
+	}
+	return false
+}
+
+func validateInjectQueryName(name string) error {
+	if name == "" {
+		return errors.New("query parameter name is required")
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c <= 0x20 || c >= 0x7f {
+			return fmt.Errorf("invalid query parameter name %q", name)
+		}
+		switch c {
+		case '=', '&', '?', '#', '%', ';':
+			return fmt.Errorf("invalid query parameter name %q", name)
+		}
+	}
+	return nil
+}
+
+func validateCAPEM(raw string) error {
+	rest := []byte(strings.TrimSpace(raw))
+	if len(rest) == 0 {
+		return errors.New("empty CA PEM")
+	}
+	certCount := 0
+	for len(rest) > 0 {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			return errors.New("invalid PEM data in CA")
+		}
+		if block.Type != "CERTIFICATE" {
+			return fmt.Errorf("unexpected PEM block type %q in CA", block.Type)
+		}
+		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+			return fmt.Errorf("invalid X.509 certificate in CA: %w", err)
+		}
+		certCount++
+		rest = bytes.TrimSpace(rest)
+	}
+	if certCount == 0 {
+		return errors.New("CA PEM contains no certificates")
+	}
 	return nil
 }
 
