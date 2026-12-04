@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -228,6 +229,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	sess, ok := h.authenticatedSession(r)
 	if !ok {
 		if r.Method == http.MethodGet {
+			if !isUIGETRoute(r.URL.Path) {
+				http.NotFound(w, r)
+				return
+			}
 			next := h.sanitizeNextPath(r.URL.RequestURI())
 			target := "/login"
 			if next != "" && next != "/" {
@@ -473,6 +478,17 @@ func sanitizeNextPath(raw string, allowUnlock bool) string {
 	return "/"
 }
 
+func isUIGETRoute(path string) bool {
+	switch path {
+	case "/", "/log", "/unlock":
+		return true
+	}
+	if rest, ok := strings.CutPrefix(path, "/approve/"); ok && isHexID(rest) {
+		return true
+	}
+	return false
+}
+
 func isHexID(s string) bool {
 	if len(s) == 0 || len(s) > 128 {
 		return false
@@ -548,12 +564,53 @@ func (h *Handler) verifySessionCSRFToken(sess *uiSession, submitted string) bool
 	return true
 }
 
-// issueLoginCSRFToken sets a short-lived double-submit cookie for the
-// unauthenticated /login form without allocating server-side memory.
-func (h *Handler) issueLoginCSRFToken(w http.ResponseWriter) (string, error) {
-	tok, err := randomToken()
-	if err != nil {
+func (h *Handler) sealLoginCSRFToken() (string, error) {
+	var plain [24]byte // 8-byte unix expiry + 16-byte random salt
+	exp := h.now().UTC().Add(loginStateTTL).Unix()
+	binary.BigEndian.PutUint64(plain[:8], uint64(exp))
+	if _, err := rand.Read(plain[8:]); err != nil {
 		return "", err
+	}
+	nonce := make([]byte, h.loginAEAD.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	sealed := h.loginAEAD.Seal(nonce, nonce, plain[:], []byte(loginCSRFCookieName))
+	return base64.RawURLEncoding.EncodeToString(sealed), nil
+}
+
+func (h *Handler) validLoginCSRFToken(val string, minRemaining time.Duration) bool {
+	raw, err := base64.RawURLEncoding.DecodeString(val)
+	ns := h.loginAEAD.NonceSize()
+	if err != nil || len(raw) != ns+24+h.loginAEAD.Overhead() {
+		return false
+	}
+	plain, err := h.loginAEAD.Open(nil, raw[:ns], raw[ns:], []byte(loginCSRFCookieName))
+	if err != nil || len(plain) != 24 {
+		return false
+	}
+	exp := time.Unix(int64(binary.BigEndian.Uint64(plain[:8])), 0).UTC()
+	return h.now().UTC().Add(minRemaining).Before(exp)
+}
+
+// issueLoginCSRFToken sets a short-lived AEAD-authenticated double-submit cookie
+// for the unauthenticated /login form without allocating server-side memory.
+// On GET /login, a valid token already held by the browser with ample remaining
+// lifetime is reused so concurrent tabs or background fetches do not invalidate
+// an open login form.
+func (h *Handler) issueLoginCSRFToken(w http.ResponseWriter, r *http.Request, reuseExisting bool) (string, error) {
+	var tok string
+	if reuseExisting && r != nil {
+		if cookie, err := r.Cookie(loginCSRFCookieName); err == nil && h.validLoginCSRFToken(cookie.Value, loginStateTTL/2) {
+			tok = cookie.Value
+		}
+	}
+	if tok == "" {
+		var err error
+		tok, err = h.sealLoginCSRFToken()
+		if err != nil {
+			return "", err
+		}
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     loginCSRFCookieName,
@@ -585,6 +642,9 @@ func (h *Handler) verifyLoginCSRFToken(w http.ResponseWriter, r *http.Request, s
 		Secure:   true,
 		SameSite: http.SameSiteLaxMode,
 	})
+	if !h.validLoginCSRFToken(cookie.Value, 0) {
+		return false
+	}
 	return subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(submitted)) == 1
 }
 
@@ -598,7 +658,8 @@ type loginViewData struct {
 }
 
 func (h *Handler) renderLogin(w http.ResponseWriter, r *http.Request, status int, nextPath, errMsg string) {
-	tok, err := h.issueLoginCSRFToken(w)
+	reuseExisting := r.Method == http.MethodGet && r.URL.Path == "/login"
+	tok, err := h.issueLoginCSRFToken(w, r, reuseExisting)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return

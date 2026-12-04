@@ -1450,3 +1450,152 @@ func TestSessionsViewerSelfRevokeWithoutGatewayRevoke(t *testing.T) {
 		t.Fatalf("bob self-revoke POST /revoke/grant = %d loc=%q, want 303 -> /", respRevBob.StatusCode, respRevBob.Header.Get("Location"))
 	}
 }
+
+func TestLoginCSRFFaviconAndReuseHardening(t *testing.T) {
+	uiAuth := &stubUIAuth{}
+	log := auditlog.New(&bytes.Buffer{}, 50)
+	svc, err := credservice.NewUnlocked(testStatusConfig(), log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	now := time.Date(2026, 12, 4, 20, 0, 0, 0, time.UTC)
+	h := NewHandler(svc, uiAuth, log, "gw1")
+	h.now = func() time.Time { return now }
+
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+	client := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+
+	// 1. Unknown unauthenticated GET paths (such as browser /favicon.ico fetches)
+	// return 404 without redirecting to /login or mutating login cookies.
+	for _, p := range []string{"/favicon.ico", "/robots.txt", "/apple-touch-icon.png", "/approve/not-hex"} {
+		resp, err := client.Get(ts.URL + p)
+		if err != nil {
+			t.Fatalf("GET %s: %v", p, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("unauthenticated GET %s = %d, want 404", p, resp.StatusCode)
+		}
+		if len(resp.Cookies()) != 0 {
+			t.Fatalf("unauthenticated GET %s set cookies %v, want none", p, resp.Cookies())
+		}
+	}
+
+	// 2. Concurrent GET /login from the same browser reuses a valid server-minted
+	// login CSRF cookie so opening a second tab does not break the first form.
+	resp1, err := client.Get(ts.URL + "/login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body1, _ := io.ReadAll(resp1.Body)
+	resp1.Body.Close()
+	csrf1 := extractCSRF(t, string(body1))
+	var cookie1 *http.Cookie
+	for _, c := range resp1.Cookies() {
+		if c.Name == loginCSRFCookieName {
+			cookie1 = c
+		}
+	}
+	if cookie1 == nil || cookie1.Value != csrf1 {
+		t.Fatalf("first GET /login cookie=%v, want value %q", cookie1, csrf1)
+	}
+
+	req2, _ := http.NewRequest(http.MethodGet, ts.URL+"/login", nil)
+	req2.AddCookie(cookie1)
+	resp2, err := client.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body2, _ := io.ReadAll(resp2.Body)
+	resp2.Body.Close()
+	csrf2 := extractCSRF(t, string(body2))
+	if csrf2 != csrf1 {
+		t.Fatalf("second GET /login minted %q, want reused %q", csrf2, csrf1)
+	}
+
+	// Submitting the first form with the cookie succeeds and clears the cookie.
+	reqPost, _ := http.NewRequest(http.MethodPost, ts.URL+"/login",
+		strings.NewReader(url.Values{"csrf_token": {csrf1}}.Encode()))
+	reqPost.AddCookie(cookie1)
+	reqPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqPost.Header.Set("Origin", ts.URL)
+	respPost, err := client.Do(reqPost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respPost.Body.Close()
+	if respPost.StatusCode != http.StatusSeeOther {
+		t.Fatalf("POST /login with reused CSRF = %d, want 303", respPost.StatusCode)
+	}
+	cleared := false
+	for _, c := range respPost.Cookies() {
+		if c.Name == loginCSRFCookieName && c.MaxAge < 0 {
+			cleared = true
+		}
+	}
+	if !cleared {
+		t.Fatalf("POST /login did not clear %s cookie", loginCSRFCookieName)
+	}
+
+	// 3. A forged/foreign cookie value is rejected on POST /login even when
+	// echoed in the form, and replaced with a fresh token on GET /login.
+	forged := &http.Cookie{Name: loginCSRFCookieName, Value: "forged-token-from-another-port"}
+	reqForgedPost, _ := http.NewRequest(http.MethodPost, ts.URL+"/login",
+		strings.NewReader(url.Values{"csrf_token": {forged.Value}}.Encode()))
+	reqForgedPost.AddCookie(forged)
+	reqForgedPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqForgedPost.Header.Set("Origin", ts.URL)
+	respForgedPost, err := client.Do(reqForgedPost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respForgedPost.Body.Close()
+	if respForgedPost.StatusCode != http.StatusForbidden {
+		t.Fatalf("POST /login with forged CSRF cookie = %d, want 403", respForgedPost.StatusCode)
+	}
+
+	reqForgedGet, _ := http.NewRequest(http.MethodGet, ts.URL+"/login", nil)
+	reqForgedGet.AddCookie(forged)
+	respForgedGet, err := client.Do(reqForgedGet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgedBody, _ := io.ReadAll(respForgedGet.Body)
+	respForgedGet.Body.Close()
+	if got := extractCSRF(t, string(forgedBody)); got == forged.Value {
+		t.Fatalf("GET /login reused forged cookie value %q", got)
+	}
+
+	// 4. An expired server-minted token is rejected on POST /login and rotated on GET /login.
+	now = now.Add(loginStateTTL + time.Second)
+	reqExpPost, _ := http.NewRequest(http.MethodPost, ts.URL+"/login",
+		strings.NewReader(url.Values{"csrf_token": {csrf1}}.Encode()))
+	reqExpPost.AddCookie(cookie1)
+	reqExpPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqExpPost.Header.Set("Origin", ts.URL)
+	respExpPost, err := client.Do(reqExpPost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respExpPost.Body.Close()
+	if respExpPost.StatusCode != http.StatusForbidden {
+		t.Fatalf("POST /login with expired CSRF token = %d, want 403", respExpPost.StatusCode)
+	}
+
+	reqExpGet, _ := http.NewRequest(http.MethodGet, ts.URL+"/login", nil)
+	reqExpGet.AddCookie(cookie1)
+	respExpGet, err := client.Do(reqExpGet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expBody, _ := io.ReadAll(respExpGet.Body)
+	respExpGet.Body.Close()
+	if got := extractCSRF(t, string(expBody)); got == csrf1 {
+		t.Fatalf("GET /login reused expired CSRF token")
+	}
+}
