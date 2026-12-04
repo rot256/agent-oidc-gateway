@@ -15,7 +15,10 @@ func TestHCloudDNSZoneAndRecordLimits(t *testing.T) {
 	zoneTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:dns", Target: "staging/example.com"})
 	recTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:dns", Target: "staging/example.com/www"})
 	apexTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:dns", Target: "staging/example.com/@"})
-	dangerTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:dangerous", Target: "staging"})
+	dangerZoneTok, _, _ := h.grantToken(
+		credservice.PairInput{Permission: "hcloud:dns", Target: "staging/example.com"},
+		credservice.PairInput{Permission: "hcloud:dangerous", Target: "staging"},
+	)
 
 	t.Run("zone_grant_allows_zone_and_rrsets_blocks_other_zone", func(t *testing.T) {
 		allowed := []struct {
@@ -28,7 +31,6 @@ func TestHCloudDNSZoneAndRecordLimits(t *testing.T) {
 			{http.MethodGet, "/hcloud/staging/v1/zones/200", "", http.StatusOK},
 			{http.MethodGet, "/hcloud/staging/v1/zones/example.com/rrsets", "", http.StatusOK},
 			{http.MethodGet, "/hcloud/staging/v1/zones/example.com/zonefile", "", http.StatusOK},
-			{http.MethodPost, "/hcloud/staging/v1/zones", `{"name":"example.com","mode":"primary"}`, http.StatusCreated},
 			{http.MethodPut, "/hcloud/staging/v1/zones/example.com", `{"labels":{"env":"dev"}}`, http.StatusOK},
 			{http.MethodPut, "/hcloud/staging/v1/zones/200", `{"labels":{"env":"dev"}}`, http.StatusOK},
 			{http.MethodPost, "/hcloud/staging/v1/zones/example.com/actions/change_ttl", `{"ttl":300}`, http.StatusCreated},
@@ -66,6 +68,8 @@ func TestHCloudDNSZoneAndRecordLimits(t *testing.T) {
 			{http.MethodDelete, "/hcloud/staging/v1/zones/201", ""},
 			{http.MethodPost, "/hcloud/staging/v1/zones/201/rrsets", `{"name":"www","type":"A","records":[]}`},
 			{http.MethodPost, "/hcloud/staging/v1/zones/other.example.net/rrsets/www/A/actions/set_records", `{"records":[]}`},
+			{http.MethodPost, "/hcloud/staging/v1/zones", `{"name":"example.com","mode":"primary"}`},
+			{http.MethodDelete, "/hcloud/staging/v1/zones/example.com", ""},
 			{http.MethodPost, "/hcloud/staging/v1/zones/example.com/actions/change_protection", `{"delete":false}`},
 			{http.MethodPost, "/hcloud/staging/v1/zones/example.com/actions/import_zonefile", `{"zonefile":""}`},
 			{http.MethodPost, "/hcloud/staging/v1/zones/example.com/rrsets/www/A/actions/change_protection", `{"change":false}`},
@@ -151,18 +155,26 @@ func TestHCloudDNSZoneAndRecordLimits(t *testing.T) {
 		}
 	})
 
-	t.Run("dangerous_dns_actions_allowed_with_dangerous_grant", func(t *testing.T) {
+	t.Run("dangerous_dns_actions_require_both_dns_and_dangerous", func(t *testing.T) {
 		for _, tc := range []struct {
-			path string
-			body string
+			method string
+			path   string
+			body   string
+			want   int
 		}{
-			{"/hcloud/staging/v1/zones/example.com/actions/change_protection", `{"delete":false}`},
-			{"/hcloud/staging/v1/zones/example.com/actions/import_zonefile", `{"zonefile":"$ORIGIN example.com."}`},
-			{"/hcloud/staging/v1/zones/example.com/rrsets/www/A/actions/change_protection", `{"change":false}`},
+			{http.MethodPost, "/hcloud/staging/v1/zones", `{"name":"example.com","mode":"primary"}`, http.StatusCreated},
+			{http.MethodPost, "/hcloud/staging/v1/zones/example.com/actions/change_protection", `{"delete":false}`, http.StatusCreated},
+			{http.MethodPost, "/hcloud/staging/v1/zones/example.com/actions/import_zonefile", `{"zonefile":"$ORIGIN example.com."}`, http.StatusCreated},
+			{http.MethodPost, "/hcloud/staging/v1/zones/example.com/rrsets/www/A/actions/change_protection", `{"change":false}`, http.StatusCreated},
+			{http.MethodDelete, "/hcloud/staging/v1/zones/example.com", "", http.StatusOK},
 		} {
-			if rec := h.do(http.MethodPost, tc.path, dangerTok, tc.body); rec.Code != http.StatusCreated {
-				t.Errorf("dangerous grant POST %s = %d (%s), want 201", tc.path, rec.Code, rec.Body.String())
+			if rec := h.do(tc.method, tc.path, dangerZoneTok, tc.body); rec.Code != tc.want {
+				t.Errorf("dangerous+dns grant %s %s = %d (%s), want %d", tc.method, tc.path, rec.Code, rec.Body.String(), tc.want)
 			}
+		}
+		// Out-of-scope zone must still be refused even with hcloud:dangerous staging.
+		if rec := h.do(http.MethodPost, "/hcloud/staging/v1/zones/other.example.net/actions/import_zonefile", dangerZoneTok, `{"zonefile":""}`); rec.Code != http.StatusForbidden {
+			t.Errorf("dangerous+dns grant on other zone = %d, want 403", rec.Code)
 		}
 	})
 }

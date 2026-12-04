@@ -443,3 +443,168 @@ func TestSecurityReviewRegressionsCloud(t *testing.T) {
 		}
 	})
 }
+
+// TestSecurityReviewRegressionsDNS turns every DNS and certificate finding from
+// Mythos (F7, F8, F9 DNS, F11, F12) and Astra (5, 6) into regression tests.
+func TestSecurityReviewRegressionsDNS(t *testing.T) {
+	h := newTestHarness(t)
+	h.api.seed("staging", "/zones", 200, "example.com", map[string]string{"env": "dev"}, map[string]any{
+		"mode":   "secondary",
+		"status": "ok",
+		"ttl":    3600,
+		"primary_nameservers": []any{
+			map[string]any{
+				"address":        "198.51.100.53",
+				"port":           53,
+				"tsig_algorithm": "hmac-sha256",
+				"tsig_key":       "super-secret-tsig-transfer-key",
+			},
+		},
+	})
+	h.api.seed("staging", "/zones", 201, "other.example.net", map[string]string{"env": "prod"}, nil)
+
+	zoneTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:dns", Target: "staging/example.com"})
+	recTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:dns", Target: "staging/example.com/www"})
+	readTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "staging"})
+
+	// F7: Zone create and delete are dangerous (refused under plain zone hcloud:dns).
+	t.Run("F7_zone_create_and_delete_require_dangerous", func(t *testing.T) {
+		h.assertDenied(t, http.MethodDelete, "/hcloud/staging/v1/zones/example.com", zoneTok, "", http.StatusForbidden)
+		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/zones", zoneTok,
+			`{"name":"example.com","mode":"primary","zonefile":"@ 60 IN A 203.0.113.9\n"}`, http.StatusForbidden)
+
+		// Also rejected with unknown/case-variant keys on DNS writes (F6).
+		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/zones/example.com/rrsets", zoneTok,
+			`{"name":"www","type":"A","Name":"other","records":[]}`, http.StatusForbidden)
+	})
+
+	// F8 & Astra 5: Managed certificate requires hcloud:dns covering every domain (create + retry).
+	t.Run("F8_and_Astra5_managed_certificate_dns_coverage", func(t *testing.T) {
+		// write + zone-wide DNS on example.com covers login.example.com and *.example.com,
+		// but NOT other.example.net.
+		writeWithZoneDNS, _, _ := h.grantToken(
+			credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"},
+			credservice.PairInput{Permission: "hcloud:dns", Target: "staging/example.com"},
+		)
+		if rec := h.do(http.MethodPost, "/hcloud/staging/v1/certificates", writeWithZoneDNS,
+			`{"name":"c1","type":"managed","domain_names":["example.com","login.example.com","*.example.com"]}`); rec.Code != http.StatusCreated {
+			t.Fatalf("managed cert covered by zone DNS = %d (%s), want 201", rec.Code, rec.Body.String())
+		}
+		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/certificates", writeWithZoneDNS,
+			`{"name":"c2","type":"managed","domain_names":["login.example.com","app.other.example.net"]}`, http.StatusForbidden)
+
+		// Record-scoped DNS on staging/example.com/www covers www.example.com only (not login.example.com, not *.example.com).
+		writeWithRecDNS, _, _ := h.grantToken(
+			credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"},
+			credservice.PairInput{Permission: "hcloud:dns", Target: "staging/example.com/www"},
+		)
+		if rec := h.do(http.MethodPost, "/hcloud/staging/v1/certificates", writeWithRecDNS,
+			`{"name":"c3","type":"managed","domain_names":["www.example.com"]}`); rec.Code != http.StatusCreated {
+			t.Fatalf("managed cert covered by record DNS = %d (%s), want 201", rec.Code, rec.Body.String())
+		}
+		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/certificates", writeWithRecDNS,
+			`{"name":"c4","type":"managed","domain_names":["login.example.com"]}`, http.StatusForbidden)
+		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/certificates", writeWithRecDNS,
+			`{"name":"c5","type":"managed","domain_names":["*.example.com"]}`, http.StatusForbidden)
+
+		// Managed certificate retry checks domain_names on the fetched certificate.
+		h.api.seed("staging", "/certificates", 115, "managed-ok", map[string]string{"env": "dev"}, map[string]any{
+			"type":         "managed",
+			"domain_names": []any{"www.example.com"},
+		})
+		h.api.seed("staging", "/certificates", 116, "managed-other", map[string]string{"env": "dev"}, map[string]any{
+			"type":         "managed",
+			"domain_names": []any{"login.example.com"},
+		})
+		if rec := h.do(http.MethodPost, "/hcloud/staging/v1/certificates/115/actions/retry", writeWithRecDNS, ""); rec.Code != http.StatusCreated {
+			t.Fatalf("retry covered managed cert = %d (%s), want 201", rec.Code, rec.Body.String())
+		}
+		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/certificates/116/actions/retry", writeWithRecDNS, "", http.StatusForbidden)
+	})
+
+	// F9 DNS: unlabelled hcloud:dangerous without covering hcloud:dns cannot run DNS dangerous ops.
+	t.Run("F9_dns_dangerous_requires_covering_dns_scope", func(t *testing.T) {
+		mixedTok, _, _ := h.grantToken(
+			credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"},
+			credservice.PairInput{Permission: "hcloud:dangerous", Target: "staging"},
+		)
+		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/zones/example.com/actions/import_zonefile", mixedTok,
+			`{"zonefile":"$ORIGIN example.com.\n@ 60 IN A 203.0.113.9\n"}`, http.StatusForbidden)
+		h.assertDenied(t, http.MethodDelete, "/hcloud/staging/v1/zones/example.com", mixedTok, "", http.StatusForbidden)
+
+		// Standalone hcloud:dangerous without hcloud:dns also cannot run DNS dangerous ops.
+		dangerOnlyTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:dangerous", Target: "staging"})
+		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/zones/example.com/actions/import_zonefile", dangerOnlyTok,
+			`{"zonefile":"$ORIGIN example.com.\n"}`, http.StatusForbidden)
+	})
+
+	// F11: Record-scoped DNS grant refuses NS, SOA, and DS record types (create, modify, delete, actions).
+	t.Run("F11_record_grant_refuses_ns_soa_ds", func(t *testing.T) {
+		for _, rrType := range []string{"NS", "ns", "SOA", "DS"} {
+			h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/zones/example.com/rrsets", recTok,
+				fmt.Sprintf(`{"name":"www","type":%q,"records":[{"value":"ns1.attacker.example."}]}`, rrType), http.StatusForbidden)
+			h.assertDenied(t, http.MethodPut, "/hcloud/staging/v1/zones/example.com/rrsets/www/"+rrType, recTok,
+				`{"labels":{}}`, http.StatusForbidden)
+			h.assertDenied(t, http.MethodDelete, "/hcloud/staging/v1/zones/example.com/rrsets/www/"+rrType, recTok,
+				"", http.StatusForbidden)
+			h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/zones/example.com/rrsets/www/"+rrType+"/actions/set_records", recTok,
+				`{"records":[{"value":"ns1.attacker.example."}]}`, http.StatusForbidden)
+		}
+		// Zone-wide grant may still create NS records.
+		if rec := h.do(http.MethodPost, "/hcloud/staging/v1/zones/example.com/rrsets", zoneTok,
+			`{"name":"sub","type":"NS","records":[{"value":"ns1.example.net."}]}`); rec.Code != http.StatusCreated {
+			t.Fatalf("zone-wide grant NS create = %d (%s), want 201", rec.Code, rec.Body.String())
+		}
+	})
+
+	// F12 & Astra 6: Project-wide actions require hcloud:read; zone GET scrubs TSIG keys and projects minimal metadata for record grants.
+	t.Run("F12_and_Astra6_actions_and_zone_tsig_redaction", func(t *testing.T) {
+		// F12: /actions/{id} and /zones/actions/{id} denied for DNS-only grants.
+		h.api.resetRequests()
+		if rec := h.do(http.MethodGet, "/hcloud/staging/v1/actions/123456", recTok, ""); rec.Code != http.StatusForbidden {
+			t.Fatalf("record DNS grant GET /actions/123456 = %d, want 403", rec.Code)
+		}
+		if rec := h.do(http.MethodGet, "/hcloud/staging/v1/zones/actions/123456", zoneTok, ""); rec.Code != http.StatusForbidden {
+			t.Fatalf("zone DNS grant GET /zones/actions/123456 = %d, want 403", rec.Code)
+		}
+		// Record-scoped DNS grant cannot list zone-wide actions either (Astra 6).
+		if rec := h.do(http.MethodGet, "/hcloud/staging/v1/zones/example.com/actions", recTok, ""); rec.Code != http.StatusForbidden {
+			t.Fatalf("record DNS grant GET /zones/example.com/actions = %d, want 403", rec.Code)
+		}
+		if rec := h.do(http.MethodGet, "/hcloud/staging/v1/zones/example.com/actions/1", recTok, ""); rec.Code != http.StatusForbidden {
+			t.Fatalf("record DNS grant GET /zones/example.com/actions/1 = %d, want 403", rec.Code)
+		}
+		// hcloud:read CAN read /actions/{id} (returns 404 from fake API because not seeded, proving proxy allowed it).
+		if rec := h.do(http.MethodGet, "/hcloud/staging/v1/actions/123456", readTok, ""); rec.Code == http.StatusForbidden {
+			t.Fatalf("hcloud:read GET /actions/123456 was unexpectedly forbidden")
+		}
+
+		// Astra 6: Record-scoped GET /zones/example.com returns minimal projection without primary_nameservers or TSIG key.
+		rec := h.do(http.MethodGet, "/hcloud/staging/v1/zones/example.com", recTok, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("record DNS grant GET /zones/example.com = %d, want 200", rec.Code)
+		}
+		if strings.Contains(rec.Body.String(), "super-secret-tsig-transfer-key") || strings.Contains(rec.Body.String(), "primary_nameservers") {
+			t.Fatalf("record DNS grant zone GET leaked primary_nameservers/TSIG: %s", rec.Body.String())
+		}
+
+		// Astra 6: Ordinary hcloud:read and zone-wide DNS GET /zones/example.com scrub tsig_key.
+		for name, tok := range map[string]string{"hcloud:read": readTok, "hcloud:dns_zone": zoneTok} {
+			resp := h.do(http.MethodGet, "/hcloud/staging/v1/zones/example.com", tok, "")
+			if resp.Code != http.StatusOK {
+				t.Fatalf("%s GET /zones/example.com = %d, want 200", name, resp.Code)
+			}
+			if strings.Contains(resp.Body.String(), "super-secret-tsig-transfer-key") {
+				t.Fatalf("%s leaked tsig_key in GET /zones/example.com: %s", name, resp.Body.String())
+			}
+			if !strings.Contains(resp.Body.String(), "[REDACTED]") {
+				t.Fatalf("%s expected [REDACTED] tsig_key in GET /zones/example.com: %s", name, resp.Body.String())
+			}
+		}
+		// GET /zones list also scrubs tsig_key for hcloud:read.
+		listResp := h.do(http.MethodGet, "/hcloud/staging/v1/zones", readTok, "")
+		if listResp.Code != http.StatusOK || strings.Contains(listResp.Body.String(), "super-secret-tsig-transfer-key") {
+			t.Fatalf("GET /zones leaked tsig_key: %d %s", listResp.Code, listResp.Body.String())
+		}
+	})
+}

@@ -503,10 +503,12 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Delete DELETE
-	if rt.Class == ClassDelete {
-		id, _ := strconv.ParseInt(matched.PrimaryID, 10, 64)
-		if col := f.resources[proj][colPath]; col != nil && !f.keepOnDelete {
-			delete(col, id)
+	if rt.Method == http.MethodDelete {
+		if !f.keepOnDelete && rt.ResourceType != "zone_rrset" && rt.ResourceType != "storage_box_snapshot" && rt.ResourceType != "storage_box_subaccount" {
+			id, _ := strconv.ParseInt(matched.PrimaryID, 10, 64)
+			if col := f.resources[proj][colPath]; col != nil {
+				delete(col, id)
+			}
 		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"action":{"id":1,"status":"success"}}`))

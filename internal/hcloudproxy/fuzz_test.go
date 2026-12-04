@@ -69,6 +69,9 @@ func FuzzPolicyProxy(f *testing.F) {
 	f.Add(uint8(3), "POST", "/hcloud/staging/v1/zones/201/rrsets", `{"name":"www","type":"A","records":[]}`)
 	f.Add(uint8(3), "DELETE", "/hcloud/staging/v1/zones/example.com", "")
 	f.Add(uint8(3), "POST", "/hcloud/staging/v1/zones/example.com/actions/import_zonefile", `{"zonefile":""}`)
+	f.Add(uint8(3), "POST", "/hcloud/staging/v1/zones/example.com/rrsets", `{"name":"www","type":"NS","records":[{"value":"ns1.attacker.example."}]}`)
+	f.Add(uint8(3), "POST", "/hcloud/staging/v1/zones/example.com/rrsets", `{"name":"www","type":"SOA","records":[]}`)
+	f.Add(uint8(3), "GET", "/hcloud/staging/v1/actions/123456", "")
 
 	api := startFakeHetznerAPI(f, map[string]string{
 		"staging": testStagingToken,
@@ -253,6 +256,9 @@ func FuzzPolicyProxy(f *testing.F) {
 					}
 					if r.ResourceID == "201" || strings.EqualFold(r.ResourceID, "other.example.net") {
 						t.Fatalf("dns grant mutated out-of-scope zone %s via %s %s", r.ResourceID, r.Method, r.Path)
+					}
+					if strings.Contains(r.Body, `"NS"`) || strings.Contains(r.Body, `"SOA"`) || strings.Contains(r.Body, `"DS"`) {
+						t.Fatalf("record-level dns grant sent forbidden RR type via %s %s: %s", r.Method, r.Path, r.Body)
 					}
 				}
 				if strings.Contains(r.Body, `"type":"server"`) && strings.Contains(r.Body, `"ip":{`) {

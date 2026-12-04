@@ -270,12 +270,12 @@ var CloudRoutes = []Route{
 
 	// DNS Zones & RRSets (reads allowed via hcloud:read; writes gated by DNS policy)
 	{API: APICloud, Method: http.MethodGet, Template: "/zones", ResourceType: "zone", Class: ClassRead},
-	{API: APICloud, Method: http.MethodPost, Template: "/zones", ResourceType: "zone", ResourcePath: "/zones", WrapperKey: "zone", Class: ClassCreate, DNSRoute: true},
+	{API: APICloud, Method: http.MethodPost, Template: "/zones", ResourceType: "zone", ResourcePath: "/zones", WrapperKey: "zone", Class: ClassDangerous, Reason: "creates a DNS Zone and may bulk-load arbitrary RRSets or a zonefile", DNSRoute: true},
 	{API: APICloud, Method: http.MethodGet, Template: "/zones/actions", ResourceType: "zone_action", Class: ClassRead},
 	{API: APICloud, Method: http.MethodGet, Template: "/zones/actions/{id}", ResourceType: "zone_action", IDParams: []string{"id"}, Class: ClassRead},
 	{API: APICloud, Method: http.MethodGet, Template: "/zones/{id_or_name}", ResourceType: "zone", IDParams: []string{"id_or_name"}, Class: ClassRead},
 	{API: APICloud, Method: http.MethodPut, Template: "/zones/{id_or_name}", ResourceType: "zone", ResourcePath: "/zones", WrapperKey: "zone", IDParams: []string{"id_or_name"}, Class: ClassModify, DNSRoute: true},
-	{API: APICloud, Method: http.MethodDelete, Template: "/zones/{id_or_name}", ResourceType: "zone", ResourcePath: "/zones", WrapperKey: "zone", IDParams: []string{"id_or_name"}, Class: ClassDelete, DNSRoute: true},
+	{API: APICloud, Method: http.MethodDelete, Template: "/zones/{id_or_name}", ResourceType: "zone", ResourcePath: "/zones", WrapperKey: "zone", IDParams: []string{"id_or_name"}, Class: ClassDangerous, Reason: "deletes an entire DNS Zone and all its records", DNSRoute: true},
 	{API: APICloud, Method: http.MethodGet, Template: "/zones/{id_or_name}/actions", ResourceType: "zone_action", IDParams: []string{"id_or_name"}, Class: ClassRead},
 	{API: APICloud, Method: http.MethodPost, Template: "/zones/{id_or_name}/actions/change_primary_nameservers", ResourceType: "zone", ResourcePath: "/zones", WrapperKey: "zone", IDParams: []string{"id_or_name"}, Action: "change_primary_nameservers", Class: ClassAction, DNSRoute: true},
 	{API: APICloud, Method: http.MethodPost, Template: "/zones/{id_or_name}/actions/change_protection", ResourceType: "zone", ResourcePath: "/zones", WrapperKey: "zone", IDParams: []string{"id_or_name"}, Action: "change_protection", Class: ClassDangerous, Reason: "modifies or removes delete protection on a DNS Zone", DNSRoute: true},

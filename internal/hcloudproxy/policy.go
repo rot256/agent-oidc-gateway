@@ -526,7 +526,7 @@ func evaluateWrite(
 	}
 }
 
-func checkManagedCertificateDNS(_ grantCapabilities, domains []string) *policyError {
+func checkManagedCertificateDNS(caps grantCapabilities, domains []string) *policyError {
 	if len(domains) == 0 {
 		return &policyError{
 			status:  http.StatusBadRequest,
@@ -534,11 +534,23 @@ func checkManagedCertificateDNS(_ grantCapabilities, domains []string) *policyEr
 			message: "managed certificate requires non-empty domain_names",
 		}
 	}
-	return &policyError{
-		status:  http.StatusForbidden,
-		reason:  "dns_not_granted",
-		message: "managed certificate requires hcloud:dns grant covering every domain name",
+	if !caps.hasAnyDNS() {
+		return &policyError{
+			status:  http.StatusForbidden,
+			reason:  "dns_not_granted",
+			message: "managed certificate requires hcloud:dns grant covering every domain name",
+		}
 	}
+	for _, d := range domains {
+		if !caps.coversCertificateDomain(d) {
+			return &policyError{
+				status:  http.StatusForbidden,
+				reason:  "dns_zone_denied",
+				message: fmt.Sprintf("managed certificate domain %q is outside hcloud:dns grant scope", d),
+			}
+		}
+	}
+	return nil
 }
 
 // verifyCollectedRefs enforces EVERY reference collected by validateAndCollectBody

@@ -482,6 +482,36 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	setOnRevoke(func() { _ = resp.Body.Close() })
 	defer setOnRevoke(nil)
 
+	// On GET /zones and GET /zones/{id_or_name} (200 OK), buffer and filter the
+	// JSON response to scrub secondary TSIG transfer keys and project minimal
+	// zone metadata for record-scoped DNS grants (Astra 6).
+	if resp.StatusCode == http.StatusOK &&
+		matched.Route.Method == http.MethodGet &&
+		(matched.Route.Template == "/zones" || matched.Route.Template == "/zones/{id_or_name}") {
+		rawResp, readErr := io.ReadAll(io.LimitReader(resp.Body, maxPreflightBytes+1))
+		if readErr != nil || len(rawResp) > maxPreflightBytes || grantRevoked.Load() || h.isGrantEnded(authRes) {
+			return
+		}
+		caps := summarizeGrantCapabilities(authRes.Pairs, project)
+		filtered, _ := filterZoneGetResponse(matched, caps, rawResp)
+		cleaned, hit := redactor.RedactString(string(filtered))
+		if hit {
+			h.logAlert("hcloud_response_secret_redacted",
+				"alert", true,
+				"session", authRes.SessionID,
+				"grant", authRes.GrantID,
+				"project", project,
+				"method", r.Method,
+				"route", matched.Route.Template,
+				"resource_id", matched.PrimaryID,
+				"location", "body",
+			)
+		}
+		_, _ = io.WriteString(w, cleaned)
+		_ = rc.Flush()
+		return
+	}
+
 	stream := tokenproxy.NewStreamRedactor(redactor)
 	defer stream.Clear()
 
