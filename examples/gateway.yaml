@@ -218,16 +218,6 @@ secrets:
     inject:
       # Request header and value template with one {} placeholder for the secret.
       header: "Authorization: Bearer {}"
-    # Optional HTTP method and path allow/deny rules (parsed by config; not yet enforced by the proxy).
-    paths:
-      # Allowed method and path patterns for forwarded requests.
-      allow: ["POST /v1/chat/completions", "GET /v1/models"]
-      # Denied method and path patterns for forwarded requests.
-      deny: ["DELETE /*"]
-    # Optional secret profile ("inference" is the only supported profile value).
-    profile: inference
-    # Optional allowed model names advertised with the "inference" profile.
-    models: [example-model-large, example-model-small]
     # Optional per-secret default grant lifetime overriding lifetimes.access.
     lifetime: 4h
     # Optional per-secret default refreshability (defaults to true).
