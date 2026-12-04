@@ -483,6 +483,8 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 	log := auditlog.New(&logBuf, 500)
 	uiAuth := &stubUIAuth{}
 
+	const testClientToken = "gwc_gitgw_e2e_test_token_0123456789abcdef"
+
 	cfg := &config.Config{
 		Instance: "gw1",
 		SSH: config.SSHConfig{
@@ -499,6 +501,9 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		IDP: config.IDPConfig{
 			Issuer:   "https://idp.example.com",
 			ClientID: "gateway-gw1",
+		},
+		Clients: map[string]config.ClientConfig{
+			"test": {TokenHash: config.HashClientToken(testClientToken)},
 		},
 		CredentialGroups: map[string][]string{
 			"github": {"github:read acme/*", "github:write acme/*", "github:issue acme/*"},
@@ -571,10 +576,13 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
+	mcpHTTP := &http.Client{
+		Transport: bearerRT{base: mcpTS.Client().Transport, token: testClientToken},
+	}
 	mcpClient := mcp.NewClient(&mcp.Implementation{Name: "test-agent", Version: "1.0.0"}, nil)
 	mcpSession, err := mcpClient.Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint:             mcpTS.URL + "/mcp",
-		HTTPClient:           mcpTS.Client(),
+		HTTPClient:           mcpHTTP,
 		DisableStandaloneSSE: true,
 	}, nil)
 	if err != nil {
@@ -1023,10 +1031,26 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		upstream.privateKey,
 		agentPrivPEM,
 		sessionKey,
+		testClientToken,
 		"ghp_test_secret_token",
 	} {
 		if strings.Contains(logs, secret) {
 			t.Errorf("audit log leaked secret material")
 		}
 	}
+}
+
+type bearerRT struct {
+	base  http.RoundTripper
+	token string
+}
+
+func (b bearerRT) RoundTrip(r *http.Request) (*http.Response, error) {
+	clone := r.Clone(r.Context())
+	clone.Header.Set("Authorization", "Bearer "+b.token)
+	base := b.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(clone)
 }
