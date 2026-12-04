@@ -276,7 +276,7 @@ func encryptSOPSConfig(t *testing.T, plainYAML []byte, recipients []string, symP
 		Branches: branches,
 		Metadata: sops.Metadata{
 			KeyGroups:      []sops.KeyGroup{kg},
-			EncryptedRegex: "^(client_secret|token|ssh_key|value|key)$",
+			EncryptedRegex: "^(client_secret|token|ssh_key|value)$",
 			LastModified:   time.Now().UTC(),
 			Version:        "3.13.3",
 		},

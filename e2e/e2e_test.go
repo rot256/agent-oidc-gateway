@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -501,12 +502,31 @@ limits:
 
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
-		sess := connectMCPClient(t, ctx, pki, fmtPort(agentPort2), claudeToken)
 
-		// While locked, capabilities returns fixed "locked".
-		lockedRes, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "capabilities", Arguments: map[string]any{}})
-		if err != nil || !lockedRes.IsError || lockedRes.Content[0].(*mcp.TextContent).Text != "locked" {
-			t.Fatalf("expected fixed 'locked' error while locked, got err=%v res=%+v", err, lockedRes)
+		// While locked, /mcp returns 401 for missing or non-gwc_ Authorization headers
+		// and 503 "locked" for Bearer gwc_... without consulting bootstrap config.
+		for _, tok := range []string{"", "not-gwc"} {
+			hc := newMCPHTTPClient(t, pki, tok)
+			req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+fmtPort(agentPort2)+"/mcp", strings.NewReader(`{}`))
+			resp, err := hc.Do(req)
+			if err != nil {
+				t.Fatalf("locked /mcp probe (tok=%q): %v", tok, err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("locked /mcp (tok=%q) = %d, want 401", tok, resp.StatusCode)
+			}
+		}
+		lockedHC := newMCPHTTPClient(t, pki, claudeToken)
+		lockedReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+fmtPort(agentPort2)+"/mcp", strings.NewReader(`{}`))
+		lockedResp, err := lockedHC.Do(lockedReq)
+		if err != nil {
+			t.Fatalf("locked /mcp Bearer gwc_ probe: %v", err)
+		}
+		lockedBody, _ := io.ReadAll(lockedResp.Body)
+		lockedResp.Body.Close()
+		if lockedResp.StatusCode != http.StatusServiceUnavailable || strings.TrimSpace(string(lockedBody)) != "locked" {
+			t.Fatalf("locked /mcp Bearer gwc_ = (%d, %q), want (503, \"locked\")", lockedResp.StatusCode, string(lockedBody))
 		}
 
 		// Clear cookies so Alice performs a fresh WebAuthn passkey sign-in against the locked gateway.
@@ -532,7 +552,8 @@ limits:
 		}
 		waitForBodyText(t, pocket.aliceCtx, "Sessions", 15*time.Second)
 
-		// Same MCP client immediately succeeds!
+		// MCP client immediately connects and succeeds after unlock!
+		sess := connectMCPClient(t, ctx, pki, fmtPort(agentPort2), claudeToken)
 		readyRes, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "capabilities", Arguments: map[string]any{}})
 		if err != nil || readyRes.IsError {
 			t.Fatalf("capabilities after unlock failed: err=%v res=%+v", err, readyRes)
