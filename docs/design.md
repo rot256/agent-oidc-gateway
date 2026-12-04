@@ -379,6 +379,7 @@ limits:
 - GitHub sees the configured account's full rights, so there is no GitHub-side backstop for repository limits, ref policy, or workflow-file rules.
 - Repository CI behaviour is not enforced by the gateway (§9).
 - Commit signing (`sign:commit`) is independent of repository access; signed commits can be pushed anywhere, and attribution rests on the gateway's audit log.
+- The gateway enforces nothing about which parts of the SOPS file are encrypted. SOPS's MAC does not bind the key names of plaintext entries, and bootstrap fields are read before decryption. Someone who can write the deployed file can therefore move plaintext approval rules or change plaintext bootstrap fields undetected. Encrypting those sections (SOPS's default) binds them.
 - A grant with `gateway:refresh` (the default) can be refreshed indefinitely without re-approval; only revocation or the session's end stops it.
 - The OIDC provider's consent screen shows permission classes; exact repositories, branches, and PRs are shown only on the gateway's approve page.
 
