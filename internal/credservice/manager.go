@@ -26,6 +26,7 @@ type managerOpts struct {
 	onUnlock        func(*config.Config)
 	sweeperInterval time.Duration
 	terminalGrace   time.Duration
+	bootstrapOwners []string
 }
 
 // WithClock overrides the clock used by the credential service.
@@ -53,6 +54,14 @@ func WithSweeperInterval(d time.Duration) ManagerOption {
 // queryable before the sweeper removes them.
 func WithTerminalGrace(d time.Duration) ManagerOption {
 	return func(o *managerOpts) { o.terminalGrace = d }
+}
+
+// WithBootstrapOwners overrides the UI owner subjects permitted to sign in and
+// unlock the gateway while locked (taking precedence over cleartext file fields).
+func WithBootstrapOwners(owners []string) ManagerOption {
+	return func(o *managerOpts) {
+		o.bootstrapOwners = append([]string(nil), owners...)
+	}
 }
 
 func defaultAllowApprover(cfg *config.Config) func(sub string, groups []string) bool {
@@ -124,7 +133,9 @@ func NewManager(encryptedYAML []byte, loadOpts config.LoadOptions, log *auditlog
 	}
 
 	var bootstrapOwners []string
-	if bs, err := config.ParseBootstrapStatusPage(encryptedYAML); err == nil {
+	if len(mo.bootstrapOwners) > 0 {
+		bootstrapOwners = append([]string(nil), mo.bootstrapOwners...)
+	} else if bs, err := config.ParseBootstrapStatusPage(encryptedYAML); err == nil {
 		bootstrapOwners = append([]string(nil), bs.Owners...)
 	}
 
