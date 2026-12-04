@@ -53,6 +53,34 @@ EXAMPLE_API_KEY=gwt_...
 
 Each token works only for its exact approved destination while its grant and session remain live. Place the token only in its declared header or query parameter; requests that echo the token in another header, the query string, or the request body are refused.
 
+### Kubernetes (`kubectl`)
+
+Secrets registered with `upgrade: true` allow HTTP `Upgrade` connections (WebSocket and SPDY) through `/fwd/https/<host:port>`, so `kubectl exec`, `logs -f`, `port-forward`, and `cp` work without exposing the cluster credential.
+
+Point a kubeconfig at the gateway forwarding URL with the `gwt_` token as the user bearer token (and the gateway CA so `kubectl` trusts the gateway certificate):
+
+```yaml
+apiVersion: v1
+kind: Config
+clusters:
+  - name: proxied
+    cluster:
+      server: https://<gateway>/fwd/https/<host:port>
+      certificate-authority: /path/to/gateway-ca.crt
+contexts:
+  - name: proxied
+    context:
+      cluster: proxied
+      user: agent
+current-context: proxied
+users:
+  - name: agent
+    user:
+      token: gwt_...
+```
+
+The gateway verifies the upstream cluster certificate against its configured CA, injects the real bearer token, and closes active upgraded connections when the grant is revoked or expires, or the session ends.
+
 ## Commit Signing
 
 Commit signing uses `sign@gateway.internal` over the same direct SSH listener and session certificate. It requires a live `sign:commit` grant (separate from repository access) and a configured signing key on the gateway.
