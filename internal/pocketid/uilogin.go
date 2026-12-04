@@ -109,13 +109,14 @@ func NewUILoginClient(cfg UILoginConfig) (*UILoginClient, error) {
 }
 
 // LoginAuthorizeURL builds the Pocket ID authorize URL for public PKCE S256
-// UI login requesting scope `openid` only (§10b).
+// UI login requesting scopes `openid groups` so Pocket ID emits the `groups`
+// claim needed for group-based approver roles (§10b).
 func (c *UILoginClient) LoginAuthorizeURL(redirectURI, state, nonce, codeChallenge string) string {
 	q := url.Values{
 		"client_id":             {c.clientID},
 		"response_type":         {"code"},
 		"redirect_uri":          {redirectURI},
-		"scope":                 {"openid"},
+		"scope":                 {"openid groups"},
 		"code_challenge":        {codeChallenge},
 		"code_challenge_method": {"S256"},
 		"state":                 {state},

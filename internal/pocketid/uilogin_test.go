@@ -105,30 +105,31 @@ func TestUILoginClient_PKCEAndIDTokenVerification(t *testing.T) {
 		t.Fatalf("NewUILoginClient: %v", err)
 	}
 
-	// Verify authorize URL has openid-only scope, PKCE S256, state, and nonce.
+	// Verify authorize URL requests openid groups, PKCE S256, state, and nonce.
 	authURL := uiClient.LoginAuthorizeURL(redirectURI, "st-1", nonce, challenge)
 	parsedURL, err := url.Parse(authURL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	q := parsedURL.Query()
-	if q.Get("scope") != "openid" || q.Get("code_challenge_method") != "S256" ||
+	if q.Get("scope") != "openid groups" || q.Get("code_challenge_method") != "S256" ||
 		q.Get("code_challenge") != challenge || q.Get("state") != "st-1" || q.Get("nonce") != nonce {
 		t.Fatalf("unexpected login authorize URL query: %v", q)
 	}
 
-	// 1. Valid ID token succeeds.
+	// 1. Valid ID token with groups succeeds and preserves groups claim.
 	nextIDToken = signToken(signingKey, map[string]any{
-		"iss":   srv.URL,
-		"sub":   approverSub,
-		"aud":   clientID,
-		"nonce": nonce,
-		"iat":   now.Unix(),
-		"exp":   now.Add(time.Hour).Unix(),
+		"iss":    srv.URL,
+		"sub":    approverSub,
+		"groups": []string{"gateway-ui", "ops"},
+		"aud":    clientID,
+		"nonce":  nonce,
+		"iat":    now.Unix(),
+		"exp":    now.Add(time.Hour).Unix(),
 	})
-	sub, err := uiClient.ExchangeAndVerifyIDToken(context.Background(), "code-1", redirectURI, verifier, nonce)
-	if err != nil || sub != approverSub {
-		t.Fatalf("valid ExchangeAndVerifyIDToken failed: sub=%q err=%v", sub, err)
+	user, err := uiClient.ExchangeAndVerifyUser(context.Background(), "code-1", redirectURI, verifier, nonce)
+	if err != nil || user.Sub != approverSub || len(user.Groups) != 2 || user.Groups[1] != "ops" {
+		t.Fatalf("valid ExchangeAndVerifyUser failed: user=%+v err=%v", user, err)
 	}
 
 	// 2. Wrong PKCE verifier fails.

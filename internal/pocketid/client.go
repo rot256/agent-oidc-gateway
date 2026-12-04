@@ -32,6 +32,9 @@ const (
 var (
 	// ErrIntrospectionFailed indicates a token failed introspection checks (§5.2 step 6).
 	ErrIntrospectionFailed = errors.New("pocketid: token introspection failed")
+	// ErrInvalidGrant indicates an authoritative OAuth rejection (inactive/expired
+	// token, claim mismatch, or invalid_grant) rather than a transient upstream failure.
+	ErrInvalidGrant = errors.New("pocketid: invalid grant")
 	// ErrRedirectBlocked indicates Pocket ID attempted an HTTP redirect, which is forbidden.
 	ErrRedirectBlocked = errors.New("pocketid: redirects are forbidden")
 )
@@ -358,13 +361,23 @@ type oauthErrorResponse struct {
 
 func parseOAuthError(body []byte) string {
 	var e oauthErrorResponse
-	if err := json.Unmarshal(body, &e); err == nil && e.Error != "" {
-		if e.ErrorDescription != "" {
-			return e.Error + ": " + e.ErrorDescription
-		}
+	if err := json.Unmarshal(body, &e); err == nil && isSafeOAuthErrorCode(e.Error) {
 		return e.Error
 	}
-	return "unexpected response"
+	return "provider_error"
+}
+
+func isSafeOAuthErrorCode(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 type rawIntrospectionResponse struct {
@@ -448,29 +461,29 @@ func (c *Client) Introspect(ctx context.Context, accessToken string, expectedSco
 	}
 
 	if !raw.Active {
-		return nil, fmt.Errorf("%w: token is inactive", ErrIntrospectionFailed)
+		return nil, fmt.Errorf("%w: %w: token is inactive", ErrIntrospectionFailed, ErrInvalidGrant)
 	}
 	if raw.ClientID != c.clientID {
-		return nil, fmt.Errorf("%w: client_id mismatch (got %q)", ErrIntrospectionFailed, raw.ClientID)
+		return nil, fmt.Errorf("%w: %w: client_id mismatch", ErrIntrospectionFailed, ErrInvalidGrant)
 	}
 	if len(raw.Aud) != 1 || raw.Aud[0] != c.api {
-		return nil, fmt.Errorf("%w: aud mismatch (got %v)", ErrIntrospectionFailed, []string(raw.Aud))
+		return nil, fmt.Errorf("%w: %w: aud mismatch", ErrIntrospectionFailed, ErrInvalidGrant)
 	}
 	if c.allowApprover != nil {
 		if !c.allowApprover(raw.Sub, raw.Groups) {
-			return nil, fmt.Errorf("%w: sub not authorized", ErrIntrospectionFailed)
+			return nil, fmt.Errorf("%w: %w: sub not authorized", ErrIntrospectionFailed, ErrInvalidGrant)
 		}
 	} else if raw.Sub != c.approverSub {
-		return nil, fmt.Errorf("%w: sub mismatch", ErrIntrospectionFailed)
+		return nil, fmt.Errorf("%w: %w: sub mismatch", ErrIntrospectionFailed, ErrInvalidGrant)
 	}
 	expTime := time.Unix(raw.Exp, 0).UTC()
 	if raw.Exp <= 0 || !expTime.After(now) {
-		return nil, fmt.Errorf("%w: token expired", ErrIntrospectionFailed)
+		return nil, fmt.Errorf("%w: %w: token expired", ErrIntrospectionFailed, ErrInvalidGrant)
 	}
 
 	gotScopes := normalizeScopeString(raw.Scope)
 	if !slices.Equal(gotScopes, cleanExpected) {
-		return nil, fmt.Errorf("%w: scope mismatch (got %v, want %v)", ErrIntrospectionFailed, gotScopes, cleanExpected)
+		return nil, fmt.Errorf("%w: %w: scope mismatch", ErrIntrospectionFailed, ErrInvalidGrant)
 	}
 
 	result := IntrospectionResult{
@@ -533,7 +546,11 @@ func (c *Client) RefreshTokenOnly(ctx context.Context, refreshToken string, expe
 		return nil, fmt.Errorf("refresh token request: %w", err)
 	}
 	if status != http.StatusOK {
-		return nil, fmt.Errorf("refresh token failed with status %d: %s", status, parseOAuthError(body))
+		code := parseOAuthError(body)
+		if status == http.StatusBadRequest && (code == "invalid_grant" || code == "unauthorized_client") {
+			return nil, fmt.Errorf("%w: %s", ErrInvalidGrant, code)
+		}
+		return nil, fmt.Errorf("refresh token failed with status %d: %s", status, code)
 	}
 
 	var tok TokenResponse
