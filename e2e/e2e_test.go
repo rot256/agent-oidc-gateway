@@ -270,7 +270,14 @@ limits:
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(bobHTML, `class="ar lack"`) || !strings.Contains(bobHTML, `disabled>Approve</button>`) {
+		approveDisabled, err := chromedp.Run(pocket.bobCtx, chromedp.Evaluate[bool](`(() => {
+			const btn = document.querySelector('form[action$="/continue"] button[type="submit"]');
+			return Boolean(btn && btn.disabled);
+		})()`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(bobHTML, `class="ar lack"`) || !approveDisabled {
 			t.Fatalf("expected disallowed row and disabled Approve button for bob:\n%s", bobHTML)
 		}
 		// Server-side enforcement: direct form POST to /approve/<id>/continue as bob returns 403!
