@@ -453,6 +453,12 @@ h2 {
   color: var(--bad);
 }
 
+.btn.ghost[disabled] {
+  color: #b5afa8;
+  border-color: var(--line);
+  cursor: not-allowed;
+}
+
 .btn.full {
   width: 100%;
   margin-top: 14px;
