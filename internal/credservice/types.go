@@ -51,6 +51,8 @@ var (
 	ErrSigningNotConfigured = errors.New("commit signing is not configured")
 	// ErrPayloadTooLarge indicates a commit-signing payload exceeded MaxSignPayloadBytes.
 	ErrPayloadTooLarge = errors.New("signing payload exceeds maximum size")
+	// ErrInvalidClientToken indicates a missing or unknown MCP client bearer token (§3b).
+	ErrInvalidClientToken = errors.New("invalid client token")
 )
 
 // Service is the credential-service boundary owned by this package (§2).
@@ -69,18 +71,21 @@ type Service interface {
 	CanRevokeAll(username string, groups []string) bool
 	CanApprovePair(username string, groups []string, pair grants.Pair) bool
 
-	// Agent-facing MCP operations (§4, §5.1a, §5.2, §5.3).
-	Capabilities(ctx context.Context, sessionKey string) (*CapabilitiesResult, error)
+	// MCP client authentication (§3b).
+	AuthenticateClient(token string) (string, error)
+
+	// Agent-facing MCP operations (§3b, §4, §5.1a, §5.2, §5.3).
+	Capabilities(ctx context.Context, client, sessionKey string) (*CapabilitiesResult, error)
 	RequestAccess(ctx context.Context, req RequestAccessInput) (*RequestAccessResult, error)
 	AccessStatus(ctx context.Context, req AccessStatusInput) (*AccessStatusResult, error)
-	RefreshAccess(ctx context.Context, sessionKey string) (*RefreshAccessResult, error)
-	ReleaseAccess(ctx context.Context, sessionKey string) error
+	RefreshAccess(ctx context.Context, client, sessionKey string) (*RefreshAccessResult, error)
+	ReleaseAccess(ctx context.Context, client, sessionKey string) error
 
 	// Authorize checks whether the session holds a live grant covering pair.
-	Authorize(ctx context.Context, sessionKey string, pair grants.Pair) (*AuthorizationResult, error)
+	Authorize(ctx context.Context, client, sessionKey string, pair grants.Pair) (*AuthorizationResult, error)
 
 	// Direct SSH session certificates, session liveness, bastion credentials, and commit signing (§3a, §7, §8).
-	IssueSSHCertificate(ctx context.Context, sessionKey, publicKey string) (*SSHCertificateResult, error)
+	IssueSSHCertificate(ctx context.Context, client, sessionKey, publicKey string) (*SSHCertificateResult, error)
 	SessionLive(sessionID string) (done <-chan struct{}, ok bool)
 	AuthorizeSession(ctx context.Context, sessionID string, pair grants.Pair) (*AuthorizationResult, error)
 	BoxCredentials(box, account string) (*BoxCredentials, error)
@@ -162,6 +167,7 @@ type PairInput struct {
 
 // RequestAccessInput is the request payload for RequestAccess.
 type RequestAccessInput struct {
+	Client     string // authenticated MCP client name (§3b)
 	SessionKey string // empty on first call; creates a new session
 	Pairs      []PairInput
 	Lifetime   string // "", "default", "3d", "7d"
@@ -218,6 +224,7 @@ type RequestAccessResult struct {
 
 // AccessStatusInput queries or long-polls a pending request (§5.2 step 7).
 type AccessStatusInput struct {
+	Client      string // authenticated MCP client name (§3b)
 	SessionKey  string
 	RequestID   string
 	WaitSeconds int
@@ -317,6 +324,7 @@ type StatusSnapshot struct {
 type SessionView struct {
 	ID         string
 	ShortID    string
+	Client     string
 	CreatedAt  time.Time
 	LastUsedAt time.Time
 	IdleFor    time.Duration

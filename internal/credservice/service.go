@@ -54,7 +54,7 @@ type memoryCore struct {
 	closed         bool
 	sessionsByHash map[[32]byte]*sessionState
 	sessionsByID   map[string]*sessionState
-	pendingByID    map[string]*pendingRequest
+	pendingByHash  map[[32]byte]*pendingRequest
 	tokensByHash   map[[32]byte]*tokenRecord
 }
 
@@ -74,6 +74,7 @@ type approvedTokenPair struct {
 
 type sessionState struct {
 	id          string
+	client      string
 	keyHash     [32]byte
 	createdAt   time.Time
 	lastUsedAt  time.Time
@@ -83,8 +84,8 @@ type sessionState struct {
 	grants      map[string]*grantState
 	grantOrder  []string
 	grantIndex  map[string][]*grantState // O(1) lookup by pairIndexKey
-	pending     map[string]*pendingRequest
-	pendingOrd  []string
+	pending     map[[32]byte]*pendingRequest
+	pendingOrd  [][32]byte
 }
 
 type pairGrantSpec struct {
@@ -201,7 +202,7 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.T
 		cancelBase:      cancel,
 		sessionsByHash:  make(map[[32]byte]*sessionState),
 		sessionsByID:    make(map[string]*sessionState),
-		pendingByID:     make(map[string]*pendingRequest),
+		pendingByHash:   make(map[[32]byte]*pendingRequest),
 		tokensByHash:    make(map[[32]byte]*tokenRecord),
 	}
 	c.wg.Add(1)
@@ -636,18 +637,18 @@ func (c *memoryCore) unindexGrantLocked(s *sessionState, g *grantState) {
 
 func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
 	keptPending := s.pendingOrd[:0]
-	for _, pid := range s.pendingOrd {
-		pr, ok := s.pending[pid]
+	for _, pHash := range s.pendingOrd {
+		pr, ok := s.pending[pHash]
 		if !ok {
 			continue
 		}
 		c.expirePendingIfDueLocked(pr, now)
 		if pr.state != RequestPending && !pr.terminalAt.IsZero() && !now.Before(pr.terminalAt.Add(c.terminalGrace)) {
-			delete(s.pending, pid)
-			delete(c.pendingByID, pid)
+			delete(s.pending, pHash)
+			delete(c.pendingByHash, pHash)
 			continue
 		}
-		keptPending = append(keptPending, pid)
+		keptPending = append(keptPending, pHash)
 	}
 	s.pendingOrd = keptPending
 
@@ -702,7 +703,7 @@ func (c *memoryCore) pruneAllLocked(now time.Time) {
 	}
 }
 
-func (c *memoryCore) lookupSessionLocked(sessionKey string, now time.Time) (*sessionState, error) {
+func (c *memoryCore) lookupSessionLocked(sessionKey, client string, now time.Time) (*sessionState, error) {
 	if !strings.HasPrefix(sessionKey, sessionKeyPrefix) {
 		return nil, ErrInvalidSession
 	}
@@ -712,6 +713,9 @@ func (c *memoryCore) lookupSessionLocked(sessionKey string, now time.Time) (*ses
 		return nil, ErrInvalidSession
 	}
 	if !c.pruneSessionLocked(s, now) {
+		return nil, ErrInvalidSession
+	}
+	if s.client != client {
 		return nil, ErrInvalidSession
 	}
 	return s, nil
@@ -808,11 +812,11 @@ func (c *memoryCore) findLiveGrantForPairLocked(s *sessionState, pair grants.Pai
 
 func (c *memoryCore) cancelSessionPendingLocked(s *sessionState, reason string) {
 	now := c.now().UTC()
-	for id, pr := range s.pending {
+	for pHash, pr := range s.pending {
 		c.markPendingTerminalLocked(pr, RequestExpired, reason, now)
-		delete(c.pendingByID, id)
+		delete(c.pendingByHash, pHash)
 	}
-	s.pending = make(map[string]*pendingRequest)
+	s.pending = make(map[[32]byte]*pendingRequest)
 	s.pendingOrd = nil
 }
 
@@ -830,7 +834,7 @@ func (c *memoryCore) dropSessionTokensLocked(s *sessionState) {
 	s.grantIndex = make(map[string][]*grantState)
 }
 
-func (c *memoryCore) Capabilities(_ context.Context, sessionKey string) (*CapabilitiesResult, error) {
+func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) (*CapabilitiesResult, error) {
 	perms := []PermissionCapability{
 		{Permission: "github:read", Description: "Fetch and read PRs, issues, CI runs, and CI logs", TargetFormat: "owner/name"},
 		{Permission: "github:write", Description: "Push to your session's own branch prefix", TargetFormat: "owner/name or owner/name@branch"},
@@ -903,7 +907,7 @@ func (c *memoryCore) Capabilities(_ context.Context, sessionKey string) (*Capabi
 	if sessionKey != "" {
 		now := c.now().UTC()
 		c.mu.Lock()
-		s, err := c.lookupSessionLocked(sessionKey, now)
+		s, err := c.lookupSessionLocked(sessionKey, client, now)
 		if err != nil {
 			c.mu.Unlock()
 			return nil, err
@@ -973,6 +977,7 @@ func (c *memoryCore) RequestAccess(_ context.Context, req RequestAccessInput) (*
 		sCtx, sCancel := context.WithCancel(c.baseCtx)
 		s = &sessionState{
 			id:         sid,
+			client:     req.Client,
 			keyHash:    keyHash,
 			createdAt:  now,
 			lastUsedAt: now,
@@ -980,15 +985,15 @@ func (c *memoryCore) RequestAccess(_ context.Context, req RequestAccessInput) (*
 			cancel:     sCancel,
 			grants:     make(map[string]*grantState),
 			grantIndex: make(map[string][]*grantState),
-			pending:    make(map[string]*pendingRequest),
+			pending:    make(map[[32]byte]*pendingRequest),
 		}
 		c.sessionsByHash[keyHash] = s
 		c.sessionsByID[sid] = s
 		newSessionKey = plainKey
-		c.log.Info("session_created", "session", sid)
+		c.log.Info("session_created", "session", sid, "client", req.Client)
 	} else {
 		var err error
-		s, err = c.lookupSessionLocked(req.SessionKey, now)
+		s, err = c.lookupSessionLocked(req.SessionKey, req.Client, now)
 		if err != nil {
 			return nil, err
 		}
@@ -1194,9 +1199,10 @@ func (c *memoryCore) RequestAccess(_ context.Context, req RequestAccessInput) (*
 		c.mu.Unlock()
 	})
 
-	s.pending[reqID] = pr
-	s.pendingOrd = append(s.pendingOrd, reqID)
-	c.pendingByID[reqID] = pr
+	reqHash := sha256.Sum256([]byte(reqID))
+	s.pending[reqHash] = pr
+	s.pendingOrd = append(s.pendingOrd, reqHash)
+	c.pendingByHash[reqHash] = pr
 
 	approveURL := c.cfg.StatusPage.EffectiveBaseURL() + "/approve/" + reqID
 
@@ -1248,10 +1254,11 @@ func groupBySpec(items []pairWithSpec) []specBucket {
 
 func (c *memoryCore) ApprovePageView(_ context.Context, requestID string) (*ApprovePageView, error) {
 	now := c.now().UTC()
+	reqHash := sha256.Sum256([]byte(requestID))
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	pr, ok := c.pendingByID[requestID]
+	pr, ok := c.pendingByHash[reqHash]
 	if !ok {
 		return nil, ErrRequestNotFound
 	}
@@ -1280,10 +1287,11 @@ func (c *memoryCore) ApprovePageView(_ context.Context, requestID string) (*Appr
 // request (§5.2, §5.6). Grants are held in gateway memory with no provider token.
 func (c *memoryCore) ApproveRequest(_ context.Context, requestID, actorSub string, actorGroups []string) (*ApproveRequestResult, error) {
 	now := c.now().UTC()
+	reqHash := sha256.Sum256([]byte(requestID))
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	pr, ok := c.pendingByID[requestID]
+	pr, ok := c.pendingByHash[reqHash]
 	if !ok {
 		return nil, ErrRequestNotFound
 	}
@@ -1409,10 +1417,11 @@ func (c *memoryCore) ApproveRequest(_ context.Context, requestID, actorSub strin
 // every pair in the request (§5.2 step 4, §6a).
 func (c *memoryCore) DeclineRequest(_ context.Context, requestID, actorSub string, actorGroups []string) error {
 	now := c.now().UTC()
+	reqHash := sha256.Sum256([]byte(requestID))
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	pr, ok := c.pendingByID[requestID]
+	pr, ok := c.pendingByHash[reqHash]
 	if !ok {
 		return ErrRequestNotFound
 	}
@@ -1443,13 +1452,14 @@ func (c *memoryCore) AccessStatus(ctx context.Context, req AccessStatusInput) (*
 	}
 
 	now := c.now().UTC()
+	reqHash := sha256.Sum256([]byte(req.RequestID))
 	c.mu.Lock()
-	s, err := c.lookupSessionLocked(req.SessionKey, now)
+	s, err := c.lookupSessionLocked(req.SessionKey, req.Client, now)
 	if err != nil {
 		c.mu.Unlock()
 		return nil, err
 	}
-	pr, ok := s.pending[req.RequestID]
+	pr, ok := s.pending[reqHash]
 	if !ok {
 		c.mu.Unlock()
 		return nil, ErrRequestNotFound
@@ -1549,12 +1559,12 @@ func (c *memoryCore) issueApprovedTokensLocked(s *sessionState, pr *pendingReque
 // RefreshAccess refreshes all refreshable grants in the session that are within
 // their refresh window, re-checking each grant's approver against the current
 // access policy (§5.3, §5.6).
-func (c *memoryCore) RefreshAccess(_ context.Context, sessionKey string) (*RefreshAccessResult, error) {
+func (c *memoryCore) RefreshAccess(_ context.Context, client, sessionKey string) (*RefreshAccessResult, error) {
 	now := c.now().UTC()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	s, err := c.lookupSessionLocked(sessionKey, now)
+	s, err := c.lookupSessionLocked(sessionKey, client, now)
 	if err != nil {
 		return nil, err
 	}
@@ -1596,10 +1606,10 @@ func (c *memoryCore) RefreshAccess(_ context.Context, sessionKey string) (*Refre
 	}, nil
 }
 
-func (c *memoryCore) ReleaseAccess(_ context.Context, sessionKey string) error {
+func (c *memoryCore) ReleaseAccess(_ context.Context, client, sessionKey string) error {
 	now := c.now().UTC()
 	c.mu.Lock()
-	s, err := c.lookupSessionLocked(sessionKey, now)
+	s, err := c.lookupSessionLocked(sessionKey, client, now)
 	if err != nil {
 		c.mu.Unlock()
 		return err
@@ -1615,12 +1625,12 @@ func (c *memoryCore) ReleaseAccess(_ context.Context, sessionKey string) error {
 	return nil
 }
 
-func (c *memoryCore) Authorize(_ context.Context, sessionKey string, pair grants.Pair) (*AuthorizationResult, error) {
+func (c *memoryCore) Authorize(_ context.Context, client, sessionKey string, pair grants.Pair) (*AuthorizationResult, error) {
 	now := c.now().UTC()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	s, err := c.lookupSessionLocked(sessionKey, now)
+	s, err := c.lookupSessionLocked(sessionKey, client, now)
 	if err != nil {
 		return nil, err
 	}
@@ -1701,7 +1711,7 @@ func (c *memoryCore) SessionLive(sessionID string) (<-chan struct{}, bool) {
 	return s.ctx.Done(), true
 }
 
-func (c *memoryCore) IssueSSHCertificate(_ context.Context, sessionKey, publicKey string) (*SSHCertificateResult, error) {
+func (c *memoryCore) IssueSSHCertificate(_ context.Context, client, sessionKey, publicKey string) (*SSHCertificateResult, error) {
 	if c.sshCASigner == nil {
 		return nil, ErrSSHNotConfigured
 	}
@@ -1722,7 +1732,7 @@ func (c *memoryCore) IssueSSHCertificate(_ context.Context, sessionKey, publicKe
 
 	now := c.now().UTC()
 	c.mu.Lock()
-	s, err := c.lookupSessionLocked(sessionKey, now)
+	s, err := c.lookupSessionLocked(sessionKey, client, now)
 	if err != nil {
 		c.mu.Unlock()
 		return nil, err
@@ -1986,6 +1996,7 @@ func (c *memoryCore) StatusSnapshot(_ context.Context) (*StatusSnapshot, error) 
 		sv := SessionView{
 			ID:         s.id,
 			ShortID:    shortID(s.id),
+			Client:     s.client,
 			CreatedAt:  s.createdAt,
 			LastUsedAt: s.lastUsedAt,
 			IdleFor:    max(0, now.Sub(s.lastUsedAt)),

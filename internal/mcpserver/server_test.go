@@ -21,6 +21,34 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 )
 
+const (
+	testClientAToken = "gwc_client_a_0123456789abcdef0123456789abcdef"
+	testClientBToken = "gwc_client_b_fedcba9876543210fedcba9876543210"
+)
+
+type bearerTransport struct {
+	base  http.RoundTripper
+	token string
+}
+
+func (b bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	clone := r.Clone(r.Context())
+	if b.token != "" {
+		clone.Header.Set("Authorization", "Bearer "+b.token)
+	}
+	return b.base.RoundTrip(clone)
+}
+
+func clientWithToken(base *http.Client, token string) *http.Client {
+	rt := base.Transport
+	if rt == nil {
+		rt = http.DefaultTransport
+	}
+	cp := *base
+	cp.Transport = bearerTransport{base: rt, token: token}
+	return &cp
+}
+
 func sampleConfig() *config.Config {
 	return &config.Config{
 		Instance: "gw1",
@@ -33,6 +61,10 @@ func sampleConfig() *config.Config {
 		IDP: config.IDPConfig{
 			Issuer:   "https://idp.example.com",
 			ClientID: "gateway-gw1",
+		},
+		Clients: map[string]config.ClientConfig{
+			"claude": {TokenHash: config.HashClientToken(testClientAToken)},
+			"codex":  {TokenHash: config.HashClientToken(testClientBToken)},
 		},
 		CredentialGroups: map[string][]string{
 			"all-github": {"github:* *"},
@@ -98,7 +130,7 @@ func TestMCPStreamableHTTP_EndToEndFlow(t *testing.T) {
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-agent", Version: "1.0.0"}, nil)
 	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint:             ts.URL + "/mcp",
-		HTTPClient:           ts.Client(),
+		HTTPClient:           clientWithToken(ts.Client(), testClientAToken),
 		DisableStandaloneSSE: true,
 	}, nil)
 	if err != nil {
@@ -231,7 +263,8 @@ type lockedStubService struct {
 	credservice.Service
 }
 
-func (lockedStubService) IsLocked() bool { return true }
+func (lockedStubService) IsLocked() bool                            { return true }
+func (lockedStubService) AuthenticateClient(string) (string, error) { return "claude", nil }
 
 func TestMCP_ReturnsLockedErrorWhenLocked(t *testing.T) {
 	log := auditlog.New(&bytes.Buffer{}, 20)
@@ -246,7 +279,7 @@ func TestMCP_ReturnsLockedErrorWhenLocked(t *testing.T) {
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-agent", Version: "1.0.0"}, nil)
 	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint:             ts.URL + "/mcp",
-		HTTPClient:           ts.Client(),
+		HTTPClient:           clientWithToken(ts.Client(), testClientAToken),
 		DisableStandaloneSSE: true,
 	}, nil)
 	if err != nil {
@@ -299,7 +332,7 @@ func TestMCP_NilLoggerUpstreamErrorRedactionAndDisconnectCancel(t *testing.T) {
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-agent", Version: "1.0.0"}, nil)
 	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint:             ts.URL + "/mcp",
-		HTTPClient:           ts.Client(),
+		HTTPClient:           clientWithToken(ts.Client(), testClientAToken),
 		DisableStandaloneSSE: true,
 	}, nil)
 	if err != nil {
@@ -327,6 +360,7 @@ func TestMCP_NilLoggerUpstreamErrorRedactionAndDisconnectCancel(t *testing.T) {
 	// 2. Refreshing a non-refreshable grant returns fixed "no refreshable grants".
 	noRefresh := false
 	req2, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
+		Client:  "claude",
 		Pairs:   []credservice.PairInput{{Permission: "github:read", Target: "acme/infra"}},
 		Refresh: &noRefresh,
 	})
@@ -354,6 +388,7 @@ func TestMCP_NilLoggerUpstreamErrorRedactionAndDisconnectCancel(t *testing.T) {
 
 	// 3. Disconnecting HTTP client cancels long-polling access_status promptly.
 	pollReq, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
+		Client:     "claude",
 		SessionKey: req2.SessionKey,
 		Pairs:      []credservice.PairInput{{Permission: "github:write", Target: "acme/infra"}},
 	})
@@ -369,6 +404,7 @@ func TestMCP_NilLoggerUpstreamErrorRedactionAndDisconnectCancel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	httpReq.Header.Set("Authorization", "Bearer "+testClientAToken)
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json, text/event-stream")
 	httpReq.Header.Set("MCP-Protocol-Version", "2025-06-18")
@@ -389,6 +425,7 @@ func TestMCP_NilLoggerUpstreamErrorRedactionAndDisconnectCancel(t *testing.T) {
 	// can't trigger ErrTooManyPolls if the disconnected handler exited cleanly).
 	time.Sleep(50 * time.Millisecond)
 	stCheck, err := svc.AccessStatus(context.Background(), credservice.AccessStatusInput{
+		Client:      "claude",
 		SessionKey:  req2.SessionKey,
 		RequestID:   pollReq.RequestID,
 		WaitSeconds: 0,
@@ -402,8 +439,9 @@ type panickingService struct {
 	credservice.Service
 }
 
-func (panickingService) IsLocked() bool { return false }
-func (panickingService) Capabilities(context.Context, string) (*credservice.CapabilitiesResult, error) {
+func (panickingService) IsLocked() bool                            { return false }
+func (panickingService) AuthenticateClient(string) (string, error) { return "claude", nil }
+func (panickingService) Capabilities(context.Context, string, string) (*credservice.CapabilitiesResult, error) {
 	panic("unexpected tool handler panic")
 }
 
@@ -425,6 +463,7 @@ func TestMCP_BodyCap_NoSDKLifecycleNoise_AndToolPanicContainment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	reqBig.Header.Set("Authorization", "Bearer "+testClientAToken)
 	reqBig.Header.Set("Content-Type", "application/json")
 	reqBig.Header.Set("Accept", "application/json, text/event-stream")
 	respBig, err := ts.Client().Do(reqBig)
@@ -432,8 +471,8 @@ func TestMCP_BodyCap_NoSDKLifecycleNoise_AndToolPanicContainment(t *testing.T) {
 		t.Fatal(err)
 	}
 	respBig.Body.Close()
-	if respBig.StatusCode == http.StatusOK {
-		t.Fatalf("oversized >64KiB MCP body returned 200, expected rejection")
+	if respBig.StatusCode == http.StatusOK || respBig.StatusCode == http.StatusUnauthorized {
+		t.Fatalf("oversized >64KiB MCP body returned %d, expected body rejection", respBig.StatusCode)
 	}
 
 	// 2. Repeated MCP tool calls must NOT add SDK lifecycle logs to audit tail.
@@ -445,7 +484,7 @@ func TestMCP_BodyCap_NoSDKLifecycleNoise_AndToolPanicContainment(t *testing.T) {
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-agent", Version: "1.0.0"}, nil)
 	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint:             ts.URL,
-		HTTPClient:           ts.Client(),
+		HTTPClient:           clientWithToken(ts.Client(), testClientAToken),
 		DisableStandaloneSSE: true,
 	}, nil)
 	if err != nil {
@@ -475,7 +514,7 @@ func TestMCP_BodyCap_NoSDKLifecycleNoise_AndToolPanicContainment(t *testing.T) {
 	panicClient := mcp.NewClient(&mcp.Implementation{Name: "test-panic", Version: "1.0.0"}, nil)
 	panicSess, err := panicClient.Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint:             tsPanic.URL,
-		HTTPClient:           tsPanic.Client(),
+		HTTPClient:           clientWithToken(tsPanic.Client(), testClientAToken),
 		DisableStandaloneSSE: true,
 	}, nil)
 	if err != nil {
@@ -539,7 +578,7 @@ func TestMCPSSHCertificateTool(t *testing.T) {
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-agent", Version: "1.0.0"}, nil)
 	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint:             ts.URL,
-		HTTPClient:           ts.Client(),
+		HTTPClient:           clientWithToken(ts.Client(), testClientAToken),
 		DisableStandaloneSSE: true,
 	}, nil)
 	if err != nil {
@@ -596,5 +635,108 @@ func TestMCPSSHCertificateTool(t *testing.T) {
 	})
 	if err == nil && !badRes.IsError {
 		t.Fatalf("expected invalid public key to fail")
+	}
+}
+
+func TestMCPClientAuth_MissingUnknownRightAndCrossClientSession(t *testing.T) {
+	svc, err := credservice.NewUnlocked(sampleConfig(), auditlog.New(&bytes.Buffer{}, 50))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", NewHTTPHandler(svc, nil))
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	rpcCall := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"docs","arguments":{"topic":"index"}}}`
+
+	// 1. Missing token -> 401 before any tool runs.
+	reqNoAuth, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(rpcCall))
+	reqNoAuth.Header.Set("Content-Type", "application/json")
+	reqNoAuth.Header.Set("Accept", "application/json, text/event-stream")
+	respNoAuth, err := ts.Client().Do(reqNoAuth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respNoAuth.Body.Close()
+	if respNoAuth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("missing bearer token = %d, want 401", respNoAuth.StatusCode)
+	}
+
+	// 2. Unknown token -> 401 before any tool runs.
+	reqBadAuth, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(rpcCall))
+	reqBadAuth.Header.Set("Authorization", "Bearer gwc_unknown_token_00000000000000000000")
+	reqBadAuth.Header.Set("Content-Type", "application/json")
+	reqBadAuth.Header.Set("Accept", "application/json, text/event-stream")
+	respBadAuth, err := ts.Client().Do(reqBadAuth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respBadAuth.Body.Close()
+	if respBadAuth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unknown bearer token = %d, want 401", respBadAuth.StatusCode)
+	}
+
+	// 3. Right token ("claude") succeeds and creates a session bound to "claude".
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	clientA := mcp.NewClient(&mcp.Implementation{Name: "claude", Version: "1.0.0"}, nil)
+	sessA, err := clientA.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:             ts.URL + "/mcp",
+		HTTPClient:           clientWithToken(ts.Client(), testClientAToken),
+		DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("claude Connect: %v", err)
+	}
+	defer sessA.Close()
+
+	reqRes, err := sessA.CallTool(ctx, &mcp.CallToolParams{
+		Name: "request_access",
+		Arguments: map[string]any{
+			"pairs": []map[string]any{{"permission": "github:read", "target": "acme/infra"}},
+		},
+	})
+	if err != nil || reqRes.IsError {
+		t.Fatalf("claude request_access: err=%v res=%+v", err, reqRes)
+	}
+	raw, _ := json.Marshal(reqRes.StructuredContent)
+	var outA RequestAccessOutput
+	_ = json.Unmarshal(raw, &outA)
+	if outA.SessionKey == "" || outA.RequestID == "" {
+		t.Fatalf("unexpected request_access output: %+v", outA)
+	}
+
+	// 4. Another valid client ("codex") presenting "claude"'s session_key MUST be refused!
+	clientB := mcp.NewClient(&mcp.Implementation{Name: "codex", Version: "1.0.0"}, nil)
+	sessB, err := clientB.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:             ts.URL + "/mcp",
+		HTTPClient:           clientWithToken(ts.Client(), testClientBToken),
+		DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("codex Connect: %v", err)
+	}
+	defer sessB.Close()
+
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"capabilities", map[string]any{"session_key": outA.SessionKey}},
+		{"access_status", map[string]any{"session_key": outA.SessionKey, "request": outA.RequestID}},
+		{"refresh_access", map[string]any{"session_key": outA.SessionKey}},
+		{"release_access", map[string]any{"session_key": outA.SessionKey}},
+	} {
+		res, err := sessB.CallTool(ctx, &mcp.CallToolParams{Name: tc.name, Arguments: tc.args})
+		if err != nil {
+			t.Fatalf("codex %s transport error: %v", tc.name, err)
+		}
+		if !res.IsError || !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "invalid or expired session key") {
+			t.Fatalf("codex %s with claude's session key should fail with invalid session, got %+v", tc.name, res)
+		}
 	}
 }

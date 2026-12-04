@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
@@ -29,6 +30,21 @@ const (
 )
 
 var sdkDiscardLogger = slog.New(slog.DiscardHandler)
+
+func clientNameFromRequest(ctx context.Context, reqCtx context.Context, req *mcp.CallToolRequest) string {
+	if req != nil && req.Extra != nil && req.Extra.TokenInfo != nil && req.Extra.TokenInfo.UserID != "" {
+		return req.Extra.TokenInfo.UserID
+	}
+	if ti := auth.TokenInfoFromContext(ctx); ti != nil && ti.UserID != "" {
+		return ti.UserID
+	}
+	if reqCtx != nil {
+		if ti := auth.TokenInfoFromContext(reqCtx); ti != nil && ti.UserID != "" {
+			return ti.UserID
+		}
+	}
+	return ""
+}
 
 // CapabilitiesArgs accepts an optional session key (§5.1a).
 type CapabilitiesArgs struct {
@@ -226,11 +242,12 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "capabilities",
 		Description: "Inspect grantable permissions, target formats, GitHub repo policies, configured boxes and accounts, registered tokenized secrets, lifetimes, and (when session_key is provided) your own live grants. Callable without a grant.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in CapabilitiesArgs) (*mcp.CallToolResult, CapabilitiesOutput, error) {
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in CapabilitiesArgs) (*mcp.CallToolResult, CapabilitiesOutput, error) {
 		if svc.IsLocked() {
 			return nil, CapabilitiesOutput{}, credservice.ErrLocked
 		}
-		res, err := svc.Capabilities(ctx, in.SessionKey)
+		clientName := clientNameFromRequest(ctx, reqCtx, req)
+		res, err := svc.Capabilities(ctx, clientName, in.SessionKey)
 		if err != nil {
 			return nil, CapabilitiesOutput{}, mapServiceError(err)
 		}
@@ -268,7 +285,7 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "request_access",
 		Description: "Request approval for (permission, target) pairs. Request everything needed for the task up front; returns request_id, approve_url, status, and (on first use) session_key.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in RequestAccessArgs) (*mcp.CallToolResult, RequestAccessOutput, error) {
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in RequestAccessArgs) (*mcp.CallToolResult, RequestAccessOutput, error) {
 		if svc.IsLocked() {
 			return nil, RequestAccessOutput{}, credservice.ErrLocked
 		}
@@ -276,7 +293,9 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 		for i, p := range in.Pairs {
 			pairs[i] = credservice.PairInput{Permission: p.Permission, Target: p.Target}
 		}
+		clientName := clientNameFromRequest(ctx, reqCtx, req)
 		res, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
+			Client:     clientName,
 			SessionKey: in.SessionKey,
 			Pairs:      pairs,
 			Lifetime:   in.Lifetime,
@@ -320,7 +339,7 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "access_status",
 		Description: "Check or long-poll the status of a pending access request (approved, declined, expired, or pending).",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in AccessStatusArgs) (*mcp.CallToolResult, AccessStatusOutput, error) {
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in AccessStatusArgs) (*mcp.CallToolResult, AccessStatusOutput, error) {
 		if svc.IsLocked() {
 			return nil, AccessStatusOutput{}, credservice.ErrLocked
 		}
@@ -333,7 +352,9 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 				cancel()
 			}()
 		}
+		clientName := clientNameFromRequest(ctx, reqCtx, req)
 		res, err := svc.AccessStatus(ctx, credservice.AccessStatusInput{
+			Client:      clientName,
 			SessionKey:  in.SessionKey,
 			RequestID:   in.Request,
 			WaitSeconds: in.WaitSeconds,
@@ -355,11 +376,12 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "refresh_access",
 		Description: "Refresh this session's refreshable grants that are within their refresh window.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in SessionKeyArgs) (*mcp.CallToolResult, RefreshAccessOutput, error) {
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in SessionKeyArgs) (*mcp.CallToolResult, RefreshAccessOutput, error) {
 		if svc.IsLocked() {
 			return nil, RefreshAccessOutput{}, credservice.ErrLocked
 		}
-		res, err := svc.RefreshAccess(ctx, in.SessionKey)
+		clientName := clientNameFromRequest(ctx, reqCtx, req)
+		res, err := svc.RefreshAccess(ctx, clientName, in.SessionKey)
 		if err != nil {
 			return nil, RefreshAccessOutput{}, mapServiceError(err)
 		}
@@ -376,11 +398,12 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "release_access",
 		Description: "Immediately end all grants and pending requests for your session.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in SessionKeyArgs) (*mcp.CallToolResult, ReleaseAccessOutput, error) {
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in SessionKeyArgs) (*mcp.CallToolResult, ReleaseAccessOutput, error) {
 		if svc.IsLocked() {
 			return nil, ReleaseAccessOutput{}, credservice.ErrLocked
 		}
-		if err := svc.ReleaseAccess(ctx, in.SessionKey); err != nil {
+		clientName := clientNameFromRequest(ctx, reqCtx, req)
+		if err := svc.ReleaseAccess(ctx, clientName, in.SessionKey); err != nil {
 			return nil, ReleaseAccessOutput{}, mapServiceError(err)
 		}
 		return nil, ReleaseAccessOutput{Released: true}, nil
@@ -389,11 +412,12 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "ssh_certificate",
 		Description: "Issue a short-lived OpenSSH user certificate signed by the gateway's SSH CA and bound to your live session. Save it to CertificateFile to authenticate to the gateway's direct SSH listener.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in SSHCertificateArgs) (*mcp.CallToolResult, SSHCertificateOutput, error) {
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in SSHCertificateArgs) (*mcp.CallToolResult, SSHCertificateOutput, error) {
 		if svc.IsLocked() {
 			return nil, SSHCertificateOutput{}, credservice.ErrLocked
 		}
-		res, err := svc.IssueSSHCertificate(ctx, in.SessionKey, in.PublicKey)
+		clientName := clientNameFromRequest(ctx, reqCtx, req)
+		res, err := svc.IssueSSHCertificate(ctx, clientName, in.SessionKey, in.PublicKey)
 		if err != nil {
 			return nil, SSHCertificateOutput{}, mapServiceError(err)
 		}
@@ -433,7 +457,7 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 		}, DocsOutput{Topic: topic, Content: content}, nil
 	})
 
-	registerGitHubTools(srv, ghSvc)
+	registerGitHubTools(srv, ghSvc, reqCtx)
 
 	// Expose every static documentation topic as an MCP resource as well (§10a).
 	for _, topic := range docs.Topics {
@@ -467,7 +491,9 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 	return srv
 }
 
-// NewHTTPHandler builds the Streamable HTTP handler for the MCP server (§4, §10a).
+// NewHTTPHandler builds the Streamable HTTP handler for the MCP server,
+// requiring a configured client bearer token (Authorization: Bearer gwc_...)
+// on every request before any MCP method or tool runs (§3b, §4, §10a).
 func NewHTTPHandler(svc credservice.Service, log *auditlog.Logger, opts ...Option) http.Handler {
 	schemaCache := mcp.NewSchemaCache()
 	ghSvc := resolveGitHubService(svc, log, opts)
@@ -479,6 +505,19 @@ func NewHTTPHandler(svc credservice.Service, log *auditlog.Logger, opts ...Optio
 		// Keep MCP SDK session lifecycle logs out of the gateway's audit tail.
 		Logger: sdkDiscardLogger,
 	})
+	verifier := func(_ context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
+		clientName, err := svc.AuthenticateClient(token)
+		if err != nil {
+			if log != nil {
+				log.Warn("mcp_client_auth_failed")
+			}
+			return nil, auth.ErrInvalidToken
+		}
+		return &auth.TokenInfo{UserID: clientName}, nil
+	}
+	authed := auth.RequireBearerToken(verifier, &auth.RequireBearerTokenOptions{
+		AllowMissingExpiration: true,
+	})(inner)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if rec := recover(); rec != nil {
@@ -491,7 +530,7 @@ func NewHTTPHandler(svc credservice.Service, log *auditlog.Logger, opts ...Optio
 		if r.Body != nil {
 			r.Body = http.MaxBytesReader(w, r.Body, maxMCPRequestBodyBytes)
 		}
-		inner.ServeHTTP(w, r)
+		authed.ServeHTTP(w, r)
 	})
 }
 

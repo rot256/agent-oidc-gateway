@@ -30,7 +30,7 @@ func (s *stubAuth) IsLocked() bool { return s.locked }
 
 func (s *stubAuth) Config() *config.Config { return s.cfg }
 
-func (s *stubAuth) Authorize(_ context.Context, _ string, pair grants.Pair) (*credservice.AuthorizationResult, error) {
+func (s *stubAuth) Authorize(_ context.Context, _, _ string, pair grants.Pair) (*credservice.AuthorizationResult, error) {
 	for _, held := range s.pairs {
 		if grants.Covers(held, pair) {
 			return &credservice.AuthorizationResult{
@@ -43,7 +43,7 @@ func (s *stubAuth) Authorize(_ context.Context, _ string, pair grants.Pair) (*cr
 	return nil, credservice.ErrAccessDenied
 }
 
-func (s *stubAuth) Capabilities(_ context.Context, _ string) (*credservice.CapabilitiesResult, error) {
+func (s *stubAuth) Capabilities(_ context.Context, _, _ string) (*credservice.CapabilitiesResult, error) {
 	return &credservice.CapabilitiesResult{
 		BranchPrefix: "agent/" + s.sessionID + "/",
 		LiveGrants: []credservice.GrantView{

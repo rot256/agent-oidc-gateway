@@ -674,6 +674,9 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 			Issuer:   "https://idp.example.com",
 			ClientID: "gateway-gw1",
 		},
+		Clients: map[string]config.ClientConfig{
+			"test-agent": {TokenHash: config.HashClientToken("gwc_sshgw_e2e_test_token_0123456789abcdef")},
+		},
 		CredentialGroups: map[string][]string{
 			"boxes":       {"ssh:box1:" + target.user, "ssh:box-wrongkey:" + target.user},
 			"github-read": {"github:read acme/*"},
@@ -750,10 +753,13 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
+	mcpHTTP := &http.Client{
+		Transport: bearerRT{base: mcpTS.Client().Transport, token: "gwc_sshgw_e2e_test_token_0123456789abcdef"},
+	}
 	mcpClient := mcp.NewClient(&mcp.Implementation{Name: "test-agent", Version: "1.0.0"}, nil)
 	mcpSession, err := mcpClient.Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint:             mcpTS.URL + "/mcp",
-		HTTPClient:           mcpTS.Client(),
+		HTTPClient:           mcpHTTP,
 		DisableStandaloneSSE: true,
 	}, nil)
 	if err != nil {
@@ -1254,6 +1260,9 @@ func TestSSHBastionClosesOnGrantExpiry(t *testing.T) {
 			Issuer:   "https://idp.example.com",
 			ClientID: "gateway-gw1",
 		},
+		Clients: map[string]config.ClientConfig{
+			"test-agent": {TokenHash: config.HashClientToken("gwc_sshgw_e2e_test_token_0123456789abcdef")},
+		},
 		CredentialGroups: map[string][]string{
 			"box1-auto": {"ssh:box1:" + target.user},
 		},
@@ -1310,7 +1319,7 @@ func TestSSHBastionClosesOnGrantExpiry(t *testing.T) {
 
 	agentPrivPEM, agentPubAuth := generateEd25519KeyPair(t)
 	agentSigner, _ := ssh.ParsePrivateKey([]byte(agentPrivPEM))
-	certRes, err := svc.IssueSSHCertificate(ctx, reqRes.SessionKey, agentPubAuth)
+	certRes, err := svc.IssueSSHCertificate(ctx, "", reqRes.SessionKey, agentPubAuth)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1354,4 +1363,19 @@ func TestSSHBastionClosesOnGrantExpiry(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatalf("live connection was not closed after grant expired")
 	}
+}
+
+type bearerRT struct {
+	base  http.RoundTripper
+	token string
+}
+
+func (b bearerRT) RoundTrip(r *http.Request) (*http.Response, error) {
+	clone := r.Clone(r.Context())
+	clone.Header.Set("Authorization", "Bearer "+b.token)
+	base := b.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(clone)
 }

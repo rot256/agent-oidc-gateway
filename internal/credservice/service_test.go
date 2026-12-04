@@ -182,7 +182,7 @@ func TestSessionKeyFormatGrantsLifecycleAndRefresh(t *testing.T) {
 
 	// 4. Authorize checks grant + updates LastUsedAt.
 	pair, _ := grants.ParsePair("github:write", "acme/infra", nil)
-	if _, err := mgr.Authorize(context.Background(), reqRes.SessionKey, pair); err != nil {
+	if _, err := mgr.Authorize(context.Background(), "", reqRes.SessionKey, pair); err != nil {
 		t.Fatalf("Authorize failed: %v", err)
 	}
 
@@ -196,7 +196,7 @@ func TestSessionKeyFormatGrantsLifecycleAndRefresh(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := mgr.RefreshAccess(context.Background(), reqRes.SessionKey)
+			_, err := mgr.RefreshAccess(context.Background(), "", reqRes.SessionKey)
 			errs <- err
 		}()
 	}
@@ -211,7 +211,7 @@ func TestSessionKeyFormatGrantsLifecycleAndRefresh(t *testing.T) {
 	// 6. Refresh repeats indefinitely across cycles while refreshable (§5.3).
 	for i := 2; i <= 4; i++ {
 		advance(13 * time.Hour)
-		res, err := mgr.RefreshAccess(context.Background(), reqRes.SessionKey)
+		res, err := mgr.RefreshAccess(context.Background(), "", reqRes.SessionKey)
 		if err != nil {
 			t.Fatalf("refresh cycle %d failed: %v", i, err)
 		}
@@ -221,14 +221,14 @@ func TestSessionKeyFormatGrantsLifecycleAndRefresh(t *testing.T) {
 	}
 
 	// 7. ReleaseAccess drops all grants; after session_idle (60m), session key expires.
-	if err := mgr.ReleaseAccess(context.Background(), reqRes.SessionKey); err != nil {
+	if err := mgr.ReleaseAccess(context.Background(), "", reqRes.SessionKey); err != nil {
 		t.Fatalf("ReleaseAccess: %v", err)
 	}
-	if _, err := mgr.Authorize(context.Background(), reqRes.SessionKey, pair); !errors.Is(err, ErrAccessDenied) {
+	if _, err := mgr.Authorize(context.Background(), "", reqRes.SessionKey, pair); !errors.Is(err, ErrAccessDenied) {
 		t.Fatalf("expected ErrAccessDenied after ReleaseAccess, got %v", err)
 	}
 	advance(61 * time.Minute)
-	if _, err := mgr.Authorize(context.Background(), reqRes.SessionKey, pair); !errors.Is(err, ErrInvalidSession) {
+	if _, err := mgr.Authorize(context.Background(), "", reqRes.SessionKey, pair); !errors.Is(err, ErrInvalidSession) {
 		t.Fatalf("expected ErrInvalidSession after idle timeout, got %v", err)
 	}
 }
@@ -588,7 +588,7 @@ func TestDefaultGrantNoAutoRefresh(t *testing.T) {
 	nowMu.Unlock()
 
 	pair, _ := grants.ParsePair("github:read", "acme/infra", nil)
-	res, err := mgr.Authorize(context.Background(), r.SessionKey, pair)
+	res, err := mgr.Authorize(context.Background(), "", r.SessionKey, pair)
 	if err != nil {
 		t.Fatalf("Authorize before expiry failed: %v", err)
 	}
@@ -602,10 +602,10 @@ func TestDefaultGrantNoAutoRefresh(t *testing.T) {
 	nowMu.Lock()
 	now = now.Add(2 * time.Minute)
 	nowMu.Unlock()
-	if _, err := mgr.Authorize(context.Background(), r.SessionKey, pair); !errors.Is(err, ErrAccessDenied) {
+	if _, err := mgr.Authorize(context.Background(), "", r.SessionKey, pair); !errors.Is(err, ErrAccessDenied) {
 		t.Fatalf("expected ErrAccessDenied after expiry, got %v", err)
 	}
-	if _, err := mgr.RefreshAccess(context.Background(), r.SessionKey); !errors.Is(err, ErrGrantNotRefreshable) {
+	if _, err := mgr.RefreshAccess(context.Background(), "", r.SessionKey); !errors.Is(err, ErrGrantNotRefreshable) {
 		t.Fatalf("expected ErrGrantNotRefreshable for refresh=false grant, got %v", err)
 	}
 }
@@ -649,7 +649,7 @@ func TestLeaseBackgroundRenewalAndPolicyRecheckEndsGrant(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	renewed := false
 	for time.Now().Before(deadline) {
-		authRes, authErr := mgr.Authorize(context.Background(), r.SessionKey, pair)
+		authRes, authErr := mgr.Authorize(context.Background(), "", r.SessionKey, pair)
 		if authErr == nil && authRes.ExpiresAt.After(initialExp) {
 			renewed = true
 			break
@@ -670,7 +670,7 @@ func TestLeaseBackgroundRenewalAndPolicyRecheckEndsGrant(t *testing.T) {
 	deadline = time.Now().Add(2 * time.Second)
 	var authErr error
 	for time.Now().Before(deadline) {
-		_, authErr = mgr.Authorize(context.Background(), r.SessionKey, pair)
+		_, authErr = mgr.Authorize(context.Background(), "", r.SessionKey, pair)
 		if errors.Is(authErr, ErrAccessDenied) {
 			break
 		}
@@ -731,7 +731,7 @@ func TestRefreshAccessRechecksApproverPolicyAndRemovesGrant(t *testing.T) {
 	nowMu.Lock()
 	now = now.Add(6 * time.Hour)
 	nowMu.Unlock()
-	if _, err := mgr.RefreshAccess(context.Background(), r.SessionKey); err != nil {
+	if _, err := mgr.RefreshAccess(context.Background(), "", r.SessionKey); err != nil {
 		t.Fatalf("RefreshAccess while allowed: %v", err)
 	}
 
@@ -741,13 +741,13 @@ func TestRefreshAccessRechecksApproverPolicyAndRemovesGrant(t *testing.T) {
 	core.cfg.Access["github-read"] = &config.AccessEntry{Principals: []string{"user:owner-1"}}
 	core.mu.Unlock()
 
-	if _, err := mgr.RefreshAccess(context.Background(), r.SessionKey); !errors.Is(err, ErrGrantNotRefreshable) {
+	if _, err := mgr.RefreshAccess(context.Background(), "", r.SessionKey); !errors.Is(err, ErrGrantNotRefreshable) {
 		t.Fatalf("RefreshAccess after policy removal = %v, want ErrGrantNotRefreshable", err)
 	}
 
 	// Grant is completely gone (Authorize denied and not in StatusSnapshot).
 	pair, _ := grants.ParsePair("github:read", "acme/infra", nil)
-	if _, err := mgr.Authorize(context.Background(), r.SessionKey, pair); !errors.Is(err, ErrAccessDenied) {
+	if _, err := mgr.Authorize(context.Background(), "", r.SessionKey, pair); !errors.Is(err, ErrAccessDenied) {
 		t.Fatalf("Authorize after policy-revoked refresh = %v, want ErrAccessDenied", err)
 	}
 	snap, _ := mgr.StatusSnapshot(context.Background())
@@ -859,7 +859,7 @@ func TestSweeperReclaimsExpiredAndIdleState(t *testing.T) {
 		core, _ := mgr.getCore()
 		core.mu.Lock()
 		nSess := len(core.sessionsByID)
-		nPend := len(core.pendingByID)
+		nPend := len(core.pendingByHash)
 		core.mu.Unlock()
 		if nSess == 0 && nPend == 0 {
 			return
@@ -918,7 +918,7 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 		t.Fatalf("unexpected access:none result: %+v", autoRes)
 	}
 	apiPair, _ := grants.ParsePair("token:use", "example-api@https://api.example.com", buildCatalog(cfg))
-	if _, err := mgr.Authorize(context.Background(), autoRes.SessionKey, apiPair); err != nil {
+	if _, err := mgr.Authorize(context.Background(), "", autoRes.SessionKey, apiPair); err != nil {
 		t.Fatalf("Authorize for access:none grant failed: %v", err)
 	}
 	// reviewer-2 lacks gateway:revoke and did not approve autoRes -> denied.
@@ -928,7 +928,7 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 	if err := mgr.RevokeGrant(context.Background(), autoRes.SessionID, autoRes.GrantID, "owner-1", nil); err != nil {
 		t.Fatalf("RevokeGrant for access:none failed: %v", err)
 	}
-	if _, err := mgr.Authorize(context.Background(), autoRes.SessionKey, apiPair); !errors.Is(err, ErrAccessDenied) {
+	if _, err := mgr.Authorize(context.Background(), "", autoRes.SessionKey, apiPair); !errors.Is(err, ErrAccessDenied) {
 		t.Fatalf("expected ErrAccessDenied after revoking auto-granted grant, got %v", err)
 	}
 
@@ -1290,7 +1290,7 @@ func TestSSHCertificateAndSessionAuthorizationLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mgrNoSSH.IssueSSHCertificate(context.Background(), r0.SessionKey, userPubLine); !errors.Is(err, ErrSSHNotConfigured) {
+	if _, err := mgrNoSSH.IssueSSHCertificate(context.Background(), "", r0.SessionKey, userPubLine); !errors.Is(err, ErrSSHNotConfigured) {
 		t.Fatalf("expected ErrSSHNotConfigured, got %v", err)
 	}
 
@@ -1322,7 +1322,7 @@ func TestSSHCertificateAndSessionAuthorizationLifecycle(t *testing.T) {
 		t.Fatalf("RequestAccess ssh: res=%+v err=%v", req, err)
 	}
 
-	certRes, err := mgr.IssueSSHCertificate(context.Background(), req.SessionKey, userPubLine)
+	certRes, err := mgr.IssueSSHCertificate(context.Background(), "", req.SessionKey, userPubLine)
 	if err != nil {
 		t.Fatalf("IssueSSHCertificate: %v", err)
 	}
@@ -1334,7 +1334,7 @@ func TestSSHCertificateAndSessionAuthorizationLifecycle(t *testing.T) {
 	}
 
 	// Re-signing a certificate as a public key must be rejected.
-	if _, err := mgr.IssueSSHCertificate(context.Background(), req.SessionKey, certRes.Certificate); !errors.Is(err, ErrInvalidPublicKey) {
+	if _, err := mgr.IssueSSHCertificate(context.Background(), "", req.SessionKey, certRes.Certificate); !errors.Is(err, ErrInvalidPublicKey) {
 		t.Fatalf("expected ErrInvalidPublicKey for nested cert, got %v", err)
 	}
 
@@ -1373,7 +1373,56 @@ func TestSSHCertificateAndSessionAuthorizationLifecycle(t *testing.T) {
 	if _, live := mgr.SessionLive(req.SessionID); live {
 		t.Fatalf("expected revoked session to report not live")
 	}
-	if _, err := mgr.IssueSSHCertificate(context.Background(), req.SessionKey, userPubLine); !errors.Is(err, ErrInvalidSession) {
+	if _, err := mgr.IssueSSHCertificate(context.Background(), "", req.SessionKey, userPubLine); !errors.Is(err, ErrInvalidSession) {
 		t.Fatalf("expected ErrInvalidSession for revoked session, got %v", err)
+	}
+}
+
+func TestSessionBoundToCreatingClient(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	mgr, err := NewUnlocked(testConfig(), auditlog.New(&bytes.Buffer{}, 20), WithClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	req, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
+		Client: "claude",
+		Pairs:  []PairInput{{Permission: "github:read", Target: "acme/infra"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approveRequest(t, mgr, req.RequestID)
+
+	pair, _ := grants.ParsePair("github:read", "acme/infra", nil)
+	if _, err := mgr.Authorize(context.Background(), "claude", req.SessionKey, pair); err != nil {
+		t.Fatalf("creating client Authorize failed: %v", err)
+	}
+	if _, err := mgr.Authorize(context.Background(), "codex", req.SessionKey, pair); !errors.Is(err, ErrInvalidSession) {
+		t.Fatalf("other client Authorize = %v, want ErrInvalidSession", err)
+	}
+	if _, err := mgr.Capabilities(context.Background(), "codex", req.SessionKey); !errors.Is(err, ErrInvalidSession) {
+		t.Fatalf("other client Capabilities = %v, want ErrInvalidSession", err)
+	}
+	if _, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
+		Client:     "codex",
+		SessionKey: req.SessionKey,
+		Pairs:      []PairInput{{Permission: "github:pr", Target: "acme/infra"}},
+	}); !errors.Is(err, ErrInvalidSession) {
+		t.Fatalf("other client RequestAccess = %v, want ErrInvalidSession", err)
+	}
+	if _, err := mgr.AccessStatus(context.Background(), AccessStatusInput{
+		Client:     "codex",
+		SessionKey: req.SessionKey,
+		RequestID:  req.RequestID,
+	}); !errors.Is(err, ErrInvalidSession) {
+		t.Fatalf("other client AccessStatus = %v, want ErrInvalidSession", err)
+	}
+	if _, err := mgr.RefreshAccess(context.Background(), "codex", req.SessionKey); !errors.Is(err, ErrInvalidSession) {
+		t.Fatalf("other client RefreshAccess = %v, want ErrInvalidSession", err)
+	}
+	if err := mgr.ReleaseAccess(context.Background(), "codex", req.SessionKey); !errors.Is(err, ErrInvalidSession) {
+		t.Fatalf("other client ReleaseAccess = %v, want ErrInvalidSession", err)
 	}
 }

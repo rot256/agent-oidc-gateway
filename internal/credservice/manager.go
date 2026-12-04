@@ -75,6 +75,7 @@ type Manager struct {
 	opts             managerOpts
 	hasUnlock        bool
 	unlockPrincipals []string
+	bootstrapClients map[string]config.ClientConfig
 
 	unlockMu      sync.Mutex
 	mu            sync.RWMutex
@@ -107,10 +108,13 @@ func NewManager(encryptedYAML []byte, loadOpts config.LoadOptions, log *auditlog
 	}
 
 	var unlockPrincipals []string
+	var bootstrapClients map[string]config.ClientConfig
+	if bs, err := config.ParseBootstrapStatusPage(encryptedYAML); err == nil {
+		unlockPrincipals = append([]string(nil), bs.UnlockPrincipals...)
+		bootstrapClients = bs.Clients
+	}
 	if len(mo.unlockPrincipals) > 0 {
 		unlockPrincipals = append([]string(nil), mo.unlockPrincipals...)
-	} else if bs, err := config.ParseBootstrapStatusPage(encryptedYAML); err == nil {
-		unlockPrincipals = append([]string(nil), bs.UnlockPrincipals...)
 	}
 
 	hasInteractive := loadOpts.HasInteractiveProvider()
@@ -119,6 +123,7 @@ func NewManager(encryptedYAML []byte, loadOpts config.LoadOptions, log *auditlog
 		opts:             mo,
 		hasUnlock:        hasInteractive,
 		unlockPrincipals: unlockPrincipals,
+		bootstrapClients: bootstrapClients,
 		encryptedYAML:    append([]byte(nil), encryptedYAML...),
 		loadOpts:         loadOpts,
 	}
@@ -291,12 +296,30 @@ func (m *Manager) Unlock(_ context.Context, in config.UnlockInput) error {
 	return nil
 }
 
-func (m *Manager) Capabilities(ctx context.Context, sessionKey string) (*CapabilitiesResult, error) {
+// AuthenticateClient verifies a presented MCP bearer token against the
+// configured clients in constant time and returns the client name (§3b).
+func (m *Manager) AuthenticateClient(token string) (string, error) {
+	m.mu.RLock()
+	c := m.core
+	m.mu.RUnlock()
+	if c == nil {
+		if name, ok := config.AuthenticateClientMap(m.bootstrapClients, token); ok {
+			return name, nil
+		}
+		return "", ErrInvalidClientToken
+	}
+	if name, ok := c.cfg.AuthenticateClient(token); ok {
+		return name, nil
+	}
+	return "", ErrInvalidClientToken
+}
+
+func (m *Manager) Capabilities(ctx context.Context, client, sessionKey string) (*CapabilitiesResult, error) {
 	c, err := m.getCore()
 	if err != nil {
 		return nil, err
 	}
-	return c.Capabilities(ctx, sessionKey)
+	return c.Capabilities(ctx, client, sessionKey)
 }
 
 func (m *Manager) RequestAccess(ctx context.Context, req RequestAccessInput) (*RequestAccessResult, error) {
@@ -315,28 +338,28 @@ func (m *Manager) AccessStatus(ctx context.Context, req AccessStatusInput) (*Acc
 	return c.AccessStatus(ctx, req)
 }
 
-func (m *Manager) RefreshAccess(ctx context.Context, sessionKey string) (*RefreshAccessResult, error) {
+func (m *Manager) RefreshAccess(ctx context.Context, client, sessionKey string) (*RefreshAccessResult, error) {
 	c, err := m.getCore()
 	if err != nil {
 		return nil, err
 	}
-	return c.RefreshAccess(ctx, sessionKey)
+	return c.RefreshAccess(ctx, client, sessionKey)
 }
 
-func (m *Manager) ReleaseAccess(ctx context.Context, sessionKey string) error {
+func (m *Manager) ReleaseAccess(ctx context.Context, client, sessionKey string) error {
 	c, err := m.getCore()
 	if err != nil {
 		return err
 	}
-	return c.ReleaseAccess(ctx, sessionKey)
+	return c.ReleaseAccess(ctx, client, sessionKey)
 }
 
-func (m *Manager) Authorize(ctx context.Context, sessionKey string, pair grants.Pair) (*AuthorizationResult, error) {
+func (m *Manager) Authorize(ctx context.Context, client, sessionKey string, pair grants.Pair) (*AuthorizationResult, error) {
 	c, err := m.getCore()
 	if err != nil {
 		return nil, err
 	}
-	return c.Authorize(ctx, sessionKey, pair)
+	return c.Authorize(ctx, client, sessionKey, pair)
 }
 
 func (m *Manager) AuthorizeToken(ctx context.Context, rawToken, requestedDest string) (*TokenAuthResult, error) {
@@ -347,12 +370,12 @@ func (m *Manager) AuthorizeToken(ctx context.Context, rawToken, requestedDest st
 	return c.AuthorizeToken(ctx, rawToken, requestedDest)
 }
 
-func (m *Manager) IssueSSHCertificate(ctx context.Context, sessionKey, publicKey string) (*SSHCertificateResult, error) {
+func (m *Manager) IssueSSHCertificate(ctx context.Context, client, sessionKey, publicKey string) (*SSHCertificateResult, error) {
 	c, err := m.getCore()
 	if err != nil {
 		return nil, err
 	}
-	return c.IssueSSHCertificate(ctx, sessionKey, publicKey)
+	return c.IssueSSHCertificate(ctx, client, sessionKey, publicKey)
 }
 
 func (m *Manager) SessionLive(sessionID string) (<-chan struct{}, bool) {

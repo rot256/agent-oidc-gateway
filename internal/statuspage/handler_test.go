@@ -441,7 +441,10 @@ func (m *mockLockableService) StatusSnapshot(_ context.Context) (*credservice.St
 	}
 	return &credservice.StatusSnapshot{Instance: "gw1", GeneratedAt: time.Now().UTC()}, nil
 }
-func (m *mockLockableService) Capabilities(context.Context, string) (*credservice.CapabilitiesResult, error) {
+func (m *mockLockableService) AuthenticateClient(string) (string, error) {
+	return "", credservice.ErrInvalidClientToken
+}
+func (m *mockLockableService) Capabilities(context.Context, string, string) (*credservice.CapabilitiesResult, error) {
 	return nil, credservice.ErrLocked
 }
 func (m *mockLockableService) RequestAccess(context.Context, credservice.RequestAccessInput) (*credservice.RequestAccessResult, error) {
@@ -450,16 +453,16 @@ func (m *mockLockableService) RequestAccess(context.Context, credservice.Request
 func (m *mockLockableService) AccessStatus(context.Context, credservice.AccessStatusInput) (*credservice.AccessStatusResult, error) {
 	return nil, credservice.ErrLocked
 }
-func (m *mockLockableService) RefreshAccess(context.Context, string) (*credservice.RefreshAccessResult, error) {
+func (m *mockLockableService) RefreshAccess(context.Context, string, string) (*credservice.RefreshAccessResult, error) {
 	return nil, credservice.ErrLocked
 }
-func (m *mockLockableService) ReleaseAccess(context.Context, string) error {
+func (m *mockLockableService) ReleaseAccess(context.Context, string, string) error {
 	return credservice.ErrLocked
 }
-func (m *mockLockableService) Authorize(context.Context, string, grants.Pair) (*credservice.AuthorizationResult, error) {
+func (m *mockLockableService) Authorize(context.Context, string, string, grants.Pair) (*credservice.AuthorizationResult, error) {
 	return nil, credservice.ErrLocked
 }
-func (m *mockLockableService) IssueSSHCertificate(context.Context, string, string) (*credservice.SSHCertificateResult, error) {
+func (m *mockLockableService) IssueSSHCertificate(context.Context, string, string, string) (*credservice.SSHCertificateResult, error) {
 	return nil, credservice.ErrLocked
 }
 func (m *mockLockableService) SessionLive(string) (<-chan struct{}, bool) {

@@ -69,11 +69,27 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("github api error (status %d)", e.StatusCode)
 }
 
+type clientNameCtxKey struct{}
+
+// WithClientName attaches the authenticated MCP client name to ctx so
+// authorization and capability lookups enforce session-to-client binding (§3b).
+func WithClientName(ctx context.Context, clientName string) context.Context {
+	return context.WithValue(ctx, clientNameCtxKey{}, clientName)
+}
+
+func clientNameFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(clientNameCtxKey{}).(string)
+	return v
+}
+
 // Authorizer is the subset of credservice.Service needed for grant checks.
 type Authorizer interface {
 	IsLocked() bool
-	Authorize(ctx context.Context, sessionKey string, pair grants.Pair) (*credservice.AuthorizationResult, error)
-	Capabilities(ctx context.Context, sessionKey string) (*credservice.CapabilitiesResult, error)
+	Authorize(ctx context.Context, clientName, sessionKey string, pair grants.Pair) (*credservice.AuthorizationResult, error)
+	Capabilities(ctx context.Context, clientName, sessionKey string) (*credservice.CapabilitiesResult, error)
 }
 
 // ConfigProvider returns the active decrypted gateway Config once unlocked.

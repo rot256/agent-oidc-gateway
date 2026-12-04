@@ -505,7 +505,7 @@ func TestMCPGitHubTools_EndToEnd(t *testing.T) {
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-agent", Version: "1.0.0"}, nil)
 	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint:             ts.URL + "/mcp",
-		HTTPClient:           ts.Client(),
+		HTTPClient:           clientWithToken(ts.Client(), testClientAToken),
 		DisableStandaloneSSE: true,
 	}, nil)
 	if err != nil {

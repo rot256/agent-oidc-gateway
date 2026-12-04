@@ -43,6 +43,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/mcpserver"
@@ -404,6 +405,9 @@ status_page:
 idp:
   issuer: https://idp.example.com
   client_id: gateway-gw1-ui
+clients:
+  e2e-agent:
+    token_hash: "%s"
 credential_groups:
   example-apis: ["token:use example-api", "token:use private-noca"]
   auto-apis: ["token:use auto-api"]
@@ -457,7 +461,7 @@ secrets:
       format: "Bearer {}"
 limits:
   mirror_disk: 50GiB
-`, agentCertPath, agentKeyPath, statusCertPath, statusKeyPath, sshIndent, sshIndent, realSecret, upstreamOrigin, caIndent, realSecret, upstreamOrigin, caIndent, upstreamOrigin, localhostOrigin, loopbackHostOrigin))
+`, agentCertPath, agentKeyPath, statusCertPath, statusKeyPath, config.HashClientToken(testMCPClientToken), sshIndent, sshIndent, realSecret, upstreamOrigin, caIndent, realSecret, upstreamOrigin, caIndent, upstreamOrigin, localhostOrigin, loopbackHostOrigin))
 
 	store := sopsyaml.NewStore(&sopsconfig.YAMLStoreConfig{})
 	branches, err := store.LoadPlainFile(plainYAML)

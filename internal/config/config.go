@@ -29,6 +29,7 @@ type Config struct {
 	SSH              SSHConfig                   `yaml:"ssh,omitempty"`
 	StatusPage       StatusPageConfig            `yaml:"status_page"`
 	IDP              IDPConfig                   `yaml:"idp"`
+	Clients          map[string]ClientConfig     `yaml:"clients,omitempty"`
 	Unlock           []string                    `yaml:"unlock,omitempty"`
 	CredentialGroups map[string][]string         `yaml:"credential_groups,omitempty"`
 	Access           map[string]*AccessEntry     `yaml:"access,omitempty"`
@@ -549,6 +550,9 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("config: idp.username_claim %q requires idp.username_claim_unique: true", c.IDP.EffectiveUsernameClaim())
 	}
 	if err := c.validateACL(); err != nil {
+		return err
+	}
+	if err := c.validateClients(); err != nil {
 		return err
 	}
 

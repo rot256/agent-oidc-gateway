@@ -173,7 +173,7 @@ func TestTokenLifecycle_ApproveAuthorizeExpireRevokeAndSessionEnd(t *testing.T) 
 	}
 
 	// 6. Ending Session A invalidates tokA even while Session B still has a live grant for the same secret+dest.
-	if err := mgr.ReleaseAccess(ctx, reqA.SessionKey); err != nil {
+	if err := mgr.ReleaseAccess(ctx, "", reqA.SessionKey); err != nil {
 		t.Fatalf("ReleaseAccess A: %v", err)
 	}
 	if _, err := mgr.AuthorizeToken(ctx, tokA.Token, "https://api.example.com"); !errors.Is(err, ErrInvalidToken) {

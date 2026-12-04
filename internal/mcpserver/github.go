@@ -113,16 +113,19 @@ type CIRerunArgs struct {
 	RunID      int64  `json:"run_id" jsonschema:"Workflow run ID (positive integer)"`
 }
 
-func registerGitHubTools(srv *mcp.Server, gh *github.Service) {
+func registerGitHubTools(srv *mcp.Server, gh *github.Service, reqCtx context.Context) {
 	if gh == nil {
 		return
+	}
+	withClient := func(ctx context.Context, req *mcp.CallToolRequest) context.Context {
+		return github.WithClientName(ctx, clientNameFromRequest(ctx, reqCtx, req))
 	}
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "issue_view",
 		Description: "Read a GitHub issue (and optionally its comments) with author and author_association per item. Requires github:read.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in IssueViewArgs) (*mcp.CallToolResult, github.IssueViewResult, error) {
-		res, err := gh.IssueView(ctx, github.IssueViewInput{
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in IssueViewArgs) (*mcp.CallToolResult, github.IssueViewResult, error) {
+		res, err := gh.IssueView(withClient(ctx, req), github.IssueViewInput{
 			SessionKey:      in.SessionKey,
 			Repo:            in.Repo,
 			Number:          in.Number,
@@ -137,8 +140,8 @@ func registerGitHubTools(srv *mcp.Server, gh *github.Service) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "pr_view",
 		Description: "Read a GitHub pull request (and optionally its comments) with author and author_association per item. Requires github:read.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in PRViewArgs) (*mcp.CallToolResult, github.PRViewResult, error) {
-		res, err := gh.PRView(ctx, github.PRViewInput{
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in PRViewArgs) (*mcp.CallToolResult, github.PRViewResult, error) {
+		res, err := gh.PRView(withClient(ctx, req), github.PRViewInput{
 			SessionKey:      in.SessionKey,
 			Repo:            in.Repo,
 			Number:          in.Number,
@@ -153,8 +156,8 @@ func registerGitHubTools(srv *mcp.Server, gh *github.Service) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "ci_runs",
 		Description: "List GitHub Actions workflow runs for a repository with author and author_association per run. Requires github:read.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in CIRunsArgs) (*mcp.CallToolResult, github.CIRunsResult, error) {
-		res, err := gh.CIRuns(ctx, github.CIRunsInput{
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in CIRunsArgs) (*mcp.CallToolResult, github.CIRunsResult, error) {
+		res, err := gh.CIRuns(withClient(ctx, req), github.CIRunsInput{
 			SessionKey: in.SessionKey,
 			Repo:       in.Repo,
 			Branch:     in.Branch,
@@ -171,8 +174,8 @@ func registerGitHubTools(srv *mcp.Server, gh *github.Service) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "ci_log",
 		Description: "Fetch a bounded failed-job excerpt of a GitHub Actions workflow run or job log server-side. Requires github:read.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in CILogArgs) (*mcp.CallToolResult, github.CILogResult, error) {
-		res, err := gh.CILog(ctx, github.CILogInput{
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in CILogArgs) (*mcp.CallToolResult, github.CILogResult, error) {
+		res, err := gh.CILog(withClient(ctx, req), github.CILogInput{
 			SessionKey: in.SessionKey,
 			Repo:       in.Repo,
 			RunID:      in.RunID,
@@ -187,8 +190,8 @@ func registerGitHubTools(srv *mcp.Server, gh *github.Service) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "issue_comment",
 		Description: "Post a comment on a GitHub issue or pull request. Requires github:comment.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in IssueCommentArgs) (*mcp.CallToolResult, github.CommentResult, error) {
-		res, err := gh.IssueComment(ctx, github.IssueCommentInput{
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in IssueCommentArgs) (*mcp.CallToolResult, github.CommentResult, error) {
+		res, err := gh.IssueComment(withClient(ctx, req), github.IssueCommentInput{
 			SessionKey: in.SessionKey,
 			Repo:       in.Repo,
 			Number:     in.Number,
@@ -203,8 +206,8 @@ func registerGitHubTools(srv *mcp.Server, gh *github.Service) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "issue_create",
 		Description: "Create a new GitHub issue. Requires github:issue.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in IssueCreateArgs) (*mcp.CallToolResult, github.IssueMutationResult, error) {
-		res, err := gh.IssueCreate(ctx, github.IssueCreateInput{
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in IssueCreateArgs) (*mcp.CallToolResult, github.IssueMutationResult, error) {
+		res, err := gh.IssueCreate(withClient(ctx, req), github.IssueCreateInput{
 			SessionKey: in.SessionKey,
 			Repo:       in.Repo,
 			Title:      in.Title,
@@ -220,8 +223,8 @@ func registerGitHubTools(srv *mcp.Server, gh *github.Service) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "issue_set_state",
 		Description: "Set the state (open or closed) of a GitHub issue. Requires github:issue.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in IssueSetStateArgs) (*mcp.CallToolResult, github.IssueMutationResult, error) {
-		res, err := gh.IssueSetState(ctx, github.IssueSetStateInput{
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in IssueSetStateArgs) (*mcp.CallToolResult, github.IssueMutationResult, error) {
+		res, err := gh.IssueSetState(withClient(ctx, req), github.IssueSetStateInput{
 			SessionKey:  in.SessionKey,
 			Repo:        in.Repo,
 			Number:      in.Number,
@@ -237,8 +240,8 @@ func registerGitHubTools(srv *mcp.Server, gh *github.Service) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "pr_create",
 		Description: "Create a pull request from a branch under your session prefix (agent/<session-id>/...) against the repository's default branch. Requires github:pr.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in PRCreateArgs) (*mcp.CallToolResult, github.PRMutationResult, error) {
-		res, err := gh.PRCreate(ctx, github.PRCreateInput{
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in PRCreateArgs) (*mcp.CallToolResult, github.PRMutationResult, error) {
+		res, err := gh.PRCreate(withClient(ctx, req), github.PRCreateInput{
 			SessionKey: in.SessionKey,
 			Repo:       in.Repo,
 			Title:      in.Title,
@@ -256,8 +259,8 @@ func registerGitHubTools(srv *mcp.Server, gh *github.Service) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "pr_edit",
 		Description: "Edit title, body, or state of a pull request created by this session. Requires github:pr.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in PREditArgs) (*mcp.CallToolResult, github.PRMutationResult, error) {
-		res, err := gh.PREdit(ctx, github.PREditInput{
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in PREditArgs) (*mcp.CallToolResult, github.PRMutationResult, error) {
+		res, err := gh.PREdit(withClient(ctx, req), github.PREditInput{
 			SessionKey: in.SessionKey,
 			Repo:       in.Repo,
 			Number:     in.Number,
@@ -274,8 +277,8 @@ func registerGitHubTools(srv *mcp.Server, gh *github.Service) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "pr_comment",
 		Description: "Post a comment on a pull request created by this session. Requires github:pr.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in PRCommentArgs) (*mcp.CallToolResult, github.CommentResult, error) {
-		res, err := gh.PRComment(ctx, github.PRCommentInput{
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in PRCommentArgs) (*mcp.CallToolResult, github.CommentResult, error) {
+		res, err := gh.PRComment(withClient(ctx, req), github.PRCommentInput{
 			SessionKey: in.SessionKey,
 			Repo:       in.Repo,
 			Number:     in.Number,
@@ -290,8 +293,8 @@ func registerGitHubTools(srv *mcp.Server, gh *github.Service) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "pr_merge",
 		Description: "Merge a pull request within the grant's target (repo, base branch, or PR number), failing if the head moved past expected_head_sha. Requires github:merge.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in PRMergeArgs) (*mcp.CallToolResult, github.PRMergeResult, error) {
-		res, err := gh.PRMerge(ctx, github.PRMergeInput{
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in PRMergeArgs) (*mcp.CallToolResult, github.PRMergeResult, error) {
+		res, err := gh.PRMerge(withClient(ctx, req), github.PRMergeInput{
 			SessionKey:      in.SessionKey,
 			Repo:            in.Repo,
 			Number:          in.Number,
@@ -307,8 +310,8 @@ func registerGitHubTools(srv *mcp.Server, gh *github.Service) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "ci_rerun",
 		Description: "Re-run a GitHub Actions workflow run within the grant's target (never workflow_dispatch, schedule, release, or tag runs). Requires github:ci-rerun.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in CIRerunArgs) (*mcp.CallToolResult, github.CIRerunResult, error) {
-		res, err := gh.CIRerun(ctx, github.CIRerunInput{
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in CIRerunArgs) (*mcp.CallToolResult, github.CIRerunResult, error) {
+		res, err := gh.CIRerun(withClient(ctx, req), github.CIRerunInput{
 			SessionKey: in.SessionKey,
 			Repo:       in.Repo,
 			RunID:      in.RunID,

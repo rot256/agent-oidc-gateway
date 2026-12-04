@@ -153,6 +153,21 @@ func newTestOIDCDiscoveryServer(t *testing.T, codeChallengeMethods []string) *ht
 	return srv
 }
 
+const testMCPClientToken = "gwc_gateway_test_token_0123456789abcdef0123456789"
+
+type testBearerRT struct {
+	base  http.RoundTripper
+	token string
+}
+
+func (t testBearerRT) RoundTrip(r *http.Request) (*http.Response, error) {
+	clone := r.Clone(r.Context())
+	if clone.Header.Get("Authorization") == "" && strings.HasPrefix(clone.URL.Path, "/mcp") {
+		clone.Header.Set("Authorization", "Bearer "+t.token)
+	}
+	return t.base.RoundTrip(clone)
+}
+
 func makeGatewayFixture(t *testing.T, issuerURL string, groups [][]string, threshold int, symPass map[string]string) (encYAML []byte, caPEM []byte) {
 	t.Helper()
 	dir := t.TempDir()
@@ -203,6 +218,9 @@ idp:
   issuer: %s
   client_id: gateway-gw1
   client_secret: test-client-secret
+clients:
+  test-agent:
+    token_hash: %s
 unlock:
   - "user:approver-1"
 credential_groups:
@@ -227,7 +245,7 @@ signing:
     %s
 limits:
   mirror_disk: 50GiB
-`, agentCertPath, agentKeyPath, statusCertPath, statusKeyPath, issuerURL, sshIndent, sshIndent))
+`, agentCertPath, agentKeyPath, statusCertPath, statusKeyPath, issuerURL, config.HashClientToken(testMCPClientToken), sshIndent, sshIndent))
 
 	store := sopsyaml.NewStore(&sopsconfig.YAMLStoreConfig{})
 	branches, err := store.LoadPlainFile(plainYAML)
@@ -289,8 +307,11 @@ func newAgentHTTPClient(t *testing.T, caPEM []byte) *http.Client {
 	}
 	tlsCfg := tlsutil.GatewayClientConfig("gateway.internal", pool)
 	return &http.Client{
-		Transport: &http.Transport{TLSClientConfig: tlsCfg},
-		Timeout:   5 * time.Second,
+		Transport: testBearerRT{
+			base:  &http.Transport{TLSClientConfig: tlsCfg},
+			token: testMCPClientToken,
+		},
+		Timeout: 5 * time.Second,
 	}
 }
 
@@ -530,6 +551,9 @@ idp:
   issuer: %s
   client_id: gateway-gw1
   client_secret: test-client-secret
+clients:
+  test-agent:
+    token_hash: %s
 unlock:
   - "user:approver-1"
 credential_groups:
@@ -554,7 +578,7 @@ signing:
     %s
 limits:
   mirror_disk: 50GiB
-`, agentCertPath, agentKeyIndent, statusCertPath, statusKeyPath, idpSrv.URL, sshIndent, sshIndent))
+`, agentCertPath, agentKeyIndent, statusCertPath, statusKeyPath, idpSrv.URL, config.HashClientToken(testMCPClientToken), sshIndent, sshIndent))
 
 	store := sopsyaml.NewStore(&sopsconfig.YAMLStoreConfig{})
 	branches, err := store.LoadPlainFile(plainYAML)

@@ -405,6 +405,7 @@ type BootstrapStatusPage struct {
 	UsernameClaim       string
 	UsernameClaimUnique bool
 	UnlockPrincipals    []string
+	Clients             map[string]ClientConfig
 }
 
 // ParseBootstrapStatusPage extracts the unencrypted listener and public Pocket
@@ -539,6 +540,41 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 		}
 	}
 
+	var bootstrapClients map[string]ClientConfig
+	if clientsNode := findMappingValue(root, "clients"); clientsNode != nil && clientsNode.Kind == yaml.MappingNode {
+		parsed := make(map[string]ClientConfig, len(clientsNode.Content)/2)
+		encrypted := false
+		for i := 0; i+1 < len(clientsNode.Content); i += 2 {
+			name := strings.TrimSpace(clientsNode.Content[i].Value)
+			valNode := clientsNode.Content[i+1]
+			if valNode.Kind != yaml.MappingNode {
+				encrypted = true
+				break
+			}
+			hashNode := findMappingValue(valNode, "token_hash")
+			if hashNode == nil || hashNode.Kind != yaml.ScalarNode {
+				encrypted = true
+				break
+			}
+			rawHash := strings.TrimSpace(hashNode.Value)
+			if strings.HasPrefix(rawHash, "ENC[") {
+				encrypted = true
+				break
+			}
+			if err := validateClientName(name); err != nil {
+				return BootstrapStatusPage{}, fmt.Errorf("bootstrap yaml: clients: %w", err)
+			}
+			digest, err := ParseClientTokenHash(rawHash)
+			if err != nil {
+				return BootstrapStatusPage{}, fmt.Errorf("bootstrap yaml: clients.%s: %w", name, err)
+			}
+			parsed[name] = ClientConfig{TokenHash: rawHash, digest: digest, parsed: true}
+		}
+		if !encrypted && len(parsed) > 0 {
+			bootstrapClients = parsed
+		}
+	}
+
 	return BootstrapStatusPage{
 		Instance:            instance,
 		ListenAddr:          listenAddr,
@@ -556,6 +592,7 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 		UsernameClaim:       usernameClaim,
 		UsernameClaimUnique: usernameClaimUnique,
 		UnlockPrincipals:    unlockPrincipals,
+		Clients:             bootstrapClients,
 	}, nil
 }
 
