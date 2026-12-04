@@ -14,6 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/docs"
 	"github.com/rot256/agent-oidc-gateway/internal/github"
@@ -530,8 +531,30 @@ func NewHTTPHandler(svc credservice.Service, log *auditlog.Logger, opts ...Optio
 		if r.Body != nil {
 			r.Body = http.MaxBytesReader(w, r.Body, maxMCPRequestBodyBytes)
 		}
+		// While locked, do not authenticate against unencrypted bootstrap config:
+		// require a Bearer gwc_... Authorization header (401 otherwise) and return
+		// 503 "locked" until the SOPS config is decrypted (§3b, §12a).
+		if svc.IsLocked() {
+			if !hasClientBearerPrefix(r.Header.Get("Authorization")) {
+				w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("locked\n"))
+			return
+		}
 		authed.ServeHTTP(w, r)
 	})
+}
+
+func hasClientBearerPrefix(authHeader string) bool {
+	fields := strings.Fields(authHeader)
+	if len(fields) != 2 {
+		return false
+	}
+	return strings.EqualFold(fields[0], "Bearer") && strings.HasPrefix(fields[1], config.ClientTokenPrefix)
 }
 
 func mapServiceError(err error) error {

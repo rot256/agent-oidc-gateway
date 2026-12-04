@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"encoding/pem"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -261,47 +262,70 @@ func TestMCPStreamableHTTP_EndToEndFlow(t *testing.T) {
 
 type lockedStubService struct {
 	credservice.Service
+	authCalled bool
 }
 
-func (lockedStubService) IsLocked() bool                            { return true }
-func (lockedStubService) AuthenticateClient(string) (string, error) { return "claude", nil }
+func (lockedStubService) IsLocked() bool { return true }
+func (s *lockedStubService) AuthenticateClient(string) (string, error) {
+	s.authCalled = true
+	return "", credservice.ErrLocked
+}
 
 func TestMCP_ReturnsLockedErrorWhenLocked(t *testing.T) {
 	log := auditlog.New(&bytes.Buffer{}, 20)
+	stub := &lockedStubService{}
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", NewHTTPHandler(lockedStubService{}, log))
+	mux.Handle("/mcp", NewHTTPHandler(stub, log))
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	rpcCall := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"capabilities","arguments":{}}}`
 
-	client := mcp.NewClient(&mcp.Implementation{Name: "test-agent", Version: "1.0.0"}, nil)
-	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
-		Endpoint:             ts.URL + "/mcp",
-		HTTPClient:           clientWithToken(ts.Client(), testClientAToken),
-		DisableStandaloneSSE: true,
-	}, nil)
-	if err != nil {
-		t.Fatalf("MCP client Connect: %v", err)
+	// Missing or non-gwc_ Authorization headers return 401 while locked.
+	for _, tc := range []struct {
+		name string
+		hdr  string
+	}{
+		{"missing header", ""},
+		{"basic scheme", "Basic dXNlcjpwYXNz"},
+		{"non-gwc bearer", "Bearer not-a-client-token"},
+		{"empty bearer", "Bearer "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(rpcCall))
+			req.Header.Set("Content-Type", "application/json")
+			if tc.hdr != "" {
+				req.Header.Set("Authorization", tc.hdr)
+			}
+			resp, err := ts.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want 401", resp.StatusCode)
+			}
+		})
 	}
-	defer session.Close()
 
-	res, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "request_access",
-		Arguments: map[string]any{
-			"pairs": []map[string]any{{"permission": "github:read", "target": "acme/infra"}},
-		},
-	})
+	// Bearer gwc_... returns 503 "locked" without authenticating against bootstrap config.
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp", strings.NewReader(rpcCall))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+testClientAToken)
+	resp, err := ts.Client().Do(req)
 	if err != nil {
-		t.Fatalf("CallTool transport error: %v", err)
+		t.Fatal(err)
 	}
-	if !res.IsError {
-		t.Fatalf("expected tool error while locked")
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status with Bearer gwc_ while locked = %d, want 503", resp.StatusCode)
 	}
-	msg := res.Content[0].(*mcp.TextContent).Text
-	if msg != "locked" {
-		t.Fatalf("locked tool error = %q, want %q", msg, "locked")
+	if strings.TrimSpace(string(body)) != "locked" {
+		t.Fatalf("body while locked = %q, want %q", string(body), "locked")
+	}
+	if stub.authCalled {
+		t.Fatalf("AuthenticateClient must not be called while locked")
 	}
 }
 

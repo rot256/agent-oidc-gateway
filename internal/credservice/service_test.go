@@ -406,6 +406,9 @@ status_page:
 idp:
   issuer: https://idp.example.com
   client_id: gateway-gw1
+clients:
+  claude:
+    token_hash: "` + config.HashClientToken("gwc_locked_transition_token_0123456789") + `"
 unlock:
   - "user:approver-1"
 credential_groups:
@@ -516,6 +519,10 @@ limits:
 	if !mgr.IsLocked() {
 		t.Fatalf("expected manager to start locked")
 	}
+	// While locked, AuthenticateClient must return ErrLocked and never trust unencrypted bootstrap YAML.
+	if _, err := mgr.AuthenticateClient("gwc_locked_transition_token_0123456789"); !errors.Is(err, ErrLocked) {
+		t.Fatalf("AuthenticateClient while locked = %v, want ErrLocked", err)
+	}
 	if _, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
 		Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
 	}); !errors.Is(err, ErrLocked) {
@@ -539,6 +546,9 @@ limits:
 	}
 	if mgr.IsLocked() {
 		t.Fatalf("expected manager to be ready after unlock")
+	}
+	if name, err := mgr.AuthenticateClient("gwc_locked_transition_token_0123456789"); err != nil || name != "claude" {
+		t.Fatalf("AuthenticateClient after unlock = (%q, %v), want (\"claude\", nil)", name, err)
 	}
 	if !unlockedCallbackCalled {
 		t.Errorf("expected onUnlock callback to be invoked")

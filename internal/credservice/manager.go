@@ -75,7 +75,6 @@ type Manager struct {
 	opts             managerOpts
 	hasUnlock        bool
 	unlockPrincipals []string
-	bootstrapClients map[string]config.ClientConfig
 
 	unlockMu      sync.Mutex
 	mu            sync.RWMutex
@@ -108,10 +107,8 @@ func NewManager(encryptedYAML []byte, loadOpts config.LoadOptions, log *auditlog
 	}
 
 	var unlockPrincipals []string
-	var bootstrapClients map[string]config.ClientConfig
 	if bs, err := config.ParseBootstrapStatusPage(encryptedYAML); err == nil {
 		unlockPrincipals = append([]string(nil), bs.UnlockPrincipals...)
-		bootstrapClients = bs.Clients
 	}
 	if len(mo.unlockPrincipals) > 0 {
 		unlockPrincipals = append([]string(nil), mo.unlockPrincipals...)
@@ -123,7 +120,6 @@ func NewManager(encryptedYAML []byte, loadOpts config.LoadOptions, log *auditlog
 		opts:             mo,
 		hasUnlock:        hasInteractive,
 		unlockPrincipals: unlockPrincipals,
-		bootstrapClients: bootstrapClients,
 		encryptedYAML:    append([]byte(nil), encryptedYAML...),
 		loadOpts:         loadOpts,
 	}
@@ -297,16 +293,14 @@ func (m *Manager) Unlock(_ context.Context, in config.UnlockInput) error {
 }
 
 // AuthenticateClient verifies a presented MCP bearer token against the
-// configured clients in constant time and returns the client name (§3b).
+// decrypted config's clients in constant time and returns the client name (§3b).
+// While locked, it returns ErrLocked without consulting unencrypted bootstrap config.
 func (m *Manager) AuthenticateClient(token string) (string, error) {
 	m.mu.RLock()
 	c := m.core
 	m.mu.RUnlock()
 	if c == nil {
-		if name, ok := config.AuthenticateClientMap(m.bootstrapClients, token); ok {
-			return name, nil
-		}
-		return "", ErrInvalidClientToken
+		return "", ErrLocked
 	}
 	if name, ok := c.cfg.AuthenticateClient(token); ok {
 		return name, nil

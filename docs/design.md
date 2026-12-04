@@ -102,7 +102,7 @@ The gateway accepts SSH directly so agents use plain `ssh` and `git` without a h
 
 Every MCP HTTP request carries a static client bearer token (`Authorization: Bearer gwc_…`), so only configured harnesses can talk to the gateway.
 
-- **Configuration:** `clients: { <name>: { token_hash: "sha256:<64 lowercase hex>" } }`, an OCI-style algorithm-prefixed SHA-256 digest of the full token string (including `gwc_`). Any other prefix or malformed digest is refused at startup; verification uses constant-time comparison.
+- **Configuration:** `clients: { <name>: { token_hash: "sha256:<64 lowercase hex>" } }`, an OCI-style algorithm-prefixed SHA-256 digest of the full token string (including `gwc_`). At least one client is required, `token_hash` values must be unique across clients, and any other prefix or malformed digest is refused at startup; verification uses constant-time comparison. Only the decrypted SOPS config defines clients: while the gateway is locked, `/mcp` returns `401` for a missing or non-`gwc_` `Authorization` header and `503` (`locked`) otherwise.
 - **Generating a token and hash:**
 
 ```sh

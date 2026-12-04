@@ -142,6 +142,9 @@ idp:
   issuer: https://idp.example.com
   client_id: gateway-gw1
   client_secret: test-idp-secret
+clients:
+  claude:
+    token_hash: "` + HashClientToken("gwc_sample_config_test_token_0123456789") + `"
 unlock:
   - "user:alice"
 credential_groups:

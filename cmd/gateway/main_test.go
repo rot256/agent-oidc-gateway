@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -403,24 +404,42 @@ func TestGatewayStartup_LockedThenUnlockEndToEnd(t *testing.T) {
 	defer cancel()
 	httpClient := newAgentHTTPClient(t, caPEM)
 	defer httpClient.CloseIdleConnections()
-	client := mcp.NewClient(&mcp.Implementation{Name: "e2e-agent", Version: "1.0.0"}, nil)
-	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
-		Endpoint:             "https://" + gw.agentAddr + "/mcp",
-		HTTPClient:           httpClient,
-		DisableStandaloneSSE: true,
-	}, nil)
-	if err != nil {
-		t.Fatalf("MCP Connect while locked failed: %v", err)
-	}
-	defer session.Close()
 
-	// While locked, /mcp is bound and returns the fixed "locked" error!
-	lockedRes, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "capabilities", Arguments: map[string]any{}})
-	if err != nil {
-		t.Fatalf("capabilities while locked transport error: %v", err)
+	// While locked, /mcp returns 401 for missing or non-gwc_ Authorization headers
+	// and 503 "locked" for Bearer gwc_... without consulting bootstrap config.
+	rawPool := x509.NewCertPool()
+	rawPool.AppendCertsFromPEM(caPEM)
+	rawClient := &http.Client{
+		Transport: &http.Transport{TLSClientConfig: tlsutil.GatewayClientConfig("gateway.internal", rawPool)},
+		Timeout:   5 * time.Second,
 	}
-	if !lockedRes.IsError || lockedRes.Content[0].(*mcp.TextContent).Text != "locked" {
-		t.Fatalf("expected fixed 'locked' error while locked, got res=%+v", lockedRes)
+	defer rawClient.CloseIdleConnections()
+
+	for _, hdr := range []string{"", "Bearer not-gwc"} {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+gw.agentAddr+"/mcp", strings.NewReader(`{}`))
+		if hdr != "" {
+			req.Header.Set("Authorization", hdr)
+		}
+		resp, err := rawClient.Do(req)
+		if err != nil {
+			t.Fatalf("/mcp probe (%q): %v", hdr, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("/mcp while locked (%q) = %d, want 401", hdr, resp.StatusCode)
+		}
+	}
+
+	reqLocked, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+gw.agentAddr+"/mcp", strings.NewReader(`{}`))
+	reqLocked.Header.Set("Authorization", "Bearer gwc_any_token_while_locked")
+	respLocked, err := rawClient.Do(reqLocked)
+	if err != nil {
+		t.Fatalf("/mcp locked probe: %v", err)
+	}
+	lockedBody, _ := io.ReadAll(respLocked.Body)
+	respLocked.Body.Close()
+	if respLocked.StatusCode != http.StatusServiceUnavailable || strings.TrimSpace(string(lockedBody)) != "locked" {
+		t.Fatalf("/mcp while locked with Bearer gwc_ = (%d, %q), want (503, \"locked\")", respLocked.StatusCode, string(lockedBody))
 	}
 
 	// Wrong passphrase keeps the gateway locked.
@@ -431,10 +450,20 @@ func TestGatewayStartup_LockedThenUnlockEndToEnd(t *testing.T) {
 		t.Fatalf("gateway should remain locked after wrong passphrase")
 	}
 
-	// Unlock with the right passphrase -> same /mcp listener immediately becomes ready!
+	// Unlock with the right passphrase -> /mcp authenticates against decrypted clients and becomes ready!
 	if err := gw.svc.Unlock(ctx, config.UnlockInput{HasPassphrase: true, Passphrase: passphrase}); err != nil {
 		t.Fatalf("Unlock failed: %v", err)
 	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "e2e-agent", Version: "1.0.0"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:             "https://" + gw.agentAddr + "/mcp",
+		HTTPClient:           httpClient,
+		DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("MCP Connect after unlock failed: %v", err)
+	}
+	defer session.Close()
 	readyRes, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "capabilities", Arguments: map[string]any{}})
 	if err != nil || readyRes.IsError {
 		t.Fatalf("capabilities after unlock failed: err=%v res=%+v", err, readyRes)
