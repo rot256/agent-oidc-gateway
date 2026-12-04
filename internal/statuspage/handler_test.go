@@ -173,11 +173,26 @@ func signIn(t *testing.T, client *http.Client, baseURL string, auth *stubUIAuth)
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("POST /login = %d, want 303", resp.StatusCode)
 	}
+	var loginTxCookie *http.Cookie
+	for _, c := range resp.Cookies() {
+		if c.Name == loginTxCookieName {
+			loginTxCookie = c
+			break
+		}
+	}
+	if loginTxCookie == nil {
+		t.Fatalf("missing %s cookie on POST /login", loginTxCookieName)
+	}
+	if !loginTxCookie.Secure || !loginTxCookie.HttpOnly || loginTxCookie.SameSite != http.SameSiteLaxMode || loginTxCookie.Path != "/" {
+		t.Fatalf("login tx cookie attributes invalid: %+v", loginTxCookie)
+	}
 
 	auth.mu.Lock()
 	state := auth.lastState
 	auth.mu.Unlock()
-	resp, err = client.Get(baseURL + "/login/callback?state=" + url.QueryEscape(state) + "&code=login-code-ok")
+	reqCB, _ := http.NewRequest(http.MethodGet, baseURL+"/login/callback?state="+url.QueryEscape(state)+"&code=login-code-ok", nil)
+	reqCB.AddCookie(loginTxCookie)
+	resp, err = client.Do(reqCB)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -425,10 +440,13 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 }
 
 type mockLockableService struct {
-	locked bool
-	pass   string
-	ageKey string
-	plan   *config.UnlockPlan
+	locked              bool
+	pass                string
+	allowEmptyPass      bool
+	lastUnlockInput     config.UnlockInput
+	ageKey              string
+	plan                *config.UnlockPlan
+	statusSnapshotCalls int
 }
 
 func (m *mockLockableService) IsLocked() bool                 { return m.locked }
@@ -442,16 +460,19 @@ func (m *mockLockableService) UserRole(sub string, _ []string) credservice.UIRol
 }
 func (m *mockLockableService) CanApprovePair(string, []string, grants.Pair) bool { return false }
 func (m *mockLockableService) Unlock(_ context.Context, in config.UnlockInput) error {
+	m.lastUnlockInput = in
 	if !m.locked {
 		return credservice.ErrAlreadyUnlocked
 	}
-	if (m.pass != "" && in.Passphrase == m.pass) || (m.ageKey != "" && in.AgeSecretKey == m.ageKey) {
+	if (in.HasPassphrase && ((m.allowEmptyPass && in.Passphrase == "") || (m.pass != "" && in.Passphrase == m.pass))) ||
+		(m.ageKey != "" && in.AgeSecretKey == m.ageKey) {
 		m.locked = false
 		return nil
 	}
 	return errors.New("bad unlock credential")
 }
 func (m *mockLockableService) StatusSnapshot(_ context.Context) (*credservice.StatusSnapshot, error) {
+	m.statusSnapshotCalls++
 	if m.locked {
 		return nil, credservice.ErrLocked
 	}
@@ -481,11 +502,11 @@ func (m *mockLockableService) ApprovePageView(context.Context, string) (*credser
 func (m *mockLockableService) StartApproval(context.Context, string, string, string, []string) (string, error) {
 	return "", credservice.ErrLocked
 }
-func (m *mockLockableService) DeclineRequest(context.Context, string, string) error {
+func (m *mockLockableService) DeclineRequest(context.Context, string, string, []string) error {
 	return credservice.ErrLocked
 }
 func (m *mockLockableService) CompleteApproval(context.Context, string, string, string, string) (*credservice.CompleteApprovalResult, error) {
-	return nil, credservice.ErrLocked
+	return nil, credservice.ErrInvalidState
 }
 func (m *mockLockableService) RevokeGrant(context.Context, string, string, string) error { return nil }
 func (m *mockLockableService) RevokeSession(context.Context, string, string) error       { return nil }
@@ -719,39 +740,95 @@ func TestCSRFBindingCallbackWithoutCookieAndAuthFailures(t *testing.T) {
 		t.Fatalf("cookie-less /callback failed: status=%d body=%s", respCB.StatusCode, string(cbBytes))
 	}
 
-	// 5. Reusing login state fails, ID-token failure fails, and unauthorized stranger gets 403 with NO cookie.
+	// 5. Login callback is bound to the initiating browser's transaction cookie,
+	// reusing state fails, and unauthorized stranger gets 403 with NO cookie.
 	uiAuth.mu.Lock()
 	usedLoginState := uiAuth.lastState
 	uiAuth.mu.Unlock()
-	respReuse, _ := client.Get(ts.URL + "/login/callback?state=" + url.QueryEscape(usedLoginState) + "&code=ok")
-	respReuse.Body.Close()
-	if respReuse.StatusCode != http.StatusBadRequest {
-		t.Fatalf("reused login state = %d, want 400", respReuse.StatusCode)
+	respReuseNoCookie, _ := client.Get(ts.URL + "/login/callback?state=" + url.QueryEscape(usedLoginState) + "&code=ok")
+	respReuseNoCookie.Body.Close()
+	if respReuseNoCookie.StatusCode != http.StatusForbidden {
+		t.Fatalf("login callback without tx cookie = %d, want 403", respReuseNoCookie.StatusCode)
+	}
+
+	// Start a fresh login in Browser A and verify Browser B cannot steal it.
+	startLogin := func() (string, *http.Cookie) {
+		respL, _ := client.Get(ts.URL + "/login")
+		b, _ := io.ReadAll(respL.Body)
+		respL.Body.Close()
+		csrfTok := extractCSRF(t, string(b))
+		var lc *http.Cookie
+		for _, c := range respL.Cookies() {
+			if c.Name == loginCSRFCookieName {
+				lc = c
+			}
+		}
+		reqS, _ := http.NewRequest(http.MethodPost, ts.URL+"/login", strings.NewReader(url.Values{"csrf_token": {csrfTok}}.Encode()))
+		reqS.AddCookie(lc)
+		reqS.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		reqS.Header.Set("Origin", ts.URL)
+		respS, _ := client.Do(reqS)
+		respS.Body.Close()
+		var tx *http.Cookie
+		for _, c := range respS.Cookies() {
+			if c.Name == loginTxCookieName {
+				tx = c
+			}
+		}
+		if tx == nil {
+			t.Fatalf("missing %s cookie", loginTxCookieName)
+		}
+		uiAuth.mu.Lock()
+		st := uiAuth.lastState
+		uiAuth.mu.Unlock()
+		return st, tx
+	}
+
+	stateA, txA := startLogin()
+	// Another browser with NO tx cookie gets 403 and NO session cookie.
+	respNoTx, _ := client.Get(ts.URL + "/login/callback?state=" + url.QueryEscape(stateA) + "&code=ok")
+	respNoTx.Body.Close()
+	if respNoTx.StatusCode != http.StatusForbidden {
+		t.Fatalf("callback without tx cookie = %d, want 403", respNoTx.StatusCode)
+	}
+	for _, c := range respNoTx.Cookies() {
+		if c.Name == sessionCookieName {
+			t.Fatalf("callback without tx cookie must not set session cookie")
+		}
+	}
+	// Another browser with a DIFFERENT tx cookie gets 403 and does NOT consume stateA.
+	reqWrongTx, _ := http.NewRequest(http.MethodGet, ts.URL+"/login/callback?state="+url.QueryEscape(stateA)+"&code=ok", nil)
+	reqWrongTx.AddCookie(&http.Cookie{Name: loginTxCookieName, Value: "different-browser-token"})
+	respWrongTx, _ := client.Do(reqWrongTx)
+	respWrongTx.Body.Close()
+	if respWrongTx.StatusCode != http.StatusForbidden {
+		t.Fatalf("callback with wrong tx cookie = %d, want 403", respWrongTx.StatusCode)
+	}
+	// Original browser with txA still succeeds!
+	reqOrig, _ := http.NewRequest(http.MethodGet, ts.URL+"/login/callback?state="+url.QueryEscape(stateA)+"&code=ok", nil)
+	reqOrig.AddCookie(txA)
+	respOrig, _ := client.Do(reqOrig)
+	respOrig.Body.Close()
+	if respOrig.StatusCode != http.StatusSeeOther {
+		t.Fatalf("original browser callback after rejected foreign attempts = %d, want 303", respOrig.StatusCode)
+	}
+	// Replaying the same state + tx cookie now fails with 400 (expired/consumed).
+	reqReplay, _ := http.NewRequest(http.MethodGet, ts.URL+"/login/callback?state="+url.QueryEscape(stateA)+"&code=ok", nil)
+	reqReplay.AddCookie(txA)
+	respReplay, _ := client.Do(reqReplay)
+	respReplay.Body.Close()
+	if respReplay.StatusCode != http.StatusBadRequest {
+		t.Fatalf("replayed login state with tx cookie = %d, want 400", respReplay.StatusCode)
 	}
 
 	// Attempt login as stranger -> 403 "not authorized" and NO session cookie!
-	respLogin, _ := client.Get(ts.URL + "/login")
-	loginBody, _ := io.ReadAll(respLogin.Body)
-	respLogin.Body.Close()
-	loginCSRF := extractCSRF(t, string(loginBody))
-	var lc *http.Cookie
-	for _, c := range respLogin.Cookies() {
-		if c.Name == loginCSRFCookieName {
-			lc = c
-		}
-	}
-	reqStart, _ := http.NewRequest(http.MethodPost, ts.URL+"/login", strings.NewReader(url.Values{"csrf_token": {loginCSRF}}.Encode()))
-	reqStart.AddCookie(lc)
-	reqStart.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	reqStart.Header.Set("Origin", ts.URL)
-	respStart, _ := client.Do(reqStart)
-	respStart.Body.Close()
-
+	strangerState, strangerTx := startLogin()
 	uiAuth.mu.Lock()
-	strangerState := uiAuth.lastState
 	uiAuth.sub = "stranger-999"
 	uiAuth.mu.Unlock()
-	respStranger, _ := client.Get(ts.URL + "/login/callback?state=" + url.QueryEscape(strangerState) + "&code=ok")
+	reqStranger, _ := http.NewRequest(http.MethodGet, ts.URL+"/login/callback?state="+url.QueryEscape(strangerState)+"&code=ok", nil)
+	reqStranger.AddCookie(strangerTx)
+	respStranger, _ := client.Do(reqStranger)
 	strangerBody, _ := io.ReadAll(respStranger.Body)
 	respStranger.Body.Close()
 	if respStranger.StatusCode != http.StatusForbidden || !strings.Contains(string(strangerBody), "not authorized") {
@@ -841,8 +918,11 @@ func TestApproverRoleRestrictionsAndDisallowedRows(t *testing.T) {
 	if !strings.Contains(apHTML, `<button class="btn primary" type="submit" disabled>Approve</button>`) {
 		t.Errorf("expected disabled Approve button when any row is not allowed:\n%s", apHTML)
 	}
+	if !strings.Contains(apHTML, `<button class="btn ghost" type="submit" disabled>Decline</button>`) {
+		t.Errorf("expected disabled Decline button when any row is not allowed:\n%s", apHTML)
+	}
 
-	// Server-side enforcement: direct POST /continue MUST return 403!
+	// Server-side enforcement: direct POST /continue AND POST /decline MUST return 403!
 	apCSRF := extractCSRF(t, apHTML)
 	reqCont, _ := http.NewRequest(http.MethodPost, ts.URL+"/approve/"+mixedReq.RequestID+"/continue",
 		strings.NewReader(url.Values{"csrf_token": {apCSRF}}.Encode()))
@@ -853,6 +933,32 @@ func TestApproverRoleRestrictionsAndDisallowedRows(t *testing.T) {
 	respCont.Body.Close()
 	if respCont.StatusCode != http.StatusForbidden {
 		t.Fatalf("disallowed approver POST /continue = %d, want 403", respCont.StatusCode)
+	}
+
+	// Fetch a fresh CSRF token and test direct POST /decline -> 403 and request stays pending!
+	reqAp2, _ := http.NewRequest(http.MethodGet, ts.URL+"/approve/"+mixedReq.RequestID, nil)
+	reqAp2.AddCookie(reviewerCookie)
+	respAp2, _ := client.Do(reqAp2)
+	apBytes2, _ := io.ReadAll(respAp2.Body)
+	respAp2.Body.Close()
+	apCSRF2 := extractCSRF(t, string(apBytes2))
+
+	reqDec, _ := http.NewRequest(http.MethodPost, ts.URL+"/approve/"+mixedReq.RequestID+"/decline",
+		strings.NewReader(url.Values{"csrf_token": {apCSRF2}}.Encode()))
+	reqDec.AddCookie(reviewerCookie)
+	reqDec.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqDec.Header.Set("Origin", ts.URL)
+	respDec, _ := client.Do(reqDec)
+	respDec.Body.Close()
+	if respDec.StatusCode != http.StatusForbidden {
+		t.Fatalf("disallowed approver POST /decline = %d, want 403", respDec.StatusCode)
+	}
+	stAfter, err := svc.AccessStatus(context.Background(), credservice.AccessStatusInput{
+		SessionKey: mixedReq.SessionKey,
+		RequestID:  mixedReq.RequestID,
+	})
+	if err != nil || stAfter.Status != credservice.RequestPending {
+		t.Fatalf("disallowed decline altered request status: status=%v err=%v", stAfter, err)
 	}
 
 	// 3. Allowed-only request renders enabled Approve button and starts PAR.
@@ -882,5 +988,104 @@ func TestApproverRoleRestrictionsAndDisallowedRows(t *testing.T) {
 	respOkCont.Body.Close()
 	if respOkCont.StatusCode != http.StatusSeeOther {
 		t.Fatalf("allowed approver POST /continue = %d, want 303", respOkCont.StatusCode)
+	}
+}
+
+func TestUnlockEmptyPassphrase_InvalidCallbackNoSnapshot_LogHidesPending(t *testing.T) {
+	// 1. Empty passphrase submission sets HasPassphrase=true and unlocks cleanly (#3).
+	mockSvc := &mockLockableService{
+		locked:         true,
+		allowEmptyPass: true,
+		plan:           &config.UnlockPlan{AcceptsPassphrase: true},
+	}
+	uiAuth := &stubUIAuth{}
+	tsMock := httptest.NewServer(NewHandler(mockSvc, uiAuth, auditlog.New(&bytes.Buffer{}, 20), "gw1"))
+	defer tsMock.Close()
+	client := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	cookie := signIn(t, client, tsMock.URL, uiAuth)
+
+	reqGet, _ := http.NewRequest(http.MethodGet, tsMock.URL+"/unlock", nil)
+	reqGet.AddCookie(cookie)
+	resp, _ := client.Do(reqGet)
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	csrf := extractCSRF(t, string(bodyBytes))
+
+	reqUnlock, _ := http.NewRequest(http.MethodPost, tsMock.URL+"/unlock", strings.NewReader(url.Values{
+		"csrf_token": {csrf},
+		"passphrase": {""},
+	}.Encode()))
+	reqUnlock.AddCookie(cookie)
+	reqUnlock.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqUnlock.Header.Set("Origin", tsMock.URL)
+	resp, _ = client.Do(reqUnlock)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther || mockSvc.IsLocked() {
+		t.Fatalf("empty passphrase unlock failed: status=%d locked=%v", resp.StatusCode, mockSvc.IsLocked())
+	}
+	if !mockSvc.lastUnlockInput.HasPassphrase || mockSvc.lastUnlockInput.Passphrase != "" {
+		t.Fatalf("unexpected unlock input: %+v", mockSvc.lastUnlockInput)
+	}
+
+	// 2. Invalid /callback (missing or bogus state) MUST NOT call StatusSnapshot (#16).
+	mockSvc.statusSnapshotCalls = 0
+	for _, path := range []string{"/callback", "/callback?state=bogus&code=abc"} {
+		respCB, _ := client.Get(tsMock.URL + path)
+		respCB.Body.Close()
+		if respCB.StatusCode != http.StatusBadRequest {
+			t.Fatalf("GET %s = %d, want 400", path, respCB.StatusCode)
+		}
+	}
+	if mockSvc.statusSnapshotCalls != 0 {
+		t.Fatalf("invalid /callback called StatusSnapshot %d times, want 0", mockSvc.statusSnapshotCalls)
+	}
+
+	// 3. Pending request details are present in off-host audit log, NOT on browser /log (#17).
+	var offHostLog bytes.Buffer
+	log := auditlog.New(&offHostLog, 50)
+	svc, err := credservice.NewUnlocked(testStatusConfig(), &stubOIDC{}, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	pendReq, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
+		Pairs: []credservice.PairInput{
+			{Permission: "github:read", Target: "acme/secret-pending-repo"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Off-host log still records request_created with the request ID.
+	if !strings.Contains(offHostLog.String(), "request_created") || !strings.Contains(offHostLog.String(), pendReq.RequestID) {
+		t.Fatalf("off-host audit log missing request_created details: %s", offHostLog.String())
+	}
+
+	uiAuth2 := &stubUIAuth{}
+	tsLive := httptest.NewServer(NewHandler(svc, uiAuth2, log, "gw1"))
+	defer tsLive.Close()
+	ownerCookie := signIn(t, client, tsLive.URL, uiAuth2)
+
+	reqLog, _ := http.NewRequest(http.MethodGet, tsLive.URL+"/log", nil)
+	reqLog.AddCookie(ownerCookie)
+	respLog, _ := client.Do(reqLog)
+	logBytes, _ := io.ReadAll(respLog.Body)
+	respLog.Body.Close()
+	logHTML := string(logBytes)
+	if respLog.StatusCode != http.StatusOK {
+		t.Fatalf("GET /log = %d, want 200", respLog.StatusCode)
+	}
+	for _, forbidden := range []string{"request_created", pendReq.RequestID, pendReq.RequestID[:12], "acme/secret-pending-repo"} {
+		if strings.Contains(logHTML, forbidden) {
+			t.Errorf("browser /log leaked pending request detail %q:\n%s", forbidden, logHTML)
+		}
+	}
+	// Non-pending events like ui_login_succeeded still appear in /log.
+	if !strings.Contains(logHTML, "ui_login_succeeded") {
+		t.Errorf("browser /log missing expected ui_login_succeeded event:\n%s", logHTML)
 	}
 }

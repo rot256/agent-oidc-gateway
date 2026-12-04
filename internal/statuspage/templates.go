@@ -148,7 +148,7 @@ const approvePageHTML = `<!DOCTYPE html>
     <div class="ap-actions">
       <form method="POST" action="/approve/{{.View.RequestID}}/decline">
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-        <button class="btn ghost" type="submit">Decline</button>
+        <button class="btn ghost" type="submit"{{if not .AllAllowed}} disabled{{end}}>Decline</button>
       </form>
       <form method="POST" action="/approve/{{.View.RequestID}}/continue">
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">

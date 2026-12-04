@@ -28,6 +28,7 @@ const (
 	cspHeaderValue       = "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
 	sessionCookieName    = "__Host-gw_session"
 	loginCSRFCookieName  = "__Host-gw_login_csrf"
+	loginTxCookieName    = "__Host-gw_login_tx"
 	sessionLifetime      = 12 * time.Hour
 	loginStateTTL        = 10 * time.Minute
 	csrfTTL              = 30 * time.Minute
@@ -52,6 +53,7 @@ type uiSession struct {
 }
 
 type pendingLogin struct {
+	txHash       [32]byte
 	codeVerifier string
 	nonce        string
 	redirectURI  string
@@ -641,6 +643,11 @@ func (h *Handler) handleStartLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
+	txToken, err := randomToken()
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
 
 	redirectURI := expectedOrigin(r) + "/login/callback"
 	nextPath := h.sanitizeNextPath(r.PostForm.Get("next"))
@@ -658,6 +665,7 @@ func (h *Handler) handleStartLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.loginStates[state] = pendingLogin{
+		txHash:       sha256.Sum256([]byte(txToken)),
 		codeVerifier: verifier,
 		nonce:        nonce,
 		redirectURI:  redirectURI,
@@ -665,6 +673,16 @@ func (h *Handler) handleStartLogin(w http.ResponseWriter, r *http.Request) {
 		expiresAt:    now.Add(loginStateTTL),
 	}
 	h.sessMu.Unlock()
+
+	http.SetCookie(w, &http.Cookie{
+		Name:     loginTxCookieName,
+		Value:    txToken,
+		Path:     "/",
+		MaxAge:   int(loginStateTTL / time.Second),
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteLaxMode,
+	})
 
 	authURL := h.auth.LoginAuthorizeURL(redirectURI, state, nonce, challenge)
 	http.Redirect(w, r, authURL, http.StatusSeeOther)
@@ -675,28 +693,54 @@ func (h *Handler) handleLoginCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "login unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	txCookie, cookieErr := r.Cookie(loginTxCookieName)
+	http.SetCookie(w, &http.Cookie{
+		Name:     loginTxCookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteLaxMode,
+	})
+
 	q := r.URL.Query()
 	state := q.Get("state")
 	if state == "" {
 		h.renderLogin(w, r, http.StatusBadRequest, "/", "Sign in failed")
 		return
 	}
+	if cookieErr != nil || txCookie.Value == "" {
+		h.renderLogin(w, r, http.StatusForbidden, "/", "Sign in failed")
+		return
+	}
+	gotTxHash := sha256.Sum256([]byte(txCookie.Value))
 
 	now := h.now().UTC()
 	h.sessMu.Lock()
 	pl, ok := h.loginStates[state]
+	if ok && !now.Before(pl.expiresAt) {
+		delete(h.loginStates, state)
+		ok = false
+	}
+	if ok && subtle.ConstantTimeCompare(gotTxHash[:], pl.txHash[:]) != 1 {
+		// Wrong browser transaction cookie: do not consume the original browser's pending login.
+		h.sessMu.Unlock()
+		h.renderLogin(w, r, http.StatusForbidden, "/", "Sign in failed")
+		return
+	}
 	if ok {
-		delete(h.loginStates, state) // single-use state
+		delete(h.loginStates, state) // consume state and browser cookie together
 	}
 	h.sessMu.Unlock()
 
-	if !ok || !now.Before(pl.expiresAt) {
+	if !ok {
 		h.renderLogin(w, r, http.StatusBadRequest, "/", "Sign in expired")
 		return
 	}
 	if q.Get("error") != "" {
 		if h.log != nil {
-			h.log.Warn("ui_login_failed", "error", q.Get("error"))
+			h.log.Warn("ui_login_failed", "code", "provider_denied")
 		}
 		h.renderLogin(w, r, http.StatusForbidden, pl.nextPath, "Sign in denied")
 		return
@@ -705,7 +749,7 @@ func (h *Handler) handleLoginCallback(w http.ResponseWriter, r *http.Request) {
 	user, err := h.auth.ExchangeAndVerifyUser(r.Context(), q.Get("code"), pl.redirectURI, pl.codeVerifier, pl.nonce)
 	if err != nil {
 		if h.log != nil {
-			h.log.Warn("ui_login_failed", "error", err.Error())
+			h.log.Warn("ui_login_failed", "code", "exchange_failed")
 		}
 		h.renderLogin(w, r, http.StatusForbidden, pl.nextPath, "Sign in failed")
 		return
@@ -808,9 +852,15 @@ func (h *Handler) handleUnlock(w http.ResponseWriter, r *http.Request, sess *uiS
 		http.Error(w, "forbidden: invalid csrf token", http.StatusForbidden)
 		return
 	}
+	pass := r.PostForm.Get("passphrase")
+	ageKey := r.PostForm.Get("age_key")
+	// Treat an explicit empty passphrase submission as a passphrase attempt
+	// unless the operator pasted an age secret key instead.
+	hasPass := r.PostForm.Has("passphrase") && (pass != "" || strings.TrimSpace(ageKey) == "")
 	in := config.UnlockInput{
-		Passphrase:   r.PostForm.Get("passphrase"),
-		AgeSecretKey: r.PostForm.Get("age_key"),
+		HasPassphrase: hasPass,
+		Passphrase:    pass,
+		AgeSecretKey:  ageKey,
 	}
 	if err := h.svc.Unlock(r.Context(), in); err != nil {
 		if errors.Is(err, credservice.ErrAlreadyUnlocked) {
@@ -894,9 +944,13 @@ func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiS
 			}
 			http.Redirect(w, r, authURL, http.StatusSeeOther)
 		case "decline":
-			if err := h.svc.DeclineRequest(r.Context(), reqID, sess.sub); err != nil {
+			if err := h.svc.DeclineRequest(r.Context(), reqID, sess.sub, sess.groups); err != nil {
 				if errors.Is(err, credservice.ErrRequestNotFound) {
 					http.NotFound(w, r)
+					return
+				}
+				if errors.Is(err, credservice.ErrNotAuthorized) {
+					http.Error(w, "not authorized", http.StatusForbidden)
 					return
 				}
 				h.renderApprove(w, r, sess, reqID, http.StatusBadRequest, "Unable to decline request")
@@ -978,9 +1032,6 @@ func (h *Handler) handleCallback(w http.ResponseWriter, r *http.Request) {
 	)
 
 	instance := h.instance
-	if snap, snapErr := h.svc.StatusSnapshot(r.Context()); snapErr == nil && snap.Instance != "" {
-		instance = snap.Instance
-	}
 	var tok string
 	var showOwnerNav bool
 	if sess, ok := h.authenticatedSession(r); ok {
@@ -1088,7 +1139,7 @@ func (h *Handler) renderLog(w http.ResponseWriter, r *http.Request, sess *uiSess
 	}
 	var logs []auditlog.Entry
 	if h.log != nil {
-		logs = h.log.Tail()
+		logs = filterLogForUI(h.log.Tail())
 		slices.Reverse(logs)
 	}
 	var buf bytes.Buffer
@@ -1146,13 +1197,59 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
+func filterLogForUI(entries []auditlog.Entry) []auditlog.Entry {
+	out := make([]auditlog.Entry, 0, len(entries))
+	for _, e := range entries {
+		switch e.Message {
+		case "request_created",
+			"request_expired",
+			"request_declined",
+			"approval_start_denied",
+			"approval_decline_denied",
+			"par_failed",
+			"approval_unauthorized_subject",
+			"token_exchange_failed":
+			continue
+		}
+		hasRequest := false
+		hasGrant := false
+		for _, a := range e.Attrs {
+			if a.Key == "request" {
+				hasRequest = true
+			}
+			if a.Key == "grant" {
+				hasGrant = true
+			}
+		}
+		if hasRequest && !hasGrant && e.Message == "introspection_failed" {
+			continue
+		}
+		if hasRequest {
+			filtered := make([]auditlog.Attr, 0, len(e.Attrs))
+			for _, a := range e.Attrs {
+				if a.Key == "request" {
+					continue
+				}
+				filtered = append(filtered, a)
+			}
+			e.Attrs = filtered
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
 func formatLifetimeLabel(lifetime string, refresh bool) string {
 	base := "12 h"
 	switch lifetime {
+	case "", "default":
+		base = "12 h"
 	case "3d":
 		base = "3 d"
 	case "7d":
 		base = "7 d"
+	default:
+		base = lifetime
 	}
 	if refresh {
 		return base + " · refresh"
