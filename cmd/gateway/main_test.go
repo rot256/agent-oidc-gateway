@@ -30,6 +30,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -575,5 +576,36 @@ limits:
 	}
 	if strings.Contains(err.Error(), marker) || strings.Contains(err.Error(), "BEGIN PRIVATE KEY") {
 		t.Fatalf("startup error leaked inline private key material: %v", err)
+	}
+}
+
+func TestGatewayStartup_ApproverSubOverrideHonoredWhileLocked(t *testing.T) {
+	symRecip := plugin.EncodeRecipient(sym.PluginName, []byte(sym.RecipientData))
+	encYAML, _ := makeGatewayFixture(t, [][]string{{symRecip}}, 0, map[string]string{symRecip: "pw"})
+
+	gw, err := startGateway(gatewayOptions{
+		rawYAML:             encYAML,
+		allowedTypes:        []string{"age"},
+		allowedRecipients:   []string{symRecip},
+		approverSubOverride: "pinned-owner",
+		log:                 auditlog.New(&bytes.Buffer{}, 50),
+	})
+	if err != nil {
+		t.Fatalf("startGateway with approverSubOverride failed: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		gw.shutdown(ctx)
+	}()
+
+	if !gw.svc.IsLocked() {
+		t.Fatalf("expected locked gateway")
+	}
+	if got := gw.svc.UserRole("pinned-owner", nil); got != credservice.RoleOwner {
+		t.Fatalf("UserRole(pinned-owner) while locked = %v, want RoleOwner", got)
+	}
+	if got := gw.svc.UserRole("approver-1", nil); got != credservice.RoleNone {
+		t.Fatalf("cleartext file subject approver-1 should not be owner when -approver-sub is set; got %v", got)
 	}
 }

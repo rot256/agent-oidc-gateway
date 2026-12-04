@@ -215,6 +215,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 	}
 	if opts.approverSubOverride != "" {
 		statusBS.ApproverSub = opts.approverSubOverride
+		statusBS.Owners = []string{opts.approverSubOverride}
 	}
 
 	var providers []config.IdentityProvider
@@ -244,9 +245,17 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 
 	// Construct the credential service BEFORE constructing HTTP handlers so no
 	// callback can ever observe an uninitialized Manager pointer.
-	svc, err := credservice.NewManager(opts.rawYAML, loadOpts, log, opts.managerOpts...)
+	mgrOpts := append([]credservice.ManagerOption(nil), opts.managerOpts...)
+	if opts.approverSubOverride != "" {
+		mgrOpts = append(mgrOpts, credservice.WithBootstrapOwners([]string{opts.approverSubOverride}))
+	}
+	svc, err := credservice.NewManager(opts.rawYAML, loadOpts, log, mgrOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("initialize credential service: %w", err)
+	}
+	if svc.IsLocked() && len(statusBS.Owners) == 0 {
+		_ = svc.Close()
+		return nil, errors.New("locked startup requires an owner subject (configure ui.owners, unencrypted pocketid.approver_sub, or -approver-sub)")
 	}
 
 	// Fill any listener or UI login fields from the decrypted config if unlocked;
