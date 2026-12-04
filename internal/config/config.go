@@ -204,9 +204,6 @@ type SecretConfig struct {
 	DestinationCAs map[string]string `yaml:"destination_cas,omitempty"`
 	UpstreamCA     string            `yaml:"upstream_ca,omitempty"`
 	Inject         InjectConfig      `yaml:"inject"`
-	Paths          *PathRules        `yaml:"paths,omitempty"`
-	Profile        string            `yaml:"profile,omitempty"`
-	Models         []string          `yaml:"models,omitempty"`
 	Upgrade        bool              `yaml:"upgrade,omitempty"`
 	Lifetime       Duration          `yaml:"lifetime,omitempty"`
 	Refresh        *bool             `yaml:"refresh,omitempty"`
@@ -329,12 +326,6 @@ type InjectConfig struct {
 	Header string `yaml:"header,omitempty"`
 	Query  string `yaml:"query,omitempty"`
 	Format string `yaml:"format"`
-}
-
-// PathRules defines optional allow/deny rules for a tokenized secret (§6a).
-type PathRules struct {
-	Allow []string `yaml:"allow,omitempty"`
-	Deny  []string `yaml:"deny,omitempty"`
 }
 
 // LimitsConfig defines operational resource limits.
@@ -742,9 +733,6 @@ func (c *Config) Validate() error {
 				return fmt.Errorf("config: secrets.%s.inject.format must not contain control characters", secName)
 			}
 		}
-		if sec.Profile != "" && sec.Profile != "inference" {
-			return fmt.Errorf("config: secrets.%s.profile %q is unsupported", secName, sec.Profile)
-		}
 		c.Secrets[secName] = sec
 	}
 
@@ -892,7 +880,6 @@ type CredentialSummary struct {
 type SecretSummary struct {
 	Name         string
 	Destinations []string
-	Profile      string
 }
 
 // BoxSummary describes a configured SSH box without private keys (§10b).
@@ -973,7 +960,6 @@ func (c *Config) SecretSummaries() []SecretSummary {
 		out = append(out, SecretSummary{
 			Name:         name,
 			Destinations: dests,
-			Profile:      sec.Profile,
 		})
 	}
 	slices.SortFunc(out, func(a, b SecretSummary) int {

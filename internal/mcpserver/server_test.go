@@ -105,7 +105,6 @@ func sampleConfig() *config.Config {
 				Value:        "sk-secret-openai-do-not-leak",
 				Destinations: []string{"https://api.openai.com"},
 				Inject:       config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
-				Profile:      "inference",
 			},
 		},
 		LoadedAt: time.Now().UTC(),

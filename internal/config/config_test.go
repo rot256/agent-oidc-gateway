@@ -194,15 +194,12 @@ secrets:
     inject:
       header: Authorization
       format: "Bearer {}"
-    profile: inference
-    models: [gpt-6.2-sol, gpt-6-luna]
   openrouter:
     value: sk-or-test-openrouter
     destinations: [https://openrouter.ai]
     inject:
       header: Authorization
       format: "Bearer {}"
-    profile: inference
 limits:
   mirror_disk: 50GiB
 `)

@@ -163,8 +163,8 @@ func TestTokenLifecycle_ApproveAuthorizeExpireRevokeAndSessionEnd(t *testing.T) 
 	if authA.SecretValue != "sk-real-example-secret" || authA.SessionID != reqA.SessionID || authA.SecretName != "example-api" {
 		t.Fatalf("unexpected authA: %+v", authA)
 	}
-	if authA.Upgrade || authA.Done == nil || authA.ExpiresAt.IsZero() {
-		t.Fatalf("unexpected authA upgrade/lifecycle fields: upgrade=%v done=%v expires=%v", authA.Upgrade, authA.Done != nil, authA.ExpiresAt)
+	if authA.Upgrade || authA.Ctx == nil || authA.Done == nil || authA.ExpiresAt.IsZero() {
+		t.Fatalf("unexpected authA upgrade/lifecycle fields: upgrade=%v ctx=%v done=%v expires=%v", authA.Upgrade, authA.Ctx != nil, authA.Done != nil, authA.ExpiresAt)
 	}
 
 	// 5. Wrong destination returns ErrDestinationMismatch with metadata and EMPTY secret value.
@@ -209,11 +209,16 @@ func TestTokenLifecycle_ApproveAuthorizeExpireRevokeAndSessionEnd(t *testing.T) 
 	if err != nil {
 		t.Fatalf("AuthorizeToken auto: %v", err)
 	}
-	if !autoAuth.Upgrade || autoAuth.Done == nil {
-		t.Fatalf("expected autoAuth Upgrade=true and non-nil Done, got %+v", autoAuth)
+	if !autoAuth.Upgrade || autoAuth.Ctx == nil || autoAuth.Done == nil {
+		t.Fatalf("expected autoAuth Upgrade=true and non-nil Ctx/Done, got %+v", autoAuth)
 	}
 	if err := mgr.RevokeGrant(ctx, autoReq.SessionID, autoReq.GrantID, "approver-1", nil); err != nil {
 		t.Fatalf("RevokeGrant auto: %v", err)
+	}
+	select {
+	case <-autoAuth.Ctx.Done():
+	default:
+		t.Fatalf("expected autoAuth.Ctx to cancel immediately on RevokeGrant")
 	}
 	select {
 	case <-autoAuth.Done:

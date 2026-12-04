@@ -142,8 +142,6 @@ type SecretCapability struct {
 	Name         string   `json:"name"`
 	Destinations []string `json:"destinations"`
 	Description  string   `json:"description,omitempty"`
-	Profile      string   `json:"profile,omitempty"`
-	Models       []string `json:"models,omitempty"`
 	Upgrade      bool     `json:"upgrade,omitempty"`
 }
 
@@ -203,7 +201,8 @@ type IssuedToken struct {
 
 // TokenAuthResult holds the authorized secret configuration for one forwarded
 // tokenized-secret request (§6a). SecretValue is populated only on success.
-// Done is closed immediately when the authorizing grant or its session ends or is revoked.
+// Ctx is cancelled (and Done closed) when the authorizing grant is revoked or
+// expires, or when its session ends.
 type TokenAuthResult struct {
 	SessionID   string
 	GrantID     string
@@ -214,6 +213,7 @@ type TokenAuthResult struct {
 	UpstreamCA  string
 	Upgrade     bool
 	ExpiresAt   time.Time
+	Ctx         context.Context
 	Done        <-chan struct{}
 }
 

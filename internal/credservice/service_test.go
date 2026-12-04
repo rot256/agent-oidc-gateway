@@ -85,7 +85,6 @@ func testConfig() *config.Config {
 				Value:        "sk-test",
 				Destinations: []string{"https://api.openai.com"},
 				Inject:       config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
-				Profile:      "inference",
 			},
 		},
 		LoadedAt: time.Now().UTC(),

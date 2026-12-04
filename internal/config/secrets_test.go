@@ -237,6 +237,39 @@ func TestParseStrict_SecretsValidationErrors(t *testing.T) {
 `,
 			wantErr: "CR or LF",
 		},
+		{
+			name: "unenforced paths field rejected",
+			yaml: `secrets:
+  example-api:
+    value: val
+    destinations: [https://api.example.com]
+    inject: { header: Authorization, format: "Bearer {}" }
+    paths: { deny: ["/v1/files"] }
+`,
+			wantErr: "paths",
+		},
+		{
+			name: "unenforced profile field rejected",
+			yaml: `secrets:
+  example-api:
+    value: val
+    destinations: [https://api.example.com]
+    inject: { header: Authorization, format: "Bearer {}" }
+    profile: inference
+`,
+			wantErr: "profile",
+		},
+		{
+			name: "unenforced models field rejected",
+			yaml: `secrets:
+  example-api:
+    value: val
+    destinations: [https://api.example.com]
+    inject: { header: Authorization, format: "Bearer {}" }
+    models: [model-a]
+`,
+			wantErr: "models",
+		},
 	}
 
 	for _, tc := range cases {

@@ -257,7 +257,6 @@ const sessionsPageHTML = `<!DOCTYPE html>
       <div class="inv-row">
         <span class="inv-name">{{.Name}}</span>
         <span class="inv-meta">{{range .Destinations}}{{.}} {{end}}</span>
-        <span class="inv-fp">{{if .Profile}}{{.Profile}}{{else}}plain{{end}}</span>
       </div>
       {{- end}}
     </div>

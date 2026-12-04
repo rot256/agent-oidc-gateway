@@ -202,8 +202,9 @@ type grantState struct {
 	lastRefreshAttempt time.Time
 	tokenHashes        [][32]byte // SHA-256 hashes of gwt_ tokens bound to this grant (§6a)
 
-	// Background lease renewal timer for 3d/7d grants.
-	leaseTimer *time.Timer
+	// Background lease renewal timer for 3d/7d grants and expiry cancellation timer.
+	leaseTimer  *time.Timer
+	expiryTimer *time.Timer
 
 	// Cancellation context closed when this grant or its session ends/revokes (§5.4).
 	ctx    context.Context
@@ -526,6 +527,46 @@ func (c *memoryCore) stopGrantTimersLocked(g *grantState) {
 		g.leaseTimer.Stop()
 		g.leaseTimer = nil
 	}
+	if g.expiryTimer != nil {
+		g.expiryTimer.Stop()
+		g.expiryTimer = nil
+	}
+}
+
+func (c *memoryCore) scheduleGrantExpiryLocked(g *grantState, now time.Time) {
+	if g.expiryTimer != nil {
+		g.expiryTimer.Stop()
+		g.expiryTimer = nil
+	}
+	if c.closed || g.revoked || g.renewalFailed || g.expiresAt.IsZero() {
+		return
+	}
+	delay := g.expiresAt.Sub(now)
+	if delay < 0 {
+		delay = 0
+	}
+	g.expiryTimer = time.AfterFunc(delay, func() {
+		c.expireGrantContext(g)
+	})
+}
+
+func (c *memoryCore) expireGrantContext(g *grantState) {
+	if c.baseCtx.Err() != nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || g.revoked || g.renewalFailed {
+		return
+	}
+	now := c.now().UTC()
+	if now.Before(g.expiresAt) {
+		c.scheduleGrantExpiryLocked(g, now)
+		return
+	}
+	if g.cancel != nil {
+		g.cancel()
+	}
 }
 
 func renewalMargin(accessDur time.Duration) time.Duration {
@@ -614,7 +655,13 @@ func (c *memoryCore) refreshGrantLocked(g *grantState, now time.Time) error {
 	if g.refreshable {
 		g.refreshWindowEnd = newExpires.Add(c.cfg.Lifetimes.RefreshWindow.Std())
 	}
+	if g.ctx.Err() != nil {
+		if s, ok := c.sessionsByID[g.sessionID]; ok {
+			g.ctx, g.cancel = context.WithCancel(s.ctx)
+		}
+	}
 	c.scheduleLeaseRefreshLocked(g, now)
+	c.scheduleGrantExpiryLocked(g, now)
 	c.log.Info("grant_refreshed",
 		"session", g.sessionID,
 		"grant", g.id,
@@ -959,14 +1006,10 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 	for name, sec := range c.cfg.Secrets {
 		dests := append([]string(nil), sec.Destinations...)
 		slices.Sort(dests)
-		models := append([]string(nil), sec.Models...)
-		slices.Sort(models)
 		secrets = append(secrets, SecretCapability{
 			Name:         name,
 			Destinations: dests,
 			Description:  sec.Description,
-			Profile:      sec.Profile,
-			Models:       models,
 			Upgrade:      sec.Upgrade,
 		})
 	}
@@ -1198,6 +1241,7 @@ func (c *memoryCore) RequestAccess(_ context.Context, req RequestAccessInput) (*
 			s.grants[gid] = g
 			s.grantOrder = append(s.grantOrder, gid)
 			c.indexGrantLocked(s, g)
+			c.scheduleGrantExpiryLocked(g, now)
 			if autoGrantID == "" {
 				autoGrantID = gid
 				autoLabel = bucket.spec.lifetimeLabel
@@ -1514,6 +1558,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		s.grantOrder = append(s.grantOrder, grantID)
 		c.indexGrantLocked(s, g)
 		c.scheduleLeaseRefreshLocked(g, now)
+		c.scheduleGrantExpiryLocked(g, now)
 		for _, p := range bucket.pairs {
 			if p.Permission == grants.PermTokenUse {
 				pr.approvedTokenPairs = append(pr.approvedTokenPairs, approvedTokenPair{
@@ -2012,6 +2057,7 @@ func (c *memoryCore) AuthorizeToken(_ context.Context, rawToken, requestedDest s
 	meta.UpstreamCA = sec.CAForDestination(rec.destination)
 	meta.Upgrade = sec.Upgrade
 	meta.ExpiresAt = g.expiresAt
+	meta.Ctx = g.ctx
 	meta.Done = g.ctx.Done()
 	return meta, nil
 }

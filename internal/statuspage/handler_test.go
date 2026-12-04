@@ -216,7 +216,6 @@ func testStatusConfig() *config.Config {
 				Value:        "do-not-leak-openai-key",
 				Destinations: []string{"https://api.openai.com"},
 				Inject:       config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
-				Profile:      "inference",
 			},
 		},
 		Boxes: map[string]config.BoxConfig{

@@ -702,11 +702,11 @@ func renderCapabilities(out CapabilitiesOutput) string {
 	if len(out.Secrets) > 0 {
 		b.WriteString("\nRegistered tokenized secrets:\n")
 		for _, sec := range out.Secrets {
-			prof := sec.Profile
-			if prof == "" {
-				prof = "plain"
+			if sec.Upgrade {
+				fmt.Fprintf(&b, "  - %s -> %s (upgrade)\n", sec.Name, strings.Join(sec.Destinations, ", "))
+			} else {
+				fmt.Fprintf(&b, "  - %s -> %s\n", sec.Name, strings.Join(sec.Destinations, ", "))
 			}
-			fmt.Fprintf(&b, "  - %s -> %s (profile: %s)\n", sec.Name, strings.Join(sec.Destinations, ", "), prof)
 			writeIndentedDescription(&b, sec.Description, "    ")
 		}
 	}
