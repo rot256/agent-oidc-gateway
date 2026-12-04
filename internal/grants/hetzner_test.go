@@ -21,6 +21,10 @@ func TestHetznerPermissionsAndTargets(t *testing.T) {
 		{"hcloud:write", "staging[example.com/team=core-1]", "hcloud:write staging[example.com/team=core-1]"},
 		{"hcloud:dangerous", "prod", "hcloud:dangerous prod"},
 		{"hcloud:dangerous", "prod[env=dev]", "hcloud:dangerous prod[env=dev]"},
+		{"hcloud:dns", "staging/example.com", "hcloud:dns staging/example.com"},
+		{"hcloud:dns", "staging/EXAMPLE.COM/WWW", "hcloud:dns staging/example.com/www"},
+		{"hcloud:dns", "staging/example.com/@", "hcloud:dns staging/example.com/@"},
+		{"hcloud:dns", "staging/example.com/_acme-challenge.app", "hcloud:dns staging/example.com/_acme-challenge.app"},
 	}
 	for _, tc := range valid {
 		p, err := ParsePair(tc.perm, tc.target, cat)
@@ -49,6 +53,12 @@ func TestHetznerPermissionsAndTargets(t *testing.T) {
 		{"hcloud:write", "staging*"},
 		{"hcloud:write", "staging[env=dev]extra"},
 		{"hcloud:dangerous", "staging[bad key=v]"},
+		{"hcloud:dns", "staging"},
+		{"hcloud:dns", "staging/localhost"},
+		{"hcloud:dns", "staging/example.com."},
+		{"hcloud:dns", "staging/example.com/www."},
+		{"hcloud:dns", "staging/example.com/*"},
+		{"hcloud:dns", "staging/example.com/a/b"},
 		{"hcloud:unknown", "staging"},
 	}
 	for _, tc := range invalid {
@@ -86,5 +96,18 @@ func TestHetznerCovers(t *testing.T) {
 	}
 	if Covers(dangerDev, dangerStaging) {
 		t.Errorf("labeled dangerous must not cover project-wide dangerous")
+	}
+
+	dnsZone, _ := ParsePair("hcloud:dns", "staging/example.com", nil)
+	dnsRec, _ := ParsePair("hcloud:dns", "staging/example.com/www", nil)
+	dnsOtherZone, _ := ParsePair("hcloud:dns", "staging/other.example.net/www", nil)
+	if !Covers(dnsZone, dnsRec) {
+		t.Errorf("zone-wide hcloud:dns should cover record-level hcloud:dns")
+	}
+	if Covers(dnsRec, dnsZone) {
+		t.Errorf("record-level hcloud:dns must not cover zone-wide hcloud:dns")
+	}
+	if Covers(dnsZone, dnsOtherZone) {
+		t.Errorf("hcloud:dns for example.com must not cover other.example.net")
 	}
 }

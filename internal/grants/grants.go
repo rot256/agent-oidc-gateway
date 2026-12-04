@@ -55,6 +55,7 @@ const (
 	TargetAWS
 	TargetCloudflare
 	TargetHetznerProject
+	TargetHCloudDNS
 )
 
 // Target is a strictly validated, canonicalized target for a grant pair.
@@ -83,6 +84,10 @@ type Target struct {
 	LabelKey   string
 	LabelValue string
 	HasLabel   bool
+
+	// Hetzner DNS target fields (hcloud:dns).
+	Zone       string
+	RecordName string
 }
 
 // String returns the canonical string form of Target.
@@ -112,6 +117,11 @@ func (t Target) String() string {
 			return t.Project + "[" + t.LabelKey + "=" + t.LabelValue + "]"
 		}
 		return t.Project
+	case TargetHCloudDNS:
+		if t.RecordName != "" {
+			return t.Project + "/" + t.Zone + "/" + t.RecordName
+		}
+		return t.Project + "/" + t.Zone
 	default:
 		return ""
 	}
@@ -176,12 +186,13 @@ const (
 	PermHCloudRead      = "hcloud:read"
 	PermHCloudWrite     = "hcloud:write"
 	PermHCloudDangerous = "hcloud:dangerous"
+	PermHCloudDNS       = "hcloud:dns"
 )
 
 // IsHetznerPermission reports whether permission governs Hetzner API proxy access.
 func IsHetznerPermission(permission string) bool {
 	switch permission {
-	case PermHCloudRead, PermHCloudWrite, PermHCloudDangerous:
+	case PermHCloudRead, PermHCloudWrite, PermHCloudDangerous, PermHCloudDNS:
 		return true
 	default:
 		return false
@@ -203,7 +214,7 @@ func ValidateScope(scope string, cat *Catalog) error {
 	}
 	switch scope {
 	case aws.Permission, PermSignCommit, PermTokenUse, PermRefresh, PermLifetime3d, PermLifetime7d,
-		PermHCloudRead, PermHCloudWrite, PermHCloudDangerous:
+		PermHCloudRead, PermHCloudWrite, PermHCloudDangerous, PermHCloudDNS:
 		return nil
 	}
 	if strings.HasPrefix(scope, "ssh:") {
@@ -282,6 +293,12 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 		return Pair{Permission: permission, Target: target}, nil
 	case PermHCloudWrite, PermHCloudDangerous:
 		target, err := ParseHetznerProjectTarget(rawTarget, true, cat)
+		if err != nil {
+			return Pair{}, fmt.Errorf("permission %q: %w", permission, err)
+		}
+		return Pair{Permission: permission, Target: target}, nil
+	case PermHCloudDNS:
+		target, err := ParseHCloudDNSTarget(rawTarget, cat)
 		if err != nil {
 			return Pair{}, fmt.Errorf("permission %q: %w", permission, err)
 		}
@@ -436,6 +453,97 @@ func ParseHetznerProjectTarget(raw string, allowLabel bool, cat *Catalog) (Targe
 		LabelKey:   labelKey,
 		LabelValue: labelVal,
 		HasLabel:   true,
+	}, nil
+}
+
+// CanonicalDNSZoneName validates and lowercases a Hetzner DNS zone name
+// (no trailing dot, at least two DNS labels, no wildcards, max 253 bytes).
+func CanonicalDNSZoneName(raw string) (string, error) {
+	if raw == "" || len(raw) > 253 || containsDisallowedRune(raw) {
+		return "", fmt.Errorf("invalid DNS zone name %q", raw)
+	}
+	lower := strings.ToLower(raw)
+	if strings.HasPrefix(lower, ".") || strings.HasSuffix(lower, ".") || strings.Contains(lower, "..") {
+		return "", fmt.Errorf("invalid DNS zone name %q", raw)
+	}
+	labels := strings.Split(lower, ".")
+	if len(labels) < 2 {
+		return "", fmt.Errorf("DNS zone name %q must include a public suffix", raw)
+	}
+	for _, lbl := range labels {
+		if !reDNSLabel.MatchString(lbl) {
+			return "", fmt.Errorf("invalid DNS zone label %q in %q", lbl, raw)
+		}
+	}
+	return lower, nil
+}
+
+// CanonicalDNSRecordName validates and lowercases a Hetzner DNS RRSet record
+// name ("@" for zone apex, or dot-separated relative labels without trailing
+// dot or wildcards).
+func CanonicalDNSRecordName(raw string) (string, error) {
+	if raw == "" || len(raw) > 253 || containsDisallowedRune(raw) {
+		return "", fmt.Errorf("invalid DNS record name %q", raw)
+	}
+	if raw == "@" {
+		return "@", nil
+	}
+	lower := strings.ToLower(raw)
+	if strings.HasPrefix(lower, ".") || strings.HasSuffix(lower, ".") || strings.Contains(lower, "..") {
+		return "", fmt.Errorf("invalid DNS record name %q", raw)
+	}
+	for seg := range strings.SplitSeq(lower, ".") {
+		if len(seg) == 0 || len(seg) > 63 {
+			return "", fmt.Errorf("invalid DNS record label %q in %q", seg, raw)
+		}
+		if seg[0] == '-' || seg[len(seg)-1] == '-' {
+			return "", fmt.Errorf("invalid DNS record label %q in %q", seg, raw)
+		}
+		for i := 0; i < len(seg); i++ {
+			c := seg[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+				return "", fmt.Errorf("invalid character %q in DNS record name %q", c, raw)
+			}
+		}
+	}
+	return lower, nil
+}
+
+// ParseHCloudDNSTarget parses `<project>/<zone>` or `<project>/<zone>/<record-name>`
+// into a canonical TargetHCloudDNS.
+func ParseHCloudDNSTarget(raw string, cat *Catalog) (Target, error) {
+	if raw == "" || len(raw) > MaxTargetLength || containsDisallowedRune(raw) {
+		return Target{}, fmt.Errorf("invalid hcloud:dns target %q", raw)
+	}
+	parts := strings.Split(raw, "/")
+	if len(parts) != 2 && len(parts) != 3 {
+		return Target{}, fmt.Errorf("invalid hcloud:dns target %q (expected <project>/<zone> or <project>/<zone>/<record-name>)", raw)
+	}
+	project := parts[0]
+	if !ValidHetznerProjectName(project) {
+		return Target{}, fmt.Errorf("invalid hetzner project name %q", project)
+	}
+	if cat != nil {
+		if _, ok := cat.HetznerProjects[project]; !ok {
+			return Target{}, fmt.Errorf("unknown hetzner project %q", project)
+		}
+	}
+	zone, err := CanonicalDNSZoneName(parts[1])
+	if err != nil {
+		return Target{}, err
+	}
+	var recordName string
+	if len(parts) == 3 {
+		recordName, err = CanonicalDNSRecordName(parts[2])
+		if err != nil {
+			return Target{}, err
+		}
+	}
+	return Target{
+		Kind:       TargetHCloudDNS,
+		Project:    project,
+		Zone:       zone,
+		RecordName: recordName,
 	}, nil
 }
 
@@ -701,6 +809,12 @@ func Covers(held, req Pair) bool {
 		if held.Permission == PermHCloudDangerous && req.Permission == PermHCloudDangerous {
 			return true
 		}
+	}
+	if held.Permission == PermHCloudDNS && req.Permission == PermHCloudDNS &&
+		held.Target.Kind == TargetHCloudDNS && req.Target.Kind == TargetHCloudDNS &&
+		held.Target.Project == req.Target.Project && held.Target.Zone == req.Target.Zone &&
+		held.Target.RecordName == "" {
+		return true
 	}
 	if held.Permission != req.Permission {
 		return false

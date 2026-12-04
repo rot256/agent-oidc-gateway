@@ -822,7 +822,13 @@ func sshWideIndexKey(p grants.Pair) (string, bool) {
 }
 
 func hetznerWideIndexKey(p grants.Pair) (string, bool) {
-	if p.Target.Kind != grants.TargetHetznerProject || p.Target.Project == "" {
+	if p.Target.Project == "" {
+		return "", false
+	}
+	if p.Target.Kind == grants.TargetHCloudDNS && p.Permission == grants.PermHCloudDNS && p.Target.RecordName != "" {
+		return grants.PermHCloudDNS + "\x00" + p.Target.Project + "/" + p.Target.Zone, true
+	}
+	if p.Target.Kind != grants.TargetHetznerProject {
 		return "", false
 	}
 	switch p.Permission {
@@ -1091,7 +1097,8 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 		{Permission: "ssh:<box>:<account>", Description: "Run commands (exec) and transfer files (sftp) on a configured box as that account; no interactive shell (also :exec and :sftp variants)", TargetFormat: "<box>"},
 		{Permission: "hcloud:read", Description: "Read-only access to all Hetzner Cloud API resources in a configured project", TargetFormat: "<project>"},
 		{Permission: "hcloud:write", Description: "Read, create, modify, delete, and run non-dangerous actions on Hetzner Cloud resources in a project (optionally limited to resources carrying <label>=<value>)", TargetFormat: "<project> or <project>[<label>=<value>]"},
-		{Permission: "hcloud:dangerous", Description: "Run dangerous Hetzner Cloud actions (root password reset, console, rescue, ISO attach, rebuild, disk image creation, backup deletion, protection changes, Robot vSwitch binding; credentials and snapshots created outlive the grant)", TargetFormat: "<project> or <project>[<label>=<value>]"},
+		{Permission: "hcloud:dangerous", Description: "Run dangerous Hetzner Cloud actions (root password reset, console, rescue, ISO attach, rebuild, disk image creation, backup deletion, protection changes, Robot vSwitch binding, zone create/delete, zonefile import; credentials and snapshots created outlive the grant)", TargetFormat: "<project> or <project>[<label>=<value>]"},
+		{Permission: "hcloud:dns", Description: "Manage Hetzner Cloud DNS zones and RRSets limited to a zone or a single record name inside it", TargetFormat: "<project>/<zone> or <project>/<zone>/<record-name>"},
 	}
 
 	repoPolicies := make([]RepoPolicyCapability, 0, len(c.cfg.GitHub.Repos))

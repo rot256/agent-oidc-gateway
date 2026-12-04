@@ -133,6 +133,10 @@ type CredentialRule struct {
 	LabelKeyPattern string          // Hetzner label key pattern (hcloud:* with '[k=v]')
 	LabelValPattern string          // Hetzner label value pattern (hcloud:* with '[k=v]')
 	HasLabel        bool
+	ZonePattern     string // lowercased DNS zone pattern (hcloud:dns)
+	RecordPattern   string // lowercased DNS record-name pattern (hcloud:dns)
+	HasZone         bool
+	HasRecord       bool
 }
 
 var validHCloudRulePerms = map[string]struct{}{
@@ -140,6 +144,7 @@ var validHCloudRulePerms = map[string]struct{}{
 	"hcloud:read":      {},
 	"hcloud:write":     {},
 	"hcloud:dangerous": {},
+	"hcloud:dns":       {},
 }
 
 var validGitHubRulePerms = map[string]struct{}{
@@ -335,6 +340,9 @@ func parseHCloudCredentialRule(raw, perm, target string) (CredentialRule, error)
 	if target == "" || target == "*" {
 		return CredentialRule{Raw: raw, Permission: perm, Target: target, ProjectPattern: "*"}, nil
 	}
+	if perm == grants.PermHCloudDNS {
+		return parseHCloudDNSCredentialRule(raw, perm, target)
+	}
 	openIdx := strings.IndexByte(target, '[')
 	closeIdx := strings.IndexByte(target, ']')
 	if openIdx >= 0 || closeIdx >= 0 {
@@ -371,6 +379,56 @@ func parseHCloudCredentialRule(raw, perm, target string) (CredentialRule, error)
 		Permission:     perm,
 		Target:         target,
 		ProjectPattern: target,
+	}, nil
+}
+
+func parseHCloudDNSCredentialRule(raw, perm, target string) (CredentialRule, error) {
+	if strings.ContainsAny(target, "[]=") {
+		return CredentialRule{}, fmt.Errorf("credential group rule %q: hcloud:dns target cannot contain label brackets", raw)
+	}
+	parts := strings.Split(target, "/")
+	if len(parts) < 1 || len(parts) > 3 {
+		return CredentialRule{}, fmt.Errorf("credential group rule %q: invalid hcloud:dns target %q", raw, target)
+	}
+	projPat := parts[0]
+	if projPat == "" {
+		return CredentialRule{}, fmt.Errorf("credential group rule %q: empty project pattern", raw)
+	}
+	if len(parts) == 1 {
+		return CredentialRule{
+			Raw:            raw,
+			Permission:     perm,
+			Target:         projPat,
+			ProjectPattern: projPat,
+		}, nil
+	}
+	zonePat := strings.ToLower(parts[1])
+	if zonePat == "" {
+		return CredentialRule{}, fmt.Errorf("credential group rule %q: empty zone pattern", raw)
+	}
+	if len(parts) == 2 {
+		return CredentialRule{
+			Raw:            raw,
+			Permission:     perm,
+			Target:         projPat + "/" + zonePat,
+			ProjectPattern: projPat,
+			ZonePattern:    zonePat,
+			HasZone:        true,
+		}, nil
+	}
+	recPat := strings.ToLower(parts[2])
+	if recPat == "" {
+		return CredentialRule{}, fmt.Errorf("credential group rule %q: empty record-name pattern", raw)
+	}
+	return CredentialRule{
+		Raw:            raw,
+		Permission:     perm,
+		Target:         projPat + "/" + zonePat + "/" + recPat,
+		ProjectPattern: projPat,
+		ZonePattern:    zonePat,
+		RecordPattern:  recPat,
+		HasZone:        true,
+		HasRecord:      true,
 	}, nil
 }
 
@@ -488,10 +546,38 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 		if r.Permission != "hcloud:*" && r.Permission != pair.Permission {
 			return false
 		}
-		if pair.Target.Kind != grants.TargetHetznerProject || pair.Target.Project == "" {
+		if pair.Target.Project == "" || strings.ContainsAny(pair.Target.Project, "[]=/") {
 			return false
 		}
-		if strings.ContainsAny(pair.Target.Project, "[]=/") {
+		if pair.Permission == grants.PermHCloudDNS {
+			if pair.Target.Kind != grants.TargetHCloudDNS || pair.Target.Zone == "" {
+				return false
+			}
+			if r.HasLabel {
+				return false
+			}
+			if r.Target == "" || r.Target == "*" {
+				return true
+			}
+			if !matchGlobNoHetznerSep(r.ProjectPattern, pair.Target.Project) {
+				return false
+			}
+			if r.HasZone {
+				if !matchGlobNoHetznerSep(r.ZonePattern, strings.ToLower(pair.Target.Zone)) {
+					return false
+				}
+			}
+			if r.HasRecord {
+				if pair.Target.RecordName == "" {
+					return false
+				}
+				if !matchExactOrGlob(r.RecordPattern, strings.ToLower(pair.Target.RecordName)) {
+					return false
+				}
+			}
+			return true
+		}
+		if pair.Target.Kind != grants.TargetHetznerProject {
 			return false
 		}
 		if r.Target == "" || r.Target == "*" {

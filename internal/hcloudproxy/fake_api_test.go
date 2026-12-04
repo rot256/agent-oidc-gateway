@@ -295,32 +295,40 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		colPath = "/" + segs[0]
 	}
 
-	// Single resource GET
+	// Single resource GET (supports numeric ID or zone name for /zones/{id_or_name}).
 	if rt.Method == http.MethodGet && len(rt.IDParams) == 1 && strings.Count(rt.Template, "/") == 2 && !strings.Contains(rt.Template, "/actions") {
-		id, err := strconv.ParseInt(matched.PrimaryID, 10, 64)
-		if err == nil {
-			if col := f.resources[proj][colPath]; col != nil {
-				if res, exists := col[id]; exists {
-					wrapper := wrapperKeyForResourceType(rt.ResourceType)
-					obj := res.toMap()
-					if f.getMangle == "wrong_id" {
-						obj["id"] = res.ID + 1
+		var res *fakeResource
+		if col := f.resources[proj][colPath]; col != nil {
+			if id, err := strconv.ParseInt(matched.PrimaryID, 10, 64); err == nil {
+				res = col[id]
+			} else if colPath == "/zones" {
+				for _, cand := range col {
+					if strings.EqualFold(cand.Name, matched.PrimaryID) {
+						res = cand
+						break
 					}
-					respObj := map[string]any{wrapper: obj}
-					if echoBody {
-						respObj["leaked_secret"] = strings.TrimPrefix(auth, "Bearer ")
-					}
-					_ = json.NewEncoder(w).Encode(respObj)
-					if f.getMangle == "trailing" {
-						_, _ = w.Write([]byte(`{"x":1}`))
-					}
-					return
 				}
 			}
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"resource not found"}}`))
+		}
+		if res != nil {
+			wrapper := wrapperKeyForResourceType(rt.ResourceType)
+			obj := res.toMap()
+			if f.getMangle == "wrong_id" {
+				obj["id"] = res.ID + 1
+			}
+			respObj := map[string]any{wrapper: obj}
+			if echoBody {
+				respObj["leaked_secret"] = strings.TrimPrefix(auth, "Bearer ")
+			}
+			_ = json.NewEncoder(w).Encode(respObj)
+			if f.getMangle == "trailing" {
+				_, _ = w.Write([]byte(`{"x":1}`))
+			}
 			return
 		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"resource not found"}}`))
+		return
 	}
 
 	// List GET (supports name, label_selector, page, per_page pagination)
@@ -447,8 +455,28 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Modify PUT
 	if rt.Class == ClassModify {
-		id, _ := strconv.ParseInt(matched.PrimaryID, 10, 64)
-		res := f.resources[proj][colPath][id]
+		if rt.ResourceType == "zone_rrset" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"rrset": map[string]any{
+					"name": matched.Params["rr_name"],
+					"type": matched.Params["rr_type"],
+				},
+			})
+			return
+		}
+		var res *fakeResource
+		if col := f.resources[proj][colPath]; col != nil {
+			if id, err := strconv.ParseInt(matched.PrimaryID, 10, 64); err == nil {
+				res = col[id]
+			} else if colPath == "/zones" {
+				for _, cand := range col {
+					if strings.EqualFold(cand.Name, matched.PrimaryID) {
+						res = cand
+						break
+					}
+				}
+			}
+		}
 		if res == nil {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":{"code":"not_found"}}`))

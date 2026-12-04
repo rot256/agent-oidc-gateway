@@ -55,15 +55,20 @@ func FuzzPolicyProxy(f *testing.F) {
 	f.Add(uint8(1), "POST", "/hcloud/staging/v1/servers", `{"name":"c","image":"dev-img","ssh_keys":["dev-key"]}`)
 	f.Add(uint8(1), "POST", "/hcloud/staging/v1/load_balancers/70/actions/add_target", `{"type":"server","server":{"id":10},"ip":{"ip":"203.0.113.7"}}`)
 	f.Add(uint8(1), "POST", "/hcloud/staging/v1/servers", `{"name":{"x":1},"image":82}`)
-	f.Add(uint8(3), "POST", "/hcloud/staging/v1/servers", `{"name":"c","image":84}`)
-	f.Add(uint8(3), "POST", "/hcloud/staging/v1/servers/12/actions/enable_backup", "")
-	f.Add(uint8(3), "POST", "/hcloud/staging/v1/servers", `{"name":"c","image":"other-img"}`)
+	f.Add(uint8(4), "POST", "/hcloud/staging/v1/servers", `{"name":"c","image":84}`)
+	f.Add(uint8(4), "POST", "/hcloud/staging/v1/servers/12/actions/enable_backup", "")
+	f.Add(uint8(4), "POST", "/hcloud/staging/v1/servers", `{"name":"c","image":"other-img"}`)
 	// Third review round: backups destroyed by deletes, scope labels (R1).
-	f.Add(uint8(3), "DELETE", "/hcloud/staging/v1/servers/12", "")
-	f.Add(uint8(3), "DELETE", "/hcloud/staging/v1/images/84", "")
-	f.Add(uint8(4), "PUT", "/hcloud/staging/v1/servers/12", `{"labels":{"env":"dev"}}`)
-	f.Add(uint8(4), "POST", "/hcloud/staging/v1/servers", `{"name":"x","image":82,"labels":{"env":"dev"}}`)
-	f.Add(uint8(4), "POST", "/hcloud/staging/v1/servers/12/actions/enable_rescue", "")
+	f.Add(uint8(4), "DELETE", "/hcloud/staging/v1/servers/12", "")
+	f.Add(uint8(4), "DELETE", "/hcloud/staging/v1/images/84", "")
+	f.Add(uint8(5), "PUT", "/hcloud/staging/v1/servers/12", `{"labels":{"env":"dev"}}`)
+	f.Add(uint8(5), "POST", "/hcloud/staging/v1/servers", `{"name":"x","image":82,"labels":{"env":"dev"}}`)
+	f.Add(uint8(5), "POST", "/hcloud/staging/v1/servers/12/actions/enable_rescue", "")
+	f.Add(uint8(3), "POST", "/hcloud/staging/v1/zones/example.com/rrsets", `{"name":"www","type":"A","records":[]}`)
+	f.Add(uint8(3), "POST", "/hcloud/staging/v1/zones/example.com/rrsets", `{"name":"api","type":"A","records":[]}`)
+	f.Add(uint8(3), "POST", "/hcloud/staging/v1/zones/201/rrsets", `{"name":"www","type":"A","records":[]}`)
+	f.Add(uint8(3), "DELETE", "/hcloud/staging/v1/zones/example.com", "")
+	f.Add(uint8(3), "POST", "/hcloud/staging/v1/zones/example.com/actions/import_zonefile", `{"zonefile":""}`)
 
 	api := startFakeHetznerAPI(f, map[string]string{
 		"staging": testStagingToken,
@@ -90,6 +95,8 @@ func FuzzPolicyProxy(f *testing.F) {
 		api.seed("staging", "/servers", 13, "dev-srv-prod-vol", map[string]string{"env": "dev"}, map[string]any{"volumes": []any{int64(21)}})
 	}
 	seedServer13()
+	api.seed("staging", "/zones", 200, "example.com", map[string]string{"env": "dev"}, nil)
+	api.seed("staging", "/zones", 201, "other.example.net", map[string]string{"env": "prod"}, nil)
 	api.seed("prod", "/servers", 500, "prod-only", map[string]string{"env": "prod"}, nil)
 
 	cfg := &config.Config{
@@ -150,6 +157,7 @@ func FuzzPolicyProxy(f *testing.F) {
 		mint("hcloud:read", "staging"),
 		mint("hcloud:write", "staging[env=dev]"),
 		mint("hcloud:dangerous", "staging[env=dev]"),
+		mint("hcloud:dns", "staging/example.com/www"),
 		mint("hcloud:write", "staging"),
 		mintPairs(credservice.PairInput{Permission: "hcloud:write", Target: "staging"}, credservice.PairInput{Permission: "hcloud:dangerous", Target: "staging[env=dev]"}),
 	}
@@ -236,15 +244,25 @@ func FuzzPolicyProxy(f *testing.F) {
 							t.Fatalf("labeled dangerous grant forwarded out-of-scope ref %s via %s %s: %s", forbidden, r.Method, r.Path, r.Body)
 						}
 					}
+				case 3: // hcloud:dns staging/example.com/www
+					if r.Class == ClassDangerous || r.Class == ClassRefused {
+						t.Fatalf("dns grant sent %s route %s %s to upstream", r.Class, r.Method, r.Path)
+					}
+					if !strings.HasPrefix(r.Route, "/zones/{id_or_name}/rrsets") {
+						t.Fatalf("record-level dns grant sent non-rrset mutation %s %s (%s) to upstream", r.Method, r.Path, r.Route)
+					}
+					if r.ResourceID == "201" || strings.EqualFold(r.ResourceID, "other.example.net") {
+						t.Fatalf("dns grant mutated out-of-scope zone %s via %s %s", r.ResourceID, r.Method, r.Path)
+					}
 				}
 				if strings.Contains(r.Body, `"type":"server"`) && strings.Contains(r.Body, `"ip":{`) {
 					t.Fatalf("mode %d forwarded a server target with an ip sibling via %s %s: %s", mode, r.Method, r.Path, r.Body)
 				}
-				if (mode == 1 || mode == 3) && r.Method == http.MethodDelete &&
+				if (mode == 1 || mode == 4) && r.Method == http.MethodDelete &&
 					(r.Path == "/v1/servers/10" || r.Path == "/v1/servers/12" || r.Path == "/v1/images/83" || r.Path == "/v1/images/84") {
 					t.Fatalf("write grant without dangerous destroyed backups via %s %s", r.Method, r.Path)
 				}
-				if mode == 4 { // hcloud:write staging + hcloud:dangerous staging[env=dev]
+				if mode == 5 { // hcloud:write staging + hcloud:dangerous staging[env=dev]
 					if r.Class != ClassDangerous && strings.Contains(r.Body, `"env"`) {
 						t.Fatalf("project-wide write set the dangerous scope label via %s %s: %s", r.Method, r.Path, r.Body)
 					}
@@ -252,7 +270,7 @@ func FuzzPolicyProxy(f *testing.F) {
 						t.Fatalf("label-scoped dangerous acted on out-of-scope server via %s %s", r.Method, r.Path)
 					}
 				}
-				if mode == 3 { // hcloud:write staging (no dangerous)
+				if mode == 4 { // hcloud:write staging (no dangerous)
 					if r.Class == ClassDangerous || r.Class == ClassRefused {
 						t.Fatalf("write grant sent %s route %s %s to upstream", r.Class, r.Method, r.Path)
 					}

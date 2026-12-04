@@ -13,6 +13,10 @@ func TestHCloudACLRules(t *testing.T) {
 	writeProdLbl, _ := grants.ParsePair("hcloud:write", "staging[env=prod]", nil)
 	dangerDev, _ := grants.ParsePair("hcloud:dangerous", "staging[env=dev]", nil)
 	writeOtherProj, _ := grants.ParsePair("hcloud:write", "prod[env=dev]", nil)
+	dnsZone, _ := grants.ParsePair("hcloud:dns", "staging/example.com", nil)
+	dnsRec, _ := grants.ParsePair("hcloud:dns", "staging/example.com/www", nil)
+	dnsOtherRec, _ := grants.ParsePair("hcloud:dns", "staging/example.com/api", nil)
+	dnsOtherZone, _ := grants.ParsePair("hcloud:dns", "staging/other.example.net", nil)
 
 	cases := []struct {
 		rule  string
@@ -32,9 +36,19 @@ func TestHCloudACLRules(t *testing.T) {
 		{"hcloud:write staging[env=*]", writeStaging, false},
 		{"hcloud:dangerous staging[env=dev]", dangerDev, true},
 		{"hcloud:dangerous staging[env=dev]", writeDev, false},
+		{"hcloud:dns staging/example.com", dnsZone, true},
+		{"hcloud:dns staging/example.com", dnsRec, true},
+		{"hcloud:dns staging/example.com", dnsOtherZone, false},
+		{"hcloud:dns staging/example.com/www", dnsRec, true},
+		{"hcloud:dns staging/example.com/www", dnsZone, false},
+		{"hcloud:dns staging/example.com/www", dnsOtherRec, false},
+		{"hcloud:dns staging/example.com/*", dnsRec, true},
+		{"hcloud:dns staging/example.com/*", dnsZone, false},
 		{"hcloud:* staging", readStaging, true},
 		{"hcloud:* staging", writeDev, true},
 		{"hcloud:* staging", dangerDev, true},
+		{"hcloud:* staging", dnsZone, true},
+		{"hcloud:* staging", dnsRec, true},
 		{"hcloud:* staging", writeOtherProj, false},
 		{"hcloud:* *", writeOtherProj, true},
 	}

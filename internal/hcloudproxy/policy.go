@@ -34,6 +34,7 @@ type grantCapabilities struct {
 	writeLabels     []LabelRequirement
 	dangerousAll    bool
 	dangerousLabels []LabelRequirement
+	dnsGrants       []dnsGrant
 }
 
 func summarizeGrantCapabilities(pairs []grants.Pair, project string) grantCapabilities {
@@ -63,6 +64,13 @@ func summarizeGrantCapabilities(pairs []grants.Pair, project string) grantCapabi
 				})
 			} else {
 				caps.dangerousAll = true
+			}
+		case grants.PermHCloudDNS:
+			if p.Target.Kind == grants.TargetHCloudDNS && p.Target.Zone != "" {
+				caps.dnsGrants = append(caps.dnsGrants, dnsGrant{
+					zone:       p.Target.Zone,
+					recordName: p.Target.RecordName,
+				})
 			}
 		}
 	}
@@ -169,14 +177,6 @@ func decidePolicy(
 		}
 	}
 
-	if rt.DNSRoute {
-		return nil, &policyError{
-			status:  http.StatusForbidden,
-			reason:  "dns_not_enabled",
-			message: "DNS write operations require DNS policy support",
-		}
-	}
-
 	caps := summarizeGrantCapabilities(pairs, project)
 
 	// GET and DELETE routes never accept a request body in the Hetzner Cloud API.
@@ -188,14 +188,17 @@ func decidePolicy(
 		}
 	}
 
+	if rt.DNSRoute {
+		return evaluateDNSWrite(ctx, caps, agentLabelKeys, matched, rawBody, resolver)
+	}
+
 	switch rt.Class {
 	case ClassRead:
-		if !caps.canRead {
-			return nil, &policyError{
-				status:  http.StatusForbidden,
-				reason:  "read_not_granted",
-				message: "grant does not permit read operations",
-			}
+		if caps.canRead {
+			return nil, nil
+		}
+		if pErr := evaluateDNSRead(ctx, caps, matched, resolver); pErr != nil {
+			return nil, pErr
 		}
 		return nil, nil
 
