@@ -28,7 +28,7 @@ agent host (sandboxed agents)                  gateway host                     
     (git, box SSH, commit signing)            git worker (mirrors, pre-receive)     │──▶ GitHub (SSH key, token)
                                               credential service (keys in memory) ──┘──▶ SSH hosts (per-host keys)
                                               token forwarder (API secrets)        ────▶ registered API destinations
-                                                     │ authorization (PAR + prompt=consent), introspection, refresh
+                                                     │ OIDC login (discovery, PKCE S256, ID token)
                                                      ▼
                                               OIDC provider (e.g. Pocket ID)
 ```
@@ -41,7 +41,7 @@ agent host (sandboxed agents)                  gateway host                     
   - the commit-signing key;
   - the OIDC client secret.
 
-  It is the authority for grants: it holds all grants, OIDC tokens, and session-key hashes, and re-checks every operation against them itself. The front and git worker only forward requests, so a compromised front or worker can use only what live grants already allow. For pushes, the credential service parses the receive-pack ref-update commands and enforces ref and path policy itself against quarantined objects and upstream refs.
+  It is the authority for grants: it holds all grants and session-key hashes in memory, and re-checks every operation against them itself. The front and git worker only forward requests, so a compromised front or worker can use only what live grants already allow. For pushes, the credential service parses the receive-pack ref-update commands and enforces ref and path policy itself against quarantined objects and upstream refs.
 - **Token forwarder:** a separate process holding registered API secrets and performing secret substitution and forwarding (§6a), so neither the front nor the GitHub credential service holds API keys.
 
 Phase 1 implements the approval, session, grant, SOPS unlock, MCP server, and owner UI machinery in a single process; process separation, direct SSH (§3a), and upstream credential serving (GitHub proxy/worker, signing, SSH, tokenized secret forwarding) follow in later phases.
@@ -113,7 +113,7 @@ The gateway accepts SSH directly so agents use plain `ssh` and `git` without a h
 
 ### 5.1 Permissions
 
-OIDC provider scopes represent fixed permission classes on the gateway API resource. Concrete targets live in the gateway's request and grant records.
+Permissions represent fixed gateway capabilities. Concrete targets live in the gateway's request and grant records.
 
 **GitHub targets** are repositories, optionally narrowed to a branch or pull request:
 - `owner/name`
@@ -159,50 +159,38 @@ It never exposes credentials, other sessions, or owner UI details.
 2. **Record the request:** the gateway stores a pending request with a 256-bit random request ID and returns `{request_id, approve_url, status: "pending", session_key (first call only)}`.
    - `approve_url` points to `https://<ui-host>/approve/<request_id>` on the separate owner/approver listener (§10b). Agents never have network access to that listener; to an agent the URL is opaque text to pass to a human.
 3. **Pass the link on:** the tool response instructs the agent to pass `approve_url` verbatim to the owner and wait via `access_status`.
-4. **Review on the approve page:** an authenticated user opens `/approve/<request_id>` rendered by the gateway itself:
+4. **Review and approve on the approve page:** an authenticated user opens `/approve/<request_id>` rendered by the gateway itself:
    - displays each `(permission, target)` pair, lifetime/refresh label, and a `private` pill for `github:read`;
-   - checks the signed-in user's subject and groups against the approval policy of every pair;
-   - marks any disallowed pair as `not allowed` without revealing who could approve it, and disables both **Approve** and **Decline** when any row is disallowed (enforced server-side as well).
-   - **Approve** and **Decline** are `POST` requests protected by `Origin` verification and single-use session-bound CSRF tokens.
-5. **Redirect to the OIDC provider via PAR:** clicking **Approve** creates a Pushed Authorization Request (RFC 9126) carrying:
-   - confidential client `gateway-<instance>` and `resource=<gateway API>`;
-   - only the requested gateway permission classes as `scope`;
-   - `prompt=consent` and `max_age=0` (requiring fresh passkey authentication and explicit consent on every approval);
-   - PKCE (`S256`) and a single-use 256-bit `state` tied to the request and the acting UI user.
-
-   The browser is redirected to the provider's authorize endpoint with the returned `request_uri`. The OAuth device flow is not used.
-6. **Callback and verification:** the provider redirects back to `https://<ui-host>/callback` with `code` and `state`. The gateway:
-   - consumes the single-use `state`;
-   - exchanges `code` using the client secret and server-side PKCE verifier;
-   - introspects the resulting access token and verifies `active`, `client_id`, exact single `aud`, exact `scope` set, unexpired `exp`, and `sub` matching the UI user who clicked **Approve**;
-   - re-checks per-pair authorization using that user's subject and verified UI-login groups;
-   - creates the grant(s) in memory, splitting mixed per-credential defaults into separate grants when needed.
-7. **Polling for the outcome:** agents learn the outcome via `access_status(session_key, request, wait_seconds)` (long-polling up to 900 s, capped per session so one session cannot starve others).
-8. **Expiry:** unapproved requests expire after 15 minutes and are never renewed automatically.
+   - checks the signed-in user's identity and groups against the approval policy of every pair;
+   - marks any disallowed pair as `not allowed` without revealing who could approve it, and disables both **Approve** and **Decline** when any row is disallowed (enforced server-side as well);
+   - **Approve** and **Decline** are `POST` requests protected by `Origin` verification and single-use session-bound CSRF tokens;
+   - clicking **Approve** creates the grant(s) directly in gateway memory (splitting mixed per-credential defaults into separate grants when needed) with no second redirect to the identity provider.
+5. **Polling for the outcome:** agents learn the outcome via `access_status(session_key, request, wait_seconds)` (long-polling up to 900 s, capped per session so one session cannot starve others).
+6. **Expiry:** unapproved requests expire after 15 minutes and are never renewed automatically.
 
 ### 5.3 Lifetime and refresh
 
-- **Default access lifetime:** 12 hours (configurable via `lifetimes.access`), bounded by the OIDC access token expiry.
-- **Refreshable grants (`gateway:refresh`, default on):** within the refresh window (default 24 hours after access expiry; provider refresh token 36 hours), the agent may call `refresh_access` to renew the grant for another access period. Refreshing repeats with no absolute cap until revoked or the session ends.
-- **Multi-day leases (`3d`, `7d`):** the gateway schedules background renewal a bounded fraction ahead of each access-token expiry until the lease ends.
-- **Resilience:** refresh uses single-flight per grant, detaches upstream token rotation from caller cancellation, and persists rotated refresh tokens before introspection. Transient transport or 5xx failures retry with exponential backoff while keeping access closed until verification succeeds; only authoritative rejection (`invalid_grant`, inactive token, or subject mismatch) terminates a grant.
-- **Introspection on use:** every authorization check introspects the access token (with a short TTL cache, failing closed on error) and revalidates session, grant membership, liveness, token generation, and expiry under lock before returning authorization.
+- **Default access lifetime:** 12 hours (configurable via `lifetimes.access`), enforced directly by the gateway.
+- **Refreshable grants (`gateway:refresh`, default on):** within the refresh window (default 24 hours after access expiry), the agent may call `refresh_access` to renew the grant for another access period. Refreshing repeats with no absolute cap until revoked, the session ends, or the approver is no longer permitted by the current policy.
+- **Multi-day leases (`3d`, `7d`):** the gateway schedules background renewal ahead of each access expiry until the lease ends.
+- **Policy re-check on refresh and renewal:** every `refresh_access` call and every background lease renewal re-checks that the original approver is still permitted by the current access policy for every pair in the grant. If not, the grant is ended immediately.
 
 ### 5.4 Revocation
 
-- **At the OIDC provider:** revoking the authorized application deactivates refresh tokens and invalidates access tokens so introspection fails immediately.
-- **In the owner UI:** revoking a single grant, a session, or all sessions drops the associated tokens and cancels live work. "Revoke all" also cancels pending requests and in-flight callbacks.
+- **In the owner UI:** revoking a single grant, a session, or all sessions ends the grants immediately and cancels live work. "Revoke all" also cancels pending requests.
+- **By policy change:** removing an approver from the access list or from a provider group prevents new approvals and ends their existing grants on the next refresh or background lease renewal.
 - **By the agent:** `release_access` immediately ends all grants and pending requests for its session.
-- **Automatic:** grants end at lease end, unused refresh-window expiry, or session idle expiry.
-- **Live connections:** grants and sessions carry cancellation contexts covering open SSH channels, git transfers, and pollers; long-lived connections are re-introspected periodically (e.g., every 60 s).
+- **Automatic:** grants end at lease end, unused refresh-window expiry, session idle expiry, or gateway restart.
+- **Live connections:** grants and sessions carry cancellation contexts covering open SSH channels, git transfers, and pollers.
 
-### 5.5 OIDC provider configuration
+### 5.5 Identity provider: login only
 
-When using Pocket ID (or an equivalent OIDC provider supporting RFC 9126 PAR, RFC 8707 resource indicators, and RFC 7662 introspection):
-- **API resource (`gateway`):** identifier such as `https://gateway.example.internal`, registering the permission classes from §5.1 as user-delegated permissions, with client-subject permissions disabled and CIMD clients disabled.
-- **Approval client (`gateway-<instance>`):** confidential client, redirect URI `https://<ui-host>/callback`, PKCE required, PAR required (`requiresPushedAuthorizationRequests=true`), `RequiresReauthentication=true`, `SkipConsent=false`, restricted to the group of allowed approvers, access token 12 h, refresh token 36 h.
-- **UI login client (`gateway-<instance>-ui`):** public client with PKCE, redirect URI `https://<ui-host>/login/callback`, restricted to the group of owners and approvers, emitting the `groups` claim for the `groups` scope.
-- **Approver accounts:** non-admin accounts with passkey authentication (emailed one-time-code login disabled). Block `/api/device-login/*` at the reverse proxy if unused.
+The gateway uses its OpenID Connect provider only to sign people into the owner UI. Pocket ID is the reference provider; any OIDC provider meeting [docs/identity-providers.md](identity-providers.md) works (including Keycloak, Okta, and Google).
+
+- **Startup checks:** the gateway fetches `/.well-known/openid-configuration` at startup and refuses to start unless `issuer` matches, `authorization_endpoint`, `token_endpoint`, and `jwks_uri` are HTTPS URLs, and `code_challenge_methods_supported` includes `S256`.
+- **UI login:** authorization code flow with PKCE `S256`, `state`, and `nonce`. The gateway verifies every ID token signature itself against `jwks_uri` using asymmetric algorithms only (`RS256`, `ES256`, `ES384`, `EdDSA`), checking `iss`, `aud`, `exp`, `iat`, and `nonce`.
+- **Approval:** a logged-in person allowed by the policy presses **Approve** (`POST` with session-bound CSRF token and `Origin` check). There is no approval-time OIDC redirect, no PAR, no token introspection, and no provider-held grant tokens.
+- **Provider setup:** register one standard OIDC login client (public with PKCE, or confidential with `client_secret`) with redirect URI `https://<ui-host>/login/callback`. Configure the provider to require passkeys (or your preferred MFA) and optionally emit a groups claim. Block unused provider endpoints such as `/api/device-login/*` at your reverse proxy.
 
 ## 6. GitHub (planned)
 
@@ -306,7 +294,7 @@ Static documentation is embedded in the binary and exposed via MCP server instru
 
 A separate HTTPS listener (TLS 1.3 + `X25519MLKEM768`, external TLS certificate reloaded on SIGHUP and file changes, reachable only from operator devices).
 
-- **Authentication:** every page and `POST` action (except `/login`, `/login/callback`, and `/callback`) requires an OIDC login session (`gateway-<instance>-ui`, PKCE `S256`, `state`, `nonce`, scopes `openid groups`).
+- **Authentication:** every page and `POST` action (except `/login` and `/login/callback`) requires an OIDC login session (`idp.client_id`, PKCE `S256`, `state`, `nonce`, scope `openid` plus any configured `idp.groups_scope`).
   - Pending login state (`state`, PKCE verifier, `nonce`, `redirect_uri`, `next`, expiry) is stored in an AES-256-GCM sealed `__Host-` cookie, so unauthenticated `POST /login` requests cannot fill a server-side table and `/login/callback` is cryptographically bound to the initiating browser.
   - Session cookies use `__Host-`, `Secure`, `HttpOnly`, and `SameSite=Lax`.
   - Three authorization layers: provider group restriction, gateway role check (`ui.owners` → owner; any credential/permission policy → approver; all others → 403), and network ACL.
@@ -350,17 +338,17 @@ status_page:
   cert: /etc/gateway/certs/ui.example.internal.crt
   key: /etc/gateway/certs/ui.example.internal.key
   base_url: https://ui.example.internal
-  ui_client_id: gateway-main-ui
 
 ui:
   owners: [alice]
 
-pocketid:
+idp:
   issuer: https://idp.example.com
-  api: https://gateway.example.internal
   client_id: gateway-main
-  client_secret: !secret oidc_client_secret
-  approver_sub: alice
+  # client_secret: !secret oidc_client_secret  # optional; omit for public PKCE clients
+  groups_claim: groups
+  groups_scope: groups
+  username_claim: sub
 
 lifetimes:
   access: 12h

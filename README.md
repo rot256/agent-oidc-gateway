@@ -7,8 +7,8 @@ A credential gateway for autonomous agents. It holds credentials on a host separ
 Phase 1 is implemented:
 
 - SOPS-encrypted configuration loader with strict YAML validation, recipient/backend allowlists, and in-process `age-plugin-sym` passphrase unlock
-- OIDC authorization via Pushed Authorization Requests (PAR), PKCE, `prompt=consent`, `max_age=0`, and token introspection (targeting providers such as Pocket ID)
-- In-memory session, grant, refresh, lease renewal, and revocation service
+- OIDC UI login via discovery, authorization code + PKCE `S256` + `state` + `nonce`, asymmetric ID-token verification, and configurable groups/username claims (see [docs/identity-providers.md](docs/identity-providers.md))
+- In-memory session, grant, refresh, lease renewal, and revocation service (re-checking approver policy on refresh and renewal)
 - Streamable HTTP MCP server (`capabilities`, `request_access`, `access_status`, `refresh_access`, `release_access`, `docs`) over TLS 1.3 (`X25519MLKEM768`)
 - Owner and approver web UI (OIDC login, unlock, approve/decline, live sessions, revocation, log tail)
 
@@ -34,4 +34,4 @@ gateway \
   -age-key-file /run/credentials/gateway/instance.age
 ```
 
-See [docs/design.md](docs/design.md) for the full architecture, threat model, protocol flows, and configuration reference.
+See [docs/design.md](docs/design.md) for the full architecture, threat model, protocol flows, and configuration reference, and [docs/identity-providers.md](docs/identity-providers.md) for OIDC provider requirements.
