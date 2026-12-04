@@ -16,7 +16,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/docs"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/pocketid"
 )
 
 const (
@@ -418,12 +417,7 @@ func mapServiceError(err error) error {
 		return errors.New("too many concurrent access_status polls")
 	case errors.Is(err, credservice.ErrTooManyPairs):
 		return errors.New("too many pairs in request")
-	case errors.Is(err, credservice.ErrRefreshFailed):
-		return errors.New("refresh_failed")
-	case errors.Is(err, credservice.ErrUpstreamError),
-		errors.Is(err, pocketid.ErrIntrospectionFailed),
-		errors.Is(err, pocketid.ErrRedirectBlocked),
-		errors.As(err, &urlErr):
+	case errors.As(err, &urlErr):
 		return errors.New("upstream_error")
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return errors.New("request cancelled")

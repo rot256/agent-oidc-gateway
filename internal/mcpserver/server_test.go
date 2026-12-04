@@ -6,9 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -17,74 +15,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/pocketid"
 )
-
-type fakeOIDC struct {
-	mu         sync.Mutex
-	lastState  string
-	refreshErr error
-}
-
-func (f *fakeOIDC) PushAuthorizationRequest(_ context.Context, in pocketid.PARInput) (*pocketid.PARResponse, error) {
-	f.mu.Lock()
-	f.lastState = in.State
-	f.mu.Unlock()
-	return &pocketid.PARResponse{
-		RequestURI: "urn:ietf:params:oauth:request_uri:mcp-par",
-		ExpiresIn:  60,
-	}, nil
-}
-
-func (f *fakeOIDC) AuthorizeURL(requestURI string) string {
-	return "https://idp.example.com/authorize?client_id=gateway-gw1&request_uri=" + url.QueryEscape(requestURI)
-}
-
-func (f *fakeOIDC) ExchangeCode(_ context.Context, in pocketid.ExchangeCodeInput) (*pocketid.TokenResponse, *pocketid.IntrospectionResult, error) {
-	return &pocketid.TokenResponse{
-		AccessToken:  "at-mcp-1",
-		RefreshToken: "rt-mcp-1",
-		TokenType:    "Bearer",
-		ExpiresIn:    43200,
-		Scope:        strings.Join(in.ExpectedScopes, " "),
-	}, &pocketid.IntrospectionResult{
-		Active:    true,
-		ClientID:  "gateway-gw1",
-		Audiences: []string{"https://gateway.example.internal"},
-		Sub:       "approver-1",
-		Scopes:    in.ExpectedScopes,
-		ExpiresAt: time.Now().Add(12 * time.Hour),
-	}, nil
-}
-
-func (f *fakeOIDC) Introspect(_ context.Context, _ string, expectedScopes []string) (*pocketid.IntrospectionResult, error) {
-	return &pocketid.IntrospectionResult{
-		Active:    true,
-		ClientID:  "gateway-gw1",
-		Audiences: []string{"https://gateway.example.internal"},
-		Sub:       "approver-1",
-		Scopes:    expectedScopes,
-		ExpiresAt: time.Now().Add(12 * time.Hour),
-	}, nil
-}
-
-func (f *fakeOIDC) RefreshTokenOnly(_ context.Context, _ string, expectedScopes []string) (*pocketid.TokenResponse, error) {
-	f.mu.Lock()
-	err := f.refreshErr
-	f.mu.Unlock()
-	if err != nil {
-		return nil, err
-	}
-	return &pocketid.TokenResponse{
-		AccessToken:  "at-mcp-2",
-		RefreshToken: "rt-mcp-2",
-		TokenType:    "Bearer",
-		ExpiresIn:    43200,
-		Scope:        strings.Join(expectedScopes, " "),
-	}, nil
-}
-
-func (f *fakeOIDC) InvalidateToken(string) {}
 
 func sampleConfig() *config.Config {
 	return &config.Config{
@@ -95,12 +26,10 @@ func sampleConfig() *config.Config {
 			Key:     "/tmp/status.key",
 			BaseURL: "https://ui.example.internal",
 		},
-		PocketID: config.PocketIDConfig{
-			Issuer:       "https://idp.example.com",
-			API:          "https://gateway.example.internal",
-			ClientID:     "gateway-gw1",
-			ClientSecret: "secret",
-			ApproverSub:  "approver-1",
+		IDP: config.IDPConfig{
+			Issuer:      "https://idp.example.com",
+			ClientID:    "gateway-gw1",
+			ApproverSub: "approver-1",
 		},
 		Lifetimes: config.LifetimesConfig{
 			Access:        config.Duration(12 * time.Hour),
@@ -136,9 +65,8 @@ func sampleConfig() *config.Config {
 }
 
 func TestMCPStreamableHTTP_EndToEndFlow(t *testing.T) {
-	oidc := &fakeOIDC{}
 	log := auditlog.New(&bytes.Buffer{}, 50)
-	svc, err := credservice.NewUnlocked(sampleConfig(), oidc, log)
+	svc, err := credservice.NewUnlocked(sampleConfig(), log)
 	if err != nil {
 		t.Fatalf("NewUnlocked: %v", err)
 	}
@@ -236,16 +164,10 @@ func TestMCPStreamableHTTP_EndToEndFlow(t *testing.T) {
 		t.Fatalf("unexpected structured output: %+v", parsed)
 	}
 
-	// 4. Approve via PAR + callback in background and long-poll via access_status.
+	// 4. Approve in background and long-poll via access_status.
 	go func() {
 		time.Sleep(20 * time.Millisecond)
-		if _, err := svc.StartApproval(context.Background(), parsed.RequestID, "https://ui.example.internal/callback", "approver-1", nil); err != nil {
-			return
-		}
-		oidc.mu.Lock()
-		st := oidc.lastState
-		oidc.mu.Unlock()
-		_, _ = svc.CompleteApproval(context.Background(), st, "auth-code-1", "", "")
+		_, _ = svc.ApproveRequest(context.Background(), parsed.RequestID, "approver-1", nil)
 	}()
 	stRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "access_status",
@@ -336,7 +258,6 @@ func TestMCP_ReturnsLockedErrorWhenLocked(t *testing.T) {
 }
 
 func TestMCP_NilLoggerUpstreamErrorRedactionAndDisconnectCancel(t *testing.T) {
-	oidc := &fakeOIDC{}
 	cfg := sampleConfig()
 	cfg.Secrets["example-api"] = config.SecretConfig{
 		Value:        "example-api-secret-value",
@@ -344,7 +265,7 @@ func TestMCP_NilLoggerUpstreamErrorRedactionAndDisconnectCancel(t *testing.T) {
 		Inject:       config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
 		Approval:     &config.ApprovalPolicy{None: true},
 	}
-	svc, err := credservice.NewUnlocked(cfg, oidc, nil)
+	svc, err := credservice.NewUnlocked(cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,48 +308,16 @@ func TestMCP_NilLoggerUpstreamErrorRedactionAndDisconnectCancel(t *testing.T) {
 		t.Fatalf("unexpected approval:none output: %+v", autoOut)
 	}
 
-	// 2. Upstream refresh error must map to fixed "refresh_failed" without leaking Pocket ID URL/body.
-	reqRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name: "request_access",
-		Arguments: map[string]any{
-			"session_key": autoOut.SessionKey,
-			"pairs":       []map[string]any{{"permission": "github:read", "target": "acme/infra"}},
-		},
-	})
-	if err != nil || reqRes.IsError {
-		t.Fatalf("request_access: err=%v res=%+v", err, reqRes)
-	}
-	reqRaw, _ := json.Marshal(reqRes.StructuredContent)
-	var reqOut RequestAccessOutput
-	_ = json.Unmarshal(reqRaw, &reqOut)
-
-	if _, err := svc.StartApproval(ctx, reqOut.RequestID, "https://ui.example.internal/callback", "approver-1", nil); err != nil {
-		t.Fatal(err)
-	}
-	oidc.mu.Lock()
-	st := oidc.lastState
-	oidc.mu.Unlock()
-	if _, err := svc.CompleteApproval(ctx, st, "code-1", "", ""); err != nil {
-		t.Fatal(err)
-	}
-
-	oidc.mu.Lock()
-	oidc.refreshErr = &url.Error{Op: "Post", URL: "https://internal-pocketid.secret/api/oidc/token", Err: context.DeadlineExceeded}
-	oidc.mu.Unlock()
-	// Release auto-granted example-api grant first? Keep only Pocket ID grant by requesting refresh in new session.
+	// 2. Refreshing a non-refreshable grant returns fixed "no refreshable grants".
+	noRefresh := false
 	req2, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
-		Pairs: []credservice.PairInput{{Permission: "github:read", Target: "acme/infra"}},
+		Pairs:   []credservice.PairInput{{Permission: "github:read", Target: "acme/infra"}},
+		Refresh: &noRefresh,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.StartApproval(ctx, req2.RequestID, "https://ui.example.internal/callback", "approver-1", nil); err != nil {
-		t.Fatal(err)
-	}
-	oidc.mu.Lock()
-	st2 := oidc.lastState
-	oidc.mu.Unlock()
-	if _, err := svc.CompleteApproval(ctx, st2, "code-2", "", ""); err != nil {
+	if _, err := svc.ApproveRequest(ctx, req2.RequestID, "approver-1", nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -443,11 +332,8 @@ func TestMCP_NilLoggerUpstreamErrorRedactionAndDisconnectCancel(t *testing.T) {
 		t.Fatalf("expected refresh_access tool error")
 	}
 	refMsg := refRes.Content[0].(*mcp.TextContent).Text
-	if refMsg != "refresh_failed" {
-		t.Fatalf("refresh_access error = %q, want %q", refMsg, "refresh_failed")
-	}
-	if strings.Contains(refMsg, "internal-pocketid.secret") {
-		t.Fatalf("upstream URL leaked in MCP error: %q", refMsg)
+	if refMsg != "no refreshable grants" {
+		t.Fatalf("refresh_access error = %q, want %q", refMsg, "no refreshable grants")
 	}
 
 	// 3. Disconnecting HTTP client cancels long-polling access_status promptly.
@@ -508,7 +394,7 @@ func (panickingService) Capabilities(context.Context, string) (*credservice.Capa
 func TestMCP_BodyCap_NoSDKLifecycleNoise_AndToolPanicContainment(t *testing.T) {
 	var logBuf bytes.Buffer
 	log := auditlog.New(&logBuf, 50)
-	svc, err := credservice.NewUnlocked(sampleConfig(), &fakeOIDC{}, log)
+	svc, err := credservice.NewUnlocked(sampleConfig(), log)
 	if err != nil {
 		t.Fatal(err)
 	}

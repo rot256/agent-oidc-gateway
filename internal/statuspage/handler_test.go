@@ -3,8 +3,12 @@ package statuspage
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -16,63 +20,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
+
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/pocketid"
+	"github.com/rot256/agent-oidc-gateway/internal/idp"
 )
-
-type stubOIDC struct {
-	mu            sync.Mutex
-	lastState     string
-	lastChallenge string
-}
-
-func (s *stubOIDC) PushAuthorizationRequest(_ context.Context, in pocketid.PARInput) (*pocketid.PARResponse, error) {
-	s.mu.Lock()
-	s.lastState = in.State
-	s.lastChallenge = in.CodeChallenge
-	s.mu.Unlock()
-	return &pocketid.PARResponse{
-		RequestURI: "urn:ietf:params:oauth:request_uri:ui-par-1",
-		ExpiresIn:  60,
-	}, nil
-}
-
-func (s *stubOIDC) AuthorizeURL(requestURI string) string {
-	return "https://idp.example.com/authorize?client_id=gateway-gw1&request_uri=" + url.QueryEscape(requestURI)
-}
-
-func (s *stubOIDC) ExchangeCode(_ context.Context, in pocketid.ExchangeCodeInput) (*pocketid.TokenResponse, *pocketid.IntrospectionResult, error) {
-	s.mu.Lock()
-	expectedChallenge := s.lastChallenge
-	s.mu.Unlock()
-	sum := sha256.Sum256([]byte(in.CodeVerifier))
-	if base64.RawURLEncoding.EncodeToString(sum[:]) != expectedChallenge {
-		return nil, nil, errors.New("pkce mismatch")
-	}
-	return &pocketid.TokenResponse{
-		AccessToken:  "at-sp-secret-token",
-		RefreshToken: "rt-sp-secret-token",
-		ExpiresIn:    43200,
-	}, &pocketid.IntrospectionResult{
-		Active:    true,
-		ClientID:  "gateway-gw1",
-		Audiences: []string{"https://gateway.example.internal"},
-		Sub:       "approver-1",
-		Scopes:    in.ExpectedScopes,
-		ExpiresAt: time.Now().Add(12 * time.Hour),
-	}, nil
-}
-
-func (s *stubOIDC) Introspect(_ context.Context, _ string, scopes []string) (*pocketid.IntrospectionResult, error) {
-	return &pocketid.IntrospectionResult{Active: true, Scopes: scopes, ExpiresAt: time.Now().Add(time.Hour)}, nil
-}
-func (s *stubOIDC) RefreshTokenOnly(_ context.Context, _ string, _ []string) (*pocketid.TokenResponse, error) {
-	return &pocketid.TokenResponse{AccessToken: "at-2", RefreshToken: "rt-2"}, nil
-}
-func (s *stubOIDC) InvalidateToken(string) {}
 
 type stubUIAuth struct {
 	mu            sync.Mutex
@@ -85,34 +41,34 @@ type stubUIAuth struct {
 	failExchange  bool
 }
 
-func (u *stubUIAuth) LoginAuthorizeURL(redirectURI, state, nonce, codeChallenge string) string {
+func (u *stubUIAuth) LoginAuthorizeURL(_ context.Context, redirectURI, state, nonce, codeChallenge string) (string, error) {
 	u.mu.Lock()
 	u.lastState = state
 	u.lastNonce = nonce
 	u.lastChallenge = codeChallenge
 	u.lastRedirect = redirectURI
 	u.mu.Unlock()
-	return "https://idp.example.com/authorize?client_id=gateway-gw1-ui&scope=openid&state=" + url.QueryEscape(state)
+	return "https://idp.example.com/authorize?client_id=gateway-gw1&scope=openid&state=" + url.QueryEscape(state), nil
 }
 
-func (u *stubUIAuth) ExchangeAndVerifyUser(_ context.Context, code, redirectURI, codeVerifier, expectedNonce string) (pocketid.UIUser, error) {
+func (u *stubUIAuth) ExchangeAndVerifyUser(_ context.Context, code, redirectURI, codeVerifier, expectedNonce string) (idp.User, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.failExchange || code == "" {
-		return pocketid.UIUser{}, pocketid.ErrIDTokenInvalid
+		return idp.User{}, idp.ErrIDTokenInvalid
 	}
 	if redirectURI != u.lastRedirect || expectedNonce != u.lastNonce {
-		return pocketid.UIUser{}, pocketid.ErrIDTokenInvalid
+		return idp.User{}, idp.ErrIDTokenInvalid
 	}
 	sum := sha256.Sum256([]byte(codeVerifier))
 	if base64.RawURLEncoding.EncodeToString(sum[:]) != u.lastChallenge {
-		return pocketid.UIUser{}, pocketid.ErrIDTokenInvalid
+		return idp.User{}, idp.ErrIDTokenInvalid
 	}
 	sub := u.sub
 	if sub == "" {
 		sub = "approver-1"
 	}
-	return pocketid.UIUser{Sub: sub, Groups: append([]string(nil), u.groups...)}, nil
+	return idp.User{Sub: sub, Username: sub, Groups: append([]string(nil), u.groups...)}, nil
 }
 
 func extractCSRF(t *testing.T, htmlBody string) string {
@@ -221,15 +177,13 @@ func testStatusConfig() *config.Config {
 	return &config.Config{
 		Instance: "gw1",
 		StatusPage: config.StatusPageConfig{
-			Addr:       "127.0.0.1:8444",
-			Cert:       "/tmp/status.crt",
-			Key:        "/tmp/status.key",
-			BaseURL:    "https://ui.example.internal",
-			UIClientID: "gateway-gw1-ui",
+			Addr:    "127.0.0.1:8444",
+			Cert:    "/tmp/status.crt",
+			Key:     "/tmp/status.key",
+			BaseURL: "https://ui.example.internal",
 		},
-		PocketID: config.PocketIDConfig{
+		IDP: config.IDPConfig{
 			Issuer:       "https://idp.example.com",
-			API:          "https://gateway.example.internal",
 			ClientID:     "gateway-gw1",
 			ClientSecret: "do-not-leak-client-secret",
 			ApproverSub:  "approver-1",
@@ -262,11 +216,10 @@ func testStatusConfig() *config.Config {
 }
 
 func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
-	oidc := &stubOIDC{}
 	uiAuth := &stubUIAuth{}
 	log := auditlog.New(&bytes.Buffer{}, 50)
 	cfg := testStatusConfig()
-	svc, err := credservice.NewUnlocked(cfg, oidc, log)
+	svc, err := credservice.NewUnlocked(cfg, log)
 	if err != nil {
 		t.Fatalf("NewUnlocked: %v", err)
 	}
@@ -315,7 +268,7 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 		t.Fatalf("unauthenticated POST /revoke/all = %d, want 401", r.StatusCode)
 	}
 
-	// 2. Sign in via Pocket ID public PKCE flow.
+	// 2. Sign in via OIDC PKCE flow.
 	cookie := signIn(t, client, ts.URL, uiAuth)
 
 	doGet := func(path string) (*http.Response, string) {
@@ -354,7 +307,7 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 		t.Errorf("sessions page must never list pending requests")
 	}
 
-	// 4. Approve page renders mockup (button reads "Approve") and starts PAR on POST.
+	// 4. Approve page renders mockup (button reads "Approve") and approves directly on POST.
 	resp, apHTML := doGet("/approve/" + res.RequestID)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /approve = %d, want 200", resp.StatusCode)
@@ -376,18 +329,15 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("continue with bad Origin = %d, want 403", resp.StatusCode)
 	}
-	resp, _ = doPost("/approve/"+res.RequestID+"/continue", url.Values{"csrf_token": {apCSRF}}, ts.URL)
-	if resp.StatusCode != http.StatusSeeOther || !strings.HasPrefix(resp.Header.Get("Location"), "https://idp.example.com/authorize?") {
-		t.Fatalf("continue failed: status=%d loc=%q", resp.StatusCode, resp.Header.Get("Location"))
+	resp, doneHTML := doPost("/approve/"+res.RequestID+"/continue", url.Values{"csrf_token": {apCSRF}}, ts.URL)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(doneHTML, `<span class="ap-exp">approved</span>`) {
+		t.Fatalf("continue failed: status=%d body=%s", resp.StatusCode, doneHTML)
 	}
 
-	// 5. Approval /callback completes approval.
-	oidc.mu.Lock()
-	state := oidc.lastState
-	oidc.mu.Unlock()
-	resp, cbHTML := doGet("/callback?state=" + url.QueryEscape(state) + "&code=auth-code-ok")
-	if resp.StatusCode != http.StatusOK || !strings.Contains(cbHTML, "Approved") {
-		t.Fatalf("callback failed: status=%d body=%s", resp.StatusCode, cbHTML)
+	// 5. Old /callback route is gone (404 when authenticated).
+	respCB, _ := doGet("/callback?state=any&code=any")
+	if respCB.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET /callback = %d, want 404 (approval callback removed)", respCB.StatusCode)
 	}
 
 	// 6. Log page escapes agent strings and never renders them as links.
@@ -402,7 +352,7 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 
 	// 7. Sessions page shows live grant without secrets and enforces POST+CSRF+Origin on revokes.
 	resp, sessHTML = doGet("/")
-	for _, secret := range []string{cfg.PocketID.ClientSecret, cfg.GitHub.Token, cfg.Secrets["openai"].Value, res.SessionKey, "at-sp-secret-token"} {
+	for _, secret := range []string{cfg.IDP.ClientSecret, cfg.GitHub.Token, cfg.Secrets["openai"].Value, res.SessionKey} {
 		if strings.Contains(sessHTML, secret) {
 			t.Errorf("secret %q leaked into sessions page", secret)
 		}
@@ -499,14 +449,11 @@ func (m *mockLockableService) Authorize(context.Context, string, grants.Pair) (*
 func (m *mockLockableService) ApprovePageView(context.Context, string) (*credservice.ApprovePageView, error) {
 	return nil, credservice.ErrLocked
 }
-func (m *mockLockableService) StartApproval(context.Context, string, string, string, []string) (string, error) {
-	return "", credservice.ErrLocked
+func (m *mockLockableService) ApproveRequest(context.Context, string, string, []string) (*credservice.ApproveRequestResult, error) {
+	return nil, credservice.ErrLocked
 }
 func (m *mockLockableService) DeclineRequest(context.Context, string, string, []string) error {
 	return credservice.ErrLocked
-}
-func (m *mockLockableService) CompleteApproval(context.Context, string, string, string, string) (*credservice.CompleteApprovalResult, error) {
-	return nil, credservice.ErrInvalidState
 }
 func (m *mockLockableService) RevokeGrant(context.Context, string, string, string) error { return nil }
 func (m *mockLockableService) RevokeSession(context.Context, string, string) error       { return nil }
@@ -636,11 +583,10 @@ func TestSanitizeNextPath_RejectsOpenRedirects(t *testing.T) {
 	}
 }
 
-func TestCSRFBindingCallbackWithoutCookieAndAuthFailures(t *testing.T) {
-	oidc := &stubOIDC{}
+func TestCSRFBindingAndLoginStateReplayProtection(t *testing.T) {
 	uiAuth := &stubUIAuth{}
 	log := auditlog.New(&bytes.Buffer{}, 50)
-	svc, err := credservice.NewUnlocked(testStatusConfig(), oidc, log)
+	svc, err := credservice.NewUnlocked(testStatusConfig(), log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -714,33 +660,7 @@ func TestCSRFBindingCallbackWithoutCookieAndAuthFailures(t *testing.T) {
 		t.Errorf("replayed Session A CSRF = %d, want 403", code)
 	}
 
-	// 4. GET /callback works WITHOUT any UI session cookie when state is valid,
-	// and rejects bad/missing state.
-	respBadCB, _ := client.Get(ts.URL + "/callback?state=bogus&code=abc")
-	respBadCB.Body.Close()
-	if respBadCB.StatusCode != http.StatusBadRequest {
-		t.Fatalf("GET /callback bogus state = %d, want 400", respBadCB.StatusCode)
-	}
-	accReq, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
-		Pairs: []credservice.PairInput{{Permission: "github:read", Target: "acme/infra"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.StartApproval(context.Background(), accReq.RequestID, ts.URL+"/callback", "approver-1", nil); err != nil {
-		t.Fatal(err)
-	}
-	oidc.mu.Lock()
-	cbState := oidc.lastState
-	oidc.mu.Unlock()
-	respCB, _ := client.Get(ts.URL + "/callback?state=" + url.QueryEscape(cbState) + "&code=ok-code")
-	cbBytes, _ := io.ReadAll(respCB.Body)
-	respCB.Body.Close()
-	if respCB.StatusCode != http.StatusOK || !strings.Contains(string(cbBytes), "Approved") {
-		t.Fatalf("cookie-less /callback failed: status=%d body=%s", respCB.StatusCode, string(cbBytes))
-	}
-
-	// 5. Login callback is bound to the initiating browser's transaction cookie,
+	// 4. Login callback is bound to the initiating browser's transaction cookie,
 	// reusing state fails, and unauthorized stranger gets 403 with NO cookie.
 	uiAuth.mu.Lock()
 	usedLoginState := uiAuth.lastState
@@ -848,10 +768,9 @@ func TestApproverRoleRestrictionsAndDisallowedRows(t *testing.T) {
 		"github:read": {Subjects: []string{"owner-1", "reviewer-2"}},
 	}
 
-	oidc := &stubOIDC{}
 	uiAuth := &stubUIAuth{sub: "reviewer-2"}
 	log := auditlog.New(&bytes.Buffer{}, 50)
-	svc, err := credservice.NewUnlocked(cfg, oidc, log)
+	svc, err := credservice.NewUnlocked(cfg, log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -961,7 +880,7 @@ func TestApproverRoleRestrictionsAndDisallowedRows(t *testing.T) {
 		t.Fatalf("disallowed decline altered request status: status=%v err=%v", stAfter, err)
 	}
 
-	// 3. Allowed-only request renders enabled Approve button and starts PAR.
+	// 3. Allowed-only request renders enabled Approve button and approves directly.
 	okReq, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
 		SessionKey: mixedReq.SessionKey,
 		Pairs:      []credservice.PairInput{{Permission: "github:read", Target: "acme/infra"}},
@@ -985,9 +904,17 @@ func TestApproverRoleRestrictionsAndDisallowedRows(t *testing.T) {
 	reqOkCont.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	reqOkCont.Header.Set("Origin", ts.URL)
 	respOkCont, _ := client.Do(reqOkCont)
+	okContBody, _ := io.ReadAll(respOkCont.Body)
 	respOkCont.Body.Close()
-	if respOkCont.StatusCode != http.StatusSeeOther {
-		t.Fatalf("allowed approver POST /continue = %d, want 303", respOkCont.StatusCode)
+	if respOkCont.StatusCode != http.StatusOK || !strings.Contains(string(okContBody), `<span class="ap-exp">approved</span>`) {
+		t.Fatalf("allowed approver POST /continue = %d body=%s, want 200 approved", respOkCont.StatusCode, string(okContBody))
+	}
+	stOK, err := svc.AccessStatus(context.Background(), credservice.AccessStatusInput{
+		SessionKey: mixedReq.SessionKey,
+		RequestID:  okReq.RequestID,
+	})
+	if err != nil || stOK.Status != credservice.RequestApproved {
+		t.Fatalf("expected RequestApproved after direct POST /continue, got st=%+v err=%v", stOK, err)
 	}
 }
 
@@ -1029,23 +956,25 @@ func TestUnlockEmptyPassphrase_InvalidCallbackNoSnapshot_LogHidesPending(t *test
 		t.Fatalf("unexpected unlock input: %+v", mockSvc.lastUnlockInput)
 	}
 
-	// 2. Invalid /callback (missing or bogus state) MUST NOT call StatusSnapshot (#16).
+	// 2. Removed /callback route returns 404 when authenticated without touching StatusSnapshot.
 	mockSvc.statusSnapshotCalls = 0
 	for _, path := range []string{"/callback", "/callback?state=bogus&code=abc"} {
-		respCB, _ := client.Get(tsMock.URL + path)
+		reqCB, _ := http.NewRequest(http.MethodGet, tsMock.URL+path, nil)
+		reqCB.AddCookie(cookie)
+		respCB, _ := client.Do(reqCB)
 		respCB.Body.Close()
-		if respCB.StatusCode != http.StatusBadRequest {
-			t.Fatalf("GET %s = %d, want 400", path, respCB.StatusCode)
+		if respCB.StatusCode != http.StatusNotFound {
+			t.Fatalf("GET %s = %d, want 404", path, respCB.StatusCode)
 		}
 	}
 	if mockSvc.statusSnapshotCalls != 0 {
-		t.Fatalf("invalid /callback called StatusSnapshot %d times, want 0", mockSvc.statusSnapshotCalls)
+		t.Fatalf("removed /callback called StatusSnapshot %d times, want 0", mockSvc.statusSnapshotCalls)
 	}
 
 	// 3. Pending request details are present in off-host audit log, NOT on browser /log (#17).
 	var offHostLog bytes.Buffer
 	log := auditlog.New(&offHostLog, 50)
-	svc, err := credservice.NewUnlocked(testStatusConfig(), &stubOIDC{}, log)
+	svc, err := credservice.NewUnlocked(testStatusConfig(), log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1113,4 +1042,248 @@ func TestUnlockEmptyPassphrase_InvalidCallbackNoSnapshot_LogHidesPending(t *test
 	}
 	// Owner can still complete full sign-in immediately afterwards.
 	_ = signIn(t, client, tsLive.URL, uiAuth2)
+}
+
+func TestEndToEndHTTPOIDCProviderLoginGroupsAndApproval(t *testing.T) {
+	privKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: privKey}, &jose.SignerOptions{
+		ExtraHeaders: map[jose.HeaderKey]any{jose.HeaderKey("kid"): "k1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubJWK := jose.JSONWebKey{Key: &privKey.PublicKey, KeyID: "k1", Algorithm: string(jose.ES256), Use: "sig"}
+
+	var (
+		mu        sync.Mutex
+		nextSub   = "ops-user-1"
+		nextGrps  = []string{"ops"}
+		lastNonce string
+		lastChal  string
+		issuerURL string
+	)
+	idpSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer":                           issuerURL,
+				"authorization_endpoint":           issuerURL + "/authorize",
+				"token_endpoint":                   issuerURL + "/token",
+				"jwks_uri":                         issuerURL + "/jwks",
+				"code_challenge_methods_supported": []string{"S256"},
+			})
+		case "/jwks":
+			_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{pubJWK}})
+		case "/token":
+			_ = r.ParseForm()
+			mu.Lock()
+			chal := lastChal
+			nonce := lastNonce
+			sub := nextSub
+			grps := append([]string(nil), nextGrps...)
+			mu.Unlock()
+			sum := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
+			if base64.RawURLEncoding.EncodeToString(sum[:]) != chal {
+				http.Error(w, "pkce_mismatch", http.StatusBadRequest)
+				return
+			}
+			now := time.Now().UTC()
+			tok, err := jwt.Signed(signer).Claims(map[string]any{
+				"iss":    issuerURL,
+				"sub":    sub,
+				"aud":    "gateway-gw1",
+				"exp":    now.Add(10 * time.Minute).Unix(),
+				"iat":    now.Unix(),
+				"nonce":  nonce,
+				"groups": grps,
+			}).Serialize()
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "unused-opaque",
+				"token_type":   "Bearer",
+				"id_token":     tok,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer idpSrv.Close()
+	issuerURL = idpSrv.URL
+
+	cfg := testStatusConfig()
+	cfg.IDP = config.IDPConfig{
+		Issuer:      issuerURL,
+		ClientID:    "gateway-gw1",
+		GroupsClaim: "groups",
+	}
+	cfg.UI = config.UIConfig{Owners: []string{"owner-1"}}
+	cfg.Approvals = map[string]*config.ApprovalPolicy{
+		"github:read": {Group: "ops"},
+	}
+
+	oidcClient, err := idp.NewClient(idp.Config{
+		Issuer:      issuerURL,
+		ClientID:    "gateway-gw1",
+		GroupsClaim: "groups",
+		HTTPClient:  idpSrv.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := oidcClient.CheckCapabilities(context.Background()); err != nil {
+		t.Fatalf("CheckCapabilities: %v", err)
+	}
+
+	svc, err := credservice.NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	ts := httptest.NewServer(NewHandler(svc, oidcClient, auditlog.New(&bytes.Buffer{}, 50), "gw1"))
+	defer ts.Close()
+	httpClient := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+
+	// Sign in through the real httptest OIDC provider.
+	respLogin, err := httpClient.Get(ts.URL + "/login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginBody, _ := io.ReadAll(respLogin.Body)
+	respLogin.Body.Close()
+	loginCSRF := extractCSRF(t, string(loginBody))
+	var loginCSRFCookie *http.Cookie
+	for _, c := range respLogin.Cookies() {
+		if c.Name == loginCSRFCookieName {
+			loginCSRFCookie = c
+		}
+	}
+
+	reqStart, _ := http.NewRequest(http.MethodPost, ts.URL+"/login", strings.NewReader(url.Values{"csrf_token": {loginCSRF}}.Encode()))
+	reqStart.AddCookie(loginCSRFCookie)
+	reqStart.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqStart.Header.Set("Origin", ts.URL)
+	respStart, err := httpClient.Do(reqStart)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respStart.Body.Close()
+	if respStart.StatusCode != http.StatusSeeOther {
+		t.Fatalf("POST /login = %d, want 303", respStart.StatusCode)
+	}
+	authLoc, err := url.Parse(respStart.Header.Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := authLoc.Query()
+	if q.Get("code_challenge_method") != "S256" || q.Get("state") == "" || q.Get("nonce") == "" {
+		t.Fatalf("authorize redirect missing PKCE/state/nonce: %v", authLoc)
+	}
+	mu.Lock()
+	lastNonce = q.Get("nonce")
+	lastChal = q.Get("code_challenge")
+	mu.Unlock()
+	var txCookie *http.Cookie
+	for _, c := range respStart.Cookies() {
+		if c.Name == loginTxCookieName {
+			txCookie = c
+		}
+	}
+
+	reqCB, _ := http.NewRequest(http.MethodGet, ts.URL+"/login/callback?state="+url.QueryEscape(q.Get("state"))+"&code=oidc-code-1", nil)
+	reqCB.AddCookie(txCookie)
+	respCB, err := httpClient.Do(reqCB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respCB.Body.Close()
+	if respCB.StatusCode != http.StatusSeeOther {
+		t.Fatalf("GET /login/callback = %d, want 303", respCB.StatusCode)
+	}
+	var sessCookie *http.Cookie
+	for _, c := range respCB.Cookies() {
+		if c.Name == sessionCookieName {
+			sessCookie = c
+		}
+	}
+	if sessCookie == nil {
+		t.Fatalf("missing session cookie after OIDC login")
+	}
+
+	// Replaying the same login callback state MUST fail.
+	reqReplay, _ := http.NewRequest(http.MethodGet, ts.URL+"/login/callback?state="+url.QueryEscape(q.Get("state"))+"&code=oidc-code-1", nil)
+	reqReplay.AddCookie(txCookie)
+	respReplay, _ := httpClient.Do(reqReplay)
+	respReplay.Body.Close()
+	if respReplay.StatusCode != http.StatusBadRequest {
+		t.Fatalf("replayed OIDC login callback = %d, want 400", respReplay.StatusCode)
+	}
+
+	// Group member "ops" can approve github:read directly without another IdP redirect.
+	readReq, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
+		Pairs: []credservice.PairInput{{Permission: "github:read", Target: "acme/infra"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqPage, _ := http.NewRequest(http.MethodGet, ts.URL+"/approve/"+readReq.RequestID, nil)
+	reqPage.AddCookie(sessCookie)
+	respPage, _ := httpClient.Do(reqPage)
+	pageBytes, _ := io.ReadAll(respPage.Body)
+	respPage.Body.Close()
+	apCSRF := extractCSRF(t, string(pageBytes))
+
+	reqApprove, _ := http.NewRequest(http.MethodPost, ts.URL+"/approve/"+readReq.RequestID+"/continue",
+		strings.NewReader(url.Values{"csrf_token": {apCSRF}}.Encode()))
+	reqApprove.AddCookie(sessCookie)
+	reqApprove.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqApprove.Header.Set("Origin", ts.URL)
+	respApprove, _ := httpClient.Do(reqApprove)
+	approveBody, _ := io.ReadAll(respApprove.Body)
+	respApprove.Body.Close()
+	if respApprove.StatusCode != http.StatusOK || !strings.Contains(string(approveBody), `<span class="ap-exp">approved</span>`) {
+		t.Fatalf("group approver POST /continue = %d body=%s", respApprove.StatusCode, string(approveBody))
+	}
+	st, err := svc.AccessStatus(context.Background(), credservice.AccessStatusInput{
+		SessionKey: readReq.SessionKey,
+		RequestID:  readReq.RequestID,
+	})
+	if err != nil || st.Status != credservice.RequestApproved {
+		t.Fatalf("expected RequestApproved via ops group membership, got st=%+v err=%v", st, err)
+	}
+
+	// Same user is NOT allowed to approve github:write (wrong approver).
+	writeReq, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
+		SessionKey: readReq.SessionKey,
+		Pairs:      []credservice.PairInput{{Permission: "github:write", Target: "acme/infra"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqWPage, _ := http.NewRequest(http.MethodGet, ts.URL+"/approve/"+writeReq.RequestID, nil)
+	reqWPage.AddCookie(sessCookie)
+	respWPage, _ := httpClient.Do(reqWPage)
+	wPageBytes, _ := io.ReadAll(respWPage.Body)
+	respWPage.Body.Close()
+	wCSRF := extractCSRF(t, string(wPageBytes))
+
+	reqWApprove, _ := http.NewRequest(http.MethodPost, ts.URL+"/approve/"+writeReq.RequestID+"/continue",
+		strings.NewReader(url.Values{"csrf_token": {wCSRF}}.Encode()))
+	reqWApprove.AddCookie(sessCookie)
+	reqWApprove.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqWApprove.Header.Set("Origin", ts.URL)
+	respWApprove, _ := httpClient.Do(reqWApprove)
+	respWApprove.Body.Close()
+	if respWApprove.StatusCode != http.StatusForbidden {
+		t.Fatalf("wrong approver POST /continue = %d, want 403", respWApprove.StatusCode)
+	}
 }

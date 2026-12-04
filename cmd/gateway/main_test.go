@@ -9,10 +9,12 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"math/big"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -130,7 +132,29 @@ func (ca *testCA) issueLeaf(t *testing.T, dnsName string) (certPEM, keyPEM []byt
 		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
 }
 
-func makeGatewayFixture(t *testing.T, groups [][]string, threshold int, symPass map[string]string) (encYAML []byte, caPEM []byte) {
+func newTestOIDCDiscoveryServer(t *testing.T, codeChallengeMethods []string) *httptest.Server {
+	t.Helper()
+	var issuer string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/.well-known/openid-configuration" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"issuer":                           issuer,
+			"authorization_endpoint":           issuer + "/authorize",
+			"token_endpoint":                   issuer + "/token",
+			"jwks_uri":                         issuer + "/jwks",
+			"code_challenge_methods_supported": codeChallengeMethods,
+		})
+	}))
+	issuer = srv.URL
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func makeGatewayFixture(t *testing.T, issuerURL string, groups [][]string, threshold int, symPass map[string]string) (encYAML []byte, caPEM []byte) {
 	t.Helper()
 	dir := t.TempDir()
 
@@ -176,10 +200,8 @@ status_page:
   cert: %s
   key: %s
   base_url: https://status.internal
-  ui_client_id: gateway-gw1-ui
-pocketid:
-  issuer: https://idp.example.com
-  api: https://gateway.example.internal
+idp:
+  issuer: %s
   client_id: gateway-gw1
   client_secret: test-client-secret
   approver_sub: approver-1
@@ -199,7 +221,7 @@ signing:
     %s
 limits:
   mirror_disk: 50GiB
-`, agentCertPath, agentKeyPath, statusCertPath, statusKeyPath, sshIndent, sshIndent))
+`, agentCertPath, agentKeyPath, statusCertPath, statusKeyPath, issuerURL, sshIndent, sshIndent))
 
 	store := sopsyaml.NewStore(&sopsconfig.YAMLStoreConfig{})
 	branches, err := store.LoadPlainFile(plainYAML)
@@ -276,13 +298,15 @@ func TestGatewayStartup_UnlockedEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	encYAML, caPEM := makeGatewayFixture(t, [][]string{{ageID.Recipient().String()}}, 0, nil)
+	idpSrv := newTestOIDCDiscoveryServer(t, []string{"S256"})
+	encYAML, caPEM := makeGatewayFixture(t, idpSrv.URL, [][]string{{ageID.Recipient().String()}}, 0, nil)
 
 	gw, err := startGateway(gatewayOptions{
 		rawYAML:           encYAML,
 		allowedTypes:      []string{"age"},
 		allowedRecipients: []string{ageID.Recipient().String()},
 		ageKeyFiles:       []string{keyPath},
+		oidcHTTPClient:    idpSrv.Client(),
 		log:               auditlog.New(&bytes.Buffer{}, 50),
 	})
 	if err != nil {
@@ -325,12 +349,14 @@ func TestGatewayStartup_LockedThenUnlockEndToEnd(t *testing.T) {
 	symRecip := testSymRecipient
 	const passphrase = "gateway-unlock-passphrase"
 
-	encYAML, caPEM := makeGatewayFixture(t, [][]string{{symRecip}}, 0, map[string]string{symRecip: passphrase})
+	idpSrv := newTestOIDCDiscoveryServer(t, []string{"S256"})
+	encYAML, caPEM := makeGatewayFixture(t, idpSrv.URL, [][]string{{symRecip}}, 0, map[string]string{symRecip: passphrase})
 
 	gw, err := startGateway(gatewayOptions{
 		rawYAML:           encYAML,
 		allowedTypes:      []string{"age"},
 		allowedRecipients: []string{symRecip},
+		oidcHTTPClient:    idpSrv.Client(),
 		log:               auditlog.New(&bytes.Buffer{}, 50),
 	})
 	if err != nil {
@@ -390,12 +416,14 @@ func TestGatewayStartup_LockedThenUnlockEndToEnd(t *testing.T) {
 
 func TestGatewayStartup_EmptyPassphraseUnlockEndToEnd(t *testing.T) {
 	symRecip := testSymRecipient
-	encYAML, caPEM := makeGatewayFixture(t, [][]string{{symRecip}}, 0, map[string]string{symRecip: ""})
+	idpSrv := newTestOIDCDiscoveryServer(t, []string{"S256"})
+	encYAML, caPEM := makeGatewayFixture(t, idpSrv.URL, [][]string{{symRecip}}, 0, map[string]string{symRecip: ""})
 
 	gw, err := startGateway(gatewayOptions{
 		rawYAML:           encYAML,
 		allowedTypes:      []string{"age"},
 		allowedRecipients: []string{symRecip},
+		oidcHTTPClient:    idpSrv.Client(),
 		log:               auditlog.New(&bytes.Buffer{}, 50),
 	})
 	if err != nil {
@@ -480,6 +508,7 @@ func TestGatewayStartup_InlineEncryptedListenKeyAndNoKeyLeak(t *testing.T) {
 	sshIndent := strings.ReplaceAll(strings.TrimRight(string(pem.EncodeToMemory(sshBlock)), "\n"), "\n", "\n    ")
 	agentKeyIndent := strings.ReplaceAll(strings.TrimRight(string(agentKey), "\n"), "\n", "\n    ")
 
+	idpSrv := newTestOIDCDiscoveryServer(t, []string{"S256"})
 	plainYAML := []byte(fmt.Sprintf(`instance: gw1
 listen:
   addr: 127.0.0.1:0
@@ -491,10 +520,8 @@ status_page:
   cert: %s
   key: %s
   base_url: https://status.internal
-  ui_client_id: gateway-gw1-ui
-pocketid:
-  issuer: https://idp.example.com
-  api: https://gateway.example.internal
+idp:
+  issuer: %s
   client_id: gateway-gw1
   client_secret: test-client-secret
   approver_sub: approver-1
@@ -514,7 +541,7 @@ signing:
     %s
 limits:
   mirror_disk: 50GiB
-`, agentCertPath, agentKeyIndent, statusCertPath, statusKeyPath, sshIndent, sshIndent))
+`, agentCertPath, agentKeyIndent, statusCertPath, statusKeyPath, idpSrv.URL, sshIndent, sshIndent))
 
 	store := sopsyaml.NewStore(&sopsconfig.YAMLStoreConfig{})
 	branches, err := store.LoadPlainFile(plainYAML)
@@ -562,6 +589,7 @@ limits:
 		statusAddrOverride: "127.0.0.1:0",
 		statusCertOverride: statusCertPath,
 		statusKeyOverride:  statusKeyPath,
+		oidcHTTPClient:     idpSrv.Client(),
 		log:                auditlog.New(&bytes.Buffer{}, 50),
 	})
 	if err != nil {
@@ -602,6 +630,7 @@ limits:
 		statusAddrOverride: "127.0.0.1:0",
 		statusCertOverride: statusCertPath,
 		statusKeyOverride:  badPEM,
+		oidcHTTPClient:     idpSrv.Client(),
 		log:                auditlog.New(&bytes.Buffer{}, 50),
 	})
 	if err == nil {
@@ -614,13 +643,15 @@ limits:
 
 func TestGatewayStartup_ApproverSubOverrideHonoredWhileLocked(t *testing.T) {
 	symRecip := testSymRecipient
-	encYAML, _ := makeGatewayFixture(t, [][]string{{symRecip}}, 0, map[string]string{symRecip: "pw"})
+	idpSrv := newTestOIDCDiscoveryServer(t, []string{"S256"})
+	encYAML, _ := makeGatewayFixture(t, idpSrv.URL, [][]string{{symRecip}}, 0, map[string]string{symRecip: "pw"})
 
 	gw, err := startGateway(gatewayOptions{
 		rawYAML:             encYAML,
 		allowedTypes:        []string{"age"},
 		allowedRecipients:   []string{symRecip},
 		approverSubOverride: "pinned-owner",
+		oidcHTTPClient:      idpSrv.Client(),
 		log:                 auditlog.New(&bytes.Buffer{}, 50),
 	})
 	if err != nil {
@@ -640,5 +671,31 @@ func TestGatewayStartup_ApproverSubOverrideHonoredWhileLocked(t *testing.T) {
 	}
 	if got := gw.svc.UserRole("approver-1", nil); got != credservice.RoleNone {
 		t.Fatalf("cleartext file subject approver-1 should not be owner when -approver-sub is set; got %v", got)
+	}
+}
+
+func TestGatewayStartup_FailsWhenOIDCLacksS256(t *testing.T) {
+	ageID, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(t.TempDir(), "instance.age")
+	if err := os.WriteFile(keyPath, []byte(ageID.String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	idpSrv := newTestOIDCDiscoveryServer(t, []string{"plain"})
+	encYAML, _ := makeGatewayFixture(t, idpSrv.URL, [][]string{{ageID.Recipient().String()}}, 0, nil)
+
+	_, err = startGateway(gatewayOptions{
+		rawYAML:           encYAML,
+		allowedTypes:      []string{"age"},
+		allowedRecipients: []string{ageID.Recipient().String()},
+		ageKeyFiles:       []string{keyPath},
+		oidcHTTPClient:    idpSrv.Client(),
+		log:               auditlog.New(&bytes.Buffer{}, 50),
+	})
+	if err == nil || !strings.Contains(err.Error(), "S256") {
+		t.Fatalf("expected startup failure mentioning S256, got %v", err)
 	}
 }

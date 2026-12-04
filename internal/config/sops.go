@@ -389,18 +389,23 @@ func DecryptAndLoad(encryptedYAML []byte, opts LoadOptions) (*Config, error) {
 // owner UI listener and the agent MCP listener and to authenticate UI login
 // with Pocket ID while the SOPS config is still locked (§10b, §12a).
 type BootstrapStatusPage struct {
-	Instance    string
-	ListenAddr  string
-	ListenCert  string
-	ListenKey   string
-	Addr        string
-	Cert        string
-	Key         string
-	BaseURL     string
-	UIClientID  string
-	Issuer      string
-	ApproverSub string
-	Owners      []string
+	Instance            string
+	ListenAddr          string
+	ListenCert          string
+	ListenKey           string
+	Addr                string
+	Cert                string
+	Key                 string
+	BaseURL             string
+	UIClientID          string
+	Issuer              string
+	ClientSecret        string
+	ApproverSub         string
+	GroupsClaim         string
+	GroupsScope         string
+	UsernameClaim       string
+	UsernameClaimUnique bool
+	Owners              []string
 }
 
 // ParseBootstrapStatusPage extracts the unencrypted listener and public Pocket
@@ -497,14 +502,26 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 	if err != nil {
 		return BootstrapStatusPage{}, err
 	}
-	if uiClientID == "" && instance != "" {
-		uiClientID = "gateway-" + instance + "-ui"
+	var issuer, idpClientID, clientSecret, approverSub, groupsClaim, groupsScope, usernameClaim string
+	var usernameClaimUnique bool
+	if idpNode := findMappingValue(root, "idp"); idpNode != nil && idpNode.Kind == yaml.MappingNode {
+		issuer, _ = getPlainFrom(idpNode, "idp.", "issuer", false)
+		idpClientID, _ = getPlainFrom(idpNode, "idp.", "client_id", false)
+		clientSecret, _ = getPlainFrom(idpNode, "idp.", "client_secret", false)
+		approverSub, _ = getPlainFrom(idpNode, "idp.", "approver_sub", false)
+		groupsClaim, _ = getPlainFrom(idpNode, "idp.", "groups_claim", false)
+		groupsScope, _ = getPlainFrom(idpNode, "idp.", "groups_scope", false)
+		usernameClaim, _ = getPlainFrom(idpNode, "idp.", "username_claim", false)
+		if uNode := findMappingValue(idpNode, "username_claim_unique"); uNode != nil && uNode.Kind == yaml.ScalarNode {
+			usernameClaimUnique = strings.EqualFold(strings.TrimSpace(uNode.Value), "true")
+		}
 	}
-
-	var issuer, approverSub string
-	if pidNode := findMappingValue(root, "pocketid"); pidNode != nil && pidNode.Kind == yaml.MappingNode {
-		issuer, _ = getPlainFrom(pidNode, "pocketid.", "issuer", false)
-		approverSub, _ = getPlainFrom(pidNode, "pocketid.", "approver_sub", false)
+	if uiClientID == "" {
+		if idpClientID != "" {
+			uiClientID = idpClientID
+		} else if instance != "" {
+			uiClientID = "gateway-" + instance + "-ui"
+		}
 	}
 
 	var owners []string
@@ -526,18 +543,23 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 	}
 
 	return BootstrapStatusPage{
-		Instance:    instance,
-		ListenAddr:  listenAddr,
-		ListenCert:  listenCert,
-		ListenKey:   listenKey,
-		Addr:        addr,
-		Cert:        certPath,
-		Key:         keyPath,
-		BaseURL:     baseURL,
-		UIClientID:  uiClientID,
-		Issuer:      issuer,
-		ApproverSub: approverSub,
-		Owners:      owners,
+		Instance:            instance,
+		ListenAddr:          listenAddr,
+		ListenCert:          listenCert,
+		ListenKey:           listenKey,
+		Addr:                addr,
+		Cert:                certPath,
+		Key:                 keyPath,
+		BaseURL:             baseURL,
+		UIClientID:          uiClientID,
+		Issuer:              issuer,
+		ClientSecret:        clientSecret,
+		ApproverSub:         approverSub,
+		GroupsClaim:         groupsClaim,
+		GroupsScope:         groupsScope,
+		UsernameClaim:       usernameClaim,
+		UsernameClaimUnique: usernameClaimUnique,
+		Owners:              owners,
 	}, nil
 }
 

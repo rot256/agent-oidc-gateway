@@ -1,7 +1,7 @@
 // Command gateway runs the Phase 1 credential gateway: in-memory credential
-// service, Pocket ID PAR/introspection/refresh client, MCP server over
-// streamable HTTP (TLS 1.3 + X25519MLKEM768), and the owner status page on its
-// dedicated HTTPS listener (§2, §3, §10b, §12a).
+// service, generic OIDC login client, MCP server over streamable HTTP
+// (TLS 1.3 + X25519MLKEM768), and the owner status page on its dedicated
+// HTTPS listener (§2, §3, §5.6, §10b, §12a).
 package main
 
 import (
@@ -20,8 +20,8 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/mcpserver"
-	"github.com/rot256/agent-oidc-gateway/internal/pocketid"
 	"github.com/rot256/agent-oidc-gateway/internal/statuspage"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
@@ -57,6 +57,7 @@ type gatewayOptions struct {
 
 	log               *auditlog.Logger
 	allowInsecureOIDC bool
+	oidcHTTPClient    *http.Client
 	managerOpts       []credservice.ManagerOption
 }
 
@@ -112,9 +113,9 @@ func main() {
 		statusAddrFlag  = flag.String("status-addr", "", "optional override for status_page.addr while locked")
 		statusCertFlag  = flag.String("status-cert", "", "optional override for status_page.cert while locked")
 		statusKeyFlag   = flag.String("status-key", "", "optional override for status_page.key while locked")
-		uiClientIDFlag  = flag.String("ui-client-id", "", "optional override for public Pocket ID UI login client_id")
-		issuerFlag      = flag.String("pocketid-issuer", "", "optional override for Pocket ID issuer URL while locked")
-		approverSubFlag = flag.String("approver-sub", "", "optional override for Pocket ID approver_sub while locked")
+		uiClientIDFlag  = flag.String("ui-client-id", "", "optional override for OIDC login client_id")
+		issuerFlag      = flag.String("idp-issuer", "", "optional override for OIDC issuer URL while locked")
+		approverSubFlag = flag.String("approver-sub", "", "optional override for bootstrap owner subject while locked")
 		uiAgeRecips     = flag.String("ui-age-recipients", "", "comma-separated age recipients permitted via pasted key on the unlock page")
 		ageKeyFiles     stringSliceFlag
 	)
@@ -259,7 +260,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 	}
 	if svc.IsLocked() && len(statusBS.Owners) == 0 {
 		_ = svc.Close()
-		return nil, errors.New("locked startup requires an owner subject (configure ui.owners, unencrypted pocketid.approver_sub, or -approver-sub)")
+		return nil, errors.New("locked startup requires an owner subject (configure ui.owners, unencrypted idp.approver_sub, or -approver-sub)")
 	}
 
 	// Fill any listener or UI login fields from the decrypted config if unlocked;
@@ -281,23 +282,47 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 			statusBS.UIClientID = cfg.EffectiveUIClientID()
 		}
 		if statusBS.Issuer == "" {
-			statusBS.Issuer = cfg.PocketID.Issuer
+			statusBS.Issuer = cfg.IDP.Issuer
+		}
+		if statusBS.ClientSecret == "" {
+			statusBS.ClientSecret = cfg.IDP.ClientSecret
 		}
 		if statusBS.ApproverSub == "" {
-			statusBS.ApproverSub = cfg.PocketID.ApproverSub
+			statusBS.ApproverSub = cfg.IDP.ApproverSub
+		}
+		if statusBS.GroupsClaim == "" {
+			statusBS.GroupsClaim = cfg.IDP.EffectiveGroupsClaim()
+		}
+		if statusBS.GroupsScope == "" {
+			statusBS.GroupsScope = cfg.IDP.GroupsScope
+		}
+		if statusBS.UsernameClaim == "" {
+			statusBS.UsernameClaim = cfg.IDP.EffectiveUsernameClaim()
+			statusBS.UsernameClaimUnique = cfg.IDP.UsernameClaimUnique
 		}
 	}
 
-	uiAuth, err := pocketid.NewUILoginClient(pocketid.UILoginConfig{
-		Issuer:            statusBS.Issuer,
-		ClientID:          statusBS.UIClientID,
-		ApproverSub:       statusBS.ApproverSub,
-		AllowAnySubject:   true,
-		AllowInsecureHTTP: opts.allowInsecureOIDC,
+	uiAuth, err := idp.NewClient(idp.Config{
+		Issuer:              statusBS.Issuer,
+		ClientID:            statusBS.UIClientID,
+		ClientSecret:        statusBS.ClientSecret,
+		GroupsClaim:         statusBS.GroupsClaim,
+		GroupsScope:         statusBS.GroupsScope,
+		UsernameClaim:       statusBS.UsernameClaim,
+		UsernameClaimUnique: statusBS.UsernameClaimUnique,
+		HTTPClient:          opts.oidcHTTPClient,
+		AllowInsecureHTTP:   opts.allowInsecureOIDC,
 	})
 	if err != nil {
 		_ = svc.Close()
 		return nil, fmt.Errorf("initialize owner UI login client: %w", err)
+	}
+	capCtx, cancelCap := context.WithTimeout(context.Background(), 15*time.Second)
+	capErr := uiAuth.CheckCapabilities(capCtx)
+	cancelCap()
+	if capErr != nil {
+		_ = svc.Close()
+		return nil, fmt.Errorf("verify identity provider capabilities: %w", capErr)
 	}
 
 	// Bind the owner UI HTTPS listener (external TLS cert outside SOPS, §10b).

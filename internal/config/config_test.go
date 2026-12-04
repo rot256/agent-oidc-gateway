@@ -136,11 +136,10 @@ status_page:
   addr: 100.64.0.10:8444
   cert: /etc/gateway/certs/ui.example.internal.crt
   key: /etc/gateway/certs/ui.example.internal.key
-pocketid:
+idp:
   issuer: https://idp.example.com
-  api: https://gateway.example.internal
   client_id: gateway-gw1
-  client_secret: test-pocketid-secret
+  client_secret: test-idp-secret
   approver_sub: 6f1c0000-0000-0000-0000-000000000001
 lifetimes:
   access: 12h
@@ -763,8 +762,8 @@ func TestEmptyPassphraseUnlockOwnerFallbackAndRepoCaseDuplicates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseStrict: %v", err)
 	}
-	if !cfg.IsConfiguredApprover(cfg.PocketID.ApproverSub, nil) {
-		t.Fatalf("default owner %q rejected by IsConfiguredApprover when no explicit approval lists exist", cfg.PocketID.ApproverSub)
+	if !cfg.IsConfiguredApprover(cfg.IDP.ApproverSub, nil) {
+		t.Fatalf("default owner %q rejected by IsConfiguredApprover when no explicit approval lists exist", cfg.IDP.ApproverSub)
 	}
 
 	// 2. Mixed-case github.repos key is canonicalized to lowercase; case-equivalent duplicates are rejected.
@@ -804,5 +803,36 @@ func TestEmptyPassphraseUnlockOwnerFallbackAndRepoCaseDuplicates(t *testing.T) {
 	submitEmpty.Unlock = UnlockInput{HasPassphrase: true, Passphrase: ""}
 	if _, err := DecryptAndLoad(encEmpty, submitEmpty); err != nil {
 		t.Fatalf("empty passphrase unlock failed: %v", err)
+	}
+}
+
+func TestIDPConfigValidation(t *testing.T) {
+	ghKey, _ := testSSHPrivateKeyPEM(t)
+	signKey, _ := testSSHPrivateKeyPEM(t)
+	plain := string(sampleConfigYAML(t, ghKey, signKey))
+
+	// Public client (no client_secret), path-based issuer, custom groups_claim and unique username_claim.
+	publicYAML := strings.Replace(plain,
+		"idp:\n  issuer: https://idp.example.com\n  client_id: gateway-gw1\n  client_secret: test-idp-secret\n  approver_sub: 6f1c0000-0000-0000-0000-000000000001",
+		"idp:\n  issuer: https://idp.example.com/realms/gateway\n  client_id: gateway-gw1\n  approver_sub: alice\n  groups_claim: roles\n  username_claim: preferred_username\n  username_claim_unique: true",
+		1,
+	)
+	cfg, err := ParseStrict([]byte(publicYAML))
+	if err != nil {
+		t.Fatalf("public idp config failed: %v", err)
+	}
+	if cfg.IDP.EffectiveGroupsClaim() != "roles" || cfg.IDP.EffectiveUsernameClaim() != "preferred_username" {
+		t.Fatalf("unexpected idp config: %+v", cfg.IDP)
+	}
+	for _, cs := range cfg.CredentialSummaries() {
+		if cs.Name == "idp_client_secret" {
+			t.Fatalf("public client should not report idp_client_secret")
+		}
+	}
+
+	// username_claim != sub without username_claim_unique: true is refused.
+	unsafeYAML := strings.Replace(publicYAML, "  username_claim_unique: true\n", "", 1)
+	if _, err := ParseStrict([]byte(unsafeYAML)); err == nil || !strings.Contains(err.Error(), "username_claim_unique") {
+		t.Fatalf("expected username_claim_unique error, got %v", err)
 	}
 }

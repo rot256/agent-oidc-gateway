@@ -23,7 +23,7 @@ type Config struct {
 	Listen     ListenConfig               `yaml:"listen"`
 	StatusPage StatusPageConfig           `yaml:"status_page"`
 	UI         UIConfig                   `yaml:"ui,omitempty"`
-	PocketID   PocketIDConfig             `yaml:"pocketid"`
+	IDP        IDPConfig                  `yaml:"idp"`
 	Lifetimes  LifetimesConfig            `yaml:"lifetimes"`
 	Approvals  map[string]*ApprovalPolicy `yaml:"approvals,omitempty"`
 	GitHub     GitHubConfig               `yaml:"github"`
@@ -162,17 +162,20 @@ func (s StatusPageConfig) EffectiveBaseURL() string {
 	return "https://" + strings.TrimSpace(s.Addr)
 }
 
-// EffectiveUIClientID returns status_page.ui_client_id, defaulting to
-// "gateway-<instance>-ui" when omitted (§10b).
+// EffectiveUIClientID returns status_page.ui_client_id if set, otherwise
+// idp.client_id (or "gateway-<instance>-ui" if both are empty) (§10b).
 func (c *Config) EffectiveUIClientID() string {
 	if strings.TrimSpace(c.StatusPage.UIClientID) != "" {
 		return strings.TrimSpace(c.StatusPage.UIClientID)
 	}
+	if strings.TrimSpace(c.IDP.ClientID) != "" {
+		return strings.TrimSpace(c.IDP.ClientID)
+	}
 	return "gateway-" + strings.TrimSpace(c.Instance) + "-ui"
 }
 
-// EffectiveOwners returns the Pocket ID subject IDs holding the owner role
-// (ui.owners if set, otherwise [pocketid.approver_sub]).
+// EffectiveOwners returns the subject IDs holding the owner role
+// (ui.owners if set, otherwise [idp.approver_sub]).
 func (c *Config) EffectiveOwners() []string {
 	if len(c.UI.Owners) > 0 {
 		out := make([]string, 0, len(c.UI.Owners))
@@ -185,7 +188,7 @@ func (c *Config) EffectiveOwners() []string {
 			return out
 		}
 	}
-	if sub := strings.TrimSpace(c.PocketID.ApproverSub); sub != "" {
+	if sub := strings.TrimSpace(c.IDP.ApproverSub); sub != "" {
 		return []string{sub}
 	}
 	return nil
@@ -264,13 +267,32 @@ func (c *Config) HasGroupApprovalPolicy() bool {
 	return false
 }
 
-// PocketIDConfig defines the Pocket ID OIDC provider settings (§5.5).
-type PocketIDConfig struct {
-	Issuer       string `yaml:"issuer"`
-	API          string `yaml:"api"`
-	ClientID     string `yaml:"client_id"`
-	ClientSecret string `yaml:"client_secret"`
-	ApproverSub  string `yaml:"approver_sub"`
+// IDPConfig defines the OpenID Connect login provider settings (§5.6).
+type IDPConfig struct {
+	Issuer              string `yaml:"issuer"`
+	ClientID            string `yaml:"client_id"`
+	ClientSecret        string `yaml:"client_secret,omitempty"`
+	ApproverSub         string `yaml:"approver_sub,omitempty"`
+	GroupsClaim         string `yaml:"groups_claim,omitempty"`
+	GroupsScope         string `yaml:"groups_scope,omitempty"`
+	UsernameClaim       string `yaml:"username_claim,omitempty"`
+	UsernameClaimUnique bool   `yaml:"username_claim_unique,omitempty"`
+}
+
+// EffectiveGroupsClaim returns idp.groups_claim, defaulting to "groups".
+func (c IDPConfig) EffectiveGroupsClaim() string {
+	if g := strings.TrimSpace(c.GroupsClaim); g != "" {
+		return g
+	}
+	return "groups"
+}
+
+// EffectiveUsernameClaim returns idp.username_claim, defaulting to "sub".
+func (c IDPConfig) EffectiveUsernameClaim() string {
+	if u := strings.TrimSpace(c.UsernameClaim); u != "" {
+		return u
+	}
+	return "sub"
 }
 
 // LifetimesConfig defines grant and session duration policy (§4, §5.3).
@@ -539,20 +561,17 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	if err := validateHTTPSOrigin("pocketid.issuer", c.PocketID.Issuer); err != nil {
+	if err := validateHTTPSURL("idp.issuer", c.IDP.Issuer); err != nil {
 		return err
 	}
-	if err := validateHTTPSOrigin("pocketid.api", c.PocketID.API); err != nil {
-		return err
+	if strings.TrimSpace(c.IDP.ClientID) == "" {
+		return errors.New("config: idp.client_id is required")
 	}
-	if strings.TrimSpace(c.PocketID.ClientID) == "" {
-		return errors.New("config: pocketid.client_id is required")
+	if len(c.EffectiveOwners()) == 0 {
+		return errors.New("config: idp.approver_sub or ui.owners is required")
 	}
-	if strings.TrimSpace(c.PocketID.ClientSecret) == "" {
-		return errors.New("config: pocketid.client_secret is required")
-	}
-	if strings.TrimSpace(c.PocketID.ApproverSub) == "" {
-		return errors.New("config: pocketid.approver_sub is required")
+	if c.IDP.EffectiveUsernameClaim() != "sub" && !c.IDP.UsernameClaimUnique {
+		return fmt.Errorf("config: idp.username_claim %q requires idp.username_claim_unique: true", c.IDP.EffectiveUsernameClaim())
 	}
 
 	if c.Lifetimes.Access.Std() <= 0 {
@@ -690,6 +709,20 @@ func validateHTTPSOrigin(field, raw string) error {
 	return nil
 }
 
+func validateHTTPSURL(field, raw string) error {
+	if strings.TrimSpace(raw) == "" {
+		return fmt.Errorf("config: %s is required", field)
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("config: %s invalid URL: %w", field, err)
+	}
+	if u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("config: %s must be an https://host[:port][/path] URL (got %q)", field, raw)
+	}
+	return nil
+}
+
 // CredentialSummary describes a configured credential without exposing any secret value,
 // prefix, or hash, for display on the owner status page (§10b).
 type CredentialSummary struct {
@@ -715,22 +748,25 @@ type BoxSummary struct {
 
 // CredentialSummaries returns non-secret metadata about loaded credentials for §10b.
 func (c *Config) CredentialSummaries() []CredentialSummary {
-	out := []CredentialSummary{
-		{Name: "pocketid_client_secret", Type: "oidc-client-secret", LoadedAt: c.LoadedAt},
-		{Name: "github_token", Type: "github-access-token", LoadedAt: c.LoadedAt},
-		{
+	var out []CredentialSummary
+	if strings.TrimSpace(c.IDP.ClientSecret) != "" {
+		out = append(out, CredentialSummary{Name: "idp_client_secret", Type: "oidc-client-secret", LoadedAt: c.LoadedAt})
+	}
+	out = append(out,
+		CredentialSummary{Name: "github_token", Type: "github-access-token", LoadedAt: c.LoadedAt},
+		CredentialSummary{
 			Name:        "github_ssh_key",
 			Type:        "ssh-private-key",
 			LoadedAt:    c.LoadedAt,
 			Fingerprint: sshKeyFingerprint(c.GitHub.SSHKey),
 		},
-		{
+		CredentialSummary{
 			Name:        "signing_key",
 			Type:        "ssh-signing-key",
 			LoadedAt:    c.LoadedAt,
 			Fingerprint: sshKeyFingerprint(c.Signing.Key),
 		},
-	}
+	)
 	for boxName, box := range c.Boxes {
 		for acct, acctCfg := range box.Accounts {
 			out = append(out, CredentialSummary{

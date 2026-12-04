@@ -30,7 +30,7 @@ const loginPageHTML = `<!DOCTYPE html>
         {{- if .Next}}
         <input type="hidden" name="next" value="{{.Next}}">
         {{- end}}
-        <button class="lg-btn" type="submit">Sign in with Pocket ID</button>
+        <button class="lg-btn" type="submit">Sign in</button>
       </form>
     </div>
   </div>
@@ -158,53 +158,6 @@ const approvePageHTML = `<!DOCTYPE html>
     {{- end}}
   </div>
   <div class="status"><span><span class="dot"></span>gateway-{{.View.Instance}}</span></div>
-</div>
-</body>
-</html>
-`
-
-const callbackPageHTML = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{.Title}}</title>
-  <link rel="stylesheet" href="/static/style.css">
-</head>
-<body>
-<div class="page">
-  <div class="bar">
-    <div class="logo"><i></i></div>
-    <span class="brand">Gateway</span>
-    {{- if .ShowOwnerNav}}
-    <nav class="nav"><a href="/">Sessions</a><a href="/log">Log</a></nav>
-    {{- end}}
-    <span class="host">{{.Host}}/callback</span>
-    {{- if .CSRFToken}}
-    <form class="inline-form" method="POST" action="/logout">
-      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-      <button class="out" type="submit">Log out</button>
-    </form>
-    {{- end}}
-  </div>
-  <div class="wrap ap">
-    <h1>{{.Title}}</h1>
-    {{- if .Error}}
-    <p class="err-msg">{{.Error}}</p>
-    {{- end}}
-    {{- if .Rows}}
-    <div class="card">
-      {{- range .Rows}}
-      <div class="ar">
-        <span class="ar-t"><span class="ar-n">{{.Target}}</span>{{- if .Private}} <span class="pill priv">private</span>{{- end}}</span>
-        <span class="ar-p">{{.PermLabel}}{{- if .Detail}} <span class="ar-b">{{.Detail}}</span>{{- end}}</span>
-        <span class="ar-l">{{.Lifetime}}</span>
-      </div>
-      {{- end}}
-    </div>
-    {{- end}}
-  </div>
-  <div class="status"><span><span class="dot"></span>gateway-{{.Instance}}</span></div>
 </div>
 </body>
 </html>

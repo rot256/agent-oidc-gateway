@@ -11,18 +11,13 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/pocketid"
 )
-
-// OIDCFactory creates an OIDCClient from a decrypted Config.
-type OIDCFactory func(cfg *config.Config) (OIDCClient, error)
 
 // ManagerOption customizes Manager construction (primarily for tests).
 type ManagerOption func(*managerOpts)
 
 type managerOpts struct {
 	now             func() time.Time
-	oidcFactory     OIDCFactory
 	onUnlock        func(*config.Config)
 	sweeperInterval time.Duration
 	terminalGrace   time.Duration
@@ -32,11 +27,6 @@ type managerOpts struct {
 // WithClock overrides the clock used by the credential service.
 func WithClock(now func() time.Time) ManagerOption {
 	return func(o *managerOpts) { o.now = now }
-}
-
-// WithOIDCFactory overrides Pocket ID client creation upon config load/unlock.
-func WithOIDCFactory(fn OIDCFactory) ManagerOption {
-	return func(o *managerOpts) { o.oidcFactory = fn }
 }
 
 // WithOnUnlock registers a callback invoked once when the gateway transitions
@@ -62,34 +52,6 @@ func WithBootstrapOwners(owners []string) ManagerOption {
 	return func(o *managerOpts) {
 		o.bootstrapOwners = append([]string(nil), owners...)
 	}
-}
-
-func defaultAllowApprover(cfg *config.Config) func(sub string, groups []string) bool {
-	hasGroupPolicy := cfg.HasGroupApprovalPolicy()
-	return func(sub string, groups []string) bool {
-		if sub == "" {
-			return false
-		}
-		if cfg.IsOwner(sub) || cfg.IsConfiguredApprover(sub, groups) {
-			return true
-		}
-		// Pocket ID v2.19.3 omits groups from introspection; when group-based
-		// approval policies exist, group membership is verified from the UI
-		// login ID token in CompleteApproval (with sub == flow.actorSub) and
-		// Authorize checks info.Sub == grant.approvedBy.
-		return hasGroupPolicy
-	}
-}
-
-func defaultOIDCFactory(cfg *config.Config) (OIDCClient, error) {
-	return pocketid.NewClient(pocketid.Config{
-		Issuer:        cfg.PocketID.Issuer,
-		API:           cfg.PocketID.API,
-		ClientID:      cfg.PocketID.ClientID,
-		ClientSecret:  cfg.PocketID.ClientSecret,
-		ApproverSub:   cfg.PocketID.ApproverSub,
-		AllowApprover: defaultAllowApprover(cfg),
-	})
 }
 
 // Manager implements Service and owns the locked -> ready transition (§12a, §10b).
@@ -120,7 +82,6 @@ func NewManager(encryptedYAML []byte, loadOpts config.LoadOptions, log *auditlog
 	}
 	mo := managerOpts{
 		now:             time.Now,
-		oidcFactory:     defaultOIDCFactory,
 		sweeperInterval: defaultSweeperInterval,
 		terminalGrace:   defaultTerminalRequestGrace,
 	}
@@ -162,17 +123,13 @@ func NewManager(encryptedYAML []byte, loadOpts config.LoadOptions, log *auditlog
 		return nil, err
 	}
 
-	if err := m.activate(cfg); err != nil {
-		clear(m.encryptedYAML)
-		m.encryptedYAML = nil
-		return nil, err
-	}
+	m.activate(cfg)
 	return m, nil
 }
 
 // NewUnlocked creates a Manager that is already unlocked with the given Config
-// and OIDCClient (convenient for unit and integration tests).
-func NewUnlocked(cfg *config.Config, oidc OIDCClient, log *auditlog.Logger, opts ...ManagerOption) (*Manager, error) {
+// (convenient for unit and integration tests).
+func NewUnlocked(cfg *config.Config, log *auditlog.Logger, opts ...ManagerOption) (*Manager, error) {
 	if cfg == nil {
 		return nil, errors.New("credservice: config is required")
 	}
@@ -181,33 +138,21 @@ func NewUnlocked(cfg *config.Config, oidc OIDCClient, log *auditlog.Logger, opts
 	}
 	mo := managerOpts{
 		now:             time.Now,
-		oidcFactory:     defaultOIDCFactory,
 		sweeperInterval: defaultSweeperInterval,
 		terminalGrace:   defaultTerminalRequestGrace,
 	}
 	for _, fn := range opts {
 		fn(&mo)
 	}
-	if oidc == nil {
-		var err error
-		oidc, err = mo.oidcFactory(cfg)
-		if err != nil {
-			return nil, err
-		}
-	}
 	return &Manager{
 		log:  log,
 		opts: mo,
-		core: newMemoryCore(cfg, oidc, log, mo.now, mo.sweeperInterval, mo.terminalGrace),
+		core: newMemoryCore(cfg, log, mo.now, mo.sweeperInterval, mo.terminalGrace),
 	}, nil
 }
 
-func (m *Manager) activate(cfg *config.Config) error {
-	oidcClient, err := m.opts.oidcFactory(cfg)
-	if err != nil {
-		return fmt.Errorf("create pocketid client: %w", err)
-	}
-	core := newMemoryCore(cfg, oidcClient, m.log, m.opts.now, m.opts.sweeperInterval, m.opts.terminalGrace)
+func (m *Manager) activate(cfg *config.Config) {
+	core := newMemoryCore(cfg, m.log, m.opts.now, m.opts.sweeperInterval, m.opts.terminalGrace)
 
 	m.mu.Lock()
 	m.core = core
@@ -220,7 +165,6 @@ func (m *Manager) activate(cfg *config.Config) error {
 	if m.opts.onUnlock != nil {
 		m.opts.onUnlock(cfg)
 	}
-	return nil
 }
 
 func (m *Manager) getCore() (*memoryCore, error) {
@@ -247,10 +191,7 @@ func (m *Manager) HasUnlock() bool {
 	return m.hasUnlock
 }
 
-// UserRole determines the signed-in Pocket ID user's UI role (§10b).
-// While locked, only configured owners (from the unencrypted bootstrap config)
-// may sign in. Once unlocked, owners get RoleOwner and users listed on any
-// credential or permission approval policy get RoleApprover.
+// UserRole determines the signed-in user's UI role (§10b).
 func (m *Manager) UserRole(sub string, groups []string) UIRole {
 	if sub == "" {
 		return RoleNone
@@ -310,9 +251,7 @@ func (m *Manager) Unlock(_ context.Context, in config.UnlockInput) error {
 		return fmt.Errorf("unlock failed: %w", err)
 	}
 
-	if err := m.activate(cfg); err != nil {
-		return err
-	}
+	m.activate(cfg)
 	m.log.Info("gateway_unlocked", "instance", cfg.Instance)
 	return nil
 }
@@ -373,12 +312,12 @@ func (m *Manager) ApprovePageView(ctx context.Context, requestID string) (*Appro
 	return c.ApprovePageView(ctx, requestID)
 }
 
-func (m *Manager) StartApproval(ctx context.Context, requestID, redirectURI, actorSub string, actorGroups []string) (string, error) {
+func (m *Manager) ApproveRequest(ctx context.Context, requestID, actorSub string, actorGroups []string) (*ApproveRequestResult, error) {
 	c, err := m.getCore()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return c.StartApproval(ctx, requestID, redirectURI, actorSub, actorGroups)
+	return c.ApproveRequest(ctx, requestID, actorSub, actorGroups)
 }
 
 func (m *Manager) DeclineRequest(ctx context.Context, requestID, actorSub string, actorGroups []string) error {
@@ -387,14 +326,6 @@ func (m *Manager) DeclineRequest(ctx context.Context, requestID, actorSub string
 		return err
 	}
 	return c.DeclineRequest(ctx, requestID, actorSub, actorGroups)
-}
-
-func (m *Manager) CompleteApproval(ctx context.Context, state, code, oauthErr, oauthErrDesc string) (*CompleteApprovalResult, error) {
-	c, err := m.getCore()
-	if err != nil {
-		return nil, err
-	}
-	return c.CompleteApproval(ctx, state, code, oauthErr, oauthErrDesc)
 }
 
 func (m *Manager) RevokeGrant(ctx context.Context, sessionID, grantID, actor string) error {

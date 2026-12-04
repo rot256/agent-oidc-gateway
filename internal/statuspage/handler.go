@@ -24,7 +24,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/pocketid"
+	"github.com/rot256/agent-oidc-gateway/internal/idp"
 )
 
 const (
@@ -39,10 +39,10 @@ const (
 	maxConsumedLoginStates = 1024
 )
 
-// UIAuthClient is the public Pocket ID OIDC login client used by the owner UI (§10b).
+// UIAuthClient is the OIDC login client used by the owner UI (§5.6, §10b).
 type UIAuthClient interface {
-	LoginAuthorizeURL(redirectURI, state, nonce, codeChallenge string) string
-	ExchangeAndVerifyUser(ctx context.Context, code, redirectURI, codeVerifier, expectedNonce string) (pocketid.UIUser, error)
+	LoginAuthorizeURL(ctx context.Context, redirectURI, state, nonce, codeChallenge string) (string, error)
+	ExchangeAndVerifyUser(ctx context.Context, code, redirectURI, codeVerifier, expectedNonce string) (idp.User, error)
 }
 
 type uiSession struct {
@@ -64,10 +64,10 @@ type loginCookiePayload struct {
 	ExpiresUnix  int64  `json:"e"`
 }
 
-// Handler serves the owner/approver listener: Pocket ID UI login (/login,
+// Handler serves the owner/approver listener: OIDC UI login (/login,
 // /login/callback, /logout), unlock form while locked (only when an interactive
 // unlock key is configured), Sessions (/), Log (/log), Approve (/approve/<id>),
-// Callback (/callback), and POST revokes once unlocked (§5.2, §6a, §10b, §12a).
+// and POST revokes once unlocked (§5.2, §5.6, §6a, §10b, §12a).
 type Handler struct {
 	svc      credservice.Service
 	auth     UIAuthClient
@@ -78,7 +78,6 @@ type Handler struct {
 	loginTmpl    *template.Template
 	unlockTmpl   *template.Template
 	approveTmpl  *template.Template
-	callbackTmpl *template.Template
 	sessionsTmpl *template.Template
 	logTmpl      *template.Template
 
@@ -90,7 +89,7 @@ type Handler struct {
 }
 
 // NewHandler constructs the owner status/approval HTTP handler requiring
-// Pocket ID UI login via auth (§10b).
+// OIDC UI login via auth (§5.6, §10b).
 func NewHandler(svc credservice.Service, auth UIAuthClient, log *auditlog.Logger, instance string) *Handler {
 	funcMap := template.FuncMap{
 		"add1": func(i int) int { return i + 1 },
@@ -182,7 +181,6 @@ func NewHandler(svc credservice.Service, auth UIAuthClient, log *auditlog.Logger
 		loginTmpl:           template.Must(template.New("login").Funcs(funcMap).Parse(loginPageHTML)),
 		unlockTmpl:          template.Must(template.New("unlock").Funcs(funcMap).Parse(unlockPageHTML)),
 		approveTmpl:         template.Must(template.New("approve").Funcs(funcMap).Parse(approvePageHTML)),
-		callbackTmpl:        template.Must(template.New("callback").Funcs(funcMap).Parse(callbackPageHTML)),
 		sessionsTmpl:        template.Must(template.New("sessions").Funcs(funcMap).Parse(sessionsPageHTML)),
 		logTmpl:             template.Must(template.New("log").Funcs(funcMap).Parse(logPageHTML)),
 		loginAEAD:           aead,
@@ -205,7 +203,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Unauthenticated login and OAuth callback endpoints (§10b).
+	// Unauthenticated login endpoints (§5.6, §10b).
 	switch r.URL.Path {
 	case "/login":
 		switch r.Method {
@@ -224,25 +222,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		h.handleLoginCallback(w, r)
 		return
-	case "/callback":
-		// Pocket ID's approval callback is bound by single-use 256-bit state,
-		// PKCE S256, client secret, introspection, and server-side approver
-		// re-check, so it does not depend on the UI session cookie surviving a
-		// cross-site redirect (§5.2 step 6).
-		if r.Method != http.MethodGet {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		if h.svc.IsLocked() {
-			http.NotFound(w, r)
-			return
-		}
-		h.handleCallback(w, r)
-		return
 	}
 
 	// Every other page and POST on this listener requires an authenticated
-	// Pocket ID UI session, both while locked and while unlocked (§10b).
+	// OIDC UI session, both while locked and while unlocked (§5.6, §10b).
 	sess, ok := h.authenticatedSession(r)
 	if !ok {
 		if r.Method == http.MethodGet {
@@ -392,13 +375,17 @@ func (h *Handler) authenticatedSession(r *http.Request) (*uiSession, bool) {
 	return &cp, true
 }
 
-func (h *Handler) createSession(w http.ResponseWriter, user pocketid.UIUser, role credservice.UIRole) error {
+func (h *Handler) createSession(w http.ResponseWriter, user idp.User, role credservice.UIRole) error {
 	tok, err := randomToken()
 	if err != nil {
 		return err
 	}
 	sum := sha256.Sum256([]byte(tok))
 	now := h.now().UTC()
+	principal := user.Username
+	if principal == "" {
+		principal = user.Sub
+	}
 
 	h.sessMu.Lock()
 	for k, s := range h.sessions {
@@ -408,7 +395,7 @@ func (h *Handler) createSession(w http.ResponseWriter, user pocketid.UIUser, rol
 	}
 	h.sessions[sum] = &uiSession{
 		key:        sum,
-		sub:        user.Sub,
+		sub:        principal,
 		groups:     append([]string(nil), user.Groups...),
 		role:       role,
 		createdAt:  now,
@@ -677,7 +664,7 @@ func (h *Handler) handleStartLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	verifier, challenge, err := pocketid.GeneratePKCE()
+	verifier, challenge, err := idp.GeneratePKCE()
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -724,7 +711,14 @@ func (h *Handler) handleStartLogin(w http.ResponseWriter, r *http.Request) {
 		SameSite: http.SameSiteLaxMode,
 	})
 
-	authURL := h.auth.LoginAuthorizeURL(redirectURI, state, nonce, challenge)
+	authURL, err := h.auth.LoginAuthorizeURL(r.Context(), redirectURI, state, nonce, challenge)
+	if err != nil {
+		if h.log != nil {
+			h.log.Warn("ui_login_start_failed", "code", "discovery_failed")
+		}
+		h.renderLogin(w, r, http.StatusBadGateway, nextPath, "Identity provider unavailable")
+		return
+	}
 	http.Redirect(w, r, authURL, http.StatusSeeOther)
 }
 
@@ -816,10 +810,14 @@ func (h *Handler) handleLoginCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	role := h.svc.UserRole(user.Sub, user.Groups)
+	principal := user.Username
+	if principal == "" {
+		principal = user.Sub
+	}
+	role := h.svc.UserRole(principal, user.Groups)
 	if role == credservice.RoleNone {
 		if h.log != nil {
-			h.log.Warn("ui_login_not_authorized", "sub", user.Sub)
+			h.log.Warn("ui_login_not_authorized", "sub", principal)
 		}
 		h.renderLogin(w, r, http.StatusForbidden, "/", "not authorized")
 		return
@@ -830,7 +828,7 @@ func (h *Handler) handleLoginCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.log != nil {
-		h.log.Info("ui_login_succeeded", "sub", user.Sub)
+		h.log.Info("ui_login_succeeded", "sub", principal)
 	}
 	http.Redirect(w, r, h.sanitizeNextPath(pl.NextPath), http.StatusSeeOther)
 }
@@ -989,9 +987,7 @@ func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiS
 
 		switch parts[1] {
 		case "continue":
-			callbackURL := expectedOrigin(r) + "/callback"
-			authURL, err := h.svc.StartApproval(r.Context(), reqID, callbackURL, sess.sub, sess.groups)
-			if err != nil {
+			if _, err := h.svc.ApproveRequest(r.Context(), reqID, sess.sub, sess.groups); err != nil {
 				if errors.Is(err, credservice.ErrRequestNotFound) {
 					http.NotFound(w, r)
 					return
@@ -1000,10 +996,10 @@ func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiS
 					http.Error(w, "not authorized", http.StatusForbidden)
 					return
 				}
-				h.renderApprove(w, r, sess, reqID, http.StatusBadRequest, "Unable to start approval")
+				h.renderApprove(w, r, sess, reqID, http.StatusBadRequest, "Unable to approve request")
 				return
 			}
-			http.Redirect(w, r, authURL, http.StatusSeeOther)
+			h.renderApprove(w, r, sess, reqID, http.StatusOK, "")
 		case "decline":
 			if err := h.svc.DeclineRequest(r.Context(), reqID, sess.sub, sess.groups); err != nil {
 				if errors.Is(err, credservice.ErrRequestNotFound) {
@@ -1064,74 +1060,6 @@ func (h *Handler) renderApprove(w http.ResponseWriter, r *http.Request, sess *ui
 		Rows:       rows,
 		AllAllowed: allAllowed,
 	}); err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(status)
-	_, _ = w.Write(buf.Bytes())
-}
-
-type callbackViewData struct {
-	Host         string
-	Instance     string
-	ShowOwnerNav bool
-	CSRFToken    string
-	Title        string
-	Error        string
-	Rows         []approveRow
-}
-
-func (h *Handler) handleCallback(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	res, err := h.svc.CompleteApproval(
-		r.Context(),
-		q.Get("state"),
-		q.Get("code"),
-		q.Get("error"),
-		q.Get("error_description"),
-	)
-
-	instance := h.instance
-	var tok string
-	var showOwnerNav bool
-	if sess, ok := h.authenticatedSession(r); ok {
-		tok, _ = h.issueSessionCSRFToken(sess)
-		showOwnerNav = h.svc.UserRole(sess.sub, sess.groups) == credservice.RoleOwner
-	}
-
-	data := callbackViewData{
-		Host:         r.Host,
-		Instance:     instance,
-		ShowOwnerNav: showOwnerNav,
-		CSRFToken:    tok,
-	}
-	status := http.StatusOK
-	if err != nil {
-		status = http.StatusBadRequest
-		data.Title = "Approval failed"
-		switch {
-		case errors.Is(err, credservice.ErrInvalidState):
-			data.Error = "Invalid or expired state"
-		case errors.Is(err, credservice.ErrRequestNotPending):
-			data.Error = "Request is no longer pending"
-		case errors.Is(err, credservice.ErrNotAuthorized):
-			status = http.StatusForbidden
-			data.Error = "not authorized"
-		default:
-			data.Error = "Token verification failed"
-		}
-	} else if res.Status == credservice.RequestDeclined {
-		data.Title = "Declined"
-	} else {
-		data.Title = "Approved"
-		for _, p := range res.Pairs {
-			data.Rows = append(data.Rows, pairToApproveRow(p, "approved"))
-		}
-	}
-
-	var buf bytes.Buffer
-	if err := h.callbackTmpl.Execute(&buf, data); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}

@@ -7,7 +7,6 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/pocketid"
 )
 
 var (
@@ -22,8 +21,6 @@ var (
 	ErrRequestNotFound = errors.New("request not found")
 	// ErrRequestNotPending indicates the request is already approved, declined, or expired.
 	ErrRequestNotPending = errors.New("request is no longer pending")
-	// ErrInvalidState indicates an unknown, expired, or already-used OAuth callback state.
-	ErrInvalidState = errors.New("invalid or expired callback state")
 	// ErrGrantNotFound indicates the target grant or session was not found.
 	ErrGrantNotFound = errors.New("grant or session not found")
 	// ErrAccessDenied indicates the session lacks a valid live grant for the requested pair.
@@ -40,13 +37,9 @@ var (
 	ErrTooManyPolls = errors.New("too many concurrent access_status polls")
 	// ErrTooManyPairs indicates a single request_access call exceeded the pair limit.
 	ErrTooManyPairs = errors.New("too many pairs in request")
-	// ErrRefreshFailed indicates an upstream Pocket ID token refresh or verification failed.
-	ErrRefreshFailed = errors.New("refresh_failed")
-	// ErrUpstreamError indicates an upstream identity provider error whose raw details must not be sent to agents.
-	ErrUpstreamError = errors.New("upstream_error")
 )
 
-// UIRole identifies the access role of a Pocket ID user signed in to the owner UI (§10b).
+// UIRole identifies the access role of a signed-in UI user (§10b).
 type UIRole int
 
 const (
@@ -54,16 +47,6 @@ const (
 	RoleApprover
 	RoleOwner
 )
-
-// OIDCClient is the subset of pocketid.Client used by the credential service (§5.2, §5.3).
-type OIDCClient interface {
-	PushAuthorizationRequest(ctx context.Context, in pocketid.PARInput) (*pocketid.PARResponse, error)
-	AuthorizeURL(requestURI string) string
-	ExchangeCode(ctx context.Context, in pocketid.ExchangeCodeInput) (*pocketid.TokenResponse, *pocketid.IntrospectionResult, error)
-	Introspect(ctx context.Context, accessToken string, expectedScopes []string) (*pocketid.IntrospectionResult, error)
-	RefreshTokenOnly(ctx context.Context, refreshToken string, expectedScopes []string) (*pocketid.TokenResponse, error)
-	InvalidateToken(accessToken string)
-}
 
 // Service is the credential-service boundary owned by this package (§2).
 // In Phase 1 it runs in-process; in later phases the front and git worker will
@@ -85,15 +68,13 @@ type Service interface {
 	RefreshAccess(ctx context.Context, sessionKey string) (*RefreshAccessResult, error)
 	ReleaseAccess(ctx context.Context, sessionKey string) error
 
-	// Authorize checks whether the session holds a live grant covering pair and
-	// verifies the backing Pocket ID token via introspection.
+	// Authorize checks whether the session holds a live grant covering pair.
 	Authorize(ctx context.Context, sessionKey string, pair grants.Pair) (*AuthorizationResult, error)
 
-	// Owner/approver operations served on the status listener (§5.2, §6a, §10b).
+	// Owner/approver operations served on the status listener (§5.2, §5.6, §10b).
 	ApprovePageView(ctx context.Context, requestID string) (*ApprovePageView, error)
-	StartApproval(ctx context.Context, requestID, redirectURI, actorSub string, actorGroups []string) (authorizeURL string, err error)
+	ApproveRequest(ctx context.Context, requestID, actorSub string, actorGroups []string) (*ApproveRequestResult, error)
 	DeclineRequest(ctx context.Context, requestID, actorSub string, actorGroups []string) error
-	CompleteApproval(ctx context.Context, state, code, oauthErr, oauthErrDesc string) (*CompleteApprovalResult, error)
 
 	// Owner-only revocation and read-only status operations (§10b).
 	RevokeGrant(ctx context.Context, sessionID, grantID, actor string) error
@@ -229,8 +210,8 @@ type ApprovePageView struct {
 	ExpiresIn    time.Duration
 }
 
-// CompleteApprovalResult summarizes the outcome of Pocket ID's `/callback` (§5.2 step 6).
-type CompleteApprovalResult struct {
+// ApproveRequestResult summarizes the outcome of approving a pending request (§5.2, §5.6).
+type ApproveRequestResult struct {
 	RequestID string
 	Status    RequestState
 	GrantID   string
