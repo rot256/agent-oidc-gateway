@@ -118,6 +118,21 @@ type ReleaseAccessOutput struct {
 	Released bool `json:"released"`
 }
 
+// SSHCertificateArgs are the input arguments to the ssh_certificate tool (§3a).
+type SSHCertificateArgs struct {
+	SessionKey string `json:"session_key" jsonschema:"Your session key (gws_...)"`
+	PublicKey  string `json:"public_key" jsonschema:"OpenSSH public key (e.g. ssh-ed25519 AAAA...) to certify for this session"`
+}
+
+// SSHCertificateOutput is the structured output of ssh_certificate (§3a).
+type SSHCertificateOutput struct {
+	Certificate string `json:"certificate"`
+	KeyID       string `json:"key_id"`
+	Principal   string `json:"principal"`
+	ValidAfter  string `json:"valid_after"`
+	ValidBefore string `json:"valid_before"`
+}
+
 // DocsArgs selects a documentation topic.
 type DocsArgs struct {
 	Topic string `json:"topic,omitempty" jsonschema:"Documentation topic: index, setup, tools, permissions, flow, errors, or limits"`
@@ -356,6 +371,31 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "ssh_certificate",
+		Description: "Issue a short-lived OpenSSH user certificate signed by the gateway's SSH CA and bound to your live session. Save it to CertificateFile to authenticate to the gateway's direct SSH listener.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in SSHCertificateArgs) (*mcp.CallToolResult, SSHCertificateOutput, error) {
+		if svc.IsLocked() {
+			return nil, SSHCertificateOutput{}, credservice.ErrLocked
+		}
+		res, err := svc.IssueSSHCertificate(ctx, in.SessionKey, in.PublicKey)
+		if err != nil {
+			return nil, SSHCertificateOutput{}, mapServiceError(err)
+		}
+		out := SSHCertificateOutput{
+			Certificate: res.Certificate,
+			KeyID:       res.KeyID,
+			Principal:   res.Principal,
+			ValidAfter:  res.ValidAfter.UTC().Format(time.RFC3339),
+			ValidBefore: res.ValidBefore.UTC().Format(time.RFC3339),
+		}
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{
+				&mcp.TextContent{Text: res.Certificate},
+			},
+		}, out, nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "docs",
 		Description: "Read static gateway documentation for a topic (index, setup, tools, permissions, flow, errors, limits). Requires no session key or grant.",
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in DocsArgs) (*mcp.CallToolResult, DocsOutput, error) {
@@ -460,6 +500,10 @@ func mapServiceError(err error) error {
 		return errors.New("too many concurrent access_status polls")
 	case errors.Is(err, credservice.ErrTooManyPairs):
 		return errors.New("too many pairs in request")
+	case errors.Is(err, credservice.ErrSSHNotConfigured):
+		return errors.New("ssh is not configured")
+	case errors.Is(err, credservice.ErrInvalidPublicKey):
+		return errors.New("invalid ssh public key")
 	case errors.Is(err, github.ErrRedirectBlocked),
 		errors.As(err, &urlErr):
 		return errors.New("upstream_error")

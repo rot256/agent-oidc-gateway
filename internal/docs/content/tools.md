@@ -20,6 +20,9 @@ Every acting tool authenticates solely with `session_key`. Never pass session ID
 - `release_access(session_key)`
   Immediately ends all grants and pending requests for the session. Call this when your task finishes.
 
+- `ssh_certificate(session_key, public_key)`
+  Signs an OpenSSH public key with the gateway's SSH CA and returns a short-lived user certificate bound to your live session (valid at most until the session's idle timeout).
+
 - `docs(topic?)`
   Returns static gateway documentation for the named topic (or the index when omitted).
 

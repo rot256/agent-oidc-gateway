@@ -3,7 +3,10 @@ package mcpserver
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +14,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
@@ -494,5 +498,103 @@ func TestMCP_BodyCap_NoSDKLifecycleNoise_AndToolPanicContainment(t *testing.T) {
 	}
 	if !sawPanicLog {
 		t.Fatalf("expected mcp_handler_panic audit event, got %+v", panicLog.Tail())
+	}
+}
+
+func TestMCPSSHCertificateTool(t *testing.T) {
+	_, caPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caBlock, err := ssh.MarshalPrivateKey(caPriv, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	userPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userSSHPub, err := ssh.NewPublicKey(userPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userPubLine := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(userSSHPub)))
+
+	cfg := sampleConfig()
+	cfg.SSH.CAKey = string(pem.EncodeToMemory(caBlock))
+
+	log := auditlog.New(&bytes.Buffer{}, 50)
+	svc, err := credservice.NewUnlocked(cfg, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	ts := httptest.NewServer(NewHTTPHandler(svc, log))
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-agent", Version: "1.0.0"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:             ts.URL,
+		HTTPClient:           ts.Client(),
+		DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	// Create a live session first.
+	reqRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "request_access",
+		Arguments: map[string]any{
+			"pairs": []map[string]any{
+				{"permission": "ssh:box1:agent", "target": "box1"},
+			},
+		},
+	})
+	if err != nil || reqRes.IsError {
+		t.Fatalf("request_access failed: err=%v res=%+v", err, reqRes)
+	}
+	rawReq, _ := json.Marshal(reqRes.StructuredContent)
+	var parsedReq RequestAccessOutput
+	_ = json.Unmarshal(rawReq, &parsedReq)
+
+	// Issue SSH certificate via MCP tool.
+	certRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "ssh_certificate",
+		Arguments: map[string]any{
+			"session_key": parsedReq.SessionKey,
+			"public_key":  userPubLine,
+		},
+	})
+	if err != nil || certRes.IsError {
+		t.Fatalf("ssh_certificate failed: err=%v res=%+v", err, certRes)
+	}
+	rawCert, _ := json.Marshal(certRes.StructuredContent)
+	var parsedCert SSHCertificateOutput
+	if err := json.Unmarshal(rawCert, &parsedCert); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(parsedCert.Certificate, "ssh-ed25519-cert-v01@openssh.com ") {
+		t.Fatalf("unexpected certificate format: %q", parsedCert.Certificate)
+	}
+	if parsedCert.KeyID == "" || parsedCert.Principal != parsedCert.KeyID {
+		t.Fatalf("unexpected cert metadata: %+v", parsedCert)
+	}
+
+	// Invalid public key returns a clean tool error.
+	badRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "ssh_certificate",
+		Arguments: map[string]any{
+			"session_key": parsedReq.SessionKey,
+			"public_key":  "not-a-valid-key",
+		},
+	})
+	if err == nil && !badRes.IsError {
+		t.Fatalf("expected invalid public key to fail")
 	}
 }
