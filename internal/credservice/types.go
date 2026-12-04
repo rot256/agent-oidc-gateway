@@ -101,8 +101,7 @@ type Service interface {
 	RevokeAll(ctx context.Context, actor string) int
 	StatusSnapshot(ctx context.Context) (*StatusSnapshot, error)
 
-	// TODO(phase-2): add SubAgentDelegate (read-only subset grant, §4),
-	// GitHub REST/SSH operation recording (§6.4), commit signing (§7),
+	// TODO(phase-2): add GitHub REST/SSH operation recording (§6.4), commit signing (§7),
 	// box SSH session dialling (§8), and tokenized secret substitution (§6a).
 	// TODO(phase-2): add live connection closer hooks invoked on revoke (§5.4).
 
@@ -214,22 +213,20 @@ type AccessStatusResult struct {
 
 // ApprovePageView holds all non-secret details rendered on `/approve/<request_id>` (§5.2 step 4).
 type ApprovePageView struct {
-	Instance      string
-	RequestID     string
-	ShortID       string
-	State         RequestState
-	Reason        string
-	SessionID     string
-	SessionShort  string
-	Pairs         []grants.Pair
-	Lifetime      string
-	Refresh       bool
-	PrivateRead   bool
-	CurrentGrants []grants.Pair
-	RecentCalls   []string
-	CreatedAt     time.Time
-	ExpiresAt     time.Time
-	ExpiresIn     time.Duration
+	Instance     string
+	RequestID    string
+	ShortID      string
+	State        RequestState
+	Reason       string
+	SessionID    string
+	SessionShort string
+	Pairs        []grants.Pair
+	Lifetime     string
+	Refresh      bool
+	PrivateRead  bool
+	CreatedAt    time.Time
+	ExpiresAt    time.Time
+	ExpiresIn    time.Duration
 }
 
 // CompleteApprovalResult summarizes the outcome of Pocket ID's `/callback` (§5.2 step 6).
