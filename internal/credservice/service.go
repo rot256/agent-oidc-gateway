@@ -26,12 +26,10 @@ const (
 	defaultTerminalRequestGrace = 5 * time.Minute
 	defaultSweeperInterval      = 1 * time.Minute
 	maxWaitSeconds              = 900 // 15 minutes
-	maxRecentCalls              = 10
 	maxPairsPerRequest          = 128
 	autoRefreshLeeway           = 2 * time.Minute
 	upstreamRefreshTimeout      = 30 * time.Second
 	maxPollsPerSession          = 2
-	maxPollsGlobal              = 64
 )
 
 type memoryCore struct {
@@ -49,7 +47,6 @@ type memoryCore struct {
 
 	mu             sync.Mutex
 	closed         bool
-	activePolls    int
 	sessionsByHash map[[32]byte]*sessionState
 	sessionsByID   map[string]*sessionState
 	pendingByID    map[string]*pendingRequest
@@ -67,7 +64,6 @@ type sessionState struct {
 	grantIndex  map[string][]*grantState // O(1) lookup by pairIndexKey
 	pending     map[string]*pendingRequest
 	pendingOrd  []string
-	recentCalls []string
 }
 
 type pairGrantSpec struct {
@@ -649,6 +645,8 @@ func (c *memoryCore) markPendingTerminalLocked(pr *pendingRequest, state Request
 		pr.state = state
 		pr.reason = reason
 		pr.terminalAt = now
+		pr.pairSpecs = nil
+		pr.scopes = nil
 		close(pr.done)
 	}
 }
@@ -865,13 +863,6 @@ func (c *memoryCore) findLiveGrantForPairLocked(s *sessionState, pair grants.Pai
 	return nil
 }
 
-func (c *memoryCore) recordCallLocked(s *sessionState, summary string) {
-	s.recentCalls = append(s.recentCalls, summary)
-	if len(s.recentCalls) > maxRecentCalls {
-		s.recentCalls = s.recentCalls[len(s.recentCalls)-maxRecentCalls:]
-	}
-}
-
 func (c *memoryCore) cancelSessionPendingLocked(s *sessionState, reason string) {
 	now := c.now().UTC()
 	for id, pr := range s.pending {
@@ -1086,7 +1077,6 @@ func (c *memoryCore) RequestAccess(_ context.Context, req RequestAccessInput) (*
 				earliestEnd = end
 			}
 		}
-		c.recordCallLocked(s, fmt.Sprintf("request_access (%d pairs, already granted)", len(canonicalPairs)))
 		return &RequestAccessResult{
 			AlreadyGranted: true,
 			SessionKey:     newSessionKey,
@@ -1178,7 +1168,6 @@ func (c *memoryCore) RequestAccess(_ context.Context, req RequestAccessInput) (*
 	}
 
 	if len(approvalSpecs) == 0 {
-		c.recordCallLocked(s, fmt.Sprintf("request_access (%d pairs, auto-granted)", len(autoGrantedPairs)))
 		return &RequestAccessResult{
 			GrantedImmediately: true,
 			GrantID:            autoGrantID,
@@ -1253,7 +1242,6 @@ func (c *memoryCore) RequestAccess(_ context.Context, req RequestAccessInput) (*
 	s.pending[reqID] = pr
 	s.pendingOrd = append(s.pendingOrd, reqID)
 	c.pendingByID[reqID] = pr
-	c.recordCallLocked(s, fmt.Sprintf("request_access %s (%d pairs)", shortID(reqID), len(approvalPairs)))
 
 	approveURL := c.cfg.StatusPage.EffectiveBaseURL() + "/approve/" + reqID
 
@@ -1699,18 +1687,16 @@ func (c *memoryCore) AccessStatus(ctx context.Context, req AccessStatusInput) (*
 		c.mu.Unlock()
 		return res, nil
 	}
-	if s.activePolls >= maxPollsPerSession || c.activePolls >= maxPollsGlobal {
+	if s.activePolls >= maxPollsPerSession {
 		c.mu.Unlock()
 		return nil, ErrTooManyPolls
 	}
 	s.activePolls++
-	c.activePolls++
 	c.mu.Unlock()
 
 	defer func() {
 		c.mu.Lock()
 		s.activePolls--
-		c.activePolls--
 		c.mu.Unlock()
 	}()
 
@@ -1745,7 +1731,6 @@ func (c *memoryCore) RefreshAccess(ctx context.Context, sessionKey string) (*Ref
 		return nil, err
 	}
 	s.lastUsedAt = now
-	sessionID := s.id
 
 	var targets []*grantState
 	for _, gid := range s.grantOrder {
@@ -1777,9 +1762,6 @@ func (c *memoryCore) RefreshAccess(ctx context.Context, sessionKey string) (*Ref
 	}
 
 	c.mu.Lock()
-	if s, ok := c.sessionsByID[sessionID]; ok {
-		c.recordCallLocked(s, fmt.Sprintf("refresh_access (%d grants)", len(refreshed)))
-	}
 	views := make([]GrantView, 0, len(refreshed))
 	for _, g := range refreshed {
 		views = append(views, grantToView(g))
@@ -1953,7 +1935,6 @@ func (c *memoryCore) ReleaseAccess(_ context.Context, sessionKey string) error {
 	c.cancelSessionPendingLocked(s, "released by agent")
 	c.dropSessionTokensLocked(s)
 	s.lastUsedAt = now
-	c.recordCallLocked(s, fmt.Sprintf("release_access (%d grants)", grantCount))
 	sid := s.id
 	c.mu.Unlock()
 

@@ -1238,7 +1238,10 @@ func TestCallbackEdgeCasesAndCrossSessionIsolation(t *testing.T) {
 	waitDeadline := time.Now().Add(time.Second)
 	for time.Now().Before(waitDeadline) {
 		core.mu.Lock()
-		active := core.activePolls
+		active := 0
+		if sess := core.sessionsByID[rB.SessionID]; sess != nil {
+			active = sess.activePolls
+		}
 		core.mu.Unlock()
 		if active == maxPollsPerSession {
 			break
@@ -1657,4 +1660,63 @@ func TestPairLimitAndOAuthErrorDescriptionRedacted(t *testing.T) {
 	if strings.Contains(res.Reason, "secret-provider-diagnostic-payload") || strings.Contains(logBuf.String(), "secret-provider-diagnostic-payload") {
 		t.Fatalf("provider error_description leaked into reason or audit log")
 	}
+}
+
+func TestPerSessionPollConcurrencyDoesNotStarveOtherSessions(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	mgr, err := NewUnlocked(testConfig(), newStubOIDC(func() time.Time { return now }), auditlog.New(&bytes.Buffer{}, 20), WithClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Spin up 36 independent sessions each holding maxPollsPerSession concurrent long-polls.
+	var wg sync.WaitGroup
+	for i := 0; i < 36; i++ {
+		r, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
+			Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for j := 0; j < maxPollsPerSession; j++ {
+			wg.Add(1)
+			go func(sk, reqID string) {
+				defer wg.Done()
+				_, _ = mgr.AccessStatus(ctx, AccessStatusInput{
+					SessionKey:  sk,
+					RequestID:   reqID,
+					WaitSeconds: 60,
+				})
+			}(r.SessionKey, r.RequestID)
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+
+	// A separate victim session must still be able to long-poll without ErrTooManyPolls.
+	victim, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
+		Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pollCtx, pollCancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer pollCancel()
+	_, pollErr := mgr.AccessStatus(pollCtx, AccessStatusInput{
+		SessionKey:  victim.SessionKey,
+		RequestID:   victim.RequestID,
+		WaitSeconds: 30,
+	})
+	if errors.Is(pollErr, ErrTooManyPolls) {
+		t.Fatalf("unrelated sessions starved victim's long-poll with ErrTooManyPolls")
+	}
+	if !errors.Is(pollErr, context.DeadlineExceeded) {
+		t.Fatalf("expected victim long-poll to wait until context deadline, got %v", pollErr)
+	}
+
+	cancel()
+	wg.Wait()
 }
