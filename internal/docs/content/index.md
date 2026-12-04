@@ -2,7 +2,7 @@
 
 Available topics (call `docs(topic)` or read `gateway://docs/<topic>`):
 
-- `setup`: `gw-connect`, `.gw/session`, git/SSH configuration, and commit signing.
+- `setup`: `.gw/session`, transport, git/SSH configuration, and commit signing.
 - `tools`: MCP tools exposed by the gateway and their arguments.
 - `permissions`: All valid permission names and canonical target formats.
 - `flow`: Request-everything-up-front approval flow, long polling, and refresh.

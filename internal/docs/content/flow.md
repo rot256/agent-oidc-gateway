@@ -10,7 +10,7 @@ Pairs your session already holds are subtracted automatically; if nothing is new
 
 1. Call `request_access`. It returns `{request_id, approve_url, status}` (and `session_key` on first use).
 2. Pass `approve_url` to the owner verbatim and ask them to approve. Do not try to fetch or open the link yourself.
-3. Wait for the outcome with `access_status(session_key, request, wait_seconds)` or by running `gw-connect wait <request>` in the background (exits 0 on approval, 3 on decline or expiry).
+3. Wait for the outcome with `access_status(session_key, request, wait_seconds)`.
 
 ## Decline and Expiry
 

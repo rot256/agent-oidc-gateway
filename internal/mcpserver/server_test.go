@@ -198,7 +198,7 @@ func TestMCPStreamableHTTP_EndToEndFlow(t *testing.T) {
 
 	// 2. Read embedded docs MCP resource.
 	resRead, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: "gateway://docs/setup"})
-	if err != nil || len(resRead.Contents) != 1 || !strings.Contains(resRead.Contents[0].Text, "gw-connect") {
+	if err != nil || len(resRead.Contents) != 1 || !strings.Contains(resRead.Contents[0].Text, "X25519MLKEM768") {
 		t.Fatalf("ReadResource setup failed: err=%v res=%+v", err, resRead)
 	}
 
