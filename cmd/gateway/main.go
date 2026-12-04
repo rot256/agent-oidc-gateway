@@ -47,7 +47,6 @@ type gatewayOptions struct {
 	minShamirThreshold int
 	ageKeyFiles        []string
 	uiAgeRecipients    []string
-	symFactory         config.SymIdentityFactory
 
 	statusAddrOverride  string
 	statusCertOverride  string
@@ -227,9 +226,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		return nil, fmt.Errorf("inspect sops recipients: %w", symErr)
 	}
 	if hasSym {
-		// TODO: Default Factory to sym.NewIdentity from
-		// github.com/rot256/age-plugin-sym/sym once published upstream.
-		providers = append(providers, config.PassphraseIdentityProvider{Factory: opts.symFactory})
+		providers = append(providers, config.PassphraseIdentityProvider{})
 	}
 	if len(opts.uiAgeRecipients) > 0 {
 		providers = append(providers, config.UIKeyIdentityProvider{AllowedRecipients: opts.uiAgeRecipients})

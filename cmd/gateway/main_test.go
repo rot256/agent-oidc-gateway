@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
@@ -18,6 +17,7 @@ import (
 
 	"filippo.io/age"
 	"filippo.io/age/armor"
+	"filippo.io/age/plugin"
 	"github.com/getsops/sops/v3"
 	"github.com/getsops/sops/v3/aes"
 	sopsage "github.com/getsops/sops/v3/age"
@@ -25,47 +25,13 @@ import (
 	"github.com/getsops/sops/v3/keyservice"
 	sopsyaml "github.com/getsops/sops/v3/stores/yaml"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"golang.org/x/crypto/chacha20poly1305"
+	"github.com/rot256/age-plugin-sym/sym"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
-
-type testSymRecipient struct{ passphrase string }
-
-func (r testSymRecipient) Wrap(fileKey []byte) ([]*age.Stanza, error) {
-	key := sha256.Sum256([]byte("gw-test-sym:" + r.passphrase))
-	aead, err := chacha20poly1305.New(key[:])
-	if err != nil {
-		return nil, err
-	}
-	nonce := make([]byte, aead.NonceSize())
-	return []*age.Stanza{{Type: "sym-test", Body: aead.Seal(nil, nonce, fileKey, nil)}}, nil
-}
-
-type testSymIdentity struct{ passphrase string }
-
-func (i testSymIdentity) Unwrap(stanzas []*age.Stanza) ([]byte, error) {
-	key := sha256.Sum256([]byte("gw-test-sym:" + i.passphrase))
-	aead, err := chacha20poly1305.New(key[:])
-	if err != nil {
-		return nil, err
-	}
-	nonce := make([]byte, aead.NonceSize())
-	for _, s := range stanzas {
-		if s.Type != "sym-test" {
-			continue
-		}
-		plain, err := aead.Open(nil, nonce, s.Body, nil)
-		if err != nil {
-			return nil, age.ErrIncorrectIdentity
-		}
-		return plain, nil
-	}
-	return nil, age.ErrIncorrectIdentity
-}
 
 type testSymEncryptKS struct {
 	keyservice.Server
@@ -75,9 +41,11 @@ type testSymEncryptKS struct {
 func (s *testSymEncryptKS) Encrypt(ctx context.Context, req *keyservice.EncryptRequest) (*keyservice.EncryptResponse, error) {
 	if ak, ok := req.Key.KeyType.(*keyservice.Key_AgeKey); ok {
 		if pass, found := s.symPass[ak.AgeKey.Recipient]; found {
+			p := sym.NewPassphrase([]byte(pass))
+			defer p.Wipe()
 			var buf bytes.Buffer
 			aw := armor.NewWriter(&buf)
-			w, err := age.Encrypt(aw, testSymRecipient{passphrase: pass})
+			w, err := age.Encrypt(aw, sym.NewRecipient(p))
 			if err != nil {
 				return nil, err
 			}
@@ -301,7 +269,7 @@ func TestGatewayStartup_UnlockedEndToEnd(t *testing.T) {
 }
 
 func TestGatewayStartup_LockedThenUnlockEndToEnd(t *testing.T) {
-	const symRecip = "age1sym1gatewaye2etestrecipient0000000000000000000000000"
+	symRecip := plugin.EncodeRecipient(sym.PluginName, []byte(sym.RecipientData))
 	const passphrase = "gateway-unlock-passphrase"
 
 	encYAML, caPEM := makeGatewayFixture(t, [][]string{{symRecip}}, 0, map[string]string{symRecip: passphrase})
@@ -310,10 +278,7 @@ func TestGatewayStartup_LockedThenUnlockEndToEnd(t *testing.T) {
 		rawYAML:           encYAML,
 		allowedTypes:      []string{"age"},
 		allowedRecipients: []string{symRecip},
-		symFactory: config.SymIdentityFunc(func(p string) (age.Identity, error) {
-			return testSymIdentity{passphrase: p}, nil
-		}),
-		log: auditlog.New(&bytes.Buffer{}, 50),
+		log:               auditlog.New(&bytes.Buffer{}, 50),
 	})
 	if err != nil {
 		t.Fatalf("startGateway locked failed: %v", err)
@@ -352,7 +317,15 @@ func TestGatewayStartup_LockedThenUnlockEndToEnd(t *testing.T) {
 		t.Fatalf("expected fixed 'locked' error while locked, got res=%+v", lockedRes)
 	}
 
-	// Unlock with passphrase -> same /mcp listener immediately becomes ready!
+	// Wrong passphrase keeps the gateway locked.
+	if err := gw.svc.Unlock(ctx, config.UnlockInput{Passphrase: "wrong-passphrase"}); err == nil {
+		t.Fatalf("wrong passphrase unexpectedly unlocked gateway")
+	}
+	if !gw.svc.IsLocked() {
+		t.Fatalf("gateway should remain locked after wrong passphrase")
+	}
+
+	// Unlock with the right passphrase -> same /mcp listener immediately becomes ready!
 	if err := gw.svc.Unlock(ctx, config.UnlockInput{Passphrase: passphrase}); err != nil {
 		t.Fatalf("Unlock failed: %v", err)
 	}
