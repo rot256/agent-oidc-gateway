@@ -42,14 +42,16 @@ const (
 
 // UIAuthClient is the OIDC login client used by the owner UI (§5.6, §10b).
 type UIAuthClient interface {
+	Issuer() string
 	LoginAuthorizeURL(ctx context.Context, redirectURI, state, nonce, codeChallenge string) (string, error)
 	ExchangeAndVerifyUser(ctx context.Context, code, redirectURI, codeVerifier, expectedNonce string) (idp.User, error)
 }
 
 type uiSession struct {
 	key        [32]byte
+	issuer     string
+	rawSub     string
 	sub        string
-	groups     []string
 	createdAt  time.Time
 	expiresAt  time.Time
 	csrfTokens map[string]time.Time
@@ -261,7 +263,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		if !h.svc.CanUnlock(sess.sub, sess.groups) {
+		if !h.svc.CanUnlock(sess.sub, h.sessionGroups(sess)) {
 			http.Error(w, "not authorized", http.StatusForbidden)
 			return
 		}
@@ -282,8 +284,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Re-check UI access once unlocked in case the user logged in while locked.
-	if !h.svc.CanAccessUI(sess.sub, sess.groups) {
+	// Re-check UI access using the latest login-recorded groups for (issuer, sub).
+	groups := h.sessionGroups(sess)
+	if !h.svc.CanAccessUI(sess.sub, groups) {
 		http.Error(w, "not authorized", http.StatusForbidden)
 		return
 	}
@@ -299,7 +302,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if !h.svc.CanViewSessions(sess.sub, sess.groups) {
+		if !h.svc.CanViewSessions(sess.sub, groups) {
 			http.Error(w, "not authorized", http.StatusForbidden)
 			return
 		}
@@ -309,7 +312,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if !h.svc.CanViewSessions(sess.sub, sess.groups) {
+		if !h.svc.CanViewSessions(sess.sub, groups) {
 			http.Error(w, "not authorized", http.StatusForbidden)
 			return
 		}
@@ -317,13 +320,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/revoke/grant":
 		h.handleRevoke(w, r, sess, "grant")
 	case "/revoke/session":
-		if !h.svc.CanRevokeAll(sess.sub, sess.groups) {
+		if !h.svc.CanRevokeAll(sess.sub, groups) {
 			http.Error(w, "not authorized", http.StatusForbidden)
 			return
 		}
 		h.handleRevoke(w, r, sess, "session")
 	case "/revoke/all":
-		if !h.svc.CanRevokeAll(sess.sub, sess.groups) {
+		if !h.svc.CanRevokeAll(sess.sub, groups) {
 			http.Error(w, "not authorized", http.StatusForbidden)
 			return
 		}
@@ -382,11 +385,22 @@ func (h *Handler) authenticatedSession(r *http.Request) (*uiSession, bool) {
 		return nil, false
 	}
 	cp := *sess
-	cp.groups = append([]string(nil), sess.groups...)
 	return &cp, true
 }
 
-func (h *Handler) createSession(w http.ResponseWriter, user idp.User) error {
+func (h *Handler) sessionGroups(sess *uiSession) []string {
+	if h.svc == nil || sess == nil {
+		return nil
+	}
+	groups, _ := h.svc.UserGroups(sess.issuer, sess.rawSub)
+	return groups
+}
+
+func (h *Handler) actorCtx(r *http.Request, sess *uiSession) context.Context {
+	return credservice.WithActorIdentity(r.Context(), sess.issuer, sess.rawSub)
+}
+
+func (h *Handler) createSession(w http.ResponseWriter, issuer string, user idp.User) error {
 	tok, err := randomToken()
 	if err != nil {
 		return err
@@ -397,6 +411,10 @@ func (h *Handler) createSession(w http.ResponseWriter, user idp.User) error {
 	if principal == "" {
 		principal = user.Sub
 	}
+	rawSub := user.Sub
+	if rawSub == "" {
+		rawSub = principal
+	}
 
 	h.sessMu.Lock()
 	for k, s := range h.sessions {
@@ -406,8 +424,9 @@ func (h *Handler) createSession(w http.ResponseWriter, user idp.User) error {
 	}
 	h.sessions[sum] = &uiSession{
 		key:        sum,
+		issuer:     issuer,
+		rawSub:     rawSub,
 		sub:        principal,
-		groups:     append([]string(nil), user.Groups...),
 		createdAt:  now,
 		expiresAt:  now.Add(sessionLifetime),
 		csrfTokens: make(map[string]time.Time),
@@ -880,6 +899,16 @@ func (h *Handler) handleLoginCallback(w http.ResponseWriter, r *http.Request) {
 	if principal == "" {
 		principal = user.Sub
 	}
+	issuer := h.auth.Issuer()
+	rawSub := user.Sub
+	if rawSub == "" {
+		rawSub = principal
+	}
+	// Record latest verified IdP groups keyed by (issuer, subject) BEFORE
+	// checking CanAccessUI so group removal takes effect immediately for
+	// existing UI sessions and subsequent grant refreshes/renewals (§5.4, §5.6).
+	h.svc.RecordUserGroups(issuer, rawSub, user.Groups)
+
 	if !h.svc.CanAccessUI(principal, user.Groups) {
 		if h.log != nil {
 			h.log.Warn("ui_login_not_authorized", "sub", principal)
@@ -888,7 +917,7 @@ func (h *Handler) handleLoginCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.createSession(w, user); err != nil {
+	if err := h.createSession(w, issuer, user); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
@@ -1050,9 +1079,11 @@ func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiS
 			return
 		}
 
+		groups := h.sessionGroups(sess)
+		actCtx := h.actorCtx(r, sess)
 		switch parts[1] {
 		case "continue":
-			if _, err := h.svc.ApproveRequest(r.Context(), reqID, sess.sub, sess.groups); err != nil {
+			if _, err := h.svc.ApproveRequest(actCtx, reqID, sess.sub, groups); err != nil {
 				if errors.Is(err, credservice.ErrRequestNotFound) {
 					http.NotFound(w, r)
 					return
@@ -1066,7 +1097,7 @@ func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiS
 			}
 			h.renderApprove(w, r, sess, reqID, http.StatusOK, "")
 		case "decline":
-			if err := h.svc.DeclineRequest(r.Context(), reqID, sess.sub, sess.groups); err != nil {
+			if err := h.svc.DeclineRequest(actCtx, reqID, sess.sub, groups); err != nil {
 				if errors.Is(err, credservice.ErrRequestNotFound) {
 					http.NotFound(w, r)
 					return
@@ -1103,12 +1134,13 @@ func (h *Handler) renderApprove(w http.ResponseWriter, r *http.Request, sess *ui
 		return
 	}
 
+	groups := h.sessionGroups(sess)
 	lifeLabel := formatLifetimeLabel(view.Lifetime, view.Refresh)
 	rows := make([]approveRow, 0, len(view.Pairs))
 	allAllowed := true
 	for _, p := range view.Pairs {
 		row := pairToApproveRow(p, lifeLabel)
-		if !h.svc.CanApprovePair(sess.sub, sess.groups, p) {
+		if !h.svc.CanApprovePair(sess.sub, groups, p) {
 			row.Lack = true
 			row.Lifetime = "not allowed"
 			allAllowed = false
@@ -1162,7 +1194,7 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 		Host:         r.Host,
 		CSRFToken:    tok,
 		Snapshot:     snap,
-		CanRevokeAll: h.svc.CanRevokeAll(sess.sub, sess.groups),
+		CanRevokeAll: h.svc.CanRevokeAll(sess.sub, h.sessionGroups(sess)),
 		CurrentUser:  sess.sub,
 	}); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
@@ -1234,11 +1266,13 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 		return
 	}
 
+	groups := h.sessionGroups(sess)
+	actCtx := h.actorCtx(r, sess)
 	switch kind {
 	case "grant":
 		sid := r.PostForm.Get("session_id")
 		gid := r.PostForm.Get("grant_id")
-		if err := h.svc.RevokeGrant(r.Context(), sid, gid, sess.sub, sess.groups); err != nil && !errors.Is(err, credservice.ErrGrantNotFound) {
+		if err := h.svc.RevokeGrant(actCtx, sid, gid, sess.sub, groups); err != nil && !errors.Is(err, credservice.ErrGrantNotFound) {
 			if errors.Is(err, credservice.ErrNotAuthorized) {
 				http.Error(w, "not authorized", http.StatusForbidden)
 				return
@@ -1248,7 +1282,7 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 		}
 	case "session":
 		sid := r.PostForm.Get("session_id")
-		if err := h.svc.RevokeSession(r.Context(), sid, sess.sub, sess.groups); err != nil && !errors.Is(err, credservice.ErrGrantNotFound) {
+		if err := h.svc.RevokeSession(actCtx, sid, sess.sub, groups); err != nil && !errors.Is(err, credservice.ErrGrantNotFound) {
 			if errors.Is(err, credservice.ErrNotAuthorized) {
 				http.Error(w, "not authorized", http.StatusForbidden)
 				return
@@ -1257,7 +1291,7 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 			return
 		}
 	case "all":
-		if _, err := h.svc.RevokeAll(r.Context(), sess.sub, sess.groups); err != nil {
+		if _, err := h.svc.RevokeAll(actCtx, sess.sub, groups); err != nil {
 			if errors.Is(err, credservice.ErrNotAuthorized) {
 				http.Error(w, "not authorized", http.StatusForbidden)
 				return
@@ -1267,7 +1301,7 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 		}
 	}
 
-	if h.svc.CanViewSessions(sess.sub, sess.groups) {
+	if h.svc.CanViewSessions(sess.sub, groups) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}

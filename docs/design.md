@@ -211,12 +211,12 @@ It never exposes credentials, other sessions, or owner UI details. Optional `des
 - **Default access lifetime:** 12 hours (configurable via `lifetimes.access`), enforced directly by the gateway.
 - **Refreshable grants (`gateway:refresh`, default on):** within the refresh window (default 24 hours after access expiry), the agent may call `refresh_access` to renew the grant for another access period. Refreshing repeats with no absolute cap until revoked, the session ends, or the approver is no longer permitted by the current policy.
 - **Multi-day leases (`3d`, `7d`):** the gateway schedules background renewal ahead of each access expiry until the lease ends.
-- **Policy re-check on refresh and renewal:** every `refresh_access` call and every background lease renewal re-checks that the original approver is still permitted by the current access policy for every pair in the grant. If not, the grant is ended immediately.
+- **Policy re-check on refresh and renewal:** every `refresh_access` call and every background lease renewal re-checks that the original approver (using the latest groups recorded at login for their `(issuer, sub)`) is still permitted by the current access policy for every pair in the grant. If not, the grant is ended immediately.
 
 ### 5.4 Revocation
 
 - **In the owner UI:** revoking a single grant, a session, or all sessions ends the grants immediately and cancels live work. "Revoke all" also cancels pending requests.
-- **By policy change:** removing an approver from the access list or from a provider group prevents new approvals and ends their existing grants on the next refresh or background lease renewal.
+- **By policy or group change:** because the gateway uses login-only OIDC (no provider polling or refresh tokens), removing an approver from a provider group takes effect at that user's next login (updating their recorded groups for both UI sessions and subsequent grant refreshes/renewals) or at gateway restart. For immediate effect before their next login, revoke their grants or session in the owner UI.
 - **By the agent:** `release_access` immediately ends all grants and pending requests for its session.
 - **Automatic:** grants end at lease end, unused refresh-window expiry, session idle expiry, or gateway restart.
 - **Live connections:** grants and sessions carry cancellation contexts covering open SSH channels, git transfers, and pollers.

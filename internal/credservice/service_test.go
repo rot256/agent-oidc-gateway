@@ -1436,3 +1436,67 @@ func TestSessionBoundToCreatingClient(t *testing.T) {
 		t.Fatalf("other client ReleaseAccess = %v, want ErrInvalidSession", err)
 	}
 }
+
+func TestRefreshRecheckUsesLatestRecordedLoginGroups(t *testing.T) {
+	var mu sync.Mutex
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	cfg := testConfig()
+	cfg.Access["all-github"] = &config.AccessEntry{Principals: []string{"idp:gh-approvers"}}
+
+	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), WithClock(clock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	ctx := context.Background()
+	const issuer = "https://idp.example.com"
+	const sub = "sub-mallory-42"
+
+	// Initial login records mallory as a member of gh-approvers under (issuer, sub).
+	mgr.RecordUserGroups(issuer, sub, []string{"gh-approvers"})
+
+	res, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Pairs: []PairInput{{Permission: "github:write", Target: "acme/infra"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actCtx := WithActorIdentity(ctx, issuer, sub)
+	if _, err := mgr.ApproveRequest(actCtx, res.RequestID, "mallory", []string{"gh-approvers"}); err != nil {
+		t.Fatalf("ApproveRequest with recorded group: %v", err)
+	}
+
+	// While still recorded in gh-approvers, refresh succeeds.
+	mu.Lock()
+	now = now.Add(13 * time.Hour)
+	mu.Unlock()
+	if _, err := mgr.RefreshAccess(ctx, "", res.SessionKey); err != nil {
+		t.Fatalf("RefreshAccess before group removal: %v", err)
+	}
+
+	// Recording a different issuer with the same sub must NOT affect (issuer, sub).
+	mgr.RecordUserGroups("https://other-idp.example.com", sub, nil)
+	mu.Lock()
+	now = now.Add(13 * time.Hour)
+	mu.Unlock()
+	if _, err := mgr.RefreshAccess(ctx, "", res.SessionKey); err != nil {
+		t.Fatalf("RefreshAccess after unrelated issuer update: %v", err)
+	}
+
+	// Next login from the same issuer reports mallory is no longer in gh-approvers.
+	mgr.RecordUserGroups(issuer, sub, nil)
+
+	// Refresh immediately revokes the grant instead of consulting any stale copy on the grant.
+	mu.Lock()
+	now = now.Add(13 * time.Hour)
+	mu.Unlock()
+	if _, err := mgr.RefreshAccess(ctx, "", res.SessionKey); !errors.Is(err, ErrGrantNotRefreshable) {
+		t.Fatalf("RefreshAccess after group removal = %v, want ErrGrantNotRefreshable", err)
+	}
+	pair, _ := grants.ParsePair("github:write", "acme/infra", nil)
+	if _, err := mgr.Authorize(ctx, "", res.SessionKey, pair); !errors.Is(err, ErrAccessDenied) {
+		t.Fatalf("Authorize after policy revocation = %v, want ErrAccessDenied", err)
+	}
+}

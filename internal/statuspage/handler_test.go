@@ -41,6 +41,10 @@ type stubUIAuth struct {
 	failExchange  bool
 }
 
+func (u *stubUIAuth) Issuer() string {
+	return "https://idp.example.com"
+}
+
 func (u *stubUIAuth) LoginAuthorizeURL(_ context.Context, redirectURI, state, nonce, codeChallenge string) (string, error) {
 	u.mu.Lock()
 	u.lastState = state
@@ -417,6 +421,10 @@ func (m *mockLockableService) CanAccessUI(sub string, _ []string) bool { return 
 func (m *mockLockableService) CanUnlock(sub string, _ []string) bool   { return sub == "approver-1" }
 func (m *mockLockableService) CanViewSessions(sub string, _ []string) bool {
 	return sub == "approver-1"
+}
+func (m *mockLockableService) RecordUserGroups(string, string, []string) {}
+func (m *mockLockableService) UserGroups(string, string) ([]string, bool) {
+	return nil, false
 }
 func (m *mockLockableService) CanRevokeAll(sub string, _ []string) bool { return sub == "approver-1" }
 func (m *mockLockableService) CanApprovePair(string, []string, grants.Pair) bool {
@@ -1597,5 +1605,105 @@ func TestLoginCSRFFaviconAndReuseHardening(t *testing.T) {
 	respExpGet.Body.Close()
 	if got := extractCSRF(t, string(expBody)); got == csrf1 {
 		t.Fatalf("GET /login reused expired CSRF token")
+	}
+}
+
+func TestGroupRemovalAtNextLoginInvalidatesOldUISessionAndGrantRefresh(t *testing.T) {
+	uiAuth := &stubUIAuth{sub: "mallory", groups: []string{"gh-approvers"}}
+	log := auditlog.New(&bytes.Buffer{}, 50)
+	cfg := testStatusConfig()
+	cfg.Access["all-github"] = &config.AccessEntry{Principals: []string{"idp:gh-approvers"}}
+	svc, err := credservice.NewUnlocked(cfg, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	ts := httptest.NewServer(NewHandler(svc, uiAuth, log, "gw1"))
+	defer ts.Close()
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+	// 1. Mallory logs in while in gh-approvers and approves grant #1.
+	oldCookie := signIn(t, client, ts.URL, uiAuth)
+	r1, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
+		Pairs: []credservice.PairInput{{Permission: "github:write", Target: "acme/infra"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqGet1, _ := http.NewRequest(http.MethodGet, ts.URL+"/approve/"+r1.RequestID, nil)
+	reqGet1.AddCookie(oldCookie)
+	resp1, _ := client.Do(reqGet1)
+	b1, _ := io.ReadAll(resp1.Body)
+	resp1.Body.Close()
+	post1, _ := http.NewRequest(http.MethodPost, ts.URL+"/approve/"+r1.RequestID+"/continue",
+		strings.NewReader(url.Values{"csrf_token": {extractCSRF(t, string(b1))}}.Encode()))
+	post1.AddCookie(oldCookie)
+	post1.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	post1.Header.Set("Origin", ts.URL)
+	respPost1, _ := client.Do(post1)
+	respPost1.Body.Close()
+	if respPost1.StatusCode != http.StatusOK {
+		t.Fatalf("initial approval = %d, want 200", respPost1.StatusCode)
+	}
+
+	// 2. IdP removes mallory from gh-approvers; mallory logs in again (now gets 403,
+	//    but the callback records her updated empty group list for (issuer, sub)).
+	uiAuth.mu.Lock()
+	uiAuth.groups = nil
+	uiAuth.mu.Unlock()
+
+	respLogin, _ := client.Get(ts.URL + "/login")
+	loginBytes, _ := io.ReadAll(respLogin.Body)
+	respLogin.Body.Close()
+	var loginCSRFCookie *http.Cookie
+	for _, c := range respLogin.Cookies() {
+		if c.Name == loginCSRFCookieName {
+			loginCSRFCookie = c
+		}
+	}
+	reqStart, _ := http.NewRequest(http.MethodPost, ts.URL+"/login",
+		strings.NewReader(url.Values{"csrf_token": {extractCSRF(t, string(loginBytes))}}.Encode()))
+	reqStart.AddCookie(loginCSRFCookie)
+	reqStart.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqStart.Header.Set("Origin", ts.URL)
+	respStart, _ := client.Do(reqStart)
+	respStart.Body.Close()
+	var loginTxCookie *http.Cookie
+	for _, c := range respStart.Cookies() {
+		if c.Name == loginTxCookieName {
+			loginTxCookie = c
+		}
+	}
+	uiAuth.mu.Lock()
+	st := uiAuth.lastState
+	uiAuth.mu.Unlock()
+	reqCB, _ := http.NewRequest(http.MethodGet, ts.URL+"/login/callback?code=c2&state="+url.QueryEscape(st), nil)
+	reqCB.AddCookie(loginTxCookie)
+	respCB, _ := client.Do(reqCB)
+	respCB.Body.Close()
+	if respCB.StatusCode != http.StatusForbidden {
+		t.Fatalf("second login after group removal = %d, want 403", respCB.StatusCode)
+	}
+
+	// 3. Mallory's OLD UI session cookie can no longer access or approve requests.
+	r2, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
+		SessionKey: r1.SessionKey,
+		Pairs:      []credservice.PairInput{{Permission: "github:pr", Target: "acme/infra"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqGet2, _ := http.NewRequest(http.MethodGet, ts.URL+"/approve/"+r2.RequestID, nil)
+	reqGet2.AddCookie(oldCookie)
+	resp2, _ := client.Do(reqGet2)
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusForbidden {
+		t.Fatalf("stale UI cookie GET /approve after group removal = %d, want 403", resp2.StatusCode)
+	}
+
+	// 4. Refreshing grant #1 immediately revokes it because mallory's latest recorded groups lack gh-approvers.
+	if _, err := svc.RefreshAccess(context.Background(), "", r1.SessionKey); !errors.Is(err, credservice.ErrGrantNotRefreshable) {
+		t.Fatalf("RefreshAccess after approver group removal = %v, want ErrGrantNotRefreshable", err)
 	}
 }

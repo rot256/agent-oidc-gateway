@@ -244,6 +244,10 @@ type stubUIAuth struct {
 	groups        []string
 }
 
+func (u *stubUIAuth) Issuer() string {
+	return "https://idp.example.com"
+}
+
 func (u *stubUIAuth) LoginAuthorizeURL(_ context.Context, redirectURI, state, nonce, codeChallenge string) (string, error) {
 	u.mu.Lock()
 	u.lastState = state

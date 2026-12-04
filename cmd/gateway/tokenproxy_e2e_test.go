@@ -60,6 +60,10 @@ type e2eUIAuth struct {
 	nextUser      idp.User
 }
 
+func (u *e2eUIAuth) Issuer() string {
+	return "https://idp.example.com"
+}
+
 func (u *e2eUIAuth) LoginAuthorizeURL(_ context.Context, redirectURI, state, nonce, codeChallenge string) (string, error) {
 	u.mu.Lock()
 	u.lastState = state
