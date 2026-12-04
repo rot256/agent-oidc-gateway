@@ -1,9 +1,14 @@
 package tlsutil
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,77 +16,38 @@ import (
 	"time"
 )
 
-func parseCertPEM(t *testing.T, certPEM []byte) *x509.Certificate {
+func testLeafCertPEM(t *testing.T, dnsName string) (certPEM, keyPEM []byte) {
 	t.Helper()
-	block, _ := pem.Decode(certPEM)
-	if block == nil {
-		t.Fatalf("failed to decode PEM block")
-	}
-	cert, err := x509.ParseCertificate(block.Bytes)
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		t.Fatalf("parse certificate: %v", err)
+		t.Fatal(err)
 	}
-	return cert
-}
-
-func TestPrivateCANameConstraints(t *testing.T) {
-	ca, err := GeneratePrivateCA(CAOptions{
-		CommonName:          "gateway-private-ca",
-		PermittedDNSDomains: []string{"internal"},
-	})
+	now := time.Now().UTC()
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: dnsName},
+		NotBefore:             now.Add(-time.Minute),
+		NotAfter:              now.Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		DNSNames:              []string{dnsName},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, priv.Public(), priv)
 	if err != nil {
-		t.Fatalf("GeneratePrivateCA failed: %v", err)
+		t.Fatal(err)
 	}
-	if !ca.Cert.IsCA || !ca.Cert.PermittedDNSDomainsCritical {
-		t.Fatalf("expected CA with critical name constraints")
+	keyDER, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(ca.CertPEM) {
-		t.Fatalf("failed to add CA cert to pool")
-	}
-
-	// Leaf inside the permitted domain verifies cleanly.
-	for _, host := range []string{"gateway.internal"} {
-		leafPEM, keyPEM, err := ca.IssueLeafCert(LeafOptions{
-			DNSNames: []string{host},
-		})
-		if err != nil {
-			t.Fatalf("IssueLeafCert(%q) failed: %v", host, err)
-		}
-		if len(keyPEM) == 0 {
-			t.Fatalf("expected non-empty key PEM for %q", host)
-		}
-		leaf := parseCertPEM(t, leafPEM)
-		if leaf.IsCA {
-			t.Errorf("leaf %q must not have IsCA=true", host)
-		}
-		if len(leaf.ExtKeyUsage) != 1 || leaf.ExtKeyUsage[0] != x509.ExtKeyUsageServerAuth {
-			t.Errorf("leaf %q ExtKeyUsage = %v, want [ServerAuth]", host, leaf.ExtKeyUsage)
-		}
-		if _, err := leaf.Verify(x509.VerifyOptions{
-			DNSName:   host,
-			Roots:     roots,
-			KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		}); err != nil {
-			t.Errorf("leaf %q failed verification against private CA: %v", host, err)
-		}
-	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
 }
 
 func TestCertReloader_ReloadsOnFileChange(t *testing.T) {
-	ca, err := GeneratePrivateCA(CAOptions{PermittedDNSDomains: []string{"internal"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	c1, k1, err := ca.IssueLeafCert(LeafOptions{DNSNames: []string{"first.internal"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	c2, k2, err := ca.IssueLeafCert(LeafOptions{DNSNames: []string{"second.internal"}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	c1, k1 := testLeafCertPEM(t, "first.internal")
+	c2, k2 := testLeafCertPEM(t, "second.internal")
 
 	dir := t.TempDir()
 	certPath := filepath.Join(dir, "status.crt")

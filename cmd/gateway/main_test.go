@@ -3,11 +3,15 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
+	"math/big"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -59,32 +63,81 @@ func (s *testSymEncryptKS) Encrypt(ctx context.Context, req *keyservice.EncryptR
 	return s.Server.Encrypt(ctx, req)
 }
 
+type testCA struct {
+	cert    *x509.Certificate
+	key     *ecdsa.PrivateKey
+	certPEM []byte
+}
+
+func newTestCA(t *testing.T) *testCA {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	tmpl := &x509.Certificate{
+		SerialNumber:                big.NewInt(1),
+		Subject:                     pkix.Name{CommonName: "test-gateway-ca"},
+		NotBefore:                   now.Add(-5 * time.Minute),
+		NotAfter:                    now.Add(24 * time.Hour),
+		KeyUsage:                    x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid:       true,
+		IsCA:                        true,
+		PermittedDNSDomainsCritical: true,
+		PermittedDNSDomains:         []string{"internal"},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, priv.Public(), priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &testCA{
+		cert:    parsed,
+		key:     priv,
+		certPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+	}
+}
+
+func (ca *testCA) issueLeaf(t *testing.T, dnsName string) (certPEM, keyPEM []byte) {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(2),
+		Subject:               pkix.Name{CommonName: dnsName},
+		NotBefore:             now.Add(-5 * time.Minute),
+		NotAfter:              now.Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		DNSNames:              []string{dnsName},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, priv.Public(), ca.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
+}
+
 func makeGatewayFixture(t *testing.T, groups [][]string, threshold int, symPass map[string]string) (encYAML []byte, caPEM []byte) {
 	t.Helper()
 	dir := t.TempDir()
 
-	ca, err := tlsutil.GeneratePrivateCA(tlsutil.CAOptions{
-		CommonName:          "test-gateway-ca",
-		PermittedDNSDomains: []string{"internal"},
-		Validity:            24 * time.Hour,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	agentCert, agentKey, err := ca.IssueLeafCert(tlsutil.LeafOptions{
-		DNSNames: []string{"gateway.internal"},
-		Validity: 24 * time.Hour,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	statusCert, statusKey, err := ca.IssueLeafCert(tlsutil.LeafOptions{
-		DNSNames: []string{"status.internal"},
-		Validity: 24 * time.Hour,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	ca := newTestCA(t)
+	agentCert, agentKey := ca.issueLeaf(t, "gateway.internal")
+	statusCert, statusKey := ca.issueLeaf(t, "status.internal")
 
 	agentCertPath := filepath.Join(dir, "agent.pem")
 	agentKeyPath := filepath.Join(dir, "agent-key.pem")
@@ -198,7 +251,7 @@ limits:
 	if err != nil {
 		t.Fatal(err)
 	}
-	return enc, ca.CertPEM
+	return enc, ca.certPEM
 }
 
 func newAgentHTTPClient(t *testing.T, caPEM []byte) *http.Client {
@@ -397,28 +450,9 @@ func TestGatewayStartup_InlineEncryptedListenKeyAndNoKeyLeak(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ca, err := tlsutil.GeneratePrivateCA(tlsutil.CAOptions{
-		CommonName:          "test-inline-ca",
-		PermittedDNSDomains: []string{"internal"},
-		Validity:            24 * time.Hour,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	agentCert, agentKey, err := ca.IssueLeafCert(tlsutil.LeafOptions{
-		DNSNames: []string{"gateway.internal"},
-		Validity: 24 * time.Hour,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	statusCert, statusKey, err := ca.IssueLeafCert(tlsutil.LeafOptions{
-		DNSNames: []string{"status.internal"},
-		Validity: 24 * time.Hour,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	ca := newTestCA(t)
+	agentCert, agentKey := ca.issueLeaf(t, "gateway.internal")
+	statusCert, statusKey := ca.issueLeaf(t, "status.internal")
 
 	agentCertPath := filepath.Join(dir, "agent.pem")
 	statusCertPath := filepath.Join(dir, "status.pem")
@@ -545,7 +579,7 @@ limits:
 	client := mcp.NewClient(&mcp.Implementation{Name: "e2e-inline", Version: "1.0.0"}, nil)
 	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint:             "https://" + gw.agentAddr + "/mcp",
-		HTTPClient:           newAgentHTTPClient(t, ca.CertPEM),
+		HTTPClient:           newAgentHTTPClient(t, ca.certPEM),
 		DisableStandaloneSSE: true,
 	}, nil)
 	if err != nil {
