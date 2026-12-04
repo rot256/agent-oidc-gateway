@@ -379,3 +379,64 @@ func TestUsernameClaimSafetyAndExchange(t *testing.T) {
 		t.Fatalf("expected JWKS refresh, got %d", f.jwksCount.Load())
 	}
 }
+
+func TestResolveLoginScopeForUsernameClaim(t *testing.T) {
+	cases := []struct {
+		name          string
+		supported     []string
+		groupsScope   string
+		usernameClaim string
+		want          string
+	}{
+		{
+			name:          "default sub and groups",
+			supported:     []string{"openid", "profile", "email", "groups"},
+			groupsScope:   "",
+			usernameClaim: "sub",
+			want:          "openid groups",
+		},
+		{
+			name:          "preferred_username requests profile scope",
+			supported:     []string{"openid", "profile", "email", "groups"},
+			groupsScope:   "groups",
+			usernameClaim: "preferred_username",
+			want:          "openid profile groups",
+		},
+		{
+			name:          "email requests email scope",
+			supported:     []string{"openid", "profile", "email"},
+			groupsScope:   "",
+			usernameClaim: "email",
+			want:          "openid email",
+		},
+		{
+			name:          "deduplicates profile when already in groups_scope",
+			supported:     []string{"openid", "profile", "groups"},
+			groupsScope:   "profile groups",
+			usernameClaim: "preferred_username",
+			want:          "openid profile groups",
+		},
+		{
+			name:          "omits unsupported profile scope when scopes_supported excludes it",
+			supported:     []string{"openid", "groups"},
+			groupsScope:   "groups",
+			usernameClaim: "preferred_username",
+			want:          "openid groups",
+		},
+		{
+			name:          "empty scopes_supported includes profile and groups",
+			supported:     nil,
+			groupsScope:   "",
+			usernameClaim: "preferred_username",
+			want:          "openid profile groups",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := resolveLoginScope(DiscoveryMetadata{ScopesSupported: tc.supported}, tc.groupsScope, tc.usernameClaim)
+			if got != tc.want {
+				t.Fatalf("resolveLoginScope() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

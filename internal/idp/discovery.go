@@ -149,15 +149,39 @@ func (d *discoverer) discover(ctx context.Context) (DiscoveryMetadata, error) {
 	return meta, nil
 }
 
-func resolveLoginScope(meta DiscoveryMetadata, groupsScope string) string {
-	gs := strings.TrimSpace(groupsScope)
-	if gs != "" {
-		return "openid " + gs
+// scopeForUsernameClaim returns the OIDC Core §5.4 scope needed for the
+// provider to include the configured username claim in the ID token.
+func scopeForUsernameClaim(claim string) string {
+	switch strings.TrimSpace(claim) {
+	case "email":
+		return "email"
+	case "preferred_username", "name", "nickname", "family_name", "given_name":
+		return "profile"
+	default:
+		return ""
 	}
-	if len(meta.ScopesSupported) > 0 && !slices.Contains(meta.ScopesSupported, "groups") {
-		return "openid"
+}
+
+func resolveLoginScope(meta DiscoveryMetadata, groupsScope, usernameClaim string) string {
+	scopes := []string{"openid"}
+	add := func(s string) {
+		for _, tok := range strings.Fields(s) {
+			if !slices.Contains(scopes, tok) {
+				scopes = append(scopes, tok)
+			}
+		}
 	}
-	return "openid groups"
+	if us := scopeForUsernameClaim(usernameClaim); us != "" {
+		if len(meta.ScopesSupported) == 0 || slices.Contains(meta.ScopesSupported, us) {
+			add(us)
+		}
+	}
+	if gs := strings.TrimSpace(groupsScope); gs != "" {
+		add(gs)
+	} else if len(meta.ScopesSupported) == 0 || slices.Contains(meta.ScopesSupported, "groups") {
+		add("groups")
+	}
+	return strings.Join(scopes, " ")
 }
 
 func appendQuery(endpoint string, q url.Values) string {

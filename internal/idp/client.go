@@ -152,7 +152,7 @@ func (c *Client) LoginAuthorizeURL(ctx context.Context, redirectURI, state, nonc
 		"client_id":             {c.clientID},
 		"response_type":         {"code"},
 		"redirect_uri":          {redirectURI},
-		"scope":                 {resolveLoginScope(meta, c.groupsScope)},
+		"scope":                 {resolveLoginScope(meta, c.groupsScope, c.usernameClaim)},
 		"code_challenge":        {codeChallenge},
 		"code_challenge_method": {"S256"},
 		"state":                 {state},
