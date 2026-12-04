@@ -100,6 +100,12 @@ func scrubAttr(_ []string, a slog.Attr) slog.Attr {
 func looksLikeSecret(v string) bool {
 	return strings.HasPrefix(v, "gws_") ||
 		strings.HasPrefix(v, "gwt_") ||
+		strings.HasPrefix(v, "ghp_") ||
+		strings.HasPrefix(v, "gho_") ||
+		strings.HasPrefix(v, "ghu_") ||
+		strings.HasPrefix(v, "ghs_") ||
+		strings.HasPrefix(v, "ghr_") ||
+		strings.HasPrefix(v, "github_pat_") ||
 		strings.HasPrefix(v, "AGE-SECRET-KEY-") ||
 		strings.Contains(v, "PRIVATE KEY-----")
 }

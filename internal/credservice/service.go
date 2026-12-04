@@ -775,6 +775,7 @@ func (c *memoryCore) Capabilities(_ context.Context, sessionKey string) (*Capabi
 			return nil, err
 		}
 		s.lastUsedAt = now
+		res.BranchPrefix = "agent/" + s.id + "/"
 		for _, gid := range s.grantOrder {
 			if g, ok := s.grants[gid]; ok && c.isGrantLiveLocked(g, now) {
 				res.LiveGrants = append(res.LiveGrants, grantToView(g))

@@ -111,14 +111,27 @@ type LifetimesConfig struct {
 	SessionIdle   Duration `yaml:"session_idle"`
 }
 
+// DefaultGitHubAPIBaseURL is the default GitHub REST API origin (§6).
+const DefaultGitHubAPIBaseURL = "https://api.github.com"
+
 // GitHubConfig holds GitHub credentials and per-repo push policy (§6).
 type GitHubConfig struct {
-	Token    string                `yaml:"token"`
-	SSHKey   string                `yaml:"ssh_key"`
-	HostKeys []string              `yaml:"host_keys"`
-	Identity GitIdentity           `yaml:"identity"`
-	Repos    map[string]RepoPolicy `yaml:"repos"`
-	Push     PushPolicy            `yaml:"push"`
+	Token      string                `yaml:"token"`
+	APIBaseURL string                `yaml:"api_base_url,omitempty"`
+	SSHKey     string                `yaml:"ssh_key"`
+	HostKeys   []string              `yaml:"host_keys"`
+	Identity   GitIdentity           `yaml:"identity"`
+	Repos      map[string]RepoPolicy `yaml:"repos"`
+	Push       PushPolicy            `yaml:"push"`
+}
+
+// EffectiveAPIBaseURL returns github.api_base_url if configured, otherwise
+// DefaultGitHubAPIBaseURL.
+func (g GitHubConfig) EffectiveAPIBaseURL() string {
+	if s := strings.TrimSpace(g.APIBaseURL); s != "" {
+		return strings.TrimRight(s, "/")
+	}
+	return DefaultGitHubAPIBaseURL
 }
 
 // GitIdentity is the owner's commit author/committer identity (§7).
@@ -393,6 +406,11 @@ func (c *Config) Validate() error {
 
 	if strings.TrimSpace(c.GitHub.Token) == "" {
 		return errors.New("config: github.token is required")
+	}
+	if strings.TrimSpace(c.GitHub.APIBaseURL) != "" {
+		if err := validateHTTPSOrigin("github.api_base_url", c.GitHub.APIBaseURL); err != nil {
+			return err
+		}
 	}
 	if strings.TrimSpace(c.GitHub.SSHKey) == "" {
 		return errors.New("config: github.ssh_key is required")

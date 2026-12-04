@@ -449,6 +449,27 @@ func TestParseStrict_RejectsUnknownDuplicateAndMissingFields(t *testing.T) {
 	if _, err := ParseStrict([]byte(missing)); err == nil || !strings.Contains(err.Error(), "idp.client_id") {
 		t.Fatalf("expected missing idp.client_id error, got: %v", err)
 	}
+
+	// Default GitHub API base URL and strict validation of overrides.
+	cfgDefault, err := ParseStrict([]byte(valid))
+	if err != nil {
+		t.Fatalf("ParseStrict default: %v", err)
+	}
+	if cfgDefault.GitHub.EffectiveAPIBaseURL() != DefaultGitHubAPIBaseURL {
+		t.Fatalf("EffectiveAPIBaseURL = %q, want %q", cfgDefault.GitHub.EffectiveAPIBaseURL(), DefaultGitHubAPIBaseURL)
+	}
+	withBase := strings.Replace(valid, "  token: ghp_test_token_value\n", "  token: ghp_test_token_value\n  api_base_url: https://api.github.example.internal\n", 1)
+	cfgOverride, err := ParseStrict([]byte(withBase))
+	if err != nil {
+		t.Fatalf("ParseStrict with valid api_base_url failed: %v", err)
+	}
+	if cfgOverride.GitHub.EffectiveAPIBaseURL() != "https://api.github.example.internal" {
+		t.Fatalf("EffectiveAPIBaseURL override = %q", cfgOverride.GitHub.EffectiveAPIBaseURL())
+	}
+	badBase := strings.Replace(valid, "  token: ghp_test_token_value\n", "  token: ghp_test_token_value\n  api_base_url: http://api.github.example.internal\n", 1)
+	if _, err := ParseStrict([]byte(badBase)); err == nil {
+		t.Fatalf("expected non-HTTPS github.api_base_url to fail ParseStrict")
+	}
 }
 
 // symEncryptKeyService encrypts SOPS data keys for the real age1sym1...

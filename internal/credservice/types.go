@@ -127,6 +127,7 @@ type CapabilitiesResult struct {
 	Boxes        []BoxCapability        `json:"boxes"`
 	Secrets      []SecretCapability     `json:"secrets"`
 	Lifetimes    LifetimesCapability    `json:"lifetimes"`
+	BranchPrefix string                 `json:"branch_prefix,omitempty"`
 	LiveGrants   []GrantView            `json:"live_grants,omitempty"`
 }
 
