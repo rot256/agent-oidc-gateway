@@ -38,6 +38,23 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/statuspage"
 )
 
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 type upstreamGitServer struct {
 	addr       string
 	user       string
@@ -128,7 +145,7 @@ AcceptEnv GIT_PROTOCOL
 		t.Fatal(err)
 	}
 
-	var stderrBuf bytes.Buffer
+	var stderrBuf syncBuffer
 	cmd := exec.Command(sshdBin, "-D", "-e", "-f", cfgPath)
 	cmd.Stderr = &stderrBuf
 	if err := cmd.Start(); err != nil {
@@ -228,7 +245,7 @@ func pickFreePort(t *testing.T) int {
 	return port
 }
 
-func waitForTCP(t *testing.T, addr string, timeout time.Duration, logBuf *bytes.Buffer) {
+func waitForTCP(t *testing.T, addr string, timeout time.Duration, logBuf *syncBuffer) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
@@ -462,7 +479,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 	gwCAPrivPEM, _ := generateEd25519KeyPair(t)
 	_, wrongUpstreamHostPub := generateEd25519KeyPair(t)
 
-	var logBuf bytes.Buffer
+	var logBuf syncBuffer
 	log := auditlog.New(&logBuf, 500)
 	uiAuth := &stubUIAuth{}
 
@@ -976,6 +993,10 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 			t.Fatalf("expected clone with mismatched upstream host key to fail, got:\n%s", out)
 		}
 	})
+
+	// Wait for all server and git handler goroutines to finish flushing audit logs.
+	_ = sshSrv.Close()
+	_ = gitHandler.Close()
 
 	// 10. Audit log records session, grant, repo, direction, ref updates, results,
 	//     and NEVER leaks any secret or private key material.

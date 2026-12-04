@@ -39,6 +39,23 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/statuspage"
 )
 
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 // targetBox describes a real OpenSSH server used as the upstream bastion target.
 type targetBox struct {
 	addr       string
@@ -137,7 +154,7 @@ Subsystem sftp internal-sftp
 		t.Skipf("local sshd lacks mlkem768x25519-sha256: %v", err)
 	}
 
-	var stderrBuf bytes.Buffer
+	var stderrBuf syncBuffer
 	cmd := exec.Command(sshdBin, "-D", "-e", "-f", cfgPath)
 	cmd.Stderr = &stderrBuf
 	if err := cmd.Start(); err != nil {
@@ -186,7 +203,7 @@ func pickFreePort(t *testing.T) int {
 	return port
 }
 
-func waitForTCP(t *testing.T, addr string, timeout time.Duration, logBuf *bytes.Buffer) {
+func waitForTCP(t *testing.T, addr string, timeout time.Duration, logBuf *syncBuffer) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
@@ -653,7 +670,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var logBuf bytes.Buffer
+	var logBuf syncBuffer
 	log := auditlog.New(&logBuf, 500)
 	uiAuth := &stubUIAuth{}
 
@@ -1211,6 +1228,9 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 			t.Fatalf("expected sftp to be refused under :exec-only grant")
 		}
 	})
+
+	// Wait for all server goroutines to finish flushing audit logs before inspecting them.
+	_ = sshSrv.Close()
 
 	// Verify audit logs recorded session, grant, box, account, commands/"sftp", exit_status,
 	// and NEVER leaked any private key material.

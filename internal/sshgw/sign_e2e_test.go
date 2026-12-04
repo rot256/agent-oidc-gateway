@@ -212,7 +212,7 @@ func TestSSHCommitSigningEndToEnd(t *testing.T) {
 	gwCAPrivPEM, _ := generateEd25519KeyPair(t)
 	ownerSignPrivPEM, ownerSignPubAuth := generateEd25519KeyPair(t)
 
-	var logBuf bytes.Buffer
+	var logBuf syncBuffer
 	log := auditlog.New(&logBuf, 500)
 	uiAuth := &stubUIAuth{}
 
@@ -770,6 +770,9 @@ func TestSSHCommitSigningEndToEnd(t *testing.T) {
 			t.Fatalf("expected new sign@ connection after grant revocation to be refused")
 		}
 	})
+
+	// Wait for all server goroutines to finish flushing audit logs before inspecting them.
+	_ = sshSrv.Close()
 
 	// 6. Audit logs contain session, grant, payload_bytes, payload_sha256, and NO secrets or payload bytes.
 	logs := logBuf.String()
