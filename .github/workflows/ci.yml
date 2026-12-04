@@ -47,5 +47,51 @@ jobs:
           go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
           govulncheck ./...
 
+      - name: Start target OpenSSH server for e2e tests
+        run: |
+          set -euo pipefail
+          key_dir="$RUNNER_TEMP/ssh-e2e"
+          mkdir -p "$key_dir"
+          ssh-keygen -t ed25519 -N "" -f "$key_dir/box_key" -q
+          docker run -d --rm --name ssh-e2e-box \
+            -p 127.0.0.1:22222:2222 \
+            -e PUID=1000 \
+            -e PGID=1000 \
+            -e USER_NAME=agent \
+            -e SUDO_ACCESS=false \
+            -e PASSWORD_ACCESS=false \
+            -e "PUBLIC_KEY=$(cat "$key_dir/box_key.pub")" \
+            ghcr.io/linuxserver/openssh-server@sha256:6e3ca2367a25ad4601ccc5170c283314bbe8ae3d472ede127a606a751cba5efb
+
+          host_key=""
+          for _ in $(seq 1 60); do
+            host_key="$(ssh-keyscan -p 22222 -t ed25519 127.0.0.1 2>/dev/null | awk '/ssh-ed25519/ {print $2, $3; exit}' || true)"
+            if [ -n "$host_key" ] && ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+              -o BatchMode=yes -o ConnectTimeout=2 \
+              -i "$key_dir/box_key" -p 22222 agent@127.0.0.1 true 2>/dev/null; then
+              break
+            fi
+            sleep 0.5
+          done
+
+          if [ -z "$host_key" ]; then
+            docker logs ssh-e2e-box || true
+            echo "Timed out waiting for target OpenSSH server"
+            exit 1
+          fi
+
+          {
+            echo "SSHGW_E2E_REQUIRED=1"
+            echo "SSHGW_E2E_HOST=127.0.0.1:22222"
+            echo "SSHGW_E2E_USER=agent"
+            echo "SSHGW_E2E_HOST_KEY=$host_key"
+            echo "SSHGW_E2E_PRIVATE_KEY_FILE=$key_dir/box_key"
+            echo "SSHGW_E2E_REMOTE_DIR=/tmp"
+          } >> "$GITHUB_ENV"
+
       - name: Run tests with race detector
         run: go test -race ./...
+
+      - name: Stop target OpenSSH server
+        if: always()
+        run: docker rm -f ssh-e2e-box >/dev/null 2>&1 || true
