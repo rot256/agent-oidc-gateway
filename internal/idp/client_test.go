@@ -1,0 +1,381 @@
+package idp
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	jose "github.com/go-jose/go-jose/v4"
+)
+
+type fakeOIDC struct {
+	srv *httptest.Server
+
+	mu              sync.Mutex
+	alg             jose.SignatureAlgorithm
+	signingKey      any
+	pubJWK          jose.JSONWebKey
+	extraJWKs       []jose.JSONWebKey
+	kid             string
+	now             time.Time
+	omitJWKSURI     bool
+	codeMethods     []string
+	scopesSupported []string
+	codes           map[string]map[string]string
+	lastAuthUser    string
+	lastAuthPass    string
+	hasBasicAuth    bool
+	nextIDToken     string
+	jwksCount       atomic.Int64
+}
+
+func newFakeOIDC(t *testing.T) *fakeOIDC {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeOIDC{
+		alg:        jose.ES256,
+		signingKey: priv,
+		kid:        "k-es256-1",
+		pubJWK: jose.JSONWebKey{
+			Key:       priv.Public(),
+			KeyID:     "k-es256-1",
+			Algorithm: string(jose.ES256),
+			Use:       "sig",
+		},
+		now:             time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC),
+		codeMethods:     []string{"S256"},
+		scopesSupported: []string{"openid", "groups"},
+		codes:           make(map[string]map[string]string),
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		doc := map[string]any{
+			"issuer":                 f.srv.URL,
+			"authorization_endpoint": f.srv.URL + "/idp/authorize",
+			"token_endpoint":         f.srv.URL + "/idp/token",
+		}
+		if !f.omitJWKSURI {
+			doc["jwks_uri"] = f.srv.URL + "/idp/jwks"
+		}
+		if f.codeMethods != nil {
+			doc["code_challenge_methods_supported"] = f.codeMethods
+		}
+		if len(f.scopesSupported) > 0 {
+			doc["scopes_supported"] = f.scopesSupported
+		}
+		f.mu.Unlock()
+		writeJSON(w, http.StatusOK, doc)
+	})
+
+	mux.HandleFunc("/idp/jwks", func(w http.ResponseWriter, r *http.Request) {
+		f.jwksCount.Add(1)
+		f.mu.Lock()
+		keys := append([]jose.JSONWebKey{f.pubJWK}, f.extraJWKs...)
+		f.mu.Unlock()
+		writeJSON(w, http.StatusOK, jose.JSONWebKeySet{Keys: keys})
+	})
+
+	mux.HandleFunc("/idp/token", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		user, pass, ok := r.BasicAuth()
+		code := r.Form.Get("code")
+		f.mu.Lock()
+		f.lastAuthUser = user
+		f.lastAuthPass = pass
+		f.hasBasicAuth = ok
+		entry, exists := f.codes[code]
+		nextID := f.nextIDToken
+		f.nextIDToken = ""
+		f.mu.Unlock()
+
+		if !exists {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
+			return
+		}
+		sum := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
+		if base64.RawURLEncoding.EncodeToString(sum[:]) != entry["code_challenge"] {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"id_token":   nextID,
+			"token_type": "Bearer",
+			"expires_in": 3600,
+		})
+	})
+
+	f.srv = httptest.NewServer(mux)
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+func (f *fakeOIDC) signIDToken(t *testing.T, claims map[string]any) string {
+	t.Helper()
+	f.mu.Lock()
+	alg, key, kid := f.alg, f.signingKey, f.kid
+	f.mu.Unlock()
+	return signWithKey(t, alg, key, kid, claims)
+}
+
+func signWithKey(t *testing.T, alg jose.SignatureAlgorithm, key any, kid string, claims map[string]any) string {
+	t.Helper()
+	opts := (&jose.SignerOptions{}).WithType("JWT")
+	if kid != "" {
+		opts.WithHeader(jose.HeaderKey("kid"), kid)
+	}
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: alg, Key: key}, opts)
+	if err != nil {
+		t.Fatalf("NewSigner(%s): %v", alg, err)
+	}
+	payload, _ := json.Marshal(claims)
+	obj, err := signer.Sign(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := obj.CompactSerialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
+func (f *fakeOIDC) registerCode(code, authURL string) {
+	u, _ := url.Parse(authURL)
+	q := u.Query()
+	m := make(map[string]string, len(q))
+	for k := range q {
+		m[k] = q.Get(k)
+	}
+	f.mu.Lock()
+	f.codes[code] = m
+	f.mu.Unlock()
+}
+
+func (f *fakeOIDC) nowFunc() func() time.Time {
+	return func() time.Time {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.now
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func TestCheckCapabilities(t *testing.T) {
+	t.Run("missing S256 refused", func(t *testing.T) {
+		f := newFakeOIDC(t)
+		f.codeMethods = []string{"plain"}
+		c, err := NewClient(Config{Issuer: f.srv.URL, ClientID: "gw-ui", AllowInsecureHTTP: true, Now: f.nowFunc()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.CheckCapabilities(context.Background()); !errors.Is(err, ErrDiscoveryFailed) || !strings.Contains(err.Error(), "S256") {
+			t.Fatalf("expected S256 refusal, got %v", err)
+		}
+	})
+
+	t.Run("missing jwks_uri refused", func(t *testing.T) {
+		f := newFakeOIDC(t)
+		f.omitJWKSURI = true
+		c, err := NewClient(Config{Issuer: f.srv.URL, ClientID: "gw-ui", AllowInsecureHTTP: true, Now: f.nowFunc()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.CheckCapabilities(context.Background()); !errors.Is(err, ErrDiscoveryFailed) || !strings.Contains(err.Error(), "jwks_uri") {
+			t.Fatalf("expected jwks_uri refusal, got %v", err)
+		}
+	})
+}
+
+func TestIDTokenAlgorithmsAndClaims(t *testing.T) {
+	rsaKey, _ := rsa.GenerateKey(rand.Reader, 2048)
+	es256Key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	es384Key, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	edPub, edPriv, _ := ed25519.GenerateKey(rand.Reader)
+
+	for _, tc := range []struct {
+		name string
+		alg  jose.SignatureAlgorithm
+		priv any
+		pub  any
+	}{
+		{"RS256", jose.RS256, rsaKey, rsaKey.Public()},
+		{"ES256", jose.ES256, es256Key, es256Key.Public()},
+		{"ES384", jose.ES384, es384Key, es384Key.Public()},
+		{"EdDSA", jose.EdDSA, edPriv, edPub},
+	} {
+		t.Run("allow_"+tc.name, func(t *testing.T) {
+			f := newFakeOIDC(t)
+			f.mu.Lock()
+			f.alg = tc.alg
+			f.signingKey = tc.priv
+			f.kid = "kid-" + tc.name
+			f.pubJWK = jose.JSONWebKey{Key: tc.pub, KeyID: "kid-" + tc.name, Algorithm: string(tc.alg), Use: "sig"}
+			f.mu.Unlock()
+
+			c, err := NewClient(Config{Issuer: f.srv.URL, ClientID: "gw-ui", AllowInsecureHTTP: true, Now: f.nowFunc()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tok := f.signIDToken(t, map[string]any{
+				"iss": f.srv.URL, "sub": "user-1", "aud": "gw-ui", "nonce": "n1",
+				"iat": f.now.Unix(), "exp": f.now.Add(10 * time.Minute).Unix(),
+			})
+			u, err := c.VerifyIDTokenUser(context.Background(), tok, "n1")
+			if err != nil || u.Sub != "user-1" || u.Username != "user-1" {
+				t.Fatalf("%s failed: user=%+v err=%v", tc.name, u, err)
+			}
+		})
+	}
+
+	f := newFakeOIDC(t)
+	c, err := NewClient(Config{Issuer: f.srv.URL, ClientID: "gw-ui", AllowInsecureHTTP: true, Now: f.nowFunc()})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// alg=none rejected.
+	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`))
+	pay, _ := json.Marshal(map[string]any{
+		"iss": f.srv.URL, "sub": "u1", "aud": "gw-ui", "nonce": "n1",
+		"iat": f.now.Unix(), "exp": f.now.Add(10 * time.Minute).Unix(),
+	})
+	if _, err := c.VerifyIDTokenUser(context.Background(), hdr+"."+base64.RawURLEncoding.EncodeToString(pay)+".", "n1"); !errors.Is(err, ErrIDTokenInvalid) {
+		t.Fatalf("expected alg=none rejection, got %v", err)
+	}
+
+	// HS256 rejected.
+	secret := []byte("0123456789abcdef0123456789abcdef")
+	f.mu.Lock()
+	f.extraJWKs = []jose.JSONWebKey{{Key: secret, KeyID: "hmac", Algorithm: string(jose.HS256), Use: "sig"}}
+	f.mu.Unlock()
+	hsTok := signWithKey(t, jose.HS256, secret, "hmac", map[string]any{
+		"iss": f.srv.URL, "sub": "u1", "aud": "gw-ui", "nonce": "n1",
+		"iat": f.now.Unix(), "exp": f.now.Add(10 * time.Minute).Unix(),
+	})
+	if _, err := c.VerifyIDTokenUser(context.Background(), hsTok, "n1"); !errors.Is(err, ErrIDTokenInvalid) {
+		t.Fatalf("expected HS256 rejection, got %v", err)
+	}
+
+	// Missing iat rejected.
+	noIAT := f.signIDToken(t, map[string]any{
+		"iss": f.srv.URL, "sub": "u1", "aud": "gw-ui", "nonce": "n1",
+		"exp": f.now.Add(10 * time.Minute).Unix(),
+	})
+	if _, err := c.VerifyIDTokenUser(context.Background(), noIAT, "n1"); !errors.Is(err, ErrIDTokenInvalid) {
+		t.Fatalf("expected missing iat rejection, got %v", err)
+	}
+
+	// Nonce mismatch rejected.
+	valid := f.signIDToken(t, map[string]any{
+		"iss": f.srv.URL, "sub": "u1", "aud": "gw-ui", "nonce": "n1",
+		"iat": f.now.Unix(), "exp": f.now.Add(10 * time.Minute).Unix(),
+	})
+	if _, err := c.VerifyIDTokenUser(context.Background(), valid, "other"); !errors.Is(err, ErrIDTokenInvalid) {
+		t.Fatalf("expected nonce mismatch rejection, got %v", err)
+	}
+}
+
+func TestUsernameClaimSafetyAndExchange(t *testing.T) {
+	f := newFakeOIDC(t)
+	if _, err := NewClient(Config{
+		Issuer: f.srv.URL, ClientID: "gw-ui", UsernameClaim: "preferred_username", AllowInsecureHTTP: true,
+	}); err == nil {
+		t.Fatalf("expected error when username_claim != sub without username_claim_unique")
+	}
+
+	c, err := NewClient(Config{
+		Issuer:              f.srv.URL,
+		ClientID:            "gw-ui",
+		ClientSecret:        "opt-secret",
+		GroupsClaim:         "roles",
+		GroupsScope:         "roles",
+		UsernameClaim:       "preferred_username",
+		UsernameClaimUnique: true,
+		AllowInsecureHTTP:   true,
+		Now:                 f.nowFunc(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	verifier, challenge, err := GeneratePKCE()
+	if err != nil {
+		t.Fatal(err)
+	}
+	authURL, err := c.LoginAuthorizeURL(context.Background(), "https://ui.example.internal/login/callback", "st1", "nc1", challenge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.registerCode("code-1", authURL)
+	tok := f.signIDToken(t, map[string]any{
+		"iss":                f.srv.URL,
+		"sub":                "sub-123",
+		"preferred_username": "alice",
+		"aud":                "gw-ui",
+		"nonce":              "nc1",
+		"iat":                f.now.Unix(),
+		"exp":                f.now.Add(10 * time.Minute).Unix(),
+		"roles":              []string{"ops"},
+	})
+	f.mu.Lock()
+	f.nextIDToken = tok
+	f.mu.Unlock()
+
+	user, err := c.ExchangeAndVerifyUser(context.Background(), "code-1", "https://ui.example.internal/login/callback", verifier, "nc1")
+	if err != nil {
+		t.Fatalf("ExchangeAndVerifyUser: %v", err)
+	}
+	if user.Sub != "sub-123" || user.Username != "alice" || len(user.Groups) != 1 || user.Groups[0] != "ops" {
+		t.Fatalf("unexpected user: %+v", user)
+	}
+	f.mu.Lock()
+	hasBasic, u, p := f.hasBasicAuth, f.lastAuthUser, f.lastAuthPass
+	f.mu.Unlock()
+	if !hasBasic || u != "gw-ui" || p != "opt-secret" {
+		t.Fatalf("expected HTTP Basic auth for confidential client, got hasBasic=%v user=%q", hasBasic, u)
+	}
+
+	// Key rotation refreshes JWKS.
+	edPub, edPriv, _ := ed25519.GenerateKey(rand.Reader)
+	f.mu.Lock()
+	f.alg = jose.EdDSA
+	f.signingKey = edPriv
+	f.kid = "k-ed-2"
+	f.pubJWK = jose.JSONWebKey{Key: edPub, KeyID: "k-ed-2", Algorithm: string(jose.EdDSA), Use: "sig"}
+	f.mu.Unlock()
+	tok2 := f.signIDToken(t, map[string]any{
+		"iss": f.srv.URL, "sub": "sub-123", "preferred_username": "alice", "aud": "gw-ui", "nonce": "nc2",
+		"iat": f.now.Unix(), "exp": f.now.Add(10 * time.Minute).Unix(),
+	})
+	if _, err := c.VerifyIDTokenUser(context.Background(), tok2, "nc2"); err != nil {
+		t.Fatalf("expected key rotation to succeed, got %v", err)
+	}
+	if f.jwksCount.Load() < 2 {
+		t.Fatalf("expected JWKS refresh, got %d", f.jwksCount.Load())
+	}
+}
