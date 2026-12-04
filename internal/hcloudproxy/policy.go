@@ -37,40 +37,67 @@ type grantCapabilities struct {
 	dnsGrants       []dnsGrant
 }
 
-func summarizeGrantCapabilities(pairs []grants.Pair, project string) grantCapabilities {
+func summarizeGrantCapabilities(pairs []grants.Pair, project string, api APIGroup) grantCapabilities {
 	var caps grantCapabilities
 	for _, p := range pairs {
 		if p.Target.Project != project {
 			continue
 		}
-		switch p.Permission {
-		case grants.PermHCloudRead:
-			caps.canRead = true
-		case grants.PermHCloudWrite:
-			caps.canRead = true
-			if p.Target.HasLabel {
-				caps.writeLabels = append(caps.writeLabels, LabelRequirement{
-					Key:   p.Target.LabelKey,
-					Value: p.Target.LabelValue,
-				})
-			} else {
-				caps.writeAll = true
+		switch api {
+		case APICloud:
+			switch p.Permission {
+			case grants.PermHCloudRead:
+				caps.canRead = true
+			case grants.PermHCloudWrite:
+				caps.canRead = true
+				if p.Target.HasLabel {
+					caps.writeLabels = append(caps.writeLabels, LabelRequirement{
+						Key:   p.Target.LabelKey,
+						Value: p.Target.LabelValue,
+					})
+				} else {
+					caps.writeAll = true
+				}
+			case grants.PermHCloudDangerous:
+				if p.Target.HasLabel {
+					caps.dangerousLabels = append(caps.dangerousLabels, LabelRequirement{
+						Key:   p.Target.LabelKey,
+						Value: p.Target.LabelValue,
+					})
+				} else {
+					caps.dangerousAll = true
+				}
+			case grants.PermHCloudDNS:
+				if p.Target.Kind == grants.TargetHCloudDNS && p.Target.Zone != "" {
+					caps.dnsGrants = append(caps.dnsGrants, dnsGrant{
+						zone:       p.Target.Zone,
+						recordName: p.Target.RecordName,
+					})
+				}
 			}
-		case grants.PermHCloudDangerous:
-			if p.Target.HasLabel {
-				caps.dangerousLabels = append(caps.dangerousLabels, LabelRequirement{
-					Key:   p.Target.LabelKey,
-					Value: p.Target.LabelValue,
-				})
-			} else {
-				caps.dangerousAll = true
-			}
-		case grants.PermHCloudDNS:
-			if p.Target.Kind == grants.TargetHCloudDNS && p.Target.Zone != "" {
-				caps.dnsGrants = append(caps.dnsGrants, dnsGrant{
-					zone:       p.Target.Zone,
-					recordName: p.Target.RecordName,
-				})
+		case APIHetzner:
+			switch p.Permission {
+			case grants.PermHetznerStorageRead:
+				caps.canRead = true
+			case grants.PermHetznerStorageWrite:
+				caps.canRead = true
+				if p.Target.HasLabel {
+					caps.writeLabels = append(caps.writeLabels, LabelRequirement{
+						Key:   p.Target.LabelKey,
+						Value: p.Target.LabelValue,
+					})
+				} else {
+					caps.writeAll = true
+				}
+			case grants.PermHetznerStorageDangerous:
+				if p.Target.HasLabel {
+					caps.dangerousLabels = append(caps.dangerousLabels, LabelRequirement{
+						Key:   p.Target.LabelKey,
+						Value: p.Target.LabelValue,
+					})
+				} else {
+					caps.dangerousAll = true
+				}
 			}
 		}
 	}
@@ -177,7 +204,7 @@ func decidePolicy(
 		}
 	}
 
-	caps := summarizeGrantCapabilities(pairs, project)
+	caps := summarizeGrantCapabilities(pairs, project, rt.API)
 
 	// GET and DELETE routes never accept a request body in the Hetzner Cloud API.
 	if (rt.Method == http.MethodGet || rt.Method == http.MethodDelete) && !isJSONContentEmpty(rawBody) {
@@ -431,11 +458,22 @@ func evaluateWrite(
 				message: "resource cannot be created under a label-scoped grant",
 			}
 		}
+		// Child resource creates (e.g. POST /storage_boxes/{id}/snapshots or /subaccounts)
+		// must first verify the parent resource carries a granted ownership label.
+		if matched.PrimaryID != "" && rt.ResourcePath != "" && rt.WrapperKey != "" {
+			if _, _, pErr := resolver.fetchAndVerifyLabels(ctx, rt.ResourcePath, matched.PrimaryID, rt.WrapperKey, granted); pErr != nil {
+				return nil, pErr
+			}
+		}
 		if bodyObj == nil {
-			return nil, &policyError{
-				status:  http.StatusBadRequest,
-				reason:  "missing_body",
-				message: "create operation requires a JSON body",
+			if rt.ResourceType == "storage_box_snapshot" {
+				bodyObj = make(map[string]any)
+			} else {
+				return nil, &policyError{
+					status:  http.StatusBadRequest,
+					reason:  "missing_body",
+					message: "create operation requires a JSON body",
+				}
 			}
 		}
 		if err := applyCreateOwnershipLabel(bodyObj, granted, agentLabelKeys); err != nil {

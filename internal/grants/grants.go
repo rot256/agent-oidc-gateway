@@ -178,21 +178,25 @@ var repoPermissions = map[string]struct{}{
 
 // Meta permissions set via lifetime/refresh options, not as raw (permission, target) pairs.
 const (
-	PermRefresh         = "gateway:refresh"
-	PermLifetime3d      = "gateway:lifetime:3d"
-	PermLifetime7d      = "gateway:lifetime:7d"
-	PermSignCommit      = "sign:commit"
-	PermTokenUse        = "token:use"
-	PermHCloudRead      = "hcloud:read"
-	PermHCloudWrite     = "hcloud:write"
-	PermHCloudDangerous = "hcloud:dangerous"
-	PermHCloudDNS       = "hcloud:dns"
+	PermRefresh                 = "gateway:refresh"
+	PermLifetime3d              = "gateway:lifetime:3d"
+	PermLifetime7d              = "gateway:lifetime:7d"
+	PermSignCommit              = "sign:commit"
+	PermTokenUse                = "token:use"
+	PermHCloudRead              = "hcloud:read"
+	PermHCloudWrite             = "hcloud:write"
+	PermHCloudDangerous         = "hcloud:dangerous"
+	PermHCloudDNS               = "hcloud:dns"
+	PermHetznerStorageRead      = "hetzner:storage:read"
+	PermHetznerStorageWrite     = "hetzner:storage:write"
+	PermHetznerStorageDangerous = "hetzner:storage:dangerous"
 )
 
 // IsHetznerPermission reports whether permission governs Hetzner API proxy access.
 func IsHetznerPermission(permission string) bool {
 	switch permission {
-	case PermHCloudRead, PermHCloudWrite, PermHCloudDangerous, PermHCloudDNS:
+	case PermHCloudRead, PermHCloudWrite, PermHCloudDangerous, PermHCloudDNS,
+		PermHetznerStorageRead, PermHetznerStorageWrite, PermHetznerStorageDangerous:
 		return true
 	default:
 		return false
@@ -214,7 +218,8 @@ func ValidateScope(scope string, cat *Catalog) error {
 	}
 	switch scope {
 	case aws.Permission, PermSignCommit, PermTokenUse, PermRefresh, PermLifetime3d, PermLifetime7d,
-		PermHCloudRead, PermHCloudWrite, PermHCloudDangerous, PermHCloudDNS:
+		PermHCloudRead, PermHCloudWrite, PermHCloudDangerous, PermHCloudDNS,
+		PermHetznerStorageRead, PermHetznerStorageWrite, PermHetznerStorageDangerous:
 		return nil
 	}
 	if strings.HasPrefix(scope, "ssh:") {
@@ -285,13 +290,13 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 	}
 
 	switch permission {
-	case PermHCloudRead:
+	case PermHCloudRead, PermHetznerStorageRead:
 		target, err := ParseHetznerProjectTarget(rawTarget, false, cat)
 		if err != nil {
 			return Pair{}, fmt.Errorf("permission %q: %w", permission, err)
 		}
 		return Pair{Permission: permission, Target: target}, nil
-	case PermHCloudWrite, PermHCloudDangerous:
+	case PermHCloudWrite, PermHCloudDangerous, PermHetznerStorageWrite, PermHetznerStorageDangerous:
 		target, err := ParseHetznerProjectTarget(rawTarget, true, cat)
 		if err != nil {
 			return Pair{}, fmt.Errorf("permission %q: %w", permission, err)
@@ -807,6 +812,14 @@ func Covers(held, req Pair) bool {
 		}
 		// Unlabeled project-wide hcloud:dangerous covers labeled hcloud:dangerous.
 		if held.Permission == PermHCloudDangerous && req.Permission == PermHCloudDangerous {
+			return true
+		}
+		// Unlabeled project-wide hetzner:storage:write covers storage read and labeled storage write.
+		if held.Permission == PermHetznerStorageWrite && (req.Permission == PermHetznerStorageRead || req.Permission == PermHetznerStorageWrite) {
+			return true
+		}
+		// Unlabeled project-wide hetzner:storage:dangerous covers labeled storage dangerous.
+		if held.Permission == PermHetznerStorageDangerous && req.Permission == PermHetznerStorageDangerous {
 			return true
 		}
 	}

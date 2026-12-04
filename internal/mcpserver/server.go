@@ -750,7 +750,7 @@ func renderCapabilities(out CapabilitiesOutput) string {
 	if len(out.HetznerProjects) > 0 {
 		b.WriteString("\nConfigured Hetzner projects:\n")
 		for _, proj := range out.HetznerProjects {
-			fmt.Fprintf(&b, "  - %s (endpoint: /hcloud/%s/v1)\n", proj.Name, proj.Name)
+			fmt.Fprintf(&b, "  - %s (endpoints: /hcloud/%s/v1, /hetzner/%s/v1)\n", proj.Name, proj.Name, proj.Name)
 			writeIndentedDescription(&b, proj.Description, "    ")
 		}
 	}

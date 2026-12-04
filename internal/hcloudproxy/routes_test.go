@@ -24,27 +24,39 @@ var httpMethods = map[string]bool{
 }
 
 func TestCloudSpecAllOperationsClassified(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("spec", "cloud.spec.json"))
+	checkSpecClassified(t, "cloud.spec.json", APICloud, CloudRoutes)
+}
+
+func TestHetznerSpecAllOperationsClassified(t *testing.T) {
+	checkSpecClassified(t, "hetzner.spec.json", APIHetzner, HetznerRoutes)
+}
+
+func checkSpecClassified(t *testing.T, specFile string, api APIGroup, routes []Route) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("spec", specFile))
 	if err != nil {
-		t.Fatalf("read vendored cloud.spec.json: %v", err)
+		t.Fatalf("read vendored %s: %v", specFile, err)
 	}
 	var spec openAPISpec
 	if err := json.Unmarshal(raw, &spec); err != nil {
-		t.Fatalf("parse cloud.spec.json: %v", err)
+		t.Fatalf("parse %s: %v", specFile, err)
 	}
 	if len(spec.Paths) == 0 {
-		t.Fatalf("vendored cloud.spec.json has no paths")
+		t.Fatalf("vendored %s has no paths", specFile)
 	}
 
 	type opKey struct {
 		method string
 		path   string
 	}
-	table := make(map[opKey]Route, len(CloudRoutes))
-	for _, rt := range CloudRoutes {
+	table := make(map[opKey]Route, len(routes))
+	for _, rt := range routes {
+		if rt.API != api {
+			t.Errorf("route %s %s has API %q, want %q", rt.Method, rt.Template, rt.API, api)
+		}
 		k := opKey{method: rt.Method, path: rt.Template}
 		if _, dup := table[k]; dup {
-			t.Errorf("duplicate route in CloudRoutes: %s %s", rt.Method, rt.Template)
+			t.Errorf("duplicate route in %s table: %s %s", specFile, rt.Method, rt.Template)
 		}
 		if rt.Class == "" {
 			t.Errorf("route %s %s has empty class", rt.Method, rt.Template)
@@ -68,23 +80,23 @@ func TestCloudSpecAllOperationsClassified(t *testing.T) {
 			k := opKey{method: strings.ToUpper(lower), path: path}
 			specOps[k] = true
 			if _, ok := table[k]; !ok {
-				t.Errorf("unclassified operation in vendored cloud.spec.json: %s %s", k.method, k.path)
+				t.Errorf("unclassified operation in vendored %s: %s %s", specFile, k.method, k.path)
 			}
 		}
 	}
 
 	for k := range table {
 		if !specOps[k] {
-			t.Errorf("route %s %s in CloudRoutes does not exist in vendored cloud.spec.json", k.method, k.path)
+			t.Errorf("route %s %s does not exist in vendored %s", k.method, k.path, specFile)
 		}
 	}
 
-	// Verify the route matcher matches every single route in CloudRoutes cleanly.
-	for _, rt := range CloudRoutes {
+	// Verify the route matcher matches every single route cleanly.
+	for _, rt := range routes {
 		samplePath := materializeSamplePath(rt.Template)
-		matched, ok := defaultRouteMatcher.Match(APICloud, rt.Method, samplePath)
+		matched, ok := defaultRouteMatcher.Match(api, rt.Method, samplePath)
 		if !ok {
-			t.Errorf("matcher failed to match %s %s (sample %s)", rt.Method, rt.Template, samplePath)
+			t.Errorf("matcher failed to match %s %s %s (sample %s)", api, rt.Method, rt.Template, samplePath)
 			continue
 		}
 		if matched.Route.Template != rt.Template || matched.Route.Method != rt.Method {

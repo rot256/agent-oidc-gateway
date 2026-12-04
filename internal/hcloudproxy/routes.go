@@ -12,7 +12,8 @@ import (
 type APIGroup string
 
 const (
-	APICloud APIGroup = "cloud"
+	APICloud   APIGroup = "cloud"
+	APIHetzner APIGroup = "hetzner"
 )
 
 // RouteClass classifies the policy category of a Hetzner API operation.
@@ -296,6 +297,63 @@ var CloudRoutes = []Route{
 	{API: APICloud, Method: http.MethodGet, Template: "/zones/{id_or_name}/zonefile", ResourceType: "zone", IDParams: []string{"id_or_name"}, Class: ClassRead},
 }
 
+// HetznerRoutes lists every classified operation from spec/hetzner.spec.json
+// (https://api.hetzner.com/v1). Inference endpoints are refused outright so a
+// shared project token cannot mint or manage unexpiring inference credentials.
+var HetznerRoutes = []Route{
+	// Inference Models, Token Types, and Inference Tokens — refused outright.
+	{API: APIHetzner, Method: http.MethodGet, Template: "/inference_models", ResourceType: "inference_model", Class: ClassRefused, Reason: "inference API is outside Storage Box scope and disabled on the Hetzner proxy"},
+	{API: APIHetzner, Method: http.MethodGet, Template: "/inference_models/{id}", ResourceType: "inference_model", IDParams: []string{"id"}, Class: ClassRefused, Reason: "inference API is outside Storage Box scope and disabled on the Hetzner proxy"},
+	{API: APIHetzner, Method: http.MethodGet, Template: "/inference_token_types", ResourceType: "inference_token_type", Class: ClassRefused, Reason: "inference API is outside Storage Box scope and disabled on the Hetzner proxy"},
+	{API: APIHetzner, Method: http.MethodGet, Template: "/inference_token_types/{id}", ResourceType: "inference_token_type", IDParams: []string{"id"}, Class: ClassRefused, Reason: "inference API is outside Storage Box scope and disabled on the Hetzner proxy"},
+	{API: APIHetzner, Method: http.MethodGet, Template: "/inference_tokens", ResourceType: "inference_token", Class: ClassRefused, Reason: "inference tokens mint unexpiring project-billed API credentials with soft cost caps"},
+	{API: APIHetzner, Method: http.MethodPost, Template: "/inference_tokens", ResourceType: "inference_token", Class: ClassRefused, Reason: "inference tokens mint unexpiring project-billed API credentials with soft cost caps"},
+	{API: APIHetzner, Method: http.MethodGet, Template: "/inference_tokens/{id}", ResourceType: "inference_token", IDParams: []string{"id"}, Class: ClassRefused, Reason: "inference tokens mint unexpiring project-billed API credentials with soft cost caps"},
+	{API: APIHetzner, Method: http.MethodPut, Template: "/inference_tokens/{id}", ResourceType: "inference_token", IDParams: []string{"id"}, Class: ClassRefused, Reason: "inference tokens mint unexpiring project-billed API credentials with soft cost caps"},
+	{API: APIHetzner, Method: http.MethodDelete, Template: "/inference_tokens/{id}", ResourceType: "inference_token", IDParams: []string{"id"}, Class: ClassRefused, Reason: "inference tokens mint unexpiring project-billed API credentials with soft cost caps"},
+	{API: APIHetzner, Method: http.MethodGet, Template: "/inference_tokens/{id}/models", ResourceType: "inference_token", IDParams: []string{"id"}, Class: ClassRefused, Reason: "inference tokens mint unexpiring project-billed API credentials with soft cost caps"},
+
+	// Storage Box Types
+	{API: APIHetzner, Method: http.MethodGet, Template: "/storage_box_types", ResourceType: "storage_box_type", Class: ClassRead},
+	{API: APIHetzner, Method: http.MethodGet, Template: "/storage_box_types/{id}", ResourceType: "storage_box_type", IDParams: []string{"id"}, Class: ClassRead},
+
+	// Storage Boxes
+	{API: APIHetzner, Method: http.MethodGet, Template: "/storage_boxes", ResourceType: "storage_box", Class: ClassRead},
+	{API: APIHetzner, Method: http.MethodPost, Template: "/storage_boxes", ResourceType: "storage_box", ResourcePath: "/storage_boxes", WrapperKey: "storage_box", Class: ClassCreate, HasLabels: true},
+	{API: APIHetzner, Method: http.MethodGet, Template: "/storage_boxes/actions", ResourceType: "storage_box_action", Class: ClassRead},
+	{API: APIHetzner, Method: http.MethodGet, Template: "/storage_boxes/actions/{id}", ResourceType: "storage_box_action", IDParams: []string{"id"}, Class: ClassRead},
+	{API: APIHetzner, Method: http.MethodGet, Template: "/storage_boxes/{id}", ResourceType: "storage_box", IDParams: []string{"id"}, Class: ClassRead},
+	{API: APIHetzner, Method: http.MethodPut, Template: "/storage_boxes/{id}", ResourceType: "storage_box", ResourcePath: "/storage_boxes", WrapperKey: "storage_box", IDParams: []string{"id"}, Class: ClassModify, HasLabels: true},
+	{API: APIHetzner, Method: http.MethodDelete, Template: "/storage_boxes/{id}", ResourceType: "storage_box", ResourcePath: "/storage_boxes", WrapperKey: "storage_box", IDParams: []string{"id"}, Class: ClassDelete, HasLabels: true},
+	{API: APIHetzner, Method: http.MethodGet, Template: "/storage_boxes/{id}/actions", ResourceType: "storage_box_action", IDParams: []string{"id"}, Class: ClassRead},
+	{API: APIHetzner, Method: http.MethodPost, Template: "/storage_boxes/{id}/actions/change_protection", ResourceType: "storage_box", ResourcePath: "/storage_boxes", WrapperKey: "storage_box", IDParams: []string{"id"}, Action: "change_protection", Class: ClassDangerous, Reason: "modifies or removes delete protection on a Storage Box", HasLabels: true},
+	{API: APIHetzner, Method: http.MethodPost, Template: "/storage_boxes/{id}/actions/change_type", ResourceType: "storage_box", ResourcePath: "/storage_boxes", WrapperKey: "storage_box", IDParams: []string{"id"}, Action: "change_type", Class: ClassAction, HasLabels: true},
+	{API: APIHetzner, Method: http.MethodPost, Template: "/storage_boxes/{id}/actions/disable_snapshot_plan", ResourceType: "storage_box", ResourcePath: "/storage_boxes", WrapperKey: "storage_box", IDParams: []string{"id"}, Action: "disable_snapshot_plan", Class: ClassAction, HasLabels: true},
+	{API: APIHetzner, Method: http.MethodPost, Template: "/storage_boxes/{id}/actions/enable_snapshot_plan", ResourceType: "storage_box", ResourcePath: "/storage_boxes", WrapperKey: "storage_box", IDParams: []string{"id"}, Action: "enable_snapshot_plan", Class: ClassAction, HasLabels: true},
+	{API: APIHetzner, Method: http.MethodPost, Template: "/storage_boxes/{id}/actions/reset_password", ResourceType: "storage_box", ResourcePath: "/storage_boxes", WrapperKey: "storage_box", IDParams: []string{"id"}, Action: "reset_password", Class: ClassDangerous, Reason: "resets the main Storage Box password granting full access to all files", HasLabels: true},
+	{API: APIHetzner, Method: http.MethodPost, Template: "/storage_boxes/{id}/actions/rollback_snapshot", ResourceType: "storage_box", ResourcePath: "/storage_boxes", WrapperKey: "storage_box", IDParams: []string{"id"}, Action: "rollback_snapshot", Class: ClassDangerous, Reason: "overwrites the entire Storage Box filesystem state to an older snapshot", HasLabels: true},
+	{API: APIHetzner, Method: http.MethodPost, Template: "/storage_boxes/{id}/actions/update_access_settings", ResourceType: "storage_box", ResourcePath: "/storage_boxes", WrapperKey: "storage_box", IDParams: []string{"id"}, Action: "update_access_settings", Class: ClassDangerous, Reason: "changes external reachability and SSH/Samba/WebDAV/ZFS access settings on a Storage Box", HasLabels: true},
+	{API: APIHetzner, Method: http.MethodGet, Template: "/storage_boxes/{id}/actions/{action_id}", ResourceType: "storage_box_action", IDParams: []string{"id", "action_id"}, Class: ClassRead},
+	{API: APIHetzner, Method: http.MethodGet, Template: "/storage_boxes/{id}/folders", ResourceType: "storage_box", IDParams: []string{"id"}, Class: ClassRead},
+
+	// Storage Box Snapshots (scoped by parent Storage Box labels)
+	{API: APIHetzner, Method: http.MethodGet, Template: "/storage_boxes/{id}/snapshots", ResourceType: "storage_box_snapshot", IDParams: []string{"id"}, Class: ClassRead},
+	{API: APIHetzner, Method: http.MethodPost, Template: "/storage_boxes/{id}/snapshots", ResourceType: "storage_box_snapshot", ResourcePath: "/storage_boxes", WrapperKey: "storage_box", IDParams: []string{"id"}, Class: ClassCreate, HasLabels: true},
+	{API: APIHetzner, Method: http.MethodGet, Template: "/storage_boxes/{id}/snapshots/{snapshot_id}", ResourceType: "storage_box_snapshot", IDParams: []string{"id", "snapshot_id"}, Class: ClassRead},
+	{API: APIHetzner, Method: http.MethodPut, Template: "/storage_boxes/{id}/snapshots/{snapshot_id}", ResourceType: "storage_box_snapshot", ResourcePath: "/storage_boxes", WrapperKey: "storage_box", IDParams: []string{"id", "snapshot_id"}, Class: ClassModify, HasLabels: true},
+	{API: APIHetzner, Method: http.MethodDelete, Template: "/storage_boxes/{id}/snapshots/{snapshot_id}", ResourceType: "storage_box_snapshot", ResourcePath: "/storage_boxes", WrapperKey: "storage_box", IDParams: []string{"id", "snapshot_id"}, Class: ClassDelete, HasLabels: true},
+
+	// Storage Box Subaccounts (scoped by parent Storage Box labels)
+	{API: APIHetzner, Method: http.MethodGet, Template: "/storage_boxes/{id}/subaccounts", ResourceType: "storage_box_subaccount", IDParams: []string{"id"}, Class: ClassRead},
+	{API: APIHetzner, Method: http.MethodPost, Template: "/storage_boxes/{id}/subaccounts", ResourceType: "storage_box_subaccount", ResourcePath: "/storage_boxes", WrapperKey: "storage_box", IDParams: []string{"id"}, Class: ClassCreate, HasLabels: true},
+	{API: APIHetzner, Method: http.MethodGet, Template: "/storage_boxes/{id}/subaccounts/{subaccount_id}", ResourceType: "storage_box_subaccount", IDParams: []string{"id", "subaccount_id"}, Class: ClassRead},
+	{API: APIHetzner, Method: http.MethodPut, Template: "/storage_boxes/{id}/subaccounts/{subaccount_id}", ResourceType: "storage_box_subaccount", ResourcePath: "/storage_boxes", WrapperKey: "storage_box", IDParams: []string{"id", "subaccount_id"}, Class: ClassModify, HasLabels: true},
+	{API: APIHetzner, Method: http.MethodDelete, Template: "/storage_boxes/{id}/subaccounts/{subaccount_id}", ResourceType: "storage_box_subaccount", ResourcePath: "/storage_boxes", WrapperKey: "storage_box", IDParams: []string{"id", "subaccount_id"}, Class: ClassDelete, HasLabels: true},
+	{API: APIHetzner, Method: http.MethodPost, Template: "/storage_boxes/{id}/subaccounts/{subaccount_id}/actions/change_home_directory", ResourceType: "storage_box_subaccount", ResourcePath: "/storage_boxes", WrapperKey: "storage_box", IDParams: []string{"id", "subaccount_id"}, Action: "change_home_directory", Class: ClassDangerous, Reason: "moves a subaccount home directory, potentially exposing another directory tree to existing credentials", HasLabels: true},
+	{API: APIHetzner, Method: http.MethodPost, Template: "/storage_boxes/{id}/subaccounts/{subaccount_id}/actions/reset_subaccount_password", ResourceType: "storage_box_subaccount", ResourcePath: "/storage_boxes", WrapperKey: "storage_box", IDParams: []string{"id", "subaccount_id"}, Action: "reset_subaccount_password", Class: ClassDangerous, Reason: "resets credentials for a Storage Box subaccount", HasLabels: true},
+	{API: APIHetzner, Method: http.MethodPost, Template: "/storage_boxes/{id}/subaccounts/{subaccount_id}/actions/update_access_settings", ResourceType: "storage_box_subaccount", ResourcePath: "/storage_boxes", WrapperKey: "storage_box", IDParams: []string{"id", "subaccount_id"}, Action: "update_access_settings", Class: ClassDangerous, Reason: "changes readonly, external reachability, and protocol access settings on a Storage Box subaccount", HasLabels: true},
+}
+
 type routeNode struct {
 	literals map[string]*routeNode
 	param    *paramEdge
@@ -536,4 +594,4 @@ func isValidRRTypeParam(s string) bool {
 	return true
 }
 
-var defaultRouteMatcher = newRouteMatcher(CloudRoutes)
+var defaultRouteMatcher = newRouteMatcher(CloudRoutes, HetznerRoutes)

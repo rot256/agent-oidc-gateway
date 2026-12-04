@@ -573,6 +573,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 	agentMux.Handle("/fwd/", tokenProxyHandler)
 	agentMux.HandleFunc(aws.Endpoint, svc.ServeAWSCredentials)
 	agentMux.Handle("/hcloud/", hcloudProxyHandler)
+	agentMux.Handle("/hetzner/", hcloudProxyHandler)
 	// TODO(phase-2): mount commit signing (§7) and git transport (§6.2).
 	agentSrv := &http.Server{
 		Handler:           agentMux,

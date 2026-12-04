@@ -24,8 +24,11 @@ import (
 const (
 	// DefaultCloudBaseURL is the production Hetzner Cloud API base URL.
 	DefaultCloudBaseURL = "https://api.hetzner.cloud/v1"
+	// DefaultHetznerBaseURL is the production Hetzner API (Storage Boxes) base URL.
+	DefaultHetznerBaseURL = "https://api.hetzner.com/v1"
 
 	cloudPrefix          = "/hcloud/"
+	hetznerPrefix        = "/hetzner/"
 	maxRequestBodyBytes  = 4 << 20 // 4 MiB cap for JSON API bodies
 	maxPreflightBytes    = 4 << 20 // 4 MiB cap for pre-flight GET responses
 	defaultPreflightWait = 15 * time.Second
@@ -48,6 +51,15 @@ func WithCloudBaseURL(rawURL string) Option {
 	return func(h *Handler) {
 		if s := strings.TrimRight(strings.TrimSpace(rawURL), "/"); s != "" {
 			h.cloudBaseURL = s
+		}
+	}
+}
+
+// WithHetznerBaseURL overrides the Hetzner API (api.hetzner.com) base URL (tests only).
+func WithHetznerBaseURL(rawURL string) Option {
+	return func(h *Handler) {
+		if s := strings.TrimRight(strings.TrimSpace(rawURL), "/"); s != "" {
+			h.hetznerBaseURL = s
 		}
 	}
 }
@@ -76,15 +88,16 @@ func WithClock(now func() time.Time) Option {
 }
 
 // Handler serves policy-enforced reverse-proxy endpoints for the Hetzner APIs:
-// /hcloud/<project>/v1/...
+// /hcloud/<project>/v1/... and /hetzner/<project>/v1/...
 type Handler struct {
-	auth         HetznerAuthorizer
-	log          *auditlog.Logger
-	cloudBaseURL string
-	upstreamCA   string
-	resolver     tokenproxy.IPResolver
-	now          func() time.Time
-	matcher      *routeMatcher
+	auth           HetznerAuthorizer
+	log            *auditlog.Logger
+	cloudBaseURL   string
+	hetznerBaseURL string
+	upstreamCA     string
+	resolver       tokenproxy.IPResolver
+	now            func() time.Time
+	matcher        *routeMatcher
 
 	mu        sync.Mutex
 	transport *http.Transport
@@ -110,11 +123,12 @@ func (h *Handler) lockProject(ctx context.Context, project string) (func(), erro
 // NewHandler constructs a policy-aware Hetzner API proxy handler.
 func NewHandler(auth HetznerAuthorizer, log *auditlog.Logger, opts ...Option) *Handler {
 	h := &Handler{
-		auth:         auth,
-		log:          log,
-		cloudBaseURL: DefaultCloudBaseURL,
-		now:          time.Now,
-		matcher:      defaultRouteMatcher,
+		auth:           auth,
+		log:            log,
+		cloudBaseURL:   DefaultCloudBaseURL,
+		hetznerBaseURL: DefaultHetznerBaseURL,
+		now:            time.Now,
+		matcher:        defaultRouteMatcher,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -617,7 +631,7 @@ func (h *Handler) serveZoneResponse(
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
 	}
-	caps := summarizeGrantCapabilities(authRes.Pairs, project)
+	caps := summarizeGrantCapabilities(authRes.Pairs, project, APICloud)
 	var filtered []byte
 	err := readErr
 	if err == nil && len(rawResp) > maxPreflightBytes {
@@ -659,6 +673,8 @@ func (h *Handler) baseURLForAPI(api APIGroup) (string, error) {
 	switch api {
 	case APICloud:
 		return h.cloudBaseURL, nil
+	case APIHetzner:
+		return h.hetznerBaseURL, nil
 	default:
 		return "", fmt.Errorf("unsupported api group %q", api)
 	}
@@ -951,8 +967,8 @@ func (h *Handler) isGrantEnded(authRes *credservice.HetznerAuthResult) bool {
 	return false
 }
 
-// parseProxyPath parses /hcloud/<project>/v1/<subpath> strictly from the
-// escaped URL path.
+// parseProxyPath parses /hcloud/<project>/v1/<subpath> or
+// /hetzner/<project>/v1/<subpath> strictly from the escaped URL path.
 func parseProxyPath(u *url.URL) (api APIGroup, project, escapedSubpath string, err error) {
 	escaped := u.EscapedPath()
 	var rest string
@@ -960,8 +976,11 @@ func parseProxyPath(u *url.URL) (api APIGroup, project, escapedSubpath string, e
 	case strings.HasPrefix(escaped, cloudPrefix):
 		api = APICloud
 		rest = strings.TrimPrefix(escaped, cloudPrefix)
+	case strings.HasPrefix(escaped, hetznerPrefix):
+		api = APIHetzner
+		rest = strings.TrimPrefix(escaped, hetznerPrefix)
 	default:
-		return "", "", "", errors.New("path must start with /hcloud/<project>/v1/")
+		return "", "", "", errors.New("path must start with /hcloud/<project>/v1/ or /hetzner/<project>/v1/")
 	}
 
 	rawProj, afterProj, ok := strings.Cut(rest, "/")

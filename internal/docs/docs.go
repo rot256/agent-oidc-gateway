@@ -212,7 +212,7 @@ func renderIndexWithCatalog(base string, cat Catalog) string {
 	if len(projects) > 0 {
 		b.WriteString("\n\n## Configured Hetzner Projects\n")
 		for _, proj := range projects {
-			fmt.Fprintf(&b, "\n- `hetzner:%s`: `/hcloud/%s/v1`", proj.Name, proj.Name)
+			fmt.Fprintf(&b, "\n- `hetzner:%s`: `/hcloud/%s/v1`, `/hetzner/%s/v1`", proj.Name, proj.Name, proj.Name)
 		}
 	}
 	return b.String()
@@ -265,7 +265,8 @@ func renderHetznerProjectDoc(proj HetznerProjectDoc) string {
 	fmt.Fprintf(&b, "# Hetzner Project: %s\n\n", proj.Name)
 	fmt.Fprintf(&b, "- **Name:** `%s`\n", proj.Name)
 	fmt.Fprintf(&b, "- **Cloud API endpoint:** `/hcloud/%s/v1`\n", proj.Name)
-	fmt.Fprintf(&b, "- **Permissions:** `hcloud:read %s`, `hcloud:write %s` (or `%s[<label>=<value>]`), `hcloud:dangerous %s` (or `%s[<label>=<value>]`), `hcloud:dns %s/<zone>` (or `%s/<zone>/<record-name>`)\n", proj.Name, proj.Name, proj.Name, proj.Name, proj.Name, proj.Name, proj.Name)
+	fmt.Fprintf(&b, "- **Hetzner API (Storage Boxes) endpoint:** `/hetzner/%s/v1`\n", proj.Name)
+	fmt.Fprintf(&b, "- **Permissions:** `hcloud:read %s`, `hcloud:write %s` (or `%s[<label>=<value>]`), `hcloud:dangerous %s` (or `%s[<label>=<value>]`), `hcloud:dns %s/<zone>` (or `%s/<zone>/<record-name>`), `hetzner:storage:read %s`, `hetzner:storage:write %s` (or `%s[<label>=<value>]`), `hetzner:storage:dangerous %s` (or `%s[<label>=<value>]`)\n", proj.Name, proj.Name, proj.Name, proj.Name, proj.Name, proj.Name, proj.Name, proj.Name, proj.Name, proj.Name, proj.Name, proj.Name)
 	if desc := strings.TrimRight(proj.Description, "\r\n"); strings.TrimSpace(desc) != "" {
 		fmt.Fprintf(&b, "\n## Description\n\n%s\n", desc)
 	}

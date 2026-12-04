@@ -55,15 +55,15 @@ func FuzzPolicyProxy(f *testing.F) {
 	f.Add(uint8(1), "POST", "/hcloud/staging/v1/servers", `{"name":"c","image":"dev-img","ssh_keys":["dev-key"]}`)
 	f.Add(uint8(1), "POST", "/hcloud/staging/v1/load_balancers/70/actions/add_target", `{"type":"server","server":{"id":10},"ip":{"ip":"203.0.113.7"}}`)
 	f.Add(uint8(1), "POST", "/hcloud/staging/v1/servers", `{"name":{"x":1},"image":82}`)
-	f.Add(uint8(4), "POST", "/hcloud/staging/v1/servers", `{"name":"c","image":84}`)
-	f.Add(uint8(4), "POST", "/hcloud/staging/v1/servers/12/actions/enable_backup", "")
-	f.Add(uint8(4), "POST", "/hcloud/staging/v1/servers", `{"name":"c","image":"other-img"}`)
+	f.Add(uint8(5), "POST", "/hcloud/staging/v1/servers", `{"name":"c","image":84}`)
+	f.Add(uint8(5), "POST", "/hcloud/staging/v1/servers/12/actions/enable_backup", "")
+	f.Add(uint8(5), "POST", "/hcloud/staging/v1/servers", `{"name":"c","image":"other-img"}`)
 	// Third review round: backups destroyed by deletes, scope labels (R1).
-	f.Add(uint8(4), "DELETE", "/hcloud/staging/v1/servers/12", "")
-	f.Add(uint8(4), "DELETE", "/hcloud/staging/v1/images/84", "")
-	f.Add(uint8(5), "PUT", "/hcloud/staging/v1/servers/12", `{"labels":{"env":"dev"}}`)
-	f.Add(uint8(5), "POST", "/hcloud/staging/v1/servers", `{"name":"x","image":82,"labels":{"env":"dev"}}`)
-	f.Add(uint8(5), "POST", "/hcloud/staging/v1/servers/12/actions/enable_rescue", "")
+	f.Add(uint8(5), "DELETE", "/hcloud/staging/v1/servers/12", "")
+	f.Add(uint8(5), "DELETE", "/hcloud/staging/v1/images/84", "")
+	f.Add(uint8(6), "PUT", "/hcloud/staging/v1/servers/12", `{"labels":{"env":"dev"}}`)
+	f.Add(uint8(6), "POST", "/hcloud/staging/v1/servers", `{"name":"x","image":82,"labels":{"env":"dev"}}`)
+	f.Add(uint8(6), "POST", "/hcloud/staging/v1/servers/12/actions/enable_rescue", "")
 	f.Add(uint8(3), "POST", "/hcloud/staging/v1/zones/example.com/rrsets", `{"name":"www","type":"A","records":[]}`)
 	f.Add(uint8(3), "POST", "/hcloud/staging/v1/zones/example.com/rrsets", `{"name":"api","type":"A","records":[]}`)
 	f.Add(uint8(3), "POST", "/hcloud/staging/v1/zones/201/rrsets", `{"name":"www","type":"A","records":[]}`)
@@ -76,6 +76,12 @@ func FuzzPolicyProxy(f *testing.F) {
 	f.Add(uint8(3), "POST", "/hcloud/staging/v1/zones/example.com/rrsets", `{"name":"www","type":"NS","records":[{"value":"ns1.attacker.example."}]}`)
 	f.Add(uint8(3), "POST", "/hcloud/staging/v1/zones/example.com/rrsets", `{"name":"www","type":"SOA","records":[]}`)
 	f.Add(uint8(3), "GET", "/hcloud/staging/v1/actions/123456", "")
+	f.Add(uint8(4), "POST", "/hetzner/staging/v1/storage_boxes", `{"name":"b"}`)
+	f.Add(uint8(4), "POST", "/hetzner/staging/v1/storage_boxes/300/subaccounts", `{"home_directory":"/","password":"ExamplePassword123!"}`)
+	f.Add(uint8(4), "PUT", "/hetzner/staging/v1/storage_boxes/302", `{"name":"pwn"}`)
+	f.Add(uint8(4), "POST", "/hetzner/staging/v1/storage_boxes/300/actions/reset_password", `{"password":"ExamplePassword123!"}`)
+	f.Add(uint8(4), "POST", "/hetzner/staging/v1/inference_tokens", `{"name":"tok"}`)
+	f.Add(uint8(4), "GET", "/hcloud/staging/v1/servers", "")
 
 	api := startFakeHetznerAPI(f, map[string]string{
 		"staging": testStagingToken,
@@ -104,6 +110,8 @@ func FuzzPolicyProxy(f *testing.F) {
 	seedServer13()
 	api.seed("staging", "/zones", 200, "example.com", map[string]string{"env": "dev"}, nil)
 	api.seed("staging", "/zones", 201, "other.example.net", map[string]string{"env": "prod"}, nil)
+	api.seed("staging", "/storage_boxes", 300, "dev-box", map[string]string{"env": "dev"}, nil)
+	api.seed("staging", "/storage_boxes", 302, "prod-box", map[string]string{"env": "prod"}, nil)
 	api.seed("prod", "/servers", 500, "prod-only", map[string]string{"env": "prod"}, nil)
 
 	cfg := &config.Config{
@@ -114,12 +122,14 @@ func FuzzPolicyProxy(f *testing.F) {
 		},
 		IDP: config.IDPConfig{Issuer: "https://idp.example.com", ClientID: "fuzz-ui"},
 		CredentialGroups: map[string][]string{
-			"all-hcloud": {"hcloud:* *"},
+			"all-hcloud":   {"hcloud:* *"},
+			"all-hstorage": {"hetzner:storage:* *"},
 		},
 		Access: map[string]*config.AccessEntry{
 			config.BuiltinPermSessions: {Principals: []string{"user:approver"}},
 			config.BuiltinPermRevoke:   {Principals: []string{"user:approver"}},
 			"all-hcloud":               {None: true},
+			"all-hstorage":             {None: true},
 		},
 		Lifetimes: config.LifetimesConfig{
 			Access:        config.Duration(1 * time.Hour),
@@ -165,12 +175,14 @@ func FuzzPolicyProxy(f *testing.F) {
 		mint("hcloud:write", "staging[env=dev]"),
 		mint("hcloud:dangerous", "staging[env=dev]"),
 		mint("hcloud:dns", "staging/example.com/www"),
+		mint("hetzner:storage:write", "staging[env=dev]"),
 		mint("hcloud:write", "staging"),
 		mintPairs(credservice.PairInput{Permission: "hcloud:write", Target: "staging"}, credservice.PairInput{Permission: "hcloud:dangerous", Target: "staging[env=dev]"}),
 	}
 
 	proxy := NewHandler(svc, log,
 		WithCloudBaseURL(api.cloudBaseURL()),
+		WithHetznerBaseURL(api.hetznerBaseURL()),
 		WithUpstreamCA(api.caPEM),
 	)
 	f.Cleanup(proxy.CloseIdleConnections)
@@ -200,6 +212,8 @@ func FuzzPolicyProxy(f *testing.F) {
 		api.seed("staging", "/volumes", 20, "dev-vol", map[string]string{"env": "dev"}, nil)
 		api.seed("staging", "/volumes", 21, "prod-vol", map[string]string{"env": "prod"}, nil)
 		seedServer13()
+		api.seed("staging", "/storage_boxes", 300, "dev-box", map[string]string{"env": "dev"}, nil)
+		api.seed("staging", "/storage_boxes", 302, "prod-box", map[string]string{"env": "prod"}, nil)
 		api.resetRequests()
 
 		rec := httptest.NewRecorder()
@@ -212,9 +226,9 @@ func FuzzPolicyProxy(f *testing.F) {
 			if r.ProjectHint != "staging" {
 				t.Fatalf("mode %d reached wrong project %q via %s %q", mode, r.ProjectHint, method, path)
 			}
-			// Invariant 2: Every upstream call MUST match a classified route.
-			if r.Route == "" {
-				t.Fatalf("mode %d reached unclassified upstream route %s %q", mode, r.Method, r.Path)
+			// Invariant 2: Every upstream call MUST match a classified non-refused route.
+			if r.Route == "" || r.Class == ClassRefused {
+				t.Fatalf("mode %d reached unclassified or refused upstream route %s %q (%s)", mode, r.Method, r.Path, r.Class)
 			}
 			// Invariant 3: Check non-preflight (non-GET) mutations against grant mode.
 			if r.Method != http.MethodGet {
@@ -269,15 +283,25 @@ func FuzzPolicyProxy(f *testing.F) {
 					if strings.Contains(r.Body, `"NS"`) || strings.Contains(r.Body, `"SOA"`) || strings.Contains(r.Body, `"DS"`) {
 						t.Fatalf("record-level dns grant sent forbidden RR type via %s %s: %s", r.Method, r.Path, r.Body)
 					}
+				case 4: // hetzner:storage:write staging[env=dev]
+					if r.Class == ClassDangerous || r.Class == ClassRefused {
+						t.Fatalf("storage write grant sent %s route %s %s to upstream", r.Class, r.Method, r.Path)
+					}
+					if !strings.HasPrefix(r.Path, "/hetzner-v1/") {
+						t.Fatalf("storage write grant reached Cloud API %s %s", r.Method, r.Path)
+					}
+					if r.ResourceID == "302" {
+						t.Fatalf("labeled storage write grant mutated out-of-scope box %s via %s %s", r.ResourceID, r.Method, r.Path)
+					}
 				}
 				if strings.Contains(r.Body, `"type":"server"`) && strings.Contains(r.Body, `"ip":{`) {
 					t.Fatalf("mode %d forwarded a server target with an ip sibling via %s %s: %s", mode, r.Method, r.Path, r.Body)
 				}
-				if (mode == 1 || mode == 4) && r.Method == http.MethodDelete &&
+				if (mode == 1 || mode == 5) && r.Method == http.MethodDelete &&
 					(r.Path == "/v1/servers/10" || r.Path == "/v1/servers/12" || r.Path == "/v1/images/83" || r.Path == "/v1/images/84") {
 					t.Fatalf("write grant without dangerous destroyed backups via %s %s", r.Method, r.Path)
 				}
-				if mode == 5 { // hcloud:write staging + hcloud:dangerous staging[env=dev]
+				if mode == 6 { // hcloud:write staging + hcloud:dangerous staging[env=dev]
 					if r.Class != ClassDangerous && strings.Contains(r.Body, `"env"`) {
 						t.Fatalf("project-wide write set the dangerous scope label via %s %s: %s", r.Method, r.Path, r.Body)
 					}
@@ -285,7 +309,7 @@ func FuzzPolicyProxy(f *testing.F) {
 						t.Fatalf("label-scoped dangerous acted on out-of-scope server via %s %s", r.Method, r.Path)
 					}
 				}
-				if mode == 4 { // hcloud:write staging (no dangerous)
+				if mode == 5 { // hcloud:write staging (no dangerous)
 					if r.Class == ClassDangerous || r.Class == ClassRefused {
 						t.Fatalf("write grant sent %s route %s %s to upstream", r.Class, r.Method, r.Path)
 					}

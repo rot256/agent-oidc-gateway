@@ -25,6 +25,10 @@ func TestHetznerPermissionsAndTargets(t *testing.T) {
 		{"hcloud:dns", "staging/EXAMPLE.COM/WWW", "hcloud:dns staging/example.com/www"},
 		{"hcloud:dns", "staging/example.com/@", "hcloud:dns staging/example.com/@"},
 		{"hcloud:dns", "staging/example.com/_acme-challenge.app", "hcloud:dns staging/example.com/_acme-challenge.app"},
+		{"hetzner:storage:read", "staging", "hetzner:storage:read staging"},
+		{"hetzner:storage:write", "staging", "hetzner:storage:write staging"},
+		{"hetzner:storage:write", "staging[env=dev]", "hetzner:storage:write staging[env=dev]"},
+		{"hetzner:storage:dangerous", "prod[env=dev]", "hetzner:storage:dangerous prod[env=dev]"},
 	}
 	for _, tc := range valid {
 		p, err := ParsePair(tc.perm, tc.target, cat)
@@ -59,6 +63,9 @@ func TestHetznerPermissionsAndTargets(t *testing.T) {
 		{"hcloud:dns", "staging/example.com/www."},
 		{"hcloud:dns", "staging/example.com/*"},
 		{"hcloud:dns", "staging/example.com/a/b"},
+		{"hetzner:storage:read", "staging[env=dev]"},
+		{"hetzner:storage:write", "staging[env=]"},
+		{"hetzner:storage:unknown", "staging"},
 		{"hcloud:unknown", "staging"},
 	}
 	for _, tc := range invalid {
@@ -109,5 +116,20 @@ func TestHetznerCovers(t *testing.T) {
 	}
 	if Covers(dnsZone, dnsOtherZone) {
 		t.Errorf("hcloud:dns for example.com must not cover other.example.net")
+	}
+
+	stRead, _ := ParsePair("hetzner:storage:read", "staging", nil)
+	stWrite, _ := ParsePair("hetzner:storage:write", "staging", nil)
+	stWriteDev, _ := ParsePair("hetzner:storage:write", "staging[env=dev]", nil)
+	stDanger, _ := ParsePair("hetzner:storage:dangerous", "staging", nil)
+	stDangerDev, _ := ParsePair("hetzner:storage:dangerous", "staging[env=dev]", nil)
+	if !Covers(stWrite, stRead) || !Covers(stWrite, stWriteDev) {
+		t.Errorf("hetzner:storage:write staging should cover read and labeled write")
+	}
+	if Covers(stWrite, stDanger) || !Covers(stDanger, stDangerDev) {
+		t.Errorf("hetzner:storage:dangerous coverage mismatch")
+	}
+	if Covers(writeStaging, stRead) {
+		t.Errorf("hcloud:write must not cover hetzner:storage:read")
 	}
 }

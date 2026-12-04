@@ -147,6 +147,13 @@ var validHCloudRulePerms = map[string]struct{}{
 	"hcloud:dns":       {},
 }
 
+var validHetznerStorageRulePerms = map[string]struct{}{
+	"hetzner:storage:*":         {},
+	"hetzner:storage:read":      {},
+	"hetzner:storage:write":     {},
+	"hetzner:storage:dangerous": {},
+}
+
 var validGitHubRulePerms = map[string]struct{}{
 	"github:*":        {},
 	"github:read":     {},
@@ -228,6 +235,12 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 	case strings.HasPrefix(perm, "hcloud:"):
 		if _, ok := validHCloudRulePerms[perm]; !ok {
 			return CredentialRule{}, fmt.Errorf("credential group rule %q: unknown hcloud permission %q", raw, perm)
+		}
+		return parseHCloudCredentialRule(raw, perm, target)
+
+	case strings.HasPrefix(perm, "hetzner:storage:"):
+		if _, ok := validHetznerStorageRulePerms[perm]; !ok {
+			return CredentialRule{}, fmt.Errorf("credential group rule %q: unknown hetzner:storage permission %q", raw, perm)
 		}
 		return parseHCloudCredentialRule(raw, perm, target)
 
@@ -346,8 +359,8 @@ func parseHCloudCredentialRule(raw, perm, target string) (CredentialRule, error)
 	openIdx := strings.IndexByte(target, '[')
 	closeIdx := strings.IndexByte(target, ']')
 	if openIdx >= 0 || closeIdx >= 0 {
-		if perm == grants.PermHCloudRead {
-			return CredentialRule{}, fmt.Errorf("credential group rule %q: hcloud:read does not take a label selector", raw)
+		if perm == grants.PermHCloudRead || perm == grants.PermHetznerStorageRead {
+			return CredentialRule{}, fmt.Errorf("credential group rule %q: %s does not take a label selector", raw, perm)
 		}
 		if openIdx <= 0 || closeIdx != len(target)-1 || strings.IndexByte(target[openIdx+1:], '[') >= 0 {
 			return CredentialRule{}, fmt.Errorf("credential group rule %q: invalid label target %q", raw, target)
@@ -578,6 +591,38 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 			return true
 		}
 		if pair.Target.Kind != grants.TargetHetznerProject {
+			return false
+		}
+		if r.Target == "" || r.Target == "*" {
+			return true
+		}
+		if !matchGlobNoHetznerSep(r.ProjectPattern, pair.Target.Project) {
+			return false
+		}
+		if r.HasLabel {
+			if !pair.Target.HasLabel {
+				return false
+			}
+			if !matchExactOrGlob(r.LabelKeyPattern, pair.Target.LabelKey) {
+				return false
+			}
+			if !matchExactOrGlob(r.LabelValPattern, pair.Target.LabelValue) {
+				return false
+			}
+		}
+		return true
+
+	case strings.HasPrefix(r.Permission, "hetzner:storage:"):
+		if !strings.HasPrefix(pair.Permission, "hetzner:storage:") {
+			return false
+		}
+		if r.Permission != "hetzner:storage:*" && r.Permission != pair.Permission {
+			return false
+		}
+		if pair.Target.Kind != grants.TargetHetznerProject || pair.Target.Project == "" {
+			return false
+		}
+		if strings.ContainsAny(pair.Target.Project, "[]=/") {
 			return false
 		}
 		if r.Target == "" || r.Target == "*" {

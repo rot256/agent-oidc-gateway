@@ -149,7 +149,7 @@ func postDispatchScope(pairs []grants.Pair, project string, rt Route) []LabelReq
 	if rt.DNSRoute && rt.Class != ClassDangerous && !(rt.Template == "/zones/{id_or_name}" && rt.Method == http.MethodPut) {
 		return nil
 	}
-	caps := summarizeGrantCapabilities(pairs, project)
+	caps := summarizeGrantCapabilities(pairs, project, rt.API)
 	if rt.Class == ClassDangerous {
 		all, labels, ok := effectiveDangerousScope(caps)
 		if !ok || all {

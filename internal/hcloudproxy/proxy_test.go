@@ -99,7 +99,12 @@ func newTestHarnessWithConfig(t *testing.T, stagingAgentLabelKeys []string, adju
 
 	api.seed("staging", "/zones", 200, "example.com", map[string]string{"env": "dev"}, nil)
 
+	api.seed("staging", "/storage_boxes", 300, "dev-box", map[string]string{"env": "dev"}, nil)
+	api.seed("staging", "/storage_boxes", 301, "unlabeled-box", map[string]string{}, nil)
+	api.seed("staging", "/storage_boxes", 302, "prod-box", map[string]string{"env": "prod"}, nil)
+
 	api.seed("prod", "/servers", 500, "prod-srv", map[string]string{"env": "prod"}, nil)
+	api.seed("prod", "/storage_boxes", 600, "prod-only-box", map[string]string{"env": "prod"}, nil)
 
 	cfg := &config.Config{
 		Instance: "test-gw",
@@ -112,13 +117,15 @@ func newTestHarnessWithConfig(t *testing.T, stagingAgentLabelKeys []string, adju
 			ClientID: "test-ui",
 		},
 		CredentialGroups: map[string][]string{
-			"all-hcloud": {"hcloud:* *"},
-			"all-tokens": {"token:use *"},
+			"all-hcloud":   {"hcloud:* *"},
+			"all-hstorage": {"hetzner:storage:* *"},
+			"all-tokens":   {"token:use *"},
 		},
 		Access: map[string]*config.AccessEntry{
 			config.BuiltinPermSessions: {Principals: []string{"user:approver"}},
 			config.BuiltinPermRevoke:   {Principals: []string{"user:approver"}},
 			"all-hcloud":               {None: true},
+			"all-hstorage":             {None: true},
 			"all-tokens":               {None: true},
 		},
 		Lifetimes: config.LifetimesConfig{
@@ -155,6 +162,7 @@ func newTestHarnessWithConfig(t *testing.T, stagingAgentLabelKeys []string, adju
 
 	proxy := NewHandler(svc, log,
 		WithCloudBaseURL(api.cloudBaseURL()),
+		WithHetznerBaseURL(api.hetznerBaseURL()),
 		WithUpstreamCA(api.caPEM),
 	)
 	t.Cleanup(proxy.CloseIdleConnections)

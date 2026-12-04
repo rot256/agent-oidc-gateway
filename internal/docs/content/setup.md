@@ -92,16 +92,19 @@ The gateway verifies the upstream cluster certificate against its configured CA,
 
 ```sh
 export HCLOUD_ENDPOINT="https://<gateway>/hcloud/<project>/v1"
+export HCLOUD_HETZNER_ENDPOINT="https://<gateway>/hetzner/<project>/v1"
 export HCLOUD_TOKEN="gwt_..."
 hcloud server list
+hcloud storage-box list
 ```
 
 ### Terraform (`hetznercloud/hcloud` provider)
 
 ```hcl
 provider "hcloud" {
-  endpoint = "https://<gateway>/hcloud/<project>/v1"
-  token    = var.hcloud_token # gwt_...
+  endpoint     = "https://<gateway>/hcloud/<project>/v1"
+  endpoint_hetzner = "https://<gateway>/hetzner/<project>/v1"
+  token        = var.hcloud_token # gwt_...
 }
 ```
 

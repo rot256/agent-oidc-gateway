@@ -59,7 +59,7 @@ func checkScopeLabelWrites(
 			return pErr
 		}
 	}
-	caps := summarizeGrantCapabilities(pairs, project)
+	caps := summarizeGrantCapabilities(pairs, project, rt.API)
 	var injected []LabelRequirement
 	if rt.Class == ClassDangerous {
 		if all, labels, ok := effectiveDangerousScope(caps); ok && !all {

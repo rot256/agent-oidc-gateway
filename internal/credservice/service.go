@@ -448,16 +448,26 @@ func hetznerTokenSpecs(pairs []grants.Pair) []struct {
 	project     string
 	destination string
 } {
-	seen := make(map[string]struct{})
+	type apiFlags struct {
+		cloud   bool
+		hetzner bool
+	}
+	byProject := make(map[string]apiFlags)
 	var projects []string
 	for _, p := range pairs {
 		if !grants.IsHetznerPermission(p.Permission) || p.Target.Project == "" {
 			continue
 		}
-		if _, ok := seen[p.Target.Project]; !ok {
-			seen[p.Target.Project] = struct{}{}
+		fl, exists := byProject[p.Target.Project]
+		if !exists {
 			projects = append(projects, p.Target.Project)
 		}
+		if strings.HasPrefix(p.Permission, "hetzner:storage:") {
+			fl.hetzner = true
+		} else {
+			fl.cloud = true
+		}
+		byProject[p.Target.Project] = fl
 	}
 	if len(projects) == 0 {
 		return nil
@@ -468,12 +478,20 @@ func hetznerTokenSpecs(pairs []grants.Pair) []struct {
 		destination string
 	}, 0, len(projects))
 	for _, proj := range projects {
+		fl := byProject[proj]
+		dest := "/hcloud/" + proj + "/v1"
+		switch {
+		case fl.cloud && fl.hetzner:
+			dest = "/hcloud/" + proj + "/v1,/hetzner/" + proj + "/v1"
+		case fl.hetzner:
+			dest = "/hetzner/" + proj + "/v1"
+		}
 		out = append(out, struct {
 			project     string
 			destination string
 		}{
 			project:     proj,
-			destination: "/hcloud/" + proj + "/v1",
+			destination: dest,
 		})
 	}
 	return out
@@ -842,6 +860,16 @@ func hetznerWideIndexKey(p grants.Pair) (string, bool) {
 		if p.Target.HasLabel {
 			return grants.PermHCloudDangerous + "\x00" + p.Target.Project, true
 		}
+	case grants.PermHetznerStorageRead:
+		return grants.PermHetznerStorageWrite + "\x00" + p.Target.Project, true
+	case grants.PermHetznerStorageWrite:
+		if p.Target.HasLabel {
+			return grants.PermHetznerStorageWrite + "\x00" + p.Target.Project, true
+		}
+	case grants.PermHetznerStorageDangerous:
+		if p.Target.HasLabel {
+			return grants.PermHetznerStorageDangerous + "\x00" + p.Target.Project, true
+		}
 	}
 	return "", false
 }
@@ -1099,6 +1127,9 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 		{Permission: "hcloud:write", Description: "Read, create, modify, delete, and run non-dangerous actions on Hetzner Cloud resources in a project (optionally limited to resources carrying <label>=<value>)", TargetFormat: "<project> or <project>[<label>=<value>]"},
 		{Permission: "hcloud:dangerous", Description: "Run dangerous Hetzner Cloud actions (root password reset, console, rescue, ISO attach, rebuild, disk image creation, backup deletion, protection changes, Robot vSwitch binding, zone create/delete, zonefile import; credentials and snapshots created outlive the grant)", TargetFormat: "<project> or <project>[<label>=<value>]"},
 		{Permission: "hcloud:dns", Description: "Manage Hetzner Cloud DNS zones and RRSets limited to a zone or a single record name inside it", TargetFormat: "<project>/<zone> or <project>/<zone>/<record-name>"},
+		{Permission: "hetzner:storage:read", Description: "Read-only access to Storage Boxes, snapshots, subaccounts, and folders on api.hetzner.com", TargetFormat: "<project>"},
+		{Permission: "hetzner:storage:write", Description: "Read, create, modify, delete, and run non-dangerous actions on Storage Boxes, snapshots, and subaccounts (optionally limited by Storage Box label)", TargetFormat: "<project> or <project>[<label>=<value>]"},
+		{Permission: "hetzner:storage:dangerous", Description: "Run dangerous Storage Box and subaccount actions (password resets, access settings, home directory changes, snapshot rollback, protection changes)", TargetFormat: "<project> or <project>[<label>=<value>]"},
 	}
 
 	repoPolicies := make([]RepoPolicyCapability, 0, len(c.cfg.GitHub.Repos))

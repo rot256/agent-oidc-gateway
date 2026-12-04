@@ -17,6 +17,9 @@ func TestHCloudACLRules(t *testing.T) {
 	dnsRec, _ := grants.ParsePair("hcloud:dns", "staging/example.com/www", nil)
 	dnsOtherRec, _ := grants.ParsePair("hcloud:dns", "staging/example.com/api", nil)
 	dnsOtherZone, _ := grants.ParsePair("hcloud:dns", "staging/other.example.net", nil)
+	stRead, _ := grants.ParsePair("hetzner:storage:read", "staging", nil)
+	stWriteDev, _ := grants.ParsePair("hetzner:storage:write", "staging[env=dev]", nil)
+	stDangerDev, _ := grants.ParsePair("hetzner:storage:dangerous", "staging[env=dev]", nil)
 
 	cases := []struct {
 		rule  string
@@ -50,7 +53,16 @@ func TestHCloudACLRules(t *testing.T) {
 		{"hcloud:* staging", dnsZone, true},
 		{"hcloud:* staging", dnsRec, true},
 		{"hcloud:* staging", writeOtherProj, false},
+		{"hcloud:* staging", stRead, false},
 		{"hcloud:* *", writeOtherProj, true},
+		{"hetzner:storage:read staging", stRead, true},
+		{"hetzner:storage:read staging", readStaging, false},
+		{"hetzner:storage:write staging[env=dev]", stWriteDev, true},
+		{"hetzner:storage:write staging", stWriteDev, true},
+		{"hetzner:storage:* staging", stRead, true},
+		{"hetzner:storage:* staging", stWriteDev, true},
+		{"hetzner:storage:* staging", stDangerDev, true},
+		{"hetzner:storage:* staging", readStaging, false},
 	}
 
 	for _, tc := range cases {

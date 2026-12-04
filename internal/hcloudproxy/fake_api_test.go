@@ -146,7 +146,7 @@ func startFakeHetznerAPI(t testing.TB, projectTokens map[string]string, routes .
 	}
 
 	if len(routes) == 0 {
-		routes = [][]Route{CloudRoutes}
+		routes = [][]Route{CloudRoutes, HetznerRoutes}
 	}
 	f := &fakeHetznerAPI{
 		matcher:   newRouteMatcher(routes...),
@@ -177,6 +177,10 @@ func startFakeHetznerAPI(t testing.TB, projectTokens map[string]string, routes .
 
 func (f *fakeHetznerAPI) cloudBaseURL() string {
 	return f.srv.URL + "/v1"
+}
+
+func (f *fakeHetznerAPI) hetznerBaseURL() string {
+	return f.srv.URL + "/hetzner-v1"
 }
 
 func (f *fakeHetznerAPI) seed(project, collectionPath string, id int64, name string, labels map[string]string, extra map[string]any) {
@@ -280,8 +284,17 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	subpath := strings.TrimPrefix(r.URL.EscapedPath(), "/v1")
-	matched, found := f.matcher.Match(APICloud, r.Method, subpath)
+	var (
+		matched *MatchedRoute
+		found   bool
+	)
+	if strings.HasPrefix(r.URL.EscapedPath(), "/hetzner-v1") {
+		subpath := strings.TrimPrefix(r.URL.EscapedPath(), "/hetzner-v1")
+		matched, found = f.matcher.Match(APIHetzner, r.Method, subpath)
+	} else {
+		subpath := strings.TrimPrefix(r.URL.EscapedPath(), "/v1")
+		matched, found = f.matcher.Match(APICloud, r.Method, subpath)
+	}
 
 	rec := recordedUpstreamReq{
 		Method:      r.Method,
@@ -486,6 +499,14 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rt.Class == ClassCreate {
+		if rt.ResourceType == "storage_box_snapshot" || rt.ResourceType == "storage_box_subaccount" {
+			f.nextID++
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"action": map[string]any{"id": f.nextID, "status": "running"},
+			})
+			return
+		}
 		var body map[string]any
 		_ = json.Unmarshal(bodyBytes, &body)
 		f.nextID++
@@ -520,6 +541,10 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 					"type": matched.Params["rr_type"],
 				},
 			})
+			return
+		}
+		if rt.ResourceType == "storage_box_snapshot" || rt.ResourceType == "storage_box_subaccount" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 			return
 		}
 		var res *fakeResource
