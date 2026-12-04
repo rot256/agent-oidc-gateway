@@ -9,7 +9,35 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
+
+const (
+	// MaxTargetLength bounds any raw target string to prevent memory bloat and
+	// unreadable approval rows while comfortably fitting max-length GitHub
+	// owner/repo@branch targets (39+1+100+1+255=396 bytes) and origins.
+	MaxTargetLength = 512
+	// MaxPermissionLength bounds any permission/scope string.
+	MaxPermissionLength = 128
+)
+
+// containsDisallowedRune reports whether s is invalid UTF-8 or contains any
+// Unicode control (Cc), format/bidi/zero-width (Cf), surrogate/private-use
+// (Cs/Co), or whitespace character that could spoof approve-page rows.
+func containsDisallowedRune(s string) bool {
+	if !utf8.ValidString(s) {
+		return true
+	}
+	for _, r := range s {
+		if unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) ||
+			unicode.Is(unicode.Cs, r) || unicode.Is(unicode.Co, r) ||
+			unicode.IsSpace(r) {
+			return true
+		}
+	}
+	return false
+}
 
 // TargetKind classifies the canonical target type of a (permission, target) pair (§5.1).
 type TargetKind int
@@ -121,7 +149,7 @@ const (
 // sending it to Pocket ID (§5.1, §5.2). Allows gateway permissions including
 // gateway:refresh and gateway:lifetime:*; rejects OIDC identity scopes.
 func ValidateScope(scope string, cat *Catalog) error {
-	if scope == "" || strings.ContainsAny(scope, " \t\r\n") {
+	if scope == "" || len(scope) > MaxPermissionLength || containsDisallowedRune(scope) {
 		return fmt.Errorf("invalid scope %q", scope)
 	}
 	if _, bad := forbiddenPermissions[scope]; bad {
@@ -144,8 +172,14 @@ func ValidateScope(scope string, cat *Catalog) error {
 // ParsePair strictly validates a (permission, target) pair and returns its
 // canonical form.
 func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
-	if permission == "" || strings.ContainsAny(permission, " \t\r\n") {
+	if permission == "" || len(permission) > MaxPermissionLength || containsDisallowedRune(permission) {
 		return Pair{}, fmt.Errorf("invalid permission %q", permission)
+	}
+	if len(rawTarget) > MaxTargetLength {
+		return Pair{}, fmt.Errorf("target exceeds maximum length of %d bytes", MaxTargetLength)
+	}
+	if rawTarget != "" && containsDisallowedRune(rawTarget) {
+		return Pair{}, fmt.Errorf("target contains disallowed control or format characters")
 	}
 	if _, bad := forbiddenPermissions[permission]; bad {
 		return Pair{}, fmt.Errorf("permission %q is forbidden", permission)
@@ -238,7 +272,7 @@ func parseSSHPermission(perm string, cat *Catalog) (box, account, mode string, e
 // ParseRepoTarget parses `owner/name`, `owner/name@branch`, or `owner/name#123`
 // into its canonical form (§5.1).
 func ParseRepoTarget(raw string) (Target, error) {
-	if raw == "" || strings.ContainsAny(raw, " \t\r\n") {
+	if raw == "" || len(raw) > MaxTargetLength || containsDisallowedRune(raw) {
 		return Target{}, fmt.Errorf("invalid repo target %q", raw)
 	}
 
@@ -311,8 +345,9 @@ func validateBranch(b string) error {
 		return fmt.Errorf("invalid branch name %q", b)
 	}
 	for _, r := range b {
-		if r <= 0x20 || r == 0x7f {
-			return fmt.Errorf("invalid control/space character in branch %q", b)
+		if r <= 0x20 || r == 0x7f || unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) ||
+			unicode.Is(unicode.Cs, r) || unicode.Is(unicode.Co, r) || unicode.IsSpace(r) {
+			return fmt.Errorf("invalid control/format character in branch %q", b)
 		}
 		if strings.ContainsRune("~^:?*[\\", r) {
 			return fmt.Errorf("invalid character %q in branch %q", r, b)
@@ -328,7 +363,7 @@ func validateBranch(b string) error {
 
 // ParseBoxTarget parses and validates a box target name.
 func ParseBoxTarget(raw string, cat *Catalog) (Target, error) {
-	if !reBox.MatchString(raw) {
+	if len(raw) > MaxTargetLength || containsDisallowedRune(raw) || !reBox.MatchString(raw) {
 		return Target{}, fmt.Errorf("invalid box target %q", raw)
 	}
 	if cat != nil {
@@ -342,7 +377,7 @@ func ParseBoxTarget(raw string, cat *Catalog) (Target, error) {
 // ParseDestinationTarget parses a tokenized-secret destination target: either
 // `https://host[:port]` or `<secret>@https://host[:port]` (§6a).
 func ParseDestinationTarget(raw string, cat *Catalog) (Target, error) {
-	if raw == "" || strings.ContainsAny(raw, " \t\r\n") {
+	if raw == "" || len(raw) > MaxTargetLength || containsDisallowedRune(raw) {
 		return Target{}, fmt.Errorf("invalid destination target %q", raw)
 	}
 	var secretName, rawURL string
@@ -399,6 +434,9 @@ func ParseDestinationTarget(raw string, cat *Catalog) (Target, error) {
 // CanonicalHTTPSOrigin validates and canonicalizes an exact `https://host[:port]`
 // origin (lowercase host, default port :443 omitted, no path/query/fragment/userinfo).
 func CanonicalHTTPSOrigin(raw string) (string, error) {
+	if raw == "" || len(raw) > MaxTargetLength || containsDisallowedRune(raw) {
+		return "", fmt.Errorf("invalid destination %q", raw)
+	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		return "", fmt.Errorf("invalid destination %q: %w", raw, err)
