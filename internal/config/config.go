@@ -340,8 +340,9 @@ type HetznerConfig struct {
 
 // HetznerProjectConfig configures one Hetzner Console project token.
 type HetznerProjectConfig struct {
-	Token       string `yaml:"token"`
-	Description string `yaml:"description,omitempty"`
+	Token          string   `yaml:"token"`
+	Description    string   `yaml:"description,omitempty"`
+	AgentLabelKeys []string `yaml:"agent_label_keys,omitempty"`
 }
 
 // LimitsConfig defines operational resource limits.
@@ -747,6 +748,16 @@ func (c *Config) Validate() error {
 		}
 		if strings.ContainsAny(proj.Token, "\r\n\x00") {
 			return fmt.Errorf("config: hetzner.projects.%s.token must not contain CR, LF, or NUL bytes", projName)
+		}
+		seenLabelKeys := make(map[string]struct{}, len(proj.AgentLabelKeys))
+		for _, k := range proj.AgentLabelKeys {
+			if !grants.ValidHetznerLabelKey(k) {
+				return fmt.Errorf("config: hetzner.projects.%s.agent_label_keys contains invalid label key %q", projName, k)
+			}
+			if _, dup := seenLabelKeys[k]; dup {
+				return fmt.Errorf("config: hetzner.projects.%s.agent_label_keys contains duplicate key %q", projName, k)
+			}
+			seenLabelKeys[k] = struct{}{}
 		}
 	}
 

@@ -1091,7 +1091,7 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 		{Permission: "ssh:<box>:<account>", Description: "Run commands (exec) and transfer files (sftp) on a configured box as that account; no interactive shell (also :exec and :sftp variants)", TargetFormat: "<box>"},
 		{Permission: "hcloud:read", Description: "Read-only access to all Hetzner Cloud API resources in a configured project", TargetFormat: "<project>"},
 		{Permission: "hcloud:write", Description: "Read, create, modify, delete, and run non-dangerous actions on Hetzner Cloud resources in a project (optionally limited to resources carrying <label>=<value>)", TargetFormat: "<project> or <project>[<label>=<value>]"},
-		{Permission: "hcloud:dangerous", Description: "Run dangerous Hetzner Cloud actions (root password reset, console, rescue, ISO attach, rebuild, backup deletion, protection changes)", TargetFormat: "<project> or <project>[<label>=<value>]"},
+		{Permission: "hcloud:dangerous", Description: "Run dangerous Hetzner Cloud actions (root password reset, console, rescue, ISO attach, rebuild, disk image creation, backup deletion, protection changes, Robot vSwitch binding; credentials and snapshots created outlive the grant)", TargetFormat: "<project> or <project>[<label>=<value>]"},
 	}
 
 	repoPolicies := make([]RepoPolicyCapability, 0, len(c.cfg.GitHub.Repos))
@@ -1141,9 +1141,12 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 
 	hetznerProjects := make([]HetznerProjectCapability, 0, len(c.cfg.Hetzner.Projects))
 	for name, proj := range c.cfg.Hetzner.Projects {
+		labelKeys := append([]string(nil), proj.AgentLabelKeys...)
+		slices.Sort(labelKeys)
 		hetznerProjects = append(hetznerProjects, HetznerProjectCapability{
-			Name:        name,
-			Description: proj.Description,
+			Name:           name,
+			Description:    proj.Description,
+			AgentLabelKeys: labelKeys,
 		})
 	}
 	slices.SortFunc(hetznerProjects, func(a, b HetznerProjectCapability) int {
@@ -2395,6 +2398,7 @@ func (c *memoryCore) AuthorizeHetznerToken(_ context.Context, rawToken, project 
 	s.lastUsedAt = now
 	g.lastUsedAt = now
 	meta.TokenValue = projCfg.Token
+	meta.AgentLabelKeys = append([]string(nil), projCfg.AgentLabelKeys...)
 	meta.Pairs = pairs
 	meta.ExpiresAt = g.expiresAt
 	meta.Ctx = g.ctx

@@ -149,8 +149,9 @@ type SecretCapability struct {
 
 // HetznerProjectCapability describes a configured Hetzner project without its token.
 type HetznerProjectCapability struct {
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
+	Name           string   `json:"name"`
+	Description    string   `json:"description,omitempty"`
+	AgentLabelKeys []string `json:"agent_label_keys,omitempty"`
 }
 
 // LifetimesCapability describes the instance's grant lifetime and refresh policy.
@@ -237,14 +238,15 @@ type TokenAuthResult struct {
 // Ctx is cancelled (and Done closed) when the authorizing grant is revoked or
 // expires, or when its session ends.
 type HetznerAuthResult struct {
-	SessionID  string
-	GrantID    string
-	Project    string
-	TokenValue string
-	Pairs      []grants.Pair
-	ExpiresAt  time.Time
-	Ctx        context.Context
-	Done       <-chan struct{}
+	SessionID      string
+	GrantID        string
+	Project        string
+	TokenValue     string
+	AgentLabelKeys []string
+	Pairs          []grants.Pair
+	ExpiresAt      time.Time
+	Ctx            context.Context
+	Done           <-chan struct{}
 }
 
 // RequestAccessResult holds the result returned to request_access (§5.2 step 2).

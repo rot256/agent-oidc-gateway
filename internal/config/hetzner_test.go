@@ -62,3 +62,73 @@ func TestHCloudACLRules(t *testing.T) {
 		}
 	}
 }
+
+func TestHetznerAgentLabelKeysValidation(t *testing.T) {
+	baseYAML := `instance: gw-test
+listen:
+  addr: 127.0.0.1:8443
+  cert: /tmp/a.crt
+  key: /tmp/a.key
+status_page:
+  addr: 127.0.0.1:8444
+  cert: /tmp/s.crt
+  key: /tmp/s.key
+idp:
+  issuer: https://idp.example.com
+  client_id: test-ui
+lifetimes:
+  access: 12h
+  refresh_window: 24h
+  session_idle: 60m
+github:
+  token: ghp_test
+  ssh_key: |
+    -----BEGIN OPENSSH PRIVATE KEY-----
+    test
+    -----END OPENSSH PRIVATE KEY-----
+  host_keys: ["ssh-ed25519 AAAA"]
+  identity: { name: Owner, email: owner@example.com }
+limits:
+  mirror_disk: 50GiB
+`
+	valid := baseYAML + `hetzner:
+  projects:
+    staging:
+      token: hc-test-token
+      agent_label_keys: ["agent/role", "agent/build"]
+`
+	cfg, err := ParseStrict([]byte(valid))
+	if err != nil {
+		t.Fatalf("valid agent_label_keys rejected: %v", err)
+	}
+	if len(cfg.Hetzner.Projects["staging"].AgentLabelKeys) != 2 {
+		t.Fatalf("expected 2 agent_label_keys, got %v", cfg.Hetzner.Projects["staging"].AgentLabelKeys)
+	}
+
+	for name, bad := range map[string]string{
+		"empty_key": baseYAML + `hetzner:
+  projects:
+    staging:
+      token: hc-test-token
+      agent_label_keys: [""]
+`,
+		"invalid_key": baseYAML + `hetzner:
+  projects:
+    staging:
+      token: hc-test-token
+      agent_label_keys: ["bad key with spaces"]
+`,
+		"duplicate_key": baseYAML + `hetzner:
+  projects:
+    staging:
+      token: hc-test-token
+      agent_label_keys: ["agent/role", "agent/role"]
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := ParseStrict([]byte(bad)); err == nil {
+				t.Errorf("ParseStrict(%s) unexpectedly succeeded", name)
+			}
+		})
+	}
+}
