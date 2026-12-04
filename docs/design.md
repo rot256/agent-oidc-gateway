@@ -171,6 +171,21 @@ When using Pocket ID (or an equivalent OIDC provider supporting RFC 9126 PAR, RF
 - **UI login client (`gateway-<instance>-ui`):** public client with PKCE, redirect URI `https://<ui-host>/login/callback`, restricted to the group of owners and approvers, emitting the `groups` claim for the `groups` scope.
 - **Approver accounts:** non-admin accounts with passkey authentication (emailed one-time-code login disabled). Block `/api/device-login/*` at the reverse proxy if unused.
 
+### 5.6 Identity provider modes
+
+The gateway works with any standards-compliant OIDC provider (Pocket ID is the reference deployment and works in both modes). All endpoints and signing keys come from OIDC discovery (`/.well-known/openid-configuration`) with no provider-specific paths. The gateway verifies provider capabilities at startup and refuses to start if a required capability is missing; see [identity-providers.md](identity-providers.md) for the full compatibility matrix and requirements.
+
+| | `authorization-server` (default; e.g. Pocket ID, Keycloak, Okta custom AS) | `login` (any OIDC provider supporting fresh sign-in: Pocket ID, Keycloak, Okta, …) |
+|---|---|---|
+| Endpoints & startup checks | OIDC discovery; requires `jwks_uri`, PKCE `S256`, and `introspection_endpoint` | OIDC discovery; requires `jwks_uri` and PKCE `S256` |
+| Owner UI login | authorization code + PKCE `S256`, verified asymmetric ID token (`RS256`, `ES256`, `ES384`, `EdDSA`) | same |
+| Approval | PAR (whenever advertised) + `prompt=consent` (+ `login` when supported) + `max_age=0` + `nonce`; verifies fresh `auth_time` (default 60 s window) on the ID token and introspects the resource-scoped access token (`active`, `client_id`, `aud`, `sub`, exact `scope`, `exp`) | fresh login (`max_age=0`, `prompt=login` when supported, PAR whenever advertised, `nonce`); verifies asymmetric ID token (`iss`, `aud`, `exp`, `iat`, `nonce`, fresh `auth_time`) |
+| Who holds the grant | the provider's token; the gateway introspects every call and rotates refresh tokens | the gateway alone: lifetime, refresh window, background lease renewal, and revocation are gateway state with no provider token |
+| Authentication context | optional `idp.require_amr` and `idp.require_acr` (sends `acr_values`) | same |
+| Groups | configurable claim (`idp.groups_claim`, default `groups`) and scope (`idp.groups_scope`) | same |
+
+Both modes share the same approve page, approver lists, `(permission, target)` pairs, lifetimes, and session model. Only the step after clicking Approve differs, implemented behind a single interface in `internal/idp`.
+
 ## 6. GitHub (planned)
 
 ### 6.1 Credentials
@@ -322,12 +337,17 @@ status_page:
 ui:
   owners: [alice]
 
-pocketid:
+idp:
+  mode: authorization-server     # or "login"
   issuer: https://idp.example.com
-  api: https://gateway.example.internal
+  api: https://gateway.example.internal   # required in authorization-server mode
   client_id: gateway-main
-  client_secret: !secret oidc_client_secret
+  client_secret: !secret oidc_client_secret  # required in authorization-server mode
   approver_sub: alice
+  # groups_claim: groups         # optional ID-token claim name for group approvers
+  # max_auth_age: 60s            # optional maximum auth_time age on approvals
+  # require_amr: [hwk]           # optional required ID-token amr methods
+  # require_acr: [phr]           # optional accepted acr values (sent as acr_values)
 
 lifetimes:
   access: 12h
