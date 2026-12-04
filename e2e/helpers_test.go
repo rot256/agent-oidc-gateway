@@ -221,7 +221,7 @@ func reserveTCPPort(t *testing.T) int {
 func buildGatewayBinary(t *testing.T) string {
 	t.Helper()
 	binPath := filepath.Join(t.TempDir(), "gateway")
-	cmd := exec.Command("go", "build", "-o", binPath, "../cmd/gateway")
+	cmd := exec.Command("go", "build", "-race", "-o", binPath, "../cmd/gateway")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build gateway binary: %v\n%s", err, string(out))
 	}
@@ -255,6 +255,11 @@ func (s *symEncryptKS) Encrypt(ctx context.Context, req *keyservice.EncryptReque
 
 func encryptSOPSConfig(t *testing.T, plainYAML []byte, recipients []string, symPass map[string]string) []byte {
 	t.Helper()
+	return encryptSOPSFields(t, plainYAML, recipients, symPass, "^(client_secret|token|ssh_key|value)$")
+}
+
+func encryptSOPSFields(t *testing.T, plainYAML []byte, recipients []string, symPass map[string]string, fields string) []byte {
+	t.Helper()
 	store := sopsyaml.NewStore(&sopsconfig.YAMLStoreConfig{})
 	branches, err := store.LoadPlainFile(plainYAML)
 	if err != nil {
@@ -276,7 +281,7 @@ func encryptSOPSConfig(t *testing.T, plainYAML []byte, recipients []string, symP
 		Branches: branches,
 		Metadata: sops.Metadata{
 			KeyGroups:      []sops.KeyGroup{kg},
-			EncryptedRegex: "^(client_secret|token|ssh_key|value)$",
+			EncryptedRegex: fields,
 			LastModified:   time.Now().UTC(),
 			Version:        "3.13.3",
 		},
@@ -335,6 +340,7 @@ func (b *syncBuffer) String() string {
 var (
 	reTokenGWC = regexp.MustCompile(`gwc_[A-Za-z0-9_-]{8,}`)
 	reTokenGWS = regexp.MustCompile(`gws_[A-Za-z0-9_-]{8,}`)
+	reTokenGWT = regexp.MustCompile(`gwt_[A-Za-z0-9_-]{8,}`)
 	reAgeKey   = regexp.MustCompile(`AGE-SECRET-KEY-[A-Z0-9]+`)
 	rePEMBlock = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]+PRIVATE KEY-----.*?-----END [A-Z ]+PRIVATE KEY-----`)
 )
@@ -342,11 +348,14 @@ var (
 func scrubSecrets(raw string, extras ...string) string {
 	out := reTokenGWC.ReplaceAllString(raw, "gwc_[REDACTED]")
 	out = reTokenGWS.ReplaceAllString(out, "gws_[REDACTED]")
+	out = reTokenGWT.ReplaceAllString(out, "gwt_[REDACTED]")
 	out = reAgeKey.ReplaceAllString(out, "AGE-SECRET-KEY-[REDACTED]")
 	out = rePEMBlock.ReplaceAllString(out, "[REDACTED PRIVATE KEY]")
-	for _, s := range extras {
-		if s != "" {
-			out = strings.ReplaceAll(out, s, "[REDACTED]")
+	for _, secret := range extras {
+		for _, line := range strings.Split(strings.TrimSpace(secret), "\n") {
+			if line != "" {
+				out = strings.ReplaceAll(out, line, "[REDACTED]")
+			}
 		}
 	}
 	return out
@@ -367,10 +376,8 @@ func writeScrubbedLogOnFailure(t *testing.T, name string, raw string, secrets ..
 }
 
 type gatewayProc struct {
-	cmd       *exec.Cmd
-	agentAddr string
-	uiBaseURL string
-	logs      *syncBuffer
+	logs *syncBuffer
+	stop func()
 }
 
 func startGatewayProcess(t *testing.T, binPath string, pki *e2ePKI, cfgPath string, allowedRecips []string, ageKeyFile string, extraSecrets ...string) *gatewayProc {
@@ -383,30 +390,45 @@ func startGatewayProcess(t *testing.T, binPath string, pki *e2ePKI, cfgPath stri
 	if ageKeyFile != "" {
 		args = append(args, "-age-key-file", ageKeyFile)
 	}
+	return runGatewayProcess(t, binPath, pki, args, extraSecrets, strings.ReplaceAll(t.Name(), "/", "_"))
+}
+
+func runGatewayProcess(t *testing.T, binPath string, pki *e2ePKI, args, secrets []string, logName string) *gatewayProc {
+	t.Helper()
 	logs := &syncBuffer{}
 	cmd := exec.Command(binPath, args...)
-	cmd.Env = append(os.Environ(), "SSL_CERT_FILE="+pki.caFile)
+	cmd.Env = append(os.Environ(), "SSL_CERT_FILE="+pki.caFile, "GORACE=halt_on_error=1 exitcode=66", "SOPS_AGE_KEY=", "SOPS_AGE_KEY_FILE=")
 	cmd.Stdout = logs
 	cmd.Stderr = logs
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start gateway: %v", err)
 	}
-	t.Cleanup(func() {
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	stop := sync.OnceFunc(func() {
 		_ = cmd.Process.Signal(os.Interrupt)
-		done := make(chan error, 1)
-		go func() { done <- cmd.Wait() }()
 		select {
-		case <-done:
-		case <-time.After(3 * time.Second):
+		case err := <-done:
+			if err != nil {
+				t.Errorf("gateway exited unsuccessfully: %v", err)
+			}
+		case <-time.After(15 * time.Second):
 			_ = cmd.Process.Kill()
 			<-done
+			t.Error("gateway did not shut down after SIGINT")
 		}
-		writeScrubbedLogOnFailure(t, strings.ReplaceAll(t.Name(), "/", "_"), logs.String(), extraSecrets...)
+		if strings.Contains(logs.String(), "WARNING: DATA RACE") {
+			t.Error("gateway reported a data race")
+		}
 	})
-	return &gatewayProc{cmd: cmd, logs: logs}
+	t.Cleanup(func() {
+		stop()
+		writeScrubbedLogOnFailure(t, logName, logs.String(), secrets...)
+	})
+	return &gatewayProc{logs: logs, stop: stop}
 }
 
-func waitForTLSListener(t *testing.T, pki *e2ePKI, addr, serverName string, logs *syncBuffer) {
+func waitForTLSListener(t *testing.T, pki *e2ePKI, addr, serverName string) {
 	t.Helper()
 	tlsCfg := tlsutil.GatewayClientConfig(serverName, pki.certPool(t))
 	deadline := time.Now().Add(20 * time.Second)
@@ -418,7 +440,7 @@ func waitForTLSListener(t *testing.T, pki *e2ePKI, addr, serverName string, logs
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	t.Fatalf("gateway listener %s did not become ready in time; logs:\n%s", addr, scrubSecrets(logs.String()))
+	t.Fatalf("gateway listener %s did not become ready in time", addr)
 }
 
 type bearerRT struct {
@@ -448,12 +470,22 @@ func newMCPHTTPClient(t *testing.T, pki *e2ePKI, token string) *http.Client {
 
 func connectMCPClient(t *testing.T, ctx context.Context, pki *e2ePKI, agentAddr, token string) *mcp.ClientSession {
 	t.Helper()
-	client := mcp.NewClient(&mcp.Implementation{Name: "e2e-mcp-client", Version: "1.0.0"}, nil)
-	sess, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+	return connectMCPTransport(t, ctx, mcpTransport(t, pki, agentAddr, token))
+}
+
+func mcpTransport(t *testing.T, pki *e2ePKI, agentAddr, token string) *mcp.StreamableClientTransport {
+	t.Helper()
+	return &mcp.StreamableClientTransport{
 		Endpoint:             "https://" + agentAddr + "/mcp",
 		HTTPClient:           newMCPHTTPClient(t, pki, token),
 		DisableStandaloneSSE: true,
-	}, nil)
+	}
+}
+
+func connectMCPTransport(t *testing.T, ctx context.Context, transport mcp.Transport) *mcp.ClientSession {
+	t.Helper()
+	client := mcp.NewClient(&mcp.Implementation{Name: "e2e-mcp-client", Version: "1.0.0"}, nil)
+	sess, err := client.Connect(ctx, transport, nil)
 	if err != nil {
 		t.Fatalf("MCP Connect: %v", err)
 	}
