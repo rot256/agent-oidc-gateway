@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -114,9 +115,17 @@ func MatchesPrincipals(principals []string, username string, groups []string) bo
 
 // CredentialRule is a parsed pattern from `credential_groups:` (§5.7).
 type CredentialRule struct {
-	Raw        string
-	Permission string
-	Target     string
+	Raw           string
+	Permission    string
+	Target        string
+	RepoPattern   string // lowercased owner/repo pattern (github:*)
+	BranchPattern string // case-preserved branch pattern (github:* with '@')
+	HasBranch     bool
+	PRPattern     string // PR number pattern (github:* with '#')
+	HasPR         bool
+	SecretPattern string // secret name pattern (token:use)
+	OriginPattern string // canonical https:// origin pattern (token:use)
+	HasOrigin     bool
 }
 
 var validGitHubRulePerms = map[string]struct{}{
@@ -180,10 +189,10 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 		if _, ok := validGitHubRulePerms[perm]; !ok {
 			return CredentialRule{}, fmt.Errorf("credential group rule %q: unknown github permission %q", raw, perm)
 		}
-		return CredentialRule{Raw: raw, Permission: perm, Target: strings.ToLower(target)}, nil
+		return parseGitHubCredentialRule(raw, perm, target)
 
 	case perm == grants.PermTokenUse:
-		return CredentialRule{Raw: raw, Permission: perm, Target: target}, nil
+		return parseTokenUseCredentialRule(raw, perm, target)
 
 	case strings.HasPrefix(perm, "ssh:"):
 		if err := validateSSHRulePerm(perm); err != nil {
@@ -194,6 +203,100 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 	default:
 		return CredentialRule{}, fmt.Errorf("credential group rule %q: unknown permission %q", raw, perm)
 	}
+}
+
+func parseGitHubCredentialRule(raw, perm, target string) (CredentialRule, error) {
+	if target == "" || target == "*" {
+		return CredentialRule{Raw: raw, Permission: perm, Target: target, RepoPattern: "*"}, nil
+	}
+	atIdx := strings.IndexByte(target, '@')
+	hashIdx := strings.IndexByte(target, '#')
+	if atIdx >= 0 && hashIdx >= 0 {
+		return CredentialRule{}, fmt.Errorf("credential group rule %q: target cannot specify both branch (@) and PR (#)", raw)
+	}
+	if atIdx >= 0 {
+		repoPat := strings.ToLower(target[:atIdx])
+		branchPat := target[atIdx+1:]
+		if repoPat == "" || branchPat == "" {
+			return CredentialRule{}, fmt.Errorf("credential group rule %q: empty repo or branch pattern", raw)
+		}
+		return CredentialRule{
+			Raw:           raw,
+			Permission:    perm,
+			Target:        repoPat + "@" + branchPat,
+			RepoPattern:   repoPat,
+			BranchPattern: branchPat,
+			HasBranch:     true,
+		}, nil
+	}
+	if hashIdx >= 0 {
+		repoPat := strings.ToLower(target[:hashIdx])
+		prPat := target[hashIdx+1:]
+		if repoPat == "" || prPat == "" {
+			return CredentialRule{}, fmt.Errorf("credential group rule %q: empty repo or PR pattern", raw)
+		}
+		return CredentialRule{
+			Raw:         raw,
+			Permission:  perm,
+			Target:      repoPat + "#" + prPat,
+			RepoPattern: repoPat,
+			PRPattern:   prPat,
+			HasPR:       true,
+		}, nil
+	}
+	repoPat := strings.ToLower(target)
+	return CredentialRule{
+		Raw:         raw,
+		Permission:  perm,
+		Target:      repoPat,
+		RepoPattern: repoPat,
+	}, nil
+}
+
+func parseTokenUseCredentialRule(raw, perm, target string) (CredentialRule, error) {
+	if target == "" || target == "*" {
+		return CredentialRule{Raw: raw, Permission: perm, Target: target}, nil
+	}
+	if strings.HasPrefix(strings.ToLower(target), "https://") {
+		originPat := strings.ToLower(target)
+		if !strings.Contains(originPat, "*") {
+			if canon, err := grants.CanonicalHTTPSOrigin(target); err == nil {
+				originPat = canon
+			}
+		}
+		return CredentialRule{
+			Raw:           raw,
+			Permission:    perm,
+			Target:        originPat,
+			OriginPattern: originPat,
+			HasOrigin:     true,
+		}, nil
+	}
+	if atIdx := strings.IndexByte(target, '@'); atIdx >= 0 {
+		secretPat := target[:atIdx]
+		originPat := target[atIdx+1:]
+		if !strings.Contains(originPat, "*") {
+			if canon, err := grants.CanonicalHTTPSOrigin(originPat); err == nil {
+				originPat = canon
+			}
+		} else {
+			originPat = strings.ToLower(originPat)
+		}
+		return CredentialRule{
+			Raw:           raw,
+			Permission:    perm,
+			Target:        secretPat + "@" + originPat,
+			SecretPattern: secretPat,
+			OriginPattern: originPat,
+			HasOrigin:     true,
+		}, nil
+	}
+	return CredentialRule{
+		Raw:           raw,
+		Permission:    perm,
+		Target:        target,
+		SecretPattern: target,
+	}, nil
 }
 
 func validateSSHRulePerm(perm string) error {
@@ -230,19 +333,29 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 			return true
 		}
 		repo := strings.ToLower(pair.Target.Owner + "/" + pair.Target.Repo)
-		if strings.Contains(r.Target, "@") {
+		if !matchGlobNoSep(r.RepoPattern, repo) {
+			return false
+		}
+		if r.HasBranch {
 			if pair.Target.Kind != grants.TargetRepoBranch {
 				return false
 			}
-			return matchGlob(r.Target, repo+"@"+strings.ToLower(pair.Target.Branch))
+			if !strings.Contains(r.BranchPattern, "*") {
+				return pair.Target.Branch == r.BranchPattern
+			}
+			return matchGlob(r.BranchPattern, pair.Target.Branch)
 		}
-		if strings.Contains(r.Target, "#") {
+		if r.HasPR {
 			if pair.Target.Kind != grants.TargetRepoPR {
 				return false
 			}
-			return matchGlob(r.Target, fmt.Sprintf("%s#%d", repo, pair.Target.PR))
+			prStr := strconv.Itoa(pair.Target.PR)
+			if !strings.Contains(r.PRPattern, "*") {
+				return prStr == r.PRPattern
+			}
+			return matchGlob(r.PRPattern, prStr)
 		}
-		return matchGlob(r.Target, repo)
+		return true
 
 	case r.Permission == grants.PermTokenUse:
 		if pair.Permission != grants.PermTokenUse {
@@ -251,13 +364,15 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 		if r.Target == "" || r.Target == "*" {
 			return true
 		}
-		if strings.HasPrefix(r.Target, "https://") {
-			return matchGlob(r.Target, pair.Target.Destination)
+		if r.SecretPattern != "" {
+			if pair.Target.Secret == "" || !matchGlob(r.SecretPattern, pair.Target.Secret) {
+				return false
+			}
 		}
-		if strings.Contains(r.Target, "@https://") {
-			return matchGlob(r.Target, pair.Target.String())
+		if r.HasOrigin {
+			return matchGlob(r.OriginPattern, pair.Target.Destination)
 		}
-		return pair.Target.Secret != "" && matchGlob(r.Target, pair.Target.Secret)
+		return true
 
 	case strings.HasPrefix(r.Permission, "ssh:"):
 		if !strings.HasPrefix(pair.Permission, "ssh:") {
@@ -301,8 +416,18 @@ func matchSSHPermission(pattern, actual string) bool {
 	return false
 }
 
-// matchGlob matches pattern (supporting '*' wildcards) against s in linear/quadratic worst-case time without recursion.
+// matchGlobNoSep matches pattern against s with '*' never crossing '@' or '#'.
+func matchGlobNoSep(pattern, s string) bool {
+	return matchGlobWithDeny(pattern, s, true)
+}
+
+// matchGlob matches pattern (supporting '*' wildcards) against s in linear/quadratic
+// worst-case time without recursion.
 func matchGlob(pattern, s string) bool {
+	return matchGlobWithDeny(pattern, s, false)
+}
+
+func matchGlobWithDeny(pattern, s string, denySep bool) bool {
 	pi, si := 0, 0
 	starIdx, matchIdx := -1, 0
 	for si < len(s) {
@@ -314,6 +439,9 @@ func matchGlob(pattern, s string) bool {
 			matchIdx = si
 			pi++
 		} else if starIdx != -1 {
+			if denySep && (s[matchIdx] == '@' || s[matchIdx] == '#') {
+				return false
+			}
 			pi = starIdx + 1
 			matchIdx++
 			si = matchIdx

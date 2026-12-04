@@ -201,3 +201,137 @@ unlock:
 		t.Fatalf("expected error for encrypted unlock entry")
 	}
 }
+
+func TestACLBranchRules_CaseExactAndNoSeparatorCrossing(t *testing.T) {
+	mustPair := func(perm, target string) grants.Pair {
+		t.Helper()
+		p, err := grants.ParsePair(perm, target, nil)
+		if err != nil {
+			t.Fatalf("ParsePair(%q, %q): %v", perm, target, err)
+		}
+		return p
+	}
+
+	makeCfg := func(rule string) *Config {
+		t.Helper()
+		cfg := &Config{
+			CredentialGroups: map[string][]string{"g": {rule}},
+			Access:           map[string]*AccessEntry{"g": {None: true}},
+		}
+		if err := cfg.validateACL(); err != nil {
+			t.Fatalf("validateACL(%q): %v", rule, err)
+		}
+		return cfg
+	}
+
+	// 1. "github:write *" covers every repo, branch, and PR.
+	cfgAll := makeCfg("github:write *")
+	for _, tgt := range []string{"acme/app", "other/repo@main", "acme/app@evil@main", "other/repo#42"} {
+		if !cfgAll.IsAutoApprovedPair(mustPair("github:write", tgt)) {
+			t.Fatalf("github:write * should cover %s", tgt)
+		}
+	}
+
+	// 2. "github:write acme/*" covers every acme repo with all its branches and PRs.
+	cfgOrg := makeCfg("github:write acme/*")
+	for _, tgt := range []string{"acme/app", "ACME/Other@main", "acme/app@evil@main", "acme/app#42"} {
+		if !cfgOrg.IsAutoApprovedPair(mustPair("github:write", tgt)) {
+			t.Fatalf("github:write acme/* should cover %s", tgt)
+		}
+	}
+	if cfgOrg.IsAutoApprovedPair(mustPair("github:write", "other/app@main")) {
+		t.Fatalf("github:write acme/* must not cover other/app@main")
+	}
+
+	// 3. "github:write acme/app" covers every branch and PR of that repo.
+	cfgRepo := makeCfg("github:write acme/app")
+	for _, tgt := range []string{"acme/app", "ACME/APP@main", "acme/app@Feature/X", "acme/app#7"} {
+		if !cfgRepo.IsAutoApprovedPair(mustPair("github:write", tgt)) {
+			t.Fatalf("github:write acme/app should cover %s", tgt)
+		}
+	}
+	if cfgRepo.IsAutoApprovedPair(mustPair("github:write", "acme/other@main")) {
+		t.Fatalf("github:write acme/app must not cover acme/other@main")
+	}
+
+	// 4. "github:write acme/*@main" covers main of every acme repo, NOT evil@main or MAIN.
+	cfgMain := makeCfg("github:write acme/*@main")
+	for _, tgt := range []string{"acme/app@main", "ACME/App@main"} {
+		if !cfgMain.IsAutoApprovedPair(mustPair("github:write", tgt)) {
+			t.Fatalf("github:write acme/*@main should cover %s", tgt)
+		}
+	}
+	for _, tgt := range []string{"acme/app", "acme/app@MAIN", "acme/app@evil@main", "acme/app@release/prod@main"} {
+		if cfgMain.IsAutoApprovedPair(mustPair("github:write", tgt)) {
+			t.Fatalf("github:write acme/*@main must not cover %s", tgt)
+		}
+	}
+
+	// 5. "github:write acme/app@agent/*" covers every branch under agent/ (case-sensitive).
+	cfgAgent := makeCfg("github:write acme/app@agent/*")
+	for _, tgt := range []string{"acme/app@agent/work", "ACME/App@agent/123/fix", "acme/app@agent/x@y"} {
+		if !cfgAgent.IsAutoApprovedPair(mustPair("github:write", tgt)) {
+			t.Fatalf("github:write acme/app@agent/* should cover %s", tgt)
+		}
+	}
+	for _, tgt := range []string{"acme/app", "acme/app@Agent/work", "acme/app@main", "acme/other@agent/work"} {
+		if cfgAgent.IsAutoApprovedPair(mustPair("github:write", tgt)) {
+			t.Fatalf("github:write acme/app@agent/* must not cover %s", tgt)
+		}
+	}
+
+	// 6. "github:write acme/app@*" covers every branch of acme/app (and not repo-wide or PR).
+	cfgAnyBranch := makeCfg("github:write acme/app@*")
+	for _, tgt := range []string{"acme/app@main", "acme/app@Release/v1", "acme/app@evil@main"} {
+		if !cfgAnyBranch.IsAutoApprovedPair(mustPair("github:write", tgt)) {
+			t.Fatalf("github:write acme/app@* should cover %s", tgt)
+		}
+	}
+	for _, tgt := range []string{"acme/app", "acme/app#42", "acme/other@main"} {
+		if cfgAnyBranch.IsAutoApprovedPair(mustPair("github:write", tgt)) {
+			t.Fatalf("github:write acme/app@* must not cover %s", tgt)
+		}
+	}
+}
+
+func TestACLTokenUseRules_OriginAndSecretMatching(t *testing.T) {
+	cat := &grants.Catalog{Secrets: map[string]map[string]struct{}{
+		"readonly": {"https://api.example.com": {}},
+		"admin":    {"https://api.example.com": {}},
+	}}
+	roPair, err := grants.ParsePair("token:use", "readonly@https://api.example.com", cat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminPair, err := grants.ParsePair("token:use", "admin@https://api.example.com", cat)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Origin-only rule covers every secret registered for that origin.
+	cfgOrigin := &Config{
+		CredentialGroups: map[string][]string{"any-at-origin": {"token:use https://api.example.com"}},
+		Access:           map[string]*AccessEntry{"any-at-origin": {None: true}},
+	}
+	if err := cfgOrigin.validateACL(); err != nil {
+		t.Fatal(err)
+	}
+	if !cfgOrigin.IsAutoApprovedPair(roPair) || !cfgOrigin.IsAutoApprovedPair(adminPair) {
+		t.Fatalf("origin-only rule should cover every secret at that origin")
+	}
+
+	// Secret-qualified rule covers only the named secret at that origin.
+	cfgScoped := &Config{
+		CredentialGroups: map[string][]string{"ro-only": {"token:use readonly@https://API.Example.com:443"}},
+		Access:           map[string]*AccessEntry{"ro-only": {None: true}},
+	}
+	if err := cfgScoped.validateACL(); err != nil {
+		t.Fatal(err)
+	}
+	if !cfgScoped.IsAutoApprovedPair(roPair) {
+		t.Fatalf("readonly@https://api.example.com should match")
+	}
+	if cfgScoped.IsAutoApprovedPair(adminPair) {
+		t.Fatalf("admin@https://api.example.com must not match readonly@https://api.example.com")
+	}
+}
