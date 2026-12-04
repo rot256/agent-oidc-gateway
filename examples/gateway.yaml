@@ -107,12 +107,12 @@ credential_groups:
   # Optional Hetzner Cloud production read-only token.
   hcloud-prod-ro:
     - "token:use hcloud-prod-ro@https://api.hetzner.cloud"
-  # Cloudflare DNS edit token scoped by Cloudflare to the example.com zone.
+  # Cloudflare DNS edits on the example.com zone (a minted token per grant; see cloudflare: below).
   cf-dns:
-    - "token:use cf-dns-example-com@https://api.cloudflare.com"
-  # Cloudflare Workers token scoped by Cloudflare to one account.
+    - "cloudflare:dns-edit example.com"
+  # Cloudflare Workers deploys on the account ("account" must be written out; "*" covers zones only).
   cf-workers:
-    - "token:use cf-workers@https://api.cloudflare.com"
+    - "cloudflare:workers account"
 
 # Approver policy mapping built-in permissions and credential groups to principals or "none".
 access:
@@ -288,26 +288,31 @@ secrets:
     # Inject token into the Authorization header.
     inject:
       header: "Authorization: Bearer {}"
-  # Cloudflare DNS token for example.com; never register tokens with "API Tokens" permissions, and use Cloudflare client IP filtering to pin each token to the gateway's egress IP.
-  cf-dns-example-com:
-    # Cloudflare API token scoped to Zone DNS Edit on zone example.com only.
-    value: REPLACE_ME_CF_DNS_EXAMPLE_COM_TOKEN
-    # Cloudflare API origin.
-    destinations:
-      - https://api.cloudflare.com
-    # Inject token into the Authorization header.
-    inject:
-      header: "Authorization: Bearer {}"
-  # Cloudflare Workers token for one account; never register tokens with "API Tokens" permissions, and use Cloudflare client IP filtering to pin each token to the gateway's egress IP.
-  cf-workers:
-    # Cloudflare API token scoped to Workers Scripts Edit on one account.
-    value: REPLACE_ME_CF_WORKERS_TOKEN
-    # Cloudflare API origin.
-    destinations:
-      - https://api.cloudflare.com
-    # Inject token into the Authorization header.
-    inject:
-      header: "Authorization: Bearer {}"
+
+# Optional Cloudflare support: the gateway mints a short-lived, narrowly scoped
+# account API token per granted "cloudflare:<scope> <zone|account>" pair and deletes it when the grant ends.
+cloudflare:
+  # Cloudflare account that owns the minted tokens.
+  account_id: 0123456789abcdef0123456789abcdef
+  # Minting token: an account API token with "Account API Tokens Write" and "Zone Read" only.
+  # It can mint tokens with any permission in the account, so treat it as account admin.
+  # Do not name it gateway-gr_*: the gateway deletes leftover tokens with that prefix.
+  api_token: REPLACE_ME_CLOUDFLARE_MINTING_TOKEN
+  # Gateway egress IPs or CIDRs; every minted token only works from these addresses.
+  egress_ips:
+    - 192.0.2.10
+    - 2001:db8::/64
+  # Named scopes agents request as cloudflare:<scope>; each maps to permission group IDs or names.
+  scopes:
+    dns-edit:
+      # Zone-level groups, for zone targets ("DNS Write" by name; names are resolved once at startup).
+      permission_groups: ["DNS Write", "Zone Read"]
+      # Shown to agents in capabilities and docs.
+      description: Read the zone and edit its DNS records.
+    workers:
+      # Account-level groups, for the "account" target.
+      permission_groups: ["Workers Scripts Write"]
+      description: Deploy and edit Workers scripts in the account.
 
 # AWS credential vending. See internal/aws/README.md for role setup.
 aws:

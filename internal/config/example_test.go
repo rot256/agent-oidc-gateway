@@ -144,20 +144,31 @@ func TestExampleGatewayConfigValid(t *testing.T) {
 		t.Errorf("expected user:alice to be allowed to approve hcloud-prod")
 	}
 
-	for _, target := range []string{
-		"cf-dns-example-com@https://api.cloudflare.com",
-		"cf-workers@https://api.cloudflare.com",
+	if cfg.Cloudflare == nil || len(cfg.Cloudflare.Scopes) != 2 || len(cfg.Cloudflare.EgressIPs) == 0 {
+		t.Fatalf("expected a cloudflare section with two scopes, got %+v", cfg.Cloudflare)
+	}
+	cfCat := &grants.Catalog{CloudflareScopes: map[string]struct{}{"dns-edit": {}, "workers": {}}}
+	for _, pair := range [][2]string{
+		{"cloudflare:dns-edit", "example.com"},
+		{"cloudflare:workers", "account"},
 	} {
-		cfPair, err := grants.ParsePair("token:use", target, nil)
+		cfPair, err := grants.ParsePair(pair[0], pair[1], cfCat)
 		if err != nil {
-			t.Fatalf("parse %s pair: %v", target, err)
+			t.Fatalf("parse %s pair: %v", pair, err)
 		}
 		if cfg.IsAutoApprovedPair(cfPair) {
-			t.Errorf("expected %s to require approval", target)
+			t.Errorf("expected %s to require approval", pair)
 		}
 		if !cfg.CanApprovePair("alice", nil, cfPair) {
-			t.Errorf("expected user:alice to be allowed to approve %s", target)
+			t.Errorf("expected user:alice to be allowed to approve %s", pair)
 		}
+	}
+	otherZone, err := grants.ParsePair("cloudflare:dns-edit", "example.org", cfCat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.CanApprovePair("alice", nil, otherZone) {
+		t.Errorf("expected cloudflare:dns-edit example.org to be outside every rule")
 	}
 }
 

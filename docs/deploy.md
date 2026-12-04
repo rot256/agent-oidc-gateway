@@ -192,16 +192,16 @@ export HCLOUD_TOKEN="gwt_..."
 hcloud server list
 ```
 
-**Cloudflare (`wrangler` and `curl`):** Register each Cloudflare-scoped token (e.g. `cf-dns-example-com` for Zone DNS Edit on one zone, `cf-workers` for Workers on one account) as its own secret at `https://api.cloudflare.com`. Never register tokens with "API Tokens" permissions, and use Cloudflare's client IP filtering to pin each token to the gateway's egress IP. After requesting `token:use` for `<secret>@https://api.cloudflare.com` via MCP:
+**Cloudflare (`wrangler` and `curl`):** Configure the `cloudflare:` section instead of registering static Cloudflare secrets. The gateway then mints a short-lived token for each granted `cloudflare:<scope> <zone|account>` pair. That token is limited to the scope's permission groups, that one zone or the account, and the gateway's egress IPs, and it is deleted when the grant ends. [`internal/cloudflare/README.md`](../internal/cloudflare/README.md) explains how to create the minting token, the configuration, and the caveats. After requesting `cloudflare:<scope>` via MCP:
 
 ```sh
 export CLOUDFLARE_API_BASE_URL="https://gateway.internal:8443/fwd/https/api.cloudflare.com/client/v4"
 export CLOUDFLARE_API_TOKEN="gwt_..."
-export CLOUDFLARE_ACCOUNT_ID="<account-id>" # when required by wrangler
-wrangler whoami
+export CLOUDFLARE_ACCOUNT_ID="<account-id>"
+wrangler deploy
 ```
 
 ```sh
 curl -H "Authorization: Bearer gwt_..." \
-  https://gateway.internal:8443/fwd/https/api.cloudflare.com/client/v4/zones
+  "https://gateway.internal:8443/fwd/https/api.cloudflare.com/client/v4/zones?name=example.com"
 ```
