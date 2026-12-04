@@ -23,6 +23,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/gitgw"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/mcpserver"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
@@ -59,6 +60,7 @@ type gatewayOptions struct {
 	uiClientIDOverride       string
 	issuerOverride           string
 	unlockPrincipalsOverride []string
+	dataDir                  string
 
 	log               *auditlog.Logger
 	allowInsecureOIDC bool
@@ -80,6 +82,9 @@ type runningGateway struct {
 	sshMu          sync.Mutex
 	sshClosed      bool
 	sshServer      *sshgw.Server
+	gitHandler     *gitgw.Handler
+	dataDir        string
+	tempDataDir    string
 	sshAddr        string
 	doneCh         chan struct{}
 	errCh          chan error
@@ -89,15 +94,58 @@ func (g *runningGateway) startSSH(cfg *config.Config, log *auditlog.Logger) erro
 	if cfg == nil || strings.TrimSpace(cfg.SSH.Addr) == "" {
 		return nil
 	}
+
+	var (
+		gitHandler  *gitgw.Handler
+		tempDataDir string
+	)
+	if strings.TrimSpace(cfg.GitHub.SSHKey) != "" {
+		dataDir := strings.TrimSpace(g.dataDir)
+		if dataDir == "" {
+			var err error
+			tempDataDir, err = os.MkdirTemp("", "gateway-data-*")
+			if err != nil {
+				return fmt.Errorf("create temp git data dir: %w", err)
+			}
+			dataDir = tempDataDir
+		}
+		var err error
+		gitHandler, err = gitgw.New(gitgw.Config{
+			DataDir:   dataDir,
+			SSHKeyPEM: cfg.GitHub.SSHKey,
+			HostKeys:  cfg.GitHub.HostKeys,
+		}, g.svc, log)
+		if err != nil {
+			if tempDataDir != "" {
+				_ = os.RemoveAll(tempDataDir)
+			}
+			return fmt.Errorf("initialize git ssh handler: %w", err)
+		}
+	}
+
 	sshSrv, err := sshgw.NewServer(sshgw.Config{
 		HostKeyPEM: cfg.SSH.HostKey,
 		CAKeyPEM:   cfg.SSH.CAKey,
+		GitHandler: gitHandler,
 	}, g.svc, log)
 	if err != nil {
+		if gitHandler != nil {
+			_ = gitHandler.Close()
+		}
+		if tempDataDir != "" {
+			_ = os.RemoveAll(tempDataDir)
+		}
 		return fmt.Errorf("initialize ssh server: %w", err)
 	}
 	sshLn, err := net.Listen("tcp", cfg.SSH.Addr)
 	if err != nil {
+		_ = sshSrv.Close()
+		if gitHandler != nil {
+			_ = gitHandler.Close()
+		}
+		if tempDataDir != "" {
+			_ = os.RemoveAll(tempDataDir)
+		}
 		return fmt.Errorf("listen ssh on %s: %w", cfg.SSH.Addr, err)
 	}
 
@@ -106,9 +154,17 @@ func (g *runningGateway) startSSH(cfg *config.Config, log *auditlog.Logger) erro
 		g.sshMu.Unlock()
 		_ = sshLn.Close()
 		_ = sshSrv.Close()
+		if gitHandler != nil {
+			_ = gitHandler.Close()
+		}
+		if tempDataDir != "" {
+			_ = os.RemoveAll(tempDataDir)
+		}
 		return nil
 	}
 	g.sshServer = sshSrv
+	g.gitHandler = gitHandler
+	g.tempDataDir = tempDataDir
 	g.sshAddr = addrString(sshLn)
 	addr := g.sshAddr
 	g.sshMu.Unlock()
@@ -151,13 +207,23 @@ func (g *runningGateway) shutdown(ctx context.Context) {
 	alreadyClosed := g.sshClosed
 	g.sshClosed = true
 	sshSrv := g.sshServer
+	gitHandler := g.gitHandler
+	tempDataDir := g.tempDataDir
 	g.sshServer = nil
+	g.gitHandler = nil
+	g.tempDataDir = ""
 	g.sshMu.Unlock()
 	if !alreadyClosed && g.doneCh != nil {
 		close(g.doneCh)
 	}
 	if sshSrv != nil {
 		_ = sshSrv.Close()
+	}
+	if gitHandler != nil {
+		_ = gitHandler.Close()
+	}
+	if tempDataDir != "" {
+		_ = os.RemoveAll(tempDataDir)
 	}
 	if g.statusServer != nil {
 		_ = g.statusServer.Shutdown(ctx)
@@ -178,6 +244,10 @@ func main() {
 	// keys) copies file keys to stderr, and so into the logs
 	os.Unsetenv("AGEDEBUG")
 
+	if code, handled := gitgw.MaybeRunHelper(os.Args); handled {
+		os.Exit(code)
+	}
+
 	var (
 		configPath     = flag.String("config", "", "path to SOPS-encrypted gateway YAML config (required)")
 		allowedTypes   = flag.String("allowed-key-types", "age", "comma-separated allowed SOPS key types")
@@ -191,6 +261,7 @@ func main() {
 		issuerFlag     = flag.String("idp-issuer", "", "optional override for OIDC issuer URL while locked")
 		unlockFlag     = flag.String("unlock", "", "optional comma-separated principals (user:<name>,idp:<group>) allowed to unlock while locked")
 		uiAgeRecips    = flag.String("ui-age-recipients", "", "comma-separated age recipients permitted via pasted key on the unlock page")
+		dataDirFlag    = flag.String("data-dir", "", "optional data directory for gateway state such as git mirrors")
 		ageKeyFiles    stringSliceFlag
 	)
 	flag.Var(&ageKeyFiles, "age-key-file", "path to a plain age identity file (repeatable)")
@@ -225,6 +296,7 @@ func main() {
 		uiClientIDOverride:       *uiClientIDFlag,
 		issuerOverride:           *issuerFlag,
 		unlockPrincipalsOverride: splitCSV(*unlockFlag),
+		dataDir:                  *dataDirFlag,
 		log:                      log,
 	})
 	if err != nil {
@@ -500,6 +572,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		tokenProxy:     tokenProxyHandler,
 		statusAddr:     addrString(statusLn),
 		agentAddr:      addrString(agentLn),
+		dataDir:        opts.dataDir,
 		doneCh:         make(chan struct{}),
 		errCh:          errCh,
 	}

@@ -1,0 +1,656 @@
+package gitgw
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
+)
+
+const (
+	defaultDialTimeout     = 15 * time.Second
+	defaultOpTimeout       = 10 * time.Minute
+	defaultRecheckInterval = 60 * time.Second
+)
+
+// Authorizer is the narrow subset of credservice.Service needed by gitgw.
+type Authorizer interface {
+	SessionLive(sessionID string) (done <-chan struct{}, ok bool)
+	AuthorizeSession(ctx context.Context, sessionID string, pair grants.Pair) (*credservice.AuthorizationResult, error)
+}
+
+// Config configures the git-over-SSH handler (§6.1-§6.4).
+type Config struct {
+	// DataDir stores bare mirrors and gateway-owned hook/shim links. Required.
+	DataDir string
+	// SSHKeyPEM is the owner's SSH private key PEM for upstream GitHub. Required.
+	SSHKeyPEM string
+	// UpstreamAddr defaults to github.com:22; overridable for tests.
+	UpstreamAddr string
+	// UpstreamUser defaults to "git"; overridable for tests.
+	UpstreamUser string
+	// HostKeys defaults to GitHub's published SSH host keys; overridable for tests.
+	HostKeys []string
+	// BinaryPath defaults to os.Executable().
+	BinaryPath string
+	// GitBin defaults to exec.LookPath("git").
+	GitBin string
+
+	Now             func() time.Time
+	DialTimeout     time.Duration
+	OpTimeout       time.Duration
+	RecheckInterval time.Duration
+}
+
+// Handler implements sshgw.GitHandler for git@ SSH sessions.
+type Handler struct {
+	auth            Authorizer
+	log             *auditlog.Logger
+	now             func() time.Time
+	dialTimeout     time.Duration
+	opTimeout       time.Duration
+	recheckInterval time.Duration
+
+	ownerSigner  ssh.Signer
+	upstreamAddr string
+	upstreamUser string
+	hostKeys     []ssh.PublicKey
+	hostKeyAlgos []string
+
+	gitBin      string
+	gitPathEnv  string
+	mirrorsDir  string
+	hooksDir    string
+	sshShimPath string
+	sockDir     string
+
+	baseCtx    context.Context
+	cancelBase context.CancelFunc
+
+	repoMuLock sync.Mutex
+	repoLocks  map[string]*sync.RWMutex
+
+	closeOnce sync.Once
+	wg        sync.WaitGroup
+}
+
+// New constructs a git-over-SSH handler backed by per-repo bare mirrors in
+// cfg.DataDir and in-memory upstream SSH authentication.
+func New(cfg Config, auth Authorizer, log *auditlog.Logger) (*Handler, error) {
+	if auth == nil {
+		return nil, errors.New("gitgw: authorizer is required")
+	}
+	if log == nil {
+		log = auditlog.New(nil, 200)
+	}
+	if strings.TrimSpace(cfg.DataDir) == "" {
+		return nil, errors.New("gitgw: data directory is required")
+	}
+	if strings.TrimSpace(cfg.SSHKeyPEM) == "" {
+		return nil, errors.New("gitgw: upstream SSH private key is required")
+	}
+	ownerSigner, err := ssh.ParsePrivateKey([]byte(cfg.SSHKeyPEM))
+	if err != nil {
+		return nil, errors.New("gitgw: invalid upstream SSH private key")
+	}
+
+	hostKeys, hostKeyAlgos, err := parsePinnedHostKeys(cfg.HostKeys)
+	if err != nil {
+		return nil, fmt.Errorf("gitgw: %w", err)
+	}
+
+	upstreamAddr := strings.TrimSpace(cfg.UpstreamAddr)
+	if upstreamAddr == "" {
+		upstreamAddr = DefaultUpstreamAddr
+	}
+	upstreamUser := strings.TrimSpace(cfg.UpstreamUser)
+	if upstreamUser == "" {
+		upstreamUser = DefaultUpstreamUser
+	}
+
+	gitBin := strings.TrimSpace(cfg.GitBin)
+	if gitBin == "" {
+		gitBin, err = exec.LookPath("git")
+		if err != nil {
+			return nil, fmt.Errorf("gitgw: git binary not found: %w", err)
+		}
+	}
+	gitBin, err = filepath.Abs(gitBin)
+	if err != nil {
+		return nil, fmt.Errorf("gitgw: resolve git binary path: %w", err)
+	}
+
+	binPath := strings.TrimSpace(cfg.BinaryPath)
+	if binPath == "" {
+		binPath, err = os.Executable()
+		if err != nil {
+			return nil, fmt.Errorf("gitgw: locate gateway executable: %w", err)
+		}
+	}
+	binPath, err = filepath.Abs(binPath)
+	if err != nil {
+		return nil, fmt.Errorf("gitgw: resolve gateway executable path: %w", err)
+	}
+
+	absDataDir, err := filepath.Abs(cfg.DataDir)
+	if err != nil {
+		return nil, fmt.Errorf("gitgw: resolve data dir: %w", err)
+	}
+	mirrorsDir := filepath.Join(absDataDir, "mirrors")
+	hooksDir := filepath.Join(absDataDir, "hooks")
+	for _, dir := range []string{absDataDir, mirrorsDir, hooksDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, fmt.Errorf("gitgw: create dir %q: %w", dir, err)
+		}
+	}
+
+	// Install gateway-controlled symlinks for pre-receive hook and upstream SSH shim.
+	preReceivePath := filepath.Join(hooksDir, "pre-receive")
+	sshShimPath := filepath.Join(hooksDir, "git-ssh-shim")
+	if err := atomicSymlink(binPath, preReceivePath); err != nil {
+		return nil, fmt.Errorf("gitgw: install pre-receive hook link: %w", err)
+	}
+	if err := atomicSymlink(binPath, sshShimPath); err != nil {
+		return nil, fmt.Errorf("gitgw: install ssh shim link: %w", err)
+	}
+
+	// Keep ephemeral Unix socket paths short to stay well under sun_path limits.
+	sockDir, err := os.MkdirTemp("", "gwgit-*")
+	if err != nil {
+		return nil, fmt.Errorf("gitgw: create socket dir: %w", err)
+	}
+	if err := os.Chmod(sockDir, 0o700); err != nil {
+		_ = os.RemoveAll(sockDir)
+		return nil, fmt.Errorf("gitgw: chmod socket dir: %w", err)
+	}
+
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	dialTimeout := cfg.DialTimeout
+	if dialTimeout <= 0 {
+		dialTimeout = defaultDialTimeout
+	}
+	opTimeout := cfg.OpTimeout
+	if opTimeout <= 0 {
+		opTimeout = defaultOpTimeout
+	}
+	recheckInterval := cfg.RecheckInterval
+	if recheckInterval <= 0 {
+		recheckInterval = defaultRecheckInterval
+	}
+
+	gitPathEnv := filepath.Dir(gitBin) + ":/usr/bin:/bin"
+	baseCtx, cancel := context.WithCancel(context.Background())
+
+	return &Handler{
+		auth:            auth,
+		log:             log,
+		now:             nowFn,
+		dialTimeout:     dialTimeout,
+		opTimeout:       opTimeout,
+		recheckInterval: recheckInterval,
+		ownerSigner:     ownerSigner,
+		upstreamAddr:    upstreamAddr,
+		upstreamUser:    upstreamUser,
+		hostKeys:        hostKeys,
+		hostKeyAlgos:    hostKeyAlgos,
+		gitBin:          gitBin,
+		gitPathEnv:      gitPathEnv,
+		mirrorsDir:      mirrorsDir,
+		hooksDir:        hooksDir,
+		sshShimPath:     sshShimPath,
+		sockDir:         sockDir,
+		baseCtx:         baseCtx,
+		cancelBase:      cancel,
+		repoLocks:       make(map[string]*sync.RWMutex),
+	}, nil
+}
+
+func atomicSymlink(target, linkPath string) error {
+	tmpName, err := randomHex(8)
+	if err != nil {
+		return err
+	}
+	tmpLink := filepath.Join(filepath.Dir(linkPath), ".link-"+tmpName)
+	if err := os.Symlink(target, tmpLink); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpLink, linkPath); err != nil {
+		_ = os.Remove(tmpLink)
+		return err
+	}
+	return nil
+}
+
+// Close cancels in-flight git operations, waits for them to finish, and
+// removes the ephemeral socket directory.
+func (h *Handler) Close() error {
+	var err error
+	h.closeOnce.Do(func() {
+		h.cancelBase()
+		h.wg.Wait()
+		err = os.RemoveAll(h.sockDir)
+	})
+	return err
+}
+
+// HandleExec implements sshgw.GitHandler.
+func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
+	h.wg.Add(1)
+	defer h.wg.Done()
+	defer req.Channel.Close()
+
+	parsed, err := ParseExecCommand(req.Command)
+	if err != nil {
+		h.log.Warn("git_op",
+			"session", req.SessionID,
+			"result", "rejected",
+			"reason", "invalid_command",
+		)
+		writeChannelStderr(req.Channel, "gateway: invalid git command\n")
+		replySSHRequest(req.Request, false)
+		return
+	}
+
+	if req.GitProtocol != "" && !ValidGitProtocol(req.GitProtocol) {
+		h.log.Warn("git_op",
+			"session", req.SessionID,
+			"repo", parsed.RepoSlug(),
+			"direction", parsed.Direction,
+			"result", "rejected",
+			"reason", "invalid_git_protocol",
+		)
+		writeChannelStderr(req.Channel, "gateway: invalid GIT_PROTOCOL\n")
+		replySSHRequest(req.Request, false)
+		return
+	}
+
+	perm := "github:read"
+	if parsed.Direction == DirectionPush {
+		perm = "github:write"
+	}
+	pair := grants.Pair{
+		Permission: perm,
+		Target: grants.Target{
+			Kind:  grants.TargetRepo,
+			Owner: parsed.Owner,
+			Repo:  parsed.Repo,
+		},
+	}
+
+	opCtx, cancelOp := context.WithTimeout(ctx, h.opTimeout)
+	defer cancelOp()
+	stopBase := context.AfterFunc(h.baseCtx, cancelOp)
+	defer stopBase()
+
+	sessDone, live := h.auth.SessionLive(req.SessionID)
+	if !live {
+		h.log.Warn("git_op",
+			"session", req.SessionID,
+			"repo", parsed.RepoSlug(),
+			"direction", parsed.Direction,
+			"result", "denied",
+			"reason", "session_not_live",
+		)
+		writeChannelStderr(req.Channel, "gateway: session ended\n")
+		replySSHRequest(req.Request, false)
+		return
+	}
+
+	authRes, err := h.auth.AuthorizeSession(opCtx, req.SessionID, pair)
+	if err != nil {
+		h.log.Warn("git_op",
+			"session", req.SessionID,
+			"repo", parsed.RepoSlug(),
+			"direction", parsed.Direction,
+			"result", "denied",
+			"reason", "access_denied",
+		)
+		writeChannelStderr(req.Channel, "gateway: access denied: missing "+pair.String()+"\n")
+		replySSHRequest(req.Request, false)
+		return
+	}
+
+	// Cancel the running git operation immediately if the grant or session ends.
+	watchDone := make(chan struct{})
+	var watchWG sync.WaitGroup
+	watchWG.Add(1)
+	go func() {
+		defer watchWG.Done()
+		h.watchAuthorization(opCtx, watchDone, cancelOp, req.SessionID, pair, authRes, sessDone)
+	}()
+	defer func() {
+		close(watchDone)
+		watchWG.Wait()
+	}()
+
+	switch parsed.Direction {
+	case DirectionFetch:
+		h.handleFetch(opCtx, req, parsed, authRes.GrantID)
+	case DirectionPush:
+		h.handlePush(opCtx, req, parsed, authRes.GrantID)
+	}
+}
+
+func (h *Handler) watchAuthorization(
+	ctx context.Context,
+	done <-chan struct{},
+	cancelOp context.CancelFunc,
+	sessionID string,
+	pair grants.Pair,
+	initial *credservice.AuthorizationResult,
+	sessDone <-chan struct{},
+) {
+	current := initial
+	ticker := time.NewTicker(h.recheckInterval)
+	defer ticker.Stop()
+
+	for {
+		delay := current.ExpiresAt.Sub(h.now())
+		if delay < 0 {
+			delay = 0
+		}
+		expTimer := time.NewTimer(delay)
+
+		select {
+		case <-done:
+			expTimer.Stop()
+			return
+		case <-ctx.Done():
+			expTimer.Stop()
+			return
+		case <-sessDone:
+			expTimer.Stop()
+			cancelOp()
+			return
+		case <-current.Done:
+			expTimer.Stop()
+			cancelOp()
+			return
+		case <-expTimer.C:
+			checkCtx, cancelCheck := context.WithTimeout(ctx, h.dialTimeout)
+			next, err := h.auth.AuthorizeSession(checkCtx, sessionID, pair)
+			cancelCheck()
+			if err != nil {
+				cancelOp()
+				return
+			}
+			if !next.ExpiresAt.After(current.ExpiresAt) {
+				select {
+				case <-done:
+					return
+				case <-ctx.Done():
+					return
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+			current = next
+		case <-ticker.C:
+			expTimer.Stop()
+			checkCtx, cancelCheck := context.WithTimeout(ctx, h.dialTimeout)
+			next, err := h.auth.AuthorizeSession(checkCtx, sessionID, pair)
+			cancelCheck()
+			if err != nil {
+				cancelOp()
+				return
+			}
+			current = next
+		}
+	}
+}
+
+func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, parsed ParsedCommand, grantID string) {
+	repoSlug := parsed.RepoSlug()
+	lock := h.repoLock(repoSlug)
+
+	lock.Lock()
+	mp, err := h.ensureAndRefreshMirrorLocked(ctx, parsed.Owner, parsed.Repo)
+	lock.Unlock()
+	if err != nil {
+		h.log.Warn("git_op",
+			"session", req.SessionID,
+			"grant", grantID,
+			"repo", repoSlug,
+			"direction", DirectionFetch,
+			"result", "upstream_error",
+		)
+		writeChannelStderr(req.Channel, "gateway: failed to refresh repository from upstream\n")
+		replySSHRequest(req.Request, false)
+		return
+	}
+
+	// Hold a read lock while upload-pack reads from the bare mirror so a
+	// concurrent refresh cannot prune objects mid-transfer.
+	lock.RLock()
+	defer lock.RUnlock()
+
+	replySSHRequest(req.Request, true)
+
+	args := append(h.baseGitArgs(false), "upload-pack", mp)
+	var extraEnv []string
+	if req.GitProtocol != "" {
+		extraEnv = append(extraEnv, "GIT_PROTOCOL="+req.GitProtocol)
+	}
+	exitCode := h.runGitOverChannel(ctx, req.Channel, args, extraEnv)
+
+	result := "ok"
+	if exitCode != 0 {
+		result = "error"
+	}
+	h.log.Info("git_op",
+		"session", req.SessionID,
+		"grant", grantID,
+		"repo", repoSlug,
+		"direction", DirectionFetch,
+		"result", result,
+		"exit_status", exitCode,
+	)
+}
+
+func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, parsed ParsedCommand, grantID string) {
+	repoSlug := parsed.RepoSlug()
+	lock := h.repoLock(repoSlug)
+
+	lock.Lock()
+	mp, err := h.ensureAndRefreshMirrorLocked(ctx, parsed.Owner, parsed.Repo)
+	lock.Unlock()
+	if err != nil {
+		h.log.Warn("git_op",
+			"session", req.SessionID,
+			"grant", grantID,
+			"repo", repoSlug,
+			"direction", DirectionPush,
+			"result", "upstream_error",
+		)
+		writeChannelStderr(req.Channel, "gateway: failed to refresh repository from upstream\n")
+		replySSHRequest(req.Request, false)
+		return
+	}
+
+	var (
+		stateMu     sync.Mutex
+		hookCalled  bool
+		hookUpdates []RefUpdate
+		hookOutcome string
+		hookReason  string
+	)
+	sockPath, token, cleanupHook, err := h.startHookServer(ctx, mp, func(hctx context.Context, hreq hookRequest) hookResponse {
+		updates, outcome, reason, resp := h.validateAndPushUpstream(hctx, req.SessionID, parsed.Owner, parsed.Repo, mp, hreq)
+		stateMu.Lock()
+		hookCalled = true
+		hookUpdates = updates
+		hookOutcome = outcome
+		hookReason = reason
+		stateMu.Unlock()
+		return resp
+	})
+	if err != nil {
+		h.log.Warn("git_op",
+			"session", req.SessionID,
+			"grant", grantID,
+			"repo", repoSlug,
+			"direction", DirectionPush,
+			"result", "error",
+		)
+		writeChannelStderr(req.Channel, "gateway: failed to start push hook\n")
+		replySSHRequest(req.Request, false)
+		return
+	}
+	defer cleanupHook()
+
+	replySSHRequest(req.Request, true)
+
+	args := append(h.baseGitArgs(true), "receive-pack", mp)
+	extraEnv := []string{
+		envGitHelper + "=" + helperPreReceive,
+		envHookSock + "=" + sockPath,
+		envHookToken + "=" + token,
+	}
+	if req.GitProtocol != "" {
+		extraEnv = append(extraEnv, "GIT_PROTOCOL="+req.GitProtocol)
+	}
+	exitCode := h.runGitOverChannel(ctx, req.Channel, args, extraEnv)
+
+	stateMu.Lock()
+	called := hookCalled
+	updates := hookUpdates
+	outcome := hookOutcome
+	reason := hookReason
+	stateMu.Unlock()
+
+	result := outcome
+	if !called {
+		if exitCode == 0 {
+			result = "ok"
+		} else {
+			result = "rejected"
+			reason = "receive_pack_rejected"
+		}
+	} else if outcome == "ok" && exitCode != 0 {
+		result = "error"
+	}
+
+	fields := []any{
+		"session", req.SessionID,
+		"grant", grantID,
+		"repo", repoSlug,
+		"direction", DirectionPush,
+		"refs", formatRefUpdates(updates),
+		"result", result,
+		"exit_status", exitCode,
+	}
+	if reason != "" {
+		fields = append(fields, "reason", reason)
+	}
+	if result == "ok" {
+		h.log.Info("git_op", fields...)
+	} else {
+		h.log.Warn("git_op", fields...)
+	}
+}
+
+func (h *Handler) runGitOverChannel(ctx context.Context, ch ssh.Channel, args, extraEnv []string) int {
+	cmd := exec.CommandContext(ctx, h.gitBin, args...)
+	cmd.Env = h.cleanGitEnv(extraEnv...)
+
+	stdinPipe, err := cmd.StdinPipe()
+	if err != nil {
+		writeChannelStderr(ch, "gateway: failed to initialize git stdin\n")
+		sendExitStatus(ch, 1)
+		return 1
+	}
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdinPipe.Close()
+		writeChannelStderr(ch, "gateway: failed to initialize git stdout\n")
+		sendExitStatus(ch, 1)
+		return 1
+	}
+	stderrPipe, err := cmd.StderrPipe()
+	if err != nil {
+		_ = stdinPipe.Close()
+		_ = stdoutPipe.Close()
+		writeChannelStderr(ch, "gateway: failed to initialize git stderr\n")
+		sendExitStatus(ch, 1)
+		return 1
+	}
+
+	if err := cmd.Start(); err != nil {
+		writeChannelStderr(ch, "gateway: failed to start git\n")
+		sendExitStatus(ch, 127)
+		return 127
+	}
+
+	var stdinWG sync.WaitGroup
+	stdinWG.Add(1)
+	go func() {
+		defer stdinWG.Done()
+		_, _ = io.Copy(stdinPipe, ch)
+		_ = stdinPipe.Close()
+	}()
+
+	var outWG sync.WaitGroup
+	outWG.Add(2)
+	go func() {
+		defer outWG.Done()
+		_, _ = io.Copy(ch, stdoutPipe)
+	}()
+	go func() {
+		defer outWG.Done()
+		_, _ = io.Copy(ch.Stderr(), stderrPipe)
+	}()
+
+	outWG.Wait()
+	waitErr := cmd.Wait()
+
+	exitCode := 0
+	if waitErr != nil {
+		var exitErr *exec.ExitError
+		if errors.As(waitErr, &exitErr) {
+			exitCode = exitErr.ExitCode()
+			if exitCode < 0 {
+				exitCode = 128
+			}
+		} else {
+			exitCode = 128
+		}
+	}
+
+	_ = ch.CloseWrite()
+	sendExitStatus(ch, uint32(exitCode))
+	_ = ch.Close()
+	stdinWG.Wait()
+	return exitCode
+}
+
+func replySSHRequest(req *ssh.Request, ok bool) {
+	if req != nil && req.WantReply {
+		_ = req.Reply(ok, nil)
+	}
+}
+
+func writeChannelStderr(ch ssh.Channel, msg string) {
+	_, _ = io.WriteString(ch.Stderr(), msg)
+}
+
+func sendExitStatus(ch ssh.Channel, code uint32) {
+	var payload [4]byte
+	binary.BigEndian.PutUint32(payload[:], code)
+	_, _ = ch.SendRequest("exit-status", false, payload[:])
+}
