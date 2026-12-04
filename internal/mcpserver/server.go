@@ -70,20 +70,29 @@ type RequestAccessArgs struct {
 	Refresh    *bool     `json:"refresh,omitempty" jsonschema:"Include gateway:refresh so the grant can be renewed within its refresh window (default true)"`
 }
 
+// IssuedTokenOutput is a one-time tokenized secret handle returned to an agent
+// when a token:use pair is granted (§6a).
+type IssuedTokenOutput struct {
+	Secret      string `json:"secret"`
+	Destination string `json:"destination"`
+	Token       string `json:"token"`
+}
+
 // RequestAccessOutput is the structured output of request_access (§5.2 step 2).
 type RequestAccessOutput struct {
-	RequestID          string   `json:"request_id,omitempty"`
-	ApproveURL         string   `json:"approve_url,omitempty"`
-	Status             string   `json:"status"`
-	SessionKey         string   `json:"session_key,omitempty"`
-	BranchPrefix       string   `json:"branch_prefix,omitempty"`
-	AlreadyGranted     bool     `json:"already_granted,omitempty"`
-	GrantedImmediately bool     `json:"granted_immediately,omitempty"`
-	Pairs              []string `json:"pairs"`
-	AutoGrantedPairs   []string `json:"auto_granted_pairs,omitempty"`
-	Lifetime           string   `json:"lifetime"`
-	Refresh            bool     `json:"refresh"`
-	ExpiresAt          string   `json:"expires_at,omitempty"`
+	RequestID          string              `json:"request_id,omitempty"`
+	ApproveURL         string              `json:"approve_url,omitempty"`
+	Status             string              `json:"status"`
+	SessionKey         string              `json:"session_key,omitempty"`
+	BranchPrefix       string              `json:"branch_prefix,omitempty"`
+	AlreadyGranted     bool                `json:"already_granted,omitempty"`
+	GrantedImmediately bool                `json:"granted_immediately,omitempty"`
+	Pairs              []string            `json:"pairs"`
+	AutoGrantedPairs   []string            `json:"auto_granted_pairs,omitempty"`
+	Tokens             []IssuedTokenOutput `json:"tokens,omitempty"`
+	Lifetime           string              `json:"lifetime"`
+	Refresh            bool                `json:"refresh"`
+	ExpiresAt          string              `json:"expires_at,omitempty"`
 }
 
 // AccessStatusArgs are the input arguments to access_status (§5.2 step 7).
@@ -95,11 +104,12 @@ type AccessStatusArgs struct {
 
 // AccessStatusOutput is the structured output of access_status.
 type AccessStatusOutput struct {
-	Request   string   `json:"request"`
-	Status    string   `json:"status"`
-	Pairs     []string `json:"pairs"`
-	ExpiresAt string   `json:"expires_at"`
-	Reason    string   `json:"reason,omitempty"`
+	Request   string              `json:"request"`
+	Status    string              `json:"status"`
+	Pairs     []string            `json:"pairs"`
+	Tokens    []IssuedTokenOutput `json:"tokens,omitempty"`
+	ExpiresAt string              `json:"expires_at"`
+	Reason    string              `json:"reason,omitempty"`
 }
 
 // SessionKeyArgs takes only the caller's session key.
@@ -291,6 +301,9 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 		if len(res.AutoGrantedPairs) > 0 {
 			out.AutoGrantedPairs = formatPairs(res.AutoGrantedPairs)
 		}
+		if len(res.Tokens) > 0 {
+			out.Tokens = formatIssuedTokens(res.Tokens)
+		}
 		if !res.ExpiresAt.IsZero() {
 			out.ExpiresAt = res.ExpiresAt.UTC().Format(time.RFC3339)
 		}
@@ -330,6 +343,7 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 			Request:   res.RequestID,
 			Status:    string(res.Status),
 			Pairs:     formatPairs(res.Pairs),
+			Tokens:    formatIssuedTokens(res.Tokens),
 			ExpiresAt: res.ExpiresAt.UTC().Format(time.RFC3339),
 			Reason:    res.Reason,
 		}
@@ -537,11 +551,17 @@ func renderRequestResult(res *credservice.RequestAccessResult) string {
 		if res.SessionKey != "" {
 			fmt.Fprintf(&b, "session_key (save to .gw/session; shown once): %s\n", res.SessionKey)
 		}
+		for _, tok := range res.Tokens {
+			fmt.Fprintf(&b, "token (%s@%s; shown once): %s\n", tok.Secret, tok.Destination, tok.Token)
+		}
 		return strings.TrimRight(b.String(), "\n")
 	}
 
 	if len(res.AutoGrantedPairs) > 0 {
 		fmt.Fprintf(&b, "Granted immediately (no approval required): %s\n", strings.Join(formatPairs(res.AutoGrantedPairs), ", "))
+	}
+	for _, tok := range res.Tokens {
+		fmt.Fprintf(&b, "token (%s@%s; shown once): %s\n", tok.Secret, tok.Destination, tok.Token)
 	}
 	fmt.Fprintf(&b, "Ask the owner to approve this request: %s\n", res.ApproveURL)
 	fmt.Fprintf(&b, "request_id: %s\n", res.RequestID)
@@ -603,6 +623,21 @@ func formatPairs(pairs []grants.Pair) []string {
 	out := make([]string, len(pairs))
 	for i, p := range pairs {
 		out[i] = p.String()
+	}
+	return out
+}
+
+func formatIssuedTokens(tokens []credservice.IssuedToken) []IssuedTokenOutput {
+	if len(tokens) == 0 {
+		return nil
+	}
+	out := make([]IssuedTokenOutput, len(tokens))
+	for i, t := range tokens {
+		out[i] = IssuedTokenOutput{
+			Secret:      t.Secret,
+			Destination: t.Destination,
+			Token:       t.Token,
+		}
 	}
 	return out
 }

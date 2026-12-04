@@ -339,6 +339,14 @@ func (m *Manager) Authorize(ctx context.Context, sessionKey string, pair grants.
 	return c.Authorize(ctx, sessionKey, pair)
 }
 
+func (m *Manager) AuthorizeToken(ctx context.Context, rawToken, requestedDest string) (*TokenAuthResult, error) {
+	c, err := m.getCore()
+	if err != nil {
+		return nil, err
+	}
+	return c.AuthorizeToken(ctx, rawToken, requestedDest)
+}
+
 func (m *Manager) IssueSSHCertificate(ctx context.Context, sessionKey, publicKey string) (*SSHCertificateResult, error) {
 	c, err := m.getCore()
 	if err != nil {

@@ -12,14 +12,17 @@ func TestAuditLog_RedactsSecretsAndKeepsRollingTail(t *testing.T) {
 
 	log.Info("event_1", "session_key", "gws_supersecretkey", "client_secret", "shh")
 	log.Info("event_2", "note", "AGE-SECRET-KEY-1ABCDEF")
-	log.Info("event_3", "repo", "acme/infra")
-	log.Info("event_4", "repo", "acme/other")
+	log.Info("event_3", "repo", "acme/infra", "secret_name", "example-api")
+	log.Info("event_4", "repo", "acme/other", "secret_name", "Bearer gwt_shouldredact")
 
 	out := buf.String()
-	for _, secret := range []string{"gws_supersecretkey", "shh", "AGE-SECRET-KEY-1ABCDEF"} {
+	for _, secret := range []string{"gws_supersecretkey", "shh", "AGE-SECRET-KEY-1ABCDEF", "gwt_shouldredact"} {
 		if strings.Contains(out, secret) {
 			t.Errorf("secret %q leaked to JSON log output: %s", secret, out)
 		}
+	}
+	if !strings.Contains(out, `"secret_name":"example-api"`) {
+		t.Errorf("expected secret_name=example-api in JSON log output: %s", out)
 	}
 
 	tail := log.Tail()

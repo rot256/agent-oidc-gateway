@@ -24,6 +24,7 @@ import (
 
 const (
 	sessionKeyPrefix            = "gws_"
+	tokenPrefix                 = "gwt_"
 	requestExpiryDuration       = 15 * time.Minute // §5.2 step 8
 	defaultTerminalRequestGrace = 5 * time.Minute
 	defaultSweeperInterval      = 1 * time.Minute
@@ -52,6 +53,21 @@ type memoryCore struct {
 	sessionsByHash map[[32]byte]*sessionState
 	sessionsByID   map[string]*sessionState
 	pendingByID    map[string]*pendingRequest
+	tokensByHash   map[[32]byte]*tokenRecord
+}
+
+type tokenRecord struct {
+	hash        [32]byte
+	sessionID   string
+	grantID     string
+	secretName  string
+	destination string
+}
+
+type approvedTokenPair struct {
+	grantID     string
+	secretName  string
+	destination string
 }
 
 type sessionState struct {
@@ -110,6 +126,7 @@ type grantState struct {
 	renewalFailed      bool
 	revoked            bool
 	lastRefreshAttempt time.Time
+	tokenHashes        [][32]byte // SHA-256 hashes of gwt_ tokens bound to this grant (§6a)
 
 	// Background lease renewal timer for 3d/7d grants.
 	leaseTimer *time.Timer
@@ -120,20 +137,22 @@ type grantState struct {
 }
 
 type pendingRequest struct {
-	id          string
-	sessionID   string
-	pairs       []grants.Pair
-	pairSpecs   []pairWithSpec
-	lifetime    string
-	refresh     bool
-	privateRead bool
-	createdAt   time.Time
-	expiresAt   time.Time
-	terminalAt  time.Time
-	state       RequestState
-	reason      string
-	done        chan struct{}
-	expiryTimer *time.Timer
+	id                 string
+	sessionID          string
+	pairs              []grants.Pair
+	pairSpecs          []pairWithSpec
+	lifetime           string
+	refresh            bool
+	privateRead        bool
+	createdAt          time.Time
+	expiresAt          time.Time
+	terminalAt         time.Time
+	state              RequestState
+	reason             string
+	done               chan struct{}
+	expiryTimer        *time.Timer
+	approvedTokenPairs []approvedTokenPair
+	tokensIssued       bool
 }
 
 func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.Time, sweeperInterval, terminalGrace time.Duration) *memoryCore {
@@ -169,6 +188,7 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.T
 		sessionsByHash:  make(map[[32]byte]*sessionState),
 		sessionsByID:    make(map[string]*sessionState),
 		pendingByID:     make(map[string]*pendingRequest),
+		tokensByHash:    make(map[[32]byte]*tokenRecord),
 	}
 	c.wg.Add(1)
 	go c.sweeperLoop()
@@ -249,6 +269,42 @@ func generateSessionKey() (plain string, hash [32]byte, err error) {
 	return plain, sha256.Sum256([]byte(plain)), nil
 }
 
+func generateSecretToken() (plain string, hash [32]byte, err error) {
+	var raw [32]byte // 256 random bits (§6a)
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", [32]byte{}, fmt.Errorf("generate secret token: %w", err)
+	}
+	plain = tokenPrefix + base64.RawURLEncoding.EncodeToString(raw[:])
+	clear(raw[:])
+	return plain, sha256.Sum256([]byte(plain)), nil
+}
+
+func (c *memoryCore) mintGrantTokenLocked(g *grantState, secretName, destination string) (IssuedToken, error) {
+	plain, hash, err := generateSecretToken()
+	if err != nil {
+		return IssuedToken{}, err
+	}
+	c.tokensByHash[hash] = &tokenRecord{
+		hash:        hash,
+		sessionID:   g.sessionID,
+		grantID:     g.id,
+		secretName:  secretName,
+		destination: destination,
+	}
+	g.tokenHashes = append(g.tokenHashes, hash)
+	return IssuedToken{
+		Secret:      secretName,
+		Destination: destination,
+		Token:       plain,
+	}, nil
+}
+
+func (c *memoryCore) dropGrantTokensLocked(g *grantState) {
+	for _, h := range g.tokenHashes {
+		delete(c.tokensByHash, h)
+	}
+	g.tokenHashes = nil
+}
 // generateRandomID allocates a 256-bit random hex identifier without keeping an
 // unbounded historical ID set in memory (§4, §5.2).
 func generateRandomID(prefix string) (string, error) {
@@ -475,6 +531,7 @@ func (c *memoryCore) refreshGrantLocked(g *grantState, now time.Time) error {
 
 func (c *memoryCore) revokeGrantLocked(g *grantState) {
 	c.stopGrantTimersLocked(g)
+	c.dropGrantTokensLocked(g)
 	g.revoked = true
 	if g.cancel != nil {
 		g.cancel()
@@ -496,6 +553,9 @@ func (c *memoryCore) markPendingTerminalLocked(pr *pendingRequest, state Request
 		pr.reason = reason
 		pr.terminalAt = now
 		pr.pairSpecs = nil
+		if state != RequestApproved {
+			pr.approvedTokenPairs = nil
+		}
 		close(pr.done)
 	}
 }
@@ -588,6 +648,7 @@ func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
 			continue
 		}
 		c.stopGrantTimersLocked(g)
+		c.dropGrantTokensLocked(g)
 		c.unindexGrantLocked(s, g)
 		g.revoked = true
 		if g.cancel != nil {
@@ -743,6 +804,7 @@ func (c *memoryCore) cancelSessionPendingLocked(s *sessionState, reason string) 
 func (c *memoryCore) dropSessionTokensLocked(s *sessionState) {
 	for _, g := range s.grants {
 		c.stopGrantTimersLocked(g)
+		c.dropGrantTokensLocked(g)
 		g.revoked = true
 		if g.cancel != nil {
 			g.cancel()
@@ -972,6 +1034,7 @@ func (c *memoryCore) RequestAccess(_ context.Context, req RequestAccessInput) (*
 		autoGrantID      string
 		autoExpiresAt    time.Time
 		autoGrantedPairs []grants.Pair
+		autoTokens       []IssuedToken
 		autoLabel        string
 		autoRefresh      bool
 	)
@@ -1016,6 +1079,16 @@ func (c *memoryCore) RequestAccess(_ context.Context, req RequestAccessInput) (*
 				ctx:              gCtx,
 				cancel:           gCancel,
 			}
+			for _, p := range bucket.pairs {
+				if p.Permission == grants.PermTokenUse {
+					tok, tokErr := c.mintGrantTokenLocked(g, p.Target.Secret, p.Target.Destination)
+					if tokErr != nil {
+						c.dropGrantTokensLocked(g)
+						return nil, tokErr
+					}
+					autoTokens = append(autoTokens, tok)
+				}
+			}
 			s.grants[gid] = g
 			s.grantOrder = append(s.grantOrder, gid)
 			c.indexGrantLocked(s, g)
@@ -1047,6 +1120,7 @@ func (c *memoryCore) RequestAccess(_ context.Context, req RequestAccessInput) (*
 			Status:             RequestApproved,
 			Pairs:              autoGrantedPairs,
 			AutoGrantedPairs:   autoGrantedPairs,
+			Tokens:             autoTokens,
 			Lifetime:           autoLabel,
 			Refresh:            autoRefresh,
 			ExpiresAt:          autoExpiresAt,
@@ -1127,6 +1201,7 @@ func (c *memoryCore) RequestAccess(_ context.Context, req RequestAccessInput) (*
 		Status:           RequestPending,
 		Pairs:            approvalPairs,
 		AutoGrantedPairs: autoGrantedPairs,
+		Tokens:           autoTokens,
 		Lifetime:         displayLifetime,
 		Refresh:          anyRefresh,
 		ExpiresAt:        expiresAt,
@@ -1275,6 +1350,15 @@ func (c *memoryCore) ApproveRequest(_ context.Context, requestID, actorSub strin
 		s.grantOrder = append(s.grantOrder, grantID)
 		c.indexGrantLocked(s, g)
 		c.scheduleLeaseRefreshLocked(g, now)
+		for _, p := range bucket.pairs {
+			if p.Permission == grants.PermTokenUse {
+				pr.approvedTokenPairs = append(pr.approvedTokenPairs, approvedTokenPair{
+					grantID:     grantID,
+					secretName:  p.Target.Secret,
+					destination: p.Target.Destination,
+				})
+			}
+		}
 		if firstGrantID == "" {
 			firstGrantID = grantID
 		}
@@ -1366,6 +1450,14 @@ func (c *memoryCore) AccessStatus(ctx context.Context, req AccessStatusInput) (*
 		Reason:    pr.reason,
 	}
 	if state != RequestPending || waitSec == 0 {
+		if state == RequestApproved {
+			toks, tokErr := c.issueApprovedTokensLocked(s, pr, now)
+			if tokErr != nil {
+				c.mu.Unlock()
+				return nil, tokErr
+			}
+			res.Tokens = toks
+		}
 		c.mu.Unlock()
 		return res, nil
 	}
@@ -1395,11 +1487,47 @@ func (c *memoryCore) AccessStatus(ctx context.Context, req AccessStatusInput) (*
 	}
 
 	c.mu.Lock()
-	c.expirePendingIfDueLocked(pr, c.now().UTC())
+	wakeNow := c.now().UTC()
+	c.expirePendingIfDueLocked(pr, wakeNow)
 	res.Status = pr.state
 	res.Reason = pr.reason
+	if pr.state == RequestApproved {
+		toks, tokErr := c.issueApprovedTokensLocked(s, pr, wakeNow)
+		if tokErr != nil {
+			c.mu.Unlock()
+			return nil, tokErr
+		}
+		res.Tokens = toks
+	}
 	c.mu.Unlock()
 	return res, nil
+}
+
+func (c *memoryCore) issueApprovedTokensLocked(s *sessionState, pr *pendingRequest, now time.Time) ([]IssuedToken, error) {
+	if pr.state != RequestApproved || pr.tokensIssued || len(pr.approvedTokenPairs) == 0 {
+		return nil, nil
+	}
+	if _, alive := c.sessionsByID[s.id]; !alive {
+		pr.tokensIssued = true
+		pr.approvedTokenPairs = nil
+		return nil, nil
+	}
+	pr.tokensIssued = true
+	pending := pr.approvedTokenPairs
+	pr.approvedTokenPairs = nil
+	issued := make([]IssuedToken, 0, len(pending))
+	for _, ap := range pending {
+		g, ok := s.grants[ap.grantID]
+		if !ok || !c.isGrantLiveLocked(g, now) {
+			continue
+		}
+		tok, err := c.mintGrantTokenLocked(g, ap.secretName, ap.destination)
+		if err != nil {
+			return nil, err
+		}
+		issued = append(issued, tok)
+	}
+	return issued, nil
 }
 
 // RefreshAccess refreshes all refreshable grants in the session that are within
@@ -1650,6 +1778,72 @@ func (c *memoryCore) BoxCredentials(box, account string) (*BoxCredentials, error
 		HostKey:    boxCfg.HostKey,
 		PrivateKey: acctCfg.Key,
 	}, nil
+}
+
+func (c *memoryCore) AuthorizeToken(_ context.Context, rawToken, requestedDest string) (*TokenAuthResult, error) {
+	if !strings.HasPrefix(rawToken, tokenPrefix) {
+		return nil, ErrInvalidToken
+	}
+	canonDest, err := grants.CanonicalHTTPSOrigin(requestedDest)
+	if err != nil {
+		return nil, ErrInvalidToken
+	}
+	hash := sha256.Sum256([]byte(rawToken))
+	now := c.now().UTC()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	rec, ok := c.tokensByHash[hash]
+	if !ok {
+		return nil, ErrInvalidToken
+	}
+	meta := &TokenAuthResult{
+		SessionID:   rec.sessionID,
+		GrantID:     rec.grantID,
+		SecretName:  rec.secretName,
+		Destination: rec.destination,
+	}
+	s, sessOK := c.sessionsByID[rec.sessionID]
+	if !sessOK || !c.pruneSessionLocked(s, now) {
+		delete(c.tokensByHash, hash)
+		return nil, ErrInvalidToken
+	}
+	g, grantOK := s.grants[rec.grantID]
+	if !grantOK {
+		delete(c.tokensByHash, hash)
+		return nil, ErrInvalidToken
+	}
+	if rec.destination != canonDest {
+		return meta, ErrDestinationMismatch
+	}
+	if !c.isGrantLiveLocked(g, now) {
+		return meta, ErrAccessDenied
+	}
+	if !g.autoApproved {
+		margin := renewalMargin(g.accessDuration)
+		needsAutoRefresh := !g.leaseEnd.IsZero() &&
+			now.Before(g.leaseEnd) &&
+			!now.Before(g.expiresAt.Add(-margin))
+		if needsAutoRefresh {
+			if err := c.refreshGrantLocked(g, now); err != nil {
+				return meta, fmt.Errorf("%w: auto-refresh failed", ErrAccessDenied)
+			}
+		}
+	}
+	if !c.isGrantLiveLocked(g, now) {
+		return meta, ErrAccessDenied
+	}
+	sec, ok := c.cfg.Secrets[rec.secretName]
+	if !ok {
+		return meta, ErrAccessDenied
+	}
+	s.lastUsedAt = now
+	g.lastUsedAt = now
+	meta.SecretValue = sec.Value
+	meta.Inject = sec.Inject
+	meta.UpstreamCA = sec.CAForDestination(rec.destination)
+	return meta, nil
 }
 
 func (c *memoryCore) RevokeGrant(_ context.Context, sessionID, grantID, actorUsername string, actorGroups []string) error {

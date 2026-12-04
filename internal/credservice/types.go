@@ -43,6 +43,10 @@ var (
 	ErrInvalidPublicKey = errors.New("invalid ssh public key")
 	// ErrBoxNotFound indicates the requested SSH box or account is not configured.
 	ErrBoxNotFound = errors.New("box or account not found")
+	// ErrInvalidToken indicates an unknown, malformed, or revoked secret token (§6a).
+	ErrInvalidToken = errors.New("invalid token")
+	// ErrDestinationMismatch indicates a secret token was presented for a destination other than its approved origin (§6a).
+	ErrDestinationMismatch = errors.New("destination mismatch")
 )
 
 // Service is the credential-service boundary owned by this package (§2).
@@ -167,6 +171,26 @@ const (
 	RequestExpired  RequestState = "expired"
 )
 
+// IssuedToken is a one-time tokenized secret handle returned to an agent when
+// a token:use pair is granted (§6a). The gateway stores only its SHA-256 hash.
+type IssuedToken struct {
+	Secret      string `json:"secret"`
+	Destination string `json:"destination"`
+	Token       string `json:"token"`
+}
+
+// TokenAuthResult holds the authorized secret configuration for one forwarded
+// tokenized-secret request (§6a). SecretValue is populated only on success.
+type TokenAuthResult struct {
+	SessionID   string
+	GrantID     string
+	SecretName  string
+	Destination string
+	SecretValue string
+	Inject      config.InjectConfig
+	UpstreamCA  string
+}
+
 // RequestAccessResult holds the result returned to request_access (§5.2 step 2).
 type RequestAccessResult struct {
 	AlreadyGranted     bool
@@ -179,6 +203,7 @@ type RequestAccessResult struct {
 	Status             RequestState
 	Pairs              []grants.Pair
 	AutoGrantedPairs   []grants.Pair
+	Tokens             []IssuedToken
 	Lifetime           string
 	Refresh            bool
 	ExpiresAt          time.Time
@@ -196,6 +221,7 @@ type AccessStatusResult struct {
 	RequestID string
 	Status    RequestState
 	Pairs     []grants.Pair
+	Tokens    []IssuedToken
 	ExpiresAt time.Time
 	Reason    string
 }

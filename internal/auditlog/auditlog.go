@@ -83,9 +83,11 @@ func (l *Logger) Tail() []Entry {
 
 func scrubAttr(_ []string, a slog.Attr) slog.Attr {
 	keyLower := strings.ToLower(a.Key)
-	for _, sensitive := range []string{"secret", "token", "password", "passphrase", "session_key", "private_key", "authorization"} {
-		if strings.Contains(keyLower, sensitive) {
-			return slog.String(a.Key, "[REDACTED]")
+	if keyLower != "secret_name" {
+		for _, sensitive := range []string{"secret", "token", "password", "passphrase", "session_key", "private_key", "authorization"} {
+			if strings.Contains(keyLower, sensitive) {
+				return slog.String(a.Key, "[REDACTED]")
+			}
 		}
 	}
 	if a.Value.Kind() == slog.KindString {
@@ -98,15 +100,15 @@ func scrubAttr(_ []string, a slog.Attr) slog.Attr {
 }
 
 func looksLikeSecret(v string) bool {
-	return strings.HasPrefix(v, "gws_") ||
-		strings.HasPrefix(v, "gwt_") ||
+	return strings.Contains(v, "gws_") ||
+		strings.Contains(v, "gwt_") ||
 		strings.HasPrefix(v, "ghp_") ||
 		strings.HasPrefix(v, "gho_") ||
 		strings.HasPrefix(v, "ghu_") ||
 		strings.HasPrefix(v, "ghs_") ||
 		strings.HasPrefix(v, "ghr_") ||
 		strings.HasPrefix(v, "github_pat_") ||
-		strings.HasPrefix(v, "AGE-SECRET-KEY-") ||
+		strings.Contains(v, "AGE-SECRET-KEY-") ||
 		strings.Contains(v, "PRIVATE KEY-----")
 }
 
