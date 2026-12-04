@@ -680,10 +680,13 @@ These come from three reviews of v2: [v2-mythos.md](reviews/v2-mythos.md), [v2-a
 - GitHub sees the owner with full rights, so there is no GitHub-side backstop for the repo limit, the ref policy or workflow-file changes.
 - CI behaviour is not enforced (§9).
 - Commits are signed as the owner, and signing is independent of repo access. A `sign:commit` grant yields owner-Verified commits that can end up anywhere, and attribution rests on the gateway's log.
+- The gateway enforces nothing about which parts of the sops file are encrypted. sops' MAC does not bind the key names of plaintext entries, and the bootstrap fields are read before decryption. Someone who can write the deployed file can therefore move plaintext approval rules or change plaintext bootstrap fields undetected. Encrypting those sections (sops' default) binds them.
 - A grant with `gateway:refresh` (the default) can be refreshed indefinitely without the owner; only revocation or the session's end stops it.
 - Pocket ID's consent screen shows permission classes; the exact repos, branches and PRs are shown only on the gateway's approve page.
 
 ## 14. Open decisions
+
+- Later (owner, deferred): keep the commit-signing key and SSH keys on a YubiKey (the owner's YubiKey Nano) instead of in the credential service's memory.
 
 - Force-push within the session's own prefix.
 - The `.github/` hook rule.
