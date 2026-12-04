@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	filippo.io/age v1.4.0
 	github.com/getsops/sops/v3 v3.13.3
-	github.com/go-jose/go-jose/v4 v4.1.4
+	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/rot256/age-plugin-sym v0.1.0
 	go.yaml.in/yaml/v3 v3.0.6
