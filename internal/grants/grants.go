@@ -1,0 +1,520 @@
+package grants
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// TargetKind classifies the canonical target type of a (permission, target) pair (§5.1).
+type TargetKind int
+
+const (
+	TargetNone TargetKind = iota
+	TargetRepo
+	TargetRepoBranch
+	TargetRepoPR
+	TargetBox
+	TargetDestination
+)
+
+// Target is a strictly validated, canonicalized target for a grant pair.
+type Target struct {
+	Kind TargetKind
+
+	// Repo target fields (owner/name, owner/name@branch, owner/name#123).
+	Owner  string
+	Repo   string
+	Branch string
+	PR     int
+
+	// Box target field (boxes.<name>).
+	Box string
+
+	// Destination target fields (token:use).
+	Secret      string // optional registered secret name
+	Destination string // canonical https://host[:port]
+}
+
+// String returns the canonical string form of Target.
+func (t Target) String() string {
+	switch t.Kind {
+	case TargetNone:
+		return ""
+	case TargetRepo:
+		return t.Owner + "/" + t.Repo
+	case TargetRepoBranch:
+		return t.Owner + "/" + t.Repo + "@" + t.Branch
+	case TargetRepoPR:
+		return fmt.Sprintf("%s/%s#%d", t.Owner, t.Repo, t.PR)
+	case TargetBox:
+		return t.Box
+	case TargetDestination:
+		if t.Secret != "" {
+			return t.Secret + "@" + t.Destination
+		}
+		return t.Destination
+	default:
+		return ""
+	}
+}
+
+// Pair is one canonical (permission, target) entry in a grant or request (§5.2).
+type Pair struct {
+	Permission string
+	Target     Target
+}
+
+func (p Pair) String() string {
+	t := p.Target.String()
+	if t == "" {
+		return p.Permission
+	}
+	return p.Permission + " " + t
+}
+
+// Catalog supplies configured boxes and tokenized secrets so permissions and
+// targets referencing them can be strictly validated against the instance config.
+// A nil Catalog validates syntax only.
+type Catalog struct {
+	// Boxes maps box name -> set of configured account names.
+	Boxes map[string]map[string]struct{}
+	// Secrets maps secret name -> set of canonical https://host[:port] origins.
+	Secrets map[string]map[string]struct{}
+}
+
+// Forbidden OIDC/identity scopes that the gateway must never accept or forward (§5.2).
+var forbiddenPermissions = map[string]struct{}{
+	"openid":         {},
+	"profile":        {},
+	"email":          {},
+	"groups":         {},
+	"offline_access": {},
+}
+
+// Repo-scoped permissions (§5.1).
+var repoPermissions = map[string]struct{}{
+	"github:read":     {},
+	"github:write":    {},
+	"github:pr":       {},
+	"github:comment":  {},
+	"github:merge":    {},
+	"github:ci-rerun": {},
+	"github:issue":    {},
+}
+
+// Meta permissions set via lifetime/refresh options, not as raw (permission, target) pairs.
+const (
+	PermRefresh    = "gateway:refresh"
+	PermLifetime3d = "gateway:lifetime:3d"
+	PermLifetime7d = "gateway:lifetime:7d"
+	PermSignCommit = "sign:commit"
+	PermTokenUse   = "token:use"
+)
+
+// ValidateScope validates a single Pocket ID permission/scope string before
+// sending it to Pocket ID (§5.1, §5.2). Allows gateway permissions including
+// gateway:refresh and gateway:lifetime:*; rejects OIDC identity scopes.
+func ValidateScope(scope string, cat *Catalog) error {
+	if scope == "" || strings.ContainsAny(scope, " \t\r\n") {
+		return fmt.Errorf("invalid scope %q", scope)
+	}
+	if _, bad := forbiddenPermissions[scope]; bad {
+		return fmt.Errorf("scope %q is forbidden", scope)
+	}
+	if _, ok := repoPermissions[scope]; ok {
+		return nil
+	}
+	switch scope {
+	case PermSignCommit, PermTokenUse, PermRefresh, PermLifetime3d, PermLifetime7d:
+		return nil
+	}
+	if strings.HasPrefix(scope, "ssh:") {
+		_, _, _, err := parseSSHPermission(scope, cat)
+		return err
+	}
+	return fmt.Errorf("unknown permission %q", scope)
+}
+
+// ParsePair strictly validates a (permission, target) pair and returns its
+// canonical form.
+func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
+	if permission == "" || strings.ContainsAny(permission, " \t\r\n") {
+		return Pair{}, fmt.Errorf("invalid permission %q", permission)
+	}
+	if _, bad := forbiddenPermissions[permission]; bad {
+		return Pair{}, fmt.Errorf("permission %q is forbidden", permission)
+	}
+	switch permission {
+	case PermRefresh, PermLifetime3d, PermLifetime7d:
+		return Pair{}, fmt.Errorf("permission %q is controlled by lifetime/refresh options, not pairs", permission)
+	}
+
+	if _, isRepo := repoPermissions[permission]; isRepo {
+		target, err := ParseRepoTarget(rawTarget)
+		if err != nil {
+			return Pair{}, fmt.Errorf("permission %q: %w", permission, err)
+		}
+		return Pair{Permission: permission, Target: target}, nil
+	}
+
+	if permission == PermSignCommit {
+		if rawTarget != "" {
+			return Pair{}, fmt.Errorf("permission %q does not take a target (got %q)", permission, rawTarget)
+		}
+		return Pair{Permission: permission, Target: Target{Kind: TargetNone}}, nil
+	}
+
+	if permission == PermTokenUse {
+		target, err := ParseDestinationTarget(rawTarget, cat)
+		if err != nil {
+			return Pair{}, fmt.Errorf("permission %q: %w", permission, err)
+		}
+		return Pair{Permission: permission, Target: target}, nil
+	}
+
+	if strings.HasPrefix(permission, "ssh:") {
+		box, _, _, err := parseSSHPermission(permission, cat)
+		if err != nil {
+			return Pair{}, err
+		}
+		target, err := ParseBoxTarget(rawTarget, cat)
+		if err != nil {
+			return Pair{}, fmt.Errorf("permission %q: %w", permission, err)
+		}
+		if target.Box != box {
+			return Pair{}, fmt.Errorf("permission %q target %q must match box %q", permission, target.Box, box)
+		}
+		return Pair{Permission: permission, Target: target}, nil
+	}
+
+	return Pair{}, fmt.Errorf("unknown permission %q", permission)
+}
+
+var (
+	reOwner    = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
+	reRepo     = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
+	reBox      = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
+	reAccount  = regexp.MustCompile(`^[a-z_][a-z0-9._-]{0,31}$`)
+	reSecret   = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
+	rePRNumber = regexp.MustCompile(`^[1-9][0-9]{0,9}$`)
+)
+
+func parseSSHPermission(perm string, cat *Catalog) (box, account, mode string, err error) {
+	parts := strings.Split(perm, ":")
+	if len(parts) != 3 && len(parts) != 4 {
+		return "", "", "", fmt.Errorf("invalid ssh permission %q", perm)
+	}
+	box, account = parts[1], parts[2]
+	if !reBox.MatchString(box) {
+		return "", "", "", fmt.Errorf("invalid box name %q in %q", box, perm)
+	}
+	if !reAccount.MatchString(account) {
+		return "", "", "", fmt.Errorf("invalid account name %q in %q", account, perm)
+	}
+	if len(parts) == 4 {
+		mode = parts[3]
+		if mode != "exec" && mode != "sftp" {
+			return "", "", "", fmt.Errorf("invalid ssh permission suffix %q in %q", mode, perm)
+		}
+	}
+	if cat != nil {
+		accounts, ok := cat.Boxes[box]
+		if !ok {
+			return "", "", "", fmt.Errorf("unknown box %q", box)
+		}
+		if _, ok := accounts[account]; !ok {
+			return "", "", "", fmt.Errorf("unknown account %q on box %q", account, box)
+		}
+	}
+	return box, account, mode, nil
+}
+
+// ParseRepoTarget parses `owner/name`, `owner/name@branch`, or `owner/name#123`
+// into its canonical form (§5.1).
+func ParseRepoTarget(raw string) (Target, error) {
+	if raw == "" || strings.ContainsAny(raw, " \t\r\n") {
+		return Target{}, fmt.Errorf("invalid repo target %q", raw)
+	}
+
+	atIdx := strings.IndexByte(raw, '@')
+	hashIdx := strings.IndexByte(raw, '#')
+	if atIdx >= 0 && hashIdx >= 0 {
+		return Target{}, fmt.Errorf("repo target %q cannot specify both branch and PR", raw)
+	}
+
+	var repoPart, branch string
+	var prNum int
+	kind := TargetRepo
+
+	switch {
+	case atIdx >= 0:
+		repoPart = raw[:atIdx]
+		branch = raw[atIdx+1:]
+		if err := validateBranch(branch); err != nil {
+			return Target{}, err
+		}
+		kind = TargetRepoBranch
+	case hashIdx >= 0:
+		repoPart = raw[:hashIdx]
+		prStr := raw[hashIdx+1:]
+		if !rePRNumber.MatchString(prStr) {
+			return Target{}, fmt.Errorf("invalid PR number %q", prStr)
+		}
+		n, err := strconv.Atoi(prStr)
+		if err != nil || n <= 0 {
+			return Target{}, fmt.Errorf("invalid PR number %q", prStr)
+		}
+		prNum = n
+		kind = TargetRepoPR
+	default:
+		repoPart = raw
+	}
+
+	owner, name, ok := strings.Cut(repoPart, "/")
+	if !ok || strings.Contains(name, "/") {
+		return Target{}, fmt.Errorf("repo target must be owner/name (got %q)", raw)
+	}
+	if !reOwner.MatchString(owner) {
+		return Target{}, fmt.Errorf("invalid repo owner %q", owner)
+	}
+	if !reRepo.MatchString(name) || name == "." || name == ".." || strings.HasSuffix(strings.ToLower(name), ".git") {
+		return Target{}, fmt.Errorf("invalid repo name %q", name)
+	}
+
+	return Target{
+		Kind:   kind,
+		Owner:  strings.ToLower(owner),
+		Repo:   strings.ToLower(name),
+		Branch: branch,
+		PR:     prNum,
+	}, nil
+}
+
+// validateBranch enforces git-check-ref-format --branch rules for a branch name.
+func validateBranch(b string) error {
+	if b == "" || len(b) > 255 {
+		return fmt.Errorf("invalid branch name %q", b)
+	}
+	if strings.HasPrefix(b, "-") || b == "HEAD" || strings.HasPrefix(b, "refs/") {
+		return fmt.Errorf("invalid branch name %q", b)
+	}
+	if strings.HasPrefix(b, "/") || strings.HasSuffix(b, "/") ||
+		strings.HasPrefix(b, ".") || strings.HasSuffix(b, ".") ||
+		strings.Contains(b, "//") || strings.Contains(b, "..") ||
+		strings.Contains(b, "@{") || b == "@" {
+		return fmt.Errorf("invalid branch name %q", b)
+	}
+	for _, r := range b {
+		if r <= 0x20 || r == 0x7f {
+			return fmt.Errorf("invalid control/space character in branch %q", b)
+		}
+		if strings.ContainsRune("~^:?*[\\", r) {
+			return fmt.Errorf("invalid character %q in branch %q", r, b)
+		}
+	}
+	for seg := range strings.SplitSeq(b, "/") {
+		if seg == "" || strings.HasPrefix(seg, ".") || strings.HasSuffix(seg, ".lock") {
+			return fmt.Errorf("invalid branch segment %q in %q", seg, b)
+		}
+	}
+	return nil
+}
+
+// ParseBoxTarget parses and validates a box target name.
+func ParseBoxTarget(raw string, cat *Catalog) (Target, error) {
+	if !reBox.MatchString(raw) {
+		return Target{}, fmt.Errorf("invalid box target %q", raw)
+	}
+	if cat != nil {
+		if _, ok := cat.Boxes[raw]; !ok {
+			return Target{}, fmt.Errorf("unknown box %q", raw)
+		}
+	}
+	return Target{Kind: TargetBox, Box: raw}, nil
+}
+
+// ParseDestinationTarget parses a tokenized-secret destination target: either
+// `https://host[:port]` or `<secret>@https://host[:port]` (§6a).
+func ParseDestinationTarget(raw string, cat *Catalog) (Target, error) {
+	if raw == "" || strings.ContainsAny(raw, " \t\r\n") {
+		return Target{}, fmt.Errorf("invalid destination target %q", raw)
+	}
+	var secretName, rawURL string
+	if idx := strings.IndexByte(raw, '@'); idx >= 0 && !strings.HasPrefix(raw, "https://") {
+		secretName = raw[:idx]
+		rawURL = raw[idx+1:]
+		if !reSecret.MatchString(secretName) {
+			return Target{}, fmt.Errorf("invalid secret name %q", secretName)
+		}
+	} else {
+		rawURL = raw
+	}
+
+	canonicalOrigin, err := CanonicalHTTPSOrigin(rawURL)
+	if err != nil {
+		return Target{}, err
+	}
+
+	if cat != nil {
+		if secretName != "" {
+			dests, ok := cat.Secrets[secretName]
+			if !ok {
+				return Target{}, fmt.Errorf("unknown secret %q", secretName)
+			}
+			if _, ok := dests[canonicalOrigin]; !ok {
+				return Target{}, fmt.Errorf("destination %q is not registered for secret %q", canonicalOrigin, secretName)
+			}
+		} else {
+			// Match against any registered secret allowing this exact origin.
+			var matched []string
+			for name, dests := range cat.Secrets {
+				if _, ok := dests[canonicalOrigin]; ok {
+					matched = append(matched, name)
+				}
+			}
+			if len(matched) == 0 {
+				return Target{}, fmt.Errorf("destination %q is not registered for any secret", canonicalOrigin)
+			}
+			if len(matched) > 1 {
+				slices.Sort(matched)
+				return Target{}, fmt.Errorf("destination %q matches multiple secrets (%s); qualify as <secret>@%s", canonicalOrigin, strings.Join(matched, ", "), canonicalOrigin)
+			}
+			secretName = matched[0]
+		}
+	}
+
+	return Target{
+		Kind:        TargetDestination,
+		Secret:      secretName,
+		Destination: canonicalOrigin,
+	}, nil
+}
+
+// CanonicalHTTPSOrigin validates and canonicalizes an exact `https://host[:port]`
+// origin (lowercase host, default port :443 omitted, no path/query/fragment/userinfo).
+func CanonicalHTTPSOrigin(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("invalid destination %q: %w", raw, err)
+	}
+	if u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("destination must be exact https://host[:port] (got %q)", raw)
+	}
+	if u.Path != "" && u.Path != "/" {
+		return "", fmt.Errorf("destination must not contain a path (got %q)", raw)
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return "", fmt.Errorf("destination missing host (got %q)", raw)
+	}
+	port := u.Port()
+	if port != "" {
+		p, err := strconv.Atoi(port)
+		if err != nil || p < 1 || p > 65535 {
+			return "", fmt.Errorf("invalid port in destination %q", raw)
+		}
+		if port == "443" {
+			port = ""
+		}
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		return "https://" + host + ":" + port, nil
+	}
+	return "https://" + host, nil
+}
+
+// Covers reports whether held pair `held` covers requested pair `req`.
+// A repo-wide target `owner/name` covers narrowed targets `owner/name@branch`
+// and `owner/name#123` for the exact same permission; all other targets require
+// exact equality.
+func Covers(held, req Pair) bool {
+	if held.Permission != req.Permission {
+		return false
+	}
+	if held.Target == req.Target {
+		return true
+	}
+	if held.Target.Kind == TargetRepo &&
+		(req.Target.Kind == TargetRepoBranch || req.Target.Kind == TargetRepoPR) &&
+		held.Target.Owner == req.Target.Owner &&
+		held.Target.Repo == req.Target.Repo {
+		return true
+	}
+	return false
+}
+
+// CanonicalizePairs deduplicates and sorts pairs deterministically.
+func CanonicalizePairs(pairs []Pair) ([]Pair, error) {
+	if len(pairs) == 0 {
+		return nil, errors.New("at least one (permission, target) pair is required")
+	}
+	sorted := append([]Pair(nil), pairs...)
+	slices.SortFunc(sorted, func(a, b Pair) int {
+		if c := cmp.Compare(a.Permission, b.Permission); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Target.String(), b.Target.String())
+	})
+	out := make([]Pair, 0, len(sorted))
+	for _, p := range sorted {
+		if len(out) == 0 || out[len(out)-1] != p {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+// SubtractHeld returns the pairs from requested that are not already covered by held.
+func SubtractHeld(requested, held []Pair) []Pair {
+	var missing []Pair
+	for _, req := range requested {
+		covered := false
+		for _, h := range held {
+			if Covers(h, req) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			missing = append(missing, req)
+		}
+	}
+	return missing
+}
+
+// ScopesForRequest derives the sorted, deduplicated list of Pocket ID scopes
+// for a set of canonical pairs plus the lifetime and refresh flags (§5.1, §5.3).
+func ScopesForRequest(pairs []Pair, lifetime string, refresh bool) ([]string, error) {
+	seen := make(map[string]struct{}, len(pairs)+2)
+	for _, p := range pairs {
+		seen[p.Permission] = struct{}{}
+	}
+	if refresh {
+		seen[PermRefresh] = struct{}{}
+	}
+	switch lifetime {
+	case "", "default", "12h":
+		// Default 12h lease needs no gateway:lifetime:* scope.
+	case "3d":
+		seen[PermLifetime3d] = struct{}{}
+	case "7d":
+		seen[PermLifetime7d] = struct{}{}
+	default:
+		return nil, fmt.Errorf("unsupported lifetime %q (allowed: default, 3d, 7d)", lifetime)
+	}
+	scopes := make([]string, 0, len(seen))
+	for s := range seen {
+		scopes = append(scopes, s)
+	}
+	slices.Sort(scopes)
+	return scopes, nil
+}
