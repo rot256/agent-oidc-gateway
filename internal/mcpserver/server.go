@@ -15,6 +15,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/docs"
+	"github.com/rot256/agent-oidc-gateway/internal/github"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
@@ -51,6 +52,7 @@ type CapabilitiesOutput struct {
 	Boxes        []credservice.BoxCapability        `json:"boxes"`
 	Secrets      []credservice.SecretCapability     `json:"secrets"`
 	Lifetimes    credservice.LifetimesCapability    `json:"lifetimes"`
+	BranchPrefix string                             `json:"branch_prefix,omitempty"`
 	LiveGrants   []LiveGrantOutput                  `json:"live_grants,omitempty"`
 }
 
@@ -74,6 +76,7 @@ type RequestAccessOutput struct {
 	ApproveURL         string   `json:"approve_url,omitempty"`
 	Status             string   `json:"status"`
 	SessionKey         string   `json:"session_key,omitempty"`
+	BranchPrefix       string   `json:"branch_prefix,omitempty"`
 	AlreadyGranted     bool     `json:"already_granted,omitempty"`
 	GrantedImmediately bool     `json:"granted_immediately,omitempty"`
 	Pairs              []string `json:"pairs"`
@@ -126,12 +129,45 @@ type DocsOutput struct {
 	Content string `json:"content"`
 }
 
-// NewServer constructs the gateway's MCP server backed by svc (§4, §5.2, §10a).
-func NewServer(svc credservice.Service, log *auditlog.Logger) *mcp.Server {
-	return newServer(svc, log, nil, nil)
+// Option customizes MCP server construction.
+type Option func(*serverOptions)
+
+type serverOptions struct {
+	githubService *github.Service
+	githubOpts    []github.Option
 }
 
-func newServer(svc credservice.Service, log *auditlog.Logger, schemaCache *mcp.SchemaCache, reqCtx context.Context) *mcp.Server {
+// WithGitHubService supplies a pre-built GitHub typed-tools service.
+func WithGitHubService(gh *github.Service) Option {
+	return func(o *serverOptions) { o.githubService = gh }
+}
+
+// WithGitHubOptions forwards options to the default GitHub typed-tools service
+// (primarily for pointing tests at a fake GitHub API).
+func WithGitHubOptions(opts ...github.Option) Option {
+	return func(o *serverOptions) { o.githubOpts = append(o.githubOpts, opts...) }
+}
+
+func resolveGitHubService(svc credservice.Service, log *auditlog.Logger, opts []Option) *github.Service {
+	var o serverOptions
+	for _, fn := range opts {
+		if fn != nil {
+			fn(&o)
+		}
+	}
+	if o.githubService != nil {
+		return o.githubService
+	}
+	return github.NewService(svc, log, o.githubOpts...)
+}
+
+// NewServer constructs the gateway's MCP server backed by svc (§4, §5.2, §10a).
+func NewServer(svc credservice.Service, log *auditlog.Logger, opts ...Option) *mcp.Server {
+	ghSvc := resolveGitHubService(svc, log, opts)
+	return newServer(svc, ghSvc, log, nil, nil)
+}
+
+func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Logger, schemaCache *mcp.SchemaCache, reqCtx context.Context) *mcp.Server {
 	opts := &mcp.ServerOptions{
 		Instructions: docs.Instructions(),
 		SchemaCache:  schemaCache,
@@ -192,6 +228,7 @@ func newServer(svc credservice.Service, log *auditlog.Logger, schemaCache *mcp.S
 			Boxes:        res.Boxes,
 			Secrets:      res.Secrets,
 			Lifetimes:    res.Lifetimes,
+			BranchPrefix: res.BranchPrefix,
 			LiveGrants:   live,
 		}
 		return &mcp.CallToolResult{
@@ -232,6 +269,9 @@ func newServer(svc credservice.Service, log *auditlog.Logger, schemaCache *mcp.S
 			Pairs:              formatPairs(res.Pairs),
 			Lifetime:           res.Lifetime,
 			Refresh:            res.Refresh,
+		}
+		if res.SessionID != "" {
+			out.BranchPrefix = "agent/" + res.SessionID + "/"
 		}
 		if len(res.AutoGrantedPairs) > 0 {
 			out.AutoGrantedPairs = formatPairs(res.AutoGrantedPairs)
@@ -337,6 +377,8 @@ func newServer(svc credservice.Service, log *auditlog.Logger, schemaCache *mcp.S
 		}, DocsOutput{Topic: topic, Content: content}, nil
 	})
 
+	registerGitHubTools(srv, ghSvc)
+
 	// Expose every static documentation topic as an MCP resource as well (§10a).
 	for _, topic := range docs.Topics {
 		tName := topic
@@ -370,10 +412,11 @@ func newServer(svc credservice.Service, log *auditlog.Logger, schemaCache *mcp.S
 }
 
 // NewHTTPHandler builds the Streamable HTTP handler for the MCP server (§4, §10a).
-func NewHTTPHandler(svc credservice.Service, log *auditlog.Logger) http.Handler {
+func NewHTTPHandler(svc credservice.Service, log *auditlog.Logger, opts ...Option) http.Handler {
 	schemaCache := mcp.NewSchemaCache()
+	ghSvc := resolveGitHubService(svc, log, opts)
 	inner := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
-		return newServer(svc, log, schemaCache, r.Context())
+		return newServer(svc, ghSvc, log, schemaCache, r.Context())
 	}, &mcp.StreamableHTTPOptions{
 		Stateless:                    true,
 		PropagateRequestCancellation: true,
@@ -417,7 +460,14 @@ func mapServiceError(err error) error {
 		return errors.New("too many concurrent access_status polls")
 	case errors.Is(err, credservice.ErrTooManyPairs):
 		return errors.New("too many pairs in request")
-	case errors.As(err, &urlErr):
+	case errors.Is(err, github.ErrRedirectBlocked),
+		errors.As(err, &urlErr):
+		return errors.New("upstream_error")
+	case errors.Is(err, github.ErrUpstream):
+		// Preserve safe bounded size-limit messages; map raw transport errors to upstream_error.
+		if strings.Contains(err.Error(), "exceeds") {
+			return err
+		}
 		return errors.New("upstream_error")
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return errors.New("request cancelled")
