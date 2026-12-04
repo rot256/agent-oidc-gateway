@@ -707,6 +707,13 @@ type imageRef struct {
 	name   string
 }
 
+// bodyFieldRef locates a field in a decoded request body so policy can rewrite
+// it to the immutable ID it was authorized as.
+type bodyFieldRef struct {
+	parent map[string]any
+	key    string
+}
+
 // collectedRefs holds all deduplicated references and security-relevant signals
 // extracted by walking a request body against its route ObjectSchema.
 type collectedRefs struct {
@@ -714,6 +721,7 @@ type collectedRefs struct {
 	images             []imageRef
 	sshKeyIDs          map[int64]struct{}
 	sshKeyNames        map[string]struct{}
+	sshKeyLists        []bodyFieldRef
 	selectors          []string
 	hasIPTarget        bool
 	hasVSwitch         bool
@@ -891,6 +899,7 @@ func walkObjectSchema(schema *ObjectSchema, obj map[string]any, prefix string, c
 					return badCrossResourceBody(fmt.Errorf("field %q[%d]: %w", fp, i, err))
 				}
 			}
+			col.sshKeyLists = append(col.sshKeyLists, bodyFieldRef{parent: obj, key: k})
 			continue
 
 		case RefLabelSelector:
@@ -970,6 +979,24 @@ func walkObjectSchema(schema *ObjectSchema, obj map[string]any, prefix string, c
 			continue
 		}
 
+		// Typed leaves: labels must be string maps with valid label syntax, and
+		// plain leaves without a nested allowlist must be scalars (or arrays of
+		// scalars), so no unchecked object can ride inside a declared field.
+		switch spec.Kind {
+		case FieldOwnershipLabels, FieldLabelsMap:
+			if _, err := extractLabelsMap(v); err != nil {
+				return badCrossResourceBody(fmt.Errorf("field %q: %w", fp, err))
+			}
+			continue
+		case FieldPlain:
+			if spec.Nested == nil {
+				if pErr := checkPlainLeaf(v, spec.Array, fp); pErr != nil {
+					return pErr
+				}
+				continue
+			}
+		}
+
 		// Generic nested object or array-of-objects recursion.
 		if spec.Nested != nil {
 			if spec.Array {
@@ -1006,6 +1033,9 @@ func validateDiscriminatedFirewallTarget(obj map[string]any, prefix string) *pol
 	if err != nil || !hasType {
 		return badCrossResourceBody(fmt.Errorf("%s: firewall resource ref requires type", prefix))
 	}
+	if pErr := checkExclusiveVariant(obj, prefix, refType, firewallTargetVariantKeys); pErr != nil {
+		return pErr
+	}
 	switch refType {
 	case "server":
 		srvObj, ok := obj["server"].(map[string]any)
@@ -1041,6 +1071,9 @@ func validateDiscriminatedLBTarget(obj map[string]any, prefix string, col *colle
 	tType, hasType, err := extractOptionalString(obj, "type")
 	if err != nil || !hasType {
 		return badCrossResourceBody(fmt.Errorf("%s: load balancer target requires type", prefix))
+	}
+	if pErr := checkExclusiveVariant(obj, prefix, tType, lbTargetVariantKeys); pErr != nil {
+		return pErr
 	}
 	switch tType {
 	case "server":
@@ -1080,6 +1113,64 @@ func validateDiscriminatedLBTarget(obj map[string]any, prefix string, col *colle
 		}
 	}
 	return nil
+}
+
+// Keys permitted next to each discriminator value of a target object. A key of
+// another variant (for example "ip" on a type "server" target) is refused, so
+// the provider can never act on a sibling the policy did not check (N5).
+var (
+	lbTargetVariantKeys = map[string]map[string]bool{
+		"server":         {"type": true, "server": true, "use_private_ip": true},
+		"label_selector": {"type": true, "label_selector": true, "use_private_ip": true},
+		"ip":             {"type": true, "ip": true},
+	}
+	firewallTargetVariantKeys = map[string]map[string]bool{
+		"server":         {"type": true, "server": true},
+		"label_selector": {"type": true, "label_selector": true},
+	}
+)
+
+func checkExclusiveVariant(obj map[string]any, prefix, variant string, variants map[string]map[string]bool) *policyError {
+	allowed, ok := variants[variant]
+	if !ok {
+		return nil // the caller rejects unknown discriminators
+	}
+	for k := range obj {
+		if !allowed[k] {
+			return badCrossResourceBody(fmt.Errorf("%s: field %q is not allowed on a %q target", prefix, k, variant))
+		}
+	}
+	return nil
+}
+
+// checkPlainLeaf requires a plain field without a nested allowlist to be a
+// JSON scalar, or an array of scalars when the field is an array.
+func checkPlainLeaf(v any, isArray bool, fp string) *policyError {
+	if isArray {
+		arr, ok := v.([]any)
+		if !ok {
+			return badCrossResourceBody(fmt.Errorf("field %q must be an array", fp))
+		}
+		for i, item := range arr {
+			if !isJSONScalar(item) {
+				return badCrossResourceBody(fmt.Errorf("field %q[%d] must be a scalar", fp, i))
+			}
+		}
+		return nil
+	}
+	if !isJSONScalar(v) {
+		return badCrossResourceBody(fmt.Errorf("field %q must be a scalar", fp))
+	}
+	return nil
+}
+
+func isJSONScalar(v any) bool {
+	switch v.(type) {
+	case nil, string, bool, json.Number:
+		return true
+	default:
+		return false
+	}
 }
 
 func collectTypedAssignee(obj map[string]any, idField, typeField, prefix string, col *collectedRefs) *policyError {

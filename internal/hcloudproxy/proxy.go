@@ -85,6 +85,23 @@ type Handler struct {
 
 	mu        sync.Mutex
 	transport *http.Transport
+
+	projectLocks sync.Map // project name -> chan struct{} (capacity 1)
+}
+
+// lockProject serializes mutations on one project across pre-flight and
+// dispatch, so two gateway requests can never interleave their checks and
+// writes. It returns the unlock function, or an error when ctx ends first.
+func (h *Handler) lockProject(ctx context.Context, project string) (func(), error) {
+	v, _ := h.projectLocks.LoadOrStore(project, make(chan struct{}, 1))
+	ch := v.(chan struct{})
+	select {
+	case ch <- struct{}{}:
+		var once sync.Once
+		return func() { once.Do(func() { <-ch }) }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // NewHandler constructs a policy-aware Hetzner API proxy handler.
@@ -309,6 +326,23 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		projectToken: authRes.TokenValue,
 	}
 
+	// Mutations hold the project lock from the first pre-flight read until the
+	// upstream call returns (Astra 8), so concurrent gateway requests cannot
+	// change labels or attachments between another request's checks and its
+	// dispatch. Writers outside the gateway are not covered; the post-dispatch
+	// check below detects those.
+	unlockProject := func() {}
+	if r.Method != http.MethodGet {
+		unlock, lockErr := h.lockProject(upstreamCtx, project)
+		if lockErr != nil {
+			h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
+			http.Error(w, "access denied", http.StatusForbidden)
+			return
+		}
+		unlockProject = unlock
+		defer unlock()
+	}
+
 	forwardBody, pErr := evaluatePolicy(upstreamCtx, authRes.Pairs, project, authRes.AgentLabelKeys, matched, rawBody, client)
 	if pErr != nil {
 		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", pErr.reason, pErr.status)
@@ -365,6 +399,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// RoundTrip never follows redirects; 3xx responses are returned as-is.
 	resp, err := tr.RoundTrip(outReq)
+	unlockProject()
 	if err != nil {
 		if errors.Is(err, tokenproxy.ErrPrivateAddress) {
 			h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "private_address", http.StatusForbidden)
@@ -389,6 +424,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "allow", "", resp.StatusCode)
+
+	if r.Method != http.MethodGet && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		pairs, sessionID, grantID := authRes.Pairs, authRes.SessionID, authRes.GrantID
+		defer func() {
+			h.verifyAfterDispatch(r.Context(), client, pairs, sessionID, grantID, project, matched, forwardBody)
+		}()
+	}
 
 	redactor := tokenproxy.NewSecretRedactor(authRes.TokenValue)
 	tokenproxy.CopySanitizedResponseHeaders(w.Header(), resp.Header)
@@ -636,7 +678,10 @@ func (h *Handler) listResources(
 			all = append(all, m)
 		}
 
-		nextPage := extractNextPage(root)
+		nextPage, err := extractNextPage(root)
+		if err != nil {
+			return nil, errUpstreamFailed
+		}
 		if nextPage <= 0 {
 			break
 		}
@@ -648,24 +693,30 @@ func (h *Handler) listResources(
 	return all, nil
 }
 
-func extractNextPage(root map[string]any) int {
+// extractNextPage reads meta.pagination.next_page from a list response. Name
+// and label matching relies on seeing every page, so missing or malformed
+// pagination metadata is an error rather than the end of the results.
+func extractNextPage(root map[string]any) (int, error) {
 	meta, ok := root["meta"].(map[string]any)
 	if !ok {
-		return 0
+		return 0, errors.New("list response missing meta")
 	}
 	pag, ok := meta["pagination"].(map[string]any)
 	if !ok {
-		return 0
+		return 0, errors.New("list response missing meta.pagination")
 	}
 	rawNext, ok := pag["next_page"]
-	if !ok || rawNext == nil {
-		return 0
+	if !ok {
+		return 0, errors.New("list response missing next_page")
+	}
+	if rawNext == nil {
+		return 0, nil
 	}
 	n, err := parsePositiveJSONInt64(rawNext)
 	if err != nil {
-		return 0
+		return 0, err
 	}
-	return int(n)
+	return int(n), nil
 }
 
 func (h *Handler) fetchResource(

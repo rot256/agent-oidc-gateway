@@ -36,11 +36,13 @@ type recordedUpstreamReq struct {
 }
 
 type fakeResource struct {
-	ID     int64
-	Type   string
-	Name   string
-	Labels map[string]string
-	Extra  map[string]any
+	Collection string
+	ID         int64
+	Type       string
+	Name       string
+	Labels     map[string]string
+	Extra      map[string]any
+	Drop       []string // fields removed from responses (incomplete upstream data)
 }
 
 // fakeHetznerAPI implements a TLS-backed fake Hetzner API driven directly from
@@ -59,6 +61,7 @@ type fakeHetznerAPI struct {
 	onRequest      func(r *http.Request, matched *MatchedRoute) // optional hook for slow/blocking tests
 	echoSecretBody bool
 	echoSecretHdr  bool
+	omitPageMeta   bool // list responses without meta.pagination
 }
 
 func startFakeHetznerAPI(t testing.TB, projectTokens map[string]string, routes ...[]Route) *fakeHetznerAPI {
@@ -158,10 +161,11 @@ func (f *fakeHetznerAPI) seed(project, collectionPath string, id int64, name str
 		extCopy[k] = v
 	}
 	f.resources[project][collectionPath][id] = &fakeResource{
-		ID:     id,
-		Name:   name,
-		Labels: lblCopy,
-		Extra:  extCopy,
+		Collection: collectionPath,
+		ID:         id,
+		Name:       name,
+		Labels:     lblCopy,
+		Extra:      extCopy,
 	}
 }
 
@@ -175,6 +179,27 @@ func (f *fakeHetznerAPI) resetRequests() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.recorded = nil
+}
+
+func (f *fakeHetznerAPI) setOmitPageMeta(v bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.omitPageMeta = v
+}
+
+// preflightGETs counts the GETs recorded before the first forwarded mutation,
+// leaving out the post-dispatch re-check that follows it.
+func (f *fakeHetznerAPI) preflightGETs() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, r := range f.recorded {
+		if r.Method != http.MethodGet {
+			break
+		}
+		n++
+	}
+	return n
 }
 
 func (f *fakeHetznerAPI) nonPreflightRequests() []recordedUpstreamReq {
@@ -340,6 +365,9 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		if echoBody {
 			respObj["leaked_secret"] = strings.TrimPrefix(auth, "Bearer ")
 		}
+		if f.omitPageMeta {
+			delete(respObj, "meta")
+		}
 		_ = json.NewEncoder(w).Encode(respObj)
 		return
 	}
@@ -362,7 +390,7 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		if f.resources[proj][colPath] == nil {
 			f.resources[proj][colPath] = make(map[int64]*fakeResource)
 		}
-		res := &fakeResource{ID: id, Name: name, Labels: labels}
+		res := &fakeResource{Collection: colPath, ID: id, Name: name, Labels: labels}
 		f.resources[proj][colPath][id] = res
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -423,15 +451,51 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (r *fakeResource) toMap() map[string]any {
-	m := map[string]any{
-		"id":     r.ID,
-		"name":   r.Name,
-		"labels": r.Labels,
-	}
+	m := fakeRequiredFields(r.Collection)
+	m["id"] = r.ID
+	m["name"] = r.Name
+	m["labels"] = r.Labels
 	for k, v := range r.Extra {
 		m[k] = v
 	}
+	for _, k := range r.Drop {
+		delete(m, k)
+	}
 	return m
+}
+
+// fakeRequiredFields returns the attachment fields the vendored spec marks as
+// required, set to "nothing attached". Seeds override them through Extra.
+func fakeRequiredFields(collection string) map[string]any {
+	switch collection {
+	case "/servers":
+		return map[string]any{
+			"public_net":      map[string]any{"ipv4": nil, "ipv6": nil, "floating_ips": []any{}, "firewalls": []any{}},
+			"private_net":     []any{},
+			"volumes":         []any{},
+			"load_balancers":  []any{},
+			"placement_group": nil,
+		}
+	case "/volumes":
+		return map[string]any{"server": nil, "assignee": nil}
+	case "/floating_ips":
+		return map[string]any{"server": nil}
+	case "/primary_ips":
+		return map[string]any{"assignee_id": nil, "assignee_type": "server"}
+	case "/firewalls":
+		return map[string]any{"applied_to": []any{}}
+	case "/networks":
+		return map[string]any{"subnets": []any{}, "servers": []any{}, "load_balancers": []any{}, "expose_routes_to_vswitch": false}
+	case "/load_balancers":
+		return map[string]any{"targets": []any{}, "public_net": map[string]any{"ipv4": map[string]any{"ip": "203.0.113.10"}, "ipv6": nil}, "private_net": []any{}}
+	case "/placement_groups":
+		return map[string]any{"servers": []any{}}
+	case "/certificates":
+		return map[string]any{"used_by": []any{}, "type": "uploaded", "domain_names": []any{}}
+	case "/images":
+		return map[string]any{"bound_to": nil, "created_from": nil}
+	}
+	return map[string]any{}
 }
 
 func wrapperKeyForResourceType(rt string) string {

@@ -11,6 +11,7 @@ import (
 
 type specPropShape struct {
 	children map[string]*specPropShape
+	kinds    map[string]map[string]bool // property -> JSON kinds ("object", "array", "scalar", "array-of-object", "array-of-scalar")
 }
 
 func TestCloudSpecBodySchemasCompleteAndRefsTagged(t *testing.T) {
@@ -136,7 +137,7 @@ func flattenOpenAPISchema(t *testing.T, root map[string]any, raw any, seen map[s
 		return flattenOpenAPISchema(t, root, resolveJSONPointer(t, root, ref), nextSeen)
 	}
 
-	shape := &specPropShape{children: make(map[string]*specPropShape)}
+	shape := &specPropShape{children: make(map[string]*specPropShape), kinds: make(map[string]map[string]bool)}
 	for _, comb := range []string{"allOf", "oneOf", "anyOf"} {
 		if arr, ok := m[comb].([]any); ok {
 			for _, sub := range arr {
@@ -149,6 +150,10 @@ func flattenOpenAPISchema(t *testing.T, root map[string]any, raw any, seen map[s
 	}
 	if props, ok := m["properties"].(map[string]any); ok {
 		for k, pv := range props {
+			if shape.kinds[k] == nil {
+				shape.kinds[k] = make(map[string]bool)
+			}
+			collectSpecKinds(t, root, pv, shape.kinds[k], "", 0)
 			child := flattenPropertyValue(t, root, pv, seen)
 			if existing, dup := shape.children[k]; dup && existing != nil && child != nil {
 				mergePropShapes(existing, child)
@@ -181,7 +186,74 @@ func flattenPropertyValue(t *testing.T, root map[string]any, raw any, seen map[s
 	return flattenOpenAPISchema(t, root, m, seen)
 }
 
+// collectSpecKinds records the JSON kinds a property schema admits.
+func collectSpecKinds(t *testing.T, root map[string]any, raw any, out map[string]bool, prefix string, depth int) {
+	t.Helper()
+	m, ok := raw.(map[string]any)
+	if !ok || depth > 16 {
+		return
+	}
+	if ref, ok := m["$ref"].(string); ok {
+		collectSpecKinds(t, root, resolveJSONPointer(t, root, ref), out, prefix, depth+1)
+		return
+	}
+	found := false
+	for _, comb := range []string{"allOf", "oneOf", "anyOf"} {
+		if arr, ok := m[comb].([]any); ok {
+			for _, sub := range arr {
+				collectSpecKinds(t, root, sub, out, prefix, depth+1)
+				found = true
+			}
+		}
+	}
+	var types []string
+	switch tv := m["type"].(type) {
+	case string:
+		types = []string{tv}
+	case []any:
+		for _, x := range tv {
+			if s, ok := x.(string); ok {
+				types = append(types, s)
+			}
+		}
+	}
+	for _, typ := range types {
+		switch typ {
+		case "null":
+		case "object":
+			out[prefix+"object"] = true
+		case "array":
+			if prefix != "" {
+				out[prefix+"array"] = true
+				continue
+			}
+			items, ok := m["items"]
+			if !ok {
+				out["array-of-scalar"] = true
+				continue
+			}
+			collectSpecKinds(t, root, items, out, "array-of-", depth+1)
+		default:
+			out[prefix+"scalar"] = true
+		}
+		found = true
+	}
+	if !found {
+		if _, hasProps := m["properties"]; hasProps {
+			out[prefix+"object"] = true
+		}
+	}
+}
+
 func mergePropShapes(dst, src *specPropShape) {
+	for k, kinds := range src.kinds {
+		if dst.kinds[k] == nil {
+			dst.kinds[k] = make(map[string]bool)
+		}
+		for kind := range kinds {
+			dst.kinds[k][kind] = true
+		}
+	}
 	for k, v := range src.children {
 		if existing, ok := dst.children[k]; ok && existing != nil && v != nil {
 			mergePropShapes(existing, v)
@@ -259,6 +331,21 @@ func compareSchemaToSpec(t *testing.T, rt Route, prefix string, specShape *specP
 			exemptKey := string(rt.API) + " " + rt.Method + " " + rt.Template + " " + fp
 			if !nonTenantCatalogFields[exemptKey] && fs.Kind != FieldRef {
 				t.Errorf("%s %s: reference-shaped field %q must be tagged FieldRef, got %q", rt.Method, rt.Template, fp, fs.Kind)
+			}
+		}
+		// Plain leaves without a nested allowlist are checked as scalars (or
+		// arrays of scalars) at runtime; the spec must agree, so no request the
+		// spec allows is refused and no object rides through unchecked.
+		if fs.Kind == FieldPlain && fs.Nested == nil {
+			for kind := range specShape.kinds[k] {
+				switch {
+				case kind == "object" || kind == "array-of-object" || kind == "array-of-array":
+					t.Errorf("%s %s: plain field %q is %s in the spec but has no nested allowlist", rt.Method, rt.Template, fp, kind)
+				case fs.Array && kind == "scalar":
+					t.Errorf("%s %s: plain field %q is a scalar in the spec but tagged Array", rt.Method, rt.Template, fp)
+				case !fs.Array && kind == "array-of-scalar":
+					t.Errorf("%s %s: plain field %q is an array in the spec but not tagged Array", rt.Method, rt.Template, fp)
+				}
 			}
 		}
 		if childSpec != nil && len(childSpec.children) > 0 {

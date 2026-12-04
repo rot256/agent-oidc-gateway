@@ -51,6 +51,7 @@ type scopeResolver struct {
 	scopedByID       map[string]map[int64]map[string]any  // collectionPath -> id -> obj
 	scopedByName     map[string]map[string]map[string]any // collectionPath -> name -> obj
 	imagesByName     map[string][]map[string]any          // name -> images
+	sshKeysByName    map[string][]map[string]any          // name -> ssh keys
 }
 
 func newScopeResolver(client upstreamClient) *scopeResolver {
@@ -61,6 +62,7 @@ func newScopeResolver(client upstreamClient) *scopeResolver {
 		scopedByID:       make(map[string]map[int64]map[string]any),
 		scopedByName:     make(map[string]map[string]map[string]any),
 		imagesByName:     make(map[string][]map[string]any),
+		sshKeysByName:    make(map[string][]map[string]any),
 	}
 }
 
@@ -335,29 +337,94 @@ func (r *scopeResolver) verifySSHKeysInScope(
 	return nil
 }
 
-// verifyImageInScope enforces F1 / Astra 1 for server create and rebuild:
-//   - public system or app images (type in {"system","app"} with no bound_to / created_from) are allowed;
-//   - snapshot images must carry a granted ownership label;
-//   - backup images must have their source server (bound_to / created_from.id) in scope;
-//   - private images (snapshot/backup) are rewritten in the forwarded body to their resolved immutable numeric ID.
-func (r *scopeResolver) verifyImageInScope(
-	ctx context.Context,
-	ref imageRef,
-	granted []LabelRequirement,
-) *policyError {
+// sshKeyIDByName returns the ID of the SSH key called name. Names verified by
+// verifySSHKeysInScope come from the scoped list; other names are looked up
+// with GET /ssh_keys?name=, which must return exactly one exact match.
+func (r *scopeResolver) sshKeyIDByName(ctx context.Context, name string) (int64, *policyError) {
+	meta := cloudResourceMeta["ssh_key"]
+	if obj, ok := r.scopedByName[meta.collectionPath][name]; ok {
+		if id, ok, err := extractOptionalPositiveInt(obj, "id"); err == nil && ok {
+			return id, nil
+		}
+	}
+	keys, cached := r.sshKeysByName[name]
+	if !cached {
+		q := url.Values{}
+		q.Set("name", name)
+		var err error
+		keys, err = r.client.ListResources(ctx, meta.collectionPath, meta.listKey, q)
+		if err != nil {
+			return 0, mapUpstreamFetchError(err, "cross_resource_denied", fmt.Sprintf("failed to resolve ssh_key %q", name))
+		}
+		r.sshKeysByName[name] = keys
+	}
+	var ids []int64
+	for _, k := range keys {
+		if n, ok, err := extractOptionalString(k, "name"); err == nil && ok && n == name {
+			id, ok, err := extractOptionalPositiveInt(k, "id")
+			if err != nil || !ok {
+				return 0, invalidUpstreamResource("ssh_key", "id")
+			}
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) != 1 {
+		return 0, &policyError{
+			status:  http.StatusForbidden,
+			reason:  "cross_resource_denied",
+			message: fmt.Sprintf("referenced ssh_key %q not found or ambiguous", name),
+		}
+	}
+	return ids[0], nil
+}
+
+// pinSSHKeyRefs rewrites every ssh_keys array in the forwarded body so each
+// entry is the numeric ID it was authorized as. A name or numeric string is
+// never forwarded, so the provider cannot resolve it to a different key than
+// the one checked (Astra 8).
+func (r *scopeResolver) pinSSHKeyRefs(ctx context.Context, col *collectedRefs) *policyError {
+	for _, list := range col.sshKeyLists {
+		arr, ok := list.parent[list.key].([]any)
+		if !ok {
+			continue
+		}
+		pinned := make([]any, 0, len(arr))
+		for _, item := range arr {
+			switch tv := item.(type) {
+			case json.Number:
+				id, err := parsePositiveJSONInt64(tv)
+				if err != nil {
+					return badCrossResourceBody(err)
+				}
+				pinned = append(pinned, json.Number(strconv.FormatInt(id, 10)))
+			case string:
+				if isPositiveInt64(tv) {
+					pinned = append(pinned, json.Number(tv))
+					continue
+				}
+				id, pErr := r.sshKeyIDByName(ctx, tv)
+				if pErr != nil {
+					return pErr
+				}
+				pinned = append(pinned, json.Number(strconv.FormatInt(id, 10)))
+			default:
+				return badCrossResourceBody(errors.New("ssh_keys entry must be a positive integer or non-empty string"))
+			}
+		}
+		list.parent[list.key] = pinned
+	}
+	return nil
+}
+
+// resolveImageRef returns every image a reference can select upstream: the
+// image with that ID, or every image whose name matches exactly.
+func (r *scopeResolver) resolveImageRef(ctx context.Context, ref imageRef) ([]map[string]any, *policyError) {
 	if ref.isID {
 		obj, err := r.getSingle(ctx, "/images", strconv.FormatInt(ref.id, 10), "image")
 		if err != nil {
-			return mapUpstreamFetchError(err, "cross_resource_denied", fmt.Sprintf("referenced image %d not found or outside grant scope", ref.id))
+			return nil, mapUpstreamFetchError(err, "cross_resource_denied", fmt.Sprintf("referenced image %d not found or outside grant scope", ref.id))
 		}
-		isPrivate, pErr := r.checkResolvedImageObject(ctx, obj, granted)
-		if pErr != nil {
-			return pErr
-		}
-		if isPrivate {
-			ref.parent[ref.key] = json.Number(strconv.FormatInt(ref.id, 10))
-		}
-		return nil
+		return []map[string]any{obj}, nil
 	}
 
 	// Non-numeric image name: resolve via GET /images?name=<name> (paginated & cached).
@@ -368,7 +435,7 @@ func (r *scopeResolver) verifyImageInScope(
 		var err error
 		imgs, err = r.client.ListResources(ctx, "/images", "images", q)
 		if err != nil {
-			return mapUpstreamFetchError(err, "cross_resource_denied", fmt.Sprintf("failed to resolve image %q", ref.name))
+			return nil, mapUpstreamFetchError(err, "cross_resource_denied", fmt.Sprintf("failed to resolve image %q", ref.name))
 		}
 		r.imagesByName[ref.name] = imgs
 	}
@@ -380,52 +447,83 @@ func (r *scopeResolver) verifyImageInScope(
 		}
 	}
 	if len(matched) == 0 {
-		return &policyError{
+		return nil, &policyError{
 			status:  http.StatusForbidden,
 			reason:  "cross_resource_denied",
 			message: fmt.Sprintf("referenced image %q not found or outside grant scope", ref.name),
 		}
 	}
+	return matched, nil
+}
 
+// imagesArePrivate classifies the images a reference resolved to. It fails
+// for unknown image types and for a name that selects a private image among
+// several matches, because the provider's choice would then be unknown.
+func imagesArePrivate(ref imageRef, objs []map[string]any) (bool, *policyError) {
 	anyPrivate := false
-	var singlePrivateID int64
-	for _, img := range matched {
-		isPrivate, pErr := r.checkResolvedImageObject(ctx, img, granted)
+	for _, obj := range objs {
+		private, pErr := imageIsPrivate(obj)
 		if pErr != nil {
-			return pErr
+			return false, pErr
 		}
-		if isPrivate {
-			anyPrivate = true
-			id, ok, err := extractOptionalPositiveInt(img, "id")
-			if err != nil || !ok {
-				return &policyError{
-					status:  http.StatusBadGateway,
-					reason:  "preflight_invalid_resource",
-					message: "upstream private image missing valid id",
-				}
-			}
-			singlePrivateID = id
+		anyPrivate = anyPrivate || private
+	}
+	if anyPrivate && len(objs) != 1 {
+		return true, &policyError{
+			status:  http.StatusForbidden,
+			reason:  "cross_resource_denied",
+			message: fmt.Sprintf("ambiguous private image name %q", ref.name),
 		}
 	}
-	if anyPrivate {
-		if len(matched) != 1 {
-			return &policyError{
-				status:  http.StatusForbidden,
-				reason:  "cross_resource_denied",
-				message: fmt.Sprintf("ambiguous private image name %q", ref.name),
-			}
-		}
-		// Forward the resolved immutable numeric ID for private images.
-		ref.parent[ref.key] = json.Number(strconv.FormatInt(singlePrivateID, 10))
+	return anyPrivate, nil
+}
+
+// pinImageRef rewrites the image reference in the forwarded body to the
+// immutable numeric ID it resolved to (Astra 8). A name that matches several
+// public catalog images (one per architecture) is kept as a name so the
+// provider can pick the one matching the server type; imagesArePrivate has
+// already established that such a name cannot select a private image.
+func pinImageRef(ref imageRef, objs []map[string]any) *policyError {
+	if len(objs) != 1 {
+		return nil
 	}
+	id, ok, err := extractOptionalPositiveInt(objs[0], "id")
+	if err != nil || !ok {
+		return invalidUpstreamResource("image", "id")
+	}
+	ref.parent[ref.key] = json.Number(strconv.FormatInt(id, 10))
 	return nil
 }
 
-func (r *scopeResolver) checkResolvedImageObject(
+// verifyImageInScope enforces F1 / Astra 1 for server create and rebuild:
+//   - public system or app images (type in {"system","app"} with no bound_to / created_from) are allowed;
+//   - snapshot images must carry a granted ownership label;
+//   - backup images must have their source server (bound_to / created_from.id) in scope;
+//   - the reference is rewritten in the forwarded body to the resolved immutable numeric ID.
+func (r *scopeResolver) verifyImageInScope(
 	ctx context.Context,
-	obj map[string]any,
+	ref imageRef,
 	granted []LabelRequirement,
-) (isPrivate bool, pErr *policyError) {
+) *policyError {
+	objs, pErr := r.resolveImageRef(ctx, ref)
+	if pErr != nil {
+		return pErr
+	}
+	private, pErr := imagesArePrivate(ref, objs)
+	if pErr != nil {
+		return pErr
+	}
+	if private {
+		if pErr := r.checkPrivateImageInScope(ctx, objs[0], granted); pErr != nil {
+			return pErr
+		}
+	}
+	return pinImageRef(ref, objs)
+}
+
+// imageIsPrivate reports whether obj is a project image holding disk contents
+// (snapshot or backup) rather than a public system or app image.
+func imageIsPrivate(obj map[string]any) (bool, *policyError) {
 	imgType, hasType, err := extractOptionalString(obj, "type")
 	if err != nil || !hasType {
 		return false, &policyError{
@@ -434,7 +532,6 @@ func (r *scopeResolver) checkResolvedImageObject(
 			message: "image missing valid type",
 		}
 	}
-
 	switch imgType {
 	case "system", "app":
 		// Public catalog images must not be bound to or created from a project server.
@@ -453,29 +550,48 @@ func (r *scopeResolver) checkResolvedImageObject(
 			}
 		}
 		return false, nil
+	case "snapshot", "backup":
+		return true, nil
+	default:
+		return false, &policyError{
+			status:  http.StatusForbidden,
+			reason:  "cross_resource_denied",
+			message: fmt.Sprintf("unsupported image type %q", imgType),
+		}
+	}
+}
 
+// checkPrivateImageInScope requires a snapshot to carry a granted label and a
+// backup to come from an in-scope server.
+func (r *scopeResolver) checkPrivateImageInScope(
+	ctx context.Context,
+	obj map[string]any,
+	granted []LabelRequirement,
+) *policyError {
+	imgType, _, _ := extractOptionalString(obj, "type")
+	switch imgType {
 	case "snapshot":
 		labels, err := extractLabelsMap(obj["labels"])
 		if err != nil {
-			return true, &policyError{
+			return &policyError{
 				status:  http.StatusBadGateway,
 				reason:  "preflight_invalid_labels",
 				message: "upstream snapshot image returned invalid labels",
 			}
 		}
 		if !labelsMatchGranted(labels, granted) {
-			return true, &policyError{
+			return &policyError{
 				status:  http.StatusForbidden,
 				reason:  "cross_resource_denied",
 				message: "referenced snapshot image is outside grant scope",
 			}
 		}
-		return true, nil
+		return nil
 
 	case "backup":
 		boundID, hasBound, err := extractOptionalPositiveInt(obj, "bound_to")
 		if err != nil {
-			return true, &policyError{
+			return &policyError{
 				status:  http.StatusBadGateway,
 				reason:  "preflight_invalid_resource",
 				message: "upstream backup image returned invalid bound_to",
@@ -486,7 +602,7 @@ func (r *scopeResolver) checkResolvedImageObject(
 		if rawCF, ok := obj["created_from"]; ok && rawCF != nil {
 			cfMap, ok := rawCF.(map[string]any)
 			if !ok {
-				return true, &policyError{
+				return &policyError{
 					status:  http.StatusBadGateway,
 					reason:  "preflight_invalid_resource",
 					message: "upstream backup image returned invalid created_from",
@@ -494,7 +610,7 @@ func (r *scopeResolver) checkResolvedImageObject(
 			}
 			cfID, hasID, err := extractOptionalPositiveInt(cfMap, "id")
 			if err != nil || !hasID {
-				return true, &policyError{
+				return &policyError{
 					status:  http.StatusBadGateway,
 					reason:  "preflight_invalid_resource",
 					message: "upstream backup image created_from missing valid id",
@@ -504,14 +620,14 @@ func (r *scopeResolver) checkResolvedImageObject(
 			hasCreatedFrom = true
 		}
 		if !hasBound && !hasCreatedFrom {
-			return true, &policyError{
+			return &policyError{
 				status:  http.StatusForbidden,
 				reason:  "cross_resource_denied",
 				message: "backup image has no verifiable source server",
 			}
 		}
 		if hasBound && hasCreatedFrom && boundID != createdFromID {
-			return true, &policyError{
+			return &policyError{
 				status:  http.StatusBadGateway,
 				reason:  "preflight_invalid_resource",
 				message: "upstream backup image bound_to and created_from disagree",
@@ -522,7 +638,7 @@ func (r *scopeResolver) checkResolvedImageObject(
 			srcServerID = createdFromID
 		}
 		if _, pErr := r.verifyIDsInScope(ctx, "server", []int64{srcServerID}, granted); pErr != nil {
-			return true, &policyError{
+			return &policyError{
 				status:  http.StatusForbidden,
 				reason:  "cross_resource_denied",
 				message: fmt.Sprintf("backup source server %d is outside grant scope", srcServerID),
@@ -533,7 +649,7 @@ func (r *scopeResolver) checkResolvedImageObject(
 		if rawLbls, ok := obj["labels"]; ok && rawLbls != nil {
 			labels, err := extractLabelsMap(rawLbls)
 			if err != nil {
-				return true, &policyError{
+				return &policyError{
 					status:  http.StatusBadGateway,
 					reason:  "preflight_invalid_labels",
 					message: "upstream backup image returned invalid labels",
@@ -541,7 +657,7 @@ func (r *scopeResolver) checkResolvedImageObject(
 			}
 			for _, req := range granted {
 				if v, exists := labels[req.Key]; exists && v != req.Value {
-					return true, &policyError{
+					return &policyError{
 						status:  http.StatusForbidden,
 						reason:  "cross_resource_denied",
 						message: "backup image carries conflicting ownership label",
@@ -549,10 +665,10 @@ func (r *scopeResolver) checkResolvedImageObject(
 				}
 			}
 		}
-		return true, nil
+		return nil
 
 	default:
-		return false, &policyError{
+		return &policyError{
 			status:  http.StatusForbidden,
 			reason:  "cross_resource_denied",
 			message: fmt.Sprintf("unsupported image type %q", imgType),

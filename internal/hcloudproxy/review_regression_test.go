@@ -57,9 +57,20 @@ func TestSecurityReviewRegressionsCloud(t *testing.T) {
 			t.Fatalf("create with public system image ID = %d (%s), want 201", rec.Code, rec.Body.String())
 		}
 
-		// In-scope snapshot (80, by name "dev-img") allowed and rewritten to immutable ID 80.
+		// N1: booting from an in-scope snapshot or backup reads disk contents and
+		// needs hcloud:dangerous in addition to write.
+		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/servers", tok,
+			`{"name":"snap","server_type":"cx22","image":"dev-img"}`, http.StatusForbidden)
+		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/servers", tok,
+			`{"name":"bak","server_type":"cx22","image":83}`, http.StatusForbidden)
+
+		// With write + dangerous on the same label: in-scope snapshot (80, by
+		// name "dev-img") allowed and rewritten to immutable ID 80.
+		writeDangerTok, _, _ := h.grantToken(
+			credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"},
+			credservice.PairInput{Permission: "hcloud:dangerous", Target: "staging[env=dev]"})
 		h.api.resetRequests()
-		if rec := h.do(http.MethodPost, "/hcloud/staging/v1/servers", tok,
+		if rec := h.do(http.MethodPost, "/hcloud/staging/v1/servers", writeDangerTok,
 			`{"name":"snap","server_type":"cx22","image":"dev-img"}`); rec.Code != http.StatusCreated {
 			t.Fatalf("create with in-scope snapshot by name = %d (%s), want 201", rec.Code, rec.Body.String())
 		}
@@ -68,11 +79,14 @@ func TestSecurityReviewRegressionsCloud(t *testing.T) {
 			t.Fatalf("expected private snapshot name rewritten to immutable ID 80, got %+v", writes)
 		}
 
-		// In-scope backup (83, bound_to dev server 10) allowed.
-		if rec := h.do(http.MethodPost, "/hcloud/staging/v1/servers", tok,
+		// In-scope backup (83, bound_to dev server 10) allowed with dangerous.
+		if rec := h.do(http.MethodPost, "/hcloud/staging/v1/servers", writeDangerTok,
 			`{"name":"bak","server_type":"cx22","image":83}`); rec.Code != http.StatusCreated {
 			t.Fatalf("create with in-scope backup = %d (%s), want 201", rec.Code, rec.Body.String())
 		}
+		// ...but never an out-of-scope one, even with dangerous.
+		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/servers", writeDangerTok,
+			`{"name":"bak","server_type":"cx22","image":84}`, http.StatusForbidden)
 
 		// F1b: Labeled dangerous rebuild from out-of-scope snapshot (81) or prod backup (84) denied.
 		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/servers/10/actions/rebuild", dangerDevTok,
@@ -315,12 +329,7 @@ func TestSecurityReviewRegressionsCloud(t *testing.T) {
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("300 duplicate dev volumes = %d (%s), want 201", rec.Code, rec.Body.String())
 		}
-		getCount := 0
-		for _, r := range h.api.requests() {
-			if r.Method == http.MethodGet {
-				getCount++
-			}
-		}
+		getCount := h.api.preflightGETs()
 		if getCount != 1 {
 			t.Fatalf("300 duplicate volume IDs caused %d upstream GETs, want 1", getCount)
 		}
@@ -337,12 +346,7 @@ func TestSecurityReviewRegressionsCloud(t *testing.T) {
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("65 distinct in-scope volumes = %d (%s), want 201", rec.Code, rec.Body.String())
 		}
-		getCount = 0
-		for _, r := range h.api.requests() {
-			if r.Method == http.MethodGet {
-				getCount++
-			}
-		}
+		getCount = h.api.preflightGETs()
 		if getCount != 2 {
 			t.Fatalf("65 distinct in-scope volumes caused %d upstream GETs, want 2 paginated list GETs", getCount)
 		}
@@ -358,12 +362,7 @@ func TestSecurityReviewRegressionsCloud(t *testing.T) {
 		if rec.Code != http.StatusForbidden {
 			t.Fatalf("300 bogus volume IDs = %d, want 403", rec.Code)
 		}
-		getCount = 0
-		for _, r := range h.api.requests() {
-			if r.Method == http.MethodGet {
-				getCount++
-			}
-		}
+		getCount = h.api.preflightGETs()
 		if getCount != 2 {
 			t.Fatalf("300 bogus volume IDs caused %d upstream GETs, want 2 paginated list GETs", getCount)
 		}

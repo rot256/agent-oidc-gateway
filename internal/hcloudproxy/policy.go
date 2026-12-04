@@ -100,8 +100,49 @@ func effectiveDangerousScope(caps grantCapabilities) (all bool, labels []LabelRe
 // evaluatePolicy enforces all route, permission, body-schema allowlist,
 // label-ownership, and cross-resource rules for matched. On allow, it returns
 // the canonical request body bytes to forward upstream (which may have the
-// ownership label injected or private image names resolved to immutable IDs).
+// ownership label injected or references pinned to immutable IDs). The final
+// body is validated against the route allowlist again, so a policy rewrite
+// can never forward a field the route does not accept.
 func evaluatePolicy(
+	ctx context.Context,
+	pairs []grants.Pair,
+	project string,
+	agentLabelKeys []string,
+	matched *MatchedRoute,
+	rawBody []byte,
+	client upstreamClient,
+) ([]byte, *policyError) {
+	out, pErr := decidePolicy(ctx, pairs, project, agentLabelKeys, matched, rawBody, client)
+	if pErr != nil || len(out) == 0 {
+		return out, pErr
+	}
+	if pErr := validateForwardBody(matched.Route, out); pErr != nil {
+		return nil, pErr
+	}
+	return out, nil
+}
+
+func validateForwardBody(rt Route, out []byte) *policyError {
+	rejected := &policyError{
+		status:  http.StatusForbidden,
+		reason:  "forward_body_rejected",
+		message: "rewritten request body does not match the route allowlist",
+	}
+	schema, registered := bodySchemaForRoute(rt)
+	if !registered {
+		return rejected
+	}
+	obj, err := DecodeStrictJSONObject(out)
+	if err != nil {
+		return rejected
+	}
+	if _, pErr := validateAndCollectBody(schema, obj); pErr != nil {
+		return rejected
+	}
+	return nil
+}
+
+func decidePolicy(
 	ctx context.Context,
 	pairs []grants.Pair,
 	project string,
@@ -222,7 +263,7 @@ func evaluateDangerous(
 		if !hasBody {
 			return nil, nil
 		}
-		return marshalCanonicalBody(bodyObj)
+		return pinAndMarshal(ctx, resolver, bodyObj, col)
 	}
 
 	// Labeled dangerous grant: verify target resource (when primary ID present),
@@ -260,7 +301,7 @@ func evaluateDangerous(
 	if !hasBody && !bodyModified {
 		return nil, nil
 	}
-	return marshalCanonicalBody(bodyObj)
+	return pinAndMarshal(ctx, resolver, bodyObj, col)
 }
 
 func evaluateWrite(
@@ -333,7 +374,11 @@ func evaluateWrite(
 		if err != nil {
 			return nil, mapUpstreamFetchError(err, "resource_not_in_scope", "network not found or outside grant scope")
 		}
-		if networkHasVSwitch(netObj) {
+		hasVSwitch, pErr := networkHasVSwitch(netObj)
+		if pErr != nil {
+			return nil, pErr
+		}
+		if hasVSwitch {
 			return nil, &policyError{
 				status:  http.StatusForbidden,
 				reason:  "vswitch_dangerous",
@@ -342,11 +387,17 @@ func evaluateWrite(
 		}
 	}
 
+	// 5. Booting a server from a snapshot or backup reads disk contents and
+	//    needs hcloud:dangerous on the image (N1).
+	if pErr := checkImageDiskAccess(ctx, caps, resolver, col); pErr != nil {
+		return nil, pErr
+	}
+
 	if caps.writeAll {
 		if !hasBody {
 			return nil, nil
 		}
-		return marshalCanonicalBody(bodyObj)
+		return pinAndMarshal(ctx, resolver, bodyObj, col)
 	}
 
 	// Labeled write grant: enforce ownership, label allowlist/immutability,
@@ -379,7 +430,7 @@ func evaluateWrite(
 		if pErr := verifyCollectedRefs(ctx, resolver, rt, bodyObj, col, granted); pErr != nil {
 			return nil, pErr
 		}
-		return marshalCanonicalBody(bodyObj)
+		return pinAndMarshal(ctx, resolver, bodyObj, col)
 
 	case ClassModify:
 		if !rt.HasLabels || rt.ResourcePath == "" || rt.WrapperKey == "" || matched.PrimaryID == "" {
@@ -410,7 +461,7 @@ func evaluateWrite(
 		if pErr := verifyCollectedRefs(ctx, resolver, rt, bodyObj, col, granted); pErr != nil {
 			return nil, pErr
 		}
-		return marshalCanonicalBody(bodyObj)
+		return pinAndMarshal(ctx, resolver, bodyObj, col)
 
 	case ClassDelete:
 		if !rt.HasLabels || rt.ResourcePath == "" || rt.WrapperKey == "" || matched.PrimaryID == "" {
@@ -447,7 +498,7 @@ func evaluateWrite(
 		if !hasBody {
 			return nil, nil
 		}
-		return marshalCanonicalBody(bodyObj)
+		return pinAndMarshal(ctx, resolver, bodyObj, col)
 	}
 
 	return nil, &policyError{
@@ -593,7 +644,6 @@ var reviewedCloudActions = map[string]bool{
 	"server:detach_from_network":             true,
 	"server:detach_iso":                      true,
 	"server:disable_rescue":                  true,
-	"server:enable_backup":                   true,
 	"server:poweroff":                        true,
 	"server:poweron":                         true,
 	"server:reboot":                          true,
@@ -656,7 +706,7 @@ func checkActionScope(
 				return badCrossResourceBody(errors.New("network id is required"))
 			}
 		case "change_dns_ptr", "change_type", "detach_iso", "disable_rescue",
-			"enable_backup", "poweroff", "poweron", "reboot",
+			"poweroff", "poweron", "reboot",
 			"remove_from_placement_group", "reset", "shutdown":
 			// Primary server label already verified; no additional cross-resource targets.
 		}
@@ -785,7 +835,9 @@ func checkActionScope(
 }
 
 // checkExistingAttachments verifies that every resource currently attached to,
-// targeted by, or consuming fetched is within granted's label scope.
+// targeted by, or consuming fetched is within granted's label scope. Fields
+// the vendored spec marks as required must be present; their absence is never
+// read as "nothing attached" (Astra recheck 4).
 func checkExistingAttachments(
 	ctx context.Context,
 	resourceType string,
@@ -795,29 +847,36 @@ func checkExistingAttachments(
 	isDelete bool,
 ) *policyError {
 	switch resourceType {
+	case "server":
+		if isDelete {
+			return checkServerDeleteDeps(ctx, fetched, granted, resolver)
+		}
+
 	case "volume":
 		return checkVolumeExistingAttachment(ctx, fetched, granted, resolver)
 
 	case "floating_ip":
-		if srvID, ok, err := extractOptionalPositiveInt(fetched, "server"); err != nil {
-			return &policyError{
-				status:  http.StatusBadGateway,
-				reason:  "preflight_invalid_resource",
-				message: "upstream floating_ip returned invalid server reference",
-			}
-		} else if ok {
+		if pErr := requireUpstreamKey(fetched, "server", "floating_ip"); pErr != nil {
+			return pErr
+		}
+		srvID, ok, err := extractOptionalPositiveInt(fetched, "server")
+		if err != nil {
+			return invalidUpstreamResource("floating_ip", "server")
+		}
+		if ok {
 			_, pErr := resolver.verifyIDsInScope(ctx, "server", []int64{srvID}, granted)
 			return pErr
 		}
 
 	case "primary_ip":
-		if aid, ok, err := extractOptionalPositiveInt(fetched, "assignee_id"); err != nil {
-			return &policyError{
-				status:  http.StatusBadGateway,
-				reason:  "preflight_invalid_resource",
-				message: "upstream primary_ip returned invalid assignee_id",
-			}
-		} else if ok {
+		if pErr := requireUpstreamKey(fetched, "assignee_id", "primary_ip"); pErr != nil {
+			return pErr
+		}
+		aid, ok, err := extractOptionalPositiveInt(fetched, "assignee_id")
+		if err != nil {
+			return invalidUpstreamResource("primary_ip", "assignee_id")
+		}
+		if ok {
 			aType, _, err := extractOptionalString(fetched, "assignee_type")
 			if err != nil || (aType != "" && aType != "server") {
 				return &policyError{
@@ -831,46 +890,46 @@ func checkExistingAttachments(
 		}
 
 	case "firewall":
-		if rawApplied, ok := fetched["applied_to"]; ok && rawApplied != nil {
-			return checkFetchedFirewallAppliedTo(ctx, rawApplied, granted, resolver)
+		applied, pErr := requiredUpstreamArray(fetched, "applied_to", "firewall")
+		if pErr != nil {
+			return pErr
 		}
+		return checkFetchedFirewallAppliedTo(ctx, applied, granted, resolver)
 
 	case "network":
-		if networkHasVSwitch(fetched) {
+		hasVSwitch, pErr := networkHasVSwitch(fetched)
+		if pErr != nil {
+			return pErr
+		}
+		if hasVSwitch {
 			return &policyError{
 				status:  http.StatusForbidden,
 				reason:  "cross_resource_denied",
 				message: "network attached to a Robot vSwitch cannot be modified or deleted under a label-scoped grant",
 			}
 		}
-		srvIDs, err := extractOptionalPositiveIntList(fetched, "servers")
-		if err != nil {
-			return &policyError{
-				status:  http.StatusBadGateway,
-				reason:  "preflight_invalid_resource",
-				message: "upstream network returned invalid servers list",
-			}
+		srvIDs, pErr := requiredUpstreamIDList(fetched, "servers", "network")
+		if pErr != nil {
+			return pErr
 		}
 		if _, pErr := resolver.verifyIDsInScope(ctx, "server", srvIDs, granted); pErr != nil {
 			return pErr
 		}
-		lbIDs, err := extractOptionalPositiveIntList(fetched, "load_balancers")
-		if err != nil {
-			return &policyError{
-				status:  http.StatusBadGateway,
-				reason:  "preflight_invalid_resource",
-				message: "upstream network returned invalid load_balancers list",
-			}
+		lbIDs, pErr := requiredUpstreamIDList(fetched, "load_balancers", "network")
+		if pErr != nil {
+			return pErr
 		}
 		if _, pErr := resolver.verifyIDsInScope(ctx, "load_balancer", lbIDs, granted); pErr != nil {
 			return pErr
 		}
 
 	case "load_balancer":
-		if rawTargets, ok := fetched["targets"]; ok && rawTargets != nil {
-			if pErr := checkFetchedLoadBalancerTargets(ctx, rawTargets, granted, resolver); pErr != nil {
-				return pErr
-			}
+		targets, pErr := requiredUpstreamArray(fetched, "targets", "load_balancer")
+		if pErr != nil {
+			return pErr
+		}
+		if pErr := checkFetchedLoadBalancerTargets(ctx, targets, granted, resolver); pErr != nil {
+			return pErr
 		}
 		if isDelete {
 			if pErr := checkFetchedLoadBalancerDeleteDeps(ctx, fetched, granted, resolver); pErr != nil {
@@ -879,59 +938,41 @@ func checkExistingAttachments(
 		}
 
 	case "placement_group":
-		srvIDs, err := extractOptionalPositiveIntList(fetched, "servers")
-		if err != nil {
-			return &policyError{
-				status:  http.StatusBadGateway,
-				reason:  "preflight_invalid_resource",
-				message: "upstream placement_group returned invalid servers list",
-			}
+		srvIDs, pErr := requiredUpstreamIDList(fetched, "servers", "placement_group")
+		if pErr != nil {
+			return pErr
 		}
 		if _, pErr := resolver.verifyIDsInScope(ctx, "server", srvIDs, granted); pErr != nil {
 			return pErr
 		}
 
 	case "certificate":
-		if rawUsed, ok := fetched["used_by"]; ok && rawUsed != nil {
-			arr, ok := rawUsed.([]any)
+		arr, pErr := requiredUpstreamArray(fetched, "used_by", "certificate")
+		if pErr != nil {
+			return pErr
+		}
+		var lbIDs []int64
+		for _, item := range arr {
+			m, ok := item.(map[string]any)
 			if !ok {
+				return invalidUpstreamResource("certificate", "used_by")
+			}
+			uType, hasType, err := extractOptionalString(m, "type")
+			uID, hasID, idErr := extractOptionalPositiveInt(m, "id")
+			if err != nil || !hasType || idErr != nil || !hasID {
+				return invalidUpstreamResource("certificate", "used_by")
+			}
+			if uType != "load_balancer" {
 				return &policyError{
-					status:  http.StatusBadGateway,
-					reason:  "preflight_invalid_resource",
-					message: "upstream certificate returned invalid used_by list",
+					status:  http.StatusForbidden,
+					reason:  "cross_resource_denied",
+					message: fmt.Sprintf("certificate is used by unsupported resource type %q", uType),
 				}
 			}
-			var lbIDs []int64
-			for _, item := range arr {
-				m, ok := item.(map[string]any)
-				if !ok {
-					return &policyError{
-						status:  http.StatusBadGateway,
-						reason:  "preflight_invalid_resource",
-						message: "upstream certificate used_by entry is not an object",
-					}
-				}
-				uType, hasType, err := extractOptionalString(m, "type")
-				uID, hasID, idErr := extractOptionalPositiveInt(m, "id")
-				if err != nil || !hasType || idErr != nil || !hasID {
-					return &policyError{
-						status:  http.StatusBadGateway,
-						reason:  "preflight_invalid_resource",
-						message: "upstream certificate used_by entry is malformed",
-					}
-				}
-				if uType != "load_balancer" {
-					return &policyError{
-						status:  http.StatusForbidden,
-						reason:  "cross_resource_denied",
-						message: fmt.Sprintf("certificate is used by unsupported resource type %q", uType),
-					}
-				}
-				lbIDs = append(lbIDs, uID)
-			}
-			if _, pErr := resolver.verifyIDsInScope(ctx, "load_balancer", lbIDs, granted); pErr != nil {
-				return pErr
-			}
+			lbIDs = append(lbIDs, uID)
+		}
+		if _, pErr := resolver.verifyIDsInScope(ctx, "load_balancer", lbIDs, granted); pErr != nil {
+			return pErr
 		}
 	}
 	return nil
@@ -940,19 +981,24 @@ func checkExistingAttachments(
 // checkVolumeExistingAttachment validates BOTH the current assignee ({id, type})
 // and deprecated server fields on a fetched Volume, rejecting unsupported
 // assignee types or any disagreement between the two representations (Astra 7).
+//
+// Compatibility rule: the vendored spec requires both fields (each may be
+// null). The deprecated "server" field may disappear upstream, so at least one
+// of the two keys must be present; a response with neither fails the request.
 func checkVolumeExistingAttachment(
 	ctx context.Context,
 	fetched map[string]any,
 	granted []LabelRequirement,
 	resolver *scopeResolver,
 ) *policyError {
+	_, serverKey := fetched["server"]
+	_, assigneeKey := fetched["assignee"]
+	if !serverKey && !assigneeKey {
+		return invalidUpstreamResource("volume", "assignee")
+	}
 	srvID, hasServer, err := extractOptionalPositiveInt(fetched, "server")
 	if err != nil {
-		return &policyError{
-			status:  http.StatusBadGateway,
-			reason:  "preflight_invalid_resource",
-			message: "upstream volume returned invalid server reference",
-		}
+		return invalidUpstreamResource("volume", "server")
 	}
 
 	var assigneeID int64
@@ -960,19 +1006,11 @@ func checkVolumeExistingAttachment(
 	if rawAssig, ok := fetched["assignee"]; ok && rawAssig != nil {
 		m, ok := rawAssig.(map[string]any)
 		if !ok {
-			return &policyError{
-				status:  http.StatusBadGateway,
-				reason:  "preflight_invalid_resource",
-				message: "upstream volume returned invalid assignee object",
-			}
+			return invalidUpstreamResource("volume", "assignee")
 		}
 		aType, hasType, err := extractOptionalString(m, "type")
 		if err != nil || !hasType {
-			return &policyError{
-				status:  http.StatusBadGateway,
-				reason:  "preflight_invalid_resource",
-				message: "upstream volume assignee missing type",
-			}
+			return invalidUpstreamResource("volume", "assignee.type")
 		}
 		if aType != "server" {
 			return &policyError{
@@ -983,11 +1021,7 @@ func checkVolumeExistingAttachment(
 		}
 		aid, hasID, err := extractOptionalPositiveInt(m, "id")
 		if err != nil || !hasID {
-			return &policyError{
-				status:  http.StatusBadGateway,
-				reason:  "preflight_invalid_resource",
-				message: "upstream volume assignee missing valid id",
-			}
+			return invalidUpstreamResource("volume", "assignee.id")
 		}
 		assigneeID = aid
 		hasAssignee = true
@@ -1014,63 +1048,35 @@ func checkVolumeExistingAttachment(
 
 func checkFetchedFirewallAppliedTo(
 	ctx context.Context,
-	rawList any,
+	arr []any,
 	granted []LabelRequirement,
 	resolver *scopeResolver,
 ) *policyError {
-	arr, ok := rawList.([]any)
-	if !ok {
-		return &policyError{
-			status:  http.StatusBadGateway,
-			reason:  "preflight_invalid_resource",
-			message: "upstream firewall applied_to is not an array",
-		}
-	}
 	var srvIDs []int64
 	for _, item := range arr {
 		m, ok := item.(map[string]any)
 		if !ok {
-			return &policyError{
-				status:  http.StatusBadGateway,
-				reason:  "preflight_invalid_resource",
-				message: "upstream firewall applied_to entry is not an object",
-			}
+			return invalidUpstreamResource("firewall", "applied_to")
 		}
 		refType, hasType, err := extractOptionalString(m, "type")
 		if err != nil || !hasType {
-			return &policyError{
-				status:  http.StatusBadGateway,
-				reason:  "preflight_invalid_resource",
-				message: "upstream firewall applied_to entry missing type",
-			}
+			return invalidUpstreamResource("firewall", "applied_to.type")
 		}
 		switch refType {
 		case "server":
 			srvObj, ok := m["server"].(map[string]any)
 			if !ok {
-				return &policyError{
-					status:  http.StatusBadGateway,
-					reason:  "preflight_invalid_resource",
-					message: "upstream firewall applied_to server entry malformed",
-				}
+				return invalidUpstreamResource("firewall", "applied_to.server")
 			}
 			srvID, hasID, err := extractOptionalPositiveInt(srvObj, "id")
 			if err != nil || !hasID {
-				return &policyError{
-					status:  http.StatusBadGateway,
-					reason:  "preflight_invalid_resource",
-					message: "upstream firewall applied_to server missing id",
-				}
+				return invalidUpstreamResource("firewall", "applied_to.server.id")
 			}
 			srvIDs = append(srvIDs, srvID)
 		case "label_selector":
 			selObj, ok := m["label_selector"].(map[string]any)
 			if !ok {
-				return &policyError{
-					status:  http.StatusBadGateway,
-					reason:  "preflight_invalid_resource",
-					message: "upstream firewall applied_to label_selector malformed",
-				}
+				return invalidUpstreamResource("firewall", "applied_to.label_selector")
 			}
 			selStr, hasSel, err := extractOptionalString(selObj, "selector")
 			if err != nil || !hasSel || !ProveSelectorInScope(selStr, granted) {
@@ -1094,63 +1100,35 @@ func checkFetchedFirewallAppliedTo(
 
 func checkFetchedLoadBalancerTargets(
 	ctx context.Context,
-	rawTargets any,
+	arr []any,
 	granted []LabelRequirement,
 	resolver *scopeResolver,
 ) *policyError {
-	arr, ok := rawTargets.([]any)
-	if !ok {
-		return &policyError{
-			status:  http.StatusBadGateway,
-			reason:  "preflight_invalid_resource",
-			message: "upstream load_balancer targets is not an array",
-		}
-	}
 	var srvIDs []int64
 	for _, item := range arr {
 		m, ok := item.(map[string]any)
 		if !ok {
-			return &policyError{
-				status:  http.StatusBadGateway,
-				reason:  "preflight_invalid_resource",
-				message: "upstream load_balancer target is not an object",
-			}
+			return invalidUpstreamResource("load_balancer", "targets")
 		}
 		tType, hasType, err := extractOptionalString(m, "type")
 		if err != nil || !hasType {
-			return &policyError{
-				status:  http.StatusBadGateway,
-				reason:  "preflight_invalid_resource",
-				message: "upstream load_balancer target missing type",
-			}
+			return invalidUpstreamResource("load_balancer", "targets.type")
 		}
 		switch tType {
 		case "server":
 			srvObj, ok := m["server"].(map[string]any)
 			if !ok {
-				return &policyError{
-					status:  http.StatusBadGateway,
-					reason:  "preflight_invalid_resource",
-					message: "upstream load_balancer server target malformed",
-				}
+				return invalidUpstreamResource("load_balancer", "targets.server")
 			}
 			srvID, hasID, err := extractOptionalPositiveInt(srvObj, "id")
 			if err != nil || !hasID {
-				return &policyError{
-					status:  http.StatusBadGateway,
-					reason:  "preflight_invalid_resource",
-					message: "upstream load_balancer server target missing id",
-				}
+				return invalidUpstreamResource("load_balancer", "targets.server.id")
 			}
 			srvIDs = append(srvIDs, srvID)
 		case "label_selector":
 			selObj, ok := m["label_selector"].(map[string]any)
 			if !ok {
-				return &policyError{
-					status:  http.StatusBadGateway,
-					reason:  "preflight_invalid_resource",
-					message: "upstream load_balancer label_selector target malformed",
-				}
+				return invalidUpstreamResource("load_balancer", "targets.label_selector")
 			}
 			selStr, hasSel, err := extractOptionalString(selObj, "selector")
 			if err != nil || !hasSel || !ProveSelectorInScope(selStr, granted) {
@@ -1184,35 +1162,48 @@ func checkFetchedLoadBalancerDeleteDeps(
 	granted []LabelRequirement,
 	resolver *scopeResolver,
 ) *policyError {
+	pub, pErr := requiredUpstreamObject(fetched, "public_net", "load_balancer")
+	if pErr != nil {
+		return pErr
+	}
 	var pipIDs []int64
-	if rawPub, ok := fetched["public_net"]; ok && rawPub != nil {
-		if pub, ok := rawPub.(map[string]any); ok {
-			for _, field := range []string{"ipv4", "ipv6"} {
-				if rawIP, ok := pub[field]; ok && rawIP != nil {
-					if ipObj, ok := rawIP.(map[string]any); ok {
-						if id, hasID, err := extractOptionalPositiveInt(ipObj, "id"); err == nil && hasID {
-							pipIDs = append(pipIDs, id)
-						}
-					}
-				}
-			}
+	for _, field := range []string{"ipv4", "ipv6"} {
+		rawIP, ok := pub[field]
+		if !ok || rawIP == nil {
+			continue
+		}
+		ipObj, ok := rawIP.(map[string]any)
+		if !ok {
+			return invalidUpstreamResource("load_balancer", "public_net."+field)
+		}
+		// Load balancer addresses carry an id only when they are Primary IPs.
+		id, hasID, err := extractOptionalPositiveInt(ipObj, "id")
+		if err != nil {
+			return invalidUpstreamResource("load_balancer", "public_net."+field+".id")
+		}
+		if hasID {
+			pipIDs = append(pipIDs, id)
 		}
 	}
 	if _, pErr := resolver.verifyIDsInScope(ctx, "primary_ip", pipIDs, granted); pErr != nil {
 		return pErr
 	}
 
+	privateNet, pErr := requiredUpstreamArray(fetched, "private_net", "load_balancer")
+	if pErr != nil {
+		return pErr
+	}
 	var netIDs []int64
-	if rawPriv, ok := fetched["private_net"]; ok && rawPriv != nil {
-		if arr, ok := rawPriv.([]any); ok {
-			for _, item := range arr {
-				if m, ok := item.(map[string]any); ok {
-					if id, hasID, err := extractOptionalPositiveInt(m, "network"); err == nil && hasID {
-						netIDs = append(netIDs, id)
-					}
-				}
-			}
+	for _, item := range privateNet {
+		m, ok := item.(map[string]any)
+		if !ok {
+			return invalidUpstreamResource("load_balancer", "private_net")
 		}
+		id, hasID, err := extractOptionalPositiveInt(m, "network")
+		if err != nil || !hasID {
+			return invalidUpstreamResource("load_balancer", "private_net.network")
+		}
+		netIDs = append(netIDs, id)
 	}
 	if _, pErr := resolver.verifyIDsInScope(ctx, "network", netIDs, granted); pErr != nil {
 		return pErr
@@ -1220,29 +1211,35 @@ func checkFetchedLoadBalancerDeleteDeps(
 	return nil
 }
 
-func networkHasVSwitch(netObj map[string]any) bool {
-	if rawExpose, ok := netObj["expose_routes_to_vswitch"]; ok {
-		if b, ok := rawExpose.(bool); ok && b {
-			return true
+// networkHasVSwitch reports whether a fetched network is coupled to a Robot
+// vSwitch. Its subnets and expose_routes_to_vswitch are required fields.
+func networkHasVSwitch(netObj map[string]any) (bool, *policyError) {
+	expose, ok := netObj["expose_routes_to_vswitch"].(bool)
+	if !ok {
+		return false, invalidUpstreamResource("network", "expose_routes_to_vswitch")
+	}
+	subnets, pErr := requiredUpstreamArray(netObj, "subnets", "network")
+	if pErr != nil {
+		return false, pErr
+	}
+	hasVSwitch := expose
+	for _, item := range subnets {
+		m, ok := item.(map[string]any)
+		if !ok {
+			return false, invalidUpstreamResource("network", "subnets")
+		}
+		t, _, err := extractOptionalString(m, "type")
+		if err != nil {
+			return false, invalidUpstreamResource("network", "subnets.type")
+		}
+		if t == "vswitch" {
+			hasVSwitch = true
+		}
+		if vs, ok := m["vswitch_id"]; ok && vs != nil {
+			hasVSwitch = true
 		}
 	}
-	if rawSubnets, ok := netObj["subnets"]; ok && rawSubnets != nil {
-		if arr, ok := rawSubnets.([]any); ok {
-			for _, item := range arr {
-				m, ok := item.(map[string]any)
-				if !ok {
-					continue
-				}
-				if t, ok := m["type"].(string); ok && t == "vswitch" {
-					return true
-				}
-				if vs, ok := m["vswitch_id"]; ok && vs != nil {
-					return true
-				}
-			}
-		}
-	}
-	return false
+	return hasVSwitch, nil
 }
 
 func extractOptionalStringList(m map[string]any, key string) ([]string, error) {

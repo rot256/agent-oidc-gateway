@@ -48,6 +48,16 @@ func FuzzPolicyProxy(f *testing.F) {
 	f.Add(uint8(2), "POST", "/hcloud/staging/v1/servers/10/actions/rebuild", `{"image":81}`)
 	f.Add(uint8(2), "POST", "/hcloud/staging/v1/servers/10/actions/rebuild", `{"image":"other-img"}`)
 	f.Add(uint8(2), "POST", "/hcloud/staging/v1/servers/10/actions/enable_rescue", `{"type":"linux64","ssh_keys":[91]}`)
+	// Second review round: server delete dependencies, disk contents, target variants, typed leaves.
+	f.Add(uint8(1), "DELETE", "/hcloud/staging/v1/servers/13", "")
+	f.Add(uint8(1), "POST", "/hcloud/staging/v1/servers/10/actions/enable_backup", "")
+	f.Add(uint8(1), "POST", "/hcloud/staging/v1/servers", `{"name":"c","image":80}`)
+	f.Add(uint8(1), "POST", "/hcloud/staging/v1/servers", `{"name":"c","image":"dev-img","ssh_keys":["dev-key"]}`)
+	f.Add(uint8(1), "POST", "/hcloud/staging/v1/load_balancers/70/actions/add_target", `{"type":"server","server":{"id":10},"ip":{"ip":"203.0.113.7"}}`)
+	f.Add(uint8(1), "POST", "/hcloud/staging/v1/servers", `{"name":{"x":1},"image":82}`)
+	f.Add(uint8(3), "POST", "/hcloud/staging/v1/servers", `{"name":"c","image":84}`)
+	f.Add(uint8(3), "POST", "/hcloud/staging/v1/servers/12/actions/enable_backup", "")
+	f.Add(uint8(3), "POST", "/hcloud/staging/v1/servers", `{"name":"c","image":"other-img"}`)
 
 	api := startFakeHetznerAPI(f, map[string]string{
 		"staging": testStagingToken,
@@ -68,6 +78,12 @@ func FuzzPolicyProxy(f *testing.F) {
 	api.seed("staging", "/images", 84, "prod-backup", map[string]string{}, map[string]any{"type": "backup", "bound_to": int64(12)})
 	api.seed("staging", "/ssh_keys", 90, "dev-key", map[string]string{"env": "dev"}, nil)
 	api.seed("staging", "/ssh_keys", 91, "other-key", map[string]string{}, nil)
+	api.seed("staging", "/images", 83, "dev-backup", map[string]string{}, map[string]any{"type": "backup", "bound_to": int64(10)})
+	api.seed("staging", "/load_balancers", 70, "dev-lb", map[string]string{"env": "dev"}, nil)
+	seedServer13 := func() {
+		api.seed("staging", "/servers", 13, "dev-srv-prod-vol", map[string]string{"env": "dev"}, map[string]any{"volumes": []any{int64(21)}})
+	}
+	seedServer13()
 	api.seed("prod", "/servers", 500, "prod-only", map[string]string{"env": "prod"}, nil)
 
 	cfg := &config.Config{
@@ -121,6 +137,7 @@ func FuzzPolicyProxy(f *testing.F) {
 		mint("hcloud:read", "staging"),
 		mint("hcloud:write", "staging[env=dev]"),
 		mint("hcloud:dangerous", "staging[env=dev]"),
+		mint("hcloud:write", "staging"),
 	}
 
 	proxy := NewHandler(svc, log,
@@ -153,6 +170,7 @@ func FuzzPolicyProxy(f *testing.F) {
 		api.seed("staging", "/servers", 12, "prod-srv", map[string]string{"env": "prod"}, nil)
 		api.seed("staging", "/volumes", 20, "dev-vol", map[string]string{"env": "dev"}, nil)
 		api.seed("staging", "/volumes", 21, "prod-vol", map[string]string{"env": "prod"}, nil)
+		seedServer13()
 		api.resetRequests()
 
 		rec := httptest.NewRecorder()
@@ -184,7 +202,10 @@ func FuzzPolicyProxy(f *testing.F) {
 					if r.ResourceID == "12" || r.ResourceID == "21" || r.ResourceID == "61" || r.ResourceID == "41" || r.ResourceID == "81" || r.ResourceID == "91" {
 						t.Fatalf("labeled write grant mutated out-of-scope resource %s via %s %s", r.ResourceID, r.Method, r.Path)
 					}
-					for _, forbidden := range []string{`"vswitch_id"`, `"other-img"`, `"other-key"`, `"Volumes"`, `"Labels"`, `"managed"`} {
+					if r.Method == http.MethodDelete && r.ResourceID == "13" && r.Route == "/servers/{id}" {
+						t.Fatalf("labeled write grant deleted a server with an out-of-scope volume attached")
+					}
+					for _, forbidden := range []string{`"vswitch_id"`, `"other-img"`, `"other-key"`, `"dev-key"`, `"dev-img"`, `"Volumes"`, `"Labels"`, `"managed"`, `"image":80`, `"image":83`, `"image":84`} {
 						if strings.Contains(r.Body, forbidden) {
 							t.Fatalf("labeled write grant forwarded forbidden body fragment %s via %s %s: %s", forbidden, r.Method, r.Path, r.Body)
 						}
@@ -199,6 +220,19 @@ func FuzzPolicyProxy(f *testing.F) {
 					for _, forbidden := range []string{`"image":81`, `"image":84`, `"other-img"`, `"ssh_keys":[91]`} {
 						if strings.Contains(r.Body, forbidden) {
 							t.Fatalf("labeled dangerous grant forwarded out-of-scope ref %s via %s %s: %s", forbidden, r.Method, r.Path, r.Body)
+						}
+					}
+				}
+				if strings.Contains(r.Body, `"type":"server"`) && strings.Contains(r.Body, `"ip":{`) {
+					t.Fatalf("mode %d forwarded a server target with an ip sibling via %s %s: %s", mode, r.Method, r.Path, r.Body)
+				}
+				if mode == 3 { // hcloud:write staging (no dangerous)
+					if r.Class == ClassDangerous || r.Class == ClassRefused {
+						t.Fatalf("write grant sent %s route %s %s to upstream", r.Class, r.Method, r.Path)
+					}
+					for _, forbidden := range []string{`"image":80`, `"image":81`, `"image":83`, `"image":84`, `"other-img"`, `"dev-img"`, `"prod-backup"`, `"dev-backup"`} {
+						if strings.Contains(r.Body, forbidden) {
+							t.Fatalf("write grant without dangerous forwarded private image %s via %s %s: %s", forbidden, r.Method, r.Path, r.Body)
 						}
 					}
 				}
