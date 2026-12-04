@@ -121,6 +121,11 @@ func NewClient(cfg Config) (*Client, error) {
 	}, nil
 }
 
+// Issuer returns the configured OIDC issuer identifier verbatim.
+func (c *Client) Issuer() string {
+	return c.disc.issuer
+}
+
 // CheckCapabilities fetches OIDC discovery metadata at startup and refuses to
 // proceed unless required endpoints, jwks_uri, and PKCE S256 are advertised.
 func (c *Client) CheckCapabilities(ctx context.Context) error {
@@ -252,7 +257,7 @@ func (c *Client) VerifyIDTokenUser(ctx context.Context, rawIDToken, expectedNonc
 	}
 
 	now := c.now().UTC()
-	if strings.TrimRight(stdClaims.Issuer, "/") != c.disc.issuer {
+	if stdClaims.Issuer != c.disc.issuer {
 		return User{}, fmt.Errorf("%w: issuer mismatch (got %q)", ErrIDTokenInvalid, stdClaims.Issuer)
 	}
 	if !slices.Contains(stdClaims.Audience, c.clientID) {
@@ -287,7 +292,7 @@ func (c *Client) VerifyIDTokenUser(ctx context.Context, rawIDToken, expectedNonc
 	if stdClaims.NotBefore != nil && stdClaims.NotBefore.Time().After(now.Add(clockLeeway)) {
 		return User{}, fmt.Errorf("%w: token not yet valid", ErrIDTokenInvalid)
 	}
-	sub := strings.TrimSpace(stdClaims.Subject)
+	sub := stdClaims.Subject
 	if sub == "" {
 		return User{}, fmt.Errorf("%w: empty subject", ErrIDTokenInvalid)
 	}
@@ -299,10 +304,10 @@ func (c *Client) VerifyIDTokenUser(ctx context.Context, rawIDToken, expectedNonc
 			return User{}, fmt.Errorf("%w: missing username claim %q", ErrIDTokenInvalid, c.usernameClaim)
 		}
 		s, ok := rawVal.(string)
-		username = strings.TrimSpace(s)
-		if !ok || username == "" {
+		if !ok || s == "" {
 			return User{}, fmt.Errorf("%w: invalid username claim %q", ErrIDTokenInvalid, c.usernameClaim)
 		}
+		username = s
 	}
 
 	return User{

@@ -34,6 +34,7 @@ type DiscoveryMetadata struct {
 
 type discoverer struct {
 	issuer            string
+	discoveryURL      string
 	allowInsecureHTTP bool
 	httpClient        *http.Client
 	now               func() time.Time
@@ -44,7 +45,7 @@ type discoverer struct {
 }
 
 func newDiscoverer(issuer string, allowInsecureHTTP bool, httpClient *http.Client, now func() time.Time) (*discoverer, error) {
-	norm, err := normalizeIssuerURL(issuer, allowInsecureHTTP)
+	exactIssuer, discURL, err := validateIssuerURL(issuer, allowInsecureHTTP)
 	if err != nil {
 		return nil, err
 	}
@@ -52,24 +53,28 @@ func newDiscoverer(issuer string, allowInsecureHTTP bool, httpClient *http.Clien
 		now = time.Now
 	}
 	return &discoverer{
-		issuer:            norm,
+		issuer:            exactIssuer,
+		discoveryURL:      discURL,
 		allowInsecureHTTP: allowInsecureHTTP,
 		httpClient:        cloneWithNoRedirects(httpClient),
 		now:               now,
 	}, nil
 }
 
-func normalizeIssuerURL(raw string, allowInsecureHTTP bool) (string, error) {
-	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
-	u, err := url.Parse(trimmed)
+func validateIssuerURL(raw string, allowInsecureHTTP bool) (issuer string, discoveryURL string, err error) {
+	if raw == "" {
+		return "", "", errors.New("idp: issuer URL is required")
+	}
+	u, err := url.Parse(raw)
 	if err != nil {
-		return "", fmt.Errorf("idp: invalid issuer URL: %w", err)
+		return "", "", fmt.Errorf("idp: invalid issuer URL: %w", err)
 	}
 	if u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
 		(u.Scheme != "https" && !(allowInsecureHTTP && u.Scheme == "http")) {
-		return "", fmt.Errorf("idp: issuer must be https://host[/path] (got %q)", raw)
+		return "", "", fmt.Errorf("idp: issuer must be https://host[/path] (got %q)", raw)
 	}
-	return u.Scheme + "://" + u.Host + strings.TrimRight(u.Path, "/"), nil
+	discURL := strings.TrimRight(raw, "/") + discoveryWellKnownPath
+	return raw, discURL, nil
 }
 
 func (d *discoverer) validateEndpointURL(name, raw string) error {
@@ -95,8 +100,7 @@ func (d *discoverer) discover(ctx context.Context) (DiscoveryMetadata, error) {
 	}
 	d.mu.RUnlock()
 
-	docURL := d.issuer + discoveryWellKnownPath
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, docURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.discoveryURL, nil)
 	if err != nil {
 		return DiscoveryMetadata{}, fmt.Errorf("%w: %v", ErrDiscoveryFailed, err)
 	}
@@ -126,7 +130,7 @@ func (d *discoverer) discover(ctx context.Context) (DiscoveryMetadata, error) {
 	if err := json.Unmarshal(body, &meta); err != nil {
 		return DiscoveryMetadata{}, fmt.Errorf("%w: decode metadata: %v", ErrDiscoveryFailed, err)
 	}
-	if strings.TrimRight(strings.TrimSpace(meta.Issuer), "/") != d.issuer {
+	if meta.Issuer != d.issuer {
 		return DiscoveryMetadata{}, fmt.Errorf("%w: issuer mismatch (got %q)", ErrDiscoveryFailed, meta.Issuer)
 	}
 	if err := d.validateEndpointURL("authorization_endpoint", meta.AuthorizationEndpoint); err != nil {

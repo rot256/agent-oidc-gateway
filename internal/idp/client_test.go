@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -32,6 +33,7 @@ type fakeOIDC struct {
 	pubJWK          jose.JSONWebKey
 	extraJWKs       []jose.JSONWebKey
 	kid             string
+	issuerOverride  string
 	now             time.Time
 	omitJWKSURI     bool
 	codeMethods     []string
@@ -69,8 +71,12 @@ func newFakeOIDC(t *testing.T) *fakeOIDC {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
+		iss := f.srv.URL
+		if f.issuerOverride != "" {
+			iss = f.issuerOverride
+		}
 		doc := map[string]any{
-			"issuer":                 f.srv.URL,
+			"issuer":                 iss,
 			"authorization_endpoint": f.srv.URL + "/idp/authorize",
 			"token_endpoint":         f.srv.URL + "/idp/token",
 		}
@@ -438,5 +444,110 @@ func TestResolveLoginScopeForUsernameClaim(t *testing.T) {
 				t.Fatalf("resolveLoginScope() = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestIDTokenProbes_ExactIssuerAndVerbatimClaims(t *testing.T) {
+	f := newFakeOIDC(t)
+	c, err := NewClient(Config{Issuer: f.srv.URL, ClientID: "gw-ui", AllowInsecureHTTP: true, Now: f.nowFunc()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := func() map[string]any {
+		return map[string]any{
+			"iss":   f.srv.URL,
+			"sub":   "u1",
+			"aud":   "gw-ui",
+			"nonce": "n1",
+			"iat":   f.now.Unix(),
+			"exp":   f.now.Add(10 * time.Minute).Unix(),
+		}
+	}
+	with := func(k string, v any) map[string]any { m := base(); m[k] = v; return m }
+	other, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	pubDER, _ := x509.MarshalPKIXPublicKey(f.signingKey.(*ecdsa.PrivateKey).Public())
+
+	cases := []struct {
+		name   string
+		tok    string
+		accept bool
+	}{
+		{"valid", f.signIDToken(t, base()), true},
+		{"iss trailing slash rejected", f.signIDToken(t, with("iss", f.srv.URL+"/")), false},
+		{"iss other", f.signIDToken(t, with("iss", "https://evil.example")), false},
+		{"aud other", f.signIDToken(t, with("aud", "other-client")), false},
+		{"aud multi no azp", f.signIDToken(t, with("aud", []string{"gw-ui", "x"})), false},
+		{"azp other", f.signIDToken(t, with("azp", "x")), false},
+		{"expired", f.signIDToken(t, with("exp", f.now.Add(-time.Minute).Unix())), false},
+		{"iat future", f.signIDToken(t, with("iat", f.now.Add(5*time.Minute).Unix())), false},
+		{"nbf future", f.signIDToken(t, with("nbf", f.now.Add(5*time.Minute).Unix())), false},
+		{"empty sub", f.signIDToken(t, with("sub", "")), false},
+		{"wrong key same kid", signWithKey(t, jose.ES256, other, f.kid, base()), false},
+		{"wrong key no kid", signWithKey(t, jose.ES256, other, "", base()), false},
+		{"HS256 keyed with public key DER", signWithKey(t, jose.HS256, pubDER, f.kid, base()), false},
+	}
+	for _, tc := range cases {
+		_, err := c.VerifyIDTokenUser(context.Background(), tc.tok, "n1")
+		if (err == nil) != tc.accept {
+			t.Errorf("%s: accepted=%v want %v (err=%v)", tc.name, err == nil, tc.accept, err)
+		}
+	}
+
+	// Whitespace-padded sub and username claims are preserved verbatim without trimming,
+	// so distinct provider values never collide with an unpadded principal.
+	uSub, err := c.VerifyIDTokenUser(context.Background(), f.signIDToken(t, with("sub", " alice ")), "n1")
+	if err != nil {
+		t.Fatalf("padded sub unexpectedly rejected: %v", err)
+	}
+	if uSub.Sub != " alice " || uSub.Username != " alice " {
+		t.Fatalf("padded sub was trimmed: got sub=%q username=%q", uSub.Sub, uSub.Username)
+	}
+
+	cUser, err := NewClient(Config{
+		Issuer:              f.srv.URL,
+		ClientID:            "gw-ui",
+		UsernameClaim:       "preferred_username",
+		UsernameClaimUnique: true,
+		AllowInsecureHTTP:   true,
+		Now:                 f.nowFunc(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims := base()
+	claims["preferred_username"] = " alice "
+	uName, err := cUser.VerifyIDTokenUser(context.Background(), f.signIDToken(t, claims), "n1")
+	if err != nil {
+		t.Fatalf("padded username_claim unexpectedly rejected: %v", err)
+	}
+	if uName.Username != " alice " {
+		t.Fatalf("padded username_claim was trimmed: got %q", uName.Username)
+	}
+
+	// Trailing-slash configured issuer builds discovery URL without double slash and compares verbatim.
+	fSlash := newFakeOIDC(t)
+	fSlash.mu.Lock()
+	fSlash.issuerOverride = fSlash.srv.URL + "/"
+	fSlash.mu.Unlock()
+	cSlash, err := NewClient(Config{Issuer: fSlash.srv.URL + "/", ClientID: "gw-ui", AllowInsecureHTTP: true, Now: fSlash.nowFunc()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cSlash.CheckCapabilities(context.Background()); err != nil {
+		t.Fatalf("CheckCapabilities with trailing-slash issuer failed: %v", err)
+	}
+	tokSlash := fSlash.signIDToken(t, map[string]any{
+		"iss": fSlash.srv.URL + "/", "sub": "u1", "aud": "gw-ui", "nonce": "n1",
+		"iat": fSlash.now.Unix(), "exp": fSlash.now.Add(10 * time.Minute).Unix(),
+	})
+	if _, err := cSlash.VerifyIDTokenUser(context.Background(), tokSlash, "n1"); err != nil {
+		t.Fatalf("VerifyIDTokenUser with exact trailing-slash issuer failed: %v", err)
+	}
+	tokNoSlash := fSlash.signIDToken(t, map[string]any{
+		"iss": fSlash.srv.URL, "sub": "u1", "aud": "gw-ui", "nonce": "n1",
+		"iat": fSlash.now.Unix(), "exp": fSlash.now.Add(10 * time.Minute).Unix(),
+	})
+	if _, err := cSlash.VerifyIDTokenUser(context.Background(), tokNoSlash, "n1"); err == nil {
+		t.Fatalf("VerifyIDTokenUser accepted issuer without trailing slash when configured with trailing slash")
 	}
 }
