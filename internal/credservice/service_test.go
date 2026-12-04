@@ -24,7 +24,6 @@ import (
 
 	"filippo.io/age"
 	"filippo.io/age/armor"
-	"filippo.io/age/plugin"
 	"github.com/getsops/sops/v3"
 	"github.com/getsops/sops/v3/aes"
 	sopsage "github.com/getsops/sops/v3/age"
@@ -561,7 +560,7 @@ func TestLockedToReadyTransition(t *testing.T) {
 		t.Fatal(err)
 	}
 	const passphrase = "owner-unlock-passphrase"
-	symRecipient := plugin.EncodeRecipient(sym.PluginName, []byte(sym.RecipientData))
+	symRecipient := testSymRecipient
 
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

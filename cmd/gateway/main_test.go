@@ -21,7 +21,6 @@ import (
 
 	"filippo.io/age"
 	"filippo.io/age/armor"
-	"filippo.io/age/plugin"
 	"github.com/getsops/sops/v3"
 	"github.com/getsops/sops/v3/aes"
 	sopsage "github.com/getsops/sops/v3/age"
@@ -323,7 +322,7 @@ func TestGatewayStartup_UnlockedEndToEnd(t *testing.T) {
 }
 
 func TestGatewayStartup_LockedThenUnlockEndToEnd(t *testing.T) {
-	symRecip := plugin.EncodeRecipient(sym.PluginName, []byte(sym.RecipientData))
+	symRecip := testSymRecipient
 	const passphrase = "gateway-unlock-passphrase"
 
 	encYAML, caPEM := makeGatewayFixture(t, [][]string{{symRecip}}, 0, map[string]string{symRecip: passphrase})
@@ -390,7 +389,7 @@ func TestGatewayStartup_LockedThenUnlockEndToEnd(t *testing.T) {
 }
 
 func TestGatewayStartup_EmptyPassphraseUnlockEndToEnd(t *testing.T) {
-	symRecip := plugin.EncodeRecipient(sym.PluginName, []byte(sym.RecipientData))
+	symRecip := testSymRecipient
 	encYAML, caPEM := makeGatewayFixture(t, [][]string{{symRecip}}, 0, map[string]string{symRecip: ""})
 
 	gw, err := startGateway(gatewayOptions{
@@ -614,7 +613,7 @@ limits:
 }
 
 func TestGatewayStartup_ApproverSubOverrideHonoredWhileLocked(t *testing.T) {
-	symRecip := plugin.EncodeRecipient(sym.PluginName, []byte(sym.RecipientData))
+	symRecip := testSymRecipient
 	encYAML, _ := makeGatewayFixture(t, [][]string{{symRecip}}, 0, map[string]string{symRecip: "pw"})
 
 	gw, err := startGateway(gatewayOptions{

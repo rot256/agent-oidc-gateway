@@ -15,7 +15,6 @@ import (
 
 	"filippo.io/age"
 	"filippo.io/age/armor"
-	"filippo.io/age/plugin"
 	"github.com/getsops/sops/v3"
 	"github.com/getsops/sops/v3/aes"
 	sopsage "github.com/getsops/sops/v3/age"
@@ -476,7 +475,7 @@ func (s *symEncryptKeyService) Encrypt(ctx context.Context, req *keyservice.Encr
 }
 
 func realSymRecipient() string {
-	return plugin.EncodeRecipient(sym.PluginName, []byte(sym.RecipientData))
+	return testSymRecipient
 }
 
 func encryptSOPSWithSym(t *testing.T, plainYAML []byte, groups [][]string, threshold int, symPassphrases map[string]string) []byte {
