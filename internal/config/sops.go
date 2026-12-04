@@ -32,9 +32,12 @@ var sopsEnvMu sync.Mutex
 
 // UnlockInput carries one-time interactive credentials entered on the unlock
 // form (§12a). Callers must discard it immediately after decryption.
+// HasPassphrase distinguishes an explicitly submitted empty passphrase ("")
+// from no passphrase submission at all.
 type UnlockInput struct {
-	Passphrase   string
-	AgeSecretKey string
+	HasPassphrase bool
+	Passphrase    string
+	AgeSecretKey  string
 }
 
 // IdentityProvider supplies one or more parsed age.Identity values for SOPS
@@ -98,7 +101,7 @@ func (p PassphraseIdentityProvider) Name() string           { return "passphrase
 func (p PassphraseIdentityProvider) NeedsInteractive() bool { return true }
 
 func (p PassphraseIdentityProvider) Identities(in UnlockInput) ([]age.Identity, error) {
-	if in.Passphrase == "" {
+	if !in.HasPassphrase && in.Passphrase == "" {
 		return nil, ErrPassphraseRequired
 	}
 	// Pass the bytes verbatim with no trimming or newline stripping; NewPassphrase
@@ -167,8 +170,12 @@ type LoadOptions struct {
 
 func (o LoadOptions) effectiveUnlock() UnlockInput {
 	u := o.Unlock
-	if u.Passphrase == "" && o.Passphrase != "" {
+	if !u.HasPassphrase && u.Passphrase == "" && o.Passphrase != "" {
 		u.Passphrase = o.Passphrase
+		u.HasPassphrase = true
+	}
+	if u.Passphrase != "" {
+		u.HasPassphrase = true
 	}
 	return u
 }
@@ -313,7 +320,7 @@ func DecryptAndLoad(encryptedYAML []byte, opts LoadOptions) (*Config, error) {
 
 	unlock := opts.effectiveUnlock()
 	hasInteractive := opts.HasInteractiveProvider()
-	hasInteractiveInput := unlock.Passphrase != "" || strings.TrimSpace(unlock.AgeSecretKey) != ""
+	hasInteractiveInput := unlock.HasPassphrase || strings.TrimSpace(unlock.AgeSecretKey) != ""
 
 	var identities []age.Identity
 	defer func() {
@@ -456,8 +463,14 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 		if listenCert, err = getPlainFrom(listenNode, "listen.", "cert", false); err != nil {
 			return BootstrapStatusPage{}, err
 		}
-		if listenKey, err = getPlainFrom(listenNode, "listen.", "key", false); err != nil {
-			return BootstrapStatusPage{}, err
+		// listen.key may be an encrypted inline PEM private key in SOPS (§3);
+		// leave it empty during bootstrap so unattended startup can load the
+		// decrypted inline key after SOPS decryption.
+		if keyNode := findMappingValue(listenNode, "key"); keyNode != nil && keyNode.Kind == yaml.ScalarNode {
+			v := strings.TrimSpace(keyNode.Value)
+			if v != "" && !strings.HasPrefix(v, "ENC[") {
+				listenKey = v
+			}
 		}
 	}
 

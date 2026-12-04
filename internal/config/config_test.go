@@ -753,3 +753,57 @@ func TestPassphraseIdentityProvider_WipesAndPreservesNewlines(t *testing.T) {
 		t.Fatalf("wiped identity unexpectedly unwrapped stanza")
 	}
 }
+
+func TestEmptyPassphraseUnlockOwnerFallbackAndRepoCaseDuplicates(t *testing.T) {
+	ghKey, _ := testSSHPrivateKeyPEM(t)
+	signKey, _ := testSSHPrivateKeyPEM(t)
+	plain := sampleConfigYAML(t, ghKey, signKey)
+
+	// 1. Default owner with NO explicit approval lists must satisfy IsConfiguredApprover.
+	cfg, err := ParseStrict(plain)
+	if err != nil {
+		t.Fatalf("ParseStrict: %v", err)
+	}
+	if !cfg.IsConfiguredApprover(cfg.PocketID.ApproverSub, nil) {
+		t.Fatalf("default owner %q rejected by IsConfiguredApprover when no explicit approval lists exist", cfg.PocketID.ApproverSub)
+	}
+
+	// 2. Mixed-case github.repos key is canonicalized to lowercase; case-equivalent duplicates are rejected.
+	mixedCase := strings.Replace(string(plain), "rot256/infra:", "Rot256/Infra:", 1)
+	cfgMixed, err := ParseStrict([]byte(mixedCase))
+	if err != nil {
+		t.Fatalf("mixed-case repo policy failed: %v", err)
+	}
+	if _, ok := cfgMixed.GitHub.Repos["rot256/infra"]; !ok {
+		t.Fatalf("expected canonical lowercase key rot256/infra, got %v", cfgMixed.GitHub.Repos)
+	}
+	dupCase := strings.Replace(string(plain),
+		"    rot256/infra:\n",
+		"    Rot256/Infra:\n      allowed_bases: [main]\n    rot256/infra:\n",
+		1,
+	)
+	if _, err := ParseStrict([]byte(dupCase)); err == nil || !strings.Contains(err.Error(), "duplicate github.repos") {
+		t.Fatalf("expected duplicate github.repos error for case-equivalent keys, got %v", err)
+	}
+
+	// 3. Empty passphrase ("") is a valid sym passphrase when HasPassphrase is true.
+	symRecipient := realSymRecipient()
+	encEmpty := encryptSOPSWithSym(t, plain, [][]string{{symRecipient}}, 0, map[string]string{symRecipient: ""})
+	baseOpts := LoadOptions{
+		Policy: LoadPolicy{
+			AllowedKeyTypes:   []string{"age"},
+			AllowedRecipients: []string{symRecipient},
+		},
+		Providers: []IdentityProvider{PassphraseIdentityProvider{}},
+	}
+	// Startup without submission still returns ErrPassphraseRequired.
+	if _, err := DecryptAndLoad(encEmpty, baseOpts); !errors.Is(err, ErrPassphraseRequired) {
+		t.Fatalf("expected ErrPassphraseRequired before submission, got %v", err)
+	}
+	// Explicit empty passphrase submission unlocks cleanly.
+	submitEmpty := baseOpts
+	submitEmpty.Unlock = UnlockInput{HasPassphrase: true, Passphrase: ""}
+	if _, err := DecryptAndLoad(encEmpty, submitEmpty); err != nil {
+		t.Fatalf("empty passphrase unlock failed: %v", err)
+	}
+}
