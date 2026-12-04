@@ -51,9 +51,22 @@ func testConfig() *config.Config {
 			BaseURL: "https://ui.example.internal",
 		},
 		IDP: config.IDPConfig{
-			Issuer:      "https://idp.example.com",
-			ClientID:    "gateway-gw1",
-			ApproverSub: "approver-1",
+			Issuer:   "https://idp.example.com",
+			ClientID: "gateway-gw1",
+		},
+		CredentialGroups: map[string][]string{
+			"all-github": {"github:* *"},
+			"boxes":      {"ssh:*"},
+			"secrets":    {"token:use *"},
+			"signing":    {"sign:commit"},
+		},
+		Access: map[string]*config.AccessEntry{
+			config.BuiltinPermSessions: {Principals: []string{"user:approver-1"}},
+			config.BuiltinPermRevoke:   {Principals: []string{"user:approver-1"}},
+			"all-github":               {Principals: []string{"user:approver-1"}},
+			"boxes":                    {Principals: []string{"user:approver-1"}},
+			"secrets":                  {Principals: []string{"user:approver-1"}},
+			"signing":                  {Principals: []string{"user:approver-1"}},
 		},
 		Lifetimes: config.LifetimesConfig{
 			Access:        config.Duration(12 * time.Hour),
@@ -306,7 +319,7 @@ func TestRevokeGrantSessionAndAll(t *testing.T) {
 	}
 
 	s0 := snap.Sessions[0]
-	if err := mgr.RevokeGrant(context.Background(), s0.ID, s0.Grants[0].ID, "owner"); err != nil {
+	if err := mgr.RevokeGrant(context.Background(), s0.ID, s0.Grants[0].ID, "approver-1", nil); err != nil {
 		t.Fatalf("RevokeGrant: %v", err)
 	}
 	snap, _ = mgr.StatusSnapshot(context.Background())
@@ -316,7 +329,7 @@ func TestRevokeGrantSessionAndAll(t *testing.T) {
 		}
 	}
 
-	if err := mgr.RevokeSession(context.Background(), s0.ID, "owner"); err != nil {
+	if err := mgr.RevokeSession(context.Background(), s0.ID, "approver-1", nil); err != nil {
 		t.Fatalf("RevokeSession: %v", err)
 	}
 	snap, _ = mgr.StatusSnapshot(context.Background())
@@ -324,8 +337,8 @@ func TestRevokeGrantSessionAndAll(t *testing.T) {
 		t.Fatalf("expected 1 session after RevokeSession, got %d", len(snap.Sessions))
 	}
 
-	if n := mgr.RevokeAll(context.Background(), "owner"); n != 1 {
-		t.Fatalf("RevokeAll returned %d, want 1", n)
+	if n, err := mgr.RevokeAll(context.Background(), "approver-1", nil); err != nil || n != 1 {
+		t.Fatalf("RevokeAll returned (%d, %v), want (1, nil)", n, err)
 	}
 	snap, _ = mgr.StatusSnapshot(context.Background())
 	if len(snap.Sessions) != 0 {
@@ -393,7 +406,14 @@ status_page:
 idp:
   issuer: https://idp.example.com
   client_id: gateway-gw1
-  approver_sub: approver-1
+unlock:
+  - "user:approver-1"
+credential_groups:
+  all-github: ["github:* *"]
+access:
+  "gateway:sessions": ["user:approver-1"]
+  "gateway:revoke": ["user:approver-1"]
+  all-github: ["user:approver-1"]
 lifetimes:
   access: 12h
   refresh_window: 24h
@@ -592,9 +612,13 @@ func TestDefaultGrantNoAutoRefresh(t *testing.T) {
 
 func TestLeaseBackgroundRenewalAndPolicyRecheckEndsGrant(t *testing.T) {
 	cfg := testConfig()
-	cfg.UI = config.UIConfig{Owners: []string{"owner-1"}}
-	cfg.Approvals = map[string]*config.ApprovalPolicy{
-		"github:write": {Subjects: []string{"owner-1", "reviewer-2"}},
+	cfg.CredentialGroups = map[string][]string{
+		"github-write": {"github:write acme/*"},
+	}
+	cfg.Access = map[string]*config.AccessEntry{
+		config.BuiltinPermSessions: {Principals: []string{"user:owner-1"}},
+		config.BuiltinPermRevoke:   {Principals: []string{"user:owner-1"}},
+		"github-write":             {Principals: []string{"user:owner-1", "user:reviewer-2"}},
 	}
 	// Short access duration so the background lease renewal timer fires promptly in the test.
 	cfg.Lifetimes.Access = config.Duration(40 * time.Millisecond)
@@ -640,7 +664,7 @@ func TestLeaseBackgroundRenewalAndPolicyRecheckEndsGrant(t *testing.T) {
 	// renewal MUST re-check the approver and end the grant.
 	core, _ := mgr.getCore()
 	core.mu.Lock()
-	core.cfg.Approvals["github:write"] = &config.ApprovalPolicy{Subjects: []string{"owner-1"}}
+	core.cfg.Access["github-write"] = &config.AccessEntry{Principals: []string{"user:owner-1"}}
 	core.mu.Unlock()
 
 	deadline = time.Now().Add(2 * time.Second)
@@ -678,9 +702,13 @@ func TestRefreshAccessRechecksApproverPolicyAndRemovesGrant(t *testing.T) {
 		return now
 	}
 	cfg := testConfig()
-	cfg.UI = config.UIConfig{Owners: []string{"owner-1"}}
-	cfg.Approvals = map[string]*config.ApprovalPolicy{
-		"github:read": {Subjects: []string{"owner-1", "reviewer-2"}},
+	cfg.CredentialGroups = map[string][]string{
+		"github-read": {"github:read acme/*"},
+	}
+	cfg.Access = map[string]*config.AccessEntry{
+		config.BuiltinPermSessions: {Principals: []string{"user:owner-1"}},
+		config.BuiltinPermRevoke:   {Principals: []string{"user:owner-1"}},
+		"github-read":              {Principals: []string{"user:owner-1", "user:reviewer-2"}},
 	}
 
 	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), WithClock(getNow))
@@ -710,7 +738,7 @@ func TestRefreshAccessRechecksApproverPolicyAndRemovesGrant(t *testing.T) {
 	// Remove reviewer-2 from the policy; RefreshAccess MUST revoke the grant and fail.
 	core, _ := mgr.getCore()
 	core.mu.Lock()
-	core.cfg.Approvals["github:read"] = &config.ApprovalPolicy{Subjects: []string{"owner-1"}}
+	core.cfg.Access["github-read"] = &config.AccessEntry{Principals: []string{"user:owner-1"}}
 	core.mu.Unlock()
 
 	if _, err := mgr.RefreshAccess(context.Background(), r.SessionKey); !errors.Is(err, ErrGrantNotRefreshable) {
@@ -844,15 +872,22 @@ func TestSweeperReclaimsExpiredAndIdleState(t *testing.T) {
 func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	cfg := testConfig()
-	cfg.UI = config.UIConfig{Owners: []string{"owner-1"}}
-	cfg.Approvals = map[string]*config.ApprovalPolicy{
-		"github:read": {Subjects: []string{"owner-1", "reviewer-2"}},
-	}
 	cfg.Secrets["example-api"] = config.SecretConfig{
 		Value:        "example-api-secret",
 		Destinations: []string{"https://api.example.com"},
 		Inject:       config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
-		Approval:     &config.ApprovalPolicy{None: true},
+	}
+	cfg.CredentialGroups = map[string][]string{
+		"github-read":  {"github:read acme/*"},
+		"github-write": {"github:write acme/*"},
+		"automation":   {"token:use example-api"},
+	}
+	cfg.Access = map[string]*config.AccessEntry{
+		config.BuiltinPermSessions: {Principals: []string{"user:owner-1"}},
+		config.BuiltinPermRevoke:   {Principals: []string{"user:owner-1"}},
+		"github-read":              {Principals: []string{"user:owner-1", "user:reviewer-2"}},
+		"github-write":             {Principals: []string{"user:owner-1"}},
+		"automation":               {None: true},
 	}
 
 	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), WithClock(func() time.Time { return now }))
@@ -861,39 +896,43 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 	}
 	defer mgr.Close()
 
-	// 1. Role checks.
-	if mgr.UserRole("owner-1", nil) != RoleOwner {
-		t.Fatalf("owner-1 should have RoleOwner")
+	// 1. Built-in ACL checks (no special owner role).
+	if !mgr.CanViewSessions("owner-1", nil) || !mgr.CanRevokeAll("owner-1", nil) {
+		t.Fatalf("owner-1 should have gateway:sessions and gateway:revoke")
 	}
-	if mgr.UserRole("reviewer-2", nil) != RoleApprover {
-		t.Fatalf("reviewer-2 should have RoleApprover")
+	if !mgr.CanAccessUI("reviewer-2", nil) || mgr.CanViewSessions("reviewer-2", nil) || mgr.CanRevokeAll("reviewer-2", nil) {
+		t.Fatalf("reviewer-2 should have UI access only, not gateway:sessions or gateway:revoke")
 	}
-	if mgr.UserRole("stranger", nil) != RoleNone {
-		t.Fatalf("stranger should have RoleNone")
+	if mgr.CanAccessUI("stranger", nil) {
+		t.Fatalf("stranger should not have UI access")
 	}
 
-	// 2. approval: none grants immediately with no ApproveURL and is usable + revocable.
+	// 2. access: none grants immediately with no ApproveURL and is usable + revocable.
 	autoRes, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
 		Pairs: []PairInput{{Permission: "token:use", Target: "example-api@https://api.example.com"}},
 	})
 	if err != nil {
-		t.Fatalf("RequestAccess approval:none failed: %v", err)
+		t.Fatalf("RequestAccess access:none failed: %v", err)
 	}
 	if !autoRes.GrantedImmediately || autoRes.Status != RequestApproved || autoRes.ApproveURL != "" {
-		t.Fatalf("unexpected approval:none result: %+v", autoRes)
+		t.Fatalf("unexpected access:none result: %+v", autoRes)
 	}
 	apiPair, _ := grants.ParsePair("token:use", "example-api@https://api.example.com", buildCatalog(cfg))
 	if _, err := mgr.Authorize(context.Background(), autoRes.SessionKey, apiPair); err != nil {
-		t.Fatalf("Authorize for approval:none grant failed: %v", err)
+		t.Fatalf("Authorize for access:none grant failed: %v", err)
 	}
-	if err := mgr.RevokeGrant(context.Background(), autoRes.SessionID, autoRes.GrantID, "owner-1"); err != nil {
-		t.Fatalf("RevokeGrant for approval:none failed: %v", err)
+	// reviewer-2 lacks gateway:revoke and did not approve autoRes -> denied.
+	if err := mgr.RevokeGrant(context.Background(), autoRes.SessionID, autoRes.GrantID, "reviewer-2", nil); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("expected ErrNotAuthorized for reviewer-2 revoking auto-granted grant, got %v", err)
+	}
+	if err := mgr.RevokeGrant(context.Background(), autoRes.SessionID, autoRes.GrantID, "owner-1", nil); err != nil {
+		t.Fatalf("RevokeGrant for access:none failed: %v", err)
 	}
 	if _, err := mgr.Authorize(context.Background(), autoRes.SessionKey, apiPair); !errors.Is(err, ErrAccessDenied) {
 		t.Fatalf("expected ErrAccessDenied after revoking auto-granted grant, got %v", err)
 	}
 
-	// 3. Multi-pair request: reviewer-2 can approve github:read, NOT github:write.
+	// 3. Multi-group request: reviewer-2 can approve github-read, NOT github-write.
 	reqRes, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
 		SessionKey: autoRes.SessionKey,
 		Pairs: []PairInput{
@@ -909,11 +948,13 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 	}
 
 	// 4. owner-1 CAN approve the mixed request.
-	if res, err := mgr.ApproveRequest(context.Background(), reqRes.RequestID, "owner-1", nil); err != nil || res.Status != RequestApproved {
-		t.Fatalf("owner-1 ApproveRequest on mixed request failed: res=%+v err=%v", res, err)
+	ownerGrant, err := mgr.ApproveRequest(context.Background(), reqRes.RequestID, "owner-1", nil)
+	if err != nil || ownerGrant.Status != RequestApproved {
+		t.Fatalf("owner-1 ApproveRequest on mixed request failed: res=%+v err=%v", ownerGrant, err)
 	}
 
-	// 5. reviewer-2 CAN approve a github:read-only request end-to-end.
+	// 5. reviewer-2 CAN approve a github:read-only request end-to-end and self-revoke it
+	// without holding gateway:revoke, while still denied revoking owner-1's grant or sessions.
 	readReq, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
 		SessionKey: autoRes.SessionKey,
 		Pairs:      []PairInput{{Permission: "github:read", Target: "acme/other"}},
@@ -925,14 +966,32 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 	if err != nil || res.Status != RequestApproved {
 		t.Fatalf("reviewer-2 ApproveRequest on github:read failed: res=%+v err=%v", res, err)
 	}
+	if err := mgr.RevokeGrant(context.Background(), autoRes.SessionID, ownerGrant.GrantID, "reviewer-2", nil); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("reviewer-2 must not revoke owner-1's grant: got %v", err)
+	}
+	if err := mgr.RevokeSession(context.Background(), autoRes.SessionID, "reviewer-2", nil); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("reviewer-2 must not revoke session: got %v", err)
+	}
+	if _, err := mgr.RevokeAll(context.Background(), "reviewer-2", nil); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("reviewer-2 must not revoke all: got %v", err)
+	}
+	if err := mgr.RevokeGrant(context.Background(), autoRes.SessionID, res.GrantID, "reviewer-2", nil); err != nil {
+		t.Fatalf("reviewer-2 self-revoke failed: %v", err)
+	}
 }
 
 func TestCrossSessionIsolationGroupApproverAndPollCap(t *testing.T) {
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	cfg := testConfig()
-	cfg.UI = config.UIConfig{Owners: []string{"owner-1"}}
-	cfg.Approvals = map[string]*config.ApprovalPolicy{
-		"github:read": {Group: "ops"},
+	cfg.CredentialGroups = map[string][]string{
+		"github-read": {"github:read acme/*"},
+		"github-pr":   {"github:pr acme/*"},
+	}
+	cfg.Access = map[string]*config.AccessEntry{
+		config.BuiltinPermSessions: {Principals: []string{"user:owner-1"}},
+		config.BuiltinPermRevoke:   {Principals: []string{"user:owner-1"}},
+		"github-read":              {Principals: []string{"idp:ops"}},
+		"github-pr":                {Principals: []string{"user:owner-1"}},
 	}
 	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), WithClock(func() time.Time { return now }))
 	if err != nil {
@@ -1091,9 +1150,15 @@ func TestSecretCredentialLifetimeAndRefreshDefaults(t *testing.T) {
 func TestRestrictedApproverCannotDeclineAndPairLimit(t *testing.T) {
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	cfg := testConfig()
-	cfg.UI = config.UIConfig{Owners: []string{"owner-1"}}
-	cfg.Approvals = map[string]*config.ApprovalPolicy{
-		"github:read": {Subjects: []string{"owner-1", "reviewer-2"}},
+	cfg.CredentialGroups = map[string][]string{
+		"github-read":  {"github:read acme/*"},
+		"github-write": {"github:write acme/*"},
+	}
+	cfg.Access = map[string]*config.AccessEntry{
+		config.BuiltinPermSessions: {Principals: []string{"user:owner-1"}},
+		config.BuiltinPermRevoke:   {Principals: []string{"user:owner-1"}},
+		"github-read":              {Principals: []string{"user:owner-1", "user:reviewer-2"}},
+		"github-write":             {Principals: []string{"user:owner-1"}},
 	}
 
 	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), WithClock(func() time.Time { return now }))

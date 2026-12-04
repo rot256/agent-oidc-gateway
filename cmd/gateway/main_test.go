@@ -35,7 +35,6 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -204,7 +203,14 @@ idp:
   issuer: %s
   client_id: gateway-gw1
   client_secret: test-client-secret
-  approver_sub: approver-1
+unlock:
+  - "user:approver-1"
+credential_groups:
+  all-github: ["github:* *"]
+access:
+  "gateway:sessions": ["user:approver-1"]
+  "gateway:revoke": ["user:approver-1"]
+  all-github: ["user:approver-1"]
 lifetimes:
   access: 12h
   refresh_window: 24h
@@ -524,7 +530,14 @@ idp:
   issuer: %s
   client_id: gateway-gw1
   client_secret: test-client-secret
-  approver_sub: approver-1
+unlock:
+  - "user:approver-1"
+credential_groups:
+  all-github: ["github:* *"]
+access:
+  "gateway:sessions": ["user:approver-1"]
+  "gateway:revoke": ["user:approver-1"]
+  all-github: ["user:approver-1"]
 lifetimes:
   access: 12h
   refresh_window: 24h
@@ -641,21 +654,21 @@ limits:
 	}
 }
 
-func TestGatewayStartup_ApproverSubOverrideHonoredWhileLocked(t *testing.T) {
+func TestGatewayStartup_UnlockOverrideHonoredWhileLocked(t *testing.T) {
 	symRecip := testSymRecipient
 	idpSrv := newTestOIDCDiscoveryServer(t, []string{"S256"})
 	encYAML, _ := makeGatewayFixture(t, idpSrv.URL, [][]string{{symRecip}}, 0, map[string]string{symRecip: "pw"})
 
 	gw, err := startGateway(gatewayOptions{
-		rawYAML:             encYAML,
-		allowedTypes:        []string{"age"},
-		allowedRecipients:   []string{symRecip},
-		approverSubOverride: "pinned-owner",
-		oidcHTTPClient:      idpSrv.Client(),
-		log:                 auditlog.New(&bytes.Buffer{}, 50),
+		rawYAML:                  encYAML,
+		allowedTypes:             []string{"age"},
+		allowedRecipients:        []string{symRecip},
+		unlockPrincipalsOverride: []string{"user:pinned-owner", "idp:gateway-ops"},
+		oidcHTTPClient:           idpSrv.Client(),
+		log:                      auditlog.New(&bytes.Buffer{}, 50),
 	})
 	if err != nil {
-		t.Fatalf("startGateway with approverSubOverride failed: %v", err)
+		t.Fatalf("startGateway with unlockPrincipalsOverride failed: %v", err)
 	}
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -666,11 +679,17 @@ func TestGatewayStartup_ApproverSubOverrideHonoredWhileLocked(t *testing.T) {
 	if !gw.svc.IsLocked() {
 		t.Fatalf("expected locked gateway")
 	}
-	if got := gw.svc.UserRole("pinned-owner", nil); got != credservice.RoleOwner {
-		t.Fatalf("UserRole(pinned-owner) while locked = %v, want RoleOwner", got)
+	if !gw.svc.CanUnlock("pinned-owner", nil) || !gw.svc.CanAccessUI("pinned-owner", nil) {
+		t.Fatalf("pinned-owner should be permitted to unlock")
 	}
-	if got := gw.svc.UserRole("approver-1", nil); got != credservice.RoleNone {
-		t.Fatalf("cleartext file subject approver-1 should not be owner when -approver-sub is set; got %v", got)
+	if !gw.svc.CanUnlock("ops-member", []string{"gateway-ops"}) {
+		t.Fatalf("idp:gateway-ops member should be permitted to unlock")
+	}
+	if gw.svc.CanUnlock("gateway-ops", nil) {
+		t.Fatalf("bare username gateway-ops must NOT match idp:gateway-ops")
+	}
+	if gw.svc.CanUnlock("approver-1", nil) {
+		t.Fatalf("cleartext file principal user:approver-1 should not unlock when -unlock override is set")
 	}
 }
 

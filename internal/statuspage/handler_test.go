@@ -186,7 +186,18 @@ func testStatusConfig() *config.Config {
 			Issuer:       "https://idp.example.com",
 			ClientID:     "gateway-gw1",
 			ClientSecret: "do-not-leak-client-secret",
-			ApproverSub:  "approver-1",
+		},
+		CredentialGroups: map[string][]string{
+			"all-github": {"github:* *"},
+			"boxes":      {"ssh:*"},
+			"secrets":    {"token:use *"},
+		},
+		Access: map[string]*config.AccessEntry{
+			config.BuiltinPermSessions: {Principals: []string{"user:approver-1"}},
+			config.BuiltinPermRevoke:   {Principals: []string{"user:approver-1"}},
+			"all-github":               {Principals: []string{"user:approver-1"}},
+			"boxes":                    {Principals: []string{"user:approver-1"}},
+			"secrets":                  {Principals: []string{"user:approver-1"}},
 		},
 		Lifetimes: config.LifetimesConfig{
 			Access:        config.Duration(12 * time.Hour),
@@ -399,16 +410,18 @@ type mockLockableService struct {
 	statusSnapshotCalls int
 }
 
-func (m *mockLockableService) IsLocked() bool                 { return m.locked }
-func (m *mockLockableService) HasUnlock() bool                { return true }
-func (m *mockLockableService) UnlockPlan() *config.UnlockPlan { return m.plan }
-func (m *mockLockableService) UserRole(sub string, _ []string) credservice.UIRole {
-	if sub == "approver-1" {
-		return credservice.RoleOwner
-	}
-	return credservice.RoleNone
+func (m *mockLockableService) IsLocked() bool                          { return m.locked }
+func (m *mockLockableService) HasUnlock() bool                         { return true }
+func (m *mockLockableService) UnlockPlan() *config.UnlockPlan          { return m.plan }
+func (m *mockLockableService) CanAccessUI(sub string, _ []string) bool { return sub == "approver-1" }
+func (m *mockLockableService) CanUnlock(sub string, _ []string) bool   { return sub == "approver-1" }
+func (m *mockLockableService) CanViewSessions(sub string, _ []string) bool {
+	return sub == "approver-1"
 }
-func (m *mockLockableService) CanApprovePair(string, []string, grants.Pair) bool { return false }
+func (m *mockLockableService) CanRevokeAll(sub string, _ []string) bool { return sub == "approver-1" }
+func (m *mockLockableService) CanApprovePair(string, []string, grants.Pair) bool {
+	return false
+}
 func (m *mockLockableService) Unlock(_ context.Context, in config.UnlockInput) error {
 	m.lastUnlockInput = in
 	if !m.locked {
@@ -455,10 +468,16 @@ func (m *mockLockableService) ApproveRequest(context.Context, string, string, []
 func (m *mockLockableService) DeclineRequest(context.Context, string, string, []string) error {
 	return credservice.ErrLocked
 }
-func (m *mockLockableService) RevokeGrant(context.Context, string, string, string) error { return nil }
-func (m *mockLockableService) RevokeSession(context.Context, string, string) error       { return nil }
-func (m *mockLockableService) RevokeAll(context.Context, string) int                     { return 0 }
-func (m *mockLockableService) Close() error                                              { return nil }
+func (m *mockLockableService) RevokeGrant(context.Context, string, string, string, []string) error {
+	return nil
+}
+func (m *mockLockableService) RevokeSession(context.Context, string, string, []string) error {
+	return nil
+}
+func (m *mockLockableService) RevokeAll(context.Context, string, []string) (int, error) {
+	return 0, nil
+}
+func (m *mockLockableService) Close() error { return nil }
 
 func TestUnlockPage_RequiresUILoginAndUnlocksWithAgeKey(t *testing.T) {
 	svc := &mockLockableService{
@@ -763,9 +782,15 @@ func TestCSRFBindingAndLoginStateReplayProtection(t *testing.T) {
 
 func TestApproverRoleRestrictionsAndDisallowedRows(t *testing.T) {
 	cfg := testStatusConfig()
-	cfg.UI = config.UIConfig{Owners: []string{"owner-1"}}
-	cfg.Approvals = map[string]*config.ApprovalPolicy{
-		"github:read": {Subjects: []string{"owner-1", "reviewer-2"}},
+	cfg.CredentialGroups = map[string][]string{
+		"github-read": {"github:read acme/*"},
+		"boxes":       {"ssh:box1:agent"},
+	}
+	cfg.Access = map[string]*config.AccessEntry{
+		config.BuiltinPermSessions: {Principals: []string{"user:owner-1"}},
+		config.BuiltinPermRevoke:   {Principals: []string{"user:owner-1"}},
+		"github-read":              {Principals: []string{"user:owner-1", "user:reviewer-2"}},
+		"boxes":                    {Principals: []string{"user:owner-1"}},
 	}
 
 	uiAuth := &stubUIAuth{sub: "reviewer-2"}
@@ -1123,9 +1148,15 @@ func TestEndToEndHTTPOIDCProviderLoginGroupsAndApproval(t *testing.T) {
 		ClientID:    "gateway-gw1",
 		GroupsClaim: "groups",
 	}
-	cfg.UI = config.UIConfig{Owners: []string{"owner-1"}}
-	cfg.Approvals = map[string]*config.ApprovalPolicy{
-		"github:read": {Group: "ops"},
+	cfg.CredentialGroups = map[string][]string{
+		"github-read":  {"github:read acme/*"},
+		"github-write": {"github:write acme/*"},
+	}
+	cfg.Access = map[string]*config.AccessEntry{
+		config.BuiltinPermSessions: {Principals: []string{"user:owner-1"}},
+		config.BuiltinPermRevoke:   {Principals: []string{"user:owner-1"}},
+		"github-read":              {Principals: []string{"idp:ops"}},
+		"github-write":             {Principals: []string{"user:owner-1"}},
 	}
 
 	oidcClient, err := idp.NewClient(idp.Config{
@@ -1285,5 +1316,116 @@ func TestEndToEndHTTPOIDCProviderLoginGroupsAndApproval(t *testing.T) {
 	respWApprove.Body.Close()
 	if respWApprove.StatusCode != http.StatusForbidden {
 		t.Fatalf("wrong approver POST /continue = %d, want 403", respWApprove.StatusCode)
+	}
+}
+
+func TestSessionsViewerSelfRevokeWithoutGatewayRevoke(t *testing.T) {
+	cfg := testStatusConfig()
+	cfg.CredentialGroups = map[string][]string{
+		"github-read":  {"github:read acme/*"},
+		"github-write": {"github:write acme/*"},
+	}
+	cfg.Access = map[string]*config.AccessEntry{
+		config.BuiltinPermSessions: {Principals: []string{"user:alice", "user:bob"}},
+		config.BuiltinPermRevoke:   {Principals: []string{"user:alice"}},
+		"github-read":              {Principals: []string{"user:alice", "user:bob"}},
+		"github-write":             {Principals: []string{"user:alice"}},
+	}
+
+	log := auditlog.New(&bytes.Buffer{}, 50)
+	svc, err := credservice.NewUnlocked(cfg, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	// Alice approves grant 1, Bob approves grant 2 in the same session.
+	r1, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
+		Pairs: []credservice.PairInput{{Permission: "github:write", Target: "acme/infra"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gAlice, err := svc.ApproveRequest(context.Background(), r1.RequestID, "alice", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
+		SessionKey: r1.SessionKey,
+		Pairs:      []credservice.PairInput{{Permission: "github:read", Target: "acme/infra"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gBob, err := svc.ApproveRequest(context.Background(), r2.RequestID, "bob", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	uiAuth := &stubUIAuth{sub: "bob"}
+	ts := httptest.NewServer(NewHandler(svc, uiAuth, log, "gw1"))
+	defer ts.Close()
+	client := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	bobCookie := signIn(t, client, ts.URL, uiAuth)
+
+	// Bob has gateway:sessions (NOT gateway:revoke): sees / and /log,
+	// NO "Revoke all", NO "Revoke session", and "Revoke" ONLY on Bob's own grant!
+	reqSess, _ := http.NewRequest(http.MethodGet, ts.URL+"/", nil)
+	reqSess.AddCookie(bobCookie)
+	respSess, _ := client.Do(reqSess)
+	sessBytes, _ := io.ReadAll(respSess.Body)
+	respSess.Body.Close()
+	sessHTML := string(sessBytes)
+	if respSess.StatusCode != http.StatusOK {
+		t.Fatalf("bob GET / = %d, want 200", respSess.StatusCode)
+	}
+	if strings.Contains(sessHTML, "/revoke/all") || strings.Contains(sessHTML, "/revoke/session") {
+		t.Errorf("bob without gateway:revoke should not see Revoke all / Revoke session buttons:\n%s", sessHTML)
+	}
+	if strings.Contains(sessHTML, gAlice.GrantID) {
+		t.Errorf("bob without gateway:revoke should not see a Revoke form for alice's grant:\n%s", sessHTML)
+	}
+	if !strings.Contains(sessHTML, gBob.GrantID) {
+		t.Errorf("bob should see a self-revoke form for his own grant %s:\n%s", gBob.GrantID, sessHTML)
+	}
+
+	// Server-side: Bob trying to revoke Alice's grant -> 403.
+	csrf := extractCSRF(t, sessHTML)
+	reqRevAlice, _ := http.NewRequest(http.MethodPost, ts.URL+"/revoke/grant", strings.NewReader(url.Values{
+		"csrf_token": {csrf},
+		"session_id": {r1.SessionID},
+		"grant_id":   {gAlice.GrantID},
+	}.Encode()))
+	reqRevAlice.AddCookie(bobCookie)
+	reqRevAlice.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqRevAlice.Header.Set("Origin", ts.URL)
+	respRevAlice, _ := client.Do(reqRevAlice)
+	respRevAlice.Body.Close()
+	if respRevAlice.StatusCode != http.StatusForbidden {
+		t.Fatalf("bob POST /revoke/grant on alice's grant = %d, want 403", respRevAlice.StatusCode)
+	}
+
+	// Fresh CSRF: Bob revoking his own grant succeeds (303 -> /).
+	reqSess2, _ := http.NewRequest(http.MethodGet, ts.URL+"/", nil)
+	reqSess2.AddCookie(bobCookie)
+	respSess2, _ := client.Do(reqSess2)
+	sessBytes2, _ := io.ReadAll(respSess2.Body)
+	respSess2.Body.Close()
+	csrf2 := extractCSRF(t, string(sessBytes2))
+
+	reqRevBob, _ := http.NewRequest(http.MethodPost, ts.URL+"/revoke/grant", strings.NewReader(url.Values{
+		"csrf_token": {csrf2},
+		"session_id": {r1.SessionID},
+		"grant_id":   {gBob.GrantID},
+	}.Encode()))
+	reqRevBob.AddCookie(bobCookie)
+	reqRevBob.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqRevBob.Header.Set("Origin", ts.URL)
+	respRevBob, _ := client.Do(reqRevBob)
+	respRevBob.Body.Close()
+	if respRevBob.StatusCode != http.StatusSeeOther || respRevBob.Header.Get("Location") != "/" {
+		t.Fatalf("bob self-revoke POST /revoke/grant = %d loc=%q, want 303 -> /", respRevBob.StatusCode, respRevBob.Header.Get("Location"))
 	}
 }

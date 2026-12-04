@@ -140,7 +140,18 @@ idp:
   issuer: https://idp.example.com
   client_id: gateway-gw1
   client_secret: test-idp-secret
-  approver_sub: 6f1c0000-0000-0000-0000-000000000001
+unlock:
+  - "user:alice"
+credential_groups:
+  all-github: ["github:* acme/*"]
+  boxes: ["ssh:box1:agent"]
+  inference: ["token:use openai"]
+access:
+  "gateway:sessions": ["user:alice"]
+  "gateway:revoke": ["user:alice"]
+  all-github: ["user:alice"]
+  boxes: ["user:alice"]
+  inference: ["user:alice"]
 lifetimes:
   access: 12h
   refresh_window: 24h
@@ -433,10 +444,10 @@ func TestParseStrict_RejectsUnknownDuplicateAndMissingFields(t *testing.T) {
 		t.Fatalf("expected duplicate key error, got: %v", err)
 	}
 
-	// Missing required field (approver_sub).
-	missing := strings.Replace(valid, "  approver_sub: 6f1c0000-0000-0000-0000-000000000001\n", "", 1)
-	if _, err := ParseStrict([]byte(missing)); err == nil || !strings.Contains(err.Error(), "approver_sub") {
-		t.Fatalf("expected missing approver_sub error, got: %v", err)
+	// Missing required field (idp.client_id).
+	missing := strings.Replace(valid, "  client_id: gateway-gw1\n", "", 1)
+	if _, err := ParseStrict([]byte(missing)); err == nil || !strings.Contains(err.Error(), "idp.client_id") {
+		t.Fatalf("expected missing idp.client_id error, got: %v", err)
 	}
 }
 
@@ -667,31 +678,49 @@ func TestDecryptAndLoad_MissingFileIdentityFallsBackToPassphrase(t *testing.T) {
 	}
 }
 
-func TestParseStrict_ApproversAndPerCredentialPolicies(t *testing.T) {
+func TestParseStrict_CredentialGroupsAndAccessList(t *testing.T) {
 	ghKey, _ := testSSHPrivateKeyPEM(t)
 	signKey, _ := testSSHPrivateKeyPEM(t)
-	raw := string(sampleConfigYAML(t, ghKey, signKey)) + `
-ui:
-  owners: ["owner-1"]
-  group: gateway-ui
-approvals:
-  "github:write": ["owner-1", "reviewer-2"]
-`
-	raw = strings.Replace(raw, "    profile: inference\n", "    profile: inference\n    approval: none\n", 1)
-	raw = strings.Replace(raw, "        key: test-box-agent-ssh-key\n", "        key: test-box-agent-ssh-key\n        approval: [\"ops-3\"]\n", 1)
+	raw := string(sampleConfigYAML(t, ghKey, signKey))
+	raw = strings.Replace(raw,
+		`credential_groups:
+  all-github: ["github:* acme/*"]
+  boxes: ["ssh:box1:agent"]
+  inference: ["token:use openai"]
+access:
+  "gateway:sessions": ["user:alice"]
+  "gateway:revoke": ["user:alice"]
+  all-github: ["user:alice"]
+  boxes: ["user:alice"]
+  inference: ["user:alice"]`,
+		`credential_groups:
+  github-write: ["github:write acme/*", "github:pr acme/*"]
+  boxes: ["ssh:box1:agent"]
+  inference: ["token:use openai"]
+access:
+  "gateway:sessions": ["user:alice", "idp:gateway-ops"]
+  "gateway:revoke": ["user:alice"]
+  github-write: ["user:alice", "idp:gateway-github"]
+  boxes: ["idp:gateway-ops"]
+  inference: none`,
+		1,
+	)
 
 	cfg, err := ParseStrict([]byte(raw))
 	if err != nil {
-		t.Fatalf("ParseStrict with approval policies failed: %v", err)
+		t.Fatalf("ParseStrict with credential_groups and access failed: %v", err)
 	}
-	if !cfg.IsOwner("owner-1") || cfg.IsOwner("reviewer-2") {
-		t.Errorf("unexpected owner role checks")
+	if !cfg.HasBuiltinPermission(BuiltinPermSessions, "alice", nil) || !cfg.HasBuiltinPermission(BuiltinPermSessions, "bob", []string{"gateway-ops"}) {
+		t.Errorf("expected gateway:sessions for alice and idp:gateway-ops")
 	}
-	if !cfg.IsConfiguredApprover("reviewer-2", nil) || !cfg.IsConfiguredApprover("ops-3", nil) || cfg.IsConfiguredApprover("stranger", nil) {
-		t.Errorf("unexpected configured approver checks")
+	if cfg.HasBuiltinPermission(BuiltinPermRevoke, "bob", []string{"gateway-ops"}) {
+		t.Errorf("bob in gateway-ops should not have gateway:revoke")
 	}
-	if cfg.Secrets["openai"].Approval == nil || !cfg.Secrets["openai"].Approval.None {
-		t.Errorf("expected openai approval: none")
+	if !cfg.CanAccessUI("bob", []string{"gateway-github"}) || cfg.CanAccessUI("stranger", nil) {
+		t.Errorf("unexpected CanAccessUI results")
+	}
+	if cfg.Access["inference"] == nil || !cfg.Access["inference"].None {
+		t.Errorf("expected inference access: none")
 	}
 }
 
@@ -752,18 +781,18 @@ func TestPassphraseIdentityProvider_WipesAndPreservesNewlines(t *testing.T) {
 	}
 }
 
-func TestEmptyPassphraseUnlockOwnerFallbackAndRepoCaseDuplicates(t *testing.T) {
+func TestEmptyPassphraseUnlockAndRepoCaseDuplicates(t *testing.T) {
 	ghKey, _ := testSSHPrivateKeyPEM(t)
 	signKey, _ := testSSHPrivateKeyPEM(t)
 	plain := sampleConfigYAML(t, ghKey, signKey)
 
-	// 1. Default owner with NO explicit approval lists must satisfy IsConfiguredApprover.
+	// 1. Sample config parses cleanly and allows user:alice.
 	cfg, err := ParseStrict(plain)
 	if err != nil {
 		t.Fatalf("ParseStrict: %v", err)
 	}
-	if !cfg.IsConfiguredApprover(cfg.IDP.ApproverSub, nil) {
-		t.Fatalf("default owner %q rejected by IsConfiguredApprover when no explicit approval lists exist", cfg.IDP.ApproverSub)
+	if !cfg.CanAccessUI("alice", nil) {
+		t.Fatalf("user:alice rejected by CanAccessUI")
 	}
 
 	// 2. Mixed-case github.repos key is canonicalized to lowercase; case-equivalent duplicates are rejected.
@@ -813,8 +842,8 @@ func TestIDPConfigValidation(t *testing.T) {
 
 	// Public client (no client_secret), path-based issuer, custom groups_claim and unique username_claim.
 	publicYAML := strings.Replace(plain,
-		"idp:\n  issuer: https://idp.example.com\n  client_id: gateway-gw1\n  client_secret: test-idp-secret\n  approver_sub: 6f1c0000-0000-0000-0000-000000000001",
-		"idp:\n  issuer: https://idp.example.com/realms/gateway\n  client_id: gateway-gw1\n  approver_sub: alice\n  groups_claim: roles\n  username_claim: preferred_username\n  username_claim_unique: true",
+		"idp:\n  issuer: https://idp.example.com\n  client_id: gateway-gw1\n  client_secret: test-idp-secret",
+		"idp:\n  issuer: https://idp.example.com/realms/gateway\n  client_id: gateway-gw1\n  groups_claim: roles\n  username_claim: preferred_username\n  username_claim_unique: true",
 		1,
 	)
 	cfg, err := ParseStrict([]byte(publicYAML))

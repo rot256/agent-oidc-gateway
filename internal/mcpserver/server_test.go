@@ -27,9 +27,20 @@ func sampleConfig() *config.Config {
 			BaseURL: "https://ui.example.internal",
 		},
 		IDP: config.IDPConfig{
-			Issuer:      "https://idp.example.com",
-			ClientID:    "gateway-gw1",
-			ApproverSub: "approver-1",
+			Issuer:   "https://idp.example.com",
+			ClientID: "gateway-gw1",
+		},
+		CredentialGroups: map[string][]string{
+			"all-github": {"github:* *"},
+			"boxes":      {"ssh:*"},
+			"inference":  {"token:use openai"},
+		},
+		Access: map[string]*config.AccessEntry{
+			config.BuiltinPermSessions: {Principals: []string{"user:approver-1"}},
+			config.BuiltinPermRevoke:   {Principals: []string{"user:approver-1"}},
+			"all-github":               {Principals: []string{"user:approver-1"}},
+			"boxes":                    {Principals: []string{"user:approver-1"}},
+			"inference":                {Principals: []string{"user:approver-1"}},
 		},
 		Lifetimes: config.LifetimesConfig{
 			Access:        config.Duration(12 * time.Hour),
@@ -263,8 +274,9 @@ func TestMCP_NilLoggerUpstreamErrorRedactionAndDisconnectCancel(t *testing.T) {
 		Value:        "example-api-secret-value",
 		Destinations: []string{"https://api.example.com"},
 		Inject:       config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
-		Approval:     &config.ApprovalPolicy{None: true},
 	}
+	cfg.CredentialGroups["auto-api"] = []string{"token:use example-api"}
+	cfg.Access["auto-api"] = &config.AccessEntry{None: true}
 	svc, err := credservice.NewUnlocked(cfg, nil)
 	if err != nil {
 		t.Fatal(err)

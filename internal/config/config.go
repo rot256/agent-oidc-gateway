@@ -19,19 +19,21 @@ import (
 
 // Config is the decrypted gateway instance configuration (§12a).
 type Config struct {
-	Instance   string                     `yaml:"instance"`
-	Listen     ListenConfig               `yaml:"listen"`
-	StatusPage StatusPageConfig           `yaml:"status_page"`
-	UI         UIConfig                   `yaml:"ui,omitempty"`
-	IDP        IDPConfig                  `yaml:"idp"`
-	Lifetimes  LifetimesConfig            `yaml:"lifetimes"`
-	Approvals  map[string]*ApprovalPolicy `yaml:"approvals,omitempty"`
-	GitHub     GitHubConfig               `yaml:"github"`
-	Signing    SigningConfig              `yaml:"signing"`
-	Boxes      map[string]BoxConfig       `yaml:"boxes"`
-	Secrets    map[string]SecretConfig    `yaml:"secrets"`
-	Limits     LimitsConfig               `yaml:"limits"`
-	LoadedAt   time.Time                  `yaml:"-"`
+	Instance         string                      `yaml:"instance"`
+	Listen           ListenConfig                `yaml:"listen"`
+	StatusPage       StatusPageConfig            `yaml:"status_page"`
+	IDP              IDPConfig                   `yaml:"idp"`
+	Unlock           []string                    `yaml:"unlock,omitempty"`
+	CredentialGroups map[string][]string         `yaml:"credential_groups,omitempty"`
+	Access           map[string]*AccessEntry     `yaml:"access,omitempty"`
+	Lifetimes        LifetimesConfig             `yaml:"lifetimes"`
+	GitHub           GitHubConfig                `yaml:"github"`
+	Signing          SigningConfig               `yaml:"signing"`
+	Boxes            map[string]BoxConfig        `yaml:"boxes"`
+	Secrets          map[string]SecretConfig     `yaml:"secrets"`
+	Limits           LimitsConfig                `yaml:"limits"`
+	LoadedAt         time.Time                   `yaml:"-"`
+	compiledGroups   map[string][]CredentialRule `yaml:"-"`
 }
 
 // ListenConfig defines the primary agent-facing TLS listener (§3, §12a).
@@ -52,105 +54,6 @@ type StatusPageConfig struct {
 	Key        string `yaml:"key"`
 	BaseURL    string `yaml:"base_url,omitempty"`
 	UIClientID string `yaml:"ui_client_id,omitempty"`
-}
-
-// UIConfig defines the owner UI access roles (§10b, §12a).
-type UIConfig struct {
-	Owners []string `yaml:"owners,omitempty"`
-	Group  string   `yaml:"group,omitempty"`
-}
-
-// ApprovalPolicy specifies who may approve a credential or permission (§6a).
-// In YAML it may be:
-//   - "none" (auto-granted without Pocket ID approval)
-//   - "group:<name>" (any Pocket ID user in that group)
-//   - ["sub1", "sub2"] (list of Pocket ID subject IDs)
-//   - { subjects: [...], group: "..." }
-//
-// When nil/unset, only the configured owners may approve.
-type ApprovalPolicy struct {
-	None     bool
-	Subjects []string
-	Group    string
-}
-
-// Matches reports whether (sub, groups) satisfies this explicit approval policy.
-func (a *ApprovalPolicy) Matches(sub string, groups []string) bool {
-	if a == nil || sub == "" {
-		return false
-	}
-	if a.None {
-		return true
-	}
-	if slices.Contains(a.Subjects, sub) {
-		return true
-	}
-	if a.Group != "" && slices.Contains(groups, a.Group) {
-		return true
-	}
-	return false
-}
-
-func (a *ApprovalPolicy) UnmarshalYAML(value *yaml.Node) error {
-	switch value.Kind {
-	case yaml.ScalarNode:
-		s := strings.TrimSpace(value.Value)
-		if s == "none" {
-			*a = ApprovalPolicy{None: true}
-			return nil
-		}
-		if g, ok := strings.CutPrefix(s, "group:"); ok && strings.TrimSpace(g) != "" {
-			*a = ApprovalPolicy{Group: strings.TrimSpace(g)}
-			return nil
-		}
-		return fmt.Errorf("approval scalar must be \"none\" or \"group:<name>\" (got %q)", s)
-	case yaml.SequenceNode:
-		var subs []string
-		if err := value.Decode(&subs); err != nil {
-			return fmt.Errorf("decode approval subject list: %w", err)
-		}
-		if len(subs) == 0 {
-			return errors.New("approval subject list must not be empty")
-		}
-		for i, sub := range subs {
-			subs[i] = strings.TrimSpace(sub)
-			if subs[i] == "" {
-				return errors.New("approval subject list contains empty entry")
-			}
-		}
-		*a = ApprovalPolicy{Subjects: subs}
-		return nil
-	case yaml.MappingNode:
-		var raw struct {
-			Subjects []string `yaml:"subjects"`
-			Group    string   `yaml:"group"`
-		}
-		// Decode strictly into raw struct.
-		dec := yaml.NewDecoder(bytes.NewReader(mustMarshalNode(value)))
-		dec.KnownFields(true)
-		if err := dec.Decode(&raw); err != nil {
-			return fmt.Errorf("decode approval mapping: %w", err)
-		}
-		raw.Group = strings.TrimSpace(raw.Group)
-		for i, sub := range raw.Subjects {
-			raw.Subjects[i] = strings.TrimSpace(sub)
-			if raw.Subjects[i] == "" {
-				return errors.New("approval.subjects contains empty entry")
-			}
-		}
-		if len(raw.Subjects) == 0 && raw.Group == "" {
-			return errors.New("approval mapping must set subjects and/or group")
-		}
-		*a = ApprovalPolicy{Subjects: raw.Subjects, Group: raw.Group}
-		return nil
-	default:
-		return errors.New("approval must be \"none\", a list of subjects, or a {subjects, group} mapping")
-	}
-}
-
-func mustMarshalNode(n *yaml.Node) []byte {
-	b, _ := yaml.Marshal(n)
-	return b
 }
 
 // EffectiveBaseURL returns the canonical https:// origin used for owner approve
@@ -174,105 +77,11 @@ func (c *Config) EffectiveUIClientID() string {
 	return "gateway-" + strings.TrimSpace(c.Instance) + "-ui"
 }
 
-// EffectiveOwners returns the subject IDs holding the owner role
-// (ui.owners if set, otherwise [idp.approver_sub]).
-func (c *Config) EffectiveOwners() []string {
-	if len(c.UI.Owners) > 0 {
-		out := make([]string, 0, len(c.UI.Owners))
-		for _, o := range c.UI.Owners {
-			if s := strings.TrimSpace(o); s != "" {
-				out = append(out, s)
-			}
-		}
-		if len(out) > 0 {
-			return out
-		}
-	}
-	if sub := strings.TrimSpace(c.IDP.ApproverSub); sub != "" {
-		return []string{sub}
-	}
-	return nil
-}
-
-// IsOwner reports whether sub has the owner UI role.
-func (c *Config) IsOwner(sub string) bool {
-	if sub == "" {
-		return false
-	}
-	return slices.Contains(c.EffectiveOwners(), sub)
-}
-
-// AllApprovalPolicies iterates every configured per-credential / per-permission ApprovalPolicy.
-func (c *Config) AllApprovalPolicies() []*ApprovalPolicy {
-	var out []*ApprovalPolicy
-	for _, p := range c.Approvals {
-		if p != nil {
-			out = append(out, p)
-		}
-	}
-	for _, rp := range c.GitHub.Repos {
-		if rp.Approval != nil {
-			out = append(out, rp.Approval)
-		}
-	}
-	for _, box := range c.Boxes {
-		if box.Approval != nil {
-			out = append(out, box.Approval)
-		}
-		for _, acct := range box.Accounts {
-			if acct.Approval != nil {
-				out = append(out, acct.Approval)
-			}
-		}
-	}
-	for _, sec := range c.Secrets {
-		if sec.Approval != nil {
-			out = append(out, sec.Approval)
-		}
-	}
-	return out
-}
-
-// IsConfiguredApprover reports whether (sub, groups) is an owner or appears as
-// an approver on any credential or permission policy in the configuration (§6a, §10b).
-func (c *Config) IsConfiguredApprover(sub string, groups []string) bool {
-	if sub == "" {
-		return false
-	}
-	if c.IsOwner(sub) {
-		return true
-	}
-	for _, p := range c.AllApprovalPolicies() {
-		if p.None {
-			continue
-		}
-		if slices.Contains(p.Subjects, sub) {
-			return true
-		}
-		if p.Group != "" && slices.Contains(groups, p.Group) {
-			return true
-		}
-	}
-	return false
-}
-
-// HasGroupApprovalPolicy reports whether any configured approval policy uses a
-// Pocket ID group name rather than explicit subject IDs (§6a).
-func (c *Config) HasGroupApprovalPolicy() bool {
-	for _, p := range c.AllApprovalPolicies() {
-		if !p.None && p.Group != "" {
-			return true
-		}
-	}
-	return false
-}
-
 // IDPConfig defines the OpenID Connect login provider settings (§5.6).
 type IDPConfig struct {
 	Issuer              string `yaml:"issuer"`
 	ClientID            string `yaml:"client_id"`
 	ClientSecret        string `yaml:"client_secret,omitempty"`
-	ApproverSub         string `yaml:"approver_sub,omitempty"`
 	GroupsClaim         string `yaml:"groups_claim,omitempty"`
 	GroupsScope         string `yaml:"groups_scope,omitempty"`
 	UsernameClaim       string `yaml:"username_claim,omitempty"`
@@ -318,11 +127,10 @@ type GitIdentity struct {
 	Email string `yaml:"email"`
 }
 
-// RepoPolicy holds optional per-repository push protections and approval policy (§6.3, §6a).
+// RepoPolicy holds optional per-repository push protections (§6.3).
 type RepoPolicy struct {
-	ProtectedPaths []string        `yaml:"protected_paths"`
-	AllowedBases   []string        `yaml:"allowed_bases"`
-	Approval       *ApprovalPolicy `yaml:"approval,omitempty"`
+	ProtectedPaths []string `yaml:"protected_paths"`
+	AllowedBases   []string `yaml:"allowed_bases"`
 }
 
 // PushPolicy holds global git push enforcement flags (§6.3).
@@ -341,28 +149,25 @@ type BoxConfig struct {
 	Host     string                      `yaml:"host"`
 	HostKey  string                      `yaml:"host_key"`
 	Accounts map[string]BoxAccountConfig `yaml:"accounts"`
-	Approval *ApprovalPolicy             `yaml:"approval,omitempty"`
 }
 
 // BoxAccountConfig holds credentials for one account on a box (§8).
 type BoxAccountConfig struct {
-	Key      string          `yaml:"key"`
-	Approval *ApprovalPolicy `yaml:"approval,omitempty"`
+	Key string `yaml:"key"`
 }
 
 // SecretConfig describes a registered tokenized API secret (§6a).
 type SecretConfig struct {
-	Value        string          `yaml:"value"`
-	Destinations []string        `yaml:"destinations"`
-	UpstreamCA   string          `yaml:"upstream_ca,omitempty"`
-	Inject       InjectConfig    `yaml:"inject"`
-	Paths        *PathRules      `yaml:"paths,omitempty"`
-	Profile      string          `yaml:"profile,omitempty"`
-	Models       []string        `yaml:"models,omitempty"`
-	Approval     *ApprovalPolicy `yaml:"approval,omitempty"`
-	Upgrade      bool            `yaml:"upgrade,omitempty"`
-	Lifetime     Duration        `yaml:"lifetime,omitempty"`
-	Refresh      *bool           `yaml:"refresh,omitempty"`
+	Value        string       `yaml:"value"`
+	Destinations []string     `yaml:"destinations"`
+	UpstreamCA   string       `yaml:"upstream_ca,omitempty"`
+	Inject       InjectConfig `yaml:"inject"`
+	Paths        *PathRules   `yaml:"paths,omitempty"`
+	Profile      string       `yaml:"profile,omitempty"`
+	Models       []string     `yaml:"models,omitempty"`
+	Upgrade      bool         `yaml:"upgrade,omitempty"`
+	Lifetime     Duration     `yaml:"lifetime,omitempty"`
+	Refresh      *bool        `yaml:"refresh,omitempty"`
 }
 
 // InjectConfig specifies where a tokenized secret is substituted (§6a).
@@ -567,11 +372,11 @@ func (c *Config) Validate() error {
 	if strings.TrimSpace(c.IDP.ClientID) == "" {
 		return errors.New("config: idp.client_id is required")
 	}
-	if len(c.EffectiveOwners()) == 0 {
-		return errors.New("config: idp.approver_sub or ui.owners is required")
-	}
 	if c.IDP.EffectiveUsernameClaim() != "sub" && !c.IDP.UsernameClaimUnique {
 		return fmt.Errorf("config: idp.username_claim %q requires idp.username_claim_unique: true", c.IDP.EffectiveUsernameClaim())
+	}
+	if err := c.validateACL(); err != nil {
+		return err
 	}
 
 	if c.Lifetimes.Access.Std() <= 0 {

@@ -386,8 +386,8 @@ func DecryptAndLoad(encryptedYAML []byte, opts LoadOptions) (*Config, error) {
 }
 
 // BootstrapStatusPage holds the unencrypted fields needed to bind both the
-// owner UI listener and the agent MCP listener and to authenticate UI login
-// with Pocket ID while the SOPS config is still locked (§10b, §12a).
+// UI listener and the agent MCP listener and to authenticate UI login while
+// the SOPS config is still locked (§5.6, §5.7, §10b, §12a).
 type BootstrapStatusPage struct {
 	Instance            string
 	ListenAddr          string
@@ -400,12 +400,11 @@ type BootstrapStatusPage struct {
 	UIClientID          string
 	Issuer              string
 	ClientSecret        string
-	ApproverSub         string
 	GroupsClaim         string
 	GroupsScope         string
 	UsernameClaim       string
 	UsernameClaimUnique bool
-	Owners              []string
+	UnlockPrincipals    []string
 }
 
 // ParseBootstrapStatusPage extracts the unencrypted listener and public Pocket
@@ -502,13 +501,12 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 	if err != nil {
 		return BootstrapStatusPage{}, err
 	}
-	var issuer, idpClientID, clientSecret, approverSub, groupsClaim, groupsScope, usernameClaim string
+	var issuer, idpClientID, clientSecret, groupsClaim, groupsScope, usernameClaim string
 	var usernameClaimUnique bool
 	if idpNode := findMappingValue(root, "idp"); idpNode != nil && idpNode.Kind == yaml.MappingNode {
 		issuer, _ = getPlainFrom(idpNode, "idp.", "issuer", false)
 		idpClientID, _ = getPlainFrom(idpNode, "idp.", "client_id", false)
 		clientSecret, _ = getPlainFrom(idpNode, "idp.", "client_secret", false)
-		approverSub, _ = getPlainFrom(idpNode, "idp.", "approver_sub", false)
 		groupsClaim, _ = getPlainFrom(idpNode, "idp.", "groups_claim", false)
 		groupsScope, _ = getPlainFrom(idpNode, "idp.", "groups_scope", false)
 		usernameClaim, _ = getPlainFrom(idpNode, "idp.", "username_claim", false)
@@ -524,22 +522,21 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 		}
 	}
 
-	var owners []string
-	if uiNode := findMappingValue(root, "ui"); uiNode != nil && uiNode.Kind == yaml.MappingNode {
-		if ownersNode := findMappingValue(uiNode, "owners"); ownersNode != nil && ownersNode.Kind == yaml.SequenceNode {
-			for _, item := range ownersNode.Content {
-				v := strings.TrimSpace(item.Value)
-				if strings.HasPrefix(v, "ENC[") {
-					return BootstrapStatusPage{}, errors.New("bootstrap yaml: ui.owners must be unencrypted")
-				}
-				if v != "" {
-					owners = append(owners, v)
-				}
-			}
+	var unlockPrincipals []string
+	if unlockNode := findMappingValue(root, "unlock"); unlockNode != nil {
+		if unlockNode.Kind != yaml.SequenceNode {
+			return BootstrapStatusPage{}, errors.New("bootstrap yaml: unlock must be a list of principals (user:<name> or idp:<group>)")
 		}
-	}
-	if len(owners) == 0 && approverSub != "" {
-		owners = []string{approverSub}
+		for _, item := range unlockNode.Content {
+			v := strings.TrimSpace(item.Value)
+			if strings.HasPrefix(v, "ENC[") {
+				return BootstrapStatusPage{}, errors.New("bootstrap yaml: unlock must be unencrypted")
+			}
+			if err := ValidatePrincipal(v); err != nil {
+				return BootstrapStatusPage{}, fmt.Errorf("bootstrap yaml: unlock: %w", err)
+			}
+			unlockPrincipals = append(unlockPrincipals, v)
+		}
 	}
 
 	return BootstrapStatusPage{
@@ -554,12 +551,11 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 		UIClientID:          uiClientID,
 		Issuer:              issuer,
 		ClientSecret:        clientSecret,
-		ApproverSub:         approverSub,
 		GroupsClaim:         groupsClaim,
 		GroupsScope:         groupsScope,
 		UsernameClaim:       usernameClaim,
 		UsernameClaimUnique: usernameClaimUnique,
-		Owners:              owners,
+		UnlockPrincipals:    unlockPrincipals,
 	}, nil
 }
 

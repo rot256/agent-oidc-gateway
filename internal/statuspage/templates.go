@@ -186,10 +186,12 @@ const sessionsPageHTML = `<!DOCTYPE html>
   <div class="wrap">
     <div class="tbl-head">
       <h1>Sessions</h1>
+      {{- if .CanRevokeAll}}
       <form class="inline-form sp" method="POST" action="/revoke/all">
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
         <button class="link" type="submit">Revoke all</button>
       </form>
+      {{- end}}
     </div>
 
     {{- if not .Snapshot.Sessions}}
@@ -201,11 +203,13 @@ const sessionsPageHTML = `<!DOCTYPE html>
       <div class="sess">
         <span class="sid">{{$s.ShortID}}…</span>
         <span class="smeta">created {{fmtHM $s.CreatedAt}} · idle {{fmtDur $s.IdleFor}}</span>
+        {{- if $.CanRevokeAll}}
         <form class="inline-form sp" method="POST" action="/revoke/session">
           <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
           <input type="hidden" name="session_id" value="{{$s.ID}}">
           <button class="link" type="submit">Revoke session</button>
         </form>
+        {{- end}}
       </div>
       {{- if $s.Grants}}
       <div class="tree">
@@ -214,12 +218,14 @@ const sessionsPageHTML = `<!DOCTYPE html>
           <div class="grant">
             <span class="gname">Grant {{add1 $idx}}</span>
             <span class="gmeta">approved <b>{{fmtHM $g.ApprovedAt}}</b> · last used <b>{{fmtHM $g.LastUsedAt}}</b> · expires <b>{{fmtGrantEnd $g}}</b>{{- if and $g.Refreshable (not $g.RefreshWindowEnd.IsZero)}} · refresh until <b>{{fmtDateHM $g.RefreshWindowEnd $g.ApprovedAt}}</b>{{- end}}</span>
+            {{- if or $.CanRevokeAll (and (ne $g.ApprovedBy "") (eq $g.ApprovedBy $.CurrentUser))}}
             <form class="inline-form sp" method="POST" action="/revoke/grant">
               <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
               <input type="hidden" name="session_id" value="{{$s.ID}}">
               <input type="hidden" name="grant_id" value="{{$g.ID}}">
               <button class="link" type="submit">Revoke</button>
             </form>
+            {{- end}}
           </div>
           {{- range $p := $g.Pairs}}
           <div class="perm-line"><span class="perm">{{$p.Permission}}</span><span class="tgt">{{$p.Target.String}}</span></div>

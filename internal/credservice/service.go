@@ -238,88 +238,32 @@ func generateRandomID(prefix string) (string, error) {
 	return prefix + hex.EncodeToString(raw[:]), nil
 }
 
-func (c *memoryCore) userRole(sub string, groups []string) UIRole {
-	if sub == "" {
-		return RoleNone
-	}
-	if c.cfg.IsOwner(sub) {
-		return RoleOwner
-	}
-	if c.cfg.IsConfiguredApprover(sub, groups) {
-		return RoleApprover
-	}
-	return RoleNone
+func (c *memoryCore) canAccessUI(username string, groups []string) bool {
+	return c.cfg.CanAccessUI(username, groups)
 }
 
-func (c *memoryCore) approvalPolicyForPair(pair grants.Pair) *config.ApprovalPolicy {
-	switch {
-	case pair.Permission == grants.PermTokenUse:
-		if sec, ok := c.cfg.Secrets[pair.Target.Secret]; ok && sec.Approval != nil {
-			return sec.Approval
-		}
-		if pol, ok := c.cfg.Approvals[grants.PermTokenUse]; ok && pol != nil {
-			return pol
-		}
-	case strings.HasPrefix(pair.Permission, "ssh:"):
-		parts := strings.Split(pair.Permission, ":")
-		if len(parts) >= 3 {
-			boxName, acctName := parts[1], parts[2]
-			if box, ok := c.cfg.Boxes[boxName]; ok {
-				if acct, ok := box.Accounts[acctName]; ok && acct.Approval != nil {
-					return acct.Approval
-				}
-				if box.Approval != nil {
-					return box.Approval
-				}
-			}
-		}
-		if pol, ok := c.cfg.Approvals[pair.Permission]; ok && pol != nil {
-			return pol
-		}
-		if pol, ok := c.cfg.Approvals["ssh"]; ok && pol != nil {
-			return pol
-		}
-	case strings.HasPrefix(pair.Permission, "github:"):
-		repoKey := strings.ToLower(pair.Target.Owner + "/" + pair.Target.Repo)
-		if rp, ok := c.cfg.GitHub.Repos[repoKey]; ok && rp.Approval != nil {
-			return rp.Approval
-		}
-		if pol, ok := c.cfg.Approvals[pair.Permission]; ok && pol != nil {
-			return pol
-		}
-	default:
-		if pol, ok := c.cfg.Approvals[pair.Permission]; ok && pol != nil {
-			return pol
-		}
-	}
-	return nil
+func (c *memoryCore) canViewSessions(username string, groups []string) bool {
+	return c.cfg.HasBuiltinPermission(config.BuiltinPermSessions, username, groups)
+}
+
+func (c *memoryCore) canRevokeAll(username string, groups []string) bool {
+	return c.cfg.HasBuiltinPermission(config.BuiltinPermRevoke, username, groups)
 }
 
 func (c *memoryCore) isAutoApprovedPair(pair grants.Pair) bool {
-	pol := c.approvalPolicyForPair(pair)
-	return pol != nil && pol.None
+	return c.cfg.IsAutoApprovedPair(pair)
 }
 
-func (c *memoryCore) canApprovePair(sub string, groups []string, pair grants.Pair) bool {
-	if sub == "" {
-		return false
-	}
-	pol := c.approvalPolicyForPair(pair)
-	if pol == nil {
-		return c.cfg.IsOwner(sub)
-	}
-	if pol.None {
-		return true
-	}
-	return pol.Matches(sub, groups)
+func (c *memoryCore) canApprovePair(username string, groups []string, pair grants.Pair) bool {
+	return c.cfg.CanApprovePair(username, groups, pair)
 }
 
-func (c *memoryCore) canApproveAllPairs(sub string, groups []string, pairs []grants.Pair) bool {
-	if sub == "" || len(pairs) == 0 {
+func (c *memoryCore) canApproveAllPairs(username string, groups []string, pairs []grants.Pair) bool {
+	if username == "" || len(pairs) == 0 {
 		return false
 	}
 	for _, p := range pairs {
-		if !c.canApprovePair(sub, groups, p) {
+		if !c.canApprovePair(username, groups, p) {
 			return false
 		}
 	}
@@ -1513,7 +1457,7 @@ func (c *memoryCore) Authorize(_ context.Context, sessionKey string, pair grants
 	}, nil
 }
 
-func (c *memoryCore) RevokeGrant(_ context.Context, sessionID, grantID, actor string) error {
+func (c *memoryCore) RevokeGrant(_ context.Context, sessionID, grantID, actorUsername string, actorGroups []string) error {
 	c.mu.Lock()
 	s, ok := c.sessionsByID[sessionID]
 	if !ok {
@@ -1525,14 +1469,24 @@ func (c *memoryCore) RevokeGrant(_ context.Context, sessionID, grantID, actor st
 		c.mu.Unlock()
 		return ErrGrantNotFound
 	}
+	allowed := c.canRevokeAll(actorUsername, actorGroups) || (g.approvedBy != "" && g.approvedBy == actorUsername)
+	if !allowed {
+		c.mu.Unlock()
+		c.log.Warn("grant_revoke_denied", "session", sessionID, "grant", grantID, "actor", actorUsername)
+		return ErrNotAuthorized
+	}
 	c.revokeGrantLocked(g)
 	c.mu.Unlock()
 
-	c.log.Info("grant_revoked", "session", sessionID, "grant", grantID, "actor", actor)
+	c.log.Info("grant_revoked", "session", sessionID, "grant", grantID, "actor", actorUsername)
 	return nil
 }
 
-func (c *memoryCore) RevokeSession(_ context.Context, sessionID, actor string) error {
+func (c *memoryCore) RevokeSession(_ context.Context, sessionID, actorUsername string, actorGroups []string) error {
+	if !c.canRevokeAll(actorUsername, actorGroups) {
+		c.log.Warn("session_revoke_denied", "session", sessionID, "actor", actorUsername)
+		return ErrNotAuthorized
+	}
 	c.mu.Lock()
 	s, ok := c.sessionsByID[sessionID]
 	if !ok {
@@ -1545,11 +1499,15 @@ func (c *memoryCore) RevokeSession(_ context.Context, sessionID, actor string) e
 	delete(c.sessionsByID, sessionID)
 	c.mu.Unlock()
 
-	c.log.Info("session_revoked", "session", sessionID, "actor", actor)
+	c.log.Info("session_revoked", "session", sessionID, "actor", actorUsername)
 	return nil
 }
 
-func (c *memoryCore) RevokeAll(_ context.Context, actor string) int {
+func (c *memoryCore) RevokeAll(_ context.Context, actorUsername string, actorGroups []string) (int, error) {
+	if !c.canRevokeAll(actorUsername, actorGroups) {
+		c.log.Warn("all_revoke_denied", "actor", actorUsername)
+		return 0, ErrNotAuthorized
+	}
 	c.mu.Lock()
 	count := len(c.sessionsByID)
 	for sid, s := range c.sessionsByID {
@@ -1560,8 +1518,8 @@ func (c *memoryCore) RevokeAll(_ context.Context, actor string) int {
 	}
 	c.mu.Unlock()
 
-	c.log.Info("all_revoked", "sessions_revoked", count, "actor", actor)
-	return count
+	c.log.Info("all_revoked", "sessions_revoked", count, "actor", actorUsername)
+	return count, nil
 }
 
 func (c *memoryCore) StatusSnapshot(_ context.Context) (*StatusSnapshot, error) {
@@ -1607,6 +1565,7 @@ func (c *memoryCore) StatusSnapshot(_ context.Context) (*StatusSnapshot, error) 
 func grantToView(g *grantState) GrantView {
 	return GrantView{
 		ID:               g.id,
+		ApprovedBy:       g.approvedBy,
 		Pairs:            append([]grants.Pair(nil), g.pairs...),
 		Lifetime:         g.lifetime,
 		ApprovedAt:       g.approvedAt,

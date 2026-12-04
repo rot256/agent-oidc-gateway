@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"sync"
 	"time"
 
@@ -17,11 +16,11 @@ import (
 type ManagerOption func(*managerOpts)
 
 type managerOpts struct {
-	now             func() time.Time
-	onUnlock        func(*config.Config)
-	sweeperInterval time.Duration
-	terminalGrace   time.Duration
-	bootstrapOwners []string
+	now              func() time.Time
+	onUnlock         func(*config.Config)
+	sweeperInterval  time.Duration
+	terminalGrace    time.Duration
+	unlockPrincipals []string
 }
 
 // WithClock overrides the clock used by the credential service.
@@ -46,11 +45,12 @@ func WithTerminalGrace(d time.Duration) ManagerOption {
 	return func(o *managerOpts) { o.terminalGrace = d }
 }
 
-// WithBootstrapOwners overrides the UI owner subjects permitted to sign in and
-// unlock the gateway while locked (taking precedence over cleartext file fields).
-func WithBootstrapOwners(owners []string) ManagerOption {
+// WithUnlockPrincipals overrides the principals ("user:<name>" or "idp:<group>")
+// permitted to sign in and unlock the gateway while locked, taking precedence
+// over the cleartext `unlock:` list in the SOPS file (§5.7).
+func WithUnlockPrincipals(principals []string) ManagerOption {
 	return func(o *managerOpts) {
-		o.bootstrapOwners = append([]string(nil), owners...)
+		o.unlockPrincipals = append([]string(nil), principals...)
 	}
 }
 
@@ -58,10 +58,10 @@ func WithBootstrapOwners(owners []string) ManagerOption {
 // When no interactive unlock key (passphrase or UI-supplied age key) is configured,
 // there is no locked state: NewManager decrypts at startup or returns an error.
 type Manager struct {
-	log             *auditlog.Logger
-	opts            managerOpts
-	hasUnlock       bool
-	bootstrapOwners []string
+	log              *auditlog.Logger
+	opts             managerOpts
+	hasUnlock        bool
+	unlockPrincipals []string
 
 	unlockMu      sync.Mutex
 	mu            sync.RWMutex
@@ -93,21 +93,21 @@ func NewManager(encryptedYAML []byte, loadOpts config.LoadOptions, log *auditlog
 		return nil, err
 	}
 
-	var bootstrapOwners []string
-	if len(mo.bootstrapOwners) > 0 {
-		bootstrapOwners = append([]string(nil), mo.bootstrapOwners...)
+	var unlockPrincipals []string
+	if len(mo.unlockPrincipals) > 0 {
+		unlockPrincipals = append([]string(nil), mo.unlockPrincipals...)
 	} else if bs, err := config.ParseBootstrapStatusPage(encryptedYAML); err == nil {
-		bootstrapOwners = append([]string(nil), bs.Owners...)
+		unlockPrincipals = append([]string(nil), bs.UnlockPrincipals...)
 	}
 
 	hasInteractive := loadOpts.HasInteractiveProvider()
 	m := &Manager{
-		log:             log,
-		opts:            mo,
-		hasUnlock:       hasInteractive,
-		bootstrapOwners: bootstrapOwners,
-		encryptedYAML:   append([]byte(nil), encryptedYAML...),
-		loadOpts:        loadOpts,
+		log:              log,
+		opts:             mo,
+		hasUnlock:        hasInteractive,
+		unlockPrincipals: unlockPrincipals,
+		encryptedYAML:    append([]byte(nil), encryptedYAML...),
+		loadOpts:         loadOpts,
 	}
 
 	cfg, err := config.DecryptAndLoad(m.encryptedYAML, m.loadOpts)
@@ -191,30 +191,52 @@ func (m *Manager) HasUnlock() bool {
 	return m.hasUnlock
 }
 
-// UserRole determines the signed-in user's UI role (§10b).
-func (m *Manager) UserRole(sub string, groups []string) UIRole {
-	if sub == "" {
-		return RoleNone
+// CanUnlock reports whether (username, groups) is permitted to unlock the
+// gateway while locked according to the cleartext `unlock:` principal list (§5.7).
+func (m *Manager) CanUnlock(username string, groups []string) bool {
+	return config.MatchesPrincipals(m.unlockPrincipals, username, groups)
+}
+
+// CanAccessUI reports whether (username, groups) may establish a UI session
+// (unlock principals while locked, or any `access:` entry once unlocked) (§5.7).
+func (m *Manager) CanAccessUI(username string, groups []string) bool {
+	if username == "" {
+		return false
 	}
 	m.mu.RLock()
 	c := m.core
 	m.mu.RUnlock()
 	if c == nil {
-		if slices.Contains(m.bootstrapOwners, sub) {
-			return RoleOwner
-		}
-		return RoleNone
+		return config.MatchesPrincipals(m.unlockPrincipals, username, groups)
 	}
-	return c.userRole(sub, groups)
+	return c.canAccessUI(username, groups)
 }
 
-// CanApprovePair reports whether (sub, groups) is authorized to approve pair (§6a, §10b).
-func (m *Manager) CanApprovePair(sub string, groups []string, pair grants.Pair) bool {
+// CanViewSessions reports whether (username, groups) holds `gateway:sessions` (§5.7).
+func (m *Manager) CanViewSessions(username string, groups []string) bool {
 	c, err := m.getCore()
 	if err != nil {
 		return false
 	}
-	return c.canApprovePair(sub, groups, pair)
+	return c.canViewSessions(username, groups)
+}
+
+// CanRevokeAll reports whether (username, groups) holds `gateway:revoke` (§5.7).
+func (m *Manager) CanRevokeAll(username string, groups []string) bool {
+	c, err := m.getCore()
+	if err != nil {
+		return false
+	}
+	return c.canRevokeAll(username, groups)
+}
+
+// CanApprovePair reports whether (username, groups) is authorized to approve pair (§5.7).
+func (m *Manager) CanApprovePair(username string, groups []string, pair grants.Pair) bool {
+	c, err := m.getCore()
+	if err != nil {
+		return false
+	}
+	return c.canApprovePair(username, groups, pair)
 }
 
 // UnlockPlan returns the SOPS key-group satisfaction summary while locked, or nil when ready.
@@ -328,28 +350,28 @@ func (m *Manager) DeclineRequest(ctx context.Context, requestID, actorSub string
 	return c.DeclineRequest(ctx, requestID, actorSub, actorGroups)
 }
 
-func (m *Manager) RevokeGrant(ctx context.Context, sessionID, grantID, actor string) error {
+func (m *Manager) RevokeGrant(ctx context.Context, sessionID, grantID, actorUsername string, actorGroups []string) error {
 	c, err := m.getCore()
 	if err != nil {
 		return err
 	}
-	return c.RevokeGrant(ctx, sessionID, grantID, actor)
+	return c.RevokeGrant(ctx, sessionID, grantID, actorUsername, actorGroups)
 }
 
-func (m *Manager) RevokeSession(ctx context.Context, sessionID, actor string) error {
+func (m *Manager) RevokeSession(ctx context.Context, sessionID, actorUsername string, actorGroups []string) error {
 	c, err := m.getCore()
 	if err != nil {
 		return err
 	}
-	return c.RevokeSession(ctx, sessionID, actor)
+	return c.RevokeSession(ctx, sessionID, actorUsername, actorGroups)
 }
 
-func (m *Manager) RevokeAll(ctx context.Context, actor string) int {
+func (m *Manager) RevokeAll(ctx context.Context, actorUsername string, actorGroups []string) (int, error) {
 	c, err := m.getCore()
 	if err != nil {
-		return 0
+		return 0, err
 	}
-	return c.RevokeAll(ctx, actor)
+	return c.RevokeAll(ctx, actorUsername, actorGroups)
 }
 
 func (m *Manager) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error) {

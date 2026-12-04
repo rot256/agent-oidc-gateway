@@ -49,7 +49,6 @@ type uiSession struct {
 	key        [32]byte
 	sub        string
 	groups     []string
-	role       credservice.UIRole
 	createdAt  time.Time
 	expiresAt  time.Time
 	csrfTokens map[string]time.Time
@@ -251,13 +250,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// While locked (only possible when HasUnlock() is true): serve ONLY the
-	// unlock page and POST /unlock, restricted to owners (§10b, §12a).
+	// unlock page and POST /unlock, restricted to cleartext `unlock:` principals (§5.7, §10b, §12a).
 	if h.svc.IsLocked() {
 		if !h.svc.HasUnlock() {
 			http.NotFound(w, r)
 			return
 		}
-		if sess.role != credservice.RoleOwner {
+		if !h.svc.CanUnlock(sess.sub, sess.groups) {
 			http.Error(w, "not authorized", http.StatusForbidden)
 			return
 		}
@@ -278,23 +277,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Refresh effective role once unlocked in case the user logged in while locked.
-	role := h.svc.UserRole(sess.sub, sess.groups)
-	if role == credservice.RoleNone {
+	// Re-check UI access once unlocked in case the user logged in while locked.
+	if !h.svc.CanAccessUI(sess.sub, sess.groups) {
 		http.Error(w, "not authorized", http.StatusForbidden)
 		return
 	}
 
-	// Approvers (non-owners) may ONLY view/act on /approve/<id> pages (§10b).
 	if strings.HasPrefix(r.URL.Path, "/approve/") {
 		h.routeApprove(w, r, sess)
-		return
-	}
-
-	// All remaining routes (/, /log, /revoke/*) require the owner role (§10b).
-	// Note: /unlock is never registered when !HasUnlock() or once unlocked.
-	if role != credservice.RoleOwner {
-		http.Error(w, "not authorized", http.StatusForbidden)
 		return
 	}
 
@@ -304,18 +294,34 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		if !h.svc.CanViewSessions(sess.sub, sess.groups) {
+			http.Error(w, "not authorized", http.StatusForbidden)
+			return
+		}
 		h.renderSessions(w, r, sess)
 	case "/log":
 		if r.Method != http.MethodGet {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		if !h.svc.CanViewSessions(sess.sub, sess.groups) {
+			http.Error(w, "not authorized", http.StatusForbidden)
+			return
+		}
 		h.renderLog(w, r, sess)
 	case "/revoke/grant":
 		h.handleRevoke(w, r, sess, "grant")
 	case "/revoke/session":
+		if !h.svc.CanRevokeAll(sess.sub, sess.groups) {
+			http.Error(w, "not authorized", http.StatusForbidden)
+			return
+		}
 		h.handleRevoke(w, r, sess, "session")
 	case "/revoke/all":
+		if !h.svc.CanRevokeAll(sess.sub, sess.groups) {
+			http.Error(w, "not authorized", http.StatusForbidden)
+			return
+		}
 		h.handleRevoke(w, r, sess, "all")
 	default:
 		http.NotFound(w, r)
@@ -375,7 +381,7 @@ func (h *Handler) authenticatedSession(r *http.Request) (*uiSession, bool) {
 	return &cp, true
 }
 
-func (h *Handler) createSession(w http.ResponseWriter, user idp.User, role credservice.UIRole) error {
+func (h *Handler) createSession(w http.ResponseWriter, user idp.User) error {
 	tok, err := randomToken()
 	if err != nil {
 		return err
@@ -397,7 +403,6 @@ func (h *Handler) createSession(w http.ResponseWriter, user idp.User, role creds
 		key:        sum,
 		sub:        principal,
 		groups:     append([]string(nil), user.Groups...),
-		role:       role,
 		createdAt:  now,
 		expiresAt:  now.Add(sessionLifetime),
 		csrfTokens: make(map[string]time.Time),
@@ -411,9 +416,9 @@ func (h *Handler) createSession(w http.ResponseWriter, user idp.User, role creds
 		MaxAge:   int(sessionLifetime / time.Second),
 		HttpOnly: true,
 		Secure:   true,
-		// SameSite=Lax allows top-level cross-site GET redirects from Pocket ID
-		// back to /login/callback and /callback while withholding cookies on
-		// cross-site POSTs (complemented by Origin + session-bound CSRF checks).
+		// SameSite=Lax allows top-level cross-site GET redirects from the IdP
+		// back to /login/callback while withholding cookies on cross-site POSTs
+		// (complemented by Origin + session-bound CSRF checks).
 		SameSite: http.SameSiteLaxMode,
 	})
 	return nil
@@ -814,8 +819,7 @@ func (h *Handler) handleLoginCallback(w http.ResponseWriter, r *http.Request) {
 	if principal == "" {
 		principal = user.Sub
 	}
-	role := h.svc.UserRole(principal, user.Groups)
-	if role == credservice.RoleNone {
+	if !h.svc.CanAccessUI(principal, user.Groups) {
 		if h.log != nil {
 			h.log.Warn("ui_login_not_authorized", "sub", principal)
 		}
@@ -823,7 +827,7 @@ func (h *Handler) handleLoginCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.createSession(w, user, role); err != nil {
+	if err := h.createSession(w, user); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
@@ -1069,9 +1073,11 @@ func (h *Handler) renderApprove(w http.ResponseWriter, r *http.Request, sess *ui
 }
 
 type sessionsViewData struct {
-	Host      string
-	CSRFToken string
-	Snapshot  *credservice.StatusSnapshot
+	Host         string
+	CSRFToken    string
+	Snapshot     *credservice.StatusSnapshot
+	CanRevokeAll bool
+	CurrentUser  string
 }
 
 func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *uiSession) {
@@ -1092,9 +1098,11 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 
 	var buf bytes.Buffer
 	if err := h.sessionsTmpl.Execute(&buf, sessionsViewData{
-		Host:      r.Host,
-		CSRFToken: tok,
-		Snapshot:  snap,
+		Host:         r.Host,
+		CSRFToken:    tok,
+		Snapshot:     snap,
+		CanRevokeAll: h.svc.CanRevokeAll(sess.sub, sess.groups),
+		CurrentUser:  sess.sub,
 	}); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -1169,21 +1177,41 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 	case "grant":
 		sid := r.PostForm.Get("session_id")
 		gid := r.PostForm.Get("grant_id")
-		if err := h.svc.RevokeGrant(r.Context(), sid, gid, sess.sub); err != nil && !errors.Is(err, credservice.ErrGrantNotFound) {
+		if err := h.svc.RevokeGrant(r.Context(), sid, gid, sess.sub, sess.groups); err != nil && !errors.Is(err, credservice.ErrGrantNotFound) {
+			if errors.Is(err, credservice.ErrNotAuthorized) {
+				http.Error(w, "not authorized", http.StatusForbidden)
+				return
+			}
 			http.Error(w, "revoke failed", http.StatusInternalServerError)
 			return
 		}
 	case "session":
 		sid := r.PostForm.Get("session_id")
-		if err := h.svc.RevokeSession(r.Context(), sid, sess.sub); err != nil && !errors.Is(err, credservice.ErrGrantNotFound) {
+		if err := h.svc.RevokeSession(r.Context(), sid, sess.sub, sess.groups); err != nil && !errors.Is(err, credservice.ErrGrantNotFound) {
+			if errors.Is(err, credservice.ErrNotAuthorized) {
+				http.Error(w, "not authorized", http.StatusForbidden)
+				return
+			}
 			http.Error(w, "revoke failed", http.StatusInternalServerError)
 			return
 		}
 	case "all":
-		h.svc.RevokeAll(r.Context(), sess.sub)
+		if _, err := h.svc.RevokeAll(r.Context(), sess.sub, sess.groups); err != nil {
+			if errors.Is(err, credservice.ErrNotAuthorized) {
+				http.Error(w, "not authorized", http.StatusForbidden)
+				return
+			}
+			http.Error(w, "revoke failed", http.StatusInternalServerError)
+			return
+		}
 	}
 
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	if h.svc.CanViewSessions(sess.sub, sess.groups) {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("revoked\n"))
 }
 
 func filterLogForUI(entries []auditlog.Entry) []auditlog.Entry {

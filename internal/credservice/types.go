@@ -39,15 +39,6 @@ var (
 	ErrTooManyPairs = errors.New("too many pairs in request")
 )
 
-// UIRole identifies the access role of a signed-in UI user (§10b).
-type UIRole int
-
-const (
-	RoleNone UIRole = iota
-	RoleApprover
-	RoleOwner
-)
-
 // Service is the credential-service boundary owned by this package (§2).
 // In Phase 1 it runs in-process; in later phases the front and git worker will
 // call it across a private IPC socket.
@@ -57,9 +48,12 @@ type Service interface {
 	Unlock(ctx context.Context, in config.UnlockInput) error
 	UnlockPlan() *config.UnlockPlan
 
-	// UI role and per-pair approver checks (§6a, §10b).
-	UserRole(sub string, groups []string) UIRole
-	CanApprovePair(sub string, groups []string, pair grants.Pair) bool
+	// ACL checks for UI and approval access (§5.7, §10b).
+	CanAccessUI(username string, groups []string) bool
+	CanUnlock(username string, groups []string) bool
+	CanViewSessions(username string, groups []string) bool
+	CanRevokeAll(username string, groups []string) bool
+	CanApprovePair(username string, groups []string, pair grants.Pair) bool
 
 	// Agent-facing MCP operations (§4, §5.1a, §5.2, §5.3).
 	Capabilities(ctx context.Context, sessionKey string) (*CapabilitiesResult, error)
@@ -71,15 +65,16 @@ type Service interface {
 	// Authorize checks whether the session holds a live grant covering pair.
 	Authorize(ctx context.Context, sessionKey string, pair grants.Pair) (*AuthorizationResult, error)
 
-	// Owner/approver operations served on the status listener (§5.2, §5.6, §10b).
+	// Approver operations served on the UI listener (§5.2, §5.6, §5.7, §10b).
 	ApprovePageView(ctx context.Context, requestID string) (*ApprovePageView, error)
-	ApproveRequest(ctx context.Context, requestID, actorSub string, actorGroups []string) (*ApproveRequestResult, error)
-	DeclineRequest(ctx context.Context, requestID, actorSub string, actorGroups []string) error
+	ApproveRequest(ctx context.Context, requestID, actorUsername string, actorGroups []string) (*ApproveRequestResult, error)
+	DeclineRequest(ctx context.Context, requestID, actorUsername string, actorGroups []string) error
 
-	// Owner-only revocation and read-only status operations (§10b).
-	RevokeGrant(ctx context.Context, sessionID, grantID, actor string) error
-	RevokeSession(ctx context.Context, sessionID, actor string) error
-	RevokeAll(ctx context.Context, actor string) int
+	// Revocation and read-only status operations governed by gateway:sessions,
+	// gateway:revoke, and self-revoke (§5.7, §10b).
+	RevokeGrant(ctx context.Context, sessionID, grantID, actorUsername string, actorGroups []string) error
+	RevokeSession(ctx context.Context, sessionID, actorUsername string, actorGroups []string) error
+	RevokeAll(ctx context.Context, actorUsername string, actorGroups []string) (int, error)
 	StatusSnapshot(ctx context.Context) (*StatusSnapshot, error)
 
 	// TODO(phase-2): add GitHub REST/SSH operation recording (§6.4), commit signing (§7),
@@ -257,6 +252,7 @@ type SessionView struct {
 // GrantView is a non-secret view of one grant.
 type GrantView struct {
 	ID               string
+	ApprovedBy       string
 	Pairs            []grants.Pair
 	Lifetime         string
 	ApprovedAt       time.Time

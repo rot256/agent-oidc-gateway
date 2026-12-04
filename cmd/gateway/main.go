@@ -48,12 +48,12 @@ type gatewayOptions struct {
 	ageKeyFiles        []string
 	uiAgeRecipients    []string
 
-	statusAddrOverride  string
-	statusCertOverride  string
-	statusKeyOverride   string
-	uiClientIDOverride  string
-	issuerOverride      string
-	approverSubOverride string
+	statusAddrOverride       string
+	statusCertOverride       string
+	statusKeyOverride        string
+	uiClientIDOverride       string
+	issuerOverride           string
+	unlockPrincipalsOverride []string
 
 	log               *auditlog.Logger
 	allowInsecureOIDC bool
@@ -105,19 +105,19 @@ func main() {
 	os.Unsetenv("AGEDEBUG")
 
 	var (
-		configPath      = flag.String("config", "", "path to SOPS-encrypted gateway YAML config (required)")
-		allowedTypes    = flag.String("allowed-key-types", "age", "comma-separated allowed SOPS key types")
-		allowedRecips   = flag.String("allowed-recipients", "", "comma-separated allowed SOPS recipients (required)")
-		minKeyGroups    = flag.Int("min-key-groups", 0, "optional minimum required SOPS key groups (0 = no extra minimum)")
-		minThreshold    = flag.Int("min-shamir-threshold", 0, "optional minimum required SOPS shamir_threshold (0 = no extra minimum)")
-		statusAddrFlag  = flag.String("status-addr", "", "optional override for status_page.addr while locked")
-		statusCertFlag  = flag.String("status-cert", "", "optional override for status_page.cert while locked")
-		statusKeyFlag   = flag.String("status-key", "", "optional override for status_page.key while locked")
-		uiClientIDFlag  = flag.String("ui-client-id", "", "optional override for OIDC login client_id")
-		issuerFlag      = flag.String("idp-issuer", "", "optional override for OIDC issuer URL while locked")
-		approverSubFlag = flag.String("approver-sub", "", "optional override for bootstrap owner subject while locked")
-		uiAgeRecips     = flag.String("ui-age-recipients", "", "comma-separated age recipients permitted via pasted key on the unlock page")
-		ageKeyFiles     stringSliceFlag
+		configPath     = flag.String("config", "", "path to SOPS-encrypted gateway YAML config (required)")
+		allowedTypes   = flag.String("allowed-key-types", "age", "comma-separated allowed SOPS key types")
+		allowedRecips  = flag.String("allowed-recipients", "", "comma-separated allowed SOPS recipients (required)")
+		minKeyGroups   = flag.Int("min-key-groups", 0, "optional minimum required SOPS key groups (0 = no extra minimum)")
+		minThreshold   = flag.Int("min-shamir-threshold", 0, "optional minimum required SOPS shamir_threshold (0 = no extra minimum)")
+		statusAddrFlag = flag.String("status-addr", "", "optional override for status_page.addr while locked")
+		statusCertFlag = flag.String("status-cert", "", "optional override for status_page.cert while locked")
+		statusKeyFlag  = flag.String("status-key", "", "optional override for status_page.key while locked")
+		uiClientIDFlag = flag.String("ui-client-id", "", "optional override for OIDC login client_id")
+		issuerFlag     = flag.String("idp-issuer", "", "optional override for OIDC issuer URL while locked")
+		unlockFlag     = flag.String("unlock", "", "optional comma-separated principals (user:<name>,idp:<group>) allowed to unlock while locked")
+		uiAgeRecips    = flag.String("ui-age-recipients", "", "comma-separated age recipients permitted via pasted key on the unlock page")
+		ageKeyFiles    stringSliceFlag
 	)
 	flag.Var(&ageKeyFiles, "age-key-file", "path to a plain age identity file (repeatable)")
 	flag.Parse()
@@ -138,20 +138,20 @@ func main() {
 	log := auditlog.New(os.Stderr, 200)
 
 	gw, err := startGateway(gatewayOptions{
-		rawYAML:             rawYAML,
-		allowedTypes:        splitCSV(*allowedTypes),
-		allowedRecipients:   splitCSV(*allowedRecips),
-		minKeyGroups:        *minKeyGroups,
-		minShamirThreshold:  *minThreshold,
-		ageKeyFiles:         ageKeyFiles,
-		uiAgeRecipients:     splitCSV(*uiAgeRecips),
-		statusAddrOverride:  *statusAddrFlag,
-		statusCertOverride:  *statusCertFlag,
-		statusKeyOverride:   *statusKeyFlag,
-		uiClientIDOverride:  *uiClientIDFlag,
-		issuerOverride:      *issuerFlag,
-		approverSubOverride: *approverSubFlag,
-		log:                 log,
+		rawYAML:                  rawYAML,
+		allowedTypes:             splitCSV(*allowedTypes),
+		allowedRecipients:        splitCSV(*allowedRecips),
+		minKeyGroups:             *minKeyGroups,
+		minShamirThreshold:       *minThreshold,
+		ageKeyFiles:              ageKeyFiles,
+		uiAgeRecipients:          splitCSV(*uiAgeRecips),
+		statusAddrOverride:       *statusAddrFlag,
+		statusCertOverride:       *statusCertFlag,
+		statusKeyOverride:        *statusKeyFlag,
+		uiClientIDOverride:       *uiClientIDFlag,
+		issuerOverride:           *issuerFlag,
+		unlockPrincipalsOverride: splitCSV(*unlockFlag),
+		log:                      log,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gateway: %v\n", err)
@@ -218,9 +218,13 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 	if opts.issuerOverride != "" {
 		statusBS.Issuer = opts.issuerOverride
 	}
-	if opts.approverSubOverride != "" {
-		statusBS.ApproverSub = opts.approverSubOverride
-		statusBS.Owners = []string{opts.approverSubOverride}
+	if len(opts.unlockPrincipalsOverride) > 0 {
+		for _, p := range opts.unlockPrincipalsOverride {
+			if err := config.ValidatePrincipal(p); err != nil {
+				return nil, fmt.Errorf("invalid -unlock principal: %w", err)
+			}
+		}
+		statusBS.UnlockPrincipals = append([]string(nil), opts.unlockPrincipalsOverride...)
 	}
 
 	var providers []config.IdentityProvider
@@ -251,16 +255,16 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 	// Construct the credential service BEFORE constructing HTTP handlers so no
 	// callback can ever observe an uninitialized Manager pointer.
 	mgrOpts := append([]credservice.ManagerOption(nil), opts.managerOpts...)
-	if opts.approverSubOverride != "" {
-		mgrOpts = append(mgrOpts, credservice.WithBootstrapOwners([]string{opts.approverSubOverride}))
+	if len(opts.unlockPrincipalsOverride) > 0 {
+		mgrOpts = append(mgrOpts, credservice.WithUnlockPrincipals(opts.unlockPrincipalsOverride))
 	}
 	svc, err := credservice.NewManager(opts.rawYAML, loadOpts, log, mgrOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("initialize credential service: %w", err)
 	}
-	if svc.IsLocked() && len(statusBS.Owners) == 0 {
+	if svc.IsLocked() && len(statusBS.UnlockPrincipals) == 0 {
 		_ = svc.Close()
-		return nil, errors.New("locked startup requires an owner subject (configure ui.owners, unencrypted idp.approver_sub, or -approver-sub)")
+		return nil, errors.New("locked startup requires unlock principals (configure unencrypted unlock: [...] or -unlock)")
 	}
 
 	// Fill any listener or UI login fields from the decrypted config if unlocked;
@@ -286,9 +290,6 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		}
 		if statusBS.ClientSecret == "" {
 			statusBS.ClientSecret = cfg.IDP.ClientSecret
-		}
-		if statusBS.ApproverSub == "" {
-			statusBS.ApproverSub = cfg.IDP.ApproverSub
 		}
 		if statusBS.GroupsClaim == "" {
 			statusBS.GroupsClaim = cfg.IDP.EffectiveGroupsClaim()
