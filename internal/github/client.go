@@ -468,7 +468,7 @@ func (s *Service) doJSON(
 				"repo", canonRepo,
 				"reason", "grant_revoked",
 			)
-			return resp.StatusCode, credservice.ErrAccessDenied
+			return 0, credservice.ErrAccessDenied
 		}
 		s.logWarn("github_tool_call",
 			"session", auth.SessionID,
@@ -479,6 +479,20 @@ func (s *Service) doJSON(
 			"code", "read_error",
 		)
 		return resp.StatusCode, ErrUpstream
+	}
+	// The grant may have ended after the pre-send check while the request was
+	// in flight; the watcher's cancellation can lose that race, so re-check
+	// before letting the response through. The status is dropped as well so
+	// no caller acts on what a revoked request returned.
+	if isAuthEnded(auth) {
+		s.logWarn("github_tool_denied",
+			"session", auth.SessionID,
+			"grant", auth.GrantID,
+			"tool", tool,
+			"repo", canonRepo,
+			"reason", "grant_revoked",
+		)
+		return 0, credservice.ErrAccessDenied
 	}
 	if int64(len(rawBody)) > maxAPIResponseBytes {
 		s.logWarn("github_tool_call",
@@ -591,6 +605,12 @@ func (s *Service) fetchLogBytes(
 		)
 		return nil, ErrUpstream
 	}
+	// As in doJSON: nothing read after the grant ended, not even an error
+	// status or message, reaches the caller.
+	if isAuthEnded(auth) {
+		_ = resp.Body.Close()
+		return nil, credservice.ErrAccessDenied
+	}
 
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		loc := strings.TrimSpace(resp.Header.Get("Location"))
@@ -657,12 +677,15 @@ func (s *Service) fetchLogBytes(
 			return nil, ErrUpstream
 		}
 		defer redirResp.Body.Close()
+		if isAuthEnded(auth) {
+			return nil, credservice.ErrAccessDenied
+		}
 
 		if redirResp.StatusCode != http.StatusOK {
 			return nil, &APIError{StatusCode: redirResp.StatusCode, Message: "failed to fetch log archive"}
 		}
 		data, err := readBounded(redirResp.Body, s.maxCompressedLogBytes, "ci log exceeds compressed size limit")
-		if err != nil && isAuthEnded(auth) {
+		if isAuthEnded(auth) {
 			return nil, credservice.ErrAccessDenied
 		}
 		return data, err
@@ -689,7 +712,7 @@ func (s *Service) fetchLogBytes(
 		"status", resp.StatusCode,
 	)
 	data, err := readBounded(resp.Body, s.maxCompressedLogBytes, "ci log exceeds compressed size limit")
-	if err != nil && isAuthEnded(auth) {
+	if isAuthEnded(auth) {
 		return nil, credservice.ErrAccessDenied
 	}
 	return data, err
