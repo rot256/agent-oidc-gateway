@@ -31,7 +31,20 @@ func WithClock(now func() time.Time) ManagerOption {
 // WithOnUnlock registers a callback invoked once when the gateway transitions
 // from locked to ready (e.g. to notify observers after interactive unlock).
 func WithOnUnlock(fn func(*config.Config)) ManagerOption {
-	return func(o *managerOpts) { o.onUnlock = fn }
+	return func(o *managerOpts) {
+		if fn == nil {
+			return
+		}
+		prev := o.onUnlock
+		if prev == nil {
+			o.onUnlock = fn
+			return
+		}
+		o.onUnlock = func(cfg *config.Config) {
+			prev(cfg)
+			fn(cfg)
+		}
+	}
 }
 
 // WithSweeperInterval overrides the background memory sweeper tick interval.
@@ -324,6 +337,38 @@ func (m *Manager) Authorize(ctx context.Context, sessionKey string, pair grants.
 		return nil, err
 	}
 	return c.Authorize(ctx, sessionKey, pair)
+}
+
+func (m *Manager) IssueSSHCertificate(ctx context.Context, sessionKey, publicKey string) (*SSHCertificateResult, error) {
+	c, err := m.getCore()
+	if err != nil {
+		return nil, err
+	}
+	return c.IssueSSHCertificate(ctx, sessionKey, publicKey)
+}
+
+func (m *Manager) SessionLive(sessionID string) (<-chan struct{}, bool) {
+	c, err := m.getCore()
+	if err != nil {
+		return nil, false
+	}
+	return c.SessionLive(sessionID)
+}
+
+func (m *Manager) AuthorizeSession(ctx context.Context, sessionID string, pair grants.Pair) (*AuthorizationResult, error) {
+	c, err := m.getCore()
+	if err != nil {
+		return nil, err
+	}
+	return c.AuthorizeSession(ctx, sessionID, pair)
+}
+
+func (m *Manager) BoxCredentials(box, account string) (*BoxCredentials, error) {
+	c, err := m.getCore()
+	if err != nil {
+		return nil, err
+	}
+	return c.BoxCredentials(box, account)
 }
 
 func (m *Manager) ApprovePageView(ctx context.Context, requestID string) (*ApprovePageView, error) {

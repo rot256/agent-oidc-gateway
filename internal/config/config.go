@@ -21,6 +21,7 @@ import (
 type Config struct {
 	Instance         string                      `yaml:"instance"`
 	Listen           ListenConfig                `yaml:"listen"`
+	SSH              SSHConfig                   `yaml:"ssh,omitempty"`
 	StatusPage       StatusPageConfig            `yaml:"status_page"`
 	IDP              IDPConfig                   `yaml:"idp"`
 	Unlock           []string                    `yaml:"unlock,omitempty"`
@@ -43,6 +44,15 @@ type ListenConfig struct {
 	Addr string `yaml:"addr"`
 	Cert string `yaml:"cert"`
 	Key  string `yaml:"key"`
+}
+
+// SSHConfig defines the optional direct SSH listener and session CA (§3a).
+// HostKey must be an Ed25519 private key PEM and CAKey must be an SSH CA
+// private key PEM, both decrypted from the SOPS-encrypted config.
+type SSHConfig struct {
+	Addr    string `yaml:"addr"`
+	HostKey string `yaml:"host_key"`
+	CAKey   string `yaml:"ca_key"`
 }
 
 // StatusPageConfig defines the owner-only UI listener (§10b).
@@ -160,8 +170,18 @@ type SigningConfig struct {
 // BoxConfig describes an SSH box reachable through the gateway (§8).
 type BoxConfig struct {
 	Host     string                      `yaml:"host"`
+	Port     int                         `yaml:"port,omitempty"`
 	HostKey  string                      `yaml:"host_key"`
 	Accounts map[string]BoxAccountConfig `yaml:"accounts"`
+}
+
+// DialAddr returns the host:port address for dialing the box.
+func (b BoxConfig) DialAddr() string {
+	host := strings.TrimSpace(b.Host)
+	if b.Port > 0 {
+		return net.JoinHostPort(host, strconv.Itoa(b.Port))
+	}
+	return host
 }
 
 // BoxAccountConfig holds credentials for one account on a box (§8).
@@ -364,6 +384,28 @@ func (c *Config) Validate() error {
 		return errors.New("config: listen.key is required")
 	}
 
+	if strings.TrimSpace(c.SSH.Addr) != "" || strings.TrimSpace(c.SSH.HostKey) != "" || strings.TrimSpace(c.SSH.CAKey) != "" {
+		if err := validateHostPort("ssh.addr", c.SSH.Addr); err != nil {
+			return err
+		}
+		if strings.TrimSpace(c.SSH.HostKey) == "" {
+			return errors.New("config: ssh.host_key is required when ssh is configured")
+		}
+		hostSigner, err := ssh.ParsePrivateKey([]byte(c.SSH.HostKey))
+		if err != nil {
+			return errors.New("config: ssh.host_key is not a valid SSH private key")
+		}
+		if hostSigner.PublicKey().Type() != ssh.KeyAlgoED25519 {
+			return fmt.Errorf("config: ssh.host_key must be an Ed25519 key (got %s)", hostSigner.PublicKey().Type())
+		}
+		if strings.TrimSpace(c.SSH.CAKey) == "" {
+			return errors.New("config: ssh.ca_key is required when ssh is configured")
+		}
+		if _, err := ssh.ParsePrivateKey([]byte(c.SSH.CAKey)); err != nil {
+			return errors.New("config: ssh.ca_key is not a valid SSH private key")
+		}
+	}
+
 	if err := validateHostPort("status_page.addr", c.StatusPage.Addr); err != nil {
 		return err
 	}
@@ -453,7 +495,20 @@ func (c *Config) Validate() error {
 		if strings.TrimSpace(boxName) == "" {
 			return errors.New("config: empty box name")
 		}
-		if err := validateHostPort("boxes."+boxName+".host", box.Host); err != nil {
+		if box.Port != 0 {
+			if box.Port < 1 || box.Port > 65535 {
+				return fmt.Errorf("config: boxes.%s.port must be between 1 and 65535 (got %d)", boxName, box.Port)
+			}
+			host := strings.TrimSpace(box.Host)
+			if host == "" {
+				return fmt.Errorf("config: boxes.%s.host is required", boxName)
+			}
+			if net.ParseIP(host) == nil {
+				if _, _, err := net.SplitHostPort(host); err == nil {
+					return fmt.Errorf("config: boxes.%s.host must not include a port when boxes.%s.port is set", boxName, boxName)
+				}
+			}
+		} else if err := validateHostPort("boxes."+boxName+".host", box.Host); err != nil {
 			return err
 		}
 		if strings.TrimSpace(box.HostKey) == "" {
@@ -590,6 +645,22 @@ func (c *Config) CredentialSummaries() []CredentialSummary {
 			Fingerprint: sshKeyFingerprint(c.Signing.Key),
 		},
 	)
+	if strings.TrimSpace(c.SSH.HostKey) != "" {
+		out = append(out, CredentialSummary{
+			Name:        "ssh_host_key",
+			Type:        "ssh-host-key",
+			LoadedAt:    c.LoadedAt,
+			Fingerprint: sshKeyFingerprint(c.SSH.HostKey),
+		})
+	}
+	if strings.TrimSpace(c.SSH.CAKey) != "" {
+		out = append(out, CredentialSummary{
+			Name:        "ssh_ca_key",
+			Type:        "ssh-ca-key",
+			LoadedAt:    c.LoadedAt,
+			Fingerprint: sshKeyFingerprint(c.SSH.CAKey),
+		})
+	}
 	for boxName, box := range c.Boxes {
 		for acct, acctCfg := range box.Accounts {
 			out = append(out, CredentialSummary{
@@ -642,7 +713,7 @@ func (c *Config) BoxSummaries() []BoxSummary {
 		slices.Sort(accounts)
 		out = append(out, BoxSummary{
 			Name:     name,
-			Host:     box.Host,
+			Host:     box.DialAddr(),
 			Accounts: accounts,
 		})
 	}

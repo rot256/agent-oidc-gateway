@@ -37,6 +37,12 @@ var (
 	ErrTooManyPolls = errors.New("too many concurrent access_status polls")
 	// ErrTooManyPairs indicates a single request_access call exceeded the pair limit.
 	ErrTooManyPairs = errors.New("too many pairs in request")
+	// ErrSSHNotConfigured indicates the gateway has no SSH listener/CA configured.
+	ErrSSHNotConfigured = errors.New("ssh is not configured")
+	// ErrInvalidPublicKey indicates an invalid or unsupported SSH public key.
+	ErrInvalidPublicKey = errors.New("invalid ssh public key")
+	// ErrBoxNotFound indicates the requested SSH box or account is not configured.
+	ErrBoxNotFound = errors.New("box or account not found")
 )
 
 // Service is the credential-service boundary owned by this package (§2).
@@ -64,6 +70,12 @@ type Service interface {
 
 	// Authorize checks whether the session holds a live grant covering pair.
 	Authorize(ctx context.Context, sessionKey string, pair grants.Pair) (*AuthorizationResult, error)
+
+	// Direct SSH session certificates, session liveness, and bastion credentials (§3a, §8).
+	IssueSSHCertificate(ctx context.Context, sessionKey, publicKey string) (*SSHCertificateResult, error)
+	SessionLive(sessionID string) (done <-chan struct{}, ok bool)
+	AuthorizeSession(ctx context.Context, sessionID string, pair grants.Pair) (*AuthorizationResult, error)
+	BoxCredentials(box, account string) (*BoxCredentials, error)
 
 	// Approver operations served on the UI listener (§5.2, §5.6, §5.7, §10b).
 	ApprovePageView(ctx context.Context, requestID string) (*ApprovePageView, error)
@@ -223,10 +235,31 @@ type RefreshAccessResult struct {
 }
 
 // AuthorizationResult confirms a live grant authorized a specific pair.
+// Done is closed immediately when the authorizing grant or its session ends or is revoked.
 type AuthorizationResult struct {
 	SessionID string
 	GrantID   string
 	ExpiresAt time.Time
+	Done      <-chan struct{}
+}
+
+// SSHCertificateResult holds an OpenSSH user certificate bound to a live session (§3a).
+type SSHCertificateResult struct {
+	Certificate string
+	SessionID   string
+	KeyID       string
+	Principal   string
+	ValidAfter  time.Time
+	ValidBefore time.Time
+}
+
+// BoxCredentials holds upstream SSH connection details for a configured box account (§8).
+type BoxCredentials struct {
+	Box        string
+	Account    string
+	Addr       string
+	HostKey    string
+	PrivateKey string
 }
 
 // StatusSnapshot is the non-secret read-only view displayed on the owner status page (§10b).

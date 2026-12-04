@@ -3,7 +3,9 @@ package config
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/pem"
 	"errors"
@@ -884,5 +886,73 @@ func TestIDPConfigValidation(t *testing.T) {
 	unsafeYAML := strings.Replace(publicYAML, "  username_claim_unique: true\n", "", 1)
 	if _, err := ParseStrict([]byte(unsafeYAML)); err == nil || !strings.Contains(err.Error(), "username_claim_unique") {
 		t.Fatalf("expected username_claim_unique error, got %v", err)
+	}
+}
+
+func TestSSHConfigAndBoxPortValidation(t *testing.T) {
+	ghKey, _ := testSSHPrivateKeyPEM(t)
+	signKey, _ := testSSHPrivateKeyPEM(t)
+	hostKey, hostFP := testSSHPrivateKeyPEM(t)
+	caKey, caFP := testSSHPrivateKeyPEM(t)
+
+	indent := func(s string) string {
+		lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+		for i := range lines {
+			lines[i] = "    " + lines[i]
+		}
+		return strings.Join(lines, "\n")
+	}
+
+	base := string(sampleConfigYAML(t, ghKey, signKey))
+	withSSH := base + "\nssh:\n  addr: 127.0.0.1:2222\n  host_key: |\n" + indent(hostKey) + "\n  ca_key: |\n" + indent(caKey) + "\n"
+	withSSH = strings.Replace(withSSH,
+		"    host: box1.example.internal:22\n",
+		"    host: box1.example.internal\n    port: 2222\n",
+		1,
+	)
+
+	cfg, err := ParseStrict([]byte(withSSH))
+	if err != nil {
+		t.Fatalf("ParseStrict with ssh config: %v", err)
+	}
+	if cfg.SSH.Addr != "127.0.0.1:2222" {
+		t.Fatalf("ssh.addr = %q, want 127.0.0.1:2222", cfg.SSH.Addr)
+	}
+	if got := cfg.Boxes["box1"].DialAddr(); got != "box1.example.internal:2222" {
+		t.Fatalf("box1 DialAddr = %q, want box1.example.internal:2222", got)
+	}
+
+	var foundHost, foundCA bool
+	for _, s := range cfg.CredentialSummaries() {
+		if s.Name == "ssh_host_key" && s.Fingerprint == hostFP {
+			foundHost = true
+		}
+		if s.Name == "ssh_ca_key" && s.Fingerprint == caFP {
+			foundCA = true
+		}
+	}
+	if !foundHost || !foundCA {
+		t.Fatalf("expected ssh_host_key and ssh_ca_key fingerprints in CredentialSummaries")
+	}
+
+	// Non-Ed25519 host key must be rejected.
+	ecdsaPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecdsaBlock, err := ssh.MarshalPrivateKey(ecdsaPriv, "ecdsa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecdsaPEM := string(pem.EncodeToMemory(ecdsaBlock))
+	badHostKey := base + "\nssh:\n  addr: 127.0.0.1:2222\n  host_key: |\n" + indent(ecdsaPEM) + "\n  ca_key: |\n" + indent(caKey) + "\n"
+	if _, err := ParseStrict([]byte(badHostKey)); err == nil || !strings.Contains(err.Error(), "Ed25519") {
+		t.Fatalf("expected Ed25519 host key error, got %v", err)
+	}
+
+	// Partial ssh block missing ca_key must be rejected.
+	missingCA := base + "\nssh:\n  addr: 127.0.0.1:2222\n  host_key: |\n" + indent(hostKey) + "\n"
+	if _, err := ParseStrict([]byte(missingCA)); err == nil || !strings.Contains(err.Error(), "ssh.ca_key") {
+		t.Fatalf("expected missing ssh.ca_key error, got %v", err)
 	}
 }

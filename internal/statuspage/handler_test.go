@@ -459,6 +459,18 @@ func (m *mockLockableService) ReleaseAccess(context.Context, string) error {
 func (m *mockLockableService) Authorize(context.Context, string, grants.Pair) (*credservice.AuthorizationResult, error) {
 	return nil, credservice.ErrLocked
 }
+func (m *mockLockableService) IssueSSHCertificate(context.Context, string, string) (*credservice.SSHCertificateResult, error) {
+	return nil, credservice.ErrLocked
+}
+func (m *mockLockableService) SessionLive(string) (<-chan struct{}, bool) {
+	return nil, false
+}
+func (m *mockLockableService) AuthorizeSession(context.Context, string, grants.Pair) (*credservice.AuthorizationResult, error) {
+	return nil, credservice.ErrLocked
+}
+func (m *mockLockableService) BoxCredentials(string, string) (*credservice.BoxCredentials, error) {
+	return nil, credservice.ErrLocked
+}
 func (m *mockLockableService) ApprovePageView(context.Context, string) (*credservice.ApprovePageView, error) {
 	return nil, credservice.ErrLocked
 }

@@ -1253,3 +1253,127 @@ func TestPerSessionPollConcurrencyDoesNotStarveOtherSessions(t *testing.T) {
 	cancel()
 	wg.Wait()
 }
+
+func TestSSHCertificateAndSessionAuthorizationLifecycle(t *testing.T) {
+	_, caPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caBlock, err := ssh.MarshalPrivateKey(caPriv, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	caPEM := string(pem.EncodeToMemory(caBlock))
+
+	userPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userSSHPub, err := ssh.NewPublicKey(userPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userPubLine := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(userSSHPub)))
+
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	// Without ssh.ca_key configured, IssueSSHCertificate returns ErrSSHNotConfigured.
+	mgrNoSSH, err := NewUnlocked(testConfig(), auditlog.New(&bytes.Buffer{}, 20), WithClock(clock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgrNoSSH.Close()
+	r0, err := mgrNoSSH.RequestAccess(context.Background(), RequestAccessInput{
+		Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgrNoSSH.IssueSSHCertificate(context.Background(), r0.SessionKey, userPubLine); !errors.Is(err, ErrSSHNotConfigured) {
+		t.Fatalf("expected ErrSSHNotConfigured, got %v", err)
+	}
+
+	// With ssh.ca_key configured and ACL granting auto-approval for box1:agent,
+	// IssueSSHCertificate issues a valid session-bound cert.
+	cfg := testConfig()
+	cfg.SSH.CAKey = caPEM
+	cfg.Lifetimes.SessionIdle = config.Duration(45 * time.Minute)
+	cfg.Boxes["box1"] = config.BoxConfig{
+		Host:    "box1.example.internal:22",
+		HostKey: "ssh-ed25519 AAAA",
+		Accounts: map[string]config.BoxAccountConfig{
+			"agent": {Key: "box-key"},
+		},
+	}
+	cfg.CredentialGroups["box1-auto"] = []string{"ssh:box1:agent"}
+	cfg.Access["box1-auto"] = &config.AccessEntry{None: true}
+
+	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 20), WithClock(clock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	req, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
+		Pairs: []PairInput{{Permission: "ssh:box1:agent", Target: "box1"}},
+	})
+	if err != nil || !req.GrantedImmediately {
+		t.Fatalf("RequestAccess ssh: res=%+v err=%v", req, err)
+	}
+
+	certRes, err := mgr.IssueSSHCertificate(context.Background(), req.SessionKey, userPubLine)
+	if err != nil {
+		t.Fatalf("IssueSSHCertificate: %v", err)
+	}
+	if certRes.KeyID != req.SessionID || certRes.Principal != req.SessionID {
+		t.Fatalf("cert identity mismatch: keyID=%q principal=%q want %q", certRes.KeyID, certRes.Principal, req.SessionID)
+	}
+	if certRes.ValidBefore.Sub(certRes.ValidAfter) > 45*time.Minute {
+		t.Fatalf("cert validity %s exceeds session idle timeout 45m", certRes.ValidBefore.Sub(certRes.ValidAfter))
+	}
+
+	// Re-signing a certificate as a public key must be rejected.
+	if _, err := mgr.IssueSSHCertificate(context.Background(), req.SessionKey, certRes.Certificate); !errors.Is(err, ErrInvalidPublicKey) {
+		t.Fatalf("expected ErrInvalidPublicKey for nested cert, got %v", err)
+	}
+
+	// AuthorizeSession covers :exec and :sftp from ssh:box1:agent and closes Done on revoke.
+	execPair, _ := grants.ParsePair("ssh:box1:agent:exec", "box1", nil)
+	authExec, err := mgr.AuthorizeSession(context.Background(), req.SessionID, execPair)
+	if err != nil {
+		t.Fatalf("AuthorizeSession exec: %v", err)
+	}
+	sftpPair, _ := grants.ParsePair("ssh:box1:agent:sftp", "box1", nil)
+	if _, err := mgr.AuthorizeSession(context.Background(), req.SessionID, sftpPair); err != nil {
+		t.Fatalf("AuthorizeSession sftp: %v", err)
+	}
+
+	if err := mgr.RevokeGrant(context.Background(), req.SessionID, authExec.GrantID, "approver-1", nil); err != nil {
+		t.Fatalf("RevokeGrant: %v", err)
+	}
+	select {
+	case <-authExec.Done:
+	default:
+		t.Fatalf("expected authExec.Done channel to close on RevokeGrant")
+	}
+
+	sessDone, live := mgr.SessionLive(req.SessionID)
+	if !live {
+		t.Fatalf("expected session to remain live until revoked or idle")
+	}
+	if err := mgr.RevokeSession(context.Background(), req.SessionID, "approver-1", nil); err != nil {
+		t.Fatalf("RevokeSession: %v", err)
+	}
+	select {
+	case <-sessDone:
+	default:
+		t.Fatalf("expected session Done channel to close on RevokeSession")
+	}
+	if _, live := mgr.SessionLive(req.SessionID); live {
+		t.Fatalf("expected revoked session to report not live")
+	}
+	if _, err := mgr.IssueSSHCertificate(context.Background(), req.SessionKey, userPubLine); !errors.Is(err, ErrInvalidSession) {
+		t.Fatalf("expected ErrInvalidSession for revoked session, got %v", err)
+	}
+}

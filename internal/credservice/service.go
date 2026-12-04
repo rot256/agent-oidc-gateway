@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
@@ -28,6 +31,7 @@ const (
 	maxPairsPerRequest          = 128
 	autoRefreshLeeway           = 2 * time.Minute
 	maxPollsPerSession          = 2
+	maxSSHPublicKeyBytes        = 16 << 10
 )
 
 type memoryCore struct {
@@ -37,6 +41,7 @@ type memoryCore struct {
 	now             func() time.Time
 	sweeperInterval time.Duration
 	terminalGrace   time.Duration
+	sshCASigner     ssh.Signer
 
 	baseCtx    context.Context
 	cancelBase context.CancelFunc
@@ -55,6 +60,8 @@ type sessionState struct {
 	createdAt   time.Time
 	lastUsedAt  time.Time
 	activePolls int
+	ctx         context.Context
+	cancel      context.CancelFunc
 	grants      map[string]*grantState
 	grantOrder  []string
 	grantIndex  map[string][]*grantState // O(1) lookup by pairIndexKey
@@ -106,6 +113,10 @@ type grantState struct {
 
 	// Background lease renewal timer for 3d/7d grants.
 	leaseTimer *time.Timer
+
+	// Cancellation context closed when this grant or its session ends/revokes (§5.4).
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 type pendingRequest struct {
@@ -139,6 +150,12 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.T
 		terminalGrace = defaultTerminalRequestGrace
 	}
 	baseCtx, cancel := context.WithCancel(context.Background())
+	var sshCASigner ssh.Signer
+	if strings.TrimSpace(cfg.SSH.CAKey) != "" {
+		if signer, err := ssh.ParsePrivateKey([]byte(cfg.SSH.CAKey)); err == nil {
+			sshCASigner = signer
+		}
+	}
 	c := &memoryCore{
 		cfg:             cfg,
 		catalog:         buildCatalog(cfg),
@@ -146,6 +163,7 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.T
 		now:             nowFn,
 		sweeperInterval: sweeperInterval,
 		terminalGrace:   terminalGrace,
+		sshCASigner:     sshCASigner,
 		baseCtx:         baseCtx,
 		cancelBase:      cancel,
 		sessionsByHash:  make(map[[32]byte]*sessionState),
@@ -211,6 +229,9 @@ func (c *memoryCore) close() error {
 	for _, s := range c.sessionsByID {
 		c.cancelSessionPendingLocked(s, "gateway shutdown")
 		c.dropSessionTokensLocked(s)
+		if s.cancel != nil {
+			s.cancel()
+		}
 	}
 	c.mu.Unlock()
 
@@ -455,6 +476,9 @@ func (c *memoryCore) refreshGrantLocked(g *grantState, now time.Time) error {
 func (c *memoryCore) revokeGrantLocked(g *grantState) {
 	c.stopGrantTimersLocked(g)
 	g.revoked = true
+	if g.cancel != nil {
+		g.cancel()
+	}
 	if s, ok := c.sessionsByID[g.sessionID]; ok {
 		c.unindexGrantLocked(s, g)
 		delete(s.grants, g.id)
@@ -490,6 +514,19 @@ func pairIndexKey(p grants.Pair) string {
 func repoWideIndexKey(p grants.Pair) (string, bool) {
 	if p.Target.Kind == grants.TargetRepoBranch || p.Target.Kind == grants.TargetRepoPR {
 		return p.Permission + "\x00" + p.Target.Owner + "/" + p.Target.Repo, true
+	}
+	return "", false
+}
+
+func sshWideIndexKey(p grants.Pair) (string, bool) {
+	if p.Target.Kind != grants.TargetBox || !strings.HasPrefix(p.Permission, "ssh:") {
+		return "", false
+	}
+	if base, ok := strings.CutSuffix(p.Permission, ":exec"); ok && strings.Count(base, ":") == 2 {
+		return base + "\x00" + p.Target.String(), true
+	}
+	if base, ok := strings.CutSuffix(p.Permission, ":sftp"); ok && strings.Count(base, ":") == 2 {
+		return base + "\x00" + p.Target.String(), true
 	}
 	return "", false
 }
@@ -553,6 +590,9 @@ func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
 		c.stopGrantTimersLocked(g)
 		c.unindexGrantLocked(s, g)
 		g.revoked = true
+		if g.cancel != nil {
+			g.cancel()
+		}
 		delete(s.grants, gid)
 		c.log.Info("grant_expired", "session", s.id, "grant", g.id)
 	}
@@ -571,6 +611,9 @@ func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
 	// Session has expired.
 	c.cancelSessionPendingLocked(s, "session expired")
 	c.dropSessionTokensLocked(s)
+	if s.cancel != nil {
+		s.cancel()
+	}
 	delete(c.sessionsByHash, s.keyHash)
 	delete(c.sessionsByID, s.id)
 	c.log.Info("session_expired", "session", s.id)
@@ -658,6 +701,9 @@ func (c *memoryCore) findCoveringGrantLocked(s *sessionState, reqPair grants.Pai
 	if wideKey, ok := repoWideIndexKey(reqPair); ok {
 		checkCandidates(s.grantIndex[wideKey])
 	}
+	if wideKey, ok := sshWideIndexKey(reqPair); ok {
+		checkCandidates(s.grantIndex[wideKey])
+	}
 	return best
 }
 
@@ -668,6 +714,13 @@ func (c *memoryCore) findLiveGrantForPairLocked(s *sessionState, pair grants.Pai
 		}
 	}
 	if wideKey, ok := repoWideIndexKey(pair); ok {
+		for _, g := range s.grantIndex[wideKey] {
+			if c.isGrantLiveLocked(g, now) {
+				return g
+			}
+		}
+	}
+	if wideKey, ok := sshWideIndexKey(pair); ok {
 		for _, g := range s.grantIndex[wideKey] {
 			if c.isGrantLiveLocked(g, now) {
 				return g
@@ -691,6 +744,9 @@ func (c *memoryCore) dropSessionTokensLocked(s *sessionState) {
 	for _, g := range s.grants {
 		c.stopGrantTimersLocked(g)
 		g.revoked = true
+		if g.cancel != nil {
+			g.cancel()
+		}
 	}
 	s.grants = make(map[string]*grantState)
 	s.grantOrder = nil
@@ -836,11 +892,14 @@ func (c *memoryCore) RequestAccess(_ context.Context, req RequestAccessInput) (*
 		if err != nil {
 			return nil, err
 		}
+		sCtx, sCancel := context.WithCancel(c.baseCtx)
 		s = &sessionState{
 			id:         sid,
 			keyHash:    keyHash,
 			createdAt:  now,
 			lastUsedAt: now,
+			ctx:        sCtx,
+			cancel:     sCancel,
 			grants:     make(map[string]*grantState),
 			grantIndex: make(map[string][]*grantState),
 			pending:    make(map[string]*pendingRequest),
@@ -940,6 +999,7 @@ func (c *memoryCore) RequestAccess(_ context.Context, req RequestAccessInput) (*
 			} else {
 				autoRefresh = false
 			}
+			gCtx, gCancel := context.WithCancel(s.ctx)
 			g := &grantState{
 				id:               gid,
 				sessionID:        s.id,
@@ -953,6 +1013,8 @@ func (c *memoryCore) RequestAccess(_ context.Context, req RequestAccessInput) (*
 				refreshable:      bucket.spec.refresh,
 				refreshWindowEnd: refreshWindowEnd,
 				autoApproved:     true,
+				ctx:              gCtx,
+				cancel:           gCancel,
 			}
 			s.grants[gid] = g
 			s.grantOrder = append(s.grantOrder, gid)
@@ -1192,6 +1254,7 @@ func (c *memoryCore) ApproveRequest(_ context.Context, requestID, actorSub strin
 			refreshWindowEnd = expiresAt.Add(c.cfg.Lifetimes.RefreshWindow.Std())
 		}
 
+		gCtx, gCancel := context.WithCancel(s.ctx)
 		g := &grantState{
 			id:               grantID,
 			sessionID:        pr.sessionID,
@@ -1205,6 +1268,8 @@ func (c *memoryCore) ApproveRequest(_ context.Context, requestID, actorSub strin
 			leaseEnd:         leaseEnd,
 			refreshable:      bucket.spec.refresh,
 			refreshWindowEnd: refreshWindowEnd,
+			ctx:              gCtx,
+			cancel:           gCancel,
 		}
 		s.grants[grantID] = g
 		s.grantOrder = append(s.grantOrder, grantID)
@@ -1415,6 +1480,25 @@ func (c *memoryCore) Authorize(_ context.Context, sessionKey string, pair grants
 	if err != nil {
 		return nil, err
 	}
+	return c.authorizeSessionLocked(s, pair, now)
+}
+
+func (c *memoryCore) AuthorizeSession(_ context.Context, sessionID string, pair grants.Pair) (*AuthorizationResult, error) {
+	if sessionID == "" {
+		return nil, ErrInvalidSession
+	}
+	now := c.now().UTC()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	s, ok := c.sessionsByID[sessionID]
+	if !ok || !c.pruneSessionLocked(s, now) {
+		return nil, ErrInvalidSession
+	}
+	return c.authorizeSessionLocked(s, pair, now)
+}
+
+func (c *memoryCore) authorizeSessionLocked(s *sessionState, pair grants.Pair, now time.Time) (*AuthorizationResult, error) {
 	s.lastUsedAt = now
 
 	matched := c.findLiveGrantForPairLocked(s, pair, now)
@@ -1455,6 +1539,116 @@ func (c *memoryCore) Authorize(_ context.Context, sessionKey string, pair grants
 		SessionID: matched.sessionID,
 		GrantID:   matched.id,
 		ExpiresAt: matched.expiresAt,
+		Done:      matched.ctx.Done(),
+	}, nil
+}
+
+func (c *memoryCore) SessionLive(sessionID string) (<-chan struct{}, bool) {
+	if sessionID == "" {
+		return nil, false
+	}
+	now := c.now().UTC()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s, ok := c.sessionsByID[sessionID]
+	if !ok || !c.pruneSessionLocked(s, now) {
+		return nil, false
+	}
+	return s.ctx.Done(), true
+}
+
+func (c *memoryCore) IssueSSHCertificate(_ context.Context, sessionKey, publicKey string) (*SSHCertificateResult, error) {
+	if c.sshCASigner == nil {
+		return nil, ErrSSHNotConfigured
+	}
+	trimmed := strings.TrimSpace(publicKey)
+	if trimmed == "" || len(trimmed) > maxSSHPublicKeyBytes {
+		return nil, ErrInvalidPublicKey
+	}
+	pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(trimmed))
+	if err != nil {
+		return nil, ErrInvalidPublicKey
+	}
+	if _, isCert := pub.(*ssh.Certificate); isCert {
+		return nil, fmt.Errorf("%w: certificates cannot be re-signed", ErrInvalidPublicKey)
+	}
+	if pub.Type() == ssh.KeyAlgoDSA {
+		return nil, fmt.Errorf("%w: unsupported key type", ErrInvalidPublicKey)
+	}
+
+	now := c.now().UTC()
+	c.mu.Lock()
+	s, err := c.lookupSessionLocked(sessionKey, now)
+	if err != nil {
+		c.mu.Unlock()
+		return nil, err
+	}
+	s.lastUsedAt = now
+	sessionID := s.id
+	c.mu.Unlock()
+
+	idleLimit := c.cfg.Lifetimes.SessionIdle.Std()
+	if idleLimit <= 0 {
+		idleLimit = 60 * time.Minute
+	}
+	validAfter := now.Truncate(time.Second)
+	validBefore := now.Add(idleLimit).Truncate(time.Second)
+	if !validBefore.After(validAfter) {
+		validBefore = validAfter.Add(time.Second)
+	}
+
+	var serialBuf [8]byte
+	if _, err := rand.Read(serialBuf[:]); err != nil {
+		return nil, fmt.Errorf("generate ssh cert serial: %w", err)
+	}
+	serial := binary.BigEndian.Uint64(serialBuf[:])
+
+	cert := &ssh.Certificate{
+		Key:             pub,
+		Serial:          serial,
+		CertType:        ssh.UserCert,
+		KeyId:           sessionID,
+		ValidPrincipals: []string{sessionID},
+		ValidAfter:      uint64(validAfter.Unix()),
+		ValidBefore:     uint64(validBefore.Unix()),
+		// Explicitly empty extensions: no pty, no port/agent/X11 forwarding, no user-rc.
+		Permissions: ssh.Permissions{},
+	}
+	if err := cert.SignCert(rand.Reader, c.sshCASigner); err != nil {
+		return nil, fmt.Errorf("sign ssh certificate: %w", err)
+	}
+
+	certStr := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(cert)))
+	c.log.Info("ssh_certificate_issued",
+		"session", sessionID,
+		"serial", serial,
+		"valid_before", validBefore.Format(time.RFC3339),
+	)
+	return &SSHCertificateResult{
+		Certificate: certStr,
+		SessionID:   sessionID,
+		KeyID:       sessionID,
+		Principal:   sessionID,
+		ValidAfter:  validAfter,
+		ValidBefore: validBefore,
+	}, nil
+}
+
+func (c *memoryCore) BoxCredentials(box, account string) (*BoxCredentials, error) {
+	boxCfg, ok := c.cfg.Boxes[box]
+	if !ok {
+		return nil, ErrBoxNotFound
+	}
+	acctCfg, ok := boxCfg.Accounts[account]
+	if !ok {
+		return nil, ErrBoxNotFound
+	}
+	return &BoxCredentials{
+		Box:        box,
+		Account:    account,
+		Addr:       boxCfg.DialAddr(),
+		HostKey:    boxCfg.HostKey,
+		PrivateKey: acctCfg.Key,
 	}, nil
 }
 
@@ -1496,6 +1690,9 @@ func (c *memoryCore) RevokeSession(_ context.Context, sessionID, actorUsername s
 	}
 	c.cancelSessionPendingLocked(s, "session revoked")
 	c.dropSessionTokensLocked(s)
+	if s.cancel != nil {
+		s.cancel()
+	}
 	delete(c.sessionsByHash, s.keyHash)
 	delete(c.sessionsByID, sessionID)
 	c.mu.Unlock()
@@ -1514,6 +1711,9 @@ func (c *memoryCore) RevokeAll(_ context.Context, actorUsername string, actorGro
 	for sid, s := range c.sessionsByID {
 		c.cancelSessionPendingLocked(s, "all sessions revoked")
 		c.dropSessionTokensLocked(s)
+		if s.cancel != nil {
+			s.cancel()
+		}
 		delete(c.sessionsByHash, s.keyHash)
 		delete(c.sessionsByID, sid)
 	}

@@ -217,6 +217,9 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 		if err != nil {
 			return Pair{}, err
 		}
+		if rawTarget == "" {
+			rawTarget = box
+		}
 		target, err := ParseBoxTarget(rawTarget, cat)
 		if err != nil {
 			return Pair{}, fmt.Errorf("permission %q: %w", permission, err)
@@ -238,6 +241,16 @@ var (
 	reSecret   = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 	rePRNumber = regexp.MustCompile(`^[1-9][0-9]{0,9}$`)
 )
+
+// ValidBoxName reports whether s is a valid configured box identifier.
+func ValidBoxName(s string) bool {
+	return reBox.MatchString(s)
+}
+
+// ValidAccountName reports whether s is a valid SSH box account identifier.
+func ValidAccountName(s string) bool {
+	return reAccount.MatchString(s)
+}
 
 func parseSSHPermission(perm string, cat *Catalog) (box, account, mode string, err error) {
 	parts := strings.Split(perm, ":")
@@ -472,9 +485,15 @@ func CanonicalHTTPSOrigin(raw string) (string, error) {
 
 // Covers reports whether held pair `held` covers requested pair `req`.
 // A repo-wide target `owner/name` covers narrowed targets `owner/name@branch`
-// and `owner/name#123` for the exact same permission; all other targets require
-// exact equality.
+// and `owner/name#123` for the exact same permission; `ssh:<box>:<account>`
+// covers its narrowed `:exec` and `:sftp` variants on the same box; all other
+// targets require exact equality.
 func Covers(held, req Pair) bool {
+	if held.Target == req.Target && held.Target.Kind == TargetBox &&
+		strings.HasPrefix(held.Permission, "ssh:") && strings.Count(held.Permission, ":") == 2 &&
+		(req.Permission == held.Permission+":exec" || req.Permission == held.Permission+":sftp") {
+		return true
+	}
 	if held.Permission != req.Permission {
 		return false
 	}

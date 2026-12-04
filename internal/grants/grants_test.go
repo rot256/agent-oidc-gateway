@@ -162,3 +162,40 @@ func TestTargetRejectsBidiControlFormatAndOversized(t *testing.T) {
 		t.Errorf("valid UTF-8 branch rejected: %v", err)
 	}
 }
+
+func TestSSHPairDefaultTargetAndCovers(t *testing.T) {
+	cat := testCatalog()
+
+	full, err := ParsePair("ssh:box1:agent", "", cat)
+	if err != nil {
+		t.Fatalf("ParsePair ssh with empty target: %v", err)
+	}
+	if full.String() != "ssh:box1:agent box1" {
+		t.Fatalf("got %q, want %q", full.String(), "ssh:box1:agent box1")
+	}
+
+	execPair, err := ParsePair("ssh:box1:agent:exec", "box1", cat)
+	if err != nil {
+		t.Fatalf("ParsePair exec: %v", err)
+	}
+	sftpPair, err := ParsePair("ssh:box1:agent:sftp", "box1", cat)
+	if err != nil {
+		t.Fatalf("ParsePair sftp: %v", err)
+	}
+
+	if !Covers(full, execPair) {
+		t.Errorf("expected ssh:box1:agent to cover ssh:box1:agent:exec")
+	}
+	if !Covers(full, sftpPair) {
+		t.Errorf("expected ssh:box1:agent to cover ssh:box1:agent:sftp")
+	}
+	if Covers(execPair, full) {
+		t.Errorf("exec-only permission must not cover full ssh permission")
+	}
+	if Covers(execPair, sftpPair) {
+		t.Errorf("exec-only permission must not cover sftp permission")
+	}
+	if Covers(sftpPair, execPair) {
+		t.Errorf("sftp-only permission must not cover exec permission")
+	}
+}
