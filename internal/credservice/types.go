@@ -252,6 +252,15 @@ type AccessStatusResult struct {
 	Reason    string
 }
 
+// ApprovePairView describes one pair on `/approve/<request_id>` with the exact
+// lifetime and refresh setting that will be issued for it.
+type ApprovePairView struct {
+	Pair           grants.Pair
+	AccessDuration time.Duration
+	LeaseDuration  time.Duration
+	Refresh        bool
+}
+
 // ApprovePageView holds all non-secret details rendered on `/approve/<request_id>` (§5.2 step 4).
 type ApprovePageView struct {
 	Instance     string
@@ -262,6 +271,7 @@ type ApprovePageView struct {
 	SessionID    string
 	SessionShort string
 	Pairs        []grants.Pair
+	PairViews    []ApprovePairView
 	Lifetime     string
 	Refresh      bool
 	PrivateRead  bool

@@ -1707,3 +1707,128 @@ func TestGroupRemovalAtNextLoginInvalidatesOldUISessionAndGrantRefresh(t *testin
 		t.Fatalf("RefreshAccess after approver group removal = %v, want ErrGrantNotRefreshable", err)
 	}
 }
+
+func TestApprovePageShowsPerPairRealLifetimes(t *testing.T) {
+	uiAuth := &stubUIAuth{sub: "approver-1"}
+	log := auditlog.New(&bytes.Buffer{}, 50)
+	cfg := testStatusConfig()
+	cfg.Lifetimes.Access = config.Duration(48 * time.Hour)
+	noRefresh := false
+	cfg.Secrets = map[string]config.SecretConfig{
+		"openai": {
+			Value:        "sk-test",
+			Destinations: []string{"https://api.openai.com"},
+			Lifetime:     config.Duration(720 * time.Hour),
+			Refresh:      &noRefresh,
+			Inject:       config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
+		},
+	}
+	cfg.CredentialGroups["all-secrets"] = []string{"token:use openai@https://api.openai.com"}
+	cfg.Access["all-secrets"] = &config.AccessEntry{Principals: []string{"user:approver-1"}}
+
+	svc, err := credservice.NewUnlocked(cfg, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	ts := httptest.NewServer(NewHandler(svc, uiAuth, log, "gw1"))
+	defer ts.Close()
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	cookie := signIn(t, client, ts.URL, uiAuth)
+
+	res, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
+		Pairs: []credservice.PairInput{
+			{Permission: "github:write", Target: "acme/infra"},
+			{Permission: "token:use", Target: "https://api.openai.com"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/approve/"+res.RequestID, nil)
+	req.AddCookie(cookie)
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	page := string(bodyBytes)
+
+	if strings.Contains(page, "12 h") {
+		t.Fatalf("approve page must not hard-code 12 h when lifetimes.access=48h:\n%s", page)
+	}
+	if !strings.Contains(page, "2 d · refresh") {
+		t.Fatalf("approve page missing 48h pair label (2 d · refresh):\n%s", page)
+	}
+	if !strings.Contains(page, ">30 d<") {
+		t.Fatalf("approve page missing 720h secret label without refresh (>30 d<):\n%s", page)
+	}
+}
+
+func TestAutoApprovedGrantSelfRevokeHiddenAndForbiddenForPolicyNoneUser(t *testing.T) {
+	uiAuth := &stubUIAuth{sub: "policy:none"}
+	log := auditlog.New(&bytes.Buffer{}, 50)
+	cfg := testStatusConfig()
+	cfg.CredentialGroups["auto-read"] = []string{"github:read acme/infra"}
+	cfg.Access["auto-read"] = &config.AccessEntry{None: true}
+	cfg.Access[config.BuiltinPermSessions] = &config.AccessEntry{Principals: []string{"user:approver-1", "user:policy:none"}}
+
+	svc, err := credservice.NewUnlocked(cfg, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	res, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
+		Pairs: []credservice.PairInput{{Permission: "github:read", Target: "acme/infra"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.GrantedImmediately || res.GrantID == "" {
+		t.Fatalf("expected immediate auto-approved grant, got %+v", res)
+	}
+
+	ts := httptest.NewServer(NewHandler(svc, uiAuth, log, "gw1"))
+	defer ts.Close()
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	cookie := signIn(t, client, ts.URL, uiAuth)
+
+	reqPage, _ := http.NewRequest(http.MethodGet, ts.URL+"/", nil)
+	reqPage.AddCookie(cookie)
+	respPage, err := client.Do(reqPage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pageBytes, _ := io.ReadAll(respPage.Body)
+	respPage.Body.Close()
+	page := string(pageBytes)
+	if respPage.StatusCode != http.StatusOK {
+		t.Fatalf("GET / = %d, want 200", respPage.StatusCode)
+	}
+	if strings.Contains(page, `action="/revoke/grant"`) {
+		t.Fatalf("policy:none user must not see Revoke button for auto-approved grant:\n%s", page)
+	}
+
+	// Obtain a valid session CSRF token from the logout form and attempt POST /revoke/grant.
+	csrf := extractCSRF(t, page)
+	postRev, _ := http.NewRequest(http.MethodPost, ts.URL+"/revoke/grant", strings.NewReader(url.Values{
+		"csrf_token": {csrf},
+		"session_id": {res.SessionID},
+		"grant_id":   {res.GrantID},
+	}.Encode()))
+	postRev.AddCookie(cookie)
+	postRev.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	postRev.Header.Set("Origin", ts.URL)
+	respRev, err := client.Do(postRev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respRev.Body.Close()
+	if respRev.StatusCode != http.StatusForbidden {
+		t.Fatalf("POST /revoke/grant by policy:none = %d, want 403", respRev.StatusCode)
+	}
+}

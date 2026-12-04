@@ -218,7 +218,7 @@ const sessionsPageHTML = `<!DOCTYPE html>
           <div class="grant">
             <span class="gname">Grant {{add1 $idx}}</span>
             <span class="gmeta">approved <b>{{fmtHM $g.ApprovedAt}}</b> · last used <b>{{fmtHM $g.LastUsedAt}}</b> · expires <b>{{fmtGrantEnd $g}}</b>{{- if and $g.Refreshable (not $g.RefreshWindowEnd.IsZero)}} · refresh until <b>{{fmtDateHM $g.RefreshWindowEnd $g.ApprovedAt}}</b>{{- end}}</span>
-            {{- if or $.CanRevokeAll (and (ne $g.ApprovedBy "") (eq $g.ApprovedBy $.CurrentUser))}}
+            {{- if or $.CanRevokeAll (and (not $g.AutoApproved) (ne $g.ApprovedBy "") (eq $g.ApprovedBy $.CurrentUser))}}
             <form class="inline-form sp" method="POST" action="/revoke/grant">
               <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
               <input type="hidden" name="session_id" value="{{$s.ID}}">

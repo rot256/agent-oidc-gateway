@@ -1135,12 +1135,21 @@ func (h *Handler) renderApprove(w http.ResponseWriter, r *http.Request, sess *ui
 	}
 
 	groups := h.sessionGroups(sess)
-	lifeLabel := formatLifetimeLabel(view.Lifetime, view.Refresh)
-	rows := make([]approveRow, 0, len(view.Pairs))
+	pairViews := view.PairViews
+	if len(pairViews) != len(view.Pairs) {
+		pairViews = make([]credservice.ApprovePairView, len(view.Pairs))
+		for i, p := range view.Pairs {
+			pairViews[i] = credservice.ApprovePairView{
+				Pair:    p,
+				Refresh: view.Refresh,
+			}
+		}
+	}
+	rows := make([]approveRow, 0, len(pairViews))
 	allAllowed := true
-	for _, p := range view.Pairs {
-		row := pairToApproveRow(p, lifeLabel)
-		if !h.svc.CanApprovePair(sess.sub, groups, p) {
+	for _, pv := range pairViews {
+		row := pairToApproveRow(pv.Pair, formatPairLifetime(pv, view.Lifetime))
+		if !h.svc.CanApprovePair(sess.sub, groups, pv.Pair) {
 			row.Lack = true
 			row.Lifetime = "not allowed"
 			allAllowed = false
@@ -1351,19 +1360,37 @@ func filterLogForUI(entries []auditlog.Entry) []auditlog.Entry {
 	return out
 }
 
-func formatLifetimeLabel(lifetime string, refresh bool) string {
-	base := "12 h"
-	switch lifetime {
-	case "", "default":
-		base = "12 h"
-	case "3d":
-		base = "3 d"
-	case "7d":
-		base = "7 d"
-	default:
-		base = lifetime
+func formatLifetimeDuration(d time.Duration) string {
+	if d <= 0 {
+		return "0 s"
 	}
-	if refresh {
+	if d%(24*time.Hour) == 0 {
+		return fmt.Sprintf("%d d", int(d/(24*time.Hour)))
+	}
+	if d%time.Hour == 0 {
+		return fmt.Sprintf("%d h", int(d/time.Hour))
+	}
+	if d%time.Minute == 0 {
+		if d > time.Hour {
+			return fmt.Sprintf("%d h %d min", int(d/time.Hour), int((d%time.Hour)/time.Minute))
+		}
+		return fmt.Sprintf("%d min", int(d/time.Minute))
+	}
+	return d.String()
+}
+
+func formatPairLifetime(pv credservice.ApprovePairView, fallback string) string {
+	dur := pv.AccessDuration
+	if pv.LeaseDuration > dur {
+		dur = pv.LeaseDuration
+	}
+	var base string
+	if dur > 0 {
+		base = formatLifetimeDuration(dur)
+	} else {
+		base = fallback
+	}
+	if pv.Refresh {
 		return base + " · refresh"
 	}
 	return base

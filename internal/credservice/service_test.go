@@ -1500,3 +1500,89 @@ func TestRefreshRecheckUsesLatestRecordedLoginGroups(t *testing.T) {
 		t.Fatalf("Authorize after policy revocation = %v, want ErrAccessDenied", err)
 	}
 }
+
+func TestApprovePageViewReportsPerPairLifetimes(t *testing.T) {
+	cfg := testConfig()
+	cfg.Lifetimes.Access = config.Duration(48 * time.Hour)
+	sec := cfg.Secrets["openai"]
+	sec.Lifetime = config.Duration(720 * time.Hour)
+	noRefresh := false
+	sec.Refresh = &noRefresh
+	cfg.Secrets["openai"] = sec
+
+	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	ctx := context.Background()
+	res, err := mgr.RequestAccess(ctx, RequestAccessInput{Pairs: []PairInput{
+		{Permission: "github:read", Target: "acme/infra"},
+		{Permission: "token:use", Target: "https://api.openai.com"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	view, err := mgr.ApprovePageView(ctx, res.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.PairViews) != 2 {
+		t.Fatalf("PairViews len = %d, want 2", len(view.PairViews))
+	}
+	if view.PairViews[0].AccessDuration != 48*time.Hour || !view.PairViews[0].Refresh {
+		t.Fatalf("pair 0 = %+v, want 48h refresh=true", view.PairViews[0])
+	}
+	if view.PairViews[1].AccessDuration != 720*time.Hour || view.PairViews[1].Refresh {
+		t.Fatalf("pair 1 = %+v, want 720h refresh=false", view.PairViews[1])
+	}
+
+	if _, err := mgr.ApproveRequest(ctx, res.RequestID, "approver-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	// ApprovePageView is re-rendered immediately after approval and must still report per-pair durations.
+	after, err := mgr.ApprovePageView(ctx, res.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after.PairViews) != 2 || after.PairViews[1].AccessDuration != 720*time.Hour || after.PairViews[1].Refresh {
+		t.Fatalf("post-approval PairViews = %+v, want preserved per-pair specs", after.PairViews)
+	}
+}
+
+func TestAutoApprovedGrantCannotBeSelfRevokedByPolicyNoneUser(t *testing.T) {
+	cfg := testConfig()
+	cfg.CredentialGroups["auto-read"] = []string{"github:read acme/infra"}
+	cfg.Access["auto-read"] = &config.AccessEntry{None: true}
+	cfg.Access[config.BuiltinPermSessions] = &config.AccessEntry{Principals: []string{"user:approver-1", "user:policy:none"}}
+
+	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	ctx := context.Background()
+	res, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.GrantedImmediately || res.GrantID == "" {
+		t.Fatalf("expected immediate auto-approved grant, got %+v", res)
+	}
+
+	// A user whose username is literally "policy:none" without gateway:revoke
+	// must NOT be allowed to self-revoke an auto-approved grant.
+	if err := mgr.RevokeGrant(ctx, res.SessionID, res.GrantID, "policy:none", nil); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("RevokeGrant by policy:none = %v, want ErrNotAuthorized", err)
+	}
+
+	// An operator with gateway:revoke can still revoke it.
+	if err := mgr.RevokeGrant(ctx, res.SessionID, res.GrantID, "approver-1", nil); err != nil {
+		t.Fatalf("RevokeGrant by admin = %v, want nil", err)
+	}
+}

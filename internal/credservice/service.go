@@ -646,7 +646,6 @@ func (c *memoryCore) markPendingTerminalLocked(pr *pendingRequest, state Request
 		pr.state = state
 		pr.reason = reason
 		pr.terminalAt = now
-		pr.pairSpecs = nil
 		if state != RequestApproved {
 			pr.approvedTokenPairs = nil
 		}
@@ -1349,6 +1348,41 @@ func (c *memoryCore) ApprovePageView(_ context.Context, requestID string) (*Appr
 	}
 	c.expirePendingIfDueLocked(pr, now)
 
+	pairViews := make([]ApprovePairView, 0, len(pr.pairs))
+	if len(pr.pairSpecs) == len(pr.pairs) {
+		for _, ps := range pr.pairSpecs {
+			var leaseDur time.Duration
+			switch ps.spec.scopeLifetime {
+			case "3d":
+				leaseDur = 72 * time.Hour
+			case "7d":
+				leaseDur = 168 * time.Hour
+			}
+			pairViews = append(pairViews, ApprovePairView{
+				Pair:           ps.pair,
+				AccessDuration: ps.spec.accessDur,
+				LeaseDuration:  leaseDur,
+				Refresh:        ps.spec.refresh,
+			})
+		}
+	} else {
+		var leaseDur time.Duration
+		switch pr.lifetime {
+		case "3d":
+			leaseDur = 72 * time.Hour
+		case "7d":
+			leaseDur = 168 * time.Hour
+		}
+		for _, p := range pr.pairs {
+			pairViews = append(pairViews, ApprovePairView{
+				Pair:           p,
+				AccessDuration: c.cfg.Lifetimes.Access.Std(),
+				LeaseDuration:  leaseDur,
+				Refresh:        pr.refresh,
+			})
+		}
+	}
+
 	return &ApprovePageView{
 		Instance:     c.cfg.Instance,
 		RequestID:    pr.id,
@@ -1358,6 +1392,7 @@ func (c *memoryCore) ApprovePageView(_ context.Context, requestID string) (*Appr
 		SessionID:    pr.sessionID,
 		SessionShort: shortID(pr.sessionID),
 		Pairs:        append([]grants.Pair(nil), pr.pairs...),
+		PairViews:    pairViews,
 		Lifetime:     pr.lifetime,
 		Refresh:      pr.refresh,
 		PrivateRead:  pr.privateRead,
@@ -2036,7 +2071,7 @@ func (c *memoryCore) RevokeGrant(ctx context.Context, sessionID, grantID, actorU
 		c.mu.Unlock()
 		return ErrGrantNotFound
 	}
-	allowed := c.canRevokeAll(actorUsername, effectiveGroups) || (g.approvedBy != "" && g.approvedBy == actorUsername)
+	allowed := c.canRevokeAll(actorUsername, effectiveGroups) || (!g.autoApproved && g.approvedBy != "" && g.approvedBy == actorUsername)
 	if !allowed {
 		c.mu.Unlock()
 		c.log.Warn("grant_revoke_denied", "session", sessionID, "grant", grantID, "actor", actorUsername)
