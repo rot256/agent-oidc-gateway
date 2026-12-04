@@ -66,16 +66,41 @@ type loginCookiePayload struct {
 	ExpiresUnix  int64  `json:"e"`
 }
 
+// HandlerOption configures optional Handler behavior.
+type HandlerOption func(*Handler)
+
+// WithBaseURL configures the canonical base URL (scheme://host[:port]) used to
+// validate request Origin headers and build OIDC redirect_uri values instead of
+// trusting the incoming Host header.
+func WithBaseURL(rawURL string) HandlerOption {
+	return func(h *Handler) {
+		rawURL = strings.TrimRight(strings.TrimSpace(rawURL), "/")
+		if rawURL == "" {
+			return
+		}
+		u, err := url.Parse(rawURL)
+		if err != nil || u.Scheme == "" || u.Host == "" {
+			return
+		}
+		h.baseOrigin = strings.ToLower(u.Scheme) + "://" + u.Host
+		h.baseURL = rawURL
+		h.baseHost = u.Host
+	}
+}
+
 // Handler serves the owner/approver listener: OIDC UI login (/login,
 // /login/callback, /logout), unlock form while locked (only when an interactive
 // unlock key is configured), Sessions (/), Log (/log), Approve (/approve/<id>),
 // and POST revokes once unlocked (§5.2, §5.6, §6a, §10b, §12a).
 type Handler struct {
-	svc      credservice.Service
-	auth     UIAuthClient
-	log      *auditlog.Logger
-	instance string
-	now      func() time.Time
+	svc        credservice.Service
+	auth       UIAuthClient
+	log        *auditlog.Logger
+	instance   string
+	baseOrigin string
+	baseURL    string
+	baseHost   string
+	now        func() time.Time
 
 	loginTmpl    *template.Template
 	unlockTmpl   *template.Template
@@ -92,7 +117,7 @@ type Handler struct {
 
 // NewHandler constructs the owner status/approval HTTP handler requiring
 // OIDC UI login via auth (§5.6, §10b).
-func NewHandler(svc credservice.Service, auth UIAuthClient, log *auditlog.Logger, instance string) *Handler {
+func NewHandler(svc credservice.Service, auth UIAuthClient, log *auditlog.Logger, instance string, opts ...HandlerOption) *Handler {
 	funcMap := template.FuncMap{
 		"add1": func(i int) int { return i + 1 },
 		"fmtHM": func(t time.Time) string {
@@ -174,7 +199,7 @@ func NewHandler(svc credservice.Service, auth UIAuthClient, log *auditlog.Logger
 		panic("statuspage: cipher.NewGCM failed: " + err.Error())
 	}
 
-	return &Handler{
+	h := &Handler{
 		svc:                 svc,
 		auth:                auth,
 		log:                 log,
@@ -189,6 +214,12 @@ func NewHandler(svc credservice.Service, auth UIAuthClient, log *auditlog.Logger
 		sessions:            make(map[[32]byte]*uiSession),
 		consumedLoginStates: make(map[[32]byte]time.Time),
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(h)
+		}
+	}
+	return h
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -345,7 +376,10 @@ func setSecurityHeaders(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-store")
 }
 
-func expectedOrigin(r *http.Request) string {
+func (h *Handler) expectedOrigin(r *http.Request) string {
+	if h.baseOrigin != "" {
+		return h.baseOrigin
+	}
 	scheme := "https"
 	if r.TLS == nil {
 		scheme = "http"
@@ -353,9 +387,23 @@ func expectedOrigin(r *http.Request) string {
 	return scheme + "://" + r.Host
 }
 
+func (h *Handler) callbackURL(r *http.Request) string {
+	if h.baseURL != "" {
+		return h.baseURL + "/login/callback"
+	}
+	return h.expectedOrigin(r) + "/login/callback"
+}
+
+func (h *Handler) displayHost(r *http.Request) string {
+	if h.baseHost != "" {
+		return h.baseHost
+	}
+	return r.Host
+}
+
 func (h *Handler) verifyOrigin(r *http.Request) bool {
 	origin := r.Header.Get("Origin")
-	return origin != "" && origin == expectedOrigin(r)
+	return origin != "" && origin == h.expectedOrigin(r)
 }
 
 func randomToken() (string, error) {
@@ -685,7 +733,7 @@ func (h *Handler) renderLogin(w http.ResponseWriter, r *http.Request, status int
 	}
 	var buf bytes.Buffer
 	if err := h.loginTmpl.Execute(&buf, loginViewData{
-		Host:      r.Host,
+		Host:      h.displayHost(r),
 		Instance:  h.instance,
 		Locked:    h.svc.IsLocked(),
 		CSRFToken: tok,
@@ -765,7 +813,7 @@ func (h *Handler) handleStartLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	redirectURI := expectedOrigin(r) + "/login/callback"
+	redirectURI := h.callbackURL(r)
 	nextPath := h.sanitizeNextPath(r.PostForm.Get("next"))
 	now := h.now().UTC()
 	exp := now.Add(loginStateTTL)
@@ -976,7 +1024,7 @@ func (h *Handler) renderUnlock(w http.ResponseWriter, r *http.Request, sess *uiS
 
 	var buf bytes.Buffer
 	if err := h.unlockTmpl.Execute(&buf, unlockViewData{
-		Host:           r.Host,
+		Host:           h.displayHost(r),
 		CSRFToken:      tok,
 		Error:          errMsg,
 		Plan:           plan,
@@ -1159,7 +1207,7 @@ func (h *Handler) renderApprove(w http.ResponseWriter, r *http.Request, sess *ui
 
 	var buf bytes.Buffer
 	if err := h.approveTmpl.Execute(&buf, approveViewData{
-		Host:       r.Host,
+		Host:       h.displayHost(r),
 		CSRFToken:  tok,
 		Error:      errMsg,
 		View:       view,
@@ -1200,7 +1248,7 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 
 	var buf bytes.Buffer
 	if err := h.sessionsTmpl.Execute(&buf, sessionsViewData{
-		Host:         r.Host,
+		Host:         h.displayHost(r),
 		CSRFToken:    tok,
 		Snapshot:     snap,
 		CanRevokeAll: h.svc.CanRevokeAll(sess.sub, h.sessionGroups(sess)),
@@ -1243,7 +1291,7 @@ func (h *Handler) renderLog(w http.ResponseWriter, r *http.Request, sess *uiSess
 	}
 	var buf bytes.Buffer
 	if err := h.logTmpl.Execute(&buf, logViewData{
-		Host:      r.Host,
+		Host:      h.displayHost(r),
 		Instance:  snap.Instance,
 		CSRFToken: tok,
 		Logs:      logs,
@@ -1318,32 +1366,86 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 	_, _ = w.Write([]byte("revoked\n"))
 }
 
+// uiAllowedLogEvents is the explicit allowlist of audit event names shown on
+// `/log`. Pending-request events (such as request_created, request_declined,
+// request_expired, approval_denied, approval_decline_denied) and any unlisted
+// events are dropped so `/log` never acts as a pending-request discovery
+// channel (§5.2, §10b).
+var uiAllowedLogEvents = map[string]struct{}{
+	"access_released":               {},
+	"agent_cert_reload_failed":      {},
+	"agent_cert_reloaded":           {},
+	"agent_listener_started":        {},
+	"all_revoke_denied":             {},
+	"all_revoked":                   {},
+	"commit_signed":                 {},
+	"gateway_locked":                {},
+	"gateway_shutting_down":         {},
+	"gateway_unlocked":              {},
+	"git_hook_rejected":             {},
+	"git_op":                        {},
+	"git_upstream_channel_failed":   {},
+	"git_upstream_dial_failed":      {},
+	"git_upstream_exec_rejected":    {},
+	"git_upstream_op_rejected":      {},
+	"git_upstream_push_failed":      {},
+	"github_tool_call":              {},
+	"github_tool_denied":            {},
+	"grant_approved":                {},
+	"grant_auto_approved":           {},
+	"grant_expired":                 {},
+	"grant_refreshed":               {},
+	"grant_revoke_denied":           {},
+	"grant_revoked":                 {},
+	"grant_revoked_policy_change":   {},
+	"mcp_client_auth_failed":        {},
+	"mcp_handler_panic":             {},
+	"session_created":               {},
+	"session_expired":               {},
+	"session_revoke_denied":         {},
+	"session_revoked":               {},
+	"ssh_auth_rejected":             {},
+	"ssh_bastion_channel":           {},
+	"ssh_certificate_issued":        {},
+	"ssh_channel_refused":           {},
+	"ssh_exec_denied":               {},
+	"ssh_global_request_refused":    {},
+	"ssh_listener_started":          {},
+	"ssh_request_refused":           {},
+	"ssh_sftp_denied":               {},
+	"ssh_sign_command_refused":      {},
+	"ssh_sign_denied":               {},
+	"ssh_sign_failed":               {},
+	"ssh_sign_rejected":             {},
+	"ssh_upstream_failed":           {},
+	"ssh_upstream_request_rejected": {},
+	"status_cert_reload_failed":     {},
+	"status_cert_reloaded":          {},
+	"status_listener_started":       {},
+	"token_destination_mismatch":    {},
+	"token_proxy_denied":            {},
+	"token_proxy_panic":             {},
+	"token_proxy_request":           {},
+	"ui_login_failed":               {},
+	"ui_login_not_authorized":       {},
+	"ui_login_start_failed":         {},
+	"ui_login_succeeded":            {},
+	"ui_logout":                     {},
+	"unlock_failed":                 {},
+}
+
 func filterLogForUI(entries []auditlog.Entry) []auditlog.Entry {
 	out := make([]auditlog.Entry, 0, len(entries))
 	for _, e := range entries {
-		switch e.Message {
-		case "request_created",
-			"request_expired",
-			"request_declined",
-			"approval_start_denied",
-			"approval_decline_denied",
-			"par_failed",
-			"approval_unauthorized_subject",
-			"token_exchange_failed":
+		if _, ok := uiAllowedLogEvents[e.Message]; !ok {
 			continue
 		}
 		hasRequest := false
-		hasGrant := false
 		for _, a := range e.Attrs {
 			if a.Key == "request" {
 				hasRequest = true
+				break
 			}
-			if a.Key == "grant" {
-				hasGrant = true
-			}
-		}
-		if hasRequest && !hasGrant && e.Message == "introspection_failed" {
-			continue
 		}
 		if hasRequest {
 			filtered := make([]auditlog.Attr, 0, len(e.Attrs))

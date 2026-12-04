@@ -280,7 +280,7 @@ func signInStatusUI(t *testing.T, client *http.Client, statusBase string, uiAuth
 	form := url.Values{"csrf_token": {csrf}}
 	postReq, _ := http.NewRequest(http.MethodPost, statusBase+"/login", strings.NewReader(form.Encode()))
 	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	postReq.Header.Set("Origin", statusBase)
+	postReq.Header.Set("Origin", "https://status.internal")
 	postResp, err := client.Do(postReq)
 	if err != nil {
 		t.Fatalf("POST /login: %v", err)
@@ -319,7 +319,7 @@ func approveViaStatusUI(t *testing.T, client *http.Client, statusBase, requestID
 	form := url.Values{"csrf_token": {csrf}}
 	postReq, _ := http.NewRequest(http.MethodPost, statusBase+"/approve/"+requestID+"/continue", strings.NewReader(form.Encode()))
 	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	postReq.Header.Set("Origin", statusBase)
+	postReq.Header.Set("Origin", "https://status.internal")
 	postResp, err := client.Do(postReq)
 	if err != nil {
 		t.Fatalf("POST /approve/%s/continue: %v", requestID, err)

@@ -407,6 +407,16 @@ type BootstrapStatusPage struct {
 	UnlockPrincipals    []string
 }
 
+// EffectiveBaseURL returns the canonical https:// origin used for owner approve,
+// Origin checks, and OIDC callback URLs, defaulting to https://<addr> when
+// base_url is omitted.
+func (b BootstrapStatusPage) EffectiveBaseURL() string {
+	if s := strings.TrimSpace(b.BaseURL); s != "" {
+		return strings.TrimRight(s, "/")
+	}
+	return "https://" + strings.TrimSpace(b.Addr)
+}
+
 // ParseBootstrapStatusPage extracts the unencrypted listener and public Pocket
 // ID UI-login fields from a SOPS-encrypted YAML file without decrypting it.
 // Any encrypted ("ENC[...]") value at these paths is rejected.

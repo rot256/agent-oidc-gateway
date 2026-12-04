@@ -541,8 +541,13 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 
 	errCh := make(chan error, 3)
 
+	effectiveBaseURL := statusBS.EffectiveBaseURL()
+	if strings.TrimSpace(statusBS.BaseURL) == "" {
+		effectiveBaseURL = "https://" + statusLn.Addr().String()
+	}
+
 	statusSrv := &http.Server{
-		Handler:           statuspage.NewHandler(svc, uiAuth, log, statusBS.Instance),
+		Handler:           statuspage.NewHandler(svc, uiAuth, log, statusBS.Instance, statuspage.WithBaseURL(effectiveBaseURL)),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,

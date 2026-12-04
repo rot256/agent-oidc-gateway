@@ -356,7 +356,7 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 	}
 
 	// 6. Log page escapes agent strings and never renders them as links.
-	log.Info("agent_event", "payload", `<script>alert("xss")</script> https://evil.example`)
+	log.Info("github_tool_call", "payload", `<script>alert("xss")</script> https://evil.example`)
 	resp, logHTML := doGet("/log")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /log = %d, want 200", resp.StatusCode)
@@ -1830,5 +1830,100 @@ func TestAutoApprovedGrantSelfRevokeHiddenAndForbiddenForPolicyNoneUser(t *testi
 	respRev.Body.Close()
 	if respRev.StatusCode != http.StatusForbidden {
 		t.Fatalf("POST /revoke/grant by policy:none = %d, want 403", respRev.StatusCode)
+	}
+}
+
+func TestBaseURLPinsOriginAndRedirectURI(t *testing.T) {
+	uiAuth := &stubUIAuth{sub: "approver-1"}
+	log := auditlog.New(&bytes.Buffer{}, 50)
+	svc, err := credservice.NewUnlocked(testStatusConfig(), log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	h := NewHandler(svc, uiAuth, log, "gw1", WithBaseURL("https://gw.example.internal"))
+
+	// Fetch /login with a spoofed Host header; rendered page should use configured host.
+	getReq := httptest.NewRequest(http.MethodGet, "https://evil.example/login", nil)
+	getReq.Host = "evil.example"
+	getRec := httptest.NewRecorder()
+	h.ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET /login = %d, want 200", getRec.Code)
+	}
+	csrf := extractCSRF(t, getRec.Body.String())
+	var csrfCookie *http.Cookie
+	for _, c := range getRec.Result().Cookies() {
+		if c.Name == loginCSRFCookieName {
+			csrfCookie = c
+		}
+	}
+	if csrfCookie == nil {
+		t.Fatal("missing login CSRF cookie")
+	}
+
+	// Spoofed Host matching spoofed Origin MUST be rejected when base_url is configured.
+	badPost := httptest.NewRequest(http.MethodPost, "https://evil.example/login",
+		strings.NewReader(url.Values{"csrf_token": {csrf}}.Encode()))
+	badPost.Host = "evil.example"
+	badPost.AddCookie(csrfCookie)
+	badPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	badPost.Header.Set("Origin", "https://evil.example")
+	badRec := httptest.NewRecorder()
+	h.ServeHTTP(badRec, badPost)
+	if badRec.Code != http.StatusForbidden {
+		t.Fatalf("POST /login with spoofed Host+Origin = %d, want 403", badRec.Code)
+	}
+
+	// Valid configured Origin succeeds even with a spoofed Host header, and
+	// redirect_uri MUST be built from the configured base URL, never r.Host.
+	goodPost := httptest.NewRequest(http.MethodPost, "https://evil.example/login",
+		strings.NewReader(url.Values{"csrf_token": {csrf}}.Encode()))
+	goodPost.Host = "evil.example"
+	goodPost.AddCookie(csrfCookie)
+	goodPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	goodPost.Header.Set("Origin", "https://gw.example.internal")
+	goodRec := httptest.NewRecorder()
+	h.ServeHTTP(goodRec, goodPost)
+	if goodRec.Code != http.StatusSeeOther {
+		t.Fatalf("POST /login with configured Origin = %d, want 303 (body=%s)", goodRec.Code, goodRec.Body.String())
+	}
+	uiAuth.mu.Lock()
+	gotRedirect := uiAuth.lastRedirect
+	uiAuth.mu.Unlock()
+	if gotRedirect != "https://gw.example.internal/login/callback" {
+		t.Fatalf("redirect_uri = %q, want %q", gotRedirect, "https://gw.example.internal/login/callback")
+	}
+}
+
+func TestFilterLogForUIAllowlist(t *testing.T) {
+	entries := []auditlog.Entry{
+		{Message: "grant_approved", Attrs: []auditlog.Attr{
+			{Key: "session", Value: "sess_1"},
+			{Key: "grant", Value: "gr_1"},
+			{Key: "request", Value: "req_secret_id"},
+		}},
+		{Message: "request_created", Attrs: []auditlog.Attr{{Key: "request", Value: "req_1"}}},
+		{Message: "request_declined", Attrs: []auditlog.Attr{{Key: "request", Value: "req_1"}}},
+		{Message: "request_expired", Attrs: []auditlog.Attr{{Key: "request", Value: "req_1"}}},
+		{Message: "approval_denied", Attrs: []auditlog.Attr{{Key: "request", Value: "req_1"}, {Key: "actor", Value: "bob"}}},
+		{Message: "approval_decline_denied", Attrs: []auditlog.Attr{{Key: "request", Value: "req_1"}, {Key: "actor", Value: "bob"}}},
+		{Message: "future_unlisted_event", Attrs: []auditlog.Attr{{Key: "request", Value: "req_2"}}},
+		{Message: "session_created", Attrs: []auditlog.Attr{{Key: "session", Value: "sess_1"}}},
+		{Message: "token_proxy_request", Attrs: []auditlog.Attr{{Key: "secret_name", Value: "openai"}}},
+	}
+
+	got := filterLogForUI(entries)
+	if len(got) != 3 {
+		t.Fatalf("filtered entries = %+v (len %d), want 3", got, len(got))
+	}
+	if got[0].Message != "grant_approved" || got[1].Message != "session_created" || got[2].Message != "token_proxy_request" {
+		t.Fatalf("unexpected messages: %+v", got)
+	}
+	for _, a := range got[0].Attrs {
+		if a.Key == "request" {
+			t.Fatalf("grant_approved still leaked request attr: %+v", got[0].Attrs)
+		}
 	}
 }
