@@ -7,9 +7,12 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -49,6 +52,8 @@ type stubOIDC struct {
 	refreshErr         error
 	refreshStarted     chan struct{}
 	refreshRelease     chan struct{}
+	introspectStarted  chan struct{}
+	introspectRelease  chan struct{}
 	failIntrospectNext int
 	refreshCalls       atomic.Int64
 	usedRefresh        map[string]bool
@@ -118,6 +123,19 @@ func (s *stubOIDC) ExchangeCode(_ context.Context, in pocketid.ExchangeCodeInput
 func (s *stubOIDC) Introspect(_ context.Context, accessToken string, expectedScopes []string) (*pocketid.IntrospectionResult, error) {
 	if accessToken == "" {
 		return nil, pocketid.ErrIntrospectionFailed
+	}
+	s.mu.Lock()
+	iStart := s.introspectStarted
+	iRel := s.introspectRelease
+	s.mu.Unlock()
+	if iStart != nil {
+		select {
+		case iStart <- struct{}{}:
+		default:
+		}
+	}
+	if iRel != nil {
+		<-iRel
 	}
 	s.mu.Lock()
 	if s.failIntrospectNext > 0 {
@@ -416,7 +434,7 @@ func TestDeclineAndRequestExpiry(t *testing.T) {
 	}
 	go func() {
 		time.Sleep(15 * time.Millisecond)
-		_ = mgr.DeclineRequest(context.Background(), r1.RequestID, "owner")
+		_ = mgr.DeclineRequest(context.Background(), r1.RequestID, "approver-1", nil)
 	}()
 	st, err := mgr.AccessStatus(context.Background(), AccessStatusInput{
 		SessionKey:  r1.SessionKey,
@@ -805,10 +823,10 @@ func TestLeaseBackgroundRefreshAndFailureMarksDead(t *testing.T) {
 		t.Fatalf("expected background 3d lease renewal timer to fire")
 	}
 
-	// Now force subsequent upstream refreshes to fail and confirm the grant
+	// Now force an authoritative invalid_grant rejection and confirm the grant
 	// becomes dead (not live, not counted as held, Authorize denied).
 	oidc.mu.Lock()
-	oidc.refreshErr = errors.New("upstream revoked")
+	oidc.refreshErr = fmt.Errorf("%w: revoked upstream", pocketid.ErrInvalidGrant)
 	oidc.mu.Unlock()
 
 	pair, _ := grants.ParsePair("github:write", "rot256/infra", nil)
@@ -1233,5 +1251,410 @@ func TestCallbackEdgeCasesAndCrossSessionIsolation(t *testing.T) {
 		WaitSeconds: 1,
 	}); !errors.Is(err, ErrTooManyPolls) {
 		t.Fatalf("expected ErrTooManyPolls when exceeding per-session poll cap, got %v", err)
+	}
+}
+
+func TestProductionClient_OwnerFallbackAndGroupOnlyApprover(t *testing.T) {
+	// Real local Pocket ID HTTP server: introspection returns ONLY sub (no groups),
+	// matching Pocket ID v2.19.3 behavior (#2 and #4).
+	var (
+		mu        sync.Mutex
+		nextSub   = "owner-default"
+		lastState string
+		lastScope string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/oidc/par":
+			mu.Lock()
+			lastState = r.Form.Get("state")
+			lastScope = r.Form.Get("scope")
+			mu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"request_uri": "urn:ietf:params:oauth:request_uri:prod-par",
+				"expires_in":  60,
+			})
+		case "/api/oidc/token":
+			mu.Lock()
+			sc := lastScope
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "at-prod-1",
+				"refresh_token": "rt-prod-1",
+				"token_type":    "Bearer",
+				"expires_in":    3600,
+				"scope":         sc,
+			})
+		case "/api/oidc/introspect":
+			mu.Lock()
+			sub := nextSub
+			sc := lastScope
+			mu.Unlock()
+			// Note: NO groups field returned, matching Pocket ID v2.19.3.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"active":    true,
+				"client_id": "gateway-finbox",
+				"aud":       "https://gateway.hall-andersen.dk",
+				"sub":       sub,
+				"scope":     sc,
+				"exp":       time.Now().Add(time.Hour).Unix(),
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// Case A (#2): No explicit approval lists at all — default owner MUST pass
+	// real pocketid.Client introspection via defaultAllowApprover.
+	cfgOwnerOnly := testConfig()
+	cfgOwnerOnly.PocketID.Issuer = srv.URL
+	cfgOwnerOnly.PocketID.ApproverSub = "owner-default"
+	cfgOwnerOnly.UI = config.UIConfig{}
+	cfgOwnerOnly.Approvals = nil
+
+	realClientA, err := pocketid.NewClient(pocketid.Config{
+		Issuer:            cfgOwnerOnly.PocketID.Issuer,
+		API:               cfgOwnerOnly.PocketID.API,
+		ClientID:          cfgOwnerOnly.PocketID.ClientID,
+		ClientSecret:      cfgOwnerOnly.PocketID.ClientSecret,
+		ApproverSub:       cfgOwnerOnly.PocketID.ApproverSub,
+		AllowApprover:     defaultAllowApprover(cfgOwnerOnly),
+		HTTPClient:        srv.Client(),
+		AllowInsecureHTTP: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgrA, err := NewUnlocked(cfgOwnerOnly, realClientA, auditlog.New(&bytes.Buffer{}, 50))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgrA.Close()
+
+	reqA, err := mgrA.RequestAccess(context.Background(), RequestAccessInput{
+		Pairs: []PairInput{{Permission: "github:read", Target: "rot256/infra"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgrA.StartApproval(context.Background(), reqA.RequestID, "https://finbox.tailnet.ts.net/callback", "owner-default", nil); err != nil {
+		t.Fatalf("owner StartApproval: %v", err)
+	}
+	mu.Lock()
+	stA := lastState
+	mu.Unlock()
+	resA, err := mgrA.CompleteApproval(context.Background(), stA, "code-a", "", "")
+	if err != nil || resA.Status != RequestApproved {
+		t.Fatalf("default owner CompleteApproval with real client failed: res=%+v err=%v", resA, err)
+	}
+
+	// Case B (#4): Group-only approver (sub not listed in ui.owners or any subjects list),
+	// introspection omits groups, UI login provided groups=["ops"].
+	cfgGroup := testConfig()
+	cfgGroup.PocketID.Issuer = srv.URL
+	cfgGroup.UI = config.UIConfig{Owners: []string{"owner-default"}}
+	cfgGroup.Approvals = map[string]*config.ApprovalPolicy{
+		"github:read": {Group: "ops"},
+	}
+	realClientB, err := pocketid.NewClient(pocketid.Config{
+		Issuer:            cfgGroup.PocketID.Issuer,
+		API:               cfgGroup.PocketID.API,
+		ClientID:          cfgGroup.PocketID.ClientID,
+		ClientSecret:      cfgGroup.PocketID.ClientSecret,
+		ApproverSub:       cfgGroup.PocketID.ApproverSub,
+		AllowApprover:     defaultAllowApprover(cfgGroup),
+		HTTPClient:        srv.Client(),
+		AllowInsecureHTTP: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgrB, err := NewUnlocked(cfgGroup, realClientB, auditlog.New(&bytes.Buffer{}, 50))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgrB.Close()
+
+	reqB, err := mgrB.RequestAccess(context.Background(), RequestAccessInput{
+		Pairs: []PairInput{{Permission: "github:read", Target: "rot256/infra"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// If Pocket ID returns a DIFFERENT sub than the UI user who clicked Approve -> rejected!
+	if _, err := mgrB.StartApproval(context.Background(), reqB.RequestID, "https://finbox.tailnet.ts.net/callback", "ops-user-1", []string{"ops"}); err != nil {
+		t.Fatalf("group approver StartApproval: %v", err)
+	}
+	mu.Lock()
+	stMismatch := lastState
+	nextSub = "other-user-2"
+	mu.Unlock()
+	if _, err := mgrB.CompleteApproval(context.Background(), stMismatch, "code-mismatch", "", ""); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("expected ErrNotAuthorized when callback sub != UI actor sub, got %v", err)
+	}
+
+	// When Pocket ID returns matching sub "ops-user-1" (with NO groups in introspection),
+	// CompleteApproval uses UI login's verified groups=["ops"] and succeeds!
+	if _, err := mgrB.StartApproval(context.Background(), reqB.RequestID, "https://finbox.tailnet.ts.net/callback", "ops-user-1", []string{"ops"}); err != nil {
+		t.Fatalf("group approver StartApproval retry: %v", err)
+	}
+	mu.Lock()
+	stOK := lastState
+	nextSub = "ops-user-1"
+	mu.Unlock()
+	resB, err := mgrB.CompleteApproval(context.Background(), stOK, "code-ok", "", "")
+	if err != nil || resB.Status != RequestApproved {
+		t.Fatalf("group-only approver CompleteApproval failed: res=%+v err=%v", resB, err)
+	}
+	pairRead, _ := grants.ParsePair("github:read", "rot256/infra", nil)
+	if _, err := mgrB.Authorize(context.Background(), reqB.SessionKey, pairRead); err != nil {
+		t.Fatalf("Authorize after group-only approval failed: %v", err)
+	}
+}
+
+func TestSecretCredentialLifetimeAndRefreshDefaults(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	cfg := testConfig()
+	noRefresh := false
+	cfg.Secrets["shortkey"] = config.SecretConfig{
+		Value:        "sk-short",
+		Destinations: []string{"https://short.example"},
+		Inject:       config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
+		Lifetime:     config.Duration(1 * time.Hour),
+		Refresh:      &noRefresh,
+	}
+
+	oidc := newStubOIDC(func() time.Time { return now })
+	mgr, err := NewUnlocked(cfg, oidc, auditlog.New(&bytes.Buffer{}, 50), WithClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	// Omit both Lifetime and Refresh -> secret's 1h, refresh=false defaults MUST apply!
+	r, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
+		Pairs: []PairInput{{Permission: "token:use", Target: "shortkey@https://short.example"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Refresh {
+		t.Fatalf("expected Refresh=false from secret default, got true")
+	}
+	approveViaPAR(t, mgr, oidc, r.RequestID)
+
+	snap, err := mgr.StatusSnapshot(context.Background())
+	if err != nil || len(snap.Sessions) != 1 || len(snap.Sessions[0].Grants) != 1 {
+		t.Fatalf("unexpected snapshot: %+v err=%v", snap, err)
+	}
+	g := snap.Sessions[0].Grants[0]
+	if g.Refreshable {
+		t.Fatalf("grant unexpectedly refreshable; secret configured refresh=false")
+	}
+	if !g.ExpiresAt.Equal(now.Add(1 * time.Hour)) {
+		t.Fatalf("grant expiresAt = %v, want %v (1h secret default)", g.ExpiresAt, now.Add(1*time.Hour))
+	}
+
+	// Mixed request: shortkey (1h, no refresh) + github:read (12h, refreshable) -> 2 grants preserving each default!
+	rMix, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
+		Pairs: []PairInput{
+			{Permission: "token:use", Target: "shortkey@https://short.example"},
+			{Permission: "github:read", Target: "rot256/infra"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approveViaPAR(t, mgr, oidc, rMix.RequestID)
+	snap, _ = mgr.StatusSnapshot(context.Background())
+	var mixGrants []GrantView
+	for _, sv := range snap.Sessions {
+		if sv.ID == rMix.SessionID {
+			mixGrants = sv.Grants
+		}
+	}
+	if len(mixGrants) != 2 {
+		t.Fatalf("expected 2 grants for mixed-default request, got %d", len(mixGrants))
+	}
+}
+
+func TestRestrictedApproverCannotDeclineAndAuthorizeRevokeRace(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	cfg := testConfig()
+	cfg.UI = config.UIConfig{Owners: []string{"owner-1"}}
+	cfg.Approvals = map[string]*config.ApprovalPolicy{
+		"github:read": {Subjects: []string{"owner-1", "reviewer-2"}},
+	}
+
+	oidc := newStubOIDC(func() time.Time { return now })
+	oidc.exchangeSub = "owner-1"
+	mgr, err := NewUnlocked(cfg, oidc, auditlog.New(&bytes.Buffer{}, 50), WithClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	// 1. Restricted approver cannot decline a request containing disallowed pairs (#7).
+	req, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
+		Pairs: []PairInput{
+			{Permission: "github:read", Target: "rot256/infra"},
+			{Permission: "github:write", Target: "rot256/infra"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.DeclineRequest(context.Background(), req.RequestID, "reviewer-2", nil); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("expected ErrNotAuthorized when restricted approver declines disallowed request, got %v", err)
+	}
+	st, _ := mgr.AccessStatus(context.Background(), AccessStatusInput{SessionKey: req.SessionKey, RequestID: req.RequestID})
+	if st.Status != RequestPending {
+		t.Fatalf("request state changed after unauthorized decline: %q", st.Status)
+	}
+
+	// Approve as owner-1 so we can test Authorize revocation race (#9).
+	if _, err := mgr.StartApproval(context.Background(), req.RequestID, "https://finbox.tailnet.ts.net/callback", "owner-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	oidc.mu.Lock()
+	state := oidc.lastState
+	oidc.mu.Unlock()
+	comp, err := mgr.CompleteApproval(context.Background(), state, "code-ok", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Revoking grant while Introspect is in flight MUST make Authorize return ErrAccessDenied (#9).
+	oidc.mu.Lock()
+	oidc.introspectStarted = make(chan struct{}, 1)
+	oidc.introspectRelease = make(chan struct{})
+	oidc.mu.Unlock()
+
+	pairRead, _ := grants.ParsePair("github:read", "rot256/infra", nil)
+	authErrCh := make(chan error, 1)
+	go func() {
+		_, err := mgr.Authorize(context.Background(), req.SessionKey, pairRead)
+		authErrCh <- err
+	}()
+
+	<-oidc.introspectStarted
+	if err := mgr.RevokeGrant(context.Background(), req.SessionID, comp.GrantID, "owner-1"); err != nil {
+		t.Fatalf("RevokeGrant during in-flight Introspect: %v", err)
+	}
+	close(oidc.introspectRelease)
+
+	if err := <-authErrCh; !errors.Is(err, ErrAccessDenied) {
+		t.Fatalf("Authorize returned %v for grant revoked during introspection, want ErrAccessDenied", err)
+	}
+}
+
+func TestLeaseTransientFailureRetriesAndRecovers(t *testing.T) {
+	var nowMu sync.Mutex
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return now
+	}
+	cfg := testConfig()
+	cfg.Lifetimes.Access = config.Duration(60 * time.Millisecond)
+
+	oidc := newStubOIDC(getNow)
+	// First introspection after refresh fails transiently (503, NOT ErrInvalidGrant).
+	oidc.failIntrospectNext = 1
+
+	mgr, err := NewUnlocked(cfg, oidc, auditlog.New(&bytes.Buffer{}, 50), WithClock(getNow))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	noRefresh := false
+	r, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
+		Pairs:    []PairInput{{Permission: "github:write", Target: "rot256/infra"}},
+		Lifetime: "3d",
+		Refresh:  &noRefresh,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approveViaPAR(t, mgr, oidc, r.RequestID)
+
+	// Wait for scheduled renewal to hit the transient introspection error, then
+	// retry verification cleanly without killing the grant!
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		oidc.mu.Lock()
+		rem := oidc.failIntrospectNext
+		oidc.mu.Unlock()
+		if rem == 0 && oidc.refreshCalls.Load() >= 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	// Give the retry timer a moment to verify the pending rotated token and make the grant live again.
+	pair, _ := grants.ParsePair("github:write", "rot256/infra", nil)
+	deadline = time.Now().Add(2 * time.Second)
+	var lastErr error
+	for time.Now().Before(deadline) {
+		_, lastErr = mgr.Authorize(context.Background(), r.SessionKey, pair)
+		if lastErr == nil {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if lastErr != nil {
+		t.Fatalf("3d lease grant did not recover after transient introspection failure: %v", lastErr)
+	}
+}
+
+func TestPairLimitAndOAuthErrorDescriptionRedacted(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	var logBuf bytes.Buffer
+	log := auditlog.New(&logBuf, 50)
+	oidc := newStubOIDC(func() time.Time { return now })
+	mgr, err := NewUnlocked(testConfig(), oidc, log, WithClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	// 1. Pair count cap (#11).
+	tooMany := make([]PairInput, maxPairsPerRequest+1)
+	for i := range tooMany {
+		tooMany[i] = PairInput{Permission: "github:read", Target: fmt.Sprintf("rot256/repo-%d", i)}
+	}
+	if _, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Pairs: tooMany}); !errors.Is(err, ErrTooManyPairs) {
+		t.Fatalf("expected ErrTooManyPairs, got %v", err)
+	}
+
+	// 2. Provider error_description must NEVER reach access_status or audit log (#15).
+	r, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
+		Pairs: []PairInput{{Permission: "github:read", Target: "rot256/infra"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.StartApproval(context.Background(), r.RequestID, "https://finbox.tailnet.ts.net/callback", "approver-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	oidc.mu.Lock()
+	st := oidc.lastState
+	oidc.mu.Unlock()
+
+	res, err := mgr.CompleteApproval(context.Background(), st, "", "server_error", "secret-provider-diagnostic-payload")
+	if err != nil || res.Status != RequestDeclined {
+		t.Fatalf("CompleteApproval error callback: res=%+v err=%v", res, err)
+	}
+	if res.Reason != "approval_failed" {
+		t.Fatalf("expected fixed reason 'approval_failed', got %q", res.Reason)
+	}
+	if strings.Contains(res.Reason, "secret-provider-diagnostic-payload") || strings.Contains(logBuf.String(), "secret-provider-diagnostic-payload") {
+		t.Fatalf("provider error_description leaked into reason or audit log")
 	}
 }

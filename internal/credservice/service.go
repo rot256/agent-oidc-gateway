@@ -27,6 +27,7 @@ const (
 	defaultSweeperInterval      = 1 * time.Minute
 	maxWaitSeconds              = 900 // 15 minutes
 	maxRecentCalls              = 10
+	maxPairsPerRequest          = 128
 	autoRefreshLeeway           = 2 * time.Minute
 	upstreamRefreshTimeout      = 30 * time.Second
 	maxPollsPerSession          = 2
@@ -63,27 +64,56 @@ type sessionState struct {
 	activePolls int
 	grants      map[string]*grantState
 	grantOrder  []string
+	grantIndex  map[string][]*grantState // O(1) lookup by pairIndexKey
 	pending     map[string]*pendingRequest
 	pendingOrd  []string
 	recentCalls []string
 }
 
+type pairGrantSpec struct {
+	accessDur     time.Duration
+	scopeLifetime string // "default", "3d", or "7d" (for Pocket ID scopes)
+	lifetimeLabel string // display/result label ("default", "3d", "7d", or custom duration)
+	refresh       bool
+}
+
+func (s pairGrantSpec) effectiveTotalDuration() time.Duration {
+	switch s.scopeLifetime {
+	case "3d":
+		return 72 * time.Hour
+	case "7d":
+		return 168 * time.Hour
+	default:
+		return s.accessDur
+	}
+}
+
+type pairWithSpec struct {
+	pair grants.Pair
+	spec pairGrantSpec
+}
+
 type grantState struct {
-	id                string
-	sessionID         string
-	pairs             []grants.Pair
-	scopes            []string
-	lifetime          string
-	approvedAt        time.Time
-	lastUsedAt        time.Time
-	expiresAt         time.Time
-	leaseEnd          time.Time // non-zero ONLY for 3d/7d leases (§5.3)
-	refreshable       bool
-	refreshWindowEnd  time.Time
-	autoApproved      bool
-	renewalFailed     bool
-	introspectPending bool
-	revoked           bool
+	id                  string
+	sessionID           string
+	approvedBy          string
+	pairs               []grants.Pair
+	scopes              []string
+	lifetime            string
+	accessDuration      time.Duration
+	approvedAt          time.Time
+	lastUsedAt          time.Time
+	expiresAt           time.Time
+	leaseEnd            time.Time // non-zero ONLY for 3d/7d leases (§5.3)
+	refreshable         bool
+	refreshWindowEnd    time.Time
+	autoApproved        bool
+	renewalFailed       bool
+	introspectPending   bool
+	revoked             bool
+	tokenGen            uint64
+	lastRefreshAttempt  time.Time
+	consecutiveFailures int
 
 	// Tokens live only in credential-service memory (§2, §5.3).
 	accessToken  string
@@ -102,29 +132,30 @@ type refreshFlight struct {
 }
 
 type pendingRequest struct {
-	id            string
-	sessionID     string
-	pairs         []grants.Pair
-	scopes        []string
-	lifetime      string
-	refresh       bool
-	privateRead   bool
-	currentGrants []grants.Pair
-	recentCalls   []string
-	createdAt     time.Time
-	expiresAt     time.Time
-	terminalAt    time.Time
-	state         RequestState
-	reason        string
-	done          chan struct{}
-	expiryTimer   *time.Timer
-	activeState   string // current OAuth state bound to this request, if Continue was clicked
+	id          string
+	sessionID   string
+	pairs       []grants.Pair
+	pairSpecs   []pairWithSpec
+	scopes      []string
+	lifetime    string
+	refresh     bool
+	privateRead bool
+	createdAt   time.Time
+	expiresAt   time.Time
+	terminalAt  time.Time
+	state       RequestState
+	reason      string
+	done        chan struct{}
+	expiryTimer *time.Timer
+	activeState string // current OAuth state bound to this request, if Approve was clicked
 }
 
 type oauthFlowState struct {
 	requestID    string
 	codeVerifier string
 	redirectURI  string
+	actorSub     string
+	actorGroups  []string
 	expiresAt    time.Time
 }
 
@@ -294,11 +325,9 @@ func (c *memoryCore) approvalPolicyForPair(pair grants.Pair) *config.ApprovalPol
 			return pol
 		}
 	case strings.HasPrefix(pair.Permission, "github:"):
-		repoKey := pair.Target.Owner + "/" + pair.Target.Repo
-		for cfgRepo, rp := range c.cfg.GitHub.Repos {
-			if strings.EqualFold(cfgRepo, repoKey) && rp.Approval != nil {
-				return rp.Approval
-			}
+		repoKey := strings.ToLower(pair.Target.Owner + "/" + pair.Target.Repo)
+		if rp, ok := c.cfg.GitHub.Repos[repoKey]; ok && rp.Approval != nil {
+			return rp.Approval
 		}
 		if pol, ok := c.cfg.Approvals[pair.Permission]; ok && pol != nil {
 			return pol
@@ -342,8 +371,68 @@ func (c *memoryCore) canApproveAllPairs(sub string, groups []string, pairs []gra
 	return true
 }
 
+func (c *memoryCore) effectivePairGrantSpec(pair grants.Pair, reqLifetime string, reqRefresh *bool) (pairGrantSpec, error) {
+	defaultDur := c.cfg.Lifetimes.Access.Std()
+	defaultRefresh := true
+	hasCredLifetime := false
+
+	if pair.Permission == grants.PermTokenUse {
+		if sec, ok := c.cfg.Secrets[pair.Target.Secret]; ok {
+			if sec.Lifetime.Std() > 0 {
+				defaultDur = sec.Lifetime.Std()
+				hasCredLifetime = true
+			}
+			if sec.Refresh != nil {
+				defaultRefresh = *sec.Refresh
+			}
+		}
+	}
+
+	refresh := defaultRefresh
+	if reqRefresh != nil {
+		refresh = *reqRefresh
+	}
+
+	switch reqLifetime {
+	case "":
+		label := "default"
+		if hasCredLifetime {
+			label = defaultDur.String()
+		}
+		return pairGrantSpec{
+			accessDur:     defaultDur,
+			scopeLifetime: "default",
+			lifetimeLabel: label,
+			refresh:       refresh,
+		}, nil
+	case "default", "12h":
+		return pairGrantSpec{
+			accessDur:     c.cfg.Lifetimes.Access.Std(),
+			scopeLifetime: "default",
+			lifetimeLabel: "default",
+			refresh:       refresh,
+		}, nil
+	case "3d":
+		return pairGrantSpec{
+			accessDur:     c.cfg.Lifetimes.Access.Std(),
+			scopeLifetime: "3d",
+			lifetimeLabel: "3d",
+			refresh:       refresh,
+		}, nil
+	case "7d":
+		return pairGrantSpec{
+			accessDur:     c.cfg.Lifetimes.Access.Std(),
+			scopeLifetime: "7d",
+			lifetimeLabel: "7d",
+			refresh:       refresh,
+		}, nil
+	default:
+		return pairGrantSpec{}, fmt.Errorf("unsupported lifetime %q (allowed: default, 3d, 7d)", reqLifetime)
+	}
+}
+
 func (c *memoryCore) isGrantLiveLocked(g *grantState, now time.Time) bool {
-	if g.revoked || g.renewalFailed {
+	if g.revoked || g.renewalFailed || g.introspectPending {
 		return false
 	}
 	return now.Before(g.expiresAt)
@@ -353,7 +442,13 @@ func (c *memoryCore) isGrantRetainedLocked(g *grantState, now time.Time) bool {
 	if c.isGrantLiveLocked(g, now) {
 		return true
 	}
-	if !g.revoked && !g.renewalFailed && g.refreshable && now.Before(g.refreshWindowEnd) {
+	if g.revoked || g.renewalFailed {
+		return false
+	}
+	if g.refreshable && now.Before(g.refreshWindowEnd) {
+		return true
+	}
+	if !g.leaseEnd.IsZero() && now.Before(g.leaseEnd) {
 		return true
 	}
 	return false
@@ -364,6 +459,13 @@ func (c *memoryCore) stopGrantTimersLocked(g *grantState) {
 		g.leaseTimer.Stop()
 		g.leaseTimer = nil
 	}
+}
+
+func renewalMargin(accessDur time.Duration) time.Duration {
+	if accessDur <= 0 {
+		return 0
+	}
+	return min(autoRefreshLeeway, accessDur/4)
 }
 
 func (c *memoryCore) scheduleLeaseRefreshLocked(g *grantState, now time.Time) {
@@ -377,12 +479,49 @@ func (c *memoryCore) scheduleLeaseRefreshLocked(g *grantState, now time.Time) {
 	if g.refreshToken == "" {
 		return
 	}
-	fireAt := g.expiresAt.Add(-autoRefreshLeeway)
-	delay := fireAt.Sub(now)
-	if delay < 0 {
-		delay = 0
+	remaining := g.expiresAt.Sub(now)
+	margin := renewalMargin(max(remaining, g.accessDuration))
+	delay := remaining - margin
+	if delay <= 0 {
+		// Prevent continuous zero-delay spinning on short lifetimes: enforce a
+		// positive spacing proportional to accessDuration (at least 10ms, capped at 1s).
+		minSpacing := min(time.Second, max(10*time.Millisecond, g.accessDuration/4))
+		delay = minSpacing
+	}
+	if !g.lastRefreshAttempt.IsZero() {
+		minSpacing := min(time.Second, max(10*time.Millisecond, g.accessDuration/4))
+		if since := now.Sub(g.lastRefreshAttempt); since < minSpacing && delay < minSpacing-since {
+			delay = minSpacing - since
+		}
 	}
 	g.leaseTimer = time.AfterFunc(delay, func() {
+		c.runBackgroundLeaseRenewal(g)
+	})
+}
+
+func (c *memoryCore) scheduleTransientRetryLocked(g *grantState, now time.Time) {
+	c.stopGrantTimersLocked(g)
+	if c.closed || g.revoked || g.renewalFailed || g.autoApproved {
+		return
+	}
+	if g.leaseEnd.IsZero() || !now.Before(g.leaseEnd) {
+		return
+	}
+	shift := min(max(0, g.consecutiveFailures-1), 6)
+	retryDelay := time.Duration(1<<shift) * 500 * time.Millisecond
+	if retryDelay > time.Minute {
+		retryDelay = time.Minute
+	}
+	if g.accessDuration > 0 && g.accessDuration < time.Second {
+		retryDelay = max(15*time.Millisecond, g.accessDuration/2)
+	}
+	if rem := g.leaseEnd.Sub(now); retryDelay > rem {
+		retryDelay = rem
+	}
+	if retryDelay <= 0 {
+		return
+	}
+	g.leaseTimer = time.AfterFunc(retryDelay, func() {
 		c.runBackgroundLeaseRenewal(g)
 	})
 }
@@ -391,22 +530,110 @@ func (c *memoryCore) runBackgroundLeaseRenewal(g *grantState) {
 	if c.baseCtx.Err() != nil {
 		return
 	}
-	if err := c.refreshGrantSingleFlight(c.baseCtx, g); err != nil {
-		if c.baseCtx.Err() != nil {
-			return
+
+	c.mu.Lock()
+	pendingIntrospect := g.introspectPending && !g.revoked && !g.renewalFailed
+	c.mu.Unlock()
+
+	var err error
+	if pendingIntrospect {
+		err = c.verifyPendingGrant(c.baseCtx, g)
+		if err != nil && errors.Is(err, pocketid.ErrInvalidGrant) {
+			// Already-rotated access token was authoritatively rejected; fall back
+			// to a fresh refresh attempt once before marking dead.
+			err = c.refreshGrantSingleFlight(c.baseCtx, g)
 		}
-		c.mu.Lock()
-		if !g.revoked {
-			g.renewalFailed = true
-			c.stopGrantTimersLocked(g)
-			c.log.Warn("grant_lease_renewal_failed",
-				"session", g.sessionID,
-				"grant", g.id,
-				"error", err.Error(),
-			)
-		}
-		c.mu.Unlock()
+	} else {
+		err = c.refreshGrantSingleFlight(c.baseCtx, g)
 	}
+
+	if err == nil {
+		return
+	}
+	if c.baseCtx.Err() != nil {
+		return
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if g.revoked {
+		return
+	}
+	now := c.now().UTC()
+	if errors.Is(err, pocketid.ErrInvalidGrant) {
+		g.renewalFailed = true
+		c.stopGrantTimersLocked(g)
+		c.log.Warn("grant_lease_renewal_failed",
+			"session", g.sessionID,
+			"grant", g.id,
+			"code", "invalid_grant",
+		)
+		return
+	}
+	// Transient transport or 5xx error: keep the grant and rotated refresh token
+	// retained and retry with backoff until leaseEnd.
+	g.consecutiveFailures++
+	c.log.Warn("grant_lease_renewal_retry",
+		"session", g.sessionID,
+		"grant", g.id,
+		"code", "transient_error",
+		"attempt", g.consecutiveFailures,
+	)
+	c.scheduleTransientRetryLocked(g, now)
+}
+
+func (c *memoryCore) verifyPendingGrant(ctx context.Context, g *grantState) error {
+	c.mu.Lock()
+	if g.revoked || g.renewalFailed {
+		c.mu.Unlock()
+		return ErrGrantNotFound
+	}
+	token := g.accessToken
+	scopes := append([]string(nil), g.scopes...)
+	approvedBy := g.approvedBy
+	gen := g.tokenGen
+	c.mu.Unlock()
+
+	upstreamCtx, cancel := context.WithTimeout(ctx, upstreamRefreshTimeout)
+	defer cancel()
+
+	info, err := c.oidc.Introspect(upstreamCtx, token, scopes)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrRefreshFailed, err)
+	}
+	if approvedBy != "" && info.Sub != approvedBy {
+		return fmt.Errorf("%w: %w", ErrRefreshFailed, pocketid.ErrInvalidGrant)
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if g.revoked || g.renewalFailed || g.tokenGen != gen {
+		return ErrGrantNotFound
+	}
+	now := c.now().UTC()
+	c.applyVerifiedGrantExpiryLocked(g, info.ExpiresAt, now)
+	return nil
+}
+
+func (c *memoryCore) applyVerifiedGrantExpiryLocked(g *grantState, upstreamExp, now time.Time) {
+	dur := g.accessDuration
+	if dur <= 0 {
+		dur = c.cfg.Lifetimes.Access.Std()
+	}
+	newExpires := now.Add(dur)
+	if !upstreamExp.IsZero() && upstreamExp.Before(newExpires) {
+		newExpires = upstreamExp
+	}
+	if !g.refreshable && !g.leaseEnd.IsZero() && g.leaseEnd.Before(newExpires) {
+		newExpires = g.leaseEnd
+	}
+	g.introspectPending = false
+	g.consecutiveFailures = 0
+	g.expiresAt = newExpires
+	if g.refreshable {
+		g.refreshWindowEnd = newExpires.Add(c.cfg.Lifetimes.RefreshWindow.Std())
+	}
+	c.scheduleLeaseRefreshLocked(g, now)
 }
 
 func (c *memoryCore) markPendingTerminalLocked(pr *pendingRequest, state RequestState, reason string, now time.Time) {
@@ -433,6 +660,45 @@ func (c *memoryCore) expirePendingIfDueLocked(pr *pendingRequest, now time.Time)
 	}
 }
 
+func pairIndexKey(p grants.Pair) string {
+	return p.Permission + "\x00" + p.Target.String()
+}
+
+func repoWideIndexKey(p grants.Pair) (string, bool) {
+	if p.Target.Kind == grants.TargetRepoBranch || p.Target.Kind == grants.TargetRepoPR {
+		return p.Permission + "\x00" + p.Target.Owner + "/" + p.Target.Repo, true
+	}
+	return "", false
+}
+
+func (c *memoryCore) indexGrantLocked(s *sessionState, g *grantState) {
+	if s.grantIndex == nil {
+		s.grantIndex = make(map[string][]*grantState)
+	}
+	for _, p := range g.pairs {
+		k := pairIndexKey(p)
+		s.grantIndex[k] = append(s.grantIndex[k], g)
+	}
+}
+
+func (c *memoryCore) unindexGrantLocked(s *sessionState, g *grantState) {
+	for _, p := range g.pairs {
+		k := pairIndexKey(p)
+		list := s.grantIndex[k]
+		filtered := list[:0]
+		for _, item := range list {
+			if item != g {
+				filtered = append(filtered, item)
+			}
+		}
+		if len(filtered) == 0 {
+			delete(s.grantIndex, k)
+		} else {
+			s.grantIndex[k] = filtered
+		}
+	}
+}
+
 func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
 	keptPending := s.pendingOrd[:0]
 	for _, pid := range s.pendingOrd {
@@ -450,7 +716,7 @@ func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
 	}
 	s.pendingOrd = keptPending
 
-	// Prune grants that are neither live nor within their refresh window.
+	// Prune grants that are neither live nor retained for refresh/lease retry.
 	keptGrants := s.grantOrder[:0]
 	for _, gid := range s.grantOrder {
 		g, ok := s.grants[gid]
@@ -462,11 +728,13 @@ func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
 			continue
 		}
 		c.stopGrantTimersLocked(g)
+		c.unindexGrantLocked(s, g)
 		if g.accessToken != "" {
 			c.oidc.InvalidateToken(g.accessToken)
 		}
 		g.accessToken = ""
 		g.refreshToken = ""
+		g.tokenGen++
 		g.revoked = true
 		delete(s.grants, gid)
 		c.log.Info("grant_expired", "session", s.id, "grant", g.id)
@@ -518,25 +786,6 @@ func (c *memoryCore) lookupSessionLocked(sessionKey string, now time.Time) (*ses
 	return s, nil
 }
 
-func (c *memoryCore) heldPairsLocked(s *sessionState, now time.Time) []grants.Pair {
-	var all []grants.Pair
-	for _, gid := range s.grantOrder {
-		g, ok := s.grants[gid]
-		if !ok || !c.isGrantLiveLocked(g, now) {
-			continue
-		}
-		all = append(all, g.pairs...)
-	}
-	if len(all) == 0 {
-		return nil
-	}
-	canon, err := grants.CanonicalizePairs(all)
-	if err != nil {
-		return all
-	}
-	return canon
-}
-
 func lifetimeRank(lifetime string) int {
 	switch lifetime {
 	case "3d":
@@ -566,37 +815,54 @@ func effectiveGrantEnd(g *grantState) time.Time {
 	return g.expiresAt
 }
 
-// findCoveringGrantLocked returns a live grant in s covering reqPair whose
-// lifetime and refreshability are at least as strong as requested.
-func (c *memoryCore) findCoveringGrantLocked(s *sessionState, reqPair grants.Pair, reqLifetime string, reqRefresh bool, now time.Time) *grantState {
-	wantRank := lifetimeRank(reqLifetime)
+// findCoveringGrantLocked performs an O(1) indexed lookup for a live grant in s
+// covering reqPair whose lifetime and refreshability satisfy spec.
+func (c *memoryCore) findCoveringGrantLocked(s *sessionState, reqPair grants.Pair, spec pairGrantSpec, now time.Time) *grantState {
+	wantRank := lifetimeRank(spec.scopeLifetime)
+	wantDur := spec.effectiveTotalDuration()
 	var best *grantState
-	for _, gid := range s.grantOrder {
-		g, ok := s.grants[gid]
-		if !ok || !c.isGrantLiveLocked(g, now) {
-			continue
-		}
-		if reqRefresh && !g.refreshable {
-			continue
-		}
-		if lifetimeRank(g.lifetime) < wantRank {
-			continue
-		}
-		covers := false
-		for _, p := range g.pairs {
-			if grants.Covers(p, reqPair) {
-				covers = true
-				break
+
+	checkCandidates := func(list []*grantState) {
+		for _, g := range list {
+			if !c.isGrantLiveLocked(g, now) {
+				continue
+			}
+			if spec.refresh && !g.refreshable {
+				continue
+			}
+			if lifetimeRank(g.lifetime) < wantRank {
+				continue
+			}
+			if wantRank == 0 && g.accessDuration > 0 && g.accessDuration < wantDur {
+				continue
+			}
+			if best == nil || effectiveGrantEnd(g).After(effectiveGrantEnd(best)) {
+				best = g
 			}
 		}
-		if !covers {
-			continue
-		}
-		if best == nil || effectiveGrantEnd(g).After(effectiveGrantEnd(best)) {
-			best = g
-		}
+	}
+
+	checkCandidates(s.grantIndex[pairIndexKey(reqPair)])
+	if wideKey, ok := repoWideIndexKey(reqPair); ok {
+		checkCandidates(s.grantIndex[wideKey])
 	}
 	return best
+}
+
+func (c *memoryCore) findLiveGrantForPairLocked(s *sessionState, pair grants.Pair, now time.Time) *grantState {
+	for _, g := range s.grantIndex[pairIndexKey(pair)] {
+		if c.isGrantLiveLocked(g, now) {
+			return g
+		}
+	}
+	if wideKey, ok := repoWideIndexKey(pair); ok {
+		for _, g := range s.grantIndex[wideKey] {
+			if c.isGrantLiveLocked(g, now) {
+				return g
+			}
+		}
+	}
+	return nil
 }
 
 func (c *memoryCore) recordCallLocked(s *sessionState, summary string) {
@@ -624,10 +890,12 @@ func (c *memoryCore) dropSessionTokensLocked(s *sessionState) {
 		}
 		g.accessToken = ""
 		g.refreshToken = ""
+		g.tokenGen++
 		g.revoked = true
 	}
 	s.grants = make(map[string]*grantState)
 	s.grantOrder = nil
+	s.grantIndex = make(map[string][]*grantState)
 }
 
 func (c *memoryCore) Capabilities(_ context.Context, sessionKey string) (*CapabilitiesResult, error) {
@@ -723,6 +991,9 @@ func (c *memoryCore) RequestAccess(_ context.Context, req RequestAccessInput) (*
 	if len(req.Pairs) == 0 {
 		return nil, errors.New("at least one (permission, target) pair is required")
 	}
+	if len(req.Pairs) > maxPairsPerRequest {
+		return nil, ErrTooManyPairs
+	}
 
 	parsed := make([]grants.Pair, 0, len(req.Pairs))
 	for _, p := range req.Pairs {
@@ -737,16 +1008,15 @@ func (c *memoryCore) RequestAccess(_ context.Context, req RequestAccessInput) (*
 		return nil, err
 	}
 
-	refresh := true
-	if req.Refresh != nil {
-		refresh = *req.Refresh
-	}
-	lifetimeLabel := req.Lifetime
-	if lifetimeLabel == "" || lifetimeLabel == "12h" {
-		lifetimeLabel = "default"
-	}
-	if _, err := grants.ScopesForRequest(canonicalPairs, lifetimeLabel, refresh); err != nil {
-		return nil, err
+	// Compute effective lifetime/refresh defaults per pair (honoring each
+	// credential's configured lifetime and refresh defaults when omitted, #6).
+	specs := make([]pairWithSpec, 0, len(canonicalPairs))
+	for _, p := range canonicalPairs {
+		spec, err := c.effectivePairGrantSpec(p, req.Lifetime, req.Refresh)
+		if err != nil {
+			return nil, err
+		}
+		specs = append(specs, pairWithSpec{pair: p, spec: spec})
 	}
 
 	now := c.now().UTC()
@@ -772,6 +1042,7 @@ func (c *memoryCore) RequestAccess(_ context.Context, req RequestAccessInput) (*
 			createdAt:  now,
 			lastUsedAt: now,
 			grants:     make(map[string]*grantState),
+			grantIndex: make(map[string][]*grantState),
 			pending:    make(map[string]*pendingRequest),
 		}
 		c.sessionsByHash[keyHash] = s
@@ -787,19 +1058,19 @@ func (c *memoryCore) RequestAccess(_ context.Context, req RequestAccessInput) (*
 		s.lastUsedAt = now
 	}
 
-	// Subtract only pairs covered by live grants that also satisfy the requested
-	// lifetime and refreshability (§5.2, §5.3).
-	var missingPairs []grants.Pair
-	coveringGrants := make([]*grantState, 0, len(canonicalPairs))
-	for _, p := range canonicalPairs {
-		if cg := c.findCoveringGrantLocked(s, p, lifetimeLabel, refresh, now); cg != nil {
+	// Subtract only pairs covered by live grants that satisfy each pair's
+	// effective lifetime and refreshability (O(1) per pair via grantIndex).
+	var missing []pairWithSpec
+	coveringGrants := make([]*grantState, 0, len(specs))
+	for _, ps := range specs {
+		if cg := c.findCoveringGrantLocked(s, ps.pair, ps.spec, now); cg != nil {
 			coveringGrants = append(coveringGrants, cg)
 		} else {
-			missingPairs = append(missingPairs, p)
+			missing = append(missing, ps)
 		}
 	}
 
-	if len(missingPairs) == 0 {
+	if len(missing) == 0 {
 		minRank := 2
 		allRefresh := true
 		var earliestEnd time.Time
@@ -828,80 +1099,118 @@ func (c *memoryCore) RequestAccess(_ context.Context, req RequestAccessInput) (*
 		}, nil
 	}
 
-	// Split missing pairs into approval:none (auto-granted immediately) and
-	// pairs that require Pocket ID approval (§6a).
-	var autoPairs, approvalPairs []grants.Pair
-	for _, p := range missingPairs {
-		if c.isAutoApprovedPair(p) {
-			autoPairs = append(autoPairs, p)
+	// Split missing pairs into approval:none (auto-granted immediately, grouped
+	// by effective spec) and pairs that require Pocket ID approval (§6a).
+	var autoSpecs, approvalSpecs []pairWithSpec
+	for _, ps := range missing {
+		if c.isAutoApprovedPair(ps.pair) {
+			autoSpecs = append(autoSpecs, ps)
 		} else {
-			approvalPairs = append(approvalPairs, p)
+			approvalSpecs = append(approvalSpecs, ps)
 		}
 	}
 
-	var autoGrantID string
-	var autoExpiresAt time.Time
-	if len(autoPairs) > 0 {
-		var idErr error
-		autoGrantID, idErr = generateRandomID("gr_")
-		if idErr != nil {
-			return nil, idErr
+	var (
+		autoGrantID      string
+		autoExpiresAt    time.Time
+		autoGrantedPairs []grants.Pair
+		autoLabel        string
+		autoRefresh      bool
+	)
+	if len(autoSpecs) > 0 {
+		buckets := groupBySpec(autoSpecs)
+		autoRefresh = true
+		for _, bucket := range buckets {
+			gid, idErr := generateRandomID("gr_")
+			if idErr != nil {
+				return nil, idErr
+			}
+			gExp := now.Add(bucket.spec.accessDur)
+			var leaseEnd time.Time
+			switch bucket.spec.scopeLifetime {
+			case "3d":
+				leaseEnd = now.Add(72 * time.Hour)
+				gExp = leaseEnd
+			case "7d":
+				leaseEnd = now.Add(168 * time.Hour)
+				gExp = leaseEnd
+			}
+			var refreshWindowEnd time.Time
+			if bucket.spec.refresh {
+				refreshWindowEnd = gExp.Add(c.cfg.Lifetimes.RefreshWindow.Std())
+			} else {
+				autoRefresh = false
+			}
+			g := &grantState{
+				id:               gid,
+				sessionID:        s.id,
+				approvedBy:       "policy:none",
+				pairs:            append([]grants.Pair(nil), bucket.pairs...),
+				lifetime:         bucket.spec.lifetimeLabel,
+				accessDuration:   bucket.spec.accessDur,
+				approvedAt:       now,
+				expiresAt:        gExp,
+				leaseEnd:         leaseEnd,
+				refreshable:      bucket.spec.refresh,
+				refreshWindowEnd: refreshWindowEnd,
+				autoApproved:     true,
+			}
+			s.grants[gid] = g
+			s.grantOrder = append(s.grantOrder, gid)
+			c.indexGrantLocked(s, g)
+			if autoGrantID == "" {
+				autoGrantID = gid
+				autoLabel = bucket.spec.lifetimeLabel
+			}
+			if autoExpiresAt.IsZero() || gExp.Before(autoExpiresAt) {
+				autoExpiresAt = gExp
+			}
+			autoGrantedPairs = append(autoGrantedPairs, bucket.pairs...)
+			c.log.Info("grant_auto_approved",
+				"session", s.id,
+				"grant", gid,
+				"pairs", formatPairList(bucket.pairs),
+				"lifetime", bucket.spec.lifetimeLabel,
+				"refresh", bucket.spec.refresh,
+				"expires_at", gExp.Format(time.RFC3339),
+			)
 		}
-		autoExpiresAt = now.Add(c.cfg.Lifetimes.Access.Std())
-		var leaseEnd time.Time
-		switch lifetimeLabel {
-		case "3d":
-			leaseEnd = now.Add(72 * time.Hour)
-			autoExpiresAt = leaseEnd
-		case "7d":
-			leaseEnd = now.Add(168 * time.Hour)
-			autoExpiresAt = leaseEnd
-		}
-		var refreshWindowEnd time.Time
-		if refresh {
-			refreshWindowEnd = autoExpiresAt.Add(c.cfg.Lifetimes.RefreshWindow.Std())
-		}
-		g := &grantState{
-			id:               autoGrantID,
-			sessionID:        s.id,
-			pairs:            append([]grants.Pair(nil), autoPairs...),
-			lifetime:         lifetimeLabel,
-			approvedAt:       now,
-			expiresAt:        autoExpiresAt,
-			leaseEnd:         leaseEnd,
-			refreshable:      refresh,
-			refreshWindowEnd: refreshWindowEnd,
-			autoApproved:     true,
-		}
-		s.grants[autoGrantID] = g
-		s.grantOrder = append(s.grantOrder, autoGrantID)
-		c.log.Info("grant_auto_approved",
-			"session", s.id,
-			"grant", autoGrantID,
-			"pairs", formatPairList(autoPairs),
-			"lifetime", lifetimeLabel,
-			"refresh", refresh,
-			"expires_at", autoExpiresAt.Format(time.RFC3339),
-		)
 	}
 
-	if len(approvalPairs) == 0 {
-		c.recordCallLocked(s, fmt.Sprintf("request_access (%d pairs, auto-granted)", len(autoPairs)))
+	if len(approvalSpecs) == 0 {
+		c.recordCallLocked(s, fmt.Sprintf("request_access (%d pairs, auto-granted)", len(autoGrantedPairs)))
 		return &RequestAccessResult{
 			GrantedImmediately: true,
 			GrantID:            autoGrantID,
 			SessionKey:         newSessionKey,
 			SessionID:          s.id,
 			Status:             RequestApproved,
-			Pairs:              autoPairs,
-			AutoGrantedPairs:   autoPairs,
-			Lifetime:           lifetimeLabel,
-			Refresh:            refresh,
+			Pairs:              autoGrantedPairs,
+			AutoGrantedPairs:   autoGrantedPairs,
+			Lifetime:           autoLabel,
+			Refresh:            autoRefresh,
 			ExpiresAt:          autoExpiresAt,
 		}, nil
 	}
 
-	scopes, err := grants.ScopesForRequest(approvalPairs, lifetimeLabel, refresh)
+	approvalPairs := make([]grants.Pair, len(approvalSpecs))
+	anyRefresh := false
+	reqScopeLifetime := "default"
+	displayLifetime := approvalSpecs[0].spec.lifetimeLabel
+	for i, ps := range approvalSpecs {
+		approvalPairs[i] = ps.pair
+		if ps.spec.refresh {
+			anyRefresh = true
+		}
+		if lifetimeRank(ps.spec.scopeLifetime) > lifetimeRank(reqScopeLifetime) {
+			reqScopeLifetime = ps.spec.scopeLifetime
+		}
+		if ps.spec.lifetimeLabel != displayLifetime {
+			displayLifetime = reqScopeLifetime
+		}
+	}
+
+	scopes, err := grants.ScopesForRequest(approvalPairs, reqScopeLifetime, anyRefresh)
 	if err != nil {
 		return nil, err
 	}
@@ -919,24 +1228,20 @@ func (c *memoryCore) RequestAccess(_ context.Context, req RequestAccessInput) (*
 		}
 	}
 
-	heldPairs := c.heldPairsLocked(s, now)
-	recentCalls := append([]string(nil), s.recentCalls...)
-
 	expiresAt := now.Add(requestExpiryDuration)
 	pr := &pendingRequest{
-		id:            reqID,
-		sessionID:     s.id,
-		pairs:         approvalPairs,
-		scopes:        scopes,
-		lifetime:      lifetimeLabel,
-		refresh:       refresh,
-		privateRead:   privateRead,
-		currentGrants: heldPairs,
-		recentCalls:   recentCalls,
-		createdAt:     now,
-		expiresAt:     expiresAt,
-		state:         RequestPending,
-		done:          make(chan struct{}),
+		id:          reqID,
+		sessionID:   s.id,
+		pairs:       approvalPairs,
+		pairSpecs:   approvalSpecs,
+		scopes:      scopes,
+		lifetime:    displayLifetime,
+		refresh:     anyRefresh,
+		privateRead: privateRead,
+		createdAt:   now,
+		expiresAt:   expiresAt,
+		state:       RequestPending,
+		done:        make(chan struct{}),
 	}
 	// Gateway-owned 15-minute expiry timer (§5.2 step 8).
 	pr.expiryTimer = time.AfterFunc(requestExpiryDuration, func() {
@@ -956,8 +1261,8 @@ func (c *memoryCore) RequestAccess(_ context.Context, req RequestAccessInput) (*
 		"session", s.id,
 		"request", reqID,
 		"pairs", formatPairList(approvalPairs),
-		"lifetime", lifetimeLabel,
-		"refresh", refresh,
+		"lifetime", displayLifetime,
+		"refresh", anyRefresh,
 		"expires_at", expiresAt.Format(time.RFC3339),
 	)
 
@@ -968,11 +1273,33 @@ func (c *memoryCore) RequestAccess(_ context.Context, req RequestAccessInput) (*
 		ApproveURL:       approveURL,
 		Status:           RequestPending,
 		Pairs:            approvalPairs,
-		AutoGrantedPairs: autoPairs,
-		Lifetime:         lifetimeLabel,
-		Refresh:          refresh,
+		AutoGrantedPairs: autoGrantedPairs,
+		Lifetime:         displayLifetime,
+		Refresh:          anyRefresh,
 		ExpiresAt:        expiresAt,
 	}, nil
+}
+
+type specBucket struct {
+	spec  pairGrantSpec
+	pairs []grants.Pair
+}
+
+func groupBySpec(items []pairWithSpec) []specBucket {
+	var buckets []specBucket
+	idxBySpec := make(map[pairGrantSpec]int, len(items))
+	for _, item := range items {
+		if idx, ok := idxBySpec[item.spec]; ok {
+			buckets[idx].pairs = append(buckets[idx].pairs, item.pair)
+		} else {
+			idxBySpec[item.spec] = len(buckets)
+			buckets = append(buckets, specBucket{
+				spec:  item.spec,
+				pairs: []grants.Pair{item.pair},
+			})
+		}
+	}
+	return buckets
 }
 
 func (c *memoryCore) ApprovePageView(_ context.Context, requestID string) (*ApprovePageView, error) {
@@ -986,37 +1313,28 @@ func (c *memoryCore) ApprovePageView(_ context.Context, requestID string) (*Appr
 	}
 	c.expirePendingIfDueLocked(pr, now)
 
-	// Refresh live held grants & recent calls from the session if still active.
-	currentGrants := pr.currentGrants
-	recentCalls := pr.recentCalls
-	if s, ok := c.sessionsByID[pr.sessionID]; ok {
-		currentGrants = c.heldPairsLocked(s, now)
-		recentCalls = append([]string(nil), s.recentCalls...)
-	}
-
 	return &ApprovePageView{
-		Instance:      c.cfg.Instance,
-		RequestID:     pr.id,
-		ShortID:       shortID(pr.id),
-		State:         pr.state,
-		Reason:        pr.reason,
-		SessionID:     pr.sessionID,
-		SessionShort:  shortID(pr.sessionID),
-		Pairs:         append([]grants.Pair(nil), pr.pairs...),
-		Lifetime:      pr.lifetime,
-		Refresh:       pr.refresh,
-		PrivateRead:   pr.privateRead,
-		CurrentGrants: currentGrants,
-		RecentCalls:   recentCalls,
-		CreatedAt:     pr.createdAt,
-		ExpiresAt:     pr.expiresAt,
-		ExpiresIn:     max(0, pr.expiresAt.Sub(now)),
+		Instance:     c.cfg.Instance,
+		RequestID:    pr.id,
+		ShortID:      shortID(pr.id),
+		State:        pr.state,
+		Reason:       pr.reason,
+		SessionID:    pr.sessionID,
+		SessionShort: shortID(pr.sessionID),
+		Pairs:        append([]grants.Pair(nil), pr.pairs...),
+		Lifetime:     pr.lifetime,
+		Refresh:      pr.refresh,
+		PrivateRead:  pr.privateRead,
+		CreatedAt:    pr.createdAt,
+		ExpiresAt:    pr.expiresAt,
+		ExpiresIn:    max(0, pr.expiresAt.Sub(now)),
 	}, nil
 }
 
 // StartApproval creates a PAR at Pocket ID at the moment an authorized approver
-// clicks Approve on `/approve/<request_id>`, binding PKCE S256 and state to the
-// open request (§5.2 step 5, §6a).
+// clicks Approve on `/approve/<request_id>`, binding PKCE S256, state, and the
+// signed-in approver's identity & verified UI-login groups to the open request
+// (§5.2 step 5, §6a).
 func (c *memoryCore) StartApproval(ctx context.Context, requestID, redirectURI, actorSub string, actorGroups []string) (string, error) {
 	now := c.now().UTC()
 	c.mu.Lock()
@@ -1058,8 +1376,8 @@ func (c *memoryCore) StartApproval(ctx context.Context, requestID, redirectURI, 
 		CodeChallenge: challenge,
 	})
 	if err != nil {
-		c.log.Warn("par_failed", "request", requestID, "error", err.Error())
-		return "", fmt.Errorf("%w: push authorization request: %v", ErrUpstreamError, err)
+		c.log.Warn("par_failed", "request", requestID, "code", "upstream_error")
+		return "", fmt.Errorf("%w: push authorization request", ErrUpstreamError)
 	}
 
 	c.mu.Lock()
@@ -1081,6 +1399,8 @@ func (c *memoryCore) StartApproval(ctx context.Context, requestID, redirectURI, 
 		requestID:    pr.id,
 		codeVerifier: verifier,
 		redirectURI:  redirectURI,
+		actorSub:     actorSub,
+		actorGroups:  append([]string(nil), actorGroups...),
 		expiresAt:    expiresAt,
 	}
 
@@ -1088,8 +1408,9 @@ func (c *memoryCore) StartApproval(ctx context.Context, requestID, redirectURI, 
 }
 
 // DeclineRequest ends a pending request immediately and wakes access_status
-// with status "declined" (§5.2 step 4).
-func (c *memoryCore) DeclineRequest(_ context.Context, requestID, actor string) error {
+// with status "declined", requiring actorSub/actorGroups to be authorized for
+// every pair in the request (§5.2 step 4, §6a).
+func (c *memoryCore) DeclineRequest(_ context.Context, requestID, actorSub string, actorGroups []string) error {
 	now := c.now().UTC()
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1102,18 +1423,23 @@ func (c *memoryCore) DeclineRequest(_ context.Context, requestID, actor string) 
 	if pr.state != RequestPending {
 		return ErrRequestNotPending
 	}
-	c.markPendingTerminalLocked(pr, RequestDeclined, "declined by owner", now)
+	if !c.canApproveAllPairs(actorSub, actorGroups, pr.pairs) {
+		c.log.Warn("approval_decline_denied", "request", requestID, "actor", actorSub)
+		return ErrNotAuthorized
+	}
+	c.markPendingTerminalLocked(pr, RequestDeclined, "request_declined", now)
 
-	c.log.Info("request_declined", "session", pr.sessionID, "request", pr.id, "actor", actor)
+	c.log.Info("request_declined", "session", pr.sessionID, "request", pr.id, "actor", actorSub)
 	return nil
 }
 
 // CompleteApproval handles Pocket ID's redirect to `/callback`: validates and
 // consumes state, exchanges the authorization code with client secret + PKCE
 // verifier, introspects the access token with all §5.2 step 6 checks, verifies
-// server-side that the approving Pocket ID subject is allowed to approve every
-// pair in the request (§6a, §10b), and stores the grant in memory.
-func (c *memoryCore) CompleteApproval(ctx context.Context, state, code, oauthErr, oauthErrDesc string) (*CompleteApprovalResult, error) {
+// server-side that the approving Pocket ID subject matches the logged-in user
+// who clicked Approve and is authorized (with their verified UI-login groups)
+// for every pair in the request (§6a, §10b), and stores the grant(s) in memory.
+func (c *memoryCore) CompleteApproval(ctx context.Context, state, code, oauthErr, _ string) (*CompleteApprovalResult, error) {
 	if state == "" {
 		return nil, ErrInvalidState
 	}
@@ -1149,12 +1475,14 @@ func (c *memoryCore) CompleteApproval(ctx context.Context, state, code, oauthErr
 	}
 
 	if oauthErr != "" {
-		reason := oauthErr
-		if oauthErrDesc != "" {
-			reason = oauthErr + ": " + oauthErrDesc
+		reason := "approval_failed"
+		logCode := "provider_error"
+		if oauthErr == "access_denied" {
+			reason = "request_declined"
+			logCode = "access_denied"
 		}
 		c.markPendingTerminalLocked(pr, RequestDeclined, reason, now)
-		c.log.Info("request_declined", "session", pr.sessionID, "request", pr.id, "error", oauthErr)
+		c.log.Info("request_declined", "session", pr.sessionID, "request", pr.id, "code", logCode)
 		res := &CompleteApprovalResult{
 			RequestID: pr.id,
 			Status:    RequestDeclined,
@@ -1203,7 +1531,7 @@ func (c *memoryCore) CompleteApproval(ctx context.Context, state, code, oauthErr
 		if tok != nil && tok.AccessToken != "" {
 			c.oidc.InvalidateToken(tok.AccessToken)
 		}
-		c.markPendingTerminalLocked(pr, RequestExpired, "session ended", now)
+		c.markPendingTerminalLocked(pr, RequestExpired, "session_ended", now)
 		return nil, ErrInvalidSession
 	}
 
@@ -1211,9 +1539,9 @@ func (c *memoryCore) CompleteApproval(ctx context.Context, state, code, oauthErr
 		reason := "token_exchange_failed"
 		if errors.Is(err, pocketid.ErrIntrospectionFailed) {
 			reason = "introspection_failed"
-			c.log.Warn("introspection_failed", "session", sessionID, "request", reqID, "error", err.Error())
+			c.log.Warn("introspection_failed", "session", sessionID, "request", reqID, "code", reason)
 		} else {
-			c.log.Warn("token_exchange_failed", "session", sessionID, "request", reqID, "error", err.Error())
+			c.log.Warn("token_exchange_failed", "session", sessionID, "request", reqID, "code", reason)
 		}
 		c.markPendingTerminalLocked(pr, RequestExpired, reason, now)
 		return &CompleteApprovalResult{
@@ -1221,12 +1549,14 @@ func (c *memoryCore) CompleteApproval(ctx context.Context, state, code, oauthErr
 			Status:    pr.state,
 			Pairs:     append([]grants.Pair(nil), pr.pairs...),
 			Reason:    pr.reason,
-		}, fmt.Errorf("%w: %v", ErrUpstreamError, err)
+		}, fmt.Errorf("%w: %s", ErrUpstreamError, reason)
 	}
 
-	// Re-check server-side after Pocket ID callback that the approving subject
-	// is authorized for EVERY pair in the request (§6a, §10b).
-	if !c.canApproveAllPairs(info.Sub, info.Groups, pr.pairs) {
+	// Re-check server-side after Pocket ID callback: require the Pocket ID
+	// token's sub to match the logged-in UI user who pressed Approve, and use
+	// that UI login's verified groups for per-pair authorization (Pocket ID
+	// introspection omits groups).
+	if info.Sub == "" || info.Sub != flow.actorSub || !c.canApproveAllPairs(info.Sub, flow.actorGroups, pr.pairs) {
 		c.oidc.InvalidateToken(tok.AccessToken)
 		c.log.Warn("approval_unauthorized_subject",
 			"session", sessionID,
@@ -1241,66 +1571,92 @@ func (c *memoryCore) CompleteApproval(ctx context.Context, state, code, oauthErr
 		}, ErrNotAuthorized
 	}
 
-	grantID, idErr := generateRandomID("gr_")
-	if idErr != nil {
-		c.markPendingTerminalLocked(pr, RequestExpired, "internal error", now)
-		return nil, idErr
+	buckets := groupBySpec(pr.pairSpecs)
+	if len(buckets) == 0 {
+		buckets = []specBucket{{
+			spec: pairGrantSpec{
+				accessDur:     c.cfg.Lifetimes.Access.Std(),
+				scopeLifetime: pr.lifetime,
+				lifetimeLabel: pr.lifetime,
+				refresh:       pr.refresh,
+			},
+			pairs: append([]grants.Pair(nil), pr.pairs...),
+		}}
 	}
 
-	expiresAt := now.Add(c.cfg.Lifetimes.Access.Std())
-	if !info.ExpiresAt.IsZero() && info.ExpiresAt.Before(expiresAt) {
-		expiresAt = info.ExpiresAt
-	}
-	// leaseEnd is set ONLY for explicit 3d/7d leases; default grants leave it zero
-	// so default grants without gateway:refresh are never auto-refreshed (§5.3).
-	var leaseEnd time.Time
-	switch pr.lifetime {
-	case "3d":
-		leaseEnd = now.Add(72 * time.Hour)
-	case "7d":
-		leaseEnd = now.Add(168 * time.Hour)
-	}
-	var refreshWindowEnd time.Time
-	if pr.refresh {
-		refreshWindowEnd = expiresAt.Add(c.cfg.Lifetimes.RefreshWindow.Std())
+	var firstGrantID string
+	var earliestExp time.Time
+	for _, bucket := range buckets {
+		grantID, idErr := generateRandomID("gr_")
+		if idErr != nil {
+			c.markPendingTerminalLocked(pr, RequestExpired, "internal_error", now)
+			return nil, idErr
+		}
+		expiresAt := now.Add(bucket.spec.accessDur)
+		if !info.ExpiresAt.IsZero() && info.ExpiresAt.Before(expiresAt) {
+			expiresAt = info.ExpiresAt
+		}
+		// leaseEnd is set ONLY for explicit 3d/7d leases; default/custom grants
+		// leave it zero so non-lease grants are never auto-refreshed (§5.3).
+		var leaseEnd time.Time
+		switch bucket.spec.scopeLifetime {
+		case "3d":
+			leaseEnd = now.Add(72 * time.Hour)
+		case "7d":
+			leaseEnd = now.Add(168 * time.Hour)
+		}
+		var refreshWindowEnd time.Time
+		if bucket.spec.refresh {
+			refreshWindowEnd = expiresAt.Add(c.cfg.Lifetimes.RefreshWindow.Std())
+		}
+
+		g := &grantState{
+			id:               grantID,
+			sessionID:        sessionID,
+			approvedBy:       info.Sub,
+			pairs:            append([]grants.Pair(nil), bucket.pairs...),
+			scopes:           append([]string(nil), pr.scopes...),
+			lifetime:         bucket.spec.lifetimeLabel,
+			accessDuration:   bucket.spec.accessDur,
+			approvedAt:       now,
+			expiresAt:        expiresAt,
+			leaseEnd:         leaseEnd,
+			refreshable:      bucket.spec.refresh,
+			refreshWindowEnd: refreshWindowEnd,
+			accessToken:      tok.AccessToken,
+			refreshToken:     tok.RefreshToken,
+			tokenGen:         1,
+		}
+		s.grants[grantID] = g
+		s.grantOrder = append(s.grantOrder, grantID)
+		c.indexGrantLocked(s, g)
+		c.scheduleLeaseRefreshLocked(g, now)
+		if firstGrantID == "" {
+			firstGrantID = grantID
+		}
+		if earliestExp.IsZero() || expiresAt.Before(earliestExp) {
+			earliestExp = expiresAt
+		}
+		c.log.Info("grant_approved",
+			"session", sessionID,
+			"grant", grantID,
+			"request", reqID,
+			"approver", info.Sub,
+			"pairs", formatPairList(bucket.pairs),
+			"lifetime", bucket.spec.lifetimeLabel,
+			"expires_at", expiresAt.Format(time.RFC3339),
+		)
 	}
 
-	g := &grantState{
-		id:               grantID,
-		sessionID:        sessionID,
-		pairs:            append([]grants.Pair(nil), pr.pairs...),
-		scopes:           append([]string(nil), pr.scopes...),
-		lifetime:         pr.lifetime,
-		approvedAt:       now,
-		expiresAt:        expiresAt,
-		leaseEnd:         leaseEnd,
-		refreshable:      pr.refresh,
-		refreshWindowEnd: refreshWindowEnd,
-		accessToken:      tok.AccessToken,
-		refreshToken:     tok.RefreshToken,
-	}
-	s.grants[grantID] = g
-	s.grantOrder = append(s.grantOrder, grantID)
 	s.lastUsedAt = now
-	c.scheduleLeaseRefreshLocked(g, now)
 	c.markPendingTerminalLocked(pr, RequestApproved, "", now)
-
-	c.log.Info("grant_approved",
-		"session", sessionID,
-		"grant", grantID,
-		"request", reqID,
-		"approver", info.Sub,
-		"pairs", formatPairList(pr.pairs),
-		"lifetime", pr.lifetime,
-		"expires_at", expiresAt.Format(time.RFC3339),
-	)
 
 	return &CompleteApprovalResult{
 		RequestID: reqID,
 		Status:    RequestApproved,
-		GrantID:   grantID,
+		GrantID:   firstGrantID,
 		Pairs:     append([]grants.Pair(nil), pr.pairs...),
-		ExpiresAt: expiresAt,
+		ExpiresAt: earliestExp,
 	}, nil
 }
 
@@ -1451,7 +1807,11 @@ func (c *memoryCore) refreshGrantSingleFlight(ctx context.Context, g *grantState
 			c.mu.Unlock()
 			return ErrGrantNotRefreshable
 		}
-		newExpires := now.Add(c.cfg.Lifetimes.Access.Std())
+		dur := g.accessDuration
+		if dur <= 0 {
+			dur = c.cfg.Lifetimes.Access.Std()
+		}
+		newExpires := now.Add(dur)
 		if !g.leaseEnd.IsZero() && g.leaseEnd.After(newExpires) {
 			newExpires = g.leaseEnd
 		}
@@ -1471,16 +1831,18 @@ func (c *memoryCore) refreshGrantSingleFlight(ctx context.Context, g *grantState
 	if g.inFlight == nil {
 		flight := &refreshFlight{done: make(chan struct{})}
 		g.inFlight = flight
+		g.lastRefreshAttempt = now
 		oldAccess := g.accessToken
 		oldRefresh := g.refreshToken
 		scopes := append([]string(nil), g.scopes...)
+		approvedBy := g.approvedBy
 		sessionID := g.sessionID
 		grantID := g.id
 
 		c.wg.Add(1)
 		go func() {
 			defer c.wg.Done()
-			c.executeRefreshFlight(g, flight, oldAccess, oldRefresh, scopes, sessionID, grantID)
+			c.executeRefreshFlight(g, flight, oldAccess, oldRefresh, scopes, approvedBy, sessionID, grantID)
 		}()
 	}
 	flight := g.inFlight
@@ -1501,16 +1863,20 @@ func (c *memoryCore) executeRefreshFlight(
 	flight *refreshFlight,
 	oldAccess, oldRefresh string,
 	scopes []string,
-	sessionID, grantID string,
+	approvedBy, sessionID, grantID string,
 ) {
 	upstreamCtx, cancel := context.WithTimeout(c.baseCtx, upstreamRefreshTimeout)
 	defer cancel()
 
 	tok, err := c.oidc.RefreshTokenOnly(upstreamCtx, oldRefresh, scopes)
 	if err != nil {
-		c.log.Warn("grant_refresh_failed", "session", sessionID, "grant", grantID, "error", err.Error())
+		code := "upstream_error"
+		if errors.Is(err, pocketid.ErrInvalidGrant) {
+			code = "invalid_grant"
+		}
+		c.log.Warn("grant_refresh_failed", "session", sessionID, "grant", grantID, "code", code)
 		c.mu.Lock()
-		flight.err = fmt.Errorf("%w: %v", ErrRefreshFailed, err)
+		flight.err = fmt.Errorf("%w: %w", ErrRefreshFailed, err)
 		g.inFlight = nil
 		close(flight.done)
 		c.mu.Unlock()
@@ -1533,11 +1899,15 @@ func (c *memoryCore) executeRefreshFlight(
 	if tok.RefreshToken != "" {
 		g.refreshToken = tok.RefreshToken
 	}
+	g.tokenGen++
 	g.introspectPending = true
 	newAccess := g.accessToken
 	c.mu.Unlock()
 
 	info, introspectErr := c.oidc.Introspect(upstreamCtx, newAccess, scopes)
+	if introspectErr == nil && approvedBy != "" && info.Sub != approvedBy {
+		introspectErr = fmt.Errorf("%w: subject mismatch", pocketid.ErrInvalidGrant)
+	}
 
 	c.mu.Lock()
 	defer func() {
@@ -1547,8 +1917,12 @@ func (c *memoryCore) executeRefreshFlight(
 	}()
 
 	if introspectErr != nil {
-		c.log.Warn("grant_refresh_introspect_failed", "session", sessionID, "grant", grantID, "error", introspectErr.Error())
-		flight.err = fmt.Errorf("%w: %v", ErrRefreshFailed, introspectErr)
+		code := "introspection_failed"
+		if errors.Is(introspectErr, pocketid.ErrInvalidGrant) {
+			code = "invalid_grant"
+		}
+		c.log.Warn("grant_refresh_introspect_failed", "session", sessionID, "grant", grantID, "code", code)
+		flight.err = fmt.Errorf("%w: %w", ErrRefreshFailed, introspectErr)
 		return
 	}
 	if g.revoked {
@@ -1558,26 +1932,12 @@ func (c *memoryCore) executeRefreshFlight(
 	}
 
 	now := c.now().UTC()
-	newExpires := now.Add(c.cfg.Lifetimes.Access.Std())
-	if !info.ExpiresAt.IsZero() && info.ExpiresAt.Before(newExpires) {
-		newExpires = info.ExpiresAt
-	}
-	if !g.refreshable && !g.leaseEnd.IsZero() && g.leaseEnd.Before(newExpires) {
-		newExpires = g.leaseEnd
-	}
-
-	g.introspectPending = false
-	g.expiresAt = newExpires
-	if g.refreshable {
-		// Indefinite sliding refresh window while gateway:refresh is held (§5.3).
-		g.refreshWindowEnd = newExpires.Add(c.cfg.Lifetimes.RefreshWindow.Std())
-	}
-	c.scheduleLeaseRefreshLocked(g, now)
+	c.applyVerifiedGrantExpiryLocked(g, info.ExpiresAt, now)
 
 	c.log.Info("grant_refreshed",
 		"session", sessionID,
 		"grant", grantID,
-		"expires_at", newExpires.Format(time.RFC3339),
+		"expires_at", g.expiresAt.Format(time.RFC3339),
 	)
 }
 
@@ -1611,22 +1971,7 @@ func (c *memoryCore) Authorize(ctx context.Context, sessionKey string, pair gran
 	}
 	s.lastUsedAt = now
 
-	var matched *grantState
-	for _, gid := range s.grantOrder {
-		g, ok := s.grants[gid]
-		if !ok || !c.isGrantLiveLocked(g, now) {
-			continue
-		}
-		for _, p := range g.pairs {
-			if grants.Covers(p, pair) {
-				matched = g
-				break
-			}
-		}
-		if matched != nil {
-			break
-		}
-	}
+	matched := c.findLiveGrantForPairLocked(s, pair, now)
 	if matched == nil {
 		for _, pr := range s.pending {
 			c.expirePendingIfDueLocked(pr, now)
@@ -1660,60 +2005,80 @@ func (c *memoryCore) Authorize(ctx context.Context, sessionKey string, pair gran
 		}, nil
 	}
 
-	// Only 3d/7d lease grants (non-zero leaseEnd) auto-refresh near expiry.
+	// Only 3d/7d lease grants (non-zero leaseEnd) auto-refresh near expiry using
+	// a bounded fraction of their access lifetime (#12).
+	margin := renewalMargin(matched.accessDuration)
 	needsAutoRefresh := !matched.leaseEnd.IsZero() &&
 		now.Before(matched.leaseEnd) &&
-		!now.Before(matched.expiresAt.Add(-autoRefreshLeeway))
+		!now.Before(matched.expiresAt.Add(-margin))
 	c.mu.Unlock()
 
 	if needsAutoRefresh {
 		if err := c.refreshGrantSingleFlight(ctx, matched); err != nil {
-			c.mu.Lock()
-			if !matched.revoked && !matched.introspectPending {
-				matched.renewalFailed = true
-				c.stopGrantTimersLocked(matched)
+			// Only authoritative invalidation marks the grant dead; waiter
+			// cancellation or transient errors must not kill a live/recoverable grant (#10).
+			if errors.Is(err, pocketid.ErrInvalidGrant) {
+				c.mu.Lock()
+				if !matched.revoked {
+					matched.renewalFailed = true
+					c.stopGrantTimersLocked(matched)
+				}
+				c.mu.Unlock()
 			}
-			c.mu.Unlock()
 			return nil, fmt.Errorf("%w: auto-refresh failed", ErrAccessDenied)
 		}
 	}
 
 	c.mu.Lock()
-	if matched.revoked || matched.renewalFailed {
+	liveSess, sessOK := c.sessionsByID[matched.sessionID]
+	liveGrant, grantOK := (*grantState)(nil), false
+	if sessOK {
+		liveGrant, grantOK = liveSess.grants[matched.id]
+	}
+	if !sessOK || !grantOK || liveGrant != matched || !c.isGrantLiveLocked(matched, c.now().UTC()) {
 		c.mu.Unlock()
 		return nil, ErrAccessDenied
 	}
 	token := matched.accessToken
 	scopes := append([]string(nil), matched.scopes...)
+	approvedBy := matched.approvedBy
+	snapGen := matched.tokenGen
 	grantID := matched.id
 	sessionID := matched.sessionID
-	expiresAt := matched.expiresAt
 	c.mu.Unlock()
 
 	info, err := c.oidc.Introspect(ctx, token, scopes)
 	if err != nil {
-		c.log.Warn("introspection_failed", "session", sessionID, "grant", grantID, "error", err.Error())
+		c.log.Warn("introspection_failed", "session", sessionID, "grant", grantID, "code", "introspection_failed")
+		return nil, fmt.Errorf("%w: introspection failed", ErrAccessDenied)
+	}
+	if approvedBy != "" && info.Sub != approvedBy {
+		c.log.Warn("introspection_failed", "session", sessionID, "grant", grantID, "code", "sub_mismatch")
 		return nil, fmt.Errorf("%w: introspection failed", ErrAccessDenied)
 	}
 
+	// Re-validate session membership, grant liveness, token generation, and local
+	// expiry under the lock after awaiting introspection so a concurrent revoke
+	// or expiry can never return authorization success (#9).
 	c.mu.Lock()
-	if !matched.revoked {
-		now = c.now().UTC()
-		matched.lastUsedAt = now
-		if matched.introspectPending {
-			matched.introspectPending = false
-			if !info.ExpiresAt.IsZero() && info.ExpiresAt.After(matched.expiresAt) {
-				matched.expiresAt = info.ExpiresAt
-				expiresAt = matched.expiresAt
-			}
-		}
+	defer c.mu.Unlock()
+	now = c.now().UTC()
+	liveSess, sessOK = c.sessionsByID[sessionID]
+	if !sessOK {
+		return nil, ErrAccessDenied
 	}
-	c.mu.Unlock()
-
+	liveGrant, grantOK = liveSess.grants[grantID]
+	if !grantOK || liveGrant != matched || matched.revoked || matched.renewalFailed || matched.tokenGen != snapGen {
+		return nil, ErrAccessDenied
+	}
+	if !now.Before(matched.expiresAt) || (!info.ExpiresAt.IsZero() && !now.Before(info.ExpiresAt)) {
+		return nil, ErrAccessDenied
+	}
+	matched.lastUsedAt = now
 	return &AuthorizationResult{
 		SessionID: sessionID,
 		GrantID:   grantID,
-		ExpiresAt: expiresAt,
+		ExpiresAt: matched.expiresAt,
 	}, nil
 }
 
@@ -1730,11 +2095,13 @@ func (c *memoryCore) RevokeGrant(_ context.Context, sessionID, grantID, actor st
 		return ErrGrantNotFound
 	}
 	c.stopGrantTimersLocked(g)
+	c.unindexGrantLocked(s, g)
 	if g.accessToken != "" {
 		c.oidc.InvalidateToken(g.accessToken)
 	}
 	g.accessToken = ""
 	g.refreshToken = ""
+	g.tokenGen++
 	g.revoked = true
 	delete(s.grants, grantID)
 	s.grantOrder = slices.DeleteFunc(s.grantOrder, func(id string) bool { return id == grantID })
@@ -1794,18 +2161,6 @@ func (c *memoryCore) StatusSnapshot(_ context.Context) (*StatusSnapshot, error) 
 		for _, gid := range s.grantOrder {
 			if g, ok := s.grants[gid]; ok && !g.revoked && !g.renewalFailed {
 				sv.Grants = append(sv.Grants, grantToView(g))
-			}
-		}
-		for _, pid := range s.pendingOrd {
-			if pr, ok := s.pending[pid]; ok && pr.state == RequestPending && now.Before(pr.expiresAt) {
-				sv.Pending = append(sv.Pending, PendingView{
-					RequestID: pr.id,
-					ShortID:   shortID(pr.id),
-					Pairs:     append([]grants.Pair(nil), pr.pairs...),
-					CreatedAt: pr.createdAt,
-					ExpiresAt: pr.expiresAt,
-					ExpiresIn: max(0, pr.expiresAt.Sub(now)),
-				})
 			}
 		}
 		sessions = append(sessions, sv)

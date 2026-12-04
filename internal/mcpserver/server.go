@@ -394,6 +394,8 @@ func mapServiceError(err error) error {
 		return errors.New("access denied")
 	case errors.Is(err, credservice.ErrTooManyPolls):
 		return errors.New("too many concurrent access_status polls")
+	case errors.Is(err, credservice.ErrTooManyPairs):
+		return errors.New("too many pairs in request")
 	case errors.Is(err, credservice.ErrRefreshFailed):
 		return errors.New("refresh_failed")
 	case errors.Is(err, credservice.ErrUpstreamError),
