@@ -24,7 +24,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/pocketid"
+	"github.com/rot256/agent-oidc-gateway/internal/idp"
 )
 
 const (
@@ -39,10 +39,10 @@ const (
 	maxConsumedLoginStates = 1024
 )
 
-// UIAuthClient is the public Pocket ID OIDC login client used by the owner UI (§10b).
+// UIAuthClient is the public OIDC login client used by the owner UI (§10b).
 type UIAuthClient interface {
-	LoginAuthorizeURL(redirectURI, state, nonce, codeChallenge string) string
-	ExchangeAndVerifyUser(ctx context.Context, code, redirectURI, codeVerifier, expectedNonce string) (pocketid.UIUser, error)
+	LoginAuthorizeURL(ctx context.Context, redirectURI, state, nonce, codeChallenge string) (string, error)
+	ExchangeAndVerifyUser(ctx context.Context, code, redirectURI, codeVerifier, expectedNonce string) (idp.UIUser, error)
 }
 
 type uiSession struct {
@@ -392,7 +392,7 @@ func (h *Handler) authenticatedSession(r *http.Request) (*uiSession, bool) {
 	return &cp, true
 }
 
-func (h *Handler) createSession(w http.ResponseWriter, user pocketid.UIUser, role credservice.UIRole) error {
+func (h *Handler) createSession(w http.ResponseWriter, user idp.UIUser, role credservice.UIRole) error {
 	tok, err := randomToken()
 	if err != nil {
 		return err
@@ -677,7 +677,7 @@ func (h *Handler) handleStartLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	verifier, challenge, err := pocketid.GeneratePKCE()
+	verifier, challenge, err := idp.GeneratePKCE()
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -714,6 +714,14 @@ func (h *Handler) handleStartLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	authURL, err := h.auth.LoginAuthorizeURL(r.Context(), redirectURI, state, nonce, challenge)
+	if err != nil {
+		if h.log != nil {
+			h.log.Warn("ui_login_failed", "code", "discovery_failed")
+		}
+		http.Error(w, "login unavailable", http.StatusBadGateway)
+		return
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     loginTxCookieName,
 		Value:    sealed,
@@ -724,7 +732,6 @@ func (h *Handler) handleStartLogin(w http.ResponseWriter, r *http.Request) {
 		SameSite: http.SameSiteLaxMode,
 	})
 
-	authURL := h.auth.LoginAuthorizeURL(redirectURI, state, nonce, challenge)
 	http.Redirect(w, r, authURL, http.StatusSeeOther)
 }
 

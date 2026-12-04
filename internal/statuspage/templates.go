@@ -30,7 +30,7 @@ const loginPageHTML = `<!DOCTYPE html>
         {{- if .Next}}
         <input type="hidden" name="next" value="{{.Next}}">
         {{- end}}
-        <button class="lg-btn" type="submit">Sign in with Pocket ID</button>
+        <button class="lg-btn" type="submit">Sign in</button>
       </form>
     </div>
   </div>

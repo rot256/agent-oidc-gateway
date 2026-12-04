@@ -34,10 +34,11 @@ import (
 	"github.com/rot256/age-plugin-sym/sym"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/go-jose/go-jose/v4"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/pocketid"
+	"github.com/rot256/agent-oidc-gateway/internal/idp"
 )
 
 type stubOIDC struct {
@@ -69,23 +70,19 @@ func newStubOIDC(now func() time.Time) *stubOIDC {
 	}
 }
 
-func (s *stubOIDC) PushAuthorizationRequest(_ context.Context, in pocketid.PARInput) (*pocketid.PARResponse, error) {
+func (s *stubOIDC) Mode() string                            { return idp.ModeAuthorizationServer }
+func (s *stubOIDC) CheckCapabilities(context.Context) error { return nil }
+
+func (s *stubOIDC) StartApproval(_ context.Context, in idp.ApprovalStartInput) (string, error) {
 	s.mu.Lock()
 	s.lastState = in.State
 	s.lastChalleng = in.CodeChallenge
 	s.lastRedirect = in.RedirectURI
 	s.mu.Unlock()
-	return &pocketid.PARResponse{
-		RequestURI: "urn:ietf:params:oauth:request_uri:test-par",
-		ExpiresIn:  60,
-	}, nil
+	return "https://idp.example.com/authorize?client_id=gateway-gw1&request_uri=" + url.QueryEscape("urn:ietf:params:oauth:request_uri:test-par"), nil
 }
 
-func (s *stubOIDC) AuthorizeURL(requestURI string) string {
-	return "https://idp.example.com/authorize?client_id=gateway-gw1&request_uri=" + url.QueryEscape(requestURI)
-}
-
-func (s *stubOIDC) ExchangeCode(_ context.Context, in pocketid.ExchangeCodeInput) (*pocketid.TokenResponse, *pocketid.IntrospectionResult, error) {
+func (s *stubOIDC) CompleteApproval(_ context.Context, in idp.ApprovalCompleteInput) (*idp.ApprovalGrant, error) {
 	s.mu.Lock()
 	expectedChallenge := s.lastChalleng
 	sub := s.exchangeSub
@@ -94,35 +91,28 @@ func (s *stubOIDC) ExchangeCode(_ context.Context, in pocketid.ExchangeCodeInput
 	s.mu.Unlock()
 
 	if exErr != nil {
-		return nil, nil, exErr
+		return nil, exErr
 	}
 
 	sum := sha256.Sum256([]byte(in.CodeVerifier))
 	if base64.RawURLEncoding.EncodeToString(sum[:]) != expectedChallenge {
-		return nil, nil, errors.New("pkce mismatch")
+		return nil, errors.New("pkce mismatch")
 	}
 
 	now := s.now()
-	return &pocketid.TokenResponse{
-		AccessToken:  "at-initial",
-		RefreshToken: "rt-initial",
-		TokenType:    "Bearer",
-		ExpiresIn:    43200,
-		Scope:        strings.Join(in.ExpectedScopes, " "),
-	}, &pocketid.IntrospectionResult{
-		Active:    true,
-		ClientID:  "gateway-gw1",
-		Audiences: []string{"https://gateway.example.internal"},
-		Sub:       sub,
-		Groups:    groups,
-		Scopes:    in.ExpectedScopes,
-		ExpiresAt: now.Add(12 * time.Hour),
+	return &idp.ApprovalGrant{
+		Sub:            sub,
+		Groups:         groups,
+		AccessToken:    "at-initial",
+		RefreshToken:   "rt-initial",
+		ExpiresAt:      now.Add(12 * time.Hour),
+		ProviderBacked: true,
 	}, nil
 }
 
-func (s *stubOIDC) Introspect(_ context.Context, accessToken string, expectedScopes []string) (*pocketid.IntrospectionResult, error) {
+func (s *stubOIDC) Introspect(_ context.Context, accessToken string, expectedScopes []string) (*idp.IntrospectionResult, error) {
 	if accessToken == "" {
-		return nil, pocketid.ErrIntrospectionFailed
+		return nil, idp.ErrIntrospectionFailed
 	}
 	s.mu.Lock()
 	iStart := s.introspectStarted
@@ -141,11 +131,11 @@ func (s *stubOIDC) Introspect(_ context.Context, accessToken string, expectedSco
 	if s.failIntrospectNext > 0 {
 		s.failIntrospectNext--
 		s.mu.Unlock()
-		return nil, fmt.Errorf("%w: transient upstream 503", pocketid.ErrIntrospectionFailed)
+		return nil, fmt.Errorf("%w: transient upstream 503", idp.ErrIntrospectionFailed)
 	}
 	sub := s.exchangeSub
 	s.mu.Unlock()
-	return &pocketid.IntrospectionResult{
+	return &idp.IntrospectionResult{
 		Active:    true,
 		ClientID:  "gateway-gw1",
 		Audiences: []string{"https://gateway.example.internal"},
@@ -155,7 +145,7 @@ func (s *stubOIDC) Introspect(_ context.Context, accessToken string, expectedSco
 	}, nil
 }
 
-func (s *stubOIDC) RefreshTokenOnly(ctx context.Context, refreshToken string, expectedScopes []string) (*pocketid.TokenResponse, error) {
+func (s *stubOIDC) RefreshTokenOnly(ctx context.Context, refreshToken string, expectedScopes []string) (*idp.TokenResponse, error) {
 	s.mu.Lock()
 	started := s.refreshStarted
 	release := s.refreshRelease
@@ -196,7 +186,7 @@ func (s *stubOIDC) RefreshTokenOnly(ctx context.Context, refreshToken string, ex
 	n := s.refreshCalls.Add(1)
 	s.mu.Unlock()
 
-	return &pocketid.TokenResponse{
+	return &idp.TokenResponse{
 		AccessToken:  fmt.Sprintf("at-rot-%d", n),
 		RefreshToken: fmt.Sprintf("rt-rot-%d", n),
 		TokenType:    "Bearer",
@@ -234,7 +224,8 @@ func testConfig() *config.Config {
 			Key:     "/tmp/status.key",
 			BaseURL: "https://ui.example.internal",
 		},
-		PocketID: config.PocketIDConfig{
+		IDP: config.IDPConfig{
+			Mode:         config.IDPModeAuthorizationServer,
 			Issuer:       "https://idp.example.com",
 			API:          "https://gateway.example.internal",
 			ClientID:     "gateway-gw1",
@@ -582,7 +573,8 @@ status_page:
   addr: 127.0.0.1:8444
   cert: /tmp/status.crt
   key: /tmp/status.key
-pocketid:
+idp:
+  mode: authorization-server
   issuer: https://idp.example.com
   api: https://gateway.example.internal
   client_id: gateway-gw1
@@ -826,7 +818,7 @@ func TestLeaseBackgroundRefreshAndFailureMarksDead(t *testing.T) {
 	// Now force an authoritative invalid_grant rejection and confirm the grant
 	// becomes dead (not live, not counted as held, Authorize denied).
 	oidc.mu.Lock()
-	oidc.refreshErr = fmt.Errorf("%w: revoked upstream", pocketid.ErrInvalidGrant)
+	oidc.refreshErr = fmt.Errorf("%w: revoked upstream", idp.ErrInvalidGrant)
 	oidc.mu.Unlock()
 
 	pair, _ := grants.ParsePair("github:write", "acme/infra", nil)
@@ -1204,7 +1196,7 @@ func TestCallbackEdgeCasesAndCrossSessionIsolation(t *testing.T) {
 	}
 	oidc.mu.Lock()
 	stB := oidc.lastState
-	oidc.exchangeErr = fmt.Errorf("%w: token inactive", pocketid.ErrIntrospectionFailed)
+	oidc.exchangeErr = fmt.Errorf("%w: token inactive", idp.ErrIntrospectionFailed)
 	oidc.mu.Unlock()
 	resB, err := mgr.CompleteApproval(context.Background(), stB, "code", "", "")
 	if !errors.Is(err, ErrUpstreamError) || resB == nil || resB.Reason != "introspection_failed" {
@@ -1258,21 +1250,67 @@ func TestCallbackEdgeCasesAndCrossSessionIsolation(t *testing.T) {
 }
 
 func TestProductionClient_OwnerFallbackAndGroupOnlyApprover(t *testing.T) {
-	// Real local Pocket ID HTTP server: introspection returns ONLY sub (no groups),
-	// matching Pocket ID v2.19.3 behavior (#2 and #4).
+	// Real local OIDC HTTP server with discovery, JWKS, PAR, token, and
+	// introspection returning ONLY sub (no groups), matching Pocket ID v2.19.3.
+	edPub, edPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.EdDSA, Key: edPriv}, (&jose.SignerOptions{}).WithType("JWT").WithHeader(jose.HeaderKey("kid"), "k1"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	var (
 		mu        sync.Mutex
 		nextSub   = "owner-default"
 		lastState string
+		lastNonce string
 		lastScope string
+		srvURL    string
 	)
+	signID := func(sub, nonce string) string {
+		now := time.Now().UTC()
+		payload, _ := json.Marshal(map[string]any{
+			"iss":       srvURL,
+			"sub":       sub,
+			"aud":       "gateway-gw1",
+			"nonce":     nonce,
+			"iat":       now.Unix(),
+			"exp":       now.Add(10 * time.Minute).Unix(),
+			"auth_time": now.Unix(),
+		})
+		obj, err := signer.Sign(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tok, err := obj.CompactSerialize()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/api/oidc/par":
+		case "/.well-known/openid-configuration":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer":                                srvURL,
+				"authorization_endpoint":                srvURL + "/oidc/authorize",
+				"token_endpoint":                        srvURL + "/oidc/token",
+				"jwks_uri":                              srvURL + "/oidc/jwks",
+				"pushed_authorization_request_endpoint": srvURL + "/oidc/par",
+				"introspection_endpoint":                srvURL + "/oidc/introspect",
+				"code_challenge_methods_supported":      []string{"S256"},
+			})
+		case "/oidc/jwks":
+			_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{
+				Keys: []jose.JSONWebKey{{Key: edPub, KeyID: "k1", Algorithm: string(jose.EdDSA), Use: "sig"}},
+			})
+		case "/oidc/par":
 			mu.Lock()
 			lastState = r.Form.Get("state")
+			lastNonce = r.Form.Get("nonce")
 			lastScope = r.Form.Get("scope")
 			mu.Unlock()
 			w.WriteHeader(http.StatusCreated)
@@ -1280,23 +1318,25 @@ func TestProductionClient_OwnerFallbackAndGroupOnlyApprover(t *testing.T) {
 				"request_uri": "urn:ietf:params:oauth:request_uri:prod-par",
 				"expires_in":  60,
 			})
-		case "/api/oidc/token":
+		case "/oidc/token":
 			mu.Lock()
 			sc := lastScope
+			nc := lastNonce
+			sub := nextSub
 			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"access_token":  "at-prod-1",
 				"refresh_token": "rt-prod-1",
+				"id_token":      signID(sub, nc),
 				"token_type":    "Bearer",
 				"expires_in":    3600,
 				"scope":         sc,
 			})
-		case "/api/oidc/introspect":
+		case "/oidc/introspect":
 			mu.Lock()
 			sub := nextSub
 			sc := lastScope
 			mu.Unlock()
-			// Note: NO groups field returned, matching Pocket ID v2.19.3.
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"active":    true,
 				"client_id": "gateway-gw1",
@@ -1309,22 +1349,24 @@ func TestProductionClient_OwnerFallbackAndGroupOnlyApprover(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
+	srvURL = srv.URL
 	defer srv.Close()
 
-	// Case A (#2): No explicit approval lists at all — default owner MUST pass
-	// real pocketid.Client introspection via defaultAllowApprover.
+	// Case A: No explicit approval lists at all — default owner MUST pass
+	// real idp.ApprovalProvider introspection via defaultAllowApprover.
 	cfgOwnerOnly := testConfig()
-	cfgOwnerOnly.PocketID.Issuer = srv.URL
-	cfgOwnerOnly.PocketID.ApproverSub = "owner-default"
+	cfgOwnerOnly.IDP.Issuer = srv.URL
+	cfgOwnerOnly.IDP.ApproverSub = "owner-default"
 	cfgOwnerOnly.UI = config.UIConfig{}
 	cfgOwnerOnly.Approvals = nil
 
-	realClientA, err := pocketid.NewClient(pocketid.Config{
-		Issuer:            cfgOwnerOnly.PocketID.Issuer,
-		API:               cfgOwnerOnly.PocketID.API,
-		ClientID:          cfgOwnerOnly.PocketID.ClientID,
-		ClientSecret:      cfgOwnerOnly.PocketID.ClientSecret,
-		ApproverSub:       cfgOwnerOnly.PocketID.ApproverSub,
+	realClientA, err := idp.NewApprovalProvider(idp.Config{
+		Mode:              idp.ModeAuthorizationServer,
+		Issuer:            cfgOwnerOnly.IDP.Issuer,
+		API:               cfgOwnerOnly.IDP.API,
+		ClientID:          cfgOwnerOnly.IDP.ClientID,
+		ClientSecret:      cfgOwnerOnly.IDP.ClientSecret,
+		ApproverSub:       cfgOwnerOnly.IDP.ApproverSub,
 		AllowApprover:     defaultAllowApprover(cfgOwnerOnly),
 		HTTPClient:        srv.Client(),
 		AllowInsecureHTTP: true,
@@ -1355,20 +1397,21 @@ func TestProductionClient_OwnerFallbackAndGroupOnlyApprover(t *testing.T) {
 		t.Fatalf("default owner CompleteApproval with real client failed: res=%+v err=%v", resA, err)
 	}
 
-	// Case B (#4): Group-only approver (sub not listed in ui.owners or any subjects list),
+	// Case B: Group-only approver (sub not listed in ui.owners or any subjects list),
 	// introspection omits groups, UI login provided groups=["ops"].
 	cfgGroup := testConfig()
-	cfgGroup.PocketID.Issuer = srv.URL
+	cfgGroup.IDP.Issuer = srv.URL
 	cfgGroup.UI = config.UIConfig{Owners: []string{"owner-default"}}
 	cfgGroup.Approvals = map[string]*config.ApprovalPolicy{
 		"github:read": {Group: "ops"},
 	}
-	realClientB, err := pocketid.NewClient(pocketid.Config{
-		Issuer:            cfgGroup.PocketID.Issuer,
-		API:               cfgGroup.PocketID.API,
-		ClientID:          cfgGroup.PocketID.ClientID,
-		ClientSecret:      cfgGroup.PocketID.ClientSecret,
-		ApproverSub:       cfgGroup.PocketID.ApproverSub,
+	realClientB, err := idp.NewApprovalProvider(idp.Config{
+		Mode:              idp.ModeAuthorizationServer,
+		Issuer:            cfgGroup.IDP.Issuer,
+		API:               cfgGroup.IDP.API,
+		ClientID:          cfgGroup.IDP.ClientID,
+		ClientSecret:      cfgGroup.IDP.ClientSecret,
+		ApproverSub:       cfgGroup.IDP.ApproverSub,
 		AllowApprover:     defaultAllowApprover(cfgGroup),
 		HTTPClient:        srv.Client(),
 		AllowInsecureHTTP: true,
@@ -1389,7 +1432,7 @@ func TestProductionClient_OwnerFallbackAndGroupOnlyApprover(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// If Pocket ID returns a DIFFERENT sub than the UI user who clicked Approve -> rejected!
+	// If provider returns a DIFFERENT sub than the UI user who clicked Approve -> rejected!
 	if _, err := mgrB.StartApproval(context.Background(), reqB.RequestID, "https://ui.example.internal/callback", "ops-user-1", []string{"ops"}); err != nil {
 		t.Fatalf("group approver StartApproval: %v", err)
 	}
@@ -1401,7 +1444,7 @@ func TestProductionClient_OwnerFallbackAndGroupOnlyApprover(t *testing.T) {
 		t.Fatalf("expected ErrNotAuthorized when callback sub != UI actor sub, got %v", err)
 	}
 
-	// When Pocket ID returns matching sub "ops-user-1" (with NO groups in introspection),
+	// When provider returns matching sub "ops-user-1" (with NO groups in introspection),
 	// CompleteApproval uses UI login's verified groups=["ops"] and succeeds!
 	if _, err := mgrB.StartApproval(context.Background(), reqB.RequestID, "https://ui.example.internal/callback", "ops-user-1", []string{"ops"}); err != nil {
 		t.Fatalf("group approver StartApproval retry: %v", err)

@@ -7,7 +7,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/pocketid"
+	"github.com/rot256/agent-oidc-gateway/internal/idp"
 )
 
 var (
@@ -55,15 +55,9 @@ const (
 	RoleOwner
 )
 
-// OIDCClient is the subset of pocketid.Client used by the credential service (§5.2, §5.3).
-type OIDCClient interface {
-	PushAuthorizationRequest(ctx context.Context, in pocketid.PARInput) (*pocketid.PARResponse, error)
-	AuthorizeURL(requestURI string) string
-	ExchangeCode(ctx context.Context, in pocketid.ExchangeCodeInput) (*pocketid.TokenResponse, *pocketid.IntrospectionResult, error)
-	Introspect(ctx context.Context, accessToken string, expectedScopes []string) (*pocketid.IntrospectionResult, error)
-	RefreshTokenOnly(ctx context.Context, refreshToken string, expectedScopes []string) (*pocketid.TokenResponse, error)
-	InvalidateToken(accessToken string)
-}
+// OIDCClient is the identity provider approval/verification interface used by
+// the credential service across both authorization-server and login modes (§5.2, §5.3, §5.6).
+type OIDCClient = idp.ApprovalProvider
 
 // Service is the credential-service boundary owned by this package (§2).
 // In Phase 1 it runs in-process; in later phases the front and git worker will

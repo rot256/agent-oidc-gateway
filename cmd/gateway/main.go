@@ -20,8 +20,8 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/mcpserver"
-	"github.com/rot256/agent-oidc-gateway/internal/pocketid"
 	"github.com/rot256/agent-oidc-gateway/internal/statuspage"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
@@ -57,6 +57,7 @@ type gatewayOptions struct {
 
 	log               *auditlog.Logger
 	allowInsecureOIDC bool
+	oidcHTTPClient    *http.Client
 	managerOpts       []credservice.ManagerOption
 }
 
@@ -108,9 +109,9 @@ func main() {
 		statusAddrFlag  = flag.String("status-addr", "", "optional override for status_page.addr while locked")
 		statusCertFlag  = flag.String("status-cert", "", "optional override for status_page.cert while locked")
 		statusKeyFlag   = flag.String("status-key", "", "optional override for status_page.key while locked")
-		uiClientIDFlag  = flag.String("ui-client-id", "", "optional override for public Pocket ID UI login client_id")
-		issuerFlag      = flag.String("pocketid-issuer", "", "optional override for Pocket ID issuer URL while locked")
-		approverSubFlag = flag.String("approver-sub", "", "optional override for Pocket ID approver_sub while locked")
+		uiClientIDFlag  = flag.String("ui-client-id", "", "optional override for public OIDC UI login client_id")
+		issuerFlag      = flag.String("idp-issuer", "", "optional override for OIDC issuer URL while locked")
+		approverSubFlag = flag.String("approver-sub", "", "optional override for owner approver_sub while locked")
 		uiAgeRecips     = flag.String("ui-age-recipients", "", "comma-separated age recipients permitted via pasted key on the unlock page")
 		ageKeyFiles     stringSliceFlag
 	)
@@ -255,7 +256,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 	}
 	if svc.IsLocked() && len(statusBS.Owners) == 0 {
 		_ = svc.Close()
-		return nil, errors.New("locked startup requires an owner subject (configure ui.owners, unencrypted pocketid.approver_sub, or -approver-sub)")
+		return nil, errors.New("locked startup requires an owner subject (configure ui.owners, unencrypted idp.approver_sub, or -approver-sub)")
 	}
 
 	// Fill any listener or UI login fields from the decrypted config if unlocked;
@@ -277,23 +278,47 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 			statusBS.UIClientID = cfg.EffectiveUIClientID()
 		}
 		if statusBS.Issuer == "" {
-			statusBS.Issuer = cfg.PocketID.Issuer
+			statusBS.Issuer = cfg.IDP.Issuer
 		}
 		if statusBS.ApproverSub == "" {
-			statusBS.ApproverSub = cfg.PocketID.ApproverSub
+			statusBS.ApproverSub = cfg.IDP.ApproverSub
+		}
+		if statusBS.GroupsClaim == "" {
+			statusBS.GroupsClaim = cfg.IDP.EffectiveGroupsClaim()
+		}
+		if statusBS.GroupsScope == "" {
+			statusBS.GroupsScope = cfg.IDP.GroupsScope
+		}
+		if len(statusBS.RequireAMR) == 0 {
+			statusBS.RequireAMR = cfg.IDP.RequireAMR
+		}
+		if len(statusBS.RequireACR) == 0 {
+			statusBS.RequireACR = cfg.IDP.RequireACR
 		}
 	}
 
-	uiAuth, err := pocketid.NewUILoginClient(pocketid.UILoginConfig{
+	uiAuth, err := idp.NewUILoginClient(idp.UILoginConfig{
 		Issuer:            statusBS.Issuer,
 		ClientID:          statusBS.UIClientID,
 		ApproverSub:       statusBS.ApproverSub,
+		GroupsClaim:       statusBS.GroupsClaim,
+		GroupsScope:       statusBS.GroupsScope,
+		RequireAMR:        statusBS.RequireAMR,
+		RequireACR:        statusBS.RequireACR,
 		AllowAnySubject:   true,
+		HTTPClient:        opts.oidcHTTPClient,
 		AllowInsecureHTTP: opts.allowInsecureOIDC,
 	})
 	if err != nil {
 		_ = svc.Close()
 		return nil, fmt.Errorf("initialize owner UI login client: %w", err)
+	}
+	startupCtx, cancelStartup := context.WithTimeout(context.Background(), 15*time.Second)
+	capErr := uiAuth.CheckCapabilities(startupCtx)
+	cancelStartup()
+	if capErr != nil {
+		_ = svc.Close()
+		return nil, fmt.Errorf("verify identity provider capabilities: %w", capErr)
 	}
 
 	// Bind the owner UI HTTPS listener (external TLS cert outside SOPS, §10b).

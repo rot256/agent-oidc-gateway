@@ -17,13 +17,18 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+const (
+	IDPModeAuthorizationServer = "authorization-server"
+	IDPModeLogin               = "login"
+)
+
 // Config is the decrypted gateway instance configuration (§12a).
 type Config struct {
 	Instance   string                     `yaml:"instance"`
 	Listen     ListenConfig               `yaml:"listen"`
 	StatusPage StatusPageConfig           `yaml:"status_page"`
 	UI         UIConfig                   `yaml:"ui,omitempty"`
-	PocketID   PocketIDConfig             `yaml:"pocketid"`
+	IDP        IDPConfig                  `yaml:"idp"`
 	Lifetimes  LifetimesConfig            `yaml:"lifetimes"`
 	Approvals  map[string]*ApprovalPolicy `yaml:"approvals,omitempty"`
 	GitHub     GitHubConfig               `yaml:"github"`
@@ -44,7 +49,7 @@ type ListenConfig struct {
 }
 
 // StatusPageConfig defines the owner-only UI listener (§10b).
-// Cert and key are loaded from external TLS certificate files outside SOPS, and
+// Cert and key are loaded from Tailscale certificate files outside SOPS, and
 // ui_client_id names the public Pocket ID UI login client so login works while locked.
 type StatusPageConfig struct {
 	Addr       string `yaml:"addr"`
@@ -171,8 +176,8 @@ func (c *Config) EffectiveUIClientID() string {
 	return "gateway-" + strings.TrimSpace(c.Instance) + "-ui"
 }
 
-// EffectiveOwners returns the Pocket ID subject IDs holding the owner role
-// (ui.owners if set, otherwise [pocketid.approver_sub]).
+// EffectiveOwners returns the OIDC subject IDs holding the owner role
+// (ui.owners if set, otherwise [idp.approver_sub]).
 func (c *Config) EffectiveOwners() []string {
 	if len(c.UI.Owners) > 0 {
 		out := make([]string, 0, len(c.UI.Owners))
@@ -185,7 +190,7 @@ func (c *Config) EffectiveOwners() []string {
 			return out
 		}
 	}
-	if sub := strings.TrimSpace(c.PocketID.ApproverSub); sub != "" {
+	if sub := strings.TrimSpace(c.IDP.ApproverSub); sub != "" {
 		return []string{sub}
 	}
 	return nil
@@ -264,13 +269,68 @@ func (c *Config) HasGroupApprovalPolicy() bool {
 	return false
 }
 
-// PocketIDConfig defines the Pocket ID OIDC provider settings (§5.5).
-type PocketIDConfig struct {
-	Issuer       string `yaml:"issuer"`
-	API          string `yaml:"api"`
-	ClientID     string `yaml:"client_id"`
-	ClientSecret string `yaml:"client_secret"`
-	ApproverSub  string `yaml:"approver_sub"`
+// StringOrSlice accepts either a single YAML string scalar or a list of strings.
+type StringOrSlice []string
+
+func (s *StringOrSlice) UnmarshalYAML(value *yaml.Node) error {
+	switch value.Kind {
+	case yaml.ScalarNode:
+		v := strings.TrimSpace(value.Value)
+		if v == "" {
+			return errors.New("value must not be empty")
+		}
+		*s = []string{v}
+		return nil
+	case yaml.SequenceNode:
+		var items []string
+		if err := value.Decode(&items); err != nil {
+			return fmt.Errorf("decode string list: %w", err)
+		}
+		if len(items) == 0 {
+			return errors.New("list must not be empty")
+		}
+		for i, item := range items {
+			items[i] = strings.TrimSpace(item)
+			if items[i] == "" {
+				return errors.New("list contains empty entry")
+			}
+		}
+		*s = items
+		return nil
+	default:
+		return errors.New("expected a string or list of strings")
+	}
+}
+
+// IDPConfig defines the OIDC identity provider settings (§5.5, §5.6).
+type IDPConfig struct {
+	Mode         string        `yaml:"mode"` // "authorization-server" (default) or "login"
+	Issuer       string        `yaml:"issuer"`
+	API          string        `yaml:"api"` // required in authorization-server mode; optional in login mode
+	ClientID     string        `yaml:"client_id"`
+	ClientSecret string        `yaml:"client_secret"` // required in authorization-server mode; optional in login mode
+	ApproverSub  string        `yaml:"approver_sub"`
+	GroupsClaim  string        `yaml:"groups_claim"`          // optional; defaults to "groups"
+	GroupsScope  string        `yaml:"groups_scope"`          // optional; defaults to "groups" when supported
+	MaxAuthAge   Duration      `yaml:"max_auth_age"`          // optional; defaults to 60s on every approval
+	RequireAMR   StringOrSlice `yaml:"require_amr,omitempty"` // optional; required ID-token amr methods
+	RequireACR   StringOrSlice `yaml:"require_acr,omitempty"` // optional; accepted ID-token acr values (sent as acr_values)
+}
+
+// EffectiveMode returns the configured IDP mode, defaulting to "authorization-server".
+func (c IDPConfig) EffectiveMode() string {
+	if m := strings.TrimSpace(c.Mode); m != "" {
+		return m
+	}
+	return IDPModeAuthorizationServer
+}
+
+// EffectiveGroupsClaim returns the configured groups claim name, defaulting to "groups".
+func (c IDPConfig) EffectiveGroupsClaim() string {
+	if g := strings.TrimSpace(c.GroupsClaim); g != "" {
+		return g
+	}
+	return "groups"
 }
 
 // LifetimesConfig defines grant and session duration policy (§4, §5.3).
@@ -539,20 +599,44 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	if err := validateHTTPSOrigin("pocketid.issuer", c.PocketID.Issuer); err != nil {
+	mode := c.IDP.EffectiveMode()
+	if mode != IDPModeAuthorizationServer && mode != IDPModeLogin {
+		return fmt.Errorf("config: idp.mode %q must be %q or %q", mode, IDPModeAuthorizationServer, IDPModeLogin)
+	}
+	c.IDP.Mode = mode
+	if err := validateHTTPSURL("idp.issuer", c.IDP.Issuer); err != nil {
 		return err
 	}
-	if err := validateHTTPSOrigin("pocketid.api", c.PocketID.API); err != nil {
-		return err
+	if mode == IDPModeAuthorizationServer {
+		if err := validateHTTPSURL("idp.api", c.IDP.API); err != nil {
+			return err
+		}
+		if strings.TrimSpace(c.IDP.ClientSecret) == "" {
+			return errors.New("config: idp.client_secret is required in authorization-server mode")
+		}
+	} else if strings.TrimSpace(c.IDP.API) != "" {
+		if err := validateHTTPSURL("idp.api", c.IDP.API); err != nil {
+			return err
+		}
 	}
-	if strings.TrimSpace(c.PocketID.ClientID) == "" {
-		return errors.New("config: pocketid.client_id is required")
+	if strings.TrimSpace(c.IDP.ClientID) == "" {
+		return errors.New("config: idp.client_id is required")
 	}
-	if strings.TrimSpace(c.PocketID.ClientSecret) == "" {
-		return errors.New("config: pocketid.client_secret is required")
+	if len(c.EffectiveOwners()) == 0 {
+		return errors.New("config: idp.approver_sub or ui.owners is required")
 	}
-	if strings.TrimSpace(c.PocketID.ApproverSub) == "" {
-		return errors.New("config: pocketid.approver_sub is required")
+	if c.IDP.MaxAuthAge.Std() < 0 {
+		return errors.New("config: idp.max_auth_age must not be negative")
+	}
+	for _, amr := range c.IDP.RequireAMR {
+		if strings.TrimSpace(amr) == "" || strings.ContainsAny(amr, " \t\r\n") {
+			return fmt.Errorf("config: invalid idp.require_amr entry %q", amr)
+		}
+	}
+	for _, acr := range c.IDP.RequireACR {
+		if strings.TrimSpace(acr) == "" || strings.ContainsAny(acr, " \t\r\n") {
+			return fmt.Errorf("config: invalid idp.require_acr entry %q", acr)
+		}
 	}
 
 	if c.Lifetimes.Access.Std() <= 0 {
@@ -690,6 +774,20 @@ func validateHTTPSOrigin(field, raw string) error {
 	return nil
 }
 
+func validateHTTPSURL(field, raw string) error {
+	if strings.TrimSpace(raw) == "" {
+		return fmt.Errorf("config: %s is required", field)
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("config: %s invalid URL: %w", field, err)
+	}
+	if u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("config: %s must be an https://host[:port][/path] URL (got %q)", field, raw)
+	}
+	return nil
+}
+
 // CredentialSummary describes a configured credential without exposing any secret value,
 // prefix, or hash, for display on the owner status page (§10b).
 type CredentialSummary struct {
@@ -715,22 +813,25 @@ type BoxSummary struct {
 
 // CredentialSummaries returns non-secret metadata about loaded credentials for §10b.
 func (c *Config) CredentialSummaries() []CredentialSummary {
-	out := []CredentialSummary{
-		{Name: "pocketid_client_secret", Type: "oidc-client-secret", LoadedAt: c.LoadedAt},
-		{Name: "github_token", Type: "github-access-token", LoadedAt: c.LoadedAt},
-		{
+	var out []CredentialSummary
+	if strings.TrimSpace(c.IDP.ClientSecret) != "" {
+		out = append(out, CredentialSummary{Name: "idp_client_secret", Type: "oidc-client-secret", LoadedAt: c.LoadedAt})
+	}
+	out = append(out,
+		CredentialSummary{Name: "github_token", Type: "github-access-token", LoadedAt: c.LoadedAt},
+		CredentialSummary{
 			Name:        "github_ssh_key",
 			Type:        "ssh-private-key",
 			LoadedAt:    c.LoadedAt,
 			Fingerprint: sshKeyFingerprint(c.GitHub.SSHKey),
 		},
-		{
+		CredentialSummary{
 			Name:        "signing_key",
 			Type:        "ssh-signing-key",
 			LoadedAt:    c.LoadedAt,
 			Fingerprint: sshKeyFingerprint(c.Signing.Key),
 		},
-	}
+	)
 	for boxName, box := range c.Boxes {
 		for acct, acctCfg := range box.Accounts {
 			out = append(out, CredentialSummary{

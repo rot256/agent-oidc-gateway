@@ -16,7 +16,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/docs"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/pocketid"
+	"github.com/rot256/agent-oidc-gateway/internal/idp"
 )
 
 const (
@@ -421,8 +421,9 @@ func mapServiceError(err error) error {
 	case errors.Is(err, credservice.ErrRefreshFailed):
 		return errors.New("refresh_failed")
 	case errors.Is(err, credservice.ErrUpstreamError),
-		errors.Is(err, pocketid.ErrIntrospectionFailed),
-		errors.Is(err, pocketid.ErrRedirectBlocked),
+		errors.Is(err, idp.ErrDiscoveryFailed),
+		errors.Is(err, idp.ErrIntrospectionFailed),
+		errors.Is(err, idp.ErrRedirectBlocked),
 		errors.As(err, &urlErr):
 		return errors.New("upstream_error")
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):

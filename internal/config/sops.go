@@ -400,6 +400,10 @@ type BootstrapStatusPage struct {
 	UIClientID  string
 	Issuer      string
 	ApproverSub string
+	GroupsClaim string
+	GroupsScope string
+	RequireAMR  []string
+	RequireACR  []string
 	Owners      []string
 }
 
@@ -501,10 +505,15 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 		uiClientID = "gateway-" + instance + "-ui"
 	}
 
-	var issuer, approverSub string
-	if pidNode := findMappingValue(root, "pocketid"); pidNode != nil && pidNode.Kind == yaml.MappingNode {
-		issuer, _ = getPlainFrom(pidNode, "pocketid.", "issuer", false)
-		approverSub, _ = getPlainFrom(pidNode, "pocketid.", "approver_sub", false)
+	var issuer, approverSub, groupsClaim, groupsScope string
+	var requireAMR, requireACR []string
+	if idpNode := findMappingValue(root, "idp"); idpNode != nil && idpNode.Kind == yaml.MappingNode {
+		issuer, _ = getPlainFrom(idpNode, "idp.", "issuer", false)
+		approverSub, _ = getPlainFrom(idpNode, "idp.", "approver_sub", false)
+		groupsClaim, _ = getPlainFrom(idpNode, "idp.", "groups_claim", false)
+		groupsScope, _ = getPlainFrom(idpNode, "idp.", "groups_scope", false)
+		requireAMR = parsePlainStringOrSlice(findMappingValue(idpNode, "require_amr"))
+		requireACR = parsePlainStringOrSlice(findMappingValue(idpNode, "require_acr"))
 	}
 
 	var owners []string
@@ -537,8 +546,35 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 		UIClientID:  uiClientID,
 		Issuer:      issuer,
 		ApproverSub: approverSub,
+		GroupsClaim: groupsClaim,
+		GroupsScope: groupsScope,
+		RequireAMR:  requireAMR,
+		RequireACR:  requireACR,
 		Owners:      owners,
 	}, nil
+}
+
+func parsePlainStringOrSlice(n *yaml.Node) []string {
+	if n == nil {
+		return nil
+	}
+	switch n.Kind {
+	case yaml.ScalarNode:
+		v := strings.TrimSpace(n.Value)
+		if v != "" && !strings.HasPrefix(v, "ENC[") {
+			return []string{v}
+		}
+	case yaml.SequenceNode:
+		var out []string
+		for _, item := range n.Content {
+			v := strings.TrimSpace(item.Value)
+			if v != "" && !strings.HasPrefix(v, "ENC[") {
+				out = append(out, v)
+			}
+		}
+		return out
+	}
+	return nil
 }
 
 func effectiveShamirThreshold(threshold, groupCount int) int {

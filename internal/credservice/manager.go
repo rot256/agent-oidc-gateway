@@ -11,7 +11,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/pocketid"
+	"github.com/rot256/agent-oidc-gateway/internal/idp"
 )
 
 // OIDCFactory creates an OIDCClient from a decrypted Config.
@@ -82,12 +82,18 @@ func defaultAllowApprover(cfg *config.Config) func(sub string, groups []string) 
 }
 
 func defaultOIDCFactory(cfg *config.Config) (OIDCClient, error) {
-	return pocketid.NewClient(pocketid.Config{
-		Issuer:        cfg.PocketID.Issuer,
-		API:           cfg.PocketID.API,
-		ClientID:      cfg.PocketID.ClientID,
-		ClientSecret:  cfg.PocketID.ClientSecret,
-		ApproverSub:   cfg.PocketID.ApproverSub,
+	return idp.NewApprovalProvider(idp.Config{
+		Mode:          cfg.IDP.EffectiveMode(),
+		Issuer:        cfg.IDP.Issuer,
+		API:           cfg.IDP.API,
+		ClientID:      cfg.IDP.ClientID,
+		ClientSecret:  cfg.IDP.ClientSecret,
+		ApproverSub:   cfg.IDP.ApproverSub,
+		GroupsClaim:   cfg.IDP.EffectiveGroupsClaim(),
+		GroupsScope:   cfg.IDP.GroupsScope,
+		MaxAuthAge:    cfg.IDP.MaxAuthAge.Std(),
+		RequireAMR:    cfg.IDP.RequireAMR,
+		RequireACR:    cfg.IDP.RequireACR,
 		AllowApprover: defaultAllowApprover(cfg),
 	})
 }
@@ -205,7 +211,13 @@ func NewUnlocked(cfg *config.Config, oidc OIDCClient, log *auditlog.Logger, opts
 func (m *Manager) activate(cfg *config.Config) error {
 	oidcClient, err := m.opts.oidcFactory(cfg)
 	if err != nil {
-		return fmt.Errorf("create pocketid client: %w", err)
+		return fmt.Errorf("create idp client: %w", err)
+	}
+	capCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	capErr := oidcClient.CheckCapabilities(capCtx)
+	cancel()
+	if capErr != nil {
+		return fmt.Errorf("verify idp capabilities: %w", capErr)
 	}
 	core := newMemoryCore(cfg, oidcClient, m.log, m.opts.now, m.opts.sweeperInterval, m.opts.terminalGrace)
 

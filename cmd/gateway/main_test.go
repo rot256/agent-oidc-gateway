@@ -6,9 +6,11 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,8 +33,53 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
+
+func startFakeDiscoveryTLS(t *testing.T, codeMethods []string, withIntrospect bool) *httptest.Server {
+	t.Helper()
+	var srv *httptest.Server
+	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/.well-known/openid-configuration" {
+			http.NotFound(w, r)
+			return
+		}
+		doc := map[string]any{
+			"issuer":                           srv.URL,
+			"authorization_endpoint":           srv.URL + "/oidc/authorize",
+			"token_endpoint":                   srv.URL + "/oidc/token",
+			"jwks_uri":                         srv.URL + "/oidc/jwks",
+			"code_challenge_methods_supported": codeMethods,
+		}
+		if withIntrospect {
+			doc["introspection_endpoint"] = srv.URL + "/oidc/introspect"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(doc)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func testOIDCFactoryForServer(srv *httptest.Server) credservice.ManagerOption {
+	return credservice.WithOIDCFactory(func(cfg *config.Config) (credservice.OIDCClient, error) {
+		return idp.NewApprovalProvider(idp.Config{
+			Mode:         cfg.IDP.EffectiveMode(),
+			Issuer:       cfg.IDP.Issuer,
+			API:          cfg.IDP.API,
+			ClientID:     cfg.IDP.ClientID,
+			ClientSecret: cfg.IDP.ClientSecret,
+			ApproverSub:  cfg.IDP.ApproverSub,
+			GroupsClaim:  cfg.IDP.EffectiveGroupsClaim(),
+			GroupsScope:  cfg.IDP.GroupsScope,
+			MaxAuthAge:   cfg.IDP.MaxAuthAge.Std(),
+			RequireAMR:   cfg.IDP.RequireAMR,
+			RequireACR:   cfg.IDP.RequireACR,
+			HTTPClient:   srv.Client(),
+		})
+	})
+}
 
 type testSymEncryptKS struct {
 	keyservice.Server
@@ -59,7 +106,7 @@ func (s *testSymEncryptKS) Encrypt(ctx context.Context, req *keyservice.EncryptR
 	return s.Server.Encrypt(ctx, req)
 }
 
-func makeGatewayFixture(t *testing.T, groups [][]string, threshold int, symPass map[string]string) (encYAML []byte, caPEM []byte) {
+func makeGatewayFixture(t *testing.T, issuerURL string, groups [][]string, threshold int, symPass map[string]string) (encYAML []byte, caPEM []byte) {
 	t.Helper()
 	dir := t.TempDir()
 
@@ -125,8 +172,9 @@ status_page:
   key: %s
   base_url: https://status.internal
   ui_client_id: gateway-gw1-ui
-pocketid:
-  issuer: https://idp.example.com
+idp:
+  mode: authorization-server
+  issuer: %s
   api: https://gateway.example.internal
   client_id: gateway-gw1
   client_secret: test-client-secret
@@ -147,7 +195,7 @@ signing:
     %s
 limits:
   mirror_disk: 50GiB
-`, agentCertPath, agentKeyPath, statusCertPath, statusKeyPath, sshIndent, sshIndent))
+`, agentCertPath, agentKeyPath, statusCertPath, statusKeyPath, issuerURL, sshIndent, sshIndent))
 
 	store := sopsyaml.NewStore(&sopsconfig.YAMLStoreConfig{})
 	branches, err := store.LoadPlainFile(plainYAML)
@@ -224,13 +272,16 @@ func TestGatewayStartup_UnlockedEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	encYAML, caPEM := makeGatewayFixture(t, [][]string{{ageID.Recipient().String()}}, 0, nil)
+	oidcSrv := startFakeDiscoveryTLS(t, []string{"S256"}, true)
+	encYAML, caPEM := makeGatewayFixture(t, oidcSrv.URL, [][]string{{ageID.Recipient().String()}}, 0, nil)
 
 	gw, err := startGateway(gatewayOptions{
 		rawYAML:           encYAML,
 		allowedTypes:      []string{"age"},
 		allowedRecipients: []string{ageID.Recipient().String()},
 		ageKeyFiles:       []string{keyPath},
+		oidcHTTPClient:    oidcSrv.Client(),
+		managerOpts:       []credservice.ManagerOption{testOIDCFactoryForServer(oidcSrv)},
 		log:               auditlog.New(&bytes.Buffer{}, 50),
 	})
 	if err != nil {
@@ -273,12 +324,15 @@ func TestGatewayStartup_LockedThenUnlockEndToEnd(t *testing.T) {
 	symRecip := plugin.EncodeRecipient(sym.PluginName, []byte(sym.RecipientData))
 	const passphrase = "gateway-unlock-passphrase"
 
-	encYAML, caPEM := makeGatewayFixture(t, [][]string{{symRecip}}, 0, map[string]string{symRecip: passphrase})
+	oidcSrv := startFakeDiscoveryTLS(t, []string{"S256"}, true)
+	encYAML, caPEM := makeGatewayFixture(t, oidcSrv.URL, [][]string{{symRecip}}, 0, map[string]string{symRecip: passphrase})
 
 	gw, err := startGateway(gatewayOptions{
 		rawYAML:           encYAML,
 		allowedTypes:      []string{"age"},
 		allowedRecipients: []string{symRecip},
+		oidcHTTPClient:    oidcSrv.Client(),
+		managerOpts:       []credservice.ManagerOption{testOIDCFactoryForServer(oidcSrv)},
 		log:               auditlog.New(&bytes.Buffer{}, 50),
 	})
 	if err != nil {
@@ -338,12 +392,15 @@ func TestGatewayStartup_LockedThenUnlockEndToEnd(t *testing.T) {
 
 func TestGatewayStartup_EmptyPassphraseUnlockEndToEnd(t *testing.T) {
 	symRecip := plugin.EncodeRecipient(sym.PluginName, []byte(sym.RecipientData))
-	encYAML, caPEM := makeGatewayFixture(t, [][]string{{symRecip}}, 0, map[string]string{symRecip: ""})
+	oidcSrv := startFakeDiscoveryTLS(t, []string{"S256"}, true)
+	encYAML, caPEM := makeGatewayFixture(t, oidcSrv.URL, [][]string{{symRecip}}, 0, map[string]string{symRecip: ""})
 
 	gw, err := startGateway(gatewayOptions{
 		rawYAML:           encYAML,
 		allowedTypes:      []string{"age"},
 		allowedRecipients: []string{symRecip},
+		oidcHTTPClient:    oidcSrv.Client(),
+		managerOpts:       []credservice.ManagerOption{testOIDCFactoryForServer(oidcSrv)},
 		log:               auditlog.New(&bytes.Buffer{}, 50),
 	})
 	if err != nil {
@@ -447,6 +504,7 @@ func TestGatewayStartup_InlineEncryptedListenKeyAndNoKeyLeak(t *testing.T) {
 	sshIndent := strings.ReplaceAll(strings.TrimRight(string(pem.EncodeToMemory(sshBlock)), "\n"), "\n", "\n    ")
 	agentKeyIndent := strings.ReplaceAll(strings.TrimRight(string(agentKey), "\n"), "\n", "\n    ")
 
+	oidcSrv := startFakeDiscoveryTLS(t, []string{"S256"}, true)
 	plainYAML := []byte(fmt.Sprintf(`instance: gw1
 listen:
   addr: 127.0.0.1:0
@@ -459,8 +517,9 @@ status_page:
   key: %s
   base_url: https://status.internal
   ui_client_id: gateway-gw1-ui
-pocketid:
-  issuer: https://idp.example.com
+idp:
+  mode: authorization-server
+  issuer: %s
   api: https://gateway.example.internal
   client_id: gateway-gw1
   client_secret: test-client-secret
@@ -481,7 +540,7 @@ signing:
     %s
 limits:
   mirror_disk: 50GiB
-`, agentCertPath, agentKeyIndent, statusCertPath, statusKeyPath, sshIndent, sshIndent))
+`, agentCertPath, agentKeyIndent, statusCertPath, statusKeyPath, oidcSrv.URL, sshIndent, sshIndent))
 
 	store := sopsyaml.NewStore(&sopsconfig.YAMLStoreConfig{})
 	branches, err := store.LoadPlainFile(plainYAML)
@@ -529,6 +588,8 @@ limits:
 		statusAddrOverride: "127.0.0.1:0",
 		statusCertOverride: statusCertPath,
 		statusKeyOverride:  statusKeyPath,
+		oidcHTTPClient:     oidcSrv.Client(),
+		managerOpts:        []credservice.ManagerOption{testOIDCFactoryForServer(oidcSrv)},
 		log:                auditlog.New(&bytes.Buffer{}, 50),
 	})
 	if err != nil {
@@ -569,6 +630,8 @@ limits:
 		statusAddrOverride: "127.0.0.1:0",
 		statusCertOverride: statusCertPath,
 		statusKeyOverride:  badPEM,
+		oidcHTTPClient:     oidcSrv.Client(),
+		managerOpts:        []credservice.ManagerOption{testOIDCFactoryForServer(oidcSrv)},
 		log:                auditlog.New(&bytes.Buffer{}, 50),
 	})
 	if err == nil {
@@ -580,14 +643,17 @@ limits:
 }
 
 func TestGatewayStartup_ApproverSubOverrideHonoredWhileLocked(t *testing.T) {
+	oidcSrv := startFakeDiscoveryTLS(t, []string{"S256"}, true)
 	symRecip := plugin.EncodeRecipient(sym.PluginName, []byte(sym.RecipientData))
-	encYAML, _ := makeGatewayFixture(t, [][]string{{symRecip}}, 0, map[string]string{symRecip: "pw"})
+	encYAML, _ := makeGatewayFixture(t, oidcSrv.URL, [][]string{{symRecip}}, 0, map[string]string{symRecip: "pw"})
 
 	gw, err := startGateway(gatewayOptions{
 		rawYAML:             encYAML,
 		allowedTypes:        []string{"age"},
 		allowedRecipients:   []string{symRecip},
 		approverSubOverride: "pinned-owner",
+		oidcHTTPClient:      oidcSrv.Client(),
+		managerOpts:         []credservice.ManagerOption{testOIDCFactoryForServer(oidcSrv)},
 		log:                 auditlog.New(&bytes.Buffer{}, 50),
 	})
 	if err != nil {
@@ -608,4 +674,49 @@ func TestGatewayStartup_ApproverSubOverrideHonoredWhileLocked(t *testing.T) {
 	if got := gw.svc.UserRole("approver-1", nil); got != credservice.RoleNone {
 		t.Fatalf("cleartext file subject approver-1 should not be owner when -approver-sub is set; got %v", got)
 	}
+}
+
+func TestGatewayStartup_RefusesMissingProviderCapabilities(t *testing.T) {
+	ageID, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(t.TempDir(), "instance.age")
+	if err := os.WriteFile(keyPath, []byte(ageID.String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("missing S256", func(t *testing.T) {
+		oidcSrv := startFakeDiscoveryTLS(t, []string{"plain"}, true)
+		encYAML, _ := makeGatewayFixture(t, oidcSrv.URL, [][]string{{ageID.Recipient().String()}}, 0, nil)
+		_, err := startGateway(gatewayOptions{
+			rawYAML:           encYAML,
+			allowedTypes:      []string{"age"},
+			allowedRecipients: []string{ageID.Recipient().String()},
+			ageKeyFiles:       []string{keyPath},
+			oidcHTTPClient:    oidcSrv.Client(),
+			managerOpts:       []credservice.ManagerOption{testOIDCFactoryForServer(oidcSrv)},
+			log:               auditlog.New(&bytes.Buffer{}, 50),
+		})
+		if err == nil || !strings.Contains(err.Error(), "S256") {
+			t.Fatalf("expected startup refusal for missing S256, got %v", err)
+		}
+	})
+
+	t.Run("missing introspection_endpoint in authorization-server mode", func(t *testing.T) {
+		oidcSrv := startFakeDiscoveryTLS(t, []string{"S256"}, false)
+		encYAML, _ := makeGatewayFixture(t, oidcSrv.URL, [][]string{{ageID.Recipient().String()}}, 0, nil)
+		_, err := startGateway(gatewayOptions{
+			rawYAML:           encYAML,
+			allowedTypes:      []string{"age"},
+			allowedRecipients: []string{ageID.Recipient().String()},
+			ageKeyFiles:       []string{keyPath},
+			oidcHTTPClient:    oidcSrv.Client(),
+			managerOpts:       []credservice.ManagerOption{testOIDCFactoryForServer(oidcSrv)},
+			log:               auditlog.New(&bytes.Buffer{}, 50),
+		})
+		if err == nil || !strings.Contains(err.Error(), "introspection_endpoint") {
+			t.Fatalf("expected startup refusal for missing introspection_endpoint, got %v", err)
+		}
+	})
 }

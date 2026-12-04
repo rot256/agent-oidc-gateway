@@ -137,11 +137,12 @@ status_page:
   addr: 100.64.0.10:8444
   cert: /etc/gateway/certs/ui.example.internal.crt
   key: /etc/gateway/certs/ui.example.internal.key
-pocketid:
+idp:
+  mode: authorization-server
   issuer: https://idp.example.com
   api: https://gateway.example.internal
   client_id: gateway-gw1
-  client_secret: test-pocketid-secret
+  client_secret: test-idp-secret
   approver_sub: 6f1c0000-0000-0000-0000-000000000001
 lifetimes:
   access: 12h
@@ -158,7 +159,7 @@ github:
     email: alice@example.com
   repos:
     acme/infra:
-      protected_paths: [roles/gateway/, roles/pocketid/, .sops.yaml, secrets/]
+      protected_paths: [deploy/gateway/, deploy/idp/, .sops.yaml, secrets/]
       allowed_bases: [main]
   push:
     force_own_prefix: false
@@ -764,8 +765,8 @@ func TestEmptyPassphraseUnlockOwnerFallbackAndRepoCaseDuplicates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseStrict: %v", err)
 	}
-	if !cfg.IsConfiguredApprover(cfg.PocketID.ApproverSub, nil) {
-		t.Fatalf("default owner %q rejected by IsConfiguredApprover when no explicit approval lists exist", cfg.PocketID.ApproverSub)
+	if !cfg.IsConfiguredApprover(cfg.IDP.ApproverSub, nil) {
+		t.Fatalf("default owner %q rejected by IsConfiguredApprover when no explicit approval lists exist", cfg.IDP.ApproverSub)
 	}
 
 	// 2. Mixed-case github.repos key is canonicalized to lowercase; case-equivalent duplicates are rejected.
@@ -805,5 +806,58 @@ func TestEmptyPassphraseUnlockOwnerFallbackAndRepoCaseDuplicates(t *testing.T) {
 	submitEmpty.Unlock = UnlockInput{HasPassphrase: true, Passphrase: ""}
 	if _, err := DecryptAndLoad(encEmpty, submitEmpty); err != nil {
 		t.Fatalf("empty passphrase unlock failed: %v", err)
+	}
+}
+
+func TestIDPModesAndGroupsClaimValidation(t *testing.T) {
+	ghKey, _ := testSSHPrivateKeyPEM(t)
+	signKey, _ := testSSHPrivateKeyPEM(t)
+	plain := string(sampleConfigYAML(t, ghKey, signKey))
+
+	// login mode does not require idp.api or idp.client_secret and supports
+	// path-based issuers, custom groups_claim, require_amr, and require_acr.
+	loginYAML := strings.Replace(plain,
+		"idp:\n  mode: authorization-server\n  issuer: https://idp.example.com\n  api: https://gateway.example.internal\n  client_id: gateway-gw1\n  client_secret: test-idp-secret\n  approver_sub: 6f1c0000-0000-0000-0000-000000000001",
+		"idp:\n  mode: login\n  issuer: https://idp.example.com/realms/gateway\n  client_id: gateway-gw1\n  approver_sub: alice\n  groups_claim: roles\n  max_auth_age: 45s\n  require_amr: [\"hwk\", \"user\"]\n  require_acr: phr",
+		1,
+	)
+	cfg, err := ParseStrict([]byte(loginYAML))
+	if err != nil {
+		t.Fatalf("login config failed validation: %v", err)
+	}
+	if cfg.IDP.EffectiveMode() != IDPModeLogin || cfg.IDP.EffectiveGroupsClaim() != "roles" || cfg.IDP.MaxAuthAge.Std() != 45*time.Second {
+		t.Fatalf("unexpected idp config: %+v", cfg.IDP)
+	}
+	if len(cfg.IDP.RequireAMR) != 2 || cfg.IDP.RequireAMR[0] != "hwk" || cfg.IDP.RequireAMR[1] != "user" {
+		t.Fatalf("unexpected require_amr: %+v", cfg.IDP.RequireAMR)
+	}
+	if len(cfg.IDP.RequireACR) != 1 || cfg.IDP.RequireACR[0] != "phr" {
+		t.Fatalf("unexpected require_acr: %+v", cfg.IDP.RequireACR)
+	}
+	for _, cs := range cfg.CredentialSummaries() {
+		if cs.Name == "idp_client_secret" {
+			t.Fatalf("public login config should not list idp_client_secret")
+		}
+	}
+
+	// Bootstrap parser picks up unencrypted require_amr and require_acr.
+	bs, err := ParseBootstrapStatusPage([]byte(loginYAML))
+	if err != nil {
+		t.Fatalf("ParseBootstrapStatusPage: %v", err)
+	}
+	if len(bs.RequireAMR) != 2 || len(bs.RequireACR) != 1 || bs.RequireACR[0] != "phr" {
+		t.Fatalf("unexpected bootstrap amr/acr: %+v", bs)
+	}
+
+	// Unknown mode is rejected.
+	badMode := strings.Replace(plain, "mode: authorization-server", "mode: saml", 1)
+	if _, err := ParseStrict([]byte(badMode)); err == nil || !strings.Contains(err.Error(), "idp.mode") {
+		t.Fatalf("expected idp.mode error, got %v", err)
+	}
+
+	// Whitespace in require_acr is rejected.
+	badACR := strings.Replace(loginYAML, "require_acr: phr", "require_acr: \"phr extra\"", 1)
+	if _, err := ParseStrict([]byte(badACR)); err == nil || !strings.Contains(err.Error(), "require_acr") {
+		t.Fatalf("expected require_acr error, got %v", err)
 	}
 }

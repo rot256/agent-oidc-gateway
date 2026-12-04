@@ -20,7 +20,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/pocketid"
+	"github.com/rot256/agent-oidc-gateway/internal/idp"
 )
 
 type stubOIDC struct {
@@ -29,48 +29,39 @@ type stubOIDC struct {
 	lastChallenge string
 }
 
-func (s *stubOIDC) PushAuthorizationRequest(_ context.Context, in pocketid.PARInput) (*pocketid.PARResponse, error) {
+func (s *stubOIDC) Mode() string                            { return idp.ModeAuthorizationServer }
+func (s *stubOIDC) CheckCapabilities(context.Context) error { return nil }
+
+func (s *stubOIDC) StartApproval(_ context.Context, in idp.ApprovalStartInput) (string, error) {
 	s.mu.Lock()
 	s.lastState = in.State
 	s.lastChallenge = in.CodeChallenge
 	s.mu.Unlock()
-	return &pocketid.PARResponse{
-		RequestURI: "urn:ietf:params:oauth:request_uri:ui-par-1",
-		ExpiresIn:  60,
-	}, nil
+	return "https://idp.example.com/authorize?client_id=gateway-gw1&request_uri=" + url.QueryEscape("urn:ietf:params:oauth:request_uri:ui-par-1"), nil
 }
 
-func (s *stubOIDC) AuthorizeURL(requestURI string) string {
-	return "https://idp.example.com/authorize?client_id=gateway-gw1&request_uri=" + url.QueryEscape(requestURI)
-}
-
-func (s *stubOIDC) ExchangeCode(_ context.Context, in pocketid.ExchangeCodeInput) (*pocketid.TokenResponse, *pocketid.IntrospectionResult, error) {
+func (s *stubOIDC) CompleteApproval(_ context.Context, in idp.ApprovalCompleteInput) (*idp.ApprovalGrant, error) {
 	s.mu.Lock()
 	expectedChallenge := s.lastChallenge
 	s.mu.Unlock()
 	sum := sha256.Sum256([]byte(in.CodeVerifier))
 	if base64.RawURLEncoding.EncodeToString(sum[:]) != expectedChallenge {
-		return nil, nil, errors.New("pkce mismatch")
+		return nil, errors.New("pkce mismatch")
 	}
-	return &pocketid.TokenResponse{
-		AccessToken:  "at-sp-secret-token",
-		RefreshToken: "rt-sp-secret-token",
-		ExpiresIn:    43200,
-	}, &pocketid.IntrospectionResult{
-		Active:    true,
-		ClientID:  "gateway-gw1",
-		Audiences: []string{"https://gateway.example.internal"},
-		Sub:       "approver-1",
-		Scopes:    in.ExpectedScopes,
-		ExpiresAt: time.Now().Add(12 * time.Hour),
+	return &idp.ApprovalGrant{
+		Sub:            "approver-1",
+		AccessToken:    "at-sp-secret-token",
+		RefreshToken:   "rt-sp-secret-token",
+		ExpiresAt:      time.Now().Add(12 * time.Hour),
+		ProviderBacked: true,
 	}, nil
 }
 
-func (s *stubOIDC) Introspect(_ context.Context, _ string, scopes []string) (*pocketid.IntrospectionResult, error) {
-	return &pocketid.IntrospectionResult{Active: true, Scopes: scopes, ExpiresAt: time.Now().Add(time.Hour)}, nil
+func (s *stubOIDC) Introspect(_ context.Context, _ string, scopes []string) (*idp.IntrospectionResult, error) {
+	return &idp.IntrospectionResult{Active: true, Scopes: scopes, ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
-func (s *stubOIDC) RefreshTokenOnly(_ context.Context, _ string, _ []string) (*pocketid.TokenResponse, error) {
-	return &pocketid.TokenResponse{AccessToken: "at-2", RefreshToken: "rt-2"}, nil
+func (s *stubOIDC) RefreshTokenOnly(_ context.Context, _ string, _ []string) (*idp.TokenResponse, error) {
+	return &idp.TokenResponse{AccessToken: "at-2", RefreshToken: "rt-2"}, nil
 }
 func (s *stubOIDC) InvalidateToken(string) {}
 
@@ -85,34 +76,34 @@ type stubUIAuth struct {
 	failExchange  bool
 }
 
-func (u *stubUIAuth) LoginAuthorizeURL(redirectURI, state, nonce, codeChallenge string) string {
+func (u *stubUIAuth) LoginAuthorizeURL(_ context.Context, redirectURI, state, nonce, codeChallenge string) (string, error) {
 	u.mu.Lock()
 	u.lastState = state
 	u.lastNonce = nonce
 	u.lastChallenge = codeChallenge
 	u.lastRedirect = redirectURI
 	u.mu.Unlock()
-	return "https://idp.example.com/authorize?client_id=gateway-gw1-ui&scope=openid&state=" + url.QueryEscape(state)
+	return "https://idp.example.com/authorize?client_id=gateway-gw1-ui&scope=openid&state=" + url.QueryEscape(state), nil
 }
 
-func (u *stubUIAuth) ExchangeAndVerifyUser(_ context.Context, code, redirectURI, codeVerifier, expectedNonce string) (pocketid.UIUser, error) {
+func (u *stubUIAuth) ExchangeAndVerifyUser(_ context.Context, code, redirectURI, codeVerifier, expectedNonce string) (idp.UIUser, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.failExchange || code == "" {
-		return pocketid.UIUser{}, pocketid.ErrIDTokenInvalid
+		return idp.UIUser{}, idp.ErrIDTokenInvalid
 	}
 	if redirectURI != u.lastRedirect || expectedNonce != u.lastNonce {
-		return pocketid.UIUser{}, pocketid.ErrIDTokenInvalid
+		return idp.UIUser{}, idp.ErrIDTokenInvalid
 	}
 	sum := sha256.Sum256([]byte(codeVerifier))
 	if base64.RawURLEncoding.EncodeToString(sum[:]) != u.lastChallenge {
-		return pocketid.UIUser{}, pocketid.ErrIDTokenInvalid
+		return idp.UIUser{}, idp.ErrIDTokenInvalid
 	}
 	sub := u.sub
 	if sub == "" {
 		sub = "approver-1"
 	}
-	return pocketid.UIUser{Sub: sub, Groups: append([]string(nil), u.groups...)}, nil
+	return idp.UIUser{Sub: sub, Groups: append([]string(nil), u.groups...)}, nil
 }
 
 func extractCSRF(t *testing.T, htmlBody string) string {
@@ -227,7 +218,8 @@ func testStatusConfig() *config.Config {
 			BaseURL:    "https://ui.example.internal",
 			UIClientID: "gateway-gw1-ui",
 		},
-		PocketID: config.PocketIDConfig{
+		IDP: config.IDPConfig{
+			Mode:         config.IDPModeAuthorizationServer,
 			Issuer:       "https://idp.example.com",
 			API:          "https://gateway.example.internal",
 			ClientID:     "gateway-gw1",
@@ -402,7 +394,7 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 
 	// 7. Sessions page shows live grant without secrets and enforces POST+CSRF+Origin on revokes.
 	resp, sessHTML = doGet("/")
-	for _, secret := range []string{cfg.PocketID.ClientSecret, cfg.GitHub.Token, cfg.Secrets["openai"].Value, res.SessionKey, "at-sp-secret-token"} {
+	for _, secret := range []string{cfg.IDP.ClientSecret, cfg.GitHub.Token, cfg.Secrets["openai"].Value, res.SessionKey, "at-sp-secret-token"} {
 		if strings.Contains(sessHTML, secret) {
 			t.Errorf("secret %q leaked into sessions page", secret)
 		}

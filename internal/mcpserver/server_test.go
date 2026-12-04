@@ -17,7 +17,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/pocketid"
+	"github.com/rot256/agent-oidc-gateway/internal/idp"
 )
 
 type fakeOIDC struct {
@@ -26,39 +26,28 @@ type fakeOIDC struct {
 	refreshErr error
 }
 
-func (f *fakeOIDC) PushAuthorizationRequest(_ context.Context, in pocketid.PARInput) (*pocketid.PARResponse, error) {
+func (f *fakeOIDC) Mode() string                            { return idp.ModeAuthorizationServer }
+func (f *fakeOIDC) CheckCapabilities(context.Context) error { return nil }
+
+func (f *fakeOIDC) StartApproval(_ context.Context, in idp.ApprovalStartInput) (string, error) {
 	f.mu.Lock()
 	f.lastState = in.State
 	f.mu.Unlock()
-	return &pocketid.PARResponse{
-		RequestURI: "urn:ietf:params:oauth:request_uri:mcp-par",
-		ExpiresIn:  60,
+	return "https://idp.example.com/authorize?client_id=gateway-gw1&request_uri=" + url.QueryEscape("urn:ietf:params:oauth:request_uri:mcp-par"), nil
+}
+
+func (f *fakeOIDC) CompleteApproval(_ context.Context, _ idp.ApprovalCompleteInput) (*idp.ApprovalGrant, error) {
+	return &idp.ApprovalGrant{
+		Sub:            "approver-1",
+		AccessToken:    "at-mcp-1",
+		RefreshToken:   "rt-mcp-1",
+		ExpiresAt:      time.Now().Add(12 * time.Hour),
+		ProviderBacked: true,
 	}, nil
 }
 
-func (f *fakeOIDC) AuthorizeURL(requestURI string) string {
-	return "https://idp.example.com/authorize?client_id=gateway-gw1&request_uri=" + url.QueryEscape(requestURI)
-}
-
-func (f *fakeOIDC) ExchangeCode(_ context.Context, in pocketid.ExchangeCodeInput) (*pocketid.TokenResponse, *pocketid.IntrospectionResult, error) {
-	return &pocketid.TokenResponse{
-		AccessToken:  "at-mcp-1",
-		RefreshToken: "rt-mcp-1",
-		TokenType:    "Bearer",
-		ExpiresIn:    43200,
-		Scope:        strings.Join(in.ExpectedScopes, " "),
-	}, &pocketid.IntrospectionResult{
-		Active:    true,
-		ClientID:  "gateway-gw1",
-		Audiences: []string{"https://gateway.example.internal"},
-		Sub:       "approver-1",
-		Scopes:    in.ExpectedScopes,
-		ExpiresAt: time.Now().Add(12 * time.Hour),
-	}, nil
-}
-
-func (f *fakeOIDC) Introspect(_ context.Context, _ string, expectedScopes []string) (*pocketid.IntrospectionResult, error) {
-	return &pocketid.IntrospectionResult{
+func (f *fakeOIDC) Introspect(_ context.Context, _ string, expectedScopes []string) (*idp.IntrospectionResult, error) {
+	return &idp.IntrospectionResult{
 		Active:    true,
 		ClientID:  "gateway-gw1",
 		Audiences: []string{"https://gateway.example.internal"},
@@ -68,14 +57,14 @@ func (f *fakeOIDC) Introspect(_ context.Context, _ string, expectedScopes []stri
 	}, nil
 }
 
-func (f *fakeOIDC) RefreshTokenOnly(_ context.Context, _ string, expectedScopes []string) (*pocketid.TokenResponse, error) {
+func (f *fakeOIDC) RefreshTokenOnly(_ context.Context, _ string, expectedScopes []string) (*idp.TokenResponse, error) {
 	f.mu.Lock()
 	err := f.refreshErr
 	f.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	return &pocketid.TokenResponse{
+	return &idp.TokenResponse{
 		AccessToken:  "at-mcp-2",
 		RefreshToken: "rt-mcp-2",
 		TokenType:    "Bearer",
@@ -95,7 +84,8 @@ func sampleConfig() *config.Config {
 			Key:     "/tmp/status.key",
 			BaseURL: "https://ui.example.internal",
 		},
-		PocketID: config.PocketIDConfig{
+		IDP: config.IDPConfig{
+			Mode:         config.IDPModeAuthorizationServer,
 			Issuer:       "https://idp.example.com",
 			API:          "https://gateway.example.internal",
 			ClientID:     "gateway-gw1",

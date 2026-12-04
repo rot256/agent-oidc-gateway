@@ -17,7 +17,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/pocketid"
+	"github.com/rot256/agent-oidc-gateway/internal/idp"
 )
 
 const (
@@ -104,6 +104,7 @@ type grantState struct {
 	refreshable         bool
 	refreshWindowEnd    time.Time
 	autoApproved        bool
+	gatewayManaged      bool // true in login mode: gateway holds grant state with no provider token (§5.6)
 	renewalFailed       bool
 	introspectPending   bool
 	revoked             bool
@@ -149,9 +150,11 @@ type pendingRequest struct {
 type oauthFlowState struct {
 	requestID    string
 	codeVerifier string
+	nonce        string
 	redirectURI  string
 	actorSub     string
 	actorGroups  []string
+	startedAt    time.Time
 	expiresAt    time.Time
 }
 
@@ -472,7 +475,7 @@ func (c *memoryCore) scheduleLeaseRefreshLocked(g *grantState, now time.Time) {
 	if g.leaseEnd.IsZero() || !now.Before(g.leaseEnd) || !g.expiresAt.Before(g.leaseEnd) {
 		return
 	}
-	if g.refreshToken == "" {
+	if !g.gatewayManaged && g.refreshToken == "" {
 		return
 	}
 	remaining := g.expiresAt.Sub(now)
@@ -534,7 +537,7 @@ func (c *memoryCore) runBackgroundLeaseRenewal(g *grantState) {
 	var err error
 	if pendingIntrospect {
 		err = c.verifyPendingGrant(c.baseCtx, g)
-		if err != nil && errors.Is(err, pocketid.ErrInvalidGrant) {
+		if err != nil && errors.Is(err, idp.ErrInvalidGrant) {
 			// Already-rotated access token was authoritatively rejected; fall back
 			// to a fresh refresh attempt once before marking dead.
 			err = c.refreshGrantSingleFlight(c.baseCtx, g)
@@ -556,7 +559,7 @@ func (c *memoryCore) runBackgroundLeaseRenewal(g *grantState) {
 		return
 	}
 	now := c.now().UTC()
-	if errors.Is(err, pocketid.ErrInvalidGrant) {
+	if errors.Is(err, idp.ErrInvalidGrant) {
 		g.renewalFailed = true
 		c.stopGrantTimersLocked(g)
 		c.log.Warn("grant_lease_renewal_failed",
@@ -598,7 +601,7 @@ func (c *memoryCore) verifyPendingGrant(ctx context.Context, g *grantState) erro
 		return fmt.Errorf("%w: %w", ErrRefreshFailed, err)
 	}
 	if approvedBy != "" && info.Sub != approvedBy {
-		return fmt.Errorf("%w: %w", ErrRefreshFailed, pocketid.ErrInvalidGrant)
+		return fmt.Errorf("%w: %w", ErrRefreshFailed, idp.ErrInvalidGrant)
 	}
 
 	c.mu.Lock()
@@ -1345,7 +1348,7 @@ func (c *memoryCore) StartApproval(ctx context.Context, requestID, redirectURI, 
 	expiresAt := pr.expiresAt
 	c.mu.Unlock()
 
-	verifier, challenge, err := pocketid.GeneratePKCE()
+	verifier, challenge, err := idp.GeneratePKCE()
 	if err != nil {
 		return "", err
 	}
@@ -1353,19 +1356,25 @@ func (c *memoryCore) StartApproval(ctx context.Context, requestID, redirectURI, 
 	if err != nil {
 		return "", err
 	}
+	nonce, err := generateRandomState()
+	if err != nil {
+		return "", err
+	}
 	if strings.TrimSpace(redirectURI) == "" {
 		redirectURI = c.cfg.StatusPage.EffectiveBaseURL() + "/callback"
 	}
+	startedAt := c.now().UTC()
 
-	parResp, err := c.oidc.PushAuthorizationRequest(ctx, pocketid.PARInput{
+	authURL, err := c.oidc.StartApproval(ctx, idp.ApprovalStartInput{
 		RedirectURI:   redirectURI,
 		Scopes:        scopes,
 		State:         state,
+		Nonce:         nonce,
 		CodeChallenge: challenge,
 	})
 	if err != nil {
 		c.log.Warn("par_failed", "request", requestID, "code", "upstream_error")
-		return "", fmt.Errorf("%w: push authorization request", ErrUpstreamError)
+		return "", fmt.Errorf("%w: start approval", ErrUpstreamError)
 	}
 
 	c.mu.Lock()
@@ -1386,13 +1395,15 @@ func (c *memoryCore) StartApproval(ctx context.Context, requestID, redirectURI, 
 	c.oauthStates[state] = &oauthFlowState{
 		requestID:    pr.id,
 		codeVerifier: verifier,
+		nonce:        nonce,
 		redirectURI:  redirectURI,
 		actorSub:     actorSub,
 		actorGroups:  append([]string(nil), actorGroups...),
+		startedAt:    startedAt,
 		expiresAt:    expiresAt,
 	}
 
-	return c.oidc.AuthorizeURL(parResp.RequestURI), nil
+	return authURL, nil
 }
 
 // DeclineRequest ends a pending request immediately and wakes access_status
@@ -1490,11 +1501,13 @@ func (c *memoryCore) CompleteApproval(ctx context.Context, state, code, oauthErr
 		return nil, errors.New("missing authorization code")
 	}
 
-	tok, info, err := c.oidc.ExchangeCode(ctx, pocketid.ExchangeCodeInput{
+	approved, err := c.oidc.CompleteApproval(ctx, idp.ApprovalCompleteInput{
 		Code:           code,
 		RedirectURI:    flow.redirectURI,
 		CodeVerifier:   flow.codeVerifier,
 		ExpectedScopes: scopes,
+		ExpectedNonce:  flow.nonce,
+		AuthStartedAt:  flow.startedAt,
 	})
 
 	c.mu.Lock()
@@ -1503,21 +1516,21 @@ func (c *memoryCore) CompleteApproval(ctx context.Context, state, code, oauthErr
 	now = c.now().UTC()
 	pr, ok = c.pendingByID[reqID]
 	if !ok {
-		if tok != nil && tok.AccessToken != "" {
-			c.oidc.InvalidateToken(tok.AccessToken)
+		if approved != nil && approved.AccessToken != "" {
+			c.oidc.InvalidateToken(approved.AccessToken)
 		}
 		return nil, ErrRequestNotFound
 	}
 	if pr.state != RequestPending {
-		if tok != nil && tok.AccessToken != "" {
-			c.oidc.InvalidateToken(tok.AccessToken)
+		if approved != nil && approved.AccessToken != "" {
+			c.oidc.InvalidateToken(approved.AccessToken)
 		}
 		return nil, ErrRequestNotPending
 	}
 	s, ok := c.sessionsByID[sessionID]
 	if !ok {
-		if tok != nil && tok.AccessToken != "" {
-			c.oidc.InvalidateToken(tok.AccessToken)
+		if approved != nil && approved.AccessToken != "" {
+			c.oidc.InvalidateToken(approved.AccessToken)
 		}
 		c.markPendingTerminalLocked(pr, RequestExpired, "session_ended", now)
 		return nil, ErrInvalidSession
@@ -1525,10 +1538,17 @@ func (c *memoryCore) CompleteApproval(ctx context.Context, state, code, oauthErr
 
 	if err != nil {
 		reason := "token_exchange_failed"
-		if errors.Is(err, pocketid.ErrIntrospectionFailed) {
+		switch {
+		case errors.Is(err, idp.ErrStaleAuthTime):
+			reason = "stale_auth_time"
+			c.log.Warn("token_exchange_failed", "session", sessionID, "request", reqID, "code", reason)
+		case errors.Is(err, idp.ErrAuthContextRejected):
+			reason = "auth_context_rejected"
+			c.log.Warn("token_exchange_failed", "session", sessionID, "request", reqID, "code", reason)
+		case errors.Is(err, idp.ErrIntrospectionFailed):
 			reason = "introspection_failed"
 			c.log.Warn("introspection_failed", "session", sessionID, "request", reqID, "code", reason)
-		} else {
+		default:
 			c.log.Warn("token_exchange_failed", "session", sessionID, "request", reqID, "code", reason)
 		}
 		c.markPendingTerminalLocked(pr, RequestExpired, reason, now)
@@ -1540,16 +1560,22 @@ func (c *memoryCore) CompleteApproval(ctx context.Context, state, code, oauthErr
 		}, fmt.Errorf("%w: %s", ErrUpstreamError, reason)
 	}
 
-	// Re-check server-side after Pocket ID callback: require the Pocket ID
-	// token's sub to match the logged-in UI user who pressed Approve, and use
-	// that UI login's verified groups for per-pair authorization (Pocket ID
-	// introspection omits groups).
-	if info.Sub == "" || info.Sub != flow.actorSub || !c.canApproveAllPairs(info.Sub, flow.actorGroups, pr.pairs) {
-		c.oidc.InvalidateToken(tok.AccessToken)
+	// Re-check server-side after IdP callback: require the approving subject
+	// to match the logged-in UI user who clicked Approve, and enforce per-pair
+	// authorization using verified groups (prefer fresh groups from the approval
+	// token when present; otherwise use the UI login groups).
+	approverGroups := flow.actorGroups
+	if approved.Groups != nil {
+		approverGroups = approved.Groups
+	}
+	if approved.Sub == "" || approved.Sub != flow.actorSub || !c.canApproveAllPairs(approved.Sub, approverGroups, pr.pairs) {
+		if approved.AccessToken != "" {
+			c.oidc.InvalidateToken(approved.AccessToken)
+		}
 		c.log.Warn("approval_unauthorized_subject",
 			"session", sessionID,
 			"request", reqID,
-			"sub", info.Sub,
+			"sub", approved.Sub,
 		)
 		return &CompleteApprovalResult{
 			RequestID: reqID,
@@ -1581,8 +1607,8 @@ func (c *memoryCore) CompleteApproval(ctx context.Context, state, code, oauthErr
 			return nil, idErr
 		}
 		expiresAt := now.Add(bucket.spec.accessDur)
-		if !info.ExpiresAt.IsZero() && info.ExpiresAt.Before(expiresAt) {
-			expiresAt = info.ExpiresAt
+		if approved.ProviderBacked && !approved.ExpiresAt.IsZero() && approved.ExpiresAt.Before(expiresAt) {
+			expiresAt = approved.ExpiresAt
 		}
 		// leaseEnd is set ONLY for explicit 3d/7d leases; default/custom grants
 		// leave it zero so non-lease grants are never auto-refreshed (§5.3).
@@ -1601,7 +1627,7 @@ func (c *memoryCore) CompleteApproval(ctx context.Context, state, code, oauthErr
 		g := &grantState{
 			id:               grantID,
 			sessionID:        sessionID,
-			approvedBy:       info.Sub,
+			approvedBy:       approved.Sub,
 			pairs:            append([]grants.Pair(nil), bucket.pairs...),
 			scopes:           append([]string(nil), pr.scopes...),
 			lifetime:         bucket.spec.lifetimeLabel,
@@ -1611,8 +1637,9 @@ func (c *memoryCore) CompleteApproval(ctx context.Context, state, code, oauthErr
 			leaseEnd:         leaseEnd,
 			refreshable:      bucket.spec.refresh,
 			refreshWindowEnd: refreshWindowEnd,
-			accessToken:      tok.AccessToken,
-			refreshToken:     tok.RefreshToken,
+			gatewayManaged:   !approved.ProviderBacked,
+			accessToken:      approved.AccessToken,
+			refreshToken:     approved.RefreshToken,
 			tokenGen:         1,
 		}
 		s.grants[grantID] = g
@@ -1629,7 +1656,7 @@ func (c *memoryCore) CompleteApproval(ctx context.Context, state, code, oauthErr
 			"session", sessionID,
 			"grant", grantID,
 			"request", reqID,
-			"approver", info.Sub,
+			"approver", approved.Sub,
 			"pairs", formatPairList(bucket.pairs),
 			"lifetime", bucket.spec.lifetimeLabel,
 			"expires_at", expiresAt.Format(time.RFC3339),
@@ -1738,7 +1765,7 @@ func (c *memoryCore) RefreshAccess(ctx context.Context, sessionKey string) (*Ref
 		if !ok || g.revoked || g.renewalFailed {
 			continue
 		}
-		if g.refreshable && now.Before(g.refreshWindowEnd) && (g.autoApproved || g.refreshToken != "") {
+		if g.refreshable && now.Before(g.refreshWindowEnd) && (g.autoApproved || g.gatewayManaged || g.refreshToken != "") {
 			targets = append(targets, g)
 		}
 	}
@@ -1784,8 +1811,10 @@ func (c *memoryCore) refreshGrantSingleFlight(ctx context.Context, g *grantState
 		return ErrGrantNotFound
 	}
 	now := c.now().UTC()
-	if g.autoApproved {
-		if !g.refreshable || !now.Before(g.refreshWindowEnd) {
+	if g.autoApproved || g.gatewayManaged {
+		canRefresh := (g.refreshable && now.Before(g.refreshWindowEnd)) ||
+			(!g.leaseEnd.IsZero() && now.Before(g.leaseEnd))
+		if !canRefresh {
 			c.mu.Unlock()
 			return ErrGrantNotRefreshable
 		}
@@ -1794,11 +1823,26 @@ func (c *memoryCore) refreshGrantSingleFlight(ctx context.Context, g *grantState
 			dur = c.cfg.Lifetimes.Access.Std()
 		}
 		newExpires := now.Add(dur)
-		if !g.leaseEnd.IsZero() && g.leaseEnd.After(newExpires) {
+		if g.autoApproved && !g.leaseEnd.IsZero() && g.leaseEnd.After(newExpires) {
+			newExpires = g.leaseEnd
+		}
+		if g.gatewayManaged && !g.refreshable && !g.leaseEnd.IsZero() && g.leaseEnd.Before(newExpires) {
 			newExpires = g.leaseEnd
 		}
 		g.expiresAt = newExpires
-		g.refreshWindowEnd = newExpires.Add(c.cfg.Lifetimes.RefreshWindow.Std())
+		g.tokenGen++
+		g.lastRefreshAttempt = now
+		if g.refreshable {
+			g.refreshWindowEnd = newExpires.Add(c.cfg.Lifetimes.RefreshWindow.Std())
+		}
+		if g.gatewayManaged {
+			c.scheduleLeaseRefreshLocked(g, now)
+			c.log.Info("grant_refreshed",
+				"session", g.sessionID,
+				"grant", g.id,
+				"expires_at", g.expiresAt.Format(time.RFC3339),
+			)
+		}
 		c.mu.Unlock()
 		return nil
 	}
@@ -1853,7 +1897,7 @@ func (c *memoryCore) executeRefreshFlight(
 	tok, err := c.oidc.RefreshTokenOnly(upstreamCtx, oldRefresh, scopes)
 	if err != nil {
 		code := "upstream_error"
-		if errors.Is(err, pocketid.ErrInvalidGrant) {
+		if errors.Is(err, idp.ErrInvalidGrant) {
 			code = "invalid_grant"
 		}
 		c.log.Warn("grant_refresh_failed", "session", sessionID, "grant", grantID, "code", code)
@@ -1888,7 +1932,7 @@ func (c *memoryCore) executeRefreshFlight(
 
 	info, introspectErr := c.oidc.Introspect(upstreamCtx, newAccess, scopes)
 	if introspectErr == nil && approvedBy != "" && info.Sub != approvedBy {
-		introspectErr = fmt.Errorf("%w: subject mismatch", pocketid.ErrInvalidGrant)
+		introspectErr = fmt.Errorf("%w: subject mismatch", idp.ErrInvalidGrant)
 	}
 
 	c.mu.Lock()
@@ -1900,7 +1944,7 @@ func (c *memoryCore) executeRefreshFlight(
 
 	if introspectErr != nil {
 		code := "introspection_failed"
-		if errors.Is(introspectErr, pocketid.ErrInvalidGrant) {
+		if errors.Is(introspectErr, idp.ErrInvalidGrant) {
 			code = "invalid_grant"
 		}
 		c.log.Warn("grant_refresh_introspect_failed", "session", sessionID, "grant", grantID, "code", code)
@@ -1998,7 +2042,7 @@ func (c *memoryCore) Authorize(ctx context.Context, sessionKey string, pair gran
 		if err := c.refreshGrantSingleFlight(ctx, matched); err != nil {
 			// Only authoritative invalidation marks the grant dead; waiter
 			// cancellation or transient errors must not kill a live/recoverable grant (#10).
-			if errors.Is(err, pocketid.ErrInvalidGrant) {
+			if errors.Is(err, idp.ErrInvalidGrant) {
 				c.mu.Lock()
 				if !matched.revoked {
 					matched.renewalFailed = true
@@ -2019,6 +2063,17 @@ func (c *memoryCore) Authorize(ctx context.Context, sessionKey string, pair gran
 	if !sessOK || !grantOK || liveGrant != matched || !c.isGrantLiveLocked(matched, c.now().UTC()) {
 		c.mu.Unlock()
 		return nil, ErrAccessDenied
+	}
+	if matched.gatewayManaged {
+		now = c.now().UTC()
+		matched.lastUsedAt = now
+		res := &AuthorizationResult{
+			SessionID: matched.sessionID,
+			GrantID:   matched.id,
+			ExpiresAt: matched.expiresAt,
+		}
+		c.mu.Unlock()
+		return res, nil
 	}
 	token := matched.accessToken
 	scopes := append([]string(nil), matched.scopes...)
