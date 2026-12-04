@@ -1,0 +1,661 @@
+package hcloudproxy
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+)
+
+const (
+	testStagingToken = "hc-staging-secret-token-value-1234567890"
+	testProdToken    = "hc-prod-secret-token-value-0987654321"
+)
+
+type testHarness struct {
+	t      *testing.T
+	api    *fakeHetznerAPI
+	svc    *credservice.Manager
+	proxy  *Handler
+	logBuf *bytes.Buffer
+}
+
+func newTestHarness(t *testing.T) *testHarness {
+	t.Helper()
+
+	api := startFakeHetznerAPI(t, map[string]string{
+		"staging": testStagingToken,
+		"prod":    testProdToken,
+	})
+
+	// Seed staging resources: in-scope (env=dev) and out-of-scope (unlabeled or env=prod).
+	api.seed("staging", "/servers", 10, "dev-srv", map[string]string{"env": "dev"}, nil)
+	api.seed("staging", "/servers", 11, "unlabeled-srv", map[string]string{}, nil)
+	api.seed("staging", "/servers", 12, "other-srv", map[string]string{"env": "prod"}, nil)
+
+	api.seed("staging", "/volumes", 20, "dev-vol", map[string]string{"env": "dev"}, nil)
+	api.seed("staging", "/volumes", 21, "other-vol", map[string]string{"env": "prod"}, nil)
+	api.seed("staging", "/volumes", 22, "dev-vol-attached-prod", map[string]string{"env": "dev"}, map[string]any{"server": int64(12)})
+
+	api.seed("staging", "/floating_ips", 30, "dev-fip", map[string]string{"env": "dev"}, nil)
+	api.seed("staging", "/floating_ips", 31, "other-fip", map[string]string{}, nil)
+
+	api.seed("staging", "/primary_ips", 40, "dev-pip", map[string]string{"env": "dev"}, nil)
+	api.seed("staging", "/primary_ips", 41, "other-pip", map[string]string{"env": "prod"}, nil)
+
+	api.seed("staging", "/firewalls", 50, "dev-fw", map[string]string{"env": "dev"}, map[string]any{
+		"applied_to": []any{
+			map[string]any{"type": "server", "server": map[string]any{"id": int64(10)}},
+		},
+	})
+	api.seed("staging", "/firewalls", 51, "other-fw", map[string]string{}, nil)
+	api.seed("staging", "/firewalls", 52, "dev-fw-on-prod", map[string]string{"env": "dev"}, map[string]any{
+		"applied_to": []any{
+			map[string]any{"type": "server", "server": map[string]any{"id": int64(12)}},
+		},
+	})
+
+	api.seed("staging", "/networks", 60, "dev-net", map[string]string{"env": "dev"}, nil)
+	api.seed("staging", "/networks", 61, "other-net", map[string]string{"env": "prod"}, nil)
+
+	api.seed("staging", "/load_balancers", 70, "dev-lb", map[string]string{"env": "dev"}, nil)
+	api.seed("staging", "/load_balancers", 71, "other-lb", map[string]string{}, nil)
+
+	api.seed("staging", "/images", 80, "dev-img", map[string]string{"env": "dev"}, nil)
+	api.seed("staging", "/images", 81, "other-img", map[string]string{}, nil)
+
+	api.seed("staging", "/ssh_keys", 90, "dev-key", map[string]string{"env": "dev"}, nil)
+	api.seed("staging", "/ssh_keys", 91, "other-key", map[string]string{}, nil)
+
+	api.seed("staging", "/placement_groups", 100, "dev-pg", map[string]string{"env": "dev"}, nil)
+	api.seed("staging", "/placement_groups", 101, "other-pg", map[string]string{}, nil)
+
+	api.seed("staging", "/certificates", 110, "dev-cert", map[string]string{"env": "dev"}, nil)
+	api.seed("staging", "/certificates", 111, "other-cert", map[string]string{"env": "prod"}, nil)
+
+	api.seed("staging", "/zones", 200, "example.com", map[string]string{"env": "dev"}, nil)
+
+	api.seed("prod", "/servers", 500, "prod-srv", map[string]string{"env": "prod"}, nil)
+
+	cfg := &config.Config{
+		Instance: "test-gw",
+		StatusPage: config.StatusPageConfig{
+			Addr:    "127.0.0.1:8444",
+			BaseURL: "https://status.example.internal",
+		},
+		IDP: config.IDPConfig{
+			Issuer:   "https://idp.example.com",
+			ClientID: "test-ui",
+		},
+		CredentialGroups: map[string][]string{
+			"all-hcloud": {"hcloud:* *"},
+			"all-tokens": {"token:use *"},
+		},
+		Access: map[string]*config.AccessEntry{
+			config.BuiltinPermSessions: {Principals: []string{"user:approver"}},
+			config.BuiltinPermRevoke:   {Principals: []string{"user:approver"}},
+			"all-hcloud":               {None: true},
+			"all-tokens":               {None: true},
+		},
+		Lifetimes: config.LifetimesConfig{
+			Access:        config.Duration(1 * time.Hour),
+			RefreshWindow: config.Duration(2 * time.Hour),
+			SessionIdle:   config.Duration(30 * time.Minute),
+		},
+		Hetzner: config.HetznerConfig{
+			Projects: map[string]config.HetznerProjectConfig{
+				"staging": {Token: testStagingToken, Description: "Staging project"},
+				"prod":    {Token: testProdToken, Description: "Production project"},
+			},
+		},
+		Secrets: map[string]config.SecretConfig{
+			"other-api": {
+				Value:        "other-secret-value",
+				Destinations: []string{"https://api.example.com"},
+				Inject:       config.InjectConfig{Header: "Authorization: Bearer {}"},
+			},
+		},
+	}
+
+	var logBuf bytes.Buffer
+	log := auditlog.New(&logBuf, 500)
+	svc, err := credservice.NewUnlocked(cfg, log)
+	if err != nil {
+		t.Fatalf("NewUnlocked: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+
+	proxy := NewHandler(svc, log,
+		WithCloudBaseURL(api.cloudBaseURL()),
+		WithUpstreamCA(api.caPEM),
+	)
+	t.Cleanup(proxy.CloseIdleConnections)
+
+	return &testHarness{
+		t:      t,
+		api:    api,
+		svc:    svc,
+		proxy:  proxy,
+		logBuf: &logBuf,
+	}
+}
+
+func (h *testHarness) grantToken(pairs ...credservice.PairInput) (token, sessionID, grantID string) {
+	h.t.Helper()
+	res, err := h.svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
+		Client: "test-agent",
+		Pairs:  pairs,
+	})
+	if err != nil {
+		h.t.Fatalf("RequestAccess(%+v): %v", pairs, err)
+	}
+	if !res.GrantedImmediately || len(res.Tokens) == 0 {
+		h.t.Fatalf("expected immediate grant with token, got %+v", res)
+	}
+	return res.Tokens[0].Token, res.SessionID, res.GrantID
+}
+
+func (h *testHarness) do(method, path, token, body string) *httptest.ResponseRecorder {
+	h.t.Helper()
+	var bodyReader io.Reader
+	if body != "" {
+		bodyReader = strings.NewReader(body)
+	}
+	req := httptest.NewRequest(method, "https://gateway.internal"+path, bodyReader)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	rec := httptest.NewRecorder()
+	h.proxy.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestClassesAndPermissions(t *testing.T) {
+	h := newTestHarness(t)
+
+	// 1. hcloud:read staging -> allows GET (including list & zones), denies create/modify/delete/action/dangerous.
+	readTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "staging"})
+
+	for _, path := range []string{
+		"/hcloud/staging/v1/servers",
+		"/hcloud/staging/v1/servers/10",
+		"/hcloud/staging/v1/volumes",
+		"/hcloud/staging/v1/zones",
+		"/hcloud/staging/v1/zones/example.com/rrsets",
+		"/hcloud/staging/v1/locations",
+		"/hcloud/staging/v1/actions",
+	} {
+		rec := h.do(http.MethodGet, path, readTok, "")
+		if rec.Code != http.StatusOK {
+			t.Errorf("read grant GET %s = %d (%s), want 200", path, rec.Code, rec.Body.String())
+		}
+	}
+
+	h.api.resetRequests()
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPost, "/hcloud/staging/v1/servers", `{"name":"x"}`},
+		{http.MethodPut, "/hcloud/staging/v1/servers/10", `{"name":"x"}`},
+		{http.MethodDelete, "/hcloud/staging/v1/servers/10", ""},
+		{http.MethodPost, "/hcloud/staging/v1/servers/10/actions/poweroff", ""},
+		{http.MethodPost, "/hcloud/staging/v1/servers/10/actions/reset_password", ""},
+	} {
+		rec := h.do(tc.method, tc.path, readTok, tc.body)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("read grant %s %s = %d, want 403", tc.method, tc.path, rec.Code)
+		}
+	}
+	if got := h.api.requests(); len(got) != 0 {
+		t.Errorf("denied read-grant mutations reached upstream: %+v", got)
+	}
+
+	// 2. hcloud:write staging -> allows read, create, modify, delete, action:*; denies dangerous & DNS writes.
+	writeTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging"})
+
+	if rec := h.do(http.MethodGet, "/hcloud/staging/v1/servers", writeTok, ""); rec.Code != http.StatusOK {
+		t.Errorf("write grant GET /servers = %d, want 200", rec.Code)
+	}
+	if rec := h.do(http.MethodPost, "/hcloud/staging/v1/servers", writeTok, `{"name":"new-srv"}`); rec.Code != http.StatusCreated {
+		t.Errorf("write grant POST /servers = %d (%s), want 201", rec.Code, rec.Body.String())
+	}
+	if rec := h.do(http.MethodPut, "/hcloud/staging/v1/servers/11", writeTok, `{"name":"renamed"}`); rec.Code != http.StatusOK {
+		t.Errorf("write grant PUT /servers/11 = %d, want 200", rec.Code)
+	}
+	if rec := h.do(http.MethodPost, "/hcloud/staging/v1/servers/11/actions/poweroff", writeTok, ""); rec.Code != http.StatusCreated {
+		t.Errorf("write grant POST poweroff = %d, want 201", rec.Code)
+	}
+	if rec := h.do(http.MethodDelete, "/hcloud/staging/v1/ssh_keys/91", writeTok, ""); rec.Code != http.StatusOK {
+		t.Errorf("write grant DELETE /ssh_keys/91 = %d, want 200", rec.Code)
+	}
+
+	// DNS writes must be refused in PR 1 even under project-wide hcloud:write.
+	h.api.resetRequests()
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPost, "/hcloud/staging/v1/zones", `{"name":"example.org","mode":"primary"}`},
+		{http.MethodDelete, "/hcloud/staging/v1/zones/example.com", ""},
+		{http.MethodPost, "/hcloud/staging/v1/zones/example.com/rrsets", `{"name":"www","type":"A"}`},
+		{http.MethodPost, "/hcloud/staging/v1/zones/example.com/actions/import_zonefile", `{"zonefile":""}`},
+	} {
+		rec := h.do(tc.method, tc.path, writeTok, tc.body)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("write grant DNS %s %s = %d, want 403", tc.method, tc.path, rec.Code)
+		}
+	}
+	if got := h.api.requests(); len(got) != 0 {
+		t.Errorf("refused DNS writes reached upstream: %+v", got)
+	}
+}
+
+func TestLabelOwnership(t *testing.T) {
+	h := newTestHarness(t)
+	tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"})
+
+	// 1. Create without labels -> gateway injects env=dev.
+	h.api.resetRequests()
+	rec := h.do(http.MethodPost, "/hcloud/staging/v1/servers", tok, `{"name":"auto-labeled"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create without labels = %d (%s), want 201", rec.Code, rec.Body.String())
+	}
+	writes := h.api.nonPreflightRequests()
+	if len(writes) != 1 {
+		t.Fatalf("expected 1 upstream POST, got %d", len(writes))
+	}
+	var sent map[string]any
+	if err := json.Unmarshal([]byte(writes[0].Body), &sent); err != nil {
+		t.Fatalf("unmarshal upstream body: %v", err)
+	}
+	lbls, _ := sent["labels"].(map[string]any)
+	if lbls["env"] != "dev" {
+		t.Errorf("expected injected label env=dev in upstream body, got %v", lbls)
+	}
+
+	// 2. Create with matching label and extra user label -> allowed, preserves extra label.
+	h.api.resetRequests()
+	rec = h.do(http.MethodPost, "/hcloud/staging/v1/volumes", tok, `{"name":"v1","size":10,"labels":{"env":"dev","app":"api"}}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create with matching label = %d (%s), want 201", rec.Code, rec.Body.String())
+	}
+
+	// 3. Create with conflicting label -> refused before reaching upstream.
+	h.api.resetRequests()
+	rec = h.do(http.MethodPost, "/hcloud/staging/v1/servers", tok, `{"name":"bad","labels":{"env":"prod"}}`)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("create with conflicting label = %d, want 403", rec.Code)
+	}
+	if len(h.api.nonPreflightRequests()) != 0 {
+		t.Errorf("conflicting-label create reached upstream")
+	}
+
+	// 4. Modify / delete / action on unlabeled (11) or differently labeled (12) resource -> refused.
+	for _, id := range []string{"11", "12"} {
+		h.api.resetRequests()
+		if rec := h.do(http.MethodPut, "/hcloud/staging/v1/servers/"+id, tok, `{"name":"pwn"}`); rec.Code != http.StatusForbidden {
+			t.Errorf("PUT out-of-scope server %s = %d, want 403", id, rec.Code)
+		}
+		if rec := h.do(http.MethodDelete, "/hcloud/staging/v1/servers/"+id, tok, ""); rec.Code != http.StatusForbidden {
+			t.Errorf("DELETE out-of-scope server %s = %d, want 403", id, rec.Code)
+		}
+		if rec := h.do(http.MethodPost, "/hcloud/staging/v1/servers/"+id+"/actions/poweroff", tok, ""); rec.Code != http.StatusForbidden {
+			t.Errorf("action on out-of-scope server %s = %d, want 403", id, rec.Code)
+		}
+		if len(h.api.nonPreflightRequests()) != 0 {
+			t.Errorf("out-of-scope write on server %s reached upstream", id)
+		}
+	}
+
+	// 5. Modify on in-scope server (10):
+	//    - cannot strip env label
+	//    - cannot change env=dev to env=prod
+	//    - cannot set labels: null
+	//    - CAN update name without labels field, or update labels while keeping env=dev
+	for _, badBody := range []string{
+		`{"labels":{}}`,
+		`{"labels":{"env":"prod"}}`,
+		`{"labels":{"role":"web"}}`,
+		`{"labels":null}`,
+	} {
+		h.api.resetRequests()
+		rec := h.do(http.MethodPut, "/hcloud/staging/v1/servers/10", tok, badBody)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("PUT /servers/10 with %s = %d, want 403", badBody, rec.Code)
+		}
+		if len(h.api.nonPreflightRequests()) != 0 {
+			t.Errorf("label-stripping PUT %s reached upstream", badBody)
+		}
+	}
+
+	if rec := h.do(http.MethodPut, "/hcloud/staging/v1/servers/10", tok, `{"name":"dev-srv-renamed"}`); rec.Code != http.StatusOK {
+		t.Errorf("PUT /servers/10 without labels = %d, want 200", rec.Code)
+	}
+	if rec := h.do(http.MethodPut, "/hcloud/staging/v1/servers/10", tok, `{"labels":{"env":"dev","role":"web"}}`); rec.Code != http.StatusOK {
+		t.Errorf("PUT /servers/10 keeping env=dev = %d, want 200", rec.Code)
+	}
+
+	// 6. Server create_image injects ownership label into snapshot labels.
+	h.api.resetRequests()
+	if rec := h.do(http.MethodPost, "/hcloud/staging/v1/servers/10/actions/create_image", tok, `{"description":"snap"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("create_image = %d (%s), want 201", rec.Code, rec.Body.String())
+	}
+	writes = h.api.nonPreflightRequests()
+	if len(writes) != 1 {
+		t.Fatalf("expected 1 create_image POST, got %d", len(writes))
+	}
+	var imgBody map[string]any
+	_ = json.Unmarshal([]byte(writes[0].Body), &imgBody)
+	if imgLbls, _ := imgBody["labels"].(map[string]any); imgLbls["env"] != "dev" {
+		t.Errorf("create_image did not inject env=dev: %v", imgBody)
+	}
+}
+
+func TestCrossResourceEnforcement(t *testing.T) {
+	h := newTestHarness(t)
+	tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"})
+
+	// Volume attach: in-scope volume (20) -> out-of-scope server (12) refused (both `server` and `assignee`).
+	cases := []struct {
+		name     string
+		method   string
+		path     string
+		body     string
+		wantCode int
+	}{
+		{"attach_vol_to_dev_srv", http.MethodPost, "/hcloud/staging/v1/volumes/20/actions/attach", `{"server":10}`, http.StatusCreated},
+		{"attach_vol_to_prod_srv", http.MethodPost, "/hcloud/staging/v1/volumes/20/actions/attach", `{"server":12}`, http.StatusForbidden},
+		{"attach_vol_assignee_dev", http.MethodPost, "/hcloud/staging/v1/volumes/20/actions/attach", `{"assignee":{"id":10,"type":"server"}}`, http.StatusCreated},
+		{"attach_vol_assignee_prod", http.MethodPost, "/hcloud/staging/v1/volumes/20/actions/attach", `{"assignee":{"id":12,"type":"server"}}`, http.StatusForbidden},
+		{"attach_out_of_scope_vol", http.MethodPost, "/hcloud/staging/v1/volumes/21/actions/attach", `{"server":10}`, http.StatusForbidden},
+		{"detach_vol_from_prod_srv", http.MethodPost, "/hcloud/staging/v1/volumes/22/actions/detach", "", http.StatusForbidden},
+		{"delete_vol_attached_prod", http.MethodDelete, "/hcloud/staging/v1/volumes/22", "", http.StatusForbidden},
+
+		{"assign_pip_to_dev", http.MethodPost, "/hcloud/staging/v1/primary_ips/40/actions/assign", `{"assignee_type":"server","assignee_id":10}`, http.StatusCreated},
+		{"assign_pip_to_prod", http.MethodPost, "/hcloud/staging/v1/primary_ips/40/actions/assign", `{"assignee_type":"server","assignee_id":12}`, http.StatusForbidden},
+		{"assign_fip_to_dev", http.MethodPost, "/hcloud/staging/v1/floating_ips/30/actions/assign", `{"server":10}`, http.StatusCreated},
+		{"assign_fip_to_prod", http.MethodPost, "/hcloud/staging/v1/floating_ips/30/actions/assign", `{"server":12}`, http.StatusForbidden},
+
+		{"fw_apply_dev_srv", http.MethodPost, "/hcloud/staging/v1/firewalls/50/actions/apply_to_resources", `{"apply_to":[{"type":"server","server":{"id":10}}]}`, http.StatusCreated},
+		{"fw_apply_prod_srv", http.MethodPost, "/hcloud/staging/v1/firewalls/50/actions/apply_to_resources", `{"apply_to":[{"type":"server","server":{"id":12}}]}`, http.StatusForbidden},
+		{"fw_apply_proven_selector", http.MethodPost, "/hcloud/staging/v1/firewalls/50/actions/apply_to_resources", `{"apply_to":[{"type":"label_selector","label_selector":{"selector":"env=dev,role=web"}}]}`, http.StatusCreated},
+		{"fw_apply_unproven_selector", http.MethodPost, "/hcloud/staging/v1/firewalls/50/actions/apply_to_resources", `{"apply_to":[{"type":"label_selector","label_selector":{"selector":"role=web"}}]}`, http.StatusForbidden},
+		{"fw_apply_negated_selector", http.MethodPost, "/hcloud/staging/v1/firewalls/50/actions/apply_to_resources", `{"apply_to":[{"type":"label_selector","label_selector":{"selector":"env!=prod"}}]}`, http.StatusForbidden},
+		{"fw_set_rules_on_dev_fw", http.MethodPost, "/hcloud/staging/v1/firewalls/50/actions/set_rules", `{"rules":[]}`, http.StatusCreated},
+		{"fw_set_rules_applied_to_prod", http.MethodPost, "/hcloud/staging/v1/firewalls/52/actions/set_rules", `{"rules":[]}`, http.StatusForbidden},
+
+		{"srv_attach_dev_net", http.MethodPost, "/hcloud/staging/v1/servers/10/actions/attach_to_network", `{"network":60}`, http.StatusCreated},
+		{"srv_attach_prod_net", http.MethodPost, "/hcloud/staging/v1/servers/10/actions/attach_to_network", `{"network":61}`, http.StatusForbidden},
+		{"srv_add_dev_pg", http.MethodPost, "/hcloud/staging/v1/servers/10/actions/add_to_placement_group", `{"placement_group":100}`, http.StatusCreated},
+		{"srv_add_prod_pg", http.MethodPost, "/hcloud/staging/v1/servers/10/actions/add_to_placement_group", `{"placement_group":101}`, http.StatusForbidden},
+
+		{"lb_attach_dev_net", http.MethodPost, "/hcloud/staging/v1/load_balancers/70/actions/attach_to_network", `{"network":60}`, http.StatusCreated},
+		{"lb_attach_prod_net", http.MethodPost, "/hcloud/staging/v1/load_balancers/70/actions/attach_to_network", `{"network":61}`, http.StatusForbidden},
+		{"lb_add_dev_srv_target", http.MethodPost, "/hcloud/staging/v1/load_balancers/70/actions/add_target", `{"type":"server","server":{"id":10}}`, http.StatusCreated},
+		{"lb_add_prod_srv_target", http.MethodPost, "/hcloud/staging/v1/load_balancers/70/actions/add_target", `{"type":"server","server":{"id":12}}`, http.StatusForbidden},
+		{"lb_add_proven_sel_target", http.MethodPost, "/hcloud/staging/v1/load_balancers/70/actions/add_target", `{"type":"label_selector","label_selector":{"selector":"env=dev"}}`, http.StatusCreated},
+		{"lb_add_unproven_sel_target", http.MethodPost, "/hcloud/staging/v1/load_balancers/70/actions/add_target", `{"type":"label_selector","label_selector":{"selector":"env in (dev,prod)"}}`, http.StatusForbidden},
+		{"lb_add_service_dev_cert", http.MethodPost, "/hcloud/staging/v1/load_balancers/70/actions/add_service", `{"protocol":"https","http":{"certificates":[110]}}`, http.StatusCreated},
+		{"lb_add_service_prod_cert", http.MethodPost, "/hcloud/staging/v1/load_balancers/70/actions/add_service", `{"protocol":"https","http":{"certificates":[111]}}`, http.StatusForbidden},
+
+		{"create_srv_with_prod_vol", http.MethodPost, "/hcloud/staging/v1/servers", `{"name":"s","volumes":[21]}`, http.StatusForbidden},
+		{"create_srv_with_prod_net", http.MethodPost, "/hcloud/staging/v1/servers", `{"name":"s","networks":[61]}`, http.StatusForbidden},
+		{"create_srv_with_prod_fw", http.MethodPost, "/hcloud/staging/v1/servers", `{"name":"s","firewalls":[{"firewall":51}]}`, http.StatusForbidden},
+		{"create_srv_with_prod_pg", http.MethodPost, "/hcloud/staging/v1/servers", `{"name":"s","placement_group":101}`, http.StatusForbidden},
+		{"create_srv_with_prod_pip", http.MethodPost, "/hcloud/staging/v1/servers", `{"name":"s","public_net":{"ipv4":41}}`, http.StatusForbidden},
+		{"create_srv_with_dev_refs", http.MethodPost, "/hcloud/staging/v1/servers", `{"name":"s","volumes":[20],"networks":[60],"firewalls":[{"firewall":50}],"placement_group":100,"public_net":{"ipv4":40}}`, http.StatusCreated},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h.api.resetRequests()
+			rec := h.do(tc.method, tc.path, tok, tc.body)
+			if rec.Code != tc.wantCode {
+				t.Errorf("%s %s = %d (%s), want %d", tc.method, tc.path, rec.Code, rec.Body.String(), tc.wantCode)
+			}
+			if tc.wantCode >= 400 && len(h.api.nonPreflightRequests()) != 0 {
+				t.Errorf("refused request %s reached upstream: %+v", tc.name, h.api.nonPreflightRequests())
+			}
+		})
+	}
+}
+
+func TestDangerousActionsRequireDangerousGrant(t *testing.T) {
+	h := newTestHarness(t)
+
+	writeTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging"})
+	dangerLabelTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:dangerous", Target: "staging[env=dev]"})
+	dangerAllTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:dangerous", Target: "staging"})
+
+	dangerousCases := []struct {
+		name     string
+		inScope  string
+		outScope string
+		body     string
+	}{
+		{"server_reset_password", "/hcloud/staging/v1/servers/10/actions/reset_password", "/hcloud/staging/v1/servers/12/actions/reset_password", ""},
+		{"server_request_console", "/hcloud/staging/v1/servers/10/actions/request_console", "/hcloud/staging/v1/servers/12/actions/request_console", ""},
+		{"server_enable_rescue", "/hcloud/staging/v1/servers/10/actions/enable_rescue", "/hcloud/staging/v1/servers/12/actions/enable_rescue", `{"type":"linux64"}`},
+		{"server_attach_iso", "/hcloud/staging/v1/servers/10/actions/attach_iso", "/hcloud/staging/v1/servers/12/actions/attach_iso", `{"iso":"finnix"}`},
+		{"server_rebuild", "/hcloud/staging/v1/servers/10/actions/rebuild", "/hcloud/staging/v1/servers/12/actions/rebuild", `{"image":"ubuntu-24.04"}`},
+		{"server_disable_backup", "/hcloud/staging/v1/servers/10/actions/disable_backup", "/hcloud/staging/v1/servers/12/actions/disable_backup", ""},
+		{"server_change_protection", "/hcloud/staging/v1/servers/10/actions/change_protection", "/hcloud/staging/v1/servers/12/actions/change_protection", `{"delete":false,"rebuild":false}`},
+		{"volume_change_protection", "/hcloud/staging/v1/volumes/20/actions/change_protection", "/hcloud/staging/v1/volumes/21/actions/change_protection", `{"delete":false}`},
+		{"floating_ip_change_protection", "/hcloud/staging/v1/floating_ips/30/actions/change_protection", "/hcloud/staging/v1/floating_ips/31/actions/change_protection", `{"delete":false}`},
+		{"primary_ip_change_protection", "/hcloud/staging/v1/primary_ips/40/actions/change_protection", "/hcloud/staging/v1/primary_ips/41/actions/change_protection", `{"delete":false}`},
+		{"image_change_protection", "/hcloud/staging/v1/images/80/actions/change_protection", "/hcloud/staging/v1/images/81/actions/change_protection", `{"delete":false}`},
+		{"network_change_protection", "/hcloud/staging/v1/networks/60/actions/change_protection", "/hcloud/staging/v1/networks/61/actions/change_protection", `{"delete":false}`},
+		{"load_balancer_change_protection", "/hcloud/staging/v1/load_balancers/70/actions/change_protection", "/hcloud/staging/v1/load_balancers/71/actions/change_protection", `{"delete":false}`},
+	}
+
+	for _, tc := range dangerousCases {
+		t.Run(tc.name, func(t *testing.T) {
+			// 1. Project-wide hcloud:write MUST be refused.
+			h.api.resetRequests()
+			if rec := h.do(http.MethodPost, tc.inScope, writeTok, tc.body); rec.Code != http.StatusForbidden {
+				t.Errorf("write grant allowed dangerous %s: status %d", tc.name, rec.Code)
+			}
+			if len(h.api.requests()) != 0 {
+				t.Errorf("refused dangerous %s reached upstream", tc.name)
+			}
+
+			// 2. Labeled hcloud:dangerous allows in-scope resource, refuses out-of-scope resource.
+			if rec := h.do(http.MethodPost, tc.inScope, dangerLabelTok, tc.body); rec.Code != http.StatusCreated {
+				t.Errorf("labeled dangerous grant on in-scope %s = %d (%s), want 201", tc.name, rec.Code, rec.Body.String())
+			}
+			h.api.resetRequests()
+			if rec := h.do(http.MethodPost, tc.outScope, dangerLabelTok, tc.body); rec.Code != http.StatusForbidden {
+				t.Errorf("labeled dangerous grant on out-of-scope %s = %d, want 403", tc.name, rec.Code)
+			}
+			if len(h.api.nonPreflightRequests()) != 0 {
+				t.Errorf("out-of-scope dangerous %s reached upstream", tc.name)
+			}
+
+			// 3. Project-wide hcloud:dangerous allows out-of-scope resource too.
+			if rec := h.do(http.MethodPost, tc.outScope, dangerAllTok, tc.body); rec.Code != http.StatusCreated {
+				t.Errorf("project-wide dangerous grant on %s = %d, want 201", tc.name, rec.Code)
+			}
+		})
+	}
+
+	// Verify hcloud:dangerous alone does NOT permit reads or normal writes.
+	h.api.resetRequests()
+	if rec := h.do(http.MethodGet, "/hcloud/staging/v1/servers", dangerAllTok, ""); rec.Code != http.StatusForbidden {
+		t.Errorf("dangerous-only grant allowed GET /servers: %d", rec.Code)
+	}
+	if rec := h.do(http.MethodPost, "/hcloud/staging/v1/servers/10/actions/poweroff", dangerAllTok, ""); rec.Code != http.StatusForbidden {
+		t.Errorf("dangerous-only grant allowed poweroff: %d", rec.Code)
+	}
+	if len(h.api.requests()) != 0 {
+		t.Errorf("dangerous-only disallowed requests reached upstream")
+	}
+}
+
+func TestUnknownRoutesDuplicateJSONAndProjectIsolation(t *testing.T) {
+	h := newTestHarness(t)
+	stagingTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging"})
+	prodTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "prod"})
+	secretTok, _, _ := h.grantToken(credservice.PairInput{Permission: "token:use", Target: "other-api@https://api.example.com"})
+
+	// Unknown route & traversal refused.
+	h.api.resetRequests()
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/hcloud/staging/v1/does_not_exist"},
+		{http.MethodPost, "/hcloud/staging/v1/servers/10/actions/does_not_exist"},
+		{http.MethodPatch, "/hcloud/staging/v1/servers/10"},
+		{http.MethodGet, "/hcloud/staging/v1/servers/../volumes"},
+		{http.MethodGet, "/hcloud/staging/v1/servers/10%2factions%2freset_password"},
+		{http.MethodGet, "/hcloud/staging/v2/servers"},
+	} {
+		rec := h.do(tc.method, tc.path, stagingTok, "")
+		if rec.Code != http.StatusForbidden && rec.Code != http.StatusBadRequest {
+			t.Errorf("%s %s = %d, want 403 or 400", tc.method, tc.path, rec.Code)
+		}
+	}
+	if len(h.api.requests()) != 0 {
+		t.Errorf("unknown/malformed routes reached upstream: %+v", h.api.requests())
+	}
+
+	// Duplicate JSON keys rejected before upstream.
+	h.api.resetRequests()
+	rec := h.do(http.MethodPost, "/hcloud/staging/v1/servers", stagingTok, `{"name":"a","labels":{"env":"dev"},"labels":{"env":"prod"}}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("duplicate JSON key = %d, want 400", rec.Code)
+	}
+	if len(h.api.requests()) != 0 {
+		t.Errorf("duplicate JSON key request reached upstream")
+	}
+
+	// Project A token is useless for project B (and vice versa).
+	h.api.resetRequests()
+	if rec := h.do(http.MethodGet, "/hcloud/prod/v1/servers", stagingTok, ""); rec.Code != http.StatusForbidden {
+		t.Errorf("staging token on prod project = %d, want 403", rec.Code)
+	}
+	if rec := h.do(http.MethodGet, "/hcloud/staging/v1/servers", prodTok, ""); rec.Code != http.StatusForbidden {
+		t.Errorf("prod token on staging project = %d, want 403", rec.Code)
+	}
+	// A token:use secret token is rejected on /hcloud/.
+	if rec := h.do(http.MethodGet, "/hcloud/staging/v1/servers", secretTok, ""); rec.Code != http.StatusUnauthorized {
+		t.Errorf("token:use token on /hcloud/ = %d, want 401", rec.Code)
+	}
+	if len(h.api.requests()) != 0 {
+		t.Errorf("cross-project or wrong-kind token requests reached upstream")
+	}
+
+	// Token echoed in body or query is rejected.
+	if rec := h.do(http.MethodPost, "/hcloud/staging/v1/servers", stagingTok, `{"name":"`+stagingTok+`"}`); rec.Code != http.StatusForbidden {
+		t.Errorf("token in body = %d, want 403", rec.Code)
+	}
+	if rec := h.do(http.MethodGet, "/hcloud/staging/v1/servers?leak="+stagingTok, stagingTok, ""); rec.Code != http.StatusForbidden {
+		t.Errorf("token in query = %d, want 403", rec.Code)
+	}
+	if len(h.api.requests()) != 0 {
+		t.Errorf("leaked-token request reached upstream")
+	}
+}
+
+func TestRevocationMidRequest(t *testing.T) {
+	h := newTestHarness(t)
+	tok, sessID, grantID := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"})
+
+	// Block on the pre-flight GET /servers/10 until we revoke the grant;
+	// verify the POST /servers/10/actions/poweroff NEVER reaches upstream.
+	inPreflight := make(chan struct{})
+	var once sync.Once
+	h.api.mu.Lock()
+	h.api.onRequest = func(r *http.Request, matched *MatchedRoute) {
+		if r.Method == http.MethodGet && matched != nil && matched.Route.Template == "/servers/{id}" {
+			once.Do(func() { close(inPreflight) })
+			<-r.Context().Done()
+		}
+	}
+	h.api.mu.Unlock()
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		done <- h.do(http.MethodPost, "/hcloud/staging/v1/servers/10/actions/poweroff", tok, "")
+	}()
+
+	select {
+	case <-inPreflight:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for pre-flight fetch")
+	}
+
+	if err := h.svc.RevokeGrant(context.Background(), sessID, grantID, "approver", nil); err != nil {
+		t.Fatalf("RevokeGrant: %v", err)
+	}
+
+	select {
+	case rec := <-done:
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("revoked mid-request status = %d, want 403", rec.Code)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("revoked mid-request did not cancel promptly")
+	}
+
+	if writes := h.api.nonPreflightRequests(); len(writes) != 0 {
+		t.Errorf("POST reached upstream after mid-request revocation: %+v", writes)
+	}
+
+	// Subsequent call with revoked token fails immediately.
+	if rec := h.do(http.MethodGet, "/hcloud/staging/v1/servers", tok, ""); rec.Code != http.StatusUnauthorized {
+		t.Errorf("revoked token reuse = %d, want 401", rec.Code)
+	}
+}
+
+func TestResponseScrubbingAndAuditLogging(t *testing.T) {
+	h := newTestHarness(t)
+	h.api.mu.Lock()
+	h.api.echoSecretBody = true
+	h.api.echoSecretHdr = true
+	h.api.mu.Unlock()
+
+	tok, sessID, grantID := h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "staging"})
+	rec := h.do(http.MethodGet, "/hcloud/staging/v1/servers/10", tok, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /servers/10 = %d, want 200", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), testStagingToken) {
+		t.Errorf("upstream project token leaked in response body: %s", rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "[REDACTED]") {
+		t.Errorf("expected [REDACTED] in response body, got: %s", rec.Body.String())
+	}
+	if strings.Contains(rec.Header().Get("X-Debug-Auth"), testStagingToken) {
+		t.Errorf("upstream project token leaked in response header: %s", rec.Header().Get("X-Debug-Auth"))
+	}
+
+	// Verify audit logs include required metadata and NEVER leak any token.
+	logs := h.logBuf.String()
+	for _, want := range []string{sessID, grantID, `"project":"staging"`, `"route":"/servers/{id}"`, `"resource_id":"10"`, `"decision":"allow"`} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("audit log missing %s:\n%s", want, logs)
+		}
+	}
+	for _, secret := range []string{tok, testStagingToken, testProdToken} {
+		if strings.Contains(logs, secret) {
+			t.Errorf("audit log leaked secret %q", secret)
+		}
+	}
+}

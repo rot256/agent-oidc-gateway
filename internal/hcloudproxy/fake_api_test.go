@@ -1,0 +1,393 @@
+package hcloudproxy
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type recordedUpstreamReq struct {
+	Method      string
+	Path        string
+	RawQuery    string
+	AuthHeader  string
+	Body        string
+	Route       string
+	ResourceID  string
+	Class       RouteClass
+	ProjectHint string
+}
+
+type fakeResource struct {
+	ID     int64
+	Type   string
+	Name   string
+	Labels map[string]string
+	Extra  map[string]any
+}
+
+// fakeHetznerAPI implements a TLS-backed fake Hetzner API driven directly from
+// the package's route table. It validates project tokens, stores resources with
+// labels, and records every request that reaches it.
+type fakeHetznerAPI struct {
+	srv     *httptest.Server
+	caPEM   string
+	matcher *routeMatcher
+
+	mu             sync.Mutex
+	tokens         map[string]string                             // bearer token -> project name
+	resources      map[string]map[string]map[int64]*fakeResource // project -> collectionPath -> id -> resource
+	nextID         int64
+	recorded       []recordedUpstreamReq
+	onRequest      func(r *http.Request, matched *MatchedRoute) // optional hook for slow/blocking tests
+	echoSecretBody bool
+	echoSecretHdr  bool
+}
+
+func startFakeHetznerAPI(t testing.TB, projectTokens map[string]string, routes ...[]Route) *fakeHetznerAPI {
+	t.Helper()
+
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	caTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "fake-hetzner-ca"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, caKey.Public(), caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(2),
+		Subject:               pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+		DNSNames:              []string{"localhost", "api.hetzner.cloud", "api.hetzner.com"},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, caCert, leafKey.Public(), caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(routes) == 0 {
+		routes = [][]Route{CloudRoutes}
+	}
+	f := &fakeHetznerAPI{
+		matcher:   newRouteMatcher(routes...),
+		tokens:    make(map[string]string, len(projectTokens)),
+		resources: make(map[string]map[string]map[int64]*fakeResource),
+		nextID:    1000,
+	}
+	for proj, tok := range projectTokens {
+		f.tokens["Bearer "+tok] = proj
+		f.resources[proj] = make(map[string]map[int64]*fakeResource)
+	}
+
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(f.serveHTTP))
+	srv.TLS = &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		Certificates: []tls.Certificate{{
+			Certificate: [][]byte{leafDER},
+			PrivateKey:  leafKey,
+		}},
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	f.srv = srv
+	f.caPEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}))
+	return f
+}
+
+func (f *fakeHetznerAPI) cloudBaseURL() string {
+	return f.srv.URL + "/v1"
+}
+
+func (f *fakeHetznerAPI) seed(project, collectionPath string, id int64, name string, labels map[string]string, extra map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.resources[project] == nil {
+		f.resources[project] = make(map[string]map[int64]*fakeResource)
+	}
+	if f.resources[project][collectionPath] == nil {
+		f.resources[project][collectionPath] = make(map[int64]*fakeResource)
+	}
+	lblCopy := make(map[string]string, len(labels))
+	for k, v := range labels {
+		lblCopy[k] = v
+	}
+	extCopy := make(map[string]any, len(extra))
+	for k, v := range extra {
+		extCopy[k] = v
+	}
+	f.resources[project][collectionPath][id] = &fakeResource{
+		ID:     id,
+		Name:   name,
+		Labels: lblCopy,
+		Extra:  extCopy,
+	}
+}
+
+func (f *fakeHetznerAPI) requests() []recordedUpstreamReq {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]recordedUpstreamReq(nil), f.recorded...)
+}
+
+func (f *fakeHetznerAPI) resetRequests() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.recorded = nil
+}
+
+func (f *fakeHetznerAPI) nonPreflightRequests() []recordedUpstreamReq {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []recordedUpstreamReq
+	for _, r := range f.recorded {
+		if r.Method != http.MethodGet {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	bodyBytes, _ := io.ReadAll(r.Body)
+	auth := r.Header.Get("Authorization")
+
+	f.mu.Lock()
+	proj, ok := f.tokens[auth]
+	hook := f.onRequest
+	echoBody := f.echoSecretBody
+	echoHdr := f.echoSecretHdr
+	f.mu.Unlock()
+
+	if !ok {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":{"code":"unauthorized","message":"invalid token"}}`))
+		return
+	}
+
+	subpath := strings.TrimPrefix(r.URL.EscapedPath(), "/v1")
+	matched, found := f.matcher.Match(APICloud, r.Method, subpath)
+
+	rec := recordedUpstreamReq{
+		Method:      r.Method,
+		Path:        r.URL.Path,
+		RawQuery:    r.URL.RawQuery,
+		AuthHeader:  auth,
+		Body:        string(bodyBytes),
+		ProjectHint: proj,
+	}
+	if found {
+		rec.Route = matched.Route.Template
+		rec.ResourceID = matched.PrimaryID
+		rec.Class = matched.Route.Class
+	}
+	f.mu.Lock()
+	f.recorded = append(f.recorded, rec)
+	f.mu.Unlock()
+
+	if hook != nil {
+		hook(r, matched)
+	}
+
+	if echoHdr {
+		w.Header().Set("X-Debug-Auth", auth)
+	}
+	w.Header().Set("Content-Type", "application/json")
+
+	if !found {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"unknown route"}}`))
+		return
+	}
+
+	rt := matched.Route
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	colPath := rt.ResourcePath
+	if colPath == "" {
+		// Derive collection path from first segment for GET routes.
+		segs := strings.Split(strings.TrimPrefix(rt.Template, "/"), "/")
+		colPath = "/" + segs[0]
+	}
+
+	// Single resource GET
+	if rt.Method == http.MethodGet && len(rt.IDParams) == 1 && strings.Count(rt.Template, "/") == 2 && !strings.Contains(rt.Template, "/actions") {
+		id, err := strconv.ParseInt(matched.PrimaryID, 10, 64)
+		if err == nil {
+			if col := f.resources[proj][colPath]; col != nil {
+				if res, exists := col[id]; exists {
+					wrapper := wrapperKeyForResourceType(rt.ResourceType)
+					respObj := map[string]any{wrapper: res.toMap()}
+					if echoBody {
+						respObj["leaked_secret"] = strings.TrimPrefix(auth, "Bearer ")
+					}
+					_ = json.NewEncoder(w).Encode(respObj)
+					return
+				}
+			}
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"resource not found"}}`))
+			return
+		}
+	}
+
+	// List GET
+	if rt.Method == http.MethodGet {
+		items := make([]map[string]any, 0)
+		if col := f.resources[proj][colPath]; col != nil {
+			for _, res := range col {
+				items = append(items, res.toMap())
+			}
+		}
+		respObj := map[string]any{
+			strings.TrimPrefix(colPath, "/"): items,
+			"project":                        proj,
+		}
+		if echoBody {
+			respObj["leaked_secret"] = strings.TrimPrefix(auth, "Bearer ")
+		}
+		_ = json.NewEncoder(w).Encode(respObj)
+		return
+	}
+
+	// Create POST
+	if rt.Class == ClassCreate {
+		var body map[string]any
+		_ = json.Unmarshal(bodyBytes, &body)
+		f.nextID++
+		id := f.nextID
+		labels := map[string]string{}
+		if rawLbls, ok := body["labels"].(map[string]any); ok {
+			for k, v := range rawLbls {
+				if s, ok := v.(string); ok {
+					labels[k] = s
+				}
+			}
+		}
+		name, _ := body["name"].(string)
+		if f.resources[proj][colPath] == nil {
+			f.resources[proj][colPath] = make(map[int64]*fakeResource)
+		}
+		res := &fakeResource{ID: id, Name: name, Labels: labels}
+		f.resources[proj][colPath][id] = res
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			rt.WrapperKey: res.toMap(),
+		})
+		return
+	}
+
+	// Modify PUT
+	if rt.Class == ClassModify {
+		id, _ := strconv.ParseInt(matched.PrimaryID, 10, 64)
+		res := f.resources[proj][colPath][id]
+		if res == nil {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":"not_found"}}`))
+			return
+		}
+		var body map[string]any
+		_ = json.Unmarshal(bodyBytes, &body)
+		if name, ok := body["name"].(string); ok {
+			res.Name = name
+		}
+		if rawLbls, ok := body["labels"].(map[string]any); ok {
+			newLbls := make(map[string]string, len(rawLbls))
+			for k, v := range rawLbls {
+				if s, ok := v.(string); ok {
+					newLbls[k] = s
+				}
+			}
+			res.Labels = newLbls
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			rt.WrapperKey: res.toMap(),
+		})
+		return
+	}
+
+	// Delete DELETE
+	if rt.Class == ClassDelete {
+		id, _ := strconv.ParseInt(matched.PrimaryID, 10, 64)
+		if col := f.resources[proj][colPath]; col != nil {
+			delete(col, id)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"action":{"id":1,"status":"success"}}`))
+		return
+	}
+
+	// Actions (including dangerous)
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"action": map[string]any{
+			"id":      1,
+			"command": rt.Action,
+			"status":  "running",
+		},
+	})
+}
+
+func (r *fakeResource) toMap() map[string]any {
+	m := map[string]any{
+		"id":     r.ID,
+		"name":   r.Name,
+		"labels": r.Labels,
+	}
+	for k, v := range r.Extra {
+		m[k] = v
+	}
+	return m
+}
+
+func wrapperKeyForResourceType(rt string) string {
+	switch rt {
+	case "server", "volume", "floating_ip", "primary_ip", "firewall", "network",
+		"load_balancer", "image", "ssh_key", "placement_group", "certificate", "zone",
+		"action", "datacenter", "iso", "location", "server_type", "load_balancer_type":
+		return rt
+	default:
+		return rt
+	}
+}

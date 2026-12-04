@@ -1,0 +1,747 @@
+package hcloudproxy
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy"
+)
+
+const (
+	// DefaultCloudBaseURL is the production Hetzner Cloud API base URL.
+	DefaultCloudBaseURL = "https://api.hetzner.cloud/v1"
+
+	cloudPrefix          = "/hcloud/"
+	maxRequestBodyBytes  = 4 << 20 // 4 MiB cap for JSON API bodies
+	maxPreflightBytes    = 4 << 20 // 4 MiB cap for pre-flight GET responses
+	defaultPreflightWait = 15 * time.Second
+)
+
+// HetznerAuthorizer is the credential-service subset needed by the Hetzner proxy.
+type HetznerAuthorizer interface {
+	IsLocked() bool
+	AuthorizeHetznerToken(ctx context.Context, rawToken, project string) (*credservice.HetznerAuthResult, error)
+}
+
+// Option customizes a Handler (base URL and CA overrides are for tests only).
+type Option func(*Handler)
+
+// WithCloudBaseURL overrides the Hetzner Cloud API base URL (tests only).
+func WithCloudBaseURL(rawURL string) Option {
+	return func(h *Handler) {
+		if s := strings.TrimRight(strings.TrimSpace(rawURL), "/"); s != "" {
+			h.cloudBaseURL = s
+		}
+	}
+}
+
+// WithUpstreamCA pins a custom CA PEM for upstream HTTPS requests (tests only).
+func WithUpstreamCA(caPEM string) Option {
+	return func(h *Handler) {
+		h.upstreamCA = caPEM
+	}
+}
+
+// WithResolver overrides DNS resolution used by the outbound dialer (tests only).
+func WithResolver(r tokenproxy.IPResolver) Option {
+	return func(h *Handler) {
+		h.resolver = r
+	}
+}
+
+// WithClock overrides the clock used for grant expiry checks (tests only).
+func WithClock(now func() time.Time) Option {
+	return func(h *Handler) {
+		if now != nil {
+			h.now = now
+		}
+	}
+}
+
+// Handler serves policy-enforced reverse-proxy endpoints for the Hetzner APIs:
+// /hcloud/<project>/v1/...
+type Handler struct {
+	auth         HetznerAuthorizer
+	log          *auditlog.Logger
+	cloudBaseURL string
+	upstreamCA   string
+	resolver     tokenproxy.IPResolver
+	now          func() time.Time
+	matcher      *routeMatcher
+
+	mu        sync.Mutex
+	transport *http.Transport
+}
+
+// NewHandler constructs a policy-aware Hetzner API proxy handler.
+func NewHandler(auth HetznerAuthorizer, log *auditlog.Logger, opts ...Option) *Handler {
+	h := &Handler{
+		auth:         auth,
+		log:          log,
+		cloudBaseURL: DefaultCloudBaseURL,
+		now:          time.Now,
+		matcher:      defaultRouteMatcher,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(h)
+		}
+	}
+	return h
+}
+
+// CloseIdleConnections closes idle upstream connections on the cached transport.
+func (h *Handler) CloseIdleConnections() {
+	h.mu.Lock()
+	tr := h.transport
+	h.mu.Unlock()
+	if tr != nil {
+		tr.CloseIdleConnections()
+	}
+}
+
+func (h *Handler) getTransport() (*http.Transport, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.transport != nil {
+		return h.transport, nil
+	}
+	tr, err := tokenproxy.NewOutboundTransport(h.upstreamCA, h.resolver)
+	if err != nil {
+		return nil, err
+	}
+	h.transport = tr
+	return tr, nil
+}
+
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			h.logWarn("hcloud_proxy_panic", "method", r.Method)
+			http.Error(w, "internal server error", http.StatusInternalServerError)
+		}
+	}()
+
+	if h.auth.IsLocked() {
+		http.Error(w, "locked", http.StatusServiceUnavailable)
+		return
+	}
+
+	apiGroup, project, escapedSubpath, err := parseProxyPath(r.URL)
+	if err != nil {
+		h.logDecision("", "", project, r.Method, "unknown", "", "deny", "invalid_path", http.StatusBadRequest)
+		http.Error(w, "invalid hcloud proxy path", http.StatusBadRequest)
+		return
+	}
+
+	if strings.ContainsRune(r.URL.RawQuery, ';') {
+		h.logDecision("", "", project, r.Method, "unknown", "", "deny", "invalid_query", http.StatusBadRequest)
+		http.Error(w, "invalid query string", http.StatusBadRequest)
+		return
+	}
+	parsedQuery, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		h.logDecision("", "", project, r.Method, "unknown", "", "deny", "invalid_query", http.StatusBadRequest)
+		http.Error(w, "invalid query string", http.StatusBadRequest)
+		return
+	}
+
+	rawToken, tokCount := tokenproxy.ExtractCandidateToken(r.Header, parsedQuery, r.URL.RawQuery)
+	if tokCount == 0 {
+		h.logDecision("", "", project, r.Method, "unknown", "", "deny", "missing_token", http.StatusUnauthorized)
+		http.Error(w, "missing token", http.StatusUnauthorized)
+		return
+	}
+	if tokCount > 1 {
+		h.logDecision("", "", project, r.Method, "unknown", "", "deny", "multiple_tokens", http.StatusForbidden)
+		http.Error(w, "multiple tokens in request", http.StatusForbidden)
+		return
+	}
+
+	authRes, err := h.auth.AuthorizeHetznerToken(r.Context(), rawToken, project)
+	if err != nil {
+		switch {
+		case errors.Is(err, credservice.ErrLocked):
+			http.Error(w, "locked", http.StatusServiceUnavailable)
+		case errors.Is(err, credservice.ErrDestinationMismatch):
+			h.logAlert("hcloud_project_mismatch",
+				"alert", true,
+				"session", authRes.SessionID,
+				"grant", authRes.GrantID,
+				"project", project,
+				"approved_project", authRes.Project,
+				"method", r.Method,
+				"route", "unknown",
+				"resource_id", "",
+				"decision", "deny",
+				"status", http.StatusForbidden,
+			)
+			http.Error(w, "project mismatch", http.StatusForbidden)
+		case errors.Is(err, credservice.ErrInvalidToken):
+			h.logDecision("", "", project, r.Method, "unknown", "", "deny", "invalid_token", http.StatusUnauthorized)
+			http.Error(w, "invalid token", http.StatusUnauthorized)
+		default:
+			sessID, grantID := "", ""
+			if authRes != nil {
+				sessID = authRes.SessionID
+				grantID = authRes.GrantID
+			}
+			h.logDecision(sessID, grantID, project, r.Method, "unknown", "", "deny", "access_denied", http.StatusForbidden)
+			http.Error(w, "access denied", http.StatusForbidden)
+		}
+		return
+	}
+
+	// Token must appear ONLY as "Authorization: Bearer <gwt_...>" and nowhere
+	// else in headers, path, or query string.
+	if reason := verifyBearerPlacementAndNoLeak(r, parsedQuery, rawToken); reason != "" {
+		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, "unknown", "", "deny", reason, http.StatusForbidden)
+		http.Error(w, "token placement rejected", http.StatusForbidden)
+		return
+	}
+
+	// Deny-by-default route classification before any upstream work.
+	matched, ok := h.matcher.Match(apiGroup, r.Method, escapedSubpath)
+	if !ok {
+		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, "unknown", "", "deny", "unknown_route", http.StatusForbidden)
+		http.Error(w, "route not allowed", http.StatusForbidden)
+		return
+	}
+
+	// Read bounded request body and ensure the gwt_ token is never smuggled in it.
+	var rawBody []byte
+	if r.Body != nil && r.Body != http.NoBody {
+		limited := io.LimitReader(r.Body, maxRequestBodyBytes+1)
+		bodyBytes, readErr := io.ReadAll(limited)
+		if readErr != nil {
+			h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "body_read_error", http.StatusBadRequest)
+			http.Error(w, "failed to read request body", http.StatusBadRequest)
+			return
+		}
+		if len(bodyBytes) > maxRequestBodyBytes {
+			h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "body_too_large", http.StatusRequestEntityTooLarge)
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		if bytes.Contains(bodyBytes, []byte(rawToken)) {
+			h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "token_in_body", http.StatusForbidden)
+			http.Error(w, "token not allowed in request body", http.StatusForbidden)
+			return
+		}
+		rawBody = bodyBytes
+	}
+
+	// Tie upstream work (pre-flight fetches, forwarded request, response stream)
+	// directly to grant liveness so revocation cancels in-flight work immediately.
+	upstreamCtx, cancelUpstream := context.WithCancel(r.Context())
+	defer cancelUpstream()
+
+	var (
+		grantRevoked atomic.Bool
+		onRevokeMu   sync.Mutex
+		onRevokeFn   func()
+		watchStopCh  = make(chan struct{})
+		watchStopped sync.Once
+		watchWG      sync.WaitGroup
+	)
+	setOnRevoke := func(fn func()) {
+		onRevokeMu.Lock()
+		onRevokeFn = fn
+		already := grantRevoked.Load()
+		onRevokeMu.Unlock()
+		if already && fn != nil {
+			fn()
+		}
+	}
+	stopGrantWatch := func() {
+		watchStopped.Do(func() { close(watchStopCh) })
+		watchWG.Wait()
+	}
+	triggerGrantEnd := func() {
+		grantRevoked.Store(true)
+		cancelUpstream()
+		onRevokeMu.Lock()
+		fn := onRevokeFn
+		onRevokeMu.Unlock()
+		if fn != nil {
+			fn()
+		}
+	}
+	watchWG.Add(1)
+	go func(initial *credservice.HetznerAuthResult) {
+		defer watchWG.Done()
+		h.watchGrant(upstreamCtx, watchStopCh, initial, triggerGrantEnd)
+	}(authRes)
+	defer stopGrantWatch()
+
+	tr, err := h.getTransport()
+	if err != nil {
+		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "invalid_upstream_ca", http.StatusInternalServerError)
+		http.Error(w, "upstream configuration error", http.StatusInternalServerError)
+		return
+	}
+
+	baseURL, err := h.baseURLForAPI(apiGroup)
+	if err != nil {
+		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "invalid_upstream_url", http.StatusInternalServerError)
+		http.Error(w, "upstream configuration error", http.StatusInternalServerError)
+		return
+	}
+
+	fetcher := func(ctx context.Context, collectionPath, id, wrapperKey string) (map[string]any, error) {
+		return h.fetchResource(ctx, tr, baseURL, authRes.TokenValue, collectionPath, id, wrapperKey)
+	}
+
+	forwardBody, pErr := evaluatePolicy(upstreamCtx, authRes.Pairs, project, matched, rawBody, fetcher)
+	if pErr != nil {
+		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", pErr.reason, pErr.status)
+		http.Error(w, pErr.message, pErr.status)
+		return
+	}
+
+	// Re-verify grant liveness right before forwarding upstream so a grant
+	// revoked during pre-flight evaluation never dispatches the upstream call.
+	recheck, recheckErr := h.auth.AuthorizeHetznerToken(upstreamCtx, rawToken, project)
+	if recheckErr != nil || grantRevoked.Load() || h.isGrantEnded(recheck) {
+		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
+		http.Error(w, "access denied", http.StatusForbidden)
+		return
+	}
+	authRes = recheck
+
+	outURL, err := buildUpstreamURL(baseURL, matched.CanonicalPath, matched.EscapedPath, r.URL.RawQuery)
+	if err != nil {
+		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "invalid_request", http.StatusBadRequest)
+		http.Error(w, "invalid upstream request", http.StatusBadRequest)
+		return
+	}
+
+	var outBodyReader io.Reader = http.NoBody
+	if len(forwardBody) > 0 {
+		outBodyReader = bytes.NewReader(forwardBody)
+	}
+	outReq, err := http.NewRequestWithContext(upstreamCtx, r.Method, outURL.String(), outBodyReader)
+	if err != nil {
+		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "invalid_request", http.StatusBadRequest)
+		http.Error(w, "invalid upstream request", http.StatusBadRequest)
+		return
+	}
+	outReq.URL = outURL
+	outReq.Host = outURL.Host
+	outReq.ContentLength = int64(len(forwardBody))
+	outReq.GetBody = nil
+
+	tokenproxy.CopySanitizedRequestHeaders(outReq.Header, r.Header)
+	outReq.Header.Set("Accept-Encoding", "identity")
+	outReq.Header.Set("Authorization", "Bearer "+authRes.TokenValue)
+	if len(forwardBody) > 0 {
+		outReq.Header.Set("Content-Type", "application/json")
+	}
+
+	// RoundTrip never follows redirects; 3xx responses are returned as-is.
+	resp, err := tr.RoundTrip(outReq)
+	if err != nil {
+		if errors.Is(err, tokenproxy.ErrPrivateAddress) {
+			h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "private_address", http.StatusForbidden)
+			http.Error(w, "destination address is not public", http.StatusForbidden)
+			return
+		}
+		if grantRevoked.Load() || h.isGrantEnded(authRes) {
+			h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
+			http.Error(w, "access denied", http.StatusForbidden)
+			return
+		}
+		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "upstream_error", http.StatusBadGateway)
+		http.Error(w, "upstream request failed", http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+
+	if grantRevoked.Load() || h.isGrantEnded(authRes) {
+		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
+		http.Error(w, "access denied", http.StatusForbidden)
+		return
+	}
+
+	h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "allow", "", resp.StatusCode)
+
+	redactor := tokenproxy.NewSecretRedactor(authRes.TokenValue)
+	tokenproxy.CopySanitizedResponseHeaders(w.Header(), resp.Header)
+	if redactor.RedactHeader(w.Header()) {
+		h.logAlert("hcloud_response_secret_redacted",
+			"alert", true,
+			"session", authRes.SessionID,
+			"grant", authRes.GrantID,
+			"project", project,
+			"method", r.Method,
+			"route", matched.Route.Template,
+			"resource_id", matched.PrimaryID,
+			"location", "headers",
+		)
+	}
+	if resp.StatusCode != http.StatusNoContent &&
+		resp.StatusCode != http.StatusNotModified &&
+		(resp.StatusCode < 100 || resp.StatusCode >= 200) {
+		w.Header().Del("Content-Length")
+	}
+	rc := http.NewResponseController(w)
+	w.WriteHeader(resp.StatusCode)
+	_ = rc.Flush()
+
+	setOnRevoke(func() { _ = resp.Body.Close() })
+	defer setOnRevoke(nil)
+
+	stream := tokenproxy.NewStreamRedactor(redactor)
+	defer stream.Clear()
+
+	buf := make([]byte, 32<<10)
+	bodyAlerted := false
+	cleanEOF := false
+	for {
+		if grantRevoked.Load() || h.isGrantEnded(authRes) {
+			h.logWarn("hcloud_proxy_stream_aborted",
+				"reason", "grant_ended",
+				"session", authRes.SessionID,
+				"grant", authRes.GrantID,
+				"project", project,
+				"method", r.Method,
+				"route", matched.Route.Template,
+				"resource_id", matched.PrimaryID,
+			)
+			return
+		}
+		n, readErr := resp.Body.Read(buf)
+		if n > 0 {
+			if grantRevoked.Load() || h.isGrantEnded(authRes) {
+				return
+			}
+			out, hit := stream.Process(buf[:n])
+			if hit && !bodyAlerted {
+				bodyAlerted = true
+				h.logAlert("hcloud_response_secret_redacted",
+					"alert", true,
+					"session", authRes.SessionID,
+					"grant", authRes.GrantID,
+					"project", project,
+					"method", r.Method,
+					"route", matched.Route.Template,
+					"resource_id", matched.PrimaryID,
+					"location", "body",
+				)
+			}
+			if len(out) > 0 {
+				if _, writeErr := w.Write(out); writeErr != nil {
+					return
+				}
+				_ = rc.Flush()
+			}
+		}
+		if readErr == io.EOF {
+			cleanEOF = true
+			break
+		}
+		if readErr != nil {
+			return
+		}
+	}
+
+	if cleanEOF {
+		if grantRevoked.Load() || h.isGrantEnded(authRes) {
+			return
+		}
+		if tail := stream.Flush(); len(tail) > 0 {
+			if _, writeErr := w.Write(tail); writeErr != nil {
+				return
+			}
+			_ = rc.Flush()
+		}
+	}
+
+	trailerAlerted := false
+	for k, vals := range resp.Trailer {
+		if _, keyHit := redactor.RedactString(k); keyHit {
+			if !trailerAlerted {
+				trailerAlerted = true
+				h.logAlert("hcloud_response_secret_redacted",
+					"alert", true,
+					"session", authRes.SessionID,
+					"grant", authRes.GrantID,
+					"project", project,
+					"method", r.Method,
+					"route", matched.Route.Template,
+					"resource_id", matched.PrimaryID,
+					"location", "trailers",
+				)
+			}
+			continue
+		}
+		for _, v := range vals {
+			cleaned, hit := redactor.RedactString(v)
+			if hit && !trailerAlerted {
+				trailerAlerted = true
+				h.logAlert("hcloud_response_secret_redacted",
+					"alert", true,
+					"session", authRes.SessionID,
+					"grant", authRes.GrantID,
+					"project", project,
+					"method", r.Method,
+					"route", matched.Route.Template,
+					"resource_id", matched.PrimaryID,
+					"location", "trailers",
+				)
+			}
+			w.Header().Add(http.TrailerPrefix+k, cleaned)
+		}
+	}
+}
+
+func (h *Handler) baseURLForAPI(api APIGroup) (string, error) {
+	switch api {
+	case APICloud:
+		return h.cloudBaseURL, nil
+	default:
+		return "", fmt.Errorf("unsupported api group %q", api)
+	}
+}
+
+func (h *Handler) fetchResource(
+	ctx context.Context,
+	tr *http.Transport,
+	baseURL, projectToken, collectionPath, id, wrapperKey string,
+) (map[string]any, error) {
+	fetchCtx, cancel := context.WithTimeout(ctx, defaultPreflightWait)
+	defer cancel()
+
+	subpath := collectionPath + "/" + id
+	escaped := collectionPath + "/" + url.PathEscape(id)
+	targetURL, err := buildUpstreamURL(baseURL, subpath, escaped, "")
+	if err != nil {
+		return nil, errUpstreamFailed
+	}
+
+	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, targetURL.String(), http.NoBody)
+	if err != nil {
+		return nil, errUpstreamFailed
+	}
+	req.URL = targetURL
+	req.Host = targetURL.Host
+	req.Header.Set("Authorization", "Bearer "+projectToken)
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept-Encoding", "identity")
+
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errUpstreamFailed
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, errUpstreamNotFound
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, errUpstreamFailed
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPreflightBytes+1))
+	if err != nil || len(body) > maxPreflightBytes {
+		return nil, errUpstreamFailed
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var root map[string]any
+	if err := dec.Decode(&root); err != nil {
+		return nil, errUpstreamFailed
+	}
+	rawWrapped, ok := root[wrapperKey]
+	if !ok {
+		return nil, errUpstreamFailed
+	}
+	wrapped, ok := rawWrapped.(map[string]any)
+	if !ok {
+		return nil, errUpstreamFailed
+	}
+	return wrapped, nil
+}
+
+func (h *Handler) watchGrant(ctx context.Context, stopCh <-chan struct{}, authRes *credservice.HetznerAuthResult, onEnd func()) {
+	if authRes == nil {
+		return
+	}
+	var expiryCh <-chan time.Time
+	var expiryTimer *time.Timer
+	if !authRes.ExpiresAt.IsZero() {
+		d := authRes.ExpiresAt.Sub(h.now().UTC())
+		if d <= 0 {
+			onEnd()
+			return
+		}
+		expiryTimer = time.NewTimer(d)
+		defer expiryTimer.Stop()
+		expiryCh = expiryTimer.C
+	}
+	select {
+	case <-stopCh:
+		return
+	case <-ctx.Done():
+		return
+	case <-authRes.Done:
+		onEnd()
+		return
+	case <-expiryCh:
+		onEnd()
+		return
+	}
+}
+
+func (h *Handler) isGrantEnded(authRes *credservice.HetznerAuthResult) bool {
+	if authRes == nil {
+		return true
+	}
+	if authRes.Done != nil {
+		select {
+		case <-authRes.Done:
+			return true
+		default:
+		}
+	}
+	if !authRes.ExpiresAt.IsZero() && !h.now().UTC().Before(authRes.ExpiresAt) {
+		return true
+	}
+	return false
+}
+
+// parseProxyPath parses /hcloud/<project>/v1/<subpath> strictly from the
+// escaped URL path.
+func parseProxyPath(u *url.URL) (api APIGroup, project, escapedSubpath string, err error) {
+	escaped := u.EscapedPath()
+	var rest string
+	switch {
+	case strings.HasPrefix(escaped, cloudPrefix):
+		api = APICloud
+		rest = strings.TrimPrefix(escaped, cloudPrefix)
+	default:
+		return "", "", "", errors.New("path must start with /hcloud/<project>/v1/")
+	}
+
+	rawProj, afterProj, ok := strings.Cut(rest, "/")
+	if !ok || rawProj == "" || strings.ContainsAny(rawProj, "%\\@#? \t\r\n") {
+		return "", "", "", errors.New("missing or invalid project segment")
+	}
+	if !grants.ValidHetznerProjectName(rawProj) {
+		return "", "", "", errors.New("invalid hetzner project name")
+	}
+
+	version, tail, ok := strings.Cut(afterProj, "/")
+	if !ok || version != "v1" || tail == "" {
+		return "", rawProj, "", errors.New("path must include /v1/<resource>")
+	}
+	return api, rawProj, "/" + tail, nil
+}
+
+func verifyBearerPlacementAndNoLeak(r *http.Request, parsedQuery url.Values, rawToken string) string {
+	if strings.Contains(r.URL.Path, rawToken) || strings.Contains(r.URL.RawPath, rawToken) {
+		return "token_leakage"
+	}
+	expected := "Bearer " + rawToken
+	vals := r.Header["Authorization"]
+	if len(vals) != 1 || vals[0] != expected {
+		return "token_misplaced"
+	}
+	for k, hvals := range r.Header {
+		if strings.Contains(k, rawToken) {
+			return "token_leakage"
+		}
+		for i, v := range hvals {
+			if k == "Authorization" && i == 0 {
+				continue
+			}
+			if strings.Contains(v, rawToken) {
+				return "token_leakage"
+			}
+		}
+	}
+	if strings.Contains(r.URL.RawQuery, rawToken) {
+		return "token_leakage"
+	}
+	for k, qvals := range parsedQuery {
+		if strings.Contains(k, rawToken) {
+			return "token_leakage"
+		}
+		for _, v := range qvals {
+			if strings.Contains(v, rawToken) {
+				return "token_leakage"
+			}
+		}
+	}
+	return ""
+}
+
+func buildUpstreamURL(baseURL, canonicalSubpath, escapedSubpath, rawQuery string) (*url.URL, error) {
+	base, err := url.Parse(baseURL)
+	if err != nil || base.Scheme != "https" || base.Host == "" {
+		return nil, errors.New("invalid upstream base URL")
+	}
+	basePath := strings.TrimRight(base.Path, "/")
+	out := &url.URL{
+		Scheme:   base.Scheme,
+		Host:     base.Host,
+		Path:     basePath + canonicalSubpath,
+		RawQuery: rawQuery,
+	}
+	rawFull := basePath + escapedSubpath
+	if rawFull != out.Path {
+		out.RawPath = rawFull
+	}
+	return out, nil
+}
+
+func (h *Handler) logDecision(sessionID, grantID, project, method, route, resourceID, decision, reason string, status int) {
+	if h.log == nil {
+		return
+	}
+	args := []any{
+		"session", sessionID,
+		"grant", grantID,
+		"project", project,
+		"method", method,
+		"route", route,
+		"resource_id", resourceID,
+		"decision", decision,
+		"status", status,
+	}
+	if reason != "" {
+		args = append(args, "reason", reason)
+	}
+	if decision == "allow" {
+		h.log.Info("hcloud_proxy_request", args...)
+	} else {
+		h.log.Warn("hcloud_proxy_denied", args...)
+	}
+}
+
+func (h *Handler) logWarn(msg string, args ...any) {
+	if h.log != nil {
+		h.log.Warn(msg, args...)
+	}
+}
+
+func (h *Handler) logAlert(msg string, args ...any) {
+	if h.log != nil {
+		h.log.Error(msg, args...)
+	}
+}

@@ -25,6 +25,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/gitgw"
+	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/mcpserver"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
@@ -68,6 +69,7 @@ type gatewayOptions struct {
 	oidcHTTPClient    *http.Client
 	managerOpts       []credservice.ManagerOption
 	tokenProxyOpts    []tokenproxy.Option
+	hcloudProxyOpts   []hcloudproxy.Option
 	uiAuthOverride    statuspage.UIAuthClient
 }
 
@@ -78,6 +80,7 @@ type runningGateway struct {
 	statusServer   *http.Server
 	agentServer    *http.Server
 	tokenProxy     *tokenproxy.Handler
+	hcloudProxy    *hcloudproxy.Handler
 	statusAddr     string
 	agentAddr      string
 	sshMu          sync.Mutex
@@ -234,6 +237,9 @@ func (g *runningGateway) shutdown(ctx context.Context) {
 	}
 	if g.tokenProxy != nil {
 		g.tokenProxy.CloseIdleConnections()
+	}
+	if g.hcloudProxy != nil {
+		g.hcloudProxy.CloseIdleConnections()
 	}
 	if g.svc != nil {
 		_ = g.svc.Close()
@@ -561,10 +567,12 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 	}
 
 	tokenProxyHandler := tokenproxy.NewHandler(svc, log, opts.tokenProxyOpts...)
+	hcloudProxyHandler := hcloudproxy.NewHandler(svc, log, opts.hcloudProxyOpts...)
 	agentMux := http.NewServeMux()
 	agentMux.Handle("/mcp", mcpserver.NewHTTPHandler(svc, log))
 	agentMux.Handle("/fwd/", tokenProxyHandler)
 	agentMux.HandleFunc(aws.Endpoint, svc.ServeAWSCredentials)
+	agentMux.Handle("/hcloud/", hcloudProxyHandler)
 	// TODO(phase-2): mount commit signing (§7) and git transport (§6.2).
 	agentSrv := &http.Server{
 		Handler:           agentMux,
@@ -581,6 +589,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		statusServer:   statusSrv,
 		agentServer:    agentSrv,
 		tokenProxy:     tokenProxyHandler,
+		hcloudProxy:    hcloudProxyHandler,
 		statusAddr:     addrString(statusLn),
 		agentAddr:      addrString(agentLn),
 		dataDir:        opts.dataDir,
