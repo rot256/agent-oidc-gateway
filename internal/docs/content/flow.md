@@ -2,10 +2,15 @@
 
 ## Request Everything Up Front
 
-Call `capabilities()` before `request_access` to see what this instance can grant (permission classes, target formats, configured repo policies, boxes, registered secrets, and lifetimes).
+Call `capabilities()` before `request_access` to see what this instance can grant (permission classes, target formats, approval-free rules, configured repo policies, boxes, registered secrets, and lifetimes).
 Owner descriptions for configured secrets and boxes are included in `capabilities()` and under `docs(topic="secret:<name>")` / `docs(topic="box:<name>")`, and are worth reading before requesting so you know what each credential is for and how to use it.
-Plan your task first and request every `(permission, target)` pair you expect to need in one `request_access` call. This produces one approval for the owner instead of repeated interruptions.
+Plan your task first and request every `(permission, target)` pair you expect to need in one `request_access` call using exact targets (no wildcards such as `acme/*`). This produces one approval for the owner instead of repeated interruptions.
 Pairs your session already holds are subtracted automatically; if nothing is new, no approval is started.
+
+## Approval-Free Pairs
+
+If the instance's access list marks a credential group `none`, `capabilities()` lists those approval-free rules under `approval_free`.
+In a mixed `request_access` call, pairs covered by an approval-free rule are granted immediately and returned in `request_access` (including any `token:use` tokens); only the remaining pairs wait for human approval via `approve_url`.
 
 ## Approve by Link
 

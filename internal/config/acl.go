@@ -632,6 +632,32 @@ func (c *Config) IsAutoApprovedPair(pair grants.Pair) bool {
 	return false
 }
 
+// ApprovalFreeRules returns the sorted, deduplicated credential rules covered
+// by `access: none` groups, without revealing group names or approvers (§5.1a).
+func (c *Config) ApprovalFreeRules() []string {
+	var out []string
+	for groupName, entry := range c.Access {
+		if entry == nil || !entry.None || groupName == BuiltinPermSessions || groupName == BuiltinPermRevoke {
+			continue
+		}
+		for _, r := range c.rulesForGroup(groupName) {
+			if r.Permission == BuiltinPermSessions || r.Permission == BuiltinPermRevoke {
+				continue
+			}
+			if r.Target == "" {
+				out = append(out, r.Permission)
+			} else {
+				out = append(out, r.Permission+" "+r.Target)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
 // CanApprovePair reports whether (username, groups) may approve pair according
 // to `credential_groups:` and `access:` (§5.7). Deny-by-default.
 func (c *Config) CanApprovePair(username string, groups []string, pair grants.Pair) bool {

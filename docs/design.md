@@ -182,6 +182,7 @@ The `capabilities()` tool requires no grant (and accepts an optional `session_ke
 - GitHub scope and any per-repository policies (protected paths, allowed bases);
 - configured SSH boxes and accounts;
 - registered tokenized secrets (names, destinations, profile, allowed models—never values);
+- approval-free rules (`access: none`), without naming approvers or groups;
 - default access lifetime, refresh window, and longer lease options;
 - the caller's own live grants when `session_key` is supplied.
 
@@ -257,8 +258,34 @@ access:
 - **No special owner role:** the gateway's own UI actions are built-in permissions in the same `access:` map:
   - `gateway:sessions`: view the sessions page (`/`) and audit log (`/log`);
   - `gateway:revoke`: revoke any grant or session and revoke all.
-  Without `gateway:revoke`, a logged-in person can still revoke grants they approved themselves.
+  Without `gateway:revoke`, a logged-in person can still revoke human-approved grants they approved themselves.
 - **Unlock:** while the SOPS config is locked, the encrypted `access:` list is not readable yet. The cleartext `unlock: ["user:…", "idp:…"]` list (or `-unlock` flag) names who may open the unlock page; the SOPS passphrase or age key remains the real unlock credential.
+
+### 5.7 Credential rule grammar
+
+Each entry in `credential_groups:` has the form `<permission>` or `<permission> <target>`. Wildcards (`*`) are supported only in admin-side credential group rules; agent `request_access` calls always use exact targets without wildcards.
+
+- **GitHub rules (`github:*`, `github:read`, `github:write`, `github:pr`, `github:comment`, `github:merge`, `github:ci-rerun`, `github:issue`):**
+  Repo and branch/PR parts are parsed and matched separately. Case is folded only for `owner/repo`. Branch names compare byte-exactly (case-sensitive) unless a `*` wildcard is written in the branch part. A `*` in the repo part never crosses `@` or `#`.
+- **SSH rules (`ssh:*`, `ssh:<box>:<account>`, `ssh:<box>:<account>:exec`, `ssh:<box>:<account>:sftp`):**
+  A 3-part rule `ssh:<box>:<account>` covers both `:exec` and `:sftp` modes. Wildcards `*` may appear in box, account, or mode segments.
+- **Tokenized secret rules (`token:use`):**
+  Matches by secret name (`token:use <secret>`), secret and origin (`token:use <secret>@https://<host[:port]>`), origin only (`token:use https://<host[:port]>`), or all secrets (`token:use *`).
+- **Commit signing (`sign:commit`):** takes no target.
+
+| Rule | Covers | Does not cover |
+|---|---|---|
+| `github:write *` | Every repo, branch, and PR | Other permissions (e.g. `github:merge`) |
+| `github:write acme/*` | Every `acme` repo with all its branches and PRs | `other/app`, `acme-evil/app` |
+| `github:write acme/app` | `acme/app` and every branch and PR of `acme/app` (repo case-insensitive) | `acme/other` |
+| `github:write acme/*@main` | Branch `main` of every `acme` repo | `acme/app` (repo-wide), `acme/app@MAIN`, `acme/app@evil@main`, `acme/app#12` |
+| `github:write acme/app@agent/*` | Every branch of `acme/app` starting with `agent/` (case-sensitive) | `acme/app@Agent/work`, `acme/app@agentx/work`, `acme/app` |
+| `github:write acme/app@*` | Every branch of `acme/app` | `acme/app` (repo-wide), `acme/app#12` |
+| `github:comment acme/app#123` | PR `#123` of `acme/app` only | `acme/app#124`, `acme/app@123`, `acme/app` |
+| `ssh:box1:agent` | `ssh:box1:agent:exec` and `ssh:box1:agent:sftp` on `box1` | `ssh:box2:agent:exec`, `ssh:box1:root:exec` |
+| `token:use openai` | Secret `openai` at any of its configured destinations | Other secrets |
+| `token:use openai@https://api.openai.com` | Secret `openai` at `https://api.openai.com` only | Other secrets or other origins |
+| `token:use https://api.openai.com` | Every secret registered for `https://api.openai.com` | Other origins |
 
 ## 6. GitHub (planned)
 

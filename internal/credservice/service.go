@@ -976,10 +976,11 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 
 	res := &CapabilitiesResult{
 		Permissions:      perms,
-		GitHubScope:      "any repository the owner can reach",
+		GitHubScope:      "any repository the owner can reach (exact targets only, no wildcards)",
 		RepoPolicies:     repoPolicies,
 		Boxes:            boxes,
 		Secrets:          secrets,
+		ApprovalFree:     c.cfg.ApprovalFreeRules(),
 		SigningPublicKey: c.signingPubKey,
 		Lifetimes: LifetimesCapability{
 			Default:         c.cfg.Lifetimes.Access.Std().String(),

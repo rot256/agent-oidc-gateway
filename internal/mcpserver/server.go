@@ -68,6 +68,7 @@ type CapabilitiesOutput struct {
 	RepoPolicies     []credservice.RepoPolicyCapability `json:"repo_policies"`
 	Boxes            []credservice.BoxCapability        `json:"boxes"`
 	Secrets          []credservice.SecretCapability     `json:"secrets"`
+	ApprovalFree     []string                           `json:"approval_free,omitempty"`
 	SigningPublicKey string                             `json:"signing_public_key,omitempty"`
 	Lifetimes        credservice.LifetimesCapability    `json:"lifetimes"`
 	BranchPrefix     string                             `json:"branch_prefix,omitempty"`
@@ -271,6 +272,7 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 			RepoPolicies:     res.RepoPolicies,
 			Boxes:            res.Boxes,
 			Secrets:          res.Secrets,
+			ApprovalFree:     res.ApprovalFree,
 			SigningPublicKey: res.SigningPublicKey,
 			Lifetimes:        res.Lifetimes,
 			BranchPrefix:     res.BranchPrefix,
@@ -669,6 +671,13 @@ func renderCapabilities(out CapabilitiesOutput) string {
 		fmt.Fprintf(&b, "  - %s (%s): %s\n", p.Permission, p.TargetFormat, p.Description)
 	}
 	fmt.Fprintf(&b, "\nGitHub targets: %s\n", out.GitHubScope)
+	b.WriteString("Target matching: owner/repo covers all branches and PRs; owner/repo@branch covers that branch only (and PRs targeting that base for merge/ci-rerun); owner/repo#123 covers that PR only. Owner/repo is case-insensitive; branch names are exact and case-sensitive. Wildcards are not allowed in request_access.\n")
+	if len(out.ApprovalFree) > 0 {
+		b.WriteString("\nApproval-free (granted immediately by request_access without human approval):\n")
+		for _, rule := range out.ApprovalFree {
+			fmt.Fprintf(&b, "  - %s\n", rule)
+		}
+	}
 	if len(out.RepoPolicies) > 0 {
 		b.WriteString("Configured repo policies:\n")
 		for _, rp := range out.RepoPolicies {

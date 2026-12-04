@@ -161,6 +161,7 @@ type CapabilitiesResult struct {
 	RepoPolicies     []RepoPolicyCapability `json:"repo_policies"`
 	Boxes            []BoxCapability        `json:"boxes"`
 	Secrets          []SecretCapability     `json:"secrets"`
+	ApprovalFree     []string               `json:"approval_free,omitempty"`
 	SigningPublicKey string                 `json:"signing_public_key,omitempty"`
 	Lifetimes        LifetimesCapability    `json:"lifetimes"`
 	BranchPrefix     string                 `json:"branch_prefix,omitempty"`

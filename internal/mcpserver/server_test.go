@@ -1016,3 +1016,62 @@ limits:
 		}
 	}
 }
+
+func TestCapabilitiesReportsApprovalFreeWithoutLeakingPolicyActors(t *testing.T) {
+	cfg := sampleConfig()
+	cfg.CredentialGroups["secret-group-name"] = []string{"github:read acme/*", "token:use openai"}
+	cfg.Access["secret-group-name"] = &config.AccessEntry{None: true}
+	cfg.CredentialGroups["human-group-name"] = []string{"github:write acme/app"}
+	cfg.Access["human-group-name"] = &config.AccessEntry{Principals: []string{"user:secret-approver", "idp:secret-idp-group"}}
+
+	mgr, err := credservice.NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	clientT, serverT := mcp.NewInMemoryTransports()
+	srv := NewServer(mgr, auditlog.New(&bytes.Buffer{}, 50))
+	ss, err := srv.Connect(ctx, serverT, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-agent", Version: "1.0.0"}, nil)
+	cs, err := client.Connect(ctx, clientT, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "capabilities", Arguments: map[string]any{}})
+	if err != nil || res.IsError {
+		t.Fatalf("capabilities: err=%v res=%+v", err, res)
+	}
+	raw, _ := json.Marshal(res.StructuredContent)
+	var out CapabilitiesOutput
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"github:read acme/*", "token:use openai"}
+	if len(out.ApprovalFree) != len(want) || out.ApprovalFree[0] != want[0] || out.ApprovalFree[1] != want[1] {
+		t.Fatalf("ApprovalFree = %v, want %v", out.ApprovalFree, want)
+	}
+
+	text := res.Content[0].(*mcp.TextContent).Text
+	combined := text + "\n" + string(raw)
+	for _, mustInclude := range []string{"github:read acme/*", "token:use openai", "Wildcards are not allowed"} {
+		if !strings.Contains(combined, mustInclude) {
+			t.Errorf("capabilities output missing %q:\n%s", mustInclude, text)
+		}
+	}
+	for _, mustHide := range []string{"secret-group-name", "human-group-name", "secret-approver", "secret-idp-group"} {
+		if strings.Contains(combined, mustHide) {
+			t.Errorf("capabilities output leaked %q:\n%s", mustHide, combined)
+		}
+	}
+}
