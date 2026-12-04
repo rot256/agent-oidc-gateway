@@ -14,14 +14,18 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/mcpserver"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/statuspage"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
@@ -69,7 +73,58 @@ type runningGateway struct {
 	agentServer    *http.Server
 	statusAddr     string
 	agentAddr      string
+	sshMu          sync.Mutex
+	sshClosed      bool
+	sshServer      *sshgw.Server
+	sshAddr        string
+	doneCh         chan struct{}
 	errCh          chan error
+}
+
+func (g *runningGateway) startSSH(cfg *config.Config, log *auditlog.Logger) error {
+	if cfg == nil || strings.TrimSpace(cfg.SSH.Addr) == "" {
+		return nil
+	}
+	sshSrv, err := sshgw.NewServer(sshgw.Config{
+		HostKeyPEM: cfg.SSH.HostKey,
+		CAKeyPEM:   cfg.SSH.CAKey,
+	}, g.svc, log)
+	if err != nil {
+		return fmt.Errorf("initialize ssh server: %w", err)
+	}
+	sshLn, err := net.Listen("tcp", cfg.SSH.Addr)
+	if err != nil {
+		return fmt.Errorf("listen ssh on %s: %w", cfg.SSH.Addr, err)
+	}
+
+	g.sshMu.Lock()
+	if g.sshClosed {
+		g.sshMu.Unlock()
+		_ = sshLn.Close()
+		_ = sshSrv.Close()
+		return nil
+	}
+	g.sshServer = sshSrv
+	g.sshAddr = addrString(sshLn)
+	addr := g.sshAddr
+	g.sshMu.Unlock()
+
+	log.Info("ssh_listener_started",
+		"addr", addr,
+		"host_key_fingerprint", ssh.FingerprintSHA256(sshSrv.HostPublicKey()),
+	)
+	go func() {
+		if err := sshSrv.Serve(sshLn); err != nil {
+			g.errCh <- fmt.Errorf("ssh listener: %w", err)
+		}
+	}()
+	return nil
+}
+
+func (g *runningGateway) getSSHAddr() string {
+	g.sshMu.Lock()
+	defer g.sshMu.Unlock()
+	return g.sshAddr
 }
 
 func (g *runningGateway) reloadCerts(log *auditlog.Logger) {
@@ -88,6 +143,18 @@ func (g *runningGateway) reloadCerts(log *auditlog.Logger) {
 }
 
 func (g *runningGateway) shutdown(ctx context.Context) {
+	g.sshMu.Lock()
+	alreadyClosed := g.sshClosed
+	g.sshClosed = true
+	sshSrv := g.sshServer
+	g.sshServer = nil
+	g.sshMu.Unlock()
+	if !alreadyClosed && g.doneCh != nil {
+		close(g.doneCh)
+	}
+	if sshSrv != nil {
+		_ = sshSrv.Close()
+	}
 	if g.statusServer != nil {
 		_ = g.statusServer.Shutdown(ctx)
 	}
@@ -254,7 +321,14 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 
 	// Construct the credential service BEFORE constructing HTTP handlers so no
 	// callback can ever observe an uninitialized Manager pointer.
+	unlockCh := make(chan *config.Config, 1)
 	mgrOpts := append([]credservice.ManagerOption(nil), opts.managerOpts...)
+	mgrOpts = append(mgrOpts, credservice.WithOnUnlock(func(cfg *config.Config) {
+		select {
+		case unlockCh <- cfg:
+		default:
+		}
+	}))
 	if len(opts.unlockPrincipalsOverride) > 0 {
 		mgrOpts = append(mgrOpts, credservice.WithUnlockPrincipals(opts.unlockPrincipalsOverride))
 	}
@@ -382,7 +456,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		}
 	}
 
-	errCh := make(chan error, 2)
+	errCh := make(chan error, 3)
 
 	statusSrv := &http.Server{
 		Handler:           statuspage.NewHandler(svc, uiAuth, log, statusBS.Instance),
@@ -395,7 +469,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 
 	agentMux := http.NewServeMux()
 	agentMux.Handle("/mcp", mcpserver.NewHTTPHandler(svc, log))
-	// TODO(phase-2): mount SSH-in-TLS server (§6.2, §8), commit signing (§7),
+	// TODO(phase-2): mount commit signing (§7), git transport (§6.2),
 	// and tokenized secrets forwarding proxy (/fwd/... and /p/..., §6a).
 	agentSrv := &http.Server{
 		Handler:           agentMux,
@@ -413,7 +487,27 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		agentServer:    agentSrv,
 		statusAddr:     addrString(statusLn),
 		agentAddr:      addrString(agentLn),
+		doneCh:         make(chan struct{}),
 		errCh:          errCh,
+	}
+
+	if cfg := svc.Config(); cfg != nil {
+		if err := gw.startSSH(cfg, log); err != nil {
+			_ = agentLn.Close()
+			_ = statusLn.Close()
+			_ = svc.Close()
+			return nil, err
+		}
+	} else {
+		go func() {
+			select {
+			case cfg := <-unlockCh:
+				if err := gw.startSSH(cfg, log); err != nil {
+					errCh <- err
+				}
+			case <-gw.doneCh:
+			}
+		}()
 	}
 
 	log.Info("status_listener_started", "addr", gw.statusAddr, "locked", svc.IsLocked())
