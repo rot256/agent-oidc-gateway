@@ -3,7 +3,7 @@
 Every acting tool authenticates solely with `session_key`. Never pass session IDs or grant IDs.
 
 - `capabilities(session_key?)`
-  Callable without a grant (`session_key` is optional). Call this before `request_access` to see every grantable permission class and target format, GitHub repo policies, configured boxes and accounts, registered tokenized secrets (names, destinations, profiles), lifetimes, and—when `session_key` is provided—your own live grants.
+  Callable without a grant (`session_key` is optional). Call this before `request_access` to see every grantable permission class and target format, GitHub repo policies, configured boxes and accounts, registered tokenized secrets (names, destinations, profiles), the commit signing public key (when configured), lifetimes, and—when `session_key` is provided—your own live grants.
 
 - `request_access(pairs, lifetime?, refresh?, session_key?)`
   Requests a list of `{permission, target}` pairs. Omit `session_key` on your first call to create a new session; pass your `session_key` on later calls to add pairs.

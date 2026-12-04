@@ -1,0 +1,212 @@
+package sshgw
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"io"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
+)
+
+const signExecCommand = "sign"
+
+func signCommitPair() grants.Pair {
+	return grants.Pair{
+		Permission: grants.PermSignCommit,
+		Target:     grants.Target{Kind: grants.TargetNone},
+	}
+}
+
+func (s *Server) authorizeSign(ctx context.Context, sessionID string) (*credservice.AuthorizationResult, error) {
+	if s.svc.SigningPublicKey() == "" {
+		return nil, credservice.ErrSigningNotConfigured
+	}
+	return s.svc.AuthorizeSession(ctx, sessionID, signCommitPair())
+}
+
+func (s *Server) authenticateSignUser(pubKey ssh.PublicKey) (*ssh.Permissions, error) {
+	sessionID, err := s.verifySessionCert(pubKey)
+	if err != nil {
+		s.log.Warn("ssh_auth_rejected", "reason", "invalid_certificate", "user", "sign")
+		return nil, errors.New("invalid certificate")
+	}
+
+	if _, live := s.svc.SessionLive(sessionID); !live {
+		s.log.Warn("ssh_auth_rejected", "session", sessionID, "reason", "session_not_live", "user", "sign")
+		return nil, errors.New("session is not live")
+	}
+
+	if s.svc.SigningPublicKey() == "" {
+		s.log.Warn("ssh_auth_rejected", "session", sessionID, "reason", "signing_not_configured", "user", "sign")
+		return nil, errors.New("commit signing is not configured")
+	}
+
+	ctx, cancel := context.WithTimeout(s.baseCtx, s.handshakeTimeout)
+	defer cancel()
+	if _, err := s.authorizeSign(ctx, sessionID); err != nil {
+		s.log.Warn("ssh_auth_rejected", "session", sessionID, "reason", "access_denied", "user", "sign")
+		return nil, errors.New("access denied")
+	}
+
+	return &ssh.Permissions{
+		Extensions: map[string]string{
+			extSessionID: sessionID,
+			extMode:      connModeSign,
+		},
+	}, nil
+}
+
+func (bc *bastionConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Request) {
+	defer ch.Close()
+
+	for req := range inReqs {
+		if req.Type != "exec" {
+			bc.srv.log.Warn("ssh_request_refused",
+				"session", bc.sessionID,
+				"mode", connModeSign,
+				"type", req.Type,
+			)
+			replyRequest(req, false)
+			continue
+		}
+
+		var payload struct {
+			Command string
+		}
+		if err := ssh.Unmarshal(req.Payload, &payload); err != nil || payload.Command != signExecCommand {
+			bc.srv.log.Warn("ssh_sign_command_refused",
+				"session", bc.sessionID,
+				"reason", "invalid_command",
+			)
+			replyRequest(req, false)
+			return
+		}
+
+		authRes, err := bc.recheck("")
+		if err != nil {
+			bc.srv.log.Warn("ssh_sign_denied",
+				"session", bc.sessionID,
+				"reason", signErrorReason(err),
+			)
+			replyRequest(req, false)
+			if errors.Is(err, credservice.ErrInvalidSession) || errors.Is(err, credservice.ErrAccessDenied) {
+				bc.closeAll()
+			}
+			return
+		}
+		bc.watchGrant(authRes, "")
+
+		replyRequest(req, true)
+
+		// Refuse any further requests on this session channel while signing runs.
+		bc.wg.Add(1)
+		go func() {
+			defer bc.wg.Done()
+			for extra := range inReqs {
+				bc.srv.log.Warn("ssh_request_refused",
+					"session", bc.sessionID,
+					"mode", connModeSign,
+					"type", extra.Type,
+				)
+				replyRequest(extra, false)
+			}
+		}()
+
+		bc.executeSign(ch)
+		return
+	}
+}
+
+func (bc *bastionConn) executeSign(ch ssh.Channel) {
+	readTimer := time.AfterFunc(bc.srv.signTimeout, func() { _ = ch.Close() })
+	data, err := io.ReadAll(io.LimitReader(ch, credservice.MaxSignPayloadBytes+1))
+	readTimer.Stop()
+	if err != nil {
+		bc.finishSignError(ch, "failed to read signing payload\n")
+		return
+	}
+	if len(data) > credservice.MaxSignPayloadBytes {
+		bc.srv.log.Warn("ssh_sign_rejected",
+			"session", bc.sessionID,
+			"reason", "payload_too_large",
+			"max_bytes", credservice.MaxSignPayloadBytes,
+		)
+		bc.finishSignError(ch, "signing payload exceeds maximum size\n")
+		return
+	}
+
+	signCtx, cancel := context.WithTimeout(bc.ctx, bc.srv.signTimeout)
+	defer cancel()
+
+	res, err := bc.srv.svc.SignCommit(signCtx, bc.sessionID, data)
+	if err != nil {
+		bc.srv.log.Warn("ssh_sign_failed",
+			"session", bc.sessionID,
+			"reason", signErrorReason(err),
+		)
+		if errors.Is(err, credservice.ErrAccessDenied) || errors.Is(err, credservice.ErrInvalidSession) {
+			bc.finishSignError(ch, "access denied\n")
+			bc.closeAll()
+			return
+		}
+		bc.finishSignError(ch, "commit signing refused\n")
+		return
+	}
+
+	if _, err := io.WriteString(ch, res.Signature); err != nil {
+		return
+	}
+	_ = ch.CloseWrite()
+	_, _ = ch.SendRequest("exit-status", false, exitStatusPayload(0))
+}
+
+func (bc *bastionConn) logRefused(event, reqType string) {
+	if bc.mode == connModeSign {
+		bc.srv.log.Warn(event,
+			"session", bc.sessionID,
+			"mode", connModeSign,
+			"type", reqType,
+		)
+		return
+	}
+	bc.srv.log.Warn(event,
+		"session", bc.sessionID,
+		"box", bc.box,
+		"account", bc.account,
+		"type", reqType,
+	)
+}
+
+func (bc *bastionConn) finishSignError(ch ssh.Channel, stderrMsg string) {
+	_, _ = io.WriteString(ch.Stderr(), stderrMsg)
+	_ = ch.CloseWrite()
+	_, _ = ch.SendRequest("exit-status", false, exitStatusPayload(1))
+}
+
+func exitStatusPayload(code uint32) []byte {
+	var buf [4]byte
+	binary.BigEndian.PutUint32(buf[:], code)
+	return buf[:]
+}
+
+func signErrorReason(err error) string {
+	switch {
+	case errors.Is(err, credservice.ErrSigningNotConfigured):
+		return "signing_not_configured"
+	case errors.Is(err, credservice.ErrPayloadTooLarge):
+		return "payload_too_large"
+	case errors.Is(err, credservice.ErrInvalidSession):
+		return "session_not_live"
+	case errors.Is(err, credservice.ErrAccessDenied),
+		errors.Is(err, credservice.ErrRequestExpired),
+		errors.Is(err, credservice.ErrRequestDeclined):
+		return "access_denied"
+	default:
+		return "signing_failed"
+	}
+}

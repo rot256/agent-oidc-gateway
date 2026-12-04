@@ -53,7 +53,98 @@ EXAMPLE_API_KEY=gwt_...
 
 Each token works only for its exact approved destination while its grant and session remain live. Place the token only in its declared header or query parameter; requests that echo the token in another header, the query string, or the request body are refused.
 
-## Git and Commit Signing
+## Commit Signing
 
-When enabled in later phases, the harness configures `GIT_SSH_COMMAND` and `gpg.format=ssh` to connect directly to the gateway over SSH (`git@` and `sign@`).
-Request `sign:commit` when you need commits signed.
+Commit signing uses `sign@gateway.internal` over the same direct SSH listener and session certificate. It requires a live `sign:commit` grant (separate from repository access) and a configured signing key on the gateway.
+
+1. Call `capabilities()` to obtain the gateway's `signing_public_key` (an `ssh-ed25519` public key).
+2. Request `sign:commit` (with empty target `""`) via `request_access` and wait until approved.
+3. Obtain a current SSH session certificate via `ssh_certificate` and configure `.gw/ssh_config` as shown above.
+4. Configure git to sign commits with SSH using a wrapper script as `gpg.ssh.program`:
+
+```sh
+git config gpg.format ssh
+git config user.signingkey "key::<signing_public_key>"
+git config gpg.ssh.program /path/to/gw-ssh-sign
+git config commit.gpgSign true
+```
+
+When signing, git invokes `gpg.ssh.program` with `-Y sign -n git -f <key> [-U] <file>` and expects an armored SSHSIG signature at `<file>.sig`. Verification calls (`-Y verify`, `-Y find-principals`) are passed through to `ssh-keygen`.
+
+Example `gw-ssh-sign` wrapper script (also provided at `scripts/gw-ssh-sign`):
+
+```sh
+#!/bin/sh
+set -eu
+
+op=""
+ns=""
+payload=""
+expect=""
+end_opts=0
+
+for arg in "$@"; do
+  if [ "$end_opts" -eq 1 ]; then
+    if [ -n "$payload" ]; then
+      echo "gw-ssh-sign: expected a single payload file" >&2
+      exit 1
+    fi
+    payload="$arg"
+    continue
+  fi
+  if [ -n "$expect" ]; then
+    case "$expect" in
+      Y) op="$arg" ;;
+      n) ns="$arg" ;;
+    esac
+    expect=""
+    continue
+  fi
+  case "$arg" in
+    --) end_opts=1 ;;
+    -Y) expect="Y" ;;
+    -Y*) op="${arg#-Y}" ;;
+    -n) expect="n" ;;
+    -n*) ns="${arg#-n}" ;;
+    -f|-h|-O|-s|-I|-r) expect="skip" ;;
+    -U|-q|-v|-*) ;;
+    *)
+      if [ -n "$payload" ]; then
+        echo "gw-ssh-sign: expected a single payload file" >&2
+        exit 1
+      fi
+      payload="$arg"
+      ;;
+  esac
+done
+
+if [ -n "$expect" ]; then
+  echo "gw-ssh-sign: missing option argument" >&2
+  exit 1
+fi
+
+if [ "$op" != "sign" ]; then
+  exec ssh-keygen "$@"
+fi
+
+if [ "$ns" != "git" ] || [ -z "$payload" ]; then
+  echo "gw-ssh-sign: expected -Y sign -n git <file>" >&2
+  exit 1
+fi
+
+tmp="${payload}.sig.$$"
+trap 'rm -f "$tmp"' EXIT INT TERM
+if [ -n "${GIT_SSH_COMMAND:-}" ]; then
+  sh -c "$GIT_SSH_COMMAND"' -T sign@gateway.internal sign' < "$payload" > "$tmp"
+else
+  ssh -T -F "${GW_SSH_CONFIG:-.gw/ssh_config}" sign@gateway.internal sign < "$payload" > "$tmp"
+fi
+mv "$tmp" "$payload.sig"
+trap - EXIT INT TERM
+```
+
+`sign@gateway.internal` accepts only an `exec` channel running `sign`, reads the payload on stdin (up to 1 MiB), and writes an armored SSHSIG signature (`namespace: git`) to stdout with exit status 0. Any other command, shell, PTY, subsystem, or forwarding is refused.
+
+## Git Transport
+
+When enabled in later phases, the harness configures `GIT_SSH_COMMAND` to connect directly to the gateway over SSH (`git@`).

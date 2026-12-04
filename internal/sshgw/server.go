@@ -1,9 +1,10 @@
-// Package sshgw implements the gateway's direct SSH server and SSH-to-box
-// bastion (§3a, §8). It accepts only mlkem768x25519-sha256 key exchange and
-// short-lived OpenSSH user certificates signed by the gateway's SSH CA,
-// re-checks live sessions and grants on every channel, closes connections when
-// a session ends or a grant is revoked or expires, and permits only exec and
-// the sftp subsystem to configured boxes.
+// Package sshgw implements the gateway's direct SSH server, SSH-to-box
+// bastion, and commit-signing endpoint (§3a, §7, §8). It accepts only
+// mlkem768x25519-sha256 key exchange and short-lived OpenSSH user certificates
+// signed by the gateway's SSH CA, re-checks live sessions and grants on every
+// channel, closes connections when a session ends or a grant is revoked or
+// expires, and permits only exec and the sftp subsystem to configured boxes or
+// the bounded `sign` exec command on `sign@`.
 package sshgw
 
 import (
@@ -29,15 +30,20 @@ const (
 	defaultHandshakeTimeout = 15 * time.Second
 	defaultDialTimeout      = 15 * time.Second
 	defaultRecheckInterval  = 60 * time.Second
+	defaultSignTimeout      = 30 * time.Second
 )
 
 const (
 	extSessionID = "gw_session_id"
+	extMode      = "gw_mode"
 	extBox       = "gw_box"
 	extAccount   = "gw_account"
+
+	connModeBox  = "box"
+	connModeSign = "sign"
 )
 
-// Config configures the direct SSH listener and bastion server (§3a, §8).
+// Config configures the direct SSH listener, bastion, and signing server (§3a, §7, §8).
 type Config struct {
 	HostKeyPEM       string
 	CAKeyPEM         string
@@ -45,10 +51,11 @@ type Config struct {
 	HandshakeTimeout time.Duration
 	DialTimeout      time.Duration
 	RecheckInterval  time.Duration
+	SignTimeout      time.Duration
 }
 
-// Server serves direct SSH connections and proxies authorized box bastion
-// channels (exec and sftp only).
+// Server serves direct SSH connections for authorized box bastion channels
+// (exec and sftp only) and commit signing (`sign@`, exec `sign` only).
 type Server struct {
 	svc              credservice.Service
 	log              *auditlog.Logger
@@ -56,6 +63,7 @@ type Server struct {
 	handshakeTimeout time.Duration
 	dialTimeout      time.Duration
 	recheckInterval  time.Duration
+	signTimeout      time.Duration
 
 	caPubKeyBytes []byte
 	hostPublicKey ssh.PublicKey
@@ -114,6 +122,10 @@ func NewServer(cfg Config, svc credservice.Service, log *auditlog.Logger) (*Serv
 	if recheckInterval <= 0 {
 		recheckInterval = defaultRecheckInterval
 	}
+	signTimeout := cfg.SignTimeout
+	if signTimeout <= 0 {
+		signTimeout = defaultSignTimeout
+	}
 
 	baseCtx, cancel := context.WithCancel(context.Background())
 	s := &Server{
@@ -123,6 +135,7 @@ func NewServer(cfg Config, svc credservice.Service, log *auditlog.Logger) (*Serv
 		handshakeTimeout: handshakeTimeout,
 		dialTimeout:      dialTimeout,
 		recheckInterval:  recheckInterval,
+		signTimeout:      signTimeout,
 		caPubKeyBytes:    caSigner.PublicKey().Marshal(),
 		hostPublicKey:    hostSigner.PublicKey(),
 		baseCtx:          baseCtx,
@@ -261,6 +274,10 @@ func (s *Server) verifySessionCert(pubKey ssh.PublicKey) (string, error) {
 }
 
 func (s *Server) authenticatePublicKey(conn ssh.ConnMetadata, pubKey ssh.PublicKey) (*ssh.Permissions, error) {
+	if conn.User() == "sign" {
+		return s.authenticateSignUser(pubKey)
+	}
+
 	box, account, ok := parseBastionUser(conn.User())
 	if !ok {
 		s.log.Warn("ssh_auth_rejected", "reason", "invalid_username", "user", conn.User())
@@ -293,6 +310,7 @@ func (s *Server) authenticatePublicKey(conn ssh.ConnMetadata, pubKey ssh.PublicK
 	return &ssh.Permissions{
 		Extensions: map[string]string{
 			extSessionID: sessionID,
+			extMode:      connModeBox,
 			extBox:       box,
 			extAccount:   account,
 		},
@@ -325,6 +343,7 @@ type bastionConn struct {
 	srv       *Server
 	sconn     *ssh.ServerConn
 	sessionID string
+	mode      string
 	box       string
 	account   string
 	sessDone  <-chan struct{}
@@ -451,6 +470,9 @@ func (bc *bastionConn) watchGrant(authRes *credservice.AuthorizationResult, mode
 func (bc *bastionConn) recheck(mode string) (*credservice.AuthorizationResult, error) {
 	ctx, cancel := context.WithTimeout(bc.ctx, bc.srv.handshakeTimeout)
 	defer cancel()
+	if bc.mode == connModeSign {
+		return bc.srv.authorizeSign(ctx, bc.sessionID)
+	}
 	if mode == "" {
 		return bc.srv.authorizeAnyBoxMode(ctx, bc.sessionID, bc.box, bc.account)
 	}
@@ -468,13 +490,15 @@ func (s *Server) handleConn(rawConn net.Conn) {
 	}
 	_ = rawConn.SetDeadline(time.Time{})
 
-	var sessionID, box, account string
+	var sessionID, mode, box, account string
 	if sconn.Permissions != nil {
 		sessionID = sconn.Permissions.Extensions[extSessionID]
+		mode = sconn.Permissions.Extensions[extMode]
 		box = sconn.Permissions.Extensions[extBox]
 		account = sconn.Permissions.Extensions[extAccount]
 	}
-	if sessionID == "" || box == "" || account == "" {
+	valid := sessionID != "" && (mode == connModeSign || (mode == connModeBox && box != "" && account != ""))
+	if !valid {
 		_ = sconn.Close()
 		return
 	}
@@ -490,6 +514,7 @@ func (s *Server) handleConn(rawConn net.Conn) {
 		srv:       s,
 		sconn:     sconn,
 		sessionID: sessionID,
+		mode:      mode,
 		box:       box,
 		account:   account,
 		sessDone:  sessDone,
@@ -528,12 +553,7 @@ func (s *Server) handleConn(rawConn net.Conn) {
 	go func() {
 		defer bc.wg.Done()
 		for req := range reqs {
-			s.log.Warn("ssh_global_request_refused",
-				"session", bc.sessionID,
-				"box", bc.box,
-				"account", bc.account,
-				"type", req.Type,
-			)
+			bc.logRefused("ssh_global_request_refused", req.Type)
 			if req.WantReply {
 				_ = req.Reply(false, nil)
 			}
@@ -542,12 +562,7 @@ func (s *Server) handleConn(rawConn net.Conn) {
 
 	for newChannel := range chans {
 		if newChannel.ChannelType() != "session" {
-			s.log.Warn("ssh_channel_refused",
-				"session", bc.sessionID,
-				"box", bc.box,
-				"account", bc.account,
-				"type", newChannel.ChannelType(),
-			)
+			bc.logRefused("ssh_channel_refused", newChannel.ChannelType())
 			_ = newChannel.Reject(ssh.Prohibited, "channel type not permitted")
 			continue
 		}
@@ -573,6 +588,10 @@ func (s *Server) handleConn(rawConn net.Conn) {
 		bc.wg.Add(1)
 		go func(c ssh.Channel, r <-chan *ssh.Request) {
 			defer bc.wg.Done()
+			if bc.mode == connModeSign {
+				bc.handleSignChannel(c, r)
+				return
+			}
 			bc.handleSessionChannel(c, r)
 		}(ch, inReqs)
 	}
