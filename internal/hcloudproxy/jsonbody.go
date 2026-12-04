@@ -180,10 +180,12 @@ func extractLabelsMap(v any) (map[string]string, error) {
 }
 
 // applyCreateOwnershipLabel enforces that a created resource's labels object
-// carries one of the granted ownership labels. When the request specifies no
-// matching granted label and the grant has a single ownership label, that label
-// is injected (unless the same key is already set to a conflicting value).
-func applyCreateOwnershipLabel(body map[string]any, granted []LabelRequirement) error {
+// carries one of the granted ownership labels and ONLY sets keys permitted by
+// the grant's ownership labels or the project's agent_label_keys allowlist.
+// When the request specifies no matching granted label and the grant has a
+// single ownership label, that label is injected (unless the same key is
+// already set to a conflicting value).
+func applyCreateOwnershipLabel(body map[string]any, granted []LabelRequirement, agentLabelKeys []string) error {
 	rawLabels, exists := body["labels"]
 	var labels map[string]string
 	if exists && rawLabels != nil {
@@ -194,6 +196,23 @@ func applyCreateOwnershipLabel(body map[string]any, granted []LabelRequirement) 
 		}
 	} else {
 		labels = make(map[string]string, 1)
+	}
+
+	allowedExtra := makeAllowedLabelKeySet(agentLabelKeys)
+
+	// Check every caller-supplied label key: must be either an exact granted
+	// ownership (key, value) pair, or a key explicitly allowed in agent_label_keys
+	// (without conflicting with a granted ownership key).
+	for k, v := range labels {
+		if isExactGrantedPair(k, v, granted) {
+			continue
+		}
+		if isGrantedKey(k, granted) {
+			return fmt.Errorf("conflicting ownership label %q=%q", k, v)
+		}
+		if _, ok := allowedExtra[k]; !ok {
+			return fmt.Errorf("label key %q is not allowed under a label-scoped grant", k)
+		}
 	}
 
 	// If the request already carries a matching granted label, accept it.
@@ -215,9 +234,11 @@ func applyCreateOwnershipLabel(body map[string]any, granted []LabelRequirement) 
 	return nil
 }
 
-// checkModifyOwnershipLabels verifies that a PUT update does not strip, null,
-// or alter any granted ownership label already present on the target resource.
-func checkModifyOwnershipLabels(body map[string]any, existingLabels map[string]string, granted []LabelRequirement) error {
+// checkModifyOwnershipLabels verifies that a PUT update:
+//   - does not strip, null, or alter any granted ownership label present on the target resource;
+//   - does not add, modify, or remove any label key outside agent_label_keys
+//     (pre-existing labels from other principals or operators remain immutable).
+func checkModifyOwnershipLabels(body map[string]any, existingLabels map[string]string, granted []LabelRequirement, agentLabelKeys []string) error {
 	rawLabels, exists := body["labels"]
 	if !exists {
 		return nil
@@ -229,6 +250,10 @@ func checkModifyOwnershipLabels(body map[string]any, existingLabels map[string]s
 	if err != nil {
 		return err
 	}
+
+	allowedExtra := makeAllowedLabelKeySet(agentLabelKeys)
+
+	// 1. Every granted ownership label already present on the resource is immutable.
 	matchedAny := false
 	for _, req := range granted {
 		if existingLabels[req.Key] == req.Value {
@@ -241,7 +266,55 @@ func checkModifyOwnershipLabels(body map[string]any, existingLabels map[string]s
 	if !matchedAny {
 		return errors.New("target resource lacks granted ownership label")
 	}
+
+	// 2. Pre-existing non-agent_label_keys labels (including other principals'
+	//    policy-bearing labels) cannot be removed or altered.
+	for k, oldVal := range existingLabels {
+		if _, mutable := allowedExtra[k]; mutable && !isGrantedKey(k, granted) {
+			continue
+		}
+		newVal, stillPresent := newLabels[k]
+		if !stillPresent || newVal != oldVal {
+			return fmt.Errorf("label %q cannot be removed or modified under a label-scoped grant", k)
+		}
+	}
+
+	// 3. Any newly added or changed label key must be either in agent_label_keys
+	//    (and not a granted ownership key) or an exact granted ownership pair.
+	for k, newVal := range newLabels {
+		if oldVal, existed := existingLabels[k]; existed && oldVal == newVal {
+			continue
+		}
+		if isExactGrantedPair(k, newVal, granted) {
+			continue
+		}
+		if isGrantedKey(k, granted) {
+			return fmt.Errorf("ownership label %q=%q is not permitted by grant", k, newVal)
+		}
+		if _, mutable := allowedExtra[k]; !mutable {
+			return fmt.Errorf("label key %q is not allowed under a label-scoped grant", k)
+		}
+	}
+
 	return nil
+}
+
+func isExactGrantedPair(key, val string, granted []LabelRequirement) bool {
+	for _, req := range granted {
+		if req.Key == key && req.Value == val {
+			return true
+		}
+	}
+	return false
+}
+
+func isGrantedKey(key string, granted []LabelRequirement) bool {
+	for _, req := range granted {
+		if req.Key == key {
+			return true
+		}
+	}
+	return false
 }
 
 func labelsMatchGranted(labels map[string]string, granted []LabelRequirement) bool {

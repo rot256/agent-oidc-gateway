@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -301,11 +302,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	fetcher := func(ctx context.Context, collectionPath, id, wrapperKey string) (map[string]any, error) {
-		return h.fetchResource(ctx, tr, baseURL, authRes.TokenValue, collectionPath, id, wrapperKey)
+	client := &handlerUpstreamClient{
+		h:            h,
+		tr:           tr,
+		baseURL:      baseURL,
+		projectToken: authRes.TokenValue,
 	}
 
-	forwardBody, pErr := evaluatePolicy(upstreamCtx, authRes.Pairs, project, matched, rawBody, fetcher)
+	forwardBody, pErr := evaluatePolicy(upstreamCtx, authRes.Pairs, project, authRes.AgentLabelKeys, matched, rawBody, client)
 	if pErr != nil {
 		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", pErr.reason, pErr.status)
 		http.Error(w, pErr.message, pErr.status)
@@ -322,7 +326,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	authRes = recheck
 
-	outURL, err := buildUpstreamURL(baseURL, matched.CanonicalPath, matched.EscapedPath, r.URL.RawQuery)
+	// Drop query strings on non-GET routes (no write operation in the vendored
+	// Hetzner specs accepts query parameters; prevents query smuggling).
+	outQuery := ""
+	if r.Method == http.MethodGet {
+		outQuery = r.URL.RawQuery
+	}
+	outURL, err := buildUpstreamURL(baseURL, matched.CanonicalPath, matched.EscapedPath, outQuery)
 	if err != nil {
 		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "invalid_request", http.StatusBadRequest)
 		http.Error(w, "invalid upstream request", http.StatusBadRequest)
@@ -344,7 +354,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	outReq.ContentLength = int64(len(forwardBody))
 	outReq.GetBody = nil
 
-	tokenproxy.CopySanitizedRequestHeaders(outReq.Header, r.Header)
+	// Forward only an explicit minimal header allowlist so method-override or
+	// custom proxy headers can never reach upstream.
+	copyAllowedRequestHeaders(outReq.Header, r.Header)
 	outReq.Header.Set("Accept-Encoding", "identity")
 	outReq.Header.Set("Authorization", "Bearer "+authRes.TokenValue)
 	if len(forwardBody) > 0 {
@@ -515,6 +527,145 @@ func (h *Handler) baseURLForAPI(api APIGroup) (string, error) {
 	default:
 		return "", fmt.Errorf("unsupported api group %q", api)
 	}
+}
+
+type handlerUpstreamClient struct {
+	h            *Handler
+	tr           *http.Transport
+	baseURL      string
+	projectToken string
+}
+
+func (c *handlerUpstreamClient) GetResource(ctx context.Context, collectionPath, id, wrapperKey string) (map[string]any, error) {
+	return c.h.fetchResource(ctx, c.tr, c.baseURL, c.projectToken, collectionPath, id, wrapperKey)
+}
+
+func (c *handlerUpstreamClient) ListResources(ctx context.Context, collectionPath, listKey string, query url.Values) ([]map[string]any, error) {
+	return c.h.listResources(ctx, c.tr, c.baseURL, c.projectToken, collectionPath, listKey, query)
+}
+
+func copyAllowedRequestHeaders(dst, src http.Header) {
+	for _, key := range []string{"Accept", "User-Agent"} {
+		for _, v := range src.Values(key) {
+			if strings.ContainsAny(v, "\r\n") {
+				continue
+			}
+			dst.Add(key, v)
+		}
+	}
+}
+
+func (h *Handler) listResources(
+	ctx context.Context,
+	tr *http.Transport,
+	baseURL, projectToken, collectionPath, listKey string,
+	query url.Values,
+) ([]map[string]any, error) {
+	const perPage = 50
+	var all []map[string]any
+	page := 1
+	visitedPages := make(map[int]struct{})
+
+	for {
+		if _, seen := visitedPages[page]; seen {
+			return nil, errUpstreamFailed
+		}
+		visitedPages[page] = struct{}{}
+
+		q := url.Values{}
+		for k, vals := range query {
+			for _, v := range vals {
+				q.Add(k, v)
+			}
+		}
+		q.Set("per_page", strconv.Itoa(perPage))
+		q.Set("page", strconv.Itoa(page))
+
+		fetchCtx, cancel := context.WithTimeout(ctx, defaultPreflightWait)
+		targetURL, err := buildUpstreamURL(baseURL, collectionPath, collectionPath, q.Encode())
+		if err != nil {
+			cancel()
+			return nil, errUpstreamFailed
+		}
+		req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, targetURL.String(), http.NoBody)
+		if err != nil {
+			cancel()
+			return nil, errUpstreamFailed
+		}
+		req.URL = targetURL
+		req.Host = targetURL.Host
+		req.Header.Set("Authorization", "Bearer "+projectToken)
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Accept-Encoding", "identity")
+
+		resp, err := tr.RoundTrip(req)
+		if err != nil {
+			cancel()
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, errUpstreamFailed
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxPreflightBytes+1))
+		_ = resp.Body.Close()
+		cancel()
+
+		if resp.StatusCode != http.StatusOK || readErr != nil || len(body) > maxPreflightBytes {
+			return nil, errUpstreamFailed
+		}
+
+		dec := json.NewDecoder(bytes.NewReader(body))
+		dec.UseNumber()
+		var root map[string]any
+		if err := dec.Decode(&root); err != nil {
+			return nil, errUpstreamFailed
+		}
+		rawItems, ok := root[listKey]
+		if !ok {
+			return nil, errUpstreamFailed
+		}
+		arr, ok := rawItems.([]any)
+		if !ok {
+			return nil, errUpstreamFailed
+		}
+		for _, item := range arr {
+			m, ok := item.(map[string]any)
+			if !ok {
+				return nil, errUpstreamFailed
+			}
+			all = append(all, m)
+		}
+
+		nextPage := extractNextPage(root)
+		if nextPage <= 0 {
+			break
+		}
+		if nextPage <= page {
+			return nil, errUpstreamFailed
+		}
+		page = nextPage
+	}
+	return all, nil
+}
+
+func extractNextPage(root map[string]any) int {
+	meta, ok := root["meta"].(map[string]any)
+	if !ok {
+		return 0
+	}
+	pag, ok := meta["pagination"].(map[string]any)
+	if !ok {
+		return 0
+	}
+	rawNext, ok := pag["next_page"]
+	if !ok || rawNext == nil {
+		return 0
+	}
+	n, err := parsePositiveJSONInt64(rawNext)
+	if err != nil {
+		return 0
+	}
+	return int(n)
 }
 
 func (h *Handler) fetchResource(

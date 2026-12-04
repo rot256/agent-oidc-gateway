@@ -31,6 +31,10 @@ type testHarness struct {
 }
 
 func newTestHarness(t *testing.T) *testHarness {
+	return newTestHarnessWithAgentLabels(t, nil)
+}
+
+func newTestHarnessWithAgentLabels(t *testing.T, stagingAgentLabelKeys []string) *testHarness {
 	t.Helper()
 
 	api := startFakeHetznerAPI(t, map[string]string{
@@ -71,8 +75,11 @@ func newTestHarness(t *testing.T) *testHarness {
 	api.seed("staging", "/load_balancers", 70, "dev-lb", map[string]string{"env": "dev"}, nil)
 	api.seed("staging", "/load_balancers", 71, "other-lb", map[string]string{}, nil)
 
-	api.seed("staging", "/images", 80, "dev-img", map[string]string{"env": "dev"}, nil)
-	api.seed("staging", "/images", 81, "other-img", map[string]string{}, nil)
+	api.seed("staging", "/images", 80, "dev-img", map[string]string{"env": "dev"}, map[string]any{"type": "snapshot"})
+	api.seed("staging", "/images", 81, "other-img", map[string]string{}, map[string]any{"type": "snapshot"})
+	api.seed("staging", "/images", 82, "ubuntu-24.04", map[string]string{}, map[string]any{"type": "system"})
+	api.seed("staging", "/images", 83, "dev-backup", map[string]string{}, map[string]any{"type": "backup", "bound_to": int64(10)})
+	api.seed("staging", "/images", 84, "prod-backup", map[string]string{}, map[string]any{"type": "backup", "bound_to": int64(12)})
 
 	api.seed("staging", "/ssh_keys", 90, "dev-key", map[string]string{"env": "dev"}, nil)
 	api.seed("staging", "/ssh_keys", 91, "other-key", map[string]string{}, nil)
@@ -114,7 +121,7 @@ func newTestHarness(t *testing.T) *testHarness {
 		},
 		Hetzner: config.HetznerConfig{
 			Projects: map[string]config.HetznerProjectConfig{
-				"staging": {Token: testStagingToken, Description: "Staging project"},
+				"staging": {Token: testStagingToken, Description: "Staging project", AgentLabelKeys: stagingAgentLabelKeys},
 				"prod":    {Token: testProdToken, Description: "Production project"},
 			},
 		},
@@ -289,11 +296,19 @@ func TestLabelOwnership(t *testing.T) {
 		t.Errorf("expected injected label env=dev in upstream body, got %v", lbls)
 	}
 
-	// 2. Create with matching label and extra user label -> allowed, preserves extra label.
+	// 2. Create with matching ownership label only -> allowed; extra keys denied by default (F4).
 	h.api.resetRequests()
-	rec = h.do(http.MethodPost, "/hcloud/staging/v1/volumes", tok, `{"name":"v1","size":10,"labels":{"env":"dev","app":"api"}}`)
+	rec = h.do(http.MethodPost, "/hcloud/staging/v1/volumes", tok, `{"name":"v1","size":10,"labels":{"env":"dev"}}`)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create with matching label = %d (%s), want 201", rec.Code, rec.Body.String())
+	}
+	h.api.resetRequests()
+	rec = h.do(http.MethodPost, "/hcloud/staging/v1/volumes", tok, `{"name":"v2","size":10,"labels":{"env":"dev","app":"api"}}`)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("create with unconfigured extra label = %d, want 403", rec.Code)
+	}
+	if len(h.api.nonPreflightRequests()) != 0 {
+		t.Errorf("unconfigured extra label create reached upstream")
 	}
 
 	// 3. Create with conflicting label -> refused before reaching upstream.
@@ -347,14 +362,30 @@ func TestLabelOwnership(t *testing.T) {
 	if rec := h.do(http.MethodPut, "/hcloud/staging/v1/servers/10", tok, `{"name":"dev-srv-renamed"}`); rec.Code != http.StatusOK {
 		t.Errorf("PUT /servers/10 without labels = %d, want 200", rec.Code)
 	}
-	if rec := h.do(http.MethodPut, "/hcloud/staging/v1/servers/10", tok, `{"labels":{"env":"dev","role":"web"}}`); rec.Code != http.StatusOK {
+	if rec := h.do(http.MethodPut, "/hcloud/staging/v1/servers/10", tok, `{"labels":{"env":"dev"}}`); rec.Code != http.StatusOK {
 		t.Errorf("PUT /servers/10 keeping env=dev = %d, want 200", rec.Code)
 	}
-
-	// 6. Server create_image injects ownership label into snapshot labels.
+	// Extra label key not in agent_label_keys must be refused on PUT too (F4).
 	h.api.resetRequests()
-	if rec := h.do(http.MethodPost, "/hcloud/staging/v1/servers/10/actions/create_image", tok, `{"description":"snap"}`); rec.Code != http.StatusCreated {
-		t.Fatalf("create_image = %d (%s), want 201", rec.Code, rec.Body.String())
+	if rec := h.do(http.MethodPut, "/hcloud/staging/v1/servers/10", tok, `{"labels":{"env":"dev","role":"web"}}`); rec.Code != http.StatusForbidden {
+		t.Errorf("PUT /servers/10 adding unconfigured key role=web = %d, want 403", rec.Code)
+	}
+	if len(h.api.nonPreflightRequests()) != 0 {
+		t.Errorf("unconfigured label PUT reached upstream")
+	}
+
+	// 6. Server create_image requires hcloud:dangerous (F5) and still injects ownership label.
+	h.api.resetRequests()
+	if rec := h.do(http.MethodPost, "/hcloud/staging/v1/servers/10/actions/create_image", tok, `{"description":"snap"}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("create_image under plain write = %d, want 403", rec.Code)
+	}
+	if len(h.api.nonPreflightRequests()) != 0 {
+		t.Errorf("refused create_image reached upstream")
+	}
+	dangerDevTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:dangerous", Target: "staging[env=dev]"})
+	h.api.resetRequests()
+	if rec := h.do(http.MethodPost, "/hcloud/staging/v1/servers/10/actions/create_image", dangerDevTok, `{"description":"snap"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("create_image with dangerous = %d (%s), want 201", rec.Code, rec.Body.String())
 	}
 	writes = h.api.nonPreflightRequests()
 	if len(writes) != 1 {
@@ -364,6 +395,19 @@ func TestLabelOwnership(t *testing.T) {
 	_ = json.Unmarshal([]byte(writes[0].Body), &imgBody)
 	if imgLbls, _ := imgBody["labels"].(map[string]any); imgLbls["env"] != "dev" {
 		t.Errorf("create_image did not inject env=dev: %v", imgBody)
+	}
+
+	// 7. Configured agent_label_keys allows only listed extra keys (and rejects others).
+	h2 := newTestHarnessWithAgentLabels(t, []string{"agent/role"})
+	tok2, _, _ := h2.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"})
+	if rec := h2.do(http.MethodPost, "/hcloud/staging/v1/servers", tok2, `{"name":"s1","labels":{"env":"dev","agent/role":"worker"}}`); rec.Code != http.StatusCreated {
+		t.Errorf("create with allowed agent_label_keys = %d (%s), want 201", rec.Code, rec.Body.String())
+	}
+	if rec := h2.do(http.MethodPut, "/hcloud/staging/v1/servers/10", tok2, `{"labels":{"env":"dev","agent/role":"web"}}`); rec.Code != http.StatusOK {
+		t.Errorf("PUT with allowed agent_label_keys = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	if rec := h2.do(http.MethodPost, "/hcloud/staging/v1/servers", tok2, `{"name":"s2","labels":{"env":"dev","app":"web"}}`); rec.Code != http.StatusForbidden {
+		t.Errorf("create with non-allowlisted key app=web = %d, want 403", rec.Code)
 	}
 }
 
@@ -454,6 +498,7 @@ func TestDangerousActionsRequireDangerousGrant(t *testing.T) {
 		{"server_enable_rescue", "/hcloud/staging/v1/servers/10/actions/enable_rescue", "/hcloud/staging/v1/servers/12/actions/enable_rescue", `{"type":"linux64"}`},
 		{"server_attach_iso", "/hcloud/staging/v1/servers/10/actions/attach_iso", "/hcloud/staging/v1/servers/12/actions/attach_iso", `{"iso":"finnix"}`},
 		{"server_rebuild", "/hcloud/staging/v1/servers/10/actions/rebuild", "/hcloud/staging/v1/servers/12/actions/rebuild", `{"image":"ubuntu-24.04"}`},
+		{"server_create_image", "/hcloud/staging/v1/servers/10/actions/create_image", "/hcloud/staging/v1/servers/12/actions/create_image", `{"type":"snapshot"}`},
 		{"server_disable_backup", "/hcloud/staging/v1/servers/10/actions/disable_backup", "/hcloud/staging/v1/servers/12/actions/disable_backup", ""},
 		{"server_change_protection", "/hcloud/staging/v1/servers/10/actions/change_protection", "/hcloud/staging/v1/servers/12/actions/change_protection", `{"delete":false,"rebuild":false}`},
 		{"volume_change_protection", "/hcloud/staging/v1/volumes/20/actions/change_protection", "/hcloud/staging/v1/volumes/21/actions/change_protection", `{"delete":false}`},

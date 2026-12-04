@@ -37,6 +37,17 @@ func FuzzPolicyProxy(f *testing.F) {
 	f.Add(uint8(1), "GET", "/hcloud/prod/v1/servers", "")
 	f.Add(uint8(2), "POST", "/hcloud/staging/v1/servers/12/actions/reset_password", "")
 	f.Add(uint8(2), "POST", "/hcloud/staging/v1/servers/10/actions/reset_password", "")
+	// Bodies with cross-resource references, images, SSH keys, vSwitch, LB targets, and case-variant keys:
+	f.Add(uint8(1), "POST", "/hcloud/staging/v1/servers", `{"name":"c","image":81,"ssh_keys":["other-key"]}`)
+	f.Add(uint8(1), "POST", "/hcloud/staging/v1/servers", `{"name":"c","image":"other-img","volumes":[21],"networks":[61],"public_net":{"ipv4":41}}`)
+	f.Add(uint8(1), "POST", "/hcloud/staging/v1/servers", `{"name":"c","image":84,"Volumes":[21],"Labels":{"env":"prod"}}`)
+	f.Add(uint8(1), "POST", "/hcloud/staging/v1/load_balancers", `{"name":"lb","public_net":{"ipv4":41},"targets":[{"type":"ip","ip":{"ip":"203.0.113.1"}}]}`)
+	f.Add(uint8(1), "POST", "/hcloud/staging/v1/networks", `{"name":"n","subnets":[{"type":"vswitch","vswitch_id":4711}],"expose_routes_to_vswitch":true}`)
+	f.Add(uint8(1), "POST", "/hcloud/staging/v1/certificates", `{"name":"c","type":"managed","domain_names":["login.example.com"]}`)
+	f.Add(uint8(1), "POST", "/hcloud/staging/v1/servers/10/actions/create_image", `{"type":"snapshot"}`)
+	f.Add(uint8(2), "POST", "/hcloud/staging/v1/servers/10/actions/rebuild", `{"image":81}`)
+	f.Add(uint8(2), "POST", "/hcloud/staging/v1/servers/10/actions/rebuild", `{"image":"other-img"}`)
+	f.Add(uint8(2), "POST", "/hcloud/staging/v1/servers/10/actions/enable_rescue", `{"type":"linux64","ssh_keys":[91]}`)
 
 	api := startFakeHetznerAPI(f, map[string]string{
 		"staging": testStagingToken,
@@ -49,6 +60,14 @@ func FuzzPolicyProxy(f *testing.F) {
 	api.seed("staging", "/firewalls", 50, "dev-fw", map[string]string{"env": "dev"}, nil)
 	api.seed("staging", "/networks", 60, "dev-net", map[string]string{"env": "dev"}, nil)
 	api.seed("staging", "/networks", 61, "prod-net", map[string]string{"env": "prod"}, nil)
+	api.seed("staging", "/primary_ips", 40, "dev-pip", map[string]string{"env": "dev"}, nil)
+	api.seed("staging", "/primary_ips", 41, "prod-pip", map[string]string{"env": "prod"}, nil)
+	api.seed("staging", "/images", 80, "dev-img", map[string]string{"env": "dev"}, map[string]any{"type": "snapshot"})
+	api.seed("staging", "/images", 81, "other-img", map[string]string{}, map[string]any{"type": "snapshot"})
+	api.seed("staging", "/images", 82, "ubuntu-24.04", map[string]string{}, map[string]any{"type": "system"})
+	api.seed("staging", "/images", 84, "prod-backup", map[string]string{}, map[string]any{"type": "backup", "bound_to": int64(12)})
+	api.seed("staging", "/ssh_keys", 90, "dev-key", map[string]string{"env": "dev"}, nil)
+	api.seed("staging", "/ssh_keys", 91, "other-key", map[string]string{}, nil)
 	api.seed("prod", "/servers", 500, "prod-only", map[string]string{"env": "prod"}, nil)
 
 	cfg := &config.Config{
@@ -162,15 +181,25 @@ func FuzzPolicyProxy(f *testing.F) {
 					if strings.HasPrefix(r.Route, "/zones") {
 						t.Fatalf("write grant sent DNS route %s %s to upstream", r.Method, r.Path)
 					}
-					if r.ResourceID == "12" || r.ResourceID == "21" || r.ResourceID == "61" {
+					if r.ResourceID == "12" || r.ResourceID == "21" || r.ResourceID == "61" || r.ResourceID == "41" || r.ResourceID == "81" || r.ResourceID == "91" {
 						t.Fatalf("labeled write grant mutated out-of-scope resource %s via %s %s", r.ResourceID, r.Method, r.Path)
+					}
+					for _, forbidden := range []string{`"vswitch_id"`, `"other-img"`, `"other-key"`, `"Volumes"`, `"Labels"`, `"managed"`} {
+						if strings.Contains(r.Body, forbidden) {
+							t.Fatalf("labeled write grant forwarded forbidden body fragment %s via %s %s: %s", forbidden, r.Method, r.Path, r.Body)
+						}
 					}
 				case 2: // hcloud:dangerous staging[env=dev]
 					if r.Class != ClassDangerous {
 						t.Fatalf("dangerous-only grant sent non-dangerous %s %s (%s) to upstream", r.Method, r.Path, r.Class)
 					}
-					if r.ResourceID == "12" || r.ResourceID == "21" || r.ResourceID == "61" {
+					if r.ResourceID == "12" || r.ResourceID == "21" || r.ResourceID == "61" || r.ResourceID == "41" || r.ResourceID == "81" || r.ResourceID == "91" {
 						t.Fatalf("labeled dangerous grant acted on out-of-scope resource %s via %s %s", r.ResourceID, r.Method, r.Path)
+					}
+					for _, forbidden := range []string{`"image":81`, `"image":84`, `"other-img"`, `"ssh_keys":[91]`} {
+						if strings.Contains(r.Body, forbidden) {
+							t.Fatalf("labeled dangerous grant forwarded out-of-scope ref %s via %s %s: %s", forbidden, r.Method, r.Path, r.Body)
+						}
 					}
 				}
 			} else if mode == 2 && strings.HasPrefix(req.Method, "GET") {

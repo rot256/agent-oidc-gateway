@@ -138,3 +138,22 @@ func TestRouteMatcherRejectsTraversalAndUnknown(t *testing.T) {
 		}
 	}
 }
+
+func TestAllCloudClassActionsExplicitlyReviewed(t *testing.T) {
+	seen := make(map[string]bool)
+	for _, rt := range CloudRoutes {
+		if rt.Class != ClassAction || rt.DNSRoute {
+			continue
+		}
+		key := rt.ResourceType + ":" + rt.Action
+		seen[key] = true
+		if !reviewedCloudActions[key] {
+			t.Errorf("ClassAction route %s %s (%s) is missing from reviewedCloudActions allowlist", rt.Method, rt.Template, key)
+		}
+	}
+	for key := range reviewedCloudActions {
+		if !seen[key] {
+			t.Errorf("stale entry %q in reviewedCloudActions allowlist has no matching ClassAction route", key)
+		}
+	}
+}

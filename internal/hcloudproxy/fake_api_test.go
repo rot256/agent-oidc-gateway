@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,6 +26,7 @@ type recordedUpstreamReq struct {
 	Method      string
 	Path        string
 	RawQuery    string
+	Headers     http.Header
 	AuthHeader  string
 	Body        string
 	Route       string
@@ -212,6 +214,7 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		Method:      r.Method,
 		Path:        r.URL.Path,
 		RawQuery:    r.URL.RawQuery,
+		Headers:     r.Header.Clone(),
 		AuthHeader:  auth,
 		Body:        string(bodyBytes),
 		ProjectHint: proj,
@@ -272,17 +275,67 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// List GET
+	// List GET (supports name, label_selector, page, per_page pagination)
 	if rt.Method == http.MethodGet {
-		items := make([]map[string]any, 0)
+		q := r.URL.Query()
+		filterName := q.Get("name")
+		filterSel := q.Get("label_selector")
+		page := 1
+		if p, err := strconv.Atoi(q.Get("page")); err == nil && p > 0 {
+			page = p
+		}
+		perPage := 50
+		if pp, err := strconv.Atoi(q.Get("per_page")); err == nil && pp > 0 {
+			perPage = pp
+		}
+
+		var all []*fakeResource
 		if col := f.resources[proj][colPath]; col != nil {
 			for _, res := range col {
-				items = append(items, res.toMap())
+				if filterName != "" && res.Name != filterName {
+					continue
+				}
+				if filterSel != "" && !fakeMatchesLabelSelector(res.Labels, filterSel) {
+					continue
+				}
+				all = append(all, res)
 			}
+		}
+		sort.Slice(all, func(i, j int) bool { return all[i].ID < all[j].ID })
+
+		total := len(all)
+		start := (page - 1) * perPage
+		if start > total {
+			start = total
+		}
+		end := start + perPage
+		if end > total {
+			end = total
+		}
+		items := make([]map[string]any, 0, end-start)
+		for _, res := range all[start:end] {
+			items = append(items, res.toMap())
+		}
+		lastPage := 1
+		if total > 0 {
+			lastPage = (total + perPage - 1) / perPage
+		}
+		var nextPage any
+		if page < lastPage {
+			nextPage = page + 1
 		}
 		respObj := map[string]any{
 			strings.TrimPrefix(colPath, "/"): items,
 			"project":                        proj,
+			"meta": map[string]any{
+				"pagination": map[string]any{
+					"page":          page,
+					"per_page":      perPage,
+					"next_page":     nextPage,
+					"last_page":     lastPage,
+					"total_entries": total,
+				},
+			},
 		}
 		if echoBody {
 			respObj["leaked_secret"] = strings.TrimPrefix(auth, "Bearer ")
@@ -390,4 +443,27 @@ func wrapperKeyForResourceType(rt string) string {
 	default:
 		return rt
 	}
+}
+
+func fakeMatchesLabelSelector(labels map[string]string, sel string) bool {
+	for _, clause := range strings.Split(sel, ",") {
+		clause = strings.TrimSpace(clause)
+		if clause == "" {
+			continue
+		}
+		if k, v, ok := strings.Cut(clause, "=="); ok {
+			if labels[strings.TrimSpace(k)] != strings.TrimSpace(v) {
+				return false
+			}
+			continue
+		}
+		if k, v, ok := strings.Cut(clause, "="); ok {
+			if labels[strings.TrimSpace(k)] != strings.TrimSpace(v) {
+				return false
+			}
+			continue
+		}
+		return false
+	}
+	return true
 }
