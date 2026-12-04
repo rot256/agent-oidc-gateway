@@ -1,0 +1,389 @@
+# Credential gateway for agents: design
+
+This document describes the architecture, threat model, protocol flows, and configuration of `agent-oidc-gateway`.
+
+## 1. Purpose and threat model
+
+Autonomous agents act on GitHub repositories, APIs, and SSH hosts on behalf of an operator. The gateway holds the operator's credentials on a host separate from the agents, and agents use them only through the gateway. Every use is:
+
+- approved per request by an authorized human using a passkey through an OIDC provider (such as Pocket ID);
+- restricted to the exact permissions and targets that were approved;
+- logged.
+
+Assumptions:
+
+- **Agents are untrusted.** They run untrusted model output, can be prompt-injected through issue text, web pages, and repository content, and may have general internet egress. Isolating agent workspaces and transcripts from one another is the responsibility of the agent host and harness, outside the gateway; the gateway must not be the weak link between agent sessions.
+- **An agent may hold its own gateway session key in its context.** That is by design.
+- **Approvers** are humans authenticating with passkeys at an OIDC identity provider (such as Pocket ID at `idp.example.com`). One or more subjects are configured as owners; additional subjects or groups may be configured as approvers for specific credentials or permissions.
+- **The gateway runs on a host separate from the agents.** It is never exposed to the public internet. Apart from the owner/approver web UI (§10b, reachable only from operator devices), it only connects out (to the OIDC provider, GitHub, registered API destinations, and configured SSH hosts), and only agents connect in over a private network or overlay.
+
+Out of scope for the gateway: what CI workflows do with code an agent pushes (§9), and isolating agent processes on the agent host.
+
+## 2. Components
+
+```
+agent host (sandboxed agents)                  gateway host                                        outside
+  MCP client ─── TLS 1.3 X25519MLKEM768 ──▶  front: MCP server, SSH-in-TLS server  ─┐
+  gw-connect ─── TLS 1.3 X25519MLKEM768 ──▶  (session keys, policy, log)           │
+    (git over SSH, box SSH, gw-sign)          git worker (mirrors, pre-receive)     │──▶ GitHub (SSH key, token)
+                                              credential service (keys in memory) ──┘──▶ SSH hosts (per-host keys)
+                                              token forwarder (API secrets)        ────▶ registered API destinations
+                                                     │ authorization (PAR + prompt=consent), introspection, refresh
+                                                     ▼
+                                              OIDC provider (e.g. Pocket ID)
+```
+
+- **Front:** terminates TLS and authenticates session keys. It runs the MCP server, an SSH server inside the TLS tunnel, and the owner/approver web UI, applies policy to requests, and writes audit logs. It does not hold credentials or tokens.
+- **Git worker:** a separate process (or container) with no credentials. It receives agent pushes into mirrors, runs the pre-receive hook, and serves fetches.
+- **Credential service:** a separate process (intended to run as a native systemd unit with `LoadCredentialEncrypted=`, reachable by other gateway components over a Unix socket). It holds in memory only:
+  - the GitHub access token and GitHub SSH key;
+  - the per-host SSH keys;
+  - the commit-signing key;
+  - the OIDC client secret.
+
+  It is the authority for grants: it holds all grants, OIDC tokens, and session-key hashes, and re-checks every operation against them itself. The front and git worker only forward requests, so a compromised front or worker can use only what live grants already allow. For pushes, the credential service parses the receive-pack ref-update commands and enforces ref and path policy itself against quarantined objects and upstream refs.
+- **Token forwarder:** a separate process holding registered API secrets and performing secret substitution and forwarding (§6a), so neither the front nor the GitHub credential service holds API keys.
+- **`gw-connect`:** a small Go binary on the agent host using only the standard library. It provides the agent-side transport: TLS 1.3 with X25519MLKEM768 to the gateway, carrying the session key.
+
+Phase 1 implements the approval, session, grant, SOPS unlock, MCP server, owner UI, and transport helper (`gw-connect`, `gw-gencert`) machinery in a single process; process separation and upstream credential serving (GitHub proxy/worker, signing, SSH, tokenized secret forwarding) follow in later phases.
+
+## 3. Transport
+
+- **TLS:** every gateway endpoint requires TLS 1.3 only, with `CurvePreferences` limited to `X25519MLKEM768`. There is no plain-HTTP listener. Certificates are ECDSA; mutual TLS is not used.
+- **Why a helper (`gw-connect`):** standard git and SSH clients on agent hosts may not support hybrid post-quantum key exchange or bearer-authenticated TLS tunneling. All git and SSH traffic from agents passes through `gw-connect`:
+  - installed root-owned in the agent image at a fixed path (`/usr/local/bin/gw-connect`) and invoked by absolute path;
+  - reads the session key from `.gw/session` in the workspace (excluded from git via global git excludes configured by the harness so `git add -A` never commits it);
+  - opens TLS to the pinned gateway host, tunneling via `HTTPS_PROXY` CONNECT when required by the sandbox;
+  - sends `Authorization: Bearer <key>`;
+  - refuses redirects and unexpected hosts.
+- **Certificate verification by agents:**
+  - **`gw-connect`** pins the SHA-256 of the gateway certificate's public key (SPKI) from a root-owned file in the agent image.
+  - **MCP clients and SDKs** verify against a root store. The gateway uses a small private CA (generated with `gw-gencert`) that signs only the agent-facing leaf certificate for a private hostname (for example `gateway.internal`). The CA key is held offline. A CA plus a leaf (with SAN, server-auth EKU, and `IsCA=false`) avoids bare self-signed leaf rejections in strict verifiers.
+  - The private CA carries X.509 **name constraints** limited to `.internal` (`permitted DNS: .internal`), so even if the CA key were compromised it could not sign valid certificates for any public domain.
+  - Agent runtimes trust the private CA via the agent image's root-owned trust store (and runtime-specific environment variables such as `NODE_EXTRA_CA_CERTS` or `SSL_CERT_FILE` where needed).
+  - Any filtering proxy on the agent host must tunnel with CONNECT rather than intercepting TLS.
+- **Network allowlists:** the gateway hostname is allowlisted for agent egress, while direct agent egress to the OIDC provider (`idp.example.com`) is blocked; only the gateway talks to the OIDC provider.
+- **Upstream connections:** toward the OIDC provider, GitHub, registered APIs, and SSH hosts, the gateway prefers hybrid post-quantum key exchange when offered without requiring it.
+
+## 4. Sessions and session keys
+
+- **A session represents one agent context** (such as one agent thread or batch job). Each session has a random 256-bit ID used in branch prefixes (`agent/<id>/…`), PR ownership, and signing records, so restarts cannot hand one session's branches or PRs to another.
+- **Keys:** a session key is 256 random bits, base64url-encoded with a `gws_` prefix. The gateway stores only its SHA-256 hash and looks sessions up by hash. Keys are never logged or echoed after creation.
+- **Lifetime:** a session key never changes. It remains valid while any of its grants is live or within its refresh window. Once it has none, it expires after an idle timeout (default 60 minutes since last use), ending the session.
+- **Sessions are free:** any agent may create one on its first `request_access` call. Unapproved requests are hidden from the owner UI and expire after 15 minutes.
+- **Getting a key:** the first `request_access` call creates a session and returns `session_key` once in the tool result. The agent stores it in `.gw/session` for `gw-connect` and passes it as an argument to MCP tools that act on the session.
+- **Authority:** only the session key grants authority. Source IP addresses, MCP session IDs, and agent-supplied labels never grant authority.
+- **Isolation:** status responses and errors describe only the caller's own session. No tool takes a session ID or grant ID, and grants cannot move between sessions.
+- **Sub-agents:** there is no separate delegation mechanism. A parent agent shares its session key with its sub-agents, which then act under the same session, grants, branch prefix, and audit identity.
+
+## 5. Grants and approval
+
+### 5.1 Permissions
+
+OIDC provider scopes represent fixed permission classes on the gateway API resource. Concrete targets live in the gateway's request and grant records.
+
+**GitHub targets** are repositories, optionally narrowed to a branch or pull request:
+- `owner/name`
+- `owner/name@branch`
+- `owner/name#123`
+
+`@branch` and `#123` narrow write-side permissions (`github:write`, `github:pr`, `github:merge`, `github:ci-rerun`); `github:read` is repo-wide. Targets reject invalid UTF-8, whitespace, and Unicode control or format characters (including bidirectional overrides and zero-width characters) so approval rows cannot be spoofed.
+
+| Permission | Allows |
+|---|---|
+| `github:read` | Fetch and read tools (PRs, issues, CI runs, CI logs) on the named repositories |
+| `github:write` | Push to the session's own branch prefix on the named repositories |
+| `github:pr` | Create a PR from the session's own branch, and edit or comment on the session's own PRs |
+| `github:comment` | Comment on issues and PRs |
+| `github:merge` | Merge PRs within the target (repo, base branch, or PR number) |
+| `github:ci-rerun` | Re-run workflow runs within the target (never dispatch, cancel, or delete) |
+| `github:issue` | Create issues and update issue state |
+| `sign:commit` | Sign git commits with the configured signing key (§7) |
+| `token:use` | Use registered secrets through tokens bound to exact destinations (§6a) |
+| `ssh:<box>:<account>` | Run commands (`exec`) and transfer files (`sftp`) on a configured box as that account; no interactive shell (`:exec` or `:sftp` narrows to one mode) |
+| `gateway:refresh` | Renew the grant after access expiry within the refresh window |
+| `gateway:lifetime:3d`, `gateway:lifetime:7d` | A longer lease than the default access lifetime |
+
+### 5.1a Discovery (`capabilities`)
+
+The `capabilities()` tool requires no grant (and accepts an optional `session_key`). It returns the instance's grantable inventory:
+- every permission class, plain description, and target format;
+- GitHub scope and any per-repository policies (protected paths, allowed bases);
+- configured SSH boxes and accounts;
+- registered tokenized secrets (names, destinations, profile, allowed models—never values);
+- default access lifetime, refresh window, and longer lease options;
+- the caller's own live grants when `session_key` is supplied.
+
+It never exposes credentials, other sessions, or owner UI details.
+
+### 5.2 Approval flow
+
+1. **Request everything up front:** the agent calls `request_access(pairs, lifetime, refresh, session_key?)` with all `(permission, target)` pairs needed for the task (capped at 128 pairs per request and bounded request/target sizes).
+   - Grants store exact pairs rather than a Cartesian product.
+   - Pairs already covered by the session's live grants (meeting the effective lifetime and refresh requirements) are subtracted automatically; if nothing new is needed, no approval is created.
+   - Pairs whose policy specifies `approval: none` are granted immediately without a browser step.
+   - OIDC identity scopes (`openid`, `profile`, `email`, `groups`, `offline_access`) are always rejected.
+2. **Record the request:** the gateway stores a pending request with a 256-bit random request ID and returns `{request_id, approve_url, status: "pending", session_key (first call only)}`.
+   - `approve_url` points to `https://<ui-host>/approve/<request_id>` on the separate owner/approver listener (§10b). Agents never have network access to that listener; to an agent the URL is opaque text to pass to a human.
+3. **Pass the link on:** the tool response instructs the agent to pass `approve_url` verbatim to the owner and wait via `access_status`.
+4. **Review on the approve page:** an authenticated user opens `/approve/<request_id>` rendered by the gateway itself:
+   - displays each `(permission, target)` pair, lifetime/refresh label, and a `private` pill for `github:read`;
+   - checks the signed-in user's subject and groups against the approval policy of every pair;
+   - marks any disallowed pair as `not allowed` without revealing who could approve it, and disables both **Approve** and **Decline** when any row is disallowed (enforced server-side as well).
+   - **Approve** and **Decline** are `POST` requests protected by `Origin` verification and single-use session-bound CSRF tokens.
+5. **Redirect to the OIDC provider via PAR:** clicking **Approve** creates a Pushed Authorization Request (RFC 9126) carrying:
+   - confidential client `gateway-<instance>` and `resource=<gateway API>`;
+   - only the requested gateway permission classes as `scope`;
+   - `prompt=consent` and `max_age=0` (requiring fresh passkey authentication and explicit consent on every approval);
+   - PKCE (`S256`) and a single-use 256-bit `state` tied to the request and the acting UI user.
+
+   The browser is redirected to the provider's authorize endpoint with the returned `request_uri`. The OAuth device flow is not used.
+6. **Callback and verification:** the provider redirects back to `https://<ui-host>/callback` with `code` and `state`. The gateway:
+   - consumes the single-use `state`;
+   - exchanges `code` using the client secret and server-side PKCE verifier;
+   - introspects the resulting access token and verifies `active`, `client_id`, exact single `aud`, exact `scope` set, unexpired `exp`, and `sub` matching the UI user who clicked **Approve**;
+   - re-checks per-pair authorization using that user's subject and verified UI-login groups;
+   - creates the grant(s) in memory, splitting mixed per-credential defaults into separate grants when needed.
+7. **Polling for the outcome:** agents learn the outcome via `access_status(session_key, request, wait_seconds)` (long-polling up to 900 s, capped per session so one session cannot starve others) or `gw-connect wait <request>` (exiting 0 on approval and 3 on decline or expiry).
+8. **Expiry:** unapproved requests expire after 15 minutes and are never renewed automatically.
+
+### 5.3 Lifetime and refresh
+
+- **Default access lifetime:** 12 hours (configurable via `lifetimes.access`), bounded by the OIDC access token expiry.
+- **Refreshable grants (`gateway:refresh`, default on):** within the refresh window (default 24 hours after access expiry; provider refresh token 36 hours), the agent may call `refresh_access` to renew the grant for another access period. Refreshing repeats with no absolute cap until revoked or the session ends.
+- **Multi-day leases (`3d`, `7d`):** the gateway schedules background renewal a bounded fraction ahead of each access-token expiry until the lease ends.
+- **Resilience:** refresh uses single-flight per grant, detaches upstream token rotation from caller cancellation, and persists rotated refresh tokens before introspection. Transient transport or 5xx failures retry with exponential backoff while keeping access closed until verification succeeds; only authoritative rejection (`invalid_grant`, inactive token, or subject mismatch) terminates a grant.
+- **Introspection on use:** every authorization check introspects the access token (with a short TTL cache, failing closed on error) and revalidates session, grant membership, liveness, token generation, and expiry under lock before returning authorization.
+
+### 5.4 Revocation
+
+- **At the OIDC provider:** revoking the authorized application deactivates refresh tokens and invalidates access tokens so introspection fails immediately.
+- **In the owner UI:** revoking a single grant, a session, or all sessions drops the associated tokens and cancels live work. "Revoke all" also cancels pending requests and in-flight callbacks.
+- **By the agent:** `release_access` immediately ends all grants and pending requests for its session.
+- **Automatic:** grants end at lease end, unused refresh-window expiry, or session idle expiry.
+- **Live connections:** grants and sessions carry cancellation contexts covering open SSH channels, git transfers, and pollers; long-lived connections are re-introspected periodically (e.g., every 60 s).
+
+### 5.5 OIDC provider configuration
+
+When using Pocket ID (or an equivalent OIDC provider supporting RFC 9126 PAR, RFC 8707 resource indicators, and RFC 7662 introspection):
+- **API resource (`gateway`):** identifier such as `https://gateway.example.internal`, registering the permission classes from §5.1 as user-delegated permissions, with client-subject permissions disabled and CIMD clients disabled.
+- **Approval client (`gateway-<instance>`):** confidential client, redirect URI `https://<ui-host>/callback`, PKCE required, PAR required (`requiresPushedAuthorizationRequests=true`), `RequiresReauthentication=true`, `SkipConsent=false`, restricted to the group of allowed approvers, access token 12 h, refresh token 36 h.
+- **UI login client (`gateway-<instance>-ui`):** public client with PKCE, redirect URI `https://<ui-host>/login/callback`, restricted to the group of owners and approvers, emitting the `groups` claim for the `groups` scope.
+- **Approver accounts:** non-admin accounts with passkey authentication (emailed one-time-code login disabled). Block `/api/device-login/*` at the reverse proxy if unused.
+
+## 6. GitHub (planned)
+
+### 6.1 Credentials
+
+The credential service holds a GitHub access token (for typed REST tools) and a GitHub SSH key (for git transport). Because GitHub grants those credentials full account rights, the gateway's own policy checks are the enforcement boundary.
+
+### 6.2 Git transport
+
+- The agent harness configures `GIT_CONFIG_*` to rewrite GitHub remotes to the gateway and sets `GIT_SSH_COMMAND` to invoke `gw-connect ssh`.
+- The gateway's SSH-in-TLS server accepts only validated `git-upload-pack '<owner>/<repo>.git'` and `git-receive-pack '…'`, running git without a shell.
+- Public repositories without a grant are fetched anonymously into a separate anonymous store (never from an authenticated mirror). Private repositories require `github:read`; pushes require `github:write`.
+- Repositories resolve to GitHub's numeric repository ID at request time; grants, per-repo policies, mirrors, and PR ownership are keyed by ID, and renamed or mis-cased spellings are rejected.
+
+### 6.3 Push policy
+
+- Allowed refs: only `refs/heads/agent/<session>/…`, no tags, notes, or deletes; new branches must descend from the default branch; updates must fast-forward; optional `.github/` denial and per-repo `protected_paths`.
+- Mirror config is read-only and owned by the image (`receive.denyDeletes`, `receive.denyNonFastForwards`, `receive.advertisePushOptions=false`, `transfer.fsckObjects`, `receive.maxInputSize`, fixed `core.hooksPath`).
+- Child git processes receive a fixed environment with no credential helpers and no `file://` or `ext::` transports.
+- Pushes execute one ref at a time with explicit refspecs (never `+`) and expected old OIDs, serialized per repo and reconciled against GitHub if an outcome is ambiguous.
+
+### 6.4 Controlled use of keys and tokens
+
+No general-purpose SSH agent is exposed. The credential service issues short-lived, single-use operation tokens bound to `(session, repo, direction, ref-updates)`, dials GitHub with pinned host keys using the in-memory SSH key, and checks ref updates against the recorded operation. The GitHub REST token is reachable only through typed tools with no generic API pass-through.
+
+### 6.5 Typed tools
+
+| Tool | Permission | Notes |
+|---|---|---|
+| `pr_create` | `github:pr` | Head must be the session's branch; base must be on the repo's `allowed_bases` |
+| `pr_edit`, `pr_comment`, `pr_review_reply` | `github:pr` | Only PRs created by the session; head and base revalidated |
+| `issue_view`, `pr_view`, `ci_runs`, `ci_log` | `github:read` | Read items include author and `author_association`; gateway-created items are labeled with their session |
+| `issue_comment` | `github:comment` | Verifies target is an issue, not a PR |
+| `issue_create`, `issue_set_state` | `github:issue` | Minimal endpoint-specific payloads |
+| `pr_merge(number, method, expected_head_sha)` | `github:merge` | Within granted target; `expected_head_sha` guards against races |
+| `ci_rerun` | `github:ci-rerun` | Never re-runs `workflow_dispatch`, `schedule`, `release`, or tag runs |
+| `fork_create` | `github:write` | Creates a fork for upstream PRs |
+
+All path segments are escaped with `url.PathEscape`; read tools do not follow redirects and drop cross-references outside the grant; `ci_log` fetches server-side without forwarding credentials to redirect targets and bounds compressed/expanded sizes.
+
+## 6a. Tokenized secrets (API keys)
+
+Operators register API secrets in the SOPS config. Agents receive ephemeral tokens (`gwt_…`, 256 random bits, stored hashed) bound to `(session, grant, secret, destination)` and send requests through an explicit reverse-proxy URL (no TLS interception):
+
+```
+EXAMPLE_API_BASE_URL=https://gateway.internal/fwd/https/api.example.com/v1
+EXAMPLE_API_KEY=gwt_…
+```
+
+### Registered secrets and per-credential policy
+
+| Field | Meaning |
+|---|---|
+| `destinations` | Exact `https://host[:port]` origins allowed for the secret. Explicitly configured private origins may carry a pinned `upstream_ca` (for example an internal Kubernetes API `https://k8s.example.internal:6443`). |
+| `inject` | Single injection point: header + format (e.g. `Authorization: Bearer {}`) or query parameter. Never body, path, or host. |
+| `paths` | Optional method and path allowlist or denylist. |
+| `approval` | `none` (immediate grant, still logged and revocable), or a list of OIDC subjects and/or `group:<name>` entries. Defaults to owners only. Applies to any permission class as well. |
+| `lifetime`, `refresh` | Per-credential defaults overriding the instance defaults. |
+| `upgrade` | Optional flag permitting HTTP `Upgrade` connections (WebSocket/SPDY). |
+| `profile` | Optional `inference` profile adding OpenAI-compatible path allowlists, model allowlists, output-token caps, `store: false`, and usage budgets at `/p/<name>/v1`. |
+
+Per-request checks (performed in the separate forwarder process):
+1. Destination must exactly match the token's approved origin; mismatches are refused and alerted.
+2. Token must appear only at the declared `inject` position (refused if echoed elsewhere); other credential headers are stripped.
+3. HTTPS only, redirects never followed with secrets, and non-explicit destinations must resolve to public IP addresses (blocking loopback, RFC 1918, link-local, and overlay addresses).
+4. Best-effort response redaction if raw or base64 secret bytes appear in a response.
+5. Per-token rate limits and audit logging (no request/response bodies).
+
+GitHub tokens are not eligible for generic tokenization and stay behind typed tools (§6.5).
+
+## 7. Commit signing (planned)
+
+- Agents configure `gpg.format=ssh`, `gpg.ssh.program=gw-sign` (a mode of `gw-connect`), and `commit.gpgSign=true`.
+- Signing is an independent capability (`sign:commit`) backed by a dedicated Ed25519 signing key.
+- Before signing, the gateway verifies namespace `git`, valid commit payload (no tags), and exact configured author/committer identity.
+- Audit logs record the SHA-256 of the exact signed payload bytes and signature alongside the commit ID, session, and grant.
+
+## 8. SSH to boxes (planned)
+
+- Agents connect via `ProxyCommand gw-connect ssh/<box>`.
+- The gateway checks `ssh:<box>:<account>` (or `:exec` / `:sftp`), terminates SSH inside the TLS tunnel, and dials the target box using a per-box key from the credential service with `mlkem768x25519-sha256` and pinned host keys.
+- Only `exec` (one command per call, command line logged) and `sftp` are permitted; interactive shells, PTYs, port/agent/X11 forwarding, and arbitrary environment variables are refused.
+- Target boxes restrict `AuthorizedKeysFile` to a root-owned path outside the account's home, disable password login, accept SSH only from the gateway, and kill session processes on session end.
+
+## 9. CI (not enforced)
+
+The gateway does not inspect repository CI configuration. A `github:write` grant allows an agent's pushed branch to trigger repository CI workflows. Operators should keep `GITHUB_TOKEN` read-only, isolate self-hosted runners from agent branches, avoid cloud OIDC trust on agent refs, and prevent workflows from approving PRs.
+
+## 10. Host and container hardening
+
+- **At rest:** configuration and secrets live in a SOPS-encrypted YAML file (§12a). Instance age keys can be sealed to the host TPM via `systemd-creds` and loaded with `LoadCredentialEncrypted=` into the credential service only, never via environment variables.
+- **In memory:** `MemorySwapMax=0`, `LimitCORE=0`, `PR_SET_DUMPABLE=0`, and hibernation disabled.
+- **Containers:** unprivileged user namespaces, `DropCapability=all`, `NoNewPrivileges`, read-only root filesystem, seccomp, dedicated egress-allowlisted network, and listeners bound only to private/overlay addresses.
+- **Single instance:** run on a host separate from agent workloads.
+
+## 10a. Documentation served to agents
+
+Static documentation is embedded in the binary and exposed via MCP server instructions, the `docs(topic)` tool, and `gateway://docs/<topic>` resources (`index`, `setup`, `tools`, `permissions`, `flow`, `errors`, `limits`). It is readable over TLS without a grant and never mentions other sessions or the owner UI.
+
+## 10b. Owner and approver web UI
+
+A separate HTTPS listener (TLS 1.3 + `X25519MLKEM768`, external TLS certificate reloaded on SIGHUP and file changes, reachable only from operator devices).
+
+- **Authentication:** every page and `POST` action (except `/login`, `/login/callback`, and `/callback`) requires an OIDC login session (`gateway-<instance>-ui`, PKCE `S256`, `state`, `nonce`, scopes `openid groups`).
+  - Pending login state (`state`, PKCE verifier, `nonce`, `redirect_uri`, `next`, expiry) is stored in an AES-256-GCM sealed `__Host-` cookie, so unauthenticated `POST /login` requests cannot fill a server-side table and `/login/callback` is cryptographically bound to the initiating browser.
+  - Session cookies use `__Host-`, `Secure`, `HttpOnly`, and `SameSite=Lax`.
+  - Three authorization layers: provider group restriction, gateway role check (`ui.owners` → owner; any credential/permission policy → approver; all others → 403), and network ACL.
+- **Locked state:** present only when the SOPS config has an interactive unlock key (a passphrase `age-plugin-sym` recipient or UI-supplied age key). While locked, only owners may sign in and only the unlock form is served; when no interactive key is configured, `/unlock` is not registered and startup fails if decryption fails.
+- **Unlocked views:**
+  - **Sessions (`/`):** owner-only tree of live sessions, grants, pairs, and revoke buttons (per grant, per session, revoke all), plus non-secret inventory. Pending requests are never listed.
+  - **Log (`/log`):** owner-only rolling tail of gateway audit events (excluding MCP SDK lifecycle logs and filtering out pending-request details while keeping full off-host audit logs).
+  - **Approve (`/approve/<id>`):** accessible to owners and approvers; renders exact pairs and enforces per-pair authorization on both **Approve** and **Decline**.
+- **Security controls:** embedded CSS only (no external fonts, no JavaScript), strict CSP (`default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`), `Referrer-Policy: same-origin`, `Cache-Control: no-store`, exact `Origin` checks, single-use session-bound CSRF tokens, and `html/template` escaping on all agent-supplied text. See [ui-mockup.html](ui-mockup.html) and [ui-login-mockup.html](ui-login-mockup.html).
+
+## 11. Logging
+
+Every session, request, approval, refresh, revocation, operation, upstream call, signature, and SSH session is logged as structured JSON without secrets. Logs should be shipped off the gateway host.
+
+## 12. Implementation
+
+- Written in Go using the standard library, `golang.org/x/crypto`, `golang.org/x/sys`, `go.yaml.in/yaml/v3`, `github.com/getsops/sops/v3`, `github.com/rot256/age-plugin-sym`, and the official MCP Go SDK (`github.com/modelcontextprotocol/go-sdk`).
+- CI runs `gofmt`, `go vet`, `govulncheck`, race-enabled tests, and neutral-naming checks with SHA-pinned GitHub Actions and Dependabot.
+
+## 12a. Configuration: SOPS-encrypted YAML
+
+All configuration and credentials for an instance live in a single SOPS-encrypted YAML file (`gateway.sops.yaml`), decrypted in memory by the gateway.
+
+- **Key policy:** the gateway enforces no fixed key-group count, threshold, or encryption coverage rule beyond whatever the SOPS file declares (optional CLI minimums remain available via `-min-key-groups` and `-min-shamir-threshold`).
+- **Recipient and backend allowlist:** before decrypting, the gateway inspects the parsed SOPS metadata and refuses any key type or recipient not explicitly permitted by CLI flags (`-allowed-key-types`, `-allowed-recipients`), so unexpected KMS or key services are never contacted.
+- **Key groups and thresholds:** standard SOPS key groups (`shamir_threshold`) support arbitrary AND/OR policies across file-based age keys (such as TPM-sealed credentials and container volume keys), KMS/Vault backends, UI-pasted age keys, and passphrase keys.
+- **Passphrase key (`age-plugin-sym`):** uses [age-plugin-sym](https://github.com/rot256/age-plugin-sym), a symmetric age recipient (Argon2i + ChaCha20-Poly1305 with a fresh 32-byte salt per stanza). The gateway constructs the `age.Identity` in-process via `sym.NewIdentity(sym.NewPassphrase(...))`, wipes passphrase buffers after use, never executes the plugin binary, and accepts passphrases of any length (including empty).
+- **In-process identities and environment hygiene:** all age identities are passed directly through SOPS's age key source API as parsed `age.Identity` values—never via `SOPS_AGE_KEY`—and `SOPS_*`, `HOME`, and `XDG_CONFIG_HOME` are cleared before decryption so child processes or fallback paths cannot leak or substitute identities.
+- **Strict loading:** unknown YAML keys, duplicate keys, case-equivalent duplicate `github.repos` entries, and invalid values fail startup.
+
+Example decrypted configuration:
+
+```yaml
+instance: main
+listen:
+  addr: 10.0.0.10:8443
+  cert: /etc/gateway/tls/gateway.crt
+  key: /etc/gateway/tls/gateway.key
+status_page:
+  addr: 10.0.0.10:8444
+  cert: /etc/gateway/certs/ui.example.internal.crt
+  key: /etc/gateway/certs/ui.example.internal.key
+  base_url: https://ui.example.internal
+  ui_client_id: gateway-main-ui
+
+ui:
+  owners: [alice]
+
+pocketid:
+  issuer: https://idp.example.com
+  api: https://gateway.example.internal
+  client_id: gateway-main
+  client_secret: !secret oidc_client_secret
+  approver_sub: alice
+
+lifetimes:
+  access: 12h
+  refresh_window: 24h
+  session_idle: 60m
+
+github:
+  token: !secret github_token
+  ssh_key: !secret github_ssh_key
+  host_keys: ["ssh-ed25519 AAAAC3...", "ecdsa-sha2-nistp256 ..."]
+  identity: { name: Alice Example, email: alice@example.com }
+  repos:
+    acme/infra:
+      protected_paths: [deploy/gateway/, .sops.yaml, secrets/]
+      allowed_bases: [main]
+  push: { force_own_prefix: false, deny_github_dir: true }
+
+signing:
+  key: !secret signing_key
+
+boxes:
+  box1:
+    host: box1.example.internal:22
+    host_key: "ssh-ed25519 AAAA..."
+    accounts:
+      agent: { key: !secret box1_agent_key }
+
+secrets:
+  example-api:
+    value: !secret example_api_key
+    destinations: [https://api.example.com]
+    inject: { header: Authorization, format: "Bearer {}" }
+    approval: [alice, bob]
+  internal-k8s:
+    value: !secret k8s_token
+    destinations: [https://k8s.example.internal:6443]
+    upstream_ca: !secret k8s_ca
+    inject: { header: Authorization, format: "Bearer {}" }
+    approval: none
+    upgrade: true
+
+limits:
+  mirror_disk: 50GiB
+```
+
+## 13. Accepted risks
+
+- The session key lives in the agent's context and transcript; separating agents therefore depends on the agent host isolating workspaces and transcripts.
+- GitHub sees the configured account's full rights, so there is no GitHub-side backstop for repository limits, ref policy, or workflow-file rules.
+- Repository CI behaviour is not enforced by the gateway (§9).
+- Commit signing (`sign:commit`) is independent of repository access; signed commits can be pushed anywhere, and attribution rests on the gateway's audit log.
+- A grant with `gateway:refresh` (the default) can be refreshed indefinitely without re-approval; only revocation or the session's end stops it.
+- The OIDC provider's consent screen shows permission classes; exact repositories, branches, and PRs are shown only on the gateway's approve page.
+
+## 14. Open decisions
+
+- Hardware-backed commit-signing and SSH keys (e.g., on a hardware security key instead of in credential-service memory).
+- Allowing force-push within a session's own branch prefix.
+- Default policy for `.github/` modifications in the push hook.

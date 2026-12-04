@@ -1,0 +1,31 @@
+<!doctype html><html><body>
+<style>
+  .lg { --bg:#f7f6f5; --fg:#1f1e1d; --muted:#6f6c69; --line:#e6e3df;
+        font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--fg);
+        background:var(--bg); border:1px solid var(--line); border-radius:12px; overflow:hidden;
+        display:flex; height:620px; }
+  .lg * { box-sizing:border-box; }
+  .lg-left { flex:0 0 46%; max-width:560px; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:48px; text-align:center; }
+  .lg-logo { width:52px; height:52px; border-radius:13px; background:var(--fg); display:grid; place-items:center; }
+  .lg-logo i { width:18px; height:18px; border-radius:5px; background:var(--bg); display:block; }
+  .lg h1 { font-size:26px; font-weight:600; letter-spacing:-.02em; margin:22px 0 28px; }
+  .lg-btn { font:inherit; font-weight:500; font-size:14px; width:100%; max-width:300px; padding:11px 16px; border-radius:9px; border:1px solid var(--fg); background:var(--fg); color:#fff; cursor:pointer; }
+  .lg-right { flex:1; margin:18px 18px 18px 0; border-radius:32px; overflow:hidden; position:relative; }
+  .lg-right img { width:100%; height:100%; object-fit:cover; display:block; }
+  .lg-credit { position:absolute; left:18px; bottom:14px; font-size:11.5px; color:rgba(255,255,255,.85); text-shadow:0 1px 2px rgba(0,0,0,.6); }
+  @media (max-width:700px) {
+    .lg { display:block; position:relative; }
+    .lg-right { position:absolute; inset:0; margin:0; border-radius:0; }
+    .lg-left { position:relative; z-index:1; max-width:none; height:100%; padding:24px; }
+    .lg-card { background:rgba(247,246,245,.94); border-radius:16px; padding:36px 24px; width:100%; max-width:380px; }
+  }
+</style>
+<div class="lg">
+  <div class="lg-left"><div class="lg-card" style="display:flex;flex-direction:column;align-items:center;width:100%">
+    <div class="lg-logo"><i></i></div>
+    <h1>Gateway</h1>
+    <button class="lg-btn">Sign in with Pocket ID</button>
+  </div></div>
+  <div class="lg-right"><img src="../internal/statuspage/bastion-bg.jpg" alt=""><span class="lg-credit">Peter van de Velde, Coastal Fortress with Stormy Sea</span></div>
+</div>
+</body></html>
