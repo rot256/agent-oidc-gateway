@@ -1,0 +1,363 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/pem"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"filippo.io/age"
+	"filippo.io/age/armor"
+	"github.com/getsops/sops/v3"
+	"github.com/getsops/sops/v3/aes"
+	sopsage "github.com/getsops/sops/v3/age"
+	sopsconfig "github.com/getsops/sops/v3/config"
+	"github.com/getsops/sops/v3/keyservice"
+	sopsyaml "github.com/getsops/sops/v3/stores/yaml"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/crypto/chacha20poly1305"
+	"golang.org/x/crypto/ssh"
+
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+)
+
+type testSymRecipient struct{ passphrase string }
+
+func (r testSymRecipient) Wrap(fileKey []byte) ([]*age.Stanza, error) {
+	key := sha256.Sum256([]byte("gw-test-sym:" + r.passphrase))
+	aead, err := chacha20poly1305.New(key[:])
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, aead.NonceSize())
+	return []*age.Stanza{{Type: "sym-test", Body: aead.Seal(nil, nonce, fileKey, nil)}}, nil
+}
+
+type testSymIdentity struct{ passphrase string }
+
+func (i testSymIdentity) Unwrap(stanzas []*age.Stanza) ([]byte, error) {
+	key := sha256.Sum256([]byte("gw-test-sym:" + i.passphrase))
+	aead, err := chacha20poly1305.New(key[:])
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, aead.NonceSize())
+	for _, s := range stanzas {
+		if s.Type != "sym-test" {
+			continue
+		}
+		plain, err := aead.Open(nil, nonce, s.Body, nil)
+		if err != nil {
+			return nil, age.ErrIncorrectIdentity
+		}
+		return plain, nil
+	}
+	return nil, age.ErrIncorrectIdentity
+}
+
+type testSymEncryptKS struct {
+	keyservice.Server
+	symPass map[string]string
+}
+
+func (s *testSymEncryptKS) Encrypt(ctx context.Context, req *keyservice.EncryptRequest) (*keyservice.EncryptResponse, error) {
+	if ak, ok := req.Key.KeyType.(*keyservice.Key_AgeKey); ok {
+		if pass, found := s.symPass[ak.AgeKey.Recipient]; found {
+			var buf bytes.Buffer
+			aw := armor.NewWriter(&buf)
+			w, err := age.Encrypt(aw, testSymRecipient{passphrase: pass})
+			if err != nil {
+				return nil, err
+			}
+			_, _ = w.Write(req.Plaintext)
+			_ = w.Close()
+			_ = aw.Close()
+			return &keyservice.EncryptResponse{Ciphertext: buf.Bytes()}, nil
+		}
+	}
+	return s.Server.Encrypt(ctx, req)
+}
+
+func makeGatewayFixture(t *testing.T, groups [][]string, threshold int, symPass map[string]string) (encYAML []byte, caPEM []byte) {
+	t.Helper()
+	dir := t.TempDir()
+
+	ca, err := tlsutil.GeneratePrivateCA(tlsutil.CAOptions{
+		CommonName:          "test-gateway-ca",
+		PermittedDNSDomains: []string{"internal"},
+		Validity:            24 * time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentCert, agentKey, err := ca.IssueLeafCert(tlsutil.LeafOptions{
+		DNSNames: []string{"gateway.internal"},
+		Validity: 24 * time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	statusCert, statusKey, err := ca.IssueLeafCert(tlsutil.LeafOptions{
+		DNSNames: []string{"status.internal"},
+		Validity: 24 * time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	agentCertPath := filepath.Join(dir, "agent.pem")
+	agentKeyPath := filepath.Join(dir, "agent-key.pem")
+	statusCertPath := filepath.Join(dir, "status.pem")
+	statusKeyPath := filepath.Join(dir, "status-key.pem")
+	for _, f := range []struct {
+		p string
+		b []byte
+	}{
+		{agentCertPath, agentCert},
+		{agentKeyPath, agentKey},
+		{statusCertPath, statusCert},
+		{statusKeyPath, statusKey},
+	} {
+		if err := os.WriteFile(f.p, f.b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshBlock, err := ssh.MarshalPrivateKey(priv, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshIndent := strings.ReplaceAll(strings.TrimRight(string(pem.EncodeToMemory(sshBlock)), "\n"), "\n", "\n    ")
+
+	plainYAML := []byte(fmt.Sprintf(`instance: finbox
+listen:
+  addr: 127.0.0.1:0
+  cert: %s
+  key: %s
+status_page:
+  addr: 127.0.0.1:0
+  cert: %s
+  key: %s
+  base_url: https://status.internal
+  ui_client_id: gateway-finbox-ui
+pocketid:
+  issuer: https://auth.hall-andersen.dk
+  api: https://gateway.hall-andersen.dk
+  client_id: gateway-finbox
+  client_secret: test-client-secret
+  approver_sub: approver-1
+lifetimes:
+  access: 12h
+  refresh_window: 24h
+  session_idle: 60m
+github:
+  token: ghp_test
+  ssh_key: |
+    %s
+  host_keys: ["ssh-ed25519 AAAA"]
+  identity: { name: Owner, email: owner@example.com }
+  push: { force_own_prefix: false, deny_github_dir: true }
+signing:
+  key: |
+    %s
+limits:
+  mirror_disk: 50GiB
+`, agentCertPath, agentKeyPath, statusCertPath, statusKeyPath, sshIndent, sshIndent))
+
+	store := sopsyaml.NewStore(&sopsconfig.YAMLStoreConfig{})
+	branches, err := store.LoadPlainFile(plainYAML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyGroups := make([]sops.KeyGroup, 0, len(groups))
+	for _, g := range groups {
+		var kg sops.KeyGroup
+		for _, rec := range g {
+			if _, ok := symPass[rec]; ok {
+				kg = append(kg, &sopsage.MasterKey{Recipient: rec})
+				continue
+			}
+			mk, err := sopsage.MasterKeyFromRecipient(rec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			kg = append(kg, mk)
+		}
+		keyGroups = append(keyGroups, kg)
+	}
+	tree := sops.Tree{
+		Branches: branches,
+		Metadata: sops.Metadata{
+			KeyGroups:       keyGroups,
+			ShamirThreshold: threshold,
+			EncryptedRegex:  "^(client_secret|token|ssh_key)$",
+			LastModified:    time.Now().UTC(),
+			Version:         "3.13.3",
+		},
+	}
+	ks := keyservice.NewCustomLocalClient(&testSymEncryptKS{symPass: symPass})
+	dk, errs := tree.GenerateDataKeyWithKeyServices([]keyservice.KeyServiceClient{ks})
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	cipher := aes.NewCipher()
+	mac, err := tree.Encrypt(dk, cipher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree.Metadata.MessageAuthenticationCode, err = cipher.Encrypt(mac, dk, tree.Metadata.LastModified.Format(time.RFC3339))
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc, err := store.EmitEncryptedFile(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return enc, ca.CertPEM
+}
+
+func newAgentHTTPClient(t *testing.T, caPEM []byte) *http.Client {
+	t.Helper()
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEM) {
+		t.Fatal("failed to parse CA PEM")
+	}
+	tlsCfg := tlsutil.GatewayClientConfig("gateway.internal", pool)
+	return &http.Client{
+		Transport: &http.Transport{TLSClientConfig: tlsCfg},
+		Timeout:   5 * time.Second,
+	}
+}
+
+func TestGatewayStartup_UnlockedEndToEnd(t *testing.T) {
+	ageID, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(t.TempDir(), "instance.age")
+	if err := os.WriteFile(keyPath, []byte(ageID.String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	encYAML, caPEM := makeGatewayFixture(t, [][]string{{ageID.Recipient().String()}}, 0, nil)
+
+	gw, err := startGateway(gatewayOptions{
+		rawYAML:           encYAML,
+		allowedTypes:      []string{"age"},
+		allowedRecipients: []string{ageID.Recipient().String()},
+		ageKeyFiles:       []string{keyPath},
+		log:               auditlog.New(&bytes.Buffer{}, 50),
+	})
+	if err != nil {
+		t.Fatalf("startGateway unlocked failed: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		gw.shutdown(ctx)
+	}()
+
+	if gw.svc.IsLocked() {
+		t.Fatalf("expected gateway to start unlocked")
+	}
+	if gw.svc.HasUnlock() {
+		t.Fatalf("expected HasUnlock() == false when no interactive unlock key is configured")
+	}
+
+	// Real MCP call over TLS to /mcp must succeed without panicking on nil svc!
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client := mcp.NewClient(&mcp.Implementation{Name: "e2e-agent", Version: "1.0.0"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:             "https://" + gw.agentAddr + "/mcp",
+		HTTPClient:           newAgentHTTPClient(t, caPEM),
+		DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("MCP Connect failed: %v", err)
+	}
+	defer session.Close()
+
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "capabilities", Arguments: map[string]any{}})
+	if err != nil || res.IsError {
+		t.Fatalf("capabilities over TLS failed: err=%v res=%+v", err, res)
+	}
+}
+
+func TestGatewayStartup_LockedThenUnlockEndToEnd(t *testing.T) {
+	const symRecip = "age1sym1gatewaye2etestrecipient0000000000000000000000000"
+	const passphrase = "gateway-unlock-passphrase"
+
+	encYAML, caPEM := makeGatewayFixture(t, [][]string{{symRecip}}, 0, map[string]string{symRecip: passphrase})
+
+	gw, err := startGateway(gatewayOptions{
+		rawYAML:           encYAML,
+		allowedTypes:      []string{"age"},
+		allowedRecipients: []string{symRecip},
+		symFactory: config.SymIdentityFunc(func(p string) (age.Identity, error) {
+			return testSymIdentity{passphrase: p}, nil
+		}),
+		log: auditlog.New(&bytes.Buffer{}, 50),
+	})
+	if err != nil {
+		t.Fatalf("startGateway locked failed: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		gw.shutdown(ctx)
+	}()
+
+	if !gw.svc.IsLocked() || !gw.svc.HasUnlock() {
+		t.Fatalf("expected locked=true hasUnlock=true, got locked=%v hasUnlock=%v", gw.svc.IsLocked(), gw.svc.HasUnlock())
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	httpClient := newAgentHTTPClient(t, caPEM)
+	defer httpClient.CloseIdleConnections()
+	client := mcp.NewClient(&mcp.Implementation{Name: "e2e-agent", Version: "1.0.0"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:             "https://" + gw.agentAddr + "/mcp",
+		HTTPClient:           httpClient,
+		DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("MCP Connect while locked failed: %v", err)
+	}
+	defer session.Close()
+
+	// While locked, /mcp is bound and returns the fixed "locked" error!
+	lockedRes, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "capabilities", Arguments: map[string]any{}})
+	if err != nil {
+		t.Fatalf("capabilities while locked transport error: %v", err)
+	}
+	if !lockedRes.IsError || lockedRes.Content[0].(*mcp.TextContent).Text != "locked" {
+		t.Fatalf("expected fixed 'locked' error while locked, got res=%+v", lockedRes)
+	}
+
+	// Unlock with passphrase -> same /mcp listener immediately becomes ready!
+	if err := gw.svc.Unlock(ctx, config.UnlockInput{Passphrase: passphrase}); err != nil {
+		t.Fatalf("Unlock failed: %v", err)
+	}
+	readyRes, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "capabilities", Arguments: map[string]any{}})
+	if err != nil || readyRes.IsError {
+		t.Fatalf("capabilities after unlock failed: err=%v res=%+v", err, readyRes)
+	}
+}
