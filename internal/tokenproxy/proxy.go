@@ -3,6 +3,7 @@ package tokenproxy
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"io"
@@ -24,8 +25,9 @@ const (
 	forwardPrefix = "/fwd/https/"
 	tokenPrefix   = "gwt_"
 	// tokenLength is len("gwt_") + 43 base64url chars (256 random bits).
-	tokenLength  = 4 + 43
-	preScanLimit = 32 << 10
+	tokenLength            = 4 + 43
+	preScanLimit           = 32 << 10
+	defaultRecheckInterval = 60 * time.Second
 )
 
 // TokenAuthorizer is the credential-service subset needed by the token proxy.
@@ -44,17 +46,38 @@ func WithResolver(r IPResolver) Option {
 	}
 }
 
+// WithClock overrides the clock used for upgrade grant expiry tracking and duration logging.
+func WithClock(now func() time.Time) Option {
+	return func(h *Handler) {
+		if now != nil {
+			h.now = now
+		}
+	}
+}
+
+// WithRecheckInterval overrides the periodic grant re-check interval for live upgraded connections.
+func WithRecheckInterval(d time.Duration) Option {
+	return func(h *Handler) {
+		if d > 0 {
+			h.recheckInterval = d
+		}
+	}
+}
+
 type transportKey struct {
 	hasCA  bool
 	caHash [32]byte
+	http1  bool
 }
 
 // Handler serves the explicit reverse-proxy endpoint /fwd/https/<host[:port]>/<path>
 // for tokenized API secrets (§6a).
 type Handler struct {
-	auth     TokenAuthorizer
-	log      *auditlog.Logger
-	resolver IPResolver
+	auth            TokenAuthorizer
+	log             *auditlog.Logger
+	resolver        IPResolver
+	now             func() time.Time
+	recheckInterval time.Duration
 
 	mu         sync.Mutex
 	transports map[transportKey]*http.Transport
@@ -63,10 +86,12 @@ type Handler struct {
 // NewHandler constructs a tokenized-secret forwarding handler backed by auth.
 func NewHandler(auth TokenAuthorizer, log *auditlog.Logger, opts ...Option) *Handler {
 	h := &Handler{
-		auth:       auth,
-		log:        log,
-		resolver:   net.DefaultResolver,
-		transports: make(map[transportKey]*http.Transport),
+		auth:            auth,
+		log:             log,
+		resolver:        net.DefaultResolver,
+		now:             time.Now,
+		recheckInterval: defaultRecheckInterval,
+		transports:      make(map[transportKey]*http.Transport),
 	}
 	for _, opt := range opts {
 		opt(h)
@@ -263,6 +288,72 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		outBody = scanner
 	}
 
+	isUpgrade := hasConnectionUpgrade(r.Header)
+	var reqUpgradeProtos []string
+	if isUpgrade {
+		var validUpgrade bool
+		reqUpgradeProtos, validUpgrade = parseUpgradeHeader(r.Header)
+		if !authRes.Upgrade {
+			h.logWarn("token_proxy_denied",
+				"reason", "upgrade_not_allowed",
+				"session", authRes.SessionID,
+				"grant", authRes.GrantID,
+				"secret_name", authRes.SecretName,
+				"destination", destOrigin,
+				"method", r.Method,
+				"path", upstreamPath,
+				"protocol", strings.Join(reqUpgradeProtos, ", "),
+				"status", http.StatusForbidden,
+			)
+			http.Error(w, "upgrade not permitted", http.StatusForbidden)
+			return
+		}
+		if !validUpgrade || len(reqUpgradeProtos) == 0 {
+			h.logWarn("token_proxy_denied",
+				"reason", "invalid_upgrade",
+				"session", authRes.SessionID,
+				"grant", authRes.GrantID,
+				"secret_name", authRes.SecretName,
+				"destination", destOrigin,
+				"method", r.Method,
+				"path", upstreamPath,
+				"status", http.StatusBadRequest,
+			)
+			http.Error(w, "invalid upgrade header", http.StatusBadRequest)
+			return
+		}
+		if r.ProtoMajor != 1 {
+			h.logWarn("token_proxy_denied",
+				"reason", "upgrade_requires_http1",
+				"session", authRes.SessionID,
+				"grant", authRes.GrantID,
+				"secret_name", authRes.SecretName,
+				"destination", destOrigin,
+				"method", r.Method,
+				"path", upstreamPath,
+				"protocol", strings.Join(reqUpgradeProtos, ", "),
+				"status", http.StatusHTTPVersionNotSupported,
+			)
+			http.Error(w, "upgrade requires HTTP/1.1", http.StatusHTTPVersionNotSupported)
+			return
+		}
+		if isClosed(authRes.Done) {
+			h.logWarn("token_proxy_denied",
+				"reason", "grant_ended",
+				"session", authRes.SessionID,
+				"grant", authRes.GrantID,
+				"secret_name", authRes.SecretName,
+				"destination", destOrigin,
+				"method", r.Method,
+				"path", upstreamPath,
+				"protocol", strings.Join(reqUpgradeProtos, ", "),
+				"status", http.StatusForbidden,
+			)
+			http.Error(w, "access denied", http.StatusForbidden)
+			return
+		}
+	}
+
 	outURL := &url.URL{
 		Scheme:   "https",
 		Host:     destHost,
@@ -301,8 +392,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if injectedHeaderKey != "" {
 		outReq.Header.Set(injectedHeaderKey, injectedHeaderVal)
 	}
+	if isUpgrade {
+		outReq.Header.Set("Connection", "Upgrade")
+		outReq.Header.Set("Upgrade", strings.Join(reqUpgradeProtos, ", "))
+	}
 
-	tr, err := h.transportForCA(authRes.UpstreamCA)
+	tr, err := h.transportForCA(authRes.UpstreamCA, isUpgrade)
 	if err != nil {
 		h.logWarn("token_proxy_denied",
 			"reason", "invalid_upstream_ca",
@@ -318,8 +413,24 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var stopDoneWatch chan struct{}
+	if authRes.Done != nil {
+		stopDoneWatch = make(chan struct{})
+		go func() {
+			select {
+			case <-authRes.Done:
+				cancelUpstream()
+			case <-stopDoneWatch:
+			case <-upstreamCtx.Done():
+			}
+		}()
+	}
+
 	// RoundTrip never follows redirects; 3xx responses are returned as-is.
 	resp, err := tr.RoundTrip(outReq)
+	if stopDoneWatch != nil {
+		close(stopDoneWatch)
+	}
 	if err != nil {
 		if (scanner != nil && scanner.Found()) || errors.Is(err, errTokenInBody) {
 			h.logWarn("token_proxy_denied",
@@ -347,6 +458,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"status", http.StatusForbidden,
 			)
 			http.Error(w, "destination address is not public", http.StatusForbidden)
+			return
+		}
+		if isClosed(authRes.Done) {
+			h.logWarn("token_proxy_denied",
+				"reason", "grant_ended",
+				"session", authRes.SessionID,
+				"grant", authRes.GrantID,
+				"secret_name", authRes.SecretName,
+				"destination", destOrigin,
+				"method", r.Method,
+				"path", upstreamPath,
+				"status", http.StatusForbidden,
+			)
+			http.Error(w, "access denied", http.StatusForbidden)
 			return
 		}
 		// Never log raw err.Error() since *url.Error includes outReq.URL, which
@@ -378,6 +503,25 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"status", http.StatusForbidden,
 		)
 		http.Error(w, "token not allowed in request body", http.StatusForbidden)
+		return
+	}
+
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		if !isUpgrade {
+			h.logWarn("token_proxy_denied",
+				"reason", "unexpected_upgrade",
+				"session", authRes.SessionID,
+				"grant", authRes.GrantID,
+				"secret_name", authRes.SecretName,
+				"destination", destOrigin,
+				"method", r.Method,
+				"path", upstreamPath,
+				"status", http.StatusBadGateway,
+			)
+			http.Error(w, "unexpected protocol upgrade from upstream", http.StatusBadGateway)
+			return
+		}
+		h.handleUpgradeResponse(w, r, resp, rawToken, destOrigin, upstreamPath, authRes, reqUpgradeProtos)
 		return
 	}
 
@@ -614,14 +758,12 @@ func substituteAndCheckNoLeak(r *http.Request, parsedQuery url.Values, rawToken 
 	return "", "", strings.Join(parts, "&"), ""
 }
 
-func (h *Handler) transportForCA(caPEM string) (*http.Transport, error) {
+func (h *Handler) transportForCA(caPEM string, forceHTTP1 bool) (*http.Transport, error) {
 	trimmed := strings.TrimSpace(caPEM)
-	var key transportKey
+	key := transportKey{http1: forceHTTP1}
 	if trimmed != "" {
-		key = transportKey{
-			hasCA:  true,
-			caHash: sha256.Sum256([]byte(trimmed)),
-		}
+		key.hasCA = true
+		key.caHash = sha256.Sum256([]byte(trimmed))
 	}
 
 	h.mu.Lock()
@@ -646,12 +788,17 @@ func (h *Handler) transportForCA(caPEM string) (*http.Transport, error) {
 	tr := &http.Transport{
 		DialContext:           safeDialContext(dialer, h.resolver, key.hasCA),
 		TLSClientConfig:       tlsCfg,
-		ForceAttemptHTTP2:     true,
+		ForceAttemptHTTP2:     !forceHTTP1,
 		DisableCompression:    true,
 		MaxIdleConns:          64,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
+	}
+	if forceHTTP1 {
+		tlsCfg.NextProtos = []string{"http/1.1"}
+		tr.TLSNextProto = make(map[string]func(string, *tls.Conn) http.RoundTripper)
+		tr.DisableKeepAlives = true
 	}
 	h.transports[key] = tr
 	return tr, nil
