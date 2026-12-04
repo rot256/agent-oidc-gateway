@@ -11,9 +11,8 @@ Phase 1 is implemented:
 - In-memory session, grant, refresh, lease renewal, and revocation service
 - Streamable HTTP MCP server (`capabilities`, `request_access`, `access_status`, `refresh_access`, `release_access`, `docs`) over TLS 1.3 (`X25519MLKEM768`)
 - Owner and approver web UI (OIDC login, unlock, approve/decline, live sessions, revocation, log tail)
-- `gw-connect` transport helper and `gw-gencert` private `.internal` CA/leaf certificate generator
 
-Upstream credential serving (GitHub git worker and typed REST tools, commit signing, box SSH proxying, and tokenized API secret forwarding) is planned for later phases.
+Upstream credential serving (direct SSH server, GitHub git worker and typed REST tools, commit signing, box SSH proxying, and tokenized API secret forwarding) is planned for later phases.
 
 ## Build and run
 
@@ -24,11 +23,7 @@ go build ./...
 go test -race ./...
 ```
 
-Generate a private `.internal` CA and agent-facing leaf certificate:
-
-```sh
-gw-gencert -out-dir ./certs -dns-name gateway.internal
-```
+The agent-facing listener requires an ECDSA certificate and key file (from Tailscale, ACME, or a private CA); see the **TLS certificates** section of [docs/design.md](docs/design.md#tls-certificates) for `openssl` examples and client trust setup.
 
 Run the gateway against a SOPS-encrypted config file:
 

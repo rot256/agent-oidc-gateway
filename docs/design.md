@@ -23,9 +23,9 @@ Out of scope for the gateway: what CI workflows do with code an agent pushes (§
 
 ```
 agent host (sandboxed agents)                  gateway host                                        outside
-  MCP client ─── TLS 1.3 X25519MLKEM768 ──▶  front: MCP server, SSH-in-TLS server  ─┐
-  gw-connect ─── TLS 1.3 X25519MLKEM768 ──▶  (session keys, policy, log)           │
-    (git over SSH, box SSH, gw-sign)          git worker (mirrors, pre-receive)     │──▶ GitHub (SSH key, token)
+  MCP client ─── TLS 1.3 X25519MLKEM768 ──▶  front: MCP server, direct SSH server ─┐
+  ssh / git  ─── SSH mlkem768x25519 ──────▶  (session keys, policy, log)           │
+    (git, box SSH, commit signing)            git worker (mirrors, pre-receive)     │──▶ GitHub (SSH key, token)
                                               credential service (keys in memory) ──┘──▶ SSH hosts (per-host keys)
                                               token forwarder (API secrets)        ────▶ registered API destinations
                                                      │ authorization (PAR + prompt=consent), introspection, refresh
@@ -33,7 +33,7 @@ agent host (sandboxed agents)                  gateway host                     
                                               OIDC provider (e.g. Pocket ID)
 ```
 
-- **Front:** terminates TLS and authenticates session keys. It runs the MCP server, an SSH server inside the TLS tunnel, and the owner/approver web UI, applies policy to requests, and writes audit logs. It does not hold credentials or tokens.
+- **Front:** terminates TLS and direct SSH, and authenticates session keys and SSH user certificates. It runs the MCP server, the direct SSH server (§3a), and the owner/approver web UI, applies policy to requests, and writes audit logs. It does not hold credentials or tokens.
 - **Git worker:** a separate process (or container) with no credentials. It receives agent pushes into mirrors, runs the pre-receive hook, and serves fetches.
 - **Credential service:** a separate process (intended to run as a native systemd unit with `LoadCredentialEncrypted=`, reachable by other gateway components over a Unix socket). It holds in memory only:
   - the GitHub access token and GitHub SSH key;
@@ -43,27 +43,60 @@ agent host (sandboxed agents)                  gateway host                     
 
   It is the authority for grants: it holds all grants, OIDC tokens, and session-key hashes, and re-checks every operation against them itself. The front and git worker only forward requests, so a compromised front or worker can use only what live grants already allow. For pushes, the credential service parses the receive-pack ref-update commands and enforces ref and path policy itself against quarantined objects and upstream refs.
 - **Token forwarder:** a separate process holding registered API secrets and performing secret substitution and forwarding (§6a), so neither the front nor the GitHub credential service holds API keys.
-- **`gw-connect`:** a small Go binary on the agent host using only the standard library. It provides the agent-side transport: TLS 1.3 with X25519MLKEM768 to the gateway, carrying the session key.
 
-Phase 1 implements the approval, session, grant, SOPS unlock, MCP server, owner UI, and transport helper (`gw-connect`, `gw-gencert`) machinery in a single process; process separation and upstream credential serving (GitHub proxy/worker, signing, SSH, tokenized secret forwarding) follow in later phases.
+Phase 1 implements the approval, session, grant, SOPS unlock, MCP server, and owner UI machinery in a single process; process separation, direct SSH (§3a), and upstream credential serving (GitHub proxy/worker, signing, SSH, tokenized secret forwarding) follow in later phases.
 
 ## 3. Transport
 
-- **TLS:** every gateway endpoint requires TLS 1.3 only, with `CurvePreferences` limited to `X25519MLKEM768`. There is no plain-HTTP listener. Certificates are ECDSA; mutual TLS is not used.
-- **Why a helper (`gw-connect`):** standard git and SSH clients on agent hosts may not support hybrid post-quantum key exchange or bearer-authenticated TLS tunneling. All git and SSH traffic from agents passes through `gw-connect`:
-  - installed root-owned in the agent image at a fixed path (`/usr/local/bin/gw-connect`) and invoked by absolute path;
-  - reads the session key from `.gw/session` in the workspace (excluded from git via global git excludes configured by the harness so `git add -A` never commits it);
-  - opens TLS to the pinned gateway host, tunneling via `HTTPS_PROXY` CONNECT when required by the sandbox;
-  - sends `Authorization: Bearer <key>`;
-  - refuses redirects and unexpected hosts.
-- **Certificate verification by agents:**
-  - **`gw-connect`** pins the SHA-256 of the gateway certificate's public key (SPKI) from a root-owned file in the agent image.
-  - **MCP clients and SDKs** verify against a root store. The gateway uses a small private CA (generated with `gw-gencert`) that signs only the agent-facing leaf certificate for a private hostname (for example `gateway.internal`). The CA key is held offline. A CA plus a leaf (with SAN, server-auth EKU, and `IsCA=false`) avoids bare self-signed leaf rejections in strict verifiers.
-  - The private CA carries X.509 **name constraints** limited to `.internal` (`permitted DNS: .internal`), so even if the CA key were compromised it could not sign valid certificates for any public domain.
-  - Agent runtimes trust the private CA via the agent image's root-owned trust store (and runtime-specific environment variables such as `NODE_EXTRA_CA_CERTS` or `SSL_CERT_FILE` where needed).
-  - Any filtering proxy on the agent host must tunnel with CONNECT rather than intercepting TLS.
-- **Network allowlists:** the gateway hostname is allowlisted for agent egress, while direct agent egress to the OIDC provider (`idp.example.com`) is blocked; only the gateway talks to the OIDC provider.
+- **TLS:** every gateway HTTPS endpoint requires TLS 1.3 only, with `CurvePreferences` limited to `X25519MLKEM768`. There is no plain-HTTP listener. Certificates are ECDSA; mutual TLS is not used.
+- **Network allowlists:** the gateway hostname is allowlisted for agent egress, while direct agent egress to the OIDC provider (`idp.example.com`) is blocked; only the gateway talks to the OIDC provider. Any filtering proxy on the agent host must tunnel with CONNECT rather than intercepting TLS.
 - **Upstream connections:** toward the OIDC provider, GitHub, registered APIs, and SSH hosts, the gateway prefers hybrid post-quantum key exchange when offered without requiring it.
+
+### TLS certificates
+
+The agent-facing listener needs an ECDSA certificate and private key file, issued by any CA (Tailscale, ACME, or a private CA). When using a private CA for `.internal` names, constrain the root CA to `.internal` so a compromised CA key cannot issue valid certificates for public domains, and keep private keys at mode `0600`:
+
+```sh
+umask 077
+
+# 1. Create a private ECDSA P-256 root CA restricted to .internal
+openssl ecparam -name prime256v1 -genkey -noout -out ca.key
+openssl req -x509 -new -key ca.key -sha256 -days 3650 \
+  -subj "/CN=Gateway Private CA" \
+  -addext "basicConstraints = critical, CA:TRUE, pathlen:0" \
+  -addext "keyUsage = critical, keyCertSign" \
+  -addext "nameConstraints = critical, permitted;DNS:.internal" \
+  -out ca.crt
+
+# 2. Create and sign the leaf certificate for gateway.internal
+openssl ecparam -name prime256v1 -genkey -noout -out gateway.key
+openssl req -new -key gateway.key -subj "/CN=gateway.internal" -out gateway.csr
+openssl x509 -req -in gateway.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
+  -days 825 -sha256 \
+  -extfile <(printf "basicConstraints = critical, CA:FALSE\nkeyUsage = critical, digitalSignature\nextendedKeyUsage = serverAuth\nsubjectAltName = DNS:gateway.internal\n") \
+  -out gateway.crt
+rm -f gateway.csr ca.srl
+```
+
+Configure agent clients to trust `ca.crt` via the system trust store or runtime environment variables:
+- `NODE_EXTRA_CA_CERTS=/path/to/ca.crt` (Node.js / Bun / Claude Code)
+- `SSL_CERT_FILE=/path/to/ca.crt` (OpenSSL / Go / Python / rustls)
+- `CODEX_CA_CERTIFICATE=/path/to/ca.crt` (Codex)
+
+## 3a. Direct SSH (planned)
+
+The gateway accepts SSH directly so agents use plain `ssh` and `git` without a helper binary.
+
+- **Key exchange:** the SSH listener allows only `mlkem768x25519-sha256`. Its host key is pinned in the agents' `known_hosts`. Served protocols are therefore TLS 1.3 with `X25519MLKEM768` and SSH with `mlkem768x25519-sha256`.
+- **Authentication:** short-lived SSH user certificates tied to the session.
+  - The agent generates an ephemeral Ed25519 key pair in its workspace and calls the MCP tool `ssh_certificate(public_key)` with its session key.
+  - The gateway's SSH CA signs a user certificate whose key ID and principal identify the session, valid while the session lives (at most the session idle timeout).
+  - The gateway accepts only certificates from its own CA whose session is live, re-checks the session on every channel, and closes open connections when the session ends. No passwords are accepted, and the session key never crosses SSH.
+- **Username routing:**
+  - `git@gateway.internal:acme/infra.git` for git (`git-upload-pack` / `git-receive-pack` only, §6.2);
+  - `<box>+<account>@gateway.internal` for bastion access to a configured box (`exec` and `sftp` only, §8);
+  - `sign@gateway.internal` for commit signing (§7), where `gpg.ssh.program` is a small wrapper running `ssh sign@gateway.internal < payload > payload.sig`.
+- **Agent configuration:** an SSH config file and `GIT_SSH_COMMAND` set by the harness with `IdentityFile`, `CertificateFile`, `UserKnownHostsFile` for the pinned host key, and `ProxyCommand` through the sandbox HTTP proxy where direct connections are blocked.
 
 ## 4. Sessions and session keys
 
@@ -71,7 +104,7 @@ Phase 1 implements the approval, session, grant, SOPS unlock, MCP server, owner 
 - **Keys:** a session key is 256 random bits, base64url-encoded with a `gws_` prefix. The gateway stores only its SHA-256 hash and looks sessions up by hash. Keys are never logged or echoed after creation.
 - **Lifetime:** a session key never changes. It remains valid while any of its grants is live or within its refresh window. Once it has none, it expires after an idle timeout (default 60 minutes since last use), ending the session.
 - **Sessions are free:** any agent may create one on its first `request_access` call. Unapproved requests are hidden from the owner UI and expire after 15 minutes.
-- **Getting a key:** the first `request_access` call creates a session and returns `session_key` once in the tool result. The agent stores it in `.gw/session` for `gw-connect` and passes it as an argument to MCP tools that act on the session.
+- **Getting a key:** the first `request_access` call creates a session and returns `session_key` once in the tool result. The agent stores it in `.gw/session` and passes it as an argument to MCP tools that act on the session.
 - **Authority:** only the session key grants authority. Source IP addresses, MCP session IDs, and agent-supplied labels never grant authority.
 - **Isolation:** status responses and errors describe only the caller's own session. No tool takes a session ID or grant ID, and grants cannot move between sessions.
 - **Sub-agents:** there is no separate delegation mechanism. A parent agent shares its session key with its sub-agents, which then act under the same session, grants, branch prefix, and audit identity.
@@ -144,7 +177,7 @@ It never exposes credentials, other sessions, or owner UI details.
    - introspects the resulting access token and verifies `active`, `client_id`, exact single `aud`, exact `scope` set, unexpired `exp`, and `sub` matching the UI user who clicked **Approve**;
    - re-checks per-pair authorization using that user's subject and verified UI-login groups;
    - creates the grant(s) in memory, splitting mixed per-credential defaults into separate grants when needed.
-7. **Polling for the outcome:** agents learn the outcome via `access_status(session_key, request, wait_seconds)` (long-polling up to 900 s, capped per session so one session cannot starve others) or `gw-connect wait <request>` (exiting 0 on approval and 3 on decline or expiry).
+7. **Polling for the outcome:** agents learn the outcome via `access_status(session_key, request, wait_seconds)` (long-polling up to 900 s, capped per session so one session cannot starve others).
 8. **Expiry:** unapproved requests expire after 15 minutes and are never renewed automatically.
 
 ### 5.3 Lifetime and refresh
@@ -179,8 +212,8 @@ The credential service holds a GitHub access token (for typed REST tools) and a 
 
 ### 6.2 Git transport
 
-- The agent harness configures `GIT_CONFIG_*` to rewrite GitHub remotes to the gateway and sets `GIT_SSH_COMMAND` to invoke `gw-connect ssh`.
-- The gateway's SSH-in-TLS server accepts only validated `git-upload-pack '<owner>/<repo>.git'` and `git-receive-pack '…'`, running git without a shell.
+- The agent harness configures `GIT_CONFIG_*` to rewrite GitHub remotes to `git@gateway.internal:<owner>/<repo>.git` and sets `GIT_SSH_COMMAND` to use the session's SSH certificate (§3a).
+- The gateway's direct SSH server accepts only validated `git-upload-pack '<owner>/<repo>.git'` and `git-receive-pack '…'`, running git without a shell.
 - Public repositories without a grant are fetched anonymously into a separate anonymous store (never from an authenticated mirror). Private repositories require `github:read`; pushes require `github:write`.
 - Repositories resolve to GitHub's numeric repository ID at request time; grants, per-repo policies, mirrors, and PR ownership are keyed by ID, and renamed or mis-cased spellings are rejected.
 
@@ -242,15 +275,15 @@ GitHub tokens are not eligible for generic tokenization and stay behind typed to
 
 ## 7. Commit signing (planned)
 
-- Agents configure `gpg.format=ssh`, `gpg.ssh.program=gw-sign` (a mode of `gw-connect`), and `commit.gpgSign=true`.
+- Agents configure `gpg.format=ssh`, a `gpg.ssh.program` wrapper that invokes `ssh sign@gateway.internal < payload > payload.sig` (§3a), and `commit.gpgSign=true`.
 - Signing is an independent capability (`sign:commit`) backed by a dedicated Ed25519 signing key.
 - Before signing, the gateway verifies namespace `git`, valid commit payload (no tags), and exact configured author/committer identity.
 - Audit logs record the SHA-256 of the exact signed payload bytes and signature alongside the commit ID, session, and grant.
 
 ## 8. SSH to boxes (planned)
 
-- Agents connect via `ProxyCommand gw-connect ssh/<box>`.
-- The gateway checks `ssh:<box>:<account>` (or `:exec` / `:sftp`), terminates SSH inside the TLS tunnel, and dials the target box using a per-box key from the credential service with `mlkem768x25519-sha256` and pinned host keys.
+- Agents connect directly via `ssh <box>+<account>@gateway.internal` using their session SSH certificate (§3a).
+- The gateway checks `ssh:<box>:<account>` (or `:exec` / `:sftp`), terminates SSH, and dials the target box using a per-box key from the credential service with `mlkem768x25519-sha256` and pinned host keys.
 - Only `exec` (one command per call, command line logged) and `sftp` are permitted; interactive shells, PTYs, port/agent/X11 forwarding, and arbitrary environment variables are refused.
 - Target boxes restrict `AuthorizedKeysFile` to a root-owned path outside the account's home, disable password login, accept SSH only from the gateway, and kill session processes on session end.
 
