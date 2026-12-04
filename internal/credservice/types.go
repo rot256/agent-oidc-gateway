@@ -127,14 +127,17 @@ type RepoPolicyCapability struct {
 
 // BoxCapability describes a configured SSH box and its grantable accounts.
 type BoxCapability struct {
-	Name     string   `json:"name"`
-	Accounts []string `json:"accounts"`
+	Name        string   `json:"name"`
+	Host        string   `json:"host,omitempty"`
+	Accounts    []string `json:"accounts"`
+	Description string   `json:"description,omitempty"`
 }
 
 // SecretCapability describes a registered tokenized secret without its value.
 type SecretCapability struct {
 	Name         string   `json:"name"`
 	Destinations []string `json:"destinations"`
+	Description  string   `json:"description,omitempty"`
 	Profile      string   `json:"profile,omitempty"`
 	Models       []string `json:"models,omitempty"`
 }

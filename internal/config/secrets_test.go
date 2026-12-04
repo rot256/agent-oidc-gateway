@@ -241,3 +241,71 @@ func TestParseStrict_SecretsValidationErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestParseStrict_CredentialDescriptions(t *testing.T) {
+	ghKey, _ := testSSHPrivateKeyPEM(t)
+	signKey, _ := testSSHPrivateKeyPEM(t)
+	base := string(sampleConfigYAML(t, ghKey, signKey))
+	boxesStart := strings.Index(base, "boxes:\n")
+	limitsStart := strings.Index(base, "limits:\n")
+	if boxesStart < 0 || limitsStart < 0 || limitsStart <= boxesStart {
+		t.Fatal("sampleConfigYAML layout changed")
+	}
+
+	custom := `boxes:
+  box1:
+    host: box1.example.internal:22
+    host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBox1HostKey"
+    description: |
+      Linux build host.
+
+      Run tests with: ssh box1+agent@gateway.internal make test
+    accounts:
+      agent:
+        key: test-box-agent-ssh-key
+  box2:
+    host: box2.example.internal:22
+    host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBox2HostKey"
+    accounts:
+      agent:
+        key: test-box2-agent-ssh-key
+secrets:
+  example-api:
+    value: sk-example-value
+    description: |
+      Search API token.
+      Set EXAMPLE_BASE_URL=https://gateway.internal/fwd/https/api.example.com/v1
+      Caveat: rate-limited to 60 req/min.
+    destinations: [https://api.example.com]
+    inject:
+      header: Authorization
+      format: "Bearer {}"
+  plain-api:
+    value: sk-plain-value
+    destinations: [https://plain.example.com]
+    inject:
+      header: X-Api-Key
+      format: "{}"
+`
+
+	cfg, err := ParseStrict([]byte(base[:boxesStart] + custom + base[limitsStart:]))
+	if err != nil {
+		t.Fatalf("ParseStrict failed: %v", err)
+	}
+
+	wantBoxDesc := "Linux build host.\n\nRun tests with: ssh box1+agent@gateway.internal make test\n"
+	if got := cfg.Boxes["box1"].Description; got != wantBoxDesc {
+		t.Errorf("box1 description = %q, want %q", got, wantBoxDesc)
+	}
+	if got := cfg.Boxes["box2"].Description; got != "" {
+		t.Errorf("box2 description = %q, want empty", got)
+	}
+
+	wantSecDesc := "Search API token.\nSet EXAMPLE_BASE_URL=https://gateway.internal/fwd/https/api.example.com/v1\nCaveat: rate-limited to 60 req/min.\n"
+	if got := cfg.Secrets["example-api"].Description; got != wantSecDesc {
+		t.Errorf("example-api description = %q, want %q", got, wantSecDesc)
+	}
+	if got := cfg.Secrets["plain-api"].Description; got != "" {
+		t.Errorf("plain-api description = %q, want empty", got)
+	}
+}

@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"cmp"
 	"embed"
 	"fmt"
 	"slices"
@@ -21,6 +22,27 @@ var Topics = []string{
 	"limits",
 }
 
+// SecretDoc describes one registered tokenized secret for dynamic docs topics.
+type SecretDoc struct {
+	Name         string
+	Destinations []string
+	Description  string
+}
+
+// BoxDoc describes one configured SSH box for dynamic docs topics.
+type BoxDoc struct {
+	Name        string
+	Host        string
+	Accounts    []string
+	Description string
+}
+
+// Catalog holds the instance's configured credentials for dynamic docs topics.
+type Catalog struct {
+	Secrets []SecretDoc
+	Boxes   []BoxDoc
+}
+
 // Instructions returns the static MCP server instructions built into the binary.
 func Instructions() string {
 	b, err := contentFS.ReadFile("content/instructions.md")
@@ -28,6 +50,16 @@ func Instructions() string {
 		panic("embedded instructions.md missing: " + err.Error())
 	}
 	return strings.TrimSpace(string(b))
+}
+
+// NeedsCatalog reports whether resolving topic requires the instance's
+// credential catalog (index, secret:<name>, box:<name>, or unknown topics).
+func NeedsCatalog(topic string) bool {
+	t := strings.ToLower(strings.TrimSpace(topic))
+	if t == "" || t == "index" {
+		return true
+	}
+	return !slices.Contains(Topics, t)
 }
 
 // Topic returns the static markdown document for topic (defaults to "index" when empty).
@@ -44,4 +76,159 @@ func Topic(topic string) (string, error) {
 		return "", fmt.Errorf("read embedded docs topic %q: %w", t, err)
 	}
 	return strings.TrimSpace(string(b)), nil
+}
+
+// TopicWithCatalog returns documentation for either a static topic or a
+// per-credential topic ("secret:<name>" or "box:<name>"). When topic is empty
+// or "index", configured credential topics are listed in the index.
+func TopicWithCatalog(topic string, cat Catalog) (string, error) {
+	raw := strings.TrimSpace(topic)
+	lower := strings.ToLower(raw)
+	if raw == "" || lower == "index" {
+		base, err := Topic("index")
+		if err != nil {
+			return "", err
+		}
+		return renderIndexWithCatalog(base, cat), nil
+	}
+	if slices.Contains(Topics, lower) {
+		return Topic(lower)
+	}
+	if strings.HasPrefix(lower, "secret:") {
+		name := raw[len("secret:"):]
+		for _, sec := range cat.Secrets {
+			if sec.Name == name {
+				return renderSecretDoc(sec), nil
+			}
+		}
+		return "", fmt.Errorf("unknown docs topic %q (available: %s)", topic, strings.Join(availableTopics(cat), ", "))
+	}
+	if strings.HasPrefix(lower, "box:") {
+		name := raw[len("box:"):]
+		for _, box := range cat.Boxes {
+			if box.Name == name {
+				return renderBoxDoc(box), nil
+			}
+		}
+		return "", fmt.Errorf("unknown docs topic %q (available: %s)", topic, strings.Join(availableTopics(cat), ", "))
+	}
+	return "", fmt.Errorf("unknown docs topic %q (available: %s)", topic, strings.Join(availableTopics(cat), ", "))
+}
+
+func availableTopics(cat Catalog) []string {
+	out := append([]string(nil), Topics...)
+	for _, sec := range sortedSecrets(cat.Secrets) {
+		out = append(out, "secret:"+sec.Name)
+	}
+	for _, box := range sortedBoxes(cat.Boxes) {
+		out = append(out, "box:"+box.Name)
+	}
+	return out
+}
+
+func renderIndexWithCatalog(base string, cat Catalog) string {
+	secrets := sortedSecrets(cat.Secrets)
+	boxes := sortedBoxes(cat.Boxes)
+	if len(secrets) == 0 && len(boxes) == 0 {
+		return base
+	}
+	var b strings.Builder
+	b.WriteString(base)
+	if len(secrets) > 0 {
+		b.WriteString("\n\n## Registered Secrets\n")
+		for _, sec := range secrets {
+			dests := sortedCopy(sec.Destinations)
+			if len(dests) > 0 {
+				fmt.Fprintf(&b, "\n- `secret:%s`: %s", sec.Name, formatCodeList(dests))
+			} else {
+				fmt.Fprintf(&b, "\n- `secret:%s`", sec.Name)
+			}
+		}
+	}
+	if len(boxes) > 0 {
+		b.WriteString("\n\n## Configured Boxes\n")
+		for _, box := range boxes {
+			accts := sortedCopy(box.Accounts)
+			fmt.Fprintf(&b, "\n- `box:%s`", box.Name)
+			if box.Host != "" {
+				fmt.Fprintf(&b, ": `%s`", box.Host)
+			}
+			if len(accts) > 0 {
+				fmt.Fprintf(&b, " (accounts: %s)", formatCodeList(accts))
+			}
+		}
+	}
+	return b.String()
+}
+
+func renderSecretDoc(sec SecretDoc) string {
+	dests := sortedCopy(sec.Destinations)
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Secret: %s\n\n", sec.Name)
+	fmt.Fprintf(&b, "- **Name:** `%s`\n", sec.Name)
+	if len(dests) > 0 {
+		fmt.Fprintf(&b, "- **Destinations:** %s\n", formatCodeList(dests))
+	}
+	switch len(dests) {
+	case 0:
+		fmt.Fprintf(&b, "- **Request:** permission `token:use`, target `%s@https://host[:port]`\n", sec.Name)
+	case 1:
+		fmt.Fprintf(&b, "- **Request:** permission `token:use`, target `%s@%s`\n", sec.Name, dests[0])
+	default:
+		fmt.Fprintf(&b, "- **Request:** permission `token:use`, target `%s@https://host[:port]` (e.g. `%s@%s`)\n", sec.Name, sec.Name, dests[0])
+	}
+	if desc := strings.TrimRight(sec.Description, "\r\n"); strings.TrimSpace(desc) != "" {
+		fmt.Fprintf(&b, "\n## Description\n\n%s\n", desc)
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func renderBoxDoc(box BoxDoc) string {
+	accts := sortedCopy(box.Accounts)
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Box: %s\n\n", box.Name)
+	fmt.Fprintf(&b, "- **Name:** `%s`\n", box.Name)
+	if box.Host != "" {
+		fmt.Fprintf(&b, "- **Host:** `%s`\n", box.Host)
+	}
+	if len(accts) > 0 {
+		fmt.Fprintf(&b, "- **Accounts:** %s\n", formatCodeList(accts))
+		fmt.Fprintf(&b, "- **Request:** permission `ssh:%s:<account>` (or `:exec` / `:sftp`, e.g. `ssh:%s:%s`), target `%s`\n", box.Name, box.Name, accts[0], box.Name)
+	} else {
+		fmt.Fprintf(&b, "- **Request:** permission `ssh:%s:<account>` (or `:exec` / `:sftp`), target `%s`\n", box.Name, box.Name)
+	}
+	if desc := strings.TrimRight(box.Description, "\r\n"); strings.TrimSpace(desc) != "" {
+		fmt.Fprintf(&b, "\n## Description\n\n%s\n", desc)
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func sortedSecrets(in []SecretDoc) []SecretDoc {
+	out := append([]SecretDoc(nil), in...)
+	slices.SortFunc(out, func(a, b SecretDoc) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
+	return out
+}
+
+func sortedBoxes(in []BoxDoc) []BoxDoc {
+	out := append([]BoxDoc(nil), in...)
+	slices.SortFunc(out, func(a, b BoxDoc) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
+	return out
+}
+
+func sortedCopy(in []string) []string {
+	out := append([]string(nil), in...)
+	slices.Sort(out)
+	return out
+}
+
+func formatCodeList(items []string) string {
+	parts := make([]string, len(items))
+	for i, item := range items {
+		parts[i] = "`" + item + "`"
+	}
+	return strings.Join(parts, ", ")
 }

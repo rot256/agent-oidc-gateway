@@ -867,7 +867,12 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 			accts = append(accts, acct)
 		}
 		slices.Sort(accts)
-		boxes = append(boxes, BoxCapability{Name: name, Accounts: accts})
+		boxes = append(boxes, BoxCapability{
+			Name:        name,
+			Host:        box.DialAddr(),
+			Accounts:    accts,
+			Description: box.Description,
+		})
 	}
 	slices.SortFunc(boxes, func(a, b BoxCapability) int {
 		return cmp.Compare(a.Name, b.Name)
@@ -882,6 +887,7 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 		secrets = append(secrets, SecretCapability{
 			Name:         name,
 			Destinations: dests,
+			Description:  sec.Description,
 			Profile:      sec.Profile,
 			Models:       models,
 		})

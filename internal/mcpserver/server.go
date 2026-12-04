@@ -163,10 +163,10 @@ type SSHCertificateOutput struct {
 
 // DocsArgs selects a documentation topic.
 type DocsArgs struct {
-	Topic string `json:"topic,omitempty" jsonschema:"Documentation topic: index, setup, tools, permissions, flow, errors, or limits"`
+	Topic string `json:"topic,omitempty" jsonschema:"Documentation topic: index, setup, tools, permissions, flow, errors, limits, secret:<name>, or box:<name>"`
 }
 
-// DocsOutput returns static documentation text.
+// DocsOutput returns documentation text.
 type DocsOutput struct {
 	Topic   string `json:"topic"`
 	Content string `json:"content"`
@@ -438,8 +438,8 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "docs",
-		Description: "Read static gateway documentation for a topic (index, setup, tools, permissions, flow, errors, limits). Requires no session key or grant.",
-	}, func(_ context.Context, _ *mcp.CallToolRequest, in DocsArgs) (*mcp.CallToolResult, DocsOutput, error) {
+		Description: "Read gateway documentation for a topic (index, setup, tools, permissions, flow, errors, limits, secret:<name>, or box:<name>). Requires no session key or grant.",
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in DocsArgs) (*mcp.CallToolResult, DocsOutput, error) {
 		if svc.IsLocked() {
 			return nil, DocsOutput{}, credservice.ErrLocked
 		}
@@ -447,7 +447,20 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 		if topic == "" {
 			topic = "index"
 		}
-		content, err := docs.Topic(topic)
+		var (
+			content string
+			err     error
+		)
+		if docs.NeedsCatalog(topic) {
+			clientName := clientNameFromRequest(ctx, reqCtx, req)
+			caps, capErr := svc.Capabilities(ctx, clientName, "")
+			if capErr != nil {
+				return nil, DocsOutput{}, mapServiceError(capErr)
+			}
+			content, err = docs.TopicWithCatalog(topic, docsCatalogFromCapabilities(caps))
+		} else {
+			content, err = docs.Topic(topic)
+		}
 		if err != nil {
 			return nil, DocsOutput{}, err
 		}
@@ -469,11 +482,24 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 			Name:     "docs-" + tName,
 			Title:    "Gateway docs: " + tName,
 			MIMEType: "text/markdown",
-		}, func(_ context.Context, _ *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		}, func(ctx context.Context, _ *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 			if svc.IsLocked() {
 				return nil, credservice.ErrLocked
 			}
-			content, err := docs.Topic(tName)
+			var (
+				content string
+				err     error
+			)
+			if tName == "index" {
+				clientName := clientNameFromRequest(ctx, reqCtx, nil)
+				caps, capErr := svc.Capabilities(ctx, clientName, "")
+				if capErr != nil {
+					return nil, mapServiceError(capErr)
+				}
+				content, err = docs.TopicWithCatalog("index", docsCatalogFromCapabilities(caps))
+			} else {
+				content, err = docs.Topic(tName)
+			}
 			if err != nil {
 				return nil, mcp.ResourceNotFoundError(uri)
 			}
@@ -656,7 +682,12 @@ func renderCapabilities(out CapabilitiesOutput) string {
 	if len(out.Boxes) > 0 {
 		b.WriteString("\nConfigured boxes:\n")
 		for _, box := range out.Boxes {
-			fmt.Fprintf(&b, "  - %s (accounts: %s)\n", box.Name, strings.Join(box.Accounts, ", "))
+			if box.Host != "" {
+				fmt.Fprintf(&b, "  - %s -> %s (accounts: %s)\n", box.Name, box.Host, strings.Join(box.Accounts, ", "))
+			} else {
+				fmt.Fprintf(&b, "  - %s (accounts: %s)\n", box.Name, strings.Join(box.Accounts, ", "))
+			}
+			writeIndentedDescription(&b, box.Description, "    ")
 		}
 	}
 	if len(out.Secrets) > 0 {
@@ -667,6 +698,7 @@ func renderCapabilities(out CapabilitiesOutput) string {
 				prof = "plain"
 			}
 			fmt.Fprintf(&b, "  - %s -> %s (profile: %s)\n", sec.Name, strings.Join(sec.Destinations, ", "), prof)
+			writeIndentedDescription(&b, sec.Description, "    ")
 		}
 	}
 	if out.SigningPublicKey != "" {
@@ -684,6 +716,47 @@ func renderCapabilities(out CapabilitiesOutput) string {
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+func writeIndentedDescription(b *strings.Builder, desc, indent string) {
+	trimmed := strings.TrimRight(desc, "\r\n")
+	if strings.TrimSpace(trimmed) == "" {
+		return
+	}
+	for line := range strings.SplitSeq(trimmed, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if line == "" {
+			b.WriteByte('\n')
+			continue
+		}
+		fmt.Fprintf(b, "%s%s\n", indent, line)
+	}
+}
+
+func docsCatalogFromCapabilities(caps *credservice.CapabilitiesResult) docs.Catalog {
+	if caps == nil {
+		return docs.Catalog{}
+	}
+	cat := docs.Catalog{
+		Secrets: make([]docs.SecretDoc, len(caps.Secrets)),
+		Boxes:   make([]docs.BoxDoc, len(caps.Boxes)),
+	}
+	for i, sec := range caps.Secrets {
+		cat.Secrets[i] = docs.SecretDoc{
+			Name:         sec.Name,
+			Destinations: sec.Destinations,
+			Description:  sec.Description,
+		}
+	}
+	for i, box := range caps.Boxes {
+		cat.Boxes[i] = docs.BoxDoc{
+			Name:        box.Name,
+			Host:        box.Host,
+			Accounts:    box.Accounts,
+			Description: box.Description,
+		}
+	}
+	return cat
 }
 
 func formatPairs(pairs []grants.Pair) []string {

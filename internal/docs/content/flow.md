@@ -3,6 +3,7 @@
 ## Request Everything Up Front
 
 Call `capabilities()` before `request_access` to see what this instance can grant (permission classes, target formats, configured repo policies, boxes, registered secrets, and lifetimes).
+Owner descriptions for configured secrets and boxes are included in `capabilities()` and under `docs(topic="secret:<name>")` / `docs(topic="box:<name>")`, and are worth reading before requesting so you know what each credential is for and how to use it.
 Plan your task first and request every `(permission, target)` pair you expect to need in one `request_access` call. This produces one approval for the owner instead of repeated interruptions.
 Pairs your session already holds are subtracted automatically; if nothing is new, no approval is started.
 

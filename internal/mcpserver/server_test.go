@@ -764,3 +764,255 @@ func TestMCPClientAuth_MissingUnknownRightAndCrossClientSession(t *testing.T) {
 		}
 	}
 }
+
+func TestMCP_CredentialDescriptionsAndDocsTopics(t *testing.T) {
+	yamlCfg := []byte(`instance: gw1
+listen:
+  addr: 127.0.0.1:8443
+  cert: /tmp/listen.crt
+  key: /tmp/listen.key
+status_page:
+  addr: 127.0.0.1:8444
+  cert: /tmp/status.crt
+  key: /tmp/status.key
+  base_url: https://ui.example.internal
+idp:
+  issuer: https://idp.example.com
+  client_id: gateway-gw1
+clients:
+  claude:
+    token_hash: "` + config.HashClientToken(testClientAToken) + `"
+credential_groups:
+  all: ["github:* *", "ssh:*", "token:use *"]
+access:
+  "gateway:sessions": ["user:approver-1"]
+  "gateway:revoke": ["user:approver-1"]
+  all: ["user:approver-1"]
+lifetimes:
+  access: 12h
+  refresh_window: 24h
+  session_idle: 60m
+github:
+  token: secret-github-token-do-not-leak
+  ssh_key: test-github-ssh-key
+  identity:
+    name: Test Owner
+    email: owner@example.com
+boxes:
+  buildbox:
+    host: buildbox.example.internal:22
+    host_key: "ssh-ed25519 AAAA"
+    description: |
+      Shared build host for Linux packages.
+      Use account "agent" with sftp/exec.
+    accounts:
+      agent:
+        key: secret-buildbox-key-do-not-leak
+  barebox:
+    host: barebox.example.internal:22
+    host_key: "ssh-ed25519 AAAA"
+    accounts:
+      agent:
+        key: secret-barebox-key-do-not-leak
+secrets:
+  example-api:
+    value: sk-secret-example-api-do-not-leak
+    description: |
+      Example REST API credential.
+      Set EXAMPLE_BASE_URL=https://gateway.internal/fwd/https/api.example.com/v1
+    destinations: [https://api.example.com]
+    inject:
+      header: Authorization
+      format: "Bearer {}"
+  bare-api:
+    value: sk-secret-bare-api-do-not-leak
+    destinations: [https://bare.example.com]
+    inject:
+      header: X-Api-Key
+      format: "{}"
+limits:
+  mirror_disk: 10GiB
+`)
+
+	cfg, err := config.ParseStrict(yamlCfg)
+	if err != nil {
+		t.Fatalf("ParseStrict: %v", err)
+	}
+	svc, err := credservice.NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50))
+	if err != nil {
+		t.Fatalf("NewUnlocked: %v", err)
+	}
+	defer svc.Close()
+
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", NewHTTPHandler(svc, nil))
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-agent", Version: "1.0.0"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:             ts.URL + "/mcp",
+		HTTPClient:           clientWithToken(ts.Client(), testClientAToken),
+		DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer session.Close()
+
+	// 1. capabilities() without a grant returns descriptions and omits missing ones.
+	capRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "capabilities",
+		Arguments: map[string]any{},
+	})
+	if err != nil || capRes.IsError {
+		t.Fatalf("capabilities failed: err=%v res=%+v", err, capRes)
+	}
+	capText := capRes.Content[0].(*mcp.TextContent).Text
+	for _, want := range []string{
+		"Shared build host for Linux packages.",
+		`Use account "agent" with sftp/exec.`,
+		"Example REST API credential.",
+		"Set EXAMPLE_BASE_URL=https://gateway.internal/fwd/https/api.example.com/v1",
+	} {
+		if !strings.Contains(capText, want) {
+			t.Errorf("capabilities text missing %q:\n%s", want, capText)
+		}
+	}
+	for _, forbidden := range []string{"secret-buildbox-key-do-not-leak", "sk-secret-example-api-do-not-leak", "sk-secret-bare-api-do-not-leak"} {
+		if strings.Contains(capText, forbidden) {
+			t.Errorf("capabilities text leaked %q", forbidden)
+		}
+	}
+
+	rawCaps, err := json.Marshal(capRes.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal capabilities: %v", err)
+	}
+	var rawMap map[string]any
+	if err := json.Unmarshal(rawCaps, &rawMap); err != nil {
+		t.Fatalf("unmarshal capabilities map: %v", err)
+	}
+	for _, item := range rawMap["boxes"].([]any) {
+		m := item.(map[string]any)
+		switch m["name"] {
+		case "buildbox":
+			if got := m["description"]; got != cfg.Boxes["buildbox"].Description {
+				t.Errorf("capabilities buildbox description = %q, want %q", got, cfg.Boxes["buildbox"].Description)
+			}
+			if got := m["host"]; got != "buildbox.example.internal:22" {
+				t.Errorf("capabilities buildbox host = %q, want buildbox.example.internal:22", got)
+			}
+		case "barebox":
+			if _, exists := m["description"]; exists {
+				t.Errorf("capabilities barebox should omit description, got %v", m["description"])
+			}
+		}
+	}
+	for _, item := range rawMap["secrets"].([]any) {
+		m := item.(map[string]any)
+		switch m["name"] {
+		case "example-api":
+			if got := m["description"]; got != cfg.Secrets["example-api"].Description {
+				t.Errorf("capabilities example-api description = %q, want %q", got, cfg.Secrets["example-api"].Description)
+			}
+		case "bare-api":
+			if _, exists := m["description"]; exists {
+				t.Errorf("capabilities bare-api should omit description, got %v", m["description"])
+			}
+		}
+	}
+
+	// 2. docs index lists all secret:<name> and box:<name> topics.
+	idxRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "docs",
+		Arguments: map[string]any{},
+	})
+	if err != nil || idxRes.IsError {
+		t.Fatalf("docs index failed: err=%v res=%+v", err, idxRes)
+	}
+	idxText := idxRes.Content[0].(*mcp.TextContent).Text
+	for _, want := range []string{"secret:example-api", "secret:bare-api", "box:buildbox", "box:barebox"} {
+		if !strings.Contains(idxText, want) {
+			t.Errorf("docs index missing %q:\n%s", want, idxText)
+		}
+	}
+
+	// 3. docs(topic="secret:<name>") and docs(topic="box:<name>") round-trip descriptions.
+	secRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "docs",
+		Arguments: map[string]any{"topic": "secret:example-api"},
+	})
+	if err != nil || secRes.IsError {
+		t.Fatalf("docs secret:example-api failed: err=%v res=%+v", err, secRes)
+	}
+	secText := secRes.Content[0].(*mcp.TextContent).Text
+	for _, want := range []string{
+		"example-api",
+		"https://api.example.com",
+		"token:use",
+		"example-api@https://api.example.com",
+		"Example REST API credential.",
+		"Set EXAMPLE_BASE_URL=https://gateway.internal/fwd/https/api.example.com/v1",
+	} {
+		if !strings.Contains(secText, want) {
+			t.Errorf("docs secret:example-api missing %q:\n%s", want, secText)
+		}
+	}
+
+	boxRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "docs",
+		Arguments: map[string]any{"topic": "box:buildbox"},
+	})
+	if err != nil || boxRes.IsError {
+		t.Fatalf("docs box:buildbox failed: err=%v res=%+v", err, boxRes)
+	}
+	boxText := boxRes.Content[0].(*mcp.TextContent).Text
+	for _, want := range []string{
+		"buildbox",
+		"buildbox.example.internal:22",
+		"ssh:buildbox:<account>",
+		"Shared build host for Linux packages.",
+		`Use account "agent" with sftp/exec.`,
+	} {
+		if !strings.Contains(boxText, want) {
+			t.Errorf("docs box:buildbox missing %q:\n%s", want, boxText)
+		}
+	}
+
+	// 4. Missing descriptions are omitted cleanly.
+	for _, topic := range []string{"secret:bare-api", "box:barebox"} {
+		res, err := session.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "docs",
+			Arguments: map[string]any{"topic": topic},
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("docs %s failed: err=%v res=%+v", topic, err, res)
+		}
+		txt := res.Content[0].(*mcp.TextContent).Text
+		if strings.Contains(txt, "## Description") {
+			t.Errorf("docs %s should omit Description section:\n%s", topic, txt)
+		}
+	}
+
+	// 5. Unknown topics return a clear error.
+	for _, bad := range []string{"secret:unknown", "box:unknown", "unknown-topic"} {
+		res, err := session.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "docs",
+			Arguments: map[string]any{"topic": bad},
+		})
+		if err != nil {
+			t.Fatalf("docs %s transport error: %v", bad, err)
+		}
+		if !res.IsError {
+			t.Fatalf("docs %s should fail with error, got %+v", bad, res)
+		}
+		errMsg := res.Content[0].(*mcp.TextContent).Text
+		if !strings.Contains(errMsg, "unknown docs topic") {
+			t.Errorf("docs %s error = %q, want unknown docs topic message", bad, errMsg)
+		}
+	}
+}

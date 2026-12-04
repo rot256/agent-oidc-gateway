@@ -185,7 +185,7 @@ The `capabilities()` tool requires no grant (and accepts an optional `session_ke
 - default access lifetime, refresh window, and longer lease options;
 - the caller's own live grants when `session_key` is supplied.
 
-It never exposes credentials, other sessions, or owner UI details.
+It never exposes credentials, other sessions, or owner UI details. Optional `description` fields on registered secrets and configured boxes are shown to agents in `capabilities()` and `docs(topic)`, so they must not contain secrets.
 
 ### 5.2 Approval flow
 

@@ -175,10 +175,11 @@ type SigningConfig struct {
 
 // BoxConfig describes an SSH box reachable through the gateway (§8).
 type BoxConfig struct {
-	Host     string                      `yaml:"host"`
-	Port     int                         `yaml:"port,omitempty"`
-	HostKey  string                      `yaml:"host_key"`
-	Accounts map[string]BoxAccountConfig `yaml:"accounts"`
+	Host        string                      `yaml:"host"`
+	Port        int                         `yaml:"port,omitempty"`
+	HostKey     string                      `yaml:"host_key"`
+	Description string                      `yaml:"description,omitempty"`
+	Accounts    map[string]BoxAccountConfig `yaml:"accounts"`
 }
 
 // DialAddr returns the host:port address for dialing the box.
@@ -198,6 +199,7 @@ type BoxAccountConfig struct {
 // SecretConfig describes a registered tokenized API secret (§6a).
 type SecretConfig struct {
 	Value          string            `yaml:"value"`
+	Description    string            `yaml:"description,omitempty"`
 	Destinations   []string          `yaml:"destinations"`
 	DestinationCAs map[string]string `yaml:"destination_cas,omitempty"`
 	UpstreamCA     string            `yaml:"upstream_ca,omitempty"`
