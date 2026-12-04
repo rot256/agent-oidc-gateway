@@ -99,6 +99,10 @@ func (g *runningGateway) shutdown(ctx context.Context) {
 }
 
 func main() {
+	// with AGEDEBUG=plugin, age's plugin client (used by sops for plugin
+	// keys) copies file keys to stderr, and so into the logs
+	os.Unsetenv("AGEDEBUG")
+
 	var (
 		configPath      = flag.String("config", "", "path to SOPS-encrypted gateway YAML config (required)")
 		allowedTypes    = flag.String("allowed-key-types", "age", "comma-separated allowed SOPS key types")
