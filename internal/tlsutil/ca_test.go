@@ -6,6 +6,7 @@ import (
 	"encoding/pem"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -123,5 +124,16 @@ func TestCertReloader_ReloadsOnFileChange(t *testing.T) {
 	p2, err := x509.ParseCertificate(got2.Certificate[0])
 	if err != nil || p2.DNSNames[0] != "second.internal" {
 		t.Fatalf("reloaded cert DNSNames = %v, want [second.internal]", p2.DNSNames)
+	}
+}
+
+func TestCertReloader_DoesNotLeakInlineKeyInError(t *testing.T) {
+	secretPEM := "-----BEGIN PRIVATE KEY-----\nSUPER_SECRET_KEY_MATERIAL_DO_NOT_ECHO\n-----END PRIVATE KEY-----\n"
+	_, err := NewCertReloader("/nonexistent/cert.pem", secretPEM)
+	if err == nil {
+		t.Fatalf("expected error for inline PEM key passed to NewCertReloader")
+	}
+	if strings.Contains(err.Error(), "SUPER_SECRET_KEY_MATERIAL_DO_NOT_ECHO") || strings.Contains(err.Error(), "BEGIN PRIVATE KEY") {
+		t.Fatalf("inline key material leaked in error: %v", err)
 	}
 }

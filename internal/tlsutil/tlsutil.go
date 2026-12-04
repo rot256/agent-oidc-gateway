@@ -14,9 +14,16 @@ import (
 	"math/big"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"time"
 )
+
+// IsInlinePEM reports whether s looks like inline PEM material (or multi-line
+// secret text) rather than a filesystem path.
+func IsInlinePEM(s string) bool {
+	return strings.Contains(s, "-----BEGIN") || strings.ContainsAny(s, "\r\n")
+}
 
 // ServerConfig returns a TLS configuration enforcing TLS 1.3 only with
 // X25519MLKEM768 as the sole allowed key exchange curve (§3, §10b).
@@ -49,11 +56,22 @@ func Listen(addr string, cert tls.Certificate) (net.Listener, error) {
 // Used for the owner status page whose Tailscale certificate is loaded outside
 // SOPS so HTTPS works while the gateway is locked (§10b).
 func LoadKeyPairFromFiles(certPath, keyPath string) (tls.Certificate, error) {
+	if IsInlinePEM(keyPath) {
+		return tls.Certificate{}, errors.New("load tls key pair: key must be a file path, not inline PEM")
+	}
 	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
 	if err != nil {
-		return tls.Certificate{}, fmt.Errorf("load tls key pair from files: %w", err)
+		return tls.Certificate{}, fmt.Errorf("load tls key pair from files: %w", redactPathError(err))
 	}
 	return cert, nil
+}
+
+func redactPathError(err error) error {
+	var pe *os.PathError
+	if errors.As(err, &pe) && IsInlinePEM(pe.Path) {
+		return fmt.Errorf("%s <redacted>: %w", pe.Op, pe.Err)
+	}
+	return err
 }
 
 // CertReloader loads a TLS certificate and private key from disk and reloads
@@ -73,6 +91,9 @@ type CertReloader struct {
 
 // NewCertReloader reads the initial certificate and key pair from disk.
 func NewCertReloader(certPath, keyPath string) (*CertReloader, error) {
+	if IsInlinePEM(keyPath) {
+		return nil, errors.New("tlsutil: key must be a file path, not inline PEM")
+	}
 	r := &CertReloader{
 		certPath: certPath,
 		keyPath:  keyPath,
@@ -86,17 +107,20 @@ func NewCertReloader(certPath, keyPath string) (*CertReloader, error) {
 // Reload reads certPath and keyPath from disk and atomically replaces the
 // active certificate. On error, the previously loaded certificate stays active.
 func (r *CertReloader) Reload() error {
+	if IsInlinePEM(r.keyPath) {
+		return errors.New("tlsutil: key must be a file path, not inline PEM")
+	}
 	certInfo, err := os.Stat(r.certPath)
 	if err != nil {
-		return fmt.Errorf("stat tls cert %q: %w", r.certPath, err)
+		return fmt.Errorf("stat tls cert file: %w", redactPathError(err))
 	}
 	keyInfo, err := os.Stat(r.keyPath)
 	if err != nil {
-		return fmt.Errorf("stat tls key %q: %w", r.keyPath, err)
+		return fmt.Errorf("stat tls key file: %w", redactPathError(err))
 	}
 	cert, err := tls.LoadX509KeyPair(r.certPath, r.keyPath)
 	if err != nil {
-		return fmt.Errorf("load tls key pair: %w", err)
+		return fmt.Errorf("load tls key pair: %w", redactPathError(err))
 	}
 
 	r.mu.Lock()

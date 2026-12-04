@@ -299,25 +299,48 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		return nil, fmt.Errorf("listen status page on %s: %w", statusBS.Addr, err)
 	}
 
-	// Bind the agent MCP HTTPS listener immediately (cert/key file paths outside
-	// SOPS) so /mcp serves the fixed `locked` error while locked and transitions
-	// seamlessly to ready upon unlock (§3, §12a).
+	// Bind the agent MCP HTTPS listener immediately when cert/key are available.
+	// Support both external key file paths (reloadable on SIGHUP, works while
+	// locked) and inline decrypted private key PEM from SOPS without ever
+	// passing key material to os.Stat or echoing it in errors (§3, §12a).
 	if statusBS.ListenAddr == "" || statusBS.ListenCert == "" || statusBS.ListenKey == "" {
 		_ = statusLn.Close()
 		_ = svc.Close()
-		return nil, errors.New("listen.addr, listen.cert, and listen.key must be configured in the unencrypted section")
+		return nil, errors.New("listen.addr, listen.cert, and listen.key must be configured")
 	}
-	agentReloader, err := tlsutil.NewCertReloader(statusBS.ListenCert, statusBS.ListenKey)
-	if err != nil {
-		_ = statusLn.Close()
-		_ = svc.Close()
-		return nil, fmt.Errorf("load agent listener TLS certificate: %w", err)
-	}
-	agentLn, err := tlsutil.ListenWithReloader(statusBS.ListenAddr, agentReloader)
-	if err != nil {
-		_ = statusLn.Close()
-		_ = svc.Close()
-		return nil, fmt.Errorf("listen agent endpoint on %s: %w", statusBS.ListenAddr, err)
+	var (
+		agentReloader *tlsutil.CertReloader
+		agentLn       net.Listener
+	)
+	if tlsutil.IsInlinePEM(statusBS.ListenKey) {
+		keyBytes := []byte(statusBS.ListenKey)
+		cert, err := tlsutil.LoadCertFileWithKeyPEM(statusBS.ListenCert, keyBytes)
+		clear(keyBytes)
+		if err != nil {
+			_ = statusLn.Close()
+			_ = svc.Close()
+			return nil, fmt.Errorf("load agent listener inline TLS key pair: %w", err)
+		}
+		agentLn, err = tlsutil.Listen(statusBS.ListenAddr, cert)
+		if err != nil {
+			_ = statusLn.Close()
+			_ = svc.Close()
+			return nil, fmt.Errorf("listen agent endpoint on %s: %w", statusBS.ListenAddr, err)
+		}
+	} else {
+		var err error
+		agentReloader, err = tlsutil.NewCertReloader(statusBS.ListenCert, statusBS.ListenKey)
+		if err != nil {
+			_ = statusLn.Close()
+			_ = svc.Close()
+			return nil, fmt.Errorf("load agent listener TLS certificate: %w", err)
+		}
+		agentLn, err = tlsutil.ListenWithReloader(statusBS.ListenAddr, agentReloader)
+		if err != nil {
+			_ = statusLn.Close()
+			_ = svc.Close()
+			return nil, fmt.Errorf("listen agent endpoint on %s: %w", statusBS.ListenAddr, err)
+		}
 	}
 
 	errCh := make(chan error, 2)
