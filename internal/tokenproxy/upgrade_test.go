@@ -382,8 +382,7 @@ secrets:
         ca: |
 %s
     inject:
-      header: Authorization
-      format: "Bearer {}"
+      header: "Authorization: Bearer {}"
     upgrade: true
   plain-api:
     value: %s
@@ -392,8 +391,7 @@ secrets:
         ca: |
 %s
     inject:
-      header: Authorization
-      format: "Bearer {}"
+      header: "Authorization: Bearer {}"
   short-cluster-api:
     value: %s
     destinations:
@@ -401,8 +399,7 @@ secrets:
         ca: |
 %s
     inject:
-      header: Authorization
-      format: "Bearer {}"
+      header: "Authorization: Bearer {}"
     upgrade: true
     lifetime: 250ms
     refresh: false
@@ -915,7 +912,7 @@ func TestUpgrade_SecurityEdgeCases(t *testing.T) {
 				SecretName:  "pub-ws",
 				Destination: rebindOrigin,
 				SecretValue: "sec-1",
-				Inject:      config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
+				Inject:      config.InjectConfig{Header: "Authorization: Bearer {}"},
 				Upgrade:     true,
 				UpstreamCA:  "", // no CA => must enforce public IP
 			},
@@ -925,7 +922,7 @@ func TestUpgrade_SecurityEdgeCases(t *testing.T) {
 				SecretName:  "other-ws",
 				Destination: "https://other.example.com",
 				SecretValue: "sec-2",
-				Inject:      config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
+				Inject:      config.InjectConfig{Header: "Authorization: Bearer {}"},
 				Upgrade:     true,
 				UpstreamCA:  goodCAPEM,
 			},
@@ -935,7 +932,7 @@ func TestUpgrade_SecurityEdgeCases(t *testing.T) {
 				SecretName:  "badproto-ws",
 				Destination: origin,
 				SecretValue: "sec-3",
-				Inject:      config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
+				Inject:      config.InjectConfig{Header: "Authorization: Bearer {}"},
 				Upgrade:     true,
 				UpstreamCA:  goodCAPEM,
 			},
@@ -945,7 +942,7 @@ func TestUpgrade_SecurityEdgeCases(t *testing.T) {
 				SecretName:  "wrongca-ws",
 				Destination: origin,
 				SecretValue: "sec-4",
-				Inject:      config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
+				Inject:      config.InjectConfig{Header: "Authorization: Bearer {}"},
 				Upgrade:     true,
 				UpstreamCA:  wrongCAPEM,
 			},
@@ -1112,7 +1109,7 @@ func TestUpgrade_FakeClockRecheckExpiry(t *testing.T) {
 			SecretName:  "k8s",
 			Destination: origin,
 			SecretValue: "real-secret",
-			Inject:      config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
+			Inject:      config.InjectConfig{Header: "Authorization: Bearer {}"},
 			UpstreamCA:  caPEM,
 			Upgrade:     true,
 			ExpiresAt:   now.Add(1 * time.Hour),

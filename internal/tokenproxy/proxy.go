@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
@@ -239,9 +240,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Verify the token is in the exact declared inject position and appears
+	// Verify the token is in the exact declared inject header and appears
 	// nowhere else in headers, path, or query string.
-	injectedHeaderKey, injectedHeaderVal, upstreamRawQuery, reason := substituteAndCheckNoLeak(r, parsedQuery, rawToken, authRes)
+	injectedHeaderKey, injectedHeaderVal, reason := substituteAndCheckNoLeak(r, parsedQuery, rawToken, authRes)
 	if reason != "" {
 		h.logWarn("token_proxy_denied",
 			"reason", reason,
@@ -479,7 +480,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Scheme:   "https",
 		Host:     destHost,
 		Path:     upstreamPath,
-		RawQuery: upstreamRawQuery,
+		RawQuery: r.URL.RawQuery,
 	}
 	if rawUpstreamPath != upstreamPath {
 		outURL.RawPath = rawUpstreamPath
@@ -581,7 +582,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Never log raw err.Error() since *url.Error includes outReq.URL, which
-		// may carry a query-injected secret.
+		// may carry sensitive request query values.
 		h.logWarn("token_proxy_denied",
 			"reason", "upstream_error",
 			"session", authRes.SessionID,
@@ -894,116 +895,56 @@ func isBase64URL(s string) bool {
 	return true
 }
 
-func substituteAndCheckNoLeak(r *http.Request, parsedQuery url.Values, rawToken string, auth *credservice.TokenAuthResult) (headerKey, headerVal, upstreamRawQuery, denyReason string) {
+func substituteAndCheckNoLeak(r *http.Request, parsedQuery url.Values, rawToken string, auth *credservice.TokenAuthResult) (headerKey, headerVal, denyReason string) {
 	// Token must never appear in the URL path.
 	if strings.Contains(r.URL.Path, rawToken) || strings.Contains(r.URL.RawPath, rawToken) {
-		return "", "", "", "token_leakage"
+		return "", "", "token_leakage"
 	}
 
-	format := auth.Inject.Format
-	if auth.Inject.Query != "" && format == "" {
-		format = "{}"
+	canonKey, format, err := config.ParseInjectHeader(auth.Inject.Header)
+	if err != nil {
+		return "", "", "invalid_inject_format"
 	}
 	prefix, suffix, ok := strings.Cut(format, "{}")
 	if !ok {
-		return "", "", "", "invalid_inject_format"
+		return "", "", "invalid_inject_format"
 	}
 	expectedVal := prefix + rawToken + suffix
 	realVal := prefix + auth.SecretValue + suffix
 
-	if auth.Inject.Header != "" {
-		canonKey := textproto.CanonicalMIMEHeaderKey(auth.Inject.Header)
-		vals := r.Header[canonKey]
-		if len(vals) != 1 || vals[0] != expectedVal {
-			return "", "", "", "token_misplaced"
-		}
-		// Ensure token appears in no other header name or value.
-		for k, hvals := range r.Header {
-			if strings.Contains(k, rawToken) {
-				return "", "", "", "token_leakage"
-			}
-			for i, v := range hvals {
-				if k == canonKey && i == 0 {
-					continue
-				}
-				if strings.Contains(v, rawToken) {
-					return "", "", "", "token_leakage"
-				}
-			}
-		}
-		// Ensure token appears nowhere in the query string.
-		if strings.Contains(r.URL.RawQuery, rawToken) {
-			return "", "", "", "token_leakage"
-		}
-		for k, qvals := range parsedQuery {
-			if strings.Contains(k, rawToken) {
-				return "", "", "", "token_leakage"
-			}
-			for _, v := range qvals {
-				if strings.Contains(v, rawToken) {
-					return "", "", "", "token_leakage"
-				}
-			}
-		}
-		return canonKey, realVal, r.URL.RawQuery, ""
+	vals := r.Header[canonKey]
+	if len(vals) != 1 || vals[0] != expectedVal {
+		return "", "", "token_misplaced"
 	}
-
-	// Query parameter injection.
-	qvals := parsedQuery[auth.Inject.Query]
-	if len(qvals) != 1 || qvals[0] != expectedVal {
-		return "", "", "", "token_misplaced"
-	}
-	// Ensure token appears in no header.
+	// Ensure token appears in no other header name or value.
 	for k, hvals := range r.Header {
 		if strings.Contains(k, rawToken) {
-			return "", "", "", "token_leakage"
+			return "", "", "token_leakage"
 		}
-		for _, v := range hvals {
-			if strings.Contains(v, rawToken) {
-				return "", "", "", "token_leakage"
-			}
-		}
-	}
-	// Ensure token appears in no other query parameter.
-	for k, vals := range parsedQuery {
-		if strings.Contains(k, rawToken) {
-			return "", "", "", "token_leakage"
-		}
-		for i, v := range vals {
-			if k == auth.Inject.Query && i == 0 {
+		for i, v := range hvals {
+			if k == canonKey && i == 0 {
 				continue
 			}
 			if strings.Contains(v, rawToken) {
-				return "", "", "", "token_leakage"
+				return "", "", "token_leakage"
 			}
 		}
 	}
-	// Rebuild raw query replacing the single inject parameter in place while
-	// verifying no raw segment outside it contains the token.
-	parts := strings.Split(r.URL.RawQuery, "&")
-	replaced := 0
-	for i, part := range parts {
-		rawK, _, hasEq := strings.Cut(part, "=")
-		decK, err := url.QueryUnescape(rawK)
-		if err != nil {
-			return "", "", "", "invalid_query"
+	// Ensure token appears nowhere in the query string.
+	if strings.Contains(r.URL.RawQuery, rawToken) {
+		return "", "", "token_leakage"
+	}
+	for k, qvals := range parsedQuery {
+		if strings.Contains(k, rawToken) {
+			return "", "", "token_leakage"
 		}
-		if decK == auth.Inject.Query && hasEq {
-			replaced++
-			if replaced > 1 {
-				return "", "", "", "token_misplaced"
+		for _, v := range qvals {
+			if strings.Contains(v, rawToken) {
+				return "", "", "token_leakage"
 			}
-			parts[i] = url.QueryEscape(auth.Inject.Query) + "=" + url.QueryEscape(realVal)
-			continue
-		}
-		if strings.Contains(part, rawToken) {
-			return "", "", "", "token_leakage"
 		}
 	}
-	if replaced != 1 {
-		return "", "", "", "token_misplaced"
-	}
-	return "", "", strings.Join(parts, "&"), ""
+	return canonKey, realVal, ""
 }
 
 func (h *Handler) transportForCA(caPEM string, forceHTTP1 bool) (*http.Transport, error) {

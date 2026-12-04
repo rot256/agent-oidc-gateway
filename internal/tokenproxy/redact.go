@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"net/http"
-	"net/url"
 	"slices"
-	"strings"
 )
 
 const (
@@ -14,8 +12,8 @@ const (
 	minEncodedNeedleLen = 4
 )
 
-// secretRedactor matches a real secret in raw, URL-encoded, and standard/URL-safe
-// base64 forms across all three byte alignments (0, 1, 2).
+// secretRedactor matches a real secret in raw and standard/URL-safe base64
+// forms across all three byte alignments (0, 1, 2).
 type secretRedactor struct {
 	needles      [][]byte
 	maxNeedleLen int
@@ -25,7 +23,7 @@ func newSecretRedactor(secret string) *secretRedactor {
 	if secret == "" {
 		return &secretRedactor{}
 	}
-	seen := make(map[string]struct{}, 16)
+	seen := make(map[string]struct{}, 12)
 	var needles [][]byte
 	add := func(s string, minLen int) {
 		if len(s) < minLen {
@@ -40,12 +38,6 @@ func newSecretRedactor(secret string) *secretRedactor {
 
 	// Raw secret.
 	add(secret, 1)
-
-	// URL-encoded forms (both QueryEscape and PathEscape, upper and lowercase hex).
-	for _, escaped := range []string{url.QueryEscape(secret), url.PathEscape(secret)} {
-		add(escaped, 1)
-		add(lowercasePercentHex(escaped), 1)
-	}
 
 	// Standard and URL-safe base64: full padded/unpadded plus invariant cores
 	// for all three byte alignments (k = 0, 1, 2).
@@ -104,30 +96,6 @@ func newSecretRedactor(secret string) *secretRedactor {
 		needles:      needles,
 		maxNeedleLen: maxLen,
 	}
-}
-
-func lowercasePercentHex(s string) string {
-	if !strings.ContainsRune(s, '%') {
-		return s
-	}
-	b := []byte(s)
-	changed := false
-	for i := 0; i+2 < len(b); i++ {
-		if b[i] != '%' {
-			continue
-		}
-		for j := 1; j <= 2; j++ {
-			if b[i+j] >= 'A' && b[i+j] <= 'F' {
-				b[i+j] += 'a' - 'A'
-				changed = true
-			}
-		}
-		i += 2
-	}
-	if !changed {
-		return s
-	}
-	return string(b)
 }
 
 func (r *secretRedactor) findEarliestMatch(data []byte) (pos, length int, found bool) {

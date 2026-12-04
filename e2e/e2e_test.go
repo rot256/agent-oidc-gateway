@@ -145,7 +145,8 @@ secrets:
   k3s:
     value: e2e-k3s-secret-token
     destinations: ["https://k3s.example.internal:6443"]
-    inject: { header: Authorization, format: "Bearer {}" }
+    inject:
+      header: "Authorization: Bearer {}"
 limits:
   mirror_disk: 1GiB
 `,

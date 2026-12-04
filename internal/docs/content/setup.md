@@ -51,7 +51,7 @@ EXAMPLE_API_BASE_URL=https://<gateway>/fwd/https/api.example.com/v1
 EXAMPLE_API_KEY=gwt_...
 ```
 
-Each token works only for its exact approved destination while its grant and session remain live. Place the token only in its declared header or query parameter; requests that echo the token in another header, the query string, or the request body are refused.
+Each token works only for its exact approved destination while its grant and session remain live. Place the token only in its declared header; requests that echo the token in another header, the URL, or the request body are refused.
 
 ### Kubernetes (`kubectl`)
 

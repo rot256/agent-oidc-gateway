@@ -46,12 +46,12 @@ func tokenTestConfig() *config.Config {
 			"example-api": {
 				Value:        "sk-real-example-secret",
 				Destinations: []string{"https://api.example.com", "https://alt.example.com"},
-				Inject:       config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
+				Inject:       config.InjectConfig{Header: "Authorization: Bearer {}"},
 			},
 			"auto-api": {
 				Value:        "sk-auto-secret",
 				Destinations: []string{"https://auto.example.com"},
-				Inject:       config.InjectConfig{Query: "key", Format: "{}"},
+				Inject:       config.InjectConfig{Header: "X-Api-Key: {}"},
 				Upgrade:      true,
 			},
 		},

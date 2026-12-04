@@ -84,7 +84,7 @@ func testConfig() *config.Config {
 			"openai": {
 				Value:        "sk-test",
 				Destinations: []string{"https://api.openai.com"},
-				Inject:       config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
+				Inject:       config.InjectConfig{Header: "Authorization: Bearer {}"},
 			},
 		},
 		LoadedAt: time.Now().UTC(),
@@ -884,7 +884,7 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 	cfg.Secrets["example-api"] = config.SecretConfig{
 		Value:        "example-api-secret",
 		Destinations: []string{"https://api.example.com"},
-		Inject:       config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
+		Inject:       config.InjectConfig{Header: "Authorization: Bearer {}"},
 	}
 	cfg.CredentialGroups = map[string][]string{
 		"github-read":  {"github:read acme/*"},
@@ -1098,7 +1098,7 @@ func TestSecretCredentialLifetimeAndRefreshDefaults(t *testing.T) {
 	cfg.Secrets["shortkey"] = config.SecretConfig{
 		Value:        "sk-short",
 		Destinations: []string{"https://short.example"},
-		Inject:       config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
+		Inject:       config.InjectConfig{Header: "Authorization: Bearer {}"},
 		Lifetime:     config.Duration(1 * time.Hour),
 		Refresh:      &noRefresh,
 	}

@@ -260,10 +260,10 @@ func startTLSServerWithCA(t *testing.T, handler http.Handler) (srv *httptest.Ser
 	return srv, srv.URL, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}))
 }
 
-func TestHandler_QueryInjection_LargeStreamingBody_AndNoSecretLogOnError(t *testing.T) {
+func TestHandler_HeaderInjection_LargeStreamingBody_AndNoSecretLogOnError(t *testing.T) {
 	const (
 		tok        = "gwt_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-		realSecret = "super-real-query-secret-999"
+		realSecret = "super-real-header-secret-999"
 	)
 
 	var (
@@ -305,10 +305,10 @@ func TestHandler_QueryInjection_LargeStreamingBody_AndNoSecretLogOnError(t *test
 			tok: {
 				SessionID:   "sess-1",
 				GrantID:     "gr-1",
-				SecretName:  "query-api",
+				SecretName:  "header-api",
 				Destination: origin,
 				SecretValue: realSecret,
-				Inject:      config.InjectConfig{Query: "api_key", Format: "{}"},
+				Inject:      config.InjectConfig{Header: "x-api-key: {}"},
 				UpstreamCA:  caPEM,
 			},
 		},
@@ -321,36 +321,50 @@ func TestHandler_QueryInjection_LargeStreamingBody_AndNoSecretLogOnError(t *test
 
 	hostPort := strings.TrimPrefix(origin, "https://")
 
-	// 1. Valid query-injected request with a 256 KiB streaming body + extra credential headers stripped.
+	// 1. Valid header-injected request with a 256 KiB streaming body + extra credential headers stripped.
 	payload := bytes.Repeat([]byte("x"), 256<<10)
 	pr, pw := io.Pipe()
 	go func() {
 		_, _ = pw.Write(payload)
 		_ = pw.Close()
 	}()
-	req, _ := http.NewRequest(http.MethodPost, gw.URL+"/fwd/https/"+hostPort+"/v1/upload?q=hello&api_key="+tok, pr)
+	req, _ := http.NewRequest(http.MethodPost, gw.URL+"/fwd/https/"+hostPort+"/v1/upload?q=hello", pr)
+	req.Header.Set("X-Api-Key", tok)
 	req.Header.Set("Authorization", "Bearer attacker")
 	req.Header.Set("Cookie", "sid=attacker")
-	req.Header.Set("X-Api-Key", "attacker-key")
 	resp, err := gw.Client().Do(req)
 	if err != nil {
-		t.Fatalf("Do query-inject: %v", err)
+		t.Fatalf("Do header-inject: %v", err)
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
 	mu.Lock()
-	if !strings.Contains(gotQuery, "api_key="+realSecret) || !strings.Contains(gotQuery, "q=hello") || strings.Contains(gotQuery, tok) {
+	if gotQuery != "q=hello" {
 		t.Errorf("unexpected upstream query: %q", gotQuery)
 	}
-	if gotAuthHeader != "" || gotCookie != "" || gotAPIKey != "" {
-		t.Errorf("credential headers were not stripped: auth=%q cookie=%q x-api-key=%q", gotAuthHeader, gotCookie, gotAPIKey)
+	if gotAPIKey != realSecret {
+		t.Errorf("upstream X-Api-Key = %q, want %q", gotAPIKey, realSecret)
+	}
+	if gotAuthHeader != "" || gotCookie != "" {
+		t.Errorf("credential headers were not stripped: auth=%q cookie=%q", gotAuthHeader, gotCookie)
 	}
 	if gotBodyBytes != len(payload) || gotBodyHasTok {
 		t.Errorf("upstream body bytes=%d want %d, hasTok=%v", gotBodyBytes, len(payload), gotBodyHasTok)
 	}
 	mu.Unlock()
+
+	// 1b. Token placed in query parameter instead of declared header is refused with 403.
+	reqQuery, _ := http.NewRequest(http.MethodGet, gw.URL+"/fwd/https/"+hostPort+"/v1/upload?api_key="+tok, nil)
+	respQuery, err := gw.Client().Do(reqQuery)
+	if err != nil {
+		t.Fatalf("Do misplaced query token: %v", err)
+	}
+	respQuery.Body.Close()
+	if respQuery.StatusCode != http.StatusForbidden {
+		t.Fatalf("query token status = %d, want 403", respQuery.StatusCode)
+	}
 
 	// 2. Large streaming body with token past 128 KiB is aborted mid-stream; upstream never receives token.
 	prBad, pwBad := io.Pipe()
@@ -360,7 +374,8 @@ func TestHandler_QueryInjection_LargeStreamingBody_AndNoSecretLogOnError(t *test
 		_, _ = pwBad.Write(bytes.Repeat([]byte("z"), 64<<10))
 		_ = pwBad.Close()
 	}()
-	reqBad, _ := http.NewRequest(http.MethodPost, gw.URL+"/fwd/https/"+hostPort+"/v1/upload?api_key="+tok, prBad)
+	reqBad, _ := http.NewRequest(http.MethodPost, gw.URL+"/fwd/https/"+hostPort+"/v1/upload", prBad)
+	reqBad.Header.Set("X-Api-Key", tok)
 	respBad, err := gw.Client().Do(reqBad)
 	if err != nil {
 		t.Fatalf("Do large bad body: %v", err)
@@ -382,7 +397,8 @@ func TestHandler_QueryInjection_LargeStreamingBody_AndNoSecretLogOnError(t *test
 	noRedirClient := &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	reqRedir, _ := http.NewRequest(http.MethodGet, gw.URL+"/fwd/https/"+hostPort+"/v1/redir?api_key="+tok, nil)
+	reqRedir, _ := http.NewRequest(http.MethodGet, gw.URL+"/fwd/https/"+hostPort+"/v1/redir", nil)
+	reqRedir.Header.Set("X-Api-Key", tok)
 	respRedir, err := noRedirClient.Do(reqRedir)
 	if err != nil {
 		t.Fatalf("Do redirect: %v", err)
@@ -392,9 +408,10 @@ func TestHandler_QueryInjection_LargeStreamingBody_AndNoSecretLogOnError(t *test
 		t.Fatalf("redirect status=%d location=%q", respRedir.StatusCode, respRedir.Header.Get("Location"))
 	}
 
-	// 4. Close upstream so RoundTrip fails; verify query secret is NOT leaked in HTTP error or audit log.
+	// 4. Close upstream so RoundTrip fails; verify secret is NOT leaked in HTTP error or audit log.
 	upstream.Close()
-	reqFail, _ := http.NewRequest(http.MethodGet, gw.URL+"/fwd/https/"+hostPort+"/v1/fail?api_key="+tok, nil)
+	reqFail, _ := http.NewRequest(http.MethodGet, gw.URL+"/fwd/https/"+hostPort+"/v1/fail", nil)
+	reqFail.Header.Set("X-Api-Key", tok)
 	respFail, err := gw.Client().Do(reqFail)
 	if err != nil {
 		t.Fatalf("Do upstream fail: %v", err)
@@ -411,7 +428,7 @@ func TestHandler_QueryInjection_LargeStreamingBody_AndNoSecretLogOnError(t *test
 	if strings.Contains(logOut, realSecret) || strings.Contains(logOut, tok) {
 		t.Fatalf("audit log leaked secret or token:\n%s", logOut)
 	}
-	if !strings.Contains(logOut, `"secret_name":"query-api"`) {
+	if !strings.Contains(logOut, `"secret_name":"header-api"`) {
 		t.Fatalf("audit log missing secret_name:\n%s", logOut)
 	}
 }
@@ -436,7 +453,7 @@ func TestHandler_RefusesPrivateAndRebindingAddressesWithoutCA(t *testing.T) {
 				SecretName:  "public-api",
 				Destination: rebindOrigin,
 				SecretValue: "sk-should-not-connect",
-				Inject:      config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
+				Inject:      config.InjectConfig{Header: "Authorization: Bearer {}"},
 				UpstreamCA:  "", // no CA => must be public IP
 			},
 		},

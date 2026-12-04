@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/textproto"
 	"net/url"
 	"regexp"
 	"slices"
@@ -196,6 +197,11 @@ type BoxAccountConfig struct {
 	Key string `yaml:"key"`
 }
 
+// InjectConfig specifies how a tokenized secret is injected into an upstream request (§6a).
+type InjectConfig struct {
+	Header string `yaml:"header"`
+}
+
 // SecretConfig describes a registered tokenized API secret (§6a).
 type SecretConfig struct {
 	Value          string            `yaml:"value"`
@@ -319,13 +325,6 @@ func (s SecretConfig) CAForDestination(canonicalOrigin string) string {
 		return s.UpstreamCA
 	}
 	return ""
-}
-
-// InjectConfig specifies where a tokenized secret is substituted (§6a).
-type InjectConfig struct {
-	Header string `yaml:"header,omitempty"`
-	Query  string `yaml:"query,omitempty"`
-	Format string `yaml:"format"`
 }
 
 // LimitsConfig defines operational resource limits.
@@ -699,40 +698,17 @@ func (c *Config) Validate() error {
 			}
 		}
 
-		sec.Inject.Header = strings.TrimSpace(sec.Inject.Header)
-		sec.Inject.Query = strings.TrimSpace(sec.Inject.Query)
-		hasHeader := sec.Inject.Header != ""
-		hasQuery := sec.Inject.Query != ""
-		if hasHeader == hasQuery {
-			return fmt.Errorf("config: secrets.%s.inject must set exactly one of header or query", secName)
+		if strings.TrimSpace(sec.Inject.Header) == "" {
+			return fmt.Errorf("config: secrets.%s.inject.header is required", secName)
 		}
-		if hasHeader {
-			if err := validateInjectHeaderName(sec.Inject.Header); err != nil {
-				return fmt.Errorf("config: secrets.%s.inject.header: %w", secName, err)
-			}
-			if strings.ContainsAny(sec.Value, "\r\n") {
-				return fmt.Errorf("config: secrets.%s.value must not contain CR or LF for header injection", secName)
-			}
-			if strings.Count(sec.Inject.Format, "{}") != 1 {
-				return fmt.Errorf("config: secrets.%s.inject.format must contain {} exactly once", secName)
-			}
-			if strings.ContainsAny(sec.Inject.Format, "\r\n\x00") {
-				return fmt.Errorf("config: secrets.%s.inject.format must not contain control characters", secName)
-			}
-		} else {
-			if err := validateInjectQueryName(sec.Inject.Query); err != nil {
-				return fmt.Errorf("config: secrets.%s.inject.query: %w", secName, err)
-			}
-			if sec.Inject.Format == "" {
-				sec.Inject.Format = "{}"
-			}
-			if strings.Count(sec.Inject.Format, "{}") != 1 {
-				return fmt.Errorf("config: secrets.%s.inject.format must contain {} exactly once", secName)
-			}
-			if strings.ContainsAny(sec.Inject.Format, "\r\n\x00") {
-				return fmt.Errorf("config: secrets.%s.inject.format must not contain control characters", secName)
-			}
+		canonHeader, format, err := ParseInjectHeader(sec.Inject.Header)
+		if err != nil {
+			return fmt.Errorf("config: secrets.%s.inject.header: %w", secName, err)
 		}
+		if strings.ContainsAny(sec.Value, "\r\n") {
+			return fmt.Errorf("config: secrets.%s.value must not contain CR or LF for header injection", secName)
+		}
+		sec.Inject.Header = canonHeader + ": " + format
 		c.Secrets[secName] = sec
 	}
 
@@ -755,6 +731,33 @@ var forbiddenInjectHeaders = map[string]struct{}{
 	"trailer":           {},
 	"upgrade":           {},
 	"proxy-connection":  {},
+}
+
+// ParseInjectHeader parses an HTTP header injection line such as
+// "Authorization: Bearer {}" or "x-api-key: {}". It returns the canonicalized
+// RFC 9110 header name and the trimmed value template containing exactly one "{}".
+func ParseInjectHeader(raw string) (header, format string, err error) {
+	if strings.ContainsAny(raw, "\r\n\x00") {
+		return "", "", errors.New("must not contain control characters")
+	}
+	rawName, rawVal, ok := strings.Cut(raw, ":")
+	if !ok {
+		return "", "", errors.New("must be an HTTP header line like \"Authorization: Bearer {}\"")
+	}
+	if err := validateInjectHeaderName(rawName); err != nil {
+		return "", "", err
+	}
+	format = strings.Trim(rawVal, " \t")
+	if strings.Count(format, "{}") != 1 {
+		return "", "", errors.New("header value template must contain {} exactly once")
+	}
+	for i := 0; i < len(format); i++ {
+		c := format[i]
+		if (c < 0x20 && c != '\t') || c == 0x7f {
+			return "", "", errors.New("header value template must not contain control characters")
+		}
+	}
+	return textproto.CanonicalMIMEHeaderKey(rawName), format, nil
 }
 
 func validateInjectHeaderName(name string) error {
@@ -782,23 +785,6 @@ func isHTTPTokenByte(c byte) bool {
 		return true
 	}
 	return false
-}
-
-func validateInjectQueryName(name string) error {
-	if name == "" {
-		return errors.New("query parameter name is required")
-	}
-	for i := 0; i < len(name); i++ {
-		c := name[i]
-		if c <= 0x20 || c >= 0x7f {
-			return fmt.Errorf("invalid query parameter name %q", name)
-		}
-		switch c {
-		case '=', '&', '?', '#', '%', ';':
-			return fmt.Errorf("invalid query parameter name %q", name)
-		}
-	}
-	return nil
 }
 
 func validateCAPEM(raw string) error {

@@ -57,7 +57,7 @@ func indentPEM(pemStr, prefix string) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
-func TestParseStrict_SecretsPerDestinationCAAndQueryInject(t *testing.T) {
+func TestParseStrict_SecretsPerDestinationCAAndHeaderInject(t *testing.T) {
 	caPEM := testSelfSignedCAPEM(t)
 	secretsYAML := `secrets:
   example-api:
@@ -67,14 +67,13 @@ func TestParseStrict_SecretsPerDestinationCAAndQueryInject(t *testing.T) {
       - origin: https://internal.example.internal:8443
         ca: |
 ` + indentPEM(caPEM, "          ") + `    inject:
-      header: Authorization
-      format: "Bearer {}"
-  query-api:
-    value: qk-example-value
+      header: "authorization:  Bearer {} "
+  upgrade-api:
+    value: uk-example-value
     destinations: [https://search.example.com]
     upgrade: true
     inject:
-      query: api_key
+      header: "x-api-key: {}"
 `
 	cfg, err := ParseStrict(configWithSecretsYAML(t, secretsYAML))
 	if err != nil {
@@ -84,6 +83,9 @@ func TestParseStrict_SecretsPerDestinationCAAndQueryInject(t *testing.T) {
 	sec := cfg.Secrets["example-api"]
 	if len(sec.Destinations) != 2 || sec.Destinations[0] != "https://api.example.com" || sec.Destinations[1] != "https://internal.example.internal:8443" {
 		t.Fatalf("unexpected canonical destinations: %v", sec.Destinations)
+	}
+	if sec.Inject.Header != "Authorization: Bearer {}" {
+		t.Fatalf("example-api inject.header = %q, want %q", sec.Inject.Header, "Authorization: Bearer {}")
 	}
 	if sec.Upgrade {
 		t.Fatalf("example-api upgrade should default to false")
@@ -95,12 +97,12 @@ func TestParseStrict_SecretsPerDestinationCAAndQueryInject(t *testing.T) {
 		t.Fatalf("private destination CA mismatch")
 	}
 
-	qsec := cfg.Secrets["query-api"]
-	if qsec.Inject.Query != "api_key" || qsec.Inject.Format != "{}" {
-		t.Fatalf("query inject = %+v, want query=api_key format={}", qsec.Inject)
+	usec := cfg.Secrets["upgrade-api"]
+	if usec.Inject.Header != "X-Api-Key: {}" {
+		t.Fatalf("upgrade-api inject.header = %q, want %q", usec.Inject.Header, "X-Api-Key: {}")
 	}
-	if !qsec.Upgrade {
-		t.Fatalf("query-api upgrade = false, want true")
+	if !usec.Upgrade {
+		t.Fatalf("upgrade-api upgrade = false, want true")
 	}
 }
 
@@ -117,7 +119,8 @@ func TestParseStrict_SecretsValidationErrors(t *testing.T) {
   BadName:
     value: val
     destinations: [https://api.example.com]
-    inject: { header: Authorization, format: "Bearer {}" }
+    inject:
+      header: "Authorization: Bearer {}"
 `,
 			wantErr: "invalid secret name",
 		},
@@ -127,7 +130,8 @@ func TestParseStrict_SecretsValidationErrors(t *testing.T) {
   example-api:
     value: val
     destinations: [https://api.example.com, https://API.EXAMPLE.COM:443]
-    inject: { header: Authorization, format: "Bearer {}" }
+    inject:
+      header: "Authorization: Bearer {}"
 `,
 			wantErr: "duplicate origin",
 		},
@@ -137,7 +141,8 @@ func TestParseStrict_SecretsValidationErrors(t *testing.T) {
   example-api:
     value: val
     destinations: [http://api.example.com]
-    inject: { header: Authorization, format: "Bearer {}" }
+    inject:
+      header: "Authorization: Bearer {}"
 `,
 			wantErr: "https://host[:port]",
 		},
@@ -149,7 +154,8 @@ func TestParseStrict_SecretsValidationErrors(t *testing.T) {
     destinations:
       - origin: https://api.example.com
         unknown_key: true
-    inject: { header: Authorization, format: "Bearer {}" }
+    inject:
+      header: "Authorization: Bearer {}"
 `,
 			wantErr: "unknown_key",
 		},
@@ -161,7 +167,8 @@ func TestParseStrict_SecretsValidationErrors(t *testing.T) {
     destinations:
       - origin: https://127.0.0.1:8443
         ca: "not a pem certificate"
-    inject: { header: x-api-key, format: "{}" }
+    inject:
+      header: "x-api-key: {}"
 `,
 			wantErr: "invalid PEM",
 		},
@@ -173,49 +180,127 @@ func TestParseStrict_SecretsValidationErrors(t *testing.T) {
     destinations: [https://api.example.com]
     destination_cas:
       https://other.example.internal:8443: |
-` + indentPEM(caPEM, "        ") + `    inject: { header: x-api-key, format: "{}" }
+` + indentPEM(caPEM, "        ") + `    inject:
+      header: "x-api-key: {}"
 `,
 			wantErr: "unlisted destination",
 		},
 		{
-			name: "both header and query inject",
+			name: "inject string value rejected",
 			yaml: `secrets:
   example-api:
     value: val
     destinations: [https://api.example.com]
-    inject: { header: Authorization, query: key, format: "{}" }
+    inject: "Authorization: Bearer {}"
 `,
-			wantErr: "exactly one of header or query",
+			wantErr: "cannot unmarshal",
 		},
 		{
-			name: "forbidden inject header",
+			name: "empty inject mapping rejected",
 			yaml: `secrets:
   example-api:
     value: val
     destinations: [https://api.example.com]
-    inject: { header: Host, format: "{}" }
+    inject: {}
+`,
+			wantErr: "inject.header is required",
+		},
+		{
+			name: "missing inject mapping rejected",
+			yaml: `secrets:
+  example-api:
+    value: val
+    destinations: [https://api.example.com]
+`,
+			wantErr: "inject.header is required",
+		},
+		{
+			name: "unknown key under inject rejected",
+			yaml: `secrets:
+  example-api:
+    value: val
+    destinations: [https://api.example.com]
+    inject:
+      query: api_key
+`,
+			wantErr: "field query not found",
+		},
+		{
+			name: "extra format key under inject rejected",
+			yaml: `secrets:
+  example-api:
+    value: val
+    destinations: [https://api.example.com]
+    inject:
+      header: "Authorization: Bearer {}"
+      format: "Bearer {}"
+`,
+			wantErr: "field format not found",
+		},
+		{
+			name: "flat inject_header key rejected as unknown",
+			yaml: `secrets:
+  example-api:
+    value: val
+    destinations: [https://api.example.com]
+    inject_header: "Authorization: Bearer {}"
+`,
+			wantErr: "field inject_header not found",
+		},
+		{
+			name: "missing colon in inject.header line",
+			yaml: `secrets:
+  example-api:
+    value: val
+    destinations: [https://api.example.com]
+    inject:
+      header: "Authorization Bearer {}"
+`,
+			wantErr: "HTTP header line",
+		},
+		{
+			name: "forbidden inject.header",
+			yaml: `secrets:
+  example-api:
+    value: val
+    destinations: [https://api.example.com]
+    inject:
+      header: "Host: {}"
 `,
 			wantErr: "cannot be used for secret injection",
 		},
 		{
-			name: "invalid inject header name",
+			name: "invalid inject.header name",
 			yaml: `secrets:
   example-api:
     value: val
     destinations: [https://api.example.com]
-    inject: { header: "Bad Header", format: "{}" }
+    inject:
+      header: "Bad Header: {}"
 `,
 			wantErr: "invalid HTTP header name",
 		},
 		{
-			name: "invalid query param name",
+			name: "whitespace before colon in inject.header name",
 			yaml: `secrets:
   example-api:
     value: val
     destinations: [https://api.example.com]
-    inject: { query: "key=bad" }
+    inject:
+      header: "Authorization : Bearer {}"
 `,
-			wantErr: "invalid query parameter name",
+			wantErr: "invalid HTTP header name",
+		},
+		{
+			name: "missing placeholder in inject.header value",
+			yaml: `secrets:
+  example-api:
+    value: val
+    destinations: [https://api.example.com]
+    inject:
+      header: "Authorization: Bearer static"
+`,
+			wantErr: "exactly once",
 		},
 		{
 			name: "multiple placeholders in format",
@@ -223,9 +308,21 @@ func TestParseStrict_SecretsValidationErrors(t *testing.T) {
   example-api:
     value: val
     destinations: [https://api.example.com]
-    inject: { header: x-api-key, format: "{}:{}" }
+    inject:
+      header: "x-api-key: {}:{}"
 `,
 			wantErr: "exactly once",
+		},
+		{
+			name: "control character in inject.header line",
+			yaml: `secrets:
+  example-api:
+    value: val
+    destinations: [https://api.example.com]
+    inject:
+      header: "x-api-key: {}\r\nX-Injected: 1"
+`,
+			wantErr: "control characters",
 		},
 		{
 			name: "newline in header secret value",
@@ -233,7 +330,8 @@ func TestParseStrict_SecretsValidationErrors(t *testing.T) {
   example-api:
     value: "line1\nline2"
     destinations: [https://api.example.com]
-    inject: { header: x-api-key, format: "{}" }
+    inject:
+      header: "x-api-key: {}"
 `,
 			wantErr: "CR or LF",
 		},
@@ -243,7 +341,8 @@ func TestParseStrict_SecretsValidationErrors(t *testing.T) {
   example-api:
     value: val
     destinations: [https://api.example.com]
-    inject: { header: Authorization, format: "Bearer {}" }
+    inject:
+      header: "Authorization: Bearer {}"
     paths: { deny: ["/v1/files"] }
 `,
 			wantErr: "paths",
@@ -254,7 +353,8 @@ func TestParseStrict_SecretsValidationErrors(t *testing.T) {
   example-api:
     value: val
     destinations: [https://api.example.com]
-    inject: { header: Authorization, format: "Bearer {}" }
+    inject:
+      header: "Authorization: Bearer {}"
     profile: inference
 `,
 			wantErr: "profile",
@@ -265,7 +365,8 @@ func TestParseStrict_SecretsValidationErrors(t *testing.T) {
   example-api:
     value: val
     destinations: [https://api.example.com]
-    inject: { header: Authorization, format: "Bearer {}" }
+    inject:
+      header: "Authorization: Bearer {}"
     models: [model-a]
 `,
 			wantErr: "models",
@@ -318,14 +419,12 @@ secrets:
       Caveat: rate-limited to 60 req/min.
     destinations: [https://api.example.com]
     inject:
-      header: Authorization
-      format: "Bearer {}"
+      header: "Authorization: Bearer {}"
   plain-api:
     value: sk-plain-value
     destinations: [https://plain.example.com]
     inject:
-      header: X-Api-Key
-      format: "{}"
+      header: "X-Api-Key: {}"
 `
 
 	cfg, err := ParseStrict([]byte(base[:boxesStart] + custom + base[limitsStart:]))

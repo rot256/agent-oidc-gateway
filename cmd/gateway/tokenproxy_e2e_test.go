@@ -443,8 +443,7 @@ secrets:
           %s
       - https://other.example.com
     inject:
-      header: Authorization
-      format: "Bearer {}"
+      header: "Authorization: Bearer {}"
   auto-api:
     value: %s
     destinations:
@@ -452,8 +451,7 @@ secrets:
         ca: |
           %s
     inject:
-      header: Authorization
-      format: "Bearer {}"
+      header: "Authorization: Bearer {}"
   private-noca:
     value: sk-private-noca-secret
     destinations:
@@ -461,8 +459,7 @@ secrets:
       - %s
       - %s
     inject:
-      header: Authorization
-      format: "Bearer {}"
+      header: "Authorization: Bearer {}"
 limits:
   mirror_disk: 50GiB
 `, agentCertPath, agentKeyPath, statusCertPath, statusKeyPath, config.HashClientToken(testMCPClientToken), sshIndent, sshIndent, realSecret, upstreamOrigin, caIndent, realSecret, upstreamOrigin, caIndent, upstreamOrigin, localhostOrigin, loopbackHostOrigin))

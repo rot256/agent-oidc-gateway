@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,15 +25,15 @@ const (
 	reviewSecret = "REAL/SECRET+do=not&leak-12345"
 )
 
-// TestResponseRedaction_RedirectLocationQuerySecret verifies Mythos PoC #1a / Astra #1:
-// an upstream trailing-slash redirect preserving a query-injected secret must have
-// the secret redacted in Location (both raw and URL-encoded) and emit an alert.
-func TestResponseRedaction_RedirectLocationQuerySecret(t *testing.T) {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/models/", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("ok"))
-	})
-	_, origin, caPEM := startTLSServerWithCA(t, mux)
+// TestResponseRedaction_RedirectLocationHeader verifies response header redaction:
+// an upstream redirect whose Location header reflects the real secret (raw or base64)
+// has it redacted and emits an alert.
+func TestResponseRedaction_RedirectLocationHeader(t *testing.T) {
+	_, origin, caPEM := startTLSServerWithCA(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		secret := strings.TrimPrefix(auth, "Bearer ")
+		http.Redirect(w, r, "/v1/models/?echo="+secret, http.StatusTemporaryRedirect)
+	}))
 
 	var logBuf syncBuffer
 	log := auditlog.New(&logBuf, 50)
@@ -42,10 +41,10 @@ func TestResponseRedaction_RedirectLocationQuerySecret(t *testing.T) {
 		reviewTok: {
 			SessionID:   "s1",
 			GrantID:     "g1",
-			SecretName:  "query-sec",
+			SecretName:  "hdr-sec",
 			Destination: origin,
 			SecretValue: reviewSecret,
-			Inject:      config.InjectConfig{Query: "key", Format: "{}"},
+			Inject:      config.InjectConfig{Header: "Authorization: Bearer {}"},
 			UpstreamCA:  caPEM,
 		},
 	}}
@@ -53,15 +52,16 @@ func TestResponseRedaction_RedirectLocationQuerySecret(t *testing.T) {
 	defer h.CloseIdleConnections()
 
 	host := strings.TrimPrefix(origin, "https://")
-	req := httptest.NewRequest(http.MethodGet, "/fwd/https/"+host+"/v1/models?key="+reviewTok, nil)
+	req := httptest.NewRequest(http.MethodGet, "/fwd/https/"+host+"/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer "+reviewTok)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 
-	if rec.Code < 300 || rec.Code >= 400 {
-		t.Fatalf("expected 3xx redirect, got %d", rec.Code)
+	if rec.Code != http.StatusTemporaryRedirect {
+		t.Fatalf("expected 307 redirect, got %d", rec.Code)
 	}
 	loc := rec.Header().Get("Location")
-	if strings.Contains(loc, reviewSecret) || strings.Contains(loc, url.QueryEscape(reviewSecret)) || strings.Contains(loc, url.PathEscape(reviewSecret)) {
+	if strings.Contains(loc, reviewSecret) {
 		t.Fatalf("Location header leaked real secret: %q", loc)
 	}
 	if !strings.Contains(loc, redactedPlaceholder) {
@@ -71,7 +71,7 @@ func TestResponseRedaction_RedirectLocationQuerySecret(t *testing.T) {
 	if !strings.Contains(logs, `"msg":"token_response_secret_redacted"`) || !strings.Contains(logs, `"alert":true`) || !strings.Contains(logs, `"location":"headers"`) {
 		t.Fatalf("expected header redaction alert in log:\n%s", logs)
 	}
-	if strings.Contains(logs, reviewSecret) || strings.Contains(logs, url.QueryEscape(reviewSecret)) {
+	if strings.Contains(logs, reviewSecret) {
 		t.Fatalf("audit log leaked secret:\n%s", logs)
 	}
 }
@@ -95,7 +95,7 @@ func TestRefuseTRACEAndCONNECT(t *testing.T) {
 			SecretName:  "hdr-sec",
 			Destination: origin,
 			SecretValue: reviewSecret,
-			Inject:      config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
+			Inject:      config.InjectConfig{Header: "Authorization: Bearer {}"},
 			UpstreamCA:  caPEM,
 		},
 	}}
@@ -131,16 +131,13 @@ func TestResponseRedaction_HeadersTrailersAndStreamedBodyAllEncodings(t *testing
 	sec := reviewSecret
 	raw := []byte(sec)
 
-	// Build every encoded form that must be redacted.
+	// Build every encoded form that must be redacted (raw + std/URL base64 at all 3 alignments).
 	variants := []struct {
 		name  string
 		value string
 		core  string // substring that must NEVER survive unredacted
 	}{
 		{"raw", sec, sec},
-		{"url_query", url.QueryEscape(sec), url.QueryEscape(sec)},
-		{"url_query_lower", strings.ToLower(url.QueryEscape(sec)), lowercasePercentHex(url.QueryEscape(sec))},
-		{"url_path", url.PathEscape(sec), url.PathEscape(sec)},
 		{"std_b64_align0", base64.StdEncoding.EncodeToString(raw), base64.RawStdEncoding.EncodeToString(raw)[:len(base64.RawStdEncoding.EncodeToString(raw))-1]},
 		{"std_b64_align1", base64.StdEncoding.EncodeToString(append([]byte("x"), append(raw, 'y')...)), func() string {
 			s := base64.RawStdEncoding.EncodeToString(append([]byte{0}, raw...))
@@ -168,7 +165,7 @@ func TestResponseRedaction_HeadersTrailersAndStreamedBodyAllEncodings(t *testing
 	mux.HandleFunc("/echo-all", func(w http.ResponseWriter, r *http.Request) {
 		gotAcceptEncoding.Store(r.Header.Get("Accept-Encoding"))
 		w.Header().Set("Trailer", "X-Echo-Trailer, X-Echo-Trailer-B64")
-		w.Header().Set("Location", "https://api.example.com/next?k="+url.QueryEscape(sec))
+		w.Header().Set("Location", "https://api.example.com/next?k="+sec)
 		w.Header().Set("X-Echo-Raw", "Authorization: Bearer "+sec)
 		w.Header().Set("X-Echo-B64-Align1", base64.StdEncoding.EncodeToString([]byte("Bearer "+sec)))
 		w.Header().Set("X-Clean", "keep-me")
@@ -224,7 +221,7 @@ func TestResponseRedaction_HeadersTrailersAndStreamedBodyAllEncodings(t *testing
 			SecretName:  "redact-sec",
 			Destination: origin,
 			SecretValue: sec,
-			Inject:      config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
+			Inject:      config.InjectConfig{Header: "Authorization: Bearer {}"},
 			UpstreamCA:  caPEM,
 		},
 	}}
@@ -393,13 +390,13 @@ func TestRevocationStopsInFlightStream(t *testing.T) {
 				Value:          reviewSecret,
 				Destinations:   []string{origin},
 				DestinationCAs: map[string]string{origin: caPEM},
-				Inject:         config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
+				Inject:         config.InjectConfig{Header: "Authorization: Bearer {}"},
 			},
 			"short-stream-api": {
 				Value:          reviewSecret,
 				Destinations:   []string{origin},
 				DestinationCAs: map[string]string{origin: caPEM},
-				Inject:         config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
+				Inject:         config.InjectConfig{Header: "Authorization: Bearer {}"},
 				Lifetime:       config.Duration(200 * time.Millisecond),
 			},
 		},
@@ -561,7 +558,7 @@ func TestRevocationDuringPreScanPreventsUpstreamDial(t *testing.T) {
 				Value:          reviewSecret,
 				Destinations:   []string{origin},
 				DestinationCAs: map[string]string{origin: caPEM},
-				Inject:         config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
+				Inject:         config.InjectConfig{Header: "Authorization: Bearer {}"},
 			},
 		},
 		LoadedAt: time.Now().UTC(),

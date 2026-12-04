@@ -104,7 +104,7 @@ func sampleConfig() *config.Config {
 			"openai": {
 				Value:        "sk-secret-openai-do-not-leak",
 				Destinations: []string{"https://api.openai.com"},
-				Inject:       config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
+				Inject:       config.InjectConfig{Header: "Authorization: Bearer {}"},
 			},
 		},
 		LoadedAt: time.Now().UTC(),
@@ -333,7 +333,7 @@ func TestMCP_NilLoggerUpstreamErrorRedactionAndDisconnectCancel(t *testing.T) {
 	cfg.Secrets["example-api"] = config.SecretConfig{
 		Value:        "example-api-secret-value",
 		Destinations: []string{"https://api.example.com"},
-		Inject:       config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
+		Inject:       config.InjectConfig{Header: "Authorization: Bearer {}"},
 	}
 	cfg.CredentialGroups["auto-api"] = []string{"token:use example-api"}
 	cfg.Access["auto-api"] = &config.AccessEntry{None: true}
@@ -821,14 +821,12 @@ secrets:
       Set EXAMPLE_BASE_URL=https://gateway.internal/fwd/https/api.example.com/v1
     destinations: [https://api.example.com]
     inject:
-      header: Authorization
-      format: "Bearer {}"
+      header: "Authorization: Bearer {}"
   bare-api:
     value: sk-secret-bare-api-do-not-leak
     destinations: [https://bare.example.com]
     inject:
-      header: X-Api-Key
-      format: "{}"
+      header: "X-Api-Key: {}"
 limits:
   mirror_disk: 10GiB
 `)

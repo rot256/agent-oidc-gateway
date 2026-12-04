@@ -192,14 +192,12 @@ secrets:
     value: sk-proj-test-openai
     destinations: [https://api.openai.com]
     inject:
-      header: Authorization
-      format: "Bearer {}"
+      header: "Authorization: Bearer {}"
   openrouter:
     value: sk-or-test-openrouter
     destinations: [https://openrouter.ai]
     inject:
-      header: Authorization
-      format: "Bearer {}"
+      header: "Authorization: Bearer {}"
 limits:
   mirror_disk: 50GiB
 `)

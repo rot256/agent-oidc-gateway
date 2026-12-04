@@ -215,7 +215,7 @@ func testStatusConfig() *config.Config {
 			"openai": {
 				Value:        "do-not-leak-openai-key",
 				Destinations: []string{"https://api.openai.com"},
-				Inject:       config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
+				Inject:       config.InjectConfig{Header: "Authorization: Bearer {}"},
 			},
 		},
 		Boxes: map[string]config.BoxConfig{
@@ -1719,7 +1719,7 @@ func TestApprovePageShowsPerPairRealLifetimes(t *testing.T) {
 			Destinations: []string{"https://api.openai.com"},
 			Lifetime:     config.Duration(720 * time.Hour),
 			Refresh:      &noRefresh,
-			Inject:       config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
+			Inject:       config.InjectConfig{Header: "Authorization: Bearer {}"},
 		},
 	}
 	cfg.CredentialGroups["all-secrets"] = []string{"token:use openai@https://api.openai.com"}

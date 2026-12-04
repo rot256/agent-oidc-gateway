@@ -340,14 +340,14 @@ EXAMPLE_API_KEY=gwt_…
 1. Call `capabilities()` to discover registered secret names and their allowed `https://host[:port]` destinations.
 2. Request `token:use` with target `<secret>@https://host[:port]` via `request_access`.
 3. Once approved, `access_status` (or `request_access` for immediate grants) returns one `gwt_…` token per approved pair, shown once; the gateway stores only its SHA-256 hash.
-4. Send requests to `/fwd/https/<host[:port]>/<path>` on the agent listener with the `gwt_…` token placed solely in the secret's declared `inject` header or query parameter. Any request carrying the token for another destination, in another header, in the query string outside its parameter, or in the request body is refused. The token stops working as soon as its grant expires or is revoked, or when the session ends.
+4. Send requests to `/fwd/https/<host[:port]>/<path>` on the agent listener with the `gwt_…` token placed solely in the secret's declared `inject.header`. Any request carrying the token for another destination, in another header, in the URL, or in the request body is refused. The token stops working as soon as its grant expires or is revoked, or when the session ends.
 
 ### Registered secrets and per-credential policy
 
 | Field | Meaning |
 |---|---|
 | `destinations` | Exact `https://host[:port]` origins allowed for the secret. Explicitly configured private origins may carry a pinned `upstream_ca` (for example an internal Kubernetes API `https://k8s.example.internal:6443`). |
-| `inject` | Single injection point: header + format (e.g. `Authorization: Bearer {}`) or query parameter. Never body, path, or host. |
+| `inject` | Mapping specifying secret injection. Currently accepts only `header`: a single HTTP header line (e.g. `"Authorization: Bearer {}"` or `"X-Api-Key: {}"`). Never query, body, path, or host. |
 | `paths` | Optional method and path allowlist or denylist. |
 | `lifetime`, `refresh` | Per-credential defaults overriding the instance defaults. |
 | `upgrade` | Optional flag permitting HTTP `Upgrade` connections (WebSocket/SPDY). |
@@ -355,7 +355,7 @@ EXAMPLE_API_KEY=gwt_…
 
 Per-request checks (performed in the separate forwarder process):
 1. Destination must exactly match the token's approved origin; mismatches are refused and alerted.
-2. Token must appear only at the declared `inject` position (refused if echoed elsewhere); other credential headers are stripped.
+2. Token must appear only at the declared `inject.header` position (refused if echoed elsewhere); other credential headers are stripped.
 3. HTTPS only, redirects never followed with secrets, and non-explicit destinations must resolve to public IP addresses (blocking loopback, RFC 1918, link-local, and overlay addresses).
 4. Best-effort response redaction if raw or base64 secret bytes appear in a response.
 5. Per-token rate limits and audit logging (no request/response bodies).
@@ -502,13 +502,15 @@ secrets:
   example-api:
     value: !secret example_api_key
     destinations: [https://api.example.com]
-    inject: { header: Authorization, format: "Bearer {}" }
+    inject:
+      header: "Authorization: Bearer {}"
   internal-k8s:
     value: !secret k8s_token
     destinations:
       - origin: https://k8s.example.internal:6443
         ca: !secret k8s_ca
-    inject: { header: Authorization, format: "Bearer {}" }
+    inject:
+      header: "Authorization: Bearer {}"
     upgrade: true
 
 limits:
