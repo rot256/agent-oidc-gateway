@@ -22,7 +22,13 @@ import (
 const (
 	serverName    = "agent-oidc-gateway"
 	serverVersion = "0.1.0"
+
+	// maxMCPRequestBodyBytes caps each incoming MCP JSON-RPC HTTP request body
+	// so an agent cannot send multi-megabyte payloads to exhaust memory.
+	maxMCPRequestBodyBytes = 64 << 10
 )
+
+var sdkDiscardLogger = slog.New(slog.DiscardHandler)
 
 // CapabilitiesArgs accepts an optional session key (§5.1a).
 type CapabilitiesArgs struct {
@@ -130,15 +136,31 @@ func newServer(svc credservice.Service, log *auditlog.Logger, schemaCache *mcp.S
 	opts := &mcp.ServerOptions{
 		Instructions: docs.Instructions(),
 		SchemaCache:  schemaCache,
-	}
-	if log != nil {
-		opts.Logger = log.Slog()
+		// Keep MCP SDK session lifecycle logs out of the gateway's audit tail.
+		Logger: sdkDiscardLogger,
 	}
 
 	srv := mcp.NewServer(&mcp.Implementation{
 		Name:    serverName,
 		Version: serverVersion,
 	}, opts)
+
+	// Contain panics raised inside tool/resource handlers, which run on the
+	// SDK's own request goroutine rather than the outer HTTP handler goroutine.
+	srv.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (res mcp.Result, err error) {
+			defer func() {
+				if rec := recover(); rec != nil {
+					if log != nil {
+						log.Warn("mcp_handler_panic", "method", method)
+					}
+					res = nil
+					err = errors.New("internal error")
+				}
+			}()
+			return next(ctx, method, req)
+		}
+	})
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "capabilities",
@@ -350,27 +372,27 @@ func newServer(svc credservice.Service, log *auditlog.Logger, schemaCache *mcp.S
 
 // NewHTTPHandler builds the Streamable HTTP handler for the MCP server (§4, §10a).
 func NewHTTPHandler(svc credservice.Service, log *auditlog.Logger) http.Handler {
-	var logger *slog.Logger
-	if log != nil {
-		logger = log.Slog()
-	}
 	schemaCache := mcp.NewSchemaCache()
 	inner := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		return newServer(svc, log, schemaCache, r.Context())
 	}, &mcp.StreamableHTTPOptions{
 		Stateless:                    true,
 		PropagateRequestCancellation: true,
-		Logger:                       logger,
+		// Keep MCP SDK session lifecycle logs out of the gateway's audit tail.
+		Logger: sdkDiscardLogger,
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if rec := recover(); rec != nil {
 				if log != nil {
-					log.Warn("mcp_handler_panic", "panic", fmt.Sprint(rec))
+					log.Warn("mcp_handler_panic")
 				}
 				http.Error(w, "internal server error", http.StatusInternalServerError)
 			}
 		}()
+		if r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, maxMCPRequestBodyBytes)
+		}
 		inner.ServeHTTP(w, r)
 	})
 }

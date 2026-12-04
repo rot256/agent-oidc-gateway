@@ -495,3 +495,106 @@ func TestMCP_NilLoggerUpstreamErrorRedactionAndDisconnectCancel(t *testing.T) {
 		t.Fatalf("unexpected post-disconnect status: st=%+v err=%v", stCheck, err)
 	}
 }
+
+type panickingService struct {
+	credservice.Service
+}
+
+func (panickingService) IsLocked() bool { return false }
+func (panickingService) Capabilities(context.Context, string) (*credservice.CapabilitiesResult, error) {
+	panic("unexpected tool handler panic")
+}
+
+func TestMCP_BodyCap_NoSDKLifecycleNoise_AndToolPanicContainment(t *testing.T) {
+	var logBuf bytes.Buffer
+	log := auditlog.New(&logBuf, 50)
+	svc, err := credservice.NewUnlocked(sampleConfig(), &fakeOIDC{}, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	ts := httptest.NewServer(NewHTTPHandler(svc, log))
+	defer ts.Close()
+
+	// 1. Oversized HTTP body (>64 KiB) is rejected before decoding.
+	bigPayload := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"docs","arguments":{"topic":"` + strings.Repeat("a", maxMCPRequestBodyBytes+1024) + `"}}}`
+	reqBig, err := http.NewRequest(http.MethodPost, ts.URL, strings.NewReader(bigPayload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqBig.Header.Set("Content-Type", "application/json")
+	reqBig.Header.Set("Accept", "application/json, text/event-stream")
+	respBig, err := ts.Client().Do(reqBig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respBig.Body.Close()
+	if respBig.StatusCode == http.StatusOK {
+		t.Fatalf("oversized >64KiB MCP body returned 200, expected rejection")
+	}
+
+	// 2. Repeated MCP tool calls must NOT add SDK lifecycle logs to audit tail.
+	log.Info("grant_approved", "session", "s1", "grant", "g1")
+	before := len(log.Tail())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-agent", Version: "1.0.0"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:             ts.URL,
+		HTTPClient:           ts.Client(),
+		DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	for i := 0; i < 60; i++ {
+		res, err := session.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "docs",
+			Arguments: map[string]any{"topic": "index"},
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("docs call %d failed: err=%v res=%+v", i, err, res)
+		}
+	}
+	tail := log.Tail()
+	if len(tail) != before {
+		t.Fatalf("MCP SDK polluted audit tail: len=%d, want %d (entries=%+v)", len(tail), before, tail)
+	}
+
+	// 3. A panicking tool handler returns an error instead of crashing the process.
+	panicLog := auditlog.New(&bytes.Buffer{}, 20)
+	tsPanic := httptest.NewServer(NewHTTPHandler(panickingService{}, panicLog))
+	defer tsPanic.Close()
+
+	panicClient := mcp.NewClient(&mcp.Implementation{Name: "test-panic", Version: "1.0.0"}, nil)
+	panicSess, err := panicClient.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:             tsPanic.URL,
+		HTTPClient:           tsPanic.Client(),
+		DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer panicSess.Close()
+
+	_, callErr := panicSess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "capabilities",
+		Arguments: map[string]any{},
+	})
+	if callErr == nil {
+		t.Fatalf("expected error from panicking tool handler, got nil")
+	}
+	sawPanicLog := false
+	for _, e := range panicLog.Tail() {
+		if e.Message == "mcp_handler_panic" {
+			sawPanicLog = true
+		}
+	}
+	if !sawPanicLog {
+		t.Fatalf("expected mcp_handler_panic audit event, got %+v", panicLog.Tail())
+	}
+}
