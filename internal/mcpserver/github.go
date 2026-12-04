@@ -46,7 +46,7 @@ type CILogArgs struct {
 type IssueCommentArgs struct {
 	SessionKey string `json:"session_key" jsonschema:"Your session key (gws_...)"`
 	Repo       string `json:"repo" jsonschema:"Repository in owner/repo form"`
-	Number     int    `json:"number" jsonschema:"Issue or pull request number (positive integer)"`
+	Number     int    `json:"number" jsonschema:"Issue number (positive integer)"`
 	Body       string `json:"body" jsonschema:"Comment body text"`
 }
 
@@ -189,7 +189,7 @@ func registerGitHubTools(srv *mcp.Server, gh *github.Service, reqCtx context.Con
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "issue_comment",
-		Description: "Post a comment on a GitHub issue or pull request. Requires github:comment.",
+		Description: "Post a comment on a GitHub issue (refuses pull requests). Requires github:comment.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in IssueCommentArgs) (*mcp.CallToolResult, github.CommentResult, error) {
 		res, err := gh.IssueComment(withClient(ctx, req), github.IssueCommentInput{
 			SessionKey: in.SessionKey,

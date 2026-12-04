@@ -38,6 +38,7 @@ type fakeGitHubAPI struct {
 	mu       sync.Mutex
 	requests []recordedReq
 	nextPR   int
+	prs      map[int]map[string]any
 }
 
 func (f *fakeGitHubAPI) record(r *http.Request) ([]byte, recordedReq) {
@@ -144,6 +145,17 @@ func (f *fakeGitHubAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"html_url": "https://github.com/acme/widgets/issues/12",
 		})
 
+	case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/issues/12":
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"number":             12,
+			"title":              "New issue",
+			"state":              "open",
+			"body":               "Details",
+			"user":               map[string]any{"login": "owner"},
+			"author_association": "OWNER",
+			"html_url":           "https://github.com/acme/widgets/issues/12",
+		})
+
 	case r.Method == http.MethodPatch && r.URL.Path == "/repos/acme/widgets/issues/12":
 		var payload map[string]any
 		_ = json.Unmarshal(bodyBytes, &payload)
@@ -178,9 +190,17 @@ func (f *fakeGitHubAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"body":               "Fixes #7",
 			"user":               map[string]any{"login": "carol"},
 			"author_association": "COLLABORATOR",
-			"head":               map[string]any{"ref": "feature/bolt", "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-			"base":               map[string]any{"ref": "main", "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
-			"html_url":           "https://github.com/acme/widgets/pull/42",
+			"head": map[string]any{
+				"ref":  "feature/bolt",
+				"sha":  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				"repo": map[string]any{"id": 1001, "full_name": "acme/widgets"},
+			},
+			"base": map[string]any{
+				"ref":  "main",
+				"sha":  "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+				"repo": map[string]any{"id": 1001, "full_name": "acme/widgets"},
+			},
+			"html_url": "https://github.com/acme/widgets/pull/42",
 		})
 
 	case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/pulls/43":
@@ -190,10 +210,29 @@ func (f *fakeGitHubAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"state":              "open",
 			"user":               map[string]any{"login": "carol"},
 			"author_association": "COLLABORATOR",
-			"head":               map[string]any{"ref": "backport/1", "sha": "cccccccccccccccccccccccccccccccccccccccc"},
-			"base":               map[string]any{"ref": "release", "sha": "dddddddddddddddddddddddddddddddddddddddd"},
-			"html_url":           "https://github.com/acme/widgets/pull/43",
+			"head": map[string]any{
+				"ref":  "backport/1",
+				"sha":  "cccccccccccccccccccccccccccccccccccccccc",
+				"repo": map[string]any{"id": 1001, "full_name": "acme/widgets"},
+			},
+			"base": map[string]any{
+				"ref":  "release",
+				"sha":  "dddddddddddddddddddddddddddddddddddddddd",
+				"repo": map[string]any{"id": 1001, "full_name": "acme/widgets"},
+			},
+			"html_url": "https://github.com/acme/widgets/pull/43",
 		})
+
+	case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/pulls/100":
+		f.mu.Lock()
+		prObj := f.prs[100]
+		f.mu.Unlock()
+		if prObj == nil {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{"message": "Not Found"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(prObj)
 
 	case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/widgets/pulls":
 		var payload map[string]any
@@ -202,19 +241,32 @@ func (f *fakeGitHubAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if f.nextPR == 0 {
 			f.nextPR = 100
 		}
+		if f.prs == nil {
+			f.prs = make(map[int]map[string]any)
+		}
 		num := f.nextPR
 		f.nextPR++
+		prObj := map[string]any{
+			"number": num,
+			"title":  payload["title"],
+			"state":  "open",
+			"draft":  payload["draft"],
+			"head": map[string]any{
+				"ref":  payload["head"],
+				"sha":  "1111111111111111111111111111111111111111",
+				"repo": map[string]any{"id": 1001, "full_name": "acme/widgets"},
+			},
+			"base": map[string]any{
+				"ref":  payload["base"],
+				"sha":  "2222222222222222222222222222222222222222",
+				"repo": map[string]any{"id": 1001, "full_name": "acme/widgets"},
+			},
+			"html_url": "https://github.com/acme/widgets/pull/100",
+		}
+		f.prs[num] = prObj
 		f.mu.Unlock()
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"number":   num,
-			"title":    payload["title"],
-			"state":    "open",
-			"draft":    payload["draft"],
-			"head":     map[string]any{"ref": payload["head"], "sha": "1111111111111111111111111111111111111111"},
-			"base":     map[string]any{"ref": payload["base"], "sha": "2222222222222222222222222222222222222222"},
-			"html_url": "https://github.com/acme/widgets/pull/100",
-		})
+		_ = json.NewEncoder(w).Encode(prObj)
 
 	case r.Method == http.MethodPatch && r.URL.Path == "/repos/acme/widgets/pulls/100":
 		var payload map[string]any
@@ -276,28 +328,40 @@ func (f *fakeGitHubAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/actions/runs/501":
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"id":            501,
-			"name":          "CI",
-			"event":         "pull_request",
-			"head_branch":   "main",
-			"pull_requests": []map[string]any{{"number": 42}},
+			"id":              501,
+			"name":            "CI",
+			"event":           "pull_request",
+			"head_branch":     "main",
+			"head_repository": map[string]any{"id": 1001, "full_name": "acme/widgets"},
+			"repository":      map[string]any{"id": 1001, "full_name": "acme/widgets"},
+			"pull_requests": []map[string]any{{
+				"number": 42,
+				"base":   map[string]any{"ref": "main", "repo": map[string]any{"id": 1001, "name": "widgets"}},
+			}},
 		})
 
 	case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/actions/runs/502":
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"id":          502,
-			"name":        "Nightly",
-			"event":       "schedule",
-			"head_branch": "main",
+			"id":              502,
+			"name":            "Nightly",
+			"event":           "schedule",
+			"head_branch":     "main",
+			"head_repository": map[string]any{"id": 1001, "full_name": "acme/widgets"},
+			"repository":      map[string]any{"id": 1001, "full_name": "acme/widgets"},
 		})
 
 	case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/actions/runs/503":
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"id":            503,
-			"name":          "Feature CI",
-			"event":         "push",
-			"head_branch":   "other-branch",
-			"pull_requests": []map[string]any{{"number": 99}},
+			"id":              503,
+			"name":            "Feature CI",
+			"event":           "push",
+			"head_branch":     "other-branch",
+			"head_repository": map[string]any{"id": 1001, "full_name": "acme/widgets"},
+			"repository":      map[string]any{"id": 1001, "full_name": "acme/widgets"},
+			"pull_requests": []map[string]any{{
+				"number": 99,
+				"base":   map[string]any{"ref": "main", "repo": map[string]any{"id": 1001, "name": "widgets"}},
+			}},
 		})
 
 	case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/widgets/actions/runs/501/rerun":
@@ -739,6 +803,27 @@ func TestMCPGitHubTools_EndToEnd(t *testing.T) {
 	})
 	if peRes.Title != "Fix bolt (revised)" || fakeGH.last().Method != http.MethodPatch || fakeGH.last().Path != "/repos/acme/widgets/pulls/100" {
 		t.Fatalf("unexpected pr_edit: res=%+v req=%+v", peRes, fakeGH.last())
+	}
+	if strings.Contains(fakeGH.last().Body, `"base"`) {
+		t.Fatalf("pr_edit PATCH unexpectedly sent base: %s", fakeGH.last().Body)
+	}
+
+	// Passing an unauthorized "base" field to pr_edit via MCP must never send base to GitHub.
+	fakeGH.reset()
+	res, err = session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "pr_edit",
+		Arguments: map[string]any{
+			"session_key": sessKey,
+			"repo":        "acme/widgets",
+			"number":      100,
+			"title":       "Try retarget",
+			"base":        "release",
+		},
+	})
+	if err == nil && !res.IsError {
+		if strings.Contains(fakeGH.last().Body, `"base"`) {
+			t.Fatalf("pr_edit forwarded base field to GitHub: %s", fakeGH.last().Body)
+		}
 	}
 
 	prcRes := callToolDecoded[github.CommentResult](t, ctx, session, "pr_comment", map[string]any{

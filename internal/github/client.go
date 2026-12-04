@@ -144,7 +144,6 @@ type prKey struct {
 
 type ownedPRInfo struct {
 	head string
-	base string
 }
 
 // Service implements the gateway's typed GitHub REST tools (§6.4, §6.5).
@@ -335,11 +334,10 @@ func (s *Service) buildEndpointURL(baseURL string, segments []string, query url.
 	return b.String(), nil
 }
 
-func (s *Service) recordOwnedPR(sessionID, canonRepo string, number int, head, base string) {
+func (s *Service) recordOwnedPR(sessionID, canonRepo string, number int, head string) {
 	s.mu.Lock()
 	s.ownedPRs[prKey{sessionID: sessionID, repo: canonRepo, number: number}] = ownedPRInfo{
 		head: head,
-		base: base,
 	}
 	s.mu.Unlock()
 }
@@ -351,6 +349,41 @@ func (s *Service) lookupOwnedPR(sessionID, canonRepo string, number int) (ownedP
 	return info, ok
 }
 
+func isAuthEnded(auth *credservice.AuthorizationResult) bool {
+	if auth == nil || auth.Done == nil {
+		return false
+	}
+	select {
+	case <-auth.Done:
+		return true
+	default:
+		return false
+	}
+}
+
+func contextForAuth(ctx context.Context, auth *credservice.AuthorizationResult) (context.Context, context.CancelFunc, error) {
+	if isAuthEnded(auth) {
+		return nil, nil, credservice.ErrAccessDenied
+	}
+	if auth == nil || auth.Done == nil {
+		return ctx, func() {}, nil
+	}
+	reqCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		select {
+		case <-auth.Done:
+			cancel()
+		case <-reqCtx.Done():
+		}
+	}()
+	return reqCtx, func() {
+		cancel()
+		<-done
+	}, nil
+}
+
 func (s *Service) doJSON(
 	ctx context.Context,
 	auth *credservice.AuthorizationResult,
@@ -360,6 +393,12 @@ func (s *Service) doJSON(
 	reqBody any,
 	respOut any,
 ) (int, error) {
+	reqCtx, cancel, err := contextForAuth(ctx, auth)
+	if err != nil {
+		return 0, err
+	}
+	defer cancel()
+
 	ghCfg, baseURL, err := s.githubConfig()
 	if err != nil {
 		return 0, err
@@ -380,7 +419,7 @@ func (s *Service) doJSON(
 		bodyReader = bytes.NewReader(b)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, method, endpoint, bodyReader)
+	req, err := http.NewRequestWithContext(reqCtx, method, endpoint, bodyReader)
 	if err != nil {
 		return 0, fmt.Errorf("%w: build request", ErrUpstream)
 	}
@@ -394,6 +433,16 @@ func (s *Service) doJSON(
 
 	resp, err := s.apiClient.Do(req)
 	if err != nil {
+		if isAuthEnded(auth) {
+			s.logWarn("github_tool_denied",
+				"session", auth.SessionID,
+				"grant", auth.GrantID,
+				"tool", tool,
+				"repo", canonRepo,
+				"reason", "grant_revoked",
+			)
+			return 0, credservice.ErrAccessDenied
+		}
 		s.logWarn("github_tool_call",
 			"session", auth.SessionID,
 			"grant", auth.GrantID,
@@ -411,6 +460,16 @@ func (s *Service) doJSON(
 
 	rawBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponseBytes+1))
 	if readErr != nil {
+		if isAuthEnded(auth) {
+			s.logWarn("github_tool_denied",
+				"session", auth.SessionID,
+				"grant", auth.GrantID,
+				"tool", tool,
+				"repo", canonRepo,
+				"reason", "grant_revoked",
+			)
+			return resp.StatusCode, credservice.ErrAccessDenied
+		}
 		s.logWarn("github_tool_call",
 			"session", auth.SessionID,
 			"grant", auth.GrantID,
@@ -480,9 +539,16 @@ func parseGitHubAPIError(statusCode int, body []byte, secretToken string) error 
 func (s *Service) fetchLogBytes(
 	ctx context.Context,
 	auth *credservice.AuthorizationResult,
+	reauth func() (*credservice.AuthorizationResult, error),
 	tool, owner, repo string,
 	segments []string,
 ) ([]byte, error) {
+	reqCtx, cancel, err := contextForAuth(ctx, auth)
+	if err != nil {
+		return nil, err
+	}
+	defer cancel()
+
 	ghCfg, baseURL, err := s.githubConfig()
 	if err != nil {
 		return nil, err
@@ -494,7 +560,7 @@ func (s *Service) fetchLogBytes(
 		return nil, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, fmt.Errorf("%w: build request", ErrUpstream)
 	}
@@ -505,6 +571,16 @@ func (s *Service) fetchLogBytes(
 
 	resp, err := s.logRedirectClient.Do(req)
 	if err != nil {
+		if isAuthEnded(auth) {
+			s.logWarn("github_tool_denied",
+				"session", auth.SessionID,
+				"grant", auth.GrantID,
+				"tool", tool,
+				"repo", canonRepo,
+				"reason", "grant_revoked",
+			)
+			return nil, credservice.ErrAccessDenied
+		}
 		s.logWarn("github_tool_call",
 			"session", auth.SessionID,
 			"grant", auth.GrantID,
@@ -543,8 +619,21 @@ func (s *Service) fetchLogBytes(
 			return nil, fmt.Errorf("%w: unsupported redirect scheme", ErrUpstream)
 		}
 
+		// Re-check the grant before following the log download redirect.
+		if reauth != nil {
+			auth, err = reauth()
+			if err != nil {
+				return nil, err
+			}
+		}
+		redirCtx, redirCancel, err := contextForAuth(ctx, auth)
+		if err != nil {
+			return nil, err
+		}
+		defer redirCancel()
+
 		// Follow redirect server-side WITHOUT sending the GitHub token or any credentials.
-		redirReq, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL.String(), nil)
+		redirReq, err := http.NewRequestWithContext(redirCtx, http.MethodGet, targetURL.String(), nil)
 		if err != nil {
 			return nil, fmt.Errorf("%w: build redirect request", ErrUpstream)
 		}
@@ -552,6 +641,16 @@ func (s *Service) fetchLogBytes(
 
 		redirResp, err := s.apiClient.Do(redirReq)
 		if err != nil {
+			if isAuthEnded(auth) {
+				s.logWarn("github_tool_denied",
+					"session", auth.SessionID,
+					"grant", auth.GrantID,
+					"tool", tool,
+					"repo", canonRepo,
+					"reason", "grant_revoked",
+				)
+				return nil, credservice.ErrAccessDenied
+			}
 			if errors.Is(err, ErrRedirectBlocked) {
 				return nil, ErrRedirectBlocked
 			}
@@ -562,7 +661,11 @@ func (s *Service) fetchLogBytes(
 		if redirResp.StatusCode != http.StatusOK {
 			return nil, &APIError{StatusCode: redirResp.StatusCode, Message: "failed to fetch log archive"}
 		}
-		return readBounded(redirResp.Body, s.maxCompressedLogBytes, "ci log exceeds compressed size limit")
+		data, err := readBounded(redirResp.Body, s.maxCompressedLogBytes, "ci log exceeds compressed size limit")
+		if err != nil && isAuthEnded(auth) {
+			return nil, credservice.ErrAccessDenied
+		}
+		return data, err
 	}
 
 	defer resp.Body.Close()
@@ -585,7 +688,11 @@ func (s *Service) fetchLogBytes(
 		"repo", canonRepo,
 		"status", resp.StatusCode,
 	)
-	return readBounded(resp.Body, s.maxCompressedLogBytes, "ci log exceeds compressed size limit")
+	data, err := readBounded(resp.Body, s.maxCompressedLogBytes, "ci log exceeds compressed size limit")
+	if err != nil && isAuthEnded(auth) {
+		return nil, credservice.ErrAccessDenied
+	}
+	return data, err
 }
 
 func readBounded(r io.Reader, limit int64, limitMsg string) ([]byte, error) {
