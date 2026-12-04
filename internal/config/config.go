@@ -230,11 +230,14 @@ func (c *Config) AllApprovalPolicies() []*ApprovalPolicy {
 	return out
 }
 
-// IsConfiguredApprover reports whether (sub, groups) appears as an approver on
-// any credential or permission policy in the configuration (§10b).
+// IsConfiguredApprover reports whether (sub, groups) is an owner or appears as
+// an approver on any credential or permission policy in the configuration (§6a, §10b).
 func (c *Config) IsConfiguredApprover(sub string, groups []string) bool {
 	if sub == "" {
 		return false
+	}
+	if c.IsOwner(sub) {
+		return true
 	}
 	for _, p := range c.AllApprovalPolicies() {
 		if p.None {
@@ -244,6 +247,17 @@ func (c *Config) IsConfiguredApprover(sub string, groups []string) bool {
 			return true
 		}
 		if p.Group != "" && slices.Contains(groups, p.Group) {
+			return true
+		}
+	}
+	return false
+}
+
+// HasGroupApprovalPolicy reports whether any configured approval policy uses a
+// Pocket ID group name rather than explicit subject IDs (§6a).
+func (c *Config) HasGroupApprovalPolicy() bool {
+	for _, p := range c.AllApprovalPolicies() {
+		if !p.None && p.Group != "" {
 			return true
 		}
 	}
@@ -568,16 +582,25 @@ func (c *Config) Validate() error {
 	if strings.TrimSpace(c.GitHub.Identity.Email) == "" {
 		return errors.New("config: github.identity.email is required")
 	}
-	for repo, policy := range c.GitHub.Repos {
-		parts := strings.Split(repo, "/")
-		if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-			return fmt.Errorf("config: invalid github.repos key %q", repo)
-		}
-		for _, p := range policy.ProtectedPaths {
-			if strings.TrimSpace(p) == "" {
-				return fmt.Errorf("config: github.repos.%s has empty protected_path", repo)
+	if len(c.GitHub.Repos) > 0 {
+		normalizedRepos := make(map[string]RepoPolicy, len(c.GitHub.Repos))
+		for repo, policy := range c.GitHub.Repos {
+			canon := strings.ToLower(strings.TrimSpace(repo))
+			parts := strings.Split(canon, "/")
+			if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+				return fmt.Errorf("config: invalid github.repos key %q", repo)
 			}
+			if _, dup := normalizedRepos[canon]; dup {
+				return fmt.Errorf("config: duplicate github.repos policy for %q", canon)
+			}
+			for _, p := range policy.ProtectedPaths {
+				if strings.TrimSpace(p) == "" {
+					return fmt.Errorf("config: github.repos.%s has empty protected_path", canon)
+				}
+			}
+			normalizedRepos[canon] = policy
 		}
+		c.GitHub.Repos = normalizedRepos
 	}
 
 	if strings.TrimSpace(c.Signing.Key) == "" {
