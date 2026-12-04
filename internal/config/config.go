@@ -21,6 +21,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
@@ -41,6 +42,7 @@ type Config struct {
 	Boxes            map[string]BoxConfig        `yaml:"boxes"`
 	AWS              aws.Config                  `yaml:"aws,omitempty"`
 	Secrets          map[string]SecretConfig     `yaml:"secrets"`
+	Cloudflare       *cloudflare.Config          `yaml:"cloudflare,omitempty"`
 	Limits           LimitsConfig                `yaml:"limits"`
 	LoadedAt         time.Time                   `yaml:"-"`
 	compiledGroups   map[string][]CredentialRule `yaml:"-"`
@@ -717,6 +719,12 @@ func (c *Config) Validate() error {
 		c.Secrets[secName] = sec
 	}
 
+	if c.Cloudflare != nil {
+		if err := c.Cloudflare.Validate(); err != nil {
+			return fmt.Errorf("config: %w", err)
+		}
+	}
+
 	if c.Limits.MirrorDisk == 0 {
 		return errors.New("config: limits.mirror_disk is required")
 	}
@@ -928,6 +936,9 @@ func (c *Config) CredentialSummaries() []CredentialSummary {
 				Fingerprint: sshKeyFingerprint(acctCfg.Key),
 			})
 		}
+	}
+	if c.Cloudflare != nil {
+		out = append(out, CredentialSummary{Name: "cloudflare_api_token", Type: "cloudflare-api-token", LoadedAt: c.LoadedAt})
 	}
 	for secName := range c.Secrets {
 		out = append(out, CredentialSummary{

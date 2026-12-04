@@ -15,6 +15,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/docs"
@@ -75,6 +76,7 @@ type CapabilitiesOutput struct {
 	Lifetimes        credservice.LifetimesCapability    `json:"lifetimes"`
 	BranchPrefix     string                             `json:"branch_prefix,omitempty"`
 	LiveGrants       []LiveGrantOutput                  `json:"live_grants,omitempty"`
+	Cloudflare       *cloudflare.Capability             `json:"cloudflare,omitempty"`
 }
 
 // PairArg is one (permission, target) pair passed to request_access.
@@ -166,7 +168,7 @@ type SSHCertificateOutput struct {
 
 // DocsArgs selects a documentation topic.
 type DocsArgs struct {
-	Topic string `json:"topic,omitempty" jsonschema:"Documentation topic: index, setup, tools, permissions, flow, errors, limits, secret:<name>, box:<name>, or aws:<template>"`
+	Topic string `json:"topic,omitempty" jsonschema:"Documentation topic: index, setup, tools, permissions, flow, errors, limits, secret:<name>, box:<name>, aws:<template>, or cloudflare"`
 }
 
 // DocsOutput returns documentation text.
@@ -280,6 +282,7 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 			Lifetimes:        res.Lifetimes,
 			BranchPrefix:     res.BranchPrefix,
 			LiveGrants:       live,
+			Cloudflare:       res.Cloudflare,
 		}
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{
@@ -443,7 +446,7 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "docs",
-		Description: "Read gateway documentation for a topic (index, setup, tools, permissions, flow, errors, limits, secret:<name>, box:<name>, or aws:<template>). Requires no session key or grant.",
+		Description: "Read gateway documentation for a topic (index, setup, tools, permissions, flow, errors, limits, secret:<name>, box:<name>, aws:<template>, or cloudflare). Requires no session key or grant.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in DocsArgs) (*mcp.CallToolResult, DocsOutput, error) {
 		if svc.IsLocked() {
 			return nil, DocsOutput{}, credservice.ErrLocked
@@ -728,6 +731,9 @@ func renderCapabilities(out CapabilitiesOutput) string {
 			writeIndentedDescription(&b, template.Description, "    ")
 		}
 	}
+	if out.Cloudflare != nil {
+		fmt.Fprintf(&b, "\n%s\n", out.Cloudflare.Render())
+	}
 	if out.SigningPublicKey != "" {
 		fmt.Fprintf(&b, "\nCommit signing public key:\n  %s\n", out.SigningPublicKey)
 	}
@@ -783,6 +789,9 @@ func docsCatalogFromCapabilities(caps *credservice.CapabilitiesResult) docs.Cata
 			Accounts:    box.Accounts,
 			Description: box.Description,
 		}
+	}
+	if caps.Cloudflare != nil {
+		cat.Cloudflare = caps.Cloudflare.Docs()
 	}
 	return cat
 }

@@ -19,6 +19,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
@@ -116,6 +117,7 @@ type memoryCore struct {
 	signingSigner   ssh.Signer
 	signingPubKey   string
 	userGroups      *userGroupsStore
+	cf              *cloudflare.Manager // nil unless cloudflare: is configured
 
 	baseCtx    context.Context
 	cancelBase context.CancelFunc
@@ -137,6 +139,7 @@ type tokenRecord struct {
 	secretName  string
 	destination string
 	awsLease    *aws.Lease
+	cloudflare  grants.Pair // set for cloudflare:<scope> tokens
 }
 
 type approvedTokenPair struct {
@@ -232,7 +235,7 @@ type pendingRequest struct {
 	tokensIssued       bool
 }
 
-func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.Time, sweeperInterval, terminalGrace time.Duration, userGroups *userGroupsStore) *memoryCore {
+func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.Time, sweeperInterval, terminalGrace time.Duration, userGroups *userGroupsStore, cfOpts []cloudflare.Option) *memoryCore {
 	if userGroups == nil {
 		userGroups = newUserGroupsStore()
 	}
@@ -276,6 +279,7 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.T
 		signingSigner:   signingSigner,
 		signingPubKey:   signingPubKey,
 		userGroups:      userGroups,
+		cf:              newCloudflare(cfg, log, cfOpts),
 		baseCtx:         baseCtx,
 		cancelBase:      cancel,
 		sessionsByHash:  make(map[[32]byte]*sessionState),
@@ -332,6 +336,12 @@ func buildCatalog(cfg *config.Config) *grants.Catalog {
 		}
 		cat.Secrets[secName] = dests
 	}
+	if cfg.Cloudflare != nil {
+		cat.CloudflareScopes = make(map[string]struct{}, len(cfg.Cloudflare.Scopes))
+		for name := range cfg.Cloudflare.Scopes {
+			cat.CloudflareScopes[name] = struct{}{}
+		}
+	}
 	return cat
 }
 
@@ -354,6 +364,9 @@ func (c *memoryCore) close() error {
 	c.mu.Unlock()
 
 	c.wg.Wait()
+	if c.cf != nil {
+		c.cf.Close()
+	}
 	return nil
 }
 
@@ -672,6 +685,7 @@ func (c *memoryCore) refreshGrantLocked(g *grantState, now time.Time) error {
 	}
 	c.scheduleLeaseRefreshLocked(g, now)
 	c.scheduleGrantExpiryLocked(g, now)
+	c.extendCloudflareLocked(g)
 	c.log.Info("grant_refreshed",
 		"session", g.sessionID,
 		"grant", g.id,
@@ -1042,6 +1056,7 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 			LongerLifetimes: []string{"3d", "7d"},
 		},
 	}
+	c.cloudflareCapabilities(res)
 
 	if sessionKey != "" {
 		now := c.now().UTC()
@@ -1064,7 +1079,26 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 	return res, nil
 }
 
-func (c *memoryCore) RequestAccess(_ context.Context, req RequestAccessInput) (*RequestAccessResult, error) {
+func (c *memoryCore) RequestAccess(ctx context.Context, req RequestAccessInput) (*RequestAccessResult, error) {
+	var cfJobs []cloudflareJob
+	res, err := c.requestAccess(req, &cfJobs)
+	if err != nil || len(cfJobs) == 0 {
+		return res, err
+	}
+	if err := c.runCloudflareJobs(ctx, cfJobs); err != nil {
+		if res.RequestID != "" {
+			c.mu.Lock()
+			if pr, ok := c.pendingByHash[sha256.Sum256([]byte(res.RequestID))]; ok {
+				c.markPendingTerminalLocked(pr, RequestExpired, "cloudflare_mint_failed", c.now().UTC())
+			}
+			c.mu.Unlock()
+		}
+		return nil, err
+	}
+	return res, nil
+}
+
+func (c *memoryCore) requestAccess(req RequestAccessInput, cfJobs *[]cloudflareJob) (*RequestAccessResult, error) {
 	if len(req.Pairs) == 0 {
 		return nil, errors.New("at least one (permission, target) pair is required")
 	}
@@ -1247,6 +1281,15 @@ func (c *memoryCore) RequestAccess(_ context.Context, req RequestAccessInput) (*
 						return nil, tokErr
 					}
 					autoTokens = append(autoTokens, tok)
+				}
+				if p.Target.Kind == grants.TargetCloudflare {
+					tok, job, tokErr := c.issueCloudflareTokenLocked(g, p)
+					if tokErr != nil {
+						c.dropGrantTokensLocked(g)
+						return nil, tokErr
+					}
+					autoTokens = append(autoTokens, tok)
+					*cfJobs = append(*cfJobs, job)
 				}
 			}
 			s.grants[gid] = g
@@ -1577,6 +1620,9 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 					pair:    p,
 				})
 			}
+			if p.Target.Kind == grants.TargetCloudflare {
+				pr.approvedTokenPairs = append(pr.approvedTokenPairs, approvedTokenPair{grantID: grantID, pair: p})
+			}
 		}
 		if firstGrantID == "" {
 			firstGrantID = grantID
@@ -1671,9 +1717,10 @@ func (c *memoryCore) AccessStatus(ctx context.Context, req AccessStatusInput) (*
 		ExpiresAt: pr.expiresAt,
 		Reason:    pr.reason,
 	}
+	var cfJobs []cloudflareJob
 	if state != RequestPending || waitSec == 0 {
 		if state == RequestApproved {
-			toks, tokErr := c.issueApprovedTokensLocked(s, pr, now)
+			toks, tokErr := c.issueApprovedTokensLocked(s, pr, now, &cfJobs)
 			if tokErr != nil {
 				c.mu.Unlock()
 				return nil, tokErr
@@ -1681,7 +1728,7 @@ func (c *memoryCore) AccessStatus(ctx context.Context, req AccessStatusInput) (*
 			res.Tokens = toks
 		}
 		c.mu.Unlock()
-		return res, nil
+		return c.finishAccessStatus(ctx, res, cfJobs)
 	}
 	if s.activePolls >= maxPollsPerSession {
 		c.mu.Unlock()
@@ -1714,7 +1761,7 @@ func (c *memoryCore) AccessStatus(ctx context.Context, req AccessStatusInput) (*
 	res.Status = pr.state
 	res.Reason = pr.reason
 	if pr.state == RequestApproved {
-		toks, tokErr := c.issueApprovedTokensLocked(s, pr, wakeNow)
+		toks, tokErr := c.issueApprovedTokensLocked(s, pr, wakeNow, &cfJobs)
 		if tokErr != nil {
 			c.mu.Unlock()
 			return nil, tokErr
@@ -1722,10 +1769,22 @@ func (c *memoryCore) AccessStatus(ctx context.Context, req AccessStatusInput) (*
 		res.Tokens = toks
 	}
 	c.mu.Unlock()
+	return c.finishAccessStatus(ctx, res, cfJobs)
+}
+
+// finishAccessStatus mints the Cloudflare tokens behind newly issued gwt_
+// tokens; a failure revokes the grant and fails the call.
+func (c *memoryCore) finishAccessStatus(ctx context.Context, res *AccessStatusResult, cfJobs []cloudflareJob) (*AccessStatusResult, error) {
+	if len(cfJobs) == 0 {
+		return res, nil
+	}
+	if err := c.runCloudflareJobs(ctx, cfJobs); err != nil {
+		return nil, err
+	}
 	return res, nil
 }
 
-func (c *memoryCore) issueApprovedTokensLocked(s *sessionState, pr *pendingRequest, now time.Time) ([]IssuedToken, error) {
+func (c *memoryCore) issueApprovedTokensLocked(s *sessionState, pr *pendingRequest, now time.Time, cfJobs *[]cloudflareJob) ([]IssuedToken, error) {
 	if pr.state != RequestApproved || pr.tokensIssued || len(pr.approvedTokenPairs) == 0 {
 		return nil, nil
 	}
@@ -1741,6 +1800,15 @@ func (c *memoryCore) issueApprovedTokensLocked(s *sessionState, pr *pendingReque
 	for _, ap := range pending {
 		g, ok := s.grants[ap.grantID]
 		if !ok || !c.isGrantLiveLocked(g, now) {
+			continue
+		}
+		if ap.pair.Target.Kind == grants.TargetCloudflare {
+			tok, job, err := c.issueCloudflareTokenLocked(g, ap.pair)
+			if err != nil {
+				return nil, err
+			}
+			issued = append(issued, tok)
+			*cfJobs = append(*cfJobs, job)
 			continue
 		}
 		tok, err := c.mintGrantTokenLocked(g, ap.pair)
@@ -2002,13 +2070,27 @@ func (c *memoryCore) BoxCredentials(box, account string) (*BoxCredentials, error
 	}, nil
 }
 
-func (c *memoryCore) AuthorizeToken(_ context.Context, rawToken, requestedDest string) (*TokenAuthResult, error) {
+func (c *memoryCore) AuthorizeToken(ctx context.Context, rawToken, requestedDest string) (*TokenAuthResult, error) {
+	meta, cfJob, err := c.authorizeToken(rawToken, requestedDest)
+	if err != nil || cfJob == nil {
+		return meta, err
+	}
+	// Cloudflare: fetch (or mint or extend) the grant's token outside c.mu.
+	val, err := c.cf.Token(ctx, cfJob.ctx, cfJob.grant.id, cloudflareScope(cfJob.pair), cfJob.pair.Target.Cloudflare, cfJob.end)
+	if err != nil {
+		return meta, fmt.Errorf("%w: cloudflare token unavailable: %v", ErrAccessDenied, err)
+	}
+	meta.SecretValue = val
+	return meta, nil
+}
+
+func (c *memoryCore) authorizeToken(rawToken, requestedDest string) (*TokenAuthResult, *cloudflareJob, error) {
 	if !strings.HasPrefix(rawToken, tokenPrefix) {
-		return nil, ErrInvalidToken
+		return nil, nil, ErrInvalidToken
 	}
 	canonDest, err := grants.CanonicalHTTPSOrigin(requestedDest)
 	if err != nil {
-		return nil, ErrInvalidToken
+		return nil, nil, ErrInvalidToken
 	}
 	hash := sha256.Sum256([]byte(rawToken))
 	now := c.now().UTC()
@@ -2018,7 +2100,7 @@ func (c *memoryCore) AuthorizeToken(_ context.Context, rawToken, requestedDest s
 
 	rec, ok := c.tokensByHash[hash]
 	if !ok || rec.awsLease != nil {
-		return nil, ErrInvalidToken
+		return nil, nil, ErrInvalidToken
 	}
 	meta := &TokenAuthResult{
 		SessionID:   rec.sessionID,
@@ -2029,18 +2111,18 @@ func (c *memoryCore) AuthorizeToken(_ context.Context, rawToken, requestedDest s
 	s, sessOK := c.sessionsByID[rec.sessionID]
 	if !sessOK || !c.pruneSessionLocked(s, now) {
 		delete(c.tokensByHash, hash)
-		return nil, ErrInvalidToken
+		return nil, nil, ErrInvalidToken
 	}
 	g, grantOK := s.grants[rec.grantID]
 	if !grantOK {
 		delete(c.tokensByHash, hash)
-		return nil, ErrInvalidToken
+		return nil, nil, ErrInvalidToken
 	}
 	if rec.destination != canonDest {
-		return meta, ErrDestinationMismatch
+		return meta, nil, ErrDestinationMismatch
 	}
 	if !c.isGrantLiveLocked(g, now) {
-		return meta, ErrAccessDenied
+		return meta, nil, ErrAccessDenied
 	}
 	if !g.autoApproved {
 		margin := renewalMargin(g.accessDuration)
@@ -2049,16 +2131,29 @@ func (c *memoryCore) AuthorizeToken(_ context.Context, rawToken, requestedDest s
 			!now.Before(g.expiresAt.Add(-margin))
 		if needsAutoRefresh {
 			if err := c.refreshGrantLocked(g, now); err != nil {
-				return meta, fmt.Errorf("%w: auto-refresh failed", ErrAccessDenied)
+				return meta, nil, fmt.Errorf("%w: auto-refresh failed", ErrAccessDenied)
 			}
 		}
 	}
 	if !c.isGrantLiveLocked(g, now) {
-		return meta, ErrAccessDenied
+		return meta, nil, ErrAccessDenied
+	}
+	if rec.cloudflare.Permission != "" {
+		if c.cf == nil {
+			return meta, nil, ErrAccessDenied
+		}
+		s.lastUsedAt = now
+		g.lastUsedAt = now
+		meta.Inject = config.InjectConfig{Header: "Authorization: Bearer {}"}
+		meta.UpstreamCA = c.cf.UpstreamCA()
+		meta.ExpiresAt = g.expiresAt
+		meta.Ctx = g.ctx
+		meta.Done = g.ctx.Done()
+		return meta, &cloudflareJob{grant: g, pair: rec.cloudflare, ctx: g.ctx, end: effectiveGrantEnd(g)}, nil
 	}
 	sec, ok := c.cfg.Secrets[rec.secretName]
 	if !ok {
-		return meta, ErrAccessDenied
+		return meta, nil, ErrAccessDenied
 	}
 	s.lastUsedAt = now
 	g.lastUsedAt = now
@@ -2069,7 +2164,7 @@ func (c *memoryCore) AuthorizeToken(_ context.Context, rawToken, requestedDest s
 	meta.ExpiresAt = g.expiresAt
 	meta.Ctx = g.ctx
 	meta.Done = g.ctx.Done()
-	return meta, nil
+	return meta, nil, nil
 }
 
 func (c *memoryCore) SigningPublicKey() string {

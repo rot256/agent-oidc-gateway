@@ -1,0 +1,488 @@
+package cloudflare_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
+	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy"
+)
+
+const agentClient = "agent"
+
+func gatewayConfig(t *testing.T, access string) *config.Config {
+	t.Helper()
+	yml := fmt.Sprintf(`instance: test
+listen: {addr: "127.0.0.1:1", cert: a.pem, key: a.key}
+status_page: {addr: "127.0.0.1:2", cert: b.pem, key: b.key}
+idp: {issuer: "https://idp.example.com", client_id: gw}
+credential_groups:
+  cf-auto: ["cloudflare:dns-edit auto.example.com", "cloudflare:dns-edit missing.example.net"]
+  cf-dns: ["cloudflare:dns-edit example.com"]
+  cf-workers: ["cloudflare:workers account"]
+access:
+  "gateway:revoke": ["user:alice"]
+  cf-auto: none
+  cf-dns: ["user:alice"]
+  cf-workers: ["user:alice"]
+lifetimes: {access: %s, refresh_window: 1h}
+github:
+  token: ghp_test
+  ssh_key: unused
+  identity: {name: Owner, email: owner@example.com}
+cloudflare:
+  account_id: "%s"
+  api_token: "%s"
+  egress_ips: ["127.0.0.0/8", "::1"]
+  scopes:
+    dns-edit:
+      permission_groups: ["DNS Write"]
+      description: Edit DNS records in one zone
+    workers:
+      permission_groups: ["%s"]
+limits: {mirror_disk: 1GiB}
+`, access, testAccountID, testAdminToken, workersID)
+	cfg, err := config.ParseStrict([]byte(yml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+type gateway struct {
+	t     *testing.T
+	f     *fakeCloudflare
+	svc   *credservice.Manager
+	proxy *httptest.Server
+	log   *syncBuffer
+}
+
+func newGateway(t *testing.T, f *fakeCloudflare, access string, opts ...credservice.ManagerOption) *gateway {
+	t.Helper()
+	logBuf := &syncBuffer{}
+	log := auditlog.New(logBuf, 500)
+	opts = append(opts, credservice.WithCloudflareOptions(
+		cloudflare.WithBaseURL(f.baseURL()),
+		cloudflare.WithUpstreamCA(f.caPEM),
+		cloudflare.WithRetry(5*time.Millisecond, 4),
+	))
+	svc, err := credservice.NewUnlocked(gatewayConfig(t, access), log, opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := tokenproxy.NewHandler(svc, log)
+	proxy := httptest.NewServer(h)
+	t.Cleanup(func() {
+		proxy.Close()
+		h.CloseIdleConnections()
+		_ = svc.Close()
+	})
+	return &gateway{t: t, f: f, svc: svc, proxy: proxy, log: logBuf}
+}
+
+// fwd calls the fake API through the gateway's /fwd path with the agent token.
+func (g *gateway) fwd(gwt, apiPath string) (int, string) {
+	g.t.Helper()
+	host := strings.TrimPrefix(g.f.srv.URL, "https://")
+	req, err := http.NewRequest(http.MethodGet, g.proxy.URL+"/fwd/https/"+host+"/client/v4"+apiPath, nil)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+gwt)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+// direct calls the fake API with a raw Cloudflare token, bypassing the gateway.
+func (g *gateway) direct(value, apiPath string) int {
+	g.t.Helper()
+	req, _ := http.NewRequest(http.MethodGet, g.f.baseURL()+apiPath, nil)
+	req.Header.Set("Authorization", "Bearer "+value)
+	resp, err := g.f.srv.Client().Do(req)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+// approve requests pairs, has alice approve them and collects the gwt_ tokens.
+func (g *gateway) approve(pairs ...credservice.PairInput) (sessionKey, sessionID string, toks []credservice.IssuedToken) {
+	g.t.Helper()
+	ctx := context.Background()
+	res, err := g.svc.RequestAccess(ctx, credservice.RequestAccessInput{Client: agentClient, Pairs: pairs})
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	if _, err := g.svc.ApproveRequest(ctx, res.RequestID, "alice", nil); err != nil {
+		g.t.Fatal(err)
+	}
+	st, err := g.svc.AccessStatus(ctx, credservice.AccessStatusInput{Client: agentClient, SessionKey: res.SessionKey, RequestID: res.RequestID})
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	return res.SessionKey, res.SessionID, st.Tokens
+}
+
+func dnsPair(zone string) credservice.PairInput {
+	return credservice.PairInput{Permission: "cloudflare:dns-edit", Target: zone}
+}
+
+func (g *gateway) grantID(sessionKey string) string {
+	g.t.Helper()
+	caps, err := g.svc.Capabilities(context.Background(), agentClient, sessionKey)
+	if err != nil || len(caps.LiveGrants) == 0 {
+		g.t.Fatalf("no live grant: %v", err)
+	}
+	return caps.LiveGrants[0].ID
+}
+
+func TestForwardInjectsMintedToken(t *testing.T) {
+	f := newFakeCloudflare(t)
+	g := newGateway(t, f, "1h")
+	_, _, toks := g.approve(dnsPair("Example.com"))
+	if len(toks) != 1 || !strings.HasPrefix(toks[0].Token, "gwt_") {
+		t.Fatalf("tokens = %+v", toks)
+	}
+	if toks[0].Secret != "cloudflare:dns-edit example.com" || toks[0].Destination != strings.TrimSuffix(f.srv.URL, "/") {
+		t.Fatalf("issued token metadata = %+v", toks[0])
+	}
+	minted := f.snapshot()
+	if len(minted) != 1 {
+		t.Fatalf("want one minted token, got %d", len(minted))
+	}
+	value := minted[0].Value
+
+	status, body := g.fwd(toks[0].Token, "/zones/"+f.zoneID("example.com")+"/dns_records")
+	if status != 200 {
+		t.Fatalf("forward status %d: %s", status, body)
+	}
+	if strings.Contains(body, value) {
+		t.Fatal("response exposes the minted Cloudflare token to the agent")
+	}
+	if seen := f.seenProtectedAuth(); len(seen) != 1 || seen[0] != value {
+		t.Fatalf("upstream saw %v, want the minted token", seen)
+	}
+
+	// A zone outside the grant is refused by Cloudflare's policy check.
+	status, _ = g.fwd(toks[0].Token, "/zones/"+f.zoneID("example.org")+"/dns_records")
+	if status != http.StatusForbidden {
+		t.Fatalf("other zone status = %d, want 403", status)
+	}
+	// So is the account.
+	status, _ = g.fwd(toks[0].Token, "/accounts/"+testAccountID+"/workers/scripts")
+	if status != http.StatusForbidden {
+		t.Fatalf("account status = %d, want 403", status)
+	}
+	// The fake runs on loopback, inside the egress ranges; check the condition.
+	if c := minted[0].Condition; c == nil || strings.Join(c.RequestIP.In, ",") != "127.0.0.0/8,::1/128" {
+		t.Fatalf("ip condition = %+v", c)
+	}
+	if len(minted[0].Policies) != 1 || minted[0].Policies[0].PermissionGroups[0].ID != dnsWriteID {
+		t.Fatalf("policy = %+v", minted[0].Policies)
+	}
+}
+
+func TestAccountScopeForward(t *testing.T) {
+	f := newFakeCloudflare(t)
+	g := newGateway(t, f, "1h")
+	_, _, toks := g.approve(credservice.PairInput{Permission: "cloudflare:workers", Target: "account"})
+	if len(toks) != 1 {
+		t.Fatalf("tokens = %+v", toks)
+	}
+	if status, body := g.fwd(toks[0].Token, "/accounts/"+testAccountID+"/workers/scripts"); status != 200 {
+		t.Fatalf("status %d: %s", status, body)
+	}
+	if status, _ := g.fwd(toks[0].Token, "/zones/"+f.zoneID("example.com")+"/dns_records"); status != http.StatusForbidden {
+		t.Fatalf("zone through account token = %d, want 403", status)
+	}
+	p := f.snapshot()[0].Policies[0]
+	if len(p.Resources) != 1 || p.Resources["com.cloudflare.api.account."+testAccountID] != "*" {
+		t.Fatalf("resources = %v", p.Resources)
+	}
+}
+
+func TestZoneOutsideACLIsRefused(t *testing.T) {
+	f := newFakeCloudflare(t)
+	g := newGateway(t, f, "1h")
+	ctx := context.Background()
+	res, err := g.svc.RequestAccess(ctx, credservice.RequestAccessInput{Client: agentClient, Pairs: []credservice.PairInput{dnsPair("example.org")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.svc.ApproveRequest(ctx, res.RequestID, "alice", nil); !errors.Is(err, credservice.ErrNotAuthorized) {
+		t.Fatalf("approve example.org: %v, want not authorized", err)
+	}
+	for _, bad := range []credservice.PairInput{dnsPair("*"), dnsPair("*.example.com"), {Permission: "cloudflare:nope", Target: "example.com"}} {
+		if _, err := g.svc.RequestAccess(ctx, credservice.RequestAccessInput{Client: agentClient, Pairs: []credservice.PairInput{bad}}); err == nil {
+			t.Errorf("request %+v accepted", bad)
+		}
+	}
+	if n := len(f.snapshot()); n != 0 {
+		t.Fatalf("%d tokens minted for refused requests", n)
+	}
+}
+
+func TestRevokeDeletesToken(t *testing.T) {
+	f := newFakeCloudflare(t)
+	g := newGateway(t, f, "1h")
+	key, sid, toks := g.approve(dnsPair("example.com"))
+	value := f.snapshot()[0].Value
+	path := "/zones/" + f.zoneID("example.com") + "/dns_records"
+	if g.direct(value, path) != 200 {
+		t.Fatal("minted token should work before revocation")
+	}
+	if err := g.svc.RevokeGrant(context.Background(), sid, g.grantID(key), "alice", nil); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "token deletion", func() bool { return len(f.snapshot()) == 0 })
+	if got := g.direct(value, path); got != http.StatusUnauthorized {
+		t.Fatalf("revoked token status = %d, want 401", got)
+	}
+	if status, _ := g.fwd(toks[0].Token, path); status != http.StatusUnauthorized {
+		t.Fatalf("gwt after revoke = %d, want 401", status)
+	}
+}
+
+func TestExpiryDeletesToken(t *testing.T) {
+	f := newFakeCloudflare(t)
+	g := newGateway(t, f, "1500ms")
+	_, _, toks := g.approve(dnsPair("example.com"))
+	tok := f.snapshot()[0]
+	if d := time.Until(tok.ExpiresOn); d > 3*time.Second || d < 0 {
+		t.Fatalf("expires_on %v is not the grant expiry", tok.ExpiresOn)
+	}
+	waitFor(t, "deletion at expiry", func() bool { return len(f.snapshot()) == 0 })
+	path := "/zones/" + f.zoneID("example.com") + "/dns_records"
+	if got := g.direct(tok.Value, path); got != http.StatusUnauthorized {
+		t.Fatalf("expired token status = %d", got)
+	}
+	if status, _ := g.fwd(toks[0].Token, path); status == 200 {
+		t.Fatal("gwt works after expiry")
+	}
+}
+
+func TestSessionEndDeletesTokens(t *testing.T) {
+	f := newFakeCloudflare(t)
+	g := newGateway(t, f, "1h")
+	ctx := context.Background()
+
+	key, _, _ := g.approve(dnsPair("example.com"), credservice.PairInput{Permission: "cloudflare:workers", Target: "account"})
+	if n := len(f.snapshot()); n != 2 {
+		t.Fatalf("minted %d tokens, want 2", n)
+	}
+	if err := g.svc.ReleaseAccess(ctx, agentClient, key); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "release deletes", func() bool { return len(f.snapshot()) == 0 })
+
+	_, sid, _ := g.approve(dnsPair("example.com"))
+	if err := g.svc.RevokeSession(ctx, sid, "alice", nil); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "session revoke deletes", func() bool { return len(f.snapshot()) == 0 })
+
+	g.approve(dnsPair("example.com"))
+	if err := g.svc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.snapshot()); n != 0 {
+		t.Fatalf("%d tokens left after shutdown", n)
+	}
+}
+
+func TestRefreshExtendsToken(t *testing.T) {
+	f := newFakeCloudflare(t)
+	var mu sync.Mutex
+	now := time.Now()
+	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	g := newGateway(t, f, "1h", credservice.WithClock(clock))
+	key, _, toks := g.approve(dnsPair("example.com"))
+	before := f.snapshot()[0]
+
+	mu.Lock()
+	now = now.Add(20 * time.Minute)
+	mu.Unlock()
+	if _, err := g.svc.RefreshAccess(context.Background(), agentClient, key); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "expiry extension", func() bool {
+		s := f.snapshot()
+		return len(s) == 1 && s[0].ExpiresOn.Sub(before.ExpiresOn) >= 19*time.Minute
+	})
+	after := f.snapshot()[0]
+	if after.ID != before.ID || after.Value != before.Value {
+		t.Fatal("refresh should extend the existing token")
+	}
+	if status, body := g.fwd(toks[0].Token, "/zones/"+f.zoneID("example.com")+"/dns_records"); status != 200 {
+		t.Fatalf("after refresh: %d %s", status, body)
+	}
+}
+
+func TestMintFailureIsGrantError(t *testing.T) {
+	f := newFakeCloudflare(t)
+	g := newGateway(t, f, "1h")
+	ctx := context.Background()
+
+	// Approval-free pair for a zone Cloudflare does not know.
+	_, err := g.svc.RequestAccess(ctx, credservice.RequestAccessInput{Client: agentClient, Pairs: []credservice.PairInput{dnsPair("missing.example.net")}})
+	if !errors.Is(err, credservice.ErrCloudflareMint) || !strings.Contains(err.Error(), "cloudflare:dns-edit missing.example.net") || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("err = %v", err)
+	}
+
+	// Approved pair whose create call fails.
+	res, err := g.svc.RequestAccess(ctx, credservice.RequestAccessInput{Client: agentClient, Pairs: []credservice.PairInput{dnsPair("example.com")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.svc.ApproveRequest(ctx, res.RequestID, "alice", nil); err != nil {
+		t.Fatal(err)
+	}
+	f.setCreateFailure("Maximum number of API tokens reached")
+	_, err = g.svc.AccessStatus(ctx, credservice.AccessStatusInput{Client: agentClient, SessionKey: res.SessionKey, RequestID: res.RequestID})
+	if !errors.Is(err, credservice.ErrCloudflareMint) || !strings.Contains(err.Error(), "Maximum number of API tokens reached") {
+		t.Fatalf("err = %v", err)
+	}
+	caps, err := g.svc.Capabilities(ctx, agentClient, res.SessionKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(caps.LiveGrants) != 0 {
+		t.Fatalf("failed grant still live: %+v", caps.LiveGrants)
+	}
+	if n := len(f.snapshot()); n != 0 {
+		t.Fatalf("%d tokens exist after failures", n)
+	}
+}
+
+func TestApprovalFreeGrantMintsImmediately(t *testing.T) {
+	f := newFakeCloudflare(t)
+	g := newGateway(t, f, "1h")
+	res, err := g.svc.RequestAccess(context.Background(), credservice.RequestAccessInput{Client: agentClient, Pairs: []credservice.PairInput{dnsPair("auto.example.com")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.GrantedImmediately || len(res.Tokens) != 1 {
+		t.Fatalf("res = %+v", res)
+	}
+	if status, body := g.fwd(res.Tokens[0].Token, "/zones/"+f.zoneID("auto.example.com")+"/dns_records"); status != 200 {
+		t.Fatalf("%d %s", status, body)
+	}
+}
+
+func TestOrphansDeletedAtGatewayStart(t *testing.T) {
+	f := newFakeCloudflare(t)
+	f.seed("gateway-gr_from-last-run", "active")
+	f.seed("gateway-gr_expired", "expired")
+	f.seed("minting-token", "active")
+	newGateway(t, f, "1h")
+	waitFor(t, "startup sweep", func() bool { return len(f.snapshot()) == 1 })
+	if f.snapshot()[0].Name != "minting-token" {
+		t.Fatalf("wrong token survived: %v", f.names())
+	}
+}
+
+func TestCapabilitiesListScopes(t *testing.T) {
+	f := newFakeCloudflare(t)
+	g := newGateway(t, f, "1h")
+	caps, err := g.svc.Capabilities(context.Background(), agentClient, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if caps.Cloudflare == nil || len(caps.Cloudflare.Scopes) != 2 || caps.Cloudflare.Scopes[0].Description != "Edit DNS records in one zone" {
+		t.Fatalf("cloudflare caps = %+v", caps.Cloudflare)
+	}
+	found := false
+	for _, p := range caps.Permissions {
+		found = found || p.Permission == "cloudflare:dns-edit"
+	}
+	if !found {
+		t.Fatal("cloudflare:dns-edit missing from permissions")
+	}
+}
+
+func TestNoSecretsInLog(t *testing.T) {
+	f := newFakeCloudflare(t)
+	g := newGateway(t, f, "1h")
+	key, sid, toks := g.approve(dnsPair("example.com"))
+	value := f.snapshot()[0].Value
+	g.fwd(toks[0].Token, "/zones/"+f.zoneID("example.com")+"/dns_records")
+	if err := g.svc.RevokeGrant(context.Background(), sid, g.grantID(key), "alice", nil); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "delete logged", func() bool { return strings.Contains(g.log.String(), "cloudflare_token_deleted") })
+	logs := g.log.String()
+	for name, secret := range map[string]string{"minted token": value, "minting token": testAdminToken, "gwt token": toks[0].Token, "session key": key} {
+		if strings.Contains(logs, secret) {
+			t.Errorf("log contains the %s", name)
+		}
+	}
+	for _, want := range []string{"cloudflare_token_minted", "cloudflare_token_deleted", "cloudflare_id"} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("log missing %q", want)
+		}
+	}
+}
+
+func TestTokenIDLogged(t *testing.T) {
+	f := newFakeCloudflare(t)
+	g := newGateway(t, f, "1h")
+	g.approve(dnsPair("example.com"))
+	tok := f.snapshot()[0]
+	logs := g.log.String()
+	for _, want := range []string{`"cloudflare_id":"` + tok.ID + `"`, `"scope":"dns-edit"`, `"target":"example.com"`, `"grant":"gr_`} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("log missing %s:\n%s", want, logs)
+		}
+	}
+}
+
+func TestConcurrentIssueAndRevoke(t *testing.T) {
+	f := newFakeCloudflare(t)
+	g := newGateway(t, f, "1h")
+	ctx := context.Background()
+	const n = 12
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, err := g.svc.RequestAccess(ctx, credservice.RequestAccessInput{Client: agentClient, Pairs: []credservice.PairInput{dnsPair("auto.example.com")}})
+			if err != nil {
+				return // a concurrent RevokeAll may end the session first
+			}
+			if len(res.Tokens) == 1 {
+				g.fwd(res.Tokens[0].Token, "/zones/"+f.zoneID("auto.example.com")+"/dns_records")
+			}
+			switch i % 3 {
+			case 0:
+				_ = g.svc.ReleaseAccess(ctx, agentClient, res.SessionKey)
+			case 1:
+				_ = g.svc.RevokeSession(ctx, res.SessionID, "alice", nil)
+			default:
+				_, _ = g.svc.RevokeAll(ctx, "alice", nil)
+			}
+		}()
+	}
+	wg.Wait()
+	if _, err := g.svc.RevokeAll(ctx, "alice", nil); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "every token deleted", func() bool { return len(f.snapshot()) == 0 })
+}

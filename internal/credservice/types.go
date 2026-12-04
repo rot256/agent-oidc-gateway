@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
@@ -166,6 +167,7 @@ type CapabilitiesResult struct {
 	Lifetimes        LifetimesCapability       `json:"lifetimes"`
 	BranchPrefix     string                    `json:"branch_prefix,omitempty"`
 	LiveGrants       []GrantView               `json:"live_grants,omitempty"`
+	Cloudflare       *cloudflare.Capability    `json:"cloudflare,omitempty"`
 }
 
 // PairInput is an unparsed (permission, target) pair submitted by an agent.

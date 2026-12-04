@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 )
 
 const (
@@ -52,6 +53,7 @@ const (
 	TargetBox
 	TargetDestination
 	TargetAWS
+	TargetCloudflare
 )
 
 // Target is a strictly validated, canonicalized target for a grant pair.
@@ -72,6 +74,9 @@ type Target struct {
 	// Destination target fields (token:use).
 	Secret      string // optional registered secret name
 	Destination string // canonical https://host[:port]
+
+	// Cloudflare target field (cloudflare:<scope>): a lowercase zone name or "account".
+	Cloudflare string
 }
 
 // String returns the canonical string form of Target.
@@ -94,6 +99,8 @@ func (t Target) String() string {
 			return t.Secret + "@" + t.Destination
 		}
 		return t.Destination
+	case TargetCloudflare:
+		return t.Cloudflare
 	default:
 		return ""
 	}
@@ -122,6 +129,8 @@ type Catalog struct {
 	Boxes map[string]map[string]struct{}
 	// Secrets maps secret name -> set of canonical https://host[:port] origins.
 	Secrets map[string]map[string]struct{}
+	// CloudflareScopes is the set of configured Cloudflare scope names.
+	CloudflareScopes map[string]struct{}
 }
 
 // Forbidden OIDC/identity scopes that the gateway must never accept or forward (§5.2).
@@ -172,6 +181,10 @@ func ValidateScope(scope string, cat *Catalog) error {
 	}
 	if strings.HasPrefix(scope, "ssh:") {
 		_, _, _, err := parseSSHPermission(scope, cat)
+		return err
+	}
+	if cloudflare.IsPermission(scope) {
+		_, err := cloudflare.ParsePermission(scope, cloudflareScopes(cat))
 		return err
 	}
 	return fmt.Errorf("unknown permission %q", scope)
@@ -251,7 +264,30 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 		return Pair{Permission: permission, Target: target}, nil
 	}
 
+	if cloudflare.IsPermission(permission) {
+		if _, err := cloudflare.ParsePermission(permission, cloudflareScopes(cat)); err != nil {
+			return Pair{}, err
+		}
+		target, err := cloudflare.ParseTarget(rawTarget)
+		if err != nil {
+			return Pair{}, fmt.Errorf("permission %q: %w", permission, err)
+		}
+		return Pair{Permission: permission, Target: Target{Kind: TargetCloudflare, Cloudflare: target}}, nil
+	}
+
 	return Pair{}, fmt.Errorf("unknown permission %q", permission)
+}
+
+// cloudflareScopes returns the configured scopes, or nil (syntax only) for a
+// nil catalog. A catalog without Cloudflare yields an empty set.
+func cloudflareScopes(cat *Catalog) map[string]struct{} {
+	if cat == nil {
+		return nil
+	}
+	if cat.CloudflareScopes == nil {
+		return map[string]struct{}{}
+	}
+	return cat.CloudflareScopes
 }
 
 var (

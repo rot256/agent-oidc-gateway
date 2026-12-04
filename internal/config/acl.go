@@ -12,6 +12,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
@@ -127,6 +128,7 @@ type CredentialRule struct {
 	SecretPattern string // secret name pattern (token:use)
 	OriginPattern string // canonical https:// origin pattern (token:use)
 	HasOrigin     bool
+	Cloudflare    cloudflare.Rule // cloudflare:<scope> <target>
 }
 
 var validGitHubRulePerms = map[string]struct{}{
@@ -200,6 +202,13 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 
 	case perm == grants.PermTokenUse:
 		return parseTokenUseCredentialRule(raw, perm, target)
+
+	case cloudflare.IsPermission(perm):
+		cf, err := cloudflare.ParseRule(perm, target)
+		if err != nil {
+			return CredentialRule{}, fmt.Errorf("credential group rule %q: %w", raw, err)
+		}
+		return CredentialRule{Raw: raw, Permission: perm, Target: cf.Target, Cloudflare: cf}, nil
 
 	case strings.HasPrefix(perm, "ssh:"):
 		if err := validateSSHRulePerm(perm); err != nil {
@@ -427,6 +436,9 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 			return false
 		}
 		return true
+
+	case cloudflare.IsPermission(r.Permission):
+		return pair.Target.Kind == grants.TargetCloudflare && r.Cloudflare.Matches(pair.Permission, pair.Target.Cloudflare)
 
 	default:
 		return false

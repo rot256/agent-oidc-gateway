@@ -1526,6 +1526,8 @@ func pairToApproveRow(p grants.Pair, lifetime string) approveRow {
 		if p.Target.Secret != "" {
 			row.Detail = p.Target.Secret
 		}
+	case grants.TargetCloudflare:
+		row.Target = p.Target.Cloudflare
 	case grants.TargetNone:
 		row.Target = "commit signing"
 	}

@@ -199,3 +199,36 @@ func TestSSHPairDefaultTargetAndCovers(t *testing.T) {
 		t.Errorf("sftp-only permission must not cover exec permission")
 	}
 }
+
+func TestCloudflarePairs(t *testing.T) {
+	cat := &Catalog{CloudflareScopes: map[string]struct{}{"dns-edit": {}}}
+	p, err := ParsePair("cloudflare:dns-edit", "Example.COM.", cat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Target.Kind != TargetCloudflare || p.String() != "cloudflare:dns-edit example.com" {
+		t.Fatalf("pair = %+v (%s)", p, p)
+	}
+	acct, err := ParsePair("cloudflare:dns-edit", "account", cat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if Covers(acct, p) || Covers(p, acct) {
+		t.Fatal("account and zone targets must not cover each other")
+	}
+	for _, bad := range [][2]string{
+		{"cloudflare:dns-edit", ""},
+		{"cloudflare:dns-edit", "*"},
+		{"cloudflare:workers", "example.com"},
+	} {
+		if _, err := ParsePair(bad[0], bad[1], cat); err == nil {
+			t.Errorf("ParsePair(%q, %q) accepted", bad[0], bad[1])
+		}
+	}
+	if _, err := ParsePair("cloudflare:dns-edit", "example.com", testCatalog()); err == nil {
+		t.Error("cloudflare pair accepted without cloudflare configured")
+	}
+	if err := ValidateScope("cloudflare:dns-edit", cat); err != nil {
+		t.Error(err)
+	}
+}

@@ -44,6 +44,8 @@ type Catalog struct {
 	Secrets      []SecretDoc
 	Boxes        []BoxDoc
 	AWSTemplates []aws.TemplateDescription
+	// Cloudflare is the rendered "cloudflare" topic, empty when not configured.
+	Cloudflare string
 }
 
 // Instructions returns the static MCP server instructions built into the binary.
@@ -97,6 +99,9 @@ func TopicWithCatalog(topic string, cat Catalog) (string, error) {
 	if slices.Contains(Topics, lower) {
 		return Topic(lower)
 	}
+	if lower == "cloudflare" && cat.Cloudflare != "" {
+		return cat.Cloudflare, nil
+	}
 	if strings.HasPrefix(lower, "aws:") {
 		for _, template := range cat.AWSTemplates {
 			if template.Name == raw[len("aws:"):] {
@@ -128,6 +133,9 @@ func TopicWithCatalog(topic string, cat Catalog) (string, error) {
 
 func availableTopics(cat Catalog) []string {
 	out := append([]string(nil), Topics...)
+	if cat.Cloudflare != "" {
+		out = append(out, "cloudflare")
+	}
 	for _, sec := range sortedSecrets(cat.Secrets) {
 		out = append(out, "secret:"+sec.Name)
 	}
@@ -143,11 +151,14 @@ func availableTopics(cat Catalog) []string {
 func renderIndexWithCatalog(base string, cat Catalog) string {
 	secrets := sortedSecrets(cat.Secrets)
 	boxes := sortedBoxes(cat.Boxes)
-	if len(secrets) == 0 && len(boxes) == 0 && len(cat.AWSTemplates) == 0 {
+	if len(secrets) == 0 && len(boxes) == 0 && len(cat.AWSTemplates) == 0 && cat.Cloudflare == "" {
 		return base
 	}
 	var b strings.Builder
 	b.WriteString(base)
+	if cat.Cloudflare != "" {
+		b.WriteString("\n\n## Cloudflare\n\n- `cloudflare`: requesting `cloudflare:<scope>` grants and calling the Cloudflare API through the gateway.")
+	}
 	if len(secrets) > 0 {
 		b.WriteString("\n\n## Registered Secrets\n")
 		for _, sec := range secrets {
