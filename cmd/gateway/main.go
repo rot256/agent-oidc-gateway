@@ -296,7 +296,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		return nil, fmt.Errorf("initialize owner UI login client: %w", err)
 	}
 
-	// Bind the owner UI HTTPS listener (Tailscale cert outside SOPS, §10b).
+	// Bind the owner UI HTTPS listener (external TLS cert outside SOPS, §10b).
 	statusReloader, err := tlsutil.NewCertReloader(statusBS.Cert, statusBS.Key)
 	if err != nil {
 		_ = svc.Close()

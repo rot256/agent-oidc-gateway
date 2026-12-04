@@ -38,9 +38,9 @@ func TestUILoginClient_PKCEAndIDTokenVerification(t *testing.T) {
 
 	now := time.Date(2026, 12, 4, 16, 0, 0, 0, time.UTC)
 	const (
-		clientID    = "gateway-finbox-ui"
+		clientID    = "gateway-gw1-ui"
 		approverSub = "approver-user-1"
-		redirectURI = "https://finbox.tailnet.ts.net/login/callback"
+		redirectURI = "https://ui.example.internal/login/callback"
 		nonce       = "nonce-xyz-123"
 	)
 

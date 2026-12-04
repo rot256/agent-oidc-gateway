@@ -8,7 +8,7 @@ import (
 func testCatalog() *Catalog {
 	return &Catalog{
 		Boxes: map[string]map[string]struct{}{
-			"buildbox": {"agent": {}},
+			"box1": {"agent": {}},
 		},
 		Secrets: map[string]map[string]struct{}{
 			"openai":     {"https://api.openai.com": {}},
@@ -24,13 +24,13 @@ func TestParsePair_ValidAndCanonical(t *testing.T) {
 		target string
 		want   string
 	}{
-		{"github:read", "Rot256/Infra", "github:read rot256/infra"},
-		{"github:write", "rot256/infra@agent/7f3a/fix-backup", "github:write rot256/infra@agent/7f3a/fix-backup"},
-		{"github:merge", "rot256/infra#41", "github:merge rot256/infra#41"},
+		{"github:read", "Acme/Infra", "github:read acme/infra"},
+		{"github:write", "acme/infra@agent/7f3a/fix-backup", "github:write acme/infra@agent/7f3a/fix-backup"},
+		{"github:merge", "acme/infra#41", "github:merge acme/infra#41"},
 		{"sign:commit", "", "sign:commit"},
-		{"ssh:buildbox:agent", "buildbox", "ssh:buildbox:agent buildbox"},
-		{"ssh:buildbox:agent:exec", "buildbox", "ssh:buildbox:agent:exec buildbox"},
-		{"ssh:buildbox:agent:sftp", "buildbox", "ssh:buildbox:agent:sftp buildbox"},
+		{"ssh:box1:agent", "box1", "ssh:box1:agent box1"},
+		{"ssh:box1:agent:exec", "box1", "ssh:box1:agent:exec box1"},
+		{"ssh:box1:agent:sftp", "box1", "ssh:box1:agent:sftp box1"},
 		{"token:use", "https://API.OpenAI.com:443", "token:use openai@https://api.openai.com"},
 		{"token:use", "openai@https://api.openai.com/", "token:use openai@https://api.openai.com"},
 	}
@@ -60,28 +60,28 @@ func TestParsePair_InvalidRejected(t *testing.T) {
 		{"offline_access", ""},
 		{"gateway:refresh", ""},
 		{"gateway:lifetime:3d", ""},
-		{"unknown:perm", "rot256/infra"},
+		{"unknown:perm", "acme/infra"},
 		{"github:read", ""},
-		{"github:read", "rot256"},
-		{"github:read", "rot256/infra/extra"},
-		{"github:read", "rot256/.."},
-		{"github:read", "rot256/infra.git"},
-		{"github:write", "rot256/infra@bad..branch"},
-		{"github:write", "rot256/infra@/leading"},
-		{"github:write", "rot256/infra@bad.lock"},
-		{"github:write", "rot256/infra@-x"},
-		{"github:write", "rot256/infra@--force"},
-		{"github:write", "rot256/infra@HEAD"},
-		{"github:write", "rot256/infra@refs/heads/main"},
-		{"github:merge", "rot256/infra#0"},
-		{"github:merge", "rot256/infra#01"},
-		{"github:merge", "rot256/infra#abc"},
-		{"github:merge", "rot256/infra@main#12"},
-		{"sign:commit", "rot256/infra"},
-		{"ssh:buildbox:agent", "otherbox"},
-		{"ssh:buildbox:root", "buildbox"},
+		{"github:read", "acme"},
+		{"github:read", "acme/infra/extra"},
+		{"github:read", "acme/.."},
+		{"github:read", "acme/infra.git"},
+		{"github:write", "acme/infra@bad..branch"},
+		{"github:write", "acme/infra@/leading"},
+		{"github:write", "acme/infra@bad.lock"},
+		{"github:write", "acme/infra@-x"},
+		{"github:write", "acme/infra@--force"},
+		{"github:write", "acme/infra@HEAD"},
+		{"github:write", "acme/infra@refs/heads/main"},
+		{"github:merge", "acme/infra#0"},
+		{"github:merge", "acme/infra#01"},
+		{"github:merge", "acme/infra#abc"},
+		{"github:merge", "acme/infra@main#12"},
+		{"sign:commit", "acme/infra"},
+		{"ssh:box1:agent", "otherbox"},
+		{"ssh:box1:root", "box1"},
 		{"ssh:unknown:agent", "unknown"},
-		{"ssh:buildbox:agent:shell", "buildbox"},
+		{"ssh:box1:agent:shell", "box1"},
 		{"token:use", "http://api.openai.com"},
 		{"token:use", "https://api.openai.com/v1"},
 		{"token:use", "https://evil.example"},
@@ -96,10 +96,10 @@ func TestParsePair_InvalidRejected(t *testing.T) {
 }
 
 func TestSubtractHeldAndCovers(t *testing.T) {
-	repoWrite, _ := ParsePair("github:write", "rot256/infra", nil)
-	branchWrite, _ := ParsePair("github:write", "rot256/infra@agent/abc/work", nil)
-	prMerge, _ := ParsePair("github:merge", "rot256/infra#41", nil)
-	repoRead, _ := ParsePair("github:read", "rot256/infra", nil)
+	repoWrite, _ := ParsePair("github:write", "acme/infra", nil)
+	branchWrite, _ := ParsePair("github:write", "acme/infra@agent/abc/work", nil)
+	prMerge, _ := ParsePair("github:merge", "acme/infra#41", nil)
+	repoRead, _ := ParsePair("github:read", "acme/infra", nil)
 
 	missing := SubtractHeld([]Pair{branchWrite, prMerge, repoRead}, []Pair{repoWrite})
 	if len(missing) != 2 || missing[0] != prMerge || missing[1] != repoRead {
@@ -108,9 +108,9 @@ func TestSubtractHeldAndCovers(t *testing.T) {
 }
 
 func TestScopesForRequest(t *testing.T) {
-	p1, _ := ParsePair("github:write", "rot256/infra", nil)
-	p2, _ := ParsePair("github:write", "rot256/other", nil)
-	p3, _ := ParsePair("github:pr", "rot256/infra", nil)
+	p1, _ := ParsePair("github:write", "acme/infra", nil)
+	p2, _ := ParsePair("github:write", "acme/other", nil)
+	p3, _ := ParsePair("github:pr", "acme/infra", nil)
 
 	scopes, err := ScopesForRequest([]Pair{p1, p2, p3}, "3d", true)
 	if err != nil {
@@ -137,19 +137,19 @@ func TestTargetRejectsBidiControlFormatAndOversized(t *testing.T) {
 		perm   string
 		target string
 	}{
-		{"RLO U+202E in branch", "github:merge", "rot256/infra@agent/\u202etxet"},
-		{"LRI U+2066 in branch", "github:write", "rot256/infra@feat/\u2066abc"},
-		{"ZWSP U+200B in branch", "github:merge", "rot256/infra@ma\u200bin"},
-		{"BOM U+FEFF in branch", "github:merge", "rot256/infra@\ufeffmain"},
-		{"soft hyphen U+00AD in branch", "github:merge", "rot256/infra@ma\u00adin"},
-		{"C1 control U+0085 in branch", "github:merge", "rot256/infra@ma\u0085in"},
-		{"NBSP U+00A0 in branch", "github:merge", "rot256/infra@main\u00a0extra"},
-		{"invalid UTF-8 in branch", "github:merge", "rot256/infra@main\xff"},
+		{"RLO U+202E in branch", "github:merge", "acme/infra@agent/\u202etxet"},
+		{"LRI U+2066 in branch", "github:write", "acme/infra@feat/\u2066abc"},
+		{"ZWSP U+200B in branch", "github:merge", "acme/infra@ma\u200bin"},
+		{"BOM U+FEFF in branch", "github:merge", "acme/infra@\ufeffmain"},
+		{"soft hyphen U+00AD in branch", "github:merge", "acme/infra@ma\u00adin"},
+		{"C1 control U+0085 in branch", "github:merge", "acme/infra@ma\u0085in"},
+		{"NBSP U+00A0 in branch", "github:merge", "acme/infra@main\u00a0extra"},
+		{"invalid UTF-8 in branch", "github:merge", "acme/infra@main\xff"},
 		{"ZWSP in destination", "token:use", "https://api.open\u200bai.com"},
 		{"RLO in destination", "token:use", "https://\u202eapi.openai.com"},
-		{"C0 control in box", "ssh:devbox:agent", "devbox\x00"},
+		{"C0 control in box", "ssh:box1:agent", "box1\x00"},
 		{"oversized destination", "token:use", "https://" + strings.Repeat("a", MaxTargetLength) + ".example"},
-		{"oversized branch", "github:write", "rot256/infra@" + strings.Repeat("a", MaxTargetLength)},
+		{"oversized branch", "github:write", "acme/infra@" + strings.Repeat("a", MaxTargetLength)},
 	}
 	for _, tc := range badTargets {
 		if p, err := ParsePair(tc.perm, tc.target, nil); err == nil {
@@ -158,7 +158,7 @@ func TestTargetRejectsBidiControlFormatAndOversized(t *testing.T) {
 	}
 
 	// Normal printable Unicode letters in branch names remain valid.
-	if _, err := ParsePair("github:write", "rot256/infra@feat/løsning", nil); err != nil {
+	if _, err := ParsePair("github:write", "acme/infra@feat/løsning", nil); err != nil {
 		t.Errorf("valid UTF-8 branch rejected: %v", err)
 	}
 }

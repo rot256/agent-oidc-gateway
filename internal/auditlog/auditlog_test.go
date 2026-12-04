@@ -12,8 +12,8 @@ func TestAuditLog_RedactsSecretsAndKeepsRollingTail(t *testing.T) {
 
 	log.Info("event_1", "session_key", "gws_supersecretkey", "client_secret", "shh")
 	log.Info("event_2", "note", "AGE-SECRET-KEY-1ABCDEF")
-	log.Info("event_3", "repo", "rot256/infra")
-	log.Info("event_4", "repo", "rot256/other")
+	log.Info("event_3", "repo", "acme/infra")
+	log.Info("event_4", "repo", "acme/other")
 
 	out := buf.String()
 	for _, secret := range []string{"gws_supersecretkey", "shh", "AGE-SECRET-KEY-1ABCDEF"} {

@@ -82,7 +82,7 @@ func (s *stubOIDC) PushAuthorizationRequest(_ context.Context, in pocketid.PARIn
 }
 
 func (s *stubOIDC) AuthorizeURL(requestURI string) string {
-	return "https://auth.hall-andersen.dk/authorize?client_id=gateway-finbox&request_uri=" + url.QueryEscape(requestURI)
+	return "https://idp.example.com/authorize?client_id=gateway-gw1&request_uri=" + url.QueryEscape(requestURI)
 }
 
 func (s *stubOIDC) ExchangeCode(_ context.Context, in pocketid.ExchangeCodeInput) (*pocketid.TokenResponse, *pocketid.IntrospectionResult, error) {
@@ -111,8 +111,8 @@ func (s *stubOIDC) ExchangeCode(_ context.Context, in pocketid.ExchangeCodeInput
 		Scope:        strings.Join(in.ExpectedScopes, " "),
 	}, &pocketid.IntrospectionResult{
 		Active:    true,
-		ClientID:  "gateway-finbox",
-		Audiences: []string{"https://gateway.hall-andersen.dk"},
+		ClientID:  "gateway-gw1",
+		Audiences: []string{"https://gateway.example.internal"},
 		Sub:       sub,
 		Groups:    groups,
 		Scopes:    in.ExpectedScopes,
@@ -147,8 +147,8 @@ func (s *stubOIDC) Introspect(_ context.Context, accessToken string, expectedSco
 	s.mu.Unlock()
 	return &pocketid.IntrospectionResult{
 		Active:    true,
-		ClientID:  "gateway-finbox",
-		Audiences: []string{"https://gateway.hall-andersen.dk"},
+		ClientID:  "gateway-gw1",
+		Audiences: []string{"https://gateway.example.internal"},
 		Sub:       sub,
 		Scopes:    expectedScopes,
 		ExpiresAt: s.now().Add(12 * time.Hour),
@@ -209,7 +209,7 @@ func (s *stubOIDC) InvalidateToken(string) {}
 
 func approveViaPAR(t *testing.T, mgr *Manager, oidc *stubOIDC, requestID string) {
 	t.Helper()
-	authURL, err := mgr.StartApproval(context.Background(), requestID, "https://finbox.tailnet.ts.net/callback", "approver-1", nil)
+	authURL, err := mgr.StartApproval(context.Background(), requestID, "https://ui.example.internal/callback", "approver-1", nil)
 	if err != nil {
 		t.Fatalf("StartApproval: %v", err)
 	}
@@ -227,17 +227,17 @@ func approveViaPAR(t *testing.T, mgr *Manager, oidc *stubOIDC, requestID string)
 
 func testConfig() *config.Config {
 	return &config.Config{
-		Instance: "finbox",
+		Instance: "gw1",
 		StatusPage: config.StatusPageConfig{
 			Addr:    "127.0.0.1:8444",
 			Cert:    "/tmp/status.crt",
 			Key:     "/tmp/status.key",
-			BaseURL: "https://finbox.tailnet.ts.net",
+			BaseURL: "https://ui.example.internal",
 		},
 		PocketID: config.PocketIDConfig{
-			Issuer:       "https://auth.hall-andersen.dk",
-			API:          "https://gateway.hall-andersen.dk",
-			ClientID:     "gateway-finbox",
+			Issuer:       "https://idp.example.com",
+			API:          "https://gateway.example.internal",
+			ClientID:     "gateway-gw1",
 			ClientSecret: "client-secret",
 			ApproverSub:  "approver-1",
 		},
@@ -247,8 +247,8 @@ func testConfig() *config.Config {
 			SessionIdle:   config.Duration(60 * time.Minute),
 		},
 		Boxes: map[string]config.BoxConfig{
-			"buildbox": {
-				Host:     "buildbox.tailnet:22",
+			"box1": {
+				Host:     "box1.example.internal:22",
 				HostKey:  "ssh-ed25519 AAAA",
 				Accounts: map[string]config.BoxAccountConfig{"agent": {Key: "key"}},
 			},
@@ -293,8 +293,8 @@ func TestSessionKeyFormatGrantsLifecycleAndSingleFlightRefresh(t *testing.T) {
 	// 1. First RequestAccess creates a session and returns a gws_ 256-bit key + approve_url.
 	reqRes, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
 		Pairs: []PairInput{
-			{Permission: "github:write", Target: "rot256/infra"},
-			{Permission: "github:read", Target: "rot256/infra"},
+			{Permission: "github:write", Target: "acme/infra"},
+			{Permission: "github:read", Target: "acme/infra"},
 		},
 	})
 	if err != nil {
@@ -310,7 +310,7 @@ func TestSessionKeyFormatGrantsLifecycleAndSingleFlightRefresh(t *testing.T) {
 	if len(reqRes.SessionID) != 64 || len(reqRes.RequestID) != 64 {
 		t.Fatalf("expected 256-bit hex IDs (64 chars), got session=%q request=%q", reqRes.SessionID, reqRes.RequestID)
 	}
-	if reqRes.ApproveURL != "https://finbox.tailnet.ts.net/approve/"+reqRes.RequestID {
+	if reqRes.ApproveURL != "https://ui.example.internal/approve/"+reqRes.RequestID {
 		t.Fatalf("approve_url = %q", reqRes.ApproveURL)
 	}
 	if reqRes.Status != RequestPending {
@@ -346,7 +346,7 @@ func TestSessionKeyFormatGrantsLifecycleAndSingleFlightRefresh(t *testing.T) {
 	// 3. Re-requesting an already-covered pair requires no approval and does not echo session key.
 	dupRes, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
 		SessionKey: reqRes.SessionKey,
-		Pairs:      []PairInput{{Permission: "github:write", Target: "rot256/infra@agent/abc/branch"}},
+		Pairs:      []PairInput{{Permission: "github:write", Target: "acme/infra@agent/abc/branch"}},
 	})
 	if err != nil {
 		t.Fatalf("RequestAccess duplicate: %v", err)
@@ -356,7 +356,7 @@ func TestSessionKeyFormatGrantsLifecycleAndSingleFlightRefresh(t *testing.T) {
 	}
 
 	// 4. Authorize checks grant + updates LastUsedAt.
-	pair, _ := grants.ParsePair("github:write", "rot256/infra", nil)
+	pair, _ := grants.ParsePair("github:write", "acme/infra", nil)
 	if _, err := mgr.Authorize(context.Background(), reqRes.SessionKey, pair); err != nil {
 		t.Fatalf("Authorize failed: %v", err)
 	}
@@ -427,7 +427,7 @@ func TestDeclineAndRequestExpiry(t *testing.T) {
 
 	// Decline case: long-poll wakes with "declined".
 	r1, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs: []PairInput{{Permission: "github:merge", Target: "rot256/infra#41"}},
+		Pairs: []PairInput{{Permission: "github:merge", Target: "acme/infra#41"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -448,7 +448,7 @@ func TestDeclineAndRequestExpiry(t *testing.T) {
 	// 15-minute expiry case: advancing clock expires request.
 	r2, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
 		SessionKey: r1.SessionKey,
-		Pairs:      []PairInput{{Permission: "github:pr", Target: "rot256/infra"}},
+		Pairs:      []PairInput{{Permission: "github:pr", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -477,7 +477,7 @@ func TestRevokeGrantSessionAndAll(t *testing.T) {
 	defer mgr.Close()
 
 	r1, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs: []PairInput{{Permission: "github:read", Target: "rot256/infra"}},
+		Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -485,7 +485,7 @@ func TestRevokeGrantSessionAndAll(t *testing.T) {
 	approveViaPAR(t, mgr, oidc, r1.RequestID)
 
 	r2, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs: []PairInput{{Permission: "github:pr", Target: "rot256/infra"}},
+		Pairs: []PairInput{{Permission: "github:pr", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -573,7 +573,7 @@ func TestLockedToReadyTransition(t *testing.T) {
 	}
 	sshKeyIndent := strings.ReplaceAll(strings.TrimRight(string(pem.EncodeToMemory(sshBlock)), "\n"), "\n", "\n    ")
 
-	plainYAML := []byte(`instance: finbox
+	plainYAML := []byte(`instance: gw1
 listen:
   addr: 127.0.0.1:8443
   cert: /tmp/cert.pem
@@ -583,9 +583,9 @@ status_page:
   cert: /tmp/status.crt
   key: /tmp/status.key
 pocketid:
-  issuer: https://auth.hall-andersen.dk
-  api: https://gateway.hall-andersen.dk
-  client_id: gateway-finbox
+  issuer: https://idp.example.com
+  api: https://gateway.example.internal
+  client_id: gateway-gw1
   client_secret: test-secret
   approver_sub: approver-1
 lifetimes:
@@ -693,7 +693,7 @@ limits:
 		t.Fatalf("expected manager to start locked")
 	}
 	if _, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs: []PairInput{{Permission: "github:read", Target: "rot256/infra"}},
+		Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
 	}); !errors.Is(err, ErrLocked) {
 		t.Fatalf("expected ErrLocked while locked, got %v", err)
 	}
@@ -724,7 +724,7 @@ limits:
 	}
 
 	res, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs: []PairInput{{Permission: "github:read", Target: "rot256/infra"}},
+		Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatalf("RequestAccess after unlock failed: %v", err)
@@ -751,7 +751,7 @@ func TestDefaultGrantNoAutoRefresh(t *testing.T) {
 
 	noRefresh := false
 	r, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs:   []PairInput{{Permission: "github:read", Target: "rot256/infra"}},
+		Pairs:   []PairInput{{Permission: "github:read", Target: "acme/infra"}},
 		Refresh: &noRefresh,
 	})
 	if err != nil {
@@ -764,7 +764,7 @@ func TestDefaultGrantNoAutoRefresh(t *testing.T) {
 	now = now.Add(11*time.Hour + 59*time.Minute)
 	nowMu.Unlock()
 
-	pair, _ := grants.ParsePair("github:read", "rot256/infra", nil)
+	pair, _ := grants.ParsePair("github:read", "acme/infra", nil)
 	if _, err := mgr.Authorize(context.Background(), r.SessionKey, pair); err != nil {
 		t.Fatalf("Authorize before expiry failed: %v", err)
 	}
@@ -805,7 +805,7 @@ func TestLeaseBackgroundRefreshAndFailureMarksDead(t *testing.T) {
 
 	noRefresh := false
 	r, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs:    []PairInput{{Permission: "github:write", Target: "rot256/infra"}},
+		Pairs:    []PairInput{{Permission: "github:write", Target: "acme/infra"}},
 		Lifetime: "3d",
 		Refresh:  &noRefresh,
 	})
@@ -829,7 +829,7 @@ func TestLeaseBackgroundRefreshAndFailureMarksDead(t *testing.T) {
 	oidc.refreshErr = fmt.Errorf("%w: revoked upstream", pocketid.ErrInvalidGrant)
 	oidc.mu.Unlock()
 
-	pair, _ := grants.ParsePair("github:write", "rot256/infra", nil)
+	pair, _ := grants.ParsePair("github:write", "acme/infra", nil)
 	deadline = time.Now().Add(2 * time.Second)
 	var authErr error
 	for time.Now().Before(deadline) {
@@ -846,7 +846,7 @@ func TestLeaseBackgroundRefreshAndFailureMarksDead(t *testing.T) {
 	// Re-requesting the pair must NOT claim AlreadyGranted once renewal failed.
 	r2, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
 		SessionKey: r.SessionKey,
-		Pairs:      []PairInput{{Permission: "github:write", Target: "rot256/infra"}},
+		Pairs:      []PairInput{{Permission: "github:write", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -875,7 +875,7 @@ func TestRefreshMidFlightCancelAndTransientIntrospectPreservesRotatedToken(t *te
 	defer mgr.Close()
 
 	r, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs: []PairInput{{Permission: "github:read", Target: "rot256/infra"}},
+		Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -944,7 +944,7 @@ func TestAlreadyGrantedChecksLifetimeAndRefreshAndReportsRealValues(t *testing.T
 	// Grant default lifetime with refresh=false.
 	noRefresh := false
 	r1, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs:   []PairInput{{Permission: "github:write", Target: "rot256/infra"}},
+		Pairs:   []PairInput{{Permission: "github:write", Target: "acme/infra"}},
 		Refresh: &noRefresh,
 	})
 	if err != nil {
@@ -956,7 +956,7 @@ func TestAlreadyGrantedChecksLifetimeAndRefreshAndReportsRealValues(t *testing.T
 	yesRefresh := true
 	rNeedRefresh, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
 		SessionKey: r1.SessionKey,
-		Pairs:      []PairInput{{Permission: "github:write", Target: "rot256/infra"}},
+		Pairs:      []PairInput{{Permission: "github:write", Target: "acme/infra"}},
 		Refresh:    &yesRefresh,
 	})
 	if err != nil || rNeedRefresh.AlreadyGranted || rNeedRefresh.ApproveURL == "" {
@@ -965,7 +965,7 @@ func TestAlreadyGrantedChecksLifetimeAndRefreshAndReportsRealValues(t *testing.T
 
 	rNeed7d, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
 		SessionKey: r1.SessionKey,
-		Pairs:      []PairInput{{Permission: "github:write", Target: "rot256/infra"}},
+		Pairs:      []PairInput{{Permission: "github:write", Target: "acme/infra"}},
 		Lifetime:   "7d",
 		Refresh:    &noRefresh,
 	})
@@ -977,7 +977,7 @@ func TestAlreadyGrantedChecksLifetimeAndRefreshAndReportsRealValues(t *testing.T
 	// AlreadyGranted must report the ACTUAL covering grant's 3d / refresh=true / lease end.
 	r3d, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
 		SessionKey: r1.SessionKey,
-		Pairs:      []PairInput{{Permission: "github:pr", Target: "rot256/infra"}},
+		Pairs:      []PairInput{{Permission: "github:pr", Target: "acme/infra"}},
 		Lifetime:   "3d",
 		Refresh:    &yesRefresh,
 	})
@@ -988,7 +988,7 @@ func TestAlreadyGrantedChecksLifetimeAndRefreshAndReportsRealValues(t *testing.T
 
 	covered, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
 		SessionKey: r1.SessionKey,
-		Pairs:      []PairInput{{Permission: "github:pr", Target: "rot256/infra"}},
+		Pairs:      []PairInput{{Permission: "github:pr", Target: "acme/infra"}},
 		Lifetime:   "default",
 		Refresh:    &noRefresh,
 	})
@@ -1020,7 +1020,7 @@ func TestSweeperReclaimsExpiredAndIdleState(t *testing.T) {
 	defer mgr.Close()
 
 	if _, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs: []PairInput{{Permission: "github:read", Target: "rot256/infra"}},
+		Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1052,9 +1052,9 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 	cfg.Approvals = map[string]*config.ApprovalPolicy{
 		"github:read": {Subjects: []string{"owner-1", "reviewer-2"}},
 	}
-	cfg.Secrets["boat"] = config.SecretConfig{
-		Value:        "boat-secret",
-		Destinations: []string{"https://boat.example"},
+	cfg.Secrets["example-api"] = config.SecretConfig{
+		Value:        "example-api-secret",
+		Destinations: []string{"https://api.example.com"},
 		Inject:       config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
 		Approval:     &config.ApprovalPolicy{None: true},
 	}
@@ -1081,7 +1081,7 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 
 	// 2. approval: none grants immediately with no ApproveURL and is usable + revocable.
 	autoRes, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs: []PairInput{{Permission: "token:use", Target: "boat@https://boat.example"}},
+		Pairs: []PairInput{{Permission: "token:use", Target: "example-api@https://api.example.com"}},
 	})
 	if err != nil {
 		t.Fatalf("RequestAccess approval:none failed: %v", err)
@@ -1089,14 +1089,14 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 	if !autoRes.GrantedImmediately || autoRes.Status != RequestApproved || autoRes.ApproveURL != "" {
 		t.Fatalf("unexpected approval:none result: %+v", autoRes)
 	}
-	boatPair, _ := grants.ParsePair("token:use", "boat@https://boat.example", buildCatalog(cfg))
-	if _, err := mgr.Authorize(context.Background(), autoRes.SessionKey, boatPair); err != nil {
+	apiPair, _ := grants.ParsePair("token:use", "example-api@https://api.example.com", buildCatalog(cfg))
+	if _, err := mgr.Authorize(context.Background(), autoRes.SessionKey, apiPair); err != nil {
 		t.Fatalf("Authorize for approval:none grant failed: %v", err)
 	}
 	if err := mgr.RevokeGrant(context.Background(), autoRes.SessionID, autoRes.GrantID, "owner-1"); err != nil {
 		t.Fatalf("RevokeGrant for approval:none failed: %v", err)
 	}
-	if _, err := mgr.Authorize(context.Background(), autoRes.SessionKey, boatPair); !errors.Is(err, ErrAccessDenied) {
+	if _, err := mgr.Authorize(context.Background(), autoRes.SessionKey, apiPair); !errors.Is(err, ErrAccessDenied) {
 		t.Fatalf("expected ErrAccessDenied after revoking auto-granted grant, got %v", err)
 	}
 
@@ -1104,20 +1104,20 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 	reqRes, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
 		SessionKey: autoRes.SessionKey,
 		Pairs: []PairInput{
-			{Permission: "github:read", Target: "rot256/infra"},
-			{Permission: "github:write", Target: "rot256/infra"},
+			{Permission: "github:read", Target: "acme/infra"},
+			{Permission: "github:write", Target: "acme/infra"},
 		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mgr.StartApproval(context.Background(), reqRes.RequestID, "https://finbox.tailnet.ts.net/callback", "reviewer-2", nil); !errors.Is(err, ErrNotAuthorized) {
+	if _, err := mgr.StartApproval(context.Background(), reqRes.RequestID, "https://ui.example.internal/callback", "reviewer-2", nil); !errors.Is(err, ErrNotAuthorized) {
 		t.Fatalf("expected ErrNotAuthorized for reviewer-2 on mixed request, got %v", err)
 	}
 
 	// 4. Even if owner-1 starts PAR, if Pocket ID returns a token for reviewer-2
 	// on /callback, CompleteApproval MUST re-check server-side and reject!
-	if _, err := mgr.StartApproval(context.Background(), reqRes.RequestID, "https://finbox.tailnet.ts.net/callback", "owner-1", nil); err != nil {
+	if _, err := mgr.StartApproval(context.Background(), reqRes.RequestID, "https://ui.example.internal/callback", "owner-1", nil); err != nil {
 		t.Fatalf("owner-1 StartApproval failed: %v", err)
 	}
 	oidc.mu.Lock()
@@ -1130,12 +1130,12 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 	// 5. reviewer-2 CAN approve a github:read-only request end-to-end.
 	readReq, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
 		SessionKey: autoRes.SessionKey,
-		Pairs:      []PairInput{{Permission: "github:read", Target: "rot256/infra"}},
+		Pairs:      []PairInput{{Permission: "github:read", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mgr.StartApproval(context.Background(), readReq.RequestID, "https://finbox.tailnet.ts.net/callback", "reviewer-2", nil); err != nil {
+	if _, err := mgr.StartApproval(context.Background(), readReq.RequestID, "https://ui.example.internal/callback", "reviewer-2", nil); err != nil {
 		t.Fatalf("reviewer-2 StartApproval on github:read failed: %v", err)
 	}
 	oidc.mu.Lock()
@@ -1163,13 +1163,13 @@ func TestCallbackEdgeCasesAndCrossSessionIsolation(t *testing.T) {
 
 	// Create two sessions.
 	rA, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs: []PairInput{{Permission: "github:read", Target: "rot256/infra"}},
+		Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	rB, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs: []PairInput{{Permission: "github:pr", Target: "rot256/infra"}},
+		Pairs: []PairInput{{Permission: "github:pr", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1184,7 +1184,7 @@ func TestCallbackEdgeCasesAndCrossSessionIsolation(t *testing.T) {
 	}
 
 	// OAuth error callback declines request cleanly, and replaying state returns ErrInvalidState.
-	if _, err := mgr.StartApproval(context.Background(), rA.RequestID, "https://finbox.tailnet.ts.net/callback", "approver-1", nil); err != nil {
+	if _, err := mgr.StartApproval(context.Background(), rA.RequestID, "https://ui.example.internal/callback", "approver-1", nil); err != nil {
 		t.Fatal(err)
 	}
 	oidc.mu.Lock()
@@ -1199,7 +1199,7 @@ func TestCallbackEdgeCasesAndCrossSessionIsolation(t *testing.T) {
 	}
 
 	// Introspection failure on callback expires request with ErrUpstreamError.
-	if _, err := mgr.StartApproval(context.Background(), rB.RequestID, "https://finbox.tailnet.ts.net/callback", "approver-1", nil); err != nil {
+	if _, err := mgr.StartApproval(context.Background(), rB.RequestID, "https://ui.example.internal/callback", "approver-1", nil); err != nil {
 		t.Fatal(err)
 	}
 	oidc.mu.Lock()
@@ -1217,7 +1217,7 @@ func TestCallbackEdgeCasesAndCrossSessionIsolation(t *testing.T) {
 	// Concurrent AccessStatus poll cap per session (maxPollsPerSession = 2).
 	rC, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
 		SessionKey: rB.SessionKey,
-		Pairs:      []PairInput{{Permission: "github:issue", Target: "rot256/infra"}},
+		Pairs:      []PairInput{{Permission: "github:issue", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1299,8 +1299,8 @@ func TestProductionClient_OwnerFallbackAndGroupOnlyApprover(t *testing.T) {
 			// Note: NO groups field returned, matching Pocket ID v2.19.3.
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"active":    true,
-				"client_id": "gateway-finbox",
-				"aud":       "https://gateway.hall-andersen.dk",
+				"client_id": "gateway-gw1",
+				"aud":       "https://gateway.example.internal",
 				"sub":       sub,
 				"scope":     sc,
 				"exp":       time.Now().Add(time.Hour).Unix(),
@@ -1339,12 +1339,12 @@ func TestProductionClient_OwnerFallbackAndGroupOnlyApprover(t *testing.T) {
 	defer mgrA.Close()
 
 	reqA, err := mgrA.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs: []PairInput{{Permission: "github:read", Target: "rot256/infra"}},
+		Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mgrA.StartApproval(context.Background(), reqA.RequestID, "https://finbox.tailnet.ts.net/callback", "owner-default", nil); err != nil {
+	if _, err := mgrA.StartApproval(context.Background(), reqA.RequestID, "https://ui.example.internal/callback", "owner-default", nil); err != nil {
 		t.Fatalf("owner StartApproval: %v", err)
 	}
 	mu.Lock()
@@ -1383,14 +1383,14 @@ func TestProductionClient_OwnerFallbackAndGroupOnlyApprover(t *testing.T) {
 	defer mgrB.Close()
 
 	reqB, err := mgrB.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs: []PairInput{{Permission: "github:read", Target: "rot256/infra"}},
+		Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	// If Pocket ID returns a DIFFERENT sub than the UI user who clicked Approve -> rejected!
-	if _, err := mgrB.StartApproval(context.Background(), reqB.RequestID, "https://finbox.tailnet.ts.net/callback", "ops-user-1", []string{"ops"}); err != nil {
+	if _, err := mgrB.StartApproval(context.Background(), reqB.RequestID, "https://ui.example.internal/callback", "ops-user-1", []string{"ops"}); err != nil {
 		t.Fatalf("group approver StartApproval: %v", err)
 	}
 	mu.Lock()
@@ -1403,7 +1403,7 @@ func TestProductionClient_OwnerFallbackAndGroupOnlyApprover(t *testing.T) {
 
 	// When Pocket ID returns matching sub "ops-user-1" (with NO groups in introspection),
 	// CompleteApproval uses UI login's verified groups=["ops"] and succeeds!
-	if _, err := mgrB.StartApproval(context.Background(), reqB.RequestID, "https://finbox.tailnet.ts.net/callback", "ops-user-1", []string{"ops"}); err != nil {
+	if _, err := mgrB.StartApproval(context.Background(), reqB.RequestID, "https://ui.example.internal/callback", "ops-user-1", []string{"ops"}); err != nil {
 		t.Fatalf("group approver StartApproval retry: %v", err)
 	}
 	mu.Lock()
@@ -1414,7 +1414,7 @@ func TestProductionClient_OwnerFallbackAndGroupOnlyApprover(t *testing.T) {
 	if err != nil || resB.Status != RequestApproved {
 		t.Fatalf("group-only approver CompleteApproval failed: res=%+v err=%v", resB, err)
 	}
-	pairRead, _ := grants.ParsePair("github:read", "rot256/infra", nil)
+	pairRead, _ := grants.ParsePair("github:read", "acme/infra", nil)
 	if _, err := mgrB.Authorize(context.Background(), reqB.SessionKey, pairRead); err != nil {
 		t.Fatalf("Authorize after group-only approval failed: %v", err)
 	}
@@ -1467,7 +1467,7 @@ func TestSecretCredentialLifetimeAndRefreshDefaults(t *testing.T) {
 	rMix, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
 		Pairs: []PairInput{
 			{Permission: "token:use", Target: "shortkey@https://short.example"},
-			{Permission: "github:read", Target: "rot256/infra"},
+			{Permission: "github:read", Target: "acme/infra"},
 		},
 	})
 	if err != nil {
@@ -1505,8 +1505,8 @@ func TestRestrictedApproverCannotDeclineAndAuthorizeRevokeRace(t *testing.T) {
 	// 1. Restricted approver cannot decline a request containing disallowed pairs (#7).
 	req, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
 		Pairs: []PairInput{
-			{Permission: "github:read", Target: "rot256/infra"},
-			{Permission: "github:write", Target: "rot256/infra"},
+			{Permission: "github:read", Target: "acme/infra"},
+			{Permission: "github:write", Target: "acme/infra"},
 		},
 	})
 	if err != nil {
@@ -1521,7 +1521,7 @@ func TestRestrictedApproverCannotDeclineAndAuthorizeRevokeRace(t *testing.T) {
 	}
 
 	// Approve as owner-1 so we can test Authorize revocation race (#9).
-	if _, err := mgr.StartApproval(context.Background(), req.RequestID, "https://finbox.tailnet.ts.net/callback", "owner-1", nil); err != nil {
+	if _, err := mgr.StartApproval(context.Background(), req.RequestID, "https://ui.example.internal/callback", "owner-1", nil); err != nil {
 		t.Fatal(err)
 	}
 	oidc.mu.Lock()
@@ -1538,7 +1538,7 @@ func TestRestrictedApproverCannotDeclineAndAuthorizeRevokeRace(t *testing.T) {
 	oidc.introspectRelease = make(chan struct{})
 	oidc.mu.Unlock()
 
-	pairRead, _ := grants.ParsePair("github:read", "rot256/infra", nil)
+	pairRead, _ := grants.ParsePair("github:read", "acme/infra", nil)
 	authErrCh := make(chan error, 1)
 	go func() {
 		_, err := mgr.Authorize(context.Background(), req.SessionKey, pairRead)
@@ -1579,7 +1579,7 @@ func TestLeaseTransientFailureRetriesAndRecovers(t *testing.T) {
 
 	noRefresh := false
 	r, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs:    []PairInput{{Permission: "github:write", Target: "rot256/infra"}},
+		Pairs:    []PairInput{{Permission: "github:write", Target: "acme/infra"}},
 		Lifetime: "3d",
 		Refresh:  &noRefresh,
 	})
@@ -1601,7 +1601,7 @@ func TestLeaseTransientFailureRetriesAndRecovers(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 	// Give the retry timer a moment to verify the pending rotated token and make the grant live again.
-	pair, _ := grants.ParsePair("github:write", "rot256/infra", nil)
+	pair, _ := grants.ParsePair("github:write", "acme/infra", nil)
 	deadline = time.Now().Add(2 * time.Second)
 	var lastErr error
 	for time.Now().Before(deadline) {
@@ -1630,7 +1630,7 @@ func TestPairLimitAndOAuthErrorDescriptionRedacted(t *testing.T) {
 	// 1. Pair count cap (#11).
 	tooMany := make([]PairInput, maxPairsPerRequest+1)
 	for i := range tooMany {
-		tooMany[i] = PairInput{Permission: "github:read", Target: fmt.Sprintf("rot256/repo-%d", i)}
+		tooMany[i] = PairInput{Permission: "github:read", Target: fmt.Sprintf("acme/repo-%d", i)}
 	}
 	if _, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Pairs: tooMany}); !errors.Is(err, ErrTooManyPairs) {
 		t.Fatalf("expected ErrTooManyPairs, got %v", err)
@@ -1638,12 +1638,12 @@ func TestPairLimitAndOAuthErrorDescriptionRedacted(t *testing.T) {
 
 	// 2. Provider error_description must NEVER reach access_status or audit log (#15).
 	r, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs: []PairInput{{Permission: "github:read", Target: "rot256/infra"}},
+		Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mgr.StartApproval(context.Background(), r.RequestID, "https://finbox.tailnet.ts.net/callback", "approver-1", nil); err != nil {
+	if _, err := mgr.StartApproval(context.Background(), r.RequestID, "https://ui.example.internal/callback", "approver-1", nil); err != nil {
 		t.Fatal(err)
 	}
 	oidc.mu.Lock()
@@ -1677,7 +1677,7 @@ func TestPerSessionPollConcurrencyDoesNotStarveOtherSessions(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := 0; i < 36; i++ {
 		r, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-			Pairs: []PairInput{{Permission: "github:read", Target: "rot256/infra"}},
+			Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -1698,7 +1698,7 @@ func TestPerSessionPollConcurrencyDoesNotStarveOtherSessions(t *testing.T) {
 
 	// A separate victim session must still be able to long-poll without ErrTooManyPolls.
 	victim, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs: []PairInput{{Permission: "github:read", Target: "rot256/infra"}},
+		Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatal(err)

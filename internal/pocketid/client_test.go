@@ -47,9 +47,9 @@ type fakePocketID struct {
 func newFakePocketID(t *testing.T) *fakePocketID {
 	t.Helper()
 	f := &fakePocketID{
-		clientID:     "gateway-finbox",
+		clientID:     "gateway-gw1",
 		clientSecret: "super-secret-client-pass",
-		api:          "https://gateway.hall-andersen.dk",
+		api:          "https://gateway.example.internal",
 		approverSub:  "approver-user-1",
 		pars:         make(map[string]storedPAR),
 		codes:        make(map[string]storedPAR),
@@ -251,7 +251,7 @@ func TestPAR_AuthParamsNoRedirectsAndCodeExchangePKCE(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GeneratePKCE: %v", err)
 	}
-	const redirectURI = "https://finbox.tailnet.ts.net/callback"
+	const redirectURI = "https://ui.example.internal/callback"
 	const state = "state-abc-123"
 
 	// Forbidden scopes must never be sent.

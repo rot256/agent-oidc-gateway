@@ -1,6 +1,6 @@
 // Command gw-gencert generates a name-constrained private ECDSA root CA for
 // `.internal` and signs the ECDSA leaf server certificate for the agent-facing
-// gateway listener (§3). The owner status page uses a Tailscale certificate (§10b).
+// gateway listener (§3). The owner status page uses an external TLS certificate (§10b).
 package main
 
 import (

@@ -114,7 +114,7 @@ func makeGatewayFixture(t *testing.T, groups [][]string, threshold int, symPass 
 	}
 	sshIndent := strings.ReplaceAll(strings.TrimRight(string(pem.EncodeToMemory(sshBlock)), "\n"), "\n", "\n    ")
 
-	plainYAML := []byte(fmt.Sprintf(`instance: finbox
+	plainYAML := []byte(fmt.Sprintf(`instance: gw1
 listen:
   addr: 127.0.0.1:0
   cert: %s
@@ -124,11 +124,11 @@ status_page:
   cert: %s
   key: %s
   base_url: https://status.internal
-  ui_client_id: gateway-finbox-ui
+  ui_client_id: gateway-gw1-ui
 pocketid:
-  issuer: https://auth.hall-andersen.dk
-  api: https://gateway.hall-andersen.dk
-  client_id: gateway-finbox
+  issuer: https://idp.example.com
+  api: https://gateway.example.internal
+  client_id: gateway-gw1
   client_secret: test-client-secret
   approver_sub: approver-1
 lifetimes:
@@ -447,7 +447,7 @@ func TestGatewayStartup_InlineEncryptedListenKeyAndNoKeyLeak(t *testing.T) {
 	sshIndent := strings.ReplaceAll(strings.TrimRight(string(pem.EncodeToMemory(sshBlock)), "\n"), "\n", "\n    ")
 	agentKeyIndent := strings.ReplaceAll(strings.TrimRight(string(agentKey), "\n"), "\n", "\n    ")
 
-	plainYAML := []byte(fmt.Sprintf(`instance: finbox
+	plainYAML := []byte(fmt.Sprintf(`instance: gw1
 listen:
   addr: 127.0.0.1:0
   cert: %s
@@ -458,11 +458,11 @@ status_page:
   cert: %s
   key: %s
   base_url: https://status.internal
-  ui_client_id: gateway-finbox-ui
+  ui_client_id: gateway-gw1-ui
 pocketid:
-  issuer: https://auth.hall-andersen.dk
-  api: https://gateway.hall-andersen.dk
-  client_id: gateway-finbox
+  issuer: https://idp.example.com
+  api: https://gateway.example.internal
+  client_id: gateway-gw1
   client_secret: test-client-secret
   approver_sub: approver-1
 lifetimes:

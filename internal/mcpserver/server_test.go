@@ -37,7 +37,7 @@ func (f *fakeOIDC) PushAuthorizationRequest(_ context.Context, in pocketid.PARIn
 }
 
 func (f *fakeOIDC) AuthorizeURL(requestURI string) string {
-	return "https://auth.hall-andersen.dk/authorize?client_id=gateway-finbox&request_uri=" + url.QueryEscape(requestURI)
+	return "https://idp.example.com/authorize?client_id=gateway-gw1&request_uri=" + url.QueryEscape(requestURI)
 }
 
 func (f *fakeOIDC) ExchangeCode(_ context.Context, in pocketid.ExchangeCodeInput) (*pocketid.TokenResponse, *pocketid.IntrospectionResult, error) {
@@ -49,8 +49,8 @@ func (f *fakeOIDC) ExchangeCode(_ context.Context, in pocketid.ExchangeCodeInput
 		Scope:        strings.Join(in.ExpectedScopes, " "),
 	}, &pocketid.IntrospectionResult{
 		Active:    true,
-		ClientID:  "gateway-finbox",
-		Audiences: []string{"https://gateway.hall-andersen.dk"},
+		ClientID:  "gateway-gw1",
+		Audiences: []string{"https://gateway.example.internal"},
 		Sub:       "approver-1",
 		Scopes:    in.ExpectedScopes,
 		ExpiresAt: time.Now().Add(12 * time.Hour),
@@ -60,8 +60,8 @@ func (f *fakeOIDC) ExchangeCode(_ context.Context, in pocketid.ExchangeCodeInput
 func (f *fakeOIDC) Introspect(_ context.Context, _ string, expectedScopes []string) (*pocketid.IntrospectionResult, error) {
 	return &pocketid.IntrospectionResult{
 		Active:    true,
-		ClientID:  "gateway-finbox",
-		Audiences: []string{"https://gateway.hall-andersen.dk"},
+		ClientID:  "gateway-gw1",
+		Audiences: []string{"https://gateway.example.internal"},
 		Sub:       "approver-1",
 		Scopes:    expectedScopes,
 		ExpiresAt: time.Now().Add(12 * time.Hour),
@@ -88,17 +88,17 @@ func (f *fakeOIDC) InvalidateToken(string) {}
 
 func sampleConfig() *config.Config {
 	return &config.Config{
-		Instance: "finbox",
+		Instance: "gw1",
 		StatusPage: config.StatusPageConfig{
 			Addr:    "127.0.0.1:8444",
 			Cert:    "/tmp/status.crt",
 			Key:     "/tmp/status.key",
-			BaseURL: "https://finbox.tailnet.ts.net",
+			BaseURL: "https://ui.example.internal",
 		},
 		PocketID: config.PocketIDConfig{
-			Issuer:       "https://auth.hall-andersen.dk",
-			API:          "https://gateway.hall-andersen.dk",
-			ClientID:     "gateway-finbox",
+			Issuer:       "https://idp.example.com",
+			API:          "https://gateway.example.internal",
+			ClientID:     "gateway-gw1",
 			ClientSecret: "secret",
 			ApproverSub:  "approver-1",
 		},
@@ -110,15 +110,15 @@ func sampleConfig() *config.Config {
 		GitHub: config.GitHubConfig{
 			Token: "secret-github-token-do-not-leak",
 			Repos: map[string]config.RepoPolicy{
-				"rot256/infra": {
+				"acme/infra": {
 					ProtectedPaths: []string{"roles/gateway/", ".sops.yaml"},
 					AllowedBases:   []string{"main"},
 				},
 			},
 		},
 		Boxes: map[string]config.BoxConfig{
-			"buildbox": {
-				Host:     "buildbox.tailnet:22",
+			"box1": {
+				Host:     "box1.example.internal:22",
 				HostKey:  "ssh-ed25519 AAAA",
 				Accounts: map[string]config.BoxAccountConfig{"agent": {Key: "secret-box-key-do-not-leak"}},
 			},
@@ -172,12 +172,12 @@ func TestMCPStreamableHTTP_EndToEndFlow(t *testing.T) {
 		t.Fatalf("capabilities tool failed: err=%v res=%+v", err, capRes)
 	}
 	capText := capRes.Content[0].(*mcp.TextContent).Text
-	for _, want := range []string{"github:write", "rot256/infra", "buildbox", "openai", "https://api.openai.com", "12h0m0s", "3d", "7d"} {
+	for _, want := range []string{"github:write", "acme/infra", "box1", "openai", "https://api.openai.com", "12h0m0s", "3d", "7d"} {
 		if !strings.Contains(capText, want) {
 			t.Errorf("capabilities text missing %q:\n%s", want, capText)
 		}
 	}
-	for _, forbidden := range []string{"secret-github-token-do-not-leak", "secret-box-key-do-not-leak", "sk-secret-openai-do-not-leak", "status page", "finbox.tailnet.ts.net"} {
+	for _, forbidden := range []string{"secret-github-token-do-not-leak", "secret-box-key-do-not-leak", "sk-secret-openai-do-not-leak", "status page", "ui.example.internal"} {
 		if strings.Contains(strings.ToLower(capText), strings.ToLower(forbidden)) {
 			t.Errorf("capabilities leaked forbidden string %q:\n%s", forbidden, capText)
 		}
@@ -207,8 +207,8 @@ func TestMCPStreamableHTTP_EndToEndFlow(t *testing.T) {
 		Name: "request_access",
 		Arguments: map[string]any{
 			"pairs": []map[string]any{
-				{"permission": "github:write", "target": "rot256/infra"},
-				{"permission": "github:read", "target": "rot256/infra"},
+				{"permission": "github:write", "target": "acme/infra"},
+				{"permission": "github:read", "target": "acme/infra"},
 			},
 			"lifetime": "default",
 		},
@@ -217,7 +217,7 @@ func TestMCPStreamableHTTP_EndToEndFlow(t *testing.T) {
 		t.Fatalf("request_access failed: err=%v res=%+v", err, reqRes)
 	}
 	resultText := reqRes.Content[0].(*mcp.TextContent).Text
-	if !strings.Contains(resultText, "Ask the owner to approve this request: https://finbox.tailnet.ts.net/approve/") {
+	if !strings.Contains(resultText, "Ask the owner to approve this request: https://ui.example.internal/approve/") {
 		t.Errorf("missing fixed approval instruction sentence:\n%s", resultText)
 	}
 	if !strings.Contains(resultText, "gws_") {
@@ -239,7 +239,7 @@ func TestMCPStreamableHTTP_EndToEndFlow(t *testing.T) {
 	// 4. Approve via PAR + callback in background and long-poll via access_status.
 	go func() {
 		time.Sleep(20 * time.Millisecond)
-		if _, err := svc.StartApproval(context.Background(), parsed.RequestID, "https://finbox.tailnet.ts.net/callback", "approver-1", nil); err != nil {
+		if _, err := svc.StartApproval(context.Background(), parsed.RequestID, "https://ui.example.internal/callback", "approver-1", nil); err != nil {
 			return
 		}
 		oidc.mu.Lock()
@@ -320,7 +320,7 @@ func TestMCP_ReturnsLockedErrorWhenLocked(t *testing.T) {
 	res, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "request_access",
 		Arguments: map[string]any{
-			"pairs": []map[string]any{{"permission": "github:read", "target": "rot256/infra"}},
+			"pairs": []map[string]any{{"permission": "github:read", "target": "acme/infra"}},
 		},
 	})
 	if err != nil {
@@ -338,9 +338,9 @@ func TestMCP_ReturnsLockedErrorWhenLocked(t *testing.T) {
 func TestMCP_NilLoggerUpstreamErrorRedactionAndDisconnectCancel(t *testing.T) {
 	oidc := &fakeOIDC{}
 	cfg := sampleConfig()
-	cfg.Secrets["boat"] = config.SecretConfig{
-		Value:        "boat-secret-value",
-		Destinations: []string{"https://boat.example"},
+	cfg.Secrets["example-api"] = config.SecretConfig{
+		Value:        "example-api-secret-value",
+		Destinations: []string{"https://api.example.com"},
 		Inject:       config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
 		Approval:     &config.ApprovalPolicy{None: true},
 	}
@@ -374,7 +374,7 @@ func TestMCP_NilLoggerUpstreamErrorRedactionAndDisconnectCancel(t *testing.T) {
 	autoRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "request_access",
 		Arguments: map[string]any{
-			"pairs": []map[string]any{{"permission": "token:use", "target": "boat@https://boat.example"}},
+			"pairs": []map[string]any{{"permission": "token:use", "target": "example-api@https://api.example.com"}},
 		},
 	})
 	if err != nil || autoRes.IsError {
@@ -392,7 +392,7 @@ func TestMCP_NilLoggerUpstreamErrorRedactionAndDisconnectCancel(t *testing.T) {
 		Name: "request_access",
 		Arguments: map[string]any{
 			"session_key": autoOut.SessionKey,
-			"pairs":       []map[string]any{{"permission": "github:read", "target": "rot256/infra"}},
+			"pairs":       []map[string]any{{"permission": "github:read", "target": "acme/infra"}},
 		},
 	})
 	if err != nil || reqRes.IsError {
@@ -402,7 +402,7 @@ func TestMCP_NilLoggerUpstreamErrorRedactionAndDisconnectCancel(t *testing.T) {
 	var reqOut RequestAccessOutput
 	_ = json.Unmarshal(reqRaw, &reqOut)
 
-	if _, err := svc.StartApproval(ctx, reqOut.RequestID, "https://finbox.tailnet.ts.net/callback", "approver-1", nil); err != nil {
+	if _, err := svc.StartApproval(ctx, reqOut.RequestID, "https://ui.example.internal/callback", "approver-1", nil); err != nil {
 		t.Fatal(err)
 	}
 	oidc.mu.Lock()
@@ -415,14 +415,14 @@ func TestMCP_NilLoggerUpstreamErrorRedactionAndDisconnectCancel(t *testing.T) {
 	oidc.mu.Lock()
 	oidc.refreshErr = &url.Error{Op: "Post", URL: "https://internal-pocketid.secret/api/oidc/token", Err: context.DeadlineExceeded}
 	oidc.mu.Unlock()
-	// Release auto-granted boat grant first? Keep only Pocket ID grant by requesting refresh in new session.
+	// Release auto-granted example-api grant first? Keep only Pocket ID grant by requesting refresh in new session.
 	req2, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
-		Pairs: []credservice.PairInput{{Permission: "github:read", Target: "rot256/infra"}},
+		Pairs: []credservice.PairInput{{Permission: "github:read", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.StartApproval(ctx, req2.RequestID, "https://finbox.tailnet.ts.net/callback", "approver-1", nil); err != nil {
+	if _, err := svc.StartApproval(ctx, req2.RequestID, "https://ui.example.internal/callback", "approver-1", nil); err != nil {
 		t.Fatal(err)
 	}
 	oidc.mu.Lock()
@@ -453,7 +453,7 @@ func TestMCP_NilLoggerUpstreamErrorRedactionAndDisconnectCancel(t *testing.T) {
 	// 3. Disconnecting HTTP client cancels long-polling access_status promptly.
 	pollReq, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
 		SessionKey: req2.SessionKey,
-		Pairs:      []credservice.PairInput{{Permission: "github:write", Target: "rot256/infra"}},
+		Pairs:      []credservice.PairInput{{Permission: "github:write", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatal(err)

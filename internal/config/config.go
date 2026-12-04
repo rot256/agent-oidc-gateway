@@ -44,7 +44,7 @@ type ListenConfig struct {
 }
 
 // StatusPageConfig defines the owner-only UI listener (§10b).
-// Cert and key are loaded from Tailscale certificate files outside SOPS, and
+// Cert and key are loaded from external TLS certificate files outside SOPS, and
 // ui_client_id names the public Pocket ID UI login client so login works while locked.
 type StatusPageConfig struct {
 	Addr       string `yaml:"addr"`

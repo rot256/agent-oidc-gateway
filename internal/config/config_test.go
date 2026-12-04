@@ -128,19 +128,19 @@ func sampleConfigYAML(t *testing.T, githubKeyPEM, signKeyPEM string) []byte {
 		return strings.Join(lines, "\n")
 	}
 
-	return []byte(`instance: finbox
+	return []byte(`instance: gw1
 listen:
   addr: 100.64.0.10:8443
   cert: /etc/gateway/tls/cert.pem
   key: test-tls-private-key-pem
 status_page:
   addr: 100.64.0.10:8444
-  cert: /var/lib/tailscale/certs/finbox.tailnet.ts.net.crt
-  key: /var/lib/tailscale/certs/finbox.tailnet.ts.net.key
+  cert: /etc/gateway/certs/ui.example.internal.crt
+  key: /etc/gateway/certs/ui.example.internal.key
 pocketid:
-  issuer: https://auth.hall-andersen.dk
-  api: https://gateway.hall-andersen.dk
-  client_id: gateway-finbox
+  issuer: https://idp.example.com
+  api: https://gateway.example.internal
+  client_id: gateway-gw1
   client_secret: test-pocketid-secret
   approver_sub: 6f1c0000-0000-0000-0000-000000000001
 lifetimes:
@@ -154,10 +154,10 @@ github:
   host_keys:
     - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
   identity:
-    name: Mathias Hall-Andersen
-    email: mathias@hall-andersen.dk
+    name: Alice Example
+    email: alice@example.com
   repos:
-    rot256/infra:
+    acme/infra:
       protected_paths: [roles/gateway/, roles/pocketid/, .sops.yaml, secrets/]
       allowed_bases: [main]
   push:
@@ -167,9 +167,9 @@ signing:
   key: |
 ` + indent(signKeyPEM) + `
 boxes:
-  buildbox:
-    host: buildbox.tailnet:22
-    host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBuildBoxHostKey"
+  box1:
+    host: box1.example.internal:22
+    host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBox1HostKey"
     accounts:
       agent:
         key: test-box-agent-ssh-key
@@ -224,8 +224,8 @@ func TestDecryptAndLoad_SingleAgeKey(t *testing.T) {
 		t.Fatalf("DecryptAndLoad failed: %v", err)
 	}
 
-	if cfg.Instance != "finbox" {
-		t.Errorf("instance = %q, want finbox", cfg.Instance)
+	if cfg.Instance != "gw1" {
+		t.Errorf("instance = %q, want gw1", cfg.Instance)
 	}
 	if cfg.Lifetimes.Access.Std() != 12*time.Hour {
 		t.Errorf("access lifetime = %v, want 12h", cfg.Lifetimes.Access.Std())
@@ -431,7 +431,7 @@ func TestParseStrict_RejectsUnknownDuplicateAndMissingFields(t *testing.T) {
 	}
 
 	// Duplicate key.
-	if _, err := ParseStrict([]byte(valid + "\ninstance: finbox2\n")); err == nil || !strings.Contains(err.Error(), "duplicate key") {
+	if _, err := ParseStrict([]byte(valid + "\ninstance: gw2\n")); err == nil || !strings.Contains(err.Error(), "duplicate key") {
 		t.Fatalf("expected duplicate key error, got: %v", err)
 	}
 
@@ -600,8 +600,8 @@ func TestDecryptAndLoad_TwoOfTwoFileAndPassphraseIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("correct passphrase failed: %v", err)
 	}
-	if cfg.Instance != "finbox" {
-		t.Fatalf("instance = %q, want finbox", cfg.Instance)
+	if cfg.Instance != "gw1" {
+		t.Fatalf("instance = %q, want gw1", cfg.Instance)
 	}
 	if v := os.Getenv("SOPS_AGE_KEY"); v != "" {
 		t.Fatalf("SOPS_AGE_KEY remained set in environment after DecryptAndLoad")
@@ -612,19 +612,19 @@ func TestParseBootstrapStatusPage(t *testing.T) {
 	raw := []byte(`
 status_page:
   addr: 100.64.0.10:8444
-  cert: /var/lib/tailscale/certs/finbox.tailnet.ts.net.crt
-  key: /var/lib/tailscale/certs/finbox.tailnet.ts.net.key
+  cert: /etc/gateway/certs/ui.example.internal.crt
+  key: /etc/gateway/certs/ui.example.internal.key
 `)
 	bs, err := ParseBootstrapStatusPage(raw)
 	if err != nil {
 		t.Fatalf("ParseBootstrapStatusPage failed: %v", err)
 	}
-	if bs.Addr != "100.64.0.10:8444" || bs.Cert != "/var/lib/tailscale/certs/finbox.tailnet.ts.net.crt" || bs.Key != "/var/lib/tailscale/certs/finbox.tailnet.ts.net.key" {
+	if bs.Addr != "100.64.0.10:8444" || bs.Cert != "/etc/gateway/certs/ui.example.internal.crt" || bs.Key != "/etc/gateway/certs/ui.example.internal.key" {
 		t.Fatalf("unexpected bootstrap values: %+v", bs)
 	}
 
 	// Encrypted status_page.key must be rejected.
-	encKey := strings.Replace(string(raw), "/var/lib/tailscale/certs/finbox.tailnet.ts.net.key", "ENC[AES256_GCM,data:xyz,iv:def,tag:ghi,type:str]", 1)
+	encKey := strings.Replace(string(raw), "/etc/gateway/certs/ui.example.internal.key", "ENC[AES256_GCM,data:xyz,iv:def,tag:ghi,type:str]", 1)
 	if _, err := ParseBootstrapStatusPage([]byte(encKey)); err == nil {
 		t.Fatalf("expected error when status_page.key is SOPS-encrypted")
 	}
@@ -664,8 +664,8 @@ func TestDecryptAndLoad_MissingFileIdentityFallsBackToPassphrase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("passphrase fallback unlock failed: %v", err)
 	}
-	if cfg.Instance != "finbox" {
-		t.Fatalf("instance = %q, want finbox", cfg.Instance)
+	if cfg.Instance != "gw1" {
+		t.Fatalf("instance = %q, want gw1", cfg.Instance)
 	}
 }
 
@@ -728,8 +728,8 @@ func TestPassphraseIdentityProvider_WipesAndPreservesNewlines(t *testing.T) {
 	if err != nil {
 		t.Fatalf("exact passphrase with newline failed: %v", err)
 	}
-	if cfg.Instance != "finbox" {
-		t.Fatalf("instance = %q, want finbox", cfg.Instance)
+	if cfg.Instance != "gw1" {
+		t.Fatalf("instance = %q, want gw1", cfg.Instance)
 	}
 
 	// Verify symWipeIdentity wipes the underlying *sym.Passphrase buffer.
@@ -769,17 +769,17 @@ func TestEmptyPassphraseUnlockOwnerFallbackAndRepoCaseDuplicates(t *testing.T) {
 	}
 
 	// 2. Mixed-case github.repos key is canonicalized to lowercase; case-equivalent duplicates are rejected.
-	mixedCase := strings.Replace(string(plain), "rot256/infra:", "Rot256/Infra:", 1)
+	mixedCase := strings.Replace(string(plain), "acme/infra:", "Acme/Infra:", 1)
 	cfgMixed, err := ParseStrict([]byte(mixedCase))
 	if err != nil {
 		t.Fatalf("mixed-case repo policy failed: %v", err)
 	}
-	if _, ok := cfgMixed.GitHub.Repos["rot256/infra"]; !ok {
-		t.Fatalf("expected canonical lowercase key rot256/infra, got %v", cfgMixed.GitHub.Repos)
+	if _, ok := cfgMixed.GitHub.Repos["acme/infra"]; !ok {
+		t.Fatalf("expected canonical lowercase key acme/infra, got %v", cfgMixed.GitHub.Repos)
 	}
 	dupCase := strings.Replace(string(plain),
-		"    rot256/infra:\n",
-		"    Rot256/Infra:\n      allowed_bases: [main]\n    rot256/infra:\n",
+		"    acme/infra:\n",
+		"    Acme/Infra:\n      allowed_bases: [main]\n    acme/infra:\n",
 		1,
 	)
 	if _, err := ParseStrict([]byte(dupCase)); err == nil || !strings.Contains(err.Error(), "duplicate github.repos") {

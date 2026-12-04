@@ -41,7 +41,7 @@ func (s *stubOIDC) PushAuthorizationRequest(_ context.Context, in pocketid.PARIn
 }
 
 func (s *stubOIDC) AuthorizeURL(requestURI string) string {
-	return "https://auth.hall-andersen.dk/authorize?client_id=gateway-finbox&request_uri=" + url.QueryEscape(requestURI)
+	return "https://idp.example.com/authorize?client_id=gateway-gw1&request_uri=" + url.QueryEscape(requestURI)
 }
 
 func (s *stubOIDC) ExchangeCode(_ context.Context, in pocketid.ExchangeCodeInput) (*pocketid.TokenResponse, *pocketid.IntrospectionResult, error) {
@@ -58,8 +58,8 @@ func (s *stubOIDC) ExchangeCode(_ context.Context, in pocketid.ExchangeCodeInput
 		ExpiresIn:    43200,
 	}, &pocketid.IntrospectionResult{
 		Active:    true,
-		ClientID:  "gateway-finbox",
-		Audiences: []string{"https://gateway.hall-andersen.dk"},
+		ClientID:  "gateway-gw1",
+		Audiences: []string{"https://gateway.example.internal"},
 		Sub:       "approver-1",
 		Scopes:    in.ExpectedScopes,
 		ExpiresAt: time.Now().Add(12 * time.Hour),
@@ -92,7 +92,7 @@ func (u *stubUIAuth) LoginAuthorizeURL(redirectURI, state, nonce, codeChallenge 
 	u.lastChallenge = codeChallenge
 	u.lastRedirect = redirectURI
 	u.mu.Unlock()
-	return "https://auth.hall-andersen.dk/authorize?client_id=gateway-finbox-ui&scope=openid&state=" + url.QueryEscape(state)
+	return "https://idp.example.com/authorize?client_id=gateway-gw1-ui&scope=openid&state=" + url.QueryEscape(state)
 }
 
 func (u *stubUIAuth) ExchangeAndVerifyUser(_ context.Context, code, redirectURI, codeVerifier, expectedNonce string) (pocketid.UIUser, error) {
@@ -219,18 +219,18 @@ func signIn(t *testing.T, client *http.Client, baseURL string, auth *stubUIAuth)
 
 func testStatusConfig() *config.Config {
 	return &config.Config{
-		Instance: "finbox",
+		Instance: "gw1",
 		StatusPage: config.StatusPageConfig{
 			Addr:       "127.0.0.1:8444",
 			Cert:       "/tmp/status.crt",
 			Key:        "/tmp/status.key",
-			BaseURL:    "https://finbox.tailnet.ts.net",
-			UIClientID: "gateway-finbox-ui",
+			BaseURL:    "https://ui.example.internal",
+			UIClientID: "gateway-gw1-ui",
 		},
 		PocketID: config.PocketIDConfig{
-			Issuer:       "https://auth.hall-andersen.dk",
-			API:          "https://gateway.hall-andersen.dk",
-			ClientID:     "gateway-finbox",
+			Issuer:       "https://idp.example.com",
+			API:          "https://gateway.example.internal",
+			ClientID:     "gateway-gw1",
 			ClientSecret: "do-not-leak-client-secret",
 			ApproverSub:  "approver-1",
 		},
@@ -251,8 +251,8 @@ func testStatusConfig() *config.Config {
 			},
 		},
 		Boxes: map[string]config.BoxConfig{
-			"buildbox": {
-				Host:     "buildbox.tailnet:22",
+			"box1": {
+				Host:     "box1.example.internal:22",
 				HostKey:  "ssh-ed25519 AAAA",
 				Accounts: map[string]config.BoxAccountConfig{"agent": {Key: "do-not-leak-box-key"}},
 			},
@@ -274,8 +274,8 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 
 	res, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
 		Pairs: []credservice.PairInput{
-			{Permission: "github:write", Target: "rot256/infra@agent/abc/work"},
-			{Permission: "github:read", Target: "rot256/secrets-notes"},
+			{Permission: "github:write", Target: "acme/infra@agent/abc/work"},
+			{Permission: "github:read", Target: "acme/private-notes"},
 			{Permission: "token:use", Target: "https://api.openai.com"},
 		},
 	})
@@ -283,7 +283,7 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 		t.Fatalf("RequestAccess: %v", err)
 	}
 
-	ts := httptest.NewServer(NewHandler(svc, uiAuth, log, "finbox"))
+	ts := httptest.NewServer(NewHandler(svc, uiAuth, log, "gw1"))
 	defer ts.Close()
 	client := &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -365,7 +365,7 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 	if strings.Contains(apHTML, "style=") || strings.Contains(apHTML, "<script") {
 		t.Errorf("approve page must not contain inline styles or scripts")
 	}
-	for _, want := range []string{"<h1>Approval</h1>", "rot256/infra", "agent/abc/work", "private", "api.openai.com", ">Approve</button>", ">Decline</button>"} {
+	for _, want := range []string{"<h1>Approval</h1>", "acme/infra", "agent/abc/work", "private", "api.openai.com", ">Approve</button>", ">Decline</button>"} {
 		if !strings.Contains(apHTML, want) {
 			t.Errorf("approve page missing %q", want)
 		}
@@ -377,7 +377,7 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 		t.Fatalf("continue with bad Origin = %d, want 403", resp.StatusCode)
 	}
 	resp, _ = doPost("/approve/"+res.RequestID+"/continue", url.Values{"csrf_token": {apCSRF}}, ts.URL)
-	if resp.StatusCode != http.StatusSeeOther || !strings.HasPrefix(resp.Header.Get("Location"), "https://auth.hall-andersen.dk/authorize?") {
+	if resp.StatusCode != http.StatusSeeOther || !strings.HasPrefix(resp.Header.Get("Location"), "https://idp.example.com/authorize?") {
 		t.Fatalf("continue failed: status=%d loc=%q", resp.StatusCode, resp.Header.Get("Location"))
 	}
 
@@ -476,7 +476,7 @@ func (m *mockLockableService) StatusSnapshot(_ context.Context) (*credservice.St
 	if m.locked {
 		return nil, credservice.ErrLocked
 	}
-	return &credservice.StatusSnapshot{Instance: "finbox", GeneratedAt: time.Now().UTC()}, nil
+	return &credservice.StatusSnapshot{Instance: "gw1", GeneratedAt: time.Now().UTC()}, nil
 }
 func (m *mockLockableService) Capabilities(context.Context, string) (*credservice.CapabilitiesResult, error) {
 	return nil, credservice.ErrLocked
@@ -529,7 +529,7 @@ func TestUnlockPage_RequiresUILoginAndUnlocksWithAgeKey(t *testing.T) {
 		},
 	}
 	uiAuth := &stubUIAuth{}
-	ts := httptest.NewServer(NewHandler(svc, uiAuth, auditlog.New(&bytes.Buffer{}, 20), "finbox"))
+	ts := httptest.NewServer(NewHandler(svc, uiAuth, auditlog.New(&bytes.Buffer{}, 20), "gw1"))
 	defer ts.Close()
 	client := &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -646,7 +646,7 @@ func TestCSRFBindingCallbackWithoutCookieAndAuthFailures(t *testing.T) {
 	}
 	defer svc.Close()
 
-	ts := httptest.NewServer(NewHandler(svc, uiAuth, log, "finbox"))
+	ts := httptest.NewServer(NewHandler(svc, uiAuth, log, "gw1"))
 	defer ts.Close()
 	client := &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -722,7 +722,7 @@ func TestCSRFBindingCallbackWithoutCookieAndAuthFailures(t *testing.T) {
 		t.Fatalf("GET /callback bogus state = %d, want 400", respBadCB.StatusCode)
 	}
 	accReq, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
-		Pairs: []credservice.PairInput{{Permission: "github:read", Target: "rot256/infra"}},
+		Pairs: []credservice.PairInput{{Permission: "github:read", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -857,7 +857,7 @@ func TestApproverRoleRestrictionsAndDisallowedRows(t *testing.T) {
 	}
 	defer svc.Close()
 
-	ts := httptest.NewServer(NewHandler(svc, uiAuth, log, "finbox"))
+	ts := httptest.NewServer(NewHandler(svc, uiAuth, log, "gw1"))
 	defer ts.Close()
 	client := &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -886,11 +886,11 @@ func TestApproverRoleRestrictionsAndDisallowedRows(t *testing.T) {
 		}
 	}
 
-	// 2. Mixed request: reviewer-2 can approve github:read, NOT ssh:buildbox:agent.
+	// 2. Mixed request: reviewer-2 can approve github:read, NOT ssh:box1:agent.
 	mixedReq, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
 		Pairs: []credservice.PairInput{
-			{Permission: "github:read", Target: "rot256/infra"},
-			{Permission: "ssh:buildbox:agent", Target: "buildbox"},
+			{Permission: "github:read", Target: "acme/infra"},
+			{Permission: "ssh:box1:agent", Target: "box1"},
 		},
 	})
 	if err != nil {
@@ -964,7 +964,7 @@ func TestApproverRoleRestrictionsAndDisallowedRows(t *testing.T) {
 	// 3. Allowed-only request renders enabled Approve button and starts PAR.
 	okReq, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
 		SessionKey: mixedReq.SessionKey,
-		Pairs:      []credservice.PairInput{{Permission: "github:read", Target: "rot256/infra"}},
+		Pairs:      []credservice.PairInput{{Permission: "github:read", Target: "acme/infra"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -999,7 +999,7 @@ func TestUnlockEmptyPassphrase_InvalidCallbackNoSnapshot_LogHidesPending(t *test
 		plan:           &config.UnlockPlan{AcceptsPassphrase: true},
 	}
 	uiAuth := &stubUIAuth{}
-	tsMock := httptest.NewServer(NewHandler(mockSvc, uiAuth, auditlog.New(&bytes.Buffer{}, 20), "finbox"))
+	tsMock := httptest.NewServer(NewHandler(mockSvc, uiAuth, auditlog.New(&bytes.Buffer{}, 20), "gw1"))
 	defer tsMock.Close()
 	client := &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -1053,7 +1053,7 @@ func TestUnlockEmptyPassphrase_InvalidCallbackNoSnapshot_LogHidesPending(t *test
 
 	pendReq, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
 		Pairs: []credservice.PairInput{
-			{Permission: "github:read", Target: "rot256/secret-pending-repo"},
+			{Permission: "github:read", Target: "acme/secret-pending-repo"},
 		},
 	})
 	if err != nil {
@@ -1066,7 +1066,7 @@ func TestUnlockEmptyPassphrase_InvalidCallbackNoSnapshot_LogHidesPending(t *test
 	}
 
 	uiAuth2 := &stubUIAuth{}
-	tsLive := httptest.NewServer(NewHandler(svc, uiAuth2, log, "finbox"))
+	tsLive := httptest.NewServer(NewHandler(svc, uiAuth2, log, "gw1"))
 	defer tsLive.Close()
 	ownerCookie := signIn(t, client, tsLive.URL, uiAuth2)
 
@@ -1079,7 +1079,7 @@ func TestUnlockEmptyPassphrase_InvalidCallbackNoSnapshot_LogHidesPending(t *test
 	if respLog.StatusCode != http.StatusOK {
 		t.Fatalf("GET /log = %d, want 200", respLog.StatusCode)
 	}
-	for _, forbidden := range []string{"request_created", pendReq.RequestID, pendReq.RequestID[:12], "rot256/secret-pending-repo"} {
+	for _, forbidden := range []string{"request_created", pendReq.RequestID, pendReq.RequestID[:12], "acme/secret-pending-repo"} {
 		if strings.Contains(logHTML, forbidden) {
 			t.Errorf("browser /log leaked pending request detail %q:\n%s", forbidden, logHTML)
 		}
