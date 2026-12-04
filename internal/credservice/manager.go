@@ -379,6 +379,22 @@ func (m *Manager) BoxCredentials(box, account string) (*BoxCredentials, error) {
 	return c.BoxCredentials(box, account)
 }
 
+func (m *Manager) SigningPublicKey() string {
+	c, err := m.getCore()
+	if err != nil {
+		return ""
+	}
+	return c.SigningPublicKey()
+}
+
+func (m *Manager) SignCommit(ctx context.Context, sessionID string, payload []byte) (*SignCommitResult, error) {
+	c, err := m.getCore()
+	if err != nil {
+		return nil, err
+	}
+	return c.SignCommit(ctx, sessionID, payload)
+}
+
 func (m *Manager) ApprovePageView(ctx context.Context, requestID string) (*ApprovePageView, error) {
 	c, err := m.getCore()
 	if err != nil {

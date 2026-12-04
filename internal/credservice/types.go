@@ -47,6 +47,10 @@ var (
 	ErrInvalidToken = errors.New("invalid token")
 	// ErrDestinationMismatch indicates a secret token was presented for a destination other than its approved origin (§6a).
 	ErrDestinationMismatch = errors.New("destination mismatch")
+	// ErrSigningNotConfigured indicates the gateway has no SSH commit-signing key configured.
+	ErrSigningNotConfigured = errors.New("commit signing is not configured")
+	// ErrPayloadTooLarge indicates a commit-signing payload exceeded MaxSignPayloadBytes.
+	ErrPayloadTooLarge = errors.New("signing payload exceeds maximum size")
 )
 
 // Service is the credential-service boundary owned by this package (§2).
@@ -75,11 +79,13 @@ type Service interface {
 	// Authorize checks whether the session holds a live grant covering pair.
 	Authorize(ctx context.Context, sessionKey string, pair grants.Pair) (*AuthorizationResult, error)
 
-	// Direct SSH session certificates, session liveness, and bastion credentials (§3a, §8).
+	// Direct SSH session certificates, session liveness, bastion credentials, and commit signing (§3a, §7, §8).
 	IssueSSHCertificate(ctx context.Context, sessionKey, publicKey string) (*SSHCertificateResult, error)
 	SessionLive(sessionID string) (done <-chan struct{}, ok bool)
 	AuthorizeSession(ctx context.Context, sessionID string, pair grants.Pair) (*AuthorizationResult, error)
 	BoxCredentials(box, account string) (*BoxCredentials, error)
+	SigningPublicKey() string
+	SignCommit(ctx context.Context, sessionID string, payload []byte) (*SignCommitResult, error)
 
 	// Approver operations served on the UI listener (§5.2, §5.6, §5.7, §10b).
 	ApprovePageView(ctx context.Context, requestID string) (*ApprovePageView, error)
@@ -137,14 +143,15 @@ type LifetimesCapability struct {
 
 // CapabilitiesResult is the inventory returned by the MCP capabilities() tool (§5.1a).
 type CapabilitiesResult struct {
-	Permissions  []PermissionCapability `json:"permissions"`
-	GitHubScope  string                 `json:"github_scope"`
-	RepoPolicies []RepoPolicyCapability `json:"repo_policies"`
-	Boxes        []BoxCapability        `json:"boxes"`
-	Secrets      []SecretCapability     `json:"secrets"`
-	Lifetimes    LifetimesCapability    `json:"lifetimes"`
-	BranchPrefix string                 `json:"branch_prefix,omitempty"`
-	LiveGrants   []GrantView            `json:"live_grants,omitempty"`
+	Permissions      []PermissionCapability `json:"permissions"`
+	GitHubScope      string                 `json:"github_scope"`
+	RepoPolicies     []RepoPolicyCapability `json:"repo_policies"`
+	Boxes            []BoxCapability        `json:"boxes"`
+	Secrets          []SecretCapability     `json:"secrets"`
+	SigningPublicKey string                 `json:"signing_public_key,omitempty"`
+	Lifetimes        LifetimesCapability    `json:"lifetimes"`
+	BranchPrefix     string                 `json:"branch_prefix,omitempty"`
+	LiveGrants       []GrantView            `json:"live_grants,omitempty"`
 }
 
 // PairInput is an unparsed (permission, target) pair submitted by an agent.
@@ -286,6 +293,14 @@ type BoxCredentials struct {
 	Addr       string
 	HostKey    string
 	PrivateKey string
+}
+
+// SignCommitResult holds an armored SSHSIG signature and non-secret audit metadata (§7).
+type SignCommitResult struct {
+	Signature     string
+	GrantID       string
+	PayloadBytes  int
+	PayloadSHA256 string
 }
 
 // StatusSnapshot is the non-secret read-only view displayed on the owner status page (§10b).

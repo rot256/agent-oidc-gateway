@@ -956,3 +956,57 @@ func TestSSHConfigAndBoxPortValidation(t *testing.T) {
 		t.Fatalf("expected missing ssh.ca_key error, got %v", err)
 	}
 }
+
+func TestSigningConfigOptionalAndEd25519Validated(t *testing.T) {
+	ghKey, _ := testSSHPrivateKeyPEM(t)
+	signKey, _ := testSSHPrivateKeyPEM(t)
+	base := string(sampleConfigYAML(t, ghKey, signKey))
+
+	// Removing the signing block entirely must succeed and omit signing_key summary.
+	start := strings.Index(base, "signing:\n")
+	end := strings.Index(base, "boxes:\n")
+	if start < 0 || end < 0 || end <= start {
+		t.Fatalf("unexpected sampleConfigYAML layout")
+	}
+	noSigning := base[:start] + base[end:]
+	cfg, err := ParseStrict([]byte(noSigning))
+	if err != nil {
+		t.Fatalf("ParseStrict without signing block failed: %v", err)
+	}
+	if cfg.Signing.Key != "" {
+		t.Fatalf("expected empty signing.key, got non-empty")
+	}
+	for _, s := range cfg.CredentialSummaries() {
+		if s.Name == "signing_key" {
+			t.Fatalf("unexpected signing_key summary when signing is not configured")
+		}
+	}
+
+	// Malformed signing.key must be rejected without echoing key bytes.
+	badKey := noSigning + "\nsigning:\n  key: not-a-private-key-secret-value\n"
+	if _, err := ParseStrict([]byte(badKey)); err == nil || strings.Contains(err.Error(), "secret-value") {
+		t.Fatalf("expected invalid signing.key error without echoing value, got: %v", err)
+	}
+
+	// Non-Ed25519 signing.key must be rejected.
+	ecdsaPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecdsaBlock, err := ssh.MarshalPrivateKey(ecdsaPriv, "ecdsa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecdsaPEM := string(pem.EncodeToMemory(ecdsaBlock))
+	indent := func(s string) string {
+		lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+		for i := range lines {
+			lines[i] = "    " + lines[i]
+		}
+		return strings.Join(lines, "\n")
+	}
+	ecdsaSigning := noSigning + "\nsigning:\n  key: |\n" + indent(ecdsaPEM) + "\n"
+	if _, err := ParseStrict([]byte(ecdsaSigning)); err == nil || !strings.Contains(err.Error(), "Ed25519") {
+		t.Fatalf("expected Ed25519 signing.key error, got: %v", err)
+	}
+}

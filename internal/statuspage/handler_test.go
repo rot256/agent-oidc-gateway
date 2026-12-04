@@ -471,6 +471,12 @@ func (m *mockLockableService) AuthorizeSession(context.Context, string, grants.P
 func (m *mockLockableService) BoxCredentials(string, string) (*credservice.BoxCredentials, error) {
 	return nil, credservice.ErrLocked
 }
+func (m *mockLockableService) SigningPublicKey() string {
+	return ""
+}
+func (m *mockLockableService) SignCommit(context.Context, string, []byte) (*credservice.SignCommitResult, error) {
+	return nil, credservice.ErrLocked
+}
 func (m *mockLockableService) ApprovePageView(context.Context, string) (*credservice.ApprovePageView, error) {
 	return nil, credservice.ErrLocked
 }

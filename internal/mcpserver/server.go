@@ -46,14 +46,15 @@ type LiveGrantOutput struct {
 
 // CapabilitiesOutput is the structured inventory returned by capabilities() (§5.1a).
 type CapabilitiesOutput struct {
-	Permissions  []credservice.PermissionCapability `json:"permissions"`
-	GitHubScope  string                             `json:"github_scope"`
-	RepoPolicies []credservice.RepoPolicyCapability `json:"repo_policies"`
-	Boxes        []credservice.BoxCapability        `json:"boxes"`
-	Secrets      []credservice.SecretCapability     `json:"secrets"`
-	Lifetimes    credservice.LifetimesCapability    `json:"lifetimes"`
-	BranchPrefix string                             `json:"branch_prefix,omitempty"`
-	LiveGrants   []LiveGrantOutput                  `json:"live_grants,omitempty"`
+	Permissions      []credservice.PermissionCapability `json:"permissions"`
+	GitHubScope      string                             `json:"github_scope"`
+	RepoPolicies     []credservice.RepoPolicyCapability `json:"repo_policies"`
+	Boxes            []credservice.BoxCapability        `json:"boxes"`
+	Secrets          []credservice.SecretCapability     `json:"secrets"`
+	SigningPublicKey string                             `json:"signing_public_key,omitempty"`
+	Lifetimes        credservice.LifetimesCapability    `json:"lifetimes"`
+	BranchPrefix     string                             `json:"branch_prefix,omitempty"`
+	LiveGrants       []LiveGrantOutput                  `json:"live_grants,omitempty"`
 }
 
 // PairArg is one (permission, target) pair passed to request_access.
@@ -247,14 +248,15 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 			live = append(live, item)
 		}
 		out := CapabilitiesOutput{
-			Permissions:  res.Permissions,
-			GitHubScope:  res.GitHubScope,
-			RepoPolicies: res.RepoPolicies,
-			Boxes:        res.Boxes,
-			Secrets:      res.Secrets,
-			Lifetimes:    res.Lifetimes,
-			BranchPrefix: res.BranchPrefix,
-			LiveGrants:   live,
+			Permissions:      res.Permissions,
+			GitHubScope:      res.GitHubScope,
+			RepoPolicies:     res.RepoPolicies,
+			Boxes:            res.Boxes,
+			Secrets:          res.Secrets,
+			SigningPublicKey: res.SigningPublicKey,
+			Lifetimes:        res.Lifetimes,
+			BranchPrefix:     res.BranchPrefix,
+			LiveGrants:       live,
 		}
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{
@@ -604,6 +606,9 @@ func renderCapabilities(out CapabilitiesOutput) string {
 			}
 			fmt.Fprintf(&b, "  - %s -> %s (profile: %s)\n", sec.Name, strings.Join(sec.Destinations, ", "), prof)
 		}
+	}
+	if out.SigningPublicKey != "" {
+		fmt.Fprintf(&b, "\nCommit signing public key:\n  %s\n", out.SigningPublicKey)
 	}
 	fmt.Fprintf(&b, "\nLifetimes: default %s, refresh window %s, longer: %s\n",
 		out.Lifetimes.Default,

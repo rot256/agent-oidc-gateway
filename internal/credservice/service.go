@@ -43,6 +43,8 @@ type memoryCore struct {
 	sweeperInterval time.Duration
 	terminalGrace   time.Duration
 	sshCASigner     ssh.Signer
+	signingSigner   ssh.Signer
+	signingPubKey   string
 
 	baseCtx    context.Context
 	cancelBase context.CancelFunc
@@ -175,6 +177,16 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.T
 			sshCASigner = signer
 		}
 	}
+	var (
+		signingSigner ssh.Signer
+		signingPubKey string
+	)
+	if strings.TrimSpace(cfg.Signing.Key) != "" {
+		if signer, err := ssh.ParsePrivateKey([]byte(cfg.Signing.Key)); err == nil && signer.PublicKey().Type() == ssh.KeyAlgoED25519 {
+			signingSigner = signer
+			signingPubKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey())))
+		}
+	}
 	c := &memoryCore{
 		cfg:             cfg,
 		catalog:         buildCatalog(cfg),
@@ -183,6 +195,8 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.T
 		sweeperInterval: sweeperInterval,
 		terminalGrace:   terminalGrace,
 		sshCASigner:     sshCASigner,
+		signingSigner:   signingSigner,
+		signingPubKey:   signingPubKey,
 		baseCtx:         baseCtx,
 		cancelBase:      cancel,
 		sessionsByHash:  make(map[[32]byte]*sessionState),
@@ -873,11 +887,12 @@ func (c *memoryCore) Capabilities(_ context.Context, sessionKey string) (*Capabi
 	})
 
 	res := &CapabilitiesResult{
-		Permissions:  perms,
-		GitHubScope:  "any repository the owner can reach",
-		RepoPolicies: repoPolicies,
-		Boxes:        boxes,
-		Secrets:      secrets,
+		Permissions:      perms,
+		GitHubScope:      "any repository the owner can reach",
+		RepoPolicies:     repoPolicies,
+		Boxes:            boxes,
+		Secrets:          secrets,
+		SigningPublicKey: c.signingPubKey,
 		Lifetimes: LifetimesCapability{
 			Default:         c.cfg.Lifetimes.Access.Std().String(),
 			RefreshWindow:   c.cfg.Lifetimes.RefreshWindow.Std().String(),
@@ -1845,6 +1860,49 @@ func (c *memoryCore) AuthorizeToken(_ context.Context, rawToken, requestedDest s
 	meta.Inject = sec.Inject
 	meta.UpstreamCA = sec.CAForDestination(rec.destination)
 	return meta, nil
+}
+
+func (c *memoryCore) SigningPublicKey() string {
+	return c.signingPubKey
+}
+
+func (c *memoryCore) SignCommit(ctx context.Context, sessionID string, payload []byte) (*SignCommitResult, error) {
+	if c.signingSigner == nil {
+		return nil, ErrSigningNotConfigured
+	}
+	if len(payload) > MaxSignPayloadBytes {
+		return nil, ErrPayloadTooLarge
+	}
+
+	authRes, err := c.AuthorizeSession(ctx, sessionID, grants.Pair{
+		Permission: grants.PermSignCommit,
+		Target:     grants.Target{Kind: grants.TargetNone},
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	sig, err := SignSSHSIG(c.signingSigner, sshSigNamespaceGit, payload)
+	if err != nil {
+		return nil, err
+	}
+
+	sum := sha256.Sum256(payload)
+	payloadSHA256 := hex.EncodeToString(sum[:])
+
+	c.log.Info("commit_signed",
+		"session", authRes.SessionID,
+		"grant", authRes.GrantID,
+		"payload_bytes", len(payload),
+		"payload_sha256", payloadSHA256,
+	)
+
+	return &SignCommitResult{
+		Signature:     sig,
+		GrantID:       authRes.GrantID,
+		PayloadBytes:  len(payload),
+		PayloadSHA256: payloadSHA256,
+	}, nil
 }
 
 func (c *memoryCore) RevokeGrant(_ context.Context, sessionID, grantID, actorUsername string, actorGroups []string) error {

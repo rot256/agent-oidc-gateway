@@ -34,7 +34,7 @@ type Config struct {
 	Access           map[string]*AccessEntry     `yaml:"access,omitempty"`
 	Lifetimes        LifetimesConfig             `yaml:"lifetimes"`
 	GitHub           GitHubConfig                `yaml:"github"`
-	Signing          SigningConfig               `yaml:"signing"`
+	Signing          SigningConfig               `yaml:"signing,omitempty"`
 	Boxes            map[string]BoxConfig        `yaml:"boxes"`
 	Secrets          map[string]SecretConfig     `yaml:"secrets"`
 	Limits           LimitsConfig                `yaml:"limits"`
@@ -605,8 +605,14 @@ func (c *Config) Validate() error {
 		c.GitHub.Repos = normalizedRepos
 	}
 
-	if strings.TrimSpace(c.Signing.Key) == "" {
-		return errors.New("config: signing.key is required")
+	if strings.TrimSpace(c.Signing.Key) != "" {
+		signSigner, err := ssh.ParsePrivateKey([]byte(c.Signing.Key))
+		if err != nil {
+			return errors.New("config: signing.key is not a valid SSH private key")
+		}
+		if signSigner.PublicKey().Type() != ssh.KeyAlgoED25519 {
+			return fmt.Errorf("config: signing.key must be an Ed25519 key (got %s)", signSigner.PublicKey().Type())
+		}
 	}
 
 	for boxName, box := range c.Boxes {
@@ -907,13 +913,15 @@ func (c *Config) CredentialSummaries() []CredentialSummary {
 			LoadedAt:    c.LoadedAt,
 			Fingerprint: sshKeyFingerprint(c.GitHub.SSHKey),
 		},
-		CredentialSummary{
+	)
+	if strings.TrimSpace(c.Signing.Key) != "" {
+		out = append(out, CredentialSummary{
 			Name:        "signing_key",
 			Type:        "ssh-signing-key",
 			LoadedAt:    c.LoadedAt,
 			Fingerprint: sshKeyFingerprint(c.Signing.Key),
-		},
-	)
+		})
+	}
 	if strings.TrimSpace(c.SSH.HostKey) != "" {
 		out = append(out, CredentialSummary{
 			Name:        "ssh_host_key",
