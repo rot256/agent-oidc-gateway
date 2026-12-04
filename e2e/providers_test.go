@@ -121,11 +121,22 @@ func provisionPocketID(t *testing.T, pki *e2ePKI, backendHTTP, proxyAddr, apiKey
 			t.Fatalf("parse one-time token for %s: %v body=%s", username, err, string(tokBody))
 		}
 
-		// Sign in via one-time link -> lands on /settings/account.
-		if err := chromedp.Do(ctx, chromedp.Navigate(issuerURL+"/lc/"+tokResp.Token)); err != nil {
-			t.Fatalf("navigate /lc for %s: %v", username, err)
+		// Navigate to Pocket ID origin and exchange the one-time token for a session cookie.
+		if err := chromedp.Do(ctx, chromedp.Navigate(issuerURL+"/login")); err != nil {
+			t.Fatalf("navigate /login for %s: %v", username, err)
 		}
-		waitForURLContains(t, ctx, "/settings", 20*time.Second)
+		exchStatus, err := chromedp.Run(ctx, chromedp.Evaluate[int](fmt.Sprintf(`(async () => {
+			const resp = await fetch('/api/one-time-access-token/' + encodeURIComponent(%q), {
+				method: 'POST',
+				credentials: 'include'
+			});
+			return resp.status;
+		})()`, tokResp.Token), chromedp.EvalAwaitPromise))
+		if err != nil || exchStatus != http.StatusOK {
+			t.Fatalf("exchange one-time access token for %s: status=%d err=%v", username, exchStatus, err)
+		}
+
+		// Open /settings/account and register a real WebAuthn passkey via the virtual authenticator.
 		if err := chromedp.Do(ctx, chromedp.Navigate(issuerURL+"/settings/account")); err != nil {
 			t.Fatalf("navigate /settings/account for %s: %v", username, err)
 		}
@@ -135,8 +146,13 @@ func provisionPocketID(t *testing.T, pki *e2ePKI, backendHTTP, proxyAddr, apiKey
 		credDeadline := time.Now().Add(15 * time.Second)
 		enrolled := false
 		for time.Now().Before(credDeadline) {
-			cst, cdata := httpJSON(t, hc, http.MethodGet, issuerURL+"/api/users/"+userID+"/webauthn-credentials", apiHeaders, nil)
-			if cst == http.StatusOK && strings.Contains(string(cdata), `"id"`) {
+			count, cerr := chromedp.Run(ctx, chromedp.Evaluate[int](`(async () => {
+				const resp = await fetch('/api/webauthn/credentials', { credentials: 'include' });
+				if (!resp.ok) return -1;
+				const data = await resp.json();
+				return Array.isArray(data) ? data.length : 0;
+			})()`, chromedp.EvalAwaitPromise))
+			if cerr == nil && count > 0 {
 				enrolled = true
 				break
 			}
