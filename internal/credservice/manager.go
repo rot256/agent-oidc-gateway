@@ -55,6 +55,23 @@ func WithTerminalGrace(d time.Duration) ManagerOption {
 	return func(o *managerOpts) { o.terminalGrace = d }
 }
 
+func defaultAllowApprover(cfg *config.Config) func(sub string, groups []string) bool {
+	hasGroupPolicy := cfg.HasGroupApprovalPolicy()
+	return func(sub string, groups []string) bool {
+		if sub == "" {
+			return false
+		}
+		if cfg.IsOwner(sub) || cfg.IsConfiguredApprover(sub, groups) {
+			return true
+		}
+		// Pocket ID v2.19.3 omits groups from introspection; when group-based
+		// approval policies exist, group membership is verified from the UI
+		// login ID token in CompleteApproval (with sub == flow.actorSub) and
+		// Authorize checks info.Sub == grant.approvedBy.
+		return hasGroupPolicy
+	}
+}
+
 func defaultOIDCFactory(cfg *config.Config) (OIDCClient, error) {
 	return pocketid.NewClient(pocketid.Config{
 		Issuer:        cfg.PocketID.Issuer,
@@ -62,7 +79,7 @@ func defaultOIDCFactory(cfg *config.Config) (OIDCClient, error) {
 		ClientID:      cfg.PocketID.ClientID,
 		ClientSecret:  cfg.PocketID.ClientSecret,
 		ApproverSub:   cfg.PocketID.ApproverSub,
-		AllowApprover: cfg.IsConfiguredApprover,
+		AllowApprover: defaultAllowApprover(cfg),
 	})
 }
 
@@ -263,7 +280,7 @@ func (m *Manager) Unlock(_ context.Context, in config.UnlockInput) error {
 	if !m.hasUnlock {
 		return ErrAlreadyUnlocked
 	}
-	if in.Passphrase == "" && in.AgeSecretKey == "" {
+	if !in.HasPassphrase && in.Passphrase == "" && in.AgeSecretKey == "" {
 		return config.ErrPassphraseRequired
 	}
 	m.unlockMu.Lock()
@@ -353,12 +370,12 @@ func (m *Manager) StartApproval(ctx context.Context, requestID, redirectURI, act
 	return c.StartApproval(ctx, requestID, redirectURI, actorSub, actorGroups)
 }
 
-func (m *Manager) DeclineRequest(ctx context.Context, requestID, actor string) error {
+func (m *Manager) DeclineRequest(ctx context.Context, requestID, actorSub string, actorGroups []string) error {
 	c, err := m.getCore()
 	if err != nil {
 		return err
 	}
-	return c.DeclineRequest(ctx, requestID, actor)
+	return c.DeclineRequest(ctx, requestID, actorSub, actorGroups)
 }
 
 func (m *Manager) CompleteApproval(ctx context.Context, state, code, oauthErr, oauthErrDesc string) (*CompleteApprovalResult, error) {

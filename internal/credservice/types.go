@@ -38,6 +38,8 @@ var (
 	ErrNotAuthorized = errors.New("not authorized")
 	// ErrTooManyPolls indicates too many concurrent access_status long-polls are active.
 	ErrTooManyPolls = errors.New("too many concurrent access_status polls")
+	// ErrTooManyPairs indicates a single request_access call exceeded the pair limit.
+	ErrTooManyPairs = errors.New("too many pairs in request")
 	// ErrRefreshFailed indicates an upstream Pocket ID token refresh or verification failed.
 	ErrRefreshFailed = errors.New("refresh_failed")
 	// ErrUpstreamError indicates an upstream identity provider error whose raw details must not be sent to agents.
@@ -90,7 +92,7 @@ type Service interface {
 	// Owner/approver operations served on the status listener (§5.2, §6a, §10b).
 	ApprovePageView(ctx context.Context, requestID string) (*ApprovePageView, error)
 	StartApproval(ctx context.Context, requestID, redirectURI, actorSub string, actorGroups []string) (authorizeURL string, err error)
-	DeclineRequest(ctx context.Context, requestID, actor string) error
+	DeclineRequest(ctx context.Context, requestID, actorSub string, actorGroups []string) error
 	CompleteApproval(ctx context.Context, state, code, oauthErr, oauthErrDesc string) (*CompleteApprovalResult, error)
 
 	// Owner-only revocation and read-only status operations (§10b).
