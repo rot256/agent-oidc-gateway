@@ -140,6 +140,7 @@ type SecretCapability struct {
 	Description  string   `json:"description,omitempty"`
 	Profile      string   `json:"profile,omitempty"`
 	Models       []string `json:"models,omitempty"`
+	Upgrade      bool     `json:"upgrade,omitempty"`
 }
 
 // LifetimesCapability describes the instance's grant lifetime and refresh policy.
@@ -197,6 +198,7 @@ type IssuedToken struct {
 
 // TokenAuthResult holds the authorized secret configuration for one forwarded
 // tokenized-secret request (§6a). SecretValue is populated only on success.
+// Done is closed immediately when the authorizing grant or its session ends or is revoked.
 type TokenAuthResult struct {
 	SessionID   string
 	GrantID     string
@@ -205,6 +207,9 @@ type TokenAuthResult struct {
 	SecretValue string
 	Inject      config.InjectConfig
 	UpstreamCA  string
+	Upgrade     bool
+	ExpiresAt   time.Time
+	Done        <-chan struct{}
 }
 
 // RequestAccessResult holds the result returned to request_access (§5.2 step 2).

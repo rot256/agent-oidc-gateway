@@ -72,6 +72,7 @@ func TestParseStrict_SecretsPerDestinationCAAndQueryInject(t *testing.T) {
   query-api:
     value: qk-example-value
     destinations: [https://search.example.com]
+    upgrade: true
     inject:
       query: api_key
 `
@@ -84,6 +85,9 @@ func TestParseStrict_SecretsPerDestinationCAAndQueryInject(t *testing.T) {
 	if len(sec.Destinations) != 2 || sec.Destinations[0] != "https://api.example.com" || sec.Destinations[1] != "https://internal.example.internal:8443" {
 		t.Fatalf("unexpected canonical destinations: %v", sec.Destinations)
 	}
+	if sec.Upgrade {
+		t.Fatalf("example-api upgrade should default to false")
+	}
 	if got := sec.CAForDestination("https://api.example.com"); got != "" {
 		t.Fatalf("public destination should not have CA, got %q", got)
 	}
@@ -94,6 +98,9 @@ func TestParseStrict_SecretsPerDestinationCAAndQueryInject(t *testing.T) {
 	qsec := cfg.Secrets["query-api"]
 	if qsec.Inject.Query != "api_key" || qsec.Inject.Format != "{}" {
 		t.Fatalf("query inject = %+v, want query=api_key format={}", qsec.Inject)
+	}
+	if !qsec.Upgrade {
+		t.Fatalf("query-api upgrade = false, want true")
 	}
 }
 

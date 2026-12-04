@@ -890,6 +890,7 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 			Description:  sec.Description,
 			Profile:      sec.Profile,
 			Models:       models,
+			Upgrade:      sec.Upgrade,
 		})
 	}
 	slices.SortFunc(secrets, func(a, b SecretCapability) int {
@@ -1875,6 +1876,9 @@ func (c *memoryCore) AuthorizeToken(_ context.Context, rawToken, requestedDest s
 	meta.SecretValue = sec.Value
 	meta.Inject = sec.Inject
 	meta.UpstreamCA = sec.CAForDestination(rec.destination)
+	meta.Upgrade = sec.Upgrade
+	meta.ExpiresAt = g.expiresAt
+	meta.Done = g.ctx.Done()
 	return meta, nil
 }
 

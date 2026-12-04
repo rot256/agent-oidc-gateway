@@ -52,6 +52,7 @@ func tokenTestConfig() *config.Config {
 				Value:        "sk-auto-secret",
 				Destinations: []string{"https://auto.example.com"},
 				Inject:       config.InjectConfig{Query: "key", Format: "{}"},
+				Upgrade:      true,
 			},
 		},
 		LoadedAt: time.Now().UTC(),
@@ -162,6 +163,9 @@ func TestTokenLifecycle_ApproveAuthorizeExpireRevokeAndSessionEnd(t *testing.T) 
 	if authA.SecretValue != "sk-real-example-secret" || authA.SessionID != reqA.SessionID || authA.SecretName != "example-api" {
 		t.Fatalf("unexpected authA: %+v", authA)
 	}
+	if authA.Upgrade || authA.Done == nil || authA.ExpiresAt.IsZero() {
+		t.Fatalf("unexpected authA upgrade/lifecycle fields: upgrade=%v done=%v expires=%v", authA.Upgrade, authA.Done != nil, authA.ExpiresAt)
+	}
 
 	// 5. Wrong destination returns ErrDestinationMismatch with metadata and EMPTY secret value.
 	mismatch, err := mgr.AuthorizeToken(ctx, tokA.Token, "https://alt.example.com")
@@ -201,11 +205,20 @@ func TestTokenLifecycle_ApproveAuthorizeExpireRevokeAndSessionEnd(t *testing.T) 
 		t.Fatalf("auto RequestAccess expected 1 immediate token, got %+v", autoReq)
 	}
 	autoTok := autoReq.Tokens[0].Token
-	if _, err := mgr.AuthorizeToken(ctx, autoTok, "https://auto.example.com"); err != nil {
+	autoAuth, err := mgr.AuthorizeToken(ctx, autoTok, "https://auto.example.com")
+	if err != nil {
 		t.Fatalf("AuthorizeToken auto: %v", err)
+	}
+	if !autoAuth.Upgrade || autoAuth.Done == nil {
+		t.Fatalf("expected autoAuth Upgrade=true and non-nil Done, got %+v", autoAuth)
 	}
 	if err := mgr.RevokeGrant(ctx, autoReq.SessionID, autoReq.GrantID, "approver-1", nil); err != nil {
 		t.Fatalf("RevokeGrant auto: %v", err)
+	}
+	select {
+	case <-autoAuth.Done:
+	default:
+		t.Fatalf("expected autoAuth.Done to close immediately on RevokeGrant")
 	}
 	if _, err := mgr.AuthorizeToken(ctx, autoTok, "https://auto.example.com"); !errors.Is(err, ErrInvalidToken) {
 		t.Fatalf("revoked autoTok = %v, want ErrInvalidToken", err)
