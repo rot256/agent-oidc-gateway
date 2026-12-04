@@ -1,0 +1,497 @@
+package mcpserver
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/pocketid"
+)
+
+type fakeOIDC struct {
+	mu         sync.Mutex
+	lastState  string
+	refreshErr error
+}
+
+func (f *fakeOIDC) PushAuthorizationRequest(_ context.Context, in pocketid.PARInput) (*pocketid.PARResponse, error) {
+	f.mu.Lock()
+	f.lastState = in.State
+	f.mu.Unlock()
+	return &pocketid.PARResponse{
+		RequestURI: "urn:ietf:params:oauth:request_uri:mcp-par",
+		ExpiresIn:  60,
+	}, nil
+}
+
+func (f *fakeOIDC) AuthorizeURL(requestURI string) string {
+	return "https://idp.example.com/authorize?client_id=gateway-gw1&request_uri=" + url.QueryEscape(requestURI)
+}
+
+func (f *fakeOIDC) ExchangeCode(_ context.Context, in pocketid.ExchangeCodeInput) (*pocketid.TokenResponse, *pocketid.IntrospectionResult, error) {
+	return &pocketid.TokenResponse{
+		AccessToken:  "at-mcp-1",
+		RefreshToken: "rt-mcp-1",
+		TokenType:    "Bearer",
+		ExpiresIn:    43200,
+		Scope:        strings.Join(in.ExpectedScopes, " "),
+	}, &pocketid.IntrospectionResult{
+		Active:    true,
+		ClientID:  "gateway-gw1",
+		Audiences: []string{"https://gateway.example.internal"},
+		Sub:       "approver-1",
+		Scopes:    in.ExpectedScopes,
+		ExpiresAt: time.Now().Add(12 * time.Hour),
+	}, nil
+}
+
+func (f *fakeOIDC) Introspect(_ context.Context, _ string, expectedScopes []string) (*pocketid.IntrospectionResult, error) {
+	return &pocketid.IntrospectionResult{
+		Active:    true,
+		ClientID:  "gateway-gw1",
+		Audiences: []string{"https://gateway.example.internal"},
+		Sub:       "approver-1",
+		Scopes:    expectedScopes,
+		ExpiresAt: time.Now().Add(12 * time.Hour),
+	}, nil
+}
+
+func (f *fakeOIDC) RefreshTokenOnly(_ context.Context, _ string, expectedScopes []string) (*pocketid.TokenResponse, error) {
+	f.mu.Lock()
+	err := f.refreshErr
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return &pocketid.TokenResponse{
+		AccessToken:  "at-mcp-2",
+		RefreshToken: "rt-mcp-2",
+		TokenType:    "Bearer",
+		ExpiresIn:    43200,
+		Scope:        strings.Join(expectedScopes, " "),
+	}, nil
+}
+
+func (f *fakeOIDC) InvalidateToken(string) {}
+
+func sampleConfig() *config.Config {
+	return &config.Config{
+		Instance: "gw1",
+		StatusPage: config.StatusPageConfig{
+			Addr:    "127.0.0.1:8444",
+			Cert:    "/tmp/status.crt",
+			Key:     "/tmp/status.key",
+			BaseURL: "https://ui.example.internal",
+		},
+		PocketID: config.PocketIDConfig{
+			Issuer:       "https://idp.example.com",
+			API:          "https://gateway.example.internal",
+			ClientID:     "gateway-gw1",
+			ClientSecret: "secret",
+			ApproverSub:  "approver-1",
+		},
+		Lifetimes: config.LifetimesConfig{
+			Access:        config.Duration(12 * time.Hour),
+			RefreshWindow: config.Duration(24 * time.Hour),
+			SessionIdle:   config.Duration(60 * time.Minute),
+		},
+		GitHub: config.GitHubConfig{
+			Token: "secret-github-token-do-not-leak",
+			Repos: map[string]config.RepoPolicy{
+				"acme/infra": {
+					ProtectedPaths: []string{"roles/gateway/", ".sops.yaml"},
+					AllowedBases:   []string{"main"},
+				},
+			},
+		},
+		Boxes: map[string]config.BoxConfig{
+			"box1": {
+				Host:     "box1.example.internal:22",
+				HostKey:  "ssh-ed25519 AAAA",
+				Accounts: map[string]config.BoxAccountConfig{"agent": {Key: "secret-box-key-do-not-leak"}},
+			},
+		},
+		Secrets: map[string]config.SecretConfig{
+			"openai": {
+				Value:        "sk-secret-openai-do-not-leak",
+				Destinations: []string{"https://api.openai.com"},
+				Inject:       config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
+				Profile:      "inference",
+			},
+		},
+		LoadedAt: time.Now().UTC(),
+	}
+}
+
+func TestMCPStreamableHTTP_EndToEndFlow(t *testing.T) {
+	oidc := &fakeOIDC{}
+	log := auditlog.New(&bytes.Buffer{}, 50)
+	svc, err := credservice.NewUnlocked(sampleConfig(), oidc, log)
+	if err != nil {
+		t.Fatalf("NewUnlocked: %v", err)
+	}
+	defer svc.Close()
+
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", NewHTTPHandler(svc, log))
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-agent", Version: "1.0.0"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:             ts.URL + "/mcp",
+		HTTPClient:           ts.Client(),
+		DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("MCP client Connect: %v", err)
+	}
+	defer session.Close()
+
+	// 0. Call capabilities() without a session key; check inventory & no secret/UI leaks.
+	capRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "capabilities",
+		Arguments: map[string]any{},
+	})
+	if err != nil || capRes.IsError {
+		t.Fatalf("capabilities tool failed: err=%v res=%+v", err, capRes)
+	}
+	capText := capRes.Content[0].(*mcp.TextContent).Text
+	for _, want := range []string{"github:write", "acme/infra", "box1", "openai", "https://api.openai.com", "12h0m0s", "3d", "7d"} {
+		if !strings.Contains(capText, want) {
+			t.Errorf("capabilities text missing %q:\n%s", want, capText)
+		}
+	}
+	for _, forbidden := range []string{"secret-github-token-do-not-leak", "secret-box-key-do-not-leak", "sk-secret-openai-do-not-leak", "status page", "ui.example.internal"} {
+		if strings.Contains(strings.ToLower(capText), strings.ToLower(forbidden)) {
+			t.Errorf("capabilities leaked forbidden string %q:\n%s", forbidden, capText)
+		}
+	}
+
+	// 1. Call docs(topic="flow") without any session key.
+	docsRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "docs",
+		Arguments: map[string]any{"topic": "flow"},
+	})
+	if err != nil || docsRes.IsError {
+		t.Fatalf("docs tool failed: err=%v res=%+v", err, docsRes)
+	}
+	docText := docsRes.Content[0].(*mcp.TextContent).Text
+	if !strings.Contains(docText, "Request Everything Up Front") {
+		t.Errorf("unexpected docs content: %s", docText)
+	}
+
+	// 2. Read embedded docs MCP resource.
+	resRead, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: "gateway://docs/setup"})
+	if err != nil || len(resRead.Contents) != 1 || !strings.Contains(resRead.Contents[0].Text, "gw-connect") {
+		t.Fatalf("ReadResource setup failed: err=%v res=%+v", err, resRead)
+	}
+
+	// 3. Call request_access (first time creates session and returns session_key + approve_url).
+	reqRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "request_access",
+		Arguments: map[string]any{
+			"pairs": []map[string]any{
+				{"permission": "github:write", "target": "acme/infra"},
+				{"permission": "github:read", "target": "acme/infra"},
+			},
+			"lifetime": "default",
+		},
+	})
+	if err != nil || reqRes.IsError {
+		t.Fatalf("request_access failed: err=%v res=%+v", err, reqRes)
+	}
+	resultText := reqRes.Content[0].(*mcp.TextContent).Text
+	if !strings.Contains(resultText, "Ask the owner to approve this request: https://ui.example.internal/approve/") {
+		t.Errorf("missing fixed approval instruction sentence:\n%s", resultText)
+	}
+	if !strings.Contains(resultText, "gws_") {
+		t.Errorf("missing session_key on first request:\n%s", resultText)
+	}
+
+	rawStruct, err := json.Marshal(reqRes.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal structured output: %v", err)
+	}
+	var parsed RequestAccessOutput
+	if err := json.Unmarshal(rawStruct, &parsed); err != nil {
+		t.Fatalf("unmarshal structured output: %v", err)
+	}
+	if parsed.SessionKey == "" || parsed.RequestID == "" || parsed.ApproveURL == "" || parsed.Status != "pending" {
+		t.Fatalf("unexpected structured output: %+v", parsed)
+	}
+
+	// 4. Approve via PAR + callback in background and long-poll via access_status.
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		if _, err := svc.StartApproval(context.Background(), parsed.RequestID, "https://ui.example.internal/callback", "approver-1", nil); err != nil {
+			return
+		}
+		oidc.mu.Lock()
+		st := oidc.lastState
+		oidc.mu.Unlock()
+		_, _ = svc.CompleteApproval(context.Background(), st, "auth-code-1", "", "")
+	}()
+	stRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "access_status",
+		Arguments: map[string]any{
+			"session_key":  parsed.SessionKey,
+			"request":      parsed.RequestID,
+			"wait_seconds": 5,
+		},
+	})
+	if err != nil || stRes.IsError {
+		t.Fatalf("access_status failed: err=%v res=%+v", err, stRes)
+	}
+	stJSON, _ := json.Marshal(stRes.StructuredContent)
+	var stOut AccessStatusOutput
+	_ = json.Unmarshal(stJSON, &stOut)
+	if stOut.Status != "approved" {
+		t.Fatalf("access_status = %q, want approved", stOut.Status)
+	}
+
+	// 4b. Call capabilities(session_key) and verify caller's own live grants appear.
+	capWithKey, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "capabilities",
+		Arguments: map[string]any{"session_key": parsed.SessionKey},
+	})
+	if err != nil || capWithKey.IsError {
+		t.Fatalf("capabilities(session_key) failed: err=%v res=%+v", err, capWithKey)
+	}
+	capKeyJSON, _ := json.Marshal(capWithKey.StructuredContent)
+	var capOut CapabilitiesOutput
+	_ = json.Unmarshal(capKeyJSON, &capOut)
+	if len(capOut.LiveGrants) != 1 {
+		t.Fatalf("expected 1 live grant in capabilities(session_key), got %d", len(capOut.LiveGrants))
+	}
+
+	// 5. Release access succeeds.
+	relRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "release_access",
+		Arguments: map[string]any{"session_key": parsed.SessionKey},
+	})
+	if err != nil || relRes.IsError {
+		t.Fatalf("release_access failed: err=%v res=%+v", err, relRes)
+	}
+}
+
+type lockedStubService struct {
+	credservice.Service
+}
+
+func (lockedStubService) IsLocked() bool { return true }
+
+func TestMCP_ReturnsLockedErrorWhenLocked(t *testing.T) {
+	log := auditlog.New(&bytes.Buffer{}, 20)
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", NewHTTPHandler(lockedStubService{}, log))
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-agent", Version: "1.0.0"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:             ts.URL + "/mcp",
+		HTTPClient:           ts.Client(),
+		DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("MCP client Connect: %v", err)
+	}
+	defer session.Close()
+
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "request_access",
+		Arguments: map[string]any{
+			"pairs": []map[string]any{{"permission": "github:read", "target": "acme/infra"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CallTool transport error: %v", err)
+	}
+	if !res.IsError {
+		t.Fatalf("expected tool error while locked")
+	}
+	msg := res.Content[0].(*mcp.TextContent).Text
+	if msg != "locked" {
+		t.Fatalf("locked tool error = %q, want %q", msg, "locked")
+	}
+}
+
+func TestMCP_NilLoggerUpstreamErrorRedactionAndDisconnectCancel(t *testing.T) {
+	oidc := &fakeOIDC{}
+	cfg := sampleConfig()
+	cfg.Secrets["example-api"] = config.SecretConfig{
+		Value:        "example-api-secret-value",
+		Destinations: []string{"https://api.example.com"},
+		Inject:       config.InjectConfig{Header: "Authorization", Format: "Bearer {}"},
+		Approval:     &config.ApprovalPolicy{None: true},
+	}
+	svc, err := credservice.NewUnlocked(cfg, oidc, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	// NewHTTPHandler with nil logger must NOT panic.
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", NewHTTPHandler(svc, nil))
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-agent", Version: "1.0.0"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:             ts.URL + "/mcp",
+		HTTPClient:           ts.Client(),
+		DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer session.Close()
+
+	// 1. approval: none returns immediate grant with no approve_url.
+	autoRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "request_access",
+		Arguments: map[string]any{
+			"pairs": []map[string]any{{"permission": "token:use", "target": "example-api@https://api.example.com"}},
+		},
+	})
+	if err != nil || autoRes.IsError {
+		t.Fatalf("approval:none request_access failed: err=%v res=%+v", err, autoRes)
+	}
+	autoRaw, _ := json.Marshal(autoRes.StructuredContent)
+	var autoOut RequestAccessOutput
+	_ = json.Unmarshal(autoRaw, &autoOut)
+	if !autoOut.GrantedImmediately || autoOut.ApproveURL != "" || autoOut.Status != "approved" {
+		t.Fatalf("unexpected approval:none output: %+v", autoOut)
+	}
+
+	// 2. Upstream refresh error must map to fixed "refresh_failed" without leaking Pocket ID URL/body.
+	reqRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "request_access",
+		Arguments: map[string]any{
+			"session_key": autoOut.SessionKey,
+			"pairs":       []map[string]any{{"permission": "github:read", "target": "acme/infra"}},
+		},
+	})
+	if err != nil || reqRes.IsError {
+		t.Fatalf("request_access: err=%v res=%+v", err, reqRes)
+	}
+	reqRaw, _ := json.Marshal(reqRes.StructuredContent)
+	var reqOut RequestAccessOutput
+	_ = json.Unmarshal(reqRaw, &reqOut)
+
+	if _, err := svc.StartApproval(ctx, reqOut.RequestID, "https://ui.example.internal/callback", "approver-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	oidc.mu.Lock()
+	st := oidc.lastState
+	oidc.mu.Unlock()
+	if _, err := svc.CompleteApproval(ctx, st, "code-1", "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	oidc.mu.Lock()
+	oidc.refreshErr = &url.Error{Op: "Post", URL: "https://internal-pocketid.secret/api/oidc/token", Err: context.DeadlineExceeded}
+	oidc.mu.Unlock()
+	// Release auto-granted example-api grant first? Keep only Pocket ID grant by requesting refresh in new session.
+	req2, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
+		Pairs: []credservice.PairInput{{Permission: "github:read", Target: "acme/infra"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.StartApproval(ctx, req2.RequestID, "https://ui.example.internal/callback", "approver-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	oidc.mu.Lock()
+	st2 := oidc.lastState
+	oidc.mu.Unlock()
+	if _, err := svc.CompleteApproval(ctx, st2, "code-2", "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	refRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "refresh_access",
+		Arguments: map[string]any{"session_key": req2.SessionKey},
+	})
+	if err != nil {
+		t.Fatalf("refresh_access transport error: %v", err)
+	}
+	if !refRes.IsError {
+		t.Fatalf("expected refresh_access tool error")
+	}
+	refMsg := refRes.Content[0].(*mcp.TextContent).Text
+	if refMsg != "refresh_failed" {
+		t.Fatalf("refresh_access error = %q, want %q", refMsg, "refresh_failed")
+	}
+	if strings.Contains(refMsg, "internal-pocketid.secret") {
+		t.Fatalf("upstream URL leaked in MCP error: %q", refMsg)
+	}
+
+	// 3. Disconnecting HTTP client cancels long-polling access_status promptly.
+	pollReq, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
+		SessionKey: req2.SessionKey,
+		Pairs:      []credservice.PairInput{{Permission: "github:write", Target: "acme/infra"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Issue a raw JSON-RPC POST with a short cancelable HTTP request context.
+	rpcBody := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"access_status","arguments":{"session_key":"` + req2.SessionKey + `","request":"` + pollReq.RequestID + `","wait_seconds":60}}}`
+	httpCtx, cancelHTTP := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancelHTTP()
+	httpReq, err := http.NewRequestWithContext(httpCtx, http.MethodPost, ts.URL+"/mcp", strings.NewReader(rpcBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "application/json, text/event-stream")
+	httpReq.Header.Set("MCP-Protocol-Version", "2025-06-18")
+
+	start := time.Now()
+	resp, err := ts.Client().Do(httpReq)
+	if resp != nil {
+		resp.Body.Close()
+	}
+	if err == nil {
+		t.Fatalf("expected HTTP timeout/cancel error on disconnected long-poll")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("HTTP cancel took too long: %v", elapsed)
+	}
+
+	// Confirm the server released the poll slot promptly (two quick follow-up polls
+	// can't trigger ErrTooManyPolls if the disconnected handler exited cleanly).
+	time.Sleep(50 * time.Millisecond)
+	stCheck, err := svc.AccessStatus(context.Background(), credservice.AccessStatusInput{
+		SessionKey:  req2.SessionKey,
+		RequestID:   pollReq.RequestID,
+		WaitSeconds: 0,
+	})
+	if err != nil || stCheck.Status != credservice.RequestPending {
+		t.Fatalf("unexpected post-disconnect status: st=%+v err=%v", stCheck, err)
+	}
+}
