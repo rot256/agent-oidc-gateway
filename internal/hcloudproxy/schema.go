@@ -41,6 +41,7 @@ const (
 	RefTypedAssignee      RefKind = "typed_assignee"
 	RefVSwitch            RefKind = "vswitch"
 	RefManagedCertDomains RefKind = "managed_cert_domains"
+	RefStorageBoxSnapshot RefKind = "storage_box_snapshot"
 )
 
 // FieldSpec describes one allowed request-body property from the vendored OpenAPI spec.
@@ -257,6 +258,26 @@ var (
 		Fields: map[string]FieldSpec{
 			"labels": {Kind: FieldOwnershipLabels},
 			"name":   {Kind: FieldPlain},
+		},
+	}
+
+	storageBoxAccessSettingsSchema = &ObjectSchema{
+		Fields: map[string]FieldSpec{
+			"reachable_externally": {Kind: FieldPlain},
+			"samba_enabled":        {Kind: FieldPlain},
+			"ssh_enabled":          {Kind: FieldPlain},
+			"webdav_enabled":       {Kind: FieldPlain},
+			"zfs_enabled":          {Kind: FieldPlain},
+		},
+	}
+
+	storageBoxSubaccountAccessSettingsSchema = &ObjectSchema{
+		Fields: map[string]FieldSpec{
+			"reachable_externally": {Kind: FieldPlain},
+			"readonly":             {Kind: FieldPlain},
+			"samba_enabled":        {Kind: FieldPlain},
+			"ssh_enabled":          {Kind: FieldPlain},
+			"webdav_enabled":       {Kind: FieldPlain},
 		},
 	}
 )
@@ -692,8 +713,92 @@ var cloudBodySchemas = map[routeSchemaKey]*ObjectSchema{
 	},
 }
 
+// hetznerBodySchemas maps every non-GET, non-refused api.hetzner.com Storage
+// Box operation to its exact case-sensitive request-body allowlist.
+var hetznerBodySchemas = map[routeSchemaKey]*ObjectSchema{
+	{APIHetzner, http.MethodPost, "/storage_boxes"}: {
+		Fields: map[string]FieldSpec{
+			"access_settings":  {Kind: FieldPlain, Nested: storageBoxAccessSettingsSchema},
+			"labels":           {Kind: FieldOwnershipLabels},
+			"location":         {Kind: FieldPlain},
+			"name":             {Kind: FieldPlain},
+			"password":         {Kind: FieldPlain},
+			"ssh_keys":         {Kind: FieldPlain, Array: true}, // raw OpenSSH public keys, not Cloud SSH key IDs
+			"storage_box_type": {Kind: FieldPlain},
+		},
+	},
+	{APIHetzner, http.MethodDelete, "/storage_boxes/{id}"}:                         nil,
+	{APIHetzner, http.MethodPut, "/storage_boxes/{id}"}:                            nameLabelsUpdateSchema,
+	{APIHetzner, http.MethodPost, "/storage_boxes/{id}/actions/change_protection"}: deleteProtectionSchema,
+	{APIHetzner, http.MethodPost, "/storage_boxes/{id}/actions/change_type"}: {
+		Fields: map[string]FieldSpec{"storage_box_type": {Kind: FieldPlain}},
+	},
+	{APIHetzner, http.MethodPost, "/storage_boxes/{id}/actions/disable_snapshot_plan"}: nil,
+	{APIHetzner, http.MethodPost, "/storage_boxes/{id}/actions/enable_snapshot_plan"}: {
+		Fields: map[string]FieldSpec{
+			"day_of_month":  {Kind: FieldPlain, Nullable: true},
+			"day_of_week":   {Kind: FieldPlain, Nullable: true},
+			"hour":          {Kind: FieldPlain},
+			"max_snapshots": {Kind: FieldPlain},
+			"minute":        {Kind: FieldPlain},
+		},
+	},
+	{APIHetzner, http.MethodPost, "/storage_boxes/{id}/actions/reset_password"}: {
+		Fields: map[string]FieldSpec{"password": {Kind: FieldPlain}},
+	},
+	{APIHetzner, http.MethodPost, "/storage_boxes/{id}/actions/rollback_snapshot"}: {
+		Fields: map[string]FieldSpec{
+			"snapshot": {Kind: FieldRef, RefKind: RefStorageBoxSnapshot},
+		},
+	},
+	{APIHetzner, http.MethodPost, "/storage_boxes/{id}/actions/update_access_settings"}: storageBoxAccessSettingsSchema,
+	{APIHetzner, http.MethodPost, "/storage_boxes/{id}/snapshots"}: {
+		Fields: map[string]FieldSpec{
+			"description": {Kind: FieldPlain},
+			"labels":      {Kind: FieldOwnershipLabels},
+		},
+	},
+	{APIHetzner, http.MethodDelete, "/storage_boxes/{id}/snapshots/{snapshot_id}"}: nil,
+	{APIHetzner, http.MethodPut, "/storage_boxes/{id}/snapshots/{snapshot_id}"}: {
+		Fields: map[string]FieldSpec{
+			"description": {Kind: FieldPlain},
+			"labels":      {Kind: FieldOwnershipLabels},
+		},
+	},
+	{APIHetzner, http.MethodPost, "/storage_boxes/{id}/subaccounts"}: {
+		Fields: map[string]FieldSpec{
+			"access_settings": {Kind: FieldPlain, Nested: storageBoxSubaccountAccessSettingsSchema},
+			"description":     {Kind: FieldPlain},
+			"home_directory":  {Kind: FieldPlain},
+			"labels":          {Kind: FieldOwnershipLabels},
+			"name":            {Kind: FieldPlain},
+			"password":        {Kind: FieldPlain},
+		},
+	},
+	{APIHetzner, http.MethodDelete, "/storage_boxes/{id}/subaccounts/{subaccount_id}"}: nil,
+	{APIHetzner, http.MethodPut, "/storage_boxes/{id}/subaccounts/{subaccount_id}"}: {
+		Fields: map[string]FieldSpec{
+			"description": {Kind: FieldPlain},
+			"labels":      {Kind: FieldOwnershipLabels},
+			"name":        {Kind: FieldPlain},
+		},
+	},
+	{APIHetzner, http.MethodPost, "/storage_boxes/{id}/subaccounts/{subaccount_id}/actions/change_home_directory"}: {
+		Fields: map[string]FieldSpec{"home_directory": {Kind: FieldPlain}},
+	},
+	{APIHetzner, http.MethodPost, "/storage_boxes/{id}/subaccounts/{subaccount_id}/actions/reset_subaccount_password"}: {
+		Fields: map[string]FieldSpec{"password": {Kind: FieldPlain}},
+	},
+	{APIHetzner, http.MethodPost, "/storage_boxes/{id}/subaccounts/{subaccount_id}/actions/update_access_settings"}: storageBoxSubaccountAccessSettingsSchema,
+}
+
 func bodySchemaForRoute(rt Route) (*ObjectSchema, bool) {
-	sc, ok := cloudBodySchemas[routeSchemaKey{API: rt.API, Method: rt.Method, Template: rt.Template}]
+	k := routeSchemaKey{API: rt.API, Method: rt.Method, Template: rt.Template}
+	if rt.API == APIHetzner {
+		sc, ok := hetznerBodySchemas[k]
+		return sc, ok
+	}
+	sc, ok := cloudBodySchemas[k]
 	return sc, ok
 }
 
@@ -975,6 +1080,13 @@ func walkObjectSchema(schema *ObjectSchema, obj map[string]any, prefix string, c
 					return badCrossResourceBody(fmt.Errorf("field %q[%d] must be a non-empty string", fp, i))
 				}
 				col.managedCertDomains = append(col.managedCertDomains, s)
+			}
+			continue
+
+		case RefStorageBoxSnapshot:
+			s, ok := v.(string)
+			if !ok || strings.TrimSpace(s) == "" {
+				return badCrossResourceBody(fmt.Errorf("field %q must be a non-empty string", fp))
 			}
 			continue
 		}

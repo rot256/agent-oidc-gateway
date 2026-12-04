@@ -1128,8 +1128,8 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 		{Permission: "hcloud:dangerous", Description: "Run dangerous Hetzner Cloud actions (root password reset, console, rescue, ISO attach, rebuild, disk image creation, backup deletion, protection changes, Robot vSwitch binding, zone create/delete, zonefile import; credentials and snapshots created outlive the grant)", TargetFormat: "<project> or <project>[<label>=<value>]"},
 		{Permission: "hcloud:dns", Description: "Manage Hetzner Cloud DNS zones and RRSets limited to a zone or a single record name inside it", TargetFormat: "<project>/<zone> or <project>/<zone>/<record-name>"},
 		{Permission: "hetzner:storage:read", Description: "Read-only access to Storage Boxes, snapshots, subaccounts, and folders on api.hetzner.com", TargetFormat: "<project>"},
-		{Permission: "hetzner:storage:write", Description: "Read, create, modify, delete, and run non-dangerous actions on Storage Boxes, snapshots, and subaccounts (optionally limited by Storage Box label)", TargetFormat: "<project> or <project>[<label>=<value>]"},
-		{Permission: "hetzner:storage:dangerous", Description: "Run dangerous Storage Box and subaccount actions (password resets, access settings, home directory changes, snapshot rollback, protection changes)", TargetFormat: "<project> or <project>[<label>=<value>]"},
+		{Permission: "hetzner:storage:write", Description: "Read, modify, delete, and run non-dangerous actions on Storage Boxes, snapshots, and subaccounts (optionally limited by Storage Box label)", TargetFormat: "<project> or <project>[<label>=<value>]"},
+		{Permission: "hetzner:storage:dangerous", Description: "Create Storage Boxes and subaccounts or run dangerous actions (password resets, access settings, home directory changes, snapshot rollback, protection changes; file-access credentials created outlive the grant)", TargetFormat: "<project> or <project>[<label>=<value>]"},
 	}
 
 	repoPolicies := make([]RepoPolicyCapability, 0, len(c.cfg.GitHub.Repos))

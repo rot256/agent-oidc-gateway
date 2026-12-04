@@ -319,7 +319,7 @@ var HetznerRoutes = []Route{
 
 	// Storage Boxes
 	{API: APIHetzner, Method: http.MethodGet, Template: "/storage_boxes", ResourceType: "storage_box", Class: ClassRead},
-	{API: APIHetzner, Method: http.MethodPost, Template: "/storage_boxes", ResourceType: "storage_box", ResourcePath: "/storage_boxes", WrapperKey: "storage_box", Class: ClassCreate, HasLabels: true},
+	{API: APIHetzner, Method: http.MethodPost, Template: "/storage_boxes", ResourceType: "storage_box", ResourcePath: "/storage_boxes", WrapperKey: "storage_box", Class: ClassDangerous, Reason: "creates a Storage Box with persistent password, SSH keys, and access settings that outlive the gateway grant", HasLabels: true},
 	{API: APIHetzner, Method: http.MethodGet, Template: "/storage_boxes/actions", ResourceType: "storage_box_action", Class: ClassRead},
 	{API: APIHetzner, Method: http.MethodGet, Template: "/storage_boxes/actions/{id}", ResourceType: "storage_box_action", IDParams: []string{"id"}, Class: ClassRead},
 	{API: APIHetzner, Method: http.MethodGet, Template: "/storage_boxes/{id}", ResourceType: "storage_box", IDParams: []string{"id"}, Class: ClassRead},
@@ -345,7 +345,7 @@ var HetznerRoutes = []Route{
 
 	// Storage Box Subaccounts (scoped by parent Storage Box labels)
 	{API: APIHetzner, Method: http.MethodGet, Template: "/storage_boxes/{id}/subaccounts", ResourceType: "storage_box_subaccount", IDParams: []string{"id"}, Class: ClassRead},
-	{API: APIHetzner, Method: http.MethodPost, Template: "/storage_boxes/{id}/subaccounts", ResourceType: "storage_box_subaccount", ResourcePath: "/storage_boxes", WrapperKey: "storage_box", IDParams: []string{"id"}, Class: ClassCreate, HasLabels: true},
+	{API: APIHetzner, Method: http.MethodPost, Template: "/storage_boxes/{id}/subaccounts", ResourceType: "storage_box_subaccount", ResourcePath: "/storage_boxes", WrapperKey: "storage_box", IDParams: []string{"id"}, Class: ClassDangerous, Reason: "creates a Storage Box subaccount with caller-chosen password, home directory, and access settings that outlives the gateway grant", HasLabels: true},
 	{API: APIHetzner, Method: http.MethodGet, Template: "/storage_boxes/{id}/subaccounts/{subaccount_id}", ResourceType: "storage_box_subaccount", IDParams: []string{"id", "subaccount_id"}, Class: ClassRead},
 	{API: APIHetzner, Method: http.MethodPut, Template: "/storage_boxes/{id}/subaccounts/{subaccount_id}", ResourceType: "storage_box_subaccount", ResourcePath: "/storage_boxes", WrapperKey: "storage_box", IDParams: []string{"id", "subaccount_id"}, Class: ClassModify, HasLabels: true},
 	{API: APIHetzner, Method: http.MethodDelete, Template: "/storage_boxes/{id}/subaccounts/{subaccount_id}", ResourceType: "storage_box_subaccount", ResourcePath: "/storage_boxes", WrapperKey: "storage_box", IDParams: []string{"id", "subaccount_id"}, Class: ClassDelete, HasLabels: true},

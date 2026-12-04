@@ -153,14 +153,16 @@ func TestRouteMatcherRejectsTraversalAndUnknown(t *testing.T) {
 
 func TestAllCloudClassActionsExplicitlyReviewed(t *testing.T) {
 	seen := make(map[string]bool)
-	for _, rt := range CloudRoutes {
-		if rt.Class != ClassAction || rt.DNSRoute {
-			continue
-		}
-		key := rt.ResourceType + ":" + rt.Action
-		seen[key] = true
-		if !reviewedCloudActions[key] {
-			t.Errorf("ClassAction route %s %s (%s) is missing from reviewedCloudActions allowlist", rt.Method, rt.Template, key)
+	for _, list := range [][]Route{CloudRoutes, HetznerRoutes} {
+		for _, rt := range list {
+			if rt.Class != ClassAction || rt.DNSRoute {
+				continue
+			}
+			key := rt.ResourceType + ":" + rt.Action
+			seen[key] = true
+			if !reviewedCloudActions[key] {
+				t.Errorf("ClassAction route %s %s (%s) is missing from reviewedCloudActions allowlist", rt.Method, rt.Template, key)
+			}
 		}
 	}
 	for key := range reviewedCloudActions {

@@ -302,27 +302,27 @@ func evaluateDangerous(
 		return pinAndMarshal(ctx, resolver, bodyObj, col)
 	}
 
-	// Labeled dangerous grant: verify target resource (when primary ID present),
-	// enforce generic cross-resource references (e.g. rebuild image, enable_rescue ssh_keys),
-	// and apply ownership label injection on create_image.
-	if rt.ResourcePath == "" || rt.WrapperKey == "" || matched.PrimaryID == "" {
-		return nil, &policyError{
-			status:  http.StatusForbidden,
-			reason:  "label_scope_unsupported",
-			message: "operation cannot be scoped by label",
-		}
-	}
-	if _, _, pErr := resolver.fetchAndVerifyLabels(ctx, rt.ResourcePath, matched.PrimaryID, rt.WrapperKey, dangerLabels); pErr != nil {
-		return nil, pErr
-	}
-	if pErr := verifyCollectedRefs(ctx, resolver, rt, bodyObj, col, dangerLabels); pErr != nil {
-		return nil, pErr
-	}
-
+	// Labeled dangerous grant:
+	// - For dangerous creates with no primary ID (e.g. POST /storage_boxes),
+	//   enforce ownership label injection and agent_label_keys.
+	// - For dangerous actions/creates targeting an existing resource (primary ID present),
+	//   fetch and verify target/parent resource labels, verify generic refs (e.g. rebuild image),
+	//   and apply ownership label injection when creating a labeled child/snapshot.
 	bodyModified := false
-	if rt.ResourceType == "server" && rt.Action == "create_image" {
+	if matched.PrimaryID == "" {
+		if rt.Method != http.MethodPost || !rt.HasLabels {
+			return nil, &policyError{
+				status:  http.StatusForbidden,
+				reason:  "label_scope_unsupported",
+				message: "operation cannot be scoped by label",
+			}
+		}
 		if bodyObj == nil {
-			bodyObj = make(map[string]any)
+			return nil, &policyError{
+				status:  http.StatusBadRequest,
+				reason:  "missing_body",
+				message: "create operation requires a JSON body",
+			}
 		}
 		if err := applyCreateOwnershipLabel(bodyObj, dangerLabels, agentLabelKeys); err != nil {
 			return nil, &policyError{
@@ -331,7 +331,46 @@ func evaluateDangerous(
 				message: err.Error(),
 			}
 		}
+		if pErr := verifyCollectedRefs(ctx, resolver, rt, bodyObj, col, dangerLabels); pErr != nil {
+			return nil, pErr
+		}
 		bodyModified = true
+	} else {
+		if rt.ResourcePath == "" || rt.WrapperKey == "" {
+			return nil, &policyError{
+				status:  http.StatusForbidden,
+				reason:  "label_scope_unsupported",
+				message: "operation cannot be scoped by label",
+			}
+		}
+		if _, _, pErr := resolver.fetchAndVerifyLabels(ctx, rt.ResourcePath, matched.PrimaryID, rt.WrapperKey, dangerLabels); pErr != nil {
+			return nil, pErr
+		}
+		if pErr := verifyCollectedRefs(ctx, resolver, rt, bodyObj, col, dangerLabels); pErr != nil {
+			return nil, pErr
+		}
+		if (rt.ResourceType == "server" && rt.Action == "create_image") ||
+			(rt.ResourceType == "storage_box_subaccount" && rt.Method == http.MethodPost) {
+			if bodyObj == nil {
+				if rt.ResourceType == "server" {
+					bodyObj = make(map[string]any)
+				} else {
+					return nil, &policyError{
+						status:  http.StatusBadRequest,
+						reason:  "missing_body",
+						message: "create operation requires a JSON body",
+					}
+				}
+			}
+			if err := applyCreateOwnershipLabel(bodyObj, dangerLabels, agentLabelKeys); err != nil {
+				return nil, &policyError{
+					status:  http.StatusForbidden,
+					reason:  "label_conflict",
+					message: err.Error(),
+				}
+			}
+			bodyModified = true
+		}
 	}
 
 	if !hasBody && !bodyModified {
@@ -458,7 +497,7 @@ func evaluateWrite(
 				message: "resource cannot be created under a label-scoped grant",
 			}
 		}
-		// Child resource creates (e.g. POST /storage_boxes/{id}/snapshots or /subaccounts)
+		// Child resource creates (e.g. POST /storage_boxes/{id}/snapshots)
 		// must first verify the parent resource carries a granted ownership label.
 		if matched.PrimaryID != "" && rt.ResourcePath != "" && rt.WrapperKey != "" {
 			if _, _, pErr := resolver.fetchAndVerifyLabels(ctx, rt.ResourcePath, matched.PrimaryID, rt.WrapperKey, granted); pErr != nil {
@@ -725,6 +764,9 @@ var reviewedCloudActions = map[string]bool{
 	"volume:attach":                          true,
 	"volume:detach":                          true,
 	"volume:resize":                          true,
+	"storage_box:change_type":                true,
+	"storage_box:disable_snapshot_plan":      true,
+	"storage_box:enable_snapshot_plan":       true,
 }
 
 func checkActionScope(

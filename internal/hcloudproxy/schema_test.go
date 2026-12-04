@@ -18,6 +18,10 @@ func TestCloudSpecBodySchemasCompleteAndRefsTagged(t *testing.T) {
 	checkSpecBodySchemas(t, "cloud.spec.json", APICloud, CloudRoutes)
 }
 
+func TestHetznerSpecBodySchemasCompleteAndRefsTagged(t *testing.T) {
+	checkSpecBodySchemas(t, "hetzner.spec.json", APIHetzner, HetznerRoutes)
+}
+
 func checkSpecBodySchemas(t *testing.T, specFile string, api APIGroup, routes []Route) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("spec", specFile))

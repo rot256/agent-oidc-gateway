@@ -608,3 +608,53 @@ func TestSecurityReviewRegressionsDNS(t *testing.T) {
 		}
 	})
 }
+
+// TestSecurityReviewRegressionsStorageBox turns every Storage Box finding from
+// Mythos (F5b, F6, F9) and Astra (4) into strict regression tests.
+func TestSecurityReviewRegressionsStorageBox(t *testing.T) {
+	h := newTestHarness(t)
+	writeDevTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hetzner:storage:write", Target: "staging[env=dev]"})
+	writeAllTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hetzner:storage:write", Target: "staging"})
+	dangerDevTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hetzner:storage:dangerous", Target: "staging[env=dev]"})
+
+	// F5b & Astra 4: Subaccount create and Storage Box create require hetzner:storage:dangerous.
+	t.Run("F5b_and_Astra4_subaccount_and_box_create_dangerous", func(t *testing.T) {
+		subBody := `{"home_directory":"/","password":"ExamplePassword123!","access_settings":{"reachable_externally":true,"ssh_enabled":true,"readonly":false}}`
+		boxBody := `{"name":"b","location":"fsn1","storage_box_type":"bx11","password":"ExamplePassword123!"}`
+
+		h.assertDenied(t, http.MethodPost, "/hetzner/staging/v1/storage_boxes/300/subaccounts", writeDevTok, subBody, http.StatusForbidden)
+		h.assertDenied(t, http.MethodPost, "/hetzner/staging/v1/storage_boxes/300/subaccounts", writeAllTok, subBody, http.StatusForbidden)
+		h.assertDenied(t, http.MethodPost, "/hetzner/staging/v1/storage_boxes", writeDevTok, boxBody, http.StatusForbidden)
+		h.assertDenied(t, http.MethodPost, "/hetzner/staging/v1/storage_boxes", writeAllTok, boxBody, http.StatusForbidden)
+
+		// Labeled dangerous allows on dev box 300, denies on prod box 302.
+		if rec := h.do(http.MethodPost, "/hetzner/staging/v1/storage_boxes/300/subaccounts", dangerDevTok, subBody); rec.Code != http.StatusCreated {
+			t.Fatalf("labeled dangerous subaccount create on dev box = %d (%s), want 201", rec.Code, rec.Body.String())
+		}
+		h.assertDenied(t, http.MethodPost, "/hetzner/staging/v1/storage_boxes/302/subaccounts", dangerDevTok, subBody, http.StatusForbidden)
+	})
+
+	// F6 (Storage Boxes): Unknown and case-variant keys refused (top-level and nested access_settings).
+	t.Run("F6_storage_box_body_allowlist", func(t *testing.T) {
+		h.assertDenied(t, http.MethodPut, "/hetzner/staging/v1/storage_boxes/300", writeDevTok,
+			`{"Labels":{}}`, http.StatusForbidden)
+		h.assertDenied(t, http.MethodPost, "/hetzner/staging/v1/storage_boxes/300/subaccounts", dangerDevTok,
+			`{"home_directory":"/","password":"ExamplePassword123!","access_settings":{"SSH_Enabled":true}}`, http.StatusForbidden)
+		h.assertDenied(t, http.MethodPost, "/hetzner/staging/v1/storage_boxes/300/actions/enable_snapshot_plan", writeDevTok,
+			`{"max_snapshots":5,"minute":0,"hour":2,"extra":true}`, http.StatusForbidden)
+	})
+
+	// F9 (Storage Boxes): Unlabelled hetzner:storage:dangerous intersected with label-scoped write.
+	t.Run("F9_storage_dangerous_intersected_with_write", func(t *testing.T) {
+		mixedTok, _, _ := h.grantToken(
+			credservice.PairInput{Permission: "hetzner:storage:write", Target: "staging[env=dev]"},
+			credservice.PairInput{Permission: "hetzner:storage:dangerous", Target: "staging"},
+		)
+		h.assertDenied(t, http.MethodPost, "/hetzner/staging/v1/storage_boxes/302/actions/reset_password", mixedTok,
+			`{"password":"ExamplePassword123!"}`, http.StatusForbidden)
+		if rec := h.do(http.MethodPost, "/hetzner/staging/v1/storage_boxes/300/actions/reset_password", mixedTok,
+			`{"password":"ExamplePassword123!"}`); rec.Code != http.StatusCreated {
+			t.Fatalf("mixed storage grant reset_password on dev box = %d (%s), want 201", rec.Code, rec.Body.String())
+		}
+	})
+}

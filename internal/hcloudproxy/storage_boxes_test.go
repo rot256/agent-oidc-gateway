@@ -61,11 +61,20 @@ func TestStorageBoxClassesPermissionsAndLabels(t *testing.T) {
 	})
 
 	t.Run("labeled_write_ownership_and_children", func(t *testing.T) {
-		// Create storage box injects env=dev label.
+		// Creating a Storage Box creates persistent credentials and requires hetzner:storage:dangerous (F5b / Astra 4).
 		h.api.resetRequests()
-		rec := h.do(http.MethodPost, "/hetzner/staging/v1/storage_boxes", writeDevTok, `{"name":"new-box","location":"fsn1","storage_box_type":"bx11"}`)
+		if rec := h.do(http.MethodPost, "/hetzner/staging/v1/storage_boxes", writeDevTok, `{"name":"new-box","location":"fsn1","storage_box_type":"bx11"}`); rec.Code != http.StatusForbidden {
+			t.Fatalf("create storage_box under plain write = %d (%s), want 403", rec.Code, rec.Body.String())
+		}
+		if len(h.api.nonPreflightRequests()) != 0 {
+			t.Fatalf("denied storage_box create reached upstream")
+		}
+
+		// Create storage box under labeled dangerous injects env=dev label.
+		h.api.resetRequests()
+		rec := h.do(http.MethodPost, "/hetzner/staging/v1/storage_boxes", dangerDevTok, `{"name":"new-box","location":"fsn1","storage_box_type":"bx11","password":"ExamplePassword123!"}`)
 		if rec.Code != http.StatusCreated {
-			t.Fatalf("create storage_box = %d (%s), want 201", rec.Code, rec.Body.String())
+			t.Fatalf("create storage_box with dangerous = %d (%s), want 201", rec.Code, rec.Body.String())
 		}
 		writes := h.api.nonPreflightRequests()
 		if len(writes) != 1 {
@@ -95,7 +104,7 @@ func TestStorageBoxClassesPermissionsAndLabels(t *testing.T) {
 			t.Errorf("denied storage_box writes reached upstream")
 		}
 
-		// Snapshots and subaccounts inherit parent box label scope and inject label on create.
+		// Snapshots inherit parent box label scope and inject label on create.
 		h.api.resetRequests()
 		if rec := h.do(http.MethodPost, "/hetzner/staging/v1/storage_boxes/300/snapshots", writeDevTok, ""); rec.Code != http.StatusCreated {
 			t.Fatalf("create snapshot with empty body on dev box = %d (%s), want 201", rec.Code, rec.Body.String())
@@ -110,8 +119,22 @@ func TestStorageBoxClassesPermissionsAndLabels(t *testing.T) {
 			t.Errorf("expected injected env=dev on snapshot, got %v", snapBody)
 		}
 
-		if rec := h.do(http.MethodPost, "/hetzner/staging/v1/storage_boxes/300/subaccounts", writeDevTok, `{"home_directory":"app","password":"ExamplePassword123!"}`); rec.Code != http.StatusCreated {
-			t.Errorf("create subaccount on dev box = %d (%s), want 201", rec.Code, rec.Body.String())
+		// Subaccount creation requires hetzner:storage:dangerous (F5b / Astra 4) and injects env=dev.
+		if rec := h.do(http.MethodPost, "/hetzner/staging/v1/storage_boxes/300/subaccounts", writeDevTok, `{"home_directory":"app","password":"ExamplePassword123!"}`); rec.Code != http.StatusForbidden {
+			t.Errorf("create subaccount under plain write = %d (%s), want 403", rec.Code, rec.Body.String())
+		}
+		h.api.resetRequests()
+		if rec := h.do(http.MethodPost, "/hetzner/staging/v1/storage_boxes/300/subaccounts", dangerDevTok, `{"home_directory":"app","password":"ExamplePassword123!"}`); rec.Code != http.StatusCreated {
+			t.Errorf("create subaccount on dev box with dangerous = %d (%s), want 201", rec.Code, rec.Body.String())
+		}
+		writes = h.api.nonPreflightRequests()
+		if len(writes) != 1 {
+			t.Fatalf("expected 1 subaccount create, got %d", len(writes))
+		}
+		var subBody map[string]any
+		_ = json.Unmarshal([]byte(writes[0].Body), &subBody)
+		if lbls, _ := subBody["labels"].(map[string]any); lbls["env"] != "dev" {
+			t.Errorf("expected injected env=dev on subaccount, got %v", subBody)
 		}
 		if rec := h.do(http.MethodPost, "/hetzner/staging/v1/storage_boxes/300/actions/enable_snapshot_plan", writeDevTok, `{"max_snapshots":5,"minute":0,"hour":2}`); rec.Code != http.StatusCreated {
 			t.Errorf("enable_snapshot_plan on dev box = %d, want 201", rec.Code)
@@ -150,6 +173,7 @@ func TestStorageBoxClassesPermissionsAndLabels(t *testing.T) {
 			{"box_update_access_settings", "/hetzner/staging/v1/storage_boxes/300/actions/update_access_settings", "/hetzner/staging/v1/storage_boxes/302/actions/update_access_settings", `{"reachable_externally":true}`},
 			{"box_rollback_snapshot", "/hetzner/staging/v1/storage_boxes/300/actions/rollback_snapshot", "/hetzner/staging/v1/storage_boxes/302/actions/rollback_snapshot", `{"snapshot":"snap1"}`},
 			{"box_change_protection", "/hetzner/staging/v1/storage_boxes/300/actions/change_protection", "/hetzner/staging/v1/storage_boxes/302/actions/change_protection", `{"delete":false}`},
+			{"sub_create", "/hetzner/staging/v1/storage_boxes/300/subaccounts", "/hetzner/staging/v1/storage_boxes/302/subaccounts", `{"home_directory":"/","password":"ExamplePassword123!","access_settings":{"reachable_externally":true,"ssh_enabled":true,"readonly":false}}`},
 			{"sub_change_home_dir", "/hetzner/staging/v1/storage_boxes/300/subaccounts/1/actions/change_home_directory", "/hetzner/staging/v1/storage_boxes/302/subaccounts/1/actions/change_home_directory", `{"home_directory":"other"}`},
 			{"sub_reset_password", "/hetzner/staging/v1/storage_boxes/300/subaccounts/1/actions/reset_subaccount_password", "/hetzner/staging/v1/storage_boxes/302/subaccounts/1/actions/reset_subaccount_password", `{"password":"ExamplePassword123!"}`},
 			{"sub_update_access", "/hetzner/staging/v1/storage_boxes/300/subaccounts/1/actions/update_access_settings", "/hetzner/staging/v1/storage_boxes/302/subaccounts/1/actions/update_access_settings", `{"readonly":false}`},
