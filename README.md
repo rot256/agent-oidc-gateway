@@ -34,4 +34,4 @@ gateway \
   -age-key-file /run/credentials/gateway/instance.age
 ```
 
-See [docs/design.md](docs/design.md) for the full architecture, threat model, protocol flows, and configuration reference, and [docs/identity-providers.md](docs/identity-providers.md) for OIDC provider requirements.
+See [docs/deploy.md](docs/deploy.md) and [examples/gateway.yaml](examples/gateway.yaml) for deployment instructions and a full example configuration, [docs/design.md](docs/design.md) for the full architecture, threat model, protocol flows, and configuration reference, and [docs/identity-providers.md](docs/identity-providers.md) for OIDC provider requirements.

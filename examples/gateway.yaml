@@ -1,0 +1,322 @@
+# Plaintext gateway configuration before SOPS encryption (see examples/.sops.yaml).
+# Replace every REPLACE_ME_* placeholder and dummy token hash before encrypting.
+
+# Unique name for this gateway instance, shown in logs and the web UI.
+instance: main
+
+# Primary agent-facing HTTPS listener (/mcp and /fwd/https/...), TLS 1.3 + X25519MLKEM768.
+listen:
+  # Bind address (host:port) reachable only from agent hosts.
+  addr: 100.64.0.10:8443
+  # Path to the ECDSA TLS certificate PEM file (kept outside SOPS for locked startup).
+  cert: /etc/gateway/tls/gateway.crt
+  # Path to the ECDSA TLS private key PEM file (kept outside SOPS for locked startup).
+  key: /etc/gateway/tls/gateway.key
+
+# Optional direct SSH listener for git transport, box bastion, and commit signing (mlkem768x25519-sha256 only).
+ssh:
+  # Bind address (host:port) reachable from agent hosts for direct SSH.
+  addr: 100.64.0.10:2222
+  # Ed25519 SSH host private key PEM presented to connecting agents.
+  host_key: |
+    REPLACE_ME_SSH_HOST_ED25519_PRIVATE_KEY
+  # SSH CA private key PEM used to sign short-lived per-session user certificates.
+  ca_key: |
+    REPLACE_ME_SSH_CA_ED25519_PRIVATE_KEY
+
+# Owner and approver web UI HTTPS listener (TLS 1.3 + X25519MLKEM768).
+status_page:
+  # Bind address (host:port) reachable only from operator and approver devices.
+  addr: 100.64.0.10:8444
+  # Path to the ECDSA TLS certificate PEM file (reloaded on file change or SIGHUP).
+  cert: /etc/gateway/tls/ui.crt
+  # Path to the ECDSA TLS private key PEM file (kept outside SOPS for locked startup).
+  key: /etc/gateway/tls/ui.key
+  # Canonical HTTPS origin used for approval links and OIDC callbacks (defaults to https://<addr>).
+  base_url: https://ui.example.internal
+  # Optional OIDC client ID override for UI login (defaults to idp.client_id).
+  ui_client_id: gateway-main
+
+# OpenID Connect provider used to sign operators and approvers into the web UI.
+idp:
+  # OIDC issuer URL (Pocket ID-style); discovery is fetched from /.well-known/openid-configuration.
+  issuer: https://idp.example.com
+  # OIDC client ID registered with redirect URI https://<status_page.base_url>/login/callback.
+  client_id: gateway-main
+  # Optional OIDC client secret; omit for public PKCE clients (required if idp stays unencrypted).
+  # client_secret: REPLACE_ME_OIDC_CLIENT_SECRET
+  # ID-token claim containing group memberships (defaults to "groups").
+  groups_claim: groups
+  # Optional OIDC scope requested alongside "openid" to obtain groups (e.g. "groups" for Pocket ID).
+  groups_scope: groups
+  # ID-token claim matched against "user:<name>" principals (defaults to "sub").
+  username_claim: preferred_username
+  # Required to be true when username_claim is not "sub" (attests names are unique and never reassigned).
+  username_claim_unique: true
+
+# Authenticated MCP clients presenting "Authorization: Bearer gwc_..." on /mcp.
+clients:
+  claude:
+    # SHA-256 digest ("sha256:<64 lowercase hex>") of the full gwc_ bearer token.
+    token_hash: "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+  codex:
+    # Unique SHA-256 digest for a second harness; sessions stay bound to their creating client.
+    token_hash: "sha256:0000000000000000000000000000000000000000000000000000000000000002"
+
+# Unencrypted principals ("user:<name>" or "idp:<group>") allowed to open /unlock while locked.
+unlock:
+  - "user:alice"
+  - "idp:gateway-ops"
+
+# Named sets of "<permission> [target]" rules referenced by access: below.
+credential_groups:
+  # Blanket read access across all repositories.
+  github-read-all:
+    - "github:read *"
+  # Agent branch writes, PRs, comments, issues, CI reruns, and commit signing in acme/*.
+  github-agent:
+    - "github:write acme/*@agent/*"
+    - "github:pr acme/*"
+    - "github:comment acme/*"
+    - "github:issue acme/*"
+    - "github:ci-rerun acme/*"
+    - "sign:commit"
+  # Separate approval group for merging pull requests in acme/*.
+  github-merge:
+    - "github:merge acme/*"
+  # SSH bastion access (both exec and sftp) to box1 as account "agent".
+  boxes:
+    - "ssh:box1:agent"
+  # Tokenized API secret for inference calls.
+  inference:
+    - "token:use example-api"
+  # Tokenized API secret for internal Kubernetes API access.
+  automation:
+    - "token:use internal-k8s"
+  # Tokenized API secret using a custom API-key header.
+  search:
+    - "token:use search-api"
+  # Hetzner Cloud staging project (one tokenized secret per project; auto-approved below).
+  hcloud-staging:
+    - "token:use hcloud-staging@https://api.hetzner.cloud"
+  # Hetzner Cloud production project (separate secret requiring human approval below).
+  hcloud-prod:
+    - "token:use hcloud-prod@https://api.hetzner.cloud"
+  # Optional Hetzner Cloud production read-only token.
+  hcloud-prod-ro:
+    - "token:use hcloud-prod-ro@https://api.hetzner.cloud"
+  # Cloudflare DNS edit token scoped by Cloudflare to the example.com zone.
+  cf-dns:
+    - "token:use cf-dns-example-com@https://api.cloudflare.com"
+  # Cloudflare Workers token scoped by Cloudflare to one account.
+  cf-workers:
+    - "token:use cf-workers@https://api.cloudflare.com"
+
+# Approver policy mapping built-in permissions and credential groups to principals or "none".
+access:
+  # Built-in permission to view active sessions (/) and the audit log (/log).
+  "gateway:sessions": ["user:alice", "idp:gateway-ops"]
+  # Built-in permission to revoke any session or grant and to revoke all sessions.
+  "gateway:revoke": ["user:alice"]
+  # Auto-granted immediately without browser approval ("none").
+  github-read-all: none
+  # Approvers for agent GitHub write, PR, issue, CI rerun, and commit-signing requests.
+  github-agent: ["user:alice", "idp:gateway-github"]
+  # Approvers for merging pull requests.
+  github-merge: ["user:alice"]
+  # Approvers for SSH access to configured boxes.
+  boxes: ["idp:gateway-ops"]
+  # Approvers for inference API tokens.
+  inference: ["user:alice", "user:bob"]
+  # Auto-granted immediately without browser approval ("none").
+  automation: none
+  # Approvers for search API tokens.
+  search: ["user:alice", "user:bob"]
+  # Auto-granted immediately without browser approval ("none") for Hetzner staging.
+  hcloud-staging: none
+  # Approvers for Hetzner production read-write access.
+  hcloud-prod: ["user:alice", "idp:gateway-ops"]
+  # Approvers for Hetzner production read-only access.
+  hcloud-prod-ro: ["user:alice", "user:bob"]
+  # Approvers for Cloudflare DNS edits on example.com.
+  cf-dns: ["user:alice", "idp:gateway-ops"]
+  # Approvers for Cloudflare Workers deploys on one account.
+  cf-workers: ["user:alice", "user:bob"]
+
+# Default grant and session lifetime limits.
+lifetimes:
+  # Default duration of an approved grant.
+  access: 12h
+  # Window after expiry during which a refreshable grant can still be renewed.
+  refresh_window: 24h
+  # Idle timeout after which a session with no live or refreshable grants expires (defaults to 60m).
+  session_idle: 60m
+
+# GitHub credentials, commit identity, and repository push policy.
+github:
+  # GitHub personal access token used by typed REST MCP tools.
+  token: ghp_REPLACE_ME_GITHUB_TOKEN
+  # Optional GitHub REST API origin override (defaults to https://api.github.com).
+  api_base_url: https://api.github.com
+  # SSH private key PEM used for authenticated git transport to GitHub.
+  ssh_key: |
+    REPLACE_ME_GITHUB_SSH_PRIVATE_KEY
+  # Pinned SSH host public keys accepted for github.com.
+  host_keys:
+    - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+  # Commit author and committer identity verified when signing commits.
+  identity:
+    # Exact git author and committer name required on signed commits.
+    name: Alice Example
+    # Exact git author and committer email required on signed commits.
+    email: alice@example.com
+  # Per-repository PR base and protected-path rules keyed by owner/repo.
+  repos:
+    acme/widgets:
+      # Repository paths that agent pushes may not modify.
+      protected_paths: [deploy/gateway/, .sops.yaml, secrets/]
+      # Base branches that pr_create and pr_edit may target.
+      allowed_bases: [main]
+  # Global git push policy flags.
+  push:
+    # Allow non-fast-forward force pushes within the session's own agent/<session>/ prefix.
+    force_own_prefix: false
+    # Reject pushes that modify files under .github/.
+    deny_github_dir: true
+
+# Optional dedicated Ed25519 key for git commit signing via sign@.
+signing:
+  # Ed25519 SSH private key PEM used to produce SSHSIG signatures (namespace "git").
+  key: |
+    REPLACE_ME_SIGNING_ED25519_PRIVATE_KEY
+
+# Target SSH hosts reachable through the gateway bastion as <box>+<account>@.
+boxes:
+  box1:
+    # Target hostname or IP (include :port here only when port is omitted).
+    host: box1.example.internal
+    # Optional target SSH port (1-65535); omit to put host:port in host instead.
+    port: 22
+    # Pinned SSH host public key for box1 (replace with ssh-keyscan output).
+    host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA box1-example-host-key"
+    # Allowed login accounts on box1 and their SSH private keys.
+    accounts:
+      agent:
+        # SSH private key PEM used by the gateway to authenticate as agent@box1.
+        key: |
+          REPLACE_ME_BOX1_AGENT_SSH_PRIVATE_KEY
+
+# Tokenized API secrets proxied at /fwd/https/<host[:port]>/<path> using gwt_ tokens.
+secrets:
+  example-api:
+    # Real upstream API key substituted by the gateway in place of the agent's gwt_ token.
+    value: sk-REPLACE_ME_EXAMPLE_API_KEY
+    # Allowed exact https://host[:port] upstream origins for this secret.
+    destinations:
+      - https://api.example.com
+    # Single HTTP header where the gwt_ token is accepted and replaced with value.
+    inject:
+      # Request header and value template with one {} placeholder for the secret.
+      header: "Authorization: Bearer {}"
+    # Optional HTTP method and path allow/deny rules (parsed by config; not yet enforced by the proxy).
+    paths:
+      # Allowed method and path patterns for forwarded requests.
+      allow: ["POST /v1/chat/completions", "GET /v1/models"]
+      # Denied method and path patterns for forwarded requests.
+      deny: ["DELETE /*"]
+    # Optional secret profile ("inference" is the only supported profile value).
+    profile: inference
+    # Optional allowed model names advertised with the "inference" profile.
+    models: [example-model-large, example-model-small]
+    # Optional per-secret default grant lifetime overriding lifetimes.access.
+    lifetime: 4h
+    # Optional per-secret default refreshability (defaults to true).
+    refresh: true
+  internal-k8s:
+    # Upstream bearer token for an internal Kubernetes API server.
+    value: REPLACE_ME_K8S_BEARER_TOKEN
+    # Destinations may be { origin, ca } objects to pin a private CA for internal hosts.
+    destinations:
+      - origin: https://k8s.example.internal:6443
+        # Pinned X.509 CA certificate PEM trusted for this destination (overrides upstream_ca).
+        ca: |
+          REPLACE_ME_K8S_CA_CERT_PEM
+    # Optional fallback X.509 CA certificate PEM shared across all destinations of this secret.
+    # upstream_ca: |
+    #   REPLACE_ME_SHARED_UPSTREAM_CA_PEM
+    # Inject token into the Authorization header.
+    inject:
+      header: "Authorization: Bearer {}"
+    # Optional flag permitting HTTP Upgrade connections such as WebSocket/SPDY.
+    upgrade: true
+    # Shorter default grant lifetime for cluster access.
+    lifetime: 1h
+    # Require re-approval instead of silent refresh for this secret.
+    refresh: false
+  search-api:
+    # Upstream API key injected into a custom header (x-api-key: {}).
+    value: qk-REPLACE_ME_SEARCH_API_KEY
+    # Allowed public HTTPS origin.
+    destinations:
+      - https://search.example.com
+    # Custom header injection with the secret value directly.
+    inject:
+      # Request header and value template with one {} placeholder for the secret.
+      header: "x-api-key: {}"
+  # Hetzner Cloud staging project API token (register one secret per project).
+  hcloud-staging:
+    # Project-scoped Hetzner Cloud API token for staging.
+    value: REPLACE_ME_HCLOUD_STAGING_TOKEN
+    # Hetzner Cloud API origin.
+    destinations:
+      - https://api.hetzner.cloud
+    # Inject token into the Authorization header as expected by hcloud.
+    inject:
+      header: "Authorization: Bearer {}"
+  # Hetzner Cloud production project read-write API token (separate from staging).
+  hcloud-prod:
+    # Project-scoped Hetzner Cloud read-write API token for production.
+    value: REPLACE_ME_HCLOUD_PROD_TOKEN
+    # Same Hetzner Cloud API origin; each gwt_ token injects only its own project's key.
+    destinations:
+      - https://api.hetzner.cloud
+    # Inject token into the Authorization header.
+    inject:
+      header: "Authorization: Bearer {}"
+    # Require re-approval instead of silent refresh for production.
+    refresh: false
+  # Optional Hetzner Cloud production read-only API token for inspection tasks.
+  hcloud-prod-ro:
+    # Project-scoped Hetzner Cloud read-only API token for production.
+    value: REPLACE_ME_HCLOUD_PROD_RO_TOKEN
+    # Hetzner Cloud API origin.
+    destinations:
+      - https://api.hetzner.cloud
+    # Inject token into the Authorization header.
+    inject:
+      header: "Authorization: Bearer {}"
+  # Cloudflare DNS token for example.com; never register tokens with "API Tokens" permissions, and use Cloudflare client IP filtering to pin each token to the gateway's egress IP.
+  cf-dns-example-com:
+    # Cloudflare API token scoped to Zone DNS Edit on zone example.com only.
+    value: REPLACE_ME_CF_DNS_EXAMPLE_COM_TOKEN
+    # Cloudflare API origin.
+    destinations:
+      - https://api.cloudflare.com
+    # Inject token into the Authorization header.
+    inject:
+      header: "Authorization: Bearer {}"
+  # Cloudflare Workers token for one account; never register tokens with "API Tokens" permissions, and use Cloudflare client IP filtering to pin each token to the gateway's egress IP.
+  cf-workers:
+    # Cloudflare API token scoped to Workers Scripts Edit on one account.
+    value: REPLACE_ME_CF_WORKERS_TOKEN
+    # Cloudflare API origin.
+    destinations:
+      - https://api.cloudflare.com
+    # Inject token into the Authorization header.
+    inject:
+      header: "Authorization: Bearer {}"
+
+# Operational resource limits.
+limits:
+  # Maximum disk budget for git repository mirrors (B, KB/MB/GB/TB, or KiB/MiB/GiB/TiB).
+  mirror_disk: 50GiB
