@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/pem"
 	"errors"
 	"os"
@@ -16,6 +15,7 @@ import (
 
 	"filippo.io/age"
 	"filippo.io/age/armor"
+	"filippo.io/age/plugin"
 	"github.com/getsops/sops/v3"
 	"github.com/getsops/sops/v3/aes"
 	sopsage "github.com/getsops/sops/v3/age"
@@ -23,7 +23,7 @@ import (
 	"github.com/getsops/sops/v3/keys"
 	"github.com/getsops/sops/v3/keyservice"
 	sopsyaml "github.com/getsops/sops/v3/stores/yaml"
-	"golang.org/x/crypto/chacha20poly1305"
+	"github.com/rot256/age-plugin-sym/sym"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -442,60 +442,21 @@ func TestParseStrict_RejectsUnknownDuplicateAndMissingFields(t *testing.T) {
 	}
 }
 
-// stubSymRecipient and stubSymIdentity stand in for github.com/rot256/age-plugin-sym/sym
-// in unit tests until the importable sym package is published upstream.
-type stubSymRecipient struct {
-	passphrase string
-}
-
-func (r stubSymRecipient) Wrap(fileKey []byte) ([]*age.Stanza, error) {
-	key := sha256.Sum256([]byte("stub-sym:" + r.passphrase))
-	aead, err := chacha20poly1305.New(key[:])
-	if err != nil {
-		return nil, err
-	}
-	nonce := make([]byte, aead.NonceSize())
-	return []*age.Stanza{{
-		Type: "sym-stub",
-		Body: aead.Seal(nil, nonce, fileKey, nil),
-	}}, nil
-}
-
-type stubSymIdentity struct {
-	passphrase string
-}
-
-func (i stubSymIdentity) Unwrap(stanzas []*age.Stanza) ([]byte, error) {
-	key := sha256.Sum256([]byte("stub-sym:" + i.passphrase))
-	aead, err := chacha20poly1305.New(key[:])
-	if err != nil {
-		return nil, err
-	}
-	nonce := make([]byte, aead.NonceSize())
-	for _, s := range stanzas {
-		if s.Type != "sym-stub" {
-			continue
-		}
-		plain, err := aead.Open(nil, nonce, s.Body, nil)
-		if err != nil {
-			return nil, age.ErrIncorrectIdentity
-		}
-		return plain, nil
-	}
-	return nil, age.ErrIncorrectIdentity
-}
-
-type stubSymEncryptKeyService struct {
+// symEncryptKeyService encrypts SOPS data keys for the real age1sym1...
+// recipient using github.com/rot256/age-plugin-sym/sym.NewRecipient in-process.
+type symEncryptKeyService struct {
 	keyservice.Server
 	symPassphrases map[string]string
 }
 
-func (s *stubSymEncryptKeyService) Encrypt(ctx context.Context, req *keyservice.EncryptRequest) (*keyservice.EncryptResponse, error) {
+func (s *symEncryptKeyService) Encrypt(ctx context.Context, req *keyservice.EncryptRequest) (*keyservice.EncryptResponse, error) {
 	if ak, ok := req.Key.KeyType.(*keyservice.Key_AgeKey); ok {
 		if pass, found := s.symPassphrases[ak.AgeKey.Recipient]; found {
+			p := sym.NewPassphrase([]byte(pass))
+			defer p.Wipe()
 			var buf bytes.Buffer
 			aw := armor.NewWriter(&buf)
-			w, err := age.Encrypt(aw, stubSymRecipient{passphrase: pass})
+			w, err := age.Encrypt(aw, sym.NewRecipient(p))
 			if err != nil {
 				return nil, err
 			}
@@ -512,6 +473,10 @@ func (s *stubSymEncryptKeyService) Encrypt(ctx context.Context, req *keyservice.
 		}
 	}
 	return s.Server.Encrypt(ctx, req)
+}
+
+func realSymRecipient() string {
+	return plugin.EncodeRecipient(sym.PluginName, []byte(sym.RecipientData))
 }
 
 func encryptSOPSWithSym(t *testing.T, plainYAML []byte, groups [][]string, threshold int, symPassphrases map[string]string) []byte {
@@ -546,7 +511,7 @@ func encryptSOPSWithSym(t *testing.T, plainYAML []byte, groups [][]string, thres
 			Version:         "3.13.3",
 		},
 	}
-	ks := keyservice.NewCustomLocalClient(&stubSymEncryptKeyService{symPassphrases: symPassphrases})
+	ks := keyservice.NewCustomLocalClient(&symEncryptKeyService{symPassphrases: symPassphrases})
 	dataKey, errs := tree.GenerateDataKeyWithKeyServices([]keyservice.KeyServiceClient{ks})
 	if len(errs) > 0 {
 		t.Fatalf("GenerateDataKeyWithKeyServices: %v", errs)
@@ -580,7 +545,10 @@ func TestDecryptAndLoad_TwoOfTwoFileAndPassphraseIdentity(t *testing.T) {
 	ownerKey := generateTestAgeKey(t)
 
 	const passphrase = "correct-horse-battery-staple-passphrase"
-	const symRecipient = "age1sym1stubrecipientfortestingonly000000000000000000000"
+	symRecipient := realSymRecipient()
+	if !strings.HasPrefix(symRecipient, "age1sym1") {
+		t.Fatalf("unexpected real sym recipient: %q", symRecipient)
+	}
 
 	// 2-of-2 policy: Group A = {file key (TPM), owner}, Group B = {age-plugin-sym, owner}.
 	enc := encryptSOPSWithSym(t, plain, [][]string{
@@ -599,10 +567,6 @@ func TestDecryptAndLoad_TwoOfTwoFileAndPassphraseIdentity(t *testing.T) {
 		t.Fatalf("write plain age key: %v", err)
 	}
 
-	symFactory := SymIdentityFunc(func(pass string) (age.Identity, error) {
-		return stubSymIdentity{passphrase: pass}, nil
-	})
-
 	baseOpts := LoadOptions{
 		Policy: LoadPolicy{
 			AllowedKeyTypes:    []string{"age"},
@@ -612,7 +576,7 @@ func TestDecryptAndLoad_TwoOfTwoFileAndPassphraseIdentity(t *testing.T) {
 		},
 		Providers: []IdentityProvider{
 			FileIdentityProvider{Path: plainIDPath},
-			PassphraseIdentityProvider{Factory: symFactory},
+			PassphraseIdentityProvider{},
 		},
 	}
 
@@ -628,7 +592,7 @@ func TestDecryptAndLoad_TwoOfTwoFileAndPassphraseIdentity(t *testing.T) {
 		t.Fatalf("wrong passphrase unexpectedly succeeded")
 	}
 
-	// 3. Correct passphrase unlocks and loads config via SOPS parsed identities API (no SOPS_AGE_KEY env).
+	// 3. Correct passphrase unlocks via real sym.NewIdentity + ApplyToMasterKey (no SOPS_AGE_KEY env).
 	t.Setenv("SOPS_AGE_KEY", ownerKey.identity)
 	goodOpts := baseOpts
 	goodOpts.Passphrase = passphrase
@@ -673,14 +637,10 @@ func TestDecryptAndLoad_MissingFileIdentityFallsBackToPassphrase(t *testing.T) {
 
 	fileKey := generateTestAgeKey(t)
 	const passphrase = "fallback-passphrase"
-	const symRecipient = "age1sym1fallbackrecipientfortesting00000000000000000000"
+	symRecipient := realSymRecipient()
 
 	// OR policy: either file key OR age-plugin-sym passphrase key can decrypt.
 	enc := encryptSOPSWithSym(t, plain, [][]string{{fileKey.recipient, symRecipient}}, 0, map[string]string{symRecipient: passphrase})
-
-	symFactory := SymIdentityFunc(func(pass string) (age.Identity, error) {
-		return stubSymIdentity{passphrase: pass}, nil
-	})
 
 	opts := LoadOptions{
 		Policy: LoadPolicy{
@@ -689,7 +649,7 @@ func TestDecryptAndLoad_MissingFileIdentityFallsBackToPassphrase(t *testing.T) {
 		},
 		Providers: []IdentityProvider{
 			FileIdentityProvider{Path: "/nonexistent/missing-tpm-key.age"},
-			PassphraseIdentityProvider{Factory: symFactory},
+			PassphraseIdentityProvider{},
 		},
 	}
 
@@ -734,5 +694,62 @@ approvals:
 	}
 	if cfg.Secrets["openai"].Approval == nil || !cfg.Secrets["openai"].Approval.None {
 		t.Errorf("expected openai approval: none")
+	}
+}
+
+func TestPassphraseIdentityProvider_WipesAndPreservesNewlines(t *testing.T) {
+	ghKey, _ := testSSHPrivateKeyPEM(t)
+	signKey, _ := testSSHPrivateKeyPEM(t)
+	plain := sampleConfigYAML(t, ghKey, signKey)
+
+	const passphrase = "leading space and trailing newline\n"
+	symRecipient := realSymRecipient()
+	enc := encryptSOPSWithSym(t, plain, [][]string{{symRecipient}}, 0, map[string]string{symRecipient: passphrase})
+
+	opts := LoadOptions{
+		Policy: LoadPolicy{
+			AllowedKeyTypes:   []string{"age"},
+			AllowedRecipients: []string{symRecipient},
+		},
+		Providers: []IdentityProvider{PassphraseIdentityProvider{}},
+	}
+
+	// Stripped passphrase must NOT unlock a fixture encrypted with the trailing newline.
+	stripped := opts
+	stripped.Passphrase = strings.TrimSpace(passphrase)
+	if _, err := DecryptAndLoad(enc, stripped); err == nil {
+		t.Fatalf("trimmed passphrase unexpectedly unlocked fixture with newline")
+	}
+
+	// Exact passphrase with newline unlocks cleanly.
+	exact := opts
+	exact.Passphrase = passphrase
+	cfg, err := DecryptAndLoad(enc, exact)
+	if err != nil {
+		t.Fatalf("exact passphrase with newline failed: %v", err)
+	}
+	if cfg.Instance != "gw1" {
+		t.Fatalf("instance = %q, want gw1", cfg.Instance)
+	}
+
+	// Verify symWipeIdentity wipes the underlying *sym.Passphrase buffer.
+	ids, err := (PassphraseIdentityProvider{}).Identities(UnlockInput{Passphrase: passphrase})
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("Identities = (%d, %v)", len(ids), err)
+	}
+	wi, ok := ids[0].(interface{ Wipe() })
+	if !ok {
+		t.Fatalf("expected wipeable identity, got %T", ids[0])
+	}
+	wi.Wipe()
+	// After Wipe(), unwrapping a valid sym stanza must fail.
+	p := sym.NewPassphrase([]byte(passphrase))
+	stanzas, err := sym.NewRecipient(p).Wrap(make([]byte, 16))
+	p.Wipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ids[0].Unwrap(stanzas); err == nil {
+		t.Fatalf("wiped identity unexpectedly unwrapped stanza")
 	}
 }

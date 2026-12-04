@@ -18,6 +18,7 @@ import (
 	sopsconfig "github.com/getsops/sops/v3/config"
 	"github.com/getsops/sops/v3/keyservice"
 	sopsyaml "github.com/getsops/sops/v3/stores/yaml"
+	"github.com/rot256/age-plugin-sym/sym"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -76,28 +77,22 @@ func (p RawIdentityProvider) Identities(_ UnlockInput) ([]age.Identity, error) {
 	return parseAgeIdentities(p.Identity)
 }
 
-// SymIdentityFactory converts a UI unlock passphrase into an in-process
-// age.Identity for age-plugin-sym (`age1sym1…`) recipients (§12a).
-//
-// TODO: Import github.com/rot256/age-plugin-sym/sym and wire sym.NewIdentity as
-// the default factory once that importable package is published upstream.
-type SymIdentityFactory interface {
-	NewIdentity(passphrase string) (age.Identity, error)
+// symWipeIdentity pairs a *sym.Identity with its underlying *sym.Passphrase so
+// DecryptAndLoad always wipes the passphrase buffer after the unlock attempt,
+// whether decryption succeeds or fails (§12a).
+type symWipeIdentity struct {
+	*sym.Identity
+	pass *sym.Passphrase
 }
 
-// SymIdentityFunc adapts a plain function to SymIdentityFactory.
-type SymIdentityFunc func(passphrase string) (age.Identity, error)
-
-func (f SymIdentityFunc) NewIdentity(passphrase string) (age.Identity, error) {
-	return f(passphrase)
+func (w symWipeIdentity) Wipe() {
+	w.pass.Wipe()
 }
 
-// PassphraseIdentityProvider turns the unlock passphrase into an in-process
-// age.Identity via Factory (age-plugin-sym/sym once published), so the plugin
-// binary is never executed as a subprocess (§12a).
-type PassphraseIdentityProvider struct {
-	Factory SymIdentityFactory
-}
+// PassphraseIdentityProvider turns the UI unlock passphrase into an in-process
+// age-plugin-sym identity (github.com/rot256/age-plugin-sym/sym.NewIdentity),
+// so the age-plugin-sym binary is never spawned as a subprocess (§12a).
+type PassphraseIdentityProvider struct{}
 
 func (p PassphraseIdentityProvider) Name() string           { return "passphrase-sym" }
 func (p PassphraseIdentityProvider) NeedsInteractive() bool { return true }
@@ -106,19 +101,13 @@ func (p PassphraseIdentityProvider) Identities(in UnlockInput) ([]age.Identity, 
 	if in.Passphrase == "" {
 		return nil, ErrPassphraseRequired
 	}
-	if p.Factory == nil {
-		// TODO: Default to sym.NewIdentity from github.com/rot256/age-plugin-sym/sym
-		// once published upstream.
-		return nil, errors.New("age-plugin-sym identity factory not configured (pending upstream github.com/rot256/age-plugin-sym/sym)")
-	}
-	id, err := p.Factory.NewIdentity(in.Passphrase)
-	if err != nil {
-		return nil, fmt.Errorf("build passphrase identity: %w", err)
-	}
-	if id == nil {
-		return nil, errors.New("passphrase identity factory returned nil identity")
-	}
-	return []age.Identity{id}, nil
+	// Pass the bytes verbatim with no trimming or newline stripping; NewPassphrase
+	// retains raw directly so Wipe() clears this single copy after decryption.
+	pass := sym.NewPassphrase([]byte(in.Passphrase))
+	return []age.Identity{symWipeIdentity{
+		Identity: sym.NewIdentity(pass),
+		pass:     pass,
+	}}, nil
 }
 
 // UIKeyIdentityProvider accepts a pasted age secret key (`AGE-SECRET-KEY-1...`)
@@ -327,6 +316,14 @@ func DecryptAndLoad(encryptedYAML []byte, opts LoadOptions) (*Config, error) {
 	hasInteractiveInput := unlock.Passphrase != "" || strings.TrimSpace(unlock.AgeSecretKey) != ""
 
 	var identities []age.Identity
+	defer func() {
+		for _, id := range identities {
+			if w, ok := id.(interface{ Wipe() }); ok {
+				w.Wipe()
+			}
+		}
+		clear(identities)
+	}()
 	var deferredInteractive bool
 	var interactiveErrs []error
 
@@ -367,7 +364,6 @@ func DecryptAndLoad(encryptedYAML []byte, opts LoadOptions) (*Config, error) {
 	}
 
 	plaintext, err := decryptInMemory(encryptedYAML, identities)
-	clear(identities)
 	if err != nil {
 		if deferredInteractive {
 			return nil, fmt.Errorf("%w: %v", ErrPassphraseRequired, err)

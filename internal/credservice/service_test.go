@@ -20,11 +20,15 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"filippo.io/age/armor"
+	"filippo.io/age/plugin"
 	"github.com/getsops/sops/v3"
 	"github.com/getsops/sops/v3/aes"
 	sopsage "github.com/getsops/sops/v3/age"
 	sopsconfig "github.com/getsops/sops/v3/config"
+	"github.com/getsops/sops/v3/keyservice"
 	sopsyaml "github.com/getsops/sops/v3/stores/yaml"
+	"github.com/rot256/age-plugin-sym/sym"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
@@ -503,15 +507,43 @@ func TestRevokeGrantSessionAndAll(t *testing.T) {
 	}
 }
 
+type testSymEncryptKS struct {
+	keyservice.Server
+	symRecipient string
+	passphrase   string
+}
+
+func (s *testSymEncryptKS) Encrypt(ctx context.Context, req *keyservice.EncryptRequest) (*keyservice.EncryptResponse, error) {
+	if ak, ok := req.Key.KeyType.(*keyservice.Key_AgeKey); ok && ak.AgeKey.Recipient == s.symRecipient {
+		p := sym.NewPassphrase([]byte(s.passphrase))
+		defer p.Wipe()
+		var buf bytes.Buffer
+		aw := armor.NewWriter(&buf)
+		w, err := age.Encrypt(aw, sym.NewRecipient(p))
+		if err != nil {
+			return nil, err
+		}
+		if _, err := w.Write(req.Plaintext); err != nil {
+			return nil, err
+		}
+		if err := w.Close(); err != nil {
+			return nil, err
+		}
+		if err := aw.Close(); err != nil {
+			return nil, err
+		}
+		return &keyservice.EncryptResponse{Ciphertext: buf.Bytes()}, nil
+	}
+	return s.Server.Encrypt(ctx, req)
+}
+
 func TestLockedToReadyTransition(t *testing.T) {
 	fileKey, err := age.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}
-	passKey, err := age.GenerateX25519Identity()
-	if err != nil {
-		t.Fatal(err)
-	}
+	const passphrase = "owner-unlock-passphrase"
+	symRecipient := plugin.EncodeRecipient(sym.PluginName, []byte(sym.RecipientData))
 
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -562,7 +594,7 @@ limits:
 		t.Fatal(err)
 	}
 	mk1, _ := sopsage.MasterKeyFromRecipient(fileKey.Recipient().String())
-	mk2, _ := sopsage.MasterKeyFromRecipient(passKey.Recipient().String())
+	mk2 := &sopsage.MasterKey{Recipient: symRecipient}
 	tree := sops.Tree{
 		Branches: branches,
 		Metadata: sops.Metadata{
@@ -572,7 +604,8 @@ limits:
 			Version:         "3.13.3",
 		},
 	}
-	dk, errs := tree.GenerateDataKey()
+	ks := keyservice.NewCustomLocalClient(&testSymEncryptKS{symRecipient: symRecipient, passphrase: passphrase})
+	dk, errs := tree.GenerateDataKeyWithKeyServices([]keyservice.KeyServiceClient{ks})
 	if len(errs) > 0 {
 		t.Fatal(errs)
 	}
@@ -595,24 +628,13 @@ limits:
 	if err := os.WriteFile(fileIDPath, []byte(fileKey.String()+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	const passphrase = "owner-unlock-passphrase"
-	wrongKey, err := age.GenerateX25519Identity()
-	if err != nil {
-		t.Fatal(err)
-	}
-	symFactory := config.SymIdentityFunc(func(pass string) (age.Identity, error) {
-		if pass == passphrase {
-			return passKey, nil
-		}
-		return wrongKey, nil
-	})
 
 	// When NO interactive provider is configured, decryption failure MUST return
 	// an error immediately rather than starting locked (§12a).
 	if _, err := NewManager(encYAML, config.LoadOptions{
 		Policy: config.LoadPolicy{
 			AllowedKeyTypes:    []string{"age"},
-			AllowedRecipients:  []string{fileKey.Recipient().String(), passKey.Recipient().String()},
+			AllowedRecipients:  []string{fileKey.Recipient().String(), symRecipient},
 			MinKeyGroups:       2,
 			MinShamirThreshold: 2,
 		},
@@ -628,13 +650,13 @@ limits:
 	mgr, err := NewManager(encYAML, config.LoadOptions{
 		Policy: config.LoadPolicy{
 			AllowedKeyTypes:    []string{"age"},
-			AllowedRecipients:  []string{fileKey.Recipient().String(), passKey.Recipient().String()},
+			AllowedRecipients:  []string{fileKey.Recipient().String(), symRecipient},
 			MinKeyGroups:       2,
 			MinShamirThreshold: 2,
 		},
 		Providers: []config.IdentityProvider{
 			config.FileIdentityProvider{Path: fileIDPath},
-			config.PassphraseIdentityProvider{Factory: symFactory},
+			config.PassphraseIdentityProvider{},
 		},
 	}, auditlog.New(&bytes.Buffer{}, 50),
 		WithOIDCFactory(func(*config.Config) (OIDCClient, error) { return oidc, nil }),
