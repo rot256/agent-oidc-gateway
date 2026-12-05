@@ -2102,3 +2102,93 @@ func TestUsernameChangeInvalidatesUISessionsAndGrantRefresh(t *testing.T) {
 		t.Errorf("refresh after rename: %v, want ErrGrantNotRefreshable", err)
 	}
 }
+
+func TestGrantSelfRevokeFollowsOIDCSubject(t *testing.T) {
+	const originalSub = "original-subject"
+	const oldName = "old-name"
+	auth := &stubUIAuth{sub: originalSub, username: oldName, groups: []string{"viewers"}}
+	cfg := testStatusConfig()
+	cfg.IDP.UsernameClaim = "preferred_username"
+	cfg.IDP.UsernameClaimUnique = true
+	cfg.Access["all-github"] = &config.AccessEntry{Principals: []string{"user:" + oldName}}
+	cfg.Access["gateway:sessions"] = &config.AccessEntry{Principals: []string{"idp:viewers"}}
+	log := auditlog.New(io.Discard, 10)
+	svc, err := credservice.NewUnlocked(cfg, log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	ts := httptest.NewServer(NewHandler(svc, auth, log, "gw1"))
+	defer ts.Close()
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	signIn(t, client, ts.URL, auth)
+	ctx := credservice.WithActorIdentity(context.Background(), auth.Issuer(), originalSub)
+	req, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
+		Pairs: []credservice.PairInput{{Permission: "github:write", Target: "acme/infra"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := svc.ApproveRequest(ctx, req.RequestID, oldName, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	login := func(subject, username string) *http.Cookie {
+		t.Helper()
+		auth.mu.Lock()
+		auth.sub, auth.username = subject, username
+		auth.mu.Unlock()
+		return signIn(t, client, ts.URL, auth)
+	}
+	owner := login(originalSub, "new-name")
+	replacement := login("replacement-subject", oldName)
+
+	checkRevoke := func(cookie *http.Cookie, wantForm bool, wantStatus int) {
+		t.Helper()
+		get, _ := http.NewRequest(http.MethodGet, ts.URL+"/", nil)
+		get.AddCookie(cookie)
+		page, err := client.Do(get)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(page.Body)
+		page.Body.Close()
+		if err != nil || page.StatusCode != http.StatusOK {
+			t.Fatalf("sessions page: status=%d err=%v", page.StatusCode, err)
+		}
+		if hasForm := strings.Contains(string(body), `value="`+grant.GrantID+`"`); hasForm != wantForm {
+			t.Fatalf("revoke form visible=%t, want %t", hasForm, wantForm)
+		}
+
+		form := url.Values{
+			"csrf_token": {extractCSRF(t, string(body))},
+			"session_id": {req.SessionID},
+			"grant_id":   {grant.GrantID},
+		}
+		post, _ := http.NewRequest(http.MethodPost, ts.URL+"/revoke/grant", strings.NewReader(form.Encode()))
+		post.AddCookie(cookie)
+		post.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		post.Header.Set("Origin", ts.URL)
+		response, err := client.Do(post)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != wantStatus {
+			t.Fatalf("revoke POST = %d, want %d", response.StatusCode, wantStatus)
+		}
+	}
+
+	checkRevoke(replacement, false, http.StatusForbidden)
+	snapshot, err := svc.StatusSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Sessions) != 1 || len(snapshot.Sessions[0].Grants) != 1 ||
+		snapshot.Sessions[0].Grants[0].ApprovedBy != oldName {
+		t.Fatal("grant lost its historical approver name")
+	}
+	checkRevoke(owner, true, http.StatusSeeOther)
+}

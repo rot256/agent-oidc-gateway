@@ -43,3 +43,36 @@ func TestPendingGitHubRequestPinsIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestGitHubApprovalRechecksUsernameAfterRepositoryLookup(t *testing.T) {
+	cfg := testConfig()
+	issuer, subject := cfg.IDP.Issuer, "stable-subject"
+	var rename func()
+	mgr, err := NewUnlocked(cfg, nil, WithGitHubRepoResolver(func(context.Context, string) (int64, error) {
+		if rename != nil {
+			rename()
+		}
+		return 100, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	ctx := WithActorIdentity(t.Context(), issuer, subject)
+	mgr.RecordUserIdentity(issuer, subject, "approver-1", nil)
+	req, err := mgr.RequestAccess(ctx, RequestAccessInput{Pairs: []PairInput{
+		{Permission: "github:read", Target: "Acme/Widgets"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate the next verified login during the approval's repository lookup.
+	rename = func() {
+		mgr.RecordUserIdentity(issuer, subject, "renamed", nil)
+	}
+	if _, err := mgr.ApproveRequest(ctx, req.RequestID, "approver-1", nil); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("approval after rename during repository lookup = %v, want ErrNotAuthorized", err)
+	}
+}

@@ -1300,11 +1300,10 @@ type sessionsViewData struct {
 	CSRFToken    string
 	Snapshot     *credservice.StatusSnapshot
 	CanRevokeAll bool
-	CurrentUser  string
 }
 
 func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *uiSession) {
-	snap, err := h.svc.StatusSnapshot(r.Context())
+	snap, err := h.svc.StatusSnapshot(h.actorCtx(r, sess))
 	if err != nil {
 		if errors.Is(err, credservice.ErrLocked) && h.svc.HasUnlock() {
 			h.renderUnlock(w, r, sess, http.StatusOK, "")
@@ -1324,7 +1323,6 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 		CSRFToken:    tok,
 		Snapshot:     snap,
 		CanRevokeAll: h.svc.CanRevokeAll(sess.sub, sess.groups),
-		CurrentUser:  sess.sub,
 	}); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return

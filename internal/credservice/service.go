@@ -2243,9 +2243,13 @@ func (c *memoryCore) AuthorizeHetznerToken(_ context.Context, rawToken, project 
 	return meta, nil
 }
 
+func (g *grantState) ownedBy(issuer, subject string) bool {
+	return !g.autoApproved && subject != "" && g.approverIssuer == issuer && g.approverSub == subject
+}
+
 func (c *memoryCore) RevokeGrant(ctx context.Context, sessionID, grantID, actorUsername string, actorGroups []string) error {
-	_, _, actorUsername, effectiveGroups := c.resolveActor(ctx, actorUsername, actorGroups)
 	c.mu.Lock()
+	issuer, subject, actorUsername, effectiveGroups := c.resolveActor(ctx, actorUsername, actorGroups)
 	s, ok := c.sessionsByID[sessionID]
 	if !ok {
 		c.mu.Unlock()
@@ -2256,7 +2260,7 @@ func (c *memoryCore) RevokeGrant(ctx context.Context, sessionID, grantID, actorU
 		c.mu.Unlock()
 		return ErrGrantNotFound
 	}
-	allowed := c.canRevokeAll(actorUsername, effectiveGroups) || (!g.autoApproved && g.approvedBy != "" && g.approvedBy == actorUsername)
+	allowed := c.canRevokeAll(actorUsername, effectiveGroups) || g.ownedBy(issuer, subject)
 	if !allowed {
 		c.mu.Unlock()
 		c.log.Warn("grant_revoke_denied", "session", sessionID, "grant", grantID, "actor", actorUsername)
@@ -2317,7 +2321,8 @@ func (c *memoryCore) RevokeAll(ctx context.Context, actorUsername string, actorG
 	return count, nil
 }
 
-func (c *memoryCore) StatusSnapshot(_ context.Context) (*StatusSnapshot, error) {
+func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error) {
+	actor, _ := actorIdentityFromContext(ctx)
 	now := c.now().UTC()
 	c.mu.Lock()
 	c.pruneAllLocked(now)
@@ -2334,7 +2339,9 @@ func (c *memoryCore) StatusSnapshot(_ context.Context) (*StatusSnapshot, error) 
 		}
 		for _, gid := range s.grantOrder {
 			if g, ok := s.grants[gid]; ok && !g.revoked && !g.renewalFailed {
-				sv.Grants = append(sv.Grants, grantToView(g))
+				view := grantToView(g)
+				view.OwnedByActor = g.ownedBy(actor.issuer, actor.subject)
+				sv.Grants = append(sv.Grants, view)
 			}
 		}
 		sessions = append(sessions, sv)

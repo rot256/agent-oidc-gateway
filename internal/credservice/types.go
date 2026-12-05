@@ -334,6 +334,7 @@ type GrantView struct {
 	Refreshable      bool
 	RefreshWindowEnd time.Time
 	AutoApproved     bool
+	OwnedByActor     bool `json:"-"` // Set only on status snapshots for a verified actor.
 }
 
 // PendingView is a non-secret view of one pending approval request.
