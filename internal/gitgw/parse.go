@@ -240,7 +240,7 @@ func ValidateAgentBranchRef(sessionID, ref string) error {
 	}
 	prefix := "refs/heads/" + githubpolicy.BranchPrefix(sessionID)
 	if !strings.HasPrefix(ref, prefix) {
-		return fmt.Errorf("ref %q is outside allowed prefix %s...", ref, prefix)
+		return fmt.Errorf("ref %q is outside allowed prefix %q", ref, prefix)
 	}
 	suffix := ref[len(prefix):]
 	if err := validateBranchSuffix(suffix); err != nil {
