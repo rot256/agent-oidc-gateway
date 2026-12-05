@@ -1,0 +1,86 @@
+# Hardened systemd unit for agent-oidc-gateway. See docs/deploy.md, section 5.
+# Install as /etc/systemd/system/gateway.service and replace the REPLACE_ME_*
+# recipients. Check it with: systemd-analyze security gateway.service
+
+[Unit]
+Description=Agent credential gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Dedicated system user; /etc/gateway/gateway.sops.yaml and the TLS files
+# under /etc/gateway/tls/ are owned by root:gateway with mode 0640.
+User=gateway
+Group=gateway
+# /etc/gateway (read-only for the service) and /var/lib/gateway (mirrors and
+# hooks, the only persistent writable path).
+ConfigurationDirectory=gateway
+ConfigurationDirectoryMode=0755
+StateDirectory=gateway
+StateDirectoryMode=0700
+UMask=0077
+# Instance age key, sealed with systemd-creds; without a TPM use
+# LoadCredential=instance.age:/etc/gateway/instance.age instead.
+LoadCredentialEncrypted=instance.age:/etc/gateway/instance.age.cred
+ExecStart=/usr/local/bin/gateway \
+  -config /etc/gateway/gateway.sops.yaml \
+  -allowed-recipients age1REPLACE_ME_INSTANCE_AGE_PUBLIC_KEY,age1sym1REPLACE_ME_PASSPHRASE_SYM_RECIPIENT \
+  -min-key-groups 2 \
+  -min-shamir-threshold 2 \
+  -age-key-file %d/instance.age \
+  -data-dir %S/gateway
+# Reloads the TLS certificate files.
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+
+# Keep decrypted secrets out of swap and core dumps.
+MemorySwapMax=0
+LimitCORE=0
+
+# The listeners use unprivileged ports (8443, 2222, 8444), so the service
+# needs no capabilities. To bind a port below 1024, set both of these to
+# CAP_NET_BIND_SERVICE.
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+
+# Filesystem: everything read-only except the state directory and a private
+# /tmp (git socket and temporary directories).
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProcSubset=pid
+
+# Kernel and host.
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+PrivateIPC=yes
+RemoveIPC=yes
+
+# TCP for the listeners and upstreams; Unix sockets between the gateway and
+# its git child processes, and for the journal.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+# Go and git do not need writable executable memory.
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+
+# These also apply to the git processes the gateway runs, and to the gateway
+# binary git re-runs as its pre-receive hook and SSH helper.
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target
