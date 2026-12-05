@@ -8,19 +8,23 @@ your `gwt_` token on each request. You never see the Cloudflare token.
 ## Requesting access
 
 - Permission `cloudflare:<scope>`. Scopes are listed below and in `capabilities()`.
-- Target: a zone name such as `example.com`, or `account` for account-level
-  scopes (Workers, Pages, KV and similar). A zone grant covers only that zone; it
-  does not cover other zones or the account.
+- Target: a zone name such as `example.com` for zone-level scopes (DNS, cache
+  and similar), or `account` for account-level scopes (Workers, Pages, KV and
+  similar). The wrong kind of target is refused when you request it. A zone
+  grant covers only that zone; it does not cover other zones or the account.
 - Request every zone you need up front, one pair per zone. Wildcards are refused.
 
 `request_access` (for approval-free pairs) or `access_status` (after approval)
 returns one token per pair: `token (cloudflare:<scope> <target>@{{destination}}; shown once): gwt_...`.
 If the gateway cannot create the Cloudflare token (for example the zone is not
-in the account), the call fails with an error naming the pair and the grant is
-revoked; fix the request and ask again.
+in the account), that pair is listed under `failed_pairs` (or `not granted:`)
+with the reason, and no token is returned for it. Your other pairs are still
+granted. If nothing could be granted, the call fails with the same reason.
+Fix the request and ask for the pair again.
 
-The Cloudflare token expires with the grant and is deleted when the grant is
-revoked, released, expires or the session ends. Refreshing the grant extends it.
+The Cloudflare token expires with the grant's access lifetime and is deleted
+when the grant is revoked, released, expires or the session ends. Refreshing
+the grant extends it.
 
 ## Using the token
 

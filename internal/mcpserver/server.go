@@ -113,6 +113,7 @@ type RequestAccessOutput struct {
 	Pairs              []string            `json:"pairs"`
 	AutoGrantedPairs   []string            `json:"auto_granted_pairs,omitempty"`
 	Tokens             []IssuedTokenOutput `json:"tokens,omitempty"`
+	FailedPairs        []string            `json:"failed_pairs,omitempty"`
 	Lifetime           string              `json:"lifetime"`
 	Refresh            bool                `json:"refresh"`
 	ExpiresAt          string              `json:"expires_at,omitempty"`
@@ -133,6 +134,8 @@ type AccessStatusOutput struct {
 	Tokens    []IssuedTokenOutput `json:"tokens,omitempty"`
 	ExpiresAt string              `json:"expires_at"`
 	Reason    string              `json:"reason,omitempty"`
+	// FailedPairs lists approved pairs that could not be issued, with why.
+	FailedPairs []string `json:"failed_pairs,omitempty"`
 }
 
 // SessionKeyArgs takes only the caller's session key.
@@ -334,6 +337,7 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 		if len(res.Tokens) > 0 {
 			out.Tokens = formatIssuedTokens(res.Tokens)
 		}
+		out.FailedPairs = formatFailures(res.Failures)
 		if !res.ExpiresAt.IsZero() {
 			out.ExpiresAt = res.ExpiresAt.UTC().Format(time.RFC3339)
 		}
@@ -372,12 +376,13 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 			return nil, AccessStatusOutput{}, mapServiceError(err)
 		}
 		out := AccessStatusOutput{
-			Request:   res.RequestID,
-			Status:    string(res.Status),
-			Pairs:     formatPairs(res.Pairs),
-			Tokens:    formatIssuedTokens(res.Tokens),
-			ExpiresAt: res.ExpiresAt.UTC().Format(time.RFC3339),
-			Reason:    res.Reason,
+			Request:     res.RequestID,
+			Status:      string(res.Status),
+			Pairs:       formatPairs(res.Pairs),
+			Tokens:      formatIssuedTokens(res.Tokens),
+			ExpiresAt:   res.ExpiresAt.UTC().Format(time.RFC3339),
+			Reason:      res.Reason,
+			FailedPairs: formatFailures(res.Failures),
 		}
 		return nil, out, nil
 	})
@@ -652,6 +657,9 @@ func renderRequestResult(res *credservice.RequestAccessResult) string {
 		for _, tok := range res.Tokens {
 			writeIssuedToken(&b, tok)
 		}
+		for _, f := range formatFailures(res.Failures) {
+			fmt.Fprintf(&b, "not granted: %s\n", f)
+		}
 		return strings.TrimRight(b.String(), "\n")
 	}
 
@@ -660,6 +668,9 @@ func renderRequestResult(res *credservice.RequestAccessResult) string {
 	}
 	for _, tok := range res.Tokens {
 		writeIssuedToken(&b, tok)
+	}
+	for _, f := range formatFailures(res.Failures) {
+		fmt.Fprintf(&b, "not granted: %s\n", f)
 	}
 	fmt.Fprintf(&b, "Ask the owner to approve this request: %s\n", res.ApproveURL)
 	fmt.Fprintf(&b, "request_id: %s\n", res.RequestID)
@@ -800,6 +811,18 @@ func formatPairs(pairs []grants.Pair) []string {
 	out := make([]string, len(pairs))
 	for i, p := range pairs {
 		out[i] = p.String()
+	}
+	return out
+}
+
+// formatFailures renders approved pairs that could not be issued.
+func formatFailures(failures []credservice.PairFailure) []string {
+	if len(failures) == 0 {
+		return nil
+	}
+	out := make([]string, len(failures))
+	for i, f := range failures {
+		out[i] = f.Pair.String() + ": " + f.Reason + " (request it again)"
 	}
 	return out
 }

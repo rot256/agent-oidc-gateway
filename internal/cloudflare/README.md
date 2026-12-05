@@ -8,35 +8,60 @@ ever holding a Cloudflare credential. Agent-facing usage is in
 
 1. The operator configures a `cloudflare:` section with one *minting token* and
    named *scopes* (sets of Cloudflare permission groups).
-2. An agent requests `cloudflare:<scope>` with target `<zone>` (for example
-   `example.com`) or `account`. Approval goes through the normal `access:` list.
-3. When the agent collects the grant (`request_access` for approval-free pairs,
+2. After unlock, the gateway reads the permission groups from
+   `GET /accounts/{id}/tokens/permission_groups`. It disables any scope that
+   names an unknown group, a token or member management group, a group that
+   applies to neither zones nor the account (user-level groups), or a mix of
+   zone-level and account-level groups. A disabled scope is logged
+   (`cloudflare_scope_refused`) and every request for it fails.
+3. An agent requests `cloudflare:<scope>` with target `<zone>` (for example
+   `example.com`) or `account`. A zone-level scope only accepts a zone, an
+   account-level scope only `account`. The gateway checks this when the access
+   is requested, before approval, and never sends a policy broader than the
+   target. Approval goes through the normal `access:` list.
+4. When the agent collects the grant (`request_access` for approval-free pairs,
    `access_status` after approval), the gateway creates an account-owned API
    token with exactly one policy:
    - the scope's permission groups;
    - one resource: `com.cloudflare.api.account.zone.<zone id>` for a zone
      target, or `com.cloudflare.api.account.<account id>` for `account`;
    - `condition.request_ip.in` set to `egress_ips`;
-   - `not_before` now and `expires_on` the grant's end (the lease end for
-     3d/7d grants);
-   - name `gateway-<grant id>` (`gateway-gr_…`).
+   - `not_before` now and `expires_on` the grant's access expiry, rounded
+     down to the second (for 3d/7d grants: the current access window, not the
+     lease end);
+   - name `gateway-<instance>-<grant id>`, for example
+     `gateway-main-gr_0123…`.
 
-   The token value is kept only in memory. The agent gets a `gwt_` token for
-   `https://api.cloudflare.com`; the `/fwd` proxy swaps it for the Cloudflare
-   token on each request and redacts the value from responses.
-4. Refreshing a grant moves the token's `expires_on` (`PUT …/tokens/{id}`). If
-   that fails, the next request mints a replacement and deletes the old token.
-5. When the grant ends (revoke, expiry, release, session end, gateway shutdown)
-   the token is deleted, retrying with exponential backoff and logging each
-   attempt.
-6. At startup and every 15 minutes the gateway lists the account's tokens
-   (including expired ones) and deletes every `gateway-gr_*` token it does not
-   hold. The gateway keeps no state, so after a restart every such token is an
-   orphan.
+   The gateway refuses to use the token unless the create response echoes the
+   same IP condition, and deletes it. The token value is kept only in memory.
+   The agent gets a `gwt_` token for `https://api.cloudflare.com`; the `/fwd`
+   proxy swaps it for the Cloudflare token on each request. It takes one
+   authorization snapshot per request: the value it injects is the value it
+   scrubs from the response (raw and base64), together with any value seen
+   earlier in the same request.
+5. Refreshing a grant (including the automatic renewal of 3d/7d grants) moves
+   `expires_on` to the new access expiry (`PUT …/tokens/{id}`). If that fails,
+   the next request mints a replacement and deletes the old token.
+6. When the grant ends (revoke, expiry, release, session end, gateway
+   shutdown) the token is deleted, retrying with exponential backoff and
+   logging each attempt.
+7. If Cloudflare answers 401 or 403 to a forwarded request, the gateway asks
+   the API (at most every 30 seconds per token) whether the token still exists
+   and is active. If it does not (deleted out of band, or deactivated after a
+   leak), the gateway forgets it, and the next request mints a new one.
+8. After unlock and then every 15 minutes, the gateway lists the account's
+   tokens (including expired ones, paging until a short page) and deletes
+   every token named `gateway-<instance>-gr_<64 hex>` that it does not hold.
+   The gateway keeps no state, so after a restart every such token is an
+   orphan. The minting token sits in the encrypted config, so no sweep runs
+   while the gateway is locked.
 
-If creating the token fails, the call that would have returned the `gwt_`
-token fails with an error naming the pair and the Cloudflare error, and the
-grant is revoked.
+Creating a token is retried with backoff on transport errors, HTTP 429 and
+5xx. If it still fails, only that Cloudflare pair is dropped from its grant;
+the grant's other pairs stay. The agent sees a message written by the gateway
+that names the pair and gives the HTTP status and Cloudflare's numeric error
+codes, never Cloudflare's own text. That text goes only to the log, with the
+minting token and every minted value replaced by `[REDACTED]`.
 
 Logs record the grant, scope, target and Cloudflare token ID (`cloudflare_id`)
 for every mint, extend, delete and orphan cleanup. Token values never reach
@@ -45,6 +70,7 @@ the log.
 ## Configuration
 
 ```yaml
+instance: main          # part of every token name
 cloudflare:
   account_id: 0123456789abcdef0123456789abcdef
   api_token: REPLACE_ME_CLOUDFLARE_MINTING_TOKEN   # SOPS-encrypted
@@ -65,24 +91,37 @@ access:
   cf-workers: ["user:alice"]
 ```
 
-- `permission_groups` take IDs (32 hex characters) or names. Names are resolved
-  once through `GET /accounts/{id}/tokens/permission_groups` (case-insensitive);
-  an unknown or ambiguous name fails every mint with an error naming it. To list
-  the groups:
+- `permission_groups` take IDs (32 hex characters) or names (matched
+  case-insensitively; an ambiguous name must be given as an ID). To list the
+  groups:
 
   ```sh
   curl -H "Authorization: Bearer $MINTING_TOKEN" \
     https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/tokens/permission_groups
   ```
 
-- Permission groups apply to one resource type. Use zone-level groups (DNS,
-  Cache Purge, Zone settings) in scopes meant for zone targets, and
-  account-level groups (Workers, Pages, KV, D1) in scopes meant for `account`.
-  Cloudflare refuses a mismatch when the token is created, and the agent gets
-  that error.
+- A scope holds only zone-level groups (DNS, Cache Purge, zone settings), for
+  zone targets, or only account-level groups (Workers, Pages, KV, D1), for
+  `account`.
+- **Never allowed in a scope:** groups that create, edit or read API tokens or
+  manage members and roles. The config is refused when a name matches, and a
+  scope is disabled when an ID resolves to one. The list, from Cloudflare's
+  permission reference and the permission-groups API names, in both the
+  "Edit" (dashboard) and "Write" (API) spellings:
+  - any group naming API tokens: `API Tokens Read/Write` (user tokens),
+    `Account API Tokens Read/Write` (account tokens), `API Token Provisioning`;
+  - any group naming memberships: `Memberships Read/Write`;
+  - `Account Settings Write` (`Account Settings Edit`), which manages members
+    and their roles.
+
+  A token holding one of these could mint, roll or read tokens through `/fwd`.
+  Their values are not known to the gateway, so it cannot scrub them, and they
+  would outlive the grant.
 - `egress_ips` must cover every address the gateway's outbound traffic to
-  `api.cloudflare.com` can come from. A minted token used from anywhere else is
-  refused by Cloudflare.
+  `api.cloudflare.com` can come from. These are ranges, not hosts: any other
+  workload behind the same NAT or inside the same CIDR also satisfies the
+  condition. `0.0.0.0/0` and `::/0` are accepted but switch IP pinning off; the
+  gateway logs `cloudflare_egress_unrestricted` when it loads them.
 
 ### Access rules
 
@@ -90,7 +129,9 @@ access:
 
 - Zone names are compared case-insensitively (a trailing dot is ignored).
   `example.com` does not cover `sub.example.com` or the account.
-- `cloudflare:*` matches every scope.
+- `cloudflare:*` matches every scope. `cloudflare:* account` therefore allows
+  every account-level scope on the account; zone-level scopes are still
+  refused on `account` because of the level check above.
 - Target `*` matches every zone but not `account`; write `account` explicitly.
 - A rule needs a target. Agents can never request `*`.
 
@@ -104,13 +145,28 @@ the gateway's IPs.
    Create Token → Create Custom Token**.
 2. Permissions:
    - **Account → Account API Tokens → Edit** ("Account API Tokens Write" in the
-     API), to create, update, list and delete account tokens;
+     API), to create, update, read, list and delete account tokens and to list
+     permission groups;
    - **Zone → Zone → Read** on all zones of the account, to resolve zone names.
 3. **Client IP Address Filtering:** the gateway's egress IPs.
-4. Name it something that does **not** start with `gateway-gr_` (for example
-   `agent-gateway-minter`); the orphan cleanup deletes tokens with that prefix.
+4. Give it a name that does not have the form `gateway-<instance>-gr_<hex>`
+   (for example `agent-gateway-minter`).
 5. Put the value in `cloudflare.api_token` and the account ID in
    `cloudflare.account_id`.
+
+## Before production: one live smoke test
+
+Everything here was tested against a fake API only. Before relying on it,
+check against the real account, with a throwaway scope:
+
+- a minted token works on its zone from the gateway and is refused (403) from
+  another address; use a protected call such as listing DNS records, not
+  `/tokens/verify`, which is exempt from IP filtering;
+- the create response echoes `condition.request_ip` (otherwise every mint
+  fails with "did not confirm the IP condition");
+- `PUT …/tokens/{id}` with the same body and a later `expires_on` succeeds;
+- the list endpoint pages as expected;
+- a deleted token stops working, and how long that takes.
 
 ## Caveats
 
@@ -119,24 +175,36 @@ the gateway's IPs.
   provider (#7241, closed "not planned") says it can mint permissions beyond its
   own. Anyone who reads the decrypted config can mint anything.
 - **500 account tokens per account.** Each granted Cloudflare pair uses one
-  token while the grant lives. When the cap is hit, minting fails with
-  Cloudflare's error.
-- **One gateway per account.** The orphan cleanup deletes every `gateway-gr_*`
-  token it did not mint, including another gateway's.
+  token while its grant lives. Nothing limits how many approval-free pairs an
+  agent requests, so an approval-free Cloudflare rule lets one agent use up the
+  cap for everyone; keep Cloudflare rules approval-required, or narrow. When
+  the cap is hit, minting fails.
+- **Several gateways on one account** are fine as long as each has its own
+  `instance` name: each sweeps only tokens named for its instance. Two
+  processes with the same instance name (for example during a rolling upgrade)
+  sweep each other's tokens; the older process's grants then fail upstream
+  until its agents request access from the new one.
+- **Revocation at the gateway versus at Cloudflare.** The gateway stops
+  accepting the `gwt_` token as soon as the grant ends. Deleting the Cloudflare
+  token is a separate API call whose effect is not documented to be
+  immediate; community reports say a deleted token can keep working for a
+  while. Until then a leaked minted token keeps working from the egress
+  ranges, for at most its `expires_on` (the access expiry). Use Audit Logs v2
+  (`actor.token_id`) to look for use after deletion.
 - **IP condition key.** The how-to guide spells it `request.ip`; the account
   token API reference spells it `request_ip`. The gateway sends `request_ip`
-  as the API reference specifies. The tests check that against a fake API.
-  Neither spelling has been tested against the live API.
-- **Deletion latency is undocumented.** The gateway deletes the token, and
-  the gateway stops accepting the `gwt_` token immediately. Community reports
-  say a deleted token can keep working for a while, so a leaked minted token may
-  outlive its grant briefly; the IP condition limits where it can be used.
-  Use Audit Logs v2 (`actor.token_id`) to look for use after deletion.
+  and requires the create response to echo it, so a mismatch fails closed.
 - **Cloudflare enforces scope and target, not paths.** A zone DNS scope can
   rewrite every record in that zone; a Workers scope can bind any KV/R2/D1 in
   the account. Grant scopes accordingly.
-- **Account-owned tokens** cannot call user endpoints (`/user`, `/memberships`)
-  and some products need user tokens (see Cloudflare's account-owned tokens
-  page).
-- Cloudflare may deactivate a token on its own (for example after a public
-  leak); requests then fail upstream. Revoke the grant and request it again.
+- **What the agent creates outlives the grant.** Deployed Workers keep
+  running, DNS changes stay, and some scopes can produce credentials that work
+  outside the gateway. R2 temporary credentials die with their parent token.
+  Tunnel tokens, Pages deploy hooks, Access service tokens and similar do not.
+- **Redaction covers what the gateway can see.** The proxy asks for
+  uncompressed responses and scrubs the raw and base64 forms of the token. An
+  upstream that compresses anyway, or encodes the value differently, is not
+  covered.
+- **Account-owned tokens** cannot call user endpoints (`/user`,
+  `/memberships`), and some products need user tokens (see Cloudflare's
+  account-owned tokens page).

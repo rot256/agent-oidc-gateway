@@ -40,14 +40,49 @@ type Scope struct {
 
 var (
 	reScopeName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
-	reGroupID   = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	// reHexID matches Cloudflare account, zone and permission group IDs.
+	reHexID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 )
+
+// ForbiddenGroup reports whether a permission group name grants control over
+// API tokens or account membership. A scope holding one would let an agent
+// mint, read or roll tokens (whose values the gateway cannot scrub) or add
+// members, escaping the grant. The names come from Cloudflare's permission
+// reference and the permission-groups API, in both the "Edit" (dashboard) and
+// "Write" (API) spellings:
+//
+//   - anything naming API tokens: "API Tokens Read/Write" (user tokens),
+//     "Account API Tokens Read/Write" (account tokens), "API Token Provisioning";
+//   - anything naming memberships: "Memberships Read/Write";
+//   - "Account Settings Write"/"Account Settings Edit", which manages members
+//     and their roles.
+//
+// Groups that apply to neither zones nor the account (user-level groups) are
+// refused separately once their scopes are known.
+func ForbiddenGroup(name string) bool {
+	n := strings.Join(strings.Fields(strings.ToLower(name)), " ")
+	switch {
+	case strings.Contains(n, "api token"), strings.Contains(n, "membership"):
+		return true
+	case n == "account settings write", n == "account settings edit":
+		return true
+	}
+	return false
+}
+
+// AnyAddress reports whether an egress prefix matches every address, which
+// makes the IP condition ineffective.
+func AnyAddress(prefix string) bool {
+	p, err := netip.ParsePrefix(prefix)
+	return err == nil && p.Bits() == 0
+}
 
 // Validate checks the fields the gateway needs to mint tokens and normalizes
 // egress IPs to CIDR prefixes.
 func (c *Config) Validate() error {
-	if strings.TrimSpace(c.AccountID) == "" {
-		return errors.New("cloudflare.account_id is required")
+	c.AccountID = strings.TrimSpace(c.AccountID)
+	if !reHexID.MatchString(c.AccountID) {
+		return errors.New("cloudflare.account_id must be the 32-character hex account ID")
 	}
 	if strings.TrimSpace(c.APIToken) == "" {
 		return errors.New("cloudflare.api_token is required")
@@ -75,6 +110,9 @@ func (c *Config) Validate() error {
 		for _, g := range s.PermissionGroups {
 			if strings.TrimSpace(g) == "" {
 				return fmt.Errorf("cloudflare.scopes.%s.permission_groups has an empty entry", name)
+			}
+			if ForbiddenGroup(g) {
+				return fmt.Errorf("cloudflare.scopes.%s: permission group %q manages API tokens or members and is never allowed in a scope", name, g)
 			}
 		}
 	}

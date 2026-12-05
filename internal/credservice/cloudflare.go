@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,8 +15,15 @@ import (
 )
 
 // ErrCloudflareMint indicates the gateway could not create the Cloudflare
-// token for a granted cloudflare:<scope> pair. The grant is revoked.
+// token for a granted cloudflare:<scope> pair. Only that pair is dropped from
+// its grant; the grant's other pairs stay.
 var ErrCloudflareMint = errors.New("cloudflare token could not be created")
+
+// PairFailure is a pair that was approved but could not be issued.
+type PairFailure struct {
+	Pair   grants.Pair
+	Reason string
+}
 
 // cloudflareJob is a Cloudflare token to mint once c.mu is released.
 type cloudflareJob struct {
@@ -23,12 +31,15 @@ type cloudflareJob struct {
 	pair  grants.Pair
 	ctx   context.Context
 	end   time.Time
+	token string   // the gwt_ token issued for the pair
+	hash  [32]byte // its record in tokensByHash
 }
 
 func newCloudflare(cfg *config.Config, log *auditlog.Logger, opts []cloudflare.Option) *cloudflare.Manager {
 	if cfg.Cloudflare == nil {
 		return nil
 	}
+	opts = append([]cloudflare.Option{cloudflare.WithInstance(cfg.Instance)}, opts...)
 	m, err := cloudflare.New(cfg.Cloudflare, log, opts...)
 	if err != nil {
 		log.Error("cloudflare_disabled", "error", err.Error())
@@ -42,6 +53,23 @@ func cloudflareScope(p grants.Pair) string {
 	return strings.TrimPrefix(p.Permission, cloudflare.PermissionPrefix)
 }
 
+// checkCloudflarePairs refuses Cloudflare pairs whose scope is disabled or
+// does not fit the target, before anything is granted.
+func (c *memoryCore) checkCloudflarePairs(ctx context.Context, pairs []grants.Pair) error {
+	for _, p := range pairs {
+		if p.Target.Kind != grants.TargetCloudflare {
+			continue
+		}
+		if c.cf == nil {
+			return fmt.Errorf("%s: cloudflare is not configured", p)
+		}
+		if err := c.cf.CheckTarget(ctx, cloudflareScope(p), p.Target.Cloudflare); err != nil {
+			return fmt.Errorf("%s: %w", p, err)
+		}
+	}
+	return nil
+}
+
 // issueCloudflareTokenLocked binds a new gwt_ token to a granted Cloudflare
 // pair and returns the mint job to run after unlocking.
 func (c *memoryCore) issueCloudflareTokenLocked(g *grantState, p grants.Pair) (IssuedToken, cloudflareJob, error) {
@@ -52,49 +80,104 @@ func (c *memoryCore) issueCloudflareTokenLocked(g *grantState, p grants.Pair) (I
 	if err != nil {
 		return IssuedToken{}, cloudflareJob{}, err
 	}
-	rec := c.tokensByHash[g.tokenHashes[len(g.tokenHashes)-1]]
+	hash := g.tokenHashes[len(g.tokenHashes)-1]
+	rec := c.tokensByHash[hash]
 	rec.cloudflare = p
 	rec.secretName = p.String()
 	rec.destination = c.cf.Origin()
 	tok.Secret, tok.Destination = rec.secretName, rec.destination
-	return tok, cloudflareJob{grant: g, pair: p, ctx: g.ctx, end: effectiveGrantEnd(g)}, nil
+	return tok, cloudflareJob{grant: g, pair: p, ctx: g.ctx, end: g.expiresAt, token: tok.Token, hash: hash}, nil
 }
 
 // runCloudflareJobs mints the Cloudflare tokens behind freshly issued gwt_
-// tokens. If one fails, every grant in jobs is revoked (deleting any token
-// already minted) and the error names the pair.
-func (c *memoryCore) runCloudflareJobs(ctx context.Context, jobs []cloudflareJob) error {
+// tokens. A pair whose token cannot be created (after retries of transient
+// errors) is dropped from its grant, its gwt_ token is withdrawn, and it is
+// reported as a failure with a gateway-written reason. Other pairs, in the
+// same grant or not, are unaffected.
+func (c *memoryCore) runCloudflareJobs(ctx context.Context, jobs []cloudflareJob) []PairFailure {
+	var failures []PairFailure
 	for _, j := range jobs {
 		_, err := c.cf.Token(ctx, j.ctx, j.grant.id, cloudflareScope(j.pair), j.pair.Target.Cloudflare, j.end)
 		if err == nil {
 			continue
 		}
+		reason := "the grant ended"
+		var cfErr *cloudflare.Error
+		if errors.As(err, &cfErr) {
+			reason = cfErr.Error()
+		}
 		c.mu.Lock()
-		for _, other := range jobs {
-			if !other.grant.revoked {
-				c.revokeGrantLocked(other.grant)
-				c.log.Warn("grant_revoked",
-					"session", other.grant.sessionID,
-					"grant", other.grant.id,
-					"reason", "cloudflare_mint_failed",
-				)
+		c.dropCloudflarePairLocked(j)
+		c.mu.Unlock()
+		failures = append(failures, PairFailure{Pair: j.pair, Reason: reason})
+	}
+	return failures
+}
+
+// dropCloudflarePairLocked withdraws a failed pair from its grant. A grant
+// left without pairs is revoked.
+func (c *memoryCore) dropCloudflarePairLocked(j cloudflareJob) {
+	g := j.grant
+	delete(c.tokensByHash, j.hash)
+	g.tokenHashes = slices.DeleteFunc(g.tokenHashes, func(h [32]byte) bool { return h == j.hash })
+	if g.revoked {
+		return
+	}
+	s, ok := c.sessionsByID[g.sessionID]
+	if !ok {
+		return
+	}
+	c.log.Warn("grant_pair_dropped",
+		"session", g.sessionID, "grant", g.id, "pair", j.pair.String(), "reason", "cloudflare_mint_failed")
+	if len(g.pairs) <= 1 {
+		c.revokeGrantLocked(g)
+		c.log.Warn("grant_revoked", "session", g.sessionID, "grant", g.id, "reason", "no_pairs_left")
+		return
+	}
+	c.unindexGrantLocked(s, g)
+	g.pairs = slices.DeleteFunc(g.pairs, func(p grants.Pair) bool { return p == j.pair })
+	c.indexGrantLocked(s, g)
+}
+
+func withoutPairs(pairs []grants.Pair, failures []PairFailure) []grants.Pair {
+	return slices.DeleteFunc(slices.Clone(pairs), func(p grants.Pair) bool {
+		return slices.ContainsFunc(failures, func(f PairFailure) bool { return f.Pair == p })
+	})
+}
+
+// withoutFailed filters out the gwt_ tokens of failed pairs.
+func withoutFailed(tokens []IssuedToken, jobs []cloudflareJob, failures []PairFailure) []IssuedToken {
+	if len(failures) == 0 {
+		return tokens
+	}
+	drop := make(map[string]bool)
+	for _, j := range jobs {
+		for _, f := range failures {
+			if f.Pair == j.pair {
+				drop[j.token] = true
 			}
 		}
-		c.mu.Unlock()
-		return fmt.Errorf("%w for %s: %v; the grant was revoked, request access again", ErrCloudflareMint, j.pair, err)
 	}
-	return nil
+	return slices.DeleteFunc(tokens, func(t IssuedToken) bool { return drop[t.Token] })
+}
+
+func failuresError(failures []PairFailure) error {
+	parts := make([]string, len(failures))
+	for i, f := range failures {
+		parts[i] = f.Pair.String() + ": " + f.Reason
+	}
+	return fmt.Errorf("%w (%s); request the pair again", ErrCloudflareMint, strings.Join(parts, "; "))
 }
 
 // extendCloudflareLocked moves the expiry of a refreshed grant's Cloudflare
-// tokens to the grant's new end.
+// tokens to the grant's new access expiry.
 func (c *memoryCore) extendCloudflareLocked(g *grantState) {
 	if c.cf == nil {
 		return
 	}
 	for _, p := range g.pairs {
 		if p.Target.Kind == grants.TargetCloudflare {
-			c.cf.Extend(g.id, effectiveGrantEnd(g))
+			c.cf.Extend(g.id, g.expiresAt)
 			return
 		}
 	}
@@ -113,7 +196,7 @@ func (c *memoryCore) cloudflareCapabilities(res *CapabilitiesResult) {
 		res.Permissions = append(res.Permissions, PermissionCapability{
 			Permission:   cloudflare.PermissionPrefix + s.Name,
 			Description:  desc,
-			TargetFormat: `zone name (e.g. example.com) or "account"`,
+			TargetFormat: `zone name (e.g. example.com) or "account", depending on the scope`,
 		})
 	}
 }

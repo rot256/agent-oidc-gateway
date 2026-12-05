@@ -3,6 +3,9 @@ package cloudflare_test
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -89,7 +92,7 @@ func TestMintZoneTokenPolicy(t *testing.T) {
 		t.Fatalf("want 1 token, got %d", len(toks))
 	}
 	tok := toks[0]
-	if tok.Value != val || tok.Name != "gateway-gr_abc" {
+	if tok.Value != val || tok.Name != "gateway-default-gr_abc" {
 		t.Fatalf("token name/value mismatch: %+v", tok)
 	}
 	if len(tok.Policies) != 1 {
@@ -109,7 +112,8 @@ func TestMintZoneTokenPolicy(t *testing.T) {
 	if !tok.NotBefore.Equal(now.Truncate(time.Second)) {
 		t.Fatalf("not_before = %v, want %v", tok.NotBefore, now.Truncate(time.Second))
 	}
-	if want := end.Truncate(time.Second).Add(time.Second); !tok.ExpiresOn.Equal(want) {
+	// Rounded down: Cloudflare never accepts the token past the grant's end.
+	if want := end.Truncate(time.Second); !tok.ExpiresOn.Equal(want) {
 		t.Fatalf("expires_on = %v, want %v", tok.ExpiresOn, want)
 	}
 
@@ -192,23 +196,23 @@ func TestMintFailures(t *testing.T) {
 	f := newFakeCloudflare(t)
 	m := newTestManager(t, f, nil)
 	ctx := context.Background()
-	if _, err := m.Token(ctx, ctx, "gr_x", "dns-edit", "missing.example.net", time.Now().Add(time.Hour)); err == nil || !strings.Contains(err.Error(), `zone "missing.example.net" not found`) {
+	if _, err := m.Token(ctx, ctx, "gr_x", "dns-edit", "missing.example.net", time.Now().Add(time.Hour)); err == nil || err.Error() != `zone "missing.example.net" is not in the Cloudflare account` {
 		t.Fatalf("missing zone error = %v", err)
 	}
 	f.setCreateFailure("Maximum number of API tokens reached")
 	_, err := m.Token(ctx, ctx, "gr_x", "dns-edit", "example.com", time.Now().Add(time.Hour))
-	if err == nil || !strings.Contains(err.Error(), "Maximum number of API tokens reached") {
+	if err == nil || err.Error() != "Cloudflare API refused to create the token (HTTP 400, code 1001)" {
 		t.Fatalf("create failure error = %v", err)
 	}
-	if strings.Contains(err.Error(), testAdminToken) {
-		t.Fatal("error leaks the minting token")
+	if !errors.Is(err, cloudflare.ErrMint) {
+		t.Fatalf("error kind = %v", err)
 	}
 }
 
 func TestOrphanCleanupAtStartup(t *testing.T) {
 	f := newFakeCloudflare(t)
-	f.seed("gateway-gr_left-over", "active")
-	f.seed("gateway-gr_old", "expired")
+	f.seed(orphanName("default", 1), "active")
+	f.seed(orphanName("default", 2), "expired")
 	f.seed("gateway-minter", "active") // the operator's own token: never touched
 	f.seed("ci-deploy", "active")
 	var logBuf syncBuffer
@@ -225,13 +229,14 @@ func TestOrphanCleanupAtStartup(t *testing.T) {
 	}
 
 	// Periodic sweeps keep live tokens.
-	if _, err := m.Token(context.Background(), grantCtx, "gr_live", "dns-edit", "example.com", time.Now().Add(time.Hour)); err != nil {
+	live := liveGrantID(7)
+	if _, err := m.Token(context.Background(), grantCtx, live, "dns-edit", "example.com", time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	f.seed("gateway-gr_crashed", "active")
+	f.seed(orphanName("default", 3), "active")
 	waitFor(t, "periodic sweep", func() bool { return len(f.snapshot()) == 3 })
 	time.Sleep(60 * time.Millisecond)
-	if got := strings.Join(f.names(), ","); got != "ci-deploy,gateway-gr_live,gateway-minter" {
+	if got := strings.Join(f.names(), ","); got != "ci-deploy,gateway-default-"+live+",gateway-minter" {
 		t.Fatalf("remaining tokens = %s", got)
 	}
 }
@@ -256,17 +261,91 @@ func TestCloseDeletesLiveTokens(t *testing.T) {
 	}
 }
 
-func TestUnknownPermissionGroupName(t *testing.T) {
+func TestRefusedScopes(t *testing.T) {
 	f := newFakeCloudflare(t)
 	cfg := testConfig()
-	cfg.Scopes["bad"] = cloudflare.Scope{PermissionGroups: []string{"No Such Group"}}
-	m, err := cloudflare.New(cfg, nil, cloudflare.WithBaseURL(f.baseURL()), cloudflare.WithUpstreamCA(f.caPEM))
+	cfg.Scopes["unknown"] = cloudflare.Scope{PermissionGroups: []string{"No Such Group"}}
+	// IDs pass config validation; the API names reveal what they are.
+	cfg.Scopes["tokens"] = cloudflare.Scope{PermissionGroups: []string{acctTokensWriteID}}
+	cfg.Scopes["members"] = cloudflare.Scope{PermissionGroups: []string{acctSettingsWriteID}}
+	cfg.Scopes["user"] = cloudflare.Scope{PermissionGroups: []string{userDetailsReadID}}
+	cfg.Scopes["mixed"] = cloudflare.Scope{PermissionGroups: []string{dnsWriteID, workersID}}
+	var logBuf syncBuffer
+	m, err := cloudflare.New(cfg, auditlog.New(&logBuf, 200), cloudflare.WithBaseURL(f.baseURL()), cloudflare.WithUpstreamCA(f.caPEM))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	_, err = m.Token(context.Background(), context.Background(), "gr_g", "dns-edit", "example.com", time.Now().Add(time.Hour))
-	if err == nil || !strings.Contains(err.Error(), `unknown permission group "No Such Group"`) {
-		t.Fatalf("err = %v", err)
+	ctx := context.Background()
+	for scope, want := range map[string]string{
+		"unknown": `unknown permission group "No Such Group"`,
+		"tokens":  `"Account API Tokens Write" manages API tokens or members`,
+		"members": `"Account Settings Write" manages API tokens or members`,
+		"user":    `applies to com.cloudflare.api.user`,
+		"mixed":   "mixes zone-level and account-level",
+	} {
+		for _, target := range []string{"example.com", "account"} {
+			err := m.CheckTarget(ctx, scope, target)
+			if err == nil || !strings.Contains(err.Error(), want) || !errors.Is(err, cloudflare.ErrScope) {
+				t.Errorf("CheckTarget(%s, %s) = %v, want %q", scope, target, err, want)
+			}
+			if _, err := m.Token(ctx, ctx, "gr_g", scope, target, time.Now().Add(time.Hour)); err == nil {
+				t.Errorf("Token(%s, %s) minted", scope, target)
+			}
+		}
 	}
+	if n := len(f.snapshot()); n != 0 {
+		t.Fatalf("%d tokens minted for refused scopes", n)
+	}
+	if !strings.Contains(logBuf.String(), "cloudflare_scope_refused") {
+		t.Error("refused scopes are not logged")
+	}
+	// The good scopes keep working.
+	if _, err := m.Token(ctx, ctx, "gr_g", "dns-edit", "example.com", time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The fake enforces token management from the caller's own policy: a minted
+// DNS token cannot create tokens, a token that held the management group could.
+// This is what TestRefusedScopes keeps from ever being minted.
+func TestFakeEnforcesTokenManagementByPolicy(t *testing.T) {
+	f := newFakeCloudflare(t)
+	m := newTestManager(t, f, nil)
+	ctx := context.Background()
+	dnsValue, err := m.Token(ctx, ctx, "gr_p", "dns-edit", "example.com", time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := `{"name":"escape","policies":[{"effect":"allow","permission_groups":[{"id":"` + dnsWriteID + `"}],"resources":{"` + "com.cloudflare.api.account." + testAccountID + `":"*"}}]}`
+	create := func(bearer string) int {
+		req, _ := http.NewRequest(http.MethodPost, f.baseURL()+"/accounts/"+testAccountID+"/tokens", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		resp, err := f.srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if got := create(dnsValue); got != http.StatusForbidden {
+		t.Fatalf("DNS token creating a token: status %d, want 403", got)
+	}
+	f.mu.Lock()
+	f.tokens["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"] = &fakeToken{
+		ID: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", Name: "escaped", Value: "cfat_escaped", Status: "active",
+		Policies: []fakePolicy{{Effect: "allow", PermissionGroups: []fakeGroupRef{{ID: acctTokensWriteID}}, Resources: map[string]string{accountResource: "*"}}},
+	}
+	f.mu.Unlock()
+	if got := create("cfat_escaped"); got != http.StatusOK {
+		t.Fatalf("token-management token creating a token: status %d, want 200", got)
+	}
+}
+
+// liveGrantID is a well-formed grant ID (gr_ + 64 hex digits).
+func liveGrantID(n int) string { return fmt.Sprintf("gr_%064x", n) }
+
+// orphanName is the token name an earlier run of instance left behind.
+func orphanName(instance string, n int) string {
+	return "gateway-" + instance + "-" + liveGrantID(1000+n)
 }

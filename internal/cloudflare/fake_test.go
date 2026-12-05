@@ -20,9 +20,16 @@ import (
 const (
 	testAccountID  = "0123456789abcdef0123456789abcdef"
 	testAdminToken = "cfat_admin-minting-token-do-not-leak"
+	testAdminID    = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	dnsWriteID     = "4755a26eedb94da69e1066d98aa820be"
 	zoneReadID     = "c8fed203ed3043cba015a93ad1616f1f"
 	workersID      = "e086da7e2179491d91ee5f35b3ca210a"
+	// Token and member management groups, which no scope may hold.
+	acctTokensWriteID   = "5bc3f8b21c554832afc660159ab75fa4"
+	userTokensWriteID   = "686d18d5ac6c441c867cbf6771e58a0a"
+	acctSettingsWriteID = "1af1fa2adc104452b74a9a3364202f20"
+	// A user-level group: refused because it is neither zone nor account level.
+	userDetailsReadID = "8acbe5bb0d54464ab867149d7f7cf8ac"
 )
 
 // fakeCloudflare is an in-memory stand-in for the parts of the Cloudflare v4
@@ -40,12 +47,16 @@ type fakeCloudflare struct {
 	order          []string
 	deleteFailures int // fail this many deletes with HTTP 500
 	createFailure  string
+	createFailures int  // fail this many creates with HTTP 503
+	omitCondition  bool // leave condition out of the create response
+	createGate     map[string]chan struct{}
 	deletes        int
 	updates        int
 	protectedAuth  []string
 }
 
 type fakeToken struct {
+	System    bool // the operator's own token: hidden from snapshot()
 	ID        string
 	Name      string
 	Value     string
@@ -88,7 +99,13 @@ var fakeGroups = []map[string]any{
 	{"id": dnsWriteID, "name": "DNS Write", "scopes": []string{"com.cloudflare.api.account.zone"}},
 	{"id": zoneReadID, "name": "Zone Read", "scopes": []string{"com.cloudflare.api.account.zone"}},
 	{"id": workersID, "name": "Workers Scripts Write", "scopes": []string{"com.cloudflare.api.account"}},
+	{"id": acctTokensWriteID, "name": "Account API Tokens Write", "scopes": []string{"com.cloudflare.api.account"}},
+	{"id": userTokensWriteID, "name": "API Tokens Write", "scopes": []string{"com.cloudflare.api.user"}},
+	{"id": acctSettingsWriteID, "name": "Account Settings Write", "scopes": []string{"com.cloudflare.api.account"}},
+	{"id": userDetailsReadID, "name": "User Details Read", "scopes": []string{"com.cloudflare.api.user"}},
 }
+
+const accountResource = "com.cloudflare.api.account." + testAccountID
 
 func newFakeCloudflare(t *testing.T) *fakeCloudflare {
 	t.Helper()
@@ -99,8 +116,20 @@ func newFakeCloudflare(t *testing.T) *fakeCloudflare {
 			"example.org":      "9a7806061c88ada191ed06f989cc3dac",
 			"auto.example.com": "5f2a6d4b3c1e0f9a8b7c6d5e4f3a2b1c",
 		},
-		tokens: make(map[string]*fakeToken),
+		tokens:     make(map[string]*fakeToken),
+		createGate: make(map[string]chan struct{}),
 	}
+	// The operator's minting token: Account API Tokens Write and Zone Read on
+	// the account. The fake authorizes every call by the caller's policy.
+	f.tokens[testAdminID] = &fakeToken{
+		System: true, ID: testAdminID, Name: "agent-gateway-minter", Value: testAdminToken, Status: "active",
+		Policies: []fakePolicy{{
+			Effect:           "allow",
+			PermissionGroups: []fakeGroupRef{{ID: acctTokensWriteID}, {ID: zoneReadID}},
+			Resources:        map[string]string{accountResource: "*"},
+		}},
+	}
+	f.order = append(f.order, testAdminID)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/client/v4/", f.serve)
 	f.srv = httptest.NewTLSServer(mux)
@@ -134,11 +163,39 @@ func (f *fakeCloudflare) snapshot() []fakeToken {
 	defer f.mu.Unlock()
 	out := make([]fakeToken, 0, len(f.tokens))
 	for _, id := range f.order {
-		if t, ok := f.tokens[id]; ok {
+		if t, ok := f.tokens[id]; ok && !t.System {
 			out = append(out, *t)
 		}
 	}
 	return out
+}
+
+// remove deletes a token behind the gateway's back.
+func (f *fakeCloudflare) remove(id string) {
+	f.mu.Lock()
+	delete(f.tokens, id)
+	f.mu.Unlock()
+}
+
+func (f *fakeCloudflare) setCreateFailures(n int) {
+	f.mu.Lock()
+	f.createFailures = n
+	f.mu.Unlock()
+}
+
+func (f *fakeCloudflare) setOmitCondition(v bool) {
+	f.mu.Lock()
+	f.omitCondition = v
+	f.mu.Unlock()
+}
+
+// gateCreate makes creates whose resource names zoneID block until release.
+func (f *fakeCloudflare) gateCreate(zoneID string) (release func()) {
+	ch := make(chan struct{})
+	f.mu.Lock()
+	f.createGate[zoneID] = ch
+	f.mu.Unlock()
+	return func() { close(ch) }
 }
 
 func (f *fakeCloudflare) names() []string {
@@ -204,33 +261,31 @@ func (f *fakeCloudflare) serve(w http.ResponseWriter, r *http.Request) {
 	tokensBase := "accounts/" + testAccountID + "/tokens"
 
 	switch {
-	case path == "/"+tokensBase+"/permission_groups" && r.Method == http.MethodGet:
-		if !f.requireAdmin(w, r) {
+	case strings.HasPrefix(path, "/"+tokensBase):
+		// Every token-management call needs Account API Tokens Write on the
+		// account in the caller's own policy.
+		if _, ok := f.authorize(w, r, acctTokensWriteID, accountResource); !ok {
 			return
 		}
-		writeJSON(w, 200, fakeGroups, nil)
-	case path == "/"+tokensBase && r.Method == http.MethodPost:
-		if f.requireAdmin(w, r) {
+		switch {
+		case path == "/"+tokensBase+"/permission_groups" && r.Method == http.MethodGet:
+			writeJSON(w, 200, fakeGroups, nil)
+		case path == "/"+tokensBase && r.Method == http.MethodPost:
 			f.create(w, r)
-		}
-	case path == "/"+tokensBase && r.Method == http.MethodGet:
-		if f.requireAdmin(w, r) {
+		case path == "/"+tokensBase && r.Method == http.MethodGet:
 			f.list(w, r)
-		}
-	case strings.HasPrefix(path, "/"+tokensBase+"/") && len(parts) == 4:
-		if !f.requireAdmin(w, r) {
-			return
-		}
-		switch r.Method {
-		case http.MethodPut:
+		case len(parts) == 4 && r.Method == http.MethodGet:
+			f.get(w, parts[3])
+		case len(parts) == 4 && r.Method == http.MethodPut:
 			f.update(w, r, parts[3])
-		case http.MethodDelete:
+		case len(parts) == 4 && r.Method == http.MethodDelete:
 			f.delete(w, parts[3])
 		default:
 			writeErr(w, 405, 10000, "method not allowed")
 		}
 	case path == "/zones" && r.Method == http.MethodGet:
-		if !f.requireAdmin(w, r) {
+		caller, ok := f.authorize(w, r, zoneReadID, "")
+		if !ok {
 			return
 		}
 		if r.URL.Query().Get("account.id") != testAccountID {
@@ -238,9 +293,9 @@ func (f *fakeCloudflare) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		name := r.URL.Query().Get("name")
-		var out []map[string]string
-		if id, ok := f.zones[name]; ok {
-			out = append(out, map[string]string{"id": id, "name": name})
+		var out []map[string]any
+		if id, ok := f.zones[name]; ok && covers(caller, zoneReadID, "com.cloudflare.api.account.zone."+id) {
+			out = append(out, map[string]any{"id": id, "name": name, "account": map[string]string{"id": testAccountID}})
 		}
 		writeJSON(w, 200, out, nil)
 	case len(parts) == 3 && parts[0] == "zones" && parts[2] == "dns_records":
@@ -252,12 +307,71 @@ func (f *fakeCloudflare) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (f *fakeCloudflare) requireAdmin(w http.ResponseWriter, r *http.Request) bool {
-	if bearer(r) != testAdminToken {
-		writeErr(w, 403, 10000, "Authentication error")
-		return false
+// covers reports whether tok grants group on resource; the account resource
+// covers its zones. An empty resource accepts any.
+func covers(tok fakeToken, group, resource string) bool {
+	for _, p := range tok.Policies {
+		if p.Effect != "allow" || !slices.ContainsFunc(p.PermissionGroups, func(g fakeGroupRef) bool { return g.ID == group }) {
+			continue
+		}
+		if resource == "" || p.Resources[resource] == "*" || p.Resources[accountResource] == "*" {
+			return true
+		}
 	}
-	return true
+	return false
+}
+
+// lookup returns a copy of the live token presented by r, checking its time
+// window and IP condition the way Cloudflare does.
+func (f *fakeCloudflare) lookup(r *http.Request) (fakeToken, int, string) {
+	presented := bearer(r)
+	f.mu.Lock()
+	var tok *fakeToken
+	for _, t := range f.tokens {
+		if t.Value == presented {
+			tok = t
+		}
+	}
+	var cp fakeToken
+	if tok != nil {
+		cp = *tok
+	}
+	f.mu.Unlock()
+	now := time.Now()
+	switch {
+	case tok == nil || cp.Status != "active":
+		return cp, 401, "Invalid API Token"
+	case !cp.NotBefore.IsZero() && now.Add(2*time.Second).Before(cp.NotBefore),
+		!cp.ExpiresOn.IsZero() && !now.Before(cp.ExpiresOn):
+		return cp, 401, "Invalid API Token"
+	}
+	if cp.Condition != nil && len(cp.Condition.RequestIP.In) > 0 {
+		host, _, _ := net.SplitHostPort(r.RemoteAddr)
+		addr, _ := netip.ParseAddr(host)
+		allowed := false
+		for _, c := range cp.Condition.RequestIP.In {
+			if p, err := netip.ParsePrefix(c); err == nil && p.Contains(addr.Unmap()) {
+				allowed = true
+			}
+		}
+		if !allowed {
+			return cp, 403, "Cannot use the access token from location"
+		}
+	}
+	return cp, 0, ""
+}
+
+func (f *fakeCloudflare) authorize(w http.ResponseWriter, r *http.Request, group, resource string) (fakeToken, bool) {
+	tok, status, msg := f.lookup(r)
+	if status != 0 {
+		writeErr(w, status, 1000, msg)
+		return tok, false
+	}
+	if !covers(tok, group, resource) {
+		writeErr(w, 403, 10000, "Authentication error")
+		return tok, false
+	}
+	return tok, true
 }
 
 func (f *fakeCloudflare) decodeBody(w http.ResponseWriter, r *http.Request) (fakeTokenBody, bool) {
@@ -317,9 +431,23 @@ func (f *fakeCloudflare) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.mu.Lock()
+	var gate chan struct{}
+	for res := range body.Policies[0].Resources {
+		gate = f.createGate[strings.TrimPrefix(res, "com.cloudflare.api.account.zone.")]
+	}
+	f.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.createFailure != "" {
 		writeErr(w, 400, 1001, f.createFailure)
+		return
+	}
+	if f.createFailures > 0 {
+		f.createFailures--
+		writeErr(w, 503, 10000, "service unavailable")
 		return
 	}
 	tok := &fakeToken{
@@ -334,7 +462,25 @@ func (f *fakeCloudflare) create(w http.ResponseWriter, r *http.Request) {
 	}
 	f.tokens[tok.ID] = tok
 	f.order = append(f.order, tok.ID)
-	writeJSON(w, 200, map[string]any{"id": tok.ID, "name": tok.Name, "status": tok.Status, "value": tok.Value}, nil)
+	resp := map[string]any{
+		"id": tok.ID, "name": tok.Name, "status": tok.Status, "value": tok.Value,
+		"policies": tok.Policies, "expires_on": body.ExpiresOn, "not_before": body.NotBefore,
+	}
+	if tok.Condition != nil && !f.omitCondition {
+		resp["condition"] = tok.Condition
+	}
+	writeJSON(w, 200, resp, nil)
+}
+
+func (f *fakeCloudflare) get(w http.ResponseWriter, id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	tok, ok := f.tokens[id]
+	if !ok {
+		writeErr(w, 404, 1003, "token not found")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"id": tok.ID, "name": tok.Name, "status": tok.Status}, nil)
 }
 
 func (f *fakeCloudflare) update(w http.ResponseWriter, r *http.Request, id string) {
@@ -410,36 +556,11 @@ func (f *fakeCloudflare) protected(w http.ResponseWriter, r *http.Request, resou
 	presented := bearer(r)
 	f.mu.Lock()
 	f.protectedAuth = append(f.protectedAuth, presented)
-	var tok *fakeToken
-	for _, t := range f.tokens {
-		if t.Value == presented {
-			tok = t
-		}
-	}
 	f.mu.Unlock()
-	now := time.Now()
-	switch {
-	case tok == nil || tok.Status != "active":
-		writeErr(w, 401, 1000, "Invalid API Token")
+	tok, status, msg := f.lookup(r)
+	if status != 0 {
+		writeErr(w, status, 1000, msg)
 		return
-	case !tok.NotBefore.IsZero() && now.Add(2*time.Second).Before(tok.NotBefore),
-		!tok.ExpiresOn.IsZero() && !now.Before(tok.ExpiresOn):
-		writeErr(w, 401, 1000, "Invalid API Token")
-		return
-	}
-	if tok.Condition != nil && len(tok.Condition.RequestIP.In) > 0 {
-		host, _, _ := net.SplitHostPort(r.RemoteAddr)
-		addr, _ := netip.ParseAddr(host)
-		allowed := false
-		for _, c := range tok.Condition.RequestIP.In {
-			if p, err := netip.ParsePrefix(c); err == nil && p.Contains(addr.Unmap()) {
-				allowed = true
-			}
-		}
-		if !allowed {
-			writeErr(w, 403, 9109, "Cannot use the access token from location")
-			return
-		}
 	}
 	covered := false
 	for _, p := range tok.Policies {

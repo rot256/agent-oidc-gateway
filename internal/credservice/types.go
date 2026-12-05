@@ -241,6 +241,7 @@ type RequestAccessResult struct {
 	Lifetime           string
 	Refresh            bool
 	ExpiresAt          time.Time
+	Failures           []PairFailure // approved pairs that could not be issued
 }
 
 // AccessStatusInput queries or long-polls a pending request (§5.2 step 7).
@@ -259,6 +260,7 @@ type AccessStatusResult struct {
 	Tokens    []IssuedToken
 	ExpiresAt time.Time
 	Reason    string
+	Failures  []PairFailure // approved pairs that could not be issued
 }
 
 // ApprovePairView describes one pair on `/approve/<request_id>` with the exact

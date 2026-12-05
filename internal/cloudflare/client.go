@@ -28,9 +28,11 @@ type client struct {
 	http      *http.Client
 }
 
-// APIError is a non-success Cloudflare API response.
+// APIError is a non-success Cloudflare API response. Its Messages are
+// Cloudflare's own text: log them (scrubbed), never show them to agents.
 type APIError struct {
 	Status   int
+	Codes    []int
 	Messages []string
 }
 
@@ -41,9 +43,31 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("cloudflare API returned HTTP %d: %s", e.Status, strings.Join(e.Messages, "; "))
 }
 
+// summary is the locally written form of the error: status and codes only.
+func (e *APIError) summary() string {
+	if len(e.Codes) == 0 {
+		return fmt.Sprintf("HTTP %d", e.Status)
+	}
+	codes := make([]string, len(e.Codes))
+	for i, c := range e.Codes {
+		codes[i] = strconv.Itoa(c)
+	}
+	return fmt.Sprintf("HTTP %d, code %s", e.Status, strings.Join(codes, ", "))
+}
+
 func isNotFound(err error) bool {
 	var apiErr *APIError
 	return errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound
+}
+
+// isTransient reports whether retrying the call may succeed: transport
+// errors, rate limiting and server errors.
+func isTransient(err error) bool {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.Status == http.StatusTooManyRequests || apiErr.Status >= 500
+	}
+	return err != nil
 }
 
 type envelope struct {
@@ -103,6 +127,7 @@ func (c *client) do(ctx context.Context, method, path string, query url.Values, 
 	if resp.StatusCode/100 != 2 || jsonErr != nil || !env.Success {
 		apiErr := &APIError{Status: resp.StatusCode}
 		for _, e := range env.Errors {
+			apiErr.Codes = append(apiErr.Codes, e.Code)
 			apiErr.Messages = append(apiErr.Messages, fmt.Sprintf("%d %s", e.Code, e.Message))
 		}
 		if resp.StatusCode/100 == 2 && jsonErr != nil {
@@ -149,10 +174,11 @@ type tokenRequest struct {
 }
 
 type tokenInfo struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Status string `json:"status"`
-	Value  string `json:"value,omitempty"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Status    string          `json:"status"`
+	Value     string          `json:"value,omitempty"`
+	Condition *tokenCondition `json:"condition,omitempty"`
 }
 
 func formatTime(t time.Time) string {
@@ -179,30 +205,40 @@ func (c *client) updateToken(ctx context.Context, id string, req tokenRequest) e
 	return err
 }
 
+func (c *client) getToken(ctx context.Context, id string) (tokenInfo, error) {
+	var out tokenInfo
+	_, err := c.do(ctx, http.MethodGet, c.tokensPath()+"/"+url.PathEscape(id), nil, nil, &out)
+	return out, err
+}
+
 func (c *client) deleteToken(ctx context.Context, id string) error {
 	_, err := c.do(ctx, http.MethodDelete, c.tokensPath()+"/"+url.PathEscape(id), nil, nil, nil)
 	return err
 }
 
+const listPageSize = 50
+
 // listTokens returns every account token, including recently expired ones.
+// It pages until a page comes back short or empty and never relies on
+// result_info, which may be missing.
 func (c *client) listTokens(ctx context.Context) ([]tokenInfo, error) {
 	var all []tokenInfo
-	for page := 1; ; page++ {
+	for page := 1; page <= 1000; page++ {
 		q := url.Values{
 			"page":            {strconv.Itoa(page)},
-			"per_page":        {"50"},
+			"per_page":        {strconv.Itoa(listPageSize)},
 			"include_expired": {"true"},
 		}
 		var batch []tokenInfo
-		env, err := c.do(ctx, http.MethodGet, c.tokensPath(), q, nil, &batch)
-		if err != nil {
+		if _, err := c.do(ctx, http.MethodGet, c.tokensPath(), q, nil, &batch); err != nil {
 			return nil, err
 		}
 		all = append(all, batch...)
-		if len(batch) == 0 || env.ResultInfo == nil || env.ResultInfo.TotalCount <= len(all) || page >= 1000 {
-			return all, nil
+		if len(batch) < listPageSize {
+			break
 		}
 	}
+	return all, nil
 }
 
 type permissionGroup struct {
@@ -219,20 +255,40 @@ func (c *client) permissionGroups(ctx context.Context) ([]permissionGroup, error
 	return out, nil
 }
 
-// zoneID resolves a zone name in the account to its ID.
+// errZoneNotFound means the account has no zone with that exact name.
+var errZoneNotFound = errors.New("zone not found")
+
+// zoneID resolves a zone name in the account to its ID. It needs exactly one
+// exact match owned by the account, with a well-formed ID.
 func (c *client) zoneID(ctx context.Context, name string) (string, error) {
 	q := url.Values{"name": {name}, "account.id": {c.accountID}}
 	var zones []struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
+		ID      string `json:"id"`
+		Name    string `json:"name"`
+		Account struct {
+			ID string `json:"id"`
+		} `json:"account"`
 	}
 	if _, err := c.do(ctx, http.MethodGet, "/zones", q, nil, &zones); err != nil {
 		return "", err
 	}
+	var ids []string
 	for _, z := range zones {
-		if strings.EqualFold(z.Name, name) && z.ID != "" {
-			return z.ID, nil
+		if !strings.EqualFold(z.Name, name) {
+			continue
 		}
+		if z.Account.ID != "" && z.Account.ID != c.accountID {
+			continue
+		}
+		ids = append(ids, z.ID)
 	}
-	return "", fmt.Errorf("zone %q not found in the Cloudflare account", name)
+	switch {
+	case len(ids) == 0:
+		return "", errZoneNotFound
+	case len(ids) > 1:
+		return "", fmt.Errorf("zone %q matched %d zones", name, len(ids))
+	case !reHexID.MatchString(ids[0]):
+		return "", fmt.Errorf("zone %q has a malformed ID", name)
+	}
+	return ids[0], nil
 }
