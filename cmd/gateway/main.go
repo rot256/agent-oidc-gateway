@@ -22,6 +22,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/gitgw"
@@ -209,6 +210,7 @@ func main() {
 	}
 
 	var (
+		showVersion    = flag.Bool("version", false, "print the gateway version and exit")
 		configPath     = flag.String("config", "", "path to SOPS-encrypted gateway YAML config (required)")
 		allowedTypes   = flag.String("allowed-key-types", "age", "comma-separated allowed SOPS key types")
 		allowedRecips  = flag.String("allowed-recipients", "", "comma-separated allowed SOPS recipients (required)")
@@ -226,6 +228,10 @@ func main() {
 	)
 	flag.Var(&ageKeyFiles, "age-key-file", "path to a plain age identity file (repeatable)")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(buildinfo.Version)
+		return
+	}
 
 	if strings.TrimSpace(*configPath) == "" {
 		fmt.Fprintln(os.Stderr, "gateway: -config is required")
