@@ -168,3 +168,20 @@ func TestForcePushPolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestNewBranchRequiresVerifiedUpstreamHEAD(t *testing.T) {
+	const session = "push-session"
+	e := newConcEnv(t, session)
+	if out, err := e.lsRemote(session); err != nil {
+		t.Fatalf("populate mirror: %v\n%s", err, out)
+	}
+	concGitMust(t, e.upRepo, "update-ref", "--no-deref", "HEAD", e.mainOID)
+	ref := "refs/heads/agent/" + session + "/branch"
+	out, err := e.push(session, e.commit(e.mainOID, "new branch"), ref)
+	if err == nil || !strings.Contains(out, "upstream default branch could not be verified") {
+		t.Fatalf("push with detached upstream HEAD: %v\n%s", err, out)
+	}
+	if refsOf(t, e.upRepo)[ref] != "" {
+		t.Fatal("unverified new branch reached upstream")
+	}
+}

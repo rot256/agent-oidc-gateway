@@ -86,6 +86,11 @@ func ValidateGitHub(g *GitHubConfig) error {
 				if strings.TrimSpace(p) == "" {
 					return fmt.Errorf("config: github.repos.%s has empty protected_path", canon)
 				}
+				for _, component := range strings.Split(strings.TrimSuffix(p, "/"), "/") {
+					if component == "" || component == "." || component == ".." {
+						return fmt.Errorf("config: github.repos.%s has invalid protected_path %q", canon, p)
+					}
+				}
 			}
 			normalizedRepos[canon] = policy
 		}
