@@ -369,6 +369,9 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 
 	// 7. Sessions page shows live grant without secrets and enforces POST+CSRF+Origin on revokes.
 	resp, sessHTML = doGet("/")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET / = %d, want 200", resp.StatusCode)
+	}
 	for _, secret := range []string{cfg.IDP.ClientSecret, cfg.GitHub.Token, cfg.Secrets["openai"].Value, res.SessionKey} {
 		if strings.Contains(sessHTML, secret) {
 			t.Errorf("secret %q leaked into sessions page", secret)
@@ -395,6 +398,9 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 
 	// 8. Logout drops the session cookie so subsequent GET / redirects to /login.
 	resp, sessHTML = doGet("/")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET / before logout = %d, want 200", resp.StatusCode)
+	}
 	logoutCSRF := extractCSRF(t, sessHTML)
 	resp, _ = doPost("/logout", url.Values{"csrf_token": {logoutCSRF}}, ts.URL)
 	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/login" {
