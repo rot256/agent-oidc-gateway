@@ -61,6 +61,7 @@ type uiSession struct {
 	issuer     string
 	rawSub     string
 	sub        string
+	groups     []string // Populated only on the authenticated request copy.
 	createdAt  time.Time
 	expiresAt  time.Time
 	csrfTokens map[string]time.Time
@@ -290,7 +291,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		if !h.svc.CanUnlock(sess.sub, h.sessionGroups(sess)) {
+		if !h.svc.CanUnlock(sess.sub, sess.groups) {
 			http.Error(w, "not authorized", http.StatusForbidden)
 			return
 		}
@@ -311,8 +312,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Re-check UI access using the latest login-recorded groups for (issuer, sub).
-	groups := h.sessionGroups(sess)
+	// Re-check access using the verified identity and latest groups for this session.
+	groups := sess.groups
 	if !h.svc.CanAccessUI(sess.sub, groups) {
 		http.Error(w, "not authorized", http.StatusForbidden)
 		return
@@ -447,16 +448,14 @@ func (h *Handler) authenticatedSession(r *http.Request) (*uiSession, bool) {
 		delete(h.sessions, sum)
 		return nil, false
 	}
-	cp := *sess
-	return &cp, true
-}
-
-func (h *Handler) sessionGroups(sess *uiSession) []string {
-	if h.svc == nil || sess == nil {
-		return nil
+	username, groups, ok := h.svc.UserIdentity(sess.issuer, sess.rawSub)
+	if ok && username != sess.sub {
+		delete(h.sessions, sum)
+		return nil, false
 	}
-	groups, _ := h.svc.UserGroups(sess.issuer, sess.rawSub)
-	return groups
+	cp := *sess
+	cp.groups = groups
+	return &cp, true
 }
 
 func (h *Handler) actorCtx(r *http.Request, sess *uiSession) context.Context {
@@ -480,10 +479,18 @@ func (h *Handler) createSession(w http.ResponseWriter, issuer string, user idp.U
 	}
 
 	h.sessMu.Lock()
+	// Record verified identity even when policy denies the new login.
+	// Keep the update, invalidation and cookie creation in callback order.
+	h.svc.RecordUserIdentity(issuer, rawSub, principal, user.Groups)
 	for k, s := range h.sessions {
-		if !now.Before(s.expiresAt) {
+		renamed := s.issuer == issuer && s.rawSub == rawSub && s.sub != principal
+		if renamed || !now.Before(s.expiresAt) {
 			delete(h.sessions, k)
 		}
+	}
+	if !h.svc.CanAccessUI(principal, user.Groups) {
+		h.sessMu.Unlock()
+		return credservice.ErrNotAuthorized
 	}
 	h.sessions[sum] = &uiSession{
 		key:        sum,
@@ -983,25 +990,14 @@ func (h *Handler) handleLoginCallback(w http.ResponseWriter, r *http.Request) {
 	if principal == "" {
 		principal = user.Sub
 	}
-	issuer := h.auth.Issuer()
-	rawSub := user.Sub
-	if rawSub == "" {
-		rawSub = principal
-	}
-	// Record latest verified IdP groups keyed by (issuer, subject) BEFORE
-	// checking CanAccessUI so group removal takes effect immediately for
-	// existing UI sessions and subsequent grant refreshes/renewals (§5.4, §5.6).
-	h.svc.RecordUserGroups(issuer, rawSub, user.Groups)
-
-	if !h.svc.CanAccessUI(principal, user.Groups) {
-		if h.log != nil {
-			h.log.Warn("ui_login_not_authorized", "sub", principal)
+	if err := h.createSession(w, h.auth.Issuer(), user); err != nil {
+		if errors.Is(err, credservice.ErrNotAuthorized) {
+			if h.log != nil {
+				h.log.Warn("ui_login_not_authorized", "sub", principal)
+			}
+			h.renderLogin(w, r, http.StatusForbidden, "/", "not authorized")
+			return
 		}
-		h.renderLogin(w, r, http.StatusForbidden, "/", "not authorized")
-		return
-	}
-
-	if err := h.createSession(w, issuer, user); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
@@ -1167,7 +1163,7 @@ func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiS
 			return
 		}
 
-		groups := h.sessionGroups(sess)
+		groups := sess.groups
 		actCtx := h.actorCtx(r, sess)
 		switch parts[1] {
 		case "continue":
@@ -1236,7 +1232,7 @@ func (h *Handler) renderApprove(w http.ResponseWriter, r *http.Request, sess *ui
 		return
 	}
 
-	groups := h.sessionGroups(sess)
+	groups := sess.groups
 	pairViews := view.PairViews
 	if len(pairViews) != len(view.Pairs) {
 		pairViews = make([]credservice.ApprovePairView, len(view.Pairs))
@@ -1327,7 +1323,7 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 		Host:         h.displayHost(r),
 		CSRFToken:    tok,
 		Snapshot:     snap,
-		CanRevokeAll: h.svc.CanRevokeAll(sess.sub, h.sessionGroups(sess)),
+		CanRevokeAll: h.svc.CanRevokeAll(sess.sub, sess.groups),
 		CurrentUser:  sess.sub,
 	}); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
@@ -1398,7 +1394,7 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 		return
 	}
 
-	groups := h.sessionGroups(sess)
+	groups := sess.groups
 	actCtx := h.actorCtx(r, sess)
 	switch kind {
 	case "grant":

@@ -223,7 +223,7 @@ It never exposes credentials, other sessions, or owner UI details. Optional `des
 - **Default access lifetime:** 12 hours (configurable via `lifetimes.access`), enforced directly by the gateway.
 - **Refreshable grants (`gateway:refresh`, default on):** within the refresh window (default 24 hours after access expiry), the agent may call `refresh_access` to renew the grant for another access period. Refreshing repeats with no absolute cap until revoked, the session ends, or the approver is no longer permitted by the current policy.
 - **Multi-day leases (`3d`, `7d`):** the gateway schedules background renewal ahead of each access expiry until the lease ends.
-- **Policy re-check on refresh and renewal:** every `refresh_access` call and every background lease renewal re-checks that the original approver (using the latest groups recorded at login for their `(issuer, sub)`) is still permitted by the current access policy for every pair in the grant. If not, the grant is ended immediately.
+- **Policy re-check on refresh and renewal:** every `refresh_access` call and every background lease renewal re-checks that the original approver (using the latest username and groups recorded at login for their `(issuer, sub)`) is still permitted by the current access policy for every pair in the grant. If not, the grant is ended immediately.
 
 ### 5.4 Revocation
 

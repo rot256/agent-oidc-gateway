@@ -41,6 +41,7 @@ type stubUIAuth struct {
 	lastChallenge string
 	lastRedirect  string
 	sub           string
+	username      string
 	groups        []string
 	failExchange  bool
 }
@@ -76,7 +77,11 @@ func (u *stubUIAuth) ExchangeAndVerifyUser(_ context.Context, code, redirectURI,
 	if sub == "" {
 		sub = "approver-1"
 	}
-	return idp.User{Sub: sub, Username: sub, Groups: append([]string(nil), u.groups...)}, nil
+	username := u.username
+	if username == "" {
+		username = sub
+	}
+	return idp.User{Sub: sub, Username: username, Groups: append([]string(nil), u.groups...)}, nil
 }
 
 func extractCSRF(t *testing.T, htmlBody string) string {
@@ -431,9 +436,9 @@ func (m *mockLockableService) CanUnlock(sub string, _ []string) bool   { return 
 func (m *mockLockableService) CanViewSessions(sub string, _ []string) bool {
 	return sub == "approver-1"
 }
-func (m *mockLockableService) RecordUserGroups(string, string, []string) {}
-func (m *mockLockableService) UserGroups(string, string) ([]string, bool) {
-	return nil, false
+func (m *mockLockableService) RecordUserIdentity(string, string, string, []string) {}
+func (m *mockLockableService) UserIdentity(string, string) (string, []string, bool) {
+	return "", nil, false
 }
 func (m *mockLockableService) CanRevokeAll(sub string, _ []string) bool { return sub == "approver-1" }
 func (m *mockLockableService) CanApprovePair(string, []string, grants.Pair) bool {
@@ -2016,5 +2021,84 @@ func TestApprovalRepositoryIdentityVisibility(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestUsernameChangeInvalidatesUISessionsAndGrantRefresh(t *testing.T) {
+	const subject = "stable-subject"
+	auth := &stubUIAuth{sub: subject, username: "old-name", groups: []string{"viewers"}}
+	cfg := testStatusConfig()
+	cfg.IDP.UsernameClaim = "preferred_username"
+	cfg.IDP.UsernameClaimUnique = true
+	cfg.Access["all-github"] = &config.AccessEntry{Principals: []string{"user:old-name"}}
+	cfg.Access["gateway:sessions"] = &config.AccessEntry{Principals: []string{"idp:viewers"}}
+	log := auditlog.New(io.Discard, 10)
+	svc, err := credservice.NewUnlocked(cfg, log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	ts := httptest.NewServer(NewHandler(svc, auth, log, "gw1"))
+	defer ts.Close()
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	oldCookies := []*http.Cookie{
+		signIn(t, client, ts.URL, auth),
+		signIn(t, client, ts.URL, auth),
+	}
+	ctx := context.Background()
+	actorCtx := credservice.WithActorIdentity(ctx, auth.Issuer(), subject)
+	request := func() *credservice.RequestAccessResult {
+		t.Helper()
+		res, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
+			Pairs: []credservice.PairInput{{Permission: "github:write", Target: "acme/infra"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	approved := request()
+	if _, err := svc.ApproveRequest(actorCtx, approved.RequestID, "old-name", nil); err != nil {
+		t.Fatal(err)
+	}
+	pending := request()
+
+	auth.mu.Lock()
+	auth.username = "new-name"
+	auth.mu.Unlock()
+	newCookie := signIn(t, client, ts.URL, auth)
+
+	getPage := func(cookie *http.Cookie) (int, string) {
+		t.Helper()
+		r, err := http.NewRequest(http.MethodGet, ts.URL+"/approve/"+pending.RequestID, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.AddCookie(cookie)
+		resp, err := client.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, string(body)
+	}
+	for _, cookie := range oldCookies {
+		if code, _ := getPage(cookie); code != http.StatusSeeOther {
+			t.Errorf("old cookie returned %d, want redirect to login", code)
+		}
+	}
+	if code, page := getPage(newCookie); code != http.StatusOK || !strings.Contains(page, `disabled>Approve</button>`) {
+		t.Errorf("new cookie approval page = %d, want 200 with approval disabled", code)
+	}
+	if _, err := svc.ApproveRequest(actorCtx, pending.RequestID, "old-name", nil); !errors.Is(err, credservice.ErrNotAuthorized) {
+		t.Errorf("stale username approval: %v, want ErrNotAuthorized", err)
+	}
+	if _, err := svc.RefreshAccess(ctx, "", approved.SessionKey); !errors.Is(err, credservice.ErrGrantNotRefreshable) {
+		t.Errorf("refresh after rename: %v, want ErrGrantNotRefreshable", err)
 	}
 }

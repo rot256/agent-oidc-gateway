@@ -1471,7 +1471,7 @@ func TestRefreshRecheckUsesLatestRecordedLoginGroups(t *testing.T) {
 	const sub = "sub-mallory-42"
 
 	// Initial login records mallory as a member of gh-approvers under (issuer, sub).
-	mgr.RecordUserGroups(issuer, sub, []string{"gh-approvers"})
+	mgr.RecordUserIdentity(issuer, sub, "mallory", []string{"gh-approvers"})
 
 	res, err := mgr.RequestAccess(ctx, RequestAccessInput{
 		Pairs: []PairInput{{Permission: "github:write", Target: "acme/infra"}},
@@ -1493,7 +1493,7 @@ func TestRefreshRecheckUsesLatestRecordedLoginGroups(t *testing.T) {
 	}
 
 	// Recording a different issuer with the same sub must NOT affect (issuer, sub).
-	mgr.RecordUserGroups("https://other-idp.example.com", sub, nil)
+	mgr.RecordUserIdentity("https://other-idp.example.com", sub, "mallory", nil)
 	mu.Lock()
 	now = now.Add(13 * time.Hour)
 	mu.Unlock()
@@ -1502,7 +1502,7 @@ func TestRefreshRecheckUsesLatestRecordedLoginGroups(t *testing.T) {
 	}
 
 	// Next login from the same issuer reports mallory is no longer in gh-approvers.
-	mgr.RecordUserGroups(issuer, sub, nil)
+	mgr.RecordUserIdentity(issuer, sub, "mallory", nil)
 
 	// Refresh immediately revokes the grant instead of consulting any stale copy on the grant.
 	mu.Lock()

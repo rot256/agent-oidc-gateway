@@ -92,7 +92,7 @@ type Manager struct {
 	opts             managerOpts
 	hasUnlock        bool
 	unlockPrincipals []string
-	userGroups       *userGroupsStore
+	userIdentities   *userIdentityStore
 
 	unlockMu      sync.Mutex
 	mu            sync.RWMutex
@@ -139,7 +139,7 @@ func NewManager(encryptedYAML []byte, loadOpts config.LoadOptions, log *auditlog
 		opts:             mo,
 		hasUnlock:        hasInteractive,
 		unlockPrincipals: unlockPrincipals,
-		userGroups:       newUserGroupsStore(),
+		userIdentities:   newUserIdentityStore(),
 		encryptedYAML:    append([]byte(nil), encryptedYAML...),
 		loadOpts:         loadOpts,
 	}
@@ -180,17 +180,17 @@ func NewUnlocked(cfg *config.Config, log *auditlog.Logger, opts ...ManagerOption
 	for _, fn := range opts {
 		fn(&mo)
 	}
-	ug := newUserGroupsStore()
+	ug := newUserIdentityStore()
 	return &Manager{
-		log:        log,
-		opts:       mo,
-		userGroups: ug,
-		core:       newMemoryCore(cfg, log, mo.now, mo.sweeperInterval, mo.terminalGrace, ug, mo.cloudflareOpts, mo.repoResolver),
+		log:            log,
+		opts:           mo,
+		userIdentities: ug,
+		core:           newMemoryCore(cfg, log, mo.now, mo.sweeperInterval, mo.terminalGrace, ug, mo.cloudflareOpts, mo.repoResolver),
 	}, nil
 }
 
 func (m *Manager) activate(cfg *config.Config) error {
-	core := newMemoryCore(cfg, m.log, m.opts.now, m.opts.sweeperInterval, m.opts.terminalGrace, m.userGroups, m.opts.cloudflareOpts, m.opts.repoResolver)
+	core := newMemoryCore(cfg, m.log, m.opts.now, m.opts.sweeperInterval, m.opts.terminalGrace, m.userIdentities, m.opts.cloudflareOpts, m.opts.repoResolver)
 
 	m.mu.Lock()
 	if m.closed {
@@ -246,19 +246,20 @@ func (m *Manager) CanUnlock(username string, groups []string) bool {
 	return config.MatchesPrincipals(m.unlockPrincipals, username, groups)
 }
 
+// RecordUserIdentity records the latest verified IdP username and groups
+// for (issuer, subject) from a login callback (§5.4, §5.6).
+func (m *Manager) RecordUserIdentity(issuer, subject, username string, groups []string) {
+	m.userIdentities.record(issuer, subject, username, groups)
+}
+
+// UserIdentity returns the latest recorded IdP username and groups for (issuer, subject).
+func (m *Manager) UserIdentity(issuer, subject string) (string, []string, bool) {
+	user, ok := m.userIdentities.get(issuer, subject)
+	return user.username, user.groups, ok
+}
+
 // CanAccessUI reports whether (username, groups) may establish a UI session
 // (unlock principals while locked, or any `access:` entry once unlocked) (§5.7).
-// RecordUserGroups records the latest verified IdP group membership for
-// (issuer, subject) from a login callback (§5.4, §5.6).
-func (m *Manager) RecordUserGroups(issuer, subject string, groups []string) {
-	m.userGroups.record(issuer, subject, groups)
-}
-
-// UserGroups returns the latest recorded IdP groups for (issuer, subject).
-func (m *Manager) UserGroups(issuer, subject string) ([]string, bool) {
-	return m.userGroups.get(issuer, subject)
-}
-
 func (m *Manager) CanAccessUI(username string, groups []string) bool {
 	if username == "" {
 		return false
