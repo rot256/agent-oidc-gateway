@@ -1,8 +1,10 @@
 package tokenproxy
 
 import (
+	"compress/gzip"
 	"crypto/x509"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -85,6 +87,28 @@ func CopySanitizedResponseHeaders(dst, src http.Header) {
 // Returns the sole distinct token and distinct count (capped at 2).
 func ExtractCandidateToken(hdr http.Header, parsedQuery url.Values, rawQuery string) (string, int) {
 	return extractCandidateToken(hdr, parsedQuery, rawQuery)
+}
+
+// DecodeResponseBody validates the upstream content coding and exposes plain
+// bytes for redaction. If decoded is true, drop Content-Encoding and
+// Content-Length from the forwarded headers. Close both the returned reader
+// and the original response body.
+func DecodeResponseBody(method string, resp *http.Response) (body io.ReadCloser, decoded bool, err error) {
+	coding, ok := responseCoding(resp.Header)
+	if !ok {
+		return nil, false, errors.New("unsupported upstream content encoding")
+	}
+	if coding != "gzip" {
+		return io.NopCloser(resp.Body), false, nil
+	}
+	if !responseHasBody(method, resp.StatusCode) {
+		return io.NopCloser(resp.Body), true, nil
+	}
+	zr, err := gzip.NewReader(resp.Body)
+	if err != nil {
+		return nil, false, err
+	}
+	return zr, true, nil
 }
 
 // NewOutboundTransport builds an HTTPS transport using the gateway's outbound TLS

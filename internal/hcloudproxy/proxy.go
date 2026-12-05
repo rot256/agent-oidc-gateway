@@ -464,14 +464,38 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "allow", "", resp.StatusCode)
-
 	if r.Method != http.MethodGet && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		pairs, sessionID, grantID := authRes.Pairs, authRes.SessionID, authRes.GrantID
 		defer func() {
 			h.verifyAfterDispatch(r.Context(), client, pairs, sessionID, grantID, project, matched, forwardBody)
 		}()
 	}
+
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		http.Error(w, "unexpected protocol upgrade from upstream", http.StatusBadGateway)
+		return
+	}
+
+	setOnRevoke(func() { _ = resp.Body.Close() })
+	defer setOnRevoke(nil)
+
+	body, decoded, err := tokenproxy.DecodeResponseBody(r.Method, resp)
+	if grantRevoked.Load() || h.isGrantEnded(authRes) {
+		if body != nil {
+			_ = body.Close()
+		}
+		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
+		http.Error(w, "access denied", http.StatusForbidden)
+		return
+	}
+	if err != nil {
+		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "unsupported_content_encoding", http.StatusBadGateway)
+		http.Error(w, "unsupported upstream content encoding", http.StatusBadGateway)
+		return
+	}
+	defer body.Close()
+
+	h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "allow", "", resp.StatusCode)
 
 	redactor := tokenproxy.NewSecretRedactor(authRes.TokenValue)
 
@@ -480,13 +504,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// they appear and record-scoped grants get minimal zone metadata. A body
 	// that cannot be parsed is refused rather than passed through (N3).
 	if isZoneRoute(matched.Route) {
-		h.serveZoneResponse(w, resp, matched, authRes, project, redactor, func() bool {
+		h.serveZoneResponse(w, resp, body, decoded, matched, authRes, project, redactor, func() bool {
 			return grantRevoked.Load() || h.isGrantEnded(authRes)
 		})
 		return
 	}
 
-	tokenproxy.CopySanitizedResponseHeaders(w.Header(), resp.Header)
+	copyResponseHeaders(w.Header(), resp.Header, decoded)
 	if redactor.RedactHeader(w.Header()) {
 		h.logAlert("hcloud_response_secret_redacted",
 			"alert", true,
@@ -508,9 +532,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(resp.StatusCode)
 	_ = rc.Flush()
 
-	setOnRevoke(func() { _ = resp.Body.Close() })
-	defer setOnRevoke(nil)
-
 	stream := tokenproxy.NewStreamRedactor(redactor)
 	defer stream.Clear()
 
@@ -530,7 +551,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			)
 			abortResponse()
 		}
-		n, readErr := resp.Body.Read(buf)
+		n, readErr := body.Read(buf)
 		if n > 0 {
 			if grantRevoked.Load() || h.isGrantEnded(authRes) {
 				abortResponse()
@@ -591,41 +612,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	trailerAlerted := false
-	for k, vals := range resp.Trailer {
-		if _, keyHit := redactor.RedactString(k); keyHit {
-			if !trailerAlerted {
-				trailerAlerted = true
-				h.logAlert("hcloud_response_secret_redacted",
-					"alert", true,
-					"session", authRes.SessionID,
-					"grant", authRes.GrantID,
-					"project", project,
-					"method", r.Method,
-					"route", matched.Route.Template,
-					"resource_id", matched.PrimaryID,
-					"location", "trailers",
-				)
-			}
-			continue
-		}
-		for _, v := range vals {
-			cleaned, hit := redactor.RedactString(v)
-			if hit && !trailerAlerted {
-				trailerAlerted = true
-				h.logAlert("hcloud_response_secret_redacted",
-					"alert", true,
-					"session", authRes.SessionID,
-					"grant", authRes.GrantID,
-					"project", project,
-					"method", r.Method,
-					"route", matched.Route.Template,
-					"resource_id", matched.PrimaryID,
-					"location", "trailers",
-				)
-			}
-			w.Header().Add(http.TrailerPrefix+k, cleaned)
-		}
+	// Drop upstream trailers so they cannot introduce response metadata,
+	// such as a content coding, after the body has been sent.
+}
+
+func copyResponseHeaders(dst, src http.Header, decoded bool) {
+	tokenproxy.CopySanitizedResponseHeaders(dst, src)
+	if decoded {
+		dst.Del("Content-Encoding")
+		dst.Del("Content-Length")
 	}
 }
 
@@ -645,13 +640,15 @@ func isZoneRoute(rt Route) bool {
 func (h *Handler) serveZoneResponse(
 	w http.ResponseWriter,
 	resp *http.Response,
+	body io.Reader,
+	decoded bool,
 	matched *MatchedRoute,
 	authRes *hetznerpolicy.HetznerAuthResult,
 	project string,
 	redactor *tokenproxy.SecretRedactor,
 	ended func() bool,
 ) {
-	rawResp, readErr := io.ReadAll(io.LimitReader(resp.Body, maxPreflightBytes+1))
+	rawResp, readErr := io.ReadAll(io.LimitReader(body, maxPreflightBytes+1))
 	if ended() {
 		h.logDecision(authRes.SessionID, authRes.GrantID, project, matched.Route.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
 		http.Error(w, "access denied", http.StatusForbidden)
@@ -672,7 +669,7 @@ func (h *Handler) serveZoneResponse(
 		return
 	}
 	cleaned, hit := redactor.RedactString(string(filtered))
-	tokenproxy.CopySanitizedResponseHeaders(w.Header(), resp.Header)
+	copyResponseHeaders(w.Header(), resp.Header, decoded)
 	headerHit := redactor.RedactHeader(w.Header())
 	if hit || headerHit {
 		location := "body"
