@@ -1,7 +1,9 @@
 package auditlog
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"os"
@@ -43,8 +45,7 @@ func New(w io.Writer, tailSize int) *Logger {
 	}
 	rb := newRingBuffer(tailSize)
 	jsonHandler := slog.NewJSONHandler(w, &slog.HandlerOptions{
-		Level:       slog.LevelInfo,
-		ReplaceAttr: scrubAttr,
+		Level: slog.LevelInfo,
 	})
 	h := &teeHandler{
 		next: jsonHandler,
@@ -81,34 +82,107 @@ func (l *Logger) Tail() []Entry {
 	return l.tail.snapshot()
 }
 
-func scrubAttr(_ []string, a slog.Attr) slog.Attr {
-	keyLower := strings.ToLower(a.Key)
-	if keyLower != "secret_name" {
-		for _, sensitive := range []string{"secret", "token", "password", "passphrase", "session_key", "private_key", "authorization"} {
-			if strings.Contains(keyLower, sensitive) {
-				return slog.String(a.Key, "[REDACTED]")
+const redacted = "[REDACTED]"
+
+func sensitiveKey(key string) bool {
+	key = strings.ToLower(key)
+	if key == "secret_name" {
+		return false
+	}
+	for _, sensitive := range []string{"secret", "token", "password", "passphrase", "session_key", "private_key", "authorization"} {
+		if strings.Contains(key, sensitive) {
+			return true
+		}
+	}
+	return false
+}
+
+func scrubString(value string) string {
+	if looksLikeSecret(value) {
+		return redacted
+	}
+	return value
+}
+
+func scrubAttr(a slog.Attr) slog.Attr {
+	if sensitiveKey(a.Key) {
+		return slog.String(a.Key, redacted)
+	}
+	a.Value = a.Value.Resolve()
+	switch a.Value.Kind() {
+	case slog.KindString:
+		a.Value = slog.StringValue(scrubString(a.Value.String()))
+	case slog.KindGroup:
+		group := a.Value.Group()
+		attrs := make([]slog.Attr, len(group))
+		for i, child := range group {
+			attrs[i] = scrubAttr(child)
+		}
+		a.Value = slog.GroupValue(attrs...)
+	case slog.KindAny:
+		a.Value = slog.AnyValue(scrubAny(a.Value.Any()))
+	}
+	return a
+}
+
+func scrubAny(value any) (sanitized any) {
+	// Keep malformed custom values from interrupting the caller while logging.
+	defer func() {
+		if recover() != nil {
+			sanitized = redacted
+		}
+	}()
+	// Match slog's string encoding for errors without a custom JSON representation.
+	if err, ok := value.(error); ok {
+		if _, custom := value.(json.Marshaler); !custom {
+			return scrubString(err.Error())
+		}
+	}
+	// Walk the actual JSON values so typed slices, structs, and custom
+	// marshalers are covered. Keep number literals, including large IDs.
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return redacted
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var decoded any
+	if err := dec.Decode(&decoded); err != nil {
+		return redacted
+	}
+	return scrubJSONValue(decoded)
+}
+
+func scrubJSONValue(value any) any {
+	switch v := value.(type) {
+	case string:
+		return scrubString(v)
+	case []any:
+		for i, child := range v {
+			v[i] = scrubJSONValue(child)
+		}
+	case map[string]any:
+		for key, child := range v {
+			if sensitiveKey(key) {
+				v[key] = redacted
+			} else {
+				v[key] = scrubJSONValue(child)
 			}
 		}
 	}
-	if a.Value.Kind() == slog.KindString {
-		v := a.Value.String()
-		if looksLikeSecret(v) {
-			return slog.String(a.Key, "[REDACTED]")
-		}
-	}
-	return a
+	return value
 }
 
 func looksLikeSecret(v string) bool {
 	return strings.Contains(v, "gwc_") ||
 		strings.Contains(v, "gws_") ||
 		strings.Contains(v, "gwt_") ||
-		strings.HasPrefix(v, "ghp_") ||
-		strings.HasPrefix(v, "gho_") ||
-		strings.HasPrefix(v, "ghu_") ||
-		strings.HasPrefix(v, "ghs_") ||
-		strings.HasPrefix(v, "ghr_") ||
-		strings.HasPrefix(v, "github_pat_") ||
+		strings.Contains(v, "ghp_") ||
+		strings.Contains(v, "gho_") ||
+		strings.Contains(v, "ghu_") ||
+		strings.Contains(v, "ghs_") ||
+		strings.Contains(v, "ghr_") ||
+		strings.Contains(v, "github_pat_") ||
 		strings.Contains(v, "AGE-SECRET-KEY-") ||
 		strings.Contains(v, "PRIVATE KEY-----")
 }
@@ -127,7 +201,6 @@ func (h *teeHandler) Enabled(ctx context.Context, level slog.Level) bool {
 func (h *teeHandler) Handle(ctx context.Context, r slog.Record) error {
 	var collected []Attr
 	appendAttr := func(a slog.Attr) {
-		a = scrubAttr(nil, a)
 		k := a.Key
 		if h.group != "" {
 			k = h.group + "." + k
@@ -137,7 +210,10 @@ func (h *teeHandler) Handle(ctx context.Context, r slog.Record) error {
 	for _, a := range h.attrs {
 		appendAttr(a)
 	}
+	safe := slog.NewRecord(r.Time, r.Level, scrubString(r.Message), r.PC)
 	r.Attrs(func(a slog.Attr) bool {
+		a = scrubAttr(a)
+		safe.AddAttrs(a)
 		appendAttr(a)
 		return true
 	})
@@ -149,18 +225,22 @@ func (h *teeHandler) Handle(ctx context.Context, r slog.Record) error {
 	h.tail.push(Entry{
 		Time:    ts.UTC(),
 		Level:   r.Level.String(),
-		Message: r.Message,
+		Message: safe.Message,
 		Attrs:   collected,
 	})
-	return h.next.Handle(ctx, r)
+	return h.next.Handle(ctx, safe)
 }
 
 func (h *teeHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	merged := make([]slog.Attr, 0, len(h.attrs)+len(attrs))
 	merged = append(merged, h.attrs...)
-	merged = append(merged, attrs...)
+	safe := make([]slog.Attr, len(attrs))
+	for i, a := range attrs {
+		safe[i] = scrubAttr(a)
+	}
+	merged = append(merged, safe...)
 	return &teeHandler{
-		next:  h.next.WithAttrs(attrs),
+		next:  h.next.WithAttrs(safe),
 		tail:  h.tail,
 		attrs: merged,
 		group: h.group,
