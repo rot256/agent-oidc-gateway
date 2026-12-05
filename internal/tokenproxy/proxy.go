@@ -245,7 +245,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Verify the token is in the exact declared inject header and appears
 	// nowhere else in headers, path, or query string.
-	injectedHeaderKey, _, reason := substituteAndCheckNoLeak(r, parsedQuery, rawToken, authRes)
+	_, _, reason := substituteAndCheckNoLeak(r, parsedQuery, rawToken, authRes)
 	if reason != "" {
 		h.logWarn("token_proxy_denied",
 			"reason", reason,
