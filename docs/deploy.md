@@ -158,47 +158,20 @@ If the instance identity is stored as a systemd-encrypted credential, decrypt it
 
 ## 5. Run under systemd
 
-Create a dedicated system user (`useradd --system --no-create-home --shell /usr/sbin/nologin gateway`) with read access to `/etc/gateway/gateway.sops.yaml` and the TLS certificate/key files under `/etc/gateway/tls/`.
+Create a dedicated system user (`useradd --system --no-create-home --shell /usr/sbin/nologin gateway`) with read access to `/etc/gateway/gateway.sops.yaml` and the TLS certificate/key files under `/etc/gateway/tls/` (owned by `root:gateway`, mode `0640`).
 
-Minimal `/etc/systemd/system/gateway.service`:
+Install [examples/systemd/gateway.service](../examples/systemd/gateway.service) as `/etc/systemd/system/gateway.service` and replace the `REPLACE_ME_*` recipients in `ExecStart=`. The unit:
 
-```ini
-[Unit]
-Description=Agent credential gateway
-After=network-online.target
-Wants=network-online.target
+- runs as `gateway` with no capabilities, keeps mirrors in `/var/lib/gateway` (`StateDirectory=`), and loads the instance age key with `LoadCredentialEncrypted=`;
+- makes the rest of the file system read-only and gives the gateway a private `/tmp` and `/dev`;
+- limits sockets to TCP and Unix, filters system calls to `@system-service` without `@privileged` and `@resources`, and denies writable executable memory. These limits also apply to the `git` processes the gateway runs.
 
-[Service]
-Type=simple
-User=gateway
-Group=gateway
-StateDirectory=gateway
-LoadCredentialEncrypted=instance.age:/etc/gateway/instance.age.cred
-ExecStart=/usr/local/bin/gateway \
-  -config /etc/gateway/gateway.sops.yaml \
-  -allowed-recipients age1REPLACE_ME_INSTANCE_AGE_PUBLIC_KEY,age1sym1REPLACE_ME_PASSPHRASE_SYM_RECIPIENT \
-  -min-key-groups 2 \
-  -min-shamir-threshold 2 \
-  -age-key-file %d/instance.age \
-  -data-dir /var/lib/gateway
-ExecReload=/bin/kill -HUP $MAINPID
-Restart=on-failure
-RestartSec=5
-MemorySwapMax=0
-LimitCORE=0
-NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=yes
-PrivateTmp=yes
-
-[Install]
-WantedBy=multi-user.target
-```
-
-If you do not use TPM-sealed credentials, replace `LoadCredentialEncrypted=` with `LoadCredential=instance.age:/etc/gateway/instance.age` (mode `0400`, root-owned). Enable and start the unit:
+If you do not use TPM-sealed credentials, replace `LoadCredentialEncrypted=` with `LoadCredential=instance.age:/etc/gateway/instance.age` (mode `0400`, root-owned). To bind a port below 1024, set `CapabilityBoundingSet=` and `AmbientCapabilities=` to `CAP_NET_BIND_SERVICE`. Check the installed unit and start it:
 
 ```sh
 systemctl daemon-reload
+systemd-analyze verify /etc/systemd/system/gateway.service
+systemd-analyze security gateway.service
 systemctl enable --now gateway.service
 journalctl -u gateway.service -f
 ```
