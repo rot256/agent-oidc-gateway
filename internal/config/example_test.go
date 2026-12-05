@@ -125,7 +125,7 @@ func TestExampleGatewayConfigValid(t *testing.T) {
 	}
 
 	// Verify per-project Hetzner Cloud and per-scope Cloudflare ACL rules.
-	hcloudCat := &grants.Catalog{HetznerProjects: map[string]struct{}{"staging": {}, "prod": {}}}
+	hcloudCat := &grants.Catalog{HetznerProjects: map[string][]string{"staging": nil, "prod": nil}}
 	hcloudStagingPair, err := grants.ParsePair("hcloud:read", "staging", hcloudCat)
 	if err != nil {
 		t.Fatalf("parse hcloud-staging pair: %v", err)
