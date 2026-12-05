@@ -95,7 +95,7 @@ func checkCommitIdentity(ident, wantName, wantEmail string) error {
 	if !ok || stamp == "" || (len(stamp) > 1 && stamp[0] == '0') || !decimal(stamp) {
 		return ErrInvalidCommit
 	}
-	if _, err := strconv.ParseUint(stamp, 10, 64); err != nil {
+	if _, err := strconv.ParseInt(stamp, 10, 64); err != nil {
 		return ErrInvalidCommit
 	}
 	if len(zone) != 5 || (zone[0] != '+' && zone[0] != '-') ||
