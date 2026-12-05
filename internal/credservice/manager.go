@@ -431,12 +431,12 @@ func (m *Manager) AccessStatus(ctx context.Context, req AccessStatusInput) (*Acc
 	return c.AccessStatus(ctx, req)
 }
 
-func (m *Manager) RefreshAccess(ctx context.Context, client, sessionKey string) (*RefreshAccessResult, error) {
+func (m *Manager) RotateToken(client, clientHash, sessionKey string, pair PairInput) (IssuedToken, error) {
 	c, err := m.getCore()
 	if err != nil {
-		return nil, err
+		return IssuedToken{}, err
 	}
-	return c.RefreshAccess(ctx, client, sessionKey)
+	return c.RotateToken(client, clientHash, sessionKey, pair)
 }
 
 func (m *Manager) ReleaseAccess(ctx context.Context, client, sessionKey string) error {

@@ -290,3 +290,39 @@ func TestAWSNeverGrantVendsBoundedCredentials(t *testing.T) {
 		t.Fatalf("released session vended: %d", out.Code)
 	}
 }
+
+func TestAWSFiniteSlidingVendsAcrossPolicyDeadlineThenExpires(t *testing.T) {
+	e := newAWSTestEnv(t, testTemplates(), []string{"aws:assume a"})
+	res, err := e.mgr.RequestAccess(t.Context(), credservice.RequestAccessInput{
+		Pairs: []credservice.PairInput{{Permission: aws.Permission, Target: "a", Lifetime: "1m"}},
+	})
+	if err != nil || len(res.Tokens) != 1 {
+		t.Fatalf("finite grant: %+v, %v", res, err)
+	}
+	tok := res.Tokens[0]
+	auth := http.Header{"Authorization": {tok.Token}}
+	vend := func(wantSeconds int64) {
+		t.Helper()
+		out := e.get(tok.Destination, auth)
+		if out.Code != http.StatusOK {
+			t.Fatalf("vend returned %d %s", out.Code, out.Body)
+		}
+		var response struct{ Expiration time.Time }
+		if err := json.Unmarshal(out.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		want := e.start.Add(time.Duration(wantSeconds) * time.Second)
+		if !response.Expiration.Equal(want) || !strings.Contains(e.lastPolicy.Load().(string), want.Format(time.RFC3339)) {
+			t.Fatalf("vended expiry %v, want embedded policy deadline %v", response.Expiration, want)
+		}
+	}
+	vend(60)
+	e.seconds.Store(45)
+	vend(105)
+	e.seconds.Store(90)
+	vend(150)
+	e.seconds.Store(150)
+	if out := e.get(tok.Destination, auth); out.Code != http.StatusForbidden {
+		t.Fatalf("expired grant vended credentials: %d", out.Code)
+	}
+}

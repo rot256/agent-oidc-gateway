@@ -107,6 +107,8 @@ type token struct {
 	req        tokenRequest
 	released   bool
 	lastVerify time.Time
+	renewAfter time.Time
+	renewing   bool
 }
 
 // scopeInfo is a scope's resolved permission groups and resource level, or
@@ -396,9 +398,8 @@ func (m *Manager) CheckTarget(ctx context.Context, scope, target string) error {
 	return nil
 }
 
-// Token returns a Cloudflare token for (grantID, scope, target) that is valid
-// until end (rounded down to the second), minting one or extending the
-// existing one as needed. grantCtx is the grant's lifetime: once it ends the
+// Token returns a valid Cloudflare token for (grantID, scope, target).
+// It mints or renews up to end, capped at 12 hours from now. grantCtx is the grant's lifetime: once it ends the
 // token is deleted.
 func (m *Manager) Token(ctx, grantCtx context.Context, grantID, scope, target string, end time.Time) (string, error) {
 	k := key{grantID, scope, target}
@@ -413,7 +414,7 @@ func (m *Manager) Token(ctx, grantCtx context.Context, grantID, scope, target st
 	if grantCtx.Err() != nil {
 		return "", ErrGrantEnded
 	}
-	if v, ok := m.cached(k, need); ok {
+	if v, ok := m.cached(grantCtx, k, now, need); ok {
 		return v, nil
 	}
 	if !need.After(m.now()) {
@@ -425,7 +426,7 @@ func (m *Manager) Token(ctx, grantCtx context.Context, grantID, scope, target st
 	defer m.wg.Done()
 	unlock := m.lockKey(k)
 	defer unlock()
-	if v, ok := m.cached(k, need); ok {
+	if v, ok := m.cached(grantCtx, k, now, need); ok {
 		return v, nil
 	}
 	// Finish the API calls even if the caller goes away, so a created token is
@@ -446,45 +447,44 @@ func (m *Manager) Token(ctx, grantCtx context.Context, grantID, scope, target st
 	return m.mint(callCtx, grantCtx, k, need)
 }
 
-func (m *Manager) cached(k key, need time.Time) (string, bool) {
+// cached serves a still-valid token immediately. As its deadline approaches,
+// one background update extends it, using the last grant deadline observed
+// by an authorized request. Slow or failed updates cannot delay cache hits.
+func (m *Manager) cached(grantCtx context.Context, k key, now, need time.Time) (string, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if t := m.tokens[k]; t != nil && !t.released && !t.expiresOn.Before(need) {
-		return t.value, true
+	t := m.tokens[k]
+	if t == nil || t.released || !now.Before(t.expiresOn) || !now.Before(need) || grantCtx.Err() != nil {
+		return "", false
 	}
-	return "", false
+	margin := min(5*time.Minute, need.Sub(now)/2)
+	if !m.closed && !t.renewing && !now.Before(t.renewAfter) &&
+		need.After(t.expiresOn) && t.expiresOn.Sub(now) <= margin {
+		t.renewing = true
+		m.wg.Add(1)
+		go m.renewCached(grantCtx, k, t, need)
+	}
+	return t.value, true
 }
 
-// Extend moves the expiry of the grant's existing tokens to end (rounded
-// down). It runs in the background; a failed extension is retried on next use.
-func (m *Manager) Extend(grantID string, end time.Time) {
-	need := floorSecond(end)
+func (m *Manager) renewCached(grantCtx context.Context, k key, t *token, end time.Time) {
+	defer m.wg.Done()
+	unlock := m.lockKey(k)
+	defer unlock()
 	m.mu.Lock()
-	var stale []key
-	for k, t := range m.tokens {
-		if k.grant == grantID && t.expiresOn.Before(need) {
-			stale = append(stale, k)
-		}
-	}
+	current := m.tokens[k] == t && !t.released && end.After(t.expiresOn) && m.now().Before(end)
 	m.mu.Unlock()
-	if len(stale) == 0 || !m.enter() {
-		return
+	if current && grantCtx.Err() == nil {
+		ctx, cancel := context.WithTimeout(m.ctx, apiTimeout)
+		stop := context.AfterFunc(grantCtx, cancel)
+		_ = m.extend(ctx, k, t, end)
+		stop()
+		cancel()
 	}
-	go func() {
-		defer m.wg.Done()
-		for _, k := range stale {
-			unlock := m.lockKey(k)
-			m.mu.Lock()
-			t := m.tokens[k]
-			m.mu.Unlock()
-			if t != nil && t.expiresOn.Before(need) {
-				ctx, cancel := context.WithTimeout(m.ctx, apiTimeout)
-				_ = m.extend(ctx, k, t, need)
-				cancel()
-			}
-			unlock()
-		}
-	}()
+	m.mu.Lock()
+	t.renewing = false
+	t.renewAfter = m.now().Add(time.Second)
+	m.mu.Unlock()
 }
 
 func (m *Manager) extend(ctx context.Context, k key, t *token, need time.Time) error {

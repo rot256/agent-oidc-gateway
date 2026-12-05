@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
@@ -19,16 +20,24 @@ import (
 
 type approvalTargetService struct {
 	mockLockableService
-	pair     grants.Pair
-	approved bool
+	pair         grants.Pair
+	approved     bool
+	omitLifetime bool
 }
 
 func (s *approvalTargetService) ApprovePageView(context.Context, string) (*credservice.ApprovePageView, error) {
-	return &credservice.ApprovePageView{
+	pairs := []grants.Pair{{Permission: "sign:commit"}, s.pair}
+	view := &credservice.ApprovePageView{
 		RequestID: "req",
 		State:     credservice.RequestPending,
-		Pairs:     []grants.Pair{{Permission: "sign:commit"}, s.pair},
-	}, nil
+		Pairs:     pairs,
+	}
+	if !s.omitLifetime {
+		for _, pair := range pairs {
+			view.PairViews = append(view.PairViews, credservice.ApprovePairView{Pair: pair, AccessDuration: time.Hour})
+		}
+	}
+	return view, nil
 }
 
 func (s *approvalTargetService) CanApprovePair(string, []string, grants.Pair) bool {
@@ -158,5 +167,14 @@ func TestApprovePageDistinguishesUnicodeBranchSpellings(t *testing.T) {
 				t.Fatalf("approval page does not display %s", tc.escaped)
 			}
 		})
+	}
+}
+
+func TestApprovePageRefusesMissingPairLifetime(t *testing.T) {
+	svc := &approvalTargetService{omitLifetime: true, pair: grants.Pair{Permission: "github:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "infra"}}}
+	h, cookie := newApprovalTargetHandler(t, svc)
+	resp := getApprovalTargetPage(h, cookie)
+	if resp.Code != http.StatusServiceUnavailable || strings.Contains(resp.Body.String(), ">Approve<") {
+		t.Fatalf("missing pair metadata rendered approval controls: %d %s", resp.Code, resp.Body)
 	}
 }

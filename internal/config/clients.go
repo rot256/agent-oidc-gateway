@@ -20,9 +20,10 @@ const (
 
 // ClientConfig configures one authenticated MCP client (§3b).
 type ClientConfig struct {
-	TokenHash string `yaml:"token_hash"`
-	digest    [32]byte
-	parsed    bool
+	TokenHash   string `yaml:"token_hash"`
+	MaxSessions int    `yaml:"max_sessions,omitempty"`
+	digest      [32]byte
+	parsed      bool
 }
 
 // ParseClientTokenHash strictly validates and decodes an OCI-style SHA-256
@@ -72,10 +73,22 @@ func validateClientName(name string) error {
 	return nil
 }
 
+const DefaultMaxClientSessions = 128
+
+func (c ClientConfig) SessionLimit() int {
+	if c.MaxSessions == 0 {
+		return DefaultMaxClientSessions
+	}
+	return c.MaxSessions
+}
+
 func (c *Config) validateClients() error {
 	for name, client := range c.Clients {
 		if err := validateClientName(name); err != nil {
 			return fmt.Errorf("config: clients: %w", err)
+		}
+		if client.MaxSessions < 0 {
+			return fmt.Errorf("config: clients.%s.max_sessions must be positive", name)
 		}
 		digest, err := ParseClientTokenHash(client.TokenHash)
 		if err != nil {

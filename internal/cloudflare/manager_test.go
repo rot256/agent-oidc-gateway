@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -162,33 +163,40 @@ func TestGrantEndDeletesToken(t *testing.T) {
 	}
 }
 
-func TestExtendUpdatesExpiry(t *testing.T) {
+func TestTokenRenewalUsesCacheUntilNearExpiry(t *testing.T) {
 	f := newFakeCloudflare(t)
-	m := newTestManager(t, f, nil)
-	grantCtx, cancel := context.WithCancel(context.Background())
+	start := time.Now().Truncate(time.Second)
+	var offset atomic.Int64
+	m := newTestManager(t, f, nil, cloudflare.WithClock(func() time.Time { return start.Add(time.Duration(offset.Load())) }))
+	grantCtx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	end := time.Now().Add(time.Hour)
-	val, err := m.Token(context.Background(), grantCtx, "gr_ext", "dns-edit", "example.com", end)
+	end := start.Add(time.Hour)
+	val, err := m.Token(t.Context(), grantCtx, "gr_ext", "dns-edit", "example.com", end)
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := f.Snapshot()[0].ID
-	later := end.Add(2 * time.Hour)
-	m.Extend("gr_ext", later)
+	later := end.Add(time.Hour)
+	for range 10 {
+		got, err := m.Token(t.Context(), grantCtx, "gr_ext", "dns-edit", "example.com", later)
+		if err != nil || got != val {
+			t.Fatalf("cached token: %v", err)
+		}
+	}
+	if _, n := f.Counts(); n != 0 {
+		t.Fatalf("early uses made %d updates", n)
+	}
+	offset.Store(int64(56 * time.Minute))
+	for range 10 {
+		if got, err := m.Token(t.Context(), grantCtx, "gr_ext", "dns-edit", "example.com", later); err != nil || got != val {
+			t.Fatalf("near-expiry token: %v", err)
+		}
+	}
 	waitFor(t, "expiry update", func() bool {
 		s := f.Snapshot()
-		return len(s) == 1 && !s[0].ExpiresOn.Before(later.Truncate(time.Second))
+		return len(s) == 1 && s[0].ExpiresOn.Equal(later)
 	})
-	if s := f.Snapshot(); s[0].ID != id || s[0].Value != val {
-		t.Fatal("extension must keep the same token")
-	}
-	// Token() with a later end extends synchronously too.
-	evenLater := later.Add(time.Hour)
-	if v, err := m.Token(context.Background(), grantCtx, "gr_ext", "dns-edit", "example.com", evenLater); err != nil || v != val {
-		t.Fatalf("Token extend: %v", err)
-	}
-	if _, updates := f.Counts(); updates != 2 {
-		t.Fatalf("updates = %d, want 2", updates)
+	if _, n := f.Counts(); n != 1 {
+		t.Fatalf("updates=%d, want 1", n)
 	}
 }
 

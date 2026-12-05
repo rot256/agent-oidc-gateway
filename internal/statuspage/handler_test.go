@@ -475,8 +475,8 @@ func (m *mockLockableService) RequestAccess(context.Context, credservice.Request
 func (m *mockLockableService) AccessStatus(context.Context, credservice.AccessStatusInput) (*credservice.AccessStatusResult, error) {
 	return nil, credservice.ErrLocked
 }
-func (m *mockLockableService) RefreshAccess(context.Context, string, string) (*credservice.RefreshAccessResult, error) {
-	return nil, credservice.ErrLocked
+func (m *mockLockableService) RotateToken(string, string, string, credservice.PairInput) (credservice.IssuedToken, error) {
+	return credservice.IssuedToken{}, credservice.ErrLocked
 }
 func (m *mockLockableService) ReleaseAccess(context.Context, string, string) error {
 	return credservice.ErrLocked
@@ -1714,8 +1714,8 @@ func TestGroupRemovalAtNextLoginInvalidatesOldUISessionAndGrantRefresh(t *testin
 	}
 
 	// 4. Refreshing grant #1 immediately revokes it because mallory's latest recorded groups lack gh-approvers.
-	if _, err := svc.RefreshAccess(context.Background(), "", r1.SessionKey); !errors.Is(err, credservice.ErrGrantNotRefreshable) {
-		t.Fatalf("RefreshAccess after approver group removal = %v, want ErrGrantNotRefreshable", err)
+	if caps, err := svc.Capabilities(context.Background(), "", r1.SessionKey); err != nil || len(caps.LiveGrants) != 0 {
+		t.Fatalf("grant survived approver change: %+v, %v", caps, err)
 	}
 }
 
@@ -1769,9 +1769,9 @@ func TestApprovePageShowsPerPairRealLifetimes(t *testing.T) {
 
 	for _, want := range []string{
 		`class="pill life" title="Expires after 48h without use">48h</span>`,
-		`class="pill refresh" title="Expires after 48h without use">refresh</span>`,
-		`class="pill life" title="Expires 30d after approval">30d</span>`,
-		`class="pill life never" title="Never expires">never</span>`,
+		`class="pill refresh" title="Each use extends the grant by 48h">refresh</span>`,
+		`class="pill life" title="Expires 30 days after approval">30d</span>`,
+		`class="pill life never" title="Never expires; ends on revocation, session end or restart">never</span>`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("approve page missing %s", want)
@@ -1791,7 +1791,7 @@ func TestApprovePageShowsPerPairRealLifetimes(t *testing.T) {
 	}
 	defer resp.Body.Close()
 	html, _ := io.ReadAll(resp.Body)
-	for _, want := range []string{`title="Never expires">never</span>`, `title="Expires after 48h without use">48h</span>`, `class="grant-expiry">expires `} {
+	for _, want := range []string{`title="Never expires; ends on revocation, session end or restart">never</span>`, `title="Expires after 48h without use">48h</span>`, `class="grant-expiry">expires `} {
 		if !strings.Contains(string(html), want) {
 			t.Errorf("sessions page missing %s", want)
 		}
@@ -2114,8 +2114,8 @@ func TestUsernameChangeInvalidatesUISessionsAndGrantRefresh(t *testing.T) {
 	if _, err := svc.ApproveRequest(actorCtx, pending.RequestID, "old-name", nil); !errors.Is(err, credservice.ErrNotAuthorized) {
 		t.Errorf("stale username approval: %v, want ErrNotAuthorized", err)
 	}
-	if _, err := svc.RefreshAccess(ctx, "", approved.SessionKey); !errors.Is(err, credservice.ErrGrantNotRefreshable) {
-		t.Errorf("refresh after rename: %v, want ErrGrantNotRefreshable", err)
+	if caps, err := svc.Capabilities(context.Background(), "", approved.SessionKey); err != nil || len(caps.LiveGrants) != 0 {
+		t.Fatalf("grant survived approver change: %+v, %v", caps, err)
 	}
 }
 

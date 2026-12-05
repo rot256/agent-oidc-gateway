@@ -6,6 +6,5 @@
 - `request_declined`: The owner declined the pending approval request. Check with the owner before requesting again.
 - `request_expired`: The pending approval request expired (after 15 minutes) without approval. Check with the owner before requesting again.
 - `access denied`: Your session lacks a live grant covering the requested `(permission, target)` pair. Call `request_access` for the missing pair.
-- `no refreshable grants`: The session has no live grants eligible for the explicit keep-alive. Request fresh access if needed.
 - `upstream_error`: An upstream service call failed. Retry briefly; if the error persists, inform the owner.
 - `too many concurrent access_status polls`: Two `access_status` long polls are already running for this session. Wait for one to return.

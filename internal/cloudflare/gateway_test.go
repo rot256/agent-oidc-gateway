@@ -320,19 +320,19 @@ func TestAuthorizedUseExtendsCloudflareToken(t *testing.T) {
 	var mu sync.Mutex
 	now := time.Now()
 	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
-	g := newGateway(t, f, "1h", credservice.WithClock(clock))
+	g := newGateway(t, f, "1h", credservice.WithClock(clock), credservice.WithCloudflareOptions(cloudflare.WithClock(clock)))
 	_, _, toks := g.approve(dnsPair("example.com"))
 	before := f.Snapshot()[0]
 
 	mu.Lock()
-	now = now.Add(20 * time.Minute)
+	now = now.Add(56 * time.Minute)
 	mu.Unlock()
 	if status, body := g.fwd(toks[0].Token, "/zones/"+f.ZoneID("example.com")+"/dns_records"); status != 200 {
 		t.Fatalf("after authorized use: %d %s", status, body)
 	}
 	waitFor(t, "expiry extension", func() bool {
 		s := f.Snapshot()
-		return len(s) == 1 && s[0].ExpiresOn.Sub(before.ExpiresOn) >= 19*time.Minute
+		return len(s) == 1 && s[0].ExpiresOn.Sub(before.ExpiresOn) >= 55*time.Minute
 	})
 	after := f.Snapshot()[0]
 	if after.ID != before.ID || after.Value != before.Value {

@@ -288,7 +288,6 @@ func concSessionChecks(mgr *Manager, s concSession, pubKey string) []concCheck {
 func concNoise(mgr *Manager, s concSession) []func() {
 	ctx := context.Background()
 	return []func(){
-		func() { _, _ = mgr.RefreshAccess(ctx, "", s.key) },
 		func() { _, _ = mgr.Capabilities(ctx, "", s.key) },
 		func() { _, _ = mgr.StatusSnapshot(ctx) },
 		func() {
@@ -832,6 +831,7 @@ func TestConcurrencyApproveVersusExpiry(t *testing.T) {
 // the surviving sessions equals the number of sessions ever created.
 func TestConcurrencyRevokeAllWithConcurrentApprovals(t *testing.T) {
 	cfg := concConfig(t)
+	cfg.Clients = map[string]config.ClientConfig{"": {MaxSessions: 10000}}
 	readPair := concPair(t, "github:read", concRepo)
 	autoPair := concPair(t, "github:read", concAutoRepo)
 	ctx := context.Background()

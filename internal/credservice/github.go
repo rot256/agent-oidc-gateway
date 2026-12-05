@@ -202,13 +202,19 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 			c.log.Warn("github_repo_identity_mismatch", "session", s.id, "repo", slug, "repo_id", id)
 			return nil, fmt.Errorf("%w: %s no longer matches the grant", ErrRepositoryIdentity, slug)
 		}
-		res, err := c.authorizeSessionLocked(ctx, s, pair, now, id, matched)
+		res, err := c.authorizeSessionLocked(WithoutGrantActivity(ctx), s, pair, now, id, matched)
 		if err != nil {
 			return nil, err
 		}
 		if first == nil {
 			first = res
 		}
+	}
+	if countsAsUse(ctx) {
+		for _, pair := range pairs {
+			c.usePairLocked(s, pair, now, id)
+		}
+		first.ExpiresAt = s.grants[first.GrantID].expiry()
 	}
 	return first, nil
 }

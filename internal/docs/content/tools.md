@@ -14,8 +14,8 @@ MCP requests use the configured `gwc_` client bearer. Session-bound tools also r
   Long-polls an approval request up to `wait_seconds` (max 900s / 15 min).
   Returns immediately when the request becomes `approved`, `declined`, or `expired`, or returns `pending` if `wait_seconds` elapses first. A pending result’s expiry is the approval deadline. An approved result reports the earliest grant deadline at approval, or `never` if every approved pair is unbounded.
 
-- `refresh_access(session_key)`
-  Explicitly keeps live idle-based grants alive. Authorized use already does this. A `never` grant needs no keep-alive. Request access again if a grant has expired.
+- `rotate_token(session_key, permission, target)`
+  Returns a replacement gateway token for a live pair and invalidates the old token without changing the grants. For Hetzner this rotates the shared project token. Covered requests and reapprovals report existing tokens under `reused_tokens`.
 
 - `release_access(session_key)`
   Immediately ends all grants and pending requests for the session. Call this when your task finishes.

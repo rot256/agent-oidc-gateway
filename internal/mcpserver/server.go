@@ -111,7 +111,7 @@ type IssuedTokenOutput struct {
 	AWSTarget   string `json:"aws_target,omitempty"`
 	Secret      string `json:"secret,omitempty"`
 	Destination string `json:"destination"`
-	Token       string `json:"token"`
+	Token       string `json:"token,omitempty"`
 }
 
 // RequestAccessOutput is the structured output of request_access (§5.2 step 2).
@@ -126,6 +126,7 @@ type RequestAccessOutput struct {
 	Pairs              []string            `json:"pairs"`
 	AutoGrantedPairs   []string            `json:"auto_granted_pairs,omitempty"`
 	Tokens             []IssuedTokenOutput `json:"tokens,omitempty"`
+	ReusedTokens       []IssuedTokenOutput `json:"reused_tokens,omitempty"`
 	FailedPairs        []string            `json:"failed_pairs,omitempty"`
 	Lifetime           string              `json:"lifetime"`
 	Refresh            bool                `json:"refresh"`
@@ -141,12 +142,13 @@ type AccessStatusArgs struct {
 
 // AccessStatusOutput is the structured output of access_status.
 type AccessStatusOutput struct {
-	Request   string              `json:"request"`
-	Status    string              `json:"status"`
-	Pairs     []string            `json:"pairs"`
-	Tokens    []IssuedTokenOutput `json:"tokens,omitempty"`
-	ExpiresAt string              `json:"expires_at"`
-	Reason    string              `json:"reason,omitempty"`
+	Request      string              `json:"request"`
+	Status       string              `json:"status"`
+	Pairs        []string            `json:"pairs"`
+	Tokens       []IssuedTokenOutput `json:"tokens,omitempty"`
+	ReusedTokens []IssuedTokenOutput `json:"reused_tokens,omitempty"`
+	ExpiresAt    string              `json:"expires_at"`
+	Reason       string              `json:"reason,omitempty"`
 	// FailedPairs lists approved pairs that could not be issued, with why.
 	FailedPairs []string `json:"failed_pairs,omitempty"`
 }
@@ -154,12 +156,6 @@ type AccessStatusOutput struct {
 // SessionKeyArgs takes only the caller's session key.
 type SessionKeyArgs struct {
 	SessionKey string `json:"session_key" jsonschema:"Your session key (gws_...)"`
-}
-
-// RefreshAccessOutput summarizes refreshed grants.
-type RefreshAccessOutput struct {
-	Refreshed int      `json:"refreshed"`
-	ExpiresAt []string `json:"expires_at"`
 }
 
 // ReleaseAccessOutput confirms release_access.
@@ -340,6 +336,7 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 		if len(res.Tokens) > 0 {
 			out.Tokens = formatIssuedTokens(res.Tokens)
 		}
+		out.ReusedTokens = formatIssuedTokens(res.ReusedTokens)
 		out.FailedPairs = formatFailures(res.Failures)
 		if !res.ExpiresAt.IsZero() || res.Lifetime == "never" {
 			out.ExpiresAt = renderExpiry(res.ExpiresAt)
@@ -379,37 +376,44 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 			return nil, AccessStatusOutput{}, mapServiceError(err)
 		}
 		out := AccessStatusOutput{
-			Request:     res.RequestID,
-			Status:      string(res.Status),
-			Pairs:       formatPairs(res.Pairs),
-			Tokens:      formatIssuedTokens(res.Tokens),
-			ExpiresAt:   renderExpiry(res.ExpiresAt),
-			Reason:      res.Reason,
-			FailedPairs: formatFailures(res.Failures),
+			Request:      res.RequestID,
+			Status:       string(res.Status),
+			Pairs:        formatPairs(res.Pairs),
+			Tokens:       formatIssuedTokens(res.Tokens),
+			ReusedTokens: formatIssuedTokens(res.ReusedTokens),
+			ExpiresAt:    renderExpiry(res.ExpiresAt),
+			Reason:       res.Reason,
+			FailedPairs:  formatFailures(res.Failures),
+		}
+		if len(res.ReusedTokens) != 0 {
+			var b strings.Builder
+			for _, token := range res.Tokens {
+				writeIssuedToken(&b, token)
+			}
+			writeReusedTokens(&b, res.ReusedTokens)
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: strings.TrimSpace(b.String())}}}, out, nil
 		}
 		return nil, out, nil
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "refresh_access",
-		Description: "Explicitly keep alive this session’s live sliding grants. Already expired grants cannot be renewed. Grants with lifetime never need no keep-alive.",
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in SessionKeyArgs) (*mcp.CallToolResult, RefreshAccessOutput, error) {
-		if svc.IsLocked() {
-			return nil, RefreshAccessOutput{}, credservice.ErrLocked
+		Name:        "rotate_token",
+		Description: "Replace a gateway token for a live permission and target in your session. The old token stops authorizing requests. For Hetzner, the replacement applies to the whole project token.",
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in struct {
+		SessionKey string `json:"session_key"`
+		Permission string `json:"permission"`
+		Target     string `json:"target"`
+	}) (*mcp.CallToolResult, IssuedTokenOutput, error) {
+		client := clientNameFromRequest(ctx, reqCtx, req)
+		var clientHash string
+		if ti := clientTokenInfo(ctx, reqCtx, req); ti != nil {
+			clientHash, _ = ti.Extra["client_token_hash"].(string)
 		}
-		clientName := clientNameFromRequest(ctx, reqCtx, req)
-		res, err := svc.RefreshAccess(ctx, clientName, in.SessionKey)
+		issued, err := svc.RotateToken(client, clientHash, in.SessionKey, credservice.PairInput{Permission: in.Permission, Target: in.Target})
 		if err != nil {
-			return nil, RefreshAccessOutput{}, mapServiceError(err)
+			return nil, IssuedTokenOutput{}, mapServiceError(err)
 		}
-		exp := make([]string, len(res.Grants))
-		for i, g := range res.Grants {
-			exp[i] = renderExpiry(g.ExpiresAt)
-		}
-		return nil, RefreshAccessOutput{
-			Refreshed: res.RefreshedCount,
-			ExpiresAt: exp,
-		}, nil
+		return nil, formatIssuedTokens([]credservice.IssuedToken{issued})[0], nil
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
@@ -601,8 +605,6 @@ func mapServiceError(err error) error {
 		return errors.New("request_declined")
 	case errors.Is(err, credservice.ErrRequestExpired):
 		return errors.New("request_expired")
-	case errors.Is(err, credservice.ErrGrantNotRefreshable):
-		return errors.New("no refreshable grants")
 	case errors.Is(err, credservice.ErrAccessDenied):
 		return errors.New("access denied")
 	case errors.Is(err, credservice.ErrTooManyPolls):
@@ -632,6 +634,7 @@ func mapServiceError(err error) error {
 // the fixed instruction sentence with approve_url verbatim (§5.2 step 3).
 func renderRequestResult(res *credservice.RequestAccessResult) string {
 	var b strings.Builder
+	writeReusedTokens(&b, res.ReusedTokens)
 	if res.AlreadyGranted {
 		b.WriteString("Access already granted for this session (no approval required).\n")
 		if res.SessionKey != "" {
@@ -670,6 +673,16 @@ func renderRequestResult(res *credservice.RequestAccessResult) string {
 		fmt.Fprintf(&b, "session_key (save to .gw/session; shown once): %s\n", res.SessionKey)
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+func writeReusedTokens(b *strings.Builder, tokens []credservice.IssuedToken) {
+	for _, token := range tokens {
+		name := token.Secret
+		if token.AWSTarget != "" {
+			name = token.AWSTarget
+		}
+		fmt.Fprintf(b, "Your existing gateway token for %s (%s) remains valid. Use rotate_token if you lost it.\n", name, token.Destination)
+	}
 }
 
 func writeIssuedToken(b *strings.Builder, token credservice.IssuedToken) {

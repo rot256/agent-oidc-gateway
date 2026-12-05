@@ -197,8 +197,9 @@ func (s pairGrantSpec) expiry(now time.Time) time.Time {
 }
 
 type pairWithSpec struct {
-	pair grants.Pair
-	spec pairGrantSpec
+	pair  grants.Pair
+	spec  pairGrantSpec
+	scope []grants.Pair
 }
 
 type grantState struct {
@@ -433,15 +434,55 @@ func (c *memoryCore) bindExistingTokenLocked(s *sessionState, g *grantState, pai
 	}
 }
 
-// Cloudflare token expiration is specified to the second. Clip sliding
-// deadlines to a minute boundary when there is enough validity left, so
-// consecutive proxy requests can reuse the same upstream token.
-func (g *grantState) cloudflareEnd() time.Time {
-	end := g.expiry()
-	if g.refreshable && g.accessDuration >= 5*time.Minute {
-		return end.Truncate(time.Minute)
+func (rec *tokenRecord) metadata(now time.Time) IssuedToken {
+	pair := rec.key.pair
+	out := IssuedToken{Secret: pair.Target.Secret, Destination: rec.destination}
+	switch {
+	case rec.key.project != "":
+		out.Secret = hetznerpolicy.SecretName(rec.key.project)
+		var pairs []grants.Pair
+		for _, g := range rec.backing {
+			end := g.expiry()
+			if !g.revoked && (end.IsZero() || now.Before(end)) {
+				pairs = append(pairs, g.pairs[0])
+			}
+		}
+		if specs := hetznerpolicy.TokenSpecs(pairs); len(specs) == 1 {
+			out.Destination = specs[0].Destination
+		}
+	case aws.IsPermission(pair.Permission):
+		out.AWSTarget = pair.Target.AWS.String()
+	case pair.Target.Kind == grants.TargetCloudflare:
+		out.Secret = pair.String()
 	}
-	return end
+	return out
+}
+
+func (c *memoryCore) updateTokenMetadataLocked(tokens []IssuedToken, now time.Time) {
+	for i := range tokens {
+		if rec := c.tokensByHash[sha256.Sum256([]byte(tokens[i].Token))]; rec != nil {
+			meta := rec.metadata(now)
+			meta.Token = tokens[i].Token
+			tokens[i] = meta
+		}
+	}
+}
+
+func (c *memoryCore) reusedTokensLocked(s *sessionState, pairs []grants.Pair, issued []IssuedToken, now time.Time) []IssuedToken {
+	newHashes := make(map[[32]byte]bool)
+	for _, token := range issued {
+		newHashes[sha256.Sum256([]byte(token.Token))] = true
+	}
+	var reused []IssuedToken
+	for _, pair := range pairs {
+		key, _ := tokenBinding(pair)
+		if rec := s.tokenIndex[key]; rec != nil && !newHashes[rec.hash] &&
+			c.findLiveGrantForPairLocked(s, pair, now, 0) != nil {
+			reused = append(reused, rec.metadata(now))
+			newHashes[rec.hash] = true
+		}
+	}
+	return reused
 }
 
 func (c *memoryCore) issueTokenLocked(s *sessionState, g *grantState, pair grants.Pair) (IssuedToken, deferredMint, error) {
@@ -472,19 +513,16 @@ func (c *memoryCore) issueTokenLocked(s *sessionState, g *grantState, pair grant
 			}
 		}
 		c.tokensByHash[hash] = rec
-		issued = IssuedToken{Secret: pair.Target.Secret, Destination: destination, Token: plain}
-		switch {
-		case aws.IsPermission(pair.Permission):
-			issued.AWSTarget = pair.Target.AWS.String()
-		case cf:
-			issued.Secret = pair.String()
-		case key.project != "":
-			issued.Secret = hetznerpolicy.SecretName(key.project)
-		}
+		issued.Token = plain
 	}
 	rec.attach(g)
+	if issued.Token != "" {
+		meta := rec.metadata(c.now().UTC())
+		meta.Token = issued.Token
+		issued = meta
+	}
 	if cf {
-		return issued, deferredMint{cf: c.cf, grant: g, pair: pair, ctx: g.ctx, end: g.cloudflareEnd(), token: issued.Token, record: rec}, nil
+		return issued, deferredMint{cf: c.cf, grant: g, pair: pair, ctx: g.ctx, end: g.expiry(), token: issued.Token, record: rec, hash: rec.hash}, nil
 	}
 	return issued, deferredMint{}, nil
 }
@@ -492,6 +530,39 @@ func (c *memoryCore) issueTokenLocked(s *sessionState, g *grantState, pair grant
 // preferredGrant uses the latest expiry, then approval time and ID. A
 // stable ordering keeps overlapping approvals from swapping the credential
 // lease between authorization checks within one request.
+func (c *memoryCore) RotateToken(client, clientHash, sessionKey string, input PairInput) (IssuedToken, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now().UTC()
+	if clientHash != "" && c.cfg.Clients[client].TokenHash != clientHash {
+		return IssuedToken{}, ErrInvalidClientToken
+	}
+	s, err := c.lookupSessionLocked(sessionKey, client, now)
+	if err != nil {
+		return IssuedToken{}, err
+	}
+	pair, err := grants.ParsePair(input.Permission, input.Target, c.catalog)
+	if err != nil {
+		return IssuedToken{}, err
+	}
+	key, _ := tokenBinding(pair)
+	rec := s.tokenIndex[key]
+	if rec == nil || c.findLiveGrantForPairLocked(s, pair, now, 0) == nil || c.bestTokenGrantLocked(rec, now) == nil {
+		return IssuedToken{}, ErrAccessDenied
+	}
+	plain, hash, err := generateSecretToken()
+	if err != nil {
+		return IssuedToken{}, err
+	}
+	delete(c.tokensByHash, rec.hash)
+	rec.hash = hash
+	c.tokensByHash[hash] = rec
+	out := rec.metadata(now)
+	out.Token = plain
+	c.log.Info("gateway_token_rotated", "session", s.id, "pair", pair.String())
+	return out, nil
+}
+
 func preferredGrant(g, current *grantState) bool {
 	if current == nil {
 		return true
@@ -811,7 +882,7 @@ func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
 	if len(s.grants) > 0 {
 		return true
 	}
-	idleLimit := c.cfg.Lifetimes.SessionIdle.Std()
+	idleLimit := s.idleTimeout
 	if now.Before(s.lastUsedAt.at().Add(idleLimit)) {
 		return true
 	}
@@ -892,6 +963,30 @@ func (g *grantState) coversFinite(spec pairGrantSpec, now time.Time) bool {
 		return g.refreshable && g.accessDuration >= spec.accessDur
 	}
 	return !g.expiry().Before(spec.expiry(now))
+}
+
+// usePairLocked records an admitted operation on each live grant that
+// covers the concrete pair and matches its repository binding.
+func (c *memoryCore) usePairLocked(s *sessionState, pair grants.Pair, now time.Time, repoID int64) {
+	use := func(list []*grantState) {
+		for _, g := range list {
+			if c.isGrantLiveLocked(g, now) && matchesRepoBinding(g, pair, repoID) {
+				g.use(s, now)
+			}
+		}
+	}
+	use(s.grantIndex[pairIndexKey(pair)])
+	if wide, ok := wideIndexKey(pair); ok {
+		use(s.grantIndex[wide])
+	}
+}
+
+func (c *memoryCore) useTokenLocked(s *sessionState, rec *tokenRecord, now time.Time) {
+	for _, grant := range rec.backing {
+		if c.isGrantLiveLocked(grant, now) {
+			grant.use(s, now)
+		}
+	}
 }
 
 func (c *memoryCore) findLiveGrantForPairLocked(s *sessionState, pair grants.Pair, now time.Time, repoID int64) *grantState {
@@ -1088,6 +1183,9 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	for _, pair := range canonicalPairs {
 		specs = append(specs, pairWithSpec{pair: pair, spec: specByPair[pair]})
 	}
+	for i := range specs {
+		specs[i].scope = hetznerGrantScope(specs[i].pair, specs)
+	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1110,6 +1208,16 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		newSessionKey string
 	)
 	if req.SessionKey == "" {
+		count := 0
+		limit := cfg.Clients[req.Client].SessionLimit()
+		for _, session := range c.sessionsByID {
+			if session.client == req.Client && c.pruneSessionLocked(session, now) {
+				count++
+			}
+		}
+		if count >= limit {
+			return nil, fmt.Errorf("client session limit reached (%d); use an existing session key or end an existing session", limit)
+		}
 		plainKey, keyHash, err := generateSessionKey()
 		if err != nil {
 			return nil, err
@@ -1120,16 +1228,17 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		}
 		sCtx, sCancel := context.WithCancel(c.baseCtx)
 		s = &sessionState{
-			id:         sid,
-			client:     req.Client,
-			keyHash:    keyHash,
-			createdAt:  now,
-			ctx:        sCtx,
-			cancel:     sCancel,
-			grants:     make(map[string]*grantState),
-			grantIndex: make(map[string][]*grantState),
-			tokenIndex: make(map[tokenKey]*tokenRecord),
-			pending:    make(map[[32]byte]*pendingRequest),
+			id:          sid,
+			client:      req.Client,
+			keyHash:     keyHash,
+			createdAt:   now,
+			idleTimeout: cfg.Lifetimes.SessionIdle.Std(),
+			ctx:         sCtx,
+			cancel:      sCancel,
+			grants:      make(map[string]*grantState),
+			grantIndex:  make(map[string][]*grantState),
+			tokenIndex:  make(map[tokenKey]*tokenRecord),
+			pending:     make(map[[32]byte]*pendingRequest),
 		}
 		s.lastUsedAt.record(now)
 		c.sessionsByHash[keyHash] = s
@@ -1162,7 +1271,6 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		allRefresh := true
 		var earliestEnd time.Time
 		for _, g := range coveringGrants {
-			g.use(s, now)
 			if g.lifetime != lifetime {
 				lifetime = "mixed"
 			}
@@ -1172,6 +1280,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 
 		return &RequestAccessResult{
 			AlreadyGranted: true,
+			ReusedTokens:   c.reusedTokensLocked(s, canonicalPairs, nil, now),
 			SessionKey:     newSessionKey,
 			SessionID:      s.id,
 			Status:         RequestApproved,
@@ -1217,7 +1326,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 				sessionID:      s.id,
 				approvedBy:     "policy:none",
 				pairs:          []grants.Pair{item.pair},
-				hetznerScope:   hetznerGrantScope(item.pair, autoSpecs),
+				hetznerScope:   item.scope,
 				lifetime:       item.spec.lifetimeLabel,
 				accessDuration: item.spec.accessDur,
 				approvedAt:     now,
@@ -1265,6 +1374,8 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		}
 	}
 
+	c.updateTokenMetadataLocked(autoTokens, now)
+	autoReused := c.reusedTokensLocked(s, autoGrantedPairs, autoTokens, now)
 	if len(approvalSpecs) == 0 {
 		return &RequestAccessResult{
 			GrantedImmediately: true,
@@ -1275,6 +1386,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			Pairs:              autoGrantedPairs,
 			AutoGrantedPairs:   autoGrantedPairs,
 			Tokens:             autoTokens,
+			ReusedTokens:       autoReused,
 			Lifetime:           autoLabel,
 			Refresh:            autoRefresh,
 			ExpiresAt:          autoExpiresAt,
@@ -1363,6 +1475,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		Pairs:            approvalPairs,
 		AutoGrantedPairs: autoGrantedPairs,
 		Tokens:           autoTokens,
+		ReusedTokens:     autoReused,
 		Lifetime:         displayLifetime,
 		Refresh:          anyRefresh,
 		ExpiresAt:        expiresAt,
@@ -1580,7 +1693,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 			approverIssuer: actorIssuer,
 			approverSub:    actorSub,
 			pairs:          []grants.Pair{item.pair},
-			hetznerScope:   hetznerGrantScope(item.pair, pr.pairSpecs),
+			hetznerScope:   item.scope,
 			lifetime:       item.spec.lifetimeLabel,
 			accessDuration: item.spec.accessDur,
 			approvedAt:     now,
@@ -1703,6 +1816,7 @@ func (c *memoryCore) AccessStatus(ctx context.Context, req AccessStatusInput) (*
 				return nil, tokErr
 			}
 			res.Tokens = toks
+			res.ReusedTokens = c.reusedTokensLocked(s, pr.pairs, toks, now)
 		}
 		c.mu.Unlock()
 		return c.finishAccessStatus(ctx, res, pr, mints)
@@ -1745,6 +1859,7 @@ func (c *memoryCore) AccessStatus(ctx context.Context, req AccessStatusInput) (*
 			return nil, tokErr
 		}
 		res.Tokens = toks
+		res.ReusedTokens = c.reusedTokensLocked(s, pr.pairs, toks, wakeNow)
 	}
 	c.mu.Unlock()
 	return c.finishAccessStatus(ctx, res, pr, mints)
@@ -1803,34 +1918,8 @@ func (c *memoryCore) issueApprovedTokensLocked(s *sessionState, pr *pendingReque
 		}
 
 	}
+	c.updateTokenMetadataLocked(issued, now)
 	return issued, nil
-}
-
-// RefreshAccess is an explicit keep-alive for the session's live sliding grants.
-func (c *memoryCore) RefreshAccess(_ context.Context, client, sessionKey string) (*RefreshAccessResult, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	now := c.now().UTC()
-	s, err := c.lookupSessionLocked(sessionKey, client, now)
-	if err != nil {
-		return nil, err
-	}
-	var views []GrantView
-	foundNever := false
-	for _, gid := range s.grantOrder {
-		g := s.grants[gid]
-		if g.accessDuration == 0 {
-			foundNever = true
-		}
-		if g.refreshable {
-			g.use(s, now)
-			views = append(views, grantToView(g))
-		}
-	}
-	if len(views) == 0 && !foundNever {
-		return nil, ErrGrantNotRefreshable
-	}
-	return &RefreshAccessResult{RefreshedCount: len(views), Grants: views}, nil
 }
 
 func (c *memoryCore) ReleaseAccess(_ context.Context, client, sessionKey string) error {
@@ -1897,7 +1986,7 @@ func (c *memoryCore) authorizeSessionLocked(ctx context.Context, s *sessionState
 		return nil, ErrAccessDenied
 	}
 	if countsAsUse(ctx) {
-		matched.use(s, now)
+		c.usePairLocked(s, pair, now, repoID)
 	}
 	return &AuthorizationResult{
 		RepoID:    repoID,
@@ -1937,15 +2026,6 @@ func (c *memoryCore) IssueSSHCertificate(_ context.Context, client, sessionKey, 
 		return nil, err
 	}
 	s.lastUsedAt.record(now)
-	// Session certificates authenticate only SSH entry points. Their issuance
-	// counts as use of the live SSH, Git transport, and signing grants.
-	for _, g := range s.grants {
-		pair := g.pairs[0]
-		if pair.Target.Kind == grants.TargetBox || pair.Permission == sshpolicy.PermSignCommit ||
-			pair.Permission == "github:read" || pair.Permission == "github:write" {
-			g.use(s, now)
-		}
-	}
 	sessionID := s.id
 	idle := s.idleTimeout
 	c.mu.Unlock()
@@ -2024,19 +2104,19 @@ func (c *memoryCore) authorizeToken(ctx context.Context, rawToken, requestedDest
 			return nil, nil, ErrAccessDenied
 		}
 		if countsAsUse(ctx) {
-			g.use(s, now)
+			c.useTokenLocked(s, rec, now)
 		}
 		meta.Inject = secretpolicy.InjectConfig{Header: cloudflare.ForwardingHeader}
 		meta.UpstreamCA = c.cf.UpstreamCA()
 		meta.ExpiresAt = g.expiry()
-		return meta, &deferredMint{cf: c.cf, grant: g, pair: pair, ctx: g.ctx, end: g.cloudflareEnd()}, nil
+		return meta, &deferredMint{cf: c.cf, grant: g, pair: pair, ctx: g.ctx, end: g.expiry()}, nil
 	}
 	inj, ok := secretpolicy.Resolve(c.cfg.Secrets, meta.SecretName, rec.destination)
 	if !ok {
 		return meta, nil, ErrAccessDenied
 	}
 	if countsAsUse(ctx) {
-		g.use(s, now)
+		c.useTokenLocked(s, rec, now)
 	}
 	meta.SecretValue = inj.Value
 	meta.Inject = inj.Inject
@@ -2073,25 +2153,18 @@ func (c *memoryCore) AuthorizeHetznerToken(_ context.Context, rawToken, project 
 	if rec.key.project != project {
 		return meta, ErrDestinationMismatch
 	}
-	backing := make(map[grants.Pair]*grantState)
+	backing := make(map[grants.Pair][]*grantState)
 	for _, g := range rec.backing {
 		if !c.isGrantLiveLocked(g, now) {
 			continue
 		}
 		for _, pair := range g.projectPairs() {
-			if preferredGrant(g, backing[pair]) {
-				backing[pair] = g
-			}
+			backing[pair] = append(backing[pair], g)
 		}
 	}
 	pairs := make([]grants.Pair, 0, len(backing))
-	watched := make(map[*grantState]bool)
-	for pair, g := range backing {
+	for pair := range backing {
 		pairs = append(pairs, pair)
-		if !watched[g] {
-			watched[g] = true
-			meta.GrantContexts = append(meta.GrantContexts, g.ctx)
-		}
 	}
 	if len(pairs) > 0 {
 		pairs, _ = grants.CanonicalizePairs(pairs)
@@ -2099,25 +2172,50 @@ func (c *memoryCore) AuthorizeHetznerToken(_ context.Context, rawToken, project 
 	if !hetznerpolicy.AuthorizeProject(c.cfg.Hetzner, project, pairs, meta) {
 		return meta, ErrAccessDenied
 	}
+	// If there is exactly one backing grant, pre-flight can already
+	// watch it. With several candidates the proxy determines which ones
+	// the route needs before attaching their cancellation contexts.
+	if len(rec.backing) == 1 {
+		meta.Ctx, meta.Done = best.ctx, best.ctx.Done()
+	}
 	// The proxy confirms the same set of grants after route policy checks.
-	meta.ConfirmUse = func(used []grants.Pair) bool {
+	meta.ConfirmUse = func(used []grants.Pair) ([]context.Context, bool) {
 		c.mu.RLock()
 		defer c.mu.RUnlock()
 		now := c.now().UTC()
-		if c.sessionsByID[s.id] != s || c.tokensByHash[hash] != rec {
-			return false
-		}
-		for _, g := range backing {
-			if !c.isGrantLiveLocked(g, now) {
-				return false
-			}
+		if c.sessionsByID[s.id] != s || c.tokensByHash[hash] != rec || len(used) == 0 {
+			return nil, false
 		}
 		for _, pair := range used {
-			if g := backing[pair]; g != nil {
-				g.use(s, now)
+			if !slices.ContainsFunc(backing[pair], func(g *grantState) bool {
+				return c.isGrantLiveLocked(g, now)
+			}) {
+				return nil, false
 			}
 		}
-		return true
+		for effective, candidates := range backing {
+			if !slices.ContainsFunc(used, func(pair grants.Pair) bool { return grants.Covers(effective, pair) }) {
+				continue
+			}
+			for _, g := range candidates {
+				if c.isGrantLiveLocked(g, now) {
+					g.use(s, now)
+				}
+			}
+		}
+		var contexts []context.Context
+		for _, pair := range used {
+			var best *grantState
+			for _, g := range backing[pair] {
+				if c.isGrantLiveLocked(g, now) && preferredGrant(g, best) {
+					best = g
+				}
+			}
+			if !slices.Contains(contexts, best.ctx) {
+				contexts = append(contexts, best.ctx)
+			}
+		}
+		return contexts, true
 	}
 	return meta, nil
 }

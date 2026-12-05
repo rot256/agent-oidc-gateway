@@ -49,16 +49,7 @@ var forbiddenPermissions = map[string]struct{}{
 	"offline_access": {},
 }
 
-// Meta permissions set via lifetime/refresh options, not as raw (permission, target) pairs.
-const (
-	PermRefresh    = "gateway:refresh"
-	PermLifetime3d = "gateway:lifetime:3d"
-	PermLifetime7d = "gateway:lifetime:7d"
-)
-
-// ValidateScope validates a single Pocket ID permission/scope string before
-// sending it to Pocket ID (§5.1, §5.2). Allows gateway permissions including
-// gateway:refresh and gateway:lifetime:*; rejects OIDC identity scopes.
+// ValidateScope validates a gateway permission name.
 func ValidateScope(scope string, cat *Catalog) error {
 	if scope == "" || len(scope) > grantval.MaxPermissionLength || grantval.ContainsDisallowedRune(scope) {
 		return fmt.Errorf("invalid scope %q", scope)
@@ -73,7 +64,7 @@ func ValidateScope(scope string, cat *Catalog) error {
 		return nil
 	}
 	switch scope {
-	case sshpolicy.PermSignCommit, secretpolicy.PermTokenUse, PermRefresh, PermLifetime3d, PermLifetime7d:
+	case sshpolicy.PermSignCommit, secretpolicy.PermTokenUse:
 		return nil
 	}
 	if hetznerpolicy.IsPermission(scope) {
@@ -103,10 +94,6 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 	}
 	if _, bad := forbiddenPermissions[permission]; bad {
 		return Pair{}, fmt.Errorf("permission %q is forbidden", permission)
-	}
-	switch permission {
-	case PermRefresh, PermLifetime3d, PermLifetime7d:
-		return Pair{}, fmt.Errorf("permission %q is controlled by lifetime/refresh options, not pairs", permission)
 	}
 
 	if githubpolicy.IsPermission(permission) {

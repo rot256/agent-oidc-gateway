@@ -238,7 +238,6 @@ func (c *memoryCore) reconcileLocked(old, next *config.Config, now time.Time) {
 		before, configured := old.Clients[s.client]
 		after, exists := next.Clients[s.client]
 		clientRevoked := !configured || !exists || before.TokenHash != after.TokenHash
-		hadGrants := len(s.grants) != 0
 		for _, g := range s.grants {
 			if clientRevoked || !c.approvalStillAllowed(next, g.approval()) || pairBackingChanged(g.pairs[0], old, next) {
 				c.revokeGrantLocked(g)
@@ -265,9 +264,7 @@ func (c *memoryCore) reconcileLocked(old, next *config.Config, now time.Time) {
 				delete(s.tokenIndex, key)
 			}
 		}
-		if hadGrants && len(s.grants) == 0 && !now.Before(s.lastUsedAt.at().Add(next.Lifetimes.SessionIdle.Std())) {
-			s.lastUsedAt.record(now)
-		}
+
 		for _, pr := range s.pending {
 			if pr.state != RequestPending {
 				continue

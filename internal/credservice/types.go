@@ -39,8 +39,6 @@ var (
 	ErrRequestExpired = errors.New("request_expired")
 	// ErrRequestDeclined indicates the owner declined the approval request.
 	ErrRequestDeclined = errors.New("request_declined")
-	// ErrGrantNotRefreshable indicates no grants in the session can be refreshed.
-	ErrGrantNotRefreshable = errors.New("no refreshable grants")
 	// ErrNotAuthorized indicates the signed-in user lacks permission for the requested UI action or pair.
 	ErrNotAuthorized = errors.New("not authorized")
 	// ErrTooManyPolls indicates too many concurrent access_status long-polls are active.
@@ -85,8 +83,8 @@ type Service interface {
 	Capabilities(ctx context.Context, client, sessionKey string) (*CapabilitiesResult, error)
 	RequestAccess(ctx context.Context, req RequestAccessInput) (*RequestAccessResult, error)
 	AccessStatus(ctx context.Context, req AccessStatusInput) (*AccessStatusResult, error)
-	RefreshAccess(ctx context.Context, client, sessionKey string) (*RefreshAccessResult, error)
 	ReleaseAccess(ctx context.Context, client, sessionKey string) error
+	RotateToken(client, clientHash, sessionKey string, pair PairInput) (IssuedToken, error)
 
 	// Authorize checks whether the session holds a live grant covering pair.
 	Authorize(ctx context.Context, client, sessionKey string, pair grants.Pair) (*AuthorizationResult, error)
@@ -219,6 +217,7 @@ type RequestAccessResult struct {
 	Pairs              []grants.Pair
 	AutoGrantedPairs   []grants.Pair
 	Tokens             []IssuedToken
+	ReusedTokens       []IssuedToken
 	Lifetime           string
 	Refresh            bool
 	ExpiresAt          time.Time
@@ -235,13 +234,14 @@ type AccessStatusInput struct {
 
 // AccessStatusResult reports the state of a pending request.
 type AccessStatusResult struct {
-	RequestID string
-	Status    RequestState
-	Pairs     []grants.Pair
-	Tokens    []IssuedToken
-	ExpiresAt time.Time
-	Reason    string
-	Failures  []PairFailure // approved pairs that could not be issued
+	RequestID    string
+	Status       RequestState
+	Pairs        []grants.Pair
+	Tokens       []IssuedToken
+	ReusedTokens []IssuedToken
+	ExpiresAt    time.Time
+	Reason       string
+	Failures     []PairFailure // approved pairs that could not be issued
 }
 
 // ApprovePairView describes one pair on `/approve/<request_id>` with the exact
@@ -284,12 +284,6 @@ type ApproveRequestResult struct {
 	Pairs     []grants.Pair
 	ExpiresAt time.Time
 	Reason    string
-}
-
-// RefreshAccessResult summarizes grants refreshed for a session (§5.3).
-type RefreshAccessResult struct {
-	RefreshedCount int
-	Grants         []GrantView
 }
 
 // AuthorizationResult confirms a live grant authorized a specific pair.

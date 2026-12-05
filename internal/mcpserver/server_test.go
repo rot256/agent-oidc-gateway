@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -387,7 +388,36 @@ func TestMCP_NilLoggerUpstreamErrorRedactionAndDisconnectCancel(t *testing.T) {
 		t.Fatalf("unexpected approval:none output: %+v", autoOut)
 	}
 
-	// 2. Refreshing a non-refreshable grant returns fixed "no refreshable grants".
+	tools, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools.Tools {
+		if tool.Name == "refresh_access" {
+			t.Fatal("obsolete keep-alive tool is still exposed")
+		}
+	}
+	rotation, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "rotate_token", Arguments: map[string]any{
+			"session_key": autoOut.SessionKey, "permission": "token:use", "target": "example-api@https://api.example.com",
+		},
+	})
+	if err != nil || rotation.IsError {
+		t.Fatalf("rotate_token: %v, %v", err, rotation)
+	}
+	var nextToken IssuedTokenOutput
+	rawRotation, _ := json.Marshal(rotation.StructuredContent)
+	if err := json.Unmarshal(rawRotation, &nextToken); err != nil || len(autoOut.Tokens) != 1 || nextToken.Token == "" {
+		t.Fatal("rotate_token did not return a replacement")
+	}
+	if _, err := svc.AuthorizeToken(ctx, autoOut.Tokens[0].Token, nextToken.Destination); !errors.Is(err, credservice.ErrInvalidToken) {
+		t.Fatalf("old token: %v", err)
+	}
+	if _, err := svc.AuthorizeToken(ctx, nextToken.Token, nextToken.Destination); err != nil {
+		t.Fatalf("replacement token: %v", err)
+	}
+
+	// 2. Set up another session for polling.
 	noRefresh := false
 	req2, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
 		Client:  "claude",
@@ -399,21 +429,6 @@ func TestMCP_NilLoggerUpstreamErrorRedactionAndDisconnectCancel(t *testing.T) {
 	}
 	if _, err := svc.ApproveRequest(ctx, req2.RequestID, "approver-1", nil); err != nil {
 		t.Fatal(err)
-	}
-
-	refRes, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name:      "refresh_access",
-		Arguments: map[string]any{"session_key": req2.SessionKey},
-	})
-	if err != nil {
-		t.Fatalf("refresh_access transport error: %v", err)
-	}
-	if !refRes.IsError {
-		t.Fatalf("expected refresh_access tool error")
-	}
-	refMsg := refRes.Content[0].(*mcp.TextContent).Text
-	if refMsg != "no refreshable grants" {
-		t.Fatalf("refresh_access error = %q, want %q", refMsg, "no refreshable grants")
 	}
 
 	// 3. Disconnecting HTTP client cancels long-polling access_status promptly.
@@ -759,7 +774,6 @@ func TestMCPClientAuth_MissingUnknownRightAndCrossClientSession(t *testing.T) {
 	}{
 		{"capabilities", map[string]any{"session_key": outA.SessionKey}},
 		{"access_status", map[string]any{"session_key": outA.SessionKey, "request": outA.RequestID}},
-		{"refresh_access", map[string]any{"session_key": outA.SessionKey}},
 		{"release_access", map[string]any{"session_key": outA.SessionKey}},
 	} {
 		res, err := sessB.CallTool(ctx, &mcp.CallToolParams{Name: tc.name, Arguments: tc.args})

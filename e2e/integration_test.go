@@ -244,23 +244,17 @@ func TestIntegration(t *testing.T) {
 	f.revokeAll(t)
 	f.useAll(t, s.integrationSession, false)
 
-	t.Run("refresh and release", func(t *testing.T) {
+	t.Run("use and release", func(t *testing.T) {
 		current := f.approvedSession(t, first)
 		before := f.capabilities(t, current).LiveGrants
 		// Expiry timestamps have one-second precision on the wire.
 		time.Sleep(time.Second)
-		refreshed := integrationTool[mcpserver.RefreshAccessOutput](t, f, first, "refresh_access", sessionArgs(current))
-		after := f.capabilities(t, current).LiveGrants
-		automatic, approval := f.pairs()
-		if len(before) != len(automatic)+len(approval) || len(after) != len(before) || refreshed.Refreshed != len(before) {
-			t.Fatalf("refresh changed the grant count: %d before, %d refreshed, %d after", len(before), refreshed.Refreshed, len(after))
-		}
-		for i := range before {
-			if after[i].ExpiresAt <= before[i].ExpiresAt {
-				t.Error("refresh did not extend a grant")
-			}
-		}
 		f.useAll(t, current, true)
+		after := f.capabilities(t, current).LiveGrants
+		if len(after) != len(before) {
+			t.Fatalf("grant count changed: %d before, %d after", len(before), len(after))
+		}
+
 		f.release(t, current)
 		f.useAll(t, current, false)
 	})

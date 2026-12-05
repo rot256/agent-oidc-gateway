@@ -188,37 +188,10 @@ func TestSessionKeyFormatGrantsLifecycleAndRefresh(t *testing.T) {
 		t.Fatalf("Authorize failed: %v", err)
 	}
 
-	// 5. Advance 11 hours before explicitly keeping the sliding grant alive.
-	advance(11 * time.Hour)
-
-	// Concurrent RefreshAccess calls all succeed cleanly.
-	var wg sync.WaitGroup
-	errs := make(chan error, 10)
-	for range 10 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, err := mgr.RefreshAccess(context.Background(), "", reqRes.SessionKey)
-			errs <- err
-		}()
-	}
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		if err != nil {
-			t.Fatalf("concurrent RefreshAccess error: %v", err)
-		}
-	}
-
-	// 6. Refresh repeats indefinitely across cycles while refreshable (§5.3).
-	for i := 2; i <= 4; i++ {
+	for range 3 {
 		advance(11 * time.Hour)
-		res, err := mgr.RefreshAccess(context.Background(), "", reqRes.SessionKey)
-		if err != nil {
-			t.Fatalf("refresh cycle %d failed: %v", i, err)
-		}
-		if res.RefreshedCount != 2 {
-			t.Fatalf("cycle %d: RefreshedCount = %d, want 2", i, res.RefreshedCount)
+		if _, err := mgr.Authorize(t.Context(), "", reqRes.SessionKey, pair); err != nil {
+			t.Fatalf("authorized use before idle expiry: %v", err)
 		}
 	}
 
@@ -1175,9 +1148,6 @@ func TestSessionBoundToCreatingClient(t *testing.T) {
 		RequestID:  req.RequestID,
 	}); !errors.Is(err, ErrInvalidSession) {
 		t.Fatalf("other client AccessStatus = %v, want ErrInvalidSession", err)
-	}
-	if _, err := mgr.RefreshAccess(context.Background(), "codex", req.SessionKey); !errors.Is(err, ErrInvalidSession) {
-		t.Fatalf("other client RefreshAccess = %v, want ErrInvalidSession", err)
 	}
 	if err := mgr.ReleaseAccess(context.Background(), "codex", req.SessionKey); !errors.Is(err, ErrInvalidSession) {
 		t.Fatalf("other client ReleaseAccess = %v, want ErrInvalidSession", err)
