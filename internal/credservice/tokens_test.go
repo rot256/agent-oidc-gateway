@@ -39,9 +39,8 @@ func tokenTestConfig() *config.Config {
 			"auto-secrets":             {None: true},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access:        config.Duration(12 * time.Hour),
-			RefreshWindow: config.Duration(24 * time.Hour),
-			SessionIdle:   config.Duration(60 * time.Minute),
+			Access:      config.Duration(12 * time.Hour),
+			SessionIdle: config.Duration(60 * time.Minute),
 		},
 		Secrets: map[string]secretpolicy.SecretConfig{
 			"example-api": {
@@ -152,7 +151,7 @@ func TestTokenLifecycle_ApproveAuthorizeExpireRevokeAndSessionEnd(t *testing.T) 
 	mgr.mu.RLock()
 	recA, exists := mgr.core.tokensByHash[hashA]
 	mgr.mu.RUnlock()
-	if !exists || recA.sessionID != reqA.SessionID || recA.secretName != "example-api" || recA.destination != "https://api.example.com" {
+	if !exists || recA.sessionID != reqA.SessionID || recA.key.pair.Target.Secret != "example-api" || recA.destination != "https://api.example.com" {
 		t.Fatalf("unexpected token record: exists=%v rec=%+v", exists, recA)
 	}
 

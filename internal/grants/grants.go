@@ -223,31 +223,3 @@ func SubtractHeld(requested, held []Pair) []Pair {
 	}
 	return missing
 }
-
-// ScopesForRequest derives the sorted, deduplicated list of Pocket ID scopes
-// for a set of canonical pairs plus the lifetime and refresh flags (§5.1, §5.3).
-func ScopesForRequest(pairs []Pair, lifetime string, refresh bool) ([]string, error) {
-	seen := make(map[string]struct{}, len(pairs)+2)
-	for _, p := range pairs {
-		seen[p.Permission] = struct{}{}
-	}
-	if refresh {
-		seen[PermRefresh] = struct{}{}
-	}
-	switch lifetime {
-	case "", "default", "12h":
-		// Default 12h lease needs no gateway:lifetime:* scope.
-	case "3d":
-		seen[PermLifetime3d] = struct{}{}
-	case "7d":
-		seen[PermLifetime7d] = struct{}{}
-	default:
-		return nil, fmt.Errorf("unsupported lifetime %q (allowed: default, 3d, 7d)", lifetime)
-	}
-	scopes := make([]string, 0, len(seen))
-	for s := range seen {
-		scopes = append(scopes, s)
-	}
-	slices.Sort(scopes)
-	return scopes, nil
-}

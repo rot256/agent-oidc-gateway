@@ -6,16 +6,16 @@ MCP requests use the configured `gwc_` client bearer. Session-bound tools also r
   Callable without a grant (`session_key` is optional). Call this before `request_access` to see every grantable permission class and target format, GitHub repo policies, configured boxes and accounts, registered tokenized secrets (names, destinations, upgrade support), the commit signing public key (when configured), lifetimes, and—when `session_key` is provided—your own live grants.
 
 - `request_access(pairs, lifetime?, refresh?, session_key?)`
-  Requests a list of `{permission, target}` pairs. Omit `session_key` on your first call to create a new session; pass your `session_key` on later calls to add pairs.
-  `lifetime` may be `"default"` (the instance default), `"3d"`, or `"7d"`. Omitting it uses any per-secret default. `refresh` defaults to `true` unless overridden for the secret.
+  Requests a list of `{permission, target, lifetime?, refresh?}` pairs. Omit `session_key` on your first call to create a new session; pass your `session_key` on later calls to add pairs.
+  Pair options override request-level defaults. Use a positive duration such as `"1h30m"` or `"3d"`, `"default"` for the configured duration, or `"never"`. Finite grants can last up to 365 days. With `refresh: true` (the default), authorized use resets the idle deadline. With `refresh: false`, the deadline is measured from approval. `never` ignores refresh.
   Returns `session_key` when creating a session and `{request_id, approve_url, status}` when approval is pending. Pass `approve_url` to the owner verbatim.
 
 - `access_status(session_key, request, wait_seconds?)`
   Long-polls an approval request up to `wait_seconds` (max 900s / 15 min).
-  Returns immediately when the request becomes `approved`, `declined`, or `expired`, or returns `pending` if `wait_seconds` elapses first.
+  Returns immediately when the request becomes `approved`, `declined`, or `expired`, or returns `pending` if `wait_seconds` elapses first. A pending result’s expiry is the approval deadline. An approved result reports the earliest grant deadline at approval, or `never` if every approved pair is unbounded.
 
 - `refresh_access(session_key)`
-  Renews refreshable grants in the session that are within their refresh window.
+  Explicitly keeps live idle-based grants alive. Authorized use already does this. A `never` grant needs no keep-alive. Request access again if a grant has expired.
 
 - `release_access(session_key)`
   Immediately ends all grants and pending requests for the session. Call this when your task finishes.

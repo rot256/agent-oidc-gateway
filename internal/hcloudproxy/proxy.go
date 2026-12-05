@@ -320,6 +320,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fn()
 		}
 	}
+	for _, grantCtx := range authRes.GrantContexts {
+		defer context.AfterFunc(grantCtx, triggerGrantEnd)()
+	}
 	watchWG.Add(1)
 	go func(initial *hetznerpolicy.HetznerAuthResult) {
 		defer watchWG.Done()
@@ -365,7 +368,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer unlock()
 	}
 
-	forwardBody, pErr := evaluatePolicy(upstreamCtx, authRes.Pairs, authRes.ScopeLabelKeys, project, authRes.AgentLabelKeys, matched, rawBody, client)
+	var policyClient upstreamClient = client
+	var evidence *policyEvidence
+	if authRes.ConfirmUse != nil && len(authRes.Pairs) > 1 {
+		evidence = &policyEvidence{
+			client: client,
+			single: make(map[[3]string]policyRead[map[string]any]),
+			list:   make(map[[3]string]policyRead[[]map[string]any]),
+		}
+		policyClient = evidence
+	}
+	forwardBody, pErr := evaluatePolicy(upstreamCtx, authRes.Pairs, authRes.ScopeLabelKeys, project, authRes.AgentLabelKeys, matched, rawBody, policyClient)
 	if pErr != nil {
 		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", pErr.reason, pErr.status)
 		http.Error(w, pErr.message, pErr.status)
@@ -374,13 +387,25 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Re-verify grant liveness right before forwarding upstream so a grant
 	// revoked during pre-flight evaluation never dispatches the upstream call.
-	recheck, recheckErr := h.auth.AuthorizeHetznerToken(upstreamCtx, rawToken, project)
-	if recheckErr != nil || grantRevoked.Load() || h.isGrantEnded(recheck) {
+	confirmed := false
+	if authRes.ConfirmUse != nil {
+		used := authRes.Pairs
+		if evidence != nil {
+			used = evidence.authorizedPairs(upstreamCtx, used, authRes.ScopeLabelKeys, project, authRes.AgentLabelKeys, matched, rawBody, forwardBody)
+		}
+		confirmed = authRes.ConfirmUse(used)
+	} else {
+		recheck, err := h.auth.AuthorizeHetznerToken(upstreamCtx, rawToken, project)
+		confirmed = err == nil && !h.isGrantEnded(recheck)
+		if confirmed {
+			authRes = recheck
+		}
+	}
+	if !confirmed || grantRevoked.Load() {
 		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
 	}
-	authRes = recheck
 
 	// Drop query strings on non-GET routes (no write operation in the vendored
 	// Hetzner specs accepts query parameters; prevents query smuggling).

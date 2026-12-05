@@ -66,11 +66,11 @@ type CapabilitiesArgs struct {
 
 // LiveGrantOutput summarizes one live grant belonging to the caller's session.
 type LiveGrantOutput struct {
-	Pairs            []string `json:"pairs"`
-	ApprovedAt       string   `json:"approved_at"`
-	ExpiresAt        string   `json:"expires_at"`
-	Refreshable      bool     `json:"refreshable"`
-	RefreshWindowEnd string   `json:"refresh_window_end,omitempty"`
+	Pairs       []string `json:"pairs"`
+	ApprovedAt  string   `json:"approved_at"`
+	ExpiresAt   string   `json:"expires_at"`
+	Refreshable bool     `json:"refreshable"`
+	Lifetime    string   `json:"lifetime"`
 }
 
 // CapabilitiesOutput is the structured inventory returned by capabilities() (§5.1a).
@@ -93,6 +93,8 @@ type CapabilitiesOutput struct {
 // PairArg is one (permission, target) pair passed to request_access.
 type PairArg struct {
 	Permission string `json:"permission" jsonschema:"Gateway permission name, e.g. github:read, github:write, github:pr, sign:commit, token:use, aws:assume, ssh:<box>:<account>"`
+	Lifetime   string `json:"lifetime,omitempty" jsonschema:"Override the request lifetime for this pair"`
+	Refresh    *bool  `json:"refresh,omitempty" jsonschema:"Override sliding expiry for this pair"`
 	Target     string `json:"target,omitempty" jsonschema:"Target in canonical form: owner/name, owner/name@branch, owner/name#123, box name, https://host[:port], AWS template optionally followed by @ and an exact ARN, or empty for sign:commit"`
 }
 
@@ -100,8 +102,8 @@ type PairArg struct {
 type RequestAccessArgs struct {
 	SessionKey string    `json:"session_key,omitempty" jsonschema:"Session key (gws_...) returned on your first request_access call. Omit on first use to create a session."`
 	Pairs      []PairArg `json:"pairs" jsonschema:"All (permission, target) pairs needed for the task"`
-	Lifetime   string    `json:"lifetime,omitempty" jsonschema:"Grant lifetime: configured default, 3d, or 7d"`
-	Refresh    *bool     `json:"refresh,omitempty" jsonschema:"Include gateway:refresh so the grant can be renewed within its refresh window (default true)"`
+	Lifetime   string    `json:"lifetime,omitempty" jsonschema:"Grant lifetime: default, a positive duration up to 365d, or never"`
+	Refresh    *bool     `json:"refresh,omitempty" jsonschema:"Extend the grant expiry on each authorized use (default true; ignored for never)"`
 }
 
 // IssuedTokenOutput is a grant token shown once to the agent.
@@ -261,12 +263,11 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 			item := LiveGrantOutput{
 				Pairs:       formatPairs(g.Pairs),
 				ApprovedAt:  g.ApprovedAt.UTC().Format(time.RFC3339),
-				ExpiresAt:   g.ExpiresAt.UTC().Format(time.RFC3339),
+				ExpiresAt:   renderExpiry(g.ExpiresAt),
 				Refreshable: g.Refreshable,
+				Lifetime:    g.Lifetime,
 			}
-			if !g.RefreshWindowEnd.IsZero() {
-				item.RefreshWindowEnd = g.RefreshWindowEnd.UTC().Format(time.RFC3339)
-			}
+
 			live = append(live, item)
 		}
 		out := CapabilitiesOutput{
@@ -300,7 +301,7 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 		}
 		pairs := make([]credservice.PairInput, len(in.Pairs))
 		for i, p := range in.Pairs {
-			pairs[i] = credservice.PairInput{Permission: p.Permission, Target: p.Target}
+			pairs[i] = credservice.PairInput{Permission: p.Permission, Target: p.Target, Lifetime: p.Lifetime, Refresh: p.Refresh}
 		}
 		var tokenHash string
 		if ti := clientTokenInfo(ctx, reqCtx, req); ti != nil {
@@ -340,8 +341,8 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 			out.Tokens = formatIssuedTokens(res.Tokens)
 		}
 		out.FailedPairs = formatFailures(res.Failures)
-		if !res.ExpiresAt.IsZero() {
-			out.ExpiresAt = res.ExpiresAt.UTC().Format(time.RFC3339)
+		if !res.ExpiresAt.IsZero() || res.Lifetime == "never" {
+			out.ExpiresAt = renderExpiry(res.ExpiresAt)
 		}
 
 		return &mcp.CallToolResult{
@@ -382,7 +383,7 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 			Status:      string(res.Status),
 			Pairs:       formatPairs(res.Pairs),
 			Tokens:      formatIssuedTokens(res.Tokens),
-			ExpiresAt:   res.ExpiresAt.UTC().Format(time.RFC3339),
+			ExpiresAt:   renderExpiry(res.ExpiresAt),
 			Reason:      res.Reason,
 			FailedPairs: formatFailures(res.Failures),
 		}
@@ -391,7 +392,7 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "refresh_access",
-		Description: "Refresh this session's refreshable grants that are within their refresh window.",
+		Description: "Explicitly keep alive this session’s live sliding grants. Already expired grants cannot be renewed. Grants with lifetime never need no keep-alive.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in SessionKeyArgs) (*mcp.CallToolResult, RefreshAccessOutput, error) {
 		if svc.IsLocked() {
 			return nil, RefreshAccessOutput{}, credservice.ErrLocked
@@ -403,7 +404,7 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 		}
 		exp := make([]string, len(res.Grants))
 		for i, g := range res.Grants {
-			exp[i] = g.ExpiresAt.UTC().Format(time.RFC3339)
+			exp[i] = renderExpiry(g.ExpiresAt)
 		}
 		return nil, RefreshAccessOutput{
 			Refreshed: res.RefreshedCount,
@@ -699,11 +700,9 @@ func renderCapabilities(out CapabilitiesOutput) string {
 	out.Cloudflare.RenderCapabilities(&b)
 	hetznerpolicy.RenderCapabilities(&b, out.HetznerProjects, writeIndentedDescription)
 	sshpolicy.RenderSigningPublicKey(&b, out.SigningPublicKey)
-	fmt.Fprintf(&b, "\nLifetimes: default %s, refresh window %s, longer: %s\n",
-		out.Lifetimes.Default,
-		out.Lifetimes.RefreshWindow,
-		strings.Join(out.Lifetimes.LongerLifetimes, ", "),
-	)
+	fmt.Fprintf(&b, "\nLifetimes: default %s, positive durations up to %s, or never. Refresh extends expiry on use.\n",
+		out.Lifetimes.Default, out.Lifetimes.Maximum)
+
 	if len(out.LiveGrants) > 0 {
 		b.WriteString("\nYour live grants:\n")
 		for _, g := range out.LiveGrants {
@@ -799,4 +798,11 @@ func formatIssuedTokens(tokens []credservice.IssuedToken) []IssuedTokenOutput {
 		}
 	}
 	return out
+}
+
+func renderExpiry(end time.Time) string {
+	if end.IsZero() {
+		return "never"
+	}
+	return end.UTC().Format(time.RFC3339)
 }

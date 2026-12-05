@@ -1012,7 +1012,7 @@ func TestMCPGitHubTools_EndToEnd(t *testing.T) {
 			"number":      7,
 		},
 	})
-	assertToolError(t, res, err, "access denied")
+	assertToolError(t, res, err, "invalid or expired session key")
 	if fakeGH.count() != 0 {
 		t.Fatalf("expected 0 requests after grant expiry, got %d", fakeGH.count())
 	}

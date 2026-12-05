@@ -5,7 +5,7 @@
 Call `capabilities()` before `request_access` to see what this instance can grant (permission classes, target formats, approval-free rules, configured repo policies, boxes, registered secrets, and lifetimes).
 Owner descriptions for configured secrets and boxes are included in `capabilities()` and under `docs(topic="secret:<name>")` / `docs(topic="box:<name>")`, and are worth reading before requesting so you know what each credential is for and how to use it.
 Plan your task first and request every `(permission, target)` pair you expect to need in one `request_access` call using exact targets (no wildcards such as `acme/*`). This produces one approval for the owner instead of repeated interruptions.
-Pairs already covered by live grants with sufficient lifetime and refresh settings are subtracted automatically; if nothing is new, no approval is started.
+Pairs already covered by live grants with sufficient lifetime and refresh settings are subtracted automatically. Reuse the same session key to add or change permissions. Keep the existing gateway token when a resource in that session is approved again.
 
 ## Approval-Free Pairs
 
@@ -24,4 +24,4 @@ Unapproved requests expire after 15 minutes. If `access_status` returns `decline
 
 ## Refresh
 
-Refresh defaults to enabled unless overridden for a registered secret. Set `refresh` explicitly to choose. Call `refresh_access(session_key)` before the configured refresh window closes to renew eligible grants for another access period. For human-approved grants the gateway rechecks the original approver's latest recorded login identity against its access rules.
+Set `lifetime` and `refresh` per pair or use request-level defaults. Idle-based grants extend on authorized use. Finite grants with refresh disabled expire at their original deadline. A `never` grant stays live until revocation, policy removal, session termination, or gateway restart. The gateway rechecks policy once per minute and on approver re-login.

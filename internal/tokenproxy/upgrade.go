@@ -380,7 +380,7 @@ func (h *Handler) watchGrant(
 			onEnd(endReason())
 			return
 		case <-expC:
-			next, err := h.auth.AuthorizeToken(ctx, rawToken, destOrigin)
+			next, err := h.auth.AuthorizeToken(credservice.WithoutGrantActivity(ctx), rawToken, destOrigin)
 			if err != nil || (requireUpgrade && !next.Upgrade) {
 				onEnd("grant_expired")
 				return
@@ -403,7 +403,7 @@ func (h *Handler) watchGrant(
 			current = next
 		case <-recheckTicker.C:
 			stopExp()
-			next, err := h.auth.AuthorizeToken(ctx, rawToken, destOrigin)
+			next, err := h.auth.AuthorizeToken(credservice.WithoutGrantActivity(ctx), rawToken, destOrigin)
 			if err != nil || (requireUpgrade && !next.Upgrade) {
 				onEnd("grant_expired")
 				return

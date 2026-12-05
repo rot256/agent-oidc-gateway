@@ -95,7 +95,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	stop := context.AfterFunc(grant.Context, cancel)
 	defer stop()
-	gate := grant.Lease.gate
+	lease := grant.Lease
+	gate := lease.gate
 	select {
 	case gate <- struct{}{}:
 		defer func() { <-gate }()
@@ -108,14 +109,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Recheck after waiting for any concurrent refresh.
+	// A stable gateway token can switch to a different grant during approval.
+	// Only read or update the lease whose gate this request acquired.
 	grant, ok = h.authorize(token, template)
 	if !ok {
 		http.Error(w, "AWS grant required", http.StatusForbidden)
 		return
 	}
+	if grant.Lease != lease {
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "AWS grant changed; retry", http.StatusServiceUnavailable)
+		return
+	}
 	now := h.now()
-	lease := grant.Lease
 	if lease.cached.Expiration.Sub(now) <= refreshBefore && !now.Before(lease.retryAfter) {
 		if refreshed, issued := h.issue(ctx, grant); issued {
 			lease.cached = refreshed
@@ -131,6 +137,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	current, ok := h.authorize(token, template)
 	if !ok || current.Context.Err() != nil {
 		http.Error(w, "AWS grant required", http.StatusForbidden)
+		return
+	}
+	if current.Lease != lease {
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "AWS grant changed; retry", http.StatusServiceUnavailable)
 		return
 	}
 	result := lease.cached
@@ -188,7 +199,10 @@ func (h *Handler) issue(ctx context.Context, grant Authorization) (response, boo
 	if err != nil {
 		return fail("load_config")
 	}
-	duration := min(template.durationLimit(), max(minDurationSeconds, int(grant.ExpiresAt.Sub(h.now())/time.Second)))
+	duration := template.durationLimit()
+	if !grant.ExpiresAt.IsZero() {
+		duration = min(duration, max(minDurationSeconds, int(grant.ExpiresAt.Sub(h.now())/time.Second)))
+	}
 	input := &sts.AssumeRoleInput{
 		RoleArn: sdk.String(template.RoleARN), RoleSessionName: sdk.String(name),
 		SourceIdentity: sdk.String(source), Policy: sdk.String(template.SessionPolicy),
@@ -216,8 +230,12 @@ func (h *Handler) issue(ctx context.Context, grant Authorization) (response, boo
 	if duration < 1 {
 		return fail("parent_lifetime")
 	}
+	policyEnd := grant.ExpiresAt
+	if policyEnd.IsZero() {
+		policyEnd = h.now().Add(time.Duration(duration) * time.Second)
+	}
 	child, err := scopeCredentials(ctx, client, base.Credentials,
-		grantPolicy(template, target, grant.ExpiresAt.Truncate(time.Second)), sdk.Int32(int32(duration)))
+		grantPolicy(template, target, policyEnd.Truncate(time.Second)), sdk.Int32(int32(duration)))
 	if err != nil || !validCredentials(child.Credentials) {
 		return fail("scope_grant")
 	}

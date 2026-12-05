@@ -114,11 +114,13 @@ func (c IDPConfig) EffectiveUsernameClaim() string {
 	return "sub"
 }
 
+// MaxGrantDuration bounds finite grant durations.
+const MaxGrantDuration = 365 * 24 * time.Hour
+
 // LifetimesConfig defines grant and session duration policy (§4, §5.3).
 type LifetimesConfig struct {
-	Access        Duration `yaml:"access"`
-	RefreshWindow Duration `yaml:"refresh_window"`
-	SessionIdle   Duration `yaml:"session_idle"`
+	Access      Duration `yaml:"access"`
+	SessionIdle Duration `yaml:"session_idle"`
 }
 
 // Duration is the YAML duration type shared with the backend configuration
@@ -185,6 +187,9 @@ func checkNoDuplicateKeys(node *yaml.Node, path string) error {
 			childPath := keyName
 			if path != "" {
 				childPath = path + "." + keyName
+			}
+			if childPath == "lifetimes.refresh_window" {
+				return errors.New("config: lifetimes.refresh_window was removed; refresh now extends idle expiry on use")
 			}
 			if err := checkNoDuplicateKeys(v, childPath); err != nil {
 				return err
@@ -257,8 +262,8 @@ func (c *Config) Validate() error {
 	if c.Lifetimes.Access.Std() <= 0 {
 		return cfgval.Check("lifetimes.access must be positive", errors.New("config: lifetimes.access must be positive"))
 	}
-	if c.Lifetimes.RefreshWindow.Std() <= 0 {
-		return cfgval.Check("lifetimes.refresh_window must be positive", errors.New("config: lifetimes.refresh_window must be positive"))
+	if c.Lifetimes.Access.Std() > MaxGrantDuration {
+		return errors.New("config: lifetimes.access must be at most 365d")
 	}
 	if c.Lifetimes.SessionIdle == 0 {
 		c.Lifetimes.SessionIdle = Duration(60 * time.Minute)

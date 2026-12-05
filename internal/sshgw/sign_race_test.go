@@ -66,6 +66,7 @@ func TestConcurrencyRevokeBeforeSignDelivery(t *testing.T) {
 	case <-time.After(concBoundary):
 		t.Fatal("signing did not return a service result")
 	}
+	grant.grantID = grant.signGrantID
 	revoke(t, env, "grant", grant)
 	close(release)
 	release = nil
@@ -110,6 +111,7 @@ func TestConcurrencyRevokeAfterSignChannelCloses(t *testing.T) {
 		}
 	}
 
+	grant.grantID = grant.signGrantID
 	revoke(t, env, "grant", grant)
 	for _, client := range clients {
 		done := make(chan error, 1)

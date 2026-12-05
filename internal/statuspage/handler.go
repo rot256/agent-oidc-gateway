@@ -148,29 +148,8 @@ func NewHandler(svc credservice.Service, auth UIAuthClient, log *auditlog.Logger
 			}
 			return t.UTC().Format(time.RFC3339)
 		},
-		"fmtDateHM": func(t, ref time.Time) string {
-			if t.IsZero() {
-				return "never"
-			}
-			tu := t.UTC()
-			if !ref.IsZero() && tu.Format("2006-01-02") == ref.UTC().Format("2006-01-02") {
-				return tu.Format("15:04")
-			}
-			return tu.Format("Jan 2 15:04")
-		},
-		"fmtGrantEnd": func(g credservice.GrantView) string {
-			end := g.ExpiresAt
-			if !g.LeaseEnd.IsZero() && g.LeaseEnd.After(end) {
-				end = g.LeaseEnd
-			}
-			if end.IsZero() {
-				return "never"
-			}
-			eu := end.UTC()
-			if !g.ApprovedAt.IsZero() && eu.Format("2006-01-02") == g.ApprovedAt.UTC().Format("2006-01-02") {
-				return eu.Format("15:04")
-			}
-			return eu.Format("Jan 2 15:04")
+		"grantPills": func(g credservice.GrantView) lifetimePills {
+			return grantLifetimePills(g.Lifetime, g.AccessDuration, g.Refreshable)
 		},
 		"fmtDur": func(d time.Duration) string {
 			if d < time.Second {
@@ -1117,7 +1096,7 @@ type approveRow struct {
 	Private       bool
 	PermLabel     string
 	Detail        string
-	Lifetime      string
+	Lifetime      lifetimePills
 	Lack          bool
 }
 
@@ -1181,7 +1160,7 @@ func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiS
 				return
 			}
 			for _, pair := range view.Pairs {
-				if _, ok := pairToApproveRow(pair, ""); !ok {
+				if _, ok := pairToApproveRow(pair, lifetimePills{}); !ok {
 					http.Error(w, approvalTargetError, http.StatusBadRequest)
 					return
 				}
@@ -1247,8 +1226,9 @@ func (h *Handler) renderApprove(w http.ResponseWriter, r *http.Request, sess *ui
 		pairViews = make([]credservice.ApprovePairView, len(view.Pairs))
 		for i, p := range view.Pairs {
 			pairViews[i] = credservice.ApprovePairView{
-				Pair:    p,
-				Refresh: view.Refresh,
+				Pair:     p,
+				Lifetime: view.Lifetime,
+				Refresh:  view.Refresh,
 			}
 		}
 	}
@@ -1257,7 +1237,7 @@ func (h *Handler) renderApprove(w http.ResponseWriter, r *http.Request, sess *ui
 	targetsVisible := true
 	for i, pair := range view.Pairs {
 		pv := pairViews[i]
-		row, ok := pairToApproveRow(pair, formatPairLifetime(pv, view.Lifetime))
+		row, ok := pairToApproveRow(pair, grantLifetimePills(pv.Lifetime, pv.AccessDuration, pv.Refresh))
 		if !ok {
 			targetsVisible = false
 			errMsg = approvalTargetError
@@ -1269,7 +1249,6 @@ func (h *Handler) renderApprove(w http.ResponseWriter, r *http.Request, sess *ui
 		}
 		if !h.svc.CanApprovePair(sess.sub, groups, pair) {
 			row.Lack = true
-			row.Lifetime = "not allowed"
 			allAllowed = false
 		} else if pv.RepoFullName != "" && ok {
 			// Keep any branch or PR suffix in the full approval target.
@@ -1529,43 +1508,36 @@ func filterLogForUI(entries []auditlog.Entry) []auditlog.Entry {
 	return out
 }
 
-func formatLifetimeDuration(d time.Duration) string {
-	if d <= 0 {
-		return "0 s"
+type lifetimePills struct {
+	Label   string
+	Title   string
+	Refresh bool
+	Never   bool
+}
+
+func grantLifetimePills(label string, duration time.Duration, refresh bool) lifetimePills {
+	if label == "never" {
+		return lifetimePills{Label: "never", Title: "Never expires", Never: true}
 	}
-	if d%(24*time.Hour) == 0 {
-		return fmt.Sprintf("%d d", int(d/(24*time.Hour)))
+	if duration == 0 {
+		return lifetimePills{}
 	}
-	if d%time.Hour == 0 {
-		return fmt.Sprintf("%d h", int(d/time.Hour))
-	}
-	if d%time.Minute == 0 {
-		if d > time.Hour {
-			return fmt.Sprintf("%d h %d min", int(d/time.Hour), int((d%time.Hour)/time.Minute))
+	if label == "" || label == "default" {
+		label = duration.String()
+		if duration%time.Hour == 0 {
+			label = fmt.Sprintf("%dh", duration/time.Hour)
+		} else if duration%time.Minute == 0 {
+			label = fmt.Sprintf("%dm", duration/time.Minute)
 		}
-		return fmt.Sprintf("%d min", int(d/time.Minute))
 	}
-	return d.String()
+	title := "Expires " + label + " after approval"
+	if refresh {
+		title = "Expires after " + label + " without use"
+	}
+	return lifetimePills{Label: label, Title: title, Refresh: refresh}
 }
 
-func formatPairLifetime(pv credservice.ApprovePairView, fallback string) string {
-	dur := pv.AccessDuration
-	if pv.LeaseDuration > dur {
-		dur = pv.LeaseDuration
-	}
-	var base string
-	if dur > 0 {
-		base = formatLifetimeDuration(dur)
-	} else {
-		base = fallback
-	}
-	if pv.Refresh {
-		return base + " · refresh"
-	}
-	return base
-}
-
-func pairToApproveRow(p grants.Pair, lifetime string) (approveRow, bool) {
+func pairToApproveRow(p grants.Pair, lifetime lifetimePills) (approveRow, bool) {
 	row := approveRow{Lifetime: lifetime}
 
 	switch p.Target.Kind {

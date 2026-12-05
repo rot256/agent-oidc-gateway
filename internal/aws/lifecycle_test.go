@@ -2,6 +2,7 @@ package aws_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -68,8 +69,7 @@ func newAWSTestEnv(t *testing.T, templates map[string]aws.Template, rules []stri
 	t.Cleanup(fake.Close)
 	t.Setenv("AWS_ENDPOINT_URL_STS", fake.URL)
 	cfg := &config.Config{
-		Lifetimes: config.LifetimesConfig{Access: config.Duration(40 * time.Minute), SessionIdle: config.Duration(time.Hour),
-			RefreshWindow: config.Duration(30 * time.Minute)},
+		Lifetimes:        config.LifetimesConfig{Access: config.Duration(40 * time.Minute), SessionIdle: config.Duration(time.Hour)},
 		AWS:              aws.Config{Region: "us-east-1", AccessKeyID: "gw-key", SecretAccessKey: "gw-secret", Templates: templates},
 		CredentialGroups: map[string][]string{"aws": rules},
 		Access:           map[string]*config.AccessEntry{"aws": {None: true}},
@@ -254,33 +254,34 @@ func TestAWSEndpointAuth(t *testing.T) {
 
 }
 
-// expiry, refresh, release and session revocation stop vending, and a
-// refreshed grant never re-serves a credential past the documented bounds.
-func TestAWSTokenLifecycle(t *testing.T) {
+func TestAWSNeverGrantVendsBoundedCredentials(t *testing.T) {
 	e := newAWSTestEnv(t, testTemplates(), []string{"aws:assume a"})
-	res := e.grant(t, "", "a")
+	res, err := e.mgr.RequestAccess(t.Context(), credservice.RequestAccessInput{
+		Pairs: []credservice.PairInput{{Permission: aws.Permission, Target: "a", Lifetime: "never"}},
+	})
+	if err != nil || len(res.Tokens) != 1 {
+		t.Fatalf("never grant: %v, %+v", err, res)
+	}
 	tok := res.Tokens[0]
 	auth := http.Header{"Authorization": {tok.Token}}
-	first := e.get(tok.Destination, auth)
-	if first.Code != http.StatusOK {
-		t.Fatalf("first: %d %s", first.Code, first.Body)
-	}
-	// Grant expires at 2400 s. The token stays registered while the grant is refreshable.
-	e.seconds.Store(2401)
-	if out := e.get(tok.Destination, auth); out.Code != http.StatusForbidden {
-		t.Fatalf("expired grant vended: %d", out.Code)
-	}
-	if _, err := e.mgr.RefreshAccess(t.Context(), "", res.SessionKey); err != nil {
-		t.Fatalf("refresh: %v", err)
-	}
-	out := e.get(tok.Destination, auth)
-	if out.Code != http.StatusOK || strings.Contains(out.Body.String(), "scoped-ak-2\"") {
-		t.Fatalf("after refresh: %d %s", out.Code, out.Body)
-	}
-	policy := e.lastPolicy.Load().(string)
-	want := e.start.Add((2401 + 2400) * time.Second).Format(time.RFC3339)
-	if !strings.Contains(policy, want) {
-		t.Errorf("deadline after refresh not %s: %s", want, policy)
+	for _, seconds := range []int64{0, 100000} {
+		e.seconds.Store(seconds)
+		out := e.get(tok.Destination, auth)
+		if out.Code != http.StatusOK {
+			t.Fatalf("vend at %ds: %d %s", seconds, out.Code, out.Body)
+		}
+		var response struct{ Expiration time.Time }
+		if err := json.Unmarshal(out.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		now := e.start.Add(time.Duration(seconds) * time.Second)
+		if remaining := response.Expiration.Sub(now); remaining <= 0 || remaining > 15*time.Minute {
+			t.Fatalf("credential expiry is %v away", remaining)
+		}
+		want := response.Expiration.Format(time.RFC3339)
+		if policy := e.lastPolicy.Load().(string); !strings.Contains(policy, want) {
+			t.Fatalf("policy has no bounded expiry %s: %s", want, policy)
+		}
 	}
 	if err := e.mgr.ReleaseAccess(t.Context(), "", res.SessionKey); err != nil {
 		t.Fatal(err)

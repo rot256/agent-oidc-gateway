@@ -130,7 +130,6 @@ access:
   automation:         none
 lifetimes:
   access: 3s
-  refresh_window: 20s
   session_idle: 5m
 github:
   token: ghp_e2e_secret_do_not_leak
@@ -354,52 +353,52 @@ secrets:
 			t.Fatalf("decline status = %+v, want declined", out)
 		}
 
-		// 8. Short-lifetime refresh & background 3d lease renewal.
+		// 8. Approve a never grant and let the short grants expire.
 		noRefresh := false
-		reqLeaseRes, err := claudeSess.CallTool(ctx, &mcp.CallToolParams{
+		reqNeverRes, err := claudeSess.CallTool(ctx, &mcp.CallToolParams{
 			Name: "request_access",
 			Arguments: map[string]any{
 				"session_key": sessionKey,
-				"pairs":       []map[string]any{{"permission": "ssh:box1:agent", "target": "box1"}},
-				"lifetime":    "3d",
-				"refresh":     noRefresh,
+				"pairs":       []map[string]any{{"permission": "ssh:box1:agent", "target": "box1", "lifetime": "never", "refresh": noRefresh}},
 			},
 		})
-		if err != nil || reqLeaseRes.IsError {
-			t.Fatalf("request_access 3d lease: err=%v res=%+v", err, reqLeaseRes)
+		if err != nil || reqNeverRes.IsError {
+			t.Fatalf("request_access never: err=%v res=%+v", err, reqNeverRes)
 		}
-		leaseOut := decodeToolJSON(t, reqLeaseRes)
-		if err := chromedp.Do(pocket.aliceCtx, chromedp.Navigate(leaseOut["approve_url"].(string))); err != nil {
+		neverOut := decodeToolJSON(t, reqNeverRes)
+		if err := chromedp.Do(pocket.aliceCtx, chromedp.Navigate(neverOut["approve_url"].(string))); err != nil {
 			t.Fatal(err)
+		}
+		lifetime, err := chromedp.Run(pocket.aliceCtx, chromedp.OuterHTML(chromedp.CSS(".pill.never")))
+		if err != nil || !strings.Contains(lifetime, `title="Never expires"`) {
+			t.Fatalf("never lifetime pill: %q, %v", lifetime, err)
 		}
 		waitAndClickButton(t, pocket.aliceCtx, "Approve", 10*time.Second)
 		waitForBodyText(t, pocket.aliceCtx, "approved", 10*time.Second)
 
-		// Wait >3.2s so the 3s access period lapses:
-		// - refresh_access renews the refreshable write+read grant inside the 20s refresh window;
-		// - background lease renewal keeps the 3d ssh:box1:agent grant live!
+		// Allow the 3s grants to expire. Keep-alive must not recreate them.
 		time.Sleep(3500 * time.Millisecond)
 		refRes, err := claudeSess.CallTool(ctx, &mcp.CallToolParams{
 			Name:      "refresh_access",
 			Arguments: map[string]any{"session_key": sessionKey},
 		})
-		if err != nil || refRes.IsError {
-			t.Fatalf("refresh_access after 3s expiry failed: err=%v res=%+v", err, refRes)
+		if err != nil || refRes.IsError || decodeToolJSON(t, refRes)["refreshed"] != float64(0) {
+			t.Fatalf("keep-alive with only a never grant: err=%v res=%+v", err, refRes)
 		}
 		capLiveRes, err := claudeSess.CallTool(ctx, &mcp.CallToolParams{
 			Name:      "capabilities",
 			Arguments: map[string]any{"session_key": sessionKey},
 		})
 		if err != nil || capLiveRes.IsError {
-			t.Fatalf("capabilities(session_key) after lease renewal failed: err=%v res=%+v", err, capLiveRes)
+			t.Fatalf("capabilities(session_key) after finite grant expiry failed: err=%v res=%+v", err, capLiveRes)
 		}
 		capLiveOut := decodeToolJSON(t, capLiveRes)
 		liveJSON, _ := json.Marshal(capLiveOut["live_grants"])
-		if !strings.Contains(string(liveJSON), "ssh:box1:agent") {
-			t.Fatalf("expected 3d lease grant ssh:box1:agent to remain in live_grants via background renewal: %s", string(liveJSON))
+		if !strings.Contains(string(liveJSON), "ssh:box1:agent") || !strings.Contains(string(liveJSON), `"expires_at":"never"`) {
+			t.Fatalf("expected never grant ssh:box1:agent in live_grants: %s", string(liveJSON))
 		}
-		if !strings.Contains(string(liveJSON), "github:write") {
-			t.Fatalf("expected refreshed github:write grant to remain in live_grants: %s", string(liveJSON))
+		if strings.Contains(string(liveJSON), "github:write") {
+			t.Fatalf("idle github:write grant remained live: %s", string(liveJSON))
 		}
 
 		// 9. Self-revoke (bob without gateway:revoke) and full revoke buttons (alice with gateway:revoke).
@@ -407,7 +406,7 @@ secrets:
 			Name: "request_access",
 			Arguments: map[string]any{
 				"session_key": sessionKey,
-				"pairs":       []map[string]any{{"permission": "github:read", "target": "acme/bob-repo"}},
+				"pairs":       []map[string]any{{"permission": "github:read", "target": "acme/bob-repo", "lifetime": "5m"}},
 			},
 		})
 		if err != nil || reqBobRes.IsError {
@@ -484,7 +483,6 @@ access:
   github-read:        ["idp:ops"]
 lifetimes:
   access: 12h
-  refresh_window: 24h
   session_idle: 60m
 github:
   token: ghp_e2e_locked_secret
@@ -611,7 +609,6 @@ access:
   boxes:              ["idp:ops"]
 lifetimes:
   access: 12h
-  refresh_window: 24h
   session_idle: 60m
 github:
   token: ghp_e2e_kc_secret
