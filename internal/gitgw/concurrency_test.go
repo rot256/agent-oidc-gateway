@@ -170,6 +170,7 @@ type fakeUpstream struct {
 	gate   *execGate
 	gates  []*execGate
 
+	execRequests atomic.Int64
 	receivePacks atomic.Int64
 	uploadPacks  atomic.Int64
 	inflight     atomic.Int64
@@ -328,6 +329,9 @@ func (f *fakeUpstream) serveSession(sc *ssh.ServerConn, ch ssh.Channel, reqs <-c
 				_ = req.Reply(false, nil)
 				continue
 			}
+			// Count arrivals before the gate. A request blocked before Close
+			// can still wake and attempt its SSH reply after Close returns.
+			f.execRequests.Add(1)
 			if g := f.takeGate(cmd); g != nil {
 				close(g.arrived)
 				<-g.release
