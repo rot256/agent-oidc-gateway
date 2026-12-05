@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
@@ -29,8 +30,9 @@ const (
 
 	cloudPrefix          = "/hcloud/"
 	hetznerPrefix        = "/hetzner/"
-	maxRequestBodyBytes  = 4 << 20 // 4 MiB cap for JSON API bodies
-	maxPreflightBytes    = 4 << 20 // 4 MiB cap for pre-flight GET responses
+	maxRequestBodyBytes  = 4 << 20  // 4 MiB cap for JSON API bodies
+	maxPreflightBytes    = 4 << 20  // 4 MiB cap for pre-flight GET responses
+	maxResponseBytes     = 16 << 20 // decoded Cloud and Storage Box API responses
 	defaultPreflightWait = 15 * time.Second
 	// defaultDispatchTimeout bounds the wait for upstream response headers
 	// while a mutation holds its project's lock (hetzner.dispatch_timeout).
@@ -399,7 +401,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// The wait for response headers has its own deadline, so a hung upstream
 	// cannot hold the project lock indefinitely. It is a hang guard, not a
-	// rate limit; the response body is streamed under the request context.
+	// rate limit; the response body is read under the request context.
 	dispatchCtx, cancelDispatch := context.WithCancel(upstreamCtx)
 	defer cancelDispatch()
 	dispatchTimeout := authRes.DispatchTimeout
@@ -472,6 +474,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if resp.StatusCode == http.StatusSwitchingProtocols {
+		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "unexpected_upgrade", http.StatusBadGateway)
 		http.Error(w, "unexpected protocol upgrade from upstream", http.StatusBadGateway)
 		return
 	}
@@ -495,8 +498,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer body.Close()
 
-	h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "allow", "", resp.StatusCode)
-
 	redactor := tokenproxy.NewSecretRedactor(authRes.TokenValue)
 
 	// Every DNS zone response, for every method and status, is buffered and
@@ -504,14 +505,43 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// they appear and record-scoped grants get minimal zone metadata. A body
 	// that cannot be parsed is refused rather than passed through (N3).
 	if isZoneRoute(matched.Route) {
+		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "allow", "", resp.StatusCode)
 		h.serveZoneResponse(w, resp, body, decoded, matched, authRes, project, redactor, func() bool {
 			return grantRevoked.Load() || h.isGrantEnded(authRes)
 		})
 		return
 	}
 
+	var raw []byte
+	if r.Method != http.MethodHead && resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotModified {
+		raw, err = io.ReadAll(io.LimitReader(body, maxResponseBytes+1))
+	}
+	valid := err == nil && len(raw) <= maxResponseBytes && (len(raw) == 0 || (utf8.Valid(raw) && json.Valid(raw)))
+	var cleaned string
+	var bodyHit bool
+	if valid {
+		cleaned, bodyHit = redactor.RedactString(string(raw))
+		// Redacting a token in a non-string JSON value could make it invalid.
+		valid = !bodyHit || json.Valid([]byte(cleaned))
+	}
+	if grantRevoked.Load() || h.isGrantEnded(authRes) {
+		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
+		http.Error(w, "access denied", http.StatusForbidden)
+		return
+	}
+	if !valid {
+		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "invalid_response", http.StatusBadGateway)
+		http.Error(w, "upstream returned an invalid response", http.StatusBadGateway)
+		return
+	}
+
 	copyResponseHeaders(w.Header(), resp.Header, decoded)
-	if redactor.RedactHeader(w.Header()) {
+	headerHit := redactor.RedactHeader(w.Header())
+	if bodyHit || headerHit {
+		location := "body"
+		if headerHit {
+			location = "headers"
+		}
 		h.logAlert("hcloud_response_secret_redacted",
 			"alert", true,
 			"session", authRes.SessionID,
@@ -520,100 +550,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"method", r.Method,
 			"route", matched.Route.Template,
 			"resource_id", matched.PrimaryID,
-			"location", "headers",
+			"location", location,
 		)
 	}
-	if resp.StatusCode != http.StatusNoContent &&
-		resp.StatusCode != http.StatusNotModified &&
-		(resp.StatusCode < 100 || resp.StatusCode >= 200) {
+	h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "allow", "", resp.StatusCode)
+	// A buffered body may have changed length during redaction. No-content
+	// responses have no payload to rewrite, and trailers are never forwarded.
+	if r.Method != http.MethodHead && resp.StatusCode != http.StatusNotModified {
 		w.Header().Del("Content-Length")
 	}
-	rc := http.NewResponseController(w)
+	if len(raw) != 0 {
+		w.Header().Set("Content-Type", "application/json")
+	}
 	w.WriteHeader(resp.StatusCode)
-	_ = rc.Flush()
-
-	stream := tokenproxy.NewStreamRedactor(redactor)
-	defer stream.Clear()
-
-	buf := make([]byte, 32<<10)
-	bodyAlerted := false
-	cleanEOF := false
-	for {
-		if grantRevoked.Load() || h.isGrantEnded(authRes) {
-			h.logWarn("hcloud_proxy_stream_aborted",
-				"reason", "grant_ended",
-				"session", authRes.SessionID,
-				"grant", authRes.GrantID,
-				"project", project,
-				"method", r.Method,
-				"route", matched.Route.Template,
-				"resource_id", matched.PrimaryID,
-			)
-			abortResponse()
-		}
-		n, readErr := body.Read(buf)
-		if n > 0 {
-			if grantRevoked.Load() || h.isGrantEnded(authRes) {
-				abortResponse()
-			}
-			out, hit := stream.Process(buf[:n])
-			if hit && !bodyAlerted {
-				bodyAlerted = true
-				h.logAlert("hcloud_response_secret_redacted",
-					"alert", true,
-					"session", authRes.SessionID,
-					"grant", authRes.GrantID,
-					"project", project,
-					"method", r.Method,
-					"route", matched.Route.Template,
-					"resource_id", matched.PrimaryID,
-					"location", "body",
-				)
-			}
-			if len(out) > 0 {
-				if _, writeErr := w.Write(out); writeErr != nil {
-					return
-				}
-				_ = rc.Flush()
-			}
-		}
-		if readErr == io.EOF {
-			cleanEOF = true
-			break
-		}
-		if readErr != nil {
-			abortResponse()
-		}
+	if cleaned != "" {
+		_, _ = io.WriteString(w, cleaned)
 	}
-
-	if cleanEOF {
-		if grantRevoked.Load() || h.isGrantEnded(authRes) {
-			abortResponse()
-		}
-		tail, hit := stream.Flush()
-		if hit && !bodyAlerted {
-			bodyAlerted = true
-			h.logAlert("hcloud_response_secret_redacted",
-				"alert", true,
-				"session", authRes.SessionID,
-				"grant", authRes.GrantID,
-				"project", project,
-				"method", r.Method,
-				"route", matched.Route.Template,
-				"resource_id", matched.PrimaryID,
-				"location", "body",
-			)
-		}
-		if len(tail) > 0 {
-			if _, writeErr := w.Write(tail); writeErr != nil {
-				return
-			}
-			_ = rc.Flush()
-		}
-	}
-
-	// Drop upstream trailers so they cannot introduce response metadata,
-	// such as a content coding, after the body has been sent.
 }
 
 func copyResponseHeaders(dst, src http.Header, decoded bool) {
@@ -622,15 +574,6 @@ func copyResponseHeaders(dst, src http.Header, decoded bool) {
 		dst.Del("Content-Encoding")
 		dst.Del("Content-Length")
 	}
-}
-
-// abortResponse aborts a response whose headers have already been sent.
-// The body is re-framed with chunked encoding, so simply returning would
-// end it with a clean terminating chunk and make a truncated stream look
-// complete; aborting makes net/http reset the stream or close the
-// connection instead, so the client sees an error.
-func abortResponse() {
-	panic(http.ErrAbortHandler)
 }
 
 func isZoneRoute(rt Route) bool {
