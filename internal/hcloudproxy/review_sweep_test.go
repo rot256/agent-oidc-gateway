@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 )
 
 // stubUpstream: resource "10" of every type is env=dev, everything else is env=prod.
@@ -78,8 +79,8 @@ func lp(perm, k, v string) grants.Pair {
 
 func scopedPairs() []grants.Pair {
 	return []grants.Pair{
-		lp(grants.PermHCloudWrite, "env", "dev"), lp(grants.PermHCloudDangerous, "env", "dev"),
-		lp(grants.PermHetznerStorageWrite, "env", "dev"), lp(grants.PermHetznerStorageDangerous, "env", "dev"),
+		lp(hetznerpolicy.PermHCloudWrite, "env", "dev"), lp(hetznerpolicy.PermHCloudDangerous, "env", "dev"),
+		lp(hetznerpolicy.PermHetznerStorageWrite, "env", "dev"), lp(hetznerpolicy.PermHetznerStorageDangerous, "env", "dev"),
 	}
 }
 

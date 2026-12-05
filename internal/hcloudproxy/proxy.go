@@ -17,7 +17,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy"
 )
 
@@ -1013,7 +1013,7 @@ func parseProxyPath(u *url.URL) (api APIGroup, project, escapedSubpath string, e
 	if !ok || rawProj == "" || strings.ContainsAny(rawProj, "%\\@#? \t\r\n") {
 		return "", "", "", errors.New("missing or invalid project segment")
 	}
-	if !grants.ValidHetznerProjectName(rawProj) {
+	if !hetznerpolicy.ValidHetznerProjectName(rawProj) {
 		return "", "", "", errors.New("invalid hetzner project name")
 	}
 

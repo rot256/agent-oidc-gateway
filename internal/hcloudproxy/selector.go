@@ -4,7 +4,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 )
 
 // LabelRequirement represents an exact label ownership requirement (Key=Value).
@@ -149,7 +149,7 @@ func parseSingleClause(raw string) (selectorClause, error) {
 	// Negated existence: !key
 	if strings.HasPrefix(raw, "!") {
 		key := strings.TrimSpace(raw[1:])
-		if !grants.ValidHetznerLabelKey(key) {
+		if !hetznerpolicy.ValidHetznerLabelKey(key) {
 			return selectorClause{}, errors.New("invalid label key in negated clause")
 		}
 		return selectorClause{key: key, op: selOpNotExists}, nil
@@ -166,7 +166,7 @@ func parseSingleClause(raw string) (selectorClause, error) {
 			return selectorClause{}, errors.New("invalid set clause header")
 		}
 		key, opWord := fields[0], fields[1]
-		if !grants.ValidHetznerLabelKey(key) {
+		if !hetznerpolicy.ValidHetznerLabelKey(key) {
 			return selectorClause{}, errors.New("invalid label key in set clause")
 		}
 		var op selectorOp
@@ -186,7 +186,7 @@ func parseSingleClause(raw string) (selectorClause, error) {
 		vals := make([]string, 0, len(rawVals))
 		for _, rv := range rawVals {
 			v := strings.TrimSpace(rv)
-			if !grants.ValidHetznerLabelValue(v, true) {
+			if !hetznerpolicy.ValidHetznerLabelValue(v, true) {
 				return selectorClause{}, errors.New("invalid label value in set clause")
 			}
 			vals = append(vals, v)
@@ -198,7 +198,7 @@ func parseSingleClause(raw string) (selectorClause, error) {
 	if key, val, ok := strings.Cut(raw, "!="); ok {
 		key = strings.TrimSpace(key)
 		val = strings.TrimSpace(val)
-		if !grants.ValidHetznerLabelKey(key) || !grants.ValidHetznerLabelValue(val, true) {
+		if !hetznerpolicy.ValidHetznerLabelKey(key) || !hetznerpolicy.ValidHetznerLabelValue(val, true) {
 			return selectorClause{}, errors.New("invalid key or value in != clause")
 		}
 		return selectorClause{key: key, op: selOpNotEquals, values: []string{val}}, nil
@@ -208,7 +208,7 @@ func parseSingleClause(raw string) (selectorClause, error) {
 	if key, val, ok := strings.Cut(raw, "=="); ok {
 		key = strings.TrimSpace(key)
 		val = strings.TrimSpace(val)
-		if !grants.ValidHetznerLabelKey(key) || !grants.ValidHetznerLabelValue(val, true) {
+		if !hetznerpolicy.ValidHetznerLabelKey(key) || !hetznerpolicy.ValidHetznerLabelValue(val, true) {
 			return selectorClause{}, errors.New("invalid key or value in == clause")
 		}
 		return selectorClause{key: key, op: selOpEquals, values: []string{val}}, nil
@@ -216,14 +216,14 @@ func parseSingleClause(raw string) (selectorClause, error) {
 	if key, val, ok := strings.Cut(raw, "="); ok {
 		key = strings.TrimSpace(key)
 		val = strings.TrimSpace(val)
-		if !grants.ValidHetznerLabelKey(key) || !grants.ValidHetznerLabelValue(val, true) {
+		if !hetznerpolicy.ValidHetznerLabelKey(key) || !hetznerpolicy.ValidHetznerLabelValue(val, true) {
 			return selectorClause{}, errors.New("invalid key or value in = clause")
 		}
 		return selectorClause{key: key, op: selOpEquals, values: []string{val}}, nil
 	}
 
 	// Bare existence: k
-	if !grants.ValidHetznerLabelKey(raw) {
+	if !hetznerpolicy.ValidHetznerLabelKey(raw) {
 		return selectorClause{}, errors.New("invalid label key in existence clause")
 	}
 	return selectorClause{key: raw, op: selOpExists}, nil

@@ -15,6 +15,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
+	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -248,13 +249,13 @@ func parseHCloudCredentialRule(raw, perm, target string) (CredentialRule, error)
 	if target == "" || target == "*" {
 		return CredentialRule{Raw: raw, Permission: perm, Target: target, ProjectPattern: "*"}, nil
 	}
-	if perm == grants.PermHCloudDNS {
+	if perm == hetznerpolicy.PermHCloudDNS {
 		return parseHCloudDNSCredentialRule(raw, perm, target)
 	}
 	openIdx := strings.IndexByte(target, '[')
 	closeIdx := strings.IndexByte(target, ']')
 	if openIdx >= 0 || closeIdx >= 0 {
-		if perm == grants.PermHCloudRead || perm == grants.PermHetznerStorageRead {
+		if perm == hetznerpolicy.PermHCloudRead || perm == hetznerpolicy.PermHetznerStorageRead {
 			return CredentialRule{}, fmt.Errorf("credential group rule %q: %s does not take a label selector", raw, perm)
 		}
 		if openIdx <= 0 || closeIdx != len(target)-1 || strings.IndexByte(target[openIdx+1:], '[') >= 0 {
@@ -367,7 +368,7 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 		if pair.Target.Project == "" || strings.ContainsAny(pair.Target.Project, "[]=/") {
 			return false
 		}
-		if pair.Permission == grants.PermHCloudDNS {
+		if pair.Permission == hetznerpolicy.PermHCloudDNS {
 			if pair.Target.Kind != grants.TargetHCloudDNS || pair.Target.Zone == "" {
 				return false
 			}

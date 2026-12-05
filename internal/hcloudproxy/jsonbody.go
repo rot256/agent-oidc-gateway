@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 )
 
 const maxJSONNestingDepth = 64
@@ -168,10 +168,10 @@ func extractLabelsMap(v any) (map[string]string, error) {
 		if !ok {
 			return nil, fmt.Errorf("label %q value must be a string", k)
 		}
-		if !grants.ValidHetznerLabelKey(k) {
+		if !hetznerpolicy.ValidHetznerLabelKey(k) {
 			return nil, fmt.Errorf("invalid label key %q", k)
 		}
-		if !grants.ValidHetznerLabelValue(s, true) {
+		if !hetznerpolicy.ValidHetznerLabelValue(s, true) {
 			return nil, fmt.Errorf("invalid label value for %q", k)
 		}
 		out[k] = s

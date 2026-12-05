@@ -18,7 +18,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"github.com/rot256/agent-oidc-gateway/internal/gitgw/gitpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -306,7 +306,7 @@ func (c *Config) Validate() error {
 	}
 
 	for projName, proj := range c.Hetzner.Projects {
-		if !grants.ValidHetznerProjectName(projName) {
+		if !hetznerpolicy.ValidHetznerProjectName(projName) {
 			return fmt.Errorf("config: invalid hetzner project name %q", projName)
 		}
 		if strings.TrimSpace(proj.Token) == "" {
@@ -317,7 +317,7 @@ func (c *Config) Validate() error {
 		}
 		seenLabelKeys := make(map[string]struct{}, len(proj.AgentLabelKeys))
 		for _, k := range proj.AgentLabelKeys {
-			if !grants.ValidHetznerLabelKey(k) {
+			if !hetznerpolicy.ValidHetznerLabelKey(k) {
 				return fmt.Errorf("config: hetzner.projects.%s.agent_label_keys contains invalid label key %q", projName, k)
 			}
 			if _, dup := seenLabelKeys[k]; dup {

@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 )
 
 type dnsGrant struct {
@@ -79,7 +79,7 @@ func (r *scopeResolver) projectZoneNames(ctx context.Context) ([]string, *policy
 		if err != nil || !ok {
 			return nil, invalidUpstreamResource("zone", "name")
 		}
-		name, err := grants.CanonicalDNSZoneName(raw)
+		name, err := hetznerpolicy.CanonicalDNSZoneName(raw)
 		if err != nil {
 			return nil, invalidUpstreamResource("zone", "name")
 		}
@@ -131,7 +131,7 @@ func (c grantCapabilities) coversCertificateDomain(rawDomain string, zones []str
 		return false
 	}
 
-	canonBase, err := grants.CanonicalDNSZoneName(baseDomain)
+	canonBase, err := hetznerpolicy.CanonicalDNSZoneName(baseDomain)
 	if err != nil {
 		return false
 	}
@@ -319,7 +319,7 @@ func evaluateDNSWrite(
 				message: "create zone requires string name",
 			}
 		}
-		zoneName, err := grants.CanonicalDNSZoneName(rawName)
+		zoneName, err := hetznerpolicy.CanonicalDNSZoneName(rawName)
 		if err != nil {
 			return nil, &policyError{
 				status:  http.StatusForbidden,
@@ -402,7 +402,7 @@ func evaluateDNSWrite(
 			}
 		}
 		if !caps.allowsDNSZoneWide(zoneName) {
-			recName, err := grants.CanonicalDNSRecordName(rawRRName)
+			recName, err := hetznerpolicy.CanonicalDNSRecordName(rawRRName)
 			if err != nil {
 				return nil, &policyError{
 					status:  http.StatusForbidden,
@@ -457,7 +457,7 @@ func evaluateDNSWrite(
 		pathRRName := matched.Params["rr_name"]
 		pathRRType := matched.Params["rr_type"]
 		if !caps.allowsDNSZoneWide(zoneName) {
-			recName, err := grants.CanonicalDNSRecordName(pathRRName)
+			recName, err := hetznerpolicy.CanonicalDNSRecordName(pathRRName)
 			if err != nil {
 				return nil, &policyError{
 					status:  http.StatusForbidden,
@@ -622,7 +622,7 @@ func resolveCanonicalZone(
 	}
 
 	if !isPositiveInt64(idOrName) {
-		canonPathZone, err := grants.CanonicalDNSZoneName(idOrName)
+		canonPathZone, err := hetznerpolicy.CanonicalDNSZoneName(idOrName)
 		if err != nil || !caps.allowsDNSZoneRead(canonPathZone) {
 			return "", nil, &policyError{
 				status:  http.StatusForbidden,
@@ -644,7 +644,7 @@ func resolveCanonicalZone(
 			message: "upstream zone response missing name",
 		}
 	}
-	canonZone, err := grants.CanonicalDNSZoneName(rawName)
+	canonZone, err := hetznerpolicy.CanonicalDNSZoneName(rawName)
 	if err != nil {
 		return "", nil, &policyError{
 			status:  http.StatusBadGateway,
@@ -654,7 +654,7 @@ func resolveCanonicalZone(
 	}
 	// Bind the evidence to the request: a lookup by name must return that zone.
 	if !isPositiveInt64(idOrName) {
-		if want, err := grants.CanonicalDNSZoneName(idOrName); err != nil || want != canonZone {
+		if want, err := hetznerpolicy.CanonicalDNSZoneName(idOrName); err != nil || want != canonZone {
 			return "", nil, invalidUpstreamResource("zone", "name")
 		}
 	}
@@ -724,7 +724,7 @@ func projectRecordScopedRead(matched *MatchedRoute, status int, root map[string]
 		if !ok {
 			return nil, errors.New("zone response without a name")
 		}
-		if name, err := grants.CanonicalDNSZoneName(rawName); err != nil || name != zoneName {
+		if name, err := hetznerpolicy.CanonicalDNSZoneName(rawName); err != nil || name != zoneName {
 			return nil, errors.New("zone response names another zone")
 		}
 		projected := map[string]any{"name": rawName}
@@ -756,8 +756,8 @@ func projectRecordScopedRead(matched *MatchedRoute, status int, root map[string]
 		if !okName || !okType {
 			return nil, errors.New("rrset response without name or type")
 		}
-		wantName, err := grants.CanonicalDNSRecordName(matched.Params["rr_name"])
-		gotName, err2 := grants.CanonicalDNSRecordName(name)
+		wantName, err := hetznerpolicy.CanonicalDNSRecordName(matched.Params["rr_name"])
+		gotName, err2 := hetznerpolicy.CanonicalDNSRecordName(name)
 		if err != nil || err2 != nil || gotName != wantName || !strings.EqualFold(typ, matched.Params["rr_type"]) {
 			return nil, errors.New("rrset response names another record")
 		}

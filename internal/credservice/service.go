@@ -22,6 +22,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -432,7 +433,7 @@ func hetznerTokenSpecs(pairs []grants.Pair) []struct {
 	byProject := make(map[string]apiFlags)
 	var projects []string
 	for _, p := range pairs {
-		if !grants.IsHetznerPermission(p.Permission) || p.Target.Project == "" {
+		if !hetznerpolicy.IsPermission(p.Permission) || p.Target.Project == "" {
 			continue
 		}
 		fl, exists := byProject[p.Target.Project]
@@ -813,32 +814,32 @@ func hetznerWideIndexKey(p grants.Pair) (string, bool) {
 	if p.Target.Project == "" {
 		return "", false
 	}
-	if p.Target.Kind == grants.TargetHCloudDNS && p.Permission == grants.PermHCloudDNS && p.Target.RecordName != "" {
-		return grants.PermHCloudDNS + "\x00" + p.Target.Project + "/" + p.Target.Zone, true
+	if p.Target.Kind == grants.TargetHCloudDNS && p.Permission == hetznerpolicy.PermHCloudDNS && p.Target.RecordName != "" {
+		return hetznerpolicy.PermHCloudDNS + "\x00" + p.Target.Project + "/" + p.Target.Zone, true
 	}
 	if p.Target.Kind != grants.TargetHetznerProject {
 		return "", false
 	}
 	switch p.Permission {
-	case grants.PermHCloudRead:
-		return grants.PermHCloudWrite + "\x00" + p.Target.Project, true
-	case grants.PermHCloudWrite:
+	case hetznerpolicy.PermHCloudRead:
+		return hetznerpolicy.PermHCloudWrite + "\x00" + p.Target.Project, true
+	case hetznerpolicy.PermHCloudWrite:
 		if p.Target.HasLabel {
-			return grants.PermHCloudWrite + "\x00" + p.Target.Project, true
+			return hetznerpolicy.PermHCloudWrite + "\x00" + p.Target.Project, true
 		}
-	case grants.PermHCloudDangerous:
+	case hetznerpolicy.PermHCloudDangerous:
 		if p.Target.HasLabel {
-			return grants.PermHCloudDangerous + "\x00" + p.Target.Project, true
+			return hetznerpolicy.PermHCloudDangerous + "\x00" + p.Target.Project, true
 		}
-	case grants.PermHetznerStorageRead:
-		return grants.PermHetznerStorageWrite + "\x00" + p.Target.Project, true
-	case grants.PermHetznerStorageWrite:
+	case hetznerpolicy.PermHetznerStorageRead:
+		return hetznerpolicy.PermHetznerStorageWrite + "\x00" + p.Target.Project, true
+	case hetznerpolicy.PermHetznerStorageWrite:
 		if p.Target.HasLabel {
-			return grants.PermHetznerStorageWrite + "\x00" + p.Target.Project, true
+			return hetznerpolicy.PermHetznerStorageWrite + "\x00" + p.Target.Project, true
 		}
-	case grants.PermHetznerStorageDangerous:
+	case hetznerpolicy.PermHetznerStorageDangerous:
 		if p.Target.HasLabel {
-			return grants.PermHetznerStorageDangerous + "\x00" + p.Target.Project, true
+			return hetznerpolicy.PermHetznerStorageDangerous + "\x00" + p.Target.Project, true
 		}
 	}
 	return "", false
@@ -2246,7 +2247,7 @@ func (c *memoryCore) AuthorizeHetznerToken(_ context.Context, rawToken, project 
 	if !strings.HasPrefix(rawToken, tokenPrefix) {
 		return nil, ErrInvalidToken
 	}
-	if !grants.ValidHetznerProjectName(project) {
+	if !hetznerpolicy.ValidHetznerProjectName(project) {
 		return nil, ErrInvalidToken
 	}
 	hash := sha256.Sum256([]byte(rawToken))
@@ -2300,7 +2301,7 @@ func (c *memoryCore) AuthorizeHetznerToken(_ context.Context, rawToken, project 
 	}
 	var pairs []grants.Pair
 	for _, p := range g.pairs {
-		if grants.IsHetznerPermission(p.Permission) && p.Target.Project == project {
+		if hetznerpolicy.IsPermission(p.Permission) && p.Target.Project == project {
 			pairs = append(pairs, p)
 		}
 	}
@@ -2321,7 +2322,7 @@ func (c *memoryCore) AuthorizeHetznerToken(_ context.Context, rawToken, project 
 			continue
 		}
 		for _, p := range sg.pairs {
-			if grants.IsHetznerPermission(p.Permission) && p.Target.Project == project {
+			if hetznerpolicy.IsPermission(p.Permission) && p.Target.Project == project {
 				meta.SessionPairs = append(meta.SessionPairs, p)
 			}
 		}

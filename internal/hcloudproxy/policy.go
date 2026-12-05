@@ -10,6 +10,7 @@ import (
 	"strconv"
 
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 )
 
 // policyError carries the HTTP status code and structured audit reason for a
@@ -47,9 +48,9 @@ func summarizeGrantCapabilities(pairs []grants.Pair, project string, api APIGrou
 		switch api {
 		case APICloud:
 			switch p.Permission {
-			case grants.PermHCloudRead:
+			case hetznerpolicy.PermHCloudRead:
 				caps.canRead = true
-			case grants.PermHCloudWrite:
+			case hetznerpolicy.PermHCloudWrite:
 				caps.canRead = true
 				if p.Target.HasLabel {
 					caps.writeLabels = append(caps.writeLabels, LabelRequirement{
@@ -59,7 +60,7 @@ func summarizeGrantCapabilities(pairs []grants.Pair, project string, api APIGrou
 				} else {
 					caps.writeAll = true
 				}
-			case grants.PermHCloudDangerous:
+			case hetznerpolicy.PermHCloudDangerous:
 				if p.Target.HasLabel {
 					caps.dangerousLabels = append(caps.dangerousLabels, LabelRequirement{
 						Key:   p.Target.LabelKey,
@@ -68,7 +69,7 @@ func summarizeGrantCapabilities(pairs []grants.Pair, project string, api APIGrou
 				} else {
 					caps.dangerousAll = true
 				}
-			case grants.PermHCloudDNS:
+			case hetznerpolicy.PermHCloudDNS:
 				if p.Target.Kind == grants.TargetHCloudDNS && p.Target.Zone != "" {
 					caps.dnsGrants = append(caps.dnsGrants, dnsGrant{
 						zone:       p.Target.Zone,
@@ -78,9 +79,9 @@ func summarizeGrantCapabilities(pairs []grants.Pair, project string, api APIGrou
 			}
 		case APIHetzner:
 			switch p.Permission {
-			case grants.PermHetznerStorageRead:
+			case hetznerpolicy.PermHetznerStorageRead:
 				caps.canRead = true
-			case grants.PermHetznerStorageWrite:
+			case hetznerpolicy.PermHetznerStorageWrite:
 				caps.canRead = true
 				if p.Target.HasLabel {
 					caps.writeLabels = append(caps.writeLabels, LabelRequirement{
@@ -90,7 +91,7 @@ func summarizeGrantCapabilities(pairs []grants.Pair, project string, api APIGrou
 				} else {
 					caps.writeAll = true
 				}
-			case grants.PermHetznerStorageDangerous:
+			case hetznerpolicy.PermHetznerStorageDangerous:
 				if p.Target.HasLabel {
 					caps.dangerousLabels = append(caps.dangerousLabels, LabelRequirement{
 						Key:   p.Target.LabelKey,
