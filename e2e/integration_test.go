@@ -58,6 +58,8 @@ type integrationScenario struct {
 	probe               func(*testing.T, *integrationSession, bool)
 	browserApproval     []mcpserver.PairArg
 	exercise            func(*testing.T, *mcp.ClientSession, *mcp.ClientSession)
+	whileRestartLocked  func(*testing.T)
+	afterRestartUnlock  func(*testing.T)
 }
 
 var integrationScenarios = []func(*testing.T, *integration) integrationScenario{
@@ -65,6 +67,7 @@ var integrationScenarios = []func(*testing.T, *integration) integrationScenario{
 	configureIntegrationSSH,
 	configureIntegrationGitHub,
 	configureIntegrationAWS,
+	configureIntegrationCloudflare,
 }
 
 func TestIntegration(t *testing.T) {
@@ -95,7 +98,7 @@ func TestIntegration(t *testing.T) {
 		f.scenarios = append(f.scenarios, configure(t, f))
 	}
 
-	bin := buildGatewayBinary(t)
+	bin := buildGatewayBinary(t, "-tags", "gateway_integration")
 	f.pocket = provisionPocketID(t, f.pki, integrationEnv(t, "E2E_POCKETID_URL"),
 		"127.0.0.1:"+integrationEnv(t, "E2E_POCKETID_PROXY_PORT"), apiKey, []string{f.uiURL + "/login/callback"})
 
@@ -140,7 +143,7 @@ func TestIntegration(t *testing.T) {
 	}
 	recipients := []string{testSymRecipient, recovery.Recipient().String()}
 	encrypted := encryptSOPSFields(t, plain, recipients, map[string]string{testSymRecipient: passphrase},
-		"^(clients|ssh|github|signing|boxes|secrets|aws)$")
+		"^(clients|ssh|github|signing|boxes|secrets|aws|cloudflare)$")
 	cfgPath := filepath.Join(workDir, "gateway.sops.yaml")
 	writeIntegrationFile(t, cfgPath, encrypted)
 	args := []string{"-config", cfgPath, "-allowed-recipients", strings.Join(recipients, ","),
@@ -150,7 +153,8 @@ func TestIntegration(t *testing.T) {
 		proc := runGatewayProcess(t, bin, f.pki, args, logSecrets, name)
 		t.Cleanup(func() {
 			proc.stop()
-			f.checkLeaks(t, "gateway "+name, proc.logs.String(), logSecrets)
+			f.checkLeaks(t, "gateway "+name, proc.logs.String(), f.private)
+			f.checkLeaks(t, "gateway "+name, proc.logs.String(), f.logOnly)
 		})
 		waitForTLSListener(t, f.pki, uiAddr, "localhost")
 		waitForTLSListener(t, f.pki, f.agentAddr, "gateway.internal")
@@ -233,7 +237,17 @@ func TestIntegration(t *testing.T) {
 	proc.stop()
 	start("gateway-restarted")
 	f.checkLocked(t)
+	for _, scenario := range f.scenarios {
+		if scenario.whileRestartLocked != nil {
+			scenario.whileRestartLocked(t)
+		}
+	}
 	f.unlock(t, passphrase)
+	for _, scenario := range f.scenarios {
+		if scenario.afterRestartUnlock != nil {
+			scenario.afterRestartUnlock(t)
+		}
+	}
 	restartedClient := f.connect(t, clientOne)
 	restart.client = restartedClient
 	f.expectToolError(t, restartedClient, "capabilities", sessionArgs(restart))

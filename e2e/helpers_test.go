@@ -218,10 +218,11 @@ func reserveTCPPort(t *testing.T) int {
 	return port
 }
 
-func buildGatewayBinary(t *testing.T) string {
+func buildGatewayBinary(t *testing.T, buildFlags ...string) string {
 	t.Helper()
 	binPath := filepath.Join(t.TempDir(), "gateway")
-	cmd := exec.Command("go", "build", "-race", "-o", binPath, "../cmd/gateway")
+	args := append([]string{"build", "-race", "-o", binPath}, buildFlags...)
+	cmd := exec.Command("go", append(args, "../cmd/gateway")...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build gateway binary: %v\n%s", err, string(out))
 	}
@@ -341,6 +342,7 @@ var (
 	reTokenGWC = regexp.MustCompile(`gwc_[A-Za-z0-9_-]{8,}`)
 	reTokenGWS = regexp.MustCompile(`gws_[A-Za-z0-9_-]{8,}`)
 	reTokenGWT = regexp.MustCompile(`gwt_[A-Za-z0-9_-]{8,}`)
+	reTokenCF  = regexp.MustCompile(`cfat_[A-Za-z0-9_-]{8,}`)
 	reAgeKey   = regexp.MustCompile(`AGE-SECRET-KEY-[A-Z0-9]+`)
 	rePEMBlock = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]+PRIVATE KEY-----.*?-----END [A-Z ]+PRIVATE KEY-----`)
 )
@@ -349,6 +351,7 @@ func scrubSecrets(raw string, extras ...string) string {
 	out := reTokenGWC.ReplaceAllString(raw, "gwc_[REDACTED]")
 	out = reTokenGWS.ReplaceAllString(out, "gws_[REDACTED]")
 	out = reTokenGWT.ReplaceAllString(out, "gwt_[REDACTED]")
+	out = reTokenCF.ReplaceAllString(out, "cfat_[REDACTED]")
 	out = reAgeKey.ReplaceAllString(out, "AGE-SECRET-KEY-[REDACTED]")
 	out = rePEMBlock.ReplaceAllString(out, "[REDACTED PRIVATE KEY]")
 	for _, secret := range extras {

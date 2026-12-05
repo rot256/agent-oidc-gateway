@@ -29,7 +29,7 @@ func TestReviewBugZoneScopeOnAccountTarget(t *testing.T) {
 	m := newTestManager(t, f, nil)
 	_, err := m.Token(context.Background(), context.Background(), "gr_1", "dns-edit", "account", time.Now().Add(time.Hour))
 	if err == nil {
-		tok := f.snapshot()[0]
+		tok := f.Snapshot()[0]
 		t.Fatalf("gateway asked for zone groups %v on %v; want a local refusal (scope dns-edit is zone-level)",
 			tok.Policies[0].PermissionGroups, tok.Policies[0].Resources)
 	}
@@ -155,7 +155,7 @@ func TestReviewBugDeletedTokenNeverReminted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.remove(f.snapshot()[0].ID)
+	f.Remove(f.Snapshot()[0].ID)
 	m.Rejected("gr_1", "dns-edit", "example.com", v1, http.StatusUnauthorized)
 	waitFor(t, "a fresh token", func() bool {
 		v2, err := m.Token(ctx, ctx, "gr_1", "dns-edit", "example.com", end)
@@ -209,7 +209,7 @@ func TestReviewSoundConcurrentLifecycle(t *testing.T) {
 					m.Extend(gid, end.Add(time.Duration(10+j)*time.Minute))
 					time.Sleep(10 * time.Millisecond) // several sweeps pass
 					found := false
-					for _, tk := range f.snapshot() {
+					for _, tk := range f.Snapshot() {
 						found = found || tk.Value == v
 					}
 					if !found {
@@ -225,7 +225,7 @@ func TestReviewSoundConcurrentLifecycle(t *testing.T) {
 	if n := swept.Load(); n != 0 {
 		t.Fatalf("%d live tokens disappeared while their grant was alive", n)
 	}
-	waitFor(t, "all tokens deleted", func() bool { return len(f.snapshot()) == 0 })
+	waitFor(t, "all tokens deleted", func() bool { return len(f.Snapshot()) == 0 })
 }
 
 // A grant that ends while the create call is in flight never gets its token
@@ -241,14 +241,14 @@ func TestReviewSoundGrantEndsDuringMint(t *testing.T) {
 	}()
 	cancel()
 	<-done
-	waitFor(t, "token deleted", func() bool { return len(f.snapshot()) == 0 })
+	waitFor(t, "token deleted", func() bool { return len(f.Snapshot()) == 0 })
 }
 
 // The sweep crosses list pages without touching held or unrelated tokens.
 func TestReviewSweepAcrossPagesPreservesHeldIDs(t *testing.T) {
 	f := newFakeCloudflare(t)
 	for i := range 50 {
-		f.seed(fmt.Sprintf("ci-%d", i), "active")
+		f.Seed(fmt.Sprintf("ci-%d", i), "active")
 	}
 	m := newTestManager(t, f, nil)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -259,13 +259,13 @@ func TestReviewSweepAcrossPagesPreservesHeldIDs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	held := f.snapshot()
-	f.seed(orphanName("default", 9), "expired")
+	held := f.Snapshot()
+	f.Seed(orphanName("default", 9), "expired")
 	m.Start()
 	waitFor(t, "sweep of the second page", func() bool {
-		return len(f.snapshot()) == len(held)
+		return len(f.Snapshot()) == len(held)
 	})
-	for i, tok := range f.snapshot() {
+	for i, tok := range f.Snapshot() {
 		if tok.ID != held[i].ID {
 			t.Fatal("sweep changed the set of held or unrelated token IDs")
 		}
@@ -275,21 +275,21 @@ func TestReviewSweepAcrossPagesPreservesHeldIDs(t *testing.T) {
 // The sweep only touches this instance's tokens, by exact name shape.
 func TestSweepIsPerInstance(t *testing.T) {
 	f := newFakeCloudflare(t)
-	f.seed(orphanName("default", 1), "active")
-	f.seed(orphanName("default-gr_x", 2), "active") // an instance whose name extends ours
-	f.seed(orphanName("staging", 3), "active")
-	f.seed("gateway-default-gr_not-a-grant", "active")
+	f.Seed(orphanName("default", 1), "active")
+	f.Seed(orphanName("default-gr_x", 2), "active") // an instance whose name extends ours
+	f.Seed(orphanName("staging", 3), "active")
+	f.Seed("gateway-default-gr_not-a-grant", "active")
 	m := newTestManager(t, f, nil)
 	m.Start()
-	waitFor(t, "sweep", func() bool { return len(f.snapshot()) == 3 })
+	waitFor(t, "sweep", func() bool { return len(f.Snapshot()) == 3 })
 	time.Sleep(30 * time.Millisecond)
-	for _, n := range f.names() {
+	for _, n := range f.Names() {
 		if n == orphanName("default", 1) {
 			t.Fatal("own orphan survived")
 		}
 	}
-	if len(f.snapshot()) != 3 {
-		t.Fatalf("other tokens swept: %v", f.names())
+	if len(f.Snapshot()) != 3 {
+		t.Fatalf("other tokens swept: %v", f.Names())
 	}
 }
 
@@ -297,13 +297,13 @@ func TestSweepIsPerInstance(t *testing.T) {
 func TestIPConditionMustBeConfirmed(t *testing.T) {
 	f := newFakeCloudflare(t)
 	m := newTestManager(t, f, nil)
-	f.setOmitCondition(true)
+	f.SetOmitCondition(true)
 	ctx := context.Background()
 	_, err := m.Token(ctx, ctx, "gr_ip", "dns-edit", "example.com", time.Now().Add(time.Hour))
 	if err == nil || !strings.Contains(err.Error(), "did not confirm the IP condition") {
 		t.Fatalf("err = %v", err)
 	}
-	waitFor(t, "unconfirmed token deleted", func() bool { return len(f.snapshot()) == 0 })
+	waitFor(t, "unconfirmed token deleted", func() bool { return len(f.Snapshot()) == 0 })
 }
 
 // A slow mint for one target does not hold up another.
@@ -311,7 +311,7 @@ func TestMintsForDifferentTargetsDoNotBlock(t *testing.T) {
 	f := newFakeCloudflare(t)
 	m := newTestManager(t, f, nil)
 	ctx := context.Background()
-	release := f.gateCreate(f.zoneID("example.org"))
+	release := f.GateCreate(f.ZoneID("example.org"))
 	slow := make(chan error, 1)
 	go func() {
 		_, err := m.Token(ctx, ctx, "gr_a", "dns-edit", "example.org", time.Now().Add(time.Hour))
@@ -348,15 +348,15 @@ func TestRolledTokenReplaced(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := f.snapshot()[0].ID
-	f.roll(id)
+	id := f.Snapshot()[0].ID
+	f.Roll(id)
 	m.Rejected("gr_r", "dns-edit", "example.com", v1, http.StatusUnauthorized)
 	waitFor(t, "a fresh token", func() bool {
 		v2, err := m.Token(ctx, ctx, "gr_r", "dns-edit", "example.com", end)
 		return err == nil && v2 != v1
 	})
 	waitFor(t, "rolled token deleted", func() bool {
-		s := f.snapshot()
+		s := f.Snapshot()
 		return len(s) == 1 && s[0].ID != id
 	})
 }

@@ -52,8 +52,8 @@ func testConfig() *cloudflare.Config {
 func newTestManager(t *testing.T, f *fakeCloudflare, log *auditlog.Logger, opts ...cloudflare.Option) *cloudflare.Manager {
 	t.Helper()
 	opts = append([]cloudflare.Option{
-		cloudflare.WithBaseURL(f.baseURL()),
-		cloudflare.WithUpstreamCA(f.caPEM),
+		cloudflare.WithBaseURL(f.BaseURL()),
+		cloudflare.WithUpstreamCA(f.CAPEM),
 		cloudflare.WithRetry(5*time.Millisecond, 4),
 	}, opts...)
 	m, err := cloudflare.New(testConfig(), log, opts...)
@@ -87,7 +87,7 @@ func TestMintZoneTokenPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	toks := f.snapshot()
+	toks := f.Snapshot()
 	if len(toks) != 1 {
 		t.Fatalf("want 1 token, got %d", len(toks))
 	}
@@ -102,8 +102,8 @@ func TestMintZoneTokenPolicy(t *testing.T) {
 	if p.Effect != "allow" || len(p.PermissionGroups) != 2 || p.PermissionGroups[0].ID != dnsWriteID || p.PermissionGroups[1].ID != zoneReadID {
 		t.Fatalf("unexpected policy groups: %+v", p)
 	}
-	wantRes := map[string]string{"com.cloudflare.api.account.zone." + f.zoneID("example.com"): "*"}
-	if len(p.Resources) != 1 || p.Resources["com.cloudflare.api.account.zone."+f.zoneID("example.com")] != "*" {
+	wantRes := map[string]string{"com.cloudflare.api.account.zone." + f.ZoneID("example.com"): "*"}
+	if len(p.Resources) != 1 || p.Resources["com.cloudflare.api.account.zone."+f.ZoneID("example.com")] != "*" {
 		t.Fatalf("resources = %v, want %v", p.Resources, wantRes)
 	}
 	if tok.Condition == nil || strings.Join(tok.Condition.RequestIP.In, ",") != "127.0.0.1/32,2001:db8::/32" {
@@ -119,7 +119,7 @@ func TestMintZoneTokenPolicy(t *testing.T) {
 
 	// A second call reuses the token.
 	again, err := m.Token(context.Background(), grantCtx, "gr_abc", "dns-edit", "example.com", end)
-	if err != nil || again != val || len(f.snapshot()) != 1 {
+	if err != nil || again != val || len(f.Snapshot()) != 1 {
 		t.Fatalf("token not reused: err=%v", err)
 	}
 }
@@ -132,7 +132,7 @@ func TestMintAccountTokenPolicy(t *testing.T) {
 	if _, err := m.Token(context.Background(), grantCtx, "gr_acct", "workers", "account", time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	p := f.snapshot()[0].Policies[0]
+	p := f.Snapshot()[0].Policies[0]
 	if len(p.PermissionGroups) != 1 || p.PermissionGroups[0].ID != workersID {
 		t.Fatalf("groups = %+v", p.PermissionGroups)
 	}
@@ -149,9 +149,9 @@ func TestGrantEndDeletesToken(t *testing.T) {
 	if _, err := m.Token(context.Background(), grantCtx, "gr_end", "dns-edit", "example.com", time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	f.setDeleteFailures(2)
+	f.SetDeleteFailures(2)
 	cancel()
-	waitFor(t, "token deletion", func() bool { return len(f.snapshot()) == 0 })
+	waitFor(t, "token deletion", func() bool { return len(f.Snapshot()) == 0 })
 	waitFor(t, "delete log", func() bool { return strings.Contains(logBuf.String(), "cloudflare_token_deleted") })
 	logs := logBuf.String()
 	if strings.Count(logs, "cloudflare_token_delete_failed") != 2 {
@@ -172,14 +172,14 @@ func TestExtendUpdatesExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := f.snapshot()[0].ID
+	id := f.Snapshot()[0].ID
 	later := end.Add(2 * time.Hour)
 	m.Extend("gr_ext", later)
 	waitFor(t, "expiry update", func() bool {
-		s := f.snapshot()
+		s := f.Snapshot()
 		return len(s) == 1 && !s[0].ExpiresOn.Before(later.Truncate(time.Second))
 	})
-	if s := f.snapshot(); s[0].ID != id || s[0].Value != val {
+	if s := f.Snapshot(); s[0].ID != id || s[0].Value != val {
 		t.Fatal("extension must keep the same token")
 	}
 	// Token() with a later end extends synchronously too.
@@ -187,7 +187,7 @@ func TestExtendUpdatesExpiry(t *testing.T) {
 	if v, err := m.Token(context.Background(), grantCtx, "gr_ext", "dns-edit", "example.com", evenLater); err != nil || v != val {
 		t.Fatalf("Token extend: %v", err)
 	}
-	if _, updates := f.counts(); updates != 2 {
+	if _, updates := f.Counts(); updates != 2 {
 		t.Fatalf("updates = %d, want 2", updates)
 	}
 }
@@ -199,7 +199,7 @@ func TestMintFailures(t *testing.T) {
 	if _, err := m.Token(ctx, ctx, "gr_x", "dns-edit", "missing.example.net", time.Now().Add(time.Hour)); err == nil || err.Error() != `zone "missing.example.net" is not in the Cloudflare account` {
 		t.Fatalf("missing zone error = %v", err)
 	}
-	f.setCreateFailure("Maximum number of API tokens reached")
+	f.SetCreateFailure("Maximum number of API tokens reached")
 	_, err := m.Token(ctx, ctx, "gr_x", "dns-edit", "example.com", time.Now().Add(time.Hour))
 	if err == nil || err.Error() != "Cloudflare API refused to create the token (HTTP 400, code 1001)" {
 		t.Fatalf("create failure error = %v", err)
@@ -211,17 +211,17 @@ func TestMintFailures(t *testing.T) {
 
 func TestOrphanCleanupAtStartup(t *testing.T) {
 	f := newFakeCloudflare(t)
-	f.seed(orphanName("default", 1), "active")
-	f.seed(orphanName("default", 2), "expired")
-	f.seed("gateway-minter", "active") // the operator's own token: never touched
-	f.seed("ci-deploy", "active")
+	f.Seed(orphanName("default", 1), "active")
+	f.Seed(orphanName("default", 2), "expired")
+	f.Seed("gateway-minter", "active") // the operator's own token: never touched
+	f.Seed("ci-deploy", "active")
 	var logBuf syncBuffer
 	m := newTestManager(t, f, auditlog.New(&logBuf, 200), cloudflare.WithSweepInterval(20*time.Millisecond))
 	grantCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	m.Start()
-	waitFor(t, "orphan cleanup", func() bool { return len(f.snapshot()) == 2 })
-	if got := strings.Join(f.names(), ","); got != "ci-deploy,gateway-minter" {
+	waitFor(t, "orphan cleanup", func() bool { return len(f.Snapshot()) == 2 })
+	if got := strings.Join(f.Names(), ","); got != "ci-deploy,gateway-minter" {
 		t.Fatalf("remaining tokens = %s", got)
 	}
 	if !strings.Contains(logBuf.String(), "cloudflare_orphan_deleted") {
@@ -233,10 +233,10 @@ func TestOrphanCleanupAtStartup(t *testing.T) {
 	if _, err := m.Token(context.Background(), grantCtx, live, "dns-edit", "example.com", time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	f.seed(orphanName("default", 3), "active")
-	waitFor(t, "periodic sweep", func() bool { return len(f.snapshot()) == 3 })
+	f.Seed(orphanName("default", 3), "active")
+	waitFor(t, "periodic sweep", func() bool { return len(f.Snapshot()) == 3 })
 	time.Sleep(60 * time.Millisecond)
-	if got := strings.Join(f.names(), ","); got != "ci-deploy,gateway-default-"+live+",gateway-minter" {
+	if got := strings.Join(f.Names(), ","); got != "ci-deploy,gateway-default-"+live+",gateway-minter" {
 		t.Fatalf("remaining tokens = %s", got)
 	}
 }
@@ -244,7 +244,7 @@ func TestOrphanCleanupAtStartup(t *testing.T) {
 func TestCloseDeletesLiveTokens(t *testing.T) {
 	f := newFakeCloudflare(t)
 	m, err := cloudflare.New(testConfig(), nil,
-		cloudflare.WithBaseURL(f.baseURL()), cloudflare.WithUpstreamCA(f.caPEM))
+		cloudflare.WithBaseURL(f.BaseURL()), cloudflare.WithUpstreamCA(f.CAPEM))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +256,7 @@ func TestCloseDeletesLiveTokens(t *testing.T) {
 		}
 	}
 	m.Close()
-	if n := len(f.snapshot()); n != 0 {
+	if n := len(f.Snapshot()); n != 0 {
 		t.Fatalf("%d tokens left after Close", n)
 	}
 }
@@ -272,7 +272,7 @@ func TestRefusedScopes(t *testing.T) {
 	cfg.Scopes["user"] = cloudflare.Scope{PermissionGroups: []string{userDetailsReadID}}
 	cfg.Scopes["mixed"] = cloudflare.Scope{PermissionGroups: []string{dnsWriteID, workersID}}
 	var logBuf syncBuffer
-	m, err := cloudflare.New(cfg, auditlog.New(&logBuf, 200), cloudflare.WithBaseURL(f.baseURL()), cloudflare.WithUpstreamCA(f.caPEM))
+	m, err := cloudflare.New(cfg, auditlog.New(&logBuf, 200), cloudflare.WithBaseURL(f.BaseURL()), cloudflare.WithUpstreamCA(f.CAPEM))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +296,7 @@ func TestRefusedScopes(t *testing.T) {
 			}
 		}
 	}
-	if n := len(f.snapshot()); n != 0 {
+	if n := len(f.Snapshot()); n != 0 {
 		t.Fatalf("%d tokens minted for refused scopes", n)
 	}
 	if !strings.Contains(logBuf.String(), "cloudflare_scope_refused") {
@@ -321,9 +321,9 @@ func TestFakeEnforcesTokenManagementByPolicy(t *testing.T) {
 	}
 	body := `{"name":"escape","policies":[{"effect":"allow","permission_groups":[{"id":"` + dnsWriteID + `"}],"resources":{"` + "com.cloudflare.api.account." + testAccountID + `":"*"}}]}`
 	create := func(bearer string) int {
-		req, _ := http.NewRequest(http.MethodPost, f.baseURL()+"/accounts/"+testAccountID+"/tokens", strings.NewReader(body))
+		req, _ := http.NewRequest(http.MethodPost, f.BaseURL()+"/accounts/"+testAccountID+"/tokens", strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+bearer)
-		resp, err := f.srv.Client().Do(req)
+		resp, err := f.Server.Client().Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -333,12 +333,10 @@ func TestFakeEnforcesTokenManagementByPolicy(t *testing.T) {
 	if got := create(dnsValue); got != http.StatusForbidden {
 		t.Fatalf("DNS token creating a token: status %d, want 403", got)
 	}
-	f.mu.Lock()
-	f.tokens["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"] = &fakeToken{
+	f.AddToken(fakeToken{
 		ID: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", Name: "escaped", Value: "cfat_escaped", Status: "active",
 		Policies: []fakePolicy{{Effect: "allow", PermissionGroups: []fakeGroupRef{{ID: acctTokensWriteID}}, Resources: map[string]string{accountResource: "*"}}},
-	}
-	f.mu.Unlock()
+	})
 	if got := create("cfat_escaped"); got != http.StatusOK {
 		t.Fatalf("token-management token creating a token: status %d, want 200", got)
 	}

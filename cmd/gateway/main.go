@@ -240,6 +240,9 @@ func (g *runningGateway) shutdown(ctx context.Context) {
 	}
 }
 
+// Integration builds can inject upstream fixtures before startup.
+var managerOptions []credservice.ManagerOption
+
 func main() {
 	// with AGEDEBUG=plugin, age's plugin client (used by sops for plugin
 	// keys) copies file keys to stderr, and so into the logs
@@ -298,6 +301,7 @@ func main() {
 		issuerOverride:           *issuerFlag,
 		unlockPrincipalsOverride: splitCSV(*unlockFlag),
 		dataDir:                  *dataDirFlag,
+		managerOpts:              managerOptions,
 		log:                      log,
 	})
 	if err != nil {
