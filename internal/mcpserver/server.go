@@ -100,7 +100,7 @@ type PairArg struct {
 type RequestAccessArgs struct {
 	SessionKey string    `json:"session_key,omitempty" jsonschema:"Session key (gws_...) returned on your first request_access call. Omit on first use to create a session."`
 	Pairs      []PairArg `json:"pairs" jsonschema:"All (permission, target) pairs needed for the task"`
-	Lifetime   string    `json:"lifetime,omitempty" jsonschema:"Grant lifetime: default (12h), 3d, or 7d"`
+	Lifetime   string    `json:"lifetime,omitempty" jsonschema:"Grant lifetime: configured default, 3d, or 7d"`
 	Refresh    *bool     `json:"refresh,omitempty" jsonschema:"Include gateway:refresh so the grant can be renewed within its refresh window (default true)"`
 }
 

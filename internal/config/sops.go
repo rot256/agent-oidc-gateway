@@ -157,7 +157,10 @@ type LoadPolicy struct {
 
 // LoadOptions controls SOPS decryption and metadata verification.
 type LoadOptions struct {
-	Policy LoadPolicy
+	// AutoSymRecipient enables the gateway's passphrase provider when the
+	// document declares an age-plugin-sym recipient.
+	AutoSymRecipient bool
+	Policy           LoadPolicy
 	// Providers is the pluggable list of SOPS identity providers (plain files,
 	// passphrase-protected age files, UI-supplied age keys).
 	Providers []IdentityProvider
@@ -310,6 +313,46 @@ func LoadFile(path string, opts LoadOptions) (*Config, error) {
 	return DecryptAndLoad(raw, opts)
 }
 
+// StartupLoadOptions adds the interactive providers declared by the candidate.
+func StartupLoadOptions(encryptedYAML []byte, opts LoadOptions) (LoadOptions, error) {
+	if opts.AutoSymRecipient {
+		hasSym, err := HasSymRecipient(encryptedYAML)
+		if err != nil {
+			return LoadOptions{}, err
+		}
+		if hasSym {
+			opts.Providers = append(slices.Clone(opts.Providers), PassphraseIdentityProvider{})
+		}
+	}
+	if err := addEncryptedIdentityProvider(encryptedYAML, &opts); err != nil {
+		return LoadOptions{}, err
+	}
+	return opts, nil
+}
+
+// loadNonInteractiveIdentities applies the same provider failure rule for
+// startup and reload. A failed file provider may be skipped only if the
+// candidate can offer interactive unlock.
+func loadNonInteractiveIdentities(opts LoadOptions) (ids []age.Identity, skipped bool, err error) {
+	allowFallback := opts.HasInteractiveProvider()
+	for _, p := range opts.allProviders() {
+		if p.NeedsInteractive() {
+			continue
+		}
+		fresh, err := p.Identities(UnlockInput{})
+		if err != nil {
+			if allowFallback {
+				skipped = true
+				continue
+			}
+			wipeIdentities(ids)
+			return nil, false, fmt.Errorf("identity provider %s: %w", p.Name(), err)
+		}
+		ids = append(ids, fresh...)
+	}
+	return ids, skipped, nil
+}
+
 // DecryptAndLoad verifies the encrypted YAML's SOPS metadata, collects identities
 // from configured providers, sanitizes SOPS_* environment variables, decrypts in
 // memory via the SOPS Go library, and strictly parses the decrypted YAML.
@@ -318,7 +361,8 @@ func LoadFile(path string, opts LoadOptions) (*Config, error) {
 // non-interactive identity file contributes zero identities so the gateway can
 // start locked and fall back to passphrase/UI unlock (§12a).
 func DecryptAndLoad(encryptedYAML []byte, opts LoadOptions) (*Config, error) {
-	if err := AddEncryptedIdentityProvider(encryptedYAML, &opts); err != nil {
+	opts, err := StartupLoadOptions(encryptedYAML, opts)
+	if err != nil {
 		return nil, err
 	}
 	cfg, ids, err := DecryptForReload(encryptedYAML, opts)
@@ -361,7 +405,10 @@ func DecryptForReload(encryptedYAML []byte, opts LoadOptions) (cfg *Config, reta
 
 	unlock := opts.effectiveUnlock()
 	hasInteractiveInput := unlock.HasPassphrase || strings.TrimSpace(unlock.AgeSecretKey) != ""
-	var identities []age.Identity
+	identities, _, err := loadNonInteractiveIdentities(opts)
+	if err != nil {
+		return nil, retained, err
+	}
 	var deferredInteractive bool
 	var interactiveErrs []error
 	defer func() {
@@ -372,29 +419,21 @@ func DecryptForReload(encryptedYAML []byte, opts LoadOptions) (cfg *Config, reta
 	}()
 
 	for _, p := range opts.allProviders() {
-		if p.NeedsInteractive() {
-			if !hasInteractiveInput {
-				deferredInteractive = true
-				continue
-			}
-			ids, err := p.Identities(unlock)
-			if err != nil {
-				if !errors.Is(err, ErrPassphraseRequired) {
-					interactiveErrs = append(interactiveErrs, fmt.Errorf("identity provider %s: %w", p.Name(), err))
-				}
-				continue
-			}
-			retained.identities = append(retained.identities, ids...)
+		if !p.NeedsInteractive() {
 			continue
 		}
-		ids, err := p.Identities(UnlockInput{})
-		if err != nil {
-			if opts.HasInteractiveProvider() {
-				continue
-			}
-			return nil, retained, fmt.Errorf("identity provider %s: %w", p.Name(), err)
+		if !hasInteractiveInput {
+			deferredInteractive = true
+			continue
 		}
-		identities = append(identities, ids...)
+		ids, err := p.Identities(unlock)
+		if err != nil {
+			if !errors.Is(err, ErrPassphraseRequired) {
+				interactiveErrs = append(interactiveErrs, fmt.Errorf("identity provider %s: %w", p.Name(), err))
+			}
+			continue
+		}
+		retained.identities = append(retained.identities, ids...)
 	}
 
 	if len(interactiveErrs) > 0 && len(retained.identities) == 0 && len(identities) == 0 {
@@ -427,32 +466,21 @@ func (r *ReloadIdentities) Reload(encryptedYAML []byte, opts LoadOptions) (*Conf
 	if err := ValidateSOPSMetadata(encryptedYAML, opts.Policy); err != nil {
 		return nil, false, cfgval.Diagnostic(err, "SOPS metadata failed YAML or key policy validation")
 	}
-	if _, err := readEncryptedAgeIdentity(encryptedYAML); err != nil {
-		return nil, false, err
+	opts, err := StartupLoadOptions(encryptedYAML, opts)
+	if err != nil {
+		return nil, false, cfgval.Diagnostic(err, "invalid age identity or SOPS unlock metadata")
 	}
-	var fresh []age.Identity
-	defer func() { wipeIdentities(fresh) }()
-	var providerFailed bool
-	for _, p := range opts.allProviders() {
-		if p.NeedsInteractive() {
-			continue
-		}
-		ids, err := p.Identities(UnlockInput{})
-		if err != nil {
-			providerFailed = true
-			continue
-		}
-		fresh = append(fresh, ids...)
+	fresh, providerFailed, err := loadNonInteractiveIdentities(opts)
+	if err != nil {
+		return nil, false, errors.New("SOPS decryption failed: a configured identity provider could not load its key")
 	}
-	// Use file identities first so the caller can validate the same locked or
-	// unattended bootstrap path that a restart would take.
-	var plaintext []byte
-	var err error
-	if len(fresh) > 0 || len(r.identities) == 0 {
-		plaintext, err = decryptInMemory(encryptedYAML, fresh)
-	}
-	unattended := err == nil && plaintext != nil
-	if !unattended && len(r.identities) > 0 {
+	defer wipeIdentities(fresh)
+
+	// Try unattended startup first, including configurations that permit a
+	// non-age backend. Use retained keys only if restart can offer unlock.
+	plaintext, err := decryptInMemory(encryptedYAML, fresh)
+	unattended := err == nil
+	if !unattended && len(r.identities) > 0 && opts.HasInteractiveProvider() {
 		plaintext, err = decryptInMemory(encryptedYAML, append(slices.Clone(r.identities), fresh...))
 	}
 	if err != nil {

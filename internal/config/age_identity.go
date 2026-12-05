@@ -40,9 +40,9 @@ func readEncryptedAgeIdentity(raw []byte) (string, error) {
 	return strings.TrimSpace(n.Value), nil
 }
 
-// AddEncryptedIdentityProvider adds the optional bootstrap age_identity provider.
+// addEncryptedIdentityProvider adds the optional bootstrap age_identity provider.
 // Call this after establishing the SOPS recipient policy.
-func AddEncryptedIdentityProvider(raw []byte, opts *LoadOptions) error {
+func addEncryptedIdentityProvider(raw []byte, opts *LoadOptions) error {
 	blob, err := readEncryptedAgeIdentity(raw)
 	if err != nil || blob == "" {
 		return err

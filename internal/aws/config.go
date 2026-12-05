@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 )
 
 const (
@@ -41,21 +43,21 @@ var roleARN = regexp.MustCompile(`^arn:[a-z0-9-]+:iam::[0-9]{12}:role/[A-Za-z0-9
 
 func (c Config) Validate() error {
 	if (c.AccessKeyID == "") != (c.SecretAccessKey == "") {
-		return fmt.Errorf("aws: set both access_key_id and secret_access_key or leave both unset")
+		return cfgval.Check("aws.access_key_id and aws.secret_access_key must be configured together", fmt.Errorf("aws: set both access_key_id and secret_access_key or leave both unset"))
 	}
 	for name, template := range c.Templates {
 		if !templateName.MatchString(name) {
-			return fmt.Errorf("aws: invalid template name %q", name)
+			return cfgval.Check("aws.templates contains an invalid template name", fmt.Errorf("aws: invalid template name %q", name))
 		}
 		if !roleARN.MatchString(template.RoleARN) {
-			return fmt.Errorf("aws: template %q requires an IAM role ARN", name)
+			return cfgval.Check("aws.templates.*.role_arn must be an IAM role ARN", fmt.Errorf("aws: template %q requires an IAM role ARN", name))
 		}
 		if template.MaxDurationSeconds != 0 &&
 			(template.MaxDurationSeconds < minDurationSeconds || template.MaxDurationSeconds > maxDurationSeconds) {
-			return fmt.Errorf("aws: template %q max_duration_seconds must be between %d and %d", name, minDurationSeconds, maxDurationSeconds)
+			return cfgval.Check("aws.templates.*.max_duration_seconds must be between 900 and 3600", fmt.Errorf("aws: template %q max_duration_seconds must be between %d and %d", name, minDurationSeconds, maxDurationSeconds))
 		}
 		if !strings.HasPrefix(strings.TrimSpace(template.SessionPolicy), "{") || !json.Valid([]byte(template.SessionPolicy)) {
-			return fmt.Errorf("aws: template %q session_policy must be a JSON object", name)
+			return cfgval.Check("aws.templates.*.session_policy must be a JSON object", fmt.Errorf("aws: template %q session_policy must be a JSON object", name))
 		}
 	}
 	return nil
