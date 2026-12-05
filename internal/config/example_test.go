@@ -124,6 +124,14 @@ func TestExampleGatewayConfigValid(t *testing.T) {
 		t.Errorf("expected user:alice to be allowed to approve acme/widgets@agent/...")
 	}
 
+	k8sPair, err := grants.ParsePair("token:use", "internal-k8s@https://k8s.example.internal:6443", nil)
+	if err != nil {
+		t.Fatalf("parse internal-k8s pair: %v", err)
+	}
+	if cfg.IsAutoApprovedPair(k8sPair) || !cfg.CanApprovePair("alice", nil, k8sPair) {
+		t.Error("internal-k8s must require approval and allow Alice to approve")
+	}
+
 	// Verify per-project Hetzner Cloud and per-scope Cloudflare ACL rules.
 	hcloudCat := &grants.Catalog{HetznerProjects: map[string][]string{"staging": nil, "prod": nil}}
 	hcloudStagingPair, err := grants.ParsePair("hcloud:read", "staging", hcloudCat)

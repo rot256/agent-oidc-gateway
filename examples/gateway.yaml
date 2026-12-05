@@ -130,8 +130,8 @@ access:
   boxes: ["idp:gateway-ops"]
   # Approvers for inference API tokens.
   inference: ["user:alice", "user:bob"]
-  # Auto-granted immediately without browser approval ("none").
-  automation: none
+  # Approvers for internal Kubernetes API tokens.
+  automation: ["user:alice"]
   # Approvers for search API tokens.
   search: ["user:alice", "user:bob"]
   # Auto-granted immediately without browser approval ("none") for Hetzner staging.
@@ -243,7 +243,7 @@ secrets:
     upgrade: true
     # Shorter default grant lifetime for cluster access.
     lifetime: 1h
-    # Require re-approval instead of silent refresh for this secret.
+    # Refresh is off by default. A request can explicitly ask for refresh.
     refresh: false
   search-api:
     # Upstream API key injected into a custom header (x-api-key: {}).
