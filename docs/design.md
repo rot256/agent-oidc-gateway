@@ -435,7 +435,7 @@ A separate HTTPS listener (TLS 1.3 + `X25519MLKEM768`, external TLS certificate 
 
 ## 11. Logging
 
-Every session, request, approval, refresh, revocation, operation, upstream call, signature, and SSH session is logged as structured JSON without secrets. Logs should be shipped off the gateway host. SSH bastion events log the operation, session, box, account, grant when available, and exit status for completed channels. For exec, the maximum command detail is the basename of a simple literal program word and the byte length of its argument text. For other shell syntax the log records only the command length. Arguments and command output are not logged by the gateway.
+Every session, request, approval, refresh, revocation, operation, upstream call, signature, and SSH session is logged as structured JSON without secrets. Logs should be shipped off the gateway host. SSH bastion events log the operation, session, box, account, grant when available, and exit status for completed channels. For exec, the only command detail is the byte count of the original command, including any leading and trailing whitespace. The program name, arguments, and command output are not logged by the gateway.
 
 ## 12. Implementation
 

@@ -895,41 +895,23 @@ func (bc *bastionConn) openUpstreamSession() (ssh.Channel, <-chan *ssh.Request, 
 	return upCh, upReqs, err
 }
 
-// channelAuditFields summarizes the command without recording its arguments.
-// SSH exec carries shell source, not argv, so only a literal first word is
-// reported as a program name. Assignments, quoting and shell syntax are not
-// evaluated. The remaining text is reported only as a byte length.
+// channelAuditFields records only the byte count of the original SSH exec
+// payload. The entire command, including the program name, is caller-controlled.
 func (bc *bastionConn) channelAuditFields(grantID, mode, command string) []any {
 	fields := []any{"session", bc.sessionID, "box", bc.box, "account", bc.account, "operation", mode}
 	if grantID != "" {
 		fields = append(fields, "grant", grantID)
 	}
-	if mode != "exec" {
-		return fields
+	if mode == "exec" {
+		fields = append(fields, "command_bytes", len(command))
 	}
-
-	command = strings.TrimLeft(command, " \t")
-	word, rest := command, ""
-	if i := strings.IndexAny(command, " \t"); i >= 0 {
-		word, rest = command[:i], strings.TrimLeft(command[i:], " \t")
-	}
-	if word == "" || strings.ContainsFunc(word, func(c rune) bool {
-		return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' ||
-			c >= '0' && c <= '9' || strings.ContainsRune("/._+-", c))
-	}) {
-		return append(fields, "command_bytes", len(command))
-	}
-	program := word[strings.LastIndexByte(word, '/')+1:]
-	if program == "" || len(program) > 128 {
-		return append(fields, "command_bytes", len(command))
-	}
-	return append(fields, "program", program, "argument_bytes", len(rest))
+	return fields
 }
 
 func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, grantID, mode, command string, clientClosed <-chan struct{}) {
 	upCh, upReqs, err := bc.openUpstreamSession()
 	if err != nil {
-		bc.srv.log.Warn("ssh_upstream_failed", append(bc.channelAuditFields(grantID, mode, command), "error", err.Error())...)
+		bc.srv.log.Warn("ssh_upstream_failed", bc.channelAuditFields(grantID, mode, command)...)
 		replyRequest(req, false)
 		return
 	}
