@@ -580,6 +580,8 @@ func mapServiceError(err error) error {
 	switch {
 	case errors.Is(err, credservice.ErrLocked):
 		return errors.New("locked")
+	case errors.Is(err, credservice.ErrClosed):
+		return errors.New("gateway is shutting down")
 	case errors.Is(err, credservice.ErrInvalidSession):
 		return errors.New("invalid or expired session key")
 	case errors.Is(err, credservice.ErrRequestNotFound):

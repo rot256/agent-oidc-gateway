@@ -1018,6 +1018,39 @@ limits:
 	}
 }
 
+func TestMCPReturnsToolErrorAfterServiceClose(t *testing.T) {
+	log := auditlog.New(io.Discard, 50)
+	mgr, err := credservice.NewUnlocked(sampleConfig(), log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	ctx := t.Context()
+	clientT, serverT := mcp.NewInMemoryTransports()
+	ss, err := NewServer(mgr, log).Connect(ctx, serverT, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-agent", Version: "1.0.0"}, nil)
+	cs, err := client.Connect(ctx, clientT, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+
+	// Keep the MCP connection open while the credential service shuts down.
+	if err := mgr.Close(); err != nil {
+		t.Fatal(err)
+	}
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "capabilities", Arguments: map[string]any{}})
+	if got := toolResultErr(res, err); got != "gateway is shutting down" {
+		t.Fatalf("capabilities error = %q, want %q", got, "gateway is shutting down")
+	}
+}
+
 func TestCapabilitiesReportsApprovalFreeWithoutLeakingPolicyActors(t *testing.T) {
 	cfg := sampleConfig()
 	cfg.CredentialGroups["secret-group-name"] = []string{"github:read acme/*", "token:use openai"}
