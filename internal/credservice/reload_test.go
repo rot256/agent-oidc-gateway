@@ -120,6 +120,37 @@ func TestAWSReloadRetiresHandlerWhilePreservingUnchangedTemplateGrant(t *testing
 	}
 }
 
+func TestCloudflareDeferredMintSurvivesTokenRotation(t *testing.T) {
+	fake := cffake.New(t, false)
+	cfg := testConfig()
+	cfg.CredentialGroups = map[string][]string{"cf": {"cloudflare:workers account"}}
+	cfg.Access = map[string]*config.AccessEntry{"cf": {None: true}}
+	cfg.Cloudflare = &cloudflare.Config{
+		AccountID: cffake.AccountID, APIToken: cffake.AdminToken, EgressIPs: []string{"127.0.0.1"},
+		Scopes: map[string]cloudflare.Scope{"workers": {PermissionGroups: []string{cffake.WorkersID}}},
+	}
+	mgr, core := reloadTestCore(t, cfg, WithCloudflareOptions(cloudflare.WithBaseURL(fake.BaseURL()), cloudflare.WithUpstreamCA(fake.CAPEM)))
+	ctx := t.Context()
+	pair := PairInput{Permission: "cloudflare:workers", Target: "account"}
+	var jobs []deferredMint
+	var created []*grantState
+	grant, err := core.requestAccess(ctx, RequestAccessInput{Client: "agent", Pairs: []PairInput{pair}}, &jobs, &created)
+	if err != nil || len(jobs) != 1 || len(grant.Tokens) != 1 {
+		t.Fatalf("reserve Cloudflare token: %v, %d deferred jobs", err, len(jobs))
+	}
+	replacement, err := mgr.RotateToken("agent", "", grant.SessionKey, pair)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failures := core.runDeferredMints(ctx, jobs); len(failures) != 0 {
+		t.Fatalf("rotated token's grant was reported as ended: %v", failures)
+	}
+	auth, err := mgr.AuthorizeToken(ctx, replacement.Token, replacement.Destination)
+	if err != nil || auth.SecretValue == "" {
+		t.Fatalf("replacement token cannot use the minted Cloudflare credential: %v", err)
+	}
+}
+
 func TestCloudflareReloadRetiresManagerAndKeepsUnchangedScope(t *testing.T) {
 	fake := cffake.New(t, false)
 	cfg := testConfig()

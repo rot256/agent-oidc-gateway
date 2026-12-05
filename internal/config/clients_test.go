@@ -105,7 +105,7 @@ func TestParseStrict_ClientTokenHashValidation(t *testing.T) {
 	if err != nil || withLimit.Clients["claude"].SessionLimit() != 3 {
 		t.Fatalf("validate client cap: %v", err)
 	}
-	if _, err := ParseStrict([]byte(withValid + "    max_sessions: -1\n")); err == nil || !strings.Contains(err.Error(), "max_sessions") {
+	if _, err := ParseStrict([]byte(withValid + "    max_sessions: -1\n")); err == nil || !strings.Contains(err.Error(), "max_sessions must not be negative") {
 		t.Fatalf("accepted negative client cap: %v", err)
 	}
 

@@ -185,8 +185,8 @@ type IssuedToken struct {
 
 // TokenAuthResult holds the authorized secret configuration for one forwarded
 // tokenized-secret request (§6a). SecretValue is populated only on success.
-// Ctx is cancelled (and Done closed) when the authorizing grant is revoked or
-// expires, or when its session ends.
+// Ctx is cancelled when this token is invalidated. Done closes when the
+// authorizing grant ends.
 type TokenAuthResult struct {
 	SessionID   string
 	GrantID     string

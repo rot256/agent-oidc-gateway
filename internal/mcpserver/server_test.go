@@ -22,6 +22,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -1121,6 +1122,54 @@ func TestCapabilitiesReportsApprovalFreeWithoutLeakingPolicyActors(t *testing.T)
 	for _, mustHide := range []string{"secret-group-name", "human-group-name", "secret-approver", "secret-idp-group"} {
 		if strings.Contains(combined, mustHide) {
 			t.Errorf("capabilities output leaked %q:\n%s", mustHide, combined)
+		}
+	}
+}
+
+type reusedStatusService struct {
+	credservice.Service
+	result *credservice.AccessStatusResult
+}
+
+func (reusedStatusService) IsLocked() bool { return false }
+
+func (s reusedStatusService) AccessStatus(context.Context, credservice.AccessStatusInput) (*credservice.AccessStatusResult, error) {
+	return s.result, nil
+}
+
+func TestAccessStatusTextIncludesApprovalAndFailuresWithReusedToken(t *testing.T) {
+	expiry := time.Date(2026, 12, 4, 17, 0, 0, 0, time.UTC)
+	svc := reusedStatusService{result: &credservice.AccessStatusResult{
+		RequestID:    "req-example",
+		Status:       credservice.RequestApproved,
+		ExpiresAt:    expiry,
+		ReusedTokens: []credservice.IssuedToken{{Secret: "example", Destination: "https://example.com"}},
+		Failures:     []credservice.PairFailure{{Pair: grants.Pair{Permission: "cloudflare:workers"}, Reason: "upstream unavailable"}},
+	}}
+	ctx := t.Context()
+	clientT, serverT := mcp.NewInMemoryTransports()
+	ss, err := NewServer(svc, auditlog.New(io.Discard, 50)).Connect(ctx, serverT, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-agent"}, nil)
+	cs, err := client.Connect(ctx, clientT, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "access_status",
+		Arguments: map[string]any{"session_key": "gws_example", "request": "req-example"},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("access_status: %v, %+v", err, res)
+	}
+	got := res.Content[0].(*mcp.TextContent).Text
+	for _, want := range []string{"remains valid", "req-example", "approved", expiry.Format(time.RFC3339), "failed_pairs", "cloudflare:workers", "upstream unavailable"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("access_status text missing %q in %s", want, got)
 		}
 	}
 }

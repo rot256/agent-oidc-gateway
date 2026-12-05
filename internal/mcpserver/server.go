@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -387,10 +388,13 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 		}
 		if len(res.ReusedTokens) != 0 {
 			var b strings.Builder
-			for _, token := range res.Tokens {
-				writeIssuedToken(&b, token)
-			}
 			writeReusedTokens(&b, res.ReusedTokens)
+			details, err := json.MarshalIndent(out, "", "  ")
+			if err != nil {
+				return nil, AccessStatusOutput{}, err
+			}
+			b.WriteByte('\n')
+			b.Write(details)
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: strings.TrimSpace(b.String())}}}, out, nil
 		}
 		return nil, out, nil
@@ -398,11 +402,11 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "rotate_token",
-		Description: "Replace a gateway token for a live permission and target in your session. The old token stops authorizing requests. For Hetzner, the replacement applies to the whole project token.",
+		Description: "Replace a gateway token for a live permission and target in your session. Rotation closes requests using the old token. For Hetzner, the replacement applies to the whole project token.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in struct {
-		SessionKey string `json:"session_key"`
-		Permission string `json:"permission"`
-		Target     string `json:"target"`
+		SessionKey string `json:"session_key" jsonschema:"Your session key (gws_...)"`
+		Permission string `json:"permission" jsonschema:"Permission of a live pair backed by the token"`
+		Target     string `json:"target" jsonschema:"Target of that permission in your session"`
 	}) (*mcp.CallToolResult, IssuedTokenOutput, error) {
 		client := clientNameFromRequest(ctx, reqCtx, req)
 		var clientHash string
