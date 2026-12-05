@@ -279,13 +279,19 @@ func TestUpgrade_EndToEnd(t *testing.T) {
 			if err := brw.Flush(); err != nil {
 				return
 			}
-			var reader io.Reader = conn
-			if n := brw.Reader.Buffered(); n > 0 {
-				buf := make([]byte, n)
-				_, _ = io.ReadFull(brw.Reader, buf)
-				reader = io.MultiReader(bytes.NewReader(buf), conn)
+			for {
+				payload, err := readTestMaskedFrame(brw.Reader)
+				if err != nil {
+					return
+				}
+				if string(payload) == "reflect" {
+					mid := len(realSecret) / 2
+					_, _ = writeWebSocketFrame(conn, 2, false, []byte("before:"+realSecret[:mid]))
+					_, _ = writeWebSocketFrame(conn, 0, true, []byte(realSecret[mid:]+":after"))
+				} else if _, err := writeWebSocketFrame(conn, 2, true, payload); err != nil {
+					return
+				}
 			}
-			_, _ = io.Copy(conn, reader)
 
 		case strings.EqualFold(proto, "SPDY/3.1"):
 			rc := http.NewResponseController(w)
@@ -333,6 +339,17 @@ func TestUpgrade_EndToEnd(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"kind":"Status","status":"Success"}`))
+	})
+
+	mux.HandleFunc("/api/v1/namespaces/default/pods/demo/bad-extension", func(w http.ResponseWriter, _ *http.Request) {
+		conn, brw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		_, _ = io.WriteString(brw, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Extensions: permessage-deflate\r\n\r\n")
+		_ = brw.Flush()
 	})
 
 	_, upstreamOrigin, upstreamCAPEM := startUpgradeUpstreamTLS(t, mux)
@@ -506,11 +523,11 @@ limits:
 			"Sec-WebSocket-Version: 13\r\n"+
 			"Sec-WebSocket-Key: %s\r\n"+
 			"Sec-WebSocket-Protocol: v5.channel.k8s.io\r\n"+
+			"Sec-WebSocket-Extensions: permessage-deflate\r\n"+
 			"Cookie: sid=attacker\r\n"+
 			"X-Api-Key: attacker-key\r\n"+
-			"\r\n"+
-			"pipelined-hello|",
-		upstreamHostPort, clusterTok, wsKey,
+			"\r\n%s",
+		upstreamHostPort, clusterTok, wsKey, testMaskedFrame("pipelined-hello|"),
 	)
 	conn1, br1, resp1 := dialRawUpgrade(t, gwAddr, clientTLS, rawWSReq)
 	if resp1.StatusCode != http.StatusSwitchingProtocols {
@@ -531,31 +548,42 @@ limits:
 		t.Fatalf("credential headers were not stripped: cookie=%q x-api-key=%q", gotHdr.Get("Cookie"), gotHdr.Get("X-Api-Key"))
 	}
 
-	// Read back pipelined payload first, then exchange additional bidirectional messages.
-	pipeBuf := make([]byte, len("pipelined-hello|"))
-	if _, err := io.ReadFull(br1, pipeBuf); err != nil {
-		t.Fatalf("read pipelined echo: %v", err)
+	if gotHdr.Get("Sec-WebSocket-Extensions") != "" {
+		t.Fatal("WebSocket extension offer was forwarded")
 	}
-	if string(pipeBuf) != "pipelined-hello|" {
-		t.Fatalf("pipelined echo = %q, want %q", string(pipeBuf), "pipelined-hello|")
+
+	// Read back pipelined payload first, then exchange additional bidirectional messages.
+	if got := readTestWebSocketMessage(t, br1); got != "pipelined-hello|" {
+		t.Fatalf("pipelined echo = %q", got)
 	}
 	for _, msg := range []string{"frame-one-from-agent", "frame-two-from-agent"} {
-		if _, err := io.WriteString(conn1, msg); err != nil {
+		if _, err := io.WriteString(conn1, testMaskedFrame(msg)); err != nil {
 			t.Fatalf("write %q: %v", msg, err)
 		}
-		echo := make([]byte, len(msg))
-		if _, err := io.ReadFull(br1, echo); err != nil {
-			t.Fatalf("read echo %q: %v", msg, err)
+		if got := readTestWebSocketMessage(t, br1); got != msg {
+			t.Fatalf("echo = %q, want %q", got, msg)
 		}
-		if string(echo) != msg {
-			t.Fatalf("echo = %q, want %q", string(echo), msg)
-		}
+	}
+	if _, err := io.WriteString(conn1, testMaskedFrame("reflect")); err != nil {
+		t.Fatal(err)
+	}
+	if got := readTestWebSocketMessage(t, br1); got != "before:[REDACTED]:after" {
+		t.Fatalf("fragmented message not redacted: %q", got)
 	}
 	_ = conn1.Close()
 	select {
 	case <-upstreamClosedCh:
 	case <-time.After(2 * time.Second):
 		t.Fatalf("upstream upgraded connection did not close after client closed")
+	}
+
+	// An upstream cannot negotiate an extension after the offer was stripped.
+	badOffer := strings.Replace(rawWSReq, "/exec?command=id", "/bad-extension", 1)
+	badConn, _, badResp := dialRawUpgrade(t, gwAddr, clientTLS, badOffer)
+	_ = badResp.Body.Close()
+	_ = badConn.Close()
+	if badResp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("unsolicited WebSocket extension status = %d, want 502", badResp.StatusCode)
 	}
 
 	// 2. SPDY/3.1 Upgrade (POST, Kubernetes style): bytes flow both ways.
@@ -577,15 +605,15 @@ limits:
 		t.Fatalf("unexpected SPDY 101 headers: %+v", respSPDY.Header)
 	}
 	<-observedHeaders
-	if _, err := io.WriteString(connSPDY, "spdy-stream-bytes"); err != nil {
+	if _, err := io.WriteString(connSPDY, "spdy-stream-bytes|"); err != nil {
 		t.Fatalf("write SPDY payload: %v", err)
 	}
-	spdyEcho := make([]byte, len("spdy-stream-bytes"))
+	spdyEcho := make([]byte, len("spdy-stream-bytes|"))
 	if _, err := io.ReadFull(brSPDY, spdyEcho); err != nil {
 		t.Fatalf("read SPDY echo: %v", err)
 	}
-	if string(spdyEcho) != "spdy-stream-bytes" {
-		t.Fatalf("SPDY echo = %q, want spdy-stream-bytes", string(spdyEcho))
+	if string(spdyEcho) != "spdy-stream-bytes|" {
+		t.Fatalf("SPDY echo = %q, want spdy-stream-bytes|", string(spdyEcho))
 	}
 	_ = connSPDY.Close()
 	select {
@@ -721,12 +749,11 @@ limits:
 		t.Fatalf("revoke test upgrade status = %d, want 101", respRev.StatusCode)
 	}
 	<-observedHeaders
-	if _, err := io.WriteString(connRev, "ping"); err != nil {
+	if _, err := io.WriteString(connRev, testMaskedFrame("ping")); err != nil {
 		t.Fatalf("write ping: %v", err)
 	}
-	pong := make([]byte, 4)
-	if _, err := io.ReadFull(brRev, pong); err != nil || string(pong) != "ping" {
-		t.Fatalf("read pong: err=%v got=%q", err, string(pong))
+	if got := readTestWebSocketMessage(t, brRev); got != "ping" {
+		t.Fatalf("read pong: got=%q", got)
 	}
 
 	// Revoke the grant while the spliced connection is live and idle.
