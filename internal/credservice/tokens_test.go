@@ -12,6 +12,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 func tokenTestConfig() *config.Config {
@@ -42,16 +43,16 @@ func tokenTestConfig() *config.Config {
 			RefreshWindow: config.Duration(24 * time.Hour),
 			SessionIdle:   config.Duration(60 * time.Minute),
 		},
-		Secrets: map[string]config.SecretConfig{
+		Secrets: map[string]secretpolicy.SecretConfig{
 			"example-api": {
 				Value:        "sk-real-example-secret",
 				Destinations: []string{"https://api.example.com", "https://alt.example.com"},
-				Inject:       config.InjectConfig{Header: "Authorization: Bearer {}"},
+				Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 			},
 			"auto-api": {
 				Value:        "sk-auto-secret",
 				Destinations: []string{"https://auto.example.com"},
-				Inject:       config.InjectConfig{Header: "X-Api-Key: {}"},
+				Inject:       secretpolicy.InjectConfig{Header: "X-Api-Key: {}"},
 				Upgrade:      true,
 			},
 		},

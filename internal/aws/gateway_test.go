@@ -23,6 +23,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/docs"
 	stsfake "github.com/rot256/agent-oidc-gateway/internal/testfixture/sts"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 const (
@@ -86,7 +87,7 @@ func TestAWSGrantCredentials(t *testing.T) {
 			"aws-read": {Principals: []string{"user:approver-1"}},
 			"api":      {None: true},
 		},
-		Secrets: map[string]config.SecretConfig{
+		Secrets: map[string]secretpolicy.SecretConfig{
 			"auto-api": {Value: "example-forwarding-secret", Destinations: []string{"https://auto.example.com"}},
 		},
 	}

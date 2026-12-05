@@ -22,8 +22,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 // promptBound is how long a revoked stream or upgraded connection may take
@@ -159,7 +159,7 @@ func (f *concFixture) grant(tok, secret string) {
 		SecretName:  "test-api",
 		Destination: f.origin,
 		SecretValue: secret,
-		Inject:      config.InjectConfig{Header: "Authorization: Bearer {}"},
+		Inject:      secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 		UpstreamCA:  f.caPEM,
 		Upgrade:     true,
 	})

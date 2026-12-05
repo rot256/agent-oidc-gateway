@@ -28,6 +28,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 type stubUIAuth struct {
@@ -211,11 +212,11 @@ func testStatusConfig() *config.Config {
 		GitHub: config.GitHubConfig{
 			Token: "do-not-leak-github-token",
 		},
-		Secrets: map[string]config.SecretConfig{
+		Secrets: map[string]secretpolicy.SecretConfig{
 			"openai": {
 				Value:        "do-not-leak-openai-key",
 				Destinations: []string{"https://api.openai.com"},
-				Inject:       config.InjectConfig{Header: "Authorization: Bearer {}"},
+				Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 			},
 		},
 		Boxes: map[string]config.BoxConfig{
@@ -1713,13 +1714,13 @@ func TestApprovePageShowsPerPairRealLifetimes(t *testing.T) {
 	cfg := testStatusConfig()
 	cfg.Lifetimes.Access = config.Duration(48 * time.Hour)
 	noRefresh := false
-	cfg.Secrets = map[string]config.SecretConfig{
+	cfg.Secrets = map[string]secretpolicy.SecretConfig{
 		"openai": {
 			Value:        "sk-test",
 			Destinations: []string{"https://api.openai.com"},
 			Lifetime:     config.Duration(720 * time.Hour),
 			Refresh:      &noRefresh,
-			Inject:       config.InjectConfig{Header: "Authorization: Bearer {}"},
+			Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 		},
 	}
 	cfg.CredentialGroups["all-secrets"] = []string{"token:use openai@https://api.openai.com"}

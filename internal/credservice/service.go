@@ -2365,7 +2365,7 @@ func (c *memoryCore) authorizeToken(rawToken, requestedDest string) (*TokenAuthR
 		}
 		s.lastUsedAt = now
 		g.lastUsedAt = now
-		meta.Inject = config.InjectConfig{Header: "Authorization: Bearer {}"}
+		meta.Inject = secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"}
 		meta.UpstreamCA = c.cf.UpstreamCA()
 		meta.ExpiresAt = g.expiresAt
 		meta.Ctx = g.ctx
@@ -2632,7 +2632,7 @@ func (c *memoryCore) StatusSnapshot(_ context.Context) (*StatusSnapshot, error) 
 		GeneratedAt: now,
 		Sessions:    sessions,
 		Credentials: c.cfg.CredentialSummaries(),
-		Secrets:     c.cfg.SecretSummaries(),
+		Secrets:     secretpolicy.SecretSummaries(c.cfg.Secrets),
 		Boxes:       c.cfg.BoxSummaries(),
 	}, nil
 }

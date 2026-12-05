@@ -18,6 +18,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 const (
@@ -44,7 +45,7 @@ func TestResponseRedaction_RedirectLocationHeader(t *testing.T) {
 			SecretName:  "hdr-sec",
 			Destination: origin,
 			SecretValue: reviewSecret,
-			Inject:      config.InjectConfig{Header: "Authorization: Bearer {}"},
+			Inject:      secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 			UpstreamCA:  caPEM,
 		},
 	}}
@@ -95,7 +96,7 @@ func TestRefuseTRACEAndCONNECT(t *testing.T) {
 			SecretName:  "hdr-sec",
 			Destination: origin,
 			SecretValue: reviewSecret,
-			Inject:      config.InjectConfig{Header: "Authorization: Bearer {}"},
+			Inject:      secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 			UpstreamCA:  caPEM,
 		},
 	}}
@@ -221,7 +222,7 @@ func TestResponseRedaction_HeadersTrailersAndStreamedBodyAllEncodings(t *testing
 			SecretName:  "redact-sec",
 			Destination: origin,
 			SecretValue: sec,
-			Inject:      config.InjectConfig{Header: "Authorization: Bearer {}"},
+			Inject:      secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 			UpstreamCA:  caPEM,
 		},
 	}}
@@ -380,18 +381,18 @@ func TestRevocationStopsInFlightStream(t *testing.T) {
 			RefreshWindow: config.Duration(24 * time.Hour),
 			SessionIdle:   config.Duration(60 * time.Minute),
 		},
-		Secrets: map[string]config.SecretConfig{
+		Secrets: map[string]secretpolicy.SecretConfig{
 			"stream-api": {
 				Value:          reviewSecret,
 				Destinations:   []string{origin},
 				DestinationCAs: map[string]string{origin: caPEM},
-				Inject:         config.InjectConfig{Header: "Authorization: Bearer {}"},
+				Inject:         secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 			},
 			"short-stream-api": {
 				Value:          reviewSecret,
 				Destinations:   []string{origin},
 				DestinationCAs: map[string]string{origin: caPEM},
-				Inject:         config.InjectConfig{Header: "Authorization: Bearer {}"},
+				Inject:         secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 				Lifetime:       config.Duration(200 * time.Millisecond),
 			},
 		},
@@ -548,12 +549,12 @@ func TestRevocationDuringPreScanPreventsUpstreamDial(t *testing.T) {
 			RefreshWindow: config.Duration(24 * time.Hour),
 			SessionIdle:   config.Duration(60 * time.Minute),
 		},
-		Secrets: map[string]config.SecretConfig{
+		Secrets: map[string]secretpolicy.SecretConfig{
 			"upload-api": {
 				Value:          reviewSecret,
 				Destinations:   []string{origin},
 				DestinationCAs: map[string]string{origin: caPEM},
-				Inject:         config.InjectConfig{Header: "Authorization: Bearer {}"},
+				Inject:         secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 			},
 		},
 		LoadedAt: time.Now().UTC(),

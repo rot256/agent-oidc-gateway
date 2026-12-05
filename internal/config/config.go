@@ -7,9 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/textproto"
 	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,26 +25,26 @@ import (
 
 // Config is the decrypted gateway instance configuration (§12a).
 type Config struct {
-	Instance         string                      `yaml:"instance"`
-	Listen           ListenConfig                `yaml:"listen"`
-	SSH              SSHConfig                   `yaml:"ssh,omitempty"`
-	StatusPage       StatusPageConfig            `yaml:"status_page"`
-	IDP              IDPConfig                   `yaml:"idp"`
-	Clients          map[string]ClientConfig     `yaml:"clients,omitempty"`
-	Unlock           []string                    `yaml:"unlock,omitempty"`
-	CredentialGroups map[string][]string         `yaml:"credential_groups,omitempty"`
-	Access           map[string]*AccessEntry     `yaml:"access,omitempty"`
-	Lifetimes        LifetimesConfig             `yaml:"lifetimes"`
-	GitHub           GitHubConfig                `yaml:"github"`
-	Signing          SigningConfig               `yaml:"signing,omitempty"`
-	Boxes            map[string]BoxConfig        `yaml:"boxes"`
-	AWS              aws.Config                  `yaml:"aws,omitempty"`
-	Secrets          map[string]SecretConfig     `yaml:"secrets"`
-	Cloudflare       *cloudflare.Config          `yaml:"cloudflare,omitempty"`
-	Hetzner          HetznerConfig               `yaml:"hetzner,omitempty"`
-	Limits           LimitsConfig                `yaml:"limits"`
-	LoadedAt         time.Time                   `yaml:"-"`
-	compiledGroups   map[string][]CredentialRule `yaml:"-"`
+	Instance         string                               `yaml:"instance"`
+	Listen           ListenConfig                         `yaml:"listen"`
+	SSH              SSHConfig                            `yaml:"ssh,omitempty"`
+	StatusPage       StatusPageConfig                     `yaml:"status_page"`
+	IDP              IDPConfig                            `yaml:"idp"`
+	Clients          map[string]ClientConfig              `yaml:"clients,omitempty"`
+	Unlock           []string                             `yaml:"unlock,omitempty"`
+	CredentialGroups map[string][]string                  `yaml:"credential_groups,omitempty"`
+	Access           map[string]*AccessEntry              `yaml:"access,omitempty"`
+	Lifetimes        LifetimesConfig                      `yaml:"lifetimes"`
+	GitHub           GitHubConfig                         `yaml:"github"`
+	Signing          SigningConfig                        `yaml:"signing,omitempty"`
+	Boxes            map[string]BoxConfig                 `yaml:"boxes"`
+	AWS              aws.Config                           `yaml:"aws,omitempty"`
+	Secrets          map[string]secretpolicy.SecretConfig `yaml:"secrets"`
+	Cloudflare       *cloudflare.Config                   `yaml:"cloudflare,omitempty"`
+	Hetzner          HetznerConfig                        `yaml:"hetzner,omitempty"`
+	Limits           LimitsConfig                         `yaml:"limits"`
+	LoadedAt         time.Time                            `yaml:"-"`
+	compiledGroups   map[string][]CredentialRule          `yaml:"-"`
 }
 
 // ListenConfig defines the primary agent-facing TLS listener (§3, §12a).
@@ -200,136 +198,6 @@ func (b BoxConfig) DialAddr() string {
 // BoxAccountConfig holds credentials for one account on a box (§8).
 type BoxAccountConfig struct {
 	Key string `yaml:"key"`
-}
-
-// InjectConfig specifies how a tokenized secret is injected into an upstream request (§6a).
-type InjectConfig struct {
-	Header string `yaml:"header"`
-}
-
-// SecretConfig describes a registered tokenized API secret (§6a).
-type SecretConfig struct {
-	Value          string            `yaml:"value"`
-	Description    string            `yaml:"description,omitempty"`
-	Destinations   []string          `yaml:"destinations"`
-	DestinationCAs map[string]string `yaml:"destination_cas,omitempty"`
-	UpstreamCA     string            `yaml:"upstream_ca,omitempty"`
-	Inject         InjectConfig      `yaml:"inject"`
-	Upgrade        bool              `yaml:"upgrade,omitempty"`
-	Lifetime       Duration          `yaml:"lifetime,omitempty"`
-	Refresh        *bool             `yaml:"refresh,omitempty"`
-}
-
-func mustMarshalNode(n *yaml.Node) []byte {
-	b, _ := yaml.Marshal(n)
-	return b
-}
-
-// UnmarshalYAML accepts destinations as either plain "https://host[:port]" strings
-// or "{ origin: https://host[:port], ca: PEM }" objects while preserving strict
-// decoding of all other SecretConfig fields.
-func (s *SecretConfig) UnmarshalYAML(value *yaml.Node) error {
-	if value.Kind != yaml.MappingNode {
-		return errors.New("secret config must be a YAML mapping")
-	}
-
-	rewritten := *value
-	rewritten.Content = make([]*yaml.Node, len(value.Content))
-	copy(rewritten.Content, value.Content)
-
-	var inlineCAs map[string]string
-	for i := 0; i+1 < len(rewritten.Content); i += 2 {
-		if rewritten.Content[i].Value != "destinations" {
-			continue
-		}
-		destNode := rewritten.Content[i+1]
-		if destNode.Kind == yaml.ScalarNode && destNode.Tag == "!!null" {
-			continue
-		}
-		if destNode.Kind != yaml.SequenceNode {
-			return errors.New("secret destinations must be a sequence")
-		}
-		seqCopy := *destNode
-		seqCopy.Content = make([]*yaml.Node, len(destNode.Content))
-		for j, item := range destNode.Content {
-			switch item.Kind {
-			case yaml.ScalarNode:
-				seqCopy.Content[j] = item
-			case yaml.MappingNode:
-				var entry struct {
-					Origin string `yaml:"origin"`
-					CA     string `yaml:"ca,omitempty"`
-				}
-				dec := yaml.NewDecoder(bytes.NewReader(mustMarshalNode(item)))
-				dec.KnownFields(true)
-				if err := dec.Decode(&entry); err != nil {
-					return fmt.Errorf("decode destination entry: %w", err)
-				}
-				if strings.TrimSpace(entry.Origin) == "" {
-					return errors.New("destination object requires origin")
-				}
-				if strings.TrimSpace(entry.CA) != "" {
-					if inlineCAs == nil {
-						inlineCAs = make(map[string]string)
-					}
-					if _, dup := inlineCAs[entry.Origin]; dup {
-						return fmt.Errorf("duplicate destination CA for %q", entry.Origin)
-					}
-					inlineCAs[entry.Origin] = entry.CA
-				}
-				seqCopy.Content[j] = &yaml.Node{
-					Kind:  yaml.ScalarNode,
-					Tag:   "!!str",
-					Value: entry.Origin,
-				}
-			default:
-				return errors.New("each destination must be an origin string or {origin, ca} mapping")
-			}
-		}
-		rewritten.Content[i+1] = &seqCopy
-	}
-
-	type plainSecretConfig SecretConfig
-	var decoded plainSecretConfig
-	dec := yaml.NewDecoder(bytes.NewReader(mustMarshalNode(&rewritten)))
-	dec.KnownFields(true)
-	if err := dec.Decode(&decoded); err != nil {
-		return err
-	}
-	*s = SecretConfig(decoded)
-
-	if len(inlineCAs) > 0 {
-		if s.DestinationCAs == nil {
-			s.DestinationCAs = make(map[string]string, len(inlineCAs))
-		}
-		for origin, ca := range inlineCAs {
-			if _, exists := s.DestinationCAs[origin]; exists {
-				return fmt.Errorf("duplicate CA configured for destination %q", origin)
-			}
-			s.DestinationCAs[origin] = ca
-		}
-	}
-	return nil
-}
-
-// CAForDestination returns the pinned CA PEM for canonicalOrigin if one is
-// configured on this secret (per-destination CA takes precedence over upstream_ca).
-func (s SecretConfig) CAForDestination(canonicalOrigin string) string {
-	if ca, ok := s.DestinationCAs[canonicalOrigin]; ok && strings.TrimSpace(ca) != "" {
-		return ca
-	}
-	for origin, ca := range s.DestinationCAs {
-		if strings.TrimSpace(ca) == "" {
-			continue
-		}
-		if canon, err := secretpolicy.CanonicalHTTPSOrigin(origin); err == nil && canon == canonicalOrigin {
-			return ca
-		}
-	}
-	if strings.TrimSpace(s.UpstreamCA) != "" {
-		return s.UpstreamCA
-	}
-	return ""
 }
 
 // HetznerConfig holds Hetzner Console project tokens served through the
@@ -603,72 +471,8 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	for secName, sec := range c.Secrets {
-		if !reSecretName.MatchString(secName) {
-			return fmt.Errorf("config: invalid secret name %q", secName)
-		}
-		if strings.TrimSpace(sec.Value) == "" {
-			return fmt.Errorf("config: secrets.%s.value is required", secName)
-		}
-		if strings.ContainsRune(sec.Value, '\x00') {
-			return fmt.Errorf("config: secrets.%s.value must not contain NUL bytes", secName)
-		}
-		if len(sec.Destinations) == 0 {
-			return fmt.Errorf("config: secrets.%s.destinations must not be empty", secName)
-		}
-		destSet := make(map[string]struct{}, len(sec.Destinations))
-		canonDests := make([]string, 0, len(sec.Destinations))
-		for _, dest := range sec.Destinations {
-			canon, err := secretpolicy.CanonicalHTTPSOrigin(dest)
-			if err != nil {
-				return fmt.Errorf("config: secrets.%s.destinations: %w", secName, err)
-			}
-			if _, dup := destSet[canon]; dup {
-				return fmt.Errorf("config: secrets.%s.destinations contains duplicate origin %q", secName, canon)
-			}
-			destSet[canon] = struct{}{}
-			canonDests = append(canonDests, canon)
-		}
-		sec.Destinations = canonDests
-
-		if len(sec.DestinationCAs) > 0 {
-			canonCAs := make(map[string]string, len(sec.DestinationCAs))
-			for origin, caPEM := range sec.DestinationCAs {
-				canon, err := secretpolicy.CanonicalHTTPSOrigin(origin)
-				if err != nil {
-					return fmt.Errorf("config: secrets.%s.destination_cas: %w", secName, err)
-				}
-				if _, listed := destSet[canon]; !listed {
-					return fmt.Errorf("config: secrets.%s has CA for unlisted destination %q", secName, canon)
-				}
-				if _, dup := canonCAs[canon]; dup {
-					return fmt.Errorf("config: secrets.%s has duplicate CA for destination %q", secName, canon)
-				}
-				if err := cfgval.ValidateCAPEM(caPEM); err != nil {
-					return fmt.Errorf("config: secrets.%s CA for %q: %w", secName, canon, err)
-				}
-				canonCAs[canon] = caPEM
-			}
-			sec.DestinationCAs = canonCAs
-		}
-		if strings.TrimSpace(sec.UpstreamCA) != "" {
-			if err := cfgval.ValidateCAPEM(sec.UpstreamCA); err != nil {
-				return fmt.Errorf("config: secrets.%s.upstream_ca: %w", secName, err)
-			}
-		}
-
-		if strings.TrimSpace(sec.Inject.Header) == "" {
-			return fmt.Errorf("config: secrets.%s.inject.header is required", secName)
-		}
-		canonHeader, format, err := ParseInjectHeader(sec.Inject.Header)
-		if err != nil {
-			return fmt.Errorf("config: secrets.%s.inject.header: %w", secName, err)
-		}
-		if strings.ContainsAny(sec.Value, "\r\n") {
-			return fmt.Errorf("config: secrets.%s.value must not contain CR or LF for header injection", secName)
-		}
-		sec.Inject.Header = canonHeader + ": " + format
-		c.Secrets[secName] = sec
+	if err := secretpolicy.ValidateSecrets(c.Secrets); err != nil {
+		return err
 	}
 
 	if c.Cloudflare != nil {
@@ -706,74 +510,6 @@ func (c *Config) Validate() error {
 	return nil
 }
 
-var reSecretName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
-
-var forbiddenInjectHeaders = map[string]struct{}{
-	"host":              {},
-	"content-length":    {},
-	"transfer-encoding": {},
-	"connection":        {},
-	"keep-alive":        {},
-	"te":                {},
-	"trailer":           {},
-	"upgrade":           {},
-	"proxy-connection":  {},
-}
-
-// ParseInjectHeader parses an HTTP header injection line such as
-// "Authorization: Bearer {}" or "x-api-key: {}". It returns the canonicalized
-// RFC 9110 header name and the trimmed value template containing exactly one "{}".
-func ParseInjectHeader(raw string) (header, format string, err error) {
-	if strings.ContainsAny(raw, "\r\n\x00") {
-		return "", "", errors.New("must not contain control characters")
-	}
-	rawName, rawVal, ok := strings.Cut(raw, ":")
-	if !ok {
-		return "", "", errors.New("must be an HTTP header line like \"Authorization: Bearer {}\"")
-	}
-	if err := validateInjectHeaderName(rawName); err != nil {
-		return "", "", err
-	}
-	format = strings.Trim(rawVal, " \t")
-	if strings.Count(format, "{}") != 1 {
-		return "", "", errors.New("header value template must contain {} exactly once")
-	}
-	for i := 0; i < len(format); i++ {
-		c := format[i]
-		if (c < 0x20 && c != '\t') || c == 0x7f {
-			return "", "", errors.New("header value template must not contain control characters")
-		}
-	}
-	return textproto.CanonicalMIMEHeaderKey(rawName), format, nil
-}
-
-func validateInjectHeaderName(name string) error {
-	if name == "" {
-		return errors.New("header name is required")
-	}
-	if _, bad := forbiddenInjectHeaders[strings.ToLower(name)]; bad {
-		return fmt.Errorf("header %q cannot be used for secret injection", name)
-	}
-	for i := 0; i < len(name); i++ {
-		c := name[i]
-		if !isHTTPTokenByte(c) {
-			return fmt.Errorf("invalid HTTP header name %q", name)
-		}
-	}
-	return nil
-}
-
-func isHTTPTokenByte(c byte) bool {
-	if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
-		return true
-	}
-	switch c {
-	case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
-		return true
-	}
-	return false
-}
-
 func validateHTTPSURL(field, raw string) error {
 	if strings.TrimSpace(raw) == "" {
 		return fmt.Errorf("config: %s is required", field)
@@ -790,12 +526,6 @@ func validateHTTPSURL(field, raw string) error {
 
 // CredentialSummary lives in cfgval so backend packages can return their own rows.
 type CredentialSummary = cfgval.CredentialSummary
-
-// SecretSummary describes a registered tokenized secret without its value (§10b).
-type SecretSummary struct {
-	Name         string
-	Destinations []string
-}
 
 // BoxSummary describes a configured SSH box without private keys (§10b).
 type BoxSummary struct {
@@ -856,13 +586,7 @@ func (c *Config) CredentialSummaries() []CredentialSummary {
 	if c.Cloudflare != nil {
 		out = append(out, CredentialSummary{Name: "cloudflare_api_token", Type: "cloudflare-api-token", LoadedAt: c.LoadedAt})
 	}
-	for secName := range c.Secrets {
-		out = append(out, CredentialSummary{
-			Name:     "secret:" + secName,
-			Type:     "tokenized-secret",
-			LoadedAt: c.LoadedAt,
-		})
-	}
+	out = append(out, secretpolicy.CredentialSummaries(c.Secrets, c.LoadedAt)...)
 	for projName := range c.Hetzner.Projects {
 		out = append(out, CredentialSummary{
 			Name:     "hetzner:" + projName,
@@ -871,23 +595,6 @@ func (c *Config) CredentialSummaries() []CredentialSummary {
 		})
 	}
 	slices.SortFunc(out, func(a, b CredentialSummary) int {
-		return cmp.Compare(a.Name, b.Name)
-	})
-	return out
-}
-
-// SecretSummaries returns non-secret descriptions of registered tokenized secrets.
-func (c *Config) SecretSummaries() []SecretSummary {
-	out := make([]SecretSummary, 0, len(c.Secrets))
-	for name, sec := range c.Secrets {
-		dests := append([]string(nil), sec.Destinations...)
-		slices.Sort(dests)
-		out = append(out, SecretSummary{
-			Name:         name,
-			Destinations: dests,
-		})
-	}
-	slices.SortFunc(out, func(a, b SecretSummary) int {
 		return cmp.Compare(a.Name, b.Name)
 	})
 	return out

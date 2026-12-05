@@ -20,6 +20,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 const (
@@ -100,11 +101,11 @@ func sampleConfig() *config.Config {
 				Accounts: map[string]config.BoxAccountConfig{"agent": {Key: "secret-box-key-do-not-leak"}},
 			},
 		},
-		Secrets: map[string]config.SecretConfig{
+		Secrets: map[string]secretpolicy.SecretConfig{
 			"openai": {
 				Value:        "sk-secret-openai-do-not-leak",
 				Destinations: []string{"https://api.openai.com"},
-				Inject:       config.InjectConfig{Header: "Authorization: Bearer {}"},
+				Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 			},
 		},
 		LoadedAt: time.Now().UTC(),
@@ -330,10 +331,10 @@ func TestMCP_ReturnsLockedErrorWhenLocked(t *testing.T) {
 
 func TestMCP_NilLoggerUpstreamErrorRedactionAndDisconnectCancel(t *testing.T) {
 	cfg := sampleConfig()
-	cfg.Secrets["example-api"] = config.SecretConfig{
+	cfg.Secrets["example-api"] = secretpolicy.SecretConfig{
 		Value:        "example-api-secret-value",
 		Destinations: []string{"https://api.example.com"},
-		Inject:       config.InjectConfig{Header: "Authorization: Bearer {}"},
+		Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 	}
 	cfg.CredentialGroups["auto-api"] = []string{"token:use example-api"}
 	cfg.Access["auto-api"] = &config.AccessEntry{None: true}

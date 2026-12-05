@@ -10,8 +10,8 @@ import (
 	"testing"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 func encodingProxy(t *testing.T, handler http.HandlerFunc) (gw *httptest.Server, host string) {
@@ -31,7 +31,7 @@ func encodingProxyLog(t *testing.T, logw io.Writer, handler http.HandlerFunc) (g
 			SecretName:  "enc-api",
 			Destination: origin,
 			SecretValue: secret,
-			Inject:      config.InjectConfig{Header: "Authorization: Bearer {}"},
+			Inject:      secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 			UpstreamCA:  caPEM,
 		},
 	}}

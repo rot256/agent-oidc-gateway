@@ -15,6 +15,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 const (
@@ -148,11 +149,11 @@ func newTestHarnessWithConfig(t *testing.T, stagingAgentLabelKeys []string, adju
 				"prod":    {Token: testProdToken, Description: "Production project"},
 			},
 		},
-		Secrets: map[string]config.SecretConfig{
+		Secrets: map[string]secretpolicy.SecretConfig{
 			"other-api": {
 				Value:        "other-secret-value",
 				Destinations: []string{"https://api.example.com"},
-				Inject:       config.InjectConfig{Header: "Authorization: Bearer {}"},
+				Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 			},
 		},
 	}

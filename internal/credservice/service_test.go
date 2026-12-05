@@ -30,6 +30,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 func approveRequest(t *testing.T, mgr *Manager, requestID string) *ApproveRequestResult {
@@ -80,11 +81,11 @@ func testConfig() *config.Config {
 				Accounts: map[string]config.BoxAccountConfig{"agent": {Key: "key"}},
 			},
 		},
-		Secrets: map[string]config.SecretConfig{
+		Secrets: map[string]secretpolicy.SecretConfig{
 			"openai": {
 				Value:        "sk-test",
 				Destinations: []string{"https://api.openai.com"},
-				Inject:       config.InjectConfig{Header: "Authorization: Bearer {}"},
+				Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 			},
 		},
 		LoadedAt: time.Now().UTC(),
@@ -897,10 +898,10 @@ func TestSweeperReclaimsExpiredAndIdleState(t *testing.T) {
 func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	cfg := testConfig()
-	cfg.Secrets["example-api"] = config.SecretConfig{
+	cfg.Secrets["example-api"] = secretpolicy.SecretConfig{
 		Value:        "example-api-secret",
 		Destinations: []string{"https://api.example.com"},
-		Inject:       config.InjectConfig{Header: "Authorization: Bearer {}"},
+		Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 	}
 	cfg.CredentialGroups = map[string][]string{
 		"github-read":  {"github:read acme/*"},
@@ -1111,10 +1112,10 @@ func TestSecretCredentialLifetimeAndRefreshDefaults(t *testing.T) {
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	cfg := testConfig()
 	noRefresh := false
-	cfg.Secrets["shortkey"] = config.SecretConfig{
+	cfg.Secrets["shortkey"] = secretpolicy.SecretConfig{
 		Value:        "sk-short",
 		Destinations: []string{"https://short.example"},
-		Inject:       config.InjectConfig{Header: "Authorization: Bearer {}"},
+		Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 		Lifetime:     config.Duration(1 * time.Hour),
 		Refresh:      &noRefresh,
 	}

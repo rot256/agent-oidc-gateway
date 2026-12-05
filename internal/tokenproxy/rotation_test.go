@@ -11,8 +11,8 @@ import (
 	"testing"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 // rotatingAuth hands out a different secret on every authorization, like a
@@ -68,7 +68,7 @@ func TestHandler_SecretReplacedBetweenChecks(t *testing.T) {
 			GrantID:     "gr-1",
 			SecretName:  "cloudflare:dns-edit example.com",
 			Destination: origin,
-			Inject:      config.InjectConfig{Header: "Authorization: Bearer {}"},
+			Inject:      secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 			UpstreamCA:  caPEM,
 		},
 		secrets: []string{oldSecret, newSecret},

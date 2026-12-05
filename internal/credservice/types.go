@@ -9,6 +9,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 var (
@@ -224,7 +225,7 @@ type TokenAuthResult struct {
 	SecretName  string
 	Destination string
 	SecretValue string
-	Inject      config.InjectConfig
+	Inject      secretpolicy.InjectConfig
 	UpstreamCA  string
 	Upgrade     bool
 	ExpiresAt   time.Time
@@ -384,7 +385,7 @@ type StatusSnapshot struct {
 	GeneratedAt time.Time
 	Sessions    []SessionView
 	Credentials []config.CredentialSummary
-	Secrets     []config.SecretSummary
+	Secrets     []secretpolicy.SecretSummary
 	Boxes       []config.BoxSummary
 }
 

@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -984,7 +983,7 @@ func substituteAndCheckNoLeak(r *http.Request, parsedQuery url.Values, rawToken 
 		return "", "", "token_leakage"
 	}
 
-	canonKey, format, err := config.ParseInjectHeader(auth.Inject.Header)
+	canonKey, format, err := secretpolicy.ParseInjectHeader(auth.Inject.Header)
 	if err != nil {
 		return "", "", "invalid_inject_format"
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 // Contention tests for the credential service. Each test hammers one Manager
@@ -99,10 +100,10 @@ func concConfig(t *testing.T) *config.Config {
 	cfg := testConfig()
 	cfg.SSH.CAKey = concEd25519PEM(t)
 	cfg.Signing.Key = concEd25519PEM(t)
-	cfg.Secrets[concSecret] = config.SecretConfig{
+	cfg.Secrets[concSecret] = secretpolicy.SecretConfig{
 		Value:        "test-secret-value",
 		Destinations: []string{concSecretDest},
-		Inject:       config.InjectConfig{Header: "Authorization: Bearer {}"},
+		Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 	}
 	cfg.CredentialGroups["auto-read"] = []string{"github:read " + concAutoRepo}
 	cfg.Access["auto-read"] = &config.AccessEntry{None: true}

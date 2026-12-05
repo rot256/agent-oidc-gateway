@@ -13,12 +13,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/mcpserver"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 type integrationProxy struct {
-	secrets map[string]config.SecretConfig
+	secrets map[string]secretpolicy.SecretConfig
 }
 
 func integrationTLS(t *testing.T, f *integration, handler http.Handler) string {
@@ -69,13 +69,13 @@ func startIntegrationProxy(t *testing.T, f *integration) *integrationProxy {
 			http.NotFound(w, r)
 		}
 	}))
-	secretConfig := func(value, origin string) config.SecretConfig {
-		return config.SecretConfig{
+	secretConfig := func(value, origin string) secretpolicy.SecretConfig {
+		return secretpolicy.SecretConfig{
 			Value: value, Destinations: []string{origin}, UpstreamCA: string(f.pki.caPEM),
-			Inject: config.InjectConfig{Header: "Authorization: Bearer {}"},
+			Inject: secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 		}
 	}
-	return &integrationProxy{secrets: map[string]config.SecretConfig{
+	return &integrationProxy{secrets: map[string]secretpolicy.SecretConfig{
 		"inference": secretConfig(secret, upstream),
 		"secondary": secretConfig(secondary, strings.Replace(upstream, "127.0.0.1", "localhost", 1)),
 	}}

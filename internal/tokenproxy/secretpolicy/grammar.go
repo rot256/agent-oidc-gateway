@@ -3,15 +3,12 @@ package secretpolicy
 import (
 	"fmt"
 	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 )
-
-var reSecret = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 
 // ParseDestinationTarget parses a tokenized-secret destination target: either
 // `https://host[:port]` or `<secret>@https://host[:port]` (§6a).
@@ -23,7 +20,7 @@ func ParseDestinationTarget(raw string, cat *grantval.Catalog) (grantval.Target,
 	if idx := strings.IndexByte(raw, '@'); idx >= 0 && !strings.HasPrefix(raw, "https://") {
 		secretName = raw[:idx]
 		rawURL = raw[idx+1:]
-		if !reSecret.MatchString(secretName) {
+		if !reSecretName.MatchString(secretName) {
 			return grantval.Target{}, fmt.Errorf("invalid secret name %q", secretName)
 		}
 	} else {

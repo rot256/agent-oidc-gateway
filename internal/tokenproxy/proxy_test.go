@@ -23,8 +23,8 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 func TestIsPublicIP(t *testing.T) {
@@ -308,7 +308,7 @@ func TestHandler_HeaderInjection_LargeStreamingBody_AndNoSecretLogOnError(t *tes
 				SecretName:  "header-api",
 				Destination: origin,
 				SecretValue: realSecret,
-				Inject:      config.InjectConfig{Header: "x-api-key: {}"},
+				Inject:      secretpolicy.InjectConfig{Header: "x-api-key: {}"},
 				UpstreamCA:  caPEM,
 			},
 		},
@@ -453,7 +453,7 @@ func TestHandler_RefusesPrivateAndRebindingAddressesWithoutCA(t *testing.T) {
 				SecretName:  "public-api",
 				Destination: rebindOrigin,
 				SecretValue: "sk-should-not-connect",
-				Inject:      config.InjectConfig{Header: "Authorization: Bearer {}"},
+				Inject:      secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 				UpstreamCA:  "", // no CA => must be public IP
 			},
 		},
