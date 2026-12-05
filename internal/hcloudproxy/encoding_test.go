@@ -5,11 +5,13 @@ import (
 	"compress/gzip"
 	"encoding/base64"
 	"encoding/pem"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 )
 
@@ -84,6 +86,63 @@ func TestResponseContentEncoding(t *testing.T) {
 					}
 				} else if res.Header.Get("X-Upstream") != "" || body != "unsupported upstream content encoding\n" {
 					t.Errorf("%s: rejected response forwarded upstream data", path)
+				}
+			}
+		})
+	}
+}
+
+func TestOrdinaryResponseRequiresBoundedJSON(t *testing.T) {
+	var compressed bytes.Buffer
+	zw := gzip.NewWriter(&compressed)
+	_, _ = io.WriteString(zw, `{"token":"`+testStagingToken+`"}`)
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name           string
+		upstreamStatus int
+		payload        []byte
+		wantStatus     int
+		wantReason     string
+		wantBody       string
+	}{
+		{"undeclared gzip", 200, compressed.Bytes(), 502, "invalid_response", "upstream returned an invalid response\n"},
+		{"non-JSON", 200, []byte("upstream debug " + testStagingToken), 502, "invalid_response", "upstream returned an invalid response\n"},
+		{"oversize JSON", 200, []byte(`"` + strings.Repeat("x", maxResponseBytes-1) + `"`), 502, "invalid_response", "upstream returned an invalid response\n"},
+		{"empty", 200, nil, 200, "", ""},
+		{"no content", 204, nil, 204, "", ""},
+		{"not modified", 304, nil, 304, "", ""},
+		{"unexpected upgrade", 101, nil, 502, "unexpected_upgrade", "unexpected protocol upgrade from upstream\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("X-Upstream", "fixture")
+				if tc.upstreamStatus == http.StatusSwitchingProtocols {
+					w.Header().Set("Connection", "Upgrade")
+					w.Header().Set("Upgrade", "websocket")
+				}
+				w.WriteHeader(tc.upstreamStatus)
+				if len(tc.payload) != 0 {
+					_, _ = w.Write(tc.payload)
+				}
+			}))
+			defer up.Close()
+			ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: up.Certificate().Raw})
+			h := newTestHarness(t)
+			h.proxy = NewHandler(h.svc, auditlog.New(h.logBuf, 100), WithCloudBaseURL(up.URL+"/v1"), WithUpstreamCA(string(ca)))
+			t.Cleanup(h.proxy.CloseIdleConnections)
+			tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "staging"})
+
+			rec := h.do(http.MethodGet, "/hcloud/staging/v1/servers/10", tok, "")
+			if rec.Code != tc.wantStatus || rec.Body.String() != tc.wantBody {
+				t.Fatalf("status = %d, body size = %d, want %d and %q", rec.Code, rec.Body.Len(), tc.wantStatus, tc.wantBody)
+			}
+			if tc.wantReason != "" {
+				logs := h.logBuf.String()
+				if rec.Header().Get("X-Upstream") != "" || !strings.Contains(logs, `"reason":"`+tc.wantReason+`"`) ||
+					!strings.Contains(logs, `"decision":"deny"`) || strings.Contains(logs, testStagingToken) {
+					t.Fatal("invalid upstream response was not denied and audited safely")
 				}
 			}
 		})
