@@ -110,6 +110,10 @@ func validWebSocketClose(payload []byte) bool {
 		return false
 	}
 	code := binary.BigEndian.Uint16(payload[:2])
+	// 1010 is reserved for client-side close frames.
+	if code == 1010 {
+		return false
+	}
 	return code >= 1000 && code <= 1003 || code >= 1007 && code <= 1014 ||
 		code >= 3000 && code <= 4999
 }

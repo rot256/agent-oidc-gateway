@@ -152,6 +152,7 @@ func TestWebSocketWireRejectsInvalidLengthsAndClose(t *testing.T) {
 		"nonminimal 126":          "\x82\x7e\x00\x7d",
 		"nonminimal 127":          "\x82\x7f\x00\x00\x00\x00\x00\x00\xff\xff",
 		"close one byte":          "\x88\x01\x03",
+		"close client-only code":  "\x88\x02\x03\xf2", // 1010
 		"close reserved code":     "\x88\x02\x03\xed", // 1005
 		"close code out of range": "\x88\x02\x13\x88", // 5000
 		"close invalid UTF-8":     "\x88\x03\x03\xe8\xff",

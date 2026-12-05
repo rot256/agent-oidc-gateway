@@ -25,8 +25,23 @@ func hasConnectionUpgrade(h http.Header) bool {
 // A single WebSocket token is the only supported upgrade offer or selection.
 func isWebSocketUpgrade(h http.Header) bool {
 	protos := h.Values("Upgrade")
-	return hasConnectionUpgrade(h) && len(protos) == 1 &&
-		strings.EqualFold(strings.TrimSpace(protos[0]), webSocketProtocol)
+	if !hasConnectionUpgrade(h) || len(protos) != 1 {
+		return false
+	}
+	proto := strings.Trim(protos[0], " \t")
+	if len(proto) != len(webSocketProtocol) {
+		return false
+	}
+	for i := range len(proto) {
+		c := proto[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != webSocketProtocol[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func isClosed(ch <-chan struct{}) bool {
