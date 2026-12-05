@@ -15,6 +15,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
@@ -29,8 +30,7 @@ import (
 )
 
 const (
-	serverName    = "agent-oidc-gateway"
-	serverVersion = "0.1.0"
+	serverName = "agent-oidc-gateway"
 
 	// maxMCPRequestBodyBytes caps each incoming MCP JSON-RPC HTTP request body
 	// so an agent cannot send multi-megabyte payloads to exhaust memory.
@@ -219,7 +219,7 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 
 	srv := mcp.NewServer(&mcp.Implementation{
 		Name:    serverName,
-		Version: serverVersion,
+		Version: buildinfo.Version,
 	}, opts)
 
 	// Contain panics raised inside tool/resource handlers, which run on the
