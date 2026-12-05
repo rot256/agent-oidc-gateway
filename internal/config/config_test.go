@@ -28,6 +28,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 )
 
 type testAgeKey struct {
@@ -37,10 +38,7 @@ type testAgeKey struct {
 
 func generateTestAgeKey(t *testing.T) testAgeKey {
 	t.Helper()
-	id, err := age.GenerateX25519Identity()
-	if err != nil {
-		t.Fatalf("generate age x25519 identity: %v", err)
-	}
+	id := agekey.NewX25519(t)
 	return testAgeKey{
 		identity:  id.String(),
 		recipient: id.Recipient().String(),
