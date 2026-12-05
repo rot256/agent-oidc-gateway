@@ -1009,3 +1009,33 @@ func TestSigningConfigOptionalAndEd25519Validated(t *testing.T) {
 		t.Fatalf("expected Ed25519 signing.key error, got: %v", err)
 	}
 }
+
+func TestCandidateStartupOnlyAllowsFailedFilesWithCandidateInteractiveProvider(t *testing.T) {
+	githubKey, _ := testSSHPrivateKeyPEM(t)
+	signingKey, _ := testSSHPrivateKeyPEM(t)
+	plain := sampleConfigYAML(t, githubKey, signingKey)
+	recipient := generateTestAgeKey(t)
+	sym := realSymRecipient()
+	path := filepath.Join(t.TempDir(), "missing.age")
+	opts := LoadOptions{
+		AutoSymRecipient: true,
+		Policy:           LoadPolicy{AllowedKeyTypes: []string{"age"}, AllowedRecipients: []string{recipient.recipient, sym}},
+		AgeIdentities:    []string{recipient.identity},
+		AgeIdentityFiles: []string{path},
+	}
+	alternative := encryptSOPSWithSym(t, plain, [][]string{{recipient.recipient, sym}}, 0, map[string]string{sym: "test-password"})
+	if _, err := DecryptAndLoad(alternative, opts); err != nil {
+		t.Fatalf("startup with the candidate's interactive fallback: %v", err)
+	}
+	var retained ReloadIdentities
+	if _, unattended, err := retained.Reload(alternative, opts); err != nil || !unattended {
+		t.Fatalf("reload disagrees with unattended startup: %v", err)
+	}
+	fileOnly := encryptSOPSFixture(t, plain, [][]string{{recipient.recipient}}, 0)
+	if _, err := DecryptAndLoad(fileOnly, opts); err == nil {
+		t.Fatal("file-only candidate started without its configured file")
+	}
+	if _, _, err := retained.Reload(fileOnly, opts); err == nil {
+		t.Fatal("reload used a fallback provider absent from the candidate")
+	}
+}

@@ -234,6 +234,7 @@ type pendingRequest struct {
 	sessionID          string
 	pairs              []grants.Pair
 	pairSpecs          []pairWithSpec
+	requestedLifetime  string
 	lifetime           string
 	refresh            bool
 	privateRead        bool
@@ -1340,20 +1341,9 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	}
 
 	approvalPairs := make([]grants.Pair, len(approvalSpecs))
-	anyRefresh := false
-	reqScopeLifetime := "default"
-	displayLifetime := approvalSpecs[0].spec.lifetimeLabel
+	displayLifetime, anyRefresh := summarizePairSpecs(approvalSpecs)
 	for i, ps := range approvalSpecs {
 		approvalPairs[i] = ps.pair
-		if ps.spec.refresh {
-			anyRefresh = true
-		}
-		if lifetimeRank(ps.spec.scopeLifetime) > lifetimeRank(reqScopeLifetime) {
-			reqScopeLifetime = ps.spec.scopeLifetime
-		}
-		if ps.spec.lifetimeLabel != displayLifetime {
-			displayLifetime = reqScopeLifetime
-		}
 	}
 
 	reqID, err := generateRandomID("")
@@ -1371,18 +1361,19 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 
 	expiresAt := now.Add(requestExpiryDuration)
 	pr := &pendingRequest{
-		id:           reqID,
-		repoBindings: bindingsForPairs(repoBindings, approvalPairs),
-		sessionID:    s.id,
-		pairs:        approvalPairs,
-		pairSpecs:    approvalSpecs,
-		lifetime:     displayLifetime,
-		refresh:      anyRefresh,
-		privateRead:  privateRead,
-		createdAt:    now,
-		expiresAt:    expiresAt,
-		state:        RequestPending,
-		done:         make(chan struct{}),
+		id:                reqID,
+		repoBindings:      bindingsForPairs(repoBindings, approvalPairs),
+		sessionID:         s.id,
+		pairs:             approvalPairs,
+		pairSpecs:         approvalSpecs,
+		requestedLifetime: req.Lifetime,
+		lifetime:          displayLifetime,
+		refresh:           anyRefresh,
+		privateRead:       privateRead,
+		createdAt:         now,
+		expiresAt:         expiresAt,
+		state:             RequestPending,
+		done:              make(chan struct{}),
 	}
 	// Gateway-owned 15-minute expiry timer (§5.2 step 8). The timer runs
 	// on the monotonic clock while expiresAt is wall time, so re-arm for
@@ -1453,6 +1444,39 @@ func groupBySpec(items []pairWithSpec) []specBucket {
 	return buckets
 }
 
+func summarizePairSpecs(specs []pairWithSpec) (lifetime string, refresh bool) {
+	if len(specs) == 0 {
+		return "", false
+	}
+	lifetime = specs[0].spec.lifetimeLabel
+	scope := "default"
+	for _, ps := range specs {
+		refresh = refresh || ps.spec.refresh
+		if lifetimeRank(ps.spec.scopeLifetime) > lifetimeRank(scope) {
+			scope = ps.spec.scopeLifetime
+		}
+		if ps.spec.lifetimeLabel != lifetime {
+			lifetime = scope
+		}
+	}
+	return lifetime, refresh
+}
+
+// approvalSpecsLocked resolves defaults at approval time. Both the review
+// page and grant issuance use this result, under the same config lock.
+func (c *memoryCore) approvalSpecsLocked(pr *pendingRequest) []pairWithSpec {
+	if pr.state != RequestPending || (pr.requestedLifetime != "" && pr.requestedLifetime != "default") {
+		return pr.pairSpecs
+	}
+	resolved := slices.Clone(pr.pairSpecs)
+	for i := range resolved {
+		item := &resolved[i]
+		// These two request values are already validated and cannot fail here.
+		item.spec, _ = effectivePairGrantSpec(c.cfg, item.pair, pr.requestedLifetime, &item.spec.refresh)
+	}
+	return resolved
+}
+
 func (c *memoryCore) ApprovePageView(_ context.Context, requestID string) (*ApprovePageView, error) {
 	reqHash := sha256.Sum256([]byte(requestID))
 	c.mu.Lock()
@@ -1466,8 +1490,11 @@ func (c *memoryCore) ApprovePageView(_ context.Context, requestID string) (*Appr
 	c.expirePendingIfDueLocked(pr, now)
 
 	pairViews := make([]ApprovePairView, 0, len(pr.pairs))
-	if len(pr.pairSpecs) == len(pr.pairs) {
-		for _, ps := range pr.pairSpecs {
+	specs := c.approvalSpecsLocked(pr)
+	lifetime, refresh := pr.lifetime, pr.refresh
+	if len(specs) == len(pr.pairs) && len(specs) > 0 {
+		lifetime, refresh = summarizePairSpecs(specs)
+		for _, ps := range specs {
 			var leaseDur time.Duration
 			switch ps.spec.scopeLifetime {
 			case "3d":
@@ -1516,8 +1543,8 @@ func (c *memoryCore) ApprovePageView(_ context.Context, requestID string) (*Appr
 		SessionShort: shortID(pr.sessionID),
 		Pairs:        append([]grants.Pair(nil), pr.pairs...),
 		PairViews:    pairViews,
-		Lifetime:     pr.lifetime,
-		Refresh:      pr.refresh,
+		Lifetime:     lifetime,
+		Refresh:      refresh,
 		PrivateRead:  pr.privateRead,
 		CreatedAt:    pr.createdAt,
 		ExpiresAt:    pr.expiresAt,
@@ -1610,7 +1637,8 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 	// if the user already logged in, recordIfAbsent preserves their latest identity.
 	c.userIdentities.recordIfAbsent(actorIssuer, actorSub, effectiveUsername, effectiveGroups)
 
-	buckets := groupBySpec(pr.pairSpecs)
+	specs := c.approvalSpecsLocked(pr)
+	buckets := groupBySpec(specs)
 	if len(buckets) == 0 {
 		buckets = []specBucket{{
 			spec: pairGrantSpec{
@@ -1723,6 +1751,10 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 	}
 
 	s.lastUsedAt = now
+	if len(specs) > 0 {
+		pr.pairSpecs = specs
+		pr.lifetime, pr.refresh = summarizePairSpecs(specs)
+	}
 	c.markPendingTerminalLocked(pr, RequestApproved, "", now)
 
 	return &ApproveRequestResult{

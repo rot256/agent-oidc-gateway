@@ -136,10 +136,11 @@ func NewManager(encryptedYAML []byte, loadOpts config.LoadOptions, log *auditlog
 		unlockPrincipals = append([]string(nil), mo.unlockPrincipals...)
 	}
 
-	if err := config.AddEncryptedIdentityProvider(encryptedYAML, &loadOpts); err != nil {
+	startupOpts, err := config.StartupLoadOptions(encryptedYAML, loadOpts)
+	if err != nil {
 		return nil, err
 	}
-	hasInteractive := loadOpts.HasInteractiveProvider()
+	hasInteractive := startupOpts.HasInteractiveProvider()
 	m := &Manager{
 		log:              log,
 		opts:             mo,
@@ -150,10 +151,10 @@ func NewManager(encryptedYAML []byte, loadOpts config.LoadOptions, log *auditlog
 		loadOpts:         loadOpts,
 	}
 
-	cfg, ids, err := config.DecryptForReload(m.encryptedYAML, m.loadOpts)
+	cfg, ids, err := config.DecryptForReload(m.encryptedYAML, startupOpts)
 	if err != nil {
 		if hasInteractive && errors.Is(err, config.ErrPassphraseRequired) {
-			plan, _ := config.InspectUnlockPlan(m.encryptedYAML, m.loadOpts)
+			plan, _ := config.InspectUnlockPlan(m.encryptedYAML, startupOpts)
 			m.unlockPlan = plan
 			log.Info("gateway_locked", "reason", "unlock_required")
 			return m, nil
@@ -368,7 +369,10 @@ func (m *Manager) unlock(in config.UnlockInput) (*config.Config, error) {
 		return nil, ErrAlreadyUnlocked
 	}
 
-	opts := m.loadOpts
+	opts, err := config.StartupLoadOptions(m.encryptedYAML, m.loadOpts)
+	if err != nil {
+		return nil, err
+	}
 	opts.Unlock = in
 	cfg, ids, err := config.DecryptForReload(m.encryptedYAML, opts)
 	opts.Unlock = config.UnlockInput{}
