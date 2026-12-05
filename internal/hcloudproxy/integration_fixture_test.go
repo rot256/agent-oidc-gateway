@@ -56,6 +56,8 @@ func TestHetznerIntegrationFixture(t *testing.T) {
 		{http.MethodPut, "/servers/{id}"},
 		{http.MethodDelete, "/servers/{id}"},
 		{http.MethodPost, "/zones/{id_or_name}/rrsets/{rr_name}/{rr_type}/actions/set_records"},
+		// The DNS grant still works after the sibling hcloud:write grant is revoked.
+		{http.MethodPost, "/zones/{id_or_name}/rrsets/{rr_name}/{rr_type}/actions/set_records"},
 	}
 	if len(writes) != len(want) {
 		t.Fatalf("Hetzner fixture saw %d writes, want %d", len(writes), len(want))
