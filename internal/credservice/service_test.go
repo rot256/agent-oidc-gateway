@@ -1317,7 +1317,7 @@ func TestSSHCertificateAndSessionAuthorizationLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mgrNoSSH.IssueSSHCertificate(context.Background(), "", r0.SessionKey, userPubLine); !errors.Is(err, ErrSSHNotConfigured) {
+	if _, err := mgrNoSSH.IssueSSHCertificate(context.Background(), "", r0.SessionKey, userPubLine); !errors.Is(err, sshpolicy.ErrSSHNotConfigured) {
 		t.Fatalf("expected ErrSSHNotConfigured, got %v", err)
 	}
 
@@ -1361,7 +1361,7 @@ func TestSSHCertificateAndSessionAuthorizationLifecycle(t *testing.T) {
 	}
 
 	// Re-signing a certificate as a public key must be rejected.
-	if _, err := mgr.IssueSSHCertificate(context.Background(), "", req.SessionKey, certRes.Certificate); !errors.Is(err, ErrInvalidPublicKey) {
+	if _, err := mgr.IssueSSHCertificate(context.Background(), "", req.SessionKey, certRes.Certificate); !errors.Is(err, sshpolicy.ErrInvalidPublicKey) {
 		t.Fatalf("expected ErrInvalidPublicKey for nested cert, got %v", err)
 	}
 

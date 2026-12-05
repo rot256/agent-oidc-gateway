@@ -43,12 +43,6 @@ var (
 	ErrTooManyPolls = errors.New("too many concurrent access_status polls")
 	// ErrTooManyPairs indicates a single request_access call exceeded the pair limit.
 	ErrTooManyPairs = errors.New("too many pairs in request")
-	// ErrSSHNotConfigured indicates the gateway has no SSH listener/CA configured.
-	ErrSSHNotConfigured = errors.New("ssh is not configured")
-	// ErrInvalidPublicKey indicates an invalid or unsupported SSH public key.
-	ErrInvalidPublicKey = errors.New("invalid ssh public key")
-	// ErrBoxNotFound indicates the requested SSH box or account is not configured.
-	ErrBoxNotFound = errors.New("box or account not found")
 	// ErrInvalidToken indicates an unknown, malformed, or revoked secret token (§6a).
 	ErrInvalidToken = errors.New("invalid token")
 	// ErrDestinationMismatch indicates a secret token was presented for a destination other than its approved origin (§6a).
@@ -97,10 +91,10 @@ type Service interface {
 	Authorize(ctx context.Context, client, sessionKey string, pair grants.Pair) (*AuthorizationResult, error)
 
 	// Direct SSH session certificates, session liveness, bastion credentials, and commit signing (§3a, §7, §8).
-	IssueSSHCertificate(ctx context.Context, client, sessionKey, publicKey string) (*SSHCertificateResult, error)
+	IssueSSHCertificate(ctx context.Context, client, sessionKey, publicKey string) (*sshpolicy.SSHCertificateResult, error)
 	SessionLive(sessionID string) (done <-chan struct{}, ok bool)
 	AuthorizeSession(ctx context.Context, sessionID string, pair grants.Pair) (*AuthorizationResult, error)
-	BoxCredentials(box, account string) (*BoxCredentials, error)
+	BoxCredentials(box, account string) (*sshpolicy.BoxCredentials, error)
 	SigningPublicKey() string
 	SignCommit(ctx context.Context, sessionID string, payload []byte) (*SignCommitResult, error)
 
@@ -127,14 +121,6 @@ type Service interface {
 // lives in grantval so backend policy packages can describe their permissions.
 type PermissionCapability = grantval.PermissionCapability
 
-// BoxCapability describes a configured SSH box and its grantable accounts.
-type BoxCapability struct {
-	Name        string   `json:"name"`
-	Host        string   `json:"host,omitempty"`
-	Accounts    []string `json:"accounts"`
-	Description string   `json:"description,omitempty"`
-}
-
 // HetznerProjectCapability describes a configured Hetzner project without its token.
 type HetznerProjectCapability struct {
 	Name           string   `json:"name"`
@@ -154,7 +140,7 @@ type CapabilitiesResult struct {
 	Permissions      []PermissionCapability              `json:"permissions"`
 	GitHubScope      string                              `json:"github_scope"`
 	RepoPolicies     []githubpolicy.RepoPolicyCapability `json:"repo_policies"`
-	Boxes            []BoxCapability                     `json:"boxes"`
+	Boxes            []sshpolicy.BoxCapability           `json:"boxes"`
 	AWSTemplates     []aws.TemplateDescription           `json:"aws_templates,omitempty"`
 	Secrets          []secretpolicy.SecretCapability     `json:"secrets"`
 	HetznerProjects  []HetznerProjectCapability          `json:"hetzner_projects,omitempty"`
@@ -335,25 +321,6 @@ type AuthorizationResult struct {
 	ExpiresAt time.Time
 	Ctx       context.Context
 	Done      <-chan struct{}
-}
-
-// SSHCertificateResult holds an OpenSSH user certificate bound to a live session (§3a).
-type SSHCertificateResult struct {
-	Certificate string
-	SessionID   string
-	KeyID       string
-	Principal   string
-	ValidAfter  time.Time
-	ValidBefore time.Time
-}
-
-// BoxCredentials holds upstream SSH connection details for a configured box account (§8).
-type BoxCredentials struct {
-	Box        string
-	Account    string
-	Addr       string
-	HostKey    string
-	PrivateKey string
 }
 
 // SignCommitResult holds an armored SSHSIG signature and non-secret audit metadata (§7).

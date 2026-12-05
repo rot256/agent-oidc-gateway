@@ -11,6 +11,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
 
 // ManagerOption customizes Manager construction (primarily for tests).
@@ -415,7 +416,7 @@ func (m *Manager) AuthorizeHetznerToken(ctx context.Context, rawToken, project s
 	return c.AuthorizeHetznerToken(ctx, rawToken, project)
 }
 
-func (m *Manager) IssueSSHCertificate(ctx context.Context, client, sessionKey, publicKey string) (*SSHCertificateResult, error) {
+func (m *Manager) IssueSSHCertificate(ctx context.Context, client, sessionKey, publicKey string) (*sshpolicy.SSHCertificateResult, error) {
 	c, err := m.getCore()
 	if err != nil {
 		return nil, err
@@ -439,7 +440,7 @@ func (m *Manager) AuthorizeSession(ctx context.Context, sessionID string, pair g
 	return c.AuthorizeSession(ctx, sessionID, pair)
 }
 
-func (m *Manager) BoxCredentials(box, account string) (*BoxCredentials, error) {
+func (m *Manager) BoxCredentials(box, account string) (*sshpolicy.BoxCredentials, error) {
 	c, err := m.getCore()
 	if err != nil {
 		return nil, err

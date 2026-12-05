@@ -22,6 +22,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -70,7 +71,7 @@ type CapabilitiesOutput struct {
 	Permissions      []credservice.PermissionCapability     `json:"permissions"`
 	GitHubScope      string                                 `json:"github_scope"`
 	RepoPolicies     []githubpolicy.RepoPolicyCapability    `json:"repo_policies"`
-	Boxes            []credservice.BoxCapability            `json:"boxes"`
+	Boxes            []sshpolicy.BoxCapability              `json:"boxes"`
 	AWSTemplates     []aws.TemplateDescription              `json:"aws_templates,omitempty"`
 	Secrets          []secretpolicy.SecretCapability        `json:"secrets"`
 	HetznerProjects  []credservice.HetznerProjectCapability `json:"hetzner_projects,omitempty"`
@@ -623,9 +624,9 @@ func mapServiceError(err error) error {
 		return errors.New("too many concurrent access_status polls")
 	case errors.Is(err, credservice.ErrTooManyPairs):
 		return errors.New("too many pairs in request")
-	case errors.Is(err, credservice.ErrSSHNotConfigured):
+	case errors.Is(err, sshpolicy.ErrSSHNotConfigured):
 		return errors.New("ssh is not configured")
-	case errors.Is(err, credservice.ErrInvalidPublicKey):
+	case errors.Is(err, sshpolicy.ErrInvalidPublicKey):
 		return errors.New("invalid ssh public key")
 	case errors.As(err, &urlErr):
 		return errors.New("upstream_error")

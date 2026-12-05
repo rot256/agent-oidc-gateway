@@ -472,7 +472,7 @@ func (m *mockLockableService) ReleaseAccess(context.Context, string, string) err
 func (m *mockLockableService) Authorize(context.Context, string, string, grants.Pair) (*credservice.AuthorizationResult, error) {
 	return nil, credservice.ErrLocked
 }
-func (m *mockLockableService) IssueSSHCertificate(context.Context, string, string, string) (*credservice.SSHCertificateResult, error) {
+func (m *mockLockableService) IssueSSHCertificate(context.Context, string, string, string) (*sshpolicy.SSHCertificateResult, error) {
 	return nil, credservice.ErrLocked
 }
 func (m *mockLockableService) SessionLive(string) (<-chan struct{}, bool) {
@@ -481,7 +481,7 @@ func (m *mockLockableService) SessionLive(string) (<-chan struct{}, bool) {
 func (m *mockLockableService) AuthorizeSession(context.Context, string, grants.Pair) (*credservice.AuthorizationResult, error) {
 	return nil, credservice.ErrLocked
 }
-func (m *mockLockableService) BoxCredentials(string, string) (*credservice.BoxCredentials, error) {
+func (m *mockLockableService) BoxCredentials(string, string) (*sshpolicy.BoxCredentials, error) {
 	return nil, credservice.ErrLocked
 }
 func (m *mockLockableService) SigningPublicKey() string {

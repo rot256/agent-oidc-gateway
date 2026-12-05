@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -37,7 +36,6 @@ const (
 	maxPairsPerRequest          = 128
 	autoRefreshLeeway           = 2 * time.Minute
 	maxPollsPerSession          = 2
-	maxSSHPublicKeyBytes        = 16 << 10
 )
 
 type actorIdentity struct {
@@ -259,12 +257,7 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.T
 		terminalGrace = defaultTerminalRequestGrace
 	}
 	baseCtx, cancel := context.WithCancel(context.Background())
-	var sshCASigner ssh.Signer
-	if strings.TrimSpace(cfg.SSH.CAKey) != "" {
-		if signer, err := ssh.ParsePrivateKey([]byte(cfg.SSH.CAKey)); err == nil {
-			sshCASigner = signer
-		}
-	}
+	sshCASigner := sshpolicy.ParseCASigner(cfg.SSH.CAKey)
 	var (
 		signingSigner ssh.Signer
 		signingPubKey string
@@ -321,19 +314,12 @@ func (c *memoryCore) sweeperLoop() {
 func buildCatalog(cfg *config.Config) *grants.Catalog {
 	cat := &grants.Catalog{
 		AWSTemplates:    make(map[string]struct{}, len(cfg.AWS.Templates)),
-		Boxes:           make(map[string]map[string]struct{}, len(cfg.Boxes)),
+		Boxes:           sshpolicy.CatalogBoxes(cfg.Boxes),
 		Secrets:         secretpolicy.CatalogSecrets(cfg.Secrets),
 		HetznerProjects: make(map[string]struct{}, len(cfg.Hetzner.Projects)),
 	}
 	for name := range cfg.AWS.Templates {
 		cat.AWSTemplates[name] = struct{}{}
-	}
-	for boxName, box := range cfg.Boxes {
-		accts := make(map[string]struct{}, len(box.Accounts))
-		for acct := range box.Accounts {
-			accts[acct] = struct{}{}
-		}
-		cat.Boxes[boxName] = accts
 	}
 	if cfg.Cloudflare != nil {
 		cat.CloudflareScopes = make(map[string]struct{}, len(cfg.Cloudflare.Scopes))
@@ -1108,7 +1094,7 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 	perms := slices.Concat(githubpolicy.PermissionCapabilities(), []PermissionCapability{
 		{Permission: "sign:commit", Description: "Sign git commits as the owner", TargetFormat: `"" (empty)`},
 		{Permission: secretpolicy.PermTokenUse, Description: secretpolicy.PermissionDescription, TargetFormat: secretpolicy.TargetFormat},
-		{Permission: "ssh:<box>:<account>", Description: "Run commands (exec) and transfer files (sftp) on a configured box as that account; no interactive shell (also :exec and :sftp variants)", TargetFormat: "<box>"},
+	}, sshpolicy.BoxPermissionCapabilities(), []PermissionCapability{
 		{Permission: "hcloud:read", Description: "Read-only access to all Hetzner Cloud API resources in a configured project", TargetFormat: "<project>"},
 		{Permission: "hcloud:write", Description: "Read, create, modify, delete, and run non-dangerous actions on Hetzner Cloud resources in a project (optionally limited to resources carrying <label>=<value>)", TargetFormat: "<project> or <project>[<label>=<value>]"},
 		{Permission: "hcloud:dangerous", Description: "Run dangerous Hetzner Cloud actions (root password reset, console, rescue, ISO attach, rebuild, disk image creation, backup deletion, protection changes, Robot vSwitch binding, zone create/delete, zonefile import; credentials and snapshots created outlive the grant)", TargetFormat: "<project> or <project>[<label>=<value>]"},
@@ -1120,23 +1106,7 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 
 	repoPolicies := githubpolicy.Capabilities(c.cfg.GitHub.Repos)
 
-	boxes := make([]BoxCapability, 0, len(c.cfg.Boxes))
-	for name, box := range c.cfg.Boxes {
-		accts := make([]string, 0, len(box.Accounts))
-		for acct := range box.Accounts {
-			accts = append(accts, acct)
-		}
-		slices.Sort(accts)
-		boxes = append(boxes, BoxCapability{
-			Name:        name,
-			Host:        box.DialAddr(),
-			Accounts:    accts,
-			Description: box.Description,
-		})
-	}
-	slices.SortFunc(boxes, func(a, b BoxCapability) int {
-		return cmp.Compare(a.Name, b.Name)
-	})
+	boxes := sshpolicy.BoxCapabilities(c.cfg.Boxes)
 
 	secrets := secretpolicy.Capabilities(c.cfg.Secrets)
 
@@ -2149,23 +2119,10 @@ func (c *memoryCore) SessionLive(sessionID string) (<-chan struct{}, bool) {
 	return s.ctx.Done(), true
 }
 
-func (c *memoryCore) IssueSSHCertificate(_ context.Context, client, sessionKey, publicKey string) (*SSHCertificateResult, error) {
-	if c.sshCASigner == nil {
-		return nil, ErrSSHNotConfigured
-	}
-	trimmed := strings.TrimSpace(publicKey)
-	if trimmed == "" || len(trimmed) > maxSSHPublicKeyBytes {
-		return nil, ErrInvalidPublicKey
-	}
-	pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(trimmed))
+func (c *memoryCore) IssueSSHCertificate(_ context.Context, client, sessionKey, publicKey string) (*sshpolicy.SSHCertificateResult, error) {
+	pub, err := sshpolicy.CheckIssueCertificate(c.sshCASigner, publicKey)
 	if err != nil {
-		return nil, ErrInvalidPublicKey
-	}
-	if _, isCert := pub.(*ssh.Certificate); isCert {
-		return nil, fmt.Errorf("%w: certificates cannot be re-signed", ErrInvalidPublicKey)
-	}
-	if pub.Type() == ssh.KeyAlgoDSA {
-		return nil, fmt.Errorf("%w: unsupported key type", ErrInvalidPublicKey)
+		return nil, err
 	}
 
 	now := c.now().UTC()
@@ -2179,69 +2136,20 @@ func (c *memoryCore) IssueSSHCertificate(_ context.Context, client, sessionKey, 
 	sessionID := s.id
 	c.mu.Unlock()
 
-	idleLimit := c.cfg.Lifetimes.SessionIdle.Std()
-	if idleLimit <= 0 {
-		idleLimit = 60 * time.Minute
+	res, serial, err := sshpolicy.IssueCertificate(c.sshCASigner, pub, sessionID, now, c.cfg.Lifetimes.SessionIdle.Std())
+	if err != nil {
+		return nil, err
 	}
-	validAfter := now.Truncate(time.Second)
-	validBefore := now.Add(idleLimit).Truncate(time.Second)
-	if !validBefore.After(validAfter) {
-		validBefore = validAfter.Add(time.Second)
-	}
-
-	var serialBuf [8]byte
-	if _, err := rand.Read(serialBuf[:]); err != nil {
-		return nil, fmt.Errorf("generate ssh cert serial: %w", err)
-	}
-	serial := binary.BigEndian.Uint64(serialBuf[:])
-
-	cert := &ssh.Certificate{
-		Key:             pub,
-		Serial:          serial,
-		CertType:        ssh.UserCert,
-		KeyId:           sessionID,
-		ValidPrincipals: []string{sessionID},
-		ValidAfter:      uint64(validAfter.Unix()),
-		ValidBefore:     uint64(validBefore.Unix()),
-		// Explicitly empty extensions: no pty, no port/agent/X11 forwarding, no user-rc.
-		Permissions: ssh.Permissions{},
-	}
-	if err := cert.SignCert(rand.Reader, c.sshCASigner); err != nil {
-		return nil, fmt.Errorf("sign ssh certificate: %w", err)
-	}
-
-	certStr := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(cert)))
 	c.log.Info("ssh_certificate_issued",
 		"session", sessionID,
 		"serial", serial,
-		"valid_before", validBefore.Format(time.RFC3339),
+		"valid_before", res.ValidBefore.Format(time.RFC3339),
 	)
-	return &SSHCertificateResult{
-		Certificate: certStr,
-		SessionID:   sessionID,
-		KeyID:       sessionID,
-		Principal:   sessionID,
-		ValidAfter:  validAfter,
-		ValidBefore: validBefore,
-	}, nil
+	return res, nil
 }
 
-func (c *memoryCore) BoxCredentials(box, account string) (*BoxCredentials, error) {
-	boxCfg, ok := c.cfg.Boxes[box]
-	if !ok {
-		return nil, ErrBoxNotFound
-	}
-	acctCfg, ok := boxCfg.Accounts[account]
-	if !ok {
-		return nil, ErrBoxNotFound
-	}
-	return &BoxCredentials{
-		Box:        box,
-		Account:    account,
-		Addr:       boxCfg.DialAddr(),
-		HostKey:    boxCfg.HostKey,
-		PrivateKey: acctCfg.Key,
-	}, nil
+func (c *memoryCore) BoxCredentials(box, account string) (*sshpolicy.BoxCredentials, error) {
+	return sshpolicy.LookupBoxCredentials(c.cfg.Boxes, box, account)
 }
 
 func (c *memoryCore) AuthorizeToken(ctx context.Context, rawToken, requestedDest string) (*TokenAuthResult, error) {
