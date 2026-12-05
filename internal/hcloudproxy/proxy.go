@@ -516,13 +516,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodHead && resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotModified {
 		raw, err = io.ReadAll(io.LimitReader(body, maxResponseBytes+1))
 	}
-	valid := err == nil && len(raw) <= maxResponseBytes && (len(raw) == 0 || (utf8.Valid(raw) && json.Valid(raw)))
-	var cleaned string
+	valid := err == nil && len(raw) <= maxResponseBytes
+	var cleaned []byte
 	var bodyHit bool
 	if valid {
-		cleaned, bodyHit = redactor.RedactString(string(raw))
-		// Redacting a token in a non-string JSON value could make it invalid.
-		valid = !bodyHit || json.Valid([]byte(cleaned))
+		cleaned, bodyHit, err = scrubJSONResponse(raw, redactor)
+		valid = err == nil
 	}
 	if grantRevoked.Load() || h.isGrantEnded(authRes) {
 		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
@@ -563,9 +562,59 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 	}
 	w.WriteHeader(resp.StatusCode)
-	if cleaned != "" {
-		_, _ = io.WriteString(w, cleaned)
+	if len(cleaned) != 0 {
+		_, _ = w.Write(cleaned)
 	}
+}
+
+// scrubJSONResponse matches decoded JSON strings so alternate JSON escaping
+// cannot hide the credential. UseNumber preserves the original number lexemes.
+func scrubJSONResponse(raw []byte, redactor *tokenproxy.SecretRedactor) ([]byte, bool, error) {
+	if len(raw) == 0 {
+		return nil, false, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var root any
+	if !utf8.Valid(raw) || dec.Decode(&root) != nil || len(bytes.Trim(raw[dec.InputOffset():], " \t\r\n")) != 0 {
+		return nil, false, errors.New("invalid response JSON")
+	}
+
+	var hit bool
+	scrubString := func(s string) string {
+		clean, matched := redactor.RedactString(s)
+		hit = hit || matched
+		return clean
+	}
+	var scrub func(any) any
+	scrub = func(value any) any {
+		switch v := value.(type) {
+		case string:
+			return scrubString(v)
+		case map[string]any:
+			clean := make(map[string]any, len(v))
+			for k, item := range v {
+				clean[scrubString(k)] = scrub(item)
+			}
+			return clean
+		case []any:
+			for i := range v {
+				v[i] = scrub(v[i])
+			}
+		}
+		return value
+	}
+	// Retain the literal-byte check for any match outside a string, such as
+	// a numeric value. Fail closed if that replacement would break the JSON.
+	encoded, err := json.Marshal(scrub(root))
+	if err != nil {
+		return nil, false, err
+	}
+	cleaned, literalHit := redactor.RedactString(string(encoded))
+	if literalHit && !json.Valid([]byte(cleaned)) {
+		return nil, false, errors.New("invalid redacted response JSON")
+	}
+	return []byte(cleaned), hit || literalHit, nil
 }
 
 func copyResponseHeaders(dst, src http.Header, decoded bool) {
@@ -606,12 +655,18 @@ func (h *Handler) serveZoneResponse(
 	if err == nil {
 		filtered, err = filterZoneResponse(matched, caps, resp.StatusCode, rawResp)
 	}
+	var cleaned []byte
+	var hit bool
+	if err == nil && !isJSONContentEmpty(filtered) {
+		cleaned, hit, err = scrubJSONResponse(filtered, redactor)
+	} else {
+		cleaned = filtered
+	}
 	if err != nil {
 		h.logDecision(authRes.SessionID, authRes.GrantID, project, matched.Route.Method, matched.Route.Template, matched.PrimaryID, "deny", "invalid_zone_response", http.StatusBadGateway)
 		http.Error(w, "upstream returned an invalid zone response", http.StatusBadGateway)
 		return
 	}
-	cleaned, hit := redactor.RedactString(string(filtered))
 	copyResponseHeaders(w.Header(), resp.Header, decoded)
 	headerHit := redactor.RedactHeader(w.Header())
 	if hit || headerHit {
@@ -632,7 +687,7 @@ func (h *Handler) serveZoneResponse(
 	}
 	w.Header().Del("Content-Length")
 	w.WriteHeader(resp.StatusCode)
-	_, _ = io.WriteString(w, cleaned)
+	_, _ = w.Write(cleaned)
 }
 
 func (h *Handler) baseURLForAPI(api APIGroup) (string, error) {

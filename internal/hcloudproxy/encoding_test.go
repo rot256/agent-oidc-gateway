@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 )
 
@@ -144,6 +146,47 @@ func TestOrdinaryResponseRequiresBoundedJSON(t *testing.T) {
 					!strings.Contains(logs, `"decision":"deny"`) || strings.Contains(logs, testStagingToken) {
 					t.Fatal("invalid upstream response was not denied and audited safely")
 				}
+			}
+		})
+	}
+}
+
+func TestResponseScrubsDecodedJSONStrings(t *testing.T) {
+	const projectToken = "fixture-secret/with-slash"
+	const large = "9007199254740993123456789"
+	const upstreamJSON = `{"\u0066ixture-secret/with-slash":"key-value","nested":["\u0066ixture-secret/with-slash","fixture-secret\/with-slash"],"large":` + large + `}`
+
+	up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+projectToken {
+			t.Error("upstream request missing project token")
+		}
+		_, _ = io.WriteString(w, upstreamJSON)
+	}))
+	defer up.Close()
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: up.Certificate().Raw})
+	h := newTestHarnessWithConfig(t, nil, func(cfg *config.Config) {
+		p := cfg.Hetzner.Projects["staging"]
+		p.Token = projectToken
+		cfg.Hetzner.Projects["staging"] = p
+	})
+	h.proxy = NewHandler(h.svc, nil, WithCloudBaseURL(up.URL+"/v1"), WithUpstreamCA(string(ca)))
+	t.Cleanup(h.proxy.CloseIdleConnections)
+	tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "staging"})
+
+	for _, path := range []string{"/servers/10", "/zones"} {
+		t.Run(path, func(t *testing.T) {
+			rec := h.do(http.MethodGet, "/hcloud/staging/v1"+path, tok, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET = %d, want 200", rec.Code)
+			}
+			// Compare serialized values so the test itself does not round numbers.
+			var got map[string]json.RawMessage
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != 3 || string(got["[REDACTED]"]) != `"key-value"` ||
+				string(got["nested"]) != `["[REDACTED]","[REDACTED]"]` || string(got["large"]) != large {
+				t.Fatalf("escaped value/key not scrubbed or number changed: %s", rec.Body.Bytes())
 			}
 		})
 	}
