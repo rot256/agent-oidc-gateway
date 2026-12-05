@@ -205,8 +205,6 @@ hetzner:
     prod:
       token: %s
       description: Production infrastructure project
-limits:
-  mirror_disk: 50GiB
 `,
 		agentCertPath, agentKeyPath,
 		statusCertPath, statusKeyPath,

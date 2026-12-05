@@ -198,8 +198,6 @@ secrets:
     destinations: [https://openrouter.ai]
     inject:
       header: "Authorization: Bearer {}"
-limits:
-  mirror_disk: 50GiB
 `)
 }
 
@@ -244,9 +242,6 @@ func TestDecryptAndLoad_SingleAgeKey(t *testing.T) {
 	}
 	if cfg.Lifetimes.SessionIdle.Std() != 60*time.Minute {
 		t.Errorf("session idle = %v, want 60m", cfg.Lifetimes.SessionIdle.Std())
-	}
-	if cfg.Limits.MirrorDisk != 50*(1<<30) {
-		t.Errorf("mirror_disk = %d, want %d", cfg.Limits.MirrorDisk, uint64(50*(1<<30)))
 	}
 	if _, ok := os.LookupEnv("SOPS_AGE_KEY"); ok {
 		t.Errorf("SOPS_AGE_KEY leaked into environment after DecryptAndLoad")
@@ -437,6 +432,12 @@ func TestParseStrict_RejectsUnknownDuplicateAndMissingFields(t *testing.T) {
 	// Unknown top-level key.
 	if _, err := ParseStrict([]byte(valid + "\nextra_unknown_field: true\n")); err == nil {
 		t.Fatalf("unknown field unexpectedly passed ParseStrict")
+	}
+
+	// The removed mirror limit was never enforced. Strict decoding rejects
+	// the entire obsolete limits section, as it does other unknown keys.
+	if _, err := ParseStrict([]byte(valid + "\nlimits:\n  mirror_disk: 50GiB\n")); err == nil || !strings.Contains(err.Error(), "field limits not found") {
+		t.Fatalf("expected unknown limits field error, got: %v", err)
 	}
 
 	// Duplicate key.

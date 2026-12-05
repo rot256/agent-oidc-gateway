@@ -155,8 +155,6 @@ secrets:
     destinations: ["https://k3s.example.internal:6443"]
     inject:
       header: "Authorization: Bearer {}"
-limits:
-  mirror_disk: 1GiB
 `,
 			fmtPort(agentPort1), pki.leafCertFn, pki.leafKeyFn,
 			fmtPort(uiPort1), pki.leafCertFn, pki.leafKeyFn, uiURL1,
@@ -496,8 +494,6 @@ github:
 signing:
   key: |
     %s
-limits:
-  mirror_disk: 1GiB
 `,
 			fmtPort(agentPort2), pki.leafCertFn, pki.leafKeyFn,
 			fmtPort(uiPort2), pki.leafCertFn, pki.leafKeyFn, uiURL2,
@@ -631,8 +627,6 @@ boxes:
     host_key: "ssh-ed25519 AAAA"
     accounts:
       agent: { key: e2e-box1-secret }
-limits:
-  mirror_disk: 1GiB
 `,
 			fmtPort(agentPort3), pki.leafCertFn, pki.leafKeyFn,
 			fmtPort(uiPort3), pki.leafCertFn, pki.leafKeyFn, uiURL3,

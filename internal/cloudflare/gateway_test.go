@@ -61,7 +61,6 @@ secrets:
     destinations: ["https://api.example.net"]
     inject: {header: "Authorization: Bearer {}"}
     lifetime: 30m
-limits: {mirror_disk: 1GiB}
 `, access, testAccountID, testAdminToken, workersID)
 	cfg, err := config.ParseStrict([]byte(yml))
 	if err != nil {

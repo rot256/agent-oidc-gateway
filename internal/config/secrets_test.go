@@ -42,11 +42,10 @@ func configWithSecretsYAML(t *testing.T, secretsBlock string) []byte {
 	signKey, _ := testSSHPrivateKeyPEM(t)
 	base := string(sampleConfigYAML(t, ghKey, signKey))
 	start := strings.Index(base, "secrets:\n")
-	end := strings.Index(base, "limits:\n")
-	if start < 0 || end < 0 || end <= start {
+	if start < 0 {
 		t.Fatal("sampleConfigYAML layout changed")
 	}
-	return []byte(base[:start] + secretsBlock + base[end:])
+	return []byte(base[:start] + secretsBlock)
 }
 
 func indentPEM(pemStr, prefix string) string {
@@ -388,8 +387,7 @@ func TestParseStrict_CredentialDescriptions(t *testing.T) {
 	signKey, _ := testSSHPrivateKeyPEM(t)
 	base := string(sampleConfigYAML(t, ghKey, signKey))
 	boxesStart := strings.Index(base, "boxes:\n")
-	limitsStart := strings.Index(base, "limits:\n")
-	if boxesStart < 0 || limitsStart < 0 || limitsStart <= boxesStart {
+	if boxesStart < 0 {
 		t.Fatal("sampleConfigYAML layout changed")
 	}
 
@@ -427,7 +425,7 @@ secrets:
       header: "X-Api-Key: {}"
 `
 
-	cfg, err := ParseStrict([]byte(base[:boxesStart] + custom + base[limitsStart:]))
+	cfg, err := ParseStrict([]byte(base[:boxesStart] + custom))
 	if err != nil {
 		t.Fatalf("ParseStrict failed: %v", err)
 	}

@@ -234,8 +234,6 @@ secrets:
           %s
     inject:
       header: "Authorization: Bearer {}"
-limits:
-  mirror_disk: 50GiB
 `,
 		agentCertPath, agentKeyPath,
 		statusCertPath, statusKeyPath,

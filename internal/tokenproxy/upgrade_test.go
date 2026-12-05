@@ -388,8 +388,6 @@ secrets:
     upgrade: true
     lifetime: 250ms
     refresh: false
-limits:
-  mirror_disk: 50GiB
 `,
 		config.HashClientToken("gwc_upgrade_test_client_token"),
 		indentLines(sshKey, "    "),

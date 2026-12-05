@@ -120,7 +120,6 @@ func TestIntegration(t *testing.T) {
 			"automatic":        "none", "secondary": "none", "interactive": []string{"idp:ops"},
 		},
 		"lifetimes": map[string]string{"access": "90s", "refresh_window": "5m", "session_idle": "5m"},
-		"limits":    map[string]string{"mirror_disk": "1GiB"},
 	}
 	automatic, approval := f.pairs()
 	groups := map[string][]string{
