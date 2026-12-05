@@ -350,7 +350,7 @@ func evaluateDangerous(
 			return nil, pErr
 		}
 		if (rt.ResourceType == "server" && rt.Action == "create_image") ||
-			(rt.ResourceType == "storage_box_subaccount" && rt.Method == http.MethodPost) {
+			(rt.ResourceType == "storage_box_subaccount" && rt.Method == http.MethodPost && rt.Action == "") {
 			if bodyObj == nil {
 				if rt.ResourceType == "server" {
 					bodyObj = make(map[string]any)
@@ -546,7 +546,17 @@ func evaluateWrite(
 		if pErr != nil {
 			return nil, pErr
 		}
-		if err := checkModifyOwnershipLabels(bodyObj, existingLabels, granted, agentLabelKeys); err != nil {
+		requireOwnership := true
+		if child, ok := storageBoxChild(matched); ok {
+			// The parent box carries the scope; the labels being replaced are
+			// the child's own (N4).
+			existingLabels, pErr = resolver.fetchStorageBoxChildLabels(ctx, child)
+			if pErr != nil {
+				return nil, pErr
+			}
+			requireOwnership = false
+		}
+		if err := checkLabelUpdate(bodyObj, existingLabels, granted, agentLabelKeys, requireOwnership); err != nil {
 			return nil, &policyError{
 				status:  http.StatusForbidden,
 				reason:  "label_immutable",
@@ -1405,4 +1415,47 @@ func badCrossResourceBody(err error) *policyError {
 		reason:  "invalid_body",
 		message: err.Error(),
 	}
+}
+
+// storageChildRef names a Storage Box snapshot or subaccount.
+type storageChildRef struct {
+	collection string // e.g. /storage_boxes/42/snapshots
+	id         string
+	wrapperKey string
+}
+
+func storageBoxChild(matched *MatchedRoute) (storageChildRef, bool) {
+	box := matched.Params["id"]
+	switch matched.Route.ResourceType {
+	case "storage_box_snapshot":
+		if id := matched.Params["snapshot_id"]; box != "" && id != "" {
+			return storageChildRef{"/storage_boxes/" + box + "/snapshots", id, "snapshot"}, true
+		}
+	case "storage_box_subaccount":
+		if id := matched.Params["subaccount_id"]; box != "" && id != "" {
+			return storageChildRef{"/storage_boxes/" + box + "/subaccounts", id, "subaccount"}, true
+		}
+	}
+	return storageChildRef{}, false
+}
+
+// fetchStorageBoxChildLabels reads a snapshot's or subaccount's own labels
+// through its parent box, which also proves the child belongs to that box.
+func (r *scopeResolver) fetchStorageBoxChildLabels(ctx context.Context, child storageChildRef) (map[string]string, *policyError) {
+	obj, err := r.getSingle(ctx, child.collection, child.id, child.wrapperKey)
+	if err != nil {
+		return nil, mapUpstreamFetchError(err, "resource_not_in_scope", "storage box "+child.wrapperKey+" not found under the given storage box")
+	}
+	if _, ok := obj["labels"]; !ok {
+		return nil, invalidUpstreamResource(child.wrapperKey, "labels")
+	}
+	labels, err := extractLabelsMap(obj["labels"])
+	if err != nil {
+		return nil, &policyError{
+			status:  http.StatusBadGateway,
+			reason:  "preflight_invalid_labels",
+			message: "upstream " + child.wrapperKey + " returned invalid labels",
+		}
+	}
+	return labels, nil
 }

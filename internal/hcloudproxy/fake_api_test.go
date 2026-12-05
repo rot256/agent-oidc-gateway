@@ -361,6 +361,23 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Storage Box snapshot or subaccount GET, stored under the collection
+	// "/storage_boxes/<box>/snapshots" or ".../subaccounts".
+	if rt.Method == http.MethodGet && (rt.Template == "/storage_boxes/{id}/snapshots/{snapshot_id}" || rt.Template == "/storage_boxes/{id}/subaccounts/{subaccount_id}") {
+		kind, param, wrapper := "/snapshots", "snapshot_id", "snapshot"
+		if strings.Contains(rt.Template, "subaccounts") {
+			kind, param, wrapper = "/subaccounts", "subaccount_id", "subaccount"
+		}
+		childID, _ := strconv.ParseInt(matched.Params[param], 10, 64)
+		if res := f.resources[proj]["/storage_boxes/"+matched.Params["id"]+kind][childID]; res != nil {
+			_ = json.NewEncoder(w).Encode(map[string]any{wrapper: res.toMap()})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"resource not found"}}`))
+		return
+	}
+
 	// Single resource GET (supports numeric ID or zone name for /zones/{id_or_name}).
 	if rt.Method == http.MethodGet && len(rt.IDParams) == 1 && strings.Count(rt.Template, "/") == 2 && !strings.Contains(rt.Template, "/actions") {
 		var res *fakeResource

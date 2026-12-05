@@ -79,11 +79,12 @@ func lp(perm, k, v string) grants.Pair {
 func scopedPairs() []grants.Pair {
 	return []grants.Pair{
 		lp(grants.PermHCloudWrite, "env", "dev"), lp(grants.PermHCloudDangerous, "env", "dev"),
+		lp(grants.PermHetznerStorageWrite, "env", "dev"), lp(grants.PermHetznerStorageDangerous, "env", "dev"),
 	}
 }
 
 func sweepRoutes() [][]Route {
-	return [][]Route{CloudRoutes}
+	return [][]Route{CloudRoutes, HetznerRoutes}
 }
 
 func pathFor(tmpl, primary string) string {
@@ -373,7 +374,7 @@ func TestSweepDangerousIntersection(t *testing.T) {
 }
 
 func sweepBodySchemas() []map[routeSchemaKey]*ObjectSchema {
-	return []map[routeSchemaKey]*ObjectSchema{cloudBodySchemas}
+	return []map[routeSchemaKey]*ObjectSchema{cloudBodySchemas, hetznerBodySchemas}
 }
 
 // Every FieldRef leaf must have a RefKind (or a nested schema); otherwise it

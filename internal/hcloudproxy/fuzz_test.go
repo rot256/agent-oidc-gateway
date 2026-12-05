@@ -82,6 +82,8 @@ func FuzzPolicyProxy(f *testing.F) {
 	f.Add(uint8(4), "POST", "/hetzner/staging/v1/storage_boxes/300/actions/reset_password", `{"password":"ExamplePassword123!"}`)
 	f.Add(uint8(4), "POST", "/hetzner/staging/v1/inference_tokens", `{"name":"tok"}`)
 	f.Add(uint8(4), "GET", "/hcloud/staging/v1/servers", "")
+	f.Add(uint8(4), "PUT", "/hetzner/staging/v1/storage_boxes/300/snapshots/7", `{"labels":{"env":"dev"}}`)
+	f.Add(uint8(4), "PUT", "/hetzner/staging/v1/storage_boxes/300/snapshots/7", `{"labels":{"env":"dev","retention":"legal-hold"}}`)
 
 	api := startFakeHetznerAPI(f, map[string]string{
 		"staging": testStagingToken,
@@ -112,6 +114,7 @@ func FuzzPolicyProxy(f *testing.F) {
 	api.seed("staging", "/zones", 201, "other.example.net", map[string]string{"env": "prod"}, nil)
 	api.seed("staging", "/storage_boxes", 300, "dev-box", map[string]string{"env": "dev"}, nil)
 	api.seed("staging", "/storage_boxes", 302, "prod-box", map[string]string{"env": "prod"}, nil)
+	api.seed("staging", "/storage_boxes/300/snapshots", 7, "snap", map[string]string{"env": "dev", "retention": "legal-hold"}, nil)
 	api.seed("prod", "/servers", 500, "prod-only", map[string]string{"env": "prod"}, nil)
 
 	cfg := &config.Config{
@@ -292,6 +295,9 @@ func FuzzPolicyProxy(f *testing.F) {
 					}
 					if r.ResourceID == "302" {
 						t.Fatalf("labeled storage write grant mutated out-of-scope box %s via %s %s", r.ResourceID, r.Method, r.Path)
+					}
+					if r.Route == "/storage_boxes/{id}/snapshots/{snapshot_id}" && strings.Contains(r.Body, `"labels"`) && !strings.Contains(r.Body, `"retention":"legal-hold"`) {
+						t.Fatalf("labeled storage write grant dropped a snapshot's own label via %s %s: %s", r.Method, r.Path, r.Body)
 					}
 				}
 				if strings.Contains(r.Body, `"type":"server"`) && strings.Contains(r.Body, `"ip":{`) {

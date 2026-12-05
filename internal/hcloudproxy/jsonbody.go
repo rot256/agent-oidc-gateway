@@ -239,6 +239,14 @@ func applyCreateOwnershipLabel(body map[string]any, granted []LabelRequirement, 
 //   - does not add, modify, or remove any label key outside agent_label_keys
 //     (pre-existing labels from other principals or operators remain immutable).
 func checkModifyOwnershipLabels(body map[string]any, existingLabels map[string]string, granted []LabelRequirement, agentLabelKeys []string) error {
+	return checkLabelUpdate(body, existingLabels, granted, agentLabelKeys, true)
+}
+
+// checkLabelUpdate applies the PUT label rules. With requireOwnership false
+// (resources scoped through a parent, such as Storage Box snapshots and
+// subaccounts) the target need not carry an ownership label itself; every
+// other rule still applies to its own existing labels.
+func checkLabelUpdate(body map[string]any, existingLabels map[string]string, granted []LabelRequirement, agentLabelKeys []string, requireOwnership bool) error {
 	rawLabels, exists := body["labels"]
 	if !exists {
 		return nil
@@ -263,7 +271,7 @@ func checkModifyOwnershipLabels(body map[string]any, existingLabels map[string]s
 			}
 		}
 	}
-	if !matchedAny {
+	if !matchedAny && requireOwnership {
 		return errors.New("target resource lacks granted ownership label")
 	}
 
