@@ -68,6 +68,7 @@ var integrationScenarios = []func(*testing.T, *integration) integrationScenario{
 	configureIntegrationGitHub,
 	configureIntegrationAWS,
 	configureIntegrationCloudflare,
+	configureIntegrationHetzner,
 }
 
 func TestIntegration(t *testing.T) {
@@ -143,7 +144,7 @@ func TestIntegration(t *testing.T) {
 	}
 	recipients := []string{testSymRecipient, recovery.Recipient().String()}
 	encrypted := encryptSOPSFields(t, plain, recipients, map[string]string{testSymRecipient: passphrase},
-		"^(clients|ssh|github|signing|boxes|secrets|aws|cloudflare)$")
+		"^(clients|ssh|github|signing|boxes|secrets|aws|cloudflare|hetzner)$")
 	cfgPath := filepath.Join(workDir, "gateway.sops.yaml")
 	writeIntegrationFile(t, cfgPath, encrypted)
 	args := []string{"-config", cfgPath, "-allowed-recipients", strings.Join(recipients, ","),

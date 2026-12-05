@@ -248,6 +248,7 @@ func (g *runningGateway) shutdown(ctx context.Context) {
 
 // Integration builds can inject upstream fixtures before startup.
 var managerOptions []credservice.ManagerOption
+var hcloudOptions []hcloudproxy.Option
 
 func main() {
 	// with AGEDEBUG=plugin, age's plugin client (used by sops for plugin
@@ -308,6 +309,7 @@ func main() {
 		unlockPrincipalsOverride: splitCSV(*unlockFlag),
 		dataDir:                  *dataDirFlag,
 		managerOpts:              managerOptions,
+		hcloudProxyOpts:          hcloudOptions,
 		log:                      log,
 	})
 	if err != nil {
