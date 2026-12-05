@@ -457,6 +457,30 @@ func (m *Manager) AuthorizeSession(ctx context.Context, sessionID string, pair g
 	return c.AuthorizeSession(ctx, sessionID, pair)
 }
 
+// AuthorizeGitPush admits an SSH receive-pack operation when no branches
+// are supplied. Otherwise it requires a live grant for each named branch.
+// The returned grant describes the first authorization, with the verified
+// repository ID shared by all branches.
+func (m *Manager) AuthorizeGitPush(ctx context.Context, sessionID, owner, repo string, branches ...string) (*AuthorizationResult, error) {
+	c, err := m.getCore()
+	if err != nil {
+		return nil, err
+	}
+	pair := grants.Pair{Permission: "github:write", Target: grants.Target{
+		Kind: grants.TargetRepo, Owner: owner, Repo: repo,
+	}}
+	if len(branches) == 0 {
+		return c.authorizeSession(ctx, sessionID, []grants.Pair{pair}, true)
+	}
+	pairs := make([]grants.Pair, len(branches))
+	for i, branch := range branches {
+		pairs[i] = pair
+		pairs[i].Target.Kind = grants.TargetRepoBranch
+		pairs[i].Target.Branch = branch
+	}
+	return c.authorizeSession(ctx, sessionID, pairs, false)
+}
+
 func (m *Manager) BoxCredentials(box, account string) (*sshpolicy.BoxCredentials, error) {
 	c, err := m.getCore()
 	if err != nil {

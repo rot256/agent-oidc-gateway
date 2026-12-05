@@ -160,7 +160,7 @@ Permissions represent fixed gateway capabilities. Concrete targets live in the g
 - `owner/name@branch`
 - `owner/name#123`
 
-Use repository-wide targets for Git transport and GitHub read tools. Target formats for typed write tools depend on the operation, such as a PR number or base branch for `github:merge`. Targets reject invalid UTF-8, whitespace, and Unicode control or format characters (including bidirectional overrides and zero-width characters) so approval rows cannot be spoofed.
+Use repository-wide targets for Git fetch and GitHub read tools. Git push accepts repository-wide or exact branch targets for `github:write`. Target formats for typed write tools depend on the operation, such as a PR number or base branch for `github:merge`. Targets reject invalid UTF-8, whitespace, and Unicode control or format characters (including bidirectional overrides and zero-width characters) so approval rows cannot be spoofed.
 
 | Permission | Allows |
 |---|---|

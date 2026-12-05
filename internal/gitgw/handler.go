@@ -30,6 +30,7 @@ const (
 
 // Authorizer is the narrow subset of credservice.Service needed by gitgw.
 type Authorizer interface {
+	AuthorizeGitPush(ctx context.Context, sessionID, owner, repo string, branches ...string) (*credservice.AuthorizationResult, error)
 	SessionLive(sessionID string) (done <-chan struct{}, ok bool)
 	AuthorizeSession(ctx context.Context, sessionID string, pair grants.Pair) (*credservice.AuthorizationResult, error)
 }
@@ -363,7 +364,7 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 		return
 	}
 
-	authRes, err := h.auth.AuthorizeSession(opCtx, req.SessionID, pair)
+	authRes, err := h.authorizeExec(opCtx, req.SessionID, pair)
 	if err != nil || authRes.RepoID <= 0 {
 		reason := "access_denied"
 		message := "gateway: access denied: missing " + pair.String()
@@ -404,6 +405,14 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 	}
 }
 
+func (h *Handler) authorizeExec(ctx context.Context, sessionID string, pair grants.Pair) (*credservice.AuthorizationResult, error) {
+	if pair.Permission == "github:write" {
+		return h.auth.AuthorizeGitPush(ctx, sessionID, pair.Target.Owner, pair.Target.Repo)
+	}
+	// Upload-pack serves the whole mirror, so fetch requires repo-wide read.
+	return h.auth.AuthorizeSession(ctx, sessionID, pair)
+}
+
 func (h *Handler) watchAuthorization(
 	ctx context.Context,
 	done <-chan struct{},
@@ -441,7 +450,7 @@ func (h *Handler) watchAuthorization(
 			return
 		case <-expTimer.C:
 			checkCtx, cancelCheck := context.WithTimeout(ctx, h.dialTimeout)
-			next, err := h.auth.AuthorizeSession(checkCtx, sessionID, pair)
+			next, err := h.authorizeExec(checkCtx, sessionID, pair)
 			cancelCheck()
 			if err != nil || next.RepoID != initial.RepoID {
 				cancelOp()
@@ -460,7 +469,7 @@ func (h *Handler) watchAuthorization(
 		case <-ticker.C:
 			expTimer.Stop()
 			checkCtx, cancelCheck := context.WithTimeout(ctx, h.dialTimeout)
-			next, err := h.auth.AuthorizeSession(checkCtx, sessionID, pair)
+			next, err := h.authorizeExec(checkCtx, sessionID, pair)
 			cancelCheck()
 			if err != nil || next.RepoID != initial.RepoID {
 				cancelOp()
@@ -479,7 +488,7 @@ func (h *Handler) verifyRepoIdentity(ctx context.Context, req sshgw.GitExecReque
 	pair := grants.Pair{Permission: perm, Target: grants.Target{
 		Kind: grants.TargetRepo, Owner: parsed.Owner, Repo: parsed.Repo,
 	}}
-	current, err := h.auth.AuthorizeSession(ctx, req.SessionID, pair)
+	current, err := h.authorizeExec(ctx, req.SessionID, pair)
 	if err == nil && current.RepoID == auth.RepoID {
 		return true
 	}

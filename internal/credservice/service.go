@@ -1972,25 +1972,28 @@ func (c *memoryCore) ReleaseAccess(_ context.Context, client, sessionKey string)
 }
 
 func (c *memoryCore) Authorize(ctx context.Context, client, sessionKey string, pair grants.Pair) (*AuthorizationResult, error) {
-	return c.authorizeWithRepo(ctx, pair, func(now time.Time) (*sessionState, error) {
+	return c.authorizeWithRepo(ctx, []grants.Pair{pair}, func(now time.Time) (*sessionState, error) {
 		return c.lookupSessionLocked(sessionKey, client, now)
-	})
+	}, false)
 }
 
 func (c *memoryCore) AuthorizeSession(ctx context.Context, sessionID string, pair grants.Pair) (*AuthorizationResult, error) {
-	return c.authorizeWithRepo(ctx, pair, func(now time.Time) (*sessionState, error) {
+	return c.authorizeSession(ctx, sessionID, []grants.Pair{pair}, false)
+}
+
+func (c *memoryCore) authorizeSession(ctx context.Context, sessionID string, pairs []grants.Pair, allowBranch bool) (*AuthorizationResult, error) {
+	return c.authorizeWithRepo(ctx, pairs, func(now time.Time) (*sessionState, error) {
 		s, ok := c.sessionsByID[sessionID]
 		if !ok || !c.pruneSessionLocked(s, now) {
 			return nil, ErrInvalidSession
 		}
 		return s, nil
-	})
+	}, allowBranch)
 }
 
-func (c *memoryCore) authorizeSessionLocked(s *sessionState, pair grants.Pair, now time.Time, repoID int64) (*AuthorizationResult, error) {
+func (c *memoryCore) authorizeSessionLocked(s *sessionState, pair grants.Pair, now time.Time, repoID int64, matched *grantState) (*AuthorizationResult, error) {
 	s.lastUsedAt = now
 
-	matched := c.findLiveGrantForPairLocked(s, pair, now, repoID)
 	if matched == nil {
 		for _, pr := range s.pending {
 			c.expirePendingIfDueLocked(pr, now)

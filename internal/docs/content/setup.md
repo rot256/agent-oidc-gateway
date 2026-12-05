@@ -207,6 +207,6 @@ trap - EXIT INT TERM
 
 ## Git Transport
 
-When Git-over-SSH is configured, use the same session certificate and SSH config with `GIT_SSH_COMMAND='ssh -F .gw/ssh_config'` and a remote like `git@gateway.internal:acme/widgets.git`. Request repo-wide `github:read` for fetch and `github:write` for push. Use the exact GitHub repository spelling.
+When Git-over-SSH is configured, use the same session certificate and SSH config with `GIT_SSH_COMMAND='ssh -F .gw/ssh_config'` and a remote like `git@gateway.internal:acme/widgets.git`. Request repo-wide `github:read` for fetch because it serves the entire mirror. For push, request `github:write` for the repo or for each exact branch you plan to update. Use the exact GitHub repository spelling.
 
 Pushes may update only your session's branch prefix. Create branches from the verified upstream default branch, and respect the repository's protected paths on every introduced commit. An operator can also block changes to `.github` and opt in to non-fast-forward pushes within your prefix. Deleting refs is refused.

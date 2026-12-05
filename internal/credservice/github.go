@@ -124,15 +124,44 @@ func (c *memoryCore) approveRepoBindings(ctx context.Context, bindings map[strin
 	return resolved, nil
 }
 
-// The name index is just a prefilter. Do not query GitHub on behalf of
-// an unauthorized tool call, or hold the core lock during the query.
-func (c *memoryCore) authorizeWithRepo(ctx context.Context, pair grants.Pair, session func(time.Time) (*sessionState, error)) (*AuthorizationResult, error) {
-	slug := repoSlug(pair)
-	checkRepo := githubpolicy.IsPermission(pair.Permission)
-	if checkRepo {
-		pair.Target.Owner = strings.ToLower(pair.Target.Owner)
-		pair.Target.Repo = strings.ToLower(pair.Target.Repo)
+// findGitPushGrantLocked is only for SSH receive-pack admission, before
+// the refs are known. The hook must authorize the actual branch updates.
+func (c *memoryCore) findGitPushGrantLocked(s *sessionState, pair grants.Pair, now time.Time, repoID int64) *grantState {
+	if g := c.findLiveGrantForPairLocked(s, pair, now, repoID); g != nil {
+		return g
 	}
+	for _, id := range s.grantOrder {
+		g := s.grants[id]
+		if g == nil || !c.isGrantLiveLocked(g, now) || !matchesRepoBinding(g, pair, repoID) {
+			continue
+		}
+		for _, held := range g.pairs {
+			if held.Permission == pair.Permission && held.Target.Kind == grants.TargetRepoBranch &&
+				held.Target.Owner == pair.Target.Owner && held.Target.Repo == pair.Target.Repo {
+				return g
+			}
+		}
+	}
+	return nil
+}
+
+// The name index is just a prefilter. Do not query GitHub on behalf of
+// an unauthorized call, or hold the core lock during the query. Multiple
+// pairs are used only for one Git push and all name the same repository.
+func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair, session func(time.Time) (*sessionState, error), allowBranch bool) (*AuthorizationResult, error) {
+	slug := repoSlug(pairs[0])
+	checkRepo := githubpolicy.IsPermission(pairs[0].Permission)
+	if checkRepo {
+		for i := range pairs {
+			pairs[i].Target.Owner = strings.ToLower(pairs[i].Target.Owner)
+			pairs[i].Target.Repo = strings.ToLower(pairs[i].Target.Repo)
+		}
+	}
+	findGrant := c.findLiveGrantForPairLocked
+	if allowBranch {
+		findGrant = c.findGitPushGrantLocked
+	}
+
 	c.mu.Lock()
 	now := c.now().UTC()
 	s, err := session(now)
@@ -140,14 +169,13 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pair grants.Pair, se
 		c.mu.Unlock()
 		return nil, err
 	}
-	if !checkRepo || c.findLiveGrantForPairLocked(s, pair, now, 0) == nil {
-		var id int64
-		if checkRepo {
-			id = -1
+	for _, pair := range pairs {
+		candidate := findGrant(s, pair, now, 0)
+		if !checkRepo || candidate == nil {
+			res, err := c.authorizeSessionLocked(s, pair, now, 0, candidate)
+			c.mu.Unlock()
+			return res, err
 		}
-		res, err := c.authorizeSessionLocked(s, pair, now, id)
-		c.mu.Unlock()
-		return res, err
 	}
 	c.mu.Unlock()
 
@@ -162,9 +190,20 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pair grants.Pair, se
 	if err != nil {
 		return nil, err
 	}
-	if c.findLiveGrantForPairLocked(s, pair, now, id) == nil && c.findLiveGrantForPairLocked(s, pair, now, 0) != nil {
-		c.log.Warn("github_repo_identity_mismatch", "session", s.id, "repo", slug, "repo_id", id)
-		return nil, fmt.Errorf("%w: %s no longer matches the grant", ErrRepositoryIdentity, slug)
+	var first *AuthorizationResult
+	for _, pair := range pairs {
+		matched := findGrant(s, pair, now, id)
+		if matched == nil && findGrant(s, pair, now, 0) != nil {
+			c.log.Warn("github_repo_identity_mismatch", "session", s.id, "repo", slug, "repo_id", id)
+			return nil, fmt.Errorf("%w: %s no longer matches the grant", ErrRepositoryIdentity, slug)
+		}
+		res, err := c.authorizeSessionLocked(s, pair, now, id, matched)
+		if err != nil {
+			return nil, err
+		}
+		if first == nil {
+			first = res
+		}
 	}
-	return c.authorizeSessionLocked(s, pair, now, id)
+	return first, nil
 }

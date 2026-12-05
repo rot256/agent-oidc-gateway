@@ -14,7 +14,6 @@ import (
 	"sync"
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
 func (h *Handler) repoLock(repoID int64) *sync.Mutex {
@@ -433,15 +432,11 @@ func (h *Handler) validateAndPushUpstreamLocked(
 			Message: "gateway: session ended",
 		}
 	}
-	writePair := grants.Pair{
-		Permission: "github:write",
-		Target: grants.Target{
-			Kind:  grants.TargetRepo,
-			Owner: owner,
-			Repo:  repo,
-		},
+	branches := make([]string, len(updates))
+	for i, u := range updates {
+		branches[i] = strings.TrimPrefix(u.Ref, "refs/heads/")
 	}
-	auth, err := h.auth.AuthorizeSession(ctx, sessionID, writePair)
+	auth, err := h.auth.AuthorizeGitPush(ctx, sessionID, owner, repo, branches...)
 	if errors.Is(err, credservice.ErrRepositoryIdentity) || (err == nil && auth.RepoID != repoID) {
 		return updates, "denied", "repo_identity_unverified", hookResponse{
 			Message: "gateway: GitHub repository identity does not match the grant",
@@ -449,8 +444,7 @@ func (h *Handler) validateAndPushUpstreamLocked(
 	}
 	if err != nil {
 		return updates, "denied", "access_denied", hookResponse{
-			Allow:   false,
-			Message: "gateway: access denied: missing " + writePair.String(),
+			Message: "gateway: " + err.Error(),
 		}
 	}
 

@@ -79,13 +79,12 @@ unlock:
 credential_groups:
   aws-read:
     - "aws:assume example-role"
-  # Blanket read access across all repositories.
+  # Blanket repo-wide read access. SSH fetch serves the whole mirror.
   github-read-all:
     - "github:read *"
-  # PRs, comments, issues, CI reruns, and commit signing in acme/*.
-  # For SSH pushes, replace the branch-scoped github:write rule below with a
-  # repository rule such as "github:write acme/widgets". The gateway still
-  # restricts pushes to the session's own agent/<session>/ branch prefix.
+  # SSH pushes can use branch-scoped writes. Request the exact branch target,
+  # such as "github:write acme/widgets@agent/<session>/work". Every pushed
+  # branch still has to be within the session's own agent/<session>/ prefix.
   github-agent:
     - "github:write acme/*@agent/*"
     - "github:pr acme/*"

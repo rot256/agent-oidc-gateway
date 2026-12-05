@@ -88,6 +88,12 @@ func (a *concAuth) SessionLive(id string) (<-chan struct{}, bool) {
 	return s.done, true
 }
 
+func (a *concAuth) AuthorizeGitPush(ctx context.Context, id, owner, repo string, _ ...string) (*credservice.AuthorizationResult, error) {
+	return a.AuthorizeSession(ctx, id, grants.Pair{Permission: "github:write", Target: grants.Target{
+		Kind: grants.TargetRepo, Owner: owner, Repo: repo,
+	}})
+}
+
 func (a *concAuth) AuthorizeSession(_ context.Context, id string, pair grants.Pair) (*credservice.AuthorizationResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -630,6 +636,14 @@ func newConcEnv(t testing.TB, sessions ...string) *concEnv {
 
 func newConcEnvWithPushPolicy(t testing.TB, policy githubpolicy.PushPolicy, sessions ...string) *concEnv {
 	t.Helper()
+	auth := newConcAuth(sessions...)
+	e := newConcEnvWithAuthorizer(t, policy, auth)
+	e.auth = auth
+	return e
+}
+
+func newConcEnvWithAuthorizer(t testing.TB, policy githubpolicy.PushPolicy, auth Authorizer) *concEnv {
+	t.Helper()
 	testBin, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -673,7 +687,6 @@ GORACE=atexit_sleep_ms=0 exec '%[2]s' "$@"
 	// Seeding must not count as a gateway push.
 	_ = os.Remove(filepath.Join(upRepo, "push.log"))
 
-	auth := newConcAuth(sessions...)
 	h, err := New(Config{
 		DataDir:      t.TempDir(),
 		SSHKeyPEM:    up.ownerPEM,
@@ -689,7 +702,7 @@ GORACE=atexit_sleep_ms=0 exec '%[2]s' "$@"
 		t.Fatal(err)
 	}
 	e := &concEnv{
-		t: t, up: up, auth: auth, h: h, upRepo: upRepo, local: local,
+		t: t, up: up, h: h, upRepo: upRepo, local: local,
 		mainOID: mainOID, testBin: testBin, helperDir: helperDir,
 	}
 	e.bridge = startBridge(t, h)
@@ -1207,6 +1220,12 @@ type timingAuth struct {
 }
 
 func (a *timingAuth) SessionLive(string) (<-chan struct{}, bool) { return nil, true }
+
+func (a *timingAuth) AuthorizeGitPush(ctx context.Context, id, owner, repo string, _ ...string) (*credservice.AuthorizationResult, error) {
+	return a.AuthorizeSession(ctx, id, grants.Pair{Permission: "github:write", Target: grants.Target{
+		Kind: grants.TargetRepo, Owner: owner, Repo: repo,
+	}})
+}
 
 func (a *timingAuth) AuthorizeSession(context.Context, string, grants.Pair) (*credservice.AuthorizationResult, error) {
 	a.mu.Lock()

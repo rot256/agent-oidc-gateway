@@ -99,7 +99,7 @@ Put the `sha256:...` digest in `clients.<name>.token_hash` and make the `gwc_...
 
 ## 3. Encrypt the config with SOPS
 
-Fill in the copied examples with your deployment settings. Remove integrations you do not use and their corresponding `credential_groups` rules and `access` entries. Remove any unused example client entries. For Git-over-SSH pushes, authorize repo-wide `github:write` requests for the intended repositories. See the comment above `github-agent` in the example.
+Fill in the copied examples with your deployment settings. Remove integrations you do not use and their corresponding `credential_groups` rules and `access` entries. Remove any unused example client entries. For Git-over-SSH, authorize repo-wide `github:read` requests for fetch. For push, authorize repo-wide `github:write` requests or use a branch-scoped rule like the one in `github-agent` in the example.
 
 Keep the standalone `# gateway-bootstrap` comment immediately above each of the five top-level bootstrap sections (`instance`, `listen`, `status_page`, `idp`, and `unlock`). The example SOPS rule uses `unencrypted_comment_regex`. It leaves the section following each marker in plaintext and encrypts all other settings. Use the marker only above those five sections.
 
