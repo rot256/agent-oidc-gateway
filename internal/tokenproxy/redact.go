@@ -19,12 +19,20 @@ type secretRedactor struct {
 	maxNeedleLen int
 }
 
-func newSecretRedactor(secret string) *secretRedactor {
-	if secret == "" {
-		return &secretRedactor{}
-	}
-	seen := make(map[string]struct{}, 12)
+// newSecretRedactor matches every non-empty secret given, for example the
+// value from a request's first authorization and the one actually injected.
+func newSecretRedactor(secrets ...string) *secretRedactor {
+	seen := make(map[string]struct{}, 12*len(secrets))
 	var needles [][]byte
+	for _, secret := range secrets {
+		if secret != "" {
+			needles = appendSecretNeedles(needles, seen, secret)
+		}
+	}
+	return finishRedactor(needles)
+}
+
+func appendSecretNeedles(needles [][]byte, seen map[string]struct{}, secret string) [][]byte {
 	add := func(s string, minLen int) {
 		if len(s) < minLen {
 			return
@@ -75,7 +83,13 @@ func newSecretRedactor(secret string) *secretRedactor {
 			}
 		}
 	}
+	return needles
+}
 
+func finishRedactor(needles [][]byte) *secretRedactor {
+	if len(needles) == 0 {
+		return &secretRedactor{}
+	}
 	// Sort longest-first (with deterministic tie-break) so fuller matches such as
 	// padded base64 replace the entire token instead of leaving trailing characters.
 	slices.SortFunc(needles, func(a, b []byte) int {

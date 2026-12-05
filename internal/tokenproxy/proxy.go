@@ -242,7 +242,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Verify the token is in the exact declared inject header and appears
 	// nowhere else in headers, path, or query string.
-	injectedHeaderKey, injectedHeaderVal, reason := substituteAndCheckNoLeak(r, parsedQuery, rawToken, authRes)
+	injectedHeaderKey, _, reason := substituteAndCheckNoLeak(r, parsedQuery, rawToken, authRes)
 	if reason != "" {
 		h.logWarn("token_proxy_denied",
 			"reason", reason,
@@ -474,7 +474,26 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "upgrade not permitted", http.StatusForbidden)
 		return
 	}
+	// Everything sent upstream and scrubbed from the response comes from this
+	// final snapshot. The first snapshot's secret is scrubbed too: a credential
+	// that is minted per grant (Cloudflare) can be replaced in between.
+	firstSecret := authRes.SecretValue
 	authRes = recheckRes
+	injectedHeaderKey, injectedHeaderVal, reason := substituteAndCheckNoLeak(r, parsedQuery, rawToken, authRes)
+	if reason != "" {
+		h.logWarn("token_proxy_denied",
+			"reason", reason,
+			"session", authRes.SessionID,
+			"grant", authRes.GrantID,
+			"secret_name", authRes.SecretName,
+			"destination", destOrigin,
+			"method", r.Method,
+			"path", upstreamPath,
+			"status", http.StatusForbidden,
+		)
+		http.Error(w, "token placement rejected", http.StatusForbidden)
+		return
+	}
 
 	outURL := &url.URL{
 		Scheme:   "https",
@@ -613,7 +632,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	redactor := newSecretRedactor(authRes.SecretValue)
+	redactor := newSecretRedactor(authRes.SecretValue, firstSecret)
+	if authRes.OnUpstreamStatus != nil {
+		authRes.OnUpstreamStatus(resp.StatusCode)
+	}
 
 	if resp.StatusCode == http.StatusSwitchingProtocols {
 		if !isUpgrade {

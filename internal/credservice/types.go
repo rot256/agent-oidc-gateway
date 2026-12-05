@@ -220,6 +220,9 @@ type TokenAuthResult struct {
 	ExpiresAt   time.Time
 	Ctx         context.Context
 	Done        <-chan struct{}
+	// OnUpstreamStatus, when set, is called with the upstream response status
+	// (used to notice a minted credential the provider no longer accepts).
+	OnUpstreamStatus func(status int)
 }
 
 // RequestAccessResult holds the result returned to request_access (§5.2 step 2).
