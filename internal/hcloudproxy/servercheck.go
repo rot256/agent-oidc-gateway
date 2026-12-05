@@ -15,8 +15,8 @@ import (
 // response that does not list them fails the request.
 //
 // Firewalls and load balancers outside the scope are accepted only when they
-// reach this server through a label selector, because deleting the server
-// leaves their definition unchanged.
+// reach this server through a label selector that matches it, because
+// deleting the server leaves their definition unchanged.
 func checkServerDeleteDeps(
 	ctx context.Context,
 	fetched map[string]any,
@@ -107,13 +107,17 @@ func checkServerDeleteDeps(
 			return serverDeleteDenied(pErr, dep.resType)
 		}
 	}
+	serverLabels, err := extractLabelsMap(fetched["labels"])
+	if err != nil {
+		return invalidUpstreamResource(what, "labels")
+	}
 	for _, id := range firewalls {
-		if pErr := checkForeignServerHolder(ctx, "firewall", "applied_to", id, serverID, granted, resolver); pErr != nil {
+		if pErr := checkForeignServerHolder(ctx, "firewall", "applied_to", id, serverID, serverLabels, granted, resolver); pErr != nil {
 			return pErr
 		}
 	}
 	for _, id := range loadBalancers {
-		if pErr := checkForeignServerHolder(ctx, "load_balancer", "targets", id, serverID, granted, resolver); pErr != nil {
+		if pErr := checkForeignServerHolder(ctx, "load_balancer", "targets", id, serverID, serverLabels, granted, resolver); pErr != nil {
 			return pErr
 		}
 	}
@@ -132,12 +136,15 @@ func serverDeleteDenied(pErr *policyError, resType string) *policyError {
 }
 
 // checkForeignServerHolder allows a firewall or load balancer that lists the
-// server when it is in scope, or when it is outside the scope but names the
-// server only through label selectors.
+// server when it is in scope, or when it is outside the scope and reaches the
+// server only through a label selector that matches the server's labels. Any
+// other evidence (a direct entry, no matching selector, an entry without a
+// known type) refuses the delete.
 func checkForeignServerHolder(
 	ctx context.Context,
 	resType, listKey string,
 	holderID, serverID int64,
+	serverLabels map[string]string,
 	granted []LabelRequirement,
 	resolver *scopeResolver,
 ) *policyError {
@@ -161,33 +168,145 @@ func checkForeignServerHolder(
 	if pErr != nil {
 		return pErr
 	}
+	selected := false
 	for _, item := range entries {
 		m, ok := item.(map[string]any)
 		if !ok {
 			return invalidUpstreamResource(resType, listKey)
 		}
-		typ, _, err := extractOptionalString(m, "type")
-		if err != nil {
+		typ, hasType, err := extractOptionalString(m, "type")
+		if err != nil || !hasType {
 			return invalidUpstreamResource(resType, listKey+".type")
 		}
-		if typ != "server" {
-			continue
+		switch typ {
+		case "server":
+			srv, ok := m["server"].(map[string]any)
+			if !ok {
+				return invalidUpstreamResource(resType, listKey+".server")
+			}
+			id, ok, err := extractOptionalPositiveInt(srv, "id")
+			if err != nil || !ok {
+				return invalidUpstreamResource(resType, listKey+".server.id")
+			}
+			if id == serverID {
+				return &policyError{
+					status:  http.StatusForbidden,
+					reason:  "cross_resource_denied",
+					message: fmt.Sprintf("server is a direct member of %s %d outside grant scope; deleting it would change that resource", resType, holderID),
+				}
+			}
+		case "label_selector":
+			sel, ok := m["label_selector"].(map[string]any)
+			if !ok {
+				return invalidUpstreamResource(resType, listKey+".label_selector")
+			}
+			selector, hasSel, err := extractOptionalString(sel, "selector")
+			if err != nil || !hasSel {
+				return invalidUpstreamResource(resType, listKey+".label_selector.selector")
+			}
+			match, err := selectorMatches(selector, serverLabels)
+			if err != nil {
+				return invalidUpstreamResource(resType, listKey+".label_selector.selector")
+			}
+			selected = selected || match
+		case "ip":
+			if resType != "load_balancer" {
+				return invalidUpstreamResource(resType, listKey+".type")
+			}
+		default:
+			return invalidUpstreamResource(resType, listKey+".type")
 		}
-		srv, ok := m["server"].(map[string]any)
+	}
+	if !selected {
+		return &policyError{
+			status:  http.StatusForbidden,
+			reason:  "cross_resource_denied",
+			message: fmt.Sprintf("server lists %s %d outside grant scope, but none of its label selectors matches the server", resType, holderID),
+		}
+	}
+	return nil
+}
+
+// checkBackupDestruction requires hcloud:dangerous for deletes that destroy
+// backups: deleting a server deletes the backups bound to it, and deleting a
+// backup image removes a recovery copy, the same effect as disable_backup.
+// With a label-scoped dangerous grant the server (or the backup's source
+// server) must be in that scope.
+func checkBackupDestruction(
+	ctx context.Context,
+	caps grantCapabilities,
+	resolver *scopeResolver,
+	matched *MatchedRoute,
+) *policyError {
+	rt := matched.Route
+	denied := func(what string) *policyError {
+		return &policyError{
+			status:  http.StatusForbidden,
+			reason:  "dangerous_not_granted",
+			message: what + " destroys backups and requires hcloud:dangerous",
+		}
+	}
+	switch rt.ResourceType {
+	case "server":
+		srv, err := resolver.getSingle(ctx, "/servers", matched.PrimaryID, "server")
+		if err != nil {
+			return mapUpstreamFetchError(err, "resource_not_in_scope", "target resource not found or outside grant scope")
+		}
+		if pErr := requireUpstreamKey(srv, "backup_window", "server"); pErr != nil {
+			return pErr
+		}
+		window, enabled, err := extractOptionalString(srv, "backup_window")
+		if err != nil {
+			return invalidUpstreamResource("server", "backup_window")
+		}
+		enabled = enabled && window != ""
+		hasBackups, pErr := resolver.serverHasBoundBackups(ctx, matched.PrimaryID)
+		if pErr != nil {
+			return pErr
+		}
+		if !enabled && !hasBackups {
+			return nil
+		}
+		all, labels, ok := effectiveDangerousScope(caps)
 		if !ok {
-			return invalidUpstreamResource(resType, listKey+".server")
+			return denied("deleting a server with backups")
 		}
-		id, ok, err := extractOptionalPositiveInt(srv, "id")
-		if err != nil || !ok {
-			return invalidUpstreamResource(resType, listKey+".server.id")
+		if all {
+			return nil
 		}
-		if id == serverID {
+		srvLabels, err := extractLabelsMap(srv["labels"])
+		if err != nil {
 			return &policyError{
-				status:  http.StatusForbidden,
-				reason:  "cross_resource_denied",
-				message: fmt.Sprintf("server is a direct member of %s %d outside grant scope; deleting it would change that resource", resType, holderID),
+				status:  http.StatusBadGateway,
+				reason:  "preflight_invalid_labels",
+				message: "upstream resource returned invalid labels",
 			}
 		}
+		if !labelsMatchGranted(srvLabels, labels) {
+			return denied("deleting a server with backups outside the hcloud:dangerous scope")
+		}
+		return nil
+
+	case "image":
+		img, err := resolver.getSingle(ctx, "/images", matched.PrimaryID, "image")
+		if err != nil {
+			return mapUpstreamFetchError(err, "resource_not_in_scope", "target resource not found or outside grant scope")
+		}
+		imgType, _, err := extractOptionalString(img, "type")
+		if err != nil {
+			return invalidUpstreamResource("image", "type")
+		}
+		if imgType != "backup" {
+			return nil
+		}
+		all, labels, ok := effectiveDangerousScope(caps)
+		if !ok {
+			return denied("deleting a backup image")
+		}
+		if all {
+			return nil
+		}
+		return resolver.checkPrivateImageInScope(ctx, img, labels)
 	}
 	return nil
 }

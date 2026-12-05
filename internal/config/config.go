@@ -336,6 +336,9 @@ func (s SecretConfig) CAForDestination(canonicalOrigin string) string {
 // policy-aware /hcloud/<project>/v1/... and /hetzner/<project>/v1/... proxies.
 type HetznerConfig struct {
 	Projects map[string]HetznerProjectConfig `yaml:"projects,omitempty"`
+	// DispatchTimeout bounds how long a mutation waits for upstream response
+	// headers while it holds its project's lock (default 2m).
+	DispatchTimeout Duration `yaml:"dispatch_timeout,omitempty"`
 }
 
 // HetznerProjectConfig configures one Hetzner Console project token.

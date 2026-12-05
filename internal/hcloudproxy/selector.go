@@ -228,3 +228,44 @@ func parseSingleClause(raw string) (selectorClause, error) {
 	}
 	return selectorClause{key: raw, op: selOpExists}, nil
 }
+
+// selectorMatches reports whether a label set satisfies a selector (a
+// conjunction of clauses). Negative clauses match resources without the key,
+// as in Kubernetes-style selectors. An unparseable selector is an error.
+func selectorMatches(selector string, labels map[string]string) (bool, error) {
+	clauses, err := parseLabelSelector(selector)
+	if err != nil {
+		return false, err
+	}
+	for _, cl := range clauses {
+		v, has := labels[cl.key]
+		ok := false
+		switch cl.op {
+		case selOpEquals:
+			ok = has && len(cl.values) == 1 && v == cl.values[0]
+		case selOpNotEquals:
+			ok = !has || len(cl.values) != 1 || v != cl.values[0]
+		case selOpExists:
+			ok = has
+		case selOpNotExists:
+			ok = !has
+		case selOpIn:
+			ok = has && containsString(cl.values, v)
+		case selOpNotIn:
+			ok = !has || !containsString(cl.values, v)
+		}
+		if !ok {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func containsString(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}

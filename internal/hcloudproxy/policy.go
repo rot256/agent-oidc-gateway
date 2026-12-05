@@ -103,20 +103,28 @@ func effectiveDangerousScope(caps grantCapabilities) (all bool, labels []LabelRe
 // ownership label injected or references pinned to immutable IDs). The final
 // body is validated against the route allowlist again, so a policy rewrite
 // can never forward a field the route does not accept.
+//
+// sessionPairs are the Hetzner pairs of every live grant in the session; their
+// label scopes are protected by checkScopeLabelWrites.
 func evaluatePolicy(
 	ctx context.Context,
 	pairs []grants.Pair,
+	sessionPairs []grants.Pair,
 	project string,
 	agentLabelKeys []string,
 	matched *MatchedRoute,
 	rawBody []byte,
 	client upstreamClient,
 ) ([]byte, *policyError) {
-	out, pErr := decidePolicy(ctx, pairs, project, agentLabelKeys, matched, rawBody, client)
+	resolver := newScopeResolver(client)
+	out, pErr := decidePolicy(ctx, pairs, project, agentLabelKeys, matched, rawBody, resolver)
 	if pErr != nil || len(out) == 0 {
 		return out, pErr
 	}
 	if pErr := validateForwardBody(matched.Route, out); pErr != nil {
+		return nil, pErr
+	}
+	if pErr := checkScopeLabelWrites(ctx, pairs, sessionPairs, project, matched, out, resolver); pErr != nil {
 		return nil, pErr
 	}
 	return out, nil
@@ -149,7 +157,7 @@ func decidePolicy(
 	agentLabelKeys []string,
 	matched *MatchedRoute,
 	rawBody []byte,
-	client upstreamClient,
+	resolver *scopeResolver,
 ) ([]byte, *policyError) {
 	rt := matched.Route
 
@@ -179,8 +187,6 @@ func decidePolicy(
 			message: "request body is not allowed for this method",
 		}
 	}
-
-	resolver := newScopeResolver(client)
 
 	switch rt.Class {
 	case ClassRead:
@@ -387,7 +393,16 @@ func evaluateWrite(
 		}
 	}
 
-	// 5. Booting a server from a snapshot or backup reads disk contents and
+	// 5. Deleting a server deletes its backups, and deleting a backup image
+	//    destroys a recovery copy, so both need hcloud:dangerous like
+	//    disable_backup (third review round).
+	if rt.Class == ClassDelete {
+		if pErr := checkBackupDestruction(ctx, caps, resolver, matched); pErr != nil {
+			return nil, pErr
+		}
+	}
+
+	// 6. Booting a server from a snapshot or backup reads disk contents and
 	//    needs hcloud:dangerous on the image (N1).
 	if pErr := checkImageDiskAccess(ctx, caps, resolver, col); pErr != nil {
 		return nil, pErr
@@ -705,9 +720,20 @@ func checkActionScope(
 			if _, ok, err := extractOptionalPositiveInt(body, "network"); err != nil || !ok {
 				return badCrossResourceBody(errors.New("network id is required"))
 			}
+		case "remove_from_placement_group":
+			// Leaving a placement group changes that group, so it must be in
+			// scope too (R2).
+			pgID, has, pErr := optionalUpstreamRefID(fetched, "placement_group", "server")
+			if pErr != nil {
+				return pErr
+			}
+			if has {
+				if _, pErr := resolver.verifyIDsInScope(ctx, "placement_group", []int64{pgID}, granted); pErr != nil {
+					return pErr
+				}
+			}
 		case "change_dns_ptr", "change_type", "detach_iso", "disable_rescue",
-			"poweroff", "poweron", "reboot",
-			"remove_from_placement_group", "reset", "shutdown":
+			"poweroff", "poweron", "reboot", "reset", "shutdown":
 			// Primary server label already verified; no additional cross-resource targets.
 		}
 

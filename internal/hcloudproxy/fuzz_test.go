@@ -58,6 +58,12 @@ func FuzzPolicyProxy(f *testing.F) {
 	f.Add(uint8(3), "POST", "/hcloud/staging/v1/servers", `{"name":"c","image":84}`)
 	f.Add(uint8(3), "POST", "/hcloud/staging/v1/servers/12/actions/enable_backup", "")
 	f.Add(uint8(3), "POST", "/hcloud/staging/v1/servers", `{"name":"c","image":"other-img"}`)
+	// Third review round: backups destroyed by deletes, scope labels (R1).
+	f.Add(uint8(3), "DELETE", "/hcloud/staging/v1/servers/12", "")
+	f.Add(uint8(3), "DELETE", "/hcloud/staging/v1/images/84", "")
+	f.Add(uint8(4), "PUT", "/hcloud/staging/v1/servers/12", `{"labels":{"env":"dev"}}`)
+	f.Add(uint8(4), "POST", "/hcloud/staging/v1/servers", `{"name":"x","image":82,"labels":{"env":"dev"}}`)
+	f.Add(uint8(4), "POST", "/hcloud/staging/v1/servers/12/actions/enable_rescue", "")
 
 	api := startFakeHetznerAPI(f, map[string]string{
 		"staging": testStagingToken,
@@ -122,6 +128,13 @@ func FuzzPolicyProxy(f *testing.F) {
 	}
 	f.Cleanup(func() { _ = svc.Close() })
 
+	mintPairs := func(pairs ...credservice.PairInput) string {
+		res, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{Client: "fuzz-agent", Pairs: pairs})
+		if err != nil || len(res.Tokens) != 1 {
+			f.Fatalf("mint %+v failed: err=%v res=%+v", pairs, err, res)
+		}
+		return res.Tokens[0].Token
+	}
 	mint := func(perm, target string) string {
 		res, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
 			Client: "fuzz-agent",
@@ -138,6 +151,7 @@ func FuzzPolicyProxy(f *testing.F) {
 		mint("hcloud:write", "staging[env=dev]"),
 		mint("hcloud:dangerous", "staging[env=dev]"),
 		mint("hcloud:write", "staging"),
+		mintPairs(credservice.PairInput{Permission: "hcloud:write", Target: "staging"}, credservice.PairInput{Permission: "hcloud:dangerous", Target: "staging[env=dev]"}),
 	}
 
 	proxy := NewHandler(svc, log,
@@ -225,6 +239,18 @@ func FuzzPolicyProxy(f *testing.F) {
 				}
 				if strings.Contains(r.Body, `"type":"server"`) && strings.Contains(r.Body, `"ip":{`) {
 					t.Fatalf("mode %d forwarded a server target with an ip sibling via %s %s: %s", mode, r.Method, r.Path, r.Body)
+				}
+				if (mode == 1 || mode == 3) && r.Method == http.MethodDelete &&
+					(r.Path == "/v1/servers/10" || r.Path == "/v1/servers/12" || r.Path == "/v1/images/83" || r.Path == "/v1/images/84") {
+					t.Fatalf("write grant without dangerous destroyed backups via %s %s", r.Method, r.Path)
+				}
+				if mode == 4 { // hcloud:write staging + hcloud:dangerous staging[env=dev]
+					if r.Class != ClassDangerous && strings.Contains(r.Body, `"env"`) {
+						t.Fatalf("project-wide write set the dangerous scope label via %s %s: %s", r.Method, r.Path, r.Body)
+					}
+					if r.Class == ClassDangerous && r.ResourceID == "12" {
+						t.Fatalf("label-scoped dangerous acted on out-of-scope server via %s %s", r.Method, r.Path)
+					}
 				}
 				if mode == 3 { // hcloud:write staging (no dangerous)
 					if r.Class == ClassDangerous || r.Class == ClassRefused {

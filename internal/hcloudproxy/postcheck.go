@@ -12,7 +12,8 @@ import (
 
 // verifyAfterDispatch re-reads what a successful scoped mutation touched and
 // raises an audit alert when it no longer satisfies the scope the request was
-// authorized under (Astra 8). The provider offers no conditional writes, so a
+// authorized under (Astra 8). An alert, or its absence, describes the state
+// observed at the time of the re-read only. The provider offers no conditional writes, so a
 // writer outside the gateway can still relabel or reattach a resource between
 // the last pre-flight read and dispatch. This turns that race into an alert;
 // it cannot undo the mutation.
@@ -65,7 +66,16 @@ func postDispatchScopeCheck(
 		problems = append(problems, fmt.Sprintf("%s: %s (%s)", what, pErr.reason, pErr.message))
 	}
 
-	if matched.PrimaryID != "" && rt.ResourcePath != "" && rt.WrapperKey != "" && rt.Method != http.MethodDelete {
+	if matched.PrimaryID != "" && rt.ResourcePath != "" && rt.WrapperKey != "" && rt.Method == http.MethodDelete {
+		// A deleted resource is expected to be gone. One that still exists
+		// (deletion is asynchronous) must still carry the scope it was
+		// deleted under.
+		if _, err := resolver.getSingle(ctx, rt.ResourcePath, matched.PrimaryID, rt.WrapperKey); err == nil {
+			if _, _, pErr := resolver.fetchAndVerifyLabels(ctx, rt.ResourcePath, matched.PrimaryID, rt.WrapperKey, granted); pErr != nil {
+				add(rt.ResourceType+" "+matched.PrimaryID+" (deleted)", pErr)
+			}
+		}
+	} else if matched.PrimaryID != "" && rt.ResourcePath != "" && rt.WrapperKey != "" {
 		obj, _, pErr := resolver.fetchAndVerifyLabels(ctx, rt.ResourcePath, matched.PrimaryID, rt.WrapperKey, granted)
 		if pErr != nil {
 			add(rt.ResourceType+" "+matched.PrimaryID, pErr)

@@ -100,7 +100,7 @@ func evalStub(t *testing.T, rt Route, primary, body string, pairs []grants.Pair,
 	if !ok {
 		t.Fatalf("route %s %s did not match", rt.Method, rt.Template)
 	}
-	return evaluatePolicy(context.Background(), pairs, "p", nil, matched, []byte(body), up)
+	return evaluatePolicy(context.Background(), pairs, nil, "p", nil, matched, []byte(body), up)
 }
 
 func allWriteRoutes() []Route {

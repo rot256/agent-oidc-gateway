@@ -29,6 +29,9 @@ const (
 	maxRequestBodyBytes  = 4 << 20 // 4 MiB cap for JSON API bodies
 	maxPreflightBytes    = 4 << 20 // 4 MiB cap for pre-flight GET responses
 	defaultPreflightWait = 15 * time.Second
+	// defaultDispatchTimeout bounds the wait for upstream response headers
+	// while a mutation holds its project's lock (hetzner.dispatch_timeout).
+	defaultDispatchTimeout = 2 * time.Minute
 )
 
 // HetznerAuthorizer is the credential-service subset needed by the Hetzner proxy.
@@ -343,7 +346,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer unlock()
 	}
 
-	forwardBody, pErr := evaluatePolicy(upstreamCtx, authRes.Pairs, project, authRes.AgentLabelKeys, matched, rawBody, client)
+	forwardBody, pErr := evaluatePolicy(upstreamCtx, authRes.Pairs, authRes.SessionPairs, project, authRes.AgentLabelKeys, matched, rawBody, client)
 	if pErr != nil {
 		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", pErr.reason, pErr.status)
 		http.Error(w, pErr.message, pErr.status)
@@ -377,7 +380,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if len(forwardBody) > 0 {
 		outBodyReader = bytes.NewReader(forwardBody)
 	}
-	outReq, err := http.NewRequestWithContext(upstreamCtx, r.Method, outURL.String(), outBodyReader)
+	// The wait for response headers has its own deadline, so a hung upstream
+	// cannot hold the project lock indefinitely. It is a hang guard, not a
+	// rate limit; the response body is streamed under the request context.
+	dispatchCtx, cancelDispatch := context.WithCancel(upstreamCtx)
+	defer cancelDispatch()
+	dispatchTimeout := authRes.DispatchTimeout
+	if dispatchTimeout <= 0 {
+		dispatchTimeout = defaultDispatchTimeout
+	}
+	var dispatchTimedOut atomic.Bool
+	dispatchTimer := time.AfterFunc(dispatchTimeout, func() {
+		dispatchTimedOut.Store(true)
+		cancelDispatch()
+	})
+	defer dispatchTimer.Stop()
+	outReq, err := http.NewRequestWithContext(dispatchCtx, r.Method, outURL.String(), outBodyReader)
 	if err != nil {
 		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "invalid_request", http.StatusBadRequest)
 		http.Error(w, "invalid upstream request", http.StatusBadRequest)
@@ -399,7 +417,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// RoundTrip never follows redirects; 3xx responses are returned as-is.
 	resp, err := tr.RoundTrip(outReq)
+	dispatchTimer.Stop()
 	unlockProject()
+	if err != nil && dispatchTimedOut.Load() {
+		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "dispatch_timeout", http.StatusGatewayTimeout)
+		http.Error(w, "upstream did not respond in time", http.StatusGatewayTimeout)
+		return
+	}
 	if err != nil {
 		if errors.Is(err, tokenproxy.ErrPrivateAddress) {
 			h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "private_address", http.StatusForbidden)
@@ -662,6 +686,9 @@ func (h *Handler) listResources(
 		if err := dec.Decode(&root); err != nil {
 			return nil, errUpstreamFailed
 		}
+		if _, err := dec.Token(); err != io.EOF {
+			return nil, errUpstreamFailed
+		}
 		rawItems, ok := root[listKey]
 		if !ok {
 			return nil, errUpstreamFailed
@@ -678,7 +705,7 @@ func (h *Handler) listResources(
 			all = append(all, m)
 		}
 
-		nextPage, err := extractNextPage(root)
+		nextPage, err := extractNextPage(root, page)
 		if err != nil {
 			return nil, errUpstreamFailed
 		}
@@ -693,10 +720,12 @@ func (h *Handler) listResources(
 	return all, nil
 }
 
-// extractNextPage reads meta.pagination.next_page from a list response. Name
-// and label matching relies on seeing every page, so missing or malformed
-// pagination metadata is an error rather than the end of the results.
-func extractNextPage(root map[string]any) (int, error) {
+// extractNextPage reads meta.pagination from the list response for page.
+// Name and label matching relies on seeing every page, so the metadata must
+// identify the requested page, the next page must be its immediate successor,
+// and an available last_page must agree with the end of the list. Missing or
+// inconsistent metadata is an error rather than the end of the results.
+func extractNextPage(root map[string]any, page int) (int, error) {
 	meta, ok := root["meta"].(map[string]any)
 	if !ok {
 		return 0, errors.New("list response missing meta")
@@ -705,18 +734,41 @@ func extractNextPage(root map[string]any) (int, error) {
 	if !ok {
 		return 0, errors.New("list response missing meta.pagination")
 	}
+	got, err := parsePositiveJSONInt64(pag["page"])
+	if err != nil || got != int64(page) {
+		return 0, errors.New("list response is not the requested page")
+	}
 	rawNext, ok := pag["next_page"]
 	if !ok {
 		return 0, errors.New("list response missing next_page")
 	}
+	rawLast, ok := pag["last_page"]
+	if !ok {
+		return 0, errors.New("list response missing last_page")
+	}
+	var last int64
+	if rawLast != nil {
+		if last, err = parsePositiveJSONInt64(rawLast); err != nil {
+			return 0, err
+		}
+	}
 	if rawNext == nil {
+		if rawLast != nil && last != int64(page) {
+			return 0, errors.New("list response ends before its last page")
+		}
 		return 0, nil
 	}
-	n, err := parsePositiveJSONInt64(rawNext)
+	next, err := parsePositiveJSONInt64(rawNext)
 	if err != nil {
 		return 0, err
 	}
-	return int(n), nil
+	if next != int64(page)+1 {
+		return 0, errors.New("list response skips pages")
+	}
+	if rawLast != nil && last < next {
+		return 0, errors.New("list response next_page is past its last page")
+	}
+	return int(next), nil
 }
 
 func (h *Handler) fetchResource(
@@ -767,6 +819,9 @@ func (h *Handler) fetchResource(
 	dec.UseNumber()
 	var root map[string]any
 	if err := dec.Decode(&root); err != nil {
+		return nil, errUpstreamFailed
+	}
+	if _, err := dec.Token(); err != io.EOF {
 		return nil, errUpstreamFailed
 	}
 	rawWrapped, ok := root[wrapperKey]

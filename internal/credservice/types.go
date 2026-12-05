@@ -244,9 +244,13 @@ type HetznerAuthResult struct {
 	TokenValue     string
 	AgentLabelKeys []string
 	Pairs          []grants.Pair
-	ExpiresAt      time.Time
-	Ctx            context.Context
-	Done           <-chan struct{}
+	SessionPairs   []grants.Pair // Hetzner pairs of every live grant in the session for this project
+	// DispatchTimeout bounds the wait for upstream response headers while the
+	// project mutation lock is held; zero means the proxy default.
+	DispatchTimeout time.Duration
+	ExpiresAt       time.Time
+	Ctx             context.Context
+	Done            <-chan struct{}
 }
 
 // RequestAccessResult holds the result returned to request_access (§5.2 step 2).

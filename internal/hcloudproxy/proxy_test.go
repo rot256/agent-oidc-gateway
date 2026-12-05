@@ -36,6 +36,13 @@ func newTestHarness(t *testing.T) *testHarness {
 
 func newTestHarnessWithAgentLabels(t *testing.T, stagingAgentLabelKeys []string) *testHarness {
 	t.Helper()
+	return newTestHarnessWithConfig(t, stagingAgentLabelKeys, nil)
+}
+
+// newTestHarnessWithConfig lets a test adjust the gateway config before the
+// credential service starts.
+func newTestHarnessWithConfig(t *testing.T, stagingAgentLabelKeys []string, adjust func(*config.Config)) *testHarness {
+	t.Helper()
 
 	api := startFakeHetznerAPI(t, map[string]string{
 		"staging": testStagingToken,
@@ -132,6 +139,10 @@ func newTestHarnessWithAgentLabels(t *testing.T, stagingAgentLabelKeys []string)
 				Inject:       config.InjectConfig{Header: "Authorization: Bearer {}"},
 			},
 		},
+	}
+
+	if adjust != nil {
+		adjust(cfg)
 	}
 
 	var logBuf bytes.Buffer

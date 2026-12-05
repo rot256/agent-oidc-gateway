@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -61,7 +62,10 @@ type fakeHetznerAPI struct {
 	onRequest      func(r *http.Request, matched *MatchedRoute) // optional hook for slow/blocking tests
 	echoSecretBody bool
 	echoSecretHdr  bool
-	omitPageMeta   bool // list responses without meta.pagination
+	omitPageMeta   bool   // list responses without meta.pagination
+	listMangle     string // "page_mismatch", "skip", "early_end" or "trailing": corrupt list responses
+	getMangle      string // "wrong_id" or "trailing": corrupt single-resource responses
+	keepOnDelete   bool   // DELETE succeeds but the resource stays (asynchronous deletion)
 }
 
 func startFakeHetznerAPI(t testing.TB, projectTokens map[string]string, routes ...[]Route) *fakeHetznerAPI {
@@ -181,6 +185,18 @@ func (f *fakeHetznerAPI) resetRequests() {
 	f.recorded = nil
 }
 
+func (f *fakeHetznerAPI) setMangle(list, get string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listMangle, f.getMangle = list, get
+}
+
+func (f *fakeHetznerAPI) setKeepOnDelete(v bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.keepOnDelete = v
+}
+
 func (f *fakeHetznerAPI) setOmitPageMeta(v bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -286,11 +302,18 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			if col := f.resources[proj][colPath]; col != nil {
 				if res, exists := col[id]; exists {
 					wrapper := wrapperKeyForResourceType(rt.ResourceType)
-					respObj := map[string]any{wrapper: res.toMap()}
+					obj := res.toMap()
+					if f.getMangle == "wrong_id" {
+						obj["id"] = res.ID + 1
+					}
+					respObj := map[string]any{wrapper: obj}
 					if echoBody {
 						respObj["leaked_secret"] = strings.TrimPrefix(auth, "Bearer ")
 					}
 					_ = json.NewEncoder(w).Encode(respObj)
+					if f.getMangle == "trailing" {
+						_, _ = w.Write([]byte(`{"x":1}`))
+					}
 					return
 				}
 			}
@@ -321,6 +344,12 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				if filterSel != "" && !fakeMatchesLabelSelector(res.Labels, filterSel) {
+					continue
+				}
+				if typ := q.Get("type"); typ != "" && fmt.Sprint(res.Extra["type"]) != typ {
+					continue
+				}
+				if bound := q.Get("bound_to"); bound != "" && fmt.Sprint(res.Extra["bound_to"]) != bound {
 					continue
 				}
 				all = append(all, res)
@@ -367,8 +396,25 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if f.omitPageMeta {
 			delete(respObj, "meta")
+		} else {
+			pag := respObj["meta"].(map[string]any)["pagination"].(map[string]any)
+			switch f.listMangle {
+			case "page_mismatch":
+				pag["page"] = page + 1
+			case "skip":
+				if nextPage != nil {
+					pag["next_page"] = page + 2
+					pag["last_page"] = lastPage + 1
+				}
+			case "early_end":
+				pag["next_page"] = nil
+				pag["last_page"] = page + 1
+			}
 		}
 		_ = json.NewEncoder(w).Encode(respObj)
+		if f.listMangle == "trailing" {
+			_, _ = w.Write([]byte(`{"x":1}`))
+		}
 		return
 	}
 
@@ -431,7 +477,7 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	// Delete DELETE
 	if rt.Class == ClassDelete {
 		id, _ := strconv.ParseInt(matched.PrimaryID, 10, 64)
-		if col := f.resources[proj][colPath]; col != nil {
+		if col := f.resources[proj][colPath]; col != nil && !f.keepOnDelete {
 			delete(col, id)
 		}
 		w.WriteHeader(http.StatusOK)
@@ -475,6 +521,7 @@ func fakeRequiredFields(collection string) map[string]any {
 			"volumes":         []any{},
 			"load_balancers":  []any{},
 			"placement_group": nil,
+			"backup_window":   nil,
 		}
 	case "/volumes":
 		return map[string]any{"server": nil, "assignee": nil}

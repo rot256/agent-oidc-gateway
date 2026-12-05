@@ -83,6 +83,14 @@ func (r *scopeResolver) getSingle(ctx context.Context, collectionPath, id, wrapp
 	if err != nil {
 		return nil, err
 	}
+	// Bind the evidence to the requested object: a numeric lookup must
+	// return that ID.
+	if isPositiveInt64(id) {
+		got, ok, err := extractOptionalPositiveInt(obj, "id")
+		if err != nil || !ok || strconv.FormatInt(got, 10) != id {
+			return nil, errUpstreamFailed
+		}
+	}
 	if r.singleCache[collectionPath] == nil {
 		r.singleCache[collectionPath] = make(map[string]map[string]any)
 	}
@@ -335,6 +343,32 @@ func (r *scopeResolver) verifySSHKeysInScope(
 		}
 	}
 	return nil
+}
+
+// serverHasBoundBackups reports whether any backup image is bound to the
+// server. The list is filtered upstream and checked again locally.
+func (r *scopeResolver) serverHasBoundBackups(ctx context.Context, serverID string) (bool, *policyError) {
+	q := url.Values{}
+	q.Set("type", "backup")
+	q.Set("bound_to", serverID)
+	items, err := r.client.ListResources(ctx, "/images", "images", q)
+	if err != nil {
+		return false, mapUpstreamFetchError(err, "cross_resource_denied", "failed to list the server's backups")
+	}
+	for _, img := range items {
+		typ, _, err := extractOptionalString(img, "type")
+		if err != nil {
+			return false, invalidUpstreamResource("image", "type")
+		}
+		bound, has, err := extractOptionalPositiveInt(img, "bound_to")
+		if err != nil {
+			return false, invalidUpstreamResource("image", "bound_to")
+		}
+		if typ == "backup" && has && strconv.FormatInt(bound, 10) == serverID {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // sshKeyIDByName returns the ID of the SSH key called name. Names verified by

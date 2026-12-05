@@ -495,6 +495,7 @@ func TestRecheckServerDeleteDependencies(t *testing.T) {
 		"load_balancers":  []any{int64(70)},
 		"placement_group": map[string]any{"id": int64(100)},
 	})
+	srv(1430, nil)
 	// Responses that do not list the attachments are not proof of none.
 	srv(1420, map[string]any{"volumes": nil})
 	srv(1421, map[string]any{"public_net": map[string]any{"ipv4": nil, "ipv6": nil, "floating_ips": none}})
@@ -517,7 +518,8 @@ func TestRecheckServerDeleteDependencies(t *testing.T) {
 		{"firewalls missing", "DELETE", cl + "/servers/1421", ``, "deny"},
 		{"private_net malformed", "DELETE", cl + "/servers/1422", ``, "deny"},
 		{"load_balancers malformed", "DELETE", cl + "/servers/1423", ``, "deny"},
-		{"plain server", "DELETE", cl + "/servers/10", ``, "allow"},
+		{"plain server", "DELETE", cl + "/servers/1430", ``, "allow"},
+		{"server with a bound backup", "DELETE", cl + "/servers/10", ``, "deny"},
 	})
 }
 

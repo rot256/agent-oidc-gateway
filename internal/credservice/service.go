@@ -2400,6 +2400,21 @@ func (c *memoryCore) AuthorizeHetznerToken(_ context.Context, rawToken, project 
 	meta.TokenValue = projCfg.Token
 	meta.AgentLabelKeys = append([]string(nil), projCfg.AgentLabelKeys...)
 	meta.Pairs = pairs
+	// Label scopes held by any live grant of the session on this project.
+	// The policy keeps writers from putting such a label on a resource unless
+	// they hold the same scope (a project-wide writer could otherwise widen a
+	// label-scoped dangerous grant).
+	for _, sg := range s.grants {
+		if !c.isGrantLiveLocked(sg, now) {
+			continue
+		}
+		for _, p := range sg.pairs {
+			if grants.IsHetznerPermission(p.Permission) && p.Target.Project == project {
+				meta.SessionPairs = append(meta.SessionPairs, p)
+			}
+		}
+	}
+	meta.DispatchTimeout = time.Duration(c.cfg.Hetzner.DispatchTimeout)
 	meta.ExpiresAt = g.expiresAt
 	meta.Ctx = g.ctx
 	meta.Done = g.ctx.Done()
