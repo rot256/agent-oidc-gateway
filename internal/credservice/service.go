@@ -135,6 +135,7 @@ type memoryCore struct {
 }
 
 type tokenRecord struct {
+	pair           grants.Pair
 	hash           [32]byte
 	sessionID      string
 	grantID        string
@@ -153,6 +154,7 @@ type approvedTokenPair struct {
 }
 
 type sessionState struct {
+	idleTimeout time.Duration
 	id          string
 	client      string
 	keyHash     [32]byte
@@ -192,6 +194,7 @@ type pairWithSpec struct {
 }
 
 type grantState struct {
+	refreshWindow      time.Duration
 	repoBindings       map[string]repoBinding
 	id                 string
 	sessionID          string
@@ -380,6 +383,7 @@ func (c *memoryCore) mintGrantTokenLocked(g *grantState, pair grants.Pair) (Issu
 		return IssuedToken{}, err
 	}
 	rec := &tokenRecord{
+		pair:        pair,
 		hash:        hash,
 		sessionID:   g.sessionID,
 		grantID:     g.id,
@@ -684,7 +688,7 @@ func (c *memoryCore) refreshGrantLocked(g *grantState, now time.Time) error {
 	g.expiresAt = newExpires
 	g.lastRefreshAttempt = now
 	if g.refreshable {
-		g.refreshWindowEnd = newExpires.Add(c.cfg.Lifetimes.RefreshWindow.Std())
+		g.refreshWindowEnd = newExpires.Add(g.refreshWindow)
 	}
 	if g.ctx.Err() != nil {
 		if s, ok := c.sessionsByID[g.sessionID]; ok {
@@ -836,7 +840,7 @@ func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
 	if len(s.grants) > 0 {
 		return true
 	}
-	idleLimit := c.cfg.Lifetimes.SessionIdle.Std()
+	idleLimit := s.idleTimeout
 	if now.Before(s.lastUsedAt.Add(idleLimit)) {
 		return true
 	}
@@ -1120,10 +1124,10 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	if cfg != c.cfg {
 		return nil, ErrConfigChanged
 	}
-	if c.requireConfiguredClient {
-		if _, ok := cfg.Clients[req.Client]; !ok {
-			return nil, ErrInvalidClientToken
-		}
+	client, configured := cfg.Clients[req.Client]
+	if (c.requireConfiguredClient && !configured) ||
+		(req.ClientTokenHash != "" && client.TokenHash != req.ClientTokenHash) {
+		return nil, ErrInvalidClientToken
 	}
 
 	var (
@@ -1141,16 +1145,17 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		}
 		sCtx, sCancel := context.WithCancel(c.baseCtx)
 		s = &sessionState{
-			id:         sid,
-			client:     req.Client,
-			keyHash:    keyHash,
-			createdAt:  now,
-			lastUsedAt: now,
-			ctx:        sCtx,
-			cancel:     sCancel,
-			grants:     make(map[string]*grantState),
-			grantIndex: make(map[string][]*grantState),
-			pending:    make(map[[32]byte]*pendingRequest),
+			id:          sid,
+			client:      req.Client,
+			keyHash:     keyHash,
+			createdAt:   now,
+			lastUsedAt:  now,
+			idleTimeout: c.cfg.Lifetimes.SessionIdle.Std(),
+			ctx:         sCtx,
+			cancel:      sCancel,
+			grants:      make(map[string]*grantState),
+			grantIndex:  make(map[string][]*grantState),
+			pending:     make(map[[32]byte]*pendingRequest),
 		}
 		c.sessionsByHash[keyHash] = s
 		c.sessionsByID[sid] = s
@@ -1262,6 +1267,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 				leaseEnd:         leaseEnd,
 				refreshable:      bucket.spec.refresh,
 				refreshWindowEnd: refreshWindowEnd,
+				refreshWindow:    c.cfg.Lifetimes.RefreshWindow.Std(),
 				autoApproved:     true,
 				ctx:              gCtx,
 				cancel:           gCancel,
@@ -1675,6 +1681,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 			leaseEnd:         leaseEnd,
 			refreshable:      bucket.spec.refresh,
 			refreshWindowEnd: refreshWindowEnd,
+			refreshWindow:    c.cfg.Lifetimes.RefreshWindow.Std(),
 			ctx:              gCtx,
 			cancel:           gCancel,
 		}
@@ -1888,7 +1895,12 @@ func (c *memoryCore) issueApprovedTokensLocked(s *sessionState, pr *pendingReque
 	issued := make([]IssuedToken, 0, len(pending))
 	for _, ap := range pending {
 		g, ok := s.grants[ap.grantID]
-		if !ok || !c.isGrantLiveLocked(g, now) {
+		if !ok || !c.isGrantLiveLocked(g, now) || !slices.ContainsFunc(g.pairs, func(pair grants.Pair) bool {
+			if ap.hetznerProject != "" {
+				return pair.Target.Project == ap.hetznerProject
+			}
+			return pair == ap.pair
+		}) {
 			continue
 		}
 		if ap.pair.Target.Kind == grants.TargetCloudflare {
@@ -2084,7 +2096,7 @@ func (c *memoryCore) IssueSSHCertificate(_ context.Context, client, sessionKey, 
 	}
 	s.lastUsedAt = now
 	sessionID := s.id
-	idle := c.cfg.Lifetimes.SessionIdle.Std()
+	idle := s.idleTimeout
 	c.mu.Unlock()
 
 	res, serial, err := sshpolicy.IssueCertificate(c.sshCASigner, pub, sessionID, now, idle)

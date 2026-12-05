@@ -115,7 +115,7 @@ func (p PassphraseIdentityProvider) Identities(in UnlockInput) ([]age.Identity, 
 	}}, nil
 }
 
-// UIKeyIdentityProvider accepts a pasted age secret key (`AGE-SECRET-KEY-1...`)
+// UIKeyIdentityProvider accepts a pasted hybrid or classic age secret key
 // entered on the unlock page, provided its public recipient is in
 // AllowedRecipients (§12a).
 type UIKeyIdentityProvider struct {
@@ -130,13 +130,13 @@ func (p UIKeyIdentityProvider) Identities(in UnlockInput) ([]age.Identity, error
 	if key == "" {
 		return nil, ErrPassphraseRequired
 	}
-	parsed, err := age.ParseX25519Identity(key)
+	parsed, err := parseNativeIdentity(key)
 	if err != nil {
 		return nil, errors.New("invalid age secret key")
 	}
-	pub := parsed.Recipient().String()
+	pub := identityRecipient(parsed)
 	if len(p.AllowedRecipients) > 0 && !slices.Contains(p.AllowedRecipients, pub) {
-		*parsed = age.X25519Identity{}
+		wipeIdentities([]age.Identity{parsed})
 		return nil, fmt.Errorf("pasted age key recipient %q is not configured as UI-supplied", pub)
 	}
 	return []age.Identity{parsed}, nil
@@ -260,8 +260,8 @@ func InspectUnlockPlan(encryptedYAML []byte, opts LoadOptions) (*UnlockPlan, err
 			continue
 		}
 		for _, id := range ids {
-			if xid, ok := id.(*age.X25519Identity); ok {
-				loadedRecipients[xid.Recipient().String()] = struct{}{}
+			if recipient := identityRecipient(id); recipient != "" {
+				loadedRecipients[recipient] = struct{}{}
 			}
 		}
 		wipeIdentities(ids)
@@ -345,6 +345,8 @@ func wipeIdentities(ids []age.Identity) {
 		case *age.X25519Identity:
 			// age does not expose a zeroization API. Drop its private key reference.
 			*id = age.X25519Identity{}
+		case *age.HybridIdentity:
+			*id = age.HybridIdentity{}
 		}
 	}
 	clear(ids)
@@ -421,12 +423,12 @@ func DecryptForReload(encryptedYAML []byte, opts LoadOptions) (cfg *Config, reta
 // Reload checks policy and parses a replacement config using the retained
 // interactive identities and fresh non-interactive identities. Its errors are
 // safe to show in the UI and audit log, even when YAML errors quote input.
-func (r *ReloadIdentities) Reload(encryptedYAML []byte, opts LoadOptions) (*Config, error) {
+func (r *ReloadIdentities) Reload(encryptedYAML []byte, opts LoadOptions) (*Config, bool, error) {
 	if err := ValidateSOPSMetadata(encryptedYAML, opts.Policy); err != nil {
-		return nil, errors.New("SOPS metadata failed policy validation")
+		return nil, false, cfgval.Diagnostic(err, "SOPS metadata failed YAML or key policy validation")
 	}
 	if _, err := readEncryptedAgeIdentity(encryptedYAML); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var fresh []age.Identity
 	defer func() { wipeIdentities(fresh) }()
@@ -442,19 +444,29 @@ func (r *ReloadIdentities) Reload(encryptedYAML []byte, opts LoadOptions) (*Conf
 		}
 		fresh = append(fresh, ids...)
 	}
-	plaintext, err := decryptInMemory(encryptedYAML, append(slices.Clone(r.identities), fresh...))
+	// Use file identities first so the caller can validate the same locked or
+	// unattended bootstrap path that a restart would take.
+	var plaintext []byte
+	var err error
+	if len(fresh) > 0 || len(r.identities) == 0 {
+		plaintext, err = decryptInMemory(encryptedYAML, fresh)
+	}
+	unattended := err == nil && plaintext != nil
+	if !unattended && len(r.identities) > 0 {
+		plaintext, err = decryptInMemory(encryptedYAML, append(slices.Clone(r.identities), fresh...))
+	}
 	if err != nil {
 		if providerFailed {
-			return nil, errors.New("SOPS decryption failed and an identity provider could not load its key")
+			return nil, false, errors.New("SOPS decryption failed and an identity provider could not load its key")
 		}
-		return nil, errors.New("SOPS decryption or integrity verification failed")
+		return nil, false, errors.New("SOPS decryption or integrity verification failed")
 	}
 	defer clear(plaintext)
 	cfg, err := ParseStrict(plaintext)
 	if err != nil {
-		return nil, errors.New("decrypted configuration failed strict parsing or validation")
+		return nil, false, cfgval.Diagnostic(err, "strict YAML decoding failed")
 	}
-	return cfg, nil
+	return cfg, unattended, nil
 }
 
 // BootstrapStatusPage holds the unencrypted fields needed to bind both the
@@ -504,31 +516,36 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 	root := doc.Content[0]
 	spNode := findMappingValue(root, "status_page")
 	if spNode == nil || spNode.Kind != yaml.MappingNode {
-		return BootstrapStatusPage{}, errors.New("bootstrap yaml: missing status_page mapping")
+		err := errors.New("bootstrap yaml: missing status_page mapping")
+		return BootstrapStatusPage{}, cfgval.Check(err.Error(), err)
 	}
 	getPlainFrom := func(mapping *yaml.Node, prefix, key string, required bool) (string, error) {
 		if mapping == nil {
 			if !required {
 				return "", nil
 			}
-			return "", fmt.Errorf("bootstrap yaml: %s%s is required", prefix, key)
+			err := fmt.Errorf("bootstrap yaml: %s%s is required", prefix, key)
+			return "", cfgval.Check(err.Error(), err)
 		}
 		n := findMappingValue(mapping, key)
 		if n == nil || n.Kind != yaml.ScalarNode {
 			if !required {
 				return "", nil
 			}
-			return "", fmt.Errorf("bootstrap yaml: %s%s is required", prefix, key)
+			err := fmt.Errorf("bootstrap yaml: %s%s is required", prefix, key)
+			return "", cfgval.Check(err.Error(), err)
 		}
 		v := strings.TrimSpace(n.Value)
 		if v == "" {
 			if !required {
 				return "", nil
 			}
-			return "", fmt.Errorf("bootstrap yaml: %s%s is required", prefix, key)
+			err := fmt.Errorf("bootstrap yaml: %s%s is required", prefix, key)
+			return "", cfgval.Check(err.Error(), err)
 		}
 		if strings.HasPrefix(v, "ENC[") {
-			return "", fmt.Errorf("bootstrap yaml: %s%s must be unencrypted", prefix, key)
+			err := fmt.Errorf("bootstrap yaml: %s%s must be unencrypted", prefix, key)
+			return "", cfgval.Check(err.Error(), err)
 		}
 		return v, nil
 	}
@@ -543,7 +560,7 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 		}
 		if listenAddr != "" {
 			if err := cfgval.ValidateHostPort("listen.addr", listenAddr); err != nil {
-				return BootstrapStatusPage{}, err
+				return BootstrapStatusPage{}, cfgval.Check("bootstrap yaml: listen.addr must be host:port", err)
 			}
 		}
 		if listenCert, err = getPlainFrom(listenNode, "listen.", "cert", false); err != nil {
@@ -565,7 +582,7 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 		return BootstrapStatusPage{}, err
 	}
 	if err := cfgval.ValidateHostPort("status_page.addr", addr); err != nil {
-		return BootstrapStatusPage{}, err
+		return BootstrapStatusPage{}, cfgval.Check("bootstrap yaml: status_page.addr must be host:port", err)
 	}
 	certPath, err := getPlainFrom(spNode, "status_page.", "cert", true)
 	if err != nil {
@@ -607,15 +624,17 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 	var unlockPrincipals []string
 	if unlockNode := findMappingValue(root, "unlock"); unlockNode != nil {
 		if unlockNode.Kind != yaml.SequenceNode {
-			return BootstrapStatusPage{}, errors.New("bootstrap yaml: unlock must be a list of principals (user:<name> or idp:<group>)")
+			err := errors.New("bootstrap yaml: unlock must be a list of principals (user:<name> or idp:<group>)")
+			return BootstrapStatusPage{}, cfgval.Check(err.Error(), err)
 		}
 		for _, item := range unlockNode.Content {
 			v := strings.TrimSpace(item.Value)
 			if strings.HasPrefix(v, "ENC[") {
-				return BootstrapStatusPage{}, errors.New("bootstrap yaml: unlock must be unencrypted")
+				err := errors.New("bootstrap yaml: unlock must be unencrypted")
+				return BootstrapStatusPage{}, cfgval.Check(err.Error(), err)
 			}
 			if err := ValidatePrincipal(v); err != nil {
-				return BootstrapStatusPage{}, fmt.Errorf("bootstrap yaml: unlock: %w", err)
+				return BootstrapStatusPage{}, cfgval.Check("bootstrap yaml: unlock contains an invalid principal", fmt.Errorf("bootstrap yaml: unlock: %w", err))
 			}
 			unlockPrincipals = append(unlockPrincipals, v)
 		}
@@ -692,7 +711,7 @@ func ValidateSOPSMetadata(encryptedYAML []byte, policy LoadPolicy) error {
 		return errors.New("sops metadata: yaml root must be a mapping")
 	}
 	if err := checkNoDuplicateKeys(&doc, ""); err != nil {
-		return fmt.Errorf("sops metadata: %w", err)
+		return cfgval.Check("SOPS metadata: duplicate YAML keys", fmt.Errorf("sops metadata: %w", err))
 	}
 
 	sopsNode := findMappingValue(doc.Content[0], "sops")
@@ -716,7 +735,7 @@ func ValidateSOPSMetadata(encryptedYAML []byte, policy LoadPolicy) error {
 							continue
 						}
 						if _, ok := allowedTypes[gk]; !ok {
-							return fmt.Errorf("sops metadata: disallowed key backend %q in key_groups[%d]", gk, idx)
+							return cfgval.Check("SOPS metadata: key backend is outside the allowlist", fmt.Errorf("sops metadata: disallowed key backend %q in key_groups[%d]", gk, idx))
 						}
 					}
 				}
@@ -727,7 +746,7 @@ func ValidateSOPSMetadata(encryptedYAML []byte, policy LoadPolicy) error {
 			continue
 		}
 		if _, ok := allowedTypes[key]; !ok {
-			return fmt.Errorf("sops metadata: disallowed key backend %q", key)
+			return cfgval.Check("SOPS metadata: key backend is outside the allowlist", fmt.Errorf("sops metadata: disallowed key backend %q", key))
 		}
 	}
 
@@ -737,17 +756,17 @@ func ValidateSOPSMetadata(encryptedYAML []byte, policy LoadPolicy) error {
 		return fmt.Errorf("sops metadata: load encrypted tree: %w", err)
 	}
 	if strings.TrimSpace(tree.Metadata.MessageAuthenticationCode) == "" {
-		return errors.New("sops metadata: missing MAC")
+		return cfgval.Check("SOPS metadata: missing MAC", errors.New("sops metadata: missing MAC"))
 	}
 
 	minGroups := max(1, policy.MinKeyGroups)
 	if len(tree.Metadata.KeyGroups) < minGroups {
-		return fmt.Errorf("sops metadata: found %d key group(s), require at least %d", len(tree.Metadata.KeyGroups), minGroups)
+		return cfgval.Check("SOPS metadata: key group count is below the policy minimum", fmt.Errorf("sops metadata: found %d key group(s), require at least %d", len(tree.Metadata.KeyGroups), minGroups))
 	}
 	if policy.MinShamirThreshold > 0 {
 		effThreshold := effectiveShamirThreshold(tree.Metadata.ShamirThreshold, len(tree.Metadata.KeyGroups))
 		if effThreshold < policy.MinShamirThreshold {
-			return fmt.Errorf("sops metadata: shamir_threshold %d is below required minimum %d", effThreshold, policy.MinShamirThreshold)
+			return cfgval.Check("SOPS metadata: shamir_threshold is below the policy minimum", fmt.Errorf("sops metadata: shamir_threshold %d is below required minimum %d", effThreshold, policy.MinShamirThreshold))
 		}
 	}
 
@@ -758,11 +777,11 @@ func ValidateSOPSMetadata(encryptedYAML []byte, policy LoadPolicy) error {
 		for _, mk := range group {
 			kt := mk.TypeToIdentifier()
 			if _, ok := allowedTypes[kt]; !ok {
-				return fmt.Errorf("sops metadata: disallowed key type %q in key group %d", kt, gIdx)
+				return cfgval.Check("SOPS metadata: key type is outside the allowlist", fmt.Errorf("sops metadata: disallowed key type %q in key group %d", kt, gIdx))
 			}
 			recipient := mk.ToString()
 			if _, ok := allowedRecipients[recipient]; !ok {
-				return fmt.Errorf("sops metadata: disallowed recipient %q in key group %d", recipient, gIdx)
+				return cfgval.Check("SOPS metadata: recipient is outside the allowlist", fmt.Errorf("sops metadata: disallowed recipient %q in key group %d", recipient, gIdx))
 			}
 		}
 	}
@@ -817,7 +836,7 @@ func parseAgeIdentities(text string) ([]age.Identity, error) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		id, err := age.ParseX25519Identity(line)
+		id, err := parseNativeIdentity(line)
 		if err != nil {
 			wipeIdentities(out)
 			return nil, fmt.Errorf("parse age identity: %w", err)
@@ -840,7 +859,7 @@ func (s *ageKeyServiceServer) Decrypt(ctx context.Context, req *keyservice.Decry
 	if ak, ok := req.Key.KeyType.(*keyservice.Key_AgeKey); ok {
 		var ids sopsage.ParsedIdentities
 		for _, id := range s.identities {
-			if xid, ok := id.(*age.X25519Identity); !ok || xid.Recipient().String() == ak.AgeKey.Recipient {
+			if recipient := identityRecipient(id); recipient == "" || recipient == ak.AgeKey.Recipient {
 				ids = append(ids, id)
 			}
 		}

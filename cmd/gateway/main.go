@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"reflect"
 	"strings"
 	"sync"
 	"syscall"
@@ -24,6 +25,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/gitgw"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy"
@@ -320,32 +322,13 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		log = auditlog.New(os.Stderr, 200)
 	}
 
-	statusBS, err := config.ParseBootstrapStatusPage(opts.rawYAML)
-	if err != nil && (opts.statusAddrOverride == "" || opts.statusCertOverride == "" || opts.statusKeyOverride == "") {
-		return nil, fmt.Errorf("bootstrap status_page config: %w", err)
+	bootstrapOpts := bootstrapOptions{
+		statusAddr: opts.statusAddrOverride, statusCert: opts.statusCertOverride, statusKey: opts.statusKeyOverride,
+		uiClientID: opts.uiClientIDOverride, issuer: opts.issuerOverride, unlockPrincipals: opts.unlockPrincipalsOverride,
 	}
-	if opts.statusAddrOverride != "" {
-		statusBS.Addr = opts.statusAddrOverride
-	}
-	if opts.statusCertOverride != "" {
-		statusBS.Cert = opts.statusCertOverride
-	}
-	if opts.statusKeyOverride != "" {
-		statusBS.Key = opts.statusKeyOverride
-	}
-	if opts.uiClientIDOverride != "" {
-		statusBS.UIClientID = opts.uiClientIDOverride
-	}
-	if opts.issuerOverride != "" {
-		statusBS.Issuer = opts.issuerOverride
-	}
-	if len(opts.unlockPrincipalsOverride) > 0 {
-		for _, p := range opts.unlockPrincipalsOverride {
-			if err := config.ValidatePrincipal(p); err != nil {
-				return nil, fmt.Errorf("invalid -unlock principal: %w", err)
-			}
-		}
-		statusBS.UnlockPrincipals = append([]string(nil), opts.unlockPrincipalsOverride...)
+	statusBS, err := bootstrapOpts.parse(opts.rawYAML)
+	if err != nil {
+		return nil, err
 	}
 
 	var providers []config.IdentityProvider
@@ -377,7 +360,20 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 	// callback can ever observe an uninitialized Manager pointer.
 	unlockCh := make(chan *config.Config, 1)
 	mgrOpts := append([]credservice.ManagerOption(nil), opts.managerOpts...)
-	mgrOpts = append(mgrOpts, credservice.WithReloadValidation(validateGitReload))
+	mgrOpts = append(mgrOpts, credservice.WithReloadValidation(func(raw []byte, cfg *config.Config, locked bool) error {
+		candidate, err := bootstrapOpts.parse(raw)
+		if err != nil {
+			return cfgval.Diagnostic(err, "raw bootstrap status_page validation failed")
+		}
+		candidate, err = completeBootstrap(candidate, cfg, locked)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(candidate, statusBS) {
+			return errors.New("effective listener or login bootstrap configuration change requires restart")
+		}
+		return validateGitReload(cfg)
+	}))
 	mgrOpts = append(mgrOpts, credservice.WithOnUnlock(func(cfg *config.Config) {
 		select {
 		case unlockCh <- cfg:
@@ -391,45 +387,10 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 	if err != nil {
 		return nil, fmt.Errorf("initialize credential service: %w", err)
 	}
-	if svc.IsLocked() && len(statusBS.UnlockPrincipals) == 0 {
+	statusBS, err = completeBootstrap(statusBS, svc.Config(), svc.IsLocked())
+	if err != nil {
 		_ = svc.Close()
-		return nil, errors.New("locked startup requires unlock principals (configure unencrypted unlock: [...] or -unlock)")
-	}
-
-	// Fill any listener or UI login fields from the decrypted config if unlocked;
-	// when locked, these come from the unencrypted section of the SOPS file.
-	if cfg := svc.Config(); cfg != nil {
-		if statusBS.Instance == "" {
-			statusBS.Instance = cfg.Instance
-		}
-		if statusBS.ListenAddr == "" {
-			statusBS.ListenAddr = cfg.Listen.Addr
-		}
-		if statusBS.ListenCert == "" {
-			statusBS.ListenCert = cfg.Listen.Cert
-		}
-		if statusBS.ListenKey == "" {
-			statusBS.ListenKey = cfg.Listen.Key
-		}
-		if statusBS.UIClientID == "" {
-			statusBS.UIClientID = cfg.EffectiveUIClientID()
-		}
-		if statusBS.Issuer == "" {
-			statusBS.Issuer = cfg.IDP.Issuer
-		}
-		if statusBS.ClientSecret == "" {
-			statusBS.ClientSecret = cfg.IDP.ClientSecret
-		}
-		if statusBS.GroupsClaim == "" {
-			statusBS.GroupsClaim = cfg.IDP.EffectiveGroupsClaim()
-		}
-		if statusBS.GroupsScope == "" {
-			statusBS.GroupsScope = cfg.IDP.GroupsScope
-		}
-		if statusBS.UsernameClaim == "" {
-			statusBS.UsernameClaim = cfg.IDP.EffectiveUsernameClaim()
-			statusBS.UsernameClaimUnique = cfg.IDP.UsernameClaimUnique
-		}
+		return nil, err
 	}
 
 	uiAuth := opts.uiAuthOverride
@@ -475,11 +436,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 	// Support both external key file paths (reloadable on SIGHUP, works while
 	// locked) and inline decrypted private key PEM from SOPS without ever
 	// passing key material to os.Stat or echoing it in errors (§3, §12a).
-	if statusBS.ListenAddr == "" || statusBS.ListenCert == "" || statusBS.ListenKey == "" {
-		_ = statusLn.Close()
-		_ = svc.Close()
-		return nil, errors.New("listen.addr, listen.cert, and listen.key must be configured")
-	}
+
 	var (
 		agentReloader *tlsutil.CertReloader
 		agentLn       net.Listener
@@ -622,4 +579,88 @@ func splitCSV(s string) []string {
 		}
 	}
 	return out
+}
+
+type bootstrapOptions struct {
+	statusAddr, statusCert, statusKey, uiClientID, issuer string
+	unlockPrincipals                                      []string
+}
+
+func (opts bootstrapOptions) parse(raw []byte) (config.BootstrapStatusPage, error) {
+	statusBS, err := config.ParseBootstrapStatusPage(raw)
+	if err != nil && (opts.statusAddr == "" || opts.statusCert == "" || opts.statusKey == "") {
+		return config.BootstrapStatusPage{}, fmt.Errorf("bootstrap status_page config: %w", err)
+	}
+	if opts.statusAddr != "" {
+		statusBS.Addr = opts.statusAddr
+	}
+	if opts.statusCert != "" {
+		statusBS.Cert = opts.statusCert
+	}
+	if opts.statusKey != "" {
+		statusBS.Key = opts.statusKey
+	}
+	if opts.uiClientID != "" {
+		statusBS.UIClientID = opts.uiClientID
+	}
+	if opts.issuer != "" {
+		statusBS.Issuer = opts.issuer
+	}
+	if len(opts.unlockPrincipals) > 0 {
+		for _, p := range opts.unlockPrincipals {
+			if err := config.ValidatePrincipal(p); err != nil {
+				return config.BootstrapStatusPage{}, fmt.Errorf("invalid -unlock principal: %w", err)
+			}
+		}
+		statusBS.UnlockPrincipals = append([]string(nil), opts.unlockPrincipals...)
+	}
+
+	return statusBS, nil
+}
+
+func completeBootstrap(statusBS config.BootstrapStatusPage, cfg *config.Config, locked bool) (config.BootstrapStatusPage, error) {
+	if locked && len(statusBS.UnlockPrincipals) == 0 {
+		return statusBS, errors.New("locked startup requires unlock principals (configure unencrypted unlock: [...] or -unlock)")
+	}
+
+	// Fill any listener or UI login fields from the decrypted config if unlocked;
+	// when locked, these come from the unencrypted section of the SOPS file.
+	if !locked {
+		if statusBS.Instance == "" {
+			statusBS.Instance = cfg.Instance
+		}
+		if statusBS.ListenAddr == "" {
+			statusBS.ListenAddr = cfg.Listen.Addr
+		}
+		if statusBS.ListenCert == "" {
+			statusBS.ListenCert = cfg.Listen.Cert
+		}
+		if statusBS.ListenKey == "" {
+			statusBS.ListenKey = cfg.Listen.Key
+		}
+		if statusBS.UIClientID == "" {
+			statusBS.UIClientID = cfg.EffectiveUIClientID()
+		}
+		if statusBS.Issuer == "" {
+			statusBS.Issuer = cfg.IDP.Issuer
+		}
+		if statusBS.ClientSecret == "" {
+			statusBS.ClientSecret = cfg.IDP.ClientSecret
+		}
+		if statusBS.GroupsClaim == "" {
+			statusBS.GroupsClaim = cfg.IDP.EffectiveGroupsClaim()
+		}
+		if statusBS.GroupsScope == "" {
+			statusBS.GroupsScope = cfg.IDP.GroupsScope
+		}
+		if statusBS.UsernameClaim == "" {
+			statusBS.UsernameClaim = cfg.IDP.EffectiveUsernameClaim()
+			statusBS.UsernameClaimUnique = cfg.IDP.UsernameClaimUnique
+		}
+	}
+
+	if statusBS.ListenAddr == "" || statusBS.ListenCert == "" || statusBS.ListenKey == "" {
+		return statusBS, errors.New("listen.addr, listen.cert, and listen.key must be configured")
+	}
+	return statusBS, nil
 }

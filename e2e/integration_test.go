@@ -86,7 +86,7 @@ func TestIntegration(t *testing.T) {
 	uiAddr := "127.0.0.1:" + strings.TrimPrefix(f.uiURL, "https://localhost:")
 	apiKey := integrationEnv(t, "E2E_POCKETID_API_KEY")
 	passphrase := "integration-unlock-passphrase-0123456789"
-	identity := agekey.NewX25519(t)
+	identity := agekey.NewHybrid(t)
 	tlsKey, err := os.ReadFile(f.pki.leafKeyFn)
 	if err != nil {
 		t.Fatal(err)

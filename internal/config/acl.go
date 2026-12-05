@@ -445,10 +445,14 @@ func (c *Config) HasApproverForPairs(pairs []grants.Pair) bool {
 		names := make(map[string]bool)
 		groupAccess := false
 		for name, entry := range c.Access {
-			if entry == nil || entry.None || !slices.ContainsFunc(c.rulesForGroup(name), func(rule CredentialRule) bool {
+			if entry == nil || !slices.ContainsFunc(c.rulesForGroup(name), func(rule CredentialRule) bool {
 				return rule.MatchesPair(pair)
 			}) {
 				continue
+			}
+			if entry.None {
+				groupAccess = true
+				break
 			}
 			for _, principal := range entry.Principals {
 				if name, ok := strings.CutPrefix(principal, "user:"); ok {
