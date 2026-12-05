@@ -26,6 +26,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -209,7 +210,7 @@ func testStatusConfig() *config.Config {
 			RefreshWindow: config.Duration(24 * time.Hour),
 			SessionIdle:   config.Duration(60 * time.Minute),
 		},
-		GitHub: config.GitHubConfig{
+		GitHub: githubpolicy.GitHubConfig{
 			Token: "do-not-leak-github-token",
 		},
 		Secrets: map[string]secretpolicy.SecretConfig{

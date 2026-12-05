@@ -32,6 +32,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/gitgw"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/mcpserver"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
@@ -522,11 +523,11 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 			RefreshWindow: config.Duration(24 * time.Hour),
 			SessionIdle:   config.Duration(30 * time.Minute),
 		},
-		GitHub: config.GitHubConfig{
+		GitHub: githubpolicy.GitHubConfig{
 			Token:    "ghp_test_secret_token",
 			SSHKey:   upstream.privateKey,
 			HostKeys: []string{upstream.hostKey},
-			Identity: config.GitIdentity{
+			Identity: githubpolicy.GitIdentity{
 				Name:  "Alice Example",
 				Email: "alice@example.com",
 			},

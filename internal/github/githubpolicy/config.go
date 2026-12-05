@@ -1,0 +1,109 @@
+package githubpolicy
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
+)
+
+// DefaultGitHubAPIBaseURL is the default GitHub REST API origin (§6).
+const DefaultGitHubAPIBaseURL = "https://api.github.com"
+
+// GitHubConfig holds GitHub credentials and per-repo push policy (§6).
+type GitHubConfig struct {
+	Token      string                `yaml:"token"`
+	APIBaseURL string                `yaml:"api_base_url,omitempty"`
+	SSHKey     string                `yaml:"ssh_key"`
+	HostKeys   []string              `yaml:"host_keys"`
+	Identity   GitIdentity           `yaml:"identity"`
+	Repos      map[string]RepoPolicy `yaml:"repos"`
+	Push       PushPolicy            `yaml:"push"`
+}
+
+// EffectiveAPIBaseURL returns github.api_base_url if configured, otherwise
+// DefaultGitHubAPIBaseURL.
+func (g GitHubConfig) EffectiveAPIBaseURL() string {
+	if s := strings.TrimSpace(g.APIBaseURL); s != "" {
+		return strings.TrimRight(s, "/")
+	}
+	return DefaultGitHubAPIBaseURL
+}
+
+// GitIdentity is the owner's commit author/committer identity (§7).
+type GitIdentity struct {
+	Name  string `yaml:"name"`
+	Email string `yaml:"email"`
+}
+
+// RepoPolicy holds optional per-repository push protections (§6.3).
+type RepoPolicy struct {
+	ProtectedPaths []string `yaml:"protected_paths"`
+	AllowedBases   []string `yaml:"allowed_bases"`
+}
+
+// PushPolicy holds global git push enforcement flags (§6.3).
+type PushPolicy struct {
+	ForceOwnPrefix bool `yaml:"force_own_prefix"`
+	DenyGitHubDir  bool `yaml:"deny_github_dir"`
+}
+
+// ValidateGitHub validates the `github` configuration and rewrites its repos
+// map in place with lowercased, trimmed owner/name keys. Errors carry the
+// "config: github..." text config.Validate reports.
+func ValidateGitHub(g *GitHubConfig) error {
+	if strings.TrimSpace(g.Token) == "" {
+		return errors.New("config: github.token is required")
+	}
+	if strings.TrimSpace(g.APIBaseURL) != "" {
+		if err := cfgval.ValidateHTTPSOrigin("github.api_base_url", g.APIBaseURL); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(g.SSHKey) == "" {
+		return errors.New("config: github.ssh_key is required")
+	}
+	if strings.TrimSpace(g.Identity.Name) == "" {
+		return errors.New("config: github.identity.name is required")
+	}
+	if strings.TrimSpace(g.Identity.Email) == "" {
+		return errors.New("config: github.identity.email is required")
+	}
+	if len(g.Repos) > 0 {
+		normalizedRepos := make(map[string]RepoPolicy, len(g.Repos))
+		for repo, policy := range g.Repos {
+			canon := strings.ToLower(strings.TrimSpace(repo))
+			parts := strings.Split(canon, "/")
+			if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+				return fmt.Errorf("config: invalid github.repos key %q", repo)
+			}
+			if _, dup := normalizedRepos[canon]; dup {
+				return fmt.Errorf("config: duplicate github.repos policy for %q", canon)
+			}
+			for _, p := range policy.ProtectedPaths {
+				if strings.TrimSpace(p) == "" {
+					return fmt.Errorf("config: github.repos.%s has empty protected_path", canon)
+				}
+			}
+			normalizedRepos[canon] = policy
+		}
+		g.Repos = normalizedRepos
+	}
+	return nil
+}
+
+// CredentialSummaries returns the status page credential rows of the GitHub
+// access token and the GitHub SSH key.
+func CredentialSummaries(g GitHubConfig, loadedAt time.Time) []cfgval.CredentialSummary {
+	return []cfgval.CredentialSummary{
+		{Name: "github_token", Type: "github-access-token", LoadedAt: loadedAt},
+		{
+			Name:        "github_ssh_key",
+			Type:        "ssh-private-key",
+			LoadedAt:    loadedAt,
+			Fingerprint: cfgval.SSHKeyFingerprint(g.SSHKey),
+		},
+	}
+}

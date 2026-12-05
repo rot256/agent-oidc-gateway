@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/mcpserver"
 )
 
@@ -26,7 +26,7 @@ func configureIntegrationGitHub(t *testing.T, f *integration) integrationScenari
 	}
 }
 
-func startIntegrationGitHub(t *testing.T, f *integration) config.GitHubConfig {
+func startIntegrationGitHub(t *testing.T, f *integration) githubpolicy.GitHubConfig {
 	t.Helper()
 	const token = "integration-github-upstream-0123456789"
 	f.private = append(f.private, token)
@@ -45,9 +45,9 @@ func startIntegrationGitHub(t *testing.T, f *integration) config.GitHubConfig {
 			http.NotFound(w, r)
 		}
 	}))
-	return config.GitHubConfig{
+	return githubpolicy.GitHubConfig{
 		Token: token, APIBaseURL: origin, SSHKey: f.git.owner.private, HostKeys: []string{f.git.host.public},
-		Identity: config.GitIdentity{Name: "Fixture Owner", Email: "owner@example.com"},
+		Identity: githubpolicy.GitIdentity{Name: "Fixture Owner", Email: "owner@example.com"},
 	}
 }
 

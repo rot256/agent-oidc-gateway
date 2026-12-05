@@ -18,6 +18,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
@@ -172,7 +173,7 @@ func TestCILog_CompressedAndExpandedSizeLimits(t *testing.T) {
 		grantID:   "grant5678",
 		pairs:     []grants.Pair{readPair},
 		cfg: &config.Config{
-			GitHub: config.GitHubConfig{Token: testToken},
+			GitHub: githubpolicy.GitHubConfig{Token: testToken},
 		},
 	}
 
@@ -270,7 +271,7 @@ func TestCIRerun_RefusesForbiddenTriggers(t *testing.T) {
 				sessionID: "sess1234",
 				grantID:   "grant5678",
 				pairs:     []grants.Pair{pair},
-				cfg:       &config.Config{GitHub: config.GitHubConfig{Token: "ghp_secret"}},
+				cfg:       &config.Config{GitHub: githubpolicy.GitHubConfig{Token: "ghp_secret"}},
 			}
 			svc := NewService(auth, auditlog.New(&bytes.Buffer{}, 20),
 				WithBaseURL(srv.URL),
@@ -302,7 +303,7 @@ func TestReadTool_BlocksUnexpectedRedirect(t *testing.T) {
 		sessionID: "sess1234",
 		grantID:   "grant5678",
 		pairs:     []grants.Pair{pair},
-		cfg:       &config.Config{GitHub: config.GitHubConfig{Token: "ghp_secret"}},
+		cfg:       &config.Config{GitHub: githubpolicy.GitHubConfig{Token: "ghp_secret"}},
 	}
 	svc := NewService(auth, auditlog.New(&bytes.Buffer{}, 20),
 		WithBaseURL(srv.URL),
@@ -325,7 +326,7 @@ func TestBaseURL_RequiresHTTPSByDefault(t *testing.T) {
 		grantID:   "grant5678",
 		pairs:     []grants.Pair{pair},
 		cfg: &config.Config{
-			GitHub: config.GitHubConfig{
+			GitHub: githubpolicy.GitHubConfig{
 				Token:      "ghp_secret",
 				APIBaseURL: "http://127.0.0.1:9999",
 			},
@@ -353,7 +354,7 @@ func newTestService(t *testing.T, baseURL string, cfg *config.Config, rawPairs .
 		pairs = append(pairs, p)
 	}
 	if cfg == nil {
-		cfg = &config.Config{GitHub: config.GitHubConfig{Token: "ghp_secret"}}
+		cfg = &config.Config{GitHub: githubpolicy.GitHubConfig{Token: "ghp_secret"}}
 	}
 	auth := &stubAuth{
 		sessionID: "sess1234",

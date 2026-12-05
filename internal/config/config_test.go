@@ -26,6 +26,8 @@ import (
 	sopsyaml "github.com/getsops/sops/v3/stores/yaml"
 	"github.com/rot256/age-plugin-sym/sym"
 	"golang.org/x/crypto/ssh"
+
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 )
 
 type testAgeKey struct {
@@ -455,8 +457,8 @@ func TestParseStrict_RejectsUnknownDuplicateAndMissingFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseStrict default: %v", err)
 	}
-	if cfgDefault.GitHub.EffectiveAPIBaseURL() != DefaultGitHubAPIBaseURL {
-		t.Fatalf("EffectiveAPIBaseURL = %q, want %q", cfgDefault.GitHub.EffectiveAPIBaseURL(), DefaultGitHubAPIBaseURL)
+	if cfgDefault.GitHub.EffectiveAPIBaseURL() != githubpolicy.DefaultGitHubAPIBaseURL {
+		t.Fatalf("EffectiveAPIBaseURL = %q, want %q", cfgDefault.GitHub.EffectiveAPIBaseURL(), githubpolicy.DefaultGitHubAPIBaseURL)
 	}
 	withBase := strings.Replace(valid, "  token: ghp_test_token_value\n", "  token: ghp_test_token_value\n  api_base_url: https://api.github.example.internal\n", 1)
 	cfgOverride, err := ParseStrict([]byte(withBase))

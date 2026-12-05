@@ -19,6 +19,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
@@ -228,7 +229,7 @@ func (s *Service) logWarn(msg string, args ...any) {
 	}
 }
 
-func (s *Service) githubConfig() (*config.GitHubConfig, string, error) {
+func (s *Service) githubConfig() (*githubpolicy.GitHubConfig, string, error) {
 	if s.auth == nil {
 		return nil, "", ErrNotConfigured
 	}

@@ -20,6 +20,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -85,9 +86,9 @@ func sampleConfig() *config.Config {
 			RefreshWindow: config.Duration(24 * time.Hour),
 			SessionIdle:   config.Duration(60 * time.Minute),
 		},
-		GitHub: config.GitHubConfig{
+		GitHub: githubpolicy.GitHubConfig{
 			Token: "secret-github-token-do-not-leak",
-			Repos: map[string]config.RepoPolicy{
+			Repos: map[string]githubpolicy.RepoPolicy{
 				"acme/infra": {
 					ProtectedPaths: []string{"roles/gateway/", ".sops.yaml"},
 					AllowedBases:   []string{"main"},

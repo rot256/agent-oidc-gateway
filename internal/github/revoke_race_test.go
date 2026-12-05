@@ -17,6 +17,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 )
 
 const (
@@ -47,7 +48,7 @@ func newLiveManager(t *testing.T) *credservice.Manager {
 			RefreshWindow: config.Duration(24 * time.Hour),
 			SessionIdle:   config.Duration(60 * time.Minute),
 		},
-		GitHub:   config.GitHubConfig{Token: liveGitHubToken},
+		GitHub:   githubpolicy.GitHubConfig{Token: liveGitHubToken},
 		LoadedAt: time.Now().UTC(),
 	}
 	mgr, err := credservice.NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50))

@@ -19,6 +19,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -35,7 +36,7 @@ type Config struct {
 	CredentialGroups map[string][]string                  `yaml:"credential_groups,omitempty"`
 	Access           map[string]*AccessEntry              `yaml:"access,omitempty"`
 	Lifetimes        LifetimesConfig                      `yaml:"lifetimes"`
-	GitHub           GitHubConfig                         `yaml:"github"`
+	GitHub           githubpolicy.GitHubConfig            `yaml:"github"`
 	Signing          SigningConfig                        `yaml:"signing,omitempty"`
 	Boxes            map[string]BoxConfig                 `yaml:"boxes"`
 	AWS              aws.Config                           `yaml:"aws,omitempty"`
@@ -129,47 +130,6 @@ type LifetimesConfig struct {
 	Access        Duration `yaml:"access"`
 	RefreshWindow Duration `yaml:"refresh_window"`
 	SessionIdle   Duration `yaml:"session_idle"`
-}
-
-// DefaultGitHubAPIBaseURL is the default GitHub REST API origin (§6).
-const DefaultGitHubAPIBaseURL = "https://api.github.com"
-
-// GitHubConfig holds GitHub credentials and per-repo push policy (§6).
-type GitHubConfig struct {
-	Token      string                `yaml:"token"`
-	APIBaseURL string                `yaml:"api_base_url,omitempty"`
-	SSHKey     string                `yaml:"ssh_key"`
-	HostKeys   []string              `yaml:"host_keys"`
-	Identity   GitIdentity           `yaml:"identity"`
-	Repos      map[string]RepoPolicy `yaml:"repos"`
-	Push       PushPolicy            `yaml:"push"`
-}
-
-// EffectiveAPIBaseURL returns github.api_base_url if configured, otherwise
-// DefaultGitHubAPIBaseURL.
-func (g GitHubConfig) EffectiveAPIBaseURL() string {
-	if s := strings.TrimSpace(g.APIBaseURL); s != "" {
-		return strings.TrimRight(s, "/")
-	}
-	return DefaultGitHubAPIBaseURL
-}
-
-// GitIdentity is the owner's commit author/committer identity (§7).
-type GitIdentity struct {
-	Name  string `yaml:"name"`
-	Email string `yaml:"email"`
-}
-
-// RepoPolicy holds optional per-repository push protections (§6.3).
-type RepoPolicy struct {
-	ProtectedPaths []string `yaml:"protected_paths"`
-	AllowedBases   []string `yaml:"allowed_bases"`
-}
-
-// PushPolicy holds global git push enforcement flags (§6.3).
-type PushPolicy struct {
-	ForceOwnPrefix bool `yaml:"force_own_prefix"`
-	DenyGitHubDir  bool `yaml:"deny_github_dir"`
 }
 
 // SigningConfig holds the SSH commit-signing private key (§7).
@@ -387,42 +347,8 @@ func (c *Config) Validate() error {
 		return errors.New("config: lifetimes.session_idle must be positive")
 	}
 
-	if strings.TrimSpace(c.GitHub.Token) == "" {
-		return errors.New("config: github.token is required")
-	}
-	if strings.TrimSpace(c.GitHub.APIBaseURL) != "" {
-		if err := cfgval.ValidateHTTPSOrigin("github.api_base_url", c.GitHub.APIBaseURL); err != nil {
-			return err
-		}
-	}
-	if strings.TrimSpace(c.GitHub.SSHKey) == "" {
-		return errors.New("config: github.ssh_key is required")
-	}
-	if strings.TrimSpace(c.GitHub.Identity.Name) == "" {
-		return errors.New("config: github.identity.name is required")
-	}
-	if strings.TrimSpace(c.GitHub.Identity.Email) == "" {
-		return errors.New("config: github.identity.email is required")
-	}
-	if len(c.GitHub.Repos) > 0 {
-		normalizedRepos := make(map[string]RepoPolicy, len(c.GitHub.Repos))
-		for repo, policy := range c.GitHub.Repos {
-			canon := strings.ToLower(strings.TrimSpace(repo))
-			parts := strings.Split(canon, "/")
-			if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-				return fmt.Errorf("config: invalid github.repos key %q", repo)
-			}
-			if _, dup := normalizedRepos[canon]; dup {
-				return fmt.Errorf("config: duplicate github.repos policy for %q", canon)
-			}
-			for _, p := range policy.ProtectedPaths {
-				if strings.TrimSpace(p) == "" {
-					return fmt.Errorf("config: github.repos.%s has empty protected_path", canon)
-				}
-			}
-			normalizedRepos[canon] = policy
-		}
-		c.GitHub.Repos = normalizedRepos
+	if err := githubpolicy.ValidateGitHub(&c.GitHub); err != nil {
+		return err
 	}
 
 	if strings.TrimSpace(c.Signing.Key) != "" {
@@ -540,15 +466,7 @@ func (c *Config) CredentialSummaries() []CredentialSummary {
 	if strings.TrimSpace(c.IDP.ClientSecret) != "" {
 		out = append(out, CredentialSummary{Name: "idp_client_secret", Type: "oidc-client-secret", LoadedAt: c.LoadedAt})
 	}
-	out = append(out,
-		CredentialSummary{Name: "github_token", Type: "github-access-token", LoadedAt: c.LoadedAt},
-		CredentialSummary{
-			Name:        "github_ssh_key",
-			Type:        "ssh-private-key",
-			LoadedAt:    c.LoadedAt,
-			Fingerprint: cfgval.SSHKeyFingerprint(c.GitHub.SSHKey),
-		},
-	)
+	out = append(out, githubpolicy.CredentialSummaries(c.GitHub, c.LoadedAt)...)
 	if strings.TrimSpace(c.Signing.Key) != "" {
 		out = append(out, CredentialSummary{
 			Name:        "signing_key",
