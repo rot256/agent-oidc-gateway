@@ -1,10 +1,11 @@
 name: CI
 
+# CI runs once per merge candidate: the stacked batch is pushed to a
+# land/* branch, and main is fast-forwarded to the tested commit.
 on:
   push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+    branches: ['land/**']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -117,8 +118,6 @@ jobs:
         run: docker rm -f ssh-e2e-box >/dev/null 2>&1 || true
 
   concurrency:
-    # The repeated race run is expensive; run it on main only.
-    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
