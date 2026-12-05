@@ -270,18 +270,16 @@ func (h *Handler) runGitStdout(ctx context.Context, args []string, extraEnv []st
 	return stdout.Bytes(), nil
 }
 
-// validateAndPushUpstream enforces push policy inside the gateway process,
-// serialized per repo, and pushes the exact validated ref updates to upstream
-// before allowing git-receive-pack to update the mirror's refs (§6.3, §6.4).
-func (h *Handler) validateAndPushUpstream(
+// validateAndPushUpstreamLocked enforces push policy inside the gateway
+// process and pushes the exact validated ref updates to upstream before
+// allowing git-receive-pack to update the mirror's refs (§6.3, §6.4).
+// Caller must hold repoLock(owner/repo).Lock() until receive-pack exits.
+func (h *Handler) validateAndPushUpstreamLocked(
 	ctx context.Context,
 	sessionID, owner, repo, mirrorPath string,
 	req hookRequest,
 ) (updates []RefUpdate, outcome string, reason string, resp hookResponse) {
 	repoSlug := owner + "/" + repo
-	lock := h.repoLock(repoSlug)
-	lock.Lock()
-	defer lock.Unlock()
 
 	// Re-check session liveness and github:write grant right before pushing upstream.
 	if _, live := h.auth.SessionLive(sessionID); !live {

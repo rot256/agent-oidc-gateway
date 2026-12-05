@@ -593,16 +593,17 @@ func concGitMust(t testing.TB, dir string, args ...string) string {
 }
 
 type concEnv struct {
-	t        testing.TB
-	up       *fakeUpstream
-	auth     *concAuth
-	h        *Handler
-	bridge   *gwBridge
-	upRepo   string
-	local    string
-	mainOID  string
-	testBin  string
-	shutOnce sync.Once
+	t         testing.TB
+	up        *fakeUpstream
+	auth      *concAuth
+	h         *Handler
+	bridge    *gwBridge
+	upRepo    string
+	local     string
+	mainOID   string
+	testBin   string
+	helperDir string
+	shutOnce  sync.Once
 }
 
 func newConcEnv(t testing.TB, sessions ...string) *concEnv {
@@ -614,9 +615,23 @@ func newConcEnv(t testing.TB, sessions ...string) *concEnv {
 	// Run the gateway helpers (pre-receive hook, upstream SSH shim) through
 	// a wrapper that disables the race runtime's one-second exit delay; the
 	// handler gives its git children a fixed environment, so GORACE cannot
-	// be passed any other way.
-	wrapper := filepath.Join(t.TempDir(), "gateway")
-	script := fmt.Sprintf("#!/bin/sh\nGORACE=atexit_sleep_ms=0 exec '%s' \"$@\"\n", testBin)
+	// be passed any other way. If a "pause" file exists in helperDir, the
+	// next pre-receive hook claims it and, after the hook has finished,
+	// writes to the "hooked" FIFO and waits for the "resume" FIFO before
+	// exiting (see pauseNextHook).
+	helperDir := t.TempDir()
+	wrapper := filepath.Join(helperDir, "gateway")
+	script := fmt.Sprintf(`#!/bin/sh
+d='%[1]s'
+if [ "$%[3]s" = %[4]s ] && mv "$d/pause" "$d/paused" 2>/dev/null; then
+	GORACE=atexit_sleep_ms=0 '%[2]s' "$@"
+	rc=$?
+	echo "$rc" > "$d/hooked"
+	cat "$d/resume" > /dev/null
+	exit "$rc"
+fi
+GORACE=atexit_sleep_ms=0 exec '%[2]s' "$@"
+`, helperDir, testBin, envGitHelper, helperPreReceive)
 	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -652,7 +667,7 @@ func newConcEnv(t testing.TB, sessions ...string) *concEnv {
 	}
 	e := &concEnv{
 		t: t, up: up, auth: auth, h: h, upRepo: upRepo, local: local,
-		mainOID: mainOID, testBin: testBin,
+		mainOID: mainOID, testBin: testBin, helperDir: helperDir,
 	}
 	e.bridge = startBridge(t, h)
 	t.Cleanup(e.shutdown)

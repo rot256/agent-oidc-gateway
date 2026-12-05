@@ -516,13 +516,22 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 
 	var (
 		stateMu     sync.Mutex
+		hookLocked  bool
 		hookCalled  bool
 		hookUpdates []RefUpdate
 		hookOutcome string
 		hookReason  string
 	)
+	// The hook takes the repo lock and keeps it until receive-pack has
+	// exited: receive-pack updates the mirror refs only after the hook
+	// returns, and a mirror refresh in between would write the pushed refs
+	// first and make receive-pack fail the push it just sent upstream.
 	sockPath, token, cleanupHook, err := h.startHookServer(ctx, mp, func(hctx context.Context, hreq hookRequest) hookResponse {
-		updates, outcome, reason, resp := h.validateAndPushUpstream(hctx, req.SessionID, parsed.Owner, parsed.Repo, mp, hreq)
+		lock.Lock()
+		stateMu.Lock()
+		hookLocked = true
+		stateMu.Unlock()
+		updates, outcome, reason, resp := h.validateAndPushUpstreamLocked(hctx, req.SessionID, parsed.Owner, parsed.Repo, mp, hreq)
 		stateMu.Lock()
 		hookCalled = true
 		hookUpdates = updates
@@ -543,7 +552,6 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		replySSHRequest(req.Request, false)
 		return
 	}
-	defer cleanupHook()
 
 	replySSHRequest(req.Request, true)
 
@@ -558,7 +566,13 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	}
 	exitCode := h.runGitOverChannel(ctx, req.Channel, args, extraEnv)
 
+	// receive-pack has exited. Once the hook server is done, the hook can
+	// no longer take the repo lock, so release it if the hook holds it.
+	cleanupHook()
 	stateMu.Lock()
+	if hookLocked {
+		lock.Unlock()
+	}
 	called := hookCalled
 	updates := hookUpdates
 	outcome := hookOutcome
