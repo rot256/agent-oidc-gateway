@@ -313,7 +313,8 @@ The credential service holds a GitHub access token (for typed REST tools) and a 
 
 ### 6.3 Push policy
 
-- Allowed refs: only `refs/heads/agent/<session>/…`, no tags, notes, or deletes; new branches must descend from the default branch; updates must fast-forward; optional `.github/` denial and per-repo `protected_paths`.
+- Allowed refs: only `refs/heads/agent/<session>/…`, no tags, notes, or deletes; new branches must descend from the default branch; updates must fast-forward unless `force_own_prefix` permits rewrites within the same session prefix.
+- Path policy checks every commit introduced to the branch (relative to its old tip or, for a new branch, the current default branch). Each merge is compared with every parent. This checks intermediate commits even if a later commit reverts them. Rewrites also compare the old and new tip trees. Protected paths match complete path components, case-sensitively. `deny_github_dir` additionally blocks any case variant of the root `.github` entry or its descendants. Renames check both names, and symlinks and gitlinks are checked at their own paths without following their targets.
 - Mirror config is read-only and owned by the image (`receive.denyDeletes`, `receive.denyNonFastForwards`, `receive.advertisePushOptions=false`, `transfer.fsckObjects`, `receive.maxInputSize`, fixed `core.hooksPath`).
 - Child git processes receive a fixed environment with no credential helpers and no `file://` or `ext::` transports.
 - Pushes execute one ref at a time with explicit refspecs (never `+`) and expected old OIDs, serialized per repo and reconciled against GitHub if an outcome is ambiguous.
