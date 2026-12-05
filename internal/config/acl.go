@@ -14,7 +14,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -121,36 +120,14 @@ func MatchesPrincipals(principals []string, username string, groups []string) bo
 
 // CredentialRule is a parsed pattern from `credential_groups:` (§5.7).
 type CredentialRule struct {
-	Raw             string
-	Permission      string
-	Target          string
-	Cloudflare      cloudflare.Rule // cloudflare:<scope> <target>
-	ProjectPattern  string          // Hetzner project name pattern (hcloud:*)
-	LabelKeyPattern string          // Hetzner label key pattern (hcloud:* with '[k=v]')
-	LabelValPattern string          // Hetzner label value pattern (hcloud:* with '[k=v]')
-	HasLabel        bool
-	ZonePattern     string // lowercased DNS zone pattern (hcloud:dns)
-	RecordPattern   string // lowercased DNS record-name pattern (hcloud:dns)
-	HasZone         bool
-	HasRecord       bool
+	Raw        string
+	Permission string
+	Target     string
+	Cloudflare cloudflare.Rule // cloudflare:<scope> <target>
 
 	githubpolicy.RepoRule        // github:<perm> [target]
 	secretpolicy.DestinationRule // token:use [target]
-}
-
-var validHCloudRulePerms = map[string]struct{}{
-	"hcloud:*":         {},
-	"hcloud:read":      {},
-	"hcloud:write":     {},
-	"hcloud:dangerous": {},
-	"hcloud:dns":       {},
-}
-
-var validHetznerStorageRulePerms = map[string]struct{}{
-	"hetzner:storage:*":         {},
-	"hetzner:storage:read":      {},
-	"hetzner:storage:write":     {},
-	"hetzner:storage:dangerous": {},
+	hetznerpolicy.ProjectRule    // hcloud:<perm> or hetzner:storage:<perm> [target]
 }
 
 var forbiddenRulePerms = map[string]struct{}{
@@ -222,17 +199,12 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 			return CredentialRule{}, fmt.Errorf("credential group rule %q: %w", raw, err)
 		}
 		return CredentialRule{Raw: raw, Permission: perm, Target: cf.Target, Cloudflare: cf}, nil
-	case strings.HasPrefix(perm, "hcloud:"):
-		if _, ok := validHCloudRulePerms[perm]; !ok {
-			return CredentialRule{}, fmt.Errorf("credential group rule %q: unknown hcloud permission %q", raw, perm)
+	case hetznerpolicy.IsRulePermission(perm):
+		ruleTarget, pr, err := hetznerpolicy.ParseRule(perm, target)
+		if err != nil {
+			return CredentialRule{}, fmt.Errorf("credential group rule %q: %w", raw, err)
 		}
-		return parseHCloudCredentialRule(raw, perm, target)
-
-	case strings.HasPrefix(perm, "hetzner:storage:"):
-		if _, ok := validHetznerStorageRulePerms[perm]; !ok {
-			return CredentialRule{}, fmt.Errorf("credential group rule %q: unknown hetzner:storage permission %q", raw, perm)
-		}
-		return parseHCloudCredentialRule(raw, perm, target)
+		return CredentialRule{Raw: raw, Permission: perm, Target: ruleTarget, ProjectRule: pr}, nil
 
 	case strings.HasPrefix(perm, sshpolicy.PermissionPrefix):
 		if err := sshpolicy.ValidateRule(perm); err != nil {
@@ -243,102 +215,6 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 	default:
 		return CredentialRule{}, fmt.Errorf("credential group rule %q: unknown permission %q", raw, perm)
 	}
-}
-
-func parseHCloudCredentialRule(raw, perm, target string) (CredentialRule, error) {
-	if target == "" || target == "*" {
-		return CredentialRule{Raw: raw, Permission: perm, Target: target, ProjectPattern: "*"}, nil
-	}
-	if perm == hetznerpolicy.PermHCloudDNS {
-		return parseHCloudDNSCredentialRule(raw, perm, target)
-	}
-	openIdx := strings.IndexByte(target, '[')
-	closeIdx := strings.IndexByte(target, ']')
-	if openIdx >= 0 || closeIdx >= 0 {
-		if perm == hetznerpolicy.PermHCloudRead || perm == hetznerpolicy.PermHetznerStorageRead {
-			return CredentialRule{}, fmt.Errorf("credential group rule %q: %s does not take a label selector", raw, perm)
-		}
-		if openIdx <= 0 || closeIdx != len(target)-1 || strings.IndexByte(target[openIdx+1:], '[') >= 0 {
-			return CredentialRule{}, fmt.Errorf("credential group rule %q: invalid label target %q", raw, target)
-		}
-		projPat := target[:openIdx]
-		if strings.ContainsAny(projPat, "/=") {
-			return CredentialRule{}, fmt.Errorf("credential group rule %q: invalid project pattern %q", raw, projPat)
-		}
-		inner := target[openIdx+1 : closeIdx]
-		kPat, vPat, ok := strings.Cut(inner, "=")
-		if !ok || kPat == "" || vPat == "" || strings.Contains(vPat, "=") {
-			return CredentialRule{}, fmt.Errorf("credential group rule %q: invalid label selector %q", raw, inner)
-		}
-		return CredentialRule{
-			Raw:             raw,
-			Permission:      perm,
-			Target:          target,
-			ProjectPattern:  projPat,
-			LabelKeyPattern: kPat,
-			LabelValPattern: vPat,
-			HasLabel:        true,
-		}, nil
-	}
-	if strings.ContainsAny(target, "/=") {
-		return CredentialRule{}, fmt.Errorf("credential group rule %q: invalid project target %q", raw, target)
-	}
-	return CredentialRule{
-		Raw:            raw,
-		Permission:     perm,
-		Target:         target,
-		ProjectPattern: target,
-	}, nil
-}
-
-func parseHCloudDNSCredentialRule(raw, perm, target string) (CredentialRule, error) {
-	if strings.ContainsAny(target, "[]=") {
-		return CredentialRule{}, fmt.Errorf("credential group rule %q: hcloud:dns target cannot contain label brackets", raw)
-	}
-	parts := strings.Split(target, "/")
-	if len(parts) < 1 || len(parts) > 3 {
-		return CredentialRule{}, fmt.Errorf("credential group rule %q: invalid hcloud:dns target %q", raw, target)
-	}
-	projPat := parts[0]
-	if projPat == "" {
-		return CredentialRule{}, fmt.Errorf("credential group rule %q: empty project pattern", raw)
-	}
-	if len(parts) == 1 {
-		return CredentialRule{
-			Raw:            raw,
-			Permission:     perm,
-			Target:         projPat,
-			ProjectPattern: projPat,
-		}, nil
-	}
-	zonePat := strings.ToLower(parts[1])
-	if zonePat == "" {
-		return CredentialRule{}, fmt.Errorf("credential group rule %q: empty zone pattern", raw)
-	}
-	if len(parts) == 2 {
-		return CredentialRule{
-			Raw:            raw,
-			Permission:     perm,
-			Target:         projPat + "/" + zonePat,
-			ProjectPattern: projPat,
-			ZonePattern:    zonePat,
-			HasZone:        true,
-		}, nil
-	}
-	recPat := strings.ToLower(parts[2])
-	if recPat == "" {
-		return CredentialRule{}, fmt.Errorf("credential group rule %q: empty record-name pattern", raw)
-	}
-	return CredentialRule{
-		Raw:            raw,
-		Permission:     perm,
-		Target:         projPat + "/" + zonePat + "/" + recPat,
-		ProjectPattern: projPat,
-		ZonePattern:    zonePat,
-		RecordPattern:  recPat,
-		HasZone:        true,
-		HasRecord:      true,
-	}, nil
 }
 
 // MatchesPair reports whether pair falls inside this credential group rule (§5.7).
@@ -358,97 +234,8 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 	case secretpolicy.IsPermission(r.Permission):
 		return r.DestinationRule.MatchesDestination(r.Target, pair)
 
-	case strings.HasPrefix(r.Permission, "hcloud:"):
-		if !strings.HasPrefix(pair.Permission, "hcloud:") {
-			return false
-		}
-		if r.Permission != "hcloud:*" && r.Permission != pair.Permission {
-			return false
-		}
-		if pair.Target.Project == "" || strings.ContainsAny(pair.Target.Project, "[]=/") {
-			return false
-		}
-		if pair.Permission == hetznerpolicy.PermHCloudDNS {
-			if pair.Target.Kind != grants.TargetHCloudDNS || pair.Target.Zone == "" {
-				return false
-			}
-			if r.HasLabel {
-				return false
-			}
-			if r.Target == "" || r.Target == "*" {
-				return true
-			}
-			if !matchGlobNoHetznerSep(r.ProjectPattern, pair.Target.Project) {
-				return false
-			}
-			if r.HasZone {
-				if !matchGlobNoHetznerSep(r.ZonePattern, strings.ToLower(pair.Target.Zone)) {
-					return false
-				}
-			}
-			if r.HasRecord {
-				if pair.Target.RecordName == "" {
-					return false
-				}
-				if !grantval.MatchExactOrGlob(r.RecordPattern, strings.ToLower(pair.Target.RecordName)) {
-					return false
-				}
-			}
-			return true
-		}
-		if pair.Target.Kind != grants.TargetHetznerProject {
-			return false
-		}
-		if r.Target == "" || r.Target == "*" {
-			return true
-		}
-		if !matchGlobNoHetznerSep(r.ProjectPattern, pair.Target.Project) {
-			return false
-		}
-		if r.HasLabel {
-			if !pair.Target.HasLabel {
-				return false
-			}
-			if !grantval.MatchExactOrGlob(r.LabelKeyPattern, pair.Target.LabelKey) {
-				return false
-			}
-			if !grantval.MatchExactOrGlob(r.LabelValPattern, pair.Target.LabelValue) {
-				return false
-			}
-		}
-		return true
-
-	case strings.HasPrefix(r.Permission, "hetzner:storage:"):
-		if !strings.HasPrefix(pair.Permission, "hetzner:storage:") {
-			return false
-		}
-		if r.Permission != "hetzner:storage:*" && r.Permission != pair.Permission {
-			return false
-		}
-		if pair.Target.Kind != grants.TargetHetznerProject || pair.Target.Project == "" {
-			return false
-		}
-		if strings.ContainsAny(pair.Target.Project, "[]=/") {
-			return false
-		}
-		if r.Target == "" || r.Target == "*" {
-			return true
-		}
-		if !matchGlobNoHetznerSep(r.ProjectPattern, pair.Target.Project) {
-			return false
-		}
-		if r.HasLabel {
-			if !pair.Target.HasLabel {
-				return false
-			}
-			if !grantval.MatchExactOrGlob(r.LabelKeyPattern, pair.Target.LabelKey) {
-				return false
-			}
-			if !grantval.MatchExactOrGlob(r.LabelValPattern, pair.Target.LabelValue) {
-				return false
-			}
-		}
-		return true
+	case hetznerpolicy.IsRulePermission(r.Permission):
+		return r.ProjectRule.MatchesProject(r.Permission, r.Target, pair)
 
 	case strings.HasPrefix(r.Permission, sshpolicy.PermissionPrefix):
 		return sshpolicy.MatchesBox(r.Permission, r.Target, pair)
@@ -459,11 +246,6 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 	default:
 		return false
 	}
-}
-
-// matchGlobNoHetznerSep matches pattern against s with '*' never crossing '[', ']', '/', or '='.
-func matchGlobNoHetznerSep(pattern, s string) bool {
-	return grantval.MatchGlobWithDeny(pattern, s, "[]/=")
 }
 
 func (c *Config) validateACL() error {
