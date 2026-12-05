@@ -31,6 +31,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -388,10 +389,7 @@ type lockedTestFixture struct {
 
 func newLockedTestFixture(t *testing.T) lockedTestFixture {
 	t.Helper()
-	fileKey, err := age.GenerateX25519Identity()
-	if err != nil {
-		t.Fatal(err)
-	}
+	fileKey := agekey.NewX25519(t)
 	const passphrase = "owner-unlock-passphrase"
 	symRecipient := testSymRecipient
 
