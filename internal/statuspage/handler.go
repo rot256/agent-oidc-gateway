@@ -261,20 +261,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// OIDC UI session, both while locked and while unlocked (§5.6, §10b).
 	sess, ok := h.authenticatedSession(r)
 	if !ok {
-		if r.Method == http.MethodGet {
-			if !isUIGETRoute(r.URL.Path) {
-				http.NotFound(w, r)
-				return
-			}
-			next := h.sanitizeNextPath(r.URL.RequestURI())
-			target := "/login"
-			if next != "" && next != "/" {
-				target = "/login?next=" + url.QueryEscape(next)
-			}
-			http.Redirect(w, r, target, http.StatusSeeOther)
-			return
-		}
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		h.rejectUnauthenticated(w, r)
 		return
 	}
 
@@ -365,6 +352,25 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// rejectUnauthenticated answers a request that has no live UI session: GETs
+// of UI pages are redirected to the login page, anything else gets 401.
+func (h *Handler) rejectUnauthenticated(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		if !isUIGETRoute(r.URL.Path) {
+			http.NotFound(w, r)
+			return
+		}
+		next := h.sanitizeNextPath(r.URL.RequestURI())
+		target := "/login"
+		if next != "" && next != "/" {
+			target = "/login?next=" + url.QueryEscape(next)
+		}
+		http.Redirect(w, r, target, http.StatusSeeOther)
+		return
+	}
+	http.Error(w, "unauthorized", http.StatusUnauthorized)
 }
 
 func setSecurityHeaders(w http.ResponseWriter) {
@@ -569,6 +575,27 @@ func isHexID(s string) bool {
 	return true
 }
 
+// errSessionGone means the UI session was removed (logout, or a sweep of the
+// expired session) after the request authenticated.
+var errSessionGone = errors.New("session expired")
+
+// pageCSRFToken issues the session CSRF token for a page being rendered. If
+// the session has gone since the request authenticated, it answers the
+// request as unauthenticated; on any failure it writes the response and
+// returns false.
+func (h *Handler) pageCSRFToken(w http.ResponseWriter, r *http.Request, sess *uiSession) (string, bool) {
+	tok, err := h.issueSessionCSRFToken(sess)
+	switch {
+	case err == nil:
+		return tok, true
+	case errors.Is(err, errSessionGone):
+		h.rejectUnauthenticated(w, r)
+	default:
+		http.Error(w, "internal error", http.StatusInternalServerError)
+	}
+	return "", false
+}
+
 func (h *Handler) issueSessionCSRFToken(sess *uiSession) (string, error) {
 	tok, err := randomToken()
 	if err != nil {
@@ -580,7 +607,7 @@ func (h *Handler) issueSessionCSRFToken(sess *uiSession) (string, error) {
 	defer h.sessMu.Unlock()
 	live, ok := h.sessions[sess.key]
 	if !ok {
-		return "", errors.New("session expired")
+		return "", errSessionGone
 	}
 	for k, exp := range live.csrfTokens {
 		if !now.Before(exp) {
@@ -1006,9 +1033,8 @@ type unlockViewData struct {
 }
 
 func (h *Handler) renderUnlock(w http.ResponseWriter, r *http.Request, sess *uiSession, status int, errMsg string) {
-	tok, err := h.issueSessionCSRFToken(sess)
-	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+	tok, ok := h.pageCSRFToken(w, r, sess)
+	if !ok {
 		return
 	}
 	plan := h.svc.UnlockPlan()
@@ -1176,9 +1202,8 @@ func (h *Handler) renderApprove(w http.ResponseWriter, r *http.Request, sess *ui
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	tok, err := h.issueSessionCSRFToken(sess)
-	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+	tok, ok := h.pageCSRFToken(w, r, sess)
+	if !ok {
 		return
 	}
 
@@ -1240,9 +1265,8 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	tok, err := h.issueSessionCSRFToken(sess)
-	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+	tok, ok := h.pageCSRFToken(w, r, sess)
+	if !ok {
 		return
 	}
 
@@ -1279,9 +1303,8 @@ func (h *Handler) renderLog(w http.ResponseWriter, r *http.Request, sess *uiSess
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	tok, err := h.issueSessionCSRFToken(sess)
-	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+	tok, ok := h.pageCSRFToken(w, r, sess)
+	if !ok {
 		return
 	}
 	var logs []auditlog.Entry
