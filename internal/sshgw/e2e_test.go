@@ -862,7 +862,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 	if err != nil || certRes.IsError {
 		t.Fatalf("ssh_certificate failed: err=%v res=%+v", err, certRes)
 	}
-	certOut := decodeStructured[mcpserver.SSHCertificateOutput](t, certRes)
+	certOut := decodeStructured[sshpolicy.SSHCertificateOutput](t, certRes)
 	parsedPub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(certOut.Certificate))
 	if err != nil {
 		t.Fatalf("parse returned certificate: %v", err)
@@ -1200,7 +1200,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 		if err != nil || certRes2.IsError {
 			t.Fatalf("ssh_certificate exec-only: err=%v res=%+v", err, certRes2)
 		}
-		certOut2 := decodeStructured[mcpserver.SSHCertificateOutput](t, certRes2)
+		certOut2 := decodeStructured[sshpolicy.SSHCertificateOutput](t, certRes2)
 		p2, _, _, _, err := ssh.ParseAuthorizedKey([]byte(certOut2.Certificate))
 		if err != nil {
 			t.Fatal(err)

@@ -640,7 +640,7 @@ func TestMCPSSHCertificateTool(t *testing.T) {
 		t.Fatalf("ssh_certificate failed: err=%v res=%+v", err, certRes)
 	}
 	rawCert, _ := json.Marshal(certRes.StructuredContent)
-	var parsedCert SSHCertificateOutput
+	var parsedCert sshpolicy.SSHCertificateOutput
 	if err := json.Unmarshal(rawCert, &parsedCert); err != nil {
 		t.Fatal(err)
 	}

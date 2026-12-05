@@ -11,6 +11,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/rot256/agent-oidc-gateway/internal/mcpserver"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
 
 func (f *integration) checkIsolation(t *testing.T, original mixedRequest, other *mcp.ClientSession) {
@@ -30,7 +31,7 @@ func (f *integration) checkIsolation(t *testing.T, original mixedRequest, other 
 	f.expectToolError(t, other, "access_status", mcpserver.AccessStatusArgs{
 		SessionKey: s.key, Request: original.request.RequestID,
 	})
-	f.expectToolError(t, other, "ssh_certificate", mcpserver.SSHCertificateArgs{
+	f.expectToolError(t, other, "ssh_certificate", sshpolicy.SSHCertificateArgs{
 		SessionKey: original.key, PublicKey: s.ssh.key.public,
 	})
 	f.checkRepository(t, s, false)

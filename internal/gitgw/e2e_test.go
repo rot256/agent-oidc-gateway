@@ -657,7 +657,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 	if err != nil || certRes.IsError {
 		t.Fatalf("ssh_certificate failed: err=%v res=%+v", err, certRes)
 	}
-	certOut := decodeStructured[mcpserver.SSHCertificateOutput](t, certRes)
+	certOut := decodeStructured[sshpolicy.SSHCertificateOutput](t, certRes)
 	parsedCertPub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(certOut.Certificate))
 	if err != nil {
 		t.Fatalf("parse cert: %v", err)

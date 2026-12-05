@@ -119,7 +119,7 @@ type agentSSH struct {
 func (s *integrationSSH) issue(t *testing.T, f *integration, session *integrationSession) *agentSSH {
 	t.Helper()
 	key := makeIntegrationKey(t)
-	out := integrationTool[mcpserver.SSHCertificateOutput](t, f, session.client, "ssh_certificate", mcpserver.SSHCertificateArgs{
+	out := integrationTool[sshpolicy.SSHCertificateOutput](t, f, session.client, "ssh_certificate", sshpolicy.SSHCertificateArgs{
 		SessionKey: session.key, PublicKey: key.public,
 	})
 	pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(out.Certificate))
