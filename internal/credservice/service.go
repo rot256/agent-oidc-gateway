@@ -106,18 +106,20 @@ func (s *userIdentityStore) get(issuer, subject string) (userIdentity, bool) {
 }
 
 type memoryCore struct {
-	cfg             *config.Config
-	catalog         *grants.Catalog
-	log             *auditlog.Logger
-	now             func() time.Time
-	sweeperInterval time.Duration
-	terminalGrace   time.Duration
-	sshCASigner     ssh.Signer
-	signingSigner   ssh.Signer
-	signingPubKey   string
-	userIdentities  *userIdentityStore
-	repoResolver    githubpolicy.RepoResolver
-	cf              *cloudflare.Manager // nil unless cloudflare: is configured
+	cfg                     *config.Config
+	reloadStatus            ReloadStatus
+	requireConfiguredClient bool
+	catalog                 *grants.Catalog
+	log                     *auditlog.Logger
+	now                     func() time.Time
+	sweeperInterval         time.Duration
+	terminalGrace           time.Duration
+	sshCASigner             ssh.Signer
+	signingSigner           ssh.Signer
+	signingPubKey           string
+	userIdentities          *userIdentityStore
+	repoResolver            githubpolicy.RepoResolver
+	cf                      *cloudflare.Manager // nil unless cloudflare: is configured
 
 	baseCtx    context.Context
 	cancelBase context.CancelFunc
@@ -286,7 +288,7 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.T
 		pendingByHash:   make(map[[32]byte]*pendingRequest),
 		tokensByHash:    make(map[[32]byte]*tokenRecord),
 	}
-	c.awsCredentials = aws.NewHandler(cfg.AWS, c.authorizeAWSToken, log, nowFn)
+	c.awsCredentials = c.buildAWS(cfg.AWS)
 	c.wg.Add(1)
 	go c.sweeperLoop()
 	return c
@@ -471,13 +473,13 @@ func (c *memoryCore) canApproveAllPairs(username string, groups []string, pairs 
 	return true
 }
 
-func (c *memoryCore) effectivePairGrantSpec(pair grants.Pair, reqLifetime string, reqRefresh *bool) (pairGrantSpec, error) {
-	defaultDur := c.cfg.Lifetimes.Access.Std()
+func effectivePairGrantSpec(cfg *config.Config, pair grants.Pair, reqLifetime string, reqRefresh *bool) (pairGrantSpec, error) {
+	defaultDur := cfg.Lifetimes.Access.Std()
 	defaultRefresh := true
 	hasCredLifetime := false
 
 	if secretpolicy.IsPermission(pair.Permission) {
-		credLifetime, credRefresh := secretpolicy.GrantDefaults(c.cfg.Secrets, pair.Target.Secret)
+		credLifetime, credRefresh := secretpolicy.GrantDefaults(cfg.Secrets, pair.Target.Secret)
 		if credLifetime > 0 {
 			defaultDur = credLifetime
 			hasCredLifetime = true
@@ -506,21 +508,21 @@ func (c *memoryCore) effectivePairGrantSpec(pair grants.Pair, reqLifetime string
 		}, nil
 	case "default", "12h":
 		return pairGrantSpec{
-			accessDur:     c.cfg.Lifetimes.Access.Std(),
+			accessDur:     cfg.Lifetimes.Access.Std(),
 			scopeLifetime: "default",
 			lifetimeLabel: "default",
 			refresh:       refresh,
 		}, nil
 	case "3d":
 		return pairGrantSpec{
-			accessDur:     c.cfg.Lifetimes.Access.Std(),
+			accessDur:     cfg.Lifetimes.Access.Std(),
 			scopeLifetime: "3d",
 			lifetimeLabel: "3d",
 			refresh:       refresh,
 		}, nil
 	case "7d":
 		return pairGrantSpec{
-			accessDur:     c.cfg.Lifetimes.Access.Std(),
+			accessDur:     cfg.Lifetimes.Access.Std(),
 			scopeLifetime: "7d",
 			lifetimeLabel: "7d",
 			refresh:       refresh,
@@ -979,6 +981,8 @@ func (c *memoryCore) dropSessionTokensLocked(s *sessionState) {
 }
 
 func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) (*CapabilitiesResult, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	perms := slices.Concat(
 		githubpolicy.PermissionCapabilities(),
 		sshpolicy.SigningPermissionCapabilities(),
@@ -1017,11 +1021,9 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 	}
 
 	if sessionKey != "" {
-		c.mu.Lock()
 		now := c.now().UTC()
 		s, err := c.lookupSessionLocked(sessionKey, client, now)
 		if err != nil {
-			c.mu.Unlock()
 			return nil, err
 		}
 		s.lastUsedAt = now
@@ -1031,7 +1033,6 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 				res.LiveGrants = append(res.LiveGrants, grantToView(g))
 			}
 		}
-		c.mu.Unlock()
 	}
 
 	return res, nil
@@ -1073,9 +1074,13 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		return nil, ErrTooManyPairs
 	}
 
+	c.mu.Lock()
+	cfg, catalog, cf, resolver := c.cfg, c.catalog, c.cf, c.repoResolver
+	c.mu.Unlock()
+
 	parsed := make([]grants.Pair, 0, len(req.Pairs))
 	for _, p := range req.Pairs {
-		canon, err := grants.ParsePair(p.Permission, p.Target, c.catalog)
+		canon, err := grants.ParsePair(p.Permission, p.Target, catalog)
 		if err != nil {
 			return nil, err
 		}
@@ -1085,11 +1090,11 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	if err != nil {
 		return nil, err
 	}
-	if err := c.cf.CheckPairs(ctx, canonicalPairs); err != nil {
+	if err := cf.CheckPairs(ctx, canonicalPairs); err != nil {
 		return nil, err
 	}
 
-	repoBindings, err := c.prepareRepoBindings(ctx, req, parsed)
+	repoBindings, err := c.prepareRepoBindings(ctx, req, parsed, cfg, resolver)
 	if err != nil {
 		return nil, err
 	}
@@ -1098,7 +1103,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	// credential's configured lifetime and refresh defaults when omitted, #6).
 	specs := make([]pairWithSpec, 0, len(canonicalPairs))
 	for _, p := range canonicalPairs {
-		spec, err := c.effectivePairGrantSpec(p, req.Lifetime, req.Refresh)
+		spec, err := effectivePairGrantSpec(cfg, p, req.Lifetime, req.Refresh)
 		if err != nil {
 			return nil, err
 		}
@@ -1110,6 +1115,15 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	now := c.now().UTC()
 	if c.closed {
 		return nil, ErrClosed
+	}
+
+	if cfg != c.cfg {
+		return nil, ErrConfigChanged
+	}
+	if c.requireConfiguredClient {
+		if _, ok := cfg.Clients[req.Client]; !ok {
+			return nil, ErrInvalidClientToken
+		}
 	}
 
 	var (
@@ -1561,8 +1575,9 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 	// lookup, in case the request or session ended while it was in flight.
 	var repoBindings map[string]repoBinding
 	if len(pr.repoBindings) > 0 {
+		resolver := c.repoResolver
 		c.mu.Unlock()
-		resolved, err := c.approveRepoBindings(ctx, pr.repoBindings)
+		resolved, err := c.approveRepoBindings(ctx, pr.repoBindings, resolver)
 		c.mu.Lock()
 		now = c.now().UTC()
 		if c.closed {
@@ -2069,9 +2084,10 @@ func (c *memoryCore) IssueSSHCertificate(_ context.Context, client, sessionKey, 
 	}
 	s.lastUsedAt = now
 	sessionID := s.id
+	idle := c.cfg.Lifetimes.SessionIdle.Std()
 	c.mu.Unlock()
 
-	res, serial, err := sshpolicy.IssueCertificate(c.sshCASigner, pub, sessionID, now, c.cfg.Lifetimes.SessionIdle.Std())
+	res, serial, err := sshpolicy.IssueCertificate(c.sshCASigner, pub, sessionID, now, idle)
 	if err != nil {
 		return nil, err
 	}
@@ -2084,6 +2100,8 @@ func (c *memoryCore) IssueSSHCertificate(_ context.Context, client, sessionKey, 
 }
 
 func (c *memoryCore) BoxCredentials(box, account string) (*sshpolicy.BoxCredentials, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	return sshpolicy.LookupBoxCredentials(c.cfg.Boxes, box, account)
 }
 
@@ -2093,12 +2111,12 @@ func (c *memoryCore) AuthorizeToken(ctx context.Context, rawToken, requestedDest
 		return meta, err
 	}
 	// Fetch the upstream credential outside c.mu.
-	val, err := c.cf.TokenForPair(ctx, mint.ctx, mint.grant.id, mint.pair, mint.end)
+	val, err := mint.cf.TokenForPair(ctx, mint.ctx, mint.grant.id, mint.pair, mint.end)
 	if err != nil {
 		return meta, fmt.Errorf("%w: %s", ErrAccessDenied, cloudflare.ErrMint)
 	}
 	meta.SecretValue = val
-	meta.OnUpstreamStatus = c.cf.RejectionHandler(mint.grant.id, mint.pair, val)
+	meta.OnUpstreamStatus = mint.cf.RejectionHandler(mint.grant.id, mint.pair, val)
 	return meta, nil
 }
 
@@ -2166,7 +2184,7 @@ func (c *memoryCore) authorizeToken(rawToken, requestedDest string) (*TokenAuthR
 		meta.ExpiresAt = g.expiresAt
 		meta.Ctx = g.ctx
 		meta.Done = g.ctx.Done()
-		return meta, &deferredMint{grant: g, pair: rec.cloudflare, ctx: g.ctx, end: g.expiresAt}, nil
+		return meta, &deferredMint{cf: c.cf, grant: g, pair: rec.cloudflare, ctx: g.ctx, end: g.expiresAt}, nil
 	}
 	inj, ok := secretpolicy.Resolve(c.cfg.Secrets, rec.secretName, rec.destination)
 	if !ok {
@@ -2277,12 +2295,13 @@ func (c *memoryCore) RevokeGrant(ctx context.Context, sessionID, grantID, actorU
 }
 
 func (c *memoryCore) RevokeSession(ctx context.Context, sessionID, actorUsername string, actorGroups []string) error {
+	c.mu.Lock()
 	_, _, actorUsername, effectiveGroups := c.resolveActor(ctx, actorUsername, actorGroups)
 	if !c.canRevokeAll(actorUsername, effectiveGroups) {
+		c.mu.Unlock()
 		c.log.Warn("session_revoke_denied", "session", sessionID, "actor", actorUsername)
 		return ErrNotAuthorized
 	}
-	c.mu.Lock()
 	s, ok := c.sessionsByID[sessionID]
 	if !ok {
 		c.mu.Unlock()
@@ -2302,12 +2321,13 @@ func (c *memoryCore) RevokeSession(ctx context.Context, sessionID, actorUsername
 }
 
 func (c *memoryCore) RevokeAll(ctx context.Context, actorUsername string, actorGroups []string) (int, error) {
+	c.mu.Lock()
 	_, _, actorUsername, effectiveGroups := c.resolveActor(ctx, actorUsername, actorGroups)
 	if !c.canRevokeAll(actorUsername, effectiveGroups) {
+		c.mu.Unlock()
 		c.log.Warn("all_revoke_denied", "actor", actorUsername)
 		return 0, ErrNotAuthorized
 	}
-	c.mu.Lock()
 	count := len(c.sessionsByID)
 	for sid, s := range c.sessionsByID {
 		c.cancelSessionPendingLocked(s, "all sessions revoked")
@@ -2349,6 +2369,7 @@ func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error
 		}
 		sessions = append(sessions, sv)
 	}
+	cfg, reload := c.cfg, c.reloadStatus
 	c.mu.Unlock()
 
 	slices.SortFunc(sessions, func(a, b SessionView) int {
@@ -2359,12 +2380,13 @@ func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error
 	})
 
 	return &StatusSnapshot{
-		Instance:    c.cfg.Instance,
+		Instance:    cfg.Instance,
 		GeneratedAt: now,
+		Reload:      reload,
 		Sessions:    sessions,
-		Credentials: c.cfg.CredentialSummaries(),
-		Secrets:     secretpolicy.SecretSummaries(c.cfg.Secrets),
-		Boxes:       sshpolicy.BoxSummaries(c.cfg.Boxes),
+		Credentials: cfg.CredentialSummaries(),
+		Secrets:     secretpolicy.SecretSummaries(cfg.Secrets),
+		Boxes:       sshpolicy.BoxSummaries(cfg.Boxes),
 	}, nil
 }
 

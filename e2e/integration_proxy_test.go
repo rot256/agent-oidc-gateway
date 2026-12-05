@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,7 +18,10 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
+const rotatedSecondarySecret = "integration-secondary-rotated-0123456789"
+
 type integrationProxy struct {
+	rotated atomic.Bool
 	secrets map[string]secretpolicy.SecretConfig
 }
 
@@ -45,11 +49,15 @@ func startIntegrationProxy(t *testing.T, f *integration) *integrationProxy {
 	t.Helper()
 	const secret = "integration-inference-upstream-0123456789"
 	const secondary = "integration-secondary-upstream-0123456789"
-	f.private = append(f.private, secret, secondary)
+	f.private = append(f.private, secret, secondary, rotatedSecondarySecret)
+	proxy := &integrationProxy{}
 	upstream := integrationTLS(t, f, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		want := secret
 		if strings.HasPrefix(r.Host, "localhost:") {
 			want = secondary
+			if proxy.rotated.Load() {
+				want = rotatedSecondarySecret
+			}
 		}
 		if r.Header.Get("Authorization") != "Bearer "+want {
 			http.Error(w, "wrong upstream authorization", http.StatusUnauthorized)
@@ -75,10 +83,11 @@ func startIntegrationProxy(t *testing.T, f *integration) *integrationProxy {
 			Inject: secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 		}
 	}
-	return &integrationProxy{secrets: map[string]secretpolicy.SecretConfig{
+	proxy.secrets = map[string]secretpolicy.SecretConfig{
 		"inference": secretConfig(secret, upstream),
 		"secondary": secretConfig(secondary, strings.Replace(upstream, "127.0.0.1", "localhost", 1)),
-	}}
+	}
+	return proxy
 }
 
 func (p *integrationProxy) pair(name string) mcpserver.PairArg {

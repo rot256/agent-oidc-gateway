@@ -52,7 +52,8 @@ var (
 	// ErrInvalidClientToken indicates a missing or unknown MCP client bearer token (§3b).
 	ErrInvalidClientToken = errors.New("invalid client token")
 	// ErrClosed indicates the credential service has been shut down by Close.
-	ErrClosed = errors.New("credential service closed")
+	ErrConfigChanged = errors.New("configuration changed during request; retry")
+	ErrClosed        = errors.New("credential service closed")
 )
 
 // Service is the credential-service boundary owned by this package (§2).
@@ -301,6 +302,7 @@ type AuthorizationResult struct {
 
 // StatusSnapshot is the non-secret read-only view displayed on the owner status page (§10b).
 type StatusSnapshot struct {
+	Reload      ReloadStatus
 	Instance    string
 	GeneratedAt time.Time
 	Sessions    []SessionView

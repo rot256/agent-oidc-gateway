@@ -86,12 +86,12 @@ func TestIntegration(t *testing.T) {
 	uiAddr := "127.0.0.1:" + strings.TrimPrefix(f.uiURL, "https://localhost:")
 	apiKey := integrationEnv(t, "E2E_POCKETID_API_KEY")
 	passphrase := "integration-unlock-passphrase-0123456789"
-	recovery := agekey.NewX25519(t)
+	identity := agekey.NewX25519(t)
 	tlsKey, err := os.ReadFile(f.pki.leafKeyFn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.private = []string{apiKey, passphrase, recovery.String(), string(tlsKey), clientOne, clientTwo}
+	f.private = []string{apiKey, passphrase, identity.String(), string(tlsKey), clientOne, clientTwo}
 	for _, configure := range integrationScenarios {
 		f.scenarios = append(f.scenarios, configure(t, f))
 	}
@@ -113,7 +113,8 @@ func TestIntegration(t *testing.T) {
 			"first":  {TokenHash: config.HashClientToken(clientOne)},
 			"second": {TokenHash: config.HashClientToken(clientTwo)},
 		},
-		"unlock": []string{"idp:ops"},
+		"unlock":       []string{"idp:ops"},
+		"age_identity": agekey.ArmorWithPassphrase(t, identity.String(), passphrase),
 		"access": map[string]any{
 			"gateway:sessions": []string{"user:alice", "user:bob"},
 			"gateway:revoke":   []string{"user:alice"},
@@ -134,15 +135,18 @@ func TestIntegration(t *testing.T) {
 		}
 	}
 	cfg["credential_groups"] = groups
-	plain, err := yaml.Marshal(cfg)
-	if err != nil {
-		t.Fatalf("marshal integration configuration: %v", err)
+	recipients := []string{identity.Recipient().String()}
+	encrypt := func(t *testing.T) []byte {
+		t.Helper()
+		plain, err := yaml.Marshal(cfg)
+		if err != nil {
+			t.Fatalf("marshal integration configuration: %v", err)
+		}
+		return encryptSOPSFields(t, plain, recipients, nil,
+			"^(clients|ssh|github|signing|boxes|secrets|aws|cloudflare|hetzner)$")
 	}
-	recipients := []string{testSymRecipient, recovery.Recipient().String()}
-	encrypted := encryptSOPSFields(t, plain, recipients, map[string]string{testSymRecipient: passphrase},
-		"^(clients|ssh|github|signing|boxes|secrets|aws|cloudflare|hetzner)$")
 	cfgPath := filepath.Join(workDir, "gateway.sops.yaml")
-	writeIntegrationFile(t, cfgPath, encrypted)
+	writeIntegrationFile(t, cfgPath, encrypt(t))
 	args := []string{"-config", cfgPath, "-allowed-recipients", strings.Join(recipients, ","),
 		"-data-dir", filepath.Join(workDir, "state")}
 	logSecrets := append(append([]string{}, f.private...), f.logOnly...)
@@ -164,6 +168,41 @@ func TestIntegration(t *testing.T) {
 
 	first := f.connect(t, clientOne)
 	second := f.connect(t, clientTwo)
+	t.Run("reload a secret after UI passphrase unlock", func(t *testing.T) {
+		grant := integrationTool[mcpserver.RequestAccessOutput](t, f, first, "request_access", mcpserver.RequestAccessArgs{
+			Pairs: []mcpserver.PairArg{f.proxy.pair("secondary")},
+		})
+		if !grant.GrantedImmediately || len(grant.Tokens) != 1 {
+			t.Fatal("expected an auto-approved forwarding token")
+		}
+		session := &integrationSession{client: first, key: grant.SessionKey, token: grant.Tokens[0].Token}
+		before := f.proxy.forward(t, f, "secondary", session.token, http.MethodGet, "/v1/models")
+		if body := f.readResponse(t, before); before.StatusCode != http.StatusOK || !strings.Contains(body, "fixture-model") {
+			t.Fatalf("forward before rotation returned HTTP %d", before.StatusCode)
+		}
+		replacement := f.proxy.secrets["secondary"]
+		replacement.Value = rotatedSecondarySecret
+		f.proxy.secrets["secondary"] = replacement
+		next := cfgPath + ".next"
+		writeIntegrationFile(t, next, encrypt(t))
+		if err := os.Rename(next, cfgPath); err != nil {
+			t.Fatal(err)
+		}
+		f.proxy.rotated.Store(true)
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			resp := f.proxy.forward(t, f, "secondary", session.token, http.MethodGet, "/v1/models")
+			body := f.readResponse(t, resp)
+			if resp.StatusCode == http.StatusOK && strings.Contains(body, "fixture-model") {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("existing grant did not forward with the new secret, last HTTP status %d", resp.StatusCode)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		f.release(t, session)
+	})
 	for _, scenario := range f.scenarios {
 		if scenario.exercise != nil {
 			scenario.exercise(t, first, second)

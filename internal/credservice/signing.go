@@ -19,11 +19,16 @@ type SignCommitResult struct {
 }
 
 func (c *memoryCore) SigningPublicKey() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	return c.signingPubKey
 }
 
 func (c *memoryCore) SignCommit(ctx context.Context, sessionID string, payload []byte) (*SignCommitResult, error) {
-	if err := sshpolicy.CheckSignCommit(c.signingSigner, payload); err != nil {
+	c.mu.Lock()
+	cfg, signer := c.cfg, c.signingSigner
+	c.mu.Unlock()
+	if err := sshpolicy.CheckSignCommit(signer, payload); err != nil {
 		return nil, err
 	}
 	auth, err := c.AuthorizeSession(ctx, sessionID, grants.Pair{
@@ -37,8 +42,8 @@ func (c *memoryCore) SignCommit(ctx context.Context, sessionID string, payload [
 		return nil, err
 	}
 
-	identity := c.cfg.GitHub.Identity
-	signed, err := sshpolicy.SignCommit(c.signingSigner, identity.Name, identity.Email, payload)
+	identity := cfg.GitHub.Identity
+	signed, err := sshpolicy.SignCommit(signer, identity.Name, identity.Email, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -46,6 +51,10 @@ func (c *memoryCore) SignCommit(ctx context.Context, sessionID string, payload [
 	// Signing runs outside the service lock. Do not release the result if its
 	// grant was revoked, expired, or replaced while signing.
 	c.mu.Lock()
+	if cfg != c.cfg {
+		c.mu.Unlock()
+		return nil, ErrConfigChanged
+	}
 	_, err = c.signingGrantLocked(ctx, auth)
 	c.mu.Unlock()
 	if err != nil {

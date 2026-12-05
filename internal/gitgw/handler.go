@@ -53,6 +53,8 @@ type Config struct {
 	GitBin string
 	Repos  map[string]githubpolicy.RepoPolicy
 	Push   githubpolicy.PushPolicy
+	// LiveConfig supplies the immutable GitHub settings for each newly authorized operation.
+	LiveConfig func() *githubpolicy.GitHubConfig
 
 	Now             func() time.Time
 	DialTimeout     time.Duration
@@ -65,6 +67,7 @@ type Handler struct {
 	repos           map[string]githubpolicy.RepoPolicy
 	push            githubpolicy.PushPolicy
 	auth            Authorizer
+	liveConfig      func() *githubpolicy.GitHubConfig
 	log             *auditlog.Logger
 	now             func() time.Time
 	dialTimeout     time.Duration
@@ -87,6 +90,11 @@ type Handler struct {
 	baseCtx    context.Context
 	cancelBase context.CancelFunc
 
+	*handlerState
+}
+
+// handlerState is shared by all operations, including across config reloads.
+type handlerState struct {
 	repoMuLock sync.Mutex
 	repoLocks  map[int64]*sync.Mutex
 
@@ -110,23 +118,11 @@ func New(cfg Config, auth Authorizer, log *auditlog.Logger) (*Handler, error) {
 	if strings.TrimSpace(cfg.DataDir) == "" {
 		return nil, errors.New("gitgw: data directory is required")
 	}
-	if strings.TrimSpace(cfg.SSHKeyPEM) == "" {
-		return nil, errors.New("gitgw: upstream SSH private key is required")
-	}
-	ownerSigner, err := ssh.ParsePrivateKey([]byte(cfg.SSHKeyPEM))
+	ownerSigner, hostKeys, hostKeyAlgos, upstreamAddr, err := parseUpstream(cfg.SSHKeyPEM, cfg.UpstreamAddr, cfg.HostKeys)
 	if err != nil {
-		return nil, errors.New("gitgw: invalid upstream SSH private key")
+		return nil, err
 	}
 
-	hostKeys, hostKeyAlgos, err := parsePinnedHostKeys(cfg.HostKeys)
-	if err != nil {
-		return nil, fmt.Errorf("gitgw: %w", err)
-	}
-
-	upstreamAddr := strings.TrimSpace(cfg.UpstreamAddr)
-	if upstreamAddr == "" {
-		upstreamAddr = DefaultUpstreamAddr
-	}
 	upstreamUser := strings.TrimSpace(cfg.UpstreamUser)
 	if upstreamUser == "" {
 		upstreamUser = DefaultUpstreamUser
@@ -205,6 +201,12 @@ func New(cfg Config, auth Authorizer, log *auditlog.Logger) (*Handler, error) {
 		recheckInterval = defaultRecheckInterval
 	}
 
+	// Live operations obtain the current upstream identity on demand.
+	if cfg.LiveConfig != nil {
+		ownerSigner, hostKeys, hostKeyAlgos = nil, nil, nil
+		cfg.Repos, cfg.Push = nil, githubpolicy.PushPolicy{}
+	}
+
 	gitPathEnv := filepath.Dir(gitBin) + ":/usr/bin:/bin"
 	baseCtx, cancel := context.WithCancel(context.Background())
 
@@ -212,6 +214,7 @@ func New(cfg Config, auth Authorizer, log *auditlog.Logger) (*Handler, error) {
 		repos:           cfg.Repos,
 		push:            cfg.Push,
 		auth:            auth,
+		liveConfig:      cfg.LiveConfig,
 		log:             log,
 		now:             nowFn,
 		dialTimeout:     dialTimeout,
@@ -230,8 +233,49 @@ func New(cfg Config, auth Authorizer, log *auditlog.Logger) (*Handler, error) {
 		sockDir:         sockDir,
 		baseCtx:         baseCtx,
 		cancelBase:      cancel,
-		repoLocks:       make(map[int64]*sync.Mutex),
+		handlerState:    &handlerState{repoLocks: make(map[int64]*sync.Mutex)},
 	}, nil
+}
+
+// ValidateUpstream checks the Git SSH credentials and trust configuration
+// before a replacement config is published.
+func ValidateUpstream(cfg githubpolicy.GitHubConfig) error {
+	_, _, _, _, err := parseUpstream(cfg.SSHKey, cfg.SSHUpstreamAddr, cfg.HostKeys)
+	return err
+}
+
+func parseUpstream(key, addr string, pins []string) (ssh.Signer, []ssh.PublicKey, []string, string, error) {
+	if strings.TrimSpace(key) == "" {
+		return nil, nil, nil, "", errors.New("gitgw: upstream SSH private key is required")
+	}
+	signer, err := ssh.ParsePrivateKey([]byte(key))
+	if err != nil {
+		return nil, nil, nil, "", errors.New("gitgw: invalid upstream SSH private key")
+	}
+	hostKeys, algos, err := parsePinnedHostKeys(pins)
+	if err != nil {
+		return nil, nil, nil, "", fmt.Errorf("gitgw: %w", err)
+	}
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		addr = DefaultUpstreamAddr
+	}
+	return signer, hostKeys, algos, addr, nil
+}
+
+func (h *Handler) forOperation() (*Handler, error) {
+	if h.liveConfig == nil {
+		return h, nil
+	}
+	cfg := h.liveConfig()
+	if cfg == nil {
+		return nil, errors.New("gitgw: live configuration unavailable")
+	}
+	op := *h
+	var err error
+	op.ownerSigner, op.hostKeys, op.hostKeyAlgos, op.upstreamAddr, err = parseUpstream(cfg.SSHKey, cfg.SSHUpstreamAddr, cfg.HostKeys)
+	op.repos, op.push = cfg.Repos, cfg.Push
+	return &op, err
 }
 
 func atomicSymlink(target, linkPath string) error {
@@ -384,7 +428,23 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 		return
 	}
 
+	// Take a config snapshot after authorization. Reload revokes the grant
+	// if any GitHub settings changed, including during snapshot selection.
+	op, err := h.forOperation()
+	if err != nil {
+		writeChannelStderr(req.Channel, "gateway: Git configuration changed; retry\n")
+		replySSHRequest(req.Request, false)
+		return
+	}
+
 	// Cancel the running git operation immediately if the grant or session ends.
+	select {
+	case <-authRes.Done:
+		writeChannelStderr(req.Channel, "gateway: Git grant ended; retry\n")
+		replySSHRequest(req.Request, false)
+		return
+	default:
+	}
 	watchDone := make(chan struct{})
 	var watchWG sync.WaitGroup
 	watchWG.Add(1)
@@ -399,9 +459,9 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 
 	switch parsed.Direction {
 	case DirectionFetch:
-		h.handleFetch(opCtx, req, parsed, authRes)
+		op.handleFetch(opCtx, req, parsed, authRes)
 	case DirectionPush:
-		h.handlePush(opCtx, req, parsed, authRes)
+		op.handlePush(opCtx, req, parsed, authRes)
 	}
 }
 
