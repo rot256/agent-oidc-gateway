@@ -11,6 +11,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -370,7 +371,7 @@ type StatusSnapshot struct {
 	Sessions    []SessionView
 	Credentials []config.CredentialSummary
 	Secrets     []secretpolicy.SecretSummary
-	Boxes       []config.BoxSummary
+	Boxes       []sshpolicy.BoxSummary
 }
 
 // SessionView is a non-secret view of one live session.

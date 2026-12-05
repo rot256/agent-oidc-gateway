@@ -21,6 +21,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
 
 // The tests in this file drive the gateway against an in-process
@@ -370,7 +371,7 @@ func newConcEnvWith(t *testing.T, wrap func(*credservice.Manager) credservice.Se
 func concConfig(hostKeyPEM, caKeyPEM, signKeyPEM, boxAddr, boxHostKey, boxAcctKeyPEM string, access time.Duration) *config.Config {
 	return &config.Config{
 		Instance: "gw1",
-		SSH: config.SSHConfig{
+		SSH: sshpolicy.SSHConfig{
 			Addr:    "127.0.0.1:0",
 			HostKey: hostKeyPEM,
 			CAKey:   caKeyPEM,
@@ -398,12 +399,12 @@ func concConfig(hostKeyPEM, caKeyPEM, signKeyPEM, boxAddr, boxHostKey, boxAcctKe
 			RefreshWindow: config.Duration(2 * access),
 			SessionIdle:   config.Duration(time.Hour),
 		},
-		Signing: config.SigningConfig{Key: signKeyPEM},
-		Boxes: map[string]config.BoxConfig{
+		Signing: sshpolicy.SigningConfig{Key: signKeyPEM},
+		Boxes: map[string]sshpolicy.BoxConfig{
 			concBox: {
 				Host:    boxAddr,
 				HostKey: boxHostKey,
-				Accounts: map[string]config.BoxAccountConfig{
+				Accounts: map[string]sshpolicy.BoxAccountConfig{
 					concAccount: {Key: boxAcctKeyPEM},
 				},
 			},

@@ -30,6 +30,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -74,11 +75,11 @@ func testConfig() *config.Config {
 			RefreshWindow: config.Duration(24 * time.Hour),
 			SessionIdle:   config.Duration(60 * time.Minute),
 		},
-		Boxes: map[string]config.BoxConfig{
+		Boxes: map[string]sshpolicy.BoxConfig{
 			"box1": {
 				Host:     "box1.example.internal:22",
 				HostKey:  "ssh-ed25519 AAAA",
-				Accounts: map[string]config.BoxAccountConfig{"agent": {Key: "key"}},
+				Accounts: map[string]sshpolicy.BoxAccountConfig{"agent": {Key: "key"}},
 			},
 		},
 		Secrets: map[string]secretpolicy.SecretConfig{
@@ -1325,10 +1326,10 @@ func TestSSHCertificateAndSessionAuthorizationLifecycle(t *testing.T) {
 	cfg := testConfig()
 	cfg.SSH.CAKey = caPEM
 	cfg.Lifetimes.SessionIdle = config.Duration(45 * time.Minute)
-	cfg.Boxes["box1"] = config.BoxConfig{
+	cfg.Boxes["box1"] = sshpolicy.BoxConfig{
 		Host:    "box1.example.internal:22",
 		HostKey: "ssh-ed25519 AAAA",
-		Accounts: map[string]config.BoxAccountConfig{
+		Accounts: map[string]sshpolicy.BoxAccountConfig{
 			"agent": {Key: "box-key"},
 		},
 	}

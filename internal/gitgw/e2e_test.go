@@ -36,6 +36,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/mcpserver"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/statuspage"
 )
 
@@ -492,7 +493,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 
 	cfg := &config.Config{
 		Instance: "gw1",
-		SSH: config.SSHConfig{
+		SSH: sshpolicy.SSHConfig{
 			Addr:    "127.0.0.1:0",
 			HostKey: gwHostPrivPEM,
 			CAKey:   gwCAPrivPEM,

@@ -19,8 +19,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/mcpserver"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
 
 type integrationKey struct {
@@ -52,7 +52,7 @@ func makeIntegrationKey(t *testing.T) integrationKey {
 type integrationSSH struct {
 	addr, account     string
 	host, ca, signing integrationKey
-	box               config.BoxConfig
+	box               sshpolicy.BoxConfig
 }
 
 func configureIntegrationSSH(t *testing.T, f *integration) integrationScenario {
@@ -60,9 +60,9 @@ func configureIntegrationSSH(t *testing.T, f *integration) integrationScenario {
 	f.ssh = s
 	return integrationScenario{
 		config: map[string]any{
-			"ssh":     config.SSHConfig{Addr: s.addr, HostKey: s.host.private, CAKey: s.ca.private},
-			"signing": config.SigningConfig{Key: s.signing.private},
-			"boxes":   map[string]config.BoxConfig{"box": s.box},
+			"ssh":     sshpolicy.SSHConfig{Addr: s.addr, HostKey: s.host.private, CAKey: s.ca.private},
+			"signing": sshpolicy.SigningConfig{Key: s.signing.private},
+			"boxes":   map[string]sshpolicy.BoxConfig{"box": s.box},
 		},
 		automatic: []mcpserver.PairArg{{Permission: "sign:commit"}},
 		approval:  []mcpserver.PairArg{s.pair()},
@@ -83,10 +83,10 @@ func newIntegrationSSH(t *testing.T, f *integration) *integrationSSH {
 	s := &integrationSSH{
 		addr: fmtPort(reserveTCPPort(t)), account: account,
 		host: makeIntegrationKey(t), ca: makeIntegrationKey(t), signing: makeIntegrationKey(t),
-		box: config.BoxConfig{
+		box: sshpolicy.BoxConfig{
 			Host:     integrationEnv(t, "SSHGW_E2E_HOST"),
 			HostKey:  integrationEnv(t, "SSHGW_E2E_HOST_KEY"),
-			Accounts: map[string]config.BoxAccountConfig{account: {Key: string(key)}},
+			Accounts: map[string]sshpolicy.BoxAccountConfig{account: {Key: string(key)}},
 		},
 	}
 	f.private = append(f.private, string(key), s.host.private, s.ca.private, s.signing.private)

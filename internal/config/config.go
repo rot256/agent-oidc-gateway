@@ -6,21 +6,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
-	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -28,7 +26,7 @@ import (
 type Config struct {
 	Instance         string                               `yaml:"instance"`
 	Listen           ListenConfig                         `yaml:"listen"`
-	SSH              SSHConfig                            `yaml:"ssh,omitempty"`
+	SSH              sshpolicy.SSHConfig                  `yaml:"ssh,omitempty"`
 	StatusPage       StatusPageConfig                     `yaml:"status_page"`
 	IDP              IDPConfig                            `yaml:"idp"`
 	Clients          map[string]ClientConfig              `yaml:"clients,omitempty"`
@@ -37,8 +35,8 @@ type Config struct {
 	Access           map[string]*AccessEntry              `yaml:"access,omitempty"`
 	Lifetimes        LifetimesConfig                      `yaml:"lifetimes"`
 	GitHub           githubpolicy.GitHubConfig            `yaml:"github"`
-	Signing          SigningConfig                        `yaml:"signing,omitempty"`
-	Boxes            map[string]BoxConfig                 `yaml:"boxes"`
+	Signing          sshpolicy.SigningConfig              `yaml:"signing,omitempty"`
+	Boxes            map[string]sshpolicy.BoxConfig       `yaml:"boxes"`
 	AWS              aws.Config                           `yaml:"aws,omitempty"`
 	Secrets          map[string]secretpolicy.SecretConfig `yaml:"secrets"`
 	Cloudflare       *cloudflare.Config                   `yaml:"cloudflare,omitempty"`
@@ -55,15 +53,6 @@ type ListenConfig struct {
 	Addr string `yaml:"addr"`
 	Cert string `yaml:"cert"`
 	Key  string `yaml:"key"`
-}
-
-// SSHConfig defines the optional direct SSH listener and session CA (§3a).
-// HostKey must be an Ed25519 private key PEM and CAKey must be an SSH CA
-// private key PEM, both decrypted from the SOPS-encrypted config.
-type SSHConfig struct {
-	Addr    string `yaml:"addr"`
-	HostKey string `yaml:"host_key"`
-	CAKey   string `yaml:"ca_key"`
 }
 
 // StatusPageConfig defines the owner-only UI listener (§10b).
@@ -130,34 +119,6 @@ type LifetimesConfig struct {
 	Access        Duration `yaml:"access"`
 	RefreshWindow Duration `yaml:"refresh_window"`
 	SessionIdle   Duration `yaml:"session_idle"`
-}
-
-// SigningConfig holds the SSH commit-signing private key (§7).
-type SigningConfig struct {
-	Key string `yaml:"key"`
-}
-
-// BoxConfig describes an SSH box reachable through the gateway (§8).
-type BoxConfig struct {
-	Host        string                      `yaml:"host"`
-	Port        int                         `yaml:"port,omitempty"`
-	HostKey     string                      `yaml:"host_key"`
-	Description string                      `yaml:"description,omitempty"`
-	Accounts    map[string]BoxAccountConfig `yaml:"accounts"`
-}
-
-// DialAddr returns the host:port address for dialing the box.
-func (b BoxConfig) DialAddr() string {
-	host := strings.TrimSpace(b.Host)
-	if b.Port > 0 {
-		return net.JoinHostPort(host, strconv.Itoa(b.Port))
-	}
-	return host
-}
-
-// BoxAccountConfig holds credentials for one account on a box (§8).
-type BoxAccountConfig struct {
-	Key string `yaml:"key"`
 }
 
 // HetznerConfig holds Hetzner Console project tokens served through the
@@ -279,26 +240,8 @@ func (c *Config) Validate() error {
 		return errors.New("config: listen.key is required")
 	}
 
-	if strings.TrimSpace(c.SSH.Addr) != "" || strings.TrimSpace(c.SSH.HostKey) != "" || strings.TrimSpace(c.SSH.CAKey) != "" {
-		if err := cfgval.ValidateHostPort("ssh.addr", c.SSH.Addr); err != nil {
-			return err
-		}
-		if strings.TrimSpace(c.SSH.HostKey) == "" {
-			return errors.New("config: ssh.host_key is required when ssh is configured")
-		}
-		hostSigner, err := ssh.ParsePrivateKey([]byte(c.SSH.HostKey))
-		if err != nil {
-			return errors.New("config: ssh.host_key is not a valid SSH private key")
-		}
-		if hostSigner.PublicKey().Type() != ssh.KeyAlgoED25519 {
-			return fmt.Errorf("config: ssh.host_key must be an Ed25519 key (got %s)", hostSigner.PublicKey().Type())
-		}
-		if strings.TrimSpace(c.SSH.CAKey) == "" {
-			return errors.New("config: ssh.ca_key is required when ssh is configured")
-		}
-		if _, err := ssh.ParsePrivateKey([]byte(c.SSH.CAKey)); err != nil {
-			return errors.New("config: ssh.ca_key is not a valid SSH private key")
-		}
+	if err := sshpolicy.ValidateSSH(c.SSH); err != nil {
+		return err
 	}
 
 	if err := cfgval.ValidateHostPort("status_page.addr", c.StatusPage.Addr); err != nil {
@@ -351,50 +294,12 @@ func (c *Config) Validate() error {
 		return err
 	}
 
-	if strings.TrimSpace(c.Signing.Key) != "" {
-		signSigner, err := ssh.ParsePrivateKey([]byte(c.Signing.Key))
-		if err != nil {
-			return errors.New("config: signing.key is not a valid SSH private key")
-		}
-		if signSigner.PublicKey().Type() != ssh.KeyAlgoED25519 {
-			return fmt.Errorf("config: signing.key must be an Ed25519 key (got %s)", signSigner.PublicKey().Type())
-		}
+	if err := sshpolicy.ValidateSigning(c.Signing); err != nil {
+		return err
 	}
 
-	for boxName, box := range c.Boxes {
-		if strings.TrimSpace(boxName) == "" {
-			return errors.New("config: empty box name")
-		}
-		if box.Port != 0 {
-			if box.Port < 1 || box.Port > 65535 {
-				return fmt.Errorf("config: boxes.%s.port must be between 1 and 65535 (got %d)", boxName, box.Port)
-			}
-			host := strings.TrimSpace(box.Host)
-			if host == "" {
-				return fmt.Errorf("config: boxes.%s.host is required", boxName)
-			}
-			if net.ParseIP(host) == nil {
-				if _, _, err := net.SplitHostPort(host); err == nil {
-					return fmt.Errorf("config: boxes.%s.host must not include a port when boxes.%s.port is set", boxName, boxName)
-				}
-			}
-		} else if err := cfgval.ValidateHostPort("boxes."+boxName+".host", box.Host); err != nil {
-			return err
-		}
-		if strings.TrimSpace(box.HostKey) == "" {
-			return fmt.Errorf("config: boxes.%s.host_key is required", boxName)
-		}
-		if len(box.Accounts) == 0 {
-			return fmt.Errorf("config: boxes.%s.accounts must not be empty", boxName)
-		}
-		for acct, acctCfg := range box.Accounts {
-			if strings.TrimSpace(acct) == "" {
-				return fmt.Errorf("config: boxes.%s has empty account name", boxName)
-			}
-			if strings.TrimSpace(acctCfg.Key) == "" {
-				return fmt.Errorf("config: boxes.%s.accounts.%s.key is required", boxName, acct)
-			}
-		}
+	if err := sshpolicy.ValidateBoxes(c.Boxes); err != nil {
+		return err
 	}
 
 	if err := secretpolicy.ValidateSecrets(c.Secrets); err != nil {
@@ -453,13 +358,6 @@ func validateHTTPSURL(field, raw string) error {
 // CredentialSummary lives in cfgval so backend packages can return their own rows.
 type CredentialSummary = cfgval.CredentialSummary
 
-// BoxSummary describes a configured SSH box without private keys (§10b).
-type BoxSummary struct {
-	Name     string
-	Host     string
-	Accounts []string
-}
-
 // CredentialSummaries returns non-secret metadata about loaded credentials for §10b.
 func (c *Config) CredentialSummaries() []CredentialSummary {
 	var out []CredentialSummary
@@ -467,40 +365,7 @@ func (c *Config) CredentialSummaries() []CredentialSummary {
 		out = append(out, CredentialSummary{Name: "idp_client_secret", Type: "oidc-client-secret", LoadedAt: c.LoadedAt})
 	}
 	out = append(out, githubpolicy.CredentialSummaries(c.GitHub, c.LoadedAt)...)
-	if strings.TrimSpace(c.Signing.Key) != "" {
-		out = append(out, CredentialSummary{
-			Name:        "signing_key",
-			Type:        "ssh-signing-key",
-			LoadedAt:    c.LoadedAt,
-			Fingerprint: cfgval.SSHKeyFingerprint(c.Signing.Key),
-		})
-	}
-	if strings.TrimSpace(c.SSH.HostKey) != "" {
-		out = append(out, CredentialSummary{
-			Name:        "ssh_host_key",
-			Type:        "ssh-host-key",
-			LoadedAt:    c.LoadedAt,
-			Fingerprint: cfgval.SSHKeyFingerprint(c.SSH.HostKey),
-		})
-	}
-	if strings.TrimSpace(c.SSH.CAKey) != "" {
-		out = append(out, CredentialSummary{
-			Name:        "ssh_ca_key",
-			Type:        "ssh-ca-key",
-			LoadedAt:    c.LoadedAt,
-			Fingerprint: cfgval.SSHKeyFingerprint(c.SSH.CAKey),
-		})
-	}
-	for boxName, box := range c.Boxes {
-		for acct, acctCfg := range box.Accounts {
-			out = append(out, CredentialSummary{
-				Name:        fmt.Sprintf("box:%s:%s", boxName, acct),
-				Type:        "ssh-private-key",
-				LoadedAt:    c.LoadedAt,
-				Fingerprint: cfgval.SSHKeyFingerprint(acctCfg.Key),
-			})
-		}
-	}
+	out = append(out, sshpolicy.CredentialSummaries(c.Signing, c.SSH, c.Boxes, c.LoadedAt)...)
 	if c.Cloudflare != nil {
 		out = append(out, CredentialSummary{Name: "cloudflare_api_token", Type: "cloudflare-api-token", LoadedAt: c.LoadedAt})
 	}
@@ -513,27 +378,6 @@ func (c *Config) CredentialSummaries() []CredentialSummary {
 		})
 	}
 	slices.SortFunc(out, func(a, b CredentialSummary) int {
-		return cmp.Compare(a.Name, b.Name)
-	})
-	return out
-}
-
-// BoxSummaries returns non-secret descriptions of configured SSH boxes.
-func (c *Config) BoxSummaries() []BoxSummary {
-	out := make([]BoxSummary, 0, len(c.Boxes))
-	for name, box := range c.Boxes {
-		accounts := make([]string, 0, len(box.Accounts))
-		for acct := range box.Accounts {
-			accounts = append(accounts, acct)
-		}
-		slices.Sort(accounts)
-		out = append(out, BoxSummary{
-			Name:     name,
-			Host:     box.DialAddr(),
-			Accounts: accounts,
-		})
-	}
-	slices.SortFunc(out, func(a, b BoxSummary) int {
 		return cmp.Compare(a.Name, b.Name)
 	})
 	return out

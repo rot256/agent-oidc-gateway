@@ -27,6 +27,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/docs"
 	"github.com/rot256/agent-oidc-gateway/internal/mcpserver"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/statuspage"
 )
 
@@ -218,7 +219,7 @@ func TestSSHCommitSigningEndToEnd(t *testing.T) {
 
 	cfg := &config.Config{
 		Instance: "gw1",
-		SSH: config.SSHConfig{
+		SSH: sshpolicy.SSHConfig{
 			Addr:    "127.0.0.1:0",
 			HostKey: gwHostPrivPEM,
 			CAKey:   gwCAPrivPEM,
@@ -251,7 +252,7 @@ func TestSSHCommitSigningEndToEnd(t *testing.T) {
 			RefreshWindow: config.Duration(24 * time.Hour),
 			SessionIdle:   config.Duration(30 * time.Minute),
 		},
-		Signing: config.SigningConfig{
+		Signing: sshpolicy.SigningConfig{
 			Key: ownerSignPrivPEM,
 		},
 		LoadedAt: time.Now().UTC(),
@@ -808,7 +809,7 @@ func TestSSHSignRefusedWithoutSigningKeyConfigured(t *testing.T) {
 	log := auditlog.New(&bytes.Buffer{}, 100)
 	cfg := &config.Config{
 		Instance: "gw1",
-		SSH: config.SSHConfig{
+		SSH: sshpolicy.SSHConfig{
 			Addr:    "127.0.0.1:0",
 			HostKey: gwHostPrivPEM,
 			CAKey:   gwCAPrivPEM,
@@ -904,7 +905,7 @@ func TestSSHSignClosesAndRefusesOnGrantExpiry(t *testing.T) {
 	log := auditlog.New(&bytes.Buffer{}, 100)
 	cfg := &config.Config{
 		Instance: "gw1",
-		SSH: config.SSHConfig{
+		SSH: sshpolicy.SSHConfig{
 			Addr:    "127.0.0.1:0",
 			HostKey: gwHostPrivPEM,
 			CAKey:   gwCAPrivPEM,
@@ -933,7 +934,7 @@ func TestSSHSignClosesAndRefusesOnGrantExpiry(t *testing.T) {
 			RefreshWindow: config.Duration(time.Second),
 			SessionIdle:   config.Duration(5 * time.Minute),
 		},
-		Signing: config.SigningConfig{
+		Signing: sshpolicy.SigningConfig{
 			Key: ownerSignPrivPEM,
 		},
 		LoadedAt: time.Now().UTC(),

@@ -29,6 +29,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -220,11 +221,11 @@ func testStatusConfig() *config.Config {
 				Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 			},
 		},
-		Boxes: map[string]config.BoxConfig{
+		Boxes: map[string]sshpolicy.BoxConfig{
 			"box1": {
 				Host:     "box1.example.internal:22",
 				HostKey:  "ssh-ed25519 AAAA",
-				Accounts: map[string]config.BoxAccountConfig{"agent": {Key: "do-not-leak-box-key"}},
+				Accounts: map[string]sshpolicy.BoxAccountConfig{"agent": {Key: "do-not-leak-box-key"}},
 			},
 		},
 		LoadedAt: time.Now().UTC(),

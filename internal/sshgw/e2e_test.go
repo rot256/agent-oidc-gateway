@@ -36,6 +36,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/mcpserver"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/statuspage"
 )
 
@@ -680,7 +681,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 
 	cfg := &config.Config{
 		Instance: "gw1",
-		SSH: config.SSHConfig{
+		SSH: sshpolicy.SSHConfig{
 			Addr:    "127.0.0.1:0",
 			HostKey: gwHostPrivPEM,
 			CAKey:   gwCAPrivPEM,
@@ -713,11 +714,11 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 			RefreshWindow: config.Duration(24 * time.Hour),
 			SessionIdle:   config.Duration(30 * time.Minute),
 		},
-		Boxes: map[string]config.BoxConfig{
+		Boxes: map[string]sshpolicy.BoxConfig{
 			"box1": {
 				Host:    target.addr,
 				HostKey: target.hostKey,
-				Accounts: map[string]config.BoxAccountConfig{
+				Accounts: map[string]sshpolicy.BoxAccountConfig{
 					target.user: {Key: target.privateKey},
 					"other":     {Key: target.privateKey},
 				},
@@ -725,14 +726,14 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 			"box2": {
 				Host:    target.addr,
 				HostKey: target.hostKey,
-				Accounts: map[string]config.BoxAccountConfig{
+				Accounts: map[string]sshpolicy.BoxAccountConfig{
 					target.user: {Key: target.privateKey},
 				},
 			},
 			"box-wrongkey": {
 				Host:    target.addr,
 				HostKey: wrongBoxHostPub,
-				Accounts: map[string]config.BoxAccountConfig{
+				Accounts: map[string]sshpolicy.BoxAccountConfig{
 					target.user: {Key: target.privateKey},
 				},
 			},
@@ -1269,7 +1270,7 @@ func TestSSHBastionClosesOnGrantExpiry(t *testing.T) {
 
 	cfg := &config.Config{
 		Instance: "gw1",
-		SSH: config.SSHConfig{
+		SSH: sshpolicy.SSHConfig{
 			Addr:    "127.0.0.1:0",
 			HostKey: gwHostPrivPEM,
 			CAKey:   gwCAPrivPEM,
@@ -1298,11 +1299,11 @@ func TestSSHBastionClosesOnGrantExpiry(t *testing.T) {
 			RefreshWindow: config.Duration(time.Second),
 			SessionIdle:   config.Duration(5 * time.Minute),
 		},
-		Boxes: map[string]config.BoxConfig{
+		Boxes: map[string]sshpolicy.BoxConfig{
 			"box1": {
 				Host:    target.addr,
 				HostKey: target.hostKey,
-				Accounts: map[string]config.BoxAccountConfig{
+				Accounts: map[string]sshpolicy.BoxAccountConfig{
 					target.user: {
 						Key: target.privateKey,
 					},

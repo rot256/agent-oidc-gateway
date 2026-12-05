@@ -23,6 +23,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -2594,7 +2595,7 @@ func (c *memoryCore) StatusSnapshot(_ context.Context) (*StatusSnapshot, error) 
 		Sessions:    sessions,
 		Credentials: c.cfg.CredentialSummaries(),
 		Secrets:     secretpolicy.SecretSummaries(c.cfg.Secrets),
-		Boxes:       c.cfg.BoxSummaries(),
+		Boxes:       sshpolicy.BoxSummaries(c.cfg.Boxes),
 	}, nil
 }
 
