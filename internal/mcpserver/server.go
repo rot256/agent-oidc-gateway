@@ -488,7 +488,9 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 		}, DocsOutput{Topic: topic, Content: content}, nil
 	})
 
-	registerGitHubTools(srv, ghSvc, reqCtx)
+	github.RegisterTools(srv, ghSvc, mapServiceError, func(ctx context.Context, req *mcp.CallToolRequest) string {
+		return clientNameFromRequest(ctx, reqCtx, req)
+	})
 
 	// Expose every static documentation topic as an MCP resource as well (§10a).
 	for _, topic := range docs.Topics {
@@ -625,15 +627,13 @@ func mapServiceError(err error) error {
 		return errors.New("ssh is not configured")
 	case errors.Is(err, credservice.ErrInvalidPublicKey):
 		return errors.New("invalid ssh public key")
-	case errors.Is(err, github.ErrRedirectBlocked),
-		errors.As(err, &urlErr):
+	case errors.As(err, &urlErr):
 		return errors.New("upstream_error")
-	case errors.Is(err, github.ErrUpstream):
-		// Preserve safe bounded size-limit messages; map raw transport errors to upstream_error.
-		if strings.Contains(err.Error(), "exceeds") {
-			return err
-		}
-		return errors.New("upstream_error")
+	}
+	if mapped, ok := github.MapToolError(err); ok {
+		return mapped
+	}
+	switch {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return errors.New("request cancelled")
 	default:
