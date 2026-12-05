@@ -1238,3 +1238,29 @@ func TestTimingAccessStatusWaitClamp(t *testing.T) {
 		}
 	})
 }
+
+func TestTimingApprovalRejectsIdleExpiredSession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := testConfig()
+		cfg.Lifetimes.SessionIdle = config.Duration(time.Second)
+		mgr := newTimingManager(t, cfg)
+		defer mgr.Close()
+		ctx := context.Background()
+
+		early := timingRequest(t, mgr, "", "", nil)
+		late := timingRequest(t, mgr, "", "", nil)
+		time.Sleep(time.Second - tick)
+		approveRequest(t, mgr, early.RequestID)
+		time.Sleep(tick)
+
+		if _, err := mgr.ApproveRequest(ctx, late.RequestID, "approver-1", nil); !errors.Is(err, ErrInvalidSession) {
+			t.Fatalf("approval at idle deadline: %v, want ErrInvalidSession", err)
+		}
+		if _, ok := mgr.SessionLive(late.SessionID); ok {
+			t.Fatal("approval revived an expired session")
+		}
+		if _, err := mgr.ApprovePageView(ctx, late.RequestID); !errors.Is(err, ErrRequestNotFound) {
+			t.Fatalf("approval view after session expiration: %v, want ErrRequestNotFound", err)
+		}
+	})
+}
