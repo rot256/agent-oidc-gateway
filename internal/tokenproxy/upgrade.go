@@ -12,7 +12,10 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 )
 
-const maxUpgradeProtocolLen = 128
+const (
+	maxUpgradeProtocolLen = 128
+	webSocketExtensions   = "Sec-WebSocket-Extensions"
+)
 
 func hasConnectionUpgrade(h http.Header) bool {
 	_, ok := collectConnectionTokens(h)["Upgrade"]
@@ -132,7 +135,8 @@ func (h *Handler) handleUpgradeResponse(
 	redactor *secretRedactor,
 ) {
 	respProto, ok := matchResponseUpgradeProtocol(resp.Header, reqProtos)
-	if !ok {
+	websocket := strings.EqualFold(respProto, "websocket")
+	if !ok || (websocket && len(resp.Header.Values(webSocketExtensions)) != 0) {
 		h.logWarn("token_proxy_denied",
 			"reason", "invalid_upstream_upgrade",
 			"session", authRes.SessionID,
@@ -313,7 +317,23 @@ func (h *Handler) handleUpgradeResponse(
 	}()
 
 	go func() {
-		n, err := io.Copy(clientConn, backConn)
+		alertOnce := sync.OnceFunc(func() {
+			h.logAlert("token_response_secret_redacted",
+				"alert", true,
+				"session", authRes.SessionID,
+				"grant", authRes.GrantID,
+				"secret_name", authRes.SecretName,
+				"destination", destOrigin,
+				"method", r.Method,
+				"path", upstreamPath,
+				"location", "upgrade_stream",
+			)
+		})
+		copyStream := copyOpaqueUpgrade
+		if websocket {
+			copyStream = copyWebSocketUpgrade
+		}
+		n, err := copyStream(clientConn, backConn, redactor, alertOnce)
 		if err == nil {
 			if cw, ok := clientConn.(interface{ CloseWrite() error }); ok {
 				err = cw.CloseWrite()

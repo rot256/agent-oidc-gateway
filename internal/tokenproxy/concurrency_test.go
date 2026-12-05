@@ -183,7 +183,7 @@ func (f *concFixture) dialUpgrade(tok, pathQuery string) (net.Conn, *bufio.Reade
 	if err != nil {
 		return nil, nil, err
 	}
-	_, err = fmt.Fprintf(c, "GET /fwd/https/%s%s HTTP/1.1\r\nHost: gw\r\nAuthorization: Bearer %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n", f.hostPort, pathQuery, tok)
+	_, err = fmt.Fprintf(c, "GET /fwd/https/%s%s HTTP/1.1\r\nHost: gw\r\nAuthorization: Bearer %s\r\nConnection: Upgrade\r\nUpgrade: test-stream\r\n\r\n", f.hostPort, pathQuery, tok)
 	if err != nil {
 		_ = c.Close()
 		return nil, nil, err
@@ -213,7 +213,7 @@ func echoUpgradeHandler(closed chan<- string) http.HandlerFunc {
 			_ = conn.Close()
 			closed <- r.URL.Query().Get("n")
 		}()
-		_, _ = io.WriteString(brw, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+		_, _ = io.WriteString(brw, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: test-stream\r\n\r\n")
 		if brw.Flush() != nil {
 			return
 		}
@@ -235,8 +235,8 @@ func waitN[T any](ch <-chan T, n int, deadline time.Duration) int {
 	return n
 }
 
-// TestConcurrencyRevokeClosesUpgradedConns holds many upgraded (WebSocket
-// style) connections on two grants, revokes one grant, and checks that both
+// TestConcurrencyRevokeClosesUpgradedConns holds many upgraded
+// connections on two grants, revokes one grant, and checks that both
 // the client and upstream side of every connection on that grant are closed
 // promptly while the other grant's connections keep working.
 func TestConcurrencyRevokeClosesUpgradedConns(t *testing.T) {
@@ -698,7 +698,7 @@ func TestConcurrencyNoGoroutineLeakAfterShutdown(t *testing.T) {
 					t.Errorf("upgrade %d: %v", i, err)
 					return
 				}
-				_, _ = io.WriteString(c, "ping")
+				_, _ = io.WriteString(c, "ack|")
 				var b [4]byte
 				_, _ = io.ReadFull(br, b[:])
 				_ = c.Close()
@@ -752,7 +752,7 @@ func TestConcurrencyNoGoroutineLeakAfterShutdown(t *testing.T) {
 				continue
 			}
 			openConns = append(openConns, c)
-			_, _ = io.WriteString(c, "ping")
+			_, _ = io.WriteString(c, "ack|")
 			var b [4]byte
 			if _, err := io.ReadFull(br, b[:]); err != nil {
 				t.Errorf("shutdown upgrade %d echo: %v", i, err)

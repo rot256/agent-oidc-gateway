@@ -548,6 +548,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		outReq.Header.Set(injectedHeaderKey, injectedHeaderVal)
 	}
 	if isUpgrade {
+		// Do not negotiate WebSocket extensions that can hide payload bytes
+		// from the upgrade scrubber, including permessage-deflate.
+		outReq.Header.Del(webSocketExtensions)
 		outReq.Header.Set("Connection", "Upgrade")
 		outReq.Header.Set("Upgrade", strings.Join(reqUpgradeProtos, ", "))
 	}

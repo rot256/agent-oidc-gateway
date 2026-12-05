@@ -373,6 +373,10 @@ Per-request checks (performed in the separate forwarder process):
 
 GitHub tokens are not eligible for generic tokenization and stay behind typed tools (§6.5).
 
+Upgrade forwarding is off unless the registered secret opts in with `upgrade: true`. The gateway strips WebSocket extension offers and refuses upstream WebSocket extension negotiation or masked server frames. It scrubs raw and known base64 forms in each WebSocket data message, including across continuation frames. Matches in control frames close the connection. For other upgrades the gateway checks contiguous wire bytes and closes the stream on a match rather than altering opaque framing. A possible secret prefix at the end of an opaque stream write is withheld until more upstream bytes arrive or the upstream closes, which can stall a protocol waiting for a reply.
+
+This is best-effort redaction, not isolation from the upstream. It cannot catch secrets transformed by an application or subprotocol, or split across independent WebSocket messages or opaque protocol frames. Enable upgrades only for trusted destinations that do not expose the injected credential through the protocol.
+
 ## 6b. Hetzner policy-aware API proxy
 
 Hetzner Console projects have no IAM: a project API token is either Read (all `GET` requests) or Read & Write (every action on every resource in the project, including `reset_password`, `request_console`, `enable_rescue`, `attach_iso`, `rebuild`, `disable_backup`, and `change_protection`, as well as Storage Boxes and Inference tokens on `api.hetzner.com`). **The gateway is the security boundary here.** Hetzner itself does not enforce label ownership, dangerous-action separation, or cross-resource scope; the gateway holds the project's Read & Write token under `hetzner.projects.<name>.token` and enforces policy on every request sent to `/hcloud/<project>/v1/...` and `/hetzner/<project>/v1/...`.
