@@ -79,15 +79,12 @@ func (c *memoryCore) signingGrantLocked(ctx context.Context, auth *Authorization
 	return g, nil
 }
 
-type signDelivery struct {
-	transport io.Closer
-}
-
 // GuardDelivery atomically rechecks the exact signing grant and registers the
 // transport until the returned cleanup function is called. The transport must
-// be a socket (or equivalent): Close must interrupt writes immediately, without
-// a protocol handshake or waiting on this service. No write holds the service
-// lock. Revocation can stop new writes but cannot recall bytes already sent.
+// be comparable, and Close must interrupt writes immediately, without a
+// protocol handshake or waiting on this service. Call cleanup only once the
+// transport is closed: a successful SSH channel write can still be queued
+// during rekey. Revocation cannot recall bytes already sent.
 func (r *SignCommitResult) GuardDelivery(ctx context.Context, transport io.Closer) (func(), error) {
 	c := r.core
 	c.mu.Lock()
@@ -96,14 +93,13 @@ func (r *SignCommitResult) GuardDelivery(ctx context.Context, transport io.Close
 	if err != nil {
 		return nil, err
 	}
-	delivery := &signDelivery{transport: transport}
 	if g.signDeliveries == nil {
-		g.signDeliveries = make(map[*signDelivery]struct{})
+		g.signDeliveries = make(map[io.Closer]struct{})
 	}
-	g.signDeliveries[delivery] = struct{}{}
+	g.signDeliveries[transport] = struct{}{}
 	return func() {
 		c.mu.Lock()
-		delete(g.signDeliveries, delivery)
+		delete(g.signDeliveries, transport)
 		c.mu.Unlock()
 	}, nil
 }
@@ -112,8 +108,8 @@ func (g *grantState) cancelLocked() {
 	if g.cancel != nil {
 		g.cancel()
 	}
-	for delivery := range g.signDeliveries {
-		_ = delivery.transport.Close()
+	for transport := range g.signDeliveries {
+		_ = transport.Close()
 	}
 	clear(g.signDeliveries)
 }

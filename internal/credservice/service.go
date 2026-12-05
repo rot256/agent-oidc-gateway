@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"sync"
@@ -216,8 +217,8 @@ type grantState struct {
 	leaseTimer  *time.Timer
 	expiryTimer *time.Timer
 
-	// Pending SSH signature writes, closed synchronously when the grant ends.
-	signDeliveries map[*signDelivery]struct{}
+	// SSH transports used to deliver signatures, closed when the grant ends.
+	signDeliveries map[io.Closer]struct{}
 
 	// Cancellation context closed when this grant or its session ends/revokes (§5.4).
 	ctx    context.Context
