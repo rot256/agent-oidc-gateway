@@ -25,6 +25,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/docs"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/mcpserver"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
@@ -255,6 +256,9 @@ func TestSSHCommitSigningEndToEnd(t *testing.T) {
 		Signing: sshpolicy.SigningConfig{
 			Key: ownerSignPrivPEM,
 		},
+		GitHub: githubpolicy.GitHubConfig{
+			Identity: githubpolicy.GitIdentity{Name: "Alice Example", Email: "alice@example.com"},
+		},
 		LoadedAt: time.Now().UTC(),
 	}
 
@@ -480,6 +484,20 @@ func TestSSHCommitSigningEndToEnd(t *testing.T) {
 		}
 	})
 
+	t.Run("wrong_identity_refused", func(t *testing.T) {
+		sess, err := client.NewSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sess.Close()
+		sess.Stdin = bytes.NewReader(bytes.Replace(commitPayload,
+			[]byte("committer Alice Example"), []byte("committer Another Person"), 1))
+		out, err := sess.Output("sign")
+		if err == nil || len(out) != 0 {
+			t.Fatalf("wrong committer: stdout length = %d, err = %v", len(out), err)
+		}
+	})
+
 	// 3. Real `git commit -S` using scripts/gw-ssh-sign and `git verify-commit`.
 	t.Run("git_commit_and_verify_with_wrapper", func(t *testing.T) {
 		wrapperPath, err := filepath.Abs(filepath.Join("..", "..", "scripts", "gw-ssh-sign"))
@@ -552,6 +570,8 @@ func TestSSHCommitSigningEndToEnd(t *testing.T) {
 			cmd.Env = append(os.Environ(),
 				"GIT_SSH_COMMAND="+gitSSHCmd,
 				"GIT_CONFIG_NOSYSTEM=1",
+				"GIT_AUTHOR_NAME=Alice Example", "GIT_AUTHOR_EMAIL=alice@example.com",
+				"GIT_COMMITTER_NAME=Alice Example", "GIT_COMMITTER_EMAIL=alice@example.com",
 				"HOME="+tmpDir,
 			)
 			cmd.Env = append(cmd.Env, extraEnv...)
@@ -614,6 +634,23 @@ func TestSSHCommitSigningEndToEnd(t *testing.T) {
 			if !strings.Contains(verifyOut3, `Good "git" signature for alice@example.com`) {
 				t.Fatalf("unexpected verify-commit output (helper):\n%s", verifyOut3)
 			}
+		}
+
+		// Git uses a different signature header for SHA-256 commits. Its
+		// signing payload still has no signature header and uses 64-hex IDs.
+		repoDir = filepath.Join(tmpDir, "repo-sha256")
+		if err := os.Mkdir(repoDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		runGit("init", "-q", "--object-format=sha256")
+		runGit("config", "gpg.format", "ssh")
+		runGit("config", "gpg.ssh.program", wrapperPath)
+		runGit("config", "gpg.ssh.allowedSignersFile", allowedSigners)
+		runGit("config", "user.signingkey", ownerPubFile)
+		runGit("commit", "-S", "--allow-empty", "-m", "signed SHA-256 commit")
+		sha256VerifyOut := runGit("verify-commit", "HEAD")
+		if !strings.Contains(sha256VerifyOut, `Good "git" signature for alice@example.com`) {
+			t.Fatalf("unexpected SHA-256 verify-commit output:\n%s", sha256VerifyOut)
 		}
 
 		// Wrapper argument validation: non-git namespace and missing payload rejected.
@@ -690,6 +727,8 @@ func TestSSHCommitSigningEndToEnd(t *testing.T) {
 
 		// Exact max size (1 MiB) succeeds.
 		exactPayload := bytes.Repeat([]byte("a"), sshpolicy.MaxSignPayloadBytes)
+		copy(exactPayload, commitPayload)
+		exactPayload[len(exactPayload)-1] = '\n'
 		sExact, err := client.NewSession()
 		if err != nil {
 			t.Fatalf("NewSession exact max: %v", err)
@@ -782,6 +821,7 @@ func TestSSHCommitSigningEndToEnd(t *testing.T) {
 		fmt.Sprintf(`"payload_bytes":%d`, len(commitPayload)),
 		`"payload_sha256":"` + wantPayloadSHA256 + `"`,
 		`"grant":"gr_`,
+		`"tree":"4b825dc642cb6eb9a060e54bf8d69288fbee4904"`,
 	} {
 		if !strings.Contains(logs, want) {
 			t.Errorf("audit log missing %s", want)

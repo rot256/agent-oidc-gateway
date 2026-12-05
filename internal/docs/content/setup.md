@@ -119,7 +119,8 @@ Commit signing uses `sign@gateway.internal` over the same direct SSH listener an
 1. Call `capabilities()` to obtain the gateway's `signing_public_key` (an `ssh-ed25519` public key).
 2. Request `sign:commit` (with empty target `""`) via `request_access` and wait until approved.
 3. Obtain a current SSH session certificate via `ssh_certificate` and configure `.gw/ssh_config` as shown above.
-4. Configure git to sign commits with SSH using a wrapper script as `gpg.ssh.program`:
+4. Set `user.name` and `user.email` to the exact values configured by the operator in `github.identity`. Both the author and committer must match. Only unsigned UTF-8 commit payloads are accepted, not tags or commits containing embedded merge tags.
+5. Configure git to sign commits with SSH using a wrapper script as `gpg.ssh.program`:
 
 ```sh
 git config gpg.format ssh

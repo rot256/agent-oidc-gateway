@@ -14,14 +14,25 @@ var (
 	ErrSigningNotConfigured = errors.New("commit signing is not configured")
 	// ErrPayloadTooLarge indicates a commit-signing payload exceeded MaxSignPayloadBytes.
 	ErrPayloadTooLarge = errors.New("signing payload exceeds maximum size")
+	// ErrInvalidCommit is deliberately independent of the rejected payload bytes.
+	ErrInvalidCommit = errors.New("invalid unsigned git commit payload")
+	// ErrCommitIdentityMismatch means the author or committer differs from the configured identity.
+	ErrCommitIdentityMismatch = errors.New("commit identity does not match configured identity")
 )
 
-// SignCommitResult holds an armored SSHSIG signature and non-secret audit metadata (§7).
+// SignCommitResult is an armored SSHSIG and its authorizing grant.
 type SignCommitResult struct {
+	Signature string
+	GrantID   string
+}
+
+// SignedCommit holds an armored SSHSIG signature and bounded audit metadata (§7).
+type SignedCommit struct {
 	Signature     string
-	GrantID       string
-	PayloadBytes  int
 	PayloadSHA256 string
+	Tree          string
+	Parents       []string // first maxAuditedParents in commit order
+	ParentCount   int
 }
 
 // ParseSigningKey parses the commit-signing private key and returns its
@@ -55,22 +66,27 @@ func CheckSignCommit(signer ssh.Signer, payload []byte) error {
 	return nil
 }
 
-// SignCommit signs a git commit or tag payload with the signing key in the
-// "git" namespace and returns the armored signature with the grant ID and
-// the payload's size and SHA-256 for the audit log.
-func SignCommit(signer ssh.Signer, grantID string, payload []byte) (*SignCommitResult, error) {
+// SignCommit validates and signs the exact unsigned commit bytes in the SSHSIG
+// "git" namespace. It never signs tag objects or rewrites any payload bytes.
+func SignCommit(signer ssh.Signer, name, email string, payload []byte) (*SignedCommit, error) {
+	if err := CheckSignCommit(signer, payload); err != nil {
+		return nil, err
+	}
+	tree, parents, parentCount, err := parseCommit(payload, name, email)
+	if err != nil {
+		return nil, err
+	}
 	sig, err := SignSSHSIG(signer, sshSigNamespaceGit, payload)
 	if err != nil {
 		return nil, err
 	}
 
 	sum := sha256.Sum256(payload)
-	payloadSHA256 := hex.EncodeToString(sum[:])
-
-	return &SignCommitResult{
+	return &SignedCommit{
 		Signature:     sig,
-		GrantID:       grantID,
-		PayloadBytes:  len(payload),
-		PayloadSHA256: payloadSHA256,
+		PayloadSHA256: hex.EncodeToString(sum[:]),
+		Tree:          tree,
+		Parents:       parents,
+		ParentCount:   parentCount,
 	}, nil
 }

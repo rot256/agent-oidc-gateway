@@ -201,6 +201,10 @@ func signErrorReason(err error) string {
 		return "signing_not_configured"
 	case errors.Is(err, sshpolicy.ErrPayloadTooLarge):
 		return "payload_too_large"
+	case errors.Is(err, sshpolicy.ErrInvalidCommit):
+		return "invalid_commit"
+	case errors.Is(err, sshpolicy.ErrCommitIdentityMismatch):
+		return "commit_identity_mismatch"
 	case errors.Is(err, credservice.ErrInvalidSession):
 		return "session_not_live"
 	case errors.Is(err, credservice.ErrAccessDenied),
