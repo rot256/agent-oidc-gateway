@@ -27,6 +27,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -1399,62 +1400,49 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 // dropped so `/log` never acts as a pending-request discovery channel (§5.2,
 // §10b).
 var uiAllowedLogEvents = map[string]struct{}{
-	"aws_credentials_issued":        {},
-	"aws_credentials_unavailable":   {},
-	"access_released":               {},
-	"agent_cert_reload_failed":      {},
-	"agent_cert_reloaded":           {},
-	"agent_listener_started":        {},
-	"all_revoke_denied":             {},
-	"all_revoked":                   {},
-	"commit_signed":                 {},
-	"gateway_locked":                {},
-	"gateway_shutting_down":         {},
-	"gateway_unlocked":              {},
-	"git_hook_rejected":             {},
-	"git_op":                        {},
-	"git_upstream_channel_failed":   {},
-	"git_upstream_dial_failed":      {},
-	"git_upstream_exec_rejected":    {},
-	"git_upstream_op_rejected":      {},
-	"git_upstream_push_failed":      {},
-	"grant_approved":                {},
-	"grant_auto_approved":           {},
-	"grant_expired":                 {},
-	"grant_refreshed":               {},
-	"grant_revoke_denied":           {},
-	"grant_revoked":                 {},
-	"grant_revoked_policy_change":   {},
-	"mcp_client_auth_failed":        {},
-	"mcp_handler_panic":             {},
-	"session_created":               {},
-	"session_expired":               {},
-	"session_revoke_denied":         {},
-	"session_revoked":               {},
-	"ssh_auth_rejected":             {},
-	"ssh_bastion_channel":           {},
-	"ssh_certificate_issued":        {},
-	"ssh_channel_refused":           {},
-	"ssh_exec_denied":               {},
-	"ssh_global_request_refused":    {},
-	"ssh_listener_started":          {},
-	"ssh_request_refused":           {},
-	"ssh_sftp_denied":               {},
-	"ssh_sign_command_refused":      {},
-	"ssh_sign_denied":               {},
-	"ssh_sign_failed":               {},
-	"ssh_sign_rejected":             {},
-	"ssh_upstream_failed":           {},
-	"ssh_upstream_request_rejected": {},
-	"status_cert_reload_failed":     {},
-	"status_cert_reloaded":          {},
-	"status_listener_started":       {},
-	"ui_login_failed":               {},
-	"ui_login_not_authorized":       {},
-	"ui_login_start_failed":         {},
-	"ui_login_succeeded":            {},
-	"ui_logout":                     {},
-	"unlock_failed":                 {},
+	"aws_credentials_issued":      {},
+	"aws_credentials_unavailable": {},
+	"access_released":             {},
+	"agent_cert_reload_failed":    {},
+	"agent_cert_reloaded":         {},
+	"agent_listener_started":      {},
+	"all_revoke_denied":           {},
+	"all_revoked":                 {},
+	"gateway_locked":              {},
+	"gateway_shutting_down":       {},
+	"gateway_unlocked":            {},
+	"git_hook_rejected":           {},
+	"git_op":                      {},
+	"git_upstream_channel_failed": {},
+	"git_upstream_dial_failed":    {},
+	"git_upstream_exec_rejected":  {},
+	"git_upstream_op_rejected":    {},
+	"git_upstream_push_failed":    {},
+	"grant_approved":              {},
+	"grant_auto_approved":         {},
+	"grant_expired":               {},
+	"grant_refreshed":             {},
+	"grant_revoke_denied":         {},
+	"grant_revoked":               {},
+	"grant_revoked_policy_change": {},
+	"mcp_client_auth_failed":      {},
+	"mcp_handler_panic":           {},
+	"session_created":             {},
+	"session_expired":             {},
+	"session_revoke_denied":       {},
+	"session_revoked":             {},
+	"ssh_channel_refused":         {},
+	"ssh_global_request_refused":  {},
+	"ssh_request_refused":         {},
+	"status_cert_reload_failed":   {},
+	"status_cert_reloaded":        {},
+	"status_listener_started":     {},
+	"ui_login_failed":             {},
+	"ui_login_not_authorized":     {},
+	"ui_login_start_failed":       {},
+	"ui_login_succeeded":          {},
+	"ui_logout":                   {},
+	"unlock_failed":               {},
 }
 
 // uiLogEventAllowed reports whether the audit event name is on the /log
@@ -1464,6 +1452,7 @@ func uiLogEventAllowed(name string) bool {
 		return true
 	}
 	return slices.Contains(githubpolicy.UILogEvents, name) ||
+		slices.Contains(sshpolicy.UILogEvents, name) ||
 		slices.Contains(secretpolicy.UILogEvents, name)
 }
 
@@ -1538,7 +1527,7 @@ func pairToApproveRow(p grants.Pair, lifetime string) approveRow {
 	case grants.TargetRepo, grants.TargetRepoBranch, grants.TargetRepoPR:
 		row.Target, row.Detail = githubpolicy.ApproveRow(p.Target)
 	case grants.TargetBox:
-		row.Target = p.Target.Box
+		row.Target, row.Detail = sshpolicy.ApproveRow(p.Target)
 	case grants.TargetAWS:
 		row.Target = p.Target.AWS.Template
 		row.Detail = p.Target.AWS.Resource
@@ -1547,25 +1536,23 @@ func pairToApproveRow(p grants.Pair, lifetime string) approveRow {
 	case grants.TargetCloudflare:
 		row.Target = p.Target.Cloudflare
 	case grants.TargetNone:
-		row.Target = "commit signing"
+		row.Target, row.Detail = sshpolicy.ApproveRow(p.Target)
 	}
 
 	switch {
 	case githubpolicy.IsPermission(p.Permission):
 		row.PermLabel, row.Private = githubpolicy.PermLabel(p.Permission)
-	case p.Permission == "sign:commit":
-		row.PermLabel = "sign commits"
+	case p.Permission == sshpolicy.PermSignCommit:
+		row.PermLabel = sshpolicy.SignCommitLabel
 	case p.Permission == secretpolicy.PermTokenUse:
 		row.PermLabel = secretpolicy.PermLabel
 	default:
-		if strings.HasPrefix(p.Permission, "ssh:") {
-			parts := strings.Split(p.Permission, ":")
-			row.PermLabel = "ssh"
-			if len(parts) >= 3 {
-				row.Detail = parts[2]
-			}
-			if len(parts) == 4 {
-				row.PermLabel = "ssh " + parts[3]
+		if strings.HasPrefix(p.Permission, sshpolicy.PermissionPrefix) {
+			var account string
+			var hasAccount bool
+			row.PermLabel, account, hasAccount = sshpolicy.PermLabel(p.Permission)
+			if hasAccount {
+				row.Detail = account
 			}
 		} else {
 			row.PermLabel = p.Permission
