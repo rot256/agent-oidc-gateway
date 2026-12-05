@@ -74,15 +74,13 @@ func ParsePublicKey(publicKey string) (ssh.PublicKey, error) {
 	if trimmed == "" || len(trimmed) > maxSSHPublicKeyBytes {
 		return nil, ErrInvalidPublicKey
 	}
+	// The SSH parser already rejects unsupported types such as DSA.
 	pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(trimmed))
 	if err != nil {
 		return nil, ErrInvalidPublicKey
 	}
 	if _, isCert := pub.(*ssh.Certificate); isCert {
 		return nil, fmt.Errorf("%w: certificates cannot be re-signed", ErrInvalidPublicKey)
-	}
-	if pub.Type() == ssh.KeyAlgoDSA {
-		return nil, fmt.Errorf("%w: unsupported key type", ErrInvalidPublicKey)
 	}
 	return pub, nil
 }

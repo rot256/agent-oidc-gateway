@@ -168,7 +168,7 @@ func TestTimingGrantExpiryClosesBastionConnection(t *testing.T) {
 		}()
 
 		sess, expiresAt := newConcSession(t, svc)
-		if got := expiresAt.Sub(time.Now()); got != access {
+		if got := time.Until(expiresAt); got != access {
 			t.Fatalf("grant lifetime = %s, want %s", got, access)
 		}
 
