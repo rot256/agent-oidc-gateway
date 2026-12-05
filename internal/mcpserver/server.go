@@ -679,17 +679,7 @@ func renderCapabilities(out CapabilitiesOutput) string {
 		}
 	}
 	githubpolicy.RenderRepoPolicies(&b, out.RepoPolicies)
-	if len(out.Boxes) > 0 {
-		b.WriteString("\nConfigured boxes:\n")
-		for _, box := range out.Boxes {
-			if box.Host != "" {
-				fmt.Fprintf(&b, "  - %s -> %s (accounts: %s)\n", box.Name, box.Host, strings.Join(box.Accounts, ", "))
-			} else {
-				fmt.Fprintf(&b, "  - %s (accounts: %s)\n", box.Name, strings.Join(box.Accounts, ", "))
-			}
-			writeIndentedDescription(&b, box.Description, "    ")
-		}
-	}
+	sshpolicy.RenderBoxes(&b, out.Boxes, writeIndentedDescription)
 	secretpolicy.RenderCapabilities(&b, out.Secrets, writeIndentedDescription)
 	if len(out.AWSTemplates) > 0 {
 		b.WriteString("\nAWS role templates:\n")
@@ -708,9 +698,7 @@ func renderCapabilities(out CapabilitiesOutput) string {
 			writeIndentedDescription(&b, proj.Description, "    ")
 		}
 	}
-	if out.SigningPublicKey != "" {
-		fmt.Fprintf(&b, "\nCommit signing public key:\n  %s\n", out.SigningPublicKey)
-	}
+	sshpolicy.RenderSigningPublicKey(&b, out.SigningPublicKey)
 	fmt.Fprintf(&b, "\nLifetimes: default %s, refresh window %s, longer: %s\n",
 		out.Lifetimes.Default,
 		out.Lifetimes.RefreshWindow,
