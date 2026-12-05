@@ -24,6 +24,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -1417,8 +1418,6 @@ var uiAllowedLogEvents = map[string]struct{}{
 	"git_upstream_exec_rejected":    {},
 	"git_upstream_op_rejected":      {},
 	"git_upstream_push_failed":      {},
-	"github_tool_call":              {},
-	"github_tool_denied":            {},
 	"grant_approved":                {},
 	"grant_auto_approved":           {},
 	"grant_expired":                 {},
@@ -1464,7 +1463,8 @@ func uiLogEventAllowed(name string) bool {
 	if _, ok := uiAllowedLogEvents[name]; ok {
 		return true
 	}
-	return slices.Contains(secretpolicy.UILogEvents, name)
+	return slices.Contains(githubpolicy.UILogEvents, name) ||
+		slices.Contains(secretpolicy.UILogEvents, name)
 }
 
 func filterLogForUI(entries []auditlog.Entry) []auditlog.Entry {
@@ -1535,14 +1535,8 @@ func pairToApproveRow(p grants.Pair, lifetime string) approveRow {
 	row := approveRow{Lifetime: lifetime}
 
 	switch p.Target.Kind {
-	case grants.TargetRepo:
-		row.Target = p.Target.Owner + "/" + p.Target.Repo
-	case grants.TargetRepoBranch:
-		row.Target = p.Target.Owner + "/" + p.Target.Repo
-		row.Detail = p.Target.Branch
-	case grants.TargetRepoPR:
-		row.Target = p.Target.Owner + "/" + p.Target.Repo
-		row.Detail = fmt.Sprintf("#%d", p.Target.PR)
+	case grants.TargetRepo, grants.TargetRepoBranch, grants.TargetRepoPR:
+		row.Target, row.Detail = githubpolicy.ApproveRow(p.Target)
 	case grants.TargetBox:
 		row.Target = p.Target.Box
 	case grants.TargetAWS:
@@ -1556,25 +1550,12 @@ func pairToApproveRow(p grants.Pair, lifetime string) approveRow {
 		row.Target = "commit signing"
 	}
 
-	switch p.Permission {
-	case "github:read":
-		row.PermLabel = "read"
-		row.Private = true
-	case "github:write":
-		row.PermLabel = "write"
-	case "github:pr":
-		row.PermLabel = "pull requests"
-	case "github:comment":
-		row.PermLabel = "comment"
-	case "github:merge":
-		row.PermLabel = "merge"
-	case "github:ci-rerun":
-		row.PermLabel = "ci re-run"
-	case "github:issue":
-		row.PermLabel = "issues"
-	case "sign:commit":
+	switch {
+	case githubpolicy.IsPermission(p.Permission):
+		row.PermLabel, row.Private = githubpolicy.PermLabel(p.Permission)
+	case p.Permission == "sign:commit":
 		row.PermLabel = "sign commits"
-	case secretpolicy.PermTokenUse:
+	case p.Permission == secretpolicy.PermTokenUse:
 		row.PermLabel = secretpolicy.PermLabel
 	default:
 		if strings.HasPrefix(p.Permission, "ssh:") {
