@@ -767,6 +767,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	})
 	defer setOnRevoke(nil)
+	if scanner != nil {
+		// Once the response is over the rest of the upload is moot, but the
+		// transport may still be waiting for it while holding the request
+		// body's lock; unblock that read before the deferred scanner.Close,
+		// or the client would not see the end of the response until it
+		// sent more bytes.
+		defer func() {
+			if !scanner.SrcDone() {
+				_ = rc.SetReadDeadline(time.Now())
+			}
+		}()
+	}
 
 	stream := newStreamRedactor(redactor)
 	defer stream.Clear()

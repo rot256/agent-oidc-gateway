@@ -1717,3 +1717,69 @@ func testRevokeMidResponseUpload(t *testing.T, h2Upstream, h2Front bool) {
 		t.Errorf("upstream failed to read the forwarded body %d times", e)
 	}
 }
+
+// TestConcurrencyResponseEndsWhileUploadStalled has upstream finish its
+// response while the clients' uploads are still open and stalled. Upstream
+// has said everything it will say, so each client must receive its own
+// complete body and a clean end of response promptly, without sending
+// another byte.
+func TestConcurrencyResponseEndsWhileUploadStalled(t *testing.T) {
+	t.Parallel()
+	for _, h2Front := range []bool{false, true} {
+		for _, h2Upstream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("h2front=%v/h2=%v", h2Front, h2Upstream), func(t *testing.T) {
+				t.Parallel()
+				testResponseEndsWhileUploadStalled(t, h2Upstream, h2Front)
+			})
+		}
+	}
+}
+
+func testResponseEndsWhileUploadStalled(t *testing.T, h2Upstream, h2Front bool) {
+	tok := concToken(1)
+	n := concSize(8, 2)
+	var upstreamErrs atomic.Int32
+	f := newConcFixtureFront(t, h2Upstream, h2Front, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = http.NewResponseController(w).EnableFullDuplex()
+		if _, err := io.ReadFull(r.Body, make([]byte, stalledForwarded)); err != nil {
+			upstreamErrs.Add(1)
+			return
+		}
+		_, _ = io.WriteString(w, "done:"+r.URL.Query().Get("n")+"\n")
+	}))
+	f.grant(tok, "alice-early-secret")
+	uploads := newStalledUploads(t, f, h2Front)
+
+	errs := make(chan error, n)
+	for i := range n {
+		go func() {
+			nonce := fmt.Sprintf("u%d", i)
+			resp, err := uploads.start(tok, "/upload?n="+nonce)
+			if err != nil {
+				errs <- err
+				return
+			}
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			if want := "done:" + nonce + "\n"; resp.StatusCode != http.StatusOK || string(body) != want || err != nil {
+				err = fmt.Errorf("%s: status=%d body=%q err=%v, want 200 %q", nonce, resp.StatusCode, body, err, want)
+			}
+			errs <- err
+		}()
+	}
+	timer := time.NewTimer(promptBound + 2*time.Second)
+	defer timer.Stop()
+	for range n {
+		select {
+		case err := <-errs:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-timer.C:
+			t.Fatalf("responses never ended while the uploads were stalled (handler hung)")
+		}
+	}
+	if e := upstreamErrs.Load(); e != 0 {
+		t.Errorf("upstream failed to read the forwarded body %d times", e)
+	}
+}

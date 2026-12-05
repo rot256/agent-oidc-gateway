@@ -110,6 +110,14 @@ func (r *tokenScanReader) markFoundLocked() {
 	r.buf = nil
 }
 
+// SrcDone reports whether src has been read to its end or has failed, so
+// no further Read of src will be made.
+func (r *tokenScanReader) SrcDone() bool {
+	r.bufMu.Lock()
+	defer r.bufMu.Unlock()
+	return r.eof
+}
+
 // Found reports whether needle was detected in the body stream.
 func (r *tokenScanReader) Found() bool {
 	return r.found.Load()
