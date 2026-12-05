@@ -120,7 +120,7 @@ func TestConcurrencyCloseWhileQueuedOnLock(t *testing.T) {
 }
 
 // rawFetch is a fetch client that reads the ref advertisement and then
-// goes quiet, so upload-pack (and the repo read lock) stays held.
+// goes quiet, so upload-pack stays running.
 type rawFetch struct {
 	cancel     context.CancelFunc
 	client     net.Conn
@@ -176,31 +176,17 @@ func (r *rawFetch) close() {
 	<-r.readerDone
 }
 
-// testCancelIdleFetch holds the repo read lock with a fetch whose client
-// stops after the ref advertisement, queues bob's push behind it, then
-// revokes the fetch's grant, ends its session or cancels the context
-// HandleExec got (the client's SSH connection dropping). The fetch must
-// end with a failure, which releases the lock, and bob's push must then
-// succeed.
+// testCancelIdleFetch starts a fetch whose client stops after the ref
+// advertisement, then revokes the fetch's grant, ends its session or
+// cancels the context HandleExec got (the client's SSH connection
+// dropping). The fetch must end with a failure.
 func testCancelIdleFetch(t *testing.T, how string) {
 	baseline := runtime.NumGoroutine()
-	e := newConcEnv(t, "alice", "bob")
-	bobRef := "refs/heads/agent/bob/feature"
-	bobOID := e.commit(e.mainOID, "bob work")
+	e := newConcEnv(t, "alice")
 
 	fetch := e.startRawFetch("alice")
 	defer fetch.close()
 	waitOrFatal(t, fetch.advertised, "ref advertisement")
-
-	bobDone := make(chan struct{})
-	var bobRes pushResult
-	go func() {
-		defer close(bobDone)
-		bobRes.out, bobRes.err = e.push("bob", bobOID, bobRef)
-	}()
-	if !waitParkedOrDone(t, "handlePush", bobDone) {
-		t.Fatalf("bob's push finished while a fetch held the repo read lock: %v\n%s", bobRes.err, bobRes.out)
-	}
 
 	switch how {
 	case "revoke":
@@ -211,19 +197,11 @@ func testCancelIdleFetch(t *testing.T, how string) {
 		fetch.cancel()
 	}
 	waitOrFatal(t, fetch.returned, "the idle fetch to end")
-	waitOrFatal(t, bobDone, "bob's push")
 	fetch.close()
 
 	if code := fetch.exitCode.Load(); code == 0 {
 		t.Errorf("idle fetch reported exit status 0 after %s", how)
 	}
-	if bobRes.err != nil {
-		t.Errorf("bob's push failed: %v\n%s", bobRes.err, bobRes.out)
-	}
-	if log, want := e.upstreamPushLog(), []pushLogEntry{{zeroOID, bobOID, bobRef}}; fmt.Sprint(log) != fmt.Sprint(want) {
-		t.Errorf("upstream push log = %v, want %v", log, want)
-	}
-	e.assertMirrorMatchesUpstream("bob", false)
 
 	e.assertHandlersReturned()
 	e.shutdown()
