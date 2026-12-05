@@ -674,13 +674,17 @@ func (bc *bastionConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.R
 			}
 			bc.watchGrant(authRes, "exec")
 
-			// Refuse any further requests on this session channel while exec runs.
+			// Refuse any further requests on this session channel while exec
+			// runs. inReqs ends only when the channel is closed, which tells
+			// the proxy that the client is gone.
+			clientClosed := make(chan struct{})
 			bc.wg.Add(1)
 			go func() {
 				defer bc.wg.Done()
+				defer close(clientClosed)
 				refuseRemainingRequests(inReqs, bc)
 			}()
-			bc.proxyToUpstream(ch, req, authRes.GrantID, "exec", payload.Command)
+			bc.proxyToUpstream(ch, req, authRes.GrantID, "exec", payload.Command, clientClosed)
 			return
 
 		case "subsystem":
@@ -712,13 +716,17 @@ func (bc *bastionConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.R
 			}
 			bc.watchGrant(authRes, "sftp")
 
-			// Refuse any further requests on this session channel while sftp runs.
+			// Refuse any further requests on this session channel while sftp
+			// runs. inReqs ends only when the channel is closed, which tells
+			// the proxy that the client is gone.
+			clientClosed := make(chan struct{})
 			bc.wg.Add(1)
 			go func() {
 				defer bc.wg.Done()
+				defer close(clientClosed)
 				refuseRemainingRequests(inReqs, bc)
 			}()
-			bc.proxyToUpstream(ch, req, authRes.GrantID, "sftp", "sftp")
+			bc.proxyToUpstream(ch, req, authRes.GrantID, "sftp", "sftp", clientClosed)
 			return
 
 		default:
@@ -877,7 +885,7 @@ func (bc *bastionConn) openUpstreamSession() (ssh.Channel, <-chan *ssh.Request, 
 	return upCh, upReqs, err
 }
 
-func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, grantID, mode, logCommand string) {
+func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, grantID, mode, logCommand string, clientClosed <-chan struct{}) {
 	upCh, upReqs, err := bc.openUpstreamSession()
 	if err != nil {
 		bc.srv.log.Warn("ssh_upstream_failed",
@@ -917,6 +925,26 @@ func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, grantID
 	}
 
 	replyRequest(req, true)
+
+	// Tear down the upstream session when the client closes its channel.
+	// Stdin EOF is forwarded separately and does not end the session, so
+	// without this a remote command that ignores EOF keeps running until the
+	// whole connection closes.
+	proxyDone := make(chan struct{})
+	var closeWG sync.WaitGroup
+	closeWG.Add(1)
+	go func() {
+		defer closeWG.Done()
+		select {
+		case <-clientClosed:
+			_ = upCh.Close()
+		case <-proxyDone:
+		}
+	}()
+	defer func() {
+		close(proxyDone)
+		closeWG.Wait()
+	}()
 
 	// Pipe stdin (client -> upstream) in a separate goroutine; closing ch at
 	// the end unblocks it cleanly if the upstream finishes before client EOF.
