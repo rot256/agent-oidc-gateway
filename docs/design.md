@@ -251,7 +251,7 @@ credential_groups:
   github-write: ["github:write acme/*", "github:pr acme/*"]
   boxes:        ["ssh:box1:agent"]
   inference:    ["token:use openai"]
-  automation:   ["token:use internal-k8s"]
+  github-read:  ["github:read acme/*"]
 
 access:
   "gateway:sessions": ["user:alice", "idp:gateway-ops"]
@@ -259,7 +259,7 @@ access:
   github-write:       ["user:alice", "idp:gateway-github"]
   boxes:              ["idp:gateway-ops"]
   inference:          ["user:alice", "user:bob"]
-  automation:         none # granted without approval
+  github-read:        none # granted without approval
 ```
 
 - **Principals and prefix separation:** each logged-in person matches `user:<name>` (from `idp.username_claim`, defaulting to `sub`) plus `idp:<group>` for every group reported in `idp.groups_claim`. The `user:` and `idp:` prefixes keep a username and a provider group of the same name apart; bare names are refused at startup (reserved for future gateway-defined groups).
@@ -361,7 +361,7 @@ EXAMPLE_API_KEY=gwt_…
 | `destinations` | Exact `https://host[:port]` origins allowed for the secret. Explicitly configured private origins may carry a pinned `upstream_ca` (for example an internal Kubernetes API `https://k8s.example.internal:6443`). |
 | `inject` | Mapping specifying secret injection. Currently accepts only `header`: a single HTTP header line (e.g. `"Authorization: Bearer {}"` or `"X-Api-Key: {}"`). Never query, body, path, or host. |
 | `paths` | Optional method and path allowlist or denylist. |
-| `lifetime`, `refresh` | Per-credential defaults overriding the instance defaults. |
+| `lifetime`, `refresh` | Per-credential defaults used when a request omits the corresponding option. A request can ask for a different lifetime or explicitly enable or disable refresh. |
 | `upgrade` | Optional flag permitting WebSocket upgrades only. |
 | `profile` | Optional `inference` profile adding OpenAI-compatible path allowlists, model allowlists, output-token caps, `store: false`, and usage budgets at `/p/<name>/v1`. |
 
@@ -505,7 +505,7 @@ access:
   github-write:       ["user:alice", "idp:gateway-github"]
   boxes:              ["idp:gateway-ops"]
   inference:          ["user:alice", "user:bob"]
-  automation:         none
+  automation:         ["user:alice"]
 
 lifetimes:
   access: 12h
@@ -547,6 +547,8 @@ secrets:
     inject:
       header: "Authorization: Bearer {}"
     upgrade: true
+    lifetime: 1h
+    refresh: false
 
 limits:
   mirror_disk: 50GiB
