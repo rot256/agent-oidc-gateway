@@ -29,6 +29,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 )
@@ -609,6 +610,11 @@ type concEnv struct {
 
 func newConcEnv(t testing.TB, sessions ...string) *concEnv {
 	t.Helper()
+	return newConcEnvWithPushPolicy(t, githubpolicy.PushPolicy{}, sessions...)
+}
+
+func newConcEnvWithPushPolicy(t testing.TB, policy githubpolicy.PushPolicy, sessions ...string) *concEnv {
+	t.Helper()
 	testBin, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -660,6 +666,7 @@ GORACE=atexit_sleep_ms=0 exec '%[2]s' "$@"
 		UpstreamUser: "git",
 		HostKeys:     []string{up.hostKey},
 		BinaryPath:   wrapper,
+		Push:         policy,
 		DialTimeout:  5 * time.Second,
 	}, auth, auditlog.New(io.Discard, 50))
 	if err != nil {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 )
@@ -49,6 +50,8 @@ type Config struct {
 	BinaryPath string
 	// GitBin defaults to exec.LookPath("git").
 	GitBin string
+	Repos  map[string]githubpolicy.RepoPolicy
+	Push   githubpolicy.PushPolicy
 
 	Now             func() time.Time
 	DialTimeout     time.Duration
@@ -58,6 +61,8 @@ type Config struct {
 
 // Handler implements sshgw.GitHandler for git@ SSH sessions.
 type Handler struct {
+	repos           map[string]githubpolicy.RepoPolicy
+	push            githubpolicy.PushPolicy
 	auth            Authorizer
 	log             *auditlog.Logger
 	now             func() time.Time
@@ -203,6 +208,8 @@ func New(cfg Config, auth Authorizer, log *auditlog.Logger) (*Handler, error) {
 	baseCtx, cancel := context.WithCancel(context.Background())
 
 	return &Handler{
+		repos:           cfg.Repos,
+		push:            cfg.Push,
 		auth:            auth,
 		log:             log,
 		now:             nowFn,

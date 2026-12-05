@@ -41,7 +41,7 @@ func (h *Handler) baseGitArgs(includeHooks bool) []string {
 		"-c", "fetch.fsckObjects=true",
 		"-c", "receive.fsckObjects=true",
 		"-c", "receive.denyDeletes=true",
-		"-c", "receive.denyNonFastForwards=true",
+		"-c", fmt.Sprintf("receive.denyNonFastForwards=%t", !h.push.ForceOwnPrefix),
 		"-c", "receive.advertisePushOptions=false",
 		"-c", "gc.auto=0",
 		"-c", "core.hooksPath=" + hooksPath,
@@ -76,7 +76,7 @@ func (h *Handler) writeFixedMirrorConfig(mirrorPath string) error {
 	hooksPath = "%s"
 [receive]
 	denyDeletes = true
-	denyNonFastForwards = true
+	denyNonFastForwards = %t
 	advertisePushOptions = false
 	fsckObjects = true
 [transfer]
@@ -95,7 +95,7 @@ func (h *Handler) writeFixedMirrorConfig(mirrorPath string) error {
 	allow = always
 [gc]
 	auto = 0
-`, escapeGitConfigString(h.hooksDir))
+`, escapeGitConfigString(h.hooksDir), !h.push.ForceOwnPrefix)
 
 	tmp, err := os.CreateTemp(mirrorPath, ".config-*")
 	if err != nil {
@@ -369,7 +369,9 @@ func (h *Handler) validateAndPushUpstreamLocked(
 			}
 		}
 
-		// 4. Branch creation vs fast-forward update checks.
+		// 4. Branch creation vs existing ref update checks.
+		baseOID := u.OldOID
+		forced := false
 		if IsZeroOID(u.OldOID) {
 			// Verify ref does not currently exist in the mirror.
 			existArgs := append(h.baseGitArgs(false), "-C", mirrorPath, "rev-parse", "--verify", "--quiet", u.Ref)
@@ -387,6 +389,7 @@ func (h *Handler) validateAndPushUpstreamLocked(
 					Message: "gateway: " + err.Error(),
 				}
 			}
+			baseOID = defOID
 			ancArgs := append(h.baseGitArgs(false), "-C", mirrorPath, "merge-base", "--is-ancestor", defOID, u.NewOID)
 			if _, err := h.runGitCombined(ctx, ancArgs, quarantineEnv); err != nil {
 				return updates, "rejected", "not_descendant_of_default", hookResponse{
@@ -406,10 +409,31 @@ func (h *Handler) validateAndPushUpstreamLocked(
 
 			ffArgs := append(h.baseGitArgs(false), "-C", mirrorPath, "merge-base", "--is-ancestor", u.OldOID, u.NewOID)
 			if _, err := h.runGitCombined(ctx, ffArgs, quarantineEnv); err != nil {
-				return updates, "rejected", "non_fast_forward", hookResponse{
-					Allow:   false,
-					Message: "gateway: non-fast-forward update is not allowed",
+				var exitErr *exec.ExitError
+				if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+					return updates, "rejected", "ancestry_check_failed", hookResponse{
+						Message: "gateway: could not verify branch ancestry",
+					}
 				}
+				if !h.push.ForceOwnPrefix {
+					return updates, "rejected", "non_fast_forward", hookResponse{
+						Message: "gateway: non-fast-forward update is not allowed",
+					}
+				}
+				forced = true
+			}
+		}
+
+		// 5. Inspect introduced commits before issuing any upstream push.
+		path, err := h.protectedPushPath(ctx, mirrorPath, repoSlug, baseOID, u.NewOID, forced, quarantineEnv)
+		if err != nil {
+			return updates, "rejected", "path_check_failed", hookResponse{
+				Message: "gateway: could not verify protected paths",
+			}
+		}
+		if path != "" {
+			return updates, "rejected", "protected_path", hookResponse{
+				Message: fmt.Sprintf("gateway: %s touches protected path %q", u.Ref, path),
 			}
 		}
 	}

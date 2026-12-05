@@ -1,0 +1,170 @@
+package gitgw
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+)
+
+func TestProtectedPushPath(t *testing.T) {
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{
+		gitBin:     gitBin,
+		gitPathEnv: filepath.Dir(gitBin) + ":/usr/bin:/bin",
+		repos: map[string]githubpolicy.RepoPolicy{
+			"acme/widgets": {ProtectedPaths: []string{"secrets/", "policy.yml"}},
+		},
+		push: githubpolicy.PushPolicy{DenyGitHubDir: true},
+	}
+
+	for _, tc := range []struct {
+		name, want        string
+		forced, newBranch bool
+		change            func(git func(...string) string, write func(string))
+	}{
+		{name: "component boundary", change: func(git func(...string) string, write func(string)) {
+			write("secrets-backup/file")
+			write("policy.yml.old")
+			write("Secrets/file")
+			git("commit", "-m", "unprotected paths")
+		}},
+		{name: "protected prefix", want: "secrets/line\nbreak", change: func(git func(...string) string, write func(string)) {
+			write("secrets/line\nbreak")
+			git("commit", "-m", "change secrets")
+		}},
+		{name: "github directory", want: ".github/workflows/test.yml", change: func(git func(...string) string, write func(string)) {
+			write(".github/workflows/test.yml")
+			git("commit", "-m", "change workflows")
+		}},
+		{name: "github case variant", want: ".GitHub", change: func(git func(...string) string, write func(string)) {
+			write(".GitHub")
+			git("commit", "-m", "add an entry")
+		}},
+		{name: "rename into protected path", want: "policy.yml", change: func(git func(...string) string, _ func(string)) {
+			git("rm", "policy.yml")
+			git("mv", "open.txt", "policy.yml")
+			git("commit", "-m", "rename into protected path")
+		}},
+		{name: "rename out of protected path", want: "policy.yml", change: func(git func(...string) string, _ func(string)) {
+			git("mv", "policy.yml", "moved.yml")
+			git("commit", "-m", "rename out of protected path")
+		}},
+		{name: "add then revert on new branch", want: "secrets/file", newBranch: true, change: func(git func(...string) string, write func(string)) {
+			write("secrets/file")
+			git("commit", "-m", "add secrets")
+			git("revert", "--no-edit", "HEAD")
+		}},
+		{name: "merge introduces path", want: "secrets/file", change: func(git func(...string) string, write func(string)) {
+			git("switch", "-c", "side")
+			write("side.txt")
+			git("commit", "-m", "side")
+			git("switch", "main")
+			write("main.txt")
+			git("commit", "-m", "main")
+			git("merge", "--no-commit", "side")
+			write("secrets/file")
+			git("commit", "-m", "merge")
+		}},
+		{name: "merge differs only from second parent", want: "policy.yml", change: func(git func(...string) string, write func(string)) {
+			// A valid merge with a redundant second parent. Both parents
+			// are excluded from the introduced set, so only the second
+			// parent diff of the merge can expose the protected path.
+			merge := git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-p", "HEAD^", "-m", "merge")
+			git("reset", "--hard", merge)
+		}},
+		{name: "gitlink at protected prefix", want: "secrets", change: func(git func(...string) string, _ func(string)) {
+			git("update-index", "--add", "--cacheinfo", "160000,"+git("rev-parse", "HEAD")+",secrets")
+			git("commit", "-m", "add submodule")
+		}},
+		{name: "rewind removes protected path", want: "policy.yml", forced: true, change: func(git func(...string) string, _ func(string)) {
+			git("reset", "--hard", "HEAD^")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			git := func(args ...string) string {
+				t.Helper()
+				out, err := h.runGitCombined(t.Context(), append([]string{"-C", dir}, args...), nil)
+				if err != nil {
+					t.Fatalf("git %v: %v\n%s", args, err, out)
+				}
+				return strings.TrimSpace(string(out))
+			}
+			git("init", "-b", "main")
+			git("config", "user.name", "Test")
+			git("config", "user.email", "test@example.com")
+			write := func(name string) {
+				t.Helper()
+				path := filepath.Join(dir, name)
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(name), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				git("add", "--", name)
+			}
+			write("open.txt")
+			git("commit", "-m", "root")
+			write("policy.yml")
+			git("commit", "-m", "preexisting protected file")
+			base := git("rev-parse", "HEAD")
+			if tc.newBranch {
+				git("switch", "-c", "branch")
+			}
+			tc.change(git, write)
+			got, err := h.protectedPushPath(t.Context(), dir, "acme/widgets", base, git("rev-parse", "HEAD"), tc.forced, nil)
+			if err != nil || got != tc.want {
+				t.Fatalf("protected path = %q, err = %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestForcePushPolicy(t *testing.T) {
+	const session, other = "push-session", "other-session"
+	for _, tc := range []struct {
+		name    string
+		enabled bool
+	}{
+		{name: "disabled"},
+		{name: "enabled", enabled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newConcEnvWithPushPolicy(t, githubpolicy.PushPolicy{ForceOwnPrefix: tc.enabled}, session, other)
+			const ownRef = "refs/heads/agent/" + session + "/branch"
+			const otherRef = "refs/heads/agent/" + other + "/branch"
+			old, next := e.commit(e.mainOID, "old"), e.commit(e.mainOID, "replacement")
+			for sid, ref := range map[string]string{session: ownRef, other: otherRef} {
+				if out, err := e.push(sid, old, ref); err != nil {
+					t.Fatalf("seed branch: %v\n%s", err, out)
+				}
+			}
+			rewrite := func(ref string) (string, error) {
+				return concGit(e.local, e.clientEnv(session), "push", "--force", e.url(), next+":"+ref)
+			}
+			out, err := rewrite(ownRef)
+			if (err == nil) != tc.enabled {
+				t.Fatalf("own rewrite with force enabled=%v: %v\n%s", tc.enabled, err, out)
+			}
+			if out, err := rewrite(otherRef); err == nil || !strings.Contains(out, "outside allowed prefix") {
+				t.Fatalf("other session's branch must be refused: %v\n%s", err, out)
+			}
+			want := old
+			if tc.enabled {
+				want = next
+			}
+			refs := refsOf(t, e.upRepo)
+			if refs[ownRef] != want || refs[otherRef] != old {
+				t.Fatalf("unexpected upstream refs: %v", refs)
+			}
+		})
+	}
+}
