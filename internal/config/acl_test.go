@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -501,7 +502,7 @@ var matchesPairTable = []matchesPairCase{
 	{"token:use wrong perm rejected", "token:use *", ghRepoPair("github:read", "acme", "app"), false},
 
 	// --- sign:commit ---
-	{"sign:commit matches", "sign:commit", grants.Pair{Permission: grants.PermSignCommit, Target: grants.Target{Kind: grants.TargetNone}}, true},
+	{"sign:commit matches", "sign:commit", grants.Pair{Permission: sshpolicy.PermSignCommit, Target: grants.Target{Kind: grants.TargetNone}}, true},
 	{"sign:commit rejects github", "sign:commit", ghRepoPair("github:read", "acme", "app"), false},
 }
 
@@ -562,8 +563,8 @@ func FuzzMatchesPair(f *testing.F) {
 		// (accounting for wildcard permissions and 3-part ssh:box:account covering :exec/:sftp).
 		if matched {
 			switch {
-			case rule.Permission == grants.PermSignCommit:
-				if pair.Permission != grants.PermSignCommit {
+			case rule.Permission == sshpolicy.PermSignCommit:
+				if pair.Permission != sshpolicy.PermSignCommit {
 					t.Fatalf("rule %q matched different perm %q", ruleRaw, pair.Permission)
 				}
 			case rule.Permission == secretpolicy.PermTokenUse:

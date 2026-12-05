@@ -11,13 +11,14 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
 
 const signExecCommand = "sign"
 
 func signCommitPair() grants.Pair {
 	return grants.Pair{
-		Permission: grants.PermSignCommit,
+		Permission: sshpolicy.PermSignCommit,
 		Target:     grants.Target{Kind: grants.TargetNone},
 	}
 }

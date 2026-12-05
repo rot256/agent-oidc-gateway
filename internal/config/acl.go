@@ -15,6 +15,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -191,9 +192,9 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 		}
 		return CredentialRule{Raw: raw, Permission: perm}, nil
 
-	case perm == grants.PermSignCommit:
-		if target != "" {
-			return CredentialRule{}, fmt.Errorf("credential group rule %q: sign:commit does not take a target", raw)
+	case perm == sshpolicy.PermSignCommit:
+		if err := sshpolicy.ValidateSignRule(target); err != nil {
+			return CredentialRule{}, fmt.Errorf("credential group rule %q: %w", raw, err)
 		}
 		return CredentialRule{Raw: raw, Permission: perm}, nil
 
@@ -232,8 +233,8 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 		}
 		return parseHCloudCredentialRule(raw, perm, target)
 
-	case strings.HasPrefix(perm, "ssh:"):
-		if err := validateSSHRulePerm(perm); err != nil {
+	case strings.HasPrefix(perm, sshpolicy.PermissionPrefix):
+		if err := sshpolicy.ValidateRule(perm); err != nil {
 			return CredentialRule{}, fmt.Errorf("credential group rule %q: %w", raw, err)
 		}
 		return CredentialRule{Raw: raw, Permission: perm, Target: target}, nil
@@ -339,23 +340,6 @@ func parseHCloudDNSCredentialRule(raw, perm, target string) (CredentialRule, err
 	}, nil
 }
 
-func validateSSHRulePerm(perm string) error {
-	if perm == "ssh:*" {
-		return nil
-	}
-	parts := strings.Split(perm, ":")
-	if len(parts) < 3 || len(parts) > 4 {
-		return fmt.Errorf("invalid ssh permission pattern %q", perm)
-	}
-	if parts[1] == "" || parts[2] == "" {
-		return fmt.Errorf("invalid ssh permission pattern %q", perm)
-	}
-	if len(parts) == 4 && parts[3] != "exec" && parts[3] != "sftp" && parts[3] != "*" {
-		return fmt.Errorf("invalid ssh permission mode %q in %q", parts[3], perm)
-	}
-	return nil
-}
-
 // MatchesPair reports whether pair falls inside this credential group rule (§5.7).
 func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 	switch {
@@ -364,8 +348,8 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 		return err == nil && pair.Permission == aws.Permission && pair.Target.Kind == grants.TargetAWS &&
 			rule.Matches(pair.Target.AWS)
 
-	case r.Permission == grants.PermSignCommit:
-		return pair.Permission == grants.PermSignCommit
+	case r.Permission == sshpolicy.PermSignCommit:
+		return pair.Permission == sshpolicy.PermSignCommit
 
 	case strings.HasPrefix(r.Permission, githubpolicy.PermissionPrefix):
 		return r.RepoRule.MatchesRepo(r.Permission, r.Target, pair)
@@ -465,20 +449,8 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 		}
 		return true
 
-	case strings.HasPrefix(r.Permission, "ssh:"):
-		if !strings.HasPrefix(pair.Permission, "ssh:") {
-			return false
-		}
-		if pair.Target.Kind != grants.TargetBox || pair.Target.Box == "" {
-			return false
-		}
-		if !matchSSHPermission(r.Permission, pair.Permission) {
-			return false
-		}
-		if r.Target != "" && !grantval.MatchGlob(r.Target, pair.Target.Box) {
-			return false
-		}
-		return true
+	case strings.HasPrefix(r.Permission, sshpolicy.PermissionPrefix):
+		return sshpolicy.MatchesBox(r.Permission, r.Target, pair)
 
 	case cloudflare.IsPermission(r.Permission):
 		return pair.Target.Kind == grants.TargetCloudflare && r.Cloudflare.Matches(pair.Permission, pair.Target.Cloudflare)
@@ -486,37 +458,6 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 	default:
 		return false
 	}
-}
-
-func matchSSHPermission(pattern, actual string) bool {
-	actParts := strings.Split(actual, ":")
-	if len(actParts) < 3 || len(actParts) > 4 {
-		return false
-	}
-	if actParts[1] == "" || actParts[2] == "" {
-		return false
-	}
-	if len(actParts) == 4 && actParts[3] == "" {
-		return false
-	}
-	if pattern == "ssh:*" {
-		return true
-	}
-	patParts := strings.Split(pattern, ":")
-	// A 3-part rule like "ssh:box1:agent" covers both exec and sftp modes.
-	if len(patParts) == 3 {
-		return grantval.MatchGlob(patParts[1], actParts[1]) && grantval.MatchGlob(patParts[2], actParts[2])
-	}
-	if len(patParts) == 4 {
-		if !grantval.MatchGlob(patParts[1], actParts[1]) || !grantval.MatchGlob(patParts[2], actParts[2]) {
-			return false
-		}
-		if patParts[3] == "*" {
-			return true
-		}
-		return len(actParts) == 4 && actParts[3] == patParts[3]
-	}
-	return false
 }
 
 // matchGlobNoHetznerSep matches pattern against s with '*' never crossing '[', ']', '/', or '='.

@@ -826,13 +826,7 @@ func repoWideIndexKey(p grants.Pair) (string, bool) {
 }
 
 func sshWideIndexKey(p grants.Pair) (string, bool) {
-	if p.Target.Kind != grants.TargetBox || !strings.HasPrefix(p.Permission, "ssh:") {
-		return "", false
-	}
-	if base, ok := strings.CutSuffix(p.Permission, ":exec"); ok && strings.Count(base, ":") == 2 {
-		return base + "\x00" + p.Target.String(), true
-	}
-	if base, ok := strings.CutSuffix(p.Permission, ":sftp"); ok && strings.Count(base, ":") == 2 {
+	if base, ok := sshpolicy.WideIndexPermission(p); ok {
 		return base + "\x00" + p.Target.String(), true
 	}
 	return "", false
@@ -2454,7 +2448,7 @@ func (c *memoryCore) SignCommit(ctx context.Context, sessionID string, payload [
 	}
 
 	authRes, err := c.AuthorizeSession(ctx, sessionID, grants.Pair{
-		Permission: grants.PermSignCommit,
+		Permission: sshpolicy.PermSignCommit,
 		Target:     grants.Target{Kind: grants.TargetNone},
 	})
 	if err != nil {

@@ -387,7 +387,7 @@ func concConfig(hostKeyPEM, caKeyPEM, signKeyPEM, boxAddr, boxHostKey, boxAcctKe
 			ClientID: "gateway-gw1",
 		},
 		CredentialGroups: map[string][]string{
-			"box1-auto": {"ssh:" + concBox + ":" + concAccount, grants.PermSignCommit},
+			"box1-auto": {"ssh:" + concBox + ":" + concAccount, sshpolicy.PermSignCommit},
 		},
 		Access: map[string]*config.AccessEntry{
 			config.BuiltinPermSessions: {Principals: []string{"user:approver-1"}},
@@ -434,7 +434,7 @@ func newConcSession(t *testing.T, svc *credservice.Manager) (concSession, time.T
 	res, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
 		Pairs: []credservice.PairInput{
 			{Permission: "ssh:" + concBox + ":" + concAccount, Target: concBox},
-			{Permission: grants.PermSignCommit},
+			{Permission: sshpolicy.PermSignCommit},
 		},
 	})
 	if err != nil || !res.GrantedImmediately {

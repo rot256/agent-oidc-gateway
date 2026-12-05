@@ -24,6 +24,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
 
 const (
@@ -262,7 +263,7 @@ func parseBastionUser(user string) (box, account string, ok bool) {
 	if !hasPlus || strings.Contains(account, "+") {
 		return "", "", false
 	}
-	if !grants.ValidBoxName(box) || !grants.ValidAccountName(account) {
+	if !sshpolicy.ValidBoxName(box) || !sshpolicy.ValidAccountName(account) {
 		return "", "", false
 	}
 	return box, account, true

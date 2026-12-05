@@ -12,6 +12,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -54,7 +55,6 @@ const (
 	PermRefresh                 = "gateway:refresh"
 	PermLifetime3d              = "gateway:lifetime:3d"
 	PermLifetime7d              = "gateway:lifetime:7d"
-	PermSignCommit              = "sign:commit"
 	PermHCloudRead              = "hcloud:read"
 	PermHCloudWrite             = "hcloud:write"
 	PermHCloudDangerous         = "hcloud:dangerous"
@@ -89,13 +89,13 @@ func ValidateScope(scope string, cat *Catalog) error {
 		return nil
 	}
 	switch scope {
-	case aws.Permission, PermSignCommit, secretpolicy.PermTokenUse, PermRefresh, PermLifetime3d, PermLifetime7d,
+	case aws.Permission, sshpolicy.PermSignCommit, secretpolicy.PermTokenUse, PermRefresh, PermLifetime3d, PermLifetime7d,
 		PermHCloudRead, PermHCloudWrite, PermHCloudDangerous, PermHCloudDNS,
 		PermHetznerStorageRead, PermHetznerStorageWrite, PermHetznerStorageDangerous:
 		return nil
 	}
-	if strings.HasPrefix(scope, "ssh:") {
-		_, _, _, err := parseSSHPermission(scope, cat)
+	if strings.HasPrefix(scope, sshpolicy.PermissionPrefix) {
+		_, _, _, err := sshpolicy.ParsePermission(scope, cat)
 		return err
 	}
 	if cloudflare.IsPermission(scope) {
@@ -133,11 +133,8 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 		return Pair{Permission: permission, Target: target}, nil
 	}
 
-	if permission == PermSignCommit {
-		if rawTarget != "" {
-			return Pair{}, fmt.Errorf("permission %q does not take a target (got %q)", permission, rawTarget)
-		}
-		return Pair{Permission: permission, Target: Target{Kind: TargetNone}}, nil
+	if permission == sshpolicy.PermSignCommit {
+		return sshpolicy.ParseSignCommitPair(permission, rawTarget)
 	}
 
 	if permission == aws.Permission {
@@ -182,22 +179,8 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 		return Pair{Permission: permission, Target: target}, nil
 	}
 
-	if strings.HasPrefix(permission, "ssh:") {
-		box, _, _, err := parseSSHPermission(permission, cat)
-		if err != nil {
-			return Pair{}, err
-		}
-		if rawTarget == "" {
-			rawTarget = box
-		}
-		target, err := ParseBoxTarget(rawTarget, cat)
-		if err != nil {
-			return Pair{}, fmt.Errorf("permission %q: %w", permission, err)
-		}
-		if target.Box != box {
-			return Pair{}, fmt.Errorf("permission %q target %q must match box %q", permission, target.Box, box)
-		}
-		return Pair{Permission: permission, Target: target}, nil
+	if strings.HasPrefix(permission, sshpolicy.PermissionPrefix) {
+		return sshpolicy.ParsePair(permission, rawTarget, cat)
 	}
 
 	if cloudflare.IsPermission(permission) {
@@ -227,8 +210,6 @@ func cloudflareScopes(cat *Catalog) map[string]struct{} {
 }
 
 var (
-	reBox             = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
-	reAccount         = regexp.MustCompile(`^[a-z_][a-z0-9._-]{0,31}$`)
 	reHetznerProject  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 	reHetznerLabelSeg = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,61}[A-Za-z0-9])?$`)
 	reDNSLabel        = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -420,68 +401,13 @@ func ParseHCloudDNSTarget(raw string, cat *Catalog) (Target, error) {
 	}, nil
 }
 
-// ValidBoxName reports whether s is a valid configured box identifier.
-func ValidBoxName(s string) bool {
-	return reBox.MatchString(s)
-}
-
-// ValidAccountName reports whether s is a valid SSH box account identifier.
-func ValidAccountName(s string) bool {
-	return reAccount.MatchString(s)
-}
-
-func parseSSHPermission(perm string, cat *Catalog) (box, account, mode string, err error) {
-	parts := strings.Split(perm, ":")
-	if len(parts) != 3 && len(parts) != 4 {
-		return "", "", "", fmt.Errorf("invalid ssh permission %q", perm)
-	}
-	box, account = parts[1], parts[2]
-	if !reBox.MatchString(box) {
-		return "", "", "", fmt.Errorf("invalid box name %q in %q", box, perm)
-	}
-	if !reAccount.MatchString(account) {
-		return "", "", "", fmt.Errorf("invalid account name %q in %q", account, perm)
-	}
-	if len(parts) == 4 {
-		mode = parts[3]
-		if mode != "exec" && mode != "sftp" {
-			return "", "", "", fmt.Errorf("invalid ssh permission suffix %q in %q", mode, perm)
-		}
-	}
-	if cat != nil {
-		accounts, ok := cat.Boxes[box]
-		if !ok {
-			return "", "", "", fmt.Errorf("unknown box %q", box)
-		}
-		if _, ok := accounts[account]; !ok {
-			return "", "", "", fmt.Errorf("unknown account %q on box %q", account, box)
-		}
-	}
-	return box, account, mode, nil
-}
-
-// ParseBoxTarget parses and validates a box target name.
-func ParseBoxTarget(raw string, cat *Catalog) (Target, error) {
-	if len(raw) > MaxTargetLength || grantval.ContainsDisallowedRune(raw) || !reBox.MatchString(raw) {
-		return Target{}, fmt.Errorf("invalid box target %q", raw)
-	}
-	if cat != nil {
-		if _, ok := cat.Boxes[raw]; !ok {
-			return Target{}, fmt.Errorf("unknown box %q", raw)
-		}
-	}
-	return Target{Kind: TargetBox, Box: raw}, nil
-}
-
 // Covers reports whether held pair `held` covers requested pair `req`.
 // A repo-wide target `owner/name` covers narrowed targets `owner/name@branch`
 // and `owner/name#123` for the exact same permission; `ssh:<box>:<account>`
 // covers its narrowed `:exec` and `:sftp` variants on the same box; all other
 // targets require exact equality.
 func Covers(held, req Pair) bool {
-	if held.Target == req.Target && held.Target.Kind == TargetBox &&
-		strings.HasPrefix(held.Permission, "ssh:") && strings.Count(held.Permission, ":") == 2 &&
-		(req.Permission == held.Permission+":exec" || req.Permission == held.Permission+":sftp") {
+	if sshpolicy.CoversMode(held, req) {
 		return true
 	}
 	if held.Target.Kind == TargetHetznerProject && req.Target.Kind == TargetHetznerProject &&
