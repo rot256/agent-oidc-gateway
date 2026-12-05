@@ -239,7 +239,7 @@ secrets:
     # Inject token into the Authorization header.
     inject:
       header: "Authorization: Bearer {}"
-    # Optional flag permitting HTTP Upgrade connections such as WebSocket/SPDY.
+    # Optional flag permitting WebSocket upgrades only.
     upgrade: true
     # Shorter default grant lifetime for cluster access.
     lifetime: 1h

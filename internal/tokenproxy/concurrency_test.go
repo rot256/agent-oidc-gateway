@@ -183,7 +183,7 @@ func (f *concFixture) dialUpgrade(tok, pathQuery string) (net.Conn, *bufio.Reade
 	if err != nil {
 		return nil, nil, err
 	}
-	_, err = fmt.Fprintf(c, "GET /fwd/https/%s%s HTTP/1.1\r\nHost: gw\r\nAuthorization: Bearer %s\r\nConnection: Upgrade\r\nUpgrade: test-stream\r\n\r\n", f.hostPort, pathQuery, tok)
+	_, err = fmt.Fprintf(c, "GET /fwd/https/%s%s HTTP/1.1\r\nHost: gw\r\nAuthorization: Bearer %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n", f.hostPort, pathQuery, tok)
 	if err != nil {
 		_ = c.Close()
 		return nil, nil, err
@@ -201,7 +201,7 @@ func (f *concFixture) dialUpgrade(tok, pathQuery string) (net.Conn, *bufio.Reade
 	return c, br, nil
 }
 
-// echoUpgradeHandler answers any request with 101 and echoes bytes back
+// echoUpgradeHandler answers any request with 101 and echoes WebSocket messages back
 // until either side closes; closed receives one value per finished echo.
 func echoUpgradeHandler(closed chan<- string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -213,11 +213,19 @@ func echoUpgradeHandler(closed chan<- string) http.HandlerFunc {
 			_ = conn.Close()
 			closed <- r.URL.Query().Get("n")
 		}()
-		_, _ = io.WriteString(brw, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: test-stream\r\n\r\n")
+		_, _ = io.WriteString(brw, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
 		if brw.Flush() != nil {
 			return
 		}
-		_, _ = io.Copy(conn, brw.Reader)
+		for {
+			payload, err := readTestMaskedFrame(brw.Reader)
+			if err != nil {
+				return
+			}
+			if _, err := writeWebSocketFrame(conn, 2, true, payload); err != nil {
+				return
+			}
+		}
 	}
 }
 
@@ -258,12 +266,11 @@ func TestConcurrencyRevokeClosesUpgradedConns(t *testing.T) {
 			return conn{}, err
 		}
 		msg := "hello-" + nonce + "|"
-		if _, err := io.WriteString(c, msg); err != nil {
+		if _, err := io.WriteString(c, testMaskedFrame(msg)); err != nil {
 			_ = c.Close()
 			return conn{}, err
 		}
-		echo := make([]byte, len(msg))
-		if _, err := io.ReadFull(br, echo); err != nil || string(echo) != msg {
+		if echo, err := readTestBinaryFrame(br); err != nil || string(echo) != msg {
 			_ = c.Close()
 			return conn{}, fmt.Errorf("echo %q err=%v", echo, err)
 		}
@@ -373,12 +380,11 @@ func TestConcurrencyRevokeClosesUpgradedConns(t *testing.T) {
 	// The other grant's connections are untouched.
 	for _, c := range kept {
 		msg := "still-" + c.nonce + "|"
-		if _, err := io.WriteString(c.c, msg); err != nil {
+		if _, err := io.WriteString(c.c, testMaskedFrame(msg)); err != nil {
 			t.Errorf("kept %s write: %v", c.nonce, err)
 			continue
 		}
-		echo := make([]byte, len(msg))
-		if _, err := io.ReadFull(c.br, echo); err != nil || string(echo) != msg {
+		if echo, err := readTestBinaryFrame(c.br); err != nil || string(echo) != msg {
 			t.Errorf("kept %s echo %q err=%v", c.nonce, echo, err)
 		}
 	}
@@ -698,9 +704,8 @@ func TestConcurrencyNoGoroutineLeakAfterShutdown(t *testing.T) {
 					t.Errorf("upgrade %d: %v", i, err)
 					return
 				}
-				_, _ = io.WriteString(c, "ack|")
-				var b [4]byte
-				_, _ = io.ReadFull(br, b[:])
+				_, _ = io.WriteString(c, testMaskedFrame("ack|"))
+				_, _ = readTestBinaryFrame(br)
 				_ = c.Close()
 			})
 		}
@@ -752,9 +757,8 @@ func TestConcurrencyNoGoroutineLeakAfterShutdown(t *testing.T) {
 				continue
 			}
 			openConns = append(openConns, c)
-			_, _ = io.WriteString(c, "ack|")
-			var b [4]byte
-			if _, err := io.ReadFull(br, b[:]); err != nil {
+			_, _ = io.WriteString(c, testMaskedFrame("ack|"))
+			if _, err := readTestBinaryFrame(br); err != nil {
 				t.Errorf("shutdown upgrade %d echo: %v", i, err)
 			}
 		}
@@ -1975,12 +1979,11 @@ func testExpiryEndsStreamsAndUpgrades(t *testing.T, lifetime time.Duration) bool
 			}
 			conns <- c
 			msg := "hello-" + res.nonce + "|"
-			echo := make([]byte, len(msg))
-			if _, err := io.WriteString(c, msg); err != nil {
+			if _, err := io.WriteString(c, testMaskedFrame(msg)); err != nil {
 				res.setupErr = err
 				return
 			}
-			if _, err := io.ReadFull(br, echo); err != nil || string(echo) != msg {
+			if echo, err := readTestBinaryFrame(br); err != nil || string(echo) != msg {
 				res.setupErr = fmt.Errorf("echo %q err=%v", echo, err)
 				return
 			}

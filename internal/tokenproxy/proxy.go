@@ -366,11 +366,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		outBody = scanner
 	}
 
-	isUpgrade := hasConnectionUpgrade(r.Header)
-	var reqUpgradeProtos []string
+	isUpgrade := hasConnectionUpgrade(r.Header) || len(r.Header.Values("Upgrade")) != 0
 	if isUpgrade {
-		var validUpgrade bool
-		reqUpgradeProtos, validUpgrade = parseUpgradeHeader(r.Header)
 		if !authRes.Upgrade {
 			h.logWarn("token_proxy_denied",
 				"reason", "upgrade_not_allowed",
@@ -380,13 +377,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"destination", destOrigin,
 				"method", r.Method,
 				"path", upstreamPath,
-				"protocol", strings.Join(reqUpgradeProtos, ", "),
 				"status", http.StatusForbidden,
 			)
 			http.Error(w, "upgrade not permitted", http.StatusForbidden)
 			return
 		}
-		if !validUpgrade || len(reqUpgradeProtos) == 0 {
+		if !isWebSocketUpgrade(r.Header) {
 			h.logWarn("token_proxy_denied",
 				"reason", "invalid_upgrade",
 				"session", authRes.SessionID,
@@ -397,7 +393,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"path", upstreamPath,
 				"status", http.StatusBadRequest,
 			)
-			http.Error(w, "invalid upgrade header", http.StatusBadRequest)
+			http.Error(w, "only WebSocket upgrades are supported", http.StatusBadRequest)
 			return
 		}
 		if r.ProtoMajor != 1 {
@@ -409,7 +405,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"destination", destOrigin,
 				"method", r.Method,
 				"path", upstreamPath,
-				"protocol", strings.Join(reqUpgradeProtos, ", "),
 				"status", http.StatusHTTPVersionNotSupported,
 			)
 			http.Error(w, "upgrade requires HTTP/1.1", http.StatusHTTPVersionNotSupported)
@@ -474,7 +469,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"destination", destOrigin,
 			"method", r.Method,
 			"path", upstreamPath,
-			"protocol", strings.Join(reqUpgradeProtos, ", "),
+			"protocol", webSocketProtocol,
 			"status", http.StatusForbidden,
 		)
 		http.Error(w, "upgrade not permitted", http.StatusForbidden)
@@ -552,7 +547,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// from the upgrade scrubber, including permessage-deflate.
 		outReq.Header.Del(webSocketExtensions)
 		outReq.Header.Set("Connection", "Upgrade")
-		outReq.Header.Set("Upgrade", strings.Join(reqUpgradeProtos, ", "))
+		outReq.Header.Set("Upgrade", webSocketProtocol)
 	}
 
 	tr, err := h.transportForCA(authRes.UpstreamCA, isUpgrade)
@@ -691,7 +686,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		stopGrantWatch()
-		h.handleUpgradeResponse(w, r, resp, rawToken, destOrigin, upstreamPath, authRes, reqUpgradeProtos, redactor)
+		h.handleUpgradeResponse(w, r, resp, rawToken, destOrigin, upstreamPath, authRes, redactor)
 		return
 	}
 
