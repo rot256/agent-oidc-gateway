@@ -88,6 +88,7 @@ type Manager struct {
 	unlockMu      sync.Mutex
 	mu            sync.RWMutex
 	core          *memoryCore
+	closed        bool // set by Close; no core is activated afterwards
 	encryptedYAML []byte
 	loadOpts      config.LoadOptions
 	unlockPlan    *config.UnlockPlan
@@ -147,7 +148,9 @@ func NewManager(encryptedYAML []byte, loadOpts config.LoadOptions, log *auditlog
 		return nil, err
 	}
 
-	m.activate(cfg)
+	if err := m.activate(cfg); err != nil {
+		return nil, err
+	}
 	return m, nil
 }
 
@@ -177,10 +180,17 @@ func NewUnlocked(cfg *config.Config, log *auditlog.Logger, opts ...ManagerOption
 	}, nil
 }
 
-func (m *Manager) activate(cfg *config.Config) {
+func (m *Manager) activate(cfg *config.Config) error {
 	core := newMemoryCore(cfg, m.log, m.opts.now, m.opts.sweeperInterval, m.opts.terminalGrace, m.userGroups, m.opts.cloudflareOpts)
 
 	m.mu.Lock()
+	if m.closed {
+		// Close ran while the config was being decrypted: never start a
+		// core (and its sweeper) that nothing would stop.
+		m.mu.Unlock()
+		_ = core.close()
+		return ErrClosed
+	}
 	m.core = core
 	clear(m.encryptedYAML)
 	m.encryptedYAML = nil
@@ -191,12 +201,16 @@ func (m *Manager) activate(cfg *config.Config) {
 	if m.opts.onUnlock != nil {
 		m.opts.onUnlock(cfg)
 	}
+	return nil
 }
 
 func (m *Manager) getCore() (*memoryCore, error) {
 	m.mu.RLock()
-	c := m.core
+	c, closed := m.core, m.closed
 	m.mu.RUnlock()
+	if closed {
+		return nil, ErrClosed
+	}
 	if c == nil {
 		return nil, ErrLocked
 	}
@@ -297,6 +311,12 @@ func (m *Manager) Unlock(_ context.Context, in config.UnlockInput) error {
 	m.unlockMu.Lock()
 	defer m.unlockMu.Unlock()
 
+	m.mu.RLock()
+	closed := m.closed
+	m.mu.RUnlock()
+	if closed {
+		return ErrClosed
+	}
 	if !m.IsLocked() {
 		return ErrAlreadyUnlocked
 	}
@@ -310,7 +330,9 @@ func (m *Manager) Unlock(_ context.Context, in config.UnlockInput) error {
 		return fmt.Errorf("unlock failed: %w", err)
 	}
 
-	m.activate(cfg)
+	if err := m.activate(cfg); err != nil {
+		return err
+	}
 	m.log.Info("gateway_unlocked", "instance", cfg.Instance)
 	return nil
 }
@@ -319,11 +341,9 @@ func (m *Manager) Unlock(_ context.Context, in config.UnlockInput) error {
 // decrypted config's clients in constant time and returns the client name (§3b).
 // While locked, it returns ErrLocked without consulting unencrypted bootstrap config.
 func (m *Manager) AuthenticateClient(token string) (string, error) {
-	m.mu.RLock()
-	c := m.core
-	m.mu.RUnlock()
-	if c == nil {
-		return "", ErrLocked
+	c, err := m.getCore()
+	if err != nil {
+		return "", err
 	}
 	if name, ok := c.cfg.AuthenticateClient(token); ok {
 		return name, nil
@@ -509,9 +529,15 @@ func (m *Manager) Config() *config.Config {
 	return c.cfg
 }
 
+// Close shuts the credential service down. It is idempotent, and once it
+// has been called every call fails with ErrClosed, including an Unlock
+// that is in progress or comes later.
 func (m *Manager) Close() error {
-	c, err := m.getCore()
-	if err != nil {
+	m.mu.Lock()
+	m.closed = true
+	c := m.core
+	m.mu.Unlock()
+	if c == nil {
 		return nil
 	}
 	return c.close()

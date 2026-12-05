@@ -375,7 +375,17 @@ func (s *testSymEncryptKS) Encrypt(ctx context.Context, req *keyservice.EncryptR
 	return s.Server.Encrypt(ctx, req)
 }
 
-func TestLockedToReadyTransition(t *testing.T) {
+// lockedTestFixture is a SOPS config that needs both a file age key and a
+// passphrase, so a manager loaded with a passphrase provider starts locked.
+type lockedTestFixture struct {
+	encYAML    []byte
+	policy     config.LoadPolicy
+	fileIDPath string
+	passphrase string
+}
+
+func newLockedTestFixture(t *testing.T) lockedTestFixture {
+	t.Helper()
 	fileKey, err := age.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
@@ -475,35 +485,41 @@ limits:
 		t.Fatal(err)
 	}
 
-	// When NO interactive provider is configured, decryption failure MUST return
-	// an error immediately rather than starting locked (§12a).
-	if _, err := NewManager(encYAML, config.LoadOptions{
-		Policy: config.LoadPolicy{
+	return lockedTestFixture{
+		encYAML: encYAML,
+		policy: config.LoadPolicy{
 			AllowedKeyTypes:    []string{"age"},
 			AllowedRecipients:  []string{fileKey.Recipient().String(), symRecipient},
 			MinKeyGroups:       2,
 			MinShamirThreshold: 2,
 		},
-		Providers: []config.IdentityProvider{
-			config.FileIdentityProvider{Path: fileIDPath},
-		},
-	}, auditlog.New(&bytes.Buffer{}, 50)); err == nil {
+		fileIDPath: fileIDPath,
+		passphrase: passphrase,
+	}
+}
+
+// loadOptions returns load options with the file key, plus the passphrase
+// provider when interactive is set.
+func (f lockedTestFixture) loadOptions(interactive bool) config.LoadOptions {
+	providers := []config.IdentityProvider{config.FileIdentityProvider{Path: f.fileIDPath}}
+	if interactive {
+		providers = append(providers, config.PassphraseIdentityProvider{})
+	}
+	return config.LoadOptions{Policy: f.policy, Providers: providers}
+}
+
+func TestLockedToReadyTransition(t *testing.T) {
+	fx := newLockedTestFixture(t)
+	encYAML, passphrase := fx.encYAML, fx.passphrase
+
+	// When NO interactive provider is configured, decryption failure MUST return
+	// an error immediately rather than starting locked (§12a).
+	if _, err := NewManager(encYAML, fx.loadOptions(false), auditlog.New(&bytes.Buffer{}, 50)); err == nil {
 		t.Fatalf("expected startup error when no interactive unlock provider is configured")
 	}
 
 	var unlockedCallbackCalled bool
-	mgr, err := NewManager(encYAML, config.LoadOptions{
-		Policy: config.LoadPolicy{
-			AllowedKeyTypes:    []string{"age"},
-			AllowedRecipients:  []string{fileKey.Recipient().String(), symRecipient},
-			MinKeyGroups:       2,
-			MinShamirThreshold: 2,
-		},
-		Providers: []config.IdentityProvider{
-			config.FileIdentityProvider{Path: fileIDPath},
-			config.PassphraseIdentityProvider{},
-		},
-	}, auditlog.New(&bytes.Buffer{}, 50),
+	mgr, err := NewManager(encYAML, fx.loadOptions(true), auditlog.New(&bytes.Buffer{}, 50),
 		WithOnUnlock(func(*config.Config) { unlockedCallbackCalled = true }),
 	)
 	if err != nil {
