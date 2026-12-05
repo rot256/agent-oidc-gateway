@@ -338,6 +338,16 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		colPath = "/" + segs[0]
 	}
 
+	// RRSet GET.
+	if rt.Method == http.MethodGet && rt.Template == "/zones/{id_or_name}/rrsets/{rr_name}/{rr_type}" {
+		_ = json.NewEncoder(w).Encode(map[string]any{"rrset": map[string]any{
+			"id": matched.Params["rr_name"] + "/" + matched.Params["rr_type"], "name": matched.Params["rr_name"],
+			"type": matched.Params["rr_type"], "ttl": 3600, "labels": map[string]any{"owner": "x"}, "zone": 200,
+			"records": []any{map[string]any{"value": "198.51.100.1", "comment": "c"}},
+		}})
+		return
+	}
+
 	// Single resource GET (supports numeric ID or zone name for /zones/{id_or_name}).
 	if rt.Method == http.MethodGet && len(rt.IDParams) == 1 && strings.Count(rt.Template, "/") == 2 && !strings.Contains(rt.Template, "/actions") {
 		var res *fakeResource

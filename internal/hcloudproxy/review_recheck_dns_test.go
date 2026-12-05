@@ -194,12 +194,19 @@ func TestRecheckNewFindingsDNS(t *testing.T) {
 		mustDeny(t, h, "POST", cl+"/certificates", parent, mc(`"prod.example.com"`))
 		mustDeny(t, h, "POST", cl+"/certificates", parent, mc(`"*.prod.example.com"`))
 		mustDeny(t, h, "POST", cl+"/certificates", parent, mc(`"www.example.com","a.prod.example.com"`))
-		mustForward(t, h, "POST", cl+"/certificates", parent, mc(`"www.example.com","*.example.com","deep.www.example.com"`))
+		mustForward(t, h, "POST", cl+"/certificates", parent, mc(`"www.example.com","deep.www.example.com"`))
+		// *.example.com also matches the apex prod.example.com, a separate zone.
+		mustDeny(t, h, "POST", cl+"/certificates", parent, mc(`"*.example.com"`))
 
 		child, _, _ := h.grantToken(
 			credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"},
 			credservice.PairInput{Permission: "hcloud:dns", Target: "staging/prod.example.com"})
 		mustForward(t, h, "POST", cl+"/certificates", child, mc(`"login.prod.example.com","*.prod.example.com"`))
+		both, _, _ := h.grantToken(
+			credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"},
+			credservice.PairInput{Permission: "hcloud:dns", Target: "staging/example.com"},
+			credservice.PairInput{Permission: "hcloud:dns", Target: "staging/prod.example.com/@"})
+		mustForward(t, h, "POST", cl+"/certificates", both, mc(`"*.example.com"`))
 		mustDeny(t, h, "POST", cl+"/certificates", child, mc(`"www.example.com"`))
 
 		// A name in no hosted zone cannot be validated and is refused.

@@ -624,7 +624,7 @@ func (h *Handler) serveZoneResponse(
 		err = errors.New("zone response too large")
 	}
 	if err == nil {
-		filtered, err = filterZoneResponse(matched, caps, rawResp)
+		filtered, err = filterZoneResponse(matched, caps, resp.StatusCode, rawResp)
 	}
 	if err != nil {
 		h.logDecision(authRes.SessionID, authRes.GrantID, project, matched.Route.Method, matched.Route.Template, matched.PrimaryID, "deny", "invalid_zone_response", http.StatusBadGateway)

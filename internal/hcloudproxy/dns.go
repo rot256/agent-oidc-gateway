@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -88,6 +89,16 @@ func (r *scopeResolver) projectZoneNames(ctx context.Context) ([]string, *policy
 	return names, nil
 }
 
+// coversZoneApex reports whether a grant covers the apex of zone.
+func (c grantCapabilities) coversZoneApex(zone string) bool {
+	for _, g := range c.dnsGrants {
+		if g.zone == zone && (g.recordName == "" || g.recordName == "@") {
+			return true
+		}
+	}
+	return false
+}
+
 // coversCertificateDomain reports whether the grant's hcloud:dns capabilities
 // cover the requested managed TLS certificate domain (F8 / Astra 5). The
 // provider validates a name through the most specific zone hosting it, so
@@ -135,6 +146,19 @@ func (c grantCapabilities) coversCertificateDomain(rawDomain string, zones []str
 		return false
 	}
 
+	if isWildcard {
+		// A wildcard also matches the apex of every separately hosted zone
+		// directly below its base, so each such zone needs coverage of its
+		// apex as well (Astra round 3, 2).
+		for _, z := range zones {
+			if label, ok := strings.CutSuffix(z, "."+canonBase); ok && !strings.Contains(label, ".") {
+				if !c.coversZoneApex(z) {
+					return false
+				}
+			}
+		}
+	}
+
 	for _, g := range c.dnsGrants {
 		if g.zone != zone {
 			continue
@@ -180,6 +204,7 @@ func evaluateDNSRead(
 		if pErr != nil {
 			return pErr
 		}
+		matched.Params[resolvedZoneParam] = zoneName
 		if !caps.allowsDNSZoneRead(zoneName) {
 			return &policyError{
 				status:  http.StatusForbidden,
@@ -194,6 +219,7 @@ func evaluateDNSRead(
 		if pErr != nil {
 			return pErr
 		}
+		matched.Params[resolvedZoneParam] = zoneName
 		if !caps.allowsDNSZoneWide(zoneName) {
 			return &policyError{
 				status:  http.StatusForbidden,
@@ -207,6 +233,7 @@ func evaluateDNSRead(
 		if pErr != nil {
 			return pErr
 		}
+		matched.Params[resolvedZoneParam] = zoneName
 		rrName := strings.ToLower(matched.Params["rr_name"])
 		if !caps.allowsDNSRecord(zoneName, rrName) {
 			return &policyError{
@@ -625,6 +652,12 @@ func resolveCanonicalZone(
 			message: "upstream zone returned invalid name",
 		}
 	}
+	// Bind the evidence to the request: a lookup by name must return that zone.
+	if !isPositiveInt64(idOrName) {
+		if want, err := grants.CanonicalDNSZoneName(idOrName); err != nil || want != canonZone {
+			return "", nil, invalidUpstreamResource("zone", "name")
+		}
+	}
 	return canonZone, zoneObj, nil
 }
 
@@ -637,7 +670,7 @@ func resolveCanonicalZone(
 //
 // An empty body is passed through. A body that is not a JSON object is an
 // error so the caller can refuse it instead of forwarding unfiltered bytes.
-func filterZoneResponse(matched *MatchedRoute, caps grantCapabilities, body []byte) ([]byte, error) {
+func filterZoneResponse(matched *MatchedRoute, caps grantCapabilities, status int, body []byte) ([]byte, error) {
 	if isJSONContentEmpty(body) {
 		return body, nil
 	}
@@ -650,25 +683,125 @@ func filterZoneResponse(matched *MatchedRoute, caps grantCapabilities, body []by
 	if dec.More() {
 		return nil, errors.New("trailing data after zone response")
 	}
-	if matched.Route.Method == http.MethodGet && matched.Route.Template == "/zones/{id_or_name}" {
-		if zone, ok := root["zone"].(map[string]any); ok {
-			zoneName := ""
-			if rawName, ok := zone["name"].(string); ok {
-				zoneName, _ = grants.CanonicalDNSZoneName(rawName)
-			}
-			if !caps.canRead && !caps.allowsDNSZoneWide(zoneName) {
-				projected := make(map[string]any, 5)
-				for _, k := range []string{"id", "name", "mode", "status", "ttl"} {
-					if v, exists := zone[k]; exists {
-						projected[k] = v
-					}
-				}
-				root["zone"] = projected
-			}
+	if matched.Route.Method == http.MethodGet && !caps.canRead && !caps.allowsDNSZoneWide(matched.Params[resolvedZoneParam]) {
+		projected, err := projectRecordScopedRead(matched, status, root)
+		if err != nil {
+			return nil, err
 		}
+		root = projected
 	}
 	redactTSIGKeys(root)
 	return json.Marshal(root)
+}
+
+// resolvedZoneParam is the MatchedRoute parameter in which DNS policy records
+// the canonical zone name it resolved {id_or_name} to.
+const resolvedZoneParam = "resolved_zone"
+
+// projectRecordScopedRead builds a fresh response for a caller whose only
+// authority on the zone is a record-scoped grant: minimal zone metadata on
+// GET /zones/{id_or_name}, and the approved RRSet on GET .../rrsets/{name}/{type}.
+// Nothing else from the upstream envelope is kept, and unexpected shapes are
+// errors (Astra round 3, 4).
+func projectRecordScopedRead(matched *MatchedRoute, status int, root map[string]any) (map[string]any, error) {
+	if status < 200 || status >= 300 {
+		out := map[string]any{"error": map[string]any{"code": "upstream_error", "message": "upstream request failed"}}
+		if e, ok := root["error"].(map[string]any); ok {
+			if code, ok := e["code"].(string); ok {
+				out["error"].(map[string]any)["code"] = code
+			}
+		}
+		return out, nil
+	}
+	zoneName := matched.Params[resolvedZoneParam]
+	switch matched.Route.Template {
+	case "/zones/{id_or_name}":
+		zone, ok := root["zone"].(map[string]any)
+		if !ok {
+			return nil, errors.New("zone response without a zone object")
+		}
+		rawName, ok := zone["name"].(string)
+		if !ok {
+			return nil, errors.New("zone response without a name")
+		}
+		if name, err := grants.CanonicalDNSZoneName(rawName); err != nil || name != zoneName {
+			return nil, errors.New("zone response names another zone")
+		}
+		projected := map[string]any{"name": rawName}
+		for _, k := range []string{"id", "ttl"} {
+			if v, exists := zone[k]; exists {
+				if _, err := parsePositiveJSONInt64(v); err != nil {
+					return nil, fmt.Errorf("zone %s is not a positive integer", k)
+				}
+				projected[k] = v
+			}
+		}
+		for _, k := range []string{"mode", "status"} {
+			if v, exists := zone[k]; exists {
+				if _, ok := v.(string); !ok {
+					return nil, fmt.Errorf("zone %s is not a string", k)
+				}
+				projected[k] = v
+			}
+		}
+		return map[string]any{"zone": projected}, nil
+
+	case "/zones/{id_or_name}/rrsets/{rr_name}/{rr_type}":
+		rrset, ok := root["rrset"].(map[string]any)
+		if !ok {
+			return nil, errors.New("rrset response without an rrset object")
+		}
+		name, okName := rrset["name"].(string)
+		typ, okType := rrset["type"].(string)
+		if !okName || !okType {
+			return nil, errors.New("rrset response without name or type")
+		}
+		wantName, err := grants.CanonicalDNSRecordName(matched.Params["rr_name"])
+		gotName, err2 := grants.CanonicalDNSRecordName(name)
+		if err != nil || err2 != nil || gotName != wantName || !strings.EqualFold(typ, matched.Params["rr_type"]) {
+			return nil, errors.New("rrset response names another record")
+		}
+		projected := map[string]any{"name": name, "type": typ}
+		if v, exists := rrset["id"]; exists {
+			if _, ok := v.(string); !ok {
+				return nil, errors.New("rrset id is not a string")
+			}
+			projected["id"] = v
+		}
+		if v, exists := rrset["ttl"]; exists && v != nil {
+			if _, err := parsePositiveJSONInt64(v); err != nil {
+				return nil, errors.New("rrset ttl is not a positive integer")
+			}
+			projected["ttl"] = v
+		}
+		rawRecords, ok := rrset["records"].([]any)
+		if !ok {
+			return nil, errors.New("rrset response without records")
+		}
+		records := make([]any, 0, len(rawRecords))
+		for _, item := range rawRecords {
+			rec, ok := item.(map[string]any)
+			if !ok {
+				return nil, errors.New("rrset record is not an object")
+			}
+			value, ok := rec["value"].(string)
+			if !ok {
+				return nil, errors.New("rrset record without a value")
+			}
+			out := map[string]any{"value": value}
+			if c, exists := rec["comment"]; exists && c != nil {
+				cs, ok := c.(string)
+				if !ok {
+					return nil, errors.New("rrset record comment is not a string")
+				}
+				out["comment"] = cs
+			}
+			records = append(records, out)
+		}
+		projected["records"] = records
+		return map[string]any{"rrset": projected}, nil
+	}
+	return nil, errors.New("route is not readable with a record-scoped grant")
 }
 
 // redactTSIGKeys replaces every non-null "tsig_key" value in v.

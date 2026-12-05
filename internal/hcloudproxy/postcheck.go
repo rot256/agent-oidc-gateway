@@ -62,25 +62,33 @@ func postDispatchScopeCheck(
 	}
 	resolver := newScopeResolver(client)
 	var problems []string
+	primaryID := matched.PrimaryID
+	if rt.DNSRoute {
+		// Zone requests are forwarded by zone ID; re-read that zone, not
+		// whatever zone carries the name now.
+		if segs := strings.Split(matched.CanonicalPath, "/"); len(segs) > 2 && segs[1] == "zones" && isPositiveInt64(segs[2]) {
+			primaryID = segs[2]
+		}
+	}
 	add := func(what string, pErr *policyError) {
 		problems = append(problems, fmt.Sprintf("%s: %s (%s)", what, pErr.reason, pErr.message))
 	}
 
-	if matched.PrimaryID != "" && rt.ResourcePath != "" && rt.WrapperKey != "" && rt.Method == http.MethodDelete {
+	if primaryID != "" && rt.ResourcePath != "" && rt.WrapperKey != "" && rt.Method == http.MethodDelete {
 		// A deleted resource is expected to be gone. One that still exists
 		// (deletion is asynchronous) must still carry the scope it was
 		// deleted under.
-		if _, err := resolver.getSingle(ctx, rt.ResourcePath, matched.PrimaryID, rt.WrapperKey); err == nil {
-			if _, _, pErr := resolver.fetchAndVerifyLabels(ctx, rt.ResourcePath, matched.PrimaryID, rt.WrapperKey, granted); pErr != nil {
-				add(rt.ResourceType+" "+matched.PrimaryID+" (deleted)", pErr)
+		if _, err := resolver.getSingle(ctx, rt.ResourcePath, primaryID, rt.WrapperKey); err == nil {
+			if _, _, pErr := resolver.fetchAndVerifyLabels(ctx, rt.ResourcePath, primaryID, rt.WrapperKey, granted); pErr != nil {
+				add(rt.ResourceType+" "+primaryID+" (deleted)", pErr)
 			}
 		}
-	} else if matched.PrimaryID != "" && rt.ResourcePath != "" && rt.WrapperKey != "" {
-		obj, _, pErr := resolver.fetchAndVerifyLabels(ctx, rt.ResourcePath, matched.PrimaryID, rt.WrapperKey, granted)
+	} else if primaryID != "" && rt.ResourcePath != "" && rt.WrapperKey != "" {
+		obj, _, pErr := resolver.fetchAndVerifyLabels(ctx, rt.ResourcePath, primaryID, rt.WrapperKey, granted)
 		if pErr != nil {
-			add(rt.ResourceType+" "+matched.PrimaryID, pErr)
+			add(rt.ResourceType+" "+primaryID, pErr)
 		} else if pErr := checkExistingAttachments(ctx, rt.ResourceType, obj, granted, resolver, false); pErr != nil {
-			add(rt.ResourceType+" "+matched.PrimaryID+" attachments", pErr)
+			add(rt.ResourceType+" "+primaryID+" attachments", pErr)
 		}
 	}
 
