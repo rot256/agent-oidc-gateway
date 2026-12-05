@@ -829,18 +829,25 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 
 	t.Run("replacement_repository_denied_under_existing_grant", func(t *testing.T) {
 		before := snapshotRefs(t, widgetsBare)
+		const reason = `"reason":"repo_identity_unverified"`
+		priorDenials := strings.Count(logBuf.String(), reason)
 		original := widgetsID.Load()
 		widgetsID.Store(original + 1)
 		defer widgetsID.Store(original)
 
 		out, err := runGit("", gitSSHEnv, "ls-remote", "git@gateway.internal:acme/widgets.git")
-		if err == nil || !strings.Contains(out, "repository identity does not match the grant") {
+		if err == nil {
 			t.Fatalf("fetch with replaced repo: %v\n%s", err, out)
 		}
 		runGitMust(t, cloneDir, nil, "commit", "--allow-empty", "-m", "unapproved replacement")
 		out, err = runGit(cloneDir, gitSSHEnv, "push", "origin", agentBranch)
-		if err == nil || !strings.Contains(out, "repository identity does not match the grant") {
+		if err == nil {
 			t.Fatalf("push with replaced repo: %v\n%s", err, out)
+		}
+		// OpenSSH can discard channel stderr when the exec request is
+		// refused. Verify the policy reason in the gateway audit log.
+		if got := strings.Count(logBuf.String(), reason) - priorDenials; got != 2 {
+			t.Fatalf("got %d identity denials for fetch and push, want 2", got)
 		}
 		runGitMust(t, cloneDir, nil, "reset", "--hard", commit2OID)
 		if after := snapshotRefs(t, widgetsBare); after != before {
