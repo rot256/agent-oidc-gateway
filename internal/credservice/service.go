@@ -233,6 +233,7 @@ type pendingRequest struct {
 	expiryTimer        *time.Timer
 	approvedTokenPairs []approvedTokenPair
 	tokensIssued       bool
+	failures           []PairFailure // approved pairs whose issuance failed
 }
 
 func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.Time, sweeperInterval, terminalGrace time.Duration, userGroups *userGroupsStore, cfOpts []cloudflare.Option) *memoryCore {
@@ -1080,8 +1081,11 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 }
 
 func (c *memoryCore) RequestAccess(ctx context.Context, req RequestAccessInput) (*RequestAccessResult, error) {
-	var cfJobs []cloudflareJob
-	res, err := c.requestAccess(ctx, req, &cfJobs)
+	var (
+		cfJobs     []cloudflareJob
+		autoGrants []*grantState
+	)
+	res, err := c.requestAccess(ctx, req, &cfJobs, &autoGrants)
 	if err != nil || len(cfJobs) == 0 {
 		return res, err
 	}
@@ -1093,6 +1097,9 @@ func (c *memoryCore) RequestAccess(ctx context.Context, req RequestAccessInput) 
 	res.AutoGrantedPairs = withoutPairs(res.AutoGrantedPairs, failures)
 	if res.GrantedImmediately {
 		res.Pairs = withoutPairs(res.Pairs, failures)
+		c.mu.Lock()
+		describeSurvivingGrantsLocked(res, autoGrants)
+		c.mu.Unlock()
 	}
 	res.Failures = failures
 	if res.RequestID == "" && len(res.AutoGrantedPairs) == 0 {
@@ -1101,7 +1108,7 @@ func (c *memoryCore) RequestAccess(ctx context.Context, req RequestAccessInput) 
 	return res, nil
 }
 
-func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, cfJobs *[]cloudflareJob) (*RequestAccessResult, error) {
+func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, cfJobs *[]cloudflareJob, autoGrants *[]*grantState) (*RequestAccessResult, error) {
 	if len(req.Pairs) == 0 {
 		return nil, errors.New("at least one (permission, target) pair is required")
 	}
@@ -1302,6 +1309,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			s.grantOrder = append(s.grantOrder, gid)
 			c.indexGrantLocked(s, g)
 			c.scheduleGrantExpiryLocked(g, now)
+			*autoGrants = append(*autoGrants, g)
 			if autoGrantID == "" {
 				autoGrantID = gid
 				autoLabel = bucket.spec.lifetimeLabel
@@ -1734,7 +1742,7 @@ func (c *memoryCore) AccessStatus(ctx context.Context, req AccessStatusInput) (*
 			res.Tokens = toks
 		}
 		c.mu.Unlock()
-		return c.finishAccessStatus(ctx, res, cfJobs)
+		return c.finishAccessStatus(ctx, res, pr, cfJobs)
 	}
 	if s.activePolls >= maxPollsPerSession {
 		c.mu.Unlock()
@@ -1775,24 +1783,29 @@ func (c *memoryCore) AccessStatus(ctx context.Context, req AccessStatusInput) (*
 		res.Tokens = toks
 	}
 	c.mu.Unlock()
-	return c.finishAccessStatus(ctx, res, cfJobs)
+	return c.finishAccessStatus(ctx, res, pr, cfJobs)
 }
 
 // finishAccessStatus mints the Cloudflare tokens behind newly issued gwt_
 // tokens; a failure revokes the grant and fails the call.
-func (c *memoryCore) finishAccessStatus(ctx context.Context, res *AccessStatusResult, cfJobs []cloudflareJob) (*AccessStatusResult, error) {
-	if len(cfJobs) == 0 {
-		return res, nil
+func (c *memoryCore) finishAccessStatus(ctx context.Context, res *AccessStatusResult, pr *pendingRequest, cfJobs []cloudflareJob) (*AccessStatusResult, error) {
+	var failures []PairFailure
+	if len(cfJobs) > 0 {
+		failures = c.runCloudflareJobs(ctx, cfJobs)
+		res.Tokens = withoutFailed(res.Tokens, cfJobs, failures)
 	}
-	failures := c.runCloudflareJobs(ctx, cfJobs)
-	if len(failures) == 0 {
-		return res, nil
+	// The issuance outcome is kept on the request, apart from the approval,
+	// so every later poll reports the same failures and surviving pairs.
+	c.mu.Lock()
+	pr.failures = append(pr.failures, failures...)
+	if len(pr.failures) > 0 {
+		res.Failures = slices.Clone(pr.failures)
+		res.Pairs = withoutPairs(pr.pairs, pr.failures)
 	}
-	if len(failures) == len(res.Pairs) {
-		return nil, failuresError(failures)
+	c.mu.Unlock()
+	if len(res.Failures) > 0 && len(res.Pairs) == 0 {
+		return nil, failuresError(res.Failures)
 	}
-	res.Tokens = withoutFailed(res.Tokens, cfJobs, failures)
-	res.Failures = failures
 	return res, nil
 }
 

@@ -139,6 +139,28 @@ func (c *memoryCore) dropCloudflarePairLocked(j cloudflareJob) {
 	c.indexGrantLocked(s, g)
 }
 
+// describeSurvivingGrantsLocked rebuilds an immediate grant's metadata from
+// the grants that survived issuance, so a grant revoked for lack of pairs is
+// never reported.
+func describeSurvivingGrantsLocked(res *RequestAccessResult, created []*grantState) {
+	res.GrantID, res.Lifetime, res.ExpiresAt, res.Refresh = "", "", time.Time{}, true
+	for _, g := range created {
+		if g.revoked {
+			continue
+		}
+		if res.GrantID == "" {
+			res.GrantID, res.Lifetime = g.id, g.lifetime
+		}
+		if res.ExpiresAt.IsZero() || g.expiresAt.Before(res.ExpiresAt) {
+			res.ExpiresAt = g.expiresAt
+		}
+		res.Refresh = res.Refresh && g.refreshable
+	}
+	if res.GrantID == "" {
+		res.Refresh = false
+	}
+}
+
 func withoutPairs(pairs []grants.Pair, failures []PairFailure) []grants.Pair {
 	return slices.DeleteFunc(slices.Clone(pairs), func(p grants.Pair) bool {
 		return slices.ContainsFunc(failures, func(f PairFailure) bool { return f.Pair == p })

@@ -32,12 +32,14 @@ credential_groups:
   cf-dns: ["cloudflare:dns-edit example.com"]
   cf-workers: ["cloudflare:* account"]
   signing: ["sign:commit"]
+  plain-auto: ["token:use plain-api"]
 access:
   "gateway:revoke": ["user:alice"]
   cf-auto: none
   cf-dns: ["user:alice"]
   cf-workers: ["user:alice"]
   signing: ["user:alice"]
+  plain-auto: none
 lifetimes: {access: %s, refresh_window: 1h}
 github:
   token: ghp_test
@@ -53,6 +55,12 @@ cloudflare:
       description: Edit DNS records in one zone
     workers:
       permission_groups: ["%s"]
+secrets:
+  plain-api:
+    value: plain-secret-value
+    destinations: ["https://api.example.net"]
+    inject: {header: "Authorization: Bearer {}"}
+    lifetime: 30m
 limits: {mirror_disk: 1GiB}
 `, access, testAccountID, testAdminToken, workersID)
 	cfg, err := config.ParseStrict([]byte(yml))
@@ -639,5 +647,63 @@ func TestLeaseGrantTokenFollowsAccessExpiry(t *testing.T) {
 	}
 	if d := time.Until(f.snapshot()[0].ExpiresOn); d > time.Hour || d < 50*time.Minute {
 		t.Fatalf("expires_on is %v away, want the 1h access expiry, not the 7d lease", d)
+	}
+}
+
+// When the first approval-free grant loses all its pairs, the reported grant
+// is the surviving one, not the revoked one.
+func TestImmediateGrantReportsSurvivingGrant(t *testing.T) {
+	f := newFakeCloudflare(t)
+	g := newGateway(t, f, "1h")
+	res, err := g.svc.RequestAccess(context.Background(), credservice.RequestAccessInput{Client: agentClient, Pairs: []credservice.PairInput{
+		dnsPair("missing.example.net"), {Permission: "token:use", Target: "plain-api@https://api.example.net"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Failures) != 1 || len(res.Tokens) != 1 || res.Tokens[0].Secret != "plain-api" {
+		t.Fatalf("res = %+v", res)
+	}
+	caps, err := g.svc.Capabilities(context.Background(), agentClient, res.SessionKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(caps.LiveGrants) != 1 || caps.LiveGrants[0].ID != res.GrantID {
+		t.Fatalf("reported grant %s, live grants %+v", res.GrantID, caps.LiveGrants)
+	}
+	if res.Lifetime != "30m0s" || !res.ExpiresAt.Equal(caps.LiveGrants[0].ExpiresAt) {
+		t.Fatalf("lifetime %q expires %v, want the surviving grant's", res.Lifetime, res.ExpiresAt)
+	}
+	if len(res.Pairs) != 1 || res.Pairs[0].Permission != "token:use" {
+		t.Fatalf("pairs = %v", res.Pairs)
+	}
+}
+
+// Later polls keep reporting a failed pair and never list it as granted.
+func TestFailuresPersistAcrossPolls(t *testing.T) {
+	f := newFakeCloudflare(t)
+	g := newGateway(t, f, "1h")
+	ctx := context.Background()
+	res, err := g.svc.RequestAccess(ctx, credservice.RequestAccessInput{Client: agentClient, Pairs: []credservice.PairInput{
+		dnsPair("example.com"), {Permission: "sign:commit"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.svc.ApproveRequest(ctx, res.RequestID, "alice", nil); err != nil {
+		t.Fatal(err)
+	}
+	f.setCreateFailure("Maximum number of API tokens reached")
+	for poll := range 2 {
+		st, err := g.svc.AccessStatus(ctx, credservice.AccessStatusInput{Client: agentClient, SessionKey: res.SessionKey, RequestID: res.RequestID})
+		if err != nil {
+			t.Fatalf("poll %d: %v", poll, err)
+		}
+		if len(st.Failures) != 1 || st.Failures[0].Pair.String() != "cloudflare:dns-edit example.com" {
+			t.Fatalf("poll %d failures = %+v", poll, st.Failures)
+		}
+		if len(st.Pairs) != 1 || st.Pairs[0].Permission != "sign:commit" {
+			t.Fatalf("poll %d pairs = %v", poll, st.Pairs)
+		}
 	}
 }
