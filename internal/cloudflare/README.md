@@ -38,7 +38,8 @@ ever holding a Cloudflare credential. Agent-facing usage is in
    proxy swaps it for the Cloudflare token on each request. It takes one
    authorization snapshot per request: the value it injects is the value it
    scrubs from the response (raw and base64), together with any value seen
-   earlier in the same request.
+   earlier in the same request. Gzip responses are decoded before scrubbing;
+   a response in any other content encoding is refused (502).
 5. Refreshing a grant (including the automatic renewal of 3d/7d grants) moves
    `expires_on` to the new access expiry (`PUT …/tokens/{id}`). If that fails,
    the next request mints a replacement and deletes the old token.
@@ -201,10 +202,6 @@ check against the real account, with a throwaway scope:
   running, DNS changes stay, and some scopes can produce credentials that work
   outside the gateway. R2 temporary credentials die with their parent token.
   Tunnel tokens, Pages deploy hooks, Access service tokens and similar do not.
-- **Redaction covers what the gateway can see.** The proxy asks for
-  uncompressed responses and scrubs the raw and base64 forms of the token. An
-  upstream that compresses anyway, or encodes the value differently, is not
-  covered.
 - **Account-owned tokens** cannot call user endpoints (`/user`,
   `/memberships`), and some products need user tokens (see Cloudflare's
   account-owned tokens page).

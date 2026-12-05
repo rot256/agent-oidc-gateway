@@ -529,8 +529,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	outReq.GetBody = nil
 
+	// The agent's Accept-Encoding is dropped by copySanitizedRequestHeaders.
+	// Leaving it unset lets the transport ask for gzip itself and decompress
+	// before the scrubber sees the body; any other encoding is refused below.
 	copySanitizedRequestHeaders(outReq.Header, r.Header)
-	outReq.Header.Set("Accept-Encoding", "identity")
 	if injectedHeaderKey != "" {
 		outReq.Header.Set(injectedHeaderKey, injectedHeaderVal)
 	}
@@ -629,6 +631,24 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"status", http.StatusForbidden,
 		)
 		http.Error(w, "token not allowed in request body", http.StatusForbidden)
+		return
+	}
+
+	if enc := encodedBody(resp.Header); enc != "" {
+		// The scrubber only understands plain bytes: fail closed on a body the
+		// transport did not decode (an upstream compressing unasked).
+		h.logWarn("token_proxy_denied",
+			"reason", "unsupported_content_encoding",
+			"session", authRes.SessionID,
+			"grant", authRes.GrantID,
+			"secret_name", authRes.SecretName,
+			"destination", destOrigin,
+			"method", r.Method,
+			"path", upstreamPath,
+			"content_encoding", enc,
+			"status", http.StatusBadGateway,
+		)
+		http.Error(w, "unsupported upstream content encoding", http.StatusBadGateway)
 		return
 	}
 
@@ -997,10 +1017,12 @@ func (h *Handler) transportForCA(caPEM string, forceHTTP1 bool) (*http.Transport
 		KeepAlive: 30 * time.Second,
 	}
 	tr := &http.Transport{
-		DialContext:           safeDialContext(dialer, h.resolver, key.hasCA),
-		TLSClientConfig:       tlsCfg,
-		ForceAttemptHTTP2:     !forceHTTP1,
-		DisableCompression:    true,
+		DialContext:       safeDialContext(dialer, h.resolver, key.hasCA),
+		TLSClientConfig:   tlsCfg,
+		ForceAttemptHTTP2: !forceHTTP1,
+		// Transparent gzip: the transport requests and decodes it, so the
+		// scrubber always sees plain bytes.
+		DisableCompression:    false,
 		MaxIdleConns:          64,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
@@ -1118,6 +1140,20 @@ func copySanitizedRequestHeaders(dst, src http.Header) {
 			dst.Add(canon, v)
 		}
 	}
+}
+
+// encodedBody returns the response's Content-Encoding unless it is absent or
+// identity. The transport removes the header when it decodes gzip itself.
+func encodedBody(h http.Header) string {
+	var encs []string
+	for _, v := range h.Values("Content-Encoding") {
+		for e := range strings.SplitSeq(v, ",") {
+			if e = strings.TrimSpace(e); e != "" && !strings.EqualFold(e, "identity") {
+				encs = append(encs, e)
+			}
+		}
+	}
+	return strings.Join(encs, ", ")
 }
 
 func copySanitizedResponseHeaders(dst, src http.Header) {

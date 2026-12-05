@@ -244,8 +244,10 @@ func TestResponseRedaction_HeadersTrailersAndStreamedBodyAllEncodings(t *testing
 	if err != nil {
 		t.Fatalf("read /echo-all body: %v", err)
 	}
-	if ae, _ := gotAcceptEncoding.Load().(string); ae != "identity" {
-		t.Fatalf("upstream Accept-Encoding = %q, want identity", ae)
+	// The agent's "gzip, deflate" is dropped; only the transport's own gzip,
+	// which it decodes before scrubbing, reaches the upstream.
+	if ae, _ := gotAcceptEncoding.Load().(string); ae != "gzip" {
+		t.Fatalf("upstream Accept-Encoding = %q, want the transport's gzip", ae)
 	}
 	if resp.Header.Get("X-Clean") != "keep-me" {
 		t.Fatalf("clean header dropped: %q", resp.Header.Get("X-Clean"))
