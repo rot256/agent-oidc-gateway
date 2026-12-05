@@ -38,7 +38,7 @@ type integration struct {
 	proxy            *integrationProxy
 	ssh              *integrationSSH
 	git              *integrationGit
-	private          []string
+	private, logOnly []string
 	scenarios        []integrationScenario
 	responses        syncBuffer
 }
@@ -56,12 +56,15 @@ type integrationScenario struct {
 	config              map[string]any
 	automatic, approval []mcpserver.PairArg
 	probe               func(*testing.T, *integrationSession, bool)
+	browserApproval     []mcpserver.PairArg
+	exercise            func(*testing.T, *mcp.ClientSession, *mcp.ClientSession)
 }
 
 var integrationScenarios = []func(*testing.T, *integration) integrationScenario{
 	configureIntegrationProxy,
 	configureIntegrationSSH,
 	configureIntegrationGitHub,
+	configureIntegrationAWS,
 }
 
 func TestIntegration(t *testing.T) {
@@ -119,32 +122,35 @@ func TestIntegration(t *testing.T) {
 		"limits":    map[string]string{"mirror_disk": "1GiB"},
 	}
 	automatic, approval := f.pairs()
-	cfg["credential_groups"] = map[string][]string{
+	groups := map[string][]string{
 		"automatic":   integrationRules(automatic),
 		"interactive": integrationRules(approval),
 		"secondary":   {"token:use secondary"},
 	}
 	for _, scenario := range f.scenarios {
+		groups["interactive"] = append(groups["interactive"], integrationRules(scenario.browserApproval)...)
 		for key, value := range scenario.config {
 			cfg[key] = value
 		}
 	}
+	cfg["credential_groups"] = groups
 	plain, err := yaml.Marshal(cfg)
 	if err != nil {
 		t.Fatalf("marshal integration configuration: %v", err)
 	}
 	recipients := []string{testSymRecipient, recovery.Recipient().String()}
 	encrypted := encryptSOPSFields(t, plain, recipients, map[string]string{testSymRecipient: passphrase},
-		"^(clients|ssh|github|signing|boxes|secrets)$")
+		"^(clients|ssh|github|signing|boxes|secrets|aws)$")
 	cfgPath := filepath.Join(workDir, "gateway.sops.yaml")
 	writeIntegrationFile(t, cfgPath, encrypted)
 	args := []string{"-config", cfgPath, "-allowed-recipients", strings.Join(recipients, ","),
 		"-data-dir", filepath.Join(workDir, "state")}
+	logSecrets := append(append([]string{}, f.private...), f.logOnly...)
 	start := func(name string) *gatewayProc {
-		proc := runGatewayProcess(t, bin, f.pki, args, f.private, name)
+		proc := runGatewayProcess(t, bin, f.pki, args, logSecrets, name)
 		t.Cleanup(func() {
 			proc.stop()
-			f.checkLeaks(t, "gateway "+name, proc.logs.String(), f.private)
+			f.checkLeaks(t, "gateway "+name, proc.logs.String(), logSecrets)
 		})
 		waitForTLSListener(t, f.pki, uiAddr, "localhost")
 		waitForTLSListener(t, f.pki, f.agentAddr, "gateway.internal")
@@ -157,6 +163,11 @@ func TestIntegration(t *testing.T) {
 
 	first := f.connect(t, clientOne)
 	second := f.connect(t, clientTwo)
+	for _, scenario := range f.scenarios {
+		if scenario.exercise != nil {
+			scenario.exercise(t, first, second)
+		}
+	}
 
 	s := f.requestMixed(t, first)
 	f.checkRepository(t, s.integrationSession, true)
@@ -303,7 +314,9 @@ func (f *integration) approvedSession(t *testing.T, client *mcp.ClientSession) *
 func (f *integration) useAll(t *testing.T, s *integrationSession, allowed bool) {
 	t.Helper()
 	for _, scenario := range f.scenarios {
-		scenario.probe(t, s, allowed)
+		if scenario.probe != nil {
+			scenario.probe(t, s, allowed)
+		}
 	}
 }
 

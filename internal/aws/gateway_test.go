@@ -5,12 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +22,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/docs"
+	stsfake "github.com/rot256/agent-oidc-gateway/internal/testfixture/sts"
 )
 
 const (
@@ -46,61 +44,22 @@ func TestAWSGrantCredentials(t *testing.T) {
 	var seconds atomic.Int64
 	clock := func() time.Time { return start.Add(time.Duration(seconds.Load()) * time.Second) }
 
-	type call struct {
-		form  url.Values
-		auth  string
-		token string
-	}
-	calls := make(chan call, 32)
+	calls := make(chan stsfake.Call, 32)
 	var block atomic.Bool
-	var parentDuration atomic.Int64
 	started := make(chan struct{})
 	unblock := make(chan struct{})
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := r.ParseForm(); err != nil {
-			t.Errorf("parse STS request: %v", err)
-			http.Error(w, "bad request", http.StatusBadRequest)
-			return
-		}
-		calls <- call{r.Form, r.Header.Get("Authorization"), r.Header.Get("X-Amz-Security-Token")}
-		action := r.Form.Get("Action")
-		duration := int(parentDuration.Load())
-		if raw := r.Form.Get("DurationSeconds"); raw != "" {
-			var err error
-			duration, err = strconv.Atoi(raw)
-			if err != nil {
-				t.Errorf("parse STS duration: %v", err)
-			}
-		}
-		if action == "AssumeRole" && block.Load() {
+	fake := stsfake.NewServer(t, clock, func(r *http.Request, call stsfake.Call) bool {
+		calls <- call
+		if call.Form.Get("Action") == "AssumeRole" && block.Load() {
 			close(started)
 			select {
 			case <-unblock:
 			case <-r.Context().Done():
-				return
+				return false
 			}
 		}
-
-		var key string
-		switch action {
-		case "AssumeRole":
-			key = "parent"
-			parentDuration.Store(int64(duration))
-		case "GetScopedCredentials":
-			key = "scoped"
-			if r.Form.Get("DurationSeconds") == "" {
-				key = "base"
-			}
-		default:
-			t.Errorf("unexpected STS operation %q", action)
-			http.Error(w, "bad request", http.StatusBadRequest)
-			return
-		}
-		w.Header().Set("Content-Type", "text/xml")
-		fmt.Fprintf(w, `<%[1]sResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><%[1]sResult><Credentials><AccessKeyId>%[2]s-access-key</AccessKeyId><SecretAccessKey>%[2]s-secret-key</SecretAccessKey><SessionToken>%[2]s-session-token</SessionToken><Expiration>%[3]s</Expiration></Credentials><SessionTokenUtilization>5</SessionTokenUtilization></%[1]sResult></%[1]sResponse>`,
-			action, key, clock().Add(time.Duration(duration)*time.Second).Format(time.RFC3339))
-	}))
-	defer fake.Close()
+		return true
+	})
 	defer close(unblock)
 	t.Setenv("AWS_ENDPOINT_URL_STS", fake.URL)
 
@@ -183,14 +142,14 @@ func TestAWSGrantCredentials(t *testing.T) {
 		}
 		return got
 	}
-	nextCall := func() call {
+	nextCall := func() stsfake.Call {
 		t.Helper()
 		select {
 		case c := <-calls:
 			return c
 		default:
 			t.Fatal("expected STS request")
-			return call{}
+			return stsfake.Call{}
 		}
 	}
 
@@ -265,21 +224,21 @@ func TestAWSGrantCredentials(t *testing.T) {
 		"ExternalId": "example-external-id", "DurationSeconds": "1000",
 	}
 	for name, want := range wantParams {
-		if got := parent.form.Get(name); got != want {
+		if got := parent.Form.Get(name); got != want {
 			t.Errorf("AssumeRole %s = %q, want %q", name, got, want)
 		}
 	}
-	if !strings.Contains(parent.auth, "Credential=example-gateway-key/") ||
-		base.form.Get("Action") != "GetScopedCredentials" || base.form.Get("DurationSeconds") != "" ||
-		!strings.Contains(base.auth, "Credential=parent-access-key/") || base.token != "parent-session-token" ||
-		child.form.Get("Action") != "GetScopedCredentials" || child.form.Get("DurationSeconds") != "900" ||
-		!strings.Contains(child.auth, "Credential=base-access-key/") || child.token != "base-session-token" {
+	if !strings.Contains(parent.Authorization, "Credential=example-gateway-key/") ||
+		base.Form.Get("Action") != "GetScopedCredentials" || base.Form.Get("DurationSeconds") != "" ||
+		!strings.Contains(base.Authorization, "Credential=parent-access-key/") || base.SecurityToken != "parent-session-token" ||
+		child.Form.Get("Action") != "GetScopedCredentials" || child.Form.Get("DurationSeconds") != "900" ||
+		!strings.Contains(child.Authorization, "Credential=base-access-key/") || child.SecurityToken != "base-session-token" {
 		t.Fatal("unexpected STS authentication or scope-down duration")
 	}
-	if parent.form.Get("Policy") != testAWSPolicy || base.form.Get("Policy") != testAWSPolicy {
+	if parent.Form.Get("Policy") != testAWSPolicy || base.Form.Get("Policy") != testAWSPolicy {
 		t.Fatal("template policy changed on its way to STS")
 	}
-	assertNarrowAWSPolicy(t, child.form.Get("Policy"), start.Add(40*time.Minute))
+	assertNarrowAWSPolicy(t, child.Form.Get("Policy"), start.Add(40*time.Minute))
 
 	cached := assertStatus(path, "Bearer "+tokenA.Token, http.StatusOK)
 	if cached.Header().Get("Cache-Control") != "no-store" || len(calls) != 0 {
@@ -291,7 +250,7 @@ func TestAWSGrantCredentials(t *testing.T) {
 	_ = nextCall()
 	_ = nextCall()
 	assertStatus(tokenB.Destination, tokenB.Token, http.StatusOK)
-	if got := nextCall().form.Get("DurationSeconds"); got != "1520" {
+	if got := nextCall().Form.Get("DurationSeconds"); got != "1520" {
 		t.Errorf("AssumeRole should be bounded by remaining grant lifetime: %s", got)
 	}
 	_ = nextCall()
@@ -335,12 +294,12 @@ func TestAWSGrantCredentials(t *testing.T) {
 	for _, elapsed := range []int64{1500, 2399} {
 		seconds.Store(elapsed)
 		assertStatus(path, lateToken.Token, http.StatusOK)
-		if got := nextCall().form.Get("DurationSeconds"); got != "900" {
+		if got := nextCall().Form.Get("DurationSeconds"); got != "900" {
 			t.Errorf("AssumeRole at %ds elapsed used duration %s, want 900", elapsed, got)
 		}
 		_ = nextCall()
 		scope := nextCall()
-		assertNarrowAWSPolicy(t, scope.form.Get("Policy"), start.Add(40*time.Minute))
+		assertNarrowAWSPolicy(t, scope.Form.Get("Policy"), start.Add(40*time.Minute))
 	}
 	seconds.Store(2401)
 	assertStatus(path, lateToken.Token, http.StatusForbidden)
