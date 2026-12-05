@@ -15,6 +15,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 const (
@@ -224,7 +225,7 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 		}
 		return CredentialRule{Raw: raw, Permission: perm, Target: target}, nil
 
-	case perm == grants.PermTokenUse:
+	case secretpolicy.IsPermission(perm):
 		return parseTokenUseCredentialRule(raw, perm, target)
 
 	case cloudflare.IsPermission(perm):
@@ -311,7 +312,7 @@ func parseTokenUseCredentialRule(raw, perm, target string) (CredentialRule, erro
 	if strings.HasPrefix(strings.ToLower(target), "https://") {
 		originPat := strings.ToLower(target)
 		if !strings.Contains(originPat, "*") {
-			if canon, err := grants.CanonicalHTTPSOrigin(target); err == nil {
+			if canon, err := secretpolicy.CanonicalHTTPSOrigin(target); err == nil {
 				originPat = canon
 			}
 		}
@@ -327,7 +328,7 @@ func parseTokenUseCredentialRule(raw, perm, target string) (CredentialRule, erro
 		secretPat := target[:atIdx]
 		originPat := target[atIdx+1:]
 		if !strings.Contains(originPat, "*") {
-			if canon, err := grants.CanonicalHTTPSOrigin(originPat); err == nil {
+			if canon, err := secretpolicy.CanonicalHTTPSOrigin(originPat); err == nil {
 				originPat = canon
 			}
 		} else {
@@ -528,8 +529,8 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 		}
 		return true
 
-	case r.Permission == grants.PermTokenUse:
-		if pair.Permission != grants.PermTokenUse {
+	case r.Permission == secretpolicy.PermTokenUse:
+		if pair.Permission != secretpolicy.PermTokenUse {
 			return false
 		}
 		if pair.Target.Kind != grants.TargetDestination {

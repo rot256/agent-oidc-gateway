@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -14,6 +13,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 // The value types live in the leaf package grantval so credential backends can use
@@ -67,7 +67,6 @@ const (
 	PermLifetime3d              = "gateway:lifetime:3d"
 	PermLifetime7d              = "gateway:lifetime:7d"
 	PermSignCommit              = "sign:commit"
-	PermTokenUse                = "token:use"
 	PermHCloudRead              = "hcloud:read"
 	PermHCloudWrite             = "hcloud:write"
 	PermHCloudDangerous         = "hcloud:dangerous"
@@ -102,7 +101,7 @@ func ValidateScope(scope string, cat *Catalog) error {
 		return nil
 	}
 	switch scope {
-	case aws.Permission, PermSignCommit, PermTokenUse, PermRefresh, PermLifetime3d, PermLifetime7d,
+	case aws.Permission, PermSignCommit, secretpolicy.PermTokenUse, PermRefresh, PermLifetime3d, PermLifetime7d,
 		PermHCloudRead, PermHCloudWrite, PermHCloudDangerous, PermHCloudDNS,
 		PermHetznerStorageRead, PermHetznerStorageWrite, PermHetznerStorageDangerous:
 		return nil
@@ -166,8 +165,8 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 		return Pair{Permission: permission, Target: Target{Kind: TargetAWS, AWS: target}}, nil
 	}
 
-	if permission == PermTokenUse {
-		target, err := ParseDestinationTarget(rawTarget, cat)
+	if secretpolicy.IsPermission(permission) {
+		target, err := secretpolicy.ParseDestinationTarget(rawTarget, cat)
 		if err != nil {
 			return Pair{}, fmt.Errorf("permission %q: %w", permission, err)
 		}
@@ -244,7 +243,6 @@ var (
 	reRepo            = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 	reBox             = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 	reAccount         = regexp.MustCompile(`^[a-z_][a-z0-9._-]{0,31}$`)
-	reSecret          = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 	reHetznerProject  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 	reHetznerLabelSeg = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,61}[A-Za-z0-9])?$`)
 	reDNSLabel        = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -580,102 +578,6 @@ func ParseBoxTarget(raw string, cat *Catalog) (Target, error) {
 		}
 	}
 	return Target{Kind: TargetBox, Box: raw}, nil
-}
-
-// ParseDestinationTarget parses a tokenized-secret destination target: either
-// `https://host[:port]` or `<secret>@https://host[:port]` (§6a).
-func ParseDestinationTarget(raw string, cat *Catalog) (Target, error) {
-	if raw == "" || len(raw) > MaxTargetLength || grantval.ContainsDisallowedRune(raw) {
-		return Target{}, fmt.Errorf("invalid destination target %q", raw)
-	}
-	var secretName, rawURL string
-	if idx := strings.IndexByte(raw, '@'); idx >= 0 && !strings.HasPrefix(raw, "https://") {
-		secretName = raw[:idx]
-		rawURL = raw[idx+1:]
-		if !reSecret.MatchString(secretName) {
-			return Target{}, fmt.Errorf("invalid secret name %q", secretName)
-		}
-	} else {
-		rawURL = raw
-	}
-
-	canonicalOrigin, err := CanonicalHTTPSOrigin(rawURL)
-	if err != nil {
-		return Target{}, err
-	}
-
-	if cat != nil {
-		if secretName != "" {
-			dests, ok := cat.Secrets[secretName]
-			if !ok {
-				return Target{}, fmt.Errorf("unknown secret %q", secretName)
-			}
-			if _, ok := dests[canonicalOrigin]; !ok {
-				return Target{}, fmt.Errorf("destination %q is not registered for secret %q", canonicalOrigin, secretName)
-			}
-		} else {
-			// Match against any registered secret allowing this exact origin.
-			var matched []string
-			for name, dests := range cat.Secrets {
-				if _, ok := dests[canonicalOrigin]; ok {
-					matched = append(matched, name)
-				}
-			}
-			if len(matched) == 0 {
-				return Target{}, fmt.Errorf("destination %q is not registered for any secret", canonicalOrigin)
-			}
-			if len(matched) > 1 {
-				slices.Sort(matched)
-				return Target{}, fmt.Errorf("destination %q matches multiple secrets (%s); qualify as <secret>@%s", canonicalOrigin, strings.Join(matched, ", "), canonicalOrigin)
-			}
-			secretName = matched[0]
-		}
-	}
-
-	return Target{
-		Kind:        TargetDestination,
-		Secret:      secretName,
-		Destination: canonicalOrigin,
-	}, nil
-}
-
-// CanonicalHTTPSOrigin validates and canonicalizes an exact `https://host[:port]`
-// origin (lowercase host, default port :443 omitted, no path/query/fragment/userinfo).
-func CanonicalHTTPSOrigin(raw string) (string, error) {
-	if raw == "" || len(raw) > MaxTargetLength || grantval.ContainsDisallowedRune(raw) {
-		return "", fmt.Errorf("invalid destination %q", raw)
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return "", fmt.Errorf("invalid destination %q: %w", raw, err)
-	}
-	if u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "", fmt.Errorf("destination must be exact https://host[:port] (got %q)", raw)
-	}
-	if u.Path != "" && u.Path != "/" {
-		return "", fmt.Errorf("destination must not contain a path (got %q)", raw)
-	}
-	host := strings.ToLower(u.Hostname())
-	if host == "" {
-		return "", fmt.Errorf("destination missing host (got %q)", raw)
-	}
-	port := u.Port()
-	if port != "" {
-		p, err := strconv.Atoi(port)
-		if err != nil || p < 1 || p > 65535 {
-			return "", fmt.Errorf("invalid port in destination %q", raw)
-		}
-		if port == "443" {
-			port = ""
-		}
-	}
-	if strings.Contains(host, ":") {
-		host = "[" + host + "]"
-	}
-	if port != "" {
-		return "https://" + host + ":" + port, nil
-	}
-	return "https://" + host, nil
 }
 
 // Covers reports whether held pair `held` covers requested pair `req`.

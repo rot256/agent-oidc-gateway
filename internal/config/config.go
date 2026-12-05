@@ -22,6 +22,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 // Config is the decrypted gateway instance configuration (§12a).
@@ -321,7 +322,7 @@ func (s SecretConfig) CAForDestination(canonicalOrigin string) string {
 		if strings.TrimSpace(ca) == "" {
 			continue
 		}
-		if canon, err := grants.CanonicalHTTPSOrigin(origin); err == nil && canon == canonicalOrigin {
+		if canon, err := secretpolicy.CanonicalHTTPSOrigin(origin); err == nil && canon == canonicalOrigin {
 			return ca
 		}
 	}
@@ -618,7 +619,7 @@ func (c *Config) Validate() error {
 		destSet := make(map[string]struct{}, len(sec.Destinations))
 		canonDests := make([]string, 0, len(sec.Destinations))
 		for _, dest := range sec.Destinations {
-			canon, err := grants.CanonicalHTTPSOrigin(dest)
+			canon, err := secretpolicy.CanonicalHTTPSOrigin(dest)
 			if err != nil {
 				return fmt.Errorf("config: secrets.%s.destinations: %w", secName, err)
 			}
@@ -633,7 +634,7 @@ func (c *Config) Validate() error {
 		if len(sec.DestinationCAs) > 0 {
 			canonCAs := make(map[string]string, len(sec.DestinationCAs))
 			for origin, caPEM := range sec.DestinationCAs {
-				canon, err := grants.CanonicalHTTPSOrigin(origin)
+				canon, err := secretpolicy.CanonicalHTTPSOrigin(origin)
 				if err != nil {
 					return fmt.Errorf("config: secrets.%s.destination_cas: %w", secName, err)
 				}

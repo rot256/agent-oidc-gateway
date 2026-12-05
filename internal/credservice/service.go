@@ -22,6 +22,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 const (
@@ -335,7 +336,7 @@ func buildCatalog(cfg *config.Config) *grants.Catalog {
 	for secName, sec := range cfg.Secrets {
 		dests := make(map[string]struct{}, len(sec.Destinations))
 		for _, d := range sec.Destinations {
-			if canon, err := grants.CanonicalHTTPSOrigin(d); err == nil {
+			if canon, err := secretpolicy.CanonicalHTTPSOrigin(d); err == nil {
 				dests[canon] = struct{}{}
 			}
 		}
@@ -557,7 +558,7 @@ func (c *memoryCore) effectivePairGrantSpec(pair grants.Pair, reqLifetime string
 	defaultRefresh := true
 	hasCredLifetime := false
 
-	if pair.Permission == grants.PermTokenUse {
+	if pair.Permission == secretpolicy.PermTokenUse {
 		if sec, ok := c.cfg.Secrets[pair.Target.Secret]; ok {
 			if sec.Lifetime.Std() > 0 {
 				defaultDur = sec.Lifetime.Std()
@@ -1446,7 +1447,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 				cancel:           gCancel,
 			}
 			for _, p := range bucket.pairs {
-				if p.Permission == grants.PermTokenUse || p.Permission == aws.Permission {
+				if secretpolicy.IsPermission(p.Permission) || p.Permission == aws.Permission {
 					tok, tokErr := c.mintGrantTokenLocked(g, p)
 					if tokErr != nil {
 						c.dropGrantTokensLocked(g)
@@ -1804,7 +1805,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		c.scheduleLeaseRefreshLocked(g, now)
 		c.scheduleGrantExpiryLocked(g, now)
 		for _, p := range bucket.pairs {
-			if p.Permission == grants.PermTokenUse || p.Permission == aws.Permission {
+			if secretpolicy.IsPermission(p.Permission) || p.Permission == aws.Permission {
 				pr.approvedTokenPairs = append(pr.approvedTokenPairs, approvedTokenPair{
 					grantID: grantID,
 					pair:    p,
@@ -2308,7 +2309,7 @@ func (c *memoryCore) authorizeToken(rawToken, requestedDest string) (*TokenAuthR
 	if !strings.HasPrefix(rawToken, tokenPrefix) {
 		return nil, nil, ErrInvalidToken
 	}
-	canonDest, err := grants.CanonicalHTTPSOrigin(requestedDest)
+	canonDest, err := secretpolicy.CanonicalHTTPSOrigin(requestedDest)
 	if err != nil {
 		return nil, nil, ErrInvalidToken
 	}

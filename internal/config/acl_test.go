@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 func TestACLPrefixSeparationAndMatching(t *testing.T) {
@@ -35,11 +36,11 @@ func TestACLPrefixSeparationAndMatching(t *testing.T) {
 	otherRepoPair, _ := grants.ParsePair("github:write", "other/repo", nil)
 	boxExecPair, _ := grants.ParsePair("ssh:box1:agent:exec", "box1", nil)
 	openaiPair := grants.Pair{
-		Permission: grants.PermTokenUse,
+		Permission: secretpolicy.PermTokenUse,
 		Target:     grants.Target{Kind: grants.TargetDestination, Secret: "openai", Destination: "https://api.openai.com"},
 	}
 	k3sPair := grants.Pair{
-		Permission: grants.PermTokenUse,
+		Permission: secretpolicy.PermTokenUse,
 		Target:     grants.Target{Kind: grants.TargetDestination, Secret: "k3s", Destination: "https://k3s.internal"},
 	}
 	signPair, _ := grants.ParsePair("sign:commit", "", nil)
@@ -374,7 +375,7 @@ func sshPair(perm, box string) grants.Pair {
 
 func tokPair(secret, dest string) grants.Pair {
 	return grants.Pair{
-		Permission: grants.PermTokenUse,
+		Permission: secretpolicy.PermTokenUse,
 		Target:     grants.Target{Kind: grants.TargetDestination, Secret: secret, Destination: dest},
 	}
 }
@@ -565,8 +566,8 @@ func FuzzMatchesPair(f *testing.F) {
 				if pair.Permission != grants.PermSignCommit {
 					t.Fatalf("rule %q matched different perm %q", ruleRaw, pair.Permission)
 				}
-			case rule.Permission == grants.PermTokenUse:
-				if pair.Permission != grants.PermTokenUse {
+			case rule.Permission == secretpolicy.PermTokenUse:
+				if pair.Permission != secretpolicy.PermTokenUse {
 					t.Fatalf("rule %q matched different perm %q", ruleRaw, pair.Permission)
 				}
 			case strings.HasPrefix(rule.Permission, "github:"):
@@ -624,7 +625,7 @@ func FuzzMatchesPair(f *testing.F) {
 						broadened = append(broadened, rule.Permission+" "+rule.RepoPattern[:mid]+"*"+rule.RepoPattern[mid:])
 					}
 				}
-			case rule.Permission == grants.PermTokenUse:
+			case rule.Permission == secretpolicy.PermTokenUse:
 				broadened = append(broadened, "token:use *")
 				if rule.Target != "" && rule.Target != "*" {
 					broadened = append(broadened, "token:use "+rule.Target+"*")

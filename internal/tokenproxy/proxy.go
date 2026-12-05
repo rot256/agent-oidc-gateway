@@ -20,8 +20,8 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 const (
@@ -903,7 +903,7 @@ func parseForwardPath(u *url.URL) (destOrigin, destHost, upstreamPath, rawUpstre
 	if rawHost == "" || strings.ContainsAny(rawHost, "%\\@#? \t\r\n") {
 		return "", "", "", "", errors.New("invalid destination host")
 	}
-	destOrigin, err = grants.CanonicalHTTPSOrigin("https://" + rawHost)
+	destOrigin, err = secretpolicy.CanonicalHTTPSOrigin("https://" + rawHost)
 	if err != nil {
 		return "", "", "", "", err
 	}
