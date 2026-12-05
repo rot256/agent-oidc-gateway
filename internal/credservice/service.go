@@ -120,6 +120,7 @@ type memoryCore struct {
 	signingSigner   ssh.Signer
 	signingPubKey   string
 	userGroups      *userGroupsStore
+	repoResolver    githubpolicy.RepoResolver
 	cf              *cloudflare.Manager // nil unless cloudflare: is configured
 
 	baseCtx    context.Context
@@ -193,6 +194,7 @@ type pairWithSpec struct {
 }
 
 type grantState struct {
+	repoBindings       map[string]repoBinding
 	id                 string
 	sessionID          string
 	approvedBy         string
@@ -226,6 +228,7 @@ type grantState struct {
 }
 
 type pendingRequest struct {
+	repoBindings       map[string]repoBinding
 	id                 string
 	sessionID          string
 	pairs              []grants.Pair
@@ -245,7 +248,7 @@ type pendingRequest struct {
 	failures           []PairFailure // approved pairs whose issuance failed
 }
 
-func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.Time, sweeperInterval, terminalGrace time.Duration, userGroups *userGroupsStore, cfOpts []cloudflare.Option) *memoryCore {
+func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.Time, sweeperInterval, terminalGrace time.Duration, userGroups *userGroupsStore, cfOpts []cloudflare.Option, repoResolver githubpolicy.RepoResolver) *memoryCore {
 	if userGroups == nil {
 		userGroups = newUserGroupsStore()
 	}
@@ -264,7 +267,11 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.T
 	baseCtx, cancel := context.WithCancel(context.Background())
 	sshCASigner := sshpolicy.ParseCASigner(cfg.SSH.CAKey)
 	signingSigner, signingPubKey := sshpolicy.ParseSigningKey(cfg.Signing.Key)
+	if repoResolver == nil {
+		repoResolver = githubpolicy.NewRepoResolver(cfg.GitHub)
+	}
 	c := &memoryCore{
+		repoResolver:    repoResolver,
 		cfg:             cfg,
 		catalog:         buildCatalog(cfg),
 		log:             log,
@@ -905,14 +912,14 @@ func effectiveGrantEnd(g *grantState) time.Time {
 
 // findCoveringGrantLocked performs an O(1) indexed lookup for a live grant in s
 // covering reqPair whose lifetime and refreshability satisfy spec.
-func (c *memoryCore) findCoveringGrantLocked(s *sessionState, reqPair grants.Pair, spec pairGrantSpec, now time.Time) *grantState {
+func (c *memoryCore) findCoveringGrantLocked(s *sessionState, reqPair grants.Pair, spec pairGrantSpec, now time.Time, repoID int64) *grantState {
 	wantRank := lifetimeRank(spec.scopeLifetime)
 	wantDur := spec.effectiveTotalDuration()
 	var best *grantState
 
 	checkCandidates := func(list []*grantState) {
 		for _, g := range list {
-			if !c.isGrantLiveLocked(g, now) {
+			if !c.isGrantLiveLocked(g, now) || !matchesRepoBinding(g, reqPair, repoID) {
 				continue
 			}
 			if spec.refresh && !g.refreshable {
@@ -937,15 +944,15 @@ func (c *memoryCore) findCoveringGrantLocked(s *sessionState, reqPair grants.Pai
 	return best
 }
 
-func (c *memoryCore) findLiveGrantForPairLocked(s *sessionState, pair grants.Pair, now time.Time) *grantState {
+func (c *memoryCore) findLiveGrantForPairLocked(s *sessionState, pair grants.Pair, now time.Time, repoID int64) *grantState {
 	for _, g := range s.grantIndex[pairIndexKey(pair)] {
-		if c.isGrantLiveLocked(g, now) {
+		if c.isGrantLiveLocked(g, now) && matchesRepoBinding(g, pair, repoID) {
 			return g
 		}
 	}
 	if wideKey, ok := wideIndexKey(pair); ok {
 		for _, g := range s.grantIndex[wideKey] {
-			if c.isGrantLiveLocked(g, now) {
+			if c.isGrantLiveLocked(g, now) && matchesRepoBinding(g, pair, repoID) {
 				return g
 			}
 		}
@@ -1086,6 +1093,11 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		return nil, err
 	}
 
+	repoBindings, err := c.prepareRepoBindings(ctx, req, parsed)
+	if err != nil {
+		return nil, err
+	}
+
 	// Compute effective lifetime/refresh defaults per pair (honoring each
 	// credential's configured lifetime and refresh defaults when omitted, #6).
 	specs := make([]pairWithSpec, 0, len(canonicalPairs))
@@ -1148,7 +1160,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	var missing []pairWithSpec
 	coveringGrants := make([]*grantState, 0, len(specs))
 	for _, ps := range specs {
-		if cg := c.findCoveringGrantLocked(s, ps.pair, ps.spec, now); cg != nil {
+		if cg := c.findCoveringGrantLocked(s, ps.pair, ps.spec, now, repoBindings[repoSlug(ps.pair)].id); cg != nil {
 			coveringGrants = append(coveringGrants, cg)
 		} else {
 			missing = append(missing, ps)
@@ -1229,6 +1241,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			gCtx, gCancel := context.WithCancel(s.ctx)
 			g := &grantState{
 				id:               gid,
+				repoBindings:     repoBindings,
 				sessionID:        s.id,
 				approvedBy:       "policy:none",
 				pairs:            append([]grants.Pair(nil), bucket.pairs...),
@@ -1342,17 +1355,18 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 
 	expiresAt := now.Add(requestExpiryDuration)
 	pr := &pendingRequest{
-		id:          reqID,
-		sessionID:   s.id,
-		pairs:       approvalPairs,
-		pairSpecs:   approvalSpecs,
-		lifetime:    displayLifetime,
-		refresh:     anyRefresh,
-		privateRead: privateRead,
-		createdAt:   now,
-		expiresAt:   expiresAt,
-		state:       RequestPending,
-		done:        make(chan struct{}),
+		id:           reqID,
+		repoBindings: bindingsForPairs(repoBindings, approvalPairs),
+		sessionID:    s.id,
+		pairs:        approvalPairs,
+		pairSpecs:    approvalSpecs,
+		lifetime:     displayLifetime,
+		refresh:      anyRefresh,
+		privateRead:  privateRead,
+		createdAt:    now,
+		expiresAt:    expiresAt,
+		state:        RequestPending,
+		done:         make(chan struct{}),
 	}
 	// Gateway-owned 15-minute expiry timer (§5.2 step 8). The timer runs
 	// on the monotonic clock while expiresAt is wall time, so re-arm for
@@ -1540,6 +1554,33 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 			Reason:    "not_authorized",
 		}, ErrNotAuthorized
 	}
+	// Do not hold the core lock across a GitHub request. The pending
+	// request's bindings are immutable. Recheck approval state after the
+	// lookup, in case the request or session ended while it was in flight.
+	var repoBindings map[string]repoBinding
+	if len(pr.repoBindings) > 0 {
+		c.mu.Unlock()
+		resolved, err := c.approveRepoBindings(ctx, pr.repoBindings)
+		_, _, effectiveGroups = c.resolveActor(ctx, actorUsername, actorGroups)
+		c.mu.Lock()
+		now = c.now().UTC()
+		if c.closed {
+			return nil, ErrClosed
+		}
+		c.expirePendingIfDueLocked(pr, now)
+		if pr.state != RequestPending {
+			return &ApproveRequestResult{
+				RequestID: pr.id, Status: pr.state, Pairs: append([]grants.Pair(nil), pr.pairs...), Reason: pr.reason,
+			}, ErrRequestNotPending
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !c.canApproveAllPairs(actorUsername, effectiveGroups, pr.pairs) {
+			return nil, ErrNotAuthorized
+		}
+		repoBindings = resolved
+	}
 	// Seed userGroups for direct non-UI callers that did not log in first;
 	// if the user already logged in, recordIfAbsent preserves their latest groups.
 	c.userGroups.recordIfAbsent(actorIssuer, actorSub, effectiveGroups)
@@ -1602,6 +1643,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		gCtx, gCancel := context.WithCancel(s.ctx)
 		g := &grantState{
 			id:               grantID,
+			repoBindings:     repoBindings,
 			sessionID:        pr.sessionID,
 			approvedBy:       actorUsername,
 			approverIssuer:   actorIssuer,
@@ -1925,37 +1967,26 @@ func (c *memoryCore) ReleaseAccess(_ context.Context, client, sessionKey string)
 	return nil
 }
 
-func (c *memoryCore) Authorize(_ context.Context, client, sessionKey string, pair grants.Pair) (*AuthorizationResult, error) {
-	now := c.now().UTC()
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	s, err := c.lookupSessionLocked(sessionKey, client, now)
-	if err != nil {
-		return nil, err
-	}
-	return c.authorizeSessionLocked(s, pair, now)
+func (c *memoryCore) Authorize(ctx context.Context, client, sessionKey string, pair grants.Pair) (*AuthorizationResult, error) {
+	return c.authorizeWithRepo(ctx, pair, func(now time.Time) (*sessionState, error) {
+		return c.lookupSessionLocked(sessionKey, client, now)
+	})
 }
 
-func (c *memoryCore) AuthorizeSession(_ context.Context, sessionID string, pair grants.Pair) (*AuthorizationResult, error) {
-	if sessionID == "" {
-		return nil, ErrInvalidSession
-	}
-	now := c.now().UTC()
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	s, ok := c.sessionsByID[sessionID]
-	if !ok || !c.pruneSessionLocked(s, now) {
-		return nil, ErrInvalidSession
-	}
-	return c.authorizeSessionLocked(s, pair, now)
+func (c *memoryCore) AuthorizeSession(ctx context.Context, sessionID string, pair grants.Pair) (*AuthorizationResult, error) {
+	return c.authorizeWithRepo(ctx, pair, func(now time.Time) (*sessionState, error) {
+		s, ok := c.sessionsByID[sessionID]
+		if !ok || !c.pruneSessionLocked(s, now) {
+			return nil, ErrInvalidSession
+		}
+		return s, nil
+	})
 }
 
-func (c *memoryCore) authorizeSessionLocked(s *sessionState, pair grants.Pair, now time.Time) (*AuthorizationResult, error) {
+func (c *memoryCore) authorizeSessionLocked(s *sessionState, pair grants.Pair, now time.Time, repoID int64) (*AuthorizationResult, error) {
 	s.lastUsedAt = now
 
-	matched := c.findLiveGrantForPairLocked(s, pair, now)
+	matched := c.findLiveGrantForPairLocked(s, pair, now, repoID)
 	if matched == nil {
 		for _, pr := range s.pending {
 			c.expirePendingIfDueLocked(pr, now)
@@ -1993,6 +2024,7 @@ func (c *memoryCore) authorizeSessionLocked(s *sessionState, pair grants.Pair, n
 	}
 	matched.lastUsedAt = now
 	return &AuthorizationResult{
+		RepoID:    repoID,
 		SessionID: matched.sessionID,
 		GrantID:   matched.id,
 		ExpiresAt: matched.expiresAt,

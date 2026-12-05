@@ -19,6 +19,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -117,7 +118,7 @@ func concConfig(t *testing.T) *config.Config {
 
 func newConcManager(t *testing.T, cfg *config.Config, opts ...ManagerOption) *Manager {
 	t.Helper()
-	mgr, err := NewUnlocked(cfg, auditlog.New(io.Discard, 20), opts...)
+	mgr, err := NewUnlocked(cfg, auditlog.New(io.Discard, 20), append([]ManagerOption{WithGitHubRepoResolver(githubrepo.Resolve)}, opts...)...)
 	if err != nil {
 		t.Fatalf("NewUnlocked: %v", err)
 	}

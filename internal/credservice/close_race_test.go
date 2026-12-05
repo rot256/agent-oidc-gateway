@@ -12,6 +12,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
 // Shutdown tests: Close with parked waiters, armed timers and live grants,
@@ -184,7 +185,7 @@ func TestConcurrencyCloseReleasesGoroutines(t *testing.T) {
 	const sessions = 3
 
 	for range concN(6, 2) {
-		mgr, err := NewUnlocked(cfg, auditlog.New(io.Discard, 20), WithClock(newConcClock().Now))
+		mgr, err := NewUnlocked(cfg, auditlog.New(io.Discard, 20), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(newConcClock().Now))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -245,7 +246,7 @@ func TestConcurrencyCloseDuringInflightCalls(t *testing.T) {
 	const post = 2
 
 	for range concN(8, 2) {
-		mgr, err := NewUnlocked(cfg, auditlog.New(io.Discard, 20), WithClock(newConcClock().Now))
+		mgr, err := NewUnlocked(cfg, auditlog.New(io.Discard, 20), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(newConcClock().Now))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -355,7 +356,7 @@ func TestConcurrencyCloseStaleCoreCalls(t *testing.T) {
 	const sessions = 3
 
 	for range concN(6, 2) {
-		mgr, err := NewUnlocked(cfg, auditlog.New(io.Discard, 20), WithClock(newConcClock().Now))
+		mgr, err := NewUnlocked(cfg, auditlog.New(io.Discard, 20), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(newConcClock().Now))
 		if err != nil {
 			t.Fatal(err)
 		}

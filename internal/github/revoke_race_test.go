@@ -18,6 +18,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
 const (
@@ -32,7 +33,7 @@ const (
 // newLiveManager returns a real, unlocked credential service so grant and
 // session revocation go through the production Done-channel plumbing rather
 // than a stub.
-func newLiveManager(t *testing.T) *credservice.Manager {
+func newLiveManager(t *testing.T, opts ...credservice.ManagerOption) *credservice.Manager {
 	t.Helper()
 	cfg := &config.Config{
 		Instance: "gw1",
@@ -51,7 +52,7 @@ func newLiveManager(t *testing.T) *credservice.Manager {
 		GitHub:   githubpolicy.GitHubConfig{Token: liveGitHubToken},
 		LoadedAt: time.Now().UTC(),
 	}
-	mgr, err := credservice.NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50))
+	mgr, err := credservice.NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), append([]credservice.ManagerOption{credservice.WithGitHubRepoResolver(githubrepo.Resolve)}, opts...)...)
 	if err != nil {
 		t.Fatalf("NewUnlocked: %v", err)
 	}

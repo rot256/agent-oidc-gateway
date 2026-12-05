@@ -22,6 +22,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -116,7 +117,7 @@ func sampleConfig() *config.Config {
 
 func TestMCPStreamableHTTP_EndToEndFlow(t *testing.T) {
 	log := auditlog.New(&bytes.Buffer{}, 50)
-	svc, err := credservice.NewUnlocked(sampleConfig(), log)
+	svc, err := credservice.NewUnlocked(sampleConfig(), log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatalf("NewUnlocked: %v", err)
 	}
@@ -340,7 +341,7 @@ func TestMCP_NilLoggerUpstreamErrorRedactionAndDisconnectCancel(t *testing.T) {
 	}
 	cfg.CredentialGroups["auto-api"] = []string{"token:use example-api"}
 	cfg.Access["auto-api"] = &config.AccessEntry{None: true}
-	svc, err := credservice.NewUnlocked(cfg, nil)
+	svc, err := credservice.NewUnlocked(cfg, nil, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -477,7 +478,7 @@ func TestMCP_BodyCap_NoSDKLifecycleNoise_AndToolPanicContainment(t *testing.T) {
 	ctx := t.Context()
 	var logBuf bytes.Buffer
 	log := auditlog.New(&logBuf, 50)
-	svc, err := credservice.NewUnlocked(sampleConfig(), log)
+	svc, err := credservice.NewUnlocked(sampleConfig(), log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -590,7 +591,7 @@ func TestMCPSSHCertificateTool(t *testing.T) {
 	cfg.SSH.CAKey = string(pem.EncodeToMemory(caBlock))
 
 	log := auditlog.New(&bytes.Buffer{}, 50)
-	svc, err := credservice.NewUnlocked(cfg, log)
+	svc, err := credservice.NewUnlocked(cfg, log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -666,7 +667,7 @@ func TestMCPSSHCertificateTool(t *testing.T) {
 }
 
 func TestMCPClientAuth_MissingUnknownRightAndCrossClientSession(t *testing.T) {
-	svc, err := credservice.NewUnlocked(sampleConfig(), auditlog.New(&bytes.Buffer{}, 50))
+	svc, err := credservice.NewUnlocked(sampleConfig(), auditlog.New(&bytes.Buffer{}, 50), credservice.WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -839,7 +840,7 @@ limits:
 	if err != nil {
 		t.Fatalf("ParseStrict: %v", err)
 	}
-	svc, err := credservice.NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50))
+	svc, err := credservice.NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), credservice.WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatalf("NewUnlocked: %v", err)
 	}
@@ -1058,7 +1059,7 @@ func TestCapabilitiesReportsApprovalFreeWithoutLeakingPolicyActors(t *testing.T)
 	cfg.CredentialGroups["human-group-name"] = []string{"github:write acme/app"}
 	cfg.Access["human-group-name"] = &config.AccessEntry{Principals: []string{"user:secret-approver", "idp:secret-idp-group"}}
 
-	mgr, err := credservice.NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50))
+	mgr, err := credservice.NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), credservice.WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatal(err)
 	}

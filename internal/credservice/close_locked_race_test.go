@@ -11,6 +11,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
 // Close on a manager that is still locked, and Close racing Unlock. Helpers
@@ -18,7 +19,7 @@ import (
 
 func newLockedConcManager(t *testing.T, fx lockedTestFixture) *Manager {
 	t.Helper()
-	mgr, err := NewManager(fx.encYAML, fx.loadOptions(true), auditlog.New(&bytes.Buffer{}, 20))
+	mgr, err := NewManager(fx.encYAML, fx.loadOptions(true), auditlog.New(&bytes.Buffer{}, 20), WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}

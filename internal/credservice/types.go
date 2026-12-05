@@ -291,6 +291,7 @@ type RefreshAccessResult struct {
 type AuthorizationResult struct {
 	SessionID string
 	GrantID   string
+	RepoID    int64 // immutable repository ID for GitHub pairs, otherwise zero
 	ExpiresAt time.Time
 	Ctx       context.Context
 	Done      <-chan struct{}

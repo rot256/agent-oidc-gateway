@@ -19,6 +19,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/github"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
 type recordedReq struct {
@@ -549,7 +550,7 @@ func TestMCPGitHubTools_EndToEnd(t *testing.T) {
 	}
 	delete(cfg.CredentialGroups, "all-github")
 	delete(cfg.Access, "all-github")
-	svc, err := credservice.NewUnlocked(cfg, log, credservice.WithClock(nowFn))
+	svc, err := credservice.NewUnlocked(cfg, log, credservice.WithGitHubRepoResolver(githubrepo.Resolve), credservice.WithClock(nowFn))
 	if err != nil {
 		t.Fatalf("NewUnlocked: %v", err)
 	}

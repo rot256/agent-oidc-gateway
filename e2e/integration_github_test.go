@@ -40,7 +40,7 @@ func startIntegrationGitHub(t *testing.T, f *integration) githubpolicy.GitHubCon
 		case "GET /repos/" + integrationRepo + "/issues/1":
 			_, _ = io.WriteString(w, `{"number":1,"title":"Fixture issue","state":"open","user":{"login":"fixture"},"author_association":"OWNER"}`)
 		case "GET /repos/" + integrationRepo:
-			_, _ = io.WriteString(w, `{"default_branch":"main","private":true}`)
+			_, _ = io.WriteString(w, `{"id":123,"full_name":"`+integrationRepo+`","default_branch":"main","private":true}`)
 		default:
 			http.NotFound(w, r)
 		}

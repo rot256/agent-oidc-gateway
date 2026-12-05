@@ -44,6 +44,16 @@ func TestE2E_PocketID_And_Keycloak(t *testing.T) {
 
 	workDir := t.TempDir()
 	pki := newE2EPKI(t, workDir)
+	gitHubOrigin := integrationTLS(t, &integration{pki: pki}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /repos/acme/infra":
+			_, _ = io.WriteString(w, `{"id":100,"full_name":"acme/infra"}`)
+		case "GET /repos/acme/bob-repo":
+			_, _ = io.WriteString(w, `{"id":101,"full_name":"acme/bob-repo"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
 	gwBin := buildGatewayBinary(t)
 
 	// Reserve fixed ports for our 3 gateway test runs so callback URLs are registered up front.
@@ -124,6 +134,7 @@ lifetimes:
   session_idle: 5m
 github:
   token: ghp_e2e_secret_do_not_leak
+  api_base_url: %s
   ssh_key: |
     %s
   host_keys: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"]
@@ -151,7 +162,7 @@ limits:
 			fmtPort(uiPort1), pki.leafCertFn, pki.leafKeyFn, uiURL1,
 			pocket.issuerURL, pocket.clientID,
 			config.HashClientToken(claudeToken), config.HashClientToken(codexToken),
-			sshKey, sshKey,
+			gitHubOrigin, sshKey, sshKey,
 		)
 		enc := encryptSOPSConfig(t, []byte(plainYAML), []string{ageID.Recipient().String()}, nil)
 		cfgFile := filepath.Join(workDir, "s1.sops.yaml")

@@ -14,6 +14,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
 // The tests in this file run inside testing/synctest bubbles. The Manager is
@@ -45,7 +46,7 @@ func timingWorkload(full, short int) int {
 func newTimingManager(t *testing.T, cfg *config.Config, opts ...ManagerOption) *Manager {
 	t.Helper()
 	all := append([]ManagerOption{WithSweeperInterval(timingNoSweep)}, opts...)
-	mgr, err := NewUnlocked(cfg, auditlog.New(io.Discard, 50), all...)
+	mgr, err := NewUnlocked(cfg, auditlog.New(io.Discard, 50), append([]ManagerOption{WithGitHubRepoResolver(githubrepo.Resolve)}, all...)...)
 	if err != nil {
 		t.Fatalf("NewUnlocked: %v", err)
 	}

@@ -1,0 +1,173 @@
+package credservice
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
+)
+
+// ErrRepositoryIdentity means GitHub could not confirm the repository identity
+// bound to the grant or pending request.
+var ErrRepositoryIdentity = errors.New("GitHub repository identity not verified")
+
+type repoBinding struct {
+	slug string // exact GitHub full_name
+	id   int64
+}
+
+func repoSlug(pair grants.Pair) string {
+	return pair.Target.Owner + "/" + pair.Target.Repo
+}
+
+func matchesRepoBinding(g *grantState, pair grants.Pair, repoID int64) bool {
+	return repoID == 0 || g.repoBindings[repoSlug(pair)].id == repoID
+}
+
+func (c *memoryCore) resolveRepo(ctx context.Context, slug string) (int64, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(c.baseCtx, cancel)
+	defer stop()
+	defer cancel()
+	id, err := c.repoResolver(ctx, slug)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %s: %v", ErrRepositoryIdentity, slug, err)
+	}
+	if id <= 0 {
+		return 0, fmt.Errorf("%w: %s lacks a repository ID", ErrRepositoryIdentity, slug)
+	}
+	return id, nil
+}
+
+// Keep the input spelling for approval. Before approval, only resolve
+// identities for auto-approved pairs or to deduplicate an existing grant.
+// Otherwise request_access would reveal private repository existence.
+func (c *memoryCore) prepareRepoBindings(ctx context.Context, req RequestAccessInput, pairs []grants.Pair) (map[string]repoBinding, error) {
+	var bindings map[string]repoBinding
+	resolve := make(map[string]bool)
+	for i, pair := range pairs {
+		if !githubpolicy.IsPermission(pair.Permission) {
+			continue
+		}
+		slug := req.Pairs[i].Target
+		if j := strings.IndexAny(slug, "@#"); j >= 0 {
+			slug = slug[:j]
+		}
+		key := repoSlug(pair)
+		if b, ok := bindings[key]; ok && b.slug != slug {
+			return nil, fmt.Errorf("%w: inconsistent spelling of %s", ErrRepositoryIdentity, slug)
+		}
+		if bindings == nil {
+			bindings = make(map[string]repoBinding)
+		}
+		bindings[key] = repoBinding{slug: slug, id: -1} // unresolved, cannot deduplicate
+		resolve[key] = resolve[key] || c.isAutoApprovedPair(pair)
+	}
+	if len(bindings) == 0 {
+		return nil, nil
+	}
+	if req.SessionKey != "" {
+		c.mu.Lock()
+		now := c.now().UTC()
+		session, err := c.lookupSessionLocked(req.SessionKey, req.Client, now)
+		if err == nil {
+			for _, pair := range pairs {
+				if githubpolicy.IsPermission(pair.Permission) && c.findLiveGrantForPairLocked(session, pair, now, 0) != nil {
+					resolve[repoSlug(pair)] = true
+				}
+			}
+		}
+		c.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+	}
+	for key, b := range bindings {
+		if resolve[key] {
+			id, err := c.resolveRepo(ctx, b.slug)
+			if err != nil {
+				return nil, err
+			}
+			b.id = id
+			bindings[key] = b
+		}
+	}
+	return bindings, nil
+}
+
+func bindingsForPairs(bindings map[string]repoBinding, pairs []grants.Pair) map[string]repoBinding {
+	var subset map[string]repoBinding
+	for _, pair := range pairs {
+		if b, ok := bindings[repoSlug(pair)]; githubpolicy.IsPermission(pair.Permission) && ok {
+			if subset == nil {
+				subset = make(map[string]repoBinding)
+			}
+			subset[repoSlug(pair)] = b
+		}
+	}
+	return subset
+}
+
+func (c *memoryCore) approveRepoBindings(ctx context.Context, bindings map[string]repoBinding) (map[string]repoBinding, error) {
+	resolved := make(map[string]repoBinding, len(bindings))
+	for key, b := range bindings {
+		id, err := c.resolveRepo(ctx, b.slug)
+		if err != nil {
+			return nil, err
+		}
+		if b.id > 0 && id != b.id {
+			return nil, fmt.Errorf("%w: %s changed since the request was made", ErrRepositoryIdentity, b.slug)
+		}
+		resolved[key] = repoBinding{slug: b.slug, id: id}
+	}
+	return resolved, nil
+}
+
+// The name index is just a prefilter. Do not query GitHub on behalf of
+// an unauthorized tool call, or hold the core lock during the query.
+func (c *memoryCore) authorizeWithRepo(ctx context.Context, pair grants.Pair, session func(time.Time) (*sessionState, error)) (*AuthorizationResult, error) {
+	slug := repoSlug(pair)
+	checkRepo := githubpolicy.IsPermission(pair.Permission)
+	if checkRepo {
+		pair.Target.Owner = strings.ToLower(pair.Target.Owner)
+		pair.Target.Repo = strings.ToLower(pair.Target.Repo)
+	}
+	c.mu.Lock()
+	now := c.now().UTC()
+	s, err := session(now)
+	if err != nil {
+		c.mu.Unlock()
+		return nil, err
+	}
+	if !checkRepo || c.findLiveGrantForPairLocked(s, pair, now, 0) == nil {
+		var id int64
+		if checkRepo {
+			id = -1
+		}
+		res, err := c.authorizeSessionLocked(s, pair, now, id)
+		c.mu.Unlock()
+		return res, err
+	}
+	c.mu.Unlock()
+
+	id, err := c.resolveRepo(ctx, slug)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now = c.now().UTC()
+	s, err = session(now)
+	if err != nil {
+		return nil, err
+	}
+	if c.findLiveGrantForPairLocked(s, pair, now, id) == nil && c.findLiveGrantForPairLocked(s, pair, now, 0) != nil {
+		c.log.Warn("github_repo_identity_mismatch", "session", s.id, "repo", slug, "repo_id", id)
+		return nil, fmt.Errorf("%w: %s no longer matches the grant", ErrRepositoryIdentity, slug)
+	}
+	return c.authorizeSessionLocked(s, pair, now, id)
+}

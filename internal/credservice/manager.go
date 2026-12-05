@@ -10,6 +10,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
@@ -25,12 +26,18 @@ type managerOpts struct {
 	terminalGrace    time.Duration
 	unlockPrincipals []string
 	cloudflareOpts   []cloudflare.Option
+	repoResolver     githubpolicy.RepoResolver
 }
 
 // WithCloudflareOptions passes options to the Cloudflare token manager
 // (for tests that point it at a fake API).
 func WithCloudflareOptions(opts ...cloudflare.Option) ManagerOption {
 	return func(o *managerOpts) { o.cloudflareOpts = append(o.cloudflareOpts, opts...) }
+}
+
+// WithGitHubRepoResolver overrides repository identity lookup for tests.
+func WithGitHubRepoResolver(resolver githubpolicy.RepoResolver) ManagerOption {
+	return func(o *managerOpts) { o.repoResolver = resolver }
 }
 
 // WithClock overrides the clock used by the credential service.
@@ -178,12 +185,12 @@ func NewUnlocked(cfg *config.Config, log *auditlog.Logger, opts ...ManagerOption
 		log:        log,
 		opts:       mo,
 		userGroups: ug,
-		core:       newMemoryCore(cfg, log, mo.now, mo.sweeperInterval, mo.terminalGrace, ug, mo.cloudflareOpts),
+		core:       newMemoryCore(cfg, log, mo.now, mo.sweeperInterval, mo.terminalGrace, ug, mo.cloudflareOpts, mo.repoResolver),
 	}, nil
 }
 
 func (m *Manager) activate(cfg *config.Config) error {
-	core := newMemoryCore(cfg, m.log, m.opts.now, m.opts.sweeperInterval, m.opts.terminalGrace, m.userGroups, m.opts.cloudflareOpts)
+	core := newMemoryCore(cfg, m.log, m.opts.now, m.opts.sweeperInterval, m.opts.terminalGrace, m.userGroups, m.opts.cloudflareOpts, m.opts.repoResolver)
 
 	m.mu.Lock()
 	if m.closed {

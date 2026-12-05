@@ -23,6 +23,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
 // concOrigin is the canonical base URL pinned on handlers built by
@@ -252,7 +253,7 @@ func (c *concHarness) sessionCount() int {
 func newConcService(t *testing.T) (*credservice.Manager, *auditlog.Logger) {
 	t.Helper()
 	log := auditlog.New(io.Discard, 4096)
-	svc, err := credservice.NewUnlocked(testStatusConfig(), log)
+	svc, err := credservice.NewUnlocked(testStatusConfig(), log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatalf("NewUnlocked: %v", err)
 	}
@@ -1046,7 +1047,7 @@ func TestConcurrencyNoGoroutineLeakAfterShutdown(t *testing.T) {
 	baseline := settledGoroutineCount()
 
 	log := auditlog.New(io.Discard, 512)
-	svc, err := credservice.NewUnlocked(testStatusConfig(), log)
+	svc, err := credservice.NewUnlocked(testStatusConfig(), log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatal(err)
 	}

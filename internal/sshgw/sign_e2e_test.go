@@ -30,6 +30,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/statuspage"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
 func systemSSHSupportsMLKEM() bool {
@@ -262,7 +263,7 @@ func TestSSHCommitSigningEndToEnd(t *testing.T) {
 		LoadedAt: time.Now().UTC(),
 	}
 
-	svc, err := credservice.NewUnlocked(cfg, log)
+	svc, err := credservice.NewUnlocked(cfg, log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatalf("NewUnlocked: %v", err)
 	}
@@ -882,7 +883,7 @@ func TestSSHSignRefusedWithoutSigningKeyConfigured(t *testing.T) {
 		LoadedAt: time.Now().UTC(),
 	}
 
-	svc, err := credservice.NewUnlocked(cfg, log)
+	svc, err := credservice.NewUnlocked(cfg, log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -980,7 +981,7 @@ func TestSSHSignClosesAndRefusesOnGrantExpiry(t *testing.T) {
 		LoadedAt: time.Now().UTC(),
 	}
 
-	svc, err := credservice.NewUnlocked(cfg, log)
+	svc, err := credservice.NewUnlocked(cfg, log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatal(err)
 	}

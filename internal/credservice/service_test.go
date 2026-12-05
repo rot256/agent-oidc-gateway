@@ -32,6 +32,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -111,7 +112,7 @@ func TestSessionKeyFormatGrantsLifecycleAndRefresh(t *testing.T) {
 	var logBuf bytes.Buffer
 	log := auditlog.New(&logBuf, 50)
 
-	mgr, err := NewUnlocked(testConfig(), log, WithClock(getNow))
+	mgr, err := NewUnlocked(testConfig(), log, WithGitHubRepoResolver(githubrepo.Resolve), WithClock(getNow))
 	if err != nil {
 		t.Fatalf("NewUnlocked: %v", err)
 	}
@@ -243,7 +244,7 @@ func TestDeclineAndRequestExpiry(t *testing.T) {
 		defer nowMu.Unlock()
 		return now
 	}
-	mgr, err := NewUnlocked(testConfig(), auditlog.New(&bytes.Buffer{}, 50), WithClock(getNow))
+	mgr, err := NewUnlocked(testConfig(), auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(getNow))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +294,7 @@ func TestDeclineAndRequestExpiry(t *testing.T) {
 func TestRevokeGrantSessionAndAll(t *testing.T) {
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 
-	mgr, err := NewUnlocked(testConfig(), auditlog.New(&bytes.Buffer{}, 50), WithClock(func() time.Time { return now }))
+	mgr, err := NewUnlocked(testConfig(), auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(func() time.Time { return now }))
 	if err != nil {
 		t.Fatalf("NewUnlocked: %v", err)
 	}
@@ -514,12 +515,12 @@ func TestLockedToReadyTransition(t *testing.T) {
 
 	// When NO interactive provider is configured, decryption failure MUST return
 	// an error immediately rather than starting locked (§12a).
-	if _, err := NewManager(encYAML, fx.loadOptions(false), auditlog.New(&bytes.Buffer{}, 50)); err == nil {
+	if _, err := NewManager(encYAML, fx.loadOptions(false), auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve)); err == nil {
 		t.Fatalf("expected startup error when no interactive unlock provider is configured")
 	}
 
 	var unlockedCallbackCalled bool
-	mgr, err := NewManager(encYAML, fx.loadOptions(true), auditlog.New(&bytes.Buffer{}, 50),
+	mgr, err := NewManager(encYAML, fx.loadOptions(true), auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve),
 		WithOnUnlock(func(*config.Config) { unlockedCallbackCalled = true }),
 	)
 	if err != nil {
@@ -591,7 +592,7 @@ func TestDefaultGrantNoAutoRefresh(t *testing.T) {
 		defer nowMu.Unlock()
 		return now
 	}
-	mgr, err := NewUnlocked(testConfig(), auditlog.New(&bytes.Buffer{}, 50), WithClock(getNow))
+	mgr, err := NewUnlocked(testConfig(), auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(getNow))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -648,7 +649,7 @@ func TestLeaseBackgroundRenewalAndPolicyRecheckEndsGrant(t *testing.T) {
 	// Short access duration so the background lease renewal timer fires promptly in the test.
 	cfg.Lifetimes.Access = config.Duration(40 * time.Millisecond)
 
-	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50))
+	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -736,7 +737,7 @@ func TestRefreshAccessRechecksApproverPolicyAndRemovesGrant(t *testing.T) {
 		"github-read":              {Principals: []string{"user:owner-1", "user:reviewer-2"}},
 	}
 
-	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), WithClock(getNow))
+	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(getNow))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -785,7 +786,7 @@ func TestRefreshAccessRechecksApproverPolicyAndRemovesGrant(t *testing.T) {
 
 func TestAlreadyGrantedChecksLifetimeAndRefreshAndReportsRealValues(t *testing.T) {
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	mgr, err := NewUnlocked(testConfig(), auditlog.New(&bytes.Buffer{}, 50), WithClock(func() time.Time { return now }))
+	mgr, err := NewUnlocked(testConfig(), auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(func() time.Time { return now }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -858,7 +859,7 @@ func TestSweeperReclaimsExpiredAndIdleState(t *testing.T) {
 		defer nowMu.Unlock()
 		return now
 	}
-	mgr, err := NewUnlocked(testConfig(), auditlog.New(&bytes.Buffer{}, 50),
+	mgr, err := NewUnlocked(testConfig(), auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve),
 		WithClock(getNow),
 		WithSweeperInterval(15*time.Millisecond),
 		WithTerminalGrace(1*time.Minute),
@@ -915,7 +916,7 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 		"automation":               {None: true},
 	}
 
-	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), WithClock(func() time.Time { return now }))
+	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(func() time.Time { return now }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1018,7 +1019,7 @@ func TestCrossSessionIsolationGroupApproverAndPollCap(t *testing.T) {
 		"github-read":              {Principals: []string{"idp:ops"}},
 		"github-pr":                {Principals: []string{"user:owner-1"}},
 	}
-	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), WithClock(func() time.Time { return now }))
+	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(func() time.Time { return now }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1119,7 +1120,7 @@ func TestSecretCredentialLifetimeAndRefreshDefaults(t *testing.T) {
 		Refresh:      &noRefresh,
 	}
 
-	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), WithClock(func() time.Time { return now }))
+	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(func() time.Time { return now }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1186,7 +1187,7 @@ func TestRestrictedApproverCannotDeclineAndPairLimit(t *testing.T) {
 		"github-write":             {Principals: []string{"user:owner-1"}},
 	}
 
-	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), WithClock(func() time.Time { return now }))
+	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(func() time.Time { return now }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1222,7 +1223,7 @@ func TestRestrictedApproverCannotDeclineAndPairLimit(t *testing.T) {
 
 func TestPerSessionPollConcurrencyDoesNotStarveOtherSessions(t *testing.T) {
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	mgr, err := NewUnlocked(testConfig(), auditlog.New(&bytes.Buffer{}, 20), WithClock(func() time.Time { return now }))
+	mgr, err := NewUnlocked(testConfig(), auditlog.New(&bytes.Buffer{}, 20), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(func() time.Time { return now }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1304,7 +1305,7 @@ func TestSSHCertificateAndSessionAuthorizationLifecycle(t *testing.T) {
 	clock := func() time.Time { return now }
 
 	// Without ssh.ca_key configured, IssueSSHCertificate returns ErrSSHNotConfigured.
-	mgrNoSSH, err := NewUnlocked(testConfig(), auditlog.New(&bytes.Buffer{}, 20), WithClock(clock))
+	mgrNoSSH, err := NewUnlocked(testConfig(), auditlog.New(&bytes.Buffer{}, 20), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(clock))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1334,7 +1335,7 @@ func TestSSHCertificateAndSessionAuthorizationLifecycle(t *testing.T) {
 	cfg.CredentialGroups["box1-auto"] = []string{"ssh:box1:agent"}
 	cfg.Access["box1-auto"] = &config.AccessEntry{None: true}
 
-	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 20), WithClock(clock))
+	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 20), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(clock))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1405,7 +1406,7 @@ func TestSSHCertificateAndSessionAuthorizationLifecycle(t *testing.T) {
 
 func TestSessionBoundToCreatingClient(t *testing.T) {
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	mgr, err := NewUnlocked(testConfig(), auditlog.New(&bytes.Buffer{}, 20), WithClock(func() time.Time { return now }))
+	mgr, err := NewUnlocked(testConfig(), auditlog.New(&bytes.Buffer{}, 20), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(func() time.Time { return now }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1459,7 +1460,7 @@ func TestRefreshRecheckUsesLatestRecordedLoginGroups(t *testing.T) {
 	cfg := testConfig()
 	cfg.Access["all-github"] = &config.AccessEntry{Principals: []string{"idp:gh-approvers"}}
 
-	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), WithClock(clock))
+	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(clock))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1525,7 +1526,7 @@ func TestApprovePageViewReportsPerPairLifetimes(t *testing.T) {
 	sec.Refresh = &noRefresh
 	cfg.Secrets["openai"] = sec
 
-	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50))
+	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1573,7 +1574,7 @@ func TestAutoApprovedGrantCannotBeSelfRevokedByPolicyNoneUser(t *testing.T) {
 	cfg.Access["auto-read"] = &config.AccessEntry{None: true}
 	cfg.Access[config.BuiltinPermSessions] = &config.AccessEntry{Principals: []string{"user:approver-1", "user:policy:none"}}
 
-	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50))
+	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatal(err)
 	}

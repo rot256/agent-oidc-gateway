@@ -38,6 +38,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/statuspage"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
 type syncBuffer struct {
@@ -741,7 +742,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 		LoadedAt: time.Now().UTC(),
 	}
 
-	svc, err := credservice.NewUnlocked(cfg, log)
+	svc, err := credservice.NewUnlocked(cfg, log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatalf("NewUnlocked: %v", err)
 	}
@@ -1313,7 +1314,7 @@ func TestSSHBastionClosesOnGrantExpiry(t *testing.T) {
 		LoadedAt: time.Now().UTC(),
 	}
 
-	svc, err := credservice.NewUnlocked(cfg, log)
+	svc, err := credservice.NewUnlocked(cfg, log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatal(err)
 	}
