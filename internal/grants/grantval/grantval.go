@@ -54,6 +54,8 @@ const (
 	TargetCloudflare
 	TargetHetznerProject
 	TargetHCloudDNS
+	// TargetKindCount is the number of canonical target kinds.
+	TargetKindCount
 )
 
 // Target is a strictly validated, canonicalized target for a grant pair.

@@ -2,7 +2,6 @@ package secretpolicy
 
 import (
 	"fmt"
-	"net/url"
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
@@ -37,16 +36,8 @@ var UILogEvents = []string{
 // PermLabel is the approve-page label of PermTokenUse.
 const PermLabel = "api key"
 
-// ApproveRow returns the approve-page target (the destination host) and
-// detail (the secret name, if any) of a destination target.
-func ApproveRow(t grantval.Target) (target, detail string) {
-	host := t.Destination
-	if u, err := url.Parse(t.Destination); err == nil && u.Host != "" {
-		host = u.Host
-	}
-	target = host
-	if t.Secret != "" {
-		detail = t.Secret
-	}
-	return target, detail
+// ApproveRow returns the canonical destination target, including the secret
+// name when one was specified.
+func ApproveRow(t grantval.Target) string {
+	return t.String()
 }

@@ -74,7 +74,7 @@ func TestRenderText(t *testing.T) {
 	if empty.Len() != 0 || aws.DocsTopics(nil) != nil {
 		t.Fatal("empty templates must write nothing")
 	}
-	if target, detail := aws.ApproveRow(aws.Target{Template: "a", Resource: "arn"}); target != "a" || detail != "arn" {
-		t.Fatalf("ApproveRow = %q, %q", target, detail)
+	if target := aws.ApproveRow(aws.Target{Template: "a", Resource: "arn"}); target != "a@arn" {
+		t.Fatalf("ApproveRow = %q", target)
 	}
 }
