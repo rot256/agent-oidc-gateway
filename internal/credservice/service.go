@@ -369,6 +369,12 @@ func (c *memoryCore) close() error {
 			s.cancel()
 		}
 	}
+	// Forget every session so no session key, session ID or token keeps
+	// authenticating after shutdown.
+	clear(c.sessionsByHash)
+	clear(c.sessionsByID)
+	clear(c.pendingByHash)
+	clear(c.tokensByHash)
 	c.mu.Unlock()
 
 	c.wg.Wait()
@@ -1296,6 +1302,9 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	now := c.now().UTC()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.closed {
+		return nil, ErrClosed
+	}
 
 	var (
 		s             *sessionState
