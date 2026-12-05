@@ -99,6 +99,8 @@ Put the `sha256:...` digest in `clients.<name>.token_hash` and make the `gwc_...
 
 Fill in the copied examples with your deployment settings. Remove integrations you do not use and their corresponding `credential_groups` rules and `access` entries. Remove any unused example client entries.
 
+Keep the standalone `# gateway-bootstrap` comment immediately above each of the five top-level bootstrap sections (`instance`, `listen`, `status_page`, `idp`, and `unlock`). The example SOPS rule leaves the section following each marker in plaintext and encrypts all other settings. Use the marker only above those five sections.
+
 ```sh
 export AGE_PLUGIN_SYM_PASSPHRASE_FILE="$PWD/operator.pass"
 sops --encrypt --in-place gateway.sops.yaml
@@ -110,6 +112,8 @@ Verify that only `instance`, `listen`, `status_page`, `idp`, and `unlock` remain
 SOPS_AGE_KEY_FILE="$PWD/instance.age" SOPS_AGE_KEY="$(age-plugin-sym identity)" \
   sops --decrypt gateway.sops.yaml > /dev/null
 ```
+
+If you used the older `unencrypted_regex` example, inspect the encrypted file for plaintext outside the bootstrap sections and rotate any credentials you find exposed. Decrypt the file, add the five comments, then re-encrypt it with the updated creation rule and verify the result again.
 
 After successful verification, install the encrypted file at `/etc/gateway/gateway.sops.yaml` (mode `0640`, owned by `root:gateway`; create the service group first if needed). Once you have verified the installed instance identity and stored the passphrase, delete `operator.pass`, the working copy of `instance.age`, and the temporary private key files you pasted into the config.
 

@@ -182,7 +182,11 @@ func TestExampleGatewayConfigValid(t *testing.T) {
 }
 
 func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
-	filled := loadFilledExampleGatewayYAML(t)
+	// A secret name can collide with a top-level bootstrap key.
+	filled := []byte(strings.NewReplacer(
+		"  example-api:\n", "  idp:\n",
+		"token:use example-api", "token:use idp",
+	).Replace(string(loadFilledExampleGatewayYAML(t))))
 
 	rawSOPS, err := os.ReadFile(filepath.Join("..", "..", "examples", ".sops.yaml"))
 	if err != nil {
@@ -215,9 +219,6 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadCreationRuleForFile(examples/.sops.yaml): %v", err)
 	}
-	if rule.UnencryptedRegex == "" && rule.EncryptedRegex == "" {
-		t.Fatalf("expected examples/.sops.yaml to configure unencrypted_regex or encrypted_regex")
-	}
 	if len(rule.KeyGroups) != 2 || rule.ShamirThreshold != 2 {
 		t.Fatalf("got %d key groups with threshold %d, want 2 groups with threshold 2", len(rule.KeyGroups), rule.ShamirThreshold)
 	}
@@ -244,12 +245,13 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 	tree := sops.Tree{
 		Branches: branches,
 		Metadata: sops.Metadata{
-			KeyGroups:        keyGroups,
-			ShamirThreshold:  rule.ShamirThreshold,
-			UnencryptedRegex: rule.UnencryptedRegex,
-			EncryptedRegex:   rule.EncryptedRegex,
-			LastModified:     time.Now().UTC(),
-			Version:          "3.13.3",
+			KeyGroups:               keyGroups,
+			ShamirThreshold:         rule.ShamirThreshold,
+			UnencryptedRegex:        rule.UnencryptedRegex,
+			UnencryptedCommentRegex: rule.UnencryptedCommentRegex,
+			EncryptedRegex:          rule.EncryptedRegex,
+			LastModified:            time.Now().UTC(),
+			Version:                 "3.13.3",
 		},
 	}
 
@@ -355,5 +357,8 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 	}
 	if cfg.Instance != "main" {
 		t.Errorf("decrypted instance = %q, want main", cfg.Instance)
+	}
+	if got := cfg.Secrets["idp"].Value; got != "sk-REPLACE_ME_EXAMPLE_API_KEY" {
+		t.Errorf("decrypted secret named idp = %q, want example API key", got)
 	}
 }
