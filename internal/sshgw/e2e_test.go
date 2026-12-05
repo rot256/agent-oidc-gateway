@@ -1237,7 +1237,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 	// Wait for all server goroutines to finish flushing audit logs before inspecting them.
 	_ = sshSrv.Close()
 
-	// Verify audit logs recorded session, grant, box, account, commands/"sftp", exit_status,
+	// Verify audit logs recorded session, grant, box, account, exec program/sftp operation, exit_status,
 	// and NEVER leaked any private key material.
 	logs := logBuf.String()
 	for _, want := range []string{
@@ -1245,8 +1245,8 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 		`"msg":"ssh_bastion_channel"`,
 		`"box":"box1"`,
 		`"account":"` + target.user + `"`,
-		`"command":"cat"`,
-		`"command":"sftp"`,
+		`"program":"cat"`,
+		`"operation":"sftp"`,
 		`"exit_status":42`,
 		`"exit_status":0`,
 	} {
@@ -1254,7 +1254,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 			t.Errorf("audit log missing %s", want)
 		}
 	}
-	for _, secret := range []string{"BEGIN OPENSSH PRIVATE KEY", gwHostPrivPEM, gwCAPrivPEM, target.privateKey} {
+	for _, secret := range []string{"BEGIN OPENSSH PRIVATE KEY", gwHostPrivPEM, gwCAPrivPEM, target.privateKey, "hello-out", "hello-err"} {
 		if strings.Contains(logs, secret) {
 			t.Errorf("audit log leaked private key material")
 		}
