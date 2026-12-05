@@ -165,6 +165,9 @@ func (h *Handler) getTransport() (*http.Transport, error) {
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		if rec := recover(); rec != nil {
+			if rec == http.ErrAbortHandler {
+				panic(rec)
+			}
 			h.logWarn("hcloud_proxy_panic", "method", r.Method)
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 		}
@@ -525,12 +528,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"route", matched.Route.Template,
 				"resource_id", matched.PrimaryID,
 			)
-			return
+			abortResponse()
 		}
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
 			if grantRevoked.Load() || h.isGrantEnded(authRes) {
-				return
+				abortResponse()
 			}
 			out, hit := stream.Process(buf[:n])
 			if hit && !bodyAlerted {
@@ -558,13 +561,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		if readErr != nil {
-			return
+			abortResponse()
 		}
 	}
 
 	if cleanEOF {
 		if grantRevoked.Load() || h.isGrantEnded(authRes) {
-			return
+			abortResponse()
 		}
 		tail, hit := stream.Flush()
 		if hit && !bodyAlerted {
@@ -624,6 +627,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.Header().Add(http.TrailerPrefix+k, cleaned)
 		}
 	}
+}
+
+// abortResponse aborts a response whose headers have already been sent.
+// The body is re-framed with chunked encoding, so simply returning would
+// end it with a clean terminating chunk and make a truncated stream look
+// complete; aborting makes net/http reset the stream or close the
+// connection instead, so the client sees an error.
+func abortResponse() {
+	panic(http.ErrAbortHandler)
 }
 
 func isZoneRoute(rt Route) bool {
