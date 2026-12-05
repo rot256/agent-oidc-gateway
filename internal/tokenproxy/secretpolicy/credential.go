@@ -45,10 +45,10 @@ type Injection struct {
 }
 
 // Resolve looks up the secret name and returns its injection for the
-// canonical destination, or false when no such secret is configured.
+// canonical destination, or false when the secret or destination is absent.
 func Resolve(secrets map[string]SecretConfig, name, destination string) (Injection, bool) {
 	sec, ok := secrets[name]
-	if !ok {
+	if !ok || !slices.Contains(sec.Destinations, destination) {
 		return Injection{}, false
 	}
 	return Injection{

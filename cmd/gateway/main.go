@@ -335,18 +335,12 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 	for _, p := range opts.ageKeyFiles {
 		providers = append(providers, config.FileIdentityProvider{Path: p})
 	}
-	hasSym, symErr := config.HasSymRecipient(opts.rawYAML)
-	if symErr != nil {
-		return nil, fmt.Errorf("inspect sops recipients: %w", symErr)
-	}
-	if hasSym {
-		providers = append(providers, config.PassphraseIdentityProvider{})
-	}
 	if len(opts.uiAgeRecipients) > 0 {
 		providers = append(providers, config.UIKeyIdentityProvider{AllowedRecipients: opts.uiAgeRecipients})
 	}
 
 	loadOpts := config.LoadOptions{
+		AutoSymRecipient: true,
 		Policy: config.LoadPolicy{
 			AllowedKeyTypes:    opts.allowedTypes,
 			AllowedRecipients:  opts.allowedRecipients,
