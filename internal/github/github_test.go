@@ -136,8 +136,8 @@ func TestValidateRepo_RejectsPathInjection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ValidateRepo valid repo failed: %v", err)
 	}
-	if owner != "acme" || repo != "widgets-1.0_test" {
-		t.Errorf("ValidateRepo = (%q, %q), want (acme, widgets-1.0_test)", owner, repo)
+	if owner != "Acme" || repo != "Widgets-1.0_test" {
+		t.Errorf("ValidateRepo = (%q, %q), want (Acme, Widgets-1.0_test)", owner, repo)
 	}
 }
 

@@ -309,7 +309,8 @@ The credential service holds a GitHub access token (for typed REST tools) and a 
 - The agent harness configures `GIT_CONFIG_*` to rewrite GitHub remotes to `git@gateway.internal:<owner>/<repo>.git` and sets `GIT_SSH_COMMAND` to use the session's SSH certificate (§3a).
 - The gateway's direct SSH server accepts only validated `git-upload-pack '<owner>/<repo>.git'` and `git-receive-pack '…'`, running git without a shell.
 - Public repositories without a grant are fetched anonymously into a separate anonymous store (never from an authenticated mirror). Private repositories require `github:read`; pushes require `github:write`.
-- Repositories resolve to GitHub's numeric repository ID at request time; grants, per-repo policies, mirrors, and PR ownership are keyed by ID, and renamed or mis-cased spellings are rejected.
+- GitHub grants bind the repository's numeric ID when issued, and the authorization check resolves the exact `owner/name` again on Git operations and typed tool calls. GitHub redirects, mis-cased names, and an ID different from the one granted are refused. A repository that reuses a name needs a fresh grant. Mirrors and mirror locks are keyed by ID, and PR ownership is scoped to the ID as well as the session. Configuration still selects repository policies by normalized name.
+- The identity check is a preflight: GitHub's SSH transport and the typed REST endpoints used here dispatch by name, so a change at GitHub between the check and dispatch is not atomic. Pushes recheck identity in pre-receive, and typed tool calls pin the checked ID across their authorization steps.
 
 ### 6.3 Push policy
 

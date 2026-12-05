@@ -144,7 +144,8 @@ type prKey struct {
 }
 
 type ownedPRInfo struct {
-	head string
+	head   string
+	repoID int64
 }
 
 // Service implements the gateway's typed GitHub REST tools (§6.4, §6.5).
@@ -279,7 +280,7 @@ func (s *Service) validateBaseURL(raw string) error {
 }
 
 // ValidateRepo strictly validates an owner/repo string against regex and path-injection rules.
-// It returns the canonical lowercase owner and repo names.
+// It preserves case for exact repository identity resolution.
 func ValidateRepo(raw string) (owner, repo string, err error) {
 	if raw == "" || strings.ContainsAny(raw, "@#?%\\") {
 		return "", "", fmt.Errorf("%w: invalid repository %q", ErrInvalidInput, raw)
@@ -292,7 +293,8 @@ func ValidateRepo(raw string) (owner, repo string, err error) {
 		target.Repo == "." || target.Repo == ".." {
 		return "", "", fmt.Errorf("%w: invalid repository", ErrInvalidInput)
 	}
-	return target.Owner, target.Repo, nil
+	owner, repo, _ = strings.Cut(raw, "/")
+	return owner, repo, nil
 }
 
 // ValidateBranch validates a git branch name against ref-format and injection rules.
@@ -335,10 +337,11 @@ func (s *Service) buildEndpointURL(baseURL string, segments []string, query url.
 	return b.String(), nil
 }
 
-func (s *Service) recordOwnedPR(sessionID, canonRepo string, number int, head string) {
+func (s *Service) recordOwnedPR(sessionID, canonRepo string, number int, head string, repoID int64) {
 	s.mu.Lock()
 	s.ownedPRs[prKey{sessionID: sessionID, repo: canonRepo, number: number}] = ownedPRInfo{
-		head: head,
+		head:   head,
+		repoID: repoID,
 	}
 	s.mu.Unlock()
 }
