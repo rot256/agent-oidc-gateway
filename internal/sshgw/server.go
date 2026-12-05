@@ -207,7 +207,16 @@ func (s *Server) Serve(ln net.Listener) error {
 			}
 			return err
 		}
+		// Check closed and register the handler under s.mu so a Close that
+		// already ran (or is waiting on s.wg) never misses this connection.
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			_ = conn.Close()
+			return nil
+		}
 		s.wg.Add(1)
+		s.mu.Unlock()
 		go func(c net.Conn) {
 			defer s.wg.Done()
 			s.handleConn(c)
