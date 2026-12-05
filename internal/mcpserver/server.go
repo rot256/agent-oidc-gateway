@@ -660,7 +660,7 @@ func renderRequestResult(res *credservice.RequestAccessResult) string {
 
 func writeIssuedToken(b *strings.Builder, token credservice.IssuedToken) {
 	if token.AWSTarget != "" {
-		fmt.Fprintf(b, "token (%s %s, %s; shown once): %s\n", aws.Permission, token.AWSTarget, token.Destination, token.Token)
+		aws.RenderIssuedToken(b, token.AWSTarget, token.Destination, token.Token)
 		return
 	}
 	fmt.Fprintf(b, "token (%s@%s; shown once): %s\n", token.Secret, token.Destination, token.Token)
@@ -682,13 +682,7 @@ func renderCapabilities(out CapabilitiesOutput) string {
 	githubpolicy.RenderRepoPolicies(&b, out.RepoPolicies)
 	sshpolicy.RenderBoxes(&b, out.Boxes, writeIndentedDescription)
 	secretpolicy.RenderCapabilities(&b, out.Secrets, writeIndentedDescription)
-	if len(out.AWSTemplates) > 0 {
-		b.WriteString("\nAWS role templates:\n")
-		for _, template := range out.AWSTemplates {
-			fmt.Fprintf(&b, "  - %s %s (docs: aws:%s)\n", aws.Permission, template.Name, template.Name)
-			writeIndentedDescription(&b, template.Description, "    ")
-		}
-	}
+	aws.RenderCapabilities(&b, out.AWSTemplates, writeIndentedDescription)
 	if out.Cloudflare != nil {
 		fmt.Fprintf(&b, "\n%s\n", out.Cloudflare.Render())
 	}
