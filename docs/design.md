@@ -103,7 +103,7 @@ The gateway accepts SSH directly so agents use plain `ssh` and `git` without a h
 - **Username routing:**
   - `git@gateway.internal:acme/infra.git` for git (`git-upload-pack` / `git-receive-pack` only, §6.2);
   - `<box>+<account>@gateway.internal` for bastion access to a configured box (`exec` and `sftp` only, §8);
-  - `sign@gateway.internal` for commit signing (§7), where `gpg.ssh.program` is a small wrapper running `ssh sign@gateway.internal < payload > payload.sig`.
+  - `sign@gateway.internal` for commit signing (§7), where `gpg.ssh.program` is a small wrapper running `ssh sign@gateway.internal sign < payload > payload.sig`.
 - **Agent configuration:** an SSH config file and `GIT_SSH_COMMAND` set by the harness with `IdentityFile`, `CertificateFile`, `UserKnownHostsFile` for the pinned host key, and `ProxyCommand` through the sandbox HTTP proxy where direct connections are blocked.
 
 ## 3b. MCP client authentication
@@ -391,10 +391,12 @@ Hetzner Console projects have no IAM: a project API token is either Read (all `G
 
 ## 7. Commit signing
 
-- Agents configure `gpg.format=ssh`, a `gpg.ssh.program` wrapper that invokes `ssh sign@gateway.internal < payload > payload.sig` (§3a), and `commit.gpgSign=true`.
-- Signing is an independent capability (`sign:commit`) backed by a dedicated Ed25519 signing key.
-- Before signing, the gateway verifies namespace `git`, valid commit payload (no tags), and exact configured author/committer identity.
-- Audit logs record the SHA-256 of the exact signed payload bytes and signature alongside the commit ID, session, and grant.
+- Agents configure `gpg.format=ssh`, a `gpg.ssh.program` wrapper that invokes `ssh sign@gateway.internal sign < payload > payload.sig` (§3a), and `commit.gpgSign=true`.
+- Signing requires a live `sign:commit` grant and a dedicated Ed25519 signing key. The credential service signs the exact unsigned commit bytes in the SSHSIG `git` namespace.
+- The payload is at most 1 MiB. It starts with one `tree` header, followed by zero or more `parent` headers, exactly one `author`, and exactly one `committer`, in that order. Object IDs are lowercase hex and must all be 40 characters (SHA-1) or all be 64 (SHA-256). The service checks syntax, not the existence or contents of the referenced objects.
+- Both identities must exactly match `github.identity.name` and `github.identity.email`. Each identity line ends with an unsigned decimal Unix timestamp and a signed four-digit UTC offset. One literal `encoding UTF-8` header is optional after `committer`. All other headers and header continuations are rejected, including `mergetag`, `gpgsig`, and `gpgsig-sha256`. Tag objects are not accepted.
+- A blank line separates the headers from an empty or LF-terminated message. The entire payload must be valid UTF-8 without CR or NUL bytes.
+- Audit logs record the SHA-256 digest and size of the exact signed payload, tree ID, parent count and first 16 parent IDs, session, and grant. They do not record the payload or signature.
 
 ## 8. SSH to boxes
 

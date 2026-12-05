@@ -33,6 +33,9 @@ const (
 	concSecret     = "test-api"
 	concSecretDest = "https://api.example.com"
 	concApprover   = "approver-1"
+	concCommit     = "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n" +
+		"author Example Owner <owner@example.com> 1700000000 +0000\n" +
+		"committer Example Owner <owner@example.com> 1700000000 +0000\n\nmessage\n"
 )
 
 // concN sizes a workload: full iterations by default, reduced under -short.
@@ -100,6 +103,8 @@ func concConfig(t *testing.T) *config.Config {
 	cfg := testConfig()
 	cfg.SSH.CAKey = concEd25519PEM(t)
 	cfg.Signing.Key = concEd25519PEM(t)
+	cfg.GitHub.Identity.Name = "Example Owner"
+	cfg.GitHub.Identity.Email = "owner@example.com"
 	cfg.Secrets[concSecret] = secretpolicy.SecretConfig{
 		Value:        "test-secret-value",
 		Destinations: []string{concSecretDest},
@@ -254,7 +259,7 @@ func concGrantChecks(mgr *Manager, s concSession, readPair grants.Pair) []concCh
 			return res.Done, nil
 		}},
 		{"SignCommit", func() (<-chan struct{}, error) {
-			_, err := mgr.SignCommit(ctx, s.id, []byte("tree 0000\n\nmsg\n"))
+			_, err := mgr.SignCommit(ctx, s.id, []byte(concCommit))
 			return nil, err
 		}},
 	}
