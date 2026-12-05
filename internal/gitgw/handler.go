@@ -459,27 +459,31 @@ func (h *Handler) watchAuthorization(
 	}
 }
 
+func (h *Handler) verifyRepoIdentity(ctx context.Context, req sshgw.GitExecRequest, parsed ParsedCommand, auth *credservice.AuthorizationResult) bool {
+	perm := "github:read"
+	if parsed.Direction == DirectionPush {
+		perm = "github:write"
+	}
+	pair := grants.Pair{Permission: perm, Target: grants.Target{
+		Kind: grants.TargetRepo, Owner: parsed.Owner, Repo: parsed.Repo,
+	}}
+	current, err := h.auth.AuthorizeSession(ctx, req.SessionID, pair)
+	if err == nil && current.RepoID == auth.RepoID {
+		return true
+	}
+	h.log.Warn("git_op", "session", req.SessionID, "grant", auth.GrantID,
+		"repo", parsed.RepoSlug(), "direction", parsed.Direction, "result", "denied", "reason", "repo_identity_unverified")
+	writeChannelStderr(req.Channel, "gateway: GitHub repository identity does not match the grant\n")
+	replySSHRequest(req.Request, false)
+	return false
+}
+
 func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, parsed ParsedCommand, auth *credservice.AuthorizationResult) {
 	repoSlug := parsed.RepoSlug()
 	lock := h.repoLock(auth.RepoID)
 
-	pair := grants.Pair{Permission: "github:read", Target: grants.Target{
-		Kind: grants.TargetRepo, Owner: parsed.Owner, Repo: parsed.Repo,
-	}}
-	verify := func() bool {
-		current, err := h.auth.AuthorizeSession(ctx, req.SessionID, pair)
-		if err == nil && current.RepoID == auth.RepoID {
-			return true
-		}
-		h.log.Warn("git_op", "session", req.SessionID, "grant", auth.GrantID,
-			"repo", repoSlug, "direction", DirectionFetch, "result", "denied", "reason", "repo_identity_unverified")
-		writeChannelStderr(req.Channel, "gateway: GitHub repository identity does not match the grant\n")
-		replySSHRequest(req.Request, false)
-		return false
-	}
-
 	lock.Lock()
-	if !verify() {
+	if !h.verifyRepoIdentity(ctx, req, parsed, auth) {
 		lock.Unlock()
 		return
 	}
@@ -498,7 +502,7 @@ func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, par
 		return
 	}
 
-	if !verify() {
+	if !h.verifyRepoIdentity(ctx, req, parsed, auth) {
 		lock.Unlock()
 		return
 	}
@@ -539,6 +543,10 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	lock := h.repoLock(auth.RepoID)
 
 	lock.Lock()
+	if !h.verifyRepoIdentity(ctx, req, parsed, auth) {
+		lock.Unlock()
+		return
+	}
 	mp, head, err := h.ensureAndRefreshMirrorLocked(ctx, auth.RepoID, parsed.Owner, parsed.Repo)
 	lock.Unlock()
 	if err != nil {
@@ -593,6 +601,15 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		return
 	}
 
+	// Check under the lock before accepting the exec request. Do not
+	// hold it through receive-pack: the pre-receive hook takes it again.
+	lock.Lock()
+	if !h.verifyRepoIdentity(ctx, req, parsed, auth) {
+		lock.Unlock()
+		cleanupHook()
+		return
+	}
+	lock.Unlock()
 	replySSHRequest(req.Request, true)
 
 	args := append(h.baseGitArgs(true), "receive-pack", mp)

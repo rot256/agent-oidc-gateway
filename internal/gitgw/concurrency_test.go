@@ -65,8 +65,9 @@ type concSession struct {
 }
 
 type concAuth struct {
-	mu       sync.Mutex
-	sessions map[string]*concSession
+	mu          sync.Mutex
+	sessions    map[string]*concSession
+	replacement atomic.Bool
 }
 
 func newConcAuth(ids ...string) *concAuth {
@@ -97,6 +98,9 @@ func (a *concAuth) AuthorizeSession(_ context.Context, id string, pair grants.Pa
 	// The grant covers test-owner/test-repo and test-owner/test-repo-*.
 	if pair.Target.Owner != concOwner || (pair.Target.Repo != concRepo && !strings.HasPrefix(pair.Target.Repo, concRepo+"-")) {
 		return nil, errors.New("access denied")
+	}
+	if a.replacement.Load() {
+		return nil, credservice.ErrRepositoryIdentity
 	}
 	return &credservice.AuthorizationResult{
 		SessionID: id,

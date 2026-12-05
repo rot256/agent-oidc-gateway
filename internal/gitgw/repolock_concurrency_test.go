@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -369,4 +370,54 @@ func TestTimingWatchRevokeDuringStaleBackoff(t *testing.T) {
 			t.Errorf("re-authorizations at %v, want at most one after the revocation", calls)
 		}
 	})
+}
+
+func TestPushDoesNotAdvertiseReplacementRefs(t *testing.T) {
+	for _, duringRefresh := range []bool{false, true} {
+		name := "while queued"
+		if duringRefresh {
+			name = "during refresh"
+		}
+		t.Run(name, func(t *testing.T) {
+			const session = "alice"
+			e := newConcEnv(t, session)
+			const privateRef = "refs/heads/replacement-only"
+			concGitMust(t, e.upRepo, "update-ref", privateRef, e.mainOID)
+			oid := e.commit(e.mainOID, "queued push")
+			var release func()
+			var gate *execGate
+			lock := e.h.repoLock(githubrepo.ID(concOwner + "/" + concRepo))
+			if duringRefresh {
+				gate = e.up.setGate("git-upload-pack")
+				release = gate.open
+				defer release()
+			} else {
+				lock.Lock()
+				release = sync.OnceFunc(lock.Unlock)
+				defer release()
+			}
+
+			done := make(chan struct{})
+			var res pushResult
+			go func() {
+				defer close(done)
+				env := append(e.clientEnv(session), "GIT_TRACE_PACKET=1")
+				res.out, res.err = concGit(e.local, env, "push", e.url(), oid+":refs/heads/agent/"+session+"/work")
+			}()
+			if gate != nil {
+				waitOrFatal(t, gate.arrived, "push to start upstream refresh")
+			} else if !waitParkedOrDone(t, "handlePush", done) {
+				t.Fatalf("push finished before waiting for repo lock: %v\n%s", res.err, res.out)
+			}
+			e.auth.replacement.Store(true)
+			release()
+			waitOrFatal(t, done, "push to be refused")
+			if res.err == nil || strings.Contains(res.out, privateRef) {
+				t.Fatalf("replacement refs were not safely refused: %v\n%s", res.err, res.out)
+			}
+			if !duringRefresh && e.up.uploadPacks.Load() != 0 {
+				t.Fatal("queued push contacted the replacement repository")
+			}
+		})
+	}
 }
