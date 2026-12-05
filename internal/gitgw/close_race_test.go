@@ -42,14 +42,14 @@ func testCloseDuringOperation(t *testing.T, gate string) {
 		t.Fatalf("operation succeeded across Close:\n%s", res.out)
 	}
 
-	upBefore := e.up.uploadPacks.Load() + e.up.receivePacks.Load()
+	upBefore := e.up.execRequests.Load()
 	if out, err := e.push("alice", oid, ref); err == nil {
 		t.Errorf("push after Close succeeded:\n%s", out)
 	}
 	if out, err := e.lsRemote("alice"); err == nil {
 		t.Errorf("fetch after Close succeeded:\n%s", out)
 	}
-	if got := e.up.uploadPacks.Load() + e.up.receivePacks.Load(); got != upBefore {
+	if got := e.up.execRequests.Load(); got != upBefore {
 		t.Errorf("operations after Close reached upstream (%d new execs)", got-upBefore)
 	}
 	if log := e.upstreamPushLog(); len(log) != 0 {
