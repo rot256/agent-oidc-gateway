@@ -313,6 +313,8 @@ The credential service holds a GitHub access token (for typed REST tools) and a 
 - A non-default `github.api_base_url` requires an explicit `github.ssh_upstream_addr` (host:port) when git SSH is enabled. Both addresses must refer to the same GitHub installation.
 - The identity check is a preflight: GitHub's SSH transport and the typed REST endpoints used here dispatch by name, so a change at GitHub between the check and dispatch is not atomic. Fetches recheck identity under the repo lock before refreshing and again before serving. Pushes recheck before refreshing, before starting receive-pack, and after policy validation immediately before forwarding. Typed tool calls pin the checked ID across authorization steps.
 
+The gateway does not enforce a mirror disk budget. To bound mirror disk use, place the gateway's data directory (`-data-dir`) on a quota-enforced volume. Remove the obsolete `limits` section from existing configuration. Strict configuration parsing rejects it.
+
 ### 6.3 Push policy
 
 - Allowed refs: only `refs/heads/agent/<session>/…`, no tags, notes, or deletes; new branches must descend from a default branch verified during the current refresh; updates must fast-forward unless `force_own_prefix` permits rewrites within the same session prefix.
@@ -551,9 +553,6 @@ secrets:
     upgrade: true
     lifetime: 1h
     refresh: false
-
-limits:
-  mirror_disk: 50GiB
 ```
 
 ## 13. Accepted risks

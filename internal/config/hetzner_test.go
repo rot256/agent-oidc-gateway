@@ -114,8 +114,6 @@ github:
     -----END OPENSSH PRIVATE KEY-----
   host_keys: ["ssh-ed25519 AAAA"]
   identity: { name: Owner, email: owner@example.com }
-limits:
-  mirror_disk: 50GiB
 `
 	valid := baseYAML + `hetzner:
   projects:

@@ -457,8 +457,6 @@ secrets:
       - %s
     inject:
       header: "Authorization: Bearer {}"
-limits:
-  mirror_disk: 50GiB
 `, agentCertPath, agentKeyPath, statusCertPath, statusKeyPath, config.HashClientToken(testMCPClientToken), sshIndent, sshIndent, realSecret, upstreamOrigin, caIndent, realSecret, upstreamOrigin, caIndent, upstreamOrigin, localhostOrigin, loopbackHostOrigin))
 
 	store := sopsyaml.NewStore(&sopsconfig.YAMLStoreConfig{})

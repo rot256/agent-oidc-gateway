@@ -832,8 +832,6 @@ secrets:
     destinations: [https://bare.example.com]
     inject:
       header: "X-Api-Key: {}"
-limits:
-  mirror_disk: 10GiB
 `)
 
 	cfg, err := config.ParseStrict(yamlCfg)

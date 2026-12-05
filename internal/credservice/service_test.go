@@ -441,8 +441,6 @@ github:
 signing:
   key: |
     ` + sshKeyIndent + `
-limits:
-  mirror_disk: 50GiB
 `)
 
 	store := sopsyaml.NewStore(&sopsconfig.YAMLStoreConfig{})

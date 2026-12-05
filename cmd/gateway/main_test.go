@@ -245,8 +245,6 @@ github:
 signing:
   key: |
     %s
-limits:
-  mirror_disk: 50GiB
 `, agentCertPath, agentKeyPath, statusCertPath, statusKeyPath, issuerURL, config.HashClientToken(testMCPClientToken), sshIndent, sshIndent))
 
 	store := sopsyaml.NewStore(&sopsconfig.YAMLStoreConfig{})
@@ -600,8 +598,6 @@ github:
 signing:
   key: |
     %s
-limits:
-  mirror_disk: 50GiB
 `, agentCertPath, agentKeyIndent, statusCertPath, statusKeyPath, idpSrv.URL, config.HashClientToken(testMCPClientToken), sshIndent, sshIndent))
 
 	store := sopsyaml.NewStore(&sopsconfig.YAMLStoreConfig{})
