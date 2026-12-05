@@ -44,35 +44,54 @@ func TestPendingGitHubRequestPinsIdentity(t *testing.T) {
 	}
 }
 
-func TestGitHubApprovalRechecksUsernameAfterRepositoryLookup(t *testing.T) {
-	cfg := testConfig()
-	issuer, subject := cfg.IDP.Issuer, "stable-subject"
-	var rename func()
-	mgr, err := NewUnlocked(cfg, nil, WithGitHubRepoResolver(func(context.Context, string) (int64, error) {
-		if rename != nil {
-			rename()
-		}
-		return 100, nil
-	}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer mgr.Close()
-
-	ctx := WithActorIdentity(t.Context(), issuer, subject)
-	mgr.RecordUserIdentity(issuer, subject, "approver-1", nil)
-	req, err := mgr.RequestAccess(ctx, RequestAccessInput{Pairs: []PairInput{
-		{Permission: "github:read", Target: "Acme/Widgets"},
-	}})
-	if err != nil {
-		t.Fatal(err)
+func TestGitHubApprovalRechecksIdentityAfterRepositoryLookup(t *testing.T) {
+	tests := []struct {
+		name      string
+		principal string
+		username  string
+		groups    []string
+	}{
+		{name: "username changed", principal: "user:approver-1", username: "renamed", groups: []string{"repo-approvers"}},
+		{name: "group removed", principal: "idp:repo-approvers", username: "approver-1"},
 	}
 
-	// Simulate the next verified login during the approval's repository lookup.
-	rename = func() {
-		mgr.RecordUserIdentity(issuer, subject, "renamed", nil)
-	}
-	if _, err := mgr.ApproveRequest(ctx, req.RequestID, "approver-1", nil); !errors.Is(err, ErrNotAuthorized) {
-		t.Fatalf("approval after rename during repository lookup = %v, want ErrNotAuthorized", err)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := testConfig()
+			cfg.Access["all-github"].Principals = []string{test.principal}
+			issuer, subject := cfg.IDP.Issuer, "stable-subject"
+			var nextLogin func()
+			mgr := newTimingManager(t, cfg, WithGitHubRepoResolver(func(context.Context, string) (int64, error) {
+				if nextLogin != nil {
+					nextLogin()
+				}
+				return 100, nil
+			}))
+			defer mgr.Close()
+
+			ctx := WithActorIdentity(t.Context(), issuer, subject)
+			groups := []string{"repo-approvers"}
+			mgr.RecordUserIdentity(issuer, subject, "approver-1", groups)
+			req := timingRequest(t, mgr, "", "", nil)
+
+			// Complete a verified login while approval is checking the repository.
+			loginRecorded := false
+			nextLogin = func() {
+				mgr.RecordUserIdentity(issuer, subject, test.username, test.groups)
+				loginRecorded = true
+			}
+			if _, err := mgr.ApproveRequest(ctx, req.RequestID, "approver-1", groups); !errors.Is(err, ErrNotAuthorized) {
+				t.Fatalf("approval after login during repository lookup = %v, want ErrNotAuthorized", err)
+			}
+			if !loginRecorded {
+				t.Fatal("repository lookup did not record the new identity")
+			}
+			if state, ok := pendingState(t, mgr, req.RequestID); !ok || state != RequestPending {
+				t.Fatalf("denied approval left request state %q, want pending", state)
+			}
+			if got := sessionGrants(t, mgr, req.SessionID); len(got) != 0 {
+				t.Fatalf("denied approval installed %d grants", len(got))
+			}
+		})
 	}
 }

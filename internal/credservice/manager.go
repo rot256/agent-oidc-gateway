@@ -249,6 +249,14 @@ func (m *Manager) CanUnlock(username string, groups []string) bool {
 // RecordUserIdentity records the latest verified IdP username and groups
 // for (issuer, subject) from a login callback (§5.4, §5.6).
 func (m *Manager) RecordUserIdentity(issuer, subject, username string, groups []string) {
+	// Keep the core stable across this write, including during unlock.
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if c := m.core; c != nil {
+		// Serialize login updates with approval ACL checks and grant installation.
+		c.mu.Lock()
+		defer c.mu.Unlock()
+	}
 	m.userIdentities.record(issuer, subject, username, groups)
 }
 

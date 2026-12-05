@@ -1564,7 +1564,6 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		c.mu.Unlock()
 		resolved, err := c.approveRepoBindings(ctx, pr.repoBindings)
 		c.mu.Lock()
-		_, _, effectiveUsername, effectiveGroups = c.resolveActor(ctx, actorUsername, actorGroups)
 		now = c.now().UTC()
 		if c.closed {
 			return nil, ErrClosed
@@ -1578,6 +1577,9 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		if err != nil {
 			return nil, err
 		}
+		// Use the latest login after the lookup. RecordUserIdentity shares
+		// this lock, so the checked identity remains current through installation.
+		_, _, effectiveUsername, effectiveGroups = c.resolveActor(ctx, actorUsername, actorGroups)
 		if !c.canApproveAllPairs(effectiveUsername, effectiveGroups, pr.pairs) {
 			return nil, ErrNotAuthorized
 		}
@@ -1715,10 +1717,10 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 // authorized for every pair in the request (§5.2 step 4, §6a).
 func (c *memoryCore) DeclineRequest(ctx context.Context, requestID, actorUsername string, actorGroups []string) error {
 	reqHash := sha256.Sum256([]byte(requestID))
-	_, _, actorUsername, effectiveGroups := c.resolveActor(ctx, actorUsername, actorGroups)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now().UTC()
+	_, _, actorUsername, effectiveGroups := c.resolveActor(ctx, actorUsername, actorGroups)
 
 	pr, ok := c.pendingByHash[reqHash]
 	if !ok {
