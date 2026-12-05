@@ -32,6 +32,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
 // The tests in this file drive the real push/fetch path of Handler in
@@ -99,6 +100,7 @@ func (a *concAuth) AuthorizeSession(_ context.Context, id string, pair grants.Pa
 	}
 	return &credservice.AuthorizationResult{
 		SessionID: id,
+		RepoID:    githubrepo.ID(pair.Target.Owner + "/" + pair.Target.Repo),
 		GrantID:   "grant-" + id,
 		ExpiresAt: time.Now().Add(time.Hour),
 		Done:      s.grantDone,
@@ -769,7 +771,7 @@ func (e *concEnv) assertMirrorMatchesUpstream(sessionID string, refresh bool) {
 		}
 	}
 	up := refsOf(e.t, e.upRepo)
-	mirror := refsOf(e.t, e.h.mirrorPath(concOwner, concRepo))
+	mirror := refsOf(e.t, e.h.mirrorPath(githubrepo.ID(concOwner+"/"+concRepo)))
 	if fmt.Sprint(up) != fmt.Sprint(mirror) {
 		e.t.Fatalf("mirror refs diverge from upstream:\nupstream: %v\nmirror:   %v", up, mirror)
 	}

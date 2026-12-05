@@ -87,7 +87,7 @@ type Handler struct {
 	cancelBase context.CancelFunc
 
 	repoMuLock sync.Mutex
-	repoLocks  map[string]*sync.Mutex
+	repoLocks  map[int64]*sync.Mutex
 
 	closeOnce sync.Once
 	// opMu orders HandleExec's wg.Add against Close's wg.Wait: once
@@ -229,7 +229,7 @@ func New(cfg Config, auth Authorizer, log *auditlog.Logger) (*Handler, error) {
 		sockDir:         sockDir,
 		baseCtx:         baseCtx,
 		cancelBase:      cancel,
-		repoLocks:       make(map[string]*sync.Mutex),
+		repoLocks:       make(map[int64]*sync.Mutex),
 	}, nil
 }
 
@@ -352,15 +352,21 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 	}
 
 	authRes, err := h.auth.AuthorizeSession(opCtx, req.SessionID, pair)
-	if err != nil {
+	if err != nil || authRes.RepoID <= 0 {
+		reason := "access_denied"
+		message := "gateway: access denied: missing " + pair.String()
+		if err == nil || errors.Is(err, credservice.ErrRepositoryIdentity) {
+			reason = "repo_identity_unverified"
+			message = "gateway: GitHub repository identity does not match the grant"
+		}
 		h.log.Warn("git_op",
 			"session", req.SessionID,
 			"repo", parsed.RepoSlug(),
 			"direction", parsed.Direction,
 			"result", "denied",
-			"reason", "access_denied",
+			"reason", reason,
 		)
-		writeChannelStderr(req.Channel, "gateway: access denied: missing "+pair.String()+"\n")
+		writeChannelStderr(req.Channel, message+"\n")
 		replySSHRequest(req.Request, false)
 		return
 	}
@@ -380,9 +386,9 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 
 	switch parsed.Direction {
 	case DirectionFetch:
-		h.handleFetch(opCtx, req, parsed, authRes.GrantID)
+		h.handleFetch(opCtx, req, parsed, authRes)
 	case DirectionPush:
-		h.handlePush(opCtx, req, parsed, authRes.GrantID)
+		h.handlePush(opCtx, req, parsed, authRes)
 	}
 }
 
@@ -425,7 +431,7 @@ func (h *Handler) watchAuthorization(
 			checkCtx, cancelCheck := context.WithTimeout(ctx, h.dialTimeout)
 			next, err := h.auth.AuthorizeSession(checkCtx, sessionID, pair)
 			cancelCheck()
-			if err != nil {
+			if err != nil || next.RepoID != initial.RepoID {
 				cancelOp()
 				return
 			}
@@ -444,7 +450,7 @@ func (h *Handler) watchAuthorization(
 			checkCtx, cancelCheck := context.WithTimeout(ctx, h.dialTimeout)
 			next, err := h.auth.AuthorizeSession(checkCtx, sessionID, pair)
 			cancelCheck()
-			if err != nil {
+			if err != nil || next.RepoID != initial.RepoID {
 				cancelOp()
 				return
 			}
@@ -453,17 +459,17 @@ func (h *Handler) watchAuthorization(
 	}
 }
 
-func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, parsed ParsedCommand, grantID string) {
+func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, parsed ParsedCommand, auth *credservice.AuthorizationResult) {
 	repoSlug := parsed.RepoSlug()
-	lock := h.repoLock(repoSlug)
+	lock := h.repoLock(auth.RepoID)
 
 	lock.Lock()
-	mp, _, err := h.ensureAndRefreshMirrorLocked(ctx, parsed.Owner, parsed.Repo)
+	mp, _, err := h.ensureAndRefreshMirrorLocked(ctx, auth.RepoID, parsed.Owner, parsed.Repo)
 	lock.Unlock()
 	if err != nil {
 		h.log.Warn("git_op",
 			"session", req.SessionID,
-			"grant", grantID,
+			"grant", auth.GrantID,
 			"repo", repoSlug,
 			"direction", DirectionFetch,
 			"result", "upstream_error",
@@ -494,7 +500,7 @@ func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, par
 	}
 	h.log.Info("git_op",
 		"session", req.SessionID,
-		"grant", grantID,
+		"grant", auth.GrantID,
 		"repo", repoSlug,
 		"direction", DirectionFetch,
 		"result", result,
@@ -502,17 +508,17 @@ func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, par
 	)
 }
 
-func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, parsed ParsedCommand, grantID string) {
+func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, parsed ParsedCommand, auth *credservice.AuthorizationResult) {
 	repoSlug := parsed.RepoSlug()
-	lock := h.repoLock(repoSlug)
+	lock := h.repoLock(auth.RepoID)
 
 	lock.Lock()
-	mp, head, err := h.ensureAndRefreshMirrorLocked(ctx, parsed.Owner, parsed.Repo)
+	mp, head, err := h.ensureAndRefreshMirrorLocked(ctx, auth.RepoID, parsed.Owner, parsed.Repo)
 	lock.Unlock()
 	if err != nil {
 		h.log.Warn("git_op",
 			"session", req.SessionID,
-			"grant", grantID,
+			"grant", auth.GrantID,
 			"repo", repoSlug,
 			"direction", DirectionPush,
 			"result", "upstream_error",
@@ -539,7 +545,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		stateMu.Lock()
 		hookLocked = true
 		stateMu.Unlock()
-		updates, outcome, reason, resp := h.validateAndPushUpstreamLocked(hctx, req.SessionID, parsed.Owner, parsed.Repo, mp, head, hreq)
+		updates, outcome, reason, resp := h.validateAndPushUpstreamLocked(hctx, req.SessionID, parsed.Owner, parsed.Repo, mp, head, auth.RepoID, hreq)
 		stateMu.Lock()
 		hookCalled = true
 		hookUpdates = updates
@@ -551,7 +557,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	if err != nil {
 		h.log.Warn("git_op",
 			"session", req.SessionID,
-			"grant", grantID,
+			"grant", auth.GrantID,
 			"repo", repoSlug,
 			"direction", DirectionPush,
 			"result", "error",
@@ -601,7 +607,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 
 	fields := []any{
 		"session", req.SessionID,
-		"grant", grantID,
+		"grant", auth.GrantID,
 		"repo", repoSlug,
 		"direction", DirectionPush,
 		"refs", formatRefUpdates(updates),

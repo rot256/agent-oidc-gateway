@@ -20,8 +20,10 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,6 +40,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/statuspage"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
 type syncBuffer struct {
@@ -537,7 +540,14 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		LoadedAt: time.Now().UTC(),
 	}
 
-	svc, err := credservice.NewUnlocked(cfg, log)
+	var widgetsID atomic.Int64
+	widgetsID.Store(githubrepo.ID("acme/widgets"))
+	svc, err := credservice.NewUnlocked(cfg, log, credservice.WithGitHubRepoResolver(func(ctx context.Context, slug string) (int64, error) {
+		if slug == "acme/widgets" {
+			return widgetsID.Load(), nil
+		}
+		return githubrepo.Resolve(ctx, slug)
+	}))
 	if err != nil {
 		t.Fatalf("NewUnlocked: %v", err)
 	}
@@ -711,7 +721,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		}
 
 		// Verify bare mirror fixed config on disk.
-		mirrorCfgBytes, err := os.ReadFile(filepath.Join(dataDir, "mirrors", "acme", "widgets.git", "config"))
+		mirrorCfgBytes, err := os.ReadFile(filepath.Join(dataDir, "mirrors", "by-id", strconv.FormatInt(githubrepo.ID("acme/widgets"), 10)+".git", "config"))
 		if err != nil {
 			t.Fatalf("read mirror config: %v", err)
 		}
@@ -814,6 +824,27 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		gotUpstream = strings.TrimSpace(runGitMust(t, widgetsBare, nil, "rev-parse", "refs/heads/"+agentBranch))
 		if gotUpstream != commit2OID {
 			t.Fatalf("upstream %s after ff = %s, want %s", agentBranch, gotUpstream, commit2OID)
+		}
+	})
+
+	t.Run("replacement_repository_denied_under_existing_grant", func(t *testing.T) {
+		before := snapshotRefs(t, widgetsBare)
+		original := widgetsID.Load()
+		widgetsID.Store(original + 1)
+		defer widgetsID.Store(original)
+
+		out, err := runGit("", gitSSHEnv, "ls-remote", "git@gateway.internal:acme/widgets.git")
+		if err == nil || !strings.Contains(out, "repository identity does not match the grant") {
+			t.Fatalf("fetch with replaced repo: %v\n%s", err, out)
+		}
+		runGitMust(t, cloneDir, nil, "commit", "--allow-empty", "-m", "unapproved replacement")
+		out, err = runGit(cloneDir, gitSSHEnv, "push", "origin", agentBranch)
+		if err == nil || !strings.Contains(out, "repository identity does not match the grant") {
+			t.Fatalf("push with replaced repo: %v\n%s", err, out)
+		}
+		runGitMust(t, cloneDir, nil, "reset", "--hard", commit2OID)
+		if after := snapshotRefs(t, widgetsBare); after != before {
+			t.Fatal("upstream changed despite replacement repository rejection")
 		}
 	})
 

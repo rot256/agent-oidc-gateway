@@ -29,16 +29,16 @@ const (
 type ParsedCommand struct {
 	Direction string // DirectionFetch or DirectionPush
 	GitCmd    string // "git-upload-pack" or "git-receive-pack"
-	Owner     string // canonical lowercase owner
-	Repo      string // canonical lowercase repo (without .git)
+	Owner     string // case-preserving owner
+	Repo      string // case-preserving repo (without .git)
 }
 
 // RepoSlug returns the canonical lowercase `owner/repo` string.
 func (c ParsedCommand) RepoSlug() string {
-	return c.Owner + "/" + c.Repo
+	return strings.ToLower(c.Owner + "/" + c.Repo)
 }
 
-// UpstreamExecCommand returns the canonical upstream SSH exec command, e.g.
+// UpstreamExecCommand returns the case-preserving upstream SSH exec command, e.g.
 // `git-upload-pack 'owner/repo.git'`.
 func (c ParsedCommand) UpstreamExecCommand() string {
 	return c.GitCmd + " '" + c.Owner + "/" + c.Repo + ".git'"
@@ -106,8 +106,8 @@ func ParseExecCommand(raw string) (ParsedCommand, error) {
 	return ParsedCommand{
 		Direction: dir,
 		GitCmd:    gitCmd,
-		Owner:     target.Owner,
-		Repo:      target.Repo,
+		Owner:     owner,
+		Repo:      repo,
 	}, nil
 }
 

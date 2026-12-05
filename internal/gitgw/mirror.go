@@ -9,19 +9,21 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
-func (h *Handler) repoLock(repoSlug string) *sync.Mutex {
+func (h *Handler) repoLock(repoID int64) *sync.Mutex {
 	h.repoMuLock.Lock()
 	defer h.repoMuLock.Unlock()
-	m, ok := h.repoLocks[repoSlug]
+	m, ok := h.repoLocks[repoID]
 	if !ok {
 		m = &sync.Mutex{}
-		h.repoLocks[repoSlug] = m
+		h.repoLocks[repoID] = m
 	}
 	return m
 }
@@ -123,16 +125,16 @@ func (h *Handler) writeFixedMirrorConfig(mirrorPath string) error {
 	return nil
 }
 
-func (h *Handler) mirrorPath(owner, repo string) string {
-	return filepath.Join(h.mirrorsDir, owner, repo+".git")
+func (h *Handler) mirrorPath(repoID int64) string {
+	return filepath.Join(h.mirrorsDir, "by-id", strconv.FormatInt(repoID, 10)+".git")
 }
 
 type defaultHead struct{ ref, oid string }
 
 // ensureAndRefreshMirrorLocked initializes (if needed) and refreshes the bare
-// mirror for owner/repo from upstream. Caller must hold repoLock(owner/repo).Lock().
-func (h *Handler) ensureAndRefreshMirrorLocked(ctx context.Context, owner, repo string) (string, defaultHead, error) {
-	mp := h.mirrorPath(owner, repo)
+// mirror for owner/repo from upstream. Caller must hold repoLock(repoID).Lock().
+func (h *Handler) ensureAndRefreshMirrorLocked(ctx context.Context, repoID int64, owner, repo string) (string, defaultHead, error) {
+	mp := h.mirrorPath(repoID)
 	if _, err := os.Stat(filepath.Join(mp, "HEAD")); err == nil {
 		if err := h.writeFixedMirrorConfig(mp); err != nil {
 			return "", defaultHead{}, err
@@ -144,11 +146,11 @@ func (h *Handler) ensureAndRefreshMirrorLocked(ctx context.Context, owner, repo 
 		return mp, head, nil
 	}
 
-	ownerDir := filepath.Dir(mp)
-	if err := os.MkdirAll(ownerDir, 0o700); err != nil {
-		return "", defaultHead{}, fmt.Errorf("create mirror owner dir: %w", err)
+	mirrorRoot := filepath.Dir(mp)
+	if err := os.MkdirAll(mirrorRoot, 0o700); err != nil {
+		return "", defaultHead{}, fmt.Errorf("create mirror root: %w", err)
 	}
-	tmpDir, err := os.MkdirTemp(ownerDir, ".init-*")
+	tmpDir, err := os.MkdirTemp(mirrorRoot, ".init-*")
 	if err != nil {
 		return "", defaultHead{}, fmt.Errorf("create temp mirror dir: %w", err)
 	}
@@ -284,14 +286,15 @@ func (h *Handler) runGitStdout(ctx context.Context, args []string, extraEnv []st
 // validateAndPushUpstreamLocked enforces push policy inside the gateway
 // process and pushes the exact validated ref updates to upstream before
 // allowing git-receive-pack to update the mirror's refs (§6.3, §6.4).
-// Caller must hold repoLock(owner/repo).Lock() until receive-pack exits.
+// Caller must hold repoLock(repoID).Lock() until receive-pack exits.
 func (h *Handler) validateAndPushUpstreamLocked(
 	ctx context.Context,
 	sessionID, owner, repo, mirrorPath string,
 	head defaultHead,
+	repoID int64,
 	req hookRequest,
 ) (updates []RefUpdate, outcome string, reason string, resp hookResponse) {
-	repoSlug := owner + "/" + repo
+	repoSlug := strings.ToLower(owner + "/" + repo)
 
 	// Re-check session liveness and github:write grant right before pushing upstream.
 	if _, live := h.auth.SessionLive(sessionID); !live {
@@ -308,14 +311,20 @@ func (h *Handler) validateAndPushUpstreamLocked(
 			Repo:  repo,
 		},
 	}
-	if _, err := h.auth.AuthorizeSession(ctx, sessionID, writePair); err != nil {
+	auth, err := h.auth.AuthorizeSession(ctx, sessionID, writePair)
+	if errors.Is(err, credservice.ErrRepositoryIdentity) || (err == nil && auth.RepoID != repoID) {
+		return nil, "denied", "repo_identity_unverified", hookResponse{
+			Message: "gateway: GitHub repository identity does not match the grant",
+		}
+	}
+	if err != nil {
 		return nil, "denied", "access_denied", hookResponse{
 			Allow:   false,
 			Message: "gateway: access denied: missing " + writePair.String(),
 		}
 	}
 
-	updates, err := ParsePreReceiveInput(strings.NewReader(req.Stdin))
+	updates, err = ParsePreReceiveInput(strings.NewReader(req.Stdin))
 	if err != nil {
 		return nil, "rejected", "malformed_ref_updates", hookResponse{
 			Allow:   false,

@@ -18,6 +18,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
 // Tests for operations waiting on, or holding, the per-repo lock.
@@ -317,7 +318,7 @@ func TestConcurrencyReposLockedIndependently(t *testing.T) {
 		t.Errorf("first repo upstream %s = %q, want %s", ref, got, oid1)
 	}
 	e.assertMirrorMatchesUpstream("alice", false)
-	up2, mirror2 := refsOf(t, upRepo2), refsOf(t, e.h.mirrorPath(concOwner, repo2))
+	up2, mirror2 := refsOf(t, upRepo2), refsOf(t, e.h.mirrorPath(githubrepo.ID(concOwner+"/"+repo2)))
 	if up2[ref] != oid2 || fmt.Sprint(up2) != fmt.Sprint(mirror2) {
 		t.Errorf("second repo: upstream %v, mirror %v, want both with %s at %s", up2, mirror2, ref, oid2)
 	}

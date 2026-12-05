@@ -34,9 +34,9 @@ func TestParseExecCommand(t *testing.T) {
 			raw:      "git-receive-pack 'Acme/Widgets.git'",
 			dir:      DirectionPush,
 			gitCmd:   "git-receive-pack",
-			owner:    "acme",
-			repo:     "widgets",
-			upstream: "git-receive-pack 'acme/widgets.git'",
+			owner:    "Acme",
+			repo:     "Widgets",
+			upstream: "git-receive-pack 'Acme/Widgets.git'",
 		},
 		{
 			raw:      "git-upload-pack '/acme/widgets.git'",
