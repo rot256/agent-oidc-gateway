@@ -23,3 +23,22 @@ func RenderCapabilities(b *strings.Builder, templates []TemplateDescription, wri
 		}
 	}
 }
+
+// Audit event names logged by Handler.
+const (
+	AuditCredentialsIssued      = "aws_credentials_issued"
+	AuditCredentialsUnavailable = "aws_credentials_unavailable"
+)
+
+// UILogEvents are the AWS audit event names allowlisted on the status
+// page's /log.
+var UILogEvents = []string{
+	AuditCredentialsIssued,
+	AuditCredentialsUnavailable,
+}
+
+// ApproveRow returns the approve-page target (the template) and detail (the
+// resource ARN, empty if unscoped) of an AWS target.
+func ApproveRow(t Target) (target, detail string) {
+	return t.Template, t.Resource
+}

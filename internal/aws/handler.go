@@ -180,7 +180,7 @@ func (h *Handler) issue(ctx context.Context, grant Authorization) (response, boo
 		target.Template, "role_arn", template.RoleARN, "source_identity", source, "role_session_name", name}
 	fail := func(stage string) (response, bool) {
 		// SDK errors can include upstream response bodies. Log only the stage.
-		h.log.Warn("aws_credentials_unavailable", append(audit, "stage", stage)...)
+		h.log.Warn(AuditCredentialsUnavailable, append(audit, "stage", stage)...)
 		return response{}, false
 	}
 
@@ -230,7 +230,7 @@ func (h *Handler) issue(ctx context.Context, grant Authorization) (response, boo
 		Token:           sdk.ToString(child.Credentials.SessionToken),
 		Expiration:      minTime(*child.Credentials.Expiration, bound).UTC(),
 	}
-	h.log.Info("aws_credentials_issued", append(audit, "expires_at", result.Expiration.Format(time.RFC3339),
+	h.log.Info(AuditCredentialsIssued, append(audit, "expires_at", result.Expiration.Format(time.RFC3339),
 		"assume_role_session_utilization", sdk.ToInt32(parent.SessionTokenUtilization),
 		"scoped_session_utilization", sdk.ToInt32(child.SessionTokenUtilization))...)
 	return result, true

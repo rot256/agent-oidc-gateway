@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/gitgw/gitpolicy"
@@ -1401,8 +1402,6 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 // dropped so `/log` never acts as a pending-request discovery channel (§5.2,
 // §10b).
 var uiAllowedLogEvents = map[string]struct{}{
-	"aws_credentials_issued":      {},
-	"aws_credentials_unavailable": {},
 	"access_released":             {},
 	"agent_cert_reload_failed":    {},
 	"agent_cert_reloaded":         {},
@@ -1448,7 +1447,8 @@ func uiLogEventAllowed(name string) bool {
 	return slices.Contains(githubpolicy.UILogEvents, name) ||
 		slices.Contains(sshpolicy.UILogEvents, name) ||
 		slices.Contains(gitpolicy.UILogEvents, name) ||
-		slices.Contains(secretpolicy.UILogEvents, name)
+		slices.Contains(secretpolicy.UILogEvents, name) ||
+		slices.Contains(aws.UILogEvents, name)
 }
 
 func filterLogForUI(entries []auditlog.Entry) []auditlog.Entry {
@@ -1524,8 +1524,7 @@ func pairToApproveRow(p grants.Pair, lifetime string) approveRow {
 	case grants.TargetBox:
 		row.Target, row.Detail = sshpolicy.ApproveRow(p.Target)
 	case grants.TargetAWS:
-		row.Target = p.Target.AWS.Template
-		row.Detail = p.Target.AWS.Resource
+		row.Target, row.Detail = aws.ApproveRow(p.Target.AWS)
 	case grants.TargetDestination:
 		row.Target, row.Detail = secretpolicy.ApproveRow(p.Target)
 	case grants.TargetCloudflare:
