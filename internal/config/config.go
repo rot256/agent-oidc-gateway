@@ -16,6 +16,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
+	"github.com/rot256/agent-oidc-gateway/internal/gitgw/gitpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
@@ -41,7 +42,7 @@ type Config struct {
 	Secrets          map[string]secretpolicy.SecretConfig `yaml:"secrets"`
 	Cloudflare       *cloudflare.Config                   `yaml:"cloudflare,omitempty"`
 	Hetzner          HetznerConfig                        `yaml:"hetzner,omitempty"`
-	Limits           LimitsConfig                         `yaml:"limits"`
+	Limits           gitpolicy.LimitsConfig               `yaml:"limits"`
 	LoadedAt         time.Time                            `yaml:"-"`
 	compiledGroups   map[string][]CredentialRule          `yaml:"-"`
 }
@@ -137,17 +138,9 @@ type HetznerProjectConfig struct {
 	AgentLabelKeys []string `yaml:"agent_label_keys,omitempty"`
 }
 
-// LimitsConfig defines operational resource limits.
-type LimitsConfig struct {
-	MirrorDisk ByteSize `yaml:"mirror_disk"`
-}
-
-// Duration and ByteSize are the YAML value types shared with the backend
-// configuration packages.
-type (
-	Duration = cfgval.Duration
-	ByteSize = cfgval.ByteSize
-)
+// Duration is the YAML duration type shared with the backend configuration
+// packages.
+type Duration = cfgval.Duration
 
 // ParseStrict parses decrypted YAML bytes into Config, rejecting duplicate keys,
 // unknown fields, multi-document streams, and missing or invalid required fields.
@@ -334,8 +327,8 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	if c.Limits.MirrorDisk == 0 {
-		return errors.New("config: limits.mirror_disk is required")
+	if err := gitpolicy.ValidateLimits(c.Limits); err != nil {
+		return err
 	}
 
 	return nil
