@@ -7,6 +7,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/config"
 )
 
 func TestTimingRequestDeadlineReadUnderLock(t *testing.T) {
@@ -39,28 +41,76 @@ func TestTimingRequestDeadlineReadUnderLock(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				before := time.Now()
-				var core atomic.Pointer[memoryCore]
-				clock := func() time.Time {
-					c := core.Load()
-					if c == nil {
-						return before
-					}
-					// Model the deadline passing while the caller waits for the
-					// core lock. No timer runs to perform the expiry for it.
-					if c.mu.TryLock() {
-						c.mu.Unlock()
-						return before
-					}
-					return before.Add(requestExpiryDuration)
-				}
-				mgr := newTimingManager(t, testConfig(), WithClock(clock))
+				mgr, atDeadlineUnderLock := newDeadlineManager(t, testConfig())
 				defer mgr.Close()
 				req := timingRequest(t, mgr, "", "", nil)
-				core.Store(timingCore(t, mgr))
+				atDeadlineUnderLock(req.ExpiresAt)
 
 				test.check(t, mgr, req)
 			})
 		})
 	}
+}
+
+func TestTimingRefreshDeadlineReadUnderLock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := testConfig()
+		cfg.Lifetimes.SessionIdle = cfg.Lifetimes.Access + cfg.Lifetimes.RefreshWindow + config.Duration(time.Hour)
+		mgr, atDeadlineUnderLock := newDeadlineManager(t, cfg)
+		defer mgr.Close()
+		refresh := true
+		req := timingRequest(t, mgr, "", "", &refresh)
+		approved := approveRequest(t, mgr, req.RequestID)
+		atDeadlineUnderLock(approved.ExpiresAt.Add(cfg.Lifetimes.RefreshWindow.Std()))
+
+		res, err := mgr.RefreshAccess(context.Background(), "", req.SessionKey)
+		if !errors.Is(err, ErrGrantNotRefreshable) {
+			t.Fatalf("RefreshAccess at end of refresh window = %+v, %v, want ErrGrantNotRefreshable", res, err)
+		}
+	})
+}
+
+func TestTimingRequestRejectsIdleSessionAtLock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := testConfig()
+		mgr, atDeadlineUnderLock := newDeadlineManager(t, cfg)
+		defer mgr.Close()
+		// Avoid repository preflight so the request reaches the final session lookup.
+		input := RequestAccessInput{Pairs: []PairInput{{Permission: "token:use", Target: "openai@https://api.openai.com"}}}
+		ctx := context.Background()
+		req, err := mgr.RequestAccess(ctx, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		atDeadlineUnderLock(time.Now().Add(cfg.Lifetimes.SessionIdle.Std()))
+
+		input.SessionKey = req.SessionKey
+		res, err := mgr.RequestAccess(ctx, input)
+		if !errors.Is(err, ErrInvalidSession) {
+			t.Fatalf("RequestAccess at idle deadline = %+v, %v, want ErrInvalidSession", res, err)
+		}
+	})
+}
+
+func newDeadlineManager(t *testing.T, cfg *config.Config) (*Manager, func(time.Time)) {
+	t.Helper()
+	start := time.Now()
+	var deadline atomic.Pointer[time.Time]
+	var c *memoryCore
+	clock := func() time.Time {
+		at := deadline.Load()
+		if at == nil {
+			return start
+		}
+		// Model the deadline passing while the caller waits for the core lock.
+		// No timer runs to perform the expiry for it.
+		if c.mu.TryLock() {
+			c.mu.Unlock()
+			return at.Add(-tick)
+		}
+		return *at
+	}
+	mgr := newTimingManager(t, cfg, WithClock(clock))
+	c = timingCore(t, mgr)
+	return mgr, func(at time.Time) { deadline.Store(&at) }
 }

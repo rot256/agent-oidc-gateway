@@ -1017,8 +1017,8 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 	}
 
 	if sessionKey != "" {
-		now := c.now().UTC()
 		c.mu.Lock()
+		now := c.now().UTC()
 		s, err := c.lookupSessionLocked(sessionKey, client, now)
 		if err != nil {
 			c.mu.Unlock()
@@ -1105,9 +1105,9 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		specs = append(specs, pairWithSpec{pair: p, spec: spec})
 	}
 
-	now := c.now().UTC()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	now := c.now().UTC()
 	if c.closed {
 		return nil, ErrClosed
 	}
@@ -1906,9 +1906,9 @@ func (c *memoryCore) issueApprovedTokensLocked(s *sessionState, pr *pendingReque
 // their refresh window, re-checking each grant's approver against the current
 // access policy (§5.3, §5.6).
 func (c *memoryCore) RefreshAccess(_ context.Context, client, sessionKey string) (*RefreshAccessResult, error) {
-	now := c.now().UTC()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	now := c.now().UTC()
 
 	s, err := c.lookupSessionLocked(sessionKey, client, now)
 	if err != nil {
@@ -1953,8 +1953,8 @@ func (c *memoryCore) RefreshAccess(_ context.Context, client, sessionKey string)
 }
 
 func (c *memoryCore) ReleaseAccess(_ context.Context, client, sessionKey string) error {
-	now := c.now().UTC()
 	c.mu.Lock()
+	now := c.now().UTC()
 	s, err := c.lookupSessionLocked(sessionKey, client, now)
 	if err != nil {
 		c.mu.Unlock()
@@ -2041,9 +2041,9 @@ func (c *memoryCore) SessionLive(sessionID string) (<-chan struct{}, bool) {
 	if sessionID == "" {
 		return nil, false
 	}
-	now := c.now().UTC()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	now := c.now().UTC()
 	s, ok := c.sessionsByID[sessionID]
 	if !ok || !c.pruneSessionLocked(s, now) {
 		return nil, false
@@ -2057,8 +2057,8 @@ func (c *memoryCore) IssueSSHCertificate(_ context.Context, client, sessionKey, 
 		return nil, err
 	}
 
-	now := c.now().UTC()
 	c.mu.Lock()
+	now := c.now().UTC()
 	s, err := c.lookupSessionLocked(sessionKey, client, now)
 	if err != nil {
 		c.mu.Unlock()
@@ -2108,10 +2108,9 @@ func (c *memoryCore) authorizeToken(rawToken, requestedDest string) (*TokenAuthR
 		return nil, nil, ErrInvalidToken
 	}
 	hash := sha256.Sum256([]byte(rawToken))
-	now := c.now().UTC()
-
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	now := c.now().UTC()
 
 	rec, ok := c.tokensByHash[hash]
 	if !ok || rec.awsLease != nil || rec.hetznerProject != "" {
@@ -2190,10 +2189,9 @@ func (c *memoryCore) AuthorizeHetznerToken(_ context.Context, rawToken, project 
 		return nil, ErrInvalidToken
 	}
 	hash := sha256.Sum256([]byte(rawToken))
-	now := c.now().UTC()
-
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	now := c.now().UTC()
 
 	rec, ok := c.tokensByHash[hash]
 	if !ok || rec.hetznerProject == "" {
@@ -2325,8 +2323,8 @@ func (c *memoryCore) RevokeAll(ctx context.Context, actorUsername string, actorG
 
 func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error) {
 	actor, _ := actorIdentityFromContext(ctx)
-	now := c.now().UTC()
 	c.mu.Lock()
+	now := c.now().UTC()
 	c.pruneAllLocked(now)
 
 	sessions := make([]SessionView, 0, len(c.sessionsByID))
