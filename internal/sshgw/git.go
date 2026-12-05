@@ -177,6 +177,7 @@ func (gc *gitConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.Reque
 				GitProtocol: gitProtocol,
 				Channel:     ch,
 				Request:     req,
+				Transport:   gc.sconn,
 			})
 			return
 
