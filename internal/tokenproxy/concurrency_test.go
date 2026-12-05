@@ -47,7 +47,8 @@ func concToken(i int) string {
 // revocableAuth is an in-process TokenAuthorizer whose grants carry a
 // context that is cancelled on Revoke, mirroring credservice: once Revoke
 // returns, the grant's Done channel is closed and every AuthorizeToken call
-// for that token fails with ErrInvalidToken.
+// for that token fails with ErrInvalidToken. Like credservice, a grant with
+// an ExpiresAt is refused from that instant on.
 type revocableAuth struct {
 	mu     sync.Mutex
 	grants map[string]*revocableGrant
@@ -86,7 +87,7 @@ func (a *revocableAuth) AuthorizeToken(_ context.Context, rawToken, requestedDes
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	g, ok := a.grants[rawToken]
-	if !ok || g.revoked {
+	if !ok || g.revoked || (!g.res.ExpiresAt.IsZero() && !time.Now().Before(g.res.ExpiresAt)) {
 		return nil, credservice.ErrInvalidToken
 	}
 	if g.res.Destination != requestedDest {
@@ -1852,4 +1853,200 @@ func TestStreamRedactorFlushRedactsHeldMatch(t *testing.T) {
 			t.Errorf("Flush did not report the redaction of %q", form)
 		}
 	}
+}
+
+// grantUntil is grant with a fixed expiry: the watcher ends streams and
+// upgrades at exp, and the authorizer refuses the token from then on.
+func (f *concFixture) grantUntil(tok, secret string, exp time.Time) {
+	f.grant(tok, secret)
+	f.auth.mu.Lock()
+	defer f.auth.mu.Unlock()
+	f.auth.grants[tok].res.ExpiresAt = exp
+}
+
+// TestConcurrencyExpiryEndsStreamsAndUpgrades holds streaming responses and
+// upgraded connections on a grant with a short lifetime and checks that the
+// grant's expiry (with no revocation) ends every one of them through the
+// real proxy: each stream ends with an error and each upgraded connection
+// is closed on both sides, no earlier than the expiry and within
+// promptBound of it, and the token is refused afterwards.
+func TestConcurrencyExpiryEndsStreamsAndUpgrades(t *testing.T) {
+	// The lifetime must outlast setup. If a slow machine lets the grant
+	// expire first, retry with a longer one rather than assert on it.
+	lifetime := time.Duration(concSize(300, 150)) * time.Millisecond
+	for attempt := 1; ; attempt++ {
+		if testExpiryEndsStreamsAndUpgrades(t, lifetime) {
+			return
+		}
+		if attempt == 3 {
+			t.Fatalf("setup did not finish within a %v grant lifetime", lifetime)
+		}
+		lifetime *= 2
+	}
+}
+
+// testExpiryEndsStreamsAndUpgrades reports false, without failing, when
+// setup did not finish before the grant expired.
+func testExpiryEndsStreamsAndUpgrades(t *testing.T, lifetime time.Duration) bool {
+	tok := concToken(1)
+	n := concSize(8, 2)
+	stop := make(chan struct{})
+	defer close(stop)
+	upstreamEnded := make(chan string, 2*n)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ws", echoUpgradeHandler(upstreamEnded))
+	mux.HandleFunc("/stream", func(w http.ResponseWriter, r *http.Request) {
+		nonce := r.URL.Query().Get("n")
+		w.WriteHeader(http.StatusOK)
+		rc := http.NewResponseController(w)
+		_, _ = io.WriteString(w, "first:"+nonce+"\n")
+		_ = rc.Flush()
+		tick := time.NewTicker(2 * time.Millisecond) // pacing only
+		defer tick.Stop()
+		for {
+			select {
+			case <-r.Context().Done():
+				upstreamEnded <- nonce
+				return
+			case <-stop:
+				return
+			case <-tick.C:
+			}
+			_, _ = io.WriteString(w, "event:"+nonce+"\n")
+			_ = rc.Flush()
+		}
+	})
+	f := newConcFixture(t, true, mux)
+	expiresAt := time.Now().Add(lifetime)
+	f.grantUntil(tok, "alice-expiring-secret", expiresAt)
+
+	type result struct {
+		kind, nonce string
+		setupErr    error
+		rest        string
+		err         error
+		at          time.Time
+	}
+	var (
+		setup   sync.WaitGroup
+		results = make(chan result, 2*n)
+		conns   = make(chan net.Conn, n)
+	)
+	defer func() {
+		close(conns)
+		for c := range conns {
+			_ = c.Close()
+		}
+	}()
+	for i := range n {
+		setup.Add(2)
+		go func() {
+			res := result{kind: "stream", nonce: fmt.Sprintf("s%d.", i)}
+			defer func() { results <- res }()
+			var once sync.Once
+			ready := func() { once.Do(setup.Done) }
+			defer ready()
+			resp, err := f.front.Client().Do(f.newRequest(context.Background(), tok, "/stream?n="+res.nonce))
+			if err != nil {
+				res.setupErr = err
+				return
+			}
+			defer resp.Body.Close()
+			br := bufio.NewReader(resp.Body)
+			line, err := br.ReadString('\n')
+			if resp.StatusCode != http.StatusOK || err != nil || line != "first:"+res.nonce+"\n" {
+				res.setupErr = fmt.Errorf("status=%d line=%q err=%v", resp.StatusCode, line, err)
+				return
+			}
+			ready()
+			rest, err := io.ReadAll(br)
+			res.rest, res.err, res.at = string(rest), err, time.Now()
+		}()
+		go func() {
+			res := result{kind: "upgrade", nonce: fmt.Sprintf("u%d", i)}
+			defer func() { results <- res }()
+			var once sync.Once
+			ready := func() { once.Do(setup.Done) }
+			defer ready()
+			c, br, err := f.dialUpgrade(tok, "/ws?n="+res.nonce)
+			if err != nil {
+				res.setupErr = err
+				return
+			}
+			conns <- c
+			msg := "hello-" + res.nonce + "|"
+			echo := make([]byte, len(msg))
+			if _, err := io.WriteString(c, msg); err != nil {
+				res.setupErr = err
+				return
+			}
+			if _, err := io.ReadFull(br, echo); err != nil || string(echo) != msg {
+				res.setupErr = fmt.Errorf("echo %q err=%v", echo, err)
+				return
+			}
+			ready()
+			_ = c.SetReadDeadline(expiresAt.Add(promptBound + time.Second))
+			rest, err := io.ReadAll(br)
+			// EOF (a nil error from ReadAll) or a reset: the proxy closed
+			// it. A timeout means it was left open.
+			if errors.Is(err, syscall.ECONNRESET) {
+				err = nil
+			}
+			res.rest, res.err, res.at = string(rest), err, time.Now()
+		}()
+	}
+	setup.Wait()
+	setupLate := !time.Now().Before(expiresAt)
+
+	var failures []string
+	for range 2 * n {
+		var res result
+		select {
+		case res = <-results:
+		case <-time.After(time.Until(expiresAt) + promptBound + 2*time.Second):
+			t.Fatalf("streams and upgrades not ended within %v of expiry", promptBound)
+		}
+		switch {
+		case res.setupErr != nil:
+			failures = append(failures, fmt.Sprintf("%s %s setup: %v", res.kind, res.nonce, res.setupErr))
+		case res.kind == "stream" && res.err == nil:
+			failures = append(failures, fmt.Sprintf("stream %s ended with a clean EOF at expiry", res.nonce))
+		case res.kind == "upgrade" && res.err != nil:
+			failures = append(failures, fmt.Sprintf("upgrade %s not closed at expiry: %v", res.nonce, res.err))
+		case res.at.Before(expiresAt):
+			failures = append(failures, fmt.Sprintf("%s %s ended %v before expiry", res.kind, res.nonce, expiresAt.Sub(res.at)))
+		case res.at.Sub(expiresAt) > promptBound:
+			failures = append(failures, fmt.Sprintf("%s %s ended %v after expiry", res.kind, res.nonce, res.at.Sub(expiresAt)))
+		}
+		if res.kind == "stream" && res.setupErr == nil {
+			for _, line := range strings.Split(res.rest, "\n") {
+				if want := "event:" + res.nonce; line != want && !strings.HasPrefix(want, line) {
+					failures = append(failures, fmt.Sprintf("stream %s: foreign event %q", res.nonce, line))
+					break
+				}
+			}
+		}
+		if res.kind == "upgrade" && res.setupErr == nil && res.rest != "" {
+			failures = append(failures, fmt.Sprintf("upgrade %s: read %q after expiry", res.nonce, res.rest))
+		}
+	}
+	if setupLate && len(failures) > 0 {
+		t.Logf("grant expired during setup (lifetime %v); retrying", lifetime)
+		return false
+	}
+	for _, msg := range failures {
+		t.Error(msg)
+	}
+	if got := waitN(upstreamEnded, 2*n, promptBound); got != 2*n {
+		t.Errorf("upstream saw %d/%d streams and upgrades end after expiry", got, 2*n)
+	}
+	resp, err := f.front.Client().Do(f.newRequest(context.Background(), tok, "/stream?n=after"))
+	if err != nil {
+		t.Fatalf("post-expiry request: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("post-expiry request status = %d, want 401", resp.StatusCode)
+	}
+	return true
 }
