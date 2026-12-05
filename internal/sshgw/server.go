@@ -883,7 +883,12 @@ func (bc *bastionConn) openUpstreamSession() (ssh.Channel, <-chan *ssh.Request, 
 		return nil, nil, err
 	}
 	upCh, upReqs, err := up.OpenChannel("session", nil)
-	if err != nil && bc.ctx.Err() == nil {
+	// The box refusing the channel (for example OpenSSH's MaxSessions) says
+	// nothing about the shared upstream connection: refuse this session and
+	// keep the connection and the sessions running on it. Only redial when
+	// the connection itself failed.
+	var openErr *ssh.OpenChannelError
+	if err != nil && !errors.As(err, &openErr) && bc.ctx.Err() == nil {
 		bc.resetUpstream(up)
 		up, err = bc.getUpstream()
 		if err != nil {
