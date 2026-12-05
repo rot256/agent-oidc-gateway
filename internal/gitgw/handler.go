@@ -9,7 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -283,8 +283,18 @@ func (h *Handler) forOperation() (*Handler, error) {
 
 // A new grant may appear while an old operation is being rechecked.
 // Keep that grant from authorizing use of the operation's retired policy.
-func (h *Handler) configStillCurrent() bool {
-	return h.liveConfig == nil || reflect.DeepEqual(h.operationConfig, h.liveConfig())
+func (h *Handler) configStillCurrent(repo string, push bool) bool {
+	if h.liveConfig == nil {
+		return true
+	}
+	old, current := h.operationConfig, h.liveConfig()
+	if old == nil || current == nil || old.Token != current.Token ||
+		old.SSHKey != current.SSHKey || old.SSHUpstreamAddr != current.SSHUpstreamAddr ||
+		!slices.Equal(old.HostKeys, current.HostKeys) {
+		return false
+	}
+	return !push || (old.Push == current.Push &&
+		slices.Equal(old.Repos[repo].ProtectedPaths, current.Repos[repo].ProtectedPaths))
 }
 
 func atomicSymlink(target, linkPath string) error {
@@ -550,7 +560,7 @@ func (h *Handler) watchAuthorization(
 }
 
 func (h *Handler) verifyRepoIdentity(ctx context.Context, req sshgw.GitExecRequest, parsed ParsedCommand, auth *credservice.AuthorizationResult) bool {
-	if !h.configStillCurrent() {
+	if !h.configStillCurrent(parsed.RepoSlug(), parsed.Direction == DirectionPush) {
 		writeChannelStderr(req.Channel, "gateway: Git configuration changed; retry\n")
 		return false
 	}

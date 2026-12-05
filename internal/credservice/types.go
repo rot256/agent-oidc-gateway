@@ -154,11 +154,12 @@ type PairFailure struct {
 
 // RequestAccessInput is the request payload for RequestAccess.
 type RequestAccessInput struct {
-	Client     string // authenticated MCP client name (§3b)
-	SessionKey string // empty on first call; creates a new session
-	Pairs      []PairInput
-	Lifetime   string // "", "default", "3d", "7d"
-	Refresh    *bool  // nil defaults to true (§5.3)
+	ClientTokenHash string // digest from the authenticated HTTP request
+	Client          string // authenticated MCP client name (§3b)
+	SessionKey      string // empty on first call; creates a new session
+	Pairs           []PairInput
+	Lifetime        string // "", "default", "3d", "7d"
+	Refresh         *bool  // nil defaults to true (§5.3)
 }
 
 // RequestState represents the lifecycle state of a pending approval request (§5.2).

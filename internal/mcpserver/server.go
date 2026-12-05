@@ -39,17 +39,22 @@ const (
 
 var sdkDiscardLogger = slog.New(slog.DiscardHandler)
 
-func clientNameFromRequest(ctx context.Context, reqCtx context.Context, req *mcp.CallToolRequest) string {
+func clientTokenInfo(ctx, reqCtx context.Context, req *mcp.CallToolRequest) *auth.TokenInfo {
 	if req != nil && req.Extra != nil && req.Extra.TokenInfo != nil && req.Extra.TokenInfo.UserID != "" {
-		return req.Extra.TokenInfo.UserID
+		return req.Extra.TokenInfo
 	}
 	if ti := auth.TokenInfoFromContext(ctx); ti != nil && ti.UserID != "" {
-		return ti.UserID
+		return ti
 	}
 	if reqCtx != nil {
-		if ti := auth.TokenInfoFromContext(reqCtx); ti != nil && ti.UserID != "" {
-			return ti.UserID
-		}
+		return auth.TokenInfoFromContext(reqCtx)
+	}
+	return nil
+}
+
+func clientNameFromRequest(ctx context.Context, reqCtx context.Context, req *mcp.CallToolRequest) string {
+	if ti := clientTokenInfo(ctx, reqCtx, req); ti != nil {
+		return ti.UserID
 	}
 	return ""
 }
@@ -297,13 +302,18 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 		for i, p := range in.Pairs {
 			pairs[i] = credservice.PairInput{Permission: p.Permission, Target: p.Target}
 		}
+		var tokenHash string
+		if ti := clientTokenInfo(ctx, reqCtx, req); ti != nil {
+			tokenHash, _ = ti.Extra["client_token_hash"].(string)
+		}
 		clientName := clientNameFromRequest(ctx, reqCtx, req)
 		res, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
-			Client:     clientName,
-			SessionKey: in.SessionKey,
-			Pairs:      pairs,
-			Lifetime:   in.Lifetime,
-			Refresh:    in.Refresh,
+			Client:          clientName,
+			ClientTokenHash: tokenHash,
+			SessionKey:      in.SessionKey,
+			Pairs:           pairs,
+			Lifetime:        in.Lifetime,
+			Refresh:         in.Refresh,
 		})
 		if err != nil {
 			return nil, RequestAccessOutput{}, mapServiceError(err)
@@ -532,7 +542,7 @@ func NewHTTPHandler(svc credservice.Service, log *auditlog.Logger, opts ...Optio
 			}
 			return nil, auth.ErrInvalidToken
 		}
-		return &auth.TokenInfo{UserID: clientName}, nil
+		return &auth.TokenInfo{UserID: clientName, Extra: map[string]any{"client_token_hash": config.HashClientToken(token)}}, nil
 	}
 	authed := auth.RequireBearerToken(verifier, &auth.RequireBearerTokenOptions{
 		AllowMissingExpiration: true,

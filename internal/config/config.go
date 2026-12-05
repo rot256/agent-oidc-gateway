@@ -204,92 +204,92 @@ func checkNoDuplicateKeys(node *yaml.Node, path string) error {
 // Validate enforces that all required fields are present and well-formed.
 func (c *Config) Validate() error {
 	if strings.TrimSpace(c.Instance) == "" {
-		return errors.New("config: instance is required")
+		return cfgval.Required("instance")
 	}
 	if err := cfgval.ValidateHostPort("listen.addr", c.Listen.Addr); err != nil {
-		return err
+		return cfgval.Check("invalid listen.addr configuration", err)
 	}
 	if strings.TrimSpace(c.Listen.Cert) == "" {
-		return errors.New("config: listen.cert is required")
+		return cfgval.Required("listen.cert")
 	}
 	if strings.TrimSpace(c.Listen.Key) == "" {
-		return errors.New("config: listen.key is required")
+		return cfgval.Required("listen.key")
 	}
 
 	if err := sshpolicy.ValidateSSH(c.SSH); err != nil {
-		return err
+		return cfgval.Check("invalid ssh configuration", err)
 	}
 
 	if err := cfgval.ValidateHostPort("status_page.addr", c.StatusPage.Addr); err != nil {
-		return err
+		return cfgval.Check("invalid status_page.addr configuration", err)
 	}
 	if strings.TrimSpace(c.StatusPage.Cert) == "" {
-		return errors.New("config: status_page.cert is required")
+		return cfgval.Required("status_page.cert")
 	}
 	if strings.TrimSpace(c.StatusPage.Key) == "" {
-		return errors.New("config: status_page.key is required")
+		return cfgval.Required("status_page.key")
 	}
 	if strings.TrimSpace(c.StatusPage.BaseURL) != "" {
 		if err := cfgval.ValidateHTTPSOrigin("status_page.base_url", c.StatusPage.BaseURL); err != nil {
-			return err
+			return cfgval.Check("invalid status_page.base_url configuration", err)
 		}
 	}
 
 	if err := validateHTTPSURL("idp.issuer", c.IDP.Issuer); err != nil {
-		return err
+		return cfgval.Check("invalid idp.issuer configuration", err)
 	}
 	if strings.TrimSpace(c.IDP.ClientID) == "" {
-		return errors.New("config: idp.client_id is required")
+		return cfgval.Required("idp.client_id")
 	}
 	if c.IDP.EffectiveUsernameClaim() != "sub" && !c.IDP.UsernameClaimUnique {
-		return fmt.Errorf("config: idp.username_claim %q requires idp.username_claim_unique: true", c.IDP.EffectiveUsernameClaim())
+		return cfgval.Check("idp.username_claim requires idp.username_claim_unique: true", fmt.Errorf("config: idp.username_claim %q requires idp.username_claim_unique: true", c.IDP.EffectiveUsernameClaim()))
 	}
 	if err := c.AWS.Validate(); err != nil {
-		return err
+		return cfgval.Check("invalid aws configuration", err)
 	}
 	if err := c.validateACL(); err != nil {
-		return err
+		return cfgval.Check("invalid access, unlock, or credential_groups configuration", err)
 	}
 	if err := c.validateClients(); err != nil {
-		return err
+		return cfgval.Check("invalid clients configuration", err)
 	}
 
 	if c.Lifetimes.Access.Std() <= 0 {
-		return errors.New("config: lifetimes.access must be positive")
+		return cfgval.Check("lifetimes.access must be positive", errors.New("config: lifetimes.access must be positive"))
 	}
 	if c.Lifetimes.RefreshWindow.Std() <= 0 {
-		return errors.New("config: lifetimes.refresh_window must be positive")
+		return cfgval.Check("lifetimes.refresh_window must be positive", errors.New("config: lifetimes.refresh_window must be positive"))
 	}
 	if c.Lifetimes.SessionIdle == 0 {
 		c.Lifetimes.SessionIdle = Duration(60 * time.Minute)
 	} else if c.Lifetimes.SessionIdle.Std() < 0 {
-		return errors.New("config: lifetimes.session_idle must be positive")
+		return cfgval.Check("lifetimes.session_idle must be positive", errors.New("config: lifetimes.session_idle must be positive"))
 	}
 
 	if err := githubpolicy.ValidateGitHub(&c.GitHub); err != nil {
-		return err
+		return cfgval.Check("invalid github configuration", err)
 	}
 
 	if err := sshpolicy.ValidateSigning(c.Signing); err != nil {
-		return err
+		return cfgval.Check("invalid signing.key configuration", err)
 	}
 
 	if err := sshpolicy.ValidateBoxes(c.Boxes); err != nil {
-		return err
+		return cfgval.Check("invalid boxes configuration", err)
 	}
 
 	if err := secretpolicy.ValidateSecrets(c.Secrets); err != nil {
-		return err
+		return cfgval.Check("invalid secrets configuration", err)
 	}
 
 	if c.Cloudflare != nil {
 		if err := c.Cloudflare.Validate(); err != nil {
-			return fmt.Errorf("config: %w", err)
+			return cfgval.Check("invalid cloudflare configuration", fmt.Errorf("config: %w", err))
 		}
 	}
 
 	if err := hetznerpolicy.ValidateHetzner(c.Hetzner); err != nil {
-		return err
+		return cfgval.Check("invalid hetzner configuration", err)
 	}
 
 	return nil

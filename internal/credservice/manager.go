@@ -27,7 +27,7 @@ type managerOpts struct {
 	unlockPrincipals []string
 	cloudflareOpts   []cloudflare.Option
 	repoResolver     githubpolicy.RepoResolver
-	validateReload   func(*config.Config) error
+	validateReload   func([]byte, *config.Config, bool) error
 }
 
 // WithCloudflareOptions passes options to the Cloudflare token manager
@@ -166,6 +166,9 @@ func NewManager(encryptedYAML []byte, loadOpts config.LoadOptions, log *auditlog
 	if err := m.activate(cfg, ids); err != nil {
 		return nil, err
 	}
+	if mo.onUnlock != nil {
+		mo.onUnlock(cfg)
+	}
 	return m, nil
 }
 
@@ -216,9 +219,6 @@ func (m *Manager) activate(cfg *config.Config, ids config.ReloadIdentities) erro
 	m.unlockPlan = nil
 	m.mu.Unlock()
 
-	if m.opts.onUnlock != nil {
-		m.opts.onUnlock(cfg)
-	}
 	return nil
 }
 
@@ -335,7 +335,7 @@ func (m *Manager) UnlockPlan() *config.UnlockPlan {
 
 // Unlock opens the passphrase-protected or UI-supplied age identity, decrypts
 // the SOPS config in memory, transitions the gateway from locked to ready, and
-// discards the entered key material (§12a).
+// retains the parsed interactive identities for reload (§12a).
 func (m *Manager) Unlock(_ context.Context, in config.UnlockInput) error {
 	if !m.hasUnlock {
 		return ErrAlreadyUnlocked
@@ -344,16 +344,28 @@ func (m *Manager) Unlock(_ context.Context, in config.UnlockInput) error {
 		return config.ErrPassphraseRequired
 	}
 	m.unlockMu.Lock()
-	defer m.unlockMu.Unlock()
+	cfg, err := m.unlock(in)
+	m.unlockMu.Unlock()
+	if err != nil {
+		return err
+	}
+	if m.opts.onUnlock != nil {
+		m.opts.onUnlock(cfg)
+	}
+	m.log.Info("gateway_unlocked", "instance", cfg.Instance)
+	return nil
+}
+
+func (m *Manager) unlock(in config.UnlockInput) (*config.Config, error) {
 
 	m.mu.RLock()
 	closed := m.closed
 	m.mu.RUnlock()
 	if closed {
-		return ErrClosed
+		return nil, ErrClosed
 	}
 	if !m.IsLocked() {
-		return ErrAlreadyUnlocked
+		return nil, ErrAlreadyUnlocked
 	}
 
 	opts := m.loadOpts
@@ -362,14 +374,13 @@ func (m *Manager) Unlock(_ context.Context, in config.UnlockInput) error {
 	opts.Unlock = config.UnlockInput{}
 	if err != nil {
 		m.log.Warn("unlock_failed")
-		return fmt.Errorf("unlock failed: %w", err)
+		return nil, fmt.Errorf("unlock failed: %w", err)
 	}
 
 	if err := m.activate(cfg, ids); err != nil {
-		return err
+		return nil, err
 	}
-	m.log.Info("gateway_unlocked", "instance", cfg.Instance)
-	return nil
+	return cfg, nil
 }
 
 // AuthenticateClient verifies a presented MCP bearer token against the
@@ -602,7 +613,12 @@ func (m *Manager) Close() error {
 	m.mu.Unlock()
 	m.reloadMu.Lock()
 	defer m.reloadMu.Unlock()
+	m.unlockMu.Lock()
 	m.identities.Close()
+	m.loadOpts = config.LoadOptions{}
+	clear(m.encryptedYAML)
+	m.encryptedYAML = nil
+	m.unlockMu.Unlock()
 	if c == nil {
 		return nil
 	}

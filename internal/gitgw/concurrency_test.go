@@ -642,7 +642,7 @@ func newConcEnvWithPushPolicy(t testing.TB, policy githubpolicy.PushPolicy, sess
 	return e
 }
 
-func newConcEnvWithAuthorizer(t testing.TB, policy githubpolicy.PushPolicy, auth Authorizer) *concEnv {
+func newConcEnvWithAuthorizer(t testing.TB, policy githubpolicy.PushPolicy, auth Authorizer, customize ...func(*Config)) *concEnv {
 	t.Helper()
 	testBin, err := os.Executable()
 	if err != nil {
@@ -687,7 +687,7 @@ GORACE=atexit_sleep_ms=0 exec '%[2]s' "$@"
 	// Seeding must not count as a gateway push.
 	_ = os.Remove(filepath.Join(upRepo, "push.log"))
 
-	h, err := New(Config{
+	cfg := Config{
 		DataDir:      t.TempDir(),
 		SSHKeyPEM:    up.ownerPEM,
 		UpstreamAddr: up.addr,
@@ -696,7 +696,11 @@ GORACE=atexit_sleep_ms=0 exec '%[2]s' "$@"
 		BinaryPath:   wrapper,
 		Push:         policy,
 		DialTimeout:  5 * time.Second,
-	}, auth, auditlog.New(io.Discard, 50))
+	}
+	for _, apply := range customize {
+		apply(&cfg)
+	}
+	h, err := New(cfg, auth, auditlog.New(io.Discard, 50))
 	if err != nil {
 		up.Close()
 		t.Fatal(err)
