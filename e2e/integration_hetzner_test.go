@@ -206,7 +206,17 @@ func checkIntegrationHetzner(t *testing.T, f *integration, client *mcp.ClientSes
 	}
 
 	session := &integrationSession{client: client, key: req.SessionKey, id: strings.TrimSuffix(strings.TrimPrefix(req.BranchPrefix, "agent/"), "/")}
+	// Each pair is its own grant: revoking hcloud:write leaves the project
+	// token backed by the remaining DNS and storage grants.
 	f.clickRevokeGrant(t, session.id, pairs[0].Permission)
+	call(http.MethodGet, servers, "", http.StatusForbidden)
+	call(http.MethodPost, zone+"/rrsets/api.example.com/A/actions/set_records", records, http.StatusCreated)
+	if body := call(http.MethodGet, boxes, "", http.StatusOK); !strings.Contains(body, "fixture-backup-box") {
+		t.Error("storage read stopped after revoking an unrelated grant")
+	}
+	// Once no grant backs the token, it stops working everywhere.
+	f.clickRevokeGrant(t, session.id, pairs[1].Permission)
+	f.clickRevokeGrant(t, session.id, pairs[2].Permission)
 	call(http.MethodGet, servers, "", http.StatusUnauthorized)
 	call(http.MethodPost, zone+"/rrsets/api.example.com/A/actions/set_records", records, http.StatusUnauthorized)
 	call(http.MethodGet, boxes, "", http.StatusUnauthorized)
