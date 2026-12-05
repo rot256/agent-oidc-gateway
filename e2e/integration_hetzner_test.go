@@ -39,7 +39,9 @@ func configureIntegrationHetzner(t *testing.T, f *integration) integrationScenar
 	}
 	return integrationScenario{
 		config: map[string]any{"hetzner": hetznerpolicy.HetznerConfig{
-			Projects: map[string]hetznerpolicy.HetznerProjectConfig{integrationHetznerProject: {Token: integrationHetznerToken}},
+			Projects: map[string]hetznerpolicy.HetznerProjectConfig{
+				integrationHetznerProject: {Token: integrationHetznerToken, ScopeLabelKeys: []string{"env"}},
+			},
 		}},
 		browserApproval: pairs,
 		exercise: func(t *testing.T, first, _ *mcp.ClientSession) {
