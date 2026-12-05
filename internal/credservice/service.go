@@ -2173,13 +2173,6 @@ func (c *memoryCore) AuthorizeHetznerToken(_ context.Context, rawToken, project 
 	}
 	s.lastUsedAt = now
 	g.lastUsedAt = now
-	// The policy also needs the session's other live grants for this project.
-	for _, sg := range s.grants {
-		if !c.isGrantLiveLocked(sg, now) {
-			continue
-		}
-		meta.SessionPairs = hetznerpolicy.AppendProjectPairs(meta.SessionPairs, sg.pairs, project)
-	}
 	meta.ExpiresAt = g.expiresAt
 	meta.Ctx = g.ctx
 	meta.Done = g.ctx.Done()

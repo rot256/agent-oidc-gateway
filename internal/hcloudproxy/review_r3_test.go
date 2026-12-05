@@ -179,10 +179,10 @@ func TestR3WriteAllCannotRelabelIntoScopedDangerous(t *testing.T) {
 	// The dangerous operations stay refused.
 	mustDeny(t, h, "POST", cl+"/servers/12/actions/enable_rescue", tok, "")
 	mustDeny(t, h, "POST", cl+"/servers", tok, `{"name":"x","server_type":"cx22","image":81}`)
-	// Ordinary label work stays possible: other keys, keeping the label, removing it.
+	// Ordinary label work stays possible: updating other keys while keeping the label.
 	mustForward(t, h, "PUT", cl+"/servers/12", tok, `{"labels":{"env":"prod","app":"web"}}`)
 	mustForward(t, h, "PUT", cl+"/servers/10", tok, `{"labels":{"env":"dev","app":"web"}}`)
-	mustForward(t, h, "PUT", cl+"/servers/10", tok, `{"labels":{"app":"web"}}`)
+	mustDeny(t, h, "PUT", cl+"/servers/10", tok, `{"labels":{"app":"web"}}`)
 	// The rule is per key: no value of a scope key can be set without the matching write scope.
 	mustDeny(t, h, "POST", cl+"/servers", tok, `{"name":"x","image":82,"labels":{"env":"prod"}}`)
 	mustForward(t, h, "POST", cl+"/servers", tok, `{"name":"x","image":82,"labels":{"app":"web"}}`)
@@ -191,12 +191,12 @@ func TestR3WriteAllCannotRelabelIntoScopedDangerous(t *testing.T) {
 }
 
 func TestR3ScopeLabelWrites(t *testing.T) {
-	h := newTestHarnessWithAgentLabels(t, []string{"team"})
+	h := newTestHarnessWithConfig(t, []string{"team"}, reserveTeamLabel)
 
-	// A write grant scoped to the same pair may set it.
+	// A scoped write grant can stamp a new resource but cannot relabel an existing one.
 	both, _, _ := h.grantToken(pi("hcloud:write", "staging"), pi("hcloud:write", "staging[env=dev]"), pi("hcloud:dangerous", "staging[env=dev]"))
-	mustForward(t, h, "PUT", cl+"/servers/11", both, `{"labels":{"env":"dev"}}`)
-	mustForward(t, h, "PUT", cl+"/servers/12", both, `{"labels":{"env":"dev"}}`)
+	mustDeny(t, h, "PUT", cl+"/servers/11", both, `{"labels":{"env":"dev"}}`)
+	mustDeny(t, h, "PUT", cl+"/servers/12", both, `{"labels":{"env":"dev"}}`)
 	mustDeny(t, h, "PUT", cl+"/servers/12", both, `{"labels":{"env":"qa"}}`)
 	// Scoped dangerous injecting its own label on create_image is allowed.
 	d, _, _ := h.grantToken(pi("hcloud:dangerous", "staging[env=dev]"))
@@ -213,9 +213,9 @@ func TestR3ScopeLabelWrites(t *testing.T) {
 	mustDeny(t, h, "PUT", cl+"/servers/10", teamTok, `{"labels":{"env":"dev","team":"a"}}`)
 	mustDeny(t, h, "POST", cl+"/servers", teamTok, `{"name":"x","image":82,"labels":{"env":"dev","team":"a"}}`)
 	plain, _, _ := h.grantToken(pi("hcloud:write", "staging[env=dev]"))
-	mustForward(t, h, "PUT", cl+"/servers/10", plain, `{"labels":{"env":"dev","team":"a"}}`)
+	mustDeny(t, h, "PUT", cl+"/servers/10", plain, `{"labels":{"env":"dev","team":"a"}}`)
 
-	// The scope keys come from every live grant in the session.
+	// Another grant in the same session does not change the label-write policy.
 	ctx := context.Background()
 	first, err := h.svc.RequestAccess(ctx, credservice.RequestAccessInput{Client: "test-agent", Pairs: []credservice.PairInput{pi("hcloud:write", "staging")}})
 	if err != nil || len(first.Tokens) != 1 {

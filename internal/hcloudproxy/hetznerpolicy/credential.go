@@ -9,13 +9,12 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 )
 
-// CatalogProjects builds the grantval.Catalog HetznerProjects entry: the
-// set of configured project names. The result is never nil, so a catalog
-// built from a config without projects rejects every project.
-func CatalogProjects(c HetznerConfig) map[string]struct{} {
-	out := make(map[string]struct{}, len(c.Projects))
-	for projName := range c.Projects {
-		out[projName] = struct{}{}
+// CatalogProjects maps the configured projects to their reserved scope
+// label keys for grant target validation.
+func CatalogProjects(c HetznerConfig) map[string][]string {
+	out := make(map[string][]string, len(c.Projects))
+	for projName, project := range c.Projects {
+		out[projName] = slices.Clone(project.ScopeLabelKeys)
 	}
 	return out
 }
@@ -152,7 +151,7 @@ type HetznerAuthResult struct {
 	TokenValue     string
 	AgentLabelKeys []string
 	Pairs          []grantval.Pair
-	SessionPairs   []grantval.Pair // Hetzner pairs of every live grant in the session for this project
+	ScopeLabelKeys []string
 	// DispatchTimeout bounds the wait for upstream response headers while the
 	// project mutation lock is held; zero means the proxy default.
 	DispatchTimeout time.Duration
@@ -172,12 +171,10 @@ func AppendProjectPairs(dst, pairs []grantval.Pair, project string) []grantval.P
 	return dst
 }
 
-// AuthorizeProject checks that project is configured and that the
-// authorizing grant's pairs grantPairs hold a Hetzner pair on it. If so it
-// fills res with the project token, a copy of its agent label keys, the
-// grant's pairs on the project and the configured dispatch timeout, and
-// reports true; otherwise it leaves res unchanged and reports false. It
-// runs under the credservice core lock, so it must stay pure.
+// AuthorizeProject fills res with the project configuration and the grant's
+// pairs for that project. It returns false and leaves res unchanged if the
+// project, pairs, or label scopes do not match the configuration. It runs
+// under the credservice core lock, so it must stay pure.
 func AuthorizeProject(c HetznerConfig, project string, grantPairs []grantval.Pair, res *HetznerAuthResult) bool {
 	projCfg, ok := c.Projects[project]
 	if !ok {
@@ -187,8 +184,14 @@ func AuthorizeProject(c HetznerConfig, project string, grantPairs []grantval.Pai
 	if len(pairs) == 0 {
 		return false
 	}
+	for _, pair := range pairs {
+		if pair.Target.HasLabel && !slices.Contains(projCfg.ScopeLabelKeys, pair.Target.LabelKey) {
+			return false
+		}
+	}
 	res.TokenValue = projCfg.Token
 	res.AgentLabelKeys = append([]string(nil), projCfg.AgentLabelKeys...)
+	res.ScopeLabelKeys = slices.Clone(projCfg.ScopeLabelKeys)
 	res.Pairs = pairs
 	res.DispatchTimeout = time.Duration(c.DispatchTimeout)
 	return true

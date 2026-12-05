@@ -4,98 +4,94 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
-// checkScopeLabelWrites protects the labels that scope grants (R1). A label
-// key used as the scope of any label-scoped grant in the session (write or
-// dangerous, Cloud or Storage Box) may be added to or changed on a resource
-// only by a write grant scoped to exactly that key=value, or by the ownership
-// label a scoped dangerous operation injects. Otherwise a project-wide write
-// grant could relabel any resource into the scope of a label-scoped dangerous
-// grant and make that grant project-wide. Removing such a label only narrows
-// a scope and stays allowed.
+type bodyLabels struct {
+	path   string
+	values map[string]string
+}
+
+// checkScopeLabelWrites applies to every label map in the validated forward
+// body. Only a scoped create can set a reserved label, and a replacement on
+// an existing resource must preserve its reserved labels exactly.
 func checkScopeLabelWrites(
 	ctx context.Context,
-	pairs, sessionPairs []grants.Pair,
+	pairs []grants.Pair,
 	project string,
+	scopeKeys []string,
 	matched *MatchedRoute,
-	out []byte,
+	maps []bodyLabels,
 	resolver *scopeResolver,
 ) *policyError {
+	if len(scopeKeys) == 0 || len(maps) == 0 {
+		return nil
+	}
 	rt := matched.Route
-	if !routeSetsPolicyLabels(rt) {
-		return nil
+	reserved := func(key string) bool {
+		return slices.ContainsFunc(scopeKeys, func(scopeKey string) bool {
+			return strings.EqualFold(key, scopeKey)
+		})
 	}
-	scopeKeys := make(map[string]bool)
-	for _, list := range [][]grants.Pair{pairs, sessionPairs} {
-		for _, p := range list {
-			if p.Target.Project == project && p.Target.HasLabel {
-				scopeKeys[p.Target.LabelKey] = true
+	allowed := createLabelScope(summarizeGrantCapabilities(pairs, project, rt.API), rt)
+	for _, field := range maps {
+		if field.path == "labels" && (rt.Method == http.MethodPut || rt.Method == http.MethodPatch || rt.Class == ClassModify) {
+			existing, pErr := currentResourceLabels(ctx, matched, resolver)
+			if pErr != nil {
+				return pErr
 			}
-		}
-	}
-	if len(scopeKeys) == 0 {
-		return nil
-	}
-	body, err := DecodeStrictJSONObject(out)
-	if err != nil {
-		return &policyError{status: http.StatusForbidden, reason: "forward_body_rejected", message: "rewritten request body is not a JSON object"}
-	}
-	raw, ok := body["labels"]
-	if !ok || raw == nil {
-		return nil
-	}
-	newLabels, err := extractLabelsMap(raw)
-	if err != nil {
-		return badCrossResourceBody(err)
-	}
-	existing := map[string]string{}
-	if rt.Class == ClassModify {
-		var pErr *policyError
-		existing, pErr = currentResourceLabels(ctx, matched, resolver)
-		if pErr != nil {
-			return pErr
-		}
-	}
-	caps := summarizeGrantCapabilities(pairs, project, rt.API)
-	var injected []LabelRequirement
-	if rt.Class == ClassDangerous {
-		if all, labels, ok := effectiveDangerousScope(caps); ok && !all {
-			injected = labels
-		}
-	}
-	for k, v := range newLabels {
-		if old, had := existing[k]; !scopeKeys[k] || (had && old == v) {
+			for key, old := range existing {
+				if value, ok := field.values[key]; reserved(key) && (!ok || value != old) {
+					return scopeLabelDenied(field.path, key)
+				}
+			}
+			for key, value := range field.values {
+				if old, ok := existing[key]; reserved(key) && (!ok || old != value) {
+					return scopeLabelDenied(field.path, key)
+				}
+			}
 			continue
 		}
-		if isExactGrantedPair(k, v, caps.writeLabels) || isExactGrantedPair(k, v, injected) {
-			continue
-		}
-		return &policyError{
-			status:  http.StatusForbidden,
-			reason:  "scope_label_denied",
-			message: fmt.Sprintf("label %q scopes a label-scoped grant in this session; only a write grant scoped to %s=%s may set it", k, k, v),
+		for key, value := range field.values {
+			if reserved(key) && (field.path != "labels" || !isExactGrantedPair(key, value, allowed)) {
+				return scopeLabelDenied(field.path, key)
+			}
 		}
 	}
 	return nil
 }
 
-// routeSetsPolicyLabels reports whether a route's body carries labels that
-// grants can be scoped by.
-func routeSetsPolicyLabels(rt Route) bool {
-	if rt.API == APICloud && (rt.Template == "/zones" || rt.Template == "/zones/{id_or_name}") {
-		return true
+func scopeLabelDenied(field, key string) *policyError {
+	return &policyError{
+		status:  http.StatusForbidden,
+		reason:  "scope_label_denied",
+		message: fmt.Sprintf("reserved label %q in %s may only be set by a matching scoped create", key, field),
 	}
-	schema, ok := bodySchemaForRoute(rt)
-	if !ok || schema == nil {
-		return false
-	}
-	return schema.Fields["labels"].Kind == FieldOwnershipLabels
 }
 
-// currentResourceLabels returns the labels a PUT replaces.
+// createLabelScope mirrors the ownership-label injection paths. Nested maps
+// and RRSets do not receive ownership labels.
+func createLabelScope(caps grantCapabilities, rt Route) []LabelRequirement {
+	if rt.Class == ClassCreate && rt.HasLabels && !caps.writeAll {
+		return caps.writeLabels
+	}
+	if rt.Class == ClassDangerous {
+		switch rt.Template {
+		case "/zones", "/servers/{id}/actions/create_image", "/storage_boxes", "/storage_boxes/{id}/subaccounts":
+			if all, labels, ok := effectiveDangerousScope(caps); ok && !all {
+				return labels
+			}
+		}
+	}
+	return nil
+}
+
+// currentResourceLabels returns the labels replaced by the mutation.
 func currentResourceLabels(ctx context.Context, matched *MatchedRoute, resolver *scopeResolver) (map[string]string, *policyError) {
 	rt := matched.Route
 	if child, ok := storageBoxChild(matched); ok {
@@ -104,16 +100,31 @@ func currentResourceLabels(ctx context.Context, matched *MatchedRoute, resolver 
 	if rt.ResourcePath == "" || rt.WrapperKey == "" || matched.PrimaryID == "" {
 		return nil, &policyError{status: http.StatusForbidden, reason: "label_scope_unsupported", message: "cannot determine the resource's current labels"}
 	}
-	obj, err := resolver.getSingle(ctx, rt.ResourcePath, matched.PrimaryID, rt.WrapperKey)
+
+	var obj map[string]any
+	var err error
+	if rt.ResourceType == "zone_rrset" {
+		// The DNS policy already pinned the zone to its numeric ID.
+		collection := path.Dir(matched.CanonicalPath)
+		rrType := matched.Params["rr_type"]
+		obj, err = resolver.client.GetResource(ctx, collection, rrType, rt.WrapperKey)
+		if err == nil {
+			zoneID, found, zoneErr := extractOptionalPositiveInt(obj, "zone")
+			rrName, _, _ := extractOptionalString(obj, "name")
+			if zoneErr != nil || !found || collection != "/zones/"+strconv.FormatInt(zoneID, 10)+"/rrsets/"+matched.Params["rr_name"] ||
+				!strings.EqualFold(rrName, matched.Params["rr_name"]) || obj["type"] != rrType {
+				err = errUpstreamFailed
+			}
+		}
+	} else {
+		obj, err = resolver.getSingle(ctx, rt.ResourcePath, matched.PrimaryID, rt.WrapperKey)
+	}
 	if err != nil {
 		return nil, mapUpstreamFetchError(err, "resource_not_in_scope", "target resource not found")
 	}
 	labels, err := extractLabelsMap(obj["labels"])
-	if err != nil {
-		return nil, &policyError{status: http.StatusBadGateway, reason: "preflight_invalid_labels", message: "upstream resource returned invalid labels"}
-	}
-	if labels == nil {
-		labels = map[string]string{}
+	if err != nil || labels == nil {
+		return nil, &policyError{status: http.StatusBadGateway, reason: "preflight_invalid_labels", message: "upstream resource returned missing or invalid labels"}
 	}
 	return labels, nil
 }

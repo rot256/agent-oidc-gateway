@@ -3,6 +3,7 @@ package hetznerpolicy
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
@@ -134,11 +135,6 @@ func ParseHetznerProjectTarget(raw string, allowLabel bool, cat *grantval.Catalo
 	if !ValidHetznerProjectName(project) {
 		return grantval.Target{}, fmt.Errorf("invalid hetzner project name %q", project)
 	}
-	if cat != nil {
-		if _, ok := cat.HetznerProjects[project]; !ok {
-			return grantval.Target{}, fmt.Errorf("unknown hetzner project %q", project)
-		}
-	}
 	inner := raw[openIdx+1 : closeIdx]
 	labelKey, labelVal, ok := strings.Cut(inner, "=")
 	if !ok || strings.Contains(labelVal, "=") {
@@ -146,6 +142,15 @@ func ParseHetznerProjectTarget(raw string, allowLabel bool, cat *grantval.Catalo
 	}
 	if !ValidHetznerLabelKey(labelKey) {
 		return grantval.Target{}, fmt.Errorf("invalid hetzner label key %q", labelKey)
+	}
+	if cat != nil {
+		keys, ok := cat.HetznerProjects[project]
+		if !ok {
+			return grantval.Target{}, fmt.Errorf("unknown hetzner project %q", project)
+		}
+		if !slices.Contains(keys, labelKey) {
+			return grantval.Target{}, fmt.Errorf("label key %q is not configured in hetzner.projects.%s.scope_label_keys", labelKey, project)
+		}
 	}
 	if !ValidHetznerLabelValue(labelVal, false) {
 		return grantval.Target{}, fmt.Errorf("invalid hetzner label value %q", labelVal)

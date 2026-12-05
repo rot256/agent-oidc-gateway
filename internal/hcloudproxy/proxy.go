@@ -363,7 +363,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer unlock()
 	}
 
-	forwardBody, pErr := evaluatePolicy(upstreamCtx, authRes.Pairs, authRes.SessionPairs, project, authRes.AgentLabelKeys, matched, rawBody, client)
+	forwardBody, pErr := evaluatePolicy(upstreamCtx, authRes.Pairs, authRes.ScopeLabelKeys, project, authRes.AgentLabelKeys, matched, rawBody, client)
 	if pErr != nil {
 		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", pErr.reason, pErr.status)
 		http.Error(w, pErr.message, pErr.status)

@@ -4,9 +4,9 @@ import "testing"
 
 func TestHetznerPermissionsAndTargets(t *testing.T) {
 	cat := &Catalog{
-		HetznerProjects: map[string]struct{}{
-			"staging": {},
-			"prod":    {},
+		HetznerProjects: map[string][]string{
+			"staging": {"env", "example.com/team"},
+			"prod":    {"env"},
 		},
 	}
 
@@ -54,6 +54,9 @@ func TestHetznerPermissionsAndTargets(t *testing.T) {
 		{"hcloud:write", "staging[env=dev=extra]"},
 		{"hcloud:write", "staging[hetzner.cloud/k=v]"},
 		{"hcloud:write", "staging[env=*]"},
+		{"hcloud:write", "staging[app=dev]"},
+		{"hcloud:dangerous", "staging[ENV=dev]"},
+		{"hetzner:storage:dangerous", "prod[example.com/team=dev]"},
 		{"hcloud:write", "staging*"},
 		{"hcloud:write", "staging[env=dev]extra"},
 		{"hcloud:dangerous", "staging[bad key=v]"},

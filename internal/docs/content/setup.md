@@ -84,7 +84,7 @@ The gateway verifies the upstream cluster certificate against its configured CA,
 ## Hetzner Cloud (`hcloud` CLI and Terraform)
 
 1. Call `capabilities()` to see configured Hetzner projects and their descriptions.
-2. Request the minimum `hcloud:*` permissions you need via `request_access` (for example `hcloud:read staging` or `hcloud:write staging[env=dev]`).
+2. Request the minimum `hcloud:*` permissions you need via `request_access` (for example `hcloud:read staging` or `hcloud:write staging[env=dev]` if the project declares `env` in `scope_label_keys`).
 3. After approval, `access_status` (or `request_access` for immediate grants) returns one `gwt_...` token per project in that grant, shown once.
 4. Point the `hcloud` CLI or Terraform at the gateway's policy-aware endpoint:
 

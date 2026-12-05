@@ -140,13 +140,10 @@ func effectiveDangerousScope(caps grantCapabilities) (all bool, labels []LabelRe
 // ownership label injected or references pinned to immutable IDs). The final
 // body is validated against the route allowlist again, so a policy rewrite
 // can never forward a field the route does not accept.
-//
-// sessionPairs are the Hetzner pairs of every live grant in the session; their
-// label scopes are protected by checkScopeLabelWrites.
 func evaluatePolicy(
 	ctx context.Context,
 	pairs []grants.Pair,
-	sessionPairs []grants.Pair,
+	scopeLabelKeys []string,
 	project string,
 	agentLabelKeys []string,
 	matched *MatchedRoute,
@@ -158,16 +155,17 @@ func evaluatePolicy(
 	if pErr != nil || len(out) == 0 {
 		return out, pErr
 	}
-	if pErr := validateForwardBody(matched.Route, out); pErr != nil {
+	col, pErr := validateForwardBody(matched.Route, out)
+	if pErr != nil {
 		return nil, pErr
 	}
-	if pErr := checkScopeLabelWrites(ctx, pairs, sessionPairs, project, matched, out, resolver); pErr != nil {
+	if pErr := checkScopeLabelWrites(ctx, pairs, project, scopeLabelKeys, matched, col.labels, resolver); pErr != nil {
 		return nil, pErr
 	}
 	return out, nil
 }
 
-func validateForwardBody(rt Route, out []byte) *policyError {
+func validateForwardBody(rt Route, out []byte) (*collectedRefs, *policyError) {
 	rejected := &policyError{
 		status:  http.StatusForbidden,
 		reason:  "forward_body_rejected",
@@ -175,16 +173,17 @@ func validateForwardBody(rt Route, out []byte) *policyError {
 	}
 	schema, registered := bodySchemaForRoute(rt)
 	if !registered {
-		return rejected
+		return nil, rejected
 	}
 	obj, err := DecodeStrictJSONObject(out)
 	if err != nil {
-		return rejected
+		return nil, rejected
 	}
-	if _, pErr := validateAndCollectBody(schema, obj); pErr != nil {
-		return rejected
+	col, pErr := validateAndCollectBody(schema, obj)
+	if pErr != nil {
+		return nil, rejected
 	}
-	return nil
+	return col, nil
 }
 
 func decidePolicy(

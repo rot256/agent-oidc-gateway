@@ -43,20 +43,20 @@ func TestR3StorageChildLabelsMustBeAMap(t *testing.T) {
 	h.api.seed("staging", "/storage_boxes/300/snapshots", 58, "s", nil, map[string]any{"labels": nil})
 	mustDeny(t, h, "PUT", hz+"/storage_boxes/300/snapshots/58", tok, `{"labels":{"env":"dev"}}`)
 	h.api.seed("staging", "/storage_boxes/300/snapshots", 58, "s", map[string]string{}, nil)
-	mustForward(t, h, "PUT", hz+"/storage_boxes/300/snapshots/58", tok, `{"labels":{"env":"dev"}}`)
+	mustForward(t, h, "PUT", hz+"/storage_boxes/300/snapshots/58", tok, `{"labels":{}}`)
 }
 
 // R1 for Storage Boxes (was part of TestR3Hole_WriteAllRelabelsIntoScopedDangerous).
 func TestR3StorageWriteAllCannotRelabelIntoScopedDangerous(t *testing.T) {
-	h := newTestHarness(t)
+	h := newTestHarnessWithConfig(t, nil, reserveTeamLabel)
 	st, _, _ := h.grantToken(pi("hetzner:storage:write", "staging"), pi("hetzner:storage:dangerous", "staging[env=dev]"))
 	mustDeny(t, h, "POST", hz+"/storage_boxes/302/actions/reset_password", st, `{"password":"Example-Password-1!"}`)
 	mustDeny(t, h, "PUT", hz+"/storage_boxes/302", st, `{"labels":{"env":"dev"}}`)
 	mustDeny(t, h, "PUT", hz+"/storage_boxes/301", st, `{"labels":{"env":"dev"}}`)
 	mustDeny(t, h, "PUT", hz+"/storage_boxes/302/snapshots/5", st, `{"labels":{"env":"dev"}}`)
 	mustDeny(t, h, "POST", hz+"/storage_boxes/302/actions/reset_password", st, `{"password":"Example-Password-1!"}`)
-	mustForward(t, h, "PUT", hz+"/storage_boxes/302", st, `{"labels":{"env":"prod","team":"a"}}`)
-	// A Cloud label scope in the session protects Storage Box labels as well.
+	mustForward(t, h, "PUT", hz+"/storage_boxes/302", st, `{"labels":{"env":"prod","app":"a"}}`)
+	// Both APIs share the configured reserved label keys.
 	mixed, _, _ := h.grantToken(pi("hetzner:storage:write", "staging"), pi("hcloud:dangerous", "staging[team=a]"))
 	mustDeny(t, h, "PUT", hz+"/storage_boxes/301", mixed, `{"labels":{"team":"a"}}`)
 	// Scoped dangerous injecting its own label on subaccount creation is allowed.

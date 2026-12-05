@@ -142,7 +142,7 @@ func FuzzPolicyProxy(f *testing.F) {
 		},
 		Hetzner: hetznerpolicy.HetznerConfig{
 			Projects: map[string]hetznerpolicy.HetznerProjectConfig{
-				"staging": {Token: testStagingToken},
+				"staging": {Token: testStagingToken, ScopeLabelKeys: []string{"env"}},
 				"prod":    {Token: testProdToken},
 			},
 		},
@@ -309,7 +309,7 @@ func FuzzPolicyProxy(f *testing.F) {
 					t.Fatalf("write grant without dangerous destroyed backups via %s %s", r.Method, r.Path)
 				}
 				if mode == 6 { // hcloud:write staging + hcloud:dangerous staging[env=dev]
-					if r.Class != ClassDangerous && strings.Contains(r.Body, `"env"`) {
+					if r.Class == ClassCreate && strings.Contains(r.Body, `"env"`) {
 						t.Fatalf("project-wide write set the dangerous scope label via %s %s: %s", r.Method, r.Path, r.Body)
 					}
 					if r.Class == ClassDangerous && r.ResourceID == "12" {

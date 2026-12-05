@@ -822,6 +822,7 @@ type bodyFieldRef struct {
 // collectedRefs holds all deduplicated references and security-relevant signals
 // extracted by walking a request body against its route ObjectSchema.
 type collectedRefs struct {
+	labels             []bodyLabels
 	idsByResource      map[string]map[int64]struct{}
 	images             []imageRef
 	sshKeyIDs          map[int64]struct{}
@@ -955,9 +956,9 @@ func walkObjectSchema(schema *ObjectSchema, obj map[string]any, prefix string, c
 		fp := joinFieldPath(prefix, k)
 
 		if v == nil {
-			if spec.Kind == FieldOwnershipLabels {
-				// Leave nil ownership labels for applyCreateOwnershipLabel / checkModifyOwnershipLabels.
-				continue
+			if spec.Kind == FieldOwnershipLabels || spec.Kind == FieldLabelsMap {
+				// Keep explicit null distinct from an absent label map.
+				col.labels = append(col.labels, bodyLabels{path: fp})
 			}
 			continue
 		}
@@ -1096,9 +1097,11 @@ func walkObjectSchema(schema *ObjectSchema, obj map[string]any, prefix string, c
 		// scalars), so no unchecked object can ride inside a declared field.
 		switch spec.Kind {
 		case FieldOwnershipLabels, FieldLabelsMap:
-			if _, err := extractLabelsMap(v); err != nil {
+			labels, err := extractLabelsMap(v)
+			if err != nil {
 				return badCrossResourceBody(fmt.Errorf("field %q: %w", fp, err))
 			}
+			col.labels = append(col.labels, bodyLabels{path: fp, values: labels})
 			continue
 		case FieldPlain:
 			if spec.Nested == nil {

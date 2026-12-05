@@ -22,10 +22,11 @@ type HetznerProjectConfig struct {
 	Token          string   `yaml:"token"`
 	Description    string   `yaml:"description,omitempty"`
 	AgentLabelKeys []string `yaml:"agent_label_keys,omitempty"`
+	ScopeLabelKeys []string `yaml:"scope_label_keys,omitempty"`
 }
 
 // ValidateHetzner validates the `hetzner` configuration: project names,
-// project tokens and agent label keys. Errors carry the full "config:
+// project tokens, agent label keys, and reserved scope label keys. Errors carry the full "config:
 // ..." text that config.Validate reports unchanged.
 func ValidateHetzner(c HetznerConfig) error {
 	for projName, proj := range c.Projects {
@@ -37,6 +38,17 @@ func ValidateHetzner(c HetznerConfig) error {
 		}
 		if strings.ContainsAny(proj.Token, "\r\n\x00") {
 			return fmt.Errorf("config: hetzner.projects.%s.token must not contain CR, LF, or NUL bytes", projName)
+		}
+		seenScopeKeys := make(map[string]struct{}, len(proj.ScopeLabelKeys))
+		for _, k := range proj.ScopeLabelKeys {
+			if !ValidHetznerLabelKey(k) {
+				return fmt.Errorf("config: hetzner.projects.%s.scope_label_keys contains invalid label key %q", projName, k)
+			}
+			folded := strings.ToLower(k)
+			if _, dup := seenScopeKeys[folded]; dup {
+				return fmt.Errorf("config: hetzner.projects.%s.scope_label_keys contains duplicate label key %q", projName, k)
+			}
+			seenScopeKeys[folded] = struct{}{}
 		}
 		seenLabelKeys := make(map[string]struct{}, len(proj.AgentLabelKeys))
 		for _, k := range proj.AgentLabelKeys {

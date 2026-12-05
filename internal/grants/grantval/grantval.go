@@ -157,8 +157,8 @@ type Catalog struct {
 	Secrets map[string]map[string]struct{}
 	// CloudflareScopes is the set of configured Cloudflare scope names.
 	CloudflareScopes map[string]struct{}
-	// HetznerProjects is the set of configured Hetzner project names.
-	HetznerProjects map[string]struct{}
+	// HetznerProjects maps each configured project to its reserved scope label keys.
+	HetznerProjects map[string][]string
 }
 
 // MatchGlobNoSep matches pattern against s with '*' never crossing '@' or '#'.

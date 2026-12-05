@@ -146,7 +146,7 @@ func newTestHarnessWithConfig(t *testing.T, stagingAgentLabelKeys []string, adju
 		},
 		Hetzner: hetznerpolicy.HetznerConfig{
 			Projects: map[string]hetznerpolicy.HetznerProjectConfig{
-				"staging": {Token: testStagingToken, Description: "Staging project", AgentLabelKeys: stagingAgentLabelKeys},
+				"staging": {Token: testStagingToken, Description: "Staging project", AgentLabelKeys: stagingAgentLabelKeys, ScopeLabelKeys: []string{"env"}},
 				"prod":    {Token: testProdToken, Description: "Production project"},
 			},
 		},

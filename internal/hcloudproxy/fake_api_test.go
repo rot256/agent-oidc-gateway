@@ -93,10 +93,12 @@ func rewriteZoneResponse(w http.ResponseWriter, rec *httptest.ResponseRecorder, 
 	if err := json.Unmarshal(rec.Body.Bytes(), &obj); err != nil || obj == nil {
 		obj = map[string]any{}
 	}
-	obj["zone"] = map[string]any{
-		"id": 202, "name": "sec.org", "mode": "secondary",
-		"primary_nameservers": []any{map[string]any{"address": "198.51.100.1", "port": 53, "tsig_algorithm": "hmac-sha256", "tsig_key": secret}},
+	zone, ok := obj["zone"].(map[string]any)
+	if !ok {
+		zone = map[string]any{"id": 202, "name": "sec.org", "mode": "secondary"}
 	}
+	zone["primary_nameservers"] = []any{map[string]any{"address": "198.51.100.1", "port": 53, "tsig_algorithm": "hmac-sha256", "tsig_key": secret}}
+	obj["zone"] = zone
 	_ = json.NewEncoder(w).Encode(obj)
 }
 
@@ -353,9 +355,18 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// RRSet GET.
 	if rt.Method == http.MethodGet && rt.Template == "/zones/{id_or_name}/rrsets/{rr_name}/{rr_type}" {
+		zoneID, _ := strconv.ParseInt(matched.PrimaryID, 10, 64)
+		if zoneID == 0 {
+			for id, zone := range f.resources[proj]["/zones"] {
+				if strings.EqualFold(zone.Name, matched.PrimaryID) {
+					zoneID = id
+					break
+				}
+			}
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"rrset": map[string]any{
 			"id": matched.Params["rr_name"] + "/" + matched.Params["rr_type"], "name": matched.Params["rr_name"],
-			"type": matched.Params["rr_type"], "ttl": 3600, "labels": map[string]any{"owner": "x"}, "zone": 200,
+			"type": matched.Params["rr_type"], "ttl": 3600, "labels": map[string]any{"owner": "x"}, "zone": zoneID,
 			"records": []any{map[string]any{"value": "198.51.100.1", "comment": "c"}},
 		}})
 		return

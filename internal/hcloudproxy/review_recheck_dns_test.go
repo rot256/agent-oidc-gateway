@@ -136,9 +136,10 @@ func TestRecheckNewFindingsDNS(t *testing.T) {
 		wlTok, _, _ := wl.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"})
 		mustForward(t, wl, "PUT", cl+"/zones/example.com", wlTok, `{"labels":{"env":"dev","team":"a"}}`)
 
-		// Unscoped write may relabel any zone; zone creation with labels needs write too.
+		// Unscoped write may set ordinary zone labels only. Zone creation with ordinary labels needs write too.
 		all, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging"})
-		mustForward(t, h, "PUT", cl+"/zones/other.org", all, `{"labels":{"env":"dev"}}`)
+		mustDeny(t, h, "PUT", cl+"/zones/other.org", all, `{"labels":{"env":"dev"}}`)
+		mustForward(t, h, "PUT", cl+"/zones/other.org", all, `{"labels":{"app":"dev"}}`)
 		dangerDNS, _, _ := h.grantToken(
 			credservice.PairInput{Permission: "hcloud:dns", Target: "staging/new.org"},
 			credservice.PairInput{Permission: "hcloud:dangerous", Target: "staging"})

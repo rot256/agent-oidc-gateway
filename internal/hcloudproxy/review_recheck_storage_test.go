@@ -60,7 +60,7 @@ func TestRecheckStorageChildLabels(t *testing.T) {
 		{"snapshot: description only", "PUT", hz + "/storage_boxes/303/snapshots/7", `{"description":"d"}`, "allow"},
 		// A child without an ownership label is scoped by its parent.
 		{"subaccount: keep labels", "PUT", hz + "/storage_boxes/303/subaccounts/9", `{"labels":{"team":"a"},"name":"n"}`, "allow"},
-		{"subaccount: add ownership label", "PUT", hz + "/storage_boxes/303/subaccounts/9", `{"labels":{"team":"a","env":"dev"}}`, "allow"},
+		{"subaccount: add ownership label", "PUT", hz + "/storage_boxes/303/subaccounts/9", `{"labels":{"team":"a","env":"dev"}}`, "deny"},
 		{"subaccount: parent labels", "PUT", hz + "/storage_boxes/303/subaccounts/9", `{"labels":{"env":"dev","owner":"ops"}}`, "deny"},
 		{"subaccount: change foreign label", "PUT", hz + "/storage_boxes/303/subaccounts/9", `{"labels":{"team":"b"}}`, "deny"},
 		// The parent must still be in scope, and the child must belong to it.

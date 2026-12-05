@@ -201,6 +201,7 @@ hetzner:
     staging:
       token: %s
       description: Staging infrastructure project
+      scope_label_keys: [env]
     prod:
       token: %s
       description: Production infrastructure project
