@@ -325,9 +325,7 @@ func (c *Config) CredentialSummaries() []CredentialSummary {
 	}
 	out = append(out, githubpolicy.CredentialSummaries(c.GitHub, c.LoadedAt)...)
 	out = append(out, sshpolicy.CredentialSummaries(c.Signing, c.SSH, c.Boxes, c.LoadedAt)...)
-	if c.Cloudflare != nil {
-		out = append(out, CredentialSummary{Name: "cloudflare_api_token", Type: "cloudflare-api-token", LoadedAt: c.LoadedAt})
-	}
+	out = append(out, cloudflare.CredentialSummaries(c.Cloudflare, c.LoadedAt)...)
 	out = append(out, secretpolicy.CredentialSummaries(c.Secrets, c.LoadedAt)...)
 	out = append(out, hetznerpolicy.CredentialSummaries(c.Hetzner, c.LoadedAt)...)
 	slices.SortFunc(out, func(a, b CredentialSummary) int {

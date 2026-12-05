@@ -13,6 +13,9 @@ import (
 	"net/netip"
 	"regexp"
 	"strings"
+	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 )
 
 // Config is the `cloudflare:` section of the gateway config.
@@ -27,6 +30,26 @@ type Config struct {
 	EgressIPs []string `yaml:"egress_ips"`
 	// Scopes maps a scope name to the permission groups a minted token gets.
 	Scopes map[string]Scope `yaml:"scopes"`
+}
+
+// CatalogScopes returns the configured scope names, or nil if unconfigured.
+func CatalogScopes(cfg *Config) map[string]struct{} {
+	if cfg == nil {
+		return nil
+	}
+	scopes := make(map[string]struct{}, len(cfg.Scopes))
+	for name := range cfg.Scopes {
+		scopes[name] = struct{}{}
+	}
+	return scopes
+}
+
+// CredentialSummaries returns the status-page row for the minting credential.
+func CredentialSummaries(cfg *Config, loadedAt time.Time) []cfgval.CredentialSummary {
+	if cfg == nil {
+		return nil
+	}
+	return []cfgval.CredentialSummary{{Name: "cloudflare_api_token", Type: "cloudflare-api-token", LoadedAt: loadedAt}}
 }
 
 // Scope is one named set of Cloudflare permission groups.

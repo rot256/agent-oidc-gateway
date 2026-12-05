@@ -3,6 +3,8 @@ package cloudflare
 import (
 	"fmt"
 	"strings"
+
+	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 )
 
 const (
@@ -32,6 +34,36 @@ func ParsePermission(perm string, scopes map[string]struct{}) (string, error) {
 		}
 	}
 	return scope, nil
+}
+
+// ValidateScope validates a Cloudflare permission against the grant catalog.
+func ValidateScope(perm string, cat *grantval.Catalog) error {
+	_, err := ParsePermission(perm, catalogScopes(cat))
+	return err
+}
+
+// ParsePair validates and canonicalizes a Cloudflare grant pair.
+func ParsePair(perm, rawTarget string, cat *grantval.Catalog) (grantval.Pair, error) {
+	if err := ValidateScope(perm, cat); err != nil {
+		return grantval.Pair{}, err
+	}
+	target, err := ParseTarget(rawTarget)
+	if err != nil {
+		return grantval.Pair{}, fmt.Errorf("permission %q: %w", perm, err)
+	}
+	return grantval.Pair{Permission: perm, Target: grantval.Target{Kind: grantval.TargetCloudflare, Cloudflare: target}}, nil
+}
+
+// catalogScopes returns nil for syntax-only checks. A catalog with no
+// Cloudflare configuration rejects every scope.
+func catalogScopes(cat *grantval.Catalog) map[string]struct{} {
+	if cat == nil {
+		return nil
+	}
+	if cat.CloudflareScopes == nil {
+		return map[string]struct{}{}
+	}
+	return cat.CloudflareScopes
 }
 
 // ParseTarget canonicalizes a Cloudflare target: "account" or a zone name.
@@ -97,6 +129,11 @@ func ParseRule(perm, target string) (Rule, error) {
 		target = t
 	}
 	return Rule{Scope: scope, Target: target}, nil
+}
+
+// MatchesPair reports whether a Cloudflare grant pair falls inside the rule.
+func (r Rule) MatchesPair(pair grantval.Pair) bool {
+	return pair.Target.Kind == grantval.TargetCloudflare && r.Matches(pair.Permission, pair.Target.Cloudflare)
 }
 
 // Matches reports whether a canonical requested pair (perm, target) falls

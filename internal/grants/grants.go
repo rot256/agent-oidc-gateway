@@ -85,8 +85,7 @@ func ValidateScope(scope string, cat *Catalog) error {
 		return err
 	}
 	if cloudflare.IsPermission(scope) {
-		_, err := cloudflare.ParsePermission(scope, cloudflareScopes(cat))
-		return err
+		return cloudflare.ValidateScope(scope, cat)
 	}
 	return fmt.Errorf("unknown permission %q", scope)
 }
@@ -148,14 +147,7 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 	}
 
 	if cloudflare.IsPermission(permission) {
-		if _, err := cloudflare.ParsePermission(permission, cloudflareScopes(cat)); err != nil {
-			return Pair{}, err
-		}
-		target, err := cloudflare.ParseTarget(rawTarget)
-		if err != nil {
-			return Pair{}, fmt.Errorf("permission %q: %w", permission, err)
-		}
-		return Pair{Permission: permission, Target: Target{Kind: TargetCloudflare, Cloudflare: target}}, nil
+		return cloudflare.ParsePair(permission, rawTarget, cat)
 	}
 
 	return Pair{}, fmt.Errorf("unknown permission %q", permission)
@@ -171,18 +163,6 @@ func awsTemplates(cat *Catalog) map[string]struct{} {
 		return map[string]struct{}{}
 	}
 	return cat.AWSTemplates
-}
-
-// cloudflareScopes returns the configured scopes, or nil (syntax only) for a
-// nil catalog. A catalog without Cloudflare yields an empty set.
-func cloudflareScopes(cat *Catalog) map[string]struct{} {
-	if cat == nil {
-		return nil
-	}
-	if cat.CloudflareScopes == nil {
-		return map[string]struct{}{}
-	}
-	return cat.CloudflareScopes
 }
 
 // Covers reports whether held pair `held` covers requested pair `req`.

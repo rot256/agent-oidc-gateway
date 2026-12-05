@@ -305,16 +305,11 @@ func (c *memoryCore) sweeperLoop() {
 
 func buildCatalog(cfg *config.Config) *grants.Catalog {
 	cat := &grants.Catalog{
-		AWSTemplates:    aws.CatalogTemplates(cfg.AWS),
-		Boxes:           sshpolicy.CatalogBoxes(cfg.Boxes),
-		Secrets:         secretpolicy.CatalogSecrets(cfg.Secrets),
-		HetznerProjects: hetznerpolicy.CatalogProjects(cfg.Hetzner),
-	}
-	if cfg.Cloudflare != nil {
-		cat.CloudflareScopes = make(map[string]struct{}, len(cfg.Cloudflare.Scopes))
-		for name := range cfg.Cloudflare.Scopes {
-			cat.CloudflareScopes[name] = struct{}{}
-		}
+		AWSTemplates:     aws.CatalogTemplates(cfg.AWS),
+		CloudflareScopes: cloudflare.CatalogScopes(cfg.Cloudflare),
+		Boxes:            sshpolicy.CatalogBoxes(cfg.Boxes),
+		Secrets:          secretpolicy.CatalogSecrets(cfg.Secrets),
+		HetznerProjects:  hetznerpolicy.CatalogProjects(cfg.Hetzner),
 	}
 	return cat
 }

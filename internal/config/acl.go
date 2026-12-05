@@ -240,7 +240,7 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 		return sshpolicy.MatchesBox(r.Permission, r.Target, pair)
 
 	case cloudflare.IsPermission(r.Permission):
-		return pair.Target.Kind == grants.TargetCloudflare && r.Cloudflare.Matches(pair.Permission, pair.Target.Cloudflare)
+		return r.Cloudflare.MatchesPair(pair)
 
 	default:
 		return false
