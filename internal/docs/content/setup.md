@@ -3,7 +3,7 @@
 ## Session Key
 
 Your first `request_access` call creates a session and returns a `session_key` prefixed with `gws_`.
-Store it in `.gw/session` inside your workspace (excluded from git by the harness global excludes) and pass it as `session_key` to subsequent MCP tool calls.
+Store it in `.gw/session` inside your workspace and exclude that file from Git. Pass the key as `session_key` to subsequent tools that operate on your session.
 Session keys are shown once and never echoed again. Never print or commit them.
 
 ## Transport
@@ -37,7 +37,7 @@ ssh -T -F .gw/ssh_config box1+agent@gateway.internal uname -a
 sftp -F .gw/ssh_config box1+agent@gateway.internal
 ```
 
-Only `exec` and the `sftp` subsystem are permitted; interactive shells, PTYs, port forwarding, agent forwarding, X11, and environment variables are refused. Certificates are valid at most until the session's idle timeout; call `ssh_certificate` again when a certificate expires.
+Only `exec` and the `sftp` subsystem are permitted; interactive shells, PTYs, port forwarding, agent forwarding, X11, and environment variables are refused. SSH connections close when the certificate expires, even if the session remains live. Check the returned `valid_before` timestamp and obtain a fresh certificate before reconnecting.
 
 ## Tokenized API Secrets
 
@@ -51,11 +51,11 @@ EXAMPLE_API_BASE_URL=https://<gateway>/fwd/https/api.example.com/v1
 EXAMPLE_API_KEY=gwt_...
 ```
 
-Each token works only for its exact approved destination while its grant and session remain live. Place the token only in its declared header; requests that echo the token in another header, the URL, or the request body are refused.
+Each token works only for its exact approved destination while its grant and session remain live. Place the token only in its declared header; requests that echo the token in another header, the URL, or the request body are refused. The forwarding and Hetzner proxies strip byte-range request headers and reject partial upstream responses.
 
 ### Kubernetes (`kubectl`)
 
-Secrets registered with `upgrade: true` allow only WebSocket upgrades through `/fwd/https/<host:port>`. Kubernetes clients that need an upgrade must support WebSocket streaming. SPDY and other upgrade protocols are refused.
+Secrets registered with `upgrade: true` allow only WebSocket upgrades through `/fwd/https/<host:port>`. Kubernetes clients that need an upgrade must support WebSocket streaming. The gateway refuses SPDY and other upgrade protocols. It scrubs known credential forms in upstream WebSocket messages, including across continuation frames.
 
 Point a kubeconfig at the gateway forwarding URL with the `gwt_` token as the user bearer token (and the gateway CA so `kubectl` trusts the gateway certificate):
 
@@ -110,7 +110,7 @@ provider "hcloud" {
 
 Or pass `HCLOUD_ENDPOINT` and `HCLOUD_TOKEN` in the environment with an empty `provider "hcloud" {}` block.
 
-Requests must send the `gwt_` token only in `Authorization: Bearer gwt_...` and never echo it in another header, the URL, or the body. Unknown routes, out-of-scope resources, label-stripping updates, and ungranted dangerous actions are refused by the gateway.
+Requests must send the `gwt_` token only in `Authorization: Bearer gwt_...` and never echo it in another header, the URL, or the body. The gateway validates response JSON and scrubs credentials after decoding. Unknown routes, out-of-scope resources, label-stripping updates, and ungranted dangerous actions are refused by the gateway.
 
 ## Commit Signing
 
@@ -207,4 +207,6 @@ trap - EXIT INT TERM
 
 ## Git Transport
 
-When enabled in later phases, the harness configures `GIT_SSH_COMMAND` to connect directly to the gateway over SSH (`git@`).
+When Git-over-SSH is configured, use the same session certificate and SSH config with `GIT_SSH_COMMAND='ssh -F .gw/ssh_config'` and a remote like `git@gateway.internal:acme/widgets.git`. Request repo-wide `github:read` for fetch and `github:write` for push. Use the exact GitHub repository spelling.
+
+Pushes may update only your session's branch prefix. Create branches from the verified upstream default branch, and respect the repository's protected paths on every introduced commit. An operator can also block changes to `.github` and opt in to non-fast-forward pushes within your prefix. Deleting refs is refused.
