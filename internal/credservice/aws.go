@@ -14,9 +14,9 @@ func (m *Manager) ServeAWSCredentials(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "locked", http.StatusServiceUnavailable)
 		return
 	}
-	c.mu.Lock()
+	c.mu.RLock()
 	handler := c.awsCredentials
-	c.mu.Unlock()
+	c.mu.RUnlock()
 	handler.ServeHTTP(w, r)
 }
 
@@ -25,33 +25,29 @@ func (c *memoryCore) authorizeAWSTokenFor(handler *aws.Handler, raw, template st
 		return aws.Authorization{}, false
 	}
 	hash := sha256.Sum256([]byte(raw))
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 
 	if handler != c.awsCredentials {
 		return aws.Authorization{}, false
 	}
 	now := c.now().UTC()
-	rec, ok := c.tokensByHash[hash]
-	if !ok || rec.awsLease == nil || rec.awsLease.Target.Template != template {
+	rec := c.tokensByHash[hash]
+	if rec == nil || !aws.IsPermission(rec.key.pair.Permission) || rec.key.pair.Target.AWS.Template != template {
 		return aws.Authorization{}, false
 	}
-	s, ok := c.sessionsByID[rec.sessionID]
-	if !ok || !c.pruneSessionLocked(s, now) {
+	s := c.sessionsByID[rec.sessionID]
+	g := c.bestTokenGrantLocked(rec, now)
+	if s == nil || g == nil {
 		return aws.Authorization{}, false
 	}
-	g, ok := s.grants[rec.grantID]
-	if !ok || !c.isGrantLiveLocked(g, now) || g.ctx.Err() != nil {
-		return aws.Authorization{}, false
-	}
-	s.lastUsedAt = now
-	g.lastUsedAt = now
+	g.use(s, now)
 	return aws.Authorization{
-		SessionID: rec.sessionID,
-		GrantID:   rec.grantID,
-		ExpiresAt: g.expiresAt,
+		SessionID: s.id,
+		GrantID:   g.id,
+		ExpiresAt: g.expiry(),
 		Context:   g.ctx,
-		Lease:     rec.awsLease,
+		Lease:     g.awsLease,
 	}, true
 }
 

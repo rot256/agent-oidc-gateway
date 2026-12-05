@@ -311,9 +311,10 @@ func (g gateOnlyService) AuthorizeSession(ctx context.Context, sessionID string,
 }
 
 type concSession struct {
-	id      string
-	grantID string
-	signer  ssh.Signer
+	id          string
+	grantID     string
+	signGrantID string
+	signer      ssh.Signer
 }
 
 // newConcEnv builds a credential service with an auto-approved ssh and
@@ -398,9 +399,8 @@ func concConfig(hostKeyPEM, caKeyPEM, signKeyPEM, boxAddr, boxHostKey, boxAcctKe
 			"box1-auto":                {None: true},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access:        config.Duration(access),
-			RefreshWindow: config.Duration(2 * access),
-			SessionIdle:   config.Duration(time.Hour),
+			Access:      config.Duration(access),
+			SessionIdle: config.Duration(time.Hour),
 		},
 		Signing: sshpolicy.SigningConfig{Key: signKeyPEM},
 		GitHub: githubpolicy.GitHubConfig{
@@ -437,7 +437,8 @@ func (e *concEnv) newSession(t *testing.T) concSession {
 func newConcSession(t *testing.T, svc *credservice.Manager) (concSession, time.Time) {
 	t.Helper()
 	ctx := context.Background()
-	res, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
+	hard := false
+	res, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Refresh: &hard,
 		Pairs: []credservice.PairInput{
 			{Permission: "ssh:" + concBox + ":" + concAccount, Target: concBox},
 			{Permission: sshpolicy.PermSignCommit},
@@ -463,7 +464,19 @@ func newConcSession(t *testing.T, svc *credservice.Manager) (concSession, time.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	return concSession{id: res.SessionID, grantID: res.GrantID, signer: signer}, res.ExpiresAt
+	auth, err := svc.AuthorizeSession(ctx, res.SessionID, sshPairForTest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	signPair, err := grants.ParsePair(sshpolicy.PermSignCommit, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signAuth, err := svc.AuthorizeSession(ctx, res.SessionID, signPair)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return concSession{id: res.SessionID, grantID: auth.GrantID, signGrantID: signAuth.GrantID, signer: signer}, auth.ExpiresAt
 }
 
 func (e *concEnv) dialAs(user string, s concSession) (*ssh.Client, error) {
@@ -1184,6 +1197,7 @@ func TestConcurrencySignTeardown(t *testing.T) {
 					t.Fatalf("Close: %v", err)
 				}
 			} else {
+				sess.grantID = sess.signGrantID
 				revoke(t, env, tc.end, sess)
 			}
 			if tc.gateOnly {

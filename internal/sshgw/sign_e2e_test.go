@@ -250,9 +250,8 @@ func TestSSHCommitSigningEndToEnd(t *testing.T) {
 			"github-read":              {Principals: []string{"user:approver-1"}},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access:        config.Duration(12 * time.Hour),
-			RefreshWindow: config.Duration(24 * time.Hour),
-			SessionIdle:   config.Duration(30 * time.Minute),
+			Access:      config.Duration(12 * time.Hour),
+			SessionIdle: config.Duration(30 * time.Minute),
 		},
 		Signing: sshpolicy.SigningConfig{
 			Key: ownerSignPrivPEM,
@@ -875,9 +874,8 @@ func TestSSHSignRefusedWithoutSigningKeyConfigured(t *testing.T) {
 			"sign-auto": {None: true},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access:        config.Duration(time.Hour),
-			RefreshWindow: config.Duration(time.Hour),
-			SessionIdle:   config.Duration(5 * time.Minute),
+			Access:      config.Duration(time.Hour),
+			SessionIdle: config.Duration(5 * time.Minute),
 		},
 		// Signing.Key intentionally empty.
 		LoadedAt: time.Now().UTC(),
@@ -971,9 +969,8 @@ func TestSSHSignClosesAndRefusesOnGrantExpiry(t *testing.T) {
 			"sign-auto": {None: true},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access:        config.Duration(400 * time.Millisecond),
-			RefreshWindow: config.Duration(time.Second),
-			SessionIdle:   config.Duration(5 * time.Minute),
+			Access:      config.Duration(400 * time.Millisecond),
+			SessionIdle: config.Duration(5 * time.Minute),
 		},
 		Signing: sshpolicy.SigningConfig{
 			Key: ownerSignPrivPEM,

@@ -402,12 +402,19 @@ func (m *Manager) CheckTarget(ctx context.Context, scope, target string) error {
 // token is deleted.
 func (m *Manager) Token(ctx, grantCtx context.Context, grantID, scope, target string, end time.Time) (string, error) {
 	k := key{grantID, scope, target}
-	need := floorSecond(end)
-	if v, ok := m.cached(k, need); ok {
-		return v, nil
+	now := m.now()
+	// Use a stable cap within each hour to avoid extending an upstream token
+	// on every request under a long-running grant.
+	cap := now.Truncate(time.Hour).Add(12 * time.Hour)
+	if end.IsZero() || end.After(cap) {
+		end = cap
 	}
+	need := floorSecond(end)
 	if grantCtx.Err() != nil {
 		return "", ErrGrantEnded
+	}
+	if v, ok := m.cached(k, need); ok {
+		return v, nil
 	}
 	if !need.After(m.now()) {
 		return "", scopeError("the grant ends too soon for a Cloudflare token")

@@ -194,7 +194,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	authRes, err := h.auth.AuthorizeToken(r.Context(), rawToken, destOrigin)
+	authRes, err := h.auth.AuthorizeToken(credservice.WithoutGrantActivity(r.Context()), rawToken, destOrigin)
 	if err != nil {
 		switch {
 		case errors.Is(err, credservice.ErrLocked):

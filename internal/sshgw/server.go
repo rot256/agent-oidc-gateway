@@ -368,7 +368,7 @@ func (s *Server) authenticateUser(user string, pubKey ssh.PublicKey) (*ssh.Permi
 
 	ctx, cancel := context.WithTimeout(s.baseCtx, s.handshakeTimeout)
 	defer cancel()
-	if _, err := s.authorizeAnyBoxMode(ctx, sessionID, box, account); err != nil {
+	if _, err := s.authorizeAnyBoxMode(credservice.WithoutGrantActivity(ctx), sessionID, box, account); err != nil {
 		s.log.Warn("ssh_auth_rejected", "session", sessionID, "reason", "access_denied", "box", box, "account", account)
 		return nil, errors.New("access denied")
 	}
@@ -490,31 +490,37 @@ func (bc *bastionConn) watchGrant(authRes *credservice.AuthorizationResult, mode
 		defer recheckTicker.Stop()
 
 		for {
-			expDelay := current.ExpiresAt.Sub(bc.srv.now())
-			if expDelay < 0 {
-				expDelay = 0
+			var expC <-chan time.Time
+			var expTimer *time.Timer
+			if !current.ExpiresAt.IsZero() {
+				expTimer = time.NewTimer(max(0, current.ExpiresAt.Sub(bc.srv.now())))
+				expC = expTimer.C
 			}
-			expTimer := time.NewTimer(expDelay)
+			stopExpiry := func() {
+				if expTimer != nil {
+					expTimer.Stop()
+				}
+			}
 
 			select {
 			case <-bc.ctx.Done():
-				expTimer.Stop()
+				stopExpiry()
 				return
 			case <-bc.sessDone:
-				expTimer.Stop()
+				stopExpiry()
 				bc.closeAll()
 				return
 			case <-current.Done:
-				expTimer.Stop()
+				stopExpiry()
 				bc.closeAll()
 				return
-			case <-expTimer.C:
+			case <-expC:
 				next, err := bc.recheck(mode)
 				if err != nil {
 					bc.closeAll()
 					return
 				}
-				if !next.ExpiresAt.After(current.ExpiresAt) {
+				if !next.ExpiresAt.IsZero() && !next.ExpiresAt.After(current.ExpiresAt) {
 					// Guard against sub-millisecond boundary spins between clocks.
 					select {
 					case <-bc.ctx.Done():
@@ -524,7 +530,7 @@ func (bc *bastionConn) watchGrant(authRes *credservice.AuthorizationResult, mode
 				}
 				current = next
 			case <-recheckTicker.C:
-				expTimer.Stop()
+				stopExpiry()
 				next, err := bc.recheck(mode)
 				if err != nil {
 					bc.closeAll()
@@ -539,6 +545,7 @@ func (bc *bastionConn) watchGrant(authRes *credservice.AuthorizationResult, mode
 func (bc *bastionConn) recheck(mode string) (*credservice.AuthorizationResult, error) {
 	ctx, cancel := context.WithTimeout(bc.ctx, bc.srv.handshakeTimeout)
 	defer cancel()
+	ctx = credservice.WithoutGrantActivity(ctx)
 	if bc.mode == connModeSign {
 		return bc.srv.authorizeSign(ctx, bc.sessionID)
 	}

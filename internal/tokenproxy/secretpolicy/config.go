@@ -30,8 +30,6 @@ type SecretConfig struct {
 	UpstreamCA     string            `yaml:"upstream_ca,omitempty"`
 	Inject         InjectConfig      `yaml:"inject"`
 	Upgrade        bool              `yaml:"upgrade,omitempty"`
-	Lifetime       cfgval.Duration   `yaml:"lifetime,omitempty"`
-	Refresh        *bool             `yaml:"refresh,omitempty"`
 }
 
 func mustMarshalNode(n *yaml.Node) []byte {
@@ -53,7 +51,11 @@ func (s *SecretConfig) UnmarshalYAML(value *yaml.Node) error {
 
 	var inlineCAs map[string]string
 	for i := 0; i+1 < len(rewritten.Content); i += 2 {
-		if rewritten.Content[i].Value != "destinations" {
+		field := rewritten.Content[i].Value
+		if field == "lifetime" || field == "refresh" {
+			return fmt.Errorf("secret %s was removed; set it per pair in request_access", field)
+		}
+		if field != "destinations" {
 			continue
 		}
 		destNode := rewritten.Content[i+1]

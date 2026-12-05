@@ -142,10 +142,10 @@ bearer_token_env_var = "GATEWAY_MCP_TOKEN"
 
 - **A session represents one agent context** (such as one agent thread or batch job). Each session has a random 256-bit ID used in branch prefixes (`agent/<id>/…`), PR ownership, and signing records, so restarts cannot hand one session's branches or PRs to another.
 - **Keys:** a session key is 256 random bits, base64url-encoded with a `gws_` prefix. The gateway stores only its SHA-256 hash and looks sessions up by hash. Keys are never logged or echoed after creation.
-- **Lifetime:** a session key never changes. It remains valid while any of its grants is live or within its refresh window. Once it has none, it expires after an idle timeout (default 60 minutes since last use), ending the session.
+- **Lifetime:** a session key never changes. It remains valid while any of its grants is live, including an idle-based grant before its current deadline or a grant with lifetime `never`. Once it has no live grants, the gateway applies `lifetimes.session_idle` (60 minutes by default, measured from the session’s last use).
 - **Sessions are free:** any agent may create one on its first `request_access` call. Unapproved requests are hidden from the owner UI and expire after 15 minutes.
 - **Getting a key:** the first `request_access` call creates a session and returns `session_key` once in the tool result. The agent stores it in `.gw/session` and passes it as an argument to MCP tools that act on the session.
-- **Authority:** session tools require both the session key and the MCP client token bound to it. SSH uses session certificates, and API proxies use grant-bound tokens. Source IP addresses, MCP session IDs, and agent-supplied labels never grant authority.
+- **Authority:** session tools require both the session key and the MCP client token bound to it. SSH uses session certificates, and API proxies use session resource tokens backed by live grants. Source IP addresses, MCP session IDs, and agent-supplied labels never grant authority.
 - **Isolation:** status responses and errors describe only the caller's own session. No tool takes a session ID or grant ID, and grants cannot move between sessions.
 - **Sub-agents:** there is no separate delegation mechanism. A parent agent shares its session key with its sub-agents, which then act under the same session, grants, branch prefix, and audit identity.
 
@@ -186,7 +186,7 @@ The `capabilities()` tool requires no grant (and accepts an optional `session_ke
 - configured SSH boxes and accounts;
 - registered tokenized secrets (names, destinations, and upgrade support);
 - approval-free rules (`access: none`), without naming approvers or groups;
-- default access lifetime, refresh window, and longer lease options;
+- default and maximum finite access lifetime, plus the `never` option;
 - the caller's own live grants when `session_key` is supplied.
 
 It never exposes credentials, other sessions, or owner UI details. Optional `description` fields on registered secrets and configured boxes are shown to agents in `capabilities()` and `docs(topic)`, so they must not contain secrets.
@@ -195,34 +195,45 @@ It never exposes credentials, other sessions, or owner UI details. Optional `des
 
 1. **Request everything up front:** the agent calls `request_access(pairs, lifetime, refresh, session_key?)` with all `(permission, target)` pairs needed for the task (capped at 128 pairs per request and bounded request/target sizes).
    - Grants store exact pairs rather than a Cartesian product.
-   - Pairs already covered by the session's live grants (meeting the effective lifetime and refresh requirements) are subtracted automatically; if nothing new is needed, no approval is created.
+   - Pairs already covered by the session’s live grants are subtracted automatically. Pass the same session key to expand its permissions or request a new lifetime for a pair.
    - Pairs covered by a credential group with `access: none` are granted immediately without a browser step.
    - OIDC identity scopes (`openid`, `profile`, `email`, `groups`, `offline_access`) are always rejected.
 2. **Record the request:** the gateway stores a pending request with a 256-bit random request ID and returns `{request_id, approve_url, status: "pending", session_key (first call only)}`.
    - `approve_url` points to `https://<ui-host>/approve/<request_id>` on the separate owner/approver listener (§10b). Agents never have network access to that listener; to an agent the URL is opaque text to pass to a human.
 3. **Pass the link on:** the tool response instructs the agent to pass `approve_url` verbatim to the owner and wait via `access_status`.
 4. **Review and approve on the approve page:** an authenticated user opens `/approve/<request_id>` rendered by the gateway itself:
-   - displays each `(permission, target)` pair, lifetime/refresh label, and a `private` pill for `github:read`;
+   - displays each `(permission, target)` pair with duration and refresh pills, a distinct red `never` pill, and a `private` pill for `github:read`;
    - checks the signed-in user's identity and groups against the approval policy of every pair;
    - marks any disallowed pair as `not allowed` without revealing who could approve it, and disables both **Approve** and **Decline** when any row is disallowed (enforced server-side as well);
    - **Approve** and **Decline** are `POST` requests protected by `Origin` verification and single-use session-bound CSRF tokens;
-   - clicking **Approve** creates the grant(s) directly in gateway memory (splitting mixed per-credential defaults into separate grants when needed) with no second redirect to the identity provider.
+   - clicking **Approve** creates one independently expiring grant per approved pair directly in gateway memory with no second redirect to the identity provider.
 5. **Polling for the outcome:** agents learn the outcome via `access_status(session_key, request, wait_seconds)` (long-polling up to 900 s, with at most two concurrent long polls per session).
 6. **Expiry:** unapproved requests expire after 15 minutes and are never renewed automatically.
 
 ### 5.3 Lifetime and refresh
 
-- **Default access lifetime:** set a positive `lifetimes.access` and `lifetimes.refresh_window`. The example uses 12 and 24 hours, respectively. If the request omits `lifetime`, a registered secret can supply its own default. Explicit `lifetime: default` uses `lifetimes.access`.
-- **Refreshable grants:** `refresh` defaults to true unless overridden for the secret. Until the configured refresh window closes after expiry, the agent may call `refresh_access` to renew the grant for another access period. Refreshing repeats with no absolute cap until revoked, the session ends, or the approver is no longer permitted by the current policy.
-- **Multi-day leases (`3d`, `7d`):** human-approved grants renew in the background ahead of access expiry during the lease. Approval-free grants receive at least the requested lease duration at issuance.
-- **Policy re-check on refresh and renewal:** every `refresh_access` call and every background lease renewal re-checks that the original approver (using the latest username and groups recorded at login for their `(issuer, sub)`) is still permitted by the current access policy for every pair in the grant. If not, the grant is ended immediately.
+Each pair accepts `lifetime` and `refresh`. Request-level values supply defaults for pairs that omit the corresponding field. The gateway rejects conflicting settings for duplicate pairs.
+
+| Pair options | Effect |
+|---|---|
+| `lifetime: 1h, refresh: false` | Ends one hour after approval. |
+| `lifetime: 1h, refresh: true` | Ends after one hour without authorized use. Each authorized use moves that pair’s deadline to one hour from the use. |
+| `lifetime: never, refresh: false` | Has no time-based expiry. |
+| `lifetime: never, refresh: true` | Equivalent to `never` with refresh disabled. |
+
+- A finite lifetime accepts positive Go durations or a numeric day suffix. For example, `1h30m`, `3d`, and `1.5d` are valid. The maximum finite lifetime is 365 days. Omitted or explicit `default` uses `lifetimes.access`. Refresh defaults to true.
+- `refresh_access` explicitly keeps live idle-based grants alive. It does nothing for `never` grants and cannot revive expired grants. Remove `lifetimes.refresh_window` and any secret-level `lifetime` or `refresh` fields from old configs.
+- A live `never` grant covers any lifetime or refresh setting for the same permission and target. A finite hard-deadline request requires at least that much time remaining. An idle-based request requires a live idle-based grant with at least the requested idle duration. A fully covered request counts as use. A finite grant cannot cover `never`.
+- Approval-free groups (`access: none`) accept the same lifetime and refresh options, including `never`.
+- The gateway rechecks the approval policy for every live grant once per minute. For a human approval it uses the latest recorded login for the original approver’s `(issuer, sub)`. Re-login also rechecks that approver’s grants before the login callback returns. For approval-free grants the rule must still allow automatic approval. Policy failures revoke the affected grant.
+- SSH certificates retain their session-certificate limit. Vending one counts as use of the session’s live SSH, Git transport, and signing grants. AWS STS credentials retain their template and STS limits. Cloudflare upstream tokens expire within 12 hours and the gateway renews or reissues them on use as needed. Gateway proxy handles authorize only through live backing grants.
 
 ### 5.4 Revocation
 
 - **In the owner UI:** revoking a single grant, a session, or all sessions ends the grants immediately and cancels live work. "Revoke all" also cancels pending requests.
-- **By policy or group change:** because the gateway uses login-only OIDC (no provider polling or refresh tokens), removing an approver from a provider group takes effect at that user's next login (updating their recorded groups for both UI sessions and subsequent grant refreshes/renewals) or at gateway restart. For immediate effect before their next login, revoke their grants or session in the owner UI.
+- **By policy or group change:** because the gateway uses login-only OIDC (no provider polling or refresh tokens), removing an approver from a provider group takes effect at that user’s next login. A gateway restart ends all in-memory grants and sessions. For immediate effect before their next login, revoke their grants or session in the owner UI.
 - **By the agent:** `release_access` immediately ends all grants and pending requests for its session.
-- **Automatic:** grants end at lease end, unused refresh-window expiry, session idle expiry, or gateway restart.
+- **Automatic:** finite grants end at their approval-based or idle deadline. Session termination and gateway restart end every grant, including `never`.
 - **Live connections:** grants and sessions carry cancellation contexts covering open SSH channels, git transfers, and pollers.
 
 ### 5.5 Identity provider: login only
@@ -337,7 +348,7 @@ GitHub REST calls escape path segments and refuse redirects. The `ci_log` tool c
 
 ## 6a. Tokenized secrets (API keys)
 
-Operators register API secrets in the SOPS config. Agents receive ephemeral tokens (`gwt_…`, 256 random bits, stored hashed) bound to `(session, grant, secret, destination)` and send requests through an explicit reverse-proxy URL (no TLS interception):
+Operators register API secrets in the SOPS config. Agents receive ephemeral tokens (`gwt_…`, 256 random bits, stored hashed) bound to `(session, secret, destination)` and send requests through an explicit reverse-proxy URL (no TLS interception):
 
 ```
 EXAMPLE_API_BASE_URL=https://gateway.internal/fwd/https/api.example.com/v1
@@ -348,16 +359,15 @@ EXAMPLE_API_KEY=gwt_…
 
 1. Call `capabilities()` to discover registered secret names and their allowed `https://host[:port]` destinations.
 2. Request `token:use` with target `<secret>@https://host[:port]` via `request_access`.
-3. Once approved, `access_status` (or `request_access` for immediate grants) returns one `gwt_…` token per approved pair, shown once; the gateway stores only its SHA-256 hash.
-4. Send requests to `/fwd/https/<host[:port]>/<path>` on the agent listener with the `gwt_…` token placed solely in the secret's declared `inject.header`. Any request carrying the token for another destination, in another header, in the URL, or in the request body is refused. The token stops working as soon as its grant expires or is revoked, or when the session ends.
+3. Once approved, `access_status` (or `request_access` for immediate grants) returns a `gwt_…` token the first time that session obtains the secret and destination. The gateway stores only its SHA-256 hash.
+4. Send requests to `/fwd/https/<host[:port]>/<path>` on the agent listener with the `gwt_…` token placed solely in the secret's declared `inject.header`. Any request carrying the token for another destination, in another header, in the URL, or in the request body is refused. The token works only while a live grant backs it. A later approval for the same resource in the same session reuses the handle, including after natural expiry. Revoking the last backing grant or ending the session invalidates the handle.
 
-### Registered secrets and per-credential policy
+### Registered secrets
 
 | Field | Meaning |
 |---|---|
 | `destinations` | Exact `https://host[:port]` origins allowed for the secret. Explicitly configured private origins may carry a per-origin CA via `{origin, ca}` or `destination_cas`, with `upstream_ca` as a fallback (for example an internal Kubernetes API `https://k8s.example.internal:6443`). |
 | `inject` | Mapping specifying secret injection. Currently accepts only `header`: a single HTTP header line (e.g. `"Authorization: Bearer {}"` or `"X-Api-Key: {}"`). Never query, body, path, or host. |
-| `lifetime`, `refresh` | Per-credential defaults used when a request omits the corresponding option. A request can ask for a different lifetime or explicitly enable or disable refresh. |
 | `upgrade` | Optional flag permitting WebSocket upgrades only. |
 
 The in-process proxy applies these checks:
@@ -377,7 +387,7 @@ This is best-effort redaction, not isolation from the upstream. It cannot catch 
 
 Hetzner Console projects have no IAM: a project API token is either Read (all `GET` requests) or Read & Write (every action on every resource in the project, including `reset_password`, `request_console`, `enable_rescue`, `attach_iso`, `rebuild`, `disable_backup`, and `change_protection`, as well as Storage Boxes and Inference tokens on `api.hetzner.com`). **The gateway is the security boundary here.** Hetzner itself does not enforce label ownership, dangerous-action separation, or cross-resource scope; the gateway holds the project's Read & Write token under `hetzner.projects.<name>.token` and enforces policy on every request sent to `/hcloud/<project>/v1/...` and `/hetzner/<project>/v1/...`.
 
-- **Authentication and isolation:** each approved grant mints one `gwt_…` token per `(grant, project)` bound to `(session, grant, project)`. A token for project A is rejected on project B (with an audit alert), cannot be used on `/fwd/https/...`, and stops working immediately when its grant or session expires or is revoked, cancelling in-flight pre-flight checks and upstream requests.
+- **Authentication and isolation:** the gateway issues one `gwt_…` token per `(session, project)`. It authorizes against that project’s live backing pairs and picks up approved expansions without changing the token. A token for project A is rejected on project B (with an audit alert) and cannot be used on `/fwd/https/...`. Expiring or revoking a grant ends work authorized by it. A dangerous grant retains any narrower write scope approved alongside it, even if the accompanying write grant ends first.
 - **Deny-by-default route and body-field tables:** every operation in the vendored Hetzner Cloud and `api.hetzner.com` OpenAPI specifications is classified into `read`, `create`, `modify`, `delete`, `action:<name>`, `dangerous`, or `refused`, and every non-GET operation enforces a case-sensitive per-route request-body allowlist derived from the vendored specs. Unknown paths, methods, path-traversal segments, duplicate JSON keys, and unknown or case-variant body fields are refused before reaching Hetzner. Query strings are dropped on non-GET routes and only a minimal request header allowlist is forwarded.
 - **Label ownership (`<project>[<label>=<value>]`):** creates inject the required ownership label (or verify it matches), and under a label-scoped grant the agent may set only the ownership label plus keys explicitly listed in `hetzner.projects.<name>.agent_label_keys` (default empty), so an agent cannot add labels that enroll its servers into foreign load-balancer or firewall label selectors. Modifies, deletes, and actions pre-fetch targets via deduplicated, paginated list/GET resolution to verify ownership, attached consumers, disk images, SSH keys, and label selectors. Deleting a server requires every attached volume, Primary IP, Floating IP, network, and placement group to be in scope, because the provider detaches or auto-deletes them; a firewall or load balancer outside the scope that lists the server is accepted only when one of its label selectors matches the server and it has no direct entry for it. Leaving a placement group needs the group in scope. Pre-flight evidence is bound to the request: a single-resource response must carry the requested ID and nothing after the JSON document, and every list page must identify itself as the requested page, link only to its immediate successor, and agree with any `last_page` it reports. Missing or malformed evidence fails the request rather than counting as "nothing attached". The gateway also requires some response fields the vendored spec lists as optional (`server.volumes`, `server.load_balancers`, `server.placement_group`, `server.public_net.firewalls`, the Primary IP `id` in `server.public_net`, and `network.load_balancers`); if Hetzner omits one, scoped server deletes and network actions return 502. This is pending a check against the live API. `hcloud:dangerous` is always intersected with any accompanying label-scoped write grant.
 - **Disk contents are dangerous:** `create_image`, `enable_backup`, and creating or rebuilding a server from a snapshot or backup image require `hcloud:dangerous` (with label scope, the image must be in that scope). Deleting a server that has backups enabled or backup images bound to it, and deleting a backup image, also require `hcloud:dangerous`, because they destroy backups. Public system and app images need only `hcloud:write`. Moving an in-scope volume to another in-scope server remains a plain write, so `hcloud:write` gives access to volume contents.
@@ -464,11 +474,13 @@ After unlock the gateway polls the configured file path and waits for two consec
 
 The config's plaintext secrets already live in memory. Keeping the parsed interactive identities (including the symmetric passphrase buffer in the legacy mode) is the trade-off that makes reload possible. The new mode keeps the age identity and discards the entered passphrase. File identities are re-read when needed. Shutdown wipes buffers that support clearing and discards identity references. The age library provides no native identity zeroization API.
 
-The credential service prunes expired sessions under the old policy before publishing the replacement and reconciling active state under its lock. Sessions keep their keys and last activity time. Removing a client or rotating its `token_hash` ends its sessions, grants, forwarding tokens, and associated SSH connections. The gateway rechecks the original approver or approval-free rule on every retained pair. A partial revocation cancels in-flight uses of the shared grant context. Surviving pairs keep their grant ID, expiry, refresh window, and forwarding tokens. Lifetime defaults apply at grant or session creation, including approval of a pending default request, so a change preserves existing deadlines. The approval form binds the displayed grant terms to its submission. If a reload changes those terms before issuance, the approver must review the updated page before submitting again. Pending requests with no possible approver or a changed backing policy become terminal.
+The credential service prunes expired sessions under the old policy before publishing the replacement and reconciling active state under its lock. Sessions keep their keys and last activity time. Removing a client or rotating its `token_hash` ends its sessions, grants, forwarding tokens, and associated SSH connections. The gateway rechecks the original approver or approval-free rule on every retained pair. Revoking a pair cancels in-flight uses of its grant context. Surviving grants keep their IDs, deadlines, and gateway tokens. Pending pairs that request the default lifetime use the current configured duration at approval. The approval submission binds the displayed lifetime and refresh pills to each pair. A reload that changes those terms requires review of the updated page before approval. Pending requests with no possible approver or a changed backing policy become terminal.
 
 Reload compares the settings used by each pair. A forwarding origin change, injection rule, CA, or upgrade change revokes its pair. The existing gateway token follows a secret value rotation. A GitHub API token change revokes GitHub pairs because repository identity resolution uses it. Git SSH key or pin changes revoke Git read and write pairs. Push policy and protected path changes affect writes, and allowed-base changes affect pull requests for that repository. Signing identity or key changes affect signing. SSH box grants depend on the selected account key, dial address, and pinned host key. AWS grants depend on the template and shared STS region and credentials. Hetzner grants depend on their project token and label policy. Cloudflare grants depend on their scope's permission groups and shared account, minting key, and egress policy. The replacement Cloudflare manager can remint upstream tokens for surviving gateway tokens. Metadata descriptions and unrelated targets leave existing grants intact.
 
 The gateway removes withdrawn forwarding tokens. SSH certificates authenticate a live session and still require an active grant for each scoped operation. Credentials already delivered to an external system, such as an issued STS credential, remain subject to that system's expiry and revocation rules.
+
+Retained grants keep their approved duration, refresh mode and deadline. A changed default duration applies to future requests and cancels pending requests that used the earlier default.
 
 Listener settings, instance name, OIDC settings, unlock principals, and SSH listener keys require restart. Replacing the `age_identity` ciphertext also requires restart so the operator can verify the new passphrase and key. Changing the GitHub API origin also requires restart, as does changing the SSH upstream address when Git over SSH is enabled. Backend policy and key updates apply to new requests. In-flight operations can finish with the snapshot they started with where their grants remain valid. The owner sessions page and audit log record the latest outcome. Reload failure messages describe the failing stage without logging decrypted data.
 
@@ -520,7 +532,6 @@ access:
 
 lifetimes:
   access: 12h
-  refresh_window: 24h
   session_idle: 60m
 
 github:
@@ -558,8 +569,6 @@ secrets:
     inject:
       header: "Authorization: Bearer {}"
     upgrade: true
-    lifetime: 1h
-    refresh: false
 ```
 
 ## 13. Accepted risks
@@ -569,7 +578,7 @@ secrets:
 - Repository CI behaviour is not enforced by the gateway (§9).
 - Commit signing (`sign:commit`) is independent of repository access; signed commits can be pushed anywhere, and attribution rests on the gateway's audit log.
 - The gateway enforces nothing about which parts of the SOPS file are encrypted. SOPS's MAC does not bind the key names of plaintext entries, and bootstrap fields are read before decryption. Someone who can write the deployed file can therefore move plaintext approval rules or change plaintext bootstrap fields undetected. Encrypting those sections (SOPS's default) binds them.
-- A refreshable grant can be refreshed indefinitely without re-approval; revocation, policy removal (re-checked on refresh and lease renewal), or the session's end stops it.
+- An actively used idle-based grant can remain live indefinitely. A `never` grant remains live without use. Revocation, policy removal, session termination, and restart end either grant.
 - For branch-scoped `pr_merge` grants, GitHub's merge API binds only `expected_head_sha` and not the base branch, so a collaborator with write access who retargets the PR in the instant between the gateway's final re-fetch and the merge PUT is an accepted race (`pr_edit` cannot retarget bases).
 
 ## 14. Open decisions

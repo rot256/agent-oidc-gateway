@@ -107,30 +107,6 @@ func TestSubtractHeldAndCovers(t *testing.T) {
 	}
 }
 
-func TestScopesForRequest(t *testing.T) {
-	p1, _ := ParsePair("github:write", "acme/infra", nil)
-	p2, _ := ParsePair("github:write", "acme/other", nil)
-	p3, _ := ParsePair("github:pr", "acme/infra", nil)
-
-	scopes, err := ScopesForRequest([]Pair{p1, p2, p3}, "3d", true)
-	if err != nil {
-		t.Fatalf("ScopesForRequest error: %v", err)
-	}
-	want := []string{"gateway:lifetime:3d", "gateway:refresh", "github:pr", "github:write"}
-	if len(scopes) != len(want) {
-		t.Fatalf("scopes = %v, want %v", scopes, want)
-	}
-	for i := range want {
-		if scopes[i] != want[i] {
-			t.Fatalf("scopes[%d] = %q, want %q", i, scopes[i], want[i])
-		}
-	}
-
-	if _, err := ScopesForRequest([]Pair{p1}, "30d", false); err == nil {
-		t.Fatalf("expected invalid lifetime error for 30d")
-	}
-}
-
 func TestTargetRejectsBidiControlFormatAndOversized(t *testing.T) {
 	badTargets := []struct {
 		name   string

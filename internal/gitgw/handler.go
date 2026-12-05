@@ -506,36 +506,42 @@ func (h *Handler) watchAuthorization(
 	defer ticker.Stop()
 
 	for {
-		delay := current.ExpiresAt.Sub(h.now())
-		if delay < 0 {
-			delay = 0
+		var expC <-chan time.Time
+		var expTimer *time.Timer
+		if !current.ExpiresAt.IsZero() {
+			expTimer = time.NewTimer(max(0, current.ExpiresAt.Sub(h.now())))
+			expC = expTimer.C
 		}
-		expTimer := time.NewTimer(delay)
+		stopExpiry := func() {
+			if expTimer != nil {
+				expTimer.Stop()
+			}
+		}
 
 		select {
 		case <-done:
-			expTimer.Stop()
+			stopExpiry()
 			return
 		case <-ctx.Done():
-			expTimer.Stop()
+			stopExpiry()
 			return
 		case <-sessDone:
-			expTimer.Stop()
+			stopExpiry()
 			cancelOp()
 			return
 		case <-current.Done:
-			expTimer.Stop()
+			stopExpiry()
 			cancelOp()
 			return
-		case <-expTimer.C:
+		case <-expC:
 			checkCtx, cancelCheck := context.WithTimeout(ctx, h.dialTimeout)
-			next, err := h.authorizeExec(checkCtx, sessionID, pair)
+			next, err := h.authorizeExec(credservice.WithoutGrantActivity(checkCtx), sessionID, pair)
 			cancelCheck()
 			if err != nil || next.RepoID != initial.RepoID {
 				cancelOp()
 				return
 			}
-			if !next.ExpiresAt.After(current.ExpiresAt) {
+			if !next.ExpiresAt.IsZero() && !next.ExpiresAt.After(current.ExpiresAt) {
 				select {
 				case <-done:
 					return
@@ -546,9 +552,9 @@ func (h *Handler) watchAuthorization(
 			}
 			current = next
 		case <-ticker.C:
-			expTimer.Stop()
+			stopExpiry()
 			checkCtx, cancelCheck := context.WithTimeout(ctx, h.dialTimeout)
-			next, err := h.authorizeExec(checkCtx, sessionID, pair)
+			next, err := h.authorizeExec(credservice.WithoutGrantActivity(checkCtx), sessionID, pair)
 			cancelCheck()
 			if err != nil || next.RepoID != initial.RepoID {
 				cancelOp()

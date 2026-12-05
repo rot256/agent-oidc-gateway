@@ -1,9 +1,8 @@
 # Limits
 
 - Approval request lifetime: 15 minutes (fixed).
-- Default grant access lifetime and refresh window are instance settings shown by `capabilities()`. A registered secret can override the default lifetime when the request omits `lifetime`.
-- Multi-day leases: `3d` (72 hours) or `7d` (168 hours) when requested and approved.
-- Session idle timeout: 60 minutes by default, measured from last use and checked when no grants are live or within their refresh window.
+- Default duration and the 365-day maximum finite duration are shown by `capabilities()`. Each pair can choose a duration or `never`.
+- Session idle timeout: 60 minutes by default, measured from last use and checked when no grants are live.
 - `request_access` accepts up to 128 pairs per request.
 - `access_status` accepts up to 900 seconds (15 minutes) of waiting and two concurrent long polls per session.
 - Commit signing (`sign@`) maximum payload size: 1 MiB.

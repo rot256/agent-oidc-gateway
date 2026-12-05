@@ -233,7 +233,6 @@ access:
   all-github: ["user:approver-1"]
 lifetimes:
   access: 12h
-  refresh_window: 24h
   session_idle: 60m
 github:
   token: ghp_test
@@ -603,7 +602,6 @@ access:
   all-github: ["user:approver-1"]
 lifetimes:
   access: 12h
-  refresh_window: 24h
   session_idle: 60m
 github:
   token: ghp_test

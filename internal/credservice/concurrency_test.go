@@ -178,12 +178,12 @@ func waitActivePolls(t *testing.T, mgr *Manager, sid string, n int) {
 	}
 }
 
-// concSession is a session holding exactly one approved grant that covers
-// github:read, token:use and sign:commit, plus the token minted for it.
+// concSession is a session holding one grant per approved pair and one token.
 type concSession struct {
 	key     string
 	id      string
 	grantID string
+	grants  []string
 	token   string
 }
 
@@ -203,10 +203,10 @@ func concApprovedSession(t *testing.T, mgr *Manager) concSession {
 	if err != nil || st.Status != RequestApproved || len(st.Tokens) != 1 {
 		t.Fatalf("AccessStatus after approve: st=%+v err=%v", st, err)
 	}
-	if n := concGrantCount(t, mgr, req.SessionID); n != 1 {
-		t.Fatalf("fixture session holds %d grants, want 1", n)
+	if n := concGrantCount(t, mgr, req.SessionID); n != 3 {
+		t.Fatalf("fixture session holds %d grants, want 3", n)
 	}
-	return concSession{key: req.SessionKey, id: req.SessionID, grantID: res.GrantID, token: st.Tokens[0].Token}
+	return concSession{key: req.SessionKey, id: req.SessionID, grantID: res.GrantIDs[1], grants: res.GrantIDs, token: st.Tokens[0].Token}
 }
 
 // concGrantCount returns the number of grants StatusSnapshot shows for sid,
@@ -407,8 +407,10 @@ func TestConcurrencyRevokeGrantStopsAuthorization(t *testing.T) {
 	for range concN(50, 5) {
 		s := concApprovedSession(t, mgr)
 		runRevocationRace(t, concGrantChecks(mgr, s, readPair), concNoise(mgr, s), func() {
-			if err := mgr.RevokeGrant(ctx, s.id, s.grantID, concApprover, nil); err != nil {
-				t.Errorf("RevokeGrant: %v", err)
+			for _, id := range s.grants {
+				if err := mgr.RevokeGrant(ctx, s.id, id, concApprover, nil); err != nil {
+					t.Errorf("RevokeGrant: %v", err)
+				}
 			}
 		})
 		// The grant is gone but the session itself stays live.
@@ -627,8 +629,8 @@ func TestConcurrencyApproveRequestOnce(t *testing.T) {
 		if n := wins.Load(); n != 1 {
 			t.Fatalf("%d approvals succeeded, want exactly 1", n)
 		}
-		if n := concGrantCount(t, mgr, req.SessionID); n != 1 {
-			t.Fatalf("session holds %d grants, want 1", n)
+		if n := concGrantCount(t, mgr, req.SessionID); n != 2 {
+			t.Fatalf("session holds %d grants, want 2", n)
 		}
 		if n := tokens.Load(); n != 1 {
 			t.Fatalf("%d tokens issued across access_status calls, want exactly 1", n)
@@ -1052,7 +1054,7 @@ func TestConcurrencyTokenMintRacesRevocation(t *testing.T) {
 			defer wg.Done()
 			<-start
 			concYieldOn(round/3, 1)
-			name, err := concSessionRevoke(ctx, mgr, round, req.SessionID, req.SessionKey, res.GrantID)
+			name, err := concSessionRevoke(ctx, mgr, round, req.SessionID, req.SessionKey, res.GrantIDs[1])
 			revokerName = name
 			if err != nil {
 				t.Errorf("%s: %v", name, err)

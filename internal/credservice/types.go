@@ -120,9 +120,9 @@ type Service interface {
 
 // LifetimesCapability describes the instance's grant lifetime and refresh policy.
 type LifetimesCapability struct {
-	Default         string   `json:"default"`
-	RefreshWindow   string   `json:"refresh_window"`
-	LongerLifetimes []string `json:"longer_lifetimes"`
+	Default string   `json:"default"`
+	Maximum string   `json:"maximum"`
+	Options []string `json:"options"`
 }
 
 // CapabilitiesResult is the inventory returned by the MCP capabilities() tool (§5.1a).
@@ -146,6 +146,8 @@ type CapabilitiesResult struct {
 type PairInput struct {
 	Permission string
 	Target     string
+	Lifetime   string
+	Refresh    *bool
 }
 
 // PairFailure is a pair that was approved but could not be issued.
@@ -160,7 +162,7 @@ type RequestAccessInput struct {
 	Client          string // authenticated MCP client name (§3b)
 	SessionKey      string // empty on first call; creates a new session
 	Pairs           []PairInput
-	Lifetime        string // "", "default", "3d", "7d"
+	Lifetime        string // default, a positive duration, or never
 	Refresh         *bool  // nil defaults to true (§5.3)
 }
 
@@ -249,7 +251,7 @@ type ApprovePairView struct {
 	RepoID         int64
 	Pair           grants.Pair
 	AccessDuration time.Duration
-	LeaseDuration  time.Duration
+	Lifetime       string
 	Refresh        bool
 }
 
@@ -278,6 +280,7 @@ type ApproveRequestResult struct {
 	RequestID string
 	Status    RequestState
 	GrantID   string
+	GrantIDs  []string
 	Pairs     []grants.Pair
 	ExpiresAt time.Time
 	Reason    string
@@ -329,18 +332,17 @@ type SessionView struct {
 
 // GrantView is a non-secret view of one grant.
 type GrantView struct {
-	ID               string
-	ApprovedBy       string
-	Pairs            []grants.Pair
-	Lifetime         string
-	ApprovedAt       time.Time
-	LastUsedAt       time.Time
-	ExpiresAt        time.Time
-	LeaseEnd         time.Time
-	Refreshable      bool
-	RefreshWindowEnd time.Time
-	AutoApproved     bool
-	OwnedByActor     bool `json:"-"` // Set only on status snapshots for a verified actor.
+	ID             string
+	ApprovedBy     string
+	Pairs          []grants.Pair
+	Lifetime       string
+	ApprovedAt     time.Time
+	LastUsedAt     time.Time
+	ExpiresAt      time.Time
+	AccessDuration time.Duration
+	Refreshable    bool
+	AutoApproved   bool
+	OwnedByActor   bool `json:"-"` // Set only on status snapshots for a verified actor.
 }
 
 // PendingView is a non-secret view of one pending approval request.

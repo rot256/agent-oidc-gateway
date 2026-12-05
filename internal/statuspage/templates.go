@@ -105,7 +105,9 @@ const unlockPageHTML = `<!DOCTYPE html>
 </html>
 `
 
-const approvePageHTML = `<!DOCTYPE html>
+const lifetimePillTemplate = `{{define "lifetimePills"}}{{if .Label}}<span class="pill life{{if .Never}} never{{end}}" title="{{.Title}}">{{.Label}}</span>{{if .Refresh}} <span class="pill refresh" title="{{.Title}}">refresh</span>{{end}}{{end}}{{end}}`
+
+const approvePageHTML = lifetimePillTemplate + `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -139,7 +141,7 @@ const approvePageHTML = `<!DOCTYPE html>
       <div class="ar{{if .Lack}} lack{{end}}">
         <span class="ar-t"><span class="ar-n">{{.Target}}{{if .EscapedTarget}}<code class="ar-escaped">{{.EscapedTarget}}</code>{{end}}</span>{{- if .Private}} <span class="pill priv">private</span>{{- end}}</span>
         <span class="ar-p">{{.PermLabel}}{{- if .Detail}} <span class="ar-b">{{.Detail}}</span>{{- end}}</span>
-        <span class="ar-l">{{.Lifetime}}</span>
+        <span class="ar-l">{{if .Lack}}not allowed{{else}}{{template "lifetimePills" .Lifetime}}{{end}}</span>
       </div>
       {{- end}}
     </div>
@@ -164,7 +166,7 @@ const approvePageHTML = `<!DOCTYPE html>
 </html>
 `
 
-const sessionsPageHTML = `<!DOCTYPE html>
+const sessionsPageHTML = lifetimePillTemplate + `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -221,7 +223,7 @@ const sessionsPageHTML = `<!DOCTYPE html>
         <div class="gblock">
           <div class="grant">
             <span class="gname">Grant {{add1 $idx}}</span>
-            <span class="gmeta">approved <b>{{fmtHM $g.ApprovedAt}}</b> · last used <b>{{fmtHM $g.LastUsedAt}}</b> · expires <b>{{fmtGrantEnd $g}}</b>{{- if and $g.Refreshable (not $g.RefreshWindowEnd.IsZero)}} · refresh until <b>{{fmtDateHM $g.RefreshWindowEnd $g.ApprovedAt}}</b>{{- end}}</span>
+            <span class="gmeta">approved <b>{{fmtHM $g.ApprovedAt}}</b> · last used <b>{{fmtHM $g.LastUsedAt}}</b></span>
             {{- if or $.CanRevokeAll $g.OwnedByActor}}
             <form class="inline-form sp" method="POST" action="/revoke/grant">
               <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
@@ -232,7 +234,7 @@ const sessionsPageHTML = `<!DOCTYPE html>
             {{- end}}
           </div>
           {{- range $p := $g.Pairs}}
-          <div class="perm-line"><span class="perm">{{$p.Permission}}</span><span class="tgt">{{$p.Target.String}}</span></div>
+          <div class="perm-line"><span class="perm">{{$p.Permission}}</span><span class="tgt">{{$p.Target.String}}</span><span class="ar-l">{{template "lifetimePills" (grantPills $g)}}{{if not $g.ExpiresAt.IsZero}} <span class="grant-expiry">expires {{fmtDateTime $g.ExpiresAt}}</span>{{end}}</span></div>
           {{- end}}
         </div>
         {{- end}}

@@ -350,7 +350,6 @@ access:
   cluster-access: ["user:approver-1"]
 lifetimes:
   access: 12h
-  refresh_window: 24h
   session_idle: 60m
 github:
   token: ghp_test
@@ -386,8 +385,6 @@ secrets:
     inject:
       header: "Authorization: Bearer {}"
     upgrade: true
-    lifetime: 250ms
-    refresh: false
 `,
 		config.HashClientToken("gwc_upgrade_test_client_token"),
 		indentLines(sshKey, "    "),
@@ -438,8 +435,14 @@ secrets:
 	// Helper: real request -> approve -> access_status -> gwt_ token flow.
 	mintToken := func(secretName string) (sessionKey, sessionID, grantID, token string) {
 		t.Helper()
+		lifetime := ""
+		noRefresh := false
+		if secretName == "short-cluster-api" {
+			lifetime = "250ms"
+		}
 		reqRes, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
-			Client: "test-agent",
+			Client:   "test-agent",
+			Lifetime: lifetime, Refresh: &noRefresh,
 			Pairs: []credservice.PairInput{
 				{Permission: "token:use", Target: secretName + "@" + upstreamOrigin},
 			},

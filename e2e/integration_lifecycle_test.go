@@ -72,7 +72,7 @@ func (f *integration) checkConcurrency(t *testing.T, first, second *mcp.ClientSe
 				t.Fatalf("revoke grant: HTTP %d", status)
 			}
 			f.ssh.checkBox(t, f, revoked, false)
-			f.proxy.check(t, f, revoked.token, false)
+			f.proxy.check(t, f, revoked.token, true)
 			f.checkRepository(t, revoked, true)
 		}},
 		integrationWorker{"release session", func(t *testing.T) {
@@ -92,7 +92,6 @@ func (f *integration) checkConcurrency(t *testing.T, first, second *mcp.ClientSe
 				t.Fatalf("revoke grant: HTTP %d", status)
 			}
 			f.ssh.checkBox(t, f, active[0], false)
-			f.proxy.check(t, f, active[0].token, false)
 		}},
 		integrationWorker{"release alongside revoke all", func(t *testing.T) {
 			f.toolDuringRevokeAll(t, active[1], "release_access")
@@ -123,8 +122,9 @@ func (f *integration) concurrentApproval(t *testing.T, client *mcp.ClientSession
 	}
 	req.token = f.approvedToken(t, req)
 	f.useAll(t, req.integrationSession, true)
-	if refreshed := integrationTool[mcpserver.RefreshAccessOutput](t, f, client, "refresh_access", sessionArgs(req.integrationSession)); refreshed.Refreshed != 2 {
-		t.Errorf("refreshed %d grants, want 2", refreshed.Refreshed)
+	automatic, approval := f.pairs()
+	if refreshed := integrationTool[mcpserver.RefreshAccessOutput](t, f, client, "refresh_access", sessionArgs(req.integrationSession)); refreshed.Refreshed != len(automatic)+len(approval) {
+		t.Errorf("refreshed %d grants, want %d", refreshed.Refreshed, len(automatic)+len(approval))
 	}
 	return req.integrationSession
 }

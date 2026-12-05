@@ -7,4 +7,4 @@ Available topics (call `docs(topic)` or read `gateway://docs/<topic>`):
 - `permissions`: All valid permission names and canonical target formats.
 - `flow`: Request-everything-up-front approval flow, long polling, and refresh.
 - `errors`: Fixed error codes and what to do for each.
-- `limits`: Token lifetimes, refresh window, idle timeout, and request expiry.
+- `limits`: Grant lifetimes, idle timeout, and request expiry.
