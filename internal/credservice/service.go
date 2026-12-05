@@ -1023,7 +1023,10 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 			LongerLifetimes: []string{"3d", "7d"},
 		},
 	}
-	c.cloudflareCapabilities(res)
+	if c.cf != nil {
+		res.Cloudflare = c.cf.Capability()
+		res.Permissions = append(res.Permissions, res.Cloudflare.PermissionCapabilities()...)
+	}
 
 	if sessionKey != "" {
 		now := c.now().UTC()

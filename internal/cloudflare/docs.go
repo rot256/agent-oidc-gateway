@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 )
 
 //go:embed docs.md
@@ -35,6 +37,40 @@ func (m *Manager) Capability() *Capability {
 	}
 	slices.SortFunc(c.Scopes, func(a, b ScopeInfo) int { return cmp.Compare(a.Name, b.Name) })
 	return c
+}
+
+// PermissionCapabilities returns the capability rows in scope order.
+func (c *Capability) PermissionCapabilities() []grantval.PermissionCapability {
+	var perms []grantval.PermissionCapability
+	for _, s := range c.Scopes {
+		desc := s.Description
+		if desc == "" {
+			desc = "Cloudflare API access through a token the gateway mints for this scope"
+		}
+		perms = append(perms, grantval.PermissionCapability{
+			Permission:   PermissionPrefix + s.Name,
+			Description:  desc,
+			TargetFormat: `zone name (e.g. example.com) or "account", depending on the scope`,
+		})
+	}
+	return perms
+}
+
+// RenderCapabilities writes the Cloudflare section for a configured gateway.
+func (c *Capability) RenderCapabilities(b *strings.Builder) {
+	if c != nil {
+		fmt.Fprintf(b, "\n%s\n", c.Render())
+	}
+}
+
+// RenderDocsIndex writes the Cloudflare entry in the docs index.
+func RenderDocsIndex(b *strings.Builder) {
+	b.WriteString("\n\n## Cloudflare\n\n- `cloudflare`: requesting `cloudflare:<scope>` grants and calling the Cloudflare API through the gateway.")
+}
+
+// ApproveRow returns the Cloudflare target displayed to approvers.
+func ApproveRow(t grantval.Target) string {
+	return t.Cloudflare
 }
 
 // forwardBase is the gateway path prefix agents use for API calls.

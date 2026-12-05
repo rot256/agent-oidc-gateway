@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -77,5 +79,41 @@ func TestMintFailureReporting(t *testing.T) {
 	}
 	if err := MintFailuresError([]string{"first", "second"}); !errors.Is(err, ErrCloudflareMint) || err.Error() != "cloudflare token could not be created (first; second); request the pair again" {
 		t.Fatalf("unexpected mint error: %v", err)
+	}
+}
+
+func TestCapabilityRendering(t *testing.T) {
+	caps := &Capability{Scopes: []ScopeInfo{{Name: "dns"}, {Name: "workers", Description: "Deploy workers"}}}
+	want := []grantval.PermissionCapability{
+		{
+			Permission:   "cloudflare:dns",
+			Description:  "Cloudflare API access through a token the gateway mints for this scope",
+			TargetFormat: `zone name (e.g. example.com) or "account", depending on the scope`,
+		},
+		{
+			Permission:   "cloudflare:workers",
+			Description:  "Deploy workers",
+			TargetFormat: `zone name (e.g. example.com) or "account", depending on the scope`,
+		},
+	}
+	if got := caps.PermissionCapabilities(); !slices.Equal(got, want) {
+		t.Fatalf("permission capabilities = %#v", got)
+	}
+	var b strings.Builder
+	(*Capability)(nil).RenderCapabilities(&b)
+	if b.Len() != 0 {
+		t.Fatalf("unconfigured capability block = %q", b.String())
+	}
+	caps.RenderCapabilities(&b)
+	if b.String() != "\n"+caps.Render()+"\n" {
+		t.Fatalf("unexpected capability block: %q", b.String())
+	}
+	b.Reset()
+	RenderDocsIndex(&b)
+	if b.String() != "\n\n## Cloudflare\n\n- `cloudflare`: requesting `cloudflare:<scope>` grants and calling the Cloudflare API through the gateway." {
+		t.Fatalf("unexpected docs index block: %q", b.String())
+	}
+	if got := ApproveRow(grantval.Target{Kind: grantval.TargetCloudflare, Cloudflare: "account"}); got != "account" {
+		t.Fatalf("approve row = %q", got)
 	}
 }

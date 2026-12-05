@@ -683,9 +683,7 @@ func renderCapabilities(out CapabilitiesOutput) string {
 	sshpolicy.RenderBoxes(&b, out.Boxes, writeIndentedDescription)
 	secretpolicy.RenderCapabilities(&b, out.Secrets, writeIndentedDescription)
 	aws.RenderCapabilities(&b, out.AWSTemplates, writeIndentedDescription)
-	if out.Cloudflare != nil {
-		fmt.Fprintf(&b, "\n%s\n", out.Cloudflare.Render())
-	}
+	out.Cloudflare.RenderCapabilities(&b)
 	hetznerpolicy.RenderCapabilities(&b, out.HetznerProjects, writeIndentedDescription)
 	sshpolicy.RenderSigningPublicKey(&b, out.SigningPublicKey)
 	fmt.Fprintf(&b, "\nLifetimes: default %s, refresh window %s, longer: %s\n",

@@ -23,6 +23,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/gitgw/gitpolicy"
@@ -1528,7 +1529,7 @@ func pairToApproveRow(p grants.Pair, lifetime string) approveRow {
 	case grants.TargetDestination:
 		row.Target, row.Detail = secretpolicy.ApproveRow(p.Target)
 	case grants.TargetCloudflare:
-		row.Target = p.Target.Cloudflare
+		row.Target = cloudflare.ApproveRow(p.Target)
 	case grants.TargetNone:
 		row.Target, row.Detail = sshpolicy.ApproveRow(p.Target)
 	}

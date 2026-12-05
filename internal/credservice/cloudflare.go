@@ -160,21 +160,3 @@ func (c *memoryCore) extendCloudflareLocked(g *grantState) {
 		}
 	}
 }
-
-func (c *memoryCore) cloudflareCapabilities(res *CapabilitiesResult) {
-	if c.cf == nil {
-		return
-	}
-	res.Cloudflare = c.cf.Capability()
-	for _, s := range res.Cloudflare.Scopes {
-		desc := s.Description
-		if desc == "" {
-			desc = "Cloudflare API access through a token the gateway mints for this scope"
-		}
-		res.Permissions = append(res.Permissions, PermissionCapability{
-			Permission:   cloudflare.PermissionPrefix + s.Name,
-			Description:  desc,
-			TargetFormat: `zone name (e.g. example.com) or "account", depending on the scope`,
-		})
-	}
-}

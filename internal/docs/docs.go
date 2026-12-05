@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -108,7 +109,7 @@ func TopicWithCatalog(topic string, cat Catalog) (string, error) {
 	if slices.Contains(Topics, lower) {
 		return Topic(lower)
 	}
-	if lower == "cloudflare" && cat.Cloudflare != "" {
+	if lower == cloudflare.DocsTopic && cat.Cloudflare != "" {
 		return cat.Cloudflare, nil
 	}
 	if strings.HasPrefix(lower, aws.DocsTopicPrefix) {
@@ -150,7 +151,7 @@ func TopicWithCatalog(topic string, cat Catalog) (string, error) {
 func availableTopics(cat Catalog) []string {
 	out := append([]string(nil), Topics...)
 	if cat.Cloudflare != "" {
-		out = append(out, "cloudflare")
+		out = append(out, cloudflare.DocsTopic)
 	}
 	for _, sec := range sortedSecrets(cat.Secrets) {
 		out = append(out, "secret:"+sec.Name)
@@ -175,7 +176,7 @@ func renderIndexWithCatalog(base string, cat Catalog) string {
 	var b strings.Builder
 	b.WriteString(base)
 	if cat.Cloudflare != "" {
-		b.WriteString("\n\n## Cloudflare\n\n- `cloudflare`: requesting `cloudflare:<scope>` grants and calling the Cloudflare API through the gateway.")
+		cloudflare.RenderDocsIndex(&b)
 	}
 	if len(secrets) > 0 {
 		b.WriteString("\n\n## Registered Secrets\n")
