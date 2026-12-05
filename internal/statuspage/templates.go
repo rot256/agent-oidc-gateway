@@ -144,7 +144,7 @@ const approvePageHTML = `<!DOCTYPE html>
       {{- end}}
     </div>
 
-    {{- if eq .View.State "pending"}}
+    {{- if and .TargetsVisible (eq .View.State "pending")}}
     <div class="ap-actions">
       <form method="POST" action="/approve/{{.View.RequestID}}/decline">
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
