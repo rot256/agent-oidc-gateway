@@ -127,9 +127,6 @@ type CredentialRule struct {
 	HasBranch       bool
 	PRPattern       string // PR number pattern (github:* with '#')
 	HasPR           bool
-	SecretPattern   string // secret name pattern (token:use)
-	OriginPattern   string // canonical https:// origin pattern (token:use)
-	HasOrigin       bool
 	Cloudflare      cloudflare.Rule // cloudflare:<scope> <target>
 	ProjectPattern  string          // Hetzner project name pattern (hcloud:*)
 	LabelKeyPattern string          // Hetzner label key pattern (hcloud:* with '[k=v]')
@@ -139,6 +136,8 @@ type CredentialRule struct {
 	RecordPattern   string // lowercased DNS record-name pattern (hcloud:dns)
 	HasZone         bool
 	HasRecord       bool
+
+	secretpolicy.DestinationRule // token:use [target]
 }
 
 var validHCloudRulePerms = map[string]struct{}{
@@ -226,7 +225,8 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 		return CredentialRule{Raw: raw, Permission: perm, Target: target}, nil
 
 	case secretpolicy.IsPermission(perm):
-		return parseTokenUseCredentialRule(raw, perm, target)
+		ruleTarget, dr := secretpolicy.ParseRule(target)
+		return CredentialRule{Raw: raw, Permission: perm, Target: ruleTarget, DestinationRule: dr}, nil
 
 	case cloudflare.IsPermission(perm):
 		cf, err := cloudflare.ParseRule(perm, target)
@@ -302,52 +302,6 @@ func parseGitHubCredentialRule(raw, perm, target string) (CredentialRule, error)
 		Permission:  perm,
 		Target:      repoPat,
 		RepoPattern: repoPat,
-	}, nil
-}
-
-func parseTokenUseCredentialRule(raw, perm, target string) (CredentialRule, error) {
-	if target == "" || target == "*" {
-		return CredentialRule{Raw: raw, Permission: perm, Target: target}, nil
-	}
-	if strings.HasPrefix(strings.ToLower(target), "https://") {
-		originPat := strings.ToLower(target)
-		if !strings.Contains(originPat, "*") {
-			if canon, err := secretpolicy.CanonicalHTTPSOrigin(target); err == nil {
-				originPat = canon
-			}
-		}
-		return CredentialRule{
-			Raw:           raw,
-			Permission:    perm,
-			Target:        originPat,
-			OriginPattern: originPat,
-			HasOrigin:     true,
-		}, nil
-	}
-	if atIdx := strings.IndexByte(target, '@'); atIdx >= 0 {
-		secretPat := target[:atIdx]
-		originPat := target[atIdx+1:]
-		if !strings.Contains(originPat, "*") {
-			if canon, err := secretpolicy.CanonicalHTTPSOrigin(originPat); err == nil {
-				originPat = canon
-			}
-		} else {
-			originPat = strings.ToLower(originPat)
-		}
-		return CredentialRule{
-			Raw:           raw,
-			Permission:    perm,
-			Target:        secretPat + "@" + originPat,
-			SecretPattern: secretPat,
-			OriginPattern: originPat,
-			HasOrigin:     true,
-		}, nil
-	}
-	return CredentialRule{
-		Raw:           raw,
-		Permission:    perm,
-		Target:        target,
-		SecretPattern: target,
 	}, nil
 }
 
@@ -529,30 +483,8 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 		}
 		return true
 
-	case r.Permission == secretpolicy.PermTokenUse:
-		if pair.Permission != secretpolicy.PermTokenUse {
-			return false
-		}
-		if pair.Target.Kind != grants.TargetDestination {
-			return false
-		}
-		if pair.Target.Secret == "" && pair.Target.Destination == "" {
-			return false
-		}
-		if r.Target == "" || r.Target == "*" {
-			return true
-		}
-		if r.SecretPattern != "" {
-			if pair.Target.Secret == "" || !grantval.MatchGlob(r.SecretPattern, pair.Target.Secret) {
-				return false
-			}
-		}
-		if r.HasOrigin {
-			if pair.Target.Destination == "" || !grantval.MatchGlob(r.OriginPattern, pair.Target.Destination) {
-				return false
-			}
-		}
-		return true
+	case secretpolicy.IsPermission(r.Permission):
+		return r.DestinationRule.MatchesDestination(r.Target, pair)
 
 	case strings.HasPrefix(r.Permission, "hcloud:"):
 		if !strings.HasPrefix(pair.Permission, "hcloud:") {
