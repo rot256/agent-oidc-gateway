@@ -1237,7 +1237,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 	// Wait for all server goroutines to finish flushing audit logs before inspecting them.
 	_ = sshSrv.Close()
 
-	// Verify audit logs recorded session, grant, box, account, exec program/sftp operation, exit_status,
+	// Verify audit logs recorded session, grant, box, account, exec command length and sftp operation, exit_status,
 	// and NEVER leaked any private key material.
 	logs := logBuf.String()
 	for _, want := range []string{
@@ -1245,7 +1245,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 		`"msg":"ssh_bastion_channel"`,
 		`"box":"box1"`,
 		`"account":"` + target.user + `"`,
-		`"program":"cat"`,
+		`"command_bytes":3`,
 		`"operation":"sftp"`,
 		`"exit_status":42`,
 		`"exit_status":0`,
