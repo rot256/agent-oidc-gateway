@@ -472,6 +472,9 @@ func (panickingService) Capabilities(context.Context, string, string) (*credserv
 }
 
 func TestMCP_BodyCap_NoSDKLifecycleNoise_AndToolPanicContainment(t *testing.T) {
+	// This test checks responses and audit events, not how long the HTTP
+	// round trips take. Let the test runner bound the whole sequence.
+	ctx := t.Context()
 	var logBuf bytes.Buffer
 	log := auditlog.New(&logBuf, 50)
 	svc, err := credservice.NewUnlocked(sampleConfig(), log)
@@ -485,7 +488,7 @@ func TestMCP_BodyCap_NoSDKLifecycleNoise_AndToolPanicContainment(t *testing.T) {
 
 	// 1. Oversized HTTP body (>64 KiB) is rejected before decoding.
 	bigPayload := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"docs","arguments":{"topic":"` + strings.Repeat("a", maxMCPRequestBodyBytes+1024) + `"}}}`
-	reqBig, err := http.NewRequest(http.MethodPost, ts.URL, strings.NewReader(bigPayload))
+	reqBig, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL, strings.NewReader(bigPayload))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -505,8 +508,6 @@ func TestMCP_BodyCap_NoSDKLifecycleNoise_AndToolPanicContainment(t *testing.T) {
 	log.Info("grant_approved", "session", "s1", "grant", "g1")
 	before := len(log.Tail())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-agent", Version: "1.0.0"}, nil)
 	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint:             ts.URL,
