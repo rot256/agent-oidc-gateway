@@ -1125,6 +1125,7 @@ type approveViewData struct {
 	View           *credservice.ApprovePageView
 	Rows           []approveRow
 	AllAllowed     bool
+	CanApprove     bool
 	TargetsVisible bool
 }
 
@@ -1244,10 +1245,11 @@ func (h *Handler) renderApprove(w http.ResponseWriter, r *http.Request, sess *ui
 		}
 	}
 	rows := make([]approveRow, 0, len(pairViews))
-	allAllowed := true
+	allAllowed, allVerified := true, true
 	targetsVisible := true
 	for i, pair := range view.Pairs {
-		row, ok := pairToApproveRow(pair, formatPairLifetime(pairViews[i], view.Lifetime))
+		pv := pairViews[i]
+		row, ok := pairToApproveRow(pair, formatPairLifetime(pv, view.Lifetime))
 		if !ok {
 			targetsVisible = false
 			errMsg = approvalTargetError
@@ -1257,6 +1259,16 @@ func (h *Handler) renderApprove(w http.ResponseWriter, r *http.Request, sess *ui
 			row.Lack = true
 			row.Lifetime = "not allowed"
 			allAllowed = false
+		} else if pv.RepoFullName != "" && ok {
+			// Keep any branch or PR suffix in the full approval target.
+			row.Target = pv.RepoFullName + strings.TrimPrefix(row.Target, pair.Target.Owner+"/"+pair.Target.Repo)
+			if pv.RepoID > 0 {
+				row.Target += fmt.Sprintf(" (repository ID %d)", pv.RepoID)
+			} else {
+				row.Target += " (repository identity unverified)"
+				row.Lack = true
+				allVerified = false
+			}
 		}
 		rows = append(rows, row)
 	}
@@ -1269,6 +1281,7 @@ func (h *Handler) renderApprove(w http.ResponseWriter, r *http.Request, sess *ui
 		View:           view,
 		Rows:           rows,
 		AllAllowed:     allAllowed,
+		CanApprove:     allAllowed && allVerified,
 		TargetsVisible: targetsVisible,
 	}); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)

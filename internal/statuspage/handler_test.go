@@ -1936,3 +1936,85 @@ func TestFilterLogForUIAllowlist(t *testing.T) {
 		}
 	}
 }
+
+func TestApprovalRepositoryIdentityVisibility(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		repoID     int64
+		canApprove bool
+	}{
+		{name: "verified approver", repoID: 1729, canApprove: true},
+		{name: "verified unauthorized viewer", repoID: 1729},
+		{name: "unverified approver", canApprove: true},
+		{name: "unverified unauthorized viewer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testStatusConfig()
+			cfg.CredentialGroups = map[string][]string{
+				"repository": {"github:read acme/*"},
+				"other":      {"github:read elsewhere/*"},
+			}
+			cfg.Access = map[string]*config.AccessEntry{
+				"repository": {Principals: []string{"user:owner"}},
+				"other":      {Principals: []string{"user:viewer"}},
+			}
+			user := "viewer"
+			if tc.canApprove {
+				user = "owner"
+			}
+			log := auditlog.New(io.Discard, 10)
+			svc, err := credservice.NewUnlocked(cfg, log, credservice.WithGitHubRepoResolver(func(context.Context, string) (int64, error) {
+				if tc.repoID == 0 {
+					return 0, errors.New("not found")
+				}
+				return tc.repoID, nil
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer svc.Close()
+
+			req, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{Pairs: []credservice.PairInput{
+				{Permission: "github:read", Target: "Acme/Private"},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			uiAuth := &stubUIAuth{sub: user}
+			ts := httptest.NewServer(NewHandler(svc, uiAuth, log, "gw1"))
+			defer ts.Close()
+			client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+			cookie := signIn(t, client, ts.URL, uiAuth)
+			r, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+"/approve/"+req.RequestID, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.AddCookie(cookie)
+			resp, err := client.Do(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			raw, err := io.ReadAll(resp.Body)
+			if err != nil || resp.StatusCode != http.StatusOK {
+				t.Fatalf("read approval page: status %d, %v", resp.StatusCode, err)
+			}
+			html := string(raw)
+			for _, check := range []struct {
+				text string
+				want bool
+			}{
+				{"acme/private", !tc.canApprove},
+				{"Acme/Private", tc.canApprove},
+				{"repository ID 1729", tc.canApprove && tc.repoID > 0},
+				{"repository identity unverified", tc.canApprove && tc.repoID == 0},
+				{`type="submit">Approve</button>`, tc.canApprove && tc.repoID > 0},
+				{`type="submit">Decline</button>`, tc.canApprove},
+			} {
+				if strings.Contains(html, check.text) != check.want {
+					t.Errorf("page contains %q = %v, want %v", check.text, !check.want, check.want)
+				}
+			}
+		})
+	}
+}
