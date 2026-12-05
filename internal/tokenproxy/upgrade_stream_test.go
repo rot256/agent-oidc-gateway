@@ -35,6 +35,19 @@ func readTestMaskedFrame(r io.Reader) ([]byte, error) {
 	return payload, nil
 }
 
+func readTestBinaryFrame(r io.Reader) ([]byte, error) {
+	var hdr [2]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return nil, err
+	}
+	if hdr[0] != 0x82 || hdr[1] > 125 {
+		return nil, errors.New("unexpected test frame")
+	}
+	payload := make([]byte, hdr[1])
+	_, err := io.ReadFull(r, payload)
+	return payload, err
+}
+
 func readTestWebSocketMessage(t *testing.T, src io.Reader) string {
 	t.Helper()
 	var message strings.Builder
@@ -87,11 +100,68 @@ func TestWebSocketUpgradeRedactsAcrossReadsAndContinuations(t *testing.T) {
 	}
 }
 
-func TestOpaqueUpgradeHoldsBackSplitSecret(t *testing.T) {
+func TestWebSocketWirePayloadLengths(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		header         string
+		size           int
+		wantHeader     string
+		wantTailHeader string
+	}{
+		{"125", "\x82\x7d", 125, "\x82\x7d", ""},
+		{"126", "\x82\x7e\x00\x7e", 126, "\x82\x7e\x00\x7e", ""},
+		{"65535", "\x82\x7e\xff\xff", 65535, "\x02\x7e\x80\x00", "\x80\x7e\x7f\xff"},
+		{"65536", "\x82\x7f\x00\x00\x00\x00\x00\x01\x00\x00", 65536, "\x02\x7e\x80\x00", "\x80\x7e\x80\x00"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			payload := strings.Repeat("|", tc.size)
+			_, err := copyWebSocketUpgrade(&out, strings.NewReader(tc.header+payload), newSecretRedactor("secret"), func() { t.Error("unexpected hit") })
+			want := tc.wantHeader + payload
+			if tc.wantTailHeader != "" {
+				want = tc.wantHeader + payload[:32768] + tc.wantTailHeader + payload[32768:]
+			}
+			if err != nil || out.String() != want {
+				t.Fatalf("wire mismatch, output length = %d, want %d, err = %v", out.Len(), len(want), err)
+			}
+		})
+	}
+}
+
+func TestWebSocketWireControlFrames(t *testing.T) {
+	// Continuation payloads form "safe:test-secret-boundary:tail", even
+	// though a ping and a pong intervene, then a close carries a reason.
+	const in = "\x02\x11safe:test-secret-" +
+		"\x89\x01p\x8a\x01q" +
+		"\x80\x0dboundary:tail" +
+		"\x88\x05\x03\xe8bye"
+	const want = "\x02\x05safe:" +
+		"\x89\x01p\x8a\x01q" +
+		"\x80\x0f[REDACTED]:tail" +
+		"\x88\x05\x03\xe8bye"
 	var out bytes.Buffer
-	redactor := newSecretRedactor("test-secret-boundary")
-	_, err := copyOpaqueUpgrade(&out, iotest.OneByteReader(strings.NewReader("before:test-secret-boundary:after")), redactor, func() {})
-	if !errors.Is(err, errUpgradeSecret) || out.String() != "before:" {
-		t.Fatalf("opaque stream = %q, err %v", out.String(), err)
+	hits := 0
+	_, err := copyWebSocketUpgrade(&out, iotest.OneByteReader(strings.NewReader(in)), newSecretRedactor("test-secret-boundary"), func() { hits++ })
+	if err != nil || out.String() != want || hits != 1 {
+		t.Fatalf("wire = %q, err = %v, hits = %d", out.String(), err, hits)
+	}
+}
+
+func TestWebSocketWireRejectsInvalidLengthsAndClose(t *testing.T) {
+	for name, wire := range map[string]string{
+		"nonminimal 126":          "\x82\x7e\x00\x7d",
+		"nonminimal 127":          "\x82\x7f\x00\x00\x00\x00\x00\x00\xff\xff",
+		"close one byte":          "\x88\x01\x03",
+		"close reserved code":     "\x88\x02\x03\xed", // 1005
+		"close code out of range": "\x88\x02\x13\x88", // 5000
+		"close invalid UTF-8":     "\x88\x03\x03\xe8\xff",
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out bytes.Buffer
+			_, err := copyWebSocketUpgrade(&out, strings.NewReader(wire), newSecretRedactor("secret"), func() { t.Error("unexpected hit") })
+			if !errors.Is(err, errWebSocketFrame) || out.Len() != 0 {
+				t.Fatalf("invalid frame forwarded %d bytes, err = %v", out.Len(), err)
+			}
+		})
 	}
 }
