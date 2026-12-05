@@ -1424,10 +1424,10 @@ func groupBySpec(items []pairWithSpec) []specBucket {
 }
 
 func (c *memoryCore) ApprovePageView(_ context.Context, requestID string) (*ApprovePageView, error) {
-	now := c.now().UTC()
 	reqHash := sha256.Sum256([]byte(requestID))
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	now := c.now().UTC()
 
 	pr, ok := c.pendingByHash[reqHash]
 	if !ok {
@@ -1670,11 +1670,11 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 // with status "declined", requiring actorUsername/effectiveGroups to be
 // authorized for every pair in the request (§5.2 step 4, §6a).
 func (c *memoryCore) DeclineRequest(ctx context.Context, requestID, actorUsername string, actorGroups []string) error {
-	now := c.now().UTC()
 	reqHash := sha256.Sum256([]byte(requestID))
 	_, _, effectiveGroups := c.resolveActor(ctx, actorUsername, actorGroups)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	now := c.now().UTC()
 
 	pr, ok := c.pendingByHash[reqHash]
 	if !ok {
@@ -1706,9 +1706,9 @@ func (c *memoryCore) AccessStatus(ctx context.Context, req AccessStatusInput) (*
 		waitSec = maxWaitSeconds
 	}
 
-	now := c.now().UTC()
 	reqHash := sha256.Sum256([]byte(req.RequestID))
 	c.mu.Lock()
+	now := c.now().UTC()
 	s, err := c.lookupSessionLocked(req.SessionKey, req.Client, now)
 	if err != nil {
 		c.mu.Unlock()
