@@ -1,7 +1,9 @@
 package tlsutil
 
 import (
+	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
@@ -22,6 +24,11 @@ func testLeafCertPEM(t *testing.T, dnsName string) (certPEM, keyPEM []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return testLeafCertPEMWithKey(t, dnsName, priv)
+}
+
+func testLeafCertPEMWithKey(t *testing.T, dnsName string, priv crypto.Signer) (certPEM, keyPEM []byte) {
+	t.Helper()
 	now := time.Now().UTC()
 	tmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
@@ -101,5 +108,52 @@ func TestCertReloader_DoesNotLeakInlineKeyInError(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "SUPER_SECRET_KEY_MATERIAL_DO_NOT_ECHO") || strings.Contains(err.Error(), "BEGIN PRIVATE KEY") {
 		t.Fatalf("inline key material leaked in error: %v", err)
+	}
+}
+
+func TestFileTLSRejectsNonECDSAKey(t *testing.T) {
+	dir := t.TempDir()
+	certPath, keyPath := filepath.Join(dir, "status.crt"), filepath.Join(dir, "status.key")
+	writePair := func(cert, key []byte) {
+		t.Helper()
+		if err := os.WriteFile(certPath, cert, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requireKeyTypeError := func(err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "private key must be ECDSA") {
+			t.Fatalf("got %v, want ECDSA key type error", err)
+		}
+	}
+
+	writePair(testLeafCertPEM(t, "status.internal"))
+	reloader, err := NewCertReloader(certPath, keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := reloader.GetCertificate(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writePair(testLeafCertPEMWithKey(t, "renewed.internal", priv))
+	_, err = LoadKeyPairFromFiles(certPath, keyPath)
+	requireKeyTypeError(err)
+	_, err = NewCertReloader(certPath, keyPath)
+	requireKeyTypeError(err)
+	requireKeyTypeError(reloader.Reload())
+
+	// Automatic reload must also keep serving the prior certificate.
+	got, err := reloader.GetCertificate(nil)
+	if err != nil || got != original {
+		t.Fatalf("GetCertificate after invalid renewal = %p, %v, want %p", got, err, original)
 	}
 }

@@ -25,8 +25,8 @@ func ServerConfig(cert tls.Certificate) (*tls.Config, error) {
 	if len(cert.Certificate) == 0 || cert.PrivateKey == nil {
 		return nil, errors.New("tlsutil: certificate and private key are required")
 	}
-	if _, ok := cert.PrivateKey.(*ecdsa.PrivateKey); !ok {
-		return nil, fmt.Errorf("tlsutil: certificate private key must be ECDSA (got %T)", cert.PrivateKey)
+	if err := requireECDSAKey(cert); err != nil {
+		return nil, err
 	}
 	return &tls.Config{
 		MinVersion:       tls.VersionTLS13,
@@ -35,6 +35,13 @@ func ServerConfig(cert tls.Certificate) (*tls.Config, error) {
 		Certificates:     []tls.Certificate{cert},
 		ClientAuth:       tls.NoClientCert,
 	}, nil
+}
+
+func requireECDSAKey(cert tls.Certificate) error {
+	if _, ok := cert.PrivateKey.(*ecdsa.PrivateKey); !ok {
+		return fmt.Errorf("tlsutil: certificate private key must be ECDSA (got %T)", cert.PrivateKey)
+	}
+	return nil
 }
 
 // Listen opens a TCP listener wrapped with TLS 1.3 and X25519MLKEM768 only.
@@ -46,7 +53,7 @@ func Listen(addr string, cert tls.Certificate) (net.Listener, error) {
 	return tls.Listen("tcp", addr, cfg)
 }
 
-// LoadKeyPairFromFiles loads a TLS certificate and private key from PEM files.
+// LoadKeyPairFromFiles loads a TLS certificate and ECDSA private key from PEM files.
 // Used for the owner status page whose certificate is loaded outside SOPS so
 // HTTPS works while the gateway is locked (§10b).
 func LoadKeyPairFromFiles(certPath, keyPath string) (tls.Certificate, error) {
@@ -56,6 +63,9 @@ func LoadKeyPairFromFiles(certPath, keyPath string) (tls.Certificate, error) {
 	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
 	if err != nil {
 		return tls.Certificate{}, fmt.Errorf("load tls key pair from files: %w", redactPathError(err))
+	}
+	if err := requireECDSAKey(cert); err != nil {
+		return tls.Certificate{}, err
 	}
 	return cert, nil
 }
@@ -112,9 +122,9 @@ func (r *CertReloader) Reload() error {
 	if err != nil {
 		return fmt.Errorf("stat tls key file: %w", redactPathError(err))
 	}
-	cert, err := tls.LoadX509KeyPair(r.certPath, r.keyPath)
+	cert, err := LoadKeyPairFromFiles(r.certPath, r.keyPath)
 	if err != nil {
-		return fmt.Errorf("load tls key pair: %w", redactPathError(err))
+		return err
 	}
 
 	r.mu.Lock()
