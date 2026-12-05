@@ -149,7 +149,14 @@ func (bc *bastionConn) executeSign(ch ssh.Channel) {
 		var unguard func()
 		unguard, err = res.GuardDelivery(signCtx, bc.sconn)
 		if err == nil {
-			defer unguard()
+			// SSH may queue writes during rekey, so the guard must outlive
+			// the channel handler. Keep one registration per grant.
+			bc.mu.Lock()
+			if bc.signGuards == nil {
+				bc.signGuards = make(map[string]func())
+			}
+			bc.signGuards[res.GrantID] = unguard
+			bc.mu.Unlock()
 		}
 	}
 	if err != nil {

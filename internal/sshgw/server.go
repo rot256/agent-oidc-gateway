@@ -403,10 +403,11 @@ type bastionConn struct {
 
 	dialMu sync.Mutex
 
-	mu       sync.Mutex
-	closed   bool
-	upstream *ssh.Client
-	watched  map[string]struct{}
+	mu         sync.Mutex
+	closed     bool
+	upstream   *ssh.Client
+	watched    map[string]struct{}
+	signGuards map[string]func() // by signing grant, held until transport shutdown
 
 	wg sync.WaitGroup
 }
@@ -587,6 +588,11 @@ func (s *Server) handleConn(rawConn net.Conn) {
 	defer func() {
 		bc.closeAll()
 		bc.wg.Wait()
+		// All sign handlers have finished registering their guards. Release
+		// them without holding bc.mu because cleanup takes the service lock.
+		for _, unguard := range bc.signGuards {
+			unguard()
+		}
 		s.unregisterConn(bc)
 	}()
 
