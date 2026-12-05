@@ -25,7 +25,6 @@ import (
 	"testing"
 	"time"
 
-	"filippo.io/age"
 	"github.com/getsops/sops/v3"
 	"github.com/getsops/sops/v3/aes"
 	sopsage "github.com/getsops/sops/v3/age"
@@ -39,6 +38,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/mcpserver"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 )
 
 func startFakeHCloudUpstream(t *testing.T, stagingSecret, prodSecret string) (srv *httptest.Server, caPEM string, observedAuth func() []string) {
@@ -139,10 +139,7 @@ func TestHCloudTwoProjectsIsolation(t *testing.T) {
 	upstreamOrigin := upstream.URL
 	upstreamHostPort := strings.TrimPrefix(upstreamOrigin, "https://")
 
-	ageID, err := age.GenerateX25519Identity()
-	if err != nil {
-		t.Fatal(err)
-	}
+	ageID := agekey.NewX25519(t)
 	dir := t.TempDir()
 	keyPath := filepath.Join(dir, "instance.age")
 	if err := os.WriteFile(keyPath, []byte(ageID.String()+"\n"), 0o600); err != nil {

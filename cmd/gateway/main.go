@@ -89,7 +89,6 @@ type runningGateway struct {
 	gitHandler     *gitgw.Handler
 	dataDir        string
 	tempDataDir    string
-	sshAddr        string
 	doneCh         chan struct{}
 	errCh          chan error
 }
@@ -131,8 +130,7 @@ func (g *runningGateway) startSSH(cfg *config.Config, log *auditlog.Logger) erro
 	g.sshServer = sshSrv
 	g.gitHandler = gitHandler
 	g.tempDataDir = tempDataDir
-	g.sshAddr = addrString(sshLn)
-	addr := g.sshAddr
+	addr := addrString(sshLn)
 	g.sshMu.Unlock()
 
 	log.Info("ssh_listener_started",
@@ -145,12 +143,6 @@ func (g *runningGateway) startSSH(cfg *config.Config, log *auditlog.Logger) erro
 		}
 	}()
 	return nil
-}
-
-func (g *runningGateway) getSSHAddr() string {
-	g.sshMu.Lock()
-	defer g.sshMu.Unlock()
-	return g.sshAddr
 }
 
 func (g *runningGateway) reloadCerts(log *auditlog.Logger) {

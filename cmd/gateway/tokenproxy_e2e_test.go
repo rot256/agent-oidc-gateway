@@ -32,7 +32,6 @@ import (
 	"testing"
 	"time"
 
-	"filippo.io/age"
 	"github.com/getsops/sops/v3"
 	"github.com/getsops/sops/v3/aes"
 	sopsage "github.com/getsops/sops/v3/age"
@@ -47,6 +46,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/mcpserver"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy"
 )
@@ -350,10 +350,7 @@ func TestTokenizedSecrets_EndToEnd(t *testing.T) {
 	// - auto-api: access: none (approval-free), listed with per-destination CA
 	// - private-noca: loopback IP, localhost, and a hostname resolving to loopback,
 	//   all WITHOUT a CA so dial-time public-IP enforcement must refuse them.
-	ageID, err := age.GenerateX25519Identity()
-	if err != nil {
-		t.Fatal(err)
-	}
+	ageID := agekey.NewX25519(t)
 	dir := t.TempDir()
 	keyPath := filepath.Join(dir, "instance.age")
 	if err := os.WriteFile(keyPath, []byte(ageID.String()+"\n"), 0o600); err != nil {

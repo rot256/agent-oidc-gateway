@@ -25,7 +25,6 @@ import (
 	"testing"
 	"time"
 
-	"filippo.io/age"
 	"github.com/getsops/sops/v3"
 	"github.com/getsops/sops/v3/aes"
 	sopsage "github.com/getsops/sops/v3/age"
@@ -40,6 +39,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/mcpserver"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 )
 
 func TestHCloudPolicyProxyE2E(t *testing.T) {
@@ -134,7 +134,7 @@ func TestHCloudPolicyProxyE2E(t *testing.T) {
 	upstream.StartTLS()
 	defer upstream.Close()
 
-	ageID, _ := age.GenerateX25519Identity()
+	ageID := agekey.NewX25519(t)
 	dir := t.TempDir()
 	keyPath := filepath.Join(dir, "instance.age")
 	_ = os.WriteFile(keyPath, []byte(ageID.String()+"\n"), 0o600)

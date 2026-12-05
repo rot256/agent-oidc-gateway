@@ -36,6 +36,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -317,10 +318,7 @@ func newAgentHTTPClient(t *testing.T, caPEM []byte) *http.Client {
 }
 
 func TestGatewayStartup_UnlockedEndToEnd(t *testing.T) {
-	ageID, err := age.GenerateX25519Identity()
-	if err != nil {
-		t.Fatal(err)
-	}
+	ageID := agekey.NewX25519(t)
 	keyPath := filepath.Join(t.TempDir(), "instance.age")
 	if err := os.WriteFile(keyPath, []byte(ageID.String()+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -523,10 +521,7 @@ func TestGatewayStartup_EmptyPassphraseUnlockEndToEnd(t *testing.T) {
 }
 
 func TestGatewayStartup_InlineEncryptedListenKeyAndNoKeyLeak(t *testing.T) {
-	ageID, err := age.GenerateX25519Identity()
-	if err != nil {
-		t.Fatal(err)
-	}
+	ageID := agekey.NewX25519(t)
 	dir := t.TempDir()
 	keyPath := filepath.Join(dir, "instance.age")
 	if err := os.WriteFile(keyPath, []byte(ageID.String()+"\n"), 0o600); err != nil {
@@ -747,10 +742,7 @@ func TestGatewayStartup_UnlockOverrideHonoredWhileLocked(t *testing.T) {
 }
 
 func TestGatewayStartup_FailsWhenOIDCLacksS256(t *testing.T) {
-	ageID, err := age.GenerateX25519Identity()
-	if err != nil {
-		t.Fatal(err)
-	}
+	ageID := agekey.NewX25519(t)
 	keyPath := filepath.Join(t.TempDir(), "instance.age")
 	if err := os.WriteFile(keyPath, []byte(ageID.String()+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -759,7 +751,7 @@ func TestGatewayStartup_FailsWhenOIDCLacksS256(t *testing.T) {
 	idpSrv := newTestOIDCDiscoveryServer(t, []string{"plain"})
 	encYAML, _ := makeGatewayFixture(t, idpSrv.URL, [][]string{{ageID.Recipient().String()}}, 0, nil)
 
-	_, err = startGateway(gatewayOptions{
+	_, err := startGateway(gatewayOptions{
 		rawYAML:           encYAML,
 		allowedTypes:      []string{"age"},
 		allowedRecipients: []string{ageID.Recipient().String()},
