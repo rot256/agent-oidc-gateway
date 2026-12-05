@@ -94,7 +94,7 @@ type Service interface {
 	AuthorizeSession(ctx context.Context, sessionID string, pair grants.Pair) (*AuthorizationResult, error)
 	BoxCredentials(box, account string) (*sshpolicy.BoxCredentials, error)
 	SigningPublicKey() string
-	SignCommit(ctx context.Context, sessionID string, payload []byte) (*sshpolicy.SignCommitResult, error)
+	SignCommit(ctx context.Context, sessionID string, payload []byte) (*SignCommitResult, error)
 
 	// Approver operations served on the UI listener (§5.2, §5.6, §5.7, §10b).
 	ApprovePageView(ctx context.Context, requestID string) (*ApprovePageView, error)

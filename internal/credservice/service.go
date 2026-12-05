@@ -216,6 +216,9 @@ type grantState struct {
 	leaseTimer  *time.Timer
 	expiryTimer *time.Timer
 
+	// Pending SSH signature writes, closed synchronously when the grant ends.
+	signDeliveries map[*signDelivery]struct{}
+
 	// Cancellation context closed when this grant or its session ends/revokes (§5.4).
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -588,9 +591,7 @@ func (c *memoryCore) expireGrantContext(g *grantState) {
 		c.scheduleGrantExpiryLocked(g, now)
 		return
 	}
-	if g.cancel != nil {
-		g.cancel()
-	}
+	g.cancelLocked()
 }
 
 func renewalMargin(accessDur time.Duration) time.Duration {
@@ -699,9 +700,7 @@ func (c *memoryCore) revokeGrantLocked(g *grantState) {
 	c.stopGrantTimersLocked(g)
 	c.dropGrantTokensLocked(g)
 	g.revoked = true
-	if g.cancel != nil {
-		g.cancel()
-	}
+	g.cancelLocked()
 	if s, ok := c.sessionsByID[g.sessionID]; ok {
 		c.unindexGrantLocked(s, g)
 		delete(s.grants, g.id)
@@ -813,9 +812,7 @@ func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
 		c.dropGrantTokensLocked(g)
 		c.unindexGrantLocked(s, g)
 		g.revoked = true
-		if g.cancel != nil {
-			g.cancel()
-		}
+		g.cancelLocked()
 		delete(s.grants, gid)
 		c.log.Info("grant_expired", "session", s.id, "grant", g.id)
 	}
@@ -961,9 +958,7 @@ func (c *memoryCore) dropSessionTokensLocked(s *sessionState) {
 		c.stopGrantTimersLocked(g)
 		c.dropGrantTokensLocked(g)
 		g.revoked = true
-		if g.cancel != nil {
-			g.cancel()
-		}
+		g.cancelLocked()
 	}
 	s.grants = make(map[string]*grantState)
 	s.grantOrder = nil
@@ -2177,42 +2172,6 @@ func (c *memoryCore) AuthorizeHetznerToken(_ context.Context, rawToken, project 
 	meta.Ctx = g.ctx
 	meta.Done = g.ctx.Done()
 	return meta, nil
-}
-
-func (c *memoryCore) SigningPublicKey() string {
-	return c.signingPubKey
-}
-
-func (c *memoryCore) SignCommit(ctx context.Context, sessionID string, payload []byte) (*sshpolicy.SignCommitResult, error) {
-	if err := sshpolicy.CheckSignCommit(c.signingSigner, payload); err != nil {
-		return nil, err
-	}
-
-	authRes, err := c.AuthorizeSession(ctx, sessionID, grants.Pair{
-		Permission: sshpolicy.PermSignCommit,
-		Target:     grants.Target{Kind: grants.TargetNone},
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	identity := c.cfg.GitHub.Identity
-	res, err := sshpolicy.SignCommit(c.signingSigner, identity.Name, identity.Email, payload)
-	if err != nil {
-		return nil, err
-	}
-
-	c.log.Info("commit_signed",
-		"session", authRes.SessionID,
-		"grant", authRes.GrantID,
-		"payload_bytes", len(payload),
-		"payload_sha256", res.PayloadSHA256,
-		"tree", res.Tree,
-		"parents", res.Parents,
-		"parent_count", res.ParentCount,
-	)
-
-	return &sshpolicy.SignCommitResult{Signature: res.Signature, GrantID: authRes.GrantID}, nil
 }
 
 func (c *memoryCore) RevokeGrant(ctx context.Context, sessionID, grantID, actorUsername string, actorGroups []string) error {
