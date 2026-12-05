@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -122,11 +122,6 @@ type CredentialRule struct {
 	Raw             string
 	Permission      string
 	Target          string
-	RepoPattern     string // lowercased owner/repo pattern (github:*)
-	BranchPattern   string // case-preserved branch pattern (github:* with '@')
-	HasBranch       bool
-	PRPattern       string // PR number pattern (github:* with '#')
-	HasPR           bool
 	Cloudflare      cloudflare.Rule // cloudflare:<scope> <target>
 	ProjectPattern  string          // Hetzner project name pattern (hcloud:*)
 	LabelKeyPattern string          // Hetzner label key pattern (hcloud:* with '[k=v]')
@@ -137,6 +132,7 @@ type CredentialRule struct {
 	HasZone         bool
 	HasRecord       bool
 
+	githubpolicy.RepoRule        // github:<perm> [target]
 	secretpolicy.DestinationRule // token:use [target]
 }
 
@@ -153,17 +149,6 @@ var validHetznerStorageRulePerms = map[string]struct{}{
 	"hetzner:storage:read":      {},
 	"hetzner:storage:write":     {},
 	"hetzner:storage:dangerous": {},
-}
-
-var validGitHubRulePerms = map[string]struct{}{
-	"github:*":        {},
-	"github:read":     {},
-	"github:write":    {},
-	"github:pr":       {},
-	"github:comment":  {},
-	"github:merge":    {},
-	"github:ci-rerun": {},
-	"github:issue":    {},
 }
 
 var forbiddenRulePerms = map[string]struct{}{
@@ -212,11 +197,12 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 		}
 		return CredentialRule{Raw: raw, Permission: perm}, nil
 
-	case strings.HasPrefix(perm, "github:"):
-		if _, ok := validGitHubRulePerms[perm]; !ok {
-			return CredentialRule{}, fmt.Errorf("credential group rule %q: unknown github permission %q", raw, perm)
+	case strings.HasPrefix(perm, githubpolicy.PermissionPrefix):
+		ruleTarget, rr, err := githubpolicy.ParseRule(perm, target)
+		if err != nil {
+			return CredentialRule{}, fmt.Errorf("credential group rule %q: %w", raw, err)
 		}
-		return parseGitHubCredentialRule(raw, perm, target)
+		return CredentialRule{Raw: raw, Permission: perm, Target: ruleTarget, RepoRule: rr}, nil
 
 	case perm == aws.Permission:
 		if _, err := aws.ParseTarget(target); err != nil {
@@ -255,54 +241,6 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 	default:
 		return CredentialRule{}, fmt.Errorf("credential group rule %q: unknown permission %q", raw, perm)
 	}
-}
-
-func parseGitHubCredentialRule(raw, perm, target string) (CredentialRule, error) {
-	if target == "" || target == "*" {
-		return CredentialRule{Raw: raw, Permission: perm, Target: target, RepoPattern: "*"}, nil
-	}
-	atIdx := strings.IndexByte(target, '@')
-	hashIdx := strings.IndexByte(target, '#')
-	if atIdx >= 0 && hashIdx >= 0 {
-		return CredentialRule{}, fmt.Errorf("credential group rule %q: target cannot specify both branch (@) and PR (#)", raw)
-	}
-	if atIdx >= 0 {
-		repoPat := strings.ToLower(target[:atIdx])
-		branchPat := target[atIdx+1:]
-		if repoPat == "" || branchPat == "" {
-			return CredentialRule{}, fmt.Errorf("credential group rule %q: empty repo or branch pattern", raw)
-		}
-		return CredentialRule{
-			Raw:           raw,
-			Permission:    perm,
-			Target:        repoPat + "@" + branchPat,
-			RepoPattern:   repoPat,
-			BranchPattern: branchPat,
-			HasBranch:     true,
-		}, nil
-	}
-	if hashIdx >= 0 {
-		repoPat := strings.ToLower(target[:hashIdx])
-		prPat := target[hashIdx+1:]
-		if repoPat == "" || prPat == "" {
-			return CredentialRule{}, fmt.Errorf("credential group rule %q: empty repo or PR pattern", raw)
-		}
-		return CredentialRule{
-			Raw:         raw,
-			Permission:  perm,
-			Target:      repoPat + "#" + prPat,
-			RepoPattern: repoPat,
-			PRPattern:   prPat,
-			HasPR:       true,
-		}, nil
-	}
-	repoPat := strings.ToLower(target)
-	return CredentialRule{
-		Raw:         raw,
-		Permission:  perm,
-		Target:      repoPat,
-		RepoPattern: repoPat,
-	}, nil
 }
 
 func parseHCloudCredentialRule(raw, perm, target string) (CredentialRule, error) {
@@ -429,59 +367,8 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 	case r.Permission == grants.PermSignCommit:
 		return pair.Permission == grants.PermSignCommit
 
-	case strings.HasPrefix(r.Permission, "github:"):
-		if !strings.HasPrefix(pair.Permission, "github:") {
-			return false
-		}
-		if r.Permission != "github:*" && r.Permission != pair.Permission {
-			return false
-		}
-		switch pair.Target.Kind {
-		case grants.TargetRepo:
-		case grants.TargetRepoBranch:
-			if pair.Target.Branch == "" {
-				return false
-			}
-		case grants.TargetRepoPR:
-			if pair.Target.PR <= 0 {
-				return false
-			}
-		default:
-			return false
-		}
-		if pair.Target.Owner == "" || pair.Target.Repo == "" {
-			return false
-		}
-		if strings.ContainsAny(pair.Target.Owner, "/@#") || strings.ContainsAny(pair.Target.Repo, "/@#") {
-			return false
-		}
-		if r.Target == "" || r.Target == "*" {
-			return true
-		}
-		repo := strings.ToLower(pair.Target.Owner + "/" + pair.Target.Repo)
-		if !grantval.MatchGlobNoSep(r.RepoPattern, repo) {
-			return false
-		}
-		if r.HasBranch {
-			if pair.Target.Kind != grants.TargetRepoBranch {
-				return false
-			}
-			if !strings.Contains(r.BranchPattern, "*") {
-				return pair.Target.Branch == r.BranchPattern
-			}
-			return grantval.MatchGlob(r.BranchPattern, pair.Target.Branch)
-		}
-		if r.HasPR {
-			if pair.Target.Kind != grants.TargetRepoPR {
-				return false
-			}
-			prStr := strconv.Itoa(pair.Target.PR)
-			if !strings.Contains(r.PRPattern, "*") {
-				return prStr == r.PRPattern
-			}
-			return grantval.MatchGlob(r.PRPattern, prStr)
-		}
-		return true
+	case strings.HasPrefix(r.Permission, githubpolicy.PermissionPrefix):
+		return r.RepoRule.MatchesRepo(r.Permission, r.Target, pair)
 
 	case secretpolicy.IsPermission(r.Permission):
 		return r.DestinationRule.MatchesDestination(r.Target, pair)
