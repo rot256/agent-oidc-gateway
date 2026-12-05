@@ -31,6 +31,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/statusform"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -347,12 +348,12 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 		}
 	}
 
-	apCSRF := extractCSRF(t, apHTML)
-	resp, _ = doPost("/approve/"+res.RequestID+"/continue", url.Values{"csrf_token": {apCSRF}}, "https://evil.example")
+	approval := statusform.Approval(t, apHTML)
+	resp, _ = doPost("/approve/"+res.RequestID+"/continue", approval, "https://evil.example")
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("continue with bad Origin = %d, want 403", resp.StatusCode)
 	}
-	resp, doneHTML := doPost("/approve/"+res.RequestID+"/continue", url.Values{"csrf_token": {apCSRF}}, ts.URL)
+	resp, doneHTML := doPost("/approve/"+res.RequestID+"/continue", approval, ts.URL)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(doneHTML, `<span class="ap-exp">approved</span>`) {
 		t.Fatalf("continue failed: status=%d body=%s", resp.StatusCode, doneHTML)
 	}
@@ -965,9 +966,8 @@ func TestApproverRoleRestrictionsAndDisallowedRows(t *testing.T) {
 	if strings.Contains(okHTML, `class="ar lack"`) || strings.Contains(okHTML, `disabled>Approve`) {
 		t.Errorf("allowed-only request unexpectedly marked disallowed:\n%s", okHTML)
 	}
-	okCSRF := extractCSRF(t, okHTML)
 	reqOkCont, _ := http.NewRequest(http.MethodPost, ts.URL+"/approve/"+okReq.RequestID+"/continue",
-		strings.NewReader(url.Values{"csrf_token": {okCSRF}}.Encode()))
+		strings.NewReader(statusform.Approval(t, okHTML).Encode()))
 	reqOkCont.AddCookie(reviewerCookie)
 	reqOkCont.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	reqOkCont.Header.Set("Origin", ts.URL)
@@ -1314,10 +1314,8 @@ func TestEndToEndHTTPOIDCProviderLoginGroupsAndApproval(t *testing.T) {
 	respPage, _ := httpClient.Do(reqPage)
 	pageBytes, _ := io.ReadAll(respPage.Body)
 	respPage.Body.Close()
-	apCSRF := extractCSRF(t, string(pageBytes))
-
 	reqApprove, _ := http.NewRequest(http.MethodPost, ts.URL+"/approve/"+readReq.RequestID+"/continue",
-		strings.NewReader(url.Values{"csrf_token": {apCSRF}}.Encode()))
+		strings.NewReader(statusform.Approval(t, string(pageBytes)).Encode()))
 	reqApprove.AddCookie(sessCookie)
 	reqApprove.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	reqApprove.Header.Set("Origin", ts.URL)
@@ -1651,7 +1649,7 @@ func TestGroupRemovalAtNextLoginInvalidatesOldUISessionAndGrantRefresh(t *testin
 	b1, _ := io.ReadAll(resp1.Body)
 	resp1.Body.Close()
 	post1, _ := http.NewRequest(http.MethodPost, ts.URL+"/approve/"+r1.RequestID+"/continue",
-		strings.NewReader(url.Values{"csrf_token": {extractCSRF(t, string(b1))}}.Encode()))
+		strings.NewReader(statusform.Approval(t, string(b1)).Encode()))
 	post1.AddCookie(oldCookie)
 	post1.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	post1.Header.Set("Origin", ts.URL)

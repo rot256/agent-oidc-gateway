@@ -2,8 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,12 +17,16 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"github.com/getsops/sops/v3"
+	sopsage "github.com/getsops/sops/v3/age"
+	"github.com/getsops/sops/v3/hcvault"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/statusform"
 )
 
 const reloadOrigin = "https://api.example.internal"
@@ -644,6 +652,139 @@ func TestReloadResolvesPendingDefaultLifetimeAtApproval(t *testing.T) {
 	view, err := svc.ApprovePageView(ctx, pending.RequestID)
 	if err != nil || view.PairViews[0].AccessDuration != 10*time.Minute {
 		t.Fatalf("approved request did not retain its recorded terms: %v", err)
+	}
+}
+
+func TestReloadRejectsApprovalOfStaleTerms(t *testing.T) {
+	now := time.Now().UTC()
+	f := startReloadFixture(t, false, func(opts *gatewayOptions, plain *string) {
+		opts.managerOpts = append(opts.managerOpts, credservice.WithClock(func() time.Time { return now }))
+		*plain = strings.Replace(*plain, "access: 12h", "access: 10m", 1)
+	})
+	svc := f.gateway.svc
+	req := f.request(t, "test-agent", "", "pending")
+	client := newStatusHTTPClient(t, f.caPEM)
+	defer client.CloseIdleConnections()
+	base := "https://" + f.gateway.statusAddr
+	signInStatusUI(t, client, base, f.uiAuth, idp.User{Sub: "approver-1", Username: "approver-1"})
+	page := base + "/approve/" + req.RequestID
+
+	open := func(lifetime string) url.Values {
+		t.Helper()
+		resp, err := client.Get(page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != http.StatusOK || !strings.Contains(string(body), lifetime) {
+			t.Fatalf("GET approval did not show %q (HTTP %d): %v", lifetime, resp.StatusCode, err)
+		}
+		return statusform.Approval(t, string(body))
+	}
+	submit := func(form url.Values, wantStatus int, wantText string) {
+		t.Helper()
+		post, err := http.NewRequest(http.MethodPost, page+"/continue", strings.NewReader(form.Encode()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		post.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		post.Header.Set("Origin", "https://status.internal")
+		resp, err := client.Do(post)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != wantStatus || !strings.Contains(string(body), wantText) {
+			t.Fatalf("POST approval = %d, want %d with %q, read error %v", resp.StatusCode, wantStatus, wantText, err)
+		}
+	}
+
+	missing := open("10 min")
+	missing.Del("approval_terms")
+	const termsChanged = "Approval terms changed. Reload the page before approving."
+	submit(missing, http.StatusConflict, termsChanged)
+	stale := open("10 min")
+	if err := svc.Reload(f.encrypted(t, strings.Replace(f.plaintext, "access: 10m", "access: 12h", 1))); err != nil {
+		t.Fatal(err)
+	}
+	submit(stale, http.StatusConflict, termsChanged)
+	view, err := svc.ApprovePageView(context.Background(), req.RequestID)
+	if err != nil || view.State != credservice.RequestPending {
+		t.Fatalf("stale form changed request state: %+v, %v", view, err)
+	}
+
+	submit(open("12 h"), http.StatusOK, `<span class="ap-exp">approved</span>`)
+	caps, err := svc.Capabilities(context.Background(), "test-agent", req.SessionKey)
+	if err != nil || len(caps.LiveGrants) != 1 || !caps.LiveGrants[0].ExpiresAt.Equal(now.Add(12*time.Hour)) {
+		t.Fatalf("issued grant did not match the new approval terms: %+v, %v", caps, err)
+	}
+}
+
+func TestReloadRequiresUnlockPrincipalsWithVaultAndNoUnattendedAgeIdentity(t *testing.T) {
+	// This local Transit fixture makes the SOPS data key available without age.
+	t.Setenv("VAULT_TOKEN", "test-token")
+	var decrypts atomic.Int32
+	vault := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			http.Error(w, "bad fixture request", http.StatusBadRequest)
+			return
+		}
+		var out map[string]string
+		switch r.URL.Path {
+		case "/v1/transit/encrypt/gateway":
+			out = map[string]string{"ciphertext": "vault:v1:" + in["plaintext"]}
+		case "/v1/transit/decrypt/gateway":
+			decrypts.Add(1)
+			out = map[string]string{"plaintext": strings.TrimPrefix(in["ciphertext"], "vault:v1:")}
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": out})
+	}))
+	defer vault.Close()
+	masterKey := hcvault.NewMasterKey(vault.URL, "transit", "gateway")
+	recipient := agekey.NewX25519(t).Recipient().String()
+	var plaintext string
+	_, _ = makeGatewayFixture(t, "https://idp.example.com", [][]string{{recipient}}, 0, nil, func(plain []byte) []byte {
+		plaintext = strings.Replace(string(plain), "unlock:\n  - \"user:approver-1\"\n", "", 1)
+		return []byte(plaintext)
+	})
+	fields := "^(client_secret|token|ssh_key|value)$"
+	opts := gatewayOptions{
+		rawYAML:           encryptGatewayFixtureWithKeys(t, []byte(plaintext), []sops.KeyGroup{{masterKey}}, 0, nil, fields),
+		allowedTypes:      []string{"age", hcvault.KeyTypeIdentifier},
+		allowedRecipients: []string{testSymRecipient, masterKey.ToString()},
+		uiAuthOverride:    &e2eUIAuth{},
+		log:               auditlog.New(io.Discard, 200),
+	}
+	gw := startReloadGateway(t, opts)
+	if gw.svc.IsLocked() {
+		t.Fatal("Vault alone should allow unattended startup")
+	}
+	candidate := []byte(strings.Replace(plaintext, "ghp_test", "ghp_reloaded", 1))
+	opts.rawYAML = encryptGatewayFixtureWithKeys(t, candidate, []sops.KeyGroup{{masterKey, &sopsage.MasterKey{Recipient: testSymRecipient}}}, 0, map[string]string{testSymRecipient: "test-passphrase"}, fields)
+	if _, err := config.DecryptAndLoad(opts.rawYAML, config.LoadOptions{
+		Policy: config.LoadPolicy{AllowedKeyTypes: opts.allowedTypes, AllowedRecipients: opts.allowedRecipients},
+	}); err != nil {
+		t.Fatalf("Vault could not decrypt the candidate with interactive mode disabled: %v", err)
+	}
+
+	const diagnostic = "locked startup requires unlock principals"
+	before := decrypts.Load()
+	if restarted, err := startGateway(opts); err == nil {
+		restarted.shutdown(context.Background())
+		t.Fatal("candidate unexpectedly started without raw unlock principals")
+	} else if !strings.Contains(err.Error(), diagnostic) {
+		t.Fatalf("restart error = %v, want %q", err, diagnostic)
+	}
+	expectReloadError(t, gw, opts.rawYAML, "requires interactive unlock")
+	if decrypts.Load() != before {
+		t.Fatal("startup or reload tried Vault despite requiring interactive unlock")
 	}
 }
 

@@ -29,6 +29,8 @@ var (
 	ErrRequestNotFound = errors.New("request not found")
 	// ErrRequestNotPending indicates the request is already approved, declined, or expired.
 	ErrRequestNotPending = errors.New("request is no longer pending")
+	// ErrApprovalTermsChanged means issuance would differ from the terms in the submitted form.
+	ErrApprovalTermsChanged = errors.New("approval terms changed")
 	// ErrGrantNotFound indicates the target grant or session was not found.
 	ErrGrantNotFound = errors.New("grant or session not found")
 	// ErrAccessDenied indicates the session lacks a valid live grant for the requested pair.
@@ -253,6 +255,7 @@ type ApprovePairView struct {
 
 // ApprovePageView holds all non-secret details rendered on `/approve/<request_id>` (§5.2 step 4).
 type ApprovePageView struct {
+	Terms        string // Digest of the grant terms shown on this page.
 	Instance     string
 	RequestID    string
 	ShortID      string

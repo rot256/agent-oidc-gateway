@@ -24,6 +24,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/statusform"
 )
 
 // concOrigin is the canonical base URL pinned on handlers built by
@@ -244,6 +245,19 @@ func (c *concHarness) mustCSRFTokens(t *testing.T, sess *http.Cookie, path strin
 	return toks
 }
 
+func (c *concHarness) approvalForms(t *testing.T, sess *http.Cookie, path string, n int) []url.Values {
+	t.Helper()
+	forms := make([]url.Values, n)
+	for i := range forms {
+		r := c.do(http.MethodGet, path, sess, nil)
+		if r.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d", path, r.Code)
+		}
+		forms[i] = statusform.Approval(t, r.Body)
+	}
+	return forms
+}
+
 func (c *concHarness) sessionCount() int {
 	c.h.sessMu.Lock()
 	defer c.h.sessMu.Unlock()
@@ -324,7 +338,7 @@ func TestConcurrencyApproveDeclineSingleWinner(t *testing.T) {
 	for round := range rounds {
 		res := newPendingRequest(t, svc)
 		path := "/approve/" + res.RequestID
-		toks := c.mustCSRFTokens(t, sess, path, 2*perSide)
+		forms := c.approvalForms(t, sess, path, 2*perSide)
 
 		type outcome struct {
 			action string
@@ -340,7 +354,7 @@ func TestConcurrencyApproveDeclineSingleWinner(t *testing.T) {
 			}
 			wg.Go(func() {
 				<-start
-				out[i] = outcome{action, c.do(http.MethodPost, path+"/"+action, sess, url.Values{"csrf_token": {toks[i]}})}
+				out[i] = outcome{action, c.do(http.MethodPost, path+"/"+action, sess, forms[i])}
 			})
 		}
 		close(start)
@@ -412,9 +426,9 @@ func TestConcurrencyManyApprovesSingleGrant(t *testing.T) {
 	for round := range rounds {
 		res := newPendingRequest(t, svc)
 		path := "/approve/" + res.RequestID
-		toks := make([][]string, uiSessions)
-		for i := range toks {
-			toks[i] = c.mustCSRFTokens(t, cookies[i], path, perSession)
+		forms := make([][]url.Values, uiSessions)
+		for i := range forms {
+			forms[i] = c.approvalForms(t, cookies[i], path, perSession)
 		}
 
 		var ok, notPending, other atomic.Int32
@@ -424,7 +438,7 @@ func TestConcurrencyManyApprovesSingleGrant(t *testing.T) {
 			for k := range perSession {
 				wg.Go(func() {
 					<-start
-					r := c.do(http.MethodPost, path+"/continue", cookies[s], url.Values{"csrf_token": {toks[s][k]}})
+					r := c.do(http.MethodPost, path+"/continue", cookies[s], forms[s][k])
 					switch {
 					case r.Code == http.StatusOK && strings.Contains(r.Body, stateSpan(credservice.RequestApproved)):
 						ok.Add(1)
@@ -829,14 +843,10 @@ func TestConcurrencyRevokeAllRacesApprovals(t *testing.T) {
 
 	for round := range rounds {
 		reqs := make([]*credservice.RequestAccessResult, pending)
-		toks := make([]string, pending)
+		forms := make([]url.Values, pending)
 		for i := range reqs {
 			reqs[i] = newPendingRequest(t, svc)
-			tok, err := c.csrfFrom(ui, "/approve/"+reqs[i].RequestID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			toks[i] = tok
+			forms[i] = c.approvalForms(t, ui, "/approve/"+reqs[i].RequestID, 1)[0]
 		}
 		revokeTok, err := c.csrfFrom(ui, "/")
 		if err != nil {
@@ -849,8 +859,7 @@ func TestConcurrencyRevokeAllRacesApprovals(t *testing.T) {
 		for i := range reqs {
 			wg.Go(func() {
 				<-start
-				codes[i] = c.do(http.MethodPost, "/approve/"+reqs[i].RequestID+"/continue", ui,
-					url.Values{"csrf_token": {toks[i]}}).Code
+				codes[i] = c.do(http.MethodPost, "/approve/"+reqs[i].RequestID+"/continue", ui, forms[i]).Code
 			})
 		}
 		wg.Go(func() {
@@ -1060,6 +1069,10 @@ func TestConcurrencyNoGoroutineLeakAfterShutdown(t *testing.T) {
 	}
 
 	res := newPendingRequest(t, svc)
+	view, err := svc.ApprovePageView(context.Background(), res.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var approved atomic.Int32
 	var wg sync.WaitGroup
 	for range workers {
@@ -1076,7 +1089,7 @@ func TestConcurrencyNoGoroutineLeakAfterShutdown(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			if r := c.do(http.MethodPost, "/approve/"+res.RequestID+"/continue", sess, url.Values{"csrf_token": {tok}}); r.Code == http.StatusOK {
+			if r := c.do(http.MethodPost, "/approve/"+res.RequestID+"/continue", sess, url.Values{"csrf_token": {tok}, "approval_terms": {view.Terms}}); r.Code == http.StatusOK {
 				approved.Add(1)
 			}
 			if r := c.do(http.MethodGet, "/log", sess, nil); r.Code != http.StatusOK {
