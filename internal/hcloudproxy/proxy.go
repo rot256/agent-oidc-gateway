@@ -566,7 +566,21 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if grantRevoked.Load() || h.isGrantEnded(authRes) {
 			return
 		}
-		if tail := stream.Flush(); len(tail) > 0 {
+		tail, hit := stream.Flush()
+		if hit && !bodyAlerted {
+			bodyAlerted = true
+			h.logAlert("hcloud_response_secret_redacted",
+				"alert", true,
+				"session", authRes.SessionID,
+				"grant", authRes.GrantID,
+				"project", project,
+				"method", r.Method,
+				"route", matched.Route.Template,
+				"resource_id", matched.PrimaryID,
+				"location", "body",
+			)
+		}
+		if len(tail) > 0 {
 			if _, writeErr := w.Write(tail); writeErr != nil {
 				return
 			}

@@ -858,7 +858,21 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if grantRevoked.Load() || isGrantEnded(authRes) {
 			abortResponse()
 		}
-		if tail := stream.Flush(); len(tail) > 0 {
+		tail, hit := stream.Flush()
+		if hit && !bodyAlerted {
+			bodyAlerted = true
+			h.logAlert("token_response_secret_redacted",
+				"alert", true,
+				"session", authRes.SessionID,
+				"grant", authRes.GrantID,
+				"secret_name", authRes.SecretName,
+				"destination", destOrigin,
+				"method", r.Method,
+				"path", upstreamPath,
+				"location", "body",
+			)
+		}
+		if len(tail) > 0 {
 			if _, writeErr := w.Write(tail); writeErr != nil {
 				return
 			}

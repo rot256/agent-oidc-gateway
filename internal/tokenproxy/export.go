@@ -58,8 +58,11 @@ func (s *StreamRedactor) Process(chunk []byte) ([]byte, bool) {
 	return s.inner.Process(chunk)
 }
 
-// Flush emits remaining held-back bytes at clean EOF and clears internal state.
-func (s *StreamRedactor) Flush() []byte {
+// Flush emits remaining held-back bytes at clean EOF and clears internal
+// state. It reports whether it redacted a secret that was still held back,
+// which happens when a chunk ended right after a form that a longer form of
+// the secret could have extended.
+func (s *StreamRedactor) Flush() ([]byte, bool) {
 	return s.inner.Flush()
 }
 

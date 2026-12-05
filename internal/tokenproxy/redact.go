@@ -151,6 +151,18 @@ func (r *secretRedactor) holdbackLen(buf []byte) int {
 	return maxHold
 }
 
+// couldExtend reports whether rest, which starts with a complete needle, is
+// a proper prefix of a longer needle, so that later bytes could still
+// complete the longer form.
+func (r *secretRedactor) couldExtend(rest []byte) bool {
+	for _, needle := range r.needles {
+		if len(needle) > len(rest) && bytes.HasPrefix(needle, rest) {
+			return true
+		}
+	}
+	return false
+}
+
 // RedactString replaces all occurrences of secret variants in s with [REDACTED].
 func (r *secretRedactor) RedactString(s string) (string, bool) {
 	if r == nil || len(r.needles) == 0 || s == "" {
@@ -222,7 +234,10 @@ func (s *streamRedactor) Process(chunk []byte) ([]byte, bool) {
 	data := s.pending
 	for {
 		pos, length, found := s.r.findEarliestMatch(data)
-		if !found {
+		if !found || s.r.couldExtend(data[pos:]) {
+			// No match, or one that more bytes could turn into a longer
+			// form (unpadded vs padded base64): hold it back, as one-shot
+			// redaction would replace the longer form as a whole.
 			break
 		}
 		out = append(out, data[:pos]...)
@@ -246,14 +261,32 @@ func (s *streamRedactor) Process(chunk []byte) ([]byte, bool) {
 	return out, hitNow
 }
 
-// Flush emits any remaining held-back bytes at clean EOF and clears internal state.
-func (s *streamRedactor) Flush() []byte {
+// Flush emits any remaining held-back bytes at clean EOF, redacting a match
+// that was held back in case it grew into a longer form, and clears internal
+// state. It reports whether a redaction occurred.
+func (s *streamRedactor) Flush() ([]byte, bool) {
 	if len(s.pending) == 0 {
-		return nil
+		return nil, false
 	}
-	out := append([]byte(nil), s.pending...)
+	var out []byte
+	hit := false
+	data := s.pending
+	for {
+		pos, length, found := s.r.findEarliestMatch(data)
+		if !found {
+			break
+		}
+		out = append(out, data[:pos]...)
+		out = append(out, redactedPlaceholder...)
+		data = data[pos+length:]
+		hit = true
+	}
+	out = append(out, data...)
 	s.Clear()
-	return out
+	if hit {
+		s.redacted = true
+	}
+	return out, hit
 }
 
 // Clear scrubs any retained holdback bytes from memory.

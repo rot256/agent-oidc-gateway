@@ -397,12 +397,13 @@ func TestConcurrencyRevokeClosesUpgradedConns(t *testing.T) {
 	}
 }
 
-// Secrets for the redaction tests. Their length is a multiple of 3 so the
-// base64 forms carry no padding and no needle is a proper prefix of
-// another; streamed redaction must then match one-shot redaction exactly.
+// Secrets for the redaction tests. A's length is a multiple of 3, so its
+// base64 forms carry no padding; B's is not, so its unpadded forms are
+// proper prefixes of its padded ones. Streamed redaction must match one-shot
+// redaction exactly either way.
 const (
 	redactSecretA = "alice/S3cret+Value=with&chars-123456"
-	redactSecretB = "bob?Other+secret/for=isolation~99xyz"
+	redactSecretB = "bob?Other+secret/for=isolation~99xy"
 )
 
 // leakyBody deterministically builds (from seed) a body that embeds secret
@@ -454,10 +455,6 @@ func leakyBody(seed uint64, own, foreign string) (body []byte, cuts []int, want 
 // whether the fixture is usable.
 func checkLeakyFixture(t *testing.T, own string, body []byte, want string) bool {
 	t.Helper()
-	if len(own)%3 != 0 {
-		t.Errorf("fixture secret length %d is not a multiple of 3", len(own))
-		return false
-	}
 	got, _ := newSecretRedactor(own).RedactString(string(body))
 	if got != want {
 		t.Errorf("fixture invalid: one-shot redaction differs from expectation\n got: %q\nwant: %q", got, want)
@@ -494,7 +491,8 @@ func TestConcurrencyStreamRedactorSharedNeedles(t *testing.T) {
 			o, _ := s.Process(p)
 			out.Write(o)
 		}
-		out.Write(s.Flush())
+		tail, _ := s.Flush()
+		out.Write(tail)
 		return out.String()
 	}
 
@@ -1781,5 +1779,77 @@ func testResponseEndsWhileUploadStalled(t *testing.T, h2Upstream, h2Front bool) 
 	}
 	if e := upstreamErrs.Load(); e != 0 {
 		t.Errorf("upstream failed to read the forwarded body %d times", e)
+	}
+}
+
+// TestConcurrencyStreamRedactorPrefixNeedles covers secrets whose length is
+// not a multiple of 3. Their unpadded base64 forms (and alignment cores) are
+// proper prefixes of the padded ones, so a chunk boundary right after the
+// shorter form must not let the stream redactor commit to it: one-shot
+// redaction replaces the whole padded form, and the streamed output must
+// match it exactly for every split point, leaving no trailing base64
+// character or padding (which would carry bits of the secret) behind.
+func TestConcurrencyStreamRedactorPrefixNeedles(t *testing.T) {
+	secrets := []string{
+		"alice/S3cret+Value=with&chars-1234",  // len%3 == 1
+		"alice/S3cret+Value=with&chars-12345", // len%3 == 2
+	}
+	bodiesPer := concSize(8, 2)
+	var wg sync.WaitGroup
+	for si, secret := range secrets {
+		shared := newSecretRedactor(secret)
+		for g := range concSize(4, 2) {
+			wg.Go(func() {
+				for i := range bodiesPer {
+					seed := uint64(si*100000 + g*1000 + i)
+					body, cuts, want := leakyBody(seed, secret, redactSecretB)
+					if !checkLeakyFixture(t, secret, body, want) {
+						return
+					}
+					splits := [][]int{cuts}
+					for p := 1; p < len(body); p++ {
+						splits = append(splits, []int{p})
+					}
+					for _, at := range splits {
+						s := newStreamRedactor(shared)
+						var out bytes.Buffer
+						prev := 0
+						for _, c := range append(at, len(body)) {
+							o, _ := s.Process(body[prev:c])
+							out.Write(o)
+							prev = c
+						}
+						tail, _ := s.Flush()
+						out.Write(tail)
+						if out.String() != want {
+							t.Errorf("len %d seed %d split %v:\n got: %q\nwant: %q", len(secret), seed, at, out.String(), want)
+							return
+						}
+					}
+				}
+			})
+		}
+	}
+	wg.Wait()
+}
+
+// TestStreamRedactorFlushRedactsHeldMatch checks that a body ending in a
+// form that a longer needle could still have extended is redacted at Flush.
+func TestStreamRedactorFlushRedactsHeldMatch(t *testing.T) {
+	const secret = "alice/S3cret+Value=with&chars-1234"
+	r := newSecretRedactor(secret)
+	for _, form := range []string{
+		base64.RawStdEncoding.EncodeToString([]byte(secret)),
+		base64.RawURLEncoding.EncodeToString([]byte(secret)),
+	} {
+		s := newStreamRedactor(r)
+		out, _ := s.Process([]byte("x:" + form))
+		tail, hit := s.Flush()
+		if got := string(out) + string(tail); got != "x:"+redactedPlaceholder {
+			t.Errorf("body ending in %q streamed as %q", form, got)
+		}
+		if !hit {
+			t.Errorf("Flush did not report the redaction of %q", form)
+		}
 	}
 }
