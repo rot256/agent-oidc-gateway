@@ -61,6 +61,17 @@ func (c Config) Validate() error {
 	return nil
 }
 
+// CatalogTemplates returns the configured template names. The set is never
+// nil, so a grant catalog built from a config without templates rejects
+// every template.
+func CatalogTemplates(c Config) map[string]struct{} {
+	set := make(map[string]struct{}, len(c.Templates))
+	for name := range c.Templates {
+		set[name] = struct{}{}
+	}
+	return set
+}
+
 func (t Template) durationLimit() int {
 	if t.MaxDurationSeconds == 0 {
 		return minDurationSeconds

@@ -305,13 +305,10 @@ func (c *memoryCore) sweeperLoop() {
 
 func buildCatalog(cfg *config.Config) *grants.Catalog {
 	cat := &grants.Catalog{
-		AWSTemplates:    make(map[string]struct{}, len(cfg.AWS.Templates)),
+		AWSTemplates:    aws.CatalogTemplates(cfg.AWS),
 		Boxes:           sshpolicy.CatalogBoxes(cfg.Boxes),
 		Secrets:         secretpolicy.CatalogSecrets(cfg.Secrets),
 		HetznerProjects: hetznerpolicy.CatalogProjects(cfg.Hetzner),
-	}
-	for name := range cfg.AWS.Templates {
-		cat.AWSTemplates[name] = struct{}{}
 	}
 	if cfg.Cloudflare != nil {
 		cat.CloudflareScopes = make(map[string]struct{}, len(cfg.Cloudflare.Scopes))
@@ -386,14 +383,20 @@ func (c *memoryCore) mintGrantTokenLocked(g *grantState, pair grants.Pair) (Issu
 		destination: pair.Target.Destination,
 	}
 	token := IssuedToken{Secret: rec.secretName, Destination: rec.destination, Token: plain}
-	if pair.Permission == aws.Permission {
+	if aws.IsPermission(pair.Permission) {
 		rec.awsLease = aws.NewLease(pair.Target.AWS)
-		token.Destination = aws.Endpoint + pair.Target.AWS.Template
+		token.Destination = pair.Target.AWS.Endpoint()
 		token.AWSTarget = pair.Target.AWS.String()
 	}
 	c.tokensByHash[hash] = rec
 	g.tokenHashes = append(g.tokenHashes, hash)
 	return token, nil
+}
+
+// mintsGrantToken reports whether a granted pair with this permission gets
+// a gwt_ token from mintGrantTokenLocked: tokenized secrets and AWS.
+func mintsGrantToken(permission string) bool {
+	return secretpolicy.IsPermission(permission) || aws.IsPermission(permission)
 }
 
 func (c *memoryCore) mintHetznerGrantTokenLocked(g *grantState, project, destination string) (IssuedToken, error) {
@@ -1258,7 +1261,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 				cancel:           gCancel,
 			}
 			for _, p := range bucket.pairs {
-				if secretpolicy.IsPermission(p.Permission) || p.Permission == aws.Permission {
+				if mintsGrantToken(p.Permission) {
 					tok, tokErr := c.mintGrantTokenLocked(g, p)
 					if tokErr != nil {
 						c.dropGrantTokensLocked(g)
@@ -1616,7 +1619,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		c.scheduleLeaseRefreshLocked(g, now)
 		c.scheduleGrantExpiryLocked(g, now)
 		for _, p := range bucket.pairs {
-			if secretpolicy.IsPermission(p.Permission) || p.Permission == aws.Permission {
+			if mintsGrantToken(p.Permission) {
 				pr.approvedTokenPairs = append(pr.approvedTokenPairs, approvedTokenPair{
 					grantID: grantID,
 					pair:    p,
