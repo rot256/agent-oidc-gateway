@@ -6,6 +6,7 @@ import (
 	"errors"
 	"golang.org/x/crypto/ssh"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -149,7 +150,7 @@ func TestTimingSweeperRechecksAllGrantModes(t *testing.T) {
 
 func TestTimingTokenStaysBoundThroughPairExpansionAndReapproval(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		logged := new(bytes.Buffer)
+		logged := new(lockedLogBuffer)
 		mgr, err := NewUnlocked(testConfig(), auditlog.New(logged, 50), WithGitHubRepoResolver(githubrepo.Resolve))
 		if err != nil {
 			t.Fatal(err)
@@ -410,4 +411,22 @@ func TestNeverSessionCapAndTokenRotation(t *testing.T) {
 	if _, err := mgr.RequestAccess(ctx, input); err != nil {
 		t.Fatalf("session cap did not free the revoked session: %v", err)
 	}
+}
+
+// lockedLogBuffer lets a test read audit output while the sweeper logs.
+type lockedLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
