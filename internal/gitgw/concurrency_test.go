@@ -92,7 +92,8 @@ func (a *concAuth) AuthorizeSession(_ context.Context, id string, pair grants.Pa
 	if !ok || s.ended || s.revoked {
 		return nil, errors.New("access denied")
 	}
-	if pair.Target.Owner != concOwner || pair.Target.Repo != concRepo {
+	// The grant covers test-owner/test-repo and test-owner/test-repo-*.
+	if pair.Target.Owner != concOwner || (pair.Target.Repo != concRepo && !strings.HasPrefix(pair.Target.Repo, concRepo+"-")) {
 		return nil, errors.New("access denied")
 	}
 	return &credservice.AuthorizationResult{
