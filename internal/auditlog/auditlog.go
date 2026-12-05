@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -105,6 +106,9 @@ func scrubString(value string) string {
 }
 
 func scrubAttr(a slog.Attr) slog.Attr {
+	if looksLikeSecret(a.Key) {
+		return slog.Attr{}
+	}
 	if sensitiveKey(a.Key) {
 		return slog.String(a.Key, redacted)
 	}
@@ -114,9 +118,11 @@ func scrubAttr(a slog.Attr) slog.Attr {
 		a.Value = slog.StringValue(scrubString(a.Value.String()))
 	case slog.KindGroup:
 		group := a.Value.Group()
-		attrs := make([]slog.Attr, len(group))
-		for i, child := range group {
-			attrs[i] = scrubAttr(child)
+		attrs := make([]slog.Attr, 0, len(group))
+		for _, child := range group {
+			if safe := scrubAttr(child); !safe.Equal(slog.Attr{}) {
+				attrs = append(attrs, safe)
+			}
 		}
 		a.Value = slog.GroupValue(attrs...)
 	case slog.KindAny:
@@ -126,6 +132,16 @@ func scrubAttr(a slog.Attr) slog.Attr {
 }
 
 func scrubAny(value any) (sanitized any) {
+	if values, ok := value.([]string); ok {
+		if values == nil {
+			return nil
+		}
+		safe := slices.Clone(values)
+		for i, v := range safe {
+			safe[i] = scrubString(v)
+		}
+		return safe
+	}
 	// Keep malformed custom values from interrupting the caller while logging.
 	defer func() {
 		if recover() != nil {
@@ -163,9 +179,12 @@ func scrubJSONValue(value any) any {
 		}
 	case map[string]any:
 		for key, child := range v {
-			if sensitiveKey(key) {
+			switch {
+			case looksLikeSecret(key):
+				delete(v, key)
+			case sensitiveKey(key):
 				v[key] = redacted
-			} else {
+			default:
 				v[key] = scrubJSONValue(child)
 			}
 		}
@@ -188,35 +207,45 @@ func looksLikeSecret(v string) bool {
 }
 
 type teeHandler struct {
-	next  slog.Handler
-	tail  *ringBuffer
-	attrs []slog.Attr
-	group string
+	next           slog.Handler
+	tail           *ringBuffer
+	attrs          []Attr
+	group          string
+	groupRedaction *slog.Attr
 }
 
 func (h *teeHandler) Enabled(ctx context.Context, level slog.Level) bool {
 	return h.next.Enabled(ctx, level)
 }
 
+func (h *teeHandler) tailAttr(a slog.Attr) Attr {
+	key := a.Key
+	if h.group != "" {
+		key = h.group + "." + key
+	}
+	if values, ok := a.Value.Any().([]string); ok {
+		return Attr{Key: key, Value: "[" + strings.Join(values, " ") + "]"}
+	}
+	return Attr{Key: key, Value: a.Value.String()}
+}
+
 func (h *teeHandler) Handle(ctx context.Context, r slog.Record) error {
-	var collected []Attr
-	appendAttr := func(a slog.Attr) {
-		k := a.Key
-		if h.group != "" {
-			k = h.group + "." + k
-		}
-		collected = append(collected, Attr{Key: k, Value: a.Value.String()})
-	}
-	for _, a := range h.attrs {
-		appendAttr(a)
-	}
+	collected := slices.Clone(h.attrs)
 	safe := slog.NewRecord(r.Time, r.Level, scrubString(r.Message), r.PC)
-	r.Attrs(func(a slog.Attr) bool {
-		a = scrubAttr(a)
-		safe.AddAttrs(a)
-		appendAttr(a)
-		return true
-	})
+	appendAttr := func(a slog.Attr) {
+		if !a.Equal(slog.Attr{}) {
+			safe.AddAttrs(a)
+			collected = append(collected, h.tailAttr(a))
+		}
+	}
+	if h.groupRedaction != nil {
+		appendAttr(*h.groupRedaction)
+	} else {
+		r.Attrs(func(a slog.Attr) bool {
+			appendAttr(scrubAttr(a))
+			return true
+		})
+	}
 
 	ts := r.Time
 	if ts.IsZero() {
@@ -232,32 +261,42 @@ func (h *teeHandler) Handle(ctx context.Context, r slog.Record) error {
 }
 
 func (h *teeHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	merged := make([]slog.Attr, 0, len(h.attrs)+len(attrs))
-	merged = append(merged, h.attrs...)
-	safe := make([]slog.Attr, len(attrs))
-	for i, a := range attrs {
-		safe[i] = scrubAttr(a)
+	if h.groupRedaction != nil {
+		return h
 	}
-	merged = append(merged, safe...)
-	return &teeHandler{
-		next:  h.next.WithAttrs(safe),
-		tail:  h.tail,
-		attrs: merged,
-		group: h.group,
+	out := *h
+	out.attrs = slices.Clone(h.attrs)
+	safe := make([]slog.Attr, 0, len(attrs))
+	for _, a := range attrs {
+		a = scrubAttr(a)
+		if !a.Equal(slog.Attr{}) {
+			safe = append(safe, a)
+			out.attrs = append(out.attrs, h.tailAttr(a))
+		}
 	}
+	out.next = h.next.WithAttrs(safe)
+	return &out
 }
 
 func (h *teeHandler) WithGroup(name string) slog.Handler {
-	g := name
-	if h.group != "" {
-		g = h.group + "." + name
+	if name == "" || h.groupRedaction != nil {
+		return h
 	}
-	return &teeHandler{
-		next:  h.next.WithGroup(name),
-		tail:  h.tail,
-		attrs: h.attrs,
-		group: g,
+	out := *h
+	switch {
+	case looksLikeSecret(name):
+		out.groupRedaction = &slog.Attr{}
+	case sensitiveKey(name):
+		marker := slog.String(name, redacted)
+		out.groupRedaction = &marker
+	default:
+		out.next = h.next.WithGroup(name)
+		out.group = name
+		if h.group != "" {
+			out.group = h.group + "." + name
+		}
 	}
+	return &out
 }
 
 type ringBuffer struct {
