@@ -42,14 +42,14 @@ cp examples/.sops.yaml .sops.yaml
 
 **TLS certificates.** Use ECDSA certificates for both `listen` and `status_page` (for example `prime256v1` or `secp384r1`). Both listeners serve TLS 1.3 with `X25519MLKEM768`. The [TLS certificate instructions](design.md#tls-certificates) include Bash commands to issue both certificates with a private CA. Install that CA in the approvers' browser trust stores and the agents' TLS trust stores. Sending `SIGHUP` reloads the certificate files from disk.
 
-**Passphrase-protected age identity.** Generate a standard X25519 age identity and armor it with passphrase encryption. Run this in Bash so a failure in either command surfaces.
+**Passphrase-protected age identity.** Generate a hybrid ML-KEM-768/X25519 age identity and armor it with passphrase encryption. The default `age-keygen` in age v1.4 produces this key type. The gateway also accepts classic X25519 keys generated with `age-keygen -pq=false`. The scrypt work-factor ceiling is 18, which matches the age CLI default. Run this in Bash so a failure in either command surfaces.
 
 ```bash
 set -o pipefail
 age-keygen | age -p -a > gateway.age.asc
 ```
 
-Copy the `age1...` public key printed by `age-keygen` into `.sops.yaml` and the gateway's `-allowed-recipients` flag. Paste the entire contents of `gateway.age.asc` into the `age_identity: |` block in your working YAML, indenting every line by two spaces. Store the passphrase in your password manager. The SOPS file contains this encrypted identity alongside the bootstrap settings.
+Copy the public recipient (`age1pq1...` for a hybrid key or `age1...` for a classic key) printed by `age-keygen` into `.sops.yaml` and the gateway's `-allowed-recipients` flag. Paste the entire contents of `gateway.age.asc` into the `age_identity: |` block in your working YAML, indenting every line by two spaces. Store the passphrase in your password manager. The SOPS file contains this encrypted identity alongside the bootstrap settings.
 
 **SSH host key, SSH CA key, and commit-signing key (all Ed25519).**
 
@@ -94,7 +94,7 @@ SOPS_AGE_KEY_FILE=<(age --decrypt gateway.age.asc) sops --decrypt gateway.sops.y
 
 Anyone with the public recipient and a new plaintext config can encrypt a replacement with stock SOPS. Editing an existing encrypted file with `sops edit` also requires a decryption identity. You can use `SOPS_AGE_KEY_FILE=<(age --decrypt gateway.age.asc) sops edit gateway.sops.yaml` in Bash or use a separately authorized maintenance identity if your key policy permits one.
 
-Install the verified file at `/etc/gateway/gateway.sops.yaml` (mode `0640`, owned by `root:gateway`). Remove any temporary plaintext files containing private credentials. To deploy an update, stage the replacement next to the live file, then rename it over the live file. The unlocked gateway detects the change automatically. `systemctl reload gateway` forces an attempt and also reloads file-backed TLS certificates. The owner sessions page shows the time and result of the last attempt. A failed reload keeps the previous configuration. Listener settings, TLS key and cert settings, instance name, OIDC settings, unlock principals, the `age_identity` blob, and the SSH listener's host and CA keys require a restart. The GitHub API origin also requires a restart, as does the SSH upstream address when Git over SSH is enabled. File-backed certificate contents can rotate at the configured paths.
+Install the verified file at `/etc/gateway/gateway.sops.yaml` (mode `0640`, owned by `root:gateway`). Remove any temporary plaintext files containing private credentials. To deploy an update, stage the replacement next to the live file, then rename it over the live file. The unlocked gateway detects the change automatically. `systemctl reload gateway` forces an attempt and also reloads file-backed TLS certificates. The owner sessions page shows the time and result of the last attempt. A failed reload keeps the previous configuration and retries the candidate with backoff capped at 15 seconds. The candidate must preserve the bootstrap fields needed by its startup mode. Listener settings, TLS key and cert settings, instance name, OIDC settings, unlock principals, the `age_identity` blob, and the SSH listener's host and CA keys require a restart. The GitHub API origin also requires a restart, as does the SSH upstream address when Git over SSH is enabled. File-backed certificate contents can rotate at the configured paths.
 
 For deployments using `age-plugin-sym`, keep the plugin on the operator's SOPS `PATH` and keep the `age1sym1...` recipient in your SOPS rule and allowlist. Omit `age_identity` if you only use that mode. With a file identity, pass its path via `-age-key-file`. To combine an embedded age identity with a TPM-sealed instance identity, use one SOPS key group for each public recipient, set `shamir_threshold: 2`, allow both recipients, and set both CLI minimums to 2.
 
@@ -104,10 +104,10 @@ For deployments using `age-plugin-sym`, keep the plugin on the operator's SOPS `
 |---|---|---|
 | `-version` | `false` | Print the build version and exit without reading configuration |
 | `-config` | *(required)* | Path to the SOPS-encrypted YAML config file |
-| `-allowed-recipients` | *(required)* | Comma-separated SOPS recipients allowed in the file (`age1...`, `age1sym1...`) |
+| `-allowed-recipients` | *(required)* | Comma-separated SOPS recipients allowed in the file (`age1pq1...`, `age1...`, `age1sym1...`) |
 | `-allowed-key-types` | `age` | Comma-separated SOPS key backend types allowed in the file |
 | `-age-key-file` | | Path to a plain age identity file (repeatable or comma-separated) |
-| `-ui-age-recipients` | | Comma-separated `age1...` recipients accepted as a pasted secret key on `/unlock` |
+| `-ui-age-recipients` | | Comma-separated natively supported age recipients accepted as a pasted secret key on `/unlock` |
 | `-min-key-groups` | `0` | Minimum required SOPS key groups (`0` = no extra minimum) |
 | `-min-shamir-threshold` | `0` | Minimum effective SOPS Shamir threshold (`0` = no extra minimum) |
 | `-status-addr` | | Override `status_page.addr` at startup |

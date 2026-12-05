@@ -253,8 +253,12 @@ signing:
 	return encryptGatewayFixture(t, plainYAML, groups, threshold, symPass), ca.certPEM
 }
 
-func encryptGatewayFixture(t *testing.T, plainYAML []byte, groups [][]string, threshold int, symPass map[string]string) []byte {
+func encryptGatewayFixture(t *testing.T, plainYAML []byte, groups [][]string, threshold int, symPass map[string]string, encryptedFields ...string) []byte {
 	t.Helper()
+	fields := "^(client_secret|token|ssh_key|value)$"
+	if len(encryptedFields) > 0 {
+		fields = encryptedFields[0]
+	}
 	store := sopsyaml.NewStore(&sopsconfig.YAMLStoreConfig{})
 	branches, err := store.LoadPlainFile(plainYAML)
 	if err != nil {
@@ -281,7 +285,7 @@ func encryptGatewayFixture(t *testing.T, plainYAML []byte, groups [][]string, th
 		Metadata: sops.Metadata{
 			KeyGroups:       keyGroups,
 			ShamirThreshold: threshold,
-			EncryptedRegex:  "^(client_secret|token|ssh_key|value)$",
+			EncryptedRegex:  fields,
 			LastModified:    time.Now().UTC(),
 			Version:         "3.13.3",
 		},

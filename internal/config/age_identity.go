@@ -19,6 +19,7 @@ import (
 var ErrEmbeddedIdentityRecipient = errors.New("armored identity does not match an allowed SOPS age recipient")
 
 const ageIdentityField = "age_identity"
+const maxIdentityWorkFactor = 18
 
 func readEncryptedAgeIdentity(raw []byte) (string, error) {
 	var doc yaml.Node
@@ -79,6 +80,7 @@ func (p encryptedAgeIdentityProvider) Identities(in UnlockInput) ([]age.Identity
 	if err != nil {
 		return nil, err
 	}
+	id.SetMaxWorkFactor(maxIdentityWorkFactor)
 	reader, err := age.Decrypt(armor.NewReader(strings.NewReader(p.blob)), id)
 	if err != nil {
 		return nil, fmt.Errorf("decrypt armored identity: %w", err)
@@ -92,11 +94,29 @@ func (p encryptedAgeIdentityProvider) Identities(in UnlockInput) ([]age.Identity
 	ids, err := parseAgeIdentities(string(plain))
 	if err != nil || len(ids) != 1 {
 		wipeIdentities(ids)
-		return nil, errors.New("armored identity must contain exactly one X25519 identity")
+		return nil, errors.New("armored identity must contain exactly one age identity (hybrid or X25519)")
 	}
-	if !slices.Contains(p.recipients, ids[0].(*age.X25519Identity).Recipient().String()) {
+	if !slices.Contains(p.recipients, identityRecipient(ids[0])) {
 		wipeIdentities(ids)
 		return nil, ErrEmbeddedIdentityRecipient
 	}
 	return ids, nil
+}
+
+func parseNativeIdentity(key string) (age.Identity, error) {
+	if strings.HasPrefix(key, "AGE-SECRET-KEY-PQ-1") {
+		return age.ParseHybridIdentity(key)
+	}
+	return age.ParseX25519Identity(key)
+}
+
+func identityRecipient(id age.Identity) string {
+	switch id := id.(type) {
+	case *age.X25519Identity:
+		return id.Recipient().String()
+	case *age.HybridIdentity:
+		return id.Recipient().String()
+	default:
+		return ""
+	}
 }

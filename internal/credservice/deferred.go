@@ -48,14 +48,14 @@ func (c *memoryCore) runDeferredMints(ctx context.Context, jobs []deferredMint) 
 	var failures []PairFailure
 	for _, j := range jobs {
 		_, err := j.cf.TokenForPair(ctx, j.ctx, j.grant.id, j.pair, j.end)
-		if err == nil {
-			continue
-		}
-		reason := cloudflare.MintFailureReason(err)
 		c.mu.Lock()
-		c.dropFailedPairLocked(j, cloudflare.MintFailureAuditReason)
+		if c.tokensByHash[j.hash] == nil {
+			failures = append(failures, PairFailure{Pair: j.pair, Reason: "grant ended"})
+		} else if err != nil && j.cf == c.cf && j.ctx == j.grant.ctx {
+			c.dropFailedPairLocked(j, cloudflare.MintFailureAuditReason)
+			failures = append(failures, PairFailure{Pair: j.pair, Reason: cloudflare.MintFailureReason(err)})
+		}
 		c.mu.Unlock()
-		failures = append(failures, PairFailure{Pair: j.pair, Reason: reason})
 	}
 	return failures
 }

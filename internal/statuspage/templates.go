@@ -93,7 +93,7 @@ const unlockPageHTML = `<!DOCTYPE html>
         <div class="or">or</div>
         {{- end}}
         {{- if .ShowAgeKey}}
-        <input class="field" name="age_key" type="password" placeholder="AGE-SECRET-KEY-1…" autocomplete="off">
+        <input class="field" name="age_key" type="password" placeholder="Age secret key" autocomplete="off">
         {{- end}}
         <button class="btn primary full" type="submit">Unlock</button>
       </form>

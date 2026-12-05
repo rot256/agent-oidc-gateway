@@ -649,3 +649,27 @@ func FuzzMatchesPair(f *testing.F) {
 		}
 	})
 }
+
+func TestReloadApprovalFeasibilityIncludesApprovalFreePairs(t *testing.T) {
+	cfg := Config{
+		CredentialGroups: map[string][]string{
+			"alice-only": {"github:read acme/first"},
+			"anyone":     {"github:read acme/second"},
+		},
+		Access: map[string]*AccessEntry{
+			"alice-only": {Principals: []string{"user:alice"}},
+			"anyone":     {None: true},
+		},
+	}
+	first, err := grants.ParsePair("github:read", "acme/first", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := grants.ParsePair("github:read", "acme/second", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.HasApproverForPairs([]grants.Pair{first, second}) {
+		t.Fatal("approval-free pair prevented Alice from approving the combined request")
+	}
+}

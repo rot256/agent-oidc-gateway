@@ -1,7 +1,6 @@
 package githubpolicy
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -56,7 +55,7 @@ type PushPolicy struct {
 // "config: github..." text config.Validate reports.
 func ValidateGitHub(g *GitHubConfig) error {
 	if strings.TrimSpace(g.Token) == "" {
-		return errors.New("config: github.token is required")
+		return cfgval.Required("github.token")
 	}
 	if strings.TrimSpace(g.APIBaseURL) != "" {
 		if err := cfgval.ValidateHTTPSOrigin("github.api_base_url", g.APIBaseURL); err != nil {
@@ -70,13 +69,13 @@ func ValidateGitHub(g *GitHubConfig) error {
 		}
 	}
 	if strings.TrimSpace(g.SSHKey) == "" {
-		return errors.New("config: github.ssh_key is required")
+		return cfgval.Required("github.ssh_key")
 	}
 	if strings.TrimSpace(g.Identity.Name) == "" {
-		return errors.New("config: github.identity.name is required")
+		return cfgval.Required("github.identity.name")
 	}
 	if strings.TrimSpace(g.Identity.Email) == "" {
-		return errors.New("config: github.identity.email is required")
+		return cfgval.Required("github.identity.email")
 	}
 	if len(g.Repos) > 0 {
 		normalizedRepos := make(map[string]RepoPolicy, len(g.Repos))

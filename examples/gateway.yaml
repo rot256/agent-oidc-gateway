@@ -75,7 +75,7 @@ unlock:
   - "user:alice"
   - "idp:gateway-ops"
 
-# Paste the output of `age-keygen | age -p -a`. Put the printed public key in .sops.yaml.
+# Paste the output of `age-keygen | age -p -a`. Put the printed hybrid or X25519 public key in .sops.yaml.
 # gateway-bootstrap
 age_identity: |
   -----BEGIN AGE ENCRYPTED FILE-----

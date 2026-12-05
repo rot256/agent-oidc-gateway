@@ -448,7 +448,7 @@ func (h *Handler) validateAndPushUpstreamLocked(
 		}
 	}
 
-	if !h.configStillCurrent() {
+	if !h.configStillCurrent(repoSlug, true) {
 		return updates, "denied", "config_changed", hookResponse{
 			Message: "gateway: Git configuration changed; retry",
 		}

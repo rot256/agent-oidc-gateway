@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -21,7 +22,7 @@ func TestEncryptedAgeIdentity(t *testing.T) {
 	}
 	// Change the stanza before decryption. The work-factor check must reject it
 	// before key derivation (and hence before the now-invalid header MAC).
-	raw = bytes.Replace(raw, []byte(" 10\n"), []byte(" 30\n"), 1)
+	raw = bytes.Replace(raw, []byte(" 10\n"), fmt.Appendf(nil, " %d\n", maxIdentityWorkFactor+1), 1)
 	var highCost bytes.Buffer
 	w := armor.NewWriter(&highCost)
 	if _, err := w.Write(raw); err != nil {

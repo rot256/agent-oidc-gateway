@@ -26,11 +26,16 @@ func NewX25519(t testing.TB) *age.X25519Identity {
 // work factor keeps test runs fast.
 func ArmorWithPassphrase(t testing.TB, identity, passphrase string) string {
 	t.Helper()
+	return ArmorWithWorkFactor(t, identity, passphrase, 10)
+}
+
+func ArmorWithWorkFactor(t testing.TB, identity, passphrase string, workFactor int) string {
+	t.Helper()
 	recipient, err := age.NewScryptRecipient(passphrase)
 	if err != nil {
 		t.Fatal(err)
 	}
-	recipient.SetWorkFactor(10)
+	recipient.SetWorkFactor(workFactor)
 	var out bytes.Buffer
 	armored := armor.NewWriter(&out)
 	writer, err := age.Encrypt(armored, recipient)
@@ -47,4 +52,14 @@ func ArmorWithPassphrase(t testing.TB, identity, passphrase string) string {
 		t.Fatal(err)
 	}
 	return out.String()
+}
+
+// NewHybrid generates the default age-keygen (ML-KEM-768 plus X25519) identity.
+func NewHybrid(t testing.TB) *age.HybridIdentity {
+	t.Helper()
+	id, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
 }

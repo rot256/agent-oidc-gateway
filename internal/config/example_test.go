@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -192,15 +193,28 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 		t.Fatalf("read examples/.sops.yaml: %v", err)
 	}
 
-	key := generateTestAgeKey(t)
+	// Run the documented age-keygen command with its default options.
+	generated, err := exec.Command("go", "run", "-p", "4", "filippo.io/age/cmd/age-keygen").Output()
+	if err != nil {
+		t.Fatalf("age-keygen: %v", err)
+	}
+	identities, err := parseAgeIdentities(string(generated))
+	if err != nil || len(identities) != 1 {
+		t.Fatalf("parse generated age identity: %v", err)
+	}
+	defer wipeIdentities(identities)
+	recipient := identityRecipient(identities[0])
+	if !strings.HasPrefix(recipient, "age1pq1") {
+		t.Fatal("default age-keygen did not generate a hybrid recipient")
+	}
 	const passphrase = "example-test-unlock-passphrase"
-	blob := agekey.ArmorWithPassphrase(t, key.identity, passphrase)
+	blob := agekey.ArmorWithWorkFactor(t, string(generated), passphrase, maxIdentityWorkFactor)
 	filled = []byte(strings.Replace(string(filled), `  -----BEGIN AGE ENCRYPTED FILE-----
   REPLACE_ME_PASSPHRASE_ENCRYPTED_AGE_IDENTITY
   -----END AGE ENCRYPTED FILE-----`, indentBlock(blob, "  "), 1))
 
 	const placeholder = "age1REPLACE_ME_GATEWAY_AGE_PUBLIC_KEY"
-	sopsYAML := strings.Replace(string(rawSOPS), placeholder, key.recipient, 1)
+	sopsYAML := strings.Replace(string(rawSOPS), placeholder, recipient, 1)
 	tmpDir := t.TempDir()
 	sopsConfPath := filepath.Join(tmpDir, ".sops.yaml")
 	if err := os.WriteFile(sopsConfPath, []byte(sopsYAML), 0o600); err != nil {
@@ -211,8 +225,8 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadCreationRuleForFile(examples/.sops.yaml): %v", err)
 	}
-	if len(rule.KeyGroups) != 1 || len(rule.KeyGroups[0]) != 1 || rule.KeyGroups[0][0].ToString() != key.recipient {
-		t.Fatal("expected one X25519 recipient")
+	if len(rule.KeyGroups) != 1 || len(rule.KeyGroups[0]) != 1 || rule.KeyGroups[0][0].ToString() != recipient {
+		t.Fatal("expected one hybrid recipient")
 	}
 
 	// Build a SOPS tree using the exact rule from examples/.sops.yaml.
@@ -307,7 +321,7 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 	}
 
 	opts := LoadOptions{
-		Policy:     LoadPolicy{AllowedKeyTypes: []string{"age"}, AllowedRecipients: []string{key.recipient}},
+		Policy:     LoadPolicy{AllowedKeyTypes: []string{"age"}, AllowedRecipients: []string{recipient}},
 		Passphrase: passphrase,
 	}
 	cfg, err := DecryptAndLoad(encryptedYAML, opts)
