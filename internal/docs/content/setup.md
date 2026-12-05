@@ -55,7 +55,7 @@ Each token works only for its exact approved destination while its grant and ses
 
 ### Kubernetes (`kubectl`)
 
-Secrets registered with `upgrade: true` allow HTTP `Upgrade` connections (WebSocket and SPDY) through `/fwd/https/<host:port>`, so `kubectl exec`, `logs -f`, `port-forward`, and `cp` work without exposing the cluster credential.
+Secrets registered with `upgrade: true` allow only WebSocket upgrades through `/fwd/https/<host:port>`. Kubernetes clients that need an upgrade must support WebSocket streaming. SPDY and other upgrade protocols are refused.
 
 Point a kubeconfig at the gateway forwarding URL with the `gwt_` token as the user bearer token (and the gateway CA so `kubectl` trusts the gateway certificate):
 

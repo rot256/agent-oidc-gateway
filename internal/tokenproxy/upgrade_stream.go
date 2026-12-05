@@ -4,46 +4,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"unicode/utf8"
 )
-
-// For opaque upgrades a substitution could corrupt protocol framing. Stop
-// forwarding on a match instead. Earlier bytes have already passed the
-// scrubber's prefix holdback and cannot end in a partial match.
-func copyOpaqueUpgrade(dst io.Writer, src io.Reader, redactor *secretRedactor, onHit func()) (int64, error) {
-	stream := newStreamRedactor(redactor)
-	defer stream.Clear()
-	buf := make([]byte, 32<<10)
-	var written int64
-	for {
-		n, err := src.Read(buf)
-		out, hit := stream.Process(buf[:n])
-		if hit {
-			onHit()
-			return written, errUpgradeSecret
-		}
-		if err == io.EOF {
-			tail, hit := stream.Flush()
-			if hit {
-				onHit()
-				return written, errUpgradeSecret
-			}
-			out = append(out, tail...)
-		}
-		if len(out) > 0 {
-			m, writeErr := dst.Write(out)
-			written += int64(m)
-			if writeErr != nil {
-				return written, writeErr
-			}
-		}
-		if err == io.EOF {
-			return written, nil
-		}
-		if err != nil {
-			return written, err
-		}
-	}
-}
 
 var (
 	errUpgradeSecret  = errors.New("secret detected in upstream upgrade stream")
@@ -83,6 +45,9 @@ func copyWebSocketUpgrade(dst io.Writer, src io.Reader, redactor *secretRedactor
 			payload := buf[:size]
 			if _, err := io.ReadFull(src, payload); err != nil {
 				return written, err
+			}
+			if op == 8 && !validWebSocketClose(payload) {
+				return written, errWebSocketFrame
 			}
 			if _, _, hit := redactor.findEarliestMatch(payload); hit {
 				onHit()
@@ -137,6 +102,18 @@ func copyWebSocketUpgrade(dst io.Writer, src io.Reader, redactor *secretRedactor
 	}
 }
 
+func validWebSocketClose(payload []byte) bool {
+	if len(payload) == 0 {
+		return true
+	}
+	if len(payload) == 1 || !utf8.Valid(payload[2:]) {
+		return false
+	}
+	code := binary.BigEndian.Uint16(payload[:2])
+	return code >= 1000 && code <= 1003 || code >= 1007 && code <= 1014 ||
+		code >= 3000 && code <= 4999
+}
+
 func readWebSocketFrameHeader(src io.Reader) (op byte, final bool, size uint64, err error) {
 	var hdr [8]byte
 	if _, err := io.ReadFull(src, hdr[:2]); err != nil {
@@ -150,10 +127,13 @@ func readWebSocketFrameHeader(src io.Reader) (op byte, final bool, size uint64, 
 	case 126:
 		_, err = io.ReadFull(src, hdr[:2])
 		size = uint64(binary.BigEndian.Uint16(hdr[:2]))
+		if err == nil && size <= 125 {
+			return 0, false, 0, errWebSocketFrame
+		}
 	case 127:
 		_, err = io.ReadFull(src, hdr[:])
 		size = binary.BigEndian.Uint64(hdr[:])
-		if size>>63 != 0 {
+		if err == nil && (size <= 65535 || size>>63 != 0) {
 			return 0, false, 0, errWebSocketFrame
 		}
 	}

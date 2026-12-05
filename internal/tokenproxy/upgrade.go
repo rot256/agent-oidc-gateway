@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	maxUpgradeProtocolLen = 128
-	webSocketExtensions   = "Sec-WebSocket-Extensions"
+	webSocketProtocol   = "websocket"
+	webSocketExtensions = "Sec-WebSocket-Extensions"
 )
 
 func hasConnectionUpgrade(h http.Header) bool {
@@ -22,80 +22,11 @@ func hasConnectionUpgrade(h http.Header) bool {
 	return ok
 }
 
-func isHTTPTokenByte(c byte) bool {
-	if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
-		return true
-	}
-	switch c {
-	case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
-		return true
-	}
-	return false
-}
-
-func isHTTPToken(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if !isHTTPTokenByte(s[i]) {
-			return false
-		}
-	}
-	return true
-}
-
-// isValidUpgradeProtocol validates RFC 9110 §7.8 protocol syntax:
-// protocol = protocol-name [ "/" protocol-version ], where both parts are HTTP tokens.
-func isValidUpgradeProtocol(proto string) bool {
-	if proto == "" || len(proto) > maxUpgradeProtocolLen {
-		return false
-	}
-	name, version, hasSlash := strings.Cut(proto, "/")
-	if !isHTTPToken(name) {
-		return false
-	}
-	if hasSlash {
-		return isHTTPToken(version)
-	}
-	return true
-}
-
-// parseUpgradeHeader parses all Upgrade header values into validated protocol tokens.
-// Returns valid=false if any non-empty entry violates RFC 9110 protocol syntax.
-func parseUpgradeHeader(h http.Header) (protos []string, valid bool) {
-	for _, val := range h.Values("Upgrade") {
-		for raw := range strings.SplitSeq(val, ",") {
-			p := strings.TrimSpace(raw)
-			if p == "" {
-				continue
-			}
-			if !isValidUpgradeProtocol(p) {
-				return nil, false
-			}
-			protos = append(protos, p)
-		}
-	}
-	return protos, len(protos) > 0
-}
-
-// matchResponseUpgradeProtocol verifies that an upstream 101 Switching Protocols
-// response names a single valid protocol matching one of the client's requested protocols.
-func matchResponseUpgradeProtocol(h http.Header, requested []string) (string, bool) {
-	if !hasConnectionUpgrade(h) {
-		return "", false
-	}
-	protos, valid := parseUpgradeHeader(h)
-	if !valid || len(protos) != 1 {
-		return "", false
-	}
-	chosen := protos[0]
-	for _, req := range requested {
-		if strings.EqualFold(chosen, req) {
-			return chosen, true
-		}
-	}
-	return "", false
+// A single WebSocket token is the only supported upgrade offer or selection.
+func isWebSocketUpgrade(h http.Header) bool {
+	protos := h.Values("Upgrade")
+	return hasConnectionUpgrade(h) && len(protos) == 1 &&
+		strings.EqualFold(strings.TrimSpace(protos[0]), webSocketProtocol)
 }
 
 func isClosed(ch <-chan struct{}) bool {
@@ -131,12 +62,9 @@ func (h *Handler) handleUpgradeResponse(
 	resp *http.Response,
 	rawToken, destOrigin, upstreamPath string,
 	authRes *credservice.TokenAuthResult,
-	reqProtos []string,
 	redactor *secretRedactor,
 ) {
-	respProto, ok := matchResponseUpgradeProtocol(resp.Header, reqProtos)
-	websocket := strings.EqualFold(respProto, "websocket")
-	if !ok || (websocket && len(resp.Header.Values(webSocketExtensions)) != 0) {
+	if !isWebSocketUpgrade(resp.Header) || len(resp.Header.Values(webSocketExtensions)) != 0 {
 		h.logWarn("token_proxy_denied",
 			"reason", "invalid_upstream_upgrade",
 			"session", authRes.SessionID,
@@ -161,7 +89,7 @@ func (h *Handler) handleUpgradeResponse(
 			"destination", destOrigin,
 			"method", r.Method,
 			"path", upstreamPath,
-			"protocol", respProto,
+			"protocol", webSocketProtocol,
 			"status", http.StatusBadGateway,
 		)
 		http.Error(w, "upstream connection does not support upgrade", http.StatusBadGateway)
@@ -177,7 +105,7 @@ func (h *Handler) handleUpgradeResponse(
 			"destination", destOrigin,
 			"method", r.Method,
 			"path", upstreamPath,
-			"protocol", respProto,
+			"protocol", webSocketProtocol,
 			"status", http.StatusForbidden,
 		)
 		http.Error(w, "access denied", http.StatusForbidden)
@@ -195,7 +123,7 @@ func (h *Handler) handleUpgradeResponse(
 			"destination", destOrigin,
 			"method", r.Method,
 			"path", upstreamPath,
-			"protocol", respProto,
+			"protocol", webSocketProtocol,
 			"status", http.StatusBadGateway,
 		)
 		http.Error(w, "upgrade not supported", http.StatusBadGateway)
@@ -231,7 +159,7 @@ func (h *Handler) handleUpgradeResponse(
 		)
 	}
 	outHdr.Set("Connection", "Upgrade")
-	outHdr.Set("Upgrade", respProto)
+	outHdr.Set("Upgrade", webSocketProtocol)
 
 	clientResp := &http.Response{
 		StatusCode: http.StatusSwitchingProtocols,
@@ -258,7 +186,7 @@ func (h *Handler) handleUpgradeResponse(
 		"destination", destOrigin,
 		"method", r.Method,
 		"path", upstreamPath,
-		"protocol", respProto,
+		"protocol", webSocketProtocol,
 		"status", http.StatusSwitchingProtocols,
 	)
 
@@ -329,11 +257,7 @@ func (h *Handler) handleUpgradeResponse(
 				"location", "upgrade_stream",
 			)
 		})
-		copyStream := copyOpaqueUpgrade
-		if websocket {
-			copyStream = copyWebSocketUpgrade
-		}
-		n, err := copyStream(clientConn, backConn, redactor, alertOnce)
+		n, err := copyWebSocketUpgrade(clientConn, backConn, redactor, alertOnce)
 		if err == nil {
 			if cw, ok := clientConn.(interface{ CloseWrite() error }); ok {
 				err = cw.CloseWrite()
@@ -375,7 +299,7 @@ func (h *Handler) handleUpgradeResponse(
 		"destination", destOrigin,
 		"method", r.Method,
 		"path", upstreamPath,
-		"protocol", respProto,
+		"protocol", webSocketProtocol,
 		"duration_ms", dur.Milliseconds(),
 		"bytes_in", bytesIn,
 		"bytes_out", bytesOut,

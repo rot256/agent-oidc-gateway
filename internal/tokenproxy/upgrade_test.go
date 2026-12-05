@@ -293,39 +293,6 @@ func TestUpgrade_EndToEnd(t *testing.T) {
 				}
 			}
 
-		case strings.EqualFold(proto, "SPDY/3.1"):
-			rc := http.NewResponseController(w)
-			conn, brw, err := rc.Hijack()
-			if err != nil {
-				http.Error(w, "hijack failed", http.StatusInternalServerError)
-				return
-			}
-			upstreamHijackCount.Add(1)
-			defer func() {
-				_ = conn.Close()
-				upstreamClosedCh <- struct{}{}
-			}()
-
-			hdr := http.Header{}
-			hdr.Set("Connection", "Upgrade")
-			hdr.Set("Upgrade", "SPDY/3.1")
-			if sp := r.Header.Get("X-Stream-Protocol-Version"); sp != "" {
-				hdr.Set("X-Stream-Protocol-Version", sp)
-			}
-			resp := &http.Response{
-				StatusCode: http.StatusSwitchingProtocols,
-				ProtoMajor: 1,
-				ProtoMinor: 1,
-				Header:     hdr,
-			}
-			if err := resp.Write(brw); err != nil {
-				return
-			}
-			if err := brw.Flush(); err != nil {
-				return
-			}
-			_, _ = io.Copy(conn, conn)
-
 		default:
 			http.Error(w, "unsupported upgrade", http.StatusBadRequest)
 		}
@@ -586,40 +553,16 @@ limits:
 		t.Fatalf("unsolicited WebSocket extension status = %d, want 502", badResp.StatusCode)
 	}
 
-	// 2. SPDY/3.1 Upgrade (POST, Kubernetes style): bytes flow both ways.
-	rawSPDYReq := fmt.Sprintf(
-		"POST /fwd/https/%s/api/v1/namespaces/default/pods/demo/exec?command=sh HTTP/1.1\r\n"+
-			"Host: gateway.internal\r\n"+
-			"Authorization: Bearer %s\r\n"+
-			"Connection: Upgrade\r\n"+
-			"Upgrade: SPDY/3.1\r\n"+
-			"X-Stream-Protocol-Version: v4.channel.k8s.io\r\n"+
-			"\r\n",
-		upstreamHostPort, clusterTok,
-	)
-	connSPDY, brSPDY, respSPDY := dialRawUpgrade(t, gwAddr, clientTLS, rawSPDYReq)
-	if respSPDY.StatusCode != http.StatusSwitchingProtocols {
-		t.Fatalf("SPDY upgrade status = %d, want 101", respSPDY.StatusCode)
-	}
-	if respSPDY.Header.Get("Upgrade") != "SPDY/3.1" || respSPDY.Header.Get("X-Stream-Protocol-Version") != "v4.channel.k8s.io" {
-		t.Fatalf("unexpected SPDY 101 headers: %+v", respSPDY.Header)
-	}
-	<-observedHeaders
-	if _, err := io.WriteString(connSPDY, "spdy-stream-bytes|"); err != nil {
-		t.Fatalf("write SPDY payload: %v", err)
-	}
-	spdyEcho := make([]byte, len("spdy-stream-bytes|"))
-	if _, err := io.ReadFull(brSPDY, spdyEcho); err != nil {
-		t.Fatalf("read SPDY echo: %v", err)
-	}
-	if string(spdyEcho) != "spdy-stream-bytes|" {
-		t.Fatalf("SPDY echo = %q, want spdy-stream-bytes|", string(spdyEcho))
-	}
-	_ = connSPDY.Close()
-	select {
-	case <-upstreamClosedCh:
-	case <-time.After(2 * time.Second):
-		t.Fatalf("upstream SPDY connection did not close after client closed")
+	// 2. Non-WebSocket offers, including a mixed offer, never reach upstream.
+	for _, offer := range []string{"SPDY/3.1", "h2c", "custom", "websocket, h2c"} {
+		before := upstreamHits.Load()
+		req := strings.Replace(rawWSReq, "Upgrade: websocket", "Upgrade: "+offer, 1)
+		c, _, resp := dialRawUpgrade(t, gwAddr, clientTLS, req)
+		_ = resp.Body.Close()
+		_ = c.Close()
+		if resp.StatusCode != http.StatusBadRequest || upstreamHits.Load() != before {
+			t.Fatalf("offer %q status = %d or reached upstream", offer, resp.StatusCode)
+		}
 	}
 
 	// 3. With upgrade: false, upgrade request is refused with 403 before reaching upstream.
@@ -874,7 +817,6 @@ limits:
 		`"msg":"token_proxy_upgrade"`,
 		`"msg":"token_proxy_upgrade_closed"`,
 		`"protocol":"websocket"`,
-		`"protocol":"SPDY/3.1"`,
 		`"duration_ms":`,
 		`"bytes_in":`,
 		`"bytes_out":`,
@@ -1071,34 +1013,21 @@ func TestUpgrade_SecurityEdgeCases(t *testing.T) {
 	}
 }
 
-func TestParseUpgradeHeader(t *testing.T) {
-	cases := []struct {
-		name      string
-		values    []string
-		wantValid bool
-		want      []string
+func TestIsWebSocketUpgrade(t *testing.T) {
+	for _, tc := range []struct {
+		values []string
+		ok     bool
 	}{
-		{"websocket", []string{"websocket"}, true, []string{"websocket"}},
-		{"spdy", []string{"SPDY/3.1"}, true, []string{"SPDY/3.1"}},
-		{"multiple", []string{"websocket, SPDY/3.1"}, true, []string{"websocket", "SPDY/3.1"}},
-		{"empty", nil, false, nil},
-		{"space in token", []string{"web socket"}, false, nil},
-		{"too many slashes", []string{"SPDY/3/1"}, false, nil},
-		{"trailing slash", []string{"SPDY/"}, false, nil},
-		{"too long", []string{strings.Repeat("a", maxUpgradeProtocolLen+1)}, false, nil},
-	}
-	for _, tc := range cases {
-		h := http.Header{}
-		for _, v := range tc.values {
-			h.Add("Upgrade", v)
-		}
-		got, ok := parseUpgradeHeader(h)
-		if ok != tc.wantValid {
-			t.Errorf("%s: valid = %v, want %v", tc.name, ok, tc.wantValid)
-			continue
-		}
-		if strings.Join(got, ",") != strings.Join(tc.want, ",") {
-			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		{[]string{"WebSocket"}, true},
+		{[]string{"websocket, h2c"}, false},
+		{[]string{"websocket", "h2c"}, false},
+		{[]string{"websocket/13"}, false},
+		{[]string{"h2c"}, false},
+		{nil, false},
+	} {
+		h := http.Header{"Connection": {"Upgrade"}, "Upgrade": tc.values}
+		if got := isWebSocketUpgrade(h); got != tc.ok {
+			t.Errorf("Upgrade %q: got %t, want %t", tc.values, got, tc.ok)
 		}
 	}
 }

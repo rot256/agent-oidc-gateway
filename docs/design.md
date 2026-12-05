@@ -361,7 +361,7 @@ EXAMPLE_API_KEY=gwt_…
 | `inject` | Mapping specifying secret injection. Currently accepts only `header`: a single HTTP header line (e.g. `"Authorization: Bearer {}"` or `"X-Api-Key: {}"`). Never query, body, path, or host. |
 | `paths` | Optional method and path allowlist or denylist. |
 | `lifetime`, `refresh` | Per-credential defaults overriding the instance defaults. |
-| `upgrade` | Optional flag permitting HTTP `Upgrade` connections (WebSocket/SPDY). |
+| `upgrade` | Optional flag permitting WebSocket upgrades only. |
 | `profile` | Optional `inference` profile adding OpenAI-compatible path allowlists, model allowlists, output-token caps, `store: false`, and usage budgets at `/p/<name>/v1`. |
 
 Per-request checks (performed in the separate forwarder process):
@@ -373,9 +373,9 @@ Per-request checks (performed in the separate forwarder process):
 
 GitHub tokens are not eligible for generic tokenization and stay behind typed tools (§6.5).
 
-Upgrade forwarding is off unless the registered secret opts in with `upgrade: true`. The gateway strips WebSocket extension offers and refuses upstream WebSocket extension negotiation or masked server frames. It scrubs raw and known base64 forms in each WebSocket data message, including across continuation frames. Matches in control frames close the connection. For other upgrades the gateway checks contiguous wire bytes and closes the stream on a match rather than altering opaque framing. A possible secret prefix at the end of an opaque stream write is withheld until more upstream bytes arrive or the upstream closes, which can stall a protocol waiting for a reply.
+Upgrade forwarding is off unless the registered secret opts in with `upgrade: true`. The gateway strips WebSocket extension offers and refuses upstream WebSocket extension negotiation or masked server frames. It scrubs raw and known base64 forms in each WebSocket data message, including across continuation frames. Matches in control frames close the connection. Other upgrade protocols are refused before contacting the upstream.
 
-This is best-effort redaction, not isolation from the upstream. It cannot catch secrets transformed by an application or subprotocol, or split across independent WebSocket messages or opaque protocol frames. Enable upgrades only for trusted destinations that do not expose the injected credential through the protocol.
+This is best-effort redaction, not isolation from the upstream. It cannot catch secrets transformed by an application or subprotocol, or split across independent WebSocket messages. Enable upgrades only for trusted destinations that do not expose the injected credential through the protocol.
 
 ## 6b. Hetzner policy-aware API proxy
 
