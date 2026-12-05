@@ -612,7 +612,7 @@ func TestReloadResolvesPendingDefaultLifetimeAtApproval(t *testing.T) {
 	pending := request("default")
 	implicit := request("")
 	explicit := request("12h")
-	lease := request("3d")
+	threeDays := request("3d")
 	if err := svc.Reload(f.encrypted(t, strings.Replace(f.plaintext, "access: 12h", "access: 10m", 1))); err != nil {
 		t.Fatal(err)
 	}
@@ -626,15 +626,16 @@ func TestReloadResolvesPendingDefaultLifetimeAtApproval(t *testing.T) {
 	}
 	html, err := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if err != nil || resp.StatusCode != 200 || !strings.Contains(string(html), "10m") || strings.Contains(string(html), "12h") {
-		t.Fatalf("approval page did not display the new default (HTTP %d): %v", resp.StatusCode, err)
+	if err != nil || resp.StatusCode != 200 || !strings.Contains(string(html), ">10m</span>") || strings.Contains(string(html), ">12h</span>") {
+		view, viewErr := svc.ApprovePageView(ctx, pending.RequestID)
+		t.Fatalf("approval page did not display the new default (HTTP %d): %v, view=%+v viewErr=%v, allowed=%v", resp.StatusCode, err, view, viewErr, strings.Contains(string(html), "not allowed"))
 	}
 	for _, tc := range []struct {
 		req    *credservice.RequestAccessResult
 		access time.Duration
 	}{
 		{pending, 10 * time.Minute}, {implicit, 10 * time.Minute}, {explicit, 12 * time.Hour},
-		{lease, 72 * time.Hour},
+		{threeDays, 72 * time.Hour},
 	} {
 		view, err := svc.ApprovePageView(ctx, tc.req.RequestID)
 		if err != nil || len(view.PairViews) != 1 || view.PairViews[0].AccessDuration != tc.access {
@@ -654,14 +655,28 @@ func TestReloadResolvesPendingDefaultLifetimeAtApproval(t *testing.T) {
 	}
 }
 
-func TestReloadRejectsApprovalOfStaleTerms(t *testing.T) {
+func TestReloadRejectsApprovalOfStaleLifetimePills(t *testing.T) {
 	now := time.Now().UTC()
 	f := startReloadFixture(t, false, func(opts *gatewayOptions, plain *string) {
 		opts.managerOpts = append(opts.managerOpts, credservice.WithClock(func() time.Time { return now }))
-		*plain = strings.Replace(*plain, "access: 12h", "access: 10m", 1)
+		*plain = strings.NewReplacer(
+			"access: 12h", "access: 10m",
+			"api: none", `api: ["user:approver-1"]`,
+		).Replace(*plain)
 	})
 	svc := f.gateway.svc
-	req := f.request(t, "test-agent", "", "pending")
+	ctx := t.Context()
+	refresh := true
+	req, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
+		Client: "test-agent", Lifetime: "default", Refresh: &refresh,
+		Pairs: []credservice.PairInput{
+			{Permission: "token:use", Target: "api@" + reloadOrigin, Lifetime: "never"},
+			{Permission: "token:use", Target: "pending@" + reloadOrigin},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	client := newStatusHTTPClient(t, f.caPEM)
 	defer client.CloseIdleConnections()
 	base := "https://" + f.gateway.statusAddr
@@ -676,14 +691,18 @@ func TestReloadRejectsApprovalOfStaleTerms(t *testing.T) {
 		}
 		defer resp.Body.Close()
 		body, err := io.ReadAll(resp.Body)
-		if err != nil || resp.StatusCode != http.StatusOK || !strings.Contains(string(body), lifetime) {
-			t.Fatalf("GET approval did not show %q (HTTP %d): %v", lifetime, resp.StatusCode, err)
+		html := string(body)
+		if err != nil || resp.StatusCode != http.StatusOK ||
+			!strings.Contains(html, `title="Expires after `+lifetime+` without use">`+lifetime+`</span>`) ||
+			!strings.Contains(html, `class="pill life never"`) ||
+			strings.Count(html, `class="pill refresh"`) != 1 {
+			t.Fatalf("GET approval did not show %q, never and one refresh pill (HTTP %d): %v", lifetime, resp.StatusCode, err)
 		}
-		return statusform.Approval(t, string(body))
+		return statusform.Approval(t, html)
 	}
 	submit := func(form url.Values, wantStatus int, wantText string) {
 		t.Helper()
-		post, err := http.NewRequest(http.MethodPost, page+"/continue", strings.NewReader(form.Encode()))
+		post, err := http.NewRequestWithContext(ctx, http.MethodPost, page+"/continue", strings.NewReader(form.Encode()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -700,24 +719,38 @@ func TestReloadRejectsApprovalOfStaleTerms(t *testing.T) {
 		}
 	}
 
-	missing := open("10 min")
+	missing := open("10m")
 	missing.Del("approval_terms")
 	const termsChanged = "Approval terms changed. Reload the page before approving."
 	submit(missing, http.StatusConflict, termsChanged)
-	stale := open("10 min")
+	stale := open("10m")
 	if err := svc.Reload(f.encrypted(t, strings.Replace(f.plaintext, "access: 10m", "access: 12h", 1))); err != nil {
 		t.Fatal(err)
 	}
 	submit(stale, http.StatusConflict, termsChanged)
-	view, err := svc.ApprovePageView(context.Background(), req.RequestID)
+	view, err := svc.ApprovePageView(ctx, req.RequestID)
 	if err != nil || view.State != credservice.RequestPending {
 		t.Fatalf("stale form changed request state: %+v, %v", view, err)
 	}
 
-	submit(open("12 h"), http.StatusOK, `<span class="ap-exp">approved</span>`)
-	caps, err := svc.Capabilities(context.Background(), "test-agent", req.SessionKey)
-	if err != nil || len(caps.LiveGrants) != 1 || !caps.LiveGrants[0].ExpiresAt.Equal(now.Add(12*time.Hour)) {
-		t.Fatalf("issued grant did not match the new approval terms: %+v, %v", caps, err)
+	submit(open("12h"), http.StatusOK, `<span class="ap-exp">approved</span>`)
+	caps, err := svc.Capabilities(ctx, "test-agent", req.SessionKey)
+	if err != nil || len(caps.LiveGrants) != 2 {
+		t.Fatalf("expected two approved grants: %+v, %v", caps, err)
+	}
+	for _, g := range caps.LiveGrants {
+		switch g.Pairs[0].Target.Secret {
+		case "api":
+			if g.Lifetime != "never" || g.Refreshable || !g.ExpiresAt.IsZero() {
+				t.Fatalf("never grant differs from its approval pill: %+v", g)
+			}
+		case "pending":
+			if !g.Refreshable || !g.ExpiresAt.Equal(now.Add(12*time.Hour)) {
+				t.Fatalf("sliding grant differs from its approval pills: %+v", g)
+			}
+		default:
+			t.Fatalf("unexpected approved pair: %+v", g.Pairs)
+		}
 	}
 }
 

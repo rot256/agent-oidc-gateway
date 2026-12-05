@@ -674,7 +674,7 @@ func (s *Server) handleConn(rawConn net.Conn) {
 			bc.closeAll()
 			return
 		}
-		chanAuth, err := bc.checkGrant("", true)
+		chanAuth, err := bc.checkGrant("", false)
 		if err != nil {
 			_ = newChannel.Reject(ssh.Prohibited, "access denied")
 			bc.closeAll()

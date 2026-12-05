@@ -995,8 +995,15 @@ func (h *Handler) watchGrant(ctx context.Context, stopCh <-chan struct{}, authRe
 		defer expiryTimer.Stop()
 		expiryCh = expiryTimer.C
 	}
+	var tokenDone <-chan struct{}
+	if authRes.Ctx != nil {
+		tokenDone = authRes.Ctx.Done()
+	}
 	select {
 	case <-stopCh:
+		return
+	case <-tokenDone:
+		onEnd()
 		return
 	case <-ctx.Done():
 		return
@@ -1011,6 +1018,9 @@ func (h *Handler) watchGrant(ctx context.Context, stopCh <-chan struct{}, authRe
 
 func (h *Handler) isGrantEnded(authRes *hetznerpolicy.HetznerAuthResult) bool {
 	if authRes == nil {
+		return true
+	}
+	if authRes.Ctx != nil && authRes.Ctx.Err() != nil {
 		return true
 	}
 	if authRes.Done != nil {

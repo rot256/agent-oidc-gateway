@@ -41,11 +41,12 @@ func NewLease(target Target) *Lease {
 }
 
 type Authorization struct {
-	SessionID string
-	GrantID   string
-	ExpiresAt time.Time
-	Context   context.Context
-	Lease     *Lease
+	SessionID    string
+	GrantID      string
+	ExpiresAt    time.Time
+	Context      context.Context
+	TokenContext context.Context
+	Lease        *Lease
 }
 
 // Authorize checks a token against the named template and the live grant.
@@ -95,13 +96,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	stop := context.AfterFunc(grant.Context, cancel)
 	defer stop()
+	if grant.TokenContext != nil {
+		defer context.AfterFunc(grant.TokenContext, cancel)()
+	}
 	lease := grant.Lease
 	gate := lease.gate
 	select {
 	case gate <- struct{}{}:
 		defer func() { <-gate }()
 	case <-ctx.Done():
-		if grant.Context.Err() != nil {
+		if grant.Context.Err() != nil || (grant.TokenContext != nil && grant.TokenContext.Err() != nil) {
 			http.Error(w, "AWS grant required", http.StatusForbidden)
 		} else {
 			http.Error(w, "AWS credentials unavailable", http.StatusServiceUnavailable)

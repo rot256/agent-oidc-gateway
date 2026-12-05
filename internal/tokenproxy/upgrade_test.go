@@ -687,6 +687,29 @@ secrets:
 			"\r\n",
 		upstreamHostPort, clusterTok, wsKey,
 	)
+	t.Run("rotation closes an open WebSocket", func(t *testing.T) {
+		conn, br, resp := dialRawUpgrade(t, gwAddr, clientTLS, rawRevokeReq)
+		defer conn.Close()
+		if resp.StatusCode != http.StatusSwitchingProtocols {
+			t.Fatalf("upgrade status = %d, want 101", resp.StatusCode)
+		}
+		<-observedHeaders
+		rotated, err := svc.RotateToken("test-agent", "", sessKey1, credservice.PairInput{
+			Permission: "token:use", Target: "cluster-api@" + upstreamOrigin,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		_, err = br.ReadByte()
+		var netErr net.Error
+		if err == nil || (errors.As(err, &netErr) && netErr.Timeout()) {
+			t.Fatalf("old WebSocket did not close promptly after rotation: %v", err)
+		}
+		rawRevokeReq = strings.Replace(rawRevokeReq, clusterTok, rotated.Token, 1)
+	})
 	connRev, brRev, respRev := dialRawUpgrade(t, gwAddr, clientTLS, rawRevokeReq)
 	defer connRev.Close()
 	if respRev.StatusCode != http.StatusSwitchingProtocols {
@@ -723,7 +746,6 @@ secrets:
 	case <-time.After(1 * time.Second):
 		t.Fatalf("revoking grant did not close upstream spliced connection promptly")
 	}
-	_ = sessKey1
 
 	// 7. Ending the session (ReleaseAccess) closes a live spliced connection promptly.
 	sessKey2, _, _, tok2 := mintToken("cluster-api")

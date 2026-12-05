@@ -44,11 +44,12 @@ func (c *memoryCore) authorizeAWSTokenFor(handler *aws.Handler, raw, template st
 	c.useTokenLocked(s, rec, now)
 	g = c.bestTokenGrantLocked(rec, now)
 	return aws.Authorization{
-		SessionID: s.id,
-		GrantID:   g.id,
-		ExpiresAt: g.expiry(),
-		Context:   g.ctx,
-		Lease:     g.awsLease,
+		SessionID:    s.id,
+		GrantID:      g.id,
+		ExpiresAt:    g.expiry(),
+		Context:      g.ctx,
+		TokenContext: rec.ctx,
+		Lease:        g.awsLease,
 	}, true
 }
 

@@ -142,8 +142,8 @@ func WidePair(p grantval.Pair) (grantval.Pair, bool) {
 
 // HetznerAuthResult holds the authorized project token and grant pairs for one
 // policy-proxied Hetzner API request. TokenValue is populated only on success.
-// Ctx is cancelled (and Done closed) when the authorizing grant is revoked or
-// expires, or when its session ends.
+// Ctx is cancelled when this token is invalidated. Done closes when the
+// sole backing grant ends, or when the session ends for a multi-grant token.
 type HetznerAuthResult struct {
 	SessionID      string
 	GrantID        string
