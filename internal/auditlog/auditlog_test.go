@@ -138,3 +138,72 @@ func TestAuditLog_RedactsPanickingAttributeInBothSinks(t *testing.T) {
 		t.Errorf("tail attribute = %q, want %q", got, redacted)
 	}
 }
+
+func TestAuditLog_RedactsKeysAndGroupPaths(t *testing.T) {
+	var buf bytes.Buffer
+	log := New(&buf, 10)
+	log.Slog().
+		With("event_id", "safe-event").
+		WithGroup("outer").
+		With("details", map[string]string{
+			"prefix-gwt_fixture": "hidden-map-value",
+			"safe_key":           "visible-map-value",
+		}).
+		WithGroup("authorization").
+		With("scheme", "hidden-attached-value").
+		WithGroup("nested").
+		Info("request_created", "header", "hidden-record-value")
+
+	var entry struct {
+		EventID string `json:"event_id"`
+		Outer   struct {
+			Authorization string
+			Details       map[string]string
+		}
+	}
+	if err := json.Unmarshal(buf.Bytes(), &entry); err != nil {
+		t.Fatal(err)
+	}
+	if entry.EventID != "safe-event" || entry.Outer.Authorization != redacted ||
+		!reflect.DeepEqual(entry.Outer.Details, map[string]string{"safe_key": "visible-map-value"}) {
+		t.Fatalf("unexpected JSON output: %s", buf.String())
+	}
+	want := []Attr{
+		{Key: "event_id", Value: "safe-event"},
+		{Key: "outer.details", Value: "map[safe_key:visible-map-value]"},
+		{Key: "outer.authorization", Value: redacted},
+	}
+	tail := log.Tail()
+	if len(tail) != 1 || !reflect.DeepEqual(tail[0].Attrs, want) {
+		t.Fatalf("unexpected tail: %+v", tail)
+	}
+
+	buf.Reset()
+	log.Slog().WithGroup("gws_fixture").Info("group", "field", "hidden-group-value")
+	if strings.Contains(buf.String(), "gws_fixture") || strings.Contains(buf.String(), "hidden-group-value") ||
+		len(log.Tail()[1].Attrs) != 0 {
+		t.Fatal("credential-shaped group name was retained")
+	}
+}
+
+func TestAuditLog_ScrubsRecordPairList(t *testing.T) {
+	var buf bytes.Buffer
+	log := New(&buf, 10)
+	pairs := []string{"github:read example/repo", "github:write example/repo@agent/ghp_fixture"}
+	log.Info("request_created", "pairs", pairs)
+
+	var event struct{ Pairs []string }
+	if err := json.Unmarshal(buf.Bytes(), &event); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{pairs[0], redacted}
+	if !reflect.DeepEqual(event.Pairs, want) {
+		t.Errorf("logged pairs = %v, want %v", event.Pairs, want)
+	}
+	if got := log.Tail()[0].Attrs[0].Value; got != "["+strings.Join(want, " ")+"]" {
+		t.Errorf("tail pairs = %q", got)
+	}
+	if pairs[1] != "github:write example/repo@agent/ghp_fixture" {
+		t.Error("scrubbing changed the caller's pair list")
+	}
+}
