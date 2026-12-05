@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same PR or branch cancels the older run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -112,6 +117,8 @@ jobs:
         run: docker rm -f ssh-e2e-box >/dev/null 2>&1 || true
 
   concurrency:
+    # The repeated race run is expensive; run it on main only.
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
