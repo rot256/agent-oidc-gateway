@@ -290,6 +290,23 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 		return
 	}
 	defer h.wg.Done()
+	opCtx, cancelOp := context.WithTimeout(ctx, h.opTimeout)
+	defer cancelOp()
+	stopBase := context.AfterFunc(h.baseCtx, cancelOp)
+	defer stopBase()
+
+	// Closing an SSH channel performs protocol I/O and does not reliably
+	// unblock a writer waiting for the peer's receive window. Close the
+	// underlying connection when the operation is canceled.
+	stopTransport := context.AfterFunc(opCtx, func() {
+		if req.Transport != nil {
+			_ = req.Transport.Close()
+		} else {
+			_ = req.Channel.Close()
+		}
+	})
+	defer stopTransport()
+
 	// Close the channel before wg.Done, so Close returning implies every
 	// operation's channel is closed.
 	defer req.Channel.Close()
@@ -331,11 +348,6 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 			Repo:  parsed.Repo,
 		},
 	}
-
-	opCtx, cancelOp := context.WithTimeout(ctx, h.opTimeout)
-	defer cancelOp()
-	stopBase := context.AfterFunc(h.baseCtx, cancelOp)
-	defer stopBase()
 
 	sessDone, live := h.auth.SessionLive(req.SessionID)
 	if !live {
@@ -522,7 +534,7 @@ func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, par
 	if req.GitProtocol != "" {
 		extraEnv = append(extraEnv, "GIT_PROTOCOL="+req.GitProtocol)
 	}
-	exitCode := h.runGitOverChannel(ctx, req.Channel, args, extraEnv)
+	exitCode := h.runGitOverChannel(ctx, req.Channel, args, extraEnv, nil)
 
 	result := "ok"
 	if exitCode != 0 {
@@ -563,7 +575,6 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	}
 
 	var (
-		stateMu     sync.Mutex
 		hookLocked  bool
 		hookCalled  bool
 		hookUpdates []RefUpdate
@@ -576,16 +587,12 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	// first and make receive-pack fail the push it just sent upstream.
 	sockPath, token, cleanupHook, err := h.startHookServer(ctx, mp, func(hctx context.Context, hreq hookRequest) hookResponse {
 		lock.Lock()
-		stateMu.Lock()
 		hookLocked = true
-		stateMu.Unlock()
 		updates, outcome, reason, resp := h.validateAndPushUpstreamLocked(hctx, req.SessionID, parsed.Owner, parsed.Repo, mp, head, auth.RepoID, hreq)
-		stateMu.Lock()
 		hookCalled = true
 		hookUpdates = updates
 		hookOutcome = outcome
 		hookReason = reason
-		stateMu.Unlock()
 		return resp
 	})
 	if err != nil {
@@ -621,30 +628,26 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	if req.GitProtocol != "" {
 		extraEnv = append(extraEnv, "GIT_PROTOCOL="+req.GitProtocol)
 	}
-	exitCode := h.runGitOverChannel(ctx, req.Channel, args, extraEnv)
+	exitCode := h.runGitOverChannel(ctx, req.Channel, args, extraEnv, func() {
+		// Once receive-pack has exited and the hook server is done, neither
+		// can change the refs or take the lock. Release it before waiting
+		// for any remaining output to reach the client.
+		cleanupHook()
+		if hookLocked {
+			lock.Unlock()
+		}
+	})
 
-	// receive-pack has exited. Once the hook server is done, the hook can
-	// no longer take the repo lock, so release it if the hook holds it.
-	cleanupHook()
-	stateMu.Lock()
-	if hookLocked {
-		lock.Unlock()
-	}
-	called := hookCalled
-	updates := hookUpdates
-	outcome := hookOutcome
+	result := hookOutcome
 	reason := hookReason
-	stateMu.Unlock()
-
-	result := outcome
-	if !called {
+	if !hookCalled {
 		if exitCode == 0 {
 			result = "ok"
 		} else {
 			result = "rejected"
 			reason = "receive_pack_rejected"
 		}
-	} else if outcome == "ok" && exitCode != 0 {
+	} else if hookOutcome == "ok" && exitCode != 0 {
 		result = "error"
 	}
 
@@ -653,7 +656,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		"grant", auth.GrantID,
 		"repo", repoSlug,
 		"direction", DirectionPush,
-		"refs", formatRefUpdates(updates),
+		"refs", formatRefUpdates(hookUpdates),
 		"result", result,
 		"exit_status", exitCode,
 	}
@@ -667,37 +670,48 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	}
 }
 
-func (h *Handler) runGitOverChannel(ctx context.Context, ch ssh.Channel, args, extraEnv []string) int {
+func (h *Handler) runGitOverChannel(ctx context.Context, ch ssh.Channel, args, extraEnv []string, onExit func()) int {
+	// Own the output pipes so cmd.Wait can reap git independently of the
+	// SSH writers without closing their readers and truncating output.
 	cmd := exec.CommandContext(ctx, h.gitBin, args...)
 	cmd.Env = h.cleanGitEnv(extraEnv...)
+	finishProcess := func() {
+		if onExit != nil {
+			onExit()
+		}
+	}
+	fail := func(message string, code int) int {
+		finishProcess()
+		writeChannelStderr(ch, message)
+		sendExitStatus(ch, uint32(code))
+		return code
+	}
 
 	stdinPipe, err := cmd.StdinPipe()
 	if err != nil {
-		writeChannelStderr(ch, "gateway: failed to initialize git stdin\n")
-		sendExitStatus(ch, 1)
-		return 1
+		return fail("gateway: failed to initialize git stdin\n", 1)
 	}
-	stdoutPipe, err := cmd.StdoutPipe()
+	defer stdinPipe.Close()
+	stdoutPipe, stdoutWriter, err := os.Pipe()
 	if err != nil {
-		_ = stdinPipe.Close()
-		writeChannelStderr(ch, "gateway: failed to initialize git stdout\n")
-		sendExitStatus(ch, 1)
-		return 1
+		return fail("gateway: failed to initialize git stdout\n", 1)
 	}
-	stderrPipe, err := cmd.StderrPipe()
+	defer stdoutPipe.Close()
+	defer stdoutWriter.Close()
+	stderrPipe, stderrWriter, err := os.Pipe()
 	if err != nil {
-		_ = stdinPipe.Close()
-		_ = stdoutPipe.Close()
-		writeChannelStderr(ch, "gateway: failed to initialize git stderr\n")
-		sendExitStatus(ch, 1)
-		return 1
+		return fail("gateway: failed to initialize git stderr\n", 1)
 	}
+	defer stderrPipe.Close()
+	defer stderrWriter.Close()
+	cmd.Stdout = stdoutWriter
+	cmd.Stderr = stderrWriter
 
 	if err := cmd.Start(); err != nil {
-		writeChannelStderr(ch, "gateway: failed to start git\n")
-		sendExitStatus(ch, 127)
-		return 127
+		return fail("gateway: failed to start git\n", 127)
 	}
+	_ = stdoutWriter.Close()
+	_ = stderrWriter.Close()
 
 	var stdinWG sync.WaitGroup
 	stdinWG.Add(1)
@@ -711,15 +725,18 @@ func (h *Handler) runGitOverChannel(ctx context.Context, ch ssh.Channel, args, e
 	outWG.Add(2)
 	go func() {
 		defer outWG.Done()
+		defer stdoutPipe.Close()
 		_, _ = io.Copy(ch, stdoutPipe)
 	}()
 	go func() {
 		defer outWG.Done()
+		defer stderrPipe.Close()
 		_, _ = io.Copy(ch.Stderr(), stderrPipe)
 	}()
 
-	outWG.Wait()
 	waitErr := cmd.Wait()
+	finishProcess()
+	outWG.Wait()
 
 	exitCode := 0
 	if waitErr != nil {

@@ -52,6 +52,8 @@ type GitExecRequest struct {
 	GitProtocol string
 	Channel     ssh.Channel
 	Request     *ssh.Request
+	// Transport closes the SSH connection, unblocking flow-controlled writes.
+	Transport io.Closer
 }
 
 // GitHandler serves authenticated git@ SSH exec requests.

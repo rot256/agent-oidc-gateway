@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"path/filepath"
 	"runtime"
@@ -16,6 +17,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
@@ -420,4 +423,98 @@ func TestPushDoesNotAdvertiseReplacementRefs(t *testing.T) {
 			}
 		})
 	}
+}
+
+// stalledPushOutput simulates SSH flow control: after the advertisement is
+// consumed, a data write cannot complete until the transport closes.
+type stalledPushOutput struct {
+	ssh.Channel
+	armed   <-chan struct{}
+	blocked chan struct{}
+	closed  <-chan struct{}
+}
+
+func (s stalledPushOutput) Write(p []byte) (int, error) {
+	select {
+	case <-s.armed:
+		close(s.blocked)
+		<-s.closed
+		return 0, net.ErrClosed
+	default:
+		return s.Channel.Write(p)
+	}
+}
+
+type closeSignalTransport struct {
+	io.Closer
+	once   sync.Once
+	closed chan struct{}
+}
+
+func (c *closeSignalTransport) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return c.Closer.Close()
+}
+
+func TestConcurrencyStalledPushOutputDoesNotHoldRepoLock(t *testing.T) {
+	e := newConcEnv(t, "alice", "bob")
+	e.h.opTimeout = 5 * time.Second
+	ref := "refs/heads/agent/alice/feature"
+	oid := e.commit(e.mainOID, "alice work")
+	armed, blocked := make(chan struct{}), make(chan struct{})
+	transport := &closeSignalTransport{closed: make(chan struct{})}
+	e.bridge.mu.Lock()
+	e.bridge.wrapExec = func(req *sshgw.GitExecRequest) {
+		if req.SessionID == "alice" {
+			transport.Closer = req.Transport
+			req.Transport = transport
+			req.Channel = stalledPushOutput{Channel: req.Channel, armed: armed, blocked: blocked, closed: transport.closed}
+		}
+	}
+	e.bridge.mu.Unlock()
+	// Unblock the fixture even on failure, so shutdown does not mask it.
+	defer transport.once.Do(func() { close(transport.closed) })
+
+	upstreamPush := e.up.setGate("git-receive-pack")
+	pushDone := make(chan struct{})
+	var push pushResult
+	go func() {
+		defer close(pushDone)
+		push.out, push.err = e.push("alice", oid, ref)
+	}()
+	waitOrFatal(t, upstreamPush.arrived, "upstream push to start")
+	close(armed)
+	upstreamPush.open()
+	waitOrFatal(t, blocked, "push output to stall")
+
+	fetchDone := make(chan struct{})
+	var fetch pushResult
+	go func() {
+		defer close(fetchDone)
+		fetch.out, fetch.err = e.lsRemote("bob")
+	}()
+	select {
+	case <-fetchDone:
+		select {
+		case <-transport.closed:
+			t.Fatal("repo was released only when the stalled push timed out")
+		default:
+		}
+	case <-transport.closed:
+		t.Fatal("fetch could not complete while push output was stalled")
+	case <-time.After(e.h.opTimeout):
+		t.Fatal("fetch was blocked past the push operation timeout")
+	}
+	if fetch.err != nil || !strings.Contains(fetch.out, oid+"\t"+ref) {
+		t.Fatalf("fetch did not see the completed push: %v\n%s", fetch.err, fetch.out)
+	}
+	select {
+	case <-pushDone:
+		if push.err == nil {
+			t.Fatalf("stalled push received a successful exit status:\n%s", push.out)
+		}
+	case <-time.After(e.h.opTimeout):
+		t.Fatal("operation timeout did not close the stalled push transport")
+	}
+	e.assertHandlersReturned()
 }

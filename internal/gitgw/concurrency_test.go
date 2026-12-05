@@ -476,14 +476,15 @@ func (c *frameChannel) SendRequest(name string, _ bool, payload []byte) (bool, e
 }
 
 type gwBridge struct {
-	h      *Handler
-	ln     net.Listener
-	sock   string
-	ctx    context.Context
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
-	mu     sync.Mutex
-	conns  map[net.Conn]struct{}
+	h        *Handler
+	ln       net.Listener
+	sock     string
+	ctx      context.Context
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
+	mu       sync.Mutex
+	conns    map[net.Conn]struct{}
+	wrapExec func(*sshgw.GitExecRequest) // optional per-test channel wrapper, guarded by mu
 
 	// started counts HandleExec calls; returned counts calls that returned.
 	started  atomic.Int64
@@ -539,12 +540,20 @@ func (b *gwBridge) serve(c net.Conn) {
 		return
 	}
 	b.started.Add(1)
-	b.h.HandleExec(b.ctx, sshgw.GitExecRequest{
+	req := sshgw.GitExecRequest{
 		SessionID:   init.Token,
 		Command:     init.Command,
 		GitProtocol: init.GitProtocol,
 		Channel:     &frameChannel{conn: c},
-	})
+		Transport:   c,
+	}
+	b.mu.Lock()
+	wrapExec := b.wrapExec
+	b.mu.Unlock()
+	if wrapExec != nil {
+		wrapExec(&req)
+	}
+	b.h.HandleExec(b.ctx, req)
 	b.returned.Add(1)
 }
 
