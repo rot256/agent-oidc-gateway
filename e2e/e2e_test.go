@@ -16,11 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"filippo.io/age"
 	"github.com/chromedp/chromedp"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -78,10 +78,7 @@ func TestE2E_PocketID_And_Keycloak(t *testing.T) {
 	// renewal, self-revoke vs gateway:revoke buttons).
 	// -------------------------------------------------------------------------
 	t.Run("PocketID_FullLifecycle", func(t *testing.T) {
-		ageID, err := age.GenerateX25519Identity()
-		if err != nil {
-			t.Fatal(err)
-		}
+		ageID := agekey.NewX25519(t)
 		keyFile := filepath.Join(workDir, "s1.age")
 		if err := os.WriteFile(keyFile, []byte(ageID.String()+"\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -572,10 +569,7 @@ limits:
 	// Suite 3: Keycloak 26.8 login + group membership + approval.
 	// -------------------------------------------------------------------------
 	t.Run("Keycloak_LoginAndApproval", func(t *testing.T) {
-		ageID, err := age.GenerateX25519Identity()
-		if err != nil {
-			t.Fatal(err)
-		}
+		ageID := agekey.NewX25519(t)
 		keyFile := filepath.Join(workDir, "s3.age")
 		if err := os.WriteFile(keyFile, []byte(ageID.String()+"\n"), 0o600); err != nil {
 			t.Fatal(err)

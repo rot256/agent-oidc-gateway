@@ -15,13 +15,13 @@ import (
 	"testing"
 	"time"
 
-	"filippo.io/age"
 	"github.com/chromedp/chromedp"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.yaml.in/yaml/v3"
 
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/mcpserver"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 )
 
 const (
@@ -86,10 +86,7 @@ func TestIntegration(t *testing.T) {
 	uiAddr := "127.0.0.1:" + strings.TrimPrefix(f.uiURL, "https://localhost:")
 	apiKey := integrationEnv(t, "E2E_POCKETID_API_KEY")
 	passphrase := "integration-unlock-passphrase-0123456789"
-	recovery, err := age.GenerateX25519Identity()
-	if err != nil {
-		t.Fatal(err)
-	}
+	recovery := agekey.NewX25519(t)
 	tlsKey, err := os.ReadFile(f.pki.leafKeyFn)
 	if err != nil {
 		t.Fatal(err)

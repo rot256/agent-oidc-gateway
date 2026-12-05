@@ -20,6 +20,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
 	"os"
@@ -180,15 +181,11 @@ func startTLSProxy(t *testing.T, pki *e2ePKI, listenAddr, backendHTTPURL string)
 	if err != nil {
 		t.Fatalf("parse backend URL %q: %v", backendHTTPURL, err)
 	}
-	rp := httputil.NewSingleHostReverseProxy(target)
-	origDirector := rp.Director
-	rp.Director = func(r *http.Request) {
-		origHost := r.Host
-		origDirector(r)
-		r.Host = origHost
-		r.Header.Set("X-Forwarded-Proto", "https")
-		r.Header.Set("X-Forwarded-Host", origHost)
-	}
+	rp := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
+		r.SetURL(target)
+		r.Out.Host = r.In.Host
+		r.SetXForwarded()
+	}}
 	ln, err := tls.Listen("tcp", listenAddr, &tls.Config{
 		MinVersion:   tls.VersionTLS13,
 		Certificates: []tls.Certificate{pki.leafCert},
@@ -205,6 +202,35 @@ func startTLSProxy(t *testing.T, pki *e2ePKI, listenAddr, backendHTTPURL string)
 	})
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
 	return "https://localhost:" + port
+}
+
+func TestTLSProxyPreservesForwardedOrigin(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "%s %s %s", r.Host, r.Header.Get("X-Forwarded-Proto"), r.Header.Get("X-Forwarded-Host"))
+	}))
+	defer backend.Close()
+
+	pki := newE2EPKI(t, t.TempDir())
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet,
+		startTLSProxy(t, pki, "127.0.0.1:0", backend.URL), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The proxy strips hop-by-hop fields before setting its own origin headers.
+	req.Header.Set("Connection", "X-Forwarded-Proto, X-Forwarded-Host")
+	resp, err := pki.httpClient(t, "localhost").Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := req.URL.Host + " https " + req.URL.Host
+	if resp.StatusCode != http.StatusOK || string(body) != want {
+		t.Fatalf("backend response = %d %q, want 200 %q", resp.StatusCode, body, want)
+	}
 }
 
 func reserveTCPPort(t *testing.T) int {
