@@ -1,7 +1,6 @@
 package tokenproxy
 
 import (
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -650,18 +649,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// from every Content-Encoding field before anything is written: none or
 	// identity passes, a single gzip is decoded here, anything else fails
 	// closed. The raw value is not logged: it is upstream-controlled.
-	body := io.Reader(resp.Body)
-	coding, codingOK := responseCoding(resp.Header)
-	if codingOK && coding == "gzip" && responseHasBody(r.Method, resp.StatusCode) {
-		zr, zerr := gzip.NewReader(resp.Body)
-		if zerr != nil {
-			codingOK = false
-		} else {
-			defer zr.Close()
-			body = zr
-		}
-	}
-	if !codingOK {
+	body, decoded, err := DecodeResponseBody(r.Method, resp)
+	if err != nil {
 		h.logWarn("token_proxy_denied",
 			"reason", "unsupported_content_encoding",
 			"session", authRes.SessionID,
@@ -675,6 +664,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unsupported upstream content encoding", http.StatusBadGateway)
 		return
 	}
+
+	defer body.Close()
 
 	redactor := newSecretRedactor(authRes.SecretValue, firstSecret)
 	if authRes.OnUpstreamStatus != nil {
@@ -727,7 +718,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	)
 
 	copySanitizedResponseHeaders(w.Header(), resp.Header)
-	if coding == "gzip" {
+	if decoded {
 		// The agent gets the decoded body.
 		w.Header().Del("Content-Encoding")
 		w.Header().Del("Content-Length")
