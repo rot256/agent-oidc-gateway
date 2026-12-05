@@ -73,7 +73,7 @@ func (s *StreamRedactor) Clear() {
 	s.inner.Clear()
 }
 
-// CopySanitizedRequestHeaders copies non-hop-by-hop, non-credential headers from src to dst.
+// CopySanitizedRequestHeaders copies request headers, excluding hop-by-hop, credential, and range headers.
 func CopySanitizedRequestHeaders(dst, src http.Header) {
 	copySanitizedRequestHeaders(dst, src)
 }
@@ -87,6 +87,20 @@ func CopySanitizedResponseHeaders(dst, src http.Header) {
 // Returns the sole distinct token and distinct count (capped at 2).
 func ExtractCandidateToken(hdr http.Header, parsedQuery url.Values, rawQuery string) (string, int) {
 	return extractCandidateToken(hdr, parsedQuery, rawQuery)
+}
+
+// IsPartialResponse reports whether the upstream marks this response as partial.
+func IsPartialResponse(resp *http.Response) bool {
+	if resp.StatusCode == http.StatusPartialContent || len(resp.Header.Values("Content-Range")) != 0 {
+		return true
+	}
+	for _, value := range resp.Header.Values("Content-Type") {
+		mediaType, _, _ := strings.Cut(value, ";")
+		if strings.EqualFold(strings.TrimSpace(mediaType), "multipart/byteranges") {
+			return true
+		}
+	}
+	return false
 }
 
 // DecodeResponseBody validates the upstream content coding and exposes plain

@@ -494,3 +494,55 @@ func TestHandler_RefusesPrivateAndRebindingAddressesWithoutCA(t *testing.T) {
 		t.Fatalf("http scheme status = %d, want 400", respHTTP.StatusCode)
 	}
 }
+
+func TestHandlerDisallowsByteRanges(t *testing.T) {
+	const tok = "gwt_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	for _, tc := range []struct {
+		name       string
+		status     int
+		header     string
+		value      string
+		wantStatus int
+	}{
+		{"ordinary response", 200, "Content-Type", "application/json", 200},
+		{"partial status", 206, "Content-Type", "application/json", 502},
+		{"content range", 200, "Content-Range", "bytes 0-1/4", 502},
+		{"empty content range", 200, "Content-Range", "", 502},
+		{"multipart", 200, "Content-Type", "Multipart/ByteRanges; boundary=example", 502},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, origin, caPEM := startTLSServerWithCA(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if len(r.Header.Values("Range")) != 0 || len(r.Header.Values("If-Range")) != 0 {
+					t.Error("range headers reached upstream")
+				}
+				w.Header().Set("X-Upstream", "example")
+				w.Header().Set(tc.header, tc.value)
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, `{"ok":true}`)
+			}))
+			auth := &staticAuth{tokens: map[string]*credservice.TokenAuthResult{
+				tok: {
+					Destination: origin,
+					SecretValue: "example-credential",
+					Inject:      secretpolicy.InjectConfig{Header: "X-Api-Key: {}"},
+					UpstreamCA:  caPEM,
+				},
+			}}
+			proxy := NewHandler(auth, nil)
+			defer proxy.CloseIdleConnections()
+
+			req := httptest.NewRequest(http.MethodGet, "/fwd/https/"+strings.TrimPrefix(origin, "https://")+"/v1/check", nil)
+			req.Header.Set("X-Api-Key", tok)
+			req.Header.Set("Range", "bytes=0-1")
+			req.Header.Set("If-Range", `"example"`)
+			rec := httptest.NewRecorder()
+			proxy.ServeHTTP(rec, req)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.wantStatus)
+			}
+			if rec.Code == http.StatusBadGateway && (rec.Header().Get("X-Upstream") != "" || rec.Body.String() != "upstream partial response not allowed\n") {
+				t.Fatalf("unexpected error response: %v %q", rec.Header(), rec.Body.String())
+			}
+		})
+	}
+}

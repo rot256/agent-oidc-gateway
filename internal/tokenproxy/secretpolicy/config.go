@@ -232,6 +232,8 @@ var forbiddenInjectHeaders = map[string]struct{}{
 	"trailer":           {},
 	"upgrade":           {},
 	"proxy-connection":  {},
+	"range":             {},
+	"if-range":          {},
 }
 
 // ParseInjectHeader parses an HTTP header injection line such as

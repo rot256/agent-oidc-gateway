@@ -68,6 +68,8 @@ type fakeHetznerAPI struct {
 	keepOnDelete   bool   // DELETE succeeds but the resource stays (asynchronous deletion)
 	zoneSecret     string // when set, every zone route response carries this TSIG key
 	zoneGarbage    string // "mutations" or "all": those zone route responses are not JSON
+
+	partialResponse bool
 }
 
 func (f *fakeHetznerAPI) setZoneResponseMode(secret string, garbage string) {
@@ -277,6 +279,7 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	hook := f.onRequest
 	echoBody := f.echoSecretBody
 	echoHdr := f.echoSecretHdr
+	partial := f.partialResponse
 	f.mu.Unlock()
 
 	if !ok {
@@ -335,6 +338,13 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Debug-Auth", auth)
 	}
 	w.Header().Set("Content-Type", "application/json")
+
+	if partial {
+		w.Header().Set("X-Upstream", "example")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = io.WriteString(w, `{"ok":true}`)
+		return
+	}
 
 	if !found {
 		w.WriteHeader(http.StatusNotFound)

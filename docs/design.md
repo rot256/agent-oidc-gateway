@@ -371,7 +371,7 @@ Per-request checks (performed in the separate forwarder process):
 1. Destination must exactly match the token's approved origin; mismatches are refused and alerted.
 2. Token must appear only at the declared `inject.header` position (refused if echoed elsewhere); other credential headers are stripped.
 3. HTTPS only, redirects never followed with secrets, and non-explicit destinations must resolve to public IP addresses (blocking loopback, RFC 1918, link-local, and overlay addresses).
-4. Best-effort response redaction if raw or base64 secret bytes appear in a response.
+4. Best-effort response redaction if raw or base64 secret bytes appear in a response. The generic and Hetzner proxies strip `Range` and `If-Range` on outbound requests and refuse partial upstream responses (206, `Content-Range`, or `multipart/byteranges`) before forwarding any headers or body.
 5. Per-token rate limits and audit logging (no request/response bodies).
 
 GitHub tokens are not eligible for generic tokenization and stay behind typed tools (§6.5).
