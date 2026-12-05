@@ -1556,12 +1556,21 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		state:       RequestPending,
 		done:        make(chan struct{}),
 	}
-	// Gateway-owned 15-minute expiry timer (§5.2 step 8).
-	pr.expiryTimer = time.AfterFunc(requestExpiryDuration, func() {
+	// Gateway-owned 15-minute expiry timer (§5.2 step 8). The timer runs
+	// on the monotonic clock while expiresAt is wall time, so re-arm for
+	// the remainder if the wall clock is still short of it.
+	var expire func()
+	expire = func() {
 		c.mu.Lock()
-		c.expirePendingIfDueLocked(pr, c.now().UTC())
-		c.mu.Unlock()
-	})
+		defer c.mu.Unlock()
+		now := c.now().UTC()
+		if pr.state == RequestPending && !c.closed && now.Before(pr.expiresAt) {
+			pr.expiryTimer = time.AfterFunc(pr.expiresAt.Sub(now), expire)
+			return
+		}
+		c.expirePendingIfDueLocked(pr, now)
+	}
+	pr.expiryTimer = time.AfterFunc(requestExpiryDuration, expire)
 
 	reqHash := sha256.Sum256([]byte(reqID))
 	s.pending[reqHash] = pr
