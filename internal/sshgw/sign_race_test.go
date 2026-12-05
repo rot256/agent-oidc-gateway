@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 )
 
@@ -75,5 +77,43 @@ func TestConcurrencyRevokeBeforeSignDelivery(t *testing.T) {
 		}
 	case <-time.After(concBoundary):
 		t.Fatal("delivery did not finish")
+	}
+}
+
+// An SSH write can return before the transport flushes its rekey queue. Test
+// the required lifetime directly without relying on triggering a rekey at an
+// exact point in x/crypto/ssh: a completed sign channel must leave the still
+// open transport registered with the grant, even without the async watcher.
+func TestConcurrencyRevokeAfterSignChannelCloses(t *testing.T) {
+	env := newConcEnvWith(t, func(m *credservice.Manager) credservice.Service {
+		return gateOnlyService{m}
+	})
+	env.serve()
+	grant := env.newSession(t)
+	var clients [2]*ssh.Client
+	for i := range clients {
+		client, err := env.dialAs("sign", grant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		clients[i] = client
+
+		for range 2 {
+			sig, err := runSign(client, []byte(concSignCommit))
+			if err != nil || !strings.HasPrefix(sig, sshSigPrefix) {
+				t.Fatalf("connection %d: signing before revoke failed: %v", i, err)
+			}
+		}
+		if _, _, err := client.SendRequest("test-connection-open", true, nil); err != nil {
+			t.Fatalf("connection %d: transport did not outlive sign channels: %v", i, err)
+		}
+	}
+
+	revoke(t, env, "grant", grant)
+	for _, client := range clients {
+		done := make(chan error, 1)
+		go func() { done <- client.Wait() }()
+		waitDone(t, "signed connection closed after revoke", done)
 	}
 }
