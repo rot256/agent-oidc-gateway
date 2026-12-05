@@ -120,7 +120,9 @@ func TestConcurrencyCloseWhileQueuedOnLock(t *testing.T) {
 }
 
 // rawFetch is a fetch client that reads the ref advertisement and then
-// goes quiet, so upload-pack stays running.
+// goes quiet, so upload-pack stays running. With stopReading it also stops
+// reading the channel after the first frame, so upload-pack's further
+// output is never consumed.
 type rawFetch struct {
 	cancel     context.CancelFunc
 	client     net.Conn
@@ -130,7 +132,7 @@ type rawFetch struct {
 	exitCode   atomic.Int64 // -1 until an exit-status frame arrives
 }
 
-func (e *concEnv) startRawFetch(sessionID string) *rawFetch {
+func (e *concEnv) startRawFetch(sessionID string, stopReading bool) *rawFetch {
 	ctx, cancel := context.WithCancel(context.Background())
 	server, client := net.Pipe()
 	r := &rawFetch{
@@ -161,6 +163,9 @@ func (e *concEnv) startRawFetch(sessionID string) *rawFetch {
 			case typ == frameStdout && !advertised:
 				advertised = true
 				close(r.advertised)
+				if stopReading {
+					return
+				}
 			case typ == frameExit && len(payload) == 4:
 				r.exitCode.Store(int64(binary.BigEndian.Uint32(payload)))
 			}
@@ -176,6 +181,53 @@ func (r *rawFetch) close() {
 	<-r.readerDone
 }
 
+// A fetch whose client stops reading after the ref advertisement must not
+// hold up other sessions: bob's push and a later fetch both complete while
+// the stalled upload-pack is still running.
+func TestConcurrencyStalledFetchDoesNotBlockPush(t *testing.T) {
+	baseline := runtime.NumGoroutine()
+	e := newConcEnv(t, "alice", "bob")
+	bobRef := "refs/heads/agent/bob/feature"
+	bobOID := e.commit(e.mainOID, "bob work")
+
+	fetch := e.startRawFetch("alice", true)
+	defer fetch.close()
+	waitOrFatal(t, fetch.advertised, "ref advertisement")
+
+	bobDone := make(chan struct{})
+	var bobRes pushResult
+	go func() {
+		defer close(bobDone)
+		bobRes.out, bobRes.err = e.push("bob", bobOID, bobRef)
+	}()
+	waitOrFatal(t, bobDone, "bob's push while alice's fetch is stalled")
+	if bobRes.err != nil {
+		t.Fatalf("bob's push failed: %v\n%s", bobRes.err, bobRes.out)
+	}
+	out, err := e.lsRemote("bob")
+	if err != nil {
+		t.Fatalf("fetch while alice's fetch is stalled failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, bobOID+"\t"+bobRef) {
+		t.Errorf("fetch does not list %s at %s:\n%s", bobRef, bobOID, out)
+	}
+	select {
+	case <-fetch.returned:
+		t.Fatal("stalled fetch ended on its own")
+	default:
+	}
+
+	fetch.close()
+	if log, want := e.upstreamPushLog(), []pushLogEntry{{zeroOID, bobOID, bobRef}}; fmt.Sprint(log) != fmt.Sprint(want) {
+		t.Errorf("upstream push log = %v, want %v", log, want)
+	}
+	e.assertMirrorMatchesUpstream("bob", false)
+
+	e.assertHandlersReturned()
+	e.shutdown()
+	checkNoGoroutineLeak(t, baseline)
+}
+
 // testCancelIdleFetch starts a fetch whose client stops after the ref
 // advertisement, then revokes the fetch's grant, ends its session or
 // cancels the context HandleExec got (the client's SSH connection
@@ -184,7 +236,7 @@ func testCancelIdleFetch(t *testing.T, how string) {
 	baseline := runtime.NumGoroutine()
 	e := newConcEnv(t, "alice")
 
-	fetch := e.startRawFetch("alice")
+	fetch := e.startRawFetch("alice", false)
 	defer fetch.close()
 	waitOrFatal(t, fetch.advertised, "ref advertisement")
 
