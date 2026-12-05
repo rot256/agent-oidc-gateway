@@ -15,12 +15,12 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
-func (h *Handler) repoLock(repoSlug string) *sync.RWMutex {
+func (h *Handler) repoLock(repoSlug string) *sync.Mutex {
 	h.repoMuLock.Lock()
 	defer h.repoMuLock.Unlock()
 	m, ok := h.repoLocks[repoSlug]
 	if !ok {
-		m = &sync.RWMutex{}
+		m = &sync.Mutex{}
 		h.repoLocks[repoSlug] = m
 	}
 	return m
