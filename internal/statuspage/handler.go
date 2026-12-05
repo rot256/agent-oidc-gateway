@@ -1165,6 +1165,10 @@ func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiS
 					return
 				}
 			}
+			if !completePairViews(view) {
+				http.Error(w, "permission lifetime unavailable", http.StatusServiceUnavailable)
+				return
+			}
 			actCtx = credservice.WithApprovalTerms(actCtx, r.PostForm.Get("approval_terms"))
 			if _, err := h.svc.ApproveRequest(actCtx, reqID, sess.sub, groups); err != nil {
 				if errors.Is(err, credservice.ErrApprovalTermsChanged) {
@@ -1205,6 +1209,12 @@ func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiS
 	}
 }
 
+func completePairViews(view *credservice.ApprovePageView) bool {
+	return slices.EqualFunc(view.PairViews, view.Pairs, func(p credservice.ApprovePairView, pair grants.Pair) bool {
+		return p.Pair == pair && (p.Lifetime == "never" || p.AccessDuration > 0)
+	})
+}
+
 func (h *Handler) renderApprove(w http.ResponseWriter, r *http.Request, sess *uiSession, reqID string, status int, errMsg string) {
 	view, err := h.svc.ApprovePageView(r.Context(), reqID)
 	if err != nil {
@@ -1222,16 +1232,11 @@ func (h *Handler) renderApprove(w http.ResponseWriter, r *http.Request, sess *ui
 
 	groups := sess.groups
 	pairViews := view.PairViews
-	if len(pairViews) != len(view.Pairs) {
-		pairViews = make([]credservice.ApprovePairView, len(view.Pairs))
-		for i, p := range view.Pairs {
-			pairViews[i] = credservice.ApprovePairView{
-				Pair:     p,
-				Lifetime: view.Lifetime,
-				Refresh:  view.Refresh,
-			}
-		}
+	if !completePairViews(view) {
+		http.Error(w, "permission lifetime unavailable", http.StatusServiceUnavailable)
+		return
 	}
+
 	rows := make([]approveRow, 0, len(pairViews))
 	allAllowed, allVerified := true, true
 	targetsVisible := true
@@ -1509,15 +1514,16 @@ func filterLogForUI(entries []auditlog.Entry) []auditlog.Entry {
 }
 
 type lifetimePills struct {
-	Label   string
-	Title   string
-	Refresh bool
-	Never   bool
+	Label        string
+	Title        string
+	Refresh      bool
+	RefreshTitle string
+	Never        bool
 }
 
 func grantLifetimePills(label string, duration time.Duration, refresh bool) lifetimePills {
 	if label == "never" {
-		return lifetimePills{Label: "never", Title: "Never expires", Never: true}
+		return lifetimePills{Label: "never", Title: "Never expires; ends on revocation, session end or restart", Never: true}
 	}
 	if duration == 0 {
 		return lifetimePills{}
@@ -1530,11 +1536,20 @@ func grantLifetimePills(label string, duration time.Duration, refresh bool) life
 			label = fmt.Sprintf("%dm", duration/time.Minute)
 		}
 	}
-	title := "Expires " + label + " after approval"
-	if refresh {
-		title = "Expires after " + label + " without use"
+	spoken := label
+	if days, ok := strings.CutSuffix(label, "d"); ok {
+		switch days {
+		case "1":
+			spoken = "1 day"
+		default:
+			spoken = days + " days"
+		}
 	}
-	return lifetimePills{Label: label, Title: title, Refresh: refresh}
+	title := "Expires " + spoken + " after approval"
+	if refresh {
+		title = "Expires after " + spoken + " without use"
+	}
+	return lifetimePills{Label: label, Title: title, Refresh: refresh, RefreshTitle: "Each use extends the grant by " + label}
 }
 
 func pairToApproveRow(p grants.Pair, lifetime lifetimePills) (approveRow, bool) {

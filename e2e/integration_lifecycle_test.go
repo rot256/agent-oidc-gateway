@@ -98,7 +98,7 @@ func (f *integration) checkConcurrency(t *testing.T, first, second *mcp.ClientSe
 			f.useAll(t, active[1], false)
 		}},
 		integrationWorker{"refresh alongside revoke all", func(t *testing.T) {
-			f.toolDuringRevokeAll(t, active[2], "refresh_access")
+			f.toolDuringRevokeAll(t, active[2], "capabilities")
 		}},
 		integrationWorker{"revoke all", func(t *testing.T) {
 			if status := submitIntegrationForm(t, ctx, allForm); status != http.StatusOK {
@@ -122,10 +122,6 @@ func (f *integration) concurrentApproval(t *testing.T, client *mcp.ClientSession
 	}
 	req.token = f.approvedToken(t, req)
 	f.useAll(t, req.integrationSession, true)
-	automatic, approval := f.pairs()
-	if refreshed := integrationTool[mcpserver.RefreshAccessOutput](t, f, client, "refresh_access", sessionArgs(req.integrationSession)); refreshed.Refreshed != len(automatic)+len(approval) {
-		t.Errorf("refreshed %d grants, want %d", refreshed.Refreshed, len(automatic)+len(approval))
-	}
 	return req.integrationSession
 }
 

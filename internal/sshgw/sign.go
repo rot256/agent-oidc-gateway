@@ -88,7 +88,7 @@ func (bc *bastionConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Requ
 			return
 		}
 
-		authRes, err := bc.recheck("")
+		authRes, err := bc.checkGrant("", true)
 		if err != nil {
 			bc.srv.log.Warn("ssh_sign_denied",
 				"session", bc.sessionID,

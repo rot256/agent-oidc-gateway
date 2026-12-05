@@ -65,6 +65,8 @@ clients:
   claude:
     # SHA-256 digest ("sha256:<64 lowercase hex>") of the full gwc_ bearer token.
     token_hash: "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    # Optional maximum concurrent sessions for this client (default 128).
+    # max_sessions: 128
   codex:
     # Unique SHA-256 digest for a second harness; sessions stay bound to their creating client.
     token_hash: "sha256:0000000000000000000000000000000000000000000000000000000000000002"

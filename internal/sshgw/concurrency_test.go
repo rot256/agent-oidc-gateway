@@ -327,7 +327,7 @@ func newConcEnv(t *testing.T) *concEnv {
 
 // newConcEnvWith is newConcEnv with the gateway using wrap(svc) as its
 // credential service, or svc itself if wrap is nil.
-func newConcEnvWith(t *testing.T, wrap func(*credservice.Manager) credservice.Service) *concEnv {
+func newConcEnvWith(t *testing.T, wrap func(*credservice.Manager) credservice.Service, opts ...credservice.ManagerOption) *concEnv {
 	t.Helper()
 	target := startFakeTarget(t)
 	gwHostPrivPEM, _ := generateEd25519KeyPair(t)
@@ -335,7 +335,7 @@ func newConcEnvWith(t *testing.T, wrap func(*credservice.Manager) credservice.Se
 	signPrivPEM, _ := generateEd25519KeyPair(t)
 	log := auditlog.New(io.Discard, 100)
 	cfg := concConfig(gwHostPrivPEM, gwCAPrivPEM, signPrivPEM, target.addr(), target.hostKeyAuth, target.acctPrivPEM, time.Hour)
-	svc, err := credservice.NewUnlocked(cfg, log)
+	svc, err := credservice.NewUnlocked(cfg, log, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -435,10 +435,14 @@ func (e *concEnv) newSession(t *testing.T) concSession {
 // newConcSession is newSession for a bare credential service; it also
 // returns when the grant expires.
 func newConcSession(t *testing.T, svc *credservice.Manager) (concSession, time.Time) {
+	hard := false
+	return newConcSessionWithRefresh(t, svc, &hard)
+}
+
+func newConcSessionWithRefresh(t *testing.T, svc *credservice.Manager, refresh *bool) (concSession, time.Time) {
 	t.Helper()
 	ctx := context.Background()
-	hard := false
-	res, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Refresh: &hard,
+	res, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Refresh: refresh,
 		Pairs: []credservice.PairInput{
 			{Permission: "ssh:" + concBox + ":" + concAccount, Target: concBox},
 			{Permission: sshpolicy.PermSignCommit},
@@ -464,7 +468,7 @@ func newConcSession(t *testing.T, svc *credservice.Manager) (concSession, time.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	auth, err := svc.AuthorizeSession(ctx, res.SessionID, sshPairForTest())
+	auth, err := svc.AuthorizeSession(credservice.WithoutGrantActivity(ctx), res.SessionID, sshPairForTest())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,7 +476,7 @@ func newConcSession(t *testing.T, svc *credservice.Manager) (concSession, time.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	signAuth, err := svc.AuthorizeSession(ctx, res.SessionID, signPair)
+	signAuth, err := svc.AuthorizeSession(credservice.WithoutGrantActivity(ctx), res.SessionID, signPair)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1297,4 +1301,65 @@ func TestSSHCertificateExpiryClosesAuthenticatedConnections(t *testing.T) {
 			}
 		}()
 	}
+}
+
+func TestSSHActivityRecordsAdmittedUseAndIgnoresHandshake(t *testing.T) {
+	start := time.Now()
+	var advance atomic.Int64
+	clock := func() time.Time { return start.Add(time.Duration(advance.Load())) }
+	env := newConcEnvWith(t, nil, credservice.WithClock(clock))
+	env.serve()
+	session, original := newConcSessionWithRefresh(t, env.svc, nil)
+	advance.Store(int64(20 * time.Second))
+	client := env.dialBox(t, session)
+	defer client.Close()
+
+	grants := func() (box, sign credservice.GrantView) {
+		t.Helper()
+		snapshot, err := env.svc.StatusSnapshot(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, g := range snapshot.Sessions[0].Grants {
+			switch g.ID {
+			case session.grantID:
+				box = g
+			case session.signGrantID:
+				sign = g
+			}
+		}
+		return box, sign
+	}
+	box, sign := grants()
+	if !box.LastUsedAt.IsZero() || !sign.LastUsedAt.IsZero() {
+		t.Fatal("certificate or handshake counted as activity")
+	}
+	ch, err := client.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ch.Close()
+	advance.Store(int64(35 * time.Second))
+	ch.Stdin = strings.NewReader("sliding grant")
+	if out, err := ch.Output("cat"); err != nil || string(out) != "sliding grant" {
+		t.Fatalf("SSH exec: %q, %v", out, err)
+	}
+	box, sign = grants()
+	if !box.ExpiresAt.Equal(original.Add(35*time.Second)) || !sign.LastUsedAt.IsZero() {
+		t.Fatalf("SSH exec did not extend just the box grant: box=%+v sign=%+v", box, sign)
+	}
+	advance.Store(int64(45 * time.Second))
+	signClient, err := env.dialAs("sign", session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer signClient.Close()
+	if out, err := runSign(signClient, []byte(concSignCommit)); err != nil || !strings.HasPrefix(out, sshSigPrefix) {
+		t.Fatalf("SSH signing: %q, %v", out, err)
+	}
+	box, sign = grants()
+	if !sign.ExpiresAt.Equal(original.Add(45*time.Second)) || !box.ExpiresAt.Equal(original.Add(35*time.Second)) {
+		t.Fatalf("SSH signing did not extend just the signing grant: box=%+v sign=%+v", box, sign)
+	}
+
 }

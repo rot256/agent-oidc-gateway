@@ -320,9 +320,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fn()
 		}
 	}
-	for _, grantCtx := range authRes.GrantContexts {
-		defer context.AfterFunc(grantCtx, triggerGrantEnd)()
-	}
 	watchWG.Add(1)
 	go func(initial *hetznerpolicy.HetznerAuthResult) {
 		defer watchWG.Done()
@@ -393,7 +390,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if evidence != nil {
 			used = evidence.authorizedPairs(upstreamCtx, used, authRes.ScopeLabelKeys, project, authRes.AgentLabelKeys, matched, rawBody, forwardBody)
 		}
-		confirmed = authRes.ConfirmUse(used)
+		var contexts []context.Context
+		contexts, confirmed = authRes.ConfirmUse(used)
+		if confirmed {
+			for _, grantCtx := range contexts {
+				if grantCtx.Err() != nil {
+					confirmed = false
+					break
+				}
+				defer context.AfterFunc(grantCtx, triggerGrantEnd)()
+			}
+		}
 	} else {
 		recheck, err := h.auth.AuthorizeHetznerToken(upstreamCtx, rawToken, project)
 		confirmed = err == nil && !h.isGrantEnded(recheck)

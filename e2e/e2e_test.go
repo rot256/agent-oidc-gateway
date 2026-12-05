@@ -370,21 +370,14 @@ secrets:
 			t.Fatal(err)
 		}
 		lifetime, err := chromedp.Run(pocket.aliceCtx, chromedp.OuterHTML(chromedp.CSS(".pill.never")))
-		if err != nil || !strings.Contains(lifetime, `title="Never expires"`) {
+		if err != nil || !strings.Contains(lifetime, `title="Never expires; ends on revocation, session end or restart"`) {
 			t.Fatalf("never lifetime pill: %q, %v", lifetime, err)
 		}
 		waitAndClickButton(t, pocket.aliceCtx, "Approve", 10*time.Second)
 		waitForBodyText(t, pocket.aliceCtx, "approved", 10*time.Second)
 
-		// Allow the 3s grants to expire. Keep-alive must not recreate them.
+		// Allow the 3s grants to expire.
 		time.Sleep(3500 * time.Millisecond)
-		refRes, err := claudeSess.CallTool(ctx, &mcp.CallToolParams{
-			Name:      "refresh_access",
-			Arguments: map[string]any{"session_key": sessionKey},
-		})
-		if err != nil || refRes.IsError || decodeToolJSON(t, refRes)["refreshed"] != float64(0) {
-			t.Fatalf("keep-alive with only a never grant: err=%v res=%+v", err, refRes)
-		}
 		capLiveRes, err := claudeSess.CallTool(ctx, &mcp.CallToolParams{
 			Name:      "capabilities",
 			Arguments: map[string]any{"session_key": sessionKey},

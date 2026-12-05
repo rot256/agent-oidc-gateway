@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -755,4 +756,117 @@ func TestProjectTokenLosingWriteDoesNotBroadenDangerousScope(t *testing.T) {
 	}
 	mustDeny(t, h, "POST", cl+"/servers/12/actions/create_image", token, `{"type":"snapshot"}`)
 	mustForward(t, h, "POST", cl+"/servers/10/actions/create_image", token, `{"type":"snapshot"}`)
+}
+
+func TestDangerousScopeUsesFullRequestAcrossApprovalBoundaries(t *testing.T) {
+	for _, alreadyHeld := range []bool{false, true} {
+		t.Run(fmt.Sprintf("held=%t", alreadyHeld), func(t *testing.T) {
+			h := newTestHarnessWithConfig(t, nil, func(cfg *config.Config) {
+				cfg.CredentialGroups["all-hcloud"] = []string{"hcloud:write *"}
+				cfg.CredentialGroups["dangerous"] = []string{"hcloud:dangerous *"}
+				cfg.Access["dangerous"] = &config.AccessEntry{Principals: []string{"user:approver"}}
+			})
+			ctx := t.Context()
+			write := pi("hcloud:write", "staging[env=dev]")
+			request := func(key string, pairs ...credservice.PairInput) *credservice.RequestAccessResult {
+				t.Helper()
+				r, err := h.svc.RequestAccess(ctx, credservice.RequestAccessInput{Client: "test-agent", SessionKey: key, Pairs: pairs})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return r
+			}
+			var key, token string
+			if alreadyHeld {
+				r := request("", write)
+				key, token = r.SessionKey, r.Tokens[0].Token
+			}
+			r := request(key, write, pi("hcloud:dangerous", "staging"))
+			if !alreadyHeld {
+				token = r.Tokens[0].Token
+			}
+			if _, err := h.svc.ApproveRequest(ctx, r.RequestID, "approver", nil); err != nil {
+				t.Fatal(err)
+			}
+			status, err := h.svc.StatusSnapshot(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, g := range status.Sessions[0].Grants {
+				if g.Pairs[0].Permission == "hcloud:write" {
+					if err := h.svc.RevokeGrant(ctx, r.SessionID, g.ID, "approver", nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			mustDeny(t, h, "POST", cl+"/servers/12/actions/create_image", token, `{"type":"snapshot"}`)
+			mustForward(t, h, "POST", cl+"/servers/10/actions/create_image", token, `{"type":"snapshot"}`)
+		})
+	}
+}
+
+func TestProjectTokenReportsBothEndpointsAtIssuanceAndExpansion(t *testing.T) {
+	ctx := t.Context()
+	h := newTestHarness(t)
+	cloud, storage := pi("hcloud:read", "staging"), pi("hetzner:storage:read", "staging")
+	request := func(key string, pairs ...credservice.PairInput) *credservice.RequestAccessResult {
+		t.Helper()
+		r, err := h.svc.RequestAccess(ctx, credservice.RequestAccessInput{Client: "test-agent", SessionKey: key, Pairs: pairs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	want := "/hcloud/staging/v1,/hetzner/staging/v1"
+	both := request("", cloud, storage)
+	if len(both.Tokens) != 1 || both.Tokens[0].Destination != want {
+		t.Fatalf("mixed project token metadata: %+v", both.Tokens)
+	}
+	first := request("", cloud)
+	expanded := request(first.SessionKey, storage)
+	if len(expanded.Tokens) != 0 || len(expanded.ReusedTokens) != 1 || expanded.ReusedTokens[0].Destination != want {
+		t.Fatalf("expanded project token metadata: %+v", expanded.ReusedTokens)
+	}
+}
+
+func TestUnrelatedHetznerGrantExpiryDoesNotCancelRead(t *testing.T) {
+	start := time.Now()
+	var advance atomic.Int64
+	clock := func() time.Time { return start.Add(time.Duration(advance.Load())) }
+	h := newTestHarnessWithConfig(t, nil, nil, credservice.WithClock(clock))
+	read, storage := pi("hcloud:read", "staging"), pi("hetzner:storage:read", "staging")
+	read.Lifetime, storage.Lifetime = "never", "1m"
+	token, _, _ := h.grantToken(read, storage)
+	entered, release := make(chan struct{}), make(chan struct{})
+	h.api.mu.Lock()
+	h.api.onRequest = func(r *http.Request, _ *MatchedRoute) {
+		if strings.HasSuffix(r.URL.Path, "/servers") {
+			close(entered)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+		}
+	}
+	h.api.mu.Unlock()
+	done := make(chan int, 1)
+	go func() { done <- h.do("GET", cl+"/servers", token, "").Code }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("request did not reach provider")
+	}
+	advance.Store(int64(2 * time.Minute))
+	if _, err := h.svc.StatusSnapshot(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	select {
+	case code := <-done:
+		if code != http.StatusOK {
+			t.Fatalf("authorized read ended with HTTP %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("request did not finish")
+	}
 }

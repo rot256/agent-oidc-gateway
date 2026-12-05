@@ -515,7 +515,7 @@ func (bc *bastionConn) watchGrant(authRes *credservice.AuthorizationResult, mode
 				bc.closeAll()
 				return
 			case <-expC:
-				next, err := bc.recheck(mode)
+				next, err := bc.checkGrant(mode, false)
 				if err != nil {
 					bc.closeAll()
 					return
@@ -531,7 +531,7 @@ func (bc *bastionConn) watchGrant(authRes *credservice.AuthorizationResult, mode
 				current = next
 			case <-recheckTicker.C:
 				stopExpiry()
-				next, err := bc.recheck(mode)
+				next, err := bc.checkGrant(mode, false)
 				if err != nil {
 					bc.closeAll()
 					return
@@ -542,10 +542,12 @@ func (bc *bastionConn) watchGrant(authRes *credservice.AuthorizationResult, mode
 	}()
 }
 
-func (bc *bastionConn) recheck(mode string) (*credservice.AuthorizationResult, error) {
+func (bc *bastionConn) checkGrant(mode string, use bool) (*credservice.AuthorizationResult, error) {
 	ctx, cancel := context.WithTimeout(bc.ctx, bc.srv.handshakeTimeout)
 	defer cancel()
-	ctx = credservice.WithoutGrantActivity(ctx)
+	if !use {
+		ctx = credservice.WithoutGrantActivity(ctx)
+	}
 	if bc.mode == connModeSign {
 		return bc.srv.authorizeSign(ctx, bc.sessionID)
 	}
@@ -632,7 +634,7 @@ func (s *Server) handleConn(rawConn net.Conn) {
 	}()
 
 	// Verify initial grant and start watching it for revocation/expiry immediately.
-	initAuth, err := bc.recheck("")
+	initAuth, err := bc.checkGrant("", false)
 	if err != nil {
 		bc.closeAll()
 		return
@@ -672,7 +674,7 @@ func (s *Server) handleConn(rawConn net.Conn) {
 			bc.closeAll()
 			return
 		}
-		chanAuth, err := bc.recheck("")
+		chanAuth, err := bc.checkGrant("", true)
 		if err != nil {
 			_ = newChannel.Reject(ssh.Prohibited, "access denied")
 			bc.closeAll()
@@ -709,7 +711,7 @@ func (bc *bastionConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.R
 				replyRequest(req, false)
 				continue
 			}
-			authRes, err := bc.recheck("exec")
+			authRes, err := bc.checkGrant("exec", true)
 			if err != nil {
 				bc.srv.log.Warn("ssh_exec_denied", bc.channelAuditFields("", "exec", payload.Command)...)
 				replyRequest(req, false)
@@ -747,7 +749,7 @@ func (bc *bastionConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.R
 				replyRequest(req, false)
 				continue
 			}
-			authRes, err := bc.recheck("sftp")
+			authRes, err := bc.checkGrant("sftp", true)
 			if err != nil {
 				bc.srv.log.Warn("ssh_sftp_denied",
 					"session", bc.sessionID,
