@@ -37,8 +37,7 @@ var UILogEvents = []string{
 	AuditCredentialsUnavailable,
 }
 
-// ApproveRow returns the approve-page target (the template) and detail (the
-// resource ARN, empty if unscoped) of an AWS target.
-func ApproveRow(t Target) (target, detail string) {
-	return t.Template, t.Resource
+// ApproveRow returns the canonical role template and optional resource scope.
+func ApproveRow(t Target) string {
+	return t.String()
 }

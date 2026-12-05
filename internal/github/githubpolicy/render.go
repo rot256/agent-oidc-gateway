@@ -37,20 +37,9 @@ var UILogEvents = []string{
 	"github_tool_denied",
 }
 
-// ApproveRow returns the approve-page target (owner/repo) and detail (the
-// branch, or "#N" for a PR) of a repo target.
-func ApproveRow(t grantval.Target) (target, detail string) {
-	switch t.Kind {
-	case grantval.TargetRepo:
-		target = t.Owner + "/" + t.Repo
-	case grantval.TargetRepoBranch:
-		target = t.Owner + "/" + t.Repo
-		detail = t.Branch
-	case grantval.TargetRepoPR:
-		target = t.Owner + "/" + t.Repo
-		detail = fmt.Sprintf("#%d", t.PR)
-	}
-	return target, detail
+// ApproveRow returns the canonical repository, branch or PR target.
+func ApproveRow(t grantval.Target) string {
+	return t.String()
 }
 
 // PermLabel returns the approve-page label of a repo-scoped github:*

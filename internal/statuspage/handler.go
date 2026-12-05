@@ -29,6 +29,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/gitgw/gitpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -1106,6 +1107,8 @@ func (h *Handler) handleUnlock(w http.ResponseWriter, r *http.Request, sess *uiS
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
+const approvalTargetError = "Unable to display every requested target"
+
 type approveRow struct {
 	Target    string
 	Private   bool
@@ -1116,12 +1119,13 @@ type approveRow struct {
 }
 
 type approveViewData struct {
-	Host       string
-	CSRFToken  string
-	Error      string
-	View       *credservice.ApprovePageView
-	Rows       []approveRow
-	AllAllowed bool
+	Host           string
+	CSRFToken      string
+	Error          string
+	View           *credservice.ApprovePageView
+	Rows           []approveRow
+	AllAllowed     bool
+	TargetsVisible bool
 }
 
 func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiSession) {
@@ -1163,6 +1167,21 @@ func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiS
 		actCtx := h.actorCtx(r, sess)
 		switch parts[1] {
 		case "continue":
+			view, err := h.svc.ApprovePageView(r.Context(), reqID)
+			if err != nil {
+				if errors.Is(err, credservice.ErrRequestNotFound) {
+					http.NotFound(w, r)
+					return
+				}
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
+			for _, pair := range view.Pairs {
+				if _, ok := pairToApproveRow(pair, ""); !ok {
+					http.Error(w, approvalTargetError, http.StatusBadRequest)
+					return
+				}
+			}
 			if _, err := h.svc.ApproveRequest(actCtx, reqID, sess.sub, groups); err != nil {
 				if errors.Is(err, credservice.ErrRequestNotFound) {
 					http.NotFound(w, r)
@@ -1226,9 +1245,15 @@ func (h *Handler) renderApprove(w http.ResponseWriter, r *http.Request, sess *ui
 	}
 	rows := make([]approveRow, 0, len(pairViews))
 	allAllowed := true
-	for _, pv := range pairViews {
-		row := pairToApproveRow(pv.Pair, formatPairLifetime(pv, view.Lifetime))
-		if !h.svc.CanApprovePair(sess.sub, groups, pv.Pair) {
+	targetsVisible := true
+	for i, pair := range view.Pairs {
+		row, ok := pairToApproveRow(pair, formatPairLifetime(pairViews[i], view.Lifetime))
+		if !ok {
+			targetsVisible = false
+			errMsg = approvalTargetError
+			row.Target = "Unavailable"
+		}
+		if !h.svc.CanApprovePair(sess.sub, groups, pair) {
 			row.Lack = true
 			row.Lifetime = "not allowed"
 			allAllowed = false
@@ -1238,12 +1263,13 @@ func (h *Handler) renderApprove(w http.ResponseWriter, r *http.Request, sess *ui
 
 	var buf bytes.Buffer
 	if err := h.approveTmpl.Execute(&buf, approveViewData{
-		Host:       h.displayHost(r),
-		CSRFToken:  tok,
-		Error:      errMsg,
-		View:       view,
-		Rows:       rows,
-		AllAllowed: allAllowed,
+		Host:           h.displayHost(r),
+		CSRFToken:      tok,
+		Error:          errMsg,
+		View:           view,
+		Rows:           rows,
+		AllAllowed:     allAllowed,
+		TargetsVisible: targetsVisible,
 	}); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -1516,22 +1542,26 @@ func formatPairLifetime(pv credservice.ApprovePairView, fallback string) string 
 	return base
 }
 
-func pairToApproveRow(p grants.Pair, lifetime string) approveRow {
+func pairToApproveRow(p grants.Pair, lifetime string) (approveRow, bool) {
 	row := approveRow{Lifetime: lifetime}
 
 	switch p.Target.Kind {
 	case grants.TargetRepo, grants.TargetRepoBranch, grants.TargetRepoPR:
-		row.Target, row.Detail = githubpolicy.ApproveRow(p.Target)
+		row.Target = githubpolicy.ApproveRow(p.Target)
 	case grants.TargetBox:
 		row.Target, row.Detail = sshpolicy.ApproveRow(p.Target)
 	case grants.TargetAWS:
-		row.Target, row.Detail = aws.ApproveRow(p.Target.AWS)
+		row.Target = aws.ApproveRow(p.Target.AWS)
 	case grants.TargetDestination:
-		row.Target, row.Detail = secretpolicy.ApproveRow(p.Target)
+		row.Target = secretpolicy.ApproveRow(p.Target)
 	case grants.TargetCloudflare:
 		row.Target = cloudflare.ApproveRow(p.Target)
+	case grants.TargetHetznerProject, grants.TargetHCloudDNS:
+		row.Target = hetznerpolicy.ApproveRow(p.Target)
 	case grants.TargetNone:
 		row.Target, row.Detail = sshpolicy.ApproveRow(p.Target)
+	default:
+		return row, false
 	}
 
 	switch {
@@ -1554,5 +1584,5 @@ func pairToApproveRow(p grants.Pair, lifetime string) approveRow {
 		}
 	}
 
-	return row
+	return row, p.Target.Kind == grants.TargetNone || strings.TrimSpace(row.Target) != ""
 }

@@ -745,3 +745,9 @@ h2 {
     grid-template-columns: 1fr;
   }
 }
+
+.ap .ar-n {
+  white-space: normal;
+  overflow: visible;
+  overflow-wrap: anywhere;
+}
