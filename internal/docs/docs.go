@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 //go:embed content/*.md
@@ -228,11 +229,11 @@ func renderSecretDoc(sec SecretDoc) string {
 	}
 	switch len(dests) {
 	case 0:
-		fmt.Fprintf(&b, "- **Request:** permission `token:use`, target `%s@https://host[:port]`\n", sec.Name)
+		fmt.Fprintf(&b, "- **Request:** permission `%s`, target `%s@https://host[:port]`\n", secretpolicy.PermTokenUse, sec.Name)
 	case 1:
-		fmt.Fprintf(&b, "- **Request:** permission `token:use`, target `%s@%s`\n", sec.Name, dests[0])
+		fmt.Fprintf(&b, "- **Request:** permission `%s`, target `%s@%s`\n", secretpolicy.PermTokenUse, sec.Name, dests[0])
 	default:
-		fmt.Fprintf(&b, "- **Request:** permission `token:use`, target `%s@https://host[:port]` (e.g. `%s@%s`)\n", sec.Name, sec.Name, dests[0])
+		fmt.Fprintf(&b, "- **Request:** permission `%s`, target `%s@https://host[:port]` (e.g. `%s@%s`)\n", secretpolicy.PermTokenUse, sec.Name, sec.Name, dests[0])
 	}
 	if desc := strings.TrimRight(sec.Description, "\r\n"); strings.TrimSpace(desc) != "" {
 		fmt.Fprintf(&b, "\n## Description\n\n%s\n", desc)
