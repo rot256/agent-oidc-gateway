@@ -13,6 +13,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 )
 
 // FuzzPolicyProxy fuzzes HTTP methods, paths, query strings, and JSON bodies
@@ -139,8 +140,8 @@ func FuzzPolicyProxy(f *testing.F) {
 			RefreshWindow: config.Duration(2 * time.Hour),
 			SessionIdle:   config.Duration(30 * time.Minute),
 		},
-		Hetzner: config.HetznerConfig{
-			Projects: map[string]config.HetznerProjectConfig{
+		Hetzner: hetznerpolicy.HetznerConfig{
+			Projects: map[string]hetznerpolicy.HetznerProjectConfig{
 				"staging": {Token: testStagingToken},
 				"prod":    {Token: testProdToken},
 			},

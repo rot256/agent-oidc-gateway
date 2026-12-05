@@ -16,7 +16,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/mcpserver"
 )
 
@@ -38,8 +38,8 @@ func configureIntegrationHetzner(t *testing.T, f *integration) integrationScenar
 		{Permission: "hetzner:storage:read", Target: integrationHetznerProject},
 	}
 	return integrationScenario{
-		config: map[string]any{"hetzner": config.HetznerConfig{
-			Projects: map[string]config.HetznerProjectConfig{integrationHetznerProject: {Token: integrationHetznerToken}},
+		config: map[string]any{"hetzner": hetznerpolicy.HetznerConfig{
+			Projects: map[string]hetznerpolicy.HetznerProjectConfig{integrationHetznerProject: {Token: integrationHetznerToken}},
 		}},
 		browserApproval: pairs,
 		exercise: func(t *testing.T, first, _ *mcp.ClientSession) {
