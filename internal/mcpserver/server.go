@@ -699,24 +699,14 @@ func renderCapabilities(out CapabilitiesOutput) string {
 	for _, p := range out.Permissions {
 		fmt.Fprintf(&b, "  - %s (%s): %s\n", p.Permission, p.TargetFormat, p.Description)
 	}
-	fmt.Fprintf(&b, "\nGitHub targets: %s\n", out.GitHubScope)
-	b.WriteString("Target matching: owner/repo covers all branches and PRs; owner/repo@branch covers that branch only (and PRs targeting that base for merge/ci-rerun); owner/repo#123 covers that PR only. Owner/repo is case-insensitive; branch names are exact and case-sensitive. Wildcards are not allowed in request_access.\n")
+	githubpolicy.RenderTargets(&b, out.GitHubScope)
 	if len(out.ApprovalFree) > 0 {
 		b.WriteString("\nApproval-free (granted immediately by request_access without human approval):\n")
 		for _, rule := range out.ApprovalFree {
 			fmt.Fprintf(&b, "  - %s\n", rule)
 		}
 	}
-	if len(out.RepoPolicies) > 0 {
-		b.WriteString("Configured repo policies:\n")
-		for _, rp := range out.RepoPolicies {
-			fmt.Fprintf(&b, "  - %s (allowed_bases: %s; protected_paths: %s)\n",
-				rp.Repo,
-				strings.Join(rp.AllowedBases, ", "),
-				strings.Join(rp.ProtectedPaths, ", "),
-			)
-		}
-	}
+	githubpolicy.RenderRepoPolicies(&b, out.RepoPolicies)
 	if len(out.Boxes) > 0 {
 		b.WriteString("\nConfigured boxes:\n")
 		for _, box := range out.Boxes {
