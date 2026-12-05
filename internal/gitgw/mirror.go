@@ -127,27 +127,30 @@ func (h *Handler) mirrorPath(owner, repo string) string {
 	return filepath.Join(h.mirrorsDir, owner, repo+".git")
 }
 
+type defaultHead struct{ ref, oid string }
+
 // ensureAndRefreshMirrorLocked initializes (if needed) and refreshes the bare
 // mirror for owner/repo from upstream. Caller must hold repoLock(owner/repo).Lock().
-func (h *Handler) ensureAndRefreshMirrorLocked(ctx context.Context, owner, repo string) (string, error) {
+func (h *Handler) ensureAndRefreshMirrorLocked(ctx context.Context, owner, repo string) (string, defaultHead, error) {
 	mp := h.mirrorPath(owner, repo)
 	if _, err := os.Stat(filepath.Join(mp, "HEAD")); err == nil {
 		if err := h.writeFixedMirrorConfig(mp); err != nil {
-			return "", err
+			return "", defaultHead{}, err
 		}
-		if err := h.refreshDirFromUpstream(ctx, mp, owner, repo); err != nil {
-			return "", err
+		head, err := h.refreshDirFromUpstream(ctx, mp, owner, repo)
+		if err != nil {
+			return "", defaultHead{}, err
 		}
-		return mp, nil
+		return mp, head, nil
 	}
 
 	ownerDir := filepath.Dir(mp)
 	if err := os.MkdirAll(ownerDir, 0o700); err != nil {
-		return "", fmt.Errorf("create mirror owner dir: %w", err)
+		return "", defaultHead{}, fmt.Errorf("create mirror owner dir: %w", err)
 	}
 	tmpDir, err := os.MkdirTemp(ownerDir, ".init-*")
 	if err != nil {
-		return "", fmt.Errorf("create temp mirror dir: %w", err)
+		return "", defaultHead{}, fmt.Errorf("create temp mirror dir: %w", err)
 	}
 	cleanupTmp := true
 	defer func() {
@@ -158,27 +161,28 @@ func (h *Handler) ensureAndRefreshMirrorLocked(ctx context.Context, owner, repo 
 
 	initArgs := append(h.baseGitArgs(false), "init", "--bare", "--quiet", tmpDir)
 	if out, err := h.runGitCombined(ctx, initArgs, nil); err != nil {
-		return "", fmt.Errorf("git init bare mirror: %w (%s)", err, strings.TrimSpace(string(out)))
+		return "", defaultHead{}, fmt.Errorf("git init bare mirror: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 	if err := h.writeFixedMirrorConfig(tmpDir); err != nil {
-		return "", err
+		return "", defaultHead{}, err
 	}
-	if err := h.refreshDirFromUpstream(ctx, tmpDir, owner, repo); err != nil {
-		return "", err
+	head, err := h.refreshDirFromUpstream(ctx, tmpDir, owner, repo)
+	if err != nil {
+		return "", defaultHead{}, err
 	}
 	if err := os.Rename(tmpDir, mp); err != nil {
-		return "", fmt.Errorf("install bare mirror: %w", err)
+		return "", defaultHead{}, fmt.Errorf("install bare mirror: %w", err)
 	}
 	cleanupTmp = false
-	return mp, nil
+	return mp, head, nil
 }
 
-func (h *Handler) refreshDirFromUpstream(ctx context.Context, mirrorPath, owner, repo string) error {
+func (h *Handler) refreshDirFromUpstream(ctx context.Context, mirrorPath, owner, repo string) (defaultHead, error) {
 	upstreamURL := "git@upstream.invalid:" + owner + "/" + repo + ".git"
 	expectedCmd := "git-upload-pack '" + owner + "/" + repo + ".git'"
 
 	// 1. Discover upstream default branch symref (HEAD).
-	var defaultRef string
+	var head defaultHead
 	err := h.withUpstreamSSH(ctx, expectedCmd, func(sockPath, token string) error {
 		args := append(h.baseGitArgs(false), "ls-remote", "--symref", upstreamURL, "HEAD")
 		env := h.upstreamSSHEnv(sockPath, token)
@@ -186,11 +190,11 @@ func (h *Handler) refreshDirFromUpstream(ctx context.Context, mirrorPath, owner,
 		if err != nil {
 			return err
 		}
-		defaultRef = parseLSRemoteHeadSymref(out)
+		head = parseLSRemoteDefaultHead(out)
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("upstream ls-remote: %w", err)
+		return defaultHead{}, fmt.Errorf("upstream ls-remote: %w", err)
 	}
 
 	// 2. Fetch all branches and tags into the bare mirror.
@@ -209,34 +213,41 @@ func (h *Handler) refreshDirFromUpstream(ctx context.Context, mirrorPath, owner,
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("upstream fetch: %w", err)
+		return defaultHead{}, fmt.Errorf("upstream fetch: %w", err)
 	}
 
 	// 3. Point mirror HEAD at upstream's current default branch.
-	if defaultRef != "" && ValidHeadsRef(defaultRef) {
-		args := append(h.baseGitArgs(false), "-C", mirrorPath, "symbolic-ref", "HEAD", defaultRef)
+	if head.ref != "" && head.oid != "" {
+		// The separate fetch must agree with the advertised default tip.
+		args := append(h.baseGitArgs(false), "-C", mirrorPath, "rev-parse", "--verify", "--quiet", head.ref+"^{commit}")
+		out, err := h.runGitStdout(ctx, args, nil)
+		if err != nil || strings.TrimSpace(string(out)) != head.oid {
+			return defaultHead{}, nil
+		}
+		args = append(h.baseGitArgs(false), "-C", mirrorPath, "symbolic-ref", "HEAD", head.ref)
 		if out, err := h.runGitCombined(ctx, args, nil); err != nil {
-			return fmt.Errorf("update mirror HEAD: %w (%s)", err, strings.TrimSpace(string(out)))
+			return defaultHead{}, fmt.Errorf("update mirror HEAD: %w (%s)", err, strings.TrimSpace(string(out)))
 		}
 	}
 
-	return nil
+	return head, nil
 }
 
-func parseLSRemoteHeadSymref(out []byte) string {
+func parseLSRemoteDefaultHead(out []byte) defaultHead {
+	var head defaultHead
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		rest, ok := strings.CutPrefix(line, "ref: ")
-		if !ok {
+		value, target, ok := strings.Cut(sc.Text(), "\t")
+		if !ok || target != "HEAD" {
 			continue
 		}
-		ref, target, ok := strings.Cut(rest, "\t")
-		if ok && target == "HEAD" && ValidHeadsRef(ref) {
-			return ref
+		if ref, ok := strings.CutPrefix(value, "ref: "); ok && ValidHeadsRef(ref) {
+			head.ref = ref
+		} else if isHexOID(value) && !IsZeroOID(value) {
+			head.oid = value
 		}
 	}
-	return ""
+	return head
 }
 
 func (h *Handler) upstreamSSHEnv(sockPath, token string, extra ...string) []string {
@@ -277,6 +288,7 @@ func (h *Handler) runGitStdout(ctx context.Context, args []string, extraEnv []st
 func (h *Handler) validateAndPushUpstreamLocked(
 	ctx context.Context,
 	sessionID, owner, repo, mirrorPath string,
+	head defaultHead,
 	req hookRequest,
 ) (updates []RefUpdate, outcome string, reason string, resp hookResponse) {
 	repoSlug := owner + "/" + repo
@@ -319,29 +331,6 @@ func (h *Handler) validateAndPushUpstreamLocked(
 		quarantineEnv = append(quarantineEnv, "GIT_ALTERNATE_OBJECT_DIRECTORIES="+req.AlternateObjectDir)
 	}
 
-	// Resolve mirror's current default branch commit lazily if any new branch is created.
-	var (
-		defaultOID       string
-		defaultOIDLoaded bool
-	)
-	loadDefaultOID := func() (string, error) {
-		if defaultOIDLoaded {
-			return defaultOID, nil
-		}
-		args := append(h.baseGitArgs(false), "-C", mirrorPath, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
-		out, err := h.runGitStdout(ctx, args, nil)
-		if err != nil {
-			return "", errors.New("current default branch commit not found")
-		}
-		oid := strings.TrimSpace(string(out))
-		if !isHexOID(oid) {
-			return "", errors.New("invalid default branch commit")
-		}
-		defaultOID = oid
-		defaultOIDLoaded = true
-		return defaultOID, nil
-	}
-
 	for _, u := range updates {
 		// 1. Only refs/heads/agent/<session-id>/... allowed (no main, tags, notes, or other sessions).
 		if err := ValidateAgentBranchRef(sessionID, u.Ref); err != nil {
@@ -382,15 +371,14 @@ func (h *Handler) validateAndPushUpstreamLocked(
 				}
 			}
 
-			defOID, err := loadDefaultOID()
-			if err != nil {
+			if head.ref == "" || head.oid == "" {
 				return updates, "rejected", "missing_default_branch", hookResponse{
 					Allow:   false,
-					Message: "gateway: " + err.Error(),
+					Message: "gateway: upstream default branch could not be verified",
 				}
 			}
-			baseOID = defOID
-			ancArgs := append(h.baseGitArgs(false), "-C", mirrorPath, "merge-base", "--is-ancestor", defOID, u.NewOID)
+			baseOID = head.oid
+			ancArgs := append(h.baseGitArgs(false), "-C", mirrorPath, "merge-base", "--is-ancestor", head.oid, u.NewOID)
 			if _, err := h.runGitCombined(ctx, ancArgs, quarantineEnv); err != nil {
 				return updates, "rejected", "not_descendant_of_default", hookResponse{
 					Allow:   false,

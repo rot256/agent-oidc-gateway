@@ -458,7 +458,7 @@ func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, par
 	lock := h.repoLock(repoSlug)
 
 	lock.Lock()
-	mp, err := h.ensureAndRefreshMirrorLocked(ctx, parsed.Owner, parsed.Repo)
+	mp, _, err := h.ensureAndRefreshMirrorLocked(ctx, parsed.Owner, parsed.Repo)
 	lock.Unlock()
 	if err != nil {
 		h.log.Warn("git_op",
@@ -506,7 +506,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	lock := h.repoLock(repoSlug)
 
 	lock.Lock()
-	mp, err := h.ensureAndRefreshMirrorLocked(ctx, parsed.Owner, parsed.Repo)
+	mp, head, err := h.ensureAndRefreshMirrorLocked(ctx, parsed.Owner, parsed.Repo)
 	lock.Unlock()
 	if err != nil {
 		h.log.Warn("git_op",
@@ -538,7 +538,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		stateMu.Lock()
 		hookLocked = true
 		stateMu.Unlock()
-		updates, outcome, reason, resp := h.validateAndPushUpstreamLocked(hctx, req.SessionID, parsed.Owner, parsed.Repo, mp, hreq)
+		updates, outcome, reason, resp := h.validateAndPushUpstreamLocked(hctx, req.SessionID, parsed.Owner, parsed.Repo, mp, head, hreq)
 		stateMu.Lock()
 		hookCalled = true
 		hookUpdates = updates
