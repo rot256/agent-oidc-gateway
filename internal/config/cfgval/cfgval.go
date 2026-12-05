@@ -1,6 +1,7 @@
 // Package cfgval holds the YAML value types and field validators shared by
-// the core configuration and the backend configuration packages. It imports
-// no other gateway package.
+// the core configuration and the backend configuration packages, and
+// CredentialSummary, the status-page credential row type that config and the
+// backends' credential summaries return. It imports no other gateway package.
 package cfgval
 
 import (
@@ -17,6 +18,15 @@ import (
 
 	"go.yaml.in/yaml/v3"
 )
+
+// CredentialSummary describes a configured credential without exposing any secret value,
+// prefix, or hash, for display on the owner status page (§10b).
+type CredentialSummary struct {
+	Name        string
+	Type        string
+	LoadedAt    time.Time
+	Fingerprint string
+}
 
 // Duration is a time.Duration parsed from YAML strings like "12h" or "60m".
 type Duration time.Duration

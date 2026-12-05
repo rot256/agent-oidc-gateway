@@ -787,14 +787,8 @@ func validateHTTPSURL(field, raw string) error {
 	return nil
 }
 
-// CredentialSummary describes a configured credential without exposing any secret value,
-// prefix, or hash, for display on the owner status page (§10b).
-type CredentialSummary struct {
-	Name        string
-	Type        string
-	LoadedAt    time.Time
-	Fingerprint string
-}
+// CredentialSummary lives in cfgval so backend packages can return their own rows.
+type CredentialSummary = cfgval.CredentialSummary
 
 // SecretSummary describes a registered tokenized secret without its value (§10b).
 type SecretSummary struct {
