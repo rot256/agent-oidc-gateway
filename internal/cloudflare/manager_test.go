@@ -268,6 +268,7 @@ func TestRefusedScopes(t *testing.T) {
 	// IDs pass config validation; the API names reveal what they are.
 	cfg.Scopes["tokens"] = cloudflare.Scope{PermissionGroups: []string{acctTokensWriteID}}
 	cfg.Scopes["members"] = cloudflare.Scope{PermissionGroups: []string{acctSettingsWriteID}}
+	cfg.Scopes["scim"] = cloudflare.Scope{PermissionGroups: []string{scimProvisioningID}}
 	cfg.Scopes["user"] = cloudflare.Scope{PermissionGroups: []string{userDetailsReadID}}
 	cfg.Scopes["mixed"] = cloudflare.Scope{PermissionGroups: []string{dnsWriteID, workersID}}
 	var logBuf syncBuffer
@@ -279,8 +280,9 @@ func TestRefusedScopes(t *testing.T) {
 	ctx := context.Background()
 	for scope, want := range map[string]string{
 		"unknown": `unknown permission group "No Such Group"`,
-		"tokens":  `"Account API Tokens Write" manages API tokens or members`,
-		"members": `"Account Settings Write" manages API tokens or members`,
+		"tokens":  `"Account API Tokens Write" is forbidden`,
+		"members": `"Account Settings Write" is forbidden`,
+		"scim":    `"SCIM Provisioning" is forbidden`,
 		"user":    `applies to com.cloudflare.api.user`,
 		"mixed":   "mixes zone-level and account-level",
 	} {

@@ -304,8 +304,8 @@ cloudflare:
     - 2001:db8::/64
   # Named scopes agents request as cloudflare:<scope>; each maps to permission group IDs or names.
   scopes:
-    # A scope holds only zone-level or only account-level groups, and never groups that manage
-    # API tokens, memberships or account settings (see internal/cloudflare/README.md).
+    # A scope holds only zone-level or only account-level groups, and never groups for tokens,
+    # members, SCIM, roles, users, billing or account settings (see internal/cloudflare/README.md).
     dns-edit:
       # Zone-level groups, for zone targets ("DNS Write" by name; names are resolved once after unlock).
       permission_groups: ["DNS Write", "Zone Read"]

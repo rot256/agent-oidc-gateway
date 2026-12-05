@@ -44,30 +44,37 @@ var (
 	reHexID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 )
 
-// ForbiddenGroup reports whether a permission group name grants control over
-// API tokens or account membership. A scope holding one would let an agent
-// mint, read or roll tokens (whose values the gateway cannot scrub) or add
-// members, escaping the grant. The names come from Cloudflare's permission
-// reference and the permission-groups API, in both the "Edit" (dashboard) and
-// "Write" (API) spellings:
-//
-//   - anything naming API tokens: "API Tokens Read/Write" (user tokens),
-//     "Account API Tokens Read/Write" (account tokens), "API Token Provisioning";
-//   - anything naming memberships: "Memberships Read/Write";
-//   - "Account Settings Write"/"Account Settings Edit", which manages members
-//     and their roles.
-//
-// Groups that apply to neither zones nor the account (user-level groups) are
-// refused separately once their scopes are known.
+// Permission groups no scope may hold. A token with one could mint, roll or
+// read API tokens (whose values the gateway cannot scrub), add members or
+// change their roles, or administer users, billing or the organization:
+// authority that escapes the grant. An explicit list will always miss a
+// group (SCIM Provisioning was missed once), so a group is refused if its
+// name is on the list or matches the pattern. Sources: Cloudflare's API token
+// permissions reference, the account members API (which accepts SCIM
+// Provisioning), and the names returned by the permission-groups API, in both
+// the "Edit" (dashboard) and "Write" (API) spellings.
+var (
+	forbiddenGroupNames = map[string]bool{
+		"api tokens read": true, "api tokens write": true, "api tokens edit": true,
+		"account api tokens read": true, "account api tokens write": true, "account api tokens edit": true,
+		"api token provisioning": true,
+		"memberships read":       true, "memberships write": true, "memberships edit": true,
+		"account settings read": true, "account settings write": true, "account settings edit": true,
+		"scim provisioning": true,
+		"user details read": true, "user details write": true, "user details edit": true,
+		"billing read": true, "billing write": true, "billing edit": true,
+	}
+	// forbiddenGroupPattern matches whole words in the case-folded name:
+	// tokens, members and memberships, SCIM, roles, permissions, account
+	// settings, billing, users and user details, organizations, IAM and seats.
+	forbiddenGroupPattern = regexp.MustCompile(`\b(tokens?|members?|memberships?|scim|roles?|permissions?|account settings|billing|users?|organizations?|iam|seats?)\b`)
+)
+
+// ForbiddenGroup reports whether a permission group name is on the forbidden
+// list or matches the forbidden pattern.
 func ForbiddenGroup(name string) bool {
 	n := strings.Join(strings.Fields(strings.ToLower(name)), " ")
-	switch {
-	case strings.Contains(n, "api token"), strings.Contains(n, "membership"):
-		return true
-	case n == "account settings write", n == "account settings edit":
-		return true
-	}
-	return false
+	return forbiddenGroupNames[n] || forbiddenGroupPattern.MatchString(n)
 }
 
 // AnyAddress reports whether an egress prefix matches every address, which
@@ -112,7 +119,7 @@ func (c *Config) Validate() error {
 				return fmt.Errorf("cloudflare.scopes.%s.permission_groups has an empty entry", name)
 			}
 			if ForbiddenGroup(g) {
-				return fmt.Errorf("cloudflare.scopes.%s: permission group %q manages API tokens or members and is never allowed in a scope", name, g)
+				return fmt.Errorf("cloudflare.scopes.%s: permission group %q is forbidden in scopes (token, member, role, user, billing or account administration)", name, g)
 			}
 		}
 	}

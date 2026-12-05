@@ -895,7 +895,7 @@ func resolveScope(name string, s Scope, byID map[string]permissionGroup, byName 
 			}
 		}
 		if ForbiddenGroup(g.Name) {
-			info.err = scopeError("cloudflare scope %q is disabled: permission group %q manages API tokens or members", name, g.Name)
+			info.err = scopeError("cloudflare scope %q is disabled: permission group %q is forbidden (token, member, role, user, billing or account administration)", name, g.Name)
 			return info
 		}
 		var level string

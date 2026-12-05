@@ -104,20 +104,30 @@ access:
 - A scope holds only zone-level groups (DNS, Cache Purge, zone settings), for
   zone targets, or only account-level groups (Workers, Pages, KV, D1), for
   `account`.
-- **Never allowed in a scope:** groups that create, edit or read API tokens or
-  manage members and roles. The config is refused when a name matches, and a
-  scope is disabled when an ID resolves to one. The list, from Cloudflare's
-  permission reference and the permission-groups API names, in both the
-  "Edit" (dashboard) and "Write" (API) spellings:
-  - any group naming API tokens: `API Tokens Read/Write` (user tokens),
-    `Account API Tokens Read/Write` (account tokens), `API Token Provisioning`;
-  - any group naming memberships: `Memberships Read/Write`;
-  - `Account Settings Write` (`Account Settings Edit`), which manages members
-    and their roles.
+- **Never allowed in a scope:** groups that create, edit or read API tokens,
+  manage members and their roles, or administer users, billing, the
+  organization or account settings. A token holding one could mint, roll or
+  read tokens through `/fwd` (values the gateway cannot scrub, which outlive
+  the grant) or give someone lasting access to the account. An explicit list
+  always misses one (`SCIM Provisioning`, which Cloudflare's account members
+  API accepts for adding members with roles, was missed once), so a group is
+  refused if it is on the list **or** its case-folded name matches the pattern.
+  Names are refused when the config loads; groups given by ID are refused once
+  the permission-groups API names them, and their scope is disabled.
+  - List: `API Tokens Read/Write/Edit`, `Account API Tokens Read/Write/Edit`,
+    `API Token Provisioning`, `Memberships Read/Write/Edit`,
+    `Account Settings Read/Write/Edit`, `SCIM Provisioning`,
+    `User Details Read/Write/Edit`, `Billing Read/Write/Edit`.
+  - Pattern (whole words): `token(s)`, `member(s)`, `membership(s)`, `scim`,
+    `role(s)`, `permission(s)`, `account settings`, `billing`, `user(s)`,
+    `organization(s)`, `iam`, `seat(s)`. This also catches, for example,
+    `Access: Service Tokens Write`, `Access: Organizations Edit` and
+    `Zero Trust: Seats Write`.
 
-  A token holding one of these could mint, roll or read tokens through `/fwd`.
-  Their values are not known to the gateway, so it cannot scrub them, and they
-  would outlive the grant.
+  Sources: Cloudflare's API token permissions reference, the account members
+  API, and the names returned by the permission-groups API. If a new
+  administrative group appears whose name matches neither, it is not caught:
+  review scopes against the permission-groups list when adding them.
 - `egress_ips` must cover every address the gateway's outbound traffic to
   `api.cloudflare.com` can come from. These are ranges, not hosts: any other
   workload behind the same NAT or inside the same CIDR also satisfies the

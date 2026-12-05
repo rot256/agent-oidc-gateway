@@ -28,6 +28,7 @@ const (
 	acctTokensWriteID   = "5bc3f8b21c554832afc660159ab75fa4"
 	userTokensWriteID   = "686d18d5ac6c441c867cbf6771e58a0a"
 	acctSettingsWriteID = "1af1fa2adc104452b74a9a3364202f20"
+	scimProvisioningID  = "9f1d0c3b2a4e5f6a7b8c9d0e1f2a3b4c"
 	// A user-level group: refused because it is neither zone nor account level.
 	userDetailsReadID = "8acbe5bb0d54464ab867149d7f7cf8ac"
 )
@@ -102,7 +103,8 @@ var fakeGroups = []map[string]any{
 	{"id": acctTokensWriteID, "name": "Account API Tokens Write", "scopes": []string{"com.cloudflare.api.account"}},
 	{"id": userTokensWriteID, "name": "API Tokens Write", "scopes": []string{"com.cloudflare.api.user"}},
 	{"id": acctSettingsWriteID, "name": "Account Settings Write", "scopes": []string{"com.cloudflare.api.account"}},
-	{"id": userDetailsReadID, "name": "User Details Read", "scopes": []string{"com.cloudflare.api.user"}},
+	{"id": scimProvisioningID, "name": "SCIM Provisioning", "scopes": []string{"com.cloudflare.api.account"}},
+	{"id": userDetailsReadID, "name": "Notification Preferences Read", "scopes": []string{"com.cloudflare.api.user"}},
 }
 
 const accountResource = "com.cloudflare.api.account." + testAccountID

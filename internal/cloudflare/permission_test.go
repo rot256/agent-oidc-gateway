@@ -135,3 +135,32 @@ func TestCapabilityDocs(t *testing.T) {
 		t.Error("docs contain an unreplaced placeholder")
 	}
 }
+
+func TestForbiddenGroups(t *testing.T) {
+	forbidden := []string{
+		// The explicit list.
+		"API Tokens Read", "API Tokens Edit", "Account API Tokens Write", "API Token Provisioning",
+		"Memberships Write", "Account Settings Read", "Account Settings Edit", "SCIM Provisioning",
+		"User Details Write", "Billing Read",
+		// Names only the pattern catches.
+		"scim  provisioning write", "Account Members Write", "Roles Read", "Account Role Assignments Write",
+		"Permissions Write", "Organization Admin", "Access: Organizations Edit", "Access: Users Write",
+		"Access: Service Tokens Write", "IAM Read", "Zero Trust: Seats Write", "Billing Profiles Write",
+	}
+	for _, name := range forbidden {
+		if !cloudflare.ForbiddenGroup(name) {
+			t.Errorf("%q not refused", name)
+		}
+	}
+	allowed := []string{
+		"DNS Write", "Zone Read", "Zone Settings Write", "Cache Purge", "Page Rules Write",
+		"Workers Scripts Write", "Workers Routes Write", "Workers KV Storage Write", "Workers R2 Storage Write",
+		"D1 Write", "Pages Write", "Transform Rules Write", "Load Balancers Write", "SSL and Certificates Write",
+		"Account Analytics Read", "Firewall Services Write",
+	}
+	for _, name := range allowed {
+		if cloudflare.ForbiddenGroup(name) {
+			t.Errorf("%q refused", name)
+		}
+	}
+}
