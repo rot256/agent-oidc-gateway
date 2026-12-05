@@ -17,9 +17,11 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
@@ -1110,12 +1112,13 @@ func (h *Handler) handleUnlock(w http.ResponseWriter, r *http.Request, sess *uiS
 const approvalTargetError = "Unable to display every requested target"
 
 type approveRow struct {
-	Target    string
-	Private   bool
-	PermLabel string
-	Detail    string
-	Lifetime  string
-	Lack      bool
+	EscapedTarget string
+	Target        string
+	Private       bool
+	PermLabel     string
+	Detail        string
+	Lifetime      string
+	Lack          bool
 }
 
 type approveViewData struct {
@@ -1254,6 +1257,10 @@ func (h *Handler) renderApprove(w http.ResponseWriter, r *http.Request, sess *ui
 			targetsVisible = false
 			errMsg = approvalTargetError
 			row.Target = "Unavailable"
+		}
+		// Show code-point differences that can look identical in the browser.
+		if strings.ContainsFunc(row.Target, func(r rune) bool { return r >= utf8.RuneSelf }) {
+			row.EscapedTarget = strconv.QuoteToASCII(row.Target)
 		}
 		if !h.svc.CanApprovePair(sess.sub, groups, pair) {
 			row.Lack = true

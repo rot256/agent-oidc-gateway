@@ -137,7 +137,7 @@ const approvePageHTML = `<!DOCTYPE html>
     <div class="card">
       {{- range .Rows}}
       <div class="ar{{if .Lack}} lack{{end}}">
-        <span class="ar-t"><span class="ar-n">{{.Target}}</span>{{- if .Private}} <span class="pill priv">private</span>{{- end}}</span>
+        <span class="ar-t"><span class="ar-n">{{.Target}}{{if .EscapedTarget}}<code class="ar-escaped">{{.EscapedTarget}}</code>{{end}}</span>{{- if .Private}} <span class="pill priv">private</span>{{- end}}</span>
         <span class="ar-p">{{.PermLabel}}{{- if .Detail}} <span class="ar-b">{{.Detail}}</span>{{- end}}</span>
         <span class="ar-l">{{.Lifetime}}</span>
       </div>
