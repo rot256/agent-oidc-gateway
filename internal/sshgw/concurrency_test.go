@@ -19,6 +19,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
@@ -400,6 +401,9 @@ func concConfig(hostKeyPEM, caKeyPEM, signKeyPEM, boxAddr, boxHostKey, boxAcctKe
 			SessionIdle:   config.Duration(time.Hour),
 		},
 		Signing: sshpolicy.SigningConfig{Key: signKeyPEM},
+		GitHub: githubpolicy.GitHubConfig{
+			Identity: githubpolicy.GitIdentity{Name: "Example Owner", Email: "owner@example.com"},
+		},
 		Boxes: map[string]sshpolicy.BoxConfig{
 			concBox: {
 				Host:    boxAddr,

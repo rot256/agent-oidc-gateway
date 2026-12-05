@@ -20,12 +20,6 @@ var (
 	ErrCommitIdentityMismatch = errors.New("commit identity does not match configured identity")
 )
 
-// SignCommitResult is an armored SSHSIG and its authorizing grant.
-type SignCommitResult struct {
-	Signature string
-	GrantID   string
-}
-
 // SignedCommit holds an armored SSHSIG signature and bounded audit metadata (§7).
 type SignedCommit struct {
 	Signature     string

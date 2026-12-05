@@ -145,6 +145,13 @@ func (bc *bastionConn) executeSign(ch ssh.Channel) {
 	defer cancel()
 
 	res, err := bc.srv.svc.SignCommit(signCtx, bc.sessionID, data)
+	if err == nil {
+		var unguard func()
+		unguard, err = res.GuardDelivery(signCtx, bc.sconn)
+		if err == nil {
+			defer unguard()
+		}
+	}
 	if err != nil {
 		bc.srv.log.Warn("ssh_sign_failed",
 			"session", bc.sessionID,
@@ -159,6 +166,10 @@ func (bc *bastionConn) executeSign(ch ssh.Channel) {
 		return
 	}
 
+	// An unresponsive peer can stall even a small write by draining its SSH
+	// window. Close the transport on timeout to bound the guarded delivery.
+	stopWriteTimeout := context.AfterFunc(signCtx, func() { _ = bc.sconn.Close() })
+	defer stopWriteTimeout()
 	if _, err := io.WriteString(ch, res.Signature); err != nil {
 		return
 	}
