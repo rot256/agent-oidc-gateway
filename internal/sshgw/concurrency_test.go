@@ -1063,6 +1063,10 @@ func sshPairForTest() grants.Pair {
 
 const sshSigPrefix = "-----BEGIN SSH SIGNATURE-----"
 
+const concSignCommit = "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n" +
+	"author Example Owner <owner@example.com> 1700000000 +0000\n" +
+	"committer Example Owner <owner@example.com> 1700000000 +0000\n\nmessage\n"
+
 // runSign has the gateway sign payload over a sign@ connection.
 func runSign(c *ssh.Client, payload []byte) (string, error) {
 	sess, err := c.NewSession()
@@ -1097,7 +1101,7 @@ func startPendingSign(t *testing.T, c *ssh.Client) pendingSign {
 	if err := sess.Start("sign"); err != nil {
 		t.Fatalf("start sign: %v", err)
 	}
-	if _, err := io.WriteString(p.stdin, "tree 0000000000000000000000000000000000000000\n"); err != nil {
+	if _, err := io.WriteString(p.stdin, concSignCommit); err != nil {
 		t.Fatalf("write sign payload: %v", err)
 	}
 	done := make(chan error, 1)
@@ -1158,7 +1162,7 @@ func TestConcurrencySignTeardown(t *testing.T) {
 				signs.Add(1)
 				go func() {
 					defer signs.Done()
-					sig, err := runSign(c, fmt.Appendf(nil, "tree %040d\n", i))
+					sig, err := runSign(c, fmt.Appendf([]byte(concSignCommit), "sign request %d\n", i))
 					if err != nil || !strings.HasPrefix(sig, sshSigPrefix) {
 						t.Errorf("sign %d before %s: sig=%q err=%v", i, tc.end, sig, err)
 					}

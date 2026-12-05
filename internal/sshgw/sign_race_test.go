@@ -51,9 +51,7 @@ func TestConcurrencyRevokeBeforeSignDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sess.Close()
-	sess.Stdin = strings.NewReader("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n" +
-		"author Example Owner <owner@example.com> 1700000000 +0000\n" +
-		"committer Example Owner <owner@example.com> 1700000000 +0000\n\nmessage\n")
+	sess.Stdin = strings.NewReader(concSignCommit)
 	var stdout bytes.Buffer
 	sess.Stdout = &stdout
 	done := make(chan error, 1)
