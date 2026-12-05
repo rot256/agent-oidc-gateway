@@ -1020,3 +1020,368 @@ func TestTimingWatchGrantStopIsSilent(t *testing.T) {
 		})
 	}
 }
+
+// TestConcurrencyRevokeClosesInFlightStreams opens many concurrent streaming
+// responses (chunked, SSE, and a slow fixed-length body) on one grant while
+// upstream keeps emitting events, revokes the grant, and checks that every
+// stream ends promptly; that no event produced after Revoke returned (events
+// are tagged as they are produced) and no other stream's event reaches a
+// client; that the truncation is surfaced to the client as an error rather
+// than a clean end of body; and that every upstream request is cancelled.
+func TestConcurrencyRevokeClosesInFlightStreams(t *testing.T) {
+	for _, h2Front := range []bool{false, true} {
+		for _, h2 := range []bool{false, true} {
+			t.Run(fmt.Sprintf("h2front=%v/h2=%v", h2Front, h2), func(t *testing.T) {
+				testRevokeClosesInFlightStreams(t, h2, h2Front)
+			})
+		}
+	}
+}
+
+func testRevokeClosesInFlightStreams(t *testing.T, h2, h2Front bool) {
+	const secret = "alice-stream-secret"
+	tok := concToken(1)
+	n := concSize(16, 3)
+	stop := make(chan struct{})
+	defer close(stop)
+	var (
+		revoked           atomic.Bool // set once Revoke has returned
+		upstreamHits      atomic.Int32
+		upstreamCancelled = make(chan string, 2*n)
+	)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/stream/{kind}", func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		nonce := r.URL.Query().Get("n")
+		switch r.PathValue("kind") {
+		case "sse":
+			w.Header().Set("Content-Type", "text/event-stream")
+		case "slow":
+			w.Header().Set("Content-Length", "1073741824")
+		}
+		w.WriteHeader(http.StatusOK)
+		rc := http.NewResponseController(w)
+		_, _ = io.WriteString(w, "first:"+nonce+"\n")
+		_ = rc.Flush()
+		// Keep producing events, each tagged with whether it was produced
+		// after Revoke returned. Pacing only bounds CPU; nothing waits on it.
+		tick := time.NewTicker(2 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-r.Context().Done():
+				upstreamCancelled <- nonce
+				return
+			case <-stop:
+				return
+			case <-tick.C:
+			}
+			tag := "pre"
+			if revoked.Load() {
+				tag = "POST-REVOKE"
+			}
+			_, _ = io.WriteString(w, "event:"+tag+":"+nonce+"\n")
+			_ = rc.Flush()
+		}
+	})
+	f := newConcFixtureFront(t, h2, h2Front, mux)
+	f.grant(tok, secret)
+
+	type result struct {
+		nonce    string
+		setupErr error
+		rest     string
+		err      error
+		elapsed  time.Duration
+	}
+	var (
+		established sync.WaitGroup
+		revokeStart time.Time
+		revoking    = make(chan struct{})
+		results     = make(chan result, n)
+	)
+	kinds := []string{"chunked", "sse", "slow"}
+	for i := range n {
+		established.Add(1)
+		go func() {
+			nonce := fmt.Sprintf("s%d.", i)
+			res := result{nonce: nonce}
+			defer func() { results <- res }()
+			var once sync.Once
+			ready := func() { once.Do(established.Done) }
+			defer ready()
+
+			resp, err := f.front.Client().Do(f.newRequest(context.Background(), tok, "/stream/"+kinds[i%len(kinds)]+"?n="+nonce))
+			if err != nil {
+				res.setupErr = err
+				return
+			}
+			defer resp.Body.Close()
+			br := bufio.NewReader(resp.Body)
+			line, err := br.ReadString('\n')
+			if resp.StatusCode != http.StatusOK || err != nil || line != "first:"+nonce+"\n" || (resp.ProtoMajor == 2) != h2Front {
+				res.setupErr = fmt.Errorf("proto=%s status=%d line=%q err=%v", resp.Proto, resp.StatusCode, line, err)
+				return
+			}
+			ready()
+			<-revoking
+			rest, err := io.ReadAll(br)
+			res.rest, res.err, res.elapsed = string(rest), err, time.Since(revokeStart)
+		}()
+	}
+	established.Wait()
+	revokeStart = time.Now()
+	close(revoking)
+	f.auth.Revoke(tok)
+	revoked.Store(true)
+
+	// A request issued after Revoke returned never reaches upstream.
+	hitsBefore := upstreamHits.Load()
+	resp, err := f.front.Client().Do(f.newRequest(context.Background(), tok, "/stream/chunked?n=after"))
+	if err != nil {
+		t.Fatalf("post-revoke request: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("post-revoke request status = %d, want 401", resp.StatusCode)
+	}
+
+	timer := time.NewTimer(promptBound + time.Second)
+	defer timer.Stop()
+	for range n {
+		select {
+		case res := <-results:
+			if res.setupErr != nil {
+				t.Errorf("stream %s setup: %v", res.nonce, res.setupErr)
+				continue
+			}
+			if res.err == nil {
+				t.Errorf("stream %s: revoked stream ended with a clean EOF; truncation must be visible to the client", res.nonce)
+			}
+			// Every event belongs to this stream; the last one may be cut.
+			lines := strings.Split(res.rest, "\n")
+			for j, line := range lines {
+				want := "event:pre:" + res.nonce
+				if line != want && (j != len(lines)-1 || !strings.HasPrefix(want, line)) {
+					t.Errorf("stream %s: unexpected event %q", res.nonce, line)
+					break
+				}
+			}
+			if res.elapsed > promptBound {
+				t.Errorf("stream %s: took %v to close after revoke", res.nonce, res.elapsed)
+			}
+		case <-timer.C:
+			t.Fatalf("revoked streams did not all close within %v", promptBound)
+		}
+	}
+	if got := waitN(upstreamCancelled, n, promptBound); got != n {
+		t.Errorf("upstream saw %d/%d cancelled requests after revoke", got, n)
+	}
+	if got := upstreamHits.Load(); got != hitsBefore {
+		t.Errorf("upstream received %d requests after revoke", got-hitsBefore)
+	}
+}
+
+// TestConcurrencySameTokenNoCrossTalk sends many concurrent requests on one
+// token, interleaved with requests on a token revoked up front and on a
+// token revoked mid-run. Every response on the live token must carry
+// exactly its own per-request nonce; the revoked-up-front token must never
+// reach upstream; and no request issued after the mid-run Revoke returned
+// may succeed or reach upstream.
+func TestConcurrencySameTokenNoCrossTalk(t *testing.T) {
+	const (
+		secretLive    = "alice-live-secret"
+		secretRevoked = "alice-revoked-secret"
+		secretMidRun  = "alice-midrun-secret"
+	)
+	tokLive, tokRevoked, tokMidRun := concToken(1), concToken(2), concToken(3)
+	workers := concSize(16, 4)
+	perWorker := concSize(64, 12)
+
+	var (
+		revokedHits atomic.Int32
+		midRunSeen  sync.Map // nonce -> struct{}
+	)
+	expectedBody := func(grant, nonce string) string {
+		return strings.Repeat(grant+":"+nonce+";", 40)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/echo", func(w http.ResponseWriter, r *http.Request) {
+		nonce := r.URL.Query().Get("n")
+		var grant string
+		switch r.Header.Get("Authorization") {
+		case "Bearer " + secretLive:
+			grant = "live"
+		case "Bearer " + secretRevoked:
+			revokedHits.Add(1)
+			grant = "revoked"
+		case "Bearer " + secretMidRun:
+			midRunSeen.Store(nonce, struct{}{})
+			grant = "midrun"
+		default:
+			http.Error(w, "bad credential", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("X-Nonce", nonce)
+		w.WriteHeader(http.StatusOK)
+		// Emit the body in uneven flushed pieces so responses interleave on
+		// the wire with other in-flight requests.
+		body := expectedBody(grant, nonce)
+		rc := http.NewResponseController(w)
+		for len(body) > 0 {
+			k := min(len(body), 13+len(nonce)*7)
+			_, _ = io.WriteString(w, body[:k])
+			_ = rc.Flush()
+			body = body[k:]
+		}
+	})
+	f := newConcFixture(t, true, mux)
+	f.grant(tokLive, secretLive)
+	f.grant(tokRevoked, secretRevoked)
+	f.grant(tokMidRun, secretMidRun)
+	f.auth.Revoke(tokRevoked)
+
+	var (
+		completed      atomic.Int32
+		revokeTrigger  = make(chan struct{})
+		triggerOnce    sync.Once
+		midRunRevoked  = make(chan struct{})
+		midRunRevokedB atomic.Bool
+		postRevoke     sync.Map // nonce -> struct{}, mid-run requests issued after Revoke returned
+		liveOK         atomic.Int32
+		wg             sync.WaitGroup
+	)
+	total := workers * perWorker
+	for w := range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range perWorker {
+				// The last third of each worker's requests waits for the
+				// mid-run revocation, so post-revoke requests always exist.
+				if i == 2*perWorker/3 {
+					<-midRunRevoked
+				}
+				nonce := fmt.Sprintf("w%d-r%d", w, i)
+				var tok string
+				switch i % 4 {
+				case 0, 1:
+					tok = tokLive
+				case 2:
+					tok = tokRevoked
+				case 3:
+					tok = tokMidRun
+				}
+				after := midRunRevokedB.Load()
+				if tok == tokMidRun && after {
+					postRevoke.Store(nonce, struct{}{})
+				}
+				resp, err := f.front.Client().Do(f.newRequest(context.Background(), tok, "/echo?n="+nonce))
+				if err != nil {
+					t.Errorf("%s: %v", nonce, err)
+					continue
+				}
+				body, readErr := io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
+
+				switch {
+				case tok == tokLive:
+					if resp.StatusCode != http.StatusOK || readErr != nil ||
+						resp.Header.Get("X-Nonce") != nonce || string(body) != expectedBody("live", nonce) {
+						t.Errorf("%s: live token got status=%d nonce=%q err=%v body=%.60q",
+							nonce, resp.StatusCode, resp.Header.Get("X-Nonce"), readErr, body)
+					} else {
+						liveOK.Add(1)
+					}
+				case tok == tokRevoked || after:
+					if resp.StatusCode != http.StatusUnauthorized {
+						t.Errorf("%s: revoked token got status=%d", nonce, resp.StatusCode)
+					}
+				default:
+					// Mid-run token racing the revocation: either it fully
+					// succeeds with its own body, or it is refused, or the
+					// body is cut short with an error and is a prefix of its
+					// own body. A clean 200 with a wrong or short body, or
+					// any other stream's bytes, is never acceptable.
+					switch resp.StatusCode {
+					case http.StatusOK:
+						want := expectedBody("midrun", nonce)
+						if readErr == nil && (resp.Header.Get("X-Nonce") != nonce || string(body) != want) {
+							t.Errorf("%s: racing request got clean 200 with wrong body nonce=%q body=%.60q",
+								nonce, resp.Header.Get("X-Nonce"), body)
+						}
+						if readErr != nil && (resp.Header.Get("X-Nonce") != nonce || !strings.HasPrefix(want, string(body))) {
+							t.Errorf("%s: racing request got cut-short 200 with foreign content nonce=%q body=%.60q",
+								nonce, resp.Header.Get("X-Nonce"), body)
+						}
+					case http.StatusUnauthorized, http.StatusForbidden:
+					default:
+						t.Errorf("%s: racing request got status=%d", nonce, resp.StatusCode)
+					}
+				}
+				if int(completed.Add(1)) >= total/3 {
+					triggerOnce.Do(func() { close(revokeTrigger) })
+				}
+			}
+		}()
+	}
+	<-revokeTrigger
+	f.auth.Revoke(tokMidRun)
+	midRunRevokedB.Store(true)
+	close(midRunRevoked)
+	wg.Wait()
+
+	if got, want := int(liveOK.Load()), workers*((perWorker+3)/4+(perWorker+2)/4); got != want {
+		t.Errorf("live token: %d/%d requests succeeded", got, want)
+	}
+	if n := revokedHits.Load(); n != 0 {
+		t.Errorf("revoked token reached upstream %d times", n)
+	}
+	var postCount int
+	postRevoke.Range(func(k, _ any) bool {
+		postCount++
+		if _, hit := midRunSeen.Load(k); hit {
+			t.Errorf("%s: request issued after Revoke returned reached upstream", k)
+		}
+		return true
+	})
+	if postCount == 0 {
+		t.Errorf("no mid-run request was issued after revocation; test did not exercise the invariant")
+	}
+}
+
+// TestStreamAbortsOnUpstreamTruncation checks that an upstream body cut
+// short mid-stream is surfaced to the client as an error. The proxy
+// re-frames bodies with chunked encoding, so ending the handler normally
+// would hand the client a clean, complete-looking response.
+func TestStreamAbortsOnUpstreamTruncation(t *testing.T) {
+	for _, h2Front := range []bool{false, true} {
+		for _, h2 := range []bool{false, true} {
+			t.Run(fmt.Sprintf("h2front=%v/h2=%v", h2Front, h2), func(t *testing.T) {
+				tok := concToken(1)
+				f := newConcFixtureFront(t, h2, h2Front, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Length", "1000")
+					w.WriteHeader(http.StatusOK)
+					_, _ = io.WriteString(w, "partial")
+				}))
+				f.grant(tok, "alice-truncation-secret")
+				resp, err := f.front.Client().Do(f.newRequest(context.Background(), tok, "/short"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				body, err := io.ReadAll(resp.Body)
+				if resp.StatusCode != http.StatusOK || (resp.ProtoMajor == 2) != h2Front {
+					t.Fatalf("got %s %d, want 200", resp.Proto, resp.StatusCode)
+				}
+				if err == nil {
+					t.Fatalf("truncated upstream body %q ended cleanly at the client", body)
+				}
+				if !strings.HasPrefix("partial", string(body)) {
+					t.Fatalf("truncated body %q is not a prefix of what upstream sent", body)
+				}
+			})
+		}
+	}
+}

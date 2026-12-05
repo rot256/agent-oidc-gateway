@@ -114,6 +114,9 @@ func (h *Handler) CloseIdleConnections() {
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		if rec := recover(); rec != nil {
+			if rec == http.ErrAbortHandler {
+				panic(rec)
+			}
 			h.logWarn("token_proxy_panic", "method", r.Method)
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 		}
@@ -768,7 +771,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"method", r.Method,
 				"path", upstreamPath,
 			)
-			return
+			abortResponse()
 		}
 		n, readErr := body.Read(buf)
 		if n > 0 {
@@ -782,7 +785,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					"method", r.Method,
 					"path", upstreamPath,
 				)
-				return
+				abortResponse()
 			}
 			out, hit := stream.Process(buf[:n])
 			if hit && !bodyAlerted {
@@ -821,13 +824,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					"path", upstreamPath,
 				)
 			}
-			return
+			abortResponse()
 		}
 	}
 
 	if cleanEOF {
 		if grantRevoked.Load() || isGrantEnded(authRes) {
-			return
+			abortResponse()
 		}
 		if tail := stream.Flush(); len(tail) > 0 {
 			if _, writeErr := w.Write(tail); writeErr != nil {
@@ -839,6 +842,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Upstream trailers are never forwarded: nothing may declare metadata,
 	// such as a content coding, after the body has been sent.
+}
+
+// abortResponse aborts a response whose headers have already been sent.
+// The body is re-framed with chunked encoding, so simply returning would
+// end it with a clean terminating chunk and make a truncated stream look
+// complete; aborting makes net/http reset the stream or close the
+// connection instead, so the client sees an error.
+func abortResponse() {
+	panic(http.ErrAbortHandler)
 }
 
 func parseForwardPath(u *url.URL) (destOrigin, destHost, upstreamPath, rawUpstreamPath string, err error) {
