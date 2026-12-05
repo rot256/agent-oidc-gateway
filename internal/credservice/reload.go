@@ -148,9 +148,9 @@ func checkRestartFields(old, next *config.Config) error {
 	case old.AgeIdentity != next.AgeIdentity:
 		return errors.New("age_identity change requires restart")
 	case old.GitHub.EffectiveAPIBaseURL() != next.GitHub.EffectiveAPIBaseURL():
-		return errors.New("GitHub API origin change requires restart")
+		return errors.New("github.api_base_url change requires restart")
 	case old.SSH.Addr != "" && old.GitHub.SSHUpstreamAddr != next.GitHub.SSHUpstreamAddr:
-		return errors.New("Git SSH upstream address change requires restart")
+		return errors.New("github.ssh_upstream_addr change requires restart")
 	case !slices.Equal(old.Unlock, next.Unlock):
 		return errors.New("unlock principals change requires restart")
 	}
