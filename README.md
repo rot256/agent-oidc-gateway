@@ -1,6 +1,6 @@
 # agent-oidc-gateway
 
-A credential gateway for autonomous agents. It holds credentials on a host separate from the agents, requires human OIDC/passkey approval per request, enforces scoped time-limited grants, and logs all activity.
+A credential gateway for autonomous agents. It holds credentials on a host separate from the agents, enforces scoped, time-limited grants, and records audit events. Requests require human approval through the OIDC UI unless the operator configures an approval-free rule.
 
 ## Status
 
@@ -24,9 +24,9 @@ go build ./...
 go test -race ./...
 ```
 
-The agent-facing listener requires an ECDSA certificate and key file (from Tailscale, ACME, or a private CA); see the **TLS certificates** section of [docs/design.md](docs/design.md#tls-certificates) for `openssl` examples and client trust setup.
+Configure an ECDSA certificate and key file for the agent-facing listener (from Tailscale, ACME, or a private CA). The [TLS certificate instructions](docs/design.md#tls-certificates) include OpenSSL examples and client trust setup.
 
-Run the gateway against a SOPS-encrypted config file. For the example 2-of-2 policy, supply both recipients and require two key groups with a threshold of two. Keep the `# gateway-bootstrap` comments above the five bootstrap sections in the example config so SOPS can leave them readable during locked startup.
+Run the gateway against a SOPS-encrypted config file. For the example 2-of-2 policy, supply both recipients and require two key groups with a threshold of two. Keep the `# gateway-bootstrap` comments above the five bootstrap sections. The example SOPS rule uses `unencrypted_comment_regex` to leave those sections readable during locked startup.
 
 ```sh
 gateway \
@@ -37,4 +37,10 @@ gateway \
   -age-key-file /run/credentials/gateway/instance.age
 ```
 
+Run `gateway -version` to print the build version without a config. The gateway runs credential handling and its listeners in one process.
+
 See [docs/deploy.md](docs/deploy.md) and [examples/gateway.yaml](examples/gateway.yaml) for deployment instructions and a full example configuration, [docs/design.md](docs/design.md) for the full architecture, threat model, protocol flows, and configuration reference, and [docs/identity-providers.md](docs/identity-providers.md) for OIDC provider requirements.
+
+## Contributing
+
+Run the relevant checks locally before opening a PR. CI runs automatically on pushes to `land/**` merge-candidate branches and can also be dispatched manually.

@@ -26,6 +26,8 @@ gh release download "$TAG" \
 install -m 0755 "agent-oidc-gateway_${TAG}_linux_${ARCH}" /usr/local/bin/gateway
 ```
 
+Check the installed build with `gateway -version`. It prints the version without reading configuration. Install a Git executable on the gateway host if you enable Git-over-SSH.
+
 ## 2. Generate keys and client tokens
 
 Install OpenSSL, OpenSSH client tools, [age](https://github.com/FiloSottile/age) (for `age-keygen`), and [SOPS](https://github.com/getsops/sops/releases) (tested with 3.13.3). Install the passphrase plugin and add its binary directory to `PATH` so SOPS can find it.
@@ -44,7 +46,7 @@ cp examples/gateway.yaml gateway.sops.yaml
 cp examples/.sops.yaml .sops.yaml
 ```
 
-**TLS certificates.** Both `listen` and `status_page` require ECDSA certificates (`prime256v1` or `secp384r1`) served over TLS 1.3 (`X25519MLKEM768`). The [TLS certificate instructions](design.md#tls-certificates) include Bash commands to issue both certificates with a private CA. Install that CA in the approvers' browser trust stores and the agents' TLS trust stores. Sending `SIGHUP` reloads the certificate files from disk.
+**TLS certificates.** Use ECDSA certificates for both `listen` and `status_page` (for example `prime256v1` or `secp384r1`). Both listeners serve TLS 1.3 with `X25519MLKEM768`. The [TLS certificate instructions](design.md#tls-certificates) include Bash commands to issue both certificates with a private CA. Install that CA in the approvers' browser trust stores and the agents' TLS trust stores. Sending `SIGHUP` reloads the certificate files from disk.
 
 **Instance age key and unlock passphrase recipient.** Generate both recipients and record them in the two key groups in `.sops.yaml` and in `-allowed-recipients`.
 
@@ -97,9 +99,9 @@ Put the `sha256:...` digest in `clients.<name>.token_hash` and make the `gwc_...
 
 ## 3. Encrypt the config with SOPS
 
-Fill in the copied examples with your deployment settings. Remove integrations you do not use and their corresponding `credential_groups` rules and `access` entries. Remove any unused example client entries.
+Fill in the copied examples with your deployment settings. Remove integrations you do not use and their corresponding `credential_groups` rules and `access` entries. Remove any unused example client entries. For Git-over-SSH pushes, authorize repo-wide `github:write` requests for the intended repositories. See the comment above `github-agent` in the example.
 
-Keep the standalone `# gateway-bootstrap` comment immediately above each of the five top-level bootstrap sections (`instance`, `listen`, `status_page`, `idp`, and `unlock`). The example SOPS rule leaves the section following each marker in plaintext and encrypts all other settings. Use the marker only above those five sections.
+Keep the standalone `# gateway-bootstrap` comment immediately above each of the five top-level bootstrap sections (`instance`, `listen`, `status_page`, `idp`, and `unlock`). The example SOPS rule uses `unencrypted_comment_regex`. It leaves the section following each marker in plaintext and encrypts all other settings. Use the marker only above those five sections.
 
 ```sh
 export AGE_PLUGIN_SYM_PASSPHRASE_FILE="$PWD/operator.pass"
@@ -145,20 +147,23 @@ If the instance identity is stored as a systemd-encrypted credential, decrypt it
 
 | Flag | Default | Description |
 |---|---|---|
+| `-version` | `false` | Print the build version and exit without reading configuration |
 | `-config` | *(required)* | Path to the SOPS-encrypted YAML config file |
 | `-allowed-recipients` | *(required)* | Comma-separated SOPS recipients allowed in the file (`age1...`, `age1sym1...`) |
 | `-allowed-key-types` | `age` | Comma-separated SOPS key backend types allowed in the file |
 | `-age-key-file` | | Path to a plain age identity file (repeatable or comma-separated) |
 | `-ui-age-recipients` | | Comma-separated `age1...` recipients accepted as a pasted secret key on `/unlock` |
 | `-min-key-groups` | `0` | Minimum required SOPS key groups (`0` = no extra minimum) |
-| `-min-shamir-threshold` | `0` | Minimum required SOPS `shamir_threshold` (`0` = no extra minimum) |
-| `-status-addr` | | Override `status_page.addr` while locked |
-| `-status-cert` | | Override `status_page.cert` while locked |
-| `-status-key` | | Override `status_page.key` while locked |
-| `-ui-client-id` | | Override `status_page.ui_client_id` / `idp.client_id` while locked |
-| `-idp-issuer` | | Override `idp.issuer` while locked |
+| `-min-shamir-threshold` | `0` | Minimum effective SOPS Shamir threshold (`0` = no extra minimum) |
+| `-status-addr` | | Override `status_page.addr` at startup |
+| `-status-cert` | | Override `status_page.cert` at startup |
+| `-status-key` | | Override `status_page.key` at startup |
+| `-ui-client-id` | | Override `status_page.ui_client_id` / `idp.client_id` at startup |
+| `-idp-issuer` | | Override `idp.issuer` at startup |
 | `-unlock` | | Comma-separated principals (`user:<name>,idp:<group>`) allowed to unlock while locked |
-| `-data-dir` | *(temp dir)* | Data directory for persistent gateway state such as git repository mirrors |
+| `-data-dir` | *(temporary directory when Git is enabled)* | Directory for Git mirrors and hooks. The gateway removes its temporary directory on normal shutdown |
+
+The gateway has no mirror disk limit. Remove `limits.mirror_disk` and the obsolete top-level `limits` mapping from older configs. Put the `-data-dir` directory on a quota-enforced volume to bound disk use. The example unit uses `/var/lib/gateway`.
 
 ## 5. Run under systemd
 
@@ -167,10 +172,10 @@ Create a dedicated system user (`useradd --system --no-create-home --shell /usr/
 Install [examples/systemd/gateway.service](../examples/systemd/gateway.service) as `/etc/systemd/system/gateway.service` and replace the `REPLACE_ME_*` recipients in `ExecStart=`. The unit:
 
 - runs as `gateway` with no capabilities, keeps mirrors in `/var/lib/gateway` (`StateDirectory=`), and loads the instance age key with `LoadCredentialEncrypted=`;
-- makes the rest of the file system read-only and gives the gateway a private `/tmp` and `/dev`;
-- limits sockets to TCP and Unix, filters system calls to `@system-service` without `@privileged` and `@resources`, and denies writable executable memory. These limits also apply to the `git` processes the gateway runs.
+- makes system paths read-only, hides home directories, gives the gateway a private `/tmp` and minimal `/dev`, and sets `MemorySwapMax=0` and `LimitCORE=0`;
+- limits socket address families to Unix, IPv4, and IPv6, filters system calls to `@system-service` without `@privileged` and `@resources`, and denies writable executable memory. These limits also apply to the `git` processes the gateway runs.
 
-If you do not use TPM-sealed credentials, replace `LoadCredentialEncrypted=` with `LoadCredential=instance.age:/etc/gateway/instance.age` (mode `0400`, root-owned). To bind a port below 1024, set `CapabilityBoundingSet=` and `AmbientCapabilities=` to `CAP_NET_BIND_SERVICE`. Check the installed unit and start it:
+The credential file is loaded into the gateway process, which also runs the listeners. If you use the plain-file identity, replace `LoadCredentialEncrypted=` with `LoadCredential=instance.age:/etc/gateway/instance.age` (mode `0400`, root-owned). To bind a port below 1024, set `CapabilityBoundingSet=` and `AmbientCapabilities=` to `CAP_NET_BIND_SERVICE`. Check the installed unit and start it:
 
 ```sh
 systemctl daemon-reload
@@ -192,13 +197,14 @@ journalctl -u gateway.service -f
 | Gateway | GitHub | TCP `443` (HTTPS), TCP `22` (SSH) | Typed GitHub REST tools and git transport |
 | Gateway | Target boxes | `boxes.<name>.host:port` (SSH) | Bastion upstream connections |
 | Gateway | Hetzner APIs | TCP `443` (HTTPS) | Policy-enforced Cloud and Storage Box API access |
+| Gateway | AWS STS and Cloudflare API | TCP `443` (HTTPS) | Temporary AWS credentials and Cloudflare token minting, if enabled |
 | Gateway | Secret destinations | `secrets.<name>.destinations` (HTTPS) | Tokenized API forwarding |
 
 Block agents from reaching `status_page.addr` and the IdP directly.
 
 ## 7. Unlock
 
-When the SOPS file contains an `age1sym1...` recipient (or `-ui-age-recipients` is set) and the `-age-key-file` identities alone do not meet `shamir_threshold`, the gateway starts locked:
+When the SOPS file contains an `age1sym1...` recipient (or `-ui-age-recipients` is set) and the supplied file identities cannot decrypt the config, the gateway starts locked:
 
 - `/mcp` returns HTTP `401` without a `gwc_` bearer and HTTP `503` (`locked`) with one. The client token hashes are available after decryption.
 - `ssh.addr` does not bind until unlock succeeds.
@@ -210,7 +216,7 @@ To unlock:
 2. Sign in through your OIDC provider as a principal listed under `unlock:`.
 3. Submit the unlock passphrase (and/or pasted age secret key if `-ui-age-recipients` is configured).
 
-Once decrypted, credentials load into memory, the SSH listener starts, and `/mcp`, `/fwd/https/...`, and the full web UI become active. If no interactive unlock provider is configured, the gateway decrypts at startup and exits on failure.
+Once decrypted, credentials load into memory, the SSH listener starts if configured, and `/mcp`, `/fwd/https/...`, and the full web UI become active. If no interactive unlock provider is configured, the gateway decrypts at startup and exits on failure.
 
 ## 8. Connect an MCP client
 
@@ -240,6 +246,8 @@ credential_groups:
 access:
   hcloud-staging: ["user:alice"]
 ```
+
+For label-scoped writes, declare the reserved ownership keys in `hetzner.projects.<name>.scope_label_keys` before issuing scoped grants. Existing resources must already have trusted ownership labels.
 
 In MCP `request_access`, request permission `hcloud:read` with target `staging`. After approval, use the returned `gwt_` token with the policy-aware proxy.
 

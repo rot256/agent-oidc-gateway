@@ -4,17 +4,13 @@ This document describes the architecture, threat model, protocol flows, and conf
 
 ## 1. Purpose and threat model
 
-Autonomous agents act on GitHub repositories, APIs, and SSH hosts on behalf of an operator. The gateway holds the operator's credentials on a host separate from the agents, and agents use them only through the gateway. Every use is:
-
-- approved per request by an authorized human using a passkey through an OIDC provider (such as Pocket ID);
-- restricted to the exact permissions and targets that were approved;
-- logged.
+Autonomous agents act on GitHub repositories, APIs, and SSH hosts on behalf of an operator. The gateway holds the operator's credentials on a host separate from the agents, and agents use them only through the gateway. The gateway restricts credential use to approved permissions and targets and records audit events. Requests require approval from an authorized user signed in through the OIDC provider unless covered by an approval-free rule. The provider controls passkey and MFA requirements.
 
 Assumptions:
 
 - **Agents are untrusted.** They run untrusted model output, can be prompt-injected through issue text, web pages, and repository content, and may have general internet egress. Isolating agent workspaces and transcripts from one another is the responsibility of the agent host and harness, outside the gateway; the gateway must not be the weak link between agent sessions.
 - **An agent may hold its own gateway session key in its context.** That is by design.
-- **Approvers** are humans authenticating with passkeys at an OIDC identity provider (such as Pocket ID at `idp.example.com`). A top-level access list maps credential groups and built-in UI permissions (`gateway:sessions`, `gateway:revoke`) to `user:` and `idp:` principals (§5.6).
+- **Approvers** are humans authenticating at an OIDC identity provider (such as Pocket ID at `idp.example.com`). A top-level access list maps credential groups and built-in UI permissions (`gateway:sessions`, `gateway:revoke`) to `user:` and `idp:` principals (§5.6).
 - **The gateway runs on a host separate from the agents.** It is never exposed to the public internet. Apart from the owner/approver web UI (§10b, reachable only from operator devices), it only connects out (to the OIDC provider, GitHub, registered API destinations, and configured SSH hosts), and only agents connect in over a private network or overlay.
 
 Out of scope for the gateway: what CI workflows do with code an agent pushes (§9), and isolating agent processes on the agent host.
@@ -23,38 +19,34 @@ Out of scope for the gateway: what CI workflows do with code an agent pushes (§
 
 ```
 agent host (sandboxed agents)                  gateway host                                        outside
-  MCP client ─── TLS 1.3 X25519MLKEM768 ──▶  front: MCP server, direct SSH server ─┐
+  MCP client ─── TLS 1.3 X25519MLKEM768 ──▶  listeners (MCP and direct SSH) ─┐
   ssh / git  ─── SSH mlkem768x25519 ──────▶  (session keys, policy, log)           │
-    (git, box SSH, commit signing)            git worker (mirrors, pre-receive)     │──▶ GitHub (SSH key, token)
-                                              credential service (keys in memory) ──┘──▶ SSH hosts (per-host keys)
-                                              token forwarder (API secrets)        ────▶ registered API destinations
+    (git, box SSH, commit signing)            Git handler (mirrors, pre-receive)     │──▶ GitHub (SSH key, token)
+                                              credential service (keys in memory) ──┘──▶ SSH hosts (per-account keys)
+                                              API proxies (scoped tokens)        ────▶ registered API destinations
                                                      │ OIDC login (discovery, PKCE S256, ID token)
                                                      ▼
                                               OIDC provider (e.g. Pocket ID)
 ```
 
-- **Front:** terminates TLS and direct SSH, and authenticates session keys and SSH user certificates. It runs the MCP server, the direct SSH server (§3a), and the owner/approver web UI, applies policy to requests, and writes audit logs. It does not hold credentials or tokens.
-- **Git worker:** a separate process (or container) with no credentials. It receives agent pushes into mirrors, runs the pre-receive hook, and serves fetches.
-- **Credential service:** a separate process (intended to run as a native systemd unit with `LoadCredentialEncrypted=`, reachable by other gateway components over a Unix socket). It holds in memory only:
-  - the GitHub access token and GitHub SSH key;
-  - the per-host SSH keys;
-  - the commit-signing key;
-  - the OIDC client secret.
+The MCP and UI HTTPS listeners, the direct SSH listener, the Git handler, the API proxies, and the credential service run in one gateway process.
 
-  It is the authority for grants: it holds all grants and session-key hashes in memory, and re-checks every operation against them itself. The front and git worker only forward requests, so a compromised front or worker can use only what live grants already allow. For pushes, the credential service parses the receive-pack ref-update commands and enforces ref and path policy itself against quarantined objects and upstream refs.
-- **Token forwarder:** a separate process holding registered API secrets and performing secret substitution and forwarding (§6a), so neither the front nor the GitHub credential service holds API keys.
+- **Listeners:** authenticate MCP clients and SSH user certificates, serve the approval UI, and route requests to the appropriate handler.
+- **Credential service:** an in-process Go interface manages SOPS unlock, decrypted configuration, sessions, grants, renewal, and revocation. Handlers consult it when authorizing credential use.
+- **Git handler:** manages mirrors and runs Git subprocesses. Private, single-use Unix sockets connect the pre-receive hook and upstream SSH helper back to the gateway. The GitHub SSH key stays in the gateway process.
+- **API handlers:** substitute registered secrets, enforce Hetzner policy, broker Cloudflare tokens, and serve temporary AWS credentials.
 
-The current gateway implements the approval, session, grant, SOPS unlock, MCP server, owner UI, direct SSH (§3a), and upstream credential serving in a single process. The process separation described above is planned.
+The listeners and handlers share an address space with decrypted credentials, including upstream keys and tokens. A compromise of the gateway process can expose those credentials, and grant checks do not isolate them from code running in that process. Moving credential handling and Git work into separately isolated processes, with credential operations exposed over a Unix socket, is future work.
 
 ## 3. Transport
 
-- **TLS:** every gateway HTTPS endpoint requires TLS 1.3 only, with `CurvePreferences` limited to `X25519MLKEM768`. There is no plain-HTTP listener. Certificates are ECDSA; mutual TLS is not used.
-- **Network allowlists:** the gateway hostname is allowlisted for agent egress, while direct agent egress to the OIDC provider (`idp.example.com`) is blocked; only the gateway talks to the OIDC provider. Any filtering proxy on the agent host must tunnel with CONNECT rather than intercepting TLS.
-- **Upstream connections:** toward the OIDC provider, GitHub, registered APIs, and SSH hosts, the gateway prefers hybrid post-quantum key exchange when offered without requiring it.
+- **TLS:** every gateway HTTPS endpoint requires TLS 1.3 only, with `CurvePreferences` limited to `X25519MLKEM768`. There is no plain-HTTP listener. Use ECDSA certificates. Clients authenticate with bearer tokens on MCP and OIDC sessions in the UI.
+- **Network allowlists:** the gateway hostname is allowlisted for agent egress, while direct agent egress to the OIDC provider (`idp.example.com`) is blocked; approvers' browsers and the gateway reach the OIDC provider. Any filtering proxy on the agent host must tunnel with CONNECT rather than intercepting TLS.
+- **Upstream connections:** the gateway requires hybrid key exchange for box SSH. The default outbound HTTPS configuration, including the proxy transport, allows TLS 1.2 and later and prefers hybrid key exchange when offered.
 
 ### TLS certificates
 
-The agent and UI listeners each need an ECDSA certificate and private key file. You can use Tailscale, ACME, or a private CA. This example creates a CA with a DNS name constraint for `.internal` and issues both leaf certificates. Run it in Bash for process substitution. Keep private keys at mode `0600`.
+Configure an ECDSA certificate and key for each HTTPS listener. The UI always uses file paths. With non-interactive startup the agent listener also supports an encrypted inline PEM key in `listen.key`. Locked startup uses a file path for that key. File-backed certificates reload on SIGHUP or file changes. You can use Tailscale, ACME, or a private CA. This example creates a CA with a DNS name constraint for `.internal` and issues both leaf certificates. Run it in Bash for process substitution. Keep private keys at mode `0600`.
 
 ```bash
 umask 077
@@ -98,7 +90,7 @@ The gateway accepts SSH directly so agents use plain `ssh` and `git` without a h
 - **Key exchange:** the SSH listener allows only `mlkem768x25519-sha256`. Its host key is pinned in the agents' `known_hosts`. Served protocols are therefore TLS 1.3 with `X25519MLKEM768` and SSH with `mlkem768x25519-sha256`.
 - **Authentication:** short-lived SSH user certificates tied to the session.
   - The agent generates an ephemeral Ed25519 key pair in its workspace and calls the MCP tool `ssh_certificate(public_key)` with its session key.
-  - The gateway's SSH CA signs a user certificate whose key ID and principal identify the session, valid while the session lives (at most the session idle timeout).
+  - The gateway's SSH CA signs a user certificate whose key ID and principal identify the session, with a validity period based on `lifetimes.session_idle` from issuance (60 minutes by default).
   - The gateway accepts only certificates from its own CA whose session is live, re-checks the session on every channel, and closes open connections and their channels when the certificate expires or the session ends. No passwords are accepted, and the session key never crosses SSH.
 - **Username routing:**
   - `git@gateway.internal:acme/infra.git` for git (`git-upload-pack` / `git-receive-pack` only, §6.2);
@@ -153,7 +145,7 @@ bearer_token_env_var = "GATEWAY_MCP_TOKEN"
 - **Lifetime:** a session key never changes. It remains valid while any of its grants is live or within its refresh window. Once it has none, it expires after an idle timeout (default 60 minutes since last use), ending the session.
 - **Sessions are free:** any agent may create one on its first `request_access` call. Unapproved requests are hidden from the owner UI and expire after 15 minutes.
 - **Getting a key:** the first `request_access` call creates a session and returns `session_key` once in the tool result. The agent stores it in `.gw/session` and passes it as an argument to MCP tools that act on the session.
-- **Authority:** only the session key grants authority. Source IP addresses, MCP session IDs, and agent-supplied labels never grant authority.
+- **Authority:** session tools require both the session key and the MCP client token bound to it. SSH uses session certificates, and API proxies use grant-bound tokens. Source IP addresses, MCP session IDs, and agent-supplied labels never grant authority.
 - **Isolation:** status responses and errors describe only the caller's own session. No tool takes a session ID or grant ID, and grants cannot move between sessions.
 - **Sub-agents:** there is no separate delegation mechanism. A parent agent shares its session key with its sub-agents, which then act under the same session, grants, branch prefix, and audit identity.
 
@@ -168,7 +160,7 @@ Permissions represent fixed gateway capabilities. Concrete targets live in the g
 - `owner/name@branch`
 - `owner/name#123`
 
-`@branch` and `#123` narrow write-side permissions (`github:write`, `github:pr`, `github:merge`, `github:ci-rerun`); `github:read` is repo-wide. Targets reject invalid UTF-8, whitespace, and Unicode control or format characters (including bidirectional overrides and zero-width characters) so approval rows cannot be spoofed.
+Use repository-wide targets for Git transport and GitHub read tools. Target formats for typed write tools depend on the operation, such as a PR number or base branch for `github:merge`. Targets reject invalid UTF-8, whitespace, and Unicode control or format characters (including bidirectional overrides and zero-width characters) so approval rows cannot be spoofed.
 
 | Permission | Allows |
 |---|---|
@@ -183,8 +175,8 @@ Permissions represent fixed gateway capabilities. Concrete targets live in the g
 | `token:use` | Use registered secrets through tokens bound to exact destinations (§6a) |
 | `hcloud:read`, `hcloud:write`, `hcloud:dangerous`, `hcloud:dns`, `hetzner:storage:*` | Policy-enforced Hetzner Cloud, DNS, and Storage Box API access per project, label, zone, or record name (§6b) |
 | `ssh:<box>:<account>` | Run commands (`exec`) and transfer files (`sftp`) on a configured box as that account; no interactive shell (`:exec` or `:sftp` narrows to one mode) |
-| `gateway:refresh` | Renew the grant after access expiry within the refresh window |
-| `gateway:lifetime:3d`, `gateway:lifetime:7d` | A longer lease than the default access lifetime |
+| `cloudflare:<scope>` | Use a per-grant Cloudflare API token for the approved zone or account |
+| `aws:assume` | Obtain temporary AWS credentials for an approved role template, optionally narrowed to a resource ARN |
 
 ### 5.1a Discovery (`capabilities`)
 
@@ -192,7 +184,7 @@ The `capabilities()` tool requires no grant (and accepts an optional `session_ke
 - every permission class, plain description, and target format;
 - GitHub scope and any per-repository policies (protected paths, allowed bases);
 - configured SSH boxes and accounts;
-- registered tokenized secrets (names, destinations, profile, allowed models—never values);
+- registered tokenized secrets (names, destinations, and upgrade support);
 - approval-free rules (`access: none`), without naming approvers or groups;
 - default access lifetime, refresh window, and longer lease options;
 - the caller's own live grants when `session_key` is supplied.
@@ -215,14 +207,14 @@ It never exposes credentials, other sessions, or owner UI details. Optional `des
    - marks any disallowed pair as `not allowed` without revealing who could approve it, and disables both **Approve** and **Decline** when any row is disallowed (enforced server-side as well);
    - **Approve** and **Decline** are `POST` requests protected by `Origin` verification and single-use session-bound CSRF tokens;
    - clicking **Approve** creates the grant(s) directly in gateway memory (splitting mixed per-credential defaults into separate grants when needed) with no second redirect to the identity provider.
-5. **Polling for the outcome:** agents learn the outcome via `access_status(session_key, request, wait_seconds)` (long-polling up to 900 s, capped per session so one session cannot starve others).
+5. **Polling for the outcome:** agents learn the outcome via `access_status(session_key, request, wait_seconds)` (long-polling up to 900 s, with at most two concurrent long polls per session).
 6. **Expiry:** unapproved requests expire after 15 minutes and are never renewed automatically.
 
 ### 5.3 Lifetime and refresh
 
-- **Default access lifetime:** 12 hours (configurable via `lifetimes.access`), enforced directly by the gateway.
-- **Refreshable grants (`gateway:refresh`, default on):** within the refresh window (default 24 hours after access expiry), the agent may call `refresh_access` to renew the grant for another access period. Refreshing repeats with no absolute cap until revoked, the session ends, or the approver is no longer permitted by the current policy.
-- **Multi-day leases (`3d`, `7d`):** the gateway schedules background renewal ahead of each access expiry until the lease ends.
+- **Default access lifetime:** set a positive `lifetimes.access` and `lifetimes.refresh_window`. The example uses 12 and 24 hours, respectively. If the request omits `lifetime`, a registered secret can supply its own default. Explicit `lifetime: default` uses `lifetimes.access`.
+- **Refreshable grants:** `refresh` defaults to true unless overridden for the secret. Until the configured refresh window closes after expiry, the agent may call `refresh_access` to renew the grant for another access period. Refreshing repeats with no absolute cap until revoked, the session ends, or the approver is no longer permitted by the current policy.
+- **Multi-day leases (`3d`, `7d`):** human-approved grants renew in the background ahead of access expiry during the lease. Approval-free grants receive at least the requested lease duration at issuance.
 - **Policy re-check on refresh and renewal:** every `refresh_access` call and every background lease renewal re-checks that the original approver (using the latest username and groups recorded at login for their `(issuer, sub)`) is still permitted by the current access policy for every pair in the grant. If not, the grant is ended immediately.
 
 ### 5.4 Revocation
@@ -308,41 +300,40 @@ The credential service holds a GitHub access token (for typed REST tools) and a 
 
 - The agent harness configures `GIT_CONFIG_*` to rewrite GitHub remotes to `git@gateway.internal:<owner>/<repo>.git` and sets `GIT_SSH_COMMAND` to use the session's SSH certificate (§3a).
 - The gateway's direct SSH server accepts only validated `git-upload-pack '<owner>/<repo>.git'` and `git-receive-pack '…'`, running git without a shell.
-- Public repositories without a grant are fetched anonymously into a separate anonymous store (never from an authenticated mirror). Private repositories require `github:read`; pushes require `github:write`.
-- GitHub requests pin the repository's numeric ID before approval and validate that the ID still matches at issuance. Unverified requests look pending to the agent but cannot be approved. The approval page displays the verified name and ID only to viewers authorized to approve the pair. The authorization check resolves the exact `owner/name` again on Git operations and typed tool calls. GitHub redirects, mis-cased names, and an ID different from the one granted are refused. A repository that reuses a name needs a fresh grant. Mirrors (in `mirrors-id/`) and mirror locks are keyed by ID, and PR ownership is scoped to the ID as well as the session. Configuration still selects repository policies by normalized name.
+- Fetches require a repository-wide `github:read` grant, including for public repositories. Pushes require a repository-wide `github:write` grant.
+- GitHub requests pin the repository's numeric ID at request time. Requests needing human approval recheck the ID before grant issuance. Failed lookups block approval-free requests and leave human approval requests pending and unapprovable. The approval page displays the verified name and ID only to viewers authorized to approve the pair. The authorization check resolves the exact `owner/name` again on Git operations and typed tool calls. GitHub redirects, mis-cased names, and an ID different from the one granted are refused. A repository that reuses a name needs a fresh grant. Mirrors (in `mirrors-id/`) and mirror locks are keyed by ID, and PR ownership is scoped to the ID as well as the session. Configuration still selects repository policies by normalized name.
 - A non-default `github.api_base_url` requires an explicit `github.ssh_upstream_addr` (host:port) when git SSH is enabled. Both addresses must refer to the same GitHub installation.
 - The identity check is a preflight: GitHub's SSH transport and the typed REST endpoints used here dispatch by name, so a change at GitHub between the check and dispatch is not atomic. Fetches recheck identity under the repo lock before refreshing and again before serving. Pushes recheck before refreshing, before starting receive-pack, and after policy validation immediately before forwarding. Typed tool calls pin the checked ID across authorization steps.
 
-The gateway does not enforce a mirror disk budget. To bound mirror disk use, place the gateway's data directory (`-data-dir`) on a quota-enforced volume. Remove the obsolete `limits` section from existing configuration. Strict configuration parsing rejects it.
+Place the gateway's `-data-dir` on a quota-enforced volume to bound mirror disk use. Strict configuration parsing rejects the obsolete `limits.mirror_disk` setting and its top-level `limits` mapping.
 
 ### 6.3 Push policy
 
 - Allowed refs: only `refs/heads/agent/<session>/…`, no tags, notes, or deletes; new branches must descend from a default branch verified during the current refresh; updates must fast-forward unless `force_own_prefix` permits rewrites within the same session prefix.
 - Path policy checks every commit introduced to the branch (relative to its old tip or, for a new branch, the current default branch). Each merge is compared with every parent. This checks intermediate commits even if a later commit reverts them. Rewrites also compare the old and new tip trees. Protected paths match complete path components, case-sensitively. `deny_github_dir` additionally blocks any case variant of the root `.github` entry or its descendants. Renames check both names, and symlinks and gitlinks are checked at their own paths without following their targets.
-- Mirror config is read-only and owned by the image (`receive.denyDeletes`, `receive.denyNonFastForwards`, `receive.advertisePushOptions=false`, `transfer.fsckObjects`, fixed `core.hooksPath`).
+- The gateway writes mirror configuration and enforces Git settings when invoking Git. It disables deletions and push options, enables object checks, and sets `core.hooksPath`. Non-fast-forward updates are disabled unless `github.push.force_own_prefix` is enabled. `force_own_prefix` and `deny_github_dir` both default to false.
 - Child git processes receive a fixed environment with no credential helpers and no `file://` or `ext::` transports.
 - Pushes execute one ref at a time with explicit refspecs (never `+`) and expected old OIDs, serialized per repo and reconciled against GitHub if an outcome is ambiguous. The push keeps the repo lock through the upstream push and local receive-pack transaction, then releases it without waiting for final output to reach the client. A timeout, grant revocation, or session end closes the SSH connection to unblock stalled Git I/O.
 
 ### 6.4 Controlled use of keys and tokens
 
-No general-purpose SSH agent is exposed. The credential service issues short-lived, single-use operation tokens bound to `(session, repo, direction, ref-updates)`, dials GitHub with pinned host keys using the in-memory SSH key, and checks ref updates against the recorded operation. The GitHub REST token is reachable only through typed tools with no generic API pass-through.
+No general-purpose SSH agent is exposed. The Git handler issues single-use helper tokens for an expected upstream SSH command and dials GitHub with pinned host keys using the in-memory SSH key. The pre-receive hook passes ref updates to the gateway for validation before forwarding a push. The GitHub REST token is reachable only through typed tools with no generic API pass-through.
 
 ### 6.5 Typed tools
 
 | Tool | Permission | Notes |
 |---|---|---|
-| `pr_create` | `github:pr` | Head must be the session's branch; base must be on the repo's `allowed_bases` |
-| `pr_edit`, `pr_comment`, `pr_review_reply` | `github:pr` | Only PRs created by the session; head and base revalidated |
-| `issue_view`, `pr_view`, `ci_runs`, `ci_log` | `github:read` | Read items include author and `author_association`; gateway-created items are labeled with their session |
+| `pr_create` | `github:pr` | Head must be the session's branch; base must be the default branch and, if `allowed_bases` is set and nonempty, appear in that list |
+| `pr_edit`, `pr_comment` | `github:pr` | Only PRs created by the session; head and base revalidated |
+| `issue_view`, `pr_view`, `ci_runs`, `ci_log` | `github:read` | Read issues, PRs, CI runs, and bounded CI log excerpts |
 | `issue_comment` | `github:comment` | Verifies target is an issue, not a PR |
 | `issue_create`, `issue_set_state` | `github:issue` | Minimal endpoint-specific payloads; `issue_set_state` verifies target is an issue, not a PR |
 | `pr_merge(number, method, expected_head_sha)` | `github:merge` | Within granted target; re-fetches PR before PUT on branch grants; `expected_head_sha` guards against head races |
 | `ci_rerun` | `github:ci-rerun` | Allows `pull_request`, `pull_request_target`, and `push` runs only. Push runs must name a branch under the calling session’s `agent/<session>/` prefix and have no same-named tag. |
-| `fork_create` | `github:write` | Creates a fork for upstream PRs |
 
 GitHub reports only a bare ref name on push runs. The Git gateway permits only branch pushes under the session prefix and refuses tags. Operators should reserve that namespace for gateway-managed branches. If someone outside the gateway creates and later deletes a same-named tag, GitHub's run metadata cannot distinguish that historical tag push from a branch push.
 
-All path segments are escaped with `url.PathEscape`; read tools do not follow redirects and drop cross-references outside the grant; `ci_log` fetches server-side without forwarding credentials to redirect targets and bounds compressed/expanded sizes.
+GitHub REST calls escape path segments and refuse redirects. The `ci_log` tool can retrieve a log from a temporary download URL without forwarding GitHub credentials and bounds compressed and expanded sizes.
 
 ## 6a. Tokenized secrets (API keys)
 
@@ -364,19 +355,17 @@ EXAMPLE_API_KEY=gwt_…
 
 | Field | Meaning |
 |---|---|
-| `destinations` | Exact `https://host[:port]` origins allowed for the secret. Explicitly configured private origins may carry a pinned `upstream_ca` (for example an internal Kubernetes API `https://k8s.example.internal:6443`). |
+| `destinations` | Exact `https://host[:port]` origins allowed for the secret. Explicitly configured private origins may carry a per-origin CA via `{origin, ca}` or `destination_cas`, with `upstream_ca` as a fallback (for example an internal Kubernetes API `https://k8s.example.internal:6443`). |
 | `inject` | Mapping specifying secret injection. Currently accepts only `header`: a single HTTP header line (e.g. `"Authorization: Bearer {}"` or `"X-Api-Key: {}"`). Never query, body, path, or host. |
-| `paths` | Optional method and path allowlist or denylist. |
 | `lifetime`, `refresh` | Per-credential defaults used when a request omits the corresponding option. A request can ask for a different lifetime or explicitly enable or disable refresh. |
 | `upgrade` | Optional flag permitting WebSocket upgrades only. |
-| `profile` | Optional `inference` profile adding OpenAI-compatible path allowlists, model allowlists, output-token caps, `store: false`, and usage budgets at `/p/<name>/v1`. |
 
-Per-request checks (performed in the separate forwarder process):
+The in-process proxy applies these checks:
 1. Destination must exactly match the token's approved origin; mismatches are refused and alerted.
 2. Token must appear only at the declared `inject.header` position (refused if echoed elsewhere); other credential headers are stripped.
 3. HTTPS only, redirects never followed with secrets, and non-explicit destinations must resolve to public IP addresses (blocking loopback, RFC 1918, link-local, and overlay addresses).
 4. Best-effort response redaction if raw or base64 secret bytes appear in a response. The generic and Hetzner proxies strip `Range` and `If-Range` on outbound requests and refuse partial upstream responses (206, `Content-Range`, or `multipart/byteranges`) before forwarding any headers or body.
-5. Per-token rate limits and audit logging (no request/response bodies).
+5. Audit logging records metadata and decisions without request or response bodies.
 
 GitHub tokens are not eligible for generic tokenization and stay behind typed tools (§6.5).
 
@@ -396,7 +385,7 @@ Hetzner Console projects have no IAM: a project API token is either Read (all `G
 - **Scope label rollout:** Declare the keys before enabling project writes. When adding a key to an existing project, review and correct all existing values for it with a trusted operator before routing scoped grants through the proxy. Use the same reservations on every gateway serving the physical project. The proxy trusts labels set through the Hetzner Console and other project tokens.
 - **DNS scoping (`hcloud:dns <project>/<zone>[/<record-name>]`):** DNS zone and RRSet writes require `hcloud:dns` rather than `hcloud:write`. Path `{id_or_name}` parameters (including numeric zone IDs) are resolved to canonical zone names via pre-flight fetch before forwarding, and record names are checked from both path `{rr_name}` and `POST /zones/{id_or_name}/rrsets` body `name`. Record-level grants cannot modify or delete zones or create/modify/delete `NS`, `SOA`, or `DS` records, cannot read project-wide `/actions/{id}`, and receive a minimal zone metadata projection. Zone create/delete, `change_protection`, and `import_zonefile` require both a covering `hcloud:dns` grant and `hcloud:dangerous`; with a label-scoped `hcloud:dangerous` grant the zone must carry the label before the request. Zone labels are therefore policy-bearing: no `hcloud:dns` grant can change them, and `PUT /zones/{id_or_name}` follows the ordinary label rules under `hcloud:write` (ownership label immutable, other keys only from `agent_label_keys`). Zone mutations are forwarded by numeric zone ID. Every zone response, for every method and status, is parsed and has secondary-zone TSIG keys redacted before any byte reaches the agent; an unparseable zone response is refused. Managed certificates require `hcloud:dns` covering every domain name in the most specific zone hosted in the project, so a grant on `example.com` does not cover names in a separate child zone `prod.example.com`. A wildcard `*.<d>` also needs coverage of the apex of every separately hosted zone directly below `<d>`, because it matches that apex. Callers whose only authority on a zone is a record-scoped grant receive a freshly built response on every read: minimal zone metadata (`id`, `name`, `mode`, `status`, `ttl`) or the approved RRSet's name, type, TTL and records, and nothing else from the upstream envelope; an unexpected shape is refused.
 - **Storage Boxes (`hetzner:storage:read`, `hetzner:storage:write`, `hetzner:storage:dangerous`):** proxied at `/hetzner/<project>/v1/...` against `https://api.hetzner.com/v1` with separate permissions from `hcloud:*` so a Cloud grant cannot touch Storage Boxes and vice versa. Snapshots and subaccounts inherit label scoping from their parent Storage Box; a label update on a snapshot or subaccount must also keep that child's own existing labels under the usual label rules; every snapshot or subaccount mutation, and the snapshot named in `rollback_snapshot` (by numeric ID only), is first fetched through the box in the path and must report that box in its `storage_box` field; Storage Box creation, subaccount creation, password resets, access-settings changes, home-directory changes, snapshot rollbacks, and protection changes require `hetzner:storage:dangerous` (intersected with any accompanying label-scoped write grant). All `/inference_*` endpoints on `api.hetzner.com` are refused outright so a project token cannot mint unexpiring inference credentials.
-- **Transport and scrubbing:** upstream connections reuse the token proxy's TLS 1.3 transport, public-IP dial guard, no-redirect policy, strict header allowlisting, and response redaction. Ordinary responses must be empty or valid JSON within a 16 MiB decoded limit before any upstream headers or body are forwarded.
+- **Transport and scrubbing:** upstream connections reuse the token proxy's HTTPS transport, public-IP dial guard, no-redirect policy, strict header allowlisting, and response redaction. Responses must be empty or valid JSON within a 16 MiB decoded limit before any upstream headers or body are forwarded. The proxy scrubs credentials from decoded JSON keys and strings, including JSON-escaped forms, and validates the serialized result.
 - **Check-to-dispatch window:** Hetzner APIs provide no atomic precondition headers (`If-Match`) on mutations. The gateway narrows the window in three ways. Every mutation holds a per-project lock from its first pre-flight read until the upstream call returns, so requests through one gateway process never interleave. The wait for upstream response headers under the lock has its own timeout (`hetzner.dispatch_timeout`, default 2 minutes), so a hung upstream call cannot block the project indefinitely. Every reference the policy resolved is forwarded as its immutable numeric ID (images, SSH keys), so a rename cannot redirect it; the one exception is a public image name that matches one image per architecture, which only selects public catalog images. After a successful label-scoped mutation, the gateway re-reads the target and every referenced resource and logs an `hcloud_post_dispatch_scope_mismatch` alert if any is now outside the scope (detection only; the mutation is not undone). A deleted target that still exists is checked the same way. The check describes the state at the time of the re-read; the absence of an alert does not prove a completed mutation was safe. What remains is a writer outside the gateway (the Hetzner Console, another token, or provider automation) changing labels or attachments between the last pre-flight read and dispatch, and asynchronous provider actions that continue after dispatch. Use separate Hetzner projects for strict multi-tenant isolation, and quiesce other writers before moving resources between label scopes.
 - **Caveats:** provider-side artifacts (SSH keys, disk snapshots, root passwords, Storage Box passwords and subaccounts) outlive the gateway grant and are not revoked when the grant expires or is revoked.
 
@@ -405,7 +394,7 @@ Hetzner Console projects have no IAM: a project API token is either Read (all `G
 - Agents configure `gpg.format=ssh`, a `gpg.ssh.program` wrapper that invokes `ssh sign@gateway.internal sign < payload > payload.sig` (§3a), and `commit.gpgSign=true`.
 - Signing requires a live `sign:commit` grant and a dedicated Ed25519 signing key. The credential service signs the exact unsigned commit bytes in the SSHSIG `git` namespace.
 - The payload is at most 1 MiB. It starts with one `tree` header, followed by zero or more `parent` headers, exactly one `author`, and exactly one `committer`, in that order. Object IDs are lowercase hex and must all be 40 characters (SHA-1) or all be 64 (SHA-256). The service checks syntax, not the existence or contents of the referenced objects.
-- Both identities must exactly match `github.identity.name` and `github.identity.email`. Each identity line ends with a nonnegative decimal Unix timestamp that fits a signed 64-bit integer and a signed four-digit UTC offset. One literal `encoding UTF-8` header is optional after `committer`. All other headers and header continuations are rejected, including `mergetag`, `gpgsig`, and `gpgsig-sha256`. Tag objects are not accepted.
+- Both identities must exactly match `github.identity.name` and `github.identity.email`. Each identity line ends with a nonnegative decimal Unix timestamp that fits a signed 64-bit integer without leading zeroes, and a signed four-digit UTC offset within 00:00–23:59. One literal `encoding UTF-8` header is optional after `committer`. All other headers and header continuations are rejected, including `mergetag`, `gpgsig`, and `gpgsig-sha256`. Tag objects are not accepted.
 - A blank line separates the headers from an empty or LF-terminated message. The entire payload must be valid UTF-8 without CR or NUL bytes.
 - The service rechecks the exact grant after signing and immediately before SSH delivery. A signing connection stays registered with the grant until the transport closes, because SSH can queue signature data during rekey. Revocation closes registered transports before returning. Bytes already sent cannot be recalled.
 - Audit logs record the SHA-256 digest and size of the exact signed payload, tree ID, parent count and first 16 parent IDs, session, and grant. They do not record the payload or signature.
@@ -413,9 +402,9 @@ Hetzner Console projects have no IAM: a project API token is either Read (all `G
 ## 8. SSH to boxes
 
 - Agents connect directly via `ssh <box>+<account>@gateway.internal` using their session SSH certificate (§3a).
-- The gateway checks `ssh:<box>:<account>` (or `:exec` / `:sftp`), terminates SSH, and dials the target box using a per-box key from the credential service with `mlkem768x25519-sha256` and pinned host keys.
-- Only `exec` (one command per call) and `sftp` are permitted; interactive shells, PTYs, port/agent/X11 forwarding, and arbitrary environment variables are refused.
-- Target boxes restrict `AuthorizedKeysFile` to a root-owned path outside the account's home, disable password login, accept SSH only from the gateway, and kill session processes on session end.
+- The gateway checks `ssh:<box>:<account>` (or `:exec` / `:sftp`), terminates SSH, and dials the target box using the configured account key for that box from the in-process credential service with `mlkem768x25519-sha256` and pinned host keys.
+- Only one `exec` command or one `sftp` subsystem request per channel is permitted; interactive shells, PTYs, port/agent/X11 forwarding, and arbitrary environment variables are refused.
+- On the target box, use a root-owned `AuthorizedKeysFile` outside the account's home, disable password login, and restrict SSH ingress to the gateway. The gateway closes the SSH transport on expiry or revocation. Target-side process cleanup depends on the target's SSH and process policy.
 
 ## 9. CI (not enforced)
 
@@ -423,14 +412,14 @@ The gateway does not inspect repository CI configuration. A `github:write` grant
 
 ## 10. Host and container hardening
 
-- **At rest:** configuration and secrets live in a SOPS-encrypted YAML file (§12a). Instance age keys can be sealed to the host TPM via `systemd-creds` and loaded with `LoadCredentialEncrypted=` into the credential service only, never via environment variables.
-- **In memory:** `MemorySwapMax=0`, `LimitCORE=0`, `PR_SET_DUMPABLE=0`, and hibernation disabled.
+- **At rest:** configuration and secrets live in a SOPS-encrypted YAML file (§12a). Instance age keys can be sealed to the host TPM via `systemd-creds` and loaded with `LoadCredentialEncrypted=` into the gateway process. The unit passes the credential's file path with `-age-key-file`.
+- **Systemd:** the [example unit](../examples/systemd/gateway.service) sets `MemorySwapMax=0` and `LimitCORE=0`, runs as a dedicated user with no capabilities, limits filesystem writes and system calls, and applies the same sandbox to Git children. Setting `PR_SET_DUMPABLE=0` in the gateway is future work. Disable hibernation on the host if decrypted credentials must stay off disk.
 - **Containers:** unprivileged user namespaces, `DropCapability=all`, `NoNewPrivileges`, read-only root filesystem, seccomp, dedicated egress-allowlisted network, and listeners bound only to private/overlay addresses.
 - **Single instance:** run on a host separate from agent workloads.
 
 ## 10a. Documentation served to agents
 
-Static documentation is embedded in the binary and exposed via MCP server instructions, the `docs(topic)` tool, and `gateway://docs/<topic>` resources (`index`, `setup`, `tools`, `permissions`, `flow`, `errors`, `limits`). It is readable over TLS without a grant and never mentions other sessions or the owner UI.
+Static documentation is embedded in the binary and exposed via MCP server instructions, the `docs(topic)` tool, and `gateway://docs/<topic>` resources (`index`, `setup`, `tools`, `permissions`, `flow`, `errors`, `limits`). It is readable over TLS without a grant after MCP client authentication.
 
 ## 10b. Owner and approver web UI
 
@@ -449,16 +438,17 @@ A separate HTTPS listener (TLS 1.3 + `X25519MLKEM768`, external TLS certificate 
 
 ## 11. Logging
 
-Every session, request, approval, refresh, revocation, operation, upstream call, signature, and SSH session is logged as structured JSON without secrets. Logs should be shipped off the gateway host. SSH bastion events log the operation, session, box, account, grant when available, and exit status for completed channels. For exec, the only command detail is the byte count of the original command, including any leading and trailing whitespace. The program name, arguments, and command output are not logged by the gateway.
+The gateway records structured JSON audit events for session and grant changes, approvals, GitHub operations, API proxy decisions, signing, and SSH. The audit logger scrubs registered secrets. Logs should be shipped off the gateway host. SSH bastion events log the operation, session, box, account, grant when available, and exit status for completed channels. For exec, the only command detail is the byte count of the original command, including any leading and trailing whitespace. The gateway omits the program name, arguments, and output from exec audit events.
 
 ## 12. Implementation
 
 - Written in Go using the standard library, `golang.org/x/crypto`, `golang.org/x/sys`, `go.yaml.in/yaml/v3`, `github.com/getsops/sops/v3`, `github.com/rot256/age-plugin-sym`, and the official MCP Go SDK (`github.com/modelcontextprotocol/go-sdk`).
-- CI runs `gofmt`, `go vet`, `govulncheck`, race-enabled tests, and neutral-naming checks with SHA-pinned GitHub Actions and Dependabot.
+- GitHub Actions CI runs automatically on pushes to `land/**` and supports manual dispatch. The workflow runs `gofmt`, `go vet`, Staticcheck, `govulncheck`, race-enabled tests, end-to-end tests, and neutral-naming checks.
+- `gateway -version` prints the build version and exits before reading configuration. MCP also advertises it in the handshake.
 
 ## 12a. Configuration: SOPS-encrypted YAML
 
-All configuration and credentials for an instance live in a single SOPS-encrypted YAML file (`gateway.sops.yaml`), decrypted in memory by the gateway.
+The gateway loads one SOPS-encrypted YAML config (`gateway.sops.yaml`) and decrypts it in memory. The example uses `unencrypted_comment_regex` in [examples/.sops.yaml](../examples/.sops.yaml) and standalone `# gateway-bootstrap` comments to keep `instance`, `listen`, `status_page`, `idp`, and `unlock` readable during locked startup. TLS key paths and a public PKCE client keep private key material and client secrets out of those sections.
 
 - **Key policy:** the gateway enforces no fixed key-group count, threshold, or encryption coverage rule beyond whatever the SOPS file declares (optional CLI minimums remain available via `-min-key-groups` and `-min-shamir-threshold`).
 - **Recipient and backend allowlist:** before decrypting, the gateway inspects the parsed SOPS metadata and refuses any key type or recipient not explicitly permitted by CLI flags (`-allowed-key-types`, `-allowed-recipients`), so unexpected KMS or key services are never contacted.
@@ -467,7 +457,7 @@ All configuration and credentials for an instance live in a single SOPS-encrypte
 - **In-process identities and environment hygiene:** all age identities are passed directly through SOPS's age key source API as parsed `age.Identity` values—never via `SOPS_AGE_KEY`—and `SOPS_*`, `HOME`, and `XDG_CONFIG_HOME` are cleared before decryption so child processes or fallback paths cannot leak or substitute identities.
 - **Strict loading:** unknown YAML keys, duplicate keys, case-equivalent duplicate `github.repos` entries, and invalid values fail startup.
 
-Example decrypted configuration:
+For a complete configuration with bootstrap markers, see [examples/gateway.yaml](../examples/gateway.yaml). This excerpt shows decrypted settings.
 
 ```yaml
 instance: main
@@ -484,7 +474,7 @@ status_page:
 idp:
   issuer: https://idp.example.com
   client_id: gateway-main
-  # client_secret: !secret oidc_client_secret  # optional; omit for public PKCE clients
+  # Omit client_secret for this public PKCE client.
   groups_claim: groups
   groups_scope: groups
   username_claim: sub
@@ -519,8 +509,8 @@ lifetimes:
   session_idle: 60m
 
 github:
-  token: !secret github_token
-  ssh_key: !secret github_ssh_key
+  token: REPLACE_ME_GITHUB_TOKEN
+  ssh_key: REPLACE_ME_GITHUB_SSH_PRIVATE_KEY
   host_keys: ["ssh-ed25519 AAAAC3...", "ecdsa-sha2-nistp256 ..."]
   identity: { name: Alice Example, email: alice@example.com }
   repos:
@@ -530,26 +520,26 @@ github:
   push: { force_own_prefix: false, deny_github_dir: true }
 
 signing:
-  key: !secret signing_key
+  key: REPLACE_ME_SIGNING_PRIVATE_KEY
 
 boxes:
   box1:
     host: box1.example.internal:22
     host_key: "ssh-ed25519 AAAA..."
     accounts:
-      agent: { key: !secret box1_agent_key }
+      agent: { key: REPLACE_ME_BOX1_AGENT_PRIVATE_KEY }
 
 secrets:
   example-api:
-    value: !secret example_api_key
+    value: REPLACE_ME_EXAMPLE_API_KEY
     destinations: [https://api.example.com]
     inject:
       header: "Authorization: Bearer {}"
   internal-k8s:
-    value: !secret k8s_token
+    value: REPLACE_ME_K8S_TOKEN
     destinations:
       - origin: https://k8s.example.internal:6443
-        ca: !secret k8s_ca
+        ca: REPLACE_ME_K8S_CA
     inject:
       header: "Authorization: Bearer {}"
     upgrade: true
@@ -564,11 +554,9 @@ secrets:
 - Repository CI behaviour is not enforced by the gateway (§9).
 - Commit signing (`sign:commit`) is independent of repository access; signed commits can be pushed anywhere, and attribution rests on the gateway's audit log.
 - The gateway enforces nothing about which parts of the SOPS file are encrypted. SOPS's MAC does not bind the key names of plaintext entries, and bootstrap fields are read before decryption. Someone who can write the deployed file can therefore move plaintext approval rules or change plaintext bootstrap fields undetected. Encrypting those sections (SOPS's default) binds them.
-- A grant with `gateway:refresh` (the default) can be refreshed indefinitely without re-approval; revocation, policy removal (re-checked on refresh and lease renewal), or the session's end stops it.
+- A refreshable grant can be refreshed indefinitely without re-approval; revocation, policy removal (re-checked on refresh and lease renewal), or the session's end stops it.
 - For branch-scoped `pr_merge` grants, GitHub's merge API binds only `expected_head_sha` and not the base branch, so a collaborator with write access who retargets the PR in the instant between the gateway's final re-fetch and the merge PUT is an accepted race (`pr_edit` cannot retarget bases).
 
 ## 14. Open decisions
 
 - Hardware-backed commit-signing and SSH keys (e.g., on a hardware security key instead of in credential-service memory).
-- Allowing force-push within a session's own branch prefix.
-- Default policy for `.github/` modifications in the push hook.

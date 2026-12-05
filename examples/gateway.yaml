@@ -1,5 +1,7 @@
 # Plaintext gateway configuration before SOPS encryption (see examples/.sops.yaml).
 # Replace every REPLACE_ME_* placeholder and dummy token hash before encrypting.
+# Keep # gateway-bootstrap directly above the five marked sections. The SOPS
+# unencrypted_comment_regex uses those markers to leave bootstrap settings readable.
 
 # Unique name for this gateway instance, shown in logs and the web UI.
 # gateway-bootstrap
@@ -22,7 +24,8 @@ ssh:
   # Ed25519 SSH host private key PEM presented to connecting agents.
   host_key: |
     REPLACE_ME_SSH_HOST_ED25519_PRIVATE_KEY
-  # SSH CA private key PEM used to sign short-lived per-session user certificates.
+  # SSH CA private key PEM used to sign per-session user certificates.
+  # The gateway closes connections when their certificate expires.
   ca_key: |
     REPLACE_ME_SSH_CA_ED25519_PRIVATE_KEY
 
@@ -79,7 +82,10 @@ credential_groups:
   # Blanket read access across all repositories.
   github-read-all:
     - "github:read *"
-  # Agent branch writes, PRs, comments, issues, CI reruns, and commit signing in acme/*.
+  # PRs, comments, issues, CI reruns, and commit signing in acme/*.
+  # For SSH pushes, replace the branch-scoped github:write rule below with a
+  # repository rule such as "github:write acme/widgets". The gateway still
+  # restricts pushes to the session's own agent/<session>/ branch prefix.
   github-agent:
     - "github:write acme/*@agent/*"
     - "github:pr acme/*"
@@ -152,9 +158,9 @@ access:
 
 # Default grant and session lifetime limits.
 lifetimes:
-  # Default duration of an approved grant.
+  # Required positive default duration of an approved grant.
   access: 12h
-  # Window after expiry during which a refreshable grant can still be renewed.
+  # Required positive window after expiry during which a refreshable grant can be renewed.
   refresh_window: 24h
   # Idle timeout after which a session with no live or refreshable grants expires (defaults to 60m).
   session_idle: 60m
@@ -164,6 +170,8 @@ github:
   # GitHub personal access token used by typed REST MCP tools.
   token: ghp_REPLACE_ME_GITHUB_TOKEN
   # Optional GitHub REST API origin override (defaults to https://api.github.com).
+  # With SSH enabled, a custom API origin requires github.ssh_upstream_addr
+  # (host:port) for the same GitHub installation. Grants pin numeric repo IDs.
   api_base_url: https://api.github.com
   # SSH private key PEM used for authenticated git transport to GitHub.
   ssh_key: |
@@ -180,15 +188,16 @@ github:
   # Per-repository PR base and protected-path rules keyed by owner/repo.
   repos:
     acme/widgets:
-      # Repository paths that agent pushes may not modify.
+      # Protected paths checked in each introduced commit. For a new branch,
+      # the gateway verifies the upstream default-branch baseline.
       protected_paths: [deploy/gateway/, .sops.yaml, secrets/]
-      # Base branches that pr_create and pr_edit may target.
+      # If set, this list must include the default branch for PR creation and edits.
       allowed_bases: [main]
   # Global git push policy flags.
   push:
-    # Allow non-fast-forward force pushes within the session's own agent/<session>/ prefix.
+    # Allow non-fast-forward pushes within the session's own agent/<session>/ prefix (default false).
     force_own_prefix: false
-    # Reject pushes that modify files under .github/.
+    # Reject changes to the root .github path or any descendant, folding case (default false).
     deny_github_dir: true
 
 # Optional dedicated Ed25519 key for git commit signing via sign@.
@@ -244,7 +253,7 @@ secrets:
     # Inject token into the Authorization header.
     inject:
       header: "Authorization: Bearer {}"
-    # Optional flag permitting WebSocket upgrades only.
+    # Optional WebSocket-only upgrades with frame-aware upstream response scrubbing.
     upgrade: true
     # Shorter default grant lifetime for cluster access.
     lifetime: 1h
@@ -263,12 +272,17 @@ secrets:
 
 # Policy-aware Hetzner API proxy. Agents get a grant-scoped gwt_ token for
 # /hcloud/<project>/v1 or /hetzner/<project>/v1, depending on the permission.
+# Both API proxies strip byte-range request headers and reject partial responses.
+# Hetzner responses are size-bounded, JSON-validated, and scrubbed after decoding.
 hetzner:
   projects:
     staging:
       token: REPLACE_ME_HCLOUD_STAGING_TOKEN
     prod:
       token: REPLACE_ME_HCLOUD_PROD_TOKEN
+      # Declare reserved ownership keys before using label-scoped grants.
+      # Existing reserved labels are protected even for project-wide grants.
+      # scope_label_keys: [env]
 
 # Optional Cloudflare support: the gateway mints a short-lived, narrowly scoped
 # account API token per granted "cloudflare:<scope> <zone|account>" pair and deletes it when the grant ends.
