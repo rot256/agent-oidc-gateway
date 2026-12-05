@@ -26,6 +26,21 @@ func ParseTarget(raw string) (Target, error) {
 	return Target{Template: name, Resource: resource}, nil
 }
 
+// ParseGrantTarget parses a requested aws:assume target. A nil templates set
+// checks syntax only; otherwise the template must be in templates.
+func ParseGrantTarget(raw string, templates map[string]struct{}) (Target, error) {
+	target, err := ParseTarget(raw)
+	if err != nil {
+		return Target{}, err
+	}
+	if templates != nil {
+		if _, ok := templates[target.Template]; !ok {
+			return Target{}, fmt.Errorf("unknown AWS template %q", target.Template)
+		}
+	}
+	return target, nil
+}
+
 func (t Target) String() string {
 	if t.Resource != "" {
 		return t.Template + "@" + t.Resource

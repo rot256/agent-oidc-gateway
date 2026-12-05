@@ -16,6 +16,11 @@ const (
 	maxDurationSeconds = 3600
 )
 
+// IsPermission reports whether p is the AWS permission.
+func IsPermission(p string) bool {
+	return p == Permission
+}
+
 type Config struct {
 	Region          string              `yaml:"region,omitempty"`
 	AccessKeyID     string              `yaml:"access_key_id,omitempty"`

@@ -70,8 +70,11 @@ func ValidateScope(scope string, cat *Catalog) error {
 	if githubpolicy.IsPermission(scope) {
 		return nil
 	}
+	if aws.IsPermission(scope) {
+		return nil
+	}
 	switch scope {
-	case aws.Permission, sshpolicy.PermSignCommit, secretpolicy.PermTokenUse, PermRefresh, PermLifetime3d, PermLifetime7d:
+	case sshpolicy.PermSignCommit, secretpolicy.PermTokenUse, PermRefresh, PermLifetime3d, PermLifetime7d:
 		return nil
 	}
 	if hetznerpolicy.IsPermission(scope) {
@@ -120,15 +123,10 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 		return sshpolicy.ParseSignCommitPair(permission, rawTarget)
 	}
 
-	if permission == aws.Permission {
-		target, err := aws.ParseTarget(rawTarget)
+	if aws.IsPermission(permission) {
+		target, err := aws.ParseGrantTarget(rawTarget, awsTemplates(cat))
 		if err != nil {
 			return Pair{}, err
-		}
-		if cat != nil {
-			if _, ok := cat.AWSTemplates[target.Template]; !ok {
-				return Pair{}, fmt.Errorf("unknown AWS template %q", target.Template)
-			}
 		}
 		return Pair{Permission: permission, Target: Target{Kind: TargetAWS, AWS: target}}, nil
 	}
@@ -161,6 +159,18 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 	}
 
 	return Pair{}, fmt.Errorf("unknown permission %q", permission)
+}
+
+// awsTemplates returns the configured AWS templates, or nil (syntax only)
+// for a nil catalog. A catalog without AWS templates yields an empty set.
+func awsTemplates(cat *Catalog) map[string]struct{} {
+	if cat == nil {
+		return nil
+	}
+	if cat.AWSTemplates == nil {
+		return map[string]struct{}{}
+	}
+	return cat.AWSTemplates
 }
 
 // cloudflareScopes returns the configured scopes, or nil (syntax only) for a
