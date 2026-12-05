@@ -26,7 +26,7 @@ go test -race ./...
 
 The agent-facing listener requires an ECDSA certificate and key file (from Tailscale, ACME, or a private CA); see the **TLS certificates** section of [docs/design.md](docs/design.md#tls-certificates) for `openssl` examples and client trust setup.
 
-Run the gateway against a SOPS-encrypted config file. For the example 2-of-2 policy, supply both recipients and require two key groups with a threshold of two.
+Run the gateway against a SOPS-encrypted config file. For the example 2-of-2 policy, supply both recipients and require two key groups with a threshold of two. Keep the `# gateway-bootstrap` comments above the five bootstrap sections in the example config so SOPS can leave them readable during locked startup.
 
 ```sh
 gateway \

@@ -2,9 +2,9 @@
 # Replace both recipient placeholders before running `sops --encrypt`.
 creation_rules:
   - path_regex: (^|/)gateway\.sops\.yaml$
-    # Keep only pre-unlock bootstrap fields plaintext; encrypt secrets, clients, and ACLs.
+    # Leave only sections marked with # gateway-bootstrap in gateway.sops.yaml plaintext.
     # Requires external TLS key file paths (not inline PEM) and a public PKCE IdP client.
-    unencrypted_regex: ^(instance|listen|status_page|idp|unlock)$
+    unencrypted_comment_regex: "^\\s*gateway-bootstrap\\s*$"
     # Require both the instance age key and the unlock passphrase (2-of-2).
     shamir_threshold: 2
     key_groups:
