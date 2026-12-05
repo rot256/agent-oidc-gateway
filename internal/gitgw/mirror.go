@@ -448,6 +448,12 @@ func (h *Handler) validateAndPushUpstreamLocked(
 		}
 	}
 
+	if !h.configStillCurrent() {
+		return updates, "denied", "config_changed", hookResponse{
+			Message: "gateway: Git configuration changed; retry",
+		}
+	}
+
 	err = h.withUpstreamSSH(ctx, expectedCmd, func(sockPath, token string) error {
 		env := h.upstreamSSHEnv(sockPath, token, quarantineEnv...)
 		out, err := h.runGitCombined(ctx, pushArgs, env)
