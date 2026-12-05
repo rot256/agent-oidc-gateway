@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -68,6 +69,7 @@ type Handler struct {
 	push            githubpolicy.PushPolicy
 	auth            Authorizer
 	liveConfig      func() *githubpolicy.GitHubConfig
+	operationConfig *githubpolicy.GitHubConfig
 	log             *auditlog.Logger
 	now             func() time.Time
 	dialTimeout     time.Duration
@@ -272,10 +274,17 @@ func (h *Handler) forOperation() (*Handler, error) {
 		return nil, errors.New("gitgw: live configuration unavailable")
 	}
 	op := *h
+	op.operationConfig = cfg
 	var err error
 	op.ownerSigner, op.hostKeys, op.hostKeyAlgos, op.upstreamAddr, err = parseUpstream(cfg.SSHKey, cfg.SSHUpstreamAddr, cfg.HostKeys)
 	op.repos, op.push = cfg.Repos, cfg.Push
 	return &op, err
+}
+
+// A new grant may appear while an old operation is being rechecked.
+// Keep that grant from authorizing use of the operation's retired policy.
+func (h *Handler) configStillCurrent() bool {
+	return h.liveConfig == nil || reflect.DeepEqual(h.operationConfig, h.liveConfig())
 }
 
 func atomicSymlink(target, linkPath string) error {
@@ -541,6 +550,10 @@ func (h *Handler) watchAuthorization(
 }
 
 func (h *Handler) verifyRepoIdentity(ctx context.Context, req sshgw.GitExecRequest, parsed ParsedCommand, auth *credservice.AuthorizationResult) bool {
+	if !h.configStillCurrent() {
+		writeChannelStderr(req.Channel, "gateway: Git configuration changed; retry\n")
+		return false
+	}
 	perm := "github:read"
 	if parsed.Direction == DirectionPush {
 		perm = "github:write"

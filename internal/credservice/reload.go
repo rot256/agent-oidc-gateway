@@ -73,7 +73,7 @@ func (m *Manager) applyReload(c *memoryCore, read func() ([]byte, error)) error 
 		return err
 	}
 	c.mu.Lock()
-	old, oldCF := c.cfg, c.cf
+	old, oldCF, resolver := c.cfg, c.cf, c.repoResolver
 	c.mu.Unlock()
 	if err := checkRestartFields(old, cfg); err != nil {
 		return err
@@ -85,8 +85,7 @@ func (m *Manager) applyReload(c *memoryCore, read func() ([]byte, error)) error 
 	}
 
 	catalog := buildCatalog(cfg)
-	resolver := m.opts.repoResolver
-	if resolver == nil {
+	if m.opts.repoResolver == nil && old.GitHub.Token != cfg.GitHub.Token {
 		resolver = githubpolicy.NewRepoResolver(cfg.GitHub)
 	}
 	cfChanged := !reflect.DeepEqual(old.Cloudflare, cfg.Cloudflare)
@@ -148,9 +147,10 @@ func checkRestartFields(old, next *config.Config) error {
 		return errors.New("SSH listener address or host/CA key change requires restart")
 	case old.AgeIdentity != next.AgeIdentity:
 		return errors.New("age_identity change requires restart")
-	case old.SSH.Addr != "" && (old.GitHub.EffectiveAPIBaseURL() != next.GitHub.EffectiveAPIBaseURL() ||
-		old.GitHub.SSHUpstreamAddr != next.GitHub.SSHUpstreamAddr):
-		return errors.New("Git upstream address change requires restart")
+	case old.GitHub.EffectiveAPIBaseURL() != next.GitHub.EffectiveAPIBaseURL():
+		return errors.New("GitHub API origin change requires restart")
+	case old.SSH.Addr != "" && old.GitHub.SSHUpstreamAddr != next.GitHub.SSHUpstreamAddr:
+		return errors.New("Git SSH upstream address change requires restart")
 	case !slices.Equal(old.Unlock, next.Unlock):
 		return errors.New("unlock principals change requires restart")
 	}
