@@ -1512,3 +1512,208 @@ func testRevokeDuringStalledUpload(t *testing.T, h2Upstream, h2Front bool) {
 		t.Errorf("teardown took %v", el)
 	}
 }
+
+// stalledUploads starts POSTs through a fixture's front server that declare
+// stalledDeclared bytes, send stalledSent, then trickle one byte every 2ms
+// until the response headers arrive (an HTTP/1 front can only write them
+// between two reads of the body) and then stop sending, leaving the upload
+// open. Connections are closed at test cleanup.
+type stalledUploads struct {
+	f       *concFixture
+	h2Front bool
+	mu      sync.Mutex
+	closers []io.Closer
+}
+
+func newStalledUploads(t *testing.T, f *concFixture, h2Front bool) *stalledUploads {
+	u := &stalledUploads{f: f, h2Front: h2Front}
+	t.Cleanup(func() {
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		for _, c := range u.closers {
+			_ = c.Close()
+		}
+	})
+	return u
+}
+
+func (u *stalledUploads) track(c io.Closer) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.closers = append(u.closers, c)
+}
+
+func trickleUpload(w io.Writer, headers <-chan struct{}) {
+	if _, err := w.Write(bytes.Repeat([]byte("u"), stalledSent)); err != nil {
+		return
+	}
+	tick := time.NewTicker(2 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-headers:
+			return
+		case <-tick.C:
+		}
+		if _, err := w.Write([]byte("u")); err != nil {
+			return
+		}
+	}
+}
+
+// start begins one upload on tok and returns its response once the headers
+// have arrived; from then on the client sends nothing more.
+func (u *stalledUploads) start(tok, pathQuery string) (*http.Response, error) {
+	f := u.f
+	headers := make(chan struct{})
+	defer close(headers)
+	if u.h2Front {
+		pr, pw := io.Pipe()
+		u.track(pw)
+		go trickleUpload(pw, headers)
+		req, err := http.NewRequest(http.MethodPost, f.front.URL+"/fwd/https/"+f.hostPort+pathQuery, pr)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.ContentLength = stalledDeclared
+		resp, err := f.front.Client().Do(req)
+		if err == nil && resp.ProtoMajor != 2 {
+			_ = resp.Body.Close()
+			return nil, fmt.Errorf("front answered over %s, want HTTP/2", resp.Proto)
+		}
+		return resp, err
+	}
+	// net/http's client buffers a fixed-length body, so drive the HTTP/1
+	// front by hand to get the trickle onto the wire.
+	c, err := net.DialTimeout("tcp", strings.TrimPrefix(f.front.URL, "http://"), 5*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	u.track(c)
+	_, err = fmt.Fprintf(c, "POST /fwd/https/%s%s HTTP/1.1\r\nHost: gw\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n",
+		f.hostPort, pathQuery, tok, stalledDeclared)
+	if err != nil {
+		return nil, err
+	}
+	go trickleUpload(c, headers)
+	return http.ReadResponse(bufio.NewReader(c), nil)
+}
+
+// TestConcurrencyRevokeMidResponseUpload revokes a grant while its responses
+// are already streaming to the clients and the clients' uploads are still
+// open but stalled. Every response body must end with an error within
+// promptBound of the revoke, and every upstream request must end, without
+// the client sending another byte.
+func TestConcurrencyRevokeMidResponseUpload(t *testing.T) {
+	t.Parallel()
+	for _, h2Front := range []bool{false, true} {
+		for _, h2Upstream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("h2front=%v/h2=%v", h2Front, h2Upstream), func(t *testing.T) {
+				t.Parallel()
+				testRevokeMidResponseUpload(t, h2Upstream, h2Front)
+			})
+		}
+	}
+}
+
+func testRevokeMidResponseUpload(t *testing.T, h2Upstream, h2Front bool) {
+	tok := concToken(1)
+	n := concSize(8, 2)
+	var upstreamErrs atomic.Int32
+	upstreamEnded := make(chan struct{}, n)
+	stop := make(chan struct{})
+	defer close(stop) // unblocks upstream handlers if the test fails early
+	f := newConcFixtureFront(t, h2Upstream, h2Front, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() { upstreamEnded <- struct{}{} }()
+		rc := http.NewResponseController(w)
+		_ = rc.EnableFullDuplex()
+		if _, err := io.ReadFull(r.Body, make([]byte, stalledForwarded)); err != nil {
+			upstreamErrs.Add(1)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "pre\n")
+		_ = rc.Flush()
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-stop:
+		}
+	}))
+	f.grant(tok, "alice-duplex-secret")
+	uploads := newStalledUploads(t, f, h2Front)
+
+	type result struct {
+		rest    []byte
+		err     error
+		elapsed time.Duration
+	}
+	var (
+		revokeStart time.Time
+		revoking    = make(chan struct{})
+		ready       = make(chan error, n)
+		results     = make(chan result, n)
+	)
+	for range n {
+		go func() {
+			resp, err := uploads.start(tok, "/upload")
+			if err != nil {
+				ready <- err
+				return
+			}
+			defer resp.Body.Close()
+			br := bufio.NewReader(resp.Body)
+			line, err := br.ReadString('\n')
+			if resp.StatusCode != http.StatusOK || line != "pre\n" || err != nil {
+				ready <- fmt.Errorf("status=%d line=%q err=%v", resp.StatusCode, line, err)
+				return
+			}
+			ready <- nil
+			<-revoking
+			var res result
+			res.rest, res.err = io.ReadAll(br)
+			res.elapsed = time.Since(revokeStart)
+			results <- res
+		}()
+	}
+	setup := time.NewTimer(5 * time.Second)
+	defer setup.Stop()
+	for range n {
+		select {
+		case err := <-ready:
+			if err != nil {
+				t.Fatalf("response did not start while uploading: %v", err)
+			}
+		case <-setup.C:
+			t.Fatalf("responses did not start while uploading")
+		}
+	}
+	revokeStart = time.Now()
+	close(revoking)
+	f.auth.Revoke(tok)
+
+	timer := time.NewTimer(promptBound + time.Second)
+	defer timer.Stop()
+	for range n {
+		select {
+		case res := <-results:
+			switch {
+			case res.err == nil:
+				t.Errorf("response stream ended cleanly after revoke (rest %q)", res.rest)
+			case len(res.rest) != 0:
+				t.Errorf("response carried %q after revoke", res.rest)
+			case res.elapsed > promptBound:
+				t.Errorf("response took %v to end after revoke", res.elapsed)
+			}
+		case <-timer.C:
+			t.Fatalf("response streams not ended within %v of revoke (handler hung)", promptBound)
+		}
+	}
+	if got := waitN(upstreamEnded, n, promptBound); got != n {
+		t.Errorf("upstream saw %d/%d requests end after revoke", got, n)
+	}
+	if e := upstreamErrs.Load(); e != 0 {
+		t.Errorf("upstream failed to read the forwarded body %d times", e)
+	}
+}

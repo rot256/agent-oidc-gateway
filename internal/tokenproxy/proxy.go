@@ -755,7 +755,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(resp.StatusCode)
 	_ = rc.Flush()
 
-	setOnRevoke(func() { _ = resp.Body.Close() })
+	// The transport may still be reading the client's upload, holding the
+	// request body's lock while it waits for more bytes. Interrupt that read
+	// too, or the abort would wait for the client in the deferred
+	// scanner.Close.
+	setOnRevoke(func() {
+		_ = resp.Body.Close()
+		if scanner != nil {
+			_ = rc.SetReadDeadline(time.Now())
+			_ = scanner.Close()
+		}
+	})
 	defer setOnRevoke(nil)
 
 	stream := newStreamRedactor(redactor)
