@@ -670,12 +670,7 @@ func (bc *bastionConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.R
 			}
 			authRes, err := bc.recheck("exec")
 			if err != nil {
-				bc.srv.log.Warn("ssh_exec_denied",
-					"session", bc.sessionID,
-					"box", bc.box,
-					"account", bc.account,
-					"command", payload.Command,
-				)
+				bc.srv.log.Warn("ssh_exec_denied", bc.channelAuditFields("", "exec", payload.Command)...)
 				replyRequest(req, false)
 				if errors.Is(err, credservice.ErrInvalidSession) {
 					bc.closeAll()
@@ -900,17 +895,41 @@ func (bc *bastionConn) openUpstreamSession() (ssh.Channel, <-chan *ssh.Request, 
 	return upCh, upReqs, err
 }
 
-func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, grantID, mode, logCommand string, clientClosed <-chan struct{}) {
+// channelAuditFields summarizes the command without recording its arguments.
+// SSH exec carries shell source, not argv, so only a literal first word is
+// reported as a program name. Assignments, quoting and shell syntax are not
+// evaluated. The remaining text is reported only as a byte length.
+func (bc *bastionConn) channelAuditFields(grantID, mode, command string) []any {
+	fields := []any{"session", bc.sessionID, "box", bc.box, "account", bc.account, "operation", mode}
+	if grantID != "" {
+		fields = append(fields, "grant", grantID)
+	}
+	if mode != "exec" {
+		return fields
+	}
+
+	command = strings.TrimLeft(command, " \t")
+	word, rest := command, ""
+	if i := strings.IndexAny(command, " \t"); i >= 0 {
+		word, rest = command[:i], strings.TrimLeft(command[i:], " \t")
+	}
+	if word == "" || strings.ContainsFunc(word, func(c rune) bool {
+		return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' ||
+			c >= '0' && c <= '9' || strings.ContainsRune("/._+-", c))
+	}) {
+		return append(fields, "command_bytes", len(command))
+	}
+	program := word[strings.LastIndexByte(word, '/')+1:]
+	if program == "" || len(program) > 128 {
+		return append(fields, "command_bytes", len(command))
+	}
+	return append(fields, "program", program, "argument_bytes", len(rest))
+}
+
+func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, grantID, mode, command string, clientClosed <-chan struct{}) {
 	upCh, upReqs, err := bc.openUpstreamSession()
 	if err != nil {
-		bc.srv.log.Warn("ssh_upstream_failed",
-			"session", bc.sessionID,
-			"grant", grantID,
-			"box", bc.box,
-			"account", bc.account,
-			"command", logCommand,
-			"error", err.Error(),
-		)
+		bc.srv.log.Warn("ssh_upstream_failed", append(bc.channelAuditFields(grantID, mode, command), "error", err.Error())...)
 		replyRequest(req, false)
 		return
 	}
@@ -919,7 +938,7 @@ func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, grantID
 	var ok bool
 	switch mode {
 	case "exec":
-		ok, err = upCh.SendRequest("exec", true, ssh.Marshal(struct{ Command string }{Command: logCommand}))
+		ok, err = upCh.SendRequest("exec", true, ssh.Marshal(struct{ Command string }{Command: command}))
 	case "sftp":
 		ok, err = upCh.SendRequest("subsystem", true, ssh.Marshal(struct{ Subsystem string }{Subsystem: "sftp"}))
 	default:
@@ -928,13 +947,7 @@ func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, grantID
 	}
 	if err != nil || !ok {
 		go ssh.DiscardRequests(upReqs)
-		bc.srv.log.Warn("ssh_upstream_request_rejected",
-			"session", bc.sessionID,
-			"grant", grantID,
-			"box", bc.box,
-			"account", bc.account,
-			"command", logCommand,
-		)
+		bc.srv.log.Warn("ssh_upstream_request_rejected", bc.channelAuditFields(grantID, mode, command)...)
 		replyRequest(req, false)
 		return
 	}
@@ -1034,12 +1047,5 @@ func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, grantID
 	_ = upCh.Close()
 	stdinWG.Wait()
 
-	bc.srv.log.Info("ssh_bastion_channel",
-		"session", bc.sessionID,
-		"grant", grantID,
-		"box", bc.box,
-		"account", bc.account,
-		"command", logCommand,
-		"exit_status", status,
-	)
+	bc.srv.log.Info("ssh_bastion_channel", append(bc.channelAuditFields(grantID, mode, command), "exit_status", status)...)
 }
