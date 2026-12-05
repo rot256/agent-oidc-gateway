@@ -1110,14 +1110,7 @@ func (c *memoryCore) dropSessionTokensLocked(s *sessionState) {
 }
 
 func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) (*CapabilitiesResult, error) {
-	perms := []PermissionCapability{
-		{Permission: "github:read", Description: "Fetch and read PRs, issues, CI runs, and CI logs", TargetFormat: "owner/name"},
-		{Permission: "github:write", Description: "Push to your session's own branch prefix", TargetFormat: "owner/name or owner/name@branch"},
-		{Permission: "github:pr", Description: "Create PRs from your session's own branch and edit or comment on your own PRs", TargetFormat: "owner/name"},
-		{Permission: "github:comment", Description: "Comment on issues and PRs", TargetFormat: "owner/name or owner/name#123"},
-		{Permission: "github:merge", Description: "Merge PRs within the granted target", TargetFormat: "owner/name, owner/name@branch, or owner/name#123"},
-		{Permission: "github:ci-rerun", Description: "Re-run workflow runs within the granted target (never dispatch, cancel, or delete)", TargetFormat: "owner/name, owner/name@branch, or owner/name#123"},
-		{Permission: "github:issue", Description: "Create issues and set issue state", TargetFormat: "owner/name"},
+	perms := slices.Concat(githubpolicy.PermissionCapabilities(), []PermissionCapability{
 		{Permission: "sign:commit", Description: "Sign git commits as the owner", TargetFormat: `"" (empty)`},
 		{Permission: secretpolicy.PermTokenUse, Description: secretpolicy.PermissionDescription, TargetFormat: secretpolicy.TargetFormat},
 		{Permission: "ssh:<box>:<account>", Description: "Run commands (exec) and transfer files (sftp) on a configured box as that account; no interactive shell (also :exec and :sftp variants)", TargetFormat: "<box>"},
@@ -1128,19 +1121,9 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 		{Permission: "hetzner:storage:read", Description: "Read-only access to Storage Boxes, snapshots, subaccounts, and folders on api.hetzner.com", TargetFormat: "<project>"},
 		{Permission: "hetzner:storage:write", Description: "Read, modify, delete, and run non-dangerous actions on Storage Boxes, snapshots, and subaccounts (optionally limited by Storage Box label)", TargetFormat: "<project> or <project>[<label>=<value>]"},
 		{Permission: "hetzner:storage:dangerous", Description: "Create Storage Boxes and subaccounts or run dangerous actions (password resets, access settings, home directory changes, snapshot rollback, protection changes; file-access credentials created outlive the grant)", TargetFormat: "<project> or <project>[<label>=<value>]"},
-	}
-
-	repoPolicies := make([]RepoPolicyCapability, 0, len(c.cfg.GitHub.Repos))
-	for repo, pol := range c.cfg.GitHub.Repos {
-		repoPolicies = append(repoPolicies, RepoPolicyCapability{
-			Repo:           repo,
-			ProtectedPaths: append([]string(nil), pol.ProtectedPaths...),
-			AllowedBases:   append([]string(nil), pol.AllowedBases...),
-		})
-	}
-	slices.SortFunc(repoPolicies, func(a, b RepoPolicyCapability) int {
-		return cmp.Compare(a.Repo, b.Repo)
 	})
+
+	repoPolicies := githubpolicy.Capabilities(c.cfg.GitHub.Repos)
 
 	boxes := make([]BoxCapability, 0, len(c.cfg.Boxes))
 	for name, box := range c.cfg.Boxes {
@@ -1178,7 +1161,7 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 
 	res := &CapabilitiesResult{
 		Permissions:      perms,
-		GitHubScope:      "any repository the owner can reach (exact targets only, no wildcards)",
+		GitHubScope:      githubpolicy.Scope,
 		RepoPolicies:     repoPolicies,
 		Boxes:            boxes,
 		Secrets:          secrets,
@@ -1203,7 +1186,7 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 			return nil, err
 		}
 		s.lastUsedAt = now
-		res.BranchPrefix = "agent/" + s.id + "/"
+		res.BranchPrefix = githubpolicy.BranchPrefix(s.id)
 		for _, gid := range s.grantOrder {
 			if g, ok := s.grants[gid]; ok && c.isGrantLiveLocked(g, now) {
 				res.LiveGrants = append(res.LiveGrants, grantToView(g))
@@ -1515,7 +1498,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 
 	privateRead := false
 	for _, p := range approvalPairs {
-		if p.Permission == "github:read" {
+		if githubpolicy.IsPrivateRead(p.Permission) {
 			privateRead = true
 			break
 		}

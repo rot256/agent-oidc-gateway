@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
@@ -859,7 +860,7 @@ func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*PRMutationRe
 		return nil, err
 	}
 
-	wantPrefix := "agent/" + auth.SessionID + "/"
+	wantPrefix := githubpolicy.BranchPrefix(auth.SessionID)
 	if !strings.HasPrefix(in.Head, wantPrefix) || len(in.Head) <= len(wantPrefix) {
 		s.logWarn("github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", "pr_create", "repo", canonRepo, "reason", "head_prefix_mismatch")
 		return nil, fmt.Errorf("%w: head branch must be under %s", ErrPolicyDenied, wantPrefix)
@@ -962,9 +963,8 @@ func (s *Service) authorizeOwnedPR(ctx context.Context, sessionKey, tool, owner,
 		if capErr != nil {
 			return nil, err
 		}
-		sid, ok := strings.CutPrefix(caps.BranchPrefix, "agent/")
-		sid = strings.TrimSuffix(sid, "/")
-		if !ok || sid == "" {
+		sid, ok := githubpolicy.SessionFromBranchPrefix(caps.BranchPrefix)
+		if !ok {
 			s.logWarn("github_tool_denied", "tool", tool, "repo", canonRepo, "reason", "access_denied")
 			return nil, err
 		}
@@ -1004,7 +1004,7 @@ func (s *Service) authorizeOwnedPR(ctx context.Context, sessionKey, tool, owner,
 		s.logWarn("github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", tool, "repo", canonRepo, "reason", "invalid_head_branch")
 		return nil, fmt.Errorf("%w: pull request #%d has invalid head branch", ErrPolicyDenied, number)
 	}
-	wantPrefix := "agent/" + auth.SessionID + "/"
+	wantPrefix := githubpolicy.BranchPrefix(auth.SessionID)
 	if !strings.HasPrefix(pr.Head.Ref, wantPrefix) || len(pr.Head.Ref) <= len(wantPrefix) {
 		s.logWarn("github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", tool, "repo", canonRepo, "reason", "head_prefix_mismatch")
 		return nil, fmt.Errorf("%w: pull request #%d head branch must be under %s", ErrPolicyDenied, number, wantPrefix)

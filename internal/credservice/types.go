@@ -8,7 +8,9 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -120,19 +122,9 @@ type Service interface {
 	Close() error
 }
 
-// PermissionCapability describes one grantable permission class (§5.1a).
-type PermissionCapability struct {
-	Permission   string `json:"permission"`
-	Description  string `json:"description"`
-	TargetFormat string `json:"target_format"`
-}
-
-// RepoPolicyCapability describes per-repo push rules configured on this instance.
-type RepoPolicyCapability struct {
-	Repo           string   `json:"repo"`
-	ProtectedPaths []string `json:"protected_paths,omitempty"`
-	AllowedBases   []string `json:"allowed_bases,omitempty"`
-}
+// PermissionCapability describes one grantable permission class (§5.1a). It
+// lives in grantval so backend policy packages can describe their permissions.
+type PermissionCapability = grantval.PermissionCapability
 
 // BoxCapability describes a configured SSH box and its grantable accounts.
 type BoxCapability struct {
@@ -158,19 +150,19 @@ type LifetimesCapability struct {
 
 // CapabilitiesResult is the inventory returned by the MCP capabilities() tool (§5.1a).
 type CapabilitiesResult struct {
-	Permissions      []PermissionCapability          `json:"permissions"`
-	GitHubScope      string                          `json:"github_scope"`
-	RepoPolicies     []RepoPolicyCapability          `json:"repo_policies"`
-	Boxes            []BoxCapability                 `json:"boxes"`
-	AWSTemplates     []aws.TemplateDescription       `json:"aws_templates,omitempty"`
-	Secrets          []secretpolicy.SecretCapability `json:"secrets"`
-	HetznerProjects  []HetznerProjectCapability      `json:"hetzner_projects,omitempty"`
-	ApprovalFree     []string                        `json:"approval_free,omitempty"`
-	SigningPublicKey string                          `json:"signing_public_key,omitempty"`
-	Lifetimes        LifetimesCapability             `json:"lifetimes"`
-	BranchPrefix     string                          `json:"branch_prefix,omitempty"`
-	LiveGrants       []GrantView                     `json:"live_grants,omitempty"`
-	Cloudflare       *cloudflare.Capability          `json:"cloudflare,omitempty"`
+	Permissions      []PermissionCapability              `json:"permissions"`
+	GitHubScope      string                              `json:"github_scope"`
+	RepoPolicies     []githubpolicy.RepoPolicyCapability `json:"repo_policies"`
+	Boxes            []BoxCapability                     `json:"boxes"`
+	AWSTemplates     []aws.TemplateDescription           `json:"aws_templates,omitempty"`
+	Secrets          []secretpolicy.SecretCapability     `json:"secrets"`
+	HetznerProjects  []HetznerProjectCapability          `json:"hetzner_projects,omitempty"`
+	ApprovalFree     []string                            `json:"approval_free,omitempty"`
+	SigningPublicKey string                              `json:"signing_public_key,omitempty"`
+	Lifetimes        LifetimesCapability                 `json:"lifetimes"`
+	BranchPrefix     string                              `json:"branch_prefix,omitempty"`
+	LiveGrants       []GrantView                         `json:"live_grants,omitempty"`
+	Cloudflare       *cloudflare.Capability              `json:"cloudflare,omitempty"`
 }
 
 // PairInput is an unparsed (permission, target) pair submitted by an agent.

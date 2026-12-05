@@ -2,7 +2,8 @@
 // calls by name: the repo-scoped github:* permissions and the repo target
 // grammar (owner/name, owner/name@branch, owner/name#123) with its covering
 // and wide-index rules, the `github` configuration, its validation and
-// credential summaries, and the github:* credential group rules. The covering and wide-index hooks run under the
+// credential summaries, the github:* credential group rules, and the
+// capability descriptions of the permissions and configured repo policies. The covering and wide-index hooks run under the
 // credservice core lock, so they must stay pure: no locks, no I/O. It imports
 // only the shared grantval and cfgval leaves, never grants, config,
 // credservice, mcpserver, statuspage, docs, idp or a backend runtime package,

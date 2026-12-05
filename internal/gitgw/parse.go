@@ -238,7 +238,7 @@ func ValidateAgentBranchRef(sessionID, ref string) error {
 	if !reSessionID.MatchString(sessionID) {
 		return errors.New("invalid session ID")
 	}
-	prefix := "refs/heads/agent/" + sessionID + "/"
+	prefix := "refs/heads/" + githubpolicy.BranchPrefix(sessionID)
 	if !strings.HasPrefix(ref, prefix) {
 		return fmt.Errorf("ref %q is outside allowed prefix %s...", ref, prefix)
 	}

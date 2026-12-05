@@ -1,5 +1,6 @@
 // Package grantval holds the canonical (permission, target) value types shared by
-// the grants dispatcher and the credential backends, plus the small string
+// the grants dispatcher and the credential backends, the PermissionCapability
+// row the backends describe their permissions with, plus the small string
 // helpers their grammars and access rules have in common. It imports no other
 // gateway package except the aws target type, so every backend can use it.
 package grantval
@@ -136,6 +137,13 @@ func (p Pair) String() string {
 		return p.Permission
 	}
 	return p.Permission + " " + t
+}
+
+// PermissionCapability describes one grantable permission class (§5.1a).
+type PermissionCapability struct {
+	Permission   string `json:"permission"`
+	Description  string `json:"description"`
+	TargetFormat string `json:"target_format"`
 }
 
 // Catalog supplies configured boxes and tokenized secrets so permissions and

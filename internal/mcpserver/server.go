@@ -20,6 +20,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/docs"
 	"github.com/rot256/agent-oidc-gateway/internal/github"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -68,7 +69,7 @@ type LiveGrantOutput struct {
 type CapabilitiesOutput struct {
 	Permissions      []credservice.PermissionCapability     `json:"permissions"`
 	GitHubScope      string                                 `json:"github_scope"`
-	RepoPolicies     []credservice.RepoPolicyCapability     `json:"repo_policies"`
+	RepoPolicies     []githubpolicy.RepoPolicyCapability    `json:"repo_policies"`
 	Boxes            []credservice.BoxCapability            `json:"boxes"`
 	AWSTemplates     []aws.TemplateDescription              `json:"aws_templates,omitempty"`
 	Secrets          []secretpolicy.SecretCapability        `json:"secrets"`
@@ -332,7 +333,7 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 			Refresh:            res.Refresh,
 		}
 		if res.SessionID != "" {
-			out.BranchPrefix = "agent/" + res.SessionID + "/"
+			out.BranchPrefix = githubpolicy.BranchPrefix(res.SessionID)
 		}
 		if len(res.AutoGrantedPairs) > 0 {
 			out.AutoGrantedPairs = formatPairs(res.AutoGrantedPairs)
