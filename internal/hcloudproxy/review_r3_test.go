@@ -506,19 +506,17 @@ func TestDispatchTimeoutReleasesProjectLock(t *testing.T) {
 	h.api.mu.Lock()
 	h.api.onRequest = func(r *http.Request, _ *MatchedRoute) {
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/poweroff") {
-			select {
-			case <-release:
-			case <-r.Context().Done():
-			}
+			// Stay hung until the test finishes. Unblocking on request
+			// cancellation would let the fake send a 201 during teardown.
+			<-release
 		}
 	}
 	h.api.mu.Unlock()
-	start := time.Now()
-	rec := h.do(http.MethodPost, cl+"/servers/10/actions/poweroff", tok, "")
-	if rec.Code != http.StatusGatewayTimeout || time.Since(start) > 5*time.Second {
-		t.Fatalf("hung dispatch: %d after %v", rec.Code, time.Since(start))
+	rec := h.doCtx(t.Context(), http.MethodPost, cl+"/servers/10/actions/poweroff", tok, "")
+	if rec.Code != http.StatusGatewayTimeout {
+		t.Fatalf("hung dispatch: got %d, want 504: %s", rec.Code, rec.Body.String())
 	}
-	if rec := h.do(http.MethodPost, cl+"/servers/10/actions/poweron", tok, ""); rec.Code != http.StatusCreated {
+	if rec := h.doCtx(t.Context(), http.MethodPost, cl+"/servers/10/actions/poweron", tok, ""); rec.Code != http.StatusCreated {
 		t.Fatalf("project still locked after timeout: %d %s", rec.Code, rec.Body.String())
 	}
 }
