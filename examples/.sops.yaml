@@ -1,16 +1,8 @@
 # SOPS creation rules for gateway.sops.yaml (https://github.com/getsops/sops).
-# Replace both recipient placeholders before running `sops --encrypt`.
+# Replace the recipient placeholder with the public key printed by age-keygen.
 creation_rules:
   - path_regex: (^|/)gateway\.sops\.yaml$
     # Leave only sections marked with # gateway-bootstrap in gateway.sops.yaml plaintext.
     # Requires external TLS key file paths (not inline PEM) and a public PKCE IdP client.
     unencrypted_comment_regex: "^\\s*gateway-bootstrap\\s*$"
-    # Require both the instance age key and the unlock passphrase (2-of-2).
-    shamir_threshold: 2
-    key_groups:
-      - age:
-          # Instance age public key (from `age-keygen -o instance.age`).
-          - age1REPLACE_ME_INSTANCE_AGE_PUBLIC_KEY
-      - age:
-          # Passphrase-derived sym recipient (from `age-plugin-sym recipient`).
-          - age1sym1REPLACE_ME_PASSPHRASE_SYM_RECIPIENT
+    age: age1REPLACE_ME_GATEWAY_AGE_PUBLIC_KEY

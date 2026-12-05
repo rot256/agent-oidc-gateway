@@ -1099,7 +1099,11 @@ func (h *Handler) handleUnlock(w http.ResponseWriter, r *http.Request, sess *uiS
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		}
-		h.renderUnlock(w, r, sess, http.StatusForbidden, "Unlock failed")
+		msg := "Unlock failed"
+		if errors.Is(err, config.ErrEmbeddedIdentityRecipient) {
+			msg = "Unlock failed: " + config.ErrEmbeddedIdentityRecipient.Error()
+		}
+		h.renderUnlock(w, r, sess, http.StatusForbidden, msg)
 		return
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)

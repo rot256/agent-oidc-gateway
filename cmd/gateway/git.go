@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -43,6 +44,13 @@ func (g *runningGateway) newGitHandler(cfg *config.Config, log *auditlog.Logger)
 			HostKeys:     cfg.GitHub.HostKeys,
 			Repos:        cfg.GitHub.Repos,
 			Push:         cfg.GitHub.Push,
+			LiveConfig: func() *githubpolicy.GitHubConfig {
+				current := g.svc.Config()
+				if current == nil {
+					return nil
+				}
+				return &current.GitHub
+			},
 		}, g.svc, log)
 		if err != nil {
 			if tempDataDir != "" {
@@ -63,4 +71,17 @@ func closeGitHandler(gitHandler *gitgw.Handler, tempDataDir string) {
 	if tempDataDir != "" {
 		_ = os.RemoveAll(tempDataDir)
 	}
+}
+
+func validateGitReload(cfg *config.Config) error {
+	if strings.TrimSpace(cfg.SSH.Addr) == "" {
+		return nil
+	}
+	if cfg.GitHub.EffectiveAPIBaseURL() != githubpolicy.DefaultGitHubAPIBaseURL && strings.TrimSpace(cfg.GitHub.SSHUpstreamAddr) == "" {
+		return errors.New("git SSH requires github.ssh_upstream_addr for a custom GitHub API origin")
+	}
+	if err := gitgw.ValidateUpstream(cfg.GitHub); err != nil {
+		return errors.New("invalid Git SSH key or pinned host keys")
+	}
+	return nil
 }

@@ -194,6 +194,9 @@ const sessionsPageHTML = `<!DOCTYPE html>
       {{- end}}
     </div>
 
+    {{- if not .Snapshot.Reload.At.IsZero}}
+    <div class="card"><div class="sess"><span class="smeta">Config reload {{.Snapshot.Reload.At.Format "2006-01-02 15:04:05 MST"}}: {{if .Snapshot.Reload.Error}}failed · {{.Snapshot.Reload.Error}}{{else}}succeeded{{end}}</span></div></div>
+    {{- end}}
     {{- if not .Snapshot.Sessions}}
     <div class="card"><div class="sess"><span class="smeta">No active sessions</span></div></div>
     {{- end}}

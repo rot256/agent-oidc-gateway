@@ -11,6 +11,7 @@ import (
 
 // deferredMint holds a token reservation and the grant values captured under c.mu.
 type deferredMint struct {
+	cf    *cloudflare.Manager
 	grant *grantState
 	pair  grants.Pair
 	ctx   context.Context
@@ -35,7 +36,7 @@ func (c *memoryCore) issueCloudflareTokenLocked(g *grantState, p grants.Pair) (I
 	rec.secretName = p.String()
 	rec.destination = c.cf.Origin()
 	tok.Secret, tok.Destination = rec.secretName, rec.destination
-	return tok, deferredMint{grant: g, pair: p, ctx: g.ctx, end: g.expiresAt, token: tok.Token, hash: hash}, nil
+	return tok, deferredMint{cf: c.cf, grant: g, pair: p, ctx: g.ctx, end: g.expiresAt, token: tok.Token, hash: hash}, nil
 }
 
 // runDeferredMints mints upstream credentials behind freshly issued gwt_
@@ -46,7 +47,7 @@ func (c *memoryCore) issueCloudflareTokenLocked(g *grantState, p grants.Pair) (I
 func (c *memoryCore) runDeferredMints(ctx context.Context, jobs []deferredMint) []PairFailure {
 	var failures []PairFailure
 	for _, j := range jobs {
-		_, err := c.cf.TokenForPair(ctx, j.ctx, j.grant.id, j.pair, j.end)
+		_, err := j.cf.TokenForPair(ctx, j.ctx, j.grant.id, j.pair, j.end)
 		if err == nil {
 			continue
 		}

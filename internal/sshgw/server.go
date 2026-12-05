@@ -419,11 +419,12 @@ type bastionConn struct {
 
 	dialMu sync.Mutex
 
-	mu         sync.Mutex
-	closed     bool
-	upstream   *ssh.Client
-	watched    map[string]struct{}
-	signGuards map[string]func() // by signing grant, held until transport shutdown
+	mu             sync.Mutex
+	closed         bool
+	upstream       *ssh.Client
+	upstreamConfig sshpolicy.BoxCredentials
+	watched        map[string]struct{}
+	signGuards     map[string]func() // by signing grant, held until transport shutdown
 
 	wg sync.WaitGroup
 }
@@ -453,6 +454,7 @@ func (bc *bastionConn) closeAll() {
 	bc.closed = true
 	up := bc.upstream
 	bc.upstream = nil
+	bc.upstreamConfig = sshpolicy.BoxCredentials{}
 	bc.mu.Unlock()
 
 	bc.cancel()
@@ -798,34 +800,32 @@ func replyRequest(req *ssh.Request, ok bool) {
 }
 
 func (bc *bastionConn) getUpstream() (*ssh.Client, error) {
-	bc.mu.Lock()
-	if bc.closed {
-		bc.mu.Unlock()
-		return nil, net.ErrClosed
-	}
-	if bc.upstream != nil {
-		up := bc.upstream
-		bc.mu.Unlock()
-		return up, nil
-	}
-	bc.mu.Unlock()
-
 	bc.dialMu.Lock()
 	defer bc.dialMu.Unlock()
 
+	creds, err := bc.srv.svc.BoxCredentials(bc.box, bc.account)
+	if err != nil {
+		return nil, err
+	}
+
 	bc.mu.Lock()
 	if bc.closed {
 		bc.mu.Unlock()
 		return nil, net.ErrClosed
 	}
-	if bc.upstream != nil {
-		up := bc.upstream
+	previous := bc.upstream
+	if previous != nil && bc.upstreamConfig == *creds {
 		bc.mu.Unlock()
-		return up, nil
+		return previous, nil
 	}
+	bc.upstream = nil
+	bc.upstreamConfig = sshpolicy.BoxCredentials{}
 	bc.mu.Unlock()
+	if previous != nil {
+		_ = previous.Close()
+	}
 
-	up, err := bc.dialUpstream()
+	up, err := bc.dialUpstream(creds)
 	if err != nil {
 		return nil, err
 	}
@@ -837,6 +837,7 @@ func (bc *bastionConn) getUpstream() (*ssh.Client, error) {
 		return nil, net.ErrClosed
 	}
 	bc.upstream = up
+	bc.upstreamConfig = *creds
 	bc.mu.Unlock()
 	return up, nil
 }
@@ -845,6 +846,7 @@ func (bc *bastionConn) resetUpstream(failed *ssh.Client) {
 	bc.mu.Lock()
 	if bc.upstream == failed {
 		bc.upstream = nil
+		bc.upstreamConfig = sshpolicy.BoxCredentials{}
 	}
 	bc.mu.Unlock()
 	if failed != nil {
@@ -852,12 +854,7 @@ func (bc *bastionConn) resetUpstream(failed *ssh.Client) {
 	}
 }
 
-func (bc *bastionConn) dialUpstream() (*ssh.Client, error) {
-	creds, err := bc.srv.svc.BoxCredentials(bc.box, bc.account)
-	if err != nil {
-		return nil, err
-	}
-
+func (bc *bastionConn) dialUpstream(creds *sshpolicy.BoxCredentials) (*ssh.Client, error) {
 	pinnedKey, _, _, _, err := ssh.ParseAuthorizedKey([]byte(strings.TrimSpace(creds.HostKey)))
 	if err != nil {
 		return nil, errors.New("invalid pinned upstream host key")

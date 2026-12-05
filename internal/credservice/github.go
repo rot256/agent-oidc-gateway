@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
@@ -28,12 +29,12 @@ func matchesRepoBinding(g *grantState, pair grants.Pair, repoID int64) bool {
 	return repoID == 0 || g.repoBindings[repoSlug(pair)].id == repoID
 }
 
-func (c *memoryCore) resolveRepo(ctx context.Context, slug string) (int64, error) {
+func (c *memoryCore) resolveRepo(ctx context.Context, slug string, resolver githubpolicy.RepoResolver) (int64, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(c.baseCtx, cancel)
 	defer stop()
 	defer cancel()
-	id, err := c.repoResolver(ctx, slug)
+	id, err := resolver(ctx, slug)
 	if err != nil {
 		return 0, fmt.Errorf("%w: %s: %v", ErrRepositoryIdentity, slug, err)
 	}
@@ -46,7 +47,7 @@ func (c *memoryCore) resolveRepo(ctx context.Context, slug string) (int64, error
 // Pin the exact spelling and ID at request time. For a manually approved
 // pair, a failed lookup still produces a pending request, but cannot be
 // approved. Do not expose repository existence to the requesting agent.
-func (c *memoryCore) prepareRepoBindings(ctx context.Context, req RequestAccessInput, pairs []grants.Pair) (map[string]repoBinding, error) {
+func (c *memoryCore) prepareRepoBindings(ctx context.Context, req RequestAccessInput, pairs []grants.Pair, cfg *config.Config, resolver githubpolicy.RepoResolver) (map[string]repoBinding, error) {
 	var bindings map[string]repoBinding
 	auto := make(map[string]bool)
 	for i, pair := range pairs {
@@ -65,7 +66,7 @@ func (c *memoryCore) prepareRepoBindings(ctx context.Context, req RequestAccessI
 			bindings = make(map[string]repoBinding)
 		}
 		bindings[key] = repoBinding{slug: slug, id: -1} // unresolved, cannot deduplicate
-		auto[key] = auto[key] || c.isAutoApprovedPair(pair)
+		auto[key] = auto[key] || cfg.IsAutoApprovedPair(pair)
 	}
 	if len(bindings) == 0 {
 		return nil, nil
@@ -79,7 +80,7 @@ func (c *memoryCore) prepareRepoBindings(ctx context.Context, req RequestAccessI
 		}
 	}
 	for key, b := range bindings {
-		id, err := c.resolveRepo(ctx, b.slug)
+		id, err := c.resolveRepo(ctx, b.slug, resolver)
 		if err != nil {
 			// Auto-approved access is already authorized by the owner.
 			if auto[key] {
@@ -106,13 +107,13 @@ func bindingsForPairs(bindings map[string]repoBinding, pairs []grants.Pair) map[
 	return subset
 }
 
-func (c *memoryCore) approveRepoBindings(ctx context.Context, bindings map[string]repoBinding) (map[string]repoBinding, error) {
+func (c *memoryCore) approveRepoBindings(ctx context.Context, bindings map[string]repoBinding, resolver githubpolicy.RepoResolver) (map[string]repoBinding, error) {
 	resolved := make(map[string]repoBinding, len(bindings))
 	for key, b := range bindings {
 		if b.id <= 0 {
 			return nil, fmt.Errorf("%w: %s was not verified when requested", ErrRepositoryIdentity, b.slug)
 		}
-		id, err := c.resolveRepo(ctx, b.slug)
+		id, err := c.resolveRepo(ctx, b.slug, resolver)
 		if err != nil {
 			return nil, err
 		}
@@ -177,14 +178,18 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 			return res, err
 		}
 	}
+	cfg, resolver := c.cfg, c.repoResolver
 	c.mu.Unlock()
 
-	id, err := c.resolveRepo(ctx, slug)
+	id, err := c.resolveRepo(ctx, slug, resolver)
 	if err != nil {
 		return nil, err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if cfg != c.cfg {
+		return nil, ErrConfigChanged
+	}
 	now = c.now().UTC()
 	s, err = session(now)
 	if err != nil {

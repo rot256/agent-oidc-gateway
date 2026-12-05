@@ -30,6 +30,7 @@ type Config struct {
 	StatusPage       StatusPageConfig                     `yaml:"status_page"`
 	IDP              IDPConfig                            `yaml:"idp"`
 	Clients          map[string]ClientConfig              `yaml:"clients,omitempty"`
+	AgeIdentity      string                               `yaml:"age_identity,omitempty"`
 	Unlock           []string                             `yaml:"unlock,omitempty"`
 	CredentialGroups map[string][]string                  `yaml:"credential_groups,omitempty"`
 	Access           map[string]*AccessEntry              `yaml:"access,omitempty"`

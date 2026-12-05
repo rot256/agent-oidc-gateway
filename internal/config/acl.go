@@ -435,3 +435,44 @@ func (c *Config) CanApprovePair(username string, groups []string, pair grants.Pa
 	}
 	return false
 }
+
+// HasApproverForPairs reports whether the ACL could authorize one user
+// to approve every pair. A group can supply access independently of the
+// user's name; pairs covered only by user principals must share a name.
+func (c *Config) HasApproverForPairs(pairs []grants.Pair) bool {
+	var candidates map[string]bool
+	for _, pair := range pairs {
+		names := make(map[string]bool)
+		groupAccess := false
+		for name, entry := range c.Access {
+			if entry == nil || entry.None || !slices.ContainsFunc(c.rulesForGroup(name), func(rule CredentialRule) bool {
+				return rule.MatchesPair(pair)
+			}) {
+				continue
+			}
+			for _, principal := range entry.Principals {
+				if name, ok := strings.CutPrefix(principal, "user:"); ok {
+					names[name] = true
+				} else if strings.HasPrefix(principal, "idp:") {
+					groupAccess = true
+				}
+			}
+		}
+		if groupAccess {
+			continue
+		}
+		if candidates == nil {
+			candidates = names
+		} else {
+			for name := range candidates {
+				if !names[name] {
+					delete(candidates, name)
+				}
+			}
+		}
+		if len(candidates) == 0 {
+			return false
+		}
+	}
+	return len(pairs) > 0
+}

@@ -144,10 +144,12 @@ type Manager struct {
 	retryBase     time.Duration
 	retryAttempts int
 
-	ctx      context.Context // cancelled at the end of Close
-	cancel   context.CancelFunc
-	stopping chan struct{} // closed when Close starts
-	wg       sync.WaitGroup
+	ctx         context.Context // cancelled at the end of Close
+	cancel      context.CancelFunc
+	stopping    chan struct{} // closed when Close starts
+	wg          sync.WaitGroup
+	sweepCancel context.CancelFunc
+	sweepDone   chan struct{}
 
 	// groupsMu serializes permission-group resolution.
 	groupsMu sync.Mutex
@@ -243,23 +245,34 @@ func New(cfg *Config, log *auditlog.Logger, opts ...Option) (*Manager, error) {
 // so every token named for this instance that this process did not mint is an
 // orphan. Start runs when the config is decrypted, i.e. after unlock.
 func (m *Manager) Start() {
-	m.wg.Add(1)
+	ctx, cancel := context.WithCancel(m.ctx)
+	m.sweepCancel = cancel
+	m.sweepDone = make(chan struct{})
 	go func() {
-		defer m.wg.Done()
-		m.ensureScopes()
-		m.sweep()
-		t := time.NewTicker(m.sweepEvery)
-		defer t.Stop()
+		defer close(m.sweepDone)
+		m.ensureScopes(ctx)
+		m.sweep(ctx)
+		ticker := time.NewTicker(m.sweepEvery)
+		defer ticker.Stop()
 		for {
 			select {
-			case <-m.stopping:
+			case <-ctx.Done():
 				return
-			case <-t.C:
-				m.ensureScopes()
-				m.sweep()
+			case <-ticker.C:
+				m.ensureScopes(ctx)
+				m.sweep(ctx)
 			}
 		}
 	}()
+}
+
+// StopSweeping stops orphan cleanup before a new manager for the same
+// gateway starts minting tokens. Live tokens are retired by Close.
+func (m *Manager) StopSweeping() {
+	if m.sweepCancel != nil {
+		m.sweepCancel()
+		<-m.sweepDone
+	}
 }
 
 // enter registers an operation that Close must wait for. It fails once Close
@@ -307,7 +320,9 @@ func (m *Manager) Close() {
 	case <-time.After(closeGrace):
 	}
 	m.cancel()
+	m.StopSweeping()
 	<-done
+	m.api.http.CloseIdleConnections()
 }
 
 // Origin is the https origin agents forward to, e.g. https://api.cloudflare.com.
@@ -774,8 +789,8 @@ func (m *Manager) deleteWithRetry(k key, t *token, reason string) {
 }
 
 // sweep deletes this instance's tokens that this process does not hold.
-func (m *Manager) sweep() {
-	ctx, cancel := context.WithTimeout(m.ctx, 4*apiTimeout)
+func (m *Manager) sweep(parent context.Context) {
+	ctx, cancel := context.WithTimeout(parent, 4*apiTimeout)
 	defer cancel()
 	list, err := m.api.listTokens(ctx)
 	if err != nil {
@@ -800,7 +815,7 @@ func (m *Manager) sweep() {
 			continue
 		}
 		grant := strings.TrimPrefix(t.Name, m.namePrefix)
-		dctx, dcancel := context.WithTimeout(m.ctx, apiTimeout)
+		dctx, dcancel := context.WithTimeout(ctx, apiTimeout)
 		err := m.api.deleteToken(dctx, t.ID)
 		dcancel()
 		if err != nil && !isNotFound(err) {
@@ -834,14 +849,14 @@ func (m *Manager) scopeInfo(ctx context.Context, scope string) (scopeInfo, error
 	return info, nil
 }
 
-func (m *Manager) ensureScopes() {
+func (m *Manager) ensureScopes(parent context.Context) {
 	m.mu.Lock()
 	done := m.scopes != nil
 	m.mu.Unlock()
 	if done {
 		return
 	}
-	ctx, cancel := context.WithTimeout(m.ctx, apiTimeout)
+	ctx, cancel := context.WithTimeout(parent, apiTimeout)
 	defer cancel()
 	if err := m.resolveScopes(ctx); err != nil {
 		m.log.Warn("cloudflare_permission_groups_failed", "error", m.errText(err))
