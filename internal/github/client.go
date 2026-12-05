@@ -361,9 +361,27 @@ func isAuthEnded(auth *credservice.AuthorizationResult) bool {
 	}
 }
 
+// contextForAuth returns the context for one upstream request made under
+// auth. The request must not outlive the grant, nor start once its revoke
+// has returned.
 func contextForAuth(ctx context.Context, auth *credservice.AuthorizationResult) (context.Context, context.CancelFunc, error) {
 	if isAuthEnded(auth) {
 		return nil, nil, credservice.ErrAccessDenied
+	}
+	if auth != nil && auth.Ctx != nil {
+		// Derive from the grant's context: cancelling a parent cancels its
+		// children before cancel returns, so once RevokeGrant (or session
+		// revoke, or expiry) is done, this context is already cancelled and
+		// the transport refuses to send. A watcher goroutine would only
+		// cancel at some later point, letting a request (a write, even) go
+		// out after the revoke returned. The caller's cancellation is
+		// forwarded; its values are not needed by the transport.
+		reqCtx, cancel := context.WithCancel(auth.Ctx)
+		stop := context.AfterFunc(ctx, cancel)
+		return reqCtx, func() {
+			stop()
+			cancel()
+		}, nil
 	}
 	if auth == nil || auth.Done == nil {
 		return ctx, func() {}, nil
@@ -481,9 +499,10 @@ func (s *Service) doJSON(
 		return resp.StatusCode, ErrUpstream
 	}
 	// The grant may have ended after the pre-send check while the request was
-	// in flight; the watcher's cancellation can lose that race, so re-check
-	// before letting the response through. The status is dropped as well so
-	// no caller acts on what a revoked request returned.
+	// in flight; cancelling the request context cannot take back a response
+	// that had already arrived, so re-check before letting it through. The
+	// status is dropped as well so no caller acts on what a revoked request
+	// returned.
 	if isAuthEnded(auth) {
 		s.logWarn("github_tool_denied",
 			"session", auth.SessionID,

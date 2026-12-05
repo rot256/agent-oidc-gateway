@@ -339,10 +339,15 @@ type RefreshAccessResult struct {
 
 // AuthorizationResult confirms a live grant authorized a specific pair.
 // Done is closed immediately when the authorizing grant or its session ends or is revoked.
+// Ctx is the grant's context (Done is Ctx.Done()); a context derived from it
+// is cancelled before the revoking call returns, which Done alone cannot
+// guarantee to a watcher. Ctx may be nil for results not produced by the
+// credential service.
 type AuthorizationResult struct {
 	SessionID string
 	GrantID   string
 	ExpiresAt time.Time
+	Ctx       context.Context
 	Done      <-chan struct{}
 }
 

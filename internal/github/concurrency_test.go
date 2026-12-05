@@ -83,8 +83,13 @@ type concFakeGitHub struct {
 	perNum   map[int]int // requests per issue/PR number
 	prHeads  map[int]string
 	nextPR   int
+	late     []string // requests marked with afterRevokeHeader
 	intercep func(w http.ResponseWriter, r *http.Request) bool
 }
+
+// afterRevokeHeader marks a request whose RoundTrip began after the revoke
+// had returned; such a request must never reach the fake.
+const afterRevokeHeader = "X-Test-After-Revoke"
 
 func newConcFakeGitHub(t *testing.T) (*concFakeGitHub, *httptest.Server) {
 	f := &concFakeGitHub{t: t, perNum: map[int]int{}, prHeads: map[int]string{}, nextPR: 100}
@@ -111,6 +116,12 @@ func (f *concFakeGitHub) callsSince(n int) []string {
 	return append([]string(nil), f.calls[n:]...)
 }
 
+func (f *concFakeGitHub) lateCalls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.late...)
+}
+
 func (f *concFakeGitHub) numCount(n int) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -127,6 +138,9 @@ func (f *concFakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	f.mu.Lock()
 	f.calls = append(f.calls, r.Method+" "+r.URL.Path)
+	if r.Header.Get(afterRevokeHeader) != "" {
+		f.late = append(f.late, r.Method+" "+r.URL.Path)
+	}
 	if num > 0 {
 		f.perNum[num]++
 	}
@@ -473,12 +487,18 @@ func (l *roundTripLog) RoundTrip(r *http.Request) (*http.Response, error) {
 		l.beforeRevoke[n]++
 	}
 	l.mu.Unlock()
+	if after {
+		r = r.Clone(r.Context())
+		r.Header.Set(afterRevokeHeader, "1")
+	}
 	return l.base.RoundTrip(r)
 }
 
 // Many concurrent tool invocations on one session race a grant revoke.
 // Invocation i only touches issue i, so every upstream request can be
 // attributed. Invariants:
+//   - no request whose RoundTrip began after the revoke returned reaches
+//     GitHub (requests already handed to the transport before may);
 //   - an invocation that starts after the revoke returned makes no upstream
 //     call and fails with an authorization error;
 //   - an invocation any of whose requests began after the revoke returned
@@ -622,6 +642,9 @@ func TestConcurrencyToolsRacingRevoke(t *testing.T) {
 			if c := fake.numCount(fresh); c != 0 {
 				t.Fatalf("fresh call after revoke made %d upstream calls", c)
 			}
+			if late := fake.lateCalls(); len(late) > 0 {
+				t.Fatalf("requests begun after the revoke returned reached GitHub: %v", late)
+			}
 			transport.CloseIdleConnections()
 			_ = mgr.Close()
 			waitForGoroutines(t, baseline)
@@ -635,13 +658,38 @@ func TestConcurrencyToolsRacingRevoke(t *testing.T) {
 // goroutine count must return to its pre-call baseline while the grant is
 // still live (no revoke, no credential service shutdown).
 func TestConcurrencyNoGoroutinesHeldByLiveGrant(t *testing.T) {
-	mgr := newLiveManager(t)
+	t.Run("grant-ctx", func(t *testing.T) {
+		mgr := newLiveManager(t)
+		noGoroutinesHeldByLiveGrant(t, mgr, mgr)
+	})
+	// An Authorizer that only provides Done takes the watcher-goroutine path.
+	t.Run("done-only", func(t *testing.T) {
+		mgr := newLiveManager(t)
+		noGoroutinesHeldByLiveGrant(t, mgr, doneOnlyAuthorizer{mgr})
+	})
+}
+
+// doneOnlyAuthorizer hides the grant context, like an Authorizer outside
+// the credential service would.
+type doneOnlyAuthorizer struct{ *credservice.Manager }
+
+func (d doneOnlyAuthorizer) Authorize(ctx context.Context, client, key string, pair grants.Pair) (*credservice.AuthorizationResult, error) {
+	res, err := d.Manager.Authorize(ctx, client, key, pair)
+	if res != nil {
+		cp := *res
+		cp.Ctx = nil
+		res = &cp
+	}
+	return res, err
+}
+
+func noGoroutinesHeldByLiveGrant(t *testing.T, mgr *credservice.Manager, authz Authorizer) {
 	g := grantLive(t, mgr, "", concAllPairs...)
 	_, srv := newConcFakeGitHub(t)
 	defer srv.Close()
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	defer transport.CloseIdleConnections()
-	svc := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50),
+	svc := NewService(authz, auditlog.New(&bytes.Buffer{}, 50),
 		WithBaseURL(srv.URL), WithAllowInsecureHTTP(),
 		WithHTTPClient(&http.Client{Transport: transport}))
 

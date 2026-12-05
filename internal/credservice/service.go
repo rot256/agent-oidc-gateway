@@ -2173,6 +2173,7 @@ func (c *memoryCore) authorizeSessionLocked(s *sessionState, pair grants.Pair, n
 		SessionID: matched.sessionID,
 		GrantID:   matched.id,
 		ExpiresAt: matched.expiresAt,
+		Ctx:       matched.ctx,
 		Done:      matched.ctx.Done(),
 	}, nil
 }
