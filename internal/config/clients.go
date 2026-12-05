@@ -88,7 +88,7 @@ func (c *Config) validateClients() error {
 			return fmt.Errorf("config: clients: %w", err)
 		}
 		if client.MaxSessions < 0 {
-			return fmt.Errorf("config: clients.%s.max_sessions must be positive", name)
+			return fmt.Errorf("config: clients.%s.max_sessions must not be negative", name)
 		}
 		digest, err := ParseClientTokenHash(client.TokenHash)
 		if err != nil {

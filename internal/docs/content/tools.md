@@ -15,7 +15,7 @@ MCP requests use the configured `gwc_` client bearer. Session-bound tools also r
   Returns immediately when the request becomes `approved`, `declined`, or `expired`, or returns `pending` if `wait_seconds` elapses first. A pending result’s expiry is the approval deadline. An approved result reports the earliest grant deadline at approval, or `never` if every approved pair is unbounded.
 
 - `rotate_token(session_key, permission, target)`
-  Returns a replacement gateway token for a live pair and invalidates the old token without changing the grants. For Hetzner this rotates the shared project token. Covered requests and reapprovals report existing tokens under `reused_tokens`.
+  Returns a replacement gateway token for a live pair and invalidates the old token, and cancels in-flight work using it. The grants retain their deadlines. For Hetzner this rotates the shared project token. Covered requests and reapprovals report existing tokens under `reused_tokens`.
 
 - `release_access(session_key)`
   Immediately ends all grants and pending requests for the session. Call this when your task finishes.

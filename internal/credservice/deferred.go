@@ -18,7 +18,6 @@ type deferredMint struct {
 	end    time.Time
 	token  string // the gwt_ token issued for the pair
 	record *tokenRecord
-	hash   [32]byte
 }
 
 // runDeferredMints mints upstream credentials behind freshly issued gwt_
@@ -30,7 +29,7 @@ func (c *memoryCore) runDeferredMints(ctx context.Context, jobs []deferredMint) 
 	for _, j := range jobs {
 		_, err := j.cf.TokenForPair(ctx, j.ctx, j.grant.id, j.pair, j.end)
 		c.mu.Lock()
-		if c.tokensByHash[j.hash] != j.record || j.record.backing[j.grant.id] != j.grant {
+		if c.tokensByHash[j.record.hash] != j.record || j.record.backing[j.grant.id] != j.grant {
 			failures = append(failures, PairFailure{Pair: j.pair, Reason: "grant ended"})
 		} else if err != nil && j.cf == c.cf && j.ctx == j.grant.ctx {
 			c.dropFailedPairLocked(j, cloudflare.MintFailureAuditReason)

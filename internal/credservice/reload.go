@@ -260,7 +260,7 @@ func (c *memoryCore) reconcileLocked(old, next *config.Config, now time.Time) {
 				}
 			}
 			if len(rec.backing) == 0 && len(rec.dormant) == 0 {
-				delete(c.tokensByHash, rec.hash)
+				c.forgetTokenLocked(rec)
 				delete(s.tokenIndex, key)
 			}
 		}
@@ -269,10 +269,7 @@ func (c *memoryCore) reconcileLocked(old, next *config.Config, now time.Time) {
 			if pr.state != RequestPending {
 				continue
 			}
-			defaultChanged := old.Lifetimes.Access != next.Lifetimes.Access && slices.ContainsFunc(pr.pairSpecs, func(p pairWithSpec) bool {
-				return p.spec.lifetimeLabel == "default"
-			})
-			if defaultChanged || !next.HasApproverForPairs(pr.pairs) || slices.ContainsFunc(pr.pairs, func(p grants.Pair) bool {
+			if !next.HasApproverForPairs(pr.pairs) || slices.ContainsFunc(pr.pairs, func(p grants.Pair) bool {
 				return pairBackingChanged(p, old, next)
 			}) {
 				c.markPendingTerminalLocked(pr, RequestExpired, "config changed", now)

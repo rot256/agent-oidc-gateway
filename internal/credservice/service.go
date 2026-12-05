@@ -153,6 +153,8 @@ func (g *grantState) approval() tokenApproval {
 
 type tokenRecord struct {
 	hash        [32]byte
+	ctx         context.Context
+	cancel      context.CancelFunc
 	sessionID   string
 	key         tokenKey
 	destination string
@@ -418,11 +420,17 @@ func (c *memoryCore) detachTokenLocked(g *grantState, rec *tokenRecord, forget b
 		rec.dormant[g.approval()] = struct{}{}
 	}
 	if forget && c.bestTokenGrantLocked(rec, c.now().UTC()) == nil {
-		delete(c.tokensByHash, rec.hash)
+		c.forgetTokenLocked(rec)
 		if s := c.sessionsByID[g.sessionID]; s != nil && s.tokenIndex[rec.key] == rec {
 			delete(s.tokenIndex, rec.key)
 		}
 	}
+}
+
+// forgetTokenLocked invalidates this generation and stops its in-flight work.
+func (c *memoryCore) forgetTokenLocked(rec *tokenRecord) {
+	delete(c.tokensByHash, rec.hash)
+	rec.cancel()
 }
 
 // bindExistingTokenLocked adds the approval to an already issued token
@@ -505,6 +513,7 @@ func (c *memoryCore) issueTokenLocked(s *sessionState, g *grantState, pair grant
 			return IssuedToken{}, deferredMint{}, err
 		}
 		rec = &tokenRecord{hash: hash, sessionID: s.id, key: key, destination: destination, backing: make(map[string]*grantState)}
+		rec.ctx, rec.cancel = context.WithCancel(s.ctx)
 		s.tokenIndex[key] = rec
 		for _, held := range s.grants {
 			heldKey, _ := tokenBinding(held.pairs[0])
@@ -522,14 +531,11 @@ func (c *memoryCore) issueTokenLocked(s *sessionState, g *grantState, pair grant
 		issued = meta
 	}
 	if cf {
-		return issued, deferredMint{cf: c.cf, grant: g, pair: pair, ctx: g.ctx, end: g.expiry(), token: issued.Token, record: rec, hash: rec.hash}, nil
+		return issued, deferredMint{cf: c.cf, grant: g, pair: pair, ctx: g.ctx, end: g.expiry(), token: issued.Token, record: rec}, nil
 	}
 	return issued, deferredMint{}, nil
 }
 
-// preferredGrant uses the latest expiry, then approval time and ID. A
-// stable ordering keeps overlapping approvals from swapping the credential
-// lease between authorization checks within one request.
 func (c *memoryCore) RotateToken(client, clientHash, sessionKey string, input PairInput) (IssuedToken, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -554,8 +560,9 @@ func (c *memoryCore) RotateToken(client, clientHash, sessionKey string, input Pa
 	if err != nil {
 		return IssuedToken{}, err
 	}
-	delete(c.tokensByHash, rec.hash)
+	c.forgetTokenLocked(rec)
 	rec.hash = hash
+	rec.ctx, rec.cancel = context.WithCancel(s.ctx)
 	c.tokensByHash[hash] = rec
 	out := rec.metadata(now)
 	out.Token = plain
@@ -563,6 +570,7 @@ func (c *memoryCore) RotateToken(client, clientHash, sessionKey string, input Pa
 	return out, nil
 }
 
+// preferredGrant orders overlaps by latest expiry, then approval time and ID.
 func preferredGrant(g, current *grantState) bool {
 	if current == nil {
 		return true
@@ -1029,7 +1037,7 @@ func (c *memoryCore) dropSessionTokensLocked(s *sessionState) {
 		g.cancelLocked()
 	}
 	for _, rec := range s.tokenIndex {
-		delete(c.tokensByHash, rec.hash)
+		c.forgetTokenLocked(rec)
 	}
 	clear(s.tokenIndex)
 	s.grants = make(map[string]*grantState)
@@ -2054,7 +2062,14 @@ func (c *memoryCore) AuthorizeToken(ctx context.Context, rawToken, requestedDest
 		return meta, err
 	}
 	// Fetch the upstream credential outside c.mu.
-	val, err := mint.cf.TokenForPair(ctx, mint.ctx, mint.grant.id, mint.pair, mint.end)
+	mintCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(meta.Ctx, cancel)
+	defer stop()
+	val, err := mint.cf.TokenForPair(mintCtx, mint.ctx, mint.grant.id, mint.pair, mint.end)
+	if meta.Ctx.Err() != nil {
+		return meta, ErrInvalidToken
+	}
 	if err != nil {
 		return meta, fmt.Errorf("%w: %s", ErrAccessDenied, cloudflare.ErrMint)
 	}
@@ -2091,7 +2106,7 @@ func (c *memoryCore) authorizeToken(ctx context.Context, rawToken, requestedDest
 	pair := rec.key.pair
 	meta := &TokenAuthResult{
 		SessionID: rec.sessionID, GrantID: g.id, SecretName: pair.Target.Secret,
-		Destination: rec.destination, Ctx: g.ctx, Done: g.ctx.Done(),
+		Destination: rec.destination, Ctx: rec.ctx, Done: g.ctx.Done(),
 	}
 	if pair.Target.Kind == grants.TargetCloudflare {
 		meta.SecretName = pair.String()
@@ -2148,7 +2163,7 @@ func (c *memoryCore) AuthorizeHetznerToken(_ context.Context, rawToken, project 
 	}
 	meta := &hetznerpolicy.HetznerAuthResult{
 		SessionID: s.id, GrantID: best.id, Project: rec.key.project,
-		Ctx: s.ctx, Done: s.ctx.Done(),
+		Ctx: rec.ctx, Done: s.ctx.Done(),
 	}
 	if rec.key.project != project {
 		return meta, ErrDestinationMismatch
@@ -2176,7 +2191,7 @@ func (c *memoryCore) AuthorizeHetznerToken(_ context.Context, rawToken, project 
 	// watch it. With several candidates the proxy determines which ones
 	// the route needs before attaching their cancellation contexts.
 	if len(rec.backing) == 1 {
-		meta.Ctx, meta.Done = best.ctx, best.ctx.Done()
+		meta.Done = best.ctx.Done()
 	}
 	// The proxy confirms the same set of grants after route policy checks.
 	meta.ConfirmUse = func(used []grants.Pair) ([]context.Context, bool) {

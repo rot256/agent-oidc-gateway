@@ -436,15 +436,16 @@ func (e *concEnv) newSession(t *testing.T) concSession {
 // returns when the grant expires.
 func newConcSession(t *testing.T, svc *credservice.Manager) (concSession, time.Time) {
 	hard := false
-	return newConcSessionWithRefresh(t, svc, &hard)
+	return newConcSessionWithRefresh(t, svc, &hard, "")
 }
 
-func newConcSessionWithRefresh(t *testing.T, svc *credservice.Manager, refresh *bool) (concSession, time.Time) {
+func newConcSessionWithRefresh(t *testing.T, svc *credservice.Manager, refresh *bool, modeSuffix string) (concSession, time.Time) {
 	t.Helper()
 	ctx := context.Background()
+	permission := "ssh:" + concBox + ":" + concAccount + modeSuffix
 	res, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Refresh: refresh,
 		Pairs: []credservice.PairInput{
-			{Permission: "ssh:" + concBox + ":" + concAccount, Target: concBox},
+			{Permission: permission, Target: concBox},
 			{Permission: sshpolicy.PermSignCommit},
 		},
 	})
@@ -468,7 +469,9 @@ func newConcSessionWithRefresh(t *testing.T, svc *credservice.Manager, refresh *
 	if err != nil {
 		t.Fatal(err)
 	}
-	auth, err := svc.AuthorizeSession(credservice.WithoutGrantActivity(ctx), res.SessionID, sshPairForTest())
+	boxPair := sshPairForTest()
+	boxPair.Permission = permission
+	auth, err := svc.AuthorizeSession(credservice.WithoutGrantActivity(ctx), res.SessionID, boxPair)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1303,13 +1306,13 @@ func TestSSHCertificateExpiryClosesAuthenticatedConnections(t *testing.T) {
 	}
 }
 
-func TestSSHActivityRecordsAdmittedUseAndIgnoresHandshake(t *testing.T) {
+func TestSSHActivityRecordsOnlyAdmittedOperations(t *testing.T) {
 	start := time.Now()
 	var advance atomic.Int64
 	clock := func() time.Time { return start.Add(time.Duration(advance.Load())) }
 	env := newConcEnvWith(t, nil, credservice.WithClock(clock))
 	env.serve()
-	session, original := newConcSessionWithRefresh(t, env.svc, nil)
+	session, original := newConcSessionWithRefresh(t, env.svc, nil, ":exec")
 	advance.Store(int64(20 * time.Second))
 	client := env.dialBox(t, session)
 	defer client.Close()
@@ -1339,6 +1342,10 @@ func TestSSHActivityRecordsAdmittedUseAndIgnoresHandshake(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ch.Close()
+	box, sign = grants()
+	if !box.LastUsedAt.IsZero() || !box.ExpiresAt.Equal(original) || !sign.LastUsedAt.IsZero() {
+		t.Fatalf("opening an empty SSH channel extended a grant: box=%+v sign=%+v", box, sign)
+	}
 	advance.Store(int64(35 * time.Second))
 	ch.Stdin = strings.NewReader("sliding grant")
 	if out, err := ch.Output("cat"); err != nil || string(out) != "sliding grant" {
@@ -1354,6 +1361,15 @@ func TestSSHActivityRecordsAdmittedUseAndIgnoresHandshake(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer signClient.Close()
+	emptySign, err := signClient.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = emptySign.Close()
+	_, sign = grants()
+	if !sign.LastUsedAt.IsZero() {
+		t.Fatalf("opening an empty signing channel extended the grant: %+v", sign)
+	}
 	if out, err := runSign(signClient, []byte(concSignCommit)); err != nil || !strings.HasPrefix(out, sshSigPrefix) {
 		t.Fatalf("SSH signing: %q, %v", out, err)
 	}
