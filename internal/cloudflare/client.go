@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -28,23 +29,61 @@ type client struct {
 	http      *http.Client
 }
 
-// APIError is a non-success Cloudflare API response. Its Messages are
-// Cloudflare's own text: log them (scrubbed), never show them to agents.
+// APIError is a non-success Cloudflare API response. It keeps only the HTTP
+// status and Cloudflare's numeric error codes: Cloudflare's own text is
+// dropped, so it can reach neither agents nor the log.
 type APIError struct {
-	Status   int
-	Codes    []int
-	Messages []string
+	Status    int
+	Codes     []int
+	Malformed bool // a 2xx response whose body was not valid JSON
 }
 
-func (e *APIError) Error() string {
-	if len(e.Messages) == 0 {
-		return fmt.Sprintf("cloudflare API returned HTTP %d", e.Status)
+func (e *APIError) Error() string { return "cloudflare API: " + e.summary() }
+
+// localError is an error whose text the gateway wrote itself.
+type localError struct{ msg string }
+
+func (e *localError) Error() string { return e.msg }
+
+func localErrorf(format string, args ...any) error {
+	return &localError{msg: fmt.Sprintf(format, args...)}
+}
+
+// errSummary is the loggable form of an API call failure: status and codes,
+// a gateway-written message, or the class of a transport failure. It never
+// carries text that came from the network.
+func errSummary(err error) string {
+	var (
+		apiErr *APIError
+		local  *localError
+		netErr net.Error
+	)
+	switch {
+	case err == nil:
+		return ""
+	case errors.As(err, &apiErr):
+		return apiErr.summary()
+	case errors.As(err, &local):
+		return local.msg
+	case errors.Is(err, errZoneNotFound):
+		return "zone not found"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.As(err, &netErr) && netErr.Timeout():
+		return "network timeout"
+	case errors.As(err, &netErr):
+		return "network error"
 	}
-	return fmt.Sprintf("cloudflare API returned HTTP %d: %s", e.Status, strings.Join(e.Messages, "; "))
+	return "request failed"
 }
 
 // summary is the locally written form of the error: status and codes only.
 func (e *APIError) summary() string {
+	if e.Malformed {
+		return fmt.Sprintf("HTTP %d, malformed response", e.Status)
+	}
 	if len(e.Codes) == 0 {
 		return fmt.Sprintf("HTTP %d", e.Status)
 	}
@@ -86,6 +125,11 @@ type envelope struct {
 }
 
 func (c *client) do(ctx context.Context, method, path string, query url.Values, body, out any) (*envelope, error) {
+	return c.doAs(ctx, c.token, method, path, query, body, out)
+}
+
+// doAs makes the call with bearer instead of the minting token.
+func (c *client) doAs(ctx context.Context, bearer, method, path string, query url.Values, body, out any) (*envelope, error) {
 	u := c.base + path
 	if len(query) > 0 {
 		u += "?" + query.Encode()
@@ -102,7 +146,7 @@ func (c *client) do(ctx context.Context, method, path string, query url.Values, 
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Authorization", "Bearer "+bearer)
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -120,24 +164,20 @@ func (c *client) do(ctx context.Context, method, path string, query url.Values, 
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
-		return nil, fmt.Errorf("cloudflare API %s %s: read response: %w", method, path, err)
+		return nil, fmt.Errorf("cloudflare API %s %s: read response: %w", method, path, errors.New(errSummary(err)))
 	}
 	var env envelope
 	jsonErr := json.Unmarshal(raw, &env)
 	if resp.StatusCode/100 != 2 || jsonErr != nil || !env.Success {
-		apiErr := &APIError{Status: resp.StatusCode}
+		apiErr := &APIError{Status: resp.StatusCode, Malformed: resp.StatusCode/100 == 2 && jsonErr != nil}
 		for _, e := range env.Errors {
 			apiErr.Codes = append(apiErr.Codes, e.Code)
-			apiErr.Messages = append(apiErr.Messages, fmt.Sprintf("%d %s", e.Code, e.Message))
-		}
-		if resp.StatusCode/100 == 2 && jsonErr != nil {
-			apiErr.Messages = append(apiErr.Messages, "malformed response body")
 		}
 		return nil, apiErr
 	}
 	if out != nil {
 		if err := json.Unmarshal(env.Result, out); err != nil {
-			return nil, fmt.Errorf("cloudflare API %s %s: decode result: %w", method, path, err)
+			return nil, localErrorf("cloudflare API %s %s: malformed result", method, path)
 		}
 	}
 	return &env, nil
@@ -195,7 +235,7 @@ func (c *client) createToken(ctx context.Context, req tokenRequest) (tokenInfo, 
 		return tokenInfo{}, err
 	}
 	if out.ID == "" || out.Value == "" {
-		return tokenInfo{}, errors.New("cloudflare API: create token response has no id or value")
+		return tokenInfo{}, localErrorf("cloudflare API: create token response has no id or value")
 	}
 	return out, nil
 }
@@ -205,9 +245,11 @@ func (c *client) updateToken(ctx context.Context, id string, req tokenRequest) e
 	return err
 }
 
-func (c *client) getToken(ctx context.Context, id string) (tokenInfo, error) {
+// verifyToken asks Cloudflare which token bearer is, authenticating with
+// bearer itself. The endpoint is exempt from IP filtering.
+func (c *client) verifyToken(ctx context.Context, bearer string) (tokenInfo, error) {
 	var out tokenInfo
-	_, err := c.do(ctx, http.MethodGet, c.tokensPath()+"/"+url.PathEscape(id), nil, nil, &out)
+	_, err := c.doAs(ctx, bearer, http.MethodGet, c.tokensPath()+"/verify", nil, nil, &out)
 	return out, err
 }
 
@@ -286,9 +328,9 @@ func (c *client) zoneID(ctx context.Context, name string) (string, error) {
 	case len(ids) == 0:
 		return "", errZoneNotFound
 	case len(ids) > 1:
-		return "", fmt.Errorf("zone %q matched %d zones", name, len(ids))
+		return "", localErrorf("zone %q matched %d zones", name, len(ids))
 	case !reHexID.MatchString(ids[0]):
-		return "", fmt.Errorf("zone %q has a malformed ID", name)
+		return "", localErrorf("zone %q has a malformed ID", name)
 	}
 	return ids[0], nil
 }

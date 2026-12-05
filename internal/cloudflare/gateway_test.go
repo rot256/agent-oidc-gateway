@@ -588,11 +588,11 @@ func TestAdminErrorsNotExposed(t *testing.T) {
 		t.Fatalf("error does not name the pair: %v", err)
 	}
 	logs := g.log.String()
-	if strings.Contains(logs, testAdminToken) {
-		t.Fatal("log contains the minting token")
+	if strings.Contains(logs, testAdminToken) || strings.Contains(logs, marker) || strings.Contains(logs, "quota exceeded") {
+		t.Fatal("log contains Cloudflare's own text")
 	}
-	if !strings.Contains(logs, "[REDACTED]") {
-		t.Fatal("expected the minting token to be scrubbed from the logged detail")
+	if !strings.Contains(logs, "HTTP 400, code 1001") {
+		t.Fatalf("log lacks the status and code:\n%s", logs)
 	}
 }
 

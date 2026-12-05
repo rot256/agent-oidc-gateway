@@ -38,18 +38,23 @@ ever holding a Cloudflare credential. Agent-facing usage is in
    proxy swaps it for the Cloudflare token on each request. It takes one
    authorization snapshot per request: the value it injects is the value it
    scrubs from the response (raw and base64), together with any value seen
-   earlier in the same request. Gzip responses are decoded before scrubbing;
-   a response in any other content encoding is refused (502).
+   earlier in the same request. The proxy reads every `Content-Encoding`
+   field before writing anything: no coding and `identity` pass, a single
+   `gzip` is decoded before scrubbing, and anything else (stacked, mixed,
+   unknown) is refused with 502 and no body. Upstream trailers are never
+   forwarded.
 5. Refreshing a grant (including the automatic renewal of 3d/7d grants) moves
    `expires_on` to the new access expiry (`PUT …/tokens/{id}`). If that fails,
    the next request mints a replacement and deletes the old token.
 6. When the grant ends (revoke, expiry, release, session end, gateway
    shutdown) the token is deleted, retrying with exponential backoff and
    logging each attempt.
-7. If Cloudflare answers 401 or 403 to a forwarded request, the gateway asks
-   the API (at most every 30 seconds per token) whether the token still exists
-   and is active. If it does not (deleted out of band, or deactivated after a
-   leak), the gateway forgets it, and the next request mints a new one.
+7. If Cloudflare answers 401 or 403 to a forwarded request, the gateway
+   verifies the cached bearer itself (`GET …/tokens/verify`, at most every 30
+   seconds per token). If Cloudflare no longer accepts it, or it names another
+   or an inactive token (deleted or rolled out of band, or deactivated after a
+   leak), the gateway deletes it and the next request mints a new one. A
+   merely forbidden request leaves the token alone.
 8. After unlock and then every 15 minutes, the gateway lists the account's
    tokens (including expired ones, paging until a short page) and deletes
    every token named `gateway-<instance>-gr_<64 hex>` that it does not hold.
@@ -61,8 +66,11 @@ Creating a token is retried with backoff on transport errors, HTTP 429 and
 5xx. If it still fails, only that Cloudflare pair is dropped from its grant;
 the grant's other pairs stay. The agent sees a message written by the gateway
 that names the pair and gives the HTTP status and Cloudflare's numeric error
-codes, never Cloudflare's own text. That text goes only to the log, with the
-minting token and every minted value replaced by `[REDACTED]`.
+codes. Cloudflare's own error text is discarded as soon as it is received, so
+it reaches neither agents nor the log; the log records the operation, the HTTP
+status and numeric codes, or the class of a transport failure. As a second
+layer, logged text is scrubbed of the minting token and of every minted value
+whose token has not been deleted yet.
 
 Logs record the grant, scope, target and Cloudflare token ID (`cloudflare_id`)
 for every mint, extend, delete and orphan cleanup. Token values never reach

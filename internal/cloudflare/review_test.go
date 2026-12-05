@@ -336,3 +336,27 @@ func TestMintsForDifferentTargetsDoNotBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A token rolled out of band keeps its ID but its old bearer stops working:
+// the bearer itself is verified, and a new token is minted.
+func TestRolledTokenReplaced(t *testing.T) {
+	f := newFakeCloudflare(t)
+	m := newTestManager(t, f, nil)
+	ctx := context.Background()
+	end := time.Now().Add(time.Hour)
+	v1, err := m.Token(ctx, ctx, "gr_r", "dns-edit", "example.com", end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := f.snapshot()[0].ID
+	f.roll(id)
+	m.Rejected("gr_r", "dns-edit", "example.com", v1, http.StatusUnauthorized)
+	waitFor(t, "a fresh token", func() bool {
+		v2, err := m.Token(ctx, ctx, "gr_r", "dns-edit", "example.com", end)
+		return err == nil && v2 != v1
+	})
+	waitFor(t, "rolled token deleted", func() bool {
+		s := f.snapshot()
+		return len(s) == 1 && s[0].ID != id
+	})
+}

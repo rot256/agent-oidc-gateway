@@ -318,9 +318,11 @@ func (m *Manager) scrub(s string) string {
 	return s
 }
 
-// errText is the scrubbed detail of err for the log.
+// errText is the loggable detail of err: status and numeric codes, a
+// gateway-written message or a transport failure class, never text from the
+// network; scrubbed as a second layer.
 func (m *Manager) errText(err error) string {
-	return m.scrub(causeOf(err).Error())
+	return m.scrub(errSummary(causeOf(err)))
 }
 
 func (m *Manager) lockKey(k key) func() {
@@ -468,11 +470,12 @@ func (m *Manager) extend(ctx context.Context, k key, t *token, need time.Time) e
 }
 
 // Rejected reports that the upstream answered status to a request carrying
-// value. On 401 or 403 the manager asks Cloudflare (at most every 30 s per
-// token) whether the token still exists and is active; if not, it is dropped
-// so the next request mints a new one. Asking instead of trusting the status
-// keeps an agent from forcing token churn with requests that are merely
-// forbidden.
+// value. On 401 or 403 the manager verifies the cached bearer itself with
+// Cloudflare (at most every 30 s per token): if Cloudflare no longer accepts
+// it, or it now names another or an inactive token (deleted, deactivated or
+// rolled out of band), the token is dropped so the next request mints a new
+// one. Verifying instead of trusting the status keeps an agent from forcing
+// token churn with requests that are merely forbidden.
 func (m *Manager) Rejected(grantID, scope, target, value string, status int) {
 	if status != http.StatusUnauthorized && status != http.StatusForbidden {
 		return
@@ -494,11 +497,12 @@ func (m *Manager) Rejected(grantID, scope, target, value string, status int) {
 		defer m.wg.Done()
 		ctx, cancel := context.WithTimeout(m.ctx, apiTimeout)
 		defer cancel()
-		info, err := m.api.getToken(ctx, t.id)
+		info, err := m.api.verifyToken(ctx, t.value)
+		var apiErr *APIError
 		switch {
-		case err == nil && info.Status == "active":
+		case err == nil && info.ID == t.id && info.Status == "active":
 			return
-		case err != nil && !isNotFound(err):
+		case err != nil && !(errors.As(err, &apiErr) && apiErr.Status >= 400 && apiErr.Status < 500 && apiErr.Status != http.StatusTooManyRequests):
 			m.log.Warn("cloudflare_token_check_failed",
 				"grant", k.grant, "cloudflare_id", t.id, "error", m.errText(err))
 			return
@@ -713,19 +717,22 @@ func (m *Manager) release(k key, t *token, reason string) {
 // The caller must have called m.wg.Add(1).
 func (m *Manager) deleteWithRetry(k key, t *token, reason string) {
 	defer m.wg.Done()
-	defer func() {
+	// A value leaves the scrub registry only once the token is gone: one whose
+	// deletion was abandoned may still be valid.
+	forget := func() {
 		m.mu.Lock()
 		if m.values[t.value]--; m.values[t.value] <= 0 {
 			delete(m.values, t.value)
 		}
 		m.mu.Unlock()
-	}()
+	}
 	delay := m.retryBase
 	for attempt := 1; attempt <= m.retryAttempts; attempt++ {
 		ctx, cancel := context.WithTimeout(m.ctx, apiTimeout)
 		err := m.api.deleteToken(ctx, t.id)
 		cancel()
 		if err == nil || isNotFound(err) {
+			forget()
 			m.log.Info("cloudflare_token_deleted",
 				"grant", k.grant, "scope", k.scope, "target", k.target,
 				"cloudflare_id", t.id, "reason", reason, "attempt", attempt,

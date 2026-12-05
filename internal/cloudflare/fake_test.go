@@ -263,6 +263,9 @@ func (f *fakeCloudflare) serve(w http.ResponseWriter, r *http.Request) {
 	tokensBase := "accounts/" + testAccountID + "/tokens"
 
 	switch {
+	case path == "/"+tokensBase+"/verify" && r.Method == http.MethodGet:
+		// Authenticated by the token being verified; exempt from IP filtering.
+		f.verify(w, r)
 	case strings.HasPrefix(path, "/"+tokensBase):
 		// Every token-management call needs Account API Tokens Write on the
 		// account in the caller's own policy.
@@ -472,6 +475,26 @@ func (f *fakeCloudflare) create(w http.ResponseWriter, r *http.Request) {
 		resp["condition"] = tok.Condition
 	}
 	writeJSON(w, 200, resp, nil)
+}
+
+func (f *fakeCloudflare) verify(w http.ResponseWriter, r *http.Request) {
+	presented := bearer(r)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, t := range f.tokens {
+		if t.Value == presented && t.Status == "active" && (t.ExpiresOn.IsZero() || time.Now().Before(t.ExpiresOn)) {
+			writeJSON(w, 200, map[string]any{"id": t.ID, "status": t.Status}, nil)
+			return
+		}
+	}
+	writeErr(w, 401, 1000, "Invalid API Token")
+}
+
+// roll gives a token a new value behind the gateway's back, keeping its ID.
+func (f *fakeCloudflare) roll(id string) {
+	f.mu.Lock()
+	f.tokens[id].Value = "cfat_" + randHex(20)
+	f.mu.Unlock()
 }
 
 func (f *fakeCloudflare) get(w http.ResponseWriter, id string) {
