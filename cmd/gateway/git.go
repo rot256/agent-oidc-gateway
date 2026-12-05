@@ -8,6 +8,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/gitgw"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 )
 
 // newGitHandler builds the git-over-SSH handler that startSSH passes to the
@@ -22,6 +23,9 @@ func (g *runningGateway) newGitHandler(cfg *config.Config, log *auditlog.Logger)
 		tempDataDir string
 	)
 	if strings.TrimSpace(cfg.GitHub.SSHKey) != "" {
+		if cfg.GitHub.EffectiveAPIBaseURL() != githubpolicy.DefaultGitHubAPIBaseURL && strings.TrimSpace(cfg.GitHub.SSHUpstreamAddr) == "" {
+			return nil, "", fmt.Errorf("git SSH requires github.ssh_upstream_addr when github.api_base_url is not %s", githubpolicy.DefaultGitHubAPIBaseURL)
+		}
 		dataDir := strings.TrimSpace(g.dataDir)
 		if dataDir == "" {
 			var err error
@@ -33,11 +37,12 @@ func (g *runningGateway) newGitHandler(cfg *config.Config, log *auditlog.Logger)
 		}
 		var err error
 		gitHandler, err = gitgw.New(gitgw.Config{
-			DataDir:   dataDir,
-			SSHKeyPEM: cfg.GitHub.SSHKey,
-			HostKeys:  cfg.GitHub.HostKeys,
-			Repos:     cfg.GitHub.Repos,
-			Push:      cfg.GitHub.Push,
+			DataDir:      dataDir,
+			SSHKeyPEM:    cfg.GitHub.SSHKey,
+			UpstreamAddr: cfg.GitHub.SSHUpstreamAddr,
+			HostKeys:     cfg.GitHub.HostKeys,
+			Repos:        cfg.GitHub.Repos,
+			Push:         cfg.GitHub.Push,
 		}, g.svc, log)
 		if err != nil {
 			if tempDataDir != "" {

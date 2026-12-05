@@ -1484,6 +1484,12 @@ func (c *memoryCore) ApprovePageView(_ context.Context, requestID string) (*Appr
 		}
 	}
 
+	for i := range pairViews {
+		if b, ok := pr.repoBindings[repoSlug(pairViews[i].Pair)]; ok {
+			pairViews[i].RepoFullName, pairViews[i].RepoID = b.slug, b.id
+		}
+	}
+
 	return &ApprovePageView{
 		Instance:     c.cfg.Instance,
 		RequestID:    pr.id,

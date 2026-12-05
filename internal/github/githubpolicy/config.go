@@ -14,13 +14,14 @@ const DefaultGitHubAPIBaseURL = "https://api.github.com"
 
 // GitHubConfig holds GitHub credentials and per-repo push policy (§6).
 type GitHubConfig struct {
-	Token      string                `yaml:"token"`
-	APIBaseURL string                `yaml:"api_base_url,omitempty"`
-	SSHKey     string                `yaml:"ssh_key"`
-	HostKeys   []string              `yaml:"host_keys"`
-	Identity   GitIdentity           `yaml:"identity"`
-	Repos      map[string]RepoPolicy `yaml:"repos"`
-	Push       PushPolicy            `yaml:"push"`
+	Token           string                `yaml:"token"`
+	APIBaseURL      string                `yaml:"api_base_url,omitempty"`
+	SSHUpstreamAddr string                `yaml:"ssh_upstream_addr,omitempty"`
+	SSHKey          string                `yaml:"ssh_key"`
+	HostKeys        []string              `yaml:"host_keys"`
+	Identity        GitIdentity           `yaml:"identity"`
+	Repos           map[string]RepoPolicy `yaml:"repos"`
+	Push            PushPolicy            `yaml:"push"`
 }
 
 // EffectiveAPIBaseURL returns github.api_base_url if configured, otherwise
@@ -59,6 +60,12 @@ func ValidateGitHub(g *GitHubConfig) error {
 	}
 	if strings.TrimSpace(g.APIBaseURL) != "" {
 		if err := cfgval.ValidateHTTPSOrigin("github.api_base_url", g.APIBaseURL); err != nil {
+			return err
+		}
+	}
+	g.SSHUpstreamAddr = strings.TrimSpace(g.SSHUpstreamAddr)
+	if g.SSHUpstreamAddr != "" {
+		if err := cfgval.ValidateHostPort("github.ssh_upstream_addr", g.SSHUpstreamAddr); err != nil {
 			return err
 		}
 	}

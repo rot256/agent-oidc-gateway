@@ -241,6 +241,8 @@ type AccessStatusResult struct {
 // ApprovePairView describes one pair on `/approve/<request_id>` with the exact
 // lifetime and refresh setting that will be issued for it.
 type ApprovePairView struct {
+	RepoFullName   string
+	RepoID         int64
 	Pair           grants.Pair
 	AccessDuration time.Duration
 	LeaseDuration  time.Duration

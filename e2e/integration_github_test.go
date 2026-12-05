@@ -46,7 +46,7 @@ func startIntegrationGitHub(t *testing.T, f *integration) githubpolicy.GitHubCon
 		}
 	}))
 	return githubpolicy.GitHubConfig{
-		Token: token, APIBaseURL: origin, SSHKey: f.git.owner.private, HostKeys: []string{f.git.host.public},
+		Token: token, APIBaseURL: origin, SSHUpstreamAddr: integrationEnv(t, "INTEGRATION_GIT_LISTEN"), SSHKey: f.git.owner.private, HostKeys: []string{f.git.host.public},
 		Identity: githubpolicy.GitIdentity{Name: "Fixture Owner", Email: "owner@example.com"},
 	}
 }

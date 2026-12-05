@@ -159,7 +159,7 @@ func New(cfg Config, auth Authorizer, log *auditlog.Logger) (*Handler, error) {
 	if err != nil {
 		return nil, fmt.Errorf("gitgw: resolve data dir: %w", err)
 	}
-	mirrorsDir := filepath.Join(absDataDir, "mirrors")
+	mirrorsDir := filepath.Join(absDataDir, "mirrors-id")
 	hooksDir := filepath.Join(absDataDir, "hooks")
 	for _, dir := range []string{absDataDir, mirrorsDir, hooksDir} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -463,10 +463,29 @@ func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, par
 	repoSlug := parsed.RepoSlug()
 	lock := h.repoLock(auth.RepoID)
 
+	pair := grants.Pair{Permission: "github:read", Target: grants.Target{
+		Kind: grants.TargetRepo, Owner: parsed.Owner, Repo: parsed.Repo,
+	}}
+	verify := func() bool {
+		current, err := h.auth.AuthorizeSession(ctx, req.SessionID, pair)
+		if err == nil && current.RepoID == auth.RepoID {
+			return true
+		}
+		h.log.Warn("git_op", "session", req.SessionID, "grant", auth.GrantID,
+			"repo", repoSlug, "direction", DirectionFetch, "result", "denied", "reason", "repo_identity_unverified")
+		writeChannelStderr(req.Channel, "gateway: GitHub repository identity does not match the grant\n")
+		replySSHRequest(req.Request, false)
+		return false
+	}
+
 	lock.Lock()
+	if !verify() {
+		lock.Unlock()
+		return
+	}
 	mp, _, err := h.ensureAndRefreshMirrorLocked(ctx, auth.RepoID, parsed.Owner, parsed.Repo)
-	lock.Unlock()
 	if err != nil {
+		lock.Unlock()
 		h.log.Warn("git_op",
 			"session", req.SessionID,
 			"grant", auth.GrantID,
@@ -479,12 +498,19 @@ func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, par
 		return
 	}
 
+	if !verify() {
+		lock.Unlock()
+		return
+	}
+	lock.Unlock()
+
 	// upload-pack runs without the repo lock: it only reads the mirror and
 	// is paced by the client, so holding the lock would let one stalled
 	// fetch block every push and refresh of the repo. Concurrent writers
 	// are safe for it: nothing in the gateway deletes objects (gc.auto=0,
 	// fetch --no-auto-gc, no repack or prune), and git writes objects
 	// before the refs that point at them and updates each ref atomically.
+
 	replySSHRequest(req.Request, true)
 
 	args := append(h.baseGitArgs(false), "upload-pack", mp)

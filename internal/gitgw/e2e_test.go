@@ -721,7 +721,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		}
 
 		// Verify bare mirror fixed config on disk.
-		mirrorCfgBytes, err := os.ReadFile(filepath.Join(dataDir, "mirrors", "by-id", strconv.FormatInt(githubrepo.ID("acme/widgets"), 10)+".git", "config"))
+		mirrorCfgBytes, err := os.ReadFile(filepath.Join(dataDir, "mirrors-id", strconv.FormatInt(githubrepo.ID("acme/widgets"), 10)+".git", "config"))
 		if err != nil {
 			t.Fatalf("read mirror config: %v", err)
 		}

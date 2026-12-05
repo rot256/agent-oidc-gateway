@@ -43,12 +43,12 @@ func (c *memoryCore) resolveRepo(ctx context.Context, slug string) (int64, error
 	return id, nil
 }
 
-// Keep the input spelling for approval. Before approval, only resolve
-// identities for auto-approved pairs or to deduplicate an existing grant.
-// Otherwise request_access would reveal private repository existence.
+// Pin the exact spelling and ID at request time. For a manually approved
+// pair, a failed lookup still produces a pending request, but cannot be
+// approved. Do not expose repository existence to the requesting agent.
 func (c *memoryCore) prepareRepoBindings(ctx context.Context, req RequestAccessInput, pairs []grants.Pair) (map[string]repoBinding, error) {
 	var bindings map[string]repoBinding
-	resolve := make(map[string]bool)
+	auto := make(map[string]bool)
 	for i, pair := range pairs {
 		if !githubpolicy.IsPermission(pair.Permission) {
 			continue
@@ -65,36 +65,30 @@ func (c *memoryCore) prepareRepoBindings(ctx context.Context, req RequestAccessI
 			bindings = make(map[string]repoBinding)
 		}
 		bindings[key] = repoBinding{slug: slug, id: -1} // unresolved, cannot deduplicate
-		resolve[key] = resolve[key] || c.isAutoApprovedPair(pair)
+		auto[key] = auto[key] || c.isAutoApprovedPair(pair)
 	}
 	if len(bindings) == 0 {
 		return nil, nil
 	}
 	if req.SessionKey != "" {
 		c.mu.Lock()
-		now := c.now().UTC()
-		session, err := c.lookupSessionLocked(req.SessionKey, req.Client, now)
-		if err == nil {
-			for _, pair := range pairs {
-				if githubpolicy.IsPermission(pair.Permission) && c.findLiveGrantForPairLocked(session, pair, now, 0) != nil {
-					resolve[repoSlug(pair)] = true
-				}
-			}
-		}
+		_, err := c.lookupSessionLocked(req.SessionKey, req.Client, c.now().UTC())
 		c.mu.Unlock()
 		if err != nil {
 			return nil, err
 		}
 	}
 	for key, b := range bindings {
-		if resolve[key] {
-			id, err := c.resolveRepo(ctx, b.slug)
-			if err != nil {
+		id, err := c.resolveRepo(ctx, b.slug)
+		if err != nil {
+			// Auto-approved access is already authorized by the owner.
+			if auto[key] {
 				return nil, err
 			}
-			b.id = id
-			bindings[key] = b
+			continue
 		}
+		b.id = id
+		bindings[key] = b
 	}
 	return bindings, nil
 }
@@ -115,11 +109,14 @@ func bindingsForPairs(bindings map[string]repoBinding, pairs []grants.Pair) map[
 func (c *memoryCore) approveRepoBindings(ctx context.Context, bindings map[string]repoBinding) (map[string]repoBinding, error) {
 	resolved := make(map[string]repoBinding, len(bindings))
 	for key, b := range bindings {
+		if b.id <= 0 {
+			return nil, fmt.Errorf("%w: %s was not verified when requested", ErrRepositoryIdentity, b.slug)
+		}
 		id, err := c.resolveRepo(ctx, b.slug)
 		if err != nil {
 			return nil, err
 		}
-		if b.id > 0 && id != b.id {
+		if id != b.id {
 			return nil, fmt.Errorf("%w: %s changed since the request was made", ErrRepositoryIdentity, b.slug)
 		}
 		resolved[key] = repoBinding{slug: b.slug, id: id}

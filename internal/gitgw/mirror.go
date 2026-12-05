@@ -126,7 +126,7 @@ func (h *Handler) writeFixedMirrorConfig(mirrorPath string) error {
 }
 
 func (h *Handler) mirrorPath(repoID int64) string {
-	return filepath.Join(h.mirrorsDir, "by-id", strconv.FormatInt(repoID, 10)+".git")
+	return filepath.Join(h.mirrorsDir, strconv.FormatInt(repoID, 10)+".git")
 }
 
 type defaultHead struct{ ref, oid string }
@@ -296,35 +296,7 @@ func (h *Handler) validateAndPushUpstreamLocked(
 ) (updates []RefUpdate, outcome string, reason string, resp hookResponse) {
 	repoSlug := strings.ToLower(owner + "/" + repo)
 
-	// Re-check session liveness and github:write grant right before pushing upstream.
-	if _, live := h.auth.SessionLive(sessionID); !live {
-		return nil, "denied", "session_not_live", hookResponse{
-			Allow:   false,
-			Message: "gateway: session ended",
-		}
-	}
-	writePair := grants.Pair{
-		Permission: "github:write",
-		Target: grants.Target{
-			Kind:  grants.TargetRepo,
-			Owner: owner,
-			Repo:  repo,
-		},
-	}
-	auth, err := h.auth.AuthorizeSession(ctx, sessionID, writePair)
-	if errors.Is(err, credservice.ErrRepositoryIdentity) || (err == nil && auth.RepoID != repoID) {
-		return nil, "denied", "repo_identity_unverified", hookResponse{
-			Message: "gateway: GitHub repository identity does not match the grant",
-		}
-	}
-	if err != nil {
-		return nil, "denied", "access_denied", hookResponse{
-			Allow:   false,
-			Message: "gateway: access denied: missing " + writePair.String(),
-		}
-	}
-
-	updates, err = ParsePreReceiveInput(strings.NewReader(req.Stdin))
+	updates, err := ParsePreReceiveInput(strings.NewReader(req.Stdin))
 	if err != nil {
 		return nil, "rejected", "malformed_ref_updates", hookResponse{
 			Allow:   false,
@@ -452,6 +424,34 @@ func (h *Handler) validateAndPushUpstreamLocked(
 	pushArgs = append(pushArgs, upstreamURL)
 	for _, u := range updates {
 		pushArgs = append(pushArgs, u.NewOID+":"+u.Ref)
+	}
+
+	// Re-check session liveness and github:write grant right before pushing upstream.
+	if _, live := h.auth.SessionLive(sessionID); !live {
+		return updates, "denied", "session_not_live", hookResponse{
+			Allow:   false,
+			Message: "gateway: session ended",
+		}
+	}
+	writePair := grants.Pair{
+		Permission: "github:write",
+		Target: grants.Target{
+			Kind:  grants.TargetRepo,
+			Owner: owner,
+			Repo:  repo,
+		},
+	}
+	auth, err := h.auth.AuthorizeSession(ctx, sessionID, writePair)
+	if errors.Is(err, credservice.ErrRepositoryIdentity) || (err == nil && auth.RepoID != repoID) {
+		return updates, "denied", "repo_identity_unverified", hookResponse{
+			Message: "gateway: GitHub repository identity does not match the grant",
+		}
+	}
+	if err != nil {
+		return updates, "denied", "access_denied", hookResponse{
+			Allow:   false,
+			Message: "gateway: access denied: missing " + writePair.String(),
+		}
 	}
 
 	err = h.withUpstreamSSH(ctx, expectedCmd, func(sockPath, token string) error {
