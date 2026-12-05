@@ -296,7 +296,7 @@ cloudflare:
   account_id: 0123456789abcdef0123456789abcdef
   # Minting token: an account API token with "Account API Tokens Write" and "Zone Read" only.
   # It can mint tokens with any permission in the account, so treat it as account admin.
-  # Do not name it gateway-gr_*: the gateway deletes leftover tokens with that prefix.
+  # Do not name it gateway-<instance>-gr_<hex>: the gateway deletes its own leftover tokens by that name.
   api_token: REPLACE_ME_CLOUDFLARE_MINTING_TOKEN
   # Gateway egress IPs or CIDRs; every minted token only works from these addresses.
   egress_ips:
@@ -304,8 +304,10 @@ cloudflare:
     - 2001:db8::/64
   # Named scopes agents request as cloudflare:<scope>; each maps to permission group IDs or names.
   scopes:
+    # A scope holds only zone-level or only account-level groups, and never groups that manage
+    # API tokens, memberships or account settings (see internal/cloudflare/README.md).
     dns-edit:
-      # Zone-level groups, for zone targets ("DNS Write" by name; names are resolved once at startup).
+      # Zone-level groups, for zone targets ("DNS Write" by name; names are resolved once after unlock).
       permission_groups: ["DNS Write", "Zone Read"]
       # Shown to agents in capabilities and docs.
       description: Read the zone and edit its DNS records.

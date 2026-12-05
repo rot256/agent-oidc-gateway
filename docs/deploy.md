@@ -192,7 +192,7 @@ export HCLOUD_TOKEN="gwt_..."
 hcloud server list
 ```
 
-**Cloudflare (`wrangler` and `curl`):** Configure the `cloudflare:` section instead of registering static Cloudflare secrets. The gateway then mints a short-lived token for each granted `cloudflare:<scope> <zone|account>` pair. That token is limited to the scope's permission groups, that one zone or the account, and the gateway's egress IPs, and it is deleted when the grant ends. [`internal/cloudflare/README.md`](../internal/cloudflare/README.md) explains how to create the minting token, the configuration, and the caveats. After requesting `cloudflare:<scope>` via MCP:
+**Cloudflare (`wrangler` and `curl`):** Configure the `cloudflare:` section instead of registering static Cloudflare secrets. The gateway then mints a short-lived token for each granted `cloudflare:<scope> <zone|account>` pair. That token is limited to the scope's permission groups, that one zone or the account, and the gateway's egress IPs, and it is deleted when the grant ends. [`internal/cloudflare/README.md`](../internal/cloudflare/README.md) explains how to create the minting token, the configuration, and the caveats. Never put permission groups that manage API tokens or members into a scope; the gateway refuses them. After requesting `cloudflare:<scope>` via MCP:
 
 ```sh
 export CLOUDFLARE_API_BASE_URL="https://gateway.internal:8443/fwd/https/api.cloudflare.com/client/v4"
