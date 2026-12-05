@@ -4,7 +4,7 @@
 # Unique name for this gateway instance, shown in logs and the web UI.
 instance: main
 
-# Primary agent-facing HTTPS listener (/mcp and /fwd/https/...), TLS 1.3 + X25519MLKEM768.
+# Primary agent-facing HTTPS listener (/mcp, /fwd/https/..., /hcloud/..., and /hetzner/...), TLS 1.3 + X25519MLKEM768.
 listen:
   # Bind address (host:port) reachable only from agent hosts.
   addr: 100.64.0.10:8443
@@ -33,7 +33,7 @@ status_page:
   # Path to the ECDSA TLS private key PEM file (kept outside SOPS for locked startup).
   key: /etc/gateway/tls/ui.key
   # Canonical HTTPS origin used for approval links and OIDC callbacks (defaults to https://<addr>).
-  base_url: https://ui.example.internal
+  base_url: https://ui.example.internal:8444
   # Optional OIDC client ID override for UI login (defaults to idp.client_id).
   ui_client_id: gateway-main
 
@@ -41,10 +41,9 @@ status_page:
 idp:
   # OIDC issuer URL (Pocket ID-style); discovery is fetched from /.well-known/openid-configuration.
   issuer: https://idp.example.com
-  # OIDC client ID registered with redirect URI https://<status_page.base_url>/login/callback.
+  # Public PKCE client ID. Append /login/callback to status_page.base_url for the redirect URI.
   client_id: gateway-main
-  # Optional OIDC client secret; omit for public PKCE clients (required if idp stays unencrypted).
-  # client_secret: REPLACE_ME_OIDC_CLIENT_SECRET
+  # Omit idp.client_secret for the public PKCE client used with this SOPS bootstrap config.
   # ID-token claim containing group memberships (defaults to "groups").
   groups_claim: groups
   # Optional OIDC scope requested alongside "openid" to obtain groups (e.g. "groups" for Pocket ID).
@@ -98,15 +97,15 @@ credential_groups:
   # Tokenized API secret using a custom API-key header.
   search:
     - "token:use search-api"
-  # Hetzner Cloud staging project (one tokenized secret per project; auto-approved below).
+  # Read-only access to the staging project through /hcloud/staging/v1.
   hcloud-staging:
-    - "token:use hcloud-staging@https://api.hetzner.cloud"
-  # Hetzner Cloud production project (separate secret requiring human approval below).
+    - "hcloud:read staging"
+  # Write access to production requires human approval.
   hcloud-prod:
-    - "token:use hcloud-prod@https://api.hetzner.cloud"
-  # Optional Hetzner Cloud production read-only token.
+    - "hcloud:write prod"
+  # Read-only access reuses the configured production project token.
   hcloud-prod-ro:
-    - "token:use hcloud-prod-ro@https://api.hetzner.cloud"
+    - "hcloud:read prod"
   # Cloudflare DNS edits on the example.com zone (a minted token per grant; see cloudflare: below).
   cf-dns:
     - "cloudflare:dns-edit example.com"
@@ -256,38 +255,15 @@ secrets:
     inject:
       # Request header and value template with one {} placeholder for the secret.
       header: "x-api-key: {}"
-  # Hetzner Cloud staging project API token (register one secret per project).
-  hcloud-staging:
-    # Project-scoped Hetzner Cloud API token for staging.
-    value: REPLACE_ME_HCLOUD_STAGING_TOKEN
-    # Hetzner Cloud API origin.
-    destinations:
-      - https://api.hetzner.cloud
-    # Inject token into the Authorization header as expected by hcloud.
-    inject:
-      header: "Authorization: Bearer {}"
-  # Hetzner Cloud production project read-write API token (separate from staging).
-  hcloud-prod:
-    # Project-scoped Hetzner Cloud read-write API token for production.
-    value: REPLACE_ME_HCLOUD_PROD_TOKEN
-    # Same Hetzner Cloud API origin; each gwt_ token injects only its own project's key.
-    destinations:
-      - https://api.hetzner.cloud
-    # Inject token into the Authorization header.
-    inject:
-      header: "Authorization: Bearer {}"
-    # Require re-approval instead of silent refresh for production.
-    refresh: false
-  # Optional Hetzner Cloud production read-only API token for inspection tasks.
-  hcloud-prod-ro:
-    # Project-scoped Hetzner Cloud read-only API token for production.
-    value: REPLACE_ME_HCLOUD_PROD_RO_TOKEN
-    # Hetzner Cloud API origin.
-    destinations:
-      - https://api.hetzner.cloud
-    # Inject token into the Authorization header.
-    inject:
-      header: "Authorization: Bearer {}"
+
+# Policy-aware Hetzner API proxy. Agents get a grant-scoped gwt_ token for
+# /hcloud/<project>/v1 or /hetzner/<project>/v1, depending on the permission.
+hetzner:
+  projects:
+    staging:
+      token: REPLACE_ME_HCLOUD_STAGING_TOKEN
+    prod:
+      token: REPLACE_ME_HCLOUD_PROD_TOKEN
 
 # Optional Cloudflare support: the gateway mints a short-lived, narrowly scoped
 # account API token per granted "cloudflare:<scope> <zone|account>" pair and deletes it when the grant ends.

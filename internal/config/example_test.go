@@ -125,20 +125,21 @@ func TestExampleGatewayConfigValid(t *testing.T) {
 	}
 
 	// Verify per-project Hetzner Cloud and per-scope Cloudflare ACL rules.
-	hcloudStagingPair, err := grants.ParsePair("token:use", "hcloud-staging@https://api.hetzner.cloud", nil)
+	hcloudCat := &grants.Catalog{HetznerProjects: map[string]struct{}{"staging": {}, "prod": {}}}
+	hcloudStagingPair, err := grants.ParsePair("hcloud:read", "staging", hcloudCat)
 	if err != nil {
 		t.Fatalf("parse hcloud-staging pair: %v", err)
 	}
 	if !cfg.IsAutoApprovedPair(hcloudStagingPair) {
-		t.Errorf("expected hcloud-staging@https://api.hetzner.cloud to be auto-approved")
+		t.Errorf("expected hcloud:read staging to be auto-approved")
 	}
 
-	hcloudProdPair, err := grants.ParsePair("token:use", "hcloud-prod@https://api.hetzner.cloud", nil)
+	hcloudProdPair, err := grants.ParsePair("hcloud:write", "prod", hcloudCat)
 	if err != nil {
 		t.Fatalf("parse hcloud-prod pair: %v", err)
 	}
 	if cfg.IsAutoApprovedPair(hcloudProdPair) {
-		t.Errorf("expected hcloud-prod@https://api.hetzner.cloud to require approval")
+		t.Errorf("expected hcloud:write prod to require approval")
 	}
 	if !cfg.CanApprovePair("alice", nil, hcloudProdPair) {
 		t.Errorf("expected user:alice to be allowed to approve hcloud-prod")
