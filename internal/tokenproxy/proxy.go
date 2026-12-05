@@ -313,12 +313,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if hasBody {
 		scanner = newTokenScanReader(r.Body, []byte(rawToken), cancelUpstream)
 		defer scanner.Close()
+		// The hook stays armed past PreScan: the transport keeps reading
+		// the body through the scanner while it streams it upstream. A
+		// blocked net/http body Read holds the body's lock, so closing
+		// the scanner (and writing the response) would otherwise wait
+		// for the client to send more bytes; the deadline breaks that.
 		setOnRevoke(func() {
 			_ = rc.SetReadDeadline(time.Now())
 			_ = scanner.Close()
 		})
 		preScanErr := scanner.PreScan(preScanLimit)
-		setOnRevoke(nil)
 		if preScanErr != nil {
 			if errors.Is(preScanErr, errTokenInBody) {
 				h.logWarn("token_proxy_denied",

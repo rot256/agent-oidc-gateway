@@ -1385,3 +1385,130 @@ func TestStreamAbortsOnUpstreamTruncation(t *testing.T) {
 		}
 	}
 }
+
+// Upload sizes for tests that stall a client's upload past the pre-scan
+// window.
+const (
+	stalledSent = preScanLimit + 8<<10
+	// The scanner holds back len(token)-1 bytes until it knows they do not
+	// start the token, so upstream sees the rest.
+	stalledForwarded = stalledSent - (tokenLength - 1)
+	// Far more than is ever sent, and more than net/http's HTTP/1 server
+	// would try to drain before writing a response.
+	stalledDeclared = 1 << 20
+)
+
+// TestConcurrencyRevokeDuringStalledUpload streams request bodies larger than
+// the pre-scan window and then stalls them mid-upload, so the transport is
+// blocked reading the client's body when the grant is revoked. Every client
+// must get its answer promptly, and every upstream request must end, without
+// the client sending another byte.
+func TestConcurrencyRevokeDuringStalledUpload(t *testing.T) {
+	t.Parallel()
+	for _, h2Front := range []bool{false, true} {
+		for _, h2Upstream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("h2front=%v/h2=%v", h2Front, h2Upstream), func(t *testing.T) {
+				// A net/http HTTP/1 server (the front, or upstream) spends
+				// ~0.5s in its RST-avoidance delay when it closes a
+				// connection whose upload was cut short, and the fixture's
+				// cleanup waits for it; run the cases side by side (and,
+				// via the t.Parallel above, alongside the other
+				// stalled-upload tests).
+				t.Parallel()
+				testRevokeDuringStalledUpload(t, h2Upstream, h2Front)
+			})
+		}
+	}
+}
+
+func testRevokeDuringStalledUpload(t *testing.T, h2Upstream, h2Front bool) {
+	tok := concToken(1)
+	n := concSize(8, 2)
+	var upstreamErrs atomic.Int32
+	upstreamReceived := make(chan struct{}, n)
+	upstreamEnded := make(chan struct{}, n)
+	stop := make(chan struct{})
+	defer close(stop) // unblocks upstream handlers if the test fails early
+	f := newConcFixtureFront(t, h2Upstream, h2Front, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() { upstreamEnded <- struct{}{} }()
+		if _, err := io.ReadFull(r.Body, make([]byte, stalledForwarded)); err != nil {
+			upstreamErrs.Add(1)
+		}
+		upstreamReceived <- struct{}{}
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-stop:
+		}
+	}))
+	f.grant(tok, "alice-upload-secret")
+
+	type outcome struct {
+		status int
+		err    error
+	}
+	var (
+		revokeStart time.Time
+		outcomes    = make(chan outcome, n)
+		writers     []*io.PipeWriter
+	)
+	defer func() {
+		for _, pw := range writers {
+			_ = pw.Close()
+		}
+	}()
+	for range n {
+		pr, pw := io.Pipe()
+		writers = append(writers, pw)
+		go func() { _, _ = pw.Write(bytes.Repeat([]byte("u"), stalledSent)) }() // then stall
+		req, err := http.NewRequest(http.MethodPost, f.front.URL+"/fwd/https/"+f.hostPort+"/upload", pr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		go func() {
+			resp, err := f.front.Client().Do(req)
+			if err != nil {
+				outcomes <- outcome{err: err}
+				return
+			}
+			_ = resp.Body.Close()
+			if (resp.ProtoMajor == 2) != h2Front {
+				err = fmt.Errorf("front answered over %s", resp.Proto)
+			}
+			outcomes <- outcome{status: resp.StatusCode, err: err}
+		}()
+	}
+	if got := waitN(upstreamReceived, n, 5*time.Second); got != n {
+		t.Fatalf("only %d/%d uploads reached upstream", got, n)
+	}
+	if e := upstreamErrs.Load(); e != 0 {
+		t.Fatalf("upstream failed to read the forwarded body %d times", e)
+	}
+	revokeStart = time.Now()
+	f.auth.Revoke(tok)
+
+	timer := time.NewTimer(promptBound)
+	defer timer.Stop()
+	for range n {
+		select {
+		case o := <-outcomes:
+			// The client gets the refusal, or (HTTP/1 front) its upload
+			// fails as the connection is closed under it.
+			if o.err == nil && o.status != http.StatusForbidden {
+				t.Errorf("stalled upload answered %d after revoke, want 403", o.status)
+			}
+			if o.err != nil && h2Front {
+				t.Errorf("stalled upload over HTTP/2: %v, want 403", o.err)
+			}
+		case <-timer.C:
+			t.Fatalf("stalled uploads not answered within %v of revoke", promptBound)
+		}
+	}
+	if got := waitN(upstreamEnded, n, promptBound); got != n {
+		t.Errorf("upstream saw %d/%d requests end after revoke", got, n)
+	}
+	if el := time.Since(revokeStart); el > promptBound {
+		t.Errorf("teardown took %v", el)
+	}
+}
