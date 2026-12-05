@@ -487,7 +487,7 @@ func (m *mockLockableService) BoxCredentials(string, string) (*sshpolicy.BoxCred
 func (m *mockLockableService) SigningPublicKey() string {
 	return ""
 }
-func (m *mockLockableService) SignCommit(context.Context, string, []byte) (*credservice.SignCommitResult, error) {
+func (m *mockLockableService) SignCommit(context.Context, string, []byte) (*sshpolicy.SignCommitResult, error) {
 	return nil, credservice.ErrLocked
 }
 func (m *mockLockableService) ApprovePageView(context.Context, string) (*credservice.ApprovePageView, error) {

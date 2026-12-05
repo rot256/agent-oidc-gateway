@@ -1,4 +1,4 @@
-package credservice
+package sshpolicy
 
 import (
 	"crypto/rand"

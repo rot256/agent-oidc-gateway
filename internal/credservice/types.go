@@ -47,10 +47,6 @@ var (
 	ErrInvalidToken = errors.New("invalid token")
 	// ErrDestinationMismatch indicates a secret token was presented for a destination other than its approved origin (§6a).
 	ErrDestinationMismatch = errors.New("destination mismatch")
-	// ErrSigningNotConfigured indicates the gateway has no SSH commit-signing key configured.
-	ErrSigningNotConfigured = errors.New("commit signing is not configured")
-	// ErrPayloadTooLarge indicates a commit-signing payload exceeded MaxSignPayloadBytes.
-	ErrPayloadTooLarge = errors.New("signing payload exceeds maximum size")
 	// ErrInvalidClientToken indicates a missing or unknown MCP client bearer token (§3b).
 	ErrInvalidClientToken = errors.New("invalid client token")
 	// ErrClosed indicates the credential service has been shut down by Close.
@@ -96,7 +92,7 @@ type Service interface {
 	AuthorizeSession(ctx context.Context, sessionID string, pair grants.Pair) (*AuthorizationResult, error)
 	BoxCredentials(box, account string) (*sshpolicy.BoxCredentials, error)
 	SigningPublicKey() string
-	SignCommit(ctx context.Context, sessionID string, payload []byte) (*SignCommitResult, error)
+	SignCommit(ctx context.Context, sessionID string, payload []byte) (*sshpolicy.SignCommitResult, error)
 
 	// Approver operations served on the UI listener (§5.2, §5.6, §5.7, §10b).
 	ApprovePageView(ctx context.Context, requestID string) (*ApprovePageView, error)
@@ -321,14 +317,6 @@ type AuthorizationResult struct {
 	ExpiresAt time.Time
 	Ctx       context.Context
 	Done      <-chan struct{}
-}
-
-// SignCommitResult holds an armored SSHSIG signature and non-secret audit metadata (§7).
-type SignCommitResult struct {
-	Signature     string
-	GrantID       string
-	PayloadBytes  int
-	PayloadSHA256 string
 }
 
 // StatusSnapshot is the non-secret read-only view displayed on the owner status page (§10b).

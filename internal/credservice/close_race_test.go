@@ -101,7 +101,7 @@ type concCallTarget interface {
 	AuthorizeToken(ctx context.Context, rawToken, requestedDest string) (*TokenAuthResult, error)
 	SessionLive(sessionID string) (<-chan struct{}, bool)
 	IssueSSHCertificate(ctx context.Context, client, sessionKey, publicKey string) (*sshpolicy.SSHCertificateResult, error)
-	SignCommit(ctx context.Context, sessionID string, payload []byte) (*SignCommitResult, error)
+	SignCommit(ctx context.Context, sessionID string, payload []byte) (*sshpolicy.SignCommitResult, error)
 	ApproveRequest(ctx context.Context, requestID, actorUsername string, actorGroups []string) (*ApproveRequestResult, error)
 	AccessStatus(ctx context.Context, req AccessStatusInput) (*AccessStatusResult, error)
 	RefreshAccess(ctx context.Context, client, sessionKey string) (*RefreshAccessResult, error)

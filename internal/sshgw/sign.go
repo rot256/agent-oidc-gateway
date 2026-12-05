@@ -25,7 +25,7 @@ func signCommitPair() grants.Pair {
 
 func (s *Server) authorizeSign(ctx context.Context, sessionID string) (*credservice.AuthorizationResult, error) {
 	if s.svc.SigningPublicKey() == "" {
-		return nil, credservice.ErrSigningNotConfigured
+		return nil, sshpolicy.ErrSigningNotConfigured
 	}
 	return s.svc.AuthorizeSession(ctx, sessionID, signCommitPair())
 }
@@ -125,17 +125,17 @@ func (bc *bastionConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Requ
 
 func (bc *bastionConn) executeSign(ch ssh.Channel) {
 	readTimer := time.AfterFunc(bc.srv.signTimeout, func() { _ = ch.Close() })
-	data, err := io.ReadAll(io.LimitReader(ch, credservice.MaxSignPayloadBytes+1))
+	data, err := io.ReadAll(io.LimitReader(ch, sshpolicy.MaxSignPayloadBytes+1))
 	readTimer.Stop()
 	if err != nil {
 		bc.finishSignError(ch, "failed to read signing payload\n")
 		return
 	}
-	if len(data) > credservice.MaxSignPayloadBytes {
+	if len(data) > sshpolicy.MaxSignPayloadBytes {
 		bc.srv.log.Warn("ssh_sign_rejected",
 			"session", bc.sessionID,
 			"reason", "payload_too_large",
-			"max_bytes", credservice.MaxSignPayloadBytes,
+			"max_bytes", sshpolicy.MaxSignPayloadBytes,
 		)
 		bc.finishSignError(ch, "signing payload exceeds maximum size\n")
 		return
@@ -197,9 +197,9 @@ func exitStatusPayload(code uint32) []byte {
 
 func signErrorReason(err error) string {
 	switch {
-	case errors.Is(err, credservice.ErrSigningNotConfigured):
+	case errors.Is(err, sshpolicy.ErrSigningNotConfigured):
 		return "signing_not_configured"
-	case errors.Is(err, credservice.ErrPayloadTooLarge):
+	case errors.Is(err, sshpolicy.ErrPayloadTooLarge):
 		return "payload_too_large"
 	case errors.Is(err, credservice.ErrInvalidSession):
 		return "session_not_live"

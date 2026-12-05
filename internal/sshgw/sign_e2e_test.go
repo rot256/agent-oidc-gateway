@@ -689,7 +689,7 @@ func TestSSHCommitSigningEndToEnd(t *testing.T) {
 		}
 
 		// Exact max size (1 MiB) succeeds.
-		exactPayload := bytes.Repeat([]byte("a"), credservice.MaxSignPayloadBytes)
+		exactPayload := bytes.Repeat([]byte("a"), sshpolicy.MaxSignPayloadBytes)
 		sExact, err := client.NewSession()
 		if err != nil {
 			t.Fatalf("NewSession exact max: %v", err)
@@ -702,7 +702,7 @@ func TestSSHCommitSigningEndToEnd(t *testing.T) {
 		}
 
 		// Oversized payload (1 MiB + 1 byte) refused with non-zero exit and no signature.
-		oversized := bytes.Repeat([]byte("b"), credservice.MaxSignPayloadBytes+1)
+		oversized := bytes.Repeat([]byte("b"), sshpolicy.MaxSignPayloadBytes+1)
 		sBig, err := client.NewSession()
 		if err != nil {
 			t.Fatalf("NewSession oversized: %v", err)

@@ -258,16 +258,7 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.T
 	}
 	baseCtx, cancel := context.WithCancel(context.Background())
 	sshCASigner := sshpolicy.ParseCASigner(cfg.SSH.CAKey)
-	var (
-		signingSigner ssh.Signer
-		signingPubKey string
-	)
-	if strings.TrimSpace(cfg.Signing.Key) != "" {
-		if signer, err := ssh.ParsePrivateKey([]byte(cfg.Signing.Key)); err == nil && signer.PublicKey().Type() == ssh.KeyAlgoED25519 {
-			signingSigner = signer
-			signingPubKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey())))
-		}
-	}
+	signingSigner, signingPubKey := sshpolicy.ParseSigningKey(cfg.Signing.Key)
 	c := &memoryCore{
 		cfg:             cfg,
 		catalog:         buildCatalog(cfg),
@@ -1091,8 +1082,7 @@ func (c *memoryCore) dropSessionTokensLocked(s *sessionState) {
 }
 
 func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) (*CapabilitiesResult, error) {
-	perms := slices.Concat(githubpolicy.PermissionCapabilities(), []PermissionCapability{
-		{Permission: "sign:commit", Description: "Sign git commits as the owner", TargetFormat: `"" (empty)`},
+	perms := slices.Concat(githubpolicy.PermissionCapabilities(), sshpolicy.SigningPermissionCapabilities(), []PermissionCapability{
 		{Permission: secretpolicy.PermTokenUse, Description: secretpolicy.PermissionDescription, TargetFormat: secretpolicy.TargetFormat},
 	}, sshpolicy.BoxPermissionCapabilities(), []PermissionCapability{
 		{Permission: "hcloud:read", Description: "Read-only access to all Hetzner Cloud API resources in a configured project", TargetFormat: "<project>"},
@@ -2347,12 +2337,9 @@ func (c *memoryCore) SigningPublicKey() string {
 	return c.signingPubKey
 }
 
-func (c *memoryCore) SignCommit(ctx context.Context, sessionID string, payload []byte) (*SignCommitResult, error) {
-	if c.signingSigner == nil {
-		return nil, ErrSigningNotConfigured
-	}
-	if len(payload) > MaxSignPayloadBytes {
-		return nil, ErrPayloadTooLarge
+func (c *memoryCore) SignCommit(ctx context.Context, sessionID string, payload []byte) (*sshpolicy.SignCommitResult, error) {
+	if err := sshpolicy.CheckSignCommit(c.signingSigner, payload); err != nil {
+		return nil, err
 	}
 
 	authRes, err := c.AuthorizeSession(ctx, sessionID, grants.Pair{
@@ -2363,27 +2350,19 @@ func (c *memoryCore) SignCommit(ctx context.Context, sessionID string, payload [
 		return nil, err
 	}
 
-	sig, err := SignSSHSIG(c.signingSigner, sshSigNamespaceGit, payload)
+	res, err := sshpolicy.SignCommit(c.signingSigner, authRes.GrantID, payload)
 	if err != nil {
 		return nil, err
 	}
-
-	sum := sha256.Sum256(payload)
-	payloadSHA256 := hex.EncodeToString(sum[:])
 
 	c.log.Info("commit_signed",
 		"session", authRes.SessionID,
 		"grant", authRes.GrantID,
 		"payload_bytes", len(payload),
-		"payload_sha256", payloadSHA256,
+		"payload_sha256", res.PayloadSHA256,
 	)
 
-	return &SignCommitResult{
-		Signature:     sig,
-		GrantID:       authRes.GrantID,
-		PayloadBytes:  len(payload),
-		PayloadSHA256: payloadSHA256,
-	}, nil
+	return res, nil
 }
 
 func (c *memoryCore) RevokeGrant(ctx context.Context, sessionID, grantID, actorUsername string, actorGroups []string) error {
