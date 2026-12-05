@@ -13,7 +13,7 @@ func BenchmarkSessionLookupWithPending10K(b *testing.B) {
 	const pendingCount = 10_000
 	now := time.Now().UTC()
 	c := newMemoryCore(testConfig(), auditlog.New(io.Discard, 1),
-		func() time.Time { return now }, time.Hour, time.Minute, nil, nil)
+		func() time.Time { return now }, time.Hour, time.Minute, nil, nil, nil)
 	b.Cleanup(func() { _ = c.close() })
 
 	key, hash, err := generateSessionKey()
