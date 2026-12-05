@@ -370,7 +370,11 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		childID, _ := strconv.ParseInt(matched.Params[param], 10, 64)
 		if res := f.resources[proj]["/storage_boxes/"+matched.Params["id"]+kind][childID]; res != nil {
-			_ = json.NewEncoder(w).Encode(map[string]any{wrapper: res.toMap()})
+			obj := res.toMap()
+			if _, ok := obj["storage_box"]; !ok {
+				obj["storage_box"], _ = strconv.ParseInt(matched.Params["id"], 10, 64)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{wrapper: obj})
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)

@@ -102,6 +102,15 @@ func newTestHarnessWithConfig(t *testing.T, stagingAgentLabelKeys []string, adju
 	api.seed("staging", "/storage_boxes", 300, "dev-box", map[string]string{"env": "dev"}, nil)
 	api.seed("staging", "/storage_boxes", 301, "unlabeled-box", map[string]string{}, nil)
 	api.seed("staging", "/storage_boxes", 302, "prod-box", map[string]string{"env": "prod"}, nil)
+	for _, child := range []struct {
+		collection string
+		id         int64
+	}{
+		{"/storage_boxes/300/subaccounts", 1}, {"/storage_boxes/302/subaccounts", 1},
+		{"/storage_boxes/300/snapshots", 5}, {"/storage_boxes/302/snapshots", 5}, {"/storage_boxes/302/snapshots", 1},
+	} {
+		api.seed("staging", child.collection, child.id, "child", map[string]string{}, nil)
+	}
 
 	api.seed("prod", "/servers", 500, "prod-srv", map[string]string{"env": "prod"}, nil)
 	api.seed("prod", "/storage_boxes", 600, "prod-only-box", map[string]string{"env": "prod"}, nil)

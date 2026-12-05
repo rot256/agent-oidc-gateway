@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
@@ -294,6 +295,14 @@ func evaluateDangerous(
 	if pErr != nil {
 		return nil, pErr
 	}
+	if pErr := checkStorageBoxChild(ctx, resolver, matched); pErr != nil {
+		return nil, pErr
+	}
+	if rt.Action == "rollback_snapshot" && bodyObj != nil {
+		if pErr := checkRollbackSnapshot(ctx, resolver, matched, bodyObj); pErr != nil {
+			return nil, pErr
+		}
+	}
 
 	if dangerAll {
 		if !hasBody {
@@ -398,6 +407,9 @@ func evaluateWrite(
 	rt := matched.Route
 	bodyObj, hasBody, col, pErr := decodeAndValidateRouteBody(rt, rawBody)
 	if pErr != nil {
+		return nil, pErr
+	}
+	if pErr := checkStorageBoxChild(ctx, resolver, matched); pErr != nil {
 		return nil, pErr
 	}
 
@@ -1446,7 +1458,7 @@ func (r *scopeResolver) fetchStorageBoxChildLabels(ctx context.Context, child st
 	if err != nil {
 		return nil, mapUpstreamFetchError(err, "resource_not_in_scope", "storage box "+child.wrapperKey+" not found under the given storage box")
 	}
-	if _, ok := obj["labels"]; !ok {
+	if _, ok := obj["labels"].(map[string]any); !ok {
 		return nil, invalidUpstreamResource(child.wrapperKey, "labels")
 	}
 	labels, err := extractLabelsMap(obj["labels"])
@@ -1458,4 +1470,50 @@ func (r *scopeResolver) fetchStorageBoxChildLabels(ctx context.Context, child st
 		}
 	}
 	return labels, nil
+}
+
+// verifyStorageBoxChild fetches a snapshot or subaccount through the box in
+// the path and requires its storage_box field to name that box.
+func (r *scopeResolver) verifyStorageBoxChild(ctx context.Context, child storageChildRef, boxID string) (map[string]any, *policyError) {
+	obj, err := r.getSingle(ctx, child.collection, child.id, child.wrapperKey)
+	if err != nil {
+		return nil, mapUpstreamFetchError(err, "resource_not_in_scope", "storage box "+child.wrapperKey+" not found under the given storage box")
+	}
+	box, ok, err := extractOptionalPositiveInt(obj, "storage_box")
+	if err != nil || !ok {
+		return nil, invalidUpstreamResource(child.wrapperKey, "storage_box")
+	}
+	if strconv.FormatInt(box, 10) != boxID {
+		return nil, &policyError{
+			status:  http.StatusForbidden,
+			reason:  "cross_resource_denied",
+			message: "storage box " + child.wrapperKey + " belongs to another storage box",
+		}
+	}
+	return obj, nil
+}
+
+// checkRollbackSnapshot requires the snapshot to restore to be a snapshot of
+// the box being rolled back, referenced by its numeric ID so the provider
+// cannot resolve it to anything else.
+func checkRollbackSnapshot(ctx context.Context, resolver *scopeResolver, matched *MatchedRoute, body map[string]any) *policyError {
+	sid, ok := body["snapshot"].(string)
+	if !ok || !isPositiveInt64(sid) {
+		return badCrossResourceBody(errors.New("snapshot must be the numeric ID of a snapshot of this storage box"))
+	}
+	box := matched.Params["id"]
+	_, pErr := resolver.verifyStorageBoxChild(ctx, storageChildRef{"/storage_boxes/" + box + "/snapshots", sid, "snapshot"}, box)
+	return pErr
+}
+
+// checkStorageBoxChild requires every Storage Box snapshot or subaccount
+// mutation to name a child of the box in its path; the policy never relies
+// on the provider for that (third review round, (c)).
+func checkStorageBoxChild(ctx context.Context, resolver *scopeResolver, matched *MatchedRoute) *policyError {
+	child, ok := storageBoxChild(matched)
+	if !ok || matched.Route.Method == http.MethodGet {
+		return nil
+	}
+	_, pErr := resolver.verifyStorageBoxChild(ctx, child, matched.Params["id"])
+	return pErr
 }

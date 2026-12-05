@@ -98,6 +98,9 @@ func routeSetsPolicyLabels(rt Route) bool {
 // currentResourceLabels returns the labels a PUT replaces.
 func currentResourceLabels(ctx context.Context, matched *MatchedRoute, resolver *scopeResolver) (map[string]string, *policyError) {
 	rt := matched.Route
+	if child, ok := storageBoxChild(matched); ok {
+		return resolver.fetchStorageBoxChildLabels(ctx, child)
+	}
 	if rt.ResourcePath == "" || rt.WrapperKey == "" || matched.PrimaryID == "" {
 		return nil, &policyError{status: http.StatusForbidden, reason: "label_scope_unsupported", message: "cannot determine the resource's current labels"}
 	}

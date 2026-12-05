@@ -171,7 +171,7 @@ func TestStorageBoxClassesPermissionsAndLabels(t *testing.T) {
 		}{
 			{"box_reset_password", "/hetzner/staging/v1/storage_boxes/300/actions/reset_password", "/hetzner/staging/v1/storage_boxes/302/actions/reset_password", `{"password":"ExamplePassword123!"}`},
 			{"box_update_access_settings", "/hetzner/staging/v1/storage_boxes/300/actions/update_access_settings", "/hetzner/staging/v1/storage_boxes/302/actions/update_access_settings", `{"reachable_externally":true}`},
-			{"box_rollback_snapshot", "/hetzner/staging/v1/storage_boxes/300/actions/rollback_snapshot", "/hetzner/staging/v1/storage_boxes/302/actions/rollback_snapshot", `{"snapshot":"snap1"}`},
+			{"box_rollback_snapshot", "/hetzner/staging/v1/storage_boxes/300/actions/rollback_snapshot", "/hetzner/staging/v1/storage_boxes/302/actions/rollback_snapshot", `{"snapshot":"5"}`},
 			{"box_change_protection", "/hetzner/staging/v1/storage_boxes/300/actions/change_protection", "/hetzner/staging/v1/storage_boxes/302/actions/change_protection", `{"delete":false}`},
 			{"sub_create", "/hetzner/staging/v1/storage_boxes/300/subaccounts", "/hetzner/staging/v1/storage_boxes/302/subaccounts", `{"home_directory":"/","password":"ExamplePassword123!","access_settings":{"reachable_externally":true,"ssh_enabled":true,"readonly":false}}`},
 			{"sub_change_home_dir", "/hetzner/staging/v1/storage_boxes/300/subaccounts/1/actions/change_home_directory", "/hetzner/staging/v1/storage_boxes/302/subaccounts/1/actions/change_home_directory", `{"home_directory":"other"}`},
