@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -35,10 +36,11 @@ const (
 )
 
 const (
-	extSessionID = "gw_session_id"
-	extMode      = "gw_mode"
-	extBox       = "gw_box"
-	extAccount   = "gw_account"
+	extSessionID  = "gw_session_id"
+	extCertExpiry = "gw_cert_expiry"
+	extMode       = "gw_mode"
+	extBox        = "gw_box"
+	extAccount    = "gw_account"
 
 	connModeBox  = "box"
 	connModeSign = "sign"
@@ -307,10 +309,22 @@ func (s *Server) verifySessionCert(pubKey ssh.PublicKey) (string, error) {
 }
 
 func (s *Server) authenticatePublicKey(conn ssh.ConnMetadata, pubKey ssh.PublicKey) (*ssh.Permissions, error) {
-	if conn.User() == "sign" {
+	perms, err := s.authenticateUser(conn.User(), pubKey)
+	if err != nil {
+		return nil, err
+	}
+	// Every successful authentication verified a session certificate. Keep
+	// its expiry with the permissions for the credential that actually won
+	// authentication, not a key merely offered during the handshake.
+	perms.Extensions[extCertExpiry] = strconv.FormatUint(pubKey.(*ssh.Certificate).ValidBefore, 10)
+	return perms, nil
+}
+
+func (s *Server) authenticateUser(user string, pubKey ssh.PublicKey) (*ssh.Permissions, error) {
+	if user == "sign" {
 		return s.authenticateSignUser(pubKey)
 	}
-	if conn.User() == "git" && s.gitHandler != nil {
+	if user == "git" && s.gitHandler != nil {
 		sessionID, err := s.verifySessionCert(pubKey)
 		if err != nil {
 			s.log.Warn("ssh_auth_rejected", "reason", "invalid_certificate", "user", "git")
@@ -328,9 +342,9 @@ func (s *Server) authenticatePublicKey(conn ssh.ConnMetadata, pubKey ssh.PublicK
 		}, nil
 	}
 
-	box, account, ok := parseBastionUser(conn.User())
+	box, account, ok := parseBastionUser(user)
 	if !ok {
-		s.log.Warn("ssh_auth_rejected", "reason", "invalid_username", "user", conn.User())
+		s.log.Warn("ssh_auth_rejected", "reason", "invalid_username", "user", user)
 		return nil, errors.New("username not permitted")
 	}
 
@@ -541,13 +555,23 @@ func (s *Server) handleConn(rawConn net.Conn) {
 	}
 	_ = rawConn.SetDeadline(time.Time{})
 
-	var sessionID, mode, box, account string
-	if sconn.Permissions != nil {
-		sessionID = sconn.Permissions.Extensions[extSessionID]
-		mode = sconn.Permissions.Extensions[extMode]
-		box = sconn.Permissions.Extensions[extBox]
-		account = sconn.Permissions.Extensions[extAccount]
+	if sconn.Permissions == nil {
+		_ = sconn.Close()
+		return
 	}
+	ext := sconn.Permissions.Extensions
+	expiry, err := strconv.ParseInt(ext[extCertExpiry], 10, 64)
+	remaining := time.Unix(expiry, 0).Sub(s.now())
+	if err != nil || remaining <= 0 {
+		_ = sconn.Close()
+		return
+	}
+	// Closing the transport ends existing channels and prevents new ones
+	// from using an expired certificate in any connection mode.
+	certTimer := time.AfterFunc(remaining, func() { _ = sconn.Close() })
+	defer certTimer.Stop()
+
+	sessionID, mode, box, account := ext[extSessionID], ext[extMode], ext[extBox], ext[extAccount]
 	if mode == connModeGit && s.gitHandler != nil {
 		if sessionID == "" {
 			_ = sconn.Close()
