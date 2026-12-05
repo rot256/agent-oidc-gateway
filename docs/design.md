@@ -44,7 +44,7 @@ agent host (sandboxed agents)                  gateway host                     
   It is the authority for grants: it holds all grants and session-key hashes in memory, and re-checks every operation against them itself. The front and git worker only forward requests, so a compromised front or worker can use only what live grants already allow. For pushes, the credential service parses the receive-pack ref-update commands and enforces ref and path policy itself against quarantined objects and upstream refs.
 - **Token forwarder:** a separate process holding registered API secrets and performing secret substitution and forwarding (§6a), so neither the front nor the GitHub credential service holds API keys.
 
-Phase 1 implements the approval, session, grant, SOPS unlock, MCP server, and owner UI machinery in a single process; process separation, direct SSH (§3a), and upstream credential serving (GitHub proxy/worker, signing, SSH, tokenized secret forwarding) follow in later phases.
+The current gateway implements the approval, session, grant, SOPS unlock, MCP server, owner UI, direct SSH (§3a), and upstream credential serving in a single process. The process separation described above is planned.
 
 ## 3. Transport
 
@@ -54,9 +54,9 @@ Phase 1 implements the approval, session, grant, SOPS unlock, MCP server, and ow
 
 ### TLS certificates
 
-The agent-facing listener needs an ECDSA certificate and private key file, issued by any CA (Tailscale, ACME, or a private CA). When using a private CA for `.internal` names, constrain the root CA to `.internal` so a compromised CA key cannot issue valid certificates for public domains, and keep private keys at mode `0600`:
+The agent and UI listeners each need an ECDSA certificate and private key file. You can use Tailscale, ACME, or a private CA. This example creates a CA with a DNS name constraint for `.internal` and issues both leaf certificates. Run it in Bash for process substitution. Keep private keys at mode `0600`.
 
-```sh
+```bash
 umask 077
 
 # 1. Create a private ECDSA P-256 root CA restricted to .internal
@@ -68,22 +68,30 @@ openssl req -x509 -new -key ca.key -sha256 -days 3650 \
   -addext "nameConstraints = critical, permitted;DNS:.internal" \
   -out ca.crt
 
-# 2. Create and sign the leaf certificate for gateway.internal
-openssl ecparam -name prime256v1 -genkey -noout -out gateway.key
-openssl req -new -key gateway.key -subj "/CN=gateway.internal" -out gateway.csr
-openssl x509 -req -in gateway.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
-  -days 825 -sha256 \
-  -extfile <(printf "basicConstraints = critical, CA:FALSE\nkeyUsage = critical, digitalSignature\nextendedKeyUsage = serverAuth\nsubjectAltName = DNS:gateway.internal\n") \
-  -out gateway.crt
-rm -f gateway.csr ca.srl
+# 2. Issue the agent and UI certificates.
+issue_cert() {
+  local name="$1" file="$2"
+  openssl ecparam -name prime256v1 -genkey -noout -out "$file.key"
+  openssl req -new -key "$file.key" -subj "/CN=$name" -out "$file.csr"
+  openssl x509 -req -in "$file.csr" -CA ca.crt -CAkey ca.key -CAcreateserial \
+    -days 825 -sha256 \
+    -extfile <(printf 'basicConstraints = critical, CA:FALSE\nkeyUsage = critical, digitalSignature\nextendedKeyUsage = serverAuth\nsubjectAltName = DNS:%s\n' "$name") \
+    -out "$file.crt"
+}
+issue_cert gateway.internal gateway
+issue_cert ui.example.internal ui
+rm -f gateway.csr ui.csr
 ```
 
-Configure agent clients to trust `ca.crt` via the system trust store or runtime environment variables:
+Install `gateway.crt` and `gateway.key` for `listen`, and `ui.crt` and `ui.key` for `status_page`. For direct UI access on port 8444, set `status_page.base_url` to `https://ui.example.internal:8444` and register `https://ui.example.internal:8444/login/callback` for the public PKCE client. Omit `idp.client_secret`.
+
+Install `ca.crt` in the approvers' browser trust stores and in each agent's system trust store. Agent runtimes can also load the CA using their environment variable.
+
 - `NODE_EXTRA_CA_CERTS=/path/to/ca.crt` (Node.js / Bun / Claude Code)
 - `SSL_CERT_FILE=/path/to/ca.crt` (OpenSSL / Go / Python / rustls)
 - `CODEX_CA_CERTIFICATE=/path/to/ca.crt` (Codex)
 
-## 3a. Direct SSH (planned)
+## 3a. Direct SSH
 
 The gateway accepts SSH directly so agents use plain `ssh` and `git` without a helper binary.
 
@@ -100,7 +108,9 @@ The gateway accepts SSH directly so agents use plain `ssh` and `git` without a h
 
 ## 3b. MCP client authentication
 
-Every MCP HTTP request carries a static client bearer token (`Authorization: Bearer gwc_…`), so only configured harnesses can talk to the gateway.
+MCP clients use Streamable HTTP at `https://gateway.internal:8443/mcp`. Every request carries a static client bearer token (`Authorization: Bearer gwc_…`). Set `GATEWAY_MCP_TOKEN` in the client's environment for the examples below, then call `capabilities` after unlock to confirm the connection.
+
+Use a private non-loopback listener address for the gateway hostname and a certificate that covers that name. For connections whose local address is loopback, the MCP SDK's DNS-rebinding protection accepts only `localhost` or a loopback IP as the HTTP `Host`. For loopback testing, use `https://localhost:8443/mcp` and a trusted certificate with `DNS:localhost` in its SAN.
 
 - **Configuration:** `clients: { <name>: { token_hash: "sha256:<64 lowercase hex>" } }`, an OCI-style algorithm-prefixed SHA-256 digest of the full token string (including `gwc_`). Any other prefix or malformed digest is refused at startup; verification uses constant-time comparison. If `clients` is empty or omitted, every `/mcp` request receives `401`. Only the decrypted SOPS config defines clients: while the gateway is locked, `/mcp` returns `401` for a missing or non-`gwc_` `Authorization` header and `503` (`locked`) otherwise.
 - **Generating a token and hash:**
@@ -134,7 +144,7 @@ url = "https://gateway.internal:8443/mcp"
 bearer_token_env_var = "GATEWAY_MCP_TOKEN"
 ```
 
-- **Enforcement and binding:** missing or unknown tokens fail with HTTP `401 Unauthorized` before any MCP method or tool runs. Each session records the client that created it; its session key is accepted only from that client and refused from any other client.
+- **Enforcement and binding:** after unlock, missing or unknown tokens fail with HTTP `401 Unauthorized` before any MCP method or tool runs. Each session records the client that created it; its session key is accepted only from that client and refused from any other client.
 
 ## 4. Sessions and session keys
 
@@ -288,7 +298,7 @@ Each entry in `credential_groups:` has the form `<permission>` or `<permission> 
 | `token:use openai@https://api.openai.com` | Secret `openai` at `https://api.openai.com` only | Other secrets or other origins |
 | `token:use https://api.openai.com` | Every secret registered for `https://api.openai.com` | Other origins |
 
-## 6. GitHub (planned)
+## 6. GitHub
 
 ### 6.1 Credentials
 
@@ -379,14 +389,14 @@ Hetzner Console projects have no IAM: a project API token is either Read (all `G
 - **Check-to-dispatch window:** Hetzner APIs provide no atomic precondition headers (`If-Match`) on mutations. The gateway narrows the window in three ways. Every mutation holds a per-project lock from its first pre-flight read until the upstream call returns, so requests through one gateway process never interleave. The wait for upstream response headers under the lock has its own timeout (`hetzner.dispatch_timeout`, default 2 minutes), so a hung upstream call cannot block the project indefinitely. Every reference the policy resolved is forwarded as its immutable numeric ID (images, SSH keys), so a rename cannot redirect it; the one exception is a public image name that matches one image per architecture, which only selects public catalog images. After a successful label-scoped mutation, the gateway re-reads the target and every referenced resource and logs an `hcloud_post_dispatch_scope_mismatch` alert if any is now outside the scope (detection only; the mutation is not undone). A deleted target that still exists is checked the same way. The check describes the state at the time of the re-read; the absence of an alert does not prove a completed mutation was safe. What remains is a writer outside the gateway (the Hetzner Console, another token, or provider automation) changing labels or attachments between the last pre-flight read and dispatch, and asynchronous provider actions that continue after dispatch. Use separate Hetzner projects for strict multi-tenant isolation, and quiesce other writers before moving resources between label scopes.
 - **Caveats:** provider-side artifacts (SSH keys, disk snapshots, root passwords, Storage Box passwords and subaccounts) outlive the gateway grant and are not revoked when the grant expires or is revoked.
 
-## 7. Commit signing (planned)
+## 7. Commit signing
 
 - Agents configure `gpg.format=ssh`, a `gpg.ssh.program` wrapper that invokes `ssh sign@gateway.internal < payload > payload.sig` (§3a), and `commit.gpgSign=true`.
 - Signing is an independent capability (`sign:commit`) backed by a dedicated Ed25519 signing key.
 - Before signing, the gateway verifies namespace `git`, valid commit payload (no tags), and exact configured author/committer identity.
 - Audit logs record the SHA-256 of the exact signed payload bytes and signature alongside the commit ID, session, and grant.
 
-## 8. SSH to boxes (planned)
+## 8. SSH to boxes
 
 - Agents connect directly via `ssh <box>+<account>@gateway.internal` using their session SSH certificate (§3a).
 - The gateway checks `ssh:<box>:<account>` (or `:exec` / `:sftp`), terminates SSH, and dials the target box using a per-box key from the credential service with `mlkem768x25519-sha256` and pinned host keys.
@@ -416,7 +426,7 @@ A separate HTTPS listener (TLS 1.3 + `X25519MLKEM768`, external TLS certificate 
   - Pending login state (`state`, PKCE verifier, `nonce`, `redirect_uri`, `next`, expiry) is stored in an AES-256-GCM sealed `__Host-` cookie, so unauthenticated `POST /login` requests cannot fill a server-side table and `/login/callback` is cryptographically bound to the initiating browser.
   - Session cookies use `__Host-`, `Secure`, `HttpOnly`, and `SameSite=Lax`.
   - Three authorization layers: provider group restriction, gateway access-list checks (`unlock:` while locked; `access:` once unlocked; all others → 403), and network ACL.
-- **Locked state:** present only when the SOPS config has an interactive unlock key (a passphrase `age-plugin-sym` recipient or UI-supplied age key). While locked, only principals in the cleartext `unlock:` list may sign in and only the unlock form is served; when no interactive key is configured, `/unlock` is not registered and startup fails if decryption fails.
+- **Locked state:** present only when the SOPS config has an interactive unlock key (a passphrase `age-plugin-sym` recipient or UI-supplied age key). While locked, the UI serves login and callback endpoints. Only principals in the cleartext `unlock:` list may sign in and access the unlock form at `/` or `/unlock`. Without an interactive key, startup fails if decryption fails.
 - **Unlocked views:**
   - **Sessions (`/`):** requires `gateway:sessions`; shows the tree of live sessions, grants, pairs, and non-secret inventory. "Revoke all" and "Revoke session" appear with `gateway:revoke`; per-grant "Revoke" appears with `gateway:revoke` or on grants the signed-in user approved themselves. Pending requests are never listed.
   - **Log (`/log`):** requires `gateway:sessions`; shows a rolling tail of gateway audit events (excluding MCP SDK lifecycle logs and filtering out pending-request details while keeping full off-host audit logs).
@@ -455,7 +465,7 @@ status_page:
   addr: 10.0.0.10:8444
   cert: /etc/gateway/certs/ui.example.internal.crt
   key: /etc/gateway/certs/ui.example.internal.key
-  base_url: https://ui.example.internal
+  base_url: https://ui.example.internal:8444
 
 idp:
   issuer: https://idp.example.com
