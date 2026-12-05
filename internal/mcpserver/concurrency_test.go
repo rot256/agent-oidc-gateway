@@ -253,6 +253,7 @@ func (g *concGateway) connect(t *testing.T, ctx context.Context, token string) *
 
 type concGrant struct {
 	sessionKey, sessionID, grantID string
+	grantIDs                       []string
 }
 
 // grant approves pairs for a new session of client (claude or codex).
@@ -267,7 +268,7 @@ func (g *concGateway) grant(t *testing.T, client string, pairs ...credservice.Pa
 	if err != nil {
 		t.Fatalf("ApproveRequest: %v", err)
 	}
-	return concGrant{sessionKey: req.SessionKey, sessionID: req.SessionID, grantID: ap.GrantID}
+	return concGrant{sessionKey: req.SessionKey, sessionID: req.SessionID, grantID: ap.GrantID, grantIDs: ap.GrantIDs}
 }
 
 var concRevokeKinds = []struct {
@@ -275,7 +276,12 @@ var concRevokeKinds = []struct {
 	revoke func(*credservice.Manager, concGrant) error
 }{
 	{"grant", func(m *credservice.Manager, g concGrant) error {
-		return m.RevokeGrant(context.Background(), g.sessionID, g.grantID, "approver-1", nil)
+		for _, id := range g.grantIDs {
+			if err := m.RevokeGrant(context.Background(), g.sessionID, id, "approver-1", nil); err != nil {
+				return err
+			}
+		}
+		return nil
 	}},
 	{"session", func(m *credservice.Manager, g concGrant) error {
 		return m.RevokeSession(context.Background(), g.sessionID, "approver-1", nil)

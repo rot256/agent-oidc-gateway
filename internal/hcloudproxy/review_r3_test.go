@@ -215,14 +215,14 @@ func TestR3ScopeLabelWrites(t *testing.T) {
 	plain, _, _ := h.grantToken(pi("hcloud:write", "staging[env=dev]"))
 	mustDeny(t, h, "PUT", cl+"/servers/10", plain, `{"labels":{"env":"dev","team":"a"}}`)
 
-	// Another grant in the same session does not change the label-write policy.
+	// An expanded project token still enforces the label-write policy.
 	ctx := context.Background()
 	first, err := h.svc.RequestAccess(ctx, credservice.RequestAccessInput{Client: "test-agent", Pairs: []credservice.PairInput{pi("hcloud:write", "staging")}})
 	if err != nil || len(first.Tokens) != 1 {
 		t.Fatalf("first grant: %v %+v", err, first)
 	}
 	second, err := h.svc.RequestAccess(ctx, credservice.RequestAccessInput{Client: "test-agent", SessionKey: first.SessionKey, Pairs: []credservice.PairInput{pi("hcloud:dangerous", "staging[env=dev]")}})
-	if err != nil || len(second.Tokens) != 1 {
+	if err != nil || len(second.Tokens) != 0 {
 		t.Fatalf("second grant: %v %+v", err, second)
 	}
 	if !second.GrantedImmediately || second.SessionID != first.SessionID {
@@ -698,4 +698,61 @@ func TestR3PostCheckCoversDeletes(t *testing.T) {
 	if !strings.Contains(h.logBuf.String(), "hcloud_post_dispatch_scope_mismatch") {
 		t.Errorf("relabel race on an asynchronous delete raised no alert")
 	}
+}
+
+func TestProjectTokenUsesOnlyTheAuthorizedPair(t *testing.T) {
+	h := newTestHarness(t)
+	ctx := t.Context()
+	token, sessionID, _ := h.grantToken(
+		pi("hcloud:write", "staging[env=dev]"),
+		pi("hcloud:write", "staging[env=prod]"),
+	)
+	mustForward(t, h, "PUT", cl+"/servers/10", token, `{"name":"new-name"}`)
+	status, err := h.svc.StatusSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, session := range status.Sessions {
+		if session.ID != sessionID || len(session.Grants) != 2 {
+			t.Fatalf("expected two grants for the project token: %+v", session)
+		}
+		for _, grant := range session.Grants {
+			switch grant.Pairs[0].Target.LabelValue {
+			case "dev":
+				if grant.LastUsedAt.IsZero() {
+					t.Error("authorized pair did not record activity")
+				}
+			case "prod":
+				if !grant.LastUsedAt.IsZero() {
+					t.Error("unrelated pair recorded activity")
+				}
+			default:
+				t.Fatalf("unexpected scope: %+v", grant.Pairs[0])
+			}
+		}
+	}
+}
+
+func TestProjectTokenLosingWriteDoesNotBroadenDangerousScope(t *testing.T) {
+	h := newTestHarness(t)
+	ctx := t.Context()
+	token, sessionID, _ := h.grantToken(
+		pi("hcloud:dangerous", "staging"),
+		pi("hcloud:write", "staging[env=dev]"),
+	)
+	status, err := h.svc.StatusSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, session := range status.Sessions {
+		for _, g := range session.Grants {
+			if g.Pairs[0].Permission == "hcloud:write" {
+				if err := h.svc.RevokeGrant(ctx, sessionID, g.ID, "approver", nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	mustDeny(t, h, "POST", cl+"/servers/12/actions/create_image", token, `{"type":"snapshot"}`)
+	mustForward(t, h, "POST", cl+"/servers/10/actions/create_image", token, `{"type":"snapshot"}`)
 }

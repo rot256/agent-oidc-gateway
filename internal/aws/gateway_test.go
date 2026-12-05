@@ -110,7 +110,8 @@ func TestAWSGrantCredentials(t *testing.T) {
 
 	request := func(target string) *credservice.RequestAccessResult {
 		t.Helper()
-		req, err := mgr.RequestAccess(ctx, credservice.RequestAccessInput{Pairs: []credservice.PairInput{{Permission: aws.Permission, Target: target}}})
+		noRefresh := false
+		req, err := mgr.RequestAccess(ctx, credservice.RequestAccessInput{Refresh: &noRefresh, Pairs: []credservice.PairInput{{Permission: aws.Permission, Target: target}}})
 		if err != nil || req.Status != credservice.RequestPending || len(req.Tokens) != 0 {
 			t.Fatalf("request AWS access: %+v, %v", req, err)
 		}

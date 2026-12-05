@@ -120,7 +120,7 @@ func TestIntegration(t *testing.T) {
 			"gateway:revoke":   []string{"user:alice"},
 			"automatic":        "none", "secondary": "none", "interactive": []string{"idp:ops"},
 		},
-		"lifetimes": map[string]string{"access": "90s", "refresh_window": "5m", "session_idle": "5m"},
+		"lifetimes": map[string]string{"access": "90s", "session_idle": "5m"},
 	}
 	automatic, approval := f.pairs()
 	groups := map[string][]string{
@@ -227,10 +227,12 @@ func TestIntegration(t *testing.T) {
 	})
 
 	t.Run("revoke one grant with active connections", func(t *testing.T) {
-		stopStream := f.proxy.openStream(t, f, s.integrationSession.token)
 		stopShell := f.ssh.openShell(t, f, s.integrationSession.ssh)
 		f.clickRevokeGrant(t, s.integrationSession.id, f.ssh.pair().Permission)
 		stopShell()
+		f.proxy.check(t, f, s.integrationSession.token, true)
+		stopStream := f.proxy.openStream(t, f, s.integrationSession.token)
+		f.clickRevokeGrant(t, s.integrationSession.id, "token:use")
 		stopStream()
 		f.proxy.check(t, f, s.integrationSession.token, false)
 		f.ssh.checkBox(t, f, s.integrationSession, false)
@@ -249,7 +251,8 @@ func TestIntegration(t *testing.T) {
 		time.Sleep(time.Second)
 		refreshed := integrationTool[mcpserver.RefreshAccessOutput](t, f, first, "refresh_access", sessionArgs(current))
 		after := f.capabilities(t, current).LiveGrants
-		if len(before) != 2 || len(after) != len(before) || refreshed.Refreshed != len(before) {
+		automatic, approval := f.pairs()
+		if len(before) != len(automatic)+len(approval) || len(after) != len(before) || refreshed.Refreshed != len(before) {
 			t.Fatalf("refresh changed the grant count: %d before, %d refreshed, %d after", len(before), refreshed.Refreshed, len(after))
 		}
 		for i := range before {

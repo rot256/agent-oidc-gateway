@@ -377,9 +377,8 @@ func TestRevocationStopsInFlightStream(t *testing.T) {
 			"stream-apis":              {Principals: []string{"user:approver-1"}},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access:        config.Duration(12 * time.Hour),
-			RefreshWindow: config.Duration(24 * time.Hour),
-			SessionIdle:   config.Duration(60 * time.Minute),
+			Access:      config.Duration(12 * time.Hour),
+			SessionIdle: config.Duration(60 * time.Minute),
 		},
 		Secrets: map[string]secretpolicy.SecretConfig{
 			"stream-api": {
@@ -393,7 +392,6 @@ func TestRevocationStopsInFlightStream(t *testing.T) {
 				Destinations:   []string{origin},
 				DestinationCAs: map[string]string{origin: caPEM},
 				Inject:         secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
-				Lifetime:       config.Duration(200 * time.Millisecond),
 			},
 		},
 		LoadedAt: time.Now().UTC(),
@@ -417,7 +415,13 @@ func TestRevocationStopsInFlightStream(t *testing.T) {
 
 	mint := func(secretName string) (sessionKey, sessionID, grantID, tok string) {
 		t.Helper()
+		lifetime := ""
+		noRefresh := false
+		if secretName == "short-stream-api" {
+			lifetime = "200ms"
+		}
 		reqRes, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
+			Lifetime: lifetime, Refresh: &noRefresh,
 			Pairs: []credservice.PairInput{{Permission: "token:use", Target: secretName + "@" + origin}},
 		})
 		if err != nil {
@@ -545,9 +549,8 @@ func TestRevocationDuringPreScanPreventsUpstreamDial(t *testing.T) {
 			"upload-apis":              {None: true},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access:        config.Duration(12 * time.Hour),
-			RefreshWindow: config.Duration(24 * time.Hour),
-			SessionIdle:   config.Duration(60 * time.Minute),
+			Access:      config.Duration(12 * time.Hour),
+			SessionIdle: config.Duration(60 * time.Minute),
 		},
 		Secrets: map[string]secretpolicy.SecretConfig{
 			"upload-api": {

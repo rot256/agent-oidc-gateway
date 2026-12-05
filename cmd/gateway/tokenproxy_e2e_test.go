@@ -418,7 +418,6 @@ access:
   auto-apis: none
 lifetimes:
   access: 12h
-  refresh_window: 24h
   session_idle: 60m
 github:
   token: ghp_test

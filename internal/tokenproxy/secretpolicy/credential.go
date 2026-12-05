@@ -3,7 +3,6 @@ package secretpolicy
 import (
 	"cmp"
 	"slices"
-	"time"
 )
 
 // CatalogSecrets builds the grantval.Catalog Secrets entry: secret name -> set
@@ -22,17 +21,6 @@ func CatalogSecrets(secrets map[string]SecretConfig) map[string]map[string]struc
 		out[secName] = dests
 	}
 	return out
-}
-
-// GrantDefaults returns the per-secret default grant lifetime and refresh
-// setting of the secret name; zero and nil when it is not configured or does
-// not set them.
-func GrantDefaults(secrets map[string]SecretConfig, name string) (time.Duration, *bool) {
-	sec, ok := secrets[name]
-	if !ok {
-		return 0, nil
-	}
-	return sec.Lifetime.Std(), sec.Refresh
 }
 
 // Injection is what the forward proxy needs to use one secret toward one

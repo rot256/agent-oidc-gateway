@@ -626,19 +626,18 @@ func TestReloadResolvesPendingDefaultLifetimeAtApproval(t *testing.T) {
 	}
 	html, err := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if err != nil || resp.StatusCode != 200 || !strings.Contains(string(html), "10 min") || strings.Contains(string(html), "12 h") {
+	if err != nil || resp.StatusCode != 200 || !strings.Contains(string(html), "10m") || strings.Contains(string(html), "12h") {
 		t.Fatalf("approval page did not display the new default (HTTP %d): %v", resp.StatusCode, err)
 	}
 	for _, tc := range []struct {
-		req           *credservice.RequestAccessResult
-		access, lease time.Duration
+		req    *credservice.RequestAccessResult
+		access time.Duration
 	}{
-		{pending, 10 * time.Minute, 0}, {implicit, 10 * time.Minute, 0}, {explicit, 12 * time.Hour, 0},
-		{lease, 12 * time.Hour, 72 * time.Hour},
+		{pending, 10 * time.Minute}, {implicit, 10 * time.Minute}, {explicit, 12 * time.Hour},
+		{lease, 72 * time.Hour},
 	} {
 		view, err := svc.ApprovePageView(ctx, tc.req.RequestID)
-		if err != nil || len(view.PairViews) != 1 || view.PairViews[0].AccessDuration != tc.access ||
-			view.PairViews[0].LeaseDuration != tc.lease {
+		if err != nil || len(view.PairViews) != 1 || view.PairViews[0].AccessDuration != tc.access {
 			t.Fatalf("unexpected approval duration: %+v, %v", view, err)
 		}
 		res, err := svc.ApproveRequest(ctx, tc.req.RequestID, "approver-1", nil)
@@ -823,5 +822,75 @@ func TestReloadReportsDistinctAWSFailuresWithoutValues(t *testing.T) {
 				t.Fatal("invalid AWS config was published")
 			}
 		})
+	}
+}
+
+func TestReloadPreservesPairLifetimesAndToken(t *testing.T) {
+	f := startReloadFixture(t, false)
+	svc := f.gateway.svc
+	ctx := t.Context()
+	hard := false
+	original, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
+		Client: "test-agent",
+		Pairs: []credservice.PairInput{
+			{Permission: "token:use", Target: "api@" + reloadOrigin, Lifetime: "1h", Refresh: &hard},
+			{Permission: "token:use", Target: "pending@" + reloadOrigin, Lifetime: "2h"},
+		},
+	})
+	if err != nil || len(original.Tokens) != 1 {
+		t.Fatalf("request: %+v, %v", original, err)
+	}
+	if _, err := svc.ApproveRequest(ctx, original.RequestID, "approver-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	upgrade, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
+		Client: "test-agent", SessionKey: original.SessionKey,
+		Pairs: []credservice.PairInput{{Permission: "token:use", Target: "api@" + reloadOrigin, Lifetime: "never"}},
+	})
+	if err != nil || !upgrade.GrantedImmediately || len(upgrade.Tokens) != 0 {
+		t.Fatalf("upgrade: %+v, %v", upgrade, err)
+	}
+
+	caps := func() []credservice.GrantView {
+		t.Helper()
+		result, err := svc.Capabilities(ctx, "test-agent", original.SessionKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.LiveGrants
+	}
+	before := caps()
+	rotated := strings.NewReplacer(
+		"original-value", "rotated-value",
+		"access: 12h", "access: 4h",
+	).Replace(f.plaintext)
+	if err := svc.Reload(f.encrypted(t, rotated)); err != nil {
+		t.Fatal(err)
+	}
+	after := caps()
+	if len(before) != 3 || len(after) != len(before) {
+		t.Fatalf("reload retained %d of %d grants, want 3", len(after), len(before))
+	}
+	for i, g := range before {
+		got := after[i]
+		if got.ID != g.ID || !got.ExpiresAt.Equal(g.ExpiresAt) || got.Refreshable != g.Refreshable {
+			t.Fatalf("reload changed grant settings: before=%+v after=%+v", g, got)
+		}
+	}
+	token := original.Tokens[0].Token
+	f.assertValue(t, token, "rotated-value")
+	if auth, err := svc.AuthorizeToken(ctx, token, reloadOrigin); err != nil || !auth.ExpiresAt.IsZero() {
+		t.Fatalf("never grant after reload: %+v, %v", auth, err)
+	}
+
+	restricted := strings.ReplaceAll(rotated, "\n  api: none\n", "\n")
+	if err := svc.Reload(f.encrypted(t, restricted)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AuthorizeToken(ctx, token, reloadOrigin); err == nil {
+		t.Fatal("token stayed usable after all corresponding grants lost approval policy")
+	}
+	if live := caps(); len(live) != 1 || live[0].Lifetime != "2h" {
+		t.Fatalf("independent approved pair was not retained: %+v", live)
 	}
 }

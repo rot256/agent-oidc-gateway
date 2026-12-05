@@ -33,6 +33,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/mcpserver"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
@@ -711,9 +712,8 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 			"github-read":              {Principals: []string{"user:other-reviewer"}},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access:        config.Duration(12 * time.Hour),
-			RefreshWindow: config.Duration(24 * time.Hour),
-			SessionIdle:   config.Duration(30 * time.Minute),
+			Access:      config.Duration(12 * time.Hour),
+			SessionIdle: config.Duration(30 * time.Minute),
 		},
 		Boxes: map[string]sshpolicy.BoxConfig{
 			"box1": {
@@ -1131,16 +1131,16 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 			t.Fatalf("Start sleep 30: %v", err)
 		}
 
-		// Find session & grant IDs from status snapshot (owner view) and revoke the grant.
-		snap, err := svc.StatusSnapshot(ctx)
+		sessionID := certOut.KeyID
+		pair, err := grants.ParsePair("ssh:box1:"+target.user+":exec", "box1", nil)
 		if err != nil {
-			t.Fatalf("StatusSnapshot: %v", err)
+			t.Fatal(err)
 		}
-		if len(snap.Sessions) != 1 || len(snap.Sessions[0].Grants) == 0 {
-			t.Fatalf("expected 1 session with grant, got %+v", snap.Sessions)
+		auth, err := svc.AuthorizeSession(ctx, sessionID, pair)
+		if err != nil {
+			t.Fatal(err)
 		}
-		sessionID := snap.Sessions[0].ID
-		grantID := snap.Sessions[0].Grants[0].ID
+		grantID := auth.GrantID
 
 		waitDone := make(chan error, 1)
 		go func() {
@@ -1296,9 +1296,8 @@ func TestSSHBastionClosesOnGrantExpiry(t *testing.T) {
 			"box1-auto": {None: true},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access:        config.Duration(700 * time.Millisecond),
-			RefreshWindow: config.Duration(time.Second),
-			SessionIdle:   config.Duration(5 * time.Minute),
+			Access:      config.Duration(700 * time.Millisecond),
+			SessionIdle: config.Duration(5 * time.Minute),
 		},
 		Boxes: map[string]sshpolicy.BoxConfig{
 			"box1": {

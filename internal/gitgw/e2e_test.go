@@ -523,9 +523,8 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 			"github":                   {Principals: []string{"user:approver-1"}},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access:        config.Duration(12 * time.Hour),
-			RefreshWindow: config.Duration(24 * time.Hour),
-			SessionIdle:   config.Duration(30 * time.Minute),
+			Access:      config.Duration(12 * time.Hour),
+			SessionIdle: config.Duration(30 * time.Minute),
 		},
 		GitHub: githubpolicy.GitHubConfig{
 			Token:    "ghp_test_secret_token",

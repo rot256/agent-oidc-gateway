@@ -2,7 +2,7 @@
 // the core calls by name: the token:use permission and target grammar, the
 // `secrets` configuration, credential group rules, and the capability, status
 // and approve-page descriptions of registered secrets. It also holds the
-// hooks credservice calls (Resolve for /fwd authorization, GrantDefaults,
+// hooks credservice calls (Resolve for /fwd authorization,
 // CatalogSecrets), the MCP capabilities text renderer (RenderCapabilities)
 // and the helpers the forward proxy runtime imports (ParseInjectHeader,
 // CanonicalHTTPSOrigin). Resolve runs under the credservice core lock, so

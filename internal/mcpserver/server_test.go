@@ -84,9 +84,8 @@ func sampleConfig() *config.Config {
 			"inference":                {Principals: []string{"user:approver-1"}},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access:        config.Duration(12 * time.Hour),
-			RefreshWindow: config.Duration(24 * time.Hour),
-			SessionIdle:   config.Duration(60 * time.Minute),
+			Access:      config.Duration(12 * time.Hour),
+			SessionIdle: config.Duration(60 * time.Minute),
 		},
 		GitHub: githubpolicy.GitHubConfig{
 			Token: "secret-github-token-do-not-leak",
@@ -151,7 +150,7 @@ func TestMCPStreamableHTTP_EndToEndFlow(t *testing.T) {
 		t.Fatalf("capabilities tool failed: err=%v res=%+v", err, capRes)
 	}
 	capText := capRes.Content[0].(*mcp.TextContent).Text
-	for _, want := range []string{"github:write", "acme/infra", "box1", "openai", "https://api.openai.com", "12h0m0s", "3d", "7d"} {
+	for _, want := range []string{"github:write", "acme/infra", "box1", "openai", "https://api.openai.com", "12h0m0s", "365d", "never"} {
 		if !strings.Contains(capText, want) {
 			t.Errorf("capabilities text missing %q:\n%s", want, capText)
 		}
@@ -186,7 +185,7 @@ func TestMCPStreamableHTTP_EndToEndFlow(t *testing.T) {
 		Name: "request_access",
 		Arguments: map[string]any{
 			"pairs": []map[string]any{
-				{"permission": "github:write", "target": "acme/infra"},
+				{"permission": "github:write", "target": "acme/infra", "lifetime": "never", "refresh": true},
 				{"permission": "github:read", "target": "acme/infra"},
 			},
 			"lifetime": "default",
@@ -249,8 +248,12 @@ func TestMCPStreamableHTTP_EndToEndFlow(t *testing.T) {
 	capKeyJSON, _ := json.Marshal(capWithKey.StructuredContent)
 	var capOut CapabilitiesOutput
 	_ = json.Unmarshal(capKeyJSON, &capOut)
-	if len(capOut.LiveGrants) != 1 {
-		t.Fatalf("expected 1 live grant in capabilities(session_key), got %d", len(capOut.LiveGrants))
+	if len(capOut.LiveGrants) != 2 {
+		t.Fatalf("expected 2 live grants in capabilities(session_key), got %d", len(capOut.LiveGrants))
+	}
+
+	if got := capOut.LiveGrants[1]; got.Lifetime != "never" || got.ExpiresAt != "never" || got.Refreshable {
+		t.Fatalf("never grant did not survive the MCP schema and status conversion: %+v", got)
 	}
 
 	// 5. Release access succeeds.
@@ -794,7 +797,6 @@ access:
   all: ["user:approver-1"]
 lifetimes:
   access: 12h
-  refresh_window: 24h
   session_idle: 60m
 github:
   token: secret-github-token-do-not-leak

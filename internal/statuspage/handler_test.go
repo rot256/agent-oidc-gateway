@@ -214,9 +214,8 @@ func testStatusConfig() *config.Config {
 			"secrets":                  {Principals: []string{"user:approver-1"}},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access:        config.Duration(12 * time.Hour),
-			RefreshWindow: config.Duration(24 * time.Hour),
-			SessionIdle:   config.Duration(60 * time.Minute),
+			Access:      config.Duration(12 * time.Hour),
+			SessionIdle: config.Duration(60 * time.Minute),
 		},
 		GitHub: githubpolicy.GitHubConfig{
 			Token: "do-not-leak-github-token",
@@ -1730,8 +1729,6 @@ func TestApprovePageShowsPerPairRealLifetimes(t *testing.T) {
 		"openai": {
 			Value:        "sk-test",
 			Destinations: []string{"https://api.openai.com"},
-			Lifetime:     config.Duration(720 * time.Hour),
-			Refresh:      &noRefresh,
 			Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
 		},
 	}
@@ -1752,7 +1749,8 @@ func TestApprovePageShowsPerPairRealLifetimes(t *testing.T) {
 	res, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
 		Pairs: []credservice.PairInput{
 			{Permission: "github:write", Target: "acme/infra"},
-			{Permission: "token:use", Target: "https://api.openai.com"},
+			{Permission: "token:use", Target: "https://api.openai.com", Lifetime: "30d", Refresh: &noRefresh},
+			{Permission: "github:read", Target: "acme/infra", Lifetime: "never"},
 		},
 	})
 	if err != nil {
@@ -1769,14 +1767,34 @@ func TestApprovePageShowsPerPairRealLifetimes(t *testing.T) {
 	resp.Body.Close()
 	page := string(bodyBytes)
 
-	if strings.Contains(page, "12 h") {
-		t.Fatalf("approve page must not hard-code 12 h when lifetimes.access=48h:\n%s", page)
+	for _, want := range []string{
+		`class="pill life" title="Expires after 48h without use">48h</span>`,
+		`class="pill refresh" title="Expires after 48h without use">refresh</span>`,
+		`class="pill life" title="Expires 30d after approval">30d</span>`,
+		`class="pill life never" title="Never expires">never</span>`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("approve page missing %s", want)
+		}
 	}
-	if !strings.Contains(page, "2 d · refresh") {
-		t.Fatalf("approve page missing 48h pair label (2 d · refresh):\n%s", page)
+	if strings.Count(page, `class="pill refresh"`) != 1 {
+		t.Error("expected exactly one refresh pill")
 	}
-	if !strings.Contains(page, ">30 d<") {
-		t.Fatalf("approve page missing 720h secret label without refresh (>30 d<):\n%s", page)
+	if _, err := svc.ApproveRequest(t.Context(), res.RequestID, "approver-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/", nil)
+	req.AddCookie(cookie)
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	html, _ := io.ReadAll(resp.Body)
+	for _, want := range []string{`title="Never expires">never</span>`, `title="Expires after 48h without use">48h</span>`, `class="grant-expiry">expires `} {
+		if !strings.Contains(string(html), want) {
+			t.Errorf("sessions page missing %s", want)
+		}
 	}
 }
 
@@ -2108,7 +2126,7 @@ func TestGrantSelfRevokeFollowsOIDCSubject(t *testing.T) {
 	cfg := testStatusConfig()
 	cfg.IDP.UsernameClaim = "preferred_username"
 	cfg.IDP.UsernameClaimUnique = true
-	cfg.Access["all-github"] = &config.AccessEntry{Principals: []string{"user:" + oldName}}
+	cfg.Access["all-github"] = &config.AccessEntry{Principals: []string{"user:" + oldName, "user:new-name"}}
 	cfg.Access["gateway:sessions"] = &config.AccessEntry{Principals: []string{"idp:viewers"}}
 	log := auditlog.New(io.Discard, 10)
 	svc, err := credservice.NewUnlocked(cfg, log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))

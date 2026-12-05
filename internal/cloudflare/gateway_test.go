@@ -40,7 +40,7 @@ access:
   cf-workers: ["user:alice"]
   signing: ["user:alice"]
   plain-auto: none
-lifetimes: {access: %s, refresh_window: 1h}
+lifetimes: {access: %s}
 github:
   token: ghp_test
   ssh_key: unused
@@ -60,7 +60,6 @@ secrets:
     value: plain-secret-value
     destinations: ["https://api.example.net"]
     inject: {header: "Authorization: Bearer {}"}
-    lifetime: 30m
 `, access, testAccountID, testAdminToken, workersID)
 	cfg, err := config.ParseStrict([]byte(yml))
 	if err != nil {
@@ -316,20 +315,20 @@ func TestSessionEndDeletesTokens(t *testing.T) {
 	}
 }
 
-func TestRefreshExtendsToken(t *testing.T) {
+func TestAuthorizedUseExtendsCloudflareToken(t *testing.T) {
 	f := newFakeCloudflare(t)
 	var mu sync.Mutex
 	now := time.Now()
 	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
 	g := newGateway(t, f, "1h", credservice.WithClock(clock))
-	key, _, toks := g.approve(dnsPair("example.com"))
+	_, _, toks := g.approve(dnsPair("example.com"))
 	before := f.Snapshot()[0]
 
 	mu.Lock()
 	now = now.Add(20 * time.Minute)
 	mu.Unlock()
-	if _, err := g.svc.RefreshAccess(context.Background(), agentClient, key); err != nil {
-		t.Fatal(err)
+	if status, body := g.fwd(toks[0].Token, "/zones/"+f.ZoneID("example.com")+"/dns_records"); status != 200 {
+		t.Fatalf("after authorized use: %d %s", status, body)
 	}
 	waitFor(t, "expiry extension", func() bool {
 		s := f.Snapshot()
@@ -630,11 +629,11 @@ func TestForbiddenRequestsDoNotChurnTokens(t *testing.T) {
 	}
 }
 
-func TestLeaseGrantTokenFollowsAccessExpiry(t *testing.T) {
+func TestNeverGrantMintsBoundedCloudflareToken(t *testing.T) {
 	f := newFakeCloudflare(t)
 	g := newGateway(t, f, "1h")
 	ctx := context.Background()
-	res, err := g.svc.RequestAccess(ctx, credservice.RequestAccessInput{Client: agentClient, Pairs: []credservice.PairInput{dnsPair("example.com")}, Lifetime: "7d"})
+	res, err := g.svc.RequestAccess(ctx, credservice.RequestAccessInput{Client: agentClient, Pairs: []credservice.PairInput{dnsPair("example.com")}, Lifetime: "never"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -644,8 +643,8 @@ func TestLeaseGrantTokenFollowsAccessExpiry(t *testing.T) {
 	if _, err := g.svc.AccessStatus(ctx, credservice.AccessStatusInput{Client: agentClient, SessionKey: res.SessionKey, RequestID: res.RequestID}); err != nil {
 		t.Fatal(err)
 	}
-	if d := time.Until(f.Snapshot()[0].ExpiresOn); d > time.Hour || d < 50*time.Minute {
-		t.Fatalf("expires_on is %v away, want the 1h access expiry, not the 7d lease", d)
+	if d := time.Until(f.Snapshot()[0].ExpiresOn); d > 12*time.Hour || d < 10*time.Hour {
+		t.Fatalf("expires_on is %v away, want a bounded expiry of about 12h", d)
 	}
 }
 
@@ -655,7 +654,7 @@ func TestImmediateGrantReportsSurvivingGrant(t *testing.T) {
 	f := newFakeCloudflare(t)
 	g := newGateway(t, f, "1h")
 	res, err := g.svc.RequestAccess(context.Background(), credservice.RequestAccessInput{Client: agentClient, Pairs: []credservice.PairInput{
-		dnsPair("missing.example.net"), {Permission: "token:use", Target: "plain-api@https://api.example.net"},
+		dnsPair("missing.example.net"), {Permission: "token:use", Target: "plain-api@https://api.example.net", Lifetime: "30m"},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -670,7 +669,7 @@ func TestImmediateGrantReportsSurvivingGrant(t *testing.T) {
 	if len(caps.LiveGrants) != 1 || caps.LiveGrants[0].ID != res.GrantID {
 		t.Fatalf("reported grant %s, live grants %+v", res.GrantID, caps.LiveGrants)
 	}
-	if res.Lifetime != "30m0s" || !res.ExpiresAt.Equal(caps.LiveGrants[0].ExpiresAt) {
+	if res.Lifetime != "30m" || !res.ExpiresAt.Equal(caps.LiveGrants[0].ExpiresAt) {
 		t.Fatalf("lifetime %q expires %v, want the surviving grant's", res.Lifetime, res.ExpiresAt)
 	}
 	if len(res.Pairs) != 1 || res.Pairs[0].Permission != "token:use" {

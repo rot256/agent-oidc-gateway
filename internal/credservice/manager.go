@@ -262,12 +262,16 @@ func (m *Manager) RecordUserIdentity(issuer, subject, username string, groups []
 	// Keep the core stable across this write, including during unlock.
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if c := m.core; c != nil {
+	c := m.core
+	if c != nil {
 		// Serialize login updates with approval ACL checks and grant installation.
 		c.mu.Lock()
 		defer c.mu.Unlock()
 	}
 	m.userIdentities.record(issuer, subject, username, groups)
+	if c != nil {
+		c.recheckGrantPoliciesLocked(&actorIdentity{issuer: issuer, subject: subject})
+	}
 }
 
 // UserIdentity returns the latest recorded IdP username and groups for (issuer, subject).

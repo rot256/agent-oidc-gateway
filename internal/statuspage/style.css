@@ -390,9 +390,37 @@ h2 {
 }
 
 .ar-l {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: flex-end;
   color: var(--muted);
   font-size: 12.5px;
   white-space: nowrap;
+}
+
+.pill.life {
+  font-family: var(--mono);
+  color: var(--fg);
+  background: var(--card);
+}
+
+.pill.life.never {
+  color: #fff;
+  background: var(--bad);
+  border-color: var(--bad);
+  font-weight: 600;
+}
+
+.pill.refresh {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 35%, var(--line));
+  background: color-mix(in srgb, var(--ok) 8%, var(--card));
+}
+
+.perm-line .ar-l {
+  flex-wrap: wrap;
+  margin-left: auto;
 }
 
 .ar.lack {

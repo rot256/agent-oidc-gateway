@@ -49,7 +49,7 @@ func (s *Server) authenticateSignUser(pubKey ssh.PublicKey) (*ssh.Permissions, e
 
 	ctx, cancel := context.WithTimeout(s.baseCtx, s.handshakeTimeout)
 	defer cancel()
-	if _, err := s.authorizeSign(ctx, sessionID); err != nil {
+	if _, err := s.authorizeSign(credservice.WithoutGrantActivity(ctx), sessionID); err != nil {
 		s.log.Warn("ssh_auth_rejected", "session", sessionID, "reason", "access_denied", "user", "sign")
 		return nil, errors.New("access denied")
 	}

@@ -159,7 +159,6 @@ access:
   inference: ["user:alice"]
 lifetimes:
   access: 12h
-  refresh_window: 24h
   session_idle: 60m
 github:
   token: ghp_test_token_value
@@ -237,9 +236,7 @@ func TestDecryptAndLoad_SingleAgeKey(t *testing.T) {
 	if cfg.Lifetimes.Access.Std() != 12*time.Hour {
 		t.Errorf("access lifetime = %v, want 12h", cfg.Lifetimes.Access.Std())
 	}
-	if cfg.Lifetimes.RefreshWindow.Std() != 24*time.Hour {
-		t.Errorf("refresh window = %v, want 24h", cfg.Lifetimes.RefreshWindow.Std())
-	}
+
 	if cfg.Lifetimes.SessionIdle.Std() != 60*time.Minute {
 		t.Errorf("session idle = %v, want 60m", cfg.Lifetimes.SessionIdle.Std())
 	}
@@ -438,6 +435,11 @@ func TestParseStrict_RejectsUnknownDuplicateAndMissingFields(t *testing.T) {
 	// the entire obsolete limits section, as it does other unknown keys.
 	if _, err := ParseStrict([]byte(valid + "\nlimits:\n  mirror_disk: 50GiB\n")); err == nil || !strings.Contains(err.Error(), "field limits not found") {
 		t.Fatalf("expected unknown limits field error, got: %v", err)
+	}
+
+	removed := strings.Replace(valid, "lifetimes:\n", "lifetimes:\n  refresh_window: 24h\n", 1)
+	if _, err := ParseStrict([]byte(removed)); err == nil || !strings.Contains(err.Error(), "lifetimes.refresh_window was removed; refresh now extends idle expiry on use") {
+		t.Fatalf("removed refresh_window: %v", err)
 	}
 
 	// Duplicate key.

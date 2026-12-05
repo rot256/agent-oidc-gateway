@@ -1,7 +1,6 @@
 package credservice
 
 import (
-	"context"
 	"errors"
 	"reflect"
 	"slices"
@@ -226,85 +225,63 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 	}
 }
 
+func (c *memoryCore) approvalStillAllowed(next *config.Config, p tokenApproval) bool {
+	if p.auto {
+		return next.IsAutoApprovedPair(p.pair)
+	}
+	approver, verified := c.userIdentities.get(p.issuer, p.subject)
+	return verified && next.CanApprovePair(approver.username, approver.groups, p.pair)
+}
+
 func (c *memoryCore) reconcileLocked(old, next *config.Config, now time.Time) {
 	for _, s := range c.sessionsByID {
 		before, configured := old.Clients[s.client]
 		after, exists := next.Clients[s.client]
 		clientRevoked := !configured || !exists || before.TokenHash != after.TokenHash
+		hadGrants := len(s.grants) != 0
 		for _, g := range s.grants {
-			if clientRevoked {
+			if clientRevoked || !c.approvalStillAllowed(next, g.approval()) || pairBackingChanged(g.pairs[0], old, next) {
 				c.revokeGrantLocked(g)
-				c.log.Warn("grant_revoked_policy_change", "session", s.id, "grant", g.id, "reason", "config_client_changed")
-			} else {
-				c.reconcileGrantLocked(s, g, old, next)
+				c.log.Warn("grant_revoked_policy_change", "session", s.id, "grant", g.id, "lifetime", g.lifetime, "reason", "config_reload")
 			}
 		}
 		if clientRevoked {
 			c.cancelSessionPendingLocked(s, "client removed or rotated by config reload")
+			c.dropSessionTokensLocked(s)
 			s.cancel()
 			delete(c.sessionsByID, s.id)
 			delete(c.sessionsByHash, s.keyHash)
 			c.log.Info("session_revoked", "session", s.id, "reason", "config_client_changed")
 			continue
 		}
+		for key, rec := range s.tokenIndex {
+			for p := range rec.dormant {
+				if !c.approvalStillAllowed(next, p) || pairBackingChanged(p.pair, old, next) {
+					delete(rec.dormant, p)
+				}
+			}
+			if len(rec.backing) == 0 && len(rec.dormant) == 0 {
+				delete(c.tokensByHash, rec.hash)
+				delete(s.tokenIndex, key)
+			}
+		}
+		if hadGrants && len(s.grants) == 0 && !now.Before(s.lastUsedAt.at().Add(next.Lifetimes.SessionIdle.Std())) {
+			s.lastUsedAt.record(now)
+		}
 		for _, pr := range s.pending {
 			if pr.state != RequestPending {
 				continue
 			}
-			if !next.HasApproverForPairs(pr.pairs) || slices.ContainsFunc(pr.pairs, func(p grants.Pair) bool {
+			defaultChanged := old.Lifetimes.Access != next.Lifetimes.Access && slices.ContainsFunc(pr.pairSpecs, func(p pairWithSpec) bool {
+				return p.spec.lifetimeLabel == "default"
+			})
+			if defaultChanged || !next.HasApproverForPairs(pr.pairs) || slices.ContainsFunc(pr.pairs, func(p grants.Pair) bool {
 				return pairBackingChanged(p, old, next)
 			}) {
 				c.markPendingTerminalLocked(pr, RequestExpired, "config changed", now)
 				c.log.Info("request_cancelled", "session", s.id, "request", pr.id, "reason", "config_reload")
 			}
 		}
-	}
-}
-
-func (c *memoryCore) reconcileGrantLocked(s *sessionState, g *grantState, old, next *config.Config) {
-	approver, verified := c.userIdentities.get(g.approverIssuer, g.approverSub)
-	var retained []grants.Pair
-	for _, pair := range g.pairs {
-		allowed := verified && next.CanApprovePair(approver.username, approver.groups, pair)
-		if g.autoApproved {
-			allowed = next.IsAutoApprovedPair(pair)
-		}
-		if allowed && !pairBackingChanged(pair, old, next) {
-			retained = append(retained, pair)
-		} else {
-			c.log.Warn("grant_pair_dropped", "session", s.id, "grant", g.id, "pair", pair.String(), "reason", "config_reload")
-		}
-	}
-	if len(retained) == len(g.pairs) {
-		return
-	}
-	if len(retained) == 0 {
-		c.revokeGrantLocked(g)
-		c.log.Warn("grant_revoked_policy_change", "session", s.id, "grant", g.id, "reason", "config_reload")
-		return
-	}
-	c.unindexGrantLocked(s, g)
-	g.pairs = retained
-	g.repoBindings = bindingsForPairs(g.repoBindings, retained)
-	c.indexGrantLocked(s, g)
-	g.tokenHashes = slices.DeleteFunc(g.tokenHashes, func(hash [32]byte) bool {
-		rec := c.tokensByHash[hash]
-		if rec != nil && slices.ContainsFunc(retained, func(pair grants.Pair) bool {
-			if rec.hetznerProject != "" {
-				return pair.Target.Project == rec.hetznerProject
-			}
-			return pair == rec.pair
-		}) {
-			return false
-		}
-		delete(c.tokensByHash, hash)
-		return true
-	})
-	// Running calls share the original grant cancellation context. End
-	// them and bind subsequent calls to the remaining pairs of the grant.
-	if g.ctx.Err() == nil {
-		g.cancelLocked()
-		g.ctx, g.cancel = context.WithCancel(s.ctx)
 	}
 }
 

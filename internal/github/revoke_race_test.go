@@ -45,9 +45,8 @@ func newLiveManager(t *testing.T, opts ...credservice.ManagerOption) *credservic
 			"all-github":             {Principals: []string{"user:" + liveApprover}},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access:        config.Duration(12 * time.Hour),
-			RefreshWindow: config.Duration(24 * time.Hour),
-			SessionIdle:   config.Duration(60 * time.Minute),
+			Access:      config.Duration(12 * time.Hour),
+			SessionIdle: config.Duration(60 * time.Minute),
 		},
 		GitHub:   githubpolicy.GitHubConfig{Token: liveGitHubToken},
 		LoadedAt: time.Now().UTC(),
@@ -65,7 +64,7 @@ type liveGrant struct {
 	mgr        *credservice.Manager
 	sessionKey string
 	sessionID  string
-	grantID    string
+	grantIDs   []string
 }
 
 // grantLive requests and approves pairs for sessionKey (a new session when
@@ -88,11 +87,16 @@ func grantLive(t *testing.T, mgr *credservice.Manager, sessionKey string, pairs 
 	if err != nil {
 		t.Fatalf("ApproveRequest: %v", err)
 	}
-	return liveGrant{mgr: mgr, sessionKey: sessionKey, sessionID: req.SessionID, grantID: ap.GrantID}
+	return liveGrant{mgr: mgr, sessionKey: sessionKey, sessionID: req.SessionID, grantIDs: ap.GrantIDs}
 }
 
 func (g liveGrant) revokeGrant() error {
-	return g.mgr.RevokeGrant(context.Background(), g.sessionID, g.grantID, liveApprover, nil)
+	for _, id := range g.grantIDs {
+		if err := g.mgr.RevokeGrant(context.Background(), g.sessionID, id, liveApprover, nil); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (g liveGrant) revokeSession() error {

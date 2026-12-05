@@ -21,11 +21,11 @@ func BenchmarkSessionLookupWithPending10K(b *testing.B) {
 		b.Fatal(err)
 	}
 	s := &sessionState{
-		id:         "benchmark",
-		keyHash:    hash,
-		lastUsedAt: now,
-		pending:    make(map[[32]byte]*pendingRequest, pendingCount),
+		id:      "benchmark",
+		keyHash: hash,
+		pending: make(map[[32]byte]*pendingRequest, pendingCount),
 	}
+	s.lastUsedAt.record(now)
 	for i := range pendingCount {
 		var requestHash [32]byte
 		binary.LittleEndian.PutUint64(requestHash[:], uint64(i))

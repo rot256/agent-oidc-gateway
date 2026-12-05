@@ -136,9 +136,8 @@ func FuzzPolicyProxy(f *testing.F) {
 			"all-hstorage":             {None: true},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access:        config.Duration(1 * time.Hour),
-			RefreshWindow: config.Duration(2 * time.Hour),
-			SessionIdle:   config.Duration(30 * time.Minute),
+			Access:      config.Duration(1 * time.Hour),
+			SessionIdle: config.Duration(30 * time.Minute),
 		},
 		Hetzner: hetznerpolicy.HetznerConfig{
 			Projects: map[string]hetznerpolicy.HetznerProjectConfig{

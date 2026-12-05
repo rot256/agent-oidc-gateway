@@ -166,9 +166,7 @@ access:
 lifetimes:
   # Required positive default duration of an approved grant.
   access: 12h
-  # Required positive window after expiry during which a refreshable grant can be renewed.
-  refresh_window: 24h
-  # Idle timeout after which a session with no live or refreshable grants expires (defaults to 60m).
+  # Idle timeout after which a session with no live grants expires (defaults to 60m).
   session_idle: 60m
 
 # GitHub credentials, commit identity, and repository push policy.
@@ -240,10 +238,6 @@ secrets:
     inject:
       # Request header and value template with one {} placeholder for the secret.
       header: "Authorization: Bearer {}"
-    # Optional per-secret default grant lifetime overriding lifetimes.access.
-    lifetime: 4h
-    # Optional per-secret default refreshability (defaults to true).
-    refresh: true
   internal-k8s:
     # Upstream bearer token for an internal Kubernetes API server.
     value: REPLACE_ME_K8S_BEARER_TOKEN
@@ -261,10 +255,6 @@ secrets:
       header: "Authorization: Bearer {}"
     # Optional WebSocket-only upgrades with frame-aware upstream response scrubbing.
     upgrade: true
-    # Shorter default grant lifetime for cluster access.
-    lifetime: 1h
-    # Refresh is off by default. A request can explicitly ask for refresh.
-    refresh: false
   search-api:
     # Upstream API key injected into a custom header (x-api-key: {}).
     value: qk-REPLACE_ME_SEARCH_API_KEY
