@@ -320,7 +320,7 @@ func buildCatalog(cfg *config.Config) *grants.Catalog {
 	cat := &grants.Catalog{
 		AWSTemplates:    make(map[string]struct{}, len(cfg.AWS.Templates)),
 		Boxes:           make(map[string]map[string]struct{}, len(cfg.Boxes)),
-		Secrets:         make(map[string]map[string]struct{}, len(cfg.Secrets)),
+		Secrets:         secretpolicy.CatalogSecrets(cfg.Secrets),
 		HetznerProjects: make(map[string]struct{}, len(cfg.Hetzner.Projects)),
 	}
 	for name := range cfg.AWS.Templates {
@@ -332,15 +332,6 @@ func buildCatalog(cfg *config.Config) *grants.Catalog {
 			accts[acct] = struct{}{}
 		}
 		cat.Boxes[boxName] = accts
-	}
-	for secName, sec := range cfg.Secrets {
-		dests := make(map[string]struct{}, len(sec.Destinations))
-		for _, d := range sec.Destinations {
-			if canon, err := secretpolicy.CanonicalHTTPSOrigin(d); err == nil {
-				dests[canon] = struct{}{}
-			}
-		}
-		cat.Secrets[secName] = dests
 	}
 	if cfg.Cloudflare != nil {
 		cat.CloudflareScopes = make(map[string]struct{}, len(cfg.Cloudflare.Scopes))
@@ -558,15 +549,14 @@ func (c *memoryCore) effectivePairGrantSpec(pair grants.Pair, reqLifetime string
 	defaultRefresh := true
 	hasCredLifetime := false
 
-	if pair.Permission == secretpolicy.PermTokenUse {
-		if sec, ok := c.cfg.Secrets[pair.Target.Secret]; ok {
-			if sec.Lifetime.Std() > 0 {
-				defaultDur = sec.Lifetime.Std()
-				hasCredLifetime = true
-			}
-			if sec.Refresh != nil {
-				defaultRefresh = *sec.Refresh
-			}
+	if secretpolicy.IsPermission(pair.Permission) {
+		credLifetime, credRefresh := secretpolicy.GrantDefaults(c.cfg.Secrets, pair.Target.Secret)
+		if credLifetime > 0 {
+			defaultDur = credLifetime
+			hasCredLifetime = true
+		}
+		if credRefresh != nil {
+			defaultRefresh = *credRefresh
 		}
 	}
 
@@ -1128,7 +1118,7 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 		{Permission: "github:ci-rerun", Description: "Re-run workflow runs within the granted target (never dispatch, cancel, or delete)", TargetFormat: "owner/name, owner/name@branch, or owner/name#123"},
 		{Permission: "github:issue", Description: "Create issues and set issue state", TargetFormat: "owner/name"},
 		{Permission: "sign:commit", Description: "Sign git commits as the owner", TargetFormat: `"" (empty)`},
-		{Permission: "token:use", Description: "Use a registered tokenized secret bound to an approved destination", TargetFormat: "https://host[:port] or <secret>@https://host[:port]"},
+		{Permission: secretpolicy.PermTokenUse, Description: secretpolicy.PermissionDescription, TargetFormat: secretpolicy.TargetFormat},
 		{Permission: "ssh:<box>:<account>", Description: "Run commands (exec) and transfer files (sftp) on a configured box as that account; no interactive shell (also :exec and :sftp variants)", TargetFormat: "<box>"},
 		{Permission: "hcloud:read", Description: "Read-only access to all Hetzner Cloud API resources in a configured project", TargetFormat: "<project>"},
 		{Permission: "hcloud:write", Description: "Read, create, modify, delete, and run non-dangerous actions on Hetzner Cloud resources in a project (optionally limited to resources carrying <label>=<value>)", TargetFormat: "<project> or <project>[<label>=<value>]"},
@@ -1169,20 +1159,7 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 		return cmp.Compare(a.Name, b.Name)
 	})
 
-	secrets := make([]SecretCapability, 0, len(c.cfg.Secrets))
-	for name, sec := range c.cfg.Secrets {
-		dests := append([]string(nil), sec.Destinations...)
-		slices.Sort(dests)
-		secrets = append(secrets, SecretCapability{
-			Name:         name,
-			Destinations: dests,
-			Description:  sec.Description,
-			Upgrade:      sec.Upgrade,
-		})
-	}
-	slices.SortFunc(secrets, func(a, b SecretCapability) int {
-		return cmp.Compare(a.Name, b.Name)
-	})
+	secrets := secretpolicy.Capabilities(c.cfg.Secrets)
 
 	hetznerProjects := make([]HetznerProjectCapability, 0, len(c.cfg.Hetzner.Projects))
 	for name, proj := range c.cfg.Hetzner.Projects {
@@ -2372,16 +2349,16 @@ func (c *memoryCore) authorizeToken(rawToken, requestedDest string) (*TokenAuthR
 		meta.Done = g.ctx.Done()
 		return meta, &cloudflareJob{grant: g, pair: rec.cloudflare, ctx: g.ctx, end: g.expiresAt}, nil
 	}
-	sec, ok := c.cfg.Secrets[rec.secretName]
+	inj, ok := secretpolicy.Resolve(c.cfg.Secrets, rec.secretName, rec.destination)
 	if !ok {
 		return meta, nil, ErrAccessDenied
 	}
 	s.lastUsedAt = now
 	g.lastUsedAt = now
-	meta.SecretValue = sec.Value
-	meta.Inject = sec.Inject
-	meta.UpstreamCA = sec.CAForDestination(rec.destination)
-	meta.Upgrade = sec.Upgrade
+	meta.SecretValue = inj.Value
+	meta.Inject = inj.Inject
+	meta.UpstreamCA = inj.UpstreamCA
+	meta.Upgrade = inj.Upgrade
 	meta.ExpiresAt = g.expiresAt
 	meta.Ctx = g.ctx
 	meta.Done = g.ctx.Done()

@@ -11,6 +11,13 @@ package secretpolicy
 // through the forward proxy.
 const PermTokenUse = "token:use"
 
+// PermissionDescription and TargetFormat describe token:use in the
+// capabilities permission list.
+const (
+	PermissionDescription = "Use a registered tokenized secret bound to an approved destination"
+	TargetFormat          = "https://host[:port] or <secret>@https://host[:port]"
+)
+
 // IsPermission reports whether perm is a tokenized-secret permission.
 func IsPermission(perm string) bool {
 	return perm == PermTokenUse

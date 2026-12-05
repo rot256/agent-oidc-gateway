@@ -21,6 +21,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/docs"
 	"github.com/rot256/agent-oidc-gateway/internal/github"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 const (
@@ -70,7 +71,7 @@ type CapabilitiesOutput struct {
 	RepoPolicies     []credservice.RepoPolicyCapability     `json:"repo_policies"`
 	Boxes            []credservice.BoxCapability            `json:"boxes"`
 	AWSTemplates     []aws.TemplateDescription              `json:"aws_templates,omitempty"`
-	Secrets          []credservice.SecretCapability         `json:"secrets"`
+	Secrets          []secretpolicy.SecretCapability        `json:"secrets"`
 	HetznerProjects  []credservice.HetznerProjectCapability `json:"hetzner_projects,omitempty"`
 	ApprovalFree     []string                               `json:"approval_free,omitempty"`
 	SigningPublicKey string                                 `json:"signing_public_key,omitempty"`

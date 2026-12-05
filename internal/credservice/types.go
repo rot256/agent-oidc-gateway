@@ -142,14 +142,6 @@ type BoxCapability struct {
 	Description string   `json:"description,omitempty"`
 }
 
-// SecretCapability describes a registered tokenized secret without its value.
-type SecretCapability struct {
-	Name         string   `json:"name"`
-	Destinations []string `json:"destinations"`
-	Description  string   `json:"description,omitempty"`
-	Upgrade      bool     `json:"upgrade,omitempty"`
-}
-
 // HetznerProjectCapability describes a configured Hetzner project without its token.
 type HetznerProjectCapability struct {
 	Name           string   `json:"name"`
@@ -166,19 +158,19 @@ type LifetimesCapability struct {
 
 // CapabilitiesResult is the inventory returned by the MCP capabilities() tool (§5.1a).
 type CapabilitiesResult struct {
-	Permissions      []PermissionCapability     `json:"permissions"`
-	GitHubScope      string                     `json:"github_scope"`
-	RepoPolicies     []RepoPolicyCapability     `json:"repo_policies"`
-	Boxes            []BoxCapability            `json:"boxes"`
-	AWSTemplates     []aws.TemplateDescription  `json:"aws_templates,omitempty"`
-	Secrets          []SecretCapability         `json:"secrets"`
-	HetznerProjects  []HetznerProjectCapability `json:"hetzner_projects,omitempty"`
-	ApprovalFree     []string                   `json:"approval_free,omitempty"`
-	SigningPublicKey string                     `json:"signing_public_key,omitempty"`
-	Lifetimes        LifetimesCapability        `json:"lifetimes"`
-	BranchPrefix     string                     `json:"branch_prefix,omitempty"`
-	LiveGrants       []GrantView                `json:"live_grants,omitempty"`
-	Cloudflare       *cloudflare.Capability     `json:"cloudflare,omitempty"`
+	Permissions      []PermissionCapability          `json:"permissions"`
+	GitHubScope      string                          `json:"github_scope"`
+	RepoPolicies     []RepoPolicyCapability          `json:"repo_policies"`
+	Boxes            []BoxCapability                 `json:"boxes"`
+	AWSTemplates     []aws.TemplateDescription       `json:"aws_templates,omitempty"`
+	Secrets          []secretpolicy.SecretCapability `json:"secrets"`
+	HetznerProjects  []HetznerProjectCapability      `json:"hetzner_projects,omitempty"`
+	ApprovalFree     []string                        `json:"approval_free,omitempty"`
+	SigningPublicKey string                          `json:"signing_public_key,omitempty"`
+	Lifetimes        LifetimesCapability             `json:"lifetimes"`
+	BranchPrefix     string                          `json:"branch_prefix,omitempty"`
+	LiveGrants       []GrantView                     `json:"live_grants,omitempty"`
+	Cloudflare       *cloudflare.Capability          `json:"cloudflare,omitempty"`
 }
 
 // PairInput is an unparsed (permission, target) pair submitted by an agent.
