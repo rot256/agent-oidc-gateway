@@ -11,6 +11,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
 
@@ -408,7 +409,7 @@ func (m *Manager) AuthorizeToken(ctx context.Context, rawToken, requestedDest st
 	return c.AuthorizeToken(ctx, rawToken, requestedDest)
 }
 
-func (m *Manager) AuthorizeHetznerToken(ctx context.Context, rawToken, project string) (*HetznerAuthResult, error) {
+func (m *Manager) AuthorizeHetznerToken(ctx context.Context, rawToken, project string) (*hetznerpolicy.HetznerAuthResult, error) {
 	c, err := m.getCore()
 	if err != nil {
 		return nil, err

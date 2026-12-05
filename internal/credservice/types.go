@@ -11,6 +11,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
+	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -117,13 +118,6 @@ type Service interface {
 // lives in grantval so backend policy packages can describe their permissions.
 type PermissionCapability = grantval.PermissionCapability
 
-// HetznerProjectCapability describes a configured Hetzner project without its token.
-type HetznerProjectCapability struct {
-	Name           string   `json:"name"`
-	Description    string   `json:"description,omitempty"`
-	AgentLabelKeys []string `json:"agent_label_keys,omitempty"`
-}
-
 // LifetimesCapability describes the instance's grant lifetime and refresh policy.
 type LifetimesCapability struct {
 	Default         string   `json:"default"`
@@ -133,19 +127,19 @@ type LifetimesCapability struct {
 
 // CapabilitiesResult is the inventory returned by the MCP capabilities() tool (§5.1a).
 type CapabilitiesResult struct {
-	Permissions      []PermissionCapability              `json:"permissions"`
-	GitHubScope      string                              `json:"github_scope"`
-	RepoPolicies     []githubpolicy.RepoPolicyCapability `json:"repo_policies"`
-	Boxes            []sshpolicy.BoxCapability           `json:"boxes"`
-	AWSTemplates     []aws.TemplateDescription           `json:"aws_templates,omitempty"`
-	Secrets          []secretpolicy.SecretCapability     `json:"secrets"`
-	HetznerProjects  []HetznerProjectCapability          `json:"hetzner_projects,omitempty"`
-	ApprovalFree     []string                            `json:"approval_free,omitempty"`
-	SigningPublicKey string                              `json:"signing_public_key,omitempty"`
-	Lifetimes        LifetimesCapability                 `json:"lifetimes"`
-	BranchPrefix     string                              `json:"branch_prefix,omitempty"`
-	LiveGrants       []GrantView                         `json:"live_grants,omitempty"`
-	Cloudflare       *cloudflare.Capability              `json:"cloudflare,omitempty"`
+	Permissions      []PermissionCapability                   `json:"permissions"`
+	GitHubScope      string                                   `json:"github_scope"`
+	RepoPolicies     []githubpolicy.RepoPolicyCapability      `json:"repo_policies"`
+	Boxes            []sshpolicy.BoxCapability                `json:"boxes"`
+	AWSTemplates     []aws.TemplateDescription                `json:"aws_templates,omitempty"`
+	Secrets          []secretpolicy.SecretCapability          `json:"secrets"`
+	HetznerProjects  []hetznerpolicy.HetznerProjectCapability `json:"hetzner_projects,omitempty"`
+	ApprovalFree     []string                                 `json:"approval_free,omitempty"`
+	SigningPublicKey string                                   `json:"signing_public_key,omitempty"`
+	Lifetimes        LifetimesCapability                      `json:"lifetimes"`
+	BranchPrefix     string                                   `json:"branch_prefix,omitempty"`
+	LiveGrants       []GrantView                              `json:"live_grants,omitempty"`
+	Cloudflare       *cloudflare.Capability                   `json:"cloudflare,omitempty"`
 }
 
 // PairInput is an unparsed (permission, target) pair submitted by an agent.
@@ -201,26 +195,6 @@ type TokenAuthResult struct {
 	// OnUpstreamStatus, when set, is called with the upstream response status
 	// (used to notice a minted credential the provider no longer accepts).
 	OnUpstreamStatus func(status int)
-}
-
-// HetznerAuthResult holds the authorized project token and grant pairs for one
-// policy-proxied Hetzner API request. TokenValue is populated only on success.
-// Ctx is cancelled (and Done closed) when the authorizing grant is revoked or
-// expires, or when its session ends.
-type HetznerAuthResult struct {
-	SessionID      string
-	GrantID        string
-	Project        string
-	TokenValue     string
-	AgentLabelKeys []string
-	Pairs          []grants.Pair
-	SessionPairs   []grants.Pair // Hetzner pairs of every live grant in the session for this project
-	// DispatchTimeout bounds the wait for upstream response headers while the
-	// project mutation lock is held; zero means the proxy default.
-	DispatchTimeout time.Duration
-	ExpiresAt       time.Time
-	Ctx             context.Context
-	Done            <-chan struct{}
 }
 
 // RequestAccessResult holds the result returned to request_access (§5.2 step 2).

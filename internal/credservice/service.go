@@ -308,7 +308,7 @@ func buildCatalog(cfg *config.Config) *grants.Catalog {
 		AWSTemplates:    make(map[string]struct{}, len(cfg.AWS.Templates)),
 		Boxes:           sshpolicy.CatalogBoxes(cfg.Boxes),
 		Secrets:         secretpolicy.CatalogSecrets(cfg.Secrets),
-		HetznerProjects: make(map[string]struct{}, len(cfg.Hetzner.Projects)),
+		HetznerProjects: hetznerpolicy.CatalogProjects(cfg.Hetzner),
 	}
 	for name := range cfg.AWS.Templates {
 		cat.AWSTemplates[name] = struct{}{}
@@ -318,9 +318,6 @@ func buildCatalog(cfg *config.Config) *grants.Catalog {
 		for name := range cfg.Cloudflare.Scopes {
 			cat.CloudflareScopes[name] = struct{}{}
 		}
-	}
-	for projName := range cfg.Hetzner.Projects {
-		cat.HetznerProjects[projName] = struct{}{}
 	}
 	return cat
 }
@@ -408,71 +405,16 @@ func (c *memoryCore) mintHetznerGrantTokenLocked(g *grantState, project, destina
 		hash:           hash,
 		sessionID:      g.sessionID,
 		grantID:        g.id,
-		secretName:     "hetzner:" + project,
+		secretName:     hetznerpolicy.SecretName(project),
 		destination:    destination,
 		hetznerProject: project,
 	}
 	g.tokenHashes = append(g.tokenHashes, hash)
 	return IssuedToken{
-		Secret:      "hetzner:" + project,
+		Secret:      hetznerpolicy.SecretName(project),
 		Destination: destination,
 		Token:       plain,
 	}, nil
-}
-
-// hetznerTokenSpecs groups Hetzner pairs by project and returns one
-// (project, endpoint) tuple per distinct project in deterministic order.
-func hetznerTokenSpecs(pairs []grants.Pair) []struct {
-	project     string
-	destination string
-} {
-	type apiFlags struct {
-		cloud   bool
-		hetzner bool
-	}
-	byProject := make(map[string]apiFlags)
-	var projects []string
-	for _, p := range pairs {
-		if !hetznerpolicy.IsPermission(p.Permission) || p.Target.Project == "" {
-			continue
-		}
-		fl, exists := byProject[p.Target.Project]
-		if !exists {
-			projects = append(projects, p.Target.Project)
-		}
-		if strings.HasPrefix(p.Permission, "hetzner:storage:") {
-			fl.hetzner = true
-		} else {
-			fl.cloud = true
-		}
-		byProject[p.Target.Project] = fl
-	}
-	if len(projects) == 0 {
-		return nil
-	}
-	slices.Sort(projects)
-	out := make([]struct {
-		project     string
-		destination string
-	}, 0, len(projects))
-	for _, proj := range projects {
-		fl := byProject[proj]
-		dest := "/hcloud/" + proj + "/v1"
-		switch {
-		case fl.cloud && fl.hetzner:
-			dest = "/hcloud/" + proj + "/v1,/hetzner/" + proj + "/v1"
-		case fl.hetzner:
-			dest = "/hetzner/" + proj + "/v1"
-		}
-		out = append(out, struct {
-			project     string
-			destination string
-		}{
-			project:     proj,
-			destination: dest,
-		})
-	}
-	return out
 }
 
 func (c *memoryCore) dropGrantTokensLocked(g *grantState) {
@@ -811,36 +753,8 @@ func sshWideIndexKey(p grants.Pair) (string, bool) {
 }
 
 func hetznerWideIndexKey(p grants.Pair) (string, bool) {
-	if p.Target.Project == "" {
-		return "", false
-	}
-	if p.Target.Kind == grants.TargetHCloudDNS && p.Permission == hetznerpolicy.PermHCloudDNS && p.Target.RecordName != "" {
-		return hetznerpolicy.PermHCloudDNS + "\x00" + p.Target.Project + "/" + p.Target.Zone, true
-	}
-	if p.Target.Kind != grants.TargetHetznerProject {
-		return "", false
-	}
-	switch p.Permission {
-	case hetznerpolicy.PermHCloudRead:
-		return hetznerpolicy.PermHCloudWrite + "\x00" + p.Target.Project, true
-	case hetznerpolicy.PermHCloudWrite:
-		if p.Target.HasLabel {
-			return hetznerpolicy.PermHCloudWrite + "\x00" + p.Target.Project, true
-		}
-	case hetznerpolicy.PermHCloudDangerous:
-		if p.Target.HasLabel {
-			return hetznerpolicy.PermHCloudDangerous + "\x00" + p.Target.Project, true
-		}
-	case hetznerpolicy.PermHetznerStorageRead:
-		return hetznerpolicy.PermHetznerStorageWrite + "\x00" + p.Target.Project, true
-	case hetznerpolicy.PermHetznerStorageWrite:
-		if p.Target.HasLabel {
-			return hetznerpolicy.PermHetznerStorageWrite + "\x00" + p.Target.Project, true
-		}
-	case hetznerpolicy.PermHetznerStorageDangerous:
-		if p.Target.HasLabel {
-			return hetznerpolicy.PermHetznerStorageDangerous + "\x00" + p.Target.Project, true
-		}
+	if wide, ok := hetznerpolicy.WidePair(p); ok {
+		return pairIndexKey(wide), true
 	}
 	return "", false
 }
@@ -1085,15 +999,7 @@ func (c *memoryCore) dropSessionTokensLocked(s *sessionState) {
 func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) (*CapabilitiesResult, error) {
 	perms := slices.Concat(githubpolicy.PermissionCapabilities(), sshpolicy.SigningPermissionCapabilities(), []PermissionCapability{
 		{Permission: secretpolicy.PermTokenUse, Description: secretpolicy.PermissionDescription, TargetFormat: secretpolicy.TargetFormat},
-	}, sshpolicy.BoxPermissionCapabilities(), []PermissionCapability{
-		{Permission: "hcloud:read", Description: "Read-only access to all Hetzner Cloud API resources in a configured project", TargetFormat: "<project>"},
-		{Permission: "hcloud:write", Description: "Read, create, modify, delete, and run non-dangerous actions on Hetzner Cloud resources in a project (optionally limited to resources carrying <label>=<value>)", TargetFormat: "<project> or <project>[<label>=<value>]"},
-		{Permission: "hcloud:dangerous", Description: "Run dangerous Hetzner Cloud actions (root password reset, console, rescue, ISO attach, rebuild, disk image creation, backup deletion, protection changes, Robot vSwitch binding, zone create/delete, zonefile import; credentials and snapshots created outlive the grant)", TargetFormat: "<project> or <project>[<label>=<value>]"},
-		{Permission: "hcloud:dns", Description: "Manage Hetzner Cloud DNS zones and RRSets limited to a zone or a single record name inside it", TargetFormat: "<project>/<zone> or <project>/<zone>/<record-name>"},
-		{Permission: "hetzner:storage:read", Description: "Read-only access to Storage Boxes, snapshots, subaccounts, and folders on api.hetzner.com", TargetFormat: "<project>"},
-		{Permission: "hetzner:storage:write", Description: "Read, modify, delete, and run non-dangerous actions on Storage Boxes, snapshots, and subaccounts (optionally limited by Storage Box label)", TargetFormat: "<project> or <project>[<label>=<value>]"},
-		{Permission: "hetzner:storage:dangerous", Description: "Create Storage Boxes and subaccounts or run dangerous actions (password resets, access settings, home directory changes, snapshot rollback, protection changes; file-access credentials created outlive the grant)", TargetFormat: "<project> or <project>[<label>=<value>]"},
-	})
+	}, sshpolicy.BoxPermissionCapabilities(), hetznerpolicy.PermissionCapabilities())
 
 	repoPolicies := githubpolicy.Capabilities(c.cfg.GitHub.Repos)
 
@@ -1101,19 +1007,7 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 
 	secrets := secretpolicy.Capabilities(c.cfg.Secrets)
 
-	hetznerProjects := make([]HetznerProjectCapability, 0, len(c.cfg.Hetzner.Projects))
-	for name, proj := range c.cfg.Hetzner.Projects {
-		labelKeys := append([]string(nil), proj.AgentLabelKeys...)
-		slices.Sort(labelKeys)
-		hetznerProjects = append(hetznerProjects, HetznerProjectCapability{
-			Name:           name,
-			Description:    proj.Description,
-			AgentLabelKeys: labelKeys,
-		})
-	}
-	slices.SortFunc(hetznerProjects, func(a, b HetznerProjectCapability) int {
-		return cmp.Compare(a.Name, b.Name)
-	})
+	hetznerProjects := hetznerpolicy.Capabilities(c.cfg.Hetzner.Projects)
 
 	res := &CapabilitiesResult{
 		Permissions:      perms,
@@ -1382,8 +1276,8 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 					*cfJobs = append(*cfJobs, job)
 				}
 			}
-			for _, hs := range hetznerTokenSpecs(bucket.pairs) {
-				tok, tokErr := c.mintHetznerGrantTokenLocked(g, hs.project, hs.destination)
+			for _, hs := range hetznerpolicy.TokenSpecs(bucket.pairs) {
+				tok, tokErr := c.mintHetznerGrantTokenLocked(g, hs.Project, hs.Destination)
 				if tokErr != nil {
 					c.dropGrantTokensLocked(g)
 					return nil, tokErr
@@ -1732,11 +1626,11 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 				pr.approvedTokenPairs = append(pr.approvedTokenPairs, approvedTokenPair{grantID: grantID, pair: p})
 			}
 		}
-		for _, hs := range hetznerTokenSpecs(bucket.pairs) {
+		for _, hs := range hetznerpolicy.TokenSpecs(bucket.pairs) {
 			pr.approvedTokenPairs = append(pr.approvedTokenPairs, approvedTokenPair{
 				grantID:        grantID,
-				hetznerProject: hs.project,
-				destination:    hs.destination,
+				hetznerProject: hs.Project,
+				destination:    hs.Destination,
 			})
 		}
 		if firstGrantID == "" {
@@ -2243,7 +2137,7 @@ func (c *memoryCore) authorizeToken(rawToken, requestedDest string) (*TokenAuthR
 	return meta, nil, nil
 }
 
-func (c *memoryCore) AuthorizeHetznerToken(_ context.Context, rawToken, project string) (*HetznerAuthResult, error) {
+func (c *memoryCore) AuthorizeHetznerToken(_ context.Context, rawToken, project string) (*hetznerpolicy.HetznerAuthResult, error) {
 	if !strings.HasPrefix(rawToken, tokenPrefix) {
 		return nil, ErrInvalidToken
 	}
@@ -2260,7 +2154,7 @@ func (c *memoryCore) AuthorizeHetznerToken(_ context.Context, rawToken, project 
 	if !ok || rec.hetznerProject == "" {
 		return nil, ErrInvalidToken
 	}
-	meta := &HetznerAuthResult{
+	meta := &hetznerpolicy.HetznerAuthResult{
 		SessionID: rec.sessionID,
 		GrantID:   rec.grantID,
 		Project:   rec.hetznerProject,
@@ -2295,24 +2189,11 @@ func (c *memoryCore) AuthorizeHetznerToken(_ context.Context, rawToken, project 
 	if !c.isGrantLiveLocked(g, now) {
 		return meta, ErrAccessDenied
 	}
-	projCfg, ok := c.cfg.Hetzner.Projects[project]
-	if !ok {
-		return meta, ErrAccessDenied
-	}
-	var pairs []grants.Pair
-	for _, p := range g.pairs {
-		if hetznerpolicy.IsPermission(p.Permission) && p.Target.Project == project {
-			pairs = append(pairs, p)
-		}
-	}
-	if len(pairs) == 0 {
+	if !hetznerpolicy.AuthorizeProject(c.cfg.Hetzner, project, g.pairs, meta) {
 		return meta, ErrAccessDenied
 	}
 	s.lastUsedAt = now
 	g.lastUsedAt = now
-	meta.TokenValue = projCfg.Token
-	meta.AgentLabelKeys = append([]string(nil), projCfg.AgentLabelKeys...)
-	meta.Pairs = pairs
 	// Label scopes held by any live grant of the session on this project.
 	// The policy keeps writers from putting such a label on a resource unless
 	// they hold the same scope (a project-wide writer could otherwise widen a
@@ -2321,13 +2202,8 @@ func (c *memoryCore) AuthorizeHetznerToken(_ context.Context, rawToken, project 
 		if !c.isGrantLiveLocked(sg, now) {
 			continue
 		}
-		for _, p := range sg.pairs {
-			if hetznerpolicy.IsPermission(p.Permission) && p.Target.Project == project {
-				meta.SessionPairs = append(meta.SessionPairs, p)
-			}
-		}
+		meta.SessionPairs = hetznerpolicy.AppendProjectPairs(meta.SessionPairs, sg.pairs, project)
 	}
-	meta.DispatchTimeout = time.Duration(c.cfg.Hetzner.DispatchTimeout)
 	meta.ExpiresAt = g.expiresAt
 	meta.Ctx = g.ctx
 	meta.Done = g.ctx.Done()

@@ -40,7 +40,7 @@ const (
 // HetznerAuthorizer is the credential-service subset needed by the Hetzner proxy.
 type HetznerAuthorizer interface {
 	IsLocked() bool
-	AuthorizeHetznerToken(ctx context.Context, rawToken, project string) (*credservice.HetznerAuthResult, error)
+	AuthorizeHetznerToken(ctx context.Context, rawToken, project string) (*hetznerpolicy.HetznerAuthResult, error)
 }
 
 // Option customizes a Handler (base URL and CA overrides are for tests only).
@@ -319,7 +319,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	watchWG.Add(1)
-	go func(initial *credservice.HetznerAuthResult) {
+	go func(initial *hetznerpolicy.HetznerAuthResult) {
 		defer watchWG.Done()
 		h.watchGrant(upstreamCtx, watchStopCh, initial, triggerGrantEnd)
 	}(authRes)
@@ -646,7 +646,7 @@ func (h *Handler) serveZoneResponse(
 	w http.ResponseWriter,
 	resp *http.Response,
 	matched *MatchedRoute,
-	authRes *credservice.HetznerAuthResult,
+	authRes *hetznerpolicy.HetznerAuthResult,
 	project string,
 	redactor *tokenproxy.SecretRedactor,
 	ended func() bool,
@@ -946,7 +946,7 @@ func (h *Handler) fetchResource(
 	return wrapped, nil
 }
 
-func (h *Handler) watchGrant(ctx context.Context, stopCh <-chan struct{}, authRes *credservice.HetznerAuthResult, onEnd func()) {
+func (h *Handler) watchGrant(ctx context.Context, stopCh <-chan struct{}, authRes *hetznerpolicy.HetznerAuthResult, onEnd func()) {
 	if authRes == nil {
 		return
 	}
@@ -976,7 +976,7 @@ func (h *Handler) watchGrant(ctx context.Context, stopCh <-chan struct{}, authRe
 	}
 }
 
-func (h *Handler) isGrantEnded(authRes *credservice.HetznerAuthResult) bool {
+func (h *Handler) isGrantEnded(authRes *hetznerpolicy.HetznerAuthResult) bool {
 	if authRes == nil {
 		return true
 	}

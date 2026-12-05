@@ -22,6 +22,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -68,19 +69,19 @@ type LiveGrantOutput struct {
 
 // CapabilitiesOutput is the structured inventory returned by capabilities() (§5.1a).
 type CapabilitiesOutput struct {
-	Permissions      []credservice.PermissionCapability     `json:"permissions"`
-	GitHubScope      string                                 `json:"github_scope"`
-	RepoPolicies     []githubpolicy.RepoPolicyCapability    `json:"repo_policies"`
-	Boxes            []sshpolicy.BoxCapability              `json:"boxes"`
-	AWSTemplates     []aws.TemplateDescription              `json:"aws_templates,omitempty"`
-	Secrets          []secretpolicy.SecretCapability        `json:"secrets"`
-	HetznerProjects  []credservice.HetznerProjectCapability `json:"hetzner_projects,omitempty"`
-	ApprovalFree     []string                               `json:"approval_free,omitempty"`
-	SigningPublicKey string                                 `json:"signing_public_key,omitempty"`
-	Lifetimes        credservice.LifetimesCapability        `json:"lifetimes"`
-	BranchPrefix     string                                 `json:"branch_prefix,omitempty"`
-	LiveGrants       []LiveGrantOutput                      `json:"live_grants,omitempty"`
-	Cloudflare       *cloudflare.Capability                 `json:"cloudflare,omitempty"`
+	Permissions      []credservice.PermissionCapability       `json:"permissions"`
+	GitHubScope      string                                   `json:"github_scope"`
+	RepoPolicies     []githubpolicy.RepoPolicyCapability      `json:"repo_policies"`
+	Boxes            []sshpolicy.BoxCapability                `json:"boxes"`
+	AWSTemplates     []aws.TemplateDescription                `json:"aws_templates,omitempty"`
+	Secrets          []secretpolicy.SecretCapability          `json:"secrets"`
+	HetznerProjects  []hetznerpolicy.HetznerProjectCapability `json:"hetzner_projects,omitempty"`
+	ApprovalFree     []string                                 `json:"approval_free,omitempty"`
+	SigningPublicKey string                                   `json:"signing_public_key,omitempty"`
+	Lifetimes        credservice.LifetimesCapability          `json:"lifetimes"`
+	BranchPrefix     string                                   `json:"branch_prefix,omitempty"`
+	LiveGrants       []LiveGrantOutput                        `json:"live_grants,omitempty"`
+	Cloudflare       *cloudflare.Capability                   `json:"cloudflare,omitempty"`
 }
 
 // PairArg is one (permission, target) pair passed to request_access.
