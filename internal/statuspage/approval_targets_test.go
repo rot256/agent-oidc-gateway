@@ -128,3 +128,35 @@ func getApprovalTargetPage(h *Handler, cookie *http.Cookie) *httptest.ResponseRe
 	h.ServeHTTP(w, r)
 	return w
 }
+
+func TestApprovePageDistinguishesUnicodeBranchSpellings(t *testing.T) {
+	for _, tc := range []struct {
+		branch  string
+		escaped string
+	}{
+		{"caf\u00e9", `"acme/infra@caf\u00e9"`},
+		{"cafe\u0301", `"acme/infra@cafe\u0301"`},
+		{"cafe", ""},
+	} {
+		t.Run(tc.branch, func(t *testing.T) {
+			svc := &approvalTargetService{pair: grants.Pair{
+				Permission: "github:write",
+				Target:     grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "infra", Branch: tc.branch},
+			}}
+			h, cookie := newApprovalTargetHandler(t, svc)
+			res := getApprovalTargetPage(h, cookie)
+			body := html.UnescapeString(res.Body.String())
+			if res.Code != http.StatusOK || !strings.Contains(body, "acme/infra@"+tc.branch) {
+				t.Fatalf("approval page does not display raw branch %q: %d %s", tc.branch, res.Code, body)
+			}
+			const marker = `<code class="ar-escaped">`
+			if tc.escaped == "" {
+				if strings.Contains(body, marker) {
+					t.Fatal("ASCII target has an escaped duplicate")
+				}
+			} else if !strings.Contains(body, marker+tc.escaped+"</code>") {
+				t.Fatalf("approval page does not display %s", tc.escaped)
+			}
+		})
+	}
+}

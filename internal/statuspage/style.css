@@ -751,3 +751,9 @@ h2 {
   overflow: visible;
   overflow-wrap: anywhere;
 }
+
+.ap .ar-escaped {
+  display: block;
+  font-size: 0.9em;
+  font-weight: normal;
+}
