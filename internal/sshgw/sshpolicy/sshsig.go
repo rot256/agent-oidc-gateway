@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	// MaxSignPayloadBytes caps commit/tag signing payloads at 1 MiB (§7).
+	// MaxSignPayloadBytes caps commit signing payloads at 1 MiB (§7).
 	MaxSignPayloadBytes = 1 << 20
 
 	sshSigMagic        = "SSHSIG"

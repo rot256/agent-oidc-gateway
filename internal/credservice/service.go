@@ -2196,7 +2196,8 @@ func (c *memoryCore) SignCommit(ctx context.Context, sessionID string, payload [
 		return nil, err
 	}
 
-	res, err := sshpolicy.SignCommit(c.signingSigner, authRes.GrantID, payload)
+	identity := c.cfg.GitHub.Identity
+	res, err := sshpolicy.SignCommit(c.signingSigner, identity.Name, identity.Email, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -2206,9 +2207,12 @@ func (c *memoryCore) SignCommit(ctx context.Context, sessionID string, payload [
 		"grant", authRes.GrantID,
 		"payload_bytes", len(payload),
 		"payload_sha256", res.PayloadSHA256,
+		"tree", res.Tree,
+		"parents", res.Parents,
+		"parent_count", res.ParentCount,
 	)
 
-	return res, nil
+	return &sshpolicy.SignCommitResult{Signature: res.Signature, GrantID: authRes.GrantID}, nil
 }
 
 func (c *memoryCore) RevokeGrant(ctx context.Context, sessionID, grantID, actorUsername string, actorGroups []string) error {
