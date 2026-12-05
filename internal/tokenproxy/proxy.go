@@ -1,6 +1,7 @@
 package tokenproxy
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -530,9 +531,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	outReq.GetBody = nil
 
 	// The agent's Accept-Encoding is dropped by copySanitizedRequestHeaders.
-	// Leaving it unset lets the transport ask for gzip itself and decompress
-	// before the scrubber sees the body; any other encoding is refused below.
+	// The proxy asks for gzip itself and decodes it before scrubbing; any
+	// other content coding is refused below, before a byte reaches the agent.
 	copySanitizedRequestHeaders(outReq.Header, r.Header)
+	if isUpgrade {
+		outReq.Header.Set("Accept-Encoding", "identity")
+	} else {
+		outReq.Header.Set("Accept-Encoding", "gzip")
+	}
 	if injectedHeaderKey != "" {
 		outReq.Header.Set(injectedHeaderKey, injectedHeaderVal)
 	}
@@ -634,9 +640,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if enc := encodedBody(resp.Header); enc != "" {
-		// The scrubber only understands plain bytes: fail closed on a body the
-		// transport did not decode (an upstream compressing unasked).
+	// The scrubber only understands plain bytes. Decide on the content coding
+	// from every Content-Encoding field before anything is written: none or
+	// identity passes, a single gzip is decoded here, anything else fails
+	// closed. The raw value is not logged: it is upstream-controlled.
+	body := io.Reader(resp.Body)
+	coding, codingOK := responseCoding(resp.Header)
+	if codingOK && coding == "gzip" && responseHasBody(r.Method, resp.StatusCode) {
+		zr, zerr := gzip.NewReader(resp.Body)
+		if zerr != nil {
+			codingOK = false
+		} else {
+			defer zr.Close()
+			body = zr
+		}
+	}
+	if !codingOK {
 		h.logWarn("token_proxy_denied",
 			"reason", "unsupported_content_encoding",
 			"session", authRes.SessionID,
@@ -645,7 +664,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"destination", destOrigin,
 			"method", r.Method,
 			"path", upstreamPath,
-			"content_encoding", enc,
 			"status", http.StatusBadGateway,
 		)
 		http.Error(w, "unsupported upstream content encoding", http.StatusBadGateway)
@@ -703,6 +721,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	)
 
 	copySanitizedResponseHeaders(w.Header(), resp.Header)
+	if coding == "gzip" {
+		// The agent gets the decoded body.
+		w.Header().Del("Content-Encoding")
+		w.Header().Del("Content-Length")
+	}
 	if redactor.RedactHeader(w.Header()) {
 		h.logAlert("token_response_secret_redacted",
 			"alert", true,
@@ -747,7 +770,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			)
 			return
 		}
-		n, readErr := resp.Body.Read(buf)
+		n, readErr := body.Read(buf)
 		if n > 0 {
 			if grantRevoked.Load() || isGrantEnded(authRes) {
 				h.logWarn("token_proxy_stream_aborted",
@@ -814,42 +837,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	trailerAlerted := false
-	for k, vals := range resp.Trailer {
-		if _, keyHit := redactor.RedactString(k); keyHit {
-			if !trailerAlerted {
-				trailerAlerted = true
-				h.logAlert("token_response_secret_redacted",
-					"alert", true,
-					"session", authRes.SessionID,
-					"grant", authRes.GrantID,
-					"secret_name", authRes.SecretName,
-					"destination", destOrigin,
-					"method", r.Method,
-					"path", upstreamPath,
-					"location", "trailers",
-				)
-			}
-			continue
-		}
-		for _, v := range vals {
-			cleaned, hit := redactor.RedactString(v)
-			if hit && !trailerAlerted {
-				trailerAlerted = true
-				h.logAlert("token_response_secret_redacted",
-					"alert", true,
-					"session", authRes.SessionID,
-					"grant", authRes.GrantID,
-					"secret_name", authRes.SecretName,
-					"destination", destOrigin,
-					"method", r.Method,
-					"path", upstreamPath,
-					"location", "trailers",
-				)
-			}
-			w.Header().Add(http.TrailerPrefix+k, cleaned)
-		}
-	}
+	// Upstream trailers are never forwarded: nothing may declare metadata,
+	// such as a content coding, after the body has been sent.
 }
 
 func parseForwardPath(u *url.URL) (destOrigin, destHost, upstreamPath, rawUpstreamPath string, err error) {
@@ -1020,9 +1009,9 @@ func (h *Handler) transportForCA(caPEM string, forceHTTP1 bool) (*http.Transport
 		DialContext:       safeDialContext(dialer, h.resolver, key.hasCA),
 		TLSClientConfig:   tlsCfg,
 		ForceAttemptHTTP2: !forceHTTP1,
-		// Transparent gzip: the transport requests and decodes it, so the
-		// scrubber always sees plain bytes.
-		DisableCompression:    false,
+		// The proxy negotiates and decodes gzip itself, so that it sees every
+		// Content-Encoding field before deciding.
+		DisableCompression:    true,
 		MaxIdleConns:          64,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
@@ -1142,18 +1131,37 @@ func copySanitizedRequestHeaders(dst, src http.Header) {
 	}
 }
 
-// encodedBody returns the response's Content-Encoding unless it is absent or
-// identity. The transport removes the header when it decodes gzip itself.
-func encodedBody(h http.Header) string {
-	var encs []string
+// responseCoding reads every Content-Encoding field, trimmed and
+// case-folded. It accepts no coding or identity (""), or exactly one gzip;
+// anything else (stacked, gzip plus another, unknown, empty items) is refused.
+func responseCoding(h http.Header) (string, bool) {
+	var codings []string
 	for _, v := range h.Values("Content-Encoding") {
 		for e := range strings.SplitSeq(v, ",") {
-			if e = strings.TrimSpace(e); e != "" && !strings.EqualFold(e, "identity") {
-				encs = append(encs, e)
+			e = strings.ToLower(strings.TrimSpace(e))
+			switch e {
+			case "identity":
+			case "":
+				return "", false
+			default:
+				codings = append(codings, e)
 			}
 		}
 	}
-	return strings.Join(encs, ", ")
+	switch {
+	case len(codings) == 0:
+		return "", true
+	case len(codings) == 1 && codings[0] == "gzip":
+		return "gzip", true
+	}
+	return "", false
+}
+
+// responseHasBody reports whether a response to method with status carries
+// a message body.
+func responseHasBody(method string, status int) bool {
+	return method != http.MethodHead && status != http.StatusNoContent &&
+		status != http.StatusNotModified && status >= 200
 }
 
 func copySanitizedResponseHeaders(dst, src http.Header) {

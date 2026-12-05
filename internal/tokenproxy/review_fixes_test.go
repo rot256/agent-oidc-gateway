@@ -272,16 +272,9 @@ func TestResponseRedaction_HeadersTrailersAndStreamedBodyAllEncodings(t *testing
 			t.Errorf("body leaked %s secret form (%q) in:\n%s", v.name, v.core, bodyStr)
 		}
 	}
-	for _, trName := range []string{"X-Echo-Trailer", "X-Echo-Trailer-B64"} {
-		val := resp.Trailer.Get(trName)
-		if !strings.Contains(val, redactedPlaceholder) {
-			t.Errorf("trailer %s was not redacted: %q", trName, val)
-		}
-		for _, v := range variants {
-			if strings.Contains(val, v.core) {
-				t.Errorf("trailer %s leaked %s secret form: %q", trName, v.name, val)
-			}
-		}
+	// Upstream trailers are never forwarded, redacted or not.
+	if len(resp.Trailer) != 0 {
+		t.Errorf("trailers forwarded: %v", resp.Trailer)
 	}
 
 	// 2. Fixed Content-Length upstream response shortened by redaction frames cleanly.
@@ -324,7 +317,7 @@ func TestResponseRedaction_HeadersTrailersAndStreamedBodyAllEncodings(t *testing
 	}
 
 	logs := logBuf.String()
-	for _, loc := range []string{`"location":"headers"`, `"location":"body"`, `"location":"trailers"`} {
+	for _, loc := range []string{`"location":"headers"`, `"location":"body"`} {
 		if !strings.Contains(logs, loc) {
 			t.Errorf("audit log missing redaction alert for %s:\n%s", loc, logs)
 		}
