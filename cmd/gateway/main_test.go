@@ -170,7 +170,7 @@ func (t testBearerRT) RoundTrip(r *http.Request) (*http.Response, error) {
 	return t.base.RoundTrip(clone)
 }
 
-func makeGatewayFixture(t *testing.T, issuerURL string, groups [][]string, threshold int, symPass map[string]string) (encYAML []byte, caPEM []byte) {
+func makeGatewayFixture(t *testing.T, issuerURL string, groups [][]string, threshold int, symPass map[string]string, edits ...func([]byte) []byte) (encYAML []byte, caPEM []byte) {
 	t.Helper()
 	dir := t.TempDir()
 
@@ -247,6 +247,14 @@ signing:
     %s
 `, agentCertPath, agentKeyPath, statusCertPath, statusKeyPath, issuerURL, config.HashClientToken(testMCPClientToken), sshIndent, sshIndent))
 
+	for _, edit := range edits {
+		plainYAML = edit(plainYAML)
+	}
+	return encryptGatewayFixture(t, plainYAML, groups, threshold, symPass), ca.certPEM
+}
+
+func encryptGatewayFixture(t *testing.T, plainYAML []byte, groups [][]string, threshold int, symPass map[string]string) []byte {
+	t.Helper()
 	store := sopsyaml.NewStore(&sopsconfig.YAMLStoreConfig{})
 	branches, err := store.LoadPlainFile(plainYAML)
 	if err != nil {
@@ -273,7 +281,7 @@ signing:
 		Metadata: sops.Metadata{
 			KeyGroups:       keyGroups,
 			ShamirThreshold: threshold,
-			EncryptedRegex:  "^(client_secret|token|ssh_key)$",
+			EncryptedRegex:  "^(client_secret|token|ssh_key|value)$",
 			LastModified:    time.Now().UTC(),
 			Version:         "3.13.3",
 		},
@@ -296,7 +304,7 @@ signing:
 	if err != nil {
 		t.Fatal(err)
 	}
-	return enc, ca.certPEM
+	return enc
 }
 
 func newAgentHTTPClient(t *testing.T, caPEM []byte) *http.Client {

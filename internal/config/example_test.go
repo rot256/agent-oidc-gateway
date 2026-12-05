@@ -1,7 +1,6 @@
 package config
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,13 +9,13 @@ import (
 
 	"github.com/getsops/sops/v3"
 	"github.com/getsops/sops/v3/aes"
-	sopsage "github.com/getsops/sops/v3/age"
 	sopsconfig "github.com/getsops/sops/v3/config"
 	"github.com/getsops/sops/v3/keyservice"
 	sopsyaml "github.com/getsops/sops/v3/stores/yaml"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 )
 
 func loadFilledExampleGatewayYAML(t *testing.T) []byte {
@@ -193,22 +192,15 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 		t.Fatalf("read examples/.sops.yaml: %v", err)
 	}
 
-	instKey := generateTestAgeKey(t)
-	symRecipient := realSymRecipient()
+	key := generateTestAgeKey(t)
 	const passphrase = "example-test-unlock-passphrase"
+	blob := agekey.ArmorWithPassphrase(t, key.identity, passphrase)
+	filled = []byte(strings.Replace(string(filled), `  -----BEGIN AGE ENCRYPTED FILE-----
+  REPLACE_ME_PASSPHRASE_ENCRYPTED_AGE_IDENTITY
+  -----END AGE ENCRYPTED FILE-----`, indentBlock(blob, "  "), 1))
 
-	sopsYAML := string(rawSOPS)
-	const agePlaceholder = "age1REPLACE_ME_INSTANCE_AGE_PUBLIC_KEY"
-	const symPlaceholder = "age1sym1REPLACE_ME_PASSPHRASE_SYM_RECIPIENT"
-	if !strings.Contains(sopsYAML, agePlaceholder) {
-		t.Fatalf("examples/.sops.yaml missing %q", agePlaceholder)
-	}
-	if !strings.Contains(sopsYAML, symPlaceholder) {
-		t.Fatalf("examples/.sops.yaml missing %q", symPlaceholder)
-	}
-	sopsYAML = strings.Replace(sopsYAML, agePlaceholder, instKey.recipient, 1)
-	sopsYAML = strings.Replace(sopsYAML, symPlaceholder, symRecipient, 1)
-
+	const placeholder = "age1REPLACE_ME_GATEWAY_AGE_PUBLIC_KEY"
+	sopsYAML := strings.Replace(string(rawSOPS), placeholder, key.recipient, 1)
 	tmpDir := t.TempDir()
 	sopsConfPath := filepath.Join(tmpDir, ".sops.yaml")
 	if err := os.WriteFile(sopsConfPath, []byte(sopsYAML), 0o600); err != nil {
@@ -219,8 +211,8 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadCreationRuleForFile(examples/.sops.yaml): %v", err)
 	}
-	if len(rule.KeyGroups) != 2 || rule.ShamirThreshold != 2 {
-		t.Fatalf("got %d key groups with threshold %d, want 2 groups with threshold 2", len(rule.KeyGroups), rule.ShamirThreshold)
+	if len(rule.KeyGroups) != 1 || len(rule.KeyGroups[0]) != 1 || rule.KeyGroups[0][0].ToString() != key.recipient {
+		t.Fatal("expected one X25519 recipient")
 	}
 
 	// Build a SOPS tree using the exact rule from examples/.sops.yaml.
@@ -230,22 +222,10 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 		t.Fatalf("LoadPlainFile: %v", err)
 	}
 
-	// Replace sym MasterKey with Recipient-only MasterKey so symEncryptKeyService encrypts it in-process.
-	keyGroups := make([]sops.KeyGroup, len(rule.KeyGroups))
-	for i, grp := range rule.KeyGroups {
-		for _, mk := range grp {
-			if mk.ToString() == symRecipient {
-				keyGroups[i] = append(keyGroups[i], &sopsage.MasterKey{Recipient: symRecipient})
-			} else {
-				keyGroups[i] = append(keyGroups[i], mk)
-			}
-		}
-	}
-
 	tree := sops.Tree{
 		Branches: branches,
 		Metadata: sops.Metadata{
-			KeyGroups:               keyGroups,
+			KeyGroups:               rule.KeyGroups,
 			ShamirThreshold:         rule.ShamirThreshold,
 			UnencryptedRegex:        rule.UnencryptedRegex,
 			UnencryptedCommentRegex: rule.UnencryptedCommentRegex,
@@ -255,10 +235,7 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 		},
 	}
 
-	ks := keyservice.NewCustomLocalClient(&symEncryptKeyService{
-		symPassphrases: map[string]string{symRecipient: passphrase},
-	})
-	dataKey, errs := tree.GenerateDataKeyWithKeyServices([]keyservice.KeyServiceClient{ks})
+	dataKey, errs := tree.GenerateDataKeyWithKeyServices([]keyservice.KeyServiceClient{keyservice.NewLocalClient()})
 	if len(errs) > 0 {
 		t.Fatalf("GenerateDataKeyWithKeyServices: %v", errs)
 	}
@@ -301,9 +278,9 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 		t.Errorf("bootstrap unlock principals empty")
 	}
 
-	hasSym, err := HasSymRecipient(encryptedYAML)
-	if err != nil || !hasSym {
-		t.Fatalf("HasSymRecipient = (%v, %v), want (true, nil)", hasSym, err)
+	gotBlob, err := readEncryptedAgeIdentity(encryptedYAML)
+	if err != nil || gotBlob != strings.TrimSpace(blob) {
+		t.Fatalf("armored identity did not survive the example's SOPS rule: %v", err)
 	}
 
 	// 2. Secrets, private keys, client hashes, and ACLs must be encrypted.
@@ -329,31 +306,13 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 		}
 	}
 
-	// 3. Instance age key alone triggers locked startup (ErrPassphraseRequired).
-	policy := LoadPolicy{
-		AllowedKeyTypes:    []string{"age"},
-		AllowedRecipients:  []string{instKey.recipient, symRecipient},
-		MinKeyGroups:       2,
-		MinShamirThreshold: 2,
+	opts := LoadOptions{
+		Policy:     LoadPolicy{AllowedKeyTypes: []string{"age"}, AllowedRecipients: []string{key.recipient}},
+		Passphrase: passphrase,
 	}
-	_, err = DecryptAndLoad(encryptedYAML, LoadOptions{
-		Policy:        policy,
-		AgeIdentities: []string{instKey.identity},
-		Providers:     []IdentityProvider{PassphraseIdentityProvider{}},
-	})
-	if !errors.Is(err, ErrPassphraseRequired) {
-		t.Fatalf("expected ErrPassphraseRequired with age key only, got: %v", err)
-	}
-
-	// 4. Instance age key + passphrase decrypts and validates cleanly.
-	cfg, err := DecryptAndLoad(encryptedYAML, LoadOptions{
-		Policy:        policy,
-		AgeIdentities: []string{instKey.identity},
-		Providers:     []IdentityProvider{PassphraseIdentityProvider{}},
-		Passphrase:    passphrase,
-	})
+	cfg, err := DecryptAndLoad(encryptedYAML, opts)
 	if err != nil {
-		t.Fatalf("DecryptAndLoad with age key + passphrase failed: %v", err)
+		t.Fatalf("decrypt example with armored identity: %v", err)
 	}
 	if cfg.Instance != "main" {
 		t.Errorf("decrypted instance = %q, want main", cfg.Instance)

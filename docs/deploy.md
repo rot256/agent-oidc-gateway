@@ -30,13 +30,7 @@ Check the installed build with `gateway -version`. It prints the version without
 
 ## 2. Generate keys and client tokens
 
-Install OpenSSL, OpenSSH client tools, [age](https://github.com/FiloSottile/age) (for `age-keygen`), and [SOPS](https://github.com/getsops/sops/releases) (tested with 3.13.3). Install the passphrase plugin and add its binary directory to `PATH` so SOPS can find it.
-
-```sh
-go install github.com/rot256/age-plugin-sym@v0.2.1
-plugin_bin="$(go env GOBIN)"
-export PATH="${plugin_bin:-$(go env GOPATH)/bin}:$PATH"
-```
+Install OpenSSL, OpenSSH client tools, [age](https://github.com/FiloSottile/age) (for `age-keygen` and `age`), and [SOPS](https://github.com/getsops/sops/releases) (tested with 3.13.3).
 
 Work in a private directory and run with `umask 077`. From the repository root, copy both examples before inserting keys or other settings.
 
@@ -48,29 +42,14 @@ cp examples/.sops.yaml .sops.yaml
 
 **TLS certificates.** Use ECDSA certificates for both `listen` and `status_page` (for example `prime256v1` or `secp384r1`). Both listeners serve TLS 1.3 with `X25519MLKEM768`. The [TLS certificate instructions](design.md#tls-certificates) include Bash commands to issue both certificates with a private CA. Install that CA in the approvers' browser trust stores and the agents' TLS trust stores. Sending `SIGHUP` reloads the certificate files from disk.
 
-**Instance age key and unlock passphrase recipient.** Generate both recipients and record them in the two key groups in `.sops.yaml` and in `-allowed-recipients`.
+**Passphrase-protected age identity.** Generate a standard X25519 age identity and armor it with passphrase encryption. Run this in Bash so a failure in either command surfaces.
 
-```sh
-age-keygen -o instance.age
-openssl rand -base64 24 > operator.pass
-AGE_PLUGIN_SYM_PASSPHRASE_FILE="$PWD/operator.pass" age-plugin-sym recipient
+```bash
+set -o pipefail
+age-keygen | age -p -a > gateway.age.asc
 ```
 
-Store the passphrase in your password manager. As root, create `/etc/gateway` before installing the identity. When TPM sealing is required, use `host+tpm2` to require both the host key and the TPM. Confirm decryption succeeds before deleting the source identity.
-
-```sh
-mkdir -p /etc/gateway
-systemd-creds encrypt --with-key=host+tpm2 --name=instance.age \
-  instance.age /etc/gateway/instance.age.cred &&
-systemd-creds decrypt --name=instance.age /etc/gateway/instance.age.cred /dev/null
-```
-
-For the plain-file setup, keep a root-owned copy at `/etc/gateway/instance.age` with mode `0400`.
-
-```sh
-mkdir -p /etc/gateway
-install -o root -g root -m 0400 instance.age /etc/gateway/instance.age
-```
+Copy the `age1...` public key printed by `age-keygen` into `.sops.yaml` and the gateway's `-allowed-recipients` flag. Paste the entire contents of `gateway.age.asc` into the `age_identity: |` block in your working YAML, indenting every line by two spaces. Store the passphrase in your password manager. The SOPS file contains this encrypted identity alongside the bootstrap settings.
 
 **SSH host key, SSH CA key, and commit-signing key (all Ed25519).**
 
@@ -101,47 +80,23 @@ Put the `sha256:...` digest in `clients.<name>.token_hash` and make the `gwc_...
 
 Fill in the copied examples with your deployment settings. Remove integrations you do not use and their corresponding `credential_groups` rules and `access` entries. Remove any unused example client entries. For Git-over-SSH, authorize repo-wide `github:read` requests for fetch. For push, authorize repo-wide `github:write` requests or use a branch-scoped rule like the one in `github-agent` in the example.
 
-Keep the standalone `# gateway-bootstrap` comment immediately above each of the five top-level bootstrap sections (`instance`, `listen`, `status_page`, `idp`, and `unlock`). The example SOPS rule uses `unencrypted_comment_regex`. It leaves the section following each marker in plaintext and encrypts all other settings. Use the marker only above those five sections.
+Keep the standalone `# gateway-bootstrap` comment immediately above each top-level bootstrap section (`instance`, `listen`, `status_page`, `idp`, `unlock`, and `age_identity`). The example SOPS rule leaves those fields readable while locked and encrypts the other settings.
 
 ```sh
-export AGE_PLUGIN_SYM_PASSPHRASE_FILE="$PWD/operator.pass"
 sops --encrypt --in-place gateway.sops.yaml
 ```
 
-Verify that only `instance`, `listen`, `status_page`, `idp`, and `unlock` remain plaintext, apart from the `sops` metadata. Check that the scalar settings under every other configured section, including `aws`, `cloudflare`, and `hetzner`, are encrypted as `ENC[...]`. Verify that both identities can decrypt the file together.
+Inspect the encrypted file for unexpected plaintext and verify that `age_identity` still holds the armored ciphertext. To verify decryption with stock SOPS, run this in Bash and enter the passphrase when age prompts.
 
-```sh
-SOPS_AGE_KEY_FILE="$PWD/instance.age" SOPS_AGE_KEY="$(age-plugin-sym identity)" \
-  sops --decrypt gateway.sops.yaml > /dev/null
+```bash
+SOPS_AGE_KEY_FILE=<(age --decrypt gateway.age.asc) sops --decrypt gateway.sops.yaml >/dev/null
 ```
 
-If you used the older `unencrypted_regex` example, inspect the encrypted file for plaintext outside the bootstrap sections and rotate any credentials you find exposed. Decrypt the file, add the five comments, then re-encrypt it with the updated creation rule and verify the result again.
+Anyone with the public recipient and a new plaintext config can encrypt a replacement with stock SOPS. Editing an existing encrypted file with `sops edit` also requires a decryption identity. You can use `SOPS_AGE_KEY_FILE=<(age --decrypt gateway.age.asc) sops edit gateway.sops.yaml` in Bash or use a separately authorized maintenance identity if your key policy permits one.
 
-After successful verification, install the encrypted file at `/etc/gateway/gateway.sops.yaml` (mode `0640`, owned by `root:gateway`; create the service group first if needed). Once you have verified the installed instance identity and stored the passphrase, delete `operator.pass`, the working copy of `instance.age`, and the temporary private key files you pasted into the config.
+Install the verified file at `/etc/gateway/gateway.sops.yaml` (mode `0640`, owned by `root:gateway`). Remove any temporary plaintext files containing private credentials. To deploy an update, stage the replacement next to the live file, then rename it over the live file. The unlocked gateway detects the change automatically. `systemctl reload gateway` forces an attempt and also reloads file-backed TLS certificates. The owner sessions page shows the time and result of the last attempt. A failed reload keeps the previous configuration. Listener settings, TLS key and cert settings, instance name, OIDC settings, unlock principals, the `age_identity` blob, and the SSH listener's host and CA keys require a restart. When Git over SSH is enabled, the GitHub API and SSH upstream addresses also require a restart. File-backed certificate contents can rotate at the configured paths.
 
-To edit a file with the 2-of-2 policy, supply the instance age identity file and the passphrase-derived identity. Use absolute paths.
-
-```sh
-export AGE_PLUGIN_SYM_PASSPHRASE_FILE=/abs/operator.pass
-SOPS_AGE_KEY_FILE=/abs/instance.age SOPS_AGE_KEY="$(age-plugin-sym identity)" \
-  sops gateway.sops.yaml
-```
-
-If the instance identity is stored as a systemd-encrypted credential, decrypt it as root to a private temporary file and point `SOPS_AGE_KEY_FILE` at that file.
-
-```sh
-(
-  set -e
-  umask 077
-  temp_dir="$(mktemp -d)"
-  identity="$temp_dir/instance.age"
-  trap 'rm -f -- "$identity"; rmdir -- "$temp_dir"' EXIT
-  systemd-creds decrypt --name=instance.age /etc/gateway/instance.age.cred "$identity"
-  export AGE_PLUGIN_SYM_PASSPHRASE_FILE=/abs/operator.pass
-  SOPS_AGE_KEY_FILE="$identity" SOPS_AGE_KEY="$(age-plugin-sym identity)" \
-    sops gateway.sops.yaml
-)
-```
+For deployments using `age-plugin-sym`, keep the plugin on the operator's SOPS `PATH` and keep the `age1sym1...` recipient in your SOPS rule and allowlist. Omit `age_identity` if you only use that mode. With a file identity, pass its path via `-age-key-file`. To combine an embedded age identity with a TPM-sealed instance identity, use one SOPS key group for each public recipient, set `shamir_threshold: 2`, allow both recipients, and set both CLI minimums to 2.
 
 ## 4. Command-line flags
 
@@ -171,11 +126,11 @@ Create a dedicated system user (`useradd --system --no-create-home --shell /usr/
 
 Install [examples/systemd/gateway.service](../examples/systemd/gateway.service) as `/etc/systemd/system/gateway.service` and replace the `REPLACE_ME_*` recipients in `ExecStart=`. The unit:
 
-- runs as `gateway` with no capabilities, keeps mirrors in `/var/lib/gateway` (`StateDirectory=`), and loads the instance age key with `LoadCredentialEncrypted=`;
+- runs as `gateway` with no capabilities, keeps mirrors in `/var/lib/gateway` (`StateDirectory=`), and prompts through the owner UI for the passphrase;
 - makes system paths read-only, hides home directories, gives the gateway a private `/tmp` and minimal `/dev`, and sets `MemorySwapMax=0` and `LimitCORE=0`;
 - limits socket address families to Unix, IPv4, and IPv6, filters system calls to `@system-service` without `@privileged` and `@resources`, and denies writable executable memory. These limits also apply to the `git` processes the gateway runs.
 
-The credential file is loaded into the gateway process, which also runs the listeners. If you use the plain-file identity, replace `LoadCredentialEncrypted=` with `LoadCredential=instance.age:/etc/gateway/instance.age` (mode `0400`, root-owned). To bind a port below 1024, set `CapabilityBoundingSet=` and `AmbientCapabilities=` to `CAP_NET_BIND_SERVICE`. Check the installed unit and start it:
+For a file-based age identity, use `LoadCredential=instance.age:/etc/gateway/instance.age` (mode `0400`, root-owned) or `LoadCredentialEncrypted=instance.age:/etc/gateway/instance.age.cred` after sealing the identity with `systemd-creds encrypt --with-key=host+tpm2 --name=instance.age`. Pass `-age-key-file %d/instance.age` in either case. To bind a port below 1024, set `CapabilityBoundingSet=` and `AmbientCapabilities=` to `CAP_NET_BIND_SERVICE`. Check the installed unit and start it:
 
 ```sh
 systemctl daemon-reload
@@ -204,7 +159,7 @@ Block agents from reaching `status_page.addr` and the IdP directly.
 
 ## 7. Unlock
 
-When the SOPS file contains an `age1sym1...` recipient (or `-ui-age-recipients` is set) and the supplied file identities cannot decrypt the config, the gateway starts locked:
+When `age_identity`, an `age1sym1...` recipient, or `-ui-age-recipients` enables interactive unlock and the supplied file identities cannot decrypt the config, the gateway starts locked:
 
 - `/mcp` returns HTTP `401` without a `gwc_` bearer and HTTP `503` (`locked`) with one. The client token hashes are available after decryption.
 - `ssh.addr` does not bind until unlock succeeds.

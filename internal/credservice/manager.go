@@ -27,6 +27,7 @@ type managerOpts struct {
 	unlockPrincipals []string
 	cloudflareOpts   []cloudflare.Option
 	repoResolver     githubpolicy.RepoResolver
+	validateReload   func(*config.Config) error
 }
 
 // WithCloudflareOptions passes options to the Cloudflare token manager
@@ -95,6 +96,8 @@ type Manager struct {
 	userIdentities   *userIdentityStore
 
 	unlockMu      sync.Mutex
+	reloadMu      sync.Mutex
+	identities    config.ReloadIdentities
 	mu            sync.RWMutex
 	core          *memoryCore
 	closed        bool // set by Close; no core is activated afterwards
@@ -133,6 +136,9 @@ func NewManager(encryptedYAML []byte, loadOpts config.LoadOptions, log *auditlog
 		unlockPrincipals = append([]string(nil), mo.unlockPrincipals...)
 	}
 
+	if err := config.AddEncryptedIdentityProvider(encryptedYAML, &loadOpts); err != nil {
+		return nil, err
+	}
 	hasInteractive := loadOpts.HasInteractiveProvider()
 	m := &Manager{
 		log:              log,
@@ -144,7 +150,7 @@ func NewManager(encryptedYAML []byte, loadOpts config.LoadOptions, log *auditlog
 		loadOpts:         loadOpts,
 	}
 
-	cfg, err := config.DecryptAndLoad(m.encryptedYAML, m.loadOpts)
+	cfg, ids, err := config.DecryptForReload(m.encryptedYAML, m.loadOpts)
 	if err != nil {
 		if hasInteractive && errors.Is(err, config.ErrPassphraseRequired) {
 			plan, _ := config.InspectUnlockPlan(m.encryptedYAML, m.loadOpts)
@@ -157,7 +163,7 @@ func NewManager(encryptedYAML []byte, loadOpts config.LoadOptions, log *auditlog
 		return nil, err
 	}
 
-	if err := m.activate(cfg); err != nil {
+	if err := m.activate(cfg, ids); err != nil {
 		return nil, err
 	}
 	return m, nil
@@ -189,7 +195,7 @@ func NewUnlocked(cfg *config.Config, log *auditlog.Logger, opts ...ManagerOption
 	}, nil
 }
 
-func (m *Manager) activate(cfg *config.Config) error {
+func (m *Manager) activate(cfg *config.Config, ids config.ReloadIdentities) error {
 	core := newMemoryCore(cfg, m.log, m.opts.now, m.opts.sweeperInterval, m.opts.terminalGrace, m.userIdentities, m.opts.cloudflareOpts, m.opts.repoResolver)
 
 	m.mu.Lock()
@@ -198,12 +204,15 @@ func (m *Manager) activate(cfg *config.Config) error {
 		// core (and its sweeper) that nothing would stop.
 		m.mu.Unlock()
 		_ = core.close()
+		ids.Close()
 		return ErrClosed
 	}
 	m.core = core
 	clear(m.encryptedYAML)
 	m.encryptedYAML = nil
-	m.loadOpts = config.LoadOptions{}
+	m.identities = ids
+	m.loadOpts.Passphrase = ""
+	m.loadOpts.Unlock = config.UnlockInput{}
 	m.unlockPlan = nil
 	m.mu.Unlock()
 
@@ -278,6 +287,8 @@ func (m *Manager) CanAccessUI(username string, groups []string) bool {
 	if c == nil {
 		return config.MatchesPrincipals(m.unlockPrincipals, username, groups)
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	return c.canAccessUI(username, groups)
 }
 
@@ -287,6 +298,8 @@ func (m *Manager) CanViewSessions(username string, groups []string) bool {
 	if err != nil {
 		return false
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	return c.canViewSessions(username, groups)
 }
 
@@ -296,6 +309,8 @@ func (m *Manager) CanRevokeAll(username string, groups []string) bool {
 	if err != nil {
 		return false
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	return c.canRevokeAll(username, groups)
 }
 
@@ -305,6 +320,8 @@ func (m *Manager) CanApprovePair(username string, groups []string, pair grants.P
 	if err != nil {
 		return false
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	return c.canApprovePair(username, groups, pair)
 }
 
@@ -341,14 +358,14 @@ func (m *Manager) Unlock(_ context.Context, in config.UnlockInput) error {
 
 	opts := m.loadOpts
 	opts.Unlock = in
-	cfg, err := config.DecryptAndLoad(m.encryptedYAML, opts)
+	cfg, ids, err := config.DecryptForReload(m.encryptedYAML, opts)
 	opts.Unlock = config.UnlockInput{}
 	if err != nil {
 		m.log.Warn("unlock_failed")
 		return fmt.Errorf("unlock failed: %w", err)
 	}
 
-	if err := m.activate(cfg); err != nil {
+	if err := m.activate(cfg, ids); err != nil {
 		return err
 	}
 	m.log.Info("gateway_unlocked", "instance", cfg.Instance)
@@ -363,6 +380,8 @@ func (m *Manager) AuthenticateClient(token string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if name, ok := c.cfg.AuthenticateClient(token); ok {
 		return name, nil
 	}
@@ -568,6 +587,8 @@ func (m *Manager) Config() *config.Config {
 	if err != nil {
 		return nil
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	return c.cfg
 }
 
@@ -579,6 +600,9 @@ func (m *Manager) Close() error {
 	m.closed = true
 	c := m.core
 	m.mu.Unlock()
+	m.reloadMu.Lock()
+	defer m.reloadMu.Unlock()
+	m.identities.Close()
 	if c == nil {
 		return nil
 	}

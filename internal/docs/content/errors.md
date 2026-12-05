@@ -1,6 +1,6 @@
 # Errors
 
-- `locked`: The gateway has not yet been unlocked by the owner after a restart. Wait for the owner to unlock it, then retry.
+- `locked`: The gateway has not yet been unlocked by the owner after a restart. Wait for the owner to unlock it through the owner UI, then retry.
 - `invalid or expired session key`: The session key is unknown or its idle timeout elapsed after all grants ended. Omit `session_key` on `request_access` to start a new session.
 - `request not found`: The request handle does not belong to this session.
 - `request_declined`: The owner declined the pending approval request. Check with the owner before requesting again.

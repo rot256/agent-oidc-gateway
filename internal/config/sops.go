@@ -45,7 +45,8 @@ type UnlockInput struct {
 // IdentityProvider supplies one or more parsed age.Identity values for SOPS
 // decryption (§12a). Returning age.Identity directly lets in-process plugin
 // identities (such as age-plugin-sym) run without spawning a plugin binary or
-// touching SOPS_AGE_KEY in the process environment.
+// touching SOPS_AGE_KEY in the process environment. The caller takes
+// ownership of the returned identities.
 type IdentityProvider interface {
 	Name() string
 	NeedsInteractive() bool
@@ -83,8 +84,7 @@ func (p RawIdentityProvider) Identities(_ UnlockInput) ([]age.Identity, error) {
 }
 
 // symWipeIdentity pairs a *sym.Identity with its underlying *sym.Passphrase so
-// DecryptAndLoad always wipes the passphrase buffer after the unlock attempt,
-// whether decryption succeeds or fails (§12a).
+// the buffer can be wiped when the gateway no longer needs it (§12a).
 type symWipeIdentity struct {
 	*sym.Identity
 	pass *sym.Passphrase
@@ -107,7 +107,7 @@ func (p PassphraseIdentityProvider) Identities(in UnlockInput) ([]age.Identity, 
 		return nil, ErrPassphraseRequired
 	}
 	// Pass the bytes verbatim with no trimming or newline stripping; NewPassphrase
-	// retains raw directly so Wipe() clears this single copy after decryption.
+	// retains raw directly so Wipe() clears this copy.
 	pass := sym.NewPassphrase([]byte(in.Passphrase))
 	return []age.Identity{symWipeIdentity{
 		Identity: sym.NewIdentity(pass),
@@ -132,10 +132,11 @@ func (p UIKeyIdentityProvider) Identities(in UnlockInput) ([]age.Identity, error
 	}
 	parsed, err := age.ParseX25519Identity(key)
 	if err != nil {
-		return nil, fmt.Errorf("invalid age secret key: %w", err)
+		return nil, errors.New("invalid age secret key")
 	}
 	pub := parsed.Recipient().String()
 	if len(p.AllowedRecipients) > 0 && !slices.Contains(p.AllowedRecipients, pub) {
+		*parsed = age.X25519Identity{}
 		return nil, fmt.Errorf("pasted age key recipient %q is not configured as UI-supplied", pub)
 	}
 	return []age.Identity{parsed}, nil
@@ -244,7 +245,7 @@ func InspectUnlockPlan(encryptedYAML []byte, opts LoadOptions) (*UnlockPlan, err
 
 	for _, p := range opts.allProviders() {
 		switch p.(type) {
-		case PassphraseIdentityProvider, *PassphraseIdentityProvider:
+		case PassphraseIdentityProvider, *PassphraseIdentityProvider, encryptedAgeIdentityProvider:
 			plan.AcceptsPassphrase = true
 			continue
 		case UIKeyIdentityProvider, *UIKeyIdentityProvider:
@@ -263,6 +264,7 @@ func InspectUnlockPlan(encryptedYAML []byte, opts LoadOptions) (*UnlockPlan, err
 				loadedRecipients[xid.Recipient().String()] = struct{}{}
 			}
 		}
+		wipeIdentities(ids)
 	}
 
 	for idx, group := range tree.Metadata.KeyGroups {
@@ -310,31 +312,62 @@ func LoadFile(path string, opts LoadOptions) (*Config, error) {
 
 // DecryptAndLoad verifies the encrypted YAML's SOPS metadata, collects identities
 // from configured providers, sanitizes SOPS_* environment variables, decrypts in
-// memory via getsops/sops/v3/decrypt, and strictly parses the decrypted YAML.
+// memory via the SOPS Go library, and strictly parses the decrypted YAML.
 //
 // When an interactive provider is configured, a missing or unreadable
 // non-interactive identity file contributes zero identities so the gateway can
 // start locked and fall back to passphrase/UI unlock (§12a).
 func DecryptAndLoad(encryptedYAML []byte, opts LoadOptions) (*Config, error) {
-	if err := ValidateSOPSMetadata(encryptedYAML, opts.Policy); err != nil {
+	if err := AddEncryptedIdentityProvider(encryptedYAML, &opts); err != nil {
 		return nil, err
+	}
+	cfg, ids, err := DecryptForReload(encryptedYAML, opts)
+	ids.Close()
+	return cfg, err
+}
+
+// ReloadIdentities owns the interactive identities supplied during unlock.
+// Non-interactive providers are consulted again on each reload.
+type ReloadIdentities struct {
+	identities []age.Identity
+}
+
+func (r *ReloadIdentities) Close() {
+	wipeIdentities(r.identities)
+	r.identities = nil
+}
+
+func wipeIdentities(ids []age.Identity) {
+	for _, id := range ids {
+		switch id := id.(type) {
+		case interface{ Wipe() }:
+			id.Wipe()
+		case *age.X25519Identity:
+			// age does not expose a zeroization API. Drop its private key reference.
+			*id = age.X25519Identity{}
+		}
+	}
+	clear(ids)
+}
+
+// DecryptForReload loads the config and transfers ownership of interactive
+// identities to the caller on success.
+func DecryptForReload(encryptedYAML []byte, opts LoadOptions) (cfg *Config, retained ReloadIdentities, err error) {
+	if err := ValidateSOPSMetadata(encryptedYAML, opts.Policy); err != nil {
+		return nil, retained, err
 	}
 
 	unlock := opts.effectiveUnlock()
-	hasInteractive := opts.HasInteractiveProvider()
 	hasInteractiveInput := unlock.HasPassphrase || strings.TrimSpace(unlock.AgeSecretKey) != ""
-
 	var identities []age.Identity
-	defer func() {
-		for _, id := range identities {
-			if w, ok := id.(interface{ Wipe() }); ok {
-				w.Wipe()
-			}
-		}
-		clear(identities)
-	}()
 	var deferredInteractive bool
 	var interactiveErrs []error
+	defer func() {
+		wipeIdentities(identities)
+		if err != nil {
+			retained.Close()
+		}
+	}()
 
 	for _, p := range opts.allProviders() {
 		if p.NeedsInteractive() {
@@ -344,47 +377,84 @@ func DecryptAndLoad(encryptedYAML []byte, opts LoadOptions) (*Config, error) {
 			}
 			ids, err := p.Identities(unlock)
 			if err != nil {
-				if errors.Is(err, ErrPassphraseRequired) {
-					continue
+				if !errors.Is(err, ErrPassphraseRequired) {
+					interactiveErrs = append(interactiveErrs, fmt.Errorf("identity provider %s: %w", p.Name(), err))
 				}
-				interactiveErrs = append(interactiveErrs, fmt.Errorf("identity provider %s: %w", p.Name(), err))
 				continue
 			}
-			identities = append(identities, ids...)
+			retained.identities = append(retained.identities, ids...)
 			continue
 		}
 		ids, err := p.Identities(UnlockInput{})
 		if err != nil {
-			if hasInteractive {
-				// Allow fallback to interactive unlock when a file identity is
-				// missing or unreadable (e.g. "(TPM and container key) or passphrase").
+			if opts.HasInteractiveProvider() {
 				continue
 			}
-			return nil, fmt.Errorf("identity provider %s: %w", p.Name(), err)
+			return nil, retained, fmt.Errorf("identity provider %s: %w", p.Name(), err)
 		}
 		identities = append(identities, ids...)
 	}
 
-	if len(interactiveErrs) > 0 && len(identities) == 0 {
-		return nil, errors.Join(interactiveErrs...)
+	if len(interactiveErrs) > 0 && len(retained.identities) == 0 && len(identities) == 0 {
+		return nil, retained, errors.Join(interactiveErrs...)
 	}
-	if len(identities) == 0 && deferredInteractive {
-		return nil, ErrPassphraseRequired
+	if len(identities) == 0 && len(retained.identities) == 0 && deferredInteractive {
+		return nil, retained, ErrPassphraseRequired
 	}
 
-	plaintext, err := decryptInMemory(encryptedYAML, identities)
+	plaintext, err := decryptInMemory(encryptedYAML, append(slices.Clone(retained.identities), identities...))
 	if err != nil {
 		if deferredInteractive {
-			return nil, fmt.Errorf("%w: %v", ErrPassphraseRequired, err)
+			return nil, retained, fmt.Errorf("%w: %v", ErrPassphraseRequired, err)
 		}
 		if len(interactiveErrs) > 0 {
-			return nil, fmt.Errorf("%w; sops decrypt: %v", errors.Join(interactiveErrs...), err)
+			return nil, retained, fmt.Errorf("%w; sops decrypt: %v", errors.Join(interactiveErrs...), err)
 		}
-		return nil, fmt.Errorf("sops decrypt: %w", err)
+		return nil, retained, fmt.Errorf("sops decrypt: %w", err)
 	}
 	defer clear(plaintext)
 
-	return ParseStrict(plaintext)
+	cfg, err = ParseStrict(plaintext)
+	return cfg, retained, err
+}
+
+// Reload checks policy and parses a replacement config using the retained
+// interactive identities and fresh non-interactive identities. Its errors are
+// safe to show in the UI and audit log, even when YAML errors quote input.
+func (r *ReloadIdentities) Reload(encryptedYAML []byte, opts LoadOptions) (*Config, error) {
+	if err := ValidateSOPSMetadata(encryptedYAML, opts.Policy); err != nil {
+		return nil, errors.New("SOPS metadata failed policy validation")
+	}
+	if _, err := readEncryptedAgeIdentity(encryptedYAML); err != nil {
+		return nil, err
+	}
+	var fresh []age.Identity
+	defer func() { wipeIdentities(fresh) }()
+	var providerFailed bool
+	for _, p := range opts.allProviders() {
+		if p.NeedsInteractive() {
+			continue
+		}
+		ids, err := p.Identities(UnlockInput{})
+		if err != nil {
+			providerFailed = true
+			continue
+		}
+		fresh = append(fresh, ids...)
+	}
+	plaintext, err := decryptInMemory(encryptedYAML, append(slices.Clone(r.identities), fresh...))
+	if err != nil {
+		if providerFailed {
+			return nil, errors.New("SOPS decryption failed and an identity provider could not load its key")
+		}
+		return nil, errors.New("SOPS decryption or integrity verification failed")
+	}
+	defer clear(plaintext)
+	cfg, err := ParseStrict(plaintext)
+	if err != nil {
+		return nil, errors.New("decrypted configuration failed strict parsing or validation")
+	}
+	return cfg, nil
 }
 
 // BootstrapStatusPage holds the unencrypted fields needed to bind both the
@@ -749,6 +819,7 @@ func parseAgeIdentities(text string) ([]age.Identity, error) {
 		}
 		id, err := age.ParseX25519Identity(line)
 		if err != nil {
+			wipeIdentities(out)
 			return nil, fmt.Errorf("parse age identity: %w", err)
 		}
 		out = append(out, id)
@@ -767,14 +838,21 @@ type ageKeyServiceServer struct {
 
 func (s *ageKeyServiceServer) Decrypt(ctx context.Context, req *keyservice.DecryptRequest) (*keyservice.DecryptResponse, error) {
 	if ak, ok := req.Key.KeyType.(*keyservice.Key_AgeKey); ok {
-		if len(s.identities) == 0 {
-			return nil, errors.New("no age identities provided")
+		var ids sopsage.ParsedIdentities
+		for _, id := range s.identities {
+			if xid, ok := id.(*age.X25519Identity); !ok || xid.Recipient().String() == ak.AgeKey.Recipient {
+				ids = append(ids, id)
+			}
+		}
+		defer clear(ids)
+		if len(ids) == 0 {
+			return nil, errors.New("no identities for SOPS age recipient")
 		}
 		mk := &sopsage.MasterKey{
 			Recipient:    ak.AgeKey.Recipient,
 			EncryptedKey: string(req.Ciphertext),
 		}
-		s.identities.ApplyToMasterKey(mk)
+		ids.ApplyToMasterKey(mk)
 		defer sopsage.ParsedIdentities(nil).ApplyToMasterKey(mk)
 		plain, err := mk.Decrypt()
 		if err != nil {
@@ -789,9 +867,8 @@ func decryptInMemory(encryptedYAML []byte, identities []age.Identity) ([]byte, e
 	sopsEnvMu.Lock()
 	defer sopsEnvMu.Unlock()
 
-	// Environment hygiene: clear every SOPS_* variable and redirect HOME /
-	// XDG_CONFIG_HOME so no fallback lookup path can read external keys or
-	// execute SOPS_AGE_KEY_CMD / SOPS_AGE_SSH_PRIVATE_KEY_CMD (§12a).
+	// Clear SOPS_* variables. The local age key service supplies identities
+	// explicitly, so it never looks for fallback keys in the home directory.
 	for _, kv := range os.Environ() {
 		name, _, ok := strings.Cut(kv, "=")
 		if ok && strings.HasPrefix(name, "SOPS_") {
@@ -799,24 +876,7 @@ func decryptInMemory(encryptedYAML []byte, identities []age.Identity) ([]byte, e
 		}
 	}
 
-	prevHome, hadHome := os.LookupEnv("HOME")
-	prevXDG, hadXDG := os.LookupEnv("XDG_CONFIG_HOME")
-	_ = os.Setenv("HOME", "/nonexistent-gateway-sops-home")
-	_ = os.Setenv("XDG_CONFIG_HOME", "/nonexistent-gateway-sops-home")
-	defer func() {
-		if hadHome {
-			_ = os.Setenv("HOME", prevHome)
-		} else {
-			_ = os.Unsetenv("HOME")
-		}
-		if hadXDG {
-			_ = os.Setenv("XDG_CONFIG_HOME", prevXDG)
-		} else {
-			_ = os.Unsetenv("XDG_CONFIG_HOME")
-		}
-	}()
-
-	parsed := sopsage.ParsedIdentities(append([]age.Identity(nil), identities...))
+	parsed := sopsage.ParsedIdentities(slices.Clone(identities))
 	defer clear(parsed)
 
 	store := sopsyaml.NewStore(&sopsconfig.YAMLStoreConfig{})

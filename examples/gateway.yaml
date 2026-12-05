@@ -1,6 +1,6 @@
 # Plaintext gateway configuration before SOPS encryption (see examples/.sops.yaml).
 # Replace every REPLACE_ME_* placeholder and dummy token hash before encrypting.
-# Keep # gateway-bootstrap directly above the five marked sections. The SOPS
+# Keep # gateway-bootstrap directly above the marked sections. The SOPS
 # unencrypted_comment_regex uses those markers to leave bootstrap settings readable.
 
 # Unique name for this gateway instance, shown in logs and the web UI.
@@ -74,6 +74,13 @@ clients:
 unlock:
   - "user:alice"
   - "idp:gateway-ops"
+
+# Paste the output of `age-keygen | age -p -a`. Put the printed public key in .sops.yaml.
+# gateway-bootstrap
+age_identity: |
+  -----BEGIN AGE ENCRYPTED FILE-----
+  REPLACE_ME_PASSPHRASE_ENCRYPTED_AGE_IDENTITY
+  -----END AGE ENCRYPTED FILE-----
 
 # Named sets of "<permission> [target]" rules referenced by access: below.
 credential_groups:

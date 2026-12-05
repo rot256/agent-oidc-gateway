@@ -1,0 +1,102 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+
+	"filippo.io/age"
+	"filippo.io/age/armor"
+	sopsconfig "github.com/getsops/sops/v3/config"
+	sopsyaml "github.com/getsops/sops/v3/stores/yaml"
+	"go.yaml.in/yaml/v3"
+)
+
+// ErrEmbeddedIdentityRecipient means the decrypted bootstrap identity does not
+// match a recipient listed in the SOPS metadata and the configured allowlist.
+var ErrEmbeddedIdentityRecipient = errors.New("armored identity does not match an allowed SOPS age recipient")
+
+const ageIdentityField = "age_identity"
+
+func readEncryptedAgeIdentity(raw []byte) (string, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return "", errors.New("invalid encrypted configuration YAML")
+	}
+	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+		return "", errors.New("configuration must be a YAML mapping")
+	}
+	n := findMappingValue(doc.Content[0], ageIdentityField)
+	if n == nil {
+		return "", nil
+	}
+	if n.Kind != yaml.ScalarNode || n.Tag != "!!str" ||
+		!strings.HasPrefix(strings.TrimSpace(n.Value), "-----BEGIN AGE ENCRYPTED FILE-----") {
+		return "", errors.New("age_identity must contain an unencrypted armored age file")
+	}
+	return strings.TrimSpace(n.Value), nil
+}
+
+// AddEncryptedIdentityProvider adds the optional bootstrap age_identity provider.
+// Call this after establishing the SOPS recipient policy.
+func AddEncryptedIdentityProvider(raw []byte, opts *LoadOptions) error {
+	blob, err := readEncryptedAgeIdentity(raw)
+	if err != nil || blob == "" {
+		return err
+	}
+	store := sopsyaml.NewStore(&sopsconfig.YAMLStoreConfig{})
+	tree, err := store.LoadEncryptedFile(raw)
+	if err != nil {
+		return errors.New("cannot inspect SOPS recipients for age_identity")
+	}
+	var recipients []string
+	for _, group := range tree.Metadata.KeyGroups {
+		for _, key := range group {
+			if key.TypeToIdentifier() == "age" && slices.Contains(opts.Policy.AllowedRecipients, key.ToString()) {
+				recipients = append(recipients, key.ToString())
+			}
+		}
+	}
+	opts.Providers = append(slices.Clone(opts.Providers), encryptedAgeIdentityProvider{blob, recipients})
+	return nil
+}
+
+type encryptedAgeIdentityProvider struct {
+	blob       string
+	recipients []string
+}
+
+func (encryptedAgeIdentityProvider) Name() string           { return ageIdentityField }
+func (encryptedAgeIdentityProvider) NeedsInteractive() bool { return true }
+
+func (p encryptedAgeIdentityProvider) Identities(in UnlockInput) ([]age.Identity, error) {
+	if !in.HasPassphrase && in.Passphrase == "" {
+		return nil, ErrPassphraseRequired
+	}
+	id, err := age.NewScryptIdentity(in.Passphrase)
+	if err != nil {
+		return nil, err
+	}
+	reader, err := age.Decrypt(armor.NewReader(strings.NewReader(p.blob)), id)
+	if err != nil {
+		return nil, fmt.Errorf("decrypt armored identity: %w", err)
+	}
+	const maxIdentityBytes = 4096
+	plain, err := io.ReadAll(io.LimitReader(reader, maxIdentityBytes+1))
+	defer clear(plain)
+	if err != nil || len(plain) > maxIdentityBytes {
+		return nil, errors.New("invalid armored identity payload")
+	}
+	ids, err := parseAgeIdentities(string(plain))
+	if err != nil || len(ids) != 1 {
+		wipeIdentities(ids)
+		return nil, errors.New("armored identity must contain exactly one X25519 identity")
+	}
+	if !slices.Contains(p.recipients, ids[0].(*age.X25519Identity).Recipient().String()) {
+		wipeIdentities(ids)
+		return nil, ErrEmbeddedIdentityRecipient
+	}
+	return ids, nil
+}

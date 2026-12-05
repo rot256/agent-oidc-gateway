@@ -49,6 +49,7 @@ func (s *stringSliceFlag) Set(v string) error {
 }
 
 type gatewayOptions struct {
+	configPath         string
 	rawYAML            []byte
 	allowedTypes       []string
 	allowedRecipients  []string
@@ -91,6 +92,7 @@ type runningGateway struct {
 	dataDir        string
 	tempDataDir    string
 	doneCh         chan struct{}
+	reloadCh       chan struct{}
 	errCh          chan error
 }
 
@@ -250,6 +252,7 @@ func main() {
 
 	gw, err := startGateway(gatewayOptions{
 		rawYAML:                  rawYAML,
+		configPath:               *configPath,
 		allowedTypes:             splitCSV(*allowedTypes),
 		allowedRecipients:        splitCSV(*allowedRecips),
 		minKeyGroups:             *minKeyGroups,
@@ -275,7 +278,7 @@ func main() {
 	ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSignals()
 
-	// Reload TLS certificates immediately on SIGHUP (§10b).
+	// SIGHUP also covers changes to file-backed identities and TLS material.
 	sighupCh := make(chan os.Signal, 1)
 	signal.Notify(sighupCh, syscall.SIGHUP)
 	defer signal.Stop(sighupCh)
@@ -286,6 +289,10 @@ func main() {
 				return
 			case <-sighupCh:
 				gw.reloadCerts(log)
+				select {
+				case gw.reloadCh <- struct{}{}:
+				default:
+				}
 			}
 		}
 	}()
@@ -370,6 +377,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 	// callback can ever observe an uninitialized Manager pointer.
 	unlockCh := make(chan *config.Config, 1)
 	mgrOpts := append([]credservice.ManagerOption(nil), opts.managerOpts...)
+	mgrOpts = append(mgrOpts, credservice.WithReloadValidation(validateGitReload))
 	mgrOpts = append(mgrOpts, credservice.WithOnUnlock(func(cfg *config.Config) {
 		select {
 		case unlockCh <- cfg:
@@ -552,10 +560,14 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		agentAddr:      addrString(agentLn),
 		dataDir:        opts.dataDir,
 		doneCh:         make(chan struct{}),
+		reloadCh:       make(chan struct{}, 1),
 		errCh:          errCh,
 	}
 
 	if cfg := svc.Config(); cfg != nil {
+		// Startup already supplied the config. Release the callback's copy so
+		// it does not keep the initial decrypted config alive after reload.
+		<-unlockCh
 		if err := gw.startSSH(cfg, log); err != nil {
 			_ = agentLn.Close()
 			_ = statusLn.Close()
@@ -588,6 +600,9 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		}
 	}()
 
+	if opts.configPath != "" {
+		go gw.watchConfig(opts.configPath, opts.rawYAML)
+	}
 	return gw, nil
 }
 
