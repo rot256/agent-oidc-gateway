@@ -3,6 +3,7 @@ package sshgw_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -276,6 +277,7 @@ func (h *blockingGitHandler) HandleExec(ctx context.Context, req sshgw.GitExecRe
 }
 
 type concEnv struct {
+	caKeyPEM  string
 	target    *fakeTarget
 	git       *blockingGitHandler
 	svc       *credservice.Manager
@@ -355,7 +357,7 @@ func newConcEnvWith(t *testing.T, wrap func(*credservice.Manager) credservice.Se
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := &concEnv{target: target, git: git, svc: svc, srv: srv, ln: ln}
+	env := &concEnv{caKeyPEM: gwCAPrivPEM, target: target, git: git, svc: svc, srv: srv, ln: ln}
 	t.Cleanup(func() {
 		_ = srv.Close()
 		_ = ln.Close()
@@ -1212,5 +1214,73 @@ func TestConcurrencySignTeardown(t *testing.T) {
 			}
 			waitGoroutines(t, base)
 		})
+	}
+}
+
+func TestSSHCertificateExpiryClosesAuthenticatedConnections(t *testing.T) {
+	e := newConcEnv(t)
+	e.serve()
+	session := e.newSession(t)
+	ca, err := ssh.ParsePrivateKey([]byte(e.caKeyPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pem, _ := generateEd25519KeyPair(t)
+	key, err := ssh.ParsePrivateKey([]byte(pem))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	expiry := now.Truncate(time.Second).Add(3 * time.Second)
+	cert := &ssh.Certificate{
+		Key:             key.PublicKey(),
+		CertType:        ssh.UserCert,
+		KeyId:           session.id,
+		ValidPrincipals: []string{session.id},
+		ValidAfter:      uint64(now.Add(-time.Minute).Unix()),
+		ValidBefore:     uint64(expiry.Unix()),
+	}
+	if err := cert.SignCert(rand.Reader, ca); err != nil {
+		t.Fatal(err)
+	}
+	session.signer, err = ssh.NewCertSigner(cert, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type closedConn struct {
+		at  time.Time
+		err error
+	}
+	defer func() {
+		if _, ok := e.svc.SessionLive(session.id); !ok {
+			t.Error("session ended before the certificate expiry check")
+		}
+	}()
+	for _, user := range []string{"git", "sign", concBox + "+" + concAccount} {
+		client, err := e.dialAs(user, session)
+		if err != nil {
+			t.Fatalf("dial %s: %v", user, err)
+		}
+		t.Cleanup(func() { _ = client.Close() })
+		ch, err := client.NewSession()
+		if err != nil {
+			t.Fatalf("open %s channel before expiry: %v", user, err)
+		}
+		t.Cleanup(func() { _ = ch.Close() })
+		done := make(chan closedConn, 1)
+		go func() {
+			err := client.Wait()
+			done <- closedConn{at: time.Now(), err: err}
+		}()
+		defer func() {
+			result := waitDone(t, user+" connection to close at certificate expiry", done)
+			if result.at.Before(expiry) {
+				t.Errorf("%s connection closed before certificate expiry: %v", user, result.err)
+			}
+			if late, err := client.NewSession(); err == nil {
+				_ = late.Close()
+				t.Errorf("%s opened a new channel after certificate expiry", user)
+			}
+		}()
 	}
 }

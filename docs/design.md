@@ -99,7 +99,7 @@ The gateway accepts SSH directly so agents use plain `ssh` and `git` without a h
 - **Authentication:** short-lived SSH user certificates tied to the session.
   - The agent generates an ephemeral Ed25519 key pair in its workspace and calls the MCP tool `ssh_certificate(public_key)` with its session key.
   - The gateway's SSH CA signs a user certificate whose key ID and principal identify the session, valid while the session lives (at most the session idle timeout).
-  - The gateway accepts only certificates from its own CA whose session is live, re-checks the session on every channel, and closes open connections when the session ends. No passwords are accepted, and the session key never crosses SSH.
+  - The gateway accepts only certificates from its own CA whose session is live, re-checks the session on every channel, and closes open connections and their channels when the certificate expires or the session ends. No passwords are accepted, and the session key never crosses SSH.
 - **Username routing:**
   - `git@gateway.internal:acme/infra.git` for git (`git-upload-pack` / `git-receive-pack` only, §6.2);
   - `<box>+<account>@gateway.internal` for bastion access to a configured box (`exec` and `sftp` only, §8);
