@@ -692,13 +692,7 @@ func renderCapabilities(out CapabilitiesOutput) string {
 	if out.Cloudflare != nil {
 		fmt.Fprintf(&b, "\n%s\n", out.Cloudflare.Render())
 	}
-	if len(out.HetznerProjects) > 0 {
-		b.WriteString("\nConfigured Hetzner projects:\n")
-		for _, proj := range out.HetznerProjects {
-			fmt.Fprintf(&b, "  - %s (endpoints: /hcloud/%s/v1, /hetzner/%s/v1)\n", proj.Name, proj.Name, proj.Name)
-			writeIndentedDescription(&b, proj.Description, "    ")
-		}
-	}
+	hetznerpolicy.RenderCapabilities(&b, out.HetznerProjects, writeIndentedDescription)
 	sshpolicy.RenderSigningPublicKey(&b, out.SigningPublicKey)
 	fmt.Fprintf(&b, "\nLifetimes: default %s, refresh window %s, longer: %s\n",
 		out.Lifetimes.Default,
