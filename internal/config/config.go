@@ -3,8 +3,6 @@ package config
 import (
 	"bytes"
 	"cmp"
-	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +20,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
+	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
@@ -353,77 +352,12 @@ type LimitsConfig struct {
 	MirrorDisk ByteSize `yaml:"mirror_disk"`
 }
 
-// Duration is a time.Duration parsed from YAML strings like "12h" or "60m".
-type Duration time.Duration
-
-func (d *Duration) UnmarshalYAML(value *yaml.Node) error {
-	if value.Kind != yaml.ScalarNode {
-		return fmt.Errorf("duration must be a string scalar")
-	}
-	parsed, err := time.ParseDuration(strings.TrimSpace(value.Value))
-	if err != nil {
-		return fmt.Errorf("invalid duration %q: %w", value.Value, err)
-	}
-	*d = Duration(parsed)
-	return nil
-}
-
-func (d Duration) Std() time.Duration {
-	return time.Duration(d)
-}
-
-// ByteSize is a byte count parsed from YAML strings like "50GiB" or "512MiB".
-type ByteSize uint64
-
-func (b *ByteSize) UnmarshalYAML(value *yaml.Node) error {
-	if value.Kind != yaml.ScalarNode {
-		return fmt.Errorf("byte size must be a scalar")
-	}
-	parsed, err := parseByteSize(strings.TrimSpace(value.Value))
-	if err != nil {
-		return err
-	}
-	*b = ByteSize(parsed)
-	return nil
-}
-
-func parseByteSize(s string) (uint64, error) {
-	if s == "" {
-		return 0, errors.New("empty byte size")
-	}
-	suffixes := []struct {
-		suffix string
-		mult   uint64
-	}{
-		{"TiB", 1 << 40},
-		{"GiB", 1 << 30},
-		{"MiB", 1 << 20},
-		{"KiB", 1 << 10},
-		{"TB", 1000 * 1000 * 1000 * 1000},
-		{"GB", 1000 * 1000 * 1000},
-		{"MB", 1000 * 1000},
-		{"KB", 1000},
-		{"B", 1},
-	}
-	for _, entry := range suffixes {
-		if strings.HasSuffix(s, entry.suffix) {
-			numStr := strings.TrimSpace(strings.TrimSuffix(s, entry.suffix))
-			n, err := strconv.ParseUint(numStr, 10, 64)
-			if err != nil {
-				return 0, fmt.Errorf("invalid byte size %q: %w", s, err)
-			}
-			if n > ^uint64(0)/entry.mult {
-				return 0, fmt.Errorf("byte size overflow: %q", s)
-			}
-			return n * entry.mult, nil
-		}
-	}
-	n, err := strconv.ParseUint(s, 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("invalid byte size %q: %w", s, err)
-	}
-	return n, nil
-}
+// Duration and ByteSize are the YAML value types shared with the backend
+// configuration packages.
+type (
+	Duration = cfgval.Duration
+	ByteSize = cfgval.ByteSize
+)
 
 // ParseStrict parses decrypted YAML bytes into Config, rejecting duplicate keys,
 // unknown fields, multi-document streams, and missing or invalid required fields.
@@ -506,7 +440,7 @@ func (c *Config) Validate() error {
 	if strings.TrimSpace(c.Instance) == "" {
 		return errors.New("config: instance is required")
 	}
-	if err := validateHostPort("listen.addr", c.Listen.Addr); err != nil {
+	if err := cfgval.ValidateHostPort("listen.addr", c.Listen.Addr); err != nil {
 		return err
 	}
 	if strings.TrimSpace(c.Listen.Cert) == "" {
@@ -517,7 +451,7 @@ func (c *Config) Validate() error {
 	}
 
 	if strings.TrimSpace(c.SSH.Addr) != "" || strings.TrimSpace(c.SSH.HostKey) != "" || strings.TrimSpace(c.SSH.CAKey) != "" {
-		if err := validateHostPort("ssh.addr", c.SSH.Addr); err != nil {
+		if err := cfgval.ValidateHostPort("ssh.addr", c.SSH.Addr); err != nil {
 			return err
 		}
 		if strings.TrimSpace(c.SSH.HostKey) == "" {
@@ -538,7 +472,7 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	if err := validateHostPort("status_page.addr", c.StatusPage.Addr); err != nil {
+	if err := cfgval.ValidateHostPort("status_page.addr", c.StatusPage.Addr); err != nil {
 		return err
 	}
 	if strings.TrimSpace(c.StatusPage.Cert) == "" {
@@ -548,7 +482,7 @@ func (c *Config) Validate() error {
 		return errors.New("config: status_page.key is required")
 	}
 	if strings.TrimSpace(c.StatusPage.BaseURL) != "" {
-		if err := validateHTTPSOrigin("status_page.base_url", c.StatusPage.BaseURL); err != nil {
+		if err := cfgval.ValidateHTTPSOrigin("status_page.base_url", c.StatusPage.BaseURL); err != nil {
 			return err
 		}
 	}
@@ -588,7 +522,7 @@ func (c *Config) Validate() error {
 		return errors.New("config: github.token is required")
 	}
 	if strings.TrimSpace(c.GitHub.APIBaseURL) != "" {
-		if err := validateHTTPSOrigin("github.api_base_url", c.GitHub.APIBaseURL); err != nil {
+		if err := cfgval.ValidateHTTPSOrigin("github.api_base_url", c.GitHub.APIBaseURL); err != nil {
 			return err
 		}
 	}
@@ -649,7 +583,7 @@ func (c *Config) Validate() error {
 					return fmt.Errorf("config: boxes.%s.host must not include a port when boxes.%s.port is set", boxName, boxName)
 				}
 			}
-		} else if err := validateHostPort("boxes."+boxName+".host", box.Host); err != nil {
+		} else if err := cfgval.ValidateHostPort("boxes."+boxName+".host", box.Host); err != nil {
 			return err
 		}
 		if strings.TrimSpace(box.HostKey) == "" {
@@ -709,7 +643,7 @@ func (c *Config) Validate() error {
 				if _, dup := canonCAs[canon]; dup {
 					return fmt.Errorf("config: secrets.%s has duplicate CA for destination %q", secName, canon)
 				}
-				if err := validateCAPEM(caPEM); err != nil {
+				if err := cfgval.ValidateCAPEM(caPEM); err != nil {
 					return fmt.Errorf("config: secrets.%s CA for %q: %w", secName, canon, err)
 				}
 				canonCAs[canon] = caPEM
@@ -717,7 +651,7 @@ func (c *Config) Validate() error {
 			sec.DestinationCAs = canonCAs
 		}
 		if strings.TrimSpace(sec.UpstreamCA) != "" {
-			if err := validateCAPEM(sec.UpstreamCA); err != nil {
+			if err := cfgval.ValidateCAPEM(sec.UpstreamCA); err != nil {
 				return fmt.Errorf("config: secrets.%s.upstream_ca: %w", secName, err)
 			}
 		}
@@ -837,58 +771,6 @@ func isHTTPTokenByte(c byte) bool {
 		return true
 	}
 	return false
-}
-
-func validateCAPEM(raw string) error {
-	rest := []byte(strings.TrimSpace(raw))
-	if len(rest) == 0 {
-		return errors.New("empty CA PEM")
-	}
-	certCount := 0
-	for len(rest) > 0 {
-		var block *pem.Block
-		block, rest = pem.Decode(rest)
-		if block == nil {
-			return errors.New("invalid PEM data in CA")
-		}
-		if block.Type != "CERTIFICATE" {
-			return fmt.Errorf("unexpected PEM block type %q in CA", block.Type)
-		}
-		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
-			return fmt.Errorf("invalid X.509 certificate in CA: %w", err)
-		}
-		certCount++
-		rest = bytes.TrimSpace(rest)
-	}
-	if certCount == 0 {
-		return errors.New("CA PEM contains no certificates")
-	}
-	return nil
-}
-
-func validateHostPort(field, value string) error {
-	if strings.TrimSpace(value) == "" {
-		return fmt.Errorf("config: %s is required", field)
-	}
-	host, port, err := net.SplitHostPort(value)
-	if err != nil || host == "" || port == "" {
-		return fmt.Errorf("config: %s must be host:port (got %q)", field, value)
-	}
-	return nil
-}
-
-func validateHTTPSOrigin(field, raw string) error {
-	if strings.TrimSpace(raw) == "" {
-		return fmt.Errorf("config: %s is required", field)
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return fmt.Errorf("config: %s invalid URL: %w", field, err)
-	}
-	if u.Scheme != "https" || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("config: %s must be an exact https://host[:port] origin (got %q)", field, raw)
-	}
-	return nil
 }
 
 func validateHTTPSURL(field, raw string) error {

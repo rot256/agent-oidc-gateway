@@ -20,6 +20,8 @@ import (
 	sopsyaml "github.com/getsops/sops/v3/stores/yaml"
 	"github.com/rot256/age-plugin-sym/sym"
 	"go.yaml.in/yaml/v3"
+
+	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 )
 
 // ErrPassphraseRequired indicates that one or more configured identity providers
@@ -470,7 +472,7 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 			return BootstrapStatusPage{}, err
 		}
 		if listenAddr != "" {
-			if err := validateHostPort("listen.addr", listenAddr); err != nil {
+			if err := cfgval.ValidateHostPort("listen.addr", listenAddr); err != nil {
 				return BootstrapStatusPage{}, err
 			}
 		}
@@ -492,7 +494,7 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 	if err != nil {
 		return BootstrapStatusPage{}, err
 	}
-	if err := validateHostPort("status_page.addr", addr); err != nil {
+	if err := cfgval.ValidateHostPort("status_page.addr", addr); err != nil {
 		return BootstrapStatusPage{}, err
 	}
 	certPath, err := getPlainFrom(spNode, "status_page.", "cert", true)
