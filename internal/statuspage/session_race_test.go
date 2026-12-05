@@ -111,12 +111,10 @@ func TestConcurrencyPageRenderRacesLogout(t *testing.T) {
 		c := newConcHarness(hooked, log)
 		res := newPendingRequest(t, svc)
 		sess := c.mustLogin(t)
-		tok, err := c.csrfFrom(sess, "/approve/"+res.RequestID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		path := "/approve/" + res.RequestID
+		form := c.approvalForms(t, sess, path, 1)[0]
 		hooked.onApproved.Store(logoutHook(t, c, sess))
-		r := c.do(http.MethodPost, "/approve/"+res.RequestID+"/continue", sess, url.Values{"csrf_token": {tok}})
+		r := c.do(http.MethodPost, path+"/continue", sess, form)
 		if r.Code != http.StatusUnauthorized {
 			t.Fatalf("POST approve with session logged out mid-request = %d %q, want 401", r.Code, r.Body)
 		}

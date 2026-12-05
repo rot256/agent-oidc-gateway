@@ -1186,7 +1186,12 @@ func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiS
 					return
 				}
 			}
+			actCtx = credservice.WithApprovalTerms(actCtx, r.PostForm.Get("approval_terms"))
 			if _, err := h.svc.ApproveRequest(actCtx, reqID, sess.sub, groups); err != nil {
+				if errors.Is(err, credservice.ErrApprovalTermsChanged) {
+					h.renderApprove(w, r, sess, reqID, http.StatusConflict, "Approval terms changed. Reload the page before approving.")
+					return
+				}
 				if errors.Is(err, credservice.ErrRequestNotFound) {
 					http.NotFound(w, r)
 					return

@@ -47,6 +47,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/mcpserver"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/statusform"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy"
 )
@@ -314,9 +315,7 @@ func approveViaStatusUI(t *testing.T, client *http.Client, statusBase, requestID
 	if getResp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /approve/%s = %d", requestID, getResp.StatusCode)
 	}
-	csrf := extractCSRFFromHTML(t, string(body))
-
-	form := url.Values{"csrf_token": {csrf}}
+	form := statusform.Approval(t, string(body))
 	postReq, _ := http.NewRequest(http.MethodPost, statusBase+"/approve/"+requestID+"/continue", strings.NewReader(form.Encode()))
 	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	postReq.Header.Set("Origin", "https://status.internal")

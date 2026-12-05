@@ -1477,6 +1477,27 @@ func (c *memoryCore) approvalSpecsLocked(pr *pendingRequest) []pairWithSpec {
 	return resolved
 }
 
+type approvalTermsCtxKey struct{}
+
+// WithApprovalTerms requires approval to match the terms from a rendered page.
+func WithApprovalTerms(ctx context.Context, terms string) context.Context {
+	return context.WithValue(ctx, approvalTermsCtxKey{}, terms)
+}
+
+func (c *memoryCore) approvalTermsLocked(pr *pendingRequest, specs []pairWithSpec) string {
+	digest := sha256.New()
+	fmt.Fprintf(digest, "%q\n", pr.id)
+	for _, ps := range specs {
+		pair, spec := ps.pair, ps.spec
+		fmt.Fprintf(digest, "%q %q %d %q %q %t", pair.Permission, pair.Target.String(), spec.accessDur, spec.scopeLifetime, spec.lifetimeLabel, spec.refresh)
+		if spec.refresh {
+			fmt.Fprintf(digest, " %d", c.cfg.Lifetimes.RefreshWindow.Std())
+		}
+		fmt.Fprintln(digest)
+	}
+	return hex.EncodeToString(digest.Sum(nil))
+}
+
 func (c *memoryCore) ApprovePageView(_ context.Context, requestID string) (*ApprovePageView, error) {
 	reqHash := sha256.Sum256([]byte(requestID))
 	c.mu.Lock()
@@ -1534,6 +1555,7 @@ func (c *memoryCore) ApprovePageView(_ context.Context, requestID string) (*Appr
 	}
 
 	return &ApprovePageView{
+		Terms:        c.approvalTermsLocked(pr, specs),
 		Instance:     c.cfg.Instance,
 		RequestID:    pr.id,
 		ShortID:      shortID(pr.id),
@@ -1633,11 +1655,17 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		}
 		repoBindings = resolved
 	}
+	// Resolve and verify after the repository check, while holding the same
+	// lock that guards grant issuance and config reload.
+	specs := c.approvalSpecsLocked(pr)
+	if submitted, ok := ctx.Value(approvalTermsCtxKey{}).(string); ok && submitted != c.approvalTermsLocked(pr, specs) {
+		return nil, ErrApprovalTermsChanged
+	}
+
 	// Seed userIdentities for direct non-UI callers that did not log in first;
 	// if the user already logged in, recordIfAbsent preserves their latest identity.
 	c.userIdentities.recordIfAbsent(actorIssuer, actorSub, effectiveUsername, effectiveGroups)
 
-	specs := c.approvalSpecsLocked(pr)
 	buckets := groupBySpec(specs)
 	if len(buckets) == 0 {
 		buckets = []specBucket{{

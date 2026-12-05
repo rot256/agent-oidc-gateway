@@ -152,6 +152,7 @@ const approvePageHTML = `<!DOCTYPE html>
       </form>
       <form method="POST" action="/approve/{{.View.RequestID}}/continue">
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <input type="hidden" name="approval_terms" value="{{.View.Terms}}">
         <button class="btn primary" type="submit"{{if not .CanApprove}} disabled{{end}}>Approve</button>
       </form>
     </div>
