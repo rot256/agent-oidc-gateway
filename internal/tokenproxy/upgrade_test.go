@@ -554,7 +554,7 @@ limits:
 	}
 
 	// 2. Non-WebSocket offers, including a mixed offer, never reach upstream.
-	for _, offer := range []string{"SPDY/3.1", "h2c", "custom", "websocket, h2c"} {
+	for _, offer := range []string{"SPDY/3.1", "h2c", "custom", "websocket, h2c", "webſocket"} {
 		before := upstreamHits.Load()
 		req := strings.Replace(rawWSReq, "Upgrade: websocket", "Upgrade: "+offer, 1)
 		c, _, resp := dialRawUpgrade(t, gwAddr, clientTLS, req)
@@ -1019,6 +1019,10 @@ func TestIsWebSocketUpgrade(t *testing.T) {
 		ok     bool
 	}{
 		{[]string{"WebSocket"}, true},
+		{[]string{" \tWeBsOcKeT \t"}, true},
+		{[]string{"websocKet"}, false},
+		{[]string{"webſocket"}, false},
+		{[]string{"\u00a0websocket"}, false},
 		{[]string{"websocket, h2c"}, false},
 		{[]string{"websocket", "h2c"}, false},
 		{[]string{"websocket/13"}, false},
