@@ -24,6 +24,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/gitgw/gitpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
@@ -1411,13 +1412,6 @@ var uiAllowedLogEvents = map[string]struct{}{
 	"gateway_locked":              {},
 	"gateway_shutting_down":       {},
 	"gateway_unlocked":            {},
-	"git_hook_rejected":           {},
-	"git_op":                      {},
-	"git_upstream_channel_failed": {},
-	"git_upstream_dial_failed":    {},
-	"git_upstream_exec_rejected":  {},
-	"git_upstream_op_rejected":    {},
-	"git_upstream_push_failed":    {},
 	"grant_approved":              {},
 	"grant_auto_approved":         {},
 	"grant_expired":               {},
@@ -1453,6 +1447,7 @@ func uiLogEventAllowed(name string) bool {
 	}
 	return slices.Contains(githubpolicy.UILogEvents, name) ||
 		slices.Contains(sshpolicy.UILogEvents, name) ||
+		slices.Contains(gitpolicy.UILogEvents, name) ||
 		slices.Contains(secretpolicy.UILogEvents, name)
 }
 
