@@ -18,7 +18,7 @@ func RenderCapabilities(b *strings.Builder, templates []TemplateDescription, wri
 	if len(templates) > 0 {
 		b.WriteString("\nAWS role templates:\n")
 		for _, template := range templates {
-			fmt.Fprintf(b, "  - %s %s (docs: aws:%s)\n", Permission, template.Name, template.Name)
+			fmt.Fprintf(b, "  - %s %s (docs: %s%s)\n", Permission, template.Name, DocsTopicPrefix, template.Name)
 			writeDescription(b, template.Description, "    ")
 		}
 	}

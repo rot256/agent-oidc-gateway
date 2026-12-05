@@ -111,11 +111,9 @@ func TopicWithCatalog(topic string, cat Catalog) (string, error) {
 	if lower == "cloudflare" && cat.Cloudflare != "" {
 		return cat.Cloudflare, nil
 	}
-	if strings.HasPrefix(lower, "aws:") {
-		for _, template := range cat.AWSTemplates {
-			if template.Name == raw[len("aws:"):] {
-				return aws.RenderDocs(template), nil
-			}
+	if strings.HasPrefix(lower, aws.DocsTopicPrefix) {
+		if doc, ok := aws.LookupDocs(raw[len(aws.DocsTopicPrefix):], cat.AWSTemplates); ok {
+			return doc, nil
 		}
 		return "", fmt.Errorf("unknown docs topic %q (available: %s)", topic, strings.Join(availableTopics(cat), ", "))
 	}
@@ -160,9 +158,7 @@ func availableTopics(cat Catalog) []string {
 	for _, box := range sortedBoxes(cat.Boxes) {
 		out = append(out, "box:"+box.Name)
 	}
-	for _, template := range cat.AWSTemplates {
-		out = append(out, "aws:"+template.Name)
-	}
+	out = append(out, aws.DocsTopics(cat.AWSTemplates)...)
 	for _, proj := range sortedHetznerProjects(cat.HetznerProjects) {
 		out = append(out, "hetzner:"+proj.Name)
 	}
@@ -205,12 +201,7 @@ func renderIndexWithCatalog(base string, cat Catalog) string {
 			}
 		}
 	}
-	if len(cat.AWSTemplates) > 0 {
-		b.WriteString("\n\n## AWS Templates\n")
-		for _, template := range cat.AWSTemplates {
-			fmt.Fprintf(&b, "\n- `aws:%s`", template.Name)
-		}
-	}
+	aws.RenderDocsIndex(&b, cat.AWSTemplates)
 	if len(projects) > 0 {
 		b.WriteString("\n\n## Configured Hetzner Projects\n")
 		for _, proj := range projects {
