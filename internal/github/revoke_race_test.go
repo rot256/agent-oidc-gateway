@@ -157,14 +157,10 @@ func fakeGitHubReply(r *http.Request) *http.Response {
 	case strings.HasSuffix(r.URL.Path, "/actions/runs/55"):
 		repoRef := map[string]any{"id": 1001, "full_name": "acme/widgets"}
 		return jsonResponse(r, http.StatusOK, map[string]any{
-			"id": 55, "event": "push", "head_branch": "main",
+			"id": 55, "event": "pull_request", "head_branch": "main",
 			"head_sha":        "0123456789012345678901234567890123456789",
 			"head_repository": repoRef, "repository": repoRef,
 		})
-	case strings.HasSuffix(r.URL.Path, "/git/ref/tags/main"):
-		return jsonResponse(r, http.StatusNotFound, map[string]any{"message": "Not Found"})
-	case strings.HasSuffix(r.URL.Path, "/git/ref/heads/main"):
-		return jsonResponse(r, http.StatusOK, map[string]any{"ref": "refs/heads/main"})
 	case strings.HasSuffix(r.URL.Path, "/comments"):
 		return jsonResponse(r, http.StatusOK, []map[string]any{{"id": 1, "body": "secret comment"}})
 	case strings.HasSuffix(r.URL.Path, "/actions/runs"):
@@ -255,20 +251,8 @@ func TestConcurrencyRevokeBeforeResponseDeniesResult(t *testing.T) {
 			},
 		},
 		{
-			// A 404 on the tag lookup means "not a tag, go on"; read after
-			// a revoke it must not be acted on.
-			name:     "ci_rerun tag lookup 404",
-			revokeOn: func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/git/ref/tags/main") },
-			reply:    notFoundReply,
-			call: func(s *Service, key string) (any, error) {
-				return s.CIRerun(liveCtx(), CIRerunInput{SessionKey: key, Repo: "acme/widgets", RunID: 55})
-			},
-		},
-		{
-			// A 404 on the branch lookup means "branch not found", a policy
-			// denial; read after a revoke it is an authorization failure.
-			name:     "ci_rerun branch lookup 404",
-			revokeOn: func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/git/ref/heads/main") },
+			name:     "ci_rerun run lookup 404",
+			revokeOn: func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/actions/runs/55") },
 			reply:    notFoundReply,
 			call: func(s *Service, key string) (any, error) {
 				return s.CIRerun(liveCtx(), CIRerunInput{SessionKey: key, Repo: "acme/widgets", RunID: 55})

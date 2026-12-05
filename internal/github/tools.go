@@ -327,10 +327,6 @@ type ghRunRepo struct {
 	FullName string `json:"full_name"`
 }
 
-type ghGitRef struct {
-	Ref string `json:"ref"`
-}
-
 type ghWorkflowRun struct {
 	ID                int64      `json:"id"`
 	Name              string     `json:"name"`
@@ -1335,6 +1331,9 @@ func (s *Service) CIRerun(ctx context.Context, in CIRerunInput) (*CIRerunResult,
 		return nil, err
 	}
 
+	if run.ID != in.RunID {
+		return nil, fmt.Errorf("%w: workflow run ID does not match request", ErrPolicyDenied)
+	}
 	if forbidden, reason := isForbiddenRerunTrigger(run); forbidden {
 		s.logWarn("github_tool_denied", "session", preAuth.SessionID, "grant", preAuth.GrantID, "tool", "ci_rerun", "repo", canonRepo, "reason", "forbidden_trigger")
 		return nil, fmt.Errorf("%w: %s", ErrPolicyDenied, reason)
@@ -1344,6 +1343,13 @@ func (s *Service) CIRerun(ctx context.Context, in CIRerunInput) (*CIRerunResult,
 		return nil, fmt.Errorf("%w: workflow run repository does not match %s", ErrPolicyDenied, canonRepo)
 	}
 
+	isPush := strings.EqualFold(strings.TrimSpace(run.Event), "push")
+	if isPush && (preAuth.SessionID == "" || !strings.HasPrefix(run.HeadBranch, githubpolicy.BranchPrefix(preAuth.SessionID)) ||
+		ValidateBranch(owner, repo, run.HeadBranch) != nil) {
+		s.logWarn("github_tool_denied", "session", preAuth.SessionID, "grant", preAuth.GrantID, "tool", "ci_rerun", "repo", canonRepo, "reason", "outside_session_branch_prefix")
+		return nil, fmt.Errorf("%w: push workflows must be on a branch in the calling session's namespace", ErrPolicyDenied)
+	}
+
 	// Authorize against repo-wide, head branch, or associated PR within the grant.
 	auth, authPair, err := s.authorizeRunTarget(ctx, in.SessionKey, owner, repo, run)
 	if err != nil {
@@ -1351,12 +1357,19 @@ func (s *Service) CIRerun(ctx context.Context, in CIRerunInput) (*CIRerunResult,
 		return nil, err
 	}
 
-	// Tag-push runs arrive as event="push" with the bare tag name in head_branch
-	// and no ref/ref_type discriminator. Verify against GitHub refs before rerun.
-	ev := strings.ToLower(strings.TrimSpace(run.Event))
-	if ev == "push" || ev == "create" {
-		if _, err := s.verifyPushRefIsBranch(ctx, in.SessionKey, owner, repo, authPair, run.HeadBranch); err != nil {
-			return nil, err
+	if isPush {
+		// GitHub reports only the bare head_branch for push runs. The git
+		// gateway permits only branch pushes under this session's prefix.
+		// Refuse a same-named tag created outside the gateway if it exists.
+		_, tagErr := s.doJSON(ctx, auth, "ci_rerun", owner, repo, http.MethodGet,
+			[]string{"repos", owner, repo, "git", "ref", "tags", run.HeadBranch}, nil, nil, nil)
+		if tagErr == nil {
+			s.logWarn("github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", "ci_rerun", "repo", canonRepo, "reason", "tag_trigger")
+			return nil, fmt.Errorf("%w: re-running a push workflow with a same-named tag is not allowed", ErrPolicyDenied)
+		}
+		var apiErr *APIError
+		if !errors.As(tagErr, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
+			return nil, tagErr
 		}
 		auth, err = s.authorizePair(ctx, in.SessionKey, "ci_rerun", canonRepo, authPair)
 		if err != nil {
@@ -1375,61 +1388,13 @@ func (s *Service) CIRerun(ctx context.Context, in CIRerunInput) (*CIRerunResult,
 	}, nil
 }
 
-func (s *Service) verifyPushRefIsBranch(
-	ctx context.Context,
-	sessionKey, owner, repo string,
-	authPair grants.Pair,
-	headBranch string,
-) (*credservice.AuthorizationResult, error) {
-	canonRepo := strings.ToLower(owner + "/" + repo)
-	if err := ValidateBranch(owner, repo, headBranch); err != nil {
-		s.logWarn("github_tool_denied", "tool", "ci_rerun", "repo", canonRepo, "reason", "invalid_head_branch")
-		return nil, fmt.Errorf("%w: cannot verify branch %q for workflow run", ErrPolicyDenied, headBranch)
-	}
-
-	// 1. Refuse if head_branch names a tag in the repository.
-	tagAuth, err := s.authorizePair(ctx, sessionKey, "ci_rerun", canonRepo, authPair)
-	if err != nil {
-		return nil, err
-	}
-	status, err := s.doJSON(ctx, tagAuth, "ci_rerun", owner, repo, http.MethodGet,
-		[]string{"repos", owner, repo, "git", "ref", "tags", headBranch}, nil, nil, nil)
-	if err == nil {
-		s.logWarn("github_tool_denied", "session", tagAuth.SessionID, "grant", tagAuth.GrantID, "tool", "ci_rerun", "repo", canonRepo, "reason", "tag_trigger")
-		return nil, fmt.Errorf("%w: re-running tag-triggered workflows is not allowed", ErrPolicyDenied)
-	}
-	if status != http.StatusNotFound {
-		return nil, err
-	}
-
-	// 2. Require that head_branch exists as a branch (refs/heads/<name>).
-	headAuth, err := s.authorizePair(ctx, sessionKey, "ci_rerun", canonRepo, authPair)
-	if err != nil {
-		return nil, err
-	}
-	var headRef ghGitRef
-	status, err = s.doJSON(ctx, headAuth, "ci_rerun", owner, repo, http.MethodGet,
-		[]string{"repos", owner, repo, "git", "ref", "heads", headBranch}, nil, nil, &headRef)
-	if err != nil {
-		if status == http.StatusNotFound {
-			s.logWarn("github_tool_denied", "session", headAuth.SessionID, "grant", headAuth.GrantID, "tool", "ci_rerun", "repo", canonRepo, "reason", "branch_not_found")
-			return nil, fmt.Errorf("%w: head_branch %q does not exist as a branch", ErrPolicyDenied, headBranch)
-		}
-		return nil, err
-	}
-	if headRef.Ref != "refs/heads/"+headBranch {
-		s.logWarn("github_tool_denied", "session", headAuth.SessionID, "grant", headAuth.GrantID, "tool", "ci_rerun", "repo", canonRepo, "reason", "unexpected_ref")
-		return nil, fmt.Errorf("%w: head_branch %q did not resolve to a branch ref", ErrPolicyDenied, headBranch)
-	}
-	return headAuth, nil
-}
-
 func isForbiddenRerunTrigger(run ghWorkflowRun) (bool, string) {
 	ev := strings.ToLower(strings.TrimSpace(run.Event))
 	switch ev {
 	case "":
 		return true, "missing workflow run event"
-	case "workflow_dispatch", "schedule", "release", "tag":
+	case "pull_request", "pull_request_target", "push":
+	default:
 		return true, fmt.Sprintf("re-running %s workflows is not allowed", ev)
 	}
 	if strings.EqualFold(strings.TrimSpace(run.RefType), "tag") {
@@ -1438,7 +1403,7 @@ func isForbiddenRerunTrigger(run ghWorkflowRun) (bool, string) {
 	if strings.HasPrefix(run.HeadBranch, "refs/tags/") || strings.HasPrefix(run.Ref, "refs/tags/") {
 		return true, "re-running tag-triggered workflows is not allowed"
 	}
-	if strings.TrimSpace(run.HeadBranch) == "" && len(run.PullRequests) == 0 {
+	if (ev == "pull_request" || ev == "pull_request_target") && strings.TrimSpace(run.HeadBranch) == "" && len(run.PullRequests) == 0 {
 		return true, "cannot verify branch or pull request for workflow run"
 	}
 	return false, ""

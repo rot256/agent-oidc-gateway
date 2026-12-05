@@ -170,13 +170,9 @@ func (f *concFakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, f.srvURL+"/blob/logs.txt", http.StatusFound)
 	case r.Method == http.MethodGet && path == "/repos/acme/widgets/actions/runs/55":
 		writeJSON(http.StatusOK, map[string]any{
-			"id": 55, "event": "push", "head_branch": "main", "head_sha": concHeadSHA,
+			"id": 55, "event": "pull_request", "head_branch": "main", "head_sha": concHeadSHA,
 			"head_repository": repoRef, "repository": repoRef,
 		})
-	case path == "/repos/acme/widgets/git/ref/tags/main":
-		writeJSON(http.StatusNotFound, map[string]any{"message": "Not Found"})
-	case path == "/repos/acme/widgets/git/ref/heads/main":
-		writeJSON(http.StatusOK, map[string]any{"ref": "refs/heads/main"})
 	case r.Method == http.MethodPost && path == "/repos/acme/widgets/actions/runs/55/rerun":
 		writeJSON(http.StatusCreated, map[string]any{})
 	case r.Method == http.MethodPost && path == "/repos/acme/widgets/pulls":
