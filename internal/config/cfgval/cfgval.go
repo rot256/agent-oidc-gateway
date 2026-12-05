@@ -1,7 +1,8 @@
 // Package cfgval holds the YAML value types and field validators shared by
 // the core configuration and the backend configuration packages, and
 // CredentialSummary, the status-page credential row type that config and the
-// backends' credential summaries return. It imports no other gateway package.
+// backends' credential summaries return, with SSHKeyFingerprint for its
+// fingerprint column. It imports no other gateway package.
 package cfgval
 
 import (
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v3"
+	"golang.org/x/crypto/ssh"
 )
 
 // CredentialSummary describes a configured credential without exposing any secret value,
@@ -26,6 +28,16 @@ type CredentialSummary struct {
 	Type        string
 	LoadedAt    time.Time
 	Fingerprint string
+}
+
+// SSHKeyFingerprint returns the SHA256 fingerprint of the public half of an
+// SSH private key for a CredentialSummary, or "" if the key does not parse.
+func SSHKeyFingerprint(rawPrivateKey string) string {
+	signer, err := ssh.ParsePrivateKey([]byte(rawPrivateKey))
+	if err != nil {
+		return ""
+	}
+	return ssh.FingerprintSHA256(signer.PublicKey())
 }
 
 // Duration is a time.Duration parsed from YAML strings like "12h" or "60m".

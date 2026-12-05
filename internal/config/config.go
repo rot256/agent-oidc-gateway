@@ -546,7 +546,7 @@ func (c *Config) CredentialSummaries() []CredentialSummary {
 			Name:        "github_ssh_key",
 			Type:        "ssh-private-key",
 			LoadedAt:    c.LoadedAt,
-			Fingerprint: sshKeyFingerprint(c.GitHub.SSHKey),
+			Fingerprint: cfgval.SSHKeyFingerprint(c.GitHub.SSHKey),
 		},
 	)
 	if strings.TrimSpace(c.Signing.Key) != "" {
@@ -554,7 +554,7 @@ func (c *Config) CredentialSummaries() []CredentialSummary {
 			Name:        "signing_key",
 			Type:        "ssh-signing-key",
 			LoadedAt:    c.LoadedAt,
-			Fingerprint: sshKeyFingerprint(c.Signing.Key),
+			Fingerprint: cfgval.SSHKeyFingerprint(c.Signing.Key),
 		})
 	}
 	if strings.TrimSpace(c.SSH.HostKey) != "" {
@@ -562,7 +562,7 @@ func (c *Config) CredentialSummaries() []CredentialSummary {
 			Name:        "ssh_host_key",
 			Type:        "ssh-host-key",
 			LoadedAt:    c.LoadedAt,
-			Fingerprint: sshKeyFingerprint(c.SSH.HostKey),
+			Fingerprint: cfgval.SSHKeyFingerprint(c.SSH.HostKey),
 		})
 	}
 	if strings.TrimSpace(c.SSH.CAKey) != "" {
@@ -570,7 +570,7 @@ func (c *Config) CredentialSummaries() []CredentialSummary {
 			Name:        "ssh_ca_key",
 			Type:        "ssh-ca-key",
 			LoadedAt:    c.LoadedAt,
-			Fingerprint: sshKeyFingerprint(c.SSH.CAKey),
+			Fingerprint: cfgval.SSHKeyFingerprint(c.SSH.CAKey),
 		})
 	}
 	for boxName, box := range c.Boxes {
@@ -579,7 +579,7 @@ func (c *Config) CredentialSummaries() []CredentialSummary {
 				Name:        fmt.Sprintf("box:%s:%s", boxName, acct),
 				Type:        "ssh-private-key",
 				LoadedAt:    c.LoadedAt,
-				Fingerprint: sshKeyFingerprint(acctCfg.Key),
+				Fingerprint: cfgval.SSHKeyFingerprint(acctCfg.Key),
 			})
 		}
 	}
@@ -619,12 +619,4 @@ func (c *Config) BoxSummaries() []BoxSummary {
 		return cmp.Compare(a.Name, b.Name)
 	})
 	return out
-}
-
-func sshKeyFingerprint(rawPrivateKey string) string {
-	signer, err := ssh.ParsePrivateKey([]byte(rawPrivateKey))
-	if err != nil {
-		return ""
-	}
-	return ssh.FingerprintSHA256(signer.PublicKey())
 }
