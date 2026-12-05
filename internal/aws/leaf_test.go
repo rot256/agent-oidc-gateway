@@ -1,0 +1,80 @@
+package aws_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
+)
+
+func TestParseGrantTargetCatalogTemplates(t *testing.T) {
+	const target = "example-role@arn:aws:s3:::example-bucket"
+	if _, err := aws.ParseGrantTarget(target, nil); err != nil {
+		t.Fatalf("nil set (syntax only): %v", err)
+	}
+	if _, err := aws.ParseGrantTarget(target, map[string]struct{}{}); err == nil || err.Error() != `unknown AWS template "example-role"` {
+		t.Fatalf("empty set: %v", err)
+	}
+	got, err := aws.ParseGrantTarget(target, aws.CatalogTemplates(aws.Config{Templates: map[string]aws.Template{"example-role": {}}}))
+	if err != nil || got.String() != target || got.Endpoint() != "/aws/creds/example-role" {
+		t.Fatalf("configured set: %+v %v", got, err)
+	}
+	if _, err := aws.ParseGrantTarget("Bad", nil); err == nil || strings.Contains(err.Error(), "unknown AWS template") {
+		t.Fatalf("parse error: %v", err)
+	}
+	if set := aws.CatalogTemplates(aws.Config{}); set == nil || len(set) != 0 {
+		t.Fatalf("CatalogTemplates of empty config = %#v, want empty non-nil", set)
+	}
+}
+
+func TestMatchesTarget(t *testing.T) {
+	scoped := aws.Target{Template: "example-role", Resource: "arn:aws:s3:::example-bucket"}
+	if !aws.MatchesTarget("example-role", scoped) || !aws.MatchesTarget("example-role", aws.Target{Template: "example-role"}) {
+		t.Fatal("unscoped rule should match its template")
+	}
+	if aws.MatchesTarget("example-role@arn:aws:s3:::other-bucket", scoped) || aws.MatchesTarget("", scoped) {
+		t.Fatal("rule matched a different resource or an empty rule target")
+	}
+	if aws.ValidateRule("") == nil || aws.ValidateRule("example-role") != nil {
+		t.Fatal("ValidateRule")
+	}
+}
+
+func TestRenderText(t *testing.T) {
+	templates := []aws.TemplateDescription{{Name: "a", Description: "first"}, {Name: "b"}}
+	var b strings.Builder
+	aws.RenderIssuedToken(&b, "a", "/aws/creds/a", "gwt_x")
+	aws.RenderCapabilities(&b, templates, func(b *strings.Builder, desc, indent string) {
+		if desc != "" {
+			b.WriteString(indent + desc + "\n")
+		}
+	})
+	aws.RenderDocsIndex(&b, templates)
+	want := "token (aws:assume a, /aws/creds/a; shown once): gwt_x\n" +
+		"\nAWS role templates:\n  - aws:assume a (docs: aws:a)\n    first\n  - aws:assume b (docs: aws:b)\n" +
+		"\n\n## AWS Templates\n\n- `aws:a`\n- `aws:b`"
+	if b.String() != want {
+		t.Fatalf("got %q\nwant %q", b.String(), want)
+	}
+	if aws.DocsTopicPrefix != "aws:" {
+		t.Fatalf("DocsTopicPrefix = %q", aws.DocsTopicPrefix)
+	}
+	if got := strings.Join(aws.DocsTopics(templates), ","); got != "aws:a,aws:b" {
+		t.Fatalf("DocsTopics = %q", got)
+	}
+	if _, ok := aws.LookupDocs("A", templates); ok {
+		t.Fatal("LookupDocs must match the name exactly")
+	}
+	if doc, ok := aws.LookupDocs("b", templates); !ok || !strings.HasPrefix(doc, "# AWS template b") {
+		t.Fatalf("LookupDocs(b) = %q, %v", doc, ok)
+	}
+	var empty strings.Builder
+	aws.RenderCapabilities(&empty, nil, nil)
+	aws.RenderDocsIndex(&empty, nil)
+	if empty.Len() != 0 || aws.DocsTopics(nil) != nil {
+		t.Fatal("empty templates must write nothing")
+	}
+	if target, detail := aws.ApproveRow(aws.Target{Template: "a", Resource: "arn"}); target != "a" || detail != "arn" {
+		t.Fatalf("ApproveRow = %q, %q", target, detail)
+	}
+}
