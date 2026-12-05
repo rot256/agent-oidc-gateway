@@ -781,7 +781,7 @@ func (c *memoryCore) unindexGrantLocked(s *sessionState, g *grantState) {
 	}
 }
 
-func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
+func (c *memoryCore) prunePendingLocked(s *sessionState, now time.Time) {
 	keptPending := s.pendingOrd[:0]
 	for _, pHash := range s.pendingOrd {
 		pr, ok := s.pending[pHash]
@@ -789,7 +789,7 @@ func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
 			continue
 		}
 		c.expirePendingIfDueLocked(pr, now)
-		if pr.state != RequestPending && !pr.terminalAt.IsZero() && !now.Before(pr.terminalAt.Add(c.terminalGrace)) {
+		if c.pendingPastGraceLocked(pr, now) {
 			delete(s.pending, pHash)
 			delete(c.pendingByHash, pHash)
 			continue
@@ -797,7 +797,14 @@ func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
 		keptPending = append(keptPending, pHash)
 	}
 	s.pendingOrd = keptPending
+}
 
+func (c *memoryCore) pendingPastGraceLocked(pr *pendingRequest, now time.Time) bool {
+	return pr.state != RequestPending && !pr.terminalAt.IsZero() && !now.Before(pr.terminalAt.Add(c.terminalGrace))
+}
+
+func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
+	// Pending requests are swept separately and never keep a session alive.
 	// Prune grants that are neither live nor retained for refresh/lease retry.
 	keptGrants := s.grantOrder[:0]
 	for _, gid := range s.grantOrder {
@@ -845,7 +852,9 @@ func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
 
 func (c *memoryCore) pruneAllLocked(now time.Time) {
 	for _, s := range c.sessionsByID {
-		c.pruneSessionLocked(s, now)
+		if c.pruneSessionLocked(s, now) {
+			c.prunePendingLocked(s, now)
+		}
 	}
 }
 
@@ -1502,11 +1511,11 @@ func (c *memoryCore) resolveActor(ctx context.Context, actorUsername string, fal
 // UI user after verifying they are permitted to approve every pair in the
 // request (§5.2, §5.6). Grants are held in gateway memory with no provider token.
 func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsername string, actorGroups []string) (*ApproveRequestResult, error) {
-	now := c.now().UTC()
 	reqHash := sha256.Sum256([]byte(requestID))
 	actorIssuer, actorSub, effectiveGroups := c.resolveActor(ctx, actorUsername, actorGroups)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	now := c.now().UTC()
 
 	pr, ok := c.pendingByHash[reqHash]
 	if !ok {
@@ -1552,14 +1561,35 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		}}
 	}
 
-	var firstGrantID string
-	var earliestExp time.Time
-	for _, bucket := range buckets {
-		grantID, idErr := generateRandomID("gr_")
-		if idErr != nil {
+	// Allocate IDs before the final expiry check and before installing any grants.
+	grantIDs := make([]string, len(buckets))
+	for i := range grantIDs {
+		id, err := generateRandomID("gr_")
+		if err != nil {
 			c.markPendingTerminalLocked(pr, RequestExpired, "internal_error", now)
-			return nil, idErr
+			return nil, err
 		}
+		grantIDs[i] = id
+	}
+
+	now = c.now().UTC()
+	c.expirePendingIfDueLocked(pr, now)
+	if pr.state != RequestPending {
+		return &ApproveRequestResult{
+			RequestID: pr.id,
+			Status:    pr.state,
+			Pairs:     append([]grants.Pair(nil), pr.pairs...),
+			Reason:    pr.reason,
+		}, ErrRequestNotPending
+	}
+	if !c.pruneSessionLocked(s, now) {
+		return nil, ErrInvalidSession
+	}
+
+	firstGrantID := grantIDs[0]
+	var earliestExp time.Time
+	for i, bucket := range buckets {
+		grantID := grantIDs[i]
 		expiresAt := now.Add(bucket.spec.accessDur)
 		var leaseEnd time.Time
 		switch bucket.spec.scopeLifetime {
@@ -1613,9 +1643,6 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 				hetznerProject: hs.Project,
 				destination:    hs.Destination,
 			})
-		}
-		if firstGrantID == "" {
-			firstGrantID = grantID
 		}
 		if earliestExp.IsZero() || expiresAt.Before(earliestExp) {
 			earliestExp = expiresAt
@@ -1697,6 +1724,10 @@ func (c *memoryCore) AccessStatus(ctx context.Context, req AccessStatusInput) (*
 		return nil, ErrRequestNotFound
 	}
 	c.expirePendingIfDueLocked(pr, now)
+	if c.pendingPastGraceLocked(pr, now) {
+		c.mu.Unlock()
+		return nil, ErrRequestNotFound
+	}
 	s.lastUsedAt = now
 	doneCh := pr.done
 	state := pr.state
@@ -1932,6 +1963,9 @@ func (c *memoryCore) authorizeSessionLocked(s *sessionState, pair grants.Pair, n
 	if matched == nil {
 		for _, pr := range s.pending {
 			c.expirePendingIfDueLocked(pr, now)
+			if c.pendingPastGraceLocked(pr, now) {
+				continue
+			}
 			for _, p := range pr.pairs {
 				if grants.Covers(p, pair) {
 					switch pr.state {
