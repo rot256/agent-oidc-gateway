@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
@@ -97,7 +98,7 @@ func ParseExecCommand(raw string) (ParsedCommand, error) {
 		return ParsedCommand{}, errors.New("invalid repository name")
 	}
 
-	target, err := grants.ParseRepoTarget(owner + "/" + repo)
+	target, err := githubpolicy.ParseRepoTarget(owner + "/" + repo)
 	if err != nil || target.Kind != grants.TargetRepo {
 		return ParsedCommand{}, errors.New("invalid repository target")
 	}

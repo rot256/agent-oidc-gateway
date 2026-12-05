@@ -21,6 +21,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -817,8 +818,8 @@ func pairIndexKey(p grants.Pair) string {
 }
 
 func repoWideIndexKey(p grants.Pair) (string, bool) {
-	if p.Target.Kind == grants.TargetRepoBranch || p.Target.Kind == grants.TargetRepoPR {
-		return p.Permission + "\x00" + p.Target.Owner + "/" + p.Target.Repo, true
+	if wide, ok := githubpolicy.WideIndexTarget(p.Target); ok {
+		return p.Permission + "\x00" + wide, true
 	}
 	return "", false
 }

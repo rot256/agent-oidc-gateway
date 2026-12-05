@@ -20,6 +20,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/github"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
@@ -672,7 +673,7 @@ func TestConcurrencyMCPShutdownNoGoroutineLeak(t *testing.T) {
 	// still hang off the live grant (a grant lives for hours).
 	gw.dropConnections(gw.ts.Client())
 	waitForGoroutines(t, liveBaseline)
-	target, err := grants.ParseRepoTarget("acme/widgets")
+	target, err := githubpolicy.ParseRepoTarget("acme/widgets")
 	if err != nil {
 		t.Fatalf("ParseRepoTarget: %v", err)
 	}

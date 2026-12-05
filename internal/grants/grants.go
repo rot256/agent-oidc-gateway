@@ -6,12 +6,11 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -50,17 +49,6 @@ var forbiddenPermissions = map[string]struct{}{
 	"offline_access": {},
 }
 
-// Repo-scoped permissions (§5.1).
-var repoPermissions = map[string]struct{}{
-	"github:read":     {},
-	"github:write":    {},
-	"github:pr":       {},
-	"github:comment":  {},
-	"github:merge":    {},
-	"github:ci-rerun": {},
-	"github:issue":    {},
-}
-
 // Meta permissions set via lifetime/refresh options, not as raw (permission, target) pairs.
 const (
 	PermRefresh                 = "gateway:refresh"
@@ -97,7 +85,7 @@ func ValidateScope(scope string, cat *Catalog) error {
 	if _, bad := forbiddenPermissions[scope]; bad {
 		return fmt.Errorf("scope %q is forbidden", scope)
 	}
-	if _, ok := repoPermissions[scope]; ok {
+	if githubpolicy.IsPermission(scope) {
 		return nil
 	}
 	switch scope {
@@ -137,8 +125,8 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 		return Pair{}, fmt.Errorf("permission %q is controlled by lifetime/refresh options, not pairs", permission)
 	}
 
-	if _, isRepo := repoPermissions[permission]; isRepo {
-		target, err := ParseRepoTarget(rawTarget)
+	if githubpolicy.IsPermission(permission) {
+		target, err := githubpolicy.ParseRepoTarget(rawTarget)
 		if err != nil {
 			return Pair{}, fmt.Errorf("permission %q: %w", permission, err)
 		}
@@ -239,14 +227,11 @@ func cloudflareScopes(cat *Catalog) map[string]struct{} {
 }
 
 var (
-	reOwner           = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
-	reRepo            = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 	reBox             = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 	reAccount         = regexp.MustCompile(`^[a-z_][a-z0-9._-]{0,31}$`)
 	reHetznerProject  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 	reHetznerLabelSeg = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,61}[A-Za-z0-9])?$`)
 	reDNSLabel        = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
-	rePRNumber        = regexp.MustCompile(`^[1-9][0-9]{0,9}$`)
 )
 
 // ValidHetznerProjectName reports whether s is a valid configured Hetzner project identifier.
@@ -475,98 +460,6 @@ func parseSSHPermission(perm string, cat *Catalog) (box, account, mode string, e
 	return box, account, mode, nil
 }
 
-// ParseRepoTarget parses `owner/name`, `owner/name@branch`, or `owner/name#123`
-// into its canonical form (§5.1).
-func ParseRepoTarget(raw string) (Target, error) {
-	if raw == "" || len(raw) > MaxTargetLength || grantval.ContainsDisallowedRune(raw) {
-		return Target{}, fmt.Errorf("invalid repo target %q", raw)
-	}
-
-	atIdx := strings.IndexByte(raw, '@')
-	hashIdx := strings.IndexByte(raw, '#')
-	if atIdx >= 0 && hashIdx >= 0 {
-		return Target{}, fmt.Errorf("repo target %q cannot specify both branch and PR", raw)
-	}
-
-	var repoPart, branch string
-	var prNum int
-	kind := TargetRepo
-
-	switch {
-	case atIdx >= 0:
-		repoPart = raw[:atIdx]
-		branch = raw[atIdx+1:]
-		if err := validateBranch(branch); err != nil {
-			return Target{}, err
-		}
-		kind = TargetRepoBranch
-	case hashIdx >= 0:
-		repoPart = raw[:hashIdx]
-		prStr := raw[hashIdx+1:]
-		if !rePRNumber.MatchString(prStr) {
-			return Target{}, fmt.Errorf("invalid PR number %q", prStr)
-		}
-		n, err := strconv.Atoi(prStr)
-		if err != nil || n <= 0 {
-			return Target{}, fmt.Errorf("invalid PR number %q", prStr)
-		}
-		prNum = n
-		kind = TargetRepoPR
-	default:
-		repoPart = raw
-	}
-
-	owner, name, ok := strings.Cut(repoPart, "/")
-	if !ok || strings.Contains(name, "/") {
-		return Target{}, fmt.Errorf("repo target must be owner/name (got %q)", raw)
-	}
-	if !reOwner.MatchString(owner) {
-		return Target{}, fmt.Errorf("invalid repo owner %q", owner)
-	}
-	if !reRepo.MatchString(name) || name == "." || name == ".." || strings.HasSuffix(strings.ToLower(name), ".git") {
-		return Target{}, fmt.Errorf("invalid repo name %q", name)
-	}
-
-	return Target{
-		Kind:   kind,
-		Owner:  strings.ToLower(owner),
-		Repo:   strings.ToLower(name),
-		Branch: branch,
-		PR:     prNum,
-	}, nil
-}
-
-// validateBranch enforces git-check-ref-format --branch rules for a branch name.
-func validateBranch(b string) error {
-	if b == "" || len(b) > 255 {
-		return fmt.Errorf("invalid branch name %q", b)
-	}
-	if strings.HasPrefix(b, "-") || b == "HEAD" || strings.HasPrefix(b, "refs/") {
-		return fmt.Errorf("invalid branch name %q", b)
-	}
-	if strings.HasPrefix(b, "/") || strings.HasSuffix(b, "/") ||
-		strings.HasPrefix(b, ".") || strings.HasSuffix(b, ".") ||
-		strings.Contains(b, "//") || strings.Contains(b, "..") ||
-		strings.Contains(b, "@{") || b == "@" {
-		return fmt.Errorf("invalid branch name %q", b)
-	}
-	for _, r := range b {
-		if r <= 0x20 || r == 0x7f || unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) ||
-			unicode.Is(unicode.Cs, r) || unicode.Is(unicode.Co, r) || unicode.IsSpace(r) {
-			return fmt.Errorf("invalid control/format character in branch %q", b)
-		}
-		if strings.ContainsRune("~^:?*[\\", r) {
-			return fmt.Errorf("invalid character %q in branch %q", r, b)
-		}
-	}
-	for seg := range strings.SplitSeq(b, "/") {
-		if seg == "" || strings.HasPrefix(seg, ".") || strings.HasSuffix(seg, ".lock") {
-			return fmt.Errorf("invalid branch segment %q in %q", seg, b)
-		}
-	}
-	return nil
-}
-
 // ParseBoxTarget parses and validates a box target name.
 func ParseBoxTarget(raw string, cat *Catalog) (Target, error) {
 	if len(raw) > MaxTargetLength || grantval.ContainsDisallowedRune(raw) || !reBox.MatchString(raw) {
@@ -622,10 +515,7 @@ func Covers(held, req Pair) bool {
 	if held.Target == req.Target {
 		return true
 	}
-	if held.Target.Kind == TargetRepo &&
-		(req.Target.Kind == TargetRepoBranch || req.Target.Kind == TargetRepoPR) &&
-		held.Target.Owner == req.Target.Owner &&
-		held.Target.Repo == req.Target.Repo {
+	if githubpolicy.CoversRepo(held.Target, req.Target) {
 		return true
 	}
 	return false

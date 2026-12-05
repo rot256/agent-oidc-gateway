@@ -284,7 +284,7 @@ func ValidateRepo(raw string) (owner, repo string, err error) {
 	if raw == "" || strings.ContainsAny(raw, "@#?%\\") {
 		return "", "", fmt.Errorf("%w: invalid repository %q", ErrInvalidInput, raw)
 	}
-	target, err := grants.ParseRepoTarget(raw)
+	target, err := githubpolicy.ParseRepoTarget(raw)
 	if err != nil || target.Kind != grants.TargetRepo {
 		return "", "", fmt.Errorf("%w: repository must be owner/repo", ErrInvalidInput)
 	}
@@ -300,7 +300,7 @@ func ValidateBranch(owner, repo, branch string) error {
 	if branch == "" || strings.ContainsAny(branch, ":@#?%\\") {
 		return fmt.Errorf("%w: invalid branch name", ErrInvalidInput)
 	}
-	t, err := grants.ParseRepoTarget(owner + "/" + repo + "@" + branch)
+	t, err := githubpolicy.ParseRepoTarget(owner + "/" + repo + "@" + branch)
 	if err != nil || t.Kind != grants.TargetRepoBranch {
 		return fmt.Errorf("%w: invalid branch name", ErrInvalidInput)
 	}
