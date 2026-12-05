@@ -122,26 +122,6 @@ func extractOptionalPositiveInt(m map[string]any, key string) (int64, bool, erro
 	return id, true, nil
 }
 
-func extractOptionalPositiveIntList(m map[string]any, key string) ([]int64, error) {
-	v, ok := m[key]
-	if !ok || v == nil {
-		return nil, nil
-	}
-	arr, ok := v.([]any)
-	if !ok {
-		return nil, fmt.Errorf("field %q must be an array", key)
-	}
-	out := make([]int64, 0, len(arr))
-	for i, item := range arr {
-		id, err := parsePositiveJSONInt64(item)
-		if err != nil {
-			return nil, fmt.Errorf("field %q[%d]: %w", key, i, err)
-		}
-		out = append(out, id)
-	}
-	return out, nil
-}
-
 func extractOptionalString(m map[string]any, key string) (string, bool, error) {
 	v, ok := m[key]
 	if !ok || v == nil {
