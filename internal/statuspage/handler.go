@@ -26,6 +26,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 const (
@@ -1389,11 +1390,13 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 	_, _ = w.Write([]byte("revoked\n"))
 }
 
-// uiAllowedLogEvents is the explicit allowlist of audit event names shown on
-// `/log`. Pending-request events (such as request_created, request_declined,
-// request_expired, approval_denied, approval_decline_denied) and any unlisted
-// events are dropped so `/log` never acts as a pending-request discovery
-// channel (§5.2, §10b).
+// uiAllowedLogEvents is the core part of the explicit allowlist of audit
+// event names shown on `/log`; backend events come from each backend's
+// UILogEvents (see uiLogEventAllowed, the full allowlist). Pending-request
+// events (such as request_created, request_declined, request_expired,
+// approval_denied, approval_decline_denied) and any unlisted events are
+// dropped so `/log` never acts as a pending-request discovery channel (§5.2,
+// §10b).
 var uiAllowedLogEvents = map[string]struct{}{
 	"aws_credentials_issued":        {},
 	"aws_credentials_unavailable":   {},
@@ -1447,10 +1450,6 @@ var uiAllowedLogEvents = map[string]struct{}{
 	"status_cert_reload_failed":     {},
 	"status_cert_reloaded":          {},
 	"status_listener_started":       {},
-	"token_destination_mismatch":    {},
-	"token_proxy_denied":            {},
-	"token_proxy_panic":             {},
-	"token_proxy_request":           {},
 	"ui_login_failed":               {},
 	"ui_login_not_authorized":       {},
 	"ui_login_start_failed":         {},
@@ -1459,10 +1458,19 @@ var uiAllowedLogEvents = map[string]struct{}{
 	"unlock_failed":                 {},
 }
 
+// uiLogEventAllowed reports whether the audit event name is on the /log
+// allowlist: the core events above or a backend's UILogEvents.
+func uiLogEventAllowed(name string) bool {
+	if _, ok := uiAllowedLogEvents[name]; ok {
+		return true
+	}
+	return slices.Contains(secretpolicy.UILogEvents, name)
+}
+
 func filterLogForUI(entries []auditlog.Entry) []auditlog.Entry {
 	out := make([]auditlog.Entry, 0, len(entries))
 	for _, e := range entries {
-		if _, ok := uiAllowedLogEvents[e.Message]; !ok {
+		if !uiLogEventAllowed(e.Message) {
 			continue
 		}
 		hasRequest := false
@@ -1541,14 +1549,7 @@ func pairToApproveRow(p grants.Pair, lifetime string) approveRow {
 		row.Target = p.Target.AWS.Template
 		row.Detail = p.Target.AWS.Resource
 	case grants.TargetDestination:
-		host := p.Target.Destination
-		if u, err := url.Parse(p.Target.Destination); err == nil && u.Host != "" {
-			host = u.Host
-		}
-		row.Target = host
-		if p.Target.Secret != "" {
-			row.Detail = p.Target.Secret
-		}
+		row.Target, row.Detail = secretpolicy.ApproveRow(p.Target)
 	case grants.TargetCloudflare:
 		row.Target = p.Target.Cloudflare
 	case grants.TargetNone:
@@ -1573,8 +1574,8 @@ func pairToApproveRow(p grants.Pair, lifetime string) approveRow {
 		row.PermLabel = "issues"
 	case "sign:commit":
 		row.PermLabel = "sign commits"
-	case "token:use":
-		row.PermLabel = "api key"
+	case secretpolicy.PermTokenUse:
+		row.PermLabel = secretpolicy.PermLabel
 	default:
 		if strings.HasPrefix(p.Permission, "ssh:") {
 			parts := strings.Split(p.Permission, ":")

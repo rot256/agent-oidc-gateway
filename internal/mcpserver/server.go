@@ -727,17 +727,7 @@ func renderCapabilities(out CapabilitiesOutput) string {
 			writeIndentedDescription(&b, box.Description, "    ")
 		}
 	}
-	if len(out.Secrets) > 0 {
-		b.WriteString("\nRegistered tokenized secrets:\n")
-		for _, sec := range out.Secrets {
-			if sec.Upgrade {
-				fmt.Fprintf(&b, "  - %s -> %s (upgrade)\n", sec.Name, strings.Join(sec.Destinations, ", "))
-			} else {
-				fmt.Fprintf(&b, "  - %s -> %s\n", sec.Name, strings.Join(sec.Destinations, ", "))
-			}
-			writeIndentedDescription(&b, sec.Description, "    ")
-		}
-	}
+	secretpolicy.RenderCapabilities(&b, out.Secrets, writeIndentedDescription)
 	if len(out.AWSTemplates) > 0 {
 		b.WriteString("\nAWS role templates:\n")
 		for _, template := range out.AWSTemplates {
