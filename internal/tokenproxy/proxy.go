@@ -628,6 +628,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 
+	if scanner != nil {
+		// Once the response is over the rest of the upload is moot, but the
+		// transport may still be waiting for it while holding the request
+		// body's lock; unblock that read before the deferred scanner.Close,
+		// or the client would not see the end of the response until it
+		// sent more bytes.
+		defer func() {
+			if !scanner.SrcDone() {
+				_ = rc.SetReadDeadline(time.Now())
+			}
+		}()
+	}
+
 	if scanner != nil && scanner.Found() {
 		h.logWarn("token_proxy_denied",
 			"reason", "token_in_body",
@@ -640,6 +653,21 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"status", http.StatusForbidden,
 		)
 		http.Error(w, "token not allowed in request body", http.StatusForbidden)
+		return
+	}
+
+	if IsPartialResponse(resp) {
+		h.logWarn("token_proxy_denied",
+			"reason", "partial_response",
+			"session", authRes.SessionID,
+			"grant", authRes.GrantID,
+			"secret_name", authRes.SecretName,
+			"destination", destOrigin,
+			"method", r.Method,
+			"path", upstreamPath,
+			"status", http.StatusBadGateway,
+		)
+		http.Error(w, "upstream partial response not allowed", http.StatusBadGateway)
 		return
 	}
 
@@ -755,18 +783,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	})
 	defer setOnRevoke(nil)
-	if scanner != nil {
-		// Once the response is over the rest of the upload is moot, but the
-		// transport may still be waiting for it while holding the request
-		// body's lock; unblock that read before the deferred scanner.Close,
-		// or the client would not see the end of the response until it
-		// sent more bytes.
-		defer func() {
-			if !scanner.SrcDone() {
-				_ = rc.SetReadDeadline(time.Now())
-			}
-		}()
-	}
 
 	stream := newStreamRedactor(redactor)
 	defer stream.Clear()
@@ -1082,6 +1098,8 @@ var strippedForwardHeaders = map[string]struct{}{
 	"Accept-Encoding":   {},
 	"Expect":            {},
 	"Forwarded":         {},
+	"If-Range":          {},
+	"Range":             {},
 	"X-Forwarded-For":   {},
 	"X-Forwarded-Host":  {},
 	"X-Forwarded-Proto": {},

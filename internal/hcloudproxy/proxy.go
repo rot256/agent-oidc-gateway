@@ -473,6 +473,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 
+	if tokenproxy.IsPartialResponse(resp) {
+		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "partial_response", http.StatusBadGateway)
+		http.Error(w, "upstream partial response not allowed", http.StatusBadGateway)
+		return
+	}
+
 	if resp.StatusCode == http.StatusSwitchingProtocols {
 		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "unexpected_upgrade", http.StatusBadGateway)
 		http.Error(w, "unexpected protocol upgrade from upstream", http.StatusBadGateway)
@@ -782,7 +788,7 @@ func (h *Handler) listResources(
 		_ = resp.Body.Close()
 		cancel()
 
-		if resp.StatusCode != http.StatusOK || readErr != nil || len(body) > maxPreflightBytes {
+		if resp.StatusCode != http.StatusOK || tokenproxy.IsPartialResponse(resp) || readErr != nil || len(body) > maxPreflightBytes {
 			return nil, errUpstreamFailed
 		}
 
@@ -914,7 +920,7 @@ func (h *Handler) fetchResource(
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, errUpstreamNotFound
 	}
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusOK || tokenproxy.IsPartialResponse(resp) {
 		return nil, errUpstreamFailed
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPreflightBytes+1))
