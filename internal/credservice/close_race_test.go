@@ -105,7 +105,6 @@ type concCallTarget interface {
 	SignCommit(ctx context.Context, sessionID string, payload []byte) (*SignCommitResult, error)
 	ApproveRequest(ctx context.Context, requestID, actorUsername string, actorGroups []string) (*ApproveRequestResult, error)
 	AccessStatus(ctx context.Context, req AccessStatusInput) (*AccessStatusResult, error)
-	RefreshAccess(ctx context.Context, client, sessionKey string) (*RefreshAccessResult, error)
 	ReleaseAccess(ctx context.Context, client, sessionKey string) error
 }
 
@@ -161,10 +160,6 @@ func concAfterCloseCalls(mgr concCallTarget, s concFullSession, pubKey string) m
 		},
 		"AccessStatus": func() error {
 			_, err := mgr.AccessStatus(ctx, AccessStatusInput{SessionKey: s.key, RequestID: s.pendingID})
-			return err
-		},
-		"RefreshAccess": func() error {
-			_, err := mgr.RefreshAccess(ctx, "", s.key)
 			return err
 		},
 		"ReleaseAccess": func() error {

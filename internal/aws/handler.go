@@ -246,7 +246,7 @@ func (h *Handler) issue(ctx context.Context, grant Authorization) (response, boo
 		Code: "Success", AccessKeyID: sdk.ToString(child.Credentials.AccessKeyId),
 		SecretAccessKey: sdk.ToString(child.Credentials.SecretAccessKey),
 		Token:           sdk.ToString(child.Credentials.SessionToken),
-		Expiration:      minTime(*child.Credentials.Expiration, bound).UTC(),
+		Expiration:      minTime(minTime(*child.Credentials.Expiration, bound), policyEnd.Truncate(time.Second)).UTC(),
 	}
 	h.log.Info(AuditCredentialsIssued, append(audit, "expires_at", result.Expiration.Format(time.RFC3339),
 		"assume_role_session_utilization", sdk.ToInt32(parent.SessionTokenUtilization),

@@ -158,8 +158,7 @@ type HetznerAuthResult struct {
 	ExpiresAt       time.Time
 	Ctx             context.Context
 	Done            <-chan struct{}
-	GrantContexts   []context.Context
-	ConfirmUse      func(used []grantval.Pair) bool
+	ConfirmUse      func(used []grantval.Pair) ([]context.Context, bool)
 }
 
 // AppendProjectPairs appends the Hetzner pairs of pairs that name project

@@ -52,24 +52,6 @@ func TestTimingRequestDeadlineReadUnderLock(t *testing.T) {
 	}
 }
 
-func TestTimingRefreshDeadlineReadUnderLock(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		cfg := testConfig()
-		cfg.Lifetimes.SessionIdle = cfg.Lifetimes.Access + config.Duration(time.Hour)
-		mgr, atDeadlineUnderLock := newDeadlineManager(t, cfg)
-		defer mgr.Close()
-		refresh := true
-		req := timingRequest(t, mgr, "", "", &refresh)
-		approved := approveRequest(t, mgr, req.RequestID)
-		atDeadlineUnderLock(approved.ExpiresAt)
-
-		res, err := mgr.RefreshAccess(context.Background(), "", req.SessionKey)
-		if !errors.Is(err, ErrGrantNotRefreshable) {
-			t.Fatalf("RefreshAccess at grant expiry = %+v, %v, want ErrGrantNotRefreshable", res, err)
-		}
-	})
-}
-
 func TestTimingRequestRejectsIdleSessionAtLock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := testConfig()

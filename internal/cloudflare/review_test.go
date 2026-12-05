@@ -206,7 +206,6 @@ func TestReviewSoundConcurrentLifecycle(t *testing.T) {
 					if err != nil {
 						return
 					}
-					m.Extend(gid, end.Add(time.Duration(10+j)*time.Minute))
 					time.Sleep(10 * time.Millisecond) // several sweeps pass
 					found := false
 					for _, tk := range f.Snapshot() {

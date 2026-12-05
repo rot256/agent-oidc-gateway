@@ -43,7 +43,7 @@ func newTestHarnessWithAgentLabels(t *testing.T, stagingAgentLabelKeys []string)
 
 // newTestHarnessWithConfig lets a test adjust the gateway config before the
 // credential service starts.
-func newTestHarnessWithConfig(t *testing.T, stagingAgentLabelKeys []string, adjust func(*config.Config)) *testHarness {
+func newTestHarnessWithConfig(t *testing.T, stagingAgentLabelKeys []string, adjust func(*config.Config), opts ...credservice.ManagerOption) *testHarness {
 	t.Helper()
 
 	api := startFakeHetznerAPI(t, map[string]string{
@@ -164,7 +164,7 @@ func newTestHarnessWithConfig(t *testing.T, stagingAgentLabelKeys []string, adju
 
 	var logBuf bytes.Buffer
 	log := auditlog.New(&logBuf, 500)
-	svc, err := credservice.NewUnlocked(cfg, log)
+	svc, err := credservice.NewUnlocked(cfg, log, opts...)
 	if err != nil {
 		t.Fatalf("NewUnlocked: %v", err)
 	}

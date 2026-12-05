@@ -105,7 +105,7 @@ const unlockPageHTML = `<!DOCTYPE html>
 </html>
 `
 
-const lifetimePillTemplate = `{{define "lifetimePills"}}{{if .Label}}<span class="pill life{{if .Never}} never{{end}}" title="{{.Title}}">{{.Label}}</span>{{if .Refresh}} <span class="pill refresh" title="{{.Title}}">refresh</span>{{end}}{{end}}{{end}}`
+const lifetimePillTemplate = `{{define "lifetimePills"}}{{if .Label}}<span class="pill life{{if .Never}} never{{end}}" title="{{.Title}}">{{.Label}}</span>{{if .Refresh}} <span class="pill refresh" title="{{.RefreshTitle}}">refresh</span>{{end}}{{end}}{{end}}`
 
 const approvePageHTML = lifetimePillTemplate + `<!DOCTYPE html>
 <html lang="en">

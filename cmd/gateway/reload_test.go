@@ -465,7 +465,8 @@ func TestReloadNarrowsGrantAndPreservesLifetime(t *testing.T) {
 	})
 	ctx := context.Background()
 	svc := f.gateway.svc
-	res, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Client: "test-agent", Pairs: []credservice.PairInput{
+	hard := false
+	res, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Client: "test-agent", Refresh: &hard, Pairs: []credservice.PairInput{
 		{Permission: "token:use", Target: "api@" + reloadOrigin},
 		{Permission: "token:use", Target: "pending@" + reloadOrigin},
 	}})
@@ -477,13 +478,12 @@ func TestReloadNarrowsGrantAndPreservesLifetime(t *testing.T) {
 		tokens[token.Secret] = token.Token
 	}
 	before, err := svc.Capabilities(ctx, "test-agent", res.SessionKey)
-	if err != nil || len(before.LiveGrants) != 1 {
-		t.Fatalf("expected one combined grant: %v", err)
+	if err != nil || len(before.LiveGrants) != 2 {
+		t.Fatalf("expected two independently expiring grants: %v", err)
 	}
 	next := strings.NewReplacer(
 		"\n  pending: none\n", "\n",
 		"access: 12h", "access: 10m",
-		"refresh_window: 24h", "refresh_window: 1h",
 		"\ngithub:", "\ngithub:\n  repos: {acme/unrelated: {protected_paths: [ops]}}",
 	).Replace(f.plaintext) + `  newly-added:
     value: unrelated

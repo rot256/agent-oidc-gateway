@@ -98,6 +98,17 @@ func TestParseStrict_ClientTokenHashValidation(t *testing.T) {
 		t.Fatalf("AuthenticateClient after ParseStrict = (%q, %v)", name, ok)
 	}
 
+	if limit := cfg.Clients["claude"].SessionLimit(); limit != DefaultMaxClientSessions {
+		t.Fatalf("default session limit = %d", limit)
+	}
+	withLimit, err := ParseStrict([]byte(withValid + "    max_sessions: 3\n"))
+	if err != nil || withLimit.Clients["claude"].SessionLimit() != 3 {
+		t.Fatalf("validate client cap: %v", err)
+	}
+	if _, err := ParseStrict([]byte(withValid + "    max_sessions: -1\n")); err == nil || !strings.Contains(err.Error(), "max_sessions") {
+		t.Fatalf("accepted negative client cap: %v", err)
+	}
+
 	withUnknownPrefix := baseNoClients + "\nclients:\n  claude:\n    token_hash: \"sha512:" + strings.Repeat("a", 64) + "\"\n"
 	if _, err := ParseStrict([]byte(withUnknownPrefix)); err == nil || !strings.Contains(err.Error(), "sha256:") {
 		t.Fatalf("expected unknown prefix error, got %v", err)

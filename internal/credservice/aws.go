@@ -41,7 +41,8 @@ func (c *memoryCore) authorizeAWSTokenFor(handler *aws.Handler, raw, template st
 	if s == nil || g == nil {
 		return aws.Authorization{}, false
 	}
-	g.use(s, now)
+	c.useTokenLocked(s, rec, now)
+	g = c.bestTokenGrantLocked(rec, now)
 	return aws.Authorization{
 		SessionID: s.id,
 		GrantID:   g.id,

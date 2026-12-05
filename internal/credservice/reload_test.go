@@ -3,9 +3,13 @@ package credservice
 import (
 	"context"
 	"io"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"filippo.io/age"
 
@@ -13,8 +17,10 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
 type observedIdentity struct {
@@ -137,7 +143,7 @@ func TestCloudflareReloadRetiresManagerAndKeepsUnchangedScope(t *testing.T) {
 	}
 	core.mu.Lock()
 	g := core.sessionsByID[grant.SessionID].grants[grant.GrantID]
-	queuedToken, job, err := core.issueCloudflareTokenLocked(g, g.pairs[0])
+	_, job, err := core.issueTokenLocked(core.sessionsByID[grant.SessionID], g, g.pairs[0])
 	core.mu.Unlock()
 	if err != nil {
 		t.Fatal(err)
@@ -159,7 +165,7 @@ func TestCloudflareReloadRetiresManagerAndKeepsUnchangedScope(t *testing.T) {
 	if failures := core.runDeferredMints(ctx, []deferredMint{job}); len(failures) != 0 {
 		t.Fatalf("retired mint removed a surviving pair: %v", failures)
 	}
-	after, err := mgr.AuthorizeToken(ctx, queuedToken.Token, queuedToken.Destination)
+	after, err := mgr.AuthorizeToken(ctx, grant.Tokens[0].Token, grant.Tokens[0].Destination)
 	if err != nil || after.SecretValue == before.SecretValue {
 		t.Fatalf("replacement manager did not mint an updated upstream credential: %v", err)
 	}
@@ -185,4 +191,70 @@ func TestReloadRejectsSSHListenerAndGitUpstreamChanges(t *testing.T) {
 			t.Fatalf("restart-required %s: %v", tc.field, err)
 		}
 	}
+}
+
+func TestDormantGatewayTokenLosesApprovalOnReload(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := testConfig()
+		cfg.Access["secrets"] = &config.AccessEntry{None: true}
+		mgr, core := reloadTestCore(t, cfg, WithGitHubRepoResolver(githubrepo.Resolve))
+		ctx := t.Context()
+		r, err := mgr.RequestAccess(ctx, RequestAccessInput{Client: "agent", Pairs: []PairInput{
+			{Permission: "token:use", Target: "https://api.openai.com", Lifetime: "1m"},
+			{Permission: "github:read", Target: "acme/keep", Lifetime: "never"},
+		}})
+		if err != nil || len(r.Tokens) != 1 {
+			t.Fatalf("request: %+v, %v", r, err)
+		}
+		approveRequest(t, mgr, r.RequestID)
+		time.Sleep(time.Minute)
+		if _, err := mgr.Capabilities(ctx, "agent", r.SessionKey); err != nil {
+			t.Fatal(err)
+		}
+		next := *cfg
+		next.Access = maps.Clone(cfg.Access)
+		delete(next.Access, "secrets")
+		if err := mgr.applyConfig(core, &next, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := mgr.applyConfig(core, cfg, nil); err != nil {
+			t.Fatal(err)
+		}
+		reissue, err := mgr.RequestAccess(ctx, RequestAccessInput{Client: "agent", SessionKey: r.SessionKey, Pairs: []PairInput{
+			{Permission: "token:use", Target: "https://api.openai.com", Lifetime: "1m"},
+		}})
+		if err != nil || len(reissue.Tokens) != 1 || reissue.Tokens[0].Token == r.Tokens[0].Token {
+			t.Fatalf("reload did not discard old dormant handle: %+v, %v", reissue, err)
+		}
+	})
+}
+
+func TestReloadKeepsDormantTokenForUnchangedHetznerProject(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := testConfig()
+		cfg.CredentialGroups["hetzner"] = []string{"hcloud:read *"}
+		cfg.Access["hetzner"] = &config.AccessEntry{None: true}
+		cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{
+			"one": {Token: "one"}, "two": {Token: "two"},
+		}
+		mgr, core := reloadTestCore(t, cfg, WithGitHubRepoResolver(githubrepo.Resolve))
+		ctx := t.Context()
+		pairs := []PairInput{{Permission: "hcloud:read", Target: "one", Lifetime: "1m"}, {Permission: "hcloud:read", Target: "two", Lifetime: "1m"}}
+		r, err := mgr.RequestAccess(ctx, RequestAccessInput{Client: "agent", Pairs: append(slices.Clone(pairs), PairInput{Permission: "github:read", Target: "acme/keep", Lifetime: "never"})})
+		if err != nil || len(r.Tokens) != 2 {
+			t.Fatalf("request: %+v, %v", r, err)
+		}
+		approveRequest(t, mgr, r.RequestID)
+		time.Sleep(time.Minute)
+		next := *cfg
+		next.Hetzner.Projects = maps.Clone(cfg.Hetzner.Projects)
+		next.Hetzner.Projects["two"] = hetznerpolicy.HetznerProjectConfig{Token: "replacement"}
+		if err := mgr.applyConfig(core, &next, nil); err != nil {
+			t.Fatal(err)
+		}
+		out, err := mgr.RequestAccess(ctx, RequestAccessInput{Client: "agent", SessionKey: r.SessionKey, Pairs: pairs})
+		if err != nil || len(out.Tokens) != 1 || len(out.ReusedTokens) != 1 || out.ReusedTokens[0].Destination != "/hcloud/one/v1" {
+			t.Fatalf("expected to retain only the unchanged project's handle: %+v, %v", out, err)
+		}
+	})
 }
