@@ -114,18 +114,18 @@ func CoversMode(held, req grantval.Pair) bool {
 		(req.Permission == held.Permission+":exec" || req.Permission == held.Permission+":sftp")
 }
 
-// WideIndexPermission returns the `ssh:<box>:<account>` permission of a
-// box pair with an `:exec` or `:sftp` permission, under which a covering
-// grant is indexed with the same target, and false for any other pair.
-func WideIndexPermission(p grantval.Pair) (string, bool) {
+// WidePair returns the base box pair that can cover an exec or sftp pair.
+func WidePair(p grantval.Pair) (grantval.Pair, bool) {
 	if p.Target.Kind != grantval.TargetBox || !strings.HasPrefix(p.Permission, "ssh:") {
-		return "", false
+		return grantval.Pair{}, false
 	}
 	if base, ok := strings.CutSuffix(p.Permission, ":exec"); ok && strings.Count(base, ":") == 2 {
-		return base, true
+		p.Permission = base
+		return p, true
 	}
 	if base, ok := strings.CutSuffix(p.Permission, ":sftp"); ok && strings.Count(base, ":") == 2 {
-		return base, true
+		p.Permission = base
+		return p, true
 	}
-	return "", false
+	return grantval.Pair{}, false
 }

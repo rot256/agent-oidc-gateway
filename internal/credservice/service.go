@@ -388,8 +388,8 @@ func (c *memoryCore) mintGrantTokenLocked(g *grantState, pair grants.Pair) (Issu
 	return token, nil
 }
 
-// mintsGrantToken reports whether a granted pair with this permission gets
-// a gwt_ token from mintGrantTokenLocked: tokenized secrets and AWS.
+// mintsGrantToken reports whether this permission uses mintGrantTokenLocked
+// directly.
 func mintsGrantToken(permission string) bool {
 	return secretpolicy.IsPermission(permission) || aws.IsPermission(permission)
 }
@@ -736,25 +736,21 @@ func pairIndexKey(p grants.Pair) string {
 	return p.Permission + "\x00" + p.Target.String()
 }
 
-func repoWideIndexKey(p grants.Pair) (string, bool) {
-	if wide, ok := githubpolicy.WideIndexTarget(p.Target); ok {
-		return p.Permission + "\x00" + wide, true
+func wideIndexKey(p grants.Pair) (string, bool) {
+	var wide grants.Pair
+	var ok bool
+	switch p.Target.Kind {
+	case grants.TargetRepoBranch, grants.TargetRepoPR:
+		wide, ok = githubpolicy.WidePair(p)
+	case grants.TargetBox:
+		wide, ok = sshpolicy.WidePair(p)
+	case grants.TargetHetznerProject, grants.TargetHCloudDNS:
+		wide, ok = hetznerpolicy.WidePair(p)
 	}
-	return "", false
-}
-
-func sshWideIndexKey(p grants.Pair) (string, bool) {
-	if base, ok := sshpolicy.WideIndexPermission(p); ok {
-		return base + "\x00" + p.Target.String(), true
+	if !ok {
+		return "", false
 	}
-	return "", false
-}
-
-func hetznerWideIndexKey(p grants.Pair) (string, bool) {
-	if wide, ok := hetznerpolicy.WidePair(p); ok {
-		return pairIndexKey(wide), true
-	}
-	return "", false
+	return pairIndexKey(wide), true
 }
 
 func (c *memoryCore) indexGrantLocked(s *sessionState, g *grantState) {
@@ -928,13 +924,7 @@ func (c *memoryCore) findCoveringGrantLocked(s *sessionState, reqPair grants.Pai
 	}
 
 	checkCandidates(s.grantIndex[pairIndexKey(reqPair)])
-	if wideKey, ok := repoWideIndexKey(reqPair); ok {
-		checkCandidates(s.grantIndex[wideKey])
-	}
-	if wideKey, ok := sshWideIndexKey(reqPair); ok {
-		checkCandidates(s.grantIndex[wideKey])
-	}
-	if wideKey, ok := hetznerWideIndexKey(reqPair); ok {
+	if wideKey, ok := wideIndexKey(reqPair); ok {
 		checkCandidates(s.grantIndex[wideKey])
 	}
 	return best
@@ -946,21 +936,7 @@ func (c *memoryCore) findLiveGrantForPairLocked(s *sessionState, pair grants.Pai
 			return g
 		}
 	}
-	if wideKey, ok := repoWideIndexKey(pair); ok {
-		for _, g := range s.grantIndex[wideKey] {
-			if c.isGrantLiveLocked(g, now) {
-				return g
-			}
-		}
-	}
-	if wideKey, ok := sshWideIndexKey(pair); ok {
-		for _, g := range s.grantIndex[wideKey] {
-			if c.isGrantLiveLocked(g, now) {
-				return g
-			}
-		}
-	}
-	if wideKey, ok := hetznerWideIndexKey(pair); ok {
+	if wideKey, ok := wideIndexKey(pair); ok {
 		for _, g := range s.grantIndex[wideKey] {
 			if c.isGrantLiveLocked(g, now) {
 				return g
@@ -995,9 +971,13 @@ func (c *memoryCore) dropSessionTokensLocked(s *sessionState) {
 }
 
 func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) (*CapabilitiesResult, error) {
-	perms := slices.Concat(githubpolicy.PermissionCapabilities(), sshpolicy.SigningPermissionCapabilities(), []PermissionCapability{
-		{Permission: secretpolicy.PermTokenUse, Description: secretpolicy.PermissionDescription, TargetFormat: secretpolicy.TargetFormat},
-	}, sshpolicy.BoxPermissionCapabilities(), hetznerpolicy.PermissionCapabilities())
+	perms := slices.Concat(
+		githubpolicy.PermissionCapabilities(),
+		sshpolicy.SigningPermissionCapabilities(),
+		secretpolicy.PermissionCapabilities(),
+		sshpolicy.BoxPermissionCapabilities(),
+		hetznerpolicy.PermissionCapabilities(),
+	)
 
 	repoPolicies := githubpolicy.Capabilities(c.cfg.GitHub.Repos)
 
@@ -1051,18 +1031,18 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 
 func (c *memoryCore) RequestAccess(ctx context.Context, req RequestAccessInput) (*RequestAccessResult, error) {
 	var (
-		cfJobs     []cloudflareJob
+		mints      []deferredMint
 		autoGrants []*grantState
 	)
-	res, err := c.requestAccess(ctx, req, &cfJobs, &autoGrants)
-	if err != nil || len(cfJobs) == 0 {
+	res, err := c.requestAccess(ctx, req, &mints, &autoGrants)
+	if err != nil || len(mints) == 0 {
 		return res, err
 	}
-	failures := c.runCloudflareJobs(ctx, cfJobs)
+	failures := c.runDeferredMints(ctx, mints)
 	if len(failures) == 0 {
 		return res, nil
 	}
-	res.Tokens = withoutFailed(res.Tokens, cfJobs, failures)
+	res.Tokens = withoutFailed(res.Tokens, mints, failures)
 	res.AutoGrantedPairs = withoutPairs(res.AutoGrantedPairs, failures)
 	if res.GrantedImmediately {
 		res.Pairs = withoutPairs(res.Pairs, failures)
@@ -1077,7 +1057,7 @@ func (c *memoryCore) RequestAccess(ctx context.Context, req RequestAccessInput) 
 	return res, nil
 }
 
-func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, cfJobs *[]cloudflareJob, autoGrants *[]*grantState) (*RequestAccessResult, error) {
+func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, mints *[]deferredMint, autoGrants *[]*grantState) (*RequestAccessResult, error) {
 	if len(req.Pairs) == 0 {
 		return nil, errors.New("at least one (permission, target) pair is required")
 	}
@@ -1274,7 +1254,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 						return nil, tokErr
 					}
 					autoTokens = append(autoTokens, tok)
-					*cfJobs = append(*cfJobs, job)
+					*mints = append(*mints, job)
 				}
 			}
 			for _, hs := range hetznerpolicy.TokenSpecs(bucket.pairs) {
@@ -1727,10 +1707,10 @@ func (c *memoryCore) AccessStatus(ctx context.Context, req AccessStatusInput) (*
 		ExpiresAt: pr.expiresAt,
 		Reason:    pr.reason,
 	}
-	var cfJobs []cloudflareJob
+	var mints []deferredMint
 	if state != RequestPending || waitSec == 0 {
 		if state == RequestApproved {
-			toks, tokErr := c.issueApprovedTokensLocked(s, pr, now, &cfJobs)
+			toks, tokErr := c.issueApprovedTokensLocked(s, pr, now, &mints)
 			if tokErr != nil {
 				c.mu.Unlock()
 				return nil, tokErr
@@ -1738,7 +1718,7 @@ func (c *memoryCore) AccessStatus(ctx context.Context, req AccessStatusInput) (*
 			res.Tokens = toks
 		}
 		c.mu.Unlock()
-		return c.finishAccessStatus(ctx, res, pr, cfJobs)
+		return c.finishAccessStatus(ctx, res, pr, mints)
 	}
 	if s.activePolls >= maxPollsPerSession {
 		c.mu.Unlock()
@@ -1771,7 +1751,7 @@ func (c *memoryCore) AccessStatus(ctx context.Context, req AccessStatusInput) (*
 	res.Status = pr.state
 	res.Reason = pr.reason
 	if pr.state == RequestApproved {
-		toks, tokErr := c.issueApprovedTokensLocked(s, pr, wakeNow, &cfJobs)
+		toks, tokErr := c.issueApprovedTokensLocked(s, pr, wakeNow, &mints)
 		if tokErr != nil {
 			c.mu.Unlock()
 			return nil, tokErr
@@ -1779,16 +1759,16 @@ func (c *memoryCore) AccessStatus(ctx context.Context, req AccessStatusInput) (*
 		res.Tokens = toks
 	}
 	c.mu.Unlock()
-	return c.finishAccessStatus(ctx, res, pr, cfJobs)
+	return c.finishAccessStatus(ctx, res, pr, mints)
 }
 
-// finishAccessStatus mints the Cloudflare tokens behind newly issued gwt_
-// tokens; a failure revokes the grant and fails the call.
-func (c *memoryCore) finishAccessStatus(ctx context.Context, res *AccessStatusResult, pr *pendingRequest, cfJobs []cloudflareJob) (*AccessStatusResult, error) {
+// finishAccessStatus completes upstream minting and records which pairs failed
+// so later polls return the same issuance outcome.
+func (c *memoryCore) finishAccessStatus(ctx context.Context, res *AccessStatusResult, pr *pendingRequest, mints []deferredMint) (*AccessStatusResult, error) {
 	var failures []PairFailure
-	if len(cfJobs) > 0 {
-		failures = c.runCloudflareJobs(ctx, cfJobs)
-		res.Tokens = withoutFailed(res.Tokens, cfJobs, failures)
+	if len(mints) > 0 {
+		failures = c.runDeferredMints(ctx, mints)
+		res.Tokens = withoutFailed(res.Tokens, mints, failures)
 	}
 	// The issuance outcome is kept on the request, apart from the approval,
 	// so every later poll reports the same failures and surviving pairs.
@@ -1805,7 +1785,7 @@ func (c *memoryCore) finishAccessStatus(ctx context.Context, res *AccessStatusRe
 	return res, nil
 }
 
-func (c *memoryCore) issueApprovedTokensLocked(s *sessionState, pr *pendingRequest, now time.Time, cfJobs *[]cloudflareJob) ([]IssuedToken, error) {
+func (c *memoryCore) issueApprovedTokensLocked(s *sessionState, pr *pendingRequest, now time.Time, mints *[]deferredMint) ([]IssuedToken, error) {
 	if pr.state != RequestApproved || pr.tokensIssued || len(pr.approvedTokenPairs) == 0 {
 		return nil, nil
 	}
@@ -1829,7 +1809,7 @@ func (c *memoryCore) issueApprovedTokensLocked(s *sessionState, pr *pendingReque
 				return nil, err
 			}
 			issued = append(issued, tok)
-			*cfJobs = append(*cfJobs, job)
+			*mints = append(*mints, job)
 			continue
 		}
 		var (
@@ -2039,21 +2019,21 @@ func (c *memoryCore) BoxCredentials(box, account string) (*sshpolicy.BoxCredenti
 }
 
 func (c *memoryCore) AuthorizeToken(ctx context.Context, rawToken, requestedDest string) (*TokenAuthResult, error) {
-	meta, cfJob, err := c.authorizeToken(rawToken, requestedDest)
-	if err != nil || cfJob == nil {
+	meta, mint, err := c.authorizeToken(rawToken, requestedDest)
+	if err != nil || mint == nil {
 		return meta, err
 	}
-	// Cloudflare: fetch (or mint or extend) the grant's token outside c.mu.
-	val, err := c.cf.TokenForPair(ctx, cfJob.ctx, cfJob.grant.id, cfJob.pair, cfJob.end)
+	// Fetch the upstream credential outside c.mu.
+	val, err := c.cf.TokenForPair(ctx, mint.ctx, mint.grant.id, mint.pair, mint.end)
 	if err != nil {
 		return meta, fmt.Errorf("%w: %s", ErrAccessDenied, cloudflare.ErrMint)
 	}
 	meta.SecretValue = val
-	meta.OnUpstreamStatus = c.cf.RejectionHandler(cfJob.grant.id, cfJob.pair, val)
+	meta.OnUpstreamStatus = c.cf.RejectionHandler(mint.grant.id, mint.pair, val)
 	return meta, nil
 }
 
-func (c *memoryCore) authorizeToken(rawToken, requestedDest string) (*TokenAuthResult, *cloudflareJob, error) {
+func (c *memoryCore) authorizeToken(rawToken, requestedDest string) (*TokenAuthResult, *deferredMint, error) {
 	if !strings.HasPrefix(rawToken, tokenPrefix) {
 		return nil, nil, ErrInvalidToken
 	}
@@ -2118,7 +2098,7 @@ func (c *memoryCore) authorizeToken(rawToken, requestedDest string) (*TokenAuthR
 		meta.ExpiresAt = g.expiresAt
 		meta.Ctx = g.ctx
 		meta.Done = g.ctx.Done()
-		return meta, &cloudflareJob{grant: g, pair: rec.cloudflare, ctx: g.ctx, end: g.expiresAt}, nil
+		return meta, &deferredMint{grant: g, pair: rec.cloudflare, ctx: g.ctx, end: g.expiresAt}, nil
 	}
 	inj, ok := secretpolicy.Resolve(c.cfg.Secrets, rec.secretName, rec.destination)
 	if !ok {
@@ -2193,10 +2173,7 @@ func (c *memoryCore) AuthorizeHetznerToken(_ context.Context, rawToken, project 
 	}
 	s.lastUsedAt = now
 	g.lastUsedAt = now
-	// Label scopes held by any live grant of the session on this project.
-	// The policy keeps writers from putting such a label on a resource unless
-	// they hold the same scope (a project-wide writer could otherwise widen a
-	// label-scoped dangerous grant).
+	// The policy also needs the session's other live grants for this project.
 	for _, sg := range s.grants {
 		if !c.isGrantLiveLocked(sg, now) {
 			continue

@@ -9,19 +9,8 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
-// ErrCloudflareMint indicates the gateway could not create the Cloudflare
-// token for a granted cloudflare:<scope> pair. Only that pair is dropped from
-// its grant; the grant's other pairs stay.
-var ErrCloudflareMint = cloudflare.ErrCloudflareMint
-
-// PairFailure is a pair that was approved but could not be issued.
-type PairFailure struct {
-	Pair   grants.Pair
-	Reason string
-}
-
-// cloudflareJob is a Cloudflare token to mint once c.mu is released.
-type cloudflareJob struct {
+// deferredMint holds a token reservation and the grant values captured under c.mu.
+type deferredMint struct {
 	grant *grantState
 	pair  grants.Pair
 	ctx   context.Context
@@ -32,13 +21,13 @@ type cloudflareJob struct {
 
 // issueCloudflareTokenLocked binds a new gwt_ token to a granted Cloudflare
 // pair and returns the mint job to run after unlocking.
-func (c *memoryCore) issueCloudflareTokenLocked(g *grantState, p grants.Pair) (IssuedToken, cloudflareJob, error) {
+func (c *memoryCore) issueCloudflareTokenLocked(g *grantState, p grants.Pair) (IssuedToken, deferredMint, error) {
 	if c.cf == nil {
-		return IssuedToken{}, cloudflareJob{}, cloudflare.UnconfiguredMintError(p)
+		return IssuedToken{}, deferredMint{}, cloudflare.UnconfiguredMintError(p)
 	}
 	tok, err := c.mintGrantTokenLocked(g, p)
 	if err != nil {
-		return IssuedToken{}, cloudflareJob{}, err
+		return IssuedToken{}, deferredMint{}, err
 	}
 	hash := g.tokenHashes[len(g.tokenHashes)-1]
 	rec := c.tokensByHash[hash]
@@ -46,15 +35,15 @@ func (c *memoryCore) issueCloudflareTokenLocked(g *grantState, p grants.Pair) (I
 	rec.secretName = p.String()
 	rec.destination = c.cf.Origin()
 	tok.Secret, tok.Destination = rec.secretName, rec.destination
-	return tok, cloudflareJob{grant: g, pair: p, ctx: g.ctx, end: g.expiresAt, token: tok.Token, hash: hash}, nil
+	return tok, deferredMint{grant: g, pair: p, ctx: g.ctx, end: g.expiresAt, token: tok.Token, hash: hash}, nil
 }
 
-// runCloudflareJobs mints the Cloudflare tokens behind freshly issued gwt_
+// runDeferredMints mints upstream credentials behind freshly issued gwt_
 // tokens. A pair whose token cannot be created (after retries of transient
 // errors) is dropped from its grant, its gwt_ token is withdrawn, and it is
 // reported as a failure with a gateway-written reason. Other pairs, in the
 // same grant or not, are unaffected.
-func (c *memoryCore) runCloudflareJobs(ctx context.Context, jobs []cloudflareJob) []PairFailure {
+func (c *memoryCore) runDeferredMints(ctx context.Context, jobs []deferredMint) []PairFailure {
 	var failures []PairFailure
 	for _, j := range jobs {
 		_, err := c.cf.TokenForPair(ctx, j.ctx, j.grant.id, j.pair, j.end)
@@ -63,16 +52,16 @@ func (c *memoryCore) runCloudflareJobs(ctx context.Context, jobs []cloudflareJob
 		}
 		reason := cloudflare.MintFailureReason(err)
 		c.mu.Lock()
-		c.dropCloudflarePairLocked(j)
+		c.dropFailedPairLocked(j, cloudflare.MintFailureAuditReason)
 		c.mu.Unlock()
 		failures = append(failures, PairFailure{Pair: j.pair, Reason: reason})
 	}
 	return failures
 }
 
-// dropCloudflarePairLocked withdraws a failed pair from its grant. A grant
+// dropFailedPairLocked withdraws a failed pair from its grant. A grant
 // left without pairs is revoked.
-func (c *memoryCore) dropCloudflarePairLocked(j cloudflareJob) {
+func (c *memoryCore) dropFailedPairLocked(j deferredMint, reason string) {
 	g := j.grant
 	delete(c.tokensByHash, j.hash)
 	g.tokenHashes = slices.DeleteFunc(g.tokenHashes, func(h [32]byte) bool { return h == j.hash })
@@ -84,7 +73,7 @@ func (c *memoryCore) dropCloudflarePairLocked(j cloudflareJob) {
 		return
 	}
 	c.log.Warn("grant_pair_dropped",
-		"session", g.sessionID, "grant", g.id, "pair", j.pair.String(), "reason", "cloudflare_mint_failed")
+		"session", g.sessionID, "grant", g.id, "pair", j.pair.String(), "reason", reason)
 	if len(g.pairs) <= 1 {
 		c.revokeGrantLocked(g)
 		c.log.Warn("grant_revoked", "session", g.sessionID, "grant", g.id, "reason", "no_pairs_left")
@@ -124,7 +113,7 @@ func withoutPairs(pairs []grants.Pair, failures []PairFailure) []grants.Pair {
 }
 
 // withoutFailed filters out the gwt_ tokens of failed pairs.
-func withoutFailed(tokens []IssuedToken, jobs []cloudflareJob, failures []PairFailure) []IssuedToken {
+func withoutFailed(tokens []IssuedToken, jobs []deferredMint, failures []PairFailure) []IssuedToken {
 	if len(failures) == 0 {
 		return tokens
 	}

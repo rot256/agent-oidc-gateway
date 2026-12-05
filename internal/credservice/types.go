@@ -8,6 +8,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
@@ -114,10 +115,6 @@ type Service interface {
 	Close() error
 }
 
-// PermissionCapability describes one grantable permission class (§5.1a). It
-// lives in grantval so backend policy packages can describe their permissions.
-type PermissionCapability = grantval.PermissionCapability
-
 // LifetimesCapability describes the instance's grant lifetime and refresh policy.
 type LifetimesCapability struct {
 	Default         string   `json:"default"`
@@ -127,7 +124,7 @@ type LifetimesCapability struct {
 
 // CapabilitiesResult is the inventory returned by the MCP capabilities() tool (§5.1a).
 type CapabilitiesResult struct {
-	Permissions      []PermissionCapability                   `json:"permissions"`
+	Permissions      []grantval.PermissionCapability          `json:"permissions"`
 	GitHubScope      string                                   `json:"github_scope"`
 	RepoPolicies     []githubpolicy.RepoPolicyCapability      `json:"repo_policies"`
 	Boxes            []sshpolicy.BoxCapability                `json:"boxes"`
@@ -146,6 +143,12 @@ type CapabilitiesResult struct {
 type PairInput struct {
 	Permission string
 	Target     string
+}
+
+// PairFailure is a pair that was approved but could not be issued.
+type PairFailure struct {
+	Pair   grants.Pair
+	Reason string
 }
 
 // RequestAccessInput is the request payload for RequestAccess.
@@ -298,7 +301,7 @@ type StatusSnapshot struct {
 	Instance    string
 	GeneratedAt time.Time
 	Sessions    []SessionView
-	Credentials []config.CredentialSummary
+	Credentials []cfgval.CredentialSummary
 	Secrets     []secretpolicy.SecretSummary
 	Boxes       []sshpolicy.BoxSummary
 }

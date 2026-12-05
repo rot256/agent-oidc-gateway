@@ -8,6 +8,9 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 )
 
+// MintFailureAuditReason identifies grant pairs dropped after minting failed.
+const MintFailureAuditReason = "cloudflare_mint_failed"
+
 const notConfigured = "cloudflare is not configured"
 
 var (

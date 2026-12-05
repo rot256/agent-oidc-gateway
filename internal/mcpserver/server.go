@@ -22,6 +22,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -69,7 +70,7 @@ type LiveGrantOutput struct {
 
 // CapabilitiesOutput is the structured inventory returned by capabilities() (§5.1a).
 type CapabilitiesOutput struct {
-	Permissions      []credservice.PermissionCapability       `json:"permissions"`
+	Permissions      []grantval.PermissionCapability          `json:"permissions"`
 	GitHubScope      string                                   `json:"github_scope"`
 	RepoPolicies     []githubpolicy.RepoPolicyCapability      `json:"repo_policies"`
 	Boxes            []sshpolicy.BoxCapability                `json:"boxes"`

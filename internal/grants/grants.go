@@ -26,8 +26,7 @@ type (
 )
 
 const (
-	MaxTargetLength     = grantval.MaxTargetLength
-	MaxPermissionLength = grantval.MaxPermissionLength
+	MaxTargetLength = grantval.MaxTargetLength
 
 	TargetNone           = grantval.TargetNone
 	TargetRepo           = grantval.TargetRepo
@@ -61,7 +60,7 @@ const (
 // sending it to Pocket ID (§5.1, §5.2). Allows gateway permissions including
 // gateway:refresh and gateway:lifetime:*; rejects OIDC identity scopes.
 func ValidateScope(scope string, cat *Catalog) error {
-	if scope == "" || len(scope) > MaxPermissionLength || grantval.ContainsDisallowedRune(scope) {
+	if scope == "" || len(scope) > grantval.MaxPermissionLength || grantval.ContainsDisallowedRune(scope) {
 		return fmt.Errorf("invalid scope %q", scope)
 	}
 	if _, bad := forbiddenPermissions[scope]; bad {
@@ -93,7 +92,7 @@ func ValidateScope(scope string, cat *Catalog) error {
 // ParsePair strictly validates a (permission, target) pair and returns its
 // canonical form.
 func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
-	if permission == "" || len(permission) > MaxPermissionLength || grantval.ContainsDisallowedRune(permission) {
+	if permission == "" || len(permission) > grantval.MaxPermissionLength || grantval.ContainsDisallowedRune(permission) {
 		return Pair{}, fmt.Errorf("invalid permission %q", permission)
 	}
 	if len(rawTarget) > MaxTargetLength {
@@ -165,14 +164,8 @@ func awsTemplates(cat *Catalog) map[string]struct{} {
 	return cat.AWSTemplates
 }
 
-// Covers reports whether held pair `held` covers requested pair `req`.
-// A repo-wide target `owner/name` covers narrowed targets `owner/name@branch`
-// and `owner/name#123` for the exact same permission; `ssh:<box>:<account>`
-// covers its narrowed `:exec` and `:sftp` variants on the same box; an
-// unlabeled project-wide Hetzner write or dangerous grant covers its labeled
-// (and, for write, read) variants on the same project and a zone-wide
-// hcloud:dns grant covers the records of its zone (hetznerpolicy.Covers); all
-// other targets require exact equality.
+// Covers reports whether held grants the requested pair, including any
+// broader matches allowed by the corresponding policy.
 func Covers(held, req Pair) bool {
 	if sshpolicy.CoversMode(held, req) {
 		return true

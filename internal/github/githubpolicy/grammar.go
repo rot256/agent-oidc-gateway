@@ -136,13 +136,11 @@ func CoversRepo(held, req grantval.Target) bool {
 		held.Repo == req.Repo
 }
 
-// WideIndexTarget returns the canonical repo-wide target string `owner/name`
-// of a branch or PR target, under which a covering repo-wide grant is
-// indexed, and false for any other target. The string is Target.String() of
-// the repo-wide target, so it matches the index key of that grant.
-func WideIndexTarget(t grantval.Target) (string, bool) {
-	if t.Kind == grantval.TargetRepoBranch || t.Kind == grantval.TargetRepoPR {
-		return grantval.Target{Kind: grantval.TargetRepo, Owner: t.Owner, Repo: t.Repo}.String(), true
+// WidePair returns the repo-wide pair that can cover a branch or PR pair.
+func WidePair(p grantval.Pair) (grantval.Pair, bool) {
+	if p.Target.Kind != grantval.TargetRepoBranch && p.Target.Kind != grantval.TargetRepoPR {
+		return grantval.Pair{}, false
 	}
-	return "", false
+	p.Target = grantval.Target{Kind: grantval.TargetRepo, Owner: p.Target.Owner, Repo: p.Target.Repo}
+	return p, true
 }

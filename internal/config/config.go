@@ -314,21 +314,18 @@ func validateHTTPSURL(field, raw string) error {
 	return nil
 }
 
-// CredentialSummary lives in cfgval so backend packages can return their own rows.
-type CredentialSummary = cfgval.CredentialSummary
-
 // CredentialSummaries returns non-secret metadata about loaded credentials for §10b.
-func (c *Config) CredentialSummaries() []CredentialSummary {
-	var out []CredentialSummary
+func (c *Config) CredentialSummaries() []cfgval.CredentialSummary {
+	var out []cfgval.CredentialSummary
 	if strings.TrimSpace(c.IDP.ClientSecret) != "" {
-		out = append(out, CredentialSummary{Name: "idp_client_secret", Type: "oidc-client-secret", LoadedAt: c.LoadedAt})
+		out = append(out, cfgval.CredentialSummary{Name: "idp_client_secret", Type: "oidc-client-secret", LoadedAt: c.LoadedAt})
 	}
 	out = append(out, githubpolicy.CredentialSummaries(c.GitHub, c.LoadedAt)...)
 	out = append(out, sshpolicy.CredentialSummaries(c.Signing, c.SSH, c.Boxes, c.LoadedAt)...)
 	out = append(out, cloudflare.CredentialSummaries(c.Cloudflare, c.LoadedAt)...)
 	out = append(out, secretpolicy.CredentialSummaries(c.Secrets, c.LoadedAt)...)
 	out = append(out, hetznerpolicy.CredentialSummaries(c.Hetzner, c.LoadedAt)...)
-	slices.SortFunc(out, func(a, b CredentialSummary) int {
+	slices.SortFunc(out, func(a, b cfgval.CredentialSummary) int {
 		return cmp.Compare(a.Name, b.Name)
 	})
 	return out

@@ -352,7 +352,7 @@ func TestMintFailureIsGrantError(t *testing.T) {
 
 	// Approval-free pair for a zone Cloudflare does not know.
 	_, err := g.svc.RequestAccess(ctx, credservice.RequestAccessInput{Client: agentClient, Pairs: []credservice.PairInput{dnsPair("missing.example.net")}})
-	if !errors.Is(err, credservice.ErrCloudflareMint) || !strings.Contains(err.Error(), `cloudflare:dns-edit missing.example.net: zone "missing.example.net" is not in the Cloudflare account`) {
+	if !errors.Is(err, cloudflare.ErrCloudflareMint) || !strings.Contains(err.Error(), `cloudflare:dns-edit missing.example.net: zone "missing.example.net" is not in the Cloudflare account`) {
 		t.Fatalf("err = %v", err)
 	}
 
@@ -366,7 +366,7 @@ func TestMintFailureIsGrantError(t *testing.T) {
 	}
 	f.SetCreateFailure("Maximum number of API tokens reached")
 	_, err = g.svc.AccessStatus(ctx, credservice.AccessStatusInput{Client: agentClient, SessionKey: res.SessionKey, RequestID: res.RequestID})
-	if !errors.Is(err, credservice.ErrCloudflareMint) || !strings.Contains(err.Error(), "Cloudflare API refused to create the token (HTTP 400, code 1001)") {
+	if !errors.Is(err, cloudflare.ErrCloudflareMint) || !strings.Contains(err.Error(), "Cloudflare API refused to create the token (HTTP 400, code 1001)") {
 		t.Fatalf("err = %v", err)
 	}
 	if strings.Contains(err.Error(), "Maximum number") {
