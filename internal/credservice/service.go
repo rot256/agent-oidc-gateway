@@ -271,7 +271,7 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.T
 		signingSigner:   signingSigner,
 		signingPubKey:   signingPubKey,
 		userGroups:      userGroups,
-		cf:              newCloudflare(cfg, log, cfOpts),
+		cf:              cloudflare.StartManager(cfg.Cloudflare, cfg.Instance, log, cfOpts...),
 		baseCtx:         baseCtx,
 		cancelBase:      cancel,
 		sessionsByHash:  make(map[[32]byte]*sessionState),
@@ -1094,7 +1094,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	if err != nil {
 		return nil, err
 	}
-	if err := c.checkCloudflarePairs(ctx, canonicalPairs); err != nil {
+	if err := c.cf.CheckPairs(ctx, canonicalPairs); err != nil {
 		return nil, err
 	}
 
@@ -2041,14 +2041,12 @@ func (c *memoryCore) AuthorizeToken(ctx context.Context, rawToken, requestedDest
 		return meta, err
 	}
 	// Cloudflare: fetch (or mint or extend) the grant's token outside c.mu.
-	scope, target := cloudflareScope(cfJob.pair), cfJob.pair.Target.Cloudflare
-	val, err := c.cf.Token(ctx, cfJob.ctx, cfJob.grant.id, scope, target, cfJob.end)
+	val, err := c.cf.TokenForPair(ctx, cfJob.ctx, cfJob.grant.id, cfJob.pair, cfJob.end)
 	if err != nil {
-		return meta, fmt.Errorf("%w: cloudflare token unavailable", ErrAccessDenied)
+		return meta, fmt.Errorf("%w: %s", ErrAccessDenied, cloudflare.ErrMint)
 	}
 	meta.SecretValue = val
-	cf, grantID := c.cf, cfJob.grant.id
-	meta.OnUpstreamStatus = func(status int) { cf.Rejected(grantID, scope, target, val, status) }
+	meta.OnUpstreamStatus = c.cf.RejectionHandler(cfJob.grant.id, cfJob.pair, val)
 	return meta, nil
 }
 
@@ -2112,7 +2110,7 @@ func (c *memoryCore) authorizeToken(rawToken, requestedDest string) (*TokenAuthR
 		}
 		s.lastUsedAt = now
 		g.lastUsedAt = now
-		meta.Inject = secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"}
+		meta.Inject = secretpolicy.InjectConfig{Header: cloudflare.ForwardingHeader}
 		meta.UpstreamCA = c.cf.UpstreamCA()
 		meta.ExpiresAt = g.expiresAt
 		meta.Ctx = g.ctx

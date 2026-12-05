@@ -2,22 +2,17 @@ package credservice
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"slices"
-	"strings"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
-	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
 // ErrCloudflareMint indicates the gateway could not create the Cloudflare
 // token for a granted cloudflare:<scope> pair. Only that pair is dropped from
 // its grant; the grant's other pairs stay.
-var ErrCloudflareMint = errors.New("cloudflare token could not be created")
+var ErrCloudflareMint = cloudflare.ErrCloudflareMint
 
 // PairFailure is a pair that was approved but could not be issued.
 type PairFailure struct {
@@ -35,46 +30,11 @@ type cloudflareJob struct {
 	hash  [32]byte // its record in tokensByHash
 }
 
-func newCloudflare(cfg *config.Config, log *auditlog.Logger, opts []cloudflare.Option) *cloudflare.Manager {
-	if cfg.Cloudflare == nil {
-		return nil
-	}
-	opts = append([]cloudflare.Option{cloudflare.WithInstance(cfg.Instance)}, opts...)
-	m, err := cloudflare.New(cfg.Cloudflare, log, opts...)
-	if err != nil {
-		log.Error("cloudflare_disabled", "error", err.Error())
-		return nil
-	}
-	m.Start()
-	return m
-}
-
-func cloudflareScope(p grants.Pair) string {
-	return strings.TrimPrefix(p.Permission, cloudflare.PermissionPrefix)
-}
-
-// checkCloudflarePairs refuses Cloudflare pairs whose scope is disabled or
-// does not fit the target, before anything is granted.
-func (c *memoryCore) checkCloudflarePairs(ctx context.Context, pairs []grants.Pair) error {
-	for _, p := range pairs {
-		if p.Target.Kind != grants.TargetCloudflare {
-			continue
-		}
-		if c.cf == nil {
-			return fmt.Errorf("%s: cloudflare is not configured", p)
-		}
-		if err := c.cf.CheckTarget(ctx, cloudflareScope(p), p.Target.Cloudflare); err != nil {
-			return fmt.Errorf("%s: %w", p, err)
-		}
-	}
-	return nil
-}
-
 // issueCloudflareTokenLocked binds a new gwt_ token to a granted Cloudflare
 // pair and returns the mint job to run after unlocking.
 func (c *memoryCore) issueCloudflareTokenLocked(g *grantState, p grants.Pair) (IssuedToken, cloudflareJob, error) {
 	if c.cf == nil {
-		return IssuedToken{}, cloudflareJob{}, fmt.Errorf("%w for %s: cloudflare is not configured", ErrCloudflareMint, p)
+		return IssuedToken{}, cloudflareJob{}, cloudflare.UnconfiguredMintError(p)
 	}
 	tok, err := c.mintGrantTokenLocked(g, p)
 	if err != nil {
@@ -97,15 +57,11 @@ func (c *memoryCore) issueCloudflareTokenLocked(g *grantState, p grants.Pair) (I
 func (c *memoryCore) runCloudflareJobs(ctx context.Context, jobs []cloudflareJob) []PairFailure {
 	var failures []PairFailure
 	for _, j := range jobs {
-		_, err := c.cf.Token(ctx, j.ctx, j.grant.id, cloudflareScope(j.pair), j.pair.Target.Cloudflare, j.end)
+		_, err := c.cf.TokenForPair(ctx, j.ctx, j.grant.id, j.pair, j.end)
 		if err == nil {
 			continue
 		}
-		reason := "the grant ended"
-		var cfErr *cloudflare.Error
-		if errors.As(err, &cfErr) {
-			reason = cfErr.Error()
-		}
+		reason := cloudflare.MintFailureReason(err)
 		c.mu.Lock()
 		c.dropCloudflarePairLocked(j)
 		c.mu.Unlock()
@@ -188,7 +144,7 @@ func failuresError(failures []PairFailure) error {
 	for i, f := range failures {
 		parts[i] = f.Pair.String() + ": " + f.Reason
 	}
-	return fmt.Errorf("%w (%s); request the pair again", ErrCloudflareMint, strings.Join(parts, "; "))
+	return cloudflare.MintFailuresError(parts)
 }
 
 // extendCloudflareLocked moves the expiry of a refreshed grant's Cloudflare

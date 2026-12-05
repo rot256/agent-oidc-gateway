@@ -1,6 +1,9 @@
 package cloudflare
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -41,5 +44,38 @@ func TestCredentialSummaries(t *testing.T) {
 	rows := CredentialSummaries(&Config{APIToken: "private"}, loadedAt)
 	if len(rows) != 1 || rows[0].Name != "cloudflare_api_token" || rows[0].Type != "cloudflare-api-token" || rows[0].LoadedAt != loadedAt {
 		t.Fatalf("unexpected credential rows: %v", rows)
+	}
+}
+
+func TestUnconfiguredManager(t *testing.T) {
+	m := StartManager(nil, "gateway", nil)
+	if m != nil {
+		t.Fatal("expected a nil manager")
+	}
+	if err := m.CheckPairs(context.Background(), []grantval.Pair{{Permission: "sign:commit"}}); err != nil {
+		t.Fatalf("unexpected error for another backend: %v", err)
+	}
+	pair, err := ParsePair("cloudflare:dns", "example.com", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.CheckPairs(context.Background(), []grantval.Pair{pair}); err == nil || err.Error() != "cloudflare:dns example.com: cloudflare is not configured" {
+		t.Fatalf("unexpected check error: %v", err)
+	}
+	if err := UnconfiguredMintError(pair); !errors.Is(err, ErrCloudflareMint) || err.Error() != "cloudflare token could not be created for cloudflare:dns example.com: cloudflare is not configured" {
+		t.Fatalf("unexpected reservation error: %v", err)
+	}
+}
+
+func TestMintFailureReporting(t *testing.T) {
+	if reason := MintFailureReason(ErrGrantEnded); reason != "the grant ended" {
+		t.Fatalf("unexpected reason: %q", reason)
+	}
+	wrapped := fmt.Errorf("private detail: %w", mintError("public reason", errors.New("private cause")))
+	if reason := MintFailureReason(wrapped); reason != "public reason" {
+		t.Fatalf("unexpected reason: %q", reason)
+	}
+	if err := MintFailuresError([]string{"first", "second"}); !errors.Is(err, ErrCloudflareMint) || err.Error() != "cloudflare token could not be created (first; second); request the pair again" {
+		t.Fatalf("unexpected mint error: %v", err)
 	}
 }
