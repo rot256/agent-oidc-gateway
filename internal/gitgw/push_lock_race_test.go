@@ -68,7 +68,7 @@ func (p *hookPause) resume() {
 }
 
 // parkedOnRepoLock reports whether a goroutine running (*Handler).fn is
-// parked acquiring a repo lock for writing.
+// parked acquiring a repo lock.
 func parkedOnRepoLock(fn string) bool {
 	buf := make([]byte, 1<<20)
 	for {
@@ -81,8 +81,8 @@ func parkedOnRepoLock(fn string) bool {
 	}
 	for _, g := range strings.Split(string(buf), "\n\n") {
 		header, _, _ := strings.Cut(g, "\n")
-		parked := strings.Contains(header, "[sync.Mutex.Lock") || strings.Contains(header, "[sync.RWMutex.Lock")
-		if parked && strings.Contains(g, "sync.(*RWMutex).Lock(") && strings.Contains(g, "gitgw.(*Handler)."+fn+"(") {
+		parked := strings.Contains(header, "[sync.Mutex.Lock")
+		if parked && strings.Contains(g, "sync.(*Mutex).Lock(") && strings.Contains(g, "gitgw.(*Handler)."+fn+"(") {
 			return true
 		}
 	}

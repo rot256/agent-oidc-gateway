@@ -82,7 +82,7 @@ type Handler struct {
 	cancelBase context.CancelFunc
 
 	repoMuLock sync.Mutex
-	repoLocks  map[string]*sync.RWMutex
+	repoLocks  map[string]*sync.Mutex
 
 	closeOnce sync.Once
 	// opMu orders HandleExec's wg.Add against Close's wg.Wait: once
@@ -222,7 +222,7 @@ func New(cfg Config, auth Authorizer, log *auditlog.Logger) (*Handler, error) {
 		sockDir:         sockDir,
 		baseCtx:         baseCtx,
 		cancelBase:      cancel,
-		repoLocks:       make(map[string]*sync.RWMutex),
+		repoLocks:       make(map[string]*sync.Mutex),
 	}, nil
 }
 
@@ -466,11 +466,12 @@ func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, par
 		return
 	}
 
-	// Hold a read lock while upload-pack reads from the bare mirror so a
-	// concurrent refresh cannot prune objects mid-transfer.
-	lock.RLock()
-	defer lock.RUnlock()
-
+	// upload-pack runs without the repo lock: it only reads the mirror and
+	// is paced by the client, so holding the lock would let one stalled
+	// fetch block every push and refresh of the repo. Concurrent writers
+	// are safe for it: nothing in the gateway deletes objects (gc.auto=0,
+	// fetch --no-auto-gc, no repack or prune), and git writes objects
+	// before the refs that point at them and updates each ref atomically.
 	replySSHRequest(req.Request, true)
 
 	args := append(h.baseGitArgs(false), "upload-pack", mp)
