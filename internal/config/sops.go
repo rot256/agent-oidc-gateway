@@ -439,24 +439,32 @@ func DecryptForReload(encryptedYAML []byte, opts LoadOptions) (cfg *Config, reta
 	if len(interactiveErrs) > 0 && len(retained.identities) == 0 && len(identities) == 0 {
 		return nil, retained, errors.Join(interactiveErrs...)
 	}
-	if len(identities) == 0 && len(retained.identities) == 0 && deferredInteractive {
-		return nil, retained, ErrPassphraseRequired
-	}
-
-	plaintext, err := decryptInMemory(encryptedYAML, append(slices.Clone(retained.identities), identities...))
+	plaintext, err := decryptForStartup(encryptedYAML, append(slices.Clone(retained.identities), identities...), deferredInteractive)
 	if err != nil {
-		if deferredInteractive {
-			return nil, retained, fmt.Errorf("%w: %v", ErrPassphraseRequired, err)
-		}
 		if len(interactiveErrs) > 0 {
-			return nil, retained, fmt.Errorf("%w; sops decrypt: %v", errors.Join(interactiveErrs...), err)
+			return nil, retained, fmt.Errorf("%w; %v", errors.Join(interactiveErrs...), err)
 		}
-		return nil, retained, fmt.Errorf("sops decrypt: %w", err)
+		return nil, retained, err
 	}
 	defer clear(plaintext)
 
 	cfg, err = ParseStrict(plaintext)
 	return cfg, retained, err
+}
+
+// decryptForStartup decides whether startup can decrypt or must offer unlock.
+func decryptForStartup(encryptedYAML []byte, identities []age.Identity, deferredInteractive bool) ([]byte, error) {
+	if len(identities) == 0 && deferredInteractive {
+		return nil, ErrPassphraseRequired
+	}
+	plaintext, err := decryptInMemory(encryptedYAML, identities)
+	if err != nil {
+		if deferredInteractive {
+			return nil, fmt.Errorf("%w: %v", ErrPassphraseRequired, err)
+		}
+		return nil, fmt.Errorf("sops decrypt: %w", err)
+	}
+	return plaintext, nil
 }
 
 // Reload checks policy and parses a replacement config using the retained
@@ -476,16 +484,18 @@ func (r *ReloadIdentities) Reload(encryptedYAML []byte, opts LoadOptions) (*Conf
 	}
 	defer wipeIdentities(fresh)
 
-	// Try unattended startup first, including configurations that permit a
-	// non-age backend. Use retained keys only if restart can offer unlock.
-	plaintext, err := decryptInMemory(encryptedYAML, fresh)
+	// Predict restart without retained keys before trying interactive decryption.
+	plaintext, err := decryptForStartup(encryptedYAML, fresh, opts.HasInteractiveProvider())
 	unattended := err == nil
-	if !unattended && len(r.identities) > 0 && opts.HasInteractiveProvider() {
+	if errors.Is(err, ErrPassphraseRequired) && len(r.identities) > 0 {
 		plaintext, err = decryptInMemory(encryptedYAML, append(slices.Clone(r.identities), fresh...))
 	}
 	if err != nil {
 		if providerFailed {
 			return nil, false, errors.New("SOPS decryption failed and an identity provider could not load its key")
+		}
+		if errors.Is(err, ErrPassphraseRequired) {
+			return nil, false, errors.New("SOPS config requires interactive unlock and no unlock identity is available for reload")
 		}
 		return nil, false, errors.New("SOPS decryption or integrity verification failed")
 	}

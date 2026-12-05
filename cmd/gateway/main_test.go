@@ -259,11 +259,6 @@ func encryptGatewayFixture(t *testing.T, plainYAML []byte, groups [][]string, th
 	if len(encryptedFields) > 0 {
 		fields = encryptedFields[0]
 	}
-	store := sopsyaml.NewStore(&sopsconfig.YAMLStoreConfig{})
-	branches, err := store.LoadPlainFile(plainYAML)
-	if err != nil {
-		t.Fatal(err)
-	}
 	keyGroups := make([]sops.KeyGroup, 0, len(groups))
 	for _, g := range groups {
 		var kg sops.KeyGroup
@@ -279,6 +274,16 @@ func encryptGatewayFixture(t *testing.T, plainYAML []byte, groups [][]string, th
 			kg = append(kg, mk)
 		}
 		keyGroups = append(keyGroups, kg)
+	}
+	return encryptGatewayFixtureWithKeys(t, plainYAML, keyGroups, threshold, symPass, fields)
+}
+
+func encryptGatewayFixtureWithKeys(t *testing.T, plainYAML []byte, keyGroups []sops.KeyGroup, threshold int, symPass map[string]string, fields string) []byte {
+	t.Helper()
+	store := sopsyaml.NewStore(&sopsconfig.YAMLStoreConfig{})
+	branches, err := store.LoadPlainFile(plainYAML)
+	if err != nil {
+		t.Fatal(err)
 	}
 	tree := sops.Tree{
 		Branches: branches,

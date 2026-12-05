@@ -41,6 +41,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/statuspage"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/statusform"
 )
 
 type syncBuffer struct {
@@ -407,9 +408,8 @@ func approveViaStatusUI(t *testing.T, client *http.Client, baseURL string, sessC
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /approve/%s = %d", requestID, resp.StatusCode)
 	}
-	csrf := extractCSRF(t, string(bodyBytes))
-
-	reqPost, _ := http.NewRequest(http.MethodPost, baseURL+"/approve/"+requestID+"/continue", strings.NewReader(url.Values{"csrf_token": {csrf}}.Encode()))
+	form := statusform.Approval(t, string(bodyBytes))
+	reqPost, _ := http.NewRequest(http.MethodPost, baseURL+"/approve/"+requestID+"/continue", strings.NewReader(form.Encode()))
 	reqPost.AddCookie(sessCookie)
 	reqPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	reqPost.Header.Set("Origin", baseURL)
