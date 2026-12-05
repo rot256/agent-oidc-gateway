@@ -85,7 +85,11 @@ type Handler struct {
 	repoLocks  map[string]*sync.RWMutex
 
 	closeOnce sync.Once
-	wg        sync.WaitGroup
+	// opMu orders HandleExec's wg.Add against Close's wg.Wait: once
+	// closing is set no new operation may start.
+	opMu    sync.Mutex
+	closing bool
+	wg      sync.WaitGroup
 }
 
 // New constructs a git-over-SSH handler backed by per-repo bare mirrors in
@@ -243,6 +247,9 @@ func atomicSymlink(target, linkPath string) error {
 func (h *Handler) Close() error {
 	var err error
 	h.closeOnce.Do(func() {
+		h.opMu.Lock()
+		h.closing = true
+		h.opMu.Unlock()
 		h.cancelBase()
 		h.wg.Wait()
 		err = os.RemoveAll(h.sockDir)
@@ -250,10 +257,34 @@ func (h *Handler) Close() error {
 	return err
 }
 
+// beginOp registers an operation with Close, or reports false once Close
+// has started.
+func (h *Handler) beginOp() bool {
+	h.opMu.Lock()
+	defer h.opMu.Unlock()
+	if h.closing {
+		return false
+	}
+	h.wg.Add(1)
+	return true
+}
+
 // HandleExec implements sshgw.GitHandler.
 func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
-	h.wg.Add(1)
+	if !h.beginOp() {
+		h.log.Warn("git_op",
+			"session", req.SessionID,
+			"result", "rejected",
+			"reason", "shutting_down",
+		)
+		writeChannelStderr(req.Channel, "gateway: shutting down\n")
+		replySSHRequest(req.Request, false)
+		_ = req.Channel.Close()
+		return
+	}
 	defer h.wg.Done()
+	// Close the channel before wg.Done, so Close returning implies every
+	// operation's channel is closed.
 	defer req.Channel.Close()
 
 	parsed, err := ParseExecCommand(req.Command)
