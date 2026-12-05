@@ -14,6 +14,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 )
 
 const (
@@ -503,7 +504,7 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 			return true
 		}
 		repo := strings.ToLower(pair.Target.Owner + "/" + pair.Target.Repo)
-		if !matchGlobNoSep(r.RepoPattern, repo) {
+		if !grantval.MatchGlobNoSep(r.RepoPattern, repo) {
 			return false
 		}
 		if r.HasBranch {
@@ -513,7 +514,7 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 			if !strings.Contains(r.BranchPattern, "*") {
 				return pair.Target.Branch == r.BranchPattern
 			}
-			return matchGlob(r.BranchPattern, pair.Target.Branch)
+			return grantval.MatchGlob(r.BranchPattern, pair.Target.Branch)
 		}
 		if r.HasPR {
 			if pair.Target.Kind != grants.TargetRepoPR {
@@ -523,7 +524,7 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 			if !strings.Contains(r.PRPattern, "*") {
 				return prStr == r.PRPattern
 			}
-			return matchGlob(r.PRPattern, prStr)
+			return grantval.MatchGlob(r.PRPattern, prStr)
 		}
 		return true
 
@@ -541,12 +542,12 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 			return true
 		}
 		if r.SecretPattern != "" {
-			if pair.Target.Secret == "" || !matchGlob(r.SecretPattern, pair.Target.Secret) {
+			if pair.Target.Secret == "" || !grantval.MatchGlob(r.SecretPattern, pair.Target.Secret) {
 				return false
 			}
 		}
 		if r.HasOrigin {
-			if pair.Target.Destination == "" || !matchGlob(r.OriginPattern, pair.Target.Destination) {
+			if pair.Target.Destination == "" || !grantval.MatchGlob(r.OriginPattern, pair.Target.Destination) {
 				return false
 			}
 		}
@@ -584,7 +585,7 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 				if pair.Target.RecordName == "" {
 					return false
 				}
-				if !matchExactOrGlob(r.RecordPattern, strings.ToLower(pair.Target.RecordName)) {
+				if !grantval.MatchExactOrGlob(r.RecordPattern, strings.ToLower(pair.Target.RecordName)) {
 					return false
 				}
 			}
@@ -603,10 +604,10 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 			if !pair.Target.HasLabel {
 				return false
 			}
-			if !matchExactOrGlob(r.LabelKeyPattern, pair.Target.LabelKey) {
+			if !grantval.MatchExactOrGlob(r.LabelKeyPattern, pair.Target.LabelKey) {
 				return false
 			}
-			if !matchExactOrGlob(r.LabelValPattern, pair.Target.LabelValue) {
+			if !grantval.MatchExactOrGlob(r.LabelValPattern, pair.Target.LabelValue) {
 				return false
 			}
 		}
@@ -635,10 +636,10 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 			if !pair.Target.HasLabel {
 				return false
 			}
-			if !matchExactOrGlob(r.LabelKeyPattern, pair.Target.LabelKey) {
+			if !grantval.MatchExactOrGlob(r.LabelKeyPattern, pair.Target.LabelKey) {
 				return false
 			}
-			if !matchExactOrGlob(r.LabelValPattern, pair.Target.LabelValue) {
+			if !grantval.MatchExactOrGlob(r.LabelValPattern, pair.Target.LabelValue) {
 				return false
 			}
 		}
@@ -654,7 +655,7 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 		if !matchSSHPermission(r.Permission, pair.Permission) {
 			return false
 		}
-		if r.Target != "" && !matchGlob(r.Target, pair.Target.Box) {
+		if r.Target != "" && !grantval.MatchGlob(r.Target, pair.Target.Box) {
 			return false
 		}
 		return true
@@ -684,10 +685,10 @@ func matchSSHPermission(pattern, actual string) bool {
 	patParts := strings.Split(pattern, ":")
 	// A 3-part rule like "ssh:box1:agent" covers both exec and sftp modes.
 	if len(patParts) == 3 {
-		return matchGlob(patParts[1], actParts[1]) && matchGlob(patParts[2], actParts[2])
+		return grantval.MatchGlob(patParts[1], actParts[1]) && grantval.MatchGlob(patParts[2], actParts[2])
 	}
 	if len(patParts) == 4 {
-		if !matchGlob(patParts[1], actParts[1]) || !matchGlob(patParts[2], actParts[2]) {
+		if !grantval.MatchGlob(patParts[1], actParts[1]) || !grantval.MatchGlob(patParts[2], actParts[2]) {
 			return false
 		}
 		if patParts[3] == "*" {
@@ -698,55 +699,9 @@ func matchSSHPermission(pattern, actual string) bool {
 	return false
 }
 
-// matchGlobNoSep matches pattern against s with '*' never crossing '@' or '#'.
-func matchGlobNoSep(pattern, s string) bool {
-	return matchGlobWithDeny(pattern, s, "@#")
-}
-
 // matchGlobNoHetznerSep matches pattern against s with '*' never crossing '[', ']', '/', or '='.
 func matchGlobNoHetznerSep(pattern, s string) bool {
-	return matchGlobWithDeny(pattern, s, "[]/=")
-}
-
-func matchExactOrGlob(pattern, s string) bool {
-	if !strings.Contains(pattern, "*") {
-		return s == pattern
-	}
-	return matchGlob(pattern, s)
-}
-
-// matchGlob matches pattern (supporting '*' wildcards) against s in linear/quadratic
-// worst-case time without recursion.
-func matchGlob(pattern, s string) bool {
-	return matchGlobWithDeny(pattern, s, "")
-}
-
-func matchGlobWithDeny(pattern, s, denyChars string) bool {
-	pi, si := 0, 0
-	starIdx, matchIdx := -1, 0
-	for si < len(s) {
-		if pi < len(pattern) && pattern[pi] == s[si] {
-			pi++
-			si++
-		} else if pi < len(pattern) && pattern[pi] == '*' {
-			starIdx = pi
-			matchIdx = si
-			pi++
-		} else if starIdx != -1 {
-			if denyChars != "" && strings.IndexByte(denyChars, s[matchIdx]) >= 0 {
-				return false
-			}
-			pi = starIdx + 1
-			matchIdx++
-			si = matchIdx
-		} else {
-			return false
-		}
-	}
-	for pi < len(pattern) && pattern[pi] == '*' {
-		pi++
-	}
-	return pi == len(pattern)
+	return grantval.MatchGlobWithDeny(pattern, s, "[]/=")
 }
 
 func (c *Config) validateACL() error {

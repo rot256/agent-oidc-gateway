@@ -10,151 +10,36 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
+	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
+)
+
+// The value types live in the leaf package grantval so credential backends can use
+// them without importing this dispatcher.
+type (
+	TargetKind = grantval.TargetKind
+	Target     = grantval.Target
+	Pair       = grantval.Pair
+	Catalog    = grantval.Catalog
 )
 
 const (
-	// MaxTargetLength bounds any raw target string to prevent memory bloat and
-	// unreadable approval rows while comfortably fitting max-length GitHub
-	// owner/repo@branch targets (39+1+100+1+255=396 bytes) and origins.
-	MaxTargetLength = 512
-	// MaxPermissionLength bounds any permission/scope string.
-	MaxPermissionLength = 128
+	MaxTargetLength     = grantval.MaxTargetLength
+	MaxPermissionLength = grantval.MaxPermissionLength
+
+	TargetNone           = grantval.TargetNone
+	TargetRepo           = grantval.TargetRepo
+	TargetRepoBranch     = grantval.TargetRepoBranch
+	TargetRepoPR         = grantval.TargetRepoPR
+	TargetBox            = grantval.TargetBox
+	TargetDestination    = grantval.TargetDestination
+	TargetAWS            = grantval.TargetAWS
+	TargetCloudflare     = grantval.TargetCloudflare
+	TargetHetznerProject = grantval.TargetHetznerProject
+	TargetHCloudDNS      = grantval.TargetHCloudDNS
 )
-
-// containsDisallowedRune reports whether s is invalid UTF-8 or contains any
-// Unicode control (Cc), format/bidi/zero-width (Cf), surrogate/private-use
-// (Cs/Co), or whitespace character that could spoof approve-page rows.
-func containsDisallowedRune(s string) bool {
-	if !utf8.ValidString(s) {
-		return true
-	}
-	for _, r := range s {
-		if unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) ||
-			unicode.Is(unicode.Cs, r) || unicode.Is(unicode.Co, r) ||
-			unicode.IsSpace(r) {
-			return true
-		}
-	}
-	return false
-}
-
-// TargetKind classifies the canonical target type of a (permission, target) pair (§5.1).
-type TargetKind int
-
-const (
-	TargetNone TargetKind = iota
-	TargetRepo
-	TargetRepoBranch
-	TargetRepoPR
-	TargetBox
-	TargetDestination
-	TargetAWS
-	TargetCloudflare
-	TargetHetznerProject
-	TargetHCloudDNS
-)
-
-// Target is a strictly validated, canonicalized target for a grant pair.
-type Target struct {
-	Kind TargetKind
-
-	// Repo target fields (owner/name, owner/name@branch, owner/name#123).
-	Owner  string
-	Repo   string
-	Branch string
-	PR     int
-
-	// Box target field (boxes.<name>).
-	Box string
-
-	AWS aws.Target
-
-	// Destination target fields (token:use).
-	Secret      string // optional registered secret name
-	Destination string // canonical https://host[:port]
-
-	// Cloudflare target field (cloudflare:<scope>): a lowercase zone name or "account".
-	Cloudflare string
-	// Hetzner project target fields (hcloud:*).
-	Project    string
-	LabelKey   string
-	LabelValue string
-	HasLabel   bool
-
-	// Hetzner DNS target fields (hcloud:dns).
-	Zone       string
-	RecordName string
-}
-
-// String returns the canonical string form of Target.
-func (t Target) String() string {
-	switch t.Kind {
-	case TargetNone:
-		return ""
-	case TargetRepo:
-		return t.Owner + "/" + t.Repo
-	case TargetRepoBranch:
-		return t.Owner + "/" + t.Repo + "@" + t.Branch
-	case TargetRepoPR:
-		return fmt.Sprintf("%s/%s#%d", t.Owner, t.Repo, t.PR)
-	case TargetBox:
-		return t.Box
-	case TargetAWS:
-		return t.AWS.String()
-	case TargetDestination:
-		if t.Secret != "" {
-			return t.Secret + "@" + t.Destination
-		}
-		return t.Destination
-	case TargetCloudflare:
-		return t.Cloudflare
-	case TargetHetznerProject:
-		if t.HasLabel {
-			return t.Project + "[" + t.LabelKey + "=" + t.LabelValue + "]"
-		}
-		return t.Project
-	case TargetHCloudDNS:
-		if t.RecordName != "" {
-			return t.Project + "/" + t.Zone + "/" + t.RecordName
-		}
-		return t.Project + "/" + t.Zone
-	default:
-		return ""
-	}
-}
-
-// Pair is one canonical (permission, target) entry in a grant or request (§5.2).
-type Pair struct {
-	Permission string
-	Target     Target
-}
-
-func (p Pair) String() string {
-	t := p.Target.String()
-	if t == "" {
-		return p.Permission
-	}
-	return p.Permission + " " + t
-}
-
-// Catalog supplies configured boxes and tokenized secrets so permissions and
-// targets referencing them can be strictly validated against the instance config.
-// A nil Catalog validates syntax only.
-type Catalog struct {
-	AWSTemplates map[string]struct{}
-	// Boxes maps box name -> set of configured account names.
-	Boxes map[string]map[string]struct{}
-	// Secrets maps secret name -> set of canonical https://host[:port] origins.
-	Secrets map[string]map[string]struct{}
-	// CloudflareScopes is the set of configured Cloudflare scope names.
-	CloudflareScopes map[string]struct{}
-	// HetznerProjects is the set of configured Hetzner project names.
-	HetznerProjects map[string]struct{}
-}
 
 // Forbidden OIDC/identity scopes that the gateway must never accept or forward (§5.2).
 var forbiddenPermissions = map[string]struct{}{
@@ -207,7 +92,7 @@ func IsHetznerPermission(permission string) bool {
 // sending it to Pocket ID (§5.1, §5.2). Allows gateway permissions including
 // gateway:refresh and gateway:lifetime:*; rejects OIDC identity scopes.
 func ValidateScope(scope string, cat *Catalog) error {
-	if scope == "" || len(scope) > MaxPermissionLength || containsDisallowedRune(scope) {
+	if scope == "" || len(scope) > MaxPermissionLength || grantval.ContainsDisallowedRune(scope) {
 		return fmt.Errorf("invalid scope %q", scope)
 	}
 	if _, bad := forbiddenPermissions[scope]; bad {
@@ -236,13 +121,13 @@ func ValidateScope(scope string, cat *Catalog) error {
 // ParsePair strictly validates a (permission, target) pair and returns its
 // canonical form.
 func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
-	if permission == "" || len(permission) > MaxPermissionLength || containsDisallowedRune(permission) {
+	if permission == "" || len(permission) > MaxPermissionLength || grantval.ContainsDisallowedRune(permission) {
 		return Pair{}, fmt.Errorf("invalid permission %q", permission)
 	}
 	if len(rawTarget) > MaxTargetLength {
 		return Pair{}, fmt.Errorf("target exceeds maximum length of %d bytes", MaxTargetLength)
 	}
-	if rawTarget != "" && containsDisallowedRune(rawTarget) {
+	if rawTarget != "" && grantval.ContainsDisallowedRune(rawTarget) {
 		return Pair{}, fmt.Errorf("target contains disallowed control or format characters")
 	}
 	if _, bad := forbiddenPermissions[permission]; bad {
@@ -375,7 +260,7 @@ func ValidHetznerProjectName(s string) bool {
 // (optional DNS subdomain prefix up to 253 chars + "/" + 1..63 char name; the
 // "hetzner.cloud/" prefix is reserved).
 func ValidHetznerLabelKey(key string) bool {
-	if key == "" || containsDisallowedRune(key) {
+	if key == "" || grantval.ContainsDisallowedRune(key) {
 		return false
 	}
 	if prefix, name, hasSlash := strings.Cut(key, "/"); hasSlash {
@@ -401,7 +286,7 @@ func ValidHetznerLabelValue(val string, allowEmpty bool) bool {
 	if val == "" {
 		return allowEmpty
 	}
-	if containsDisallowedRune(val) {
+	if grantval.ContainsDisallowedRune(val) {
 		return false
 	}
 	return reHetznerLabelSeg.MatchString(val)
@@ -410,7 +295,7 @@ func ValidHetznerLabelValue(val string, allowEmpty bool) bool {
 // ParseHetznerProjectTarget parses `<project>` or (when allowLabel is true)
 // `<project>[<label>=<value>]` into a canonical TargetHetznerProject.
 func ParseHetznerProjectTarget(raw string, allowLabel bool, cat *Catalog) (Target, error) {
-	if raw == "" || len(raw) > MaxTargetLength || containsDisallowedRune(raw) {
+	if raw == "" || len(raw) > MaxTargetLength || grantval.ContainsDisallowedRune(raw) {
 		return Target{}, fmt.Errorf("invalid hetzner project target %q", raw)
 	}
 	openIdx := strings.IndexByte(raw, '[')
@@ -464,7 +349,7 @@ func ParseHetznerProjectTarget(raw string, allowLabel bool, cat *Catalog) (Targe
 // CanonicalDNSZoneName validates and lowercases a Hetzner DNS zone name
 // (no trailing dot, at least two DNS labels, no wildcards, max 253 bytes).
 func CanonicalDNSZoneName(raw string) (string, error) {
-	if raw == "" || len(raw) > 253 || containsDisallowedRune(raw) {
+	if raw == "" || len(raw) > 253 || grantval.ContainsDisallowedRune(raw) {
 		return "", fmt.Errorf("invalid DNS zone name %q", raw)
 	}
 	lower := strings.ToLower(raw)
@@ -487,7 +372,7 @@ func CanonicalDNSZoneName(raw string) (string, error) {
 // name ("@" for zone apex, or dot-separated relative labels without trailing
 // dot or wildcards).
 func CanonicalDNSRecordName(raw string) (string, error) {
-	if raw == "" || len(raw) > 253 || containsDisallowedRune(raw) {
+	if raw == "" || len(raw) > 253 || grantval.ContainsDisallowedRune(raw) {
 		return "", fmt.Errorf("invalid DNS record name %q", raw)
 	}
 	if raw == "@" {
@@ -517,7 +402,7 @@ func CanonicalDNSRecordName(raw string) (string, error) {
 // ParseHCloudDNSTarget parses `<project>/<zone>` or `<project>/<zone>/<record-name>`
 // into a canonical TargetHCloudDNS.
 func ParseHCloudDNSTarget(raw string, cat *Catalog) (Target, error) {
-	if raw == "" || len(raw) > MaxTargetLength || containsDisallowedRune(raw) {
+	if raw == "" || len(raw) > MaxTargetLength || grantval.ContainsDisallowedRune(raw) {
 		return Target{}, fmt.Errorf("invalid hcloud:dns target %q", raw)
 	}
 	parts := strings.Split(raw, "/")
@@ -595,7 +480,7 @@ func parseSSHPermission(perm string, cat *Catalog) (box, account, mode string, e
 // ParseRepoTarget parses `owner/name`, `owner/name@branch`, or `owner/name#123`
 // into its canonical form (§5.1).
 func ParseRepoTarget(raw string) (Target, error) {
-	if raw == "" || len(raw) > MaxTargetLength || containsDisallowedRune(raw) {
+	if raw == "" || len(raw) > MaxTargetLength || grantval.ContainsDisallowedRune(raw) {
 		return Target{}, fmt.Errorf("invalid repo target %q", raw)
 	}
 
@@ -686,7 +571,7 @@ func validateBranch(b string) error {
 
 // ParseBoxTarget parses and validates a box target name.
 func ParseBoxTarget(raw string, cat *Catalog) (Target, error) {
-	if len(raw) > MaxTargetLength || containsDisallowedRune(raw) || !reBox.MatchString(raw) {
+	if len(raw) > MaxTargetLength || grantval.ContainsDisallowedRune(raw) || !reBox.MatchString(raw) {
 		return Target{}, fmt.Errorf("invalid box target %q", raw)
 	}
 	if cat != nil {
@@ -700,7 +585,7 @@ func ParseBoxTarget(raw string, cat *Catalog) (Target, error) {
 // ParseDestinationTarget parses a tokenized-secret destination target: either
 // `https://host[:port]` or `<secret>@https://host[:port]` (§6a).
 func ParseDestinationTarget(raw string, cat *Catalog) (Target, error) {
-	if raw == "" || len(raw) > MaxTargetLength || containsDisallowedRune(raw) {
+	if raw == "" || len(raw) > MaxTargetLength || grantval.ContainsDisallowedRune(raw) {
 		return Target{}, fmt.Errorf("invalid destination target %q", raw)
 	}
 	var secretName, rawURL string
@@ -757,7 +642,7 @@ func ParseDestinationTarget(raw string, cat *Catalog) (Target, error) {
 // CanonicalHTTPSOrigin validates and canonicalizes an exact `https://host[:port]`
 // origin (lowercase host, default port :443 omitted, no path/query/fragment/userinfo).
 func CanonicalHTTPSOrigin(raw string) (string, error) {
-	if raw == "" || len(raw) > MaxTargetLength || containsDisallowedRune(raw) {
+	if raw == "" || len(raw) > MaxTargetLength || grantval.ContainsDisallowedRune(raw) {
 		return "", fmt.Errorf("invalid destination %q", raw)
 	}
 	u, err := url.Parse(raw)

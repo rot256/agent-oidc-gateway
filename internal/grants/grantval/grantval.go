@@ -1,0 +1,202 @@
+// Package grantval holds the canonical (permission, target) value types shared by
+// the grants dispatcher and the credential backends, plus the small string
+// helpers their grammars and access rules have in common. It imports no other
+// gateway package except the aws target type, so every backend can use it.
+package grantval
+
+import (
+	"fmt"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
+)
+
+const (
+	// MaxTargetLength bounds any raw target string to prevent memory bloat and
+	// unreadable approval rows while comfortably fitting max-length GitHub
+	// owner/repo@branch targets (39+1+100+1+255=396 bytes) and origins.
+	MaxTargetLength = 512
+	// MaxPermissionLength bounds any permission/scope string.
+	MaxPermissionLength = 128
+)
+
+// ContainsDisallowedRune reports whether s is invalid UTF-8 or contains any
+// Unicode control (Cc), format/bidi/zero-width (Cf), surrogate/private-use
+// (Cs/Co), or whitespace character that could spoof approve-page rows.
+func ContainsDisallowedRune(s string) bool {
+	if !utf8.ValidString(s) {
+		return true
+	}
+	for _, r := range s {
+		if unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) ||
+			unicode.Is(unicode.Cs, r) || unicode.Is(unicode.Co, r) ||
+			unicode.IsSpace(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// TargetKind classifies the canonical target type of a (permission, target) pair (§5.1).
+type TargetKind int
+
+const (
+	TargetNone TargetKind = iota
+	TargetRepo
+	TargetRepoBranch
+	TargetRepoPR
+	TargetBox
+	TargetDestination
+	TargetAWS
+	TargetCloudflare
+	TargetHetznerProject
+	TargetHCloudDNS
+)
+
+// Target is a strictly validated, canonicalized target for a grant pair.
+type Target struct {
+	Kind TargetKind
+
+	// Repo target fields (owner/name, owner/name@branch, owner/name#123).
+	Owner  string
+	Repo   string
+	Branch string
+	PR     int
+
+	// Box target field (boxes.<name>).
+	Box string
+
+	AWS aws.Target
+
+	// Destination target fields (token:use).
+	Secret      string // optional registered secret name
+	Destination string // canonical https://host[:port]
+
+	// Cloudflare target field (cloudflare:<scope>): a lowercase zone name or "account".
+	Cloudflare string
+	// Hetzner project target fields (hcloud:*).
+	Project    string
+	LabelKey   string
+	LabelValue string
+	HasLabel   bool
+
+	// Hetzner DNS target fields (hcloud:dns).
+	Zone       string
+	RecordName string
+}
+
+// String returns the canonical string form of Target.
+func (t Target) String() string {
+	switch t.Kind {
+	case TargetNone:
+		return ""
+	case TargetRepo:
+		return t.Owner + "/" + t.Repo
+	case TargetRepoBranch:
+		return t.Owner + "/" + t.Repo + "@" + t.Branch
+	case TargetRepoPR:
+		return fmt.Sprintf("%s/%s#%d", t.Owner, t.Repo, t.PR)
+	case TargetBox:
+		return t.Box
+	case TargetAWS:
+		return t.AWS.String()
+	case TargetDestination:
+		if t.Secret != "" {
+			return t.Secret + "@" + t.Destination
+		}
+		return t.Destination
+	case TargetCloudflare:
+		return t.Cloudflare
+	case TargetHetznerProject:
+		if t.HasLabel {
+			return t.Project + "[" + t.LabelKey + "=" + t.LabelValue + "]"
+		}
+		return t.Project
+	case TargetHCloudDNS:
+		if t.RecordName != "" {
+			return t.Project + "/" + t.Zone + "/" + t.RecordName
+		}
+		return t.Project + "/" + t.Zone
+	default:
+		return ""
+	}
+}
+
+// Pair is one canonical (permission, target) entry in a grant or request (§5.2).
+type Pair struct {
+	Permission string
+	Target     Target
+}
+
+func (p Pair) String() string {
+	t := p.Target.String()
+	if t == "" {
+		return p.Permission
+	}
+	return p.Permission + " " + t
+}
+
+// Catalog supplies configured boxes and tokenized secrets so permissions and
+// targets referencing them can be strictly validated against the instance config.
+// A nil Catalog validates syntax only.
+type Catalog struct {
+	AWSTemplates map[string]struct{}
+	// Boxes maps box name -> set of configured account names.
+	Boxes map[string]map[string]struct{}
+	// Secrets maps secret name -> set of canonical https://host[:port] origins.
+	Secrets map[string]map[string]struct{}
+	// CloudflareScopes is the set of configured Cloudflare scope names.
+	CloudflareScopes map[string]struct{}
+	// HetznerProjects is the set of configured Hetzner project names.
+	HetznerProjects map[string]struct{}
+}
+
+// MatchGlobNoSep matches pattern against s with '*' never crossing '@' or '#'.
+func MatchGlobNoSep(pattern, s string) bool {
+	return MatchGlobWithDeny(pattern, s, "@#")
+}
+
+// MatchExactOrGlob compares s to pattern exactly unless pattern contains '*'.
+func MatchExactOrGlob(pattern, s string) bool {
+	if !strings.Contains(pattern, "*") {
+		return s == pattern
+	}
+	return MatchGlob(pattern, s)
+}
+
+// MatchGlob matches pattern (supporting '*' wildcards) against s in linear/quadratic
+// worst-case time without recursion.
+func MatchGlob(pattern, s string) bool {
+	return MatchGlobWithDeny(pattern, s, "")
+}
+
+// MatchGlobWithDeny is MatchGlob where '*' never matches a byte in denyChars.
+func MatchGlobWithDeny(pattern, s, denyChars string) bool {
+	pi, si := 0, 0
+	starIdx, matchIdx := -1, 0
+	for si < len(s) {
+		if pi < len(pattern) && pattern[pi] == s[si] {
+			pi++
+			si++
+		} else if pi < len(pattern) && pattern[pi] == '*' {
+			starIdx = pi
+			matchIdx = si
+			pi++
+		} else if starIdx != -1 {
+			if denyChars != "" && strings.IndexByte(denyChars, s[matchIdx]) >= 0 {
+				return false
+			}
+			pi = starIdx + 1
+			matchIdx++
+			si = matchIdx
+		} else {
+			return false
+		}
+	}
+	for pi < len(pattern) && pattern[pi] == '*' {
+		pi++
+	}
+	return pi == len(pattern)
+}
