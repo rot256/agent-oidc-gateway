@@ -251,6 +251,9 @@ func TestCIRerun_RefusesForbiddenTriggers(t *testing.T) {
 		{"tag ref_type", ghWorkflowRun{ID: 5, Event: "push", RefType: "tag", HeadBranch: "v1.0.0"}},
 		{"refs/tags prefix", ghWorkflowRun{ID: 6, Event: "push", HeadBranch: "refs/tags/v1.0.0"}},
 		{"no branch or pr", ghWorkflowRun{ID: 7, Event: "push"}},
+		{"create on own prefix", ghWorkflowRun{ID: 8, Event: "create", HeadBranch: "agent/sess1234/fix"}},
+		{"workflow_run on own prefix", ghWorkflowRun{ID: 9, Event: "workflow_run", HeadBranch: "agent/sess1234/fix"}},
+		{"tag-marked own prefix", ghWorkflowRun{ID: 10, Event: "push", HeadBranch: "agent/sess1234/fix", RefType: "tag"}},
 	}
 
 	for _, tc := range cases {
@@ -370,118 +373,75 @@ func newTestService(t *testing.T, baseURL string, cfg *config.Config, rawPairs .
 	return svc, auth
 }
 
-// Regression test for tag-push workflow runs: api.github.com returns event="push",
-// bare tag name in head_branch, and no ref/ref_type fields.
-func TestCIRerun_RefusesTagPushAndMissingBranch(t *testing.T) {
-	const sha = "0123456789012345678901234567890123456789"
-	cases := []struct {
+// GitHub represents both tag and branch pushes with a bare head_branch.
+func TestCIRerun_PushRequiresOwnPrefixAndNoCurrentTag(t *testing.T) {
+	const ownBranch = "agent/sess1234/fix"
+	for _, tc := range []struct {
 		name       string
 		headBranch string
-		tagExists  bool
-		headExists bool
-		wantErr    error
+		tagStatus  int // zero means the tag endpoint must not be called
+		wantRerun  bool
 	}{
-		{
-			name:       "existing tag push",
-			headBranch: "v2.20.4",
-			tagExists:  true,
-			headExists: false,
-			wantErr:    ErrPolicyDenied,
-		},
-		{
-			name:       "deleted tag (neither tag nor branch exists)",
-			headBranch: "v2.20.4",
-			tagExists:  false,
-			headExists: false,
-			wantErr:    ErrPolicyDenied,
-		},
-		{
-			name:       "ambiguous name matching both tag and branch",
-			headBranch: "v2.20.4",
-			tagExists:  true,
-			headExists: true,
-			wantErr:    ErrPolicyDenied,
-		},
-		{
-			name:       "real branch push",
-			headBranch: "agent/sess1234/fix",
-			tagExists:  false,
-			headExists: true,
-			wantErr:    nil,
-		},
-	}
-
-	for _, tc := range cases {
+		{"own branch", ownBranch, http.StatusNotFound, true},
+		{"same-named tag", ownBranch, http.StatusOK, false},
+		{"tag lookup failure", ownBranch, http.StatusServiceUnavailable, false},
+		{"deleted tag with same-named branch outside prefix", "v2.20.4", 0, false},
+		{"another session's branch", "agent/other/fix", 0, false},
+		{"prefix lookalike", "agent/sess12345/fix", 0, false},
+		{"invalid ref", "agent/sess1234/../fix", 0, false},
+		{"qualified ref", "refs/heads/" + ownBranch, 0, false},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var rerunCalled atomic.Bool
+			var tagLookups, reruns atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				switch {
-				case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/actions/runs/47261401479":
-					// Real GitHub REST API shape (no ref or ref_type fields).
+				switch r.Method + " " + r.URL.Path {
+				case "GET /repos/acme/widgets/actions/runs/99":
 					_ = json.NewEncoder(w).Encode(map[string]any{
-						"id":              47261401479,
-						"name":            "release",
+						"id":              99,
 						"event":           "push",
-						"status":          "completed",
-						"conclusion":      "success",
 						"head_branch":     tc.headBranch,
-						"head_sha":        sha,
-						"path":            ".github/workflows/release.yml",
-						"pull_requests":   []any{},
 						"head_repository": map[string]any{"id": 1001, "full_name": "acme/widgets"},
 						"repository":      map[string]any{"id": 1001, "full_name": "acme/widgets"},
 					})
-				case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/git/ref/tags/"+tc.headBranch:
-					if !tc.tagExists {
-						w.WriteHeader(http.StatusNotFound)
-						_ = json.NewEncoder(w).Encode(map[string]any{"message": "Not Found"})
+				case "GET /repos/acme/widgets/git/ref/tags/" + tc.headBranch:
+					tagLookups.Add(1)
+					if tc.tagStatus == 0 {
+						t.Error("unexpected tag lookup")
+						w.WriteHeader(http.StatusBadRequest)
 						return
 					}
-					_ = json.NewEncoder(w).Encode(map[string]any{
-						"ref":    "refs/tags/" + tc.headBranch,
-						"object": map[string]any{"type": "commit", "sha": sha},
-					})
-				case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/git/ref/heads/"+tc.headBranch:
-					if !tc.headExists {
-						w.WriteHeader(http.StatusNotFound)
-						_ = json.NewEncoder(w).Encode(map[string]any{"message": "Not Found"})
-						return
-					}
-					_ = json.NewEncoder(w).Encode(map[string]any{
-						"ref":    "refs/heads/" + tc.headBranch,
-						"object": map[string]any{"type": "commit", "sha": sha},
-					})
-				case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/widgets/actions/runs/47261401479/rerun":
-					rerunCalled.Store(true)
+					w.WriteHeader(tc.tagStatus)
+				case "GET /repos/acme/widgets/git/ref/heads/" + tc.headBranch:
+					// Even an existing branch cannot authorize a name outside the prefix.
+					t.Error("unexpected branch lookup")
+					_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/" + tc.headBranch})
+				case "POST /repos/acme/widgets/actions/runs/99/rerun":
+					reruns.Add(1)
 					w.WriteHeader(http.StatusCreated)
 				default:
+					t.Errorf("unexpected GitHub request: %s %s", r.Method, r.URL.Path)
 					w.WriteHeader(http.StatusNotFound)
-					_ = json.NewEncoder(w).Encode(map[string]any{"message": "Not Found"})
 				}
 			}))
 			defer srv.Close()
 
 			svc, _ := newTestService(t, srv.URL, nil, [2]string{"github:ci-rerun", "acme/widgets"})
-			_, err := svc.CIRerun(context.Background(), CIRerunInput{
-				SessionKey: "gws_test",
-				Repo:       "acme/widgets",
-				RunID:      47261401479,
-			})
-			if tc.wantErr != nil {
-				if !errors.Is(err, tc.wantErr) {
-					t.Fatalf("CIRerun err = %v, want %v", err, tc.wantErr)
+			_, err := svc.CIRerun(context.Background(), CIRerunInput{SessionKey: "gws_test", Repo: "acme/widgets", RunID: 99})
+			if tc.wantRerun {
+				if err != nil || reruns.Load() != 1 {
+					t.Fatalf("want one successful rerun, got reruns=%d err=%v", reruns.Load(), err)
 				}
-				if rerunCalled.Load() {
-					t.Fatalf("POST /rerun must not be called for %s", tc.name)
+			} else {
+				if err == nil || reruns.Load() != 0 {
+					t.Fatalf("want refusal without POST, got reruns=%d err=%v", reruns.Load(), err)
 				}
-				return
+				if tc.tagStatus != http.StatusServiceUnavailable && !errors.Is(err, ErrPolicyDenied) {
+					t.Fatalf("err = %v, want ErrPolicyDenied", err)
+				}
 			}
-			if err != nil {
-				t.Fatalf("CIRerun unexpected error: %v", err)
-			}
-			if !rerunCalled.Load() {
-				t.Fatalf("expected POST /rerun to be called for real branch push")
+			if got, want := tagLookups.Load(), tc.tagStatus != 0; (got == 1) != want || got > 1 {
+				t.Errorf("tag lookups = %d, want one lookup = %t", got, want)
 			}
 		})
 	}
@@ -491,6 +451,7 @@ func TestCIRerun_RefusesTagPushAndMissingBranch(t *testing.T) {
 func TestCIRerun_BranchGrantChecksHeadRepository(t *testing.T) {
 	cases := []struct {
 		name     string
+		event    string
 		headRepo any
 		wantOK   bool
 	}{
@@ -509,10 +470,20 @@ func TestCIRerun_BranchGrantChecksHeadRepository(t *testing.T) {
 			headRepo: map[string]any{"id": 1001, "full_name": "ACME/Widgets"},
 			wantOK:   true,
 		},
+		{
+			name:     "pull_request_target allowed in same repo",
+			event:    "pull_request_target",
+			headRepo: map[string]any{"id": 1001, "full_name": "acme/widgets"},
+			wantOK:   true,
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			event := tc.event
+			if event == "" {
+				event = "pull_request"
+			}
 			var rerunCalled atomic.Bool
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -520,7 +491,7 @@ func TestCIRerun_BranchGrantChecksHeadRepository(t *testing.T) {
 				case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/actions/runs/9":
 					run := map[string]any{
 						"id":            9,
-						"event":         "pull_request",
+						"event":         event,
 						"head_branch":   "agent/sess1234/fix",
 						"pull_requests": []any{},
 						"repository":    map[string]any{"id": 1001, "full_name": "acme/widgets"},
@@ -1072,7 +1043,7 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 		}
 	})
 
-	t.Run("ci_rerun stops before POST when revoked during branch ref check", func(t *testing.T) {
+	t.Run("ci_rerun stops before POST when revoked during tag lookup", func(t *testing.T) {
 		const sha = "0123456789012345678901234567890123456789"
 		var (
 			auth        *stubAuth
@@ -1085,20 +1056,14 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"id":              55,
 					"event":           "push",
-					"head_branch":     "main",
+					"head_branch":     "agent/sess1234/fix",
 					"head_sha":        sha,
 					"head_repository": map[string]any{"id": 1001, "full_name": "acme/widgets"},
 					"repository":      map[string]any{"id": 1001, "full_name": "acme/widgets"},
 				})
-			case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/git/ref/tags/main":
-				w.WriteHeader(http.StatusNotFound)
-				_ = json.NewEncoder(w).Encode(map[string]any{"message": "Not Found"})
-			case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/git/ref/heads/main":
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/git/ref/tags/agent/sess1234/fix":
 				auth.revoke()
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"ref":    "refs/heads/main",
-					"object": map[string]any{"type": "commit", "sha": sha},
-				})
+				w.WriteHeader(http.StatusNotFound)
 			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/rerun"):
 				rerunCalled.Store(true)
 				w.WriteHeader(http.StatusCreated)

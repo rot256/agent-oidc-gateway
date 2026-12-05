@@ -337,8 +337,10 @@ No general-purpose SSH agent is exposed. The credential service issues short-liv
 | `issue_comment` | `github:comment` | Verifies target is an issue, not a PR |
 | `issue_create`, `issue_set_state` | `github:issue` | Minimal endpoint-specific payloads; `issue_set_state` verifies target is an issue, not a PR |
 | `pr_merge(number, method, expected_head_sha)` | `github:merge` | Within granted target; re-fetches PR before PUT on branch grants; `expected_head_sha` guards against head races |
-| `ci_rerun` | `github:ci-rerun` | Never re-runs `workflow_dispatch`, `schedule`, `release`, or tag runs |
+| `ci_rerun` | `github:ci-rerun` | Allows `pull_request`, `pull_request_target`, and `push` runs only. Push runs must name a branch under the calling session’s `agent/<session>/` prefix and have no same-named tag. |
 | `fork_create` | `github:write` | Creates a fork for upstream PRs |
+
+GitHub reports only a bare ref name on push runs. The Git gateway permits only branch pushes under the session prefix and refuses tags. Operators should reserve that namespace for gateway-managed branches. If someone outside the gateway creates and later deletes a same-named tag, GitHub's run metadata cannot distinguish that historical tag push from a branch push.
 
 All path segments are escaped with `url.PathEscape`; read tools do not follow redirects and drop cross-references outside the grant; `ci_log` fetches server-side without forwarding credentials to redirect targets and bounds compressed/expanded sizes.
 

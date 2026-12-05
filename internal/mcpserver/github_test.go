@@ -355,7 +355,7 @@ func (f *fakeGitHubAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"id":              503,
 			"name":            "Feature CI",
-			"event":           "push",
+			"event":           "pull_request",
 			"head_branch":     "other-branch",
 			"head_repository": map[string]any{"id": 1001, "full_name": "acme/widgets"},
 			"repository":      map[string]any{"id": 1001, "full_name": "acme/widgets"},
