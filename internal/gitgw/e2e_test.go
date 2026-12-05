@@ -526,6 +526,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		},
 		GitHub: githubpolicy.GitHubConfig{
 			Token:    "ghp_test_secret_token",
+			Repos:    map[string]githubpolicy.RepoPolicy{"acme/widgets": {ProtectedPaths: []string{"protected/"}}},
 			SSHKey:   upstream.privateKey,
 			HostKeys: []string{upstream.hostKey},
 			Identity: githubpolicy.GitIdentity{
@@ -557,6 +558,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		UpstreamAddr: upstream.addr,
 		UpstreamUser: upstream.user,
 		HostKeys:     []string{upstream.hostKey},
+		Repos:        cfg.GitHub.Repos,
 	}, svc, log)
 	if err != nil {
 		t.Fatalf("gitgw.New: %v", err)
@@ -766,6 +768,29 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 	// Grant github:write on acme/widgets.
 	requestAndApprove(sessionKey, []map[string]any{
 		{"permission": "github:write", "target": "acme/widgets"},
+	})
+
+	t.Run("protected_push_is_audited_and_leaves_upstream_unchanged", func(t *testing.T) {
+		before := snapshotRefs(t, widgetsBare)
+		if err := os.Mkdir(filepath.Join(cloneDir, "protected"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cloneDir, "protected", "file.txt"), []byte("protected\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGitMust(t, cloneDir, nil, "add", "protected/file.txt")
+		runGitMust(t, cloneDir, nil, "commit", "-m", "add a protected file")
+		out, err := runGit(cloneDir, gitSSHEnv, "push", "origin", agentBranch)
+		if err == nil || !strings.Contains(out, `touches protected path "protected/file.txt"`) {
+			t.Fatalf("expected protected path rejection, got %v:\n%s", err, out)
+		}
+		if after := snapshotRefs(t, widgetsBare); after != before {
+			t.Fatalf("upstream changed on denied push:\nbefore:\n%s\nafter:\n%s", before, after)
+		}
+		if !strings.Contains(logBuf.String(), `"reason":"protected_path"`) {
+			t.Fatal("missing protected path audit reason")
+		}
+		runGitMust(t, cloneDir, nil, "reset", "--hard", commit1OID)
 	})
 
 	// 5. Push to agent/<session>/x with github:write lands upstream; fast-forward update also lands.

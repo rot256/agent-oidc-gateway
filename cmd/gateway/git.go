@@ -36,6 +36,8 @@ func (g *runningGateway) newGitHandler(cfg *config.Config, log *auditlog.Logger)
 			DataDir:   dataDir,
 			SSHKeyPEM: cfg.GitHub.SSHKey,
 			HostKeys:  cfg.GitHub.HostKeys,
+			Repos:     cfg.GitHub.Repos,
+			Push:      cfg.GitHub.Push,
 		}, g.svc, log)
 		if err != nil {
 			if tempDataDir != "" {
