@@ -99,32 +99,9 @@ func (g *runningGateway) startSSH(cfg *config.Config, log *auditlog.Logger) erro
 		return nil
 	}
 
-	var (
-		gitHandler  *gitgw.Handler
-		tempDataDir string
-	)
-	if strings.TrimSpace(cfg.GitHub.SSHKey) != "" {
-		dataDir := strings.TrimSpace(g.dataDir)
-		if dataDir == "" {
-			var err error
-			tempDataDir, err = os.MkdirTemp("", "gateway-data-*")
-			if err != nil {
-				return fmt.Errorf("create temp git data dir: %w", err)
-			}
-			dataDir = tempDataDir
-		}
-		var err error
-		gitHandler, err = gitgw.New(gitgw.Config{
-			DataDir:   dataDir,
-			SSHKeyPEM: cfg.GitHub.SSHKey,
-			HostKeys:  cfg.GitHub.HostKeys,
-		}, g.svc, log)
-		if err != nil {
-			if tempDataDir != "" {
-				_ = os.RemoveAll(tempDataDir)
-			}
-			return fmt.Errorf("initialize git ssh handler: %w", err)
-		}
+	gitHandler, tempDataDir, err := g.newGitHandler(cfg, log)
+	if err != nil {
+		return err
 	}
 
 	sshSrv, err := sshgw.NewServer(sshgw.Config{
@@ -133,23 +110,13 @@ func (g *runningGateway) startSSH(cfg *config.Config, log *auditlog.Logger) erro
 		GitHandler: gitHandler,
 	}, g.svc, log)
 	if err != nil {
-		if gitHandler != nil {
-			_ = gitHandler.Close()
-		}
-		if tempDataDir != "" {
-			_ = os.RemoveAll(tempDataDir)
-		}
+		closeGitHandler(gitHandler, tempDataDir)
 		return fmt.Errorf("initialize ssh server: %w", err)
 	}
 	sshLn, err := net.Listen("tcp", cfg.SSH.Addr)
 	if err != nil {
 		_ = sshSrv.Close()
-		if gitHandler != nil {
-			_ = gitHandler.Close()
-		}
-		if tempDataDir != "" {
-			_ = os.RemoveAll(tempDataDir)
-		}
+		closeGitHandler(gitHandler, tempDataDir)
 		return fmt.Errorf("listen ssh on %s: %w", cfg.SSH.Addr, err)
 	}
 
@@ -158,12 +125,7 @@ func (g *runningGateway) startSSH(cfg *config.Config, log *auditlog.Logger) erro
 		g.sshMu.Unlock()
 		_ = sshLn.Close()
 		_ = sshSrv.Close()
-		if gitHandler != nil {
-			_ = gitHandler.Close()
-		}
-		if tempDataDir != "" {
-			_ = os.RemoveAll(tempDataDir)
-		}
+		closeGitHandler(gitHandler, tempDataDir)
 		return nil
 	}
 	g.sshServer = sshSrv
@@ -223,12 +185,7 @@ func (g *runningGateway) shutdown(ctx context.Context) {
 	if sshSrv != nil {
 		_ = sshSrv.Close()
 	}
-	if gitHandler != nil {
-		_ = gitHandler.Close()
-	}
-	if tempDataDir != "" {
-		_ = os.RemoveAll(tempDataDir)
-	}
+	closeGitHandler(gitHandler, tempDataDir)
 	if g.statusServer != nil {
 		_ = g.statusServer.Shutdown(ctx)
 	}
