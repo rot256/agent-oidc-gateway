@@ -174,6 +174,8 @@ limits:
 			claudeToken, codexToken, pocketAPIKey, "ghp_e2e_secret_do_not_leak", "e2e-k3s-secret-token")
 		waitForTLSListener(t, pki, fmtPort(agentPort1), "gateway.internal")
 		waitForTLSListener(t, pki, fmtPort(uiPort1), "localhost")
+		runUnauthenticatedProbes(t, pki, fmtPort(agentPort1), uiURL1, claudeToken,
+			[]string{pocketAPIKey, "ghp_e2e_secret_do_not_leak", "e2e-k3s-secret-token", claudeToken})
 
 		// 1. Verify TLS 1.3 + X25519MLKEM768 is required on both listeners.
 		for _, target := range []struct{ addr, sni string }{
