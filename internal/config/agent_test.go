@@ -195,3 +195,26 @@ func TestAgentConfigIPv6Host(t *testing.T) {
 		t.Fatal("IPv6 zone accepted")
 	}
 }
+
+// An explicit null (or empty value) is not the same as an omitted key: it must
+// not silently fall back to a default such as the ssh.addr port.
+func TestAgentConfigRejectsExplicitNull(t *testing.T) {
+	for _, field := range []string{"https_origin", "ssh_host", "ssh_port", "known_hosts_path", "ca_cert_path"} {
+		for _, value := range []string{"null", "~", "Null", ""} {
+			block := "agent:\n  ssh_host: gw.example\n  " + field + ": " + value + "\n"
+			if field == "ssh_host" {
+				block = "agent:\n  " + field + ": " + value + "\n"
+			}
+			_, err := ParseStrict(agentConfigYAML(t, block, true))
+			if err == nil || !strings.Contains(err.Error(), "agent."+field+" must not be null or empty") {
+				t.Errorf("agent.%s: %q: error = %v, want explicit-null rejection", field, value, err)
+			}
+		}
+	}
+	// An empty agent section and an omitted ssh_port still work.
+	for _, block := range []string{"agent:\n  https_origin: https://gw.example\n", "agent: {}\n"} {
+		if _, err := ParseStrict(agentConfigYAML(t, block, true)); err != nil {
+			t.Errorf("block %q rejected: %v", block, err)
+		}
+	}
+}

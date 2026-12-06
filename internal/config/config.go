@@ -189,6 +189,9 @@ func checkNoDuplicateKeys(node *yaml.Node, path string) error {
 			if path != "" {
 				childPath = path + "." + keyName
 			}
+			if strings.HasPrefix(childPath, "agent.") && v.Kind == yaml.ScalarNode && v.Tag == "!!null" {
+				return fmt.Errorf("config: %s must not be null or empty; omit the key to leave it unset", childPath)
+			}
 			if childPath == "lifetimes.refresh_window" {
 				return errors.New("config: lifetimes.refresh_window was removed; refresh now extends idle expiry on use")
 			}

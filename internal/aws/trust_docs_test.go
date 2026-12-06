@@ -16,8 +16,8 @@ import (
 
 // These tests pin the claims in agent.md about trusting a private gateway CA
 // for the pinned Go SDK: AWS_CA_BUNDLE does not apply to the container
-// credentials fetch, SSL_CERT_FILE does, and a credential_process that calls
-// curl --cacert works.
+// credentials fetch and that a credential_process that calls curl --cacert
+// works, with environment keys outranking the profile.
 
 const trustChildEnv = "AWS_DOCS_TRUST_CHILD"
 
@@ -74,9 +74,6 @@ func TestGoSDKContainerCredentialsTrust(t *testing.T) {
 	}
 	if out := runTrustChild(t, container...); !strings.Contains(out, "unknown authority") {
 		t.Errorf("an untrusted CA must fail verification:\n%s", out)
-	}
-	if out := runTrustChild(t, append(container, "SSL_CERT_FILE="+ca)...); !strings.Contains(out, "RETRIEVED AKTEST") {
-		t.Errorf("SSL_CERT_FILE should make the fetch trust the CA:\n%s", out)
 	}
 }
 

@@ -100,7 +100,7 @@ Example: read `s3://example-bucket/config/widgets.json` with template `example-r
 
 1. Request `{"permission": "aws:assume", "target": "example-role"}` (add `"source_ip"` if `capabilities()` says the template requires it; use `example-role@<exact-arn>` to narrow it).
 2. After approval (`access_status` for human approvals, `request_access` for approval-free pairs), take the token whose `aws_target` equals exactly the target you requested (`example-role`, or `example-role@<exact-arn>`; with a `source_ip`, the entry with that `source_ip`). It is shown once: write it to `/work/.gw/aws-token` (mode `0600`). Lost it? Call `rotate_token` with the same permission and target (and `source_ip`).
-3. Make the AWS tools fetch credentials from the gateway and from nothing else, and verify trust. The AWS CLI and SDKs do **not** use `AWS_CA_BUNDLE` when fetching container credentials, so with a private gateway CA use a `credential_process` that calls the gateway with `curl --cacert`. It works the same for the AWS CLI, boto3 and the Go SDK. Replace `<credentials_uri>` with `aws_templates[].credentials_uri` for the template, `<ca_cert_path>` with `agent.ca_cert_path` and `<region>` with an allowed Region of the template (`capabilities()`):
+3. Make the AWS tools fetch credentials from the gateway and from nothing else, and verify trust. The AWS CLI and SDKs do **not** use `AWS_CA_BUNDLE` when fetching container credentials, and legacy credential files can outrank the container variables, so use a `credential_process` that calls the gateway with `curl --cacert`. It works the same for the AWS CLI, boto3 and the Go SDK. Replace `<credentials_uri>` with `aws_templates[].credentials_uri` for the template, `<ca_cert_path>` with `agent.ca_cert_path` (drop `--cacert` if the gateway's certificate is publicly trusted and the field is absent) and `<region>` with an allowed Region of the template (`capabilities()`). The script needs `bash`, `curl` and `jq`:
 
    ```sh
    umask 077
@@ -114,19 +114,19 @@ Example: read `s3://example-bucket/config/widgets.json` with template `example-r
    chmod 700 /work/.gw/aws-creds.sh
    printf '[profile gateway]\ncredential_process = /work/.gw/aws-creds.sh\nregion = <region>\n' > /work/.gw/aws-config
 
-   # No other credential source may win: clear them and ignore your own profiles.
+   # No other credential source may win: clear them, ignore your own profiles and legacy files.
    unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_SECURITY_TOKEN AWS_ACCESS_KEY AWS_SECRET_KEY \
-         AWS_WEB_IDENTITY_TOKEN_FILE AWS_ROLE_ARN AWS_ROLE_SESSION_NAME AWS_DEFAULT_PROFILE \
+         AWS_CREDENTIAL_FILE AWS_DEFAULT_PROFILE AWS_WEB_IDENTITY_TOKEN_FILE AWS_ROLE_ARN AWS_ROLE_SESSION_NAME \
          AWS_CONTAINER_CREDENTIALS_RELATIVE_URI AWS_CONTAINER_CREDENTIALS_FULL_URI \
          AWS_CONTAINER_AUTHORIZATION_TOKEN AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE
-   export AWS_CONFIG_FILE=/work/.gw/aws-config AWS_SHARED_CREDENTIALS_FILE=/dev/null
-   export AWS_PROFILE=gateway AWS_REGION=<region> AWS_EC2_METADATA_DISABLED=true
+   export AWS_CONFIG_FILE=/work/.gw/aws-config AWS_SHARED_CREDENTIALS_FILE=/dev/null BOTO_CONFIG=/dev/null
+   export AWS_PROFILE=gateway AWS_REGION=<region> AWS_DEFAULT_REGION=<region> AWS_EC2_METADATA_DISABLED=true
 
    aws sts get-caller-identity          # the ARN must be assumed-role/<role>/grant-...; anything else means another credential source won
    aws s3 cp s3://example-bucket/config/widgets.json -
    ```
 
-   If the gateway's certificate chains to a CA your system already trusts, you can instead use the container-credentials environment variables; see `aws:<template>`. `CERTIFICATE_VERIFY_FAILED` or `x509: certificate signed by unknown authority` means trust is missing: fix `--cacert`. Never turn verification off. The grant may last hours, but each set of AWS credentials lasts at most 15 minutes and is re-fetched automatically.
+   `CERTIFICATE_VERIFY_FAILED`, `x509: certificate signed by unknown authority` or curl error 60 means the CA is not trusted: fix `--cacert`. Never turn verification off. The grant may last hours, but each set of AWS credentials lasts at most 15 minutes and is re-fetched automatically through the credential process.
 
 ## Call an API through the proxy
 
