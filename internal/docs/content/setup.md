@@ -130,15 +130,33 @@ Requests must send the `gwt_` token only in `Authorization: Bearer gwt_...` and 
 
 Commit signing uses `sign@gateway.internal` over the same direct SSH listener and session certificate. It requires a live `sign:commit` grant (separate from repository access) and a configured signing key on the gateway.
 
-1. Call `capabilities()` to obtain the gateway's `signing_public_key` (an Ed25519, ECDSA, or RSA public key). Use the returned key type and data as-is.
+1. Call `capabilities()` (no session key needed) to obtain the gateway's `signing_public_key` (an Ed25519, ECDSA, or RSA public key; use the returned key type and data as-is) and `commit_identity` (`name` and `email`). Both are absent when the operator has not configured commit signing; then you cannot sign, so ask the owner.
 2. Request `sign:commit` (with empty target `""`) via `request_access` and wait until approved.
 3. Obtain a current SSH session certificate via `ssh_certificate` and configure `.gw/ssh_config` as shown above.
-4. Set `user.name` and `user.email` to the exact values configured by the operator in `github.identity`. Both the author and committer must match. Only unsigned UTF-8 commit payloads are accepted, not tags or commits containing embedded merge tags.
+4. Set `user.name` and `user.email` to `commit_identity.name` and `commit_identity.email` from `capabilities()` (the operator's `github.identity`), byte for byte. The author AND the committer of every commit must match it, or the gateway refuses to sign. Make sure `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL` are unset (they override `user.name` and `user.email`) and do not use `--author`. Only unsigned UTF-8 commit payloads are accepted, not tags or commits containing embedded merge tags.
+
+   If you already made commits with another identity, git asks the gateway to sign each replayed commit before any later step can change its author, so a plain `rebase --exec 'git commit --amend --reset-author'` with signing on stops at the first commit. For the latest commit alone run `git commit --amend --no-edit --reset-author -S`. For several local commits on **linear history**, first rewrite them unsigned, then sign them in a second pass (`<base>` is the commit before the first one to fix):
+
+   ```sh
+   if test -n "$(git rev-list --merges <base>..HEAD)"; then
+     echo "merge commits in range: do not use this recipe"
+   else
+     old=$(git rev-parse HEAD)
+     git -c commit.gpgSign=false rebase --exec 'git -c commit.gpgSign=false commit --amend --no-edit --reset-author' <base>
+     git rebase --force-rebase -S <base>
+     git diff "$old" HEAD    # must print nothing: the content is unchanged
+   fi
+   ```
+
+   Do not use this when the range contains merge commits: rebasing drops changes made while resolving a merge, and `--rebase-merges` does not preserve them either. To keep the content of such a range, squash it with `git reset --soft <base> && git commit -S -m '<message>'`; then `git diff "$old" HEAD` is empty as well.
+
 5. Configure git to sign commits with SSH using a wrapper script as `gpg.ssh.program`:
 
 ```sh
+git config user.name "<commit_identity.name>"
+git config user.email "<commit_identity.email>"
 git config gpg.format ssh
-git config user.signingkey "key::<signing_public_key>"
+git config user.signingKey "key::<signing_public_key>"
 git config gpg.ssh.program /path/to/gw-ssh-sign
 git config commit.gpgSign true
 ```

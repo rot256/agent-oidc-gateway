@@ -24,11 +24,15 @@ func RenderBoxes(b *strings.Builder, boxes []BoxCapability, writeDescription fun
 	}
 }
 
-// RenderSigningPublicKey writes the commit signing public key section of the
-// capabilities text, if signing is configured.
-func RenderSigningPublicKey(b *strings.Builder, signingPublicKey string) {
+// RenderSigningPublicKey writes the commit signing section of the
+// capabilities text, if signing is configured: the public key and, when
+// known, the identity every commit's author and committer must carry.
+func RenderSigningPublicKey(b *strings.Builder, signingPublicKey string, identity *CommitIdentityCapability) {
 	if signingPublicKey != "" {
 		fmt.Fprintf(b, "\nCommit signing public key:\n  %s\n", signingPublicKey)
+	}
+	if identity != nil {
+		fmt.Fprintf(b, "\nCommit identity (the gateway signs only commits whose author and committer are both exactly this):\n  name: %s\n  email: %s\n", identity.Name, identity.Email)
 	}
 }
 

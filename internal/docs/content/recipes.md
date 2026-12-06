@@ -63,12 +63,19 @@ Branch names must start with your session's `branch_prefix`, which contains the 
    ```
 
    Call `ssh_certificate(session_key, public_key=<contents of /work/.gw/id_ed25519.pub>)` and write the result to `/work/.gw/id_ed25519-cert.pub`. The certificate expires (see `ssh_certificate_lifetime` in `capabilities(session_key)`, 60 minutes by default); fetch a new one before it does. Then write `/work/.gw/ssh_config` as shown in `setup` → Direct SSH, with `HostName`, `Port` and `UserKnownHostsFile` taken from `capabilities().agent`.
-4. Clone, branch, commit, push:
+4. If you sign commits, read `commit_identity` and `signing_public_key` from `capabilities()`. The gateway signs a commit only if its author AND committer both equal `commit_identity` exactly. Then clone, configure git, branch, commit, push:
 
    ```sh
    export GIT_SSH_COMMAND='ssh -F /work/.gw/ssh_config'
    export GW_SSH_CONFIG=/work/.gw/ssh_config    # only needed if you sign commits (the signing helper reads it)
    git clone git@gateway.internal:acme/widgets.git /work/widgets
+   # only if you sign commits (see `setup` → Commit Signing for gpg.ssh.program):
+   git -C /work/widgets config user.name "<commit_identity.name>"
+   git -C /work/widgets config user.email "<commit_identity.email>"
+   git -C /work/widgets config user.signingKey "key::<signing_public_key>"
+   git -C /work/widgets config gpg.format ssh
+   git -C /work/widgets config gpg.ssh.program /path/to/gw-ssh-sign
+   git -C /work/widgets config commit.gpgSign true
    git -C /work/widgets switch -c "$BRANCH"
    # edit files, then:
    git -C /work/widgets commit -am 'Fix typo in README'

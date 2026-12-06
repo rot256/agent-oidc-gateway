@@ -150,8 +150,11 @@ type CapabilitiesResult struct {
 	HetznerProjects  []hetznerpolicy.HetznerProjectCapability `json:"hetzner_projects,omitempty"`
 	ApprovalFree     []string                                 `json:"approval_free,omitempty"`
 	SigningPublicKey string                                   `json:"signing_public_key,omitempty"`
-	Lifetimes        LifetimesCapability                      `json:"lifetimes"`
-	Agent            *AgentCapability                         `json:"agent,omitempty"`
+	// CommitIdentity is the author and committer identity of commits the
+	// gateway signs (github.identity). Present only when signing is configured.
+	CommitIdentity *sshpolicy.CommitIdentityCapability `json:"commit_identity,omitempty"`
+	Lifetimes      LifetimesCapability                 `json:"lifetimes"`
+	Agent          *AgentCapability                    `json:"agent,omitempty"`
 	// SSHCertificateLifetime is how long ssh_certificate certificates stay
 	// valid: the session's idle timeout. With a session key it is that
 	// session's own value (fixed when the session was created); without one it

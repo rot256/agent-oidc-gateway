@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
+	"github.com/rot256/agent-oidc-gateway/internal/gitident"
 )
 
 // DefaultGitHubAPIBaseURL is the default GitHub REST API origin (§6).
@@ -48,6 +49,22 @@ type RepoPolicy struct {
 type PushPolicy struct {
 	ForceOwnPrefix bool `yaml:"force_own_prefix"`
 	DenyGitHubDir  bool `yaml:"deny_github_dir"`
+}
+
+// ValidateCommitIdentity checks that the identity can appear in a commit the
+// gateway signs. Call it only when commit signing is configured: without a
+// signing key the identity is never used and ValidateGitHub's non-blank check
+// is enough. The diagnostics are fixed text and never echo the values.
+func ValidateCommitIdentity(id GitIdentity) error {
+	if err := gitident.ValidName(id.Name); err != nil {
+		return cfgval.Check("github.identity.name is invalid with commit signing configured: "+err.Error(),
+			fmt.Errorf("config: github.identity.name: %w", err))
+	}
+	if err := gitident.ValidEmail(id.Email); err != nil {
+		return cfgval.Check("github.identity.email is invalid with commit signing configured: "+err.Error(),
+			fmt.Errorf("config: github.identity.email: %w", err))
+	}
+	return nil
 }
 
 // ValidateGitHub validates the `github` configuration and rewrites its repos

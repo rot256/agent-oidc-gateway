@@ -127,3 +127,37 @@ func TestParseUnsignedCommit(t *testing.T) {
 		})
 	}
 }
+
+// The identity the gateway advertises and the identity the parser accepts must
+// agree: an advertised identity always signs, and a rejected one is never
+// advertised.
+func TestCommitIdentityValidationMatchesParser(t *testing.T) {
+	const pub = "ssh-ed25519 AAAA"
+	cases := []struct{ name, email string }{
+		{"Example Owner", "owner@example.com"},
+		{"Zoë", "zoe@example.com"},
+		{"Owner ", "owner@example.com"},
+		{" Owner", "owner@example.com"},
+		{"Owner", "own er@example.com"},
+		{"Owner", " owner@example.com"},
+		{"Ow<ner", "owner@example.com"},
+		{"Owner", "owner@exa>mple.com"},
+		{"Ow\tner", "owner@example.com"},
+		{"Owner", "owner\n@example.com"},
+		{"", "owner@example.com"},
+		{"Owner", ""},
+	}
+	tree := strings.Repeat("a", 40)
+	for _, tc := range cases {
+		advertised := NewCommitIdentityCapability(pub, tc.name, tc.email) != nil
+		ident := tc.name + " <" + tc.email + "> 1700000000 +0000"
+		payload := []byte("tree " + tree + "\nauthor " + ident + "\ncommitter " + ident + "\n\nmsg\n")
+		_, _, _, err := parseCommit(payload, tc.name, tc.email)
+		if advertised != (err == nil) {
+			t.Errorf("identity (%q, %q): advertised=%v but parseCommit err=%v", tc.name, tc.email, advertised, err)
+		}
+	}
+	if NewCommitIdentityCapability("", "Owner", "owner@example.com") != nil {
+		t.Error("identity advertised without a signing key")
+	}
+}

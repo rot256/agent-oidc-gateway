@@ -16,6 +16,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
@@ -313,4 +314,100 @@ func TestAccessStatusSchemaListsBothNames(t *testing.T) {
 		return
 	}
 	t.Fatal("access_status tool not listed")
+}
+
+func signingTestKey(t *testing.T) (privatePEM, authorizedKey string) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(priv, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshPub, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(block)), strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub)))
+}
+
+func TestCapabilitiesCommitIdentity(t *testing.T) {
+	keyPEM, pub := signingTestKey(t)
+	const name, email = "Gateway Agent", "agent@example.com"
+	tests := []struct {
+		name    string
+		key     string
+		id      githubpolicy.GitIdentity
+		want    bool
+		wantKey bool
+	}{
+		{"signing configured", keyPEM, githubpolicy.GitIdentity{Name: name, Email: email}, true, true},
+		{"no signing key", "", githubpolicy.GitIdentity{Name: name, Email: email}, false, false},
+		{"incomplete identity", keyPEM, githubpolicy.GitIdentity{Name: name}, false, true},
+		{"unsignable identity", keyPEM, githubpolicy.GitIdentity{Name: name + " ", Email: email}, false, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := sampleConfig()
+			cfg.Signing.Key = tc.key
+			cfg.GitHub.Identity = tc.id
+			cs := agentTestSession(t, cfg)
+
+			// Shown without a session key, like the other non-secret deployment facts.
+			out, text := callCapabilities(t, cs, map[string]any{})
+			if !tc.want {
+				if out.CommitIdentity != nil || strings.Contains(text, "Commit identity") {
+					t.Fatalf("commit_identity present: %+v\n%s", out.CommitIdentity, text)
+				}
+			} else {
+				if out.CommitIdentity == nil || out.CommitIdentity.Name != name || out.CommitIdentity.Email != email {
+					t.Fatalf("commit_identity = %+v, want {%q %q}", out.CommitIdentity, name, email)
+				}
+				for _, w := range []string{"Commit identity", "name: " + name, "email: " + email} {
+					if !strings.Contains(text, w) {
+						t.Errorf("capabilities text missing %q:\n%s", w, text)
+					}
+				}
+			}
+			if tc.wantKey {
+				if out.SigningPublicKey != pub || !strings.Contains(text, pub) {
+					t.Fatalf("signing_public_key = %q, want %q", out.SigningPublicKey, pub)
+				}
+			} else if out.SigningPublicKey != "" {
+				t.Fatalf("signing_public_key = %q without a signing key", out.SigningPublicKey)
+			}
+			if strings.Contains(text, "PRIVATE KEY") {
+				t.Fatalf("capabilities text leaks a private key:\n%s", text)
+			}
+		})
+	}
+}
+
+func TestCapabilitiesCommitIdentityJSONShape(t *testing.T) {
+	keyPEM, _ := signingTestKey(t)
+	cfg := sampleConfig()
+	cfg.Signing.Key = keyPEM
+	cfg.GitHub.Identity = githubpolicy.GitIdentity{Name: "Gateway Agent", Email: "agent@example.com"}
+	cs := agentTestSession(t, cfg)
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "capabilities", Arguments: map[string]any{}})
+	if err != nil || res.IsError {
+		t.Fatalf("capabilities: %v, %+v", err, res)
+	}
+	raw, err := json.Marshal(res.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]string
+	if err := json.Unmarshal(m["commit_identity"], &got); err != nil {
+		t.Fatalf("commit_identity JSON = %s: %v", m["commit_identity"], err)
+	}
+	if len(got) != 2 || got["name"] != "Gateway Agent" || got["email"] != "agent@example.com" {
+		t.Fatalf("commit_identity JSON = %s", m["commit_identity"])
+	}
 }

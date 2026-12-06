@@ -291,6 +291,12 @@ func (c *Config) Validate() error {
 		return cfgval.Check(err.Error(), err) // ValidateSigning never echoes key data.
 	}
 
+	if strings.TrimSpace(c.Signing.Key) != "" {
+		if err := githubpolicy.ValidateCommitIdentity(c.GitHub.Identity); err != nil {
+			return cfgval.Check("invalid github.identity configuration", err)
+		}
+	}
+
 	if err := sshpolicy.ValidateBoxes(c.Boxes); err != nil {
 		return cfgval.Check("invalid boxes configuration", err)
 	}

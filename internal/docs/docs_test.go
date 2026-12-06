@@ -315,3 +315,50 @@ func TestBoxDocShowsConnectCommand(t *testing.T) {
 		t.Errorf("box doc missing connect command:\n%s", doc)
 	}
 }
+
+// Agents learn the commit identity from capabilities(); the docs must say so
+// and tell them to set git's identity and signing key from it.
+func TestCommitSigningDocsUseCapabilitiesIdentity(t *testing.T) {
+	for _, topic := range []string{"setup", "recipes"} {
+		body, err := Topic(topic)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{
+			"commit_identity",
+			"signing_public_key",
+			"user.name",
+			"user.email",
+			"user.signingKey",
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("topic %q does not mention %q", topic, want)
+			}
+		}
+	}
+	setup, err := Topic("setup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, found := strings.Cut(setup, "## Commit Signing")
+	if !found {
+		t.Fatal("setup has no \"## Commit Signing\" heading")
+	}
+	for _, want := range []string{
+		"author AND the committer",
+		"commit_identity.name",
+		"GIT_AUTHOR_NAME",
+		"-c commit.gpgSign=false rebase",
+		"rebase --force-rebase -S",
+		"rev-list --merges",
+		"git diff \"$old\" HEAD",
+	} {
+		if !strings.Contains(section, want) {
+			t.Errorf("setup Commit Signing does not mention %q", want)
+		}
+	}
+	// Signing keys are not only Ed25519; the section must not claim a key type.
+	if strings.Contains(section, "ssh-ed25519") {
+		t.Errorf("setup Commit Signing must not claim the signing key is Ed25519")
+	}
+}

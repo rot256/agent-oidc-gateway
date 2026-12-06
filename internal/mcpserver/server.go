@@ -86,8 +86,11 @@ type CapabilitiesOutput struct {
 	HetznerProjects  []hetznerpolicy.HetznerProjectCapability `json:"hetzner_projects,omitempty"`
 	ApprovalFree     []string                                 `json:"approval_free,omitempty"`
 	SigningPublicKey string                                   `json:"signing_public_key,omitempty"`
-	Lifetimes        credservice.LifetimesCapability          `json:"lifetimes"`
-	Agent            *credservice.AgentCapability             `json:"agent,omitempty"`
+	// CommitIdentity is the name and email every commit's author and committer
+	// must carry for sign:commit; present when commit signing is configured.
+	CommitIdentity *sshpolicy.CommitIdentityCapability `json:"commit_identity,omitempty"`
+	Lifetimes      credservice.LifetimesCapability     `json:"lifetimes"`
+	Agent          *credservice.AgentCapability        `json:"agent,omitempty"`
 	// SSHCertificateLifetime is the validity of certificates from ssh_certificate:
 	// your session's idle timeout when session_key is given, else the value new sessions get.
 	SSHCertificateLifetime string `json:"ssh_certificate_lifetime,omitempty"`
@@ -272,7 +275,7 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "capabilities",
-		Description: "Inspect grantable permissions, target formats, GitHub repo policies, configured boxes and accounts, registered tokenized secrets, lifetimes, the operator-configured connection facts (agent HTTPS origin, SSH host and port, known_hosts and CA certificate paths, AWS credentials URIs; the `agent` field), and (when session_key is provided) your own live grants and branch_prefix. Callable without a grant.",
+		Description: "Inspect grantable permissions, target formats, GitHub repo policies, configured boxes and accounts, registered tokenized secrets, the commit signing public key and commit_identity (the name and email every signed commit must use) when signing is configured, lifetimes, the operator-configured connection facts (agent HTTPS origin, SSH host and port, known_hosts and CA certificate paths, AWS credentials URIs; the `agent` field), and (when session_key is provided) your own live grants and branch_prefix. Callable without a grant.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in CapabilitiesArgs) (*mcp.CallToolResult, CapabilitiesOutput, error) {
 		if svc.IsLocked() {
 			return nil, CapabilitiesOutput{}, credservice.ErrLocked
@@ -305,6 +308,7 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 			HetznerProjects:        res.HetznerProjects,
 			ApprovalFree:           res.ApprovalFree,
 			SigningPublicKey:       res.SigningPublicKey,
+			CommitIdentity:         res.CommitIdentity,
 			Lifetimes:              res.Lifetimes,
 			Agent:                  res.Agent,
 			SSHCertificateLifetime: res.SSHCertificateLifetime,
@@ -758,7 +762,7 @@ func renderCapabilities(out CapabilitiesOutput) string {
 	aws.RenderCapabilities(&b, out.AWSTemplates, writeIndentedDescription)
 	out.Cloudflare.RenderCapabilities(&b)
 	hetznerpolicy.RenderCapabilities(&b, out.HetznerProjects, writeIndentedDescription)
-	sshpolicy.RenderSigningPublicKey(&b, out.SigningPublicKey)
+	sshpolicy.RenderSigningPublicKey(&b, out.SigningPublicKey, out.CommitIdentity)
 	fmt.Fprintf(&b, "\nLifetimes: default %s, positive durations up to %s, or never. Refresh extends expiry on use.\n",
 		out.Lifetimes.Default, out.Lifetimes.Maximum)
 	renderAgentConnection(&b, out)

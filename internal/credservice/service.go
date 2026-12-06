@@ -1114,6 +1114,8 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 		HetznerProjects:  hetznerProjects,
 		ApprovalFree:     c.cfg.ApprovalFreeRules(),
 		SigningPublicKey: c.signingPubKey,
+		CommitIdentity: sshpolicy.NewCommitIdentityCapability(
+			c.signingPubKey, c.cfg.GitHub.Identity.Name, c.cfg.GitHub.Identity.Email),
 		Lifetimes: LifetimesCapability{
 			Default: c.cfg.Lifetimes.Access.Std().String(),
 			Maximum: "365d",

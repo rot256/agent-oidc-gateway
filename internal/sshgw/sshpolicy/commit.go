@@ -3,8 +3,9 @@ package sshpolicy
 import (
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
+
+	"github.com/rot256/agent-oidc-gateway/internal/gitident"
 )
 
 const maxAuditedParents = 16
@@ -82,13 +83,11 @@ func validObjectID(oid string, width int) bool {
 
 func checkCommitIdentity(ident, wantName, wantEmail string) error {
 	name, rest, ok := strings.Cut(ident, " <")
-	if !ok || name == "" || strings.TrimSpace(name) != name || strings.ContainsAny(name, "<>") ||
-		strings.ContainsFunc(name, unicode.IsControl) {
+	if !ok || gitident.ValidName(name) != nil {
 		return ErrInvalidCommit
 	}
 	email, date, ok := strings.Cut(rest, "> ")
-	if !ok || email == "" || strings.ContainsAny(email, "<>") ||
-		strings.ContainsFunc(email, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+	if !ok || gitident.ValidEmail(email) != nil {
 		return ErrInvalidCommit
 	}
 	stamp, zone, ok := strings.Cut(date, " ")
