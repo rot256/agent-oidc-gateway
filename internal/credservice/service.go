@@ -1120,6 +1120,10 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 			Options: []string{"default", "duration", "never"},
 		},
 	}
+	res.Agent, res.AWSTemplates = c.agentCapabilityLocked(res.AWSTemplates)
+	if c.sshCASigner != nil {
+		res.SSHCertificateLifetime = c.cfg.Lifetimes.SessionIdle.Std().String()
+	}
 	if c.cf != nil {
 		res.Cloudflare = c.cf.Capability()
 		res.Permissions = append(res.Permissions, res.Cloudflare.PermissionCapabilities()...)
@@ -1141,6 +1145,27 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 	}
 
 	return res, nil
+}
+
+// agentCapabilityLocked builds the agent connection facts from the config and
+// fills each AWS template's credentials_uri from the agent origin.
+func (c *memoryCore) agentCapabilityLocked(templates []aws.TemplateDescription) (*AgentCapability, []aws.TemplateDescription) {
+	a := c.cfg.Agent
+	if a.IsZero() {
+		return nil, templates
+	}
+	if a.HTTPSOrigin != "" {
+		for i := range templates {
+			templates[i].CredentialsURI = a.HTTPSOrigin + aws.Endpoint + templates[i].Name
+		}
+	}
+	return &AgentCapability{
+		HTTPSOrigin:    a.HTTPSOrigin,
+		SSHHost:        a.SSHHost,
+		SSHPort:        a.EffectiveSSHPort(c.cfg.SSH.Addr),
+		KnownHostsPath: a.KnownHostsPath,
+		CACertPath:     a.CACertPath,
+	}, templates
 }
 
 func (c *memoryCore) RequestAccess(ctx context.Context, req RequestAccessInput) (*RequestAccessResult, error) {

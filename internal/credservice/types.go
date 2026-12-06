@@ -123,6 +123,22 @@ type LifetimesCapability struct {
 	Options []string `json:"options"`
 }
 
+// AgentCapability holds the agent-facing connection facts the operator set in
+// the `agent` config section. It never carries secrets. Unset fields are
+// omitted.
+type AgentCapability struct {
+	// HTTPSOrigin is the origin of the agent listener (/mcp, /fwd, /aws, ...).
+	HTTPSOrigin string `json:"https_origin,omitempty"`
+	// SSHHost and SSHPort locate the direct SSH listener.
+	SSHHost string `json:"ssh_host,omitempty"`
+	SSHPort int    `json:"ssh_port,omitempty"`
+	// KnownHostsPath pins the gateway SSH host key on the agent machine.
+	KnownHostsPath string `json:"known_hosts_path,omitempty"`
+	// CACertPath is the CA certificate, on the agent machine, that signs the
+	// agent listener's TLS certificate.
+	CACertPath string `json:"ca_cert_path,omitempty"`
+}
+
 // CapabilitiesResult is the inventory returned by the MCP capabilities() tool (§5.1a).
 type CapabilitiesResult struct {
 	Permissions      []grantval.PermissionCapability          `json:"permissions"`
@@ -135,9 +151,13 @@ type CapabilitiesResult struct {
 	ApprovalFree     []string                                 `json:"approval_free,omitempty"`
 	SigningPublicKey string                                   `json:"signing_public_key,omitempty"`
 	Lifetimes        LifetimesCapability                      `json:"lifetimes"`
-	BranchPrefix     string                                   `json:"branch_prefix,omitempty"`
-	LiveGrants       []GrantView                              `json:"live_grants,omitempty"`
-	Cloudflare       *cloudflare.Capability                   `json:"cloudflare,omitempty"`
+	Agent            *AgentCapability                         `json:"agent,omitempty"`
+	// SSHCertificateLifetime is how long ssh_certificate certificates stay
+	// valid (the session idle timeout). Empty when SSH is not configured.
+	SSHCertificateLifetime string                 `json:"ssh_certificate_lifetime,omitempty"`
+	BranchPrefix           string                 `json:"branch_prefix,omitempty"`
+	LiveGrants             []GrantView            `json:"live_grants,omitempty"`
+	Cloudflare             *cloudflare.Capability `json:"cloudflare,omitempty"`
 }
 
 // PairInput is an unparsed (permission, target) pair submitted by an agent.

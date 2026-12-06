@@ -14,7 +14,7 @@ Grants hold exact `(permission, target)` pairs rather than a Cartesian product.
 
 Targets must be one of `owner/name`, `owner/name@branch`, or `owner/name#123`:
 - `github:read` (target `owner/repo`): fetch and read PRs, issues, CI runs, and CI logs. SSH fetch requires repo-wide read because it serves the entire mirror.
-- `github:write` (target `owner/repo` or `owner/repo@branch` for SSH pushes): push to branches under your session prefix (`agent/<session-id>/...`). Every updated branch needs a covering grant.
+- `github:write` (target `owner/repo` or `owner/repo@branch` for SSH pushes): push to branches under your session prefix. The prefix is `branch_prefix` from `request_access` or `capabilities(session_key)` (`agent/<session-id>/`); use it verbatim, for example `agent/3f9c.../fix-typo`. Every updated branch needs a covering grant (a repo-wide `owner/repo` grant covers them all).
 - `github:pr`: create PRs from your session branches, and edit/comment on PRs you created.
 - `github:comment`: comment on issues.
 - `github:merge`: merge PRs within the granted target (repo, base branch, or PR number).
@@ -36,10 +36,14 @@ Configured projects appear in `capabilities()` under `hetzner_projects`.
 - `hetzner:storage:write` (target `<project>` or `<project>[<label>=<value>]`): reads plus non-dangerous modifications, deletes, snapshots, snapshot plan updates, and type changes on Storage Boxes (when label-scoped, gated by the Storage Box's labels with ownership-label injection, `agent_label_keys` allowlist, and immutability; label updates on snapshots and subaccounts also keep the child's own existing labels). Snapshot and subaccount operations must name a child of the box in the path; `rollback_snapshot` takes the snapshot's numeric ID.
 - `hetzner:storage:dangerous` (target `<project>` or `<project>[<label>=<value>]`): allows creating Storage Boxes and subaccounts, password resets, access-settings changes, home-directory changes, snapshot rollbacks, and protection changes (`POST /storage_boxes`, `POST /storage_boxes/{id}/subaccounts`, `reset_password`, `update_access_settings`, `rollback_snapshot`, `change_protection`, `change_home_directory`, `reset_subaccount_password`). Intersected with any accompanying label-scoped `hetzner:storage:write` grant. File-access credentials (Storage Box passwords, SSH keys, and subaccounts) outlive the gateway grant and are not revoked automatically when the grant ends. Inference token endpoints on `api.hetzner.com` are always refused.
 
+## Approval-Free Rules Versus Targets
+
+`approval_free` in `capabilities()` lists rules the owner pre-approved. They may contain wildcards (`github:read *`) that you cannot put in a request. Request the exact pair (`github:read acme/widgets`); if a rule covers it, it is granted immediately and returned in `auto_granted_pairs`. See `flow`.
+
 ## Other Permissions
 
 - `sign:commit` (target must be empty `""`): sign Git commits that match the configured author and committer identity.
 - `token:use` (target `https://host[:port]` or `<secret>@https://host[:port]`): use a registered tokenized API secret bound to that exact destination.
-- `ssh:<box>:<account>`, `ssh:<box>:<account>:exec`, `ssh:<box>:<account>:sftp` (target `<box>`): SSH access to a configured box as that account.
-- `aws:assume` (target `<template>` or `<template>@<exact-resource-arn>`), when AWS is configured. Obtain temporary AWS credentials. Templates with `source_ip_from_agent` require a single public IPv4 or IPv6 `source_ip` field on the pair. Use the template's `aws:<template>` docs topic for setup.
+- `ssh:<box>:<account>`, `ssh:<box>:<account>:exec`, `ssh:<box>:<account>:sftp` (target always the bare `<box>`, for example permission `ssh:box1:agent` with target `box1`): SSH access to a configured box as that account. The permission without a mode suffix covers both `exec` and `sftp`; the suffixed forms narrow it to one mode. The SSH user name is `<box>+<account>`.
+- `aws:assume` (target `<template>` or `<template>@<exact-resource-arn>`), when AWS is configured. Obtain temporary AWS credentials. Templates with `source_ip_from_agent` require a single public IPv4 or IPv6 `source_ip` field on the pair. Use the template's `aws:<template>` docs topic for setup, the credentials URI, Region and trust (`AWS_CA_BUNDLE`) settings, and credential lifetimes.
 - `cloudflare:<scope>` (target a zone name such as `example.com`, or `account`), when Cloudflare is configured: call the Cloudflare API with a token the gateway mints for that one zone or the account. See the `cloudflare` docs topic.

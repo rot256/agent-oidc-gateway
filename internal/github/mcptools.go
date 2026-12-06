@@ -203,7 +203,7 @@ func RegisterTools(srv *mcp.Server, gh *Service, mapErr func(error) error, clien
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "pr_create",
-		Description: "Create a pull request from a branch under your session prefix (agent/<session-id>/...) against the repository's default branch. Requires github:pr.",
+		Description: "Create a pull request from a branch under your session's branch_prefix (returned by request_access and capabilities(session_key), shaped agent/<session-id>/) against the repository's default branch. Requires github:pr.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in PRCreateArgs) (*mcp.CallToolResult, PRMutationResult, error) {
 		res, err := gh.PRCreate(withClient(ctx, req), PRCreateInput(in))
 		if err != nil {

@@ -87,9 +87,13 @@ type CapabilitiesOutput struct {
 	ApprovalFree     []string                                 `json:"approval_free,omitempty"`
 	SigningPublicKey string                                   `json:"signing_public_key,omitempty"`
 	Lifetimes        credservice.LifetimesCapability          `json:"lifetimes"`
-	BranchPrefix     string                                   `json:"branch_prefix,omitempty"`
-	LiveGrants       []LiveGrantOutput                        `json:"live_grants,omitempty"`
-	Cloudflare       *cloudflare.Capability                   `json:"cloudflare,omitempty"`
+	Agent            *credservice.AgentCapability             `json:"agent,omitempty"`
+	// SSHCertificateLifetime is the validity of certificates from ssh_certificate.
+	SSHCertificateLifetime string `json:"ssh_certificate_lifetime,omitempty"`
+	// BranchPrefix is the Git branch namespace of the session passed as session_key.
+	BranchPrefix string                 `json:"branch_prefix,omitempty"`
+	LiveGrants   []LiveGrantOutput      `json:"live_grants,omitempty"`
+	Cloudflare   *cloudflare.Capability `json:"cloudflare,omitempty"`
 }
 
 // PairArg is one (permission, target) pair passed to request_access.
@@ -140,13 +144,32 @@ type RequestAccessOutput struct {
 // AccessStatusArgs are the input arguments to access_status (§5.2 step 7).
 type AccessStatusArgs struct {
 	SessionKey  string `json:"session_key" jsonschema:"Your session key (gws_...)"`
-	Request     string `json:"request" jsonschema:"Request ID returned by request_access"`
+	Request     string `json:"request,omitempty" jsonschema:"Request ID returned by request_access (the request_id field). Same as request_id; pass one of them"`
+	RequestID   string `json:"request_id,omitempty" jsonschema:"Alias of request: the request_id returned by request_access. Pass request or request_id"`
 	WaitSeconds int    `json:"wait_seconds,omitempty" jsonschema:"Maximum seconds to long-poll waiting for approval, decline, or expiry (0 to 900)"`
+}
+
+// resolveRequestID returns the request ID from request or its alias
+// request_id. Both may be given if they agree.
+func resolveRequestID(in AccessStatusArgs) (string, error) {
+	req, id := strings.TrimSpace(in.Request), strings.TrimSpace(in.RequestID)
+	switch {
+	case req == "" && id == "":
+		return "", errors.New("request_id is required (the request_id returned by request_access; the alias request is also accepted)")
+	case req != "" && id != "" && req != id:
+		return "", errors.New("request and request_id differ; pass only one of them")
+	case req != "":
+		return req, nil
+	default:
+		return id, nil
+	}
 }
 
 // AccessStatusOutput is the structured output of access_status.
 type AccessStatusOutput struct {
-	Request      string              `json:"request"`
+	Request string `json:"request"`
+	// RequestID repeats Request under the name request_access uses.
+	RequestID    string              `json:"request_id"`
 	Status       string              `json:"status"`
 	Pairs        []string            `json:"pairs"`
 	Tokens       []IssuedTokenOutput `json:"tokens,omitempty"`
@@ -169,7 +192,7 @@ type ReleaseAccessOutput struct {
 
 // DocsArgs selects a documentation topic.
 type DocsArgs struct {
-	Topic string `json:"topic,omitempty" jsonschema:"Documentation topic: index, setup, tools, permissions, flow, errors, limits, secret:<name>, box:<name>, aws:<template>, cloudflare, or hetzner:<project>"`
+	Topic string `json:"topic,omitempty" jsonschema:"Documentation topic: index, recipes, setup, tools, permissions, flow, errors, limits, secret:<name>, box:<name>, aws:<template>, cloudflare, or hetzner:<project>"`
 }
 
 // DocsOutput returns documentation text.
@@ -248,7 +271,7 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "capabilities",
-		Description: "Inspect grantable permissions, target formats, GitHub repo policies, configured boxes and accounts, registered tokenized secrets, lifetimes, and (when session_key is provided) your own live grants. Callable without a grant.",
+		Description: "Inspect grantable permissions, target formats, GitHub repo policies, configured boxes and accounts, registered tokenized secrets, lifetimes, the operator-configured connection facts (agent HTTPS origin, SSH host and port, known_hosts and CA certificate paths, AWS credentials URIs; the `agent` field), and (when session_key is provided) your own live grants and branch_prefix. Callable without a grant.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in CapabilitiesArgs) (*mcp.CallToolResult, CapabilitiesOutput, error) {
 		if svc.IsLocked() {
 			return nil, CapabilitiesOutput{}, credservice.ErrLocked
@@ -272,19 +295,21 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 			live = append(live, item)
 		}
 		out := CapabilitiesOutput{
-			Permissions:      res.Permissions,
-			GitHubScope:      res.GitHubScope,
-			RepoPolicies:     res.RepoPolicies,
-			Boxes:            res.Boxes,
-			Secrets:          res.Secrets,
-			AWSTemplates:     res.AWSTemplates,
-			HetznerProjects:  res.HetznerProjects,
-			ApprovalFree:     res.ApprovalFree,
-			SigningPublicKey: res.SigningPublicKey,
-			Lifetimes:        res.Lifetimes,
-			BranchPrefix:     res.BranchPrefix,
-			LiveGrants:       live,
-			Cloudflare:       res.Cloudflare,
+			Permissions:            res.Permissions,
+			GitHubScope:            res.GitHubScope,
+			RepoPolicies:           res.RepoPolicies,
+			Boxes:                  res.Boxes,
+			Secrets:                res.Secrets,
+			AWSTemplates:           res.AWSTemplates,
+			HetznerProjects:        res.HetznerProjects,
+			ApprovalFree:           res.ApprovalFree,
+			SigningPublicKey:       res.SigningPublicKey,
+			Lifetimes:              res.Lifetimes,
+			Agent:                  res.Agent,
+			SSHCertificateLifetime: res.SSHCertificateLifetime,
+			BranchPrefix:           res.BranchPrefix,
+			LiveGrants:             live,
+			Cloudflare:             res.Cloudflare,
 		}
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{
@@ -295,7 +320,7 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "request_access",
-		Description: "Request approval for (permission, target) pairs. Request everything needed for the task up front; returns request_id, approve_url, status, and (on first use) session_key.",
+		Description: "Request approval for (permission, target) pairs. Request everything needed for the task up front; returns request_id, approve_url, status, and (on first use) session_key. The owner approves or declines the whole request, never part of it; pairs covered by approval-free rules are granted immediately and listed in auto_granted_pairs. See docs(topic=\"recipes\") for worked examples.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in RequestAccessArgs) (*mcp.CallToolResult, RequestAccessOutput, error) {
 		if svc.IsLocked() {
 			return nil, RequestAccessOutput{}, credservice.ErrLocked
@@ -356,7 +381,7 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "access_status",
-		Description: "Check or long-poll the status of a pending access request (approved, declined, expired, or pending).",
+		Description: "Check or long-poll the status of a pending access request (approved, declined, expired, or pending). Pass the request_id returned by request_access as request_id (or its alias request). Approval is all-or-nothing for the whole request.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in AccessStatusArgs) (*mcp.CallToolResult, AccessStatusOutput, error) {
 		if svc.IsLocked() {
 			return nil, AccessStatusOutput{}, credservice.ErrLocked
@@ -370,11 +395,15 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 				cancel()
 			}()
 		}
+		requestID, err := resolveRequestID(in)
+		if err != nil {
+			return nil, AccessStatusOutput{}, err
+		}
 		clientName := clientNameFromRequest(ctx, reqCtx, req)
 		res, err := svc.AccessStatus(ctx, credservice.AccessStatusInput{
 			Client:      clientName,
 			SessionKey:  in.SessionKey,
-			RequestID:   in.Request,
+			RequestID:   requestID,
 			WaitSeconds: in.WaitSeconds,
 		})
 		if err != nil {
@@ -382,6 +411,7 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 		}
 		out := AccessStatusOutput{
 			Request:      res.RequestID,
+			RequestID:    res.RequestID,
 			Status:       string(res.Status),
 			Pairs:        formatPairs(res.Pairs),
 			Tokens:       formatIssuedTokens(res.Tokens),
@@ -730,6 +760,7 @@ func renderCapabilities(out CapabilitiesOutput) string {
 	sshpolicy.RenderSigningPublicKey(&b, out.SigningPublicKey)
 	fmt.Fprintf(&b, "\nLifetimes: default %s, positive durations up to %s, or never. Refresh extends expiry on use.\n",
 		out.Lifetimes.Default, out.Lifetimes.Maximum)
+	renderAgentConnection(&b, out)
 
 	if len(out.LiveGrants) > 0 {
 		b.WriteString("\nYour live grants:\n")
@@ -742,6 +773,32 @@ func renderCapabilities(out CapabilitiesOutput) string {
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// renderAgentConnection writes the operator-configured agent connection facts
+// (the `agent` config section) and the session's branch prefix.
+func renderAgentConnection(b *strings.Builder, out CapabilitiesOutput) {
+	if a := out.Agent; a != nil {
+		b.WriteString("\nConnection facts (set by the operator):\n")
+		if a.HTTPSOrigin != "" {
+			fmt.Fprintf(b, "  - agent HTTPS origin: %s\n", a.HTTPSOrigin)
+		}
+		if a.SSHHost != "" {
+			fmt.Fprintf(b, "  - SSH: host %s, port %d\n", a.SSHHost, a.SSHPort)
+		}
+		if a.KnownHostsPath != "" {
+			fmt.Fprintf(b, "  - SSH known_hosts file: %s\n", a.KnownHostsPath)
+		}
+		if a.CACertPath != "" {
+			fmt.Fprintf(b, "  - gateway CA certificate: %s\n", a.CACertPath)
+		}
+	}
+	if out.SSHCertificateLifetime != "" {
+		fmt.Fprintf(b, "\nSSH certificates from ssh_certificate are valid for %s.\n", out.SSHCertificateLifetime)
+	}
+	if out.BranchPrefix != "" {
+		fmt.Fprintf(b, "\nYour Git branch prefix (push and open PRs only from branches under it): %s\n", out.BranchPrefix)
+	}
 }
 
 func writeIndentedDescription(b *strings.Builder, desc, indent string) {

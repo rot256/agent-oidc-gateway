@@ -27,6 +27,7 @@ type Config struct {
 	Instance         string                               `yaml:"instance"`
 	Listen           ListenConfig                         `yaml:"listen"`
 	SSH              sshpolicy.SSHConfig                  `yaml:"ssh,omitempty"`
+	Agent            AgentConfig                          `yaml:"agent,omitempty"`
 	StatusPage       StatusPageConfig                     `yaml:"status_page"`
 	IDP              IDPConfig                            `yaml:"idp"`
 	Clients          map[string]ClientConfig              `yaml:"clients,omitempty"`
@@ -223,6 +224,14 @@ func (c *Config) Validate() error {
 
 	if err := sshpolicy.ValidateSSH(c.SSH); err != nil {
 		return cfgval.Check("invalid ssh configuration", err)
+	}
+
+	sshConfigured := strings.TrimSpace(c.SSH.Addr) != ""
+	if err := c.Agent.Validate(sshConfigured); err != nil {
+		return cfgval.Check("invalid agent configuration", err)
+	}
+	if c.Agent.SSHHost != "" && c.Agent.EffectiveSSHPort(c.SSH.Addr) == 0 {
+		return cfgval.Check("invalid agent configuration", errors.New("config: agent.ssh_port is required because ssh.addr has no usable port"))
 	}
 
 	if err := cfgval.ValidateHostPort("status_page.addr", c.StatusPage.Addr); err != nil {
