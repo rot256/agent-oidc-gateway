@@ -44,7 +44,7 @@ func loadFilledExampleGatewayYAML(t *testing.T) []byte {
 		{"    REPLACE_ME_SSH_HOST_ED25519_PRIVATE_KEY", indentBlock(sshHostKey, "    ")},
 		{"    REPLACE_ME_SSH_CA_ED25519_PRIVATE_KEY", indentBlock(sshCAKey, "    ")},
 		{"    REPLACE_ME_GITHUB_SSH_PRIVATE_KEY", indentBlock(githubSSHKey, "    ")},
-		{"    REPLACE_ME_SIGNING_ED25519_PRIVATE_KEY", indentBlock(signingKey, "    ")},
+		{"    REPLACE_ME_SIGNING_PRIVATE_KEY", indentBlock(signingKey, "    ")},
 		{"          REPLACE_ME_BOX1_AGENT_SSH_PRIVATE_KEY", indentBlock(box1AgentKey, "          ")},
 		{"          REPLACE_ME_K8S_CA_CERT_PEM", indentBlock(k8sCAPEM, "          ")},
 	}

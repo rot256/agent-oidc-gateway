@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"encoding/pem"
 	"errors"
 	"os"
@@ -1000,6 +1001,73 @@ func TestSigningConfigOptionalAndValidated(t *testing.T) {
 	}
 	if _, err := ParseStrict(sampleConfigYAML(t, ghKey, string(pem.EncodeToMemory(ecdsaBlock)))); err != nil {
 		t.Fatalf("ParseStrict with ECDSA signing key: %v", err)
+	}
+}
+
+func TestSigningKeyConfigDiagnostics(t *testing.T) {
+	githubKey, _ := testSSHPrivateKeyPEM(t)
+	shortRSA, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shortRSAKey, err := ssh.MarshalPrivateKey(shortRSA, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	edPub, edPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockedKey, err := ssh.MarshalPrivateKeyWithPassphrase(edPriv, "", []byte("test key passphrase"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// This is an OpenSSH security-key envelope with a public key and no
+	// usable private key. The diagnostic only needs its public key type.
+	skPublic := ssh.Marshal(struct {
+		Type        string
+		Key         []byte
+		Application string
+	}{ssh.KeyAlgoSKED25519, edPub, "ssh:"})
+	skHeader := ssh.Marshal(struct {
+		Cipher, KDF, Options string
+		NumKeys              uint32
+		Public, Private      []byte
+	}{"none", "none", "", 1, skPublic, nil})
+	skKey := &pem.Block{Type: "OPENSSH PRIVATE KEY", Bytes: append([]byte("openssh-key-v1\x00"), skHeader...)}
+	dsaKey := &pem.Block{Type: "DSA PRIVATE KEY", Bytes: []byte("test key fixture")}
+
+	recipient := generateTestAgeKey(t)
+	opts := LoadOptions{
+		Policy:        LoadPolicy{AllowedKeyTypes: []string{"age"}, AllowedRecipients: []string{recipient.recipient}},
+		AgeIdentities: []string{recipient.identity},
+	}
+	var retained ReloadIdentities
+	defer retained.Close()
+	for _, tc := range []struct {
+		name string
+		key  *pem.Block
+		want string
+	}{
+		{"short-RSA", shortRSAKey, "ssh-rsa key must be at least 3072 bits (got 2048)"},
+		{"DSA", dsaKey, `unsupported key type "ssh-dss"`},
+		{"security-key", skKey, `unsupported key type "sk-ssh-ed25519@openssh.com"`},
+		{"passphrase-protected", lockedKey, "passphrase-protected private keys are not supported"},
+		{"encrypted-PKCS8", &pem.Block{Type: "ENCRYPTED PRIVATE KEY", Bytes: []byte("test key fixture")}, "passphrase-protected private keys are not supported"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plain := sampleConfigYAML(t, githubKey, string(pem.EncodeToMemory(tc.key)))
+			want := "config: signing.key: " + tc.want
+			if _, err := ParseStrict(plain); err == nil || err.Error() != want {
+				t.Fatalf("ParseStrict error = %v, want %q", err, want)
+			}
+			// Reload runs the error through the public diagnostic filter. An
+			// exact match also ensures the error doesn't contain any key data.
+			enc := encryptSOPSFixture(t, plain, [][]string{{recipient.recipient}}, 0)
+			if _, _, err := retained.Reload(enc, opts); err == nil || err.Error() != want {
+				t.Fatalf("Reload error = %v, want %q", err, want)
+			}
+		})
 	}
 }
 

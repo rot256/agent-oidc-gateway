@@ -61,7 +61,7 @@ ssh-keygen -t ed25519 -N "" -C "gateway-signing" -f signing_ed25519_key
 
 - Paste the private keys into `ssh.host_key`, `ssh.ca_key`, and `signing.key` in the working copy of `gateway.sops.yaml`.
 - Pin the host public key in each agent's `known_hosts` using the host and non-default port. For example, copy the key type and key data from `ssh_host_ed25519_key.pub` to a line like `[gateway.internal]:2222 ssh-ed25519 AAAA...`.
-- For `signing.key` only, you can also generate a key with `ssh-keygen -t ecdsa -b 256` (or `-b 384` or `-b 521`) or `ssh-keygen -t rsa -b 3072` (or larger). As in the examples above, use `-N ""` and choose a dedicated output file with `-f`. DSA and security keys (`sk-*`) are not supported.
+- For `signing.key` only, you can also generate a key with `ssh-keygen -t ecdsa -b 256` (or `-b 384` or `-b 521`) or `ssh-keygen -t rsa -b 3072` (up to 8192 bits). Use `-N ""` because the gateway cannot unlock passphrase-protected keys, and choose a dedicated output file with `-f`. DSA and security keys (`sk-*`) are not supported.
 - Register the public half of the commit-signing key on GitHub as a Signing Key if you use GitHub commit signing.
 - If you use GitHub git transport or the SSH bastion, generate separate Ed25519 keys for `github.ssh_key` and each `boxes.<name>.accounts.<acct>.key`. Collect target host keys with `ssh-keyscan -t ed25519 -p PORT HOST` and verify their fingerprints before pinning them.
 
