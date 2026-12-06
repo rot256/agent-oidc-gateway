@@ -1,4 +1,4 @@
-//go:build awsoffline || awslive
+//go:build awsoffline
 
 package aws
 
