@@ -3,11 +3,13 @@ package credservice
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
 // TestApprovalTermsVectors pins approvalTerms byte-for-byte. The digest binds
@@ -35,6 +37,9 @@ func TestApprovalTermsVectors(t *testing.T) {
 		{name: "repo_branch/1h_refresh", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "github:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "app", Branch: "feature/x"}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}}},
 			preimage: "\"req-1\"\n\"github:write\" \"acme/app@feature/x\" 3600000000000 \"1h\" true\n",
 			want:     "e881af8463a72978283ca1abd96319509ef8ca0c98ca5d5f8c0472b9f40003aa"},
+		{name: "repo_branch/escaped_quotes", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "github:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "app", Branch: `feat/"q"`}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}}},
+			preimage: "\"req-1\"\n\"github:write\" \"acme/app@feat/\\\"q\\\"\" 3600000000000 \"1h\" true\n",
+			want:     "bd9f3d0177fd4996957db08be4a6537f48288fb4bf8ba7ca571d0aa845dfcf03"},
 		{name: "repo_pr/1h_refresh", requestID: "req-1", specs: []pairWithSpec{{pair: grants.Pair{Permission: "github:pr", Target: grants.Target{Kind: grants.TargetRepoPR, Owner: "acme", Repo: "app", PR: 42}}, spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true}}},
 			preimage: "\"req-1\"\n\"github:pr\" \"acme/app#42\" 3600000000000 \"1h\" true\n",
 			want:     "31b76a9843670ac46e837d1adc70c03ba18c30f1660b5095d798e6e7fdde02cd"},
@@ -197,5 +202,47 @@ func TestApprovalTermsDistinguishesTerms(t *testing.T) {
 	withScope.scope = []grants.Pair{base.pair}
 	if got := approvalTerms("req-1", []pairWithSpec{withScope}); got != ref {
 		t.Errorf("scope changed the terms digest")
+	}
+}
+
+// TestApprovalTermsThroughRequestAccess pins the digest end to end: unsorted,
+// differently shaped targets for the same permission go through request
+// admission, and the approve page must carry the digest of the canonical
+// (permission, then target) order. The expected preimage is written out
+// literally, independent of approvalTerms.
+func TestApprovalTermsThroughRequestAccess(t *testing.T) {
+	mgr, _ := reloadTestCore(t, testConfig(), WithGitHubRepoResolver(githubrepo.Resolve))
+	ctx := t.Context()
+	noRefresh := false
+	r, err := mgr.RequestAccess(ctx, RequestAccessInput{Client: "agent", Lifetime: "1h", Refresh: &noRefresh, Pairs: []PairInput{
+		{Permission: "github:write", Target: "acme/zeta"},
+		{Permission: "github:read", Target: "acme/zeta"},
+		{Permission: "github:write", Target: "acme/alpha@feature/x"},
+		{Permission: "github:read", Target: "acme/alpha"},
+	}})
+	if err != nil || r.Status != RequestPending {
+		t.Fatalf("request: %+v, %v", r, err)
+	}
+	wantOrder := []string{"github:read acme/alpha", "github:read acme/zeta", "github:write acme/alpha@feature/x", "github:write acme/zeta"}
+	if len(r.Pairs) != len(wantOrder) {
+		t.Fatalf("pairs = %v, want %v", r.Pairs, wantOrder)
+	}
+	for i, p := range r.Pairs {
+		if p.String() != wantOrder[i] {
+			t.Fatalf("pair %d = %q, want %q", i, p.String(), wantOrder[i])
+		}
+	}
+	view, err := mgr.ApprovePageView(ctx, r.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preimage := fmt.Sprintf("%q\n", r.RequestID) +
+		"\"github:read\" \"acme/alpha\" 3600000000000 \"1h\" false\n" +
+		"\"github:read\" \"acme/zeta\" 3600000000000 \"1h\" false\n" +
+		"\"github:write\" \"acme/alpha@feature/x\" 3600000000000 \"1h\" false\n" +
+		"\"github:write\" \"acme/zeta\" 3600000000000 \"1h\" false\n"
+	sum := sha256.Sum256([]byte(preimage))
+	if want := hex.EncodeToString(sum[:]); view.Terms != want {
+		t.Fatalf("approve page terms = %s, want %s", view.Terms, want)
 	}
 }
