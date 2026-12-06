@@ -18,57 +18,33 @@ Use a Region allowed by the template (stated above) as `AWS_REGION`. The actions
 and resources the template may use are stated only in the template description
 above; the gateway does not show the underlying policy.
 
-## Make the gateway the only credential source
+## Fetch credentials with a credential process
 
-The AWS CLI and SDKs try several credential sources in a fixed order, and the
-first one that has credentials wins: access keys in the environment, shared
-config and credentials profiles, web identity, then container credentials.
-Credentials already present on the machine would silently win over the gateway's
-and your calls would run under the wrong identity, even after the grant ends.
-Clear them and point the tools at files you control:
+Use one method for every client (AWS CLI, boto3, the Go SDK): a
+`credential_process` that fetches the credentials from the gateway with `curl`.
+It is the only recipe here, on purpose:
 
-```sh
-unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_SECURITY_TOKEN AWS_ACCESS_KEY AWS_SECRET_KEY \
-      AWS_WEB_IDENTITY_TOKEN_FILE AWS_ROLE_ARN AWS_ROLE_SESSION_NAME AWS_DEFAULT_PROFILE \
-      AWS_CONTAINER_CREDENTIALS_RELATIVE_URI AWS_CONTAINER_CREDENTIALS_FULL_URI \
-      AWS_CONTAINER_AUTHORIZATION_TOKEN AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE
-export AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true
-```
+- The container-credentials variables (`AWS_CONTAINER_CREDENTIALS_FULL_URI`)
+  rank below several other sources, including legacy `~/.aws` and `~/.boto`
+  files, so credentials already on the machine can silently win, and each
+  client verifies the gateway's certificate with its own trust store.
+  **`AWS_CA_BUNDLE` does not apply to that fetch** (the pinned Go SDK v2 then
+  fails with `x509: certificate signed by unknown authority`, verified), so a
+  private gateway CA cannot be supplied through it.
+- With `curl --cacert` you control exactly which CA verifies the gateway, and an
+  explicit profile with a `credential_process` outranks the legacy providers.
 
-Then verify which identity you have: `aws sts get-caller-identity` must show
-`assumed-role/<role>/grant-…`. Any other ARN means another source won.
+Never disable certificate verification (`--no-verify-ssl`, `verify=False`,
+`curl -k`, an empty `AWS_CA_BUNDLE`, and similar). A `CERTIFICATE_VERIFY_FAILED`,
+`x509: certificate signed by unknown authority` or curl error 60 means trust is
+missing; fix the CA. The CA certificate is `ca_cert_path` in
+`capabilities().agent`. If it is absent because the gateway's certificate chains
+to a CA your system already trusts, drop `--cacert` from the script below.
 
-## Trusting the gateway's TLS certificate
-
-Never disable certificate verification (`--no-verify-ssl`, `verify=False`, an
-empty `AWS_CA_BUNDLE`, and similar). A `CERTIFICATE_VERIFY_FAILED` or
-`x509: certificate signed by unknown authority` error means trust is missing;
-fix the trust, not the check.
-
-The CA certificate is `ca_cert_path` in `capabilities().agent`.
-**`AWS_CA_BUNDLE` does not apply to the credentials fetch.** It sets the CA for
-calls to AWS services, but the container-credentials request that reaches this
-gateway uses its own HTTP client. With the Go SDK v2 version this gateway is
-built against, `AWS_CA_BUNDLE` leaves the request failing with `x509:
-certificate signed by unknown authority` (verified); the AWS CLI v2 and botocore
-container-credentials fetchers likewise build their own HTTP session (read in
-their source, not verified here). Choose by trust:
-
-**A. The gateway's certificate chains to a CA your system already trusts.** Use
-the container-credentials variables directly:
-
-```sh
-export AWS_CONTAINER_CREDENTIALS_FULL_URI={{credentials_uri}}
-export AWS_CONTAINER_AUTHORIZATION_TOKEN="$(cat /work/.gw/aws-token)"
-export AWS_CONFIG_FILE=/dev/null AWS_REGION=<region>
-aws sts get-caller-identity
-```
-
-**B. The gateway uses a private CA (works for every client).** Use a
-`credential_process` that fetches the credentials with `curl --cacert`. It works
-for the AWS CLI, boto3 and the Go SDK (verified with the Go SDK), refreshes
-automatically from the `Expiration` field, and needs `curl` and `jq`. Keep the
-token in a mode-0600 header file so it never appears in a process list:
+The script needs `bash`, `curl` and `jq`. Keep the token in a mode-0600 header
+file so it never appears in a process list. Replace `<ca_cert_path>`; the Region
+in the profile and in `AWS_REGION` must be one this template allows (stated
+above). `/work` stands for your absolute workspace path:
 
 ```sh
 umask 077
@@ -80,16 +56,28 @@ curl -fsS --cacert '<ca_cert_path>' -H @/work/.gw/aws-header '{{credentials_uri}
   | jq '{Version: 1, AccessKeyId, SecretAccessKey, SessionToken: .Token, Expiration}'
 EOF
 chmod 700 /work/.gw/aws-creds.sh
-printf '[profile gateway]\ncredential_process = /work/.gw/aws-creds.sh\nregion = <region>\n' > /work/.gw/aws-config
-export AWS_CONFIG_FILE=/work/.gw/aws-config AWS_PROFILE=gateway AWS_REGION=<region>
+printf '[profile gateway]\ncredential_process = /work/.gw/aws-creds.sh\nregion = {{region}}\n' > /work/.gw/aws-config
+```
+
+Then make the gateway the only credential source. The CLIs and SDKs try several
+sources in a fixed order and the first with credentials wins (access keys in the
+environment, shared credentials and config profiles, legacy `AWS_CREDENTIAL_FILE`
+and `~/.boto`, web identity, container credentials), so credentials already on
+the machine would silently win, even after the grant ends. Clear them, select
+the profile and set both Region variables (boto3 reads `AWS_DEFAULT_REGION`):
+
+```sh
+unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_SECURITY_TOKEN AWS_ACCESS_KEY AWS_SECRET_KEY \
+      AWS_CREDENTIAL_FILE AWS_DEFAULT_PROFILE AWS_WEB_IDENTITY_TOKEN_FILE AWS_ROLE_ARN AWS_ROLE_SESSION_NAME \
+      AWS_CONTAINER_CREDENTIALS_RELATIVE_URI AWS_CONTAINER_CREDENTIALS_FULL_URI \
+      AWS_CONTAINER_AUTHORIZATION_TOKEN AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE
+export AWS_CONFIG_FILE=/work/.gw/aws-config AWS_SHARED_CREDENTIALS_FILE=/dev/null BOTO_CONFIG=/dev/null
+export AWS_PROFILE=gateway AWS_REGION={{region}} AWS_DEFAULT_REGION={{region}} AWS_EC2_METADATA_DISABLED=true
 aws sts get-caller-identity
 ```
 
-(Go SDK only, an alternative to B: the Go standard library honours
-`SSL_CERT_FILE` for the credentials fetch, verified, but it replaces the system
-roots for every request of that process. Point it at a file containing both the
-gateway CA and the public CAs, or calls to AWS will fail verification, and set it
-before the process starts.)
+`aws sts get-caller-identity` runs after all of this is set. Its ARN must be
+`assumed-role/<role>/grant-…`; any other ARN means another source won.
 
 An exact resource ARN narrows the template to calls AWS can authorize against
 that ARN alone. Calls that need other ARNs or require `Resource: "*"` may fail.

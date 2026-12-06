@@ -137,8 +137,9 @@ func TestCapabilitiesAgentConnectionFacts(t *testing.T) {
 	}
 	doc := docRes.Content[0].(*mcp.TextContent).Text
 	for _, w := range []string{
-		"AWS_CONTAINER_CREDENTIALS_FULL_URI=https://gateway.internal:8443/aws/creds/example-role",
-		"AWS_CA_BUNDLE",
+		"Credentials URI",
+		"'https://gateway.internal:8443/aws/creds/example-role'",
+		"does not apply to that fetch",
 		"Allowed Regions: `us-east-1`",
 	} {
 		if !strings.Contains(doc, w) {

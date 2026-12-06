@@ -120,13 +120,14 @@ func TestRenderDocsScopeRegionAndTrustGuidance(t *testing.T) {
 	for _, want := range []string{
 		"s3:GetObject on arn:aws:s3:::example-bucket/*",
 		"Allowed Regions: `eu-west-1`, `us-east-1`",
-		"AWS_REGION=eu-west-1",
+		"AWS_REGION=eu-west-1 AWS_DEFAULT_REGION=eu-west-1",
 		"region = eu-west-1",
-		"AWS_CONTAINER_CREDENTIALS_FULL_URI=https://gateway.internal:8443/aws/creds/example-role",
 		"'https://gateway.internal:8443/aws/creds/example-role'",
-		"**`AWS_CA_BUNDLE` does not apply to the credentials fetch.**",
+		"**`AWS_CA_BUNDLE` does not apply to that fetch**",
 		"credential_process = /work/.gw/aws-creds.sh",
-		"AWS_SHARED_CREDENTIALS_FILE=/dev/null",
+		"AWS_SHARED_CREDENTIALS_FILE=/dev/null BOTO_CONFIG=/dev/null",
+		"AWS_CREDENTIAL_FILE",
+		"AWS_DEFAULT_PROFILE",
 		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
 		"assumed-role/<role>/grant-",
 		"whose `aws_target` equals exactly the target you requested",
@@ -136,8 +137,10 @@ func TestRenderDocsScopeRegionAndTrustGuidance(t *testing.T) {
 			t.Errorf("docs missing %q:\n%s", want, doc)
 		}
 	}
-	if strings.Contains(doc, "<region>") {
-		t.Errorf("region placeholder left in docs:\n%s", doc)
+	for _, unwanted := range []string{"{{", "<region>", "AWS_CONTAINER_CREDENTIALS_FULL_URI=https", "SSL_CERT_FILE"} {
+		if strings.Contains(doc, unwanted) {
+			t.Errorf("docs contain %q:\n%s", unwanted, doc)
+		}
 	}
 
 	bare := aws.RenderDocs(aws.TemplateDescription{Name: "bare"})
@@ -145,10 +148,26 @@ func TestRenderDocsScopeRegionAndTrustGuidance(t *testing.T) {
 		"https://<agent-origin>/aws/creds/bare",
 		"adds no Region restriction of its own",
 		"The operator has not described what this template may do",
-		"<region>",
+		"AWS_REGION=<region> AWS_DEFAULT_REGION=<region>",
 	} {
 		if !strings.Contains(bare, want) {
 			t.Errorf("bare template docs missing %q:\n%s", want, bare)
+		}
+	}
+}
+
+// A configured Region that is not a Region identifier must never reach shell source.
+func TestRenderDocsIgnoresMalformedRegion(t *testing.T) {
+	for _, region := range []string{"us east 1", "us-east-1'; id; '", "$(id)", "us-east-1\n", "US-EAST-1", "", "east"} {
+		doc := aws.RenderDocs(aws.TemplateDescription{Name: "t", AllowedRegions: []string{region}})
+		if !strings.Contains(doc, "AWS_REGION=<region> AWS_DEFAULT_REGION=<region>") || !strings.Contains(doc, "region = <region>") {
+			t.Errorf("region %q was copied into shell commands:\n%s", region, doc)
+		}
+	}
+	for _, region := range []string{"us-east-1", "eu-central-1", "ap-southeast-2", "us-gov-west-1", "cn-north-1", "us-iso-east-1"} {
+		doc := aws.RenderDocs(aws.TemplateDescription{Name: "t", AllowedRegions: []string{region}})
+		if !strings.Contains(doc, "AWS_REGION="+region+" AWS_DEFAULT_REGION="+region) {
+			t.Errorf("valid region %q not substituted", region)
 		}
 	}
 }

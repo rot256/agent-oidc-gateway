@@ -3,6 +3,7 @@ package aws
 import (
 	_ "embed"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -12,6 +13,11 @@ var agentDocs string
 // DocsTopicPrefix prefixes the docs topic name of each AWS template.
 const DocsTopicPrefix = "aws:"
 
+// regionName matches AWS Region identifiers such as us-east-1 or us-gov-west-1.
+// Only a matching Region is copied into the shell commands of the docs; any
+// other configured text stays out of shell source and leaves <region>.
+var regionName = regexp.MustCompile(`^[a-z]{2}(-[a-z0-9]+)+-[0-9]+$`)
+
 func RenderDocs(template TemplateDescription) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# AWS template %s\n\n%s\n\nRequest permission `%s` with target `%s` or `%s@<exact-resource-arn>`. The token `destination` is the path `%s%s` on the agent HTTPS origin.",
@@ -20,14 +26,16 @@ func RenderDocs(template TemplateDescription) string {
 	if credentialsURI == "" {
 		credentialsURI = "https://<agent-origin>" + Endpoint + template.Name
 	}
-	fmt.Fprintf(&b, "\n\nCredentials URI (`AWS_CONTAINER_CREDENTIALS_FULL_URI`): `%s`", credentialsURI)
+	fmt.Fprintf(&b, "\n\nCredentials URI (the `credentials_uri` in `capabilities()`): `%s`", credentialsURI)
 	if template.CredentialsURI == "" {
 		b.WriteString(" (the operator has not configured `agent.https_origin`; use the HTTPS origin you reach `/mcp` on)")
 	}
 	b.WriteString(".")
 	region := "<region>"
 	if len(template.AllowedRegions) > 0 {
-		region = template.AllowedRegions[0]
+		if regionName.MatchString(template.AllowedRegions[0]) {
+			region = template.AllowedRegions[0]
+		}
 		fmt.Fprintf(&b, "\n\nAllowed Regions: `%s`. Calls in other Regions are denied. Set `AWS_REGION` to one of them.", strings.Join(template.AllowedRegions, "`, `"))
 	} else {
 		b.WriteString("\n\nThis template adds no Region restriction of its own (that does not mean every Region works: the operator's session policy may still limit Regions; see the description above).")
@@ -47,7 +55,7 @@ func RenderDocs(template TemplateDescription) string {
 		fmt.Fprintf(&b, "\n\nThis template is source-IP locked to `%s`. Vended credentials only authorize calls from those CIDRs over public AWS endpoints; calls from other IPs or through VPC endpoints (where `aws:SourceIp` is absent) are denied unless made by an AWS service on your behalf (`aws:ViaAWSService`).",
 			strings.Join(template.SourceIPs, "`, `"))
 	}
-	fmt.Fprintf(&b, "\n\n%s", strings.TrimSpace(strings.NewReplacer("{{credentials_uri}}", credentialsURI, "<region>", region).Replace(agentDocs)))
+	fmt.Fprintf(&b, "\n\n%s", strings.TrimSpace(strings.NewReplacer("{{credentials_uri}}", credentialsURI, "{{region}}", region).Replace(agentDocs)))
 	return b.String()
 }
 

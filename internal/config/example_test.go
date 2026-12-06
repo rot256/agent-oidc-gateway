@@ -15,8 +15,11 @@ import (
 	sopsyaml "github.com/getsops/sops/v3/stores/yaml"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 func loadFilledExampleGatewayYAML(t *testing.T) []byte {
@@ -347,10 +350,12 @@ func TestExampleRecipePairsAreApprovable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Build the catalog from the parsed example, as production does, so that
+	// renaming the template, box account or secret destination breaks this test.
 	cat := &grants.Catalog{
-		AWSTemplates: map[string]struct{}{"example-role": {}},
-		Boxes:        map[string]map[string]struct{}{"box1": {"agent": {}}},
-		Secrets:      map[string]map[string]struct{}{"example-api": {"https://api.example.com": {}}},
+		AWSTemplates: aws.CatalogTemplates(cfg.AWS),
+		Boxes:        sshpolicy.CatalogBoxes(cfg.Boxes),
+		Secrets:      secretpolicy.CatalogSecrets(cfg.Secrets),
 	}
 	type pairCase struct {
 		perm, target string
@@ -365,7 +370,10 @@ func TestExampleRecipePairsAreApprovable(t *testing.T) {
 		{"sign:commit", "", false, true},
 		// run a command on a box, AWS, API through the proxy
 		{"ssh:box1:agent", "box1", false, true},
+		{"ssh:box1:agent:exec", "box1", false, true},
+		{"ssh:box1:agent:sftp", "box1", false, true},
 		{"aws:assume", "example-role", false, true},
+		{"aws:assume", "example-role@arn:aws:s3:::example-bucket/config/widgets.json", false, true},
 		{"token:use", "example-api@https://api.example.com", false, true},
 		// repo-wide write is not approvable under the example policy
 		{"github:write", "acme/widgets", false, false},

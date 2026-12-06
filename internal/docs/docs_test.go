@@ -189,7 +189,9 @@ func TestRecipesTopic(t *testing.T) {
 		"ssh -T -F /work/.gw/ssh_config box1+agent@gateway.internal systemctl status widgets",
 		"credential_process = /work/.gw/aws-creds.sh",
 		"curl -fsS --cacert '<ca_cert_path>' -H @/work/.gw/aws-header",
-		"AWS_SHARED_CREDENTIALS_FILE=/dev/null",
+		"AWS_SHARED_CREDENTIALS_FILE=/dev/null BOTO_CONFIG=/dev/null",
+		"AWS_CREDENTIAL_FILE",
+		"AWS_REGION=<region> AWS_DEFAULT_REGION=<region>",
 		"assumed-role/<role>/grant-",
 		"-H @/work/.gw/example-api-header",
 		"whose `aws_target` equals exactly the target you requested",
@@ -202,6 +204,9 @@ func TestRecipesTopic(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("recipes missing %q", want)
 		}
+	}
+	if strings.Contains(body, "AWS_CONTAINER_CREDENTIALS_FULL_URI=") {
+		t.Errorf("recipes should not offer the direct container-credentials variant")
 	}
 	idx, err := Topic("index")
 	if err != nil || !strings.Contains(idx, "`recipes`") {
