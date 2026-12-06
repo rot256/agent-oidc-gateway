@@ -13,12 +13,12 @@ and [AWS scope-down evaluation](https://docs.aws.amazon.com/IAM/latest/UserGuide
 
 | Tool | Verifies for this gateway | Limits, credentials, cost and stability |
 | --- | --- | --- |
-| Go structural tests and STS fake | Inspect generated JSON, exact conditions and canonical CIDRs, the 2,048-character limit, clock boundaries and the three signed requests. Checks the credential/token used at each stage, unchanged template JSON, grant restrictions, durations, source identity and session name, including refresh. | The fake does not authenticate signatures or enforce AWS policy, compressed token size, or service request context. No credentials or external services. Deterministic clock in the local gateway test. |
-| [Act Security IAM Simulate](https://github.com/act-security-labs/iam-simulate) (formerly Cloud Copilot) | Independently evaluates the generated JSON with `NotAction`, `NotResource`, IPv4/IPv6 `NotIpAddress`, `Null`, `BoolIfExists`, date and region predicates. The template is an identity policy and the grant a boundary, so an allow must survive both. Missing keys are omitted from the request map. | Models policy decisions, not `GetScopedCredentials`, AWS token packing, FAS (forward access session) hops, network context creation, or the real role-session resource-policy interaction. No AWS credentials or API charges. Node and lockfile install required once. Fixed clock, no network on evaluation. |
+| Go structural tests and STS fake | Inspect generated JSON, exact conditions and canonical CIDRs, the 2,048-character limit, clock boundaries and the three signed requests. Checks the credential/token used at each stage (fresh values on refresh), unchanged template JSON, grant restrictions, durations, source identity and session name. | The fake does not authenticate signatures or enforce AWS policy, compressed token size, or service request context. No credentials or external services. Deterministic clock in the local gateway test. |
+| [Act Security IAM Simulate](https://github.com/act-security-labs/iam-simulate) (formerly Cloud Copilot) | Independently evaluates the generated JSON with `NotAction`, `NotResource`, IPv4/IPv6 `NotIpAddress`, `Null`, `BoolIfExists`, date and region predicates. The template is an identity policy and the grant a boundary, so an allow must survive both. Missing keys are omitted from the request map. | Models policy decisions **if** both policies are applied. The fake verifies their placement and the live sandbox checks real enforcement. The offline engine does not model `GetScopedCredentials`, token packing, FAS (forward access session) hops, request context creation, or role-session resource-policy interactions. No AWS credentials or API charges. Node and lockfile install required once. Fixed clock, no network on evaluation. |
 | [Moto IAM-like auth](https://docs.getmoto.org/en/latest/docs/iam.html) and [STS coverage](https://docs.getmoto.org/en/latest/docs/services/sts.html) | Useful for mocking `AssumeRole` and AWS service API plumbing with dummy credentials. | Moto calls its authorizer basic and lists `GetScopedCredentials` as unimplemented. It is not a credible oracle for source-IP, FAS or session-layer intersection. No cloud cost. A second emulator would add dependencies without replacing the existing fake or semantic tests. |
 | [LocalStack IAM enforcement](https://docs.localstack.cloud/aws/developer-tools/security-testing/iam-policy-enforcement/) and [STS coverage](https://docs.localstack.cloud/aws/services/sts/) | Service emulation and a separate IAM simulator are useful for broader AWS integration suites. | Current enforcement is documented for Base/Ultimate plans, not a credential-free Community baseline. Published STS coverage does not demonstrate `GetScopedCredentials` or nested session-policy and source-context parity. Dummy AWS credentials for emulated APIs, product account/auth token and plan as applicable, Docker/image overhead and version drift. Not selected. |
 | [Parliament](https://github.com/duo-labs/parliament) and [Cedar](https://github.com/cedar-policy/cedar) | Parliament lints IAM JSON. Cedar has its own evaluator and IP extension. An [IAM-to-Cedar Go importer](https://pkg.go.dev/github.com/harn3ss/open-infra/policyengine) models a subset, including CIDR conditions. | Neither is a native STS emulator. The importer would need qualification for `NotResource`, dates, missing keys and layer intersection. Translating IAM to a new policy language risks validating the translation instead of the emitted IAM. No credentials or cloud cost for local tools. Deterministic, but model or lint coverage can change. |
-| [IAM SimulateCustomPolicy](https://docs.aws.amazon.com/IAM/latest/APIReference/API_SimulateCustomPolicy.html) | AWS evaluates representative action/ARN pairs with typed `ip`, `boolean`, `date` and `string` context entries for `aws:SourceIp`, `aws:ViaAWSService`, `aws:CurrentTime` and `aws:RequestedRegion`. Model intersection with the template in `PolicyInputList` and the grant in the single `PermissionsBoundaryPolicyInputList`. Try an action absent from the template to check that the boundary cannot add permissions. | Signed AWS credentials with only `iam:SimulateCustomPolicy` on `*`. No resources created, no charge for the simulator. The API has no STS scope-down input and does not simulate role-session resource policies. Missing supplied context can produce an [implicit-deny diagnostic](https://docs.aws.amazon.com/IAM/latest/UserGuide/policies_policy-simulator-how-to.html), so the harness asserts decisions only for complete inputs. Synthetic FAS context is not evidence that a real service supplies it. API throttling and catalog/engine changes are possible. |
+| [IAM SimulateCustomPolicy](https://docs.aws.amazon.com/IAM/latest/APIReference/API_SimulateCustomPolicy.html) | AWS evaluates representative action/ARN pairs with typed `ip`, `boolean`, `date` and `string` context entries for `aws:SourceIp`, `aws:ViaAWSService`, `aws:CurrentTime` and `aws:RequestedRegion`. Model intersection with the template in `PolicyInputList` and the grant in the single `PermissionsBoundaryPolicyInputList`. Try an action absent from the template to check that the boundary cannot add permissions. | Signed AWS credentials with only `iam:SimulateCustomPolicy` on `*`. No resources created, no charge for the simulator. The API has no STS scope-down input and does not simulate role-session resource policies. Missing supplied context can produce an [implicit-deny diagnostic](https://docs.aws.amazon.com/IAM/latest/UserGuide/policies_policy-simulator-how-to.html), so the harness skips missing network context only on probes that reference those keys. Synthetic FAS context is not evidence that a real service supplies it. API throttling and catalog/engine changes are possible. |
 | [Access Analyzer ValidatePolicy](https://docs.aws.amazon.com/access-analyzer/latest/APIReference/API_ValidatePolicy.html) | Static IAM grammar, action/condition catalog and best-practice findings. Validate the template and grant **individually** as `IDENTITY_POLICY`, following all result pages. A broad allow finding on the standalone grant is not an allowance in the composed session. | Signed AWS credentials with `access-analyzer:ValidatePolicy` on `*` in a supported Region. Free, no analyzer resource needed. No concrete request/IP decision, no token issuance or session intersection. Rules and findings can change. |
 | [Access Analyzer CheckNoNewAccess](https://docs.aws.amazon.com/access-analyzer/latest/APIReference/API_CheckNoNewAccess.html) and [CheckAccessNotGranted](https://docs.aws.amazon.com/access-analyzer/latest/APIReference/API_CheckAccessNotGranted.html) | Symbolically compare a new policy against a known baseline, or check that selected actions/resources are not granted. For example, check a grant cannot grant `sts:AssumeRole`, or compare with a baseline with the *same* expiry and resource. It reasons over policy conditions, not operator-supplied request context. | Require the named `access-analyzer:` action on `*`. As of December 2026, the [published examples](https://aws.amazon.com/iam/access-analyzer/pricing/) price custom checks at $0.002 per API call. These calls do not issue credentials or model the independent scoped layers. Avoid checking a changing deadline against a fixed baseline or treating an unsupported condition as proof. Not run by this harness. |
 | Live STS and S3 sandbox | Issues real credentials through the gateway handler and inspects both scope layers. Proves real source-IP allows and denies, region/resource/deadline denies, the final `GetScopedCredentials` authorization deny and template narrowing against same-account bucket grants. Optional VPC route proves missing `aws:SourceIp`. | Needs an isolated AWS account, dedicated roles and real S3 fixtures. GitHub-hosted egress can rotate and differ between destinations, IAM changes need propagation, and clocks matter at the cutoff. S3 and runner costs apply. This is the only layer that can verify actual authorization and token issuance. |
@@ -56,10 +56,31 @@ contact AWS. Each test also requires its own opt-in variable.
 Create the account OIDC provider `https://token.actions.githubusercontent.com`
 with client ID (audience) `sts.amazonaws.com`. Create a GitHub environment named
 `aws-live` and restrict its deployment branches to `main`. Use required
-reviewers if you want a human gate before a run. Create a dedicated IAM runner
-role with the following trust policy. Replace every placeholder in the setup
-snippets and keep the GitHub environment name exact. See [GitHub's AWS OIDC
-guide](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-aws).
+reviewers if you want a human gate before a run.
+
+This repository uses GitHub's default **immutable** subject format. Read the
+configured prefix without requesting or printing an OIDC token.
+
+```sh
+gh api repos/rot256/agent-oidc-gateway/actions/oidc/customization/sub \
+  --jq '{use_default, use_immutable_subject, sub_claim_prefix}'
+```
+
+With `use_default: true` and `use_immutable_subject: true`, the prefix is
+`repo:rot256@7559534/agent-oidc-gateway@1483515672`. Both workflow modes run in
+the same `aws-live` environment, so GitHub appends `:environment:aws-live`.
+The exact `sub` is
+`repo:rot256@7559534/agent-oidc-gateway@1483515672:environment:aws-live`.
+Do not append a branch suffix. An environment job puts the branch in a separate
+`ref` claim, which IAM checks independently. The workflow pins the repository ID,
+`main`, the environment and the AWS audience. If adapting it to another
+repository, update the repository ID guard and use that repository's actual
+subject in AWS. A repository with a custom subject template needs its own
+exact subject. See [GitHub's OIDC subject reference](https://docs.github.com/en/actions/reference/security/oidc)
+and [AWS's GitHub OIDC condition keys](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html#condition-keys-wif).
+
+Create a dedicated IAM runner role with this trust policy, substituting your
+sandbox account ID for `<account>`.
 
 ```json
 {
@@ -70,7 +91,8 @@ guide](https://docs.github.com/en/actions/how-tos/secure-your-work/security-hard
     "Action": "sts:AssumeRoleWithWebIdentity",
     "Condition": {"StringEquals": {
       "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-      "token.actions.githubusercontent.com:sub": "repo:<owner>/<repository>:environment:aws-live"
+      "token.actions.githubusercontent.com:sub": "repo:rot256@7559534/agent-oidc-gateway@1483515672:environment:aws-live",
+      "token.actions.githubusercontent.com:ref": "refs/heads/main"
     }}
   }]
 }
@@ -154,12 +176,17 @@ use an unrestricted public allow or expose any real data.
 }
 ```
 
-The harness omits `layer-only.txt` from the generated *template* session policy.
-The unscoped parent must nevertheless read it via that same-account resource
-policy, while the first and final scope-down credentials must be denied. A
-failed parent read means the fixture did not establish the control, not that
-the template is safe. `sibling.txt` separates the final exact-resource deny
-from the template's narrower allow. The region negative uses the real,
+**Verify once against AWS.** The harness omits `layer-only.txt` from the template
+session policy, but leaves it in the role's identity policy so its absence
+there cannot explain a downstream deny. Confirm that the parent can read it
+via the same-account bucket grant and that the first and final scoped sessions
+cannot. This fixture depends on how S3 treats wildcard `Principal` plus exact
+`aws:PrincipalArn` for the parent session and the scope-down layers. The first
+AWS run may require fixture changes if the parent positive control fails.
+That failure does not establish that the template is safe.
+
+`sibling.txt` separates the final exact-resource deny from the template's
+narrower allow. The region negative uses the real,
 correct S3 endpoint with a deliberately different allowlist, so a redirect or
 wrong-region signature is never counted as a deny. The wrong IP test works the
 same way with credentials locked to an unrelated public host address. The
@@ -202,7 +229,9 @@ control fails, verify the AWS-observed egress or use a runner with fixed egress.
 The deadline test waits about 25 seconds and uses the same credentials for
 both requests, checking that the underlying STS expiry is still in the future.
 An expired-token, transport, bad-region or nonexistent-object response is not
-accepted as an authorization deny.
+accepted as an authorization deny. Live error output reports only a local
+stage and an error class or allowlisted AWS code. It omits SDK messages and
+request dumps, which can include signed session-token headers.
 
 ### 4. Optional live VPC endpoint probe
 

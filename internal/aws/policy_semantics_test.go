@@ -16,6 +16,7 @@ const (
 type policyProbe struct {
 	Name, Base, Grant, Action, Resource, Want string
 	Context                                   map[string]string
+	NeedsNetworkContext                       bool `json:"-"`
 }
 
 func policyProbes(t *testing.T) []policyProbe {
@@ -38,7 +39,10 @@ func policyProbes(t *testing.T) []policyProbe {
 		if via != "" {
 			ctx["aws:ViaAWSService"] = via
 		}
-		probes = append(probes, policyProbe{name, base, grantPolicy(tmpl, Target{Resource: target}, deadline, cidrs), action, resource, want, ctx})
+		probes = append(probes, policyProbe{
+			Name: name, Base: base, Grant: grantPolicy(tmpl, Target{Resource: target}, deadline, cidrs),
+			Action: action, Resource: resource, Want: want, Context: ctx, NeedsNetworkContext: len(cidrs) > 0,
+		})
 	}
 	// Reuse the production generator and effective CIDR resolver. Vary one
 	// constraint at a time so a different deny cannot mask a broken statement.

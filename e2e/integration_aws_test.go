@@ -93,7 +93,7 @@ func checkIntegrationAWS(t *testing.T, f *integration, first, second *mcp.Client
 	// extends LiveGrants[0].ExpiresAt when wall time crosses a second boundary.
 	// Verify the vended credential expiry lies within [before, after] and matches
 	// the final scoped STS policy deadline verbatim.
-	vendedExpiry := f.checkAWSCredentials(t, token.Destination, token.Token, http.StatusOK)
+	vendedExpiry := f.checkAWSCredentials(t, token.Destination, token.Token, http.StatusOK, 1)
 	capsAfter := f.capabilities(t, primary)
 	if len(capsAfter.LiveGrants) != 1 {
 		t.Fatal("expected one live AWS grant after vend")
@@ -109,15 +109,15 @@ func checkIntegrationAWS(t *testing.T, f *integration, first, second *mcp.Client
 	checkSTSChain(t, calls, fields.Get("grant_id"), vendedExpiry.Format(time.RFC3339))
 
 	other, otherToken := requestAWS(t, f, second, integrationAWSOther, integrationAWSOther)
-	f.checkAWSCredentials(t, otherToken.Destination, otherToken.Token, http.StatusOK)
+	f.checkAWSCredentials(t, otherToken.Destination, otherToken.Token, http.StatusOK, 2)
 	for range 3 {
 		nextSTSCall(t, calls)
 	}
-	f.checkAWSCredentials(t, token.Destination, otherToken.Token, http.StatusForbidden)
+	f.checkAWSCredentials(t, token.Destination, otherToken.Token, http.StatusForbidden, 0)
 
 	f.clickRevokeGrant(t, primary.id, aws.Permission)
-	f.checkAWSCredentials(t, token.Destination, token.Token, http.StatusForbidden)
-	f.checkAWSCredentials(t, otherToken.Destination, otherToken.Token, http.StatusOK)
+	f.checkAWSCredentials(t, token.Destination, token.Token, http.StatusForbidden, 0)
+	f.checkAWSCredentials(t, otherToken.Destination, otherToken.Token, http.StatusOK, 2)
 	if len(calls) != 0 {
 		t.Error("denied or cached credential fetch unexpectedly contacted STS")
 	}
@@ -145,7 +145,7 @@ func requestAWS(t *testing.T, f *integration, client *mcp.ClientSession, target,
 	return session, out.Tokens[0]
 }
 
-func (f *integration) checkAWSCredentials(t *testing.T, path, token string, wantStatus int) time.Time {
+func (f *integration) checkAWSCredentials(t *testing.T, path, token string, wantStatus, wantVend int) time.Time {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(f.ctx, 12*time.Second)
 	defer cancel()
@@ -181,8 +181,9 @@ func (f *integration) checkAWSCredentials(t *testing.T, path, token string, want
 		t.Fatalf("AWS credential endpoint returned HTTP %d, want %d", status, wantStatus)
 	}
 	if wantStatus == http.StatusOK {
-		if err != nil || creds.AccessKeyID != "scoped-access-key" || creds.SecretAccessKey != "scoped-secret-key" ||
-			creds.SessionToken != "scoped-session-token" || !creds.CanExpire || !creds.Expires.After(time.Now()) {
+		want := stsfake.VendCredentials(wantVend, "scoped")
+		if err != nil || creds.AccessKeyID != want.AccessKeyID || creds.SecretAccessKey != want.SecretAccessKey ||
+			creds.SessionToken != want.SessionToken || !creds.CanExpire || !creds.Expires.After(time.Now()) {
 			t.Fatal("AWS SDK did not receive expiring scoped STS credentials")
 		}
 		return creds.Expires.UTC()
@@ -219,12 +220,13 @@ func checkSTSChain(t *testing.T, calls <-chan stsfake.Call, grantID, expiresAt s
 			t.Errorf("unexpected AssumeRole %s", key)
 		}
 	}
+	firstParent, firstBase := stsfake.VendCredentials(1, "parent"), stsfake.VendCredentials(1, "base")
 	if !parent.SignedBy(integrationAWSKey, "") ||
 		base.Form.Get("Action") != "GetScopedCredentials" || base.Form.Has("DurationSeconds") ||
 		base.Form.Get("Policy") != integrationAWSPolicy ||
-		!base.SignedBy("parent-access-key", "parent-session-token") ||
+		!base.SignedBy(firstParent.AccessKeyID, firstParent.SessionToken) ||
 		scoped.Form.Get("Action") != "GetScopedCredentials" ||
-		!scoped.SignedBy("base-access-key", "base-session-token") {
+		!scoped.SignedBy(firstBase.AccessKeyID, firstBase.SessionToken) {
 		t.Error("unexpected STS scope-down chain")
 	}
 	duration, err := strconv.Atoi(scoped.Form.Get("DurationSeconds"))

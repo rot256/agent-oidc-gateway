@@ -3,7 +3,6 @@
 package aws
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -77,7 +76,7 @@ func (s liveSandbox) template(t *testing.T, vpce string) Template {
 		},
 	})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("encode fixture template: %s", awsLiveError(err))
 	}
 	return Template{RoleARN: s.role, SessionPolicy: string(raw), AllowedRegions: []string{s.cfg.Region}}
 }
@@ -95,11 +94,11 @@ func (s liveSandbox) vend(t *testing.T, tmpl Template, resource, sourceIP string
 	const name = "live"
 	cfg := Config{Region: s.cfg.Region, Templates: map[string]Template{name: tmpl}}
 	if err := cfg.Validate(); err != nil {
-		t.Fatal(err)
+		t.Fatalf("validate fixture template: %s", awsLiveError(err))
 	}
 	var id [32]byte
 	if _, err := rand.Read(id[:]); err != nil {
-		t.Fatal(err)
+		t.Fatalf("allocate fixture grant ID: %s", awsLiveError(err))
 	}
 	// Mirror real grant ID length and exercise the 64-character session name.
 	grantID := "gr_" + hex.EncodeToString(id[:])
@@ -107,10 +106,10 @@ func (s liveSandbox) vend(t *testing.T, tmpl Template, resource, sourceIP string
 		Lease: NewLease(Target{Template: name, Resource: resource}, sourceIP)}
 	var packed liveVend
 	var stsErr error
-	var audit bytes.Buffer
+	audit := auditlog.New(io.Discard, 8)
 	handler := NewHandler(cfg, func(token, template string) (Authorization, bool) {
 		return grant, token == "live-test-token" && template == name && time.Now().Before(deadline)
-	}, auditlog.New(&audit, 0), time.Now)
+	}, audit, time.Now)
 	handler.client = sts.NewFromConfig(s.cfg, func(o *sts.Options) {
 		o.APIOptions = append(o.APIOptions, func(stack *middleware.Stack) error {
 			return stack.Initialize.Add(middleware.InitializeMiddlewareFunc("ObserveLiveSTS", func(
@@ -135,10 +134,24 @@ func (s liveSandbox) vend(t *testing.T, tmpl Template, resource, sourceIP string
 	out := httptest.NewRecorder()
 	handler.ServeHTTP(out, req)
 	if out.Code != http.StatusOK {
-		t.Fatalf("gateway credential vend returned HTTP %d: STS error %v; audit %s", out.Code, stsErr, &audit)
+		stage := "unknown"
+		for _, entry := range audit.Tail() {
+			if entry.Message != AuditCredentialsUnavailable {
+				continue
+			}
+			for _, attr := range entry.Attrs {
+				if attr.Key == "stage" {
+					switch attr.Value {
+					case "load_config", "assume_role", "scope_template", "parent_lifetime", "source_ip", "scope_policy_size", "scope_grant":
+						stage = attr.Value
+					}
+				}
+			}
+		}
+		t.Fatalf("gateway credential vend returned HTTP %d at %s: %s", out.Code, stage, awsLiveError(stsErr))
 	}
 	if err := json.Unmarshal(out.Body.Bytes(), &packed.response); err != nil {
-		t.Fatalf("decode credential endpoint response: %v", err)
+		t.Fatalf("decode credential endpoint response: %s", awsLiveError(err))
 	}
 	if packed.parent == nil || packed.parent.AssumedRoleUser == nil || len(packed.layers) != 2 {
 		t.Fatal("gateway did not complete AssumeRole and two scope-down layers")
@@ -175,13 +188,13 @@ func requireAWSDecision(t *testing.T, err error, allowed bool) {
 	t.Helper()
 	if allowed {
 		if err != nil {
-			t.Fatalf("expected request to succeed: %v", err)
+			t.Fatalf("expected request to succeed: %s", awsLiveError(err))
 		}
 		return
 	}
 	var apiErr smithy.APIError
 	if !errors.As(err, &apiErr) || (apiErr.ErrorCode() != "AccessDenied" && apiErr.ErrorCode() != "AccessDeniedException") {
-		t.Fatalf("expected an AWS authorization denial, got %v", err)
+		t.Fatalf("expected an AWS authorization denial, got %s", awsLiveError(err))
 	}
 }
 
@@ -207,22 +220,22 @@ func livePublicIP(t *testing.T, ctx context.Context) netip.Addr {
 		defer transport.CloseIdleConnections()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://checkip.amazonaws.com", nil)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("prepare egress discovery: %s", awsLiveError(err))
 		}
 		out, err := (&http.Client{Transport: transport, Timeout: 10 * time.Second}).Do(req)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("discover runner IPv4: %s", awsLiveError(err))
 		}
 		defer out.Body.Close()
 		body, err := io.ReadAll(io.LimitReader(out.Body, 128))
 		if err != nil || out.StatusCode != http.StatusOK {
-			t.Fatalf("discover runner IPv4: status %d, error %v", out.StatusCode, err)
+			t.Fatalf("discover runner IPv4: status %d, %s", out.StatusCode, awsLiveError(err))
 		}
 		raw = strings.TrimSpace(string(body))
 	}
 	ip, err := ParseAgentSourceIP(raw)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("egress discovery or GATEWAY_AWS_LIVE_SOURCE_IP did not supply a public IP")
 	}
 	return ip
 }
@@ -306,7 +319,7 @@ func TestAWSLiveSandbox(t *testing.T) {
 		select {
 		case <-timer.C:
 		case <-s.ctx.Done():
-			t.Fatal(s.ctx.Err())
+			t.Fatalf("wait for grant deadline: %s", awsLiveError(s.ctx.Err()))
 		}
 		// Retain the same static STS credentials across the grant deadline.
 		// A gateway 403 or an SDK refresh error would not prove the policy.
