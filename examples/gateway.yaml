@@ -29,6 +29,23 @@ ssh:
   ca_key: |
     REPLACE_ME_SSH_CA_ED25519_PRIVATE_KEY
 
+# Optional connection facts that capabilities() returns to agents (under "agent"). They describe how the
+# AGENT MACHINE reaches the gateway, which can differ from the bind addresses above (NAT, DNS names, proxies),
+# so set them explicitly. None is a secret. Every field is optional; unset fields are omitted from capabilities().
+# These reload without a restart.
+agent:
+  # Exact https://host[:port] origin agents use for /mcp, /fwd/..., /hcloud/..., /hetzner/... and /aws/creds/<template>.
+  # When set, each AWS template in capabilities() gets a full credentials_uri (<https_origin>/aws/creds/<template>).
+  https_origin: https://gateway.internal:8443
+  # Host name or IP address agents use for the direct SSH listener (requires the ssh section).
+  ssh_host: gateway.internal
+  # Port agents use for the direct SSH listener (defaults to the port of ssh.addr when ssh_host is set).
+  ssh_port: 2222
+  # Absolute path, on the agent machine, of the known_hosts file pinning the SSH host key above (requires the ssh section).
+  known_hosts_path: /etc/gateway/known_hosts
+  # Absolute path, on the agent machine, of the CA certificate that signs the listen.cert TLS certificate.
+  ca_cert_path: /etc/gateway/ca.crt
+
 # Owner and approver web UI HTTPS listener (TLS 1.3 + X25519MLKEM768).
 # gateway-bootstrap
 status_page:

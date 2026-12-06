@@ -78,6 +78,9 @@ func TestExampleGatewayConfigValid(t *testing.T) {
 	if cfg.SSH.Addr == "" || cfg.SSH.HostKey == "" || cfg.SSH.CAKey == "" {
 		t.Errorf("expected ssh section to be populated")
 	}
+	if cfg.Agent.HTTPSOrigin == "" || cfg.Agent.SSHHost == "" || cfg.Agent.KnownHostsPath == "" || cfg.Agent.CACertPath == "" {
+		t.Errorf("expected agent section to be populated, got %+v", cfg.Agent)
+	}
 	if len(cfg.Clients) < 2 {
 		t.Errorf("expected multiple example clients, got %d", len(cfg.Clients))
 	}

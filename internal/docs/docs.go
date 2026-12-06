@@ -19,6 +19,7 @@ var contentFS embed.FS
 // Topics lists all static documentation topics exposed to agents (§10a).
 var Topics = []string{
 	"index",
+	"recipes",
 	"setup",
 	"tools",
 	"permissions",
@@ -248,6 +249,11 @@ func renderBoxDoc(box BoxDoc) string {
 	} else {
 		fmt.Fprintf(&b, "- **Request:** permission `ssh:%s:<account>` (or `:exec` / `:sftp`), target `%s`\n", box.Name, box.Name)
 	}
+	example := "<account>"
+	if len(accts) > 0 {
+		example = accts[0]
+	}
+	fmt.Fprintf(&b, "- **Connect:** the SSH user name is `%s+%s`, for example `ssh -T -F /work/.gw/ssh_config %s+%s@gateway.internal <command>` (see `recipes` and `setup` for the SSH config; the remote command's exit status is returned unchanged)\n", box.Name, example, box.Name, example)
 	if desc := strings.TrimRight(box.Description, "\r\n"); strings.TrimSpace(desc) != "" {
 		fmt.Fprintf(&b, "\n## Description\n\n%s\n", desc)
 	}

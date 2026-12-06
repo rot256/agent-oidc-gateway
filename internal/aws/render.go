@@ -36,6 +36,9 @@ func RenderCapabilities(b *strings.Builder, templates []TemplateDescription, wri
 			default:
 				fmt.Fprintf(b, "  - %s %s (docs: %s%s)\n", Permission, template.Name, DocsTopicPrefix, template.Name)
 			}
+			if template.CredentialsURI != "" {
+				fmt.Fprintf(b, "    AWS_CONTAINER_CREDENTIALS_FULL_URI: %s\n", template.CredentialsURI)
+			}
 			writeDescription(b, template.Description, "    ")
 		}
 	}

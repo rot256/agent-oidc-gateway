@@ -187,7 +187,11 @@ The `capabilities()` tool requires no grant (and accepts an optional `session_ke
 - registered tokenized secrets (names, destinations, and upgrade support);
 - approval-free rules (`access: none`), without naming approvers or groups;
 - default and maximum finite access lifetime, plus the `never` option;
-- the caller's own live grants when `session_key` is supplied.
+- the caller's own live grants and `branch_prefix` (`agent/<session-id>/`) when `session_key` is supplied (`request_access` returns the same `branch_prefix`);
+- the operator-configured agent connection facts in the `agent` object (see below);
+- `ssh_certificate_lifetime`, the validity of certificates from `ssh_certificate`, which is the session idle timeout (60 minutes by default). It is present when the `ssh` section is configured.
+
+The `agent` object comes from the optional `agent` section of the configuration and holds `https_origin` (the exact `https://host[:port]` origin of the agent listener), `ssh_host` and `ssh_port` (the direct SSH listener), `known_hosts_path` (the known_hosts file that pins the SSH host key) and `ca_cert_path` (the CA certificate for the listener's TLS certificate). The last two are absolute paths on the agent machine, set by the operator because they describe that machine rather than the gateway host. These fields are validated strictly (see §12a), are never secrets, are omitted when unset, and apply on reload. When `https_origin` is set, each entry of `aws_templates` also carries `credentials_uri`, the full `AWS_CONTAINER_CREDENTIALS_FULL_URI` (`<https_origin>/aws/creds/<template>`). The AWS token `destination` stays the path `/aws/creds/<template>`, so existing clients keep working.
 
 It never exposes credentials, other sessions, or owner UI details. Optional `description` fields on registered secrets and configured boxes are shown to agents in `capabilities()` and `docs(topic)`, so they must not contain secrets.
 
@@ -207,7 +211,7 @@ It never exposes credentials, other sessions, or owner UI details. Optional `des
    - marks any disallowed pair as `not allowed` without revealing who could approve it, and disables both **Approve** and **Decline** when any row is disallowed (enforced server-side as well);
    - **Approve** and **Decline** are `POST` requests protected by `Origin` verification and single-use session-bound CSRF tokens;
    - clicking **Approve** creates one independently expiring grant per approved pair directly in gateway memory with no second redirect to the identity provider.
-5. **Polling for the outcome:** agents learn the outcome via `access_status(session_key, request, wait_seconds)` (long-polling up to 900 s, with at most two concurrent long polls per session).
+5. **Polling for the outcome:** agents learn the outcome via `access_status(session_key, request_id, wait_seconds)` (`request` remains accepted as an alias of `request_id`) (long-polling up to 900 s, with at most two concurrent long polls per session).
 6. **Expiry:** unapproved requests expire after 15 minutes and are never renewed automatically.
 
 ### 5.3 Lifetime and refresh
@@ -466,6 +470,7 @@ The gateway loads one SOPS-encrypted YAML config (`gateway.sops.yaml`) and decry
 - **Embedded passphrase-protected identity:** the unencrypted bootstrap field `age_identity` holds an armored `age -p -a` ciphertext. The unlock handler uses age's bounded scrypt identity to open it and checks the hybrid or X25519 key against the file's allowed SOPS recipients. The SOPS document itself uses a standard `age1pq1...` or `age1...` recipient. The scrypt work factor is capped at 18.
 - **Symmetric passphrase key:** the existing [age-plugin-sym](https://github.com/rot256/age-plugin-sym) mode still supports `age1sym1...` recipients and constructs the plugin identity in-process.
 - **In-process identities and environment hygiene:** the gateway injects parsed age identities directly into SOPS's key service. It clears `SOPS_*` before decryption and skips SOPS age identity discovery, including command execution and home-directory lookups. The process leaves `HOME` and `XDG_CONFIG_HOME` alone while serving requests. Explicitly allowed non-age backends use their normal home-based configuration.
+- **Agent connection facts (`agent`):** optional section reported by `capabilities()`: `https_origin` must be an exact `https://host[:port]` origin (no path, query, user information or trailing slash); `ssh_host` must be a DNS name or IP address without scheme, port or whitespace and requires the `ssh` section; `ssh_port` (1-65535) requires `ssh_host` and defaults to the port of `ssh.addr`; `known_hosts_path` (requires `ssh`) and `ca_cert_path` must be clean absolute paths with no whitespace, control characters, quotes or backslashes. They are not secrets and can change on reload.
 - **Strict loading:** unknown YAML keys, duplicate keys, case-equivalent duplicate `github.repos` entries, and invalid values fail startup.
 
 ### Live reload
@@ -490,6 +495,16 @@ listen:
   addr: 10.0.0.10:8443
   cert: /etc/gateway/tls/gateway.crt
   key: /etc/gateway/tls/gateway.key
+ssh:
+  addr: 10.0.0.10:2222
+  host_key: REPLACE_ME_SSH_HOST_ED25519_PRIVATE_KEY
+  ca_key: REPLACE_ME_SSH_CA_ED25519_PRIVATE_KEY
+agent:
+  https_origin: https://gateway.internal:8443
+  ssh_host: gateway.internal
+  ssh_port: 2222
+  known_hosts_path: /etc/gateway/known_hosts
+  ca_cert_path: /etc/gateway/ca.crt
 status_page:
   addr: 10.0.0.10:8444
   cert: /etc/gateway/certs/ui.example.internal.crt

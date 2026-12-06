@@ -37,7 +37,7 @@ func RegisterTools(
 ) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "ssh_certificate",
-		Description: "Issue a short-lived OpenSSH user certificate signed by the gateway's SSH CA and bound to your live session. Save it to CertificateFile to authenticate to the gateway's direct SSH listener.",
+		Description: "Issue a short-lived OpenSSH user certificate signed by the gateway's SSH CA and bound to your live session. Save it to CertificateFile to authenticate to the gateway's direct SSH listener. It is valid for the session idle timeout (60 minutes by default; see ssh_certificate_lifetime in capabilities()) and valid_before in the result is the exact deadline; open SSH connections close then, so request a fresh certificate before reconnecting.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in SSHCertificateArgs) (*mcp.CallToolResult, SSHCertificateOutput, error) {
 		if err := locked(); err != nil {
 			return nil, SSHCertificateOutput{}, err

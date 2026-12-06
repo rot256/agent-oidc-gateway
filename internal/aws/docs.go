@@ -14,8 +14,23 @@ const DocsTopicPrefix = "aws:"
 
 func RenderDocs(template TemplateDescription) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# AWS template %s\n\n%s\n\nRequest permission `%s` with target `%s` or `%s@<exact-resource-arn>`. The token destination is `%s%s`.",
+	fmt.Fprintf(&b, "# AWS template %s\n\n%s\n\nRequest permission `%s` with target `%s` or `%s@<exact-resource-arn>`. The token `destination` is the path `%s%s` on the agent HTTPS origin.",
 		template.Name, template.Description, Permission, template.Name, template.Name, Endpoint, template.Name)
+	credentialsURI := template.CredentialsURI
+	if credentialsURI == "" {
+		credentialsURI = "https://<agent-origin>" + Endpoint + template.Name
+	}
+	fmt.Fprintf(&b, "\n\nCredentials URI (`AWS_CONTAINER_CREDENTIALS_FULL_URI`): `%s`", credentialsURI)
+	if template.CredentialsURI == "" {
+		b.WriteString(" (the operator has not configured `agent.https_origin`; use the HTTPS origin you reach `/mcp` on)")
+	}
+	b.WriteString(".")
+	if len(template.AllowedRegions) > 0 {
+		fmt.Fprintf(&b, "\n\nAllowed Regions: `%s`. Calls in other Regions are denied. Set `AWS_REGION` to one of them.", strings.Join(template.AllowedRegions, "`, `"))
+	} else {
+		b.WriteString("\n\nThis template does not restrict the AWS Region.")
+	}
+	b.WriteString("\n\nThe actions and resources the role may use are defined by the operator's session policy, which the gateway does not show to agents. The template description above is where the operator states them; anything else the role would allow is denied, and a denied call fails with `AccessDenied`.")
 	switch {
 	case template.SourceIPFromAgent && len(template.SourceIPs) > 0:
 		fmt.Fprintf(&b, "\n\nThis template is source-IP locked (`source_ip_from_agent: true`) with an operator ceiling of `%s`. Pass a single public IPv4 or IPv6 address in the pair's `source_ip` field (no CIDR ranges) that falls within those ranges. Check the IPv4 address AWS sees with `curl -fsS https://checkip.amazonaws.com` (IPv6 and split egress paths can differ). The reported IP is shown to the approver and locked into the vended credentials (`/32` or `/128`); a new IP requires a new request.",
@@ -26,7 +41,7 @@ func RenderDocs(template TemplateDescription) string {
 		fmt.Fprintf(&b, "\n\nThis template is source-IP locked to `%s`. Vended credentials only authorize calls from those CIDRs over public AWS endpoints; calls from other IPs or through VPC endpoints (where `aws:SourceIp` is absent) are denied unless made by an AWS service on your behalf (`aws:ViaAWSService`).",
 			strings.Join(template.SourceIPs, "`, `"))
 	}
-	fmt.Fprintf(&b, "\n\n%s", strings.TrimSpace(agentDocs))
+	fmt.Fprintf(&b, "\n\n%s", strings.TrimSpace(strings.ReplaceAll(agentDocs, "{{credentials_uri}}", credentialsURI)))
 	return b.String()
 }
 
