@@ -1,22 +1,25 @@
 package credservice
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"maps"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
 // TestAWSApprovalTermsVectors pins approvalTerms byte-for-byte for unlocked
-// AWS pairs, agent-reported IP-locked pairs, and requests mixing locked and
-// unlocked pairs.
+// AWS pairs, fixed-CIDR IP-locked pairs, agent-reported IP-locked pairs (with
+// and without an operator ceiling), and requests mixing locked and unlocked pairs.
 func TestAWSApprovalTermsVectors(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -36,15 +39,38 @@ func TestAWSApprovalTermsVectors(t *testing.T) {
 			want:     "f844b8d33301f7d8abff8126192f7aaf9c1b3c9f5dbd83c12849363e635c60d6",
 		},
 		{
-			name:      "aws_locked_ipv4/1h_refresh",
+			name:      "aws_fixed_cidrs/1h_refresh",
+			requestID: "req-1",
+			specs: []pairWithSpec{{
+				pair:         grants.Pair{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Template: "deploy"}}},
+				spec:         pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true},
+				awsSourceIPs: []string{"93.184.216.0/24", "2606:2800:220::/48"},
+			}},
+			preimage: "\"req-1\"\n\"aws:assume\" \"deploy\" 3600000000000 \"1h\" true fixed:\"93.184.216.0/24,2606:2800:220::/48\"\n",
+			want:     "a092554a6d9be61a7d71a5d21cd200e0f346d58aaca53c9f1387fb9ec6ebd9f8",
+		},
+		{
+			name:      "aws_agent_only_ipv4/1h_refresh",
 			requestID: "req-1",
 			specs: []pairWithSpec{{
 				pair:        grants.Pair{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Template: "deploy"}}},
 				spec:        pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true},
-				awsSourceIP: "203.0.113.7",
+				awsSourceIP: "93.184.216.34",
 			}},
-			preimage: "\"req-1\"\n\"aws:assume\" \"deploy\" 3600000000000 \"1h\" true \"203.0.113.7\"\n",
-			want:     "7c36be1d20a27ed2994468d601bed774a97210431cc39ea286f585cc3b089d22",
+			preimage: "\"req-1\"\n\"aws:assume\" \"deploy\" 3600000000000 \"1h\" true \"93.184.216.34\"\n",
+			want:     "6e32ad2027d2df55a9ba852a01bd4ced7712315f96a73c95d9d2cfcff4b78891",
+		},
+		{
+			name:      "aws_agent_with_ceiling/1h_refresh",
+			requestID: "req-1",
+			specs: []pairWithSpec{{
+				pair:         grants.Pair{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Template: "deploy"}}},
+				spec:         pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true},
+				awsSourceIP:  "93.184.216.34",
+				awsSourceIPs: []string{"93.184.216.0/24", "2606:2800:220::/48"},
+			}},
+			preimage: "\"req-1\"\n\"aws:assume\" \"deploy\" 3600000000000 \"1h\" true \"93.184.216.34\" ceiling:\"93.184.216.0/24,2606:2800:220::/48\"\n",
+			want:     "08879c5bb4a7de49162efcd453347b40188753affa695d2de5f1cc17be52505c",
 		},
 		{
 			name:      "aws_locked_ipv6_resource/1h_fixed",
@@ -52,10 +78,10 @@ func TestAWSApprovalTermsVectors(t *testing.T) {
 			specs: []pairWithSpec{{
 				pair:        grants.Pair{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Template: "deploy", Resource: "arn:aws:s3:::bucket/key"}}},
 				spec:        pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: false},
-				awsSourceIP: "2001:db8::7",
+				awsSourceIP: "2606:2800:220::7",
 			}},
-			preimage: "\"req-1\"\n\"aws:assume\" \"deploy@arn:aws:s3:::bucket/key\" 3600000000000 \"1h\" false \"2001:db8::7\"\n",
-			want:     "908f24347e0360c188b9d2cf79c64649a3de69658d5a8c20835b7e16c9e330ff",
+			preimage: "\"req-1\"\n\"aws:assume\" \"deploy@arn:aws:s3:::bucket/key\" 3600000000000 \"1h\" false \"2606:2800:220::7\"\n",
+			want:     "47efcc88e4cf20f5e4cc338c10df7fd873ebe15bbe7c29d6987c4521c4cac208",
 		},
 		{
 			name:      "aws_locked_ipv4/never",
@@ -63,24 +89,30 @@ func TestAWSApprovalTermsVectors(t *testing.T) {
 			specs: []pairWithSpec{{
 				pair:        grants.Pair{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Template: "deploy"}}},
 				spec:        pairGrantSpec{accessDur: 0, lifetimeLabel: "never", refresh: false},
-				awsSourceIP: "203.0.113.7",
+				awsSourceIP: "93.184.216.34",
 			}},
-			preimage: "\"req-1\"\n\"aws:assume\" \"deploy\" 0 \"never\" false \"203.0.113.7\"\n",
-			want:     "03ba4ff6c7711d5123e0424ff70db420a9dcb5abc602d72396c0b8249689ee83",
+			preimage: "\"req-1\"\n\"aws:assume\" \"deploy\" 0 \"never\" false \"93.184.216.34\"\n",
+			want:     "1e90708f3cdf9f0798a45d2104ba774f3d5f174411cfb77f8ab48cb1d7ea1014",
 		},
 		{
-			name:      "mixed_locked_and_unlocked",
+			name:      "mixed_fixed_agent_and_unlocked",
 			requestID: "req-mix",
 			specs: []pairWithSpec{
 				{
-					pair:        grants.Pair{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Template: "deploy"}}},
-					spec:        pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true},
-					awsSourceIP: "203.0.113.7",
+					pair:         grants.Pair{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Template: "deploy"}}},
+					spec:         pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true},
+					awsSourceIP:  "93.184.216.34",
+					awsSourceIPs: []string{"93.184.216.0/24"},
 				},
 				{
 					pair:        grants.Pair{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Template: "deploy", Resource: "arn:aws:s3:::bucket/key"}}},
 					spec:        pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true},
-					awsSourceIP: "2001:db8::7",
+					awsSourceIP: "2606:2800:220::7",
+				},
+				{
+					pair:         grants.Pair{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Template: "fixed-role"}}},
+					spec:         pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true},
+					awsSourceIPs: []string{"1.1.1.0/24", "93.184.216.0/24"},
 				},
 				{
 					pair: grants.Pair{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Template: "read"}}},
@@ -96,12 +128,13 @@ func TestAWSApprovalTermsVectors(t *testing.T) {
 				},
 			},
 			preimage: "\"req-mix\"\n" +
-				"\"aws:assume\" \"deploy\" 3600000000000 \"1h\" true \"203.0.113.7\"\n" +
-				"\"aws:assume\" \"deploy@arn:aws:s3:::bucket/key\" 3600000000000 \"1h\" true \"2001:db8::7\"\n" +
+				"\"aws:assume\" \"deploy\" 3600000000000 \"1h\" true \"93.184.216.34\" ceiling:\"93.184.216.0/24\"\n" +
+				"\"aws:assume\" \"deploy@arn:aws:s3:::bucket/key\" 3600000000000 \"1h\" true \"2606:2800:220::7\"\n" +
+				"\"aws:assume\" \"fixed-role\" 3600000000000 \"1h\" true fixed:\"1.1.1.0/24,93.184.216.0/24\"\n" +
 				"\"aws:assume\" \"read\" 3600000000000 \"1h\" true\n" +
 				"\"github:read\" \"acme/app\" 3600000000000 \"1h\" true\n" +
 				"\"sign:commit\" \"\" 3600000000000 \"1h\" true\n",
-			want: "0010682a1c39418b585fa043c20736612244b1126d554f035b38b5fc2f0e1083",
+			want: "f9b2c3667e3040193c08246f3ccc902a904cb4617839ccd6ac623b290c93061d",
 		},
 	}
 
@@ -128,7 +161,7 @@ func TestApprovalRequiresTermsInCore(t *testing.T) {
 	}
 	cfg.AWS.Templates = map[string]aws.Template{
 		"unlocked": {RoleARN: "arn:aws:iam::123456789012:role/unlocked", SessionPolicy: "{}"},
-		"static":   {RoleARN: "arn:aws:iam::123456789012:role/static", SessionPolicy: "{}", SourceIPs: []string{"203.0.113.0/24"}},
+		"static":   {RoleARN: "arn:aws:iam::123456789012:role/static", SessionPolicy: "{}", SourceIPs: []string{"93.184.216.0/24"}},
 		"agent":    {RoleARN: "arn:aws:iam::123456789012:role/agent", SessionPolicy: "{}", SourceIPFromAgent: true},
 	}
 	mgr, _ := reloadTestCore(t, cfg)
@@ -141,10 +174,10 @@ func TestApprovalRequiresTermsInCore(t *testing.T) {
 		{"unlocked sign", []PairInput{{Permission: "sign:commit"}}},
 		{"unlocked aws", []PairInput{{Permission: "aws:assume", Target: "unlocked"}}},
 		{"static ip-locked aws", []PairInput{{Permission: "aws:assume", Target: "static"}}},
-		{"agent ip-locked aws", []PairInput{{Permission: "aws:assume", Target: "agent", SourceIP: "203.0.113.7"}}},
+		{"agent ip-locked aws", []PairInput{{Permission: "aws:assume", Target: "agent", SourceIP: "93.184.216.34"}}},
 		{"mixed locked and unlocked", []PairInput{
 			{Permission: "sign:commit"},
-			{Permission: "aws:assume", Target: "agent", SourceIP: "203.0.113.7"},
+			{Permission: "aws:assume", Target: "agent", SourceIP: "93.184.216.34"},
 		}},
 	}
 
@@ -207,7 +240,7 @@ func TestAWSAgentSourceIPNoCeilingPerPathACLReload(t *testing.T) {
 		// Despite aws-auto (access: none), the pair drops the automatic path and goes pending for human review.
 		req1, err := mgr.RequestAccess(ctx, RequestAccessInput{
 			Client: "agent",
-			Pairs:  []PairInput{{Permission: "aws:assume", Target: "agent-role", SourceIP: "203.0.113.7"}},
+			Pairs:  []PairInput{{Permission: "aws:assume", Target: "agent-role", SourceIP: "93.184.216.34"}},
 		})
 		if err != nil || req1.Status != RequestPending {
 			t.Fatalf("expected pending human approval, got %+v, %v", req1, err)
@@ -224,7 +257,7 @@ func TestAWSAgentSourceIPNoCeilingPerPathACLReload(t *testing.T) {
 			t.Fatalf("alice approve: %v", err)
 		}
 		st1, err := mgr.AccessStatus(ctx, AccessStatusInput{Client: "agent", SessionKey: req1.SessionKey, RequestID: req1.RequestID})
-		if err != nil || len(st1.Tokens) != 1 || st1.Tokens[0].SourceIP != "203.0.113.7" {
+		if err != nil || len(st1.Tokens) != 1 || st1.Tokens[0].SourceIP != "93.184.216.34" {
 			t.Fatalf("access_status 1: %+v, %v", st1, err)
 		}
 
@@ -233,7 +266,7 @@ func TestAWSAgentSourceIPNoCeilingPerPathACLReload(t *testing.T) {
 			Client:     "agent",
 			SessionKey: req1.SessionKey,
 			Pairs: []PairInput{
-				{Permission: "aws:assume", Target: "agent-role", SourceIP: "203.0.113.7"},
+				{Permission: "aws:assume", Target: "agent-role", SourceIP: "93.184.216.34"},
 			},
 		})
 		if err != nil || !covered.AlreadyGranted {
@@ -244,7 +277,7 @@ func TestAWSAgentSourceIPNoCeilingPerPathACLReload(t *testing.T) {
 		req2, err := mgr.RequestAccess(ctx, RequestAccessInput{
 			Client:     "agent",
 			SessionKey: req1.SessionKey,
-			Pairs:      []PairInput{{Permission: "aws:assume", Target: "agent-role", SourceIP: "203.0.113.8"}},
+			Pairs:      []PairInput{{Permission: "aws:assume", Target: "agent-role", SourceIP: "93.184.216.35"}},
 		})
 		if err != nil || req2.Status != RequestPending {
 			t.Fatalf("second pending request: %+v, %v", req2, err)
@@ -273,7 +306,7 @@ func TestAWSAgentSourceIPNoCeilingPerPathACLReload(t *testing.T) {
 			Client: "agent",
 			Pairs: []PairInput{
 				{Permission: "sign:commit"},
-				{Permission: "aws:assume", Target: "agent-role", SourceIP: "203.0.113.9"},
+				{Permission: "aws:assume", Target: "agent-role", SourceIP: "93.184.216.36"},
 			},
 		})
 		if err != nil || !mixed.GrantedImmediately || len(mixed.AutoGrantedPairs) != 1 || mixed.AutoGrantedPairs[0].Permission != "sign:commit" || len(mixed.Failures) != 1 {
@@ -289,7 +322,7 @@ func TestAWSAgentSourceIPNoCeilingPerPathACLReload(t *testing.T) {
 		// Alice and Bob each approve a grant; a third request stays pending.
 		reqAlice, err := mgr.RequestAccess(ctx, RequestAccessInput{
 			Client: "agent",
-			Pairs:  []PairInput{{Permission: "aws:assume", Target: "agent-role", SourceIP: "203.0.113.7"}},
+			Pairs:  []PairInput{{Permission: "aws:assume", Target: "agent-role", SourceIP: "93.184.216.34"}},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -303,7 +336,7 @@ func TestAWSAgentSourceIPNoCeilingPerPathACLReload(t *testing.T) {
 		reqBob, err := mgr.RequestAccess(ctx, RequestAccessInput{
 			Client:     "agent",
 			SessionKey: reqAlice.SessionKey,
-			Pairs:      []PairInput{{Permission: "aws:assume", Target: "agent-role", SourceIP: "203.0.113.8"}},
+			Pairs:      []PairInput{{Permission: "aws:assume", Target: "agent-role", SourceIP: "93.184.216.35"}},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -317,7 +350,7 @@ func TestAWSAgentSourceIPNoCeilingPerPathACLReload(t *testing.T) {
 		reqPending, err := mgr.RequestAccess(ctx, RequestAccessInput{
 			Client:     "agent",
 			SessionKey: reqAlice.SessionKey,
-			Pairs:      []PairInput{{Permission: "aws:assume", Target: "agent-role", SourceIP: "203.0.113.9"}},
+			Pairs:      []PairInput{{Permission: "aws:assume", Target: "agent-role", SourceIP: "93.184.216.36"}},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -354,4 +387,70 @@ func TestAWSAgentSourceIPNoCeilingPerPathACLReload(t *testing.T) {
 			t.Fatalf("alice could not approve with remaining human path: %v", err)
 		}
 	})
+}
+
+func TestAWSMixedAlreadyCoveredAndRejectedCeilinglessPair(t *testing.T) {
+	cfg := testConfig()
+	cfg.CredentialGroups = map[string][]string{
+		"aws-fixed": {"aws:assume fixed"},
+		"aws-agent": {"aws:assume agent-only"},
+	}
+	cfg.Access = map[string]*config.AccessEntry{
+		"aws-fixed": {None: true},
+		"aws-agent": {None: true},
+	}
+	cfg.AWS.Templates = map[string]aws.Template{
+		"fixed":      {RoleARN: "arn:aws:iam::123456789012:role/fixed", SessionPolicy: "{}", SourceIPs: []string{"93.184.216.0/24"}},
+		"agent-only": {RoleARN: "arn:aws:iam::123456789012:role/agent-only", SessionPolicy: "{}", SourceIPFromAgent: true},
+	}
+	var auditBuf bytes.Buffer
+	mgr, err := NewUnlocked(cfg, auditlog.New(&auditBuf, 50))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	ctx := context.Background()
+
+	// Rejecting a brand-new session's entire request must not emit session_created.
+	if _, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Client: "agent",
+		Pairs:  []PairInput{{Permission: "aws:assume", Target: "agent-only", SourceIP: "93.184.216.34"}},
+	}); err == nil {
+		t.Fatal("expected ceiling-less auto-approved request to fail")
+	}
+	if strings.Contains(auditBuf.String(), "session_created") {
+		t.Fatalf("fully rejected new-session request logged spurious session_created: %s", auditBuf.String())
+	}
+
+	// Acquire the fixed pair first.
+	first, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Client: "agent",
+		Pairs:  []PairInput{{Permission: "aws:assume", Target: "fixed"}},
+	})
+	if err != nil || !first.GrantedImmediately || len(first.Tokens) != 1 {
+		t.Fatalf("initial fixed grant: %+v, %v", first, err)
+	}
+
+	// Request both the already-covered fixed pair and the rejected ceiling-less pair:
+	// must report AlreadyGranted with ReusedTokens for the covered pair and Failures for the rejected pair.
+	mixed, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Client:     "agent",
+		SessionKey: first.SessionKey,
+		Pairs: []PairInput{
+			{Permission: "aws:assume", Target: "fixed"},
+			{Permission: "aws:assume", Target: "agent-only", SourceIP: "93.184.216.34"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("mixed covered + rejected request returned error: %v", err)
+	}
+	if !mixed.AlreadyGranted || len(mixed.Pairs) != 1 || mixed.Pairs[0].Target.AWS.Template != "fixed" {
+		t.Fatalf("expected AlreadyGranted with covered pair, got %+v", mixed)
+	}
+	if len(mixed.ReusedTokens) != 1 || mixed.ReusedTokens[0].AWSTarget != "fixed" {
+		t.Fatalf("expected ReusedTokens for covered pair, got %+v", mixed.ReusedTokens)
+	}
+	if len(mixed.Failures) != 1 || mixed.Failures[0].Pair.Target.AWS.Template != "agent-only" {
+		t.Fatalf("expected single failure for agent-only pair, got %+v", mixed.Failures)
+	}
 }

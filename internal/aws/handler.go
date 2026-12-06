@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	sdk "github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -64,7 +66,32 @@ type Handler struct {
 }
 
 func NewHandler(cfg Config, authorize Authorize, log *auditlog.Logger, now func() time.Time) *Handler {
+	if log != nil {
+		warnOversizedUnlockedTemplates(cfg, log)
+	}
 	return &Handler{cfg: cfg, authorize: authorize, log: log, now: now}
+}
+
+func warnOversizedUnlockedTemplates(cfg Config, log *auditlog.Logger) {
+	names := make([]string, 0, len(cfg.Templates))
+	for name := range cfg.Templates {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	sampleExpiry := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	for _, name := range names {
+		tmpl := cfg.Templates[name]
+		if tmpl.IsIPLocked() {
+			continue
+		}
+		if n := utf8.RuneCountInString(tmpl.SessionPolicy); n > maxInlinePolicyLength {
+			log.Warn("aws_template_policy_size_warning", "template", name, "kind", "session_policy", "chars", n, "limit", maxInlinePolicyLength)
+		}
+		worstTarget := Target{Template: name, Resource: maxResourcePlaceholder(name)}
+		if n := utf8.RuneCountInString(grantPolicy(tmpl, worstTarget, sampleExpiry, nil)); n > maxInlinePolicyLength {
+			log.Warn("aws_template_policy_size_warning", "template", name, "kind", "grant_policy", "chars", n, "limit", maxInlinePolicyLength)
+		}
+	}
 }
 
 type response struct {
@@ -247,7 +274,7 @@ func (h *Handler) issue(ctx context.Context, grant Authorization) (response, boo
 		return fail("source_ip")
 	}
 	scopePolicy := grantPolicy(template, target, policyEnd.Truncate(time.Second), ipLock)
-	if len(scopePolicy) > maxInlinePolicyLength {
+	if utf8.RuneCountInString(scopePolicy) > maxInlinePolicyLength {
 		return fail("scope_policy_size")
 	}
 	child, err := scopeCredentials(ctx, client, base.Credentials,

@@ -383,6 +383,37 @@ func postApproveViaStatusUI(t *testing.T, client *http.Client, baseURL string, s
 	return resp.StatusCode
 }
 
+func postUnauthorizedApproveViaStatusUI(t *testing.T, client *http.Client, baseURL string, sessCookie *http.Cookie, requestID string) int {
+	t.Helper()
+	reqGet, _ := http.NewRequest(http.MethodGet, baseURL+"/approve/"+requestID, nil)
+	reqGet.AddCookie(sessCookie)
+	resp, err := client.Do(reqGet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /approve/%s = %d", requestID, resp.StatusCode)
+	}
+	body := string(bodyBytes)
+	if strings.Contains(body, `name="approval_terms"`) {
+		t.Fatalf("unauthorized approval page leaked approval_terms")
+	}
+	csrf := extractCSRF(t, body)
+	form := url.Values{"csrf_token": {csrf}}
+	reqPost, _ := http.NewRequest(http.MethodPost, baseURL+"/approve/"+requestID+"/continue", strings.NewReader(form.Encode()))
+	reqPost.AddCookie(sessCookie)
+	reqPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqPost.Header.Set("Origin", baseURL)
+	resp, err = client.Do(reqPost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
 func approveViaStatusUI(t *testing.T, client *http.Client, baseURL string, sessCookie *http.Cookie, requestID string) {
 	t.Helper()
 	if status := postApproveViaStatusUI(t, client, baseURL, sessCookie, requestID); status != http.StatusOK {
@@ -826,7 +857,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 	}
 
 	// 2. Verify ACL blocks an unauthorized reviewer, then approve as an idp:gateway-ops member.
-	if status := postApproveViaStatusUI(t, httpClient, statusTS.URL, unauthorizedCookie, reqOut.RequestID); status != http.StatusForbidden {
+	if status := postUnauthorizedApproveViaStatusUI(t, httpClient, statusTS.URL, unauthorizedCookie, reqOut.RequestID); status != http.StatusForbidden {
 		t.Fatalf("unauthorized approver POST /approve/%s/continue = %d, want 403", reqOut.RequestID, status)
 	}
 	approveViaStatusUI(t, httpClient, statusTS.URL, uiCookie, reqOut.RequestID)

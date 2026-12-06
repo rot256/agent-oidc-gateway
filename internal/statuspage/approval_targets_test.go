@@ -184,65 +184,151 @@ func TestApprovePageRefusesMissingPairLifetime(t *testing.T) {
 
 type awsIPLockApprovalService struct {
 	mockLockableService
-	ipLocked bool
-	sourceIP string
+	ipLocked   bool
+	sourceIPs  []string
+	sourceIP   string
+	canApprove bool
+	terms      string
 }
 
 func (s *awsIPLockApprovalService) ApprovePageView(context.Context, string) (*credservice.ApprovePageView, error) {
 	pair := grants.Pair{Permission: aws.Permission, Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Template: "read"}}}
+	terms := s.terms
+	if terms == "" {
+		terms = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	}
 	return &credservice.ApprovePageView{
+		Terms:     terms,
 		RequestID: "req",
 		State:     credservice.RequestPending,
 		Pairs:     []grants.Pair{pair},
 		PairViews: []credservice.ApprovePairView{{
 			Pair:           pair,
 			AccessDuration: time.Hour,
-			AWSIPLocked:    s.ipLocked,
+			AWSIPLocked:    s.ipLocked || len(s.sourceIPs) > 0 || s.sourceIP != "",
+			AWSSourceIPs:   s.sourceIPs,
 			AWSSourceIP:    s.sourceIP,
 		}},
 	}, nil
 }
 
-func (s *awsIPLockApprovalService) CanApprovePair(string, []string, grants.Pair) bool { return true }
+func (s *awsIPLockApprovalService) CanApprovePair(string, []string, grants.Pair) bool {
+	return s.canApprove
+}
 
 func TestApprovePageRendersAWSIPLockPills(t *testing.T) {
+	const testDigest = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
 	cases := []struct {
 		name        string
 		ipLocked    bool
+		sourceIPs   []string
 		sourceIP    string
+		canApprove  bool
 		wantContain []string
 		wantAbsent  []string
 	}{
 		{
-			name:       "unlocked",
-			wantAbsent: []string{">ip-locked<", "(agent-reported)"},
-		},
-		{
-			name:        "static source_ips",
-			ipLocked:    true,
-			wantContain: []string{`class="pill ok" title="Credentials restricted to configured source CIDRs">ip-locked</span>`},
-			wantAbsent:  []string{"(agent-reported)"},
-		},
-		{
-			name:        "agent-reported only",
-			sourceIP:    "203.0.113.7",
-			wantContain: []string{`class="pill ip" title="Credentials restricted to this agent-reported IP address">ip 203.0.113.7 (agent-reported)</span>`},
-			wantAbsent:  []string{">ip-locked<"},
-		},
-		{
-			name:     "ceiling plus agent-reported ipv6",
-			ipLocked: true,
-			sourceIP: "2001:db8::7",
+			name:       "unlocked authorized",
+			canApprove: true,
 			wantContain: []string{
-				`class="pill ok" title="Credentials restricted to configured source CIDRs">ip-locked</span>`,
-				`class="pill ip" title="Credentials restricted to this agent-reported IP address">ip 2001:db8::7 (agent-reported)</span>`,
+				`name="approval_terms" value="` + testDigest + `"`,
+			},
+			wantAbsent: []string{"ip-locked", "(agent-reported)"},
+		},
+		{
+			name:       "static source_ips short authorized",
+			sourceIPs:  []string{"93.184.216.0/24"},
+			canApprove: true,
+			wantContain: []string{
+				`class="pill iplock" title="Credentials restricted to configured source CIDRs: 93.184.216.0/24">ip-locked 93.184.216.0/24</span>`,
+				`name="approval_terms" value="` + testDigest + `"`,
+			},
+			wantAbsent: []string{`class="pill ok"`, "(agent-reported)"},
+		},
+		{
+			name:       "static source_ips long abbreviated with full tooltip",
+			sourceIPs:  []string{"1.1.1.0/24", "8.8.8.0/24", "93.184.216.0/24", "2606:2800:220::/48"},
+			canApprove: true,
+			wantContain: []string{
+				`class="pill iplock" title="Credentials restricted to configured source CIDRs: 1.1.1.0/24, 8.8.8.0/24, 93.184.216.0/24, 2606:2800:220::/48">ip-locked 1.1.1.0/24, 8.8.8.0/24, &#43;2 more</span>`,
+			},
+			wantAbsent: []string{`class="pill ok"`, "(agent-reported)"},
+		},
+		{
+			name:       "agent-reported only authorized",
+			sourceIP:   "93.184.216.34",
+			canApprove: true,
+			wantContain: []string{
+				`class="pill ip" title="Credentials restricted to this agent-reported IP address">ip 93.184.216.34 (agent-reported)</span>`,
+			},
+			wantAbsent: []string{"ip-locked"},
+		},
+		{
+			name:       "ceiling plus agent-reported ipv6 authorized",
+			sourceIPs:  []string{"93.184.216.0/24", "2606:2800:220::/48"},
+			sourceIP:   "2606:2800:220::7",
+			canApprove: true,
+			wantContain: []string{
+				`class="pill iplock" title="Credentials restricted to configured source CIDRs: 93.184.216.0/24, 2606:2800:220::/48">ip-locked 93.184.216.0/24, 2606:2800:220::/48</span>`,
+				`class="pill ip" title="Credentials restricted to this agent-reported IP address">ip 2606:2800:220::7 (agent-reported)</span>`,
+			},
+			wantAbsent: []string{`class="pill ok"`},
+		},
+		{
+			name:       "unauthorized viewer hides static CIDRs and approval_terms",
+			sourceIPs:  []string{"93.184.216.0/24", "2606:2800:220::/48"},
+			canApprove: false,
+			wantContain: []string{
+				`class="pill iplock" title="Credentials are IP-restricted">ip-locked</span>`,
+			},
+			wantAbsent: []string{
+				"93.184.216.0/24",
+				"2606:2800:220::/48",
+				"approval_terms",
+				testDigest,
+			},
+		},
+		{
+			name:       "unauthorized viewer hides agent-reported IP and approval_terms",
+			sourceIP:   "93.184.216.34",
+			canApprove: false,
+			wantContain: []string{
+				`class="pill iplock" title="Credentials are IP-restricted">ip-locked</span>`,
+			},
+			wantAbsent: []string{
+				"93.184.216.34",
+				"(agent-reported)",
+				"approval_terms",
+				testDigest,
+			},
+		},
+		{
+			name:       "unauthorized viewer hides ceiling CIDRs and agent IP",
+			sourceIPs:  []string{"93.184.216.0/24"},
+			sourceIP:   "93.184.216.34",
+			canApprove: false,
+			wantContain: []string{
+				`class="pill iplock" title="Credentials are IP-restricted">ip-locked</span>`,
+			},
+			wantAbsent: []string{
+				"93.184.216.0/24",
+				"93.184.216.34",
+				"(agent-reported)",
+				"approval_terms",
+				testDigest,
 			},
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			svc := &awsIPLockApprovalService{ipLocked: tc.ipLocked, sourceIP: tc.sourceIP}
+			svc := &awsIPLockApprovalService{
+				ipLocked:   tc.ipLocked,
+				sourceIPs:  tc.sourceIPs,
+				sourceIP:   tc.sourceIP,
+				canApprove: tc.canApprove,
+				terms:      testDigest,
+			}
 			h := NewHandler(svc, &stubUIAuth{}, nil, "test")
 			w := httptest.NewRecorder()
 			if err := h.createSession(w, "https://idp.example.com", idp.User{Sub: "approver-1"}); err != nil {
@@ -281,13 +367,19 @@ func TestApprovePageAWSAgentSourceIPDigestEnforcement(t *testing.T) {
 				"role": {
 					RoleARN:           "arn:aws:iam::123456789012:role/role",
 					SessionPolicy:     "{}",
-					SourceIPs:         []string{"203.0.113.0/24"},
+					SourceIPs:         []string{"93.184.216.0/24"},
 					SourceIPFromAgent: true,
 				},
 			},
 		},
-		CredentialGroups: map[string][]string{"aws": {"aws:assume role"}},
-		Access:           map[string]*config.AccessEntry{"aws": {Principals: []string{"user:approver-1"}}},
+		CredentialGroups: map[string][]string{
+			"aws":   {"aws:assume role"},
+			"other": {"sign:commit"},
+		},
+		Access: map[string]*config.AccessEntry{
+			"aws":   {Principals: []string{"user:approver-1"}},
+			"other": {Principals: []string{"user:viewer-only"}},
+		},
 	}
 	svc, err := credservice.NewUnlocked(cfg, auditlog.New(io.Discard, 20))
 	if err != nil {
@@ -296,13 +388,36 @@ func TestApprovePageAWSAgentSourceIPDigestEnforcement(t *testing.T) {
 	defer svc.Close()
 
 	req, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{
-		Pairs: []credservice.PairInput{{Permission: aws.Permission, Target: "role", SourceIP: "203.0.113.7"}},
+		Pairs: []credservice.PairInput{{Permission: aws.Permission, Target: "role", SourceIP: "93.184.216.34"}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	h := NewHandler(svc, &stubUIAuth{}, nil, "test")
+
+	// Unauthorized signed-in viewer sees bare ip-locked, never the IP, ceiling CIDR, or approval_terms digest.
+	wUnauth := httptest.NewRecorder()
+	if err := h.createSession(wUnauth, "https://idp.example.com", idp.User{Sub: "viewer-only"}); err != nil {
+		t.Fatal(err)
+	}
+	unauthReq := httptest.NewRequest(http.MethodGet, "https://ui.example.internal/approve/"+req.RequestID, nil)
+	unauthReq.AddCookie(wUnauth.Result().Cookies()[0])
+	unauthResp := httptest.NewRecorder()
+	h.ServeHTTP(unauthResp, unauthReq)
+	if unauthResp.Code != http.StatusOK {
+		t.Fatalf("GET approve (unauthorized): %d %s", unauthResp.Code, unauthResp.Body)
+	}
+	unauthBody := unauthResp.Body.String()
+	if !strings.Contains(unauthBody, `class="pill iplock" title="Credentials are IP-restricted">ip-locked</span>`) {
+		t.Fatalf("unauthorized viewer missing neutral bare ip-locked pill:\n%s", unauthBody)
+	}
+	for _, secret := range []string{"93.184.216", "(agent-reported)", "approval_terms"} {
+		if strings.Contains(unauthBody, secret) {
+			t.Fatalf("unauthorized viewer leaked %q:\n%s", secret, unauthBody)
+		}
+	}
+
 	w := httptest.NewRecorder()
 	if err := h.createSession(w, "https://idp.example.com", idp.User{Sub: "approver-1"}); err != nil {
 		t.Fatal(err)
@@ -317,7 +432,7 @@ func TestApprovePageAWSAgentSourceIPDigestEnforcement(t *testing.T) {
 		t.Fatalf("GET approve: %d %s", getResp.Code, getResp.Body)
 	}
 	body := getResp.Body.String()
-	for _, want := range []string{">ip-locked</span>", ">ip 203.0.113.7 (agent-reported)</span>"} {
+	for _, want := range []string{">ip-locked 93.184.216.0/24</span>", ">ip 93.184.216.34 (agent-reported)</span>"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("GET approve missing %q\n%s", want, body)
 		}

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
@@ -198,12 +197,8 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 		oldTemplate := before.Templates[pair.Target.AWS.Template]
 		newTemplate := after.Templates[pair.Target.AWS.Template]
 		oldTemplate.Description, newTemplate.Description = "", ""
-		if len(oldTemplate.SourceIPs) == 0 {
-			oldTemplate.SourceIPs = nil
-		}
-		if len(newTemplate.SourceIPs) == 0 {
-			newTemplate.SourceIPs = nil
-		}
+		oldTemplate.SourceIPs = oldTemplate.CanonicalSourceIPs()
+		newTemplate.SourceIPs = newTemplate.CanonicalSourceIPs()
 		return before.Region != after.Region || before.AccessKeyID != after.AccessKeyID ||
 			before.SecretAccessKey != after.SecretAccessKey || !reflect.DeepEqual(oldTemplate, newTemplate)
 	case grants.TargetCloudflare:
@@ -227,12 +222,6 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 
 func (c *memoryCore) approvalStillAllowed(next *config.Config, p tokenApproval) bool {
 	if p.auto {
-		if aws.IsPermission(p.pair.Permission) {
-			tmpl := next.AWS.Templates[p.pair.Target.AWS.Template]
-			if tmpl.SourceIPFromAgent && len(tmpl.SourceIPs) == 0 {
-				return false
-			}
-		}
 		return next.IsAutoApprovedPair(p.pair)
 	}
 	approver, verified := c.userIdentities.get(p.issuer, p.subject)

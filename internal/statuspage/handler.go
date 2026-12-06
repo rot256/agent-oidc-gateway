@@ -1095,6 +1095,8 @@ type approveRow struct {
 	Target        string
 	Private       bool
 	IPLocked      bool
+	IPLockLabel   string
+	IPLockTitle   string
 	SourceIP      string
 	PermLabel     string
 	Detail        string
@@ -1250,8 +1252,6 @@ func (h *Handler) renderApprove(w http.ResponseWriter, r *http.Request, sess *ui
 			errMsg = approvalTargetError
 			row.Target = "Unavailable"
 		}
-		row.IPLocked = pv.AWSIPLocked
-		row.SourceIP = pv.AWSSourceIP
 		// Show code-point differences that can look identical in the browser.
 		if strings.ContainsFunc(row.Target, func(r rune) bool { return r >= utf8.RuneSelf }) {
 			row.EscapedTarget = strconv.QuoteToASCII(row.Target)
@@ -1259,15 +1259,29 @@ func (h *Handler) renderApprove(w http.ResponseWriter, r *http.Request, sess *ui
 		if !h.svc.CanApprovePair(sess.sub, groups, pair) {
 			row.Lack = true
 			allAllowed = false
-		} else if pv.RepoFullName != "" && ok {
-			// Keep any branch or PR suffix in the full approval target.
-			row.Target = pv.RepoFullName + strings.TrimPrefix(row.Target, pair.Target.Owner+"/"+pair.Target.Repo)
-			if pv.RepoID > 0 {
-				row.Target += fmt.Sprintf(" (repository ID %d)", pv.RepoID)
-			} else {
-				row.Target += " (repository identity unverified)"
-				row.Lack = true
-				allVerified = false
+			if pv.AWSIPLocked || len(pv.AWSSourceIPs) > 0 || pv.AWSSourceIP != "" {
+				row.IPLocked = true
+				row.IPLockTitle = "Credentials are IP-restricted"
+			}
+		} else {
+			if len(pv.AWSSourceIPs) > 0 {
+				row.IPLocked = true
+				row.IPLockLabel, row.IPLockTitle = formatIPLockPill(pv.AWSSourceIPs)
+			} else if pv.AWSIPLocked && pv.AWSSourceIP == "" {
+				row.IPLocked = true
+				row.IPLockTitle = "Credentials restricted to configured source CIDRs"
+			}
+			row.SourceIP = pv.AWSSourceIP
+			if pv.RepoFullName != "" && ok {
+				// Keep any branch or PR suffix in the full approval target.
+				row.Target = pv.RepoFullName + strings.TrimPrefix(row.Target, pair.Target.Owner+"/"+pair.Target.Repo)
+				if pv.RepoID > 0 {
+					row.Target += fmt.Sprintf(" (repository ID %d)", pv.RepoID)
+				} else {
+					row.Target += " (repository identity unverified)"
+					row.Lack = true
+					allVerified = false
+				}
 			}
 		}
 		rows = append(rows, row)
@@ -1554,6 +1568,18 @@ func grantLifetimePills(label string, duration time.Duration, refresh bool) life
 		title = "Expires after " + spoken + " without use"
 	}
 	return lifetimePills{Label: label, Title: title, Refresh: refresh, RefreshTitle: "Each use extends the grant by " + label}
+}
+
+func formatIPLockPill(cidrs []string) (label, title string) {
+	full := strings.Join(cidrs, ", ")
+	title = "Credentials restricted to configured source CIDRs: " + full
+	if len(cidrs) <= 2 && len(full) <= 44 {
+		return full, title
+	}
+	if len(cidrs) > 2 && len(cidrs[0])+2+len(cidrs[1]) <= 40 {
+		return fmt.Sprintf("%s, %s, +%d more", cidrs[0], cidrs[1], len(cidrs)-2), title
+	}
+	return fmt.Sprintf("%s, +%d more", cidrs[0], len(cidrs)-1), title
 }
 
 func pairToApproveRow(p grants.Pair, lifetime lifetimePills) (approveRow, bool) {

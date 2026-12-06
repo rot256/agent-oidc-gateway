@@ -372,7 +372,10 @@ func (c *Config) CanAccessUI(username string, groups []string) bool {
 	return false
 }
 
-func (c *Config) forbidsAutoApproval(pair grants.Pair) bool {
+// ForbidsAutoApproval reports whether pair must not use an automatic
+// (access: none) authorization path — specifically, an aws:assume template
+// with source_ip_from_agent enabled and no operator source_ips ceiling.
+func (c *Config) ForbidsAutoApproval(pair grants.Pair) bool {
 	if !aws.IsPermission(pair.Permission) || pair.Target.Kind != grants.TargetAWS {
 		return false
 	}
@@ -383,7 +386,7 @@ func (c *Config) forbidsAutoApproval(pair grants.Pair) bool {
 // IsAutoApprovedPair reports whether pair falls inside any credential group
 // whose `access:` entry is "none" (§5.7).
 func (c *Config) IsAutoApprovedPair(pair grants.Pair) bool {
-	if c.forbidsAutoApproval(pair) {
+	if c.ForbidsAutoApproval(pair) {
 		return false
 	}
 	for groupName, entry := range c.Access {
@@ -438,7 +441,7 @@ func (c *Config) CanApprovePair(username string, groups []string, pair grants.Pa
 	if username == "" {
 		return false
 	}
-	forbidAuto := c.forbidsAutoApproval(pair)
+	forbidAuto := c.ForbidsAutoApproval(pair)
 	for groupName, entry := range c.Access {
 		if entry == nil || groupName == BuiltinPermSessions || groupName == BuiltinPermRevoke {
 			continue
@@ -464,7 +467,7 @@ func (c *Config) CanApprovePair(username string, groups []string, pair grants.Pa
 func (c *Config) HasApproverForPairs(pairs []grants.Pair) bool {
 	var candidates map[string]bool
 	for _, pair := range pairs {
-		forbidAuto := c.forbidsAutoApproval(pair)
+		forbidAuto := c.ForbidsAutoApproval(pair)
 		names := make(map[string]bool)
 		groupAccess := false
 		for name, entry := range c.Access {

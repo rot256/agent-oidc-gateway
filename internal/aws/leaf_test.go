@@ -44,7 +44,7 @@ func TestRenderText(t *testing.T) {
 	templates := []aws.TemplateDescription{{Name: "a", Description: "first"}, {Name: "b"}}
 	var b strings.Builder
 	aws.RenderIssuedToken(&b, "a", "/aws/creds/a", "", "gwt_x")
-	aws.RenderIssuedToken(&b, "a", "/aws/creds/a", "203.0.113.7", "gwt_y")
+	aws.RenderIssuedToken(&b, "a", "/aws/creds/a", "93.184.216.34", "gwt_y")
 	aws.RenderCapabilities(&b, templates, func(b *strings.Builder, desc, indent string) {
 		if desc != "" {
 			b.WriteString(indent + desc + "\n")
@@ -52,7 +52,7 @@ func TestRenderText(t *testing.T) {
 	})
 	aws.RenderDocsIndex(&b, templates)
 	want := "token (aws:assume a, /aws/creds/a; shown once): gwt_x\n" +
-		"token (aws:assume a, /aws/creds/a, source_ip 203.0.113.7; shown once): gwt_y\n" +
+		"token (aws:assume a, /aws/creds/a, source_ip 93.184.216.34; shown once): gwt_y\n" +
 		"\nAWS role templates:\n  - aws:assume a (docs: aws:a)\n    first\n  - aws:assume b (docs: aws:b)\n" +
 		"\n\n## AWS Templates\n\n- `aws:a`\n- `aws:b`"
 	if b.String() != want {
@@ -84,28 +84,28 @@ func TestRenderText(t *testing.T) {
 func TestRenderCapabilitiesAndDocsIPLock(t *testing.T) {
 	templates := []aws.TemplateDescription{
 		{Name: "unlocked"},
-		{Name: "static", SourceIPs: []string{"203.0.113.0/24", "2001:db8::/48"}},
+		{Name: "static", SourceIPs: []string{"93.184.216.0/24", "2606:2800:220::/48"}},
 		{Name: "agent", SourceIPFromAgent: true},
-		{Name: "ceiling", SourceIPs: []string{"203.0.113.0/24"}, SourceIPFromAgent: true},
+		{Name: "ceiling", SourceIPs: []string{"93.184.216.0/24"}, SourceIPFromAgent: true},
 	}
 	var b strings.Builder
 	aws.RenderCapabilities(&b, templates, func(*strings.Builder, string, string) {})
 	want := "\nAWS role templates:\n" +
 		"  - aws:assume unlocked (docs: aws:unlocked)\n" +
-		"  - aws:assume static (ip-locked: 203.0.113.0/24, 2001:db8::/48; docs: aws:static)\n" +
+		"  - aws:assume static (ip-locked: 93.184.216.0/24, 2606:2800:220::/48; docs: aws:static)\n" +
 		"  - aws:assume agent (ip-locked, requires source_ip; docs: aws:agent)\n" +
-		"  - aws:assume ceiling (ip-locked, requires source_ip within 203.0.113.0/24; docs: aws:ceiling)\n"
+		"  - aws:assume ceiling (ip-locked, requires source_ip within 93.184.216.0/24; docs: aws:ceiling)\n"
 	if b.String() != want {
 		t.Fatalf("RenderCapabilities:\ngot:  %q\nwant: %q", b.String(), want)
 	}
 
-	if doc, ok := aws.LookupDocs("static", templates); !ok || !strings.Contains(doc, "203.0.113.0/24") || !strings.Contains(doc, "aws:ViaAWSService") {
+	if doc, ok := aws.LookupDocs("static", templates); !ok || !strings.Contains(doc, "93.184.216.0/24") || !strings.Contains(doc, "aws:ViaAWSService") {
 		t.Fatalf("static docs missing IP-lock details: %q", doc)
 	}
 	if doc, ok := aws.LookupDocs("agent", templates); !ok || !strings.Contains(doc, "source_ip_from_agent") || !strings.Contains(doc, "checkip.amazonaws.com") {
 		t.Fatalf("agent docs missing source_ip instructions: %q", doc)
 	}
-	if doc, ok := aws.LookupDocs("ceiling", templates); !ok || !strings.Contains(doc, "operator ceiling") || !strings.Contains(doc, "203.0.113.0/24") {
+	if doc, ok := aws.LookupDocs("ceiling", templates); !ok || !strings.Contains(doc, "operator ceiling") || !strings.Contains(doc, "93.184.216.0/24") {
 		t.Fatalf("ceiling docs missing ceiling details: %q", doc)
 	}
 }

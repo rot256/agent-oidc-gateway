@@ -1194,7 +1194,7 @@ func TestMCPAWSSourceIPCapabilitiesAndRequest(t *testing.T) {
 				"locked": {
 					RoleARN:           "arn:aws:iam::123456789012:role/locked",
 					SessionPolicy:     `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}`,
-					SourceIPs:         []string{"203.0.113.0/24"},
+					SourceIPs:         []string{"93.184.216.0/24"},
 					SourceIPFromAgent: true,
 				},
 			},
@@ -1227,7 +1227,7 @@ func TestMCPAWSSourceIPCapabilitiesAndRequest(t *testing.T) {
 		t.Fatalf("capabilities: %v, %+v", err, capsRes)
 	}
 	text := capsRes.Content[0].(*mcp.TextContent).Text
-	if !strings.Contains(text, "ip-locked, requires source_ip within 203.0.113.0/24") {
+	if !strings.Contains(text, "ip-locked, requires source_ip within 93.184.216.0/24") {
 		t.Fatalf("capabilities text missing IP lock summary:\n%s", text)
 	}
 
@@ -1244,7 +1244,7 @@ func TestMCPAWSSourceIPCapabilitiesAndRequest(t *testing.T) {
 	okRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
 		Name: "request_access",
 		Arguments: map[string]any{
-			"pairs": []map[string]any{{"permission": "aws:assume", "target": "locked", "source_ip": "203.0.113.7"}},
+			"pairs": []map[string]any{{"permission": "aws:assume", "target": "locked", "source_ip": "93.184.216.34"}},
 		},
 	})
 	if err != nil || okRes.IsError {
@@ -1256,7 +1256,7 @@ func TestMCPAWSSourceIPCapabilitiesAndRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	view, err := svc.ApprovePageView(ctx, out.RequestID)
-	if err != nil || len(view.PairViews) != 1 || view.PairViews[0].AWSSourceIP != "203.0.113.7" || !view.PairViews[0].AWSIPLocked {
+	if err != nil || len(view.PairViews) != 1 || view.PairViews[0].AWSSourceIP != "93.184.216.34" || !view.PairViews[0].AWSIPLocked {
 		t.Fatalf("ApprovePageView = %+v, %v", view, err)
 	}
 
@@ -1273,7 +1273,7 @@ func TestMCPAWSSourceIPCapabilitiesAndRequest(t *testing.T) {
 		Name: "request_access",
 		Arguments: map[string]any{
 			"session_key": out.SessionKey,
-			"pairs":       []map[string]any{{"permission": "aws:assume", "target": "locked", "source_ip": "203.0.113.8"}},
+			"pairs":       []map[string]any{{"permission": "aws:assume", "target": "locked", "source_ip": "93.184.216.35"}},
 		},
 	})
 	if err != nil || okRes2.IsError {
@@ -1318,7 +1318,7 @@ func TestMCPAWSSourceIPCapabilitiesAndRequest(t *testing.T) {
 			"session_key": out.SessionKey,
 			"permission":  "aws:assume",
 			"target":      "locked",
-			"source_ip":   "203.0.113.7",
+			"source_ip":   "93.184.216.34",
 		},
 	})
 	if err != nil || rotRes.IsError {
@@ -1329,10 +1329,10 @@ func TestMCPAWSSourceIPCapabilitiesAndRequest(t *testing.T) {
 	if err := json.Unmarshal(rotRaw, &rotOut); err != nil {
 		t.Fatal(err)
 	}
-	if rotOut.Token == "" || rotOut.Token == st1.Tokens[0].Token || rotOut.SourceIP != "203.0.113.7" {
+	if rotOut.Token == "" || rotOut.Token == st1.Tokens[0].Token || rotOut.SourceIP != "93.184.216.34" {
 		t.Fatalf("rotate_token did not issue a new token with source_ip: %+v", rotOut)
 	}
-	if st1.Tokens[0].SourceIP != "203.0.113.7" {
+	if st1.Tokens[0].SourceIP != "93.184.216.34" {
 		t.Fatalf("access_status token missing source_ip: %+v", st1.Tokens[0])
 	}
 
@@ -1342,7 +1342,7 @@ func TestMCPAWSSourceIPCapabilitiesAndRequest(t *testing.T) {
 		t.Fatalf("capabilities(session_key): %v, %+v", err, liveCaps)
 	}
 	liveText := liveCaps.Content[0].(*mcp.TextContent).Text
-	if !strings.Contains(liveText, "(source_ip 203.0.113.7)") || !strings.Contains(liveText, "(source_ip 203.0.113.8)") {
+	if !strings.Contains(liveText, "(source_ip 93.184.216.34)") || !strings.Contains(liveText, "(source_ip 93.184.216.35)") {
 		t.Fatalf("live grants text missing bound source_ip:\n%s", liveText)
 	}
 }
