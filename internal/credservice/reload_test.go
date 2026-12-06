@@ -289,3 +289,35 @@ func TestReloadKeepsDormantTokenForUnchangedHetznerProject(t *testing.T) {
 		}
 	})
 }
+
+func TestReloadDiscardsDormantTokenWhenSecretForwardingChanges(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := testConfig()
+		cfg.Access["secrets"] = &config.AccessEntry{None: true}
+		mgr, core := reloadTestCore(t, cfg, WithGitHubRepoResolver(githubrepo.Resolve))
+		ctx := t.Context()
+		pairs := []PairInput{{Permission: "token:use", Target: "https://api.openai.com", Lifetime: "1m"}}
+		r, err := mgr.RequestAccess(ctx, RequestAccessInput{Client: "agent", Pairs: append(slices.Clone(pairs), PairInput{Permission: "github:read", Target: "acme/keep", Lifetime: "never"})})
+		if err != nil || len(r.Tokens) != 1 {
+			t.Fatalf("request: %+v, %v", r, err)
+		}
+		approveRequest(t, mgr, r.RequestID)
+		time.Sleep(time.Minute)
+
+		changed := *cfg
+		changed.Secrets = maps.Clone(cfg.Secrets)
+		sec := changed.Secrets["openai"]
+		sec.Inject.Header = "X-Api-Key"
+		changed.Secrets["openai"] = sec
+		if err := mgr.applyConfig(core, &changed, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := mgr.applyConfig(core, cfg, nil); err != nil {
+			t.Fatal(err)
+		}
+		out, err := mgr.RequestAccess(ctx, RequestAccessInput{Client: "agent", SessionKey: r.SessionKey, Pairs: pairs})
+		if err != nil || len(out.Tokens) != 1 || out.Tokens[0].Token == r.Tokens[0].Token {
+			t.Fatalf("changed and restored secret must return a fresh handle: %+v, %v", out, err)
+		}
+	})
+}

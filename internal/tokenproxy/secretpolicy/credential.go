@@ -74,3 +74,22 @@ func Capabilities(secrets map[string]SecretConfig) []SecretCapability {
 	})
 	return out
 }
+
+// ForwardingChanged reports whether a grant for secret name at the canonical
+// destination no longer matches its forwarding configuration after a reload
+// from old to next. It is true when the secret is missing from either side,
+// when the destination no longer resolves in next, or when the injection
+// header, upgrade flag or the CA selected for the destination differs.
+//
+// Value rotation is transparent, and the description and any issue defaults
+// affect new requests only, so neither counts as a change. The old side's
+// Resolve result is deliberately ignored: a destination that was already
+// absent from old compares as the zero upstream CA.
+func ForwardingChanged(old, next map[string]SecretConfig, name, destination string) bool {
+	before, beforeOK := old[name]
+	after, afterOK := next[name]
+	oldTarget, _ := Resolve(old, name, destination)
+	newTarget, ok := Resolve(next, name, destination)
+	return !beforeOK || !afterOK || !ok || before.Inject != after.Inject ||
+		before.Upgrade != after.Upgrade || oldTarget.UpstreamCA != newTarget.UpstreamCA
+}
