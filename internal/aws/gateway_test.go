@@ -225,7 +225,9 @@ func TestAWSGrantCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	credentials, err := clientCfg.Credentials.Retrieve(ctx)
-	if err != nil || credentials.AccessKeyID != "scoped-access-key" || credentials.SessionToken != "scoped-session-token" {
+	firstScoped := stsfake.VendCredentials(1, "scoped")
+	if err != nil || credentials.AccessKeyID != firstScoped.AccessKeyID ||
+		credentials.SecretAccessKey != firstScoped.SecretAccessKey || credentials.SessionToken != firstScoped.SessionToken {
 		t.Fatalf("container credentials: %v", err)
 	}
 
@@ -241,11 +243,12 @@ func TestAWSGrantCredentials(t *testing.T) {
 			t.Errorf("AssumeRole %s = %q, want %q", name, got, want)
 		}
 	}
+	firstParent, firstBase := stsfake.VendCredentials(1, "parent"), stsfake.VendCredentials(1, "base")
 	if !parent.SignedBy("example-gateway-key", "") ||
 		base.Form.Get("Action") != "GetScopedCredentials" || base.Form.Has("DurationSeconds") ||
-		!base.SignedBy("parent-access-key", "parent-session-token") ||
+		!base.SignedBy(firstParent.AccessKeyID, firstParent.SessionToken) ||
 		child.Form.Get("Action") != "GetScopedCredentials" || child.Form.Get("DurationSeconds") != "900" ||
-		!child.SignedBy("base-access-key", "base-session-token") {
+		!child.SignedBy(firstBase.AccessKeyID, firstBase.SessionToken) {
 		t.Fatal("unexpected STS authentication or scope-down duration")
 	}
 	for _, scope := range []stsfake.Call{base, child} {
@@ -265,12 +268,26 @@ func TestAWSGrantCredentials(t *testing.T) {
 		t.Fatal("credential response was not served from the private cache")
 	}
 	seconds.Store(880)
-	assertStatus(path, tokenA.Token, http.StatusOK)
-	for _, want := range []stsfake.Call{parent, base, child} {
+	refreshed := assertStatus(path, tokenA.Token, http.StatusOK)
+	newParent, newBase := stsfake.VendCredentials(2, "parent"), stsfake.VendCredentials(2, "base")
+	for _, want := range []struct {
+		call       stsfake.Call
+		key, token string
+	}{
+		{parent, "example-gateway-key", ""},
+		{base, newParent.AccessKeyID, newParent.SessionToken},
+		{child, newBase.AccessKeyID, newBase.SessionToken},
+	} {
 		got := nextCall()
-		if !reflect.DeepEqual(got.Form, want.Form) || got.SecurityToken != want.SecurityToken {
-			t.Fatal("refresh changed the STS chain or the grant-bound policy")
+		if !reflect.DeepEqual(got.Form, want.call.Form) || !got.SignedBy(want.key, want.token) {
+			t.Fatal("refresh changed the grant-bound policy or did not use the refreshed chain's signer")
 		}
+	}
+	var fresh struct{ AccessKeyID, SecretAccessKey, Token string }
+	wantFresh := stsfake.VendCredentials(2, "scoped")
+	if err := json.Unmarshal(refreshed.Body.Bytes(), &fresh); err != nil ||
+		fresh.AccessKeyID != wantFresh.AccessKeyID || fresh.SecretAccessKey != wantFresh.SecretAccessKey || fresh.Token != wantFresh.SessionToken {
+		t.Fatal("refresh did not return credentials from the new chain")
 	}
 	assertStatus(tokenB.Destination, tokenB.Token, http.StatusOK)
 	if got := nextCall().Form.Get("DurationSeconds"); got != "1520" {
