@@ -606,7 +606,19 @@ func TestAWSReloadCeilingTighteningRevokesLivePendingAndDormant(t *testing.T) {
 		mgr, core := reloadTestCore(t, cfg)
 		ctx := t.Context()
 
-		// 1. Live grant (.34, never) and short grant (.35, 1m -> becomes dormant).
+		approveAsAlice := func(reqID string) {
+			t.Helper()
+			view, err := mgr.ApprovePageView(ctx, reqID)
+			if err != nil {
+				t.Fatalf("ApprovePageView: %v", err)
+			}
+			if _, err := mgr.ApproveRequest(WithApprovalTerms(ctx, view.Terms), reqID, "alice", nil); err != nil {
+				t.Fatalf("ApproveRequest(alice): %v", err)
+			}
+		}
+
+		// 1. Live grant (.34, never), short auto grant (.35, 1m -> becomes dormant),
+		// and short human-approved grant (.37, 1m -> becomes dormant).
 		r1, err := mgr.RequestAccess(ctx, RequestAccessInput{
 			Client: "agent",
 			Pairs: []PairInput{
@@ -624,7 +636,20 @@ func TestAWSReloadCeilingTighteningRevokesLivePendingAndDormant(t *testing.T) {
 		if err != nil || len(rDormant.Tokens) != 1 {
 			t.Fatalf("short grant: %+v, %v", rDormant, err)
 		}
-		// Advance clock past 1m so .35 expires into a dormant handle while .34 stays live.
+		rHumanDormant, err := mgr.RequestAccess(ctx, RequestAccessInput{
+			Client:     "agent",
+			SessionKey: r1.SessionKey,
+			Pairs:      []PairInput{{Permission: "aws:assume", Target: "pend", SourceIP: "93.184.216.37", Lifetime: "1m"}},
+		})
+		if err != nil || rHumanDormant.Status != RequestPending {
+			t.Fatalf("short human grant: %+v, %v", rHumanDormant, err)
+		}
+		approveAsAlice(rHumanDormant.RequestID)
+		stHumanDormant, err := mgr.AccessStatus(ctx, AccessStatusInput{Client: "agent", SessionKey: r1.SessionKey, RequestID: rHumanDormant.RequestID})
+		if err != nil || len(stHumanDormant.Tokens) != 1 {
+			t.Fatalf("short human status: %+v, %v", stHumanDormant, err)
+		}
+		// Advance clock past 1m so .35 and .37 expire into dormant handles while .34 stays live.
 		time.Sleep(time.Minute)
 		if _, err := mgr.Capabilities(ctx, "agent", r1.SessionKey); err != nil {
 			t.Fatal(err)
@@ -639,7 +664,7 @@ func TestAWSReloadCeilingTighteningRevokesLivePendingAndDormant(t *testing.T) {
 			t.Fatalf("pending request: %+v, %v", rPend, err)
 		}
 
-		// Tighten both ceilings from /24 to /25 — all three IPs (.34, .35, .36) remain inside /25!
+		// Tighten both ceilings from /24 to /25 — all four IPs (.34, .35, .36, .37) remain inside /25!
 		next := *cfg
 		next.AWS.Templates = maps.Clone(cfg.AWS.Templates)
 		roleT := next.AWS.Templates["role"]
@@ -661,7 +686,7 @@ func TestAWSReloadCeilingTighteningRevokesLivePendingAndDormant(t *testing.T) {
 		if err != nil || stPend.Status != RequestExpired {
 			t.Fatalf("pending request survived ceiling tightening: %+v, %v", stPend, err)
 		}
-		// Dormant handle (.35) must be discarded so re-requesting mints a fresh token.
+		// Auto dormant handle (.35) must be discarded so re-requesting mints a fresh token.
 		reissue, err := mgr.RequestAccess(ctx, RequestAccessInput{
 			Client:     "agent",
 			SessionKey: r1.SessionKey,
@@ -669,6 +694,20 @@ func TestAWSReloadCeilingTighteningRevokesLivePendingAndDormant(t *testing.T) {
 		})
 		if err != nil || len(reissue.Tokens) != 1 || reissue.Tokens[0].Token == rDormant.Tokens[0].Token || len(reissue.ReusedTokens) != 0 {
 			t.Fatalf("dormant handle was not discarded on ceiling tightening: %+v, %v", reissue, err)
+		}
+		// Human dormant handle (.37) must also be discarded so human reapproval mints a fresh token.
+		rHumanReapprove, err := mgr.RequestAccess(ctx, RequestAccessInput{
+			Client:     "agent",
+			SessionKey: r1.SessionKey,
+			Pairs:      []PairInput{{Permission: "aws:assume", Target: "pend", SourceIP: "93.184.216.37", Lifetime: "1m"}},
+		})
+		if err != nil || rHumanReapprove.Status != RequestPending {
+			t.Fatalf("human reapproval request: %+v, %v", rHumanReapprove, err)
+		}
+		approveAsAlice(rHumanReapprove.RequestID)
+		stHumanReapprove, err := mgr.AccessStatus(ctx, AccessStatusInput{Client: "agent", SessionKey: r1.SessionKey, RequestID: rHumanReapprove.RequestID})
+		if err != nil || len(stHumanReapprove.Tokens) != 1 || stHumanReapprove.Tokens[0].Token == stHumanDormant.Tokens[0].Token || len(stHumanReapprove.ReusedTokens) != 0 {
+			t.Fatalf("human reapproval reused discarded dormant handle: %+v, %v", stHumanReapprove, err)
 		}
 	})
 }

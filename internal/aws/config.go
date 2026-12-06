@@ -97,6 +97,39 @@ func (c Config) Validate() error {
 	return nil
 }
 
+// awsExtraNonPublicPrefixes lists additional IANA non-globally-reachable IPv6
+// ranges rejected for AWS source-IP locks (RFC 5180 benchmarking, RFC 9637
+// documentation) without changing tokenproxy/netguard behavior.
+var awsExtraNonPublicPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("2001:2::/48"), // IPv6 Benchmarking (RFC 5180)
+	netip.MustParsePrefix("3fff::/20"),   // IPv6 Documentation (RFC 9637)
+}
+
+func isAWSPublicIP(addr netip.Addr) bool {
+	if !cfgval.IsPublicIP(addr) {
+		return false
+	}
+	for _, bad := range awsExtraNonPublicPrefixes {
+		if bad.Contains(addr) {
+			return false
+		}
+	}
+	return true
+}
+
+func isAWSPublicPrefix(p netip.Prefix) bool {
+	if !cfgval.IsPublicPrefix(p) {
+		return false
+	}
+	m := p.Masked()
+	for _, bad := range awsExtraNonPublicPrefixes {
+		if m.Overlaps(bad) {
+			return false
+		}
+	}
+	return true
+}
+
 func parseStrictCIDR(raw string) (netip.Prefix, error) {
 	if raw == "" || strings.TrimSpace(raw) != raw {
 		return netip.Prefix{}, fmt.Errorf("invalid CIDR %q", raw)
@@ -111,7 +144,7 @@ func parseStrictCIDR(raw string) (netip.Prefix, error) {
 	if p != p.Masked() {
 		return netip.Prefix{}, fmt.Errorf("CIDR %q has host bits set (expected %s)", raw, p.Masked())
 	}
-	if !cfgval.IsPublicPrefix(p) {
+	if !isAWSPublicPrefix(p) {
 		return netip.Prefix{}, fmt.Errorf("CIDR %q must contain only public unicast addresses", raw)
 	}
 	return p, nil
@@ -168,7 +201,7 @@ func ParseAgentSourceIP(raw string) (netip.Addr, error) {
 		return netip.Addr{}, fmt.Errorf("aws: source_ip must be a single public IPv4 or IPv6 address")
 	}
 	addr, err := netip.ParseAddr(raw)
-	if err != nil || addr.Is4In6() || addr.Zone() != "" || !cfgval.IsPublicIP(addr) {
+	if err != nil || addr.Is4In6() || addr.Zone() != "" || !isAWSPublicIP(addr) {
 		return netip.Addr{}, fmt.Errorf("aws: source_ip %q must be a single public unicast IPv4 or IPv6 address", raw)
 	}
 	return addr, nil

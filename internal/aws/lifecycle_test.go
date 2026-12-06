@@ -565,7 +565,11 @@ func TestAWSRotateTokenDoesNotCancelInFlightSiblingVend(t *testing.T) {
 		done <- e.get(tok2.Destination, http.Header{"Authorization": {tok2.Token}})
 	}()
 
-	<-inFlight
+	select {
+	case <-inFlight:
+	case early := <-done:
+		t.Fatalf("sibling vend returned before reaching fake STS: %d %s", early.Code, early.Body)
+	}
 	rotated, err := e.mgr.RotateToken("", "", res1.SessionKey, credservice.PairInput{
 		Permission: aws.Permission, Target: "ceiling", SourceIP: "93.184.216.34",
 	})
