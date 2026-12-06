@@ -15,7 +15,9 @@ permissions: {}
 
 jobs:
   verify:
-    if: github.ref == 'refs/heads/main'
+    # Keep this repository and environment aligned with the immutable OIDC
+    # subject in docs/aws-testing.md. IAM independently enforces the ref.
+    if: github.repository_id == '1483515672' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: aws-live
     timeout-minutes: 10
@@ -37,6 +39,7 @@ jobs:
       - name: Authenticate to the sandbox using GitHub OIDC
         uses: aws-actions/configure-aws-credentials@d979d5b3a71173a29b74b5b88418bfda9437d885 # v6.1.1
         with:
+          audience: sts.amazonaws.com
           role-to-assume: ${{ vars.AWS_LIVE_OIDC_ROLE_ARN }}
           aws-region: ${{ vars.AWS_LIVE_REGION }}
           role-session-name: gateway-aws-live-${{ github.run_id }}
