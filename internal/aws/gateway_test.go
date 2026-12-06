@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -75,6 +76,7 @@ func TestAWSGrantCredentials(t *testing.T) {
 				"example-role": {
 					RoleARN: testAWSRole, ExternalID: "example-external-id", SessionPolicy: testAWSPolicy,
 					MaxDurationSeconds: 1000, AllowedRegions: []string{"us-east-1"}, Description: "Example read access",
+					SourceIPFromAgent: true, SourceIPs: []string{"93.184.216.0/24", "2606:2800:220::/48"},
 				},
 				"other-role": {RoleARN: testAWSRole, SessionPolicy: testAWSPolicy, MaxDurationSeconds: 3600},
 			},
@@ -111,7 +113,11 @@ func TestAWSGrantCredentials(t *testing.T) {
 	request := func(target string) *credservice.RequestAccessResult {
 		t.Helper()
 		noRefresh := false
-		req, err := mgr.RequestAccess(ctx, credservice.RequestAccessInput{Refresh: &noRefresh, Pairs: []credservice.PairInput{{Permission: aws.Permission, Target: target}}})
+		pair := credservice.PairInput{Permission: aws.Permission, Target: target}
+		if strings.HasPrefix(target, "example-role") {
+			pair.SourceIP = "2606:2800:0220::7"
+		}
+		req, err := mgr.RequestAccess(ctx, credservice.RequestAccessInput{Refresh: &noRefresh, Pairs: []credservice.PairInput{pair}})
 		if err != nil || req.Status != credservice.RequestPending || len(req.Tokens) != 0 {
 			t.Fatalf("request AWS access: %+v, %v", req, err)
 		}
@@ -136,6 +142,7 @@ func TestAWSGrantCredentials(t *testing.T) {
 	get := func(path, token string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.Header.Set("Authorization", token)
+		req.Header.Set("X-Forwarded-For", "93.184.216.34")
 		out := httptest.NewRecorder()
 		mgr.ServeAWSCredentials(out, req)
 		return out
@@ -175,7 +182,7 @@ func TestAWSGrantCredentials(t *testing.T) {
 		t.Fatalf("session B fetched session A's access status: %v", err)
 	}
 	path := aws.Endpoint + "example-role"
-	if tokenA.AWSTarget != target || tokenA.Destination != path || !strings.HasPrefix(tokenA.Token, "gwt_") {
+	if tokenA.AWSTarget != target || tokenA.Destination != path || tokenA.SourceIP != "2606:2800:220::7" || !strings.HasPrefix(tokenA.Token, "gwt_") {
 		t.Fatal("approval did not return an AWS endpoint token")
 	}
 	assertStatus(path, "", http.StatusForbidden)
@@ -234,12 +241,19 @@ func TestAWSGrantCredentials(t *testing.T) {
 			t.Errorf("AssumeRole %s = %q, want %q", name, got, want)
 		}
 	}
-	if !strings.Contains(parent.Authorization, "Credential=example-gateway-key/") ||
-		base.Form.Get("Action") != "GetScopedCredentials" || base.Form.Get("DurationSeconds") != "" ||
-		!strings.Contains(base.Authorization, "Credential=parent-access-key/") || base.SecurityToken != "parent-session-token" ||
+	if !parent.SignedBy("example-gateway-key", "") ||
+		base.Form.Get("Action") != "GetScopedCredentials" || base.Form.Has("DurationSeconds") ||
+		!base.SignedBy("parent-access-key", "parent-session-token") ||
 		child.Form.Get("Action") != "GetScopedCredentials" || child.Form.Get("DurationSeconds") != "900" ||
-		!strings.Contains(child.Authorization, "Credential=base-access-key/") || child.SecurityToken != "base-session-token" {
+		!child.SignedBy("base-access-key", "base-session-token") {
 		t.Fatal("unexpected STS authentication or scope-down duration")
+	}
+	for _, scope := range []stsfake.Call{base, child} {
+		for _, field := range []string{"RoleArn", "ExternalId", "RoleSessionName", "SourceIdentity"} {
+			if scope.Form.Has(field) {
+				t.Errorf("scope-down unexpectedly sets inherited field %s", field)
+			}
+		}
 	}
 	if parent.Form.Get("Policy") != testAWSPolicy || base.Form.Get("Policy") != testAWSPolicy {
 		t.Fatal("template policy changed on its way to STS")
@@ -252,9 +266,12 @@ func TestAWSGrantCredentials(t *testing.T) {
 	}
 	seconds.Store(880)
 	assertStatus(path, tokenA.Token, http.StatusOK)
-	_ = nextCall() // Refresh uses another AssumeRole.
-	_ = nextCall()
-	_ = nextCall()
+	for _, want := range []stsfake.Call{parent, base, child} {
+		got := nextCall()
+		if !reflect.DeepEqual(got.Form, want.Form) || got.SecurityToken != want.SecurityToken {
+			t.Fatal("refresh changed the STS chain or the grant-bound policy")
+		}
+	}
 	assertStatus(tokenB.Destination, tokenB.Token, http.StatusOK)
 	if got := nextCall().Form.Get("DurationSeconds"); got != "1520" {
 		t.Errorf("AssumeRole should be bounded by remaining grant lifetime: %s", got)
@@ -341,6 +358,8 @@ func assertNarrowAWSPolicy(t *testing.T, policy string, expiry time.Time) {
 		`{"Effect":"Deny","Action":"sts:*","Resource":"*"}`,
 		`"NotResource":"` + testAWSResource + `"`,
 		`"StringNotEquals":{"aws:RequestedRegion":["us-east-1"]}`,
+		`"Condition":{"BoolIfExists":{"aws:ViaAWSService":"false"},"NotIpAddress":{"aws:SourceIp":["2606:2800:220::7/128"]}}`,
+		`"Condition":{"BoolIfExists":{"aws:ViaAWSService":"false"},"Null":{"aws:SourceIp":"true"}}`,
 		`"DateGreaterThanEquals":{"aws:CurrentTime":["` + expiry.Format(time.RFC3339) + `"]}`,
 	} {
 		if !strings.Contains(policy, want) {
