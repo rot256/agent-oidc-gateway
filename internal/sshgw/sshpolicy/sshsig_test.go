@@ -2,21 +2,40 @@ package sshpolicy
 
 import (
 	"bytes"
+	"crypto"
+	//lint:ignore SA1019 Generate a legacy DSA key only to test rejection.
+	"crypto/dsa"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha512"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"encoding/base64"
 	"encoding/pem"
+	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
 )
 
+const testCommitPayload = "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Alice Example <alice@example.com> 1700000000 +0000\ncommitter Alice Example <alice@example.com> 1700000000 +0000\n\ntest commit\n"
+
+var (
+	testRSA3072 = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 3072) })
+	testRSA2048 = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })
+)
+
 func TestSignSSHSIG_MatchesSSHKeygenByteForByte(t *testing.T) {
 	if _, err := exec.LookPath("ssh-keygen"); err != nil {
-		t.Fatalf("ssh-keygen binary is required: %v", err)
+		t.Skipf("ssh-keygen binary is required: %v", err)
 	}
 
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
@@ -43,17 +62,12 @@ func TestSignSSHSIG_MatchesSSHKeygenByteForByte(t *testing.T) {
 	if err := os.WriteFile(keyFile, privPEM, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	allowedSigners := filepath.Join(dir, "allowed_signers")
-	if err := os.WriteFile(allowedSigners, []byte("alice@example.com "+pubAuth+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
 	cases := []struct {
 		name    string
 		payload []byte
 	}{
 		{"empty", []byte{}},
-		{"commit_object", []byte("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Alice Example <alice@example.com> 1700000000 +0000\ncommitter Alice Example <alice@example.com> 1700000000 +0000\n\ntest commit\n")},
+		{"commit_object", []byte(testCommitPayload)},
 		{"binary", []byte{0x00, 0x01, 0x02, 0xff, 0xfe, '\r', '\n', 0x7f}},
 	}
 
@@ -80,16 +94,248 @@ func TestSignSSHSIG_MatchesSSHKeygenByteForByte(t *testing.T) {
 				t.Fatalf("SignSSHSIG armor mismatch with ssh-keygen -Y sign:\ngot:\n%s\nwant:\n%s", got, string(wantBytes))
 			}
 
-			// Verify our signature with real ssh-keygen -Y verify -n git.
-			sigPath := filepath.Join(dir, tc.name+".gw.sig")
-			if err := os.WriteFile(sigPath, []byte(got), 0o600); err != nil {
+			verifySSHSIGWithOpenSSH(t, pubAuth, tc.payload, got)
+		})
+	}
+}
+
+func TestCommitSigningKeyTypes(t *testing.T) {
+	cases := []struct {
+		keyType, signatureFormat string
+		curve                    elliptic.Curve
+	}{
+		{ssh.KeyAlgoED25519, ssh.KeyAlgoED25519, nil},
+		{ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA256, elliptic.P256()},
+		{ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA384, elliptic.P384()},
+		{ssh.KeyAlgoECDSA521, ssh.KeyAlgoECDSA521, elliptic.P521()},
+		{ssh.KeyAlgoRSA, ssh.KeyAlgoRSASHA512, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.keyType, func(t *testing.T) {
+			var priv crypto.Signer
+			var err error
+			switch {
+			case tc.curve != nil:
+				priv, err = ecdsa.GenerateKey(tc.curve, rand.Reader)
+			case tc.keyType == ssh.KeyAlgoRSA:
+				priv, err = testRSA3072()
+			default:
+				_, priv, err = ed25519.GenerateKey(rand.Reader)
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
-			cmdVerify := exec.Command("ssh-keygen", "-Y", "verify", "-f", allowedSigners, "-I", "alice@example.com", "-n", "git", "-s", sigPath)
-			cmdVerify.Stdin = bytes.NewReader(tc.payload)
-			if out, err := cmdVerify.CombinedOutput(); err != nil {
-				t.Fatalf("ssh-keygen -Y verify rejected signature: %v\n%s", err, string(out))
+			key := signingTestPEM(t, priv)
+			if err := ValidateSigning(SigningConfig{Key: key}); err != nil {
+				t.Fatal(err)
+			}
+			signer, authorizedKey := ParseSigningKey(key)
+			if signer == nil {
+				t.Fatal("ParseSigningKey returned no signer")
+			}
+			pub, err := ssh.NewPublicKey(priv.Public())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))); authorizedKey != want {
+				t.Fatalf("authorized key = %q, want %q", authorizedKey, want)
+			}
+			payload := []byte(testCommitPayload)
+			commit, err := SignCommit(signer, "Alice Example", "alice@example.com", payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			verifyCommitSSHSIG(t, pub, payload, commit.Signature, tc.signatureFormat)
+			t.Run("ssh-keygen", func(t *testing.T) {
+				verifySSHSIGWithOpenSSH(t, authorizedKey, payload, commit.Signature)
+			})
+			if tc.keyType == ssh.KeyAlgoRSA {
+				// Hide SignWithAlgorithm and ensure we don't fall back to Sign.
+				plainSigner := struct{ ssh.Signer }{signer}
+				if sig, err := SignSSHSIG(plainSigner, "git", payload); sig != "" || err == nil || !strings.Contains(err.Error(), "rsa-sha2-512") {
+					t.Fatalf("RSA without explicit algorithm support: signature returned=%t, error=%v", sig != "", err)
+				}
 			}
 		})
+	}
+}
+
+func TestSigningKeyRejections(t *testing.T) {
+	shortRSA, err := testRSA2048()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shortSigner, err := ssh.NewSignerFromKey(shortRSA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	skWire := ssh.Marshal(struct {
+		Type        string
+		Key         []byte
+		Application string
+	}{ssh.KeyAlgoSKED25519, edPub, "ssh:"})
+	skPub, err := ssh.ParsePublicKey(skWire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dsaWire := ssh.Marshal(struct{ Type string }{"ssh-dss"})
+	for _, tc := range []struct {
+		name, key, want string
+		signer          ssh.Signer
+	}{
+		{"RSA-2048", signingTestPEM(t, shortRSA), "ssh-rsa key must be at least 3072 bits (got 2048)", shortSigner},
+		{"DSA-OpenSSH", unsupportedOpenSSHTestKey("ssh-dss", dsaWire), `unsupported key type "ssh-dss"`, nil},
+		{"DSA-PKCS8", dsaSigningTestPEM(t), `unsupported key type "ssh-dss"`, nil},
+		{"security-key", unsupportedOpenSSHTestKey(ssh.KeyAlgoSKED25519, skWire), `unsupported key type "sk-ssh-ed25519@openssh.com"`, publicOnlyTestSigner{key: skPub}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := ValidateSigning(SigningConfig{Key: tc.key}); err == nil || err.Error() != "config: signing.key: "+tc.want {
+				t.Fatalf("ValidateSigning error = %v, want %q", err, tc.want)
+			}
+			if signer, key := ParseSigningKey(tc.key); signer != nil || key != "" {
+				t.Fatal("ParseSigningKey accepted a rejected key")
+			}
+			if tc.signer != nil {
+				if sig, err := SignSSHSIG(tc.signer, "git", nil); sig != "" || err == nil || err.Error() != tc.want {
+					t.Fatalf("SignSSHSIG: signature returned=%t, error=%v, want %q", sig != "", err, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func dsaSigningTestPEM(t *testing.T) string {
+	t.Helper()
+	var key dsa.PrivateKey
+	if err := dsa.GenerateParameters(&key.Parameters, rand.Reader, dsa.L1024N160); err != nil {
+		t.Fatal(err)
+	}
+	if err := dsa.GenerateKey(&key, rand.Reader); err != nil {
+		t.Fatal(err)
+	}
+	params, err := asn1.Marshal(struct{ P, Q, G *big.Int }{key.P, key.Q, key.G})
+	if err != nil {
+		t.Fatal(err)
+	}
+	private, err := asn1.Marshal(key.X)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := asn1.Marshal(struct {
+		Version    int
+		Algorithm  pkix.AlgorithmIdentifier
+		PrivateKey []byte
+	}{0, pkix.AlgorithmIdentifier{
+		Algorithm:  asn1.ObjectIdentifier{1, 2, 840, 10040, 4, 1},
+		Parameters: asn1.RawValue{FullBytes: params},
+	}, private})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+}
+
+type publicOnlyTestSigner struct {
+	ssh.Signer // No signing capability. Rejected keys must never reach Sign.
+	key        ssh.PublicKey
+}
+
+func (s publicOnlyTestSigner) PublicKey() ssh.PublicKey { return s.key }
+
+// OpenSSH envelope with the unsupported key type and no usable private key.
+func unsupportedOpenSSHTestKey(keyType string, pub []byte) string {
+	private := ssh.Marshal(struct {
+		Check1, Check2 uint32
+		Type           string
+	}{0, 0, keyType})
+	header := ssh.Marshal(struct {
+		Cipher, KDF, Options string
+		NumKeys              uint32
+		Public, Private      []byte
+	}{"none", "none", "", 1, pub, private})
+	return string(pem.EncodeToMemory(&pem.Block{
+		Type: "OPENSSH PRIVATE KEY", Bytes: append([]byte("openssh-key-v1\x00"), header...),
+	}))
+}
+
+func signingTestPEM(t *testing.T, key crypto.Signer) string {
+	t.Helper()
+	block, err := ssh.MarshalPrivateKey(key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(block))
+}
+
+func verifyCommitSSHSIG(t *testing.T, pub ssh.PublicKey, payload []byte, armored, format string) {
+	t.Helper()
+	encoded, begin := strings.CutPrefix(armored, "-----BEGIN SSH SIGNATURE-----\n")
+	encoded, end := strings.CutSuffix(encoded, "-----END SSH SIGNATURE-----\n")
+	if !begin || !end {
+		t.Fatal("missing SSHSIG armor")
+	}
+	blob, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, ok := bytes.CutPrefix(blob, []byte("SSHSIG"))
+	if !ok {
+		t.Fatal("missing SSHSIG preamble")
+	}
+	var envelope struct {
+		Version                   uint32
+		PublicKey                 []byte
+		Namespace, Reserved, Hash string
+		Signature                 []byte
+	}
+	if err := ssh.Unmarshal(wire, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if envelope.Version != 1 || envelope.Namespace != "git" || envelope.Reserved != "" || envelope.Hash != "sha512" {
+		t.Fatal("unexpected SSHSIG version, namespace, reserved value, or hash")
+	}
+	if !bytes.Equal(envelope.PublicKey, pub.Marshal()) {
+		t.Fatal("SSHSIG embeds the wrong key")
+	}
+	var sig ssh.Signature
+	if err := ssh.Unmarshal(envelope.Signature, &sig); err != nil {
+		t.Fatal(err)
+	}
+	if sig.Format != format {
+		t.Fatalf("signature format = %q, want %q", sig.Format, format)
+	}
+	digest := sha512.Sum512(payload)
+	message := ssh.Marshal(struct {
+		Namespace, Reserved, Hash string
+		Digest                    []byte
+	}{"git", "", "sha512", digest[:]})
+	if err := pub.Verify(append([]byte("SSHSIG"), message...), &sig); err != nil {
+		t.Fatalf("Go verification failed: %v", err)
+	}
+}
+
+func verifySSHSIGWithOpenSSH(t *testing.T, authorizedKey string, payload []byte, armored string) {
+	t.Helper()
+	sshKeygen, err := exec.LookPath("ssh-keygen")
+	if err != nil {
+		t.Skipf("ssh-keygen is unavailable: %v", err)
+	}
+	dir := t.TempDir()
+	allowedSigners := filepath.Join(dir, "allowed_signers")
+	if err := os.WriteFile(allowedSigners, []byte("alice@example.com "+authorizedKey+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sigPath := filepath.Join(dir, "commit.sig")
+	if err := os.WriteFile(sigPath, []byte(armored), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), sshKeygen, "-Y", "verify", "-f", allowedSigners, "-I", "alice@example.com", "-n", "git", "-s", sigPath)
+	cmd.Stdin = bytes.NewReader(payload)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("ssh-keygen -Y verify rejected signature: %v\n%s", err, out)
 	}
 }

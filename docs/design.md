@@ -406,7 +406,8 @@ Hetzner Console projects have no IAM: a project API token is either Read (all `G
 ## 7. Commit signing
 
 - Agents configure `gpg.format=ssh`, a `gpg.ssh.program` wrapper that invokes `ssh sign@gateway.internal sign < payload > payload.sig` (§3a), and `commit.gpgSign=true`.
-- Signing requires a live `sign:commit` grant and a dedicated Ed25519 signing key. The credential service signs the exact unsigned commit bytes in the SSHSIG `git` namespace.
+- Signing requires a live `sign:commit` grant and a dedicated signing key (`signing.key`). The key may be Ed25519, ECDSA on NIST P-256, P-384, or P-521, or RSA of at least 3072 bits. DSA and security keys (`sk-*`) are not supported.
+- The credential service signs the exact unsigned commit bytes in the SSHSIG `git` namespace. RSA signatures use `rsa-sha2-512`, never `ssh-rsa` (SHA-1).
 - The payload is at most 1 MiB. It starts with one `tree` header, followed by zero or more `parent` headers, exactly one `author`, and exactly one `committer`, in that order. Object IDs are lowercase hex and must all be 40 characters (SHA-1) or all be 64 (SHA-256). The service checks syntax, not the existence or contents of the referenced objects.
 - Both identities must exactly match `github.identity.name` and `github.identity.email`. Each identity line ends with a nonnegative decimal Unix timestamp that fits a signed 64-bit integer without leading zeroes, and a signed four-digit UTC offset within 00:00–23:59. One literal `encoding UTF-8` header is optional after `committer`. All other headers and header continuations are rejected, including `mergetag`, `gpgsig`, and `gpgsig-sha256`. Tag objects are not accepted.
 - A blank line separates the headers from an empty or LF-terminated message. The entire payload must be valid UTF-8 without CR or NUL bytes.

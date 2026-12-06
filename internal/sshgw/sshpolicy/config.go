@@ -83,14 +83,8 @@ func ValidateSSH(s SSHConfig) error {
 // ValidateSigning validates the `signing` configuration. The error never
 // echoes the key.
 func ValidateSigning(s SigningConfig) error {
-	if strings.TrimSpace(s.Key) != "" {
-		signSigner, err := ssh.ParsePrivateKey([]byte(s.Key))
-		if err != nil {
-			return errors.New("config: signing.key is not a valid SSH private key")
-		}
-		if signSigner.PublicKey().Type() != ssh.KeyAlgoED25519 {
-			return fmt.Errorf("config: signing.key must be an Ed25519 key (got %s)", signSigner.PublicKey().Type())
-		}
+	if _, err := parseSigningSigner(s.Key); err != nil {
+		return fmt.Errorf("config: signing.key: %w", err)
 	}
 	return nil
 }

@@ -51,7 +51,7 @@ age-keygen | age -p -a > gateway.age.asc
 
 Copy the public recipient (`age1pq1...` for a hybrid key or `age1...` for a classic key) printed by `age-keygen` into `.sops.yaml` and the gateway's `-allowed-recipients` flag. Paste the entire contents of `gateway.age.asc` into the `age_identity: |` block in your working YAML, indenting every line by two spaces. Store the passphrase in your password manager. The SOPS file contains this encrypted identity alongside the bootstrap settings.
 
-**SSH host key, SSH CA key, and commit-signing key (all Ed25519).**
+**SSH host key, SSH CA key, and optional commit-signing key (Ed25519 examples).**
 
 ```sh
 ssh-keygen -t ed25519 -N "" -C "gateway-host"    -f ssh_host_ed25519_key
@@ -61,7 +61,8 @@ ssh-keygen -t ed25519 -N "" -C "gateway-signing" -f signing_ed25519_key
 
 - Paste the private keys into `ssh.host_key`, `ssh.ca_key`, and `signing.key` in the working copy of `gateway.sops.yaml`.
 - Pin the host public key in each agent's `known_hosts` using the host and non-default port. For example, copy the key type and key data from `ssh_host_ed25519_key.pub` to a line like `[gateway.internal]:2222 ssh-ed25519 AAAA...`.
-- Register `signing_ed25519_key.pub` on GitHub as a Signing Key if you use GitHub commit signing.
+- For `signing.key` only, you can also generate a key with `ssh-keygen -t ecdsa -b 256` (or `-b 384` or `-b 521`) or `ssh-keygen -t rsa -b 3072` (or larger). As in the examples above, use `-N ""` and choose a dedicated output file with `-f`. DSA and security keys (`sk-*`) are not supported.
+- Register the public half of the commit-signing key on GitHub as a Signing Key if you use GitHub commit signing.
 - If you use GitHub git transport or the SSH bastion, generate separate Ed25519 keys for `github.ssh_key` and each `boxes.<name>.accounts.<acct>.key`. Collect target host keys with `ssh-keyscan -t ed25519 -p PORT HOST` and verify their fingerprints before pinning them.
 
 **MCP client bearer tokens (`gwc_`) and hashes (`sha256:`).** Generate a separate token for each client.

@@ -227,9 +227,9 @@ github:
     # Reject changes to the root .github path or any descendant, folding case (default false).
     deny_github_dir: true
 
-# Optional dedicated Ed25519 key for git commit signing via sign@.
+# Optional dedicated SSH key for git commit signing via sign@.
 signing:
-  # Ed25519 SSH private key PEM used to produce SSHSIG signatures (namespace "git").
+  # Private key PEM: Ed25519, ECDSA (P-256/P-384/P-521), or RSA (3072 bits or more).
   key: |
     REPLACE_ME_SIGNING_ED25519_PRIVATE_KEY
 

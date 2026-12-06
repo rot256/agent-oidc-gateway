@@ -1,9 +1,15 @@
 package sshpolicy
 
 import (
+	"bytes"
+	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
+	"fmt"
 	"strings"
 
 	"golang.org/x/crypto/ssh"
@@ -29,22 +35,109 @@ type SignedCommit struct {
 	ParentCount   int
 }
 
-// ParseSigningKey parses the commit-signing private key and returns its
-// signer and the authorized-key line of its public half. Only an Ed25519
-// key is accepted; a blank, unparsable or other key yields a nil signer and
-// an empty public key, which means signing is not configured.
+// ParseSigningKey returns the configured signer and its authorized-key line.
+// A blank, invalid or unsupported key yields a nil signer and an empty line.
 func ParseSigningKey(key string) (ssh.Signer, string) {
-	var (
-		signingSigner ssh.Signer
-		signingPubKey string
-	)
-	if strings.TrimSpace(key) != "" {
-		if signer, err := ssh.ParsePrivateKey([]byte(key)); err == nil && signer.PublicKey().Type() == ssh.KeyAlgoED25519 {
-			signingSigner = signer
-			signingPubKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey())))
+	signer, err := parseSigningSigner(key)
+	if err != nil || signer == nil {
+		return nil, ""
+	}
+	return signer, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey())))
+}
+
+func parseSigningSigner(key string) (ssh.Signer, error) {
+	if strings.TrimSpace(key) == "" {
+		return nil, nil
+	}
+	signer, err := ssh.ParsePrivateKey([]byte(key))
+	if err != nil {
+		if keyType := unsupportedSigningKeyType([]byte(key)); keyType != "" {
+			return nil, fmt.Errorf("unsupported key type %q", keyType)
+		}
+		return nil, errors.New("not a valid SSH private key")
+	}
+	if _, err := signingKeyAlgorithm(signer.PublicKey()); err != nil {
+		return nil, err
+	}
+	return signer, nil
+}
+
+// The SSH parser does not load DSA or security-key private keys. On parse
+// failure, inspect format metadata only to name known unsupported types
+// without leaking arbitrary key data in a config error.
+func unsupportedSigningKeyType(key []byte) string {
+	const openSSHMagic = "openssh-key-v1\x00"
+	block, _ := pem.Decode(key)
+	if block == nil {
+		return ""
+	}
+	switch block.Type {
+	case "DSA PRIVATE KEY":
+		return "ssh-dss"
+	case "PRIVATE KEY": // PKCS#8
+		var info struct {
+			Version   int
+			Algorithm pkix.AlgorithmIdentifier
+		}
+		dsaOID := asn1.ObjectIdentifier{1, 2, 840, 10040, 4, 1}
+		if _, err := asn1.Unmarshal(block.Bytes, &info); err == nil && info.Algorithm.Algorithm.Equal(dsaOID) {
+			return "ssh-dss"
+		}
+		return ""
+	case "OPENSSH PRIVATE KEY":
+	default:
+		return ""
+	}
+	body, ok := bytes.CutPrefix(block.Bytes, []byte(openSSHMagic))
+	if !ok {
+		return ""
+	}
+	var envelope struct {
+		Cipher, KDF, Options string
+		NumKeys              uint32
+		PublicKey            []byte
+		PrivateBlock         []byte
+	}
+	if err := ssh.Unmarshal(body, &envelope); err != nil || envelope.NumKeys != 1 {
+		return ""
+	}
+	var pub struct {
+		Type string
+		Rest []byte `ssh:"rest"`
+	}
+	if err := ssh.Unmarshal(envelope.PublicKey, &pub); err == nil {
+		switch pub.Type {
+		case "ssh-dss", ssh.KeyAlgoSKED25519, ssh.KeyAlgoSKECDSA256:
+			return pub.Type
 		}
 	}
-	return signingSigner, signingPubKey
+	return ""
+}
+
+func signingKeyAlgorithm(pub ssh.PublicKey) (string, error) {
+	if pub == nil {
+		return "", errors.New("missing signing public key")
+	}
+	switch keyType := pub.Type(); keyType {
+	case ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521:
+		return keyType, nil
+	case ssh.KeyAlgoRSA:
+		const minRSABits = 3072
+		cryptoPub, ok := pub.(ssh.CryptoPublicKey)
+		if !ok {
+			return "", errors.New("cannot determine ssh-rsa key size")
+		}
+		key, ok := cryptoPub.CryptoPublicKey().(*rsa.PublicKey)
+		if !ok || key == nil || key.N == nil {
+			return "", errors.New("cannot determine ssh-rsa key size")
+		}
+		if bits := key.N.BitLen(); bits < minRSABits {
+			return "", fmt.Errorf("ssh-rsa key must be at least %d bits (got %d)", minRSABits, bits)
+		}
+		return ssh.KeyAlgoRSASHA512, nil
+	default:
+		return "", fmt.Errorf("unsupported key type %q", keyType)
+	}
 }
 
 // CheckSignCommit reports ErrSigningNotConfigured without a signing key and

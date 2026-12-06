@@ -25,16 +25,16 @@ const (
 	sshSigArmorLineLen = 70
 )
 
-// SignSSHSIG signs payload under namespace using an Ed25519 SSH key and returns
-// an armored SSHSIG signature matching `ssh-keygen -Y sign -n <namespace>`
-// (OpenSSH PROTOCOL.sshsig).
+// SignSSHSIG signs payload under namespace and returns an armored SSHSIG
+// signature compatible with `ssh-keygen -Y sign` (OpenSSH PROTOCOL.sshsig).
 func SignSSHSIG(signer ssh.Signer, namespace string, payload []byte) (string, error) {
 	if signer == nil {
 		return "", ErrSigningNotConfigured
 	}
 	pub := signer.PublicKey()
-	if pub == nil || pub.Type() != ssh.KeyAlgoED25519 {
-		return "", errors.New("signing key must be Ed25519")
+	algorithm, err := signingKeyAlgorithm(pub)
+	if err != nil {
+		return "", err
 	}
 	if namespace == "" {
 		return "", errors.New("sshsig namespace must not be empty")
@@ -55,9 +55,22 @@ func SignSSHSIG(signer ssh.Signer, namespace string, payload []byte) (string, er
 	toSign = appendSSHString(toSign, []byte(sshSigHashAlgo))
 	toSign = appendSSHString(toSign, digest[:])
 
-	sig, err := signer.Sign(rand.Reader, toSign)
+	var sig *ssh.Signature
+	if algorithm == ssh.KeyAlgoRSASHA512 {
+		// Sign uses the ssh-rsa key format, which would select SHA-1.
+		rsaSigner, ok := signer.(ssh.AlgorithmSigner)
+		if !ok {
+			return "", errors.New("ssh-rsa signer does not support rsa-sha2-512")
+		}
+		sig, err = rsaSigner.SignWithAlgorithm(rand.Reader, toSign, algorithm)
+	} else {
+		sig, err = signer.Sign(rand.Reader, toSign)
+	}
 	if err != nil {
 		return "", fmt.Errorf("sign sshsig payload: %w", err)
+	}
+	if sig == nil || sig.Format != algorithm {
+		return "", fmt.Errorf("sshsig signer did not return a %s signature", algorithm)
 	}
 	sigWire := ssh.Marshal(sig)
 

@@ -958,7 +958,7 @@ func TestSSHConfigAndBoxPortValidation(t *testing.T) {
 	}
 }
 
-func TestSigningConfigOptionalAndEd25519Validated(t *testing.T) {
+func TestSigningConfigOptionalAndValidated(t *testing.T) {
 	ghKey, _ := testSSHPrivateKeyPEM(t)
 	signKey, _ := testSSHPrivateKeyPEM(t)
 	base := string(sampleConfigYAML(t, ghKey, signKey))
@@ -989,7 +989,7 @@ func TestSigningConfigOptionalAndEd25519Validated(t *testing.T) {
 		t.Fatalf("expected invalid signing.key error without echoing value, got: %v", err)
 	}
 
-	// Non-Ed25519 signing.key must be rejected.
+	// An ECDSA commit-signing key must be accepted by strict config loading.
 	ecdsaPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -998,17 +998,8 @@ func TestSigningConfigOptionalAndEd25519Validated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ecdsaPEM := string(pem.EncodeToMemory(ecdsaBlock))
-	indent := func(s string) string {
-		lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
-		for i := range lines {
-			lines[i] = "    " + lines[i]
-		}
-		return strings.Join(lines, "\n")
-	}
-	ecdsaSigning := noSigning + "\nsigning:\n  key: |\n" + indent(ecdsaPEM) + "\n"
-	if _, err := ParseStrict([]byte(ecdsaSigning)); err == nil || !strings.Contains(err.Error(), "Ed25519") {
-		t.Fatalf("expected Ed25519 signing.key error, got: %v", err)
+	if _, err := ParseStrict(sampleConfigYAML(t, ghKey, string(pem.EncodeToMemory(ecdsaBlock)))); err != nil {
+		t.Fatalf("ParseStrict with ECDSA signing key: %v", err)
 	}
 }
 

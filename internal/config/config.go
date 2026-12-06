@@ -288,7 +288,7 @@ func (c *Config) Validate() error {
 	}
 
 	if err := sshpolicy.ValidateSigning(c.Signing); err != nil {
-		return cfgval.Check("invalid signing.key configuration", err)
+		return cfgval.Check(err.Error(), err) // ValidateSigning never echoes key data.
 	}
 
 	if err := sshpolicy.ValidateBoxes(c.Boxes); err != nil {
