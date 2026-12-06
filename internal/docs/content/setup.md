@@ -16,7 +16,7 @@ The secrecy rule: **passing the key as the `session_key` argument of an MCP tool
 
 Keep everything you receive or generate for the session in one directory, `/work/.gw/` (mode `0700`): `session` (the session key), the SSH key and certificate, `ssh_config`, and each `gwt_...` token (for example `/work/.gw/aws-token`, mode `0600`). Tokens are shown once; if you lose one, `rotate_token` returns a replacement. Never commit these files or put them in a PR.
 
-Exclude `.gw/` from every Git repository that could contain it, without editing tracked files: `echo '.gw/' >> /path/to/repo/.git/info/exclude`. Do this for your workspace repository and for each clone under it (for example `/work/widgets/.git/info/exclude`). Keeping `.gw/` in the workspace root, outside the clones, avoids the problem entirely.
+Keep `.gw/` at the workspace root, outside every clone, so it cannot be committed. If a repository does contain it (for example the workspace itself is a repository), exclude it without touching tracked files, once the directory exists. This resolves the right file for ordinary repositories and for linked worktrees (whose `.git` is a file), and needs Git 2.31 or newer: `echo '.gw/' >> "$(git -C /path/to/repo rev-parse --path-format=absolute --git-path info/exclude)"`.
 
 ## Transport
 
@@ -49,9 +49,9 @@ ssh -T -F /work/.gw/ssh_config box1+agent@gateway.internal uname -a
 sftp -F /work/.gw/ssh_config box1+agent@gateway.internal
 ```
 
-`ssh` returns the remote command's exit status unchanged (`systemctl status` on an inactive unit exits 3, `false` exits 1); status 255 means ssh itself failed. Only `exec` and the `sftp` subsystem are permitted; interactive shells, PTYs, port forwarding, agent forwarding, X11, and environment variables are refused.
+`ssh` returns the remote command's exit status unchanged (`systemctl status` on an inactive unit exits 3, `false` exits 1). ssh itself exits 255 on its own errors, but a remote program can exit 255 as well, so read ssh's error message on stderr before concluding that the connection failed. Only `exec` and the `sftp` subsystem are permitted; interactive shells, PTYs, port forwarding, agent forwarding, X11, and environment variables are refused.
 
-Certificate lifetime: a certificate from `ssh_certificate` is valid for the session idle timeout, 60 minutes by default (`capabilities().ssh_certificate_lifetime`), counted from issuance; `valid_before` in the response is the exact deadline. SSH connections close when the certificate expires, even if the session remains live, so obtain a fresh certificate before reconnecting. Issuing a certificate does not extend any grant.
+Certificate lifetime: a certificate from `ssh_certificate` is valid from issuance for your session's idle timeout, 60 minutes by default (`capabilities(session_key).ssh_certificate_lifetime`). The timeout is fixed when the session is created, so a later change of the operator's configuration affects only new sessions; `valid_before` in the response is the exact deadline. SSH connections close when the certificate expires, even if the session remains live, so obtain a fresh certificate before reconnecting. Issuing a certificate does not extend any grant.
 
 ## Tokenized API Secrets
 

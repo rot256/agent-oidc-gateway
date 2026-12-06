@@ -4,13 +4,13 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
 	"path"
 	"regexp"
 	"strconv"
 	"strings"
-	"unicode"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
+	"go.yaml.in/yaml/v3"
 )
 
 // AgentConfig holds optional connection facts that capabilities() reports to
@@ -26,8 +26,9 @@ type AgentConfig struct {
 	// listener. It requires the ssh section.
 	SSHHost string `yaml:"ssh_host,omitempty"`
 	// SSHPort is the port agents use for the direct SSH listener. It defaults
-	// to the port of ssh.addr when SSHHost is set.
-	SSHPort int `yaml:"ssh_port,omitempty"`
+	// to the port of ssh.addr when SSHHost is set. Only a literal decimal
+	// integer from 1 to 65535 is accepted.
+	SSHPort AgentPort `yaml:"ssh_port,omitempty"`
 	// KnownHostsPath is the absolute path, on the agent machine, of the
 	// known_hosts file that pins the gateway's SSH host key. It requires the
 	// ssh section.
@@ -35,6 +36,26 @@ type AgentConfig struct {
 	// CACertPath is the absolute path, on the agent machine, of the CA
 	// certificate PEM that signs the gateway's agent listener certificate.
 	CACertPath string `yaml:"ca_cert_path,omitempty"`
+}
+
+// AgentPort is a TCP port from the configuration. Zero means "not set"; the
+// YAML decoder only accepts a plain decimal integer from 1 to 65535, so values
+// such as 0, 2222.5, 1e3 and 0x10 are errors rather than silently truncated.
+type AgentPort int
+
+var decimalPort = regexp.MustCompile(`^[1-9][0-9]{0,4}$`)
+
+// UnmarshalYAML implements yaml.Unmarshaler.
+func (p *AgentPort) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind != yaml.ScalarNode || value.Tag != "!!int" || !decimalPort.MatchString(value.Value) {
+		return fmt.Errorf("config: agent.ssh_port must be a decimal integer between 1 and 65535 (got %q)", value.Value)
+	}
+	n, _ := strconv.Atoi(value.Value)
+	if n > 65535 {
+		return fmt.Errorf("config: agent.ssh_port must be between 1 and 65535 (got %d)", n)
+	}
+	*p = AgentPort(n)
+	return nil
 }
 
 // IsZero reports whether no agent connection fact is configured.
@@ -50,7 +71,7 @@ func (a AgentConfig) EffectiveSSHPort(sshAddr string) int {
 		return 0
 	}
 	if a.SSHPort != 0 {
-		return a.SSHPort
+		return int(a.SSHPort)
 	}
 	_, p, err := net.SplitHostPort(strings.TrimSpace(sshAddr))
 	if err != nil {
@@ -89,20 +110,54 @@ func validateAgentHost(field, host string) error {
 	return nil
 }
 
-// validateAgentPath requires an absolute, clean, slash-separated path with no
-// whitespace or control characters, because agents copy it into SSH and TLS
-// client configuration.
+// validateAgentOrigin requires exactly "https://" + host[:port]: a lowercase
+// scheme, a valid host name, IPv4 address or bracketed IPv6 address, an
+// optional port from 1 to 65535, and nothing else (no user information, path,
+// query, fragment, empty delimiter or trailing slash). capabilities() appends
+// paths to it, so anything else would produce a broken URL.
+func validateAgentOrigin(field, raw string) error {
+	bad := func() error {
+		return fmt.Errorf("config: %s must be exactly https://host[:port] with a valid host and optional port 1-65535, and no user information, path, query, fragment or trailing slash (got %q)", field, raw)
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" || raw != "https://"+u.Host || strings.HasSuffix(u.Host, ":") {
+		return bad()
+	}
+	if err := validateAgentHost(field, u.Hostname()); err != nil {
+		return bad()
+	}
+	if port := u.Port(); port != "" {
+		if !decimalPort.MatchString(port) {
+			return bad()
+		}
+		if n, _ := strconv.Atoi(port); n > 65535 {
+			return bad()
+		}
+	}
+	// A bracketed form is only valid for IPv6, and a bare IPv6 address needs brackets.
+	if strings.HasPrefix(u.Host, "[") != strings.Contains(u.Hostname(), ":") {
+		return bad()
+	}
+	return nil
+}
+
+// safeAgentPath is the character allowlist for paths agents paste into shell
+// commands and ssh_config: no whitespace, quotes, backslashes, shell
+// metacharacters (such as $ ` ; & | * ? < > ( ) { } [ ] ! # ~) or the %
+// tokens OpenSSH expands.
+var safeAgentPath = regexp.MustCompile(`^[A-Za-z0-9._/+@-]+$`)
+
+// validateAgentPath requires an absolute, clean, slash-separated path made
+// only of the characters letters, digits and . _ / + @ -.
 func validateAgentPath(field, p string) error {
 	if p == "" {
 		return nil
 	}
+	if !safeAgentPath.MatchString(p) {
+		return fmt.Errorf("config: %s may only contain letters, digits and the characters . _ / + @ - (got %q)", field, p)
+	}
 	if !path.IsAbs(p) || path.Clean(p) != p || p == "/" {
 		return fmt.Errorf("config: %s must be a clean absolute path (got %q)", field, p)
-	}
-	for _, r := range p {
-		if unicode.IsSpace(r) || unicode.IsControl(r) || r == '"' || r == '\'' || r == '\\' {
-			return fmt.Errorf("config: %s must not contain whitespace, control characters, quotes or backslashes (got %q)", field, p)
-		}
 	}
 	return nil
 }
@@ -111,13 +166,7 @@ func validateAgentPath(field, p string) error {
 // sshConfigured reports whether the ssh section is present.
 func (a AgentConfig) Validate(sshConfigured bool) error {
 	if a.HTTPSOrigin != "" {
-		if a.HTTPSOrigin != strings.TrimSpace(a.HTTPSOrigin) {
-			return fmt.Errorf("config: agent.https_origin must not have surrounding whitespace (got %q)", a.HTTPSOrigin)
-		}
-		if strings.HasSuffix(a.HTTPSOrigin, "/") {
-			return fmt.Errorf("config: agent.https_origin must be an exact https://host[:port] origin without a trailing slash (got %q)", a.HTTPSOrigin)
-		}
-		if err := cfgval.ValidateHTTPSOrigin("agent.https_origin", a.HTTPSOrigin); err != nil {
+		if err := validateAgentOrigin("agent.https_origin", a.HTTPSOrigin); err != nil {
 			return err
 		}
 	}

@@ -10,7 +10,7 @@ Pairs already covered by live grants with sufficient lifetime and refresh settin
 ## Approval-Free Pairs
 
 If the instance's access list marks a credential group `none`, `capabilities()` lists those approval-free rules under `approval_free`. A rule such as `github:read *` is a pattern describing what the owner pre-approved (here: read access to any repository); you still request an exact pair, for example `github:read acme/widgets`, because wildcards are never accepted in a request.
-In a mixed `request_access` call, pairs covered by an approval-free rule are granted immediately and returned in `auto_granted_pairs` (including any `token:use` tokens). An auto-granted pair is an ordinary live grant: it allows exactly what the permission and target allow, with the same `lifetime` and `refresh` rules, and you can use it at once while the rest still waits. It does not depend on the other pairs: if the owner later declines the rest, the auto-granted pairs stay live (until they expire or you call `release_access`). Only the remaining pairs wait for human approval via `approve_url`.
+In a mixed `request_access` call, pairs covered by an approval-free rule are granted immediately. `auto_granted_pairs` lists those pairs; any one-time tokens they produce (for example `token:use` or `aws:assume`) come in the same response in `tokens` (and `reused_tokens` for tokens you already hold). Save them right away: they are not repeated when you wait for the rest. An auto-granted pair is an ordinary live grant: it allows exactly what the permission and target allow, with the same `lifetime` and `refresh` rules, and you can use it at once while the rest still waits. It does not depend on the other pairs: if the owner later declines the rest, the auto-granted pairs stay live (until they expire or you call `release_access`). Only the remaining pairs wait for human approval via `approve_url`.
 
 ## Approval Is All-or-Nothing
 
@@ -18,7 +18,7 @@ The owner approves or declines a whole request. They cannot approve some of its 
 
 ## Approve by Link
 
-1. Call `request_access`. For pairs that require approval, it returns `{request_id, approve_url, status}` (and `session_key` and `branch_prefix` on first use).
+1. Call `request_access`. For pairs that require approval, it returns `{request_id, approve_url, status}` (`session_key` on first use only, `branch_prefix` on every call once you have a session).
 2. Pass `approve_url` to the owner verbatim and ask them to approve. Do not try to fetch or open the link yourself.
 3. Wait for the outcome with `access_status(session_key, request_id, wait_seconds)`. The `request_id` argument takes the `request_id` value from step 1; `request` is accepted as an alias.
 

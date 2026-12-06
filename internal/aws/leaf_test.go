@@ -109,3 +109,46 @@ func TestRenderCapabilitiesAndDocsIPLock(t *testing.T) {
 		t.Fatalf("ceiling docs missing ceiling details: %q", doc)
 	}
 }
+
+func TestRenderDocsScopeRegionAndTrustGuidance(t *testing.T) {
+	doc := aws.RenderDocs(aws.TemplateDescription{
+		Name:           "example-role",
+		Description:    "Read-only: s3:GetObject on arn:aws:s3:::example-bucket/*.",
+		AllowedRegions: []string{"eu-west-1", "us-east-1"},
+		CredentialsURI: "https://gateway.internal:8443/aws/creds/example-role",
+	})
+	for _, want := range []string{
+		"s3:GetObject on arn:aws:s3:::example-bucket/*",
+		"Allowed Regions: `eu-west-1`, `us-east-1`",
+		"AWS_REGION=eu-west-1",
+		"region = eu-west-1",
+		"AWS_CONTAINER_CREDENTIALS_FULL_URI=https://gateway.internal:8443/aws/creds/example-role",
+		"'https://gateway.internal:8443/aws/creds/example-role'",
+		"**`AWS_CA_BUNDLE` does not apply to the credentials fetch.**",
+		"credential_process = /work/.gw/aws-creds.sh",
+		"AWS_SHARED_CREDENTIALS_FILE=/dev/null",
+		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+		"assumed-role/<role>/grant-",
+		"whose `aws_target` equals exactly the target you requested",
+		"the gateway does not show the underlying policy",
+	} {
+		if !strings.Contains(doc, want) {
+			t.Errorf("docs missing %q:\n%s", want, doc)
+		}
+	}
+	if strings.Contains(doc, "<region>") {
+		t.Errorf("region placeholder left in docs:\n%s", doc)
+	}
+
+	bare := aws.RenderDocs(aws.TemplateDescription{Name: "bare"})
+	for _, want := range []string{
+		"https://<agent-origin>/aws/creds/bare",
+		"adds no Region restriction of its own",
+		"The operator has not described what this template may do",
+		"<region>",
+	} {
+		if !strings.Contains(bare, want) {
+			t.Errorf("bare template docs missing %q:\n%s", want, bare)
+		}
+	}
+}
