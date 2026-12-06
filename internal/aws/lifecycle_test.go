@@ -603,3 +603,88 @@ func TestAWSRotateTokenDoesNotCancelInFlightSiblingVend(t *testing.T) {
 		t.Fatalf("replacement token failed: %d %s", out.Code, out.Body)
 	}
 }
+
+// Reproduces the wall-clock second-boundary crossing on a sliding (refresh: true)
+// grant: approval at .891s produces a pre-vend expiry truncated to T+90s, and
+// vending 114ms later at the next whole second legitimately slides the grant and
+// embedded STS policy deadline forward by 1s.
+func TestAWSSlidingGrantVendAcrossSecondBoundary(t *testing.T) {
+	var nowUnixNano atomic.Int64
+	start := time.Date(2030, 1, 2, 3, 4, 5, 891_000_000, time.UTC)
+	nowUnixNano.Store(start.UnixNano())
+	clock := func() time.Time { return time.Unix(0, nowUnixNano.Load()).UTC() }
+
+	var lastPolicy atomic.Value
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		action := r.Form.Get("Action")
+		d := 900
+		if ds := r.Form.Get("DurationSeconds"); ds != "" {
+			fmt.Sscan(ds, &d)
+			if action != "AssumeRole" {
+				lastPolicy.Store(r.Form.Get("Policy"))
+			}
+		}
+		w.Header().Set("Content-Type", "text/xml")
+		fmt.Fprintf(w, `<%[1]sResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><%[1]sResult><Credentials><AccessKeyId>ak</AccessKeyId><SecretAccessKey>sk</SecretAccessKey><SessionToken>st</SessionToken><Expiration>%[2]s</Expiration></Credentials></%[1]sResult></%[1]sResponse>`,
+			action, clock().Add(time.Duration(d)*time.Second).Format(time.RFC3339))
+	}))
+	t.Cleanup(fake.Close)
+	t.Setenv("AWS_ENDPOINT_URL_STS", fake.URL)
+
+	cfg := &config.Config{
+		Lifetimes:        config.LifetimesConfig{Access: config.Duration(90 * time.Second), SessionIdle: config.Duration(5 * time.Minute)},
+		AWS:              aws.Config{Region: "us-east-1", AccessKeyID: "gw-key", SecretAccessKey: "gw-secret", Templates: testTemplates()},
+		CredentialGroups: map[string][]string{"aws": {"aws:assume a"}},
+		Access:           map[string]*config.AccessEntry{"aws": {None: true}},
+	}
+	mgr, err := credservice.NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), credservice.WithClock(clock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { mgr.Close() })
+
+	res, err := mgr.RequestAccess(t.Context(), credservice.RequestAccessInput{
+		Pairs: []credservice.PairInput{{Permission: aws.Permission, Target: "a"}},
+	})
+	if err != nil || len(res.Tokens) != 1 {
+		t.Fatalf("request: %+v, %v", res, err)
+	}
+	capsBefore, err := mgr.Capabilities(t.Context(), "", res.SessionKey)
+	if err != nil || len(capsBefore.LiveGrants) != 1 {
+		t.Fatalf("capabilities before: %+v, %v", capsBefore, err)
+	}
+	before := capsBefore.LiveGrants[0].ExpiresAt.UTC().Truncate(time.Second)
+	if got, want := before.Format(time.RFC3339), "2030-01-02T03:05:35Z"; got != want {
+		t.Fatalf("pre-vend expiry = %s, want %s", got, want)
+	}
+
+	// Cross the wall-clock second boundary (+114ms) before vending.
+	nowUnixNano.Store(start.Add(114 * time.Millisecond).UnixNano())
+	req := httptest.NewRequest(http.MethodGet, res.Tokens[0].Destination, nil)
+	req.Header.Set("Authorization", res.Tokens[0].Token)
+	out := httptest.NewRecorder()
+	mgr.ServeAWSCredentials(out, req)
+	if out.Code != http.StatusOK {
+		t.Fatalf("vend: %d %s", out.Code, out.Body)
+	}
+	var vended struct{ Expiration time.Time }
+	if err := json.Unmarshal(out.Body.Bytes(), &vended); err != nil {
+		t.Fatal(err)
+	}
+	capsAfter, err := mgr.Capabilities(t.Context(), "", res.SessionKey)
+	if err != nil || len(capsAfter.LiveGrants) != 1 {
+		t.Fatalf("capabilities after: %+v, %v", capsAfter, err)
+	}
+	after := capsAfter.LiveGrants[0].ExpiresAt.UTC().Truncate(time.Second)
+	if got, want := vended.Expiration.UTC().Format(time.RFC3339), "2030-01-02T03:05:36Z"; got != want {
+		t.Fatalf("vended expiration = %s, want %s (slid across second boundary)", got, want)
+	}
+	if vended.Expiration.Before(before) || vended.Expiration.After(after) {
+		t.Fatalf("vended expiration %s outside [%s, %s]", vended.Expiration, before, after)
+	}
+	wantPolicy := `"DateGreaterThanEquals":{"aws:CurrentTime":["2030-01-02T03:05:36Z"]}`
+	if pol, _ := lastPolicy.Load().(string); !strings.Contains(pol, wantPolicy) {
+		t.Fatalf("scoped policy missing %s:\n%s", wantPolicy, pol)
+	}
+}

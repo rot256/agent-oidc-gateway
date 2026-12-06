@@ -79,13 +79,32 @@ func checkIntegrationAWS(t *testing.T, f *integration, first, second *mcp.Client
 	if err != nil || len(fields.Get("grant_id")) < 58 {
 		t.Fatal("AWS grant was missing from the revoke form")
 	}
-	caps := f.capabilities(t, primary)
-	if len(caps.LiveGrants) != 1 {
+	capsBefore := f.capabilities(t, primary)
+	if len(capsBefore.LiveGrants) != 1 {
 		t.Fatal("expected one live AWS grant")
 	}
-	wantExpiry := caps.LiveGrants[0].ExpiresAt
-	f.checkAWSCredentials(t, token.Destination, token.Token, http.StatusOK)
-	checkSTSChain(t, calls, fields.Get("grant_id"), wantExpiry)
+	before, err := time.Parse(time.RFC3339, capsBefore.LiveGrants[0].ExpiresAt)
+	if err != nil {
+		t.Fatalf("parse pre-vend grant expiry %q: %v", capsBefore.LiveGrants[0].ExpiresAt, err)
+	}
+	// The default AWS grant is sliding (refresh: true), so vending credentials
+	// extends LiveGrants[0].ExpiresAt when wall time crosses a second boundary.
+	// Verify the vended credential expiry lies within [before, after] and matches
+	// the final scoped STS policy deadline verbatim.
+	vendedExpiry := f.checkAWSCredentials(t, token.Destination, token.Token, http.StatusOK)
+	capsAfter := f.capabilities(t, primary)
+	if len(capsAfter.LiveGrants) != 1 {
+		t.Fatal("expected one live AWS grant after vend")
+	}
+	after, err := time.Parse(time.RFC3339, capsAfter.LiveGrants[0].ExpiresAt)
+	if err != nil {
+		t.Fatalf("parse post-vend grant expiry %q: %v", capsAfter.LiveGrants[0].ExpiresAt, err)
+	}
+	if vendedExpiry.Before(before) || vendedExpiry.After(after) {
+		t.Fatalf("vended AWS credential expiry %s outside live grant window [%s, %s]",
+			vendedExpiry.Format(time.RFC3339), before.Format(time.RFC3339), after.Format(time.RFC3339))
+	}
+	checkSTSChain(t, calls, fields.Get("grant_id"), vendedExpiry.Format(time.RFC3339))
 
 	other, otherToken := requestAWS(t, f, second, integrationAWSOther, integrationAWSOther)
 	f.checkAWSCredentials(t, otherToken.Destination, otherToken.Token, http.StatusOK)
@@ -124,7 +143,7 @@ func requestAWS(t *testing.T, f *integration, client *mcp.ClientSession, target,
 	return session, out.Tokens[0]
 }
 
-func (f *integration) checkAWSCredentials(t *testing.T, path, token string, wantStatus int) {
+func (f *integration) checkAWSCredentials(t *testing.T, path, token string, wantStatus int) time.Time {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(f.ctx, 12*time.Second)
 	defer cancel()
@@ -164,9 +183,11 @@ func (f *integration) checkAWSCredentials(t *testing.T, path, token string, want
 			creds.SessionToken != "scoped-session-token" || !creds.CanExpire || !creds.Expires.After(time.Now()) {
 			t.Fatal("AWS SDK did not receive expiring scoped STS credentials")
 		}
+		return creds.Expires.UTC()
 	} else if err == nil || creds.HasKeys() {
 		t.Fatal("AWS SDK returned credentials for a denied request")
 	}
+	return time.Time{}
 }
 
 type awsHTTPClientFunc func(*http.Request) (*http.Response, error)
