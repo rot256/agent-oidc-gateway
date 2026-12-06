@@ -191,14 +191,7 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 		return err != nil || before.DialAddr() != after.DialAddr() ||
 			before.HostKey != after.HostKey || before.Accounts[account] != after.Accounts[account]
 	case grants.TargetDestination:
-		before, beforeOK := old.Secrets[pair.Target.Secret]
-		after, afterOK := next.Secrets[pair.Target.Secret]
-		// Value rotation is transparent. Description and issue defaults affect
-		// new requests only. Compare the forwarding configuration for this origin.
-		oldTarget, _ := secretpolicy.Resolve(old.Secrets, pair.Target.Secret, pair.Target.Destination)
-		newTarget, ok := secretpolicy.Resolve(next.Secrets, pair.Target.Secret, pair.Target.Destination)
-		return !beforeOK || !afterOK || !ok || before.Inject != after.Inject ||
-			before.Upgrade != after.Upgrade || oldTarget.UpstreamCA != newTarget.UpstreamCA
+		return secretpolicy.ForwardingChanged(old.Secrets, next.Secrets, pair.Target.Secret, pair.Target.Destination)
 	case grants.TargetAWS:
 		before, after := old.AWS, next.AWS
 		oldTemplate := before.Templates[pair.Target.AWS.Template]
