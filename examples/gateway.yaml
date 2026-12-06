@@ -321,6 +321,10 @@ aws:
       # external_id: REPLACE_ME_EXTERNAL_ID
       max_duration_seconds: 900
       allowed_regions: [us-east-1]
+      # Optional source-IP lock on vended credentials (strict CIDRs; see internal/aws/README.md).
+      # source_ips: ["203.0.113.0/24", "2001:db8::/48"]
+      # Require a single agent-reported source_ip per aws:assume pair (bounded by source_ips if set).
+      # source_ip_from_agent: true
       description: Read objects from the example bucket.
       session_policy: |
         {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::example-bucket/*"},{"Effect":"Allow","Action":"sts:GetScopedCredentials","Resource":"*"}]}

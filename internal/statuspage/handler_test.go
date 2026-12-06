@@ -1386,7 +1386,11 @@ func TestSessionsViewerSelfRevokeWithoutGatewayRevoke(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gAlice, err := svc.ApproveRequest(context.Background(), r1.RequestID, "alice", nil)
+	view1, err := svc.ApprovePageView(context.Background(), r1.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gAlice, err := svc.ApproveRequest(credservice.WithApprovalTerms(context.Background(), view1.Terms), r1.RequestID, "alice", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1397,7 +1401,11 @@ func TestSessionsViewerSelfRevokeWithoutGatewayRevoke(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gBob, err := svc.ApproveRequest(context.Background(), r2.RequestID, "bob", nil)
+	view2, err := svc.ApprovePageView(context.Background(), r2.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gBob, err := svc.ApproveRequest(credservice.WithApprovalTerms(context.Background(), view2.Terms), r2.RequestID, "bob", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1780,7 +1788,9 @@ func TestApprovePageShowsPerPairRealLifetimes(t *testing.T) {
 	if strings.Count(page, `class="pill refresh"`) != 1 {
 		t.Error("expected exactly one refresh pill")
 	}
-	if _, err := svc.ApproveRequest(t.Context(), res.RequestID, "approver-1", nil); err != nil {
+	if view, err := svc.ApprovePageView(t.Context(), res.RequestID); err != nil {
+		t.Fatal(err)
+	} else if _, err := svc.ApproveRequest(credservice.WithApprovalTerms(t.Context(), view.Terms), res.RequestID, "approver-1", nil); err != nil {
 		t.Fatal(err)
 	}
 	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/", nil)
@@ -2075,7 +2085,9 @@ func TestUsernameChangeInvalidatesUISessionsAndGrantRefresh(t *testing.T) {
 		return res
 	}
 	approved := request()
-	if _, err := svc.ApproveRequest(actorCtx, approved.RequestID, "old-name", nil); err != nil {
+	if view, err := svc.ApprovePageView(ctx, approved.RequestID); err != nil {
+		t.Fatal(err)
+	} else if _, err := svc.ApproveRequest(credservice.WithApprovalTerms(actorCtx, view.Terms), approved.RequestID, "old-name", nil); err != nil {
 		t.Fatal(err)
 	}
 	pending := request()
@@ -2146,7 +2158,11 @@ func TestGrantSelfRevokeFollowsOIDCSubject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	grant, err := svc.ApproveRequest(ctx, req.RequestID, oldName, nil)
+	view, err := svc.ApprovePageView(ctx, req.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := svc.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), req.RequestID, oldName, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

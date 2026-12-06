@@ -731,7 +731,11 @@ func TestConcurrencyRevokeThenAuthorizeFails(t *testing.T) {
 		grantIDs := make([]string, agents)
 		for i := range reqs {
 			reqs[i] = newPendingRequest(t, svc)
-			ar, err := svc.ApproveRequest(ctx, reqs[i].RequestID, "approver-1", nil)
+			view, err := svc.ApprovePageView(ctx, reqs[i].RequestID)
+			if err != nil {
+				t.Fatalf("ApprovePageView: %v", err)
+			}
+			ar, err := svc.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), reqs[i].RequestID, "approver-1", nil)
 			if err != nil {
 				t.Fatalf("ApproveRequest: %v", err)
 			}

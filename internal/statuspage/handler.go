@@ -1094,6 +1094,8 @@ type approveRow struct {
 	EscapedTarget string
 	Target        string
 	Private       bool
+	IPLocked      bool
+	SourceIP      string
 	PermLabel     string
 	Detail        string
 	Lifetime      lifetimePills
@@ -1248,6 +1250,8 @@ func (h *Handler) renderApprove(w http.ResponseWriter, r *http.Request, sess *ui
 			errMsg = approvalTargetError
 			row.Target = "Unavailable"
 		}
+		row.IPLocked = pv.AWSIPLocked
+		row.SourceIP = pv.AWSSourceIP
 		// Show code-point differences that can look identical in the browser.
 		if strings.ContainsFunc(row.Target, func(r rune) bool { return r >= utf8.RuneSelf }) {
 			row.EscapedTarget = strconv.QuoteToASCII(row.Target)

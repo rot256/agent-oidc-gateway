@@ -334,6 +334,7 @@ h2 {
   font-size: 13px;
   font-weight: 600;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   min-width: 0;
@@ -368,10 +369,20 @@ h2 {
   background: #eef8f1;
 }
 
+.pill.ip {
+  color: var(--warn);
+  border-color: #f0dcc1;
+  background: #fcf4e9;
+}
+
 .ar-t .pill {
   flex: none;
   font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   font-weight: 500;
+}
+
+.ar-t .pill.ip {
+  font-family: var(--mono);
 }
 
 .ar-p {

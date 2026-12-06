@@ -149,7 +149,9 @@ func TestReloadConfigReconcilesSessions(t *testing.T) {
 	}
 	pending := f.request(t, "test-agent", grant.SessionKey, "pending")
 	manual := f.request(t, "test-agent", "", "pending")
-	if _, err := svc.ApproveRequest(ctx, manual.RequestID, "approver-1", nil); err != nil {
+	if view, err := svc.ApprovePageView(ctx, manual.RequestID); err != nil {
+		t.Fatal(err)
+	} else if _, err := svc.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), manual.RequestID, "approver-1", nil); err != nil {
 		t.Fatal(err)
 	}
 	f.assertValue(t, token, "original-value")
@@ -549,7 +551,9 @@ func TestReloadWithdrawsOnlyRemovedSecretOrigin(t *testing.T) {
 		return r
 	}
 	active := request(reloadOrigin, sibling)
-	if _, err := svc.ApproveRequest(ctx, active.RequestID, "approver-1", nil); err != nil {
+	if view, err := svc.ApprovePageView(ctx, active.RequestID); err != nil {
+		t.Fatal(err)
+	} else if _, err := svc.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), active.RequestID, "approver-1", nil); err != nil {
 		t.Fatal(err)
 	}
 	status, err := svc.AccessStatus(ctx, credservice.AccessStatusInput{Client: "test-agent", SessionKey: active.SessionKey, RequestID: active.RequestID})
@@ -586,7 +590,9 @@ func TestReloadWithdrawsOnlyRemovedSecretOrigin(t *testing.T) {
 	if _, err := svc.ApproveRequest(ctx, withdrawn.RequestID, "approver-1", nil); !errors.Is(err, credservice.ErrRequestNotPending) {
 		t.Fatalf("withdrawn origin's request was still approvable: %v", err)
 	}
-	if _, err := svc.ApproveRequest(ctx, retained.RequestID, "approver-1", nil); err != nil {
+	if view, err := svc.ApprovePageView(ctx, retained.RequestID); err != nil {
+		t.Fatal(err)
+	} else if _, err := svc.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), retained.RequestID, "approver-1", nil); err != nil {
 		t.Fatalf("sibling origin's pending request did not survive: %v", err)
 	}
 }
@@ -641,7 +647,7 @@ func TestReloadResolvesPendingDefaultLifetimeAtApproval(t *testing.T) {
 		if err != nil || len(view.PairViews) != 1 || view.PairViews[0].AccessDuration != tc.access {
 			t.Fatalf("unexpected approval duration: %+v, %v", view, err)
 		}
-		res, err := svc.ApproveRequest(ctx, tc.req.RequestID, "approver-1", nil)
+		res, err := svc.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), tc.req.RequestID, "approver-1", nil)
 		if err != nil || !res.ExpiresAt.Equal(now.Add(tc.access)) {
 			t.Fatalf("grant expiry did not match approval view: %+v, %v", res, err)
 		}
@@ -873,7 +879,9 @@ func TestReloadPreservesPairLifetimesAndToken(t *testing.T) {
 	if err != nil || len(original.Tokens) != 1 {
 		t.Fatalf("request: %+v, %v", original, err)
 	}
-	if _, err := svc.ApproveRequest(ctx, original.RequestID, "approver-1", nil); err != nil {
+	if view, err := svc.ApprovePageView(ctx, original.RequestID); err != nil {
+		t.Fatal(err)
+	} else if _, err := svc.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), original.RequestID, "approver-1", nil); err != nil {
 		t.Fatal(err)
 	}
 	upgrade, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{

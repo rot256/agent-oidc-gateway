@@ -146,6 +146,7 @@ type PairInput struct {
 	Target     string
 	Lifetime   string
 	Refresh    *bool
+	SourceIP   string
 }
 
 // PairFailure is a pair that was approved but could not be issued.
@@ -178,6 +179,7 @@ const (
 // its SHA-256 hash.
 type IssuedToken struct {
 	AWSTarget   string `json:"aws_target,omitempty"`
+	SourceIP    string `json:"source_ip,omitempty"`
 	Secret      string `json:"secret,omitempty"`
 	Destination string `json:"destination"`
 	Token       string `json:"token"`
@@ -253,6 +255,8 @@ type ApprovePairView struct {
 	AccessDuration time.Duration
 	Lifetime       string
 	Refresh        bool
+	AWSIPLocked    bool
+	AWSSourceIP    string
 }
 
 // ApprovePageView holds all non-secret details rendered on `/approve/<request_id>` (§5.2 step 4).
@@ -336,7 +340,8 @@ type GrantView struct {
 	AccessDuration time.Duration
 	Refreshable    bool
 	AutoApproved   bool
-	OwnedByActor   bool `json:"-"` // Set only on status snapshots for a verified actor.
+	SourceIP       string `json:"source_ip,omitempty"`
+	OwnedByActor   bool   `json:"-"` // Set only on status snapshots for a verified actor.
 }
 
 // PendingView is a non-secret view of one pending approval request.

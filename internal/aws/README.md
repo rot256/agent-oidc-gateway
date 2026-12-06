@@ -15,7 +15,8 @@ systems before enabling a template.
 
 See [the example gateway config](../../examples/gateway.yaml) for the `aws`
 section and its access-list rule. Each template names an IAM role, a base JSON
-session policy, and optionally an external ID, allowed endpoint Regions, maximum
+session policy, and optionally an external ID, allowed endpoint Regions,
+source-IP lock settings (`source_ips` and/or `source_ip_from_agent`), maximum
 duration in seconds, and a public description. Agents see templates in
 `capabilities` and can read `docs("aws:example-role")`.
 
@@ -44,9 +45,10 @@ duration in seconds, and a public description. Agents see templates in
 The gateway sends the template JSON unchanged to AssumeRole and again as the
 first scope-down layer. AWS validates it. The second scope-down layer adds
 explicit denies for the grant deadline, any resource restriction, Regions
-outside the allowlist, and all STS actions requiring authorization. The
-first scope-down layer makes the template apply even to permissions granted
-directly to the role session by a resource policy.
+outside the allowlist, source-IP lock restrictions when configured, and all STS
+actions requiring authorization. The first scope-down layer makes the template
+apply even to permissions granted directly to the role session by a resource
+policy.
 
 Region restrictions apply to the endpoint called through
 `aws:RequestedRegion`. For global services such as Route 53, account for the
@@ -82,7 +84,117 @@ with `Retry-After`. The Go SDK begins checking for refresh five minutes before
 expiry, and botocore starts earlier.
 
 Each inline policy must fit within 2,048 characters, and AWS applies a
-separate packed-size limit. Successful issuance logs the utilization AWS reports.
+separate packed-size limit. Template validation enforces the 2,048-character
+limit on both `session_policy` and the worst-case generated grant policy
+(including a max-length resource ARN and any source-IP lock) at startup and on
+config reload. Successful issuance logs the utilization AWS reports.
+
+## Source-IP locking
+
+Templates can restrict where vended STS credentials work using two optional
+fields:
+
+- `source_ips`: a list of strict CIDR ranges (IPv4 and/or IPv6, e.g.
+  `["203.0.113.0/24", "2001:db8::/48"]`). Entries are strictly parsed and
+  canonicalised at load and reload; empty entries, bare IPs without a mask,
+  `/0`, non-zero host bits, IPv4-mapped IPv6 addresses, and duplicates (after
+  canonicalisation) are rejected. The gateway never widens CIDRs and never
+  reads HTTP forwarding headers (`X-Forwarded-For`, `Forwarded`, etc.).
+- `source_ip_from_agent: true`: each `aws:assume` pair in `request_access` must
+  include a single public IPv4 or IPv6 address in `source_ip` (no CIDR ranges).
+  When `source_ips` is also configured on the template, `source_ips` acts as a
+  hard operator ceiling and any reported IP outside it is rejected. The locked
+  policy enforces the exact reported IP (`/32` or `/128`), not the wider
+  ceiling. The reported IP is shown on the approval page (`ip <addr>
+  (agent-reported)`), hashed into the approval-terms digest, and stored with
+  the grant so every vend and refresh uses the same IP; a new IP requires a new
+  request and gets its own gateway token handle. Issued and reused token
+  metadata and session-local live-grant listings include the bound `source_ip`.
+  For templates with `source_ip_from_agent: true`, `rotate_token` always
+  requires `source_ip` (even when only one live handle exists) so an
+  unqualified rotation after one handle expires can never replace a different
+  container's handle.
+- For a `source_ip_from_agent: true` template **without** an operator
+  `source_ips` ceiling, the ceiling-less automatic (`access: none`) policy path
+  is excluded per matching policy path: it never auto-approves requests, never
+  satisfies approval eligibility or pending-request viability on reload, and
+  never keeps live or dormant grants alive during reload or periodic policy
+  revalidation. Already-covered pairs and unrelated pairs in a request are
+  unaffected, separate human paths still authorize their named reviewers, and
+  an affected pair with no human approver is rejected rather than letting an
+  agent pick its own lock unseen. Either configure `source_ips` as an operator
+  ceiling or require human approval.
+
+Changing `source_ips` or `source_ip_from_agent` on a template counts as a
+template change on reload and revokes existing grants and pending requests for
+that template while leaving other templates intact.
+
+### Policy semantics and VPC endpoints
+
+When source-IP locking is active for a vended credential, the second scope-down
+layer adds two explicit `Deny` statements on `Action: "*"` and `Resource: "*"`:
+
+1. `NotIpAddress` on `aws:SourceIp` (with the configured CIDRs or the exact
+   agent `/32` / `/128`) AND `BoolIfExists` on `aws:ViaAWSService: "false"`.
+2. `Null` on `aws:SourceIp: "true"` AND `BoolIfExists` on
+   `aws:ViaAWSService: "false"`.
+
+Why both statements and these exact operators:
+
+- `NotIpAddress` denies direct requests whose `aws:SourceIp` is present and
+  outside the allowed CIDRs.
+- `Null` (`"true"`) explicitly denies direct requests where `aws:SourceIp` is
+  missing from the AWS request context, failing closed instead of relying on
+  missing-key semantics. In particular, requests routed through AWS VPC
+  endpoints (such as S3 or DynamoDB Gateway endpoints, where `aws:SourceIp` is
+  absent, or Interface endpoints carrying a private VPC IP) are **denied**.
+  `source_vpce` is intentionally not supported: agents using an IP-locked
+  template must reach AWS over public endpoints from the allowed egress CIDRs.
+- `BoolIfExists` on `aws:ViaAWSService: "false"` treats an absent
+  `aws:ViaAWSService` key as `false` (fail-closed) while exempting secondary
+  calls that AWS services make on the caller's behalf (`aws:ViaAWSService:
+  "true"`, for example S3 calling KMS during an SSE-KMS read initiated from an
+  allowed IP).
+
+### Trust model and limits
+
+- **What the lock does and does not do:** Source-IP locking limits where leaked
+  credentials can call AWS APIs that require IAM authorization. It is not a
+  revocation mechanism, and it does not stop `sts:GetCallerIdentity` (which
+  requires no IAM permissions).
+- **Agent-reported IPs (`source_ip_from_agent: true`):** Because the IP is
+  reported by the agent, this mode protects against credentials leaking from an
+  honest agent's machine (for example via logs, crash dumps, or child
+  processes), **not** against a malicious or compromised agent, which could
+  report an attacker's IP. That is no worse than an unlocked template, the
+  approver sees the exact reported IP on the approval page (and binds it in the
+  approval digest), and setting `source_ips` alongside `source_ip_from_agent`
+  enforces a hard operator ceiling.
+
+### Verifying against real AWS before relying on it
+
+Before enabling an IP-locked template in production, verify all three cases
+against real AWS using a permitted API action (for example `aws s3api
+head-object` — do **not** use `aws sts get-caller-identity`, because it
+requires no IAM permissions and ignores explicit denies):
+
+1. **Allowed egress IP:** On the agent host, confirm the IPv4 egress address
+   AWS sees with `curl -fsS https://checkip.amazonaws.com` (check IPv6
+   separately if your host uses IPv6 or split egress paths). Obtain vended
+   credentials for the locked template and run a permitted AWS API call. Confirm
+   it succeeds.
+2. **Disallowed IP:** Export the same temporary `AWS_ACCESS_KEY_ID`,
+   `AWS_SECRET_ACCESS_KEY`, and `AWS_SESSION_TOKEN` on a host whose public
+   egress IP is outside `source_ips` (or differs from the agent-reported
+   `source_ip`) and run the same API call. Confirm AWS returns `AccessDenied`
+   with an explicit deny.
+3. **Missing source context (VPC endpoint):** From an EC2 instance or container
+   in a VPC routing the target service through a Gateway or Interface VPC
+   endpoint (where `aws:SourceIp` is absent or private), run the same API call
+   with the same temporary credentials. Confirm AWS returns `AccessDenied`.
+4. **AWS service hops (if applicable):** If the template exercises an AWS
+   service that calls another AWS service on the caller's behalf (such as an
+   SSE-KMS S3 object read), confirm that the call succeeds from the allowed IP.
 
 ## What can outlive revocation
 

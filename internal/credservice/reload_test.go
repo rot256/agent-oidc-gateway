@@ -2,6 +2,8 @@ package credservice
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
 	"io"
 	"maps"
 	"reflect"
@@ -118,6 +120,171 @@ func TestAWSReloadRetiresHandlerWhilePreservingUnchangedTemplateGrant(t *testing
 	}
 	if _, ok := core.authorizeAWSTokenFor(core.awsCredentials, token, "read"); !ok {
 		t.Fatal("replacement handler lost the unchanged template's token")
+	}
+}
+
+func TestAWSReloadRevokesGrantWhenSourceIPsOrAgentModeChanges(t *testing.T) {
+	cfg := testConfig()
+	cfg.CredentialGroups = map[string][]string{
+		"aws-auto":   {"aws:assume locked", "aws:assume keep"},
+		"aws-manual": {"aws:assume pending"},
+	}
+	cfg.Access = map[string]*config.AccessEntry{
+		"aws-auto":   {None: true},
+		"aws-manual": {Principals: []string{"user:alice"}},
+	}
+	cfg.AWS.Templates = map[string]aws.Template{
+		"locked":  {RoleARN: "arn:aws:iam::123456789012:role/locked", SessionPolicy: "{}", SourceIPs: []string{"203.0.113.0/24"}},
+		"keep":    {RoleARN: "arn:aws:iam::123456789012:role/keep", SessionPolicy: "{}", SourceIPs: []string{"198.51.100.0/24"}},
+		"pending": {RoleARN: "arn:aws:iam::123456789012:role/pending", SessionPolicy: "{}", SourceIPs: []string{"203.0.113.0/24"}},
+	}
+	mgr, core := reloadTestCore(t, cfg)
+	ctx := context.Background()
+
+	res, err := mgr.RequestAccess(ctx, RequestAccessInput{Client: "agent", Pairs: []PairInput{
+		{Permission: "aws:assume", Target: "locked"},
+		{Permission: "aws:assume", Target: "keep"},
+		{Permission: "aws:assume", Target: "pending"},
+	}})
+	if err != nil || len(res.Tokens) != 2 || res.RequestID == "" {
+		t.Fatalf("initial AWS request: %+v, %v", res, err)
+	}
+	byTarget := map[string]string{}
+	for _, tok := range res.Tokens {
+		byTarget[tok.AWSTarget] = tok.Token
+	}
+
+	// Change source_ips on "locked" and toggle source_ip_from_agent on "pending"; leave "keep" unchanged.
+	next := *cfg
+	next.AWS.Templates = maps.Clone(cfg.AWS.Templates)
+	locked := next.AWS.Templates["locked"]
+	locked.SourceIPs = []string{"203.0.113.0/25"}
+	next.AWS.Templates["locked"] = locked
+	pend := next.AWS.Templates["pending"]
+	pend.SourceIPFromAgent = true
+	next.AWS.Templates["pending"] = pend
+
+	if err := mgr.applyConfig(core, &next, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := core.authorizeAWSTokenFor(core.awsCredentials, byTarget["locked"], "locked"); ok {
+		t.Fatal("grant survived source_ips change on its template")
+	}
+	if _, ok := core.authorizeAWSTokenFor(core.awsCredentials, byTarget["keep"], "keep"); !ok {
+		t.Fatal("unchanged template grant was revoked by unrelated source_ips change")
+	}
+	status, err := mgr.AccessStatus(ctx, AccessStatusInput{Client: "agent", SessionKey: res.SessionKey, RequestID: res.RequestID})
+	if err != nil || status.Status != RequestExpired {
+		t.Fatalf("pending request was not expired on source_ip_from_agent change: %+v, %v", status, err)
+	}
+}
+
+func TestAWSAgentSourceIPApprovalTermsDigest(t *testing.T) {
+	cfg := testConfig()
+	cfg.CredentialGroups = map[string][]string{"aws": {"aws:assume role"}}
+	cfg.Access = map[string]*config.AccessEntry{"aws": {Principals: []string{"user:alice"}}}
+	cfg.AWS.Templates = map[string]aws.Template{
+		"role": {
+			RoleARN:           "arn:aws:iam::123456789012:role/role",
+			SessionPolicy:     "{}",
+			SourceIPs:         []string{"203.0.113.0/24"},
+			SourceIPFromAgent: true,
+		},
+	}
+	mgr, core := reloadTestCore(t, cfg)
+	ctx := context.Background()
+
+	reqA, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Client: "agent",
+		Pairs:  []PairInput{{Permission: "aws:assume", Target: "role", SourceIP: "203.0.113.7"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqB, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Client: "agent",
+		Pairs:  []PairInput{{Permission: "aws:assume", Target: "role", SourceIP: "203.0.113.8"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	viewA, err := mgr.ApprovePageView(ctx, reqA.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(viewA.PairViews) != 1 || !viewA.PairViews[0].AWSIPLocked || viewA.PairViews[0].AWSSourceIP != "203.0.113.7" {
+		t.Fatalf("unexpected ApprovePageView for agent IP: %+v", viewA.PairViews)
+	}
+
+	// Same request ID with a different source_ip must produce a different digest.
+	core.mu.RLock()
+	specsA := core.approvalSpecsLocked(core.pendingByHash[sha256.Sum256([]byte(reqA.RequestID))])
+	specsB := core.approvalSpecsLocked(core.pendingByHash[sha256.Sum256([]byte(reqB.RequestID))])
+	core.mu.RUnlock()
+	if approvalTerms(reqA.RequestID, specsA) == approvalTerms(reqA.RequestID, specsB) {
+		t.Fatal("approvalTerms digest did not change when source_ip changed")
+	}
+
+	// Submitting wrong terms fails with ErrApprovalTermsChanged; matching terms succeeds and stores the IP on the lease.
+	if _, err := mgr.ApproveRequest(WithApprovalTerms(ctx, approvalTerms(reqA.RequestID, specsB)), reqA.RequestID, "alice", nil); !errors.Is(err, ErrApprovalTermsChanged) {
+		t.Fatalf("mismatched source_ip terms error = %v, want ErrApprovalTermsChanged", err)
+	}
+	approved, err := mgr.ApproveRequest(WithApprovalTerms(ctx, viewA.Terms), reqA.RequestID, "alice", nil)
+	if err != nil {
+		t.Fatalf("approve with matching terms: %v", err)
+	}
+	core.mu.RLock()
+	g := core.sessionsByID[reqA.SessionID].grants[approved.GrantID]
+	boundIP := g.awsLease.SourceIP
+	core.mu.RUnlock()
+	if boundIP != "203.0.113.7" {
+		t.Fatalf("approved grant lease SourceIP = %q, want 203.0.113.7", boundIP)
+	}
+}
+
+func TestAWSAutoApproveRejectsAgentSourceIPWithoutCeiling(t *testing.T) {
+	cfg := testConfig()
+	cfg.CredentialGroups = map[string][]string{
+		"aws-auto":   {"aws:assume agent-only"},
+		"aws-manual": {"aws:assume manual-agent"},
+	}
+	cfg.Access = map[string]*config.AccessEntry{
+		"aws-auto":   {None: true},
+		"aws-manual": {Principals: []string{"user:alice"}},
+	}
+	cfg.AWS.Templates = map[string]aws.Template{
+		"agent-only":   {RoleARN: "arn:aws:iam::123456789012:role/agent-only", SessionPolicy: "{}", SourceIPFromAgent: true},
+		"manual-agent": {RoleARN: "arn:aws:iam::123456789012:role/manual-agent", SessionPolicy: "{}", SourceIPFromAgent: true},
+	}
+	mgr, core := reloadTestCore(t, cfg)
+	ctx := context.Background()
+
+	// Auto-approved request without operator ceiling must be rejected without creating a session.
+	if _, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Client: "agent",
+		Pairs:  []PairInput{{Permission: "aws:assume", Target: "agent-only", SourceIP: "203.0.113.7"}},
+	}); err == nil || !strings.Contains(err.Error(), "source_ips") {
+		t.Fatalf("expected clear error rejecting auto-approved agent-only template, got %v", err)
+	}
+	core.mu.RLock()
+	sessions := len(core.sessionsByID)
+	core.mu.RUnlock()
+	if sessions != 0 {
+		t.Fatalf("rejected auto-approve request leaked %d session(s)", sessions)
+	}
+
+	// Human-approved request for a source_ip_from_agent template without ceiling must succeed.
+	req, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Client: "agent",
+		Pairs:  []PairInput{{Permission: "aws:assume", Target: "manual-agent", SourceIP: "203.0.113.7"}},
+	})
+	if err != nil || req.Status != RequestPending {
+		t.Fatalf("human-approved agent-only request failed: %+v, %v", req, err)
+	}
+	view, err := mgr.ApprovePageView(ctx, req.RequestID)
+	if err != nil || len(view.PairViews) != 1 || view.PairViews[0].AWSIPLocked || view.PairViews[0].AWSSourceIP != "203.0.113.7" {
+		t.Fatalf("ApprovePageView for human-approved agent-only: %+v, %v", view, err)
 	}
 }
 

@@ -53,7 +53,7 @@ func closeWithin(t *testing.T, mgr *Manager) {
 // concFullSession is a session with a pending request, an approved 3d lease
 // grant (lease timer armed), a token, and an approval-free grant.
 type concFullSession struct {
-	key, id, pendingID, token string
+	key, id, pendingID, pendingTerms, token string
 }
 
 func concBuildFullSession(t *testing.T, mgr *Manager) concFullSession {
@@ -89,7 +89,11 @@ func concBuildFullSession(t *testing.T, mgr *Manager) concFullSession {
 	if err != nil || pending.Status != RequestPending {
 		t.Fatalf("pending RequestAccess: res=%+v err=%v", pending, err)
 	}
-	return concFullSession{key: auto.SessionKey, id: auto.SessionID, pendingID: pending.RequestID, token: st.Tokens[0].Token}
+	view, err := mgr.ApprovePageView(ctx, pending.RequestID)
+	if err != nil {
+		t.Fatalf("pending ApprovePageView: %v", err)
+	}
+	return concFullSession{key: auto.SessionKey, id: auto.SessionID, pendingID: pending.RequestID, pendingTerms: view.Terms, token: st.Tokens[0].Token}
 }
 
 // concCallTarget is the part of the call surface shared by *Manager and
@@ -155,7 +159,7 @@ func concAfterCloseCalls(mgr concCallTarget, s concFullSession, pubKey string) m
 			return err
 		},
 		"ApproveRequest": func() error {
-			_, err := mgr.ApproveRequest(ctx, s.pendingID, concApprover, nil)
+			_, err := mgr.ApproveRequest(WithApprovalTerms(ctx, s.pendingTerms), s.pendingID, concApprover, nil)
 			return err
 		},
 		"AccessStatus": func() error {

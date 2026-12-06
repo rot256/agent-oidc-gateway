@@ -72,6 +72,7 @@ type LiveGrantOutput struct {
 	ExpiresAt   string   `json:"expires_at"`
 	Refreshable bool     `json:"refreshable"`
 	Lifetime    string   `json:"lifetime"`
+	SourceIP    string   `json:"source_ip,omitempty"`
 }
 
 // CapabilitiesOutput is the structured inventory returned by capabilities() (§5.1a).
@@ -97,6 +98,7 @@ type PairArg struct {
 	Lifetime   string `json:"lifetime,omitempty" jsonschema:"Override the request lifetime for this pair"`
 	Refresh    *bool  `json:"refresh,omitempty" jsonschema:"Override sliding expiry for this pair"`
 	Target     string `json:"target,omitempty" jsonschema:"Target in canonical form: owner/name, owner/name@branch, owner/name#123, box name, https://host[:port], AWS template optionally followed by @ and an exact ARN, or empty for sign:commit"`
+	SourceIP   string `json:"source_ip,omitempty" jsonschema:"Agent-reported public IPv4 or IPv6 address for aws:assume templates with source_ip_from_agent enabled (single address, no CIDR range)"`
 }
 
 // RequestAccessArgs are the input arguments to the request_access tool (§5.2).
@@ -110,6 +112,7 @@ type RequestAccessArgs struct {
 // IssuedTokenOutput is a grant token shown once to the agent.
 type IssuedTokenOutput struct {
 	AWSTarget   string `json:"aws_target,omitempty"`
+	SourceIP    string `json:"source_ip,omitempty"`
 	Secret      string `json:"secret,omitempty"`
 	Destination string `json:"destination"`
 	Token       string `json:"token,omitempty"`
@@ -263,6 +266,7 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 				ExpiresAt:   renderExpiry(g.ExpiresAt),
 				Refreshable: g.Refreshable,
 				Lifetime:    g.Lifetime,
+				SourceIP:    g.SourceIP,
 			}
 
 			live = append(live, item)
@@ -298,7 +302,7 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 		}
 		pairs := make([]credservice.PairInput, len(in.Pairs))
 		for i, p := range in.Pairs {
-			pairs[i] = credservice.PairInput{Permission: p.Permission, Target: p.Target, Lifetime: p.Lifetime, Refresh: p.Refresh}
+			pairs[i] = credservice.PairInput{Permission: p.Permission, Target: p.Target, Lifetime: p.Lifetime, Refresh: p.Refresh, SourceIP: p.SourceIP}
 		}
 		var tokenHash string
 		if ti := clientTokenInfo(ctx, reqCtx, req); ti != nil {
@@ -407,13 +411,14 @@ func newServer(svc credservice.Service, ghSvc *github.Service, log *auditlog.Log
 		SessionKey string `json:"session_key" jsonschema:"Your session key (gws_...)"`
 		Permission string `json:"permission" jsonschema:"Permission of a live pair backed by the token"`
 		Target     string `json:"target" jsonschema:"Target of that permission in your session"`
+		SourceIP   string `json:"source_ip,omitempty" jsonschema:"Agent-reported source IP selector for aws:assume tokens; required for templates with source_ip_from_agent enabled"`
 	}) (*mcp.CallToolResult, IssuedTokenOutput, error) {
 		client := clientNameFromRequest(ctx, reqCtx, req)
 		var clientHash string
 		if ti := clientTokenInfo(ctx, reqCtx, req); ti != nil {
 			clientHash, _ = ti.Extra["client_token_hash"].(string)
 		}
-		issued, err := svc.RotateToken(client, clientHash, in.SessionKey, credservice.PairInput{Permission: in.Permission, Target: in.Target})
+		issued, err := svc.RotateToken(client, clientHash, in.SessionKey, credservice.PairInput{Permission: in.Permission, Target: in.Target, SourceIP: in.SourceIP})
 		if err != nil {
 			return nil, IssuedTokenOutput{}, mapServiceError(err)
 		}
@@ -684,6 +689,9 @@ func writeReusedTokens(b *strings.Builder, tokens []credservice.IssuedToken) {
 		name := token.Secret
 		if token.AWSTarget != "" {
 			name = token.AWSTarget
+			if token.SourceIP != "" {
+				name += " (source_ip " + token.SourceIP + ")"
+			}
 		}
 		fmt.Fprintf(b, "Your existing gateway token for %s (%s) remains valid. Use rotate_token if you lost it.\n", name, token.Destination)
 	}
@@ -691,7 +699,7 @@ func writeReusedTokens(b *strings.Builder, tokens []credservice.IssuedToken) {
 
 func writeIssuedToken(b *strings.Builder, token credservice.IssuedToken) {
 	if token.AWSTarget != "" {
-		aws.RenderIssuedToken(b, token.AWSTarget, token.Destination, token.Token)
+		aws.RenderIssuedToken(b, token.AWSTarget, token.Destination, token.SourceIP, token.Token)
 		return
 	}
 	fmt.Fprintf(b, "token (%s@%s; shown once): %s\n", token.Secret, token.Destination, token.Token)
@@ -723,7 +731,11 @@ func renderCapabilities(out CapabilitiesOutput) string {
 	if len(out.LiveGrants) > 0 {
 		b.WriteString("\nYour live grants:\n")
 		for _, g := range out.LiveGrants {
-			fmt.Fprintf(&b, "  - [%s] expires %s\n", strings.Join(g.Pairs, ", "), g.ExpiresAt)
+			if g.SourceIP != "" {
+				fmt.Fprintf(&b, "  - [%s] (source_ip %s) expires %s\n", strings.Join(g.Pairs, ", "), g.SourceIP, g.ExpiresAt)
+			} else {
+				fmt.Fprintf(&b, "  - [%s] expires %s\n", strings.Join(g.Pairs, ", "), g.ExpiresAt)
+			}
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")
@@ -809,6 +821,7 @@ func formatIssuedTokens(tokens []credservice.IssuedToken) []IssuedTokenOutput {
 	for i, t := range tokens {
 		out[i] = IssuedTokenOutput{
 			AWSTarget:   t.AWSTarget,
+			SourceIP:    t.SourceIP,
 			Secret:      t.Secret,
 			Destination: t.Destination,
 			Token:       t.Token,

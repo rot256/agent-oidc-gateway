@@ -592,12 +592,13 @@ func TestConcurrencyApproveRequestOnce(t *testing.T) {
 				statusOnce(30)
 			}()
 		}
+		approveCtx := approveCtxWithTerms(ctx, mgr, req.RequestID)
 		for range approvers {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
 				<-start
-				res, err := mgr.ApproveRequest(ctx, req.RequestID, concApprover, nil)
+				res, err := mgr.ApproveRequest(approveCtx, req.RequestID, concApprover, nil)
 				switch {
 				case err == nil:
 					wins.Add(1)
@@ -659,6 +660,7 @@ func TestConcurrencyApproveVersusDecline(t *testing.T) {
 			loserStates              sync.Map
 			wg                       sync.WaitGroup
 		)
+		approveCtx := approveCtxWithTerms(ctx, mgr, req.RequestID)
 		start := make(chan struct{})
 		for range each {
 			wg.Add(2)
@@ -666,7 +668,7 @@ func TestConcurrencyApproveVersusDecline(t *testing.T) {
 				defer wg.Done()
 				<-start
 				concYieldOn(round, 0)
-				res, err := mgr.ApproveRequest(ctx, req.RequestID, concApprover, nil)
+				res, err := mgr.ApproveRequest(approveCtx, req.RequestID, concApprover, nil)
 				switch {
 				case err == nil:
 					approveWins.Add(1)
@@ -755,6 +757,7 @@ func TestConcurrencyApproveVersusExpiry(t *testing.T) {
 			loserStates sync.Map
 			wg          sync.WaitGroup
 		)
+		approveCtx := approveCtxWithTerms(ctx, mgr, req.RequestID)
 		start := make(chan struct{})
 		for range approvers {
 			wg.Add(1)
@@ -762,7 +765,7 @@ func TestConcurrencyApproveVersusExpiry(t *testing.T) {
 				defer wg.Done()
 				<-start
 				concYieldOn(round, 0)
-				res, err := mgr.ApproveRequest(ctx, req.RequestID, concApprover, nil)
+				res, err := mgr.ApproveRequest(approveCtx, req.RequestID, concApprover, nil)
 				switch {
 				case err == nil:
 					wins.Add(1)
@@ -886,7 +889,7 @@ func TestConcurrencyRevokeAllWithConcurrentApprovals(t *testing.T) {
 							return
 						}
 						rec.key, rec.id = res.SessionKey, res.SessionID
-						_, err = mgr.ApproveRequest(ctx, res.RequestID, concApprover, nil)
+						_, err = mgr.ApproveRequest(approveCtxWithTerms(ctx, mgr, res.RequestID), res.RequestID, concApprover, nil)
 						switch {
 						case err == nil:
 							rec.approved = true
@@ -1141,6 +1144,7 @@ func TestConcurrencyApproveDeclineRaceSessionEnd(t *testing.T) {
 		}
 		waitActivePolls(t, mgr, req.SessionID, maxPollsPerSession)
 
+		approveCtx := approveCtxWithTerms(ctx, mgr, req.RequestID)
 		start := make(chan struct{})
 		for range each {
 			wg.Add(2)
@@ -1148,7 +1152,7 @@ func TestConcurrencyApproveDeclineRaceSessionEnd(t *testing.T) {
 				defer wg.Done()
 				<-start
 				concYieldOn(round/2, 0)
-				res, err := mgr.ApproveRequest(ctx, req.RequestID, concApprover, nil)
+				res, err := mgr.ApproveRequest(approveCtx, req.RequestID, concApprover, nil)
 				switch {
 				case err == nil:
 					approveWins.Add(1)

@@ -430,7 +430,11 @@ func requestAndApprove(
 		if _, err := svc.ApproveRequest(ctx, out.RequestID, "unlisted-user", nil); err == nil {
 			t.Fatalf("expected ACL denial for unlisted-user approving github:* pairs")
 		}
-		if _, err := svc.ApproveRequest(ctx, out.RequestID, actorUsername, actorGroups); err != nil {
+		view, err := svc.ApprovePageView(ctx, out.RequestID)
+		if err != nil {
+			t.Fatalf("ApprovePageView: %v", err)
+		}
+		if _, err := svc.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), out.RequestID, actorUsername, actorGroups); err != nil {
 			t.Fatalf("ApproveRequest(%q): %v", actorUsername, err)
 		}
 		stRes, err := session.CallTool(ctx, &mcp.CallToolParams{

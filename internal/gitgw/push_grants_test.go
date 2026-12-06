@@ -41,7 +41,11 @@ func TestGitTransportGrantScope(t *testing.T) {
 		if err != nil || req.RequestID == "" {
 			t.Fatalf("request access: %+v, %v", req, err)
 		}
-		if _, err := mgr.ApproveRequest(ctx, req.RequestID, "approver", nil); err != nil {
+		view, err := mgr.ApprovePageView(ctx, req.RequestID)
+		if err != nil {
+			t.Fatalf("approve view: %v", err)
+		}
+		if _, err := mgr.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), req.RequestID, "approver", nil); err != nil {
 			t.Fatalf("approve access: %v", err)
 		}
 		return req
