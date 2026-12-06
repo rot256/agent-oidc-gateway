@@ -53,10 +53,12 @@ func configureIntegrationAWS(t *testing.T, f *integration) integrationScenario {
 		RoleARN: integrationAWSRole, ExternalID: integrationAWSExternalID, SessionPolicy: integrationAWSPolicy,
 		MaxDurationSeconds: 1000, AllowedRegions: []string{"us-east-1"},
 	}
+	locked := template
+	locked.SourceIPs = []string{"2606:2800:0220::/48", "93.184.216.0/24"}
 	return integrationScenario{
 		config: map[string]any{"aws": aws.Config{
 			Region: "us-east-1", AccessKeyID: integrationAWSKey, SecretAccessKey: integrationAWSSecret,
-			Templates: map[string]aws.Template{"report": template, integrationAWSOther: template},
+			Templates: map[string]aws.Template{"report": locked, integrationAWSOther: template},
 		}},
 		browserApproval: []mcpserver.PairArg{awsPair(integrationAWSTarget), awsPair(integrationAWSOther)},
 		exercise: func(t *testing.T, first, second *mcp.ClientSession) {
@@ -217,12 +219,12 @@ func checkSTSChain(t *testing.T, calls <-chan stsfake.Call, grantID, expiresAt s
 			t.Errorf("unexpected AssumeRole %s", key)
 		}
 	}
-	if !strings.Contains(parent.Authorization, "Credential="+integrationAWSKey+"/") ||
+	if !parent.SignedBy(integrationAWSKey, "") ||
 		base.Form.Get("Action") != "GetScopedCredentials" || base.Form.Has("DurationSeconds") ||
 		base.Form.Get("Policy") != integrationAWSPolicy ||
-		!strings.Contains(base.Authorization, "Credential=parent-access-key/") || base.SecurityToken != "parent-session-token" ||
+		!base.SignedBy("parent-access-key", "parent-session-token") ||
 		scoped.Form.Get("Action") != "GetScopedCredentials" ||
-		!strings.Contains(scoped.Authorization, "Credential=base-access-key/") || scoped.SecurityToken != "base-session-token" {
+		!scoped.SignedBy("base-access-key", "base-session-token") {
 		t.Error("unexpected STS scope-down chain")
 	}
 	duration, err := strconv.Atoi(scoped.Form.Get("DurationSeconds"))
@@ -235,6 +237,8 @@ func checkSTSChain(t *testing.T, calls <-chan stsfake.Call, grantID, expiresAt s
 		`{"Effect":"Deny","Action":"sts:*","Resource":"*"}`,
 		`"NotResource":"` + integrationAWSResource + `"`,
 		`"StringNotEquals":{"aws:RequestedRegion":["us-east-1"]}`,
+		`"Condition":{"BoolIfExists":{"aws:ViaAWSService":"false"},"NotIpAddress":{"aws:SourceIp":["93.184.216.0/24","2606:2800:220::/48"]}}`,
+		`"Condition":{"BoolIfExists":{"aws:ViaAWSService":"false"},"Null":{"aws:SourceIp":"true"}}`,
 		`"DateGreaterThanEquals":{"aws:CurrentTime":["` + expiresAt + `"]}`,
 	} {
 		if !strings.Contains(scoped.Form.Get("Policy"), want) {

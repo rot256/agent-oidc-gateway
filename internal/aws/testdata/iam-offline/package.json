@@ -1,0 +1,7 @@
+{
+  "name": "gateway-iam-offline-tests",
+  "private": true,
+  "dependencies": {
+    "@actsecurity/iam-simulate": "0.1.214"
+  }
+}

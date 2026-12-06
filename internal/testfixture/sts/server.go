@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +18,12 @@ type Call struct {
 	Form          url.Values
 	Authorization string
 	SecurityToken string
+}
+
+// SignedBy checks the credential identity in the SigV4 headers. The fixture
+// captures who signed each stage, not the cryptographic validity of the signature.
+func (c Call) SignedBy(key, token string) bool {
+	return strings.HasPrefix(c.Authorization, "AWS4-HMAC-SHA256 Credential="+key+"/") && c.SecurityToken == token
 }
 
 // NewServer handles the AssumeRole and two GetScopedCredentials calls used to
@@ -52,9 +59,15 @@ func NewServer(t *testing.T, clock func() time.Time, beforeResponse func(*http.R
 			key = "parent"
 			parentDuration.Store(int64(duration))
 		case "GetScopedCredentials":
-			key = "scoped"
-			if r.Form.Get("DurationSeconds") == "" {
+			switch {
+			case call.SignedBy("parent-access-key", "parent-session-token"):
 				key = "base"
+			case call.SignedBy("base-access-key", "base-session-token"):
+				key = "scoped"
+			default:
+				t.Error("scope-down request did not use credentials from a previous STS stage")
+				http.Error(w, "bad signer", http.StatusForbidden)
+				return
 			}
 		default:
 			t.Error("unexpected STS operation")
