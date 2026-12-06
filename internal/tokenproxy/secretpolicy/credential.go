@@ -79,7 +79,9 @@ func Capabilities(secrets map[string]SecretConfig) []SecretCapability {
 // destination no longer matches its forwarding configuration after a reload
 // from old to next. It is true when the secret is missing from either side,
 // when the destination no longer resolves in next, or when the injection
-// header, upgrade flag or the CA selected for the destination differs.
+// header, upgrade flag or the CA selected for the destination differs. The
+// selected CA is the destination's own CA when configured, otherwise the
+// secret-level upstream CA (see Resolve).
 //
 // Value rotation is transparent, and the description and any issue defaults
 // affect new requests only, so neither counts as a change. The old side's

@@ -51,6 +51,10 @@ func TestForwardingChanged(t *testing.T) {
 		{"secret removed revokes", one(base()), map[string]SecretConfig{}, a, true},
 		{"secret removed from nil next revokes", one(base()), nil, a, true},
 		{"secret added after absent in old revokes", map[string]SecretConfig{}, one(base()), a, true},
+		// Only membership differs: the zero-valued old side has the same
+		// injection, upgrade and CA as next, so just the presence check fires.
+		{"membership-only difference revokes", map[string]SecretConfig{},
+			one(SecretConfig{Destinations: []string{a}}), a, true},
 		{"destination removed revokes", one(base()), one(with(func(s *SecretConfig) { s.Destinations = []string{b} })), a, true},
 		{"destination removed, sibling pair keeps", one(base()), one(with(func(s *SecretConfig) { s.Destinations = []string{b} })), b, false},
 		// The old-side Resolve error is ignored: with the destination absent
