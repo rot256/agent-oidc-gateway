@@ -28,6 +28,7 @@ type awsTestEnv struct {
 	start        time.Time
 	lastPolicy   atomic.Value
 	assumePolicy atomic.Value
+	onScope      func(r *http.Request)
 }
 
 func newAWSTestEnv(t *testing.T, templates map[string]aws.Template, rules []string) *awsTestEnv {
@@ -53,6 +54,9 @@ func newAWSTestEnv(t *testing.T, templates map[string]aws.Template, rules []stri
 			key = "scoped"
 			if !scopingTemplate {
 				e.lastPolicy.Store(r.Form.Get("Policy"))
+				if e.onScope != nil {
+					e.onScope(r)
+				}
 				fail = e.failScope.Load()
 			}
 		}
@@ -332,7 +336,7 @@ func TestAWSSourceIPLockVendingAndForwardingHeadersIgnored(t *testing.T) {
 		"locked": {
 			RoleARN:       testAWSRole,
 			SessionPolicy: testAWSPolicy,
-			SourceIPs:     []string{"203.0.113.0/24", "2001:db8::/48"},
+			SourceIPs:     []string{"93.184.216.0/24", "2606:2800:220::/48"},
 		},
 	}
 	e := newAWSTestEnv(t, templates, []string{"aws:assume locked"})
@@ -341,16 +345,16 @@ func TestAWSSourceIPLockVendingAndForwardingHeadersIgnored(t *testing.T) {
 	// Forwarding headers must never alter or widen the enforced CIDRs.
 	hdr := http.Header{
 		"Authorization":   {tok.Token},
-		"X-Forwarded-For": {"198.51.100.99"},
-		"X-Real-IP":       {"198.51.100.99"},
-		"Forwarded":       {"for=198.51.100.99"},
+		"X-Forwarded-For": {"1.1.1.99"},
+		"X-Real-IP":       {"1.1.1.99"},
+		"Forwarded":       {"for=1.1.1.99"},
 	}
 	if out := e.get(tok.Destination, hdr); out.Code != http.StatusOK {
 		t.Fatalf("vend locked template: %d %s", out.Code, out.Body)
 	}
 	policy := e.lastPolicy.Load().(string)
 	for _, want := range []string{
-		`"NotIpAddress":{"aws:SourceIp":["203.0.113.0/24","2001:db8::/48"]}`,
+		`"NotIpAddress":{"aws:SourceIp":["93.184.216.0/24","2606:2800:220::/48"]}`,
 		`"Null":{"aws:SourceIp":"true"}`,
 		`"BoolIfExists":{"aws:ViaAWSService":"false"}`,
 	} {
@@ -358,7 +362,7 @@ func TestAWSSourceIPLockVendingAndForwardingHeadersIgnored(t *testing.T) {
 			t.Errorf("vended policy missing %s:\n%s", want, policy)
 		}
 	}
-	if strings.Contains(policy, "198.51.100.99") {
+	if strings.Contains(policy, "1.1.1.99") {
 		t.Fatalf("forwarding header leaked into policy: %s", policy)
 	}
 }
@@ -368,7 +372,7 @@ func TestAWSSourceIPFromAgentLifecycle(t *testing.T) {
 		"ceiling": {
 			RoleARN:           testAWSRole,
 			SessionPolicy:     testAWSPolicy,
-			SourceIPs:         []string{"203.0.113.0/24", "2001:db8::/48"},
+			SourceIPs:         []string{"93.184.216.0/24", "2606:2800:220::/48"},
 			SourceIPFromAgent: true,
 		},
 		"agent-only": {
@@ -379,7 +383,7 @@ func TestAWSSourceIPFromAgentLifecycle(t *testing.T) {
 		"static": {
 			RoleARN:       testAWSRole,
 			SessionPolicy: testAWSPolicy,
-			SourceIPs:     []string{"203.0.113.0/24"},
+			SourceIPs:     []string{"93.184.216.0/24"},
 		},
 	}
 	e := newAWSTestEnv(t, templates, []string{"aws:assume ceiling", "aws:assume agent-only", "aws:assume static"})
@@ -389,14 +393,14 @@ func TestAWSSourceIPFromAgentLifecycle(t *testing.T) {
 	for name, pairs := range map[string][]credservice.PairInput{
 		"missing required source_ip":    {{Permission: aws.Permission, Target: "ceiling"}},
 		"missing agent-only source_ip":  {{Permission: aws.Permission, Target: "agent-only"}},
-		"auto-approved without ceiling": {{Permission: aws.Permission, Target: "agent-only", SourceIP: "203.0.113.7"}},
-		"outside ceiling":               {{Permission: aws.Permission, Target: "ceiling", SourceIP: "198.51.100.7"}},
-		"range instead of single IP":    {{Permission: aws.Permission, Target: "ceiling", SourceIP: "203.0.113.0/24"}},
-		"host cidr instead of ip":       {{Permission: aws.Permission, Target: "ceiling", SourceIP: "203.0.113.7/32"}},
-		"unexpected on static":          {{Permission: aws.Permission, Target: "static", SourceIP: "203.0.113.7"}},
+		"auto-approved without ceiling": {{Permission: aws.Permission, Target: "agent-only", SourceIP: "93.184.216.34"}},
+		"outside ceiling":               {{Permission: aws.Permission, Target: "ceiling", SourceIP: "1.1.1.7"}},
+		"range instead of single IP":    {{Permission: aws.Permission, Target: "ceiling", SourceIP: "93.184.216.0/24"}},
+		"host cidr instead of ip":       {{Permission: aws.Permission, Target: "ceiling", SourceIP: "93.184.216.34/32"}},
+		"unexpected on static":          {{Permission: aws.Permission, Target: "static", SourceIP: "93.184.216.34"}},
 		"conflicting duplicate pairs": {
-			{Permission: aws.Permission, Target: "ceiling", SourceIP: "203.0.113.7"},
-			{Permission: aws.Permission, Target: "ceiling", SourceIP: "203.0.113.8"},
+			{Permission: aws.Permission, Target: "ceiling", SourceIP: "93.184.216.34"},
+			{Permission: aws.Permission, Target: "ceiling", SourceIP: "93.184.216.35"},
 		},
 	} {
 		if _, err := e.mgr.RequestAccess(ctx, credservice.RequestAccessInput{Pairs: pairs}); err == nil {
@@ -407,22 +411,22 @@ func TestAWSSourceIPFromAgentLifecycle(t *testing.T) {
 	// Valid IPv4 inside ceiling (with duplicate matching IP deduplicated): vends with exact /32, NOT the /24 ceiling.
 	res1, err := e.mgr.RequestAccess(ctx, credservice.RequestAccessInput{
 		Pairs: []credservice.PairInput{
-			{Permission: aws.Permission, Target: "ceiling", SourceIP: "203.0.113.7"},
-			{Permission: aws.Permission, Target: "ceiling", SourceIP: "203.0.113.7"},
+			{Permission: aws.Permission, Target: "ceiling", SourceIP: "93.184.216.34"},
+			{Permission: aws.Permission, Target: "ceiling", SourceIP: "93.184.216.34"},
 		},
 	})
 	if err != nil || len(res1.Tokens) != 1 {
 		t.Fatalf("grant ip1: %+v, %v", res1, err)
 	}
 	tok1 := res1.Tokens[0]
-	if tok1.SourceIP != "203.0.113.7" {
-		t.Fatalf("IssuedToken.SourceIP = %q, want 203.0.113.7", tok1.SourceIP)
+	if tok1.SourceIP != "93.184.216.34" {
+		t.Fatalf("IssuedToken.SourceIP = %q, want 93.184.216.34", tok1.SourceIP)
 	}
 	if out := e.get(tok1.Destination, http.Header{"Authorization": {tok1.Token}}); out.Code != http.StatusOK {
 		t.Fatalf("vend ip1: %d %s", out.Code, out.Body)
 	}
 	p1 := e.lastPolicy.Load().(string)
-	if !strings.Contains(p1, `"NotIpAddress":{"aws:SourceIp":["203.0.113.7/32"]}`) || strings.Contains(p1, "203.0.113.0/24") {
+	if !strings.Contains(p1, `"NotIpAddress":{"aws:SourceIp":["93.184.216.34/32"]}`) || strings.Contains(p1, "93.184.216.0/24") {
 		t.Fatalf("expected exact /32 lock, got: %s", p1)
 	}
 
@@ -438,7 +442,7 @@ func TestAWSSourceIPFromAgentLifecycle(t *testing.T) {
 
 	// Mismatched source_ip on RotateToken must fail and leave the live handle intact.
 	if _, err := e.mgr.RotateToken("", "", res1.SessionKey, credservice.PairInput{
-		Permission: aws.Permission, Target: "ceiling", SourceIP: "203.0.113.99",
+		Permission: aws.Permission, Target: "ceiling", SourceIP: "93.184.216.99",
 	}); err == nil {
 		t.Fatal("RotateToken with wrong source_ip unexpectedly succeeded")
 	}
@@ -449,18 +453,18 @@ func TestAWSSourceIPFromAgentLifecycle(t *testing.T) {
 	// Same IP in same session is already covered and reports the existing handle with source_ip as reused.
 	again, err := e.mgr.RequestAccess(ctx, credservice.RequestAccessInput{
 		SessionKey: res1.SessionKey,
-		Pairs:      []credservice.PairInput{{Permission: aws.Permission, Target: "ceiling", SourceIP: "203.0.113.7"}},
+		Pairs:      []credservice.PairInput{{Permission: aws.Permission, Target: "ceiling", SourceIP: "93.184.216.34"}},
 	})
-	if err != nil || !again.AlreadyGranted || len(again.ReusedTokens) != 1 || again.ReusedTokens[0].SourceIP != "203.0.113.7" || len(again.Tokens) != 0 {
+	if err != nil || !again.AlreadyGranted || len(again.ReusedTokens) != 1 || again.ReusedTokens[0].SourceIP != "93.184.216.34" || len(again.Tokens) != 0 {
 		t.Fatalf("same IP should be already granted with reused handle: %+v, %v", again, err)
 	}
 
 	// A new IP in the same session is NOT covered, issues a new grant and distinct token, and does not reuse tok1.
 	res2, err := e.mgr.RequestAccess(ctx, credservice.RequestAccessInput{
 		SessionKey: res1.SessionKey,
-		Pairs:      []credservice.PairInput{{Permission: aws.Permission, Target: "ceiling", SourceIP: "2001:0DB8::0007"}},
+		Pairs:      []credservice.PairInput{{Permission: aws.Permission, Target: "ceiling", SourceIP: "2606:2800:0220::0007"}},
 	})
-	if err != nil || res2.AlreadyGranted || len(res2.Tokens) != 1 || len(res2.ReusedTokens) != 0 || res2.Tokens[0].Token == tok1.Token || res2.Tokens[0].SourceIP != "2001:db8::7" {
+	if err != nil || res2.AlreadyGranted || len(res2.Tokens) != 1 || len(res2.ReusedTokens) != 0 || res2.Tokens[0].Token == tok1.Token || res2.Tokens[0].SourceIP != "2606:2800:220::7" {
 		t.Fatalf("new IP should issue a distinct grant and token: %+v, %v", res2, err)
 	}
 	tok2 := res2.Tokens[0]
@@ -468,17 +472,17 @@ func TestAWSSourceIPFromAgentLifecycle(t *testing.T) {
 		t.Fatalf("vend ip2: %d %s", out.Code, out.Body)
 	}
 	p2 := e.lastPolicy.Load().(string)
-	if !strings.Contains(p2, `"NotIpAddress":{"aws:SourceIp":["2001:db8::7/128"]}`) {
+	if !strings.Contains(p2, `"NotIpAddress":{"aws:SourceIp":["2606:2800:220::7/128"]}`) {
 		t.Fatalf("expected canonical /128 lock, got: %s", p2)
 	}
 
-	// Refreshing tok1 later still binds to 203.0.113.7/32.
+	// Refreshing tok1 later still binds to 93.184.216.34/32.
 	e.seconds.Store(880)
 	if out := e.get(tok1.Destination, http.Header{"Authorization": {tok1.Token}}); out.Code != http.StatusOK {
 		t.Fatalf("refresh ip1: %d %s", out.Code, out.Body)
 	}
 	p1Refresh := e.lastPolicy.Load().(string)
-	if !strings.Contains(p1Refresh, `"NotIpAddress":{"aws:SourceIp":["203.0.113.7/32"]}`) {
+	if !strings.Contains(p1Refresh, `"NotIpAddress":{"aws:SourceIp":["93.184.216.34/32"]}`) {
 		t.Fatalf("refresh lost bound source_ip: %s", p1Refresh)
 	}
 
@@ -497,9 +501,9 @@ func TestAWSSourceIPFromAgentLifecycle(t *testing.T) {
 
 	// RotateToken with source_ip rotates only that IP's token and leaves the other IP's handle live.
 	rotated, err := e.mgr.RotateToken("", "", res1.SessionKey, credservice.PairInput{
-		Permission: aws.Permission, Target: "ceiling", SourceIP: "203.0.113.7",
+		Permission: aws.Permission, Target: "ceiling", SourceIP: "93.184.216.34",
 	})
-	if err != nil || rotated.Token == "" || rotated.Token == tok1.Token || rotated.SourceIP != "203.0.113.7" {
+	if err != nil || rotated.Token == "" || rotated.Token == tok1.Token || rotated.SourceIP != "93.184.216.34" {
 		t.Fatalf("RotateToken(source_ip): %+v, %v", rotated, err)
 	}
 	if out := e.get(tok1.Destination, http.Header{"Authorization": {tok1.Token}}); out.Code != http.StatusForbidden {
@@ -510,5 +514,88 @@ func TestAWSSourceIPFromAgentLifecycle(t *testing.T) {
 	}
 	if out := e.get(tok2.Destination, http.Header{"Authorization": {tok2.Token}}); out.Code != http.StatusOK {
 		t.Fatalf("other IP token affected by rotate: %d", out.Code)
+	}
+}
+
+func TestAWSRotateTokenDoesNotCancelInFlightSiblingVend(t *testing.T) {
+	templates := map[string]aws.Template{
+		"ceiling": {
+			RoleARN:           testAWSRole,
+			SessionPolicy:     testAWSPolicy,
+			SourceIPs:         []string{"93.184.216.0/24"},
+			SourceIPFromAgent: true,
+		},
+	}
+	e := newAWSTestEnv(t, templates, []string{"aws:assume ceiling"})
+	ctx := t.Context()
+
+	res1, err := e.mgr.RequestAccess(ctx, credservice.RequestAccessInput{
+		Pairs: []credservice.PairInput{{Permission: aws.Permission, Target: "ceiling", SourceIP: "93.184.216.34", Lifetime: "10m"}},
+	})
+	if err != nil || len(res1.Tokens) != 1 {
+		t.Fatalf("grant ip1: %+v, %v", res1, err)
+	}
+	res2, err := e.mgr.RequestAccess(ctx, credservice.RequestAccessInput{
+		SessionKey: res1.SessionKey,
+		Pairs:      []credservice.PairInput{{Permission: aws.Permission, Target: "ceiling", SourceIP: "93.184.216.35", Lifetime: "10m"}},
+	})
+	if err != nil || len(res2.Tokens) != 1 {
+		t.Fatalf("grant ip2: %+v, %v", res2, err)
+	}
+	tok1, tok2 := res1.Tokens[0], res2.Tokens[0]
+	wantDeadline := e.start.Add(10 * time.Minute)
+
+	inFlight := make(chan struct{})
+	release := make(chan struct{})
+	var blockedPolicy atomic.Value
+	e.onScope = func(r *http.Request) {
+		pol := r.Form.Get("Policy")
+		if strings.Contains(pol, "93.184.216.35/32") {
+			blockedPolicy.Store(pol)
+			close(inFlight)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+		}
+	}
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		done <- e.get(tok2.Destination, http.Header{"Authorization": {tok2.Token}})
+	}()
+
+	<-inFlight
+	rotated, err := e.mgr.RotateToken("", "", res1.SessionKey, credservice.PairInput{
+		Permission: aws.Permission, Target: "ceiling", SourceIP: "93.184.216.34",
+	})
+	if err != nil || rotated.Token == tok1.Token {
+		close(release)
+		t.Fatalf("RotateToken(ip1): %+v, %v", rotated, err)
+	}
+	close(release)
+
+	siblingResp := <-done
+	if siblingResp.Code != http.StatusOK {
+		t.Fatalf("in-flight sibling vend failed across RotateToken: %d %s", siblingResp.Code, siblingResp.Body)
+	}
+	var creds struct {
+		AccessKeyId string
+		Expiration  time.Time
+	}
+	if err := json.Unmarshal(siblingResp.Body.Bytes(), &creds); err != nil {
+		t.Fatal(err)
+	}
+	if creds.AccessKeyId == "" || !creds.Expiration.Equal(wantDeadline) {
+		t.Fatalf("sibling credentials = %+v, want deadline %v", creds, wantDeadline)
+	}
+	if pol, _ := blockedPolicy.Load().(string); !strings.Contains(pol, wantDeadline.Format(time.RFC3339)) || !strings.Contains(pol, "93.184.216.35/32") {
+		t.Fatalf("sibling policy lost bound IP or deadline: %s", pol)
+	}
+	if out := e.get(tok1.Destination, http.Header{"Authorization": {tok1.Token}}); out.Code != http.StatusForbidden {
+		t.Fatalf("rotated-out token still worked: %d", out.Code)
+	}
+	if out := e.get(rotated.Destination, http.Header{"Authorization": {rotated.Token}}); out.Code != http.StatusOK {
+		t.Fatalf("replacement token failed: %d %s", out.Code, out.Body)
 	}
 }

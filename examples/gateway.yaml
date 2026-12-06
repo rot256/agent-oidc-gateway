@@ -321,7 +321,8 @@ aws:
       # external_id: REPLACE_ME_EXTERNAL_ID
       max_duration_seconds: 900
       allowed_regions: [us-east-1]
-      # Optional source-IP lock on vended credentials (strict CIDRs; see internal/aws/README.md).
+      # Optional source-IP lock on vended credentials (strict globally routable public
+      # unicast CIDRs; replace these placeholder documentation ranges with real egress CIDRs).
       # source_ips: ["203.0.113.0/24", "2001:db8::/48"]
       # Require a single agent-reported source_ip per aws:assume pair (bounded by source_ips if set).
       # source_ip_from_agent: true

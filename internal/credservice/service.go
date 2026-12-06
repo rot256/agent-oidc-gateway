@@ -200,10 +200,11 @@ func (s pairGrantSpec) expiry(now time.Time) time.Time {
 }
 
 type pairWithSpec struct {
-	pair        grants.Pair
-	spec        pairGrantSpec
-	scope       []grants.Pair
-	awsSourceIP string
+	pair         grants.Pair
+	spec         pairGrantSpec
+	scope        []grants.Pair
+	awsSourceIP  string
+	awsSourceIPs []string
 }
 
 func (g *grantState) awsSourceIP() string {
@@ -1244,7 +1245,16 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	}
 	specs := make([]pairWithSpec, 0, len(canonicalPairs))
 	for _, pair := range canonicalPairs {
-		specs = append(specs, pairWithSpec{pair: pair, spec: specByPair[pair], awsSourceIP: sourceIPByPair[pair]})
+		var awsSourceIPs []string
+		if aws.IsPermission(pair.Permission) {
+			awsSourceIPs = cfg.AWS.Templates[pair.Target.AWS.Template].CanonicalSourceIPs()
+		}
+		specs = append(specs, pairWithSpec{
+			pair:         pair,
+			spec:         specByPair[pair],
+			awsSourceIP:  sourceIPByPair[pair],
+			awsSourceIPs: awsSourceIPs,
+		})
 	}
 	for i := range specs {
 		specs[i].scope = hetznerGrantScope(specs[i].pair, specs)
@@ -1267,8 +1277,12 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	}
 
 	var (
-		s             *sessionState
-		newSessionKey string
+		s              *sessionState
+		newSessionKey  string
+		missing        []pairWithSpec
+		coveringGrants []*grantState
+		coveredSpecs   []pairWithSpec
+		coveredPairs   []grants.Pair
 	)
 	if req.SessionKey == "" {
 		count := 0
@@ -1281,6 +1295,81 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		if count >= limit {
 			return nil, fmt.Errorf("client session limit reached (%d); use an existing session key or end an existing session", limit)
 		}
+		missing = specs
+	} else {
+		var err error
+		s, err = c.lookupSessionLocked(req.SessionKey, req.Client, now)
+		if err != nil {
+			return nil, err
+		}
+		s.lastUsedAt.record(now)
+
+		// Subtract only pairs covered by live grants that satisfy each pair's
+		// effective lifetime and refreshability (O(1) per pair via grantIndex).
+		coveringGrants = make([]*grantState, 0, len(specs))
+		coveredSpecs = make([]pairWithSpec, 0, len(specs))
+		coveredPairs = make([]grants.Pair, 0, len(specs))
+		for _, ps := range specs {
+			if cg := c.findCoveringGrantLocked(s, ps.pair, ps.spec, now, repoBindings[repoSlug(ps.pair)].id, ps.awsSourceIP); cg != nil {
+				coveringGrants = append(coveringGrants, cg)
+				coveredSpecs = append(coveredSpecs, ps)
+				coveredPairs = append(coveredPairs, ps.pair)
+			} else {
+				missing = append(missing, ps)
+			}
+		}
+	}
+
+	// Split missing pairs into approval:none (auto-granted immediately, grouped
+	// by effective spec) and pairs that require human approval (§6a).
+	// IsAutoApprovedPair already drops the automatic path for source_ip_from_agent
+	// templates without an operator source_ips ceiling; if a human approver exists
+	// the pair enters approvalSpecs, otherwise only that pair is rejected.
+	var autoSpecs, approvalSpecs []pairWithSpec
+	var rejectedFailures []PairFailure
+	for _, ps := range missing {
+		if c.isAutoApprovedPair(ps.pair) {
+			autoSpecs = append(autoSpecs, ps)
+		} else if cfg.ForbidsAutoApproval(ps.pair) && !cfg.HasApproverForPairs([]grants.Pair{ps.pair}) {
+			rejectedFailures = append(rejectedFailures, PairFailure{
+				Pair:   ps.pair,
+				Reason: fmt.Sprintf("AWS template %q has source_ip_from_agent without an operator source_ips ceiling and cannot be auto-approved (access: none)", ps.pair.Target.AWS.Template),
+			})
+		} else {
+			approvalSpecs = append(approvalSpecs, ps)
+		}
+	}
+
+	if len(autoSpecs) == 0 && len(approvalSpecs) == 0 {
+		if len(coveringGrants) > 0 {
+			lifetime := coveringGrants[0].lifetime
+			allRefresh := true
+			var earliestEnd time.Time
+			for _, g := range coveringGrants {
+				if g.lifetime != lifetime {
+					lifetime = "mixed"
+				}
+				allRefresh = allRefresh && g.refreshable
+				earliestEnd = earliestDeadline(earliestEnd, g.expiry())
+			}
+
+			return &RequestAccessResult{
+				AlreadyGranted: true,
+				ReusedTokens:   c.reusedTokensLocked(s, coveredSpecs, nil, now),
+				SessionKey:     newSessionKey,
+				SessionID:      s.id,
+				Status:         RequestApproved,
+				Pairs:          coveredPairs,
+				Lifetime:       lifetime,
+				Refresh:        allRefresh,
+				ExpiresAt:      earliestEnd,
+				Failures:       rejectedFailures,
+			}, nil
+		}
+		return nil, failuresError(rejectedFailures)
+	}
+
+	if s == nil {
 		plainKey, keyHash, err := generateSessionKey()
 		if err != nil {
 			return nil, err
@@ -1308,82 +1397,6 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		c.sessionsByID[sid] = s
 		newSessionKey = plainKey
 		c.log.Info("session_created", "session", sid, "client", req.Client)
-	} else {
-		var err error
-		s, err = c.lookupSessionLocked(req.SessionKey, req.Client, now)
-		if err != nil {
-			return nil, err
-		}
-		s.lastUsedAt.record(now)
-	}
-
-	// Subtract only pairs covered by live grants that satisfy each pair's
-	// effective lifetime and refreshability (O(1) per pair via grantIndex).
-	var missing []pairWithSpec
-	coveringGrants := make([]*grantState, 0, len(specs))
-	for _, ps := range specs {
-		if cg := c.findCoveringGrantLocked(s, ps.pair, ps.spec, now, repoBindings[repoSlug(ps.pair)].id, ps.awsSourceIP); cg != nil {
-			coveringGrants = append(coveringGrants, cg)
-		} else {
-			missing = append(missing, ps)
-		}
-	}
-
-	if len(missing) == 0 {
-		lifetime := coveringGrants[0].lifetime
-		allRefresh := true
-		var earliestEnd time.Time
-		for _, g := range coveringGrants {
-			if g.lifetime != lifetime {
-				lifetime = "mixed"
-			}
-			allRefresh = allRefresh && g.refreshable
-			earliestEnd = earliestDeadline(earliestEnd, g.expiry())
-		}
-
-		return &RequestAccessResult{
-			AlreadyGranted: true,
-			ReusedTokens:   c.reusedTokensLocked(s, specs, nil, now),
-			SessionKey:     newSessionKey,
-			SessionID:      s.id,
-			Status:         RequestApproved,
-			Pairs:          canonicalPairs,
-			Lifetime:       lifetime,
-			Refresh:        allRefresh,
-			ExpiresAt:      earliestEnd,
-		}, nil
-	}
-
-	// Split missing pairs into approval:none (auto-granted immediately, grouped
-	// by effective spec) and pairs that require human approval (§6a).
-	// IsAutoApprovedPair already drops the automatic path for source_ip_from_agent
-	// templates without an operator source_ips ceiling; if a human approver exists
-	// the pair enters approvalSpecs, otherwise only that pair is rejected.
-	var autoSpecs, approvalSpecs []pairWithSpec
-	var rejectedFailures []PairFailure
-	for _, ps := range missing {
-		if c.isAutoApprovedPair(ps.pair) {
-			autoSpecs = append(autoSpecs, ps)
-		} else if aws.IsPermission(ps.pair.Permission) &&
-			cfg.AWS.Templates[ps.pair.Target.AWS.Template].SourceIPFromAgent &&
-			len(cfg.AWS.Templates[ps.pair.Target.AWS.Template].SourceIPs) == 0 &&
-			!cfg.HasApproverForPairs([]grants.Pair{ps.pair}) {
-			rejectedFailures = append(rejectedFailures, PairFailure{
-				Pair:   ps.pair,
-				Reason: fmt.Sprintf("AWS template %q has source_ip_from_agent without an operator source_ips ceiling and cannot be auto-approved (access: none)", ps.pair.Target.AWS.Template),
-			})
-		} else {
-			approvalSpecs = append(approvalSpecs, ps)
-		}
-	}
-	if len(autoSpecs) == 0 && len(approvalSpecs) == 0 && len(rejectedFailures) > 0 {
-		if newSessionKey != "" {
-			c.cancelSessionPendingLocked(s, "request rejected")
-			s.cancel()
-			delete(c.sessionsByID, s.id)
-			delete(c.sessionsByHash, s.keyHash)
-		}
-		return nil, failuresError(rejectedFailures)
 	}
 
 	var (
@@ -1595,9 +1608,14 @@ func approvalTerms(requestID string, specs []pairWithSpec) string {
 	fmt.Fprintf(digest, "%q\n", requestID)
 	for _, ps := range specs {
 		pair, spec := ps.pair, ps.spec
-		if ps.awsSourceIP != "" {
+		switch {
+		case ps.awsSourceIP != "" && len(ps.awsSourceIPs) > 0:
+			fmt.Fprintf(digest, "%q %q %d %q %t %q ceiling:%q\n", pair.Permission, pair.Target.String(), spec.accessDur, spec.lifetimeLabel, spec.refresh, ps.awsSourceIP, strings.Join(ps.awsSourceIPs, ","))
+		case ps.awsSourceIP != "":
 			fmt.Fprintf(digest, "%q %q %d %q %t %q\n", pair.Permission, pair.Target.String(), spec.accessDur, spec.lifetimeLabel, spec.refresh, ps.awsSourceIP)
-		} else {
+		case len(ps.awsSourceIPs) > 0:
+			fmt.Fprintf(digest, "%q %q %d %q %t fixed:%q\n", pair.Permission, pair.Target.String(), spec.accessDur, spec.lifetimeLabel, spec.refresh, strings.Join(ps.awsSourceIPs, ","))
+		default:
 			fmt.Fprintf(digest, "%q %q %d %q %t\n", pair.Permission, pair.Target.String(), spec.accessDur, spec.lifetimeLabel, spec.refresh)
 		}
 	}
@@ -1622,12 +1640,9 @@ func (c *memoryCore) ApprovePageView(_ context.Context, requestID string) (*Appr
 		pv := ApprovePairView{
 			Pair: ps.pair, AccessDuration: ps.spec.accessDur,
 			Lifetime: ps.spec.lifetimeLabel, Refresh: ps.spec.refresh,
-			AWSSourceIP: ps.awsSourceIP,
-		}
-		if aws.IsPermission(ps.pair.Permission) {
-			if tmpl, ok := c.cfg.AWS.Templates[ps.pair.Target.AWS.Template]; ok {
-				pv.AWSIPLocked = len(tmpl.SourceIPs) > 0
-			}
+			AWSIPLocked:  len(ps.awsSourceIPs) > 0 || ps.awsSourceIP != "",
+			AWSSourceIPs: slices.Clone(ps.awsSourceIPs),
+			AWSSourceIP:  ps.awsSourceIP,
 		}
 		pairViews = append(pairViews, pv)
 	}

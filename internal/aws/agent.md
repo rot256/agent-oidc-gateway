@@ -36,8 +36,10 @@ Templates may also enforce a source-IP lock in AWS IAM:
   from those public egress CIDRs over public AWS endpoints. Requests from other
   IPs or through VPC endpoints (where `aws:SourceIp` is absent) are denied
   unless made by an AWS service on your behalf (`aws:ViaAWSService`).
-- If `capabilities()` shows `requires source_ip`, pass a single public IPv4 or
-  IPv6 address (no CIDR range) in the pair's `source_ip` field on
+- If `capabilities()` shows `requires source_ip`, pass a single globally
+  routable public unicast IPv4 or IPv6 address (no CIDR range; private,
+  loopback, link-local, CGNAT, documentation, and benchmarking ranges are
+  rejected) in the pair's `source_ip` field on
   `request_access`. Find the IPv4 address AWS sees with
   `curl -fsS https://checkip.amazonaws.com` (note that IPv6 and split egress
   paths can differ). If the template also lists an allowed CIDR ceiling, your

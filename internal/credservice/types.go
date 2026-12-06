@@ -256,6 +256,7 @@ type ApprovePairView struct {
 	Lifetime       string
 	Refresh        bool
 	AWSIPLocked    bool
+	AWSSourceIPs   []string
 	AWSSourceIP    string
 }
 

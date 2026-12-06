@@ -139,7 +139,7 @@ const approvePageHTML = lifetimePillTemplate + `<!DOCTYPE html>
     <div class="card">
       {{- range .Rows}}
       <div class="ar{{if .Lack}} lack{{end}}">
-        <span class="ar-t"><span class="ar-n">{{.Target}}{{if .EscapedTarget}}<code class="ar-escaped">{{.EscapedTarget}}</code>{{end}}</span>{{- if .Private}} <span class="pill priv">private</span>{{- end}}{{- if .IPLocked}} <span class="pill ok" title="Credentials restricted to configured source CIDRs">ip-locked</span>{{- end}}{{- if .SourceIP}} <span class="pill ip" title="Credentials restricted to this agent-reported IP address">ip {{.SourceIP}} (agent-reported)</span>{{- end}}</span>
+        <span class="ar-t"><span class="ar-n">{{.Target}}{{if .EscapedTarget}}<code class="ar-escaped">{{.EscapedTarget}}</code>{{end}}</span>{{- if .Private}} <span class="pill priv">private</span>{{- end}}{{- if .IPLocked}} <span class="pill iplock"{{if .IPLockTitle}} title="{{.IPLockTitle}}"{{end}}>ip-locked{{if .IPLockLabel}} {{.IPLockLabel}}{{end}}</span>{{- end}}{{- if .SourceIP}} <span class="pill ip" title="Credentials restricted to this agent-reported IP address">ip {{.SourceIP}} (agent-reported)</span>{{- end}}</span>
         <span class="ar-p">{{.PermLabel}}{{- if .Detail}} <span class="ar-b">{{.Detail}}</span>{{- end}}</span>
         <span class="ar-l">{{if .Lack}}not allowed{{else}}{{template "lifetimePills" .Lifetime}}{{end}}</span>
       </div>
@@ -154,7 +154,9 @@ const approvePageHTML = lifetimePillTemplate + `<!DOCTYPE html>
       </form>
       <form method="POST" action="/approve/{{.View.RequestID}}/continue">
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        {{- if .CanApprove}}
         <input type="hidden" name="approval_terms" value="{{.View.Terms}}">
+        {{- end}}
         <button class="btn primary" type="submit"{{if not .CanApprove}} disabled{{end}}>Approve</button>
       </form>
     </div>

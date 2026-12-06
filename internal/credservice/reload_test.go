@@ -134,9 +134,9 @@ func TestAWSReloadRevokesGrantWhenSourceIPsOrAgentModeChanges(t *testing.T) {
 		"aws-manual": {Principals: []string{"user:alice"}},
 	}
 	cfg.AWS.Templates = map[string]aws.Template{
-		"locked":  {RoleARN: "arn:aws:iam::123456789012:role/locked", SessionPolicy: "{}", SourceIPs: []string{"203.0.113.0/24"}},
-		"keep":    {RoleARN: "arn:aws:iam::123456789012:role/keep", SessionPolicy: "{}", SourceIPs: []string{"198.51.100.0/24"}},
-		"pending": {RoleARN: "arn:aws:iam::123456789012:role/pending", SessionPolicy: "{}", SourceIPs: []string{"203.0.113.0/24"}},
+		"locked":  {RoleARN: "arn:aws:iam::123456789012:role/locked", SessionPolicy: "{}", SourceIPs: []string{"93.184.216.0/24"}},
+		"keep":    {RoleARN: "arn:aws:iam::123456789012:role/keep", SessionPolicy: "{}", SourceIPs: []string{"1.1.1.0/24"}},
+		"pending": {RoleARN: "arn:aws:iam::123456789012:role/pending", SessionPolicy: "{}", SourceIPs: []string{"93.184.216.0/24"}},
 	}
 	mgr, core := reloadTestCore(t, cfg)
 	ctx := context.Background()
@@ -158,7 +158,7 @@ func TestAWSReloadRevokesGrantWhenSourceIPsOrAgentModeChanges(t *testing.T) {
 	next := *cfg
 	next.AWS.Templates = maps.Clone(cfg.AWS.Templates)
 	locked := next.AWS.Templates["locked"]
-	locked.SourceIPs = []string{"203.0.113.0/25"}
+	locked.SourceIPs = []string{"93.184.216.0/25"}
 	next.AWS.Templates["locked"] = locked
 	pend := next.AWS.Templates["pending"]
 	pend.SourceIPFromAgent = true
@@ -187,7 +187,7 @@ func TestAWSAgentSourceIPApprovalTermsDigest(t *testing.T) {
 		"role": {
 			RoleARN:           "arn:aws:iam::123456789012:role/role",
 			SessionPolicy:     "{}",
-			SourceIPs:         []string{"203.0.113.0/24"},
+			SourceIPs:         []string{"93.184.216.0/24"},
 			SourceIPFromAgent: true,
 		},
 	}
@@ -196,14 +196,14 @@ func TestAWSAgentSourceIPApprovalTermsDigest(t *testing.T) {
 
 	reqA, err := mgr.RequestAccess(ctx, RequestAccessInput{
 		Client: "agent",
-		Pairs:  []PairInput{{Permission: "aws:assume", Target: "role", SourceIP: "203.0.113.7"}},
+		Pairs:  []PairInput{{Permission: "aws:assume", Target: "role", SourceIP: "93.184.216.34"}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	reqB, err := mgr.RequestAccess(ctx, RequestAccessInput{
 		Client: "agent",
-		Pairs:  []PairInput{{Permission: "aws:assume", Target: "role", SourceIP: "203.0.113.8"}},
+		Pairs:  []PairInput{{Permission: "aws:assume", Target: "role", SourceIP: "93.184.216.35"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -213,7 +213,7 @@ func TestAWSAgentSourceIPApprovalTermsDigest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(viewA.PairViews) != 1 || !viewA.PairViews[0].AWSIPLocked || viewA.PairViews[0].AWSSourceIP != "203.0.113.7" {
+	if len(viewA.PairViews) != 1 || !viewA.PairViews[0].AWSIPLocked || !slices.Equal(viewA.PairViews[0].AWSSourceIPs, []string{"93.184.216.0/24"}) || viewA.PairViews[0].AWSSourceIP != "93.184.216.34" {
 		t.Fatalf("unexpected ApprovePageView for agent IP: %+v", viewA.PairViews)
 	}
 
@@ -238,8 +238,8 @@ func TestAWSAgentSourceIPApprovalTermsDigest(t *testing.T) {
 	g := core.sessionsByID[reqA.SessionID].grants[approved.GrantID]
 	boundIP := g.awsLease.SourceIP
 	core.mu.RUnlock()
-	if boundIP != "203.0.113.7" {
-		t.Fatalf("approved grant lease SourceIP = %q, want 203.0.113.7", boundIP)
+	if boundIP != "93.184.216.34" {
+		t.Fatalf("approved grant lease SourceIP = %q, want 93.184.216.34", boundIP)
 	}
 }
 
@@ -263,7 +263,7 @@ func TestAWSAutoApproveRejectsAgentSourceIPWithoutCeiling(t *testing.T) {
 	// Auto-approved request without operator ceiling must be rejected without creating a session.
 	if _, err := mgr.RequestAccess(ctx, RequestAccessInput{
 		Client: "agent",
-		Pairs:  []PairInput{{Permission: "aws:assume", Target: "agent-only", SourceIP: "203.0.113.7"}},
+		Pairs:  []PairInput{{Permission: "aws:assume", Target: "agent-only", SourceIP: "93.184.216.34"}},
 	}); err == nil || !strings.Contains(err.Error(), "source_ips") {
 		t.Fatalf("expected clear error rejecting auto-approved agent-only template, got %v", err)
 	}
@@ -277,13 +277,13 @@ func TestAWSAutoApproveRejectsAgentSourceIPWithoutCeiling(t *testing.T) {
 	// Human-approved request for a source_ip_from_agent template without ceiling must succeed.
 	req, err := mgr.RequestAccess(ctx, RequestAccessInput{
 		Client: "agent",
-		Pairs:  []PairInput{{Permission: "aws:assume", Target: "manual-agent", SourceIP: "203.0.113.7"}},
+		Pairs:  []PairInput{{Permission: "aws:assume", Target: "manual-agent", SourceIP: "93.184.216.34"}},
 	})
 	if err != nil || req.Status != RequestPending {
 		t.Fatalf("human-approved agent-only request failed: %+v, %v", req, err)
 	}
 	view, err := mgr.ApprovePageView(ctx, req.RequestID)
-	if err != nil || len(view.PairViews) != 1 || view.PairViews[0].AWSIPLocked || view.PairViews[0].AWSSourceIP != "203.0.113.7" {
+	if err != nil || len(view.PairViews) != 1 || !view.PairViews[0].AWSIPLocked || len(view.PairViews[0].AWSSourceIPs) != 0 || view.PairViews[0].AWSSourceIP != "93.184.216.34" {
 		t.Fatalf("ApprovePageView for human-approved agent-only: %+v, %v", view, err)
 	}
 }
@@ -577,4 +577,173 @@ func TestReloadForwardingChangeExpiresPendingRequest(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAWSReloadCeilingTighteningRevokesLivePendingAndDormant(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := testConfig()
+		cfg.CredentialGroups["aws-agent"] = []string{"aws:assume role"}
+		cfg.CredentialGroups["aws-pend"] = []string{"aws:assume role"}
+		cfg.Access["aws-agent"] = &config.AccessEntry{None: true}
+		cfg.Access["aws-pend"] = &config.AccessEntry{Principals: []string{"user:alice"}}
+		cfg.AWS.Templates = map[string]aws.Template{
+			"role": {
+				RoleARN:           "arn:aws:iam::123456789012:role/role",
+				SessionPolicy:     "{}",
+				SourceIPs:         []string{"93.184.216.0/24"},
+				SourceIPFromAgent: true,
+			},
+			"pend": {
+				RoleARN:           "arn:aws:iam::123456789012:role/pend",
+				SessionPolicy:     "{}",
+				SourceIPs:         []string{"93.184.216.0/24"},
+				SourceIPFromAgent: true,
+			},
+		}
+		cfg.CredentialGroups["aws-pend-only"] = []string{"aws:assume pend"}
+		cfg.Access["aws-pend-only"] = &config.AccessEntry{Principals: []string{"user:alice"}}
+
+		mgr, core := reloadTestCore(t, cfg)
+		ctx := t.Context()
+
+		// 1. Live grant (.34, never) and short grant (.35, 1m -> becomes dormant).
+		r1, err := mgr.RequestAccess(ctx, RequestAccessInput{
+			Client: "agent",
+			Pairs: []PairInput{
+				{Permission: "aws:assume", Target: "role", SourceIP: "93.184.216.34", Lifetime: "never"},
+			},
+		})
+		if err != nil || len(r1.Tokens) != 1 {
+			t.Fatalf("live grant: %+v, %v", r1, err)
+		}
+		rDormant, err := mgr.RequestAccess(ctx, RequestAccessInput{
+			Client:     "agent",
+			SessionKey: r1.SessionKey,
+			Pairs:      []PairInput{{Permission: "aws:assume", Target: "role", SourceIP: "93.184.216.35", Lifetime: "1m"}},
+		})
+		if err != nil || len(rDormant.Tokens) != 1 {
+			t.Fatalf("short grant: %+v, %v", rDormant, err)
+		}
+		// Advance clock past 1m so .35 expires into a dormant handle while .34 stays live.
+		time.Sleep(time.Minute)
+		if _, err := mgr.Capabilities(ctx, "agent", r1.SessionKey); err != nil {
+			t.Fatal(err)
+		}
+		// 2. Pending request (.36) on a template whose ceiling will also tighten.
+		rPend, err := mgr.RequestAccess(ctx, RequestAccessInput{
+			Client:     "agent",
+			SessionKey: r1.SessionKey,
+			Pairs:      []PairInput{{Permission: "aws:assume", Target: "pend", SourceIP: "93.184.216.36"}},
+		})
+		if err != nil || rPend.Status != RequestPending {
+			t.Fatalf("pending request: %+v, %v", rPend, err)
+		}
+
+		// Tighten both ceilings from /24 to /25 — all three IPs (.34, .35, .36) remain inside /25!
+		next := *cfg
+		next.AWS.Templates = maps.Clone(cfg.AWS.Templates)
+		roleT := next.AWS.Templates["role"]
+		roleT.SourceIPs = []string{"93.184.216.0/25"}
+		next.AWS.Templates["role"] = roleT
+		pendT := next.AWS.Templates["pend"]
+		pendT.SourceIPs = []string{"93.184.216.0/25"}
+		next.AWS.Templates["pend"] = pendT
+		if err := mgr.applyConfig(core, &next, nil); err != nil {
+			t.Fatal(err)
+		}
+
+		// Live grant (.34) must be revoked.
+		if _, ok := core.authorizeAWSTokenFor(core.awsCredentials, r1.Tokens[0].Token, "role"); ok {
+			t.Fatal("live grant survived ceiling tightening")
+		}
+		// Pending request (.36) must become terminal.
+		stPend, err := mgr.AccessStatus(ctx, AccessStatusInput{Client: "agent", SessionKey: r1.SessionKey, RequestID: rPend.RequestID})
+		if err != nil || stPend.Status != RequestExpired {
+			t.Fatalf("pending request survived ceiling tightening: %+v, %v", stPend, err)
+		}
+		// Dormant handle (.35) must be discarded so re-requesting mints a fresh token.
+		reissue, err := mgr.RequestAccess(ctx, RequestAccessInput{
+			Client:     "agent",
+			SessionKey: r1.SessionKey,
+			Pairs:      []PairInput{{Permission: "aws:assume", Target: "role", SourceIP: "93.184.216.35", Lifetime: "1m"}},
+		})
+		if err != nil || len(reissue.Tokens) != 1 || reissue.Tokens[0].Token == rDormant.Tokens[0].Token || len(reissue.ReusedTokens) != 0 {
+			t.Fatalf("dormant handle was not discarded on ceiling tightening: %+v, %v", reissue, err)
+		}
+	})
+}
+
+func TestAWSReloadPureCIDRReorderPreservesAuthority(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := testConfig()
+		cfg.CredentialGroups["aws-auto"] = []string{"aws:assume live", "aws:assume dormant"}
+		cfg.CredentialGroups["aws-manual"] = []string{"aws:assume pend"}
+		cfg.Access["aws-auto"] = &config.AccessEntry{None: true}
+		cfg.Access["aws-manual"] = &config.AccessEntry{Principals: []string{"user:alice"}}
+		cidrsA := []string{"93.184.216.0/24", "2606:2800:220::/48"}
+		cidrsReordered := []string{"2606:2800:220::/48", "93.184.216.0/24"}
+		cfg.AWS.Templates = map[string]aws.Template{
+			"live":    {RoleARN: "arn:aws:iam::123456789012:role/live", SessionPolicy: "{}", SourceIPs: cidrsA},
+			"dormant": {RoleARN: "arn:aws:iam::123456789012:role/dormant", SessionPolicy: "{}", SourceIPs: cidrsA},
+			"pend":    {RoleARN: "arn:aws:iam::123456789012:role/pend", SessionPolicy: "{}", SourceIPs: cidrsA},
+		}
+		mgr, core := reloadTestCore(t, cfg)
+		ctx := t.Context()
+
+		r, err := mgr.RequestAccess(ctx, RequestAccessInput{
+			Client: "agent",
+			Pairs: []PairInput{
+				{Permission: "aws:assume", Target: "live", Lifetime: "never"},
+				{Permission: "aws:assume", Target: "dormant", Lifetime: "1m"},
+			},
+		})
+		if err != nil || len(r.Tokens) != 2 {
+			t.Fatalf("initial grants: %+v, %v", r, err)
+		}
+		byTarget := map[string]string{}
+		for _, tok := range r.Tokens {
+			byTarget[tok.AWSTarget] = tok.Token
+		}
+		// Let dormant expire while live keeps the session alive.
+		time.Sleep(time.Minute)
+		if _, err := mgr.Capabilities(ctx, "agent", r.SessionKey); err != nil {
+			t.Fatal(err)
+		}
+		rPend, err := mgr.RequestAccess(ctx, RequestAccessInput{
+			Client:     "agent",
+			SessionKey: r.SessionKey,
+			Pairs:      []PairInput{{Permission: "aws:assume", Target: "pend"}},
+		})
+		if err != nil || rPend.Status != RequestPending {
+			t.Fatalf("pending request: %+v, %v", rPend, err)
+		}
+
+		// Reload with the exact same CIDRs in reversed order.
+		next := *cfg
+		next.AWS.Templates = map[string]aws.Template{
+			"live":    {RoleARN: "arn:aws:iam::123456789012:role/live", SessionPolicy: "{}", SourceIPs: cidrsReordered},
+			"dormant": {RoleARN: "arn:aws:iam::123456789012:role/dormant", SessionPolicy: "{}", SourceIPs: cidrsReordered},
+			"pend":    {RoleARN: "arn:aws:iam::123456789012:role/pend", SessionPolicy: "{}", SourceIPs: cidrsReordered},
+		}
+		if err := mgr.applyConfig(core, &next, nil); err != nil {
+			t.Fatal(err)
+		}
+
+		// Live grant, pending request, and dormant handle must all survive intact.
+		if _, ok := core.authorizeAWSTokenFor(core.awsCredentials, byTarget["live"], "live"); !ok {
+			t.Fatal("live grant was revoked by pure CIDR reordering")
+		}
+		viewPend, err := mgr.ApprovePageView(ctx, rPend.RequestID)
+		if err != nil || viewPend.State != RequestPending {
+			t.Fatalf("pending request was cancelled by pure CIDR reordering: %+v, %v", viewPend, err)
+		}
+		reused, err := mgr.RequestAccess(ctx, RequestAccessInput{
+			Client:     "agent",
+			SessionKey: r.SessionKey,
+			Pairs:      []PairInput{{Permission: "aws:assume", Target: "dormant", Lifetime: "1m"}},
+		})
+		if err != nil || len(reused.Tokens) != 0 || len(reused.ReusedTokens) != 1 || reused.ReusedTokens[0].AWSTarget != "dormant" {
+			t.Fatalf("dormant handle was discarded by pure CIDR reordering: %+v, %v", reused, err)
+		}
+	})
 }

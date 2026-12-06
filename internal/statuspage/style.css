@@ -369,6 +369,12 @@ h2 {
   background: #eef8f1;
 }
 
+.pill.iplock {
+  color: var(--fg);
+  border-color: var(--line);
+  background: var(--soft);
+}
+
 .pill.ip {
   color: var(--warn);
   border-color: #f0dcc1;
@@ -381,6 +387,7 @@ h2 {
   font-weight: 500;
 }
 
+.ar-t .pill.iplock,
 .ar-t .pill.ip {
   font-family: var(--mono);
 }

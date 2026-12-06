@@ -649,6 +649,9 @@ func renderRequestResult(res *credservice.RequestAccessResult) string {
 		if res.SessionKey != "" {
 			fmt.Fprintf(&b, "session_key: %s\n", res.SessionKey)
 		}
+		for _, f := range formatFailures(res.Failures) {
+			fmt.Fprintf(&b, "not granted: %s\n", f)
+		}
 		return strings.TrimRight(b.String(), "\n")
 	}
 	if res.GrantedImmediately {

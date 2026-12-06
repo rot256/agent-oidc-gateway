@@ -1,6 +1,7 @@
 package aws
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/netip"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 )
@@ -49,6 +51,14 @@ type Template struct {
 
 var roleARN = regexp.MustCompile(`^arn:[a-z0-9-]+:iam::[0-9]{12}:role/[A-Za-z0-9_+=,.@/-]+$`)
 
+// Validate checks AWS configuration fields and canonicalises each template's
+// source_ips slice in place (strict CIDR parsing, public-prefix enforcement,
+// deduplication, and deterministic sorting).
+//
+// Inline policy size checks (2,048 Unicode characters per STS limits) hard-fail
+// at load/reload only for templates that opt into source_ips or
+// source_ip_from_agent so existing unlocked configs keep loading; NewHandler
+// logs a warning for oversized unlocked templates.
 func (c Config) Validate() error {
 	if (c.AccessKeyID == "") != (c.SecretAccessKey == "") {
 		return cfgval.Check("aws.access_key_id and aws.secret_access_key must be configured together", fmt.Errorf("aws: set both access_key_id and secret_access_key or leave both unset"))
@@ -68,17 +78,19 @@ func (c Config) Validate() error {
 		if !strings.HasPrefix(strings.TrimSpace(template.SessionPolicy), "{") || !json.Valid([]byte(template.SessionPolicy)) {
 			return cfgval.Check("aws.templates.*.session_policy must be a JSON object", fmt.Errorf("aws: template %q session_policy must be a JSON object", name))
 		}
-		if len(template.SessionPolicy) > maxInlinePolicyLength {
-			return cfgval.Check("aws.templates.*.session_policy exceeds AWS 2048-character inline policy limit", fmt.Errorf("aws: template %q session_policy length %d exceeds AWS limit of %d characters", name, len(template.SessionPolicy), maxInlinePolicyLength))
-		}
-		sourceIPs, err := canonicalizeSourceIPs(template.SourceIPs)
+		sourceIPs, err := CanonicalizeSourceIPs(template.SourceIPs)
 		if err != nil {
-			return cfgval.Check("aws.templates.*.source_ips must contain valid non-duplicate CIDRs without /0 or host bits", fmt.Errorf("aws: template %q source_ips: %w", name, err))
+			return cfgval.Check("aws.templates.*.source_ips must contain valid non-duplicate public CIDRs without /0 or host bits", fmt.Errorf("aws: template %q source_ips: %w", name, err))
 		}
 		template.SourceIPs = sourceIPs
-		worstTarget := Target{Template: name, Resource: maxResourcePlaceholder(name)}
-		if n := len(grantPolicy(template, worstTarget, sampleExpiry, worstCaseIPLock(template))); n > maxInlinePolicyLength {
-			return cfgval.Check("aws.templates.* inline grant policy exceeds AWS 2048-character limit", fmt.Errorf("aws: template %q inline grant policy worst-case length %d exceeds AWS limit of %d characters", name, n, maxInlinePolicyLength))
+		if template.IsIPLocked() {
+			if n := utf8.RuneCountInString(template.SessionPolicy); n > maxInlinePolicyLength {
+				return cfgval.Check("aws.templates.*.session_policy exceeds AWS 2048-character inline policy limit", fmt.Errorf("aws: template %q session_policy length %d exceeds AWS limit of %d characters", name, n, maxInlinePolicyLength))
+			}
+			worstTarget := Target{Template: name, Resource: maxResourcePlaceholder(name)}
+			if n := utf8.RuneCountInString(grantPolicy(template, worstTarget, sampleExpiry, worstCaseIPLock(template))); n > maxInlinePolicyLength {
+				return cfgval.Check("aws.templates.* inline grant policy exceeds AWS 2048-character limit", fmt.Errorf("aws: template %q inline grant policy worst-case length %d exceeds AWS limit of %d characters", name, n, maxInlinePolicyLength))
+			}
 		}
 		c.Templates[name] = template
 	}
@@ -99,14 +111,20 @@ func parseStrictCIDR(raw string) (netip.Prefix, error) {
 	if p != p.Masked() {
 		return netip.Prefix{}, fmt.Errorf("CIDR %q has host bits set (expected %s)", raw, p.Masked())
 	}
+	if !cfgval.IsPublicPrefix(p) {
+		return netip.Prefix{}, fmt.Errorf("CIDR %q must contain only public unicast addresses", raw)
+	}
 	return p, nil
 }
 
-func canonicalizeSourceIPs(rawList []string) ([]string, error) {
+// CanonicalizeSourceIPs strictly parses, validates, deduplicates, and sorts a
+// slice of public CIDR strings (IPv4 before IPv6, ascending address then prefix
+// length). An empty slice normalizes to nil.
+func CanonicalizeSourceIPs(rawList []string) ([]string, error) {
 	if len(rawList) == 0 {
 		return nil, nil
 	}
-	out := make([]string, 0, len(rawList))
+	prefixes := make([]netip.Prefix, 0, len(rawList))
 	seen := make(map[string]struct{}, len(rawList))
 	for _, raw := range rawList {
 		p, err := parseStrictCIDR(raw)
@@ -118,21 +136,40 @@ func canonicalizeSourceIPs(rawList []string) ([]string, error) {
 			return nil, fmt.Errorf("duplicate CIDR %q", s)
 		}
 		seen[s] = struct{}{}
-		out = append(out, s)
+		prefixes = append(prefixes, p)
+	}
+	slices.SortFunc(prefixes, comparePrefix)
+	out := make([]string, len(prefixes))
+	for i, p := range prefixes {
+		out[i] = p.String()
 	}
 	return out, nil
 }
 
-// ParseAgentSourceIP strictly parses a single IPv4 or IPv6 address reported by
-// an agent (no CIDR ranges, whitespace, zones, IPv4-mapped IPv6, or unspecified
-// addresses).
+func comparePrefix(a, b netip.Prefix) int {
+	if a.Addr().Is6() != b.Addr().Is6() {
+		if a.Addr().Is6() {
+			return 1
+		}
+		return -1
+	}
+	if c := a.Addr().Compare(b.Addr()); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.Bits(), b.Bits())
+}
+
+// ParseAgentSourceIP strictly parses a single globally routable public unicast
+// IPv4 or IPv6 address reported by an agent (rejecting CIDR ranges, whitespace,
+// zones, IPv4-mapped IPv6, and private/loopback/link-local/multicast/unspecified/
+// CGNAT/documentation/benchmarking ranges).
 func ParseAgentSourceIP(raw string) (netip.Addr, error) {
 	if raw == "" || strings.TrimSpace(raw) != raw {
-		return netip.Addr{}, fmt.Errorf("aws: source_ip must be a single IPv4 or IPv6 address")
+		return netip.Addr{}, fmt.Errorf("aws: source_ip must be a single public IPv4 or IPv6 address")
 	}
 	addr, err := netip.ParseAddr(raw)
-	if err != nil || addr.Is4In6() || addr.Zone() != "" || addr.IsUnspecified() {
-		return netip.Addr{}, fmt.Errorf("aws: source_ip %q must be a single IPv4 or IPv6 address", raw)
+	if err != nil || addr.Is4In6() || addr.Zone() != "" || !cfgval.IsPublicIP(addr) {
+		return netip.Addr{}, fmt.Errorf("aws: source_ip %q must be a single public unicast IPv4 or IPv6 address", raw)
 	}
 	return addr, nil
 }
@@ -194,7 +231,21 @@ func (t Template) EffectiveSourceCIDRs(agentSourceIP string) ([]string, error) {
 	if agentSourceIP != "" {
 		return nil, fmt.Errorf("aws: unexpected agent source_ip")
 	}
-	return canonicalizeSourceIPs(t.SourceIPs)
+	return CanonicalizeSourceIPs(t.SourceIPs)
+}
+
+// CanonicalSourceIPs returns t.SourceIPs canonicalised and sorted, or a clone
+// of t.SourceIPs if parsing fails (for non-validated test structs).
+func (t Template) CanonicalSourceIPs() []string {
+	if len(t.SourceIPs) == 0 {
+		return nil
+	}
+	if canon, err := CanonicalizeSourceIPs(t.SourceIPs); err == nil {
+		return canon
+	}
+	out := slices.Clone(t.SourceIPs)
+	slices.Sort(out)
+	return out
 }
 
 func maxResourcePlaceholder(name string) string {

@@ -1052,13 +1052,13 @@ func TestAWSSourceIPsStrictYAMLAndReloadValidation(t *testing.T) {
 		return []byte(base + "\naws:\n  region: us-east-1\n  templates:\n    read:\n      role_arn: arn:aws:iam::123456789012:role/read\n      session_policy: '" + policy + "'\n" + extra)
 	}
 
-	valid := withAWS("      source_ips: [\"203.0.113.0/24\", \"2001:0DB8:0000::/48\"]\n      source_ip_from_agent: true\n")
+	valid := withAWS("      source_ips: [\"2606:2800:0220:0000::/48\", \"93.184.216.0/24\"]\n      source_ip_from_agent: true\n")
 	cfg, err := ParseStrict(valid)
 	if err != nil {
 		t.Fatalf("ParseStrict valid aws source_ips: %v", err)
 	}
 	tmpl := cfg.AWS.Templates["read"]
-	if !tmpl.SourceIPFromAgent || strings.Join(tmpl.SourceIPs, ",") != "203.0.113.0/24,2001:db8::/48" {
+	if !tmpl.SourceIPFromAgent || strings.Join(tmpl.SourceIPs, ",") != "93.184.216.0/24,2606:2800:220::/48" {
 		t.Fatalf("parsed template = %+v", tmpl)
 	}
 
@@ -1077,8 +1077,11 @@ func TestAWSSourceIPsStrictYAMLAndReloadValidation(t *testing.T) {
 		"empty entry":         "      source_ips: [\"\"]\n",
 		"slash zero ipv4":     "      source_ips: [\"0.0.0.0/0\"]\n",
 		"slash zero ipv6":     "      source_ips: [\"::/0\"]\n",
-		"host bits set":       "      source_ips: [\"203.0.113.5/24\"]\n",
-		"canonical duplicate": "      source_ips: [\"2001:0db8::/48\", \"2001:db8::/48\"]\n",
+		"host bits set":       "      source_ips: [\"93.184.216.5/24\"]\n",
+		"canonical duplicate": "      source_ips: [\"2606:2800:0220::/48\", \"2606:2800:220::/48\"]\n",
+		"private ipv4":        "      source_ips: [\"10.0.0.0/8\"]\n",
+		"cgnat":               "      source_ips: [\"100.64.0.0/10\"]\n",
+		"documentation":       "      source_ips: [\"203.0.113.0/24\"]\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			bad := withAWS(extra)

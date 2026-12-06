@@ -6,7 +6,7 @@ MCP requests use the configured `gwc_` client bearer. Session-bound tools also r
   Callable without a grant (`session_key` is optional). Call this before `request_access` to see every grantable permission class and target format, GitHub repo policies, configured boxes and accounts, registered tokenized secrets (names, destinations, upgrade support), the commit signing public key (when configured), lifetimes, and—when `session_key` is provided—your own live grants.
 
 - `request_access(pairs, lifetime?, refresh?, session_key?)`
-  Requests a list of `{permission, target, lifetime?, refresh?}` pairs. Omit `session_key` on your first call to create a new session; pass your `session_key` on later calls to add pairs.
+  Requests a list of `{permission, target, lifetime?, refresh?, source_ip?}` pairs (`source_ip` is used only for `aws:assume` templates with `source_ip_from_agent: true`). Omit `session_key` on your first call to create a new session; pass your `session_key` on later calls to add pairs.
   Pair options override request-level defaults. Use a positive duration such as `"1h30m"` or `"3d"`, `"default"` for the configured duration, or `"never"`. Finite grants can last up to 365 days. With `refresh: true` (the default), authorized use resets the idle deadline. With `refresh: false`, the deadline is measured from approval. `never` ignores refresh.
   Returns `session_key` when creating a session and `{request_id, approve_url, status}` when approval is pending. Pass `approve_url` to the owner verbatim.
 
@@ -14,8 +14,8 @@ MCP requests use the configured `gwc_` client bearer. Session-bound tools also r
   Long-polls an approval request up to `wait_seconds` (max 900s / 15 min).
   Returns immediately when the request becomes `approved`, `declined`, or `expired`, or returns `pending` if `wait_seconds` elapses first. A pending result’s expiry is the approval deadline. An approved result reports the earliest grant deadline at approval, or `never` if every approved pair is unbounded.
 
-- `rotate_token(session_key, permission, target)`
-  Returns a replacement gateway token for a live pair and invalidates the old token, and cancels in-flight work using it. The grants retain their deadlines. For Hetzner this rotates the shared project token. Covered requests and reapprovals report existing tokens under `reused_tokens`.
+- `rotate_token(session_key, permission, target, source_ip?)`
+  Returns a replacement gateway token for a live pair and invalidates the old token, and cancels in-flight work using it. The grants retain their deadlines. For Hetzner this rotates the shared project token. For `aws:assume` templates with `source_ip_from_agent: true`, `source_ip` is required to select the exact bound handle. Covered requests and reapprovals report existing tokens under `reused_tokens`.
 
 - `release_access(session_key)`
   Immediately ends all grants and pending requests for the session. Call this when your task finishes.
