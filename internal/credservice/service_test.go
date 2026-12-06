@@ -36,9 +36,19 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
+func approveCtxWithTerms(ctx context.Context, mgr interface {
+	ApprovePageView(context.Context, string) (*ApprovePageView, error)
+}, requestID string) context.Context {
+	if view, err := mgr.ApprovePageView(ctx, requestID); err == nil {
+		return WithApprovalTerms(ctx, view.Terms)
+	}
+	return ctx
+}
+
 func approveRequest(t *testing.T, mgr *Manager, requestID string) *ApproveRequestResult {
 	t.Helper()
-	res, err := mgr.ApproveRequest(context.Background(), requestID, "approver-1", nil)
+	ctx := approveCtxWithTerms(context.Background(), mgr, requestID)
+	res, err := mgr.ApproveRequest(ctx, requestID, "approver-1", nil)
 	if err != nil || res.Status != RequestApproved {
 		t.Fatalf("ApproveRequest: res=%+v err=%v", res, err)
 	}
@@ -743,7 +753,7 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 	}
 
 	// 4. owner-1 CAN approve the mixed request.
-	ownerGrant, err := mgr.ApproveRequest(context.Background(), reqRes.RequestID, "owner-1", nil)
+	ownerGrant, err := mgr.ApproveRequest(approveCtxWithTerms(context.Background(), mgr, reqRes.RequestID), reqRes.RequestID, "owner-1", nil)
 	if err != nil || ownerGrant.Status != RequestApproved {
 		t.Fatalf("owner-1 ApproveRequest on mixed request failed: res=%+v err=%v", ownerGrant, err)
 	}
@@ -757,7 +767,7 @@ func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := mgr.ApproveRequest(context.Background(), readReq.RequestID, "reviewer-2", nil)
+	res, err := mgr.ApproveRequest(approveCtxWithTerms(context.Background(), mgr, readReq.RequestID), readReq.RequestID, "reviewer-2", nil)
 	if err != nil || res.Status != RequestApproved {
 		t.Fatalf("reviewer-2 ApproveRequest on github:read failed: res=%+v err=%v", res, err)
 	}
@@ -825,7 +835,7 @@ func TestCrossSessionIsolationGroupApproverAndPollCap(t *testing.T) {
 	if _, err := mgr.ApproveRequest(context.Background(), rB.RequestID, "ops-user-1", []string{"ops"}); !errors.Is(err, ErrNotAuthorized) {
 		t.Fatalf("expected ErrNotAuthorized for ops group member on github:pr, got %v", err)
 	}
-	resA, err := mgr.ApproveRequest(context.Background(), rA.RequestID, "ops-user-1", []string{"ops"})
+	resA, err := mgr.ApproveRequest(approveCtxWithTerms(context.Background(), mgr, rA.RequestID), rA.RequestID, "ops-user-1", []string{"ops"})
 	if err != nil || resA.Status != RequestApproved {
 		t.Fatalf("ops group member ApproveRequest on github:read failed: res=%+v err=%v", resA, err)
 	}
@@ -1180,7 +1190,7 @@ func TestNeverGrantRevokedOnApproverRelogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	actCtx := WithActorIdentity(ctx, issuer, sub)
+	actCtx := approveCtxWithTerms(WithActorIdentity(ctx, issuer, sub), mgr, res.RequestID)
 	if _, err := mgr.ApproveRequest(actCtx, res.RequestID, "mallory", []string{"gh-approvers"}); err != nil {
 		t.Fatalf("ApproveRequest with recorded group: %v", err)
 	}
@@ -1234,7 +1244,7 @@ func TestApprovePageViewReportsPerPairLifetimes(t *testing.T) {
 		t.Fatalf("pair 1 = %+v, want 720h refresh=false", view.PairViews[1])
 	}
 
-	if _, err := mgr.ApproveRequest(ctx, res.RequestID, "approver-1", nil); err != nil {
+	if _, err := mgr.ApproveRequest(WithApprovalTerms(ctx, view.Terms), res.RequestID, "approver-1", nil); err != nil {
 		t.Fatal(err)
 	}
 	// ApprovePageView is re-rendered immediately after approval and must still report per-pair durations.

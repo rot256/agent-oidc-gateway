@@ -1041,3 +1041,54 @@ func TestCandidateStartupOnlyAllowsFailedFilesWithCandidateInteractiveProvider(t
 		t.Fatal("reload used a fallback provider absent from the candidate")
 	}
 }
+
+func TestAWSSourceIPsStrictYAMLAndReloadValidation(t *testing.T) {
+	githubKey, _ := testSSHPrivateKeyPEM(t)
+	signingKey, _ := testSSHPrivateKeyPEM(t)
+	base := string(sampleConfigYAML(t, githubKey, signingKey))
+	policy := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}`
+
+	withAWS := func(extra string) []byte {
+		return []byte(base + "\naws:\n  region: us-east-1\n  templates:\n    read:\n      role_arn: arn:aws:iam::123456789012:role/read\n      session_policy: '" + policy + "'\n" + extra)
+	}
+
+	valid := withAWS("      source_ips: [\"203.0.113.0/24\", \"2001:0DB8:0000::/48\"]\n      source_ip_from_agent: true\n")
+	cfg, err := ParseStrict(valid)
+	if err != nil {
+		t.Fatalf("ParseStrict valid aws source_ips: %v", err)
+	}
+	tmpl := cfg.AWS.Templates["read"]
+	if !tmpl.SourceIPFromAgent || strings.Join(tmpl.SourceIPs, ",") != "203.0.113.0/24,2001:db8::/48" {
+		t.Fatalf("parsed template = %+v", tmpl)
+	}
+
+	recipient := generateTestAgeKey(t)
+	opts := LoadOptions{
+		Policy:        LoadPolicy{AllowedKeyTypes: []string{"age"}, AllowedRecipients: []string{recipient.recipient}},
+		AgeIdentities: []string{recipient.identity},
+	}
+	_, retained, err := DecryptForReload(encryptSOPSFixture(t, valid, [][]string{{recipient.recipient}}, 0), opts)
+	if err != nil {
+		t.Fatalf("DecryptForReload: %v", err)
+	}
+	defer retained.Close()
+
+	for name, extra := range map[string]string{
+		"empty entry":         "      source_ips: [\"\"]\n",
+		"slash zero ipv4":     "      source_ips: [\"0.0.0.0/0\"]\n",
+		"slash zero ipv6":     "      source_ips: [\"::/0\"]\n",
+		"host bits set":       "      source_ips: [\"203.0.113.5/24\"]\n",
+		"canonical duplicate": "      source_ips: [\"2001:0db8::/48\", \"2001:db8::/48\"]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := withAWS(extra)
+			if _, err := ParseStrict(bad); err == nil {
+				t.Fatalf("ParseStrict accepted %s", name)
+			}
+			enc := encryptSOPSFixture(t, bad, [][]string{{recipient.recipient}}, 0)
+			if _, _, err := retained.Reload(enc, opts); err == nil {
+				t.Fatalf("Reload accepted %s", name)
+			}
+		})
+	}
+}

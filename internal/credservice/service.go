@@ -137,8 +137,9 @@ type memoryCore struct {
 // A token identifies a resource within a session. Its backing grants
 // can change without changing the token, which is stored only as a hash.
 type tokenKey struct {
-	pair    grants.Pair
-	project string
+	pair        grants.Pair
+	project     string
+	awsSourceIP string
 }
 
 type tokenApproval struct {
@@ -199,9 +200,17 @@ func (s pairGrantSpec) expiry(now time.Time) time.Time {
 }
 
 type pairWithSpec struct {
-	pair  grants.Pair
-	spec  pairGrantSpec
-	scope []grants.Pair
+	pair        grants.Pair
+	spec        pairGrantSpec
+	scope       []grants.Pair
+	awsSourceIP string
+}
+
+func (g *grantState) awsSourceIP() string {
+	if g != nil && g.awsLease != nil {
+		return g.awsLease.SourceIP
+	}
+	return ""
 }
 
 type grantState struct {
@@ -384,12 +393,12 @@ func generateSecretToken() (plain string, hash [32]byte, err error) {
 	return plain, sha256.Sum256([]byte(plain)), nil
 }
 
-func tokenBinding(pair grants.Pair) (tokenKey, string) {
+func tokenBinding(pair grants.Pair, awsSourceIP string) (tokenKey, string) {
 	switch {
 	case secretpolicy.IsPermission(pair.Permission):
 		return tokenKey{pair: pair}, pair.Target.Destination
 	case aws.IsPermission(pair.Permission):
-		return tokenKey{pair: pair}, pair.Target.AWS.Endpoint()
+		return tokenKey{pair: pair, awsSourceIP: awsSourceIP}, pair.Target.AWS.Endpoint()
 	case pair.Target.Kind == grants.TargetCloudflare:
 		return tokenKey{pair: pair}, ""
 	default:
@@ -436,7 +445,7 @@ func (c *memoryCore) forgetTokenLocked(rec *tokenRecord) {
 // bindExistingTokenLocked adds the approval to an already issued token
 // immediately, even before the agent polls for the approval result.
 func (c *memoryCore) bindExistingTokenLocked(s *sessionState, g *grantState, pair grants.Pair) {
-	key, _ := tokenBinding(pair)
+	key, _ := tokenBinding(pair, g.awsSourceIP())
 	if rec := s.tokenIndex[key]; rec != nil {
 		rec.attach(g)
 	}
@@ -460,6 +469,7 @@ func (rec *tokenRecord) metadata(now time.Time) IssuedToken {
 		}
 	case aws.IsPermission(pair.Permission):
 		out.AWSTarget = pair.Target.AWS.String()
+		out.SourceIP = rec.key.awsSourceIP
 	case pair.Target.Kind == grants.TargetCloudflare:
 		out.Secret = pair.String()
 	}
@@ -476,16 +486,23 @@ func (c *memoryCore) updateTokenMetadataLocked(tokens []IssuedToken, now time.Ti
 	}
 }
 
-func (c *memoryCore) reusedTokensLocked(s *sessionState, pairs []grants.Pair, issued []IssuedToken, now time.Time) []IssuedToken {
+func (c *memoryCore) hasLiveTokenBackingLocked(s *sessionState, rec *tokenRecord, ps pairWithSpec, now time.Time) bool {
+	if ps.awsSourceIP != "" {
+		return c.bestTokenGrantLocked(rec, now) != nil
+	}
+	return c.findLiveGrantForPairLocked(s, ps.pair, now, 0) != nil
+}
+
+func (c *memoryCore) reusedTokensLocked(s *sessionState, specs []pairWithSpec, issued []IssuedToken, now time.Time) []IssuedToken {
 	newHashes := make(map[[32]byte]bool)
 	for _, token := range issued {
 		newHashes[sha256.Sum256([]byte(token.Token))] = true
 	}
 	var reused []IssuedToken
-	for _, pair := range pairs {
-		key, _ := tokenBinding(pair)
+	for _, ps := range specs {
+		key, _ := tokenBinding(ps.pair, ps.awsSourceIP)
 		if rec := s.tokenIndex[key]; rec != nil && !newHashes[rec.hash] &&
-			c.findLiveGrantForPairLocked(s, pair, now, 0) != nil {
+			c.hasLiveTokenBackingLocked(s, rec, ps, now) {
 			reused = append(reused, rec.metadata(now))
 			newHashes[rec.hash] = true
 		}
@@ -494,7 +511,7 @@ func (c *memoryCore) reusedTokensLocked(s *sessionState, pairs []grants.Pair, is
 }
 
 func (c *memoryCore) issueTokenLocked(s *sessionState, g *grantState, pair grants.Pair) (IssuedToken, deferredMint, error) {
-	key, destination := tokenBinding(pair)
+	key, destination := tokenBinding(pair, g.awsSourceIP())
 	if key == (tokenKey{}) {
 		return IssuedToken{}, deferredMint{}, nil
 	}
@@ -516,7 +533,7 @@ func (c *memoryCore) issueTokenLocked(s *sessionState, g *grantState, pair grant
 		rec.ctx, rec.cancel = context.WithCancel(s.ctx)
 		s.tokenIndex[key] = rec
 		for _, held := range s.grants {
-			heldKey, _ := tokenBinding(held.pairs[0])
+			heldKey, _ := tokenBinding(held.pairs[0], held.awsSourceIP())
 			if heldKey == key && c.isGrantLiveLocked(held, c.now().UTC()) {
 				rec.attach(held)
 			}
@@ -551,9 +568,28 @@ func (c *memoryCore) RotateToken(client, clientHash, sessionKey string, input Pa
 	if err != nil {
 		return IssuedToken{}, err
 	}
-	key, _ := tokenBinding(pair)
+	var awsSourceIP string
+	if aws.IsPermission(pair.Permission) {
+		tmpl := c.cfg.AWS.Templates[pair.Target.AWS.Template]
+		if tmpl.SourceIPFromAgent {
+			if input.SourceIP == "" {
+				return IssuedToken{}, fmt.Errorf("aws: template %q has source_ip_from_agent enabled; rotate_token requires source_ip", pair.Target.AWS.Template)
+			}
+			addr, err := aws.ParseAgentSourceIP(input.SourceIP)
+			if err != nil {
+				return IssuedToken{}, err
+			}
+			awsSourceIP = addr.String()
+		} else if input.SourceIP != "" {
+			return IssuedToken{}, fmt.Errorf("aws: template %q does not accept source_ip", pair.Target.AWS.Template)
+		}
+	} else if input.SourceIP != "" {
+		return IssuedToken{}, errors.New("source_ip is only supported for aws:assume")
+	}
+	key, _ := tokenBinding(pair, awsSourceIP)
 	rec := s.tokenIndex[key]
-	if rec == nil || c.findLiveGrantForPairLocked(s, pair, now, 0) == nil || c.bestTokenGrantLocked(rec, now) == nil {
+	if rec == nil || c.bestTokenGrantLocked(rec, now) == nil ||
+		(!aws.IsPermission(pair.Permission) && c.findLiveGrantForPairLocked(s, pair, now, 0) == nil) {
 		return IssuedToken{}, ErrAccessDenied
 	}
 	plain, hash, err := generateSecretToken()
@@ -935,11 +971,14 @@ func (c *memoryCore) lookupSessionLocked(sessionKey, client string, now time.Tim
 
 // A finite grant covers a request only while it has the full requested
 // duration remaining, and a sliding request requires a sliding grant.
-func (c *memoryCore) findCoveringGrantLocked(s *sessionState, reqPair grants.Pair, spec pairGrantSpec, now time.Time, repoID int64) *grantState {
+func (c *memoryCore) findCoveringGrantLocked(s *sessionState, reqPair grants.Pair, spec pairGrantSpec, now time.Time, repoID int64, awsSourceIP string) *grantState {
 	var best *grantState
 	checkCandidates := func(list []*grantState) {
 		for _, g := range list {
 			if !c.isGrantLiveLocked(g, now) || !matchesRepoBinding(g, reqPair, repoID) {
+				continue
+			}
+			if g.awsSourceIP() != awsSourceIP {
 				continue
 			}
 			if g.hetznerScope != nil && !slices.ContainsFunc(g.hetznerScope, func(p grants.Pair) bool {
@@ -1124,9 +1163,9 @@ func (c *memoryCore) RequestAccess(ctx context.Context, req RequestAccessInput) 
 		describeSurvivingGrantsLocked(res, autoGrants)
 		c.mu.Unlock()
 	}
-	res.Failures = failures
+	res.Failures = append(res.Failures, failures...)
 	if res.RequestID == "" && len(res.AutoGrantedPairs) == 0 {
-		return nil, failuresError(failures)
+		return nil, failuresError(res.Failures)
 	}
 	return res, nil
 }
@@ -1165,8 +1204,20 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	}
 
 	specByPair := make(map[grants.Pair]pairGrantSpec, len(parsed))
+	sourceIPByPair := make(map[grants.Pair]string, len(parsed))
 	for i, pair := range parsed {
 		input := req.Pairs[i]
+		var awsSourceIP string
+		if aws.IsPermission(pair.Permission) {
+			tmpl := cfg.AWS.Templates[pair.Target.AWS.Template]
+			var err error
+			awsSourceIP, err = tmpl.ValidateAgentSourceIP(input.SourceIP)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", pair, err)
+			}
+		} else if input.SourceIP != "" {
+			return nil, fmt.Errorf("%s: source_ip is only supported for aws:assume", pair)
+		}
 		lifetime, refresh := input.Lifetime, input.Refresh
 		if lifetime == "" {
 			lifetime = req.Lifetime
@@ -1183,13 +1234,17 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 				(previous.lifetimeLabel == "default") != (spec.lifetimeLabel == "default") {
 				return nil, fmt.Errorf("conflicting lifetimes or refresh settings for %s", pair)
 			}
+			if sourceIPByPair[pair] != awsSourceIP {
+				return nil, fmt.Errorf("conflicting source_ip settings for %s", pair)
+			}
 			continue
 		}
 		specByPair[pair] = spec
+		sourceIPByPair[pair] = awsSourceIP
 	}
 	specs := make([]pairWithSpec, 0, len(canonicalPairs))
 	for _, pair := range canonicalPairs {
-		specs = append(specs, pairWithSpec{pair: pair, spec: specByPair[pair]})
+		specs = append(specs, pairWithSpec{pair: pair, spec: specByPair[pair], awsSourceIP: sourceIPByPair[pair]})
 	}
 	for i := range specs {
 		specs[i].scope = hetznerGrantScope(specs[i].pair, specs)
@@ -1267,7 +1322,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	var missing []pairWithSpec
 	coveringGrants := make([]*grantState, 0, len(specs))
 	for _, ps := range specs {
-		if cg := c.findCoveringGrantLocked(s, ps.pair, ps.spec, now, repoBindings[repoSlug(ps.pair)].id); cg != nil {
+		if cg := c.findCoveringGrantLocked(s, ps.pair, ps.spec, now, repoBindings[repoSlug(ps.pair)].id, ps.awsSourceIP); cg != nil {
 			coveringGrants = append(coveringGrants, cg)
 		} else {
 			missing = append(missing, ps)
@@ -1288,7 +1343,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 
 		return &RequestAccessResult{
 			AlreadyGranted: true,
-			ReusedTokens:   c.reusedTokensLocked(s, canonicalPairs, nil, now),
+			ReusedTokens:   c.reusedTokensLocked(s, specs, nil, now),
 			SessionKey:     newSessionKey,
 			SessionID:      s.id,
 			Status:         RequestApproved,
@@ -1300,14 +1355,35 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	}
 
 	// Split missing pairs into approval:none (auto-granted immediately, grouped
-	// by effective spec) and pairs that require Pocket ID approval (§6a).
+	// by effective spec) and pairs that require human approval (§6a).
+	// IsAutoApprovedPair already drops the automatic path for source_ip_from_agent
+	// templates without an operator source_ips ceiling; if a human approver exists
+	// the pair enters approvalSpecs, otherwise only that pair is rejected.
 	var autoSpecs, approvalSpecs []pairWithSpec
+	var rejectedFailures []PairFailure
 	for _, ps := range missing {
 		if c.isAutoApprovedPair(ps.pair) {
 			autoSpecs = append(autoSpecs, ps)
+		} else if aws.IsPermission(ps.pair.Permission) &&
+			cfg.AWS.Templates[ps.pair.Target.AWS.Template].SourceIPFromAgent &&
+			len(cfg.AWS.Templates[ps.pair.Target.AWS.Template].SourceIPs) == 0 &&
+			!cfg.HasApproverForPairs([]grants.Pair{ps.pair}) {
+			rejectedFailures = append(rejectedFailures, PairFailure{
+				Pair:   ps.pair,
+				Reason: fmt.Sprintf("AWS template %q has source_ip_from_agent without an operator source_ips ceiling and cannot be auto-approved (access: none)", ps.pair.Target.AWS.Template),
+			})
 		} else {
 			approvalSpecs = append(approvalSpecs, ps)
 		}
+	}
+	if len(autoSpecs) == 0 && len(approvalSpecs) == 0 && len(rejectedFailures) > 0 {
+		if newSessionKey != "" {
+			c.cancelSessionPendingLocked(s, "request rejected")
+			s.cancel()
+			delete(c.sessionsByID, s.id)
+			delete(c.sessionsByHash, s.keyHash)
+		}
+		return nil, failuresError(rejectedFailures)
 	}
 
 	var (
@@ -1344,7 +1420,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 				cancel:         gCancel,
 			}
 			if aws.IsPermission(item.pair.Permission) {
-				g.awsLease = aws.NewLease(item.pair.Target.AWS)
+				g.awsLease = aws.NewLease(item.pair.Target.AWS, item.awsSourceIP)
 			}
 			tok, mint, err := c.issueTokenLocked(s, g, item.pair)
 			if err != nil {
@@ -1383,7 +1459,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	}
 
 	c.updateTokenMetadataLocked(autoTokens, now)
-	autoReused := c.reusedTokensLocked(s, autoGrantedPairs, autoTokens, now)
+	autoReused := c.reusedTokensLocked(s, autoSpecs, autoTokens, now)
 	if len(approvalSpecs) == 0 {
 		return &RequestAccessResult{
 			GrantedImmediately: true,
@@ -1398,6 +1474,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			Lifetime:           autoLabel,
 			Refresh:            autoRefresh,
 			ExpiresAt:          autoExpiresAt,
+			Failures:           rejectedFailures,
 		}, nil
 	}
 
@@ -1487,6 +1564,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		Lifetime:         displayLifetime,
 		Refresh:          anyRefresh,
 		ExpiresAt:        expiresAt,
+		Failures:         rejectedFailures,
 	}, nil
 }
 
@@ -1517,7 +1595,11 @@ func approvalTerms(requestID string, specs []pairWithSpec) string {
 	fmt.Fprintf(digest, "%q\n", requestID)
 	for _, ps := range specs {
 		pair, spec := ps.pair, ps.spec
-		fmt.Fprintf(digest, "%q %q %d %q %t\n", pair.Permission, pair.Target.String(), spec.accessDur, spec.lifetimeLabel, spec.refresh)
+		if ps.awsSourceIP != "" {
+			fmt.Fprintf(digest, "%q %q %d %q %t %q\n", pair.Permission, pair.Target.String(), spec.accessDur, spec.lifetimeLabel, spec.refresh, ps.awsSourceIP)
+		} else {
+			fmt.Fprintf(digest, "%q %q %d %q %t\n", pair.Permission, pair.Target.String(), spec.accessDur, spec.lifetimeLabel, spec.refresh)
+		}
 	}
 	return hex.EncodeToString(digest.Sum(nil))
 }
@@ -1537,10 +1619,17 @@ func (c *memoryCore) ApprovePageView(_ context.Context, requestID string) (*Appr
 	specs := c.approvalSpecsLocked(pr)
 	pairViews := make([]ApprovePairView, 0, len(specs))
 	for _, ps := range specs {
-		pairViews = append(pairViews, ApprovePairView{
+		pv := ApprovePairView{
 			Pair: ps.pair, AccessDuration: ps.spec.accessDur,
 			Lifetime: ps.spec.lifetimeLabel, Refresh: ps.spec.refresh,
-		})
+			AWSSourceIP: ps.awsSourceIP,
+		}
+		if aws.IsPermission(ps.pair.Permission) {
+			if tmpl, ok := c.cfg.AWS.Templates[ps.pair.Target.AWS.Template]; ok {
+				pv.AWSIPLocked = len(tmpl.SourceIPs) > 0
+			}
+		}
+		pairViews = append(pairViews, pv)
 	}
 
 	for i := range pairViews {
@@ -1653,7 +1742,8 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 	// Resolve and verify after the repository check, while holding the same
 	// lock that guards grant issuance and config reload.
 	specs := c.approvalSpecsLocked(pr)
-	if submitted, ok := ctx.Value(approvalTermsCtxKey{}).(string); ok && submitted != approvalTerms(pr.id, specs) {
+	submitted, hasTerms := ctx.Value(approvalTermsCtxKey{}).(string)
+	if !hasTerms || submitted == "" || submitted != approvalTerms(pr.id, specs) {
 		return nil, ErrApprovalTermsChanged
 	}
 
@@ -1714,7 +1804,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		c.indexGrantLocked(s, g)
 		c.scheduleGrantExpiryLocked(g, now)
 		if aws.IsPermission(item.pair.Permission) {
-			g.awsLease = aws.NewLease(item.pair.Target.AWS)
+			g.awsLease = aws.NewLease(item.pair.Target.AWS, item.awsSourceIP)
 		}
 		c.bindExistingTokenLocked(s, g, item.pair)
 		pr.approvedTokenPairs = append(pr.approvedTokenPairs, approvedTokenPair{grantID: grantID, pair: item.pair})
@@ -1824,7 +1914,7 @@ func (c *memoryCore) AccessStatus(ctx context.Context, req AccessStatusInput) (*
 				return nil, tokErr
 			}
 			res.Tokens = toks
-			res.ReusedTokens = c.reusedTokensLocked(s, pr.pairs, toks, now)
+			res.ReusedTokens = c.reusedTokensLocked(s, pr.pairSpecs, toks, now)
 		}
 		c.mu.Unlock()
 		return c.finishAccessStatus(ctx, res, pr, mints)
@@ -1867,7 +1957,7 @@ func (c *memoryCore) AccessStatus(ctx context.Context, req AccessStatusInput) (*
 			return nil, tokErr
 		}
 		res.Tokens = toks
-		res.ReusedTokens = c.reusedTokensLocked(s, pr.pairs, toks, wakeNow)
+		res.ReusedTokens = c.reusedTokensLocked(s, pr.pairSpecs, toks, wakeNow)
 	}
 	c.mu.Unlock()
 	return c.finishAccessStatus(ctx, res, pr, mints)
@@ -2373,6 +2463,7 @@ func grantToView(g *grantState) GrantView {
 		ExpiresAt:      g.expiry(),
 		Refreshable:    g.refreshable,
 		AutoApproved:   g.autoApproved,
+		SourceIP:       g.awsSourceIP(),
 	}
 }
 

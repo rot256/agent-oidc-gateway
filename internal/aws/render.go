@@ -6,8 +6,13 @@ import (
 )
 
 // RenderIssuedToken writes the issued-token line of an AWS gateway token for
-// target (the canonical aws:assume target) and its destination.
-func RenderIssuedToken(b *strings.Builder, target, destination, token string) {
+// target (the canonical aws:assume target), its destination, and optional
+// agent-reported source IP.
+func RenderIssuedToken(b *strings.Builder, target, destination, sourceIP, token string) {
+	if sourceIP != "" {
+		fmt.Fprintf(b, "token (%s %s, %s, source_ip %s; shown once): %s\n", Permission, target, destination, sourceIP, token)
+		return
+	}
 	fmt.Fprintf(b, "token (%s %s, %s; shown once): %s\n", Permission, target, destination, token)
 }
 
@@ -18,7 +23,19 @@ func RenderCapabilities(b *strings.Builder, templates []TemplateDescription, wri
 	if len(templates) > 0 {
 		b.WriteString("\nAWS role templates:\n")
 		for _, template := range templates {
-			fmt.Fprintf(b, "  - %s %s (docs: %s%s)\n", Permission, template.Name, DocsTopicPrefix, template.Name)
+			switch {
+			case template.SourceIPFromAgent && len(template.SourceIPs) > 0:
+				fmt.Fprintf(b, "  - %s %s (ip-locked, requires source_ip within %s; docs: %s%s)\n",
+					Permission, template.Name, strings.Join(template.SourceIPs, ", "), DocsTopicPrefix, template.Name)
+			case template.SourceIPFromAgent:
+				fmt.Fprintf(b, "  - %s %s (ip-locked, requires source_ip; docs: %s%s)\n",
+					Permission, template.Name, DocsTopicPrefix, template.Name)
+			case len(template.SourceIPs) > 0:
+				fmt.Fprintf(b, "  - %s %s (ip-locked: %s; docs: %s%s)\n",
+					Permission, template.Name, strings.Join(template.SourceIPs, ", "), DocsTopicPrefix, template.Name)
+			default:
+				fmt.Fprintf(b, "  - %s %s (docs: %s%s)\n", Permission, template.Name, DocsTopicPrefix, template.Name)
+			}
 			writeDescription(b, template.Description, "    ")
 		}
 	}

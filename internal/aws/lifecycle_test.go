@@ -326,3 +326,189 @@ func TestAWSFiniteSlidingVendsAcrossPolicyDeadlineThenExpires(t *testing.T) {
 		t.Fatalf("expired grant vended credentials: %d", out.Code)
 	}
 }
+
+func TestAWSSourceIPLockVendingAndForwardingHeadersIgnored(t *testing.T) {
+	templates := map[string]aws.Template{
+		"locked": {
+			RoleARN:       testAWSRole,
+			SessionPolicy: testAWSPolicy,
+			SourceIPs:     []string{"203.0.113.0/24", "2001:db8::/48"},
+		},
+	}
+	e := newAWSTestEnv(t, templates, []string{"aws:assume locked"})
+	tok := e.grant(t, "", "locked").Tokens[0]
+
+	// Forwarding headers must never alter or widen the enforced CIDRs.
+	hdr := http.Header{
+		"Authorization":   {tok.Token},
+		"X-Forwarded-For": {"198.51.100.99"},
+		"X-Real-IP":       {"198.51.100.99"},
+		"Forwarded":       {"for=198.51.100.99"},
+	}
+	if out := e.get(tok.Destination, hdr); out.Code != http.StatusOK {
+		t.Fatalf("vend locked template: %d %s", out.Code, out.Body)
+	}
+	policy := e.lastPolicy.Load().(string)
+	for _, want := range []string{
+		`"NotIpAddress":{"aws:SourceIp":["203.0.113.0/24","2001:db8::/48"]}`,
+		`"Null":{"aws:SourceIp":"true"}`,
+		`"BoolIfExists":{"aws:ViaAWSService":"false"}`,
+	} {
+		if !strings.Contains(policy, want) {
+			t.Errorf("vended policy missing %s:\n%s", want, policy)
+		}
+	}
+	if strings.Contains(policy, "198.51.100.99") {
+		t.Fatalf("forwarding header leaked into policy: %s", policy)
+	}
+}
+
+func TestAWSSourceIPFromAgentLifecycle(t *testing.T) {
+	templates := map[string]aws.Template{
+		"ceiling": {
+			RoleARN:           testAWSRole,
+			SessionPolicy:     testAWSPolicy,
+			SourceIPs:         []string{"203.0.113.0/24", "2001:db8::/48"},
+			SourceIPFromAgent: true,
+		},
+		"agent-only": {
+			RoleARN:           testAWSRole,
+			SessionPolicy:     testAWSPolicy,
+			SourceIPFromAgent: true,
+		},
+		"static": {
+			RoleARN:       testAWSRole,
+			SessionPolicy: testAWSPolicy,
+			SourceIPs:     []string{"203.0.113.0/24"},
+		},
+	}
+	e := newAWSTestEnv(t, templates, []string{"aws:assume ceiling", "aws:assume agent-only", "aws:assume static"})
+	ctx := t.Context()
+
+	// Reject missing source_ip, auto-approved agent-only without ceiling, out-of-ceiling IP, CIDR ranges, unexpected source_ip, and conflicting duplicates.
+	for name, pairs := range map[string][]credservice.PairInput{
+		"missing required source_ip":    {{Permission: aws.Permission, Target: "ceiling"}},
+		"missing agent-only source_ip":  {{Permission: aws.Permission, Target: "agent-only"}},
+		"auto-approved without ceiling": {{Permission: aws.Permission, Target: "agent-only", SourceIP: "203.0.113.7"}},
+		"outside ceiling":               {{Permission: aws.Permission, Target: "ceiling", SourceIP: "198.51.100.7"}},
+		"range instead of single IP":    {{Permission: aws.Permission, Target: "ceiling", SourceIP: "203.0.113.0/24"}},
+		"host cidr instead of ip":       {{Permission: aws.Permission, Target: "ceiling", SourceIP: "203.0.113.7/32"}},
+		"unexpected on static":          {{Permission: aws.Permission, Target: "static", SourceIP: "203.0.113.7"}},
+		"conflicting duplicate pairs": {
+			{Permission: aws.Permission, Target: "ceiling", SourceIP: "203.0.113.7"},
+			{Permission: aws.Permission, Target: "ceiling", SourceIP: "203.0.113.8"},
+		},
+	} {
+		if _, err := e.mgr.RequestAccess(ctx, credservice.RequestAccessInput{Pairs: pairs}); err == nil {
+			t.Errorf("%s: RequestAccess unexpectedly succeeded", name)
+		}
+	}
+
+	// Valid IPv4 inside ceiling (with duplicate matching IP deduplicated): vends with exact /32, NOT the /24 ceiling.
+	res1, err := e.mgr.RequestAccess(ctx, credservice.RequestAccessInput{
+		Pairs: []credservice.PairInput{
+			{Permission: aws.Permission, Target: "ceiling", SourceIP: "203.0.113.7"},
+			{Permission: aws.Permission, Target: "ceiling", SourceIP: "203.0.113.7"},
+		},
+	})
+	if err != nil || len(res1.Tokens) != 1 {
+		t.Fatalf("grant ip1: %+v, %v", res1, err)
+	}
+	tok1 := res1.Tokens[0]
+	if tok1.SourceIP != "203.0.113.7" {
+		t.Fatalf("IssuedToken.SourceIP = %q, want 203.0.113.7", tok1.SourceIP)
+	}
+	if out := e.get(tok1.Destination, http.Header{"Authorization": {tok1.Token}}); out.Code != http.StatusOK {
+		t.Fatalf("vend ip1: %d %s", out.Code, out.Body)
+	}
+	p1 := e.lastPolicy.Load().(string)
+	if !strings.Contains(p1, `"NotIpAddress":{"aws:SourceIp":["203.0.113.7/32"]}`) || strings.Contains(p1, "203.0.113.0/24") {
+		t.Fatalf("expected exact /32 lock, got: %s", p1)
+	}
+
+	// Even when only ONE live handle exists, source_ip_from_agent requires source_ip on RotateToken.
+	if _, err := e.mgr.RotateToken("", "", res1.SessionKey, credservice.PairInput{
+		Permission: aws.Permission, Target: "ceiling",
+	}); err == nil || !strings.Contains(err.Error(), "source_ip") {
+		t.Fatalf("unqualified single-handle RotateToken error = %v, want error requiring source_ip", err)
+	}
+	if out := e.get(tok1.Destination, http.Header{"Authorization": {tok1.Token}}); out.Code != http.StatusOK {
+		t.Fatalf("rejected unqualified RotateToken damaged existing handle: %d", out.Code)
+	}
+
+	// Mismatched source_ip on RotateToken must fail and leave the live handle intact.
+	if _, err := e.mgr.RotateToken("", "", res1.SessionKey, credservice.PairInput{
+		Permission: aws.Permission, Target: "ceiling", SourceIP: "203.0.113.99",
+	}); err == nil {
+		t.Fatal("RotateToken with wrong source_ip unexpectedly succeeded")
+	}
+	if out := e.get(tok1.Destination, http.Header{"Authorization": {tok1.Token}}); out.Code != http.StatusOK {
+		t.Fatalf("mismatched RotateToken damaged existing handle: %d", out.Code)
+	}
+
+	// Same IP in same session is already covered and reports the existing handle with source_ip as reused.
+	again, err := e.mgr.RequestAccess(ctx, credservice.RequestAccessInput{
+		SessionKey: res1.SessionKey,
+		Pairs:      []credservice.PairInput{{Permission: aws.Permission, Target: "ceiling", SourceIP: "203.0.113.7"}},
+	})
+	if err != nil || !again.AlreadyGranted || len(again.ReusedTokens) != 1 || again.ReusedTokens[0].SourceIP != "203.0.113.7" || len(again.Tokens) != 0 {
+		t.Fatalf("same IP should be already granted with reused handle: %+v, %v", again, err)
+	}
+
+	// A new IP in the same session is NOT covered, issues a new grant and distinct token, and does not reuse tok1.
+	res2, err := e.mgr.RequestAccess(ctx, credservice.RequestAccessInput{
+		SessionKey: res1.SessionKey,
+		Pairs:      []credservice.PairInput{{Permission: aws.Permission, Target: "ceiling", SourceIP: "2001:0DB8::0007"}},
+	})
+	if err != nil || res2.AlreadyGranted || len(res2.Tokens) != 1 || len(res2.ReusedTokens) != 0 || res2.Tokens[0].Token == tok1.Token || res2.Tokens[0].SourceIP != "2001:db8::7" {
+		t.Fatalf("new IP should issue a distinct grant and token: %+v, %v", res2, err)
+	}
+	tok2 := res2.Tokens[0]
+	if out := e.get(tok2.Destination, http.Header{"Authorization": {tok2.Token}}); out.Code != http.StatusOK {
+		t.Fatalf("vend ip2: %d %s", out.Code, out.Body)
+	}
+	p2 := e.lastPolicy.Load().(string)
+	if !strings.Contains(p2, `"NotIpAddress":{"aws:SourceIp":["2001:db8::7/128"]}`) {
+		t.Fatalf("expected canonical /128 lock, got: %s", p2)
+	}
+
+	// Refreshing tok1 later still binds to 203.0.113.7/32.
+	e.seconds.Store(880)
+	if out := e.get(tok1.Destination, http.Header{"Authorization": {tok1.Token}}); out.Code != http.StatusOK {
+		t.Fatalf("refresh ip1: %d %s", out.Code, out.Body)
+	}
+	p1Refresh := e.lastPolicy.Load().(string)
+	if !strings.Contains(p1Refresh, `"NotIpAddress":{"aws:SourceIp":["203.0.113.7/32"]}`) {
+		t.Fatalf("refresh lost bound source_ip: %s", p1Refresh)
+	}
+
+	// Ambiguous RotateToken (two live handles differing only by source_ip, no selector) must fail without touching either handle.
+	if _, err := e.mgr.RotateToken("", "", res1.SessionKey, credservice.PairInput{
+		Permission: aws.Permission, Target: "ceiling",
+	}); err == nil || !strings.Contains(err.Error(), "source_ip") {
+		t.Fatalf("ambiguous RotateToken error = %v, want error asking for source_ip", err)
+	}
+	if out := e.get(tok1.Destination, http.Header{"Authorization": {tok1.Token}}); out.Code != http.StatusOK {
+		t.Fatalf("ambiguous RotateToken invalidated ip1 handle: %d", out.Code)
+	}
+	if out := e.get(tok2.Destination, http.Header{"Authorization": {tok2.Token}}); out.Code != http.StatusOK {
+		t.Fatalf("ambiguous RotateToken invalidated ip2 handle: %d", out.Code)
+	}
+
+	// RotateToken with source_ip rotates only that IP's token and leaves the other IP's handle live.
+	rotated, err := e.mgr.RotateToken("", "", res1.SessionKey, credservice.PairInput{
+		Permission: aws.Permission, Target: "ceiling", SourceIP: "203.0.113.7",
+	})
+	if err != nil || rotated.Token == "" || rotated.Token == tok1.Token || rotated.SourceIP != "203.0.113.7" {
+		t.Fatalf("RotateToken(source_ip): %+v, %v", rotated, err)
+	}
+	if out := e.get(tok1.Destination, http.Header{"Authorization": {tok1.Token}}); out.Code != http.StatusForbidden {
+		t.Fatalf("old token still worked after rotate: %d", out.Code)
+	}
+	if out := e.get(rotated.Destination, http.Header{"Authorization": {rotated.Token}}); out.Code != http.StatusOK {
+		t.Fatalf("rotated token failed: %d", out.Code)
+	}
+	if out := e.get(tok2.Destination, http.Header{"Authorization": {tok2.Token}}); out.Code != http.StatusOK {
+		t.Fatalf("other IP token affected by rotate: %d", out.Code)
+	}
+}

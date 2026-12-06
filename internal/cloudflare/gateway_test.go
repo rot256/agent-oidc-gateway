@@ -130,6 +130,13 @@ func (g *gateway) direct(value, apiPath string) int {
 	return resp.StatusCode
 }
 
+func (g *gateway) approveWithTerms(ctx context.Context, reqID, actor string, groups []string) (*credservice.ApproveRequestResult, error) {
+	if view, err := g.svc.ApprovePageView(ctx, reqID); err == nil {
+		ctx = credservice.WithApprovalTerms(ctx, view.Terms)
+	}
+	return g.svc.ApproveRequest(ctx, reqID, actor, groups)
+}
+
 // approve requests pairs, has alice approve them and collects the gwt_ tokens.
 func (g *gateway) approve(pairs ...credservice.PairInput) (sessionKey, sessionID string, toks []credservice.IssuedToken) {
 	g.t.Helper()
@@ -138,7 +145,7 @@ func (g *gateway) approve(pairs ...credservice.PairInput) (sessionKey, sessionID
 	if err != nil {
 		g.t.Fatal(err)
 	}
-	if _, err := g.svc.ApproveRequest(ctx, res.RequestID, "alice", nil); err != nil {
+	if _, err := g.approveWithTerms(ctx, res.RequestID, "alice", nil); err != nil {
 		g.t.Fatal(err)
 	}
 	st, err := g.svc.AccessStatus(ctx, credservice.AccessStatusInput{Client: agentClient, SessionKey: res.SessionKey, RequestID: res.RequestID})
@@ -359,7 +366,7 @@ func TestMintFailureIsGrantError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.svc.ApproveRequest(ctx, res.RequestID, "alice", nil); err != nil {
+	if _, err := g.approveWithTerms(ctx, res.RequestID, "alice", nil); err != nil {
 		t.Fatal(err)
 	}
 	f.SetCreateFailure("Maximum number of API tokens reached")
@@ -527,7 +534,7 @@ func TestFailedMintKeepsOtherPairs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.svc.ApproveRequest(ctx, res.RequestID, "alice", nil); err != nil {
+	if _, err := g.approveWithTerms(ctx, res.RequestID, "alice", nil); err != nil {
 		t.Fatal(err)
 	}
 	f.SetCreateFailure("Maximum number of API tokens reached")
@@ -637,7 +644,7 @@ func TestNeverGrantMintsBoundedCloudflareToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.svc.ApproveRequest(ctx, res.RequestID, "alice", nil); err != nil {
+	if _, err := g.approveWithTerms(ctx, res.RequestID, "alice", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := g.svc.AccessStatus(ctx, credservice.AccessStatusInput{Client: agentClient, SessionKey: res.SessionKey, RequestID: res.RequestID}); err != nil {
@@ -688,7 +695,7 @@ func TestFailuresPersistAcrossPolls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.svc.ApproveRequest(ctx, res.RequestID, "alice", nil); err != nil {
+	if _, err := g.approveWithTerms(ctx, res.RequestID, "alice", nil); err != nil {
 		t.Fatal(err)
 	}
 	f.SetCreateFailure("Maximum number of API tokens reached")

@@ -365,6 +365,7 @@ func TestTimingApproveRacesRequestExpiry(t *testing.T) {
 		for round := range rounds {
 			atExpiry := round%2 == 1
 			r := timingRequest(t, mgr, "", "", nil)
+			approveCtx := approveCtxWithTerms(ctx, mgr, r.RequestID)
 			at := time.Now().Add(requestExpiryDuration)
 			if !atExpiry {
 				at = at.Add(-tick)
@@ -377,7 +378,7 @@ func TestTimingApproveRacesRequestExpiry(t *testing.T) {
 				go func() {
 					defer wg.Done()
 					time.Sleep(time.Until(at))
-					res, err := mgr.ApproveRequest(ctx, r.RequestID, "approver-1", nil)
+					res, err := mgr.ApproveRequest(approveCtx, r.RequestID, "approver-1", nil)
 					switch {
 					case err == nil && res.Status == RequestApproved:
 						approved.Add(1)
@@ -743,11 +744,12 @@ func TestTimingApprovalRejectsIdleExpiredSession(t *testing.T) {
 
 		early := timingRequest(t, mgr, "", "", nil)
 		late := timingRequest(t, mgr, "", "", nil)
+		lateCtx := approveCtxWithTerms(ctx, mgr, late.RequestID)
 		time.Sleep(time.Second - tick)
 		approveRequest(t, mgr, early.RequestID)
 		time.Sleep(tick)
 
-		if _, err := mgr.ApproveRequest(ctx, late.RequestID, "approver-1", nil); !errors.Is(err, ErrInvalidSession) {
+		if _, err := mgr.ApproveRequest(lateCtx, late.RequestID, "approver-1", nil); !errors.Is(err, ErrInvalidSession) {
 			t.Fatalf("approval at idle deadline: %v, want ErrInvalidSession", err)
 		}
 		if _, ok := mgr.SessionLive(late.SessionID); ok {

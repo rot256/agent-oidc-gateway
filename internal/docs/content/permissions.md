@@ -41,5 +41,5 @@ Configured projects appear in `capabilities()` under `hetzner_projects`.
 - `sign:commit` (target must be empty `""`): sign Git commits that match the configured author and committer identity.
 - `token:use` (target `https://host[:port]` or `<secret>@https://host[:port]`): use a registered tokenized API secret bound to that exact destination.
 - `ssh:<box>:<account>`, `ssh:<box>:<account>:exec`, `ssh:<box>:<account>:sftp` (target `<box>`): SSH access to a configured box as that account.
-- `aws:assume` (target `<template>` or `<template>@<exact-resource-arn>`), when AWS is configured. Obtain temporary AWS credentials. Use the template's `aws:<template>` docs topic for setup.
+- `aws:assume` (target `<template>` or `<template>@<exact-resource-arn>`), when AWS is configured. Obtain temporary AWS credentials. Templates with `source_ip_from_agent` require a single public IPv4 or IPv6 `source_ip` field on the pair. Use the template's `aws:<template>` docs topic for setup.
 - `cloudflare:<scope>` (target a zone name such as `example.com`, or `account`), when Cloudflare is configured: call the Cloudflare API with a token the gateway mints for that one zone or the account. See the `cloudflare` docs topic.

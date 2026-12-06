@@ -264,7 +264,11 @@ func (g *concGateway) grant(t *testing.T, client string, pairs ...credservice.Pa
 	if err != nil {
 		t.Fatalf("RequestAccess: %v", err)
 	}
-	ap, err := g.svc.ApproveRequest(ctx, req.RequestID, "approver-1", nil)
+	view, err := g.svc.ApprovePageView(ctx, req.RequestID)
+	if err != nil {
+		t.Fatalf("ApprovePageView: %v", err)
+	}
+	ap, err := g.svc.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), req.RequestID, "approver-1", nil)
 	if err != nil {
 		t.Fatalf("ApproveRequest: %v", err)
 	}

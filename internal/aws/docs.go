@@ -13,8 +13,21 @@ var agentDocs string
 const DocsTopicPrefix = "aws:"
 
 func RenderDocs(template TemplateDescription) string {
-	return fmt.Sprintf("# AWS template %s\n\n%s\n\nRequest permission `%s` with target `%s` or `%s@<exact-resource-arn>`. The token destination is `%s%s`.\n\n%s",
-		template.Name, template.Description, Permission, template.Name, template.Name, Endpoint, template.Name, strings.TrimSpace(agentDocs))
+	var b strings.Builder
+	fmt.Fprintf(&b, "# AWS template %s\n\n%s\n\nRequest permission `%s` with target `%s` or `%s@<exact-resource-arn>`. The token destination is `%s%s`.",
+		template.Name, template.Description, Permission, template.Name, template.Name, Endpoint, template.Name)
+	switch {
+	case template.SourceIPFromAgent && len(template.SourceIPs) > 0:
+		fmt.Fprintf(&b, "\n\nThis template is source-IP locked (`source_ip_from_agent: true`) with an operator ceiling of `%s`. Pass a single public IPv4 or IPv6 address in the pair's `source_ip` field (no CIDR ranges) that falls within those ranges. Check the IPv4 address AWS sees with `curl -fsS https://checkip.amazonaws.com` (IPv6 and split egress paths can differ). The reported IP is shown to the approver and locked into the vended credentials (`/32` or `/128`); a new IP requires a new request.",
+			strings.Join(template.SourceIPs, "`, `"))
+	case template.SourceIPFromAgent:
+		b.WriteString("\n\nThis template is source-IP locked (`source_ip_from_agent: true`). Pass a single public IPv4 or IPv6 address in the pair's `source_ip` field (no CIDR ranges). Check the IPv4 address AWS sees with `curl -fsS https://checkip.amazonaws.com` (IPv6 and split egress paths can differ). The reported IP is shown to the approver and locked into the vended credentials (`/32` or `/128`); a new IP requires a new request.")
+	case len(template.SourceIPs) > 0:
+		fmt.Fprintf(&b, "\n\nThis template is source-IP locked to `%s`. Vended credentials only authorize calls from those CIDRs over public AWS endpoints; calls from other IPs or through VPC endpoints (where `aws:SourceIp` is absent) are denied unless made by an AWS service on your behalf (`aws:ViaAWSService`).",
+			strings.Join(template.SourceIPs, "`, `"))
+	}
+	fmt.Fprintf(&b, "\n\n%s", strings.TrimSpace(agentDocs))
+	return b.String()
 }
 
 // LookupDocs returns the docs topic of the template named name (the part

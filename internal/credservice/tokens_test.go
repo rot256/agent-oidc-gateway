@@ -91,7 +91,7 @@ func TestTokenLifecycle_ApproveAuthorizeExpireRevokeAndSessionEnd(t *testing.T) 
 	}
 
 	// Authorized approver approves A.
-	if _, err := mgr.ApproveRequest(ctx, reqA.RequestID, "approver-1", nil); err != nil {
+	if _, err := mgr.ApproveRequest(approveCtxWithTerms(ctx, mgr, reqA.RequestID), reqA.RequestID, "approver-1", nil); err != nil {
 		t.Fatalf("ApproveRequest A: %v", err)
 	}
 
@@ -106,7 +106,7 @@ func TestTokenLifecycle_ApproveAuthorizeExpireRevokeAndSessionEnd(t *testing.T) 
 	if _, err := mgr.AccessStatus(ctx, AccessStatusInput{SessionKey: reqB.SessionKey, RequestID: reqA.RequestID}); !errors.Is(err, ErrRequestNotFound) {
 		t.Fatalf("Session B AccessStatus on A's request = %v, want ErrRequestNotFound", err)
 	}
-	if _, err := mgr.ApproveRequest(ctx, reqB.RequestID, "approver-1", nil); err != nil {
+	if _, err := mgr.ApproveRequest(approveCtxWithTerms(ctx, mgr, reqB.RequestID), reqB.RequestID, "approver-1", nil); err != nil {
 		t.Fatalf("ApproveRequest B: %v", err)
 	}
 

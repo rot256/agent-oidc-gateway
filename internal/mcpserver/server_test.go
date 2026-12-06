@@ -19,6 +19,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
@@ -219,7 +220,9 @@ func TestMCPStreamableHTTP_EndToEndFlow(t *testing.T) {
 	// 4. Approve in background and long-poll via access_status.
 	go func() {
 		time.Sleep(20 * time.Millisecond)
-		_, _ = svc.ApproveRequest(context.Background(), parsed.RequestID, "approver-1", nil)
+		if view, err := svc.ApprovePageView(context.Background(), parsed.RequestID); err == nil {
+			_, _ = svc.ApproveRequest(credservice.WithApprovalTerms(context.Background(), view.Terms), parsed.RequestID, "approver-1", nil)
+		}
 	}()
 	stRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "access_status",
@@ -428,7 +431,11 @@ func TestMCP_NilLoggerUpstreamErrorRedactionAndDisconnectCancel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ApproveRequest(ctx, req2.RequestID, "approver-1", nil); err != nil {
+	view2, err := svc.ApprovePageView(ctx, req2.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ApproveRequest(credservice.WithApprovalTerms(ctx, view2.Terms), req2.RequestID, "approver-1", nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1171,5 +1178,171 @@ func TestAccessStatusTextIncludesApprovalAndFailuresWithReusedToken(t *testing.T
 		if !strings.Contains(got, want) {
 			t.Errorf("access_status text missing %q in %s", want, got)
 		}
+	}
+}
+
+func TestMCPAWSSourceIPCapabilitiesAndRequest(t *testing.T) {
+	cfg := &config.Config{
+		Instance: "test",
+		Lifetimes: config.LifetimesConfig{
+			Access:      config.Duration(time.Hour),
+			SessionIdle: config.Duration(time.Hour),
+		},
+		AWS: aws.Config{
+			Region: "us-east-1",
+			Templates: map[string]aws.Template{
+				"locked": {
+					RoleARN:           "arn:aws:iam::123456789012:role/locked",
+					SessionPolicy:     `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}`,
+					SourceIPs:         []string{"203.0.113.0/24"},
+					SourceIPFromAgent: true,
+				},
+			},
+		},
+		CredentialGroups: map[string][]string{"aws": {"aws:assume locked"}},
+		Access:           map[string]*config.AccessEntry{"aws": {Principals: []string{"user:alice"}}},
+	}
+	svc, err := credservice.NewUnlocked(cfg, auditlog.New(io.Discard, 50))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	ctx := t.Context()
+	clientT, serverT := mcp.NewInMemoryTransports()
+	ss, err := NewServer(svc, auditlog.New(io.Discard, 50)).Connect(ctx, serverT, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-agent"}, nil)
+	cs, err := client.Connect(ctx, clientT, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+
+	capsRes, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "capabilities", Arguments: map[string]any{}})
+	if err != nil || capsRes.IsError {
+		t.Fatalf("capabilities: %v, %+v", err, capsRes)
+	}
+	text := capsRes.Content[0].(*mcp.TextContent).Text
+	if !strings.Contains(text, "ip-locked, requires source_ip within 203.0.113.0/24") {
+		t.Fatalf("capabilities text missing IP lock summary:\n%s", text)
+	}
+
+	// Missing source_ip must fail.
+	badRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "request_access",
+		Arguments: map[string]any{"pairs": []map[string]any{{"permission": "aws:assume", "target": "locked"}}},
+	})
+	if err == nil && !badRes.IsError {
+		t.Fatal("request_access without required source_ip succeeded")
+	}
+
+	// Valid source_ip inside ceiling must succeed and show up in ApprovePageView.
+	okRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "request_access",
+		Arguments: map[string]any{
+			"pairs": []map[string]any{{"permission": "aws:assume", "target": "locked", "source_ip": "203.0.113.7"}},
+		},
+	})
+	if err != nil || okRes.IsError {
+		t.Fatalf("request_access with valid source_ip failed: %v, %+v", err, okRes)
+	}
+	raw, _ := json.Marshal(okRes.StructuredContent)
+	var out RequestAccessOutput
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	view, err := svc.ApprovePageView(ctx, out.RequestID)
+	if err != nil || len(view.PairViews) != 1 || view.PairViews[0].AWSSourceIP != "203.0.113.7" || !view.PairViews[0].AWSIPLocked {
+		t.Fatalf("ApprovePageView = %+v, %v", view, err)
+	}
+
+	// Approve first IP, request & approve a second IP in the same session, then test MCP rotate_token ambiguity and selection.
+	if _, err := svc.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), out.RequestID, "alice", nil); err != nil {
+		t.Fatal(err)
+	}
+	st1, err := svc.AccessStatus(ctx, credservice.AccessStatusInput{SessionKey: out.SessionKey, RequestID: out.RequestID})
+	if err != nil || len(st1.Tokens) != 1 {
+		t.Fatalf("access_status 1: %+v, %v", st1, err)
+	}
+
+	okRes2, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "request_access",
+		Arguments: map[string]any{
+			"session_key": out.SessionKey,
+			"pairs":       []map[string]any{{"permission": "aws:assume", "target": "locked", "source_ip": "203.0.113.8"}},
+		},
+	})
+	if err != nil || okRes2.IsError {
+		t.Fatalf("request_access ip2 failed: %v, %+v", err, okRes2)
+	}
+	raw2, _ := json.Marshal(okRes2.StructuredContent)
+	var out2 RequestAccessOutput
+	if err := json.Unmarshal(raw2, &out2); err != nil {
+		t.Fatal(err)
+	}
+	if out2.AlreadyGranted || out2.RequestID == "" {
+		t.Fatalf("second IP should require a new approval request: %+v", out2)
+	}
+	view2, err := svc.ApprovePageView(ctx, out2.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ApproveRequest(credservice.WithApprovalTerms(ctx, view2.Terms), out2.RequestID, "alice", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AccessStatus(ctx, credservice.AccessStatusInput{SessionKey: out.SessionKey, RequestID: out2.RequestID}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Ambiguous rotate_token without source_ip must fail.
+	ambigRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "rotate_token",
+		Arguments: map[string]any{
+			"session_key": out.SessionKey,
+			"permission":  "aws:assume",
+			"target":      "locked",
+		},
+	})
+	if err == nil && !ambigRes.IsError {
+		t.Fatal("ambiguous rotate_token without source_ip succeeded")
+	}
+
+	// Selected rotate_token with source_ip must succeed and return a replacement token.
+	rotRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "rotate_token",
+		Arguments: map[string]any{
+			"session_key": out.SessionKey,
+			"permission":  "aws:assume",
+			"target":      "locked",
+			"source_ip":   "203.0.113.7",
+		},
+	})
+	if err != nil || rotRes.IsError {
+		t.Fatalf("selected rotate_token failed: %v, %+v", err, rotRes)
+	}
+	rotRaw, _ := json.Marshal(rotRes.StructuredContent)
+	var rotOut IssuedTokenOutput
+	if err := json.Unmarshal(rotRaw, &rotOut); err != nil {
+		t.Fatal(err)
+	}
+	if rotOut.Token == "" || rotOut.Token == st1.Tokens[0].Token || rotOut.SourceIP != "203.0.113.7" {
+		t.Fatalf("rotate_token did not issue a new token with source_ip: %+v", rotOut)
+	}
+	if st1.Tokens[0].SourceIP != "203.0.113.7" {
+		t.Fatalf("access_status token missing source_ip: %+v", st1.Tokens[0])
+	}
+
+	// Capabilities with session_key exposes the bound source_ip on live grants.
+	liveCaps, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "capabilities", Arguments: map[string]any{"session_key": out.SessionKey}})
+	if err != nil || liveCaps.IsError {
+		t.Fatalf("capabilities(session_key): %v, %+v", err, liveCaps)
+	}
+	liveText := liveCaps.Content[0].(*mcp.TextContent).Text
+	if !strings.Contains(liveText, "(source_ip 203.0.113.7)") || !strings.Contains(liveText, "(source_ip 203.0.113.8)") {
+		t.Fatalf("live grants text missing bound source_ip:\n%s", liveText)
 	}
 }

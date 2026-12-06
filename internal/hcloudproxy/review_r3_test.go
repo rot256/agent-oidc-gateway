@@ -785,7 +785,11 @@ func TestDangerousScopeUsesFullRequestAcrossApprovalBoundaries(t *testing.T) {
 			if !alreadyHeld {
 				token = r.Tokens[0].Token
 			}
-			if _, err := h.svc.ApproveRequest(ctx, r.RequestID, "approver", nil); err != nil {
+			view, err := h.svc.ApprovePageView(ctx, r.RequestID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.svc.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), r.RequestID, "approver", nil); err != nil {
 				t.Fatal(err)
 			}
 			status, err := h.svc.StatusSnapshot(ctx)

@@ -30,14 +30,15 @@ const (
 // the grant's token. Its gate lets concurrent requests share a refresh.
 type Lease struct {
 	Target     Target
+	SourceIP   string
 	gate       chan struct{}
 	cached     response
 	retryAfter time.Time
 	backoff    time.Duration
 }
 
-func NewLease(target Target) *Lease {
-	return &Lease{Target: target, gate: make(chan struct{}, 1)}
+func NewLease(target Target, sourceIP string) *Lease {
+	return &Lease{Target: target, SourceIP: sourceIP, gate: make(chan struct{}, 1)}
 }
 
 type Authorization struct {
@@ -193,6 +194,9 @@ func (h *Handler) issue(ctx context.Context, grant Authorization) (response, boo
 	name := "grant-" + grant.GrantID[:min(len(grant.GrantID), 58)]
 	audit := []any{"session", grant.SessionID, "grant", grant.GrantID, "template",
 		target.Template, "role_arn", template.RoleARN, "source_identity", source, "role_session_name", name}
+	if grant.Lease.SourceIP != "" {
+		audit = append(audit, "source_ip", grant.Lease.SourceIP)
+	}
 	fail := func(stage string) (response, bool) {
 		// SDK errors can include upstream response bodies. Log only the stage.
 		h.log.Warn(AuditCredentialsUnavailable, append(audit, "stage", stage)...)
@@ -238,8 +242,16 @@ func (h *Handler) issue(ctx context.Context, grant Authorization) (response, boo
 	if policyEnd.IsZero() {
 		policyEnd = h.now().Add(time.Duration(duration) * time.Second)
 	}
+	ipLock, err := template.EffectiveSourceCIDRs(grant.Lease.SourceIP)
+	if err != nil {
+		return fail("source_ip")
+	}
+	scopePolicy := grantPolicy(template, target, policyEnd.Truncate(time.Second), ipLock)
+	if len(scopePolicy) > maxInlinePolicyLength {
+		return fail("scope_policy_size")
+	}
 	child, err := scopeCredentials(ctx, client, base.Credentials,
-		grantPolicy(template, target, policyEnd.Truncate(time.Second)), sdk.Int32(int32(duration)))
+		scopePolicy, sdk.Int32(int32(duration)))
 	if err != nil || !validCredentials(child.Credentials) {
 		return fail("scope_grant")
 	}

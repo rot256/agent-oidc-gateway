@@ -372,9 +372,20 @@ func (c *Config) CanAccessUI(username string, groups []string) bool {
 	return false
 }
 
+func (c *Config) forbidsAutoApproval(pair grants.Pair) bool {
+	if !aws.IsPermission(pair.Permission) || pair.Target.Kind != grants.TargetAWS {
+		return false
+	}
+	tmpl, ok := c.AWS.Templates[pair.Target.AWS.Template]
+	return ok && tmpl.SourceIPFromAgent && len(tmpl.SourceIPs) == 0
+}
+
 // IsAutoApprovedPair reports whether pair falls inside any credential group
 // whose `access:` entry is "none" (§5.7).
 func (c *Config) IsAutoApprovedPair(pair grants.Pair) bool {
+	if c.forbidsAutoApproval(pair) {
+		return false
+	}
 	for groupName, entry := range c.Access {
 		if entry == nil || !entry.None {
 			continue
@@ -400,6 +411,13 @@ func (c *Config) ApprovalFreeRules() []string {
 			if r.Permission == BuiltinPermSessions || r.Permission == BuiltinPermRevoke {
 				continue
 			}
+			if aws.IsPermission(r.Permission) {
+				if target, err := aws.ParseTarget(r.Target); err == nil {
+					if tmpl, ok := c.AWS.Templates[target.Template]; ok && tmpl.SourceIPFromAgent && len(tmpl.SourceIPs) == 0 {
+						continue
+					}
+				}
+			}
 			if r.Target == "" {
 				out = append(out, r.Permission)
 			} else {
@@ -420,8 +438,12 @@ func (c *Config) CanApprovePair(username string, groups []string, pair grants.Pa
 	if username == "" {
 		return false
 	}
+	forbidAuto := c.forbidsAutoApproval(pair)
 	for groupName, entry := range c.Access {
 		if entry == nil || groupName == BuiltinPermSessions || groupName == BuiltinPermRevoke {
+			continue
+		}
+		if entry.None && forbidAuto {
 			continue
 		}
 		if !entry.None && !MatchesPrincipals(entry.Principals, username, groups) {
@@ -442,6 +464,7 @@ func (c *Config) CanApprovePair(username string, groups []string, pair grants.Pa
 func (c *Config) HasApproverForPairs(pairs []grants.Pair) bool {
 	var candidates map[string]bool
 	for _, pair := range pairs {
+		forbidAuto := c.forbidsAutoApproval(pair)
 		names := make(map[string]bool)
 		groupAccess := false
 		for name, entry := range c.Access {
@@ -451,6 +474,9 @@ func (c *Config) HasApproverForPairs(pairs []grants.Pair) bool {
 				continue
 			}
 			if entry.None {
+				if forbidAuto {
+					continue
+				}
 				groupAccess = true
 				break
 			}

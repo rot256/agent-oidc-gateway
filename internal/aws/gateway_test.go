@@ -119,7 +119,11 @@ func TestAWSGrantCredentials(t *testing.T) {
 	}
 	approve := func(req *credservice.RequestAccessResult) (string, credservice.IssuedToken) {
 		t.Helper()
-		approved, err := mgr.ApproveRequest(ctx, req.RequestID, "approver-1", nil)
+		view, err := mgr.ApprovePageView(ctx, req.RequestID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		approved, err := mgr.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), req.RequestID, "approver-1", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
