@@ -390,67 +390,165 @@ func TestAWSAgentSourceIPNoCeilingPerPathACLReload(t *testing.T) {
 }
 
 func TestAWSMixedAlreadyCoveredAndRejectedCeilinglessPair(t *testing.T) {
-	cfg := testConfig()
-	cfg.CredentialGroups = map[string][]string{
-		"aws-fixed": {"aws:assume fixed"},
-		"aws-agent": {"aws:assume agent-only"},
+	newTestMgr := func(t *testing.T, extraAuto bool) (*Manager, *bytes.Buffer) {
+		t.Helper()
+		cfg := testConfig()
+		cfg.CredentialGroups = map[string][]string{
+			"aws-fixed":  {"aws:assume fixed"},
+			"aws-fixed2": {"aws:assume fixed2"},
+			"aws-agent":  {"aws:assume agent-only"},
+			"aws-human":  {"aws:assume human-role"},
+			"sign":       {"sign:commit"},
+		}
+		signAccess := &config.AccessEntry{Principals: []string{"user:alice"}}
+		if extraAuto {
+			signAccess = &config.AccessEntry{None: true}
+		}
+		cfg.Access = map[string]*config.AccessEntry{
+			"aws-fixed":  {None: true},
+			"aws-fixed2": {None: true},
+			"aws-agent":  {None: true},
+			"aws-human":  {Principals: []string{"user:alice"}},
+			"sign":       signAccess,
+		}
+		cfg.AWS.Templates = map[string]aws.Template{
+			"fixed":      {RoleARN: "arn:aws:iam::123456789012:role/fixed", SessionPolicy: "{}", SourceIPs: []string{"93.184.216.0/24"}},
+			"fixed2":     {RoleARN: "arn:aws:iam::123456789012:role/fixed2", SessionPolicy: "{}", SourceIPs: []string{"1.1.1.0/24"}},
+			"agent-only": {RoleARN: "arn:aws:iam::123456789012:role/agent-only", SessionPolicy: "{}", SourceIPFromAgent: true},
+			"human-role": {RoleARN: "arn:aws:iam::123456789012:role/human-role", SessionPolicy: "{}", SourceIPs: []string{"8.8.8.0/24"}},
+		}
+		var auditBuf bytes.Buffer
+		mgr, err := NewUnlocked(cfg, auditlog.New(&auditBuf, 50))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = mgr.Close() })
+		return mgr, &auditBuf
 	}
-	cfg.Access = map[string]*config.AccessEntry{
-		"aws-fixed": {None: true},
-		"aws-agent": {None: true},
-	}
-	cfg.AWS.Templates = map[string]aws.Template{
-		"fixed":      {RoleARN: "arn:aws:iam::123456789012:role/fixed", SessionPolicy: "{}", SourceIPs: []string{"93.184.216.0/24"}},
-		"agent-only": {RoleARN: "arn:aws:iam::123456789012:role/agent-only", SessionPolicy: "{}", SourceIPFromAgent: true},
-	}
-	var auditBuf bytes.Buffer
-	mgr, err := NewUnlocked(cfg, auditlog.New(&auditBuf, 50))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer mgr.Close()
-	ctx := context.Background()
 
-	// Rejecting a brand-new session's entire request must not emit session_created.
-	if _, err := mgr.RequestAccess(ctx, RequestAccessInput{
-		Client: "agent",
-		Pairs:  []PairInput{{Permission: "aws:assume", Target: "agent-only", SourceIP: "93.184.216.34"}},
-	}); err == nil {
-		t.Fatal("expected ceiling-less auto-approved request to fail")
-	}
-	if strings.Contains(auditBuf.String(), "session_created") {
-		t.Fatalf("fully rejected new-session request logged spurious session_created: %s", auditBuf.String())
-	}
-
-	// Acquire the fixed pair first.
-	first, err := mgr.RequestAccess(ctx, RequestAccessInput{
-		Client: "agent",
-		Pairs:  []PairInput{{Permission: "aws:assume", Target: "fixed"}},
+	t.Run("fully rejected new session logs no session_created", func(t *testing.T) {
+		mgr, auditBuf := newTestMgr(t, true)
+		if _, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
+			Client: "agent",
+			Pairs:  []PairInput{{Permission: "aws:assume", Target: "agent-only", SourceIP: "93.184.216.34"}},
+		}); err == nil {
+			t.Fatal("expected ceiling-less auto-approved request to fail")
+		}
+		if strings.Contains(auditBuf.String(), "session_created") {
+			t.Fatalf("fully rejected new-session request logged spurious session_created: %s", auditBuf.String())
+		}
 	})
-	if err != nil || !first.GrantedImmediately || len(first.Tokens) != 1 {
-		t.Fatalf("initial fixed grant: %+v, %v", first, err)
-	}
 
-	// Request both the already-covered fixed pair and the rejected ceiling-less pair:
-	// must report AlreadyGranted with ReusedTokens for the covered pair and Failures for the rejected pair.
-	mixed, err := mgr.RequestAccess(ctx, RequestAccessInput{
-		Client:     "agent",
-		SessionKey: first.SessionKey,
-		Pairs: []PairInput{
-			{Permission: "aws:assume", Target: "fixed"},
-			{Permission: "aws:assume", Target: "agent-only", SourceIP: "93.184.216.34"},
+	cases := []struct {
+		name            string
+		signAuto        bool
+		extraPair       *PairInput
+		wantAlready     bool
+		wantImmediate   bool
+		wantStatus      RequestState
+		wantPairPerm    string
+		wantPairTarget  string
+		wantAutoCount   int
+		wantTokenTarget string
+	}{
+		{
+			name:           "2-pair covered + rejected",
+			signAuto:       true,
+			wantAlready:    true,
+			wantStatus:     RequestApproved,
+			wantPairPerm:   "aws:assume",
+			wantPairTarget: "fixed",
 		},
-	})
-	if err != nil {
-		t.Fatalf("mixed covered + rejected request returned error: %v", err)
+		{
+			name:          "3-pair covered + rejected + auto sign",
+			signAuto:      true,
+			extraPair:     &PairInput{Permission: "sign:commit"},
+			wantImmediate: true,
+			wantStatus:    RequestApproved,
+			wantPairPerm:  "sign:commit",
+			wantAutoCount: 1,
+		},
+		{
+			name:         "3-pair covered + rejected + pending human sign",
+			signAuto:     false,
+			extraPair:    &PairInput{Permission: "sign:commit"},
+			wantStatus:   RequestPending,
+			wantPairPerm: "sign:commit",
+		},
+		{
+			name:            "3-pair covered + rejected + auto second aws token",
+			signAuto:        true,
+			extraPair:       &PairInput{Permission: "aws:assume", Target: "fixed2"},
+			wantImmediate:   true,
+			wantStatus:      RequestApproved,
+			wantPairPerm:    "aws:assume",
+			wantPairTarget:  "fixed2",
+			wantAutoCount:   1,
+			wantTokenTarget: "fixed2",
+		},
+		{
+			name:           "3-pair covered + rejected + pending human aws",
+			signAuto:       false,
+			extraPair:      &PairInput{Permission: "aws:assume", Target: "human-role"},
+			wantStatus:     RequestPending,
+			wantPairPerm:   "aws:assume",
+			wantPairTarget: "human-role",
+		},
 	}
-	if !mixed.AlreadyGranted || len(mixed.Pairs) != 1 || mixed.Pairs[0].Target.AWS.Template != "fixed" {
-		t.Fatalf("expected AlreadyGranted with covered pair, got %+v", mixed)
-	}
-	if len(mixed.ReusedTokens) != 1 || mixed.ReusedTokens[0].AWSTarget != "fixed" {
-		t.Fatalf("expected ReusedTokens for covered pair, got %+v", mixed.ReusedTokens)
-	}
-	if len(mixed.Failures) != 1 || mixed.Failures[0].Pair.Target.AWS.Template != "agent-only" {
-		t.Fatalf("expected single failure for agent-only pair, got %+v", mixed.Failures)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr, _ := newTestMgr(t, tc.signAuto)
+			ctx := context.Background()
+
+			// Acquire the fixed pair first so it is covered on the mixed request.
+			first, err := mgr.RequestAccess(ctx, RequestAccessInput{
+				Client: "agent",
+				Pairs:  []PairInput{{Permission: "aws:assume", Target: "fixed"}},
+			})
+			if err != nil || !first.GrantedImmediately || len(first.Tokens) != 1 {
+				t.Fatalf("initial fixed grant: %+v, %v", first, err)
+			}
+
+			pairs := []PairInput{
+				{Permission: "aws:assume", Target: "fixed"},
+				{Permission: "aws:assume", Target: "agent-only", SourceIP: "93.184.216.34"},
+			}
+			if tc.extraPair != nil {
+				pairs = append(pairs, *tc.extraPair)
+			}
+
+			res, err := mgr.RequestAccess(ctx, RequestAccessInput{
+				Client:     "agent",
+				SessionKey: first.SessionKey,
+				Pairs:      pairs,
+			})
+			if err != nil {
+				t.Fatalf("mixed request returned error: %v", err)
+			}
+			if res.AlreadyGranted != tc.wantAlready || res.GrantedImmediately != tc.wantImmediate || res.Status != tc.wantStatus {
+				t.Fatalf("flags/status mismatch: got already=%v immediate=%v status=%s, want already=%v immediate=%v status=%s (res=%+v)",
+					res.AlreadyGranted, res.GrantedImmediately, res.Status, tc.wantAlready, tc.wantImmediate, tc.wantStatus, res)
+			}
+			if len(res.Pairs) != 1 || res.Pairs[0].Permission != tc.wantPairPerm || res.Pairs[0].Target.AWS.Template != tc.wantPairTarget {
+				t.Fatalf("Pairs = %+v, want [%s %s]", res.Pairs, tc.wantPairPerm, tc.wantPairTarget)
+			}
+			if len(res.AutoGrantedPairs) != tc.wantAutoCount {
+				t.Fatalf("AutoGrantedPairs = %+v, want %d", res.AutoGrantedPairs, tc.wantAutoCount)
+			}
+			if tc.wantTokenTarget != "" {
+				if len(res.Tokens) != 1 || res.Tokens[0].AWSTarget != tc.wantTokenTarget {
+					t.Fatalf("Tokens = %+v, want new token for %s", res.Tokens, tc.wantTokenTarget)
+				}
+			} else if len(res.Tokens) != 0 {
+				t.Fatalf("unexpected new Tokens = %+v", res.Tokens)
+			}
+			if len(res.ReusedTokens) != 1 || res.ReusedTokens[0].AWSTarget != "fixed" {
+				t.Fatalf("ReusedTokens = %+v, want covered fixed handle", res.ReusedTokens)
+			}
+			if len(res.Failures) != 1 || res.Failures[0].Pair.Target.AWS.Template != "agent-only" {
+				t.Fatalf("Failures = %+v, want single agent-only failure", res.Failures)
+			}
+		})
 	}
 }

@@ -416,7 +416,10 @@ func (c *Config) ApprovalFreeRules() []string {
 			}
 			if aws.IsPermission(r.Permission) {
 				if target, err := aws.ParseTarget(r.Target); err == nil {
-					if tmpl, ok := c.AWS.Templates[target.Template]; ok && tmpl.SourceIPFromAgent && len(tmpl.SourceIPs) == 0 {
+					if c.ForbidsAutoApproval(grants.Pair{
+						Permission: r.Permission,
+						Target:     grants.Target{Kind: grants.TargetAWS, AWS: target},
+					}) {
 						continue
 					}
 				}

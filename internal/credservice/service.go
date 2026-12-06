@@ -1472,7 +1472,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	}
 
 	c.updateTokenMetadataLocked(autoTokens, now)
-	autoReused := c.reusedTokensLocked(s, autoSpecs, autoTokens, now)
+	reused := c.reusedTokensLocked(s, slices.Concat(coveredSpecs, autoSpecs), autoTokens, now)
 	if len(approvalSpecs) == 0 {
 		return &RequestAccessResult{
 			GrantedImmediately: true,
@@ -1483,7 +1483,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			Pairs:              autoGrantedPairs,
 			AutoGrantedPairs:   autoGrantedPairs,
 			Tokens:             autoTokens,
-			ReusedTokens:       autoReused,
+			ReusedTokens:       reused,
 			Lifetime:           autoLabel,
 			Refresh:            autoRefresh,
 			ExpiresAt:          autoExpiresAt,
@@ -1573,7 +1573,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		Pairs:            approvalPairs,
 		AutoGrantedPairs: autoGrantedPairs,
 		Tokens:           autoTokens,
-		ReusedTokens:     autoReused,
+		ReusedTokens:     reused,
 		Lifetime:         displayLifetime,
 		Refresh:          anyRefresh,
 		ExpiresAt:        expiresAt,
