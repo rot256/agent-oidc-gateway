@@ -130,7 +130,7 @@ Requests must send the `gwt_` token only in `Authorization: Bearer gwt_...` and 
 
 Commit signing uses `sign@gateway.internal` over the same direct SSH listener and session certificate. It requires a live `sign:commit` grant (separate from repository access) and a configured signing key on the gateway.
 
-1. Call `capabilities()` to obtain the gateway's `signing_public_key` (an `ssh-ed25519` public key).
+1. Call `capabilities()` to obtain the gateway's `signing_public_key` (an Ed25519, ECDSA, or RSA public key). Use the returned key type and data as-is.
 2. Request `sign:commit` (with empty target `""`) via `request_access` and wait until approved.
 3. Obtain a current SSH session certificate via `ssh_certificate` and configure `.gw/ssh_config` as shown above.
 4. Set `user.name` and `user.email` to the exact values configured by the operator in `github.identity`. Both the author and committer must match. Only unsigned UTF-8 commit payloads are accepted, not tags or commits containing embedded merge tags.

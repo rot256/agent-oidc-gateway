@@ -2,6 +2,10 @@ package credservice
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"encoding/pem"
 	"errors"
 	"io"
 	"net"
@@ -13,6 +17,54 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
+
+func TestReloadRotatesCommitSigningKey(t *testing.T) {
+	cfg := concConfig(t)
+	mgr, core := reloadTestCore(t, cfg)
+	ctx := t.Context()
+	approveSigning := func(sessionKey string) *RequestAccessResult {
+		t.Helper()
+		req, err := mgr.RequestAccess(ctx, RequestAccessInput{Client: "agent", SessionKey: sessionKey, Pairs: []PairInput{{Permission: "sign:commit"}}})
+		if err != nil || req.Status != RequestPending {
+			t.Fatalf("RequestAccess: expected pending signing request, got %+v, %v", req, err)
+		}
+		approveRequest(t, mgr, req.RequestID)
+		return req
+	}
+	first := approveSigning("")
+	payload := []byte(concCommit)
+	if _, err := mgr.SignCommit(ctx, first.SessionID, payload); err != nil {
+		t.Fatalf("SignCommit before rotation: %v", err)
+	}
+
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := ssh.NewPublicKey(key.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := *cfg
+	next.Signing.Key = string(pem.EncodeToMemory(block))
+	if err := mgr.applyConfig(core, &next, nil); err != nil {
+		t.Fatalf("rotate signing key: %v", err)
+	}
+	if got, want := mgr.SigningPublicKey(), strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))); got != want {
+		t.Fatalf("signing public key after reload = %q, want %q", got, want)
+	}
+	if _, err := mgr.SignCommit(ctx, first.SessionID, payload); !errors.Is(err, ErrAccessDenied) {
+		t.Fatalf("SignCommit after rotation: got %v, want revoked grant", err)
+	}
+	_ = approveSigning(first.SessionKey)
+	if _, err := mgr.SignCommit(ctx, first.SessionID, payload); err != nil {
+		t.Fatalf("SignCommit with new key after reapproval: %v", err)
+	}
+}
 
 func TestSignCommitRejectsInvalidPayload(t *testing.T) {
 	mgr := newConcManager(t, concConfig(t))

@@ -4,8 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -15,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -203,9 +207,13 @@ func parseSimpleSSHConfig(path string) (map[string]string, error) {
 	return out, sc.Err()
 }
 
+var ownerTestRSA = sync.OnceValues(func() (*rsa.PrivateKey, error) {
+	return rsa.GenerateKey(rand.Reader, 3072)
+})
+
 func TestSSHCommitSigningEndToEnd(t *testing.T) {
 	if _, err := exec.LookPath("ssh-keygen"); err != nil {
-		t.Fatalf("ssh-keygen binary is required: %v", err)
+		t.Skipf("ssh-keygen binary is required: %v", err)
 	}
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Fatalf("git binary is required: %v", err)
@@ -213,7 +221,20 @@ func TestSSHCommitSigningEndToEnd(t *testing.T) {
 
 	gwHostPrivPEM, gwHostPubAuth := generateEd25519KeyPair(t)
 	gwCAPrivPEM, _ := generateEd25519KeyPair(t)
-	ownerSignPrivPEM, ownerSignPubAuth := generateEd25519KeyPair(t)
+	ownerKey, err := ownerTestRSA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerBlock, err := ssh.MarshalPrivateKey(ownerKey, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerPub, err := ssh.NewPublicKey(ownerKey.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerSignPrivPEM := string(pem.EncodeToMemory(ownerBlock))
+	ownerSignPubAuth := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(ownerPub)))
 
 	var logBuf syncBuffer
 	log := auditlog.New(&logBuf, 500)
