@@ -49,10 +49,16 @@ func parseSigningSigner(key string) (ssh.Signer, error) {
 	if strings.TrimSpace(key) == "" {
 		return nil, nil
 	}
-	signer, err := ssh.ParsePrivateKey([]byte(key))
+	keyBytes := []byte(key)
+	signer, err := ssh.ParsePrivateKey(keyBytes)
 	if err != nil {
-		if keyType := unsupportedSigningKeyType([]byte(key)); keyType != "" {
+		block, _ := pem.Decode(keyBytes)
+		if keyType := unsupportedSigningKeyType(block); keyType != "" {
 			return nil, fmt.Errorf("unsupported key type %q", keyType)
+		}
+		var passphraseMissing *ssh.PassphraseMissingError
+		if errors.As(err, &passphraseMissing) || (block != nil && block.Type == "ENCRYPTED PRIVATE KEY") {
+			return nil, errors.New("passphrase-protected private keys are not supported")
 		}
 		return nil, errors.New("not a valid SSH private key")
 	}
@@ -65,9 +71,8 @@ func parseSigningSigner(key string) (ssh.Signer, error) {
 // The SSH parser does not load DSA or security-key private keys. On parse
 // failure, inspect format metadata only to name known unsupported types
 // without leaking arbitrary key data in a config error.
-func unsupportedSigningKeyType(key []byte) string {
+func unsupportedSigningKeyType(block *pem.Block) string {
 	const openSSHMagic = "openssh-key-v1\x00"
-	block, _ := pem.Decode(key)
 	if block == nil {
 		return ""
 	}
@@ -122,7 +127,7 @@ func signingKeyAlgorithm(pub ssh.PublicKey) (string, error) {
 	case ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521:
 		return keyType, nil
 	case ssh.KeyAlgoRSA:
-		const minRSABits = 3072
+		const minRSABits, maxRSABits = 3072, 8192
 		cryptoPub, ok := pub.(ssh.CryptoPublicKey)
 		if !ok {
 			return "", errors.New("cannot determine ssh-rsa key size")
@@ -131,8 +136,12 @@ func signingKeyAlgorithm(pub ssh.PublicKey) (string, error) {
 		if !ok || key == nil || key.N == nil {
 			return "", errors.New("cannot determine ssh-rsa key size")
 		}
-		if bits := key.N.BitLen(); bits < minRSABits {
+		bits := key.N.BitLen()
+		if bits < minRSABits {
 			return "", fmt.Errorf("ssh-rsa key must be at least %d bits (got %d)", minRSABits, bits)
+		}
+		if bits > maxRSABits {
+			return "", fmt.Errorf("ssh-rsa key must be at most %d bits (got %d)", maxRSABits, bits)
 		}
 		return ssh.KeyAlgoRSASHA512, nil
 	default:

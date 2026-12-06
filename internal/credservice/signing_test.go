@@ -1,10 +1,12 @@
 package credservice
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha512"
 	"encoding/pem"
 	"errors"
 	"io"
@@ -61,8 +63,46 @@ func TestReloadRotatesCommitSigningKey(t *testing.T) {
 		t.Fatalf("SignCommit after rotation: got %v, want revoked grant", err)
 	}
 	_ = approveSigning(first.SessionKey)
-	if _, err := mgr.SignCommit(ctx, first.SessionID, payload); err != nil {
+	result, err := mgr.SignCommit(ctx, first.SessionID, payload)
+	if err != nil {
 		t.Fatalf("SignCommit with new key after reapproval: %v", err)
+	}
+	verifyRotatedCommitSignature(t, pub, payload, result.Signature)
+}
+
+func verifyRotatedCommitSignature(t *testing.T, pub ssh.PublicKey, payload []byte, armored string) {
+	t.Helper()
+	block, _ := pem.Decode([]byte(armored))
+	if block == nil || block.Type != "SSH SIGNATURE" {
+		t.Fatal("missing SSHSIG armor")
+	}
+	wire, ok := bytes.CutPrefix(block.Bytes, []byte("SSHSIG"))
+	if !ok {
+		t.Fatal("missing SSHSIG preamble")
+	}
+	var envelope struct {
+		Version                   uint32
+		PublicKey                 []byte
+		Namespace, Reserved, Hash string
+		Signature                 []byte
+	}
+	if err := ssh.Unmarshal(wire, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(envelope.PublicKey, pub.Marshal()) {
+		t.Fatal("signature did not embed the rotated public key")
+	}
+	var sig ssh.Signature
+	if err := ssh.Unmarshal(envelope.Signature, &sig); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha512.Sum512(payload)
+	message := ssh.Marshal(struct {
+		Namespace, Reserved, Hash string
+		Digest                    []byte
+	}{"git", "", "sha512", digest[:]})
+	if err := pub.Verify(append([]byte("SSHSIG"), message...), &sig); err != nil {
+		t.Fatalf("signature did not verify with the rotated public key: %v", err)
 	}
 }
 

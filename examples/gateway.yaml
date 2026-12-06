@@ -229,9 +229,9 @@ github:
 
 # Optional dedicated SSH key for git commit signing via sign@.
 signing:
-  # Private key PEM: Ed25519, ECDSA (P-256/P-384/P-521), or RSA (3072 bits or more).
+  # Private key PEM: Ed25519, ECDSA (P-256/P-384/P-521), or RSA (3072–8192 bits).
   key: |
-    REPLACE_ME_SIGNING_ED25519_PRIVATE_KEY
+    REPLACE_ME_SIGNING_PRIVATE_KEY
 
 # Target SSH hosts reachable through the gateway bastion as <box>+<account>@.
 boxes:

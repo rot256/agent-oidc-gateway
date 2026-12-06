@@ -4,6 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -213,18 +217,37 @@ var ownerTestRSA = sync.OnceValues(func() (*rsa.PrivateKey, error) {
 
 func TestSSHCommitSigningEndToEnd(t *testing.T) {
 	if _, err := exec.LookPath("ssh-keygen"); err != nil {
-		t.Skipf("ssh-keygen binary is required: %v", err)
+		t.Fatalf("ssh-keygen binary is required: %v", err)
 	}
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Fatalf("git binary is required: %v", err)
 	}
 
+	for _, tc := range []struct {
+		name     string
+		generate func() (crypto.Signer, error)
+	}{
+		{"ed25519", func() (crypto.Signer, error) {
+			_, key, err := ed25519.GenerateKey(rand.Reader)
+			return key, err
+		}},
+		{"ecdsa-p256", func() (crypto.Signer, error) { return ecdsa.GenerateKey(elliptic.P256(), rand.Reader) }},
+		{"rsa-3072", func() (crypto.Signer, error) { return ownerTestRSA() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ownerKey, err := tc.generate()
+			if err != nil {
+				t.Fatal(err)
+			}
+			testSSHCommitSigningEndToEnd(t, ownerKey)
+		})
+	}
+}
+
+func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
+	t.Helper()
 	gwHostPrivPEM, gwHostPubAuth := generateEd25519KeyPair(t)
 	gwCAPrivPEM, _ := generateEd25519KeyPair(t)
-	ownerKey, err := ownerTestRSA()
-	if err != nil {
-		t.Fatal(err)
-	}
 	ownerBlock, err := ssh.MarshalPrivateKey(ownerKey, "")
 	if err != nil {
 		t.Fatal(err)

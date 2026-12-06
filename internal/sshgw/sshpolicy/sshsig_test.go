@@ -15,6 +15,7 @@ import (
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"os"
 	"os/exec"
@@ -34,31 +35,46 @@ var (
 )
 
 func TestSignSSHSIG_MatchesSSHKeygenByteForByte(t *testing.T) {
-	if _, err := exec.LookPath("ssh-keygen"); err != nil {
-		t.Skipf("ssh-keygen binary is required: %v", err)
+	sshKeygen, err := exec.LookPath("ssh-keygen")
+	if err != nil {
+		t.Fatalf("ssh-keygen binary is required: %v", err)
 	}
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaKey, err := testRSA3072()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		key  crypto.Signer
+	}{
+		{"ed25519", edKey},
+		{"rsa-3072", rsaKey},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testSignSSHSIGMatchesSSHKeygen(t, sshKeygen, tc.key)
+		})
+	}
+}
 
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	privBlock, err := ssh.MarshalPrivateKey(priv, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	privPEM := pem.EncodeToMemory(privBlock)
+func testSignSSHSIGMatchesSSHKeygen(t *testing.T, sshKeygen string, key crypto.Signer) {
+	t.Helper()
+	privPEM := []byte(signingTestPEM(t, key))
 	signer, err := ssh.ParsePrivateKey(privPEM)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sshPub, err := ssh.NewPublicKey(pub)
+	sshPub, err := ssh.NewPublicKey(key.Public())
 	if err != nil {
 		t.Fatal(err)
 	}
 	pubAuth := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub)))
 
 	dir := t.TempDir()
-	keyFile := filepath.Join(dir, "id_ed25519")
+	keyFile := filepath.Join(dir, "signing_key")
 	if err := os.WriteFile(keyFile, privPEM, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +98,7 @@ func TestSignSSHSIG_MatchesSSHKeygenByteForByte(t *testing.T) {
 			if err := os.WriteFile(payloadPath, tc.payload, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			cmdSign := exec.Command("ssh-keygen", "-Y", "sign", "-n", "git", "-f", keyFile, payloadPath)
+			cmdSign := exec.CommandContext(t.Context(), sshKeygen, "-Y", "sign", "-n", "git", "-f", keyFile, payloadPath)
 			if out, err := cmdSign.CombinedOutput(); err != nil {
 				t.Fatalf("ssh-keygen -Y sign failed: %v\n%s", err, string(out))
 			}
@@ -95,6 +111,33 @@ func TestSignSSHSIG_MatchesSSHKeygenByteForByte(t *testing.T) {
 			}
 
 			verifySSHSIGWithOpenSSH(t, pubAuth, tc.payload, got)
+		})
+	}
+}
+
+func TestSigningRSAUpperBound(t *testing.T) {
+	for _, tc := range []struct {
+		bits int
+		want string
+	}{
+		{8192, ""},
+		{8193, "ssh-rsa key must be at most 8192 bits (got 8193)"},
+	} {
+		t.Run(fmt.Sprint(tc.bits), func(t *testing.T) {
+			// The policy only inspects the modulus size. No expensive private key is needed.
+			n := new(big.Int).SetBit(big.NewInt(1), tc.bits-1, 1)
+			pub, err := ssh.NewPublicKey(&rsa.PublicKey{N: n, E: 65537})
+			if err != nil {
+				t.Fatal(err)
+			}
+			algorithm, err := signingKeyAlgorithm(pub)
+			if tc.want == "" {
+				if err != nil || algorithm != ssh.KeyAlgoRSASHA512 {
+					t.Fatalf("algorithm = %q, err = %v, want %q", algorithm, err, ssh.KeyAlgoRSASHA512)
+				}
+			} else if err == nil || err.Error() != tc.want {
+				t.Fatalf("size error = %v, want %q", err, tc.want)
+			}
 		})
 	}
 }
@@ -322,7 +365,7 @@ func verifySSHSIGWithOpenSSH(t *testing.T, authorizedKey string, payload []byte,
 	t.Helper()
 	sshKeygen, err := exec.LookPath("ssh-keygen")
 	if err != nil {
-		t.Skipf("ssh-keygen is unavailable: %v", err)
+		t.Fatalf("ssh-keygen binary is required: %v", err)
 	}
 	dir := t.TempDir()
 	allowedSigners := filepath.Join(dir, "allowed_signers")
