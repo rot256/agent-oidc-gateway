@@ -62,15 +62,15 @@ This repository uses GitHub's default **immutable** subject format. Read the
 configured prefix without requesting or printing an OIDC token.
 
 ```sh
-gh api repos/rot256/agent-oidc-gateway/actions/oidc/customization/sub \
+gh api repos/<owner>/<repo>/actions/oidc/customization/sub \
   --jq '{use_default, use_immutable_subject, sub_claim_prefix}'
 ```
 
 With `use_default: true` and `use_immutable_subject: true`, the prefix is
-`repo:rot256@7559534/agent-oidc-gateway@1483515672`. Both workflow modes run in
+`repo:<owner>@<owner-id>/<repo>@<repo-id>`. Both workflow modes run in
 the same `aws-live` environment, so GitHub appends `:environment:aws-live`.
 The exact `sub` is
-`repo:rot256@7559534/agent-oidc-gateway@1483515672:environment:aws-live`.
+`repo:<owner>@<owner-id>/<repo>@<repo-id>:environment:aws-live`.
 Do not append a branch suffix. An environment job puts the branch in a separate
 `ref` claim, which IAM checks independently. The workflow pins the repository ID,
 `main`, the environment and the AWS audience. If adapting it to another
@@ -91,7 +91,7 @@ sandbox account ID for `<account>`.
     "Action": "sts:AssumeRoleWithWebIdentity",
     "Condition": {"StringEquals": {
       "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-      "token.actions.githubusercontent.com:sub": "repo:rot256@7559534/agent-oidc-gateway@1483515672:environment:aws-live",
+      "token.actions.githubusercontent.com:sub": "repo:<owner>@<owner-id>/<repo>@<repo-id>:environment:aws-live",
       "token.actions.githubusercontent.com:ref": "refs/heads/main"
     }}
   }]
