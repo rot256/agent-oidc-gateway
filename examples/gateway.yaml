@@ -35,13 +35,17 @@ ssh:
 # These reload without a restart.
 agent:
   # Exact https://host[:port] origin agents use for /mcp, /fwd/..., /hcloud/..., /hetzner/... and /aws/creds/<template>.
+  # Lowercase https, a valid host name or IP (IPv6 in brackets) and an optional port 1-65535; no path, query,
+  # fragment, user information or trailing slash.
   # When set, each AWS template in capabilities() gets a full credentials_uri (<https_origin>/aws/creds/<template>).
   https_origin: https://gateway.internal:8443
   # Host name or IP address agents use for the direct SSH listener (requires the ssh section).
   ssh_host: gateway.internal
-  # Port agents use for the direct SSH listener (defaults to the port of ssh.addr when ssh_host is set).
+  # Port agents use for the direct SSH listener, a plain decimal integer 1-65535
+  # (defaults to the port of ssh.addr when ssh_host is set).
   ssh_port: 2222
   # Absolute path, on the agent machine, of the known_hosts file pinning the SSH host key above (requires the ssh section).
+  # Paths may only contain letters, digits and . _ / + @ - so agents can paste them into shells and ssh_config.
   known_hosts_path: /etc/gateway/known_hosts
   # Absolute path, on the agent machine, of the CA certificate that signs the listen.cert TLS certificate.
   ca_cert_path: /etc/gateway/ca.crt
@@ -343,6 +347,10 @@ aws:
       # source_ips: ["203.0.113.0/24", "2001:db8::/48"]
       # Require a single agent-reported source_ip per aws:assume pair (bounded by source_ips if set).
       # source_ip_from_agent: true
-      description: Read objects from the example bucket.
+      # Shown to agents in capabilities() and docs("aws:<template>"). Agents cannot see session_policy, so state
+      # here what the template allows: the actions and the resource ARN patterns (never secrets).
+      description: >-
+        Read-only: s3:GetObject on arn:aws:s3:::example-bucket/* (no listing, no writes, no other services).
+        Region us-east-1 only.
       session_policy: |
         {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::example-bucket/*"},{"Effect":"Allow","Action":"sts:GetScopedCredentials","Resource":"*"}]}

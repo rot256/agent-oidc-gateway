@@ -338,3 +338,47 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 		t.Errorf("decrypted secret named idp = %q, want example API key", got)
 	}
 }
+
+// Every pair that the in-binary recipes tell an agent to request must be
+// approvable (or pre-approved) under the shipped example policy; the repo-wide
+// github:write must not be, which is why the push recipe requests the branch.
+func TestExampleRecipePairsAreApprovable(t *testing.T) {
+	cfg, err := ParseStrict(loadFilledExampleGatewayYAML(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat := &grants.Catalog{
+		AWSTemplates: map[string]struct{}{"example-role": {}},
+		Boxes:        map[string]map[string]struct{}{"box1": {"agent": {}}},
+		Secrets:      map[string]map[string]struct{}{"example-api": {"https://api.example.com": {}}},
+	}
+	type pairCase struct {
+		perm, target string
+		auto         bool
+		approvable   bool
+	}
+	for _, tc := range []pairCase{
+		// push a branch and open a PR
+		{"github:read", "acme/widgets", true, true},
+		{"github:write", "acme/widgets@agent/sess1/fix-typo", false, true},
+		{"github:pr", "acme/widgets", false, true},
+		{"sign:commit", "", false, true},
+		// run a command on a box, AWS, API through the proxy
+		{"ssh:box1:agent", "box1", false, true},
+		{"aws:assume", "example-role", false, true},
+		{"token:use", "example-api@https://api.example.com", false, true},
+		// repo-wide write is not approvable under the example policy
+		{"github:write", "acme/widgets", false, false},
+	} {
+		pair, err := grants.ParsePair(tc.perm, tc.target, cat)
+		if err != nil {
+			t.Errorf("parse %s %q: %v", tc.perm, tc.target, err)
+			continue
+		}
+		auto := cfg.IsAutoApprovedPair(pair)
+		approvable := auto || cfg.CanApprovePair("alice", []string{"gateway-ops", "gateway-github"}, pair)
+		if auto != tc.auto || approvable != tc.approvable {
+			t.Errorf("%s %q: auto=%v approvable=%v, want auto=%v approvable=%v", tc.perm, tc.target, auto, approvable, tc.auto, tc.approvable)
+		}
+	}
+}

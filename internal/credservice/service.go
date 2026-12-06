@@ -1137,6 +1137,11 @@ func (c *memoryCore) Capabilities(_ context.Context, client, sessionKey string) 
 		}
 		s.lastUsedAt.record(now)
 		res.BranchPrefix = githubpolicy.BranchPrefix(s.id)
+		if c.sshCASigner != nil {
+			// Certificates use the idle timeout the session was created with,
+			// which differs from the config after a reload.
+			res.SSHCertificateLifetime = s.idleTimeout.String()
+		}
 		for _, gid := range s.grantOrder {
 			if g, ok := s.grants[gid]; ok && c.isGrantLiveLocked(g, now) {
 				res.LiveGrants = append(res.LiveGrants, grantToView(g))

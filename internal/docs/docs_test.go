@@ -175,19 +175,29 @@ func TestRecipesTopic(t *testing.T) {
 		"## Use AWS",
 		"## Call an API through the proxy",
 		// exact pairs
-		`{"permission": "github:read",  "target": "acme/widgets"}`,
-		`{"permission": "github:write", "target": "acme/widgets"}`,
+		`{"pairs": [{"permission": "github:read", "target": "acme/widgets"}]}`,
+		`{"permission": "github:write", "target": "acme/widgets@<BRANCH>"}`,
 		`{"permission": "github:pr",    "target": "acme/widgets"}`,
+		`BRANCH="${BRANCH_PREFIX}fix-typo"`,
+		`git -C /work/widgets push origin "$BRANCH"`,
+		"GW_SSH_CONFIG=/work/.gw/ssh_config",
 		`{"permission": "ssh:box1:agent", "target": "box1"}`,
 		`{"permission": "aws:assume", "target": "example-role"}`,
 		`{"permission": "token:use", "target": "example-api@https://api.example.com"}`,
 		// commands with absolute paths
 		"GIT_SSH_COMMAND='ssh -F /work/.gw/ssh_config'",
 		"ssh -T -F /work/.gw/ssh_config box1+agent@gateway.internal systemctl status widgets",
-		"AWS_CA_BUNDLE=",
+		"credential_process = /work/.gw/aws-creds.sh",
+		"curl -fsS --cacert '<ca_cert_path>' -H @/work/.gw/aws-header",
+		"AWS_SHARED_CREDENTIALS_FILE=/dev/null",
+		"assumed-role/<role>/grant-",
+		"-H @/work/.gw/example-api-header",
+		"whose `aws_target` equals exactly the target you requested",
+		"do **not** use `AWS_CA_BUNDLE`",
 		"access_status(session_key, request_id",
-		".git/info/exclude",
+		"--git-path info/exclude",
 		"exit status",
+		"a remote program can exit `255` too",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("recipes missing %q", want)
@@ -249,7 +259,8 @@ func TestAgentDocsCoverUsabilityFindings(t *testing.T) {
 			"never disable certificate verification",
 			// token storage and git exclusion
 			"Where to Keep Secrets",
-			"echo '.gw/' >> /path/to/repo/.git/info/exclude",
+			"rev-parse --path-format=absolute --git-path info/exclude",
+			"a remote program can exit 255 as well",
 			// SSH target format, exit codes, certificate lifetime
 			"the `request_access` target is the bare `<box>`",
 			"exit status unchanged",

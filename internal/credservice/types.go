@@ -153,7 +153,10 @@ type CapabilitiesResult struct {
 	Lifetimes        LifetimesCapability                      `json:"lifetimes"`
 	Agent            *AgentCapability                         `json:"agent,omitempty"`
 	// SSHCertificateLifetime is how long ssh_certificate certificates stay
-	// valid (the session idle timeout). Empty when SSH is not configured.
+	// valid: the session's idle timeout. With a session key it is that
+	// session's own value (fixed when the session was created); without one it
+	// is the current lifetimes.session_idle that new sessions get. Empty when
+	// SSH is not configured.
 	SSHCertificateLifetime string                 `json:"ssh_certificate_lifetime,omitempty"`
 	BranchPrefix           string                 `json:"branch_prefix,omitempty"`
 	LiveGrants             []GrantView            `json:"live_grants,omitempty"`

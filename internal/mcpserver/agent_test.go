@@ -204,6 +204,9 @@ func TestCapabilitiesBranchPrefixMatchesRequestAccess(t *testing.T) {
 		t.Fatalf("request_access branch_prefix = %q", ra.BranchPrefix)
 	}
 	out, text := callCapabilities(t, cs, map[string]any{"session_key": ra.SessionKey})
+	if out.SSHCertificateLifetime != "" || strings.Contains(text, "SSH certificates from ssh_certificate") {
+		t.Fatalf("ssh_certificate_lifetime reported without an ssh section: %q\n%s", out.SSHCertificateLifetime, text)
+	}
 	if out.BranchPrefix != ra.BranchPrefix {
 		t.Fatalf("capabilities branch_prefix = %q, want %q", out.BranchPrefix, ra.BranchPrefix)
 	}

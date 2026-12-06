@@ -88,7 +88,8 @@ type CapabilitiesOutput struct {
 	SigningPublicKey string                                   `json:"signing_public_key,omitempty"`
 	Lifetimes        credservice.LifetimesCapability          `json:"lifetimes"`
 	Agent            *credservice.AgentCapability             `json:"agent,omitempty"`
-	// SSHCertificateLifetime is the validity of certificates from ssh_certificate.
+	// SSHCertificateLifetime is the validity of certificates from ssh_certificate:
+	// your session's idle timeout when session_key is given, else the value new sessions get.
 	SSHCertificateLifetime string `json:"ssh_certificate_lifetime,omitempty"`
 	// BranchPrefix is the Git branch namespace of the session passed as session_key.
 	BranchPrefix string                 `json:"branch_prefix,omitempty"`
@@ -794,7 +795,11 @@ func renderAgentConnection(b *strings.Builder, out CapabilitiesOutput) {
 		}
 	}
 	if out.SSHCertificateLifetime != "" {
-		fmt.Fprintf(b, "\nSSH certificates from ssh_certificate are valid for %s.\n", out.SSHCertificateLifetime)
+		who := "new sessions get"
+		if out.BranchPrefix != "" {
+			who = "your session has"
+		}
+		fmt.Fprintf(b, "\nSSH certificates from ssh_certificate are valid for %s (the idle timeout %s).\n", out.SSHCertificateLifetime, who)
 	}
 	if out.BranchPrefix != "" {
 		fmt.Fprintf(b, "\nYour Git branch prefix (push and open PRs only from branches under it): %s\n", out.BranchPrefix)
