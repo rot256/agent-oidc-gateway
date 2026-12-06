@@ -21,6 +21,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 type observedIdentity struct {
@@ -290,34 +291,123 @@ func TestReloadKeepsDormantTokenForUnchangedHetznerProject(t *testing.T) {
 	})
 }
 
-func TestReloadDiscardsDormantTokenWhenSecretForwardingChanges(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		cfg := testConfig()
-		cfg.Access["secrets"] = &config.AccessEntry{None: true}
-		mgr, core := reloadTestCore(t, cfg, WithGitHubRepoResolver(githubrepo.Resolve))
-		ctx := t.Context()
-		pairs := []PairInput{{Permission: "token:use", Target: "https://api.openai.com", Lifetime: "1m"}}
-		r, err := mgr.RequestAccess(ctx, RequestAccessInput{Client: "agent", Pairs: append(slices.Clone(pairs), PairInput{Permission: "github:read", Target: "acme/keep", Lifetime: "never"})})
-		if err != nil || len(r.Tokens) != 1 {
-			t.Fatalf("request: %+v, %v", r, err)
-		}
-		approveRequest(t, mgr, r.RequestID)
-		time.Sleep(time.Minute)
+// openAIWithHeader returns cfg with the openai secret's injection header
+// replaced, as a real reload of the same change would produce.
+func openAIWithHeader(cfg *config.Config, header string) *config.Config {
+	next := *cfg
+	next.Secrets = maps.Clone(cfg.Secrets)
+	sec := next.Secrets["openai"]
+	sec.Inject.Header = header
+	next.Secrets["openai"] = sec
+	return &next
+}
 
-		changed := *cfg
-		changed.Secrets = maps.Clone(cfg.Secrets)
-		sec := changed.Secrets["openai"]
-		sec.Inject.Header = "X-Api-Key"
-		changed.Secrets["openai"] = sec
-		if err := mgr.applyConfig(core, &changed, nil); err != nil {
-			t.Fatal(err)
-		}
-		if err := mgr.applyConfig(core, cfg, nil); err != nil {
-			t.Fatal(err)
-		}
-		out, err := mgr.RequestAccess(ctx, RequestAccessInput{Client: "agent", SessionKey: r.SessionKey, Pairs: pairs})
-		if err != nil || len(out.Tokens) != 1 || out.Tokens[0].Token == r.Tokens[0].Token {
-			t.Fatalf("changed and restored secret must return a fresh handle: %+v, %v", out, err)
-		}
-	})
+// approvedOpenAIToken requests the openai pair, approves it as a human and
+// returns its handle from AccessStatus.
+func approvedOpenAIToken(t *testing.T, mgr *Manager, sessionKey string) (string, string) {
+	t.Helper()
+	ctx := t.Context()
+	r, err := mgr.RequestAccess(ctx, RequestAccessInput{Client: "agent", SessionKey: sessionKey, Pairs: []PairInput{
+		{Permission: "token:use", Target: "https://api.openai.com", Lifetime: "1h"},
+	}})
+	if err != nil || r.Status != RequestPending {
+		t.Fatalf("request: %+v, %v", r, err)
+	}
+	if sessionKey == "" {
+		sessionKey = r.SessionKey
+	}
+	approveRequest(t, mgr, r.RequestID)
+	st, err := mgr.AccessStatus(ctx, AccessStatusInput{Client: "agent", SessionKey: sessionKey, RequestID: r.RequestID})
+	if err != nil || st.Status != RequestApproved || len(st.Tokens) != 1 {
+		t.Fatalf("access status: %+v, %v", st, err)
+	}
+	return sessionKey, st.Tokens[0].Token
+}
+
+func TestReloadForwardingChangeRequiresFreshHumanApproval(t *testing.T) {
+	cfg := testConfig()
+	mgr, core := reloadTestCore(t, cfg, WithGitHubRepoResolver(githubrepo.Resolve))
+	ctx := t.Context()
+	session, oldToken := approvedOpenAIToken(t, mgr, "")
+	if _, err := mgr.AuthorizeToken(ctx, oldToken, "https://api.openai.com"); err != nil {
+		t.Fatalf("approved handle must authorize: %v", err)
+	}
+
+	if err := mgr.applyConfig(core, openAIWithHeader(cfg, "X-Api-Key: {}"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.AuthorizeToken(ctx, oldToken, "https://api.openai.com"); err == nil {
+		t.Fatal("handle must stop authorizing after its injection header changed")
+	}
+	if err := mgr.applyConfig(core, cfg, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.AuthorizeToken(ctx, oldToken, "https://api.openai.com"); err == nil {
+		t.Fatal("restoring the header must not revive the withdrawn handle")
+	}
+
+	_, newToken := approvedOpenAIToken(t, mgr, session)
+	if newToken == oldToken {
+		t.Fatal("reapproval after change and restore must issue a fresh handle")
+	}
+	if _, err := mgr.AuthorizeToken(ctx, newToken, "https://api.openai.com"); err != nil {
+		t.Fatalf("reapproved handle must authorize: %v", err)
+	}
+	if _, err := mgr.AuthorizeToken(ctx, oldToken, "https://api.openai.com"); err == nil {
+		t.Fatal("old handle must stay rejected after reapproval")
+	}
+}
+
+func TestReloadSecretValueRotationKeepsHandle(t *testing.T) {
+	cfg := testConfig()
+	mgr, core := reloadTestCore(t, cfg, WithGitHubRepoResolver(githubrepo.Resolve))
+	ctx := t.Context()
+	_, token := approvedOpenAIToken(t, mgr, "")
+
+	next := *cfg
+	next.Secrets = maps.Clone(cfg.Secrets)
+	sec := next.Secrets["openai"]
+	sec.Value = "sk-rotated"
+	next.Secrets["openai"] = sec
+	if err := mgr.applyConfig(core, &next, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.AuthorizeToken(ctx, token, "https://api.openai.com"); err != nil {
+		t.Fatalf("value rotation must keep the existing handle: %v", err)
+	}
+}
+
+func TestReloadForwardingChangeExpiresPendingRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*secretpolicy.SecretConfig)
+	}{
+		{"inject header", func(s *secretpolicy.SecretConfig) { s.Inject.Header = "X-Api-Key: {}" }},
+		{"upgrade", func(s *secretpolicy.SecretConfig) { s.Upgrade = true }},
+		{"upstream CA", func(s *secretpolicy.SecretConfig) { s.UpstreamCA = "test-upstream-ca" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testConfig()
+			mgr, core := reloadTestCore(t, cfg, WithGitHubRepoResolver(githubrepo.Resolve))
+			ctx := t.Context()
+			r, err := mgr.RequestAccess(ctx, RequestAccessInput{Client: "agent", Pairs: []PairInput{
+				{Permission: "token:use", Target: "https://api.openai.com", Lifetime: "1h"},
+			}})
+			if err != nil || r.Status != RequestPending {
+				t.Fatalf("request: %+v, %v", r, err)
+			}
+			next := *cfg
+			next.Secrets = maps.Clone(cfg.Secrets)
+			sec := next.Secrets["openai"]
+			tc.edit(&sec)
+			next.Secrets["openai"] = sec
+			if err := mgr.applyConfig(core, &next, nil); err != nil {
+				t.Fatal(err)
+			}
+			st, err := mgr.AccessStatus(ctx, AccessStatusInput{Client: "agent", SessionKey: r.SessionKey, RequestID: r.RequestID})
+			if err != nil || st.Status != RequestExpired {
+				t.Fatalf("pending request must end when its backing changes: %+v, %v", st, err)
+			}
+		})
+	}
 }
