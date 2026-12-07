@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -631,35 +630,6 @@ func isSafeSinglePathSegment(seg string) bool {
 		}
 	}
 	return true
-}
-
-func doTextGet(ctx context.Context, client *http.Client, urlStr string, maxBytes int64) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, urlStr, nil)
-	if err != nil {
-		return "", fmt.Errorf("build request: %w", err)
-	}
-	req.Header.Set("Accept", "text/markdown, application/json;q=0.9")
-
-	resp, err := doGatewayRequest(client, req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
-	if err != nil {
-		return "", fmt.Errorf("read gateway response: %w", err)
-	}
-	if int64(len(raw)) > maxBytes {
-		return "", errResponseTooLarge
-	}
-	if resp.StatusCode != http.StatusOK {
-		return "", parseRemoteAPIError(resp, raw)
-	}
-	if !utf8.Valid(raw) {
-		return "", errors.New("gateway documentation response is not valid UTF-8")
-	}
-	return string(raw), nil
 }
 
 func normalizeCRLFWithMap(s string) (string, []int) {
