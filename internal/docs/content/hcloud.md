@@ -34,32 +34,17 @@ issued it and to the project's live grants.
 
 ## Terraform and other tools
 
-Use `GW_HCLOUD_PROJECT=PROJECT gw run terraform plan`. Set
-`GW_AWS_TARGET` on the same invocation to supply both providers'
-settings.
+Use `GW_HCLOUD_PROJECT=PROJECT gw run terraform plan`. When the gateway
+also advertises AWS, `gw run` supplies AWS settings automatically; set
+`GW_AWS_TARGET` to narrow to one AWS grant.
 
 Leave the Terraform hcloud provider's `token`, `endpoint` and
-`endpoint_hetzner` settings unset to use the exported environment.
-Provider v1.71.0 can try the public Storage endpoint when
+`endpoint_hetzner` settings unset so it uses the environment supplied by
+`gw run`. Provider v1.71.0 can try the public Storage endpoint when
 `endpoint_hetzner` is set and `endpoint` is empty.
 
-```sh
-(
-    private_dir="$(mktemp -d)" || exit
-    trap 'rm -f -- "$private_dir/hcloud.env"; rmdir -- "$private_dir"' EXIT
-    status="$(gw env hcloud --out "$private_dir/hcloud.env")" || exit
-    printf '%s\n' "$status"
-    . "$private_dir/hcloud.env" || exit
-    terraform plan
-)
-```
-
-The explicit export writes the bearer to a new 0600 file and reports its
-path and expiry on stdout.
-The file refuses to load while shell tracing or verbose input is enabled.
-Turn off both with `set +x` and `set +v` before sourcing it.
-The bearer expires at the reported time, within two hours of issue, and
-cannot refresh during an operation. Grants can end sooner. Create a fresh
-export before retrying an expired operation. Removing the file removes the
-exported copy. An issued bearer remains usable from its issuing egress IP
+The bearer expires within two hours of issue (or sooner if the grant
+ends) and cannot refresh during an operation. Re-running `gw run`
+obtains a fresh bearer once the cached one is expired or close to
+expiry. An issued bearer remains usable from its issuing egress IP
 until expiry or loss of access.

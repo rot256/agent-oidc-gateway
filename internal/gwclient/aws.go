@@ -61,14 +61,6 @@ func awsEnvSelection(getenv GetenvFunc) (AWSSelection, error) {
 	return ParseAWSSelection(target, ip)
 }
 
-func (s *GatewaySession) selectAWS(ctx context.Context, requested AWSSelection) (AWSSelection, error) {
-	caps, err := s.GetCapabilities(ctx)
-	if err != nil {
-		return AWSSelection{}, err
-	}
-	return matchAWSSelection(requested, caps.LiveGrants, s.now())
-}
-
 // selectAWSReadOnly resolves an AWS selector against live capabilities without
 // persisting advisory enrollment metadata, so callers holding a shared
 // workspace lock never upgrade to an exclusive lock.

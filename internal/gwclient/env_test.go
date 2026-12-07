@@ -286,14 +286,11 @@ func TestStripBootstrapEnvAndScrubSecrets(t *testing.T) {
 	if !strings.Contains(joined, "PATH=/usr/bin") || !strings.Contains(joined, "KEEP=1") {
 		t.Fatalf("StripBootstrapEnv dropped unrelated vars: %v", out)
 	}
-	var awsShell strings.Builder
-	if err := (AWSWiring{configPath: "/cfg", home: "/home"}).WriteShell(&awsShell); err != nil {
-		t.Fatalf("AWSWiring.WriteShell: %v", err)
-	}
-	hcloudShell := string((HCloudWiring{token: "gwh_test", cloudEndpoint: "https://gw/hcloud", storageEndpoint: "https://gw/hetzner"}).shellScript())
+	awsEnv := strings.Join((AWSWiring{configPath: "/cfg", home: "/home"}).Environ(in), "\n")
+	hcloudEnv := strings.Join((HCloudWiring{token: "gwh_test", cloudEndpoint: "https://gw/hcloud", storageEndpoint: "https://gw/hetzner"}).Environ(in), "\n")
 	for _, name := range scrubbedBootstrapEnv {
-		if !strings.Contains(awsShell.String(), " "+name) || !strings.Contains(hcloudShell, " "+name) {
-			t.Fatalf("shell export missing unset for %s", name)
+		if strings.Contains(awsEnv, name+"=") || strings.Contains(hcloudEnv, name+"=") {
+			t.Fatalf("provider child environment retained %s", name)
 		}
 	}
 

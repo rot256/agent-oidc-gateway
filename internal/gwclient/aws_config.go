@@ -3,16 +3,15 @@ package gwclient
 import (
 	"context"
 	"errors"
-	"fmt"
-	"io"
 	"slices"
 	"strings"
 )
 
 var awsCredentialEnv = []string{
 	"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_SECURITY_TOKEN",
+	"AMAZON_ACCESS_KEY_ID", "AMAZON_SECRET_ACCESS_KEY", "AMAZON_SESSION_TOKEN",
 	"AWS_ACCESS_KEY", "AWS_SECRET_KEY", "AWS_CREDENTIAL_FILE", "AWS_CREDENTIAL_EXPIRATION",
-	"AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_ACCOUNT_ID",
+	"AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_ACCOUNT_ID", "AWS_SDK_CONFIG_OPT_OUT",
 	"AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN", "AWS_ROLE_SESSION_NAME",
 	"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_CREDENTIALS_FULL_URI",
 	"AWS_CONTAINER_AUTHORIZATION_TOKEN", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
@@ -25,21 +24,29 @@ func awsCredentialEnvName(name string) bool {
 		strings.HasPrefix(name, "AWS_BEARER_TOKEN_") || strings.HasPrefix(name, "AWS_API_KEY_")
 }
 
-// AWSWiring contains only nonsecret values for a child or a sourced export.
+// AWSWiring contains only nonsecret values for a child process.
 type AWSWiring struct {
 	configPath string
 	home       string
 }
 
 func (w AWSWiring) set() []string {
-	return []string{
-		"HOME=" + w.home, "AWS_CONFIG_FILE=" + w.configPath, "AWS_SHARED_CREDENTIALS_FILE=/dev/null",
-		"BOTO_CONFIG=/dev/null", "AWS_EC2_METADATA_DISABLED=true",
+	vars := make([]string, 0, 7)
+	if w.home != "" {
+		vars = append(vars, "HOME="+w.home)
 	}
+	return append(vars,
+		"AWS_CONFIG_FILE="+w.configPath,
+		"AWS_SHARED_CREDENTIALS_FILE=/dev/null",
+		"AWS_CREDENTIAL_PROFILES_FILE=/dev/null",
+		"AWS_SDK_LOAD_CONFIG=1",
+		"BOTO_CONFIG=/dev/null",
+		"AWS_EC2_METADATA_DISABLED=true",
+	)
 }
 
-// Environ applies the exact same isolation to exec as WriteShell does to a
-// sourced export. AWS service CA settings and explicit endpoints are untouched.
+// Environ isolates a child process from ambient AWS credentials and bootstrap
+// variables. AWS service CA settings and explicit endpoints are untouched.
 func (w AWSWiring) Environ(parent []string) []string {
 	set := w.set()
 	child := make([]string, 0, len(parent)+len(set))
@@ -56,31 +63,6 @@ func (w AWSWiring) Environ(parent []string) []string {
 	return append(child, set...)
 }
 
-func (w AWSWiring) WriteShell(out io.Writer) error {
-	var b strings.Builder
-	b.WriteString("unset")
-	for _, k := range append(slices.Clone(awsCredentialEnv), scrubbedBootstrapEnv...) {
-		fmt.Fprintf(&b, " %s", k)
-	}
-	// Inspect exported names at source time, not when generating the script.
-	// NUL records keep multi-line credential values out of the name list.
-	b.WriteString(` || return 1
-_gw_aws_names=$(/usr/bin/env -0 | /usr/bin/awk 'BEGIN { RS = "\0"; FS = "=" } $1 ~ /^AWS_(BEARER_TOKEN|API_KEY)_[A-Za-z0-9_]*$/ { print $1 }') || return 1
-while IFS= read -r _gw_aws_name; do
-    if [ -n "$_gw_aws_name" ]; then unset "$_gw_aws_name" || return 1; fi
-done <<GW_AWS_UNSET
-$_gw_aws_names
-GW_AWS_UNSET
-unset _gw_aws_names _gw_aws_name
-`)
-	for _, pair := range w.set() {
-		k, v, _ := strings.Cut(pair, "=")
-		fmt.Fprintf(&b, "export %s=%s || return 1\n", k, shellQuote(v))
-	}
-	_, err := io.WriteString(out, b.String())
-	return err
-}
-
 // PrepareAWSExec installs the local, read-only configuration. Only the
 // credential_process helper contacts the gateway to choose and vend a grant.
 func PrepareAWSExec(ctx context.Context, opts SessionOptions) (AWSWiring, error) {
@@ -89,69 +71,52 @@ func PrepareAWSExec(ctx context.Context, opts SessionOptions) (AWSWiring, error)
 	}
 	ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
 	if errors.Is(err, ErrWorkspaceNotFound) {
-		return offlineAWSWiring(), nil
+		return offlineAWSWiring(true), nil
 	}
 	if err != nil {
 		return AWSWiring{}, err
 	}
 	defer ws.Close()
-	return ws.prepareAWSExec(ctx)
+	return ws.prepareAWSExec(ctx, true)
 }
 
-func offlineAWSWiring() AWSWiring {
-	return AWSWiring{configPath: "/proc/self/gw-aws-config", home: "/proc/self/fd"}
+func offlineAWSWiring(isolateHome bool) AWSWiring {
+	w := AWSWiring{configPath: "/dev/null"}
+	if isolateHome {
+		w.home = "/proc/self/fd"
+	}
+	return w
 }
 
-func (w *Workspace) prepareAWSExec(ctx context.Context) (AWSWiring, error) {
+func (w *Workspace) prepareAWSExec(ctx context.Context, isolateHome bool) (AWSWiring, error) {
 	if w == nil {
-		return offlineAWSWiring(), nil
+		return offlineAWSWiring(isolateHome), nil
 	}
 	gen, err := w.LoadCurrentGenerationContext(ctx)
 	if errors.Is(err, ErrNotEnrolled) {
-		return offlineAWSWiring(), nil
+		return offlineAWSWiring(isolateHome), nil
 	}
 	if err != nil {
 		return AWSWiring{}, err
 	}
-	return w.prepareAWSWiring(ctx, gen, AWSSelection{})
+	return w.prepareAWSWiring(ctx, gen, isolateHome)
 }
 
-// PrepareAWSExport publishes reusable, nonsecret AWS configuration. An
-// explicit selector is pinned in the export. A targetless export leaves grant
-// selection to the helper when the consumer needs credentials.
-func PrepareAWSExport(ctx context.Context, opts SessionOptions) (AWSWiring, error) {
-	getenv := defaultGetenv(opts.Getenv)
-	requested, err := awsEnvSelection(getenv)
-	if err != nil {
-		return AWSWiring{}, err
-	}
-	opts.Mode = CallModeWrapper
-	s, err := OpenGatewaySession(ctx, opts)
-	if err != nil {
-		return AWSWiring{}, err
-	}
-	defer s.Close()
-	if requested.Target != "" {
-		requested, err = s.selectAWS(ctx, requested)
-		if err != nil {
-			return AWSWiring{}, err
-		}
-	}
-	return s.Workspace.prepareAWSWiring(ctx, s.generation(), requested)
-}
-
-func (w *Workspace) prepareAWSWiring(ctx context.Context, gen *LoadedGeneration, sel AWSSelection) (AWSWiring, error) {
+func (w *Workspace) prepareAWSWiring(ctx context.Context, gen *LoadedGeneration, isolateHome bool) (AWSWiring, error) {
 	exe, err := installedExecutable()
 	if err != nil {
 		return AWSWiring{}, err
 	}
-	process, err := awsProcessLine(exe, w.Path, gen.ID, sel)
+	process, err := awsProcessLine(exe, w.Path, gen.ID)
 	if err != nil {
 		return AWSWiring{}, err
 	}
-	home, err := w.ensureAWSHome(ctx, gen)
-	if err != nil {
-		return AWSWiring{}, err
+	var home string
+	if isolateHome {
+		home, err = w.ensureAWSHome(ctx, gen)
+		if err != nil {
+			return AWSWiring{}, err
+		}
 	}
 	configPath, err := w.putGeneratedConfig(ctx, gen.ID, awsConfigType, []byte(awsConfigContent(process)), ConfigLimits{})
 	if err != nil {

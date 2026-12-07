@@ -22,7 +22,7 @@ const (
 )
 
 var (
-	errAWSRewire            = errors.New("AWS wiring does not match this workspace; run \"gw aws\" or regenerate \"gw env aws\"")
+	errAWSRewire            = errors.New("AWS wiring does not match this workspace; run \"gw aws\" or \"gw run\"")
 	testAfterAWSSessionOpen atomic.Pointer[func()]
 	testAWSHelperTimeout    atomic.Int64
 )
@@ -52,14 +52,18 @@ func formatOffendingAWSPathChar(tail string) string {
 	return strconv.QuoteRuneToASCII(r)
 }
 
+type awsConfigPathError struct{ msg string }
+
+func (e awsConfigPathError) Error() string { return e.msg }
+
 func validateAWSConfigPath(label, p, remedy string) error {
 	if !filepath.IsAbs(p) || filepath.Clean(p) != p {
-		return fmt.Errorf("%s %s must be a clean absolute path%s", label, strconv.QuoteToASCII(p), remedy)
+		return awsConfigPathError{msg: fmt.Sprintf("%s %s must be a clean absolute path%s", label, strconv.QuoteToASCII(p), remedy)}
 	}
 	for i := 0; i < len(p); i++ {
 		if !isAWSPathByte(p[i]) {
-			return fmt.Errorf("%s %s contains unsupported character %s for AWS config (allowed: letters, digits, space, and . _ - + / @ , :)%s",
-				label, strconv.QuoteToASCII(p), formatOffendingAWSPathChar(p[i:]), remedy)
+			return awsConfigPathError{msg: fmt.Sprintf("%s %s contains unsupported character %s for AWS config (allowed: letters, digits, space, and . _ - + / @ , :)%s",
+				label, strconv.QuoteToASCII(p), formatOffendingAWSPathChar(p[i:]), remedy)}
 		}
 	}
 	return nil
@@ -71,7 +75,7 @@ func validateAWSConfigPath(label, p, remedy string) error {
 // and single-quoted with shellQuote. Placing the unquoted 32-hex generation ID
 // last ensures the INI value starts with "'" and ends with a hex digit so
 // aws-sdk-go-v2's INI parser never strips outer matching quotes.
-func awsProcessLine(executable, workspaceDir, genID string, sel AWSSelection) (string, error) {
+func awsProcessLine(executable, workspaceDir, genID string) (string, error) {
 	if err := validateAWSConfigPath("installed gw path", executable, ""); err != nil {
 		return "", err
 	}
@@ -81,25 +85,7 @@ func awsProcessLine(executable, workspaceDir, genID string, sel AWSSelection) (s
 	if err := validateGenerationID(genID); err != nil {
 		return "", err
 	}
-	if sel.Target == "" && sel.SourceIP != "" {
-		return "", fmt.Errorf("%w: %s requires %s", ErrAWSUsage, EnvAWSSourceIP, EnvAWSTarget)
-	}
-	if sel.Target != "" {
-		var err error
-		sel, err = ParseAWSSelection(sel.Target, sel.SourceIP)
-		if err != nil {
-			return "", err
-		}
-	}
-	line := shellQuote(executable) + " " + AWSCredentialProcessInternalFlag + " " + shellQuote(workspaceDir)
-	if sel.Target != "" {
-		line += " " + shellQuote(sel.Target)
-	}
-	if sel.SourceIP != "" {
-		line += " " + shellQuote(sel.SourceIP)
-	}
-	line += " " + genID
-	return line, nil
+	return shellQuote(executable) + " " + AWSCredentialProcessInternalFlag + " " + shellQuote(workspaceDir) + " " + genID, nil
 }
 
 func shellQuote(value string) string {
@@ -168,27 +154,14 @@ func (w *Workspace) ensureAWSHome(ctx context.Context, g *LoadedGeneration) (str
 // generation load, renewal, and vend recheck) as well as the gateway fetch,
 // while holding the workspace shared lock across generation revalidation and
 // vending so concurrent re-enrollment or pruning cannot retire it mid-vend.
-func ReadAWSCredentialProcess(ctx context.Context, workspaceDir, genID string, sel AWSSelection, opts SessionOptions) (AWSCredentialProcess, error) {
+func ReadAWSCredentialProcess(ctx context.Context, workspaceDir, genID string, opts SessionOptions) (AWSCredentialProcess, error) {
 	if validateAWSConfigPath("workspace path", workspaceDir, "") != nil || validateGenerationID(genID) != nil {
 		return AWSCredentialProcess{}, errAWSRewire
 	}
-	if sel.Target == "" && sel.SourceIP != "" {
-		return AWSCredentialProcess{}, fmt.Errorf("%w: %s requires %s", ErrAWSUsage, EnvAWSSourceIP, EnvAWSTarget)
-	}
-	if sel.Target != "" {
-		var err error
-		sel, err = ParseAWSSelection(sel.Target, sel.SourceIP)
-		if err != nil {
-			return AWSCredentialProcess{}, err
-		}
-	}
 	currentEnv := defaultGetenv(opts.Getenv)
-	if sel.Target == "" {
-		var err error
-		sel, err = awsEnvSelection(currentEnv)
-		if err != nil {
-			return AWSCredentialProcess{}, err
-		}
+	sel, err := awsEnvSelection(currentEnv)
+	if err != nil {
+		return AWSCredentialProcess{}, err
 	}
 
 	timeout := defaultControlTimeout

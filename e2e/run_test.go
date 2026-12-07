@@ -105,28 +105,12 @@ func TestIntegrationRunForwarding(t *testing.T) {
 			t.Fatalf("reference error: got %d %q %q", got.code, scrubSecrets(got.out), scrubSecrets(got.err))
 		}
 	}
-	export := filepath.Join(private, "forward 'token'.env")
-	badTTY := runHCloudOracleTTY(t, work, env, gw, "env", "token", "bad-selector", "--out", "relative")
-	if badTTY.code != 2 || badTTY.out != "" || !strings.Contains(badTTY.err, "invalid forwarding selector") {
-		t.Fatal("invalid selector should win over the TTY check")
-	}
-	badPath := runHCloudOracleTTY(t, work, env, gw, "env", "token", selector, "--out", "relative")
-	if badPath.code != 2 || badPath.out != "" || !strings.Contains(badPath.err, "absolute file path") {
-		t.Fatal("invalid export path should win over the TTY check")
-	}
-	if h := run(nil, "env", "token", "--help", "--out", export); h.code != 0 || !strings.HasPrefix(h.out, "Usage:") || h.err != "" {
-		t.Fatal("token export help did not take precedence")
-	}
-	if missing := run(nil, "env", "token", selector, "--out", export); missing.code != 4 || missing.out != "" {
-		t.Fatalf("missing export grant: exit %d", missing.code)
-	}
-	if _, err := os.Stat(export); !os.IsNotExist(err) || mints.Load() != 2 {
-		t.Fatal("invalid usage or a denied grant created an export or minted a bearer")
+	if mints.Load() != 1 {
+		t.Fatalf("expected one denied mint attempt, got %d", mints.Load())
 	}
 	for _, delimiter := range []string{"?", "#", ":"} {
 		fromEnv := run([]string{envRef + delimiter}, "run", "/bin/true")
-		fromArgs := run(nil, "env", "token", selector+delimiter, "--out", export)
-		if fromEnv.code != 2 || fromArgs.code != 2 || mints.Load() != 2 {
+		if fromEnv.code != 2 || mints.Load() != 1 {
 			t.Fatalf("empty delimiter %q was accepted", delimiter)
 		}
 	}
@@ -136,25 +120,25 @@ func TestIntegrationRunForwarding(t *testing.T) {
 	// An uncached bearer acquired before a later denial or exec failure is
 	// deleted. Reused bearers are exercised after successful handoff below.
 	got := run([]string{envRef, "Z=gwref:token/fixture@https://other.example"}, "run", "/bin/sh", "-c", "echo launched")
-	if got.code != 4 || got.out != "" || mints.Load() != 4 || deletes.Load() != 1 {
+	if got.code != 4 || got.out != "" || mints.Load() != 3 || deletes.Load() != 1 {
 		t.Fatalf("later denial must delete the first bearer, got exit %d, %d mints, %d deletes", got.code, mints.Load(), deletes.Load())
 	}
 	badExec := filepath.Join(work, "without shebang")
 	writeHCloudOracleFile(t, badExec, "not a binary\n", 0o700)
 	got = run([]string{envRef}, "run", badExec)
-	if got.code != 126 || got.out != "" || mints.Load() != 5 || deletes.Load() != 2 {
+	if got.code != 126 || got.out != "" || mints.Load() != 4 || deletes.Load() != 2 {
 		t.Fatalf("exec failure must delete the unused bearer, got exit %d, %d mints, %d deletes", got.code, mints.Load(), deletes.Load())
 	}
 	longName := strings.Repeat("X", 32*os.Getpagesize()-len(ref)-2)
 	oversize := run([]string{longName + "=" + ref}, "run", "/bin/sh", "-c", "echo launched")
-	if oversize.code != 2 || oversize.out != "" || !strings.Contains(oversize.err, "exec limits") || mints.Load() != 5 {
+	if oversize.code != 2 || oversize.out != "" || !strings.Contains(oversize.err, "exec limits") || mints.Load() != 4 {
 		t.Fatalf("expanded environment must be checked before mint, got exit %d and %d mints", oversize.code, mints.Load())
 	}
 	must([]string{
 		envRef, "ALIAS=" + ref + "/", "CF=gwref:cloudflare/dns@example.com",
 		"GW_RUN_TEST_CHILD=reference", "GW_CF_PATH=/zones/" + f.cf.ZoneID("example.com") + "/dns_records",
 	}, "run", executable, childTest)
-	if mints.Load() != 7 || deletes.Load() != 2 || f.calls.Load() != 1 {
+	if mints.Load() != 6 || deletes.Load() != 2 || f.calls.Load() != 1 {
 		t.Fatalf("expected two exact audiences and one forwarded request, got %d mints, %d deletions, %d upstream calls",
 			mints.Load(), deletes.Load(), f.calls.Load())
 	}
@@ -209,36 +193,13 @@ test -n "$V_GW_URL" && test "${V_GW_CA_FILE-unset}" = unset &&
 	if got.code != 126 || deletes.Load() != 2 {
 		t.Fatal("failed handoff deleted a reused bearer")
 	}
-	tty := runHCloudOracleTTY(t, work, env, gw, "env", "token", selector, "--out", export)
-	if tty.code != 1 || tty.out != "" || !strings.Contains(tty.err, "redirect stdout") || mints.Load() != start {
-		t.Fatalf("TTY export did not fail before mint: %d %q %q", tty.code, scrubSecrets(tty.out), scrubSecrets(tty.err))
-	}
-	got = run(nil, "env", "token", selector, "--out", export)
-	lines := strings.Split(got.out, "\n")
-	if got.code != 0 || got.err != "" || len(lines) != 3 || lines[0] != "path: "+export || !strings.HasPrefix(lines[1], "expires_at: ") ||
-		bearer.Contains([]byte(got.out)) {
-		t.Fatalf("unexpected export status: %d %q %q", got.code, scrubSecrets(got.out), scrubSecrets(got.err))
-	}
-	if expiry, err := time.Parse(time.RFC3339, strings.TrimPrefix(lines[1], "expires_at: ")); err != nil || !expiry.After(time.Now()) {
-		t.Fatal("invalid export expiry")
-	}
-	if info, err := os.Stat(export); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatal("export must be a new private file")
-	}
-	for _, mode := range []string{"-x", "-v"} {
-		bad := runHCloudOracle(t, work, env, "/bin/sh", "-c", `set "$1"; . "$2"`, "sh", mode, export)
-		if bad.code == 0 || bearer.Contains([]byte(bad.out+bad.err)) {
-			t.Fatalf("shell mode %s must refuse the export without showing credentials, code %d", mode, bad.code)
-		}
-	}
-	consumer := runHCloudOracle(t, work, append(slices.Clone(env), "GW_RUN_TEST_CHILD=export"),
-		"/bin/sh", "-c", `. "$1" || exit; shift; exec "$@"`, "sh", export, executable, childTest)
-	if consumer.code != 0 || f.calls.Load() != 3 {
-		t.Fatalf("export did not reach the forwarding recorder: %d %q %q", consumer.code, scrubSecrets(consumer.out), scrubSecrets(consumer.err))
-	}
-	got = run(nil, "env", "token", selector, "--out", export)
-	if got.code != 1 || !strings.Contains(got.err, "already exists") || mints.Load() != start {
-		t.Fatalf("replacement must fail before mint, got exit %d, %d mints", got.code, mints.Load())
+	// Forwarding via GW_TOKEN (e.g. for a separate program or shell pipeline)
+	// uses gw run directly with zero credentials written to disk.
+	consumer := run([]string{"GW_TOKEN=" + ref, "GW_RUN_TEST_CHILD=gw_token"},
+		"run", "/bin/sh", "-c", `exec "$@"`, "sh", executable, childTest)
+	if consumer.code != 0 || f.calls.Load() != 3 || mints.Load() != start {
+		t.Fatalf("GW_TOKEN forwarding via gw run failed: %d %q %q (calls=%d, mints=%d)",
+			consumer.code, scrubSecrets(consumer.out), scrubSecrets(consumer.err), f.calls.Load(), mints.Load())
 	}
 	must(nil, "release", "token:use="+selector)
 	denied := run([]string{envRef}, "run", "/bin/true")
@@ -271,7 +232,7 @@ func TestRunForwardConsumer(t *testing.T) {
 		t.Skip("subprocess fixture")
 	}
 	name := "V"
-	if mode == "export" {
+	if mode == "gw_token" {
 		name = "GW_TOKEN"
 	}
 	if os.Getenv("SSL_CERT_FILE") != "/dev/null" || os.Getenv("SSL_CERT_DIR") == "" {

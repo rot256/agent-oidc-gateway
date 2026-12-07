@@ -6,28 +6,42 @@ current directory and terminal, and its own exit status becomes the
 command's exit status. The Go runtime on Linux can reopen closed standard
 descriptors and reset some inherited signal dispositions before launch.
 
-For AWS and Hetzner tools, set the provider variables on the invocation:
+For AWS and Hetzner tools, run the tool under `gw run`:
 
 ```sh
+gw run terraform plan
 GW_AWS_TARGET=AWS_TARGET GW_HCLOUD_PROJECT=PROJECT gw run terraform plan
 ```
 
-Set `GW_AWS_SOURCE_IP` alongside `GW_AWS_TARGET` when the selected grant
-requires it. With `gw run aws`, `gw` combines compatible live grants when
-AWS asks for credentials and no target is set. For Hetzner service commands, gw
-selects a sole live project up front. If a selection is required, set the
-variable shown in the error. Other programs get provider wiring when their
-provider variables are set.
+`gw run` always strips ambient AWS credentials and overrides shared credential
+files (`AWS_SHARED_CREDENTIALS_FILE`, `AWS_CREDENTIAL_PROFILES_FILE`, and
+`BOTO_CONFIG` set to `/dev/null`, with `AWS_SDK_LOAD_CONFIG=1` and
+`AWS_EC2_METADATA_DISABLED=true`). In an enrolled workspace with a supported
+path, it wires a read-only `AWS_CONFIG_FILE` that fetches gateway credentials
+lazily on first AWS use, combining compatible live grants when no target is
+set. Unenrolled workspaces, or workspaces whose path (or `gw` path) contains
+characters outside the supported AWS path alphabet, get no AWS helper config:
+`AWS_CONFIG_FILE` is set to `/dev/null` so generic programs and SDKs load
+cleanly and find no credentials. If the gateway is unreachable or has no AWS
+grants, an AWS call likewise fails via the credential helper instead of falling
+back to ambient credentials. Set `GW_AWS_TARGET` and, when required,
+`GW_AWS_SOURCE_IP` to select one AWS grant. For Hetzner service commands,
+`gw run hcloud` selects a sole live project up front; for other programs such as
+Terraform, set `GW_HCLOUD_PROJECT`. If a selection is required, set the
+variable shown in the error.
 
 An explicit AWS or Hetzner selection requires a reachable gateway and a live
 matching grant before launch, even for version checks. With provider selectors
 and references unset, local commands such as `gw run aws --version` and
 `gw run hcloud version` work offline.
 
-AWS tools use an isolated home and a read-only configuration.
-To choose a Terraform CLI config explicitly, set `TF_CLI_CONFIG_FILE` to
-an absolute path. Hetzner tools use the gateway’s Cloud and Storage
-endpoints when a project grant is available.
+For generic programs, `gw run` preserves your `HOME` (so configs such as
+`~/.gitconfig` and `~/.terraformrc` remain reachable). Only `gw aws` and
+`gw run aws` replace `HOME` with an isolated directory. Because `gw run` points
+AWS SDKs at the gateway via standard environment variables while keeping
+`HOME`, some SDKs may still read files under `~/.aws` — do not keep AWS
+credentials in the agent's home directory. Hetzner tools use the gateway’s
+Cloud and Storage endpoints when a project grant is available.
 
 Use `gw run` to pass a bearer directly to the program. The workspace
 caches the bearer ID and expiry. The gateway supplies the bearer value
@@ -41,13 +55,15 @@ program that needs it:
 ```sh
 gw request token:use=example@https://api.example.com --wait
 EXAMPLE_TOKEN=gwref:token/example@https://api.example.com gw run my-client
+GW_TOKEN=gwref:token/example@https://api.example.com gw run sh -c 'my-client --token "$GW_TOKEN" --url "$GW_TOKEN_GW_URL"'
 ```
 
-The program receives the bearer in `EXAMPLE_TOKEN` and the forwarding base
-URL in `EXAMPLE_TOKEN_GW_URL`. Leave both companion names
-`EXAMPLE_TOKEN_GW_URL` and `EXAMPLE_TOKEN_GW_CA_FILE` unset before launch.
-Configure the program to send the bearer to the supplied URL in the
-secret's configured header.
+Use any environment variable name the program expects (such as
+`EXAMPLE_TOKEN` or `GW_TOKEN`). The program receives the bearer in that
+variable and the forwarding base URL in `<NAME>_GW_URL`, without writing
+credentials to disk. Leave both companion names `<NAME>_GW_URL` and
+`<NAME>_GW_CA_FILE` unset before launch. Configure the program to send the
+bearer to the supplied URL in the secret's configured header.
 
 For Cloudflare, use `gwref:cloudflare/SCOPE@ZONE` or
 `gwref:cloudflare/SCOPE@account`, matching the scope and target of the grant.
@@ -84,7 +100,6 @@ any redemptions. Set `GW_ALLOW_MISSING=1` to omit the affected variables and
 run with the rest. After a lost response, use `gw status` to check remaining
 redemptions before retrying. A launch that fails after redemption can still
 spend a use.
-
 ## Tokenized secret references
 
 To pass a secret stored with [gw tokenize](/gw/v1/docs/tokenize), set the
@@ -99,20 +114,3 @@ references, require no approval or redemption budget, and can only be redeemed
 by the identity that stored them. Stored secrets are lost on gateway restart.
 Set `GW_ALLOW_MISSING=1` to omit variables whose stored secrets are missing or
 expired.
-
-## Export a forwarding bearer
-
-Use a private directory and a new filename when a separate shell needs a
-token file. The command displays the file path and expiry when stdout is redirected.
-
-```sh
-private_dir="$(mktemp -d)" || exit
-gw env token example@https://api.example.com --out "$private_dir/token.env" > "$private_dir/status" || exit
-. "$private_dir/token.env"
-```
-
-This explicit export writes the bearer to disk. The file sets `GW_TOKEN`, `GW_TOKEN_GW_URL`, and `GW_TOKEN_GW_CA_FILE`
-when a separate CA bundle is needed. Turn off shell tracing and verbose
-input with `set +x` and `set +v` before sourcing it. Delete the file after
-use. An issued bearer remains usable from its issuing egress IP until it
-expires or access ends.

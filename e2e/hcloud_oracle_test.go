@@ -132,7 +132,6 @@ type hcloudOracleGateway struct {
 	*bearerFixture
 	data, cloud, storage hcloudOracleTrace
 	mints, deletes       atomic.Int32
-	beforeMint           atomic.Pointer[func()]
 	failStatus           atomic.Bool
 	interruptReady       atomic.Pointer[chan struct{}]
 	serverOffset         atomic.Int64
@@ -217,9 +216,6 @@ func newHCloudOracleGateway(t *testing.T, settings ...func(*config.Config)) *hcl
 	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == bearerRoute && r.Method == http.MethodPost {
 			f.mints.Add(1)
-			if hook := f.beforeMint.Swap(nil); hook != nil {
-				(*hook)()
-			}
 		}
 		if r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, bearerRoute+"/") {
 			f.deletes.Add(1)
@@ -249,7 +245,7 @@ func newHCloudOracleGateway(t *testing.T, settings ...func(*config.Config)) *hcl
 	return f
 }
 
-func testHCloudTerraform(t *testing.T, work, terraform, provider, export string, native, wrapped []string, f *hcloudOracleGateway) {
+func testHCloudTerraform(t *testing.T, work, gw, terraform, provider string, native, wrapped []string, f *hcloudOracleGateway) {
 	t.Helper()
 	const providerAddr = "registry.terraform.io/hetznercloud/hcloud"
 	mirror := filepath.Join(work, "provider-mirror")
@@ -324,7 +320,7 @@ output "resources" {
 	if init.code != 0 || !strings.Contains(init.out, "Installed hetznercloud/hcloud v1.71.0") {
 		t.Fatalf("pinned provider init failed (%d): %s\n%s", init.code, scrubSecrets(init.out), scrubSecrets(init.err))
 	}
-	source := []string{"-c", ". \"$1\" || exit; shift; exec \"$@\"", "sh", export, terraform}
+	gwTerraform := []string{"run", terraform}
 	for _, tc := range []struct {
 		name       string
 		args       []string
@@ -345,7 +341,6 @@ output "resources" {
 		{name: "empty destroy plan", args: []string{"plan", "-destroy", "-detailed-exitcode"}},
 		{name: "invalid option", args: []string{"plan", "-not-a-terraform-option"}, code: 1},
 		{name: "interrupted plan", args: []string{"plan"}},
-		{name: "expired export", args: []string{"plan", "-detailed-exitcode"}, code: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			providerConfig := planConfig
@@ -356,9 +351,6 @@ output "resources" {
 				providerConfig = strings.Replace(planConfig, `data "hcloud_servers" "all" {}`, `data "hcloud_servers" "all" { with_selector = "interrupt=yes" }`, 1)
 			}
 			writeHCloudOracleFile(t, configPath, providerConfig, 0o600)
-			if tc.name == "expired export" {
-				f.serverOffset.Add(int64(11 * time.Minute))
-			}
 			args := append([]string{chdir}, tc.args...)
 			run := runHCloudOracle
 			if tc.name == "interrupted plan" {
@@ -368,7 +360,7 @@ output "resources" {
 			want := run(t, work, native, terraform, args...)
 			directGateway, directCloud, directStorage := f.data.take(), f.cloud.take(), f.storage.take()
 			directExternal := external.Load() - externalBefore
-			got := run(t, work, wrapped, "/bin/sh", append(slices.Clone(source), args...)...)
+			got := run(t, work, wrapped, gw, append(slices.Clone(gwTerraform), args...)...)
 			wrappedGateway, wrappedCloud, wrappedStorage := f.data.take(), f.cloud.take(), f.storage.take()
 			wrappedExternal := external.Load() - externalBefore - directExternal
 			if tc.jsonPlan {
@@ -401,9 +393,6 @@ output "resources" {
 					t.Fatalf("Terraform failed to use both gateway routes: gateway=%v cloud=%v storage=%v", directGateway, directCloud, directStorage)
 				}
 			}
-			if tc.name == "expired export" && (len(directGateway) == 0 || len(directCloud) != 0 || len(directStorage) != 0) {
-				t.Fatal("an expired bearer should reach the gateway and be refused before upstream dispatch")
-			}
 			if tc.name == "storage endpoint override" {
 				if directExternal == 0 || len(directStorage) != 0 || len(directCloud) != 1 {
 					t.Fatal("expected pinned provider to try the default storage endpoint")
@@ -413,10 +402,24 @@ output "resources" {
 			}
 			if !slices.Equal(directGateway, wrappedGateway) || !slices.Equal(directCloud, wrappedCloud) ||
 				!slices.Equal(directStorage, wrappedStorage) || directExternal != wrappedExternal {
-				t.Fatal("native and sourced Terraform made different gateway or upstream requests")
+				t.Fatal("native and gw run Terraform made different gateway or upstream requests")
 			}
 		})
 	}
+	t.Run("expired bearer refreshes on gw run", func(t *testing.T) {
+		writeHCloudOracleFile(t, configPath, planConfig, 0o600)
+		f.serverOffset.Add(int64(11 * time.Minute))
+		args := []string{chdir, "plan", "-detailed-exitcode"}
+		expiredNative := runHCloudOracle(t, work, native, terraform, args...)
+		if expiredNative.code != 1 || len(f.data.take()) == 0 || len(f.cloud.take()) != 0 || len(f.storage.take()) != 0 {
+			t.Fatalf("an expired static bearer should reach the gateway and be refused before upstream dispatch: code=%d", expiredNative.code)
+		}
+		mintsBefore := f.mints.Load()
+		got := runHCloudOracle(t, work, wrapped, gw, append(slices.Clone(gwTerraform), args...)...)
+		if got.code != 2 || f.mints.Load() != mintsBefore+1 || len(f.data.take()) != 2 || len(f.cloud.take()) != 1 || len(f.storage.take()) != 1 {
+			t.Fatalf("gw run did not refresh expired bearer for Terraform: code=%d mints=%d stderr=%q", got.code, f.mints.Load()-mintsBefore, scrubSecrets(got.err))
+		}
+	})
 }
 
 func normalizeTerraformInterrupt(t *testing.T, output string) string {
@@ -613,10 +616,6 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 			}
 		}
 	}
-	if got := gwRun(ungranted, "env", "hcloud", "--out", filepath.Join(root, "no-grant.env")); got.code != 4 ||
-		got.out != "" || !strings.Contains(got.err, "gw request hcloud:read=fixture") {
-		t.Fatalf("missing export grant: %d %q", got.code, scrubSecrets(got.err))
-	}
 	checkOK(gwRun(controlEnv, "request", "hcloud:read=fixture", "hetzner:storage:read=fixture"))
 	options := gwclient.SessionOptions{Cwd: work, Getenv: func(key string) string {
 		for i := len(wrapped) - 1; i >= 0; i-- {
@@ -637,20 +636,6 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 			t.Fatalf("expected exec failure: %d %q", got.code, scrubSecrets(got.err))
 		}
 
-		dst := filepath.Join(root, "contended.env")
-		hook := func() {
-			if err := os.WriteFile(dst, []byte("competing export"), 0o600); err != nil {
-				t.Error(err)
-			}
-		}
-		f.beforeMint.Store(&hook)
-		if got := gwRun(wrapped, "env", "hcloud", "--out", dst); got.code != 1 || got.out != "" || !strings.Contains(got.err, "publish output file") {
-			t.Fatalf("expected no-replace publication failure: %d %q", got.code, scrubSecrets(got.err))
-		}
-		if contents, err := os.ReadFile(dst); err != nil || string(contents) != "competing export" {
-			t.Fatal("destination installed concurrently changed")
-		}
-
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		wiring, err := gwclient.PrepareHCloud(ctx, options)
@@ -659,22 +644,21 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		}
 		cancel()
 		wiring.FinishHandoff(ctx, false)
-		if mints.Load() != 3 || f.deletes.Load() != 3 {
+		if mints.Load() != 2 || f.deletes.Load() != 2 {
 			t.Fatalf("failed handoffs issued %d bearers and deleted %d", mints.Load(), f.deletes.Load())
 		}
 		if files, err := filepath.Glob(filepath.Join(work, ".gw", "gens", "*", "fixed-bearers.json")); err != nil || len(files) != 0 {
 			t.Fatal("an unused bearer remained cached")
 		}
 	})
-	t.Run("parallel export to one destination", func(t *testing.T) {
-		dst := filepath.Join(root, "parallel.env")
+	t.Run("parallel gw run shares one bearer", func(t *testing.T) {
 		mintsBefore := mints.Load()
 		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 		defer cancel()
 		var commands [2]*exec.Cmd
 		var stdout, stderr [2]bytes.Buffer
 		for i := range commands {
-			cmd := exec.CommandContext(ctx, gw, "env", "hcloud", "--out", dst)
+			cmd := exec.CommandContext(ctx, gw, "run", "hcloud", "server", "list", "-o", "json")
 			cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = work, wrapped, &stdout[i], &stderr[i]
 			if err := cmd.Start(); err != nil {
 				for _, started := range commands[:i] {
@@ -685,22 +669,16 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 			}
 			commands[i] = cmd
 		}
-		var codes []int
 		for i, cmd := range commands {
-			if err := cmd.Wait(); err != nil && (cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1) {
-				t.Errorf("export %d failed unexpectedly: %v %q", i, err, scrubSecrets(stderr[i].String()))
-				continue
+			if err := cmd.Wait(); err != nil {
+				t.Errorf("parallel run %d failed: %v %q", i, err, scrubSecrets(stderr[i].String()))
 			}
-			codes = append(codes, cmd.ProcessState.ExitCode())
 		}
-		slices.Sort(codes)
-		if !slices.Equal(codes, []int{0, 1}) || mints.Load() != mintsBefore+1 || f.deletes.Load() != 3 {
-			t.Fatal("parallel exports did not leave exactly one live bearer and one destination")
+		if mints.Load() != mintsBefore+1 || f.deletes.Load() != 2 {
+			t.Fatalf("parallel runs issued %d bearers (deletes=%d)", mints.Load()-mintsBefore, f.deletes.Load())
 		}
-		checkOK(runHCloudOracle(t, work, wrapped, "/bin/sh", "-c", `. "$1" || exit; shift; exec "$@"`, "sh",
-			dst, hcloud, "server", "list", "-o", "json"))
-		if len(gateway.take()) != 1 || len(cloud.take()) != 1 {
-			t.Fatal("published export did not reach the Cloud recorder")
+		if len(gateway.take()) != 2 || len(cloud.take()) != 2 {
+			t.Fatal("parallel runs did not both reach the Cloud recorder")
 		}
 	})
 	f.grant(t, "hcloud:read", "fixture")
@@ -797,14 +775,6 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 	}
 
 	checkOK(gwRun(controlEnv, "request", "hcloud:read=other"))
-	private := filepath.Join(root, "private 'exports'")
-	if err := os.Mkdir(private, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	export := filepath.Join(private, "hcloud.env")
-	if got := gwRun(wrapped, "env", "hcloud", "--out", export); got.code != 2 || got.out != "" || !strings.Contains(got.err, "fixture, other") {
-		t.Fatalf("expected an ambiguous project: code %d, stderr %q", got.code, scrubSecrets(got.err))
-	}
 	if got := gwRun(wrapped, "hcloud", "server", "list"); got.code != 2 || got.out != "" || !strings.Contains(got.err, "fixture, other") {
 		t.Fatalf("direct wrapper did not report ambiguous project: %d %q", got.code, scrubSecrets(got.err))
 	}
@@ -841,44 +811,19 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		t.Fatalf("failed preparation executed native hcloud against foreign config (%d calls)", foreignHits.Load())
 	}
 	wrapped = append(wrapped, "GW_HCLOUD_PROJECT=fixture")
-	result := gwRun(wrapped, "env", "hcloud", "--out="+export)
-	checkOK(result)
-	if !strings.HasPrefix(result.out, "path: "+export+"\nexpires_at: ") || !strings.HasSuffix(result.out, "Z\n") || bearer.Contains([]byte(result.out)) {
-		t.Fatal("export stdout did not contain just the path and expiry")
-	}
-	if stat, err := os.Stat(export); err != nil || stat.Mode().Perm() != 0o600 {
-		t.Fatal("export is not a private file")
-	}
-	again := filepath.Join(private, "refreshed.env")
-	checkOK(runHCloudOracle(t, work, wrapped, "/bin/sh", "-c", `. "$1" || exit; shift; exec "$@"`, "sh",
-		export, gw, "env", "hcloud", "--out", again))
-	firstBytes, err := os.ReadFile(export)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if next, err := os.ReadFile(again); err != nil || !bytes.Equal(firstBytes, next) {
-		t.Fatal("a second export changed the CA path or replaced a reusable bearer")
-	}
-	if got := gwRun(wrapped, "env", "hcloud", "--out", export); got.code != 1 || got.out != "" || !strings.Contains(got.err, "already exists") {
-		t.Fatal("gw overwrote a fixed export")
-	}
-	link := filepath.Join(private, "linked.env")
-	if err := os.Symlink(poisoned, link); err != nil {
-		t.Fatal(err)
-	}
-	if got := gwRun(wrapped, "env", "hcloud", "--out", link); got.code != 1 || got.out != "" {
-		t.Fatal("gw accepted a symlink as the destination")
-	}
-	if got := gwRun(append(slices.Clone(wrapped), "GW_HCLOUD_PROJECT=ungranted"), "env", "hcloud", "--out", filepath.Join(private, "denied")); got.code != 4 || got.out != "" {
-		t.Fatal("gw did not report a missing project grant")
+	hcloudOnly := gwRun(wrapped, "run", "/bin/sh", "-c", `test "$HOME" = "$1" && exec hcloud server list --output json`, "sh", root)
+	wantHCloud := runHCloudOracle(t, work, native, hcloud, "server", "list", "--output", "json")
+	requireHCloudOracleResult(t, hcloudOnly, wantHCloud)
+	if got := gwRun(append(slices.Clone(wrapped), "GW_HCLOUD_PROJECT=ungranted"), "run", "/bin/true"); got.code != 4 || got.out != "" {
+		t.Fatal("gw run did not report a missing project grant")
 	}
 
 	issued := mints.Load()
 	for range 65 {
 		checkOK(gwRun(wrapped, "hcloud", "server", "list"))
 	}
-	if mints.Load() != issued || issued != 5 {
-		t.Fatalf("expected one reused bearer after the three failed handoffs and native oracle mint, got %d then %d mints", issued, mints.Load())
+	if mints.Load() != issued || issued != 4 {
+		t.Fatalf("expected one reused bearer after the two failed handoffs and native oracle mint, got %d then %d mints", issued, mints.Load())
 	}
 	cacheFiles, err := filepath.Glob(filepath.Join(work, ".gw", "gens", "*", "fixed-bearers.json"))
 	if err != nil || len(cacheFiles) != 1 {
@@ -892,13 +837,13 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = session.Close() })
-	// Consume the other 63 slots over the control API. The cached bearer and
-	// the sourced export should keep working, while an uncached project fails.
+	// Consume the other 63 slots over the control API. The cached bearer
+	// should keep working via gw hcloud and gw run, while an uncached project fails.
 	for range 63 {
 		f.gateway.expect(t, session.HTTPClient, bearerRoute, "", map[string]string{"audience": "hetzner/other"}, http.StatusOK, nil)
 	}
 	checkOK(gwRun(wrapped, "hcloud", "server", "list"))
-	for _, verb := range [][]string{{"hcloud", "server", "list"}, {"env", "hcloud", "--out", filepath.Join(private, "over-quota")}} {
+	for _, verb := range [][]string{{"hcloud", "server", "list"}, {"run", "/bin/true"}} {
 		got := gwRun(append(slices.Clone(wrapped), "GW_HCLOUD_PROJECT=other"), verb...)
 		if got.code != 1 || got.out != "" || !strings.Contains(got.err, "live bearer limit reached; retry in ") {
 			t.Fatalf("expected bearer limit and retry hint: %d %q", got.code, scrubSecrets(got.err))
@@ -909,9 +854,9 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 	cloud.take()
 	t.Run("Terraform", func(t *testing.T) {
 		issued := mints.Load()
-		testHCloudTerraform(t, work, terraform, provider, export, native, wrapped, f)
-		if mints.Load() != issued {
-			t.Fatal("sourcing the export minted another bearer")
+		testHCloudTerraform(t, work, gw, terraform, provider, native, wrapped, f)
+		if mints.Load() != issued+1 {
+			t.Fatalf("expected Terraform to reuse the cached bearer until expiry refresh, got %d new mints", mints.Load()-issued)
 		}
 	})
 	t.Run("cached bearer revalidation", func(t *testing.T) {
@@ -948,21 +893,17 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		id = cachedID()
 		f.request(t, session.HTTPClient, http.MethodDelete, bearerRoute+"/"+id, "", http.StatusNoContent)
 		before = mints.Load()
-		replacement := filepath.Join(private, "after-delete.env")
-		checkOK(gwRun(wrapped, "env", "hcloud", "--out", replacement))
+		checkOK(gwRun(wrapped, "run", "hcloud", "storage-box", "list", "-o", "json"))
 		if mints.Load() != before+1 || cachedID() == id {
-			t.Fatal("export did not replace the deleted bearer")
+			t.Fatal("gw run did not replace the deleted bearer")
 		}
-		checkOK(runHCloudOracle(t, work, wrapped, "/bin/sh", "-c", `. "$1" || exit; shift; exec "$@"`, "sh",
-			replacement, hcloud, "storage-box", "list", "-o", "json"))
 		if len(gateway.take()) != 1 || len(storage.take()) != 1 {
-			t.Fatal("replacement export did not reach the Storage recorder")
+			t.Fatal("replacement gw run did not reach the Storage recorder")
 		}
 
 		before = mints.Load()
-		denied := filepath.Join(private, "after-denial.env")
 		f.failStatus.Store(true)
-		for _, args := range [][]string{cloudCommand, {"env", "hcloud", "--out", denied}} {
+		for _, args := range [][]string{cloudCommand, append([]string{"run"}, cloudCommand...)} {
 			got := gwRun(wrapped, args...)
 			if got.code != 1 || got.out != "" || !strings.Contains(got.err, "check cached bearer") {
 				t.Fatalf("a failed liveness check did not stop the handoff: %d %q", got.code, scrubSecrets(got.err))
@@ -994,14 +935,14 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 				}
 			}
 		}
-		for _, args := range [][]string{cloudCommand, append([]string{"run"}, cloudCommand...), {"env", "hcloud", "--out", denied}} {
+		for _, args := range [][]string{cloudCommand, append([]string{"run"}, cloudCommand...)} {
 			got := gwRun(wrapped, args...)
 			if got.code != 4 || got.out != "" || !strings.Contains(got.err, "gw request hcloud:read=fixture") {
 				t.Fatalf("revoked grants did not stop the handoff: %d %q", got.code, scrubSecrets(got.err))
 			}
 		}
-		if _, err := os.Stat(denied); !errors.Is(err, os.ErrNotExist) || mints.Load() != before || len(gateway.take()) != 0 {
-			t.Fatal("a denied handoff left an export, minted a bearer, or reached a data route")
+		if mints.Load() != before || len(gateway.take()) != 0 {
+			t.Fatal("a denied handoff minted a bearer or reached a data route")
 		}
 	})
 }

@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -69,34 +68,6 @@ func TestHCloudCacheRefreshMargin(t *testing.T) {
 			b.reusable(now, "changed grants") || b.reusable(now.Add(-time.Second), "original grants") {
 			t.Fatalf("incorrect refresh boundary for TTL %s", tc.ttl)
 		}
-	}
-}
-
-func TestHCloudExportRefusesShellTracing(t *testing.T) {
-	bash, err := exec.LookPath("bash")
-	if err != nil {
-		t.Fatal(err)
-	}
-	const marker = "HETZNER_EXPORT_TOKEN_SENTINEL"
-	wiring := HCloudWiring{token: marker, cloudEndpoint: "cloud-url", storageEndpoint: "storage-url"}
-	path := filepath.Join(t.TempDir(), "hcloud.env")
-	if err := os.WriteFile(path, wiring.shellScript(), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, mode := range []string{"-x", "-v", "-xv"} {
-		cmd := exec.CommandContext(t.Context(), bash, mode, "-c", `. "$1"`, "shell", path)
-		out, err := cmd.CombinedOutput()
-		var exit *exec.ExitError
-		if bytes.Contains(out, []byte(marker)) || !errors.As(err, &exit) || exit.ExitCode() != 1 ||
-			!bytes.Contains(out, []byte("Disable shell tracing")) {
-			t.Fatalf("sourcing under %s did not safely refuse", mode)
-		}
-	}
-	cmd := exec.CommandContext(t.Context(), bash, "--noprofile", "--norc", "-c",
-		`export HCLOUD_HTTP_TIMEOUT=invalid HETZNER_FUTURE_TOKEN=inherited
-. "$1" && [ -z "${HCLOUD_HTTP_TIMEOUT+x}${HETZNER_FUTURE_TOKEN+x}" ] && printf '%s' "$HCLOUD_TOKEN"`, "shell", path)
-	if out, err := cmd.Output(); err != nil || string(out) != marker {
-		t.Fatal("untraced export did not replace inherited settings")
 	}
 }
 

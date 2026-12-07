@@ -21,33 +21,16 @@ func TestAWSProcessLauncher(t *testing.T) {
 	exe := "/abs/bin gw_1.2-3+4@host,a:b/gw"
 	ws := "/abs/work space_1.2-3+4@host,a:b/.gw"
 
-	gotNone, err := awsProcessLine(exe, ws, gen, AWSSelection{})
+	got, err := awsProcessLine(exe, ws, gen)
 	if err != nil {
-		t.Fatalf("targetless awsProcessLine: %v", err)
+		t.Fatalf("awsProcessLine: %v", err)
 	}
-	wantPrefix := "'/abs/bin gw_1.2-3+4@host,a:b/gw' --gw-aws-credential-process '/abs/work space_1.2-3+4@host,a:b/.gw'"
-	if gotNone != wantPrefix+" "+gen {
-		t.Fatalf("got %q, want %q", gotNone, wantPrefix+" "+gen)
+	want := "'/abs/bin gw_1.2-3+4@host,a:b/gw' --gw-aws-credential-process '/abs/work space_1.2-3+4@host,a:b/.gw' " + gen
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
-
-	sel := AWSSelection{Target: "read@arn:aws:s3:::example/key=a"}
-	wantTarget := wantPrefix + " 'read@arn:aws:s3:::example/key=a' " + gen
-	got, err := awsProcessLine(exe, ws, gen, sel)
-	if err != nil || got != wantTarget {
-		t.Fatalf("got %q, %v, want %q", got, err, wantTarget)
-	}
-
-	sel.SourceIP = "2606:4700:4700::1111"
-	wantIP := wantPrefix + " 'read@arn:aws:s3:::example/key=a' '2606:4700:4700::1111' " + gen
-	got, err = awsProcessLine(exe, ws, gen, sel)
-	if err != nil || got != wantIP {
-		t.Fatalf("got %q, %v, want %q", got, err, wantIP)
-	}
-
-	for _, line := range []string{gotNone, wantTarget, wantIP} {
-		if !strings.HasPrefix(line, "'") || strings.HasSuffix(line, "'") || strings.HasSuffix(line, `"`) {
-			t.Fatalf("line %q would trigger Go SDK outer-quote stripping", line)
-		}
+	if !strings.HasPrefix(got, "'") || strings.HasSuffix(got, "'") || strings.HasSuffix(got, `"`) {
+		t.Fatalf("line %q would trigger Go SDK outer-quote stripping", got)
 	}
 
 	for _, tc := range []struct {
@@ -79,7 +62,7 @@ func TestAWSProcessLauncher(t *testing.T) {
 			if checkExe {
 				exeArg, wsArg = tc.path, "/abs/.gw"
 			}
-			got, err := awsProcessLine(exeArg, wsArg, gen, sel)
+			got, err := awsProcessLine(exeArg, wsArg, gen)
 			if err == nil || got != "" {
 				t.Fatalf("path %q (exe=%v) unexpectedly succeeded: %q", tc.path, checkExe, got)
 			}
@@ -92,11 +75,8 @@ func TestAWSProcessLauncher(t *testing.T) {
 			}
 		}
 	}
-	if got, err := awsProcessLine("/abs/gw", "/abs/.gw", "not-a-gen", sel); err == nil || got != "" {
+	if got, err := awsProcessLine("/abs/gw", "/abs/.gw", "not-a-gen"); err == nil || got != "" {
 		t.Errorf("invalid generation ID yielded %q, %v", got, err)
-	}
-	if got, err := awsProcessLine("/abs/gw", "/abs/.gw", gen, AWSSelection{SourceIP: "8.8.8.8"}); err == nil || got != "" {
-		t.Errorf("source IP without target yielded %q, %v", got, err)
 	}
 }
 
@@ -172,6 +152,22 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 	}
 	gw1.mu.Unlock()
 
+	withAWSSelection := func(base GetenvFunc, target, sourceIP string) GetenvFunc {
+		return func(k string) string {
+			switch k {
+			case EnvAWSTarget:
+				return target
+			case EnvAWSSourceIP:
+				return sourceIP
+			default:
+				return base(k)
+			}
+		}
+	}
+	env1TargetOnly := withAWSSelection(env1, "qa", "")
+	env1Selected := withAWSSelection(env1, "qa", "8.8.8.8")
+	env2Selected := withAWSSelection(env2, "qa", "8.8.8.8")
+
 	type vendResult struct {
 		creds AWSCredentialProcess
 		err   error
@@ -184,8 +180,7 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 			t.Context(),
 			initRes1.WorkspacePath,
 			initRes1.Generation,
-			AWSSelection{Target: "qa"},
-			SessionOptions{Getenv: env1, Now: gw1.Now},
+			SessionOptions{Getenv: env1TargetOnly, Now: gw1.Now},
 		)
 		vendCh <- vendResult{creds, vendErr}
 	}()
@@ -247,8 +242,7 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 		t.Context(),
 		initRes1.WorkspacePath,
 		initRes1.Generation,
-		AWSSelection{Target: "qa", SourceIP: "8.8.8.8"},
-		SessionOptions{Getenv: env1, Now: gw1.Now},
+		SessionOptions{Getenv: env1Selected, Now: gw1.Now},
 	)
 	if !errors.Is(err, ErrGenerationRetired) || gw1.awsHits.Load() != hitsBefore {
 		t.Fatalf("retired generation after re-enrollment: err=%v awsHits=%d (want %d)", err, gw1.awsHits.Load(), hitsBefore)
@@ -276,8 +270,7 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 		t.Context(),
 		initRes2.WorkspacePath,
 		initRes2.Generation,
-		AWSSelection{Target: "qa", SourceIP: "8.8.8.8"},
-		SessionOptions{Getenv: env2, Now: gw2.Now},
+		SessionOptions{Getenv: env2Selected, Now: gw2.Now},
 	)
 	testAfterAWSSessionOpen.Store(nil)
 	if !errors.Is(err, ErrGenerationRetired) || gw2.awsHits.Load() != gw2HitsBefore {
@@ -311,8 +304,7 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 		context.Background(),
 		ws.Path,
 		curGen,
-		AWSSelection{Target: "qa", SourceIP: "8.8.8.8"},
-		SessionOptions{Getenv: env1, Now: gw1.Now},
+		SessionOptions{Getenv: env1Selected, Now: gw1.Now},
 	)
 	elapsed := time.Since(start)
 	if !errors.Is(err, context.DeadlineExceeded) ||
@@ -334,8 +326,7 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 		sigCtx,
 		ws.Path,
 		curGen,
-		AWSSelection{Target: "qa", SourceIP: "8.8.8.8"},
-		SessionOptions{Getenv: env1, Now: gw1.Now},
+		SessionOptions{Getenv: env1Selected, Now: gw1.Now},
 	)
 	_ = exLock.Unlock()
 	if !errors.Is(err, context.Canceled) {
@@ -353,8 +344,7 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 		context.Background(),
 		ws.Path,
 		curGen,
-		AWSSelection{Target: "qa", SourceIP: "8.8.8.8"},
-		SessionOptions{Getenv: env1, Now: gw1.Now},
+		SessionOptions{Getenv: env1Selected, Now: gw1.Now},
 	)
 	testAWSHelperTimeout.Store(0)
 	if !errors.Is(err, context.DeadlineExceeded) ||
@@ -377,8 +367,7 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 		context.Background(),
 		ws.Path,
 		curGen,
-		AWSSelection{Target: "qa", SourceIP: "8.8.8.8"},
-		SessionOptions{Getenv: env1, Now: gw1.Now},
+		SessionOptions{Getenv: env1Selected, Now: gw1.Now},
 	)
 	testAWSHelperTimeout.Store(0)
 	if gw1.renewHits.Load() <= renewBefore {
@@ -402,8 +391,7 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 		renewSigCtx,
 		ws.Path,
 		curGen,
-		AWSSelection{Target: "qa", SourceIP: "8.8.8.8"},
-		SessionOptions{Getenv: env1, Now: gw1.Now},
+		SessionOptions{Getenv: env1Selected, Now: gw1.Now},
 	)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled on cancellation during renewal, got %v", err)
@@ -431,8 +419,7 @@ func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
 		context.Background(),
 		ws.Path,
 		curGen,
-		AWSSelection{Target: "qa", SourceIP: "8.8.8.8"},
-		SessionOptions{Getenv: env1, Now: gw1.Now},
+		SessionOptions{Getenv: env1Selected, Now: gw1.Now},
 	)
 	if err != nil || fallbackCreds.AccessKeyID != "ASIAGATEWAYRENEWFALLBACK" {
 		t.Fatalf("advisory renewal failure with budget remaining should still vend: creds=%+v err=%v", fallbackCreds, err)
@@ -483,5 +470,64 @@ func TestAWSConfigOnlyContainsGatewayProcess(t *testing.T) {
 	process := "/usr/bin/env '/fixture/helper' 'team'"
 	if got := awsConfigContent(process); got != "[default]\ncredential_process = "+process+"\n" {
 		t.Fatalf("config: %q", got)
+	}
+}
+
+func TestAWSWiringHomePreservation(t *testing.T) {
+	parent := []string{
+		"HOME=/caller/home",
+		"AWS_ACCESS_KEY_ID=ambient",
+		"AMAZON_ACCESS_KEY_ID=ambient-amzn",
+		"AMAZON_SECRET_ACCESS_KEY=ambient-amzn-secret",
+		"AMAZON_SESSION_TOKEN=ambient-amzn-token",
+		"AWS_PROFILE=ambient",
+		"AWS_SDK_CONFIG_OPT_OUT=1",
+		"AWS_SDK_LOAD_CONFIG=0",
+		"AWS_CONFIG_FILE=/ambient/config",
+		"AWS_CREDENTIAL_PROFILES_FILE=/ambient/java-creds",
+		"KEEP=1",
+	}
+	for _, tc := range []struct {
+		name       string
+		wiring     AWSWiring
+		wantHome   string
+		wantConfig string
+	}{
+		{"generic-helper", AWSWiring{configPath: "/gw/aws-config"}, "/caller/home", "/gw/aws-config"},
+		{"generic-offline", offlineAWSWiring(false), "/caller/home", "/dev/null"},
+		{"isolated-helper", AWSWiring{configPath: "/gw/aws-config", home: "/gw/aws-home"}, "/gw/aws-home", "/gw/aws-config"},
+		{"isolated-offline", offlineAWSWiring(true), "/proc/self/fd", "/dev/null"},
+	} {
+		got := tc.wiring.Environ(parent)
+		joined := strings.Join(got, "\n")
+		for _, want := range []string{
+			"HOME=" + tc.wantHome,
+			"AWS_CONFIG_FILE=" + tc.wantConfig,
+			"AWS_SHARED_CREDENTIALS_FILE=/dev/null",
+			"AWS_CREDENTIAL_PROFILES_FILE=/dev/null",
+			"AWS_SDK_LOAD_CONFIG=1",
+			"BOTO_CONFIG=/dev/null",
+			"AWS_EC2_METADATA_DISABLED=true",
+			"KEEP=1",
+		} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("%s: missing %q in %v", tc.name, want, got)
+			}
+		}
+		for _, forbidden := range []string{
+			"AWS_ACCESS_KEY_ID=",
+			"AMAZON_ACCESS_KEY_ID=",
+			"AMAZON_SECRET_ACCESS_KEY=",
+			"AMAZON_SESSION_TOKEN=",
+			"AWS_PROFILE=",
+			"AWS_SDK_CONFIG_OPT_OUT=",
+			"AWS_SDK_LOAD_CONFIG=0",
+			"AWS_CONFIG_FILE=/ambient/config",
+			"AWS_CREDENTIAL_PROFILES_FILE=/ambient/java-creds",
+		} {
+			if strings.Contains(joined, forbidden) {
+				t.Fatalf("%s: retained %q in %v", tc.name, forbidden, got)
+			}
+		}
 	}
 }

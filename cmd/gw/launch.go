@@ -91,7 +91,7 @@ func launchFailure(stderr io.Writer, command string, err error, knownSecrets ...
 	}
 	fmt.Fprintln(stderr, scrubLaunchDiagnostic(command+": "+err.Error(), knownSecrets))
 	switch {
-	case errors.Is(err, gwclient.ErrRunUsage), errors.Is(err, gwclient.ErrForwardUsage),
+	case errors.Is(err, gwclient.ErrRunUsage),
 		errors.Is(err, gwclient.ErrAWSUsage), errors.Is(err, gwclient.ErrHCloudUsage), errors.Is(err, gwclient.ErrServiceCAUsage):
 		return exitUsage
 	case errors.Is(err, gwclient.ErrForwardGrant), errors.Is(err, gwclient.ErrAWSGrant), errors.Is(err, gwclient.ErrHCloudGrant),
