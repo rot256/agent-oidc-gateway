@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
@@ -23,6 +25,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/gitgw"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/statuspage"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
@@ -56,6 +59,7 @@ type gatewayOptions struct {
 	uiClientIDOverride       string
 	issuerOverride           string
 	unlockPrincipalsOverride []string
+	dataDir                  string
 	log                      *auditlog.Logger
 	allowInsecureOIDC        bool
 	oidcHTTPClient           *http.Client
@@ -71,10 +75,71 @@ type runningGateway struct {
 	agentServer    *http.Server
 	statusAddr     string
 	agentAddr      string
+	sshMu          sync.Mutex
+	sshClosed      bool
+	sshServer      *sshgw.Server
+	gitHandler     *gitgw.Handler
+	dataDir        string
+	tempDataDir    string
 	doneCh         chan struct{}
 	stopOnce       sync.Once
 	reloadCh       chan struct{}
 	errCh          chan error
+}
+
+func (g *runningGateway) startSSH(cfg *config.Config, log *auditlog.Logger) error {
+	if cfg == nil || strings.TrimSpace(cfg.SSH.Addr) == "" {
+		return nil
+	}
+
+	gitHandler, tempDataDir, err := g.newGitHandler(cfg, log)
+	if err != nil {
+		return err
+	}
+
+	sshCfg := sshgw.Config{
+		HostKeyPEM: cfg.SSH.HostKey,
+		CAKeyPEM:   cfg.SSH.CAKey,
+	}
+	if gitHandler != nil {
+		sshCfg.GitHandler = gitHandler
+	}
+	sshSrv, err := sshgw.NewServer(sshCfg, g.svc, log)
+	if err != nil {
+		closeGitHandler(gitHandler, tempDataDir)
+		return fmt.Errorf("initialize ssh server: %w", err)
+	}
+	sshLn, err := net.Listen("tcp", cfg.SSH.Addr)
+	if err != nil {
+		_ = sshSrv.Close()
+		closeGitHandler(gitHandler, tempDataDir)
+		return fmt.Errorf("listen ssh on %s: %w", cfg.SSH.Addr, err)
+	}
+
+	g.sshMu.Lock()
+	if g.sshClosed {
+		g.sshMu.Unlock()
+		_ = sshLn.Close()
+		_ = sshSrv.Close()
+		closeGitHandler(gitHandler, tempDataDir)
+		return nil
+	}
+	g.sshServer = sshSrv
+	g.gitHandler = gitHandler
+	g.tempDataDir = tempDataDir
+	addr := addrString(sshLn)
+	g.sshMu.Unlock()
+
+	log.Info("ssh_listener_started",
+		"addr", addr,
+		"host_key_fingerprint", ssh.FingerprintSHA256(sshSrv.HostPublicKey()),
+	)
+	go func() {
+		if err := sshSrv.Serve(sshLn); err != nil {
+			g.errCh <- fmt.Errorf("ssh listener: %w", err)
+		}
+	}()
+	return nil
 }
 
 func (g *runningGateway) reloadCerts(log *auditlog.Logger) {
@@ -94,6 +159,19 @@ func (g *runningGateway) reloadCerts(log *auditlog.Logger) {
 
 func (g *runningGateway) shutdown(ctx context.Context) {
 	g.stopOnce.Do(func() { close(g.doneCh) })
+	g.sshMu.Lock()
+	g.sshClosed = true
+	sshSrv := g.sshServer
+	gitHandler := g.gitHandler
+	tempDataDir := g.tempDataDir
+	g.sshServer = nil
+	g.gitHandler = nil
+	g.tempDataDir = ""
+	g.sshMu.Unlock()
+	if sshSrv != nil {
+		_ = sshSrv.Close()
+	}
+	closeGitHandler(gitHandler, tempDataDir)
 	if g.svc != nil {
 		_ = g.svc.Close()
 	}
@@ -134,6 +212,7 @@ func main() {
 		issuerFlag     = flag.String("idp-issuer", "", "optional override for OIDC issuer URL while locked")
 		unlockFlag     = flag.String("unlock", "", "optional comma-separated principals (user:<name>,idp:<group>) allowed to unlock while locked")
 		uiAgeRecips    = flag.String("ui-age-recipients", "", "comma-separated age recipients permitted via pasted key on the unlock page")
+		dataDirFlag    = flag.String("data-dir", "", "optional directory for bare git mirrors and hooks")
 		ageKeyFiles    stringSliceFlag
 	)
 	flag.Var(&ageKeyFiles, "age-key-file", "path to a plain age identity file (repeatable)")
@@ -173,6 +252,7 @@ func main() {
 		uiClientIDOverride:       *uiClientIDFlag,
 		issuerOverride:           *issuerFlag,
 		unlockPrincipalsOverride: splitCSV(*unlockFlag),
+		dataDir:                  *dataDirFlag,
 		log:                      log,
 	})
 	if err != nil {
@@ -255,6 +335,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 
 	// Construct the credential service BEFORE constructing HTTP handlers so no
 	// callback can ever observe an uninitialized Manager pointer.
+	unlockCh := make(chan *config.Config, 1)
 	mgrOpts := append([]credservice.ManagerOption(nil), opts.managerOpts...)
 	mgrOpts = append(mgrOpts, credservice.WithReloadValidation(func(raw []byte, cfg *config.Config, locked bool) error {
 		candidate, err := bootstrapOpts.parse(raw)
@@ -268,7 +349,13 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		if !reflect.DeepEqual(candidate, statusBS) {
 			return errors.New("effective listener or login bootstrap configuration change requires restart")
 		}
-		return nil
+		return validateGitReload(cfg)
+	}))
+	mgrOpts = append(mgrOpts, credservice.WithOnUnlock(func(cfg *config.Config) {
+		select {
+		case unlockCh <- cfg:
+		default:
+		}
 	}))
 
 	if len(opts.unlockPrincipalsOverride) > 0 {
@@ -396,9 +483,32 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		agentServer:    agentSrv,
 		statusAddr:     addrString(statusLn),
 		agentAddr:      addrString(agentLn),
+		dataDir:        opts.dataDir,
 		doneCh:         make(chan struct{}),
 		reloadCh:       make(chan struct{}, 1),
 		errCh:          errCh,
+	}
+
+	if cfg := svc.Config(); cfg != nil {
+		// Startup already supplied the config. Release the callback's copy so
+		// it does not keep the initial decrypted config alive after reload.
+		<-unlockCh
+		if err := gw.startSSH(cfg, log); err != nil {
+			_ = agentLn.Close()
+			_ = statusLn.Close()
+			_ = svc.Close()
+			return nil, err
+		}
+	} else {
+		go func() {
+			select {
+			case cfg := <-unlockCh:
+				if err := gw.startSSH(cfg, log); err != nil {
+					errCh <- err
+				}
+			case <-gw.doneCh:
+			}
+		}()
 	}
 
 	log.Info("status_listener_started", "addr", gw.statusAddr, "locked", svc.IsLocked())
