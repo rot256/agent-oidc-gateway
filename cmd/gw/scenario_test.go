@@ -534,16 +534,13 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	mgr = unlocked
 	mgrMu.Unlock()
 
-	testExe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	helperBin := fastGitGWHelperBinary(t)
 	gitHandler, err := gitgw.New(gitgw.Config{
 		DataDir:      gitDataDir,
 		SSHKeyPEM:    upOwnerPEM,
 		UpstreamAddr: upLn.Addr().String(),
 		HostKeys:     []string{upHostPub},
-		BinaryPath:   testExe,
+		BinaryPath:   helperBin,
 		GitBin:       gitBin,
 		Repos:        cfg.GitHub.Repos,
 		Push:         cfg.GitHub.Push,

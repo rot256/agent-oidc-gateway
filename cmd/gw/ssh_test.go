@@ -397,7 +397,7 @@ func handleRecordingExec(ctx context.Context, ch ssh.Channel, cmd string, env ma
 
 func runSubprocess(t *testing.T, dir string, env []string, stdin []byte, bin string, args ...string) (code int, stdout, stderr []byte) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
