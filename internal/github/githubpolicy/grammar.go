@@ -10,8 +10,8 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 )
 
-// Repo-scoped permissions (§5.1). PermissionCapabilities and PermLabel
-// describe the same permissions; a new permission goes in all three.
+// Repo-scoped permissions (§5.1). PermissionCapabilities describes the same
+// permissions; a new permission goes in both.
 var repoPermissions = map[string]struct{}{
 	"github:read":     {},
 	"github:write":    {},
