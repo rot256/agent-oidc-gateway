@@ -50,6 +50,20 @@ const (
 	CallModeWrapper
 )
 
+// GrantNeed names a missing grant returned by the gateway when safe to disclose.
+type GrantNeed struct {
+	Permission string `json:"permission"`
+	Target     string `json:"target"`
+}
+
+// ErrCertificateExpired indicates the local enrolled client certificate is
+// expired or outside its validity window.
+var ErrCertificateExpired = errors.New("client certificate expired")
+
+// ErrCertificateNotYetValid indicates the local enrolled client certificate's
+// NotBefore is in the future.
+var ErrCertificateNotYetValid = errors.New("client certificate is not valid")
+
 // RemoteAPIError represents a structured JSON error returned by the gateway
 // over a verified pinned HTTPS connection.
 type RemoteAPIError struct {
@@ -58,6 +72,7 @@ type RemoteAPIError struct {
 	RetryAfter           int
 	minGWVersion         string
 	Pairs                []PairIssue
+	Need                 []GrantNeed
 	awsCandidates        []AWSSelection
 	awsOmittedCandidates int
 }
@@ -98,8 +113,16 @@ func safeRemoteErrorDescription(status int, code string) (string, bool) {
 		return "this identity no longer has active access", true
 	case status == http.StatusForbidden && code == "permission_denied":
 		return "request denied by gateway policy", true
+	case status == http.StatusForbidden && code == "grant_missing":
+		return "a matching grant is required", true
 	case status == http.StatusForbidden && code == "cutoff_active":
 		return "gateway clock has not passed client cutoff", true
+	case status == http.StatusBadRequest && code == "invalid_input":
+		return "invalid operation input", true
+	case status == http.StatusBadRequest && code == "label_not_found":
+		return "a supplied label does not exist in this repository", true
+	case status == http.StatusBadRequest && code == "upstream_rejected":
+		return "GitHub rejected the request; check the target and supplied fields", true
 	case status == http.StatusBadRequest && code == "origin_mismatch":
 		return "request origin does not match gateway origin", true
 	case status == http.StatusBadRequest && code == "invalid_slug":
@@ -122,6 +145,8 @@ func safeRemoteErrorDescription(status int, code string) (string, bool) {
 		return "gateway route not found", true
 	case status == http.StatusNotFound && code == "ssh_not_configured":
 		return "SSH is not configured on this gateway", true
+	case status == http.StatusNotFound && code == "github_not_configured":
+		return "GitHub is not configured on this gateway", true
 	case status == http.StatusNotFound && code == "topic_not_found":
 		return "documentation topic not found; run \"gw docs\" for overview", true
 	case status == http.StatusNotFound && code == "request_not_found":
@@ -138,6 +163,14 @@ func safeRemoteErrorDescription(status int, code string) (string, bool) {
 		return "access changed during the request; retry", true
 	case status == http.StatusConflict && code == "quota_exceeded":
 		return "gateway name allocation quota exceeded", true
+	case status == http.StatusConflict && code == "head_changed":
+		return "pull request head changed; review the current tip before merging", true
+	case status == http.StatusConflict && code == "merge_queue":
+		return "pull request uses a merge queue; merge it on GitHub", true
+	case status == http.StatusConflict && code == "merge_refused":
+		return "GitHub refused to merge this pull request", true
+	case status == http.StatusConflict && code == "workflow_ambiguous":
+		return "more than one workflow matches; use its ID or file name", true
 	case status == http.StatusRequestEntityTooLarge && code == "body_too_large":
 		return "request body exceeds 256 KiB limit", true
 	case status == http.StatusTooManyRequests && code == "rate_limited":
@@ -148,6 +181,10 @@ func safeRemoteErrorDescription(status int, code string) (string, bool) {
 		return "gateway could not verify target with upstream service; retry", true
 	case status == http.StatusBadGateway && code == "request_interrupted":
 		return "gateway could not finish checking this request; retry", true
+	case status == http.StatusBadGateway && code == "labels_refused":
+		return "GitHub did not accept the requested issue labels", true
+	case status == http.StatusBadGateway && code == "result_too_large":
+		return "complete GitHub result exceeds the gateway limit", true
 	case status == http.StatusServiceUnavailable && code == "locked":
 		return "gateway is locked", true
 	case status == http.StatusServiceUnavailable && code == "unavailable":
@@ -176,6 +213,7 @@ type apiErrorEnvelope struct {
 		Code                 string          `json:"code"`
 		Message              string          `json:"message"`
 		Pairs                []PairIssue     `json:"pairs"`
+		Need                 []GrantNeed     `json:"need"`
 		AWSCandidates        json.RawMessage `json:"candidates"`
 		AWSOmittedCandidates int             `json:"omitted_candidates"`
 	} `json:"error"`
@@ -864,10 +902,10 @@ func openGatewaySession(ctx context.Context, opts SessionOptions, ws *Workspace)
 	// Cached advisory enrollment_expires_at never locally blocks a valid leaf.
 	now := nowFn().UTC()
 	if !now.Before(gen.NotAfter) {
-		return nil, fmt.Errorf("client certificate expired at %s; run \"gw init\" to enroll a new identity", gen.NotAfter.Format(time.RFC3339))
+		return nil, fmt.Errorf("%w at %s; run \"gw init\" to enroll a new identity", ErrCertificateExpired, gen.NotAfter.Format(time.RFC3339))
 	}
 	if now.Before(gen.NotBefore) {
-		return nil, fmt.Errorf("client certificate is not valid until %s", gen.NotBefore.Format(time.RFC3339))
+		return nil, fmt.Errorf("%w until %s", ErrCertificateNotYetValid, gen.NotBefore.Format(time.RFC3339))
 	}
 
 	httpClient, err := tlsutil.NewPinnedGatewayHTTPClient(
@@ -903,7 +941,7 @@ func openGatewaySession(ctx context.Context, opts SessionOptions, ws *Workspace)
 			freshNow := nowFn().UTC()
 			if !freshNow.Before(gen.NotAfter) || freshNow.Before(gen.NotBefore) {
 				httpClient.CloseIdleConnections()
-				return nil, fmt.Errorf("client certificate expired at %s; run \"gw init\" to enroll a new identity", gen.NotAfter.Format(time.RFC3339))
+				return nil, fmt.Errorf("%w at %s; run \"gw init\" to enroll a new identity", ErrCertificateExpired, gen.NotAfter.Format(time.RFC3339))
 			}
 			if opts.Mode == CallModeControl && opts.Warnings != nil {
 				fmt.Fprintf(opts.Warnings, "gw: warning: certificate renewal failed (%s); continuing with current certificate\n", SanitizeDisplayText(advisoryErr.Error()))
@@ -965,10 +1003,10 @@ func performRenewal(
 
 	now := nowFn().UTC()
 	if !now.Before(fresh.NotAfter) {
-		return gen, curClient, false, fmt.Errorf("client certificate expired at %s; run \"gw init\" to enroll a new identity", fresh.NotAfter.Format(time.RFC3339)), nil
+		return gen, curClient, false, fmt.Errorf("%w at %s; run \"gw init\" to enroll a new identity", ErrCertificateExpired, fresh.NotAfter.Format(time.RFC3339)), nil
 	}
 	if now.Before(fresh.NotBefore) {
-		return gen, curClient, false, fmt.Errorf("client certificate is not valid until %s", fresh.NotBefore.Format(time.RFC3339)), nil
+		return gen, curClient, false, fmt.Errorf("%w until %s", ErrCertificateNotYetValid, fresh.NotBefore.Format(time.RFC3339)), nil
 	}
 
 	// Same generation, leaf refreshed concurrently by another invocation: adopt
@@ -1358,6 +1396,9 @@ func parseRemoteAPIError(resp *http.Response, body []byte) *RemoteAPIError {
 		}
 		if len(env.Error.Pairs) > 0 {
 			apiErr.Pairs = env.Error.Pairs
+		}
+		if len(env.Error.Need) > 0 {
+			apiErr.Need = sanitizeGrantNeeds(env.Error.Need)
 		}
 		if apiErr.Code == "aws_target_required" || apiErr.Code == "aws_policy_too_large" {
 			_ = json.Unmarshal(env.Error.AWSCandidates, &apiErr.awsCandidates)
