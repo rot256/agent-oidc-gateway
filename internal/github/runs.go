@@ -54,6 +54,9 @@ func (s *Service) CIRuns(ctx context.Context, in CIRunsInput) (*CIRunsResult, er
 			filters.Set(k, v)
 		}
 	}
+	if viewerRelative.MatchString(in.Actor) {
+		return nil, ErrInvalidInput
+	}
 	if len(in.Workflow) > 256 || strings.IndexFunc(in.Workflow, unicode.IsControl) >= 0 {
 		return nil, ErrInvalidInput
 	}

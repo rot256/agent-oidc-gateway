@@ -140,6 +140,17 @@ type viewReader struct {
 	number                  int
 	itemID, scopeHead       string
 	bytes                   int
+	listRequests            *int
+}
+
+func (r *viewReader) graph(query string, vars map[string]any, out any) error {
+	if r.listRequests != nil {
+		if *r.listRequests == 0 {
+			return errResultLimit
+		}
+		*r.listRequests--
+	}
+	return r.service.graphQL(r.ctx, r.auth, r.tool, r.owner, r.repo, query, vars, out)
 }
 
 func viewGraph[T any](r *viewReader, fields, cursor string) (*T, error) {
@@ -158,7 +169,10 @@ func viewGraph[T any](r *viewReader, fields, cursor string) (*T, error) {
 	var response struct {
 		Repository *graphRepo[T] `json:"repository"`
 	}
-	if err := r.service.graphQL(r.ctx, r.auth, r.tool, r.owner, r.repo, query, vars, &response); err != nil {
+	if err := r.graph(query, vars, &response); err != nil {
+		if r.scopeHead != "" && isGitHubNotFound(err) {
+			return nil, credservice.ErrAccessDenied
+		}
 		return nil, err
 	}
 	if response.Repository == nil || !repoIDEquals(response.Repository.DatabaseID, r.auth.RepoID) ||
@@ -183,7 +197,8 @@ func (r *viewReader) countBytes(items any) error {
 	if err != nil {
 		return err
 	}
-	r.bytes += len(body)
+	tokens, _ := r.ctx.Value(providerTokensKey{}).(providerTokens)
+	r.bytes += len(scrubGitHubJSON(body, tokens))
 	if r.bytes > api.MaxResultBytes {
 		return errResultLimit
 	}
@@ -246,15 +261,30 @@ func viewPages[T any](r *viewReader, page graphConnection[T], key func(T) string
 	}
 }
 
+var errPRRevision = errors.New("pull request revision changed")
+
 func itemPages[T any](r *viewReader, page graphConnection[T], selection string, key func(T) string) ([]T, error) {
+	return itemRevisionPages(r, page, selection, key, "", "")
+}
+
+func itemRevisionPages[T any](r *viewReader, page graphConnection[T], selection string, key func(T) string, head, base string) ([]T, error) {
 	type response struct {
-		ID   string             `json:"id"`
-		Page graphConnection[T] `json:"page"`
+		ID         string
+		HeadRefOID string
+		BaseRefOID string
+		Page       graphConnection[T]
+	}
+	fields := "id " + connectionSelection("page", selection, "cursor")
+	if head != "" {
+		fields += " headRefOid baseRefOid"
 	}
 	return viewPages(r, page, key, func(cursor string) (graphConnection[T], error) {
-		out, err := viewGraph[response](r, "id "+connectionSelection("page", selection, "cursor"), cursor)
+		out, err := viewGraph[response](r, fields, cursor)
 		if err != nil {
 			return graphConnection[T]{}, err
+		}
+		if head != "" && (!strings.EqualFold(out.HeadRefOID, head) || !strings.EqualFold(out.BaseRefOID, base) || out.ID != r.itemID) {
+			return graphConnection[T]{}, errPRRevision
 		}
 		if out.ID != r.itemID {
 			return graphConnection[T]{}, ErrUpstream

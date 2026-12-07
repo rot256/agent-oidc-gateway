@@ -15,25 +15,30 @@ import (
 )
 
 func TestScopedListSearch(t *testing.T) {
-	for _, query := range []string{
-		`status:success review:required`, `"foo repo:bar" -label:"help wanted" sort:created-asc`,
-		`01234567 linked:issue updated:2024-01-01T22:44:00`,
-	} {
-		got, err := scopedListSearch("Org/Repo", listFilters{state: "all", search: query, head: "feature/x"}, true)
-		if want := query + ` repo:Org/Repo is:pr head:"feature/x"`; err != nil || got != want {
-			t.Errorf("query %q: got %q with %v, want %q", query, got, err, want)
-		}
+	f := listFilters{state: "closed", search: "socket timeout", head: "feature/x", base: "main", author: "octocat"}
+	got, err := scopedListSearch("Org/Repo", f, true)
+	want := `"socket" "timeout" repo:Org/Repo is:pr is:closed author:"octocat" head:"feature/x" base:"main"`
+	if err != nil || got != want {
+		t.Fatalf("got %q with %v, want %q", got, err, want)
 	}
 	for _, query := range []string{
-		`repo:Org/Other`, `-repo:Org/Other`, `Org:Other`, `user:Other`, `foo OR bar`, `(foo bar)`,
-		`"unterminated`, `"repo":Org/Other`, `label:"bug"repo:Org/Other`, `foo\bar`, "foo\tbar", "foo\u00a0bar",
+		`head:other`, `-head:feature/x`, `base:other`, `-base:main`, `draft:true`, `state:closed`, `is:closed`, `type:issue`,
+		`repo:Org/Other`, `-repo:Org/Other`, `user:Other`, `foo OR bar`, `foo and bar`, `foo Not bar`, `(foo bar)`,
+		`"unterminated`, `foo\bar`, "foo	bar", "foo bar",
+		`@ME`, `author:@me`, `author:"@Me"`, `-author:@me`, `involves:@me`, `commenter:@me`, `reviewed-by:@me`, `review-requested:@me`,
 	} {
-		if safeSearch(query) {
-			t.Errorf("accepted out-of-scope or malformed search %q", query)
+		f.search = query
+		if _, err := scopedListSearch("Org/Repo", f, true); err == nil {
+			t.Errorf("accepted out-of-scope search %q", query)
 		}
 	}
-	if _, err := scopedListSearch("Org/Repo", listFilters{labels: []string{`bug" repo:Org/Other`}}, false); err == nil {
-		t.Error("accepted a label that could introduce another qualifier")
+	for _, fields := range []listFilters{
+		{author: "@ME"}, {assignee: " @Me "}, {mention: `"@me"`}, {milestone: "track @Me now"},
+		{labels: []string{"@mE"}}, {labels: []string{`bug" repo:Org/Other`}},
+	} {
+		if _, err := scopedListSearch("Org/Repo", fields, false); err == nil {
+			t.Errorf("accepted an unsafe typed filter: %+v", fields)
+		}
 	}
 }
 
@@ -67,9 +72,70 @@ func TestGitHubDiscoveryRejectsWrongPagesAndOversizedDiff(t *testing.T) {
 			transport: func(r *http.Request) (*http.Response, error) {
 				node := map[string]any{"repository": map[string]any{"databaseId": id + 1, "nameWithOwner": repo}, "title": "private sibling"}
 				return jsonResponse(r, http.StatusOK, map[string]any{"data": map[string]any{
-					"repository": map[string]any{"databaseId": id, "nameWithOwner": repo},
+					"repository": map[string]any{"databaseId": id, "nameWithOwner": repo, "hasIssuesEnabled": true},
 					"search":     graphPage(1, "", node),
 				}}), nil
+			},
+		},
+		{
+			name: "provider diff limit", op: api.PRDiff, body: `{"repo":"acme/widgets","number":42}`,
+			code: "result_too_large", status: 502,
+			transport: func(r *http.Request) (*http.Response, error) {
+				return jsonResponse(r, http.StatusNotAcceptable, map[string]string{"message": "large diff"}), nil
+			},
+		},
+		{
+			name: "raw diff contains a gateway credential", op: api.PRDiff, body: `{"repo":"acme/widgets","number":42}`,
+			code: "diff_contains_credentials", status: 422,
+			transport: rawTestDiff(t, id, "+gwc_12345678\n"),
+		},
+		{
+			name: "non-UTF-8 diff contains provider token", op: api.PRDiff, body: `{"repo":"acme/widgets","number":42}`,
+			code: "diff_contains_credentials", status: 422,
+			transport: rawTestDiff(t, id, "+\xff "+liveGitHubToken+"\n"),
+		},
+		{
+			name: "issue tracking disabled", op: api.IssueList, body: `{"repo":"acme/widgets"}`, code: "issues_disabled", status: 409,
+			transport: func(r *http.Request) (*http.Response, error) {
+				return jsonResponse(r, http.StatusOK, map[string]any{"data": map[string]any{"repository": map[string]any{
+					"databaseId": id, "nameWithOwner": repo, "hasIssuesEnabled": false,
+				}}}), nil
+			},
+		},
+		{
+			name: "milestone overflows before dispatch", op: api.IssueList, body: `{"repo":"acme/widgets","milestone":"999999999999999999999999"}`,
+			code: "invalid_input", status: 400,
+			transport: func(r *http.Request) (*http.Response, error) {
+				t.Errorf("invalid milestone reached %s", r.URL)
+				return nil, ErrUpstream
+			},
+		},
+		{
+			name: "changed file cap wins over mismatched count", op: api.PRDiff, body: `{"repo":"acme/widgets","number":42,"name_only":true}`,
+			code: "result_too_large", status: 502,
+			transport: func(r *http.Request) (*http.Response, error) {
+				item := map[string]any{"id": "P", "number": 42, "headRefOid": concHeadSHA, "baseRefOid": concHeadSHA,
+					"changedFiles": 3001, "filesPage": graphPage(3000, "")}
+				return jsonResponse(r, http.StatusOK, graphItemResponse(id, item)), nil
+			},
+		},
+		{
+			name: "diff file pages pin head and base", op: api.PRDiff, body: `{"repo":"acme/widgets","number":42,"name_only":true}`,
+			code: "pr_revision_changed", status: 409,
+			transport: func(r *http.Request) (*http.Response, error) {
+				g := testGraphRequest(r)
+				if !strings.Contains(g.Query, "headRefOid baseRefOid") {
+					t.Errorf("file page did not request both revisions: %s", g.Query)
+				}
+				var item map[string]any
+				if g.Variables.Cursor == "" {
+					item = map[string]any{"id": "P", "number": 42, "headRefOid": concHeadSHA, "baseRefOid": concHeadSHA,
+						"changedFiles": 2, "filesPage": graphPage(2, "next", map[string]any{"path": "old.go"})}
+				} else {
+					item = map[string]any{"id": "P", "headRefOid": concHeadSHA, "baseRefOid": strings.Repeat("e", 40),
+						"page": graphPage(2, "", map[string]any{"path": "new.go"})}
+				}
+				return jsonResponse(r, http.StatusOK, graphItemResponse(id, item)), nil
 			},
 		},
 		{
@@ -94,7 +160,8 @@ func TestGitHubDiscoveryRejectsWrongPagesAndOversizedDiff(t *testing.T) {
 			r.TLS = peer.TLS
 			w := httptest.NewRecorder()
 			mgr.AgentHandler(svc.AgentOperations()).ServeHTTP(w, r)
-			if w.Code != tc.status || strings.Contains(w.Body.String(), "private sibling") {
+			if w.Code != tc.status || strings.Contains(w.Body.String(), "private sibling") ||
+				strings.Contains(w.Body.String(), liveGitHubToken) || strings.Contains(w.Body.String(), "gwc_12345678") {
 				t.Fatalf("unexpected result: status %d, body %s", w.Code, w.Body)
 			}
 			if tc.code != "" {
@@ -126,16 +193,111 @@ func rawTestDiff(t *testing.T, id int64, raw string) func(*http.Request) (*http.
 func TestGitHubOutputScrubsDecodedText(t *testing.T) {
 	token := "gwc_" + strings.Repeat("A", 43)
 	wrapped := token[:12] + "\n  " + token[12:]
-	for _, input := range []string{token, wrapped, "gwd%5Fabcdefghijk", "gwh_abcdefghijk"} {
+	for _, input := range []string{token, wrapped, "gwd%5Fabcdefghijk", "gwh_abcdefghijk", liveGitHubToken} {
 		raw, err := json.Marshal(map[string]string{"body": "before \"quoted\" " + input + "\r\nafter"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		var out map[string]string
-		if err := json.Unmarshal(scrubGitHubJSON(raw), &out); err != nil ||
+		if err := json.Unmarshal(scrubGitHubJSON(raw, providerTokens{liveGitHubToken: {}}), &out); err != nil ||
 			!strings.Contains(out["body"], "[REDACTED]") || strings.Contains(out["body"], input) ||
 			!strings.HasPrefix(out["body"], "before \"quoted\" ") || !strings.HasSuffix(out["body"], "\r\nafter") {
 			t.Fatalf("scrub did not preserve the surrounding text: %q, %v", out["body"], err)
 		}
+	}
+}
+
+func TestPRListProjectsOnlyRequestedFields(t *testing.T) {
+	fields, err := listSelection([]string{"number"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, unrequested := range []string{"autoMergeRequest", "authorEmail", "reactionGroups", " body", "mergeability", "commentPage"} {
+		if strings.Contains(fields.selection, unrequested) {
+			t.Errorf("number-only query requested %q: %s", unrequested, fields.selection)
+		}
+	}
+	out := api.PRListResult{Fields: []string{"number"}, PullRequests: []api.PRListItem{{
+		PRViewResult: api.PRViewResult{ItemView: api.ItemView{Number: 42, Body: "hidden body"},
+			AutoMergeRequest: &api.AutoMergeRequest{AuthorEmail: "owner@example.com"}},
+	}}}
+	body, err := json.Marshal(out)
+	if want := `{"pull_requests":[{"number":42}]}`; err != nil || string(body) != want {
+		t.Fatalf("got %s with %v, want %s", body, err, want)
+	}
+}
+
+func TestPRListSkipsOutgoingPullRequestsFromBranchRef(t *testing.T) {
+	const repo, head = "acme/widgets", "feature/fix"
+	mgr := newLiveManager(t)
+	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "discover")
+	identity, err := mgr.Admit(peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grantLive(t, mgr, identity, [2]string{"github:read", repo + "@" + head})
+
+	id := githubrepo.ID(repo)
+	localRepo := map[string]any{"databaseId": id, "nameWithOwner": repo}
+	outgoing := map[string]any{
+		"id": "outgoing-node", "number": 42, "state": "OPEN", "headRefName": head, "baseRefName": "main",
+		"repository": map[string]any{"databaseId": id + 1, "nameWithOwner": "upstream/widgets"}, "scope": localRepo,
+	}
+	local := map[string]any{
+		"id": "local-node", "number": 42, "state": "OPEN", "headRefName": head, "baseRefName": "main",
+		"title": "Local PR", "repository": localRepo, "scope": localRepo,
+	}
+	for _, tc := range []struct {
+		name      string
+		mixed     bool
+		want      string
+		wantCalls int
+	}{
+		{name: "outgoing only", want: `{"pull_requests":[]}`, wantCalls: 1},
+		{name: "overlapping local number on next page", mixed: true,
+			want: `{"pull_requests":[{"number":42,"title":"Local PR"}]}`, wantCalls: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			upstream := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls++
+				g := testGraphRequest(r)
+				repository := map[string]any{"databaseId": id, "nameWithOwner": repo}
+				switch calls {
+				case 1:
+					if !strings.Contains(g.Query, "associatedPullRequests") || g.Variables.Cursor != "" {
+						t.Errorf("unexpected first ref page: %+v", g)
+					}
+					page := graphPage(1, "", outgoing)
+					if tc.mixed {
+						page = graphPage(2, "local-page", outgoing)
+					}
+					repository["ref"] = map[string]any{"list": page}
+				case 2:
+					if !tc.mixed || !strings.Contains(g.Query, "associatedPullRequests") || g.Variables.Cursor != "local-page" {
+						t.Errorf("expected next ref page, got %+v", g)
+					}
+					repository["ref"] = map[string]any{"list": graphPage(2, "", local)}
+				case 3:
+					if !strings.Contains(g.Query, "scope:pullRequest") || g.Variables.Number != 42 {
+						t.Errorf("expected local PR hydration, got %+v", g)
+					}
+					repository["item"] = local
+					repository["scope"] = map[string]any{"id": "local-node", "headRefName": head, "scope": localRepo}
+				default:
+					return nil, fmt.Errorf("unexpected upstream call %d", calls)
+				}
+				return jsonResponse(r, http.StatusOK, map[string]any{"data": map[string]any{"repository": repository}}), nil
+			})
+			svc := NewService(mgr, nil, WithBaseURL(liveAPIBase), WithAllowInsecureHTTP(), WithHTTPClient(&http.Client{Transport: upstream}))
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, enrolled.Origin+api.Prefix+api.PRList,
+				strings.NewReader(`{"repo":"acme/widgets","head":"feature/fix","limit":1,"fields":["number","title"]}`))
+			r.TLS = peer.TLS
+			w := httptest.NewRecorder()
+			mgr.AgentHandler(svc.AgentOperations()).ServeHTTP(w, r)
+			if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != tc.want || calls != tc.wantCalls {
+				t.Fatalf("got HTTP %d after %d upstream calls: %s", w.Code, calls, w.Body)
+			}
+		})
 	}
 }
