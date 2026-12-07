@@ -2,8 +2,11 @@ package sshgw_test
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -129,95 +132,306 @@ type pipeAddr struct{}
 func (pipeAddr) Network() string { return "pipe" }
 func (pipeAddr) String() string  { return "pipe" }
 
-// TestTimingGrantExpiryClosesBastionConnection checks the per-connection
-// grant watcher on fake time: periodic rechecks keep an idle bastion
-// connection open for the grant's whole lifetime, and the connection is
-// closed at the instant the grant expires, not a recheck interval (or any
-// other delay) later.
-func TestTimingGrantExpiryClosesBastionConnection(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		const (
-			access  = 10 * time.Minute
-			recheck = 3 * time.Minute
-		)
-		hostPEM, _ := sshtest.GenerateEd25519KeyPair(t)
-		caPEM, _ := sshtest.GenerateEd25519KeyPair(t)
-		_, boxHostKey := sshtest.GenerateEd25519KeyPair(t)
-		acctPEM, _ := sshtest.GenerateEd25519KeyPair(t)
-		signPEM, _ := sshtest.GenerateEd25519KeyPair(t)
-		// The box is never dialled: no exec is run on this connection.
-		cfg := concConfig(hostPEM, caPEM, signPEM, "127.0.0.1:1", boxHostKey, acctPEM, access)
+// startPipeBox serves a minimal in-memory upstream SSH target over pipeListener
+// so active bastion exec sessions can run deterministically inside synctest.
+func startPipeBox(t *testing.T, hostPrivPEM, acctPubAuth string) (*pipeListener, <-chan struct{}, <-chan struct{}, func()) {
+	t.Helper()
+	hostSigner, err := ssh.ParsePrivateKey([]byte(hostPrivPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	acctPub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(acctPubAuth))
+	if err != nil {
+		t.Fatal(err)
+	}
+	acctPubBytes := acctPub.Marshal()
 
-		svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), auditlog.New(io.Discard, 100))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer svc.Close()
-		srv, err := sshgw.NewServer(sshgw.Config{
-			HostKeyPEM:      hostPEM,
-			CAKeyPEM:        caPEM,
-			RecheckInterval: recheck,
-		}, svc, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ln := newPipeListener()
-		serveDone := make(chan error, 1)
-		go func() { serveDone <- srv.Serve(ln) }()
-		defer func() {
-			_ = srv.Close()
-			<-serveDone
-		}()
-
-		sess, expiresAt := newConcSession(t, svc)
-		if got := time.Until(expiresAt); got != access {
-			t.Fatalf("grant lifetime = %s, want %s", got, access)
-		}
-
-		conn, err := ln.dial()
-		if err != nil {
-			t.Fatal(err)
-		}
-		c, chans, reqs, err := ssh.NewClientConn(conn, "pipe", &ssh.ClientConfig{
-			Config:          ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
-			User:            concBox + "+" + concAccount,
-			Auth:            []ssh.AuthMethod{ssh.PublicKeys(sess.signer)},
-			HostKeyCallback: ssh.FixedHostKey(srv.HostPublicKey()),
-		})
-		if err != nil {
-			t.Fatalf("handshake: %v", err)
-		}
-		client := ssh.NewClient(c, chans, reqs)
-		defer client.Close()
-		closed := make(chan struct{})
-		go func() {
-			_ = client.Wait()
-			close(closed)
-		}()
-
-		isClosed := func() bool {
-			select {
-			case <-closed:
-				return true
-			default:
-				return false
+	cfg := &ssh.ServerConfig{
+		Config: ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
+		PublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			if bytes.Equal(key.Marshal(), acctPubBytes) {
+				return &ssh.Permissions{}, nil
 			}
-		}
+			return nil, errors.New("unknown key")
+		},
+	}
+	cfg.AddHostKey(hostSigner)
 
-		// Several recheck intervals pass while the grant is live, up to one
-		// tick before it expires.
-		time.Sleep(time.Until(expiresAt.Add(-time.Nanosecond)))
-		synctest.Wait()
-		if isClosed() {
-			t.Fatalf("connection closed %s before the grant expired", time.Until(expiresAt))
-		}
+	ln := newPipeListener()
+	execStarted := make(chan struct{})
+	execEnded := make(chan struct{})
+	var startOnce, endOnce sync.Once
 
-		// The expiry timer fires exactly at expiresAt; nothing else may need
-		// to elapse before the connection is closed.
-		time.Sleep(time.Nanosecond)
-		synctest.Wait()
-		if !isClosed() {
-			t.Fatal("connection still open once the grant expired")
+	var mu sync.Mutex
+	conns := make(map[net.Conn]struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			conns[c] = struct{}{}
+			mu.Unlock()
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer func() {
+					_ = c.Close()
+					mu.Lock()
+					delete(conns, c)
+					mu.Unlock()
+				}()
+				sconn, chans, reqs, err := ssh.NewServerConn(c, cfg)
+				if err != nil {
+					return
+				}
+				defer sconn.Close()
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					ssh.DiscardRequests(reqs)
+				}()
+				for nc := range chans {
+					if nc.ChannelType() != "session" {
+						_ = nc.Reject(ssh.UnknownChannelType, "unsupported")
+						continue
+					}
+					ch, chReqs, err := nc.Accept()
+					if err != nil {
+						continue
+					}
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						defer ch.Close()
+						for req := range chReqs {
+							if req.Type != "exec" {
+								if req.WantReply {
+									_ = req.Reply(false, nil)
+								}
+								continue
+							}
+							var p struct{ Command string }
+							if err := ssh.Unmarshal(req.Payload, &p); err != nil || p.Command != "block" {
+								if req.WantReply {
+									_ = req.Reply(false, nil)
+								}
+								continue
+							}
+							if req.WantReply {
+								_ = req.Reply(true, nil)
+							}
+							startOnce.Do(func() { close(execStarted) })
+							for extra := range chReqs {
+								if extra.WantReply {
+									_ = extra.Reply(false, nil)
+								}
+							}
+							endOnce.Do(func() { close(execEnded) })
+							return
+						}
+					}()
+				}
+			}()
 		}
-	})
+	}()
+
+	closeBox := func() {
+		_ = ln.Close()
+		mu.Lock()
+		for c := range conns {
+			_ = c.Close()
+		}
+		mu.Unlock()
+		wg.Wait()
+	}
+	return ln, execStarted, execEnded, closeBox
+}
+
+// TestTimingGrantExpiryClosesBastionConnection checks the per-connection and
+// active-exec grant watchers on fake time for idle bastion (`box+acct@`),
+// active bastion exec (`box+acct@` running a blocking remote command), and
+// commit-signing (`sign@`) connections: periodic rechecks keep an open
+// connection or running command alive for the grant's whole lifetime, expiry
+// closes the connection and interrupts the running command at the exact instant
+// the grant expires (not a recheck interval later), and a subsequent sign
+// request after expiry is refused with the request hint.
+func TestTimingGrantExpiryClosesBastionConnection(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		user string
+		exec bool
+		sign bool
+	}{
+		{name: "bastion_idle", user: concBox + "+" + concAccount},
+		{name: "bastion_exec", user: concBox + "+" + concAccount, exec: true},
+		{name: "sign", user: "sign", sign: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const (
+					access  = 10 * time.Minute
+					recheck = 3 * time.Minute
+				)
+				hostPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+				caPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+				boxHostPEM, boxHostKey := sshtest.GenerateEd25519KeyPair(t)
+				acctPEM, acctPubAuth := sshtest.GenerateEd25519KeyPair(t)
+				signPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+				cfg := concConfig(hostPEM, caPEM, signPEM, "127.0.0.1:1", boxHostKey, acctPEM, access)
+
+				svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), auditlog.New(io.Discard, 100))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer svc.Close()
+				srv, err := sshgw.NewServer(sshgw.Config{
+					HostKeyPEM:      hostPEM,
+					CAKeyPEM:        caPEM,
+					RecheckInterval: recheck,
+				}, svc, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var execStarted, execEnded <-chan struct{}
+				if tc.exec {
+					var boxLn *pipeListener
+					var closeBox func()
+					boxLn, execStarted, execEnded, closeBox = startPipeBox(t, boxHostPEM, acctPubAuth)
+					defer closeBox()
+					srv.SetDialContextForTest(func(context.Context, string, string) (net.Conn, error) {
+						return boxLn.dial()
+					})
+				}
+				ln := newPipeListener()
+				serveDone := make(chan error, 1)
+				go func() { serveDone <- srv.Serve(ln) }()
+				defer func() {
+					_ = srv.Close()
+					<-serveDone
+				}()
+
+				sess, expiresAt := newConcSession(t, svc)
+				if got := time.Until(expiresAt); got != access {
+					t.Fatalf("grant lifetime = %s, want %s", got, access)
+				}
+
+				dial := func() (*ssh.Client, error) {
+					conn, err := ln.dial()
+					if err != nil {
+						return nil, err
+					}
+					c, chans, reqs, err := ssh.NewClientConn(conn, "pipe", &ssh.ClientConfig{
+						Config:          ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
+						User:            tc.user,
+						Auth:            []ssh.AuthMethod{ssh.PublicKeys(sess.signer)},
+						HostKeyCallback: ssh.FixedHostKey(srv.HostPublicKey()),
+					})
+					if err != nil {
+						_ = conn.Close()
+						return nil, err
+					}
+					return ssh.NewClient(c, chans, reqs), nil
+				}
+
+				client, err := dial()
+				if err != nil {
+					t.Fatalf("handshake: %v", err)
+				}
+				defer client.Close()
+				closed := make(chan struct{})
+				go func() {
+					_ = client.Wait()
+					close(closed)
+				}()
+
+				var execDone chan error
+				if tc.exec {
+					s, err := client.NewSession()
+					if err != nil {
+						t.Fatalf("NewSession: %v", err)
+					}
+					defer s.Close()
+					if err := s.Start("block"); err != nil {
+						t.Fatalf("Start block: %v", err)
+					}
+					<-execStarted
+					execDone = make(chan error, 1)
+					go func() { execDone <- s.Wait() }()
+				}
+
+				isClosed := func() bool {
+					select {
+					case <-closed:
+						return true
+					default:
+						return false
+					}
+				}
+
+				// Several recheck intervals pass while the grant is live, up to one
+				// tick before it expires.
+				time.Sleep(time.Until(expiresAt.Add(-time.Nanosecond)))
+				synctest.Wait()
+				if isClosed() {
+					t.Fatalf("connection closed %s before the grant expired", time.Until(expiresAt))
+				}
+				if execDone != nil {
+					select {
+					case err := <-execDone:
+						t.Fatalf("active bastion command ended %s before grant expiry: %v", time.Until(expiresAt), err)
+					default:
+					}
+				}
+
+				// The expiry timer fires exactly at expiresAt; nothing else may need
+				// to elapse before the connection and active command are closed.
+				time.Sleep(time.Nanosecond)
+				synctest.Wait()
+				if !isClosed() {
+					t.Fatal("connection still open once the grant expired")
+				}
+				if execDone != nil {
+					select {
+					case err := <-execDone:
+						if err == nil {
+							t.Fatal("expected running bastion command to fail on grant expiry")
+						}
+					default:
+						t.Fatal("running bastion command still active once the grant expired")
+					}
+					select {
+					case <-execEnded:
+					default:
+						t.Fatal("upstream bastion command channel still open once the grant expired")
+					}
+				}
+
+				if tc.sign {
+					c, err := dial()
+					if err != nil {
+						t.Fatalf("dial sign@ after grant expiry: %v", err)
+					}
+					defer c.Close()
+					s, err := c.NewSession()
+					if err != nil {
+						t.Fatalf("NewSession after grant expiry: %v", err)
+					}
+					var stdout, stderr bytes.Buffer
+					s.Stdin = strings.NewReader("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n")
+					s.Stdout = &stdout
+					s.Stderr = &stderr
+					err = s.Run("sign")
+					_ = s.Close()
+					if err == nil || stdout.Len() != 0 || !strings.Contains(stderr.String(), "gw request sign:commit") {
+						t.Fatalf("sign after grant expiry: err=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+					}
+				}
+			})
+		})
+	}
 }
