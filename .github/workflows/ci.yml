@@ -259,6 +259,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
       - name: Cache pinned oracle archives
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -271,3 +276,16 @@ jobs:
             --manifest scripts/oracle-tools.json \
             --cache-dir "${RUNNER_TEMP}/gw-oracle-archives" \
             --dest "${RUNNER_TEMP}/gw-oracle-tools"
+
+      - name: Install pinned boto3 and botocore
+        run: |
+          python3 -m venv "${RUNNER_TEMP}/gw-aws-python"
+          "${RUNNER_TEMP}/gw-aws-python/bin/python" -m pip install \
+            --require-hashes --only-binary=:all: -r scripts/aws-oracle-requirements.txt
+
+      - name: Run AWS CLI and SDK conformance tests
+        env:
+          GW_AWS_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/aws
+          GW_AWS_PYTHON_ORACLE: ${{ runner.temp }}/gw-aws-python/bin/python
+          GW_REQUIRE_AWS_ORACLE: "1"
+        run: go test -race -v -run '^TestAWS' ./cmd/gw

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -37,18 +38,31 @@ type cliOptions struct {
 }
 
 func main() {
-	// Convert broken stdout/stderr pipes into syscall.EPIPE errors instead of
-	// terminating on SIGPIPE so writeCheckedOutput can report committed
-	// mutations on stderr and exit 1.
+	// Convert broken stdout/stderr pipes into syscall.EPIPE errors while
+	// gw itself is writing so it can report failures. A native AWS exec
+	// retains native signal behavior.
 	sigpipeCh := make(chan os.Signal, 1)
 	signal.Notify(sigpipeCh, syscall.SIGPIPE)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	unregister := context.AfterFunc(ctx, stop)
-	code := run(ctx, os.Args[1:], "", os.Getenv, os.Stdout, os.Stderr, time.Now)
+	var code int
+	if filepath.Base(os.Args[0]) == gwclient.AWSHelperName {
+		code = runAWSHelper(ctx, os.Args, os.Stdout, os.Stderr)
+	} else {
+		code = run(ctx, os.Args[1:], "", commandGetenv, os.Stdout, os.Stderr, time.Now)
+	}
 	unregister()
 	stop()
 	signal.Stop(sigpipeCh)
 	os.Exit(code)
+}
+
+func commandGetenv(key string) string {
+	value, set := os.LookupEnv(key)
+	if key == "PATH" && !set {
+		return "/bin:/usr/bin"
+	}
+	return value
 }
 
 func run(
@@ -101,6 +115,18 @@ func runWithOptions(ctx context.Context, args []string, opts cliOptions) int {
 		fmt.Fprintf(opts.stdout, "gw %s\n", buildinfo.Version)
 		return exitOK
 
+	case "aws":
+		return runAWS(ctx, args[1:], opts.awsSessionOptions(), opts.stderr)
+
+	case "aws-ip":
+		return runAWSIP(ctx, args[1:], opts)
+
+	case "env":
+		return runAWSEnv(ctx, args[1:], opts.awsSessionOptions(), opts.stdout, opts.stderr)
+
+	case "use":
+		return runAWSUse(ctx, args[1:], opts.awsSessionOptions(), opts.stderr)
+
 	case "init":
 		return runInit(ctx, args[1:], opts.cwd, opts.getenv, opts.stdout, opts.stderr, opts.nowFn)
 
@@ -145,6 +171,13 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 	case "docs":
 		printDocsUsage(w)
 		return true
+	case "aws":
+		fmt.Fprintln(w, "Usage: gw aws [<aws args>]")
+		fmt.Fprintln(w, "Run the native AWS CLI with an isolated home and gateway credentials.")
+		return true
+	case "aws-ip", "env", "use":
+		printAWSUsage(w, cmd)
+		return true
 	default:
 		return false
 	}
@@ -161,6 +194,11 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "                                         Release grants or cancel pending requests")
 	fmt.Fprintln(w, "  caps [--json]                          Show workspace identity, catalog, and live grants")
 	fmt.Fprintln(w, "  docs [<topic>]                         Show gateway documentation (default: overview)")
+	fmt.Fprintln(w, "  aws [<aws args>]                       Run the AWS CLI with gateway credentials")
+	fmt.Fprintln(w, "  aws-ip                                 Show the public IPv4 address")
+	fmt.Fprintln(w, "  use aws TARGET [IP]                    Select an AWS grant for this workspace")
+	fmt.Fprintln(w, "  use none aws                           Clear the AWS selection")
+	fmt.Fprintln(w, "  env aws                                Write shell settings for AWS tools")
 	fmt.Fprintln(w, "  --help                                 Show this usage text")
 	fmt.Fprintln(w, "  --version                              Show version")
 	fmt.Fprintln(w, "")
@@ -168,6 +206,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  0   Approved or command completed")
 	fmt.Fprintln(w, "  1   Operational, policy, or canceled-request error")
 	fmt.Fprintln(w, "  2   Invalid command or flag usage")
+	fmt.Fprintln(w, "  4   No matching AWS grant")
 	fmt.Fprintln(w, "  10  Request is pending human approval")
 	fmt.Fprintln(w, "  11  Request was declined")
 	fmt.Fprintln(w, "  12  Request expired")
@@ -179,6 +218,9 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  GW_CLIENT_TOKEN_FILE    Path to bootstrap token file for init")
 	fmt.Fprintln(w, "  GW_DIR                  Absolute path override for workspace state directory")
 	fmt.Fprintln(w, "  GW_CEILING_DIRECTORIES  Colon-separated absolute paths that stop upward .gw search")
+	fmt.Fprintln(w, "  GW_AWS_TARGET           Select an AWS template or template@arn")
+	fmt.Fprintln(w, "  GW_AWS_TEMPLATE         Alternate name for GW_AWS_TARGET")
+	fmt.Fprintln(w, "  GW_AWS_SOURCE_IP        Source IP bound to the AWS grant")
 	fmt.Fprintln(w, "  GW_GIT                  Optional absolute path to a trusted git binary")
 	fmt.Fprintln(w, "  HTTPS_PROXY / NO_PROXY  Optional HTTP/HTTPS CONNECT proxy settings")
 	fmt.Fprintln(w, "  GW_PROXY_CA_FILE        Optional CA bundle for an HTTPS CONNECT proxy")

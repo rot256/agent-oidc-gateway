@@ -192,6 +192,7 @@ type SessionOptions struct {
 	Getenv             GetenvFunc
 	Now                func() time.Time
 	Warnings           io.Writer // stderr for CallModeControl warnings only
+	checkGeneration    func(*Workspace, *LoadedGeneration) error
 }
 
 // GatewaySession holds an authenticated pinned mTLS client and validated
@@ -816,6 +817,12 @@ func OpenGatewaySession(ctx context.Context, opts SessionOptions) (*GatewaySessi
 	}
 	if err != nil {
 		return nil, err
+	}
+
+	if opts.checkGeneration != nil {
+		if err := opts.checkGeneration(ws, gen); err != nil {
+			return nil, err
+		}
 	}
 
 	if gen.Record.Origin != endpoint.Origin.Canonical {

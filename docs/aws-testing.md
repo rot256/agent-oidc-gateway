@@ -45,6 +45,25 @@ check the actual credential expiration, rejection of an overlong STS reply,
 the exact agent IP inside a dual-stack ceiling, and cache isolation when a
 certificate or an enrollment deadline shortens the available lifetime.
 
+## AWS CLI and SDK conformance
+
+The AWS client suite compares `gw aws` with the pinned AWS CLI against a
+local HTTPS service, and exercises credential expiry with the Go SDK and
+pinned boto3. No AWS credentials or account are required. The CI oracle job
+requires both external tools. A normal local test run skips the unavailable
+oracles.
+
+```sh
+python3 scripts/provision-oracle-tools.py \
+  --manifest scripts/oracle-tools.json --dest "$PWD/.oracle-tools"
+python3 -m venv .oracle-python
+.oracle-python/bin/python -m pip install \
+  --require-hashes --only-binary=:all: -r scripts/aws-oracle-requirements.txt
+GW_AWS_ORACLE="$PWD/.oracle-tools/bin/aws" \
+GW_AWS_PYTHON_ORACLE="$PWD/.oracle-python/bin/python" \
+GW_REQUIRE_AWS_ORACLE=1 go test -race -v -run '^TestAWS' ./cmd/gw
+```
+
 ## Not covered
 
 Every test here runs without an AWS account or cloud calls. Nothing checks real

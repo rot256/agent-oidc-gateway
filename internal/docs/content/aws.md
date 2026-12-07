@@ -1,5 +1,40 @@
 # AWS credentials
 
+Select an AWS grant with `gw use aws TARGET [IP]`, then run AWS commands
+with `gw aws`. AWS loads gateway credentials only when it needs them.
+
+```sh
+gw aws sts get-caller-identity --region us-east-1
+```
+
+Unlike native `aws`, `gw aws` uses an isolated home and a read-only default
+profile. It does not read or modify your AWS config, credentials, or cached
+sessions, including during `sso logout`. Use `--region` or `AWS_DEFAULT_REGION`
+for the CLI region. Set an endpoint with `--endpoint-url`,
+`AWS_ENDPOINT_URL`, or a service-specific variable such as
+`AWS_ENDPOINT_URL_STS`. These settings and `AWS_REGION` pass through
+unchanged. Paths your shell expands before calling `gw aws`, such as
+`~/upload.txt`, are also unchanged.
+
+Use `gw use none aws` to clear the selection. To select a grant for just
+one invocation, set `GW_AWS_TARGET` (or `GW_AWS_TEMPLATE`) and, if needed,
+`GW_AWS_SOURCE_IP`.
+
+`gw aws-ip` shows the public IPv4 address seen by the lookup service. It
+honors `HTTPS_PROXY` and `NO_PROXY`. If AWS traffic takes a different route,
+or connects over IPv6, supply its source IP explicitly.
+
+For another AWS tool, write the shell settings to a file and source it
+before running the tool. Keep `GW_ORIGIN` and `GW_SERVER_CERT` set in that
+shell. The settings file contains no AWS credentials. It changes `HOME`
+for the shell, so source it in a subshell or a dedicated shell. Use the
+export only for tools that read AWS config.
+
+```sh
+gw env aws > aws-env.sh &&
+  ( . ./aws-env.sh && aws sts get-caller-identity --region us-east-1 )
+```
+
 Check `GET /gw/v1/capabilities` for the configured `aws_templates` and your
 `live_grants`. Request `aws:assume` with the template name, or use
 `TEMPLATE@EXACT-RESOURCE-ARN` to restrict the grant to one resource.
