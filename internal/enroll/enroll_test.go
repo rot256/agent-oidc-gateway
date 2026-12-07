@@ -247,7 +247,7 @@ func TestEnrollCheckAndClientVerification(t *testing.T) {
 	h := newEnrollHarness(t, base)
 	defer h.close()
 
-	const tok = "gwc_secret_bootstrap_token_never_log_0001"
+	const tok = "gwc_secret_bootstrap_token_never_log_0001_____A"
 	cli := h.httpClient(nil)
 	defer cli.CloseIdleConnections()
 
@@ -375,7 +375,7 @@ func TestDuplicateClientTokenDigestRejectedAtUnlockAndReload(t *testing.T) {
 	h := newEnrollHarness(t, base)
 	defer h.close()
 
-	sharedTok := "gwc_shared_secret_token_never_echo"
+	sharedTok := "gwc_shared_secret_token_never_echo____________A"
 	sharedHash := config.HashClientToken(sharedTok)
 	ai := &config.AgentIdentityConfig{
 		CACert:       string(h.ca.CertPEM),
@@ -398,8 +398,8 @@ func TestDuplicateClientTokenDigestRejectedAtUnlockAndReload(t *testing.T) {
 		t.Fatal("service should remain locked after failed unlock")
 	}
 
-	tokA := "gwc_client_alpha_token_0001"
-	tokB := "gwc_client_beta_token_0002"
+	tokA := "gwc_client_alpha_token_0001___________________A"
+	tokB := "gwc_client_beta_token_0002____________________A"
 	if err := h.svc.Unlock(RuntimeConfig{
 		Clients: map[string]config.ClientConfig{
 			"alpha": {TokenHash: config.HashClientToken(tokA)},
@@ -432,8 +432,8 @@ func TestEnrollAndCheckRateLimit(t *testing.T) {
 	h := newEnrollHarness(t, base)
 	defer h.close()
 
-	tokA := "gwc_rate_alpha_0001"
-	tokB := "gwc_rate_beta_0002"
+	tokA := "gwc_rate_alpha_0001___________________________A"
+	tokB := "gwc_rate_beta_0002____________________________A"
 	if err := h.svc.Unlock(RuntimeConfig{
 		Clients: map[string]config.ClientConfig{
 			"alpha": {TokenHash: config.HashClientToken(tokA)},
@@ -475,7 +475,7 @@ func TestRenewThrottleExpiryCrossingLastDayNoOpAndKeyBoundIdentity(t *testing.T)
 	h := newEnrollHarness(t, base)
 	defer h.close()
 
-	tok := "gwc_renew_test_token_0001"
+	tok := "gwc_renew_test_token_0001_____________________A"
 	ai := &config.AgentIdentityConfig{
 		CACert:         string(h.ca.CertPEM),
 		CAKey:          string(h.ca.KeyPEM),
@@ -648,8 +648,8 @@ func TestCutoffSameSecondKeepAliveVerifiedReuseTokenRotationAndLock(t *testing.T
 	h := newEnrollHarness(t, base)
 	defer h.close()
 
-	tok1 := "gwc_cutoff_token_v1_0001"
-	tok2 := "gwc_cutoff_token_v2_0002"
+	tok1 := "gwc_cutoff_token_v1_0001______________________A"
+	tok2 := "gwc_cutoff_token_v2_0002______________________A"
 	ai := &config.AgentIdentityConfig{
 		CACert:       string(h.ca.CertPEM),
 		CAKey:        string(h.ca.KeyPEM),
@@ -763,7 +763,7 @@ func TestEmergencyLockDuringReloadCheckBodyRaceAndSameKeySubjectCheck(t *testing
 	h := newEnrollHarness(t, base)
 	defer h.close()
 
-	tok := "gwc_lifecycle_token_0001"
+	tok := "gwc_lifecycle_token_0001______________________A"
 	ai := &config.AgentIdentityConfig{
 		CACert:       string(h.ca.CertPEM),
 		CAKey:        string(h.ca.KeyPEM),
@@ -837,7 +837,7 @@ func TestEmergencyLockDuringReloadCheckBodyRaceAndSameKeySubjectCheck(t *testing
 	}()
 	<-chkEntered
 	if err := h.svc.Reload(RuntimeConfig{
-		Clients:       map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken("gwc_rotated_tok_0002")}},
+		Clients:       map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken("gwc_rotated_tok_0002__________________________A")}},
 		AgentIdentity: ai,
 	}); err != nil {
 		t.Fatal(err)
@@ -858,7 +858,7 @@ func TestEmergencyLockDuringReloadCheckBodyRaceAndSameKeySubjectCheck(t *testing
 	reloadErrCh := make(chan error, 1)
 	go func() {
 		reloadErrCh <- h.svc.Reload(RuntimeConfig{
-			Clients:       map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken("gwc_rotated_tok_0003")}},
+			Clients:       map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken("gwc_rotated_tok_0003__________________________A")}},
 			AgentIdentity: ai,
 		})
 	}()
@@ -872,7 +872,7 @@ func TestEmergencyLockDuringReloadCheckBodyRaceAndSameKeySubjectCheck(t *testing
 	}
 	// 4. Same-key CA altered subject MUST ALSO be rejected across Lock() -> Unlock()!
 	if err := h.svc.Unlock(RuntimeConfig{
-		Clients: map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken("gwc_rotated_tok_0003")}},
+		Clients: map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken("gwc_rotated_tok_0003__________________________A")}},
 		AgentIdentity: &config.AgentIdentityConfig{
 			CACert:       string(altPEM),
 			CAKey:        string(h.ca.KeyPEM),
@@ -905,7 +905,7 @@ func TestUnlockRecoveredGatingForFencedAndRestoredStore(t *testing.T) {
 	}
 
 	rc := RuntimeConfig{
-		Clients: map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken("gwc_rec_tok_0001")}},
+		Clients: map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken("gwc_rec_tok_0001______________________________A")}},
 		AgentIdentity: &config.AgentIdentityConfig{
 			CACert:       string(ca.CertPEM),
 			CAKey:        string(ca.KeyPEM),
@@ -983,8 +983,8 @@ func TestUnlockRecoveredGatingForFencedAndRestoredStore(t *testing.T) {
 	}
 	rcAdded := RuntimeConfig{
 		Clients: map[string]config.ClientConfig{
-			"client-a": {TokenHash: config.HashClientToken("gwc_rec_tok_0001")},
-			"client-b": {TokenHash: config.HashClientToken("gwc_rec_tok_0002")},
+			"client-a": {TokenHash: config.HashClientToken("gwc_rec_tok_0001______________________________A")},
+			"client-b": {TokenHash: config.HashClientToken("gwc_rec_tok_0002______________________________A")},
 		},
 		AgentIdentity: rc.AgentIdentity,
 	}
@@ -1049,7 +1049,7 @@ func TestDelayedEnrollFencedAcrossIssuerRetirementAndRestartOnly(t *testing.T) {
 	h := newEnrollHarness(t, base)
 	defer h.close()
 
-	tok := "gwc_fence_enroll_0001"
+	tok := "gwc_fence_enroll_0001_________________________A"
 	ai1 := &config.AgentIdentityConfig{
 		CACert:       string(h.ca.CertPEM),
 		CAKey:        string(h.ca.KeyPEM),
@@ -1161,7 +1161,7 @@ func TestLoweredMaxIdentityAgeImmediatelyRejectsExistingIdentity(t *testing.T) {
 	h := newEnrollHarness(t, base)
 	defer h.close()
 
-	tok := "gwc_max_age_tok_0001"
+	tok := "gwc_max_age_tok_0001__________________________A"
 	ai30d := &config.AgentIdentityConfig{
 		CACert:         string(h.ca.CertPEM),
 		CAKey:          string(h.ca.KeyPEM),
@@ -1230,8 +1230,8 @@ func TestNoOpRenewReloadAndLockNoDeadlockAndRejectedReloadConsistency(t *testing
 	h := newEnrollHarness(t, base)
 	defer h.close()
 
-	tokA := "gwc_deadlock_alpha_0001"
-	tokB := "gwc_deadlock_beta_0002"
+	tokA := "gwc_deadlock_alpha_0001_______________________A"
+	tokB := "gwc_deadlock_beta_0002________________________A"
 	ai := &config.AgentIdentityConfig{
 		CACert:         string(h.ca.CertPEM),
 		CAKey:          string(h.ca.KeyPEM),
@@ -1281,7 +1281,7 @@ func TestNoOpRenewReloadAndLockNoDeadlockAndRejectedReloadConsistency(t *testing
 	<-losingPaused
 	h.svc.beforeCommitHook = nil
 	// Winning reload keeps both alpha and beta (rotates beta token).
-	tokB2 := "gwc_deadlock_beta_0003"
+	tokB2 := "gwc_deadlock_beta_0003________________________A"
 	rcWinning := RuntimeConfig{
 		Clients: map[string]config.ClientConfig{
 			"alpha": {TokenHash: config.HashClientToken(tokA)},
@@ -1355,7 +1355,7 @@ func TestFailedCutoffCommitFailsClosedImmediately(t *testing.T) {
 	h := newEnrollHarness(t, base)
 	defer h.close()
 
-	tok := "gwc_fail_closed_cutoff_0001"
+	tok := "gwc_fail_closed_cutoff_0001___________________A"
 	ai := &config.AgentIdentityConfig{
 		CACert:       string(h.ca.CertPEM),
 		CAKey:        string(h.ca.KeyPEM),
@@ -1464,8 +1464,8 @@ func TestMaxIdentityAgeRaiseThenPruneLowerThenRenewAndIssuerTimeChecks(t *testin
 	h := newEnrollHarness(t, base)
 	defer h.close()
 
-	tokA := "gwc_age_raise_alpha_0001"
-	tokB := "gwc_age_raise_beta_0002"
+	tokA := "gwc_age_raise_alpha_0001______________________A"
+	tokB := "gwc_age_raise_beta_0002_______________________A"
 	clients := map[string]config.ClientConfig{
 		"alpha": {TokenHash: config.HashClientToken(tokA)},
 		"beta":  {TokenHash: config.HashClientToken(tokB)},
@@ -1630,7 +1630,7 @@ func TestRefusedEnrollmentWriteLocksService(t *testing.T) {
 	h := newEnrollHarness(t, base)
 	defer h.close()
 
-	tok := "gwc_refused_enroll_write_0001"
+	tok := "gwc_refused_enroll_write_0001_________________A"
 	if err := h.svc.Unlock(RuntimeConfig{
 		Clients: map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken(tok)}},
 		AgentIdentity: &config.AgentIdentityConfig{
@@ -1671,7 +1671,7 @@ func TestRenewalPublicationWaitRejectsExpiredPresentedLeaf(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	h := newEnrollHarness(t, now)
 	defer h.close()
-	const bearer = "gwc_test_renewal_gate_0123456789"
+	const bearer = "gwc_test_renewal_gate_0123456789______________A"
 	if err := h.svc.Unlock(RuntimeConfig{
 		Clients: map[string]config.ClientConfig{"agent": {TokenHash: config.HashClientToken(bearer)}},
 		AgentIdentity: &config.AgentIdentityConfig{

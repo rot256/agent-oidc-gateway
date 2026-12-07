@@ -1,8 +1,9 @@
-// Package bearer defines the wire formats and transport peer for derived credentials.
+// Package bearer defines gateway credential formats and the TLS transport peer.
 package bearer
 
 import (
 	"context"
+	"encoding/base64"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -19,10 +20,22 @@ const (
 )
 
 const (
+	bootstrapBytes  = 32
 	BootstrapPrefix = "gwc_"
-	BootstrapLength = 47
+	BootstrapLength = len(BootstrapPrefix) + (bootstrapBytes*8+5)/6
 	MaxLength       = HetznerLength
 )
+
+// ValidBootstrap reports whether token is the canonical encoding of a
+// 32-byte bootstrap value.
+func ValidBootstrap(token string) bool {
+	if len(token) != BootstrapLength || !strings.HasPrefix(token, BootstrapPrefix) {
+		return false
+	}
+	var raw [bootstrapBytes]byte
+	n, err := base64.RawURLEncoding.Strict().Decode(raw[:], []byte(token[len(BootstrapPrefix):]))
+	return err == nil && n == len(raw)
+}
 
 func pattern(prefix string, length int) string {
 	return prefix + "[A-Za-z0-9_-]{" + strconv.Itoa(length-len(prefix)) + "}"

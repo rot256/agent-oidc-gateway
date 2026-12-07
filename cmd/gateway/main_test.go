@@ -155,7 +155,7 @@ func newTestOIDCDiscoveryServer(t *testing.T, codeChallengeMethods []string) *ht
 	return srv
 }
 
-const testBootstrapToken = "gwc_gateway_test_token_0123456789abcdef0123456789"
+const testBootstrapToken = "gwc_gateway_test_token_0123456789abcdef0123456A"
 
 type testBearerRT struct {
 	base  http.RoundTripper

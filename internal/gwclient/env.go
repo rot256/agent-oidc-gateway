@@ -6,7 +6,6 @@
 package gwclient
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,9 +13,8 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
-	"unicode"
-	"unicode/utf8"
 
+	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -41,7 +39,6 @@ const (
 	// EnvLegacyMCPToken is stripped from child environments alongside bootstrap vars.
 	EnvLegacyMCPToken = "GATEWAY_MCP_TOKEN"
 
-	clientTokenPrefix = "gwc_"
 	maxTokenFileBytes = 4 << 10
 )
 
@@ -170,28 +167,10 @@ func LoadBootstrapToken(getenv GetenvFunc) (string, error) {
 		token = inline
 	}
 
-	if err := validateBootstrapToken(token); err != nil {
-		return "", err
+	if !bearer.ValidBootstrap(token) {
+		return "", fmt.Errorf("bootstrap token must be %d characters with prefix %q and a canonical base64url suffix", bearer.BootstrapLength, bearer.BootstrapPrefix)
 	}
 	return token, nil
-}
-
-func validateBootstrapToken(token string) error {
-	if token == "" {
-		return errors.New("bootstrap token is empty")
-	}
-	if !utf8.ValidString(token) {
-		return errors.New("bootstrap token is not valid UTF-8")
-	}
-	if !strings.HasPrefix(token, clientTokenPrefix) || len(token) <= len(clientTokenPrefix) {
-		return fmt.Errorf("bootstrap token must start with %q", clientTokenPrefix)
-	}
-	for _, r := range token {
-		if unicode.IsControl(r) || unicode.IsSpace(r) {
-			return errors.New("bootstrap token must not contain whitespace or control characters")
-		}
-	}
-	return nil
 }
 
 // StripBootstrapEnv returns a copy of environ with GW_CLIENT_TOKEN,

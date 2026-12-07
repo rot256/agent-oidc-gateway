@@ -1,14 +1,18 @@
 package config
 
 import (
+	"bytes"
+	"encoding/base64"
 	"strings"
 	"testing"
+
+	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 )
 
 func TestClientTokenHashParsingAndMatching(t *testing.T) {
 	const (
-		goodToken  = "gwc_0123456789abcdef0123456789abcdef0123456789a"
-		otherToken = "gwc_fedcba9876543210fedcba9876543210fedcba9876543"
+		goodToken  = "gwc_0123456789abcdef0123456789abcdef0123456789A"
+		otherToken = "gwc_fedcba9876543210fedcba9876543210fedcba9876A"
 	)
 	goodHash := HashClientToken(goodToken)
 	if !strings.HasPrefix(goodHash, "sha256:") || len(goodHash) != len("sha256:")+64 {
@@ -84,17 +88,17 @@ func TestParseStrict_ClientTokenHashValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseStrict without clients: %v", err)
 	}
-	if _, ok := cfgEmpty.AuthenticateClient("gwc_test_token_value_1234567890"); ok {
+	if _, ok := cfgEmpty.AuthenticateClient("gwc_test_token_value_1234567890_______________A"); ok {
 		t.Fatalf("AuthenticateClient with no configured clients should fail")
 	}
 
-	goodHash := HashClientToken("gwc_test_token_value_1234567890")
+	goodHash := HashClientToken("gwc_test_token_value_1234567890_______________A")
 	withValid := baseNoClients + "\nclients:\n  claude:\n    token_hash: \"" + goodHash + "\"\n"
 	cfg, err := ParseStrict([]byte(withValid))
 	if err != nil {
 		t.Fatalf("ParseStrict with valid clients: %v", err)
 	}
-	if name, ok := cfg.AuthenticateClient("gwc_test_token_value_1234567890"); !ok || name != "claude" {
+	if name, ok := cfg.AuthenticateClient("gwc_test_token_value_1234567890_______________A"); !ok || name != "claude" {
 		t.Fatalf("AuthenticateClient after ParseStrict = (%q, %v)", name, ok)
 	}
 
@@ -117,5 +121,34 @@ func TestParseStrict_ClientTokenHashValidation(t *testing.T) {
 	withMalformed := baseNoClients + "\nclients:\n  claude:\n    token_hash: \"sha256:NOTHEX\"\n"
 	if _, err := ParseStrict([]byte(withMalformed)); err == nil || !strings.Contains(err.Error(), "64 lowercase hex") {
 		t.Fatalf("expected malformed digest error, got %v", err)
+	}
+}
+
+func TestAuthenticateClientRequiresGeneratedBootstrapFormat(t *testing.T) {
+	// Match the deployment command's encoding of 32 bytes.
+	generated := bearer.BootstrapPrefix + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0xfc}, 32))
+	if len(generated) != bearer.BootstrapLength || !bearer.Contains([]byte(generated)) {
+		t.Fatal("generated bootstrap is outside the proxy matcher")
+	}
+	for _, test := range []struct {
+		name, token string
+		want        bool
+	}{
+		{"generated", generated, true},
+		{"short", generated[:len(generated)-1], false},
+		{"long", generated + "A", false},
+		{"padding", generated + "=", false},
+		{"wrong alphabet", generated[:4] + "+" + generated[5:], false},
+		{"noncanonical trailing bits", generated[:len(generated)-1] + "B", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			clients := map[string]ClientConfig{"client": {TokenHash: HashClientToken(test.token)}}
+			if err := ValidateClientMap(clients); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := AuthenticateClientMap(clients, test.token); ok != test.want {
+				t.Errorf("authentication = %t, want %t", ok, test.want)
+			}
+		})
 	}
 }

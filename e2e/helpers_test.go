@@ -45,6 +45,7 @@ import (
 	"github.com/rot256/age-plugin-sym/sym"
 
 	"github.com/rot256/agent-oidc-gateway/internal/logscrub"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -372,13 +373,14 @@ func TestScrubSecretsRedactsDerivedBearers(t *testing.T) {
 }
 
 func TestScrubSecretsRedactsWrappedCapture(t *testing.T) {
-	token := "gwh_" + strings.Repeat("m", 59) + "_"
-	var capture syncBuffer
-	for _, chunk := range []string{"before ", token[:2], "\n", token[2:6], "\n ", token[6:7], token[7:], "\nafter"} {
-		_, _ = io.WriteString(&capture, chunk)
-	}
-	if got := scrubSecrets(capture.String()); got != "before gwh_[REDACTED]\nafter" {
-		t.Fatalf("scrubbed capture = %q", got)
+	for _, token := range []string{enrolled.Token, "gwh_" + strings.Repeat("m", 59) + "_"} {
+		var capture syncBuffer
+		for _, chunk := range []string{"before ", token[:2], "\n", token[2:6], "\n ", token[6:7], token[7:], "\nafter"} {
+			_, _ = io.WriteString(&capture, chunk)
+		}
+		if got, want := scrubSecrets(capture.String()), "before "+token[:4]+"[REDACTED]\nafter"; got != want {
+			t.Fatalf("scrubbed capture = %q", got)
+		}
 	}
 }
 

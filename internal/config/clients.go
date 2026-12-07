@@ -13,11 +13,11 @@ import (
 	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 )
 
 const (
-	// ClientTokenPrefix is the required prefix for client bootstrap bearer tokens.
-	ClientTokenPrefix = "gwc_"
 	// ClientTokenHashPrefix is the OCI-style algorithm prefix for client token hashes.
 	ClientTokenHashPrefix = "sha256:"
 )
@@ -209,9 +209,9 @@ func ValidateClientMap(clients map[string]ClientConfig) error {
 
 // AuthenticateClientMap verifies a presented bootstrap bearer token against all
 // configured clients in constant time and returns the unique matching client
-// name. Ambiguous matches (duplicate digests) are rejected.
+// name. The wire format is checked when the plaintext token is presented.
 func AuthenticateClientMap(clients map[string]ClientConfig, token string) (string, bool) {
-	if !strings.HasPrefix(token, ClientTokenPrefix) || len(clients) == 0 {
+	if !bearer.ValidBootstrap(token) || len(clients) == 0 {
 		return "", false
 	}
 	got := sha256.Sum256([]byte(token))

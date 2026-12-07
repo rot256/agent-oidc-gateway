@@ -174,7 +174,7 @@ idp:
   client_id: gateway-gw1
 clients:
   claude:
-    token_hash: "` + config.HashClientToken("gwc_locked_transition_token_0123456789") + `"
+    token_hash: "` + config.HashClientToken("gwc_locked_transition_token_0123456789________A") + `"
 unlock:
   - "user:approver-1"
 credential_groups:
@@ -326,7 +326,7 @@ func TestLockedToReadyTransition(t *testing.T) {
 		t.Errorf("expected encryptedYAML to be dropped after unlock")
 	}
 
-	req, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, "gwc_locked_transition_token_0123456789", "locked")
+	req, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, "gwc_locked_transition_token_0123456789________A", "locked")
 	identity, err := mgr.Admit(req)
 	if err != nil {
 		t.Fatal(err)

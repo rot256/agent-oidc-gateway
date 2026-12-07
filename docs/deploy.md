@@ -71,15 +71,18 @@ gateway recover-namespace --dir /var/lib/gateway/names \
 
 The recovery command verifies all three values while holding the namespace writer lock. It clears the fence only on an exact match. Start the gateway after recovery succeeds.
 
-**Bootstrap bearer.** Generate a separate token for each client.
+**Bootstrap bearer.** Generate a separate token for each client. The token is 47 characters long, with the `gwc_` prefix followed by 32 random bytes encoded in unpadded base64url.
 
 ```sh
-TOKEN="gwc_$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
-printf 'token: %s\nhash:  sha256:%s\n' \
-  "$TOKEN" "$(printf %s "$TOKEN" | sha256sum | awk '{print $1}')"
+if TOKEN_B64=$(openssl rand -base64 32); then
+  TOKEN="gwc_$(printf '%s' "$TOKEN_B64" | tr '+/' '-_' | tr -d '=')"
+  unset TOKEN_B64
+  printf 'token: %s\nhash:  sha256:%s\n' \
+    "$TOKEN" "$(printf %s "$TOKEN" | sha256sum | awk '{print $1}')"
+fi
 ```
 
-Put the `sha256:...` digest in `clients.<name>.token_hash` and give the bootstrap bearer to the client for enrollment.
+Put the `sha256:...` digest in `clients.<name>.token_hash` and give the bootstrap bearer to the client for enrollment. Replace any bootstrap token that differs from this format before using it again.
 
 **OIDC client.** Register a public PKCE client at your IdP with the redirect URI formed by appending `/login/callback` to `status_page.base_url`. For example, use `https://ui.example.internal:8444/login/callback` for direct access to the UI on port 8444. Set `idp.issuer` and `idp.client_id` and omit `idp.client_secret`. See [identity provider requirements](identity-providers.md).
 

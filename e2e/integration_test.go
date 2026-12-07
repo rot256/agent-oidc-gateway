@@ -335,7 +335,7 @@ func TestIntegration(t *testing.T) {
 	}
 	_ = uiConn.Close()
 
-	const replacementBearer = "gwc_test_rotated_enrollment_0123456789"
+	const replacementBearer = "gwc_test_rotated_enrollment_0123456789________A"
 	write(plain(ca, replacementBearer, ""))
 	if err := proc.signal(syscall.SIGHUP); err != nil {
 		t.Fatal(err)
@@ -361,7 +361,7 @@ func TestIntegration(t *testing.T) {
 	exerciseApproval(t, f, ui, authenticated, initial)
 	// Publish a larger ceiling with a distinct bearer as a reload observation.
 	// The certificate remains authenticated and renewal issues a distinct leaf.
-	const finalBearer = "gwc_test_renewal_enrollment_0123456789"
+	const finalBearer = "gwc_test_renewal_enrollment_0123456789________A"
 	ca.MaxIdentityAge = config.Duration(30 * 24 * time.Hour)
 	write(plain(ca, finalBearer, ""))
 	if err := proc.signal(syscall.SIGHUP); err != nil {

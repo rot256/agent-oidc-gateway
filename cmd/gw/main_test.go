@@ -126,7 +126,7 @@ func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	token := "gwc_cli_e2e_super_secret_token_999"
+	token := "gwc_cli_e2e_super_secret_token_999____________A"
 	svc := enroll.NewService(enroll.WithClock(func() time.Time { return baseNow }))
 	ln, err := tlsutil.ListenAgent("127.0.0.1:0", tls.Certificate{
 		Certificate: [][]byte{srvDER},

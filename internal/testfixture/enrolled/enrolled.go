@@ -24,7 +24,7 @@ import (
 )
 
 const Client = "test-agent"
-const Token = "gwc_test_enrollment_fixture_0123456789"
+const Token = "gwc_test_enrollment_fixture_0123456789________A"
 const Origin = "https://gateway.internal"
 
 func Namespace(t testing.TB, now time.Time) *config.AgentIdentityConfig {

@@ -54,7 +54,7 @@ func startReloadFixture(t *testing.T, watch bool, edits ...func(*gatewayOptions,
 	var options gatewayOptions
 	raw, caPEM := makeGatewayFixture(t, "https://idp.example.com", f.groups, 0, nil, func(plain []byte) []byte {
 		f.plaintext = strings.NewReplacer(
-			"\nclients:", "\nclients:\n  removed-client:\n    token_hash: "+config.HashClientToken("gwc_removed_client"),
+			"\nclients:", "\nclients:\n  removed-client:\n    token_hash: "+config.HashClientToken("gwc_removed_client____________________________A"),
 			"\naccess:", "\n  api: [\"token:use api\"]\n  pending: [\"token:use pending\"]\naccess:\n  api: none\n  pending: [\"user:approver-1\"]",
 		).Replace(string(plain)) + `secrets:
   api:
@@ -234,7 +234,7 @@ func TestReloadNoopAndRotatedBootstrap(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldHash := config.HashClientToken(testBootstrapToken)
-	const newBearer = "gwc_rotated_bootstrap_token_0123456789"
+	const newBearer = "gwc_rotated_bootstrap_token_0123456789________A"
 	next := strings.Replace(f.plaintext, oldHash, config.HashClientToken(newBearer), 1)
 	if err := svc.Reload(f.encrypted(t, next)); err != nil {
 		t.Fatal(err)
@@ -654,7 +654,7 @@ func TestReloadConfigReconcilesSessions(t *testing.T) {
 	f := startReloadFixture(t, false)
 	svc, ctx := f.gateway.svc, t.Context()
 	peer, identity := reloadIdentity(t, svc, testBootstrapToken, "retained")
-	removedPeer, other := reloadIdentity(t, svc, "gwc_removed_client", "removed")
+	removedPeer, other := reloadIdentity(t, svc, "gwc_removed_client____________________________A", "removed")
 	request := func(identity credservice.Identity, secret string, lifetime string) *credservice.RequestAccessResult {
 		t.Helper()
 		res, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Lifetime: lifetime,
@@ -716,7 +716,7 @@ func TestReloadConfigReconcilesSessions(t *testing.T) {
 
 	restricted := strings.ReplaceAll(rotated, "\n  api: none\n", "\n")
 	restricted = strings.ReplaceAll(restricted, "\n  pending: [\"user:approver-1\"]\n", "\n")
-	restricted = strings.Replace(restricted, "\n  removed-client:\n    token_hash: "+config.HashClientToken("gwc_removed_client"), "", 1)
+	restricted = strings.Replace(restricted, "\n  removed-client:\n    token_hash: "+config.HashClientToken("gwc_removed_client____________________________A"), "", 1)
 	if err := svc.Reload(f.encrypted(t, restricted)); err != nil {
 		t.Fatal(err)
 	}

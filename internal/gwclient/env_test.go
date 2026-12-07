@@ -106,7 +106,7 @@ func TestLoadEndpointConfig(t *testing.T) {
 func TestLoadBootstrapToken(t *testing.T) {
 	dir := t.TempDir()
 	tokFile := filepath.Join(dir, "token")
-	secret := "gwc_test_token_value_1234567890"
+	secret := "gwc_test_token_value_1234567890_______________A"
 	if err := os.WriteFile(tokFile, []byte(secret+"\n"), 0o600); err != nil {
 		t.Fatalf("write token file: %v", err)
 	}

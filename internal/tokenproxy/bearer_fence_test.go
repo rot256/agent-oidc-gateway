@@ -16,6 +16,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -53,6 +54,7 @@ func TestForwardingRejectsLeaksBeforeAuthorization(t *testing.T) {
 		{"path copy", func(r *http.Request) { r.URL.Path += "/" + concToken(1) }, http.StatusForbidden},
 		{"path other family", func(r *http.Request) { r.URL.Path += "/" + other }, http.StatusForbidden},
 		{"header other family", func(r *http.Request) { r.Header.Set("X-Extra", other) }, http.StatusForbidden},
+		{"query bootstrap credential", func(r *http.Request) { r.URL.RawQuery = "v=" + enrolled.Token }, http.StatusForbidden},
 		{"query other family", func(r *http.Request) { r.URL.RawQuery = "v=" + other }, http.StatusForbidden},
 		{"credential header name", func(r *http.Request) { r.Header.Set(concToken(2), "value") }, http.StatusForbidden},
 	} {

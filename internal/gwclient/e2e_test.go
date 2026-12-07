@@ -107,7 +107,7 @@ func startTestGateway(t *testing.T, baseNow time.Time) *testGateway {
 	gw := &testGateway{
 		t:           t,
 		pinFile:     pinFile,
-		token:       "gwc_e2e_bootstrap_token_0123456789abcdef",
+		token:       "gwc_e2e_bootstrap_token_0123456789abcdef______A",
 		stateDir:    nsDir,
 		namespaceID: rep.NamespaceID,
 		now:         baseNow,

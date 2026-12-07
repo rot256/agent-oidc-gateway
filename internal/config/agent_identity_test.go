@@ -29,7 +29,7 @@ func TestDuplicateClientTokenHashRejected(t *testing.T) {
 	signKey, _ := testSSHPrivateKeyPEM(t)
 	baseNoClients := stripSampleClients(string(sampleConfigYAML(t, ghKey, signKey)))
 
-	dupToken := "gwc_shared_secret_token_value_should_never_echo"
+	dupToken := "gwc_shared_secret_token_value_should_never_echA"
 	dupHash := HashClientToken(dupToken)
 	yamlWithDup := baseNoClients + "\nclients:\n" +
 		"  alpha:\n    token_hash: \"" + dupHash + "\"\n" +
