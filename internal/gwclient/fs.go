@@ -387,15 +387,10 @@ func writeExclusiveTempAtMode(dirFD int, prefix string, data []byte, mode uint32
 }
 
 func writeFullAndSync(f *os.File, data []byte) error {
-	for len(data) > 0 {
-		n, err := f.Write(data)
-		if err != nil {
+	if len(data) > 0 {
+		if _, err := f.Write(data); err != nil {
 			return err
 		}
-		if n == 0 {
-			return io.ErrShortWrite
-		}
-		data = data[n:]
 	}
 	return f.Sync()
 }
@@ -415,7 +410,9 @@ func validateSingleName(name string) error {
 }
 
 // listDirNamesAt returns the entry names (excluding "." and "..") inside an
-// already-opened directory fd without modifying its offset for future callers.
+// already-opened directory fd. Because Dup shares the open file description,
+// each call rewinds to offset 0 before reading and leaves the shared offset
+// advanced while keeping dirFD open after f.Close.
 func listDirNamesAt(dirFD int) ([]string, error) {
 	dupFD, err := syscall.Dup(dirFD)
 	if err != nil {
