@@ -31,12 +31,14 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/statuspage"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/statusui"
 )
 
 var ownerTestRSA = sync.OnceValues(func() (*rsa.PrivateKey, error) {
@@ -89,7 +91,7 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 
 	var logBuf sshtest.SyncBuffer
 	log := auditlog.New(&logBuf, 500)
-	uiAuth := &stubUIAuth{}
+	uiAuth := &statusui.Auth{}
 
 	cfg := &config.Config{
 		Instance: "gw1",
@@ -167,7 +169,7 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 	// Sign in to statuspage UI for real approval handler flow.
 	httpClient := statusTS.Client()
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	uiCookie := signInStatusUI(t, httpClient, statusTS.URL, uiAuth)
+	uiCookie := statusui.SignIn(t, httpClient, statusTS.URL, uiAuth, idp.User{Sub: "approver-1", Username: "approver-1"})
 
 	// Helper to issue a session cert for an agent key.
 	issueCert := func(identity credservice.Identity) (privPEM string, certStr string, signer ssh.Signer) {
@@ -212,7 +214,7 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		approveViaStatusUI(t, httpClient, statusTS.URL, uiCookie, outNoSign.RequestID)
+		statusui.Approve(t, httpClient, statusTS.URL, uiCookie, outNoSign.RequestID)
 		_, _, noSignCert := issueCert(identity)
 		c, err := dialSign(noSignCert)
 		if err != nil {
@@ -247,7 +249,7 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	approveViaStatusUI(t, httpClient, statusTS.URL, uiCookie, reqOut.RequestID)
+	statusui.Approve(t, httpClient, statusTS.URL, uiCookie, reqOut.RequestID)
 	_, _, certSigner := issueCert(identity)
 	client, err := dialSign(certSigner)
 	if err != nil {

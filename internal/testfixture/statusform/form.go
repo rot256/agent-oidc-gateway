@@ -12,6 +12,16 @@ var (
 	termsField = regexp.MustCompile(`name="approval_terms" value="([a-f0-9]+)"`)
 )
 
+// CSRF returns the CSRF token embedded in a status page form.
+func CSRF(t testing.TB, html string) string {
+	t.Helper()
+	m := csrfField.FindStringSubmatch(html)
+	if len(m) != 2 {
+		t.Fatalf("csrf_token not found in HTML:\n%s", html)
+	}
+	return m[1]
+}
+
 // Approval returns the inputs needed to submit the continue form.
 func Approval(t testing.TB, html string) url.Values {
 	t.Helper()

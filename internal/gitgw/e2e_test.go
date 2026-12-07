@@ -2,22 +2,16 @@ package gitgw_test
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,7 +30,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/statusform"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/statusui"
 )
 
 type upstreamGitServer struct {
@@ -191,147 +185,6 @@ func snapshotRefs(t *testing.T, barePath string) string {
 	return strings.TrimSpace(runGitMust(t, barePath, nil, "for-each-ref", "--format=%(refname) %(objectname)"))
 }
 
-type stubUIAuth struct {
-	mu            sync.Mutex
-	lastState     string
-	lastNonce     string
-	lastChallenge string
-	lastRedirect  string
-}
-
-func (u *stubUIAuth) Issuer() string {
-	return "https://idp.example.com"
-}
-
-func (u *stubUIAuth) LoginAuthorizeURL(_ context.Context, redirectURI, state, nonce, codeChallenge string) (string, error) {
-	u.mu.Lock()
-	u.lastState = state
-	u.lastNonce = nonce
-	u.lastChallenge = codeChallenge
-	u.lastRedirect = redirectURI
-	u.mu.Unlock()
-	return "https://idp.example.com/authorize?client_id=gateway-gw1&scope=openid&state=" + url.QueryEscape(state), nil
-}
-
-func (u *stubUIAuth) ExchangeAndVerifyUser(_ context.Context, code, redirectURI, codeVerifier, expectedNonce string) (idp.User, error) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if code == "" || redirectURI != u.lastRedirect || expectedNonce != u.lastNonce {
-		return idp.User{}, idp.ErrIDTokenInvalid
-	}
-	sum := sha256.Sum256([]byte(codeVerifier))
-	if base64.RawURLEncoding.EncodeToString(sum[:]) != u.lastChallenge {
-		return idp.User{}, idp.ErrIDTokenInvalid
-	}
-	return idp.User{Sub: "approver-1", Username: "approver-1"}, nil
-}
-
-func extractCSRF(t *testing.T, htmlBody string) string {
-	t.Helper()
-	re := regexp.MustCompile(`name="csrf_token" value="([^"]+)"`)
-	m := re.FindStringSubmatch(htmlBody)
-	if len(m) != 2 {
-		t.Fatalf("csrf_token not found in HTML:\n%s", htmlBody)
-	}
-	return m[1]
-}
-
-func signInStatusUI(t *testing.T, client *http.Client, baseURL string, auth *stubUIAuth) *http.Cookie {
-	t.Helper()
-	resp, err := client.Get(baseURL + "/login")
-	if err != nil {
-		t.Fatal(err)
-	}
-	bodyBytes, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /login = %d", resp.StatusCode)
-	}
-	csrf := extractCSRF(t, string(bodyBytes))
-	var csrfCookie *http.Cookie
-	for _, c := range resp.Cookies() {
-		if strings.Contains(c.Name, "login_csrf") {
-			csrfCookie = c
-			break
-		}
-	}
-	if csrfCookie == nil {
-		t.Fatalf("missing login csrf cookie")
-	}
-
-	reqStart, _ := http.NewRequest(http.MethodPost, baseURL+"/login", strings.NewReader(url.Values{"csrf_token": {csrf}}.Encode()))
-	reqStart.AddCookie(csrfCookie)
-	reqStart.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	reqStart.Header.Set("Origin", baseURL)
-	resp, err = client.Do(reqStart)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusSeeOther {
-		t.Fatalf("POST /login = %d, want 303", resp.StatusCode)
-	}
-	var txCookie *http.Cookie
-	for _, c := range resp.Cookies() {
-		if strings.Contains(c.Name, "login_tx") {
-			txCookie = c
-			break
-		}
-	}
-	if txCookie == nil {
-		t.Fatalf("missing login tx cookie")
-	}
-
-	auth.mu.Lock()
-	state := auth.lastState
-	auth.mu.Unlock()
-	reqCB, _ := http.NewRequest(http.MethodGet, baseURL+"/login/callback?state="+url.QueryEscape(state)+"&code=login-code-ok", nil)
-	reqCB.AddCookie(txCookie)
-	resp, err = client.Do(reqCB)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusSeeOther {
-		t.Fatalf("GET /login/callback = %d, want 303", resp.StatusCode)
-	}
-	for _, c := range resp.Cookies() {
-		if strings.Contains(c.Name, "gw_session") {
-			return c
-		}
-	}
-	t.Fatalf("missing session cookie after login callback")
-	return nil
-}
-
-func approveViaStatusUI(t *testing.T, client *http.Client, baseURL string, sessCookie *http.Cookie, requestID string) {
-	t.Helper()
-	reqGet, _ := http.NewRequest(http.MethodGet, baseURL+"/approve/"+requestID, nil)
-	reqGet.AddCookie(sessCookie)
-	resp, err := client.Do(reqGet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	bodyBytes, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /approve/%s = %d", requestID, resp.StatusCode)
-	}
-	form := statusform.Approval(t, string(bodyBytes))
-	reqPost, _ := http.NewRequest(http.MethodPost, baseURL+"/approve/"+requestID+"/continue", strings.NewReader(form.Encode()))
-	reqPost.AddCookie(sessCookie)
-	reqPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	reqPost.Header.Set("Origin", baseURL)
-	resp, err = client.Do(reqPost)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("POST /approve/%s/continue = %d, want 200", requestID, resp.StatusCode)
-	}
-}
-
 func writeAgentSSHConfig(t *testing.T, sshAddr string, gwHostPub ssh.PublicKey, agentPrivPEM, agentCertAuth string) (sshConfigPath string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -386,7 +239,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 
 	var logBuf sshtest.SyncBuffer
 	log := auditlog.New(&logBuf, 500)
-	uiAuth := &stubUIAuth{}
+	uiAuth := &statusui.Auth{}
 
 	const testClientToken = "gwc_gitgw_e2e_test_token_0123456789abcdef"
 
@@ -485,7 +338,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 
 	httpClient := statusTS.Client()
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	uiCookie := signInStatusUI(t, httpClient, statusTS.URL, uiAuth)
+	uiCookie := statusui.SignIn(t, httpClient, statusTS.URL, uiAuth, idp.User{Sub: "approver-1", Username: "approver-1"})
 
 	request, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token, "git")
 	identity, err := svc.Admit(request)
@@ -497,7 +350,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		if err != nil || reqOut.Status != credservice.RequestPending {
 			t.Fatalf("request Git access: %v", err)
 		}
-		approveViaStatusUI(t, httpClient, statusTS.URL, uiCookie, reqOut.RequestID)
+		statusui.Approve(t, httpClient, statusTS.URL, uiCookie, reqOut.RequestID)
 	}
 	requestAndApprove([]credservice.PairInput{{Permission: "github:issue", Target: "acme/widgets"}})
 	agentPrivPEM, agentPubAuth := sshtest.GenerateEd25519KeyPair(t)
