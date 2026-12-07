@@ -57,9 +57,12 @@ func main() {
 	}
 	unregister := context.AfterFunc(ctx, stop)
 	var code int
-	if filepath.Base(os.Args[0]) == gwclient.AWSHelperName {
+	switch {
+	case filepath.Base(os.Args[0]) == gwclient.AWSHelperName:
 		code = runAWSHelper(ctx, os.Args, os.Stdout, os.Stderr)
-	} else {
+	case len(os.Args) > 1 && os.Args[1] == "-Y":
+		code = runSignHelper(ctx, os.Args[1:], os.Stderr)
+	default:
 		code = run(ctx, os.Args[1:], "", commandGetenv, os.Stdout, os.Stderr, time.Now)
 	}
 	unregister()

@@ -58,6 +58,7 @@ type GitExecOptions struct {
 	Cwd     string
 	Getenv  GetenvFunc
 	Environ []string
+	Now     func() time.Time
 }
 
 // GitExecPlan is the resulting argv and environment for execing git.
@@ -116,15 +117,19 @@ func resolveGitSSHCommand() (string, error) {
 	return shellQuote(exe) + " " + GitSSHInternalFlag, nil
 }
 
-// PrepareGitExec builds the transient routing environment for `gw git <args>`
-// without parsing arguments, running Git probes, accessing `.gw`, or writing
-// any files to disk.
-func PrepareGitExec(args []string, opts GitExecOptions) (GitExecPlan, error) {
+// PrepareGitExec builds the transient routing (and, whenever the active session
+// holds sign:commit, transient commit-signing) environment for `gw git <args>`
+// without parsing Git arguments or writing into repository config.
+func PrepareGitExec(ctx context.Context, args []string, opts GitExecOptions) (GitExecPlan, error) {
 	shimCmd, err := resolveGitSSHCommand()
 	if err != nil {
 		return GitExecPlan{}, err
 	}
-	env, err := buildRoutedGitEnv(opts.Environ, opts.Cwd, opts.Getenv, shimCmd)
+	signEntries, signGenID, err := resolveTransientSigningConfig(ctx, opts)
+	if err != nil {
+		return GitExecPlan{}, err
+	}
+	env, err := buildRoutedGitEnv(opts.Environ, opts.Cwd, opts.Getenv, shimCmd, signEntries, signGenID)
 	if err != nil {
 		return GitExecPlan{}, err
 	}
@@ -134,9 +139,32 @@ func PrepareGitExec(args []string, opts GitExecOptions) (GitExecPlan, error) {
 	}, nil
 }
 
-func buildRoutedGitEnv(environ []string, cwd string, getenv GetenvFunc, shimCmd string) ([]string, error) {
+func buildRoutedGitEnv(
+	environ []string,
+	cwd string,
+	getenv GetenvFunc,
+	shimCmd string,
+	signEntries []GitConfigEntry,
+	signGenID string,
+) ([]string, error) {
 	getenv = defaultGetenv(getenv)
 	env := StripBootstrapEnv(environ)
+	env = unsetEnvVars(env, envGitSignGen)
+
+	// Prepend transient signing config before caller GIT_CONFIG_COUNT entries so
+	// gateway signing settings override file-scope config while caller
+	// GIT_CONFIG_COUNT and -c flags still take precedence. Any error installing
+	// required signing config fails closed before git starts.
+	if len(signEntries) > 0 {
+		prepended, err := PrependGitConfigEnv(env, signEntries)
+		if err != nil {
+			return nil, fmt.Errorf("apply transient signing git config: %w; fix or unset GIT_CONFIG_COUNT", err)
+		}
+		env = prepended
+		if signGenID != "" {
+			env = setEnvVar(env, envGitSignGen, signGenID)
+		}
+	}
 
 	// Append host-wide GitHub rewrites preserving caller GIT_CONFIG_COUNT entries.
 	// If the caller supplied an invalid GIT_CONFIG_COUNT, leave it untouched so

@@ -88,6 +88,11 @@ func walkForStateDir(startDir string, ceilings map[string]bool) (candidate strin
 	}
 }
 
+// afterDiscoverCandidateHook is a package-internal test hook invoked after
+// walkForStateDir locates a candidate .gw path and before opening it, allowing
+// deterministic testing of candidate-disappearance races.
+var afterDiscoverCandidateHook func(cand string)
+
 // DiscoverExisting locates and strictly validates an existing gw workspace
 // without ever falling back to $HOME or XDG directories.
 //
@@ -123,7 +128,17 @@ func DiscoverExisting(ctx context.Context, cwd string, getenv GetenvFunc) (*Work
 	if !found {
 		return nil, ErrWorkspaceNotFound
 	}
-	return openValidatedExistingWorkspace(ctx, cand, getenv)
+	if afterDiscoverCandidateHook != nil {
+		afterDiscoverCandidateHook(cand)
+	}
+	ws, err := openValidatedExistingWorkspace(ctx, cand, getenv)
+	if err != nil {
+		if errors.Is(err, ErrWorkspaceNotFound) {
+			return nil, fmt.Errorf("discovered workspace %s disappeared before it could be opened; retry or run \"gw init\" to repair the workspace", cand)
+		}
+		return nil, err
+	}
+	return ws, nil
 }
 
 // ResolveForInit locates an existing gw workspace (using GW_DIR or upward .gw

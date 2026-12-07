@@ -98,3 +98,50 @@ submodules).
   such as `git config --list --show-origin` and inherited by hooks) and uses
   OpenSSH-style SSH arguments. Use plain `git` for non-OpenSSH SSH variants
   such as `plink` or `simple`, or when inspecting unmodified Git configuration.
+
+### Commit signing under `gw git`
+
+When the gateway has commit signing configured (`signing_public_key` and
+`commit_identity` in `gw caps`) and this workspace holds a live `sign:commit`
+grant, `gw git` adds transient SSH commit-signing configuration to the child
+environment and lets Git decide when to sign (including Git aliases; commands
+such as `stash`, `notes`, and `tag -a` use `commit_identity` without signing):
+
+- `gpg.format=ssh`, `gpg.ssh.program` set to the absolute path of the `gw`
+  executable itself (no helper symlink is written under `.gw/`),
+  `user.signingKey=key::<signing_public_key>`, `user.name` and `user.email`
+  from `commit_identity`, `commit.gpgSign=true`, and `tag.gpgSign=false` /
+  `push.gpgSign=false`.
+- Nothing is written into `.git/config`. `gw git` runs as plain `git`
+  (adding nothing signing-related and leaving any local signer untouched) only
+  when `GW_DIR` is unset (not present in the environment) and no `.gw`
+  workspace exists anywhere upward, or when an authenticated capabilities
+  response with a well-formed `live_grants` array confirms `sign:commit` is
+  not held.
+- Every other state—an empty, missing, or invalid explicit `GW_DIR`, a
+  discovered `.gw` that disappears or cannot be opened, an existing `.gw`
+  with no active enrollment or damaged state, an expired or unrenewable client
+  certificate, missing or invalid `GW_ORIGIN`/`GW_SERVER_CERT`, any
+  capabilities failure (including HTTP 503, missing `live_grants`, or
+  malformed `live_grants` entries such as a targeted `sign:commit`), or an
+  invalid/overflowing `GIT_CONFIG_COUNT` when signing is required—fails closed
+  before starting Git instead of falling back to unsigned commits under a
+  local identity. Because `gw git` does not parse Git arguments, this
+  preflight applies to all `gw git` commands, including read-only commands
+  such as `gw git status`; use plain `git` or enroll with `gw init`.
+- Explicit `--no-gpg-sign`, `-c`, and caller `GIT_CONFIG_COUNT` entries retain
+  precedence over the transient defaults.
+- Git gives `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, and
+  `GIT_COMMITTER_EMAIL` precedence over `user.name` and `user.email`. If those
+  variables or `--author` differ from `commit_identity`, signing is refused
+  with an identity-mismatch error; unset them or pass `--no-gpg-sign` for an
+  unsigned commit.
+- When invoked by Git with `-Y` as the first argument, `gw` routes only Git's
+  exact signing invocations (`-Y sign -n git -f <key> [-U] <file>`) to
+  `sign@`; every other `-Y` invocation (including `verify`,
+  `find-principals`, `check-novalidate`, and `match-principals`) execs native
+  `ssh-keygen` unchanged without workspace discovery or contacting the
+  gateway.
+- Verify signed commits with `git verify-commit` by placing
+  `<email> <signing_public_key>` (from `gw caps`) in an `allowed_signers` file
+  and setting `gpg.ssh.allowedSignersFile`.

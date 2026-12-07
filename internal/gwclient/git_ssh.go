@@ -353,7 +353,7 @@ func resolveForeignGitSSH(
 			env = unsetEnvVars(env, "GIT_SSH")
 		}
 		env = unsetEnvVars(env,
-			envGitRouted, envGitCwd,
+			envGitRouted, envGitCwd, envGitSignGen,
 			envGitHasSSHCmd, envGitOrigSSHCmd,
 			envGitHasSSH, envGitOrigSSH,
 			envGitHasSSHVariant, envGitOrigSSHVariant,

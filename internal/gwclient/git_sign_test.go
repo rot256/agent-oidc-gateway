@@ -1,0 +1,424 @@
+package gwclient
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestPrependGitConfigEnvPreservesCallerPrecedence(t *testing.T) {
+	base := []string{
+		"PATH=/usr/bin",
+		"GIT_CONFIG_COUNT=2",
+		"GIT_CONFIG_KEY_0=user.name",
+		"GIT_CONFIG_VALUE_0=Caller Name",
+		"GIT_CONFIG_KEY_1=url.ssh://custom/.insteadOf",
+		"GIT_CONFIG_VALUE_1=https://github.com/",
+	}
+	prepended, err := PrependGitConfigEnv(base, []GitConfigEntry{
+		{Key: "user.name", Value: "Gateway Name"},
+		{Key: "commit.gpgSign", Value: "true"},
+	})
+	if err != nil {
+		t.Fatalf("PrependGitConfigEnv: %v", err)
+	}
+	gotCount, _ := lookupEnvSlice(prepended, "GIT_CONFIG_COUNT")
+	if gotCount != "4" {
+		t.Fatalf("GIT_CONFIG_COUNT = %q, want 4", gotCount)
+	}
+	want := [][2]string{
+		{"user.name", "Gateway Name"},
+		{"commit.gpgSign", "true"},
+		{"user.name", "Caller Name"},
+		{"url.ssh://custom/.insteadOf", "https://github.com/"},
+	}
+	for i, w := range want {
+		k, okK := lookupEnvSlice(prepended, "GIT_CONFIG_KEY_"+string(rune('0'+i)))
+		v, okV := lookupEnvSlice(prepended, "GIT_CONFIG_VALUE_"+string(rune('0'+i)))
+		if !okK || !okV || k != w[0] || v != w[1] {
+			t.Fatalf("entry %d = (%q=%q), want (%q=%q)", i, k, v, w[0], w[1])
+		}
+	}
+
+	// Appending insteadOf afterwards places gw's insteadOf AFTER caller's
+	// insteadOf so caller keeps equal-length tie precedence.
+	finalEnv, err := AppendGitConfigEnv(prepended, []GitConfigEntry{
+		{Key: "url." + GitGatewayAliasPrefix + ".insteadOf", Value: "https://github.com/"},
+	})
+	if err != nil {
+		t.Fatalf("AppendGitConfigEnv: %v", err)
+	}
+	if c, _ := lookupEnvSlice(finalEnv, "GIT_CONFIG_COUNT"); c != "5" {
+		t.Fatalf("final GIT_CONFIG_COUNT = %q, want 5", c)
+	}
+	if k, _ := lookupEnvSlice(finalEnv, "GIT_CONFIG_KEY_4"); k != "url."+GitGatewayAliasPrefix+".insteadOf" {
+		t.Fatalf("GIT_CONFIG_KEY_4 = %q", k)
+	}
+
+	// Huge sparse GIT_CONFIG_COUNT must stay O(len(environ)) and preserve holes.
+	huge := []string{
+		"GIT_CONFIG_COUNT=2000000000",
+		"GIT_CONFIG_KEY_0=user.name",
+	}
+	shifted, err := PrependGitConfigEnv(huge, []GitConfigEntry{
+		{Key: "gpg.format", Value: "ssh"},
+		{Key: "commit.gpgSign", Value: "true"},
+	})
+	if err != nil {
+		t.Fatalf("PrependGitConfigEnv huge: %v", err)
+	}
+	if c, _ := lookupEnvSlice(shifted, "GIT_CONFIG_COUNT"); c != "2000000002" {
+		t.Fatalf("huge GIT_CONFIG_COUNT = %q, want 2000000002", c)
+	}
+	if k, ok := lookupEnvSlice(shifted, "GIT_CONFIG_KEY_2"); !ok || k != "user.name" {
+		t.Fatalf("shifted KEY_2 = (%q, %v), want (user.name, true)", k, ok)
+	}
+	if _, ok := lookupEnvSlice(shifted, "GIT_CONFIG_VALUE_2"); ok {
+		t.Fatal("missing VALUE_0 hole was unexpectedly filled")
+	}
+
+	// Invalid caller GIT_CONFIG_COUNT fails without mutating.
+	if _, err := PrependGitConfigEnv([]string{"GIT_CONFIG_COUNT=bogus"}, []GitConfigEntry{{Key: "a", Value: "b"}}); err == nil {
+		t.Fatal("expected error for invalid GIT_CONFIG_COUNT")
+	}
+}
+
+func TestClassifySignHelperArgs(t *testing.T) {
+	signCases := []struct {
+		args     []string
+		keyFile  string
+		dataFile string
+		useAgent bool
+	}{
+		{[]string{"-Y", "sign", "-n", "git", "-f", "/tmp/k.pub", "-U", "/tmp/buf"}, "/tmp/k.pub", "/tmp/buf", true},
+		{[]string{"-Y", "sign", "-n", "git", "-f", "/tmp/k.pub", "/tmp/buf"}, "/tmp/k.pub", "/tmp/buf", false},
+	}
+	for _, tc := range signCases {
+		inv := ClassifySignHelperArgs(tc.args)
+		if inv.Action != SignHelperActionSign {
+			t.Fatalf("ClassifySignHelperArgs(%v) = %+v, want Sign", tc.args, inv)
+		}
+		if inv.KeyFile != tc.keyFile || inv.DataFile != tc.dataFile || inv.UseAgent != tc.useAgent {
+			t.Fatalf("ClassifySignHelperArgs(%v) = %+v, want key=%q data=%q U=%v",
+				tc.args, inv, tc.keyFile, tc.dataFile, tc.useAgent)
+		}
+	}
+
+	// Everything other than Git's exact two signing shapes execs native ssh-keygen.
+	nativeCases := [][]string{
+		{},
+		{"-Y", "verify", "-n", "git", "-f", "/tmp/allowed", "-I", "a@e.com", "-s", "/tmp/sig"},
+		{"-Y", "find-principals", "-f", "/tmp/allowed", "-s", "/tmp/sig", "-Overify-time=20261207120000"},
+		{"-Y", "check-novalidate", "-n", "git", "-s", "/tmp/sig"},
+		{"-Y", "match-principals", "-f", "/tmp/allowed", "-I", "a@e.com"},
+		{"-h", "-Y", "check-novalidate", "-n", "git", "-s", "/tmp/sig"},
+		{"-K", "-Y", "check-novalidate", "-n", "git", "-s", "/tmp/sig"},
+		{"-Y", "verify", "-n", "file", "-f", "/tmp/k", "-h", "-Ysign", "/tmp/buf"},
+		{"-Y", "sign", "-n", "file", "-f", "/tmp/k.pub", "/tmp/buf"},
+		{"-Y", "sign", "-n", "git", "-f", "/tmp/k.pub", "-"},
+		{"-Y", "sign", "-n", "git", "-f", "/tmp/k.pub", "-U", "-Ofoo"},
+		{"-Y", "sign", "-n", "git", "-f", "/tmp/k.pub", "/tmp/a", "/tmp/b"},
+		{"-Y", "sign", "-n", "git", "-f", "/tmp/k.pub"},
+		{"-t", "ed25519"},
+	}
+	for _, args := range nativeCases {
+		inv := ClassifySignHelperArgs(args)
+		if inv.Action != SignHelperActionNative {
+			t.Fatalf("ClassifySignHelperArgs(%v) = %+v, want Native", args, inv)
+		}
+	}
+}
+
+func TestWriteSignatureFileAtomicNoClobber(t *testing.T) {
+	dir := t.TempDir()
+	sigPath := filepath.Join(dir, "commit.sig")
+	want := "-----BEGIN SSH SIGNATURE-----\nDATA\n-----END SSH SIGNATURE-----\n"
+	if err := writeSignatureFileAtomicNoClobber(sigPath, []byte(want)); err != nil {
+		t.Fatalf("first write: %v", err)
+	}
+	got, err := os.ReadFile(sigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != want {
+		t.Fatalf("sig content = %q, want %q", got, want)
+	}
+	// Second write must fail without clobbering existing file.
+	err = writeSignatureFileAtomicNoClobber(sigPath, []byte("OVERWRITE"))
+	if err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("second write err = %v, want already exists", err)
+	}
+	gotAfter, err := os.ReadFile(sigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotAfter) != want {
+		t.Fatalf("existing sig was modified: %q", gotAfter)
+	}
+}
+
+func TestInspectSignCommitGrant(t *testing.T) {
+	cases := []struct {
+		name      string
+		rawJSON   string
+		wantSign  bool
+		wantErr   string
+		wantRemed string
+	}{
+		{
+			name:      "omitted live_grants",
+			rawJSON:   `{"principal_id":"p"}`,
+			wantErr:   "omitted live_grants",
+			wantRemed: "gateway operator",
+		},
+		{
+			name:      "null live_grants",
+			rawJSON:   `{"live_grants":null}`,
+			wantErr:   "omitted live_grants",
+			wantRemed: "gateway operator",
+		},
+		{
+			name:      "malformed null element",
+			rawJSON:   `{"live_grants":[null]}`,
+			wantErr:   "malformed live_grants",
+			wantRemed: "gateway operator",
+		},
+		{
+			name:      "malformed empty object",
+			rawJSON:   `{"live_grants":[{}]}`,
+			wantErr:   "malformed live_grants",
+			wantRemed: "gateway operator",
+		},
+		{
+			name:      "malformed whitespace permission",
+			rawJSON:   `{"live_grants":[{"permission":"  "}]}`,
+			wantErr:   "malformed live_grants",
+			wantRemed: "gateway operator",
+		},
+		{
+			name:      "malformed element after sign:commit",
+			rawJSON:   `{"live_grants":[{"permission":"sign:commit"},{}]}`,
+			wantErr:   "malformed live_grants",
+			wantRemed: "gateway operator",
+		},
+		{
+			name:      "malformed targeted sign:commit alone",
+			rawJSON:   `{"live_grants":[{"permission":"sign:commit","target":"octo/widgets"}]}`,
+			wantErr:   "malformed sign:commit",
+			wantRemed: "gateway operator",
+		},
+		{
+			name:      "malformed targeted sign:commit alongside valid sign:commit",
+			rawJSON:   `{"live_grants":[{"permission":"sign:commit"},{"permission":"sign:commit","target":"octo/widgets"}]}`,
+			wantErr:   "malformed sign:commit",
+			wantRemed: "gateway operator",
+		},
+		{
+			name:     "genuine empty array",
+			rawJSON:  `{"live_grants":[]}`,
+			wantSign: false,
+		},
+		{
+			name:     "well-formed unfamiliar permission",
+			rawJSON:  `{"live_grants":[{"permission":"future:perm","target":"foo"}]}`,
+			wantSign: false,
+		},
+		{
+			name:     "sign:commit held",
+			rawJSON:  `{"live_grants":[{"permission":"github:read","target":"o/r"},{"permission":"sign:commit"}]}`,
+			wantSign: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var caps CapabilitiesResponse
+			if err := json.Unmarshal([]byte(tc.rawJSON), &caps); err != nil {
+				t.Fatalf("json.Unmarshal: %v", err)
+			}
+			got, err := inspectSignCommitGrant(caps.LiveGrants)
+			if tc.wantErr != "" {
+				if err == nil {
+					t.Fatalf("inspectSignCommitGrant = (%v, nil), want error containing %q", got, tc.wantErr)
+				}
+				if !strings.Contains(err.Error(), tc.wantErr) || !strings.Contains(err.Error(), tc.wantRemed) {
+					t.Fatalf("err = %q, want %q and %q", err.Error(), tc.wantErr, tc.wantRemed)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("inspectSignCommitGrant unexpected err: %v", err)
+			}
+			if got != tc.wantSign {
+				t.Fatalf("inspectSignCommitGrant = %v, want %v", got, tc.wantSign)
+			}
+		})
+	}
+}
+
+func TestPrepareGitExecEmptyGWDirVsUnset(t *testing.T) {
+	root := t.TempDir()
+	work := filepath.Join(root, "work")
+	if err := os.Mkdir(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ceiling := "GW_CEILING_DIRECTORIES=" + root
+
+	// Genuinely unset GW_DIR in a directory with no .gw -> case (a) plain git.
+	unsetEnv := []string{ceiling}
+	if _, err := PrepareGitExec(context.Background(), []string{"--version"}, GitExecOptions{
+		Cwd:     work,
+		Getenv:  func(k string) string { v, _ := lookupEnvSlice(unsetEnv, k); return v },
+		Environ: unsetEnv,
+	}); err != nil {
+		t.Fatalf("PrepareGitExec with unset GW_DIR failed: %v", err)
+	}
+
+	// Explicitly set but empty GW_DIR -> MUST stop with clear remedy.
+	emptyEnv := []string{ceiling, EnvDir + "="}
+	_, err := PrepareGitExec(context.Background(), []string{"--version"}, GitExecOptions{
+		Cwd:     work,
+		Getenv:  func(k string) string { v, _ := lookupEnvSlice(emptyEnv, k); return v },
+		Environ: emptyEnv,
+	})
+	if err == nil {
+		t.Fatal("PrepareGitExec unexpectedly succeeded with empty GW_DIR=")
+	}
+	if !strings.Contains(err.Error(), "GW_DIR is empty") || !strings.Contains(err.Error(), "unset it") {
+		t.Fatalf("empty GW_DIR error = %q, want empty diagnostic and unset remedy", err.Error())
+	}
+}
+
+func TestDiscoverCandidateDisappearedFailsClosed(t *testing.T) {
+	root := t.TempDir()
+	outerDir := filepath.Join(root, "outer")
+	innerDir := filepath.Join(outerDir, "inner")
+	if err := os.MkdirAll(innerDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create an outer workspace AND an inner workspace.
+	outerWS, err := ResolveForInit(context.Background(), outerDir, func(string) string { return "" })
+	if err != nil {
+		t.Fatalf("ResolveForInit outer: %v", err)
+	}
+	_ = outerWS.Close()
+
+	innerGWPath := filepath.Join(innerDir, ".gw")
+	innerInitGetenv := func(k string) string {
+		if k == EnvDir {
+			return innerGWPath
+		}
+		return ""
+	}
+	innerWS, err := ResolveForInit(context.Background(), innerDir, innerInitGetenv)
+	if err != nil {
+		t.Fatalf("ResolveForInit inner: %v", err)
+	}
+	_ = innerWS.Close()
+
+	// Remove the discovered inner .gw right after walkForStateDir finds it
+	// and before openValidatedExistingWorkspace opens it.
+	t.Cleanup(func() { afterDiscoverCandidateHook = nil })
+	afterDiscoverCandidateHook = func(cand string) {
+		if cand == innerGWPath {
+			_ = os.RemoveAll(cand)
+		}
+	}
+
+	env := []string{"GW_CEILING_DIRECTORIES=" + root}
+	getenv := func(k string) string { v, _ := lookupEnvSlice(env, k); return v }
+
+	_, err = DiscoverExisting(context.Background(), innerDir, getenv)
+	if err == nil {
+		t.Fatal("DiscoverExisting unexpectedly succeeded after candidate disappeared")
+	}
+	if errors.Is(err, ErrWorkspaceNotFound) {
+		t.Fatalf("DiscoverExisting collapsed disappeared candidate into ErrWorkspaceNotFound: %v", err)
+	}
+	if !strings.Contains(err.Error(), innerGWPath) || !strings.Contains(err.Error(), "retry") {
+		t.Fatalf("disappeared candidate error = %q, want discovered path %q and retry remedy", err.Error(), innerGWPath)
+	}
+
+	// Recreate inner .gw and verify PrepareGitExec also fails closed (never falls
+	// back to plain git or silently walks up to outer .gw).
+	innerWS2, err := ResolveForInit(context.Background(), innerDir, innerInitGetenv)
+	if err != nil {
+		t.Fatalf("recreate inner: %v", err)
+	}
+	_ = innerWS2.Close()
+
+	_, err = PrepareGitExec(context.Background(), []string{"--version"}, GitExecOptions{
+		Cwd:     innerDir,
+		Getenv:  getenv,
+		Environ: env,
+	})
+	if err == nil {
+		t.Fatal("PrepareGitExec unexpectedly fell back to plain git when discovered candidate disappeared")
+	}
+	if !strings.Contains(err.Error(), innerGWPath) || !strings.Contains(err.Error(), "retry") {
+		t.Fatalf("PrepareGitExec disappeared candidate error = %q, want path %q and retry remedy", err.Error(), innerGWPath)
+	}
+}
+
+func TestBuildRoutedGitEnvPropagatesSigningConfigError(t *testing.T) {
+	signEntries := []GitConfigEntry{
+		{Key: "gpg.format", Value: "ssh"},
+		{Key: "commit.gpgSign", Value: "true"},
+	}
+	for _, badCount := range []string{"bogus", "-1", "2147483647"} {
+		env := []string{"PATH=/usr/bin", "GIT_CONFIG_COUNT=" + badCount}
+		_, err := buildRoutedGitEnv(env, t.TempDir(), func(string) string { return "" }, "'/usr/bin/gw' --gw-ssh", signEntries, "gen1")
+		if err == nil {
+			t.Fatalf("buildRoutedGitEnv with signEntries and GIT_CONFIG_COUNT=%q unexpectedly succeeded", badCount)
+		}
+		if !strings.Contains(err.Error(), "GIT_CONFIG_COUNT") || !strings.Contains(err.Error(), "fix or unset GIT_CONFIG_COUNT") {
+			t.Fatalf("GIT_CONFIG_COUNT=%q err = %q, want GIT_CONFIG_COUNT and remedy", badCount, err.Error())
+		}
+	}
+
+	// Without signing entries, invalid GIT_CONFIG_COUNT still passes through for native Git.
+	if _, err := buildRoutedGitEnv([]string{"PATH=/usr/bin", "GIT_CONFIG_COUNT=bogus"}, t.TempDir(), func(string) string { return "" }, "'/usr/bin/gw' --gw-ssh", nil, ""); err != nil {
+		t.Fatalf("buildRoutedGitEnv without signEntries unexpectedly failed: %v", err)
+	}
+}
+
+func TestResolveTransientSigningConfigTimeoutRemedy(t *testing.T) {
+	root := t.TempDir()
+	wsDir := filepath.Join(root, "ws")
+	if err := os.Mkdir(wsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := ResolveForInit(context.Background(), wsDir, func(string) string { return "" })
+	if err != nil {
+		t.Fatalf("ResolveForInit: %v", err)
+	}
+	defer ws.Close()
+
+	// Hold an exclusive workspace lock so LoadCurrentGenerationContext blocks until deadline.
+	lock, err := ws.LockExclusive()
+	if err != nil {
+		t.Fatalf("LockExclusive: %v", err)
+	}
+	defer lock.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	env := []string{"GW_CEILING_DIRECTORIES=" + root}
+	_, _, err = resolveTransientSigningConfig(ctx, GitExecOptions{
+		Cwd:     wsDir,
+		Getenv:  func(k string) string { v, _ := lookupEnvSlice(env, k); return v },
+		Environ: env,
+	})
+	if err == nil {
+		t.Fatal("resolveTransientSigningConfig unexpectedly succeeded while workspace lock was held")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "concurrent gw command") {
+		t.Fatalf("lock timeout error = %q, want DeadlineExceeded and concurrent gw command remedy", err.Error())
+	}
+}
