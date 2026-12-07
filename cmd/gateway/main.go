@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"reflect"
@@ -456,7 +457,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 
 	effectiveBaseURL := statusBS.EffectiveBaseURL()
 	if strings.TrimSpace(statusBS.BaseURL) == "" {
-		effectiveBaseURL = "https://" + statusLn.Addr().String()
+		effectiveBaseURL = (&url.URL{Scheme: "https", Host: statusLn.Addr().String()}).String()
 	}
 	if err := cfgval.ValidateHTTPSOrigin("status_page.base_url", effectiveBaseURL); err != nil {
 		_ = agentLn.Close()
