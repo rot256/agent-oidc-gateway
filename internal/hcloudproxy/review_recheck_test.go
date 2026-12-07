@@ -333,6 +333,7 @@ type nullWriter struct {
 func (n *nullWriter) Header() http.Header         { return n.h }
 func (n *nullWriter) Write(p []byte) (int, error) { return n.b.Write(p) }
 func (n *nullWriter) WriteHeader(c int)           { n.code = c }
+func (n *nullWriter) Flush()                      {}
 
 func (h *testHarness) serve(r *http.Request) *nullWriter {
 	w := &nullWriter{h: http.Header{}}

@@ -313,16 +313,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		watchStopped.Do(func() { close(watchStopCh) })
 		watchWG.Wait()
 	}
-	triggerGrantEnd := func() {
-		grantRevoked.Store(true)
-		cancelUpstream()
+	triggerGrantEnd := sync.OnceFunc(func() {
 		onRevokeMu.Lock()
+		grantRevoked.Store(true)
 		fn := onRevokeFn
 		onRevokeMu.Unlock()
+		cancelUpstream()
 		if fn != nil {
 			fn()
 		}
-	}
+	})
 	watchWG.Add(1)
 	go func(initial *hetznerpolicy.HetznerAuthResult) {
 		defer watchWG.Done()
@@ -470,7 +470,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					confirmed = false
 					break
 				}
-				defer context.AfterFunc(grantCtx, triggerGrantEnd)()
+				done := make(chan struct{})
+				stop := context.AfterFunc(grantCtx, func() {
+					defer close(done)
+					triggerGrantEnd()
+				})
+				// Join a callback that already started before releasing the
+				// response writer to the HTTP server.
+				defer func() {
+					if !stop() {
+						<-done
+					}
+				}()
 			}
 		}
 	} else {
@@ -618,11 +629,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		)
 	}
 	h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "allow", "", resp.StatusCode)
-	// A buffered body may have changed length during redaction. No-content
-	// responses have no payload to rewrite, and trailers are never forwarded.
-	if r.Method != http.MethodHead && resp.StatusCode != http.StatusNotModified {
-		w.Header().Del("Content-Length")
-	}
 	if len(raw) != 0 {
 		w.Header().Set("Content-Type", "application/json")
 	}
@@ -631,9 +637,27 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
 	}
-	w.WriteHeader(resp.StatusCode)
-	if len(cleaned) != 0 {
-		_, _ = w.Write(cleaned)
+	writeBufferedResponse(w, r.Method, resp.StatusCode, cleaned)
+}
+
+func writeBufferedResponse(w http.ResponseWriter, method string, status int, body []byte) {
+	// Frame the final bytes explicitly so HTTP/1 does not have a chunk
+	// terminator left to send after the revocation hook is removed.
+	if method != http.MethodHead && status != http.StatusNotModified {
+		if status == http.StatusNoContent {
+			w.Header().Del("Content-Length")
+		} else {
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		}
+	}
+	w.WriteHeader(status)
+	if len(body) != 0 {
+		if n, err := w.Write(body); err != nil || n != len(body) {
+			panic(http.ErrAbortHandler)
+		}
+	}
+	if err := http.NewResponseController(w).Flush(); err != nil {
+		panic(http.ErrAbortHandler)
 	}
 }
 
@@ -787,8 +811,7 @@ func (h *Handler) serveZoneResponse(
 		return
 	}
 	w.Header().Del("Content-Length")
-	w.WriteHeader(resp.StatusCode)
-	_, _ = w.Write(cleaned)
+	writeBufferedResponse(w, matched.Route.Method, resp.StatusCode, cleaned)
 }
 
 func (h *Handler) baseURLForAPI(api APIGroup) (string, error) {
