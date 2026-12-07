@@ -63,7 +63,9 @@ func newRepoResolver(cfg GitHubConfig, transport http.RoundTripper) RepoResolver
 			return 0, errors.New("GitHub repository lookup failed")
 		}
 		defer resp.Body.Close()
-		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+		switch resp.StatusCode {
+		case http.StatusNotFound, http.StatusGone, http.StatusMovedPermanently, http.StatusFound,
+			http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
 			return 0, ErrRepoNotFound
 		}
 		if resp.StatusCode != http.StatusOK {

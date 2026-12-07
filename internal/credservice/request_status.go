@@ -16,13 +16,14 @@ const maxRequestPage = 100
 const maxRequestWait = 60 * time.Second
 
 var (
-	errPollLimit = errors.New("already waiting on two requests for this identity")
-	errCursor    = errors.New("cursor is invalid")
+	errPollLimit = errors.New("too many status calls waiting for this identity")
+	errCursor    = errors.New("invalid cursor")
 )
 
 type requestView struct {
 	RequestID      string              `json:"request_id"`
 	Status         RequestState        `json:"status"`
+	ApprovalURL    string              `json:"approval_url,omitempty"`
 	CreatedAt      time.Time           `json:"created_at"`
 	ExpiresAt      time.Time           `json:"expires_at"`
 	TerminalAt     *time.Time          `json:"terminal_at,omitempty"`
@@ -43,6 +44,7 @@ func (c *memoryCore) viewRequestLocked(pr *pendingRequest) requestView {
 		Pairs: slices.Clone(pr.outcomes),
 	}
 	if pr.state == RequestPending {
+		view.ApprovalURL = c.approvalURLLocked(pr.id)
 		for i := range view.Pairs {
 			pair := &view.Pairs[i]
 			if pair.GrantID == "" && pair.Lifetime == "default" {
@@ -143,7 +145,7 @@ func decodeCursor(cursor string) (time.Time, string, error) {
 		return time.Time{}, "", errCursor
 	}
 	created, err := time.Parse(time.RFC3339Nano, date)
-	if err != nil {
+	if err != nil || created.IsZero() {
 		return time.Time{}, "", errCursor
 	}
 	return created, id, nil

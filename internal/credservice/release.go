@@ -10,7 +10,11 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
-var errSelector = errors.New("use exactly one of all, grant_ids, or pairs")
+var (
+	errSelector     = errors.New("exactly one release selector kind is required")
+	errReleaseID    = errors.New("invalid grant ID")
+	errReleaseLimit = errors.New("too many release selectors")
+)
 
 type releaseInput struct {
 	All      bool          `json:"all"`
@@ -39,7 +43,7 @@ func (s pairSelector) ipMatches(ip string) bool {
 	return s.sourceIP == "" || s.sourceIP == ip
 }
 
-func releaseSelectors(in releaseInput) ([]pairSelector, error) {
+func releaseSelectors(in releaseInput, catalog *grants.Catalog) ([]pairSelector, error) {
 	n := 0
 	if in.All {
 		n++
@@ -50,13 +54,16 @@ func releaseSelectors(in releaseInput) ([]pairSelector, error) {
 	if len(in.Pairs) > 0 {
 		n++
 	}
-	if n != 1 || len(in.Pairs) > maxPairsPerRequest || len(in.GrantIDs) > maxPairsPerRequest {
+	if n != 1 {
 		return nil, errSelector
+	}
+	if len(in.Pairs) > maxPairsPerRequest || len(in.GrantIDs) > maxPairsPerRequest {
+		return nil, errReleaseLimit
 	}
 	for _, id := range in.GrantIDs {
 		raw, found := strings.CutPrefix(id, "gr_")
 		if !found || !validHandle(raw) {
-			return nil, errSelector
+			return nil, errReleaseID
 		}
 	}
 	bad := &batchError{}
@@ -66,6 +73,13 @@ func releaseSelectors(in releaseInput) ([]pairSelector, error) {
 		if err != nil {
 			bad.add(i, raw.Permission, "invalid_pair", "This is not a valid permission and target pair.", "Use an exact permission and target from live_grants.")
 			continue
+		}
+		if pair.Target.Kind == grants.TargetDestination && pair.Target.Secret == "" {
+			pair, err = grants.ParsePair(raw.Permission, raw.Target, catalog)
+			if err != nil {
+				bad.add(i, raw.Permission, "unresolved_destination", "The origin does not select exactly one configured secret.", "Use the full NAME@https://HOST target from live_grants.")
+				continue
+			}
 		}
 		ip := ""
 		if raw.SourceIP != "" {
@@ -85,9 +99,9 @@ func releaseSelectors(in releaseInput) ([]pairSelector, error) {
 }
 
 func releaseMatchesRequest(pr *pendingRequest, selectors []pairSelector) bool {
-	for _, result := range pr.outcomes {
+	for _, ps := range pr.pairSpecs {
 		for _, s := range selectors {
-			if result.Permission == s.pair.Permission && result.Target == s.pair.Target.String() && s.ipMatches(result.SourceIP) {
+			if ps.pair == s.pair && s.ipMatches(ps.awsSourceIP) {
 				return true
 			}
 		}
@@ -96,11 +110,6 @@ func releaseMatchesRequest(pr *pendingRequest, selectors []pairSelector) bool {
 }
 
 func (c *memoryCore) release(ctx context.Context, identity Identity, in releaseInput) (releaseResult, error) {
-	selectors, err := releaseSelectors(in)
-	if err != nil {
-		return releaseResult{}, err
-	}
-
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now().UTC()
@@ -108,6 +117,10 @@ func (c *memoryCore) release(ctx context.Context, identity Identity, in releaseI
 		return releaseResult{}, err
 	}
 	if err := ctx.Err(); err != nil {
+		return releaseResult{}, err
+	}
+	selectors, err := releaseSelectors(in, c.catalog)
+	if err != nil {
 		return releaseResult{}, err
 	}
 	owner := identity.ID()
@@ -131,27 +144,45 @@ func (c *memoryCore) release(ctx context.Context, identity Identity, in releaseI
 	c.fenceRequestsLocked(owner)
 	for _, pr := range s.pending {
 		if in.All || releaseMatchesRequest(pr, selectors) {
-			c.markPendingTerminalLocked(pr, RequestCanceled, "released by identity", now)
+			c.markPendingTerminalLocked(pr, RequestCanceled, "released_by_identity", now)
 			res.CanceledRequestIDs = append(res.CanceledRequestIDs, pr.id)
 		}
 	}
 	slices.Sort(res.CanceledRequestIDs)
+	releasedRepoIDs := make(map[pairSelector]int64)
 	for _, gid := range slices.Clone(s.grantOrder) {
 		g := s.grants[gid]
 		if in.All || slices.Contains(in.GrantIDs, gid) || slices.ContainsFunc(selectors, func(sel pairSelector) bool {
 			return sel.ipMatches(g.awsSourceIP()) && slices.Contains(g.pairs, sel.pair)
 		}) {
+			for _, sel := range selectors {
+				if sel.ipMatches(g.awsSourceIP()) && slices.Contains(g.pairs, sel.pair) {
+					if id := g.repoBindings[repoSlug(sel.pair)].id; id > 0 {
+						if previous, ok := releasedRepoIDs[sel]; !ok {
+							releasedRepoIDs[sel] = id
+						} else if previous != id {
+							releasedRepoIDs[sel] = 0 // several historical repositories
+						}
+					}
+				}
+			}
 			c.revokeGrantLocked(g)
 			res.ReleasedGrantIDs = append(res.ReleasedGrantIDs, gid)
 			c.log.Info("grant_released", "principal_id", owner, "grant", gid)
 		}
 	}
 	if in.All {
-		c.resetSlotLocked(s, "released by identity", now)
+		c.resetSlotLocked(s, "released_by_identity", now)
 	} else if c.pruneSessionLocked(s, now) {
 		for _, gid := range s.grantOrder {
 			g := s.grants[gid]
 			if len(selectors) == 0 || slices.ContainsFunc(selectors, func(sel pairSelector) bool {
+				if sel.pair.Target.Owner != "" {
+					id := releasedRepoIDs[sel]
+					if id == 0 || !matchesRepoBinding(g, sel.pair, id) {
+						return false
+					}
+				}
 				return sel.ipMatches(g.awsSourceIP()) && slices.ContainsFunc(g.projectPairs(), func(p grants.Pair) bool {
 					return grants.Covers(p, sel.pair)
 				})

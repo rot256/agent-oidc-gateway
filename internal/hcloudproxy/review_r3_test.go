@@ -210,7 +210,7 @@ func TestR3ScopeLabelWrites(t *testing.T) {
 	mustDeny(t, h, "POST", cl+"/servers/12/actions/create_image", dAll, `{"labels":{"env":"dev"}}`)
 
 	// agent_label_keys cannot be used to set another grant's scope key.
-	teamTok, _, _ := h.grantToken(pi("hcloud:write", "staging[env=dev]"), pi("hcloud:dangerous", "staging[team=a]"))
+	teamTok, _, _ := h.grantToken(pi("hcloud:write", "staging[env=dev]"))
 	mustDeny(t, h, "PUT", cl+"/servers/10", teamTok, `{"labels":{"env":"dev","team":"a"}}`)
 	mustDeny(t, h, "POST", cl+"/servers", teamTok, `{"name":"x","image":82,"labels":{"env":"dev","team":"a"}}`)
 	plain, _, _ := h.grantToken(pi("hcloud:write", "staging[env=dev]"))

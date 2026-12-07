@@ -27,19 +27,22 @@ type HetznerProjectCapability struct {
 	Name           string   `json:"name"`
 	Description    string   `json:"description,omitempty"`
 	AgentLabelKeys []string `json:"agent_label_keys,omitempty"`
+	ScopeLabelKeys []string `json:"scope_label_keys,omitempty"`
 }
 
 // Capabilities describes the configured projects for the capabilities
-// listing, sorted by name, with sorted copies of their agent label keys.
+// listing, sorted by name, with sorted copies of their label keys.
 func Capabilities(projects map[string]HetznerProjectConfig) []HetznerProjectCapability {
 	hetznerProjects := make([]HetznerProjectCapability, 0, len(projects))
 	for name, proj := range projects {
-		labelKeys := append([]string(nil), proj.AgentLabelKeys...)
-		slices.Sort(labelKeys)
+		agentKeys, scopeKeys := slices.Clone(proj.AgentLabelKeys), slices.Clone(proj.ScopeLabelKeys)
+		slices.Sort(agentKeys)
+		slices.Sort(scopeKeys)
 		hetznerProjects = append(hetznerProjects, HetznerProjectCapability{
 			Name:           name,
 			Description:    proj.Description,
-			AgentLabelKeys: labelKeys,
+			AgentLabelKeys: agentKeys,
+			ScopeLabelKeys: scopeKeys,
 		})
 	}
 	slices.SortFunc(hetznerProjects, func(a, b HetznerProjectCapability) int {

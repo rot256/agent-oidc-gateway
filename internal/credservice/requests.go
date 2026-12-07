@@ -21,11 +21,22 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
 
+const (
+	maxLiveGrantsPerIdentity  = 512
+	maxPendingPerIdentity     = 64
+	maxSubmissionsPerIdentity = 4
+)
+
 var (
-	errEmptyRequest    = errors.New("submit at least one pair")
-	errInvalidReason   = errors.New("reason must be at most 500 UTF-8 bytes with no control or format characters")
-	errActiveLimit     = errors.New("client active identity limit reached")
-	errOperationFenced = errors.New("access changed during the request")
+	errLiveGrantLimit         = errors.New("identity live grant limit reached")
+	errPendingLimit           = errors.New("identity pending request limit reached")
+	errSubmissionLimit        = errors.New("identity submission limit reached")
+	errInvalidDefaultLifetime = errors.New("invalid defaults.lifetime")
+	errInvalidDefaultIP       = errors.New("invalid defaults.source_ip")
+	errEmptyRequest           = errors.New("at least one pair is required")
+	errInvalidReason          = errors.New("invalid request reason")
+	errActiveLimit            = errors.New("client active identity limit reached")
+	errOperationFenced        = errors.New("access changed during the request")
 )
 
 var awsPermission = grantval.PermissionCapability{
@@ -116,7 +127,11 @@ func (c *memoryCore) fenceRequestsLocked(id string) {
 	}
 }
 
-func (c *memoryCore) captureRequestFenceLocked(id string) *requestFence {
+func (c *memoryCore) captureRequestFenceLocked(id string) (*requestFence, error) {
+	if c.submissions[id] >= maxSubmissionsPerIdentity {
+		return nil, errSubmissionLimit
+	}
+	c.submissions[id]++
 	fence := c.operations[id]
 	if fence == nil {
 		ctx, cancel := context.WithCancel(c.baseCtx)
@@ -124,12 +139,16 @@ func (c *memoryCore) captureRequestFenceLocked(id string) *requestFence {
 		c.operations[id] = fence
 	}
 	fence.users++
-	return fence
+	return fence, nil
 }
 
 func (c *memoryCore) dropRequestFence(id string, fence *requestFence) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.submissions[id]--
+	if c.submissions[id] == 0 {
+		delete(c.submissions, id)
+	}
 	fence.users--
 	if fence.users == 0 && c.operations[id] == fence {
 		c.fenceRequestsLocked(id)
@@ -151,7 +170,7 @@ func pairUsage(permission string) string {
 	case permission == sshpolicy.PermSignCommit:
 		return "sign:commit (empty target)"
 	case strings.HasPrefix(permission, "ssh:"):
-		return "ssh:BOX:ACCOUNT[:exec|sftp] [BOX]"
+		return "ssh:BOX:ACCOUNT[:exec] [BOX]"
 	case permission == "token:use":
 		return "token:use NAME@https://HOST[:PORT]"
 	case cloudflare.IsPermission(permission):
@@ -186,6 +205,10 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 		pair, err := grants.ParsePair(input.Permission, input.Target, catalog)
 		if err != nil {
 			bad.add(i, input.Permission, "invalid_pair", "The permission or target does not match the catalog.", "Use the permission and target format shown in capabilities.")
+			continue
+		}
+		if req.public && pair.Target.Kind == grants.TargetBox && strings.Count(pair.Permission, ":") == 3 && strings.HasSuffix(pair.Permission, ":sftp") {
+			bad.add(i, pair.Permission, "invalid_pair", "SFTP is not available on the agent API.", "Use the SSH command permission if you need to run a command.")
 			continue
 		}
 		if req.public && pair.Permission == sshpolicy.PermSignCommit && !signingConfigured {
@@ -266,6 +289,10 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 	}
 	for i := range specs {
 		specs[i].scope = hetznerGrantScope(specs[i].pair, batch)
+		item := specs[i]
+		if item.scope != nil && len(item.scope) == 0 {
+			bad.add(item.index, item.pair.Permission, "conflicting_scope", "This dangerous permission does not overlap the write scope in the batch.", "Use the same project and scope label for the write and dangerous permissions.")
+		}
 
 	}
 	return specs, bad
@@ -321,6 +348,36 @@ func manualUnavailable(bad *batchError, item requestPair) {
 }
 
 func (c *memoryCore) RequestAccess(ctx context.Context, req RequestAccessInput) (*RequestAccessResult, error) {
+	id := req.Identity.ID()
+	c.mu.Lock()
+	if err := c.checkIdentityLocked(req.Identity, c.now().UTC()); err != nil {
+		c.mu.Unlock()
+		return nil, err
+	}
+	fence, err := c.captureRequestFenceLocked(id)
+	c.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	defer c.dropRequestFence(id, fence)
+	return c.requestAccess(ctx, req, fence)
+}
+
+func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, fence *requestFence) (*RequestAccessResult, error) {
+	id := req.Identity.ID()
+	c.mu.Lock()
+	if err := c.checkIdentityLocked(req.Identity, c.now().UTC()); err != nil {
+		c.mu.Unlock()
+		return nil, err
+	}
+	if c.operations[id] != fence {
+		c.mu.Unlock()
+		return nil, errOperationFenced
+	}
+	cfg, catalog, cf, resolver := c.cfg, c.catalog, c.cf, c.repoResolver
+	signingConfigured := c.signingPubKey != ""
+	c.mu.Unlock()
+
 	if len(req.Pairs) == 0 {
 		return nil, errEmptyRequest
 	}
@@ -330,18 +387,17 @@ func (c *memoryCore) RequestAccess(ctx context.Context, req RequestAccessInput) 
 	if !validReason(req.Reason) {
 		return nil, errInvalidReason
 	}
-
-	id := req.Identity.ID()
-	c.mu.Lock()
-	if err := c.checkIdentityLocked(req.Identity, c.now().UTC()); err != nil {
-		c.mu.Unlock()
-		return nil, err
+	if req.Lifetime != "" {
+		if _, err := parseGrantSpec(req.Lifetime, req.Refresh, cfg.Lifetimes.Access.Std()); err != nil {
+			return nil, errInvalidDefaultLifetime
+		}
 	}
-	cfg, catalog, cf, resolver := c.cfg, c.catalog, c.cf, c.repoResolver
-	signingConfigured := c.signingPubKey != ""
-	fence := c.captureRequestFenceLocked(id)
-	c.mu.Unlock()
-	defer c.dropRequestFence(id, fence)
+	if req.SourceIP != "" {
+		if _, err := aws.ParseAgentSourceIP(req.SourceIP); err != nil {
+			return nil, errInvalidDefaultIP
+		}
+	}
+
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(fence.ctx, cancel)
@@ -468,6 +524,15 @@ func (c *memoryCore) RequestAccess(ctx context.Context, req RequestAccessInput) 
 		return nil, bad
 	}
 
+	if s != nil {
+		if len(s.grants)+len(auto) > maxLiveGrantsPerIdentity {
+			return nil, errLiveGrantLimit
+		}
+		if len(manual) != 0 && len(s.pending) >= maxPendingPerIdentity {
+			return nil, errPendingLimit
+		}
+	}
+
 	// Generate every ID before creating a slot or installing any grant.
 	grantIDs := make([]string, len(auto))
 	for i := range grantIDs {
@@ -524,9 +589,7 @@ func (c *memoryCore) RequestAccess(ctx context.Context, req RequestAccessInput) 
 		res.Refresh = res.Refresh && g.refreshable
 		res.ExpiresAt = earliestDeadline(res.ExpiresAt, g.expiry())
 		res.AutoGrantedPairs = append(res.AutoGrantedPairs, item.pair)
-		c.log.Info("grant_auto_approved", "session", s.id, "grant", gid,
-			"pairs", formatPairList(g.pairs), "lifetime", g.lifetime,
-			"refresh", g.refreshable, "expires_at", formatGrantExpiry(g.expiry()))
+		c.log.Info("grant_auto_approved", "session", s.id, "grant", gid)
 	}
 	if len(manual) == 0 {
 		res.GrantedImmediately = true
@@ -554,11 +617,9 @@ func (c *memoryCore) RequestAccess(ctx context.Context, req RequestAccessInput) 
 	s.pending[pr.hash], c.pendingByHash[pr.hash] = pr, pr
 	s.nextPendingExpiry = earliestDeadline(s.nextPendingExpiry, pr.expiresAt)
 
-	c.log.Info("request_created", "session", s.id, "request", reqID,
-		"pairs", formatPairList(pr.pairs), "lifetime", pr.lifetime, "refresh", pr.refresh,
-		"expires_at", pr.expiresAt.Format(time.RFC3339))
+	c.log.Info("request_created", "session", s.id, "request", reqID)
 	res.Status, res.RequestID = RequestPending, reqID
-	res.ApproveURL = c.cfg.StatusPage.EffectiveBaseURL() + "/approve/" + reqID
+	res.ApproveURL = c.approvalURLLocked(reqID)
 	res.Pairs, res.Lifetime, res.Refresh, res.ExpiresAt = pr.pairs, pr.lifetime, pr.refresh, pr.expiresAt
 	return res, nil
 }
@@ -577,4 +638,8 @@ func (c *memoryCore) scheduleRequestExpiryLocked(s *sessionState, pr *pendingReq
 			c.pruneSessionLocked(s, now)
 		}
 	})
+}
+
+func (c *memoryCore) approvalURLLocked(id string) string {
+	return c.cfg.StatusPage.EffectiveBaseURL() + "/approve/" + id
 }

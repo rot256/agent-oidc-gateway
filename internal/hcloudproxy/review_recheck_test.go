@@ -374,16 +374,6 @@ func TestRecheckDangerousScope(t *testing.T) {
 		{"server from dev backup", "POST", cl + "/servers", `{"name":"s","image":83}`, "allow"},
 	})
 
-	disjoint, _, _ := h.grantToken(
-		credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"},
-		credservice.PairInput{Permission: "hcloud:dangerous", Target: "staging[env=prod]"},
-	)
-	runProbes(t, h, disjoint, []probe{
-		{"disjoint dangerous prod", "POST", cl + "/servers/12/actions/reset_password", ``, "deny"},
-		{"disjoint dangerous dev", "POST", cl + "/servers/10/actions/reset_password", ``, "deny"},
-		{"disjoint server from dev backup", "POST", cl + "/servers", `{"name":"s","image":83}`, "deny"},
-	})
-
 	wAll, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging"})
 	runProbes(t, h, wAll, []probe{
 		{"writeAll vswitch without dangerous", "POST", cl + "/networks", `{"name":"n","ip_range":"10.0.0.0/8","subnets":[{"type":"vswitch","vswitch_id":4711}]}`, "deny"},

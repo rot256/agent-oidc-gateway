@@ -225,7 +225,9 @@ func (m *Manager) initEnrollment() {
 				c.mu.Lock()
 				defer c.mu.Unlock()
 				c.issuer = enroll.Issuer{}
-				c.retireAllLocked("enrollment locked", c.now().UTC())
+				if !c.closed {
+					c.retireAllLocked("enrollment_locked", c.now().UTC())
+				}
 			}
 		}),
 	)
@@ -614,6 +616,9 @@ func (m *Manager) Close() error {
 	m.closed = true
 	c := m.core
 	m.mu.Unlock()
+	if c != nil {
+		c.stop()
+	}
 	m.enrollment.Lock()
 	m.reloadMu.Lock()
 	defer m.reloadMu.Unlock()

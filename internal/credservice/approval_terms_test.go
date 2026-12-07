@@ -197,11 +197,11 @@ func TestApprovalTermsDistinguishesTerms(t *testing.T) {
 			t.Errorf("changing %s does not change the terms digest", name)
 		}
 	}
-	// Scope is not part of the digest.
-	withScope := base
-	withScope.scope = []grants.Pair{base.pair}
-	if got := approvalTerms("req-1", []pairWithSpec{withScope}); got != ref {
-		t.Errorf("scope changed the terms digest")
+	if vary(func(p *pairWithSpec) { p.scope = []grants.Pair{base.pair} }) == ref {
+		t.Error("effective scope did not change the terms digest")
+	}
+	if vary(func(p *pairWithSpec) { p.cloudflareResource = "other-zone-id" }) == ref {
+		t.Error("Cloudflare resource did not change the terms digest")
 	}
 }
 

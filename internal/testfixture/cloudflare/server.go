@@ -145,7 +145,18 @@ func New(t *testing.T, gzipEcho bool) *Fake {
 
 func (f *Fake) BaseURL() string { return f.Server.URL + "/client/v4" }
 
-func (f *Fake) ZoneID(name string) string { return f.zones[name] }
+func (f *Fake) ZoneID(name string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.zones[name]
+}
+
+// SetZone changes the ID returned by a subsequent zone lookup.
+func (f *Fake) SetZone(name, id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.zones[name] = id
+}
 
 func randHex(n int) string {
 	b := make([]byte, n)
@@ -302,7 +313,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		name := r.URL.Query().Get("name")
 		var out []map[string]any
-		if id, ok := f.zones[name]; ok && covers(caller, ZoneReadID, "com.cloudflare.api.account.zone."+id) {
+		if id := f.ZoneID(name); id != "" && covers(caller, ZoneReadID, "com.cloudflare.api.account.zone."+id) {
 			out = append(out, map[string]any{"id": id, "name": name, "account": map[string]string{"id": AccountID}})
 		}
 		writeJSON(w, 200, out, nil)

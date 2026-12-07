@@ -91,19 +91,22 @@ func (m *Manager) AgentHandler() http.Handler {
 			return
 		}
 		start := time.Now()
-		identity, err := m.Admit(r)
+		identity, fence, err := m.admit(r, route == routeRequests && r.Method == http.MethodPost)
+		if fence != nil {
+			defer identity.core.dropRequestFence(identity.ID(), fence)
+		}
 		status := http.StatusOK
 		if err != nil {
 			status = writeOperationError(w, err)
 		} else {
-			status = m.serveControl(w, r, identity, route)
+			status = m.serveControl(w, r, identity, route, fence)
 		}
 		m.log.Info("agent_control", "method", r.Method, "route", route, "principal_id", identity.ID(),
 			"status", status, "duration_ms", time.Since(start).Milliseconds())
 	})
 }
 
-func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity Identity, route string) int {
+func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity Identity, route string, fence *requestFence) int {
 	c := identity.core
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	badQuery := func() int {
@@ -148,10 +151,10 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 			}
 			ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 			defer cancel()
-			res, err := c.RequestAccess(ctx, RequestAccessInput{
+			res, err := c.requestAccess(ctx, RequestAccessInput{
 				Identity: identity, Pairs: in.Pairs, Lifetime: in.Defaults.Lifetime, Refresh: in.Defaults.Refresh,
 				SourceIP: in.Defaults.SourceIP, RawBudget: in.Defaults.RawBudget, Reason: in.Reason, public: true,
-			})
+			}, fence)
 			if err != nil {
 				return writeOperationError(w, err)
 			}
@@ -273,12 +276,32 @@ func writeOperationError(w http.ResponseWriter, err error) int {
 		return writeControlError(w, http.StatusNotFound, "grant_not_found", "No live grant matches that ID.", nil)
 	case errors.Is(err, errOperationFenced), errors.Is(err, ErrConfigChanged):
 		return writeControlError(w, http.StatusConflict, "access_changed", "Access changed during the request. Check capabilities and try again.", nil)
+	case errors.Is(err, errPollLimit):
+		return writeControlError(w, http.StatusTooManyRequests, "limit_reached", "Two status calls are already waiting for this identity. Wait for one to finish.", nil)
+	case errors.Is(err, errSubmissionLimit):
+		return writeControlError(w, http.StatusTooManyRequests, "limit_reached", "This identity already has four submissions in progress. Try again when one finishes.", nil)
+	case errors.Is(err, errLiveGrantLimit):
+		return writeControlError(w, http.StatusTooManyRequests, "limit_reached", "This identity has too many live grants. Release unused grants and try again.", nil)
+	case errors.Is(err, errPendingLimit):
+		return writeControlError(w, http.StatusTooManyRequests, "limit_reached", "This identity has too many pending requests. Wait for a decision or release a pending pair.", nil)
+	case errors.Is(err, errActiveLimit):
+		return writeControlError(w, http.StatusTooManyRequests, "limit_reached", "This client has too many active identities. Release unused access and try again.", nil)
+	case errors.Is(err, errEmptyRequest):
+		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Submit at least one pair.", nil)
+	case errors.Is(err, errInvalidReason):
+		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Use at most 500 UTF-8 bytes in reason, without control or format characters.", nil)
+	case errors.Is(err, errCursor):
+		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Use the next_cursor returned by the previous page.", nil)
 	case errors.Is(err, errSelector):
-		return writeControlError(w, http.StatusConflict, "selector_conflict", "Use exactly one of all, grant_ids, or pairs with up to 128 selectors.", nil)
-	case errors.Is(err, errPollLimit), errors.Is(err, errActiveLimit):
-		return writeControlError(w, http.StatusTooManyRequests, "limit_reached", err.Error(), nil)
-	case errors.Is(err, errEmptyRequest), errors.Is(err, errInvalidReason), errors.Is(err, errCursor):
-		return writeControlError(w, http.StatusBadRequest, "invalid_request", err.Error(), nil)
+		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Use exactly one of all, grant_ids, or pairs.", nil)
+	case errors.Is(err, errReleaseID):
+		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Use full grant IDs from live_grants.", nil)
+	case errors.Is(err, errReleaseLimit):
+		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Submit at most 128 release selectors.", nil)
+	case errors.Is(err, errInvalidDefaultLifetime):
+		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Use default, never, or a positive duration up to 365d for defaults.lifetime.", nil)
+	case errors.Is(err, errInvalidDefaultIP):
+		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Use a single public IP address for defaults.source_ip.", nil)
 	case errors.Is(err, ErrTooManyPairs):
 		return writeControlError(w, http.StatusBadRequest, "too_many_pairs", "Submit at most 128 pairs in a batch.", nil)
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):

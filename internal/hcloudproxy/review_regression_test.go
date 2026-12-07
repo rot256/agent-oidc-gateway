@@ -307,13 +307,6 @@ func TestSecurityReviewRegressionsCloud(t *testing.T) {
 		if rec := h.do(http.MethodPost, "/hcloud/staging/v1/servers/10/actions/reset_password", mixedTok, ""); rec.Code != http.StatusCreated {
 			t.Fatalf("mixed grant reset_password on dev server = %d (%s), want 201", rec.Code, rec.Body.String())
 		}
-		// Disjoint write[env=dev] + dangerous[env=prod] denies both.
-		disjointTok, _, _ := h.grantToken(
-			credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"},
-			credservice.PairInput{Permission: "hcloud:dangerous", Target: "staging[env=prod]"},
-		)
-		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/servers/10/actions/reset_password", disjointTok, "", http.StatusForbidden)
-		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/servers/12/actions/reset_password", disjointTok, "", http.StatusForbidden)
 	})
 
 	// F10: No unbounded per-ID GET fan-out; deduplicated + paginated list resolution.

@@ -49,11 +49,19 @@ func (m *Manager) AgentTLSOptions() tlsutil.AgentTLSOptions {
 
 // Admit derives core authority from the verified peer on this request.
 func (m *Manager) Admit(r *http.Request) (Identity, error) {
+	identity, _, err := m.admit(r, false)
+	return identity, err
+}
+
+// Capture the submission fence under the same lock as identity admission.
+// No request body or provider lookup may run before this capture.
+func (m *Manager) admit(r *http.Request, submitting bool) (Identity, *requestFence, error) {
 	c, err := m.getCore()
 	if err != nil {
-		return Identity{}, err
+		return Identity{}, nil, err
 	}
 	var identity Identity
+	var fence *requestFence
 	err = m.enrollment.Admit(r, func(peer enroll.Peer) error {
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -68,12 +76,13 @@ func (m *Manager) Admit(r *http.Request) (Identity, error) {
 		}
 		c.observeLeafLocked(p, p.NotBefore(), p.NotAfter(), now)
 		identity = i
+		if submitting {
+			fence, err = c.captureRequestFenceLocked(i.ID())
+			return err
+		}
 		return nil
 	})
-	if err != nil {
-		return Identity{}, err
-	}
-	return identity, nil
+	return identity, fence, err
 }
 
 func (c *memoryCore) identityDeadlineLocked(p agentpki.SealedPrincipal, now time.Time) time.Time {
@@ -93,8 +102,8 @@ func (c *memoryCore) checkIdentityLocked(i Identity, now time.Time) error {
 	if i.core != c {
 		return ErrInvalidSession
 	}
-	if i.coreVersion != c.resetVersion || i.enrollmentVersion != c.identityResets[i.ID()].version {
-		return ErrConfigChanged
+	if !i.peer.AuthorityAvailable() {
+		return ErrLocked
 	}
 	p := i.principal()
 	if now.Before(p.NotBefore()) || !now.Before(p.NotAfter()) {
@@ -102,6 +111,9 @@ func (c *memoryCore) checkIdentityLocked(i Identity, now time.Time) error {
 	}
 	if !now.Before(c.identityDeadlineLocked(p, now)) || !i.peer.CurrentEnrollment() {
 		return ErrInvalidSession
+	}
+	if i.coreVersion != c.resetVersion || i.enrollmentVersion != c.identityResets[i.ID()].version {
+		return ErrConfigChanged
 	}
 	return nil
 }
@@ -113,7 +125,7 @@ func (c *memoryCore) observeLeafLocked(p agentpki.SealedPrincipal, notBefore, no
 	}
 	deadline := c.identityDeadlineLocked(p, now)
 	if !now.Before(deadline) {
-		c.endSlotLocked(s, "identity authority expired", now)
+		c.endSlotLocked(s, "identity_authority_expired", now)
 		return
 	}
 	// The observed leaf and the active interval both cover now.
@@ -298,6 +310,6 @@ func (c *memoryCore) ReleaseAccess(_ context.Context, identity Identity) error {
 	if err != nil {
 		return err
 	}
-	c.resetSlotLocked(s, "released by identity", now)
+	c.resetSlotLocked(s, "released_by_identity", now)
 	return nil
 }

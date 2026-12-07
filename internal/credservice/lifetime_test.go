@@ -244,6 +244,7 @@ func TestCoveredRequestAndCertificateDoNotKeepUnusedPairAlive(t *testing.T) {
 		}
 		approved := approveRequest(t, mgr, r.RequestID)
 		time.Sleep(45 * time.Second)
+		repo.Lifetime = "10s"
 		covered, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{repo}})
 		if err != nil || !covered.AlreadyGranted {
 			t.Fatalf("covered request: %+v, %v", covered, err)

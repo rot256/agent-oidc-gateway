@@ -148,7 +148,7 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 	for _, pair := range pairs {
 		matched := findGrant(s, pair, now, id)
 		if matched == nil && findGrant(s, pair, now, 0) != nil {
-			c.log.Warn("github_repo_identity_mismatch", "session", s.id, "repo", slug, "repo_id", id)
+			c.log.Warn("github_repo_identity_mismatch", "session", s.id)
 			return nil, fmt.Errorf("%w: %s no longer matches the grant", ErrRepositoryIdentity, slug)
 		}
 		res, err := c.authorizeSessionLocked(WithoutGrantActivity(ctx), s, pair, now, id, matched)

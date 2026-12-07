@@ -363,7 +363,8 @@ func TestRestrictedApproverCannotDeclineAndPairLimit(t *testing.T) {
 	defer mgr.Close()
 
 	// 1. Restricted approver cannot decline a request containing disallowed pairs.
-	req, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: newTestIdentity(t, mgr),
+	identity := newTestIdentity(t, mgr)
+	req, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: identity,
 		Pairs: []PairInput{
 			{Permission: "github:read", Target: "acme/infra"},
 			{Permission: "github:write", Target: "acme/infra"},
@@ -385,7 +386,7 @@ func TestRestrictedApproverCannotDeclineAndPairLimit(t *testing.T) {
 	for i := range tooMany {
 		tooMany[i] = PairInput{Permission: "github:read", Target: fmt.Sprintf("acme/repo-%d", i)}
 	}
-	if _, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Pairs: tooMany}); !errors.Is(err, ErrTooManyPairs) {
+	if _, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: identity, Pairs: tooMany}); !errors.Is(err, ErrTooManyPairs) {
 		t.Fatalf("expected ErrTooManyPairs, got %v", err)
 	}
 }

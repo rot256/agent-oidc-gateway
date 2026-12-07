@@ -238,14 +238,14 @@ func (c *memoryCore) reconcileLocked(old, next *config.Config, now time.Time) {
 	for _, s := range c.sessionsByID {
 		deadline := c.identityDeadlineLocked(s.principal, now)
 		if !now.Before(deadline) {
-			c.endSlotLocked(s, "enrollment retired by configuration", now)
+			c.endSlotLocked(s, "identity_retired", now)
 			continue
 		}
 		s.deadline = earliestDeadline(s.maxLeafExpiry, deadline)
 		for _, g := range s.grants {
 			if !c.approvalStillAllowed(next, g.approval()) || pairBackingChanged(g.pairs[0], old, next) {
 				c.revokeGrantLocked(g)
-				c.log.Warn("grant_revoked_policy_change", "session", s.id, "grant", g.id, "lifetime", g.lifetime, "reason", "config_reload")
+				c.log.Warn("grant_revoked_policy_change", "session", s.id, "grant", g.id, "reason", "config_reload")
 			}
 		}
 		for _, pr := range s.pending {
@@ -255,7 +255,7 @@ func (c *memoryCore) reconcileLocked(old, next *config.Config, now time.Time) {
 			if !next.HasApproverForPairs(pr.pairs) || slices.ContainsFunc(pr.pairs, func(p grants.Pair) bool {
 				return pairBackingChanged(p, old, next)
 			}) {
-				c.markPendingTerminalLocked(pr, RequestExpired, "config changed", now)
+				c.markPendingTerminalLocked(pr, RequestExpired, "config_changed", now)
 				c.log.Info("request_cancelled", "session", s.id, "request", pr.id, "reason", "config_reload")
 			}
 		}

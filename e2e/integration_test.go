@@ -312,6 +312,7 @@ func TestIntegration(t *testing.T) {
 	f.expect(t, bootstrap, enroll.RouteEnrollCheck, token, check, http.StatusUnauthorized, nil)
 	f.expect(t, authenticated, enroll.RouteRenew, "", enroll.RenewRequest{}, http.StatusOK, nil)
 	grantID := granted.Pairs[0].GrantID
+	batch["defaults"] = map[string]string{"lifetime": "30m"}
 	held := granted
 	held.Pairs = nil
 	f.expect(t, authenticated, "/gw/v1/requests", "", batch, http.StatusOK, &held)

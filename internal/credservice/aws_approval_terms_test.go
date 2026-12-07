@@ -267,8 +267,7 @@ func TestAWSAgentSourceIPNoCeilingPerPathACLReload(t *testing.T) {
 		}
 
 		// Already-covered pair in a mixed request succeeds untouched.
-		covered, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity,
-
+		covered, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Lifetime: "1h",
 			Pairs: []PairInput{
 				{Permission: "aws:assume", Target: "agent-role", SourceIP: "93.184.216.34"},
 			},

@@ -521,7 +521,7 @@ func TestAuthorityAuditBindsEnrollmentToGrantGeneration(t *testing.T) {
 			if attrs["session"] != req.SessionID || attrs["principal_id"] != identity.ID() || attrs["client"] != enrolled.Client || attrs["request"] != "" || attrs["pairs"] != "" {
 				t.Fatalf("authority audit fields = %v", attrs)
 			}
-			if entry.Message == "identity_authority_ended" && attrs["reason"] != "released by identity" {
+			if entry.Message == "identity_authority_ended" && attrs["reason"] != "released_by_identity" {
 				t.Fatalf("retirement reason = %q", attrs["reason"])
 			}
 		case "grant_approved":
@@ -668,8 +668,8 @@ func TestNamespaceFenceCancelsCoreAuthority(t *testing.T) {
 	}
 	assertPendingRetired(t, mgr, pending.RequestID)
 	unblock()
-	if err := <-result; !errors.Is(err, ErrConfigChanged) {
-		t.Fatalf("pre-admitted request committed after namespace fence: %v", err)
+	if err := <-result; !errors.Is(err, ErrLocked) {
+		t.Fatalf("pre-admitted request did not return locked after namespace fence: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, namestore.FencedFilename)); err != nil {
 		t.Fatalf("persistent fence marker: %v", err)

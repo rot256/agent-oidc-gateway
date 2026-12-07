@@ -137,6 +137,7 @@ type memoryCore struct {
 
 	pendingByHash     map[[32]byte]*pendingRequest
 	operations        map[string]*requestFence
+	submissions       map[string]int
 	polls             map[string]int
 	admissionsChanged chan struct{}
 }
@@ -313,6 +314,7 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.T
 		identityResets:    make(map[string]identityReset),
 		pendingByHash:     make(map[[32]byte]*pendingRequest),
 		operations:        make(map[string]*requestFence),
+		submissions:       make(map[string]int),
 		polls:             make(map[string]int),
 		admissionsChanged: make(chan struct{}),
 	}
@@ -352,24 +354,24 @@ func buildCatalog(cfg *config.Config) *grants.Catalog {
 	return cat
 }
 
-func (c *memoryCore) close() error {
+// stop withdraws core authority before the enrollment service is locked.
+// Resource cleanup is separate so it can wait for any active reload.
+func (c *memoryCore) stop() {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.closed {
-		c.mu.Unlock()
-		return nil
+		return
 	}
 	c.closed = true
 	c.cancelBase()
-	c.retireAllLocked("gateway shutdown", c.now().UTC())
-	// Discard authority and retained decisions on shutdown.
-
-	clear(c.sessionsByID)
+	c.retireAllLocked("gateway_shutdown", c.now().UTC())
 	clear(c.pendingByHash)
 	c.terminal.Init()
 	clear(c.terminalByID)
+}
 
-	c.mu.Unlock()
-
+func (c *memoryCore) close() error {
+	c.stop()
 	c.wg.Wait()
 	if c.cf != nil {
 		c.cf.Close()
@@ -544,8 +546,7 @@ func (c *memoryCore) recheckGrantPoliciesLocked(actor *actorIdentity) {
 			}
 			if !allowed {
 				c.revokeGrantLocked(g)
-				c.log.Warn("grant_revoked_policy_change", "session", s.id, "grant", g.id,
-					"approver", g.approvedBy, "lifetime", g.lifetime)
+				c.log.Warn("grant_revoked_policy_change", "session", s.id, "grant", g.id)
 			}
 		}
 	}
@@ -647,7 +648,7 @@ func (c *memoryCore) pendingPastGraceLocked(pr *pendingRequest, now time.Time) b
 
 func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
 	if now.Before(s.minLeafStart) || now.Before(c.issuer.NotBefore) || !now.Before(s.deadline) || !s.peer.CurrentEnrollment() {
-		c.endSlotLocked(s, "identity authority expired", now)
+		c.endSlotLocked(s, "identity_authority_expired", now)
 		return false
 	}
 	// Prune grants whose expiry has passed.
@@ -675,7 +676,7 @@ func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
 	if len(s.grants) != 0 || len(s.pending) != 0 || now.Before(s.sshUntil) {
 		return true
 	}
-	c.endSlotLocked(s, "no active authority", now)
+	c.endSlotLocked(s, "no_active_authority", now)
 	return false
 }
 
@@ -698,8 +699,14 @@ func (c *memoryCore) requestCoverageLocked(s *sessionState, ps pairWithSpec, now
 			}
 		}
 	}
-	check(s.grantIndex[pairIndexKey(ps.pair)])
-	if key, ok := wideIndexKey(ps.pair); ok {
+	lookup := ps.pair
+	if len(ps.scope) > 0 {
+		// A grant covering the whole projection must cover its first pair.
+		// scopeCovers checks the rest against that same grant.
+		lookup = ps.scope[0]
+	}
+	check(s.grantIndex[pairIndexKey(lookup)])
+	if key, ok := wideIndexKey(lookup); ok {
 		check(s.grantIndex[key])
 	}
 	return held, shortfall
@@ -721,10 +728,9 @@ func (g *grantState) coversTerms(spec pairGrantSpec, now time.Time) bool {
 		return true
 	case spec.accessDur == 0:
 		return false
-	case spec.refresh:
-		return g.refreshable && g.accessDuration >= spec.accessDur
 	default:
-		return !g.expiry().Before(spec.expiry(now))
+		return (!spec.refresh || g.refreshable && g.accessDuration >= spec.accessDur) &&
+			!g.expiry().Before(spec.expiry(now))
 	}
 }
 
@@ -899,6 +905,15 @@ func approvalTerms(requestID string, specs []pairWithSpec) string {
 		default:
 			fmt.Fprintf(digest, "%q %q %d %q %t\n", pair.Permission, pair.Target.String(), spec.accessDur, spec.lifetimeLabel, spec.refresh)
 		}
+		if ps.cloudflareResource != "" {
+			fmt.Fprintf(digest, "cloudflare_resource %q\n", ps.cloudflareResource)
+		}
+		if ps.scope != nil {
+			fmt.Fprintln(digest, "effective_scope")
+			for _, scoped := range ps.scope {
+				fmt.Fprintf(digest, "%q %q\n", scoped.Permission, scoped.Target.String())
+			}
+		}
 	}
 	return hex.EncodeToString(digest.Sum(nil))
 }
@@ -1012,7 +1027,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 	}
 	s, ok := c.sessionsByID[pr.sessionID]
 	if !ok || !c.pruneSessionLocked(s, now) {
-		c.markPendingTerminalLocked(pr, RequestExpired, "session_ended", now)
+		c.markPendingTerminalLocked(pr, RequestExpired, "identity_authority_ended", now)
 		return nil, ErrInvalidSession
 	}
 	if !c.canApproveAllPairs(effectiveUsername, effectiveGroups, pr.pairs) {
@@ -1024,14 +1039,27 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 			Reason:    "not_authorized",
 		}, ErrNotAuthorized
 	}
-	// Do not hold the core lock across a GitHub request. The pending
-	// request's bindings are immutable. Recheck approval state after the
-	// lookup, in case the request or session ended while it was in flight.
+	// Recheck provider bindings without holding the core lock. The
+	// pending inputs are immutable until the request reaches a decision.
 	var repoBindings map[string]repoBinding
-	if len(pr.repoBindings) > 0 {
-		resolver := c.repoResolver
+	hasCloudflare := slices.ContainsFunc(pr.pairSpecs, func(ps pairWithSpec) bool {
+		return ps.cloudflareResource != ""
+	})
+	if len(pr.repoBindings) > 0 || hasCloudflare {
+		resolver, cf, specs := c.repoResolver, c.cf, pr.pairSpecs
 		c.mu.Unlock()
 		resolved, err := c.approveRepoBindings(ctx, pr.repoBindings, resolver)
+		if err == nil && hasCloudflare {
+			for _, ps := range specs {
+				if ps.cloudflareResource != "" {
+					resource, lookupErr := cf.ResolveGrantTarget(ctx, ps.pair)
+					if lookupErr != nil || resource != ps.cloudflareResource {
+						err = ErrApprovalTermsChanged
+						break
+					}
+				}
+			}
+		}
 		c.mu.Lock()
 		now = c.now().UTC()
 		if c.closed {
@@ -1045,6 +1073,9 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		}
 		if err != nil {
 			return nil, err
+		}
+		if hasCloudflare && cf != c.cf {
+			return nil, ErrApprovalTermsChanged
 		}
 		// Use the latest login after the lookup. RecordUserIdentity shares
 		// this lock, so the checked identity remains current through installation.
@@ -1090,6 +1121,9 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 	if !c.pruneSessionLocked(s, now) {
 		return nil, ErrInvalidSession
 	}
+	if len(s.grants)+len(specs) > maxLiveGrantsPerIdentity {
+		return nil, errLiveGrantLimit
+	}
 
 	firstGrantID := grantIDs[0]
 	var earliestExp time.Time
@@ -1128,11 +1162,6 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 			"session", pr.sessionID,
 			"grant", grantID,
 			"request", pr.id,
-			"approver", effectiveUsername,
-			"pairs", formatPairList(g.pairs),
-			"lifetime", item.spec.lifetimeLabel,
-			"refresh", item.spec.refresh,
-			"expires_at", formatGrantExpiry(expiresAt),
 		)
 	}
 
@@ -1335,7 +1364,7 @@ func (c *memoryCore) RevokeSession(ctx context.Context, sessionID, actorUsername
 		c.mu.Unlock()
 		return ErrGrantNotFound
 	}
-	c.resetSlotLocked(s, "revoked by owner", c.now().UTC())
+	c.resetSlotLocked(s, "revoked_by_owner", c.now().UTC())
 	c.mu.Unlock()
 
 	c.log.Info("session_revoked", "session", sessionID, "actor", actorUsername)
@@ -1351,7 +1380,7 @@ func (c *memoryCore) RevokeAll(ctx context.Context, actorUsername string, actorG
 		return 0, ErrNotAuthorized
 	}
 	count := len(c.sessionsByID)
-	c.retireAllLocked("revoked by owner", c.now().UTC())
+	c.retireAllLocked("revoked_by_owner", c.now().UTC())
 	c.mu.Unlock()
 
 	c.log.Info("all_revoked", "sessions_revoked", count, "actor", actorUsername)
@@ -1425,12 +1454,4 @@ func shortID(id string) string {
 		return id
 	}
 	return id[:8]
-}
-
-func formatPairList(pairs []grants.Pair) []string {
-	out := make([]string, len(pairs))
-	for i, p := range pairs {
-		out[i] = p.String()
-	}
-	return out
 }

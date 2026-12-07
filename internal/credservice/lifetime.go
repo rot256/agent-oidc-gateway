@@ -46,13 +46,6 @@ func earliestDeadline(a, b time.Time) time.Time {
 	return a
 }
 
-func formatGrantExpiry(end time.Time) string {
-	if end.IsZero() {
-		return "never"
-	}
-	return end.UTC().Format(time.RFC3339)
-}
-
 type recheckKey struct{}
 
 // WithoutGrantActivity marks a liveness check that should not extend an idle

@@ -312,7 +312,8 @@ func TestAgentRequestStatusOwnerCursorPollAndCancel(t *testing.T) {
 		p1 := page("")
 		p2 := page("&cursor=" + p1.NextCursor)
 		if len(p1.Requests) != 1 || len(p2.Requests) != 1 || p1.NextCursor == "" || p2.NextCursor != "" ||
-			p1.Requests[0].RequestID <= p2.Requests[0].RequestID {
+			p1.Requests[0].RequestID <= p2.Requests[0].RequestID ||
+			p1.Requests[0].ApprovalURL != m.Config().StatusPage.EffectiveBaseURL()+"/approve/"+p1.Requests[0].RequestID {
 			t.Fatalf("time/ID pagination not stable for same-time submissions: %+v, %+v", p1, p2)
 		}
 		get := func(id string) *httptest.ResponseRecorder {
@@ -332,7 +333,8 @@ func TestAgentRequestStatusOwnerCursorPollAndCancel(t *testing.T) {
 		}
 		for range 2 {
 			v := controlResult[requestView](t, <-waiters, http.StatusOK)
-			if v.Status != RequestCanceled || v.Reason != "Read a deployment log" || len(v.Pairs) != 2 || v.TerminalAt == nil {
+			if v.Status != RequestCanceled || v.Reason != "Read a deployment log" || len(v.Pairs) != 2 || v.TerminalAt == nil ||
+				v.TerminalReason != "released_by_identity" || v.ApprovalURL != "" {
 				t.Fatalf("poll did not return the full terminal batch: %+v", v)
 			}
 		}
@@ -463,7 +465,7 @@ func TestAgentHetznerScopeUsesFullBatch(t *testing.T) {
 		return controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests, body), http.StatusOK)
 	}
 	before := send(batch).Pairs[0]
-	repeat := send(batch).Pairs[0]
+	repeat := send(strings.TrimSuffix(batch, "}") + `,"defaults":{"lifetime":"1h"}}`).Pairs[0]
 	if before.Scope == nil || len(*before.Scope) != 1 || (*before.Scope)[0] != "staging[env=dev]" ||
 		repeat.Outcome != "held" || repeat.GrantID != before.GrantID {
 		t.Fatalf("scoped batch did not remain held: %+v, %+v", before, repeat)

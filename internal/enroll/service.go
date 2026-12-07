@@ -511,10 +511,16 @@ type Peer struct {
 
 func (p Peer) Principal() agentpki.SealedPrincipal { return p.principal }
 
+// AuthorityAvailable reports whether the peer's enrollment authority is
+// unlocked and its durable namespace is usable, without taking the service lock.
+func (p Peer) AuthorityAvailable() bool {
+	return p.store != nil && p.live.Load() && !p.store.IsFenced()
+}
+
 // CurrentEnrollment checks the durable identity binding again at authority
 // commit. Renewal preserves this binding for all the enrollment's leaves.
 func (p Peer) CurrentEnrollment() bool {
-	if p.store == nil || !p.live.Load() {
+	if !p.AuthorityAvailable() {
 		return false
 	}
 	claims, ok := p.store.LookupEnrollment(p.principal.Name())

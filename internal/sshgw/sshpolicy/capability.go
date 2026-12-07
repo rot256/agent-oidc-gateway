@@ -9,7 +9,7 @@ import (
 // for the capabilities permission list. Each call returns a new slice.
 func BoxPermissionCapabilities() []grantval.PermissionCapability {
 	return []grantval.PermissionCapability{
-		{Permission: "ssh:<box>:<account>", Description: "Run commands (exec) and transfer files (sftp) on a configured box as that account; no interactive shell (also :exec and :sftp variants)", TargetFormat: "<box>"},
+		{Permission: "ssh:<box>:<account>", Description: "Run a command on a configured box as that account. The :exec form restricts the grant to command execution.", TargetFormat: "<box>"},
 	}
 }
 
