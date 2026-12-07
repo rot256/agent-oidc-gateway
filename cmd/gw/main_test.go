@@ -36,6 +36,7 @@ func TestOfflineHelpVersionAndUsage(t *testing.T) {
 		{"-h"},
 		{"help"},
 		{"help", "init"},
+		{"help", "git"},
 		{"init", "--help"},
 		{"--version"},
 	}
@@ -68,6 +69,8 @@ func TestOfflineHelpVersionAndUsage(t *testing.T) {
 		{"init", "extra-positional-RAW_SENTINEL"},
 		{"--help", "RAW_SENTINEL"},
 		{"--version", "RAW_SENTINEL"},
+		{"clone", "octo/widgets"},
+		{"wire", "RAW_SENTINEL"},
 	}
 	for _, argv := range usageCases {
 		var out, errOut bytes.Buffer

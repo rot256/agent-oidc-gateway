@@ -140,6 +140,12 @@ func runWithOptions(ctx context.Context, args []string, opts cliOptions) int {
 	case "ssh":
 		return runSSH(ctx, args[1:], opts)
 
+	case "git":
+		return runGit(ctx, args[1:], opts)
+
+	case gwclient.GitSSHInternalFlag:
+		return runGitSSHHelper(ctx, args[1:], opts)
+
 	case "aws-ip":
 		return runAWSIP(ctx, args[1:], opts)
 
@@ -215,6 +221,9 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 		fmt.Fprintln(w, "Usage: gw hcloud [<hcloud args>]")
 		fmt.Fprintln(w, "Run the native hcloud CLI with gateway credentials and isolated config.")
 		return true
+	case "git":
+		printGitUsage(w)
+		return true
 	case "aws-ip":
 		printAWSUsage(w, cmd)
 		return true
@@ -247,6 +256,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  aws [<aws args>]                       Run the AWS CLI with gateway credentials")
 	fmt.Fprintln(w, "  ssh [<ssh args>]                       Run SSH exec via the gateway or native ssh")
 	fmt.Fprintln(w, "  hcloud [<hcloud args>]                 Run the hcloud CLI with gateway credentials")
+	fmt.Fprintln(w, "  git [<git args>]                       Run git with gateway routing for GitHub remotes")
 	fmt.Fprintln(w, "  aws-ip                                 Show the public IPv4 address")
 	fmt.Fprintln(w, "  env aws                                Write shell settings for AWS tools")
 	fmt.Fprintln(w, "  env hcloud --out /absolute/path         Write a fixed bearer to a new private shell file")

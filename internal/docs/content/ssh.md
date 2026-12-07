@@ -58,3 +58,43 @@ path, and set `GW_SSH_HOST` when the gateway SSH hostname differs from
 `GW_ORIGIN`. Foreign destinations, indirect SSH config aliases, and `-V`,
 `-Q`, and `-G` queries run native `ssh` unchanged; indirect aliases pointing
 at the gateway fail authentication without a gateway certificate.
+
+## Using `gw git`
+
+Use `gw git <args>` for Git operations on gateway-managed GitHub repositories
+(including `gw git clone`, partial clones, lazy blob fetches, pushes, and
+submodules).
+
+- `gw git` adds transient gateway routing for GitHub URLs in the child process
+  environment and never writes routing config or credentials into a repository.
+- Plain `git` on a cloned repository has no gateway routing or gateway
+  credentials; it uses Git's normal transport and your own credentials (so
+  public repositories can still be read anonymously, and private operations use
+  whatever local Git credentials are configured, never gateway ones).
+
+### Behavior and precedence
+
+- Git chooses its SSH command in order: `GIT_SSH_COMMAND`, then
+  `core.sshCommand`, then `GIT_SSH`, then `ssh`. Under `gw git`, your
+  `GIT_SSH_COMMAND`, config-file `core.sshCommand`, `GIT_SSH`, or `ssh` is
+  preserved for non-GitHub hosts (command-line `-c core.sshCommand=...` is not
+  inspected for non-GitHub hosts). When a non-GitHub SSH command uses shell
+  syntax, `gw` passes it via the environment rather than shell arguments so
+  `$0` inside the shell snippet is `sh`.
+- Longer caller URL rewrites always take precedence over `gw` (in config files,
+  `GIT_CONFIG_COUNT`, or command-line `-c`). On an equal-length prefix tie,
+  Git picks the first-read rule: config-file and caller `GIT_CONFIG_COUNT`
+  rules are read before `gw` and take precedence (rewrites to GitHub SSH still
+  route through the gateway, while rewrites to HTTPS or another host go
+  directly using your own credentials), whereas command-line `-c` rules are
+  read after `gw`'s environment entries so `gw` wins an equal-length tie
+  against `-c` (use a longer matching prefix with `-c` to override `gw`).
+- Remotes configured with both GitHub and non-GitHub URLs push to all
+  configured destinations (routing GitHub URLs through the gateway and
+  non-GitHub URLs via your SSH launcher) and fetch from the first URL as
+  native Git does.
+- Gateway access errors are reported at connection time.
+- `gw git` appends command-level routing settings (visible to local commands
+  such as `git config --list --show-origin` and inherited by hooks) and uses
+  OpenSSH-style SSH arguments. Use plain `git` for non-OpenSSH SSH variants
+  such as `plink` or `simple`, or when inspecting unmodified Git configuration.
