@@ -1,0 +1,408 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+)
+
+func printControlAPIError(stderr io.Writer, prefix string, err error, isRequestSubmission bool) {
+	var apiErr *gwclient.RemoteAPIError
+	if errors.As(err, &apiErr) && len(apiErr.Pairs) > 0 {
+		if isRequestSubmission {
+			fmt.Fprintf(stderr, "%s: request rejected; nothing was created\n", prefix)
+		} else {
+			fmt.Fprintf(stderr, "%s: rejected\n", prefix)
+		}
+		for _, issue := range apiErr.Pairs {
+			msg := gwclient.SanitizeDisplayText(issue.Message)
+			if msg == "" {
+				msg = "rejected by gateway"
+			}
+			code := sanitizeIssueCode(issue.Code)
+			if code != "" {
+				fmt.Fprintf(stderr, "pair[%d] (%s): %s\n", issue.Index, code, msg)
+			} else {
+				fmt.Fprintf(stderr, "pair[%d]: %s\n", issue.Index, msg)
+			}
+			if sug := gwclient.SanitizeDisplayText(issue.Suggestion); sug != "" {
+				fmt.Fprintf(stderr, "  suggestion: %s\n", sug)
+			}
+			if usage := gwclient.SanitizeDisplayText(issue.Usage); usage != "" {
+				fmt.Fprintf(stderr, "  usage: %s\n", usage)
+			}
+		}
+		return
+	}
+	if errors.Is(err, context.Canceled) {
+		fmt.Fprintf(stderr, "%s: interrupted\n", prefix)
+		return
+	}
+	if apiErr != nil && apiErr.Status == http.StatusTooManyRequests && apiErr.RetryAfter > 0 {
+		fmt.Fprintf(stderr, "%s: %s (retry after %ds)\n", prefix, gwclient.SanitizeDisplayText(apiErr.Error()), apiErr.RetryAfter)
+		return
+	}
+	fmt.Fprintf(stderr, "%s: %s\n", prefix, gwclient.SanitizeDisplayText(err.Error()))
+}
+
+func sanitizeIssueCode(code string) string {
+	if code == "" || len(code) > 64 {
+		return ""
+	}
+	if gwclient.ScrubSecrets(code) != code {
+		return ""
+	}
+	for _, r := range code {
+		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_') {
+			return ""
+		}
+	}
+	return code
+}
+
+func printRequestSubmission(w io.Writer, res gwclient.RequestSubmission) {
+	fmt.Fprintf(w, "status: %s\n", gwclient.SanitizeDisplayText(string(res.Status)))
+	if res.Status == gwclient.RequestStatePending {
+		if res.RequestID != "" {
+			fmt.Fprintf(w, "request_id: %s\n", gwclient.SanitizeDisplayText(res.RequestID))
+		}
+		if res.ApprovalURL != "" {
+			fmt.Fprintf(w, "approval_url: %s\n", gwclient.SanitizeDisplayText(res.ApprovalURL))
+		}
+	}
+	for _, p := range res.Pairs {
+		fmt.Fprintln(w, formatPairOutcomeLine(p, res.Status))
+	}
+}
+
+func printRequestView(w io.Writer, view gwclient.RequestView, includeID bool) {
+	if includeID {
+		fmt.Fprintf(w, "request_id: %s\n", gwclient.SanitizeDisplayText(view.RequestID))
+	}
+	fmt.Fprintf(w, "status: %s\n", gwclient.SanitizeDisplayText(string(view.Status)))
+	if view.Status == gwclient.RequestStatePending && view.ApprovalURL != "" {
+		fmt.Fprintf(w, "approval_url: %s\n", gwclient.SanitizeDisplayText(view.ApprovalURL))
+	}
+	if !view.CreatedAt.IsZero() {
+		fmt.Fprintf(w, "created_at: %s\n", view.CreatedAt.UTC().Format(time.RFC3339))
+	}
+	if !view.ExpiresAt.IsZero() {
+		fmt.Fprintf(w, "expires_at: %s\n", view.ExpiresAt.UTC().Format(time.RFC3339))
+	}
+	if view.TerminalAt != nil && !view.TerminalAt.IsZero() {
+		fmt.Fprintf(w, "terminal_at: %s\n", view.TerminalAt.UTC().Format(time.RFC3339))
+	}
+	if view.TerminalReason != "" {
+		fmt.Fprintf(w, "terminal_reason: %s\n", gwclient.SanitizeDisplayText(view.TerminalReason))
+	}
+	if view.Reason != "" {
+		fmt.Fprintf(w, "reason: %s\n", gwclient.SanitizeDisplayText(view.Reason))
+	}
+	for _, p := range view.Pairs {
+		fmt.Fprintln(w, formatPairOutcomeLine(p, view.Status))
+	}
+}
+
+func formatPairOutcomeLine(p gwclient.RequestPairResult, reqStatus gwclient.RequestState) string {
+	outcome := gwclient.SanitizeDisplayText(p.Outcome)
+	if outcome == "" {
+		outcome = "grant"
+	}
+	parts := appendGrantDescriptor([]string{outcome}, p)
+	if p.GrantID != "" {
+		parts = append(parts, "grant_id="+gwclient.SanitizeDisplayText(p.GrantID))
+	} else if reqStatus == gwclient.RequestStatePending {
+		parts = append(parts, "pending")
+	}
+	return strings.Join(appendGrantTerms(parts, p), " ")
+}
+
+func formatLiveGrantLine(g gwclient.RequestPairResult) string {
+	var parts []string
+	if g.GrantID != "" {
+		parts = append(parts, gwclient.SanitizeDisplayText(g.GrantID))
+	}
+	parts = appendGrantDescriptor(parts, g)
+	return strings.Join(appendGrantTerms(parts, g), " ")
+}
+
+func appendGrantDescriptor(parts []string, grant gwclient.RequestPairResult) []string {
+	parts = append(parts, gwclient.SanitizeDisplayText(grant.Permission))
+	if grant.Target != "" {
+		parts = append(parts, gwclient.SanitizeDisplayText(grant.Target))
+	}
+	if grant.Scope != nil && len(*grant.Scope) > 0 {
+		clean := make([]string, len(*grant.Scope))
+		for i, s := range *grant.Scope {
+			clean[i] = gwclient.SanitizeDisplayText(s)
+		}
+		parts = append(parts, "scope="+strings.Join(clean, ","))
+	}
+	if grant.SourceIP != "" {
+		parts = append(parts, "source_ip="+gwclient.SanitizeDisplayText(grant.SourceIP))
+	}
+	return parts
+}
+
+func appendGrantTerms(parts []string, grant gwclient.RequestPairResult) []string {
+	if grant.Lifetime != "" {
+		parts = append(parts, "lifetime="+gwclient.SanitizeDisplayText(grant.Lifetime))
+	}
+	parts = append(parts, fmt.Sprintf("refresh=%t", grant.Refresh))
+	if grant.ExpiresAt != nil && !grant.ExpiresAt.IsZero() {
+		parts = append(parts, "expires_at="+grant.ExpiresAt.UTC().Format(time.RFC3339))
+	}
+	if grant.MaxRedemptions > 0 {
+		parts = append(parts, fmt.Sprintf("max_redemptions=%d", grant.MaxRedemptions))
+	}
+	if grant.RemainingRedemptions != nil {
+		parts = append(parts, fmt.Sprintf("remaining_redemptions=%d", *grant.RemainingRedemptions))
+	}
+	return parts
+}
+
+func printOverallStatus(w io.Writer, caps gwclient.CapabilitiesResponse, reqs []gwclient.RequestView) {
+	fmt.Fprintf(w, "name: %s\n", gwclient.SanitizeDisplayText(caps.Name))
+	fmt.Fprintf(w, "client: %s\n", gwclient.SanitizeDisplayText(caps.Client))
+	fmt.Fprintf(w, "principal_id: %s\n", gwclient.SanitizeDisplayText(caps.PrincipalID))
+	if !caps.NotAfter.IsZero() {
+		fmt.Fprintf(w, "not_after: %s\n", caps.NotAfter.UTC().Format(time.RFC3339))
+	}
+	if !caps.EnrollmentExpiresAt.IsZero() {
+		fmt.Fprintf(w, "enrollment_expires_at: %s\n", caps.EnrollmentExpiresAt.UTC().Format(time.RFC3339))
+	}
+
+	fmt.Fprintf(w, "live_grants: %d\n", len(caps.LiveGrants))
+	for _, g := range caps.LiveGrants {
+		fmt.Fprintf(w, "  %s\n", formatLiveGrantLine(g))
+	}
+
+	fmt.Fprintf(w, "requests: %d\n", len(reqs))
+	for _, r := range reqs {
+		var parts []string
+		parts = append(parts,
+			gwclient.SanitizeDisplayText(r.RequestID),
+			gwclient.SanitizeDisplayText(string(r.Status)),
+			fmt.Sprintf("pairs=%d", len(r.Pairs)),
+		)
+		if !r.CreatedAt.IsZero() {
+			parts = append(parts, "created_at="+r.CreatedAt.UTC().Format(time.RFC3339))
+		}
+		if r.Status == gwclient.RequestStatePending && r.ApprovalURL != "" {
+			parts = append(parts, "approval_url="+gwclient.SanitizeDisplayText(r.ApprovalURL))
+		}
+		if r.TerminalReason != "" {
+			parts = append(parts, "terminal_reason="+gwclient.SanitizeDisplayText(r.TerminalReason))
+		}
+		fmt.Fprintf(w, "  %s\n", strings.Join(parts, " "))
+	}
+}
+
+func printReleaseResponse(w io.Writer, res gwclient.ReleaseResponse) {
+	fmt.Fprintf(w, "released_grants: %d\n", len(res.ReleasedGrantIDs))
+	for _, id := range res.ReleasedGrantIDs {
+		fmt.Fprintf(w, "  %s\n", gwclient.SanitizeDisplayText(id))
+	}
+	fmt.Fprintf(w, "canceled_requests: %d\n", len(res.CanceledRequestIDs))
+	for _, id := range res.CanceledRequestIDs {
+		fmt.Fprintf(w, "  %s\n", gwclient.SanitizeDisplayText(id))
+	}
+	fmt.Fprintf(w, "remaining_grants: %d\n", len(res.Remaining))
+	for _, g := range res.Remaining {
+		fmt.Fprintf(w, "  %s\n", formatLiveGrantLine(g))
+	}
+}
+
+func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
+	fmt.Fprintf(w, "name: %s\n", gwclient.SanitizeDisplayText(caps.Name))
+	fmt.Fprintf(w, "client: %s\n", gwclient.SanitizeDisplayText(caps.Client))
+	fmt.Fprintf(w, "principal_id: %s\n", gwclient.SanitizeDisplayText(caps.PrincipalID))
+	if caps.BranchPrefix != "" {
+		fmt.Fprintf(w, "branch_prefix: %s\n", gwclient.SanitizeDisplayText(caps.BranchPrefix))
+	}
+	if !caps.EnrolledAt.IsZero() {
+		fmt.Fprintf(w, "enrolled_at: %s\n", caps.EnrolledAt.UTC().Format(time.RFC3339))
+	}
+	if !caps.NotBefore.IsZero() {
+		fmt.Fprintf(w, "not_before: %s\n", caps.NotBefore.UTC().Format(time.RFC3339))
+	}
+	if !caps.NotAfter.IsZero() {
+		fmt.Fprintf(w, "not_after: %s\n", caps.NotAfter.UTC().Format(time.RFC3339))
+	}
+	if !caps.EnrollmentExpiresAt.IsZero() {
+		fmt.Fprintf(w, "enrollment_expires_at: %s\n", caps.EnrollmentExpiresAt.UTC().Format(time.RFC3339))
+	}
+
+	if caps.Agent != nil {
+		if caps.Agent.HTTPSOrigin != "" {
+			fmt.Fprintf(w, "https_origin: %s\n", gwclient.SanitizeDisplayText(caps.Agent.HTTPSOrigin))
+		}
+		if caps.Agent.SSHHost != "" {
+			fmt.Fprintf(w, "ssh_host: %s\n", gwclient.SanitizeDisplayText(caps.Agent.SSHHost))
+		}
+		if caps.Agent.SSHPort > 0 {
+			fmt.Fprintf(w, "ssh_port: %d\n", caps.Agent.SSHPort)
+		}
+		if caps.Agent.KnownHostsPath != "" {
+			fmt.Fprintf(w, "known_hosts_path: %s\n", gwclient.SanitizeDisplayText(caps.Agent.KnownHostsPath))
+		}
+	}
+	if caps.SSHCertificateLifetime != "" {
+		fmt.Fprintf(w, "ssh_certificate_lifetime: %s\n", gwclient.SanitizeDisplayText(caps.SSHCertificateLifetime))
+	}
+	if caps.CommitIdentity != nil {
+		fmt.Fprintf(w, "commit_identity: %s <%s>\n",
+			gwclient.SanitizeDisplayText(caps.CommitIdentity.Name),
+			gwclient.SanitizeDisplayText(caps.CommitIdentity.Email),
+		)
+	}
+	if caps.SigningPublicKey != "" {
+		fmt.Fprintf(w, "signing_public_key: %s\n", gwclient.SanitizeDisplayText(caps.SigningPublicKey))
+	}
+
+	fmt.Fprintf(w, "lifetimes: default=%s maximum=%s options=%s\n",
+		gwclient.SanitizeDisplayText(caps.Lifetimes.Default),
+		gwclient.SanitizeDisplayText(caps.Lifetimes.Maximum),
+		gwclient.SanitizeDisplayText(strings.Join(caps.Lifetimes.Options, ",")),
+	)
+	if caps.GitHubScope != "" {
+		fmt.Fprintf(w, "github_scope: %s\n", gwclient.SanitizeDisplayText(caps.GitHubScope))
+	}
+
+	fmt.Fprintf(w, "permissions: %d\n", len(caps.Permissions))
+	for _, p := range caps.Permissions {
+		line := gwclient.SanitizeDisplayText(p.Permission)
+		if p.TargetFormat != "" {
+			line += " " + gwclient.SanitizeDisplayText(p.TargetFormat)
+		}
+		if p.Description != "" {
+			line += " - " + gwclient.SanitizeDisplayText(p.Description)
+		}
+		fmt.Fprintf(w, "  %s\n", line)
+	}
+
+	if len(caps.RepoPolicies) > 0 {
+		fmt.Fprintf(w, "repo_policies: %d\n", len(caps.RepoPolicies))
+		for _, rp := range caps.RepoPolicies {
+			var parts []string
+			parts = append(parts, gwclient.SanitizeDisplayText(rp.Repo))
+			if len(rp.AllowedBases) > 0 {
+				parts = append(parts, "allowed_bases="+gwclient.SanitizeDisplayText(strings.Join(rp.AllowedBases, ",")))
+			}
+			if len(rp.ProtectedPaths) > 0 {
+				parts = append(parts, "protected_paths="+gwclient.SanitizeDisplayText(strings.Join(rp.ProtectedPaths, ",")))
+			}
+			fmt.Fprintf(w, "  %s\n", strings.Join(parts, " "))
+		}
+	}
+
+	if len(caps.AWSTemplates) > 0 {
+		fmt.Fprintf(w, "aws_templates: %d\n", len(caps.AWSTemplates))
+		for _, t := range caps.AWSTemplates {
+			var parts []string
+			parts = append(parts, gwclient.SanitizeDisplayText(t.Name))
+			if t.SourceIPFromAgent {
+				parts = append(parts, "source_ip_from_agent=true")
+			}
+			if len(t.SourceIPs) > 0 {
+				parts = append(parts, "source_ips="+gwclient.SanitizeDisplayText(strings.Join(t.SourceIPs, ",")))
+			}
+			if len(t.AllowedRegions) > 0 {
+				parts = append(parts, "allowed_regions="+gwclient.SanitizeDisplayText(strings.Join(t.AllowedRegions, ",")))
+			}
+			if t.Description != "" {
+				parts = append(parts, "- "+gwclient.SanitizeDisplayText(t.Description))
+			}
+			fmt.Fprintf(w, "  %s\n", strings.Join(parts, " "))
+		}
+	}
+
+	if len(caps.Boxes) > 0 {
+		fmt.Fprintf(w, "boxes: %d\n", len(caps.Boxes))
+		for _, b := range caps.Boxes {
+			var parts []string
+			parts = append(parts, gwclient.SanitizeDisplayText(b.Name))
+			if len(b.Accounts) > 0 {
+				parts = append(parts, "accounts="+gwclient.SanitizeDisplayText(strings.Join(b.Accounts, ",")))
+			}
+			if b.Host != "" {
+				parts = append(parts, "host="+gwclient.SanitizeDisplayText(b.Host))
+			}
+			if b.Description != "" {
+				parts = append(parts, "- "+gwclient.SanitizeDisplayText(b.Description))
+			}
+			fmt.Fprintf(w, "  %s\n", strings.Join(parts, " "))
+		}
+	}
+
+	if len(caps.Secrets) > 0 {
+		fmt.Fprintf(w, "secrets: %d\n", len(caps.Secrets))
+		for _, sec := range caps.Secrets {
+			var parts []string
+			parts = append(parts, gwclient.SanitizeDisplayText(sec.Name))
+			if sec.Raw {
+				parts = append(parts, "raw=true")
+			}
+			if len(sec.Destinations) > 0 {
+				parts = append(parts, "destinations="+gwclient.SanitizeDisplayText(strings.Join(sec.Destinations, ",")))
+			}
+			if sec.Upgrade {
+				parts = append(parts, "upgrade=true")
+			}
+			if sec.Description != "" {
+				parts = append(parts, "- "+gwclient.SanitizeDisplayText(sec.Description))
+			}
+			fmt.Fprintf(w, "  %s\n", strings.Join(parts, " "))
+		}
+	}
+
+	if len(caps.HetznerProjects) > 0 {
+		fmt.Fprintf(w, "hetzner_projects: %d\n", len(caps.HetznerProjects))
+		for _, hp := range caps.HetznerProjects {
+			var parts []string
+			parts = append(parts, gwclient.SanitizeDisplayText(hp.Name))
+			if len(hp.ScopeLabelKeys) > 0 {
+				parts = append(parts, "scope_label_keys="+gwclient.SanitizeDisplayText(strings.Join(hp.ScopeLabelKeys, ",")))
+			}
+			if len(hp.AgentLabelKeys) > 0 {
+				parts = append(parts, "agent_label_keys="+gwclient.SanitizeDisplayText(strings.Join(hp.AgentLabelKeys, ",")))
+			}
+			if hp.Description != "" {
+				parts = append(parts, "- "+gwclient.SanitizeDisplayText(hp.Description))
+			}
+			fmt.Fprintf(w, "  %s\n", strings.Join(parts, " "))
+		}
+	}
+
+	if caps.Cloudflare != nil {
+		fmt.Fprintf(w, "cloudflare: destination=%s api_base_url=%s\n",
+			gwclient.SanitizeDisplayText(caps.Cloudflare.Destination),
+			gwclient.SanitizeDisplayText(caps.Cloudflare.APIBaseURL),
+		)
+		for _, sc := range caps.Cloudflare.Scopes {
+			line := gwclient.SanitizeDisplayText(sc.Name)
+			if sc.Description != "" {
+				line += " - " + gwclient.SanitizeDisplayText(sc.Description)
+			}
+			fmt.Fprintf(w, "  %s\n", line)
+		}
+	}
+
+	if len(caps.ApprovalFree) > 0 {
+		fmt.Fprintf(w, "approval_free: %d\n", len(caps.ApprovalFree))
+		for _, rule := range caps.ApprovalFree {
+			fmt.Fprintf(w, "  %s\n", gwclient.SanitizeDisplayText(rule))
+		}
+	}
+
+	fmt.Fprintf(w, "live_grants: %d\n", len(caps.LiveGrants))
+	for _, g := range caps.LiveGrants {
+		fmt.Fprintf(w, "  %s\n", formatLiveGrantLine(g))
+	}
+}

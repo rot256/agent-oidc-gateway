@@ -61,6 +61,62 @@ func TestRawGrantBudgetRendering(t *testing.T) {
 	}
 }
 
+func TestGrantLineRendering(t *testing.T) {
+	exp := time.Date(2026, 5, 1, 12, 30, 0, 0, time.UTC)
+	emptyScope := []string{}
+	scope := []string{"s3:GetObject", "s3:Put\nObject"}
+
+	for _, tc := range []struct {
+		name      string
+		grant     gwclient.RequestPairResult
+		reqStatus gwclient.RequestState
+		wantPair  string
+		wantLive  string
+	}{
+		{
+			name: "empty scope and pending pair",
+			grant: gwclient.RequestPairResult{
+				Permission: "aws:sts",
+				Target:     "deploy",
+				Scope:      &emptyScope,
+				SourceIP:   "203.0.113.10",
+				Lifetime:   "30m",
+				Refresh:    true,
+			},
+			reqStatus: gwclient.RequestStatePending,
+			wantPair:  "grant aws:sts deploy source_ip=203.0.113.10 pending lifetime=30m refresh=true",
+			wantLive:  "aws:sts deploy source_ip=203.0.113.10 lifetime=30m refresh=true",
+		},
+		{
+			name: "approved pair with grant id, scope, expiry, and redemption budget",
+			grant: gwclient.RequestPairResult{
+				Outcome:              "new",
+				GrantID:              "gr_123",
+				Permission:           "token:raw",
+				Target:               "deploy-key",
+				Scope:                &scope,
+				Lifetime:             "1h",
+				Refresh:              false,
+				ExpiresAt:            &exp,
+				MaxRedemptions:       5,
+				RemainingRedemptions: new(3),
+			},
+			reqStatus: gwclient.RequestStateApproved,
+			wantPair:  "new token:raw deploy-key scope=s3:GetObject,s3:Put Object grant_id=gr_123 lifetime=1h refresh=false expires_at=2026-05-01T12:30:00Z max_redemptions=5 remaining_redemptions=3",
+			wantLive:  "gr_123 token:raw deploy-key scope=s3:GetObject,s3:Put Object lifetime=1h refresh=false expires_at=2026-05-01T12:30:00Z max_redemptions=5 remaining_redemptions=3",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := formatPairOutcomeLine(tc.grant, tc.reqStatus); got != tc.wantPair {
+				t.Fatalf("formatPairOutcomeLine = %q, want %q", got, tc.wantPair)
+			}
+			if got := formatLiveGrantLine(tc.grant); got != tc.wantLive {
+				t.Fatalf("formatLiveGrantLine = %q, want %q", got, tc.wantLive)
+			}
+		})
+	}
+}
+
 func TestParsePositionalPairs(t *testing.T) {
 	cases := []struct {
 		name string
