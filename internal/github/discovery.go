@@ -15,7 +15,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
-func (s *Service) readRepository(ctx context.Context, identity credservice.Identity, tool, repo string, number int) (*viewReader, error) {
+func (s *Service) authorizeRepositoryRead(ctx context.Context, identity credservice.Identity, tool, repo string, number int) (*viewReader, error) {
 	if err := s.checkReady(); err != nil {
 		return nil, err
 	}
@@ -41,8 +41,11 @@ func (s *Service) PRDiff(ctx context.Context, identity credservice.Identity, in 
 		return nil, ErrInvalidInput
 	}
 	ctx, tokens := captureProviderTokens(ctx)
-	r, err := s.readRepository(ctx, identity, "pr_diff", in.Repo, in.Number)
+	r, err := s.authorizeRepositoryRead(ctx, identity, "pr_diff", in.Repo, in.Number)
 	if err != nil {
+		return nil, err
+	}
+	if err := credservice.AdmitAgentOperation(ctx, r.auth); err != nil {
 		return nil, err
 	}
 	if in.NameOnly {
@@ -119,8 +122,11 @@ func (s *Service) RepoView(ctx context.Context, identity credservice.Identity, i
 			return nil, ErrInvalidInput
 		}
 	}
-	r, err := s.readRepository(ctx, identity, "repo_view", in.Repo, 0)
+	r, err := s.authorizeRepositoryRead(ctx, identity, "repo_view", in.Repo, 0)
 	if err != nil {
+		return nil, err
+	}
+	if err := credservice.AdmitAgentOperation(ctx, r.auth); err != nil {
 		return nil, err
 	}
 	const query = `query GatewayRepoView($owner:String!, $repo:String!) {

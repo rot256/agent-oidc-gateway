@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -106,29 +107,42 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 	if s != nil && !c.pruneSessionLocked(s, now) {
 		s = nil
 	}
+	results := make([]rawRedeemResult, len(pairs))
+	chosen := make(map[*grantState]struct{})
+	for i, pair := range pairs {
+		result := &results[i]
+		result.Index = i
+		var g *grantState
+		if s != nil && c.cfg.Secrets[pair.Target.Secret].Raw {
+			g = c.rawGrantLocked(s, pair, in.Items[i].Grant, now)
+		}
+		if g != nil {
+			chosen[g] = struct{}{}
+			continue
+		}
+		missing := apiProblem{
+			Code: "grant_missing", Message: "No live raw grant matches this selector.",
+			Need: []grantNeed{{Permission: pair.Permission, Target: pair.Target.Secret}},
+		}
+		if !in.AllowMissing {
+			missing.Pairs = []PairIssue{{Index: i, Code: missing.Code, Message: missing.Message}}
+			return nil, missing, http.StatusForbidden, nil
+		}
+		result.Error = &missing
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, apiProblem{}, 0, err
+	}
+	if err := gwcompat.Check(ctx); err != nil {
+		return nil, apiProblem{}, 0, err
+	}
+
 	var encoded bytes.Buffer
 	encoded.WriteString(`{"results":[`)
 	var sum int
-	chosen := make(map[*grantState]struct{})
-	for i, pair := range pairs {
-		result := rawRedeemResult{Index: i}
-		secret := c.cfg.Secrets[pair.Target.Secret]
-		var g *grantState
-		if s != nil && secret.Raw {
-			g = c.rawGrantLocked(s, pair, in.Items[i].Grant, now)
-		}
-		if g == nil {
-			missing := apiProblem{
-				Code: "grant_missing", Message: "No live raw grant matches this selector.",
-				Need: []grantNeed{{Permission: pair.Permission, Target: pair.Target.Secret}},
-			}
-			if !in.AllowMissing {
-				missing.Pairs = []PairIssue{{Index: i, Code: missing.Code, Message: missing.Message}}
-				return nil, missing, http.StatusForbidden, nil
-			}
-			result.Error = &missing
-		} else {
-			value := secret.Value
+	for i, result := range results {
+		if result.Error == nil {
+			value := c.cfg.Secrets[pairs[i].Target.Secret].Value
 			if len(value) > secretpolicy.MaxRawValueBytes || len(value) > int(*in.Items[i].MaxValueBytes) ||
 				len(value) > int(*in.AvailableValueBytes)-sum {
 				return rawSizeFailure()
@@ -137,7 +151,6 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 				return nil, apiProblem{Code: "invalid_raw_value", Message: "A raw secret cannot be delivered as an environment value."}, http.StatusInternalServerError, nil
 			}
 			sum += len(value) // Every item consumes environment space, including aliases.
-			chosen[g] = struct{}{}
 			result.Value = &value
 		}
 

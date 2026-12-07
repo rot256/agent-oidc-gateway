@@ -164,6 +164,9 @@ func (s *Service) readList(ctx context.Context, identity credservice.Identity, s
 		return nil, err
 	}
 
+	if err := credservice.AdmitAgentOperation(ctx, auth); err != nil {
+		return nil, err
+	}
 	// Bound list pages, per-PR hydration and collection continuations together.
 	requests := 2*collectionPageSize + maxCollectionPages
 	r := &viewReader{service: s, ctx: ctx, auth: auth, tool: tool, owner: owner, repo: repo, item: item,

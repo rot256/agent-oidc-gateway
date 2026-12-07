@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 )
 
 // AgentOperation runs a registered typed POST after mTLS identity admission.
@@ -34,6 +36,9 @@ func JSONAgentOperation[I, O any](maxRequest, maxResult int64,
 		deadline := earliestDeadline(time.Now().Add(25*time.Second), identity.principal().NotAfter())
 		ctx, cancel := context.WithDeadline(r.Context(), deadline)
 		defer cancel()
+		if gwcompat.Check(ctx) != nil {
+			ctx = WithoutGrantActivity(ctx)
+		}
 		fence := &agentOperationFence{identity: identity}
 		ctx = context.WithValue(ctx, agentOperationFenceKey{}, fence)
 		respondError := func(err error) int {
@@ -105,6 +110,16 @@ func CheckAgentOperation(ctx context.Context, auths ...*AuthorizationResult) err
 	}
 	f.auths = append(f.auths[:0], auths...)
 	return f.check()
+}
+
+// AdmitAgentOperation checks compatibility once the operation has established
+// all required authority. Evidence lookups use CheckAgentOperation and keep
+// their grants pinned while authorization is still in progress.
+func AdmitAgentOperation(ctx context.Context, auths ...*AuthorizationResult) error {
+	if err := CheckAgentOperation(ctx, auths...); err != nil {
+		return err
+	}
+	return gwcompat.Check(ctx)
 }
 
 func (f *agentOperationFence) check() error {

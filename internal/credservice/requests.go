@@ -18,6 +18,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
+	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -538,6 +539,9 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		}
 	}
 	if len(auto) == 0 && len(manual) == 0 {
+		if err := gwcompat.Check(ctx); err != nil {
+			return nil, err
+		}
 		res.SessionID, res.AlreadyGranted = s.id, true
 		return res, nil
 	}
@@ -568,6 +572,10 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		if len(manual) != 0 && len(s.pending) >= maxPendingPerIdentity {
 			return nil, errPendingLimit
 		}
+	}
+
+	if err := gwcompat.Check(ctx); err != nil {
+		return nil, err
 	}
 
 	// Generate every ID before creating a slot or installing any grant.

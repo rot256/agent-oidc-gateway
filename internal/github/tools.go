@@ -341,6 +341,9 @@ func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*Comm
 		return nil, err
 	}
 
+	if err := credservice.AdmitAgentOperation(ctx, auth); err != nil {
+		return nil, err
+	}
 	var created ghComment
 	_, err = s.doJSON(ctx, auth, "issue_comment", owner, repo, http.MethodPost,
 		append(repositoryPath(auth.RepoID), "issues", strconv.Itoa(in.Number), "comments"),
@@ -378,6 +381,9 @@ func (s *Service) IssueCreate(ctx context.Context, in IssueCreateInput) (*IssueM
 		return nil, err
 	}
 
+	if err := credservice.AdmitAgentOperation(ctx, auth); err != nil {
+		return nil, err
+	}
 	if len(in.Labels) != 0 {
 		return s.createLabeledIssue(ctx, auth, owner, repo, in)
 	}
@@ -444,14 +450,18 @@ func (s *Service) IssueSetState(ctx context.Context, in IssueSetStateInput) (*Is
 		s.logWarn("github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", "issue_set_state", "reason", "target_is_pull_request")
 		return nil, fmt.Errorf("%w: #%d is a pull request, not an issue", ErrPolicyDenied, in.Number)
 	}
+	if existing.State != in.State {
+		auth, err = s.authorizePair(ctx, in.Identity, "issue_set_state", pair)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := credservice.AdmitAgentOperation(ctx, auth); err != nil {
+		return nil, err
+	}
 	if existing.State == in.State {
 		return &IssueMutationResult{Number: existing.Number, Title: existing.Title, State: existing.State,
 			StateReason: existing.StateReason, HTMLURL: existing.HTMLURL, Outcome: api.StateUnchanged}, nil
-	}
-
-	auth, err = s.authorizePair(ctx, in.Identity, "issue_set_state", pair)
-	if err != nil {
-		return nil, err
 	}
 
 	payload := struct {
@@ -544,6 +554,9 @@ func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*PRMutationRe
 		return nil, err
 	}
 
+	if err := credservice.AdmitAgentOperation(ctx, auth); err != nil {
+		return nil, err
+	}
 	payload := struct {
 		Title string `json:"title"`
 		Head  string `json:"head"`
@@ -752,6 +765,9 @@ func (s *Service) PREdit(ctx context.Context, in PREditInput) (*PRMutationResult
 	if err != nil {
 		return nil, err
 	}
+	if err := credservice.AdmitAgentOperation(ctx, auth); err != nil {
+		return nil, err
+	}
 	if in.Draft != nil {
 		return s.setPRDraft(ctx, auth, owner, repo, meta, *in.Draft)
 	}
@@ -829,6 +845,9 @@ func (s *Service) PRComment(ctx context.Context, in PRCommentInput) (*CommentRes
 		return nil, err
 	}
 
+	if err := credservice.AdmitAgentOperation(ctx, auth); err != nil {
+		return nil, err
+	}
 	// Accepted race: GitHub's POST /issues/{number}/comments API has no
 	// conditional head-ref or base-ref precondition.
 	var created ghComment

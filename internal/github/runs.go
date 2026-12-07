@@ -64,6 +64,9 @@ func (s *Service) CIRuns(ctx context.Context, in CIRunsInput) (*CIRunsResult, er
 	if err != nil {
 		return nil, err
 	}
+	if err := credservice.AdmitAgentOperation(ctx, auth); err != nil {
+		return nil, err
+	}
 	base := append(repositoryPath(auth.RepoID), "actions")
 	slug := owner + "/" + repo
 	workflowBase := append(append([]string(nil), base...), "workflows")

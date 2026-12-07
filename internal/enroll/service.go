@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -659,27 +660,29 @@ func computeEnrollmentExpiresAt(enrolledAtUnixNano int64, maxAge time.Duration, 
 	return exp
 }
 
-func (s *Service) allowEnrollRateLocked(client string, limit int, now time.Time) (bool, int) {
+func (s *Service) allowEnrollRateLocked(client string, limit int, now time.Time, record bool) (bool, int) {
 	if limit <= 0 {
 		limit = config.DefaultEnrollRateLimit
 	}
 	cutoff := now.Add(-enrollRateWindow)
 	ts := s.enrollWindows[client]
-	kept := ts[:0]
+	var count int
+	var oldest time.Time
 	for _, t := range ts {
 		if t.After(cutoff) {
-			kept = append(kept, t)
+			if count == 0 {
+				oldest = t
+			}
+			count++
 		}
 	}
-	if len(kept) >= limit {
-		s.enrollWindows[client] = kept
-		wait := int(kept[0].Add(enrollRateWindow).Sub(now).Seconds()) + 1
-		if wait < 1 {
-			wait = 1
-		}
-		return false, wait
+	if count >= limit {
+		return false, max(1, int(oldest.Add(enrollRateWindow).Sub(now).Seconds())+1)
 	}
-	s.enrollWindows[client] = append(kept, now)
+	if record {
+		kept := slices.DeleteFunc(ts, func(t time.Time) bool { return !t.After(cutoff) })
+		s.enrollWindows[client] = append(kept, now)
+	}
 	return true, 0
 }
 

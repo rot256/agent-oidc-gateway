@@ -8,6 +8,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 )
 
 var (
@@ -132,6 +133,9 @@ func (c *memoryCore) release(ctx context.Context, identity Identity, in releaseI
 		if len(in.GrantIDs) != 0 {
 			return releaseResult{}, ErrGrantNotFound
 		}
+		if err := gwcompat.Check(ctx); err != nil {
+			return releaseResult{}, err
+		}
 		c.fenceRequestsLocked(owner)
 		return res, nil
 	}
@@ -140,6 +144,9 @@ func (c *memoryCore) release(ctx context.Context, identity Identity, in releaseI
 		if s.grants[gid] == nil {
 			return releaseResult{}, ErrGrantNotFound
 		}
+	}
+	if err := gwcompat.Check(ctx); err != nil {
+		return releaseResult{}, err
 	}
 	c.fenceRequestsLocked(owner)
 	for _, pr := range s.pending {

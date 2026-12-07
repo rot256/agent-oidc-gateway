@@ -456,6 +456,9 @@ func startCLIRealGateway(t *testing.T, baseNow time.Time, maxIdentityAge time.Du
 	agentHandler := mgr.AgentHandler()
 	cg.srv = &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if version, ok := strings.CutPrefix(r.UserAgent(), "gw/"); !ok || version == "" {
+				t.Errorf("%s %s: unexpected User-Agent %q", r.Method, r.URL.Path, r.UserAgent())
+			}
 			if r.URL.Path == enroll.RouteRenew && cg.renewalOffline.Load() {
 				cg.offlineRenewals.Add(1)
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -591,6 +594,28 @@ func (cg *cliRealGateway) execCLIWithAutoIP(
 		}
 	}
 	return code, stdout.String(), stderr.String()
+}
+
+func TestCLIVersionCheckStopsToolLaunch(t *testing.T) {
+	gateway := startCLIRealGateway(t, time.Now(), 30*24*time.Hour)
+	dir := t.TempDir()
+	if code, _, stderr := gateway.execCLI(t, t.Context(), dir, true, "", "init", "--name", "fixture"); code != 0 {
+		t.Fatalf("enrollment failed: %s", stderr)
+	}
+
+	gw := filepath.Join(dir, "gw")
+	build := exec.CommandContext(t.Context(), "go", "build", "-ldflags",
+		"-X github.com/rot256/agent-oidc-gateway/internal/buildinfo.releaseVersion=v0.1.0", "-o", gw, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build gw: %v\n%s", err, out)
+	}
+	env := append(awsFixtureEnv(dir, "/usr/bin:/bin"),
+		"GW_ORIGIN="+gateway.origin, "GW_SERVER_CERT="+gateway.pinFile, "GW_HCLOUD_PROJECT=staging")
+	got := runAWSFixture(t, gw, dir, env, []string{"run", "/bin/echo", "tool started"}, "")
+	want := "gw run: gw v0.1.0 is too old. Upgrade gw to v0.1.1 or later.\n"
+	if got.code != exitError || got.stdout != "" || got.stderr != want {
+		t.Fatalf("got %+v, want exit %d, empty stdout and %q", got, exitError, want)
+	}
 }
 
 func TestCLIJSONStrictnessAndExactForwarding(t *testing.T) {

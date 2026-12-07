@@ -116,6 +116,8 @@ type AgentCapability struct {
 
 // CapabilitiesResult is the in-process provider and grant inventory.
 type CapabilitiesResult struct {
+	GatewayVersion      string                                   `json:"gateway_version"`
+	MinGWVersion        string                                   `json:"min_gw_version"`
 	PrincipalID         string                                   `json:"principal_id"`
 	Name                string                                   `json:"name"`
 	Client              string                                   `json:"client"`

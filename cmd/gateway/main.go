@@ -518,7 +518,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		}
 	}()
 
-	log.Info("agent_listener_started", "addr", gw.agentAddr, "locked", svc.IsLocked())
+	log.Info("agent_listener_started", "addr", gw.agentAddr, "locked", svc.IsLocked(), "version", buildinfo.Version)
 	go func() {
 		if err := agentSrv.Serve(agentLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- fmt.Errorf("agent listener: %w", err)

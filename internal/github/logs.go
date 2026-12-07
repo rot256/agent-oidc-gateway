@@ -47,6 +47,9 @@ func (s *Service) CILog(ctx context.Context, in CILogInput) (*CILogResult, error
 	if err != nil {
 		return nil, err
 	}
+	if err := credservice.AdmitAgentOperation(ctx, auth); err != nil {
+		return nil, err
+	}
 	base := append(repositoryPath(auth.RepoID), "actions")
 	jobs := []workflowJob{{ID: in.JobID}}
 	result := &CILogResult{RunID: in.RunID, JobID: in.JobID}

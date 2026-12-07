@@ -116,7 +116,10 @@ func (s *Service) PRMerge(ctx context.Context, in PRMergeInput) (*PRMergeResult,
 		!repoIDEquals(fresh.BaseRepo.ID, owned.BaseRepoID) || !repoIDEquals(fresh.HeadRepo.ID, owned.HeadRepoID) {
 		return nil, ownedPRDenied(in.Number)
 	}
-	if err := checkProviderDispatch(guardCtx, mergeAuth); err != nil {
+	if isAuthEnded(ownedAuth) {
+		return nil, credservice.ErrAccessDenied
+	}
+	if err := credservice.AdmitAgentOperation(ctx, mergeAuth, ownedAuth); err != nil {
 		return nil, err
 	}
 	if fresh.InQueue == nil || fresh.QueueEnabled == nil || ValidateSHA(fresh.HeadSHA) != nil {

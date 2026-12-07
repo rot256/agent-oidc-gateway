@@ -80,6 +80,34 @@ func TestRawRedemptionAtomicBatchAndAliases(t *testing.T) {
 	missing := `{"secret":"missing","max_value_bytes":1024}`
 	undersized := fmt.Sprintf(`{"secret":"deploy","grant":%q,"max_value_bytes":1}`, g.GrantID)
 
+	for _, tc := range []struct {
+		items        string
+		allowMissing bool
+		want         int
+	}{
+		{pinned, false, http.StatusUpgradeRequired},
+		{undersized, false, http.StatusUpgradeRequired},
+		{undersized + "," + missing, false, http.StatusForbidden},
+		{undersized + "," + missing, true, http.StatusUpgradeRequired},
+	} {
+		body := fmt.Sprintf(`{"items":[%s],"allow_missing":%t,"available_value_bytes":1024}`, tc.items, tc.allowMissing)
+		old := httptest.NewRequestWithContext(t.Context(), http.MethodPost, enrolled.Origin+routeRawRedeem, strings.NewReader(body))
+		old.TLS = p.TLS
+		old.Header.Set("User-Agent", "gw/v0.1.0")
+		out := httptest.NewRecorder()
+		m.AgentHandler().ServeHTTP(out, old)
+		if out.Code != tc.want || strings.Contains(out.Body.String(), rawTestValue) {
+			t.Fatalf("outdated client redemption: HTTP %d %q, want %d", out.Code, out.Body, tc.want)
+		}
+		if tc.want == http.StatusForbidden {
+			problem := controlProblem(t, out, tc.want)
+			if problem.Code != "grant_missing" || len(problem.Pairs) != 1 || problem.Pairs[0].Index != 1 || out.Header().Get("X-Min-Gw-Version") != "" {
+				t.Fatalf("missing required grant: %#v %v", problem, out.Header())
+			}
+		}
+	}
+	// The successful batch below must still have both uses available.
+
 	redeemItems(t, m, nil, pinned, false, 1024, http.StatusUnauthorized)
 	redeemItems(t, m, other, pinned, false, 1024, http.StatusForbidden)
 	redeemItems(t, m, p, unpinned+","+missing, false, 1024, http.StatusForbidden)
