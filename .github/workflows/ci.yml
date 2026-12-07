@@ -50,10 +50,30 @@ jobs:
       - name: Run go vet
         run: go vet -tags=e2e ./...
 
-      - name: Build static gw binaries (linux amd64 and arm64)
+      - name: Build and verify reproducible static release binaries (linux amd64 and arm64)
+        env:
+          TAG: v0.1.1-ci
         run: |
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "${RUNNER_TEMP}/gw_linux_amd64" ./cmd/gw
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o "${RUNNER_TEMP}/gw_linux_arm64" ./cmd/gw
+          ./scripts/build-release.sh --check-tag --tag v0.1.1-rc.1
+          GOARCH=arm64 ./scripts/build-release.sh --check-tag --tag v0.1.1-rc.1
+          if ./scripts/build-release.sh --check-tag --tag v0.1.1-01 2>/dev/null; then
+            echo "expected invalid SemVer prerelease v0.1.1-01 to be rejected" >&2
+            exit 1
+          fi
+          out_a="dist"
+          out_b="${RUNNER_TEMP}/release-check"
+          rm -rf "${out_a}" "${out_b}"
+          for dir in "${out_a}" "${out_b}"; do
+            for target_arch in amd64 arm64; do
+              export TARGET_ARCH="${target_arch}"
+              ./scripts/build-release.sh --tag "$TAG" --arch "$TARGET_ARCH" --out-dir "${dir}"
+            done
+            unset TARGET_ARCH
+            ./scripts/build-release.sh --checksums --tag "$TAG" --out-dir "${dir}"
+          done
+          diff -u "${out_a}/SHA256SUMS" "${out_b}/SHA256SUMS"
+          diff -u "${out_a}/gw_${TAG}_SHA256SUMS" "${out_b}/gw_${TAG}_SHA256SUMS"
+          rm -rf "${out_a}" "${out_b}"
 
       - name: Vet opt-in AWS test harnesses
         run: go vet -tags awsoffline ./internal/aws/...

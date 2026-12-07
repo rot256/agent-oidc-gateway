@@ -14,11 +14,20 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Create a draft release
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Validate tag and create draft release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" --notes ""
+        run: |
+          ./scripts/build-release.sh --check-tag --tag "$TAG"
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" --notes ""
 
   # Release binaries target Linux amd64 and arm64 only; the gw client is Linux-only.
   build:
@@ -39,20 +48,16 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Build
+      - name: Build and verify static release binaries
         env:
-          GOOS: linux
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: "0"
+          TARGET_ARCH: ${{ matrix.goarch }}
           TAG: ${{ github.ref_name }}
-        run: |
-          go build -trimpath -ldflags "-s -w -X github.com/rot256/agent-oidc-gateway/internal/buildinfo.releaseVersion=${TAG}" -o "dist/agent-oidc-gateway_${TAG}_${GOOS}_${GOARCH}" ./cmd/gateway
-          go build -trimpath -ldflags "-s -w -X github.com/rot256/agent-oidc-gateway/internal/buildinfo.releaseVersion=${TAG}" -o "dist/gw_${TAG}_${GOOS}_${GOARCH}" ./cmd/gw
+        run: ./scripts/build-release.sh --tag "$TAG" --arch "$TARGET_ARCH" --out-dir "${RUNNER_TEMP}/dist"
       - name: Upload
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" dist/*
+        run: gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "${RUNNER_TEMP}/dist/"*
 
   publish:
     needs: build
@@ -61,21 +66,27 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
       - name: Upload checksums
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          mkdir dist
-          cd dist
+          dist_dir="${RUNNER_TEMP}/dist"
+          mkdir -p "${dist_dir}"
           gw_srv="agent-oidc-gateway_${TAG}_linux"
           gw_cli="gw_${TAG}_linux"
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "${dist_dir}" \
             -p "${gw_srv}_amd64" -p "${gw_srv}_arm64" \
             -p "${gw_cli}_amd64" -p "${gw_cli}_arm64"
-          sha256sum "${gw_srv}_amd64" "${gw_srv}_arm64" "${gw_cli}_amd64" "${gw_cli}_arm64" > SHA256SUMS
-          sha256sum "${gw_cli}_amd64" "${gw_cli}_arm64" > "gw_${TAG}_SHA256SUMS"
-          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" SHA256SUMS "gw_${TAG}_SHA256SUMS"
+          ./scripts/build-release.sh --checksums --tag "$TAG" --out-dir "${dist_dir}"
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "${dist_dir}/SHA256SUMS" "${dist_dir}/gw_${TAG}_SHA256SUMS"
 
       - name: Publish the release
         env:
