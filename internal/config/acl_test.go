@@ -171,7 +171,7 @@ func TestACLValidationErrors(t *testing.T) {
 	}
 }
 
-func TestParseBootstrapStatusPage_UnlockPrincipals(t *testing.T) {
+func TestParseBootstrapStatusPage(t *testing.T) {
 	raw := []byte(`instance: gw1
 status_page:
   addr: 127.0.0.1:8444
@@ -188,154 +188,118 @@ unlock:
 	if err != nil {
 		t.Fatalf("ParseBootstrapStatusPage: %v", err)
 	}
+	if bs.Addr != "127.0.0.1:8444" || bs.Cert != "/tmp/s.crt" || bs.Key != "/tmp/s.key" {
+		t.Fatalf("unexpected bootstrap values: %+v", bs)
+	}
 	if len(bs.UnlockPrincipals) != 2 || bs.UnlockPrincipals[0] != "user:alice" || bs.UnlockPrincipals[1] != "idp:gateway-ops" {
 		t.Fatalf("unexpected UnlockPrincipals: %+v", bs.UnlockPrincipals)
 	}
-
-	// Bare principal in cleartext unlock must be rejected.
-	badBare := strings.Replace(string(raw), `"user:alice"`, `"alice"`, 1)
-	if _, err := ParseBootstrapStatusPage([]byte(badBare)); err == nil {
-		t.Fatalf("expected error for bare principal in bootstrap unlock")
+	if minimal, err := ParseBootstrapStatusPage([]byte("instance: gw1\nstatus_page:\n  addr: 127.0.0.1:8444\n  cert: /tmp/s.crt\n  key: /tmp/s.key\n")); err != nil || minimal.UIClientID != "gateway-gw1-ui" {
+		t.Fatalf("minimal bootstrap = %+v, %v", minimal, err)
+	}
+	statusOnly := []byte("\nstatus_page:\n  addr: 100.64.0.10:8444\n  cert: /etc/gateway/certs/ui.example.internal.crt\n  key: /etc/gateway/certs/ui.example.internal.key\n")
+	if only, err := ParseBootstrapStatusPage(statusOnly); err != nil || only.Addr != "100.64.0.10:8444" || only.Cert != "/etc/gateway/certs/ui.example.internal.crt" || only.Key != "/etc/gateway/certs/ui.example.internal.key" {
+		t.Fatalf("status_page-only bootstrap = %+v, %v", only, err)
 	}
 
-	// Encrypted unlock entry must be rejected.
-	badEnc := strings.Replace(string(raw), `"user:alice"`, `"ENC[AES256_GCM,data:abc]"`, 1)
-	if _, err := ParseBootstrapStatusPage([]byte(badEnc)); err == nil {
-		t.Fatalf("expected error for encrypted unlock entry")
-	}
-}
-
-func TestACLBranchRules_CaseExactAndNoSeparatorCrossing(t *testing.T) {
-	mustPair := func(perm, target string) grants.Pair {
-		t.Helper()
-		p, err := grants.ParsePair(perm, target, nil)
-		if err != nil {
-			t.Fatalf("ParsePair(%q, %q): %v", perm, target, err)
-		}
-		return p
-	}
-
-	makeCfg := func(rule string) *Config {
-		t.Helper()
-		cfg := &Config{
-			CredentialGroups: map[string][]string{"g": {rule}},
-			Access:           map[string]*AccessEntry{"g": {None: true}},
-		}
-		if err := cfg.validateACL(); err != nil {
-			t.Fatalf("validateACL(%q): %v", rule, err)
-		}
-		return cfg
-	}
-
-	// 1. "github:write *" covers every repo, branch, and PR.
-	cfgAll := makeCfg("github:write *")
-	for _, tgt := range []string{"acme/app", "other/repo@main", "acme/app@evil@main", "other/repo#42"} {
-		if !cfgAll.IsAutoApprovedPair(mustPair("github:write", tgt)) {
-			t.Fatalf("github:write * should cover %s", tgt)
-		}
-	}
-
-	// 2. "github:write acme/*" covers every acme repo with all its branches and PRs.
-	cfgOrg := makeCfg("github:write acme/*")
-	for _, tgt := range []string{"acme/app", "ACME/Other@main", "acme/app@evil@main", "acme/app#42"} {
-		if !cfgOrg.IsAutoApprovedPair(mustPair("github:write", tgt)) {
-			t.Fatalf("github:write acme/* should cover %s", tgt)
-		}
-	}
-	if cfgOrg.IsAutoApprovedPair(mustPair("github:write", "other/app@main")) {
-		t.Fatalf("github:write acme/* must not cover other/app@main")
-	}
-
-	// 3. "github:write acme/app" covers every branch and PR of that repo.
-	cfgRepo := makeCfg("github:write acme/app")
-	for _, tgt := range []string{"acme/app", "ACME/APP@main", "acme/app@Feature/X", "acme/app#7"} {
-		if !cfgRepo.IsAutoApprovedPair(mustPair("github:write", tgt)) {
-			t.Fatalf("github:write acme/app should cover %s", tgt)
-		}
-	}
-	if cfgRepo.IsAutoApprovedPair(mustPair("github:write", "acme/other@main")) {
-		t.Fatalf("github:write acme/app must not cover acme/other@main")
-	}
-
-	// 4. "github:write acme/*@main" covers main of every acme repo, NOT evil@main or MAIN.
-	cfgMain := makeCfg("github:write acme/*@main")
-	for _, tgt := range []string{"acme/app@main", "ACME/App@main"} {
-		if !cfgMain.IsAutoApprovedPair(mustPair("github:write", tgt)) {
-			t.Fatalf("github:write acme/*@main should cover %s", tgt)
-		}
-	}
-	for _, tgt := range []string{"acme/app", "acme/app@MAIN", "acme/app@evil@main", "acme/app@release/prod@main"} {
-		if cfgMain.IsAutoApprovedPair(mustPair("github:write", tgt)) {
-			t.Fatalf("github:write acme/*@main must not cover %s", tgt)
-		}
-	}
-
-	// 5. "github:write acme/app@agent/*" covers every branch under agent/ (case-sensitive).
-	cfgAgent := makeCfg("github:write acme/app@agent/*")
-	for _, tgt := range []string{"acme/app@agent/work", "ACME/App@agent/123/fix", "acme/app@agent/x@y"} {
-		if !cfgAgent.IsAutoApprovedPair(mustPair("github:write", tgt)) {
-			t.Fatalf("github:write acme/app@agent/* should cover %s", tgt)
-		}
-	}
-	for _, tgt := range []string{"acme/app", "acme/app@Agent/work", "acme/app@main", "acme/other@agent/work"} {
-		if cfgAgent.IsAutoApprovedPair(mustPair("github:write", tgt)) {
-			t.Fatalf("github:write acme/app@agent/* must not cover %s", tgt)
-		}
-	}
-
-	// 6. "github:write acme/app@*" covers every branch of acme/app (and not repo-wide or PR).
-	cfgAnyBranch := makeCfg("github:write acme/app@*")
-	for _, tgt := range []string{"acme/app@main", "acme/app@Release/v1", "acme/app@evil@main"} {
-		if !cfgAnyBranch.IsAutoApprovedPair(mustPair("github:write", tgt)) {
-			t.Fatalf("github:write acme/app@* should cover %s", tgt)
-		}
-	}
-	for _, tgt := range []string{"acme/app", "acme/app#42", "acme/other@main"} {
-		if cfgAnyBranch.IsAutoApprovedPair(mustPair("github:write", tgt)) {
-			t.Fatalf("github:write acme/app@* must not cover %s", tgt)
+	for name, bad := range map[string]string{
+		"encrypted status_page.key": strings.Replace(string(statusOnly), "/etc/gateway/certs/ui.example.internal.key", "ENC[AES256_GCM,data:xyz,iv:def,tag:ghi,type:str]", 1),
+		"bare unlock principal":     strings.Replace(string(raw), `"user:alice"`, `"alice"`, 1),
+		"encrypted unlock entry":    strings.Replace(string(raw), `"user:alice"`, `"ENC[AES256_GCM,data:abc]"`, 1),
+	} {
+		if _, err := ParseBootstrapStatusPage([]byte(bad)); err == nil {
+			t.Fatalf("expected error for %s", name)
 		}
 	}
 }
 
-func TestACLTokenUseRules_OriginAndSecretMatching(t *testing.T) {
+func TestACLIsAutoApprovedPair_BranchAndTokenUse(t *testing.T) {
 	cat := &grants.Catalog{Secrets: map[string]map[string]struct{}{
 		"readonly": {"https://api.example.com": {}},
 		"admin":    {"https://api.example.com": {}},
 	}}
-	roPair, err := grants.ParsePair("token:use", "readonly@https://api.example.com", cat)
-	if err != nil {
-		t.Fatal(err)
-	}
-	adminPair, err := grants.ParsePair("token:use", "admin@https://api.example.com", cat)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Origin-only rule covers every secret registered for that origin.
-	cfgOrigin := &Config{
-		CredentialGroups: map[string][]string{"any-at-origin": {"token:use https://api.example.com"}},
-		Access:           map[string]*AccessEntry{"any-at-origin": {None: true}},
-	}
-	if err := cfgOrigin.validateACL(); err != nil {
-		t.Fatal(err)
-	}
-	if !cfgOrigin.IsAutoApprovedPair(roPair) || !cfgOrigin.IsAutoApprovedPair(adminPair) {
-		t.Fatalf("origin-only rule should cover every secret at that origin")
-	}
-
-	// Secret-qualified rule covers only the named secret at that origin.
-	cfgScoped := &Config{
-		CredentialGroups: map[string][]string{"ro-only": {"token:use readonly@https://API.Example.com:443"}},
-		Access:           map[string]*AccessEntry{"ro-only": {None: true}},
-	}
-	if err := cfgScoped.validateACL(); err != nil {
-		t.Fatal(err)
-	}
-	if !cfgScoped.IsAutoApprovedPair(roPair) {
-		t.Fatalf("readonly@https://api.example.com should match")
-	}
-	if cfgScoped.IsAutoApprovedPair(adminPair) {
-		t.Fatalf("admin@https://api.example.com must not match readonly@https://api.example.com")
+	for _, tc := range []struct {
+		rule  string
+		perm  string
+		allow []string
+		deny  []string
+	}{
+		{
+			rule:  "github:write *",
+			perm:  "github:write",
+			allow: []string{"acme/app", "other/repo@main", "acme/app@evil@main", "other/repo#42"},
+		},
+		{
+			rule:  "github:write acme/*",
+			perm:  "github:write",
+			allow: []string{"acme/app", "ACME/Other@main", "acme/app@evil@main", "acme/app#42"},
+			deny:  []string{"other/app@main"},
+		},
+		{
+			rule:  "github:write acme/app",
+			perm:  "github:write",
+			allow: []string{"acme/app", "ACME/APP@main", "acme/app@Feature/X", "acme/app#7"},
+			deny:  []string{"acme/other@main"},
+		},
+		{
+			rule:  "github:write acme/*@main",
+			perm:  "github:write",
+			allow: []string{"acme/app@main", "ACME/App@main"},
+			deny:  []string{"acme/app", "acme/app@MAIN", "acme/app@evil@main", "acme/app@release/prod@main"},
+		},
+		{
+			rule:  "github:write acme/app@agent/*",
+			perm:  "github:write",
+			allow: []string{"acme/app@agent/work", "ACME/App@agent/123/fix", "acme/app@agent/x@y"},
+			deny:  []string{"acme/app", "acme/app@Agent/work", "acme/app@main", "acme/other@agent/work"},
+		},
+		{
+			rule:  "github:write acme/app@*",
+			perm:  "github:write",
+			allow: []string{"acme/app@main", "acme/app@Release/v1", "acme/app@evil@main"},
+			deny:  []string{"acme/app", "acme/app#42", "acme/other@main"},
+		},
+		{
+			rule:  "token:use https://api.example.com",
+			perm:  "token:use",
+			allow: []string{"readonly@https://api.example.com", "admin@https://api.example.com"},
+		},
+		{
+			rule:  "token:use readonly@https://API.Example.com:443",
+			perm:  "token:use",
+			allow: []string{"readonly@https://api.example.com"},
+			deny:  []string{"admin@https://api.example.com"},
+		},
+	} {
+		cfg := &Config{
+			CredentialGroups: map[string][]string{"g": {tc.rule}},
+			Access:           map[string]*AccessEntry{"g": {None: true}},
+		}
+		if err := cfg.validateACL(); err != nil {
+			t.Fatalf("validateACL(%q): %v", tc.rule, err)
+		}
+		var c *grants.Catalog
+		if tc.perm == "token:use" {
+			c = cat
+		}
+		for _, tgt := range tc.allow {
+			p, err := grants.ParsePair(tc.perm, tgt, c)
+			if err != nil {
+				t.Fatalf("ParsePair(%q, %q): %v", tc.perm, tgt, err)
+			}
+			if !cfg.IsAutoApprovedPair(p) {
+				t.Errorf("%q should cover %s", tc.rule, tgt)
+			}
+		}
+		for _, tgt := range tc.deny {
+			p, err := grants.ParsePair(tc.perm, tgt, c)
+			if err != nil {
+				t.Fatalf("ParsePair(%q, %q): %v", tc.perm, tgt, err)
+			}
+			if cfg.IsAutoApprovedPair(p) {
+				t.Errorf("%q must not cover %s", tc.rule, tgt)
+			}
+		}
 	}
 }
 

@@ -671,28 +671,6 @@ func TestDecryptAndLoad_TwoOfTwoFileAndPassphraseIdentity(t *testing.T) {
 	}
 }
 
-func TestParseBootstrapStatusPage(t *testing.T) {
-	raw := []byte(`
-status_page:
-  addr: 100.64.0.10:8444
-  cert: /etc/gateway/certs/ui.example.internal.crt
-  key: /etc/gateway/certs/ui.example.internal.key
-`)
-	bs, err := ParseBootstrapStatusPage(raw)
-	if err != nil {
-		t.Fatalf("ParseBootstrapStatusPage failed: %v", err)
-	}
-	if bs.Addr != "100.64.0.10:8444" || bs.Cert != "/etc/gateway/certs/ui.example.internal.crt" || bs.Key != "/etc/gateway/certs/ui.example.internal.key" {
-		t.Fatalf("unexpected bootstrap values: %+v", bs)
-	}
-
-	// Encrypted status_page.key must be rejected.
-	encKey := strings.Replace(string(raw), "/etc/gateway/certs/ui.example.internal.key", "ENC[AES256_GCM,data:xyz,iv:def,tag:ghi,type:str]", 1)
-	if _, err := ParseBootstrapStatusPage([]byte(encKey)); err == nil {
-		t.Fatalf("expected error when status_page.key is SOPS-encrypted")
-	}
-}
-
 func TestDecryptAndLoad_MissingFileIdentityFallsBackToPassphrase(t *testing.T) {
 	ghKey, _ := testSSHPrivateKeyPEM(t)
 	signKey, _ := testSSHPrivateKeyPEM(t)
