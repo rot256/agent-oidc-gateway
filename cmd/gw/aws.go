@@ -18,10 +18,7 @@ func (opts cliOptions) sessionOptions() gwclient.SessionOptions {
 }
 
 func printAWSUsage(w io.Writer, verb string) {
-	switch verb {
-	case "aws-ip":
-		fmt.Fprintln(w, "Usage: gw aws-ip")
-	case "env":
+	if verb == "env" {
 		fmt.Fprintln(w, "Usage: gw env aws")
 	}
 }
@@ -61,28 +58,6 @@ func runAWSEnv(ctx context.Context, args []string, opts gwclient.SessionOptions,
 		return launchFailure(stderr, "gw env aws", err)
 	}
 	if !writeCheckedOutput(stdout, stderr, "gw env aws", buf.Bytes(), "") {
-		return exitError
-	}
-	return exitOK
-}
-
-func runAWSIP(ctx context.Context, args []string, opts cliOptions) int {
-	if len(args) != 0 {
-		printAWSUsage(opts.stderr, "aws-ip")
-		return exitUsage
-	}
-	var ip string
-	var err error
-	if opts.resolveAutoIP != nil {
-		ip, err = opts.resolveAutoIP(ctx, opts.getenv)
-	} else {
-		ip, err = gwclient.AWSPublicIPv4(ctx)
-	}
-	if err != nil {
-		return launchFailure(opts.stderr, "gw aws-ip", err)
-	}
-	out := []byte(gwclient.SanitizeDisplayText(ip) + "\n")
-	if !writeCheckedOutput(opts.stdout, opts.stderr, "gw aws-ip", out, "") {
 		return exitError
 	}
 	return exitOK

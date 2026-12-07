@@ -27,9 +27,11 @@ targets and IPs you can select. It also asks you to select a target if the
 combined policy exceeds STS's 2,048-character or packed size limit. Run
 `gw caps` for the full list of live grants.
 
-`gw aws-ip` shows the public IPv4 address seen by the lookup service. It
-honors `HTTPS_PROXY` and `NO_PROXY`. If AWS traffic takes a different route,
-or connects over IPv6, supply its source IP explicitly.
+`gw request --source-ip auto` looks up the public IPv4 address seen by
+`checkip.amazonaws.com`, honoring `HTTPS_PROXY` (`http://` or `https://`),
+`NO_PROXY`, and `GW_PROXY_CA_FILE`, and requires a public IPv4 response. If
+AWS traffic takes a different route, or connects over IPv6, supply the
+source IP explicitly.
 
 Use `GW_AWS_TARGET=TARGET gw run PROG [ARGS...]` with a tool that reads
 AWS config. The tool inherits an isolated home and obtains

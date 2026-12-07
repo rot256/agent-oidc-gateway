@@ -156,9 +156,6 @@ func runWithOptions(ctx context.Context, args []string, opts cliOptions) int {
 	case "ci-log":
 		return runCILog(ctx, args[1:], opts)
 
-	case "aws-ip":
-		return runAWSIP(ctx, args[1:], opts)
-
 	case "env":
 		if len(args) >= 2 {
 			switch args[1] {
@@ -248,9 +245,6 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 	case "ci-log":
 		printCILogUsage(w)
 		return true
-	case "aws-ip":
-		printAWSUsage(w, cmd)
-		return true
 	case "env":
 		printProviderUsage(w, cmd)
 		return true
@@ -283,7 +277,6 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  git [<git args>]                       Run git with gateway routing for GitHub remotes")
 	fmt.Fprintln(w, "  gh <command> <subcommand> [flags]      Run supported GitHub CLI commands via the gateway")
 	fmt.Fprintln(w, "  ci-log (--run <id> | --job <id>)       Show a bounded failed-log excerpt for a workflow run or job")
-	fmt.Fprintln(w, "  aws-ip                                 Show the public IPv4 address")
 	fmt.Fprintln(w, "  env aws                                Write shell settings for AWS tools")
 	fmt.Fprintln(w, "  env hcloud --out /absolute/path         Write a fixed bearer to a new private shell file")
 	fmt.Fprintln(w, "  env token SECRET@DEST --out FILE       Write a forwarding bearer to a new private shell file")

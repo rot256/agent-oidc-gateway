@@ -688,7 +688,7 @@ func TestCLIJSONStrictnessAndExactForwarding(t *testing.T) {
 
 	// 2. "--json" rejects "source_ip": "auto" (both in defaults and per-pair, via
 	// file and stdin) with exitUsage (2), empty stdout, zero grants, and a clear
-	// hint pointing to "gw aws-ip" or "--source-ip auto".
+	// hint pointing to an explicit IP address or "--source-ip auto".
 	for _, autoBody := range []string{
 		`{"defaults":{"source_ip":"auto"},"pairs":[{"permission":"aws:assume","target":"deploy-role"}]}`,
 		`{"pairs":[{"permission":"aws:assume","target":"deploy-role","source_ip":"auto"}]}`,
@@ -708,8 +708,8 @@ func TestCLIJSONStrictnessAndExactForwarding(t *testing.T) {
 			if cAuto != exitUsage || outAuto != "" {
 				t.Fatalf("%v: expected exit 2 and empty stdout, got code=%d out=%q err=%q", inv.argv, cAuto, outAuto, errAuto)
 			}
-			if !strings.Contains(errAuto, "gw aws-ip") || !strings.Contains(errAuto, "--source-ip auto") {
-				t.Fatalf("%v: expected stderr hint for gw aws-ip / --source-ip auto, got %q", inv.argv, errAuto)
+			if !strings.Contains(errAuto, "explicit IP") || !strings.Contains(errAuto, "--source-ip auto") || strings.Contains(errAuto, "aws-ip") {
+				t.Fatalf("%v: expected stderr hint for explicit IP / --source-ip auto without aws-ip, got %q", inv.argv, errAuto)
 			}
 		}
 	}
