@@ -145,6 +145,9 @@ func runSanitizedGit(ctx context.Context, gitBin, dir string, args ...string) (s
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
 	err = cmd.Run()
+	if err != nil && runCtx.Err() != nil && !errors.Is(err, runCtx.Err()) {
+		err = fmt.Errorf("%w: %w", runCtx.Err(), err)
+	}
 	return outBuf.Bytes(), errBuf.Bytes(), err
 }
 
@@ -226,7 +229,7 @@ func checkGitState(ctx context.Context, stateDir string, getenv GetenvFunc, veri
 			if strings.Contains(string(errOut), "not a git repository") {
 				return nil
 			}
-			return rejectPath("git repository check failed for %s", stateDir)
+			return rejectPath("git repository check failed for %s: %v", stateDir, err)
 		}
 
 		lines := strings.Split(strings.TrimRight(string(out), "\r\n"), "\n")
@@ -250,7 +253,7 @@ func checkGitState(ctx context.Context, stateDir string, getenv GetenvFunc, veri
 
 		topOut, _, err := runSanitizedGit(ctx, gitBin, searchDir, "rev-parse", "--show-toplevel")
 		if err != nil {
-			return rejectPath("git rev-parse --show-toplevel failed for %s", stateDir)
+			return rejectPath("git rev-parse --show-toplevel failed for %s: %v", stateDir, err)
 		}
 		topLevel := filepath.Clean(strings.TrimRight(string(topOut), "\r\n"))
 
@@ -267,7 +270,7 @@ func checkGitState(ctx context.Context, stateDir string, getenv GetenvFunc, veri
 		// characters in directory names are matched literally.
 		lsOut, _, err := runSanitizedGit(ctx, gitBin, topLevel, "ls-files", "-z", "--", ":(literal)"+relSlash)
 		if err != nil {
-			return rejectPath("git tracked-file check failed for %s", relSlash)
+			return rejectPath("git tracked-file check failed for %s: %v", relSlash, err)
 		}
 		if len(lsOut) > 0 {
 			return rejectPath("%s is tracked by git; remove it from the git index or choose a different %s", relSlash, EnvDir)
