@@ -303,16 +303,6 @@ var knownSOPSMetadataFields = map[string]struct{}{
 	"key_groups":                {},
 }
 
-// LoadFile reads a SOPS-encrypted YAML file from disk, verifies its SOPS metadata
-// against opts.Policy, decrypts it in memory, and strictly parses Config.
-func LoadFile(path string, opts LoadOptions) (*Config, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read config file: %w", err)
-	}
-	return DecryptAndLoad(raw, opts)
-}
-
 // StartupLoadOptions adds the interactive providers declared by the candidate.
 func StartupLoadOptions(encryptedYAML []byte, opts LoadOptions) (LoadOptions, error) {
 	if opts.AutoSymRecipient {
