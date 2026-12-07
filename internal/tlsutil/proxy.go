@@ -1,0 +1,374 @@
+package tlsutil
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"golang.org/x/net/http/httpproxy"
+)
+
+const (
+	defaultHandshakeTimeout = 10 * time.Second
+	defaultRequestTimeout   = 30 * time.Second
+	defaultIdleConnTimeout  = 60 * time.Second
+)
+
+// ProxyConfig configures explicit HTTP/HTTPS CONNECT proxying for gateway HTTPS
+// and SSH connections.
+type ProxyConfig struct {
+	HTTPSProxy   string
+	NOProxy      string
+	ProxyCAFile  string
+	ProxyRootCAs *x509.CertPool
+	DialTimeout  time.Duration
+}
+
+// ProxyConfigFromEnv reads HTTPS_PROXY/https_proxy, NO_PROXY/no_proxy, and
+// GW_PROXY_CA_FILE from the process environment.
+func ProxyConfigFromEnv() ProxyConfig {
+	httpsProxy := os.Getenv("HTTPS_PROXY")
+	if httpsProxy == "" {
+		httpsProxy = os.Getenv("https_proxy")
+	}
+	noProxy := os.Getenv("NO_PROXY")
+	if noProxy == "" {
+		noProxy = os.Getenv("no_proxy")
+	}
+	return ProxyConfig{
+		HTTPSProxy:  httpsProxy,
+		NOProxy:     noProxy,
+		ProxyCAFile: os.Getenv("GW_PROXY_CA_FILE"),
+	}
+}
+
+// ProxyDialer dials target addresses directly or through an explicit HTTP or
+// HTTPS CONNECT proxy, honoring standard Go NO_PROXY bypass rules. For an HTTPS
+// proxy, the outer TLS handshake uses proxy-only roots (system roots or
+// GW_PROXY_CA_FILE) and never presents gateway pins or enrollment client
+// certificates.
+type ProxyDialer struct {
+	proxyURL     *url.URL
+	proxyAddr    string
+	proxyHost    string
+	proxyAuth    string
+	proxyRootCAs *x509.CertPool
+	proxyFunc    func(*url.URL) (*url.URL, error)
+	dialTimeout  time.Duration
+	dialer       *net.Dialer
+}
+
+// NewProxyDialer validates cfg and constructs a ProxyDialer. Error messages
+// never include raw proxy URLs or credentials.
+func NewProxyDialer(cfg ProxyConfig) (*ProxyDialer, error) {
+	timeout := cfg.DialTimeout
+	if timeout <= 0 {
+		timeout = defaultHandshakeTimeout
+	}
+	d := &ProxyDialer{
+		dialTimeout: timeout,
+		dialer:      &net.Dialer{Timeout: timeout},
+	}
+
+	rawProxy := strings.TrimSpace(cfg.HTTPSProxy)
+	if rawProxy == "" {
+		return d, nil
+	}
+	u, err := url.Parse(rawProxy)
+	if err != nil {
+		// Fixed error string avoids echoing credentials embedded in malformed proxy URLs.
+		return nil, errors.New("tlsutil: invalid HTTPS_PROXY URL")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return nil, fmt.Errorf("tlsutil: unsupported proxy scheme %q (want http or https)", u.Scheme)
+	}
+	host := u.Hostname()
+	if host == "" {
+		return nil, errors.New("tlsutil: HTTPS_PROXY missing host")
+	}
+	port := u.Port()
+	if port == "" {
+		if scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	d.proxyURL = u
+	d.proxyHost = host
+	d.proxyAddr = net.JoinHostPort(host, port)
+	if u.User != nil {
+		pass, _ := u.User.Password()
+		cred := u.User.Username() + ":" + pass
+		d.proxyAuth = "Basic " + base64.StdEncoding.EncodeToString([]byte(cred))
+	}
+	hpCfg := &httpproxy.Config{
+		HTTPSProxy: rawProxy,
+		NoProxy:    cfg.NOProxy,
+	}
+	d.proxyFunc = hpCfg.ProxyFunc()
+
+	if scheme == "https" {
+		if cfg.ProxyRootCAs != nil {
+			d.proxyRootCAs = cfg.ProxyRootCAs
+		} else if p := strings.TrimSpace(cfg.ProxyCAFile); p != "" {
+			pemBytes, err := os.ReadFile(p)
+			if err != nil {
+				return nil, fmt.Errorf("tlsutil: read GW_PROXY_CA_FILE: %w", err)
+			}
+			pool := x509.NewCertPool()
+			if !pool.AppendCertsFromPEM(pemBytes) {
+				return nil, errors.New("tlsutil: GW_PROXY_CA_FILE contains no valid PEM certificates")
+			}
+			d.proxyRootCAs = pool
+		}
+	}
+	return d, nil
+}
+
+func capContextDeadline(ctx context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
+	if limit <= 0 {
+		return ctx, func() {}
+	}
+	wantDeadline := time.Now().Add(limit)
+	if existing, ok := ctx.Deadline(); ok && existing.Before(wantDeadline) {
+		return ctx, func() {}
+	}
+	return context.WithDeadline(ctx, wantDeadline)
+}
+
+func (d *ProxyDialer) shouldUseProxy(targetAddr string) bool {
+	if d == nil || d.proxyURL == nil || d.proxyFunc == nil {
+		return false
+	}
+	u := &url.URL{Scheme: "https", Host: targetAddr}
+	selected, err := d.proxyFunc(u)
+	return err == nil && selected != nil
+}
+
+// DialContext connects to targetAddr ("host:port") either directly (when
+// unproxied or matched by NO_PROXY) or through an HTTP/HTTPS CONNECT tunnel,
+// capping the entire TCP + outer-TLS + CONNECT negotiation by the earlier of
+// ctx's deadline and the configured DialTimeout.
+func (d *ProxyDialer) DialContext(ctx context.Context, network, targetAddr string) (net.Conn, error) {
+	timeout := defaultHandshakeTimeout
+	dialer := &net.Dialer{Timeout: timeout}
+	if d != nil {
+		if d.dialTimeout > 0 {
+			timeout = d.dialTimeout
+		}
+		if d.dialer != nil {
+			dialer = d.dialer
+		}
+	}
+
+	dialCtx, cancel := capContextDeadline(ctx, timeout)
+	defer cancel()
+
+	if !d.shouldUseProxy(targetAddr) {
+		return dialer.DialContext(dialCtx, network, targetAddr)
+	}
+
+	conn, err := dialer.DialContext(dialCtx, network, d.proxyAddr)
+	if err != nil {
+		return nil, fmt.Errorf("tlsutil: dial proxy %s: %w", d.proxyAddr, err)
+	}
+
+	if strings.EqualFold(d.proxyURL.Scheme, "https") {
+		// Distinct outer TLS handshake for the HTTPS proxy ONLY:
+		// verifies proxy hostname against proxy roots (system or GW_PROXY_CA_FILE),
+		// never sends gateway pin or enrollment client cert.
+		proxyTLS := &tls.Config{
+			MinVersion:             tls.VersionTLS12,
+			ServerName:             d.proxyHost,
+			RootCAs:                d.proxyRootCAs,
+			SessionTicketsDisabled: true,
+		}
+		tlsConn := tls.Client(conn, proxyTLS)
+		if err := tlsConn.HandshakeContext(dialCtx); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("tlsutil: outer HTTPS proxy handshake failed: %w", err)
+		}
+		conn = tlsConn
+	}
+
+	if deadline, ok := dialCtx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+	stopCancel := context.AfterFunc(dialCtx, func() {
+		_ = conn.SetDeadline(time.Now())
+	})
+	defer stopCancel()
+
+	connectReq := &http.Request{
+		Method: http.MethodConnect,
+		URL:    &url.URL{Opaque: targetAddr},
+		Host:   targetAddr,
+		Header: make(http.Header),
+	}
+	if d.proxyAuth != "" {
+		connectReq.Header.Set("Proxy-Authorization", d.proxyAuth)
+	}
+	if err := connectReq.Write(conn); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("tlsutil: write CONNECT request: %w", err)
+	}
+
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, connectReq)
+	if err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("tlsutil: read CONNECT response: %w", err)
+	}
+	_ = resp.Body.Close()
+
+	// Do not follow CONNECT redirects; require exact 200 OK.
+	if resp.StatusCode != http.StatusOK {
+		_ = conn.Close()
+		return nil, fmt.Errorf("tlsutil: proxy CONNECT rejected with status %d", resp.StatusCode)
+	}
+
+	stopCancel()
+	if err := dialCtx.Err(); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	_ = conn.SetDeadline(time.Time{})
+	if br.Buffered() > 0 {
+		return &bufferedConn{Conn: conn, br: br}, nil
+	}
+	return conn, nil
+}
+
+type bufferedConn struct {
+	net.Conn
+	br *bufio.Reader
+}
+
+func (c *bufferedConn) Read(p []byte) (int, error) {
+	return c.br.Read(p)
+}
+
+// PinnedHTTPClientOptions configures NewPinnedGatewayHTTPClient.
+type PinnedHTTPClientOptions struct {
+	ClientCert            *tls.Certificate
+	Now                   func() time.Time
+	HandshakeTimeout      time.Duration
+	ResponseHeaderTimeout time.Duration
+	RequestTimeout        time.Duration
+	IdleConnTimeout       time.Duration
+}
+
+type originBoundTransport struct {
+	origin CanonicalOrigin
+	base   *http.Transport
+}
+
+func (t *originBoundTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req == nil || req.URL == nil {
+		return nil, errors.New("tlsutil: request URL is required")
+	}
+	if req.URL.Scheme != "https" {
+		return nil, errors.New("tlsutil: pinned gateway client requires lowercase https scheme")
+	}
+	if req.URL.User != nil {
+		return nil, errors.New("tlsutil: request URL must not include credentials")
+	}
+	reqOrigin, err := CanonicalizeOrigin("https://" + req.URL.Host)
+	if err != nil || reqOrigin.Canonical != t.origin.Canonical {
+		return nil, errors.New("tlsutil: request origin does not match pinned gateway origin")
+	}
+	if req.Host != "" {
+		hostOrigin, err := CanonicalizeOrigin("https://" + req.Host)
+		if err != nil || hostOrigin.Canonical != t.origin.Canonical {
+			return nil, errors.New("tlsutil: request Host header does not match pinned gateway origin")
+		}
+	}
+	return t.base.RoundTrip(req)
+}
+
+func (t *originBoundTransport) CloseIdleConnections() {
+	t.base.CloseIdleConnections()
+}
+
+// NewPinnedGatewayHTTPClient builds an *http.Client strictly bound to origin:
+// plaintext http:// URLs, mismatched hosts/ports, and conflicting Host header
+// overrides are rejected before any outbound dial. Allowed HTTPS requests dial
+// origin over proxyDialer (when configured) and perform a separate pinned
+// TLS 1.3 + X25519MLKEM768 handshake inside the channel, with redirects
+// disabled and finite handshake and total request/body deadlines.
+func NewPinnedGatewayHTTPClient(origin CanonicalOrigin, pins []PinnedSPKI, proxyDialer *ProxyDialer, opts PinnedHTTPClientOptions) (*http.Client, error) {
+	tlsCfg, err := PinnedGatewayTLSConfig(origin, pins, PinnedTLSOptions{
+		ClientCert: opts.ClientCert,
+		Now:        opts.Now,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if proxyDialer == nil {
+		proxyDialer, err = NewProxyDialer(ProxyConfig{})
+		if err != nil {
+			return nil, err
+		}
+	}
+	handshakeTimeout := opts.HandshakeTimeout
+	if handshakeTimeout <= 0 {
+		handshakeTimeout = defaultHandshakeTimeout
+	}
+	respHeaderTimeout := opts.ResponseHeaderTimeout
+	if respHeaderTimeout <= 0 {
+		respHeaderTimeout = defaultRequestTimeout
+	}
+	requestTimeout := opts.RequestTimeout
+	if requestTimeout <= 0 {
+		requestTimeout = defaultRequestTimeout
+	}
+	idleTimeout := opts.IdleConnTimeout
+	if idleTimeout <= 0 {
+		idleTimeout = defaultIdleConnTimeout
+	}
+
+	targetAddr := origin.DialAddr()
+	base := &http.Transport{
+		Proxy: nil, // never reuse gateway TLS config for HTTPS proxies
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			return nil, errors.New("tlsutil: plaintext HTTP dials are forbidden on pinned gateway client")
+		},
+		DialTLSContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			dialCtx, cancel := capContextDeadline(ctx, handshakeTimeout)
+			defer cancel()
+			rawConn, err := proxyDialer.DialContext(dialCtx, network, targetAddr)
+			if err != nil {
+				return nil, err
+			}
+			innerTLS := tls.Client(rawConn, tlsCfg.Clone())
+			if err := innerTLS.HandshakeContext(dialCtx); err != nil {
+				_ = rawConn.Close()
+				return nil, err
+			}
+			return innerTLS, nil
+		},
+		TLSHandshakeTimeout:   handshakeTimeout,
+		ResponseHeaderTimeout: respHeaderTimeout,
+		IdleConnTimeout:       idleTimeout,
+	}
+
+	return &http.Client{
+		Transport: &originBoundTransport{origin: origin, base: base},
+		Timeout:   requestTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return errors.New("tlsutil: redirects are disallowed for gateway requests")
+		},
+	}, nil
+}
