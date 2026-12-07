@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -39,9 +40,10 @@ type testGateway struct {
 	stateDir    string
 	namespaceID string
 
-	mu  sync.Mutex
-	now time.Time
-	ca  *agentpki.CA
+	mu     sync.Mutex
+	now    time.Time
+	ca     *agentpki.CA
+	maxAge time.Duration
 
 	svc    *enroll.Service
 	server *http.Server
@@ -50,6 +52,7 @@ type testGateway struct {
 	enrollHits atomic.Int64
 	checkHits  atomic.Int64
 	renewHits  atomic.Int64
+	capsHits   atomic.Int64
 
 	lastAuthLeafMu  sync.Mutex
 	lastAuthLeafDER []byte
@@ -112,6 +115,7 @@ func startTestGateway(t *testing.T, baseNow time.Time) *testGateway {
 		namespaceID: rep.NamespaceID,
 		now:         baseNow,
 		ca:          ca,
+		maxAge:      30 * 24 * time.Hour,
 	}
 
 	gw.svc = enroll.NewService(enroll.WithClock(gw.Now))
@@ -143,6 +147,50 @@ func startTestGateway(t *testing.T, baseNow time.Time) *testGateway {
 	mux.HandleFunc(enroll.RouteRenew, func(w http.ResponseWriter, r *http.Request) {
 		gw.renewHits.Add(1)
 		gw.svc.ServeRenew(w, r)
+	})
+	mux.HandleFunc(RouteCapabilities, func(w http.ResponseWriter, r *http.Request) {
+		gw.capsHits.Add(1)
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			_, _ = w.Write([]byte(`{"error":{"code":"method_not_allowed","message":"GET is required"}}`))
+			return
+		}
+		p, apiErr := gw.svc.AuthenticateRequest(r)
+		if apiErr != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(apiErr.Status)
+			fmt.Fprintf(w, `{"error":{"code":%q,"message":%q}}`, apiErr.Code, apiErr.Message)
+			return
+		}
+		gw.mu.Lock()
+		exp := p.EnrolledAt().Add(gw.maxAge)
+		if gw.ca != nil && gw.ca.Cert != nil && gw.ca.Cert.NotAfter.Before(exp) {
+			exp = gw.ca.Cert.NotAfter
+		}
+		gw.mu.Unlock()
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(CapabilitiesResponse{
+			PrincipalID:         p.ID(),
+			Name:                p.Name(),
+			Client:              p.Client(),
+			EnrolledAt:          p.EnrolledAt(),
+			NotBefore:           p.NotBefore(),
+			NotAfter:            p.NotAfter(),
+			EnrollmentExpiresAt: exp,
+			Permissions:         []PermissionCapability{},
+			RepoPolicies:        []RepoPolicyCapability{},
+			Boxes:               []BoxCapability{},
+			Secrets:             []SecretCapability{},
+			Lifetimes: LifetimesCapability{
+				Default: "1h",
+				Maximum: "365d",
+				Options: []string{"default", "duration", "never"},
+			},
+			BranchPrefix: p.BranchPrefix().String(),
+			LiveGrants:   []RequestPairResult{},
+		})
 	})
 	mux.HandleFunc("/gw/v1/test-auth", func(w http.ResponseWriter, r *http.Request) {
 		p, apiErr := gw.svc.AuthenticateRequest(r)
@@ -212,11 +260,12 @@ func (g *testGateway) runtimeConfig(cutoff *time.Time, certLife, maxAge time.Dur
 
 func (g *testGateway) reload(ca *agentpki.CA, cutoff *time.Time, certLife, maxAge time.Duration) {
 	g.t.Helper()
+	g.mu.Lock()
 	if ca != nil {
-		g.mu.Lock()
 		g.ca = ca
-		g.mu.Unlock()
 	}
+	g.maxAge = maxAge
+	g.mu.Unlock()
 	if err := g.svc.Reload(g.runtimeConfig(cutoff, certLife, maxAge)); err != nil {
 		g.t.Fatalf("svc.Reload: %v", err)
 	}
@@ -934,13 +983,12 @@ func TestE2EHTTP503CertificateExpiredDoesNotAuthorizeReplacement(t *testing.T) {
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	gw := startTestGateway(t, baseNow)
 
-	// Wrap handler so POST /gw/v1/renew returns 503 certificate_expired
-	// (simulating server failing to publish a newly signed leaf while presented
-	// leaf is still valid) with an untrusted message containing a probe string.
+	// Wrap handler so GET /gw/v1/capabilities returns 503 certificate_expired
+	// with an untrusted message containing a probe string.
 	origHandler := gw.server.Handler
 	var inject503 atomic.Bool
 	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == enroll.RouteRenew && inject503.Load() {
+		if r.URL.Path == RouteCapabilities && inject503.Load() {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(`{"error":{"code":"certificate_expired","message":"UNTRUSTED_SERVER_BODY_LEAK"}}`))
@@ -986,6 +1034,98 @@ func TestE2EHTTP503CertificateExpiredDoesNotAuthorizeReplacement(t *testing.T) {
 	}
 }
 
+func TestE2EHTTP403IdentityInactivePreservesGeneration(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	gw := startTestGateway(t, baseNow)
+
+	origHandler := gw.server.Handler
+	var injectInactive atomic.Bool
+	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == RouteCapabilities && injectInactive.Load() {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"code":"identity_inactive","message":"This identity no longer has access."}}`))
+			return
+		}
+		origHandler.ServeHTTP(w, r)
+	})
+
+	workDir := t.TempDir()
+	gwDir := filepath.Join(workDir, ".gw")
+	first, err := Init(context.Background(), InitOptions{
+		Cwd:    workDir,
+		Slug:   "ambig403",
+		Getenv: gw.env(gwDir),
+		Now:    gw.Now,
+	})
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	enrollsBefore := gw.enrollHits.Load()
+	checksBefore := gw.checkHits.Load()
+	injectInactive.Store(true)
+
+	_, err = Init(context.Background(), InitOptions{
+		Cwd:    workDir,
+		Slug:   "ambig403",
+		Getenv: gw.env(gwDir),
+		Now:    gw.Now,
+	})
+	if err == nil {
+		t.Fatal("expected Init to refuse replacement on ambiguous 403 identity_inactive")
+	}
+	if gw.enrollHits.Load() != enrollsBefore {
+		t.Fatalf("403 identity_inactive triggered /enroll POST (%d -> %d)", enrollsBefore, gw.enrollHits.Load())
+	}
+	if gw.checkHits.Load() != checksBefore {
+		t.Fatalf("403 identity_inactive triggered /enroll/check (%d -> %d)", checksBefore, gw.checkHits.Load())
+	}
+
+	ws, err := DiscoverExisting(context.Background(), workDir, gw.envNoToken(gwDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	curID, err := ws.CurrentGenerationID()
+	if err != nil || curID != first.Generation {
+		t.Fatalf("403 identity_inactive replaced active generation: got %q (%v), want %q", curID, err, first.Generation)
+	}
+}
+
+func TestWorkspaceLockContextCancellation(t *testing.T) {
+	ws := createValidTestWorkspace(t, filepath.Join(t.TempDir(), ".gw"))
+	defer ws.Close()
+
+	held, err := ws.LockExclusive()
+	if err != nil {
+		t.Fatalf("LockExclusive: %v", err)
+	}
+	defer held.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	if _, err := ws.LockExclusiveContext(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("LockExclusiveContext err = %v, want context.DeadlineExceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("LockExclusiveContext took too long to abort: %s", elapsed)
+	}
+
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		_, lErr := ws.LockSharedContext(ctx2)
+		errCh <- lErr
+	}()
+	cancel2()
+	if lErr := <-errCh; !errors.Is(lErr, context.Canceled) {
+		t.Fatalf("LockSharedContext err = %v, want context.Canceled", lErr)
+	}
+}
+
 func TestE2EDefaultSlugUsesWorkspaceBasenameFromNestedSubdir(t *testing.T) {
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	gw := startTestGateway(t, baseNow)
@@ -1017,7 +1157,7 @@ func TestE2EDefaultSlugUsesWorkspaceBasenameFromNestedSubdir(t *testing.T) {
 	}
 }
 
-func TestE2EDuplicateInitNearLeafExpiryPersistsRenewedLeaf(t *testing.T) {
+func TestE2EDuplicateInitNearLeafExpiryUsesReadOnlyCapabilitiesProbe(t *testing.T) {
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	gw := startTestGateway(t, baseNow)
 
@@ -1037,9 +1177,8 @@ func TestE2EDuplicateInitNearLeafExpiryPersistsRenewedLeaf(t *testing.T) {
 	// Advance to 10 minutes before the 7-day leaf expires.
 	gw.Advance(7*24*time.Hour - 10*time.Minute)
 
-	// Duplicate gw init probes /gw/v1/renew (which issues a renewed leaf and
-	// charges the hourly throttle). Init must persist the renewed leaf under
-	// the existing generation rather than discarding it, then refuse replacement.
+	// Duplicate gw init probes read-only GET /gw/v1/capabilities (never
+	// POST /gw/v1/renew), so it does not charge the hourly renewal throttle.
 	_, err = Init(context.Background(), InitOptions{
 		Cwd:    workDir,
 		Slug:   "near-exp",
@@ -1049,11 +1188,33 @@ func TestE2EDuplicateInitNearLeafExpiryPersistsRenewedLeaf(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "already has an active enrollment") {
 		t.Fatalf("expected active-enrollment refusal, got %v", err)
 	}
+	if gw.capsHits.Load() != 1 {
+		t.Fatalf("expected 1 GET /gw/v1/capabilities probe, got %d", gw.capsHits.Load())
+	}
+	if gw.renewHits.Load() != 0 {
+		t.Fatalf("read-only replacement probe must not hit POST /gw/v1/renew, got %d hits", gw.renewHits.Load())
+	}
 
-	// Advance +11 minutes (1 minute PAST the original leaf's expiry, still
-	// within the 1-hour server renewal throttle). The persisted renewed leaf
-	// must allow OpenGatewaySession to open and authenticate cleanly.
-	gw.Advance(11 * time.Minute)
+	// Advance +5 minutes (still 5 minutes before original leaf expiry):
+	// OpenGatewaySession can renew immediately without hitting any 1h throttle,
+	// and remains usable past the original leaf's expiry.
+	gw.Advance(5 * time.Minute)
+	sess1, err := OpenGatewaySession(context.Background(), SessionOptions{
+		Cwd:    workDir,
+		Mode:   CallModeControl,
+		Getenv: gw.envNoToken(gwDir),
+		Now:    gw.Now,
+	})
+	if err != nil {
+		t.Fatalf("OpenGatewaySession near expiry failed: %v", err)
+	}
+	if !sess1.Renewed || gw.renewHits.Load() != 1 {
+		t.Fatalf("expected renewal to succeed unthrottled (Renewed=%v, renewHits=%d)", sess1.Renewed, gw.renewHits.Load())
+	}
+	_ = sess1.Close()
+
+	// Advance +10 minutes (5 minutes PAST the original leaf's expiry).
+	gw.Advance(10 * time.Minute)
 	sess, err := OpenGatewaySession(context.Background(), SessionOptions{
 		Cwd:    workDir,
 		Mode:   CallModeControl,
@@ -1061,7 +1222,7 @@ func TestE2EDuplicateInitNearLeafExpiryPersistsRenewedLeaf(t *testing.T) {
 		Now:    gw.Now,
 	})
 	if err != nil {
-		t.Fatalf("OpenGatewaySession failed after near-expiry duplicate init: %v", err)
+		t.Fatalf("OpenGatewaySession failed after near-expiry renewal: %v", err)
 	}
 	defer sess.Close()
 	if sess.Generation.ID != first.Generation || sess.Generation.Record.Name != first.Name {
