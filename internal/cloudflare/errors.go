@@ -3,19 +3,11 @@ package cloudflare
 import (
 	"errors"
 	"fmt"
-	"strings"
-
-	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 )
-
-// MintFailureAuditReason identifies grant pairs dropped after minting failed.
-const MintFailureAuditReason = "cloudflare_mint_failed"
 
 const notConfigured = "cloudflare is not configured"
 
 var (
-	// ErrCloudflareMint means the gateway could not issue a granted pair.
-	ErrCloudflareMint = errors.New("cloudflare token could not be created")
 	// ErrGrantEnded is returned when the grant ended before a token was ready.
 	ErrGrantEnded = errors.New("grant ended")
 	// ErrScope means a scope is unusable or does not fit the requested target.
@@ -23,25 +15,6 @@ var (
 	// ErrMint means the token could not be created or used.
 	ErrMint = errors.New("cloudflare token unavailable")
 )
-
-// UnconfiguredMintError reports an attempted reservation without a manager.
-func UnconfiguredMintError(pair grantval.Pair) error {
-	return fmt.Errorf("%w for %s: %s", ErrCloudflareMint, pair, notConfigured)
-}
-
-// MintFailuresError reports why none of the requested pairs could be issued.
-func MintFailuresError(reasons []string) error {
-	return fmt.Errorf("%w (%s); request the pair again", ErrCloudflareMint, strings.Join(reasons, "; "))
-}
-
-// MintFailureReason returns the public reason shown for a dropped pair.
-func MintFailureReason(err error) string {
-	var cfErr *Error
-	if errors.As(err, &cfErr) {
-		return cfErr.Error()
-	}
-	return "the grant ended"
-}
 
 // Error carries a message written by the gateway, safe to show agents, and
 // the underlying cause, which may hold Cloudflare's own text and only goes to
