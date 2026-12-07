@@ -91,13 +91,16 @@ type ghFlagParseErr struct {
 	msg            string
 }
 
+var ghRepoOptSpecs = []ghOptSpec{
+	{long: "repo", short: 'R', kind: ghOptString},
+}
+
 func parseGHCommandFlags(args []string, specs []ghOptSpec) (ghParsedOpts, *ghFlagParseErr) {
-	byLong := make(map[string]ghOptSpec, len(specs)+2)
-	byShort := make(map[byte]ghOptSpec, len(specs)+2)
-	allSpecs := make([]ghOptSpec, 0, len(specs)+2)
+	byLong := make(map[string]ghOptSpec, len(specs)+1)
+	byShort := make(map[byte]ghOptSpec, len(specs)+1)
+	allSpecs := make([]ghOptSpec, 0, len(specs)+1)
 	allSpecs = append(allSpecs,
 		ghOptSpec{long: "help", short: 'h', kind: ghOptBool},
-		ghOptSpec{long: "repo", short: 'R', kind: ghOptString},
 	)
 	allSpecs = append(allSpecs, specs...)
 	for _, s := range allSpecs {
@@ -133,7 +136,14 @@ func parseGHCommandFlags(args []string, specs []ghOptSpec) (ghParsedOpts, *ghFla
 		case ghOptStringSlice:
 			items, err := splitGHStringSliceValue(val)
 			if err != nil {
-				return &ghFlagParseErr{msg: fmt.Sprintf("invalid value for --%s", sp.long)}
+				flagDesc := "--" + sp.long
+				if sp.short != 0 {
+					flagDesc = fmt.Sprintf("-%c, --%s", sp.short, sp.long)
+				}
+				return &ghFlagParseErr{
+					msg: fmt.Sprintf("invalid argument %q for %q flag: %s",
+						gwclient.SanitizeDisplayText(val), flagDesc, gwclient.SanitizeDisplayText(err.Error())),
+				}
 			}
 			out.slices[sp.long] = append(out.slices[sp.long], items...)
 			out.stringSet[sp.long] = true
@@ -260,61 +270,64 @@ func splitGHStringSliceValue(val string) ([]string, error) {
 		return nil, nil
 	}
 	r := csv.NewReader(strings.NewReader(val))
-	items, err := r.Read()
-	if err != nil {
-		return strings.Split(val, ","), nil
-	}
-	return items, nil
+	return r.Read()
 }
 
-// extractGHCommandPath locates up to maxWords non-flag command words before "--",
-// skipping flags (and flag arguments) using cobra's persistent-flag rules so
-// `-R owner/repo` or `--help` may appear before, between, or after verbs.
-func extractGHCommandPath(args []string, maxWords int) (words []string, rest []string, sawHelp bool) {
-	picked := make(map[int]bool, maxWords)
-	for i := 0; i < len(args); i++ {
+// extractGHCommandWords scans only persistent flags (`-h`/`--help` and
+// `-R`/`--repo`) to collect up to 2 command words (`<group> <subcommand>`, or
+// up to 3 words for `help <group> <subcommand>`), stopping at `--` or any
+// non-persistent flag so `parseGHCommandFlags` diagnoses flag errors accurately.
+func extractGHCommandWords(args []string) (words []string, rest []string) {
+	maxWords := 2
+	picked := make(map[int]bool, 3)
+	for i := 0; i < len(args) && len(words) < maxWords; i++ {
 		arg := args[i]
 		if arg == "--" {
 			break
 		}
-		if arg == "--help" || arg == "-h" || strings.HasPrefix(arg, "--help=") {
-			sawHelp = true
-			continue
-		}
 		if strings.HasPrefix(arg, "--") {
-			if strings.Contains(arg, "=") {
+			name, _, hasEq := strings.Cut(arg[2:], "=")
+			if name == "help" {
 				continue
 			}
-			// Any non-boolean long flag (such as --repo or a subcommand value flag)
-			// consumes a following non-flag token.
-			if i+1 < len(args) && args[i+1] != "--" && !strings.HasPrefix(args[i+1], "-") {
-				i++
+			if name == "repo" && (len(words) == 0 || words[0] != "help") {
+				if !hasEq && i+1 < len(args) {
+					i++
+				}
+				continue
 			}
-			continue
+			break
 		}
 		if strings.HasPrefix(arg, "-") && arg != "-" {
 			shorts := arg[1:]
-			if strings.Contains(shorts, "h") && !strings.Contains(shorts, "=") {
-				// Only mark help if 'h' precedes any value-consuming short flag like 'R'.
-				rIdx := strings.IndexByte(shorts, 'R')
-				hIdx := strings.IndexByte(shorts, 'h')
-				if rIdx < 0 || hIdx < rIdx {
-					sawHelp = true
+			stop := false
+			for j := 0; j < len(shorts); j++ {
+				ch := shorts[j]
+				rem := shorts[j+1:]
+				if ch == 'h' {
+					if strings.HasPrefix(rem, "=") {
+						break
+					}
+					continue
 				}
+				if ch == 'R' && (len(words) == 0 || words[0] != "help") {
+					if rem == "" && i+1 < len(args) {
+						i++
+					}
+					break
+				}
+				stop = true
+				break
 			}
-			// Detached short flag like `-R owner/repo` or `-t Title` consumes next non-flag token.
-			if len(shorts) == 1 && shorts[0] != 'h' && shorts[0] != 'd' &&
-				i+1 < len(args) && args[i+1] != "--" && !strings.HasPrefix(args[i+1], "-") {
-				i++
+			if stop {
+				break
 			}
 			continue
 		}
-		if len(words) < maxWords {
-			words = append(words, arg)
-			picked[i] = true
-			if len(words) == 1 && arg == "help" {
-				maxWords = 3
-			}
+		words = append(words, arg)
+		picked[i] = true
+		if len(words) == 1 && arg == "help" {
+			maxWords = 3
 		}
 	}
 
@@ -324,26 +337,13 @@ func extractGHCommandPath(args []string, maxWords int) (words []string, rest []s
 			rest = append(rest, arg)
 		}
 	}
-	return words, rest, sawHelp
-}
-
-func hasHelpFlagBeforeDashDash(args []string) bool {
-	for _, a := range args {
-		if a == "--" {
-			return false
-		}
-		if a == "--help" || a == "-h" || a == "--help=true" {
-			return true
-		}
-	}
-	return false
+	return words, rest
 }
 
 func printGHRootHelp(w io.Writer) {
 	fmt.Fprintln(w, "Usage: gw gh <command> <subcommand> [flags]")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Run supported non-interactive GitHub CLI operations through the gateway.")
-	fmt.Fprintln(w, "Real gh is never executed and no requests are sent directly to GitHub.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, ghSupportedCommandsSummary)
 }
@@ -642,15 +642,16 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 		return emitGHHelp(opts, printGHRootHelp)
 	}
 
-	words, rest, _ := extractGHCommandPath(args, 2)
+	words, rest := extractGHCommandWords(args)
 	if len(words) == 0 {
 		// Only flags or `-- ...` were supplied without a command group.
 		pf, pErr := parseGHCommandFlags(rest, nil)
 		if pErr != nil {
-			if hasHelpFlagBeforeDashDash(rest) {
-				return emitGHHelp(opts, printGHRootHelp)
+			if pErr.unknownFlag {
+				return failGHUnsupported(opts.stderr, pErr.msg)
 			}
-			return failGHUnsupported(opts.stderr, pErr.msg)
+			fmt.Fprintf(opts.stderr, "%s\n", gwclient.SanitizeDisplayText(pErr.msg))
+			return exitGHError
 		}
 		if pf.help && len(pf.positional) == 0 {
 			return emitGHHelp(opts, printGHRootHelp)
@@ -700,12 +701,13 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 	}
 
 	if len(words) == 1 {
-		pf, pErr := parseGHCommandFlags(rest, nil)
+		pf, pErr := parseGHCommandFlags(rest, ghRepoOptSpecs)
 		if pErr != nil {
-			if hasHelpFlagBeforeDashDash(rest) {
-				return emitGHHelp(opts, func(w io.Writer) { printGHGroupHelp(w, group) })
+			if pErr.unknownFlag {
+				return failGHUnsupported(opts.stderr, pErr.msg)
 			}
-			return failGHUnsupported(opts.stderr, pErr.msg)
+			fmt.Fprintf(opts.stderr, "%s\n", gwclient.SanitizeDisplayText(pErr.msg))
+			return exitGHError
 		}
 		if len(pf.positional) > 0 {
 			return failGHUnsupported(opts.stderr, fmt.Sprintf("unsupported command \"%s %s\"", group, pf.positional[0]))
@@ -722,14 +724,12 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 		return failGHUnsupported(opts.stderr, fmt.Sprintf("unsupported command \"%s %s\"", group, rawSub))
 	}
 
-	specs := ghSubcommandFlagSpecs(group, canonSub)
+	specs := append([]ghOptSpec(nil), ghRepoOptSpecs...)
+	specs = append(specs, ghSubcommandFlagSpecs(group, canonSub)...)
 	pf, pErr := parseGHCommandFlags(rest, specs)
 	if pErr != nil {
-		if hasHelpFlagBeforeDashDash(rest) {
-			return emitGHHelp(opts, func(w io.Writer) { printGHSubcommandHelp(w, group, canonSub) })
-		}
 		if pErr.missingJSONArg {
-			_, msg, _ := parseJSONFieldList("", false, ghJSONAllowlist(group, canonSub))
+			_, msg, _ := parseJSONFieldList(nil, false, ghJSONAllowlist(group, canonSub))
 			fmt.Fprint(opts.stderr, msg)
 			return exitGHError
 		}
@@ -791,7 +791,7 @@ func ghSubcommandFlagSpecs(group, canonSub string) []ghOptSpec {
 	case "pr view", "issue view":
 		return []ghOptSpec{
 			{long: "comments", short: 'c', kind: ghOptBool},
-			{long: "json", kind: ghOptString},
+			{long: "json", kind: ghOptStringSlice},
 		}
 	case "pr edit":
 		return []ghOptSpec{
@@ -830,7 +830,7 @@ func ghSubcommandFlagSpecs(group, canonSub string) []ghOptSpec {
 			{long: "commit", short: 'c', kind: ghOptString},
 			{long: "created", kind: ghOptString},
 			{long: "event", short: 'e', kind: ghOptString},
-			{long: "json", kind: ghOptString},
+			{long: "json", kind: ghOptStringSlice},
 			{long: "limit", short: 'L', kind: ghOptString},
 			{long: "status", short: 's', kind: ghOptString},
 			{long: "user", short: 'u', kind: ghOptString},
@@ -1159,7 +1159,7 @@ func execGHView(ctx context.Context, pf ghParsedOpts, opts cliOptions, isPR bool
 
 	var jsonFields []string
 	if pf.stringSet["json"] {
-		fields, errMsg, ok := parseJSONFieldList(pf.strings["json"], true, allowlist)
+		fields, errMsg, ok := parseJSONFieldList(pf.slices["json"], true, allowlist)
 		if !ok {
 			fmt.Fprint(opts.stderr, errMsg)
 			return exitGHError
@@ -1561,7 +1561,7 @@ func execGHRunList(ctx context.Context, pf ghParsedOpts, opts cliOptions) int {
 
 	var jsonFields []string
 	if pf.stringSet["json"] {
-		fields, errMsg, ok := parseJSONFieldList(pf.strings["json"], true, runListJSONFields)
+		fields, errMsg, ok := parseJSONFieldList(pf.slices["json"], true, runListJSONFields)
 		if !ok {
 			fmt.Fprint(opts.stderr, errMsg)
 			return exitGHError
@@ -1571,12 +1571,13 @@ func execGHRunList(ctx context.Context, pf ghParsedOpts, opts cliOptions) int {
 
 	limit := 20
 	if pf.stringSet["limit"] {
-		n, err := strconv.Atoi(pf.strings["limit"])
+		parsedLimit, err := strconv.ParseInt(pf.strings["limit"], 0, 32)
 		if err != nil {
-			fmt.Fprintf(opts.stderr, "invalid argument %q for \"-L, --limit\" flag: integer required\n",
-				gwclient.SanitizeDisplayText(pf.strings["limit"]))
+			fmt.Fprintf(opts.stderr, "invalid argument %q for \"-L, --limit\" flag: %s\n",
+				gwclient.SanitizeDisplayText(pf.strings["limit"]), gwclient.SanitizeDisplayText(err.Error()))
 			return exitGHError
 		}
+		n := int(parsedLimit)
 		if n <= 0 {
 			fmt.Fprintf(opts.stderr, "invalid limit: %d\n", n)
 			return exitGHError
@@ -1588,11 +1589,22 @@ func execGHRunList(ctx context.Context, pf ghParsedOpts, opts cliOptions) int {
 		limit = n
 	}
 
-	status := pf.strings["status"]
-	if pf.stringSet["status"] && !slices.Contains(validGHRunStatuses, status) {
-		fmt.Fprintf(opts.stderr, "invalid argument %q for \"-s, --status\" flag: valid values are {%s}\n",
-			gwclient.SanitizeDisplayText(status), strings.Join(validGHRunStatuses, "|"))
-		return exitGHError
+	status := ""
+	if pf.stringSet["status"] {
+		rawStatus := pf.strings["status"]
+		matched := ""
+		for _, candidate := range validGHRunStatuses {
+			if strings.EqualFold(rawStatus, candidate) {
+				matched = candidate
+				break
+			}
+		}
+		if matched == "" {
+			fmt.Fprintf(opts.stderr, "invalid argument %q for \"-s, --status\" flag: valid values are {%s}\n",
+				gwclient.SanitizeDisplayText(rawStatus), strings.Join(validGHRunStatuses, "|"))
+			return exitGHError
+		}
+		status = matched
 	}
 
 	for _, flagName := range []string{"branch", "commit", "created", "event", "user", "workflow"} {
@@ -1692,18 +1704,11 @@ func printCILogUsage(w io.Writer) {
 
 func runCILog(ctx context.Context, args []string, opts cliOptions) int {
 	pf, pErr := parseGHCommandFlags(args, []ghOptSpec{
+		{long: "repo", short: 'R', kind: ghOptString},
 		{long: "run", kind: ghOptString},
 		{long: "job", kind: ghOptString},
 	})
 	if pErr != nil {
-		if hasHelpFlagBeforeDashDash(args) {
-			var buf bytes.Buffer
-			printCILogUsage(&buf)
-			if !writeCheckedOutput(opts.stdout, opts.stderr, "gw ci-log", buf.Bytes(), "") {
-				return exitError
-			}
-			return exitOK
-		}
 		fmt.Fprintln(opts.stderr, "gw ci-log: invalid flags; run \"gw ci-log --help\" for usage")
 		return exitUsage
 	}
