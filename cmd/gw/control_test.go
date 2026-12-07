@@ -1,0 +1,1683 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+	"unicode"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/namestore"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
+)
+
+func TestParsePositionalPairs(t *testing.T) {
+	cases := []struct {
+		name string
+		in   []string
+		want []gwclient.PairInput
+	}{
+		{
+			name: "permission with single target",
+			in:   []string{"github:read=owner/repo"},
+			want: []gwclient.PairInput{{Permission: "github:read", Target: "owner/repo"}},
+		},
+		{
+			name: "multiple pairs with explicit equals",
+			in:   []string{"github:read=owner/repo1", "github:read=owner/repo2@main"},
+			want: []gwclient.PairInput{
+				{Permission: "github:read", Target: "owner/repo1"},
+				{Permission: "github:read", Target: "owner/repo2@main"},
+			},
+		},
+		{
+			name: "multiple targetless permissions do not collapse",
+			in:   []string{"sign:commit", "ssh:prod-box:ops"},
+			want: []gwclient.PairInput{
+				{Permission: "sign:commit", Target: ""},
+				{Permission: "ssh:prod-box:ops", Target: ""},
+			},
+		},
+		{
+			name: "hetzner label selector with equals inside target",
+			in:   []string{"hcloud:write=staging[env=dev]", "hcloud:write=staging[env=prod]"},
+			want: []gwclient.PairInput{
+				{Permission: "hcloud:write", Target: "staging[env=dev]"},
+				{Permission: "hcloud:write", Target: "staging[env=prod]"},
+			},
+		},
+		{
+			name: "mixed targetless and equals tokens map one-to-one",
+			in:   []string{"aws:assume", "bad=target", "github:read="},
+			want: []gwclient.PairInput{
+				{Permission: "aws:assume", Target: ""},
+				{Permission: "bad", Target: "target"},
+				{Permission: "github:read", Target: ""},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := parsePositionalPairs(tc.in)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("parsePositionalPairs(%v) = %+v, want %+v", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestControlVerbsOfflineHelpAndUsage(t *testing.T) {
+	emptyEnv := func(string) string { return "" }
+
+	helpCases := [][]string{
+		{"--help"},
+		{"-h"},
+		{"help"},
+		{"help", "request"},
+		{"help", "status"},
+		{"help", "release"},
+		{"help", "caps"},
+		{"help", "docs"},
+		{"request", "--help"},
+		{"request", "-h"},
+		{"request", "github:read=owner/repo", "--help"},
+		{"status", "--help"},
+		{"status", "-h"},
+		{"release", "--help"},
+		{"caps", "--help"},
+		{"docs", "--help"},
+	}
+	for _, argv := range helpCases {
+		var out, errOut bytes.Buffer
+		code := run(context.Background(), argv, "", emptyEnv, &out, &errOut, time.Now)
+		if code != exitOK {
+			t.Fatalf("gw %v: exit=%d, want 0 (stderr=%q)", argv, code, errOut.String())
+		}
+		if out.Len() == 0 || errOut.Len() != 0 {
+			t.Fatalf("gw %v: expected stdout help and empty stderr, got out=%q err=%q", argv, out.String(), errOut.String())
+		}
+	}
+
+	// Verify required help copy details (single grammar, repeatable --grant,
+	// status exit codes and bare --wait caveats, and no leaked long-poll jargon).
+	var topHelp bytes.Buffer
+	_ = run(context.Background(), []string{"--help"}, "", emptyEnv, &topHelp, io.Discard, time.Now)
+	for _, want := range []string{
+		"request <permission>[=<target>]...",
+		"release <permission>[=<target>]... | --grant <id> [--grant <id> ...] | --all",
+		"Operational, policy, or canceled-request error",
+	} {
+		if !strings.Contains(topHelp.String(), want) {
+			t.Fatalf("gw --help missing %q:\n%s", want, topHelp.String())
+		}
+	}
+
+	var statusHelp bytes.Buffer
+	_ = run(context.Background(), []string{"status", "--help"}, "", emptyEnv, &statusHelp, io.Discard, time.Now)
+	for _, want := range []string{
+		"exits 0 when approved, 10 when pending, 11 when declined",
+		"12 when expired, and 1 when canceled or on operational error",
+		"or 2 when several are pending",
+		"pass its <request_id>",
+	} {
+		if !strings.Contains(statusHelp.String(), want) {
+			t.Fatalf("gw status --help missing %q:\n%s", want, statusHelp.String())
+		}
+	}
+	for _, unwanted := range []string{"Long-poll", "long-poll", "60s"} {
+		if strings.Contains(statusHelp.String(), unwanted) {
+			t.Fatalf("gw status --help leaked internal polling detail %q:\n%s", unwanted, statusHelp.String())
+		}
+	}
+
+	var releaseHelp bytes.Buffer
+	_ = run(context.Background(), []string{"release", "--help"}, "", emptyEnv, &releaseHelp, io.Discard, time.Now)
+	if !strings.Contains(releaseHelp.String(), "--grant <grant_id> [--grant <grant_id> ...]") {
+		t.Fatalf("gw release --help missing repeatable --grant form:\n%s", releaseHelp.String())
+	}
+
+	usageCases := [][]string{
+		{"help", "unknown-RAW_SENTINEL"},
+		{"request"},
+		{"request", "--unknown-RAW_SENTINEL"},
+		{"request", "github:read=owner/repo", "--lifetime="},
+		{"request", "github:read=owner/repo", "--source-ip="},
+		{"request", "github:read=owner/repo", "--refresh=RAW_SENTINEL"},
+		{"request", "github:read=owner/repo", "--max-redemptions=RAW_SENTINEL"},
+		{"request", "--json="},
+		{"request", "--json", "req.json", "github:read=owner/repo"},
+		{"status", "id1", "id2-RAW_SENTINEL"},
+		{"status", "--unknown=RAW_SENTINEL"},
+		{"release"},
+		{"release", "--all", "github:read=owner/repo-RAW_SENTINEL"},
+		{"release", "--all", "--grant", "gr_RAW_SENTINEL"},
+		{"release", "--grant", ""},
+		{"release", "--all", "--source-ip", "93.184.216.10"},
+		{"release", "--unknown=RAW_SENTINEL"},
+		{"caps", "extra-RAW_SENTINEL"},
+		{"caps", "--unknown=RAW_SENTINEL"},
+		{"docs", "overview", "extra-RAW_SENTINEL"},
+		{"docs", "--unknown=RAW_SENTINEL"},
+	}
+	for _, argv := range usageCases {
+		var out, errOut bytes.Buffer
+		code := run(context.Background(), argv, "", emptyEnv, &out, &errOut, time.Now)
+		if code != exitUsage {
+			t.Fatalf("gw %v: exit=%d, want 2 (stdout=%q stderr=%q)", argv, code, out.String(), errOut.String())
+		}
+		if out.Len() != 0 || errOut.Len() == 0 {
+			t.Fatalf("gw %v: expected empty stdout and non-empty stderr, got out=%q err=%q", argv, out.String(), errOut.String())
+		}
+		if strings.Contains(errOut.String(), "RAW_SENTINEL") {
+			t.Fatalf("gw %v: stderr echoed raw sentinel argument: %q", argv, errOut.String())
+		}
+	}
+}
+
+type cliRealGateway struct {
+	t        *testing.T
+	origin   string
+	pinFile  string
+	token    string
+	approver string
+
+	mu          sync.Mutex
+	now         time.Time
+	ca          *agentpki.CA
+	nsDir       string
+	nsID        string
+	mgr         *credservice.Manager
+	srv         *http.Server
+	waitPolls   atomic.Int64
+	onFirstWait func(reqID string)
+
+	lastRequestBody []byte
+	overrideDocs    string
+	overrideCapsRaw []byte
+}
+
+func cliTestEd25519PEM(t *testing.T) string {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(priv, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(block))
+}
+
+func startCLIRealGateway(t *testing.T, baseNow time.Time, maxIdentityAge time.Duration) *cliRealGateway {
+	t.Helper()
+
+	dir := t.TempDir()
+	nsDir := filepath.Join(dir, "ns")
+	if err := os.Mkdir(nsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := namestore.Init(nsDir)
+	if err != nil {
+		t.Fatalf("namestore.Init: %v", err)
+	}
+	ca, err := agentpki.GenerateCA("cli-control-test CA", baseNow, 365*24*time.Hour)
+	if err != nil {
+		t.Fatalf("GenerateCA: %v", err)
+	}
+
+	srvKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(55),
+		Subject:               pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore:             baseNow.Add(-24 * time.Hour),
+		NotAfter:              baseNow.Add(365 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	srvDER, err := x509.CreateCertificate(rand.Reader, srvTmpl, srvTmpl, srvKey.Public(), srvKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinFile := filepath.Join(dir, "pin.pem")
+	if err := os.WriteFile(pinFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srvDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srvTLSCert := tls.Certificate{
+		Certificate: [][]byte{srvDER},
+		PrivateKey:  srvKey,
+	}
+
+	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := "https://" + rawLn.Addr().String()
+	token := "gwc_cli_control_bootstrap_secret_token________A"
+	approver := "reviewer-1"
+
+	cg := &cliRealGateway{
+		t:        t,
+		origin:   origin,
+		pinFile:  pinFile,
+		token:    token,
+		approver: approver,
+		now:      baseNow,
+		ca:       ca,
+		nsDir:    nsDir,
+		nsID:     rep.NamespaceID,
+	}
+
+	cfg := &config.Config{
+		Instance: "cli-gw",
+		StatusPage: config.StatusPageConfig{
+			Addr:    "127.0.0.1:8444",
+			Cert:    "/tmp/status.crt",
+			Key:     "/tmp/status.key",
+			BaseURL: "https://approve.example.internal",
+		},
+		Agent: config.AgentConfig{
+			HTTPSOrigin: origin,
+			SSHHost:     "ssh.example.internal",
+			SSHPort:     2222,
+		},
+		IDP: config.IDPConfig{
+			Issuer:   "https://idp.example.com",
+			ClientID: "gateway-cli",
+		},
+		Lifetimes: config.LifetimesConfig{
+			Access: config.Duration(time.Hour),
+		},
+		GitHub: githubpolicy.GitHubConfig{
+			Identity: githubpolicy.GitIdentity{
+				Name:  "CLI Signer",
+				Email: "cli-signer@example.com",
+			},
+			Repos: map[string]githubpolicy.RepoPolicy{
+				"example/auto-repo": {AllowedBases: []string{"main"}},
+			},
+		},
+		SSH: sshpolicy.SSHConfig{
+			CAKey: cliTestEd25519PEM(t),
+		},
+		Signing: sshpolicy.SigningConfig{
+			Key: cliTestEd25519PEM(t),
+		},
+		Boxes: map[string]sshpolicy.BoxConfig{
+			"prod-box": {
+				Host:     "prod.internal:22",
+				HostKey:  "ssh-ed25519 AAAA",
+				Accounts: map[string]sshpolicy.BoxAccountConfig{"ops": {Key: "k"}},
+			},
+		},
+		AWS: aws.Config{
+			Templates: map[string]aws.Template{
+				"deploy-role": {
+					SourceIPFromAgent: true,
+					SourceIPs:         []string{"93.184.216.0/24"},
+				},
+			},
+		},
+		Secrets: map[string]secretpolicy.SecretConfig{
+			"svc-api": {
+				Value:        "INTERNAL_UPSTREAM_SECRET_DO_NOT_LEAK",
+				Destinations: []string{"https://svc.example.com"},
+				Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
+			},
+		},
+		Hetzner: hetznerpolicy.HetznerConfig{
+			Projects: map[string]hetznerpolicy.HetznerProjectConfig{
+				"staging": {Token: "HETZNER_SECRET_TOKEN_DO_NOT_LEAK", ScopeLabelKeys: []string{"env"}},
+			},
+		},
+		CredentialGroups: map[string][]string{
+			"auto-gh":     {"github:read example/auto-repo", "github:read example/auto-two"},
+			"auto-aws":    {"aws:assume deploy-role"},
+			"auto-hcloud": {"hcloud:write staging*"},
+			"auto-ssh":    {"ssh:prod-box:ops"},
+			"manual-ops":  {"github:write example/*", "sign:commit"},
+		},
+		Access: map[string]*config.AccessEntry{
+			config.BuiltinPermSessions: {Principals: []string{"user:" + approver}},
+			config.BuiltinPermRevoke:   {Principals: []string{"user:" + approver}},
+			"auto-gh":                  {None: true},
+			"auto-aws":                 {None: true},
+			"auto-hcloud":              {None: true},
+			"auto-ssh":                 {None: true},
+			"manual-ops":               {Principals: []string{"user:" + approver}},
+		},
+		Clients: map[string]config.ClientConfig{
+			"cli-client": {
+				TokenHash: config.HashClientToken(token),
+			},
+		},
+		AgentIdentity: &config.AgentIdentityConfig{
+			NameStateDir:    nsDir,
+			NamespaceID:     rep.NamespaceID,
+			CACert:          string(ca.CertPEM),
+			CAKey:           string(ca.KeyPEM),
+			CertLifetime:    config.Duration(7 * 24 * time.Hour),
+			MaxIdentityAge:  config.Duration(maxIdentityAge),
+			EnrollRateLimit: 100,
+		},
+	}
+
+	mgr, err := credservice.NewUnlocked(
+		cfg,
+		auditlog.New(io.Discard, 50),
+		credservice.WithClock(cg.Now),
+		credservice.WithGitHubRepoResolver(func(_ context.Context, slug string) (int64, error) {
+			switch strings.ToLower(slug) {
+			case "example/auto-repo":
+				return 10, nil
+			case "example/auto-two":
+				return 11, nil
+			case "example/manual-repo":
+				return 20, nil
+			default:
+				return 0, githubpolicy.ErrRepoNotFound
+			}
+		}),
+	)
+	if err != nil {
+		_ = rawLn.Close()
+		t.Fatalf("NewUnlocked: %v", err)
+	}
+	cg.mgr = mgr
+
+	agentOpts := mgr.AgentTLSOptions()
+	agentOpts.Time = cg.Now
+	tlsCfg, err := tlsutil.AgentServerConfig(srvTLSCert, agentOpts)
+	if err != nil {
+		_ = rawLn.Close()
+		_ = mgr.Close()
+		t.Fatalf("AgentServerConfig: %v", err)
+	}
+	tlsLn := tls.NewListener(rawLn, tlsCfg)
+
+	agentHandler := mgr.AgentHandler()
+	cg.srv = &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == gwclient.RouteRequests && r.Method == http.MethodPost {
+				raw, err := io.ReadAll(r.Body)
+				if err == nil {
+					cg.mu.Lock()
+					cg.lastRequestBody = bytes.Clone(raw)
+					cg.mu.Unlock()
+					r.Body = io.NopCloser(bytes.NewReader(raw))
+				}
+			}
+
+			cg.mu.Lock()
+			docsOverride := cg.overrideDocs
+			capsOverride := bytes.Clone(cg.overrideCapsRaw)
+			cg.mu.Unlock()
+
+			if docsOverride != "" && strings.HasPrefix(r.URL.Path, gwclient.RouteDocsPrefix) && r.Method == http.MethodGet {
+				w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, docsOverride)
+				return
+			}
+			if len(capsOverride) > 0 && r.URL.Path == gwclient.RouteCapabilities && r.Method == http.MethodGet {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(capsOverride)
+				return
+			}
+
+			if reqID, ok := strings.CutPrefix(r.URL.Path, gwclient.RouteRequests+"/"); ok && r.URL.Query().Get("wait") != "" {
+				cg.waitPolls.Add(1)
+				cg.mu.Lock()
+				hook := cg.onFirstWait
+				cg.onFirstWait = nil
+				cg.mu.Unlock()
+				if hook != nil {
+					go hook(reqID)
+				}
+			}
+
+			agentHandler.ServeHTTP(w, r)
+		}),
+	}
+	go func() { _ = cg.srv.Serve(tlsLn) }()
+
+	t.Cleanup(func() {
+		_ = cg.srv.Close()
+		_ = mgr.Close()
+	})
+	return cg
+}
+
+func (cg *cliRealGateway) setOnFirstWait(fn func(reqID string)) {
+	cg.mu.Lock()
+	cg.onFirstWait = fn
+	cg.mu.Unlock()
+}
+
+func (cg *cliRealGateway) lastRecordedRequestBody() []byte {
+	cg.mu.Lock()
+	defer cg.mu.Unlock()
+	return bytes.Clone(cg.lastRequestBody)
+}
+
+func (cg *cliRealGateway) approvePendingRequest(reqID string) error {
+	ctx := context.Background()
+	view, err := cg.mgr.ReviewRequest(ctx, reqID, cg.approver, nil)
+	if err != nil {
+		return err
+	}
+	_, err = cg.mgr.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), reqID, cg.approver, nil)
+	return err
+}
+
+func (cg *cliRealGateway) Now() time.Time {
+	cg.mu.Lock()
+	defer cg.mu.Unlock()
+	return cg.now
+}
+
+func (cg *cliRealGateway) Advance(d time.Duration) {
+	cg.mu.Lock()
+	cg.now = cg.now.Add(d)
+	cg.mu.Unlock()
+}
+
+func (cg *cliRealGateway) execCLI(t *testing.T, ctx context.Context, workDir string, withBootstrapToken bool, stdin string, argv ...string) (int, string, string) {
+	t.Helper()
+	return cg.execCLIWithAutoIP(t, ctx, workDir, withBootstrapToken, stdin, func(context.Context, gwclient.GetenvFunc) (string, error) {
+		return "93.184.216.77", nil
+	}, argv...)
+}
+
+func (cg *cliRealGateway) execCLIWithAutoIP(
+	t *testing.T,
+	ctx context.Context,
+	workDir string,
+	withBootstrapToken bool,
+	stdin string,
+	autoIP func(context.Context, gwclient.GetenvFunc) (string, error),
+	argv ...string,
+) (int, string, string) {
+	t.Helper()
+	env := map[string]string{
+		gwclient.EnvOrigin:     cg.origin,
+		gwclient.EnvServerCert: cg.pinFile,
+	}
+	if withBootstrapToken {
+		env[gwclient.EnvClientToken] = cg.token
+	}
+	var stdout, stderr bytes.Buffer
+	code := runWithOptions(ctx, argv, cliOptions{
+		cwd:           workDir,
+		getenv:        func(k string) string { return env[k] },
+		stdin:         strings.NewReader(stdin),
+		stdout:        &stdout,
+		stderr:        &stderr,
+		nowFn:         cg.Now,
+		resolveAutoIP: autoIP,
+	})
+	for _, secret := range []string{
+		cg.token,
+		"PRIVATE KEY",
+		"INTERNAL_UPSTREAM_SECRET_DO_NOT_LEAK",
+		"HETZNER_SECRET_TOKEN_DO_NOT_LEAK",
+	} {
+		if strings.Contains(stdout.String(), secret) || strings.Contains(stderr.String(), secret) {
+			t.Fatalf("gw %v leaked secret %q!\nstdout:\n%s\nstderr:\n%s", argv, secret, stdout.String(), stderr.String())
+		}
+	}
+	return code, stdout.String(), stderr.String()
+}
+
+func TestCLIJSONStrictnessAndExactForwarding(t *testing.T) {
+	baseNow := time.Date(2026, 7, 10, 9, 0, 0, 0, time.UTC)
+	cg := startCLIRealGateway(t, baseNow, 30*24*time.Hour)
+
+	workDir := filepath.Join(t.TempDir(), "json-work")
+	if err := os.Mkdir(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errOut := cg.execCLI(t, context.Background(), workDir, true, "", "init", "--name", "jsonapp")
+	if code != exitOK || errOut != "" {
+		t.Fatalf("gw init: code=%d err=%q", code, errOut)
+	}
+
+	// 1. Duplicate member keys, mis-cased field names, unknown fields, and trailing
+	// tokens must fail before creating any grants on the production AgentHandler.
+	invalidJSONPayloads := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "duplicate lifetime member in defaults",
+			body: `{"pairs":[{"permission":"github:read","target":"example/auto-repo"}],"defaults":{"lifetime":"30m","lifetime":"1h"}}`,
+		},
+		{
+			name: "duplicate permission member in pair",
+			body: `{"pairs":[{"permission":"sign:commit","permission":"github:read","target":"example/auto-repo"}]}`,
+		},
+		{
+			name: "mis-cased top-level Pairs field",
+			body: `{"Pairs":[{"permission":"github:read","target":"example/auto-repo"}]}`,
+		},
+		{
+			name: "mis-cased pair Permission field",
+			body: `{"pairs":[{"Permission":"github:read","target":"example/auto-repo"}]}`,
+		},
+		{
+			name: "unknown field",
+			body: `{"pairs":[{"permission":"github:read","target":"example/auto-repo"}],"extra_member":true}`,
+		},
+		{
+			name: "trailing JSON object",
+			body: `{"pairs":[{"permission":"github:read","target":"example/auto-repo"}]}{}`,
+		},
+	}
+
+	for _, tc := range invalidJSONPayloads {
+		t.Run(tc.name, func(t *testing.T) {
+			jsonPath := filepath.Join(t.TempDir(), "bad.json")
+			if err := os.WriteFile(jsonPath, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cFile, outFile, errFile := cg.execCLI(t, context.Background(), workDir, false, "", "request", "--json", jsonPath)
+			if cFile == exitOK || outFile != "" || errFile == "" {
+				t.Fatalf("file %s: expected non-zero exit with empty stdout, got code=%d out=%q err=%q", tc.name, cFile, outFile, errFile)
+			}
+			cStdin, outStdin, errStdin := cg.execCLI(t, context.Background(), workDir, false, tc.body, "request", "--json", "-")
+			if cStdin == exitOK || outStdin != "" || errStdin == "" {
+				t.Fatalf("stdin %s: expected non-zero exit with empty stdout, got code=%d out=%q err=%q", tc.name, cStdin, outStdin, errStdin)
+			}
+		})
+	}
+
+	// Verify zero grants and zero requests exist after all rejected JSON payloads.
+	code, statusOut, _ := cg.execCLI(t, context.Background(), workDir, false, "", "status")
+	if code != exitOK || !strings.Contains(statusOut, "live_grants: 0") || !strings.Contains(statusOut, "requests: 0") {
+		t.Fatalf("expected zero grants/requests after invalid JSON rejections, got code=%d out=\n%s", code, statusOut)
+	}
+
+	// 2. "--json" rejects "source_ip": "auto" (both in defaults and per-pair, via
+	// file and stdin) with exitUsage (2), empty stdout, zero grants, and a clear
+	// hint pointing to "gw aws-ip" or "--source-ip auto".
+	for _, autoBody := range []string{
+		`{"defaults":{"source_ip":"auto"},"pairs":[{"permission":"aws:assume","target":"deploy-role"}]}`,
+		`{"pairs":[{"permission":"aws:assume","target":"deploy-role","source_ip":"auto"}]}`,
+	} {
+		autoFile := filepath.Join(t.TempDir(), "auto.json")
+		if err := os.WriteFile(autoFile, []byte(autoBody), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, inv := range []struct {
+			stdin string
+			argv  []string
+		}{
+			{"", []string{"request", "--json", autoFile}},
+			{autoBody, []string{"request", "--json", "-"}},
+		} {
+			cAuto, outAuto, errAuto := cg.execCLI(t, context.Background(), workDir, false, inv.stdin, inv.argv...)
+			if cAuto != exitUsage || outAuto != "" {
+				t.Fatalf("%v: expected exit 2 and empty stdout, got code=%d out=%q err=%q", inv.argv, cAuto, outAuto, errAuto)
+			}
+			if !strings.Contains(errAuto, "gw aws-ip") || !strings.Contains(errAuto, "--source-ip auto") {
+				t.Fatalf("%v: expected stderr hint for gw aws-ip / --source-ip auto, got %q", inv.argv, errAuto)
+			}
+		}
+	}
+
+	code, statusOut, _ = cg.execCLI(t, context.Background(), workDir, false, "", "status")
+	if code != exitOK || !strings.Contains(statusOut, "live_grants: 0") || !strings.Contains(statusOut, "requests: 0") {
+		t.Fatalf("expected zero grants/requests after --json auto rejections, got code=%d out=\n%s", code, statusOut)
+	}
+
+	// 3. Valid JSON file and stdin (including Unicode escapes, custom whitespace,
+	// and reason="auto" with an explicit source_ip) reach the gateway byte-for-byte
+	// unmodified.
+	exactFileInput := "{\n  \"reason\": \"Exact \\u2014 byte preservation\",\n  \"defaults\": { \"lifetime\": \"45m\", \"refresh\": false },\n  \"pairs\": [\n    { \"target\": \"example/auto-repo\", \"permission\": \"github:read\" }\n  ]\n}\n"
+	validPath := filepath.Join(t.TempDir(), "valid.json")
+	if err := os.WriteFile(validPath, []byte(exactFileInput), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := cg.execCLI(t, context.Background(), workDir, false, "", "request", "--json", validPath)
+	if code != exitOK || errOut != "" || !strings.Contains(out, "new github:read example/auto-repo ") {
+		t.Fatalf("valid --json file failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if gotBody := string(cg.lastRecordedRequestBody()); gotBody != exactFileInput {
+		t.Fatalf("--json file modified bytes!\ngot:  %q\nwant: %q", gotBody, exactFileInput)
+	}
+
+	exactStdinInput := "{\n  \"reason\": \"auto \\u2014 explicit ip\",\n  \"defaults\": { \"source_ip\": \"93.184.216.77\" },\n  \"pairs\": [\n    { \"permission\": \"aws:assume\", \"target\": \"deploy-role\" }\n  ]\n}\n"
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, exactStdinInput, "request", "--json", "-")
+	if code != exitOK || errOut != "" || !strings.Contains(out, "new aws:assume deploy-role source_ip=93.184.216.77 ") {
+		t.Fatalf("valid --json stdin failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if gotBody := string(cg.lastRecordedRequestBody()); gotBody != exactStdinInput {
+		t.Fatalf("--json stdin modified bytes!\ngot:  %q\nwant: %q", gotBody, exactStdinInput)
+	}
+}
+
+type failingWriter struct {
+	err error
+}
+
+func (f failingWriter) Write([]byte) (int, error) {
+	return 0, f.err
+}
+
+func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
+	baseNow := time.Date(2026, 7, 10, 9, 0, 0, 0, time.UTC)
+	cg := startCLIRealGateway(t, baseNow, 30*24*time.Hour)
+
+	workDir := filepath.Join(t.TempDir(), "sanitize-work")
+	if err := os.Mkdir(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errOut := cg.execCLI(t, context.Background(), workDir, true, "", "init", "--name", "clean")
+	if code != exitOK || errOut != "" {
+		t.Fatalf("gw init: code=%d err=%q", code, errOut)
+	}
+
+	// 1. gw docs receives Markdown containing 7-bit ANSI/OSC escapes, 8-bit C1
+	// CSI/OSC sequences, bare CR, CRLF, U+2028, BiDi override U+202E, and a
+	// gateway bearer token, while preserving Markdown newlines and tab indentation.
+	cg.mu.Lock()
+	cg.overrideDocs = "# Docs Heading\r\n\tindented_code()\nLine with \x1b[31mRED\x1b[0m and \x1b]52;c;Z3djX3NlY3JldA==\x07 and \u009b32mC1CSI and \u009d0;title\u009c and \rcarriage and \u202eBIDI and \u2028LSEP and token gwc_docs_secret_token_99999\n"
+	cg.mu.Unlock()
+
+	code, docsOut, errOut := cg.execCLI(t, context.Background(), workDir, false, "", "docs")
+	if code != exitOK || errOut != "" {
+		t.Fatalf("gw docs sanitized: code=%d err=%q", code, errOut)
+	}
+	if !strings.Contains(docsOut, "# Docs Heading\n\tindented_code()\n") {
+		t.Fatalf("gw docs did not preserve Markdown newlines and tab indentation:\n%q", docsOut)
+	}
+	if !strings.Contains(docsOut, "[REDACTED]") || strings.Contains(docsOut, "gwc_docs_secret_token_99999") {
+		t.Fatalf("gw docs failed to redact token:\n%q", docsOut)
+	}
+	for _, bad := range []string{"\x1b", "[31m", "Z3djX3NlY3JldA==", "\u009b", "32m", "\u009d", "\r", "\u202e", "\u2028"} {
+		if strings.Contains(docsOut, bad) {
+			t.Fatalf("gw docs retained unsafe sequence %q in:\n%q", bad, docsOut)
+		}
+	}
+
+	// 2. gw caps and gw caps --json receive operator-supplied descriptions with
+	// gateway tokens, ANSI/C1 escapes, BiDi overrides, and an unknown future
+	// gateway field (verifying forward-compatible JSON decoding + sanitized output).
+	rawCaps := []byte(`{
+		"name": "clean-00000000\u001b[31m",
+		"client": "cli-client",
+		"principal_id": "agent:clean",
+		"future_pr11_field": {"nested": [1, 2, 3]},
+		"lifetimes": {"default": "1h", "maximum": "1h", "options": ["1h"]},
+		"permissions": [
+			{
+				"permission": "github:read",
+				"target_format": "owner/repo",
+				"description": "Read repo \u001b[31mANSI\u001b[0m \u009b33mC1 \u202eBIDI gwc_operator_desc_secret_12345"
+			}
+		],
+		"secrets": [
+			{
+				"name": "svc-api",
+				"destinations": ["https://svc.example.com"],
+				"description": "Secret gwd_device_desc_secret_67890",
+				"raw_future_flag": true
+			}
+		],
+		"live_grants": []
+	}`)
+	cg.mu.Lock()
+	cg.overrideCapsRaw = rawCaps
+	cg.mu.Unlock()
+
+	code, capsText, errOut := cg.execCLI(t, context.Background(), workDir, false, "", "caps")
+	if code != exitOK || errOut != "" {
+		t.Fatalf("gw caps text failed: code=%d err=%q", code, errOut)
+	}
+	for _, secret := range []string{"gwc_operator_desc_secret_12345", "gwd_device_desc_secret_67890", "\x1b", "\u009b", "\u202e"} {
+		if strings.Contains(capsText, secret) {
+			t.Fatalf("gw caps text leaked %q:\n%q", secret, capsText)
+		}
+	}
+
+	code, capsJSON, errOut := cg.execCLI(t, context.Background(), workDir, false, "", "caps", "--json")
+	if code != exitOK || errOut != "" {
+		t.Fatalf("gw caps --json failed: code=%d err=%q", code, errOut)
+	}
+	var decodedCaps gwclient.CapabilitiesResponse
+	if err := json.Unmarshal([]byte(capsJSON), &decodedCaps); err != nil {
+		t.Fatalf("gw caps --json produced invalid JSON: %v\n%s", err, capsJSON)
+	}
+	for _, secret := range []string{"gwc_operator_desc_secret_12345", "gwd_device_desc_secret_67890", "[31m", "33m"} {
+		if strings.Contains(capsJSON, secret) {
+			t.Fatalf("gw caps --json leaked %q:\n%s", secret, capsJSON)
+		}
+	}
+	for _, r := range capsJSON {
+		if r == '\n' {
+			continue
+		}
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			t.Fatalf("gw caps --json emitted unsafe control/format rune U+%04X in:\n%q", r, capsJSON)
+		}
+	}
+	if !strings.Contains(decodedCaps.Permissions[0].Description, "[REDACTED]") {
+		t.Fatalf("expected [REDACTED] in sanitized JSON description, got %q", decodedCaps.Permissions[0].Description)
+	}
+
+	// 3. Request reason redaction on production status route + pair error code redaction:
+	// Submit a real pending request whose reason includes a punctuation-prefixed
+	// gwc_ bootstrap bearer (accepted by validateBootstrapToken), fixed-length
+	// 47/64-char wire bearers, and upstream tokens; verify gw status <id> redacts all.
+	cg.mu.Lock()
+	cg.overrideCapsRaw = nil
+	cg.mu.Unlock()
+
+	punctBootstrap := "gwc_!punct.secret=123+xyz"
+	wireGWC := "gwc_" + strings.Repeat("A", 43)
+	wireGWD := "gwd_" + strings.Repeat("B", 43)
+	wireGWH := "gwh_" + strings.Repeat("C", 60)
+	reasonText := fmt.Sprintf("check %s %s %s %s cfat_tok99 ghs_tok88", punctBootstrap, wireGWC, wireGWD, wireGWH)
+
+	code, subOut, errOut := cg.execCLI(t, context.Background(), workDir, false, "",
+		"request", "sign:commit", "--reason", reasonText,
+	)
+	if code != exitPending || errOut != "" {
+		t.Fatalf("pending request with secret reason: code=%d err=%q out=%q", code, errOut, subOut)
+	}
+	reasonReqID := extractField(t, subOut, "request_id: ")
+	code, statusViewOut, errOut := cg.execCLI(t, context.Background(), workDir, false, "", "status", reasonReqID)
+	if code != exitPending || errOut != "" {
+		t.Fatalf("gw status <id> with secret reason: code=%d err=%q out=%q", code, errOut, statusViewOut)
+	}
+	for _, secret := range []string{punctBootstrap, "!punct.secret=123+xyz", wireGWC, wireGWD, wireGWH, "cfat_tok99", "ghs_tok88"} {
+		if strings.Contains(statusViewOut, secret) {
+			t.Fatalf("gw status <id> leaked %q in:\n%s", secret, statusViewOut)
+		}
+	}
+	if !strings.Contains(statusViewOut, "reason: check [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED]") {
+		t.Fatalf("unexpected redacted reason line in:\n%s", statusViewOut)
+	}
+	if gotCode := sanitizeIssueCode("gwc_secret_code_123"); gotCode != "" {
+		t.Fatalf("sanitizeIssueCode leaked credential-prefixed code %q", gotCode)
+	}
+	_, _, _ = cg.execCLI(t, context.Background(), workDir, false, "", "release", "sign:commit")
+
+	// Branch targets and URLs containing "boroughs_east" / "boroughs_west"
+	// must remain distinct and unmangled in gw request and gw status <id>,
+	// while a token-bounded ghs_ credential in the same reason is redacted.
+	code, boroughSub, errOut := cg.execCLI(t, context.Background(), workDir, false, "",
+		"request",
+		"github:write=example/manual-repo@boroughs_east",
+		"github:write=example/manual-repo@boroughs_west",
+		"--reason", "Sync https://data.example.org/boroughs_east/map.csv with ghs_realSecretToken98765",
+	)
+	if code != exitPending || errOut != "" {
+		t.Fatalf("boroughs request failed: code=%d err=%q out=%q", code, errOut, boroughSub)
+	}
+	boroughReqID := extractField(t, boroughSub, "request_id: ")
+	code, boroughView, errOut := cg.execCLI(t, context.Background(), workDir, false, "", "status", boroughReqID)
+	if code != exitPending || errOut != "" {
+		t.Fatalf("boroughs gw status <id> failed: code=%d err=%q out=%q", code, errOut, boroughView)
+	}
+	for _, want := range []string{
+		"example/manual-repo@boroughs_east",
+		"example/manual-repo@boroughs_west",
+		"reason: Sync https://data.example.org/boroughs_east/map.csv with [REDACTED]",
+	} {
+		if !strings.Contains(boroughView, want) {
+			t.Fatalf("boroughs gw status <id> missing %q:\n%s", want, boroughView)
+		}
+	}
+	if strings.Contains(boroughView, "ghs_realSecretToken98765") {
+		t.Fatalf("boroughs gw status <id> leaked ghs_ token:\n%s", boroughView)
+	}
+	_, _, _ = cg.execCLI(t, context.Background(), workDir, false, "", "release", "--all")
+
+	// 4. Write failures on stdout (including /dev/full when available) return
+	// exit 1 across all verbs, abort request --wait before polling, and emit a
+	// recovery note on stderr whenever a server mutation already committed.
+	env := map[string]string{
+		gwclient.EnvOrigin:     cg.origin,
+		gwclient.EnvServerCert: cg.pinFile,
+	}
+	brokenOut := io.Writer(failingWriter{err: errors.New("simulated broken pipe")})
+	if devFull, err := os.OpenFile("/dev/full", os.O_WRONLY, 0); err == nil {
+		defer devFull.Close()
+		brokenOut = devFull
+	}
+
+	runBrokenStdout := func(argv ...string) (int, string) {
+		var stderr bytes.Buffer
+		c := runWithOptions(context.Background(), argv, cliOptions{
+			cwd:    workDir,
+			getenv: func(k string) string { return env[k] },
+			stdin:  strings.NewReader(""),
+			stdout: brokenOut,
+			stderr: &stderr,
+			nowFn:  cg.Now,
+		})
+		return c, stderr.String()
+	}
+
+	// Read-only verbs on broken stdout -> exit 1 with write output error.
+	for _, argv := range [][]string{{"caps"}, {"caps", "--json"}, {"docs"}, {"status"}} {
+		wCode, wErr := runBrokenStdout(argv...)
+		if wCode != exitError || !strings.Contains(wErr, "write output") {
+			t.Fatalf("gw %v on broken stdout: code=%d stderr=%q", argv, wCode, wErr)
+		}
+	}
+
+	// Pending manual request (--wait too) on broken stdout -> exits 1 (NOT 10!),
+	// does NOT enter ?wait= polling, and tells the caller the request committed.
+	pollsBeforeBrokenWait := cg.waitPolls.Load()
+	wCode, wErr := runBrokenStdout("request", "sign:commit", "--wait")
+	if wCode != exitError || !strings.Contains(wErr, "was committed on the gateway; run \"gw status\" to inspect") {
+		t.Fatalf("gw request --wait on broken stdout: code=%d stderr=%q", wCode, wErr)
+	}
+	if cg.waitPolls.Load() != pollsBeforeBrokenWait {
+		t.Fatalf("gw request --wait polled ?wait= after initial stdout write failed")
+	}
+
+	// Confirm via normal gw status that the request committed, then test status <id>
+	// and release --all on broken stdout -> both exit 1 (NOT 10 or 0!).
+	code, listAfterBroken, _ := cg.execCLI(t, context.Background(), workDir, false, "", "status")
+	if code != exitOK || !strings.Contains(listAfterBroken, " pending ") {
+		t.Fatalf("expected committed pending request in gw status, got:\n%s", listAfterBroken)
+	}
+	var committedPendingID string
+	for _, line := range strings.Split(listAfterBroken, "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) >= 2 && len(fields[0]) == 64 && fields[1] == "pending" {
+			committedPendingID = fields[0]
+			break
+		}
+	}
+	if committedPendingID == "" {
+		t.Fatalf("missing pending request ID in:\n%s", listAfterBroken)
+	}
+	if sCode, sErr := runBrokenStdout("status", committedPendingID); sCode != exitError || !strings.Contains(sErr, "write output") {
+		t.Fatalf("gw status <id> on broken stdout: code=%d stderr=%q", sCode, sErr)
+	}
+	if rCode, rErr := runBrokenStdout("release", "--all"); rCode != exitError || !strings.Contains(rErr, "release was committed on the gateway; run \"gw status\" to inspect") {
+		t.Fatalf("gw release --all on broken stdout: code=%d stderr=%q", rCode, rErr)
+	}
+	// Confirm release --all did commit on the gateway.
+	code, listAfterRelease, _ := cg.execCLI(t, context.Background(), workDir, false, "", "status")
+	if code != exitOK || strings.Contains(listAfterRelease, " pending ") {
+		t.Fatalf("expected release --all to have canceled pending request, got:\n%s", listAfterRelease)
+	}
+
+	// Auto-approved request on broken stdout -> exits 1 (NOT 0!) with committed note.
+	if aCode, aErr := runBrokenStdout("request", "github:read=example/auto-repo"); aCode != exitError || !strings.Contains(aErr, "request was committed on the gateway; run \"gw status\" to inspect") {
+		t.Fatalf("auto gw request on broken stdout: code=%d stderr=%q", aCode, aErr)
+	}
+}
+
+func TestCLISubprocessPromptSignalExit(t *testing.T) {
+	binPath := filepath.Join(t.TempDir(), "gw")
+	buildCmd := exec.Command("go", "build", "-o", binPath, ".")
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("go build ./cmd/gw: %v\n%s", err, string(out))
+	}
+
+	// 1. Subprocess blocked reading an open stdin pipe (`gw request --json -`)
+	// must exit promptly on both SIGINT and SIGTERM after installing NotifyContext.
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+		t.Run("stdin_pipe_"+sig.String(), func(t *testing.T) {
+			pr, pw, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pw.Close()
+
+			// Shrink pipe buffer best-effort so writing 192 KiB of spaces blocks
+			// until the child's readWithContext actively drains stdin.
+			_, _, _ = syscall.Syscall(syscall.SYS_FCNTL, pw.Fd(), syscall.F_SETPIPE_SZ, 4096)
+
+			var stdout, stderr bytes.Buffer
+			cmd := exec.Command(binPath, "request", "--json", "-")
+			cmd.Dir = t.TempDir()
+			cmd.Stdin = pr
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			if err := cmd.Start(); err != nil {
+				_ = pr.Close()
+				t.Fatalf("cmd.Start: %v", err)
+			}
+			_ = pr.Close()
+
+			wroteCh := make(chan error, 1)
+			go func() {
+				_, wErr := pw.Write(bytes.Repeat([]byte{' '}, 192<<10))
+				wroteCh <- wErr
+			}()
+			select {
+			case wErr := <-wroteCh:
+				if wErr != nil {
+					t.Fatalf("write to child stdin pipe failed before signal: %v (stderr=%q)", wErr, stderr.String())
+				}
+			case <-time.After(5 * time.Second):
+				_ = cmd.Process.Kill()
+				t.Fatal("timed out waiting for child to drain stdin pipe")
+			}
+
+			if err := cmd.Process.Signal(sig); err != nil {
+				_ = cmd.Process.Kill()
+				t.Fatalf("Signal(%v): %v", sig, err)
+			}
+
+			waitCh := make(chan error, 1)
+			go func() { waitCh <- cmd.Wait() }()
+			select {
+			case waitErr := <-waitCh:
+				if waitErr == nil {
+					t.Fatalf("expected non-zero exit on %v, got 0", sig)
+				}
+				if !strings.Contains(stderr.String(), "gw request: interrupted") {
+					t.Fatalf("expected interrupted diagnostic on %v, got stderr=%q", sig, stderr.String())
+				}
+			case <-time.After(3 * time.Second):
+				_ = cmd.Process.Kill()
+				t.Fatalf("gw request --json - hung after %v with open stdin pipe", sig)
+			}
+		})
+	}
+
+	// 2. Subprocess blocked waiting for an exclusively-held `.gw/lock` flock
+	// must exit promptly on both SIGINT and SIGTERM.
+	// Use wall-clock time so certificates issued by cg are valid in child processes.
+	baseNow := time.Now().UTC().Truncate(time.Second)
+	cg := startCLIRealGateway(t, baseNow, 30*24*time.Hour)
+	workDir := filepath.Join(t.TempDir(), "lock-signal-work")
+	if err := os.Mkdir(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := cg.execCLI(t, context.Background(), workDir, true, "", "init", "--name", "locksig"); code != exitOK || errOut != "" {
+		t.Fatalf("gw init: code=%d err=%q", code, errOut)
+	}
+
+	ws, err := gwclient.DiscoverExisting(context.Background(), workDir, nil)
+	if err != nil {
+		t.Fatalf("DiscoverWorkspace: %v", err)
+	}
+	defer ws.Close()
+	heldLock, err := ws.LockExclusive()
+	if err != nil {
+		t.Fatalf("LockExclusive: %v", err)
+	}
+	unlocked := false
+	defer func() {
+		if !unlocked {
+			_ = heldLock.Unlock()
+		}
+	}()
+
+	lockTarget := filepath.Join(workDir, ".gw", "lock")
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+		t.Run("workspace_lock_"+sig.String(), func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			cmd := exec.Command(binPath, "status")
+			cmd.Dir = workDir
+			cmd.Env = []string{
+				"PATH=" + os.Getenv("PATH"),
+				gwclient.EnvOrigin + "=" + cg.origin,
+				gwclient.EnvServerCert + "=" + cg.pinFile,
+			}
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			if err := cmd.Start(); err != nil {
+				t.Fatalf("cmd.Start: %v", err)
+			}
+
+			waitForOpenTargetFD(t, cmd.Process.Pid, lockTarget, 5*time.Second)
+
+			if err := cmd.Process.Signal(sig); err != nil {
+				_ = cmd.Process.Kill()
+				t.Fatalf("Signal(%v): %v", sig, err)
+			}
+
+			waitCh := make(chan error, 1)
+			go func() { waitCh <- cmd.Wait() }()
+			select {
+			case waitErr := <-waitCh:
+				if waitErr == nil {
+					t.Fatalf("expected non-zero exit on %v while blocked on lock, got 0", sig)
+				}
+				if !strings.Contains(stderr.String(), "gw status: interrupted") {
+					t.Fatalf("expected interrupted diagnostic on %v, got stderr=%q", sig, stderr.String())
+				}
+			case <-time.After(3 * time.Second):
+				_ = cmd.Process.Kill()
+				t.Fatalf("gw status hung on .gw/lock after %v", sig)
+			}
+		})
+	}
+
+	if err := heldLock.Unlock(); err != nil {
+		t.Fatalf("Unlock: %v", err)
+	}
+	unlocked = true
+
+	// 3. Subprocess writing to a closed stdout pipe (fd 1 -> EPIPE / SIGPIPE)
+	// must NOT die from SIGPIPE; both `gw request sign:commit --wait` and
+	// `gw release --all` must exit 1 and print the committed-change note and
+	// `gw status` recovery instruction on stderr.
+	runClosedStdoutSubprocess := func(argv ...string) (int, string) {
+		t.Helper()
+		pr, pw, pErr := os.Pipe()
+		if pErr != nil {
+			t.Fatal(pErr)
+		}
+		// Close read end before starting so any write on fd 1 triggers SIGPIPE/EPIPE.
+		_ = pr.Close()
+
+		var stderr bytes.Buffer
+		cmd := exec.Command(binPath, argv...)
+		cmd.Dir = workDir
+		cmd.Env = []string{
+			"PATH=" + os.Getenv("PATH"),
+			gwclient.EnvOrigin + "=" + cg.origin,
+			gwclient.EnvServerCert + "=" + cg.pinFile,
+		}
+		cmd.Stdout = pw
+		cmd.Stderr = &stderr
+		if sErr := cmd.Start(); sErr != nil {
+			_ = pw.Close()
+			t.Fatalf("cmd.Start(%v): %v", argv, sErr)
+		}
+		_ = pw.Close()
+
+		wErr := cmd.Wait()
+		var exitErr *exec.ExitError
+		if !errors.As(wErr, &exitErr) {
+			t.Fatalf("gw %v with closed stdout pipe: expected ExitError, got %v (stderr=%q)", argv, wErr, stderr.String())
+		}
+		return exitErr.ExitCode(), stderr.String()
+	}
+
+	reqExit, reqStderr := runClosedStdoutSubprocess("request", "sign:commit", "--wait")
+	if reqExit != exitError || !strings.Contains(reqStderr, "was committed on the gateway; run \"gw status\" to inspect") {
+		t.Fatalf("closed-stdout gw request --wait: exit=%d stderr=%q", reqExit, reqStderr)
+	}
+	code, stAfterReq, _ := cg.execCLI(t, context.Background(), workDir, false, "", "status")
+	if code != exitOK || !strings.Contains(stAfterReq, " pending ") {
+		t.Fatalf("expected pending request after closed-stdout gw request, got:\n%s", stAfterReq)
+	}
+
+	relExit, relStderr := runClosedStdoutSubprocess("release", "--all")
+	if relExit != exitError || !strings.Contains(relStderr, "release was committed on the gateway; run \"gw status\" to inspect") {
+		t.Fatalf("closed-stdout gw release --all: exit=%d stderr=%q", relExit, relStderr)
+	}
+	code, stAfterRel, _ := cg.execCLI(t, context.Background(), workDir, false, "", "status")
+	if code != exitOK || strings.Contains(stAfterRel, " pending ") {
+		t.Fatalf("expected pending request canceled after closed-stdout gw release --all, got:\n%s", stAfterRel)
+	}
+}
+
+func waitForOpenTargetFD(t *testing.T, pid int, wantTarget string, timeout time.Duration) {
+	t.Helper()
+	fdDir := fmt.Sprintf("/proc/%d/fd", pid)
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+
+	for {
+		entries, err := os.ReadDir(fdDir)
+		if err == nil {
+			for _, e := range entries {
+				link, lErr := os.Readlink(filepath.Join(fdDir, e.Name()))
+				if lErr == nil && link == wantTarget {
+					return
+				}
+			}
+		}
+		select {
+		case <-ticker.C:
+		case <-deadline.C:
+			t.Fatalf("timed out waiting for pid %d to open %s", pid, wantTarget)
+		}
+	}
+}
+
+func TestCLIAutoSourceIPLookupOrderAndRejectionOutput(t *testing.T) {
+	baseNow := time.Date(2026, 7, 10, 9, 0, 0, 0, time.UTC)
+	cg := startCLIRealGateway(t, baseNow, 30*24*time.Hour)
+
+	// 1. Uninitialized workspace must fail locally before calling resolveAutoIP.
+	uninitDir := filepath.Join(t.TempDir(), "uninit")
+	if err := os.Mkdir(uninitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var autoCalls atomic.Int32
+	code, out, errOut := cg.execCLIWithAutoIP(
+		t,
+		context.Background(),
+		uninitDir,
+		false,
+		"",
+		func(context.Context, gwclient.GetenvFunc) (string, error) {
+			autoCalls.Add(1)
+			return "93.184.216.77", nil
+		},
+		"request", "aws:assume=deploy-role", "--source-ip", "auto",
+	)
+	if code != exitError || out != "" || autoCalls.Load() != 0 {
+		t.Fatalf("expected uninitialized workspace to fail before auto IP lookup, got code=%d calls=%d out=%q err=%q",
+			code, autoCalls.Load(), out, errOut)
+	}
+
+	// 2. When the server rejects the resolved source IP (outside 93.184.216.0/24),
+	// stdout stays empty while stderr prints the resolved source_ip and pair error.
+	workDir := filepath.Join(t.TempDir(), "autoip-reject")
+	if err := os.Mkdir(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if initCode, _, initErr := cg.execCLI(t, context.Background(), workDir, true, "", "init", "--name", "autoip"); initCode != exitOK || initErr != "" {
+		t.Fatalf("gw init: code=%d err=%q", initCode, initErr)
+	}
+
+	code, out, errOut = cg.execCLIWithAutoIP(
+		t,
+		context.Background(),
+		workDir,
+		false,
+		"",
+		func(context.Context, gwclient.GetenvFunc) (string, error) {
+			return "8.8.8.8", nil
+		},
+		"request", "aws:assume=deploy-role", "--source-ip", "auto",
+	)
+	if code != exitError || out != "" {
+		t.Fatalf("expected exit 1 and empty stdout on rejected source_ip, got code=%d out=%q err=%q", code, out, errOut)
+	}
+	if !strings.Contains(errOut, "gw request: resolved source_ip: 8.8.8.8") || !strings.Contains(errOut, "invalid_source_ip") {
+		t.Fatalf("expected stderr to show resolved source_ip and invalid_source_ip, got:\n%s", errOut)
+	}
+}
+
+func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
+	baseNow := time.Date(2026, 7, 10, 9, 0, 0, 0, time.UTC)
+	cg := startCLIRealGateway(t, baseNow, 30*24*time.Hour)
+
+	workDir := filepath.Join(t.TempDir(), "agent-work")
+	if err := os.Mkdir(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. gw init
+	code, out, errOut := cg.execCLI(t, context.Background(), workDir, true, "", "init", "--name", "app")
+	if code != exitOK || errOut != "" || !strings.Contains(out, "name: app-00000000") {
+		t.Fatalf("gw init: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// 2. gw caps (plain text and --json) & gw docs
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "caps")
+	if code != exitOK || errOut != "" {
+		t.Fatalf("gw caps: code=%d err=%q", code, errOut)
+	}
+	for _, want := range []string{
+		"name: app-00000000",
+		"client: cli-client",
+		"branch_prefix: agent/app-00000000/",
+		"commit_identity: CLI Signer <cli-signer@example.com>",
+		"permissions:",
+		"aws_templates: 1",
+		"boxes: 1",
+		"secrets: 1",
+		"hetzner_projects: 1",
+		"live_grants: 0",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("gw caps missing %q:\n%s", want, out)
+		}
+	}
+
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "caps", "--json")
+	if code != exitOK || errOut != "" {
+		t.Fatalf("gw caps --json: code=%d err=%q", code, errOut)
+	}
+	var parsedCaps gwclient.CapabilitiesResponse
+	if err := json.Unmarshal([]byte(out), &parsedCaps); err != nil || parsedCaps.Name != "app-00000000" {
+		t.Fatalf("gw caps --json invalid: err=%v parsed=%+v", err, parsedCaps)
+	}
+
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "docs")
+	if code != exitOK || errOut != "" || !strings.HasPrefix(out, "# Gateway agent API") {
+		t.Fatalf("gw docs default: code=%d err=%q out=%q", code, errOut, out)
+	}
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "docs", "requests")
+	if code != exitOK || errOut != "" || !strings.HasPrefix(out, "# Request access") {
+		t.Fatalf("gw docs requests: code=%d err=%q out=%q", code, errOut, out)
+	}
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "docs", "no-such-topic")
+	if code != exitError || out != "" || !strings.Contains(errOut, "topic_not_found") {
+		t.Fatalf("gw docs unknown: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// 3. Server-side rejection: mixed valid auto pair + invalid pairs + pasted credential.
+	// pair[i] maps 1-to-1 to positional arguments; nothing is created; stdout is empty.
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
+		"request",
+		"github:read=example/auto-repo",
+		"gwc_accidental_paste_token=bad",
+		"github:read=not-a-valid-slug",
+	)
+	if code == exitOK {
+		t.Fatalf("expected non-zero exit on rejection, got 0 (out=%q err=%q)", out, errOut)
+	}
+	if out != "" || strings.Contains(errOut, "approval_url") {
+		t.Fatalf("expected empty stdout and no approval_url on rejection, got out=%q err=%q", out, errOut)
+	}
+	if strings.Contains(errOut, "gwc_accidental_paste_token") {
+		t.Fatalf("rejection echoed pasted secret: %q", errOut)
+	}
+	for _, want := range []string{
+		"request rejected; nothing was created",
+		"pair[1] (invalid_pair):",
+		"pair[2] (invalid_pair):",
+		"suggestion:",
+		"usage:",
+	} {
+		if !strings.Contains(errOut, want) {
+			t.Fatalf("rejection stderr missing %q:\n%s", want, errOut)
+		}
+	}
+
+	// Reject bad --lifetime 0s and unapprovable pair (svc-api has no access rule -> permission_denied).
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
+		"request", "github:read=example/auto-repo", "--lifetime", "0s",
+	)
+	if code == exitOK || out != "" || !strings.Contains(errOut, "invalid_lifetime") || !strings.Contains(errOut, "suggestion:") || !strings.Contains(errOut, "usage:") {
+		t.Fatalf("bad lifetime rejection: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
+		"request", "token:use=svc-api@https://svc.example.com",
+	)
+	if code == exitOK || out != "" || strings.Contains(errOut, "approval_url") || !strings.Contains(errOut, "permission_denied") {
+		t.Fatalf("unapprovable pair rejection: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Confirm zero live grants and zero requests were created after all rejections.
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "status")
+	if code != exitOK || !strings.Contains(out, "live_grants: 0") || !strings.Contains(out, "requests: 0") {
+		t.Fatalf("expected zero state after rejections, got code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// 4. Auto-approved request flows using single perm[=target]... grammar:
+	// multiple repo pairs, targetless ssh:prod-box:ops, held, extension,
+	// Hetzner [env=dev], and AWS --source-ip auto.
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
+		"request",
+		"github:read=example/auto-repo",
+		"github:read=example/auto-two",
+		"ssh:prod-box:ops",
+		"--lifetime", "1h", "--refresh=false",
+	)
+	if code != exitOK || errOut != "" {
+		t.Fatalf("gw request auto multi-pair: code=%d err=%q out=%q", code, errOut, out)
+	}
+	if !strings.Contains(out, "status: approved") ||
+		!strings.Contains(out, "new github:read example/auto-repo ") ||
+		!strings.Contains(out, "new github:read example/auto-two ") ||
+		!strings.Contains(out, "new ssh:prod-box:ops ") ||
+		strings.Contains(out, "approval_url") {
+		t.Fatalf("unexpected auto-approved output:\n%s", out)
+	}
+
+	// Request narrower target with shorter lifetime -> held.
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
+		"request", "github:read=example/auto-repo@feat", "--lifetime", "30m", "--refresh=false",
+	)
+	if code != exitOK || !strings.Contains(out, "held github:read example/auto-repo@feat ") {
+		t.Fatalf("expected held outcome, got code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Request narrower target with longer lifetime -> extension.
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
+		"request", "github:read=example/auto-repo@feat", "--lifetime", "2h", "--refresh=false",
+	)
+	if code != exitOK || !strings.Contains(out, "extension github:read example/auto-repo@feat ") {
+		t.Fatalf("expected extension outcome, got code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Request Hetzner target containing '=' inside label selector [env=dev].
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
+		"request", "hcloud:write=staging[env=dev]",
+	)
+	if code != exitOK || !strings.Contains(out, "new hcloud:write staging[env=dev] ") {
+		t.Fatalf("expected hcloud:write=staging[env=dev] new grant, got code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Request AWS with --source-ip auto (prints resolved IP and binds grant).
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
+		"request", "aws:assume=deploy-role", "--source-ip", "auto",
+	)
+	if code != exitOK || !strings.Contains(out, "source_ip: 93.184.216.77") || !strings.Contains(out, "new aws:assume deploy-role source_ip=93.184.216.77 ") {
+		t.Fatalf("expected AWS auto source IP grant, got code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Request via --json - (stdin).
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false,
+		`{"pairs":[{"permission":"github:read","target":"example/auto-repo"}],"defaults":{"lifetime":"30m","refresh":false}}`,
+		"request", "--json", "-",
+	)
+	if code != exitOK || !strings.Contains(out, "held github:read example/auto-repo ") {
+		t.Fatalf("expected held from --json -, got code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// 5. Release by --grant ID (unknown and repeatable valid IDs), exact branch pair,
+	// AWS source-ip pair, invalid pair rejection, and --all.
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
+		"release", "--grant", "gr_"+strings.Repeat("0", 64),
+	)
+	if code != exitError || out != "" || !strings.Contains(errOut, "grant_not_found") {
+		t.Fatalf("expected grant_not_found on unknown grant ID, got code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
+		"release", "bad_perm=bad_target",
+	)
+	if code != exitError || out != "" || !strings.Contains(errOut, "invalid_pair") || !strings.Contains(errOut, "suggestion:") || !strings.Contains(errOut, "usage:") {
+		t.Fatalf("expected pair rejection detail on invalid release pair, got code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
+		"release", "github:read=example/auto-repo@feat",
+	)
+	if code != exitOK || !strings.Contains(out, "released_grants: 1") {
+		t.Fatalf("expected branch release, got code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Extract hcloud and ssh grant IDs from gw status and release both via repeatable --grant.
+	code, statusOut, _ := cg.execCLI(t, context.Background(), workDir, false, "", "status")
+	if code != exitOK {
+		t.Fatalf("gw status failed: %d", code)
+	}
+	var hcloudGrantID, sshGrantID string
+	for _, line := range strings.Split(statusOut, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "gr_") && strings.Contains(trimmed, " hcloud:write staging[env=dev] ") {
+			hcloudGrantID, _, _ = strings.Cut(trimmed, " ")
+		}
+		if strings.HasPrefix(trimmed, "gr_") && strings.Contains(trimmed, " ssh:prod-box:ops ") {
+			sshGrantID, _, _ = strings.Cut(trimmed, " ")
+		}
+	}
+	if hcloudGrantID == "" || sshGrantID == "" {
+		t.Fatalf("could not find hcloud/ssh grant IDs in status:\n%s", statusOut)
+	}
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
+		"release", "--grant", hcloudGrantID, "--grant", sshGrantID,
+	)
+	if code != exitOK || !strings.Contains(out, "released_grants: 2") || !strings.Contains(out, hcloudGrantID) || !strings.Contains(out, sshGrantID) {
+		t.Fatalf("expected release --grant x2, got code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
+		"release", "aws:assume=deploy-role", "--source-ip", "93.184.216.77",
+	)
+	if code != exitOK || !strings.Contains(out, "released_grants: 1") {
+		t.Fatalf("expected AWS source-ip release, got code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
+		"release", "--all",
+	)
+	if code != exitOK || !strings.Contains(out, "released_grants: 2") || !strings.Contains(out, "remaining_grants: 0") {
+		t.Fatalf("expected release --all to clear 2 remaining grants, got code=%d out=%q err=%q", code, out, errOut)
+	}
+}
+
+func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
+	// Configure 5-day max_identity_age so advancing +3d triggers daily renewal
+	// and enters the <=3d control-verb enrollment expiry warning window.
+	baseNow := time.Date(2026, 7, 10, 9, 0, 0, 0, time.UTC)
+	cg := startCLIRealGateway(t, baseNow, 5*24*time.Hour)
+
+	workDir := filepath.Join(t.TempDir(), "pending-work")
+	if err := os.Mkdir(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	code, _, errOut := cg.execCLI(t, context.Background(), workDir, true, "", "init", "--name", "pending")
+	if code != exitOK || errOut != "" {
+		t.Fatalf("gw init: code=%d err=%q", code, errOut)
+	}
+
+	// 1. Submit mixed batch directly to mgr.AgentHandler() (1 auto-approved + 1 pending manual pair):
+	// prints new outcome per pair and approval_url, exits 10 (pending).
+	code, out, errOut := cg.execCLI(t, context.Background(), workDir, false, "",
+		"request",
+		"github:read=example/auto-repo",
+		"github:write=example/manual-repo",
+		"--reason", "Open fix PR",
+	)
+	if code != exitPending || errOut != "" {
+		t.Fatalf("expected exit 10 (pending) and empty stderr, got code=%d err=%q out=%q", code, errOut, out)
+	}
+	reqID := extractField(t, out, "request_id: ")
+	approvalURL := extractField(t, out, "approval_url: ")
+	if approvalURL != "https://approve.example.internal/approve/"+reqID {
+		t.Fatalf("unexpected approval_url=%q for reqID=%q", approvalURL, reqID)
+	}
+	if !strings.Contains(out, "new github:read example/auto-repo grant_id=gr_") ||
+		!strings.Contains(out, "new github:write example/manual-repo pending ") {
+		t.Fatalf("unexpected mixed pending output:\n%s", out)
+	}
+
+	// 2. gw status (without ID) shows 1 live grant and 1 pending request with approval_url, exits 0.
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "status")
+	if code != exitOK || errOut != "" {
+		t.Fatalf("gw status list: code=%d err=%q", code, errOut)
+	}
+	if !strings.Contains(out, "live_grants: 1") || !strings.Contains(out, "requests: 1") || !strings.Contains(out, "approval_url="+approvalURL) {
+		t.Fatalf("unexpected gw status output:\n%s", out)
+	}
+
+	// 3. gw status <id> (without --wait) while pending exits 10 and includes approval_url.
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "status", reqID)
+	if code != exitPending || !strings.Contains(out, "status: pending") || !strings.Contains(out, "approval_url: "+approvalURL) {
+		t.Fatalf("gw status <id> pending: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// 4. Bare gw status --wait when 2 requests are pending exits 2 (usage);
+	// cancel the second request via gw release sign:commit (exiting 1 on gw status <id>),
+	// then deterministically approve reqID once gw status --wait enters its ?wait= poll.
+	code, secondOut, _ := cg.execCLI(t, context.Background(), workDir, false, "", "request", "sign:commit")
+	if code != exitPending {
+		t.Fatalf("expected second pending request, got code=%d", code)
+	}
+	secondReqID := extractField(t, secondOut, "request_id: ")
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "status", "--wait")
+	if code != exitUsage || out != "" || !strings.Contains(errOut, "multiple pending requests") {
+		t.Fatalf("expected exit 2 when multiple requests pending, got code=%d out=%q err=%q", code, out, errOut)
+	}
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "release", "sign:commit")
+	if code != exitOK || !strings.Contains(out, "canceled_requests: 1") {
+		t.Fatalf("expected gw release sign:commit to cancel second pending request, got code=%d out=%q err=%q", code, out, errOut)
+	}
+	code, out, _ = cg.execCLI(t, context.Background(), workDir, false, "", "status", secondReqID)
+	if code != exitError || !strings.Contains(out, "status: canceled") {
+		t.Fatalf("expected canceled request status to exit 1, got code=%d out=%q", code, out)
+	}
+
+	cg.setOnFirstWait(func(polledID string) {
+		_ = cg.approvePendingRequest(polledID)
+	})
+	pollsBefore := cg.waitPolls.Load()
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "status", "--wait")
+	if code != exitOK || errOut != "" {
+		t.Fatalf("gw status --wait approved: code=%d err=%q out=%q", code, errOut, out)
+	}
+	if cg.waitPolls.Load() <= pollsBefore {
+		t.Fatal("expected gw status --wait to issue long-poll query with ?wait=")
+	}
+	if !strings.Contains(out, "status: approved") || !strings.Contains(out, "new github:write example/manual-repo grant_id=gr_") {
+		t.Fatalf("unexpected approved wait output:\n%s", out)
+	}
+
+	// Bare gw status --wait when zero requests are pending prints summary and exits 0.
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "status", "--wait")
+	if code != exitOK || errOut != "" || !strings.Contains(out, "live_grants: 2") {
+		t.Fatalf("bare gw status --wait with zero pending: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// 5. Declined request with gw status <id> --wait -> exit 11 (exitDeclined).
+	code, out, _ = cg.execCLI(t, context.Background(), workDir, false, "", "request", "sign:commit", "--reason", "Sign commit")
+	if code != exitPending {
+		t.Fatalf("expected pending sign:commit request, got code=%d out=%q", code, out)
+	}
+	signReqID := extractField(t, out, "request_id: ")
+	cg.setOnFirstWait(func(polledID string) {
+		_ = cg.mgr.DeclineRequest(context.Background(), polledID, cg.approver, nil)
+	})
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "status", signReqID, "--wait")
+	if code != exitDeclined || !strings.Contains(out, "status: declined") || !strings.Contains(out, "terminal_reason: request_declined") {
+		t.Fatalf("expected exit 11 declined, got code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// 6. Interrupted gw status <id> --wait -> exits 1 cleanly when context is canceled during ?wait=.
+	code, out, _ = cg.execCLI(t, context.Background(), workDir, false, "", "request", "sign:commit")
+	if code != exitPending {
+		t.Fatalf("expected pending request, got code=%d", code)
+	}
+	cancelReqID := extractField(t, out, "request_id: ")
+	cancelCtx, cancelFn := context.WithCancel(context.Background())
+	defer cancelFn()
+	cg.setOnFirstWait(func(string) {
+		cancelFn()
+	})
+	code, _, errOut = cg.execCLI(t, cancelCtx, workDir, false, "", "status", cancelReqID, "--wait")
+	if code != exitError || !strings.Contains(errOut, "interrupted") {
+		t.Fatalf("expected exit 1 interrupted on canceled wait, got code=%d err=%q", code, errOut)
+	}
+	_, _, _ = cg.execCLI(t, context.Background(), workDir, false, "", "release", "sign:commit")
+
+	// 7. Mixed submission with --wait interrupted mid-poll still prints the full
+	// initial submission (including committed auto-grant IDs) before waiting.
+	_, _, _ = cg.execCLI(t, context.Background(), workDir, false, "", "release", "github:read=example/auto-repo")
+	mixedCtx, mixedCancel := context.WithCancel(context.Background())
+	defer mixedCancel()
+	cg.setOnFirstWait(func(string) {
+		mixedCancel()
+	})
+	code, out, errOut = cg.execCLI(t, mixedCtx, workDir, false, "",
+		"request", "github:read=example/auto-repo", "sign:commit", "--wait",
+	)
+	if code != exitError || !strings.Contains(errOut, "gw request: interrupted") {
+		t.Fatalf("expected exit 1 interrupted on mixed request --wait, got code=%d out=%q err=%q", code, out, errOut)
+	}
+	for _, want := range []string{
+		"status: pending",
+		"request_id: ",
+		"approval_url: https://approve.example.internal/approve/",
+		"new github:read example/auto-repo grant_id=gr_",
+		"new sign:commit pending",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("interrupted mixed gw request --wait lost committed submission detail %q:\n%s", want, out)
+		}
+	}
+	_, _, _ = cg.execCLI(t, context.Background(), workDir, false, "", "release", "sign:commit")
+
+	// 8. gw request --wait prints initial pending submission and terminal approved view when approved.
+	cg.setOnFirstWait(func(polledID string) {
+		_ = cg.approvePendingRequest(polledID)
+	})
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "",
+		"request", "sign:commit", "--wait",
+	)
+	if code != exitOK || errOut != "" ||
+		!strings.Contains(out, "approval_url: https://approve.example.internal/approve/") ||
+		!strings.Contains(out, "status: approved") ||
+		!strings.Contains(out, "new sign:commit grant_id=gr_") {
+		t.Fatalf("gw request --wait failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	_, _, _ = cg.execCLI(t, context.Background(), workDir, false, "", "release", "sign:commit")
+
+	// 9. Expired pending request -> gw status <id> exits 12 (exitExpired).
+	code, out, _ = cg.execCLI(t, context.Background(), workDir, false, "", "request", "sign:commit")
+	if code != exitPending {
+		t.Fatalf("expected pending sign:commit, got code=%d", code)
+	}
+	expReqID := extractField(t, out, "request_id: ")
+	cg.Advance(16 * time.Minute)
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "status", expReqID)
+	if code != exitExpired || !strings.Contains(out, "status: expired") {
+		t.Fatalf("expected exit 12 expired, got code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// 10. Advance clock +3 days (now 2 days left of 5-day max_identity_age, >24h since issuance):
+	// Control verbs renew on demand AND emit <=3d enrollment expiry warning on stderr;
+	// offline commands (--help, --version) never emit warnings.
+	cg.Advance(3 * 24 * time.Hour)
+
+	code, _, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "--version")
+	if code != exitOK || errOut != "" {
+		t.Fatalf("offline --version must not emit warnings: code=%d err=%q", code, errOut)
+	}
+
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "caps")
+	if code != exitOK || !strings.Contains(out, "name: pending-00000000") {
+		t.Fatalf("gw caps near expiry failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if !strings.Contains(errOut, "gw: warning: enrollment expires in") {
+		t.Fatalf("expected <=3d enrollment expiry warning on control verb stderr, got %q", errOut)
+	}
+}
+
+func extractField(t *testing.T, text, prefix string) string {
+	t.Helper()
+	for _, line := range strings.Split(text, "\n") {
+		if val, ok := strings.CutPrefix(line, prefix); ok {
+			return strings.TrimSpace(val)
+		}
+	}
+	t.Fatalf("prefix %q not found in:\n%s", prefix, text)
+	return ""
+}
