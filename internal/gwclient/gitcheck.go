@@ -99,6 +99,12 @@ func validateExecutableStat(path string, st syscall.Stat_t, euid uint32) error {
 	if st.Mode&0o111 == 0 {
 		return rejectPath("%s is not executable", path)
 	}
+	if selfInfo := SelfExecutableInfo(); selfInfo != nil {
+		if selfSt, ok := selfInfo.Sys().(*syscall.Stat_t); ok &&
+			st.Dev == selfSt.Dev && st.Ino == selfSt.Ino {
+			return rejectPath("%s resolves to the running gw executable", path)
+		}
+	}
 	return nil
 }
 

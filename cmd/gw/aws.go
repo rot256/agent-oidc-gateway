@@ -24,6 +24,10 @@ func printAWSUsage(w io.Writer, verb string) {
 }
 
 func runAWS(ctx context.Context, args []string, opts gwclient.SessionOptions, stderr io.Writer) int {
+	if err := checkWrapDepth(opts.Getenv); err != nil {
+		fmt.Fprintf(stderr, "gw aws: %s\n", err)
+		return exitError
+	}
 	path, code := resolveNativeTool("aws", opts.Getenv, stderr)
 	if code != exitOK {
 		return code

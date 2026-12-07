@@ -36,6 +36,10 @@ func hcloudLaunchFailure(stderr io.Writer, command string, args []string, err er
 }
 
 func runHCloud(ctx context.Context, args []string, opts gwclient.SessionOptions, stderr io.Writer) int {
+	if err := checkWrapDepth(opts.Getenv); err != nil {
+		fmt.Fprintf(stderr, "gw hcloud: %s\n", err)
+		return exitError
+	}
 	path, code := resolveNativeTool("hcloud", opts.Getenv, stderr)
 	if code != exitOK {
 		return code

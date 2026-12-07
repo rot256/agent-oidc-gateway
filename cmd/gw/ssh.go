@@ -81,7 +81,11 @@ func runSSH(ctx context.Context, args []string, opts cliOptions) int {
 }
 
 func execNativeSSH(args []string, getenv gwclient.GetenvFunc, stderr io.Writer) int {
-	path, code := findExecutable("ssh", getenv)
+	if err := checkWrapDepth(getenv); err != nil {
+		fmt.Fprintf(stderr, "gw ssh: %s\n", err)
+		return exitSSHError
+	}
+	path, code := findNativeExecutable("ssh", getenv)
 	switch code {
 	case 126:
 		fmt.Fprintln(stderr, "gw ssh: ssh is not executable")
@@ -90,7 +94,12 @@ func execNativeSSH(args []string, getenv gwclient.GetenvFunc, stderr io.Writer) 
 		fmt.Fprintln(stderr, "gw ssh: ssh not found in PATH")
 		return code
 	}
-	if code := execProgram(path, append([]string{"ssh"}, args...), gwclient.StripBootstrapEnv(os.Environ())); code == 127 {
+	nextEnv, err := withIncrementedWrapDepth(gwclient.StripBootstrapEnv(os.Environ()))
+	if err != nil {
+		fmt.Fprintf(stderr, "gw ssh: %s\n", err)
+		return exitSSHError
+	}
+	if code := execProgram(path, append([]string{"ssh"}, args...), nextEnv); code == 127 {
 		fmt.Fprintln(stderr, "gw ssh: ssh not found")
 		return code
 	}
