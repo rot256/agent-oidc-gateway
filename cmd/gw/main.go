@@ -31,11 +31,23 @@ const (
 type cliOptions struct {
 	cwd           string
 	getenv        gwclient.GetenvFunc
+	lookupEnv     func(string) (string, bool)
 	stdin         io.Reader
 	stdout        io.Writer
 	stderr        io.Writer
 	nowFn         func() time.Time
 	resolveAutoIP func(context.Context, gwclient.GetenvFunc) (string, error)
+}
+
+func (o cliOptions) envPresent(key string) bool {
+	if o.lookupEnv != nil {
+		_, ok := o.lookupEnv(key)
+		return ok
+	}
+	if o.getenv != nil {
+		return o.getenv(key) != ""
+	}
+	return false
 }
 
 func main() {
@@ -57,7 +69,7 @@ func main() {
 		ctx, stop = signal.NotifyContext(ctx, cancelSignals...)
 	}
 	unregister := context.AfterFunc(ctx, stop)
-	code := runMain(ctx, os.Args, "", commandGetenv, os.Stdout, os.Stderr, time.Now)
+	code := runMainWithLookup(ctx, os.Args, "", commandGetenv, os.LookupEnv, os.Stdout, os.Stderr, time.Now)
 	unregister()
 	stop()
 	if sigpipeCh != nil {
@@ -85,8 +97,31 @@ func runMain(
 	stdout, stderr io.Writer,
 	nowFn func() time.Time,
 ) int {
+	return runMainWithLookup(ctx, argv, cwd, getenv, nil, stdout, stderr, nowFn)
+}
+
+func runMainWithLookup(
+	ctx context.Context,
+	argv []string,
+	cwd string,
+	getenv gwclient.GetenvFunc,
+	lookupEnv func(string) (string, bool),
+	stdout, stderr io.Writer,
+	nowFn func() time.Time,
+) int {
+	runArgs := func(args []string) int {
+		return runWithOptions(ctx, args, cliOptions{
+			cwd:       cwd,
+			getenv:    getenv,
+			lookupEnv: lookupEnv,
+			stdin:     os.Stdin,
+			stdout:    stdout,
+			stderr:    stderr,
+			nowFn:     nowFn,
+		})
+	}
 	if len(argv) == 0 {
-		return run(ctx, nil, cwd, getenv, stdout, stderr, nowFn)
+		return runArgs(nil)
 	}
 	base := filepath.Base(argv[0])
 	switch {
@@ -94,11 +129,11 @@ func runMain(
 		args := make([]string, 0, len(argv))
 		args = append(args, base)
 		args = append(args, argv[1:]...)
-		return run(ctx, args, cwd, getenv, stdout, stderr, nowFn)
+		return runArgs(args)
 	case len(argv) > 1 && argv[1] == "-Y":
 		return runSignHelper(ctx, argv[1:], stderr)
 	default:
-		return run(ctx, argv[1:], cwd, getenv, stdout, stderr, nowFn)
+		return runArgs(argv[1:])
 	}
 }
 
@@ -184,9 +219,6 @@ func runWithOptions(ctx context.Context, args []string, opts cliOptions) int {
 	case "gh":
 		return runGH(ctx, args[1:], opts)
 
-	case "ci-log":
-		return runCILog(ctx, args[1:], opts)
-
 	case "init":
 		return runInit(ctx, args[1:], opts.cwd, opts.getenv, opts.stdout, opts.stderr, opts.nowFn)
 
@@ -265,9 +297,6 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 	case "gh":
 		printGHRootHelp(w)
 		return true
-	case "ci-log":
-		printCILogUsage(w)
-		return true
 	default:
 		return false
 	}
@@ -291,8 +320,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  ssh [<ssh args>]                       Run SSH exec via the gateway or native ssh")
 	fmt.Fprintln(w, "  hcloud [<hcloud args>]                 Run the hcloud CLI with gateway credentials")
 	fmt.Fprintln(w, "  git [<git args>]                       Run git with gateway routing for GitHub remotes")
-	fmt.Fprintln(w, "  gh <command> <subcommand> [flags]      Run supported GitHub CLI commands via the gateway")
-	fmt.Fprintln(w, "  ci-log (--run <id> | --job <id>)       Show a bounded failed-log excerpt for a workflow run or job")
+	fmt.Fprintln(w, "  gh [<gh args>]                         Run GitHub CLI commands via the gateway or native gh")
 	fmt.Fprintln(w, "  --help                                 Show this usage text")
 	fmt.Fprintln(w, "  --version                              Show version")
 	fmt.Fprintln(w, "")
