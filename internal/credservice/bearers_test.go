@@ -137,7 +137,8 @@ func TestCloudflareBearerNearSlidingExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := auth.LoadSecret(ctx); err != nil {
+	oldValue, _, err := auth.LoadSecret(ctx)
+	if err != nil {
 		t.Fatalf("live bearer could not prepare a Cloudflare credential during its final second: %v", err)
 	}
 	if _, err := auth.ConfirmUse(ctx); err != nil {
@@ -152,6 +153,20 @@ func TestCloudflareBearerNearSlidingExpiry(t *testing.T) {
 	}
 	if !view().ExpiresAt.Equal(clock().Add(15 * time.Minute)) {
 		t.Fatal("accepted use did not apply the prospective sliding expiry")
+	}
+
+	fresh := controlResult[bearerOutput](t, control(m, t.Context(), peer, http.MethodPost, routeBearers,
+		`{"audience":"cloudflare/dns@example.com"}`), http.StatusOK)
+	// Advance the clock before the scheduled expiry callback has a chance
+	// to run. The new bearer cannot inherit a lease with no live users.
+	advance.Store(int64(b.ExpiresAt.Sub(base)))
+	next, err := m.AuthorizeToken(ctx, fresh.Token, fake.Server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newValue, _, err := next.LoadSecret(ctx)
+	if err != nil || oldValue == newValue || auth.Ctx.Err() == nil {
+		t.Fatal("fresh bearer inherited an expired Cloudflare lease")
 	}
 }
 

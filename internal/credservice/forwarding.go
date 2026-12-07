@@ -54,8 +54,23 @@ type cloudflareUse struct {
 	users  int
 }
 
-func (b *derivedBearer) useCloudflareLocked(now time.Time) (*cloudflareUse, time.Time) {
+func (c *memoryCore) useCloudflareLocked(b *derivedBearer, now time.Time) (*cloudflareUse, time.Time) {
 	g := b.grant
+	end := b.expiresAt
+	if lease := g.cfUse; lease != nil {
+		for _, other := range b.slot.bearers {
+			if other.cfUse != lease {
+				continue
+			}
+			// A timer may be waiting for this lock. Retire the expired
+			// lease before a fresh bearer can attach to it.
+			if !now.Before(other.expiresAt) {
+				c.removeBearerLocked(other)
+			} else if other.expiresAt.After(end) {
+				end = other.expiresAt
+			}
+		}
+	}
 	lease := g.cfUse
 	if lease == nil {
 		lease = &cloudflareUse{id: b.id}
@@ -65,12 +80,6 @@ func (b *derivedBearer) useCloudflareLocked(now time.Time) (*cloudflareUse, time
 	if b.cfUse == nil {
 		b.cfUse = lease
 		lease.users++
-	}
-	end := b.expiresAt
-	for _, other := range b.slot.bearers {
-		if other.cfUse == lease && other.expiresAt.After(end) {
-			end = other.expiresAt
-		}
 	}
 	grantEnd := g.expiry()
 	if g.refreshable && !grantEnd.IsZero() {
@@ -166,7 +175,7 @@ func (m *Manager) AuthorizeToken(ctx context.Context, rawToken, origin string, s
 					"bearer_id", b.id, "principal_id", b.slot.principal.ID(), "session", b.slot.id)
 				return "", nil, ErrAccessDenied
 			}
-			lease, end := b.useCloudflareLocked(now)
+			lease, end := c.useCloudflareLocked(b, now)
 			c.mu.Unlock()
 			value, err := cf.TokenForPair(ctx, lease.ctx, b.grant.id, lease.id, pair, resource, end)
 			if err != nil {
