@@ -20,6 +20,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/logscrub"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -188,6 +189,11 @@ func NewService(auth Authorizer, log *auditlog.Logger, opts ...Option) *Service 
 	return s
 }
 
+// CloseIdleConnections drops idle GitHub API and log download connections.
+func (s *Service) CloseIdleConnections() {
+	s.apiClient.CloseIdleConnections() // both clients share the transport
+}
+
 func (s *Service) logInfo(msg string, args ...any) {
 	if s.log != nil {
 		s.log.Info(msg, args...)
@@ -326,6 +332,9 @@ func contextForAuth(ctx context.Context, auth *credservice.AuthorizationResult) 
 	if isAuthEnded(auth) {
 		return nil, nil, credservice.ErrAccessDenied
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	if auth != nil && auth.Ctx != nil {
 		// Derive from the grant's context: cancelling a parent cancels its
 		// children before cancel returns, so once RevokeGrant (or session
@@ -369,6 +378,14 @@ func (s *Service) doJSON(
 	reqBody any,
 	respOut any,
 ) (int, error) {
+	return s.doJSONPage(ctx, auth, tool, owner, repo, method, segments, query, reqBody, respOut, nil)
+}
+
+func (s *Service) doJSONPage(
+	ctx context.Context, auth *credservice.AuthorizationResult,
+	tool, owner, repo, method string, segments []string, query url.Values,
+	reqBody, respOut any, more *bool,
+) (int, error) {
 	reqCtx, cancel, err := contextForAuth(ctx, auth)
 	if err != nil {
 		return 0, err
@@ -407,6 +424,9 @@ func (s *Service) doJSON(
 		req.Header.Set("Content-Type", "application/json")
 	}
 
+	if err := checkProviderDispatch(ctx, auth); err != nil {
+		return 0, err
+	}
 	resp, err := s.apiClient.Do(req)
 	if err != nil {
 		if isAuthEnded(auth) {
@@ -507,6 +527,16 @@ func (s *Service) doJSON(
 			return resp.StatusCode, fmt.Errorf("%w: decode response", ErrUpstream)
 		}
 	}
+	if more != nil {
+		// Use only the relation, never the URL supplied by the upstream.
+		for _, header := range resp.Header.Values("Link") {
+			for link := range strings.SplitSeq(header, ",") {
+				if strings.Contains(link, `; rel="next"`) {
+					*more = true
+				}
+			}
+		}
+	}
 	return resp.StatusCode, nil
 }
 
@@ -560,6 +590,9 @@ func (s *Service) fetchLogBytes(
 	req.Header.Set("X-GitHub-Api-Version", githubAPIVersion)
 	req.Header.Set("User-Agent", userAgent)
 
+	if err := checkProviderDispatch(ctx, auth); err != nil {
+		return nil, err
+	}
 	resp, err := s.logRedirectClient.Do(req)
 	if err != nil {
 		if isAuthEnded(auth) {
@@ -603,7 +636,7 @@ func (s *Service) fetchLogBytes(
 			return nil, fmt.Errorf("%w: redirect missing Location header", ErrUpstream)
 		}
 		targetURL, err := req.URL.Parse(loc)
-		if err != nil || targetURL.Host == "" {
+		if err != nil || targetURL.Host == "" || targetURL.User != nil {
 			return nil, fmt.Errorf("%w: invalid redirect target", ErrUpstream)
 		}
 		switch targetURL.Scheme {
@@ -636,6 +669,9 @@ func (s *Service) fetchLogBytes(
 		}
 		redirReq.Header.Set("User-Agent", userAgent)
 
+		if err := checkProviderDispatch(ctx, auth); err != nil {
+			return nil, err
+		}
 		redirResp, err := s.apiClient.Do(redirReq)
 		if err != nil {
 			if isAuthEnded(auth) {
@@ -746,7 +782,7 @@ func extractFailedLogExcerpt(raw []byte, maxExpanded int64, maxExcerpt int) (job
 			if totalExpanded > maxExpanded {
 				return "", "", false, fmt.Errorf("%w: ci log exceeds expanded size limit", ErrUpstream)
 			}
-			entries = append(entries, logEntry{name: f.Name, content: string(b)})
+			entries = append(entries, logEntry{name: logscrub.Scrub(f.Name), content: logscrub.Scrub(string(b))})
 		}
 		return selectFailedExcerpt(entries, maxExcerpt)
 	}
@@ -754,7 +790,7 @@ func extractFailedLogExcerpt(raw []byte, maxExpanded int64, maxExcerpt int) (job
 	if int64(len(raw)) > maxExpanded {
 		return "", "", false, fmt.Errorf("%w: ci log exceeds expanded size limit", ErrUpstream)
 	}
-	ex, trunc := truncateTail(string(raw), maxExcerpt)
+	ex, trunc := truncateTail(logscrub.Scrub(string(raw)), maxExcerpt)
 	return "", ex, trunc, nil
 }
 
@@ -833,4 +869,16 @@ func truncateTail(s string, maxBytes int) (string, bool) {
 		tail = tail[idx+1:]
 	}
 	return tail, true
+}
+
+type companionAuthKey struct{}
+
+func checkProviderDispatch(ctx context.Context, auth *credservice.AuthorizationResult) error {
+	if companion, ok := ctx.Value(companionAuthKey{}).(*credservice.AuthorizationResult); ok {
+		if isAuthEnded(companion) {
+			return credservice.ErrAccessDenied
+		}
+		return credservice.CheckAgentOperation(ctx, auth, companion)
+	}
+	return credservice.CheckAgentOperation(ctx, auth)
 }

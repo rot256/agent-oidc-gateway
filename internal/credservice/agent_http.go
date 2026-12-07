@@ -68,7 +68,13 @@ type sshCertResponse struct {
 }
 
 // AgentHandler serves only the gateway's agent control routes.
-func (m *Manager) AgentHandler() http.Handler {
+func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Handler {
+	providers := make(map[string]AgentOperation)
+	for _, routes := range operations {
+		for path, op := range routes {
+			providers[path] = op
+		}
+	}
 	enrollment := m.enrollment.Handler()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -101,6 +107,8 @@ func (m *Manager) AgentHandler() http.Handler {
 			route, method = routeAWSCredentials, http.MethodPost
 		case path == routeSSHCert:
 			route, method = routeSSHCert, http.MethodPost
+		case providers[path] != nil:
+			route, method = path, http.MethodPost
 		default:
 			writeControlError(w, http.StatusNotFound, "not_found", "Route not found.", nil)
 			return
@@ -125,7 +133,13 @@ func (m *Manager) AgentHandler() http.Handler {
 		if err != nil {
 			status = writeOperationError(w, err)
 		} else {
-			status = m.serveControl(w, r, identity, route, fence)
+			if op := providers[route]; op != nil && r.URL.RawQuery == "" {
+				status = op(w, r, identity)
+			} else if op != nil {
+				status = writeControlError(w, http.StatusBadRequest, "invalid_query", "Do not send query parameters to this route.", nil)
+			} else {
+				status = m.serveControl(w, r, identity, route, fence)
+			}
 		}
 		m.log.Info("agent_control", "method", r.Method, "route", route, "principal_id", identity.ID(),
 			"status", status, "duration_ms", time.Since(start).Milliseconds())

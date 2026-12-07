@@ -179,6 +179,8 @@ func fakeGitHubReply(r *http.Request) *http.Response {
 			"head_sha":        "0123456789012345678901234567890123456789",
 			"head_repository": repoRef, "repository": repoRef,
 		})
+	case r.URL.Path == "/graphql":
+		return jsonResponse(r, http.StatusOK, graphViewResponse(testGraphRequest(r), githubrepo.ID("acme/widgets")))
 	case strings.HasSuffix(r.URL.Path, "/comments"):
 		return jsonResponse(r, http.StatusOK, []map[string]any{{"id": 1, "body": "secret comment"}})
 	case strings.HasSuffix(r.URL.Path, "/actions/runs"):
@@ -211,14 +213,16 @@ func TestConcurrencyRevokeBeforeResponseDeniesResult(t *testing.T) {
 	}{
 		{
 			name:     "issue_view",
-			revokeOn: func(r *http.Request) bool { return r.URL.Path == "/repos/acme/widgets/issues/7" },
+			revokeOn: func(r *http.Request) bool { return r.URL.Path == "/graphql" },
 			call: func(s *Service, key credservice.Identity) (any, error) {
 				return s.IssueView(liveCtx(), IssueViewInput{Identity: key, Repo: "acme/widgets", Number: 7})
 			},
 		},
 		{
-			name:     "pr_view comments (last of two calls)",
-			revokeOn: func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/issues/42/comments") },
+			name: "pr_view comments (second GraphQL page)",
+			revokeOn: func(r *http.Request) bool {
+				return r.URL.Path == "/graphql" && testGraphRequest(r).Variables.Cursor != ""
+			},
 			call: func(s *Service, key credservice.Identity) (any, error) {
 				return s.PRView(liveCtx(), PRViewInput{Identity: key, Repo: "acme/widgets", Number: 42, IncludeComments: true})
 			},
@@ -246,7 +250,7 @@ func TestConcurrencyRevokeBeforeResponseDeniesResult(t *testing.T) {
 		},
 		{
 			name:     "issue_view 404",
-			revokeOn: func(r *http.Request) bool { return r.URL.Path == "/repos/acme/widgets/issues/7" },
+			revokeOn: func(r *http.Request) bool { return r.URL.Path == "/graphql" },
 			reply:    notFoundReply,
 			call: func(s *Service, key credservice.Identity) (any, error) {
 				return s.IssueView(liveCtx(), IssueViewInput{Identity: key, Repo: "acme/widgets", Number: 7})
@@ -332,7 +336,7 @@ func TestConcurrencyRevokeDuringFirstCallStopsTool(t *testing.T) {
 	}{
 		{
 			name:  "issue_view comments",
-			first: "GET /repos/acme/widgets/issues/7",
+			first: "POST /graphql",
 			call: func(s *Service, key credservice.Identity) error {
 				_, err := s.IssueView(liveCtx(), IssueViewInput{Identity: key, Repo: "acme/widgets", Number: 7, IncludeComments: true})
 				return err

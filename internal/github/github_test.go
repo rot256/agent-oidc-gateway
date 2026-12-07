@@ -71,6 +71,7 @@ func (s *stubAuth) Authorize(_ context.Context, _ credservice.Identity, pair gra
 			return &credservice.AuthorizationResult{BranchPrefix: s.branchPrefix,
 				SessionID: s.sessionID,
 				GrantID:   s.grantID,
+				RepoID:    1001,
 				ExpiresAt: time.Now().Add(time.Hour),
 				Done:      s.done,
 			}, nil
@@ -694,104 +695,70 @@ func TestIssueTools_RefusePullRequests(t *testing.T) {
 }
 
 // Regression test for branch-scoped pr_merge re-fetching PR base and head SHA immediately before PUT.
-func TestPRMerge_BranchGrantRefetchesBaseAndHeadSHA(t *testing.T) {
+func TestPRMergeGuards(t *testing.T) {
 	const (
 		sha1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 		sha2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		head = "agent/workspace-00000000/fix"
 	)
-
-	cases := []struct {
-		name       string
-		secondBase string
-		secondSHA  string
-		wantErr    error
+	for _, tc := range []struct {
+		name, freshBase, freshSHA, expected string
+		queue, ownedGrant                   bool
+		wantErr                             error
+		wantReads                           int32
 	}{
-		{
-			name:       "base retargeted outside grant between fetches",
-			secondBase: "release",
-			secondSHA:  sha1,
-			wantErr:    credservice.ErrAccessDenied,
-		},
-		{
-			name:       "head SHA moved between fetches",
-			secondBase: "main",
-			secondSHA:  sha2,
-			wantErr:    ErrPolicyDenied,
-		},
-		{
-			name:       "base and SHA unchanged",
-			secondBase: "main",
-			secondSHA:  sha1,
-			wantErr:    nil,
-		},
-	}
-
-	for _, tc := range cases {
+		{name: "missing reviewed SHA", ownedGrant: true, wantErr: ErrInvalidInput},
+		{name: "merge grant does not confer ownership", expected: sha1, wantErr: credservice.ErrAccessDenied},
+		{name: "base retargeted", freshBase: "release", freshSHA: sha1, expected: sha1, ownedGrant: true, wantErr: errOwnedPRDenied, wantReads: 2},
+		{name: "head moved", freshBase: "main", freshSHA: sha2, expected: sha1, ownedGrant: true, wantErr: errStaleHead, wantReads: 2},
+		{name: "merge queue", freshBase: "main", freshSHA: sha1, expected: sha1, queue: true, ownedGrant: true, wantErr: errMergeQueue, wantReads: 2},
+		{name: "guarded merge", freshBase: "main", freshSHA: sha1, expected: strings.ToUpper(sha1), ownedGrant: true, wantReads: 2},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var (
-				getCount  atomic.Int32
-				putCalled atomic.Bool
-			)
+			var reads, writes atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				switch {
-				case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/pulls/42":
-					n := getCount.Add(1)
-					baseRef := "main"
-					headSHA := sha1
-					if n >= 2 {
-						baseRef = tc.secondBase
-						headSHA = tc.secondSHA
+				switch r.Method + " " + r.URL.Path {
+				case "GET /repos/acme/widgets":
+					_ = json.NewEncoder(w).Encode(ghRepo{ID: 1001, FullName: "acme/widgets", DefaultBranch: "main"})
+				case "GET /repos/acme/widgets/pulls/42":
+					reads.Add(1)
+					ref := map[string]any{"id": 1001, "full_name": "acme/widgets"}
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"number": 42, "state": "open",
+						"head": map[string]any{"ref": head, "sha": sha1, "repo": ref},
+						"base": map[string]any{"ref": "main", "repo": ref},
+					})
+				case "POST /graphql":
+					reads.Add(1)
+					_ = json.NewEncoder(w).Encode(graphMergeResponse(42, 1001, head, tc.freshBase, tc.freshSHA, tc.queue))
+				case "PUT /repos/acme/widgets/pulls/42/merge":
+					writes.Add(1)
+					var body struct {
+						SHA    string
+						Method string `json:"merge_method"`
 					}
-					_ = json.NewEncoder(w).Encode(map[string]any{
-						"number": 42,
-						"state":  "open",
-						"head": map[string]any{
-							"ref":  "agent/workspace-00000000/fix",
-							"sha":  headSHA,
-							"repo": map[string]any{"id": 1001, "full_name": "acme/widgets"},
-						},
-						"base": map[string]any{
-							"ref":  baseRef,
-							"sha":  "cccccccccccccccccccccccccccccccccccccccc",
-							"repo": map[string]any{"id": 1001, "full_name": "acme/widgets"},
-						},
-					})
-				case r.Method == http.MethodPut && r.URL.Path == "/repos/acme/widgets/pulls/42/merge":
-					putCalled.Store(true)
-					_ = json.NewEncoder(w).Encode(map[string]any{
-						"merged":  true,
-						"sha":     "dddddddddddddddddddddddddddddddddddddddd",
-						"message": "Pull Request successfully merged",
-					})
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.SHA != tc.expected || body.Method != "squash" {
+						t.Errorf("unexpected merge body: %+v, %v", body, err)
+					}
+					_ = json.NewEncoder(w).Encode(ghMergeResp{Merged: true, SHA: sha2})
 				default:
+					t.Errorf("unexpected upstream route: %s %s", r.Method, r.URL.Path)
 					w.WriteHeader(http.StatusNotFound)
 				}
 			}))
 			defer srv.Close()
-
-			svc, _ := newTestService(t, srv.URL, nil, [2]string{"github:merge", "acme/widgets@main"})
-			res, err := svc.PRMerge(context.Background(), PRMergeInput{
-				Identity:        credservice.Identity{},
-				Repo:            "acme/widgets",
-				Number:          42,
-				Method:          "squash",
-				ExpectedHeadSHA: sha1,
-			})
-			if tc.wantErr != nil {
-				if !errors.Is(err, tc.wantErr) {
-					t.Fatalf("PRMerge err = %v, want %v", err, tc.wantErr)
-				}
-				if putCalled.Load() {
-					t.Fatalf("PUT /merge must not be called for %s", tc.name)
-				}
-				if getCount.Load() != 2 {
-					t.Fatalf("expected 2 PR GETs (initial + re-fetch), got %d", getCount.Load())
-				}
-				return
+			pairs := [][2]string{{"github:merge", "acme/widgets@main"}}
+			if tc.ownedGrant {
+				pairs = append(pairs, [2]string{"github:pr", "acme/widgets@" + head})
 			}
-			if err != nil || !res.Merged || !putCalled.Load() || getCount.Load() != 2 {
-				t.Fatalf("unexpected merge result: res=%+v err=%v put=%v gets=%d", res, err, putCalled.Load(), getCount.Load())
+			svc, _ := newTestService(t, srv.URL, nil, pairs...)
+			res, err := svc.PRMerge(context.Background(), PRMergeInput{Repo: "acme/widgets", Number: 42, Method: "squash", ExpectedHeadSHA: tc.expected})
+			if !errors.Is(err, tc.wantErr) || reads.Load() != tc.wantReads {
+				t.Fatalf("merge: %+v, %v, %d reads; want error %v and %d reads", res, err, reads.Load(), tc.wantErr, tc.wantReads)
+			}
+			if tc.wantErr != nil && writes.Load() != 0 || tc.wantErr == nil && (writes.Load() != 1 || res == nil || !res.Merged || res.SHA != sha2) {
+				t.Fatalf("unexpected merge result: %+v, %d writes", res, writes.Load())
 			}
 		})
 	}
@@ -812,6 +779,7 @@ func TestOwnedPRTools_UseCurrentBaseFromGitHubAndNeverEditBase(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets":
 			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":             1001,
 				"full_name":      "acme/widgets",
 				"default_branch": "main",
 			})
@@ -940,7 +908,7 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			if r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets" {
 				auth.revoke()
-				_ = json.NewEncoder(w).Encode(map[string]any{"full_name": "acme/widgets", "default_branch": "main"})
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": 1001, "full_name": "acme/widgets", "default_branch": "main"})
 				return
 			}
 			if r.Method == http.MethodPost && r.URL.Path == "/repos/acme/widgets/pulls" {
@@ -1038,19 +1006,19 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 		}
 	})
 
-	t.Run("issue_view stops before comments GET when revoked during issue GET", func(t *testing.T) {
+	t.Run("issue_view stops paging when revoked during the first page", func(t *testing.T) {
 		var (
 			auth           *stubAuth
 			commentsCalled atomic.Bool
 		)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			if r.URL.Path == "/repos/acme/widgets/issues/78" {
+			if r.URL.Path == "/graphql" && testGraphRequest(r).Variables.Cursor == "" {
 				auth.revoke()
-				_ = json.NewEncoder(w).Encode(map[string]any{"number": 78, "title": "t", "state": "open"})
+				_ = json.NewEncoder(w).Encode(graphViewResponse(testGraphRequest(r), 1001))
 				return
 			}
-			if strings.HasSuffix(r.URL.Path, "/comments") {
+			if r.URL.Path == "/graphql" {
 				commentsCalled.Store(true)
 			}
 			_ = json.NewEncoder(w).Encode([]any{})
@@ -1069,7 +1037,7 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 			t.Fatalf("IssueView err = %v, want ErrAccessDenied", err)
 		}
 		if commentsCalled.Load() {
-			t.Fatalf("GET /comments called after grant was revoked")
+			t.Fatalf("Comment page requested after grant was revoked")
 		}
 	})
 
@@ -1154,6 +1122,7 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 		var auth *stubAuth
 		started := make(chan struct{})
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
 			close(started)
 			<-r.Context().Done()
 		}))

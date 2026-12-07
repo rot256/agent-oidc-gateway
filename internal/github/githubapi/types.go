@@ -1,0 +1,172 @@
+// Package githubapi defines the typed agent GitHub wire contract.
+package githubapi
+
+const (
+	Prefix          = "/gw/v1/github/"
+	PRCreate        = "pr-create"
+	PRView          = "pr-view"
+	PREdit          = "pr-edit"
+	PRComment       = "pr-comment"
+	PRMerge         = "pr-merge"
+	IssueView       = "issue-view"
+	IssueCreate     = "issue-create"
+	IssueComment    = "issue-comment"
+	IssueSetState   = "issue-set-state"
+	CIRuns          = "ci-runs"
+	CILog           = "ci-log"
+	CIRerun         = "ci-rerun"
+	MaxRequestBytes = 256 << 10
+	MaxResultBytes  = 1 << 20
+)
+
+type ViewInput struct {
+	Repo            string `json:"repo"`
+	Number          int    `json:"number"`
+	IncludeComments bool   `json:"include_comments,omitempty"`
+}
+
+type PRCreateInput struct {
+	Repo  string  `json:"repo"`
+	Title string  `json:"title"`
+	Body  *string `json:"body"`
+	Head  string  `json:"head"`
+	Base  string  `json:"base,omitempty"`
+	Draft bool    `json:"draft,omitempty"`
+}
+
+type PREditInput struct {
+	Repo   string  `json:"repo"`
+	Number int     `json:"number"`
+	Title  *string `json:"title,omitempty"`
+	Body   *string `json:"body,omitempty"`
+	State  string  `json:"state,omitempty"`
+}
+
+type CommentInput struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	Body   string `json:"body"`
+}
+
+type PRMergeInput struct {
+	Repo            string `json:"repo"`
+	Number          int    `json:"number"`
+	Method          string `json:"method"`
+	ExpectedHeadSHA string `json:"expected_head_sha"`
+}
+
+type IssueCreateInput struct {
+	Repo   string   `json:"repo"`
+	Title  string   `json:"title"`
+	Body   *string  `json:"body"`
+	Labels []string `json:"labels,omitempty"`
+}
+
+type IssueSetStateInput struct {
+	Repo        string `json:"repo"`
+	Number      int    `json:"number"`
+	State       string `json:"state"`
+	StateReason string `json:"state_reason,omitempty"`
+}
+
+type CIRunsInput struct {
+	Repo     string `json:"repo"`
+	Branch   string `json:"branch,omitempty"`
+	Event    string `json:"event,omitempty"`
+	Status   string `json:"status,omitempty"`
+	Workflow string `json:"workflow,omitempty"`
+	Actor    string `json:"actor,omitempty"`
+	Created  string `json:"created,omitempty"`
+	Commit   string `json:"commit,omitempty"`
+	Limit    int    `json:"limit,omitempty"`
+}
+
+type CILogInput struct {
+	Repo  string `json:"repo"`
+	RunID int64  `json:"run_id,omitempty"`
+	JobID int64  `json:"job_id,omitempty"`
+}
+
+type CIRerunInput struct {
+	Repo  string `json:"repo"`
+	RunID int64  `json:"run_id"`
+}
+
+// State outcomes describe whether a request wrote to GitHub.
+const (
+	StateChanged   = "changed"
+	StateUnchanged = "unchanged"
+	StateMerged    = "merged"
+)
+
+type PRMutationResult struct {
+	Number  int    `json:"number"`
+	Title   string `json:"title"`
+	State   string `json:"state"`
+	Draft   bool   `json:"draft"`
+	HeadRef string `json:"head_ref"`
+	HeadSHA string `json:"head_sha"`
+	BaseRef string `json:"base_ref"`
+	HTMLURL string `json:"html_url"`
+	Outcome string `json:"outcome,omitempty"`
+}
+
+type IssueMutationResult struct {
+	Number      int    `json:"number"`
+	Title       string `json:"title"`
+	State       string `json:"state"`
+	StateReason string `json:"state_reason,omitempty"`
+	HTMLURL     string `json:"html_url"`
+	Outcome     string `json:"outcome,omitempty"`
+}
+
+type CommentResult struct {
+	ID                int64  `json:"id"`
+	Author            string `json:"author"`
+	AuthorAssociation string `json:"author_association"`
+	Body              string `json:"body"`
+	HTMLURL           string `json:"html_url"`
+	CreatedAt         string `json:"created_at"`
+}
+
+type PRMergeResult struct {
+	Merged bool   `json:"merged"`
+	SHA    string `json:"sha"`
+}
+
+type CIRunItem struct {
+	ID                int64   `json:"id"`
+	Name              string  `json:"name"`
+	DisplayTitle      string  `json:"display_title"`
+	WorkflowName      string  `json:"workflow_name"`
+	WorkflowID        int64   `json:"workflow_id"`
+	Number            int64   `json:"number"`
+	HeadCommitMessage string  `json:"head_commit_message"`
+	Event             string  `json:"event"`
+	Status            string  `json:"status"`
+	Conclusion        string  `json:"conclusion"`
+	HeadBranch        string  `json:"head_branch"`
+	HeadSHA           string  `json:"head_sha"`
+	HTMLURL           string  `json:"html_url"`
+	CreatedAt         string  `json:"created_at"`
+	UpdatedAt         string  `json:"updated_at"`
+	StartedAt         *string `json:"started_at"`
+}
+
+type CIRunsResult struct {
+	TotalCount int         `json:"total_count"`
+	Runs       []CIRunItem `json:"runs"`
+}
+
+type CILogResult struct {
+	RunID     int64  `json:"run_id,omitempty"`
+	JobID     int64  `json:"job_id,omitempty"`
+	JobName   string `json:"job_name,omitempty"`
+	Excerpt   string `json:"excerpt"`
+	Truncated bool   `json:"truncated"`
+}
+
+type CIRerunResult struct {
+	RunID          int64 `json:"run_id"`
+	RerunRequested bool  `json:"rerun_requested"`
+}
