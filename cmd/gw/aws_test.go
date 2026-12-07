@@ -48,6 +48,18 @@ const (
 )
 
 func TestMain(m *testing.M) {
+	if os.Getenv("GW_TEST_SSH_EXEC") == "1" {
+		fmt.Fprintf(os.Stdout, "%d\x00", os.Getpid())
+		for _, arg := range os.Args {
+			fmt.Fprintf(os.Stdout, "%s\x00", arg)
+		}
+		if os.Getenv("GW_CLIENT_TOKEN") != "" || os.Getenv("GW_CLIENT_TOKEN_FILE") != "" || os.Getenv("GATEWAY_MCP_TOKEN") != "" {
+			os.Exit(89)
+		}
+		_, _ = io.Copy(os.Stdout, os.Stdin)
+		_, _ = io.WriteString(os.Stderr, "native ssh stderr")
+		os.Exit(37)
+	}
 	if os.Getenv("GW_TEST_AWS_EXEC") == "1" {
 		fmt.Fprintf(os.Stdout, "%d\x00", os.Getpid())
 		for _, arg := range os.Args {

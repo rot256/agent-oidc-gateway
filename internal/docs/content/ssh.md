@@ -30,3 +30,31 @@ and a pinned host key:
 An enrolled identity with no grants can authenticate over SSH. Grants are
 checked at exec admission; a missing grant writes the required `gw request`
 command to stderr and exits nonzero.
+
+## Using `gw ssh`
+
+Run remote exec commands through the gateway directly:
+
+```sh
+gw ssh <box>+<account>@<host> <command> [arg ...]
+gw ssh -o SendEnv=GIT_PROTOCOL git@<host> <git-command>
+```
+
+Gateway mode applies only when the destination host literally matches
+`GW_SSH_HOST` (or the `GW_ORIGIN` host if `GW_SSH_HOST` is unset) in plain
+`<user>@<host>` or `ssh://<user>@<host>[:<port>]` form with user
+`<box>+<account>`, `git`, or `sign`. In `ssh://` URIs, OpenSSH decodes literal
+`+` in userinfo as a space, so encode `+` as `%2B` (for example
+`ssh://box%2Bops@<host>:<port>`) or use `<box>+<account>@<host>`.
+
+Supported gateway options are `-4`, `-6`, `-T`, numeric `-p <port>` (1-65535;
+service names are not resolved), and `-o SendEnv=GIT_PROTOCOL` for `git@`.
+Other flags that alter user, host, routing, PTY, or forwarding (`-l`, `-F`,
+`-J`, `-t`, `-L`, unsupported `-o`, and missing commands) are rejected with
+exit code 255 before minting a certificate or dialing.
+
+Set `GW_KNOWN_HOSTS_FILE` if the gateway does not advertise a `known_hosts`
+path, and set `GW_SSH_HOST` when the gateway SSH hostname differs from
+`GW_ORIGIN`. Foreign destinations, indirect SSH config aliases, and `-V`,
+`-Q`, and `-G` queries run native `ssh` unchanged; indirect aliases pointing
+at the gateway fail authentication without a gateway certificate.

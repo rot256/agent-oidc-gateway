@@ -59,12 +59,16 @@ func runAWS(ctx context.Context, args []string, opts gwclient.SessionOptions, st
 }
 
 func findAWS(getenv gwclient.GetenvFunc) (string, int) {
+	return findExecutable("aws", getenv)
+}
+
+func findExecutable(name string, getenv gwclient.GetenvFunc) (string, int) {
 	path := getenv("PATH")
 	blocked := false
 	for _, dir := range strings.Split(path, ":") {
-		candidate := "aws"
+		candidate := name
 		if dir != "" {
-			candidate = dir + "/aws"
+			candidate = dir + "/" + name
 		}
 		st, err := os.Stat(candidate)
 		if err != nil {

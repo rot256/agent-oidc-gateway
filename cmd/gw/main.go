@@ -118,6 +118,9 @@ func runWithOptions(ctx context.Context, args []string, opts cliOptions) int {
 	case "aws":
 		return runAWS(ctx, args[1:], opts.awsSessionOptions(), opts.stderr)
 
+	case "ssh":
+		return runSSH(ctx, args[1:], opts)
+
 	case "aws-ip":
 		return runAWSIP(ctx, args[1:], opts)
 
@@ -175,6 +178,9 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 		fmt.Fprintln(w, "Usage: gw aws [<aws args>]")
 		fmt.Fprintln(w, "Run the native AWS CLI with an isolated home and gateway credentials.")
 		return true
+	case "ssh":
+		printSSHUsage(w)
+		return true
 	case "aws-ip", "env", "use":
 		printAWSUsage(w, cmd)
 		return true
@@ -195,6 +201,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  caps [--json]                          Show workspace identity, catalog, and live grants")
 	fmt.Fprintln(w, "  docs [<topic>]                         Show gateway documentation (default: overview)")
 	fmt.Fprintln(w, "  aws [<aws args>]                       Run the AWS CLI with gateway credentials")
+	fmt.Fprintln(w, "  ssh [<ssh args>]                       Run SSH exec via the gateway or native ssh")
 	fmt.Fprintln(w, "  aws-ip                                 Show the public IPv4 address")
 	fmt.Fprintln(w, "  use aws TARGET [IP]                    Select an AWS grant for this workspace")
 	fmt.Fprintln(w, "  use none aws                           Clear the AWS selection")
@@ -222,6 +229,8 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  GW_AWS_TEMPLATE         Alternate name for GW_AWS_TARGET")
 	fmt.Fprintln(w, "  GW_AWS_SOURCE_IP        Source IP bound to the AWS grant")
 	fmt.Fprintln(w, "  GW_GIT                  Optional absolute path to a trusted git binary")
+	fmt.Fprintln(w, "  GW_SSH_HOST             Optional gateway SSH host when distinct from GW_ORIGIN")
+	fmt.Fprintln(w, "  GW_KNOWN_HOSTS_FILE     Optional absolute path to pinned gateway known_hosts file")
 	fmt.Fprintln(w, "  HTTPS_PROXY / NO_PROXY  Optional HTTP/HTTPS CONNECT proxy settings")
 	fmt.Fprintln(w, "  GW_PROXY_CA_FILE        Optional CA bundle for an HTTPS CONNECT proxy")
 }
