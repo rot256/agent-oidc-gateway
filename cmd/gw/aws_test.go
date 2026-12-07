@@ -1694,7 +1694,7 @@ assert c.access_key == "` + awsFixtureKey + `"
 				}
 			}
 			// Generic gw run succeeds with caller HOME preserved, ambient AWS
-			// credentials stripped, and AWS_CONFIG_FILE set to the absent sentinel.
+			// credentials stripped, and AWS_CONFIG_FILE set to /dev/null.
 			targetlessBadEnv := append(slices.Clone(offline),
 				"GW_ORIGIN="+origin, "GW_SERVER_CERT="+pin,
 				"AWS_ACCESS_KEY_ID=AMBIENT_BADPATH_KEY",
