@@ -22,8 +22,11 @@ func TestPlanRawEnvironment(t *testing.T) {
 	if err != nil || len(forward) != 0 || len(refs) != 2 {
 		t.Fatal("only whole raw references should enter the raw batch")
 	}
-	in, err := planRawEnvironment(prog, argv, env, refs, true)
+	in, err := preflightRawRequest(refs, makeMapGetenv(map[string]string{EnvAllowMissing: "1"}))
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := planRawEnvironment(prog, argv, env, refs, &in); err != nil {
 		t.Fatal(err)
 	}
 	if !in.AllowMissing || !slices.Equal(in.Items, []rawRedeemItem{
@@ -64,7 +67,7 @@ func TestInvalidRawReferences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := planRawEnvironment("/x", []string{"/x"}, env, refs, false); !errors.Is(err, ErrRunUsage) {
+	if _, err := preflightRawRequest(refs, makeMapGetenv(nil)); !errors.Is(err, ErrRunUsage) {
 		t.Fatal("expected a usage error above the encoded request limit")
 	}
 }

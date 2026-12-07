@@ -85,6 +85,9 @@ unset _gw_aws_names _gw_aws_name
 // PrepareAWSExec installs the local, read-only configuration. Only the
 // credential_process helper contacts the gateway to choose and vend a grant.
 func PrepareAWSExec(ctx context.Context, opts SessionOptions) (AWSWiring, error) {
+	if _, err := awsEnvSelection(defaultGetenv(opts.Getenv)); err != nil {
+		return AWSWiring{}, err
+	}
 	ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
 	if errors.Is(err, ErrWorkspaceNotFound) {
 		return offlineAWSWiring(), nil

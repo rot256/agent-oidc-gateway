@@ -67,7 +67,7 @@ func runExecFailure(stderr io.Writer, code int, knownSecrets ...string) int {
 	if code == 127 {
 		message = "gw run: program not found"
 	}
-	fmt.Fprintln(stderr, gwclient.SanitizeDisplayText(message, knownSecrets...))
+	fmt.Fprintln(stderr, scrubLaunchDiagnostic(message, knownSecrets))
 	return code
 }
 
@@ -75,7 +75,7 @@ func launchFailure(stderr io.Writer, command string, err error, knownSecrets ...
 	if errors.Is(err, context.Canceled) {
 		err = errors.New("interrupted")
 	}
-	fmt.Fprintln(stderr, gwclient.SanitizeDisplayText(command+": "+err.Error(), knownSecrets...))
+	fmt.Fprintln(stderr, scrubLaunchDiagnostic(command+": "+err.Error(), knownSecrets))
 	switch {
 	case errors.Is(err, gwclient.ErrRunUsage), errors.Is(err, gwclient.ErrForwardUsage),
 		errors.Is(err, gwclient.ErrAWSUsage), errors.Is(err, gwclient.ErrHCloudUsage), errors.Is(err, gwclient.ErrServiceCAUsage):
@@ -86,4 +86,16 @@ func launchFailure(stderr io.Writer, command string, err error, knownSecrets ...
 	default:
 		return exitError
 	}
+}
+
+func scrubLaunchDiagnostic(message string, knownSecrets []string) string {
+	clean := gwclient.SanitizeDisplayText(message)
+	// The message is fixed. Mask it as a whole if a short raw value happens
+	// to match, so aliases cannot repeatedly expand replacement text.
+	for _, value := range knownSecrets {
+		if value != "" && strings.Contains(clean, value) {
+			return "[REDACTED]"
+		}
+	}
+	return clean
 }

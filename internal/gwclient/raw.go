@@ -12,6 +12,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -26,7 +27,7 @@ const (
 
 var (
 	ErrRawGrant = errors.New("raw grant is missing or exhausted")
-	errRawReply = errors.New("could not confirm raw redemption. Check remaining redemptions before trying again")
+	errRawReply = errors.New("could not confirm raw redemption. Check remaining redemptions with \"gw status\" before trying again")
 )
 
 type rawReference struct {
@@ -62,19 +63,19 @@ func parseRawSelector(selector string) (rawRedeemItem, error) {
 	return rawRedeemItem{Secret: target.Secret, Grant: grant}, nil
 }
 
-// Reserve the names, equals signs, NULs, and pointers for every raw variable.
-// The gateway checks the remaining space before spending any grant.
-func planRawEnvironment(path string, argv, env []string, refs []rawReference, allowMissing bool) (rawRedeemRequest, error) {
+func preflightRawRequest(refs []rawReference, getenv GetenvFunc) (rawRedeemRequest, error) {
 	if len(refs) == 0 {
-		return rawRedeemRequest{}, checkExecSize(path, argv, env)
+		return rawRedeemRequest{}, nil
 	}
-	in := rawRedeemRequest{Items: make([]rawRedeemItem, 0, len(refs)), AllowMissing: allowMissing}
-	positions := environmentPositions(env)
-	for i := range refs {
-		ref := &refs[i]
-		if err := ref.bind(env, positions); err != nil {
-			return rawRedeemRequest{}, err
-		}
+	in := rawRedeemRequest{Items: make([]rawRedeemItem, 0, len(refs))}
+	switch getenv(EnvAllowMissing) {
+	case "", "0":
+	case "1":
+		in.AllowMissing = true
+	default:
+		return rawRedeemRequest{}, fmt.Errorf("%w: %s must be 0 or 1", ErrRunUsage, EnvAllowMissing)
+	}
+	for _, ref := range refs {
 		limit := 32*os.Getpagesize() - len(ref.name) - len("=\x00")
 		if limit <= 0 {
 			return rawRedeemRequest{}, fmt.Errorf("%w: no room for a raw value in %q", ErrRunUsage, ref.name)
@@ -82,21 +83,44 @@ func planRawEnvironment(path string, argv, env []string, refs []rawReference, al
 		item := ref.item
 		item.MaxValueBytes = min(limit, secretpolicy.MaxRawValueBytes)
 		in.Items = append(in.Items, item)
+	}
+	// Zero gives a lower bound before the provider wiring is known.
+	err := in.encode()
+	return in, err
+}
+
+// Reserve the names, equals signs, NULs, and pointers for every raw variable.
+// The gateway checks the remaining space before spending any grant.
+func planRawEnvironment(path string, argv, env []string, refs []rawReference, in *rawRedeemRequest) error {
+	if len(refs) == 0 {
+		return checkExecSize(path, argv, env)
+	}
+	positions := environmentPositions(env)
+	for i := range refs {
+		ref := &refs[i]
+		if err := ref.bind(env, positions); err != nil {
+			return err
+		}
 		env[ref.envIndex] = ref.name + "="
 	}
 	available, err := remainingExecBytes(path, argv, env)
 	if err != nil {
-		return rawRedeemRequest{}, err
+		return err
 	}
 	in.AvailableValueBytes = available
-	in.payload, err = json.Marshal(in)
+	return in.encode()
+}
+
+func (in *rawRedeemRequest) encode() error {
+	payload, err := json.Marshal(in)
 	if err != nil {
-		return rawRedeemRequest{}, errors.New("could not encode raw references")
+		return errors.New("could not encode raw references")
 	}
-	if len(in.payload) > maxRawRequestBytes {
-		return rawRedeemRequest{}, fmt.Errorf("%w: raw references exceed the gateway's batch size limit", ErrRunUsage)
+	if len(payload) > maxRawRequestBytes {
+		return fmt.Errorf("%w: raw references exceed the gateway's batch size limit", ErrRunUsage)
 	}
-	return in, nil
+	in.payload = payload
+	return nil
 }
 
 func (s *GatewaySession) redeemRawForRun(ctx context.Context, in rawRedeemRequest, refs []rawReference) ([]*string, error) {
@@ -133,18 +157,20 @@ func (s *GatewaySession) redeemRawForRun(ctx context.Context, in rawRedeemReques
 		return nil, errRawReply
 	}
 	if resp.StatusCode != http.StatusOK {
-		remote := parseRemoteAPIError(resp.StatusCode, "", body)
+		remote := parseRemoteAPIError(resp.StatusCode, resp.Header.Get("Retry-After"), body)
 		switch {
 		case remote.Status == http.StatusForbidden && remote.Code == "grant_missing":
 			if len(remote.Pairs) == 1 {
 				i := remote.Pairs[0].Index
 				if i >= 0 && i < len(refs) {
-					return nil, fmt.Errorf("%w for %q", ErrRawGrant, refs[i].name)
+					return nil, fmt.Errorf("%w for %q. Use \"gw request token:raw=%s --max-redemptions 1\"", ErrRawGrant, refs[i].name, refs[i].item.Secret)
 				}
 			}
 			return nil, ErrRawGrant
 		case remote.Status == http.StatusRequestEntityTooLarge && remote.Code == "raw_size_limit":
 			return nil, errors.New("raw values exceed the environment or gateway response size limit")
+		case remote.Status == http.StatusTooManyRequests && remote.RetryAfter > 0:
+			return nil, fmt.Errorf("raw redemption failed: %w. Retry in %s", remote, time.Duration(remote.RetryAfter)*time.Second)
 		default:
 			return nil, fmt.Errorf("raw redemption failed: %w", remote)
 		}

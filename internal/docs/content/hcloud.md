@@ -13,12 +13,14 @@ gw hcloud storage-box list
 
 When exactly one project has a live grant, `gw hcloud` selects it
 automatically. Set `GW_HCLOUD_PROJECT` to choose among several.
+To resolve raw secret references, use `gw run hcloud`.
 
 `gw hcloud` gives the native CLI an empty config and isolated home, and clears
 inherited `HCLOUD_*` and `HETZNER_*` settings. Run plain `hcloud` to manage
 your own contexts. Local commands such as help and version run without
-contacting the gateway. A service command without a live project grant
-runs with the isolated config and lets the CLI report that it needs a token.
+contacting the gateway. An explicit project requires a live grant for service
+commands. If you leave the project unset and have no live grant, the native
+CLI reports that it needs a token.
 
 The workspace caches the project bearer ID and expiry. Before reuse, the
 gateway checks the bearer and returns its value to the same identity and

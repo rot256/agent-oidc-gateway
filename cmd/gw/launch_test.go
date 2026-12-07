@@ -36,8 +36,11 @@ func TestRunExecFailureScrubsRawValues(t *testing.T) {
 	var stderr bytes.Buffer
 	parent := []string{"RAW=gwref:raw/fixture", "MISSING=gwref:raw/missing", "LITERAL=keep"}
 	child := []string{"RAW=could not execute", "LITERAL=program"}
-	if code := runExecFailure(&stderr, 126, rawRunValues(parent, child)...); code != 126 ||
-		stderr.String() != "gw run: [REDACTED] program\n" {
+	values := rawRunValues(parent, child)
+	for range 40 {
+		values = append(values, "c", "[", "REDACTED")
+	}
+	if code := runExecFailure(&stderr, 126, values...); code != 126 || stderr.String() != "[REDACTED]\n" {
 		t.Fatal("exec diagnostic did not use the shared scrubber with raw values")
 	}
 }

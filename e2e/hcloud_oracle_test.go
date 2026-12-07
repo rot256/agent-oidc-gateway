@@ -594,8 +594,12 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 	ungranted := append(slices.Clone(wrapped), "GW_HCLOUD_PROJECT=fixture")
 	wantNoGrant := runHCloudOracle(t, work, offline, hcloud, "server", "list")
 	for _, prefix := range [][]string{{"hcloud"}, {"run", "hcloud"}} {
-		got := gwRun(ungranted, append(prefix, "server", "list")...)
+		got := gwRun(wrapped, append(prefix, "server", "list")...)
 		requireHCloudOracleResult(t, got, wantNoGrant)
+		got = gwRun(ungranted, append(prefix, "server", "list")...)
+		if got.code != 4 || got.out != "" || !strings.Contains(got.err, "gw request hcloud:read=fixture") {
+			t.Fatalf("explicit missing project grant: %d %q", got.code, scrubSecrets(got.err))
+		}
 	}
 	if got := gwRun(ungranted, "env", "hcloud", "--out", filepath.Join(root, "no-grant.env")); got.code != 4 ||
 		got.out != "" || !strings.Contains(got.err, "gw request hcloud:read=fixture") {
@@ -916,12 +920,11 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 				}
 			}
 		}
-		want := runHCloudOracle(t, work, offline, hcloud, cloudCommand[1:]...)
-		requireHCloudOracleResult(t, gwRun(wrapped, cloudCommand...), want)
-		requireHCloudOracleResult(t, gwRun(wrapped, append([]string{"run"}, cloudCommand...)...), want)
-		got := gwRun(wrapped, "env", "hcloud", "--out", denied)
-		if got.code != 4 || got.out != "" || !strings.Contains(got.err, "gw request hcloud:read=fixture") {
-			t.Fatalf("revoked grants did not stop the export: %d %q", got.code, scrubSecrets(got.err))
+		for _, args := range [][]string{cloudCommand, append([]string{"run"}, cloudCommand...), {"env", "hcloud", "--out", denied}} {
+			got := gwRun(wrapped, args...)
+			if got.code != 4 || got.out != "" || !strings.Contains(got.err, "gw request hcloud:read=fixture") {
+				t.Fatalf("revoked grants did not stop the handoff: %d %q", got.code, scrubSecrets(got.err))
+			}
 		}
 		if _, err := os.Stat(denied); !errors.Is(err, os.ErrNotExist) || mints.Load() != before || len(gateway.take()) != 0 {
 			t.Fatal("a denied handoff left an export, minted a bearer, or reached a data route")

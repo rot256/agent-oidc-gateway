@@ -168,6 +168,24 @@ func TestRunProviderOracle(t *testing.T) {
 
 	control(base, "request", "aws:assume=fixture", "hcloud:read=fixture", "hetzner:storage:read=fixture")
 
+	for _, tc := range []struct {
+		tool, version, selector string
+	}{
+		{"aws", "--version", "GW_AWS_TARGET=fixture"},
+		{"aws", "--version", "GW_AWS_TEMPLATE=fixture"},
+		{"hcloud", "version", "GW_HCLOUD_PROJECT=fixture"},
+	} {
+		args := []string{"run", tc.tool, tc.version}
+		if got := runHCloudOracle(t, work, hostileLocal, gw, args...); got.code != 0 || got.out == "" || got.err != "" {
+			t.Fatalf("%s version without selector did not run offline: %d %q", tc.tool, got.code, scrubSecrets(got.err))
+		}
+		withSelector := append(slices.Clone(hostileLocal), tc.selector)
+		if got := runHCloudOracle(t, work, withSelector, gw, args...); got.code != 1 || got.out != "" ||
+			!strings.Contains(got.err, "GW_SERVER_CERT") {
+			t.Fatalf("%s version with %s did not require gateway setup: %d %q", tc.tool, tc.selector, got.code, scrubSecrets(got.err))
+		}
+	}
+
 	// The native baseline uses the same workspace path and fixtures, with
 	// direct credentials supplied independently of the launcher.
 	f.grant(t, "hcloud:read", "fixture")

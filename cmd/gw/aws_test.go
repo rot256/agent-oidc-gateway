@@ -1029,7 +1029,9 @@ exec /bin/sh -c "$(sed -n 's/^credential_process = //p' "$AWS_CONFIG_FILE")"
 			}
 		}
 		selection := gwclient.AWSSelection{Target: awsFixtureTarget, SourceIP: awsFixtureIP}
-		if lookups, vends := gateway.trace(); lookups != 1 || !slices.Equal(vends, []gwclient.AWSSelection{
+		// The alternate selector is checked before exec, and the helper
+		// resolves its source IP when the child asks for credentials.
+		if lookups, vends := gateway.trace(); lookups != 2 || !slices.Equal(vends, []gwclient.AWSSelection{
 			{}, {}, selection, selection, {}, {},
 		}) {
 			t.Fatalf("lazy credential helper: lookups=%d vends=%+v", lookups, vends)

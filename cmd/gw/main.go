@@ -209,6 +209,14 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 		return true
 	case "run":
 		fmt.Fprintln(w, runUsage)
+		fmt.Fprintln(w, "  GW_ALLOW_MISSING=1  Omit environment variables whose raw grants are missing or exhausted")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "Explicit AWS or Hetzner selectors require the gateway, even for version checks.")
+		fmt.Fprintln(w, "Local commands work offline with provider selectors and references unset.")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "Raw references are redeemed before exec. A child failure still spends the use,")
+		fmt.Fprintln(w, "including when aws or hcloud reports a missing provider grant after launch.")
+		fmt.Fprintln(w, "Request provider grants first and check remaining raw redemptions with \"gw caps\".")
 		return true
 	case "aws":
 		fmt.Fprintln(w, "Usage: gw aws [<aws args>]")
@@ -285,6 +293,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  GW_AWS_SOURCE_IP        Source IP bound to the AWS grant")
 	fmt.Fprintln(w, "  GW_HCLOUD_PROJECT       Select a Hetzner project")
 	fmt.Fprintln(w, "  GW_CA_FILE              Gateway service CA file or system for bearer tools")
+	fmt.Fprintln(w, "  GW_ALLOW_MISSING        Set to 1 to omit variables with unavailable raw grants (gw run)")
 	fmt.Fprintln(w, "  GW_GIT                  Optional absolute path to a trusted git binary")
 	fmt.Fprintln(w, "  GW_SSH_HOST             Optional gateway SSH host when distinct from GW_ORIGIN")
 	fmt.Fprintln(w, "  GW_KNOWN_HOSTS_FILE     Optional absolute path to pinned gateway known_hosts file")

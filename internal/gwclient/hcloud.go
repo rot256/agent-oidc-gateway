@@ -143,7 +143,7 @@ func PrepareHCloud(ctx context.Context, opts SessionOptions) (HCloudWiring, erro
 	}
 	s, err := OpenGatewaySession(ctx, opts)
 	if err != nil {
-		if errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled) {
+		if project == "" && (errors.Is(err, ErrWorkspaceNotFound) || errors.Is(err, ErrNotEnrolled)) {
 			return HCloudWiring{}, ErrHCloudOffline
 		}
 		return HCloudWiring{}, err

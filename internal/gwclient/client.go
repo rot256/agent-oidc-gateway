@@ -155,6 +155,8 @@ func safeRemoteErrorDescription(status int, code string) (string, bool) {
 		return "gateway could not publish a valid certificate; retry", true
 	case status == http.StatusInternalServerError && code == "internal_error":
 		return "gateway could not complete the request", true
+	case status == http.StatusInternalServerError && code == "invalid_raw_value":
+		return "the raw secret cannot be delivered as an environment value", true
 	default:
 		return "", false
 	}

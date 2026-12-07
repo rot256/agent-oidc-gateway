@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -39,6 +38,9 @@ func parseRunReferences(env []string) ([]forwardReference, []rawReference, error
 		raw, ok := strings.CutPrefix(value, "gwref:")
 		if !ok {
 			continue
+		}
+		if name == "" {
+			return nil, nil, fmt.Errorf("%w: reference has an empty variable name", ErrRunUsage)
 		}
 		kind, target, _ := strings.Cut(raw, "/")
 		ref := runReference{name: name, original: pair}
@@ -89,21 +91,35 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	noRefs := len(refs) == 0 && len(rawRefs) == 0
 
 	getenv := defaultGetenv(opts.Getenv)
+	rawBatch, err := preflightRawRequest(rawRefs, getenv)
+	if err != nil {
+		return nil, nil, err
+	}
 	program := filepath.Base(argv[0])
-	useAWS := program == "aws" || getenv(EnvAWSTarget) != "" || getenv(EnvAWSTemplate) != "" || getenv(EnvAWSSourceIP) != ""
+	awsSelection, err := awsEnvSelection(getenv)
+	if err != nil {
+		return nil, nil, err
+	}
+	explicitAWS := awsSelection.Target != ""
+	useAWS := program == "aws" || explicitAWS
 	project := getenv(EnvHCloudProject)
-	useHCloud := project != "" || program == "hcloud"
+	explicitHCloud := project != ""
+	if explicitHCloud {
+		if err := validateHCloudProject(project); err != nil {
+			return nil, nil, err
+		}
+	}
 	var hcloud HCloudWiring
-	if useHCloud {
+	if explicitHCloud || program == "hcloud" {
 		env = hcloud.environ(env, false)
 	}
-	wantHCloudBearer := useHCloud && (program != "hcloud" || !HCloudLocalCommand(argv[1:]))
+	wantHCloudBearer := explicitHCloud || program == "hcloud" && !HCloudLocalCommand(argv[1:])
 	if !useAWS && !wantHCloudBearer && noRefs {
 		return env, nil, checkExecSize(path, argv, env)
 	}
 
 	ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
-	if errors.Is(err, ErrWorkspaceNotFound) && noRefs {
+	if errors.Is(err, ErrWorkspaceNotFound) && noRefs && !explicitAWS && !explicitHCloud {
 		ws = nil
 		wantHCloudBearer = false
 	} else if err != nil {
@@ -122,19 +138,14 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		env = wiring.Environ(preserveTerraformConfig(env, getenv))
 	}
 	if wantHCloudBearer {
-		if project != "" {
-			if err := validateHCloudProject(project); err != nil {
-				return nil, nil, err
-			}
-		}
 		_, err := ws.CurrentGenerationID()
-		if errors.Is(err, ErrNotEnrolled) || (err == nil && project == "" && getenv(EnvServiceCAFile) == "") {
+		if !explicitHCloud && (errors.Is(err, ErrNotEnrolled) || err == nil && getenv(EnvServiceCAFile) == "") {
 			wantHCloudBearer = false
 		} else if err != nil {
 			return nil, nil, err
 		}
 	}
-	if !wantHCloudBearer && noRefs {
+	if !explicitAWS && !wantHCloudBearer && noRefs {
 		return env, nil, checkExecSize(path, argv, env)
 	}
 
@@ -156,16 +167,26 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	}()
 
 	var caps CapabilitiesResponse
-	if wantHCloudBearer || hasCloudflareReference(refs) {
+	if explicitAWS || wantHCloudBearer || hasCloudflareReference(refs) {
 		caps, err = s.GetCapabilities(ctx)
 		if err != nil {
 			return nil, nil, err
 		}
 	}
+	checkAWSGrant := func() error {
+		if !explicitAWS {
+			return nil
+		}
+		_, err := matchAWSSelection(awsSelection, caps.LiveGrants, s.now())
+		return err
+	}
+	if err := checkAWSGrant(); err != nil {
+		return nil, nil, err
+	}
 	var projectGrants [32]byte
 	if wantHCloudBearer {
 		project, projectGrants, err = matchHCloudProject(project, caps.LiveGrants, s.now())
-		if errors.Is(err, ErrHCloudGrant) {
+		if !explicitHCloud && errors.Is(err, ErrHCloudGrant) {
 			wantHCloudBearer = false
 		} else if err != nil {
 			return nil, nil, err
@@ -198,8 +219,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	if err != nil {
 		return nil, nil, err
 	}
-	rawBatch, err := planRawEnvironment(path, argv, env, rawRefs, slices.Contains(env, "GW_ALLOW_MISSING=1"))
-	if err != nil {
+	if err := planRawEnvironment(path, argv, env, rawRefs, &rawBatch); err != nil {
 		return nil, nil, err
 	}
 
@@ -237,14 +257,17 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 			return nil, nil, err
 		}
 	}
-	now := s.now()
+	deadline, expiring := hcloud.expiresAt, "Hetzner bearer"
 	for _, b := range issued {
-		if !now.Before(b.ExpiresAt) {
-			return nil, nil, errors.New("forwarding bearer expired before launch")
+		if deadline.IsZero() || b.ExpiresAt.Before(deadline) {
+			deadline, expiring = b.ExpiresAt, "forwarding bearer"
 		}
 	}
-	if wantHCloudBearer && !now.Before(hcloud.expiresAt) {
-		return nil, nil, errors.New("the Hetzner bearer expired before launch")
+	if !deadline.IsZero() && !s.now().Before(deadline) {
+		return nil, nil, fmt.Errorf("%s expired before launch", expiring)
+	}
+	if err := checkAWSGrant(); err != nil {
+		return nil, nil, err
 	}
 	// Raw redemption spends quota. Finish every other preparation before
 	// sending the batch, then hand the values directly to exec.
@@ -252,11 +275,22 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		values, err := s.redeemRawForRun(ctx, rawBatch, rawRefs)
+		rawCtx, cancel := ctx, func() {}
+		if !deadline.IsZero() {
+			rawCtx, cancel = context.WithTimeout(ctx, deadline.Sub(s.now()))
+		}
+		values, err := s.redeemRawForRun(rawCtx, rawBatch, rawRefs)
+		cancel()
 		if err != nil {
 			return nil, nil, err
 		}
 		env = applyRawValues(env, rawRefs, values)
+		if !deadline.IsZero() && !s.now().Before(deadline) {
+			return nil, nil, fmt.Errorf("%s expired before launch. Check remaining redemptions with \"gw status\"", expiring)
+		}
+		if err := checkAWSGrant(); err != nil {
+			return nil, nil, fmt.Errorf("%w. Check remaining redemptions with \"gw status\"", err)
+		}
 	}
 	return env, abort, nil
 }

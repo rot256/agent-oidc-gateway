@@ -35,6 +35,7 @@ or connects over IPv6, supply its source IP explicitly.
 Use `GW_AWS_TARGET=TARGET gw run PROG [ARGS...]` with a tool that reads
 AWS config. The tool inherits an isolated home and obtains
 credentials through the same gateway helper.
+To resolve raw secret references, use `gw run aws`.
 
 To reuse the shell settings across several commands, write them to a file
 and source it. Keep `GW_ORIGIN` and `GW_SERVER_CERT` set in that

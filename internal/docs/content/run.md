@@ -20,6 +20,11 @@ selects a sole live project up front. If a selection is required, set the
 variable shown in the error. Other programs get provider wiring when their
 provider variables are set.
 
+An explicit AWS or Hetzner selection requires a reachable gateway and a live
+matching grant before launch, even for version checks. With provider selectors
+and references unset, local commands such as `gw run aws --version` and
+`gw run hcloud version` work offline.
+
 AWS tools use an isolated home and a read-only configuration.
 To choose a Terraform CLI config explicitly, set `TF_CLI_CONFIG_FILE` to
 an absolute path. Hetzner tools use the gateway’s Cloud and Storage
@@ -70,10 +75,16 @@ The program receives the values in its environment, where it can read and
 copy them. References in arguments and inside other environment values pass
 through literally.
 
-A missing or exhausted grant stops the launch without spending any
-redemptions. Set `GW_ALLOW_MISSING=1` to omit the affected variables and run
-with the rest. Check your remaining redemptions before retrying after a lost
-response. A failed launch after redemption can also spend a redemption.
+Once the program starts, the redemption is spent regardless of how it exits.
+Without an explicit provider selection, `aws` or `hcloud` can start and then
+fail because a provider grant is missing. Request the provider grants first
+and use `gw caps` to check your remaining raw redemptions.
+
+By default, a missing or exhausted grant stops the launch without spending
+any redemptions. Set `GW_ALLOW_MISSING=1` to omit the affected variables and
+run with the rest. After a lost response, use `gw status` to check remaining
+redemptions before retrying. A launch that fails after redemption can still
+spend a use.
 
 ## Export a forwarding bearer
 

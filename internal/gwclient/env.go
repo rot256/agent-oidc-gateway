@@ -43,6 +43,8 @@ const (
 	EnvKnownHostsFile = "GW_KNOWN_HOSTS_FILE"
 	// EnvLegacyMCPToken is stripped from child environments alongside bootstrap vars.
 	EnvLegacyMCPToken = "GATEWAY_MCP_TOKEN"
+	// EnvAllowMissing controls whether gw run can omit unavailable raw values.
+	EnvAllowMissing = "GW_ALLOW_MISSING"
 
 	maxTokenFileBytes = 4 << 10
 )

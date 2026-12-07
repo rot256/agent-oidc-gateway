@@ -21,7 +21,6 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -29,9 +28,12 @@ import (
 
 func TestIntegrationRunRaw(t *testing.T) {
 	const (
-		route  = "/gw/v1/raw/redeem"
-		secret = "a raw fixture with =, 'quotes', a newline\nand unicode λ\n"
-		ref    = "gwref:raw/deploy-key"
+		route      = "/gw/v1/raw/redeem"
+		marker     = "RawCredentialCanary7fa931"
+		secret     = marker + " with =, 'quotes', a newline\nand unicode λ\n"
+		shortValue = "could not execute"
+		ref        = "gwref:raw/deploy-key"
+		maxUses    = 5
 	)
 	root := t.TempDir()
 	gw := buildRunGW(t, root)
@@ -57,11 +59,15 @@ func TestIntegrationRunRaw(t *testing.T) {
 		events = nil
 	}
 	var loseReply atomic.Bool
+	var delayReply atomic.Bool
+	var replyStatus atomic.Int32
+	var expectedPin atomic.Pointer[string]
 	var blockCacheStage atomic.Pointer[string]
-	f := newConfiguredBearerFixture(t, time.Hour, func(cfg *config.Config) {
+	f := newConfiguredBearerFixture(t, 3*time.Second, func(cfg *config.Config) {
 		cfg.Secrets["deploy-key"] = secretpolicy.SecretConfig{Raw: true, Value: secret}
-		cfg.CredentialGroups["raw"] = []string{"token:raw deploy-key"}
-		cfg.Access["raw"] = &config.AccessEntry{None: true, MaxRedemptions: new(int32(3))}
+		cfg.Secrets["short"] = secretpolicy.SecretConfig{Raw: true, Value: shortValue}
+		cfg.CredentialGroups["raw"] = []string{"token:raw deploy-key", "token:raw short"}
+		cfg.Access["raw"] = &config.AccessEntry{None: true, MaxRedemptions: new(int32(maxUses))}
 		cfg.CredentialGroups["aws"] = []string{"aws:assume fixture"}
 		cfg.Access["aws"] = &config.AccessEntry{None: true}
 		cfg.AWS = aws.Config{
@@ -92,23 +98,62 @@ func TestIntegrationRunRaw(t *testing.T) {
 					t.Error("expected a single-use HTTP/1.1 request with mTLS only")
 				}
 				body, err := io.ReadAll(r.Body)
-				if err != nil || bytes.Contains(body, []byte("RAW_")) || bytes.Contains(body, []byte(secret)) {
+				if err != nil || bytes.Contains(body, []byte("RAW_")) || bytes.Contains(body, []byte(marker)) {
 					t.Error("raw request included variable names or values")
 				}
 				var batch struct {
-					Items []json.RawMessage `json:"items"`
+					Items []struct {
+						Secret        string `json:"secret"`
+						Grant         string `json:"grant"`
+						MaxValueBytes int    `json:"max_value_bytes"`
+					} `json:"items"`
+					AllowMissing        bool `json:"allow_missing"`
+					AvailableValueBytes int  `json:"available_value_bytes"`
 				}
-				if json.Unmarshal(body, &batch) != nil {
+				dec := json.NewDecoder(bytes.NewReader(body))
+				dec.DisallowUnknownFields()
+				if dec.Decode(&batch) != nil || len(batch.Items) == 0 || batch.AvailableValueBytes < 0 {
 					t.Error("raw request did not contain a valid batch")
 				}
+				for _, item := range batch.Items {
+					if !slices.Contains([]string{"deploy-key", "short", "missing"}, item.Secret) ||
+						item.MaxValueBytes <= 0 || item.MaxValueBytes > 64<<10 {
+						t.Error("unexpected raw selector or byte limit")
+					}
+					if pin := expectedPin.Load(); item.Grant != "" && (pin == nil || item.Grant != *pin) {
+						t.Error("unexpected raw grant pin")
+					}
+				}
 				record(fmt.Sprintf("raw %d", len(batch.Items)))
+				switch replyStatus.Swap(0) {
+				case http.StatusTooManyRequests:
+					w.Header().Set("Retry-After", "7")
+					w.WriteHeader(http.StatusTooManyRequests)
+					fmt.Fprintf(w, `{"error":{"code":"rate_limited","message":%q}}`, marker)
+					return
+				case http.StatusInternalServerError:
+					w.WriteHeader(http.StatusInternalServerError)
+					fmt.Fprintf(w, `{"error":{"code":"invalid_raw_value","message":%q}}`, marker)
+					return
+				}
 				r.Body = io.NopCloser(bytes.NewReader(body))
-				if loseReply.Swap(false) {
+				drop, delay := loseReply.Swap(false), delayReply.Swap(false)
+				if drop || delay {
 					// Commit using the production route, then lose the only reply.
 					rec := httptest.NewRecorder()
 					next.ServeHTTP(rec, r)
 					if rec.Code != http.StatusOK {
 						t.Error("redemption did not commit before losing the response")
+					}
+					if delay {
+						select {
+						case <-r.Context().Done():
+							return
+						case <-time.After(4 * time.Second):
+							w.WriteHeader(rec.Code)
+							_, _ = w.Write(rec.Body.Bytes())
+							return
+						}
 					}
 					conn, _, err := http.NewResponseController(w).Hijack()
 					if err != nil {
@@ -126,16 +171,18 @@ func TestIntegrationRunRaw(t *testing.T) {
 	run := func(extra []string, args ...string) hcloudOracleResult {
 		t.Helper()
 		got := runHCloudOracle(t, work, append(slices.Clone(base), extra...), gw, args...)
-		if strings.Contains(got.out+got.err, secret) {
+		if strings.Contains(got.out+got.err, marker) {
 			t.Fatal("gw output exposed the raw credential")
 		}
 		return got
 	}
-	must := func(extra []string, args ...string) {
+	must := func(extra []string, args ...string) string {
 		t.Helper()
-		if got := run(extra, args...); got.code != 0 || got.err != "" {
+		got := run(extra, args...)
+		if got.code != 0 || got.err != "" {
 			t.Fatalf("gw command returned %d, stdout %q, stderr %q", got.code, scrubSecrets(got.out), scrubSecrets(got.err))
 		}
+		return got.out
 	}
 	fail := func(code int, diagnostic string, extra []string, args ...string) {
 		t.Helper()
@@ -144,41 +191,108 @@ func TestIntegrationRunRaw(t *testing.T) {
 			t.Fatalf("wanted exit %d and %q, got %d and %q", code, diagnostic, got.code, scrubSecrets(got.err))
 		}
 	}
-	must([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init", "--name", "raw-run")
-	envMap := make(map[string]string)
-	for _, entry := range base {
-		name, value, _ := strings.Cut(entry, "=")
-		envMap[name] = value
+	target := []string{"/bin/sh", "-c", "echo launched"}
+	var oversized []string
+	for i := range 128 {
+		oversized = append(oversized, fmt.Sprintf("RAW_%d=gwref:raw/%s#gr_%s", i, strings.Repeat("a", 30), strings.Repeat("a", 64)))
 	}
-	session, err := gwclient.OpenGatewaySession(t.Context(), gwclient.SessionOptions{
-		Cwd: work, Getenv: func(name string) string { return envMap[name] },
-	})
-	if err != nil {
+	fail(2, "batch size limit", oversized, target...)
+	fail(1, "workspace", []string{"GW_HCLOUD_PROJECT=fixture"}, target...)
+	fail(1, "workspace", []string{"GW_AWS_TARGET=fixture"}, target...)
+	fail(2, "invalid Hetzner selection", []string{"RAW_PRIMARY=" + ref, "GW_HCLOUD_PROJECT=bad!"}, target...)
+	fail(2, "invalid AWS selection", []string{"RAW_PRIMARY=" + ref, "GW_AWS_TARGET=bad!"}, target...)
+	fail(2, "GW_AWS_SOURCE_IP requires GW_AWS_TARGET", []string{"RAW_PRIMARY=" + ref, "GW_AWS_SOURCE_IP=1.1.1.1"}, target...)
+	requireEvents()
+
+	must([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init", "--name", "raw-run")
+	for _, invalid := range []string{"0", "-1", "2147483648"} {
+		result := run(nil, "request", "token:raw=deploy-key", "--max-redemptions="+invalid)
+		if result.code != 2 || result.out != "" || !strings.Contains(result.err, "1 to 2147483647") {
+			t.Fatal("expected invalid redemption limit to fail at the CLI")
+		}
+	}
+	output := must(nil, "request", "token:raw=deploy-key", "--max-redemptions", "5")
+	if !strings.Contains(output, "max_redemptions=5 remaining_redemptions=5") {
+		t.Fatal("raw grant submission did not render its budget")
+	}
+	requireBudget := func(want int) string {
+		t.Helper()
+		var caps gwclient.CapabilitiesResponse
+		if err := json.Unmarshal([]byte(must(nil, "caps", "--json")), &caps); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(caps.Secrets, func(sec gwclient.SecretCapability) bool {
+			return sec.Name == "deploy-key" && sec.Raw
+		}) {
+			t.Fatal("caps --json did not identify a raw secret")
+		}
+		for _, grant := range caps.LiveGrants {
+			if grant.Permission != "token:raw" || grant.Target != "deploy-key" {
+				continue
+			}
+			if grant.MaxRedemptions != maxUses || grant.RemainingRedemptions == nil || *grant.RemainingRedemptions != want || grant.GrantID == "" {
+				t.Fatalf("caps --json did not show budget %d/%d", want, maxUses)
+			}
+			terms := fmt.Sprintf("max_redemptions=%d remaining_redemptions=%d", maxUses, want)
+			if status := must(nil, "status"); !strings.Contains(status, terms) {
+				t.Fatal("status omitted the live budget")
+			}
+			if text := must(nil, "caps"); !strings.Contains(text, terms) || !strings.Contains(text, "deploy-key raw=true") {
+				t.Fatal("caps omitted the live budget or raw capability")
+			}
+			return grant.GrantID
+		}
+		if want != 0 {
+			t.Fatal("caps --json omitted the live grant")
+		}
+		return ""
+	}
+	id := requireBudget(maxUses)
+	expectedPin.Store(&id)
+	pinned := ref + "#" + id
+	requestJSON := filepath.Join(root, "request.json")
+	writeHCloudOracleFile(t, requestJSON, `{"pairs":[{"permission":"token:raw","target":"short","max_redemptions":2147483648}]}`, 0o600)
+	if got := run(nil, "request", "--json", requestJSON); got.code != 2 || !strings.Contains(got.err, "1 to 2147483647") {
+		t.Fatal("expected invalid JSON redemption limit to fail at the CLI")
+	}
+	writeHCloudOracleFile(t, requestJSON, `{"defaults":{"max_redemptions":1},"pairs":[{"permission":"token:raw","target":"short"}]}`, 0o600)
+	if text := must(nil, "request", "--json", requestJSON); !strings.Contains(text, "max_redemptions=1 remaining_redemptions=1") {
+		t.Fatal("JSON defaults did not request a finite budget")
+	}
+	peer := []string{"GW_DIR=" + filepath.Join(root, "peer", ".gw")}
+	if err := os.Mkdir(filepath.Join(root, "peer"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = session.Close() })
-	var grant struct {
-		Pairs []credservice.RequestPairResult `json:"pairs"`
+	must(append(slices.Clone(peer), "GW_CLIENT_TOKEN="+enrolled.Token), "init", "--name", "raw-peer")
+	writeHCloudOracleFile(t, requestJSON, `{"pairs":[{"permission":"token:raw","target":"deploy-key","max_redemptions":2}]}`, 0o600)
+	if text := must(peer, "request", "--json", requestJSON); !strings.Contains(text, "max_redemptions=2 remaining_redemptions=2") {
+		t.Fatal("JSON pair did not request a finite budget")
 	}
-	f.gateway.expect(t, session.HTTPClient, "/gw/v1/requests", "",
-		json.RawMessage(`{"pairs":[{"permission":"token:raw","target":"deploy-key","max_redemptions":3}]}`),
-		http.StatusOK, &grant)
-	if len(grant.Pairs) != 1 || grant.Pairs[0].GrantID == "" || grant.Pairs[0].MaxRedemptions != 3 {
-		t.Fatal("expected a live raw grant with three redemptions")
+	fail(4, "raw grant is missing or exhausted", append(slices.Clone(peer), "RAW_PRIMARY="+pinned), target...)
+	requireEvents("raw 1")
+	if text := must(peer, "status"); !strings.Contains(text, "remaining_redemptions=2") {
+		t.Fatal("a foreign pin spent the peer's own grant")
 	}
-	pinned := ref + "#" + grant.Pairs[0].GrantID
 
-	target := []string{"/bin/sh", "-c", "echo launched"}
 	fail(2, `malformed reference in "RAW_PRIMARY"`, []string{"RAW_PRIMARY=gwref:raw/invalid#pin"}, target...)
+	fail(2, "empty variable name", []string{"=" + ref}, target...)
+	fail(2, "GW_ALLOW_MISSING must be 0 or 1", []string{"RAW_PRIMARY=" + ref, "GW_ALLOW_MISSING=true"}, target...)
 	fail(127, "program not found", []string{"RAW_PRIMARY=" + ref}, "./missing")
 	requireEvents()
-	fail(4, `raw grant is missing or exhausted for "RAW_MISSING"`,
+	fail(4, `Use "gw request token:raw=missing --max-redemptions 1"`,
 		[]string{"RAW_PRIMARY=" + ref, "RAW_MISSING=gwref:raw/missing"}, target...)
 	requireEvents("raw 2")
 	longName := strings.Repeat("X", 32*os.Getpagesize()-len(ref)-2)
 	fail(1, "raw values exceed the environment or gateway response size limit",
 		[]string{longName + "=" + ref, "GW_ALLOW_MISSING=1"}, target...)
 	requireEvents("raw 1")
+	replyStatus.Store(http.StatusTooManyRequests)
+	fail(1, "Retry in 7s", []string{"RAW_PRIMARY=" + pinned}, target...)
+	requireEvents("raw 1")
+	replyStatus.Store(http.StatusInternalServerError)
+	fail(1, "raw secret cannot be delivered as an environment value", []string{"RAW_PRIMARY=" + pinned}, target...)
+	requireEvents("raw 1")
+	requireBudget(maxUses)
 
 	const nativeCommand = `
 test "$(printf %s "$RAW_PRIMARY" | sha256sum)" = "$RAW_DIGEST  -" &&
@@ -197,28 +311,48 @@ exit 42
 		"RAW_LITERAL=prefix " + ref, "GW_CA_FILE=/missing-service-ca"}
 	direct := append(append(slices.Clone(base), common...), "RAW_PRIMARY="+secret, "RAW_ALIAS="+secret)
 	want := runHCloudOracle(t, work, direct, args[0], args[1:]...)
-	got := run(append(slices.Clone(common), "RAW_PRIMARY="+ref, "RAW_ALIAS="+pinned, "RAW_MISSING=gwref:raw/missing",
-		"GW_CLIENT_TOKEN="+enrolled.Token), append([]string{"run"}, args...)...)
+	referenceEnv := append(slices.Clone(common), "RAW_PRIMARY="+ref, "RAW_ALIAS="+pinned, "RAW_MISSING=gwref:raw/missing",
+		"GW_CLIENT_TOKEN="+enrolled.Token)
+	got := run(referenceEnv, append([]string{"run"}, args...)...)
 	if want.code != 42 {
 		t.Fatal("native comparison failed to validate its input")
 	}
 	requireHCloudOracleResult(t, got, want)
 	requireEvents("raw 3")
+	want = runHCloudOracleTTY(t, work, append(slices.Clone(direct), "GW_DIR="+filepath.Join(root, "peer", ".gw")), args[0], args[1:]...)
+	ptyEnv := append(append(slices.Clone(base), referenceEnv...), peer...)
+	ptyEnv = append(ptyEnv, "RAW_ALIAS="+ref)
+	got = runHCloudOracleTTY(t, work, ptyEnv, gw, append([]string{"run"}, args...)...)
+	if strings.Contains(got.out+got.err, marker) {
+		t.Fatal("raw launch exposed the credential on a terminal")
+	}
+	requireHCloudOracleResult(t, got, want)
+	requireEvents("raw 3")
+	requireBudget(maxUses - 1)
 
 	// A loss after debit spends one use. The single request is never replayed.
 	loseReply.Store(true)
-	fail(1, "could not confirm raw redemption", []string{"RAW_PRIMARY=" + pinned}, target...)
+	fail(1, `Check remaining redemptions with "gw status"`, []string{"RAW_PRIMARY=" + pinned}, target...)
 	requireEvents("raw 1")
+	requireBudget(maxUses - 2)
 
 	forwardTarget := "fixture@" + f.upstream.URL
 	must(nil, "request", "aws:assume=fixture", "hcloud:read=fixture", "token:use="+forwardTarget)
 	providers := []string{"GW_AWS_TARGET=fixture", "GW_HCLOUD_PROJECT=fixture"}
 	mixed := append(slices.Clone(providers), "RAW_PRIMARY="+pinned, "FWD=gwref:token/"+forwardTarget)
+	fail(4, "no matching Hetzner grant", []string{"RAW_PRIMARY=" + pinned, "GW_HCLOUD_PROJECT=other"}, target...)
+	fail(4, "no matching AWS grant", []string{"RAW_PRIMARY=" + pinned, "GW_AWS_TARGET=fixture", "GW_AWS_SOURCE_IP=1.1.1.1"}, target...)
+	fail(2, "use a public IPv4 or IPv6 source address", []string{"RAW_PRIMARY=" + pinned, "GW_AWS_TARGET=fixture", "GW_AWS_SOURCE_IP=not-an-ip"}, target...)
+	requireEvents()
 	fail(4, "no matching forwarding grant", []string{"RAW_PRIMARY=" + pinned, "FWD=gwref:token/fixture@https://other.invalid"}, target...)
 	requireEvents("mint")
 	fail(2, `service wiring also sets or clears "AWS_CONFIG_FILE"`, append(slices.Clone(providers), "AWS_CONFIG_FILE="+pinned), target...)
 	requireEvents()
-	cache := filepath.Join(work, ".gw", "gens", session.Generation.ID, "fixed-bearers.json")
+	gen, err := os.ReadFile(filepath.Join(work, ".gw", "current"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := filepath.Join(work, ".gw", "gens", strings.TrimSpace(string(gen)), "fixed-bearers.json")
 	blockCacheStage.Store(&cache)
 	fail(1, "save fixed bearer cache", mixed, target...)
 	requireEvents("mint", "mint", "delete", "delete")
@@ -227,6 +361,19 @@ exit 42
 	}
 	fail(4, "raw grant is missing or exhausted", append(slices.Clone(mixed), "RAW_MISSING=gwref:raw/missing"), target...)
 	requireEvents("mint", "mint", "raw 2", "delete", "delete")
+	requireBudget(maxUses - 2)
+
+	delayReply.Store(true)
+	fail(1, "could not confirm raw redemption", []string{"RAW_PRIMARY=" + pinned, "FWD=gwref:token/" + forwardTarget}, target...)
+	requireEvents("mint", "raw 1", "delete")
+	requireBudget(maxUses - 3)
+
+	badProgram := filepath.Join(work, "not-an-executable-format")
+	writeHCloudOracleFile(t, badProgram, "no executable header\n", 0o700)
+	postDebit := append(slices.Clone(mixed), "RAW_SHORT=gwref:raw/short")
+	fail(126, "[REDACTED]", postDebit, badProgram)
+	requireEvents("mint", "mint", "raw 2", "delete", "delete")
+	requireBudget(maxUses - 4)
 
 	const mixedCommand = `
 test "$(printf %s "$RAW_PRIMARY" | sha256sum)" = "$RAW_DIGEST  -" &&
@@ -246,8 +393,9 @@ printf 'mixed launch\n'
 
 	fail(4, "raw grant is missing or exhausted", []string{"RAW_PRIMARY=" + pinned}, target...)
 	requireEvents("raw 1")
-	if strings.Contains(f.log.String(), secret) {
+	requireBudget(0)
+	if strings.Contains(f.log.String(), marker) {
 		t.Fatal("gateway logs exposed the raw credential")
 	}
-	assertNoRunCredentialsOnDisk(t, work, secret)
+	assertNoRunCredentialsOnDisk(t, work, marker, shortValue)
 }

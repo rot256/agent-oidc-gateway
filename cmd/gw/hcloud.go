@@ -23,8 +23,15 @@ func runHCloud(ctx context.Context, args []string, opts gwclient.SessionOptions,
 	if !gwclient.HCloudLocalCommand(args) {
 		var err error
 		wiring, err = gwclient.PrepareHCloud(ctx, opts)
-		if err != nil && !errors.Is(err, gwclient.ErrHCloudOffline) && !errors.Is(err, gwclient.ErrHCloudGrant) {
-			return launchFailure(stderr, "gw hcloud", err)
+		if err != nil {
+			getenv := opts.Getenv
+			if getenv == nil {
+				getenv = os.Getenv
+			}
+			if getenv(gwclient.EnvHCloudProject) != "" ||
+				!errors.Is(err, gwclient.ErrHCloudOffline) && !errors.Is(err, gwclient.ErrHCloudGrant) {
+				return launchFailure(stderr, "gw hcloud", err)
+			}
 		}
 	}
 	defer wiring.FinishHandoff(ctx, false)
