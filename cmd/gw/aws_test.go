@@ -78,7 +78,7 @@ func TestMain(m *testing.M) {
 		if hcloudRecorder && (os.Getenv("HOME") != "/proc/self/fd" || os.Getenv("XDG_CONFIG_HOME") != "/proc/self/fd" ||
 			os.Getenv("HCLOUD_CONFIG") != "/dev/null" || os.Getenv("HCLOUD_CONTEXT") != "" || os.Getenv("HCLOUD_TOKEN") != "" ||
 			os.Getenv("HCLOUD_ENDPOINT") != "" || os.Getenv("HETZNER_ENDPOINT") != "" || os.Getenv("HETZNER_FUTURE_TOKEN") != "" ||
-			os.Getenv("HCLOUD_HTTP_TIMEOUT") != "2s" || os.Getenv("SSL_CERT_FILE") != "ambient.pem" ||
+			os.Getenv("HCLOUD_HTTP_TIMEOUT") != "" || os.Getenv("SSL_CERT_FILE") != "ambient.pem" ||
 			os.Getenv("SSL_CERT_DIR") != "ambient-dir") {
 			os.Exit(89)
 		}

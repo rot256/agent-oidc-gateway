@@ -37,6 +37,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
@@ -230,6 +231,8 @@ type cliRealGateway struct {
 	lastRequestBody []byte
 	overrideDocs    string
 	overrideCapsRaw []byte
+	renewalOffline  atomic.Bool
+	offlineRenewals atomic.Int32
 }
 
 func cliTestEd25519PEM(t *testing.T) string {
@@ -439,6 +442,11 @@ func startCLIRealGateway(t *testing.T, baseNow time.Time, maxIdentityAge time.Du
 	agentHandler := mgr.AgentHandler()
 	cg.srv = &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == enroll.RouteRenew && cg.renewalOffline.Load() {
+				cg.offlineRenewals.Add(1)
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			if r.URL.Path == gwclient.RouteRequests && r.Method == http.MethodPost {
 				raw, err := io.ReadAll(r.Body)
 				if err == nil {

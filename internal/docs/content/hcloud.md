@@ -16,11 +16,17 @@ gw hcloud storage-box list
 one project has a live grant, you can leave both unset. Clear a saved selection
 with `gw use none hcloud`.
 
-`gw hcloud` gives the native CLI an empty config and isolated home, and uses
-gateway credentials when available. Run plain `hcloud` to manage your own
-contexts. When an API command reports a missing token, run `gw env hcloud`
-with a private output file to diagnose project, grant or trust settings.
-With a working gateway setup, even a local CLI command can issue a bearer.
+`gw hcloud` gives the native CLI an empty config and isolated home, and clears
+inherited `HCLOUD_*` and `HETZNER_*` settings. Run plain `hcloud` to manage
+your own contexts. An unconfigured workspace can run local hcloud commands.
+When gateway settings are present, `gw hcloud` checks access before
+launching any command. The first call can issue a bearer even for local use.
+
+`gw` keeps each project's bearer in a private file in the enrollment
+generation and checks with the gateway before reusing it. It replaces a
+deleted bearer or one close to expiry. The gateway allows
+64 live bearers per identity. For a series of native calls, source one export
+in a subshell and run plain `hcloud` in that shell.
 
 Explicit `--endpoint`, `--hetzner-endpoint` and `--config` flags keep their
 native precedence. Use the gateway endpoints for gateway operations. An
@@ -32,6 +38,8 @@ issued it and to the project's live grants.
 
 Leave the Terraform hcloud provider's `token`, `endpoint` and
 `endpoint_hetzner` settings unset to use the exported environment.
+Provider v1.71.0 can try the public Storage endpoint when
+`endpoint_hetzner` is set and `endpoint` is empty.
 
 ```sh
 (
@@ -45,7 +53,10 @@ Leave the Terraform hcloud provider's `token`, `endpoint` and
 ```
 
 The export writes a new 0600 file and reports its path and expiry on stdout.
+The file refuses to load while shell tracing or verbose input is enabled.
+Turn off both with `set +x` and `set +v` before sourcing it.
 The bearer expires at the reported time, within two hours of issue, and
 cannot refresh during an operation. Grants can end sooner. Create a fresh
 export before retrying an expired operation. Removing the file removes the
-local copy while the bearer remains usable until expiry or loss of access.
+exported copy. An issued bearer remains usable from its issuing egress IP
+until expiry or loss of access.

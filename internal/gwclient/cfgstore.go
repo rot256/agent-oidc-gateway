@@ -1,6 +1,7 @@
 package gwclient
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -98,6 +99,10 @@ func (w *Workspace) PutGeneratedConfig(genID, configType string, content []byte)
 // PutGeneratedConfigWithLimits is PutGeneratedConfig with explicit workspace
 // capacity limits (for testing capacity enforcement).
 func (w *Workspace) PutGeneratedConfigWithLimits(genID, configType string, content []byte, limits ConfigLimits) (string, error) {
+	return w.putGeneratedConfig(context.Background(), genID, configType, content, limits)
+}
+
+func (w *Workspace) putGeneratedConfig(ctx context.Context, genID, configType string, content []byte, limits ConfigLimits) (string, error) {
 	if w == nil || w.dirFD < 0 {
 		return "", errors.New("workspace is closed")
 	}
@@ -116,7 +121,7 @@ func (w *Workspace) PutGeneratedConfigWithLimits(genID, configType string, conte
 
 	// Hold exclusive workspace lock for reuse check, abandoned temp cleanup,
 	// workspace-wide capacity accounting, and single-syscall RENAME_NOREPLACE.
-	exLock, err := w.LockExclusive()
+	exLock, err := w.LockExclusiveContext(ctx)
 	if err != nil {
 		return "", err
 	}

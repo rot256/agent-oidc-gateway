@@ -128,16 +128,32 @@ func runWithOptions(ctx context.Context, args []string, opts cliOptions) int {
 		return runAWSIP(ctx, args[1:], opts)
 
 	case "env":
-		if len(args) >= 2 && args[1] == "hcloud" {
-			return runHCloudEnv(ctx, args[2:], opts)
+		if len(args) >= 2 {
+			switch args[1] {
+			case "hcloud":
+				return runHCloudEnv(ctx, args[2:], opts)
+			case "aws":
+				return runAWSEnv(ctx, args[1:], opts.sessionOptions(), opts.stdout, opts.stderr)
+			}
 		}
-		return runAWSEnv(ctx, args[1:], opts.sessionOptions(), opts.stdout, opts.stderr)
+		printProviderUsage(opts.stderr, "env")
+		return exitUsage
 
 	case "use":
-		if len(args) >= 2 && (args[1] == "hcloud" || (args[1] == "none" && len(args) >= 3 && args[2] == "hcloud")) {
-			return runHCloudUse(ctx, args[1:], opts.sessionOptions(), opts.stderr)
+		if len(args) >= 2 {
+			provider := args[1]
+			if provider == "none" && len(args) >= 3 {
+				provider = args[2]
+			}
+			switch provider {
+			case "hcloud":
+				return runHCloudUse(ctx, args[1:], opts.sessionOptions(), opts.stderr)
+			case "aws":
+				return runAWSUse(ctx, args[1:], opts.sessionOptions(), opts.stderr)
+			}
 		}
-		return runAWSUse(ctx, args[1:], opts.sessionOptions(), opts.stderr)
+		printProviderUsage(opts.stderr, "use")
+		return exitUsage
 
 	case "init":
 		return runInit(ctx, args[1:], opts.cwd, opts.getenv, opts.stdout, opts.stderr, opts.nowFn)
@@ -194,17 +210,23 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 		fmt.Fprintln(w, "Usage: gw hcloud [<hcloud args>]")
 		fmt.Fprintln(w, "Run the native hcloud CLI with gateway credentials and isolated config.")
 		return true
-	case "aws-ip", "env", "use":
+	case "aws-ip":
 		printAWSUsage(w, cmd)
-		if cmd == "env" {
-			fmt.Fprintln(w, "       gw env hcloud --out /absolute/path")
-		}
-		if cmd == "use" {
-			fmt.Fprintln(w, "       gw use hcloud PROJECT | gw use none hcloud")
-		}
+		return true
+	case "env", "use":
+		printProviderUsage(w, cmd)
 		return true
 	default:
 		return false
+	}
+}
+
+func printProviderUsage(w io.Writer, verb string) {
+	printAWSUsage(w, verb)
+	if verb == "env" {
+		fmt.Fprintln(w, hcloudEnvUsage)
+	} else {
+		fmt.Fprintln(w, hcloudUseUsage)
 	}
 }
 

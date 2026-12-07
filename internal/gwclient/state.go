@@ -64,7 +64,7 @@ func (w *Workspace) Close() error {
 	return syscall.Close(fd)
 }
 
-// WorkspaceLock holds an active flock on the stable root lock file.
+// WorkspaceLock holds a flock on an open workspace state descriptor.
 type WorkspaceLock struct {
 	fd int
 }
@@ -131,8 +131,17 @@ func (w *Workspace) acquireLock(ctx context.Context, how int) (*WorkspaceLock, e
 		return nil, err
 	}
 
+	return acquireFlockContext(ctx, fd, how)
+}
+
+// acquireFlockContext takes ownership of fd on success and failure.
+func acquireFlockContext(ctx context.Context, fd int, how int) (*WorkspaceLock, error) {
 	wait := 5 * time.Millisecond
 	for {
+		if err := ctx.Err(); err != nil {
+			_ = syscall.Close(fd)
+			return nil, err
+		}
 		err := syscall.Flock(fd, how|syscall.LOCK_NB)
 		if err == nil {
 			return &WorkspaceLock{fd: fd}, nil

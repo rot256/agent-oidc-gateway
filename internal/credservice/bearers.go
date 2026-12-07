@@ -72,6 +72,10 @@ type bearerOutput struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
+type bearerStatus struct {
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
 type derivedBearer struct {
 	id        string
 	hash      [32]byte
@@ -312,6 +316,43 @@ func (c *memoryCore) bearerGrantMissing(aud bearerAudience, grantID string) apiP
 func validGrantID(id string) bool {
 	suffix, ok := strings.CutPrefix(id, "gr_")
 	return ok && validHandle(suffix)
+}
+
+func (c *memoryCore) getBearerStatus(ctx context.Context, identity Identity, id string, aud bearerAudience) (bearerStatus, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now().UTC()
+	if err := c.checkIdentityLocked(identity, now); err != nil {
+		return bearerStatus{}, err
+	}
+	s := c.active[identity.ID()]
+	if s == nil {
+		return bearerStatus{}, errBearerNotFound
+	}
+	b := s.bearers[id]
+	if b == nil || b.audience != aud || !c.canUseBearerLocked(ctx, b, now) {
+		return bearerStatus{}, errBearerNotFound
+	}
+	return bearerStatus{ExpiresAt: b.expiresAt}, nil
+}
+
+func (c *memoryCore) serveBearerStatus(w http.ResponseWriter, r *http.Request, identity Identity, audience string) int {
+	id := strings.TrimPrefix(r.URL.Path, routeBearers+"/")
+	if !validHandle(id) {
+		return writeControlError(w, http.StatusNotFound, "bearer_not_found", "Bearer not found.", nil)
+	}
+	aud, ok := parseBearerAudience(audience)
+	if !ok {
+		return writeControlError(w, http.StatusBadRequest, "invalid_audience", "Specify an exact audience. See /gw/v1/docs/bearers.", nil)
+	}
+	status, err := c.getBearerStatus(bearer.RequestContext(r), identity, id, aud)
+	if errors.Is(err, errBearerNotFound) {
+		return writeControlError(w, http.StatusNotFound, "bearer_not_found", "Bearer not found.", nil)
+	}
+	if err != nil {
+		return writeOperationError(w, err)
+	}
+	return jsonResponse(w, http.StatusOK, status)
 }
 
 func (c *memoryCore) deleteBearer(identity Identity, id string) error {

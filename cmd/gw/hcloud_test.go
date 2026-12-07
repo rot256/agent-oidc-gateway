@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 )
 
 func TestHCloudNativeEntry(t *testing.T) {
@@ -77,5 +79,110 @@ func TestHCloudHelpUsesCheckedOutput(t *testing.T) {
 		failingWriter{err: errors.New(unsafe)}, &stderr, time.Now)
 	if code != exitError || stderr.String() != "gw env hcloud: write output: probe failed [REDACTED]\n" {
 		t.Fatalf("output error: exit=%d, stderr=%q", code, &stderr)
+	}
+}
+
+func TestHCloudUsageAndInvalidSettings(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "hcloud")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho unexpected-exec\nexit 88\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	unsafe := "private-invalid-argument"
+	badWorkspace := filepath.Join(dir, "wrong-mode")
+	if err := os.Mkdir(badWorkspace, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args []string
+		env  map[string]string
+		code int
+		want []string
+	}{
+		{[]string{"help", "hcloud"}, nil, 0, []string{"Usage: gw hcloud"}},
+		{[]string{"help", "env"}, nil, 0, []string{"gw env aws", "gw env hcloud"}},
+		{[]string{"help", "use"}, nil, 0, []string{"gw use aws", "gw use hcloud"}},
+		{[]string{"--help"}, nil, 0, []string{"hcloud [", "GW_HCLOUD_PROJECT", "GW_CA_FILE"}},
+		{[]string{"env", unsafe}, nil, 2, []string{"gw env aws", "gw env hcloud"}},
+		{[]string{"use", "none"}, nil, 2, []string{"gw use aws", "gw use hcloud"}},
+		{[]string{"env", "hcloud", "--out", unsafe}, nil, 2, []string{"clean absolute file path"}},
+		{[]string{"env", "hcloud", "--out", filepath.Join(badWorkspace, "output")}, nil, 1, []string{"output directory:", "0700"}},
+		{[]string{"hcloud", "version"}, map[string]string{"GW_HCLOUD_PROJECT": "!" + unsafe}, 2, []string{"invalid Hetzner selection"}},
+		{[]string{"hcloud", "version"}, map[string]string{"GW_CA_FILE": unsafe}, 2, []string{"set GW_CA_FILE"}},
+		{[]string{"hcloud", "version"}, map[string]string{"GW_DIR": badWorkspace}, 1, []string{"workspace path rejected"}},
+	} {
+		getenv := func(name string) string {
+			if name == "PATH" {
+				return dir
+			}
+			return tc.env[name]
+		}
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), tc.args, dir, getenv, &stdout, &stderr, time.Now)
+		output := stdout.String() + stderr.String()
+		if code != tc.code || strings.Contains(output, unsafe) || (code != 0 && stdout.Len() != 0) {
+			t.Fatalf("unexpected status or output: %d %q", code, output)
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(output, want) {
+				t.Errorf("missing %q in %q", want, output)
+			}
+		}
+	}
+}
+
+func TestHCloudClientLeafStatesAndCacheRefresh(t *testing.T) {
+	gateway := startCLIRealGateway(t, time.Now(), 30*24*time.Hour)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := gateway.execCLI(t, t.Context(), dir, true, "", "init", "--name", "fixture"); code != 0 {
+		t.Fatalf("enrollment failed: %s", stderr)
+	}
+	if code, _, stderr := gateway.execCLI(t, t.Context(), dir, false, "", "request", "hcloud:write=staging", "--lifetime", "72h"); code != 0 {
+		t.Fatalf("grant request failed: %s", stderr)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "hcloud"), []byte("#!/bin/sh\nexit 88\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	getenv := func(key string) string {
+		return map[string]string{
+			"PATH": dir, gwclient.EnvOrigin: gateway.origin, gwclient.EnvServerCert: gateway.pinFile,
+			gwclient.EnvHCloudProject: "staging", gwclient.EnvServiceCAFile: "system",
+		}[key]
+	}
+	export := func(file string) []byte {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		path := filepath.Join(dir, file)
+		code := run(t.Context(), []string{"env", "hcloud", "--out", path}, dir, getenv, &stdout, &stderr, gateway.Now)
+		if code != 0 || stderr.Len() != 0 {
+			t.Fatalf("export failed: exit=%d, stderr=%q", code, &stderr)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	gateway.Advance(25 * time.Hour)
+	gateway.renewalOffline.Store(true)
+	first := export("stale-valid.env")
+	if gateway.offlineRenewals.Load() == 0 {
+		t.Fatal("expected a stale but valid leaf to attempt renewal")
+	}
+	// This is within the ten-minute renewal margin for a two-hour bearer.
+	gateway.Advance(115 * time.Minute)
+	if fresh := export("renewed-bearer.env"); bytes.Equal(first, fresh) {
+		t.Fatal("export reused a bearer close to expiry")
+	}
+	gateway.Advance(7 * 24 * time.Hour)
+	for _, args := range [][]string{{"hcloud", "version"}, {"env", "hcloud", "--out", filepath.Join(dir, "expired.env")}} {
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), args, dir, getenv, &stdout, &stderr, gateway.Now); code != 1 || stdout.Len() != 0 ||
+			!strings.Contains(stderr.String(), "client certificate expired") {
+			t.Fatalf("expired leaf should stop before handoff: exit=%d, out=%q, err=%q", code, &stdout, &stderr)
+		}
 	}
 }

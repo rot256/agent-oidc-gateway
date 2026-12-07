@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -60,6 +61,22 @@ func TestTimingDerivedBearerFixedDeadline(t *testing.T) {
 				if err := json.Unmarshal(w.Body.Bytes(), &b); err != nil || !b.ExpiresAt.Equal(now.Add(test.want)) {
 					t.Fatalf("expiry has offset %v, want %v (%v)", b.ExpiresAt.Sub(now), test.want, err)
 				}
+				statusPath := routeBearers + "/" + b.ID
+				statusRequest := func(addr, audience string) *httptest.ResponseRecorder {
+					r := httptest.NewRequest(http.MethodGet, enrolled.Origin+statusPath+"?audience="+url.QueryEscape(audience), nil)
+					r.TLS, r.RemoteAddr = peer.TLS, addr
+					r.Header.Set("X-Forwarded-For", "192.0.2.1")
+					w := httptest.NewRecorder()
+					m.AgentHandler().ServeHTTP(w, r)
+					return w
+				}
+				const audience = "token/openai@https://api.openai.com"
+				status := controlResult[map[string]time.Time](t, statusRequest("[::ffff:192.0.2.1]:12345", audience), http.StatusOK)
+				if len(status) != 1 || !status["expires_at"].Equal(b.ExpiresAt) {
+					t.Fatal("bearer status did not return only its expiry")
+				}
+				controlProblem(t, statusRequest("192.0.2.2:12345", audience), http.StatusNotFound)
+				controlProblem(t, statusRequest("192.0.2.1:12345", "token/openai@https://other.example"), http.StatusNotFound)
 				// The token may only be used by the normalized transport peer.
 				mapped := httptest.NewRequest(http.MethodGet, enrolled.Origin+"/", nil)
 				mapped.RemoteAddr = "[::ffff:192.0.2.1]:12345"
@@ -80,6 +97,7 @@ func TestTimingDerivedBearerFixedDeadline(t *testing.T) {
 				}
 				time.Sleep(time.Nanosecond)
 				synctest.Wait()
+				controlProblem(t, statusRequest("192.0.2.1:12345", audience), http.StatusNotFound)
 				if use.Ctx.Err() == nil {
 					t.Fatal("bearer expiry did not cancel its use")
 				}
@@ -132,6 +150,11 @@ func TestCloudflareBearerNearSlidingExpiry(t *testing.T) {
 	b := controlResult[bearerOutput](t, control(m, t.Context(), peer, http.MethodPost, routeBearers,
 		`{"audience":"cloudflare/dns@example.com"}`), http.StatusOK)
 	advance.Store(int64(before.ExpiresAt.Add(-250 * time.Millisecond).Sub(base)))
+	controlResult[bearerStatus](t, control(m, t.Context(), peer, http.MethodGet,
+		routeBearers+"/"+b.ID+"?audience=cloudflare%2Fdns%40example.com", ""), http.StatusOK)
+	if got := view(); !got.ExpiresAt.Equal(before.ExpiresAt) {
+		t.Fatal("checking bearer status refreshed its backing grant")
+	}
 	ctx := bearer.RequestContext(httptest.NewRequest(http.MethodGet, enrolled.Origin+"/", nil))
 	auth, err := m.AuthorizeToken(ctx, b.Token, fake.Server.URL, nil)
 	if err != nil {

@@ -102,7 +102,10 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 		case path == routeBearers:
 			route, method = routeBearers, http.MethodPost
 		case strings.HasPrefix(path, routeBearers+"/"):
-			route, method = routeBearers+"/{id}", http.MethodDelete
+			route = routeBearers + "/{id}"
+			if r.Method == http.MethodDelete {
+				method = http.MethodDelete
+			}
 		case path == routeAWSCredentials:
 			route, method = routeAWSCredentials, http.MethodPost
 		case path == routeSSHCert:
@@ -117,6 +120,8 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 			allow := method
 			if route == routeRequests {
 				allow = "GET, POST"
+			} else if route == routeBearers+"/{id}" {
+				allow = "GET, DELETE"
 			}
 			w.Header().Set("Allow", allow)
 			writeControlError(w, http.StatusMethodNotAllowed, "method_not_allowed", "Use a method listed in the Allow header.", nil)
@@ -160,6 +165,8 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 		keys = []string{"wait"}
 	} else if route == routeRequests && r.Method == http.MethodGet {
 		keys = []string{"cursor", "limit"}
+	} else if route == routeBearers+"/{id}" && r.Method == http.MethodGet {
+		keys = []string{"audience"}
 	}
 	for key, values := range query {
 		if !slices.Contains(keys, key) || len(values) != 1 || values[0] == "" {
@@ -173,6 +180,9 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 	case routeBearers:
 		return c.serveIssueBearer(w, r, identity)
 	case routeBearers + "/{id}":
+		if r.Method == http.MethodGet {
+			return c.serveBearerStatus(w, r, identity, query.Get("audience"))
+		}
 		return c.serveDeleteBearer(w, r, identity)
 	case routeAWSCredentials:
 		return c.serveAWSCredentials(w, r, identity)

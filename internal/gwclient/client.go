@@ -196,6 +196,7 @@ type SessionOptions struct {
 	Getenv             GetenvFunc
 	Now                func() time.Time
 	Warnings           io.Writer // stderr for CallModeControl warnings only
+	checkWorkspace     func(*Workspace) error
 	checkGeneration    func(*Workspace, *LoadedGeneration) error
 }
 
@@ -808,6 +809,11 @@ func OpenGatewaySession(ctx context.Context, opts SessionOptions) (*GatewaySessi
 		}
 	}()
 
+	if opts.checkWorkspace != nil {
+		if err := opts.checkWorkspace(ws); err != nil {
+			return nil, err
+		}
+	}
 	endpoint, err := LoadEndpointConfig(getenv)
 	if err != nil {
 		return nil, err
