@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,7 +19,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -34,70 +32,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
-	"golang.org/x/sys/unix"
 )
-
-type hcloudOracleResult struct {
-	out, err string
-	code     int
-}
-
-func runHCloudOracle(t *testing.T, dir string, env []string, name string, args ...string) hcloudOracleResult {
-	t.Helper()
-	var out, stderr bytes.Buffer
-	cmd := exec.CommandContext(t.Context(), name, args...)
-	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, env, &out, &stderr
-	if err := cmd.Run(); err != nil && (cmd.ProcessState == nil || cmd.ProcessState.ExitCode() < 0) {
-		t.Fatalf("run tool: %v", err)
-	}
-	return hcloudOracleResult{out.String(), stderr.String(), cmd.ProcessState.ExitCode()}
-}
-
-func runHCloudOracleTTY(t *testing.T, dir string, env []string, name string, args ...string) hcloudOracleResult {
-	t.Helper()
-	fd, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_CLOEXEC, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	master := os.NewFile(uintptr(fd), "ptmx")
-	defer master.Close()
-	if err := unix.IoctlSetPointerInt(fd, unix.TIOCSPTLCK, 0); err != nil {
-		t.Fatal(err)
-	}
-	n, err := unix.IoctlGetInt(fd, unix.TIOCGPTN)
-	if err != nil {
-		t.Fatal(err)
-	}
-	slave, err := os.OpenFile(fmt.Sprintf("/dev/pts/%d", n), os.O_RDWR|unix.O_NOCTTY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer slave.Close()
-	if err := unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: 24, Col: 80}); err != nil {
-		t.Fatal(err)
-	}
-	var stderr bytes.Buffer
-	cmd := exec.CommandContext(t.Context(), name, args...)
-	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, env, slave, &stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 1}
-	if err := cmd.Run(); err != nil && (cmd.ProcessState == nil || cmd.ProcessState.ExitCode() < 0) {
-		t.Fatalf("run tool on PTY: %v", err)
-	}
-	_ = slave.Close()
-	out, err := io.ReadAll(master)
-	if err != nil && !errors.Is(err, syscall.EIO) {
-		t.Fatal(err)
-	}
-	return hcloudOracleResult{string(out), stderr.String(), cmd.ProcessState.ExitCode()}
-}
-
-func requireHCloudOracleResult(t *testing.T, got, want hcloudOracleResult) {
-	t.Helper()
-	if got != want {
-		t.Fatalf("wrapped code %d, stdout %q, stderr %q\nnative code %d, stdout %q, stderr %q",
-			got.code, scrubSecrets(got.out), scrubSecrets(got.err), want.code, scrubSecrets(want.out), scrubSecrets(want.err))
-	}
-}
 
 func writeHCloudOracleFile(t *testing.T, path, value string, mode os.FileMode) {
 	t.Helper()
@@ -316,7 +251,7 @@ output "resources" {
 	native = append(slices.Clone(native), tfEnv...)
 	wrapped = append(slices.Clone(wrapped), tfEnv...)
 	chdir := "-chdir=" + project
-	init := runHCloudOracle(t, work, native, terraform, chdir, "init", "-no-color", "-lockfile=readonly")
+	init := runCommand(t, work, native, terraform, chdir, "init", "-no-color", "-lockfile=readonly")
 	if init.code != 0 || !strings.Contains(init.out, "Installed hetznercloud/hcloud v1.71.0") {
 		t.Fatalf("pinned provider init failed (%d): %s\n%s", init.code, scrubSecrets(init.out), scrubSecrets(init.err))
 	}
@@ -352,7 +287,7 @@ output "resources" {
 			}
 			writeHCloudOracleFile(t, configPath, providerConfig, 0o600)
 			args := append([]string{chdir}, tc.args...)
-			run := runHCloudOracle
+			run := runCommand
 			if tc.name == "interrupted plan" {
 				run = f.runInterruptedTerraform
 			}
@@ -374,7 +309,7 @@ output "resources" {
 				want.out = normalizeTerraformInterrupt(t, want.out)
 				got.out = normalizeTerraformInterrupt(t, got.out)
 			}
-			requireHCloudOracleResult(t, got, want)
+			requireCommandResult(t, got, want)
 			if tc.name == "interrupted plan" {
 				if want.code == 0 || !strings.Contains(want.out+want.err, "Interrupt received") {
 					t.Fatal("Terraform did not report the interrupt")
@@ -410,12 +345,12 @@ output "resources" {
 		writeHCloudOracleFile(t, configPath, planConfig, 0o600)
 		f.serverOffset.Add(int64(11 * time.Minute))
 		args := []string{chdir, "plan", "-detailed-exitcode"}
-		expiredNative := runHCloudOracle(t, work, native, terraform, args...)
+		expiredNative := runCommand(t, work, native, terraform, args...)
 		if expiredNative.code != 1 || len(f.data.take()) == 0 || len(f.cloud.take()) != 0 || len(f.storage.take()) != 0 {
 			t.Fatalf("an expired static bearer should reach the gateway and be refused before upstream dispatch: code=%d", expiredNative.code)
 		}
 		mintsBefore := f.mints.Load()
-		got := runHCloudOracle(t, work, wrapped, gw, append(slices.Clone(gwTerraform), args...)...)
+		got := runCommand(t, work, wrapped, gw, append(slices.Clone(gwTerraform), args...)...)
 		if got.code != 2 || f.mints.Load() != mintsBefore+1 || len(f.data.take()) != 2 || len(f.cloud.take()) != 1 || len(f.storage.take()) != 1 {
 			t.Fatalf("gw run did not refresh expired bearer for Terraform: code=%d mints=%d stderr=%q", got.code, f.mints.Load()-mintsBefore, scrubSecrets(got.err))
 		}
@@ -474,7 +409,7 @@ func normalizeTerraformJSON(t *testing.T, output string) string {
 	return normalized.String()
 }
 
-func (f *hcloudOracleGateway) runInterruptedTerraform(t *testing.T, work string, env []string, binary string, args ...string) hcloudOracleResult {
+func (f *hcloudOracleGateway) runInterruptedTerraform(t *testing.T, work string, env []string, binary string, args ...string) commandResult {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
@@ -505,7 +440,7 @@ func (f *hcloudOracleGateway) runInterruptedTerraform(t *testing.T, work string,
 	if err := <-done; ctx.Err() != nil || cmd.ProcessState.ExitCode() < 0 {
 		t.Fatalf("Terraform did not handle SIGINT: %v %q", err, scrubSecrets(stderr.String()))
 	}
-	return hcloudOracleResult{stdout.String(), stderr.String(), cmd.ProcessState.ExitCode()}
+	return commandResult{stdout.String(), stderr.String(), cmd.ProcessState.ExitCode()}
 }
 
 func TestHCloudOracle(t *testing.T) {
@@ -537,19 +472,19 @@ func TestHCloudOracle(t *testing.T) {
 	}
 	writeHCloudOracleFile(t, filepath.Join(bin, "ssh"), "#!/bin/sh\nprintf '%s\\000' \"$@\"\nprintf '%s' 'native ssh stderr' >&2\nexit 42\n", 0o700)
 	base := []string{"PATH=" + bin + ":/usr/bin:/bin", "LC_ALL=C", "TZ=UTC", "TERM=dumb", "COLUMNS=80", "HOME=" + root, "CHECKPOINT_DISABLE=1"}
-	gwRun := func(env []string, args ...string) hcloudOracleResult {
-		return runHCloudOracle(t, work, env, gw, args...)
+	gwRun := func(env []string, args ...string) commandResult {
+		return runCommand(t, work, env, gw, args...)
 	}
-	checkOK := func(result hcloudOracleResult) {
+	checkOK := func(result commandResult) {
 		t.Helper()
 		if result.code != 0 || result.err != "" {
 			t.Fatalf("code %d, stdout %q, stderr %q", result.code, scrubSecrets(result.out), scrubSecrets(result.err))
 		}
 	}
-	if native := runHCloudOracle(t, work, base, hcloud, "version"); native != (hcloudOracleResult{out: "hcloud 1.72.1\n"}) {
+	if native := runCommand(t, work, base, hcloud, "version"); native != (commandResult{out: "hcloud 1.72.1\n"}) {
 		t.Fatalf("unexpected hcloud version: %+v", native)
 	}
-	if native := runHCloudOracle(t, work, base, terraform, "version"); native.code != 0 || !strings.HasPrefix(native.out, "Terraform v1.12.2\n") {
+	if native := runCommand(t, work, base, terraform, "version"); native.code != 0 || !strings.HasPrefix(native.out, "Terraform v1.12.2\n") {
 		t.Fatalf("unexpected Terraform version: %+v", native)
 	}
 
@@ -588,7 +523,7 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		{"server", "list"},
 	} {
 		t.Run("without enrollment "+strings.Join(args, " "), func(t *testing.T) {
-			requireHCloudOracleResult(t, gwRun(wrapped, append([]string{"hcloud"}, args...)...), runHCloudOracle(t, work, offline, hcloud, args...))
+			requireCommandResult(t, gwRun(wrapped, append([]string{"hcloud"}, args...)...), runCommand(t, work, offline, hcloud, args...))
 		})
 	}
 	if mints.Load() != 0 || len(gateway.take()) != 0 {
@@ -596,11 +531,11 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 	}
 	checkOK(gwRun(append(slices.Clone(controlEnv), "GW_CLIENT_TOKEN="+enrolled.Token), "init", "--name", "hcloud-oracle"))
 	ungranted := append(slices.Clone(wrapped), "GW_HCLOUD_PROJECT=fixture")
-	wantNoGrant := runHCloudOracle(t, work, offline, hcloud, "server", "list")
+	wantNoGrant := runCommand(t, work, offline, hcloud, "server", "list")
 	const wantHelpHint = "for help, run plain `hcloud <args>` (no gateway needed)"
 	for _, prefix := range [][]string{{"hcloud"}, {"run", "hcloud"}} {
 		got := gwRun(wrapped, append(prefix, "server", "list")...)
-		requireHCloudOracleResult(t, got, wantNoGrant)
+		requireCommandResult(t, got, wantNoGrant)
 		got = gwRun(ungranted, append(prefix, "server", "list")...)
 		if got.code != 4 || got.out != "" || !strings.Contains(got.err, "gw request hcloud:read=fixture") || strings.Contains(got.err, wantHelpHint) {
 			t.Fatalf("explicit missing project grant: %d %q", got.code, scrubSecrets(got.err))
@@ -703,10 +638,10 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		{"enrolled version", []string{"version"}, "", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			want := runHCloudOracle(t, work, native, hcloud, tc.args...)
+			want := runCommand(t, work, native, hcloud, tc.args...)
 			directGateway, directCloud, directStorage := gateway.take(), cloud.take(), storage.take()
 			got := gwRun(append(slices.Clone(wrapped), "GW_HCLOUD_PROJECT=fixture"), append([]string{"hcloud"}, tc.args...)...)
-			requireHCloudOracleResult(t, got, want)
+			requireCommandResult(t, got, want)
 			if want.code != tc.code {
 				t.Fatalf("expected status %d, got %d: %s", tc.code, want.code, scrubSecrets(want.err))
 			}
@@ -729,10 +664,10 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 	}
 	t.Run("table on a controlling PTY", func(t *testing.T) {
 		args := []string{"server", "list", "--output=columns=id,name,status"}
-		want := runHCloudOracleTTY(t, work, native, hcloud, args...)
+		want := runCommandTTY(t, work, native, hcloud, args...)
 		directGateway, directCloud := gateway.take(), cloud.take()
-		got := runHCloudOracleTTY(t, work, append(slices.Clone(wrapped), "GW_HCLOUD_PROJECT=fixture"), gw, append([]string{"hcloud"}, args...)...)
-		requireHCloudOracleResult(t, got, want)
+		got := runCommandTTY(t, work, append(slices.Clone(wrapped), "GW_HCLOUD_PROJECT=fixture"), gw, append([]string{"hcloud"}, args...)...)
+		requireCommandResult(t, got, want)
 		if got.code != 0 || !strings.Contains(got.out, "\r\n") || !slices.Equal(directGateway, gateway.take()) || !slices.Equal(directCloud, cloud.take()) {
 			t.Fatal("wrapped hcloud changed terminal behavior or requests")
 		}
@@ -747,14 +682,14 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		{"server", "ssh", "--help", "--help=false", "10"},
 		{"server", "ssh", "10", "-h"},
 	} {
-		wantService := runHCloudOracle(t, work, native, hcloud, serviceArgs...)
+		wantService := runCommand(t, work, native, hcloud, serviceArgs...)
 		directServiceGateway, directServiceCloud := gateway.take(), cloud.take()
 		if len(directServiceGateway) == 0 {
 			t.Fatalf("native baseline %v did not reach the gateway", serviceArgs)
 		}
 		for _, prefix := range [][]string{{"hcloud"}, {"run", "hcloud"}} {
 			got := gwRun(wrapped, append(slices.Clone(prefix), serviceArgs...)...)
-			requireHCloudOracleResult(t, got, wantService)
+			requireCommandResult(t, got, wantService)
 			if !slices.Equal(directServiceGateway, gateway.take()) || !slices.Equal(directServiceCloud, cloud.take()) {
 				t.Fatalf("%v %v skipped gateway routing", prefix, serviceArgs)
 			}
@@ -765,9 +700,9 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 	for _, localArgs := range [][]string{
 		nil, {"-h"}, {"--help"}, {"version"}, {"help", "server"}, {"completion", "bash"}, {"context", "list"}, {"config", "get", "quiet"},
 	} {
-		wantLocal := runHCloudOracle(t, work, offline, hcloud, localArgs...)
+		wantLocal := runCommand(t, work, offline, hcloud, localArgs...)
 		for _, prefix := range [][]string{{"hcloud"}, {"run", "hcloud"}} {
-			requireHCloudOracleResult(t, gwRun(brokenPin, append(slices.Clone(prefix), localArgs...)...), wantLocal)
+			requireCommandResult(t, gwRun(brokenPin, append(slices.Clone(prefix), localArgs...)...), wantLocal)
 		}
 	}
 	if mints.Load() != mintsBeforeLocal || len(gateway.take()) != 0 {
@@ -812,8 +747,8 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 	}
 	wrapped = append(wrapped, "GW_HCLOUD_PROJECT=fixture")
 	hcloudOnly := gwRun(wrapped, "run", "/bin/sh", "-c", `test "$HOME" = "$1" && exec hcloud server list --output json`, "sh", root)
-	wantHCloud := runHCloudOracle(t, work, native, hcloud, "server", "list", "--output", "json")
-	requireHCloudOracleResult(t, hcloudOnly, wantHCloud)
+	wantHCloud := runCommand(t, work, native, hcloud, "server", "list", "--output", "json")
+	requireCommandResult(t, hcloudOnly, wantHCloud)
 	if got := gwRun(append(slices.Clone(wrapped), "GW_HCLOUD_PROJECT=ungranted"), "run", "/bin/true"); got.code != 4 || got.out != "" {
 		t.Fatal("gw run did not report a missing project grant")
 	}

@@ -63,9 +63,9 @@ func TestIntegrationRunForwarding(t *testing.T) {
 		})
 	})
 	env := append(runTestEnv(root, f.gateway), "SSL_CERT_FILE=/dev/null", "SSL_CERT_DIR="+private)
-	run := func(extra []string, args ...string) hcloudOracleResult {
+	run := func(extra []string, args ...string) commandResult {
 		t.Helper()
-		return runHCloudOracle(t, work, append(slices.Clone(env), extra...), gw, args...)
+		return runCommand(t, work, append(slices.Clone(env), extra...), gw, args...)
 	}
 	must := func(extra []string, args ...string) {
 		t.Helper()
@@ -77,7 +77,7 @@ func TestIntegrationRunForwarding(t *testing.T) {
 	must([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init", "--name", "run")
 
 	offline := run([]string{"GW_SERVER_CERT=/no-pin"}, "run", "/bin/sh", "-c", "exit 42")
-	if offline != (hcloudOracleResult{code: 42}) {
+	if offline != (commandResult{code: 42}) {
 		t.Fatalf("run without selections consulted enrollment settings: %+v", offline)
 	}
 	selector := "fixture@" + f.upstream.URL
@@ -176,7 +176,7 @@ test -n "$V_GW_URL" && test "${V_GW_CA_FILE-unset}" = unset &&
 		for i := range 8 {
 			t.Run(fmt.Sprintf("parallel reuse %d", i), func(t *testing.T) {
 				t.Parallel()
-				result := runHCloudOracle(t, work, append(slices.Clone(env), envRef, cloudRef), gw, "run", "/bin/true")
+				result := runCommand(t, work, append(slices.Clone(env), envRef, cloudRef), gw, "run", "/bin/true")
 				if result.code != 0 || result.err != "" || mints.Load() != start {
 					t.Fatalf("parallel cache reuse failed: exit %d, unexpected count %d", result.code, mints.Load())
 				}
@@ -211,7 +211,7 @@ test -n "$V_GW_URL" && test "${V_GW_CA_FILE-unset}" = unset &&
 		for i := range 8 {
 			t.Run(fmt.Sprint(i), func(t *testing.T) {
 				t.Parallel()
-				result := runHCloudOracle(t, work, append(slices.Clone(env), envRef), gw, "run", "/bin/true")
+				result := runCommand(t, work, append(slices.Clone(env), envRef), gw, "run", "/bin/true")
 				if result.code != 0 || result.err != "" {
 					t.Fatalf("parallel cache miss: exit %d, stderr %q", result.code, scrubSecrets(result.err))
 				}

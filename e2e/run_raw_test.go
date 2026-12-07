@@ -168,9 +168,9 @@ func TestIntegrationRunRaw(t *testing.T) {
 		})
 	})
 	base := runTestEnv(root, f.gateway)
-	run := func(extra []string, args ...string) hcloudOracleResult {
+	run := func(extra []string, args ...string) commandResult {
 		t.Helper()
-		got := runHCloudOracle(t, work, append(slices.Clone(base), extra...), gw, args...)
+		got := runCommand(t, work, append(slices.Clone(base), extra...), gw, args...)
 		if strings.Contains(got.out+got.err, marker) {
 			t.Fatal("gw output exposed the raw credential")
 		}
@@ -310,23 +310,23 @@ exit 42
 	common := []string{"GW_ALLOW_MISSING=1", digest,
 		"RAW_LITERAL=prefix " + ref, "GW_CA_FILE=/missing-service-ca"}
 	direct := append(append(slices.Clone(base), common...), "RAW_PRIMARY="+secret, "RAW_ALIAS="+secret)
-	want := runHCloudOracle(t, work, direct, args[0], args[1:]...)
+	want := runCommand(t, work, direct, args[0], args[1:]...)
 	referenceEnv := append(slices.Clone(common), "RAW_PRIMARY="+ref, "RAW_ALIAS="+pinned, "RAW_MISSING=gwref:raw/missing",
 		"GW_CLIENT_TOKEN="+enrolled.Token)
 	got := run(referenceEnv, append([]string{"run"}, args...)...)
 	if want.code != 42 {
 		t.Fatal("native comparison failed to validate its input")
 	}
-	requireHCloudOracleResult(t, got, want)
+	requireCommandResult(t, got, want)
 	requireEvents("raw 3")
-	want = runHCloudOracleTTY(t, work, append(slices.Clone(direct), "GW_DIR="+filepath.Join(root, "peer", ".gw")), args[0], args[1:]...)
+	want = runCommandTTY(t, work, append(slices.Clone(direct), "GW_DIR="+filepath.Join(root, "peer", ".gw")), args[0], args[1:]...)
 	ptyEnv := append(append(slices.Clone(base), referenceEnv...), peer...)
 	ptyEnv = append(ptyEnv, "RAW_ALIAS="+ref)
-	got = runHCloudOracleTTY(t, work, ptyEnv, gw, append([]string{"run"}, args...)...)
+	got = runCommandTTY(t, work, ptyEnv, gw, append([]string{"run"}, args...)...)
 	if strings.Contains(got.out+got.err, marker) {
 		t.Fatal("raw launch exposed the credential on a terminal")
 	}
-	requireHCloudOracleResult(t, got, want)
+	requireCommandResult(t, got, want)
 	requireEvents("raw 3")
 	requireBudget(maxUses - 1)
 
@@ -401,7 +401,7 @@ printf 'mixed launch\n'
 `
 	got = run(append(slices.Clone(mixed), digest, "AWS_ACCESS_KEY_ID=ambient",
 		"FORWARD_HOST="+strings.TrimPrefix(f.upstream.URL, "https://")), "run", "/bin/sh", "-c", mixedCommand)
-	requireHCloudOracleResult(t, got, hcloudOracleResult{out: "mixed launch\n"})
+	requireCommandResult(t, got, commandResult{out: "mixed launch\n"})
 	requireEvents("mint", "mint", "raw 1")
 
 	fail(4, "raw grant is missing or exhausted", []string{"RAW_PRIMARY=" + pinned}, target...)

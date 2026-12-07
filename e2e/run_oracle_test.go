@@ -122,7 +122,7 @@ func TestRunProviderOracle(t *testing.T) {
 	)
 	control := func(env []string, args ...string) {
 		t.Helper()
-		got := runHCloudOracle(t, work, env, gw, args...)
+		got := runCommand(t, work, env, gw, args...)
 		if got.code != 0 || got.err != "" {
 			t.Fatalf("control command %v failed: %d %q %q", args, got.code, scrubSecrets(got.out), scrubSecrets(got.err))
 		}
@@ -138,18 +138,18 @@ func TestRunProviderOracle(t *testing.T) {
 		{"hcloud", hcloud, []string{"--quiet", "version"}},
 		{"hcloud", hcloud, []string{"server", "list", "--help"}},
 	} {
-		want := runHCloudOracle(t, work, base, test.executable, test.args...)
+		want := runCommand(t, work, base, test.executable, test.args...)
 		for _, prefix := range [][]string{{test.tool}, {"run", test.tool}} {
 			args := append(slices.Clone(prefix), test.args...)
-			requireHCloudOracleResult(t, runHCloudOracle(t, work, hostileLocal, gw, args...), want)
+			requireCommandResult(t, runCommand(t, work, hostileLocal, gw, args...), want)
 		}
 	}
 	control(append(slices.Clone(base), "GW_CLIENT_TOKEN="+enrolled.Token), "init", "--name", "combined")
-	wantEnrolledVersion := runHCloudOracle(t, work, base, hcloud, "version")
+	wantEnrolledVersion := runCommand(t, work, base, hcloud, "version")
 	for _, prefix := range [][]string{{"hcloud"}, {"run", "hcloud"}} {
-		got := runHCloudOracle(t, work, hostileLocal, gw, append(slices.Clone(prefix), "version")...)
-		requireHCloudOracleResult(t, got, wantEnrolledVersion)
-		got = runHCloudOracle(t, work, hostileLocal, gw, append(slices.Clone(prefix), "server", "ssh", "--help")...)
+		got := runCommand(t, work, hostileLocal, gw, append(slices.Clone(prefix), "version")...)
+		requireCommandResult(t, got, wantEnrolledVersion)
+		got = runCommand(t, work, hostileLocal, gw, append(slices.Clone(prefix), "server", "ssh", "--help")...)
 		if got.code != 1 || got.out != "" || !strings.Contains(got.err, "GW_SERVER_CERT") ||
 			!strings.Contains(got.err, "for help, run plain `hcloud <args>` (no gateway needed)") {
 			t.Fatalf("%v server ssh --help with broken pin: %d %q", prefix, got.code, scrubSecrets(got.err))
@@ -158,15 +158,15 @@ func TestRunProviderOracle(t *testing.T) {
 
 	noGrant := append(slices.Clone(hostileLocal), "GW_SERVER_CERT="+f.gateway.pki.leafCertFn)
 	for _, prefix := range [][]string{{"aws"}, {"run", "aws"}} {
-		got := runHCloudOracle(t, work, noGrant, gw, append(prefix, "sts", "get-caller-identity")...)
+		got := runCommand(t, work, noGrant, gw, append(prefix, "sts", "get-caller-identity")...)
 		if got.code == 0 || got.out != "" || !strings.Contains(got.err, "no matching AWS grant") || !strings.Contains(got.err, "gw request") {
 			t.Fatalf("AWS helper did not explain its missing grant: %d %q", got.code, scrubSecrets(got.err))
 		}
 	}
 	for _, prefix := range [][]string{{"hcloud"}, {"run", "hcloud"}} {
-		got := runHCloudOracle(t, work, noGrant, gw, append(prefix, "server", "list")...)
-		want := runHCloudOracle(t, work, append(slices.Clone(base), "HCLOUD_CONFIG=/dev/null"), hcloud, "server", "list")
-		requireHCloudOracleResult(t, got, want)
+		got := runCommand(t, work, noGrant, gw, append(prefix, "server", "list")...)
+		want := runCommand(t, work, append(slices.Clone(base), "HCLOUD_CONFIG=/dev/null"), hcloud, "server", "list")
+		requireCommandResult(t, got, want)
 	}
 	if awsCalls.Load() != 0 || vends.Load() != 0 || f.mints.Load() != 0 {
 		t.Fatal("offline commands or missing grants reached a provider")
@@ -181,11 +181,11 @@ func TestRunProviderOracle(t *testing.T) {
 		{"hcloud", "version", "GW_HCLOUD_PROJECT=fixture"},
 	} {
 		args := []string{"run", tc.tool, tc.version}
-		if got := runHCloudOracle(t, work, hostileLocal, gw, args...); got.code != 0 || got.out == "" || got.err != "" {
+		if got := runCommand(t, work, hostileLocal, gw, args...); got.code != 0 || got.out == "" || got.err != "" {
 			t.Fatalf("%s version without selector did not run offline: %d %q", tc.tool, got.code, scrubSecrets(got.err))
 		}
 		withSelector := append(slices.Clone(hostileLocal), tc.selector)
-		if got := runHCloudOracle(t, work, withSelector, gw, args...); got.code != 1 || got.out != "" ||
+		if got := runCommand(t, work, withSelector, gw, args...); got.code != 1 || got.out != "" ||
 			!strings.Contains(got.err, "GW_SERVER_CERT") {
 			t.Fatalf("%s version with %s did not require gateway setup: %d %q", tc.tool, tc.selector, got.code, scrubSecrets(got.err))
 		}
@@ -212,17 +212,17 @@ func TestRunProviderOracle(t *testing.T) {
 		"HCLOUD_ENDPOINT=https://127.0.0.1:1", "HETZNER_ENDPOINT=https://127.0.0.1:1",
 		"GW_AWS_TARGET=fixture", "GW_HCLOUD_PROJECT=fixture")
 
-	if got := runHCloudOracle(t, work, base, awsCLI, "--version"); got.code != 0 || !strings.HasPrefix(got.out, "aws-cli/2.27.41 ") {
+	if got := runCommand(t, work, base, awsCLI, "--version"); got.code != 0 || !strings.HasPrefix(got.out, "aws-cli/2.27.41 ") {
 		t.Fatal("AWS CLI oracle version")
 	}
-	if got := runHCloudOracle(t, work, base, hcloud, "version"); got.code != 0 || got.out != "hcloud 1.72.1\n" {
+	if got := runCommand(t, work, base, hcloud, "version"); got.code != 0 || got.out != "hcloud 1.72.1\n" {
 		t.Fatal("hcloud oracle version")
 	}
-	if got := runHCloudOracle(t, work, base, terraform, "version"); got.code != 0 || !strings.HasPrefix(got.out, "Terraform v1.12.2\n") {
+	if got := runCommand(t, work, base, terraform, "version"); got.code != 0 || !strings.HasPrefix(got.out, "Terraform v1.12.2\n") {
 		t.Fatal("Terraform oracle version")
 	}
 	chdir := "-chdir=" + project
-	init := runHCloudOracle(t, work, native, terraform, chdir, "init", "-lockfile=readonly")
+	init := runCommand(t, work, native, terraform, chdir, "init", "-lockfile=readonly")
 	if init.code != 0 {
 		t.Fatalf("init failed: %q %q", scrubSecrets(init.out), scrubSecrets(init.err))
 	}
@@ -233,12 +233,12 @@ hcloud server list --output json || exit
 exec "$@"
 `
 	args := []string{"-c", script, "sh", terraform, chdir, "plan", "-detailed-exitcode"}
-	want := runHCloudOracle(t, work, native, "/bin/sh", args...)
+	want := runCommand(t, work, native, "/bin/sh", args...)
 	baselineTraces, baselineS3 := f.data.take(), s3Trace.take()
 	issued := f.mints.Load()
-	got := runHCloudOracle(t, work, wrapped, gw, append([]string{"run", "/bin/sh"}, args...)...)
+	got := runCommand(t, work, wrapped, gw, append([]string{"run", "/bin/sh"}, args...)...)
 	want.out, got.out = normalizeTerraformTiming(want.out), normalizeTerraformTiming(got.out)
-	requireHCloudOracleResult(t, got, want)
+	requireCommandResult(t, got, want)
 	if got.code != 2 || !strings.Contains(got.out, runOracleAccount) ||
 		!slices.Equal(f.data.take(), baselineTraces) || len(baselineTraces) != 3 ||
 		len(baselineS3) == 0 || !slices.Equal(s3Trace.take(), baselineS3) ||
@@ -246,25 +246,25 @@ exec "$@"
 		t.Fatalf("unexpected combined observations: exit %d, AWS API calls %d, vendor calls %d, new Hetzner mints %d, native Hetzner trace %v",
 			got.code, awsCalls.Load(), vends.Load(), f.mints.Load()-issued, baselineTraces)
 	}
-	second := runHCloudOracle(t, work, wrapped, gw, append([]string{"run", "/bin/sh"}, args...)...)
+	second := runCommand(t, work, wrapped, gw, append([]string{"run", "/bin/sh"}, args...)...)
 	second.out = normalizeTerraformTiming(second.out)
-	requireHCloudOracleResult(t, second, want)
+	requireCommandResult(t, second, want)
 	if f.mints.Load() != issued+1 || vends.Load() != 3 {
 		t.Fatal("repeat launch did not reuse the live project bearer and STS lease")
 	}
 
-	targetless := runHCloudOracle(t, work, append(slices.Clone(wrapped), "GW_AWS_TARGET="), gw, append([]string{"run", "/bin/sh"}, args...)...)
+	targetless := runCommand(t, work, append(slices.Clone(wrapped), "GW_AWS_TARGET="), gw, append([]string{"run", "/bin/sh"}, args...)...)
 	targetless.out = normalizeTerraformTiming(targetless.out)
-	requireHCloudOracleResult(t, targetless, want)
+	requireCommandResult(t, targetless, want)
 	if f.mints.Load() != issued+1 {
 		t.Fatal("targetless combined launch did not reuse the live project bearer")
 	}
 
-	awsOnly := runHCloudOracle(t, work, append(slices.Clone(wrapped), "SSL_CERT_FILE=/dev/null", "GW_HCLOUD_PROJECT="), gw, "run", "/bin/sh", "-c",
+	awsOnly := runCommand(t, work, append(slices.Clone(wrapped), "SSL_CERT_FILE=/dev/null", "GW_HCLOUD_PROJECT="), gw, "run", "/bin/sh", "-c",
 		`test "$SSL_CERT_FILE" = /dev/null && exec aws sts get-caller-identity --query Account --output text`)
-	requireHCloudOracleResult(t, awsOnly, hcloudOracleResult{out: runOracleAccount + "\n"})
-	namedAWS := runHCloudOracle(t, work, wrapped, gw, "aws", "sts", "get-caller-identity", "--query", "Account", "--output", "text")
-	requireHCloudOracleResult(t, namedAWS, awsOnly)
+	requireCommandResult(t, awsOnly, commandResult{out: runOracleAccount + "\n"})
+	namedAWS := runCommand(t, work, wrapped, gw, "aws", "sts", "get-caller-identity", "--query", "Account", "--output", "text")
+	requireCommandResult(t, namedAWS, awsOnly)
 	if f.mints.Load() != issued+1 {
 		t.Fatal("AWS-only launches used the fixed-bearer route")
 	}
@@ -273,13 +273,13 @@ exec "$@"
 	t.Run("Python grandchildren and configure isolation", func(t *testing.T) {
 		onlyAWS := append(slices.Clone(wrapped), "GW_HCLOUD_PROJECT=")
 		const python = "/usr/bin/python3"
-		invoke := func(args ...string) hcloudOracleResult {
+		invoke := func(args ...string) commandResult {
 			t.Helper()
 			// Python closes all unrelated descriptors by default.
-			return runHCloudOracle(t, work, onlyAWS, gw, append([]string{"run", python, "-c",
+			return runCommand(t, work, onlyAWS, gw, append([]string{"run", python, "-c",
 				`import subprocess, sys; sys.exit(subprocess.run(["aws", *sys.argv[1:]]).returncode)`}, args...)...)
 		}
-		probe := runHCloudOracle(t, work, onlyAWS, gw, "run", python, "-c",
+		probe := runCommand(t, work, onlyAWS, gw, "run", python, "-c",
 			`import os; print(os.environ["AWS_CONFIG_FILE"])`)
 		config := strings.TrimSpace(probe.out)
 		if probe.code != 0 || !strings.HasPrefix(config, filepath.Join(work, ".gw")+string(filepath.Separator)) {
@@ -289,7 +289,7 @@ exec "$@"
 		if err != nil {
 			t.Fatal(err)
 		}
-		requireHCloudOracleResult(t, invoke("sts", "get-caller-identity", "--query", "Account", "--output", "text"), awsOnly)
+		requireCommandResult(t, invoke("sts", "get-caller-identity", "--query", "Account", "--output", "text"), awsOnly)
 		if configure := invoke("configure", "set", "region", "us-west-2"); configure.code == 0 {
 			t.Fatal("configure set was able to write the read-only config")
 		}
@@ -297,18 +297,18 @@ exec "$@"
 		if err != nil || string(before) != string(after) {
 			t.Fatal("configure changed the launch config")
 		}
-		requireHCloudOracleResult(t, invoke("sts", "get-caller-identity", "--query", "Account", "--output", "text"), awsOnly)
+		requireCommandResult(t, invoke("sts", "get-caller-identity", "--query", "Account", "--output", "text"), awsOnly)
 		assertNoRunCredentialsOnDisk(t, work, expected.AccessKeyID, expected.SecretAccessKey, expected.SessionToken)
 	})
 
 	t.Run("Terraform default CLI config survives AWS isolation", func(t *testing.T) {
 		writeHCloudOracleFile(t, filepath.Join(root, ".terraformrc"), "this is not valid HCL\n", 0o600)
-		want := runHCloudOracle(t, work, append(slices.Clone(native), "TF_CLI_CONFIG_FILE="), terraform, "version")
-		got := runHCloudOracle(t, work, append(slices.Clone(wrapped), "TF_CLI_CONFIG_FILE=", "GW_HCLOUD_PROJECT="), gw, "run", terraform, "version")
+		want := runCommand(t, work, append(slices.Clone(native), "TF_CLI_CONFIG_FILE="), terraform, "version")
+		got := runCommand(t, work, append(slices.Clone(wrapped), "TF_CLI_CONFIG_FILE=", "GW_HCLOUD_PROJECT="), gw, "run", terraform, "version")
 		if !strings.Contains(want.err, ".terraformrc") {
 			t.Fatal("native Terraform did not look up its default CLI config")
 		}
-		requireHCloudOracleResult(t, got, want)
+		requireCommandResult(t, got, want)
 	})
 
 }
