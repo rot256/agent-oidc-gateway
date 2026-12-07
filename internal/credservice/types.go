@@ -55,9 +55,9 @@ var (
 	ErrClosed        = errors.New("credential service closed")
 )
 
-// Service is the credential-service boundary owned by this package (§2).
-// In Phase 1 it runs in-process; in later phases the front and git worker will
-// call it across a private IPC socket.
+// Service is the in-process credential-service boundary consumed by the owner
+// status and approval UI. Agent-facing HTTP, Git, and SSH handlers depend on
+// narrower authorizer interfaces satisfied by *Manager.
 type Service interface {
 	IsLocked() bool
 	HasUnlock() bool
@@ -87,10 +87,6 @@ type Service interface {
 	RevokeIdentity(ctx context.Context, principalID, actorUsername string, actorGroups []string) error
 	RevokeAll(ctx context.Context, actorUsername string, actorGroups []string) (int, error)
 	StatusSnapshot(ctx context.Context) (*StatusSnapshot, error)
-
-	// TODO(phase-2): add GitHub REST/SSH operation recording (§6.4), commit signing (§7),
-	// box SSH session dialling (§8), and tokenized secret substitution (§6a).
-	// TODO(phase-2): add live connection closer hooks invoked on revoke (§5.4).
 
 	Close() error
 }

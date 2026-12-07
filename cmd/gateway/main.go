@@ -237,8 +237,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	// TODO(phase-2): set PR_SET_DUMPABLE=0 on Linux and split front, git worker,
-	// and credential service into separate processes connected over private sockets (§2, §10).
+	// TODO: set PR_SET_DUMPABLE=0 on Linux.
 	log := auditlog.New(os.Stderr, 200)
 
 	gw, err := startGateway(gatewayOptions{
