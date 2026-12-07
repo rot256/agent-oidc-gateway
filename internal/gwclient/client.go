@@ -684,6 +684,7 @@ func checkReplacementEligibleLocked(
 				return "", fmt.Errorf("failed to persist active enrollment metadata: %w", err)
 			}
 		}
+		_ = ws.saveCapabilitiesCacheLocked(existing.ID, ServicesFromCapabilities(capsResp))
 		return "", fmt.Errorf("workspace already has an active enrollment (%s) for %s; use a different %s for another identity", existing.Record.Name, existing.Record.Origin, EnvDir)
 	}
 

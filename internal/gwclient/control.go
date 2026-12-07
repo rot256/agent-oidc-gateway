@@ -292,6 +292,7 @@ func (s *GatewaySession) GetCapabilities(ctx context.Context) (CapabilitiesRespo
 		_ = s.UpdateEnrollmentExpiresAtContext(ctx, caps.EnrollmentExpiresAt)
 		s.maybeEmitExpiryWarning(caps.EnrollmentExpiresAt)
 	}
+	_ = s.saveCapabilitiesCacheContext(ctx, caps)
 	return caps, nil
 }
 
