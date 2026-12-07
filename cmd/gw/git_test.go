@@ -43,6 +43,25 @@ import (
 
 var gitOracleVersionRe = regexp.MustCompile(`^git version 2\.47\.3$`)
 
+func fastGitGWHelperBinary(t *testing.T) string {
+	t.Helper()
+	testExe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapper := filepath.Join(t.TempDir(), "gitgw-helper")
+	coverLine := ""
+	if coverDir := os.Getenv("GOCOVERDIR"); coverDir != "" {
+		coverLine = fmt.Sprintf("export GOCOVERDIR='%s'\n", strings.ReplaceAll(coverDir, "'", `'\''`))
+	}
+	script := fmt.Sprintf("#!/bin/sh\n%sGORACE=atexit_sleep_ms=0 exec '%s' \"$@\"\n",
+		coverLine, strings.ReplaceAll(testExe, "'", `'\''`))
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return wrapper
+}
+
 func requireGitBinary(t *testing.T) (gitBin, gitPATH string) {
 	t.Helper()
 	if oracle := os.Getenv("GW_GIT_ORACLE"); oracle != "" {
@@ -1506,17 +1525,14 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 	mgr = unlocked
 	mgrMu.Unlock()
 
-	testExe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	helperBin := fastGitGWHelperBinary(t)
 	sockettest.Use(t)
 	gitHandler, err := gitgw.New(gitgw.Config{
 		DataDir:      gitDataDir,
 		SSHKeyPEM:    upOwnerPEM,
 		UpstreamAddr: upLn.Addr().String(),
 		HostKeys:     []string{upHostPub},
-		BinaryPath:   testExe,
+		BinaryPath:   helperBin,
 		GitBin:       gitBin,
 		Repos:        cfg.GitHub.Repos,
 		Now:          func() time.Time { return now },

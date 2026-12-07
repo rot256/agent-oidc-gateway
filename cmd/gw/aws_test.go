@@ -96,7 +96,11 @@ func TestMain(m *testing.M) {
 		_, _ = io.WriteString(os.Stderr, "native stderr")
 		os.Exit(42)
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	if cachedFixtureGW.dir != "" {
+		_ = os.RemoveAll(cachedFixtureGW.dir)
+	}
+	os.Exit(code)
 }
 
 func TestAWSExecFidelity(t *testing.T) {
@@ -372,14 +376,51 @@ func writeAWSFixture(t *testing.T, path, text string) {
 	}
 }
 
+var cachedFixtureGW struct {
+	once sync.Once
+	dir  string
+	path string
+	err  error
+}
+
 func buildAWSFixtureGW(t *testing.T, root string) string {
 	t.Helper()
-	path := filepath.Join(root, "gw")
-	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", path, ".")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build gw: %v\n%s", err, out)
+	cachedFixtureGW.once.Do(func() {
+		dir, err := os.MkdirTemp("", "gw-fixture-bin-")
+		if err != nil {
+			cachedFixtureGW.err = err
+			return
+		}
+		cachedFixtureGW.dir = dir
+		path := filepath.Join(dir, "gw")
+		cmd := exec.Command("go", "build", "-o", path, ".")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			cachedFixtureGW.err = fmt.Errorf("build gw: %w\n%s", err, out)
+			return
+		}
+		cachedFixtureGW.path = path
+	})
+	if cachedFixtureGW.err != nil {
+		t.Fatal(cachedFixtureGW.err)
 	}
-	return path
+	dst := filepath.Join(root, "gw")
+	srcFile, err := os.Open(cachedFixtureGW.path)
+	if err != nil {
+		t.Fatalf("open cached gw binary: %v", err)
+	}
+	defer srcFile.Close()
+	dstFile, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		t.Fatalf("create gw binary copy: %v", err)
+	}
+	if _, err := io.Copy(dstFile, srcFile); err != nil {
+		_ = dstFile.Close()
+		t.Fatalf("copy gw binary: %v", err)
+	}
+	if err := dstFile.Close(); err != nil {
+		t.Fatalf("close gw binary copy: %v", err)
+	}
+	return dst
 }
 
 func awsFixtureEnv(home, path string) []string {
