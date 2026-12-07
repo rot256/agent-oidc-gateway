@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -17,18 +18,17 @@ const (
 	routeRawRedeem      = "/gw/v1/raw/redeem"
 	maxRawRequestBytes  = 16 << 10
 	maxRawResponseBytes = 1 << 20
-	maxRawValueBytes    = 64 << 10
 )
 
 type rawRedeemItem struct {
 	Secret        string  `json:"secret"`
-	Grant         *string `json:"grant"`
+	Grant         *string `json:"grant,omitzero"`
 	MaxValueBytes *int32  `json:"max_value_bytes"`
 }
 
 type rawRedeemInput struct {
 	Items               []rawRedeemItem `json:"items"`
-	AllowMissing        bool            `json:"allow_missing"`
+	AllowMissing        bool            `json:"allow_missing,omitzero"`
 	AvailableValueBytes *int32          `json:"available_value_bytes"`
 }
 
@@ -36,10 +36,6 @@ type rawRedeemResult struct {
 	Index int         `json:"index"`
 	Value *string     `json:"value,omitempty"`
 	Error *apiProblem `json:"error,omitempty"`
-}
-
-var rawGrantMissing = apiProblem{
-	Code: "grant_missing", Message: "No live raw grant matches this selector.",
 }
 
 func (g *grantState) coversRawBudget(limit int) bool {
@@ -56,7 +52,7 @@ func (g *grantState) remainingRawBudget() *int {
 
 func (c *memoryCore) serveRawRedeem(w http.ResponseWriter, r *http.Request, identity Identity) int {
 	var in rawRedeemInput
-	if status := readBoundedControlJSON(w, r, &in, maxRawRequestBytes, "Request body exceeds 16 KiB."); status != 0 {
+	if status := readBoundedControlJSON(w, r, &in, maxRawRequestBytes, true); status != 0 {
 		return status
 	}
 	if len(in.Items) == 0 || len(in.Items) > maxPairsPerRequest || in.AvailableValueBytes == nil || *in.AvailableValueBytes < 0 {
@@ -87,8 +83,11 @@ func (c *memoryCore) serveRawRedeem(w http.ResponseWriter, r *http.Request, iden
 	}
 
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(body)
+	if _, err := w.Write(body); err == nil {
+		_ = http.NewResponseController(w).Flush()
+	}
 	return http.StatusOK
 }
 
@@ -119,16 +118,18 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 			g = c.rawGrantLocked(s, pair, in.Items[i].Grant, now)
 		}
 		if g == nil {
-			if !in.AllowMissing {
-				return nil, apiProblem{
-					Code: rawGrantMissing.Code, Message: rawGrantMissing.Message,
-					Pairs: []PairIssue{{Index: i, Code: rawGrantMissing.Code, Message: rawGrantMissing.Message}},
-				}, http.StatusForbidden, nil
+			missing := apiProblem{
+				Code: "grant_missing", Message: "No live raw grant matches this selector.",
+				Need: []grantNeed{{Permission: pair.Permission, Target: pair.Target.Secret}},
 			}
-			result.Error = &rawGrantMissing
+			if !in.AllowMissing {
+				missing.Pairs = []PairIssue{{Index: i, Code: missing.Code, Message: missing.Message}}
+				return nil, missing, http.StatusForbidden, nil
+			}
+			result.Error = &missing
 		} else {
 			value := secret.Value
-			if len(value) > maxRawValueBytes || len(value) > int(*in.Items[i].MaxValueBytes) ||
+			if len(value) > secretpolicy.MaxRawValueBytes || len(value) > int(*in.Items[i].MaxValueBytes) ||
 				len(value) > int(*in.AvailableValueBytes)-sum {
 				return rawSizeFailure()
 			}

@@ -7,6 +7,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 func TestRawSecretConfig(t *testing.T) {
@@ -63,6 +64,8 @@ func TestRawACLExactRulesAndRequiredCaps(t *testing.T) {
 		{"cap is null", "token:raw key", "{approvers: none, max_redemptions: null}", false},
 		{"cap overflows", "token:raw key", "{approvers: none, max_redemptions: 2147483648}", false},
 		{"cap without raw permission", "token:use key", "{approvers: none, max_redemptions: 1}", false},
+		{"duplicate approvers", "token:raw key", "{approvers: none, approvers: [user:ops], max_redemptions: 1}", false},
+		{"duplicate cap", "token:raw key", "{approvers: none, max_redemptions: 1, max_redemptions: 2}", false},
 		{"missing approvers", "token:raw key", "{max_redemptions: 1}", false},
 		{"unknown access field", "token:raw key", "{approvers: none, max_redemptions: 1, typo: true}", false},
 	} {
@@ -119,5 +122,31 @@ func TestRawApprovalUsesWholePath(t *testing.T) {
 	}
 	if got := strings.Join(cfg.ApprovalFreeRules(), ","); got != "token:use *" {
 		t.Fatalf("budget-gated rule advertised as unconditional: %q", got)
+	}
+}
+
+func TestRawSecretValueValidation(t *testing.T) {
+	const canary = "private-raw-canary"
+	atLimit := canary + strings.Repeat("x", secretpolicy.MaxRawValueBytes-len(canary))
+	for _, tc := range []struct {
+		name, yamlValue, wantError string
+	}{
+		{"at limit", atLimit, ""},
+		{"too large", atLimit + "x", "exceeds 64 KiB"},
+		{"not UTF-8", "!!binary /w==", "must be valid UTF-8"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := ParseStrict(configWithSecretsYAML(t, "secrets:\n  example-api:\n    raw: true\n    value: "+tc.yamlValue+"\n"))
+			if tc.wantError == "" {
+				if err != nil || len(cfg.Secrets["example-api"].Value) != secretpolicy.MaxRawValueBytes {
+					t.Fatal("configuration rejected or changed a valid 64 KiB raw value")
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "secrets.example-api.value") ||
+				!strings.Contains(err.Error(), tc.wantError) || strings.Contains(err.Error(), canary) {
+				t.Fatal("invalid raw value was not rejected with a safe configuration error")
+			}
+		})
 	}
 }

@@ -46,6 +46,9 @@ func (a *AccessEntry) UnmarshalYAML(value *yaml.Node) error {
 			field, node := value.Content[i].Value, value.Content[i+1]
 			switch field {
 			case "approvers":
+				if haveApprovers {
+					return errors.New("duplicate access approvers")
+				}
 				if node.Kind != yaml.ScalarNode && node.Kind != yaml.SequenceNode {
 					return errors.New("access approvers must be \"none\" or a list of principals")
 				}
@@ -56,6 +59,9 @@ func (a *AccessEntry) UnmarshalYAML(value *yaml.Node) error {
 				entry.None, entry.Principals = approvers.None, approvers.Principals
 				haveApprovers = true
 			case "max_redemptions":
+				if entry.MaxRedemptions != nil {
+					return errors.New("duplicate access max_redemptions")
+				}
 				var limit int32
 				if node.Kind != yaml.ScalarNode || node.Tag != "!!int" || node.Decode(&limit) != nil || limit <= 0 {
 					return errors.New("access max_redemptions must be a positive integer up to 2147483647")

@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
@@ -35,16 +36,16 @@ type apiProblem struct {
 }
 
 type requestOptions struct {
-	Lifetime       string `json:"lifetime"`
-	Refresh        *bool  `json:"refresh"`
-	SourceIP       string `json:"source_ip"`
-	MaxRedemptions *int   `json:"max_redemptions"`
+	Lifetime       string `json:"lifetime,omitzero"`
+	Refresh        *bool  `json:"refresh,omitzero"`
+	SourceIP       string `json:"source_ip,omitzero"`
+	MaxRedemptions *int   `json:"max_redemptions,omitzero"`
 }
 
 type requestBody struct {
 	Pairs    []PairInput    `json:"pairs"`
-	Defaults requestOptions `json:"defaults"`
-	Reason   string         `json:"reason"`
+	Defaults requestOptions `json:"defaults,omitzero"`
+	Reason   string         `json:"reason,omitzero"`
 }
 
 type submission struct {
@@ -155,7 +156,7 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 	case routeRequests:
 		if r.Method == http.MethodPost {
 			var in requestBody
-			if status := readControlJSON(w, r, &in); status != 0 {
+			if status := readBoundedControlJSON(w, r, &in, maxControlBody, true); status != 0 {
 				return status
 			}
 			ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
@@ -221,21 +222,42 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 }
 
 func readControlJSON(w http.ResponseWriter, r *http.Request, out any) int {
-	return readBoundedControlJSON(w, r, out, maxControlBody, "Request body exceeds 256 KiB.")
+	return readBoundedControlJSON(w, r, out, maxControlBody, false)
 }
 
-func readBoundedControlJSON(w http.ResponseWriter, r *http.Request, out any, maxBytes int64, sizeMessage string) int {
+func readBoundedControlJSON(w http.ResponseWriter, r *http.Request, out any, maxBytes int64, rejectNull bool) int {
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBytes))
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
-		return writeControlError(w, http.StatusRequestEntityTooLarge, "body_too_large", sizeMessage, nil)
+		return writeControlError(w, http.StatusRequestEntityTooLarge, "body_too_large", "Request body exceeds "+strconv.FormatInt(maxBytes>>10, 10)+" KiB.", nil)
 	}
 	trimmed := bytes.Trim(raw, " \t\n\r")
 	if err != nil || len(trimmed) == 0 || trimmed[0] != '{' ||
 		jsonv2.Unmarshal(trimmed, out, jsonv2.RejectUnknownMembers(true)) != nil {
 		return writeControlError(w, http.StatusBadRequest, "invalid_json", "Send one JSON object with the fields documented for this route.", nil)
 	}
+	if rejectNull && hasExplicitJSONNull(trimmed) {
+		return writeControlError(w, http.StatusBadRequest, "invalid_json", "Omit unused optional fields instead of sending null.", nil)
+	}
 	return 0
+}
+
+// Scan the validated envelope for null tokens, not the text of string values.
+// A null limit or pin must never turn into an omitted limit or pin.
+func hasExplicitJSONNull(raw []byte) bool {
+	if !bytes.Contains(raw, []byte("null")) {
+		return false
+	}
+	d := jsontext.NewDecoder(bytes.NewReader(raw))
+	for {
+		token, err := d.ReadToken()
+		if err != nil {
+			return false
+		}
+		if token.Kind() == jsontext.KindNull {
+			return true
+		}
+	}
 }
 
 func jsonResponse(w http.ResponseWriter, status int, value any) int {

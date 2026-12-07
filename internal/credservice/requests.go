@@ -52,8 +52,8 @@ type PairIssue struct {
 	Index      int    `json:"index"`
 	Code       string `json:"code"`
 	Message    string `json:"message"`
-	Usage      string `json:"usage"`
-	Suggestion string `json:"suggestion"`
+	Usage      string `json:"usage,omitempty"`
+	Suggestion string `json:"suggestion,omitempty"`
 }
 
 type batchError struct {

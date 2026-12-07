@@ -2,6 +2,7 @@ package secretpolicy
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 )
 
@@ -98,4 +99,24 @@ func ForwardingChanged(old, next map[string]SecretConfig, name, destination stri
 	newTarget, ok := Resolve(next, name, destination)
 	return !beforeOK || !afterOK || !ok || before.Inject != after.Inject ||
 		before.Upgrade != after.Upgrade || before.Raw != after.Raw || oldTarget.UpstreamCA != newTarget.UpstreamCA
+}
+
+// RawBackingChanged reports a material change to the named raw secret.
+// Destination order and the description do not affect its backing.
+func RawBackingChanged(old, next map[string]SecretConfig, name string) bool {
+	before, beforeOK := old[name]
+	after, afterOK := next[name]
+	if !beforeOK || !afterOK || !before.Raw || !after.Raw ||
+		before.Value != after.Value || before.Inject != after.Inject ||
+		before.Upgrade != after.Upgrade || before.UpstreamCA != after.UpstreamCA ||
+		!maps.Equal(before.DestinationCAs, after.DestinationCAs) {
+		return true
+	}
+	if slices.Equal(before.Destinations, after.Destinations) {
+		return false
+	}
+	oldDests, nextDests := slices.Clone(before.Destinations), slices.Clone(after.Destinations)
+	slices.Sort(oldDests)
+	slices.Sort(nextDests)
+	return !slices.Equal(oldDests, nextDests)
 }

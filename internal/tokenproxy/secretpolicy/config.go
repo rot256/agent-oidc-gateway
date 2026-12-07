@@ -10,11 +10,15 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
 
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 )
+
+// MaxRawValueBytes bounds one secret value at configuration and delivery.
+const MaxRawValueBytes = 64 << 10
 
 // InjectConfig specifies how a tokenized secret is injected into an upstream request (§6a).
 type InjectConfig struct {
@@ -173,6 +177,14 @@ func ValidateSecrets(secrets map[string]SecretConfig) error {
 		}
 		if strings.ContainsRune(sec.Value, '\x00') {
 			return fmt.Errorf("config: secrets.%s.value must not contain NUL bytes", secName)
+		}
+		if sec.Raw {
+			switch {
+			case !utf8.ValidString(sec.Value):
+				return fmt.Errorf("config: secrets.%s.value must be valid UTF-8 for raw delivery", secName)
+			case len(sec.Value) > MaxRawValueBytes:
+				return fmt.Errorf("config: secrets.%s.value exceeds 64 KiB for raw delivery", secName)
+			}
 		}
 		if len(sec.Destinations) == 0 {
 			switch {

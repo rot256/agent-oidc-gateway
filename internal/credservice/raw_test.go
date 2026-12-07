@@ -8,6 +8,8 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -54,6 +56,9 @@ func redeemItems(t *testing.T, m *Manager, p *http.Request, items string, allowM
 		}
 		controlProblem(t, r, status)
 		return nil
+	}
+	if !r.Flushed || r.Header().Get("Content-Length") != strconv.Itoa(r.Body.Len()) {
+		t.Fatal("redemption did not flush a complete length-delimited response")
 	}
 	return controlResult[struct {
 		Results []rawRedeemResult `json:"results"`
@@ -107,7 +112,7 @@ func TestRawRedemptionAtomicBatchAndAliases(t *testing.T) {
 
 func TestRawRedeemBoundsAndFinalSpendRace(t *testing.T) {
 	cfg := rawConfig()
-	cfg.Secrets["backup"] = secretpolicy.SecretConfig{Raw: true, Value: strings.Repeat("<", maxRawValueBytes)}
+	cfg.Secrets["backup"] = secretpolicy.SecretConfig{Raw: true, Value: strings.Repeat("<", secretpolicy.MaxRawValueBytes)}
 	m := newConcManager(t, cfg)
 	p, _ := enrollTestPeer(t, m)
 	sub := rawRequest(t, m, p, `{"permission":"token:raw","target":"backup","max_redemptions":1}`, http.StatusOK)
@@ -128,7 +133,7 @@ func TestRawRedeemBoundsAndFinalSpendRace(t *testing.T) {
 		controlProblem(t, control(m, t.Context(), p, http.MethodPost, routeRawRedeem, bad), http.StatusBadRequest)
 	}
 	controlProblem(t, control(m, t.Context(), p, http.MethodPost, routeRawRedeem, strings.Repeat(" ", maxRawRequestBytes+1)), http.StatusRequestEntityTooLarge)
-	redeemItems(t, m, p, strings.Join([]string{pin, pin, pin}, ","), true, 3*maxRawValueBytes, http.StatusRequestEntityTooLarge)
+	redeemItems(t, m, p, strings.Join([]string{pin, pin, pin}, ","), true, 3*secretpolicy.MaxRawValueBytes, http.StatusRequestEntityTooLarge)
 
 	const competitors = 12
 	statuses := make(chan int, competitors)
@@ -385,5 +390,201 @@ func TestRawReloadDoesNotExchangeAutomaticPathForHumanPath(t *testing.T) {
 	request := rawRequest(t, m, p, `{"permission":"token:raw","target":"deploy","max_redemptions":2}`, http.StatusOK)
 	if request.Status != RequestPending {
 		t.Fatal("human path revived an automatic grant")
+	}
+}
+
+func TestRawExplicitNullCannotInstallOrSpendGrant(t *testing.T) {
+	cfg := rawConfig()
+	cfg.CredentialGroups["raw-manual"] = []string{"token:raw deploy"}
+	cfg.Access["raw-manual"] = &config.AccessEntry{Principals: []string{"user:approver-1"}}
+	m := newConcManager(t, cfg)
+	p, _ := enrollTestPeer(t, m)
+	for _, body := range []string{
+		`{"pairs":[{"permission":"token:raw","target":"deploy","max_redemptions":null}]}`,
+		`{"pairs":[{"permission":"token:raw","target":"deploy","max_redemptions":1}],"defaults":{"max_redemptions":null}}`,
+		`{"pairs":[{"permission":"token:raw","target":"deploy"}],"defaults":{"max_redemptions":null}}`,
+		`{"pairs":[{"permission":"token:raw","target":"deploy","max_redemptions":null}],"defaults":{"max_redemptions":1}}`,
+		`{"pairs":[{"permission":"token:raw","target":"deploy","max_redemptions":1}],"defaults":null}`,
+		`{"pairs":[{"permission":"token:raw","target":"deploy","max_redemptions":1,"refresh":null}]}`,
+		`{"pairs":[{"permission":"token:raw","target":"deploy","max_redemptions":1},null]}`,
+		`{"pairs":[{"permission":"token:raw","target":"deploy","max_redemptions":1}],"reason":null}`,
+	} {
+		controlProblem(t, control(m, t.Context(), p, http.MethodPost, routeRequests, body), http.StatusBadRequest)
+	}
+	history := controlResult[requestPage](t, control(m, t.Context(), p, http.MethodGet, routeRequests, ""), http.StatusOK)
+	caps := func() CapabilitiesResult {
+		return controlResult[CapabilitiesResult](t, control(m, t.Context(), p, http.MethodGet, routeCapabilities, ""), http.StatusOK)
+	}
+	if len(history.Requests) != 0 || len(caps().LiveGrantTerms) != 0 {
+		t.Fatal("explicit null left a pending or live grant")
+	}
+
+	// The word "null" in a string is not a JSON null token.
+	result := controlResult[submission](t, control(m, t.Context(), p, http.MethodPost, routeRequests,
+		`{"pairs":[{"permission":"token:raw","target":"deploy","max_redemptions":1}],"reason":"use null-safe mode"}`), http.StatusOK)
+	if result.Status != RequestApproved {
+		t.Fatal("string containing null was not accepted")
+	}
+	item := `{"secret":"deploy","max_value_bytes":128}`
+	badPin := `{"secret":"deploy","grant":null,"max_value_bytes":128}`
+	for _, body := range []string{
+		`{"items":[` + item + `,` + badPin + `],"available_value_bytes":256}`,
+		`{"items":[` + item + `,` + badPin + `],"available_value_bytes":256,"allow_missing":true}`,
+		`{"items":[` + item + `],"available_value_bytes":128,"allow_missing":null}`,
+		`{"items":[` + item + `],"available_value_bytes":null}`,
+		`{"items":[` + item + `,null],"available_value_bytes":128,"allow_missing":true}`,
+		`{"items":[` + item + `,{"secret":"deploy","max_value_bytes":null}],"available_value_bytes":128}`,
+		`{"items":[` + item + `,{"secret":null,"max_value_bytes":128}],"available_value_bytes":128}`,
+	} {
+		controlProblem(t, control(m, t.Context(), p, http.MethodPost, routeRawRedeem, body), http.StatusBadRequest)
+	}
+	live := caps().LiveGrantTerms
+	if len(live) != 1 || live[0].GrantID != result.Pairs[0].GrantID ||
+		live[0].RemainingRedemptions == nil || *live[0].RemainingRedemptions != 1 {
+		t.Fatal("explicit null spent a redemption")
+	}
+	redeemItems(t, m, p, item, false, 128, http.StatusOK)
+}
+
+func TestRawDestinationReorderPreservesLiveAndPending(t *testing.T) {
+	cfg := rawConfig()
+	cfg.CredentialGroups["raw-manual"] = []string{"token:raw deploy"}
+	cfg.Access["raw-manual"] = &config.AccessEntry{Principals: []string{"user:approver-1"}}
+	sec := cfg.Secrets["deploy"]
+	sec.Destinations = []string{"https://one.example", "https://two.example"}
+	sec.Inject.Header = "Authorization: Bearer {}"
+	sec.DestinationCAs = map[string]string{"https://one.example": "same-ca"}
+	cfg.Secrets["deploy"] = sec
+	m, c := reloadTestCore(t, cfg)
+	p, _ := enrollTestPeer(t, m)
+	issued := rawRequest(t, m, p, `{"permission":"token:raw","target":"deploy","max_redemptions":2}`, http.StatusOK).Pairs[0]
+	pending := rawRequest(t, m, p, `{"permission":"token:raw","target":"deploy"}`, http.StatusOK)
+	pin := fmt.Sprintf(`{"secret":"deploy","grant":%q,"max_value_bytes":32}`, issued.GrantID)
+	redeemItems(t, m, p, pin, false, 32, http.StatusOK)
+	before, err := m.ReviewRequest(t.Context(), pending.RequestID, concApprover, nil)
+	if err != nil || before.State != RequestPending {
+		t.Fatal("expected a pending raw review")
+	}
+	next := *m.Config()
+	next.Secrets = maps.Clone(next.Secrets)
+	sec.Destinations = []string{"https://two.example", "https://one.example"}
+	next.Secrets["deploy"] = sec
+	if err := m.applyConfig(c, &next, nil); err != nil {
+		t.Fatal(err)
+	}
+	caps := controlResult[CapabilitiesResult](t, control(m, t.Context(), p, http.MethodGet, routeCapabilities, ""), http.StatusOK)
+	grants := caps.LiveGrantTerms
+	if len(grants) != 1 || grants[0].GrantID != issued.GrantID || grants[0].MaxRedemptions != 2 ||
+		grants[0].RemainingRedemptions == nil || *grants[0].RemainingRedemptions != 1 {
+		t.Fatal("destination reorder revoked or resized a live raw grant")
+	}
+	after, err := m.ReviewRequest(t.Context(), pending.RequestID, concApprover, nil)
+	if err != nil || after.State != RequestPending || after.Terms != before.Terms {
+		t.Fatal("destination reorder changed pending raw review")
+	}
+	redeemItems(t, m, p, pin, false, 32, http.StatusOK)
+}
+
+func TestRawMissingNeedAndCrossSecretPin(t *testing.T) {
+	m := newConcManager(t, rawConfig())
+	p, _ := enrollTestPeer(t, m)
+	want := []grantNeed{{Permission: "token:raw", Target: "backup"}}
+	item := `{"secret":"backup","max_value_bytes":32}`
+
+	// A valid identity with no active slot still gets indexed missing items.
+	missing := redeemItems(t, m, p, item, true, 32, http.StatusOK)
+	if len(missing) != 1 || missing[0].Index != 0 || missing[0].Value != nil ||
+		missing[0].Error == nil || missing[0].Error.Code != "grant_missing" || !slices.Equal(missing[0].Error.Need, want) {
+		t.Fatal("allow_missing without a slot did not return the exact missing grant")
+	}
+
+	issued := rawRequest(t, m, p, `{"permission":"token:raw","target":"deploy","max_redemptions":1},{"permission":"token:raw","target":"backup","max_redemptions":1}`, http.StatusOK)
+	// The identity owns both secrets, but the ID selects deploy only.
+	cross := fmt.Sprintf(`{"items":[{"secret":"backup","grant":%q,"max_value_bytes":32}],"available_value_bytes":32}`, issued.Pairs[0].GrantID)
+	r := control(m, t.Context(), p, http.MethodPost, routeRawRedeem, cross)
+	problem := controlProblem(t, r, http.StatusForbidden)
+	if problem.Code != "grant_missing" || !slices.Equal(problem.Need, want) ||
+		len(problem.Pairs) != 1 || problem.Pairs[0].Index != 0 ||
+		strings.Contains(r.Body.String(), `"usage"`) || strings.Contains(r.Body.String(), `"suggestion"`) {
+		t.Fatalf("cross-secret pin returned the wrong safe problem: %+v", problem)
+	}
+	caps := controlResult[CapabilitiesResult](t, control(m, t.Context(), p, http.MethodGet, routeCapabilities, ""), http.StatusOK)
+	if len(caps.LiveGrantTerms) != 2 {
+		t.Fatal("a cross-secret pin consumed a grant")
+	}
+}
+
+func TestRawInvalidUTF8AbortsPartialBatchWithoutSpending(t *testing.T) {
+	cfg := rawConfig()
+	// A programmatic fixture bypasses YAML validation to exercise the runtime guard.
+	cfg.Secrets["backup"] = secretpolicy.SecretConfig{Raw: true, Value: "\xff"}
+	m := newConcManager(t, cfg)
+	p, _ := enrollTestPeer(t, m)
+	rawRequest(t, m, p, `{"permission":"token:raw","target":"deploy","max_redemptions":1},{"permission":"token:raw","target":"backup","max_redemptions":1}`, http.StatusOK)
+	valid := `{"secret":"deploy","max_value_bytes":32}`
+	bad := `{"secret":"backup","max_value_bytes":32}`
+	r := control(m, t.Context(), p, http.MethodPost, routeRawRedeem,
+		`{"items":[`+valid+`,`+bad+`],"available_value_bytes":64,"allow_missing":true}`)
+	if problem := controlProblem(t, r, http.StatusInternalServerError); problem.Code != "invalid_raw_value" ||
+		strings.Contains(r.Body.String(), rawTestValue) || strings.Contains(r.Body.String(), `"value"`) {
+		t.Fatal("invalid UTF-8 did not abort delivery safely")
+	}
+	caps := controlResult[CapabilitiesResult](t, control(m, t.Context(), p, http.MethodGet, routeCapabilities, ""), http.StatusOK)
+	if len(caps.LiveGrantTerms) != 2 {
+		t.Fatal("invalid UTF-8 consumed a grant")
+	}
+	redeemItems(t, m, p, valid, false, 32, http.StatusOK)
+}
+
+func TestRawCannotRedeemAfterWithdrawal(t *testing.T) {
+	for _, mode := range []string{"release pair", "release grant", "revoke grant", "revoke identity", "cutoff", "lock", "leaf expiry"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				m, c := reloadTestCore(t, rawConfig())
+				p, owner := enrollTestPeer(t, m)
+				g := rawRequest(t, m, p, `{"permission":"token:raw","target":"deploy","max_redemptions":2,"lifetime":"never"}`, http.StatusOK).Pairs[0]
+				pin := fmt.Sprintf(`{"secret":"deploy","grant":%q,"max_value_bytes":32}`, g.GrantID)
+				redeemItems(t, m, p, pin, false, 32, http.StatusOK)
+				c.mu.Lock()
+				sid := c.active[owner.ID()].id
+				c.mu.Unlock()
+				status := http.StatusForbidden
+				ctx := t.Context()
+				var err error
+				switch mode {
+				case "release pair":
+					released := controlResult[releaseResult](t, control(m, ctx, p, http.MethodPost, routeRelease, `{"pairs":[{"permission":"token:raw","target":"deploy"}]}`), http.StatusOK)
+					if !slices.Equal(released.ReleasedGrantIDs, []string{g.GrantID}) {
+						t.Fatal("pair release did not select the grant")
+					}
+				case "release grant":
+					released := controlResult[releaseResult](t, control(m, ctx, p, http.MethodPost, routeRelease, fmt.Sprintf(`{"grant_ids":[%q]}`, g.GrantID)), http.StatusOK)
+					if !slices.Equal(released.ReleasedGrantIDs, []string{g.GrantID}) {
+						t.Fatal("ID release did not select the grant")
+					}
+				case "revoke grant":
+					err = m.RevokeGrant(ctx, sid, g.GrantID, concApprover, nil)
+				case "revoke identity":
+					err = m.RevokeSession(ctx, sid, concApprover, nil)
+				case "cutoff":
+					next := *m.Config()
+					next.Clients = maps.Clone(next.Clients)
+					client := next.Clients[enrolled.Client]
+					client.IdentitiesNotBefore = config.NewUTCTimestamp(owner.principal().EnrolledAt())
+					next.Clients[enrolled.Client] = client
+					err = m.applyConfig(c, &next, nil)
+				case "lock":
+					m.enrollment.Lock()
+					status = http.StatusServiceUnavailable
+				case "leaf expiry":
+					time.Sleep(time.Until(owner.principal().NotAfter()))
+					status = http.StatusUnauthorized
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				redeemItems(t, m, p, pin, false, 32, status)
+			})
+		})
 	}
 }

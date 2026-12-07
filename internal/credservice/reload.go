@@ -200,10 +200,7 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 		return err != nil || before.DialAddr() != after.DialAddr() ||
 			before.HostKey != after.HostKey || before.Accounts[account] != after.Accounts[account]
 	case grants.TargetRawSecret:
-		before, beforeOK := old.Secrets[pair.Target.Secret]
-		after, afterOK := next.Secrets[pair.Target.Secret]
-		before.Description, after.Description = "", ""
-		return !beforeOK || !afterOK || !after.Raw || !reflect.DeepEqual(before, after)
+		return secretpolicy.RawBackingChanged(old.Secrets, next.Secrets, pair.Target.Secret)
 	case grants.TargetDestination:
 		return secretpolicy.ForwardingChanged(old.Secrets, next.Secrets, pair.Target.Secret, pair.Target.Destination)
 	case grants.TargetAWS:
