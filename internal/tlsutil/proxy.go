@@ -43,24 +43,6 @@ type ProxyConfig struct {
 	DialTimeout  time.Duration
 }
 
-// ProxyConfigFromEnv reads HTTPS_PROXY/https_proxy, NO_PROXY/no_proxy, and
-// GW_PROXY_CA_FILE from the process environment.
-func ProxyConfigFromEnv() ProxyConfig {
-	httpsProxy := os.Getenv("HTTPS_PROXY")
-	if httpsProxy == "" {
-		httpsProxy = os.Getenv("https_proxy")
-	}
-	noProxy := os.Getenv("NO_PROXY")
-	if noProxy == "" {
-		noProxy = os.Getenv("no_proxy")
-	}
-	return ProxyConfig{
-		HTTPSProxy:  httpsProxy,
-		NOProxy:     noProxy,
-		ProxyCAFile: os.Getenv("GW_PROXY_CA_FILE"),
-	}
-}
-
 type resolvedProxy struct {
 	scheme  string
 	addr    string
