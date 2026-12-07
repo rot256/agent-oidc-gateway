@@ -75,27 +75,10 @@ func TestIntegrationRunForwarding(t *testing.T) {
 		}
 	}
 	must([]string{"GW_CLIENT_TOKEN=" + enrolled.Token}, "init", "--name", "run")
-	current, err := os.ReadFile(filepath.Join(work, ".gw", "current"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacy := filepath.Join(work, ".gw", "gens", strings.TrimSpace(string(current)), "hcloud-bearers.json")
-	writeHCloudOracleFile(t, legacy, "gwh_"+strings.Repeat("x", 60), 0o600)
-	must(nil, "caps")
-	if _, err := os.Stat(legacy); !os.IsNotExist(err) || mints.Load() != 0 {
-		t.Fatal("caps did not purge the legacy bearer file without minting")
-	}
 
 	offline := run([]string{"GW_SERVER_CERT=/no-pin"}, "run", "/bin/sh", "-c", "exit 42")
 	if offline != (hcloudOracleResult{code: 42}) {
 		t.Fatalf("run without selections consulted enrollment settings: %+v", offline)
-	}
-	// Former selection files cannot influence launches.
-	for _, name := range []string{"aws-selection.json", "hcloud-project"} {
-		writeHCloudOracleFile(t, filepath.Join(work, ".gw", name), "old and malformed", 0o600)
-	}
-	if offline := run(nil, "run", "/bin/sh", "-c", "exit 42"); offline != (hcloudOracleResult{code: 42}) {
-		t.Fatalf("plain run consulted obsolete selection files: %+v", offline)
 	}
 	selector := "fixture@" + f.upstream.URL
 	ref := "gwref:token/" + selector
@@ -149,11 +132,6 @@ func TestIntegrationRunForwarding(t *testing.T) {
 	}
 
 	must(nil, "request", "token:use="+selector, "cloudflare:dns=example.com", "hcloud:read=fixture")
-	for _, name := range []string{"aws-selection.json", "hcloud-project"} {
-		if _, err := os.Stat(filepath.Join(work, ".gw", name)); !os.IsNotExist(err) {
-			t.Fatal("obsolete selection file survived gateway use")
-		}
-	}
 
 	// An uncached bearer acquired before a later denial or exec failure is
 	// deleted. Reused bearers are exercised after successful handoff below.

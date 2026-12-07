@@ -10,8 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
-
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -179,38 +177,7 @@ func openValidatedExistingWorkspace(ctx context.Context, stateDir string, getenv
 		_ = ws.Close()
 		return nil, err
 	}
-	if err := ws.removeObsoleteSelections(); err != nil {
-		_ = ws.Close()
-		return nil, err
-	}
-	if err := ws.migrateBearerCaches(ctx); err != nil {
-		_ = ws.Close()
-		return nil, err
-	}
 	return ws, nil
-}
-
-func (w *Workspace) removeObsoleteSelections() error {
-	removed := false
-	for _, name := range []string{"aws-selection.json", "hcloud-project"} {
-		var stat unix.Stat_t
-		if err := unix.Fstatat(w.dirFD, name, &stat, unix.AT_SYMLINK_NOFOLLOW); errors.Is(err, os.ErrNotExist) {
-			continue
-		} else if err != nil {
-			return fmt.Errorf("check for obsolete workspace selection: %w", err)
-		}
-		switch err := syscall.Unlinkat(w.dirFD, name); {
-		case err == nil:
-			removed = true
-		case errors.Is(err, os.ErrNotExist):
-		default:
-			return fmt.Errorf("remove obsolete workspace selection: %w", err)
-		}
-	}
-	if removed {
-		return syscall.Fsync(w.dirFD)
-	}
-	return nil
 }
 
 func openOrInitWorkspace(ctx context.Context, stateDir string, getenv GetenvFunc) (*Workspace, error) {
@@ -344,10 +311,6 @@ func finishExistingOrPartialWorkspace(ctx context.Context, stateDir string, dirF
 			return nil, err
 		}
 		if err := checkGitState(ctx, stateDir, getenv, true); err != nil {
-			_ = ws.Close()
-			return nil, err
-		}
-		if err := ws.migrateBearerCaches(ctx); err != nil {
 			_ = ws.Close()
 			return nil, err
 		}

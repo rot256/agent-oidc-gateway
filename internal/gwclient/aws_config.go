@@ -60,7 +60,7 @@ func (w AWSWiring) Environ(parent []string) []string {
 func (w AWSWiring) WriteShell(out io.Writer) error {
 	var b strings.Builder
 	b.WriteString("unset")
-	for _, k := range append(slices.Clone(awsCredentialEnv), EnvClientToken, EnvClientTokenFile, EnvLegacyMCPToken) {
+	for _, k := range append(slices.Clone(awsCredentialEnv), scrubbedBootstrapEnv...) {
 		fmt.Fprintf(&b, " %s", k)
 	}
 	// Inspect exported names at source time, not when generating the script.

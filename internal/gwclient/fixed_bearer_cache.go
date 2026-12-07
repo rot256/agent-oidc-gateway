@@ -6,15 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 	"syscall"
 	"time"
 )
 
 const (
 	fixedBearerCacheFile  = "fixed-bearers.json"
-	legacyHCloudCache     = "hcloud-bearers.json"
-	bearerMigrationMarker = "fixed-bearer-cache-v1"
 	fixedBearerCacheLimit = 64
 )
 
@@ -72,84 +69,6 @@ func (s *GatewaySession) openFixedBearerBatch(ctx context.Context) (*fixedBearer
 	return &fixedBearerBatch{session: s, lock: lock, cache: cache, previous: previous}, nil
 }
 
-// migrateBearerCaches removes the legacy secret files on the first open
-// of a validated workspace, even if the command never needs a bearer.
-func (w *Workspace) migrateBearerCaches(ctx context.Context) error {
-	marker := []byte("1")
-	err := verifyPrivateFileContentAt(w.dirFD, bearerMigrationMarker, marker)
-	if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	lock, err := w.LockExclusiveContext(ctx)
-	if err != nil {
-		return err
-	}
-	defer lock.Unlock()
-	err = verifyPrivateFileContentAt(w.dirFD, bearerMigrationMarker, marker)
-	if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	active, err := w.CurrentGenerationID()
-	if err != nil && !errors.Is(err, ErrNotEnrolled) {
-		return err
-	}
-	gensFD, err := openPrivateSubdir(w.dirFD, gensDirName)
-	if err != nil {
-		return err
-	}
-	defer syscall.Close(gensFD)
-	names, err := listDirNamesAt(gensFD)
-	if err != nil {
-		return err
-	}
-	for _, name := range names {
-		if validateGenerationID(name) != nil {
-			continue
-		}
-		if err := migrateGenerationBearerCache(ctx, gensFD, name, name == active); err != nil {
-			return err
-		}
-	}
-	return writeFileAtomicAt(w.dirFD, bearerMigrationMarker, marker)
-}
-
-func migrateGenerationBearerCache(ctx context.Context, gensFD int, name string, active bool) error {
-	fd, err := openPrivateSubdir(gensFD, name)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	files, err := listDirNamesAt(fd)
-	if err != nil || len(legacyBearerFiles(files)) == 0 {
-		_ = syscall.Close(fd)
-		return err
-	}
-	lock, err := acquireFlockContext(ctx, fd, syscall.LOCK_EX)
-	if err != nil {
-		return err
-	}
-	defer lock.Unlock()
-	if active {
-		new, _, err := loadFixedBearerCache(fd)
-		if err != nil {
-			return err
-		}
-		legacy, err := readPrivateFileAt(fd, legacyHCloudCache, maxMetadataBytes)
-		var old map[string]cachedBearer
-		if err == nil && json.Unmarshal(legacy, &old) == nil && len(new) == 0 && len(old) > 0 && len(old) <= fixedBearerCacheLimit {
-			for project, entry := range old {
-				new["hetzner/"+project] = entry
-			}
-			if _, err := writeFixedBearerCache(fd, new); err != nil {
-				return err
-			}
-		}
-	}
-	return removeLegacyBearerFiles(fd)
-}
-
 func loadFixedBearerCache(fd int) (map[string]cachedBearer, []byte, error) {
 	cache := make(map[string]cachedBearer)
 	raw, err := readPrivateFileAt(fd, fixedBearerCacheFile, maxMetadataBytes)
@@ -164,33 +83,6 @@ func loadFixedBearerCache(fd int) (map[string]cachedBearer, []byte, error) {
 	}
 	snapshot, err := json.Marshal(cache)
 	return cache, snapshot, err
-}
-
-func legacyBearerFiles(names []string) []string {
-	var legacy []string
-	for _, name := range names {
-		if name == legacyHCloudCache || strings.HasPrefix(name, ".tmp."+legacyHCloudCache+".") {
-			legacy = append(legacy, name)
-		}
-	}
-	return legacy
-}
-
-func removeLegacyBearerFiles(fd int) error {
-	names, err := listDirNamesAt(fd)
-	if err != nil {
-		return err
-	}
-	legacy := legacyBearerFiles(names)
-	for _, name := range legacy {
-		if err := syscall.Unlinkat(fd, name); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("remove legacy bearer cache: %w", err)
-		}
-	}
-	if len(legacy) > 0 {
-		return syscall.Fsync(fd)
-	}
-	return nil
 }
 
 func (p *fixedBearerBatch) get(ctx context.Context, req fixedBearerRequest) (fixedBearer, error) {

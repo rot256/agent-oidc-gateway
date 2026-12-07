@@ -191,7 +191,7 @@ func TestStripBootstrapEnvAndScrubSecrets(t *testing.T) {
 		"GW_ORIGIN=https://gw.example.com",
 		"GW_CLIENT_TOKEN=gwc_secret_123456",
 		"GW_CLIENT_TOKEN_FILE=/run/secrets/token",
-		"GATEWAY_MCP_TOKEN=gwt_legacy_123456",
+		"GATEWAY_MCP_TOKEN=gwc_secret_789012",
 		"KEEP=1",
 	}
 	out := StripBootstrapEnv(in)
@@ -203,6 +203,16 @@ func TestStripBootstrapEnvAndScrubSecrets(t *testing.T) {
 	}
 	if !strings.Contains(joined, "PATH=/usr/bin") || !strings.Contains(joined, "KEEP=1") {
 		t.Fatalf("StripBootstrapEnv dropped unrelated vars: %v", out)
+	}
+	var awsShell strings.Builder
+	if err := (AWSWiring{configPath: "/cfg", home: "/home"}).WriteShell(&awsShell); err != nil {
+		t.Fatalf("AWSWiring.WriteShell: %v", err)
+	}
+	hcloudShell := string((HCloudWiring{token: "gwh_test", cloudEndpoint: "https://gw/hcloud", storageEndpoint: "https://gw/hetzner"}).shellScript())
+	for _, name := range scrubbedBootstrapEnv {
+		if !strings.Contains(awsShell.String(), " "+name) || !strings.Contains(hcloudShell, " "+name) {
+			t.Fatalf("shell export missing unset for %s", name)
+		}
 	}
 
 	raw := "failed with gwc_abcdef1234 and gwd_9876543210 and gwh_xyz1234567 and -----BEGIN PRIVATE KEY-----\nSECRETKEY\n-----END PRIVATE KEY-----"

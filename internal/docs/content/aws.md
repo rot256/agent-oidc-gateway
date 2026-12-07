@@ -19,9 +19,8 @@ for the CLI region. Set an endpoint with `--endpoint-url`,
 unchanged. Paths your shell expands before calling `gw aws`, such as
 `~/upload.txt`, are also unchanged.
 
-To select one grant, set `GW_AWS_TARGET` (or `GW_AWS_TEMPLATE`) and, if
-needed, `GW_AWS_SOURCE_IP`. These variables also work in a shell using a
-targetless `gw env aws` export.
+To select one grant, set `GW_AWS_TARGET` and, if needed, `GW_AWS_SOURCE_IP`.
+These variables also work in a shell using a targetless `gw env aws` export.
 
 If grants use different templates or source IP bindings, the gateway lists
 targets and IPs you can select. It also asks you to select a target if the

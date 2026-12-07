@@ -1010,10 +1010,10 @@ exec /bin/sh -c "$(sed -n 's/^credential_process = //p' "$AWS_CONFIG_FILE")"
 		if got := source(selected); got.code != 0 || got.stderr != "" || !strings.Contains(got.stdout, awsFixtureKey) {
 			t.Fatalf("sourced AWS selector: %+v", got)
 		}
-		legacy := append(slices.Clone(env), "GW_AWS_TEMPLATE="+awsFixtureTarget)
-		if got := runAWSFixture(t, gw, work, legacy, []string{"run", "/bin/sh", "-c", `exec "$1" service`, "sh", probe}, ""); got.code != 0 ||
+		byTarget := append(slices.Clone(env), "GW_AWS_TARGET="+awsFixtureTarget)
+		if got := runAWSFixture(t, gw, work, byTarget, []string{"run", "/bin/sh", "-c", `exec "$1" service`, "sh", probe}, ""); got.code != 0 ||
 			got.stderr != "" || !strings.Contains(got.stdout, awsFixtureKey) {
-			t.Fatalf("gw run with alternate selector: %+v", got)
+			t.Fatalf("gw run with target selector: %+v", got)
 		}
 		gateway.mu.Lock()
 		gateway.union = true
@@ -1029,7 +1029,7 @@ exec /bin/sh -c "$(sed -n 's/^credential_process = //p' "$AWS_CONFIG_FILE")"
 			}
 		}
 		selection := gwclient.AWSSelection{Target: awsFixtureTarget, SourceIP: awsFixtureIP}
-		// The alternate selector is checked before exec, and the helper
+		// The target selector is checked before exec, and the helper
 		// resolves its source IP when the child asks for credentials.
 		if lookups, vends := gateway.trace(); lookups != 2 || !slices.Equal(vends, []gwclient.AWSSelection{
 			{}, {}, selection, selection, {}, {},

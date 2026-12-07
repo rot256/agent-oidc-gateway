@@ -20,7 +20,6 @@ import (
 
 const (
 	EnvAWSTarget   = "GW_AWS_TARGET"
-	EnvAWSTemplate = "GW_AWS_TEMPLATE"
 	EnvAWSSourceIP = "GW_AWS_SOURCE_IP"
 )
 
@@ -52,17 +51,10 @@ func ParseAWSSelection(target, ip string) (AWSSelection, error) {
 }
 
 func awsEnvSelection(getenv GetenvFunc) (AWSSelection, error) {
-	target, legacy := getenv(EnvAWSTarget), getenv(EnvAWSTemplate)
-	if target != "" && legacy != "" && target != legacy {
-		return AWSSelection{}, fmt.Errorf("%w: set only one of %s and %s", ErrAWSUsage, EnvAWSTarget, EnvAWSTemplate)
-	}
-	if target == "" {
-		target = legacy
-	}
-	ip := getenv(EnvAWSSourceIP)
+	target, ip := getenv(EnvAWSTarget), getenv(EnvAWSSourceIP)
 	if target == "" {
 		if ip != "" {
-			return AWSSelection{}, fmt.Errorf("%w: %s requires %s or %s", ErrAWSUsage, EnvAWSSourceIP, EnvAWSTarget, EnvAWSTemplate)
+			return AWSSelection{}, fmt.Errorf("%w: %s requires %s", ErrAWSUsage, EnvAWSSourceIP, EnvAWSTarget)
 		}
 		return AWSSelection{}, nil
 	}
