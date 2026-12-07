@@ -574,7 +574,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 	}
 	defer svc.Close()
 
-	statusTS := httptest.NewServer(statuspage.NewHandler(svc, uiAuth, log, "gw1"))
+	statusTS := httptest.NewTLSServer(statuspage.NewHandler(svc, uiAuth, log, "gw1"))
 	defer statusTS.Close()
 
 	sshSrv, err := sshgw.NewServer(sshgw.Config{
@@ -598,9 +598,8 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 
 	// Sign in two UI users to test ACL enforcement on ssh: approvals:
 	// other-reviewer is not in idp:gateway-ops, whereas approver-1 is.
-	httpClient := &http.Client{
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	httpClient := statusTS.Client()
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	uiAuth.mu.Lock()
 	uiAuth.username = "other-reviewer"
 	uiAuth.groups = nil

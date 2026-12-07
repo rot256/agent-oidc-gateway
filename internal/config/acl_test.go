@@ -201,11 +201,19 @@ unlock:
 	if only, err := ParseBootstrapStatusPage(statusOnly); err != nil || only.Addr != "100.64.0.10:8444" || only.Cert != "/etc/gateway/certs/ui.example.internal.crt" || only.Key != "/etc/gateway/certs/ui.example.internal.key" {
 		t.Fatalf("status_page-only bootstrap = %+v, %v", only, err)
 	}
+	withHTTPSBase := append(append([]byte(nil), statusOnly...), []byte("  base_url: https://ui.example.internal:8444/\n")...)
+	if bsHTTPS, err := ParseBootstrapStatusPage(withHTTPSBase); err != nil || bsHTTPS.EffectiveBaseURL() != "https://ui.example.internal:8444" {
+		t.Fatalf("https status_page.base_url bootstrap = %+v, %v", bsHTTPS, err)
+	}
 
 	for name, bad := range map[string]string{
-		"encrypted status_page.key": strings.Replace(string(statusOnly), "/etc/gateway/certs/ui.example.internal.key", "ENC[AES256_GCM,data:xyz,iv:def,tag:ghi,type:str]", 1),
-		"bare unlock principal":     strings.Replace(string(raw), `"user:alice"`, `"alice"`, 1),
-		"encrypted unlock entry":    strings.Replace(string(raw), `"user:alice"`, `"ENC[AES256_GCM,data:abc]"`, 1),
+		"encrypted status_page.key":      strings.Replace(string(statusOnly), "/etc/gateway/certs/ui.example.internal.key", "ENC[AES256_GCM,data:xyz,iv:def,tag:ghi,type:str]", 1),
+		"encrypted status_page.base_url": string(statusOnly) + "  base_url: ENC[AES256_GCM,data:abc]\n",
+		"http status_page.base_url":      string(statusOnly) + "  base_url: http://ui.example.internal\n",
+		"path in status_page.base_url":   string(statusOnly) + "  base_url: https://ui.example.internal/ui\n",
+		"query in status_page.base_url":  string(statusOnly) + "  base_url: https://ui.example.internal?x=1\n",
+		"bare unlock principal":          strings.Replace(string(raw), `"user:alice"`, `"alice"`, 1),
+		"encrypted unlock entry":         strings.Replace(string(raw), `"user:alice"`, `"ENC[AES256_GCM,data:abc]"`, 1),
 	} {
 		if _, err := ParseBootstrapStatusPage([]byte(bad)); err == nil {
 			t.Fatalf("expected error for %s", name)

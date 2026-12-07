@@ -1085,8 +1085,8 @@ func TestConcurrencyNoGoroutineLeakAfterShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := newConcHarness(svc, log)
-	c.srv = httptest.NewServer(c.h)
-	transport := &http.Transport{}
+	c.srv = httptest.NewTLSServer(c.h)
+	transport := c.srv.Client().Transport.(*http.Transport).Clone()
 	c.client = &http.Client{
 		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
