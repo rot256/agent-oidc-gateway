@@ -178,6 +178,7 @@ type sessionState struct {
 	grants     map[string]*grantState
 	grantOrder []string
 	bearers    map[string]*derivedBearer
+	awsUnion   *awsUnionVend
 
 	grantIndex        map[string][]*grantState // O(1) lookup by pairIndexKey
 	pending           map[[32]byte]*pendingRequest
@@ -654,6 +655,9 @@ func (c *memoryCore) indexGrantLocked(s *sessionState, g *grantState) {
 }
 
 func (c *memoryCore) unindexGrantLocked(s *sessionState, g *grantState) {
+	if s.awsUnion != nil && slices.Contains(s.awsUnion.members, g) {
+		s.awsUnion = nil
+	}
 	for _, p := range g.pairs {
 		k := pairIndexKey(p)
 		list := s.grantIndex[k]

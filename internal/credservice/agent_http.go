@@ -31,10 +31,12 @@ const (
 )
 
 type apiProblem struct {
-	Code    string      `json:"code"`
-	Message string      `json:"message"`
-	Pairs   []PairIssue `json:"pairs,omitempty"`
-	Need    []grantNeed `json:"need,omitempty"`
+	Code              string                `json:"code"`
+	Message           string                `json:"message"`
+	Pairs             []PairIssue           `json:"pairs,omitempty"`
+	Need              []grantNeed           `json:"need,omitempty"`
+	Candidates        []awsCredentialsInput `json:"candidates,omitempty"`
+	OmittedCandidates int                   `json:"omitted_candidates,omitempty"`
 }
 
 type requestOptions struct {

@@ -71,7 +71,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 
 	getenv := defaultGetenv(opts.Getenv)
 	program := filepath.Base(argv[0])
-	useAWS := program == "aws" || getenv(EnvAWSTarget) != "" || getenv(EnvAWSSourceIP) != ""
+	useAWS := program == "aws" || getenv(EnvAWSTarget) != "" || getenv(EnvAWSTemplate) != "" || getenv(EnvAWSSourceIP) != ""
 	project := getenv(EnvHCloudProject)
 	useHCloud := project != "" || program == "hcloud"
 	var hcloud HCloudWiring

@@ -207,7 +207,7 @@ func ReadAWSCredentialProcess(ctx context.Context, launcher string, sel AWSSelec
 		return AWSCredentialProcess{}, err
 	}
 	defer s.Close()
-	if sel.SourceIP == "" {
+	if sel.Target != "" && sel.SourceIP == "" {
 		sel, err = s.selectAWS(ctx, sel)
 		if err != nil {
 			return AWSCredentialProcess{}, err

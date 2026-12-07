@@ -13,11 +13,12 @@ GW_AWS_TARGET=AWS_TARGET GW_HCLOUD_PROJECT=PROJECT gw run terraform plan
 ```
 
 Set `GW_AWS_SOURCE_IP` alongside `GW_AWS_TARGET` when the selected grant
-requires it. AWS chooses a sole live grant when the tool asks for
-credentials. For Hetzner service commands, gw selects a sole live
-project up front. If there are several matches, set the variable shown
-in the error. Other programs get provider wiring when their provider
-variables are set.
+requires it. `GW_AWS_TEMPLATE` is an alternative to `GW_AWS_TARGET`.
+With `gw run aws`, the helper combines compatible live grants when AWS asks
+for credentials and no target is set. For Hetzner service commands, gw
+selects a sole live project up front. If a selection is required, set the
+variable shown in the error. Other programs get provider wiring when their
+provider variables are set.
 
 AWS tools use an isolated home and a read-only configuration.
 To choose a Terraform CLI config explicitly, set `TF_CLI_CONFIG_FILE` to

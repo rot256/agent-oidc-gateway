@@ -3,7 +3,10 @@
 The gateway vends STS credentials through `POST /gw/v1/aws/credentials` on
 the agent listener. Authenticate with the workspace's client certificate and
 send the exact `target` and, for agent-bound templates, the `source_ip` from
-the live grant. See `GET /gw/v1/docs/aws` for request examples.
+the live grant. An empty JSON object asks for one credential covering live
+grants of the same template and source IP binding. Different templates,
+different IP bindings, or a policy size conflict require an explicit target.
+See `GET /gw/v1/docs/aws` for request examples.
 
 **Use dedicated template roles. Never map them in EKS access entries, legacy
 `aws-auth` mappings, Vault AWS IAM auth, or other systems that trust an AWS
@@ -31,13 +34,15 @@ duration in seconds, and a public description.
    and `aws.secret_access_key` in the SOPS-encrypted config for an assume-only
    IAM user, or leave both unset for the standard AWS credential chain.
    An assumed gateway identity must allow the gateway to set a fresh source
-   identity for each grant. AWS preserves an existing source identity across
-   role chaining.
+   identity for each grant or combined set of grants. AWS preserves an
+   existing source identity across role chaining.
 2. Trust that principal in each role's trust policy with `sts:AssumeRole` and
    `sts:SetSourceIdentity`. Require `sts:RoleSessionName` to match `grant-gr_*`
    and `sts:SourceIdentity` to match `gateway-gr_*` using `StringLike`. The
-   session name includes the first 58 characters of the grant ID. The source
-   identity includes its full ID and uses a hyphen because STS forbids colons.
+   session name includes the first 58 characters of the grant ID. A combined
+   credential uses an ID of the form `gr_union-<hash>`, so its session name
+   starts with `grant-gr_union-`. The source identity contains the full ID,
+   for example `gateway-gr_union-<hash>`.
    If configured, require the template's external ID in the trust policy.
    Set each role's IAM `MaxSessionDuration` to one hour.
 3. Allow the task's permissions and `sts:GetScopedCredentials` on `*` in both
@@ -53,6 +58,20 @@ outside the allowlist, source-IP lock restrictions when configured, and all STS
 actions requiring authorization. The first scope-down layer makes the template
 apply even to permissions granted directly to the role session by a resource
 policy.
+
+Combined credentials use the same template policy at both issuance stages.
+The final scope-down lists all included exact resource ARNs, or covers the
+whole template if a whole-template grant is included. Each IAM authorization
+check must fall within a member grant. An AWS API call can require multiple
+checks and satisfy them with different members. For example, S3
+`CopyObject` checks `s3:GetObject` on the source and `s3:PutObject` on the
+destination for a basic copy of the current object version. A combined
+credential can satisfy both checks in one call. The same grants could
+authorize a separate read and write. Use the same authorization rules across
+individual and combined gateway session IDs in role, template and resource
+policies. Conditions that depend on a particular session name or source
+identity can change those permissions.
+[Amazon S3 operation permissions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-with-s3-policy-actions.html)
 
 Region restrictions apply to the endpoint called through
 `aws:RequestedRegion`. For global services such as Route 53, account for the
@@ -91,8 +110,9 @@ separate packed-size limit. For templates using `source_ips` or
 generated grant policy (including a max-length resource ARN and the source-IP
 lock) at startup and on config reload. Unlocked templates that exceed 2,048
 characters log a startup/reload warning instead of failing config load so
-existing deployments do not regress. Successful issuance logs the grant ID,
-full source identity, and expiration.
+existing deployments do not regress. Issuance and upstream failure events log
+the session's `grant` ID, every member ID under `grants`, and the full
+`source_identity`. Successful issuance also logs the expiration.
 
 ## Source-IP locking
 
@@ -231,11 +251,14 @@ Derived access can have a separate lifetime:
 1. Stop the credential issuer and revoke the affected grants. Disable fresh
    approvals or automatic grants for affected templates as needed. A role-wide
    cutoff alone allows a trusted issuer to obtain a newer session.
-2. For urgent per-grant revocation, attach an explicit `Deny` on
-   `Action: "*"` and `Resource: "*"` with `StringEquals` on
-   `aws:SourceIdentity` set to the exact audit value `gateway-<grant-id>`.
-   Apply it to every IAM role covered by the grant, including roles for other
-   templates on the same grant. To revoke older sessions role-wide, use IAM's
+2. For urgent per-grant revocation, find unexpired `aws_credentials_issued`
+   audit events whose `grants` list contains the affected grant ID. On the
+   template's IAM role, attach an explicit `Deny` on `Action: "*"` and
+   `Resource: "*"` with `StringEquals` on `aws:SourceIdentity` for the
+   exact source identities in those events. Include both the individual
+   `gateway-<grant-id>` and any `gateway-gr_union-<hash>` values. A deny on
+   a union source identity blocks the entire combined credential. To revoke
+   older sessions role-wide, use IAM's
    **Revoke active sessions** on each affected role. This adds an
    `aws:TokenIssueTime` cutoff, and scoped children share their parent's issue
    time. Allow for IAM propagation.

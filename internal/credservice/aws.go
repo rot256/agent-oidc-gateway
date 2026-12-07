@@ -1,11 +1,19 @@
 package credservice
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
@@ -22,7 +30,7 @@ var (
 
 type awsCredentialsInput struct {
 	Target   string `json:"target"`
-	SourceIP string `json:"source_ip"`
+	SourceIP string `json:"source_ip,omitempty"`
 }
 
 type grantNeed struct {
@@ -36,25 +44,55 @@ func (c *memoryCore) serveAWSCredentials(w http.ResponseWriter, r *http.Request,
 	if status := readControlJSON(w, r, &in); status != 0 {
 		return status
 	}
-	pair, err := grants.ParsePair(aws.Permission, in.Target, nil)
-	if err != nil {
-		return writeControlError(w, http.StatusBadRequest, "invalid_target", "Use an AWS template or a template with an exact resource ARN.", nil)
+	var pair grants.Pair
+	var err error
+	all := in.Target == ""
+	if all {
+		if in.SourceIP != "" {
+			return writeControlError(w, http.StatusBadRequest, "invalid_source_ip", "Set target when supplying source_ip.", nil)
+		}
+	} else {
+		pair, err = grants.ParsePair(aws.Permission, in.Target, nil)
+		if err != nil {
+			return writeControlError(w, http.StatusBadRequest, "invalid_target", "Use an AWS template or a template with an exact resource ARN.", nil)
+		}
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
 	c.mu.Lock()
-	g, ip, err := c.awsGrantLocked(identity, pair, in.SourceIP)
 	vendor := c.awsVendor
+	var members []*grantState
+	var union *awsUnionVend
+	var ip string
+	if all {
+		members, union, err = c.awsUnionLocked(identity)
+	} else {
+		var g *grantState
+		g, ip, err = c.awsGrantLocked(identity, pair, in.SourceIP)
+		if err == nil {
+			members = []*grantState{g}
+		}
+	}
 	c.mu.Unlock()
 	if err != nil {
-		return writeAWSError(w, pair.Target.String(), ip, err)
+		return writeAWSError(w, in.Target, ip, members, err)
 	}
 
-	// Pin the exact grant through the wait for the lease and the STS calls.
-	defer context.AfterFunc(g.ctx, cancel)()
+	// Any withdrawn member cancels the wait for the lease and the STS calls.
+	for _, g := range members {
+		defer context.AfterFunc(g.ctx, cancel)()
+	}
+	lease, vendID := members[0].awsLease, members[0].id
+	if union != nil {
+		lease, err = union.lease()
+		if err != nil {
+			return writeAWSError(w, in.Target, ip, members, err)
+		}
+		vendID = union.id
+	}
 	w.Header().Set("Content-Type", "application/json")
 	var body []byte
-	audit, err := vendor.Vend(ctx, g.awsLease, g.id, func(result *aws.Credentials, policyEnd time.Time) (time.Time, error) {
+	audit, err := vendor.Vend(ctx, lease, vendID, func(result *aws.Credentials, policyEnd time.Time) (time.Time, error) {
 		var prepared []byte
 		if result != nil {
 			// Prepare the response before the final clock and authority check.
@@ -71,27 +109,40 @@ func (c *memoryCore) serveAWSCredentials(w http.ResponseWriter, r *http.Request,
 			return time.Time{}, err
 		}
 		s := c.active[identity.ID()]
-		if s == nil || !now.Before(s.deadline) || now.Before(s.minLeafStart) ||
-			s.grants[g.id] != g || !c.isGrantLiveLocked(g, now) || !c.approvalStillAllowed(c.cfg, g.approval()) {
+		if s == nil || !now.Before(s.deadline) || now.Before(s.minLeafStart) {
 			return time.Time{}, errOperationFenced
+		}
+		if all {
+			if !slices.Equal(members, c.liveAWSGrantsLocked(s, now)) {
+				return time.Time{}, errOperationFenced
+			}
+		} else {
+			g := members[0]
+			if s.grants[g.id] != g || !c.isGrantLiveLocked(g, now) || !c.approvalStillAllowed(c.cfg, g.approval()) {
+				return time.Time{}, errOperationFenced
+			}
 		}
 		if err := ctx.Err(); err != nil {
 			return time.Time{}, err
 		}
-		grantEnd := g.expiry()
-		if g.refreshable && !grantEnd.IsZero() {
-			// Compute the deadline this use would authorize without extending
-			// the grant until a fresh credential is committed to delivery.
-			if next := now.Add(g.accessDuration); next.After(grantEnd) {
-				grantEnd = next
+		deadline := earliestDeadline(identity.principal().NotAfter(), s.deadline)
+		for _, g := range members {
+			grantEnd := g.expiry()
+			if g.refreshable && !grantEnd.IsZero() {
+				// Extend idle grants only once delivery is committed.
+				if next := now.Add(g.accessDuration); next.After(grantEnd) {
+					grantEnd = next
+				}
 			}
+			deadline = earliestDeadline(deadline, grantEnd)
 		}
-		deadline := earliestDeadline(grantEnd, earliestDeadline(identity.principal().NotAfter(), s.deadline))
 		if result != nil {
 			if policyEnd.After(deadline) || !now.Before(result.Expiration) {
 				return time.Time{}, errOperationFenced
 			}
-			g.use(s, now)
+			for _, g := range members {
+				g.use(s, now)
+			}
 			body = prepared
 		}
 		return deadline, nil
@@ -100,7 +151,7 @@ func (c *memoryCore) serveAWSCredentials(w http.ResponseWriter, r *http.Request,
 		defer audit()
 	}
 	if err != nil {
-		return writeAWSError(w, pair.Target.String(), ip, err)
+		return writeAWSError(w, in.Target, ip, members, err)
 	}
 	// The response is committed under the authority lock above. The transport
 	// and audit sink can block and must run outside that lock.
@@ -114,8 +165,11 @@ func (c *memoryCore) serveAWSCredentials(w http.ResponseWriter, r *http.Request,
 	return http.StatusOK
 }
 
-func writeAWSError(w http.ResponseWriter, target, ip string, err error) int {
+func writeAWSError(w http.ResponseWriter, target, ip string, members []*grantState, err error) int {
 	var unavailable *aws.Unavailable
+	if errors.As(err, &unavailable) && unavailable.RetryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(unavailable.RetryAfter))
+	}
 	switch {
 	case errors.Is(err, errAWSUnknownTemplate):
 		return writeControlError(w, http.StatusBadRequest, "invalid_target", "Unknown AWS template. Check capabilities for configured templates.", nil)
@@ -123,21 +177,117 @@ func writeAWSError(w http.ResponseWriter, target, ip string, err error) int {
 		return writeControlError(w, http.StatusBadRequest, "invalid_source_ip", "Omit source_ip for this AWS template.", nil)
 	case errors.Is(err, errAWSInvalidSourceIP):
 		return writeControlError(w, http.StatusBadRequest, "invalid_source_ip", "This source_ip does not match the AWS template's requirements. Check capabilities for source_ip_from_agent and source_ips.", nil)
+	case errors.Is(err, ErrAccessDenied) && target == "":
+		return writeControlError(w, http.StatusForbidden, "grant_missing", "Request an AWS grant before fetching credentials.", nil)
 	case errors.Is(err, ErrAccessDenied):
 		return writeControlProblem(w, http.StatusForbidden, apiProblem{
 			Code: "grant_missing", Message: "Request this exact AWS grant before fetching credentials.",
 			Need: []grantNeed{{Permission: aws.Permission, Target: target, SourceIP: ip}},
 		})
-	case errors.As(err, &unavailable):
-		if unavailable.RetryAfter > 0 {
-			w.Header().Set("Retry-After", strconv.Itoa(unavailable.RetryAfter))
-		}
-		return writeControlError(w, http.StatusBadGateway, "upstream_unavailable", "AWS did not issue credentials. Try again later.", nil)
 	case errors.Is(err, aws.ErrGrantExpiring):
 		return writeControlError(w, http.StatusConflict, "grant_expiring", "Not enough time remains to issue AWS credentials. Request a longer grant or check your certificate and enrollment expiry.", nil)
+	case errors.Is(err, aws.ErrUnionTemplate), errors.Is(err, aws.ErrUnionSourceIP):
+		return writeAWSConflict(w, "aws_target_required", err.Error()+".", members)
+	case errors.Is(err, aws.ErrUnionPolicySize):
+		return writeAWSConflict(w, "aws_policy_too_large", "The combined AWS policy exceeds the STS policy size limit (2,048 characters or AWS's packed limit).", members)
+	case unavailable != nil:
+		return writeControlError(w, http.StatusBadGateway, "upstream_unavailable", "AWS did not issue credentials. Try again later.", nil)
 	default:
 		return writeOperationError(w, err)
 	}
+}
+
+func writeAWSConflict(w http.ResponseWriter, code, message string, members []*grantState) int {
+	// Each target is at most 512 bytes. Even with both display text and
+	// structured candidates, 64 choices fit within the client's 256 KiB cap.
+	const maxCandidates = 64
+	candidates := make([]awsCredentialsInput, 0, len(members))
+	for _, g := range members {
+		candidates = append(candidates, awsCredentialsInput{Target: g.awsLease.Target.String(), SourceIP: g.awsSourceIP()})
+	}
+	slices.SortFunc(candidates, func(a, b awsCredentialsInput) int {
+		if order := cmp.Compare(a.Target, b.Target); order != 0 {
+			return order
+		}
+		return cmp.Compare(a.SourceIP, b.SourceIP)
+	})
+	candidates = slices.Compact(candidates)
+	omitted := max(0, len(candidates)-maxCandidates)
+	candidates = candidates[:len(candidates)-omitted]
+	options := make([]string, 0, len(candidates))
+	for _, sel := range candidates {
+		option := sel.Target
+		if sel.SourceIP != "" {
+			option += " (GW_AWS_SOURCE_IP=" + sel.SourceIP + ")"
+		}
+		options = append(options, option)
+	}
+	message += " Set GW_AWS_TARGET to one of " + strings.Join(options, ", ") + "."
+	if omitted > 0 {
+		message += fmt.Sprintf(" Run gw caps to see all live grants (%d more choices).", omitted)
+	}
+	return writeControlProblem(w, http.StatusConflict, apiProblem{Code: code, Candidates: candidates, OmittedCandidates: omitted, Message: message})
+}
+
+type awsUnionVend struct {
+	members []*grantState
+	id      string
+	lease   func() (*aws.Lease, error)
+}
+
+func (c *memoryCore) awsUnionLocked(identity Identity) ([]*grantState, *awsUnionVend, error) {
+	now := c.now().UTC()
+	if err := c.checkIdentityLocked(identity, now); err != nil {
+		return nil, nil, err
+	}
+	s := c.active[identity.ID()]
+	if s == nil || !c.pruneSessionLocked(s, now) {
+		return nil, nil, ErrAccessDenied
+	}
+	members := c.liveAWSGrantsLocked(s, now)
+	switch len(members) {
+	case 0:
+		return nil, nil, ErrAccessDenied
+	case 1:
+		return members, nil, nil
+	}
+	if s.awsUnion == nil || !slices.Equal(s.awsUnion.members, members) {
+		leases := make([]*aws.Lease, 0, len(members))
+		memberIDs := make([]string, 0, len(members))
+		hash := sha256.New()
+		for _, g := range members {
+			leases = append(leases, g.awsLease)
+			memberIDs = append(memberIDs, g.id)
+			_, _ = hash.Write([]byte(g.id))
+		}
+		vendor := c.awsVendor
+		s.awsUnion = &awsUnionVend{
+			members: members,
+			id:      "gr_union-" + hex.EncodeToString(hash.Sum(nil)),
+			lease:   sync.OnceValues(func() (*aws.Lease, error) { return vendor.NewUnionLease(leases, memberIDs) }),
+		}
+	}
+	return members, s.awsUnion, nil
+}
+
+func (c *memoryCore) liveAWSGrantsLocked(s *sessionState, now time.Time) []*grantState {
+	type selector struct {
+		target aws.Target
+		ip     string
+	}
+	best := make(map[selector]*grantState)
+	for _, id := range s.grantOrder {
+		g := s.grants[id]
+		if g != nil && g.awsLease != nil && c.isGrantLiveLocked(g, now) && c.approvalStillAllowed(c.cfg, g.approval()) {
+			key := selector{g.awsLease.Target, g.awsSourceIP()}
+			if preferredGrant(g, best[key]) {
+				best[key] = g
+			}
+		}
+	}
+	return slices.SortedFunc(maps.Values(best), func(a, b *grantState) int {
+		return cmp.Compare(a.id, b.id)
+	})
 }
 
 func (c *memoryCore) awsGrantLocked(identity Identity, pair grants.Pair, sourceIP string) (*grantState, string, error) {

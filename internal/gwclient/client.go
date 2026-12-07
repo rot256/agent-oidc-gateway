@@ -51,10 +51,12 @@ const (
 // RemoteAPIError represents a structured JSON error returned by the gateway
 // over a verified pinned HTTPS connection.
 type RemoteAPIError struct {
-	Status     int
-	Code       string
-	RetryAfter int
-	Pairs      []PairIssue
+	Status               int
+	Code                 string
+	RetryAfter           int
+	Pairs                []PairIssue
+	awsCandidates        []AWSSelection
+	awsOmittedCandidates int
 }
 
 // Error formats a fixed local safe diagnostic mapped from Status and Code
@@ -160,9 +162,11 @@ func safeRemoteErrorDescription(status int, code string) (string, bool) {
 
 type apiErrorEnvelope struct {
 	Error struct {
-		Code    string      `json:"code"`
-		Message string      `json:"message"`
-		Pairs   []PairIssue `json:"pairs"`
+		Code                 string          `json:"code"`
+		Message              string          `json:"message"`
+		Pairs                []PairIssue     `json:"pairs"`
+		AWSCandidates        json.RawMessage `json:"candidates"`
+		AWSOmittedCandidates int             `json:"omitted_candidates"`
 	} `json:"error"`
 }
 
@@ -1327,6 +1331,10 @@ func parseRemoteAPIError(status int, retryAfterHeader string, body []byte) *Remo
 		}
 		if len(env.Error.Pairs) > 0 {
 			apiErr.Pairs = env.Error.Pairs
+		}
+		if apiErr.Code == "aws_target_required" || apiErr.Code == "aws_policy_too_large" {
+			_ = json.Unmarshal(env.Error.AWSCandidates, &apiErr.awsCandidates)
+			apiErr.awsOmittedCandidates = max(0, env.Error.AWSOmittedCandidates)
 		}
 	}
 	return apiErr

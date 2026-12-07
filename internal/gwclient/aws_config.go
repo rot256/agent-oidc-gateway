@@ -114,8 +114,9 @@ func (w *Workspace) prepareAWSExec(ctx context.Context) (AWSWiring, error) {
 	return w.prepareAWSWiring(ctx, gen, AWSSelection{})
 }
 
-// PrepareAWSExport resolves one grant and publishes a reusable, nonsecret
-// config for consumers that cannot inherit an anonymous file descriptor.
+// PrepareAWSExport publishes reusable, nonsecret AWS configuration. An
+// explicit selector is pinned in the export. A targetless export leaves grant
+// selection to the helper when the consumer needs credentials.
 func PrepareAWSExport(ctx context.Context, opts SessionOptions) (AWSWiring, error) {
 	getenv := defaultGetenv(opts.Getenv)
 	requested, err := awsEnvSelection(getenv)
@@ -128,11 +129,13 @@ func PrepareAWSExport(ctx context.Context, opts SessionOptions) (AWSWiring, erro
 		return AWSWiring{}, err
 	}
 	defer s.Close()
-	sel, err := s.selectAWS(ctx, requested)
-	if err != nil {
-		return AWSWiring{}, err
+	if requested.Target != "" {
+		requested, err = s.selectAWS(ctx, requested)
+		if err != nil {
+			return AWSWiring{}, err
+		}
 	}
-	return s.Workspace.prepareAWSWiring(ctx, s.generation(), sel)
+	return s.Workspace.prepareAWSWiring(ctx, s.generation(), requested)
 }
 
 func (w *Workspace) prepareAWSWiring(ctx context.Context, gen *LoadedGeneration, sel AWSSelection) (AWSWiring, error) {

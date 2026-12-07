@@ -13,31 +13,35 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/aws-sdk-go-v2/service/sts/types"
+	"github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/logging"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 )
 
 const (
-	refreshBefore   = 30 * time.Second
-	maxScopeSeconds = 900
-	scopeHeadroom   = 5 * time.Second
-	stsTimeout      = 15 * time.Second
-	initialBackoff  = 5 * time.Second
-	maxBackoff      = time.Minute
+	refreshBefore        = 30 * time.Second
+	maxScopeSeconds      = 900
+	scopeHeadroom        = 5 * time.Second
+	stsTimeout           = 15 * time.Second
+	initialBackoff       = 5 * time.Second
+	maxBackoff           = time.Minute
+	unionPolicySizeStage = "union_policy_size"
 )
 
-// Lease holds the cache for one exact grant (identity, target and source IP).
+// Lease holds the cache for one grant or a fixed set of grants.
 // Its gate serializes refresh without holding the gateway's authority lock.
 type Lease struct {
 	Target   Target
 	SourceIP string
+	union    *unionPlan
 
-	gate       chan struct{}
-	cached     Credentials
-	policyEnd  time.Time
-	retryAfter time.Time
-	backoff    time.Duration
+	gate        chan struct{}
+	cached      Credentials
+	policyEnd   time.Time
+	retryAfter  time.Time
+	backoff     time.Duration
+	failedStage string
 }
 
 func NewLease(target Target, sourceIP string) *Lease {
@@ -94,15 +98,17 @@ type Credentials struct {
 // Unavailable reports a sanitized issuance failure and any refresh backoff.
 type Unavailable struct {
 	RetryAfter int
+	cause      error
 }
 
-func (*Unavailable) Error() string { return "AWS credentials unavailable" }
+func (*Unavailable) Error() string   { return "AWS credentials unavailable" }
+func (u *Unavailable) Unwrap() error { return u.cause }
 
 // ErrGrantExpiring means the current authority leaves too little time to
 // issue new STS credentials, and there is no usable cached credential.
 var ErrGrantExpiring = errors.New("AWS credential authority expires too soon")
 
-// Vend prepares a credential for publication. authorize checks the exact grant
+// Vend prepares a credential for publication. authorize checks the backing grants
 // and returns its prospective deadline, without recording use for a nil result.
 // With a result, authorize must check its policy cutoff and actual expiry and
 // commit publication before returning nil. Invoke the returned audit function,
@@ -130,7 +136,9 @@ func (v *Vendor) Vend(ctx context.Context, lease *Lease, grantID string, authori
 		result, policyEnd = Credentials{}, time.Time{}
 	}
 	valid := now.Before(result.Expiration)
-	if !valid && scopedDuration(now, deadline) < 1 {
+	backingOff := now.Before(lease.retryAfter)
+	packedPolicyBackoff := backingOff && lease.failedStage == unionPolicySizeStage
+	if !valid && !packedPolicyBackoff && scopedDuration(now, deadline) < 1 {
 		return nil, ErrGrantExpiring
 	}
 	// Don't refresh in the last few seconds of a fixed authority bound when
@@ -139,7 +147,7 @@ func (v *Vendor) Vend(ctx context.Context, lease *Lease, grantID string, authori
 		deadline.Sub(result.Expiration) > scopeHeadroom+time.Second)
 	var issued bool
 	var failedStage string
-	if refresh && !now.Before(lease.retryAfter) {
+	if refresh && !backingOff {
 		fresh, stage := v.issue(ctx, lease, grantID, deadline)
 		failedStage = stage
 		if stage == "" {
@@ -158,26 +166,38 @@ func (v *Vendor) Vend(ctx context.Context, lease *Lease, grantID string, authori
 	} else if _, err := check(); err != nil {
 		return nil, err
 	}
+	memberIDs := []string{grantID}
+	if lease.union != nil {
+		memberIDs = lease.union.memberIDs
+	}
 	if issued && valid {
 		lease.cached, lease.policyEnd = result, policyEnd
 		lease.retryAfter, lease.backoff = time.Time{}, 0
+		lease.failedStage = ""
 		if v.log != nil {
 			expiry := result.Expiration.Format(time.RFC3339)
 			audit = func() {
-				v.log.Info(AuditCredentialsIssued, "grant", grantID, "source_identity", sourceIdentity(grantID), "expires_at", expiry)
+				v.log.Info(AuditCredentialsIssued, "grant", grantID, "grants", memberIDs, "source_identity", sourceIdentity(grantID), "expires_at", expiry)
 			}
 		}
 	} else if failedStage != "" {
 		now = v.now()
 		lease.backoff = min(maxBackoff, max(initialBackoff, lease.backoff*2))
 		lease.retryAfter = now.Add(lease.backoff)
+		lease.failedStage = failedStage
 		if v.log != nil {
-			audit = func() { v.log.Warn(AuditCredentialsUnavailable, "grant", grantID, "stage", failedStage) }
+			audit = func() {
+				v.log.Warn(AuditCredentialsUnavailable, "grant", grantID, "grants", memberIDs, "source_identity", sourceIdentity(grantID), "stage", failedStage)
+			}
 		}
 	}
 	if !valid {
 		retry := max(0, lease.retryAfter.Sub(now))
-		return audit, &Unavailable{RetryAfter: int((retry + time.Second - 1) / time.Second)}
+		unavailable := &Unavailable{RetryAfter: int((retry + time.Second - 1) / time.Second)}
+		if lease.failedStage == unionPolicySizeStage {
+			unavailable.cause = ErrUnionPolicySize
+		}
+		return audit, unavailable
 	}
 	return audit, nil
 }
@@ -218,17 +238,25 @@ func (v *Vendor) issue(ctx context.Context, lease *Lease, grantID string, policy
 	// upstream timeout is an issuance failure while the caller remains live.
 	ctx, cancel := context.WithTimeout(ctx, v.attemptTimeout)
 	defer cancel()
-	target := lease.Target
-	template, ok := v.cfg.Templates[target.Template]
-	if !ok {
-		return Credentials{}, "template"
+	var template Template
+	var scopePolicy string
+	if lease.union != nil {
+		template = lease.union.template
+		scopePolicy = lease.union.policy(policyEnd)
+	} else {
+		target := lease.Target
+		var ok bool
+		template, ok = v.cfg.Templates[target.Template]
+		if !ok {
+			return Credentials{}, "template"
+		}
+		ipLock, err := template.EffectiveSourceCIDRs(lease.SourceIP)
+		if err != nil {
+			return Credentials{}, "source_ip"
+		}
+		scopePolicy = grantPolicy(template, target, policyEnd, ipLock)
 	}
-	ipLock, err := template.EffectiveSourceCIDRs(lease.SourceIP)
-	if err != nil {
-		return Credentials{}, "source_ip"
-	}
-	scopePolicy := grantPolicy(template, target, policyEnd, ipLock)
-	if utf8.RuneCountInString(scopePolicy) > maxInlinePolicyLength {
+	if !fitsInlinePolicy(scopePolicy) {
 		return Credentials{}, "scope_policy_size"
 	}
 
@@ -248,7 +276,7 @@ func (v *Vendor) issue(ctx context.Context, lease *Lease, grantID string, policy
 	}
 	parent, err := client.AssumeRole(ctx, input)
 	if err != nil || !validCredentials(parent.Credentials) {
-		return Credentials{}, "assume_role"
+		return Credentials{}, lease.stsFailure(err, "assume_role")
 	}
 
 	// The session policy alone cannot limit some same-account resource policies.
@@ -256,7 +284,7 @@ func (v *Vendor) issue(ctx context.Context, lease *Lease, grantID string, policy
 	// grant's restrictions. Each GetScopedCredentials call accepts one policy.
 	base, err := scopeCredentials(ctx, client, parent.Credentials, template.SessionPolicy, nil)
 	if err != nil || !validCredentials(base.Credentials) {
-		return Credentials{}, "scope_template"
+		return Credentials{}, lease.stsFailure(err, "scope_template")
 	}
 
 	// Account for latency between computing the duration and STS issuing
@@ -269,7 +297,7 @@ func (v *Vendor) issue(ctx context.Context, lease *Lease, grantID string, policy
 	child, err := scopeCredentials(ctx, client, base.Credentials,
 		scopePolicy, sdk.Int32(int32(duration)))
 	if err != nil || !validCredentials(child.Credentials) || ctx.Err() != nil {
-		return Credentials{}, "scope_grant"
+		return Credentials{}, lease.stsFailure(err, "scope_grant")
 	}
 	expiration := child.Credentials.Expiration.UTC()
 	if expiration.After(bound) || !v.now().Before(expiration) {
@@ -281,6 +309,14 @@ func (v *Vendor) issue(ctx context.Context, lease *Lease, grantID string, policy
 		Token:           sdk.ToString(child.Credentials.SessionToken),
 		Expiration:      expiration,
 	}, ""
+}
+
+func (l *Lease) stsFailure(err error, stage string) string {
+	var api smithy.APIError
+	if l.union != nil && errors.As(err, &api) && api.ErrorCode() == "PackedPolicyTooLarge" {
+		return unionPolicySizeStage
+	}
+	return stage
 }
 
 func scopeCredentials(ctx context.Context, client *sts.Client, input *types.Credentials, policy string, duration *int32) (*sts.GetScopedCredentialsOutput, error) {

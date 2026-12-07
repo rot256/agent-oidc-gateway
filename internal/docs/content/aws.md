@@ -1,8 +1,10 @@
 # AWS credentials
 
-Run AWS commands with `gw aws`. AWS loads gateway credentials when a
-command needs them. When exactly one grant matches, gw uses it
-automatically. Set `GW_AWS_TARGET` to choose among several grants.
+Run AWS commands with `gw aws` or `gw run aws`. AWS fetches gateway
+credentials when a command needs them. By default, one credential covers
+your live AWS grants when they use the same template and source IP binding.
+If you hold overlapping grants for the same target and IP, the gateway uses
+the one with the latest deadline.
 
 ```sh
 gw aws sts get-caller-identity --region us-east-1
@@ -17,8 +19,14 @@ for the CLI region. Set an endpoint with `--endpoint-url`,
 unchanged. Paths your shell expands before calling `gw aws`, such as
 `~/upload.txt`, are also unchanged.
 
-Set `GW_AWS_SOURCE_IP` alongside `GW_AWS_TARGET` when the grant
-requires a specific source IP.
+To select one grant, set `GW_AWS_TARGET` (or `GW_AWS_TEMPLATE`) and, if
+needed, `GW_AWS_SOURCE_IP`. These variables also work in a shell using a
+targetless `gw env aws` export.
+
+If grants use different templates or source IP bindings, the gateway lists
+targets and IPs you can select. It also asks you to select a target if the
+combined policy exceeds STS's 2,048-character or packed size limit. Run
+`gw caps` for the full list of live grants.
 
 `gw aws-ip` shows the public IPv4 address seen by the lookup service. It
 honors `HTTPS_PROXY` and `NO_PROXY`. If AWS traffic takes a different route,
@@ -60,22 +68,35 @@ This example requests access to one S3 object.
 {"pairs":[{"permission":"aws:assume","target":"read@arn:aws:s3:::example-bucket/object"}]}
 ```
 
-With a live grant, send the same target to `POST /gw/v1/aws/credentials`
-using your workspace's client certificate.
+With live grants, send `{}` to `POST /gw/v1/aws/credentials` using your
+workspace's client certificate to combine them. The gateway returns
+HTTP 409 and lists the candidate targets if you need to choose one.
+To use one grant, send its exact target.
 
 ```json
 {"target":"read@arn:aws:s3:::example-bucket/object"}
 ```
 
-If the template has `source_ip_from_agent` enabled, send the same
-`source_ip` in the grant request and the credential request. Use a single
-public IPv4 or IPv6 address inside the template's `source_ips`, if set.
-Otherwise omit `source_ip`. A template with fixed `source_ips` restricts
-the credentials to those ranges without a client-supplied address.
+If the template has `source_ip_from_agent` enabled, use a single public
+IPv4 or IPv6 address inside the template's `source_ips`, if set. Send
+that address in the grant request and when fetching credentials for
+that exact target. A request to combine grants uses the approved IP
+bindings. A template with fixed `source_ips` uses those ranges.
 
 The response contains `AccessKeyId`, `SecretAccessKey`, `Token`, and
-`Expiration` (UTC). Treat it as secret. Credentials last at most 15 minutes
-and stop working by the grant, certificate, or enrollment deadline, whichever
-comes first. Send a new request before `Expiration` to refresh them. Releasing
-a grant blocks new credential requests but does not recall credentials
-already issued.
+`Expiration` (UTC). Treat it as secret. Each grant limits its own actions,
+resources, and conditions. The credential lasts at most 15 minutes and
+expires by the earliest deadline across the included grants, certificate,
+and enrollment.
+
+AWS can authorize a single API call using permissions from more than one
+grant. For example, S3 `CopyObject` can read an object covered by one grant
+and write to an object covered by another. The same grants could authorize
+a separate download and upload. Every authorization check still needs
+permission from an included grant.
+
+Releasing or revoking any included grant stops the gateway from returning
+that combined credential and cancels issuance that has yet to commit to
+delivery. The next request can use the remaining live grants. Credentials
+already issued can still be used under their original limits until they
+expire.

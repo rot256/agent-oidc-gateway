@@ -1,12 +1,15 @@
 package credservice
 
 import (
+	"bytes"
 	"crypto/x509"
+	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +21,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	stsfake "github.com/rot256/agent-oidc-gateway/internal/testfixture/sts"
 )
@@ -25,8 +29,10 @@ import (
 const (
 	awsFixed       = "fixed"
 	awsBound       = "bound"
+	awsOtherRole   = "other-role"
+	awsSameRole    = "same-role"
 	awsResource    = "arn:aws:s3:::example-bucket/object"
-	awsTestPolicy  = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject","sts:GetScopedCredentials"],"Resource":"*"}]}`
+	awsTestPolicy  = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"},{"Effect":"Allow","Action":"sts:GetScopedCredentials","Resource":"*","Condition":{"NumericLessThanEqualsIfExists":{"sts:DurationSeconds":"900"}}}]}`
 	awsTestRoleARN = "arn:aws:iam::123456789012:role/fixture"
 	awsTestIPv4    = "93.184.216.10"
 	awsTestIPv6    = "2606:2800:220::10"
@@ -50,6 +56,13 @@ func newAuditedAWSFixture(t *testing.T, before func(*http.Request, stsfake.Call)
 	t.Helper()
 	f := &awsFixture{start: time.Now().UTC().Truncate(time.Second).Add(350 * time.Millisecond)}
 	sts := stsfake.NewServer(t, f.now, func(r *http.Request, call stsfake.Call) bool {
+		if call.Form.Get("Action") == "AssumeRole" {
+			name, source := call.Form.Get("RoleSessionName"), call.Form.Get("SourceIdentity")
+			if !strings.HasPrefix(name, "grant-gr_") || len(name) > 64 || !strings.HasPrefix(source, "gateway-gr_") {
+				t.Errorf("AssumeRole does not satisfy the documented role trust: name=%q source=%q", name, source)
+				return false
+			}
+		}
 		f.mu.Lock()
 		f.calls = append(f.calls, call)
 		f.mu.Unlock()
@@ -58,7 +71,7 @@ func newAuditedAWSFixture(t *testing.T, before func(*http.Request, stsfake.Call)
 	t.Setenv("AWS_ENDPOINT_URL_STS", sts.URL)
 	cfg := enrolled.Config(t, concConfig(t), f.now())
 	cfg.AgentIdentity.CertLifetime = config.Duration(48 * time.Hour)
-	cfg.CredentialGroups["aws-auto"] = []string{"aws:assume " + awsFixed, "aws:assume " + awsBound}
+	cfg.CredentialGroups["aws-auto"] = []string{"aws:assume " + awsFixed, "aws:assume " + awsBound, "aws:assume " + awsOtherRole, "aws:assume " + awsSameRole}
 	cfg.Access["aws-auto"] = &config.AccessEntry{None: true}
 	template := aws.Template{
 		RoleARN: awsTestRoleARN, SessionPolicy: awsTestPolicy, ExternalID: "external-fixture",
@@ -68,6 +81,10 @@ func newAuditedAWSFixture(t *testing.T, before func(*http.Request, stsfake.Call)
 		Region: "us-east-1", AccessKeyID: "fixture-issuer-key", SecretAccessKey: "fixture-issuer-secret",
 		Templates: map[string]aws.Template{awsFixed: template},
 	}
+	other := template
+	other.RoleARN = "arn:aws:iam::123456789012:role/other"
+	cfg.AWS.Templates[awsOtherRole] = other
+	cfg.AWS.Templates[awsSameRole] = template
 	template.SourceIPFromAgent = true
 	cfg.AWS.Templates[awsBound] = template
 	var err error
@@ -185,6 +202,7 @@ func TestAgentAWSVendExactTargetAndIP(t *testing.T) {
 	for _, body := range []string{
 		`{"target":"fixed","grant_id":"gr_123"}`, `{"target":"fixed","target":"bound"}`,
 		`{"target":"FIXED"}`, `{"target":"fixed@arn:aws:s3:::bucket/*"}`,
+		`{"source_ip":"93.184.216.10"}`,
 	} {
 		controlProblem(t, control(f.m, ctx, f.peer, http.MethodPost, routeAWSCredentials, body), http.StatusBadRequest)
 	}
@@ -260,6 +278,244 @@ func TestAgentAWSVendExactTargetAndIP(t *testing.T) {
 	res := controlResult[aws.Credentials](t, f.vend(f.peer, awsBound, awsTestIPv6), http.StatusOK)
 	if res.AccessKeyID != stsfake.VendCredentials(3, "scoped").AccessKeyID {
 		t.Fatal("the second IP changed the first IP's cache")
+	}
+}
+
+func TestAgentAWSVendUnionDeadlineIPAndCache(t *testing.T) {
+	var log bytes.Buffer
+	f := newAuditedAWSFixture(t, nil, &log)
+	controlProblem(t, f.vend(f.peer, "", ""), http.StatusForbidden)
+	first, second := awsBound+"@"+awsResource, awsBound+"@"+awsResource+"-second"
+	short := f.grant(t, f.peer, first, awsTestIPv4, "2m")
+	long := f.grant(t, f.peer, second, awsTestIPv4, "5m")
+
+	out := controlResult[aws.Credentials](t,
+		control(f.m, t.Context(), f.peer, http.MethodPost, routeAWSCredentials, `{}`), http.StatusOK)
+	if again := controlResult[aws.Credentials](t, f.vend(f.peer, "", ""), http.StatusOK); again != out {
+		t.Fatal("identical live members did not reuse the credential")
+	}
+	f.mu.Lock()
+	calls := slices.Clone(f.calls)
+	f.mu.Unlock()
+	if len(calls) != 3 || calls[0].Form.Get("RoleArn") != awsTestRoleARN ||
+		calls[0].Form.Get("Policy") != awsTestPolicy || calls[1].Form.Get("Policy") != awsTestPolicy ||
+		!calls[2].SignedBy(stsfake.VendCredentials(1, "base").AccessKeyID, stsfake.VendCredentials(1, "base").SessionToken) ||
+		out.AccessKeyID != stsfake.VendCredentials(1, "scoped").AccessKeyID {
+		t.Fatal("combined vend did not issue one scoped credential")
+	}
+	source := calls[0].Form.Get("SourceIdentity")
+	id, ok := strings.CutPrefix(source, "gateway-")
+	if !ok || len(id) != len("gr_union-")+64 || !strings.HasPrefix(id, "gr_union-") ||
+		calls[0].Form.Get("RoleSessionName") != "grant-"+id[:58] {
+		t.Fatalf("unexpected union identity: %q, name=%q", source, calls[0].Form.Get("RoleSessionName"))
+	}
+	assertAWSUnionAudit(t, log.String(), aws.AuditCredentialsIssued, source, short.GrantID, long.GrantID)
+	policy := calls[2].Form.Get("Policy")
+	for _, restriction := range []string{
+		`"NotResource":["` + awsResource + `","` + awsResource + `-second"]`,
+		`"aws:CurrentTime":["` + short.ExpiresAt.UTC().Format(time.RFC3339) + `"]`,
+		`"NotIpAddress":{"aws:SourceIp":["` + awsTestIPv4 + `/32"]}`,
+	} {
+		if !strings.Contains(policy, restriction) {
+			t.Errorf("combined policy missing %s: %s", restriction, policy)
+		}
+	}
+	if !out.Expiration.Before(*short.ExpiresAt) {
+		t.Fatalf("expiration %s exceeds member deadline %s", out.Expiration, short.ExpiresAt)
+	}
+
+	exact := controlResult[aws.Credentials](t, f.vend(f.peer, second, awsTestIPv4), http.StatusOK)
+	f.assertChain(t, 2, long.GrantID, *long.ExpiresAt, `"NotResource":"`+awsResource+`-second"`)
+	if exact.AccessKeyID == out.AccessKeyID || !exact.Expiration.After(out.Expiration) {
+		t.Fatal("exact target reused the union or its shorter deadline")
+	}
+	controlResult[releaseResult](t, control(f.m, t.Context(), f.peer, http.MethodPost, routeRelease,
+		fmt.Sprintf(`{"grant_ids":[%q]}`, short.GrantID)), http.StatusOK)
+	if after := controlResult[aws.Credentials](t, f.vend(f.peer, "", ""), http.StatusOK); after != exact {
+		t.Fatal("targetless vend after release did not use only the remaining grant")
+	}
+	if f.callCount() != 6 {
+		t.Fatal("the remaining grant's own cache was not reused")
+	}
+}
+
+func assertAWSUnionAudit(t *testing.T, log, message, source string, memberIDs ...string) {
+	t.Helper()
+	slices.Sort(memberIDs)
+	count := 0
+	for line := range strings.SplitSeq(log, "\n") {
+		var event struct {
+			Message string   `json:"msg"`
+			Grant   string   `json:"grant"`
+			Source  string   `json:"source_identity"`
+			Grants  []string `json:"grants"`
+		}
+		if json.Unmarshal([]byte(line), &event) == nil && event.Message == message {
+			if event.Source != source || "gateway-"+event.Grant != source || !slices.Equal(event.Grants, memberIDs) {
+				t.Fatalf("unexpected union audit event: %s", line)
+			}
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("got %d %s events, want one", count, message)
+	}
+}
+
+func TestAgentAWSVendUnionConflicts(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		a, b    awsCredentialsInput
+		message string
+	}{
+		{"different roles", awsCredentialsInput{Target: awsFixed}, awsCredentialsInput{Target: awsOtherRole}, "different templates"},
+		{"different templates for the same role", awsCredentialsInput{Target: awsFixed}, awsCredentialsInput{Target: awsSameRole}, "different templates"},
+		{"fixed and agent IP", awsCredentialsInput{Target: awsBound, SourceIP: awsTestIPv4}, awsCredentialsInput{Target: awsFixed}, "different templates"},
+		{"two IPs for one target", awsCredentialsInput{Target: awsBound, SourceIP: awsTestIPv6}, awsCredentialsInput{Target: awsBound, SourceIP: awsTestIPv4}, "source IP restrictions"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAWSFixture(t, nil)
+			f.grant(t, f.peer, tc.b.Target, tc.b.SourceIP, "5m")
+			f.grant(t, f.peer, tc.a.Target, tc.a.SourceIP, "5m")
+			p := controlProblem(t, f.vend(f.peer, "", ""), http.StatusConflict)
+			if p.Code != "aws_target_required" || !strings.Contains(p.Message, tc.message) ||
+				!strings.Contains(p.Message, "GW_AWS_TARGET") ||
+				!slices.Equal(p.Candidates, []awsCredentialsInput{tc.a, tc.b}) || f.callCount() != 0 {
+				t.Fatalf("expected ordered conflict with selectors and no STS calls: %+v", p)
+			}
+			controlResult[aws.Credentials](t, f.vend(f.peer, tc.b.Target, tc.b.SourceIP), http.StatusOK)
+		})
+	}
+}
+
+func TestAgentAWSVendUnionPrefersRenewedGrant(t *testing.T) {
+	f := newAWSFixture(t, nil)
+	first, second := awsFixed+"@"+awsResource, awsFixed+"@"+awsResource+"-second"
+	old := f.grant(t, f.peer, first, "", "10s")
+	renewal := f.grant(t, f.peer, first, "", "5m")
+	f.elapsed.Store(int64(9 * time.Second))
+	exact := controlResult[aws.Credentials](t, f.vend(f.peer, first, ""), http.StatusOK)
+	if again := controlResult[aws.Credentials](t, f.vend(f.peer, "", ""), http.StatusOK); again != exact || f.callCount() != 3 {
+		t.Fatal("duplicate target did not reuse its preferred grant's exact credentials")
+	}
+	f.grant(t, f.peer, second, "", "5m")
+	union := controlResult[aws.Credentials](t, f.vend(f.peer, "", ""), http.StatusOK)
+	if !union.Expiration.After(*old.ExpiresAt) || union.Expiration.After(*renewal.ExpiresAt) {
+		t.Fatal("union bound included the superseded member or exceeded the renewal deadline")
+	}
+	controlResult[releaseResult](t, control(f.m, t.Context(), f.peer, http.MethodPost, routeRelease,
+		fmt.Sprintf(`{"grant_ids":[%q]}`, renewal.GrantID)), http.StatusOK)
+	p := controlProblem(t, f.vend(f.peer, "", ""), http.StatusConflict)
+	if p.Code != "grant_expiring" || f.callCount() != 6 {
+		t.Fatal("removing the preferred member did not restore the older member's bound")
+	}
+}
+
+func TestAgentAWSVendUnionPackedPolicyLimit(t *testing.T) {
+	var log bytes.Buffer
+	f := newAuditedAWSFixture(t, nil, &log)
+	attempts := make(chan string, 16)
+	sts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts <- r.FormValue("SourceIdentity")
+		w.Header().Set("Content-Type", "text/xml")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `<ErrorResponse><Error><Code>PackedPolicyTooLarge</Code><Message>private STS error</Message></Error></ErrorResponse>`)
+	}))
+	defer sts.Close()
+	t.Setenv("AWS_ENDPOINT_URL_STS", sts.URL)
+	a := f.grant(t, f.peer, awsFixed+"@"+awsResource, "", "5m")
+	b := f.grant(t, f.peer, awsFixed+"@"+awsResource+"-second", "", "5m")
+	for i := range 2 {
+		rec := f.vend(f.peer, "", "")
+		p := controlProblem(t, rec, http.StatusConflict)
+		if p.Code != "aws_policy_too_large" || rec.Header().Get("Retry-After") != "5" ||
+			strings.Contains(rec.Body.String(), "private STS error") || len(attempts) != 1 {
+			t.Fatalf("vend %d: unexpected packed size result, or backoff retried STS: %s", i, rec.Body.String())
+		}
+	}
+	assertAWSUnionAudit(t, log.String(), aws.AuditCredentialsUnavailable, <-attempts, a.GrantID, b.GrantID)
+}
+
+func TestAgentAWSConflictBoundsChoices(t *testing.T) {
+	var members []*grantState
+	prefix := awsResource + strings.Repeat("a", grants.MaxTargetLength-len(awsFixed)-1-len(awsResource)-3)
+	for i := 511; i >= 0; i-- {
+		members = append(members, &grantState{awsLease: aws.NewLease(aws.Target{
+			Template: awsFixed, Resource: fmt.Sprintf("%s%03d", prefix, i),
+		}, "")})
+	}
+	rec := httptest.NewRecorder()
+	writeAWSConflict(rec, "aws_target_required", "AWS grants use different templates.", members)
+	var out struct {
+		Error apiProblem `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != http.StatusConflict {
+		t.Fatalf("cannot decode conflict response: status=%d err=%v", rec.Code, err)
+	}
+	p := out.Error
+	if rec.Body.Len() > 256<<10 || len(p.Candidates) != 64 || p.OmittedCandidates != 448 ||
+		!strings.HasSuffix(p.Candidates[0].Target, "000") || !strings.HasSuffix(p.Candidates[63].Target, "063") ||
+		!strings.Contains(p.Message, "gw caps") {
+		t.Fatalf("candidate list was not bounded: bytes=%d candidates=%d omitted=%d", rec.Body.Len(), len(p.Candidates), p.OmittedCandidates)
+	}
+}
+
+func TestAgentAWSVendUnionPolicyLimit(t *testing.T) {
+	f := newAWSFixture(t, nil)
+	for i := range 5 {
+		f.grant(t, f.peer, awsFixed+"@"+awsResource+strings.Repeat("a", 400)+strconv.Itoa(i), "", "5m")
+	}
+	p := controlProblem(t, f.vend(f.peer, "", ""), http.StatusConflict)
+	if p.Code != "aws_policy_too_large" || !strings.Contains(p.Message, "2,048") ||
+		!strings.Contains(p.Message, "GW_AWS_TARGET") || len(p.Candidates) != 5 || f.callCount() != 0 {
+		t.Fatalf("expected local policy size rejection: %+v", p)
+	}
+}
+
+func TestAgentAWSVendUnionFencesMemberChanges(t *testing.T) {
+	for _, change := range []string{"release", "add"} {
+		t.Run(change, func(t *testing.T) {
+			entered := make(chan struct{})
+			unblock := make(chan struct{})
+			releaseSTS := sync.OnceFunc(func() { close(unblock) })
+			defer releaseSTS()
+			f := newAWSFixture(t, func(r *http.Request, call stsfake.Call) bool {
+				if call.Form.Get("Action") == "GetScopedCredentials" && call.Form.Has("DurationSeconds") {
+					close(entered)
+					select {
+					case <-unblock:
+					case <-r.Context().Done():
+					}
+				}
+				return true
+			})
+			first := f.requestGrant(t, f.peer, awsFixed+"@"+awsResource, "", "5m", true)
+			second := f.requestGrant(t, f.peer, awsFixed+"@"+awsResource+"-second", "", "5m", true)
+			f.elapsed.Add(int64(time.Minute))
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() { done <- f.vend(f.peer, "", "") }()
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("vend did not reach final scope-down")
+			}
+			if change == "release" {
+				controlResult[releaseResult](t, control(f.m, t.Context(), f.peer, http.MethodPost, routeRelease,
+					fmt.Sprintf(`{"grant_ids":[%q]}`, second.GrantID)), http.StatusOK)
+			} else {
+				f.grant(t, f.peer, awsFixed+"@"+awsResource+"-third", "", "5m")
+			}
+			releaseSTS()
+			select {
+			case res := <-done:
+				if p := controlProblem(t, res, http.StatusConflict); p.Code != "access_changed" || strings.Contains(res.Body.String(), "scoped-") {
+					t.Fatalf("membership change did not fence delivery: %+v", p)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("fenced vend did not return")
+			}
+			f.assertGrantExpiry(t, first.GrantID, *first.ExpiresAt)
+		})
 	}
 }
 

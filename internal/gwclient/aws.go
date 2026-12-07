@@ -20,6 +20,7 @@ import (
 
 const (
 	EnvAWSTarget   = "GW_AWS_TARGET"
+	EnvAWSTemplate = "GW_AWS_TEMPLATE"
 	EnvAWSSourceIP = "GW_AWS_SOURCE_IP"
 )
 
@@ -29,6 +30,7 @@ var (
 )
 
 // AWSSelection identifies one exact grant selector, including its source IP.
+// A zero selection asks the gateway to combine the live grants.
 type AWSSelection struct {
 	Target   string `json:"target,omitempty"`
 	SourceIP string `json:"source_ip,omitempty"`
@@ -50,10 +52,17 @@ func ParseAWSSelection(target, ip string) (AWSSelection, error) {
 }
 
 func awsEnvSelection(getenv GetenvFunc) (AWSSelection, error) {
-	target, ip := getenv(EnvAWSTarget), getenv(EnvAWSSourceIP)
+	target, legacy := getenv(EnvAWSTarget), getenv(EnvAWSTemplate)
+	if target != "" && legacy != "" && target != legacy {
+		return AWSSelection{}, fmt.Errorf("%w: set only one of %s and %s", ErrAWSUsage, EnvAWSTarget, EnvAWSTemplate)
+	}
+	if target == "" {
+		target = legacy
+	}
+	ip := getenv(EnvAWSSourceIP)
 	if target == "" {
 		if ip != "" {
-			return AWSSelection{}, fmt.Errorf("%w: %s requires %s", ErrAWSUsage, EnvAWSSourceIP, EnvAWSTarget)
+			return AWSSelection{}, fmt.Errorf("%w: %s requires %s or %s", ErrAWSUsage, EnvAWSSourceIP, EnvAWSTarget, EnvAWSTemplate)
 		}
 		return AWSSelection{}, nil
 	}
@@ -78,7 +87,7 @@ func matchAWSSelection(requested AWSSelection, grants []RequestPairResult, now t
 		if err != nil {
 			return AWSSelection{}, errors.New("invalid AWS grant in gateway response")
 		}
-		if requested.Target != "" && requested.Target != sel.Target ||
+		if requested.Target != sel.Target ||
 			requested.SourceIP != "" && requested.SourceIP != sel.SourceIP {
 			continue
 		}
@@ -122,6 +131,8 @@ func (s *GatewaySession) fetchAWSCredentials(ctx context.Context, sel AWSSelecti
 				return AWSCredentialProcess{}, ErrAWSGrant
 			case remote.Status == http.StatusConflict && remote.Code == "grant_expiring":
 				return AWSCredentialProcess{}, errors.New("the AWS grant expires too soon; request a longer grant")
+			case remote.Status == http.StatusConflict && (remote.Code == "aws_target_required" || remote.Code == "aws_policy_too_large"):
+				return AWSCredentialProcess{}, awsTargetConflict(remote)
 			default:
 				return AWSCredentialProcess{}, remote
 			}
@@ -135,6 +146,33 @@ func (s *GatewaySession) fetchAWSCredentials(ctx context.Context, sel AWSSelecti
 		return AWSCredentialProcess{}, errors.New("gateway returned missing or expired AWS credentials")
 	}
 	return AWSCredentialProcess{1, creds.AccessKeyID, creds.SecretAccessKey, creds.Token, creds.Expiration.UTC()}, nil
+}
+
+func awsTargetConflict(remote *RemoteAPIError) error {
+	message := "The live AWS grants cannot be combined."
+	if remote.Code == "aws_policy_too_large" {
+		message = "The combined AWS policy exceeds the STS size limit."
+	}
+	var options []string
+	for _, candidate := range remote.awsCandidates {
+		sel, err := ParseAWSSelection(candidate.Target, candidate.SourceIP)
+		if err != nil {
+			continue
+		}
+		option := sel.Target
+		if sel.SourceIP != "" {
+			option += " (" + EnvAWSSourceIP + "=" + sel.SourceIP + ")"
+		}
+		options = append(options, option)
+	}
+	if len(options) == 0 {
+		return fmt.Errorf("%s Set %s to select a grant", message, EnvAWSTarget)
+	}
+	if remote.awsOmittedCandidates > 0 {
+		return fmt.Errorf("%s Set %s to one of %s. Run gw caps to see all live grants (%d more choices)",
+			message, EnvAWSTarget, strings.Join(options, ", "), remote.awsOmittedCandidates)
+	}
+	return fmt.Errorf("%s Set %s to one of %s", message, EnvAWSTarget, strings.Join(options, ", "))
 }
 
 const awsIPURL = "https://checkip.amazonaws.com/"

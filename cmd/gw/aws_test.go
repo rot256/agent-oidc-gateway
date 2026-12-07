@@ -217,6 +217,7 @@ type awsGatewayFixture struct {
 	lookups int
 	deny    bool
 	short   bool
+	union   bool
 }
 
 func (f *awsGatewayFixture) reset() {
@@ -286,7 +287,14 @@ func newAWSTestGateway(t *testing.T, dir string) (*awsGatewayFixture, string, st
 				return
 			}
 			f.vended = append(f.vended, sel)
-			if f.deny || !slices.Contains(f.grants, sel) {
+			if sel == (gwclient.AWSSelection{}) && !f.union && len(f.grants) > 1 {
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{
+					"code": "aws_target_required", "candidates": f.grants, "message": "private response marker",
+				}})
+				return
+			}
+			if f.deny || !(f.union && sel == (gwclient.AWSSelection{})) && !slices.Contains(f.grants, sel) {
 				w.WriteHeader(http.StatusForbidden)
 				fmt.Fprint(w, `{"error":{"code":"grant_missing","message":"private response marker"}}`)
 				return
@@ -887,20 +895,30 @@ func TestAWSOracle(t *testing.T) {
 		}
 	})
 
-	t.Run("sole grant used without a selector", func(t *testing.T) {
+	t.Run("no selection fetches one combined credential", func(t *testing.T) {
 		gateway.reset()
+		gateway.mu.Lock()
+		gateway.union = true
+		gateway.grants = append(gateway.grants, gwclient.AWSSelection{Target: "qa", SourceIP: awsFixtureIP})
+		gateway.mu.Unlock()
 		args := []string{"sts", "get-caller-identity"}
 		writeAWSFixture(t, credentialsFile, homeCreds(awsFixtureKey))
 		writeAWSFixture(t, configFile, baseConfig)
 		want := runAWSFixture(t, oracle, work, env, args, "")
 		wantRequests := srv.take()
+		if want.code != 0 || len(wantRequests) != 1 {
+			t.Fatalf("native with credentials: %+v, requests=%+v", want, wantRequests)
+		}
 		writeAWSFixture(t, credentialsFile, homeCreds("AMBIENT_FIXTURE_ACCESS_KEY"))
 		unselected := append(slices.Clone(gwEnv), "GW_AWS_TARGET=", "GW_AWS_SOURCE_IP=")
-		if got := runAWSFixture(t, gw, work, unselected, append([]string{"aws"}, args...), ""); got != want || got.code != 0 {
-			t.Fatalf("sole grant: %+v, want %+v", got, want)
+		if got := runAWSFixture(t, gw, work, unselected, append([]string{"aws"}, args...), ""); got != want {
+			t.Fatalf("combined credential: %+v, want %+v", got, want)
 		}
-		if lookups, vends := gateway.trace(); lookups != 1 || len(vends) != 1 || !reflect.DeepEqual(srv.take(), wantRequests) {
-			t.Fatalf("sole grant: lookups=%d vends=%d", lookups, len(vends))
+		if requests := srv.take(); !reflect.DeepEqual(requests, wantRequests) {
+			t.Fatalf("combined credential requests = %+v, want %+v", requests, wantRequests)
+		}
+		if lookups, vends := gateway.trace(); lookups != 0 || !slices.Equal(vends, []gwclient.AWSSelection{{}}) {
+			t.Fatalf("combined credential: lookups=%d vends=%+v", lookups, vends)
 		}
 	})
 
@@ -945,17 +963,74 @@ func TestAWSHelperSDKAndExport(t *testing.T) {
 			})
 		}
 	})
-	if got := runAWSFixture(t, gw, work, env, []string{"env", "aws"}, ""); got.code != 2 || got.stdout != "" {
-		t.Fatalf("ambiguous selection: %+v", got)
-	}
-	probe := filepath.Join(root, "aws")
-	if err := os.WriteFile(probe, []byte("#!/bin/sh\nexec /bin/sh -c \"$(sed -n 's/^credential_process = //p' \"$AWS_CONFIG_FILE\")\"\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if got := runAWSFixture(t, gw, work, env, []string{"run", probe, "service"}, ""); got.code != 1 || got.stdout != "" ||
-		!strings.Contains(got.stderr, "GW_AWS_TARGET") || !strings.Contains(got.stderr, awsFixtureTarget) || !strings.Contains(got.stderr, "qa 1.1.1.1") {
-		t.Fatalf("AWS helper did not list ambiguous candidates: %+v", got)
-	}
+	t.Run("lazy run and sourced export use the same helper", func(t *testing.T) {
+		probe := filepath.Join(root, "aws")
+		writeAWSFixture(t, probe, `#!/bin/sh
+if [ "$1" = "--version" ]; then
+	printf 'native version\n'
+	exit 0
+fi
+exec /bin/sh -c "$(sed -n 's/^credential_process = //p' "$AWS_CONFIG_FILE")"
+`)
+		if err := os.Chmod(probe, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		gateway.reset()
+		if got := runAWSFixture(t, gw, work, env, []string{"run", probe, "--version"}, ""); got != (awsCLIResult{stdout: "native version\n"}) {
+			t.Fatalf("lazy AWS launch: %+v", got)
+		}
+		out := runAWSFixture(t, gw, work, env, []string{"env", "aws"}, "")
+		if out.code != 0 || out.stderr != "" {
+			t.Fatalf("targetless export: %+v", out)
+		}
+		export := filepath.Join(root, "aws-unselected-env")
+		writeAWSFixture(t, export, out.stdout)
+		if lookups, vends := gateway.trace(); lookups != 0 || len(vends) != 0 {
+			t.Fatalf("setup reached credential selection: lookups=%d vends=%+v", lookups, vends)
+		}
+		run := func() awsCLIResult {
+			return runAWSFixture(t, gw, work, env, []string{"run", probe, "service"}, "")
+		}
+		source := func(invocationEnv []string) awsCLIResult {
+			return runAWSFixture(t, "/bin/sh", root, invocationEnv,
+				[]string{"-c", `. "$1" && exec "$2" service`, "sh", export, probe}, "")
+		}
+		for _, got := range []awsCLIResult{run(), source(env)} {
+			if got.code != 1 || got.stdout != "" || !strings.Contains(got.stderr, "GW_AWS_TARGET") ||
+				!strings.Contains(got.stderr, awsFixtureTarget) || !strings.Contains(got.stderr, "qa (GW_AWS_SOURCE_IP=1.1.1.1)") ||
+				strings.Contains(got.stderr, "private response marker") {
+				t.Fatalf("credential helper conflict: %+v", got)
+			}
+		}
+		selected := append(slices.Clone(env), "GW_AWS_TARGET="+awsFixtureTarget, "GW_AWS_SOURCE_IP="+awsFixtureIP)
+		if got := source(selected); got.code != 0 || got.stderr != "" || !strings.Contains(got.stdout, awsFixtureKey) {
+			t.Fatalf("sourced AWS selector: %+v", got)
+		}
+		legacy := append(slices.Clone(env), "GW_AWS_TEMPLATE="+awsFixtureTarget)
+		if got := runAWSFixture(t, gw, work, legacy, []string{"run", "/bin/sh", "-c", `exec "$1" service`, "sh", probe}, ""); got.code != 0 ||
+			got.stderr != "" || !strings.Contains(got.stdout, awsFixtureKey) {
+			t.Fatalf("gw run with alternate selector: %+v", got)
+		}
+		gateway.mu.Lock()
+		gateway.union = true
+		gateway.mu.Unlock()
+		defer func() {
+			gateway.mu.Lock()
+			gateway.union = false
+			gateway.mu.Unlock()
+		}()
+		for _, got := range []awsCLIResult{run(), source(env)} {
+			if got.code != 0 || got.stderr != "" || !strings.Contains(got.stdout, awsFixtureKey) {
+				t.Fatalf("combined credentials: %+v", got)
+			}
+		}
+		selection := gwclient.AWSSelection{Target: awsFixtureTarget, SourceIP: awsFixtureIP}
+		if lookups, vends := gateway.trace(); lookups != 1 || !slices.Equal(vends, []gwclient.AWSSelection{
+			{}, {}, selection, selection, {}, {},
+		}) {
+			t.Fatalf("lazy credential helper: lookups=%d vends=%+v", lookups, vends)
+		}
+	})
 
 	env = append(env, "GW_AWS_TARGET="+awsFixtureTarget, "GW_AWS_SOURCE_IP="+awsFixtureIP)
 	out := runAWSFixture(t, gw, work, env, []string{"env", "aws"}, "")

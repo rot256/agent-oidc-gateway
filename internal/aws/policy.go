@@ -15,7 +15,7 @@ type statement struct {
 	Action      string                    `json:"Action,omitempty"`
 	NotAction   string                    `json:"NotAction,omitempty"`
 	Resource    string                    `json:"Resource,omitempty"`
-	NotResource string                    `json:"NotResource,omitempty"`
+	NotResource any                       `json:"NotResource,omitempty"`
 	Condition   map[string]map[string]any `json:"Condition,omitempty"`
 }
 
@@ -39,15 +39,20 @@ type statement struct {
 // while exempting calls AWS services make on the caller's behalf
 // (aws:ViaAWSService="true").
 func grantPolicy(template Template, target Target, expiry time.Time, ipLock []string) string {
-	p := policy{Version: "2012-10-17", Statement: []statement{
-		{Effect: "Allow", NotAction: "sts:*", Resource: "*"},
-		{Effect: "Deny", Action: "sts:*", Resource: "*"},
-		{Effect: "Deny", Action: "*", Resource: "*", Condition: map[string]map[string]any{
-			"DateGreaterThanEquals": {"aws:CurrentTime": []string{expiry.UTC().Format(time.RFC3339)}},
-		}},
-	}}
+	var resource any
 	if target.Resource != "" {
-		p.Statement = append(p.Statement, statement{Effect: "Deny", Action: "*", NotResource: target.Resource})
+		resource = target.Resource
+	}
+	return grantPolicyWithResources(template, resource, expiry, ipLock)
+}
+
+// resources is nil for a whole-template grant, a string for an exact grant,
+// or the list of exact resources for a union.
+func grantPolicyWithResources(template Template, resources any, expiry time.Time, ipLock []string) string {
+	p := policy{Version: "2012-10-17", Statement: []statement{{Effect: "Allow", NotAction: "sts:*", Resource: "*"}}}
+	p.Statement = append(p.Statement, deadlineAndSTSDenies(expiry)...)
+	if resources != nil {
+		p.Statement = append(p.Statement, statement{Effect: "Deny", Action: "*", NotResource: resources})
 	}
 	if len(template.AllowedRegions) > 0 {
 		p.Statement = append(p.Statement, statement{Effect: "Deny", Action: "*", Resource: "*",
@@ -56,23 +61,37 @@ func grantPolicy(template Template, target Target, expiry time.Time, ipLock []st
 			},
 		})
 	}
-	if len(ipLock) > 0 {
-		p.Statement = append(p.Statement,
-			statement{Effect: "Deny", Action: "*", Resource: "*",
-				Condition: map[string]map[string]any{
-					"NotIpAddress": {"aws:SourceIp": ipLock},
-					"BoolIfExists": {"aws:ViaAWSService": "false"},
-				},
-			},
-			statement{Effect: "Deny", Action: "*", Resource: "*",
-				Condition: map[string]map[string]any{
-					"Null":         {"aws:SourceIp": "true"},
-					"BoolIfExists": {"aws:ViaAWSService": "false"},
-				},
-			},
-		)
-	}
+	p.Statement = append(p.Statement, sourceIPDenies(ipLock)...)
 	// The policy consists only of strings, slices and maps with string keys.
 	raw, _ := json.Marshal(p)
 	return string(raw)
+}
+
+func deadlineAndSTSDenies(expiry time.Time) []statement {
+	return []statement{
+		{Effect: "Deny", Action: "sts:*", Resource: "*"},
+		{Effect: "Deny", Action: "*", Resource: "*", Condition: map[string]map[string]any{
+			"DateGreaterThanEquals": {"aws:CurrentTime": []string{expiry.UTC().Format(time.RFC3339)}},
+		}},
+	}
+}
+
+func sourceIPDenies(ipLock []string) []statement {
+	if len(ipLock) == 0 {
+		return nil
+	}
+	return []statement{
+		{Effect: "Deny", Action: "*", Resource: "*",
+			Condition: map[string]map[string]any{
+				"NotIpAddress": {"aws:SourceIp": ipLock},
+				"BoolIfExists": {"aws:ViaAWSService": "false"},
+			},
+		},
+		{Effect: "Deny", Action: "*", Resource: "*",
+			Condition: map[string]map[string]any{
+				"Null":         {"aws:SourceIp": "true"},
+				"BoolIfExists": {"aws:ViaAWSService": "false"},
+			},
+		},
+	}
 }
