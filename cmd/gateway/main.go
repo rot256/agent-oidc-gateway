@@ -459,6 +459,12 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 	if strings.TrimSpace(statusBS.BaseURL) == "" {
 		effectiveBaseURL = "https://" + statusLn.Addr().String()
 	}
+	if err := cfgval.ValidateHTTPSOrigin("status_page.base_url", effectiveBaseURL); err != nil {
+		_ = agentLn.Close()
+		_ = statusLn.Close()
+		_ = svc.Close()
+		return nil, err
+	}
 
 	statusSrv := &http.Server{
 		Handler:           statuspage.NewHandler(svc, uiAuth, log, statusBS.Instance, statuspage.WithBaseURL(effectiveBaseURL)),

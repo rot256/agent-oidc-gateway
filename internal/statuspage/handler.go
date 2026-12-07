@@ -22,6 +22,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/gitgw/gitpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
@@ -72,21 +73,21 @@ type loginCookiePayload struct {
 // HandlerOption configures optional Handler behavior.
 type HandlerOption func(*Handler)
 
-// WithBaseURL configures the canonical base URL (scheme://host[:port]) used to
+// WithBaseURL configures the canonical https://host[:port] base URL used to
 // validate request Origin headers and build OIDC redirect_uri values instead of
-// trusting the incoming Host header.
+// trusting the incoming Host header. It panics if rawURL is not a valid HTTPS origin.
 func WithBaseURL(rawURL string) HandlerOption {
+	trimmed := strings.TrimSpace(rawURL)
+	if err := cfgval.ValidateHTTPSOrigin("status_page.base_url", trimmed); err != nil {
+		panic("statuspage: " + err.Error())
+	}
+	u, err := url.Parse(strings.TrimRight(trimmed, "/"))
+	if err != nil {
+		panic("statuspage: " + err.Error())
+	}
+	origin := "https://" + u.Host
 	return func(h *Handler) {
-		rawURL = strings.TrimRight(strings.TrimSpace(rawURL), "/")
-		if rawURL == "" {
-			return
-		}
-		u, err := url.Parse(rawURL)
-		if err != nil || u.Scheme == "" || u.Host == "" {
-			return
-		}
-		h.baseOrigin = strings.ToLower(u.Scheme) + "://" + u.Host
-		h.baseURL = rawURL
+		h.baseOrigin = origin
 		h.baseHost = u.Host
 	}
 }
@@ -101,7 +102,6 @@ type Handler struct {
 	log        *auditlog.Logger
 	instance   string
 	baseOrigin string
-	baseURL    string
 	baseHost   string
 	now        func() time.Time
 
@@ -316,21 +316,24 @@ func setSecurityHeaders(w http.ResponseWriter) {
 }
 
 func (h *Handler) expectedOrigin(r *http.Request) string {
+	if r.TLS == nil {
+		return ""
+	}
 	if h.baseOrigin != "" {
 		return h.baseOrigin
 	}
-	scheme := "https"
-	if r.TLS == nil {
-		scheme = "http"
+	if r.Host == "" {
+		return ""
 	}
-	return scheme + "://" + r.Host
+	return "https://" + r.Host
 }
 
-func (h *Handler) callbackURL(r *http.Request) string {
-	if h.baseURL != "" {
-		return h.baseURL + "/login/callback"
+func (h *Handler) callbackURL(r *http.Request) (string, bool) {
+	origin := h.expectedOrigin(r)
+	if origin == "" {
+		return "", false
 	}
-	return h.expectedOrigin(r) + "/login/callback"
+	return origin + "/login/callback", true
 }
 
 func (h *Handler) displayHost(r *http.Request) string {
@@ -341,8 +344,8 @@ func (h *Handler) displayHost(r *http.Request) string {
 }
 
 func (h *Handler) verifyOrigin(r *http.Request) bool {
-	origin := r.Header.Get("Origin")
-	return origin != "" && origin == h.expectedOrigin(r)
+	want := h.expectedOrigin(r)
+	return want != "" && r.Header.Get("Origin") == want
 }
 
 func randomToken() (string, error) {
@@ -785,7 +788,11 @@ func (h *Handler) handleStartLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	redirectURI := h.callbackURL(r)
+	redirectURI, ok := h.callbackURL(r)
+	if !ok {
+		h.renderError(w, r, nil, http.StatusForbidden, messageFormExpired)
+		return
+	}
 	nextPath := h.sanitizeNextPath(r.PostForm.Get("next"))
 	now := h.now().UTC()
 	exp := now.Add(loginStateTTL)

@@ -144,7 +144,7 @@ func TestApprovePageRejectsInvisibleTarget(t *testing.T) {
 
 func newApprovalTargetHandler(t *testing.T, svc *approvalTargetService) (*Handler, *http.Cookie) {
 	t.Helper()
-	h := NewHandler(svc, &stubUIAuth{}, nil, "test")
+	h := NewHandler(svc, &stubUIAuth{}, nil, "test", WithBaseURL("https://ui.example.internal"))
 	w := httptest.NewRecorder()
 	if err := h.createSession(w, "https://idp.example.com", idp.User{Sub: "approver-1"}); err != nil {
 		t.Fatal(err)
@@ -352,7 +352,7 @@ func TestApprovePageRendersAWSIPRestrictions(t *testing.T) {
 				canApprove: tc.canApprove,
 				terms:      testDigest,
 			}
-			h := NewHandler(svc, &stubUIAuth{}, nil, "test")
+			h := NewHandler(svc, &stubUIAuth{}, nil, "test", WithBaseURL("https://ui.example.internal"))
 			w := httptest.NewRecorder()
 			if err := h.createSession(w, "https://idp.example.com", idp.User{Sub: "approver-1"}); err != nil {
 				t.Fatal(err)
@@ -420,7 +420,7 @@ func TestApprovePageAWSAgentSourceIPDigestEnforcement(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	h := NewHandler(svc, &stubUIAuth{}, nil, "test")
+	h := NewHandler(svc, &stubUIAuth{}, nil, "test", WithBaseURL("https://ui.example.internal"))
 
 	// Unauthorized signed-in viewer sees the general IP restriction, never the IP, ceiling CIDR, or approval_terms digest.
 	wUnauth := httptest.NewRecorder()

@@ -536,7 +536,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 	}
 	defer svc.Close()
 
-	statusTS := httptest.NewServer(statuspage.NewHandler(svc, uiAuth, log, "gw1"))
+	statusTS := httptest.NewTLSServer(statuspage.NewHandler(svc, uiAuth, log, "gw1"))
 	defer statusTS.Close()
 
 	dataDir := t.TempDir()
@@ -572,9 +572,8 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	httpClient := &http.Client{
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	httpClient := statusTS.Client()
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	uiCookie := signInStatusUI(t, httpClient, statusTS.URL, uiAuth)
 
 	request, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token, "git")

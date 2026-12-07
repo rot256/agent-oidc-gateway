@@ -138,7 +138,7 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 	}
 	defer svc.Close()
 
-	statusTS := httptest.NewServer(statuspage.NewHandler(svc, uiAuth, log, "gw1"))
+	statusTS := httptest.NewTLSServer(statuspage.NewHandler(svc, uiAuth, log, "gw1"))
 	defer statusTS.Close()
 
 	sshSrv, err := sshgw.NewServer(sshgw.Config{
@@ -164,9 +164,8 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 	defer cancel()
 
 	// Sign in to statuspage UI for real approval handler flow.
-	httpClient := &http.Client{
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	httpClient := statusTS.Client()
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	uiCookie := signInStatusUI(t, httpClient, statusTS.URL, uiAuth)
 
 	// Helper to issue a session cert for an agent key.

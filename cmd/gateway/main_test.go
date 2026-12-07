@@ -12,9 +12,11 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -673,6 +675,137 @@ func TestGatewayStartup_FailsWhenOIDCLacksS256(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "S256") {
 		t.Fatalf("expected startup failure mentioning S256, got %v", err)
+	}
+}
+
+func TestGatewayStartup_StatusBaseURLRequiresHTTPSAndHTTPSLoginCallback(t *testing.T) {
+	symRecip := testSymRecipient
+	idpSrv := newTestOIDCDiscoveryServer(t, []string{"S256"})
+
+	httpBaseEdit := func(b []byte) []byte {
+		return bytes.ReplaceAll(b, []byte("base_url: https://status.internal"), []byte("base_url: http://status.internal"))
+	}
+
+	// 1. Locked startup must reject an http:// status_page.base_url during bootstrap.
+	lockedHTTPYAML, _ := makeGatewayFixture(t, idpSrv.URL, [][]string{{symRecip}}, 0, map[string]string{symRecip: "pw"}, httpBaseEdit)
+	if gw, err := startGateway(gatewayOptions{
+		rawYAML:           lockedHTTPYAML,
+		allowedTypes:      []string{"age"},
+		allowedRecipients: []string{symRecip},
+		oidcHTTPClient:    idpSrv.Client(),
+		log:               auditlog.New(&bytes.Buffer{}, 20),
+	}); err == nil || !strings.Contains(err.Error(), "status_page.base_url") || !strings.Contains(err.Error(), "https://") {
+		if gw != nil {
+			gw.shutdown(context.Background())
+		}
+		t.Fatalf("locked startup with http status_page.base_url: err = %v, want https:// validation error", err)
+	}
+
+	// 2. Unlocked startup must also reject an http:// status_page.base_url.
+	ageID := agekey.NewX25519(t)
+	keyPath := filepath.Join(t.TempDir(), "instance.age")
+	if err := os.WriteFile(keyPath, []byte(ageID.String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unlockedHTTPYAML, _ := makeGatewayFixture(t, idpSrv.URL, [][]string{{ageID.Recipient().String()}}, 0, nil, httpBaseEdit)
+	if gw, err := startGateway(gatewayOptions{
+		rawYAML:           unlockedHTTPYAML,
+		allowedTypes:      []string{"age"},
+		allowedRecipients: []string{ageID.Recipient().String()},
+		ageKeyFiles:       []string{keyPath},
+		oidcHTTPClient:    idpSrv.Client(),
+		log:               auditlog.New(&bytes.Buffer{}, 20),
+	}); err == nil || !strings.Contains(err.Error(), "status_page.base_url") || !strings.Contains(err.Error(), "https://") {
+		if gw != nil {
+			gw.shutdown(context.Background())
+		}
+		t.Fatalf("unlocked startup with http status_page.base_url: err = %v, want https:// validation error", err)
+	}
+
+	// 3. Locked startup with https:// status_page.base_url and with omitted base_url
+	// both produce an https:// OIDC login callback URL.
+	for _, tc := range []struct {
+		name     string
+		edit     func([]byte) []byte
+		wantHost string // empty means bound gw.statusAddr
+	}{
+		{
+			name:     "configured https base_url",
+			wantHost: "status.internal",
+		},
+		{
+			name: "omitted base_url defaults to https bound listener",
+			edit: func(b []byte) []byte {
+				return bytes.ReplaceAll(b, []byte("  base_url: https://status.internal\n"), nil)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var edits []func([]byte) []byte
+			if tc.edit != nil {
+				edits = append(edits, tc.edit)
+			}
+			encYAML, caPEM := makeGatewayFixture(t, idpSrv.URL, [][]string{{symRecip}}, 0, map[string]string{symRecip: "pw"}, edits...)
+			uiAuth := &e2eUIAuth{}
+			gw, err := startGateway(gatewayOptions{
+				rawYAML:           encYAML,
+				allowedTypes:      []string{"age"},
+				allowedRecipients: []string{symRecip},
+				uiAuthOverride:    uiAuth,
+				log:               auditlog.New(&bytes.Buffer{}, 20),
+			})
+			if err != nil {
+				t.Fatalf("startGateway failed: %v", err)
+			}
+			defer func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				gw.shutdown(ctx)
+			}()
+
+			statusBase := "https://" + gw.statusAddr
+			wantOrigin := "https://" + gw.statusAddr
+			if tc.wantHost != "" {
+				wantOrigin = "https://" + tc.wantHost
+			}
+
+			client := newStatusHTTPClient(t, caPEM)
+			defer client.CloseIdleConnections()
+			resp, err := client.Get(statusBase + "/login")
+			if err != nil {
+				t.Fatalf("GET /login: %v", err)
+			}
+			body, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if err != nil || resp.StatusCode != http.StatusOK {
+				t.Fatalf("GET /login = %d, err = %v", resp.StatusCode, err)
+			}
+			csrf := extractCSRFFromHTML(t, string(body))
+
+			form := url.Values{"csrf_token": {csrf}}
+			postReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, statusBase+"/login", strings.NewReader(form.Encode()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			postReq.Header.Set("Origin", wantOrigin)
+			postResp, err := client.Do(postReq)
+			if err != nil {
+				t.Fatalf("POST /login: %v", err)
+			}
+			postResp.Body.Close()
+			if postResp.StatusCode != http.StatusSeeOther {
+				t.Fatalf("POST /login = %d, want 303", postResp.StatusCode)
+			}
+
+			uiAuth.mu.Lock()
+			gotRedirect := uiAuth.lastRedirect
+			uiAuth.mu.Unlock()
+			wantRedirect := wantOrigin + "/login/callback"
+			if gotRedirect != wantRedirect || !strings.HasPrefix(gotRedirect, "https://") {
+				t.Fatalf("login callback redirect_uri = %q, want %q", gotRedirect, wantRedirect)
+			}
+		})
 	}
 }
 

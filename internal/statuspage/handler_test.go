@@ -87,6 +87,15 @@ func (u *stubUIAuth) ExchangeAndVerifyUser(_ context.Context, code, redirectURI,
 	return idp.User{Sub: sub, Username: username, Groups: append([]string(nil), u.groups...)}, nil
 }
 
+func newStatusTLSServer(t *testing.T, h http.Handler) (*httptest.Server, *http.Client) {
+	t.Helper()
+	ts := httptest.NewTLSServer(h)
+	t.Cleanup(ts.Close)
+	client := ts.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return ts, client
+}
+
 func extractCSRF(t *testing.T, htmlBody string) string {
 	t.Helper()
 	re := regexp.MustCompile(`name="csrf_token" value="([^"]+)"`)
@@ -161,7 +170,11 @@ func signIn(t *testing.T, client *http.Client, baseURL string, auth *stubUIAuth)
 
 	auth.mu.Lock()
 	state := auth.lastState
+	redirectURI := auth.lastRedirect
 	auth.mu.Unlock()
+	if !strings.HasPrefix(redirectURI, "https://") {
+		t.Fatalf("login redirect_uri must use https://, got %q", redirectURI)
+	}
 	reqCB, _ := http.NewRequest(http.MethodGet, baseURL+"/login/callback?state="+url.QueryEscape(state)+"&code=login-code-ok", nil)
 	reqCB.AddCookie(loginTxCookie)
 	resp, err = client.Do(reqCB)
@@ -261,11 +274,7 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 		t.Fatalf("RequestAccess: %v", err)
 	}
 
-	ts := httptest.NewServer(NewHandler(svc, uiAuth, log, "gw1"))
-	defer ts.Close()
-	client := &http.Client{
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	ts, client := newStatusTLSServer(t, NewHandler(svc, uiAuth, log, "gw1"))
 
 	// 0. Removed login artwork is unavailable.
 	resp, err := client.Get(ts.URL + "/static/bastion-bg.jpg")
@@ -507,11 +516,7 @@ func TestUnlockPage_RequiresUILoginAndUnlocksWithAgeKey(t *testing.T) {
 		},
 	}
 	uiAuth := &stubUIAuth{}
-	ts := httptest.NewServer(NewHandler(svc, uiAuth, auditlog.New(&bytes.Buffer{}, 20), "gw1"))
-	defer ts.Close()
-	client := &http.Client{
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	ts, client := newStatusTLSServer(t, NewHandler(svc, uiAuth, auditlog.New(&bytes.Buffer{}, 20), "gw1"))
 
 	// While locked, unauthenticated GET / redirects to /login (login works while locked!).
 	resp, err := client.Get(ts.URL + "/")
@@ -623,11 +628,7 @@ func TestCSRFBindingAndLoginStateReplayProtection(t *testing.T) {
 	}
 	defer svc.Close()
 
-	ts := httptest.NewServer(NewHandler(svc, uiAuth, log, "gw1"))
-	defer ts.Close()
-	client := &http.Client{
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	ts, client := newStatusTLSServer(t, NewHandler(svc, uiAuth, log, "gw1"))
 
 	// 1. /unlock returns 404 when HasUnlock() == false.
 	cookieA := signIn(t, client, ts.URL, uiAuth)
@@ -813,11 +814,7 @@ func TestApproverRoleRestrictionsAndDisallowedRows(t *testing.T) {
 	}
 	defer svc.Close()
 
-	ts := httptest.NewServer(NewHandler(svc, uiAuth, log, "gw1"))
-	defer ts.Close()
-	client := &http.Client{
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	ts, client := newStatusTLSServer(t, NewHandler(svc, uiAuth, log, "gw1"))
 
 	reviewerCookie := signIn(t, client, ts.URL, uiAuth)
 
@@ -947,11 +944,7 @@ func TestUnlockEmptyPassphrase_InvalidCallbackNoSnapshot_LogHidesPending(t *test
 		plan:           &config.UnlockPlan{AcceptsPassphrase: true},
 	}
 	uiAuth := &stubUIAuth{}
-	tsMock := httptest.NewServer(NewHandler(mockSvc, uiAuth, auditlog.New(&bytes.Buffer{}, 20), "gw1"))
-	defer tsMock.Close()
-	client := &http.Client{
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	tsMock, client := newStatusTLSServer(t, NewHandler(mockSvc, uiAuth, auditlog.New(&bytes.Buffer{}, 20), "gw1"))
 	cookie := signIn(t, client, tsMock.URL, uiAuth)
 
 	reqGet, _ := http.NewRequest(http.MethodGet, tsMock.URL+"/unlock", nil)
@@ -1017,8 +1010,7 @@ func TestUnlockEmptyPassphrase_InvalidCallbackNoSnapshot_LogHidesPending(t *test
 	}
 
 	uiAuth2 := &stubUIAuth{}
-	tsLive := httptest.NewServer(NewHandler(svc, uiAuth2, log, "gw1"))
-	defer tsLive.Close()
+	tsLive, _ := newStatusTLSServer(t, NewHandler(svc, uiAuth2, log, "gw1"))
 	ownerCookie := signIn(t, client, tsLive.URL, uiAuth2)
 
 	reqLog, _ := http.NewRequest(http.MethodGet, tsLive.URL+"/log", nil)
@@ -1175,11 +1167,7 @@ func TestEndToEndHTTPOIDCProviderLoginGroupsAndApproval(t *testing.T) {
 	}
 	defer svc.Close()
 
-	ts := httptest.NewServer(NewHandler(svc, oidcClient, auditlog.New(&bytes.Buffer{}, 50), "gw1"))
-	defer ts.Close()
-	httpClient := &http.Client{
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	ts, httpClient := newStatusTLSServer(t, NewHandler(svc, oidcClient, auditlog.New(&bytes.Buffer{}, 50), "gw1"))
 
 	// Sign in through the real httptest OIDC provider.
 	respLogin, err := httpClient.Get(ts.URL + "/login")
@@ -1365,11 +1353,7 @@ func TestSessionsViewerSelfRevokeWithoutGatewayRevoke(t *testing.T) {
 	}
 
 	uiAuth := &stubUIAuth{sub: "bob"}
-	ts := httptest.NewServer(NewHandler(svc, uiAuth, log, "gw1"))
-	defer ts.Close()
-	client := &http.Client{
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	ts, client := newStatusTLSServer(t, NewHandler(svc, uiAuth, log, "gw1"))
 	bobCookie := signIn(t, client, ts.URL, uiAuth)
 
 	// Bob has gateway:sessions (NOT gateway:revoke): sees / and /log,
@@ -1445,11 +1429,7 @@ func TestLoginCSRFFaviconAndReuseHardening(t *testing.T) {
 	h := NewHandler(svc, uiAuth, log, "gw1")
 	h.now = func() time.Time { return now }
 
-	ts := httptest.NewServer(h)
-	defer ts.Close()
-	client := &http.Client{
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	ts, client := newStatusTLSServer(t, h)
 
 	// 1. Unknown unauthenticated GET paths (such as browser /favicon.ico fetches)
 	// return 404 without redirecting to /login or mutating login cookies.
@@ -1592,9 +1572,7 @@ func TestGroupRemovalAtNextLoginInvalidatesOldUISessionAndGrantRefresh(t *testin
 	}
 	defer svc.Close()
 
-	ts := httptest.NewServer(NewHandler(svc, uiAuth, log, "gw1"))
-	defer ts.Close()
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	ts, client := newStatusTLSServer(t, NewHandler(svc, uiAuth, log, "gw1"))
 
 	// 1. Mallory logs in while in gh-approvers and approves grant #1.
 	oldCookie := signIn(t, client, ts.URL, uiAuth)
@@ -1704,9 +1682,7 @@ func TestApprovePageShowsPerPairRealLifetimes(t *testing.T) {
 	}
 	defer svc.Close()
 
-	ts := httptest.NewServer(NewHandler(svc, uiAuth, log, "gw1"))
-	defer ts.Close()
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	ts, client := newStatusTLSServer(t, NewHandler(svc, uiAuth, log, "gw1"))
 	cookie := signIn(t, client, ts.URL, uiAuth)
 
 	identity := newUIIdentity(t, svc)
@@ -1789,9 +1765,7 @@ func TestAutoApprovedGrantSelfRevokeHiddenAndForbiddenForPolicyNoneUser(t *testi
 		t.Fatalf("expected immediate auto-approved grant, got %+v", res)
 	}
 
-	ts := httptest.NewServer(NewHandler(svc, uiAuth, log, "gw1"))
-	defer ts.Close()
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	ts, client := newStatusTLSServer(t, NewHandler(svc, uiAuth, log, "gw1"))
 	cookie := signIn(t, client, ts.URL, uiAuth)
 
 	reqPage, _ := http.NewRequest(http.MethodGet, ts.URL+"/", nil)
@@ -1892,6 +1866,71 @@ func TestBaseURLPinsOriginAndRedirectURI(t *testing.T) {
 	if gotRedirect != "https://gw.example.internal/login/callback" {
 		t.Fatalf("redirect_uri = %q, want %q", gotRedirect, "https://gw.example.internal/login/callback")
 	}
+
+	// Non-HTTPS or non-origin WithBaseURL values must be rejected at construction.
+	for _, bad := range []string{
+		"",
+		"http://gw.example.internal",
+		"http://127.0.0.1:8444",
+		"https://gw.example.internal/subpath",
+		"https://gw.example.internal?x=1",
+		"https://user@gw.example.internal",
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Fatalf("WithBaseURL(%q) did not panic", bad)
+				}
+			}()
+			_ = NewHandler(svc, uiAuth, log, "gw1", WithBaseURL(bad))
+		}()
+	}
+
+	// Plaintext requests (r.TLS == nil) must be rejected and never emit a login callback,
+	// both with and without WithBaseURL configured.
+	for _, tc := range []struct {
+		name   string
+		h      *Handler
+		origin string
+	}{
+		{"pinned https base with https origin on plaintext request", NewHandler(svc, uiAuth, log, "gw1", WithBaseURL("https://gw.example.internal/")), "https://gw.example.internal"},
+		{"pinned https base with http origin on plaintext request", NewHandler(svc, uiAuth, log, "gw1", WithBaseURL("https://gw.example.internal")), "http://gw.example.internal"},
+		{"unpinned base with http origin on plaintext request", NewHandler(svc, uiAuth, log, "gw1"), "http://gw.example.internal"},
+		{"unpinned base with https origin on plaintext request", NewHandler(svc, uiAuth, log, "gw1"), "https://gw.example.internal"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			uiAuth.mu.Lock()
+			uiAuth.lastRedirect = ""
+			uiAuth.mu.Unlock()
+
+			plainGet := httptest.NewRequest(http.MethodGet, "http://gw.example.internal/login", nil)
+			plainGetRec := httptest.NewRecorder()
+			tc.h.ServeHTTP(plainGetRec, plainGet)
+			plainCSRF := extractCSRF(t, plainGetRec.Body.String())
+			var plainCookie *http.Cookie
+			for _, c := range plainGetRec.Result().Cookies() {
+				if c.Name == loginCSRFCookieName {
+					plainCookie = c
+				}
+			}
+			plainPost := httptest.NewRequest(http.MethodPost, "http://gw.example.internal/login",
+				strings.NewReader(url.Values{"csrf_token": {plainCSRF}}.Encode()))
+			plainPost.AddCookie(plainCookie)
+			plainPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			plainPost.Header.Set("Origin", tc.origin)
+			plainPostRec := httptest.NewRecorder()
+			tc.h.ServeHTTP(plainPostRec, plainPost)
+			if plainPostRec.Code != http.StatusForbidden {
+				t.Fatalf("POST /login on plaintext request = %d, want 403", plainPostRec.Code)
+			}
+			uiAuth.mu.Lock()
+			got := uiAuth.lastRedirect
+			uiAuth.mu.Unlock()
+			if got != "" {
+				t.Fatalf("plaintext request called LoginAuthorizeURL with %q", got)
+			}
+		})
+	}
 }
 
 func TestFilterLogForUIAllowlist(t *testing.T) {
@@ -1978,9 +2017,7 @@ func TestApprovalRepositoryIdentityVisibility(t *testing.T) {
 				t.Fatal(err)
 			}
 			uiAuth := &stubUIAuth{sub: user}
-			ts := httptest.NewServer(NewHandler(svc, uiAuth, log, "gw1"))
-			defer ts.Close()
-			client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+			ts, client := newStatusTLSServer(t, NewHandler(svc, uiAuth, log, "gw1"))
 			cookie := signIn(t, client, ts.URL, uiAuth)
 			r, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+"/approve/"+req.RequestID, nil)
 			if err != nil {
@@ -2035,9 +2072,7 @@ func TestUsernameChangeInvalidatesUISessionsAndGrantRefresh(t *testing.T) {
 	}
 	defer svc.Close()
 
-	ts := httptest.NewServer(NewHandler(svc, auth, log, "gw1"))
-	defer ts.Close()
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	ts, client := newStatusTLSServer(t, NewHandler(svc, auth, log, "gw1"))
 	oldCookies := []*http.Cookie{
 		signIn(t, client, ts.URL, auth),
 		signIn(t, client, ts.URL, auth),
@@ -2118,9 +2153,7 @@ func TestGrantSelfRevokeFollowsOIDCSubject(t *testing.T) {
 	}
 	defer svc.Close()
 
-	ts := httptest.NewServer(NewHandler(svc, auth, log, "gw1"))
-	defer ts.Close()
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	ts, client := newStatusTLSServer(t, NewHandler(svc, auth, log, "gw1"))
 	signIn(t, client, ts.URL, auth)
 	ctx := credservice.WithActorIdentity(context.Background(), auth.Issuer(), originalSub)
 	reqIdentity := newUIIdentity(t, svc)

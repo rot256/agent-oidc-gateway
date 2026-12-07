@@ -634,6 +634,11 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 	if err != nil {
 		return BootstrapStatusPage{}, err
 	}
+	if baseURL != "" {
+		if err := cfgval.ValidateHTTPSOrigin("status_page.base_url", baseURL); err != nil {
+			return BootstrapStatusPage{}, cfgval.Check("invalid status_page.base_url configuration", err)
+		}
+	}
 	uiClientID, err := getPlainFrom(spNode, "status_page.", "ui_client_id", false)
 	if err != nil {
 		return BootstrapStatusPage{}, err
