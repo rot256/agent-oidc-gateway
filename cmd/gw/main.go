@@ -354,10 +354,11 @@ func runInit(
 	}
 
 	res, err := gwclient.Init(ctx, gwclient.InitOptions{
-		Cwd:    cwd,
-		Slug:   *name,
-		Getenv: getenv,
-		Now:    nowFn,
+		Cwd:      cwd,
+		Slug:     *name,
+		Getenv:   getenv,
+		Now:      nowFn,
+		Warnings: stderr,
 	})
 	if err != nil {
 		if errors.Is(err, context.Canceled) {

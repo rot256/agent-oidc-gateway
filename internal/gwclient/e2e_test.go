@@ -49,16 +49,22 @@ type testGateway struct {
 	server *http.Server
 	ln     net.Listener
 
-	enrollHits atomic.Int64
-	checkHits  atomic.Int64
-	renewHits  atomic.Int64
-	capsHits   atomic.Int64
+	requestHits atomic.Int64
+	enrollHits  atomic.Int64
+	checkHits   atomic.Int64
+	renewHits   atomic.Int64
+	capsHits    atomic.Int64
 
 	lastAuthLeafMu  sync.Mutex
 	lastAuthLeafDER []byte
 }
 
 func startTestGateway(t *testing.T, baseNow time.Time) *testGateway {
+	t.Helper()
+	return startTestGatewayWithEnrollHook(t, baseNow, nil)
+}
+
+func startTestGatewayWithEnrollHook(t *testing.T, baseNow time.Time, onEnroll func(int64)) *testGateway {
 	t.Helper()
 
 	dir := t.TempDir()
@@ -137,7 +143,10 @@ func startTestGateway(t *testing.T, baseNow time.Time) *testGateway {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc(enroll.RouteEnroll, func(w http.ResponseWriter, r *http.Request) {
-		gw.enrollHits.Add(1)
+		count := gw.enrollHits.Add(1)
+		if onEnroll != nil {
+			onEnroll(count)
+		}
 		gw.svc.ServeEnroll(w, r)
 	})
 	mux.HandleFunc(enroll.RouteEnrollCheck, func(w http.ResponseWriter, r *http.Request) {
@@ -206,7 +215,10 @@ func startTestGateway(t *testing.T, baseNow time.Time) *testGateway {
 		fmt.Fprintf(w, `{"name":%q,"principal_id":%q,"leaf_hex":%q}`, p.Name(), p.ID(), hex.EncodeToString(p.LeafDER()))
 	})
 
-	gw.server = &http.Server{Handler: mux}
+	gw.server = &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gw.requestHits.Add(1)
+		mux.ServeHTTP(w, r)
+	})}
 	go func() {
 		_ = gw.server.Serve(ln)
 	}()
@@ -558,8 +570,7 @@ func TestE2EIssuerRotationAndReplacementSafety(t *testing.T) {
 		t.Fatalf("initial Init: %v", err)
 	}
 
-	// Store a generated config under first generation to confirm retirement
-	// preserves existing config files while marking the generation retired.
+	// Store a generated config to verify pruning also removes it.
 	ws, err := DiscoverExisting(context.Background(), workDir, gw.envNoToken(gwDir))
 	if err != nil {
 		t.Fatal(err)
@@ -660,8 +671,7 @@ func TestE2EIssuerRotationAndReplacementSafety(t *testing.T) {
 		t.Fatalf("expected fresh generation & name after rotation: first=%+v second=%+v", first, second)
 	}
 
-	// Prior generation is superseded via `current` alone (LoadGeneration refuses
-	// with ErrGenerationRetired) yet its cfg file remains intact for delayed readers.
+	// Removing the old files preserves the retirement error for bound helpers.
 	ws2, err := DiscoverExisting(context.Background(), workDir, gw.envNoToken(gwDir))
 	if err != nil {
 		t.Fatal(err)
@@ -679,8 +689,8 @@ func TestE2EIssuerRotationAndReplacementSafety(t *testing.T) {
 	}); !errors.Is(err, ErrGenerationRetired) {
 		t.Fatalf("expected ErrGenerationRetired for ExpectedGeneration=%s, got %v", first.Generation, err)
 	}
-	if _, err := os.Stat(cfgPath); err != nil {
-		t.Fatalf("retired generation cfg file was deleted: %v", err)
+	if _, err := os.Stat(cfgPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("retired generation cfg still exists: %v", err)
 	}
 
 	// 6. Client disabled via cutoff: mTLS probe returns 403 client_disabled,
@@ -700,6 +710,166 @@ func TestE2EIssuerRotationAndReplacementSafety(t *testing.T) {
 	}
 	if third.Generation == second.Generation || third.Name == second.Name {
 		t.Fatalf("expected new generation after cutoff replacement: %+v vs %+v", second, third)
+	}
+}
+
+func TestE2EEnrollmentPrunesGenerations(t *testing.T) {
+	workDir := t.TempDir()
+	gwDir := filepath.Join(workDir, ".gw")
+	gensDir := filepath.Join(gwDir, gensDirName)
+	hookErr := make(chan error, 1)
+	gw := startTestGatewayWithEnrollHook(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC), func(count int64) {
+		if count != 3 {
+			return
+		}
+		// Make the outgoing generation fail the prune safety check after
+		// the pre-enrollment check has already succeeded.
+		raw, err := os.ReadFile(filepath.Join(gwDir, currentFilename))
+		if err == nil {
+			err = os.Chmod(filepath.Join(gensDir, strings.TrimSpace(string(raw))), 0o755)
+		}
+		hookErr <- err
+	})
+	var warnings bytes.Buffer
+	opts := InitOptions{Cwd: workDir, Slug: "rot", Getenv: gw.env(gwDir), Now: gw.Now, Warnings: &warnings}
+	enroll := func() InitResult {
+		t.Helper()
+		res, err := Init(t.Context(), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	assertOnly := func(want string) {
+		t.Helper()
+		entries, err := os.ReadDir(gensDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 1 || entries[0].Name() != want {
+			t.Fatalf("generations = %v, want only %s", entries, want)
+		}
+	}
+	first := enroll()
+	ws, err := DiscoverExisting(t.Context(), workDir, gw.envNoToken(gwDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	gen, err := ws.LoadCurrentGeneration()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM, err := os.ReadFile(filepath.Join(gen.Dir, keyFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stagedID, err := newGenerationID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate stopping after durable publication, before the prune step.
+	func() {
+		lock, err := ws.LockExclusive()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Unlock()
+		if _, err := ws.stageAndPublishGenerationLocked(stagedID, keyPEM, gen.Record); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	abandoned := filepath.Join(gensDir, strings.Repeat("a", 32))
+	if err := os.Mkdir(abandoned, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(abandoned, keyFilename), keyPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	outside := filepath.Join(workDir, "outside")
+	if err := os.Mkdir(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(outside, "keep")
+	if err := os.WriteFile(outsideFile, []byte("untouched"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(abandoned, "symlink")); err != nil {
+		t.Fatal(err)
+	}
+
+	gw.Advance(8 * 24 * time.Hour)
+	func() {
+		lock, err := ws.LockShared()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Unlock()
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		if _, err := Init(ctx, opts); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Init under shared lock = %v, want deadline exceeded", err)
+		}
+		current, err := ws.loadCurrentGenerationLocked()
+		if err != nil || current.ID != stagedID {
+			t.Fatalf("active generation changed under shared lock, want %s (error %v)", stagedID, err)
+		}
+		if _, err := os.Stat(filepath.Join(gensDir, first.Generation)); err != nil {
+			t.Fatalf("old generation changed while shared lock held: %v", err)
+		}
+	}()
+	second := enroll()
+	assertOnly(second.Generation)
+	if data, err := os.ReadFile(outsideFile); err != nil || string(data) != "untouched" {
+		t.Fatalf("cleanup touched the symlink target: %q, %v", data, err)
+	}
+
+	gw.Advance(8 * 24 * time.Hour)
+	third := enroll()
+	if err := <-hookErr; err != nil {
+		t.Fatal(err)
+	}
+	retiredDir := filepath.Join(gensDir, second.Generation)
+	if got := warnings.String(); !strings.HasPrefix(got, "gw: warning: could not remove old workspace identities") || strings.Count(got, "\n") != 1 {
+		t.Fatalf("want one cleanup warning, got %q", got)
+	}
+	if _, err := ws.LoadGeneration(third.Generation); err != nil {
+		t.Fatalf("new generation unusable after prune failure: %v", err)
+	}
+	if _, err := ws.PutGeneratedConfig(third.Generation, "aws-ini", []byte("[default]\n")); err != nil {
+		t.Fatalf("new AWS config unusable after prune failure: %v", err)
+	}
+	if _, err := ws.PutGeneratedConfig(second.Generation, "aws-ini", []byte("[default]\n")); !errors.Is(err, ErrGenerationRetired) {
+		t.Fatalf("config publication for retired generation = %v, want ErrGenerationRetired", err)
+	}
+	// An unexpired same-origin identity would normally trigger a capabilities
+	// probe. Cleanup refusal must happen before any gateway request.
+	if !gw.Now().Before(third.NotAfter) {
+		t.Fatal("expected an unexpired identity for the blocked enrollment")
+	}
+	hits := gw.requestHits.Load()
+	warnings.Reset()
+	_, err = Init(t.Context(), opts)
+	if got := gw.requestHits.Load() - hits; got != 0 {
+		t.Fatalf("blocked enrollment sent %d gateway requests", got)
+	}
+	if err == nil || !strings.Contains(err.Error(), retiredDir) ||
+		!strings.Contains(err.Error(), "remove leftover generations manually") ||
+		strings.Contains(err.Error(), "\n") {
+		t.Fatalf("want a one-line manual cleanup error naming %s, got %v", retiredDir, err)
+	}
+	if _, err := ws.LoadGeneration(third.Generation); err != nil {
+		t.Fatalf("active generation changed after refused enrollment: %v", err)
+	}
+	if err := os.RemoveAll(retiredDir); err != nil {
+		t.Fatal(err)
+	}
+	gw.Advance(8 * 24 * time.Hour)
+	fourth := enroll()
+	assertOnly(fourth.Generation)
+	if warnings.Len() != 0 {
+		t.Fatalf("unexpected cleanup warning after retry: %q", warnings.String())
 	}
 }
 

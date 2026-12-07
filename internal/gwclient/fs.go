@@ -435,6 +435,58 @@ func listDirNamesAt(dirFD int) ([]string, error) {
 	return entries, nil
 }
 
+// openPruneDirAt opens one directory component without following a symlink
+// or crossing a mount. RESOLVE_NO_XDEV also catches same-device bind mounts.
+func openPruneDirAt(parentFD int, name string) (int, error) {
+	return unix.Openat2(parentFD, name, &unix.OpenHow{
+		Flags:   unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC,
+		Resolve: unix.RESOLVE_NO_XDEV,
+	})
+}
+
+// removeGenerationEntryAt removes a single entry relative to an open directory.
+// The top-level directory must satisfy the workspace's private mode and owner
+// checks. Nested directories can contain tool-created state with other modes.
+func removeGenerationEntryAt(parentFD int, name string, gensDevice uint64, generationRoot bool) error {
+	fd, err := openPruneDirAt(parentFD, name)
+	if errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) {
+		// unlinkat without AT_REMOVEDIR deletes a link itself, even if its
+		// target is a directory. It cannot remove a mounted file.
+		return unix.Unlinkat(parentFD, name, 0)
+	}
+	if err != nil {
+		return err
+	}
+	defer syscall.Close(fd)
+
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return err
+	}
+	if uint64(st.Dev) != gensDevice {
+		return syscall.EXDEV
+	}
+	if generationRoot {
+		if err := validatePrivateDirStat(name, st, uint32(os.Geteuid())); err != nil {
+			return err
+		}
+	}
+	names, err := listDirNamesAt(fd)
+	if err != nil {
+		return err
+	}
+	var removeErr error
+	for _, child := range names {
+		if err := removeGenerationEntryAt(fd, child, gensDevice, false); err != nil && !errors.Is(err, os.ErrNotExist) {
+			removeErr = errors.Join(removeErr, fmt.Errorf("%s: %w", child, err))
+		}
+	}
+	if removeErr != nil {
+		return removeErr
+	}
+	return unix.Unlinkat(parentFD, name, unix.AT_REMOVEDIR)
+}
+
 // readRegularBytesEqual checks whether an existing file in dirFD is a valid
 // private 0600 nlink==1 file whose exact contents equal expected.
 func verifyPrivateFileContentAt(dirFD int, name string, expected []byte) error {
