@@ -49,13 +49,13 @@ func (m *Manager) AgentTLSOptions() tlsutil.AgentTLSOptions {
 
 // Admit derives core authority from the verified peer on this request.
 func (m *Manager) Admit(r *http.Request) (Identity, error) {
-	identity, _, err := m.admit(r, false)
+	identity, _, err := m.admit(r, false, false)
 	return identity, err
 }
 
-// Capture the submission fence under the same lock as identity admission.
+// Capture the operation fence under the same lock as identity admission.
 // No request body or provider lookup may run before this capture.
-func (m *Manager) admit(r *http.Request, submitting bool) (Identity, *requestFence, error) {
+func (m *Manager) admit(r *http.Request, fenced, countSubmission bool) (Identity, *requestFence, error) {
 	c, err := m.getCore()
 	if err != nil {
 		return Identity{}, nil, err
@@ -76,8 +76,8 @@ func (m *Manager) admit(r *http.Request, submitting bool) (Identity, *requestFen
 		}
 		c.observeLeafLocked(p, p.NotBefore(), p.NotAfter(), now)
 		identity = i
-		if submitting {
-			fence, err = c.captureRequestFenceLocked(i.ID())
+		if fenced {
+			fence, err = c.captureRequestFenceLocked(i.ID(), countSubmission)
 			return err
 		}
 		return nil

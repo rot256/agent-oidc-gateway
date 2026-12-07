@@ -18,6 +18,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/docs"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
 
 const (
@@ -25,6 +26,7 @@ const (
 	routeDocs         = "/gw/v1/docs/"
 	routeRequests     = "/gw/v1/requests"
 	routeRelease      = "/gw/v1/release"
+	routeSSHCert      = "/gw/v1/ssh/cert"
 	maxControlBody    = 256 << 10
 )
 
@@ -55,6 +57,16 @@ type submission struct {
 	ApprovalURL string              `json:"approval_url,omitempty"`
 }
 
+type sshCertRequest struct {
+	PublicKey string `json:"public_key"`
+}
+
+type sshCertResponse struct {
+	Certificate string    `json:"certificate"`
+	ValidAfter  time.Time `json:"valid_after"`
+	ValidBefore time.Time `json:"valid_before"`
+}
+
 // AgentHandler serves only the gateway's agent control routes.
 func (m *Manager) AgentHandler() http.Handler {
 	enrollment := m.enrollment.Handler()
@@ -83,6 +95,8 @@ func (m *Manager) AgentHandler() http.Handler {
 			route, method = routeRawRedeem, http.MethodPost
 		case path == routeAWSCredentials:
 			route, method = routeAWSCredentials, http.MethodPost
+		case path == routeSSHCert:
+			route, method = routeSSHCert, http.MethodPost
 		default:
 			writeControlError(w, http.StatusNotFound, "not_found", "Route not found.", nil)
 			return
@@ -97,9 +111,11 @@ func (m *Manager) AgentHandler() http.Handler {
 			return
 		}
 		start := time.Now()
-		identity, fence, err := m.admit(r, route == routeRequests && r.Method == http.MethodPost)
+		wantFence := (route == routeRequests || route == routeSSHCert) && r.Method == http.MethodPost
+		countSubmission := route == routeRequests && r.Method == http.MethodPost
+		identity, fence, err := m.admit(r, wantFence, countSubmission)
 		if fence != nil {
-			defer identity.core.dropRequestFence(identity.ID(), fence)
+			defer identity.core.dropRequestFence(identity.ID(), fence, countSubmission)
 		}
 		status := http.StatusOK
 		if err != nil {
@@ -217,6 +233,20 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 			return writeOperationError(w, err)
 		}
 		return jsonResponse(w, http.StatusOK, res)
+	case routeSSHCert:
+		var in sshCertRequest
+		if status := readControlJSON(w, r, &in); status != 0 {
+			return status
+		}
+		res, err := c.issueSSHCertificate(r.Context(), identity, in.PublicKey, fence)
+		if err != nil {
+			return writeOperationError(w, err)
+		}
+		return jsonResponse(w, http.StatusOK, sshCertResponse{
+			Certificate: res.Certificate,
+			ValidAfter:  res.ValidAfter,
+			ValidBefore: res.ValidBefore,
+		})
 	}
 	panic("unregistered control route")
 }
@@ -343,6 +373,10 @@ func writeOperationError(w http.ResponseWriter, err error) int {
 		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Use a positive integer up to 2147483647 for defaults.max_redemptions.", nil)
 	case errors.Is(err, errInvalidDefaultIP):
 		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Use a single public IP address for defaults.source_ip.", nil)
+	case errors.Is(err, sshpolicy.ErrSSHNotConfigured):
+		return writeControlError(w, http.StatusNotFound, "ssh_not_configured", "SSH is not configured on this gateway.", nil)
+	case errors.Is(err, sshpolicy.ErrInvalidPublicKey):
+		return writeControlError(w, http.StatusBadRequest, "invalid_public_key", "Send one OpenSSH public key in authorized_keys format.", nil)
 	case errors.Is(err, ErrTooManyPairs):
 		return writeControlError(w, http.StatusBadRequest, "too_many_pairs", "Submit at most 128 pairs in a batch.", nil)
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):

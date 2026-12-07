@@ -799,9 +799,27 @@ func TestConcurrencyRevokeWithChurningChannels(t *testing.T) {
 			if _, err := env.svc.AuthorizeSession(context.Background(), sess.id, sshPairForTest()); err == nil {
 				t.Fatal("AuthorizeSession succeeded after revoke")
 			}
-			if c, err := env.dialAs(concBox+"+"+concAccount, sess); err == nil {
+			if kind == "session" {
+				if c, err := env.dialAs(concBox+"+"+concAccount, sess); err == nil {
+					_ = c.Close()
+					t.Fatal("reconnect after session revoke was accepted")
+				}
+			} else if c, err := env.dialAs(concBox+"+"+concAccount, sess); err != nil {
+				t.Fatalf("reconnect after grant revoke failed handshake: %v", err)
+			} else {
+				s, err := c.NewSession()
+				if err != nil {
+					_ = c.Close()
+					t.Fatalf("NewSession after grant revoke: %v", err)
+				}
+				var stderr bytes.Buffer
+				s.Stderr = &stderr
+				err = s.Run("echo nope")
+				_ = s.Close()
 				_ = c.Close()
-				t.Fatal("reconnect after revoke was accepted")
+				if err == nil || !strings.Contains(stderr.String(), "gw request ssh:"+concBox+":"+concAccount+":exec="+concBox) {
+					t.Fatalf("exec after grant revoke: err=%v stderr=%q", err, stderr.String())
+				}
 			}
 
 			waitFor(t, "upstream execs torn down", func() bool { return env.target.activeExecs.Load() == 0 })
@@ -878,7 +896,11 @@ func TestConcurrencyRevokeGateWithoutWatcher(t *testing.T) {
 				go func() {
 					defer probes.Done()
 					if s, err := c.NewSession(); err == nil {
-						lateChannels.Add(1)
+						if kind == "session" {
+							lateChannels.Add(1)
+						} else if err := s.Run("echo probe"); err == nil {
+							lateExecs.Add(1)
+						}
 						_ = s.Close()
 					}
 				}()
@@ -888,7 +910,7 @@ func TestConcurrencyRevokeGateWithoutWatcher(t *testing.T) {
 				go func() {
 					defer probes.Done()
 					defer s.Close()
-					if err := s.Start("cat"); err == nil {
+					if err := s.Run("echo probe"); err == nil {
 						lateExecs.Add(1)
 					}
 				}()
@@ -1226,7 +1248,27 @@ func TestConcurrencySignTeardown(t *testing.T) {
 			for i, done := range connDone {
 				waitDone(t, fmt.Sprintf("sign connection %d closed by the gateway", i), done)
 			}
-			if c, err := env.dialAs("sign", sess); err == nil {
+			if tc.end == "grant" {
+				c, err := env.dialAs("sign", sess)
+				if err != nil {
+					t.Fatalf("sign@ reconnect after grant revoke: %v", err)
+				}
+				s, err := c.NewSession()
+				if err != nil {
+					_ = c.Close()
+					t.Fatalf("sign@ NewSession after grant revoke: %v", err)
+				}
+				var stdout, stderr bytes.Buffer
+				s.Stdin = strings.NewReader("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n")
+				s.Stdout = &stdout
+				s.Stderr = &stderr
+				err = s.Run("sign")
+				_ = s.Close()
+				_ = c.Close()
+				if err == nil || strings.Contains(stdout.String(), sshSigPrefix) || !strings.Contains(stderr.String(), "gw request sign:commit") {
+					t.Fatalf("sign after grant revoke: err=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+				}
+			} else if c, err := env.dialAs("sign", sess); err == nil {
 				_ = c.Close()
 				t.Fatalf("sign@ reconnect after %s was accepted", tc.end)
 			}

@@ -6,18 +6,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"golang.org/x/crypto/ssh"
+
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
@@ -494,5 +499,161 @@ func TestAgentHetznerScopeUsesFullBatch(t *testing.T) {
 	broad := send(`{"pairs":[` + pair + `]}`).Pairs[0]
 	if broad.Outcome != "new" || broad.GrantID == before.GrantID || broad.Scope != nil {
 		t.Fatalf("scoped batch was mistaken for wide authority: %+v", broad)
+	}
+}
+
+func TestAgentSSHCertificateAndGenerationFence(t *testing.T) {
+	ctx := t.Context()
+
+	// Without SSH CA configured, POST /gw/v1/ssh/cert returns 404.
+	noSSHCfg := concConfig(t)
+	noSSHCfg.SSH = sshpolicy.SSHConfig{}
+	noSSHMgr := newConcManager(t, noSSHCfg)
+	noSSHPeer, _ := enrollTestPeer(t, noSSHMgr)
+	pubKey := concUserPubKey(t)
+	p := controlProblem(t, control(noSSHMgr, ctx, noSSHPeer, http.MethodPost, routeSSHCert, fmt.Sprintf(`{"public_key":%q}`, pubKey)), http.StatusNotFound)
+	if p.Code != "ssh_not_configured" {
+		t.Fatalf("without ssh: code = %q, want ssh_not_configured", p.Code)
+	}
+
+	m := newConcManager(t, concConfig(t))
+	peer, _ := enrollTestPeer(t, m)
+
+	// Method check and SSH docs topic.
+	if out := control(m, ctx, peer, http.MethodGet, routeSSHCert, ""); out.Code != http.StatusMethodNotAllowed || out.Header().Get("Allow") != http.MethodPost {
+		t.Fatalf("GET %s: status=%d allow=%q", routeSSHCert, out.Code, out.Header().Get("Allow"))
+	}
+	if out := control(m, ctx, peer, http.MethodGet, routeDocs+"ssh", ""); out.Code != http.StatusOK || !strings.Contains(out.Body.String(), routeSSHCert) {
+		t.Fatalf("GET %sssh: status=%d", routeDocs, out.Code)
+	}
+
+	// Bad public keys and unknown fields return 400.
+	for _, body := range []string{`{}`, `{"public_key":"not-a-key"}`, `{"public_key":"ssh-ed25519 AAAA","extra":true}`} {
+		if out := control(m, ctx, peer, http.MethodPost, routeSSHCert, body); out.Code != http.StatusBadRequest {
+			t.Fatalf("POST %s with %s: status=%d want 400", routeSSHCert, body, out.Code)
+		}
+	}
+
+	// Valid identity with zero grants can mint a 15-minute SSH certificate.
+	first := controlResult[sshCertResponse](t, control(m, ctx, peer, http.MethodPost, routeSSHCert, fmt.Sprintf(`{"public_key":%q}`, pubKey)), http.StatusOK)
+	pub1, _, _, _, err := ssh.ParseAuthorizedKey([]byte(first.Certificate))
+	if err != nil {
+		t.Fatalf("parse issued cert: %v", err)
+	}
+	cert1, ok := pub1.(*ssh.Certificate)
+	if !ok || len(cert1.ValidPrincipals) != 1 || cert1.KeyId != cert1.ValidPrincipals[0] {
+		t.Fatalf("unexpected SSH certificate: %T", pub1)
+	}
+	if dur := first.ValidBefore.Sub(first.ValidAfter); dur != 15*time.Minute {
+		t.Fatalf("cert lifetime = %v, want 15m", dur)
+	}
+	if _, live := m.SessionLive(cert1.KeyId); !live {
+		t.Fatal("issued zero-grant SSH certificate generation is not live")
+	}
+	// Passing a certificate back to POST /gw/v1/ssh/cert is rejected.
+	if out := control(m, ctx, peer, http.MethodPost, routeSSHCert, fmt.Sprintf(`{"public_key":%q}`, first.Certificate)); out.Code != http.StatusBadRequest {
+		t.Fatalf("re-signing certificate returned %d, want 400", out.Code)
+	}
+
+	// Resetting authority via release all fences the old generation even after a new cert is minted.
+	controlResult[releaseResult](t, control(m, ctx, peer, http.MethodPost, routeRelease, `{"all":true}`), http.StatusOK)
+	if _, live := m.SessionLive(cert1.KeyId); live {
+		t.Fatal("old SSH generation remained live after release all")
+	}
+	second := controlResult[sshCertResponse](t, control(m, ctx, peer, http.MethodPost, routeSSHCert, fmt.Sprintf(`{"public_key":%q}`, pubKey)), http.StatusOK)
+	pub2, _, _, _, err := ssh.ParseAuthorizedKey([]byte(second.Certificate))
+	if err != nil {
+		t.Fatalf("parse second cert: %v", err)
+	}
+	cert2 := pub2.(*ssh.Certificate)
+	if cert2.KeyId == cert1.KeyId {
+		t.Fatal("reset and recreate reused SSH generation")
+	}
+	if _, live := m.SessionLive(cert1.KeyId); live {
+		t.Fatal("old SSH generation became live again after recreate")
+	}
+	if _, live := m.SessionLive(cert2.KeyId); !live {
+		t.Fatal("new SSH generation is not live")
+	}
+}
+
+type blockingBody struct {
+	data    []byte
+	started chan struct{}
+	unblock chan struct{}
+	once    sync.Once
+}
+
+func (b *blockingBody) Read(p []byte) (int, error) {
+	b.once.Do(func() {
+		close(b.started)
+		<-b.unblock
+	})
+	if len(b.data) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, b.data)
+	b.data = b.data[n:]
+	return n, nil
+}
+
+func TestAgentSSHCertFirstMintFencedByReleaseAll(t *testing.T) {
+	ctx := t.Context()
+	pubKey := concUserPubKey(t)
+
+	m := newConcManager(t, concConfig(t))
+	peer, _ := enrollTestPeer(t, m)
+
+	// No active slot exists yet. Pause POST /gw/v1/ssh/cert after HTTP
+	// admission while reading the request body, run release all, then let
+	// body parsing complete: the mint must be fenced (409) and create no slot.
+	body := &blockingBody{
+		data:    fmt.Appendf(nil, `{"public_key":%q}`, pubKey),
+		started: make(chan struct{}),
+		unblock: make(chan struct{}),
+	}
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, enrolled.Origin+routeSSHCert, body)
+	req.TLS = peer.TLS
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.AgentHandler().ServeHTTP(rec, req)
+	}()
+	<-body.started
+	controlResult[releaseResult](t, control(m, ctx, peer, http.MethodPost, routeRelease, `{"all":true}`), http.StatusOK)
+	close(body.unblock)
+	<-done
+
+	problem := controlProblem(t, rec, http.StatusConflict)
+	if problem.Code != "access_changed" {
+		t.Fatalf("fenced SSH cert mint error code = %q, want access_changed", problem.Code)
+	}
+	m.core.mu.Lock()
+	activeCount := len(m.core.active)
+	m.core.mu.Unlock()
+	if activeCount != 0 {
+		t.Fatalf("fenced SSH cert mint created %d active slot(s), want 0", activeCount)
+	}
+}
+
+func TestCheckRestartFieldsRejectsGitSSHToggle(t *testing.T) {
+	base := concConfig(t)
+	base.SSH.Addr = "127.0.0.1:2222"
+	noGit := *base
+	noGit.GitHub.SSHKey = ""
+	withGit := *base
+	withGit.GitHub.SSHKey = "key-1"
+	rotatedGit := *base
+	rotatedGit.GitHub.SSHKey = "key-2"
+
+	if err := checkRestartFields(&noGit, &withGit); err == nil || !strings.Contains(err.Error(), "restart") {
+		t.Fatalf("disabled->enabled Git SSH: err = %v, want restart error", err)
+	}
+	if err := checkRestartFields(&withGit, &noGit); err == nil || !strings.Contains(err.Error(), "restart") {
+		t.Fatalf("enabled->disabled Git SSH: err = %v, want restart error", err)
+	}
+	if err := checkRestartFields(&withGit, &rotatedGit); err != nil {
+		t.Fatalf("rotating Git SSH key rejected: %v", err)
 	}
 }

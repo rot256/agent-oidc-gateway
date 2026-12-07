@@ -167,6 +167,8 @@ func checkRestartFields(old, next *config.Config) error {
 		return errors.New("github.api_base_url change requires restart")
 	case old.SSH.Addr != "" && old.GitHub.SSHUpstreamAddr != next.GitHub.SSHUpstreamAddr:
 		return errors.New("github.ssh_upstream_addr change requires restart")
+	case old.SSH.Addr != "" && (strings.TrimSpace(old.GitHub.SSHKey) != "") != (strings.TrimSpace(next.GitHub.SSHKey) != ""):
+		return errors.New("enabling or disabling Git SSH requires restart")
 	case !slices.Equal(old.Unlock, next.Unlock):
 		return errors.New("unlock principals change requires restart")
 	}

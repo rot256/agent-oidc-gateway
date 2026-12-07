@@ -47,13 +47,6 @@ func (s *Server) authenticateSignUser(pubKey ssh.PublicKey) (*ssh.Permissions, e
 		return nil, errors.New("commit signing is not configured")
 	}
 
-	ctx, cancel := context.WithTimeout(s.baseCtx, s.handshakeTimeout)
-	defer cancel()
-	if _, err := s.authorizeSign(credservice.WithoutGrantActivity(ctx), sessionID); err != nil {
-		s.log.Warn("ssh_auth_rejected", "session", sessionID, "reason", "access_denied", "user", "sign")
-		return nil, errors.New("access denied")
-	}
-
 	return &ssh.Permissions{
 		Extensions: map[string]string{
 			extSessionID: sessionID,
@@ -94,9 +87,15 @@ func (bc *bastionConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Requ
 				"session", bc.sessionID,
 				"reason", signErrorReason(err),
 			)
-			replyRequest(req, false)
-			if errors.Is(err, credservice.ErrInvalidSession) || errors.Is(err, credservice.ErrAccessDenied) {
+			replyRequest(req, true)
+			switch {
+			case errors.Is(err, credservice.ErrInvalidSession):
+				finishChannelError(ch, "gateway: session ended\n")
 				bc.closeAll()
+			case errors.Is(err, sshpolicy.ErrSigningNotConfigured):
+				finishChannelError(ch, "gateway: commit signing is not configured\n")
+			default:
+				finishChannelError(ch, missingGrantStderr(signCommitPair()))
 			}
 			return
 		}
@@ -128,7 +127,7 @@ func (bc *bastionConn) executeSign(ch ssh.Channel) {
 	data, err := io.ReadAll(io.LimitReader(ch, sshpolicy.MaxSignPayloadBytes+1))
 	readTimer.Stop()
 	if err != nil {
-		bc.finishSignError(ch, "failed to read signing payload\n")
+		finishChannelError(ch, "failed to read signing payload\n")
 		return
 	}
 	if len(data) > sshpolicy.MaxSignPayloadBytes {
@@ -137,7 +136,7 @@ func (bc *bastionConn) executeSign(ch ssh.Channel) {
 			"reason", "payload_too_large",
 			"max_bytes", sshpolicy.MaxSignPayloadBytes,
 		)
-		bc.finishSignError(ch, "signing payload exceeds maximum size\n")
+		finishChannelError(ch, "signing payload exceeds maximum size\n")
 		return
 	}
 
@@ -165,11 +164,15 @@ func (bc *bastionConn) executeSign(ch ssh.Channel) {
 			"reason", signErrorReason(err),
 		)
 		if errors.Is(err, credservice.ErrAccessDenied) || errors.Is(err, credservice.ErrInvalidSession) {
-			bc.finishSignError(ch, "access denied\n")
+			if errors.Is(err, credservice.ErrInvalidSession) {
+				finishChannelError(ch, "gateway: session ended\n")
+			} else {
+				finishChannelError(ch, missingGrantStderr(signCommitPair()))
+			}
 			bc.closeAll()
 			return
 		}
-		bc.finishSignError(ch, "commit signing refused\n")
+		finishChannelError(ch, "commit signing refused\n")
 		return
 	}
 
@@ -201,7 +204,11 @@ func (bc *bastionConn) logRefused(event, reqType string) {
 	)
 }
 
-func (bc *bastionConn) finishSignError(ch ssh.Channel, stderrMsg string) {
+func missingGrantStderr(pair grants.Pair) string {
+	return "gateway: access denied: missing " + pair.String() + "; run: " + pair.RequestHint() + "\n"
+}
+
+func finishChannelError(ch ssh.Channel, stderrMsg string) {
 	_, _ = io.WriteString(ch.Stderr(), stderrMsg)
 	_ = ch.CloseWrite()
 	_, _ = ch.SendRequest("exit-status", false, exitStatusPayload(1))

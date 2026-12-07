@@ -7,6 +7,7 @@ separate listener.
 - [Requests](/gw/v1/docs/requests) explains how to inspect, request, and release access.
 - [AWS credentials](/gw/v1/docs/aws) explains how to redeem an AWS grant.
 - [Raw secrets](/gw/v1/docs/raw) explains how to request and redeem a raw secret.
+- [SSH](/gw/v1/docs/ssh) explains SSH certificates, Git transport, commit signing, and box access.
 - [Capabilities](/gw/v1/capabilities) lists this identity and the gateway's configured permissions.
 
 Only enrollment accepts a bootstrap token. Other routes, including these docs,

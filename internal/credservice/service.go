@@ -1353,6 +1353,10 @@ func (c *memoryCore) SessionLive(sessionID string) (<-chan struct{}, bool) {
 }
 
 func (c *memoryCore) IssueSSHCertificate(ctx context.Context, identity Identity, publicKey string) (*sshpolicy.SSHCertificateResult, error) {
+	return c.issueSSHCertificate(ctx, identity, publicKey, nil)
+}
+
+func (c *memoryCore) issueSSHCertificate(ctx context.Context, identity Identity, publicKey string, fence *requestFence) (*sshpolicy.SSHCertificateResult, error) {
 	pub, err := sshpolicy.CheckIssueCertificate(c.sshCASigner, publicKey)
 	if err != nil {
 		return nil, err
@@ -1364,6 +1368,9 @@ func (c *memoryCore) IssueSSHCertificate(ctx context.Context, identity Identity,
 	if err := c.checkIdentityLocked(identity, now); err != nil {
 		return nil, err
 	}
+	if fence != nil && fence.ctx.Err() != nil {
+		return nil, errOperationFenced
+	}
 	s := c.active[identity.ID()]
 	if s == nil || !c.pruneSessionLocked(s, now) {
 		s, err = c.startSlotLocked(identity, now)
@@ -1373,8 +1380,17 @@ func (c *memoryCore) IssueSSHCertificate(ctx context.Context, identity Identity,
 	}
 	// The signer is a local key. Publish the certificate and its live slot
 	// together, ordered against configuration changes and authority reset.
-	validFor := min(s.deadline.Sub(now), identity.principal().NotAfter().Sub(now), sshCertificateTTL)
-	res, serial, err := sshpolicy.IssueCertificate(c.sshCASigner, pub, s.id, now, validFor)
+	validAfter := now.Truncate(time.Second)
+	deadline := earliestDeadline(s.deadline, identity.principal().NotAfter())
+	if maxTTL := now.Add(sshCertificateTTL); maxTTL.Before(deadline) {
+		deadline = maxTTL
+	}
+	validBefore := deadline.Truncate(time.Second)
+	if !validBefore.After(validAfter) {
+		c.pruneSessionLocked(s, now)
+		return nil, errCertificateValidity
+	}
+	res, serial, err := sshpolicy.IssueCertificate(c.sshCASigner, pub, s.id, validAfter, validBefore.Sub(validAfter))
 	if err == nil {
 		err = ctx.Err()
 	}
