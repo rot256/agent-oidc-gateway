@@ -31,8 +31,8 @@ type TokenizeResult struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-// ParseOwnReference validates a full "gwref:own/<name>-<id>" reference or bare
-// "<name>-<id>" identifier and returns the bare "<name>-<id>" part.
+// ParseOwnReference validates a full "gwref:own/<id>" reference or bare "<id>"
+// identifier and returns the bare "<id>" part.
 func ParseOwnReference(input string) (string, error) {
 	ref := strings.TrimPrefix(input, secretpolicy.OwnRefPrefix)
 	if err := secretpolicy.ValidateOwnTokenRef(ref); err != nil {
@@ -42,16 +42,11 @@ func ParseOwnReference(input string) (string, error) {
 }
 
 // Tokenize stores value in gateway memory bound to the current identity and
-// returns its gwref:own/<name>-<id> reference. The request uses a single-use
+// returns its gwref:own/<id> reference. The request uses a single-use
 // HTTP/1.1 connection without retries.
-func (s *GatewaySession) Tokenize(ctx context.Context, name, value string) (TokenizeResult, error) {
+func (s *GatewaySession) Tokenize(ctx context.Context, value string) (TokenizeResult, error) {
 	if err := s.requireInitialized(); err != nil {
 		return TokenizeResult{}, err
-	}
-	if name != "" {
-		if err := secretpolicy.ValidateOwnTokenName(name); err != nil {
-			return TokenizeResult{}, errors.New("invalid name")
-		}
 	}
 	if len(value) == 0 {
 		return TokenizeResult{}, errors.New("secret must not be empty")
@@ -64,10 +59,8 @@ func (s *GatewaySession) Tokenize(ctx context.Context, name, value string) (Toke
 	}
 
 	payload, err := json.Marshal(struct {
-		Name  string `json:"name,omitempty"`
 		Value string `json:"value"`
 	}{
-		Name:  name,
 		Value: value,
 	})
 	if err != nil {

@@ -52,8 +52,12 @@ func TestTokenizeOfflineUsageAndValidation(t *testing.T) {
 		if code != exitOK || out.Len() == 0 || errOut.Len() != 0 {
 			t.Fatalf("gw %v: code=%d stdout=%q stderr=%q", argv, code, out.String(), errOut.String())
 		}
+		if strings.Contains(out.String(), "--name") || !strings.Contains(out.String(), "gwref:own/<id>") {
+			t.Fatalf("gw %v usage output = %q", argv, out.String())
+		}
 	}
 
+	hex32 := strings.Repeat("a", 32)
 	usageCases := []struct {
 		args  []string
 		stdin string
@@ -61,13 +65,17 @@ func TestTokenizeOfflineUsageAndValidation(t *testing.T) {
 		{[]string{"tokenize", "--unknown-RAW_SENTINEL"}, "ok"},
 		{[]string{"tokenize", "--name"}, "ok"},
 		{[]string{"tokenize", "--name="}, "ok"},
+		{[]string{"tokenize", "--name=db-pass"}, "ok"},
+		{[]string{"tokenize", "--name", "db-pass"}, "ok"},
 		{[]string{"tokenize", "--name", "INVALID_RAW_SENTINEL"}, "ok"},
 		{[]string{"tokenize", "positional-RAW_SENTINEL"}, "ok"},
 		{[]string{"tokenize", "--all"}, "ok"},
 		{[]string{"tokenize", "--delete"}, ""},
 		{[]string{"tokenize", "--delete="}, ""},
-		{[]string{"tokenize", "--delete", "--name", "foo", "gwref:own/foo-" + strings.Repeat("a", 32)}, ""},
-		{[]string{"tokenize", "--delete", "--all", "gwref:own/foo-" + strings.Repeat("a", 32)}, ""},
+		{[]string{"tokenize", "--delete", "--name", "foo", "gwref:own/" + hex32}, ""},
+		{[]string{"tokenize", "--delete", "--all", "gwref:own/" + hex32}, ""},
+		{[]string{"tokenize", "--delete", "gwref:own/foo-" + hex32}, ""},
+		{[]string{"tokenize", "--delete", "foo-" + hex32}, ""},
 		{[]string{"tokenize", "--delete", "not-a-ref-RAW_SENTINEL"}, ""},
 		{[]string{"tokenize"}, ""},
 		{[]string{"tokenize"}, "\n"},
@@ -179,7 +187,7 @@ func TestScrubLaunchDiagnosticControlAndMultilineSecrets(t *testing.T) {
 func TestRunExecFailureScrubsOwnValues(t *testing.T) {
 	var stderr bytes.Buffer
 	hex32 := "0123456789abcdef0123456789abcdef"
-	parent := []string{"OWN=gwref:own/db-" + hex32, "LITERAL=keep"}
+	parent := []string{"OWN=gwref:own/" + hex32, "LITERAL=keep"}
 	child := []string{"OWN=could not execute", "LITERAL=program"}
 	values := rawRunValues(parent, child)
 	if code := runExecFailure(&stderr, 126, values...); code != 126 || stderr.String() != "[REDACTED]\n" {
@@ -191,7 +199,6 @@ func TestTokenizeEndToEndRoundTripIsolationAndNoDiskOrLogLeak(t *testing.T) {
 	const (
 		bootstrapToken = "gwc_tokenize_e2e_bootstrap_token_0123456789___A"
 		secretCanary   = "TokenizeE2ECanary-4b8e21 with 'quotes'\nand unicode λ"
-		labelCanary    = "e2e-db-pass"
 	)
 
 	root := t.TempDir()
@@ -317,16 +324,26 @@ func TestTokenizeEndToEndRoundTripIsolationAndNoDiskOrLogLeak(t *testing.T) {
 
 	// Identity A tokenizes a secret with a single trailing newline (like `echo $X | gw tokenize`):
 	// exactly one trailing \n is stripped; internal newline and Unicode are preserved.
-	tokOut, tokErr, code := runGW(workA, baseEnv(workA), []string{"tokenize", "--name", labelCanary}, secretCanary+"\n")
+	tokOut, tokErr, code := runGW(workA, baseEnv(workA), []string{"tokenize"}, secretCanary+"\n")
 	if code != 0 || tokErr != "" {
 		t.Fatalf("gw tokenize failed: code=%d stdout=%q stderr=%q", code, tokOut, tokErr)
 	}
 	ref := strings.TrimSuffix(tokOut, "\n")
-	if !strings.HasPrefix(ref, "gwref:own/"+labelCanary+"-") {
+	ownID, ok := strings.CutPrefix(ref, "gwref:own/")
+	if !ok || secretpolicy.ValidateOwnTokenRef(ownID) != nil {
 		t.Fatalf("unexpected tokenize ref: %q", ref)
 	}
 	if strings.Contains(tokOut, secretCanary) {
 		t.Fatal("gw tokenize printed the secret value")
+	}
+
+	// Legacy --name flag and <name>-<id> references are rejected.
+	if _, _, code := runGW(workA, baseEnv(workA), []string{"tokenize", "--name", "db-pass"}, "rejected"); code != exitUsage {
+		t.Fatalf("gw tokenize --name: code=%d, want %d", code, exitUsage)
+	}
+	if _, _, code := runGW(workA, baseEnv(workA, "MY_SECRET=gwref:own/db-pass-"+ownID),
+		[]string{"run", "/bin/sh", "-c", "exit 0"}, ""); code != exitUsage {
+		t.Fatalf("gw run with legacy named ref: code=%d, want %d", code, exitUsage)
 	}
 
 	// Identity A redeems the reference in gw run; argv ref passes through literally.
@@ -346,7 +363,7 @@ func TestTokenizeEndToEndRoundTripIsolationAndNoDiskOrLogLeak(t *testing.T) {
 		{"double-nl", "keep-one-nl\n\n", "keep-one-nl\n"},
 		{"exact-64k-crlf", strings.Repeat("Z", secretpolicy.MaxOwnTokenValueBytes) + "\r\n", strings.Repeat("Z", secretpolicy.MaxOwnTokenValueBytes)},
 	} {
-		out, errOut, code := runGW(workA, baseEnv(workA), []string{"tokenize", "--name", tc.name}, tc.stdin)
+		out, errOut, code := runGW(workA, baseEnv(workA), []string{"tokenize"}, tc.stdin)
 		if code != 0 || errOut != "" {
 			t.Fatalf("tokenize %s failed: code=%d stderr=%q", tc.name, code, errOut)
 		}
@@ -355,7 +372,13 @@ func TestTokenizeEndToEndRoundTripIsolationAndNoDiskOrLogLeak(t *testing.T) {
 		if code != 0 || gotErr != "" || got != tc.want {
 			t.Fatalf("round trip %s: code=%d got=%dB want=%dB stderr=%q", tc.name, code, len(got), len(tc.want), gotErr)
 		}
-		_, _, _ = runGW(workA, baseEnv(workA), []string{"tokenize", "--delete", r}, "")
+		delArg := r
+		if tc.name == "crlf" {
+			delArg = strings.TrimPrefix(r, "gwref:own/")
+		}
+		if _, delErr, code := runGW(workA, baseEnv(workA), []string{"tokenize", "--delete", delArg}, ""); code != 0 || delErr != "" {
+			t.Fatalf("delete %s (%q): code=%d stderr=%q", tc.name, delArg, code, delErr)
+		}
 	}
 
 	// Identity A can redeem the same reference again (reusable, no budget).
@@ -421,12 +444,12 @@ func TestTokenizeEndToEndRoundTripIsolationAndNoDiskOrLogLeak(t *testing.T) {
 	}
 
 	// Multi-ref delete continues deleting remaining refs even when an earlier ref is missing.
-	refStayOut, _, code := runGW(workA, baseEnv(workA), []string{"tokenize", "--name", "second"}, "second-val")
+	refStayOut, _, code := runGW(workA, baseEnv(workA), []string{"tokenize"}, "second-val")
 	if code != 0 {
 		t.Fatalf("tokenize second failed: %d", code)
 	}
 	refStay := strings.TrimSpace(refStayOut)
-	missingRef := "gwref:own/missing-" + strings.Repeat("0", 32)
+	missingRef := "gwref:own/" + strings.Repeat("0", 32)
 	_, multiErr, code := runGW(workA, baseEnv(workA), []string{"tokenize", "--delete", missingRef, refStay}, "")
 	if code != 1 || multiErr == "" {
 		t.Fatalf("multi-ref delete with missing first: code=%d stderr=%q", code, multiErr)
@@ -440,7 +463,7 @@ func TestTokenizeEndToEndRoundTripIsolationAndNoDiskOrLogLeak(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("tokenize first failed: %d", code)
 	}
-	ref2Out, _, code := runGW(workA, baseEnv(workA), []string{"tokenize", "--name", "second"}, "second-ephemeral")
+	ref2Out, _, code := runGW(workA, baseEnv(workA), []string{"tokenize"}, "second-ephemeral")
 	if code != 0 {
 		t.Fatalf("tokenize second failed: %d", code)
 	}
@@ -467,16 +490,15 @@ func TestTokenizeEndToEndRoundTripIsolationAndNoDiskOrLogLeak(t *testing.T) {
 		t.Fatalf("gw tokenize error diagnostic not scrubbed: code=%d stderr=%q", code, scrubErr.String())
 	}
 
-	// Scan gateway logs and audit tail: secret, label, and ref must never appear.
-	ownID := strings.TrimPrefix(ref, "gwref:own/")
-	for _, forbidden := range []string{secretCanary, "TokenizeE2ECanary", labelCanary, ownID} {
+	// Scan gateway logs and audit tail: secret and ref must never appear.
+	for _, forbidden := range []string{secretCanary, "TokenizeE2ECanary", ownID} {
 		if strings.Contains(logBuf.String(), forbidden) {
 			t.Fatalf("gateway log leaked %q:\n%s", forbidden, logBuf.String())
 		}
 	}
 	for _, entry := range audit.Tail() {
 		for _, attr := range entry.Attrs {
-			if slices.Contains([]string{secretCanary, labelCanary, ownID}, attr.Value) ||
+			if slices.Contains([]string{secretCanary, ownID}, attr.Value) ||
 				strings.Contains(attr.Value, "TokenizeE2ECanary") || strings.Contains(attr.Value, ownID) {
 				t.Fatalf("audit tail leaked %q in %+v", attr.Value, entry)
 			}

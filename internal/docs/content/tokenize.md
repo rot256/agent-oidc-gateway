@@ -1,7 +1,7 @@
 # Tokenized secrets
 
 `gw tokenize` stores an agent-supplied secret in gateway memory and returns a
-`gwref:own/<name>-<id>` reference bound to this workspace's enrolled identity.
+`gwref:own/<id>` reference bound to this workspace's enrolled identity.
 
 ## Store a secret
 
@@ -10,13 +10,11 @@ strips at most one trailing newline (`\n` or `\r\n`), and keeps all other UTF-8
 bytes verbatim (NUL bytes are rejected):
 
 ```sh
-REF="$(generate-secret | gw tokenize --name db-pass)"
+REF="$(generate-secret | gw tokenize)"
 ```
 
-`--name` is optional (1 to 40 lowercase ASCII letters, digits, and hyphens;
-default `secret`). Each value may be up to 64 KiB, and each identity may hold
-at most 64 stored secrets at a time (subject to the gateway's total memory
-budget).
+Each value may be up to 64 KiB, and each identity may hold at most 64 stored
+secrets at a time (subject to the gateway's total memory budget).
 
 ## Use with `gw run`
 
@@ -43,7 +41,8 @@ Stored secrets live only in gateway memory:
 - They are lost when the gateway restarts, locks, or an owner ends the
   identity's active access. `gw release --all` releases grants and pending
   requests without deleting stored secrets.
-- Delete individual secrets or all stored secrets for this identity when done:
+- Delete individual secrets (by `gwref:own/<id>` or bare `<id>`) or all stored
+  secrets for this identity when done:
 
 ```sh
 gw tokenize --delete "$REF"
