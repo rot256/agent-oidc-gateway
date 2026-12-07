@@ -8,11 +8,14 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
+	"net/textproto"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -249,17 +252,16 @@ func (d *ProxyDialer) DialContext(ctx context.Context, network, targetAddr strin
 	}
 
 	br := bufio.NewReader(conn)
-	resp, err := http.ReadResponse(br, connectReq)
+	statusCode, err := readConnectResponseStatus(br)
 	if err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("tlsutil: read CONNECT response: %w", err)
 	}
-	_ = resp.Body.Close()
 
-	// Do not follow CONNECT redirects; require exact 200 OK.
-	if resp.StatusCode != http.StatusOK {
+	// Do not follow CONNECT redirects; accept any 2xx status per RFC 9110 §9.3.6.
+	if statusCode < 200 || statusCode > 299 {
 		_ = conn.Close()
-		return nil, fmt.Errorf("tlsutil: proxy CONNECT rejected with status %d", resp.StatusCode)
+		return nil, fmt.Errorf("tlsutil: proxy CONNECT rejected with status %d", statusCode)
 	}
 
 	stopCancel()
@@ -272,6 +274,44 @@ func (d *ProxyDialer) DialContext(ctx context.Context, network, targetAddr strin
 		return &bufferedConn{Conn: conn, br: br}, nil
 	}
 	return conn, nil
+}
+
+// readConnectResponseStatus parses the HTTP status line and header block of a
+// proxy CONNECT response without interpreting Content-Length or
+// Transfer-Encoding. Per RFC 9110 §9.3.6, a 2xx response to CONNECT has no
+// content and switches immediately to tunnel mode after the empty header line.
+func readConnectResponseStatus(r *bufio.Reader) (int, error) {
+	tp := textproto.NewReader(r)
+	line, err := tp.ReadLine()
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			err = io.ErrUnexpectedEOF
+		}
+		return 0, err
+	}
+	proto, status, ok := strings.Cut(line, " ")
+	if !ok {
+		return 0, errors.New("malformed HTTP response")
+	}
+	if _, _, ok := http.ParseHTTPVersion(proto); !ok {
+		return 0, errors.New("malformed HTTP version")
+	}
+	status = strings.TrimLeft(status, " ")
+	codeStr, _, _ := strings.Cut(status, " ")
+	if len(codeStr) != 3 {
+		return 0, errors.New("malformed HTTP status code")
+	}
+	code, err := strconv.Atoi(codeStr)
+	if err != nil || code < 100 || code > 999 {
+		return 0, errors.New("malformed HTTP status code")
+	}
+	if _, err := tp.ReadMIMEHeader(); err != nil {
+		if errors.Is(err, io.EOF) {
+			err = io.ErrUnexpectedEOF
+		}
+		return 0, err
+	}
+	return code, nil
 }
 
 type bufferedConn struct {

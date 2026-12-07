@@ -919,3 +919,141 @@ func TestConnectProxyDialerDirectBypassHTTPHTTPSRedactionAndDeadlines(t *testing
 		t.Fatal("enrollment client cert leaked to outer HTTPS proxy TLS")
 	}
 }
+
+func TestConnectProxy2xxIgnoresFramingHeaders(t *testing.T) {
+	// RFC 9110 §9.3.6: any 2xx response to CONNECT establishes the tunnel and
+	// carries no content; Content-Length or Transfer-Encoding headers must be
+	// ignored and every byte after the header block belongs to the tunnel.
+	for _, tc := range []struct {
+		name    string
+		headers string
+	}{
+		{
+			name:    "status_200_content_length_1_before_HELLO",
+			headers: "HTTP/1.1 200 Connection Established\r\nContent-Length: 1\r\n\r\n",
+		},
+		{
+			name:    "status_201_content_length_1_before_HELLO",
+			headers: "HTTP/1.1 201 Created\r\nContent-Length: 1\r\n\r\n",
+		},
+		{
+			name:    "status_299_before_HELLO",
+			headers: "HTTP/1.1 299 Tunnel Ready\r\n\r\n",
+		},
+		{
+			name:    "status_200_transfer_encoding_chunked_before_HELLO",
+			headers: "HTTP/1.1 200 Connection Established\r\nTransfer-Encoding: chunked\r\n\r\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			go func() {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer c.Close()
+				br := bufio.NewReader(c)
+				if _, err := http.ReadRequest(br); err != nil {
+					return
+				}
+				_, _ = io.WriteString(c, tc.headers+"HELLO")
+			}()
+
+			d, err := NewProxyDialer(ProxyConfig{HTTPSProxy: "http://" + ln.Addr().String()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn, err := d.DialContext(t.Context(), "tcp", "target.example:443")
+			if err != nil {
+				t.Fatalf("DialContext failed: %v", err)
+			}
+			got, err := io.ReadAll(conn)
+			_ = conn.Close()
+			if err != nil || string(got) != "HELLO" {
+				t.Fatalf("tunnel payload = %q, err=%v; want \"HELLO\"", string(got), err)
+			}
+		})
+	}
+
+	// Positive Content-Length with a silent server waiting for client bytes
+	// (such as TLS waiting for ClientHello) must not block DialContext.
+	t.Run("content_length_with_client_first_tunnel", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		go func() {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			br := bufio.NewReader(c)
+			if _, err := http.ReadRequest(br); err != nil {
+				return
+			}
+			_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 64\r\n\r\n")
+			buf := make([]byte, 4)
+			if _, err := io.ReadFull(br, buf); err != nil || string(buf) != "PING" {
+				return
+			}
+			_, _ = io.WriteString(c, "PONG")
+		}()
+
+		d, err := NewProxyDialer(ProxyConfig{
+			HTTPSProxy:  "http://" + ln.Addr().String(),
+			DialTimeout: 500 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, err := d.DialContext(t.Context(), "tcp", "target.example:443")
+		if err != nil {
+			t.Fatalf("DialContext blocked or failed: %v", err)
+		}
+		defer conn.Close()
+		if _, err := io.WriteString(conn, "PING"); err != nil {
+			t.Fatalf("tunnel write: %v", err)
+		}
+		reply, err := io.ReadAll(conn)
+		if err != nil || string(reply) != "PONG" {
+			t.Fatalf("tunnel reply = %q, err=%v; want \"PONG\"", string(reply), err)
+		}
+	})
+
+	// Non-2xx status boundaries (199 and 300) must still close and reject.
+	for _, badLine := range []string{"HTTP/1.1 199 Info\r\n\r\n", "HTTP/1.1 300 Multiple Choices\r\n\r\n"} {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		go func(resp string) {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			br := bufio.NewReader(c)
+			if _, err := http.ReadRequest(br); err != nil {
+				return
+			}
+			_, _ = io.WriteString(c, resp+"HELLO")
+		}(badLine)
+
+		d, err := NewProxyDialer(ProxyConfig{HTTPSProxy: "http://" + ln.Addr().String()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if conn, err := d.DialContext(t.Context(), "tcp", "target.example:443"); err == nil {
+			_ = conn.Close()
+			t.Fatalf("accepted non-2xx CONNECT response %q", badLine)
+		}
+	}
+}
