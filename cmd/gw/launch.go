@@ -19,7 +19,13 @@ func runProgram(ctx context.Context, argv []string, opts cliOptions) int {
 		fmt.Fprintln(opts.stderr, runUsage)
 		return exitUsage
 	}
-	paths, code := findExecutablePaths(argv[0], opts.getenv)
+	var paths []string
+	var code int
+	if !strings.ContainsRune(argv[0], '/') && (argv[0] == "aws" || argv[0] == "hcloud") {
+		paths, code = findNativeExecutablePaths(argv[0], opts.getenv)
+	} else {
+		paths, code = findExecutablePaths(argv[0], opts.getenv)
+	}
 	if len(paths) == 0 {
 		return runExecFailure(opts.stderr, code)
 	}
@@ -29,7 +35,11 @@ func runProgram(ctx context.Context, argv []string, opts cliOptions) int {
 			path = candidate
 		}
 	}
-	parent := os.Environ()
+	parent, err := withIncrementedWrapDepth(os.Environ())
+	if err != nil {
+		fmt.Fprintf(opts.stderr, "gw run: %s\n", err)
+		return exitError
+	}
 	env, cleanup, err := gwclient.PrepareRun(ctx, opts.sessionOptions(), path, argv, parent)
 	if err != nil {
 		if filepath.Base(argv[0]) == "hcloud" {

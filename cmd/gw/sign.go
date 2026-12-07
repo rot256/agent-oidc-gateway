@@ -33,7 +33,12 @@ func runSignHelper(ctx context.Context, args []string, stderr io.Writer) int {
 }
 
 func execNativeSSHKeygen(args []string, getenv gwclient.GetenvFunc, env []string, stderr io.Writer) int {
-	paths, status := findExecutablePaths("ssh-keygen", getenv)
+	nextEnv, err := withIncrementedWrapDepth(env)
+	if err != nil {
+		fmt.Fprintf(stderr, "gw: %s\n", err)
+		return exitError
+	}
+	paths, status := findNativeExecutablePaths("ssh-keygen", getenv)
 	if len(paths) == 0 {
 		if status == 126 {
 			fmt.Fprintln(stderr, "gw: ssh-keygen is not executable")
@@ -42,7 +47,7 @@ func execNativeSSHKeygen(args []string, getenv gwclient.GetenvFunc, env []string
 		}
 		return status
 	}
-	code := execProgramPaths(paths, status, append([]string{"ssh-keygen"}, args...), env)
+	code := execProgramPaths(paths, status, append([]string{"ssh-keygen"}, args...), nextEnv)
 	if code == 127 {
 		fmt.Fprintln(stderr, "gw: ssh-keygen not found")
 		return 127

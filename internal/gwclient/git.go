@@ -120,7 +120,18 @@ func resolveGitSSHCommand() (string, error) {
 // PrepareGitExec builds the transient routing (and, whenever the active session
 // holds sign:commit, transient commit-signing) environment for `gw git <args>`
 // without parsing Git arguments or writing into repository config.
+// When GW_INTERNAL_GIT_ROUTED is already present in the environment (with any
+// value, including empty), it passes through to native git unchanged (bootstrap
+// credentials still scrubbed); a child that unsets the marker while keeping
+// gw's transient settings gets whatever git does with that environment, the
+// same as plain git.
 func PrepareGitExec(ctx context.Context, args []string, opts GitExecOptions) (GitExecPlan, error) {
+	if _, ok := lookupEnvSlice(opts.Environ, envGitRouted); ok {
+		return GitExecPlan{
+			Args: append([]string(nil), args...),
+			Env:  StripBootstrapEnv(opts.Environ),
+		}, nil
+	}
 	shimCmd, err := resolveGitSSHCommand()
 	if err != nil {
 		return GitExecPlan{}, err

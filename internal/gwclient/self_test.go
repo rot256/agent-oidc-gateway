@@ -1,0 +1,238 @@
+package gwclient
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"testing"
+)
+
+func TestSelfExecutableAndLookPathExcludingSelf(t *testing.T) {
+	selfInfo := SelfExecutableInfo()
+	if selfInfo == nil {
+		t.Fatal("SelfExecutableInfo returned nil")
+	}
+	selfExe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !IsSameFileAs(selfExe, selfInfo) {
+		t.Fatalf("IsSameFileAs(%q, selfInfo) = false, want true", selfExe)
+	}
+
+	dir := t.TempDir()
+	linkDir := filepath.Join(dir, "links")
+	chainDir := filepath.Join(dir, "chain")
+	realDir := filepath.Join(dir, "real")
+	for _, d := range []string{linkDir, chainDir, realDir} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	directLink := filepath.Join(linkDir, "git")
+	if err := os.Symlink(selfExe, directLink); err != nil {
+		t.Fatal(err)
+	}
+	chainedLink := filepath.Join(chainDir, "git")
+	if err := os.Symlink(directLink, chainedLink); err != nil {
+		t.Fatal(err)
+	}
+	realGit := filepath.Join(realDir, "git")
+	if err := os.WriteFile(realGit, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if !IsSameFileAs(directLink, selfInfo) {
+		t.Fatalf("IsSameFileAs(%q, selfInfo) = false, want true", directLink)
+	}
+	if !IsSameFileAs(chainedLink, selfInfo) {
+		t.Fatalf("IsSameFileAs(%q, selfInfo) = false, want true", chainedLink)
+	}
+	if IsSameFileAs(realGit, selfInfo) {
+		t.Fatalf("IsSameFileAs(%q, selfInfo) = true, want false", realGit)
+	}
+
+	// Only self links in PATH -> ErrNotFound.
+	onlySelfEnv := func(k string) string {
+		if k == "PATH" {
+			return chainDir + ":" + linkDir
+		}
+		return ""
+	}
+	if got, err := lookPathExcludingSelf("git", onlySelfEnv); !errors.Is(err, exec.ErrNotFound) {
+		t.Fatalf("lookPathExcludingSelf(only self) = (%q, %v), want ErrNotFound", got, err)
+	}
+
+	// Self links ahead of real binary -> returns real binary.
+	mixedEnv := func(k string) string {
+		if k == "PATH" {
+			return chainDir + ":" + linkDir + ":" + realDir
+		}
+		return ""
+	}
+	got, err := lookPathExcludingSelf("git", mixedEnv)
+	if err != nil {
+		t.Fatalf("lookPathExcludingSelf(mixed): %v", err)
+	}
+	if got != realGit {
+		t.Fatalf("lookPathExcludingSelf(mixed) = %q, want %q", got, realGit)
+	}
+
+	// Relative PATH entries preserve Go's exec.ErrDot rejection after excluding self.
+	t.Chdir(dir)
+	relNonSelfEnv := func(k string) string {
+		if k == "PATH" {
+			return "real:" + realDir
+		}
+		return ""
+	}
+	if got, err := lookPathExcludingSelf("git", relNonSelfEnv); !errors.Is(err, exec.ErrDot) || got != "real/git" {
+		t.Fatalf("lookPathExcludingSelf(relative non-self) = (%q, %v), want (real/git, exec.ErrDot)", got, err)
+	}
+
+	// Relative self symlink is skipped and does not trigger ErrDot before a later absolute binary.
+	relSelfEnv := func(k string) string {
+		if k == "PATH" {
+			return "links:" + realDir
+		}
+		return ""
+	}
+	got, err = lookPathExcludingSelf("git", relSelfEnv)
+	if err != nil || got != realGit {
+		t.Fatalf("lookPathExcludingSelf(relative self then abs real) = (%q, %v), want (%q, nil)", got, err, realGit)
+	}
+}
+
+func TestFindTrustedGitRejectsSelf(t *testing.T) {
+	selfExe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	selfLink := filepath.Join(dir, "git")
+	if err := os.Symlink(selfExe, selfLink); err != nil {
+		t.Fatal(err)
+	}
+	realGit := filepath.Join(dir, "real-git")
+	if err := os.WriteFile(realGit, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	orig := defaultTrustedGitPaths
+	t.Cleanup(func() { defaultTrustedGitPaths = orig })
+
+	// Self link only -> must not select self.
+	defaultTrustedGitPaths = []string{selfLink}
+	if got, err := findTrustedGit(func(string) string { return "" }); !errors.Is(err, exec.ErrNotFound) {
+		t.Fatalf("findTrustedGit(self only) = (%q, %v), want ErrNotFound", got, err)
+	}
+
+	// Self link before real git -> skips self link and picks real git.
+	defaultTrustedGitPaths = []string{selfLink, realGit}
+	got, err := findTrustedGit(func(string) string { return "" })
+	if err != nil {
+		t.Fatalf("findTrustedGit(self then real): %v", err)
+	}
+	if got != realGit {
+		t.Fatalf("findTrustedGit(self then real) = %q, want %q", got, realGit)
+	}
+}
+
+func TestPrepareGitExecNestedPassthrough(t *testing.T) {
+	ownShimCmd, err := resolveGitSSHCommand()
+	if err != nil {
+		t.Fatalf("resolveGitSSHCommand: %v", err)
+	}
+	baseEnv := []string{
+		"PATH=/usr/bin:/bin",
+		"GIT_SSH_COMMAND=ssh -i /caller/key",
+		"GIT_SSH_VARIANT=auto",
+		"GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=user.name",
+		"GIT_CONFIG_VALUE_0=Caller Override",
+	}
+	signEntries := []GitConfigEntry{
+		{Key: "gpg.format", Value: "ssh"},
+		{Key: "gpg.ssh.program", Value: "/usr/local/bin/gw"},
+		{Key: "user.signingKey", Value: "key::ssh-ed25519 AAAA_KEY_ONE"},
+		{Key: "user.name", Value: "Signer One"},
+		{Key: "user.email", Value: "one@example.com"},
+		{Key: "commit.gpgSign", Value: "true"},
+		{Key: "tag.gpgSign", Value: "false"},
+		{Key: "push.gpgSign", Value: "false"},
+	}
+
+	routed, err := buildRoutedGitEnv(baseEnv, "/work", func(string) string { return "" }, ownShimCmd, signEntries, "gen-1")
+	if err != nil {
+		t.Fatalf("buildRoutedGitEnv: %v", err)
+	}
+
+	// 1. Marker set (GW_INTERNAL_GIT_ROUTED=1) -> pure passthrough, scrubbing
+	// bootstrap credentials.
+	withBootstrap := append(slices.Clone(routed), EnvClientToken+"=secret-bootstrap")
+	plan, err := PrepareGitExec(context.Background(), []string{"status"}, GitExecOptions{
+		Cwd:     "/work/sub",
+		Environ: withBootstrap,
+		Getenv:  func(string) string { return "" },
+	})
+	if err != nil {
+		t.Fatalf("nested PrepareGitExec: %v", err)
+	}
+	if !slices.Equal(plan.Args, []string{"status"}) {
+		t.Fatalf("nested plan.Args = %v, want [status]", plan.Args)
+	}
+	if !slices.Equal(plan.Env, routed) {
+		t.Fatalf("nested plan.Env differed from inherited routed env:\n  got:  %v\n  want: %v", plan.Env, routed)
+	}
+	if _, leaked := lookupEnvSlice(plan.Env, EnvClientToken); leaked {
+		t.Fatalf("nested plan.Env leaked %s", EnvClientToken)
+	}
+
+	// 2. Marker set with empty value (GW_INTERNAL_GIT_ROUTED=) -> pure passthrough.
+	emptyMarker := setEnvVar(routed, envGitRouted, "")
+	plan, err = PrepareGitExec(context.Background(), []string{"status"}, GitExecOptions{
+		Cwd:     "/work/sub",
+		Environ: append(slices.Clone(emptyMarker), EnvClientToken+"=secret-bootstrap"),
+		Getenv:  func(string) string { return "" },
+	})
+	if err != nil || !slices.Equal(plan.Env, emptyMarker) {
+		t.Fatalf("empty-marker PrepareGitExec: err=%v, env changed=%v", err, !slices.Equal(plan.Env, emptyMarker))
+	}
+
+	// 3. Marker present with altered GIT_SSH_COMMAND -> pure passthrough.
+	alteredSSH := setEnvVar(routed, "GIT_SSH_COMMAND", "ssh -i /child/key")
+	plan, err = PrepareGitExec(context.Background(), []string{"status"}, GitExecOptions{
+		Cwd:     "/work/sub",
+		Environ: alteredSSH,
+		Getenv:  func(string) string { return "" },
+	})
+	if err != nil || !slices.Equal(plan.Env, alteredSSH) {
+		t.Fatalf("alteredSSH PrepareGitExec: err=%v, env changed=%v", err, !slices.Equal(plan.Env, alteredSSH))
+	}
+
+	// 4. Marker absent -> fresh outer invocation (routes normally).
+	freshDir := t.TempDir()
+	freshEnv := []string{"PATH=/usr/bin:/bin", "GIT_SSH_COMMAND=ssh -i /fresh/key"}
+	freshPlan, err := PrepareGitExec(context.Background(), []string{"status"}, GitExecOptions{
+		Cwd:     freshDir,
+		Environ: freshEnv,
+		Getenv:  func(string) string { return "" },
+	})
+	if err != nil {
+		t.Fatalf("fresh PrepareGitExec: %v", err)
+	}
+	if got, ok := lookupEnvSlice(freshPlan.Env, envGitRouted); !ok || got != "1" {
+		t.Fatalf("fresh PrepareGitExec did not set %s=1: (%q, %v)", envGitRouted, got, ok)
+	}
+	if got, _ := lookupEnvSlice(freshPlan.Env, envGitOrigSSHCmd); got != "ssh -i /fresh/key" {
+		t.Fatalf("fresh %s = %q, want %q", envGitOrigSSHCmd, got, "ssh -i /fresh/key")
+	}
+	if got, _ := lookupEnvSlice(freshPlan.Env, "GIT_CONFIG_COUNT"); got != strconv.Itoa(len(TransientHostConfigEntries())) {
+		t.Fatalf("fresh GIT_CONFIG_COUNT = %q, want %d", got, len(TransientHostConfigEntries()))
+	}
+}

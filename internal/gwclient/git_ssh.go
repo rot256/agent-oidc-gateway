@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -370,7 +369,7 @@ func resolveForeignGitSSH(
 		case origCmd != "" && !isOwnGitSSHCommand(origCmd):
 			launcher = GitForeignSSHLauncher{Kind: "command", Command: origCmd}
 		default:
-			if coreCmd := lookupFileCoreSSHCommand(ctx, opts.Cwd, env); coreCmd != "" && !isOwnGitSSHCommand(coreCmd) {
+			if coreCmd := lookupFileCoreSSHCommand(ctx, opts.Cwd, getenv, env); coreCmd != "" && !isOwnGitSSHCommand(coreCmd) {
 				launcher = GitForeignSSHLauncher{Kind: "command", Command: coreCmd}
 			} else if origSSH != "" {
 				launcher = GitForeignSSHLauncher{Kind: "exec", Command: origSSH}
@@ -394,8 +393,8 @@ func resolveForeignGitSSH(
 	}, nil
 }
 
-func lookupFileCoreSSHCommand(ctx context.Context, cwd string, env []string) string {
-	gitBin, err := exec.LookPath("git")
+func lookupFileCoreSSHCommand(ctx context.Context, cwd string, getenv GetenvFunc, env []string) string {
+	gitBin, err := lookPathExcludingSelf("git", getenv)
 	if err != nil {
 		return ""
 	}

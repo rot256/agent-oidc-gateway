@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -56,18 +57,49 @@ func main() {
 		ctx, stop = signal.NotifyContext(ctx, cancelSignals...)
 	}
 	unregister := context.AfterFunc(ctx, stop)
-	var code int
-	if len(os.Args) > 1 && os.Args[1] == "-Y" {
-		code = runSignHelper(ctx, os.Args[1:], os.Stderr)
-	} else {
-		code = run(ctx, os.Args[1:], "", commandGetenv, os.Stdout, os.Stderr, time.Now)
-	}
+	code := runMain(ctx, os.Args, "", commandGetenv, os.Stdout, os.Stderr, time.Now)
 	unregister()
 	stop()
 	if sigpipeCh != nil {
 		signal.Stop(sigpipeCh)
 	}
 	os.Exit(code)
+}
+
+// isWrappedToolName reports whether name matches a tool subcommand wrapped by
+// gw, so invoking gw through a symlink with that basename runs `gw <name> ...`.
+func isWrappedToolName(name string) bool {
+	switch name {
+	case "aws", "gh", "git", "hcloud", "ssh":
+		return true
+	default:
+		return false
+	}
+}
+
+func runMain(
+	ctx context.Context,
+	argv []string,
+	cwd string,
+	getenv gwclient.GetenvFunc,
+	stdout, stderr io.Writer,
+	nowFn func() time.Time,
+) int {
+	if len(argv) == 0 {
+		return run(ctx, nil, cwd, getenv, stdout, stderr, nowFn)
+	}
+	base := filepath.Base(argv[0])
+	switch {
+	case isWrappedToolName(base):
+		args := make([]string, 0, len(argv))
+		args = append(args, base)
+		args = append(args, argv[1:]...)
+		return run(ctx, args, cwd, getenv, stdout, stderr, nowFn)
+	case len(argv) > 1 && argv[1] == "-Y":
+		return runSignHelper(ctx, argv[1:], stderr)
+	default:
+		return run(ctx, argv[1:], cwd, getenv, stdout, stderr, nowFn)
+	}
 }
 
 func commandGetenv(key string) string {

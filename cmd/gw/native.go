@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -21,7 +22,23 @@ func findExecutable(tool string, getenv gwclient.GetenvFunc) (string, int) {
 	return paths[0], exitOK
 }
 
+func findNativeExecutable(tool string, getenv gwclient.GetenvFunc) (string, int) {
+	paths, code := findNativeExecutablePaths(tool, getenv)
+	if len(paths) == 0 {
+		return "", code
+	}
+	return paths[0], exitOK
+}
+
 func findExecutablePaths(tool string, getenv gwclient.GetenvFunc) ([]string, int) {
+	return findExecutablePathsWithOptions(tool, getenv, false)
+}
+
+func findNativeExecutablePaths(tool string, getenv gwclient.GetenvFunc) ([]string, int) {
+	return findExecutablePathsWithOptions(tool, getenv, true)
+}
+
+func findExecutablePathsWithOptions(tool string, getenv gwclient.GetenvFunc, skipSelf bool) ([]string, int) {
 	if getenv == nil {
 		getenv = commandGetenv
 	}
@@ -32,6 +49,10 @@ func findExecutablePaths(tool string, getenv gwclient.GetenvFunc) ([]string, int
 			return nil, code
 		}
 	}
+	var selfInfo os.FileInfo
+	if skipSelf {
+		selfInfo = gwclient.SelfExecutableInfo()
+	}
 	var paths []string
 	status := 127
 	for dir := range strings.SplitSeq(getenv("PATH"), ":") {
@@ -41,6 +62,9 @@ func findExecutablePaths(tool string, getenv gwclient.GetenvFunc) ([]string, int
 		}
 		switch executableStatus(candidate) {
 		case exitOK:
+			if skipSelf && gwclient.IsSameFileAs(candidate, selfInfo) {
+				continue
+			}
 			paths = append(paths, candidate)
 		case 126:
 			status = 126
@@ -62,7 +86,7 @@ func executableStatus(path string) int {
 }
 
 func resolveNativeTool(tool string, getenv gwclient.GetenvFunc, stderr io.Writer) (string, int) {
-	path, code := findExecutable(tool, getenv)
+	path, code := findNativeExecutable(tool, getenv)
 	switch code {
 	case 126:
 		fmt.Fprintf(stderr, "gw %s: %s is not executable\n", tool, tool)
@@ -72,8 +96,70 @@ func resolveNativeTool(tool string, getenv gwclient.GetenvFunc, stderr io.Writer
 	return path, code
 }
 
+const (
+	envWrapDepth = "GW_WRAP_DEPTH"
+	maxWrapDepth = 16
+)
+
+func parseNextWrapDepth(raw string) (int, error) {
+	if raw == "" {
+		return 1, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("invalid %s; unset %s or check PATH for duplicate gw binaries", envWrapDepth, envWrapDepth)
+	}
+	if n >= maxWrapDepth {
+		return 0, fmt.Errorf("wrapper nesting limit exceeded (max %d); check PATH for duplicate gw binaries", maxWrapDepth)
+	}
+	return n + 1, nil
+}
+
+func checkWrapDepth(getenv gwclient.GetenvFunc) error {
+	if getenv == nil {
+		getenv = commandGetenv
+	}
+	_, err := parseNextWrapDepth(getenv(envWrapDepth))
+	return err
+}
+
+func withIncrementedWrapDepth(environ []string) ([]string, error) {
+	prefix := envWrapDepth + "="
+	raw := ""
+	for _, kv := range environ {
+		if after, ok := strings.CutPrefix(kv, prefix); ok {
+			raw = after
+		}
+	}
+	next, err := parseNextWrapDepth(raw)
+	if err != nil {
+		return nil, err
+	}
+	replaced := false
+	out := make([]string, 0, len(environ)+1)
+	for _, kv := range environ {
+		if strings.HasPrefix(kv, prefix) {
+			if !replaced {
+				out = append(out, prefix+strconv.Itoa(next))
+				replaced = true
+			}
+			continue
+		}
+		out = append(out, kv)
+	}
+	if !replaced {
+		out = append(out, prefix+strconv.Itoa(next))
+	}
+	return out, nil
+}
+
 func execNativeTool(path, tool string, args, environ []string, stderr io.Writer) int {
-	code := execProgram(path, append([]string{tool}, args...), environ)
+	nextEnv, err := withIncrementedWrapDepth(environ)
+	if err != nil {
+		fmt.Fprintf(stderr, "gw %s: %s\n", tool, err)
+		return exitError
+	}
+	code := execProgram(path, append([]string{tool}, args...), nextEnv)
 	if code == 127 {
 		fmt.Fprintf(stderr, "gw %s: %s not found\n", tool, tool)
 		return 127

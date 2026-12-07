@@ -17,8 +17,11 @@ func printGitUsage(w io.Writer) {
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Run git with transient gateway routing for GitHub remotes over SSH.")
 	fmt.Fprintln(w, "Use `gw git` for gateway repositories; nothing is written to repository")
-	fmt.Fprintln(w, "config, and plain `git` uses its normal transport and your own credentials")
-	fmt.Fprintln(w, "(never gateway credentials).")
+	fmt.Fprintln(w, "config, and invoking the native `git` binary outside a wrapped `gw git`")
+	fmt.Fprintln(w, "environment uses its normal transport and your own credentials (never")
+	fmt.Fprintln(w, "gateway credentials). When a `git -> gw` wrapper symlink is earlier in")
+	fmt.Fprintln(w, "PATH, bare `git` invokes `gw git`; call the native binary path or omit the")
+	fmt.Fprintln(w, "wrapper directory from PATH to bypass it.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Longer caller URL rewrites take precedence over gw. On an equal-length")
 	fmt.Fprintln(w, "tie, config-file and GIT_CONFIG_COUNT rules win over gw, while gw wins")
@@ -36,14 +39,20 @@ func printGitUsage(w io.Writer) {
 	fmt.Fprintln(w, "discovered .gw that cannot be opened, an existing .gw with no active")
 	fmt.Fprintln(w, "enrollment or damaged state, expired certificate, missing")
 	fmt.Fprintln(w, "GW_ORIGIN/GW_SERVER_CERT, capabilities errors, or invalid")
-	fmt.Fprintln(w, "GIT_CONFIG_COUNT when signing is required) stops before git starts,")
-	fmt.Fprintln(w, "including for read-only commands such as status.")
+	fmt.Fprintln(w, "GIT_CONFIG_COUNT when signing is required) stops before git starts on a")
+	fmt.Fprintln(w, "fresh invocation, including for read-only commands such as status. When")
+	fmt.Fprintln(w, "gw git is re-entered inside an active gw git environment, it passes")
+	fmt.Fprintln(w, "through to native git unchanged without re-running signing preflight.")
 	fmt.Fprintln(w, "Inherited GIT_AUTHOR_* and GIT_COMMITTER_* variables override user.name and")
 	fmt.Fprintln(w, "user.email in git; if they differ from commit_identity, signing is refused")
 	fmt.Fprintln(w, "(unset them or pass --no-gpg-sign for an unsigned commit).")
 }
 
 func runGit(ctx context.Context, args []string, opts cliOptions) int {
+	if err := checkWrapDepth(opts.getenv); err != nil {
+		fmt.Fprintf(opts.stderr, "gw git: %s\n", err)
+		return exitError
+	}
 	gitBin, code := resolveNativeTool("git", opts.getenv, opts.stderr)
 	if code != exitOK {
 		return code
@@ -133,7 +142,12 @@ func execForeignGitSSH(res gwclient.GitSSHShimResult, getenv gwclient.GetenvFunc
 			return execBinaryOrPATH("ssh", res.ForeignArgs, getenv, env, stderr)
 		}
 		shArgs, shEnv := buildForeignShellExec(cmd, res.ForeignArgs, env)
-		if code := execProgram("/bin/sh", shArgs, shEnv); code == 127 {
+		nextEnv, err := withIncrementedWrapDepth(shEnv)
+		if err != nil {
+			fmt.Fprintf(stderr, "gw git: %s\n", err)
+			return exitSSHError
+		}
+		if code := execProgram("/bin/sh", shArgs, nextEnv); code == 127 {
 			fmt.Fprintln(stderr, "gw git: /bin/sh not found")
 			return 127
 		}
@@ -152,7 +166,12 @@ func execForeignGitSSH(res gwclient.GitSSHShimResult, getenv gwclient.GetenvFunc
 }
 
 func execBinaryOrPATH(name string, args []string, getenv gwclient.GetenvFunc, env []string, stderr io.Writer) int {
-	paths, status := findExecutablePaths(name, getenv)
+	nextEnv, err := withIncrementedWrapDepth(env)
+	if err != nil {
+		fmt.Fprintf(stderr, "gw git: %s\n", err)
+		return exitSSHError
+	}
+	paths, status := findNativeExecutablePaths(name, getenv)
 	if len(paths) == 0 {
 		if status == 126 {
 			fmt.Fprintf(stderr, "gw git: %s is not executable\n", gwclient.SanitizeDisplayText(name))
@@ -163,7 +182,7 @@ func execBinaryOrPATH(name string, args []string, getenv gwclient.GetenvFunc, en
 		}
 		return status
 	}
-	code := execProgramPaths(paths, status, append([]string{name}, args...), env)
+	code := execProgramPaths(paths, status, append([]string{name}, args...), nextEnv)
 	if code == 127 {
 		fmt.Fprintf(stderr, "gw git: %s not found\n", gwclient.SanitizeDisplayText(name))
 		return 127
@@ -173,12 +192,8 @@ func execBinaryOrPATH(name string, args []string, getenv gwclient.GetenvFunc, en
 }
 
 func isSameExecutable(name string, getenv gwclient.GetenvFunc) bool {
-	self, err := os.Executable()
-	if err != nil {
-		return false
-	}
-	selfInfo, err := os.Stat(self)
-	if err != nil {
+	selfInfo := gwclient.SelfExecutableInfo()
+	if selfInfo == nil {
 		return false
 	}
 	candidate := name
@@ -189,9 +204,5 @@ func isSameExecutable(name string, getenv gwclient.GetenvFunc) bool {
 			return false
 		}
 	}
-	candInfo, err := os.Stat(candidate)
-	if err != nil {
-		return false
-	}
-	return os.SameFile(selfInfo, candInfo)
+	return gwclient.IsSameFileAs(candidate, selfInfo)
 }

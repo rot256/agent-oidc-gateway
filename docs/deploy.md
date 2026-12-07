@@ -28,6 +28,40 @@ install -m 0755 "agent-oidc-gateway_${TAG}_linux_${ARCH}" /usr/local/bin/gateway
 
 Check the installed build with `gateway -version`. It prints the version without reading configuration.
 
+### Install the `gw` CLI and wrapper symlinks
+
+Install the `gw` client binary on agent hosts from source or from a release:
+
+```sh
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o gw ./cmd/gw
+install -m 0755 gw /usr/local/bin/gw
+```
+
+Or download a release binary:
+
+```sh
+gh release download "$TAG" \
+  --repo "$REPO" \
+  -p "gw_${TAG}_linux_${ARCH}"
+install -m 0755 "gw_${TAG}_linux_${ARCH}" /usr/local/bin/gw
+```
+
+Check the installed build with `gw --version`.
+
+When `gw` is invoked through a symlink whose basename is one of the wrapped tool subcommands (`aws`, `gh`, `git`, `hcloud`, or `ssh`), it behaves identically to `gw <tool> <args...>`. Create those links during global installation in a dedicated wrapper directory placed earlier in `PATH` than the native tool directories, using plain `ln -s` (without `-f`) so existing native binaries in `/usr/local/bin` or `/usr/bin` are never overwritten:
+
+```sh
+install -d -m 0755 /usr/local/lib/gw/bin
+for tool in aws git hcloud ssh; do
+  ln -s /usr/local/bin/gw "/usr/local/lib/gw/bin/$tool"
+done
+export PATH="/usr/local/lib/gw/bin:$PATH"
+```
+
+A `gh` symlink (`ln -s /usr/local/bin/gw /usr/local/lib/gw/bin/gh`) is also supported as opt-in and left out of the default link set for now because unsupported `gw gh` commands do not fall through to native `gh`.
+
+`gw` never creates these symlinks at runtime. When launching an underlying tool, `gw` skips any `PATH` entry that resolves to the running `gw` executable and caps wrapper handoff depth (`GW_WRAP_DEPTH`, max 16) so overlapping installations cannot loop. To run a native tool directly with your own credentials, invoke its native path (for example `/usr/bin/git`, `/usr/local/bin/aws`, or `/usr/bin/gh`) or omit `/usr/local/lib/gw/bin` from `PATH`; note that a native `git` started inside an already-wrapped `gw git` process still inherits transient `GIT_CONFIG_*` and `GIT_SSH_COMMAND` settings unless cleared.
+
 ## 2. Generate keys and client tokens
 
 Install OpenSSL, OpenSSH client tools, [age](https://github.com/FiloSottile/age) (for `age-keygen` and `age`), and [SOPS](https://github.com/getsops/sops/releases) (tested with 3.13.3).
