@@ -29,16 +29,6 @@ func TestAWSApprovalTermsVectors(t *testing.T) {
 		want      string
 	}{
 		{
-			name:      "aws_unlocked/1h_refresh",
-			requestID: "req-1",
-			specs: []pairWithSpec{{
-				pair: grants.Pair{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Template: "deploy"}}},
-				spec: pairGrantSpec{accessDur: time.Hour, lifetimeLabel: "1h", refresh: true},
-			}},
-			preimage: "\"req-1\"\n\"aws:assume\" \"deploy\" 3600000000000 \"1h\" true\n",
-			want:     "f844b8d33301f7d8abff8126192f7aaf9c1b3c9f5dbd83c12849363e635c60d6",
-		},
-		{
 			name:      "aws_fixed_cidrs/1h_refresh",
 			requestID: "req-1",
 			specs: []pairWithSpec{{

@@ -108,6 +108,20 @@ func TestReloadRejectsSSHListenerAndGitUpstreamChanges(t *testing.T) {
 			t.Fatalf("restart-required %s: %v", tc.field, err)
 		}
 	}
+
+	noGit, withGit, rotatedGit := *cfg, *cfg, *cfg
+	noGit.GitHub.SSHKey = ""
+	withGit.GitHub.SSHKey = "key-1"
+	rotatedGit.GitHub.SSHKey = "key-2"
+	if err := checkRestartFields(&noGit, &withGit); err == nil || !strings.Contains(err.Error(), "restart") {
+		t.Fatalf("disabled->enabled Git SSH: err = %v, want restart error", err)
+	}
+	if err := checkRestartFields(&withGit, &noGit); err == nil || !strings.Contains(err.Error(), "restart") {
+		t.Fatalf("enabled->disabled Git SSH: err = %v, want restart error", err)
+	}
+	if err := checkRestartFields(&withGit, &rotatedGit); err != nil {
+		t.Fatalf("rotating Git SSH key rejected: %v", err)
+	}
 }
 
 func TestReloadForwardingChangeExpiresPendingRequest(t *testing.T) {

@@ -740,24 +740,3 @@ func TestAgentSSHCertFirstMintFencedByReleaseAll(t *testing.T) {
 		t.Fatalf("fenced SSH cert mint created %d active slot(s), want 0", activeCount)
 	}
 }
-
-func TestCheckRestartFieldsRejectsGitSSHToggle(t *testing.T) {
-	base := concConfig(t)
-	base.SSH.Addr = "127.0.0.1:2222"
-	noGit := *base
-	noGit.GitHub.SSHKey = ""
-	withGit := *base
-	withGit.GitHub.SSHKey = "key-1"
-	rotatedGit := *base
-	rotatedGit.GitHub.SSHKey = "key-2"
-
-	if err := checkRestartFields(&noGit, &withGit); err == nil || !strings.Contains(err.Error(), "restart") {
-		t.Fatalf("disabled->enabled Git SSH: err = %v, want restart error", err)
-	}
-	if err := checkRestartFields(&withGit, &noGit); err == nil || !strings.Contains(err.Error(), "restart") {
-		t.Fatalf("enabled->disabled Git SSH: err = %v, want restart error", err)
-	}
-	if err := checkRestartFields(&withGit, &rotatedGit); err != nil {
-		t.Fatalf("rotating Git SSH key rejected: %v", err)
-	}
-}
