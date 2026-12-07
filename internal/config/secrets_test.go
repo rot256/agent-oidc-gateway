@@ -334,42 +334,6 @@ func TestParseStrict_SecretsValidationErrors(t *testing.T) {
 `,
 			wantErr: "CR or LF",
 		},
-		{
-			name: "unenforced paths field rejected",
-			yaml: `secrets:
-  example-api:
-    value: val
-    destinations: [https://api.example.com]
-    inject:
-      header: "Authorization: Bearer {}"
-    paths: { deny: ["/v1/files"] }
-`,
-			wantErr: "paths",
-		},
-		{
-			name: "unenforced profile field rejected",
-			yaml: `secrets:
-  example-api:
-    value: val
-    destinations: [https://api.example.com]
-    inject:
-      header: "Authorization: Bearer {}"
-    profile: inference
-`,
-			wantErr: "profile",
-		},
-		{
-			name: "unenforced models field rejected",
-			yaml: `secrets:
-  example-api:
-    value: val
-    destinations: [https://api.example.com]
-    inject:
-      header: "Authorization: Bearer {}"
-    models: [model-a]
-`,
-			wantErr: "models",
-		},
 	}
 
 	for _, tc := range cases {
@@ -377,6 +341,20 @@ func TestParseStrict_SecretsValidationErrors(t *testing.T) {
 			_, err := ParseStrict(configWithSecretsYAML(t, tc.yaml))
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("ParseStrict error = %v, want substring %q", err, tc.wantErr)
+			}
+		})
+	}
+
+	for _, unknown := range []struct{ field, line string }{
+		{"paths", `paths: { deny: ["/v1/files"] }`},
+		{"profile", `profile: inference`},
+		{"models", `models: [model-a]`},
+	} {
+		t.Run("unenforced "+unknown.field+" field rejected", func(t *testing.T) {
+			y := "secrets:\n  example-api:\n    value: val\n    destinations: [https://api.example.com]\n    inject:\n      header: \"Authorization: Bearer {}\"\n    " + unknown.line + "\n"
+			_, err := ParseStrict(configWithSecretsYAML(t, y))
+			if err == nil || !strings.Contains(err.Error(), unknown.field) {
+				t.Fatalf("ParseStrict error = %v, want substring %q", err, unknown.field)
 			}
 		})
 	}
@@ -390,7 +368,6 @@ func TestParseStrict_CredentialDescriptions(t *testing.T) {
 	if boxesStart < 0 {
 		t.Fatal("sampleConfigYAML layout changed")
 	}
-
 	custom := `boxes:
   box1:
     host: box1.example.internal:22
@@ -424,25 +401,20 @@ secrets:
     inject:
       header: "X-Api-Key: {}"
 `
-
 	cfg, err := ParseStrict([]byte(base[:boxesStart] + custom))
 	if err != nil {
 		t.Fatalf("ParseStrict failed: %v", err)
 	}
-
-	wantBoxDesc := "Linux build host.\n\nRun tests with: ssh box1+agent@gateway.internal make test\n"
-	if got := cfg.Boxes["box1"].Description; got != wantBoxDesc {
-		t.Errorf("box1 description = %q, want %q", got, wantBoxDesc)
-	}
-	if got := cfg.Boxes["box2"].Description; got != "" {
-		t.Errorf("box2 description = %q, want empty", got)
-	}
-
-	wantSecDesc := "Search API token.\nSet EXAMPLE_BASE_URL=https://gateway.internal/fwd/https/api.example.com/v1\nCaveat: rate-limited to 60 req/min.\n"
-	if got := cfg.Secrets["example-api"].Description; got != wantSecDesc {
-		t.Errorf("example-api description = %q, want %q", got, wantSecDesc)
-	}
-	if got := cfg.Secrets["plain-api"].Description; got != "" {
-		t.Errorf("plain-api description = %q, want empty", got)
+	for _, tc := range []struct {
+		name, got, want string
+	}{
+		{"box1", cfg.Boxes["box1"].Description, "Linux build host.\n\nRun tests with: ssh box1+agent@gateway.internal make test\n"},
+		{"box2", cfg.Boxes["box2"].Description, ""},
+		{"example-api", cfg.Secrets["example-api"].Description, "Search API token.\nSet EXAMPLE_BASE_URL=https://gateway.internal/fwd/https/api.example.com/v1\nCaveat: rate-limited to 60 req/min.\n"},
+		{"plain-api", cfg.Secrets["plain-api"].Description, ""},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("%s description = %q, want %q", tc.name, tc.got, tc.want)
+		}
 	}
 }
