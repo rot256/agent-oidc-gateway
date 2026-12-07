@@ -108,6 +108,8 @@ func TestHCloudUsageAndInvalidSettings(t *testing.T) {
 		{[]string{"env", "hcloud", "--out", unsafe}, nil, 2, []string{"clean absolute file path"}},
 		{[]string{"env", "hcloud", "--out", filepath.Join(badWorkspace, "output")}, nil, 1, []string{"output directory:", "0700"}},
 		{[]string{"hcloud", "server", "list"}, map[string]string{"GW_HCLOUD_PROJECT": "!" + unsafe}, 2, []string{"invalid Hetzner selection"}},
+		{[]string{"hcloud", "server", "ssh", "--help"}, map[string]string{"GW_HCLOUD_PROJECT": "!" + unsafe}, 2, []string{"invalid Hetzner selection", "for help, run plain `hcloud <args>` (no gateway needed)"}},
+		{[]string{"run", "hcloud", "server", "ssh", "-h"}, map[string]string{"GW_HCLOUD_PROJECT": "!" + unsafe}, 2, []string{"invalid Hetzner selection", "for help, run plain `hcloud <args>` (no gateway needed)"}},
 		{[]string{"hcloud", "server", "list"}, map[string]string{"GW_DIR": badWorkspace}, 1, []string{"workspace path rejected"}},
 	} {
 		getenv := func(name string) string {

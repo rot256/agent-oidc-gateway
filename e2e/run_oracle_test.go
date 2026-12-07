@@ -144,10 +144,15 @@ func TestRunProviderOracle(t *testing.T) {
 		}
 	}
 	control(append(slices.Clone(base), "GW_CLIENT_TOKEN="+enrolled.Token), "init", "--name", "combined")
+	wantEnrolledVersion := runHCloudOracle(t, work, base, hcloud, "version")
 	for _, prefix := range [][]string{{"hcloud"}, {"run", "hcloud"}} {
-		want := runHCloudOracle(t, work, base, hcloud, "--quiet", "version")
-		got := runHCloudOracle(t, work, hostileLocal, gw, append(prefix, "--quiet", "version")...)
-		requireHCloudOracleResult(t, got, want)
+		got := runHCloudOracle(t, work, hostileLocal, gw, append(slices.Clone(prefix), "version")...)
+		requireHCloudOracleResult(t, got, wantEnrolledVersion)
+		got = runHCloudOracle(t, work, hostileLocal, gw, append(slices.Clone(prefix), "server", "ssh", "--help")...)
+		if got.code != 1 || got.out != "" || !strings.Contains(got.err, "GW_SERVER_CERT") ||
+			!strings.Contains(got.err, "for help, run plain `hcloud <args>` (no gateway needed)") {
+			t.Fatalf("%v server ssh --help with broken pin: %d %q", prefix, got.code, scrubSecrets(got.err))
+		}
 	}
 
 	noGrant := append(slices.Clone(hostileLocal), "GW_SERVER_CERT="+f.gateway.pki.leafCertFn)

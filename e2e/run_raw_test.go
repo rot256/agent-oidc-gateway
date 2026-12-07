@@ -344,6 +344,19 @@ exit 42
 	fail(4, "no matching AWS grant", []string{"RAW_PRIMARY=" + pinned, "GW_AWS_TARGET=fixture", "GW_AWS_SOURCE_IP=1.1.1.1"}, target...)
 	fail(2, "use a public IPv4 or IPv6 source address", []string{"RAW_PRIMARY=" + pinned, "GW_AWS_TARGET=fixture", "GW_AWS_SOURCE_IP=not-an-ip"}, target...)
 	requireEvents()
+	fakeHCloud := filepath.Join(work, "hcloud")
+	writeHCloudOracleFile(t, fakeHCloud, "#!/bin/sh\necho unexpected-hcloud-exec\nexit 99\n", 0o700)
+	must(nil, "request", "hcloud:read=other")
+	for _, helpArg := range []string{"--help", "--help=false"} {
+		got := run([]string{"RAW_PRIMARY=" + pinned}, "run", fakeHCloud, "server", "ssh", helpArg)
+		if got.code != 2 || got.out != "" || !strings.Contains(got.err, "fixture, other") ||
+			!strings.Contains(got.err, "for help, run plain `hcloud <args>` (no gateway needed)") {
+			t.Fatalf("mixed run with ambiguous Hetzner projects and %s: %d %q", helpArg, got.code, scrubSecrets(got.err))
+		}
+	}
+	requireEvents()
+	requireBudget(maxUses - 2)
+	must(nil, "release", "hcloud:read=other")
 	fail(4, "no matching forwarding grant", []string{"RAW_PRIMARY=" + pinned, "FWD=gwref:token/fixture@https://other.invalid"}, target...)
 	requireEvents("mint")
 	fail(2, `service wiring also sets or clears "AWS_CONFIG_FILE"`, append(slices.Clone(providers), "AWS_CONFIG_FILE="+pinned), target...)

@@ -24,36 +24,18 @@ var (
 	ErrHCloudOffline = errors.New("gateway settings for Hetzner are unavailable; enroll with \"gw init\" and set GW_CA_FILE")
 )
 
-// HCloudLocalCommand recognizes native help and local commands whose
-// invocation does not require the service. It never rewrites arguments.
+// HCloudLocalCommand recognizes exact top-level local hcloud invocations that
+// never require gateway credentials. It never rewrites arguments.
 func HCloudLocalCommand(args []string) bool {
 	if len(args) == 0 {
 		return true
 	}
-	seenCommand := false
-	for i := 0; i < len(args); i++ {
-		flag, value, hasValue := strings.Cut(args[i], "=")
-		switch flag {
-		case "--":
-			return false
-		case "--help", "-h", "--version":
-			if !hasValue || value == "true" {
-				return true
-			}
-		case "--config", "--context", "--debug-file", "--endpoint", "--hetzner-endpoint", "--http-timeout", "--poll-interval":
-			if !hasValue {
-				i++ // These native flags take a value in the next argument.
-			}
-		default:
-			if seenCommand || strings.HasPrefix(flag, "-") {
-				continue
-			}
-			seenCommand = true
-			switch flag {
-			case "version", "help", "completion", "context", "config":
-				return true
-			}
-		}
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+		return true
+	}
+	switch args[0] {
+	case "version", "help", "completion", "context", "config":
+		return true
 	}
 	return false
 }

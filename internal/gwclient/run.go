@@ -121,6 +121,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
 	if errors.Is(err, ErrWorkspaceNotFound) && noRefs && !explicitAWS && !explicitHCloud {
 		ws = nil
+		err = nil
 		wantHCloudBearer = false
 	} else if err != nil {
 		return nil, nil, err
@@ -188,6 +189,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		project, projectGrants, err = matchHCloudProject(project, caps.LiveGrants, s.now())
 		if !explicitHCloud && errors.Is(err, ErrHCloudGrant) {
 			wantHCloudBearer = false
+			err = nil
 		} else if err != nil {
 			return nil, nil, err
 		}

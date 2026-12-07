@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
@@ -31,6 +32,9 @@ func runProgram(ctx context.Context, argv []string, opts cliOptions) int {
 	parent := os.Environ()
 	env, cleanup, err := gwclient.PrepareRun(ctx, opts.sessionOptions(), path, argv, parent)
 	if err != nil {
+		if filepath.Base(argv[0]) == "hcloud" {
+			return hcloudLaunchFailure(opts.stderr, "gw run", argv[1:], err)
+		}
 		return launchFailure(opts.stderr, "gw run", err)
 	}
 	if cleanup != nil {

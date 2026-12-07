@@ -7,12 +7,33 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 )
 
-const hcloudEnvUsage = "Usage: gw env hcloud --out /absolute/path"
+const (
+	hcloudEnvUsage = "Usage: gw env hcloud --out /absolute/path"
+	hcloudHelpHint = "for help, run plain `hcloud <args>` (no gateway needed)"
+)
+
+func hasHCloudHelpArg(args []string) bool {
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "-h") || strings.HasPrefix(arg, "--help") {
+			return true
+		}
+	}
+	return false
+}
+
+func hcloudLaunchFailure(stderr io.Writer, command string, args []string, err error, knownSecrets ...string) int {
+	code := launchFailure(stderr, command, err, knownSecrets...)
+	if !errors.Is(err, context.Canceled) && hasHCloudHelpArg(args) {
+		fmt.Fprintln(stderr, hcloudHelpHint)
+	}
+	return code
+}
 
 func runHCloud(ctx context.Context, args []string, opts gwclient.SessionOptions, stderr io.Writer) int {
 	path, code := resolveNativeTool("hcloud", opts.Getenv, stderr)
@@ -30,7 +51,7 @@ func runHCloud(ctx context.Context, args []string, opts gwclient.SessionOptions,
 			}
 			if getenv(gwclient.EnvHCloudProject) != "" ||
 				!errors.Is(err, gwclient.ErrHCloudOffline) && !errors.Is(err, gwclient.ErrHCloudGrant) {
-				return launchFailure(stderr, "gw hcloud", err)
+				return hcloudLaunchFailure(stderr, "gw hcloud", args, err)
 			}
 		}
 	}

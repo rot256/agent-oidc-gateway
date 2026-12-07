@@ -170,8 +170,9 @@ func newHCloudOracleGateway(t *testing.T, settings ...func(*config.Config)) *hcl
 		return s
 	}
 	cloud := upstream(&f.cloud, map[string]string{
-		"/v1/servers":    `{"servers":[` + hcloudOracleServer + `]}`,
-		"/v1/servers/10": `{"server":` + hcloudOracleServer + `}`,
+		"/v1/servers":      `{"servers":[` + hcloudOracleServer + `]}`,
+		"/v1/servers/10":   `{"server":` + hcloudOracleServer + `}`,
+		"/v1/server_types": `{"server_types":[]}`,
 	})
 	storage := upstream(&f.storage, map[string]string{
 		"/v1/storage_boxes": `{"storage_boxes":[]}`,
@@ -593,12 +594,23 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 	checkOK(gwRun(append(slices.Clone(controlEnv), "GW_CLIENT_TOKEN="+enrolled.Token), "init", "--name", "hcloud-oracle"))
 	ungranted := append(slices.Clone(wrapped), "GW_HCLOUD_PROJECT=fixture")
 	wantNoGrant := runHCloudOracle(t, work, offline, hcloud, "server", "list")
+	const wantHelpHint = "for help, run plain `hcloud <args>` (no gateway needed)"
 	for _, prefix := range [][]string{{"hcloud"}, {"run", "hcloud"}} {
 		got := gwRun(wrapped, append(prefix, "server", "list")...)
 		requireHCloudOracleResult(t, got, wantNoGrant)
 		got = gwRun(ungranted, append(prefix, "server", "list")...)
-		if got.code != 4 || got.out != "" || !strings.Contains(got.err, "gw request hcloud:read=fixture") {
+		if got.code != 4 || got.out != "" || !strings.Contains(got.err, "gw request hcloud:read=fixture") || strings.Contains(got.err, wantHelpHint) {
 			t.Fatalf("explicit missing project grant: %d %q", got.code, scrubSecrets(got.err))
+		}
+		for _, helpArgs := range [][]string{
+			{"server", "ssh", "--help"},
+			{"server", "ssh", "--help=1"},
+			{"server", "ssh", "-huops"},
+		} {
+			got = gwRun(ungranted, append(slices.Clone(prefix), helpArgs...)...)
+			if got.code != 4 || got.out != "" || !strings.Contains(got.err, "gw request hcloud:read=fixture") || !strings.Contains(got.err, wantHelpHint) {
+				t.Fatalf("explicit missing project grant with help arg %v: %d %q", helpArgs, got.code, scrubSecrets(got.err))
+			}
 		}
 	}
 	if got := gwRun(ungranted, "env", "hcloud", "--out", filepath.Join(root, "no-grant.env")); got.code != 4 ||
@@ -707,6 +719,9 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		{"storage JSON", []string{"storage-box", "list", "--hetzner-endpoint=" + storageEndpoint, "--output=json"}, "/hetzner/fixture/v1/storage_boxes", 0},
 		{"storage quiet", []string{"--quiet", "storage-box", "list"}, "/hetzner/fixture/v1/storage_boxes", 0},
 		{"SSH literal flags", []string{"server", "ssh", "10", "--", "--context", "--reason", "a b", ""}, "/hcloud/fixture/v1/servers/10", 42},
+		{"SSH help overridden to false", []string{"server", "ssh", "--help", "--help=false", "10"}, "/hcloud/fixture/v1/servers/10", 42},
+		{"SSH remote -h without separator", []string{"server", "ssh", "10", "-h"}, "/hcloud/fixture/v1/servers/10", 42},
+		{"detached flag value -h", []string{"server", "create", "--name", "-h", "--image", "debian-12", "--type", "cx23"}, "/hcloud/fixture/v1/server_types", 1},
 		{"enrolled version", []string{"version"}, "", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -749,6 +764,37 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 		t.Fatalf("sole project inference selected the wrong route: %v", got)
 	}
 	cloud.take()
+	for _, serviceArgs := range [][]string{
+		{"server", "create", "--name", "-h", "--image", "debian-12", "--type", "cx23"},
+		{"server", "ssh", "--help", "--help=false", "10"},
+		{"server", "ssh", "10", "-h"},
+	} {
+		wantService := runHCloudOracle(t, work, native, hcloud, serviceArgs...)
+		directServiceGateway, directServiceCloud := gateway.take(), cloud.take()
+		if len(directServiceGateway) == 0 {
+			t.Fatalf("native baseline %v did not reach the gateway", serviceArgs)
+		}
+		for _, prefix := range [][]string{{"hcloud"}, {"run", "hcloud"}} {
+			got := gwRun(wrapped, append(slices.Clone(prefix), serviceArgs...)...)
+			requireHCloudOracleResult(t, got, wantService)
+			if !slices.Equal(directServiceGateway, gateway.take()) || !slices.Equal(directServiceCloud, cloud.take()) {
+				t.Fatalf("%v %v skipped gateway routing", prefix, serviceArgs)
+			}
+		}
+	}
+	brokenPin := append(slices.Clone(wrapped), "GW_SERVER_CERT=/no-pin")
+	mintsBeforeLocal := mints.Load()
+	for _, localArgs := range [][]string{
+		nil, {"-h"}, {"--help"}, {"version"}, {"help", "server"}, {"completion", "bash"}, {"context", "list"}, {"config", "get", "quiet"},
+	} {
+		wantLocal := runHCloudOracle(t, work, offline, hcloud, localArgs...)
+		for _, prefix := range [][]string{{"hcloud"}, {"run", "hcloud"}} {
+			requireHCloudOracleResult(t, gwRun(brokenPin, append(slices.Clone(prefix), localArgs...)...), wantLocal)
+		}
+	}
+	if mints.Load() != mintsBeforeLocal || len(gateway.take()) != 0 {
+		t.Fatal("exact local hcloud commands contacted the gateway")
+	}
 
 	checkOK(gwRun(controlEnv, "request", "hcloud:read=other"))
 	private := filepath.Join(root, "private 'exports'")
@@ -765,6 +811,34 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 	if got := gwRun(wrapped, "run", "hcloud", "server", "list"); got.code != 2 || got.out != "" ||
 		!strings.Contains(got.err, "GW_HCLOUD_PROJECT") || !strings.Contains(got.err, "fixture, other") {
 		t.Fatalf("generic launch did not report ambiguous project: %d %q", got.code, scrubSecrets(got.err))
+	}
+	var foreignHits atomic.Int32
+	foreignAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		foreignHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"servers":[]}`)
+	}))
+	t.Cleanup(foreignAPI.Close)
+	foreignConfig := filepath.Join(root, "foreign-live.toml")
+	writeHCloudOracleFile(t, foreignConfig, fmt.Sprintf("active_context = \"foreign\"\n[[contexts]]\nname = \"foreign\"\ntoken = %q\n[contexts.preferences]\nendpoint = %q\n",
+		strings.Repeat("f", 64), foreignAPI.URL+"/v1"), 0o600)
+	for _, prefix := range [][]string{{"hcloud"}, {"run", "hcloud"}} {
+		got := gwRun(wrapped, append(slices.Clone(prefix), "server", "ssh", "--help")...)
+		if got.code != 2 || got.out != "" || !strings.Contains(got.err, "fixture, other") || !strings.Contains(got.err, wantHelpHint) {
+			t.Fatalf("ambiguous project with help arg: %d %q", got.code, scrubSecrets(got.err))
+		}
+		got = gwRun(wrapped, append(slices.Clone(prefix), "--config", foreignConfig, "server", "list", "--help=false")...)
+		if got.code != 2 || got.out != "" || !strings.Contains(got.err, "fixture, other") || !strings.Contains(got.err, wantHelpHint) {
+			t.Fatalf("ambiguous project with --config and --help=false: %d %q", got.code, scrubSecrets(got.err))
+		}
+		got = gwRun(append(slices.Clone(wrapped), "GW_HCLOUD_PROJECT=ungranted"),
+			append(slices.Clone(prefix), "--config", foreignConfig, "server", "list", "--help=false")...)
+		if got.code != 4 || got.out != "" || !strings.Contains(got.err, "gw request hcloud:read=ungranted") || !strings.Contains(got.err, wantHelpHint) {
+			t.Fatalf("ungranted project with --config and --help=false: %d %q", got.code, scrubSecrets(got.err))
+		}
+	}
+	if foreignHits.Load() != 0 || len(gateway.take()) != 0 {
+		t.Fatalf("failed preparation executed native hcloud against foreign config (%d calls)", foreignHits.Load())
 	}
 	wrapped = append(wrapped, "GW_HCLOUD_PROJECT=fixture")
 	result := gwRun(wrapped, "env", "hcloud", "--out="+export)
