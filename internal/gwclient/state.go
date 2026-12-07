@@ -1,0 +1,774 @@
+package gwclient
+
+import (
+	"bytes"
+	"crypto/mldsa"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+)
+
+const (
+	formatFilename  = "format"
+	formatMarker    = "gw-state-v1\n"
+	lockFilename    = "lock"
+	currentFilename = "current"
+	gensDirName     = "gens"
+	cfgDirName      = "cfg"
+	keyFilename     = "key.pem"
+	recordFilename  = "record.json"
+
+	recordSchemaVersion = 1
+	maxMetadataBytes    = 128 << 10
+	maxKeyFileBytes     = 32 << 10
+)
+
+var (
+	// ErrNotEnrolled indicates a valid workspace directory exists but has no
+	// published enrollment generation yet.
+	ErrNotEnrolled = errors.New("workspace has no active enrollment; run \"gw init\" to enroll")
+	// ErrGenerationRetired indicates a requested generation is no longer the
+	// workspace's published current generation.
+	ErrGenerationRetired = errors.New("generation is no longer current; rewire or run \"gw init\"")
+)
+
+// Workspace represents an open, security-validated .gw state directory held by
+// an O_DIRECTORY file descriptor.
+type Workspace struct {
+	Path  string
+	dirFD int
+}
+
+// Close releases the workspace directory file descriptor.
+func (w *Workspace) Close() error {
+	if w == nil || w.dirFD < 0 {
+		return nil
+	}
+	fd := w.dirFD
+	w.dirFD = -1
+	return syscall.Close(fd)
+}
+
+// WorkspaceLock holds an active flock on the stable root lock file.
+type WorkspaceLock struct {
+	fd int
+}
+
+// Unlock releases the flock and closes the lock file descriptor.
+func (l *WorkspaceLock) Unlock() error {
+	if l == nil || l.fd < 0 {
+		return nil
+	}
+	fd := l.fd
+	l.fd = -1
+	unlockErr := syscall.Flock(fd, syscall.LOCK_UN)
+	closeErr := syscall.Close(fd)
+	if unlockErr != nil {
+		return unlockErr
+	}
+	return closeErr
+}
+
+// LockExclusive acquires an exclusive flock on the stable root lock file.
+func (w *Workspace) LockExclusive() (*WorkspaceLock, error) {
+	return w.acquireLock(syscall.LOCK_EX)
+}
+
+// LockShared acquires a shared flock on the stable root lock file.
+func (w *Workspace) LockShared() (*WorkspaceLock, error) {
+	return w.acquireLock(syscall.LOCK_SH)
+}
+
+func (w *Workspace) acquireLock(how int) (*WorkspaceLock, error) {
+	if w == nil || w.dirFD < 0 {
+		return nil, errors.New("workspace is closed")
+	}
+	// Open with O_NONBLOCK before fstat so a FIFO in place of lock cannot hang.
+	fd, err := syscall.Openat(w.dirFD, lockFilename, syscall.O_RDWR|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open workspace lock: %w", err)
+	}
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		_ = syscall.Close(fd)
+		return nil, fmt.Errorf("stat workspace lock: %w", err)
+	}
+	if err := validatePrivateFileStat(lockFilename, st, uint32(os.Geteuid())); err != nil {
+		_ = syscall.Close(fd)
+		return nil, err
+	}
+	for {
+		err := syscall.Flock(fd, how)
+		if err == nil {
+			return &WorkspaceLock{fd: fd}, nil
+		}
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		_ = syscall.Close(fd)
+		return nil, fmt.Errorf("flock workspace: %w", err)
+	}
+}
+
+func (w *Workspace) verifyFormatMarker() error {
+	raw, err := readPrivateFileAt(w.dirFD, formatFilename, 64)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return rejectPath("%s is missing format marker (unrecognized directory)", w.Path)
+		}
+		return err
+	}
+	if string(raw) != formatMarker {
+		return rejectPath("%s has unsupported format marker", w.Path)
+	}
+	return nil
+}
+
+// isInitTempName reports whether name matches a staging temp created by
+// writeFileAtomicAt during workspace initialization (.tmp.format.<16hex> or
+// .tmp..gitignore.<16hex>).
+func isInitTempName(name string) bool {
+	for _, prefix := range []string{
+		".tmp." + formatFilename + ".",
+		".tmp." + workspaceGitignore + ".",
+	} {
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		suffix := strings.TrimPrefix(name, prefix)
+		if len(suffix) != 16 {
+			return false
+		}
+		for i := 0; i < len(suffix); i++ {
+			c := suffix[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// validateRecoverablePartialLayout returns nil only if w contains solely a
+// subset of an empty or interrupted initial gw layout: valid 0600 lock, valid
+// 0600 .gitignore with "*\n", valid empty 0700 gens directory, and/or strictly
+// validated 0600 initialization temp files (.tmp.format.<16hex> or
+// .tmp..gitignore.<16hex>). Any other entry causes refusal without modifying
+// the directory.
+func (w *Workspace) validateRecoverablePartialLayout() error {
+	entries, err := listDirNamesAt(w.dirFD)
+	if err != nil {
+		return err
+	}
+	for _, name := range entries {
+		switch {
+		case name == lockFilename:
+			raw, rerr := readPrivateFileAt(w.dirFD, lockFilename, 0)
+			if rerr != nil || len(raw) != 0 {
+				return errors.New("unexpected lock file in partial layout")
+			}
+		case name == workspaceGitignore:
+			raw, rerr := readPrivateFileAt(w.dirFD, workspaceGitignore, 64)
+			if rerr != nil || string(raw) != workspaceIgnoreRules {
+				return errors.New("unexpected .gitignore in partial layout")
+			}
+		case name == gensDirName:
+			gensFD, oerr := openPrivateSubdir(w.dirFD, gensDirName)
+			if oerr != nil {
+				return oerr
+			}
+			sub, lerr := listDirNamesAt(gensFD)
+			_ = syscall.Close(gensFD)
+			if lerr != nil || len(sub) != 0 {
+				return errors.New("non-empty gens directory without format marker")
+			}
+		case isInitTempName(name):
+			// Must be a private regular 0600 uid-owned nlink==1 file <= 64 bytes.
+			if _, rerr := readPrivateFileAt(w.dirFD, name, 64); rerr != nil {
+				return fmt.Errorf("invalid init temp %q: %w", name, rerr)
+			}
+		default:
+			return fmt.Errorf("unrecognized entry %q", name)
+		}
+	}
+	return nil
+}
+
+func (w *Workspace) cleanInitTempsLocked() error {
+	entries, err := listDirNamesAt(w.dirFD)
+	if err != nil {
+		return err
+	}
+	cleaned := false
+	for _, name := range entries {
+		if !isInitTempName(name) {
+			continue
+		}
+		if err := syscall.Unlinkat(w.dirFD, name); err != nil && !errors.Is(err, syscall.ENOENT) {
+			return fmt.Errorf("remove abandoned init temp %s: %w", name, err)
+		}
+		cleaned = true
+	}
+	if cleaned {
+		return syscall.Fsync(w.dirFD)
+	}
+	return nil
+}
+
+func (w *Workspace) initLayout() error {
+	// Create stable lock file first (never replaced once created).
+	if err := w.ensureLockFile(); err != nil {
+		return err
+	}
+	lock, err := w.LockExclusive()
+	if err != nil {
+		return err
+	}
+	defer lock.Unlock()
+
+	// Recheck layout under the exclusive lock: either another concurrent init
+	// finished writing the format marker, or this is a strictly validated
+	// recoverable partial layout whose abandoned init temps can be cleaned.
+	if w.verifyFormatMarker() != nil {
+		if err := w.validateRecoverablePartialLayout(); err != nil {
+			return rejectPath("%s is an unrecognized directory; refusing to modify it (choose a different %s)", w.Path, EnvDir)
+		}
+		if err := w.cleanInitTempsLocked(); err != nil {
+			return err
+		}
+	}
+
+	if err := w.ensureGitignoreLocked(); err != nil {
+		return err
+	}
+	gensFD, err := ensurePrivateSubdir(w.dirFD, gensDirName)
+	if err != nil {
+		return err
+	}
+	if err := syscall.Close(gensFD); err != nil {
+		return err
+	}
+	if err := w.ensureFormatMarkerLocked(); err != nil {
+		return err
+	}
+	return syscall.Fsync(w.dirFD)
+}
+
+func (w *Workspace) ensureLayoutLockedOrExisting() error {
+	if err := w.ensureLockFile(); err != nil {
+		return err
+	}
+	lock, err := w.LockExclusive()
+	if err != nil {
+		return err
+	}
+	defer lock.Unlock()
+
+	if err := w.ensureGitignoreLocked(); err != nil {
+		return err
+	}
+	gensFD, err := ensurePrivateSubdir(w.dirFD, gensDirName)
+	if err != nil {
+		return err
+	}
+	return syscall.Close(gensFD)
+}
+
+func (w *Workspace) ensureGitignoreLocked() error {
+	raw, err := readPrivateFileAt(w.dirFD, workspaceGitignore, 64)
+	if err == nil && string(raw) == workspaceIgnoreRules {
+		return nil
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return writeFileAtomicAt(w.dirFD, workspaceGitignore, []byte(workspaceIgnoreRules))
+}
+
+func (w *Workspace) ensureLockFile() error {
+	fd, err := syscall.Openat(w.dirFD, lockFilename, syscall.O_RDWR|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, fileModePrivate)
+	if err == nil {
+		syncErr := syscall.Fsync(fd)
+		closeErr := syscall.Close(fd)
+		if syncErr != nil {
+			return syncErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		return syscall.Fsync(w.dirFD)
+	}
+	if !errors.Is(err, syscall.EEXIST) {
+		return fmt.Errorf("create workspace lock: %w", err)
+	}
+	// Verify existing lock file with O_NONBLOCK so a FIFO cannot hang.
+	fd, err = syscall.Openat(w.dirFD, lockFilename, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return fmt.Errorf("open workspace lock: %w", err)
+	}
+	defer syscall.Close(fd)
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return err
+	}
+	return validatePrivateFileStat(lockFilename, st, uint32(os.Geteuid()))
+}
+
+func (w *Workspace) ensureFormatMarkerLocked() error {
+	raw, err := readPrivateFileAt(w.dirFD, formatFilename, 64)
+	if err == nil {
+		if string(raw) != formatMarker {
+			return rejectPath("%s has unsupported format marker", w.Path)
+		}
+		return nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return writeFileAtomicAt(w.dirFD, formatFilename, []byte(formatMarker))
+}
+
+// GenerationRecord is the single atomic JSON file storing one generation's
+// certificate, issuer certificate, identity metadata, origin, creation path,
+// and advisory enrollment_expires_at ceiling.
+type GenerationRecord struct {
+	Version             int    `json:"version"`
+	Generation          string `json:"generation"`
+	Origin              string `json:"origin"`
+	WorkspacePath       string `json:"workspace_path"`
+	Name                string `json:"name"`
+	Client              string `json:"client"`
+	PrincipalID         string `json:"principal_id"`
+	Nonce               string `json:"nonce"`
+	IssuerSPKI          string `json:"issuer_spki"`
+	LeafSPKI            string `json:"leaf_spki"`
+	EnrolledAt          string `json:"enrolled_at"`
+	NotBefore           string `json:"not_before"`
+	NotAfter            string `json:"not_after"`
+	EnrollmentExpiresAt string `json:"enrollment_expires_at"`
+	CertificatePEM      string `json:"certificate_pem"`
+	IssuerCertPEM       string `json:"issuer_cert_pem"`
+	UpdatedAt           string `json:"updated_at"`
+}
+
+// LoadedGeneration holds the verified private key, certificates, TLS client
+// cert, and parsed timestamps for a workspace generation.
+type LoadedGeneration struct {
+	ID                  string
+	Dir                 string
+	Record              GenerationRecord
+	PrivateKey          *mldsa.PrivateKey
+	LeafCert            *x509.Certificate
+	IssuerCert          *x509.Certificate
+	ClientTLSCert       tls.Certificate
+	Nonce               [16]byte
+	EnrolledAt          time.Time
+	NotBefore           time.Time
+	NotAfter            time.Time
+	EnrollmentExpiresAt time.Time
+}
+
+func validateGenerationID(id string) error {
+	if len(id) != 32 {
+		return rejectPath("invalid generation ID length %d", len(id))
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return rejectPath("invalid generation ID")
+		}
+	}
+	return nil
+}
+
+func newGenerationID() (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("generate generation ID: %w", err)
+	}
+	return hex.EncodeToString(raw[:]), nil
+}
+
+// CurrentGenerationID returns the active generation ID, or ErrNotEnrolled if
+// no generation has been published yet.
+func (w *Workspace) CurrentGenerationID() (string, error) {
+	raw, err := readPrivateFileAt(w.dirFD, currentFilename, 128)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", ErrNotEnrolled
+		}
+		return "", err
+	}
+	id := strings.TrimSuffix(string(raw), "\n")
+	if err := validateGenerationID(id); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// LoadCurrentGeneration reads and strictly validates the active generation
+// under a shared workspace lock. It does not fail solely because the
+// certificate has expired so callers can distinguish expiry from corruption.
+func (w *Workspace) LoadCurrentGeneration() (*LoadedGeneration, error) {
+	lock, err := w.LockShared()
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Unlock()
+	return w.loadCurrentGenerationLocked()
+}
+
+func (w *Workspace) loadCurrentGenerationLocked() (*LoadedGeneration, error) {
+	genID, err := w.CurrentGenerationID()
+	if err != nil {
+		return nil, err
+	}
+	return w.loadGenerationFilesLocked(genID)
+}
+
+// LoadGeneration reads and strictly validates a specific generation under a
+// shared workspace lock, using the single published `current` pointer as the
+// sole retirement authority: any generation other than `current` is rejected
+// with ErrGenerationRetired immediately, with no separate retirement marker
+// crash window.
+func (w *Workspace) LoadGeneration(genID string) (*LoadedGeneration, error) {
+	if err := validateGenerationID(genID); err != nil {
+		return nil, err
+	}
+	lock, err := w.LockShared()
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Unlock()
+
+	curID, err := w.CurrentGenerationID()
+	if err != nil {
+		return nil, err
+	}
+	if curID != genID {
+		return nil, fmt.Errorf("%w: %s", ErrGenerationRetired, genID)
+	}
+	return w.loadGenerationFilesLocked(genID)
+}
+
+func (w *Workspace) loadGenerationFilesLocked(genID string) (*LoadedGeneration, error) {
+	if err := validateGenerationID(genID); err != nil {
+		return nil, err
+	}
+	gensFD, err := openPrivateSubdir(w.dirFD, gensDirName)
+	if err != nil {
+		return nil, err
+	}
+	defer syscall.Close(gensFD)
+
+	genFD, err := openPrivateSubdir(gensFD, genID)
+	if err != nil {
+		return nil, err
+	}
+	defer syscall.Close(genFD)
+
+	keyPEM, err := readPrivateFileAt(genFD, keyFilename, maxKeyFileBytes)
+	if err != nil {
+		return nil, fmt.Errorf("read generation key: %w", err)
+	}
+	privKey, err := parseMLDSA65PrivateKeyPEM(keyPEM)
+	if err != nil {
+		return nil, fmt.Errorf("parse generation key: %w", err)
+	}
+
+	recBytes, err := readPrivateFileAt(genFD, recordFilename, maxMetadataBytes)
+	if err != nil {
+		return nil, fmt.Errorf("read generation record: %w", err)
+	}
+	rec, err := decodeGenerationRecord(recBytes)
+	if err != nil {
+		return nil, err
+	}
+
+	return validateLoadedGeneration(w.Path, genID, privKey, rec)
+}
+
+func decodeGenerationRecord(data []byte) (GenerationRecord, error) {
+	var rec GenerationRecord
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&rec); err != nil {
+		return GenerationRecord{}, fmt.Errorf("decode generation record: %w", err)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return GenerationRecord{}, errors.New("decode generation record: unexpected trailing data")
+	}
+	return rec, nil
+}
+
+func validateLoadedGeneration(wsPath, genID string, privKey *mldsa.PrivateKey, rec GenerationRecord) (*LoadedGeneration, error) {
+	if rec.Version != recordSchemaVersion {
+		return nil, fmt.Errorf("unsupported generation record version %d", rec.Version)
+	}
+	if rec.Generation != genID {
+		return nil, fmt.Errorf("generation record ID %q does not match directory %q", rec.Generation, genID)
+	}
+	if rec.WorkspacePath != wsPath {
+		return nil, fmt.Errorf("workspace state was created at %s, not %s; run gw init or set %s", rec.WorkspacePath, wsPath, EnvDir)
+	}
+	canonOrigin, err := tlsutil.CanonicalizeOrigin(rec.Origin)
+	if err != nil || canonOrigin.Canonical != rec.Origin {
+		return nil, errors.New("generation record has invalid origin")
+	}
+	if _, _, err := agentpki.ValidateName(rec.Name); err != nil {
+		return nil, fmt.Errorf("generation record name invalid: %w", err)
+	}
+	nonce, err := agentpki.ParseNonceHex(rec.Nonce)
+	if err != nil {
+		return nil, fmt.Errorf("generation record nonce invalid: %w", err)
+	}
+	enrolledAt, err := time.Parse(time.RFC3339Nano, rec.EnrolledAt)
+	if err != nil {
+		return nil, fmt.Errorf("generation record enrolled_at invalid: %w", err)
+	}
+	notBefore, err := time.Parse(time.RFC3339Nano, rec.NotBefore)
+	if err != nil {
+		return nil, fmt.Errorf("generation record not_before invalid: %w", err)
+	}
+	notAfter, err := time.Parse(time.RFC3339Nano, rec.NotAfter)
+	if err != nil {
+		return nil, fmt.Errorf("generation record not_after invalid: %w", err)
+	}
+	enrollmentExpiresAt, err := time.Parse(time.RFC3339Nano, rec.EnrollmentExpiresAt)
+	if err != nil {
+		return nil, fmt.Errorf("generation record enrollment_expires_at invalid: %w", err)
+	}
+
+	issuerCert, err := agentpki.ParseAndValidateCACert([]byte(rec.IssuerCertPEM))
+	if err != nil {
+		return nil, fmt.Errorf("generation issuer cert invalid: %w", err)
+	}
+	leafDERs, err := agentpki.DecodeStrictPEMBlocks([]byte(rec.CertificatePEM), "CERTIFICATE", 1)
+	if err != nil || len(leafDERs) != 1 {
+		return nil, errors.New("generation leaf cert PEM invalid")
+	}
+	leafCert, err := x509.ParseCertificate(leafDERs[0])
+	if err != nil {
+		return nil, fmt.Errorf("parse generation leaf cert: %w", err)
+	}
+	if err := agentpki.ValidateLeafProfile(leafCert); err != nil {
+		return nil, fmt.Errorf("generation leaf cert profile invalid: %w", err)
+	}
+	if !privKey.PublicKey().Equal(leafCert.PublicKey) {
+		return nil, errors.New("generation private key does not match leaf certificate")
+	}
+	if leafCert.Subject.CommonName != rec.Name {
+		return nil, errors.New("generation leaf CN does not match record name")
+	}
+	if err := leafCert.CheckSignatureFrom(issuerCert); err != nil {
+		return nil, fmt.Errorf("generation leaf signature invalid for issuer: %w", err)
+	}
+
+	leafSPKI := agentpki.SPKIDigest(leafCert.RawSubjectPublicKeyInfo)
+	if !agentpki.EqualSPKIDigest(leafSPKI, rec.LeafSPKI) {
+		return nil, errors.New("generation leaf SPKI digest mismatch")
+	}
+	issuerSPKI := agentpki.SPKIDigest(issuerCert.RawSubjectPublicKeyInfo)
+	if !agentpki.EqualSPKIDigest(issuerSPKI, rec.IssuerSPKI) {
+		return nil, errors.New("generation issuer SPKI digest mismatch")
+	}
+	if !leafCert.NotBefore.UTC().Equal(notBefore.UTC()) || !leafCert.NotAfter.UTC().Equal(notAfter.UTC()) {
+		return nil, errors.New("generation record validity timestamps do not match leaf certificate")
+	}
+
+	expectedID := agentpki.ComputePrincipalID(
+		nonce,
+		agentpki.SPKISHA256(issuerCert.RawSubjectPublicKeyInfo),
+		leafCert.RawSubjectPublicKeyInfo,
+		rec.Name,
+		rec.Client,
+		enrolledAt.UTC().UnixNano(),
+	)
+	if expectedID != rec.PrincipalID {
+		return nil, errors.New("generation principal ID does not match verified identity")
+	}
+
+	return &LoadedGeneration{
+		ID:         genID,
+		Dir:        filepath.Join(wsPath, gensDirName, genID),
+		Record:     rec,
+		PrivateKey: privKey,
+		LeafCert:   leafCert,
+		IssuerCert: issuerCert,
+		ClientTLSCert: tls.Certificate{
+			Certificate: [][]byte{bytes.Clone(leafCert.Raw)},
+			PrivateKey:  privKey,
+			Leaf:        leafCert,
+		},
+		Nonce:               nonce,
+		EnrolledAt:          enrolledAt.UTC(),
+		NotBefore:           notBefore.UTC(),
+		NotAfter:            notAfter.UTC(),
+		EnrollmentExpiresAt: enrollmentExpiresAt.UTC(),
+	}, nil
+}
+
+// stageAndPublishGenerationLocked stages a complete new generation (key.pem,
+// record.json, cfg/), fsyncs everything, and atomically publishes `current` in
+// one rename. Prior generation files (including cfg/) remain intact on disk for
+// delayed readers while LoadGeneration immediately rejects any non-current ID.
+// Caller must hold LockExclusive.
+func (w *Workspace) stageAndPublishGenerationLocked(genID string, keyPEM []byte, rec GenerationRecord) (*LoadedGeneration, error) {
+	if err := validateGenerationID(genID); err != nil {
+		return nil, err
+	}
+	privKey, err := parseMLDSA65PrivateKeyPEM(keyPEM)
+	if err != nil {
+		return nil, err
+	}
+	rec.Version = recordSchemaVersion
+	rec.Generation = genID
+	rec.WorkspacePath = w.Path
+	loaded, err := validateLoadedGeneration(w.Path, genID, privKey, rec)
+	if err != nil {
+		return nil, err
+	}
+
+	gensFD, err := ensurePrivateSubdir(w.dirFD, gensDirName)
+	if err != nil {
+		return nil, err
+	}
+	defer syscall.Close(gensFD)
+
+	if err := syscall.Mkdirat(gensFD, genID, dirModePrivate); err != nil {
+		return nil, fmt.Errorf("create generation directory %s: %w", genID, err)
+	}
+	genFD, err := openPrivateSubdir(gensFD, genID)
+	if err != nil {
+		return nil, err
+	}
+	defer syscall.Close(genFD)
+
+	cfgFD, err := ensurePrivateSubdir(genFD, cfgDirName)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Fsync(cfgFD); err != nil {
+		_ = syscall.Close(cfgFD)
+		return nil, err
+	}
+	if err := syscall.Close(cfgFD); err != nil {
+		return nil, err
+	}
+
+	if err := writeFileExclusiveAt(genFD, keyFilename, keyPEM); err != nil {
+		return nil, fmt.Errorf("write generation key: %w", err)
+	}
+
+	recJSON, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("marshal generation record: %w", err)
+	}
+	recJSON = append(recJSON, '\n')
+	if err := writeFileExclusiveAt(genFD, recordFilename, recJSON); err != nil {
+		return nil, fmt.Errorf("write generation record: %w", err)
+	}
+
+	if err := syscall.Fsync(genFD); err != nil {
+		return nil, fmt.Errorf("fsync generation directory: %w", err)
+	}
+	if err := syscall.Fsync(gensFD); err != nil {
+		return nil, fmt.Errorf("fsync gens directory: %w", err)
+	}
+
+	// Single atomic rename publishes the new generation and simultaneously
+	// supersedes any previous generation with zero crash window.
+	if err := writeFileAtomicAt(w.dirFD, currentFilename, []byte(genID+"\n")); err != nil {
+		return nil, fmt.Errorf("publish current generation: %w", err)
+	}
+
+	return loaded, nil
+}
+
+// updateGenerationRecordLocked atomically replaces record.json for genID ONLY
+// if genID is still the active current generation. Caller must hold
+// LockExclusive.
+func (w *Workspace) updateGenerationRecordLocked(genID string, privKey *mldsa.PrivateKey, rec GenerationRecord) (*LoadedGeneration, error) {
+	curID, err := w.CurrentGenerationID()
+	if err != nil {
+		return nil, err
+	}
+	if curID != genID {
+		return nil, fmt.Errorf("%w: generation %s was replaced by %s", ErrGenerationRetired, genID, curID)
+	}
+
+	rec.Version = recordSchemaVersion
+	rec.Generation = genID
+	rec.WorkspacePath = w.Path
+	loaded, err := validateLoadedGeneration(w.Path, genID, privKey, rec)
+	if err != nil {
+		return nil, err
+	}
+
+	gensFD, err := openPrivateSubdir(w.dirFD, gensDirName)
+	if err != nil {
+		return nil, err
+	}
+	defer syscall.Close(gensFD)
+
+	genFD, err := openPrivateSubdir(gensFD, genID)
+	if err != nil {
+		return nil, err
+	}
+	defer syscall.Close(genFD)
+
+	recJSON, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("marshal generation record: %w", err)
+	}
+	recJSON = append(recJSON, '\n')
+	if err := writeFileAtomicAt(genFD, recordFilename, recJSON); err != nil {
+		return nil, fmt.Errorf("update generation record: %w", err)
+	}
+	return loaded, nil
+}
+
+func generateMLDSA65Key() (*mldsa.PrivateKey, []byte, error) {
+	priv, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		return nil, nil, fmt.Errorf("generate ML-DSA-65 key: %w", err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		return nil, nil, fmt.Errorf("marshal ML-DSA-65 PKCS#8 key: %w", err)
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	return priv, keyPEM, nil
+}
+
+func parseMLDSA65PrivateKeyPEM(raw []byte) (*mldsa.PrivateKey, error) {
+	blocks, err := agentpki.DecodeStrictPEMBlocks(raw, "PRIVATE KEY", 1)
+	if err != nil || len(blocks) != 1 {
+		return nil, errors.New("invalid private key PEM")
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(blocks[0])
+	if err != nil {
+		return nil, errors.New("invalid PKCS#8 private key")
+	}
+	priv, ok := parsed.(*mldsa.PrivateKey)
+	if !ok || priv.PublicKey().Parameters() != mldsa.MLDSA65() {
+		return nil, errors.New("private key must be ML-DSA-65")
+	}
+	return priv, nil
+}
