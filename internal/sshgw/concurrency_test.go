@@ -25,6 +25,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
 )
 
 // The tests in this file drive the gateway against an in-process
@@ -72,8 +73,8 @@ type fakeTarget struct {
 
 func startFakeTarget(t *testing.T) *fakeTarget {
 	t.Helper()
-	hostPrivPEM, hostPubAuth := generateEd25519KeyPair(t)
-	acctPrivPEM, acctPubAuth := generateEd25519KeyPair(t)
+	hostPrivPEM, hostPubAuth := sshtest.GenerateEd25519KeyPair(t)
+	acctPrivPEM, acctPubAuth := sshtest.GenerateEd25519KeyPair(t)
 	hostSigner, err := ssh.ParsePrivateKey([]byte(hostPrivPEM))
 	if err != nil {
 		t.Fatal(err)
@@ -331,9 +332,9 @@ func newConcEnv(t *testing.T) *concEnv {
 func newConcEnvWith(t *testing.T, wrap func(*credservice.Manager) sshgw.Authority, opts ...credservice.ManagerOption) *concEnv {
 	t.Helper()
 	target := startFakeTarget(t)
-	gwHostPrivPEM, _ := generateEd25519KeyPair(t)
-	gwCAPrivPEM, _ := generateEd25519KeyPair(t)
-	signPrivPEM, _ := generateEd25519KeyPair(t)
+	gwHostPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+	gwCAPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+	signPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
 	log := auditlog.New(io.Discard, 100)
 	cfg := concConfig(gwHostPrivPEM, gwCAPrivPEM, signPrivPEM, target.addr(), target.hostKeyAuth, target.acctPrivPEM, time.Hour)
 	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log, opts...)
@@ -453,7 +454,7 @@ func newConcSessionWithRefresh(t *testing.T, svc *credservice.Manager, refresh *
 	if err != nil || !res.GrantedImmediately {
 		t.Fatalf("auto-grant request failed: res=%+v err=%v", res, err)
 	}
-	agentPrivPEM, agentPubAuth := generateEd25519KeyPair(t)
+	agentPrivPEM, agentPubAuth := sshtest.GenerateEd25519KeyPair(t)
 	agentSigner, err := ssh.ParsePrivateKey([]byte(agentPrivPEM))
 	if err != nil {
 		t.Fatal(err)
@@ -1289,7 +1290,7 @@ func TestSSHCertificateExpiryClosesAuthenticatedConnections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pem, _ := generateEd25519KeyPair(t)
+	pem, _ := sshtest.GenerateEd25519KeyPair(t)
 	key, err := ssh.ParsePrivateKey([]byte(pem))
 	if err != nil {
 		t.Fatal(err)

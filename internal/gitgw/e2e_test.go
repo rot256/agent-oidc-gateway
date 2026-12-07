@@ -1,13 +1,9 @@
 package gitgw_test
 
 import (
-	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/pem"
 	"fmt"
 	"io"
 	"net"
@@ -39,25 +35,9 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/statuspage"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/statusform"
 )
-
-type syncBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *syncBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *syncBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
 
 type upstreamGitServer struct {
 	addr       string
@@ -70,7 +50,7 @@ type upstreamGitServer struct {
 func startUpstreamGitSSHD(t *testing.T) upstreamGitServer {
 	t.Helper()
 
-	sshdBin := findSSHDBinary()
+	sshdBin := sshtest.FindSSHDBinary()
 	if sshdBin == "" {
 		if os.Getenv("CI") != "" || os.Getenv("GITGW_E2E_REQUIRED") == "1" {
 			t.Fatalf("real sshd binary is required in CI")
@@ -89,8 +69,8 @@ func startUpstreamGitSSHD(t *testing.T) upstreamGitServer {
 		t.Fatal(err)
 	}
 
-	hostPrivPEM, hostPubAuth := generateEd25519KeyPair(t)
-	ownerPrivPEM, ownerPubAuth := generateEd25519KeyPair(t)
+	hostPrivPEM, hostPubAuth := sshtest.GenerateEd25519KeyPair(t)
+	ownerPrivPEM, ownerPubAuth := sshtest.GenerateEd25519KeyPair(t)
 
 	hostKeyPath := filepath.Join(dir, "ssh_host_ed25519_key")
 	authKeysPath := filepath.Join(dir, "authorized_keys")
@@ -132,7 +112,7 @@ exec "$cmd" "$REPOS_DIR/$repo"
 		t.Fatal(err)
 	}
 
-	port := pickFreePort(t)
+	port := sshtest.PickFreePort(t)
 	sshdConf := fmt.Sprintf(`Port %d
 ListenAddress 127.0.0.1
 HostKey %s
@@ -149,21 +129,7 @@ AcceptEnv GIT_PROTOCOL
 		t.Fatal(err)
 	}
 
-	var stderrBuf syncBuffer
-	cmd := exec.Command(sshdBin, "-D", "-e", "-f", cfgPath)
-	cmd.Stderr = &stderrBuf
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start upstream sshd: %v", err)
-	}
-	t.Cleanup(func() {
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
-		_ = cmd.Wait()
-	})
-
-	addr := fmt.Sprintf("127.0.0.1:%d", port)
-	waitForTCP(t, addr, 5*time.Second, &stderrBuf)
+	addr := sshtest.StartSSHD(t, sshdBin, cfgPath, port)
 
 	return upstreamGitServer{
 		addr:       addr,
@@ -223,61 +189,6 @@ func runGitMust(t *testing.T, dir string, extraEnv []string, args ...string) str
 func snapshotRefs(t *testing.T, barePath string) string {
 	t.Helper()
 	return strings.TrimSpace(runGitMust(t, barePath, nil, "for-each-ref", "--format=%(refname) %(objectname)"))
-}
-
-func findSSHDBinary() string {
-	for _, p := range []string{"/usr/sbin/sshd", "/sbin/sshd"} {
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
-			return p
-		}
-	}
-	p, err := exec.LookPath("sshd")
-	if err != nil {
-		return ""
-	}
-	return p
-}
-
-func pickFreePort(t *testing.T) int {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	_ = ln.Close()
-	return port
-}
-
-func waitForTCP(t *testing.T, addr string, timeout time.Duration, logBuf *syncBuffer) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		c, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
-		if err == nil {
-			_ = c.Close()
-			return
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	t.Fatalf("sshd did not start listening on %s within %s:\n%s", addr, timeout, logBuf.String())
-}
-
-func generateEd25519KeyPair(t *testing.T) (privPEM string, pubAuthorized string) {
-	t.Helper()
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	block, err := ssh.MarshalPrivateKey(priv, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sshPub, err := ssh.NewPublicKey(pub)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(pem.EncodeToMemory(block)), strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub)))
 }
 
 type stubUIAuth struct {
@@ -469,11 +380,11 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 	widgetsBare, widgetsMainOID := seedBareRepo(t, upstream.reposDir, "acme", "widgets", "hello widgets\n")
 	otherBare, _ := seedBareRepo(t, upstream.reposDir, "acme", "other", "hello other\n")
 
-	gwHostPrivPEM, _ := generateEd25519KeyPair(t)
-	gwCAPrivPEM, _ := generateEd25519KeyPair(t)
-	_, wrongUpstreamHostPub := generateEd25519KeyPair(t)
+	gwHostPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+	gwCAPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+	_, wrongUpstreamHostPub := sshtest.GenerateEd25519KeyPair(t)
 
-	var logBuf syncBuffer
+	var logBuf sshtest.SyncBuffer
 	log := auditlog.New(&logBuf, 500)
 	uiAuth := &stubUIAuth{}
 
@@ -589,7 +500,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		approveViaStatusUI(t, httpClient, statusTS.URL, uiCookie, reqOut.RequestID)
 	}
 	requestAndApprove([]credservice.PairInput{{Permission: "github:issue", Target: "acme/widgets"}})
-	agentPrivPEM, agentPubAuth := generateEd25519KeyPair(t)
+	agentPrivPEM, agentPubAuth := sshtest.GenerateEd25519KeyPair(t)
 	certOut, err := svc.IssueSSHCertificate(ctx, identity, agentPubAuth)
 	if err != nil {
 		t.Fatal(err)

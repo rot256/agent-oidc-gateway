@@ -15,6 +15,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
 )
 
 // pipeListener is an in-memory net.Listener (of memConns) so the gateway can run inside a
@@ -139,11 +140,11 @@ func TestTimingGrantExpiryClosesBastionConnection(t *testing.T) {
 			access  = 10 * time.Minute
 			recheck = 3 * time.Minute
 		)
-		hostPEM, _ := generateEd25519KeyPair(t)
-		caPEM, _ := generateEd25519KeyPair(t)
-		_, boxHostKey := generateEd25519KeyPair(t)
-		acctPEM, _ := generateEd25519KeyPair(t)
-		signPEM, _ := generateEd25519KeyPair(t)
+		hostPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+		caPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+		_, boxHostKey := sshtest.GenerateEd25519KeyPair(t)
+		acctPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+		signPEM, _ := sshtest.GenerateEd25519KeyPair(t)
 		// The box is never dialled: no exec is run on this connection.
 		cfg := concConfig(hostPEM, caPEM, signPEM, "127.0.0.1:1", boxHostKey, acctPEM, access)
 

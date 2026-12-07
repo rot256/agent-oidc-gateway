@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
 )
 
 // gatedListener hands out a single connection, but only once the test
@@ -72,8 +73,8 @@ func (c *usageConn) Close() error {
 // yields after Close must be closed by Serve without being handled.
 func TestConcurrencyServeAcceptAfterClose(t *testing.T) {
 	env := newConcEnv(t)
-	hostPEM, _ := generateEd25519KeyPair(t)
-	caPEM, _ := generateEd25519KeyPair(t)
+	hostPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+	caPEM, _ := sshtest.GenerateEd25519KeyPair(t)
 	for i := 0; i < concScale(10, 3); i++ {
 		srvSide, clientSide := net.Pipe()
 		conn := &usageConn{Conn: srvSide}

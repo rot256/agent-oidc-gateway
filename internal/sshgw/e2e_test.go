@@ -3,12 +3,10 @@ package sshgw_test
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -38,25 +36,9 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/statuspage"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/statusform"
 )
-
-type syncBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *syncBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *syncBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
 
 // targetBox describes a real OpenSSH server used as the upstream bastion target.
 type targetBox struct {
@@ -97,7 +79,7 @@ func startTargetSSHD(t *testing.T) targetBox {
 		}
 	}
 
-	sshdBin := findSSHDBinary()
+	sshdBin := sshtest.FindSSHDBinary()
 	if sshdBin == "" {
 		if os.Getenv("CI") != "" || os.Getenv("SSHGW_E2E_REQUIRED") == "1" {
 			t.Fatalf("real sshd binary or SSHGW_E2E_HOST is required in CI")
@@ -111,8 +93,8 @@ func startTargetSSHD(t *testing.T) targetBox {
 	}
 
 	dir := t.TempDir()
-	hostPrivPEM, hostPubAuth := generateEd25519KeyPair(t)
-	acctPrivPEM, acctPubAuth := generateEd25519KeyPair(t)
+	hostPrivPEM, hostPubAuth := sshtest.GenerateEd25519KeyPair(t)
+	acctPrivPEM, acctPubAuth := sshtest.GenerateEd25519KeyPair(t)
 
 	hostKeyPath := filepath.Join(dir, "ssh_host_ed25519_key")
 	authKeysPath := filepath.Join(dir, "authorized_keys")
@@ -129,7 +111,7 @@ func startTargetSSHD(t *testing.T) targetBox {
 		t.Fatal(err)
 	}
 
-	port := pickFreePort(t)
+	port := sshtest.PickFreePort(t)
 	sshdConf := fmt.Sprintf(`Port %d
 ListenAddress 127.0.0.1
 HostKey %s
@@ -156,21 +138,7 @@ Subsystem sftp internal-sftp
 		t.Skipf("local sshd lacks mlkem768x25519-sha256: %v", err)
 	}
 
-	var stderrBuf syncBuffer
-	cmd := exec.Command(sshdBin, "-D", "-e", "-f", cfgPath)
-	cmd.Stderr = &stderrBuf
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start sshd: %v", err)
-	}
-	t.Cleanup(func() {
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
-		_ = cmd.Wait()
-	})
-
-	addr := fmt.Sprintf("127.0.0.1:%d", port)
-	waitForTCP(t, addr, 5*time.Second, &stderrBuf)
+	addr := sshtest.StartSSHD(t, sshdBin, cfgPath, port)
 
 	return targetBox{
 		addr:       addr,
@@ -179,61 +147,6 @@ Subsystem sftp internal-sftp
 		privateKey: acctPrivPEM,
 		remoteDir:  remoteDir,
 	}
-}
-
-func findSSHDBinary() string {
-	for _, p := range []string{"/usr/sbin/sshd", "/sbin/sshd"} {
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
-			return p
-		}
-	}
-	p, err := exec.LookPath("sshd")
-	if err != nil {
-		return ""
-	}
-	return p
-}
-
-func pickFreePort(t *testing.T) int {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	_ = ln.Close()
-	return port
-}
-
-func waitForTCP(t *testing.T, addr string, timeout time.Duration, logBuf *syncBuffer) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		c, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
-		if err == nil {
-			_ = c.Close()
-			return
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	t.Fatalf("sshd did not start listening on %s within %s:\n%s", addr, timeout, logBuf.String())
-}
-
-func generateEd25519KeyPair(t *testing.T) (privPEM string, pubAuthorized string) {
-	t.Helper()
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	block, err := ssh.MarshalPrivateKey(priv, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sshPub, err := ssh.NewPublicKey(pub)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(pem.EncodeToMemory(block)), strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub)))
 }
 
 type stubUIAuth struct {
@@ -495,16 +408,16 @@ func (c *miniSFTP) readPacket() (byte, []byte, error) {
 func TestSSHBastionEndToEnd(t *testing.T) {
 	target := startTargetSSHD(t)
 
-	gwHostPrivPEM, _ := generateEd25519KeyPair(t)
-	gwCAPrivPEM, _ := generateEd25519KeyPair(t)
-	_, wrongBoxHostPub := generateEd25519KeyPair(t)
-	otherCAPrivPEM, _ := generateEd25519KeyPair(t)
+	gwHostPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+	gwCAPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+	_, wrongBoxHostPub := sshtest.GenerateEd25519KeyPair(t)
+	otherCAPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
 	otherCASigner, err := ssh.ParsePrivateKey([]byte(otherCAPrivPEM))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	var logBuf syncBuffer
+	var logBuf sshtest.SyncBuffer
 	log := auditlog.New(&logBuf, 500)
 	uiAuth := &stubUIAuth{}
 
@@ -627,7 +540,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 	}
 	approveViaStatusUI(t, httpClient, statusTS.URL, uiCookie, reqOut.RequestID)
 
-	agentPrivPEM, agentPubAuth := generateEd25519KeyPair(t)
+	agentPrivPEM, agentPubAuth := sshtest.GenerateEd25519KeyPair(t)
 	agentSigner, err := ssh.ParsePrivateKey([]byte(agentPrivPEM))
 	if err != nil {
 		t.Fatal(err)
@@ -1045,8 +958,8 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 
 func TestSSHBastionClosesOnGrantExpiry(t *testing.T) {
 	target := startTargetSSHD(t)
-	gwHostPrivPEM, _ := generateEd25519KeyPair(t)
-	gwCAPrivPEM, _ := generateEd25519KeyPair(t)
+	gwHostPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+	gwCAPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
 
 	log := auditlog.New(&bytes.Buffer{}, 100)
 
@@ -1123,7 +1036,7 @@ func TestSSHBastionClosesOnGrantExpiry(t *testing.T) {
 		t.Fatalf("auto-grant request failed: res=%+v err=%v", reqRes, err)
 	}
 
-	agentPrivPEM, agentPubAuth := generateEd25519KeyPair(t)
+	agentPrivPEM, agentPubAuth := sshtest.GenerateEd25519KeyPair(t)
 	agentSigner, _ := ssh.ParsePrivateKey([]byte(agentPrivPEM))
 	certRes, err := svc.IssueSSHCertificate(ctx, identity, agentPubAuth)
 	if err != nil {

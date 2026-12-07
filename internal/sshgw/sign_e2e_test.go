@@ -36,6 +36,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/statuspage"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sshtest"
 )
 
 var ownerTestRSA = sync.OnceValues(func() (*rsa.PrivateKey, error) {
@@ -73,8 +74,8 @@ func TestSSHCommitSigningEndToEnd(t *testing.T) {
 
 func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 	t.Helper()
-	gwHostPrivPEM, _ := generateEd25519KeyPair(t)
-	gwCAPrivPEM, _ := generateEd25519KeyPair(t)
+	gwHostPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+	gwCAPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
 	ownerBlock, err := ssh.MarshalPrivateKey(ownerKey, "")
 	if err != nil {
 		t.Fatal(err)
@@ -86,7 +87,7 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 	ownerSignPrivPEM := string(pem.EncodeToMemory(ownerBlock))
 	ownerSignPubAuth := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(ownerPub)))
 
-	var logBuf syncBuffer
+	var logBuf sshtest.SyncBuffer
 	log := auditlog.New(&logBuf, 500)
 	uiAuth := &stubUIAuth{}
 
@@ -171,7 +172,7 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 	// Helper to issue a session cert for an agent key.
 	issueCert := func(identity credservice.Identity) (privPEM string, certStr string, signer ssh.Signer) {
 		t.Helper()
-		agentPrivPEM, agentPubAuth := generateEd25519KeyPair(t)
+		agentPrivPEM, agentPubAuth := sshtest.GenerateEd25519KeyPair(t)
 		agentSigner, err := ssh.ParsePrivateKey([]byte(agentPrivPEM))
 		if err != nil {
 			t.Fatal(err)
@@ -527,8 +528,8 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 }
 
 func TestSSHSignRefusedWithoutSigningKeyConfigured(t *testing.T) {
-	gwHostPrivPEM, _ := generateEd25519KeyPair(t)
-	gwCAPrivPEM, _ := generateEd25519KeyPair(t)
+	gwHostPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+	gwCAPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
 
 	log := auditlog.New(&bytes.Buffer{}, 100)
 	cfg := &config.Config{
@@ -593,7 +594,7 @@ func TestSSHSignRefusedWithoutSigningKeyConfigured(t *testing.T) {
 		t.Fatalf("auto-grant sign:commit failed: res=%+v err=%v", reqRes, err)
 	}
 
-	agentPrivPEM, agentPubAuth := generateEd25519KeyPair(t)
+	agentPrivPEM, agentPubAuth := sshtest.GenerateEd25519KeyPair(t)
 	agentSigner, _ := ssh.ParsePrivateKey([]byte(agentPrivPEM))
 	certRes, err := svc.IssueSSHCertificate(ctx, identity, agentPubAuth)
 	if err != nil {
@@ -621,9 +622,9 @@ func TestSSHSignRefusedWithoutSigningKeyConfigured(t *testing.T) {
 }
 
 func TestSSHSignClosesAndRefusesOnGrantExpiry(t *testing.T) {
-	gwHostPrivPEM, _ := generateEd25519KeyPair(t)
-	gwCAPrivPEM, _ := generateEd25519KeyPair(t)
-	ownerSignPrivPEM, _ := generateEd25519KeyPair(t)
+	gwHostPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+	gwCAPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
+	ownerSignPrivPEM, _ := sshtest.GenerateEd25519KeyPair(t)
 
 	log := auditlog.New(&bytes.Buffer{}, 100)
 	cfg := &config.Config{
@@ -691,7 +692,7 @@ func TestSSHSignClosesAndRefusesOnGrantExpiry(t *testing.T) {
 		t.Fatalf("auto-grant sign:commit failed: res=%+v err=%v", reqRes, err)
 	}
 
-	agentPrivPEM, agentPubAuth := generateEd25519KeyPair(t)
+	agentPrivPEM, agentPubAuth := sshtest.GenerateEd25519KeyPair(t)
 	agentSigner, _ := ssh.ParsePrivateKey([]byte(agentPrivPEM))
 	certRes, err := svc.IssueSSHCertificate(ctx, identity, agentPubAuth)
 	if err != nil {
