@@ -414,15 +414,15 @@ func TestPublicIPv4DirectAndConnectProxy(t *testing.T) {
 
 func TestPublicIPv4TimeoutAndCancellation(t *testing.T) {
 	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
-
 	stalledSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-release:
-		case <-r.Context().Done():
-		}
+		<-release
+		// Abort without writing a response; returning normally on r.Context().Done()
+		// would send an empty 200 OK if TLS close_notify wakes the server before the
+		// client closes the TCP socket.
+		panic(http.ErrAbortHandler)
 	}))
 	defer stalledSrv.Close()
+	defer close(release)
 	roots := x509.NewCertPool()
 	roots.AddCert(stalledSrv.Certificate())
 
@@ -449,8 +449,9 @@ func TestPublicIPv4TimeoutAndCancellation(t *testing.T) {
 			rootCAs:  roots,
 			timeout:  60 * time.Millisecond,
 		})
-		if err == nil {
-			t.Fatal("stalled server succeeded")
+		var netErr net.Error
+		if !errors.Is(err, context.DeadlineExceeded) && (!errors.As(err, &netErr) || !netErr.Timeout()) {
+			t.Fatalf("stalled server err = %v, want timeout", err)
 		}
 		if elapsed := time.Since(start); elapsed > 2*time.Second {
 			t.Fatalf("builtin server timeout took %v", elapsed)
@@ -482,8 +483,8 @@ func TestPublicIPv4TimeoutAndCancellation(t *testing.T) {
 			rootCAs: roots,
 			timeout: 60 * time.Millisecond,
 		})
-		if err == nil {
-			t.Fatal("stalled HTTPS proxy succeeded")
+		if !errors.Is(err, context.DeadlineExceeded) && (!errors.As(err, &netErr) || !netErr.Timeout()) {
+			t.Fatalf("stalled HTTPS proxy err = %v, want timeout", err)
 		}
 		if elapsed := time.Since(start); elapsed > 2*time.Second {
 			t.Fatalf("builtin proxy timeout took %v", elapsed)
