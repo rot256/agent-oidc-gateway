@@ -52,7 +52,7 @@ func rawRunValues(parent, child []string) []string {
 	names := make(map[string]bool)
 	for _, entry := range parent {
 		name, value, _ := strings.Cut(entry, "=")
-		if strings.HasPrefix(value, "gwref:raw/") {
+		if strings.HasPrefix(value, "gwref:raw/") || strings.HasPrefix(value, "gwref:own/") {
 			names[name] = true
 		}
 	}
@@ -93,13 +93,5 @@ func launchFailure(stderr io.Writer, command string, err error, knownSecrets ...
 }
 
 func scrubLaunchDiagnostic(message string, knownSecrets []string) string {
-	clean := gwclient.SanitizeDisplayText(message)
-	// The message is fixed. Mask it as a whole if a short raw value happens
-	// to match, so aliases cannot repeatedly expand replacement text.
-	for _, value := range knownSecrets {
-		if value != "" && strings.Contains(clean, value) {
-			return "[REDACTED]"
-		}
-	}
-	return clean
+	return gwclient.FormatSafeDiagnostic(message, knownSecrets...)
 }

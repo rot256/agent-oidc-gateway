@@ -153,6 +153,10 @@ func safeRemoteErrorDescription(status int, code string) (string, bool) {
 		return "request not found", true
 	case status == http.StatusNotFound && code == "grant_not_found":
 		return "no live grant matches the specified ID", true
+	case status == http.StatusNotFound && code == "tokenize_not_found":
+		return "stored secret not found", true
+	case status == http.StatusNotFound && code == "own_missing":
+		return "stored secret is missing or expired", true
 	case status == http.StatusMethodNotAllowed && code == "method_not_allowed":
 		return "HTTP method not allowed", true
 	case status == http.StatusConflict && code == "issuer_mismatch":
@@ -172,7 +176,13 @@ func safeRemoteErrorDescription(status int, code string) (string, bool) {
 	case status == http.StatusConflict && code == "workflow_ambiguous":
 		return "more than one workflow matches; use its ID or file name", true
 	case status == http.StatusRequestEntityTooLarge && code == "body_too_large":
-		return "request body exceeds 256 KiB limit", true
+		return "request body exceeds size limit", true
+	case status == http.StatusRequestEntityTooLarge && code == "value_too_large":
+		return "secret exceeds 64 KiB limit", true
+	case status == http.StatusTooManyRequests && code == "tokenize_limit":
+		return "this identity already has 64 stored secrets; delete unused secrets with \"gw tokenize --delete\" and try again", true
+	case status == http.StatusTooManyRequests && code == "tokenize_capacity":
+		return "gateway stored secret memory limit reached; delete unused secrets with \"gw tokenize --delete\" and try again", true
 	case status == http.StatusTooManyRequests && code == "rate_limited":
 		return "rate limit exceeded; retry later", true
 	case status == http.StatusTooManyRequests && code == "limit_reached":
@@ -250,6 +260,7 @@ type SessionOptions struct {
 	Getenv             GetenvFunc
 	Now                func() time.Time
 	Warnings           io.Writer // stderr for CallModeControl warnings only
+	KnownSecrets       []string  // optional secret values scrubbed from emitted warnings
 	checkWorkspace     func(*Workspace) error
 	checkGeneration    func(*Workspace, *LoadedGeneration) error
 }
@@ -267,6 +278,7 @@ type GatewaySession struct {
 	genMu        sync.RWMutex
 	mode         CallMode
 	warnings     io.Writer
+	knownSecrets []string
 	warnMu       sync.Mutex
 	warnedExpiry bool
 
@@ -345,30 +357,32 @@ func (s *GatewaySession) maybeEmitExpiryWarning(exp time.Time) {
 	if s.warnedExpiry {
 		return
 	}
-	if emitEnrollmentExpiryWarning(s.warnings, exp, s.now()) {
+	if emitEnrollmentExpiryWarning(s.warnings, exp, s.now(), s.knownSecrets...) {
 		s.warnedExpiry = true
 	}
 }
 
-func emitEnrollmentExpiryWarning(w io.Writer, exp, now time.Time) bool {
+func emitEnrollmentExpiryWarning(w io.Writer, exp, now time.Time, knownSecrets ...string) bool {
 	if w == nil || exp.IsZero() {
 		return false
 	}
 	rem := exp.Sub(now)
 	switch {
 	case rem <= 0:
-		fmt.Fprintf(w,
-			"gw: warning: recorded enrollment deadline (%s) has passed; if the gateway rejects this identity, run \"gw init\"\n",
+		msg := fmt.Sprintf(
+			"gw: warning: recorded enrollment deadline (%s) has passed; if the gateway rejects this identity, run \"gw init\"",
 			exp.UTC().Format(time.RFC3339),
 		)
+		fmt.Fprintln(w, FormatSafeDiagnostic(msg, knownSecrets...))
 		return true
 	case rem <= enrollmentWarnThreshold:
-		fmt.Fprintf(w,
-			"gw: warning: enrollment expires in %s (%s); run \"gw init\" after it expires, or set %s to enroll a separate workspace sooner\n",
+		msg := fmt.Sprintf(
+			"gw: warning: enrollment expires in %s (%s); run \"gw init\" after it expires, or set %s to enroll a separate workspace sooner",
 			formatRemainingDuration(rem),
 			exp.UTC().Format(time.RFC3339),
 			EnvDir,
 		)
+		fmt.Fprintln(w, FormatSafeDiagnostic(msg, knownSecrets...))
 		return true
 	default:
 		return false
@@ -949,7 +963,8 @@ func openGatewaySession(ctx context.Context, opts SessionOptions, ws *Workspace)
 				return nil, fmt.Errorf("%w at %s; run \"gw init\" to enroll a new identity", ErrCertificateExpired, gen.NotAfter.Format(time.RFC3339))
 			}
 			if opts.Mode == CallModeControl && opts.Warnings != nil {
-				fmt.Fprintf(opts.Warnings, "gw: warning: certificate renewal failed (%s); continuing with current certificate\n", SanitizeDisplayText(advisoryErr.Error()))
+				msg := fmt.Sprintf("gw: warning: certificate renewal failed (%s); continuing with current certificate", advisoryErr.Error())
+				fmt.Fprintln(opts.Warnings, FormatSafeDiagnostic(msg, opts.KnownSecrets...))
 			}
 		}
 	}
@@ -957,7 +972,7 @@ func openGatewaySession(ctx context.Context, opts SessionOptions, ws *Workspace)
 	// Emit <=3d enrollment age warning ONLY on gw's own control verbs.
 	warnedExpiry := false
 	if opts.Mode == CallModeControl && opts.Warnings != nil {
-		warnedExpiry = emitEnrollmentExpiryWarning(opts.Warnings, gen.EnrollmentExpiresAt, nowFn().UTC())
+		warnedExpiry = emitEnrollmentExpiryWarning(opts.Warnings, gen.EnrollmentExpiresAt, nowFn().UTC(), opts.KnownSecrets...)
 	}
 
 	success = true
@@ -970,6 +985,7 @@ func openGatewaySession(ctx context.Context, opts SessionOptions, ws *Workspace)
 		nowFn:        nowFn,
 		mode:         opts.Mode,
 		warnings:     opts.Warnings,
+		knownSecrets: append([]string(nil), opts.KnownSecrets...),
 		warnedExpiry: warnedExpiry,
 	}, nil
 }
