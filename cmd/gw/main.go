@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
@@ -15,13 +18,37 @@ import (
 )
 
 const (
-	exitOK    = 0
-	exitError = 1
-	exitUsage = 2
+	exitOK       = 0
+	exitError    = 1
+	exitUsage    = 2
+	exitPending  = 10
+	exitDeclined = 11
+	exitExpired  = 12
 )
 
+type cliOptions struct {
+	cwd           string
+	getenv        gwclient.GetenvFunc
+	stdin         io.Reader
+	stdout        io.Writer
+	stderr        io.Writer
+	nowFn         func() time.Time
+	resolveAutoIP func(context.Context, gwclient.GetenvFunc) (string, error)
+}
+
 func main() {
-	os.Exit(run(context.Background(), os.Args[1:], "", os.Getenv, os.Stdout, os.Stderr, time.Now))
+	// Convert broken stdout/stderr pipes into syscall.EPIPE errors instead of
+	// terminating on SIGPIPE so writeCheckedOutput can report committed
+	// mutations on stderr and exit 1.
+	sigpipeCh := make(chan os.Signal, 1)
+	signal.Notify(sigpipeCh, syscall.SIGPIPE)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	unregister := context.AfterFunc(ctx, stop)
+	code := run(ctx, os.Args[1:], "", os.Getenv, os.Stdout, os.Stderr, time.Now)
+	unregister()
+	stop()
+	signal.Stop(sigpipeCh)
+	os.Exit(code)
 }
 
 func run(
@@ -32,8 +59,19 @@ func run(
 	stdout, stderr io.Writer,
 	nowFn func() time.Time,
 ) int {
+	return runWithOptions(ctx, args, cliOptions{
+		cwd:    cwd,
+		getenv: getenv,
+		stdin:  os.Stdin,
+		stdout: stdout,
+		stderr: stderr,
+		nowFn:  nowFn,
+	})
+}
+
+func runWithOptions(ctx context.Context, args []string, opts cliOptions) int {
 	if len(args) == 0 {
-		printUsage(stderr)
+		printUsage(opts.stderr)
 		return exitUsage
 	}
 
@@ -42,30 +80,73 @@ func run(
 	switch args[0] {
 	case "--help", "-h", "help":
 		if len(args) > 1 {
-			if args[0] == "help" && len(args) == 2 && args[1] == "init" {
-				printInitUsage(stdout)
-				return exitOK
+			if args[0] == "help" && len(args) == 2 {
+				if printTopicHelp(opts.stdout, args[1]) {
+					return exitOK
+				}
+				fmt.Fprintln(opts.stderr, "gw: unknown help topic; run \"gw --help\" for usage")
+				return exitUsage
 			}
-			fmt.Fprintln(stderr, "gw: unexpected argument; run \"gw --help\" for usage")
+			fmt.Fprintln(opts.stderr, "gw: unexpected argument; run \"gw --help\" for usage")
 			return exitUsage
 		}
-		printUsage(stdout)
+		printUsage(opts.stdout)
 		return exitOK
 
 	case "--version":
 		if len(args) > 1 {
-			fmt.Fprintln(stderr, "gw: unexpected argument; run \"gw --help\" for usage")
+			fmt.Fprintln(opts.stderr, "gw: unexpected argument; run \"gw --help\" for usage")
 			return exitUsage
 		}
-		fmt.Fprintf(stdout, "gw %s\n", buildinfo.Version)
+		fmt.Fprintf(opts.stdout, "gw %s\n", buildinfo.Version)
 		return exitOK
 
 	case "init":
-		return runInit(ctx, args[1:], cwd, getenv, stdout, stderr, nowFn)
+		return runInit(ctx, args[1:], opts.cwd, opts.getenv, opts.stdout, opts.stderr, opts.nowFn)
+
+	case "request":
+		return runRequest(ctx, args[1:], opts)
+
+	case "status":
+		return runStatus(ctx, args[1:], opts)
+
+	case "release":
+		return runRelease(ctx, args[1:], opts)
+
+	case "caps":
+		return runCaps(ctx, args[1:], opts)
+
+	case "docs":
+		return runDocs(ctx, args[1:], opts)
 
 	default:
-		fmt.Fprintln(stderr, "gw: unknown command; run \"gw --help\" for usage")
+		fmt.Fprintln(opts.stderr, "gw: unknown command; run \"gw --help\" for usage")
 		return exitUsage
+	}
+}
+
+func printTopicHelp(w io.Writer, cmd string) bool {
+	switch cmd {
+	case "init":
+		printInitUsage(w)
+		return true
+	case "request":
+		printRequestUsage(w)
+		return true
+	case "status":
+		printStatusUsage(w)
+		return true
+	case "release":
+		printReleaseUsage(w)
+		return true
+	case "caps":
+		printCapsUsage(w)
+		return true
+	case "docs":
+		printDocsUsage(w)
+		return true
+	default:
+		return false
 	}
 }
 
@@ -73,9 +154,23 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: gw <command> [options]")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Commands:")
-	fmt.Fprintln(w, "  init [--name <slug>]    Enroll this workspace with the gateway")
-	fmt.Fprintln(w, "  --help                  Show this usage text")
-	fmt.Fprintln(w, "  --version               Show version")
+	fmt.Fprintln(w, "  init [--name <slug>]                   Enroll this workspace with the gateway")
+	fmt.Fprintln(w, "  request <permission>[=<target>]...     Request access from the gateway")
+	fmt.Fprintln(w, "  status [<request_id>] [--wait]         List grants and requests, or check one request")
+	fmt.Fprintln(w, "  release <permission>[=<target>]... | --grant <id> [--grant <id> ...] | --all")
+	fmt.Fprintln(w, "                                         Release grants or cancel pending requests")
+	fmt.Fprintln(w, "  caps [--json]                          Show workspace identity, catalog, and live grants")
+	fmt.Fprintln(w, "  docs [<topic>]                         Show gateway documentation (default: overview)")
+	fmt.Fprintln(w, "  --help                                 Show this usage text")
+	fmt.Fprintln(w, "  --version                              Show version")
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "Exit codes:")
+	fmt.Fprintln(w, "  0   Approved or command completed")
+	fmt.Fprintln(w, "  1   Operational, policy, or canceled-request error")
+	fmt.Fprintln(w, "  2   Invalid command or flag usage")
+	fmt.Fprintln(w, "  10  Request is pending human approval")
+	fmt.Fprintln(w, "  11  Request was declined")
+	fmt.Fprintln(w, "  12  Request expired")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Environment:")
 	fmt.Fprintln(w, "  GW_ORIGIN               Gateway origin (https://host[:port])")
@@ -145,16 +240,37 @@ func runInit(
 		Now:    nowFn,
 	})
 	if err != nil {
-		fmt.Fprintf(stderr, "gw init: %s\n", gwclient.ScrubSecrets(err.Error()))
+		if errors.Is(err, context.Canceled) {
+			fmt.Fprintln(stderr, "gw init: interrupted")
+			return exitError
+		}
+		fmt.Fprintf(stderr, "gw init: %s\n", gwclient.SanitizeDisplayText(err.Error()))
 		return exitError
 	}
 
-	fmt.Fprintf(stdout, "name: %s\n", res.Name)
-	fmt.Fprintf(stdout, "client: %s\n", res.Client)
-	fmt.Fprintf(stdout, "origin: %s\n", res.Origin)
-	fmt.Fprintf(stdout, "principal_id: %s\n", res.PrincipalID)
-	fmt.Fprintf(stdout, "workspace: %s\n", res.WorkspacePath)
-	fmt.Fprintf(stdout, "not_after: %s\n", res.NotAfter.UTC().Format(time.RFC3339))
-	fmt.Fprintf(stdout, "enrollment_expires_at: %s\n", res.EnrollmentExpiresAt.UTC().Format(time.RFC3339))
+	var outBuf bytes.Buffer
+	fmt.Fprintf(&outBuf, "name: %s\n", gwclient.SanitizeDisplayText(res.Name))
+	fmt.Fprintf(&outBuf, "client: %s\n", gwclient.SanitizeDisplayText(res.Client))
+	fmt.Fprintf(&outBuf, "origin: %s\n", gwclient.SanitizeDisplayText(res.Origin))
+	fmt.Fprintf(&outBuf, "principal_id: %s\n", gwclient.SanitizeDisplayText(res.PrincipalID))
+	fmt.Fprintf(&outBuf, "workspace: %s\n", gwclient.SanitizeDisplayText(res.WorkspacePath))
+	fmt.Fprintf(&outBuf, "not_after: %s\n", res.NotAfter.UTC().Format(time.RFC3339))
+	fmt.Fprintf(&outBuf, "enrollment_expires_at: %s\n", res.EnrollmentExpiresAt.UTC().Format(time.RFC3339))
+	if !writeCheckedOutput(stdout, stderr, "gw init", outBuf.Bytes(), "enrollment was saved locally") {
+		return exitError
+	}
 	return exitOK
+}
+
+func writeCheckedOutput(stdout, stderr io.Writer, prefix string, data []byte, committedNote string) bool {
+	if _, err := stdout.Write(data); err != nil {
+		if committedNote != "" {
+			fmt.Fprintf(stderr, "%s: write output: %s (%s; run \"gw status\" to inspect)\n",
+				prefix, gwclient.SanitizeDisplayText(err.Error()), committedNote)
+		} else {
+			fmt.Fprintf(stderr, "%s: write output: %s\n", prefix, gwclient.SanitizeDisplayText(err.Error()))
+		}
+		return false
+	}
+	return true
 }
