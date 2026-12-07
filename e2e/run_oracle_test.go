@@ -177,7 +177,6 @@ func TestRunProviderOracle(t *testing.T) {
 		tool, version, selector string
 	}{
 		{"aws", "--version", "GW_AWS_TARGET=fixture"},
-		{"aws", "--version", "GW_AWS_TEMPLATE=fixture"},
 		{"hcloud", "version", "GW_HCLOUD_PROJECT=fixture"},
 	} {
 		args := []string{"run", tc.tool, tc.version}

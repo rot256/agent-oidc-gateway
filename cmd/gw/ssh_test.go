@@ -625,7 +625,7 @@ func TestSSHNativeExecFidelity(t *testing.T) {
 			gwclient.EnvServerCert + "=/nonexistent/pin.pem",
 			gwclient.EnvClientToken + "=gwc_secret_should_not_leak",
 			gwclient.EnvClientTokenFile + "=/secret/file",
-			gwclient.EnvLegacyMCPToken + "=mcp_secret",
+			"GATEWAY_MCP_TOKEN=gwc_secret_should_not_leak",
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()

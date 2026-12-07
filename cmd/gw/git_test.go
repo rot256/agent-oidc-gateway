@@ -514,7 +514,7 @@ func TestGitDispatchAndOfflineFidelity(t *testing.T) {
 				gwEnv := append(slices.Clone(baseEnv),
 					"GW_CLIENT_TOKEN=gwc_secret_should_be_stripped_0123456789_____A",
 					"GW_CLIENT_TOKEN_FILE=/tmp/nonexistent-token-file",
-					"GATEWAY_MCP_TOKEN=legacy-mcp-secret",
+					"GATEWAY_MCP_TOKEN=gwc_secret_should_be_stripped_0123456789_____B",
 				)
 				gCode, gOut, gErr := runSubprocess(t, twinDir, gwEnv, nil, gwBin, append([]string{"git"}, tc.args...)...)
 
@@ -636,7 +636,7 @@ func TestGitDispatchAndOfflineFidelity(t *testing.T) {
 	envCheckEnv := gitTestBaseEnv(homeDir, fullPATH, globalCfg,
 		"GW_CLIENT_TOKEN=gwc_secret_should_be_stripped_0123456789_____A",
 		"GW_CLIENT_TOKEN_FILE=/tmp/secret-token-file",
-		"GATEWAY_MCP_TOKEN=legacy-secret",
+		"GATEWAY_MCP_TOKEN=gwc_secret_should_be_stripped_0123456789_____B",
 	)
 	code, out, errOut = runSubprocess(t, twinDir, envCheckEnv, nil, gwBin, "git", "-c", "alias.envdump=!env", "envdump")
 	if code != 0 {

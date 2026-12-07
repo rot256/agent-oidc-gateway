@@ -144,8 +144,8 @@ func prepareTokenExport(ctx context.Context, opts SessionOptions, f forwardSelec
 	script.WriteString(`case $- in
     *x*|*v*) printf '%s\n' 'Disable shell tracing and verbose mode before sourcing the token export.' >&2; return 1 2>/dev/null || exit 1 ;;
 esac
-unset GW_TOKEN_GW_CA_FILE GW_CLIENT_TOKEN GW_CLIENT_TOKEN_FILE GATEWAY_MCP_TOKEN || return 1
 `)
+	fmt.Fprintf(&script, "unset GW_TOKEN_GW_CA_FILE %s || return 1\n", strings.Join(scrubbedBootstrapEnv, " "))
 	fmt.Fprintf(&script, "export GW_TOKEN=%s || return 1\n", shellQuote(b.Token))
 	fmt.Fprintf(&script, "export GW_TOKEN_GW_URL=%s || return 1\n", shellQuote(baseURL))
 	if caFile != "" {

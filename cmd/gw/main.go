@@ -307,7 +307,6 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  GW_DIR                  Absolute path override for workspace state directory")
 	fmt.Fprintln(w, "  GW_CEILING_DIRECTORIES  Colon-separated absolute paths that stop upward .gw search")
 	fmt.Fprintln(w, "  GW_AWS_TARGET           Select an AWS template or template@arn")
-	fmt.Fprintln(w, "  GW_AWS_TEMPLATE         Alternate name for GW_AWS_TARGET")
 	fmt.Fprintln(w, "  GW_AWS_SOURCE_IP        Source IP bound to the AWS grant")
 	fmt.Fprintln(w, "  GW_HCLOUD_PROJECT       Select a Hetzner project")
 	fmt.Fprintln(w, "  GW_CA_FILE              Gateway service CA file or system for bearer tools")

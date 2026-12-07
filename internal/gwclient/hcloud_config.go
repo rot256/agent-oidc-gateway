@@ -68,10 +68,9 @@ func (w HCloudWiring) shellScript() []byte {
 esac
 `)
 	b.WriteString("unset")
-	for _, name := range []string{
+	for _, name := range append([]string{
 		"HCLOUD_TOKEN", "HCLOUD_ENDPOINT", "HCLOUD_CONTEXT", "HCLOUD_CONFIG", "HETZNER_ENDPOINT",
-		EnvClientToken, EnvClientTokenFile, EnvLegacyMCPToken,
-	} {
+	}, scrubbedBootstrapEnv...) {
 		fmt.Fprintf(&b, " %s", name)
 	}
 	// Match exported names at source time. NUL records keep credential
