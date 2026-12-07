@@ -519,9 +519,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else {
 		outReq.Header.Set("Accept-Encoding", "gzip")
 	}
-	if injectedHeaderKey != "" {
-		outReq.Header.Set(injectedHeaderKey, injectedHeaderVal)
-	}
 	if isUpgrade {
 		// Do not negotiate WebSocket extensions that can hide payload bytes
 		// from the upgrade scrubber, including permessage-deflate.
@@ -549,6 +546,26 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
 	}
+	if authRes.LoadSecret != nil {
+		value, onStatus, err := authRes.LoadSecret(upstreamCtx)
+		if err != nil {
+			if errors.Is(err, credservice.ErrBearerUpstream) && !grantRevoked.Load() && !isGrantEnded(authRes) {
+				http.Error(w, "upstream credential unavailable", http.StatusBadGateway)
+			} else {
+				http.Error(w, "access denied", http.StatusForbidden)
+			}
+			return
+		}
+		final := *authRes
+		final.SecretValue, final.OnUpstreamStatus = value, onStatus
+		authRes = &final
+		injectedHeaderKey, injectedHeaderVal, reason = substituteCredential(r, rawToken, authRes)
+		if reason != "" {
+			http.Error(w, "token placement rejected", http.StatusForbidden)
+			return
+		}
+	}
+	outReq.Header.Set(injectedHeaderKey, injectedHeaderVal)
 	if authRes.ConfirmUse != nil {
 		end, err := authRes.ConfirmUse(upstreamCtx)
 		if err != nil {
@@ -732,6 +749,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	)
 
 	copySanitizedResponseHeaders(w.Header(), resp.Header)
+	w.Header().Set("Cache-Control", "no-store")
 	if decoded {
 		// The agent gets the decoded body.
 		w.Header().Del("Content-Encoding")
@@ -757,6 +775,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if grantRevoked.Load() || isGrantEnded(authRes) {
 		clear(w.Header())
+		w.Header().Set("Cache-Control", "no-store")
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
 	}
@@ -775,6 +794,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer setOnRevoke(nil)
 	if grantRevoked.Load() || isGrantEnded(authRes) {
 		clear(w.Header())
+		w.Header().Set("Cache-Control", "no-store")
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
 	}

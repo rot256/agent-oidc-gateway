@@ -58,10 +58,13 @@ func (m *Manager) ResolveGrantTarget(ctx context.Context, pair grantval.Pair) (s
 	}
 }
 
-// TokenForPair fetches or mints a token using the grant context and expiry
-// captured by the caller.
-func (m *Manager) TokenForPair(ctx, grantCtx context.Context, grantID string, pair grantval.Pair, end time.Time) (string, error) {
-	return m.Token(ctx, grantCtx, grantID, scopeOf(pair), pair.Target.Cloudflare, end)
+// TokenForPair uses the exact resource recorded in the grant when creating
+// or reusing its upstream token.
+func (m *Manager) TokenForPair(ctx, grantCtx context.Context, grantID string, pair grantval.Pair, resource string, end time.Time) (string, error) {
+	if !reHexID.MatchString(resource) || (pair.Target.Cloudflare == AccountTarget && resource != m.cfg.AccountID) {
+		return "", ErrScope
+	}
+	return m.token(ctx, grantCtx, key{grantID, scopeOf(pair), pair.Target.Cloudflare}, resource, end)
 }
 
 // RejectionHandler reports upstream rejections of the exact token forwarded.

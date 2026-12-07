@@ -414,6 +414,39 @@ func TestValidateSOPSMetadata_RejectsDisallowedRecipientAndBackend(t *testing.T)
 	}
 }
 
+func TestParseStrictDerivedTTL(t *testing.T) {
+	ghKey, _ := testSSHPrivateKeyPEM(t)
+	signKey, _ := testSSHPrivateKeyPEM(t)
+	base := string(sampleConfigYAML(t, ghKey, signKey))
+	for _, test := range []struct {
+		value string
+		want  time.Duration
+	}{
+		{"", 2 * time.Hour},
+		{"30m", 30 * time.Minute},
+		{"2h", 2 * time.Hour},
+		{"2h1s", 0},
+		{"0s", 0},
+		{"-1s", 0},
+		{"null", 0},
+	} {
+		t.Run(test.value, func(t *testing.T) {
+			raw := base
+			if test.value != "" {
+				raw = strings.Replace(base, "lifetimes:\n", "lifetimes:\n  derived_ttl: "+test.value+"\n", 1)
+			}
+			cfg, err := ParseStrict([]byte(raw))
+			if test.want == 0 {
+				if err == nil {
+					t.Fatal("invalid derived TTL accepted")
+				}
+			} else if err != nil || cfg.Lifetimes.EffectiveDerivedTTL() != test.want {
+				t.Fatalf("derived TTL differs from %v: %v", test.want, err)
+			}
+		})
+	}
+}
+
 func TestParseStrict_RejectsUnknownDuplicateAndMissingFields(t *testing.T) {
 	ghKey, _ := testSSHPrivateKeyPEM(t)
 	signKey, _ := testSSHPrivateKeyPEM(t)

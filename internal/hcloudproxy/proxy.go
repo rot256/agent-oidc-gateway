@@ -634,6 +634,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if !beginDisclosure() {
 		clear(w.Header())
+		w.Header().Set("Cache-Control", "no-store")
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
 	}
@@ -739,6 +740,7 @@ func scrubJSONResponse(raw []byte, redactor *tokenproxy.SecretRedactor) ([]byte,
 
 func copyResponseHeaders(dst, src http.Header, decoded bool) {
 	tokenproxy.CopySanitizedResponseHeaders(dst, src)
+	dst.Set("Cache-Control", "no-store")
 	if decoded {
 		dst.Del("Content-Encoding")
 		dst.Del("Content-Length")
@@ -807,6 +809,7 @@ func (h *Handler) serveZoneResponse(
 	}
 	if !beginDisclosure() {
 		clear(w.Header())
+		w.Header().Set("Cache-Control", "no-store")
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
 	}

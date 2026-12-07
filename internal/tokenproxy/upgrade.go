@@ -208,6 +208,7 @@ func (h *Handler) handleUpgradeResponse(
 			"location", "headers",
 		)
 	}
+	outHdr.Set("Cache-Control", "no-store")
 	outHdr.Set("Connection", "Upgrade")
 	outHdr.Set("Upgrade", webSocketProtocol)
 

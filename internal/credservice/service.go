@@ -129,6 +129,7 @@ type memoryCore struct {
 	mu     sync.RWMutex
 	closed bool
 
+	bearers        map[[32]byte]*derivedBearer
 	sessionsByID   map[string]*sessionState
 	active         map[string]*sessionState
 	terminal       list.List
@@ -176,6 +177,7 @@ type sessionState struct {
 	cancel     context.CancelFunc
 	grants     map[string]*grantState
 	grantOrder []string
+	bearers    map[string]*derivedBearer
 
 	grantIndex        map[string][]*grantState // O(1) lookup by pairIndexKey
 	pending           map[[32]byte]*pendingRequest
@@ -324,6 +326,7 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.T
 		baseCtx:         baseCtx,
 		cancelBase:      cancel,
 
+		bearers:           make(map[[32]byte]*derivedBearer),
 		sessionsByID:      make(map[string]*sessionState),
 		active:            make(map[string]*sessionState),
 		terminalByID:      make(map[string]*list.List),
@@ -567,6 +570,7 @@ func (c *memoryCore) revokeGrantLocked(g *grantState) {
 	g.revoked = true
 	g.cancelLocked()
 	if s, ok := c.sessionsByID[g.sessionID]; ok {
+		c.removeGrantBearersLocked(s, g)
 		c.unindexGrantLocked(s, g)
 		delete(s.grants, g.id)
 		s.grantOrder = slices.DeleteFunc(s.grantOrder, func(id string) bool { return id == g.id })
@@ -676,6 +680,7 @@ func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
 		c.unindexGrantLocked(s, g)
 		g.revoked = true
 		g.cancelLocked()
+		c.removeGrantBearersLocked(s, g)
 		delete(s.grants, gid)
 		c.log.Info("grant_expired", "session", s.id, "grant", g.id)
 	}

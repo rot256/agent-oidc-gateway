@@ -119,9 +119,20 @@ func (c IDPConfig) EffectiveUsernameClaim() string {
 // MaxGrantDuration bounds finite grant durations.
 const MaxGrantDuration = 365 * 24 * time.Hour
 
-// LifetimesConfig defines grant and session duration policy (§4, §5.3).
+// DefaultDerivedTTL is the default and maximum fixed bearer lifetime.
+const DefaultDerivedTTL = 2 * time.Hour
+
+// LifetimesConfig defines grant and bearer duration policy.
 type LifetimesConfig struct {
-	Access Duration `yaml:"access"`
+	Access     Duration  `yaml:"access"`
+	DerivedTTL *Duration `yaml:"derived_ttl,omitempty"`
+}
+
+func (l LifetimesConfig) EffectiveDerivedTTL() time.Duration {
+	if l.DerivedTTL != nil {
+		return l.DerivedTTL.Std()
+	}
+	return DefaultDerivedTTL
 }
 
 // Duration is the YAML duration type shared with the backend configuration
@@ -191,6 +202,9 @@ func checkNoDuplicateKeys(node *yaml.Node, path string) error {
 			}
 			if strings.HasPrefix(childPath, "agent.") && v.Kind == yaml.ScalarNode && v.Tag == "!!null" {
 				return fmt.Errorf("config: %s must not be null or empty; omit the key to leave it unset", childPath)
+			}
+			if childPath == "lifetimes.derived_ttl" && v.Tag == "!!null" {
+				return errors.New("config: lifetimes.derived_ttl must be a positive duration")
 			}
 			if childPath == "lifetimes.refresh_window" {
 				return errors.New("config: lifetimes.refresh_window was removed; refresh now extends idle expiry on use")
@@ -281,6 +295,10 @@ func (c *Config) Validate() error {
 	}
 	if c.Lifetimes.Access.Std() > MaxGrantDuration {
 		return errors.New("config: lifetimes.access must be at most 365d")
+	}
+
+	if ttl := c.Lifetimes.EffectiveDerivedTTL(); ttl <= 0 || ttl > DefaultDerivedTTL {
+		return errors.New("config: lifetimes.derived_ttl must be positive and at most 2h")
 	}
 
 	if err := githubpolicy.ValidateGitHub(&c.GitHub); err != nil {

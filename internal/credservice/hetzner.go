@@ -137,3 +137,43 @@ func (m *Manager) AuthorizeHetzner(identity Identity, project string) (*hetznerp
 	}
 	return meta, nil
 }
+
+// AuthorizeHetznerToken projects only the grant captured when raw was issued.
+func (m *Manager) AuthorizeHetznerToken(ctx context.Context, raw, project string) (*hetznerpolicy.HetznerAuthResult, error) {
+	c, err := m.getCore()
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	b, err := c.lookupBearerLocked(ctx, raw)
+	if err != nil {
+		return nil, err
+	}
+	if b.audience.project == "" {
+		return nil, ErrInvalidToken
+	}
+	res := &hetznerpolicy.HetznerAuthResult{
+		SessionID: b.slot.id, GrantID: b.grant.id, Project: b.audience.project,
+		ExpiresAt: earliestDeadline(b.expiresAt, b.slot.deadline), Ctx: b.ctx, Done: b.grant.ctx.Done(),
+	}
+	if res.Project != project {
+		return res, ErrDestinationMismatch
+	}
+	cfg := c.cfg
+	if !hetznerpolicy.AuthorizeProject(cfg.Hetzner, project, b.grant.projectPairs(), res) {
+		return nil, ErrAccessDenied
+	}
+	res.ConfirmUse = func(ctx context.Context, used []grants.Pair) ([]context.Context, bool) {
+		if len(used) == 0 || slices.ContainsFunc(used, func(pair grants.Pair) bool {
+			return !slices.Contains(res.Pairs, pair)
+		}) {
+			return nil, false
+		}
+		if _, err := c.commitBearerUse(ctx, b, func() bool { return c.cfg == cfg }); err != nil {
+			return nil, false
+		}
+		return []context.Context{b.grant.ctx}, true
+	}
+	return res, nil
+}

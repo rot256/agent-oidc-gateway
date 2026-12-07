@@ -93,6 +93,10 @@ func (m *Manager) AgentHandler() http.Handler {
 			route, method = routeRelease, http.MethodPost
 		case path == routeRawRedeem:
 			route, method = routeRawRedeem, http.MethodPost
+		case path == routeBearers:
+			route, method = routeBearers, http.MethodPost
+		case strings.HasPrefix(path, routeBearers+"/"):
+			route, method = routeBearers+"/{id}", http.MethodDelete
 		case path == routeAWSCredentials:
 			route, method = routeAWSCredentials, http.MethodPost
 		case path == routeSSHCert:
@@ -152,6 +156,10 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 	switch route {
 	case routeRawRedeem:
 		return c.serveRawRedeem(w, r, identity)
+	case routeBearers:
+		return c.serveIssueBearer(w, r, identity)
+	case routeBearers + "/{id}":
+		return c.serveDeleteBearer(w, r, identity)
 	case routeAWSCredentials:
 		return c.serveAWSCredentials(w, r, identity)
 	case routeCapabilities:

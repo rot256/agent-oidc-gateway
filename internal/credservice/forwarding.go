@@ -2,8 +2,11 @@ package credservice
 
 import (
 	"context"
+	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 // AuthorizeForwardingGrant checks a forwarding pair for an identity. An empty
@@ -40,4 +43,81 @@ func (m *Manager) AuthorizeForwardingGrant(ctx context.Context, identity Identit
 		g.use(s, now)
 	}
 	return c.authorizeSessionLocked(WithoutGrantActivity(ctx), s, pair, now, 0, g)
+}
+
+// AuthorizeToken inspects a forwarding bearer without acquiring an upstream
+// credential. The proxy loads Cloudflare credentials only before dispatch.
+func (m *Manager) AuthorizeToken(ctx context.Context, rawToken, origin string, selected *TokenAuthResult) (*TokenAuthResult, error) {
+	c, err := m.getCore()
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	b, err := c.lookupBearerLocked(ctx, rawToken)
+	if err != nil {
+		return nil, err
+	}
+	if b.audience.project != "" {
+		return nil, ErrInvalidToken
+	}
+	if selected != nil && selected.Ctx != b.ctx {
+		return nil, ErrInvalidToken
+	}
+	pair := b.audience.pair
+	res := &TokenAuthResult{SessionID: b.slot.id, GrantID: b.grant.id, Destination: b.origin,
+		ExpiresAt: earliestDeadline(b.expiresAt, b.slot.deadline), Ctx: b.ctx, Done: b.grant.ctx.Done()}
+	cfg, cf := c.cfg, c.cf
+	current := func() bool { return cfg == c.cfg }
+	res.ConfirmUse = func(ctx context.Context) (time.Time, error) {
+		return c.commitBearerUse(ctx, b, current)
+	}
+	switch pair.Target.Kind {
+	case grants.TargetDestination:
+		res.SecretName = pair.Target.Secret
+		if b.origin != origin {
+			return res, ErrDestinationMismatch
+		}
+		inject, ok := secretpolicy.Resolve(cfg.Secrets, pair.Target.Secret, origin)
+		if !ok {
+			return nil, ErrAccessDenied
+		}
+		res.SecretValue, res.Inject, res.UpstreamCA, res.Upgrade = inject.Value, inject.Inject, inject.UpstreamCA, inject.Upgrade
+	case grants.TargetCloudflare:
+		if b.origin != origin {
+			return res, ErrDestinationMismatch
+		}
+		if cf == nil || cf.Origin() != origin {
+			return nil, ErrAccessDenied
+		}
+		res.Inject = secretpolicy.InjectConfig{Header: cloudflare.ForwardingHeader}
+		res.UpstreamCA = cf.UpstreamCA()
+		res.LoadSecret = func(ctx context.Context) (string, func(int), error) {
+			c.mu.Lock()
+			live := ctx.Err() == nil && current() && c.bearerLiveLocked(b, c.now().UTC())
+			c.mu.Unlock()
+			if !live {
+				return "", nil, ErrAccessDenied
+			}
+			resource, err := cf.ResolveGrantTarget(ctx, pair)
+			if err != nil {
+				return "", nil, ErrBearerUpstream
+			}
+			c.mu.Lock()
+			live = ctx.Err() == nil && current() && c.bearerLiveLocked(b, c.now().UTC()) && resource == b.grant.cloudflareResource
+			end := earliestDeadline(b.grant.expiry(), b.slot.deadline)
+			c.mu.Unlock()
+			if !live {
+				return "", nil, ErrAccessDenied
+			}
+			value, err := cf.TokenForPair(ctx, b.grant.ctx, b.grant.id, pair, resource, end)
+			if err != nil {
+				return "", nil, ErrBearerUpstream
+			}
+			return value, cf.RejectionHandler(b.grant.id, pair, value), nil
+		}
+	default:
+		return nil, ErrAccessDenied
+	}
+	return res, nil
 }

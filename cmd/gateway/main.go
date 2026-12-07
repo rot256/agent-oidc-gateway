@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/rot256/agent-oidc-gateway/internal/agenthttp"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
@@ -73,6 +74,7 @@ type runningGateway struct {
 	agentReloader  *tlsutil.CertReloader
 	statusServer   *http.Server
 	agentServer    *http.Server
+	agentHandler   *agenthttp.Handler
 	statusAddr     string
 	agentAddr      string
 	sshMu          sync.Mutex
@@ -180,6 +182,9 @@ func (g *runningGateway) shutdown(ctx context.Context) {
 	}
 	if g.agentServer != nil {
 		_ = g.agentServer.Shutdown(ctx)
+	}
+	if g.agentHandler != nil {
+		g.agentHandler.CloseIdleConnections()
 	}
 }
 
@@ -466,8 +471,9 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		MaxHeaderBytes:    64 << 10,
 	}
 
+	agentHandler := agenthttp.New(svc, log)
 	agentSrv := &http.Server{
-		Handler:           svc.AgentHandler(),
+		Handler:           agentHandler,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -481,6 +487,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		agentReloader:  agentReloader,
 		statusServer:   statusSrv,
 		agentServer:    agentSrv,
+		agentHandler:   agentHandler,
 		statusAddr:     addrString(statusLn),
 		agentAddr:      addrString(agentLn),
 		dataDir:        opts.dataDir,

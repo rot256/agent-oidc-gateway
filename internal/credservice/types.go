@@ -196,6 +196,9 @@ type TokenAuthResult struct {
 	ExpiresAt   time.Time
 	Ctx         context.Context
 	Done        <-chan struct{}
+	// LoadSecret supplies the provider credential after placement and request
+	// checks. It is omitted for configured static secrets.
+	LoadSecret func(context.Context) (string, func(int), error)
 	// ConfirmUse validates the selected backing and records activity atomically.
 	// Call it only immediately before dispatch.
 	ConfirmUse func(context.Context) (time.Time, error)

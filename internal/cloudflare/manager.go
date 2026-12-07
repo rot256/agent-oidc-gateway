@@ -413,6 +413,13 @@ func (m *Manager) CheckTarget(ctx context.Context, scope, target string) error {
 // It mints or renews up to end, capped at 12 hours from now. grantCtx is the grant's lifetime: once it ends the
 // token is deleted.
 func (m *Manager) Token(ctx, grantCtx context.Context, grantID, scope, target string, end time.Time) (string, error) {
+	return m.token(ctx, grantCtx, key{grantID, scope, target}, "", end)
+}
+
+func (m *Manager) token(ctx, grantCtx context.Context, k key, resource string, end time.Time) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if !m.enter() {
 		return "", ErrGrantEnded
 	}
@@ -428,7 +435,6 @@ func (m *Manager) Token(ctx, grantCtx context.Context, grantID, scope, target st
 		case <-m.mintReady:
 		}
 	}
-	k := key{grantID, scope, target}
 	now := m.now()
 	// Use a stable cap within each hour to avoid extending an upstream token
 	// on every request under a long-running grant.
@@ -450,6 +456,9 @@ func (m *Manager) Token(ctx, grantCtx context.Context, grantID, scope, target st
 	defer unlock()
 	if v, ok := m.cached(grantCtx, k, now, need); ok {
 		return v, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 	// Finish the API calls even if the caller goes away, so a created token is
 	// always recorded (and later deleted), but stop at shutdown.
@@ -475,7 +484,7 @@ func (m *Manager) Token(ctx, grantCtx context.Context, grantID, scope, target st
 		}
 		// Fall through: replace the token with a fresh one.
 	}
-	return m.mint(callCtx, grantCtx, k, need)
+	return m.mint(callCtx, grantCtx, k, resource, need)
 }
 
 // cached serves a still-valid token immediately. As its deadline approaches,
@@ -607,8 +616,8 @@ func (m *Manager) retry(ctx context.Context, op string, k key, fn func() error) 
 	return err
 }
 
-func (m *Manager) mint(ctx, grantCtx context.Context, k key, need time.Time) (string, error) {
-	req, err := m.buildRequest(ctx, k, need)
+func (m *Manager) mint(ctx, grantCtx context.Context, k key, resource string, need time.Time) (string, error) {
+	req, err := m.buildRequest(ctx, k, resource, need)
 	if err != nil {
 		m.log.Warn("cloudflare_token_mint_failed",
 			"grant", k.grant, "scope", k.scope, "target", k.target, "error", m.errText(err))
@@ -707,7 +716,7 @@ func sameCondition(got, want *tokenCondition) bool {
 	return slices.Equal(norm(got.RequestIP.In), norm(want.RequestIP.In))
 }
 
-func (m *Manager) buildRequest(ctx context.Context, k key, need time.Time) (tokenRequest, error) {
+func (m *Manager) buildRequest(ctx context.Context, k key, approvedResource string, need time.Time) (tokenRequest, error) {
 	if err := m.CheckTarget(ctx, k.scope, k.target); err != nil {
 		return tokenRequest{}, err
 	}
@@ -719,11 +728,15 @@ func (m *Manager) buildRequest(ctx context.Context, k key, need time.Time) (toke
 	if k.target == AccountTarget {
 		resource = "com.cloudflare.api.account." + m.cfg.AccountID
 	} else {
-		zid, err := m.zoneID(ctx, k)
-		if err != nil {
-			return tokenRequest{}, err
+		zone := approvedResource
+		if zone == "" {
+			var err error
+			zone, err = m.zoneID(ctx, k)
+			if err != nil {
+				return tokenRequest{}, err
+			}
 		}
-		resource = "com.cloudflare.api.account.zone." + zid
+		resource = "com.cloudflare.api.account.zone." + zone
 	}
 	refs := make([]permissionRef, len(info.ids))
 	for i, g := range info.ids {
