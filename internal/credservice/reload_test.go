@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"filippo.io/age"
 
@@ -372,7 +373,7 @@ func TestCloudflareReloadRetiresManagerAndKeepsUnchangedScope(t *testing.T) {
 		AccountID: cffake.AccountID, APIToken: cffake.AdminToken, EgressIPs: []string{"127.0.0.1"},
 		Scopes: map[string]cloudflare.Scope{"workers": {PermissionGroups: []string{cffake.WorkersID}}},
 	}
-	mgr, core := reloadTestCore(t, cfg, WithCloudflareOptions(cloudflare.WithBaseURL(fake.BaseURL()), cloudflare.WithUpstreamCA(fake.CAPEM)))
+	mgr, core := reloadTestCore(t, cfg, WithCloudflareOptions(cloudflare.WithBaseURL(fake.BaseURL()), cloudflare.WithUpstreamCA(fake.CAPEM), cloudflare.WithSweepInterval(10*time.Millisecond)))
 	peer, identity := enrollTestPeer(t, mgr)
 	ctx := t.Context()
 	res, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{
@@ -392,13 +393,30 @@ func TestCloudflareReloadRetiresManagerAndKeepsUnchangedScope(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	next := *cfg
+	next := *core.cfg
 	cloud := *cfg.Cloudflare
 	next.Cloudflare = &cloud
 	cloud.Scopes = map[string]cloudflare.Scope{
 		"workers": cfg.Cloudflare.Scopes["workers"],
 		"dns":     {PermissionGroups: []string{cffake.DNSWriteID}},
 	}
+	aborted := next
+	invalidIdentity := *next.AgentIdentity
+	invalidIdentity.CAKey = ""
+	aborted.AgentIdentity = &invalidIdentity
+	if err := mgr.applyConfig(core, &aborted, nil); err == nil || core.cf != oldManager {
+		t.Fatalf("invalid reload changed the published manager: %v", err)
+	}
+	orphan := "gateway-" + core.cfg.Instance + "-gr_" + strings.Repeat("1", 64)
+	fake.Seed(orphan, "expired")
+	deadline := time.Now().Add(2 * time.Second)
+	for slices.Contains(fake.Names(), orphan) {
+		if time.Now().After(deadline) {
+			t.Fatal("aborted reload stopped the old sweep")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
 	if err := mgr.applyConfig(core, &next, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -415,7 +433,8 @@ func TestCloudflareReloadRetiresManagerAndKeepsUnchangedScope(t *testing.T) {
 	if token, err := core.cf.Token(ctx, after.Ctx, after.GrantID, "workers", "account", after.ExpiresAt); err != nil || token == oldToken {
 		t.Fatalf("replacement manager did not mint an updated upstream credential: %v", err)
 	}
-	if deletes, _ := fake.Counts(); deletes == 0 {
+	core.cfHandoff.Wait()
+	if deletes, _ := fake.Counts(); deletes < 2 {
 		t.Fatal("retired manager did not remove the previous upstream credential")
 	}
 }

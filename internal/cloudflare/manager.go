@@ -131,12 +131,15 @@ type Manager struct {
 	retryBase     time.Duration
 	retryAttempts int
 
-	ctx         context.Context // cancelled at the end of Close
+	ctx         context.Context // cancelled during retirement
 	cancel      context.CancelFunc
 	stopping    chan struct{} // closed when Close starts
 	wg          sync.WaitGroup
 	sweepCancel context.CancelFunc
 	sweepDone   chan struct{}
+	retired     chan struct{}
+	mintReady   <-chan struct{} // predecessor sweeps have stopped
+	sweepReady  <-chan struct{} // predecessor managers have retired
 
 	// groupsMu serializes permission-group resolution.
 	groupsMu sync.Mutex
@@ -217,6 +220,7 @@ func New(cfg *Config, log *auditlog.Logger, opts ...Option) (*Manager, error) {
 	}
 	m.ctx, m.cancel = context.WithCancel(context.Background())
 	m.stopping = make(chan struct{})
+	m.retired = make(chan struct{})
 
 	for _, p := range cfg.EgressIPs {
 		if AnyAddress(p) {
@@ -232,34 +236,35 @@ func New(cfg *Config, log *auditlog.Logger, opts ...Option) (*Manager, error) {
 // so every token named for this instance that this process did not mint is an
 // orphan. Start runs when the config is decrypted, i.e. after unlock.
 func (m *Manager) Start() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.sweepDone != nil {
+		return
+	}
 	ctx, cancel := context.WithCancel(m.ctx)
-	m.sweepCancel = cancel
-	m.sweepDone = make(chan struct{})
+	done, ready := make(chan struct{}), m.sweepReady
+	m.sweepCancel, m.sweepDone = cancel, done
 	go func() {
-		defer close(m.sweepDone)
-		m.ensureScopes(ctx)
-		m.sweep(ctx)
+		defer close(done)
+		if ready != nil {
+			select {
+			case <-ready:
+			case <-ctx.Done():
+				return
+			}
+		}
 		ticker := time.NewTicker(m.sweepEvery)
 		defer ticker.Stop()
-		for {
+		for ctx.Err() == nil {
+			m.ensureScopes(ctx)
+			m.sweep(ctx)
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				m.ensureScopes(ctx)
-				m.sweep(ctx)
 			}
 		}
 	}()
-}
-
-// StopSweeping stops orphan cleanup before a new manager for the same
-// gateway starts minting tokens. Live tokens are retired by Close.
-func (m *Manager) StopSweeping() {
-	if m.sweepCancel != nil {
-		m.sweepCancel()
-		<-m.sweepDone
-	}
 }
 
 // enter registers an operation that Close must wait for. It fails once Close
@@ -274,16 +279,25 @@ func (m *Manager) enter() bool {
 	return true
 }
 
-// Close deletes every live token, waits briefly for deletes to finish and
-// stops background work.
-func (m *Manager) Close() {
+// retire closes admission and stops sweep work. The two barriers distinguish
+// when a replacement can mint and when it can start its own sweep.
+func (m *Manager) retire() (sweep, retired <-chan struct{}) {
 	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		return
+	defer m.mu.Unlock()
+	if !m.closed {
+		m.closed = true
+		close(m.stopping)
+		if m.sweepCancel != nil {
+			m.sweepCancel()
+		}
+		go m.finishRetirement()
 	}
-	m.closed = true
-	close(m.stopping)
+	return m.sweepDone, m.retired
+}
+
+func (m *Manager) finishRetirement() {
+	defer close(m.retired)
+	m.mu.Lock()
 	type held struct {
 		k key
 		t *token
@@ -292,6 +306,7 @@ func (m *Manager) Close() {
 	for k, t := range m.tokens {
 		live = append(live, held{k, t})
 	}
+	sweep := m.sweepDone
 	m.mu.Unlock()
 	for _, e := range live {
 		m.release(e.k, e.t, "gateway_shutdown")
@@ -300,16 +315,27 @@ func (m *Manager) Close() {
 	done := make(chan struct{})
 	go func() {
 		m.wg.Wait()
+		if sweep != nil {
+			<-sweep
+		}
 		close(done)
 	}()
+	timer := time.NewTimer(closeGrace)
+	defer timer.Stop()
 	select {
 	case <-done:
-	case <-time.After(closeGrace):
+	case <-timer.C:
+		m.log.Warn("cloudflare_retirement_waiting")
 	}
 	m.cancel()
-	m.StopSweeping()
 	<-done
 	m.api.http.CloseIdleConnections()
+}
+
+// Close retires this manager and joins all of its work.
+func (m *Manager) Close() {
+	_, done := m.retire()
+	<-done
 }
 
 // Origin is the https origin agents forward to, e.g. https://api.cloudflare.com.
@@ -387,6 +413,21 @@ func (m *Manager) CheckTarget(ctx context.Context, scope, target string) error {
 // It mints or renews up to end, capped at 12 hours from now. grantCtx is the grant's lifetime: once it ends the
 // token is deleted.
 func (m *Manager) Token(ctx, grantCtx context.Context, grantID, scope, target string, end time.Time) (string, error) {
+	if !m.enter() {
+		return "", ErrGrantEnded
+	}
+	defer m.wg.Done()
+	if m.mintReady != nil {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-grantCtx.Done():
+			return "", ErrGrantEnded
+		case <-m.stopping:
+			return "", ErrGrantEnded
+		case <-m.mintReady:
+		}
+	}
 	k := key{grantID, scope, target}
 	now := m.now()
 	// Use a stable cap within each hour to avoid extending an upstream token
@@ -405,10 +446,6 @@ func (m *Manager) Token(ctx, grantCtx context.Context, grantID, scope, target st
 	if !need.After(m.now()) {
 		return "", scopeError("the grant ends too soon for a Cloudflare token")
 	}
-	if !m.enter() {
-		return "", mintError("the gateway is shutting down", nil)
-	}
-	defer m.wg.Done()
 	unlock := m.lockKey(k)
 	defer unlock()
 	if v, ok := m.cached(grantCtx, k, now, need); ok {
@@ -421,10 +458,19 @@ func (m *Manager) Token(ctx, grantCtx context.Context, grantID, scope, target st
 	defer context.AfterFunc(m.ctx, cancel)()
 
 	m.mu.Lock()
-	cur := m.tokens[k]
+	cur, closed := m.tokens[k], m.closed
 	m.mu.Unlock()
+	if closed || grantCtx.Err() != nil {
+		return "", ErrGrantEnded
+	}
 	if cur != nil {
 		if err := m.extend(callCtx, k, cur, need); err == nil {
+			m.mu.Lock()
+			live := !m.closed && !cur.released && grantCtx.Err() == nil
+			m.mu.Unlock()
+			if !live {
+				return "", ErrGrantEnded
+			}
 			return cur.value, nil
 		}
 		// Fall through: replace the token with a fresh one.
@@ -439,11 +485,11 @@ func (m *Manager) cached(grantCtx context.Context, k key, now, need time.Time) (
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	t := m.tokens[k]
-	if t == nil || t.released || !now.Before(t.expiresOn) || !now.Before(need) || grantCtx.Err() != nil {
+	if m.closed || t == nil || t.released || !now.Before(t.expiresOn) || !now.Before(need) || grantCtx.Err() != nil {
 		return "", false
 	}
 	margin := min(5*time.Minute, need.Sub(now)/2)
-	if !m.closed && !t.renewing && !now.Before(t.renewAfter) &&
+	if !t.renewing && !now.Before(t.renewAfter) &&
 		need.After(t.expiresOn) && t.expiresOn.Sub(now) <= margin {
 		t.renewing = true
 		m.wg.Add(1)
@@ -457,7 +503,7 @@ func (m *Manager) renewCached(grantCtx context.Context, k key, t *token, end tim
 	unlock := m.lockKey(k)
 	defer unlock()
 	m.mu.Lock()
-	current := m.tokens[k] == t && !t.released && end.After(t.expiresOn) && m.now().Before(end)
+	current := !m.closed && m.tokens[k] == t && !t.released && end.After(t.expiresOn) && m.now().Before(end)
 	m.mu.Unlock()
 	if current && grantCtx.Err() == nil {
 		ctx, cancel := context.WithTimeout(m.ctx, apiTimeout)
@@ -570,6 +616,10 @@ func (m *Manager) mint(ctx, grantCtx context.Context, k key, need time.Time) (st
 	}
 
 	m.mu.Lock()
+	if m.closed || grantCtx.Err() != nil {
+		m.mu.Unlock()
+		return "", ErrGrantEnded
+	}
 	m.pending[req.Name]++
 	m.mu.Unlock()
 
@@ -782,6 +832,9 @@ func (m *Manager) deleteWithRetry(k key, t *token, reason string) {
 
 // sweep deletes this instance's tokens that this process does not hold.
 func (m *Manager) sweep(parent context.Context) {
+	if parent.Err() != nil {
+		return
+	}
 	ctx, cancel := context.WithTimeout(parent, 4*apiTimeout)
 	defer cancel()
 	list, err := m.api.listTokens(ctx)
@@ -790,6 +843,9 @@ func (m *Manager) sweep(parent context.Context) {
 		return
 	}
 	for _, t := range list {
+		if ctx.Err() != nil {
+			return
+		}
 		if !m.sweepName.MatchString(t.Name) {
 			continue
 		}

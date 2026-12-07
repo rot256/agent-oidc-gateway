@@ -119,6 +119,7 @@ type memoryCore struct {
 	userIdentities  *userIdentityStore
 	repoResolver    githubpolicy.RepoResolver
 	cf              *cloudflare.Manager // nil unless cloudflare: is configured
+	cfHandoff       cloudflare.Handoff
 	awsVendor       *aws.Vendor
 
 	baseCtx    context.Context
@@ -379,6 +380,7 @@ func (c *memoryCore) close() error {
 	if c.cf != nil {
 		c.cf.Close()
 	}
+	c.cfHandoff.Wait()
 	return nil
 }
 

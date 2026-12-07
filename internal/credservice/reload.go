@@ -131,7 +131,11 @@ func (m *Manager) applyConfig(c *memoryCore, cfg *config.Config, checkBootstrap 
 		c.resetAdmissionsLocked()
 		c.reconcileLocked(old, cfg, now)
 		c.signingSigner, c.signingPubKey = signer, signingPubKey
-		c.cf, c.awsVendor = nextCF, vendor
+		c.awsVendor = vendor
+		if cfChanged {
+			c.cfHandoff.Replace(oldCF, nextCF)
+			c.cf = nextCF
+		}
 	})
 	if err != nil {
 		if cfChanged && nextCF != nil {
@@ -139,13 +143,8 @@ func (m *Manager) applyConfig(c *memoryCore, cfg *config.Config, checkBootstrap 
 		}
 		return err
 	}
-	if cfChanged {
-		if oldCF != nil {
-			oldCF.Close()
-		}
-		if nextCF != nil && cfg.AgentIdentity != nil {
-			nextCF.Start()
-		}
+	if cfChanged && nextCF != nil && cfg.AgentIdentity != nil {
+		nextCF.Start()
 	}
 	return nil
 }
