@@ -1,0 +1,1137 @@
+package gwclient
+
+import (
+	"bytes"
+	"context"
+	"crypto/mldsa"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
+	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+)
+
+const (
+	maxControlResponseBytes = 256 << 10
+	defaultControlTimeout   = 30 * time.Second
+	renewAgeThreshold       = 24 * time.Hour
+	renewRemainingThreshold = 24 * time.Hour
+	enrollmentWarnThreshold = 3 * 24 * time.Hour
+
+	maxMTLSProbeResetRetries = 3
+	mtlsProbeResetBackoff    = 10 * time.Millisecond
+)
+
+// CallMode controls whether advisory renewal failures and <=3-day enrollment
+// expiry warnings are emitted.
+type CallMode int
+
+const (
+	// CallModeControl is for gw's own control verbs (whoami, request, status,
+	// release, caps, docs) already using an enrolled identity.
+	CallModeControl CallMode = iota
+	// CallModeWrapper is for named tool wrappers, gw run, and protocol helpers.
+	// Advisory renewal failures continue silently and enrollment expiry warnings
+	// are never printed.
+	CallModeWrapper
+)
+
+// RemoteAPIError represents a structured JSON error returned by the gateway
+// over a verified pinned HTTPS connection.
+type RemoteAPIError struct {
+	Status     int
+	Code       string
+	RetryAfter int
+}
+
+// Error formats a fixed local safe diagnostic mapped from Status and Code
+// without echoing untrusted remote message bodies or unknown codes.
+func (e *RemoteAPIError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if desc, ok := safeRemoteErrorDescription(e.Status, e.Code); ok {
+		return fmt.Sprintf("gateway error (%d %s): %s", e.Status, e.Code, desc)
+	}
+	return fmt.Sprintf("gateway error (HTTP %d)", e.Status)
+}
+
+func safeRemoteErrorDescription(status int, code string) (string, bool) {
+	switch {
+	case status == http.StatusUnauthorized && code == "unauthorized":
+		return "authentication required or bootstrap token rejected", true
+	case status == http.StatusUnauthorized && code == "certificate_expired":
+		return "client certificate expired; run \"gw init\" to enroll a new identity", true
+	case status == http.StatusUnauthorized && code == "issuer_changed":
+		return "client certificate issuer changed; run \"gw init\" to re-enroll", true
+	case status == http.StatusUnauthorized && code == "certificate_invalid":
+		return "client certificate does not match active enrollment", true
+	case status == http.StatusForbidden && code == "client_disabled":
+		return "enrollment is disabled; run \"gw init\" to enroll a new identity", true
+	case status == http.StatusForbidden && code == "enrollment_expired":
+		return "enrollment has expired; run \"gw init\" to enroll a new identity", true
+	case status == http.StatusForbidden && code == "cutoff_active":
+		return "gateway clock has not passed client cutoff", true
+	case status == http.StatusBadRequest && code == "origin_mismatch":
+		return "request origin does not match gateway origin", true
+	case status == http.StatusBadRequest && code == "invalid_slug":
+		return "invalid workspace slug", true
+	case status == http.StatusBadRequest && code == "invalid_csr":
+		return "invalid enrollment CSR", true
+	case status == http.StatusConflict && code == "issuer_mismatch":
+		return "gateway client issuer changed during enrollment; retry \"gw init\"", true
+	case status == http.StatusConflict && code == "config_changed":
+		return "gateway configuration changed during request; retry", true
+	case status == http.StatusConflict && code == "quota_exceeded":
+		return "gateway name allocation quota exceeded", true
+	case status == http.StatusTooManyRequests && code == "rate_limited":
+		return "rate limit exceeded; retry later", true
+	case status == http.StatusServiceUnavailable && code == "locked":
+		return "gateway is locked", true
+	case status == http.StatusServiceUnavailable && code == "store_fenced":
+		return "gateway namespace store is fenced pending operator verification", true
+	case status == http.StatusServiceUnavailable && code == "store_unavailable":
+		return "gateway namespace store is unavailable", true
+	case status == http.StatusServiceUnavailable && code == "issuer_unavailable":
+		return "gateway client issuer is unavailable", true
+	case status == http.StatusServiceUnavailable && code == "clock_not_advanced":
+		return "gateway clock is not ready for enrollment", true
+	case status == http.StatusServiceUnavailable && code == "certificate_expired":
+		return "gateway could not publish a valid certificate; retry", true
+	default:
+		return "", false
+	}
+}
+
+type apiErrorEnvelope struct {
+	Error struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+// InitOptions configures Init (gw init [--name <slug>]).
+type InitOptions struct {
+	Cwd    string
+	Slug   string // optional; defaults to normalized workspace basename
+	Getenv GetenvFunc
+	Now    func() time.Time
+}
+
+// InitResult reports the public metadata of a completed enrollment.
+type InitResult struct {
+	WorkspacePath       string
+	Generation          string
+	Origin              string
+	Name                string
+	Client              string
+	PrincipalID         string
+	NotBefore           time.Time
+	NotAfter            time.Time
+	EnrollmentExpiresAt time.Time
+	Replaced            bool
+}
+
+// SessionOptions configures OpenGatewaySession.
+type SessionOptions struct {
+	Cwd                string
+	Mode               CallMode
+	ExpectedGeneration string // optional; when set, fails if workspace current != ExpectedGeneration
+	Getenv             GetenvFunc
+	Now                func() time.Time
+	Warnings           io.Writer // stderr for CallModeControl warnings only
+}
+
+// GatewaySession holds an authenticated pinned mTLS client and validated
+// workspace state for one short-lived gw invocation.
+type GatewaySession struct {
+	Workspace  *Workspace
+	Generation *LoadedGeneration
+	Endpoint   EndpointConfig
+	HTTPClient *http.Client
+	Renewed    bool
+	nowFn      func() time.Time
+}
+
+// Close releases pooled idle connections and the workspace directory fd.
+func (s *GatewaySession) Close() error {
+	if s == nil {
+		return nil
+	}
+	if s.HTTPClient != nil {
+		s.HTTPClient.CloseIdleConnections()
+	}
+	if s.Workspace != nil {
+		return s.Workspace.Close()
+	}
+	return nil
+}
+
+// UpdateEnrollmentExpiresAt persists an updated advisory enrollment_expires_at
+// timestamp from an authenticated gateway response (such as capabilities),
+// serialized under the workspace lock and never overwriting a replaced
+// generation.
+func (s *GatewaySession) UpdateEnrollmentExpiresAt(newExp time.Time) error {
+	if s == nil || s.Workspace == nil || s.Generation == nil {
+		return errors.New("session is not initialized")
+	}
+	newExp = newExp.UTC()
+	if newExp.IsZero() {
+		return errors.New("enrollment_expires_at is zero")
+	}
+	lock, err := s.Workspace.LockExclusive()
+	if err != nil {
+		return err
+	}
+	defer lock.Unlock()
+
+	curID, err := s.Workspace.CurrentGenerationID()
+	if err != nil {
+		return err
+	}
+	if curID != s.Generation.ID {
+		return nil // never overwrite a replaced generation
+	}
+	fresh, err := s.Workspace.loadGenerationFilesLocked(curID)
+	if err != nil {
+		return err
+	}
+	if fresh.EnrollmentExpiresAt.Equal(newExp) {
+		return nil
+	}
+	rec := fresh.Record
+	rec.EnrollmentExpiresAt = newExp.Format(time.RFC3339Nano)
+	rec.UpdatedAt = s.now().Format(time.RFC3339Nano)
+	updated, err := s.Workspace.updateGenerationRecordLocked(fresh.ID, fresh.PrivateKey, rec)
+	if err != nil {
+		return err
+	}
+	s.Generation = updated
+	return nil
+}
+
+func (s *GatewaySession) now() time.Time {
+	if s != nil && s.nowFn != nil {
+		return s.nowFn().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// NeedsRenewal reports whether gen should request a daily renewal at now:
+// after 24h since issuance, or sooner if an unexpired leaf has <=24h left,
+// and ONLY if its NotAfter can extend given the recorded enrollment_expires_at
+// ceiling at certificate whole-second precision.
+func NeedsRenewal(gen *LoadedGeneration, now time.Time) bool {
+	if gen == nil {
+		return false
+	}
+	now = now.UTC()
+	if now.Before(gen.NotBefore) || !now.Before(gen.NotAfter) {
+		return false
+	}
+	ceiling := agentpki.FloorWholeSecond(gen.EnrollmentExpiresAt)
+	if !ceiling.After(gen.NotAfter) {
+		return false
+	}
+	// Server sets NotBefore = FloorWholeSecond(issuedAt - 1m).
+	issuedAt := gen.NotBefore.Add(time.Minute)
+	if now.Sub(issuedAt) >= renewAgeThreshold {
+		return true
+	}
+	return gen.NotAfter.Sub(now) <= renewRemainingThreshold
+}
+
+// Init enrolls a workspace with the gateway using the operator-provisioned
+// gwc_ token over a server-only pinned TLS 1.3 connection. If the workspace
+// already has an enrollment, Init replaces it only when:
+//   - it belongs to a different origin,
+//   - its signed leaf certificate is locally expired,
+//   - a pinned mTLS probe returns an authoritative server disable/expiry
+//     ((403, client_disabled), (403, enrollment_expired), or
+//     (401, certificate_expired)), or
+//   - a client-certificate TLS alert or pinned (401, unauthorized/issuer_changed)
+//     is followed by a separate server-only pinned POST /gw/v1/enroll/check
+//     whose authenticated issuer_spki differs from the installed issuer (and
+//     that digest is echoed as expected_issuer_spki).
+//
+// Cached advisory enrollment_expires_at alone never authorizes replacement.
+func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
+	getenv := defaultGetenv(opts.Getenv)
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+
+	// Validate explicit slug and environment configuration before touching disk.
+	var explicitSlug string
+	if opts.Slug != "" {
+		if err := agentpki.ValidateSlug(opts.Slug); err != nil {
+			return InitResult{}, fmt.Errorf("invalid slug: use lowercase letters, digits, and hyphens (1-40 chars)")
+		}
+		explicitSlug = opts.Slug
+	}
+	endpoint, err := LoadEndpointConfig(getenv)
+	if err != nil {
+		return InitResult{}, err
+	}
+	token, err := LoadBootstrapToken(getenv)
+	if err != nil {
+		return InitResult{}, err
+	}
+
+	ws, err := ResolveForInit(ctx, opts.Cwd, getenv)
+	if err != nil {
+		return InitResult{}, err
+	}
+	defer ws.Close()
+
+	slug := explicitSlug
+	if slug == "" {
+		slug = deriveDefaultSlug(ws.Path, opts.Cwd, getenv)
+	}
+
+	lock, err := ws.LockExclusive()
+	if err != nil {
+		return InitResult{}, err
+	}
+	defer lock.Unlock()
+
+	var (
+		expectedIssuerSPKI string
+		replaced           bool
+	)
+
+	existing, loadErr := ws.loadCurrentGenerationLocked()
+	switch {
+	case errors.Is(loadErr, ErrNotEnrolled):
+		// Fresh workspace, proceed directly to enrollment.
+	case loadErr != nil:
+		return InitResult{}, fmt.Errorf("existing workspace state is invalid: %w", loadErr)
+	default:
+		replaced = true
+		var checkErr error
+		expectedIssuerSPKI, checkErr = checkReplacementEligibleLocked(ctx, ws, existing, endpoint, token, nowFn)
+		if checkErr != nil {
+			return InitResult{}, checkErr
+		}
+	}
+
+	// Generate fresh ML-DSA-65 private key and PKCS#10 CSR.
+	privKey, keyPEM, err := generateMLDSA65Key()
+	if err != nil {
+		return InitResult{}, err
+	}
+	csrPEM, err := agentpki.CreateCSR(privKey)
+	if err != nil {
+		return InitResult{}, fmt.Errorf("create enrollment CSR: %w", err)
+	}
+
+	// Server-only pinned HTTPS client (never presents a client cert on bootstrap).
+	bootstrapClient, err := tlsutil.NewPinnedGatewayHTTPClient(
+		endpoint.Origin,
+		endpoint.ServerPins,
+		endpoint.ProxyDialer,
+		tlsutil.PinnedHTTPClientOptions{
+			Now:            nowFn,
+			RequestTimeout: defaultControlTimeout,
+		},
+	)
+	if err != nil {
+		return InitResult{}, fmt.Errorf("create pinned gateway client: %w", err)
+	}
+	defer bootstrapClient.CloseIdleConnections()
+
+	enrollResp, err := postEnroll(ctx, bootstrapClient, endpoint.Origin.Canonical, token, enrollproto.EnrollRequest{
+		Origin:             endpoint.Origin.Canonical,
+		Slug:               slug,
+		CSR:                string(csrPEM),
+		ExpectedIssuerSPKI: expectedIssuerSPKI,
+	})
+	if err != nil {
+		return InitResult{}, err
+	}
+
+	rec, err := verifyAndBuildEnrollRecord(enrollResp, endpoint.Origin.Canonical, slug, expectedIssuerSPKI, privKey.PublicKey(), nowFn().UTC())
+	if err != nil {
+		return InitResult{}, err
+	}
+
+	genID, err := newGenerationID()
+	if err != nil {
+		return InitResult{}, err
+	}
+	loaded, err := ws.stageAndPublishGenerationLocked(genID, keyPEM, rec)
+	if err != nil {
+		return InitResult{}, err
+	}
+
+	return InitResult{
+		WorkspacePath:       ws.Path,
+		Generation:          loaded.ID,
+		Origin:              loaded.Record.Origin,
+		Name:                loaded.Record.Name,
+		Client:              loaded.Record.Client,
+		PrincipalID:         loaded.Record.PrincipalID,
+		NotBefore:           loaded.NotBefore,
+		NotAfter:            loaded.NotAfter,
+		EnrollmentExpiresAt: loaded.EnrollmentExpiresAt,
+		Replaced:            replaced,
+	}, nil
+}
+
+// deriveDefaultSlug picks the default workspace slug: for standard .gw
+// discovery, use the basename of the workspace directory holding .gw (stable
+// regardless of which subdirectory gw init is invoked from); for custom GW_DIR,
+// use the caller's working directory basename.
+func deriveDefaultSlug(wsPath, cwd string, getenv GetenvFunc) string {
+	if defaultGetenv(getenv)(EnvDir) == "" {
+		return agentpki.NormalizeSlug(filepath.Base(filepath.Dir(wsPath)))
+	}
+	if resolved, err := resolveWorkingDir(cwd); err == nil {
+		return agentpki.NormalizeSlug(filepath.Base(resolved))
+	}
+	return agentpki.NormalizeSlug(filepath.Base(filepath.Dir(wsPath)))
+}
+
+// checkReplacementEligibleLocked determines whether an existing installed
+// generation may be replaced by gw init. Returns an optional
+// expectedIssuerSPKI precondition when replacing an unexpired same-origin leaf
+// after client-CA rotation.
+//
+// NOTE: Uses POST /gw/v1/renew as the mTLS liveness probe while only PR 1's
+// enrollment endpoints are mounted; PR 3b will switch this probe to read-only
+// GET /gw/v1/capabilities once PR 2b lands.
+func checkReplacementEligibleLocked(
+	ctx context.Context,
+	ws *Workspace,
+	existing *LoadedGeneration,
+	endpoint EndpointConfig,
+	bootstrapToken string,
+	nowFn func() time.Time,
+) (string, error) {
+	now := nowFn().UTC()
+
+	// Different origin: eligible for replacement directly.
+	if existing.Record.Origin != endpoint.Origin.Canonical {
+		return "", nil
+	}
+
+	// Only the signed leaf certificate's expiry establishes local expiry.
+	// Cached advisory enrollment_expires_at is NEVER treated as local authority
+	// to discard or replace a still-valid leaf.
+	if !now.Before(existing.NotAfter) {
+		return "", nil
+	}
+
+	// Same-origin, locally unexpired leaf: probe gateway over pinned mTLS.
+	renewResp, probeErr := probeActiveIdentityMTLS(ctx, existing, endpoint, nowFn)
+	if probeErr == nil {
+		// Identity is still active on the gateway. Because POST /gw/v1/renew
+		// may have issued a renewed leaf and charged the hourly renewal
+		// throttle, verify and atomically persist the response under the held
+		// workspace lock so a duplicate init near expiry never discards a
+		// renewed leaf or strands the workspace behind the throttle.
+		updatedRec, err := verifyAndBuildRenewRecord(renewResp, existing, nowFn().UTC())
+		if err != nil {
+			return "", fmt.Errorf("active enrollment probe returned invalid renewal response: %w", err)
+		}
+		if _, err := ws.updateGenerationRecordLocked(existing.ID, existing.PrivateKey, updatedRec); err != nil {
+			return "", fmt.Errorf("failed to persist active enrollment metadata: %w", err)
+		}
+		return "", fmt.Errorf("workspace already has an active enrollment (%s) for %s; use a different %s for another identity", existing.Record.Name, existing.Record.Origin, EnvDir)
+	}
+
+	var apiErr *RemoteAPIError
+	if errors.As(probeErr, &apiErr) {
+		switch {
+		case apiErr.Status == http.StatusTooManyRequests && apiErr.Code == "rate_limited":
+			// Hourly renew throttle only runs AFTER mTLS auth succeeded -> still active!
+			return "", fmt.Errorf("workspace already has an active enrollment (%s) for %s; use a different %s for another identity", existing.Record.Name, existing.Record.Origin, EnvDir)
+		case (apiErr.Status == http.StatusForbidden && (apiErr.Code == "client_disabled" || apiErr.Code == "enrollment_expired")) ||
+			(apiErr.Status == http.StatusUnauthorized && apiErr.Code == "certificate_expired"):
+			// Authoritative pinned HTTP status+code directly establishes invalidity.
+			return "", nil
+		case apiErr.Status == http.StatusServiceUnavailable:
+			// Locked, store_fenced, issuer_unavailable, or 503 certificate_expired
+			// (new leaf failed publication while presented leaf is still valid)
+			// are NEVER proof that the existing identity is dead.
+			return "", fmt.Errorf("cannot verify existing enrollment while gateway is unavailable (%s); keeping current workspace state", apiErr.Error())
+		case apiErr.Status == http.StatusUnauthorized && (apiErr.Code == "unauthorized" || apiErr.Code == "issuer_changed"):
+			// Pinned 401 (no acceptable client cert requested or issuer changed):
+			// permits separate server-only bootstrap issuer check.
+			return runIssuerRotationBootstrapCheck(ctx, existing, endpoint, bootstrapToken, nowFn)
+		default:
+			return "", fmt.Errorf("cannot verify existing enrollment (%s); keeping current workspace state", apiErr.Error())
+		}
+	}
+
+	// Non-HTTP error: ONLY a remote client-certificate TLS alert permits the
+	// separate server-only bootstrap check. DNS/TCP, pin/hostname mismatch,
+	// timeout, ambiguous reset, or unclassified TLS failure is NEVER proof of
+	// disable.
+	if !isClientCertAlert(probeErr) {
+		return "", fmt.Errorf("cannot verify existing enrollment: %s; keeping current workspace state", ScrubSecrets(probeErr.Error(), bootstrapToken))
+	}
+
+	return runIssuerRotationBootstrapCheck(ctx, existing, endpoint, bootstrapToken, nowFn)
+}
+
+// probeActiveIdentityMTLS probes the gateway over a fresh pinned mTLS
+// connection. In TLS 1.3 on fast links, a peer rejecting the client certificate
+// immediately after Finished can close the socket and trigger a TCP RST/EPIPE
+// before the client's HTTP write finishes draining the peer's TLS alert record.
+// On a non-dial connection reset/EOF, this retries a bounded number of fresh
+// connections to observe a qualifying TLS alert; dial/pin/hostname errors never
+// retry and an ambiguous reset after retries still refuses replacement.
+func probeActiveIdentityMTLS(
+	ctx context.Context,
+	existing *LoadedGeneration,
+	endpoint EndpointConfig,
+	nowFn func() time.Time,
+) (enrollproto.RenewResponse, error) {
+	var lastErr error
+	for attempt := 0; attempt < maxMTLSProbeResetRetries; attempt++ {
+		if attempt > 0 {
+			timer := time.NewTimer(mtlsProbeResetBackoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return enrollproto.RenewResponse{}, ctx.Err()
+			case <-timer.C:
+			}
+		}
+
+		mtlsClient, err := tlsutil.NewPinnedGatewayHTTPClient(
+			endpoint.Origin,
+			endpoint.ServerPins,
+			endpoint.ProxyDialer,
+			tlsutil.PinnedHTTPClientOptions{
+				ClientCert:     &existing.ClientTLSCert,
+				Now:            nowFn,
+				RequestTimeout: defaultControlTimeout,
+			},
+		)
+		if err != nil {
+			return enrollproto.RenewResponse{}, fmt.Errorf("create mTLS probe client: %w", err)
+		}
+
+		resp, probeErr := postRenew(ctx, mtlsClient, endpoint.Origin.Canonical)
+		mtlsClient.CloseIdleConnections()
+		if probeErr == nil {
+			return resp, nil
+		}
+		lastErr = probeErr
+		if !isRetryableReset(probeErr) {
+			return enrollproto.RenewResponse{}, probeErr
+		}
+	}
+	return enrollproto.RenewResponse{}, lastErr
+}
+
+func isRetryableReset(err error) bool {
+	if err == nil {
+		return false
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
+		return false
+	}
+	return errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+func runIssuerRotationBootstrapCheck(
+	ctx context.Context,
+	existing *LoadedGeneration,
+	endpoint EndpointConfig,
+	bootstrapToken string,
+	nowFn func() time.Time,
+) (string, error) {
+	// Distinct server-only pinned HTTPS connection (never sends client cert).
+	checkClient, err := tlsutil.NewPinnedGatewayHTTPClient(
+		endpoint.Origin,
+		endpoint.ServerPins,
+		endpoint.ProxyDialer,
+		tlsutil.PinnedHTTPClientOptions{
+			Now:            nowFn,
+			RequestTimeout: defaultControlTimeout,
+		},
+	)
+	if err != nil {
+		return "", fmt.Errorf("create pinned bootstrap check client: %w", err)
+	}
+	defer checkClient.CloseIdleConnections()
+
+	checkResp, err := postEnrollCheck(ctx, checkClient, endpoint.Origin.Canonical, bootstrapToken, enrollproto.CheckRequest{
+		Origin: endpoint.Origin.Canonical,
+	})
+	if err != nil {
+		return "", fmt.Errorf("bootstrap issuer check failed: %w; keeping current workspace state", err)
+	}
+	if checkResp.Origin != endpoint.Origin.Canonical {
+		return "", errors.New("bootstrap issuer check returned mismatched origin; keeping current workspace state")
+	}
+	if _, err := agentpki.ValidateSPKIDigest(checkResp.IssuerSPKI); err != nil {
+		return "", errors.New("bootstrap issuer check returned malformed issuer SPKI; keeping current workspace state")
+	}
+	if agentpki.EqualSPKIDigest(checkResp.IssuerSPKI, existing.Record.IssuerSPKI) {
+		return "", fmt.Errorf("workspace identity (%s) uses the current gateway issuer and cannot be replaced; keeping current workspace state", existing.Record.Name)
+	}
+	return checkResp.IssuerSPKI, nil
+}
+
+// isClientCertAlert reports whether err wraps a remote TLS alert specifically
+// associated with client-certificate rejection by the peer.
+func isClientCertAlert(err error) bool {
+	clientCertAlerts := []tls.AlertError{
+		42,  // bad_certificate
+		43,  // unsupported_certificate
+		44,  // certificate_revoked
+		45,  // certificate_expired
+		46,  // certificate_unknown
+		48,  // unknown_ca
+		49,  // access_denied
+		51,  // decrypt_error
+		116, // certificate_required
+	}
+
+	var alert tls.AlertError
+	if errors.As(err, &alert) {
+		for _, want := range clientCertAlerts {
+			if alert == want {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Go's net/tls TCP connections wrap remote alerts as
+	// &net.OpError{Op: "remote error", Err: unexported alert(code)} whose
+	// Error() string matches tls.AlertError(code).Error().
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "remote error" && opErr.Err != nil {
+		msg := opErr.Err.Error()
+		for _, want := range clientCertAlerts {
+			if msg == want.Error() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// OpenGatewaySession discovers the workspace, loads per-invocation pinned
+// endpoint configuration, enforces origin equality (and ExpectedGeneration if
+// specified), performs daily on-demand renewal under the workspace lock when
+// eligible (switching to a fresh client transport after installing a renewed
+// leaf), and emits <=3-day enrollment age or advisory renewal warnings ONLY
+// when Mode == CallModeControl.
+//
+// Offline commands must never call OpenGatewaySession.
+func OpenGatewaySession(ctx context.Context, opts SessionOptions) (*GatewaySession, error) {
+	getenv := defaultGetenv(opts.Getenv)
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+
+	ws, err := DiscoverExisting(ctx, opts.Cwd, getenv)
+	if err != nil {
+		return nil, err
+	}
+	success := false
+	defer func() {
+		if !success {
+			_ = ws.Close()
+		}
+	}()
+
+	endpoint, err := LoadEndpointConfig(getenv)
+	if err != nil {
+		return nil, err
+	}
+
+	var gen *LoadedGeneration
+	if opts.ExpectedGeneration != "" {
+		gen, err = ws.LoadGeneration(opts.ExpectedGeneration)
+	} else {
+		gen, err = ws.LoadCurrentGeneration()
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	if gen.Record.Origin != endpoint.Origin.Canonical {
+		return nil, fmt.Errorf("workspace is enrolled for %s, not %s; run \"gw init\" to re-enroll or set %s", gen.Record.Origin, endpoint.Origin.Canonical, EnvDir)
+	}
+
+	// Gate local refusal strictly on the signed leaf certificate's validity.
+	// Cached advisory enrollment_expires_at never locally blocks a valid leaf.
+	now := nowFn().UTC()
+	if !now.Before(gen.NotAfter) {
+		return nil, fmt.Errorf("client certificate expired at %s; run \"gw init\" to enroll a new identity", gen.NotAfter.Format(time.RFC3339))
+	}
+	if now.Before(gen.NotBefore) {
+		return nil, fmt.Errorf("client certificate is not valid until %s", gen.NotBefore.Format(time.RFC3339))
+	}
+
+	httpClient, err := tlsutil.NewPinnedGatewayHTTPClient(
+		endpoint.Origin,
+		endpoint.ServerPins,
+		endpoint.ProxyDialer,
+		tlsutil.PinnedHTTPClientOptions{
+			ClientCert:     &gen.ClientTLSCert,
+			Now:            nowFn,
+			RequestTimeout: defaultControlTimeout,
+		},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create pinned mTLS client: %w", err)
+	}
+
+	renewed := false
+	if NeedsRenewal(gen, now) {
+		updatedGen, newClient, didRenew, fatalErr, advisoryErr := performRenewal(ctx, ws, gen, endpoint, httpClient, nowFn)
+		if fatalErr != nil {
+			httpClient.CloseIdleConnections()
+			if newClient != nil && newClient != httpClient {
+				newClient.CloseIdleConnections()
+			}
+			return nil, fatalErr
+		}
+		gen = updatedGen
+		httpClient = newClient
+		renewed = didRenew
+		if advisoryErr != nil {
+			// Recheck leaf validity at a fresh clock sample after waiting on
+			// lock/network before deciding to continue with the current cert.
+			freshNow := nowFn().UTC()
+			if !freshNow.Before(gen.NotAfter) || freshNow.Before(gen.NotBefore) {
+				httpClient.CloseIdleConnections()
+				return nil, fmt.Errorf("client certificate expired at %s; run \"gw init\" to enroll a new identity", gen.NotAfter.Format(time.RFC3339))
+			}
+			if opts.Mode == CallModeControl && opts.Warnings != nil {
+				fmt.Fprintf(opts.Warnings, "gw: warning: certificate renewal failed (%s); continuing with current certificate\n", ScrubSecrets(advisoryErr.Error()))
+			}
+		}
+	}
+
+	// Emit <=3d enrollment age warning ONLY on gw's own control verbs.
+	if opts.Mode == CallModeControl && opts.Warnings != nil {
+		now = nowFn().UTC()
+		rem := gen.EnrollmentExpiresAt.Sub(now)
+		switch {
+		case rem <= 0:
+			fmt.Fprintf(opts.Warnings,
+				"gw: warning: recorded enrollment deadline (%s) has passed; if the gateway rejects this identity, run \"gw init\"\n",
+				gen.EnrollmentExpiresAt.UTC().Format(time.RFC3339),
+			)
+		case rem <= enrollmentWarnThreshold:
+			fmt.Fprintf(opts.Warnings,
+				"gw: warning: enrollment expires in %s (%s); run \"gw init\" after it expires, or set %s to enroll a separate workspace sooner\n",
+				formatRemainingDuration(rem),
+				gen.EnrollmentExpiresAt.UTC().Format(time.RFC3339),
+				EnvDir,
+			)
+		}
+	}
+
+	success = true
+	return &GatewaySession{
+		Workspace:  ws,
+		Generation: gen,
+		Endpoint:   endpoint,
+		HTTPClient: httpClient,
+		Renewed:    renewed,
+		nowFn:      nowFn,
+	}, nil
+}
+
+// performRenewal serializes renewal under the workspace exclusive lock and
+// separates fatal state/authority failures from advisory network/5xx/429
+// failures. Same-generation leaf refreshes swap to a fresh transport; a
+// generation replacement or origin change while waiting on the lock returns a
+// fatal error instead of silently adopting a different identity or falling back
+// to an old transport.
+func performRenewal(
+	ctx context.Context,
+	ws *Workspace,
+	gen *LoadedGeneration,
+	endpoint EndpointConfig,
+	curClient *http.Client,
+	nowFn func() time.Time,
+) (outGen *LoadedGeneration, outClient *http.Client, didRenew bool, fatalErr error, advisoryErr error) {
+	lock, err := ws.LockExclusive()
+	if err != nil {
+		return gen, curClient, false, err, nil
+	}
+	defer lock.Unlock()
+
+	// Reread the current generation under the workspace lock before renewing.
+	fresh, err := ws.loadCurrentGenerationLocked()
+	if err != nil {
+		return gen, curClient, false, err, nil
+	}
+	if fresh.ID != gen.ID {
+		return gen, curClient, false, fmt.Errorf("%w: workspace identity changed during renewal; retry the command", ErrGenerationRetired), nil
+	}
+	if fresh.Record.Origin != endpoint.Origin.Canonical {
+		return gen, curClient, false, fmt.Errorf("workspace origin changed to %s", fresh.Record.Origin), nil
+	}
+
+	now := nowFn().UTC()
+	if !now.Before(fresh.NotAfter) {
+		return gen, curClient, false, fmt.Errorf("client certificate expired at %s; run \"gw init\" to enroll a new identity", fresh.NotAfter.Format(time.RFC3339)), nil
+	}
+	if now.Before(fresh.NotBefore) {
+		return gen, curClient, false, fmt.Errorf("client certificate is not valid until %s", fresh.NotBefore.Format(time.RFC3339)), nil
+	}
+
+	// Same generation, leaf refreshed concurrently by another invocation: adopt
+	// the refreshed leaf on a fresh client transport.
+	if !bytes.Equal(fresh.LeafCert.Raw, gen.LeafCert.Raw) {
+		newClient, err := tlsutil.NewPinnedGatewayHTTPClient(
+			endpoint.Origin,
+			endpoint.ServerPins,
+			endpoint.ProxyDialer,
+			tlsutil.PinnedHTTPClientOptions{
+				ClientCert:     &fresh.ClientTLSCert,
+				Now:            nowFn,
+				RequestTimeout: defaultControlTimeout,
+			},
+		)
+		if err != nil {
+			return gen, curClient, false, err, nil
+		}
+		curClient.CloseIdleConnections()
+		gen = fresh
+		curClient = newClient
+		if !NeedsRenewal(fresh, now) {
+			return fresh, curClient, false, nil, nil
+		}
+	} else if !NeedsRenewal(fresh, now) {
+		return fresh, curClient, false, nil, nil
+	}
+
+	resp, err := postRenew(ctx, curClient, endpoint.Origin.Canonical)
+	if err != nil {
+		if isFatalIdentityError(err) {
+			return gen, curClient, false, err, nil
+		}
+		return fresh, curClient, false, nil, err
+	}
+
+	updatedRec, err := verifyAndBuildRenewRecord(resp, fresh, nowFn().UTC())
+	if err != nil {
+		return fresh, curClient, false, nil, err
+	}
+
+	updatedGen, err := ws.updateGenerationRecordLocked(fresh.ID, fresh.PrivateKey, updatedRec)
+	if err != nil {
+		return gen, curClient, false, err, nil
+	}
+
+	if !resp.Renewed {
+		return updatedGen, curClient, false, nil, nil
+	}
+
+	// Switch to a fresh client transport using the newly installed leaf and
+	// close old pooled connections.
+	freshClient, err := tlsutil.NewPinnedGatewayHTTPClient(
+		endpoint.Origin,
+		endpoint.ServerPins,
+		endpoint.ProxyDialer,
+		tlsutil.PinnedHTTPClientOptions{
+			ClientCert:     &updatedGen.ClientTLSCert,
+			Now:            nowFn,
+			RequestTimeout: defaultControlTimeout,
+		},
+	)
+	if err != nil {
+		return updatedGen, curClient, true, err, nil
+	}
+	curClient.CloseIdleConnections()
+	return updatedGen, freshClient, true, nil, nil
+}
+
+func isFatalIdentityError(err error) bool {
+	var apiErr *RemoteAPIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	switch {
+	case apiErr.Status == http.StatusForbidden && (apiErr.Code == "client_disabled" || apiErr.Code == "enrollment_expired"):
+		return true
+	case apiErr.Status == http.StatusUnauthorized && (apiErr.Code == "certificate_expired" || apiErr.Code == "issuer_changed"):
+		return true
+	default:
+		return false
+	}
+}
+
+func formatRemainingDuration(d time.Duration) string {
+	if d < time.Minute {
+		return "less than 1m"
+	}
+	totalMinutes := int(d / time.Minute)
+	days := totalMinutes / (24 * 60)
+	hours := (totalMinutes % (24 * 60)) / 60
+	minutes := totalMinutes % 60
+	switch {
+	case days > 0 && hours > 0:
+		return fmt.Sprintf("%dd %dh", days, hours)
+	case days > 0:
+		return fmt.Sprintf("%dd", days)
+	case hours > 0 && minutes > 0:
+		return fmt.Sprintf("%dh %dm", hours, minutes)
+	case hours > 0:
+		return fmt.Sprintf("%dh", hours)
+	default:
+		return fmt.Sprintf("%dm", minutes)
+	}
+}
+
+func verifyAndBuildEnrollRecord(
+	resp enrollproto.EnrollResponse,
+	expectedOrigin, requestedSlug, expectedIssuerSPKI string,
+	pubKey *mldsa.PublicKey,
+	now time.Time,
+) (GenerationRecord, error) {
+	if resp.Origin != expectedOrigin {
+		return GenerationRecord{}, errors.New("gateway returned mismatched origin")
+	}
+	if expectedIssuerSPKI != "" && !agentpki.EqualSPKIDigest(resp.IssuerSPKI, expectedIssuerSPKI) {
+		return GenerationRecord{}, errors.New("gateway returned unexpected issuer SPKI")
+	}
+	nonce, err := agentpki.ParseNonceHex(resp.Nonce)
+	if err != nil {
+		return GenerationRecord{}, errors.New("gateway returned invalid nonce")
+	}
+	enrolledAt, err := time.Parse(time.RFC3339Nano, resp.EnrolledAt)
+	if err != nil {
+		return GenerationRecord{}, errors.New("gateway returned invalid enrolled_at")
+	}
+	notBefore, err := time.Parse(time.RFC3339Nano, resp.NotBefore)
+	if err != nil {
+		return GenerationRecord{}, errors.New("gateway returned invalid not_before")
+	}
+	notAfter, err := time.Parse(time.RFC3339Nano, resp.NotAfter)
+	if err != nil {
+		return GenerationRecord{}, errors.New("gateway returned invalid not_after")
+	}
+	enrollmentExpiresAt, err := time.Parse(time.RFC3339Nano, resp.EnrollmentExpiresAt)
+	if err != nil {
+		return GenerationRecord{}, errors.New("gateway returned invalid enrollment_expires_at")
+	}
+	if !now.Before(enrollmentExpiresAt) {
+		return GenerationRecord{}, errors.New("gateway returned already-expired enrollment_expires_at")
+	}
+
+	claims := agentpki.IdentityClaims{
+		Name:               resp.Name,
+		Client:             resp.Client,
+		EnrolledAtUnixNano: enrolledAt.UTC().UnixNano(),
+		Nonce:              nonce,
+		IssuerSPKIDigest:   resp.IssuerSPKI,
+	}
+	principal, err := agentpki.VerifyEnrolledLeaf(
+		[]byte(resp.Certificate),
+		[]byte(resp.IssuerCert),
+		pubKey,
+		claims,
+		requestedSlug,
+		resp.PrincipalID,
+		now,
+	)
+	if err != nil {
+		return GenerationRecord{}, fmt.Errorf("verify enrolled certificate: %w", err)
+	}
+	if !principal.NotBefore().Equal(notBefore.UTC()) || !principal.NotAfter().Equal(notAfter.UTC()) {
+		return GenerationRecord{}, errors.New("gateway response validity timestamps do not match signed certificate")
+	}
+
+	return GenerationRecord{
+		Version:             recordSchemaVersion,
+		Origin:              resp.Origin,
+		Name:                principal.Name(),
+		Client:              principal.Client(),
+		PrincipalID:         principal.ID(),
+		Nonce:               resp.Nonce,
+		IssuerSPKI:          principal.IssuerSPKIDigest(),
+		LeafSPKI:            principal.LeafSPKIDigest(),
+		EnrolledAt:          enrolledAt.UTC().Format(time.RFC3339Nano),
+		NotBefore:           principal.NotBefore().Format(time.RFC3339Nano),
+		NotAfter:            principal.NotAfter().Format(time.RFC3339Nano),
+		EnrollmentExpiresAt: enrollmentExpiresAt.UTC().Format(time.RFC3339Nano),
+		CertificatePEM:      resp.Certificate,
+		IssuerCertPEM:       resp.IssuerCert,
+		UpdatedAt:           now.UTC().Format(time.RFC3339Nano),
+	}, nil
+}
+
+func verifyAndBuildRenewRecord(
+	resp enrollproto.RenewResponse,
+	existing *LoadedGeneration,
+	now time.Time,
+) (GenerationRecord, error) {
+	if resp.Name != existing.Record.Name || resp.Client != existing.Record.Client || resp.PrincipalID != existing.Record.PrincipalID {
+		return GenerationRecord{}, errors.New("gateway renewal response does not match enrolled identity")
+	}
+	if !agentpki.EqualSPKIDigest(resp.IssuerSPKI, existing.Record.IssuerSPKI) {
+		return GenerationRecord{}, errors.New("gateway renewal response changed issuer SPKI")
+	}
+	issuerCert, err := agentpki.ParseAndValidateCACert([]byte(resp.IssuerCert))
+	if err != nil {
+		return GenerationRecord{}, fmt.Errorf("gateway renewal response issuer cert invalid: %w", err)
+	}
+	if !agentpki.EqualSPKIDigest(agentpki.SPKIDigest(issuerCert.RawSubjectPublicKeyInfo), existing.Record.IssuerSPKI) {
+		return GenerationRecord{}, errors.New("gateway renewal response issuer cert SPKI mismatch")
+	}
+	enrollmentExpiresAt, err := time.Parse(time.RFC3339Nano, resp.EnrollmentExpiresAt)
+	if err != nil {
+		return GenerationRecord{}, errors.New("gateway renewal response enrollment_expires_at invalid")
+	}
+
+	rec := existing.Record
+	rec.IssuerCertPEM = resp.IssuerCert
+	rec.EnrollmentExpiresAt = enrollmentExpiresAt.UTC().Format(time.RFC3339Nano)
+	rec.UpdatedAt = now.UTC().Format(time.RFC3339Nano)
+
+	if !resp.Renewed {
+		return rec, nil
+	}
+
+	if resp.Certificate == "" || resp.NotBefore == "" || resp.NotAfter == "" {
+		return GenerationRecord{}, errors.New("gateway renewal response missing renewed certificate")
+	}
+	notBefore, err := time.Parse(time.RFC3339Nano, resp.NotBefore)
+	if err != nil {
+		return GenerationRecord{}, errors.New("gateway renewal response not_before invalid")
+	}
+	notAfter, err := time.Parse(time.RFC3339Nano, resp.NotAfter)
+	if err != nil {
+		return GenerationRecord{}, errors.New("gateway renewal response not_after invalid")
+	}
+
+	claims := agentpki.IdentityClaims{
+		Name:               existing.Record.Name,
+		Client:             existing.Record.Client,
+		EnrolledAtUnixNano: existing.EnrolledAt.UnixNano(),
+		Nonce:              existing.Nonce,
+		LeafSPKIDigest:     existing.Record.LeafSPKI,
+		IssuerSPKIDigest:   existing.Record.IssuerSPKI,
+	}
+	principal, err := agentpki.VerifyEnrolledLeaf(
+		[]byte(resp.Certificate),
+		[]byte(resp.IssuerCert),
+		existing.PrivateKey.PublicKey(),
+		claims,
+		"",
+		existing.Record.PrincipalID,
+		now,
+	)
+	if err != nil {
+		return GenerationRecord{}, fmt.Errorf("verify renewed certificate: %w", err)
+	}
+	if !principal.NotBefore().Equal(notBefore.UTC()) || !principal.NotAfter().Equal(notAfter.UTC()) {
+		return GenerationRecord{}, errors.New("gateway renewal timestamps do not match signed certificate")
+	}
+
+	rec.CertificatePEM = resp.Certificate
+	rec.NotBefore = principal.NotBefore().Format(time.RFC3339Nano)
+	rec.NotAfter = principal.NotAfter().Format(time.RFC3339Nano)
+	return rec, nil
+}
+
+func postEnroll(ctx context.Context, client *http.Client, origin, bearerToken string, reqBody enrollproto.EnrollRequest) (enrollproto.EnrollResponse, error) {
+	var resp enrollproto.EnrollResponse
+	if err := doJSONPost(ctx, client, origin+enrollproto.RouteEnroll, bearerToken, reqBody, &resp); err != nil {
+		return enrollproto.EnrollResponse{}, err
+	}
+	return resp, nil
+}
+
+func postEnrollCheck(ctx context.Context, client *http.Client, origin, bearerToken string, reqBody enrollproto.CheckRequest) (enrollproto.CheckResponse, error) {
+	var resp enrollproto.CheckResponse
+	if err := doJSONPost(ctx, client, origin+enrollproto.RouteEnrollCheck, bearerToken, reqBody, &resp); err != nil {
+		return enrollproto.CheckResponse{}, err
+	}
+	return resp, nil
+}
+
+func postRenew(ctx context.Context, client *http.Client, origin string) (enrollproto.RenewResponse, error) {
+	var resp enrollproto.RenewResponse
+	if err := doJSONPost(ctx, client, origin+enrollproto.RouteRenew, "", enrollproto.RenewRequest{}, &resp); err != nil {
+		return enrollproto.RenewResponse{}, err
+	}
+	return resp, nil
+}
+
+func doJSONPost(ctx context.Context, client *http.Client, urlStr, bearerToken string, reqBody any, dst any) error {
+	payload, err := json.Marshal(reqBody)
+	if err != nil {
+		return fmt.Errorf("encode request: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, urlStr, bytes.NewReader(payload))
+	if err != nil {
+		return fmt.Errorf("build request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	if bearerToken != "" {
+		req.Header.Set("Authorization", "Bearer "+bearerToken)
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxControlResponseBytes+1))
+	if err != nil {
+		return fmt.Errorf("read gateway response: %w", err)
+	}
+	if len(raw) > maxControlResponseBytes {
+		return errors.New("gateway response exceeds maximum size")
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return parseRemoteAPIError(resp.StatusCode, resp.Header.Get("Retry-After"), raw)
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return errors.New("malformed gateway JSON response")
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return errors.New("gateway response contains unexpected trailing data")
+	}
+	return nil
+}
+
+func parseRemoteAPIError(status int, retryAfterHeader string, body []byte) *RemoteAPIError {
+	apiErr := &RemoteAPIError{Status: status}
+	if retryAfterHeader != "" {
+		if n, err := strconv.Atoi(strings.TrimSpace(retryAfterHeader)); err == nil && n > 0 {
+			apiErr.RetryAfter = n
+		}
+	}
+	var env apiErrorEnvelope
+	if json.Unmarshal(body, &env) == nil && env.Error.Code != "" {
+		apiErr.Code = env.Error.Code
+	}
+	return apiErr
+}

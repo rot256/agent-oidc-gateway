@@ -1,0 +1,1113 @@
+package gwclient
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"math/big"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/enroll"
+	"github.com/rot256/agent-oidc-gateway/internal/namestore"
+	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+)
+
+type testGateway struct {
+	t           *testing.T
+	origin      string
+	pinFile     string
+	token       string
+	stateDir    string
+	namespaceID string
+
+	mu  sync.Mutex
+	now time.Time
+	ca  *agentpki.CA
+
+	svc    *enroll.Service
+	server *http.Server
+	ln     net.Listener
+
+	enrollHits atomic.Int64
+	checkHits  atomic.Int64
+	renewHits  atomic.Int64
+
+	lastAuthLeafMu  sync.Mutex
+	lastAuthLeafDER []byte
+}
+
+func startTestGateway(t *testing.T, baseNow time.Time) *testGateway {
+	t.Helper()
+
+	dir := t.TempDir()
+	nsDir := filepath.Join(dir, "namestore")
+	if err := os.Mkdir(nsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := namestore.Init(nsDir)
+	if err != nil {
+		t.Fatalf("namestore.Init: %v", err)
+	}
+
+	ca, err := agentpki.GenerateCA("test-gw client CA", baseNow, 365*24*time.Hour)
+	if err != nil {
+		t.Fatalf("GenerateCA: %v", err)
+	}
+
+	// Self-signed ECDSA server leaf cert for 127.0.0.1 with long validity so
+	// advancing the test clock by 30+ days stays within server cert validity.
+	srvKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate server key: %v", err)
+	}
+	srvTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(42),
+		Subject:               pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore:             baseNow.Add(-24 * time.Hour),
+		NotAfter:              baseNow.Add(365 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  false,
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	srvDER, err := x509.CreateCertificate(rand.Reader, srvTmpl, srvTmpl, srvKey.Public(), srvKey)
+	if err != nil {
+		t.Fatalf("create server cert: %v", err)
+	}
+	srvCertPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srvDER})
+	pinFile := filepath.Join(dir, "server-pin.pem")
+	if err := os.WriteFile(pinFile, srvCertPEM, 0o600); err != nil {
+		t.Fatalf("write server pin: %v", err)
+	}
+	srvTLSCert := tls.Certificate{
+		Certificate: [][]byte{srvDER},
+		PrivateKey:  srvKey,
+	}
+
+	gw := &testGateway{
+		t:           t,
+		pinFile:     pinFile,
+		token:       "gwc_e2e_bootstrap_token_0123456789abcdef",
+		stateDir:    nsDir,
+		namespaceID: rep.NamespaceID,
+		now:         baseNow,
+		ca:          ca,
+	}
+
+	gw.svc = enroll.NewService(enroll.WithClock(gw.Now))
+
+	ln, err := tlsutil.ListenAgent("127.0.0.1:0", srvTLSCert, tlsutil.AgentTLSOptions{
+		ClientCAs: gw.svc.ClientCAPool,
+		Time:      gw.Now,
+	})
+	if err != nil {
+		t.Fatalf("ListenAgent: %v", err)
+	}
+	gw.ln = ln
+	gw.origin = "https://" + ln.Addr().String()
+
+	if err := gw.svc.Unlock(gw.runtimeConfig(nil, 7*24*time.Hour, 30*24*time.Hour)); err != nil {
+		_ = ln.Close()
+		t.Fatalf("svc.Unlock: %v", err)
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc(enroll.RouteEnroll, func(w http.ResponseWriter, r *http.Request) {
+		gw.enrollHits.Add(1)
+		gw.svc.ServeEnroll(w, r)
+	})
+	mux.HandleFunc(enroll.RouteEnrollCheck, func(w http.ResponseWriter, r *http.Request) {
+		gw.checkHits.Add(1)
+		gw.svc.ServeEnrollCheck(w, r)
+	})
+	mux.HandleFunc(enroll.RouteRenew, func(w http.ResponseWriter, r *http.Request) {
+		gw.renewHits.Add(1)
+		gw.svc.ServeRenew(w, r)
+	})
+	mux.HandleFunc("/gw/v1/test-auth", func(w http.ResponseWriter, r *http.Request) {
+		p, apiErr := gw.svc.AuthenticateRequest(r)
+		if apiErr != nil {
+			w.WriteHeader(apiErr.Status)
+			fmt.Fprintf(w, `{"error":{"code":%q,"message":%q}}`, apiErr.Code, apiErr.Message)
+			return
+		}
+		gw.lastAuthLeafMu.Lock()
+		gw.lastAuthLeafDER = p.LeafDER()
+		gw.lastAuthLeafMu.Unlock()
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprintf(w, `{"name":%q,"principal_id":%q,"leaf_hex":%q}`, p.Name(), p.ID(), hex.EncodeToString(p.LeafDER()))
+	})
+
+	gw.server = &http.Server{Handler: mux}
+	go func() {
+		_ = gw.server.Serve(ln)
+	}()
+
+	t.Cleanup(func() {
+		_ = gw.server.Close()
+		_ = gw.svc.Close()
+	})
+	return gw
+}
+
+func (g *testGateway) Now() time.Time {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.now
+}
+
+func (g *testGateway) Advance(d time.Duration) {
+	g.mu.Lock()
+	g.now = g.now.Add(d)
+	g.mu.Unlock()
+}
+
+func (g *testGateway) runtimeConfig(cutoff *time.Time, certLife, maxAge time.Duration) enroll.RuntimeConfig {
+	g.mu.Lock()
+	ca := g.ca
+	g.mu.Unlock()
+	var cut *config.UTCTimestamp
+	if cutoff != nil {
+		cut = config.NewUTCTimestamp(*cutoff)
+	}
+	return enroll.RuntimeConfig{
+		AdvertisedOrigin: g.origin,
+		Clients: map[string]config.ClientConfig{
+			"ci-agent": {
+				TokenHash:           config.HashClientToken(g.token),
+				IdentitiesNotBefore: cut,
+			},
+		},
+		AgentIdentity: &config.AgentIdentityConfig{
+			NameStateDir:    g.stateDir,
+			NamespaceID:     g.namespaceID,
+			CACert:          string(ca.CertPEM),
+			CAKey:           string(ca.KeyPEM),
+			CertLifetime:    config.Duration(certLife),
+			MaxIdentityAge:  config.Duration(maxAge),
+			EnrollRateLimit: 100,
+		},
+	}
+}
+
+func (g *testGateway) reload(ca *agentpki.CA, cutoff *time.Time, certLife, maxAge time.Duration) {
+	g.t.Helper()
+	if ca != nil {
+		g.mu.Lock()
+		g.ca = ca
+		g.mu.Unlock()
+	}
+	if err := g.svc.Reload(g.runtimeConfig(cutoff, certLife, maxAge)); err != nil {
+		g.t.Fatalf("svc.Reload: %v", err)
+	}
+}
+
+func (g *testGateway) env(gwDir string) GetenvFunc {
+	return makeMapGetenv(map[string]string{
+		EnvOrigin:      g.origin,
+		EnvServerCert:  g.pinFile,
+		EnvClientToken: g.token,
+		EnvDir:         gwDir,
+	})
+}
+
+func (g *testGateway) envNoToken(gwDir string) GetenvFunc {
+	return makeMapGetenv(map[string]string{
+		EnvOrigin:     g.origin,
+		EnvServerCert: g.pinFile,
+		EnvDir:        gwDir,
+	})
+}
+
+func (g *testGateway) lastAuthLeaf() []byte {
+	g.lastAuthLeafMu.Lock()
+	defer g.lastAuthLeafMu.Unlock()
+	return bytes.Clone(g.lastAuthLeafDER)
+}
+
+func TestE2EEnrollRenewWarningsAndTransportSwitch(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	gw := startTestGateway(t, baseNow)
+
+	workDir := filepath.Join(t.TempDir(), "my-repo")
+	if err := os.Mkdir(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gwDir := filepath.Join(workDir, ".gw")
+
+	// 1. Explicit gw init --name my-slug.
+	initRes, err := Init(context.Background(), InitOptions{
+		Cwd:    workDir,
+		Slug:   "my-slug",
+		Getenv: gw.env(gwDir),
+		Now:    gw.Now,
+	})
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	if !strings.HasPrefix(initRes.Name, "my-slug-") {
+		t.Fatalf("unexpected enrolled name: %q", initRes.Name)
+	}
+	if initRes.Client != "ci-agent" || initRes.Origin != gw.origin {
+		t.Fatalf("unexpected init result: %+v", initRes)
+	}
+	// Verify ML-DSA-65 private key permissions (0600).
+	keyInfo, err := os.Lstat(filepath.Join(gwDir, "gens", initRes.Generation, "key.pem"))
+	if err != nil {
+		t.Fatalf("stat key.pem: %v", err)
+	}
+	if keyInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("key.pem mode = %04o, want 0600", keyInfo.Mode().Perm())
+	}
+
+	// 2. Changed GW_ORIGIN is refused when opening a gateway session.
+	_, err = OpenGatewaySession(context.Background(), SessionOptions{
+		Cwd:  workDir,
+		Mode: CallModeControl,
+		Getenv: makeMapGetenv(map[string]string{
+			EnvOrigin:     "https://other.example.com",
+			EnvServerCert: gw.pinFile,
+			EnvDir:        gwDir,
+		}),
+		Now: gw.Now,
+	})
+	if err == nil || !strings.Contains(err.Error(), "enrolled for") {
+		t.Fatalf("expected origin mismatch error, got %v", err)
+	}
+
+	// 3. Fresh cert (<24h old): OpenGatewaySession does NOT renew and emits no warning.
+	var warnBuf bytes.Buffer
+	sess, err := OpenGatewaySession(context.Background(), SessionOptions{
+		Cwd:      workDir,
+		Mode:     CallModeControl,
+		Getenv:   gw.envNoToken(gwDir),
+		Now:      gw.Now,
+		Warnings: &warnBuf,
+	})
+	if err != nil {
+		t.Fatalf("OpenGatewaySession fresh: %v", err)
+	}
+	if sess.Renewed {
+		t.Fatal("expected no renewal for fresh leaf")
+	}
+	if gw.renewHits.Load() != 0 {
+		t.Fatalf("expected 0 renew hits, got %d", gw.renewHits.Load())
+	}
+	if warnBuf.Len() != 0 {
+		t.Fatalf("unexpected warning on fresh enrollment: %q", warnBuf.String())
+	}
+	origLeafDER := bytes.Clone(sess.Generation.LeafCert.Raw)
+	origNotAfter := sess.Generation.NotAfter
+
+	// Verify mTLS works on authenticated server route.
+	resp, err := sess.HTTPClient.Get(gw.origin + "/gw/v1/test-auth")
+	if err != nil {
+		t.Fatalf("GET /gw/v1/test-auth: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("test-auth status = %d, want 200", resp.StatusCode)
+	}
+	if !bytes.Equal(gw.lastAuthLeaf(), origLeafDER) {
+		t.Fatal("server did not observe original leaf cert")
+	}
+	_ = sess.Close()
+
+	// 4. Advance clock +25h: OpenGatewaySession renews and switches to a fresh
+	// client transport using the NEW leaf certificate.
+	gw.Advance(25 * time.Hour)
+	warnBuf.Reset()
+	sess2, err := OpenGatewaySession(context.Background(), SessionOptions{
+		Cwd:      workDir,
+		Mode:     CallModeControl,
+		Getenv:   gw.envNoToken(gwDir),
+		Now:      gw.Now,
+		Warnings: &warnBuf,
+	})
+	if err != nil {
+		t.Fatalf("OpenGatewaySession after 25h: %v", err)
+	}
+	if !sess2.Renewed {
+		t.Fatal("expected renewal after 25h")
+	}
+	if gw.renewHits.Load() != 1 {
+		t.Fatalf("expected 1 renew hit, got %d", gw.renewHits.Load())
+	}
+	if !sess2.Generation.NotAfter.After(origNotAfter) {
+		t.Fatalf("renewed NotAfter %s not after original %s", sess2.Generation.NotAfter, origNotAfter)
+	}
+	if sess2.Generation.Record.PrincipalID != initRes.PrincipalID || sess2.Generation.Record.Name != initRes.Name {
+		t.Fatal("renewal changed identity name or principal ID")
+	}
+	renewedLeafDER := bytes.Clone(sess2.Generation.LeafCert.Raw)
+	if bytes.Equal(renewedLeafDER, origLeafDER) {
+		t.Fatal("renewed leaf DER matches original leaf")
+	}
+
+	// Verify fresh transport presents the NEW leaf cert to the server.
+	resp2, err := sess2.HTTPClient.Get(gw.origin + "/gw/v1/test-auth")
+	if err != nil {
+		t.Fatalf("GET /gw/v1/test-auth after renewal: %v", err)
+	}
+	_ = resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("test-auth after renewal status = %d", resp2.StatusCode)
+	}
+	if !bytes.Equal(gw.lastAuthLeaf(), renewedLeafDER) {
+		t.Fatal("fresh transport did not present renewed leaf certificate")
+	}
+	_ = sess2.Close()
+
+	// 5. Advance to 2 days before enrollment_expires_at (total +28d from baseNow):
+	// first renew extends leaf to exact enrollment_expires_at ceiling; then verify
+	// <=3d warning is shown ONLY for CallModeControl and NEVER for CallModeWrapper,
+	// and subsequent call does NOT hit /gw/v1/renew because NotAfter == ceiling.
+	// Step day-by-day within leaf lifetime so cert remains unexpired.
+	for i := 0; i < 4; i++ {
+		gw.Advance(6 * 24 * time.Hour)
+		s, err := OpenGatewaySession(context.Background(), SessionOptions{
+			Cwd:    workDir,
+			Mode:   CallModeWrapper,
+			Getenv: gw.envNoToken(gwDir),
+			Now:    gw.Now,
+		})
+		if err != nil {
+			t.Fatalf("step %d OpenGatewaySession: %v", i, err)
+		}
+		_ = s.Close()
+	}
+	// Now at baseNow + 25h + 24d = 25d 1h. Advance 2d 12h -> 27d 13h (~2d 11h left).
+	gw.Advance(60 * time.Hour)
+
+	// Control verb emits <=3d warning.
+	warnBuf.Reset()
+	sCtrl, err := OpenGatewaySession(context.Background(), SessionOptions{
+		Cwd:      workDir,
+		Mode:     CallModeControl,
+		Getenv:   gw.envNoToken(gwDir),
+		Now:      gw.Now,
+		Warnings: &warnBuf,
+	})
+	if err != nil {
+		t.Fatalf("control session near expiry: %v", err)
+	}
+	_ = sCtrl.Close()
+	if !strings.Contains(warnBuf.String(), "warning: enrollment expires in") || !strings.Contains(warnBuf.String(), `run "gw init" after it expires`) {
+		t.Fatalf("expected <=3d enrollment warning directing re-enroll after expiry, got %q", warnBuf.String())
+	}
+
+	// Wrapper mode emits NO warning and does NOT re-call /gw/v1/renew once leaf
+	// NotAfter has reached enrollment_expires_at.
+	hitsBefore := gw.renewHits.Load()
+	warnBuf.Reset()
+	sWrap, err := OpenGatewaySession(context.Background(), SessionOptions{
+		Cwd:      workDir,
+		Mode:     CallModeWrapper,
+		Getenv:   gw.envNoToken(gwDir),
+		Now:      gw.Now,
+		Warnings: &warnBuf,
+	})
+	if err != nil {
+		t.Fatalf("wrapper session near expiry: %v", err)
+	}
+	_ = sWrap.Close()
+	if warnBuf.Len() != 0 {
+		t.Fatalf("wrapper mode must never emit enrollment expiry warning, got %q", warnBuf.String())
+	}
+	if gw.renewHits.Load() != hitsBefore {
+		t.Fatalf("expected 0 extra renew calls at enrollment ceiling, got %d", gw.renewHits.Load()-hitsBefore)
+	}
+}
+
+func TestE2EAdvisoryRenewalFailureSilencedForWrapperWarnedForControl(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	gw := startTestGateway(t, baseNow)
+
+	workDir := t.TempDir()
+	gwDir := filepath.Join(workDir, ".gw")
+	if _, err := Init(context.Background(), InitOptions{
+		Cwd:    workDir,
+		Slug:   "advisory",
+		Getenv: gw.env(gwDir),
+		Now:    gw.Now,
+	}); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	// Advance +25h so renewal is due, then lock gateway so /gw/v1/renew fails
+	// with 503 locked / TLS error while local leaf is still valid.
+	gw.Advance(25 * time.Hour)
+	gw.svc.Lock()
+
+	var ctrlWarn bytes.Buffer
+	sCtrl, err := OpenGatewaySession(context.Background(), SessionOptions{
+		Cwd:      workDir,
+		Mode:     CallModeControl,
+		Getenv:   gw.envNoToken(gwDir),
+		Now:      gw.Now,
+		Warnings: &ctrlWarn,
+	})
+	if err != nil {
+		t.Fatalf("control session should continue on advisory renewal failure: %v", err)
+	}
+	_ = sCtrl.Close()
+	if !strings.Contains(ctrlWarn.String(), "warning: certificate renewal failed") {
+		t.Fatalf("expected advisory renewal warning on control verb, got %q", ctrlWarn.String())
+	}
+
+	var wrapWarn bytes.Buffer
+	sWrap, err := OpenGatewaySession(context.Background(), SessionOptions{
+		Cwd:      workDir,
+		Mode:     CallModeWrapper,
+		Getenv:   gw.envNoToken(gwDir),
+		Now:      gw.Now,
+		Warnings: &wrapWarn,
+	})
+	if err != nil {
+		t.Fatalf("wrapper session should continue silently on advisory renewal failure: %v", err)
+	}
+	_ = sWrap.Close()
+	if wrapWarn.Len() != 0 {
+		t.Fatalf("wrapper session must stay silent on advisory renewal failure, got %q", wrapWarn.String())
+	}
+}
+
+func TestE2EIssuerRotationAndReplacementSafety(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	gw := startTestGateway(t, baseNow)
+
+	workDir := t.TempDir()
+	gwDir := filepath.Join(workDir, ".gw")
+
+	first, err := Init(context.Background(), InitOptions{
+		Cwd:    workDir,
+		Slug:   "rot",
+		Getenv: gw.env(gwDir),
+		Now:    gw.Now,
+	})
+	if err != nil {
+		t.Fatalf("initial Init: %v", err)
+	}
+
+	// Store a generated config under first generation to confirm retirement
+	// preserves existing config files while marking the generation retired.
+	ws, err := DiscoverExisting(context.Background(), workDir, gw.envNoToken(gwDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgPath, err := ws.PutGeneratedConfig(first.Generation, "aws-ini", []byte("[default]\nregion=us-west-2\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = ws.Close()
+
+	// 1. Active same-origin identity: gw init refuses replacement.
+	if _, err := Init(context.Background(), InitOptions{
+		Cwd:    workDir,
+		Slug:   "rot",
+		Getenv: gw.env(gwDir),
+		Now:    gw.Now,
+	}); err == nil {
+		t.Fatal("expected Init to refuse replacing active same-origin identity")
+	}
+	if gw.checkHits.Load() != 0 {
+		t.Fatalf("expected 0 /enroll/check calls for active identity, got %d", gw.checkHits.Load())
+	}
+
+	// 2. Same-key CA certificate renewal: existing leaf remains valid; Init refuses.
+	gw.Advance(time.Hour)
+	renewedSameKeyCA, err := agentpki.RenewCACertSameKey(gw.ca, gw.Now(), 365*24*time.Hour)
+	if err != nil {
+		t.Fatalf("RenewCACertSameKey: %v", err)
+	}
+	gw.reload(renewedSameKeyCA, nil, 7*24*time.Hour, 30*24*time.Hour)
+	if _, err := Init(context.Background(), InitOptions{
+		Cwd:    workDir,
+		Slug:   "rot",
+		Getenv: gw.env(gwDir),
+		Now:    gw.Now,
+	}); err == nil {
+		t.Fatal("expected Init to refuse replacement after same-key CA renewal")
+	}
+
+	// 3. Locked gateway: Init refuses replacement and preserves active generation.
+	gw.svc.Lock()
+	if _, err := Init(context.Background(), InitOptions{
+		Cwd:    workDir,
+		Slug:   "rot",
+		Getenv: gw.env(gwDir),
+		Now:    gw.Now,
+	}); err == nil {
+		t.Fatal("expected Init to refuse replacement while gateway is locked")
+	}
+	// Unlock with the same CA again.
+	if err := gw.svc.Unlock(gw.runtimeConfig(nil, 7*24*time.Hour, 30*24*time.Hour)); err != nil {
+		t.Fatalf("Unlock: %v", err)
+	}
+
+	// 4. Wrong server pin: Init refuses immediately without calling /enroll/check.
+	wrongPin := writeTestServerCertPEM(t, t.TempDir(), "wrong.pem", false)
+	checksBeforeWrongPin := gw.checkHits.Load()
+	if _, err := Init(context.Background(), InitOptions{
+		Cwd:  workDir,
+		Slug: "rot",
+		Getenv: makeMapGetenv(map[string]string{
+			EnvOrigin:      gw.origin,
+			EnvServerCert:  wrongPin,
+			EnvClientToken: gw.token,
+			EnvDir:         gwDir,
+		}),
+		Now: gw.Now,
+	}); err == nil {
+		t.Fatal("expected Init to refuse replacement on wrong server pin")
+	}
+	if gw.checkHits.Load() != checksBeforeWrongPin {
+		t.Fatal("wrong server pin must not trigger /enroll/check")
+	}
+
+	// 5. Fresh-key client-CA rotation (same subject DN): mTLS probe hits client-cert
+	// TLS alert, server-only /enroll/check confirms new issuer SPKI, and Init
+	// atomically replaces with expected_issuer_spki precondition!
+	freshCA, err := agentpki.GenerateCA("test-gw client CA", gw.Now(), 365*24*time.Hour)
+	if err != nil {
+		t.Fatalf("GenerateCA fresh: %v", err)
+	}
+	gw.reload(freshCA, nil, 7*24*time.Hour, 30*24*time.Hour)
+
+	checksBefore := gw.checkHits.Load()
+	second, err := Init(context.Background(), InitOptions{
+		Cwd:    workDir,
+		Slug:   "rot",
+		Getenv: gw.env(gwDir),
+		Now:    gw.Now,
+	})
+	if err != nil {
+		t.Fatalf("Init after fresh-key CA rotation: %v", err)
+	}
+	if gw.checkHits.Load() <= checksBefore {
+		t.Fatal("expected /enroll/check to run for CA rotation recovery")
+	}
+	if !second.Replaced || second.Generation == first.Generation || second.Name == first.Name {
+		t.Fatalf("expected fresh generation & name after rotation: first=%+v second=%+v", first, second)
+	}
+
+	// Prior generation is superseded via `current` alone (LoadGeneration refuses
+	// with ErrGenerationRetired) yet its cfg file remains intact for delayed readers.
+	ws2, err := DiscoverExisting(context.Background(), workDir, gw.envNoToken(gwDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws2.Close()
+	if _, err := ws2.LoadGeneration(first.Generation); !errors.Is(err, ErrGenerationRetired) {
+		t.Fatalf("expected ErrGenerationRetired for old generation, got %v", err)
+	}
+	if _, err := OpenGatewaySession(context.Background(), SessionOptions{
+		Cwd:                workDir,
+		Mode:               CallModeWrapper,
+		ExpectedGeneration: first.Generation,
+		Getenv:             gw.envNoToken(gwDir),
+		Now:                gw.Now,
+	}); !errors.Is(err, ErrGenerationRetired) {
+		t.Fatalf("expected ErrGenerationRetired for ExpectedGeneration=%s, got %v", first.Generation, err)
+	}
+	if _, err := os.Stat(cfgPath); err != nil {
+		t.Fatalf("retired generation cfg file was deleted: %v", err)
+	}
+
+	// 6. Client disabled via cutoff: mTLS probe returns 403 client_disabled,
+	// Init replaces directly once clock advances past cutoff.
+	cutoff := gw.Now()
+	gw.reload(nil, &cutoff, 7*24*time.Hour, 30*24*time.Hour)
+	gw.Advance(time.Second)
+
+	third, err := Init(context.Background(), InitOptions{
+		Cwd:    workDir,
+		Slug:   "rot",
+		Getenv: gw.env(gwDir),
+		Now:    gw.Now,
+	})
+	if err != nil {
+		t.Fatalf("Init after cutoff disable: %v", err)
+	}
+	if third.Generation == second.Generation || third.Name == second.Name {
+		t.Fatalf("expected new generation after cutoff replacement: %+v vs %+v", second, third)
+	}
+}
+
+func TestE2EConcurrentInitAndRenewal(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	gw := startTestGateway(t, baseNow)
+
+	workDir := t.TempDir()
+	gwDir := filepath.Join(workDir, ".gw")
+
+	// Two concurrent Init calls serialize under workspace lock: exactly one
+	// enrolls and the other sees the active enrollment and refuses cleanly.
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range errs {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, errs[idx] = Init(context.Background(), InitOptions{
+				Cwd:    workDir,
+				Slug:   "race",
+				Getenv: gw.env(gwDir),
+				Now:    gw.Now,
+			})
+		}(i)
+	}
+	wg.Wait()
+	succeeded := 0
+	activeErrs := 0
+	for _, err := range errs {
+		if err == nil {
+			succeeded++
+		} else if strings.Contains(err.Error(), "already has an active enrollment") {
+			activeErrs++
+		}
+	}
+	if succeeded != 1 || activeErrs != 1 {
+		t.Fatalf("expected 1 concurrent Init success and 1 active-enrollment refusal, got succeeded=%d activeErrs=%d (errs=%v)", succeeded, activeErrs, errs)
+	}
+
+	// Advance +25h and run 4 concurrent OpenGatewaySession renewals: all succeed
+	// cleanly and only 1 actually calls /gw/v1/renew because the others reread
+	// the newly renewed leaf under the workspace lock.
+	gw.Advance(25 * time.Hour)
+	gw.renewHits.Store(0)
+	renewErrs := make([]error, 4)
+	for i := range renewErrs {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			s, err := OpenGatewaySession(context.Background(), SessionOptions{
+				Cwd:    workDir,
+				Mode:   CallModeWrapper,
+				Getenv: gw.envNoToken(gwDir),
+				Now:    gw.Now,
+			})
+			if err == nil {
+				_ = s.Close()
+			}
+			renewErrs[idx] = err
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range renewErrs {
+		if err != nil {
+			t.Fatalf("concurrent OpenGatewaySession %d failed: %v", i, err)
+		}
+	}
+	if hits := gw.renewHits.Load(); hits != 1 {
+		t.Fatalf("expected exactly 1 /gw/v1/renew call across 4 concurrent callers, got %d", hits)
+	}
+}
+
+func TestE2ECopiedWorkspaceRejected(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	gw := startTestGateway(t, baseNow)
+
+	base := t.TempDir()
+	origDir := filepath.Join(base, "orig", ".gw")
+	if err := os.MkdirAll(filepath.Dir(origDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Init(context.Background(), InitOptions{
+		Cwd:    filepath.Dir(origDir),
+		Slug:   "orig",
+		Getenv: gw.env(origDir),
+		Now:    gw.Now,
+	}); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	// Copy .gw to another directory preserving 0700/0600 permissions.
+	copyDir := filepath.Join(base, "copied", ".gw")
+	if err := copyTreePrivate(origDir, copyDir); err != nil {
+		t.Fatalf("copyTreePrivate: %v", err)
+	}
+
+	_, err := OpenGatewaySession(context.Background(), SessionOptions{
+		Cwd:    filepath.Dir(copyDir),
+		Mode:   CallModeControl,
+		Getenv: gw.envNoToken(copyDir),
+		Now:    gw.Now,
+	})
+	if err == nil || !strings.Contains(err.Error(), "created at") {
+		t.Fatalf("expected creation path mismatch error for copied workspace, got %v", err)
+	}
+}
+
+func TestE2ELoweredMaxAgeAndDifferentOriginReplacement(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	gwA := startTestGateway(t, baseNow)
+	gwB := startTestGateway(t, baseNow)
+
+	workDir := t.TempDir()
+	gwDir := filepath.Join(workDir, ".gw")
+
+	first, err := Init(context.Background(), InitOptions{
+		Cwd:    workDir,
+		Slug:   "age",
+		Getenv: gwA.env(gwDir),
+		Now:    gwA.Now,
+	})
+	if err != nil {
+		t.Fatalf("Init on gwA: %v", err)
+	}
+
+	// Lower max_identity_age from 30d to 4d on the server, then advance +25h.
+	// Renewal cannot extend NotAfter (already 7d > 4d ceiling), so server returns
+	// no-op with updated enrollment_expires_at = baseNow + 4d (~2d 23h remaining).
+	gwA.reload(nil, nil, 7*24*time.Hour, 4*24*time.Hour)
+	gwA.Advance(25 * time.Hour)
+
+	var warnBuf bytes.Buffer
+	sess, err := OpenGatewaySession(context.Background(), SessionOptions{
+		Cwd:      workDir,
+		Mode:     CallModeControl,
+		Getenv:   gwA.envNoToken(gwDir),
+		Now:      gwA.Now,
+		Warnings: &warnBuf,
+	})
+	if err != nil {
+		t.Fatalf("OpenGatewaySession after lowered max_identity_age: %v", err)
+	}
+	if sess.Renewed {
+		t.Fatal("expected no-op renewal when lowered ceiling <= current NotAfter")
+	}
+	wantCeiling := baseNow.Add(4 * 24 * time.Hour)
+	if !sess.Generation.EnrollmentExpiresAt.Equal(wantCeiling) {
+		t.Fatalf("enrollment_expires_at = %s, want %s", sess.Generation.EnrollmentExpiresAt, wantCeiling)
+	}
+	if !strings.Contains(warnBuf.String(), "warning: enrollment expires in") {
+		t.Fatalf("expected <=3d warning after lowered max_identity_age, got %q", warnBuf.String())
+	}
+
+	// UpdateEnrollmentExpiresAt updates active generation and ignores replaced ones.
+	newExp := baseNow.Add(3 * 24 * time.Hour)
+	if err := sess.UpdateEnrollmentExpiresAt(newExp); err != nil {
+		t.Fatalf("UpdateEnrollmentExpiresAt: %v", err)
+	}
+
+	// gw init against a different origin (gwB) replaces cleanly and retires gen A.
+	gwB.Advance(25 * time.Hour)
+	second, err := Init(context.Background(), InitOptions{
+		Cwd:    workDir,
+		Slug:   "age-b",
+		Getenv: gwB.env(gwDir),
+		Now:    gwB.Now,
+	})
+	if err != nil {
+		t.Fatalf("Init on different origin gwB: %v", err)
+	}
+	if !second.Replaced || second.Origin != gwB.origin || second.Generation == first.Generation {
+		t.Fatalf("unexpected replacement result: %+v", second)
+	}
+
+	// Calling UpdateEnrollmentExpiresAt on the old session must NOT overwrite gwB's generation.
+	if err := sess.UpdateEnrollmentExpiresAt(baseNow.Add(2 * 24 * time.Hour)); err != nil {
+		t.Fatalf("UpdateEnrollmentExpiresAt on superseded session: %v", err)
+	}
+	_ = sess.Close()
+
+	wsCheck, err := DiscoverExisting(context.Background(), workDir, gwB.envNoToken(gwDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wsCheck.Close()
+	cur, err := wsCheck.LoadCurrentGeneration()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cur.ID != second.Generation || cur.Record.Origin != gwB.origin {
+		t.Fatalf("superseded UpdateEnrollmentExpiresAt corrupted active generation: %+v", cur.Record)
+	}
+}
+
+func TestE2EStaleAdvisoryDeadlineNeverDiscardsLiveIdentity(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	gw := startTestGateway(t, baseNow)
+
+	workDir := t.TempDir()
+	gwDir := filepath.Join(workDir, ".gw")
+
+	first, err := Init(context.Background(), InitOptions{
+		Cwd:    workDir,
+		Slug:   "stale-advisory",
+		Getenv: gw.env(gwDir),
+		Now:    gw.Now,
+	})
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	// Lower max_identity_age from 30d to 4d, advance +25h, and persist the 4d
+	// advisory ceiling via a genuine renewal no-op.
+	gw.reload(nil, nil, 7*24*time.Hour, 4*24*time.Hour)
+	gw.Advance(25 * time.Hour)
+	s1, err := OpenGatewaySession(context.Background(), SessionOptions{
+		Cwd:    workDir,
+		Mode:   CallModeWrapper,
+		Getenv: gw.envNoToken(gwDir),
+		Now:    gw.Now,
+	})
+	if err != nil {
+		t.Fatalf("OpenGatewaySession during lowered ceiling: %v", err)
+	}
+	if !s1.Generation.EnrollmentExpiresAt.Equal(baseNow.Add(4 * 24 * time.Hour)) {
+		t.Fatalf("expected persisted 4d ceiling, got %s", s1.Generation.EnrollmentExpiresAt)
+	}
+	_ = s1.Close()
+
+	// Restore 30d max_identity_age on the gateway, then advance past day 4
+	// (day 5) while the original 7-day signed leaf is still valid.
+	gw.reload(nil, nil, 7*24*time.Hour, 30*24*time.Hour)
+	gw.Advance(4 * 24 * time.Hour) // now at baseNow + 5d 1h (< 7d leaf expiry)
+
+	// OpenGatewaySession MUST NOT reject locally based on stale cached 4d deadline.
+	var warnBuf bytes.Buffer
+	s2, err := OpenGatewaySession(context.Background(), SessionOptions{
+		Cwd:      workDir,
+		Mode:     CallModeControl,
+		Getenv:   gw.envNoToken(gwDir),
+		Now:      gw.Now,
+		Warnings: &warnBuf,
+	})
+	if err != nil {
+		t.Fatalf("OpenGatewaySession rejected live identity on stale advisory deadline: %v", err)
+	}
+	resp, err := s2.HTTPClient.Get(gw.origin + "/gw/v1/test-auth")
+	if err != nil {
+		t.Fatalf("test-auth with live leaf: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("test-auth status = %d, want 200", resp.StatusCode)
+	}
+	_ = s2.Close()
+
+	// gw init MUST probe the gateway and REFUSE replacing this live identity.
+	if _, err := Init(context.Background(), InitOptions{
+		Cwd:    workDir,
+		Slug:   "stale-advisory",
+		Getenv: gw.env(gwDir),
+		Now:    gw.Now,
+	}); err == nil || !strings.Contains(err.Error(), "already has an active enrollment") {
+		t.Fatalf("expected Init to refuse replacing live identity despite stale advisory deadline, got %v", err)
+	}
+
+	// Verify active generation is still first.Generation.
+	ws, err := DiscoverExisting(context.Background(), workDir, gw.envNoToken(gwDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	curID, err := ws.CurrentGenerationID()
+	if err != nil || curID != first.Generation {
+		t.Fatalf("current generation changed: got %q (%v), want %q", curID, err, first.Generation)
+	}
+}
+
+func TestE2EHTTP503CertificateExpiredDoesNotAuthorizeReplacement(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	gw := startTestGateway(t, baseNow)
+
+	// Wrap handler so POST /gw/v1/renew returns 503 certificate_expired
+	// (simulating server failing to publish a newly signed leaf while presented
+	// leaf is still valid) with an untrusted message containing a probe string.
+	origHandler := gw.server.Handler
+	var inject503 atomic.Bool
+	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == enroll.RouteRenew && inject503.Load() {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"code":"certificate_expired","message":"UNTRUSTED_SERVER_BODY_LEAK"}}`))
+			return
+		}
+		origHandler.ServeHTTP(w, r)
+	})
+
+	workDir := t.TempDir()
+	gwDir := filepath.Join(workDir, ".gw")
+	first, err := Init(context.Background(), InitOptions{
+		Cwd:    workDir,
+		Slug:   "srv503",
+		Getenv: gw.env(gwDir),
+		Now:    gw.Now,
+	})
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	inject503.Store(true)
+	_, err = Init(context.Background(), InitOptions{
+		Cwd:    workDir,
+		Slug:   "srv503",
+		Getenv: gw.env(gwDir),
+		Now:    gw.Now,
+	})
+	if err == nil {
+		t.Fatal("expected Init to refuse replacement on 503 certificate_expired")
+	}
+	if strings.Contains(err.Error(), "UNTRUSTED_SERVER_BODY_LEAK") {
+		t.Fatalf("error echoed untrusted server message body: %v", err)
+	}
+
+	ws, err := DiscoverExisting(context.Background(), workDir, gw.envNoToken(gwDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	curID, err := ws.CurrentGenerationID()
+	if err != nil || curID != first.Generation {
+		t.Fatalf("503 certificate_expired replaced active generation: got %q want %q", curID, first.Generation)
+	}
+}
+
+func TestE2EDefaultSlugUsesWorkspaceBasenameFromNestedSubdir(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	gw := startTestGateway(t, baseNow)
+
+	base := t.TempDir()
+	projectRoot := filepath.Join(base, "my-workspace")
+	nested := filepath.Join(projectRoot, "sub", "deep")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Pre-create empty initialized workspace at projectRoot/.gw (without GW_DIR).
+	ws := createValidTestWorkspace(t, filepath.Join(projectRoot, ".gw"))
+	_ = ws.Close()
+
+	res, err := Init(context.Background(), InitOptions{
+		Cwd: nested,
+		Getenv: makeMapGetenv(map[string]string{
+			EnvOrigin:      gw.origin,
+			EnvServerCert:  gw.pinFile,
+			EnvClientToken: gw.token,
+		}),
+		Now: gw.Now,
+	})
+	if err != nil {
+		t.Fatalf("Init from nested subdir: %v", err)
+	}
+	if !strings.HasPrefix(res.Name, "my-workspace-") {
+		t.Fatalf("default slug from nested dir = %q, want prefix my-workspace-", res.Name)
+	}
+}
+
+func TestE2EDuplicateInitNearLeafExpiryPersistsRenewedLeaf(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	gw := startTestGateway(t, baseNow)
+
+	workDir := t.TempDir()
+	gwDir := filepath.Join(workDir, ".gw")
+
+	first, err := Init(context.Background(), InitOptions{
+		Cwd:    workDir,
+		Slug:   "near-exp",
+		Getenv: gw.env(gwDir),
+		Now:    gw.Now,
+	})
+	if err != nil {
+		t.Fatalf("initial Init: %v", err)
+	}
+
+	// Advance to 10 minutes before the 7-day leaf expires.
+	gw.Advance(7*24*time.Hour - 10*time.Minute)
+
+	// Duplicate gw init probes /gw/v1/renew (which issues a renewed leaf and
+	// charges the hourly throttle). Init must persist the renewed leaf under
+	// the existing generation rather than discarding it, then refuse replacement.
+	_, err = Init(context.Background(), InitOptions{
+		Cwd:    workDir,
+		Slug:   "near-exp",
+		Getenv: gw.env(gwDir),
+		Now:    gw.Now,
+	})
+	if err == nil || !strings.Contains(err.Error(), "already has an active enrollment") {
+		t.Fatalf("expected active-enrollment refusal, got %v", err)
+	}
+
+	// Advance +11 minutes (1 minute PAST the original leaf's expiry, still
+	// within the 1-hour server renewal throttle). The persisted renewed leaf
+	// must allow OpenGatewaySession to open and authenticate cleanly.
+	gw.Advance(11 * time.Minute)
+	sess, err := OpenGatewaySession(context.Background(), SessionOptions{
+		Cwd:    workDir,
+		Mode:   CallModeControl,
+		Getenv: gw.envNoToken(gwDir),
+		Now:    gw.Now,
+	})
+	if err != nil {
+		t.Fatalf("OpenGatewaySession failed after near-expiry duplicate init: %v", err)
+	}
+	defer sess.Close()
+	if sess.Generation.ID != first.Generation || sess.Generation.Record.Name != first.Name {
+		t.Fatalf("identity changed: got gen=%s name=%s, want gen=%s name=%s",
+			sess.Generation.ID, sess.Generation.Record.Name, first.Generation, first.Name)
+	}
+	if !sess.Generation.NotAfter.After(first.NotAfter) {
+		t.Fatalf("renewed NotAfter %s was not persisted beyond %s", sess.Generation.NotAfter, first.NotAfter)
+	}
+	resp, err := sess.HTTPClient.Get(gw.origin + "/gw/v1/test-auth")
+	if err != nil {
+		t.Fatalf("GET /gw/v1/test-auth: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("test-auth status = %d, want 200", resp.StatusCode)
+	}
+}
+
+func TestRemoteAPIErrorUnknownCodeNotEchoed(t *testing.T) {
+	err := (&RemoteAPIError{Status: http.StatusTeapot, Code: "custom_untrusted_code"}).Error()
+	if strings.Contains(err, "custom_untrusted_code") {
+		t.Fatalf("unknown remote error code leaked in diagnostic: %q", err)
+	}
+	if err != "gateway error (HTTP 418)" {
+		t.Fatalf("unexpected diagnostic: %q", err)
+	}
+}
+
+func copyTreePrivate(src, dst string) error {
+	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if info.IsDir() {
+			return os.MkdirAll(target, 0o700)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o600)
+	})
+}
