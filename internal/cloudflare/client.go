@@ -115,21 +115,15 @@ type envelope struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
 	} `json:"errors"`
-	Result     json.RawMessage `json:"result"`
-	ResultInfo *struct {
-		Page       int `json:"page"`
-		PerPage    int `json:"per_page"`
-		Count      int `json:"count"`
-		TotalCount int `json:"total_count"`
-	} `json:"result_info"`
+	Result json.RawMessage `json:"result"`
 }
 
-func (c *client) do(ctx context.Context, method, path string, query url.Values, body, out any) (*envelope, error) {
+func (c *client) do(ctx context.Context, method, path string, query url.Values, body, out any) error {
 	return c.doAs(ctx, c.token, method, path, query, body, out)
 }
 
 // doAs makes the call with bearer instead of the minting token.
-func (c *client) doAs(ctx context.Context, bearer, method, path string, query url.Values, body, out any) (*envelope, error) {
+func (c *client) doAs(ctx context.Context, bearer, method, path string, query url.Values, body, out any) error {
 	u := c.base + path
 	if len(query) > 0 {
 		u += "?" + query.Encode()
@@ -138,13 +132,13 @@ func (c *client) doAs(ctx context.Context, bearer, method, path string, query ur
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		rd = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u, rd)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+bearer)
 	req.Header.Set("Accept", "application/json")
@@ -159,12 +153,12 @@ func (c *client) doAs(ctx context.Context, bearer, method, path string, query ur
 		if errors.As(err, &uerr) {
 			err = uerr.Err
 		}
-		return nil, fmt.Errorf("cloudflare API %s %s: %w", method, path, err)
+		return fmt.Errorf("cloudflare API %s %s: %w", method, path, err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
-		return nil, fmt.Errorf("cloudflare API %s %s: read response: %w", method, path, errors.New(errSummary(err)))
+		return fmt.Errorf("cloudflare API %s %s: read response: %w", method, path, errors.New(errSummary(err)))
 	}
 	var env envelope
 	jsonErr := json.Unmarshal(raw, &env)
@@ -173,14 +167,14 @@ func (c *client) doAs(ctx context.Context, bearer, method, path string, query ur
 		for _, e := range env.Errors {
 			apiErr.Codes = append(apiErr.Codes, e.Code)
 		}
-		return nil, apiErr
+		return apiErr
 	}
 	if out != nil {
 		if err := json.Unmarshal(env.Result, out); err != nil {
-			return nil, localErrorf("cloudflare API %s %s: malformed result", method, path)
+			return localErrorf("cloudflare API %s %s: malformed result", method, path)
 		}
 	}
-	return &env, nil
+	return nil
 }
 
 // tokenPolicy is one entry of a token's `policies`.
@@ -231,7 +225,7 @@ func (c *client) tokensPath() string {
 
 func (c *client) createToken(ctx context.Context, req tokenRequest) (tokenInfo, error) {
 	var out tokenInfo
-	if _, err := c.do(ctx, http.MethodPost, c.tokensPath(), nil, req, &out); err != nil {
+	if err := c.do(ctx, http.MethodPost, c.tokensPath(), nil, req, &out); err != nil {
 		return tokenInfo{}, err
 	}
 	if out.ID == "" || out.Value == "" {
@@ -241,21 +235,19 @@ func (c *client) createToken(ctx context.Context, req tokenRequest) (tokenInfo, 
 }
 
 func (c *client) updateToken(ctx context.Context, id string, req tokenRequest) error {
-	_, err := c.do(ctx, http.MethodPut, c.tokensPath()+"/"+url.PathEscape(id), nil, req, nil)
-	return err
+	return c.do(ctx, http.MethodPut, c.tokensPath()+"/"+url.PathEscape(id), nil, req, nil)
 }
 
 // verifyToken asks Cloudflare which token bearer is, authenticating with
 // bearer itself. The endpoint is exempt from IP filtering.
 func (c *client) verifyToken(ctx context.Context, bearer string) (tokenInfo, error) {
 	var out tokenInfo
-	_, err := c.doAs(ctx, bearer, http.MethodGet, c.tokensPath()+"/verify", nil, nil, &out)
+	err := c.doAs(ctx, bearer, http.MethodGet, c.tokensPath()+"/verify", nil, nil, &out)
 	return out, err
 }
 
 func (c *client) deleteToken(ctx context.Context, id string) error {
-	_, err := c.do(ctx, http.MethodDelete, c.tokensPath()+"/"+url.PathEscape(id), nil, nil, nil)
-	return err
+	return c.do(ctx, http.MethodDelete, c.tokensPath()+"/"+url.PathEscape(id), nil, nil, nil)
 }
 
 const listPageSize = 50
@@ -272,7 +264,7 @@ func (c *client) listTokens(ctx context.Context) ([]tokenInfo, error) {
 			"include_expired": {"true"},
 		}
 		var batch []tokenInfo
-		if _, err := c.do(ctx, http.MethodGet, c.tokensPath(), q, nil, &batch); err != nil {
+		if err := c.do(ctx, http.MethodGet, c.tokensPath(), q, nil, &batch); err != nil {
 			return nil, err
 		}
 		all = append(all, batch...)
@@ -291,7 +283,7 @@ type permissionGroup struct {
 
 func (c *client) permissionGroups(ctx context.Context) ([]permissionGroup, error) {
 	var out []permissionGroup
-	if _, err := c.do(ctx, http.MethodGet, c.tokensPath()+"/permission_groups", nil, nil, &out); err != nil {
+	if err := c.do(ctx, http.MethodGet, c.tokensPath()+"/permission_groups", nil, nil, &out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -311,7 +303,7 @@ func (c *client) zoneID(ctx context.Context, name string) (string, error) {
 			ID string `json:"id"`
 		} `json:"account"`
 	}
-	if _, err := c.do(ctx, http.MethodGet, "/zones", q, nil, &zones); err != nil {
+	if err := c.do(ctx, http.MethodGet, "/zones", q, nil, &zones); err != nil {
 		return "", err
 	}
 	var ids []string
