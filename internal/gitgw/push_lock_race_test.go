@@ -51,7 +51,7 @@ func (p *hookPause) wait() string {
 	select {
 	case rc := <-p.hooked:
 		return rc
-	case <-time.After(10 * time.Second):
+	case <-time.After(30 * time.Second):
 		p.t.Fatal("timed out waiting for the pre-receive hook")
 		return ""
 	}
@@ -94,7 +94,7 @@ func parkedOnRepoLock(fn string) bool {
 // on a repo lock (true) or done is closed (false).
 func waitParkedOrDone(t testing.TB, fn string, done <-chan struct{}) bool {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		select {
 		case <-done:

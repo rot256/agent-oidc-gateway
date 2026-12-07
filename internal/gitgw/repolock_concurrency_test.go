@@ -46,7 +46,9 @@ func testCancelWhileQueuedOnLock(t *testing.T, how string) {
 		defer close(aliceDone)
 		aliceRes.out, aliceRes.err = e.push("alice", aliceOID, aliceRef)
 	}()
-	waitOrFatal(t, g.arrived, "alice's upstream push to block")
+	waitOrDone(t, g.arrived, aliceDone, "alice's upstream push to block", func() string {
+		return fmt.Sprintf("err=%v\n%s", aliceRes.err, aliceRes.out)
+	})
 	// alice's refresh is done; any later upload-pack would be bob's.
 	uploadsBefore := e.up.uploadPacks.Load()
 
@@ -306,7 +308,9 @@ func TestConcurrencyReposLockedIndependently(t *testing.T) {
 		defer close(done1)
 		res1.out, res1.err = e.push("alice", oid1, ref)
 	}()
-	waitOrFatal(t, g.arrived, "the push to the first repo to block upstream")
+	waitOrDone(t, g.arrived, done1, "the push to the first repo to block upstream", func() string {
+		return fmt.Sprintf("err=%v\n%s", res1.err, res1.out)
+	})
 
 	// These run to completion while the first repo's lock is held. The
 	// push takes the second repo's lock for writing twice (refresh and
@@ -424,7 +428,9 @@ func TestPushDoesNotAdvertiseReplacementRefs(t *testing.T) {
 				res.out, res.err = concGit(e.local, env, "push", e.url(), oid+":"+concRef(session, "work"))
 			}()
 			if gate != nil {
-				waitOrFatal(t, gate.arrived, "push to start upstream refresh")
+				waitOrDone(t, gate.arrived, done, "push to start upstream refresh", func() string {
+					return fmt.Sprintf("err=%v\n%s", res.err, res.out)
+				})
 			} else if !waitParkedOrDone(t, "handlePush", done) {
 				t.Fatalf("push finished before waiting for repo lock: %v\n%s", res.err, res.out)
 			}
@@ -498,7 +504,9 @@ func TestConcurrencyStalledPushOutputDoesNotHoldRepoLock(t *testing.T) {
 		defer close(pushDone)
 		push.out, push.err = e.push("alice", oid, ref)
 	}()
-	waitOrFatal(t, upstreamPush.arrived, "upstream push to start")
+	waitOrDone(t, upstreamPush.arrived, pushDone, "upstream push to start", func() string {
+		return fmt.Sprintf("err=%v\n%s", push.err, push.out)
+	})
 	close(armed)
 	upstreamPush.open()
 	waitOrFatal(t, blocked, "push output to stall")
