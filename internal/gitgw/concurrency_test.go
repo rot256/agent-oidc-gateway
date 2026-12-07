@@ -653,6 +653,7 @@ type concEnv struct {
 	local     string
 	mainOID   string
 	testBin   string
+	helperBin string
 	helperDir string
 	shutOnce  sync.Once
 }
@@ -735,7 +736,7 @@ GORACE=atexit_sleep_ms=0 exec '%[2]s' "$@"
 	}
 	e := &concEnv{
 		t: t, up: up, h: h, upRepo: upRepo, local: local,
-		mainOID: mainOID, testBin: testBin, helperDir: helperDir,
+		mainOID: mainOID, testBin: testBin, helperBin: wrapper, helperDir: helperDir,
 	}
 	e.bridge = startBridge(t, h)
 	t.Cleanup(e.shutdown)

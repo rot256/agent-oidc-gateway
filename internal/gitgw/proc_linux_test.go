@@ -89,11 +89,15 @@ func TestGitMirrorCrashParentHelper(t *testing.T) {
 	}
 	dataDir := os.Getenv("GITGW_TEST_DATA_DIR")
 	pidFile := os.Getenv("GITGW_TEST_GRANDCHILD_PID_FILE")
+	sockDirFile := os.Getenv("GITGW_TEST_SOCK_DIR_FILE")
 
 	auth := newConcAuth(t, "alice")
 	h, err := New(testMinimalHandlerConfig(t, dataDir), auth, auditlog.New(io.Discard, 50))
 	if err != nil {
 		t.Fatalf("helper New: %v", err)
+	}
+	if sockDirFile != "" {
+		_ = os.WriteFile(sockDirFile, []byte(h.sockDir), 0o600)
 	}
 
 	// Start a supervised child that inherits h.dataDirLockFile via ExtraFiles
@@ -114,12 +118,14 @@ func TestGitMirrorCrashParentHelper(t *testing.T) {
 func TestGitMirrorDataDirLockSurvivesParentCrashWhileChildRuns(t *testing.T) {
 	dataDir := filepath.Join(t.TempDir(), "data")
 	pidFile := filepath.Join(t.TempDir(), "grandchild.pid")
+	sockDirFile := filepath.Join(t.TempDir(), "sockdir.txt")
 
 	helper := exec.Command(os.Args[0], "-test.run=^TestGitMirrorCrashParentHelper$")
 	helper.Env = append(os.Environ(),
 		"GITGW_TEST_CRASH_HELPER=1",
 		"GITGW_TEST_DATA_DIR="+dataDir,
 		"GITGW_TEST_GRANDCHILD_PID_FILE="+pidFile,
+		"GITGW_TEST_SOCK_DIR_FILE="+sockDirFile,
 	)
 	if err := helper.Start(); err != nil {
 		t.Fatalf("start crash helper: %v", err)
@@ -129,6 +135,11 @@ func TestGitMirrorDataDirLockSurvivesParentCrashWhileChildRuns(t *testing.T) {
 			_ = unix.Kill(helper.Process.Pid, unix.SIGKILL)
 		}
 		_ = helper.Wait()
+		if raw, err := os.ReadFile(sockDirFile); err == nil {
+			if dir := strings.TrimSpace(string(raw)); dir != "" {
+				_ = os.RemoveAll(dir)
+			}
+		}
 	})
 
 	grandchildPID := waitForPIDFile(t, pidFile, 10*time.Second)
@@ -229,4 +240,37 @@ func TestGitProcessNormalExitKillsStraySIGTERMResistantDescendant(t *testing.T) 
 		_ = unix.Kill(descPID, unix.SIGKILL)
 	})
 	waitForProcessGone(t, descPID, 5*time.Second)
+}
+
+func TestNewShortSocketDirUnderLongTMPDIR(t *testing.T) {
+	longTmp := filepath.Join(t.TempDir(), strings.Repeat("a", 80))
+	if err := os.MkdirAll(longTmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", longTmp)
+
+	auth := newConcAuth(t, "alice")
+	h, err := New(testMinimalHandlerConfig(t, filepath.Join(t.TempDir(), "data")), auth, auditlog.New(io.Discard, 50))
+	if err != nil {
+		t.Fatalf("New under long TMPDIR: %v", err)
+	}
+	sockDir := h.sockDir
+	t.Cleanup(func() { _ = h.Close() })
+
+	if filepath.Dir(sockDir) != "/tmp" {
+		t.Fatalf("sockDir = %q, want direct child of /tmp", sockDir)
+	}
+	st, err := os.Stat(sockDir)
+	if err != nil {
+		t.Fatalf("stat sockDir %q: %v", sockDir, err)
+	}
+	if got := st.Mode().Perm(); got != 0o700 {
+		t.Fatalf("sockDir mode = %o, want 0700", got)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := os.Stat(sockDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("sockDir %q still exists after Close: %v", sockDir, err)
+	}
 }
