@@ -385,9 +385,17 @@ func TestScrubSecretsRedactsWrappedCapture(t *testing.T) {
 }
 
 func TestScrubSecretsRedactsPrivateKeyPEM(t *testing.T) {
-	for _, label := range []string{"PRIVATE KEY", "EC PRIVATE KEY", "OPENSSH PRIVATE KEY", "ENCRYPTED PRIVATE KEY"} {
+	for _, label := range []string{
+		"PRIVATE KEY",
+		"RSA PRIVATE KEY",
+		"EC PRIVATE KEY",
+		"DSA PRIVATE KEY",
+		"OPENSSH PRIVATE KEY",
+		"ENCRYPTED PRIVATE KEY",
+		"-Custom-Mixed----Key- PRIVATE KEY",
+	} {
 		input := "before\n-----BEGIN " + label + "-----\nsentinel-only\n-----END " + label + "-----\nafter"
-		if got := scrubSecrets(input); got != "before\n[REDACTED PRIVATE KEY]\nafter" {
+		if got := scrubSecrets(input); got != "before\n[REDACTED PRIVATE KEY]" {
 			t.Errorf("%s fixture was not scrubbed: %q", label, got)
 		}
 	}

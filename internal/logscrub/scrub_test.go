@@ -39,3 +39,153 @@ func TestScrubWrappedGatewayCredentials(t *testing.T) {
 		t.Errorf("ordinary text changed: %q", got)
 	}
 }
+
+func TestRedactPrivateKeyFromFirstHeaderAndCancelCSI(t *testing.T) {
+	long64 := strings.Repeat("A", 64)
+	long80 := "CUSTOM-LONG-KEY-" + strings.Repeat("B", 80)
+
+	cases := []struct {
+		name       string
+		in         string
+		wantPrefix string
+	}{
+		{
+			name:       "header_split_lf_crlf_spaces",
+			in:         "Prose before\n- - - - - B E G I N\r\nR S A\nP R I V A T E\tK E Y - - - - -\nINERT_PAYLOAD_ONE==\n-----END RSA PRIVATE KEY-----\nTrailing text",
+			wantPrefix: "Prose before\n",
+		},
+		{
+			name:       "header_split_zwsp_bidi_and_c0_interrupted_csi",
+			in:         "Prose before\n-----BEGIN \x1b[3\x071mEC\u200c\u202e PRIVATE\u200b KEY-----\nINERT_PAYLOAD_ONE==\nINERT_PAYLOAD_TWO==",
+			wantPrefix: "Prose before\n",
+		},
+		{
+			name:       "header_split_can_and_sub_canceled_csi",
+			in:         "Prose before\n-----BEGIN \x1b[31\x18PRIVATE \u009b32\x1aKEY-----\nINERT_PAYLOAD_ONE==",
+			wantPrefix: "Prose before\n",
+		},
+		{
+			name:       "fake_footer_inside_osc_escape",
+			in:         "Prose before\n-----BEGIN PRIVATE KEY-----\n\x1b]0;-----END PRIVATE KEY-----\x07\nINERT_PAYLOAD_ONE==\nINERT_PAYLOAD_TWO==",
+			wantPrefix: "Prose before\n",
+		},
+		{
+			name:       "two_sequential_keys_with_middle_prose",
+			in:         "Prose before\n-----BEGIN PRIVATE KEY-----\nINERT_PAYLOAD_ONE==\n-----END PRIVATE KEY-----\nMiddle prose\n-----BEGIN RSA PRIVATE KEY-----\nINERT_PAYLOAD_TWO==\n-----END RSA PRIVATE KEY-----\nAfter",
+			wantPrefix: "Prose before\n",
+		},
+		{
+			name:       "nested_unclosed_second_key",
+			in:         "Prose before\n-----BEGIN RSA PRIVATE KEY-----\nINERT_PAYLOAD_ONE==\n-----BEGIN EC PRIVATE KEY-----\nINERT_PAYLOAD_TWO==\n-----END RSA PRIVATE KEY-----\nINERT_PAYLOAD_THREE==",
+			wantPrefix: "Prose before\n",
+		},
+		{
+			name:       "long_label_64_chars",
+			in:         "Prose before\n-----BEGIN " + long64 + " PRIVATE KEY-----\nINERT_PAYLOAD_ONE==",
+			wantPrefix: "Prose before\n",
+		},
+		{
+			name:       "long_label_over_64_chars",
+			in:         "Prose before\n-----BEGIN " + long80 + " PRIVATE KEY-----\nINERT_PAYLOAD_ONE==",
+			wantPrefix: "Prose before\n",
+		},
+		{
+			name:       "missing_footer",
+			in:         "Prose before\n-----BEGIN OPENSSH PRIVATE KEY-----\nINERT_PAYLOAD_ONE==\nINERT_PAYLOAD_TWO==",
+			wantPrefix: "Prose before\n",
+		},
+		{
+			name:       "public_cert_before_private_key_preserved",
+			in:         "Prose before\n-----BEGIN CERTIFICATE-----\nPUBLIC_CERT_OK==\n-----END CERTIFICATE-----\n-----BEGIN PRIVATE KEY-----\nINERT_PAYLOAD_ONE==",
+			wantPrefix: "Prose before\n-----BEGIN CERTIFICATE-----\nPUBLIC_CERT_OK==\n-----END CERTIFICATE-----\n",
+		},
+		{
+			name:       "adjacent_public_cert_footer_and_private_key_header",
+			in:         "Prose before\n-----BEGIN CERTIFICATE-----\nPUBLIC_CERT_OK==\n-----END CERTIFICATE----------BEGIN RSA PRIVATE KEY-----\nINERT_PAYLOAD_ONE==",
+			wantPrefix: "Prose before\n-----BEGIN CERTIFICATE-----\nPUBLIC_CERT_OK==\n-----END CERTIFICATE-----",
+		},
+		{
+			name:       "main_label_dsa",
+			in:         "Prose before\n-----BEGIN DSA PRIVATE KEY-----\nINERT_PAYLOAD_ONE==\n-----END DSA PRIVATE KEY-----",
+			wantPrefix: "Prose before\n",
+		},
+		{
+			name:       "main_label_encrypted",
+			in:         "Prose before\n-----BEGIN ENCRYPTED PRIVATE KEY-----\nINERT_PAYLOAD_ONE==\n-----END ENCRYPTED PRIVATE KEY-----",
+			wantPrefix: "Prose before\n",
+		},
+		{
+			name:       "hyphenated_leading_and_trailing_label",
+			in:         "Prose before\n-----BEGIN -RSA- PRIVATE KEY-----\nINERT_PAYLOAD_ONE==\n-----END -RSA- PRIVATE KEY-----",
+			wantPrefix: "Prose before\n",
+		},
+		{
+			name:       "hyphenated_single_and_four_dash_tokens",
+			in:         "Prose before\n-----BEGIN - FOO ---- RSA- PRIVATE KEY-----\nINERT_PAYLOAD_ONE==",
+			wantPrefix: "Prose before\n",
+		},
+		{
+			name:       "whitespace_split_five_dash_run_in_label",
+			in:         "Prose before\n-----BEGIN - ---- RSA- PRIVATE KEY-----\nINERT_PAYLOAD_ONE==",
+			wantPrefix: "Prose before\n-----BEGIN - ---- RSA- ",
+		},
+		{
+			name:       "mixed_case_custom_label",
+			in:         "Prose before\n-----BEGIN Custom-Mixed-Case--v2 PRIVATE KEY-----\nINERT_PAYLOAD_ONE==",
+			wantPrefix: "Prose before\n",
+		},
+		{
+			name:       "five_dash_run_in_label_anchors_at_private_key",
+			in:         "Prose before\n-----BEGIN FOO-----BAR PRIVATE KEY-----\nINERT_PAYLOAD_ONE==\n-----END FOO-----BAR PRIVATE KEY-----",
+			wantPrefix: "Prose before\n-----BEGIN FOO-----BAR ",
+		},
+		{
+			name:       "six_dash_only_label_anchors_at_private_key",
+			in:         "Prose before\n-----BEGIN ------ PRIVATE KEY-----\nINERT_PAYLOAD_ONE==\n-----END ------ PRIVATE KEY-----",
+			wantPrefix: "Prose before\n-----BEGIN ------ ",
+		},
+		{
+			name:       "anchor_without_begin",
+			in:         "Prose before\nOrphan header RSA PRIVATE KEY-----\nINERT_PAYLOAD_ONE==",
+			wantPrefix: "Prose before\nOrphan header RSA ",
+		},
+		{
+			name:       "cert_then_anchor_without_begin",
+			in:         "Prose before\n-----BEGIN CERTIFICATE-----\nPUBLIC_CERT_OK==\n-----END CERTIFICATE-----\nOrphan PRIVATE KEY-----\nINERT_PAYLOAD_ONE==",
+			wantPrefix: "Prose before\n-----BEGIN CERTIFICATE-----\nPUBLIC_CERT_OK==\n-----END CERTIFICATE-----\nOrphan ",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Scrub(tc.in)
+			want := tc.wantPrefix + "[REDACTED PRIVATE KEY]"
+			if got != want {
+				t.Fatalf("Scrub() =\n  %q\nwant:\n  %q", got, want)
+			}
+		})
+	}
+
+	// A public CERTIFICATE block followed by ordinary prose must pass unchanged.
+	certAndProse := "Prose before\n-----BEGIN CERTIFICATE-----\nPUBLIC_CERT_OK==\n-----END CERTIFICATE-----\nTrailing ordinary prose after public certificate."
+	if got := Scrub(certAndProse); got != certAndProse {
+		t.Fatalf("Scrub(certAndProse) =\n  %q\nwant unchanged:\n  %q", got, certAndProse)
+	}
+
+	// CAN (0x18) and SUB (0x1A) cancel an in-progress CSI sequence without
+	// consuming the following printable character.
+	for _, esc := range []string{
+		"\x1b[31\x18Error",
+		"\x1b[31\x1aError",
+		"\x1b[\x18Error",
+		"\x1b[\x1aError",
+		"\u009b31\x18Error",
+		"\u009b31\x1aError",
+		"\x1b\x18Error",
+		"\x1b \x1aError",
+	} {
+		if got := StripTerminalEscapes(esc); got != "Error" {
+			t.Fatalf("StripTerminalEscapes(%q) = %q, want %q", esc, got, "Error")
+		}
+	}
+}

@@ -189,6 +189,7 @@ func captureProviderTokens(ctx context.Context) (context.Context, providerTokens
 }
 
 func (tokens providerTokens) scrub(value string) string {
+	value = logscrub.RedactPrivateKey(value)
 	for token := range tokens {
 		value = strings.ReplaceAll(value, token, "[REDACTED]")
 	}

@@ -1,10 +1,13 @@
-// Package logscrub removes credentials from CI failure artifacts.
+// Package logscrub removes credentials from CI failure artifacts and untrusted
+// upstream text.
 package logscrub
 
 import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 )
@@ -26,6 +29,16 @@ func wrappedFormat(prefix string, length int) format {
 	return format{prefix, regexp.MustCompile(pattern)}
 }
 
+const pemWS = `[\t\n\v\f\r \p{Z}]*`
+
+func flexPEMWord(word string) string {
+	parts := make([]string, len(word))
+	for i := 0; i < len(word); i++ {
+		parts[i] = regexp.QuoteMeta(word[i : i+1])
+	}
+	return strings.Join(parts, pemWS)
+}
+
 var gateway = []format{
 	wrappedFormat(bearer.BootstrapPrefix, bearer.BootstrapLength),
 	wrappedFormat(bearer.ForwardPrefix, bearer.ForwardLength),
@@ -35,19 +48,255 @@ var gateway = []format{
 var (
 	// A shorter contiguous fragment can also be sensitive, even when the log
 	// did not retain the full value.
-	fragment = regexp.MustCompile(`(gwc|gwd|gwh|cfat)(?:_|%5[fF])[A-Za-z0-9_-]{8,}`)
-	ageKey   = regexp.MustCompile(`AGE-SECRET-KEY-[A-Z0-9]+`)
-	pemKey   = regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z0-9-]+ )*PRIVATE KEY-----.*?-----END (?:[A-Z0-9-]+ )*PRIVATE KEY-----`)
-	fixture  = regexp.MustCompile(`e2e-(?:pocketid|kc|sym)-[A-Za-z0-9-]+`)
+	fragment         = regexp.MustCompile(`(gwc|gwd|gwh|cfat)(?:_|%5[fF])[A-Za-z0-9_-]{8,}`)
+	ageKey           = regexp.MustCompile(`AGE-SECRET-KEY-[A-Z0-9]+`)
+	pemAnchorPattern = regexp.MustCompile(flexPEMWord("PRIVATE") + pemWS + flexPEMWord("KEY") + pemWS + flexPEMWord("-----"))
+	pemBeginPattern  = regexp.MustCompile(flexPEMWord("-----") + pemWS + flexPEMWord("BEGIN"))
+	pemDashesPattern = regexp.MustCompile(flexPEMWord("-----"))
+	fixture          = regexp.MustCompile(`e2e-(?:pocketid|kc|sym)-[A-Za-z0-9-]+`)
 )
 
+func findPrivateKeyStartIn(p string) int {
+	m := pemAnchorPattern.FindStringIndex(p)
+	if m == nil {
+		return -1
+	}
+	anchorStart := m[0]
+	prefix := p[:anchorStart]
+	if begins := pemBeginPattern.FindAllStringIndex(prefix, -1); len(begins) > 0 {
+		last := begins[len(begins)-1]
+		if !pemDashesPattern.MatchString(prefix[last[1]:]) {
+			return last[0]
+		}
+	}
+	return anchorStart
+}
+
+// FindPrivateKeyStart returns the starting byte offset in s of the first
+// private-key PEM header (or bare "PRIVATE KEY-----" anchor) across s and its
+// control/format/escape-stripped projections, or -1 if none is present.
+//
+// In each projection, detection anchors on the first occurrence of
+// "PRIVATE KEY" immediately followed by "-----" without imposing a label
+// grammar. Redaction begins at the nearest preceding "-----BEGIN" when no
+// "-----" boundary intervenes between that opener and the anchor, or at the
+// "PRIVATE KEY" anchor itself otherwise.
+func FindPrivateKeyStart(s string) int {
+	if s == "" {
+		return -1
+	}
+	best := -1
+	update := func(idx int) {
+		if idx >= 0 && (best < 0 || idx < best) {
+			best = idx
+		}
+	}
+	if idx := findPrivateKeyStartIn(s); idx >= 0 {
+		update(idx)
+	}
+	if !HasObfuscatingRunes(s) {
+		return best
+	}
+
+	noCtrl, start1, _ := StripObfuscatingMapped(s, false, false)
+	if idx := findPrivateKeyStartIn(noCtrl); idx >= 0 && idx < len(start1) {
+		update(start1[idx])
+	}
+
+	noFmt, fmtStart, _ := StripObfuscatingMapped(s, true, false)
+	noEsc, escStart, _ := StripObfuscatingMapped(noFmt, false, true)
+	if idx := findPrivateKeyStartIn(noEsc); idx >= 0 && idx < len(escStart) {
+		if mid := escStart[idx]; mid < len(fmtStart) {
+			update(fmtStart[mid])
+		}
+	}
+	return best
+}
+
+// RedactPrivateKey redacts s from the first private-key PEM BEGIN header to
+// the end of the field, returning s unchanged when no such header is present.
+func RedactPrivateKey(s string) string {
+	start := FindPrivateKeyStart(s)
+	if start < 0 {
+		return s
+	}
+	return s[:start] + "[REDACTED PRIVATE KEY]"
+}
+
 func Scrub(raw string) string {
+	raw = RedactPrivateKey(raw)
 	for _, f := range gateway {
 		// Redact the whole wrapped bearer before masking contiguous fragments.
 		raw = f.wrapped.ReplaceAllString(raw, f.prefix+"[REDACTED]")
 	}
 	raw = fragment.ReplaceAllString(raw, "${1}_[REDACTED]")
 	raw = ageKey.ReplaceAllString(raw, "AGE-SECRET-KEY-[REDACTED]")
-	raw = pemKey.ReplaceAllString(raw, "[REDACTED PRIVATE KEY]")
 	return fixture.ReplaceAllString(raw, "[REDACTED]")
+}
+
+// IsObfuscatingRune reports whether r at byte index i of s is a control,
+// line/paragraph separator, bare carriage return, or Unicode format character
+// that could interrupt a credential or PEM delimiter. LF, TAB, and CRLF are
+// preserved as layout separators.
+func IsObfuscatingRune(s string, i int, r rune, width int) bool {
+	if r == '\n' || r == '\t' {
+		return false
+	}
+	if r == '\r' {
+		return i+width >= len(s) || s[i+width] != '\n'
+	}
+	return r == '\u2028' || r == '\u2029' || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+}
+
+// HasObfuscatingRunes reports whether s contains any rune matched by
+// IsObfuscatingRune.
+func HasObfuscatingRunes(s string) bool {
+	for i := 0; i < len(s); {
+		r, width := utf8.DecodeRuneInString(s[i:])
+		if IsObfuscatingRune(s, i, r, width) {
+			return true
+		}
+		i += width
+	}
+	return false
+}
+
+// StripObfuscatingMapped strips either Unicode format characters (when
+// formatOnly is true) or obfuscating controls/format characters (and ANSI/C1
+// terminal escapes when stripEscapes is true), returning the stripped string
+// alongside per-byte start and end offsets into s.
+func StripObfuscatingMapped(s string, formatOnly, stripEscapes bool) (string, []int, []int) {
+	var b strings.Builder
+	b.Grow(len(s))
+	origStart := make([]int, 0, len(s))
+	origEnd := make([]int, 0, len(s))
+	for i := 0; i < len(s); {
+		r, width := utf8.DecodeRuneInString(s[i:])
+		if stripEscapes {
+			if next, ok := SkipTerminalEscape(s, i, r, width); ok {
+				i = next
+				continue
+			}
+		}
+		if formatOnly {
+			if unicode.Is(unicode.Cf, r) {
+				i += width
+				continue
+			}
+		} else if IsObfuscatingRune(s, i, r, width) {
+			i += width
+			continue
+		}
+		for k := 0; k < width; k++ {
+			b.WriteByte(s[i+k])
+			origStart = append(origStart, i+k)
+			origEnd = append(origEnd, i+k+1)
+		}
+		i += width
+	}
+	return b.String(), origStart, origEnd
+}
+
+// StripTerminalEscapes removes 7-bit ESC (\x1b) and 8-bit C1 (U+0090, U+0098,
+// U+009B, U+009D, U+009E, U+009F) CSI, OSC/DCS/SOS/PM/APC, and Fe/nF escape
+// sequences so neither escape introducers nor their parameter payloads reach
+// terminal output.
+func StripTerminalEscapes(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		r, width := utf8.DecodeRuneInString(s[i:])
+		if next, ok := SkipTerminalEscape(s, i, r, width); ok {
+			i = next
+			continue
+		}
+		b.WriteRune(r)
+		i += width
+	}
+	return b.String()
+}
+
+// SkipTerminalEscape advances past a 7-bit or 8-bit terminal escape sequence
+// starting at s[i] (decoded as r of byte length width).
+func SkipTerminalEscape(s string, i int, r rune, width int) (int, bool) {
+	switch {
+	case r == '\x1b':
+		i += width
+		if i >= len(s) {
+			return i, true
+		}
+		next, nextW := utf8.DecodeRuneInString(s[i:])
+		switch next {
+		case '\x18', '\x1a': // CAN or SUB cancels escape; consume it and resume normal text
+			return i + nextW, true
+		case '[':
+			return skipCSIBody(s, i+nextW), true
+		case ']', 'P', 'X', '^', '_':
+			return skipControlStringBody(s, i+nextW), true
+		default:
+			// Intermediates 0x20..0x2F followed by final 0x30..0x7E.
+			for i < len(s) && s[i] >= 0x20 && s[i] <= 0x2F {
+				i++
+			}
+			if i < len(s) && (s[i] == 0x18 || s[i] == 0x1a) {
+				return i + 1, true
+			}
+			if i < len(s) && s[i] >= 0x30 && s[i] <= 0x7E {
+				i++
+			}
+			return i, true
+		}
+	case r == '\u009b': // 8-bit C1 CSI
+		return skipCSIBody(s, i+width), true
+	case r == '\u009d' || r == '\u0090' || r == '\u0098' || r == '\u009e' || r == '\u009f': // 8-bit C1 OSC/DCS/SOS/PM/APC
+		return skipControlStringBody(s, i+width), true
+	default:
+		return i, false
+	}
+}
+
+func skipCSIBody(s string, i int) int {
+	for i < len(s) {
+		b := s[i]
+		if b == 0x18 || b == 0x1a { // CAN or SUB cancels CSI; consume it and resume normal text
+			return i + 1
+		}
+		if b >= 0x20 && b <= 0x3F {
+			i++
+			continue
+		}
+		if b < 0x20 && b != '\n' && b != '\r' && b != '\x1b' {
+			i++
+			continue
+		}
+		r, w := utf8.DecodeRuneInString(s[i:])
+		if unicode.Is(unicode.Cf, r) {
+			i += w
+			continue
+		}
+		break
+	}
+	if i < len(s) && s[i] >= 0x40 && s[i] <= 0x7E {
+		i++
+	}
+	return i
+}
+
+func skipControlStringBody(s string, i int) int {
+	for i < len(s) {
+		r, w := utf8.DecodeRuneInString(s[i:])
+		if r == '\x07' || r == '\u009c' || r == '\x18' || r == '\x1a' {
+			return i + w
+		}
+		if r == '\n' || r == '\r' {
+			// Bound unclosed control strings at line end so a malformed sequence
+			// cannot swallow subsequent lines.
+			return i
+		}
+		if r == '\x1b' && i+w < len(s) && s[i+w] == '\\' {
+			return i + w + 1
+		}
+		i += w
+	}
+	return i
 }

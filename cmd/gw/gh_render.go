@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf16"
 
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
@@ -535,7 +537,7 @@ func scrubStrPtr(p *string) *string {
 	if p == nil {
 		return nil
 	}
-	v := gwclient.ScrubSecrets(*p)
+	v := scrubStr(*p)
 	return &v
 }
 
@@ -543,14 +545,14 @@ func derefScrub(p *string) string {
 	if p == nil {
 		return ""
 	}
-	return gwclient.ScrubSecrets(*p)
+	return scrubStr(*p)
 }
 
 func derefTimeISO(p *string) string {
 	if p == nil || *p == "" {
 		return zeroTimeISO
 	}
-	return gwclient.ScrubSecrets(*p)
+	return scrubStr(*p)
 }
 
 func exportGHAuthor(a *githubapi.Actor) map[string]any {
@@ -803,7 +805,26 @@ func marshalCompactJSONLine(v any) ([]byte, error) {
 	if err := enc.Encode(v); err != nil {
 		return nil, err
 	}
-	return buf.Bytes(), nil
+	line := strings.TrimSuffix(buf.String(), "\n")
+	// Escape DEL, C1 controls (U+0080..U+009F), and Unicode format/BiDi controls
+	// (unicode.Cf) as JSON \uXXXX (or UTF-16 surrogate pairs above U+FFFF) while
+	// keeping JSON \n, \r, and \t escapes intact. String values are scrubbed
+	// before encoding; scrubbing the encoded line could cross JSON delimiters.
+	var escaped strings.Builder
+	escaped.Grow(len(line) + 1)
+	for _, r := range line {
+		if r == 0x7f || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			if r <= 0xFFFF {
+				fmt.Fprintf(&escaped, "\\u%04x", r)
+			} else {
+				r1, r2 := utf16.EncodeRune(r)
+				fmt.Fprintf(&escaped, "\\u%04x\\u%04x", r1, r2)
+			}
+			continue
+		}
+		escaped.WriteRune(r)
+	}
+	return append([]byte(escaped.String()), '\n'), nil
 }
 
 func renderIssueViewJSON(iss *githubapi.IssueViewResult, fields []string) ([]byte, error) {

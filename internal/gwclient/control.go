@@ -18,6 +18,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/rot256/agent-oidc-gateway/internal/logscrub"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -676,70 +677,7 @@ func doTextGet(ctx context.Context, client *http.Client, urlStr string, maxBytes
 // sequences so neither escape introducers nor their parameter payloads reach
 // terminal output.
 func stripTerminalEscapes(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); {
-		r, width := utf8.DecodeRuneInString(s[i:])
-		switch {
-		case r == '\x1b':
-			i += width
-			if i >= len(s) {
-				continue
-			}
-			next, nextW := utf8.DecodeRuneInString(s[i:])
-			switch next {
-			case '[':
-				i = skipCSIBody(s, i+nextW)
-			case ']', 'P', 'X', '^', '_':
-				i = skipControlStringBody(s, i+nextW)
-			default:
-				// Intermediates 0x20..0x2F followed by final 0x30..0x7E.
-				for i < len(s) && s[i] >= 0x20 && s[i] <= 0x2F {
-					i++
-				}
-				if i < len(s) && s[i] >= 0x30 && s[i] <= 0x7E {
-					i++
-				}
-			}
-		case r == '\u009b': // 8-bit C1 CSI
-			i = skipCSIBody(s, i+width)
-		case r == '\u009d' || r == '\u0090' || r == '\u0098' || r == '\u009e' || r == '\u009f': // 8-bit C1 OSC/DCS/SOS/PM/APC
-			i = skipControlStringBody(s, i+width)
-		default:
-			b.WriteRune(r)
-			i += width
-		}
-	}
-	return b.String()
-}
-
-func skipCSIBody(s string, i int) int {
-	for i < len(s) && s[i] >= 0x20 && s[i] <= 0x3F {
-		i++
-	}
-	if i < len(s) && s[i] >= 0x40 && s[i] <= 0x7E {
-		i++
-	}
-	return i
-}
-
-func skipControlStringBody(s string, i int) int {
-	for i < len(s) {
-		r, w := utf8.DecodeRuneInString(s[i:])
-		if r == '\x07' || r == '\u009c' {
-			return i + w
-		}
-		if r == '\n' || r == '\r' {
-			// Bound unclosed control strings at line end so a malformed sequence
-			// cannot swallow subsequent lines.
-			return i
-		}
-		if r == '\x1b' && i+w < len(s) && s[i+w] == '\\' {
-			return i + w + 1
-		}
-		i += w
-	}
-	return i
+	return logscrub.StripTerminalEscapes(s)
 }
 
 // SanitizeDisplayText scrubs gateway bearer tokens and private keys, removes
