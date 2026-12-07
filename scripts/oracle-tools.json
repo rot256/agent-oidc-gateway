@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "platform": "linux/amd64",
+  "tools": [
+    {
+      "name": "aws",
+      "version": "2.27.41",
+      "platform": "linux/amd64",
+      "url": "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-2.27.41.zip",
+      "sha256": "15daae6cc803984064e3d4be9cfd07c4ae8ea703633c0a0b67acc6e321f706a3",
+      "archive_type": "awscli-zip",
+      "version_args": ["--version"],
+      "version_regex": "^aws-cli/2\\.27\\.41 "
+    },
+    {
+      "name": "hcloud",
+      "version": "1.72.1",
+      "platform": "linux/amd64",
+      "url": "https://github.com/hetznercloud/cli/releases/download/v1.72.1/hcloud-linux-amd64.tar.gz",
+      "sha256": "5b2fa697a333166b316444524d0e3763c9f94240d079acdef9519666c6a74a10",
+      "archive_type": "tar.gz",
+      "binary_path": "hcloud",
+      "version_args": ["version"],
+      "version_regex": "^hcloud 1\\.72\\.1$"
+    },
+    {
+      "name": "terraform",
+      "version": "1.12.2",
+      "platform": "linux/amd64",
+      "url": "https://releases.hashicorp.com/terraform/1.12.2/terraform_1.12.2_linux_amd64.zip",
+      "sha256": "1eaed12ca41fcfe094da3d76a7e9aa0639ad3409c43be0103ee9f5a1ff4b7437",
+      "archive_type": "zip",
+      "binary_path": "terraform",
+      "version_args": ["version"],
+      "version_regex": "^Terraform v1\\.12\\.2$"
+    },
+    {
+      "name": "gh",
+      "version": "2.46.0",
+      "platform": "linux/amd64",
+      "url": "https://github.com/cli/cli/releases/download/v2.46.0/gh_2.46.0_linux_amd64.tar.gz",
+      "sha256": "c671d450d7c0e95c84fbc6996591fc851d396848acd53e589ee388031cee9330",
+      "archive_type": "tar.gz",
+      "binary_path": "gh_2.46.0_linux_amd64/bin/gh",
+      "version_args": ["--version"],
+      "version_regex": "^gh version 2\\.46\\.0 \\("
+    }
+  ]
+}

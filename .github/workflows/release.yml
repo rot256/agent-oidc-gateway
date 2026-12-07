@@ -44,7 +44,9 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: "0"
           TAG: ${{ github.ref_name }}
-        run: go build -trimpath -ldflags "-s -w -X github.com/rot256/agent-oidc-gateway/internal/buildinfo.releaseVersion=${TAG}" -o "dist/agent-oidc-gateway_${TAG}_${GOOS}_${GOARCH}" ./cmd/gateway
+        run: |
+          go build -trimpath -ldflags "-s -w -X github.com/rot256/agent-oidc-gateway/internal/buildinfo.releaseVersion=${TAG}" -o "dist/agent-oidc-gateway_${TAG}_${GOOS}_${GOARCH}" ./cmd/gateway
+          go build -trimpath -ldflags "-s -w -X github.com/rot256/agent-oidc-gateway/internal/buildinfo.releaseVersion=${TAG}" -o "dist/gw_${TAG}_${GOOS}_${GOARCH}" ./cmd/gw
       - name: Upload
         env:
           GH_TOKEN: ${{ github.token }}
@@ -65,11 +67,14 @@ jobs:
         run: |
           mkdir dist
           cd dist
-          asset="agent-oidc-gateway_${TAG}_linux"
+          gw_srv="agent-oidc-gateway_${TAG}_linux"
+          gw_cli="gw_${TAG}_linux"
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
-            -p "${asset}_amd64" -p "${asset}_arm64"
-          sha256sum "${asset}_amd64" "${asset}_arm64" > SHA256SUMS
-          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" SHA256SUMS
+            -p "${gw_srv}_amd64" -p "${gw_srv}_arm64" \
+            -p "${gw_cli}_amd64" -p "${gw_cli}_arm64"
+          sha256sum "${gw_srv}_amd64" "${gw_srv}_arm64" "${gw_cli}_amd64" "${gw_cli}_arm64" > SHA256SUMS
+          sha256sum "${gw_cli}_amd64" "${gw_cli}_arm64" > "gw_${TAG}_SHA256SUMS"
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" SHA256SUMS "gw_${TAG}_SHA256SUMS"
 
       - name: Publish the release
         env:
