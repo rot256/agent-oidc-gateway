@@ -1867,6 +1867,73 @@ func TestBaseURLPinsOriginAndRedirectURI(t *testing.T) {
 		t.Fatalf("redirect_uri = %q, want %q", gotRedirect, "https://gw.example.internal/login/callback")
 	}
 
+	// Scoped IPv6 literal hosts must preserve %25 zone escaping in both the
+	// expected Origin and the OIDC login callback URL.
+	for _, tc := range []struct {
+		baseURL      string
+		wantOrigin   string
+		wantRedirect string
+		wantHost     string
+	}{
+		{
+			baseURL:      "https://[fe80::1%25eth0]",
+			wantOrigin:   "https://[fe80::1%25eth0]",
+			wantRedirect: "https://[fe80::1%25eth0]/login/callback",
+			wantHost:     "[fe80::1%eth0]",
+		},
+		{
+			baseURL:      "https://[fe80::1%25eth0]:8444/",
+			wantOrigin:   "https://[fe80::1%25eth0]:8444",
+			wantRedirect: "https://[fe80::1%25eth0]:8444/login/callback",
+			wantHost:     "[fe80::1%eth0]:8444",
+		},
+	} {
+		t.Run("scoped_ipv6_"+tc.baseURL, func(t *testing.T) {
+			scopedHandler := NewHandler(svc, uiAuth, log, "gw1", WithBaseURL(tc.baseURL))
+			getScoped := httptest.NewRequest(http.MethodGet, tc.wantOrigin+"/login", nil)
+			getScopedRec := httptest.NewRecorder()
+			scopedHandler.ServeHTTP(getScopedRec, getScoped)
+			if getScopedRec.Code != http.StatusOK {
+				t.Fatalf("GET /login = %d, want 200", getScopedRec.Code)
+			}
+			scopedCSRF := extractCSRF(t, getScopedRec.Body.String())
+			var scopedCookie *http.Cookie
+			for _, c := range getScopedRec.Result().Cookies() {
+				if c.Name == loginCSRFCookieName {
+					scopedCookie = c
+				}
+			}
+			if scopedCookie == nil {
+				t.Fatal("missing login CSRF cookie")
+			}
+
+			postScoped := httptest.NewRequest(http.MethodPost, tc.wantOrigin+"/login",
+				strings.NewReader(url.Values{"csrf_token": {scopedCSRF}}.Encode()))
+			postScoped.AddCookie(scopedCookie)
+			postScoped.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			postScoped.Header.Set("Origin", tc.wantOrigin)
+			postScopedRec := httptest.NewRecorder()
+			scopedHandler.ServeHTTP(postScopedRec, postScoped)
+			if postScopedRec.Code != http.StatusSeeOther {
+				t.Fatalf("POST /login = %d, want 303 (body=%s)", postScopedRec.Code, postScopedRec.Body.String())
+			}
+
+			uiAuth.mu.Lock()
+			got := uiAuth.lastRedirect
+			uiAuth.mu.Unlock()
+			if got != tc.wantRedirect {
+				t.Fatalf("redirect_uri = %q, want %q", got, tc.wantRedirect)
+			}
+			parsed, err := url.Parse(got)
+			if err != nil {
+				t.Fatalf("url.Parse(%q): %v", got, err)
+			}
+			if parsed.Host != tc.wantHost || parsed.Path != "/login/callback" {
+				t.Fatalf("parsed redirect_uri = (host=%q path=%q), want (%q, /login/callback)", parsed.Host, parsed.Path, tc.wantHost)
+			}
+		})
+	}
+
 	// Non-HTTPS or non-origin WithBaseURL values must be rejected at construction.
 	for _, bad := range []string{
 		"",

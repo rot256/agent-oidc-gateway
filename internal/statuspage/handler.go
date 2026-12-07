@@ -85,7 +85,7 @@ func WithBaseURL(rawURL string) HandlerOption {
 	if err != nil {
 		panic("statuspage: " + err.Error())
 	}
-	origin := "https://" + u.Host
+	origin := (&url.URL{Scheme: "https", Host: u.Host}).String()
 	return func(h *Handler) {
 		h.baseOrigin = origin
 		h.baseHost = u.Host
@@ -333,7 +333,12 @@ func (h *Handler) callbackURL(r *http.Request) (string, bool) {
 	if origin == "" {
 		return "", false
 	}
-	return origin + "/login/callback", true
+	u, err := url.Parse(origin)
+	if err != nil {
+		return "", false
+	}
+	u.Path = "/login/callback"
+	return u.String(), true
 }
 
 func (h *Handler) displayHost(r *http.Request) string {
