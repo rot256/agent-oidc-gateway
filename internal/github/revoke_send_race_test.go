@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -65,7 +66,7 @@ func revokeBeforeSend(t *testing.T, tool multiCallTool, revoke func(liveGrant) e
 	t.Helper()
 	mgr := newLiveManager(t)
 	g := grantLive(t, mgr, credservice.Identity{}, concAllPairs...)
-	fake, srv := newConcFakeGitHub(t)
+	fake, srv := newConcFakeGitHub(t, g.identity)
 	defer srv.Close()
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	defer transport.CloseIdleConnections()
@@ -104,5 +105,52 @@ func revokeBeforeSend(t *testing.T, tool multiCallTool, revoke func(liveGrant) e
 	srv.Close() // waits for in-flight handlers, so the call log is final
 	if calls := fake.callsSince(base); len(calls) != int(rt.stopped.Load())-skip-1 {
 		t.Fatalf("%s: upstream received a request after revoke (calls %v)", tool.name, calls)
+	}
+}
+
+func TestMergeAtTransportRequiresBothGrants(t *testing.T) {
+	for _, revokePR := range []bool{false, true} {
+		name := "merge grant"
+		if revokePR {
+			name = "PR grant"
+		}
+		t.Run(name, func(t *testing.T) {
+			mgr := newLiveManager(t)
+			own := grantLive(t, mgr, credservice.Identity{}, [2]string{"github:pr", "acme/widgets"})
+			merge := grantLive(t, mgr, own.identity, [2]string{"github:merge", "acme/widgets@main"})
+			fake, srv := newConcFakeGitHub(t, own.identity)
+			defer srv.Close()
+			revoke := merge.revokeGrant
+			if revokePR {
+				revoke = own.revokeGrant
+			}
+			transport := http.DefaultTransport.(*http.Transport).Clone()
+			defer transport.CloseIdleConnections()
+			reached := false
+			wrapped := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Method == http.MethodPut {
+					reached = true
+					if err := revoke(); err != nil {
+						t.Errorf("revoke: %v", err)
+					}
+					if r.Context().Err() == nil {
+						t.Error("request cancellation must complete with grant revocation")
+					}
+				}
+				return transport.RoundTrip(r)
+			})
+			s := NewService(mgr, nil, WithBaseURL(srv.URL), WithAllowInsecureHTTP(), WithHTTPClient(&http.Client{Transport: wrapped}))
+			number := createOwnedPR(t, s, own)
+			before := fake.count()
+			_, err := s.PRMerge(t.Context(), PRMergeInput{Identity: own.identity, Repo: "acme/widgets", Number: number, Method: "squash", ExpectedHeadSHA: concHeadSHA})
+			if !reached || !errors.Is(err, credservice.ErrAccessDenied) {
+				t.Fatalf("merge reached transport=%t error=%v", reached, err)
+			}
+			for _, call := range fake.callsSince(before) {
+				if strings.HasPrefix(call, "PUT ") {
+					t.Fatalf("received %s after revocation", call)
+				}
+			}
+		})
 	}
 }

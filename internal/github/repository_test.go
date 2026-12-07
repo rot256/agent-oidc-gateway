@@ -29,10 +29,7 @@ func TestRepositoryReplacementNeedsNewGrant(t *testing.T) {
 				}), nil
 			}
 			if r.URL.Path == "/repos/acme/widgets/pulls/1" {
-				oldRepo := &struct {
-					ID       int64  `json:"id"`
-					FullName string `json:"full_name"`
-				}{ID: 100, FullName: "acme/widgets"}
+				oldRepo := &ghRunRepo{ID: 100, FullName: "acme/widgets"}
 				return jsonResponse(r, http.StatusOK, ghPullRequest{
 					Number: 1,
 					Head:   ghPRRef{Ref: g.identity.BranchPrefix().String() + "branch", Repo: oldRepo},

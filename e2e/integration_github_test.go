@@ -29,6 +29,8 @@ const (
 	githubSHA      = "0123456789012345678901234567890123456789"
 	githubToken    = "ghp_typed_github_integration_fixture"
 	githubRepoPath = "/repos/" + githubRepo
+	githubIDPath   = "/repositories/123"
+	githubDate     = "2024-01-01T00:00:00Z"
 )
 
 type githubLookupGate struct {
@@ -112,11 +114,11 @@ func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"base": map[string]any{"ref": "main", "sha": githubSHA, "repo": base}}
 	}
 	switch p := r.Method + " " + r.URL.Path; p {
-	case "GET " + githubRepoPath:
+	case "GET " + githubRepoPath, "GET " + githubIDPath:
 		write(base)
 	case "GET " + githubRepoPath + "/issues/7":
 		write(issue())
-	case "GET " + githubRepoPath + "/pulls/42", "GET " + githubRepoPath + "/pulls/43", "GET " + githubRepoPath + "/pulls/44", "GET " + githubRepoPath + "/pulls/45":
+	case "GET " + githubIDPath + "/pulls/42", "GET " + githubRepoPath + "/pulls/42", "GET " + githubRepoPath + "/pulls/43", "GET " + githubRepoPath + "/pulls/44", "GET " + githubRepoPath + "/pulls/45":
 		if gate := gh.gate.Swap(nil); gate != nil {
 			close(gate.arrived)
 			<-gate.resume
@@ -160,13 +162,6 @@ func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			gh.t.Errorf("merge fixture input: %+v, %v", input, err)
 		}
 		write(map[string]any{"merged": true, "sha": githubSHA})
-	case "POST " + githubRepoPath + "/issues":
-		gh.writes.Add(1)
-		var input struct{ Labels []string }
-		if err := json.NewDecoder(r.Body).Decode(&input); err != nil || strings.Join(input.Labels, ",") != "bug,docs" {
-			gh.t.Errorf("issue create fixture input: %+v, %v", input, err)
-		}
-		write(issue())
 	case "PATCH " + githubRepoPath + "/issues/7":
 		gh.writes.Add(1)
 		var input struct {
@@ -181,13 +176,13 @@ func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "POST " + githubRepoPath + "/issues/7/comments", "POST " + githubRepoPath + "/issues/42/comments":
 		gh.writes.Add(1)
 		write(map[string]any{"id": 9, "body": "hello", "html_url": "https://github.com/" + githubRepo + "/issues/7#issuecomment-9"})
-	case "GET " + githubRepoPath + "/pulls/42/comments":
-		write([]map[string]any{{"id": 9, "node_id": "RC9", "pull_request_review_id": 21, "body": "Inline review comment", "path": "main.go", "line": 8, "user": map[string]any{"id": 88, "login": "reviewer", "node_id": "U88"}}})
+	case "GET " + githubIDPath + "/pulls/42/comments":
+		write([]map[string]any{{"id": 9, "node_id": "RC9", "pull_request_review_id": 21, "body": "Inline review comment", "path": "main.go", "line": 8, "created_at": githubDate, "updated_at": githubDate, "html_url": "https://github.com/" + githubRepo + "/pull/42#discussion_r9", "user": map[string]any{"id": 88, "login": "reviewer", "node_id": "U88"}}})
 	case "POST /graphql":
 		write(gh.graphQL(r))
-	case "GET " + githubRepoPath + "/actions/workflows":
+	case "GET " + githubIDPath + "/actions/workflows":
 		write(map[string]any{"total_count": 1, "workflows": []map[string]any{{"id": 88, "name": "Workflow name", "state": "active"}}})
-	case "GET " + githubRepoPath + "/actions/workflows/88/runs":
+	case "GET " + githubIDPath + "/actions/workflows/88/runs":
 		q := r.URL.Query()
 		if q.Get("actor") != "octocat" || q.Get("branch") != "main" || q.Get("created") != ">=2024-01-01" || q.Get("event") != "pull_request" || q.Get("status") != "failure" || q.Get("head_sha") != githubSHA || q.Get("per_page") != "20" {
 			gh.t.Errorf("run filters not forwarded: %v", q)
@@ -196,15 +191,22 @@ func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"id": 100, "name": "Run name", "display_title": "Display title", "head_branch": "main", "workflow_id": 88, "run_number": 12,
 			"created_at": "2024-01-01T00:00:00Z", "run_started_at": "2024-01-01T00:02:00Z", "updated_at": "2024-01-01T00:03:00Z",
 			"event": "pull_request", "status": "completed", "conclusion": "failure", "head_sha": githubSHA,
+			"repository": base, "head_repository": base,
 		}}})
-	case "GET " + githubRepoPath + "/actions/runs/100":
-		write(map[string]any{"id": 100, "event": "pull_request", "repository": base, "head_repository": base, "head_branch": githubHead})
-	case "POST " + githubRepoPath + "/actions/runs/100/rerun":
+	case "GET " + githubIDPath + "/actions/runs/100":
+		write(map[string]any{"id": 100, "event": "pull_request", "repository": base, "head_repository": base, "head_branch": githubHead,
+			"pull_requests": []any{pr(42)}})
+	case "POST " + githubIDPath + "/actions/runs/100/rerun":
 		gh.writes.Add(1)
 		w.WriteHeader(http.StatusCreated)
-	case "GET " + githubRepoPath + "/actions/runs/100/logs":
+	case "GET " + githubIDPath + "/actions/runs/100/jobs":
+		write(map[string]any{"jobs": []any{
+			map[string]any{"id": 101, "run_id": 100, "name": "tests", "conclusion": "success"},
+			map[string]any{"id": 102, "run_id": 100, "name": "build", "conclusion": "failure"},
+		}})
+	case "GET " + githubIDPath + "/actions/jobs/102/logs":
 		http.Redirect(w, r, "/archive.zip", http.StatusFound)
-	case "GET " + githubRepoPath + "/actions/jobs/101/logs":
+	case "GET " + githubIDPath + "/actions/jobs/101/logs":
 		_, _ = io.WriteString(w, "--- FAIL: TestWidget\n")
 	default:
 		gh.t.Errorf("unexpected GitHub call: %s", p)
@@ -218,10 +220,44 @@ func (gh *integrationGitHub) graphQL(r *http.Request) map[string]any {
 		Variables struct {
 			Owner, Repo, Cursor string
 			Number              int
+			Input               struct {
+				RepositoryID string
+				Title        string
+				Body         *string
+				LabelIDs     []string
+			}
 		}
 	}
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.Variables.Owner != "Acme" || input.Variables.Repo != "widgets" {
-		gh.t.Errorf("view fixture variables: %+v, %v", input.Variables, err)
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		gh.t.Errorf("GitHub GraphQL input: %v", err)
+	}
+	if strings.Contains(input.Query, "GatewayCreateIssue") {
+		gh.writes.Add(1)
+		in := input.Variables.Input
+		if in.RepositoryID != "REPO123" || in.Title != "Issue title" || in.Body == nil || strings.Join(in.LabelIDs, ",") != "L1,L2" {
+			gh.t.Errorf("issue mutation variables: %+v", in)
+		}
+		return map[string]any{"data": map[string]any{"createIssue": map[string]any{"issue": map[string]any{
+			"number": 7, "state": "OPEN", "title": in.Title, "url": "https://github.com/" + githubRepo + "/issues/7",
+			"repository": map[string]any{"databaseId": 123}, "labels": map[string]any{"nodes": []any{map[string]any{"id": "L1"}, map[string]any{"id": "L2"}}},
+		}}}}
+	}
+	if input.Variables.Owner != "Acme" || input.Variables.Repo != "widgets" {
+		gh.t.Errorf("view fixture variables: %+v", input.Variables)
+	}
+	if strings.Contains(input.Query, "GatewayIssueLabels") {
+		name, id, next := "bug", "L1", input.Variables.Cursor == ""
+		if !next {
+			if input.Variables.Cursor != "labels-next" {
+				gh.t.Errorf("unexpected label cursor %q", input.Variables.Cursor)
+			}
+			name, id = "docs", "L2"
+		}
+		return map[string]any{"data": map[string]any{"repository": map[string]any{
+			"databaseId": 123, "id": "REPO123", "nameWithOwner": githubRepo, "viewerPermission": "TRIAGE",
+			"labels": map[string]any{"nodes": []any{map[string]any{"name": name, "id": id}},
+				"pageInfo": map[string]any{"hasNextPage": next, "endCursor": "labels-next"}},
+		}}}
 	}
 	page := func(total int, cursor string, nodes ...any) map[string]any {
 		if nodes == nil {
@@ -230,23 +266,35 @@ func (gh *integrationGitHub) graphQL(r *http.Request) map[string]any {
 		return map[string]any{"nodes": nodes, "totalCount": total, "pageInfo": map[string]any{"hasNextPage": cursor != "", "endCursor": cursor}}
 	}
 	comment := func(id, body string) any {
-		return map[string]any{"id": id, "body": body, "author": map[string]any{"login": "reviewer"}}
+		return map[string]any{"id": id, "body": body, "createdAt": githubDate, "url": "https://github.com/" + githubRepo + "/pull/42#issuecomment-1",
+			"authorAssociation": "MEMBER", "author": map[string]any{"login": "reviewer"}}
 	}
 	item := map[string]any{
 		"id": "node-id", "number": input.Variables.Number, "title": "Fixture title", "body": "Body", "state": "OPEN", "url": "https://github.com/" + githubRepo,
+		"closed": false, "authorAssociation": "OWNER", "createdAt": githubDate, "updatedAt": githubDate,
+		"reactionGroups": []any{map[string]any{"content": "THUMBS_UP", "users": map[string]any{"totalCount": 2}}},
+		"changedFiles":   3, "isDraft": false, "merged": false, "isCrossRepository": false, "maintainerCanModify": false,
+		"baseRefName": "main", "baseRefOid": githubSHA, "headRefName": githubHead, "headRefOid": githubSHA,
+		"mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+		"checks": map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"oid": githubSHA,
+			"statusCheckRollup": map[string]any{"page": page(1, "", map[string]any{
+				"id": "CHECK1", "__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS",
+				"checkSuite": map[string]any{"workflowRun": map[string]any{"workflow": map[string]any{"name": "tests"}}},
+			})},
+		}}}},
 		"assigneePage": page(2, "", map[string]any{"login": "one", "id": "U1"}, map[string]any{"login": "two", "id": "U2"}),
 		"labelPage":    page(1, "", map[string]any{"name": "bug", "color": "ff0000", "id": "L1"}),
 		"projectPage":  page(1, "", map[string]any{"id": "PI1", "project": map[string]any{"id": "P1", "title": "Roadmap"}, "status": nil}),
 		"milestone":    map[string]any{"title": "v1", "number": 5, "dueOn": nil}, "commentPage": page(2, "second", comment("C1", "First")),
 		"additions": 31, "deletions": 4, "reviewDecision": "APPROVED",
-		"reviewPage":  page(1, "", map[string]any{"id": "R1", "databaseId": "21", "state": "APPROVED", "author": map[string]any{"login": "reviewer"}}),
-		"requestPage": page(1, "", map[string]any{"requestedReviewer": map[string]any{"__typename": "User", "login": "requested"}}),
+		"reviewPage":  page(1, "", map[string]any{"id": "R1", "databaseId": "21", "state": "APPROVED", "authorAssociation": "MEMBER", "author": map[string]any{"login": "reviewer"}}),
+		"requestPage": page(1, "", map[string]any{"id": "REQ1", "requestedReviewer": map[string]any{"__typename": "User", "login": "requested"}}),
 	}
 	if input.Variables.Cursor != "" {
 		if input.Variables.Cursor != "second" {
 			gh.t.Error("unexpected comment cursor")
 		}
-		item = map[string]any{"page": page(2, "", comment("C2", "Second"))}
+		item = map[string]any{"id": "node-id", "page": page(2, "", comment("C2", "Second"))}
 	}
 	if strings.Contains(input.Query, "GatewayMergeGuard") {
 		item = map[string]any{"number": 42, "headRefName": githubHead, "headRefOid": githubSHA, "baseRefName": "main",
@@ -349,12 +397,16 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 		if viewed.Additions != 31 || viewed.Deletions != 4 || len(viewed.Assignees) != 2 || len(viewed.Reviews) != 1 || len(viewed.ReviewRequests) != 1 || len(viewed.ReviewComments) != 1 || viewed.ReviewComments[0].User == nil || viewed.ReviewComments[0].User.ID != 88 || len(viewed.Comments) != 2 || viewed.Comments[1].ID != "C2" || viewed.Milestone == nil || viewed.Milestone.DueOn != nil {
 			t.Fatalf("incomplete PR view: %+v", viewed)
 		}
+		if len(viewed.StatusCheckRollup) != 1 || viewed.StatusCheckRollup[0].WorkflowName == nil ||
+			*viewed.StatusCheckRollup[0].WorkflowName != "tests" || len(viewed.ReactionGroups) != 1 {
+			t.Fatalf("PR checks and reactions: %+v, %+v", viewed.StatusCheckRollup, viewed.ReactionGroups)
+		}
 		var issue api.IssueViewResult
 		call(api.IssueView, api.ViewInput{Repo: githubRepo, Number: 7}, http.StatusOK, &issue)
-		if issue.CommentsCount != 2 || issue.Comments != nil || len(issue.ProjectItems) != 1 || len(issue.Assignees) != 2 || len(issue.Labels) != 1 {
+		if issue.CommentsCount != 2 || issue.Comments != nil || len(issue.ProjectItems) != 1 || len(issue.Assignees) != 2 || len(issue.Labels) != 1 || len(issue.ReactionGroups) != 1 {
 			t.Fatalf("incomplete issue view: %+v", issue)
 		}
-		call(api.IssueCreate, api.IssueCreateInput{Repo: githubRepo, Title: "Issue title", Body: &body, Labels: []string{"bug", "docs"}}, http.StatusOK, nil)
+		call(api.IssueCreate, api.IssueCreateInput{Repo: githubRepo, Title: "Issue title", Body: &body, Labels: []string{"bug", "DOCS"}}, http.StatusOK, nil)
 		call(api.IssueComment, api.CommentInput{Repo: githubRepo, Number: 7, Body: "hello"}, http.StatusOK, nil)
 		var changed api.IssueMutationResult
 		issueState := api.IssueSetStateInput{Repo: githubRepo, Number: 7, State: "closed", StateReason: "not_planned"}
@@ -377,7 +429,7 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 		call(api.CIRerun, api.CIRerunInput{Repo: githubRepo, RunID: 100}, http.StatusOK, nil)
 		var log api.CILogResult
 		call(api.CILog, api.CILogInput{Repo: githubRepo, RunID: 100}, http.StatusOK, &log)
-		if !log.Truncated || !strings.Contains(log.Excerpt, "failure in 2_build.txt") || !strings.Contains(log.JobName, "1_test.txt, 2_build.txt") {
+		if !log.Truncated || !strings.Contains(log.Excerpt, "failure in 2_build.txt") || log.JobName != "build" {
 			t.Fatalf("unexpected archive excerpt: truncated=%v names=%q", log.Truncated, log.JobName)
 		}
 		call(api.CILog, api.CILogInput{Repo: githubRepo, JobID: 101}, http.StatusOK, &log)

@@ -16,13 +16,13 @@ const Scope = "any repository the owner can reach (exact targets only, no wildca
 // new slice.
 func PermissionCapabilities() []grantval.PermissionCapability {
 	return []grantval.PermissionCapability{
-		{Permission: "github:read", Description: "Fetch and read PRs, issues, CI runs, and CI logs", TargetFormat: "owner/name"},
-		{Permission: "github:write", Description: "Push to your session's own branch prefix", TargetFormat: "owner/name or owner/name@branch"},
-		{Permission: "github:pr", Description: "Create PRs from your session's own branch and edit or comment on your own PRs", TargetFormat: "owner/name"},
-		{Permission: "github:comment", Description: "Comment on issues and PRs", TargetFormat: "owner/name or owner/name#123"},
+		{Permission: "github:read", Description: "Fetch and read PRs, issues, CI runs, and CI logs", TargetFormat: "owner/name, owner/name@branch, or owner/name#123"},
+		{Permission: "github:write", Description: "Push to your enrolled branch prefix", TargetFormat: "owner/name or owner/name@branch"},
+		{Permission: "github:pr", Description: "Create PRs from your enrolled branch and edit or comment on your own PRs", TargetFormat: "owner/name, owner/name@branch, or owner/name#123"},
+		{Permission: "github:comment", Description: "Comment on issues", TargetFormat: "owner/name or owner/name#123"},
 		{Permission: "github:merge", Description: "Merge PRs within the granted target", TargetFormat: "owner/name, owner/name@branch, or owner/name#123"},
-		{Permission: "github:ci-rerun", Description: "Re-run workflow runs within the granted target (never dispatch, cancel, or delete)", TargetFormat: "owner/name, owner/name@branch, or owner/name#123"},
-		{Permission: "github:issue", Description: "Create issues and set issue state", TargetFormat: "owner/name"},
+		{Permission: "github:ci-rerun", Description: "Rerun workflows for your own pushes or pull requests", TargetFormat: "owner/name, owner/name@branch, or owner/name#123"},
+		{Permission: "github:issue", Description: "Create issues and set issue state", TargetFormat: "owner/name or owner/name#123"},
 	}
 }
 

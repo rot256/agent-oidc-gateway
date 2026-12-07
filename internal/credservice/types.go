@@ -299,6 +299,7 @@ type ApproveRequestResult struct {
 // guarantee to a watcher. Ctx may be nil for results not produced by the
 // credential service.
 type AuthorizationResult struct {
+	core         *memoryCore
 	BranchPrefix agentpki.BranchPrefix
 	SessionID    string
 	GrantID      string

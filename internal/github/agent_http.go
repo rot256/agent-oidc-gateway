@@ -130,7 +130,7 @@ func viewTarget(i api.ViewInput) string        { return numberedTarget(i.Repo, i
 func commentTarget(i api.CommentInput) string  { return numberedTarget(i.Repo, i.Number) }
 
 func commentResponse(out *CommentResult, err error) (*CommentResult, error) {
-	if err == nil && (out.ID <= 0 || out.HTMLURL == "") {
+	if err == nil && (out.HTMLURL == "") {
 		return nil, ErrUpstream
 	}
 	return out, err
@@ -156,12 +156,18 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 		return problem(http.StatusConflict, "merge_queue", "This pull request uses a merge queue. Merge it on GitHub.")
 	case errors.Is(err, errMergeRefused):
 		return problem(http.StatusConflict, "merge_refused", "GitHub refused to merge this pull request. Check its current state on GitHub.")
+	case errors.Is(err, errLabelNotFound):
+		return problem(http.StatusBadRequest, "label_not_found", "A supplied label does not exist in this repository.")
+	case errors.Is(err, errIssueLabelsRefused):
+		return problem(http.StatusBadGateway, "labels_refused", "GitHub did not accept the requested issue labels.")
 	case errors.Is(err, errWorkflowAmbiguous):
 		return problem(http.StatusConflict, "workflow_ambiguous", "More than one workflow matches. Use its ID or file name.")
 	case errors.Is(err, errResultLimit):
 		return problem(http.StatusBadGateway, "result_too_large", "The complete GitHub result exceeds the gateway limit.")
 	case errors.Is(err, ErrNotConfigured):
 		return problem(http.StatusNotFound, "github_not_configured", "GitHub is not configured on this gateway.")
+	case errors.Is(err, credservice.ErrRepositoryLookup):
+		return problem(http.StatusBadGateway, "upstream_unavailable", "GitHub could not complete the request.")
 	case errors.Is(err, credservice.ErrAccessDenied), errors.Is(err, errOwnedPRDenied), errors.Is(err, credservice.ErrRepositoryIdentity):
 		message := "A matching GitHub grant is required."
 		if errors.Is(err, errMergeGrant) {

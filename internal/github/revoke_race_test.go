@@ -158,14 +158,14 @@ func fakeGitHubReply(r *http.Request) *http.Response {
 			Body:       io.NopCloser(strings.NewReader("--- FAIL: TestWidget\n")),
 			Request:    r,
 		}
-	case strings.HasSuffix(r.URL.Path, "/runs/100/logs"):
+	case strings.HasSuffix(r.URL.Path, "/jobs/100/logs"):
 		return &http.Response{
 			StatusCode: http.StatusFound,
 			Header:     http.Header{"Location": {liveBlobBase + "/logs.txt"}},
 			Body:       io.NopCloser(strings.NewReader("")),
 			Request:    r,
 		}
-	case strings.HasSuffix(r.URL.Path, "/runs/200/logs"):
+	case strings.HasSuffix(r.URL.Path, "/jobs/200/logs"):
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{},
@@ -238,14 +238,14 @@ func TestConcurrencyRevokeBeforeResponseDeniesResult(t *testing.T) {
 			name:     "ci_log redirect download",
 			revokeOn: func(r *http.Request) bool { return r.URL.Path == "/logs.txt" },
 			call: func(s *Service, key credservice.Identity) (any, error) {
-				return s.CILog(liveCtx(), CILogInput{Identity: key, Repo: "acme/widgets", RunID: 100})
+				return s.CILog(liveCtx(), CILogInput{Identity: key, Repo: "acme/widgets", JobID: 100})
 			},
 		},
 		{
 			name:     "ci_log direct body",
-			revokeOn: func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/runs/200/logs") },
+			revokeOn: func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/jobs/200/logs") },
 			call: func(s *Service, key credservice.Identity) (any, error) {
-				return s.CILog(liveCtx(), CILogInput{Identity: key, Repo: "acme/widgets", RunID: 200})
+				return s.CILog(liveCtx(), CILogInput{Identity: key, Repo: "acme/widgets", JobID: 200})
 			},
 		},
 		{
@@ -258,10 +258,10 @@ func TestConcurrencyRevokeBeforeResponseDeniesResult(t *testing.T) {
 		},
 		{
 			name:     "ci_log direct 404",
-			revokeOn: func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/runs/200/logs") },
+			revokeOn: func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/jobs/200/logs") },
 			reply:    notFoundReply,
 			call: func(s *Service, key credservice.Identity) (any, error) {
-				return s.CILog(liveCtx(), CILogInput{Identity: key, Repo: "acme/widgets", RunID: 200})
+				return s.CILog(liveCtx(), CILogInput{Identity: key, Repo: "acme/widgets", JobID: 200})
 			},
 		},
 		{
@@ -269,7 +269,7 @@ func TestConcurrencyRevokeBeforeResponseDeniesResult(t *testing.T) {
 			revokeOn: func(r *http.Request) bool { return r.URL.Path == "/logs.txt" },
 			reply:    notFoundReply,
 			call: func(s *Service, key credservice.Identity) (any, error) {
-				return s.CILog(liveCtx(), CILogInput{Identity: key, Repo: "acme/widgets", RunID: 100})
+				return s.CILog(liveCtx(), CILogInput{Identity: key, Repo: "acme/widgets", JobID: 100})
 			},
 		},
 		{

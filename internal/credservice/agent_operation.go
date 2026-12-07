@@ -37,6 +37,11 @@ func JSONAgentOperation[I, O any](maxRequest, maxResult int64,
 		fence := &agentOperationFence{identity: identity}
 		ctx = context.WithValue(ctx, agentOperationFenceKey{}, fence)
 		respondError := func(err error) int {
+			if len(fence.auths) != 0 {
+				if revoked := fence.check(); revoked != nil {
+					err = revoked
+				}
+			}
 			// Provider operations may see no active authority slot for a valid
 			// enrolled peer. Report missing grants, not an inactive enrollment.
 			if errors.Is(err, ErrInvalidSession) && !errors.Is(err, errCertificateValidity) {
@@ -58,16 +63,16 @@ func JSONAgentOperation[I, O any](maxRequest, maxResult int64,
 		}
 		body, err := json.Marshal(out)
 		if err != nil {
-			return writeOperationError(w, err)
-		}
-		if int64(len(body)) > maxResult {
-			return writeControlError(w, http.StatusBadGateway, "result_too_large", "The GitHub result exceeds the gateway limit.", nil)
+			return respondError(err)
 		}
 		// Publish only while the exact grants backing the result and the
 		// request's enrollment are still authorized. The transport write can
 		// block and must run outside the authority lock.
 		if err := fence.check(); err != nil {
 			return respondError(err)
+		}
+		if int64(len(body)) > maxResult {
+			return writeControlError(w, http.StatusBadGateway, "result_too_large", "The result exceeds the gateway limit.", nil)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
@@ -91,7 +96,7 @@ type agentOperationFence struct {
 }
 
 // CheckAgentOperation pins the exact authority behind a provider dispatch.
-// Its last successful set is rechecked before releasing the encoded result.
+// The captured set is rechecked before releasing the result or an error.
 // Provider calls that do not originate from an agent operation are unchanged.
 func CheckAgentOperation(ctx context.Context, auths ...*AuthorizationResult) error {
 	f, ok := ctx.Value(agentOperationFenceKey{}).(*agentOperationFence)
@@ -121,4 +126,33 @@ func (f *agentOperationFence) check() error {
 		}
 	}
 	return nil
+}
+
+// BindRequestCancellation orders cancellation of an upstream request against
+// revocation of this grant, including when another grant owns the context.
+func (a *AuthorizationResult) BindRequestCancellation(cancel context.CancelFunc) (func(), error) {
+	c := a.core
+	if c == nil {
+		return nil, ErrAccessDenied
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := c.sessionsByID[a.SessionID]
+	now := c.now().UTC()
+	if s == nil || !now.Before(s.deadline) {
+		return nil, ErrAccessDenied
+	}
+	g := s.grants[a.GrantID]
+	if g == nil || g.ctx != a.Ctx || !c.isGrantLiveLocked(g, now) || !c.approvalStillAllowed(c.cfg, g.approval()) {
+		return nil, ErrAccessDenied
+	}
+	if g.requestCancels == nil {
+		g.requestCancels = make(map[*context.CancelFunc]struct{})
+	}
+	g.requestCancels[&cancel] = struct{}{}
+	return func() {
+		c.mu.Lock()
+		delete(g.requestCancels, &cancel)
+		c.mu.Unlock()
+	}, nil
 }

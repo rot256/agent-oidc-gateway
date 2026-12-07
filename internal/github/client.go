@@ -1,7 +1,6 @@
 package github
 
 import (
-	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -11,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -20,7 +18,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/logscrub"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -75,6 +72,8 @@ type Authorizer interface {
 	IsLocked() bool
 	Authorize(ctx context.Context, identity credservice.Identity, pair grants.Pair) (*credservice.AuthorizationResult, error)
 	Capabilities(ctx context.Context, identity credservice.Identity) (*credservice.CapabilitiesResult, error)
+	CaptureCIRerun(ctx context.Context, identity credservice.Identity, owner, repo string) (*credservice.GitHubGrantCandidate, error)
+	VerifyCIRerun(ctx context.Context, identity credservice.Identity, cand *credservice.GitHubGrantCandidate, number int, meta credservice.OwnedPRMetadata) (*credservice.AuthorizationResult, error)
 	CapturePROwnership(ctx context.Context, identity credservice.Identity, owner, repo string, number int) (*credservice.PROwnershipCandidate, error)
 	VerifyOwnedPR(ctx context.Context, identity credservice.Identity, cand *credservice.PROwnershipCandidate, meta credservice.OwnedPRMetadata) (*credservice.AuthorizationResult, error)
 }
@@ -136,6 +135,7 @@ type Service struct {
 	maxCompressedLogBytes int64
 	maxExpandedLogBytes   int64
 	maxLogExcerptBytes    int
+	logSlots              chan struct{}
 }
 
 // NewService constructs a typed GitHub REST tool service backed by auth.
@@ -148,6 +148,7 @@ func NewService(auth Authorizer, log *auditlog.Logger, opts ...Option) *Service 
 		maxCompressedLogBytes: DefaultMaxCompressedLogBytes,
 		maxExpandedLogBytes:   DefaultMaxExpandedLogBytes,
 		maxLogExcerptBytes:    DefaultMaxLogExcerptBytes,
+		logSlots:              make(chan struct{}, 4),
 	}
 	if cp, ok := auth.(ConfigProvider); ok {
 		s.cfgProvider = cp
@@ -391,12 +392,18 @@ func (s *Service) doJSONPage(
 		return 0, err
 	}
 	defer cancel()
+	if companion, ok := ctx.Value(companionAuthKey{}).(*credservice.AuthorizationResult); ok {
+		unbind, err := companion.BindRequestCancellation(cancel)
+		if err != nil {
+			return 0, err
+		}
+		defer unbind()
+	}
 
 	ghCfg, baseURL, err := s.githubConfig()
 	if err != nil {
 		return 0, err
 	}
-	canonRepo := owner + "/" + repo
 
 	endpoint, err := s.buildEndpointURL(baseURL, segments, query)
 	if err != nil {
@@ -434,7 +441,6 @@ func (s *Service) doJSONPage(
 				"session", auth.SessionID,
 				"grant", auth.GrantID,
 				"tool", tool,
-				"repo", canonRepo,
 				"reason", "grant_revoked",
 			)
 			return 0, credservice.ErrAccessDenied
@@ -443,7 +449,6 @@ func (s *Service) doJSONPage(
 			"session", auth.SessionID,
 			"grant", auth.GrantID,
 			"tool", tool,
-			"repo", canonRepo,
 			"status", 0,
 			"code", "upstream_error",
 		)
@@ -461,7 +466,6 @@ func (s *Service) doJSONPage(
 				"session", auth.SessionID,
 				"grant", auth.GrantID,
 				"tool", tool,
-				"repo", canonRepo,
 				"reason", "grant_revoked",
 			)
 			return 0, credservice.ErrAccessDenied
@@ -470,7 +474,6 @@ func (s *Service) doJSONPage(
 			"session", auth.SessionID,
 			"grant", auth.GrantID,
 			"tool", tool,
-			"repo", canonRepo,
 			"status", resp.StatusCode,
 			"code", "read_error",
 		)
@@ -486,7 +489,6 @@ func (s *Service) doJSONPage(
 			"session", auth.SessionID,
 			"grant", auth.GrantID,
 			"tool", tool,
-			"repo", canonRepo,
 			"reason", "grant_revoked",
 		)
 		return 0, credservice.ErrAccessDenied
@@ -496,7 +498,6 @@ func (s *Service) doJSONPage(
 			"session", auth.SessionID,
 			"grant", auth.GrantID,
 			"tool", tool,
-			"repo", canonRepo,
 			"status", resp.StatusCode,
 			"code", "response_too_large",
 		)
@@ -508,7 +509,6 @@ func (s *Service) doJSONPage(
 			"session", auth.SessionID,
 			"grant", auth.GrantID,
 			"tool", tool,
-			"repo", canonRepo,
 			"status", resp.StatusCode,
 		)
 		return resp.StatusCode, parseGitHubAPIError(resp.StatusCode, rawBody, ghCfg.Token)
@@ -518,7 +518,6 @@ func (s *Service) doJSONPage(
 		"session", auth.SessionID,
 		"grant", auth.GrantID,
 		"tool", tool,
-		"repo", canonRepo,
 		"status", resp.StatusCode,
 	)
 
@@ -561,8 +560,10 @@ func (s *Service) fetchLogBytes(
 	ctx context.Context,
 	auth *credservice.AuthorizationResult,
 	reauth func() (*credservice.AuthorizationResult, error),
-	tool, owner, repo string,
+	tool string,
 	segments []string,
+	maxCompressed int64,
+	token *string,
 ) ([]byte, error) {
 	reqCtx, cancel, err := contextForAuth(ctx, auth)
 	if err != nil {
@@ -574,8 +575,8 @@ func (s *Service) fetchLogBytes(
 	if err != nil {
 		return nil, err
 	}
-	canonRepo := owner + "/" + repo
 
+	*token = strings.TrimSpace(ghCfg.Token)
 	endpoint, err := s.buildEndpointURL(baseURL, segments, nil)
 	if err != nil {
 		return nil, err
@@ -600,7 +601,6 @@ func (s *Service) fetchLogBytes(
 				"session", auth.SessionID,
 				"grant", auth.GrantID,
 				"tool", tool,
-				"repo", canonRepo,
 				"reason", "grant_revoked",
 			)
 			return nil, credservice.ErrAccessDenied
@@ -609,7 +609,6 @@ func (s *Service) fetchLogBytes(
 			"session", auth.SessionID,
 			"grant", auth.GrantID,
 			"tool", tool,
-			"repo", canonRepo,
 			"status", 0,
 			"code", "upstream_error",
 		)
@@ -629,7 +628,6 @@ func (s *Service) fetchLogBytes(
 			"session", auth.SessionID,
 			"grant", auth.GrantID,
 			"tool", tool,
-			"repo", canonRepo,
 			"status", resp.StatusCode,
 		)
 		if loc == "" {
@@ -679,7 +677,6 @@ func (s *Service) fetchLogBytes(
 					"session", auth.SessionID,
 					"grant", auth.GrantID,
 					"tool", tool,
-					"repo", canonRepo,
 					"reason", "grant_revoked",
 				)
 				return nil, credservice.ErrAccessDenied
@@ -697,7 +694,7 @@ func (s *Service) fetchLogBytes(
 		if redirResp.StatusCode != http.StatusOK {
 			return nil, &APIError{StatusCode: redirResp.StatusCode, Message: "failed to fetch log archive"}
 		}
-		data, err := readBounded(redirResp.Body, s.maxCompressedLogBytes, "ci log exceeds compressed size limit")
+		data, err := readBounded(redirResp.Body, maxCompressed, "ci log exceeds compressed size limit")
 		if isAuthEnded(auth) {
 			return nil, credservice.ErrAccessDenied
 		}
@@ -711,7 +708,6 @@ func (s *Service) fetchLogBytes(
 			"session", auth.SessionID,
 			"grant", auth.GrantID,
 			"tool", tool,
-			"repo", canonRepo,
 			"status", resp.StatusCode,
 		)
 		return nil, parseGitHubAPIError(resp.StatusCode, body, ghCfg.Token)
@@ -721,10 +717,9 @@ func (s *Service) fetchLogBytes(
 		"session", auth.SessionID,
 		"grant", auth.GrantID,
 		"tool", tool,
-		"repo", canonRepo,
 		"status", resp.StatusCode,
 	)
-	data, err := readBounded(resp.Body, s.maxCompressedLogBytes, "ci log exceeds compressed size limit")
+	data, err := readBounded(resp.Body, maxCompressed, "ci log exceeds compressed size limit")
 	if isAuthEnded(auth) {
 		return nil, credservice.ErrAccessDenied
 	}
@@ -740,135 +735,6 @@ func readBounded(r io.Reader, limit int64, limitMsg string) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %s", ErrUpstream, limitMsg)
 	}
 	return data, nil
-}
-
-type logEntry struct {
-	name    string
-	content string
-}
-
-func extractFailedLogExcerpt(raw []byte, maxExpanded int64, maxExcerpt int) (jobName, excerpt string, truncated bool, err error) {
-	if len(raw) >= 4 && bytes.Equal(raw[:4], []byte{'P', 'K', 0x03, 0x04}) {
-		zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
-		if err != nil {
-			return "", "", false, fmt.Errorf("%w: invalid zip archive", ErrUpstream)
-		}
-		if len(zr.File) > maxZipEntries {
-			return "", "", false, fmt.Errorf("%w: ci log archive exceeds entry limit", ErrUpstream)
-		}
-
-		var (
-			entries       []logEntry
-			totalExpanded int64
-		)
-		for _, f := range zr.File {
-			if f.FileInfo().IsDir() {
-				continue
-			}
-			remaining := maxExpanded - totalExpanded
-			if remaining < 0 || f.UncompressedSize64 > uint64(remaining) {
-				return "", "", false, fmt.Errorf("%w: ci log exceeds expanded size limit", ErrUpstream)
-			}
-			rc, err := f.Open()
-			if err != nil {
-				return "", "", false, fmt.Errorf("%w: open zip entry", ErrUpstream)
-			}
-			b, readErr := io.ReadAll(io.LimitReader(rc, remaining+1))
-			_ = rc.Close()
-			if readErr != nil {
-				return "", "", false, fmt.Errorf("%w: read zip entry", ErrUpstream)
-			}
-			totalExpanded += int64(len(b))
-			if totalExpanded > maxExpanded {
-				return "", "", false, fmt.Errorf("%w: ci log exceeds expanded size limit", ErrUpstream)
-			}
-			entries = append(entries, logEntry{name: logscrub.Scrub(f.Name), content: logscrub.Scrub(string(b))})
-		}
-		return selectFailedExcerpt(entries, maxExcerpt)
-	}
-
-	if int64(len(raw)) > maxExpanded {
-		return "", "", false, fmt.Errorf("%w: ci log exceeds expanded size limit", ErrUpstream)
-	}
-	ex, trunc := truncateTail(logscrub.Scrub(string(raw)), maxExcerpt)
-	return "", ex, trunc, nil
-}
-
-func hasFailureMarker(text string) bool {
-	return strings.Contains(text, "##[error]") ||
-		strings.Contains(text, "Process completed with exit code") ||
-		strings.Contains(text, "--- FAIL:") ||
-		strings.Contains(text, "FAIL\t") ||
-		strings.Contains(text, "Error:")
-}
-
-func selectFailedExcerpt(entries []logEntry, maxExcerpt int) (jobName, excerpt string, truncated bool, err error) {
-	if len(entries) == 0 {
-		return "", "", false, nil
-	}
-	slices.SortFunc(entries, func(a, b logEntry) int {
-		return strings.Compare(a.name, b.name)
-	})
-
-	var topFailed, nestedFailed, topAll []logEntry
-	for _, e := range entries {
-		isTop := !strings.Contains(e.name, "/")
-		if isTop {
-			topAll = append(topAll, e)
-		}
-		if hasFailureMarker(e.content) {
-			if isTop {
-				topFailed = append(topFailed, e)
-			} else {
-				nestedFailed = append(nestedFailed, e)
-			}
-		}
-	}
-
-	var chosen []logEntry
-	switch {
-	case len(topFailed) > 0:
-		chosen = topFailed
-	case len(nestedFailed) > 0:
-		chosen = nestedFailed
-	case len(topAll) > 0:
-		chosen = topAll
-	default:
-		chosen = entries
-	}
-
-	if len(chosen) == 1 {
-		ex, trunc := truncateTail(chosen[0].content, maxExcerpt)
-		return chosen[0].name, ex, trunc, nil
-	}
-
-	var b strings.Builder
-	names := make([]string, 0, len(chosen))
-	for i, e := range chosen {
-		names = append(names, e.name)
-		if i > 0 {
-			b.WriteString("\n")
-		}
-		fmt.Fprintf(&b, "=== %s ===\n", e.name)
-		b.WriteString(e.content)
-		if !strings.HasSuffix(e.content, "\n") {
-			b.WriteByte('\n')
-		}
-	}
-	ex, trunc := truncateTail(b.String(), maxExcerpt)
-	return strings.Join(names, ", "), ex, trunc, nil
-}
-
-func truncateTail(s string, maxBytes int) (string, bool) {
-	if maxBytes <= 0 || len(s) <= maxBytes {
-		return s, false
-	}
-	// Keep the tail of the log where failure details appear, aligned to a line break if possible.
-	tail := s[len(s)-maxBytes:]
-	if idx := strings.IndexByte(tail, '\n'); idx >= 0 && idx < len(tail)-1 {
-		tail = tail[idx+1:]
-	}
-	return tail, true
 }
 
 type companionAuthKey struct{}

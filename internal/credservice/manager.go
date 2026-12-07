@@ -484,6 +484,27 @@ func (m *Manager) VerifyOwnedPR(ctx context.Context, identity Identity, cand *PR
 	return c.VerifyOwnedPR(ctx, identity, cand, meta)
 }
 
+// CaptureCIRerun admits a run metadata lookup without recording activity.
+func (m *Manager) CaptureCIRerun(ctx context.Context, identity Identity, owner, repo string) (*GitHubGrantCandidate, error) {
+	c, err := m.getCore()
+	if err != nil {
+		return nil, err
+	}
+	return c.captureGitHubGrants(ctx, identity, "github:ci-rerun", owner, repo, 0)
+}
+
+// VerifyCIRerun checks exact captured coverage for a verified branch or PR.
+func (m *Manager) VerifyCIRerun(ctx context.Context, identity Identity, cand *GitHubGrantCandidate, number int, meta OwnedPRMetadata) (*AuthorizationResult, error) {
+	if cand == nil || cand.permission != "github:ci-rerun" || number < 0 {
+		return nil, ErrAccessDenied
+	}
+	c, err := m.getCore()
+	if err != nil {
+		return nil, err
+	}
+	return c.verifyGitHubCandidate(ctx, identity, cand, number, meta)
+}
+
 func (m *Manager) IssueSSHCertificate(ctx context.Context, identity Identity, publicKey string) (*sshpolicy.SSHCertificateResult, error) {
 	c, err := m.getCore()
 	if err != nil {

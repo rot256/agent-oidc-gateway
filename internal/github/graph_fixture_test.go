@@ -42,14 +42,19 @@ func graphMergeResponse(n int, repoID int64, head, base, sha string, queue bool)
 
 func graphViewResponse(req graphTestRequest, repoID int64) map[string]any {
 	if req.Variables.Cursor != "" {
-		return graphItemResponse(repoID, map[string]any{"page": graphPage(2, "", map[string]any{"id": "C2", "body": "second comment"})})
+		return graphItemResponse(repoID, map[string]any{"id": "node-id", "page": graphPage(2, "", graphComment("C2", "second comment"))})
 	}
 	commentPage := graphPage(0, "")
 	if strings.Contains(req.Query, "commentPage: comments(first:") {
-		commentPage = graphPage(2, "comments-2", map[string]any{"id": "C1", "body": "first comment"})
+		commentPage = graphPage(2, "comments-2", graphComment("C1", "first comment"))
 	}
 	return graphItemResponse(repoID, map[string]any{
-		"id": "node-id", "number": req.Variables.Number, "title": "title", "state": "OPEN",
+		"id": "node-id", "number": req.Variables.Number, "title": "title", "state": "OPEN", "body": "", "closed": false,
+		"url": "https://github.com/acme/widgets/issues/7", "authorAssociation": "OWNER", "createdAt": fixtureDate, "updatedAt": fixtureDate,
+		"reactionGroups": []any{}, "additions": 0, "deletions": 0, "changedFiles": 0,
+		"isDraft": false, "merged": false, "isCrossRepository": false, "maintainerCanModify": false,
+		"baseRefName": "main", "headRefName": "feature", "baseRefOid": concHeadSHA, "headRefOid": concHeadSHA,
+		"mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "checks": graphCheckPage(nil),
 		"assigneePage": graphPage(0, ""), "labelPage": graphPage(0, ""), "projectPage": graphPage(0, ""),
 		"reviewPage": graphPage(0, ""), "requestPage": graphPage(0, ""), "commentPage": commentPage,
 	})
@@ -64,4 +69,20 @@ func graphPage(total int, next string, nodes ...any) map[string]any {
 		cursor = &next
 	}
 	return map[string]any{"totalCount": total, "pageInfo": map[string]any{"hasNextPage": next != "", "endCursor": cursor}, "nodes": nodes}
+}
+
+const fixtureDate = "2024-01-01T00:00:00Z"
+
+func graphComment(id, body string) map[string]any {
+	return map[string]any{"id": id, "body": body, "createdAt": fixtureDate, "url": "https://github.com/acme/widgets/issues/7#comment", "authorAssociation": "OWNER"}
+}
+
+func graphCheckPage(page any) map[string]any {
+	var rollup any
+	if page != nil {
+		rollup = map[string]any{"page": page}
+	}
+	return map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{
+		"oid": concHeadSHA, "statusCheckRollup": rollup,
+	}}}}
 }

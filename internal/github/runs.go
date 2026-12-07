@@ -57,11 +57,12 @@ func (s *Service) CIRuns(ctx context.Context, in CIRunsInput) (*CIRunsResult, er
 	if len(in.Workflow) > 256 || strings.IndexFunc(in.Workflow, unicode.IsControl) >= 0 {
 		return nil, ErrInvalidInput
 	}
-	auth, err := s.authorizePair(ctx, in.Identity, "ci_runs", strings.ToLower(in.Repo), grants.Pair{Permission: "github:read", Target: target})
+	auth, err := s.authorizePair(ctx, in.Identity, "ci_runs", grants.Pair{Permission: "github:read", Target: target})
 	if err != nil {
 		return nil, err
 	}
-	base := []string{"repos", owner, repo, "actions"}
+	base := append(repositoryPath(auth.RepoID), "actions")
+	slug := owner + "/" + repo
 	workflowBase := append(append([]string(nil), base...), "workflows")
 	segments := append(base, "runs")
 	names := make(map[int64]string)
@@ -84,21 +85,24 @@ func (s *Service) CIRuns(ctx context.Context, in CIRunsInput) (*CIRunsResult, er
 		if err != nil {
 			return nil, err
 		}
-		if raw.WorkflowRuns == nil || raw.TotalCount < len(raw.WorkflowRuns) || len(raw.WorkflowRuns) > limit || more && len(raw.WorkflowRuns) == 0 {
+		if raw.WorkflowRuns == nil || raw.TotalCount < 0 || len(raw.WorkflowRuns) > limit || more && len(raw.WorkflowRuns) == 0 {
 			return nil, ErrUpstream
 		}
 		if page == 1 {
 			out.TotalCount = raw.TotalCount
 		}
 		for _, r := range raw.WorkflowRuns {
-			if len(out.Runs) == limit {
-				break
+			if !matchesRunRepo(r.Repository, auth.RepoID, slug) {
+				return nil, credservice.ErrRepositoryIdentity
 			}
-			if r.ID <= 0 || seen[r.ID] || r.WorkflowID <= 0 || r.Number <= 0 || r.CreatedAt == "" || r.UpdatedAt == "" ||
-				(in.Branch != "" && r.HeadBranch != in.Branch) {
+			if r.ID <= 0 || seen[r.ID] || r.WorkflowID <= 0 || r.Number <= 0 || r.CreatedAt == "" || r.UpdatedAt == "" {
 				return nil, ErrUpstream
 			}
 			seen[r.ID] = true
+			if len(out.Runs) == limit || in.Branch != "" &&
+				(r.HeadBranch != in.Branch || !matchesRunRepo(r.HeadRepository, auth.RepoID, slug)) {
+				continue
+			}
 			var message string
 			if r.HeadCommit != nil {
 				message = r.HeadCommit.Message
@@ -107,16 +111,19 @@ func (s *Service) CIRuns(ctx context.Context, in CIRunsInput) (*CIRunsResult, er
 				WorkflowID: r.WorkflowID, Number: r.Number, Event: r.Event, Status: r.Status, Conclusion: r.Conclusion,
 				HeadBranch: r.HeadBranch, HeadSHA: r.HeadSHA, HTMLURL: r.HTMLURL, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, StartedAt: r.StartedAt})
 		}
-		if len(out.Runs) == limit || !more && len(out.Runs) >= out.TotalCount {
+		if len(out.Runs) == limit || !more {
 			break
 		}
-		if !more || page == maxCollectionPages {
+		if page == maxCollectionPages {
 			return nil, errResultLimit
 		}
 	}
+	if in.Branch != "" {
+		out.TotalCount = len(out.Runs)
+	}
 	if len(out.Runs) != 0 && len(names) == 0 {
 		workflows, err := s.listWorkflows(ctx, auth, owner, repo, workflowBase)
-		if err != nil {
+		if err != nil && !errors.Is(err, errResultLimit) {
 			return nil, err
 		}
 		for _, wf := range workflows {
@@ -132,11 +139,9 @@ func (s *Service) CIRuns(ctx context.Context, in CIRunsInput) (*CIRunsResult, er
 		if in.Workflow != "" {
 			return nil, ErrUpstream
 		}
-		wf, err := s.getWorkflow(ctx, auth, owner, repo, workflowBase, strconv.FormatInt(run.WorkflowID, 10))
-		if err != nil {
-			return nil, err
-		}
-		names[wf.ID], run.WorkflowName = wf.Name, wf.Name
+		// When a historical workflow is absent from the bounded catalog,
+		// use the name retained on the run, including for deleted workflows.
+		run.WorkflowName = run.Name
 	}
 	if isAuthEnded(auth) {
 		return nil, credservice.ErrAccessDenied
@@ -204,9 +209,6 @@ func (s *Service) listWorkflows(ctx context.Context, auth *credservice.Authoriza
 		if payload.TotalCount == nil || payload.Workflows == nil || len(payload.Workflows) > collectionPageSize || more && len(payload.Workflows) == 0 {
 			return nil, ErrUpstream
 		}
-		if *payload.TotalCount > collectionPageSize*maxCollectionPages {
-			return nil, errResultLimit
-		}
 		for _, wf := range payload.Workflows {
 			if wf.ID <= 0 || wf.Name == "" || seen[wf.ID] {
 				return nil, ErrUpstream
@@ -215,11 +217,8 @@ func (s *Service) listWorkflows(ctx context.Context, auth *credservice.Authoriza
 		}
 		out = append(out, payload.Workflows...)
 		if !more {
-			if *payload.TotalCount != len(out) {
-				return nil, ErrUpstream
-			}
 			return out, nil
 		}
 	}
-	return nil, errResultLimit
+	return out, errResultLimit
 }

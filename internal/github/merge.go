@@ -94,14 +94,7 @@ func (s *Service) PRMerge(ctx context.Context, in PRMergeInput) (*PRMergeResult,
 	if ownedAuth.SessionID != mergeAuth.SessionID || isAuthEnded(ownedAuth) {
 		return nil, credservice.ErrAccessDenied
 	}
-	guardCtx, cancel, err := contextForAuth(ctx, ownedAuth)
-	if err != nil {
-		return nil, err
-	}
-	defer cancel()
-	// Keep the admitted operation and its two-authority fence in the
-	// context used to prepare the GraphQL read and guarded write.
-	guardCtx = context.WithValue(mergeContext{guardCtx, ctx}, companionAuthKey{}, ownedAuth)
+	guardCtx := context.WithValue(ctx, companionAuthKey{}, ownedAuth)
 	var response struct {
 		Repository *graphRepo[mergeGuard] `json:"repository"`
 	}
@@ -123,6 +116,9 @@ func (s *Service) PRMerge(ctx context.Context, in PRMergeInput) (*PRMergeResult,
 		!repoIDEquals(fresh.BaseRepo.ID, owned.BaseRepoID) || !repoIDEquals(fresh.HeadRepo.ID, owned.HeadRepoID) {
 		return nil, ownedPRDenied(in.Number)
 	}
+	if err := checkProviderDispatch(guardCtx, mergeAuth); err != nil {
+		return nil, err
+	}
 	if fresh.InQueue == nil || fresh.QueueEnabled == nil || ValidateSHA(fresh.HeadSHA) != nil {
 		return nil, ErrUpstream
 	}
@@ -131,9 +127,6 @@ func (s *Service) PRMerge(ctx context.Context, in PRMergeInput) (*PRMergeResult,
 	}
 	if !strings.EqualFold(fresh.HeadSHA, in.ExpectedHeadSHA) {
 		return nil, errStaleHead
-	}
-	if isAuthEnded(ownedAuth) || guardCtx.Err() != nil {
-		return nil, credservice.ErrAccessDenied
 	}
 	payload := struct {
 		Method string `json:"merge_method"`
@@ -181,12 +174,3 @@ func repoIDEquals(value json.Number, expected int64) bool {
 	id, err := value.Int64()
 	return err == nil && id > 0 && id == expected
 }
-
-// mergeContext carries cancellation from the owning grant and values from
-// the incoming agent request.
-type mergeContext struct {
-	context.Context
-	values context.Context
-}
-
-func (c mergeContext) Value(key any) any { return c.values.Value(key) }

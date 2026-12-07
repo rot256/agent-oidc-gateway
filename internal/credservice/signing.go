@@ -113,13 +113,3 @@ func (r *SignCommitResult) GuardDelivery(ctx context.Context, transport io.Close
 		c.mu.Unlock()
 	}, nil
 }
-
-func (g *grantState) cancelLocked() {
-	if g.cancel != nil {
-		g.cancel()
-	}
-	for transport := range g.signDeliveries {
-		_ = transport.Close()
-	}
-	clear(g.signDeliveries)
-}
