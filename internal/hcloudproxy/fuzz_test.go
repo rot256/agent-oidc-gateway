@@ -215,7 +215,7 @@ func FuzzPolicyProxy(f *testing.F) {
 		api.resetRequests()
 
 		rec := httptest.NewRecorder()
-		withTestTLSPeer(proxy).ServeHTTP(rec, req)
+		enrolled.WithTLSPeer(proxy).ServeHTTP(rec, req)
 		_, _ = io.ReadAll(rec.Body)
 
 		reqs := api.requests()

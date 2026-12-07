@@ -11,6 +11,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -37,7 +38,7 @@ func encodingProxyLog(t *testing.T, logw io.Writer, handler http.HandlerFunc) (g
 	}}
 	proxy := NewHandler(auth, auditlog.New(logw, 10))
 	t.Cleanup(proxy.CloseIdleConnections)
-	gw = httptest.NewServer(withTestTLSPeer(proxy))
+	gw = httptest.NewServer(enrolled.WithTLSPeer(proxy))
 	t.Cleanup(gw.Close)
 	return gw, strings.TrimPrefix(origin, "https://")
 }

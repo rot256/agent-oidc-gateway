@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
 type probe struct {
@@ -337,7 +338,7 @@ func (n *nullWriter) Flush()                      {}
 
 func (h *testHarness) serve(r *http.Request) *nullWriter {
 	w := &nullWriter{h: http.Header{}}
-	withTestTLSPeer(h.proxy).ServeHTTP(w, r)
+	enrolled.WithTLSPeer(h.proxy).ServeHTTP(w, r)
 	return w
 }
 

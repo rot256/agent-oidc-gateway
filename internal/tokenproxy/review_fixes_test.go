@@ -58,7 +58,7 @@ func TestRefuseTRACEAndCONNECT(t *testing.T) {
 		req := httptest.NewRequest(method, "/fwd/https/"+host+"/", nil)
 		req.Header.Set("Authorization", "Bearer "+reviewTok)
 		rec := httptest.NewRecorder()
-		withTestTLSPeer(h).ServeHTTP(rec, req)
+		enrolled.WithTLSPeer(h).ServeHTTP(rec, req)
 		if rec.Code != http.StatusMethodNotAllowed {
 			t.Fatalf("%s status = %d, want 405", method, rec.Code)
 		}
@@ -182,7 +182,7 @@ func TestResponseRedaction_HeadersTrailersAndStreamedBodyAllEncodings(t *testing
 	}}
 	proxy := NewHandler(auth, log)
 	defer proxy.CloseIdleConnections()
-	gw := httptest.NewServer(withTestTLSPeer(proxy))
+	gw := httptest.NewServer(enrolled.WithTLSPeer(proxy))
 	defer gw.Close()
 	host := strings.TrimPrefix(origin, "https://")
 
@@ -276,7 +276,7 @@ func TestResponseRedaction_HeadersTrailersAndStreamedBodyAllEncodings(t *testing
 	reqRedir := httptest.NewRequest(http.MethodGet, "/fwd/https/"+host+"/v1/models", nil)
 	reqRedir.Header.Set("Authorization", "Bearer "+reviewTok)
 	recRedir := httptest.NewRecorder()
-	withTestTLSPeer(proxy).ServeHTTP(recRedir, reqRedir)
+	enrolled.WithTLSPeer(proxy).ServeHTTP(recRedir, reqRedir)
 	if recRedir.Code != http.StatusTemporaryRedirect {
 		t.Fatalf("expected 307 redirect, got %d", recRedir.Code)
 	}
@@ -385,7 +385,7 @@ func TestRevocationStopsInFlightStream(t *testing.T) {
 	auth := &fixtureAuthority{svc: svc}
 	proxy := NewHandler(auth, log)
 	defer proxy.CloseIdleConnections()
-	front := httptest.NewServer(withTestTLSPeer(proxy))
+	front := httptest.NewServer(enrolled.WithTLSPeer(proxy))
 	defer front.Close()
 
 	ctx := context.Background()
@@ -558,7 +558,7 @@ func TestRevocationDuringPreScanPreventsUpstreamDial(t *testing.T) {
 	tok := auth.bind(identity, "upload-api", origin)
 	proxy := NewHandler(auth, log)
 	defer proxy.CloseIdleConnections()
-	front := httptest.NewServer(withTestTLSPeer(proxy))
+	front := httptest.NewServer(enrolled.WithTLSPeer(proxy))
 	defer front.Close()
 	host := strings.TrimPrefix(origin, "https://")
 

@@ -925,7 +925,7 @@ func TestUpgrade_SecurityEdgeCases(t *testing.T) {
 	}))
 	defer proxy.CloseIdleConnections()
 
-	gw := httptest.NewServer(withTestTLSPeer(proxy))
+	gw := httptest.NewServer(enrolled.WithTLSPeer(proxy))
 	defer gw.Close()
 	gwAddr := strings.TrimPrefix(gw.URL, "http://")
 
@@ -1086,7 +1086,7 @@ func TestUpgrade_FakeClockRecheckExpiry(t *testing.T) {
 	proxy := NewHandler(auth, log, WithClock(clock), WithRecheckInterval(25*time.Millisecond))
 	defer proxy.CloseIdleConnections()
 
-	gw := httptest.NewServer(withTestTLSPeer(proxy))
+	gw := httptest.NewServer(enrolled.WithTLSPeer(proxy))
 	defer gw.Close()
 	gwAddr := strings.TrimPrefix(gw.URL, "http://")
 

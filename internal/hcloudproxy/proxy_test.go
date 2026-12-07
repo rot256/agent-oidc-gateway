@@ -219,7 +219,7 @@ func (h *testHarness) do(method, path, token, body string) *httptest.ResponseRec
 		req.Header.Set("Content-Type", "application/json")
 	}
 	rec := httptest.NewRecorder()
-	withTestTLSPeer(h.proxy).ServeHTTP(rec, req)
+	enrolled.WithTLSPeer(h.proxy).ServeHTTP(rec, req)
 	return rec
 }
 
@@ -769,7 +769,7 @@ func TestProxyDisallowsByteRanges(t *testing.T) {
 	req.Header.Set("Range", "bytes=0-1")
 	req.Header.Set("If-Range", `"example"`)
 	rec := httptest.NewRecorder()
-	withTestTLSPeer(h.proxy).ServeHTTP(rec, req)
+	enrolled.WithTLSPeer(h.proxy).ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadGateway || rec.Header().Get("X-Upstream") != "" || rec.Body.String() != "upstream partial response not allowed\n" {
 		t.Fatalf("unexpected response: %d %v %q", rec.Code, rec.Header(), rec.Body.String())
 	}

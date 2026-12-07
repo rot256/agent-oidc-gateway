@@ -25,6 +25,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -144,7 +145,7 @@ func newConcFixtureFront(t *testing.T, h2Upstream, h2Front bool, upstream http.H
 		f.front.EnableHTTP2 = true
 		f.front.StartTLS()
 	} else {
-		f.front = httptest.NewServer(withTestTLSPeer(f.proxy))
+		f.front = httptest.NewServer(enrolled.WithTLSPeer(f.proxy))
 	}
 	t.Cleanup(func() {
 		f.front.Close()
@@ -2117,7 +2118,7 @@ func TestBearerDeadlineStopsForwardingWithoutCancellation(t *testing.T) {
 			}}}
 			h := NewHandler(auth, nil, WithClock(clock), WithRecheckInterval(time.Hour))
 			defer h.CloseIdleConnections()
-			gw := httptest.NewServer(withTestTLSPeer(h))
+			gw := httptest.NewServer(enrolled.WithTLSPeer(h))
 			defer gw.Close()
 			defer release()
 			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet,
@@ -2202,7 +2203,7 @@ func TestConfirmUseDenialIsAuditedBeforeDial(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/fwd/https/"+strings.TrimPrefix(origin, "https://")+"/echo", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
 	w := httptest.NewRecorder()
-	withTestTLSPeer(h).ServeHTTP(w, req)
+	enrolled.WithTLSPeer(h).ServeHTTP(w, req)
 	if w.Code != http.StatusForbidden || dialed.Load() {
 		t.Fatal("confirmation denial did not stop dispatch")
 	}

@@ -26,6 +26,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -321,7 +322,7 @@ func TestHandler_HeaderInjection_LargeStreamingBody_AndNoSecretLogOnError(t *tes
 
 	proxy := NewHandler(auth, log)
 	defer proxy.CloseIdleConnections()
-	gw := httptest.NewServer(withTestTLSPeer(proxy))
+	gw := httptest.NewServer(enrolled.WithTLSPeer(proxy))
 	defer gw.Close()
 
 	hostPort := strings.TrimPrefix(origin, "https://")
@@ -470,7 +471,7 @@ func TestHandler_RefusesPrivateAndRebindingAddressesWithoutCA(t *testing.T) {
 		},
 	}))
 	defer proxy.CloseIdleConnections()
-	gw := httptest.NewServer(withTestTLSPeer(proxy))
+	gw := httptest.NewServer(enrolled.WithTLSPeer(proxy))
 	defer gw.Close()
 
 	req, _ := http.NewRequest(http.MethodGet, gw.URL+"/fwd/https/rebind.example.com:"+port+"/v1/models", nil)
@@ -541,7 +542,7 @@ func TestHandlerDisallowsByteRanges(t *testing.T) {
 			req.Header.Set("Range", "bytes=0-1")
 			req.Header.Set("If-Range", `"example"`)
 			rec := httptest.NewRecorder()
-			withTestTLSPeer(proxy).ServeHTTP(rec, req)
+			enrolled.WithTLSPeer(proxy).ServeHTTP(rec, req)
 			if rec.Code != tc.wantStatus {
 				t.Fatalf("status = %d, want %d", rec.Code, tc.wantStatus)
 			}
@@ -855,7 +856,7 @@ func TestHandler_PreHeaderDenialsPreserveAuditAndResponses(t *testing.T) {
 			}
 
 			rec := httptest.NewRecorder()
-			withTestTLSPeer(proxy).ServeHTTP(rec, req)
+			enrolled.WithTLSPeer(proxy).ServeHTTP(rec, req)
 
 			if rec.Code != tc.wantStatus || rec.Body.String() != tc.wantBody {
 				t.Fatalf("got (%d, %q), want (%d, %q)", rec.Code, rec.Body.String(), tc.wantStatus, tc.wantBody)

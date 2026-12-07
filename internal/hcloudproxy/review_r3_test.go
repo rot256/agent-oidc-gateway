@@ -18,6 +18,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
 func pi(perm, target string) credservice.PairInput {
@@ -531,7 +532,7 @@ func (h *testHarness) doCtx(ctx context.Context, method, path, token, body strin
 	req = req.WithContext(ctx)
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
-	withTestTLSPeer(h.proxy).ServeHTTP(rec, req)
+	enrolled.WithTLSPeer(h.proxy).ServeHTTP(rec, req)
 	return rec
 }
 

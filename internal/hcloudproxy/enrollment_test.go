@@ -2,10 +2,8 @@ package hcloudproxy
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -71,17 +69,3 @@ func (a *testAuthorizer) AuthorizeHetznerToken(_ context.Context, token, project
 }
 
 func (a *testAuthorizer) IsLocked() bool { return a.svc.IsLocked() }
-
-// Supply the inbound TLS metadata in tests that exercise the handler over
-// a recorder or use raw HTTP to control the transport.
-func withTestTLSPeer(next http.Handler) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.TLS == nil {
-			r.TLS = &tls.ConnectionState{}
-		}
-		if r.RemoteAddr == "" {
-			r.RemoteAddr = "127.0.0.1:12345"
-		}
-		next.ServeHTTP(w, r)
-	}
-}

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
 func (h *testHarness) assertDenied(t *testing.T, method, path, tok, body string, wantCode int) {
@@ -395,7 +396,7 @@ func TestSecurityReviewRegressionsCloud(t *testing.T) {
 		req.Header.Set("X-Custom-Header", "drop-me")
 		req.Header.Set("User-Agent", "hcloud-cli/1.0")
 		rec := httptest.NewRecorder()
-		withTestTLSPeer(h.proxy).ServeHTTP(rec, req)
+		enrolled.WithTLSPeer(h.proxy).ServeHTTP(rec, req)
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("clean POST with extra headers = %d (%s), want 201", rec.Code, rec.Body.String())
 		}

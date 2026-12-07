@@ -11,6 +11,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
 // streamingUpstream is a Hetzner Cloud API stand-in whose GET /v1/servers
@@ -66,7 +67,7 @@ func newStreamingFront(t *testing.T, h *testHarness, up *streamingUpstream) *htt
 		WithUpstreamCA(up.caPEM),
 	)
 	t.Cleanup(proxy.CloseIdleConnections)
-	front := httptest.NewServer(withTestTLSPeer(proxy))
+	front := httptest.NewServer(enrolled.WithTLSPeer(proxy))
 	t.Cleanup(front.Close)
 	return front
 }
