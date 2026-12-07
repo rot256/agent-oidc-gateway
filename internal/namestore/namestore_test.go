@@ -1,0 +1,917 @@
+package namestore
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+)
+
+func initTestDir(t *testing.T) (string, VerificationReport) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "namestore")
+	rep, err := Init(dir)
+	if err != nil {
+		t.Fatalf("Init(%q): %v", dir, err)
+	}
+	return dir, rep
+}
+
+func testReserveParams(client, slug string) ReserveParams {
+	nonce, _ := agentpki.RandomNonce()
+	return ReserveParams{
+		Client:     client,
+		Slug:       slug,
+		LeafSPKI:   "sha256:" + strings.Repeat("a", 64),
+		IssuerSPKI: "sha256:" + strings.Repeat("b", 64),
+		Nonce:      nonce,
+	}
+}
+
+func TestInitOpenVerifyAndFlock(t *testing.T) {
+	dir, initRep := initTestDir(t)
+	if err := ValidateNamespaceID(initRep.NamespaceID); err != nil {
+		t.Fatalf("invalid generated namespace ID: %v", err)
+	}
+	if initRep.Revision != 0 {
+		t.Fatalf("initial revision = %d, want 0", initRep.Revision)
+	}
+
+	if _, err := Init(dir); err == nil {
+		t.Fatal("Init succeeded over existing snapshot")
+	}
+
+	ver, err := Verify(dir)
+	if err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	if ver.NamespaceID != initRep.NamespaceID || ver.Revision != 0 || ver.SHA256 != initRep.SHA256 {
+		t.Fatalf("Verify mismatch: %+v vs %+v", ver, initRep)
+	}
+
+	otherID := "ns_00000000000000000000000000000001"
+	if otherID == initRep.NamespaceID {
+		otherID = "ns_00000000000000000000000000000002"
+	}
+	if _, err := Open(dir, otherID); !errors.Is(err, ErrNamespaceMismatch) {
+		t.Fatalf("Open with wrong namespace ID = %v, want ErrNamespaceMismatch", err)
+	}
+
+	s, err := Open(dir, initRep.NamespaceID)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if _, err := Open(dir, initRep.NamespaceID); !errors.Is(err, ErrLockedByOther) {
+		t.Fatalf("second Open = %v, want ErrLockedByOther", err)
+	}
+	if _, err := Verify(dir); !errors.Is(err, ErrLockedByOther) {
+		t.Fatalf("Verify while writer active = %v, want ErrLockedByOther", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := Verify(dir); err != nil {
+		t.Fatalf("Verify after Close: %v", err)
+	}
+}
+
+func TestRejectsMissingLockCorruptSchemaAndBadPermissions(t *testing.T) {
+	base := t.TempDir()
+	nsID := "ns_0123456789abcdef0123456789abcdef"
+
+	// Missing dir never creates state.
+	missingDir := filepath.Join(base, "does-not-exist")
+	if _, err := Open(missingDir, nsID); err == nil {
+		t.Fatal("Open succeeded on missing dir")
+	}
+	if _, err := os.Stat(missingDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("Open created missing dir")
+	}
+
+	// Empty dir without lock/snapshot fails without creating files.
+	emptyDir := filepath.Join(base, "empty")
+	if err := os.Mkdir(emptyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(emptyDir, nsID); err == nil {
+		t.Fatal("Open succeeded on empty dir")
+	}
+	if entries, _ := os.ReadDir(emptyDir); len(entries) != 0 {
+		t.Fatalf("Open created files in uninitialized dir: %v", entries)
+	}
+
+	// Missing lock file must be rejected by Verify, Open, AND Init (never silently recreated!).
+	dir, rep := initTestDir(t)
+	lockPath := filepath.Join(dir, LockFilename)
+	if err := os.Remove(lockPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Verify(dir); err == nil {
+		t.Fatal("Verify succeeded with missing lock file")
+	}
+	if _, err := Open(dir, rep.NamespaceID); err == nil {
+		t.Fatal("Open succeeded with missing lock file")
+	}
+	if _, err := Init(dir); err == nil {
+		t.Fatal("Init succeeded on existing namespace directory with missing lock file")
+	}
+	if _, err := os.Stat(lockPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("Open or failed Init recreated missing lock file")
+	}
+
+	// Restore initialized store to test corrupt JSON fixtures on BOTH Verify and Open.
+	dir2, rep2 := initTestDir(t)
+	snapPath := filepath.Join(dir2, SnapshotFilename)
+	badSnapshots := map[string]string{
+		"missing_slugs": fmt.Sprintf(
+			`{"version":1,"namespace_id":%q,"revision":1,"clients":{},"enrollments":{}}`,
+			rep2.NamespaceID,
+		),
+		"null_slugs": fmt.Sprintf(
+			`{"version":1,"namespace_id":%q,"revision":1,"slugs":null,"clients":{},"enrollments":{}}`,
+			rep2.NamespaceID,
+		),
+		"missing_revision": fmt.Sprintf(
+			`{"version":1,"namespace_id":%q,"slugs":{},"clients":{},"enrollments":{}}`,
+			rep2.NamespaceID,
+		),
+		"missing_enrollments": fmt.Sprintf(
+			`{"version":1,"namespace_id":%q,"revision":0,"slugs":{},"clients":{}}`,
+			rep2.NamespaceID,
+		),
+		"duplicate_keys": fmt.Sprintf(
+			`{"version":1,"namespace_id":%q,"revision":0,"revision":1,"slugs":{},"clients":{},"enrollments":{}}`,
+			rep2.NamespaceID,
+		),
+		"introduced_sum_mismatch": fmt.Sprintf(
+			`{"version":1,"namespace_id":%q,"revision":1,"slugs":{"app":1},"clients":{"client-a":{"introduced_slugs":0,"has_watermark":true,"watermark_unix_nano":100}},"enrollments":{}}`,
+			rep2.NamespaceID,
+		),
+		"watermark_without_flag": fmt.Sprintf(
+			`{"version":1,"namespace_id":%q,"revision":1,"slugs":{},"clients":{"client-a":{"introduced_slugs":0,"watermark_unix_nano":100}},"enrollments":{}}`,
+			rep2.NamespaceID,
+		),
+		"orphaned_enrollment": fmt.Sprintf(
+			`{"version":1,"namespace_id":%q,"revision":1,"slugs":{"app":1},"clients":{"client-a":{"introduced_slugs":1,"has_watermark":true,"watermark_unix_nano":100,"has_cutoff":false,"cutoff_unix_nano":0,"removed":false}},"enrollments":{"app-00000001":{"client":"client-a","enrolled_at_unix_nano":100,"nonce_hex":"%s","leaf_spki":"sha256:%s","issuer_spki":"sha256:%s"}}}`,
+			rep2.NamespaceID, strings.Repeat("a", 32), strings.Repeat("b", 64), strings.Repeat("c", 64),
+		),
+		"unknown_field": fmt.Sprintf(
+			`{"version":1,"namespace_id":%q,"revision":0,"slugs":{},"clients":{},"enrollments":{},"extra":1}`,
+			rep2.NamespaceID,
+		),
+		"case_insensitive_slugs": fmt.Sprintf(
+			`{"version":1,"namespace_id":%q,"revision":0,"Slugs":{},"clients":{},"enrollments":{}}`,
+			rep2.NamespaceID,
+		),
+		"case_insensitive_revision": fmt.Sprintf(
+			`{"version":1,"namespace_id":%q,"REVISION":0,"slugs":{},"clients":{},"enrollments":{}}`,
+			rep2.NamespaceID,
+		),
+		"omitted_nested_enrolled_at": fmt.Sprintf(
+			`{"version":1,"namespace_id":%q,"revision":1,"slugs":{"app":1},"clients":{"client-a":{"introduced_slugs":1,"has_watermark":true,"watermark_unix_nano":100,"has_cutoff":false,"cutoff_unix_nano":0,"removed":false}},"enrollments":{"app-00000000":{"client":"client-a","nonce_hex":"%s","leaf_spki":"sha256:%s","issuer_spki":"sha256:%s"}}}`,
+			rep2.NamespaceID, strings.Repeat("a", 32), strings.Repeat("b", 64), strings.Repeat("c", 64),
+		),
+		"null_nested_enrolled_at": fmt.Sprintf(
+			`{"version":1,"namespace_id":%q,"revision":1,"slugs":{"app":1},"clients":{"client-a":{"introduced_slugs":1,"has_watermark":true,"watermark_unix_nano":100,"has_cutoff":false,"cutoff_unix_nano":0,"removed":false}},"enrollments":{"app-00000000":{"client":"client-a","enrolled_at_unix_nano":null,"nonce_hex":"%s","leaf_spki":"sha256:%s","issuer_spki":"sha256:%s"}}}`,
+			rep2.NamespaceID, strings.Repeat("a", 32), strings.Repeat("b", 64), strings.Repeat("c", 64),
+		),
+		"non_canonical_whitespace": fmt.Sprintf(
+			`{ "version": 1, "namespace_id": %q, "revision": 0, "slugs": {}, "clients": {}, "enrollments": {} }`,
+			rep2.NamespaceID,
+		),
+		"dropped_enrollment_record": fmt.Sprintf(
+			"{\n  \"version\": 1,\n  \"namespace_id\": %q,\n  \"revision\": 2,\n  \"slugs\": {\n    \"app\": 2\n  },\n  \"clients\": {\n    \"client-a\": {\n      \"introduced_slugs\": 1,\n      \"has_watermark\": true,\n      \"watermark_unix_nano\": 100,\n      \"has_cutoff\": false,\n      \"cutoff_unix_nano\": 0,\n      \"removed\": false\n    }\n  },\n  \"enrollments\": {\n    \"app-00000000\": {\n      \"client\": \"client-a\",\n      \"enrolled_at_unix_nano\": 100,\n      \"nonce_hex\": \"%s\",\n      \"leaf_spki\": \"sha256:%s\",\n      \"issuer_spki\": \"sha256:%s\"\n    }\n  }\n}\n",
+			rep2.NamespaceID, strings.Repeat("a", 32), strings.Repeat("b", 64), strings.Repeat("c", 64),
+		),
+		"introduced_without_watermark": fmt.Sprintf(
+			"{\n  \"version\": 1,\n  \"namespace_id\": %q,\n  \"revision\": 1,\n  \"slugs\": {\n    \"app\": 1\n  },\n  \"clients\": {\n    \"client-a\": {\n      \"introduced_slugs\": 1,\n      \"has_watermark\": false,\n      \"watermark_unix_nano\": 0,\n      \"has_cutoff\": false,\n      \"cutoff_unix_nano\": 0,\n      \"removed\": false\n    }\n  },\n  \"enrollments\": {}\n}\n",
+			rep2.NamespaceID,
+		),
+		"counters_exceed_revision": fmt.Sprintf(
+			"{\n  \"version\": 1,\n  \"namespace_id\": %q,\n  \"revision\": 1,\n  \"slugs\": {\n    \"app\": 2\n  },\n  \"clients\": {\n    \"client-a\": {\n      \"introduced_slugs\": 1,\n      \"has_watermark\": true,\n      \"watermark_unix_nano\": 100,\n      \"has_cutoff\": false,\n      \"cutoff_unix_nano\": 0,\n      \"removed\": false\n    }\n  },\n  \"enrollments\": {}\n}\n",
+			rep2.NamespaceID,
+		),
+	}
+	for name, content := range badSnapshots {
+		t.Run(name, func(t *testing.T) {
+			if err := os.WriteFile(snapPath, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Verify(dir2); err == nil {
+				t.Errorf("Verify accepted corrupt snapshot %q", name)
+			}
+			if _, err := Open(dir2, rep2.NamespaceID); err == nil {
+				t.Errorf("Open accepted corrupt snapshot %q", name)
+			}
+		})
+	}
+
+	// Verify legitimate pre-1970 (1960) and Unix epoch zero timestamps round-trip cleanly on Verify and Open.
+	dirEpoch, repEpoch := initTestDir(t)
+	sEpoch, err := Open(dirEpoch, repEpoch.NamespaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preEpoch := time.Date(1960, 1, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := sEpoch.Reserve(testReserveParams("client-a", "preepoch"), func() time.Time { return preEpoch }); err != nil {
+		t.Fatalf("Reserve at 1960 failed: %v", err)
+	}
+	epochZero := time.Unix(0, 0).UTC()
+	if _, err := sEpoch.Reserve(testReserveParams("client-a", "epoch"), func() time.Time { return epochZero }); err != nil {
+		t.Fatalf("Reserve at Unix epoch zero failed: %v", err)
+	}
+	if err := sEpoch.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Verify(dirEpoch); err != nil {
+		t.Fatalf("Verify after 1960 + epoch zero failed: %v", err)
+	}
+	sEpochReopen, err := Open(dirEpoch, repEpoch.NamespaceID)
+	if err != nil {
+		t.Fatalf("Open after 1960 + epoch zero failed: %v", err)
+	}
+	_ = sEpochReopen.Close()
+
+	// Bad permissions and symlink dir rejected.
+	dir3, rep3 := initTestDir(t)
+	if err := os.Chmod(dir3, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir3, rep3.NamespaceID); err == nil {
+		t.Fatal("Open accepted 0755 dir")
+	}
+	_ = os.Chmod(dir3, 0o700)
+	symDir := filepath.Join(base, "sym")
+	if err := os.Symlink(dir3, symDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(symDir, rep3.NamespaceID); err == nil {
+		t.Fatal("Open accepted symlink dir")
+	}
+}
+
+func TestConcurrentReservationRacesAndEnrollmentLookup(t *testing.T) {
+	dir, rep := initTestDir(t)
+	s, err := Open(dir, rep.NamespaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	var tick atomic.Int64
+	tick.Store(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC).UnixNano())
+	clock := func() time.Time {
+		return time.Unix(0, tick.Add(1000)).UTC()
+	}
+
+	const goroutines = 20
+	var wg sync.WaitGroup
+	names := make(chan string, goroutines*2)
+	errCh := make(chan error, goroutines*2)
+
+	for i := range goroutines {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			res, err := s.Reserve(testReserveParams("client-a", "shared-slug"), clock)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			names <- res.Name
+		}()
+		go func(idx int) {
+			defer wg.Done()
+			res, err := s.Reserve(testReserveParams("client-b", fmt.Sprintf("distinct-%d", idx)), clock)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			names <- res.Name
+		}(i)
+	}
+	wg.Wait()
+	close(names)
+	close(errCh)
+
+	for err := range errCh {
+		t.Fatalf("concurrent Reserve error: %v", err)
+	}
+	seen := make(map[string]struct{})
+	for n := range names {
+		if _, dup := seen[n]; dup {
+			t.Fatalf("duplicate reserved name %q", n)
+		}
+		seen[n] = struct{}{}
+	}
+	if len(seen) != goroutines*2 {
+		t.Fatalf("got %d unique names, want %d", len(seen), goroutines*2)
+	}
+
+	// Verify enrollment lookup survives restart with identical key/issuer/nonce claims.
+	enr, ok := s.LookupEnrollment("shared-slug-00000000")
+	if !ok || enr.Client != "client-a" || enr.Name != "shared-slug-00000000" {
+		t.Fatalf("LookupEnrollment = (%+v, %v)", enr, ok)
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := Open(dir, rep.NamespaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+
+	enr2, ok := s2.LookupEnrollment("shared-slug-00000000")
+	if !ok || enr2 != enr {
+		t.Fatalf("post-restart LookupEnrollment = (%+v, %v), want %+v", enr2, ok, enr)
+	}
+}
+
+func TestDurableClientSlugQuotaSurvivesRestartAndIncludesBurned(t *testing.T) {
+	dir, rep := initTestDir(t)
+	s, err := Open(dir, rep.NamespaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	nowNs := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC).UnixNano()
+	clock := func() time.Time {
+		nowNs += 100
+		return time.Unix(0, nowNs).UTC()
+	}
+
+	for i := range DefaultMaxClientIntroducedSlugs {
+		res, err := s.Reserve(testReserveParams("client-a", fmt.Sprintf("slug-%d", i)), clock)
+		if err != nil {
+			t.Fatalf("Reserve slug-%d: %v", i, err)
+		}
+		if res.Seq != 0 {
+			t.Fatalf("slug-%d seq = %d, want 0", i, res.Seq)
+		}
+	}
+	if _, err := s.Reserve(testReserveParams("client-a", "slug-new"), clock); !errors.Is(err, ErrClientSlugCap) {
+		t.Fatalf("257th new slug = %v, want ErrClientSlugCap", err)
+	}
+	if res, err := s.Reserve(testReserveParams("client-a", "slug-0"), clock); err != nil || res.Name != "slug-0-00000001" {
+		t.Fatalf("reuse existing slug at cap = (%+v, %v)", res, err)
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := Open(dir, rep.NamespaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+
+	if _, err := s2.Reserve(testReserveParams("client-a", "slug-after-restart"), clock); !errors.Is(err, ErrClientSlugCap) {
+		t.Fatalf("new slug after restart = %v, want ErrClientSlugCap", err)
+	}
+	lastSlug := fmt.Sprintf("slug-%d", DefaultMaxClientIntroducedSlugs-1)
+	if res, err := s2.Reserve(testReserveParams("client-a", lastSlug), clock); err != nil || res.Name != lastSlug+"-00000001" {
+		t.Fatalf("reuse burned slug after restart = (%+v, %v)", res, err)
+	}
+	if _, err := s2.Reserve(testReserveParams("client-b", "client-b-slug"), clock); err != nil {
+		t.Fatalf("other client should still introduce slugs: %v", err)
+	}
+}
+
+func TestSnapshotSizeBoundRejectsBeforeWriteWithoutFencing(t *testing.T) {
+	dir, rep := initTestDir(t)
+	s, err := Open(dir, rep.NamespaceID, WithMaxSnapshotBytes(1200))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nowNs := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC).UnixNano()
+	clock := func() time.Time {
+		nowNs += 100
+		return time.Unix(0, nowNs).UTC()
+	}
+
+	// First reservation fits cleanly.
+	if _, err := s.Reserve(testReserveParams("client-a", "one"), clock); err != nil {
+		t.Fatalf("first reserve: %v", err)
+	}
+
+	// Subsequent reservations eventually hit ErrSnapshotTooLarge BEFORE writing
+	// without fencing the store!
+	hitCap := false
+	for i := range 20 {
+		_, err := s.Reserve(testReserveParams("client-a", fmt.Sprintf("slug-%d", i)), clock)
+		if errors.Is(err, ErrSnapshotTooLarge) {
+			hitCap = true
+			break
+		}
+		if err != nil {
+			t.Fatalf("unexpected error before size cap: %v", err)
+		}
+	}
+	if !hitCap {
+		t.Fatal("expected ErrSnapshotTooLarge")
+	}
+	if s.IsFenced() {
+		t.Fatal("deterministic ErrSnapshotTooLarge must not fence the store")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Reopen succeeds cleanly with the last valid snapshot!
+	s2, err := Open(dir, rep.NamespaceID, WithMaxSnapshotBytes(1200))
+	if err != nil {
+		t.Fatalf("reopen after ErrSnapshotTooLarge failed: %v", err)
+	}
+	_ = s2.Close()
+}
+
+func TestCutoffNeverUsedClientRemovalAndClockRange(t *testing.T) {
+	dir, rep := initTestDir(t)
+	s, err := Open(dir, rep.NamespaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Out-of-range clock sample (year 2500) refused before mutation.
+	farFuture := func() time.Time { return time.Date(2500, 1, 1, 0, 0, 0, 0, time.UTC) }
+	if _, err := s.Reserve(testReserveParams("client-a", "work"), farFuture); !errors.Is(err, ErrClockOutOfRange) {
+		t.Fatalf("far-future clock = %v, want ErrClockOutOfRange", err)
+	}
+
+	// Never-used client: add -> remove -> restart -> re-add MUST require fresh cutoff!
+	if err := s.CommitConfigState(map[string]ClientCutoffSpec{
+		"never-used": {HasCutoff: false},
+	}); err != nil {
+		t.Fatalf("add never-used: %v", err)
+	}
+	if err := s.CommitConfigState(map[string]ClientCutoffSpec{}); err != nil {
+		t.Fatalf("remove never-used: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := Open(dir, rep.NamespaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+
+	if err := s2.CommitConfigState(map[string]ClientCutoffSpec{
+		"never-used": {HasCutoff: false},
+	}); !errors.Is(err, ErrReaddCutoff) {
+		t.Fatalf("re-add never-used without cutoff = %v, want ErrReaddCutoff", err)
+	}
+	freshCutoff := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC).UnixNano()
+	if err := s2.CommitConfigState(map[string]ClientCutoffSpec{
+		"never-used": {HasCutoff: true, CutoffUnixNano: freshCutoff},
+	}); err != nil {
+		t.Fatalf("re-add never-used with fresh cutoff: %v", err)
+	}
+}
+
+func TestUncertainIOFenceSurvivesRestartUntilOpenRecovered(t *testing.T) {
+	stages := []string{"write", "syncFile", "rename", "syncDir"}
+	for _, stage := range stages {
+		t.Run(stage, func(t *testing.T) {
+			dir, rep := initTestDir(t)
+			s, err := Open(dir, rep.NamespaceID)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			injectedErr := fmt.Errorf("injected %s failure", stage)
+			switch stage {
+			case "write":
+				s.ops.writeAll = func(*os.File, []byte) error { return injectedErr }
+			case "syncFile":
+				s.ops.syncFile = func(*os.File) error { return injectedErr }
+			case "rename":
+				s.ops.rename = func(string, string) error { return injectedErr }
+			case "syncDir":
+				s.ops.syncDir = func(string) error { return injectedErr }
+			}
+
+			clock := func() time.Time { return time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC) }
+			if _, err := s.Reserve(testReserveParams("client-a", "work"), clock); !errors.Is(err, ErrFenced) {
+				t.Fatalf("Reserve on %s failure = %v, want ErrFenced", stage, err)
+			}
+			if !s.IsFenced() {
+				t.Fatalf("store not fenced after %s failure", stage)
+			}
+			// LookupEnrollment MUST also fail closed while fenced!
+			if _, ok := s.LookupEnrollment("work-00000000"); ok {
+				t.Fatal("LookupEnrollment returned claims while fenced")
+			}
+			_ = s.Close()
+
+			// Ordinary Open after restart MUST STILL REFUSE while fenced!
+			if _, err := Open(dir, rep.NamespaceID); !errors.Is(err, ErrFenced) {
+				t.Fatalf("Open after restart while fenced = %v, want ErrFenced", err)
+			}
+
+			// Verify reports Fenced == true and exact on-disk checkpoint.
+			ver, err := Verify(dir)
+			if err != nil {
+				t.Fatalf("Verify fenced store: %v", err)
+			}
+			if !ver.Fenced {
+				t.Fatal("Verify did not report Fenced=true")
+			}
+
+			// OpenRecovered with wrong/partial checkpoint fails and keeps store fenced!
+			if _, err := OpenRecovered(dir, Checkpoint{NamespaceID: ver.NamespaceID}); !errors.Is(err, ErrCheckpointMismatch) {
+				t.Fatalf("OpenRecovered partial checkpoint = %v, want ErrCheckpointMismatch", err)
+			}
+			if _, err := Open(dir, rep.NamespaceID); !errors.Is(err, ErrFenced) {
+				t.Fatalf("failed OpenRecovered cleared fence: %v", err)
+			}
+
+			// OpenRecovered with exact verified checkpoint clears fence under the retained flock!
+			sRec, err := OpenRecovered(dir, Checkpoint{
+				NamespaceID: ver.NamespaceID,
+				Revision:    ver.Revision,
+				HasRevision: true,
+				SHA256:      ver.SHA256,
+			})
+			if err != nil {
+				t.Fatalf("OpenRecovered valid checkpoint: %v", err)
+			}
+			if sRec.IsFenced() {
+				t.Fatal("recovered store still fenced")
+			}
+			clockLater := func() time.Time { return time.Date(2026, 6, 1, 12, 0, 1, 0, time.UTC) }
+			if _, err := sRec.Reserve(testReserveParams("client-a", "after-rec"), clockLater); err != nil {
+				t.Fatalf("Reserve after OpenRecovered: %v", err)
+			}
+			_ = sRec.Close()
+		})
+	}
+}
+
+func TestRestoreRecoveryRejectsStaleSnapshot(t *testing.T) {
+	dir, initRep := initTestDir(t)
+	s, err := Open(dir, initRep.NamespaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nowNs := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC).UnixNano()
+	clock := func() time.Time {
+		nowNs += 1000
+		return time.Unix(0, nowNs).UTC()
+	}
+
+	if _, err := s.Reserve(testReserveParams("client-a", "app"), clock); err != nil {
+		t.Fatal(err)
+	}
+	staleSnap, err := os.ReadFile(filepath.Join(dir, SnapshotFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Reserve(testReserveParams("client-a", "app"), clock); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+
+	finalRep, err := Verify(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finalCP := Checkpoint{
+		NamespaceID: finalRep.NamespaceID,
+		Revision:    finalRep.Revision,
+		HasRevision: true,
+		SHA256:      finalRep.SHA256,
+	}
+
+	// Restore intact stale snapshot: OpenRecovered with finalCP MUST reject it!
+	if err := os.WriteFile(filepath.Join(dir, SnapshotFilename), staleSnap, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenRecovered(dir, finalCP); !errors.Is(err, ErrCheckpointMismatch) {
+		t.Fatalf("OpenRecovered on stale restore = %v, want ErrCheckpointMismatch", err)
+	}
+}
+
+func TestGlobalSlugCapAndSlugExhaustion(t *testing.T) {
+	dir, rep := initTestDir(t)
+	s, err := Open(dir, rep.NamespaceID, WithLimits(2, 10))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	nowNs := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC).UnixNano()
+	clock := func() time.Time {
+		nowNs += 100
+		return time.Unix(0, nowNs).UTC()
+	}
+
+	if _, err := s.Reserve(testReserveParams("client-a", "s1"), clock); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Reserve(testReserveParams("client-b", "s2"), clock); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Reserve(testReserveParams("client-c", "s3"), clock); !errors.Is(err, ErrNamespaceSlugCap) {
+		t.Fatalf("3rd distinct slug = %v, want ErrNamespaceSlugCap", err)
+	}
+
+	// Simulate a slug at MaxNameSeq (99999999): allocates final name, then next fails with ErrSlugExhausted.
+	s.mu.Lock()
+	s.snap.Slugs["s1"] = agentpki.MaxNameSeq
+	s.snap.Revision = uint64(agentpki.MaxNameSeq) + 10
+	s.mu.Unlock()
+
+	last, err := s.Reserve(testReserveParams("client-a", "s1"), clock)
+	if err != nil || last.Name != "s1-99999999" {
+		t.Fatalf("final seq Reserve = (%+v, %v), want s1-99999999", last, err)
+	}
+	if _, err := s.Reserve(testReserveParams("client-a", "s1"), clock); !errors.Is(err, ErrSlugExhausted) {
+		t.Fatalf("exhausted slug Reserve = %v, want ErrSlugExhausted", err)
+	}
+}
+
+func TestWriteAheadFenceAndRetainedHandleRecovery(t *testing.T) {
+	clock := func() time.Time { return time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC) }
+
+	// 1a. Definite pre-mutation refusal (read-only dir before marker creation) returns
+	//     ErrWriteRefused (NOT ErrFenced), leaves snapshot untouched and no marker on disk,
+	//     and allows clean reopen after permissions are restored.
+	dirRO, repRO := initTestDir(t)
+	sRO, err := Open(dirRO, repRO.NamespaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origRO, err := os.ReadFile(filepath.Join(dirRO, SnapshotFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dirRO, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	roErr := sRO.CommitConfigState(map[string]ClientCutoffSpec{
+		"client-a": {HasCutoff: true, CutoffUnixNano: clock().UnixNano()},
+	})
+	_ = os.Chmod(dirRO, 0o700)
+	if !errors.Is(roErr, ErrWriteRefused) || errors.Is(roErr, ErrFenced) {
+		t.Fatalf("CommitConfigState on read-only dir = %v, want ErrWriteRefused (not ErrFenced)", roErr)
+	}
+	if sRO.IsFenced() {
+		t.Fatal("definite pre-mutation refusal must not mark store fenced")
+	}
+	if fenced, err := hasFencedMarker(dirRO); err != nil || fenced {
+		t.Fatalf("unexpected marker on read-only refusal: (%v, %v)", fenced, err)
+	}
+	afterRO, err := os.ReadFile(filepath.Join(dirRO, SnapshotFilename))
+	if err != nil || string(afterRO) != string(origRO) {
+		t.Fatal("snapshot.json changed after definite pre-mutation refusal")
+	}
+	_ = sRO.Close()
+	sROReopen, err := Open(dirRO, repRO.NamespaceID)
+	if err != nil {
+		t.Fatalf("fresh Open after definite refusal failed: %v", err)
+	}
+	_ = sROReopen.Close()
+
+	// 1b. Failure AFTER marker file exists on disk returns ErrFenced and persists across restart.
+	dir1, rep1 := initTestDir(t)
+	s1, err := Open(dir1, rep1.NamespaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origSnap, err := os.ReadFile(filepath.Join(dir1, SnapshotFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s1.ops.writeFence = func(d string) error {
+		_ = os.WriteFile(filepath.Join(d, FencedFilename), []byte("dirty\n"), 0o600)
+		return errors.New("injected writeFence fsync failure")
+	}
+	if _, err := s1.Reserve(testReserveParams("client-a", "work"), clock); !errors.Is(err, ErrFenced) {
+		t.Fatalf("Reserve on post-create writeFence failure = %v, want ErrFenced", err)
+	}
+	if !s1.IsFenced() {
+		t.Fatal("store not fenced after post-create writeFence failure")
+	}
+	afterSnap, err := os.ReadFile(filepath.Join(dir1, SnapshotFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterSnap) != string(origSnap) {
+		t.Fatal("snapshot.json was mutated despite writeFence failure")
+	}
+	_ = s1.Close()
+	if _, err := Open(dir1, rep1.NamespaceID); !errors.Is(err, ErrFenced) {
+		t.Fatalf("fresh Open after marker creation failure = %v, want ErrFenced", err)
+	}
+
+	// 2. Failure unlinking the fence marker after snapshot commit leaves fenced marker on disk,
+	//    fences both running handle and fresh Open, and RecoverWithCheckpoint requires all three fields.
+	dir2, rep2 := initTestDir(t)
+	s2, err := Open(dir2, rep2.NamespaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+
+	origRemove := s2.ops.removeFence
+	s2.ops.removeFence = func(string) error { return errors.New("injected removeFence failure") }
+	if _, err := s2.Reserve(testReserveParams("client-a", "work"), clock); !errors.Is(err, ErrFenced) {
+		t.Fatalf("Reserve on removeFence failure = %v, want ErrFenced", err)
+	}
+	if !s2.IsFenced() {
+		t.Fatal("store not fenced after removeFence failure")
+	}
+	if fencedOnDisk, err := hasFencedMarker(dir2); err != nil || !fencedOnDisk {
+		t.Fatalf("expected durable fenced marker on disk, got (%v, %v)", fencedOnDisk, err)
+	}
+
+	// Restore working removeFence for recovery.
+	s2.ops.removeFence = origRemove
+
+	// Partial / wrong checkpoint on retained handle MUST fail without clearing fence.
+	if err := s2.RecoverWithCheckpoint(Checkpoint{NamespaceID: rep2.NamespaceID}); !errors.Is(err, ErrCheckpointMismatch) {
+		t.Fatalf("RecoverWithCheckpoint partial = %v, want ErrCheckpointMismatch", err)
+	}
+	if err := s2.RecoverWithCheckpoint(Checkpoint{
+		NamespaceID: rep2.NamespaceID,
+		Revision:    0, // stale: on-disk snapshot already advanced to revision 1
+		HasRevision: true,
+		SHA256:      rep2.SHA256,
+	}); !errors.Is(err, ErrCheckpointMismatch) {
+		t.Fatalf("RecoverWithCheckpoint stale = %v, want ErrCheckpointMismatch", err)
+	}
+	if !s2.IsFenced() {
+		t.Fatal("failed RecoverWithCheckpoint cleared in-memory fence")
+	}
+
+	// Compute exact on-disk checkpoint and recover under the retained flock.
+	raw, err := readSnapshotFile(dir2, DefaultMaxSnapshotBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diskSnap, diskDigest, err := parseAndValidateSnapshot(raw, DefaultMaxGlobalSlugs, DefaultMaxClientIntroducedSlugs, DefaultMaxSnapshotBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.RecoverWithCheckpoint(Checkpoint{
+		NamespaceID: diskSnap.NamespaceID,
+		Revision:    diskSnap.Revision,
+		HasRevision: true,
+		SHA256:      diskDigest,
+	}); err != nil {
+		t.Fatalf("RecoverWithCheckpoint valid: %v", err)
+	}
+	if s2.IsFenced() {
+		t.Fatal("store still fenced after valid RecoverWithCheckpoint")
+	}
+	if fencedOnDisk, err := hasFencedMarker(dir2); err != nil || fencedOnDisk {
+		t.Fatalf("expected fenced marker cleared, got (%v, %v)", fencedOnDisk, err)
+	}
+	if _, err := s2.Reserve(testReserveParams("client-a", "work"), func() time.Time { return clock().Add(time.Second) }); err != nil {
+		t.Fatalf("Reserve after RecoverWithCheckpoint: %v", err)
+	}
+
+	// 3. Failure in the trailing post-unlink directory fsync AFTER snapshot commit and real unlink:
+	//    single commit point already succeeded, so retained handle and fresh Open BOTH observe the committed revision!
+	dir3, rep3 := initTestDir(t)
+	s3, err := Open(dir3, rep3.NamespaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s3.ops.syncAfterUnlink = func(string) error { return errors.New("injected post-unlink syncDir failure") }
+	if err := s3.CommitConfigState(map[string]ClientCutoffSpec{
+		"client-a": {HasCutoff: true, CutoffUnixNano: clock().UnixNano()},
+	}); err != nil {
+		t.Fatalf("CommitConfigState with post-unlink sync failure = %v, want nil (already committed)", err)
+	}
+	if s3.IsFenced() || s3.Inspect().Revision != 1 {
+		t.Fatalf("retained handle after post-unlink sync failure: fenced=%v rev=%d, want false/1", s3.IsFenced(), s3.Inspect().Revision)
+	}
+	_ = s3.Close()
+	ver3, err := Verify(dir3)
+	if err != nil || ver3.Revision != 1 || ver3.Fenced {
+		t.Fatalf("Verify after post-unlink sync failure = (%+v, %v), want rev=1 fenced=false", ver3, err)
+	}
+	s3Reopen, err := Open(dir3, rep3.NamespaceID)
+	if err != nil || s3Reopen.Inspect().Revision != 1 {
+		t.Fatalf("Open after post-unlink sync failure = (%v, %v), want rev=1", s3Reopen, err)
+	}
+	_ = s3Reopen.Close()
+}
+
+func TestConfigGrowthReservesWorstCaseCutoffSpace(t *testing.T) {
+	dir, rep := initTestDir(t)
+	// Tight budget with ZERO enrollments: registering clients must reserve worst-case
+	// cutoff/watermark bytes so adding cutoffs or removals to every admitted client ALWAYS fits.
+	s, err := Open(dir, rep.NamespaceID, WithMaxSnapshotBytes(1100))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	specs := map[string]ClientCutoffSpec{}
+	admitted := 0
+	for i := range 20 {
+		name := fmt.Sprintf("client-%d", i)
+		candidate := make(map[string]ClientCutoffSpec, len(specs)+1)
+		for k, v := range specs {
+			candidate[k] = v
+		}
+		candidate[name] = ClientCutoffSpec{HasCutoff: false}
+		if err := s.CommitConfigState(candidate); err != nil {
+			if errors.Is(err, ErrSnapshotTooLarge) {
+				break
+			}
+			t.Fatalf("unexpected error registering %s: %v", name, err)
+		}
+		specs = candidate
+		admitted++
+	}
+	if admitted == 0 {
+		t.Fatal("expected at least one client admitted")
+	}
+
+	// Now set worst-case length cutoffs (math.MinInt64 = 20-byte JSON integer) on EVERY
+	// admitted client! Must succeed without ErrSnapshotTooLarge!
+	withCutoffs := make(map[string]ClientCutoffSpec, len(specs))
+	for name := range specs {
+		withCutoffs[name] = ClientCutoffSpec{HasCutoff: true, CutoffUnixNano: math.MinInt64}
+	}
+	if err := s.CommitConfigState(withCutoffs); err != nil {
+		t.Fatalf("worst-case cutoffs on %d admitted clients failed: %v", admitted, err)
+	}
+	// Marking all admitted clients removed must also succeed.
+	if err := s.CommitConfigState(map[string]ClientCutoffSpec{}); err != nil {
+		t.Fatalf("removing all admitted clients failed: %v", err)
+	}
+}
+
+func TestEnrollmentCapacityPreservesCutoffHeadroomWithoutPruning(t *testing.T) {
+	dir, rep := initTestDir(t)
+	// Tight snapshot budget (2400 bytes -> 2100 enroll budget, 300 bytes reserved cutoff headroom).
+	s, err := Open(dir, rep.NamespaceID, WithMaxSnapshotBytes(2400))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	now := base
+	clock := func() time.Time {
+		now = now.Add(time.Second)
+		return now
+	}
+
+	// Fill enrollments until Reserve hits ErrSnapshotTooLarge (7/8 cap).
+	hitCap := false
+	allocated := 0
+	var firstName string
+	for range 30 {
+		res, err := s.Reserve(testReserveParams("client-a", "shared"), clock)
+		if err != nil {
+			if errors.Is(err, ErrSnapshotTooLarge) {
+				hitCap = true
+				break
+			}
+			t.Fatalf("unexpected Reserve error: %v", err)
+		}
+		if allocated == 0 {
+			firstName = res.Name
+		}
+		allocated++
+	}
+	if !hitCap || allocated == 0 {
+		t.Fatalf("expected ErrSnapshotTooLarge after >0 allocations, hitCap=%v allocated=%d", hitCap, allocated)
+	}
+
+	// Emergency cutoff and client removal via CommitConfigState MUST STILL succeed using
+	// the reserved headroom, without deleting any historical enrollment records!
+	cutoffNs := now.UnixNano()
+	if err := s.CommitConfigState(map[string]ClientCutoffSpec{
+		"client-a": {HasCutoff: true, CutoffUnixNano: cutoffNs},
+	}); err != nil {
+		t.Fatalf("CommitConfigState cutoff at enrollment capacity failed: %v", err)
+	}
+	if err := s.CommitConfigState(map[string]ClientCutoffSpec{}); err != nil {
+		t.Fatalf("CommitConfigState removal at enrollment capacity failed: %v", err)
+	}
+	if _, ok := s.LookupEnrollment(firstName); !ok {
+		t.Fatalf("historical enrollment %q was unexpectedly deleted", firstName)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Verify(dir); err != nil {
+		t.Fatalf("Verify after cutoff/removal with preserved enrollment records failed: %v", err)
+	}
+}
