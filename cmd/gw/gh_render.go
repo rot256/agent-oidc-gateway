@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -158,6 +159,7 @@ func renderPRViewText(pr *githubapi.PRViewResult) string {
 	fmt.Fprintf(&b, "labels:\t%s\n", formatSortedLabels(pr.Labels))
 	fmt.Fprintf(&b, "assignees:\t%s\n", formatAssignees(pr.Assignees))
 	fmt.Fprintf(&b, "reviewers:\t%s\n", formatPRReviewers(pr))
+	// gh 2.46.0 text view only rendered retired classic projectCards; Projects v2 are exposed via --json projectItems.
 	fmt.Fprintf(&b, "projects:\t\n")
 	fmt.Fprintf(&b, "milestone:\t%s\n", milestone)
 	fmt.Fprintf(&b, "number:\t%d\n", pr.Number)
@@ -186,6 +188,7 @@ func renderIssueViewText(iss *githubapi.IssueViewResult) string {
 	fmt.Fprintf(&b, "labels:\t%s\n", formatSortedLabels(iss.Labels))
 	fmt.Fprintf(&b, "comments:\t%d\n", iss.CommentsCount)
 	fmt.Fprintf(&b, "assignees:\t%s\n", formatAssignees(iss.Assignees))
+	// gh 2.46.0 text view only rendered retired classic projectCards; Projects v2 are exposed via --json projectItems.
 	fmt.Fprintf(&b, "projects:\t\n")
 	fmt.Fprintf(&b, "milestone:\t%s\n", milestone)
 	fmt.Fprintf(&b, "number:\t%d\n", iss.Number)
@@ -201,7 +204,9 @@ func formatSortedLabels(labels []githubapi.Label) string {
 	for i, l := range labels {
 		names[i] = gwclient.SanitizeDisplayText(l.Name)
 	}
-	sort.Strings(names)
+	slices.SortStableFunc(names, func(a, b string) int {
+		return cmp.Compare(strings.ToLower(a), strings.ToLower(b))
+	})
 	return strings.Join(names, ", ")
 }
 
@@ -221,11 +226,10 @@ func formatPRReviewers(pr *githubapi.PRViewResult) string {
 	if pr.Author != nil {
 		prAuthor = pr.Author.Login
 	}
+	// Apply native last-review-wins ordering across all reviews first, then
+	// discard PENDING states so a newer pending review supersedes an older one.
 	states := make(map[string]string)
 	for _, r := range pr.Reviews {
-		if r.State == "PENDING" {
-			continue
-		}
 		login := ""
 		if r.Author != nil {
 			login = r.Author.Login
@@ -252,6 +256,9 @@ func formatPRReviewers(pr *githubapi.PRViewResult) string {
 
 	var completed, requested []string
 	for name, st := range states {
+		if st == "PENDING" {
+			continue
+		}
 		if st == "REQUESTED" {
 			requested = append(requested, fmt.Sprintf("%s (Requested)", name))
 			continue
@@ -267,6 +274,9 @@ func formatPRReviewers(pr *githubapi.PRViewResult) string {
 		}
 		completed = append(completed, fmt.Sprintf("%s (%s)", name, label))
 	}
+	if len(completed) == 0 && len(requested) == 0 {
+		return ""
+	}
 	sort.Strings(completed)
 	sort.Strings(requested)
 	return strings.Join(append(completed, requested...), ", ")
@@ -277,9 +287,9 @@ func requestedReviewerDisplayName(rev *githubapi.Reviewer) string {
 		return ""
 	}
 	switch rev.Type {
-	case "User":
+	case "User", "Bot", "Mannequin":
 		return rev.Login
-	case "Team":
+	case "Team", "EnterpriseTeam":
 		if rev.Organization != nil && rev.Organization.Login != "" && rev.Slug != "" {
 			return rev.Organization.Login + "/" + rev.Slug
 		}
@@ -510,7 +520,7 @@ type ghJSONReview struct {
 	Author              ghJSONCommentAuthor   `json:"author"`
 	AuthorAssociation   string                `json:"authorAssociation"`
 	Body                string                `json:"body"`
-	SubmittedAt         string                `json:"submittedAt"`
+	SubmittedAt         *string               `json:"submittedAt"`
 	IncludesCreatedEdit bool                  `json:"includesCreatedEdit"`
 	ReactionGroups      []ghJSONReactionGroup `json:"reactionGroups"`
 	State               string                `json:"state"`
@@ -740,7 +750,7 @@ func exportReviews(in []githubapi.Review) []ghJSONReview {
 			Author:              ghJSONCommentAuthor{Login: login},
 			AuthorAssociation:   scrubStr(r.AuthorAssociation),
 			Body:                scrubStr(r.Body),
-			SubmittedAt:         derefTimeISO(r.SubmittedAt),
+			SubmittedAt:         scrubStrPtr(r.SubmittedAt),
 			IncludesCreatedEdit: false,
 			ReactionGroups:      exportReactionGroups(r.ReactionGroups),
 			State:               scrubStr(r.State),
