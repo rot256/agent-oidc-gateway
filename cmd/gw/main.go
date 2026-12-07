@@ -19,12 +19,13 @@ import (
 )
 
 const (
-	exitOK       = 0
-	exitError    = 1
-	exitUsage    = 2
-	exitPending  = 10
-	exitDeclined = 11
-	exitExpired  = 12
+	exitOK           = 0
+	exitError        = 1
+	exitUsage        = 2
+	exitMissingGrant = 4
+	exitPending      = 10
+	exitDeclined     = 11
+	exitExpired      = 12
 )
 
 type cliOptions struct {

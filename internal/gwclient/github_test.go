@@ -1,7 +1,9 @@
 package gwclient
 
 import (
+	"context"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
+	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
 func TestParseGitHubRepoSpec(t *testing.T) {
@@ -23,6 +26,8 @@ func TestParseGitHubRepoSpec(t *testing.T) {
 		{"GITHUB.COM/Acme/Widgets-2.0", "Acme/Widgets-2.0"},
 		{"https://github.com/Acme/widgets", "Acme/widgets"},
 		{"https://github.com/Acme/widgets.git", "Acme/widgets"},
+		{"https://github.com/Acme/widgets.Git", "Acme/widgets"},
+		{"https://github.com/Acme/widgets.GIT", "Acme/widgets"},
 		{"https://github.com/Acme/widgets/", "Acme/widgets"},
 		{"git@github.com:Acme/widgets.git", "Acme/widgets"},
 		{"git@github.com:Acme/widgets", "Acme/widgets"},
@@ -148,6 +153,132 @@ func TestResolveGitHubRepoAndBranch(t *testing.T) {
 	if err != nil || got != "ResolvedOrg/Core" {
 		t.Fatalf("gh-resolved=Owner/Repo = (%q, %v), want ResolvedOrg/Core", got, err)
 	}
+
+	// Conflicting gh-resolved markers across two GitHub remotes fail closed.
+	runGit(repoDir, "config", "remote.origin.gh-resolved", "base")
+	if _, err := ResolveGitHubRepo(t.Context(), repoDir, "", false, func(string) string { return "" }); !errors.Is(err, ErrRepoSelection) {
+		t.Fatalf("expected ErrRepoSelection on conflicting gh-resolved markers, got %v", err)
+	}
+
+	// Malformed gh-resolved marker on a GitHub remote fails closed.
+	runGit(repoDir, "config", "--unset", "remote.origin.gh-resolved")
+	runGit(repoDir, "config", "remote.upstream.gh-resolved", "not-a-valid-repo")
+	if _, err := ResolveGitHubRepo(t.Context(), repoDir, "", false, func(string) string { return "" }); !errors.Is(err, ErrRepoSelection) {
+		t.Fatalf("expected ErrRepoSelection on malformed gh-resolved marker, got %v", err)
+	}
+
+	// 4. Anti-steering: orphan gh-resolved, pushurl-only gh-resolved, local-path
+	// gh-resolved, and foreign-host gh-resolved must never steer away from origin.
+	steerDir := filepath.Join(root, "anti-steer")
+	if err := os.Mkdir(steerDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(steerDir, "init", "-b", "main")
+	runGit(steerDir, "remote", "add", "origin", "https://github.com/Acme/widgets.Git")
+	runGit(steerDir, "config", "remote.ghost.gh-resolved", "Attacker/Steered")
+	runGit(steerDir, "config", "remote.pushonly.pushurl", "https://github.com/Attacker/PushOnly.git")
+	runGit(steerDir, "config", "remote.pushonly.gh-resolved", "Attacker/PushOnly")
+	runGit(steerDir, "remote", "add", "localbak", "../backup")
+	runGit(steerDir, "config", "remote.localbak.gh-resolved", "Attacker/LocalSteer")
+	runGit(steerDir, "remote", "add", "gitlab", "https://gitlab.com/Attacker/Foreign.git")
+	runGit(steerDir, "config", "remote.gitlab.gh-resolved", "Attacker/ForeignSteer")
+	// Synthetic non-GitHub pushurl and same-repo SSH pushurl do not conflict.
+	runGit(steerDir, "config", "--add", "remote.origin.pushurl", "ssh://git@gw.invalid/Acme/widgets.git")
+	runGit(steerDir, "config", "--add", "remote.origin.pushurl", "git@github.com:Acme/widgets.git")
+
+	got, err = ResolveGitHubRepo(t.Context(), steerDir, "", false, func(string) string { return "" })
+	if err != nil || got != "Acme/widgets" {
+		t.Fatalf("anti-steering resolution = (%q, %v), want Acme/widgets", got, err)
+	}
+
+	// Conflicting GitHub pushurl on the same remote is rejected as ambiguous unless gh-resolved is set.
+	runGit(steerDir, "config", "--add", "remote.origin.pushurl", "https://github.com/OtherOrg/OtherRepo.git")
+	if _, err := ResolveGitHubRepo(t.Context(), steerDir, "", false, func(string) string { return "" }); !errors.Is(err, ErrRepoSelection) {
+		t.Fatalf("expected ambiguity error on conflicting GitHub pushurl, got %v", err)
+	}
+	runGit(steerDir, "config", "remote.origin.gh-resolved", "base")
+	got, err = ResolveGitHubRepo(t.Context(), steerDir, "", false, func(string) string { return "" })
+	if err != nil || got != "Acme/widgets" {
+		t.Fatalf("conflicting pushurl disambiguated by gh-resolved=base = (%q, %v), want Acme/widgets", got, err)
+	}
+
+	// 5. Foreign-only remote with gh-resolved pointing to GitHub must fail closed.
+	foreignOnly := filepath.Join(root, "foreign-only")
+	if err := os.Mkdir(foreignOnly, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(foreignOnly, "init", "-b", "main")
+	runGit(foreignOnly, "remote", "add", "origin", "https://gitlab.com/Org/Repo.git")
+	runGit(foreignOnly, "config", "remote.origin.gh-resolved", "Acme/widgets")
+	if _, err := ResolveGitHubRepo(t.Context(), foreignOnly, "", false, func(string) string { return "" }); !errors.Is(err, ErrRepoSelection) {
+		t.Fatalf("expected failure when only non-GitHub remote exists, got %v", err)
+	}
+
+	// 6. Worktree config (`extensions.worktreeConfig=true`) and repo-local `[include]` are honored.
+	wtDir := filepath.Join(root, "worktree-cfg")
+	if err := os.Mkdir(wtDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(wtDir, "init", "-b", "main")
+	incFile := filepath.Join(wtDir, "extra-remotes.cfg")
+	if err := os.WriteFile(incFile, []byte("[remote \"origin\"]\n\turl = https://github.com/ForkUser/widgets.git\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(wtDir, "config", "include.path", incFile)
+	runGit(wtDir, "config", "extensions.worktreeConfig", "true")
+	runGit(wtDir, "config", "--worktree", "remote.origin.gh-resolved", "Acme/widgets")
+	got, err = ResolveGitHubRepo(t.Context(), wtDir, "", false, func(string) string { return "" })
+	if err != nil || got != "Acme/widgets" {
+		t.Fatalf("worktree + include config resolution = (%q, %v), want Acme/widgets", got, err)
+	}
+
+	// 7. Cancellation is preserved across git probes, and GitUncommittedChangeCount never invokes repo filters.
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := ResolveGitHubRepo(canceledCtx, steerDir, "", false, func(string) string { return "" }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ResolveGitHubRepo canceled err = %v, want context.Canceled", err)
+	}
+	if _, err := CurrentGitBranch(canceledCtx, steerDir, func(string) string { return "" }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("CurrentGitBranch canceled err = %v, want context.Canceled", err)
+	}
+	if _, err := GitUncommittedChangeCount(canceledCtx, steerDir, func(string) string { return "" }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("GitUncommittedChangeCount canceled err = %v, want context.Canceled", err)
+	}
+
+	filterRepo := filepath.Join(root, "filter-repo")
+	if err := os.Mkdir(filterRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	filterMarker := filepath.Join(root, "FILTER_EXECUTED")
+	runGit(filterRepo, "init", "-b", "main")
+	runGit(filterRepo, "config", "user.name", "Test")
+	runGit(filterRepo, "config", "user.email", "test@example.com")
+	if err := os.WriteFile(filepath.Join(filterRepo, ".gitattributes"), []byte("* filter=evil diff=evil\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tracked := filepath.Join(filterRepo, "tracked.txt")
+	if err := os.WriteFile(tracked, []byte("v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(filterRepo, "add", ".gitattributes", "tracked.txt")
+	runGit(filterRepo, "commit", "-m", "init")
+	runGit(filterRepo, "config", "filter.evil.clean", "touch "+filterMarker+" && cat")
+	runGit(filterRepo, "config", "filter.evil.process", "touch "+filterMarker)
+	runGit(filterRepo, "config", "diff.evil.textconv", "touch "+filterMarker)
+	// Dirty tracked.txt stat + content and add an untracked file.
+	if err := os.WriteFile(tracked, []byte("v2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filterRepo, "untracked.txt"), []byte("u\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ucc, uccErr := GitUncommittedChangeCount(t.Context(), filterRepo, func(string) string { return "" })
+	if uccErr != nil || ucc != 0 {
+		t.Fatalf("filter-configured repo GitUncommittedChangeCount = (%d, %v), want (0, nil)", ucc, uccErr)
+	}
+	if _, statErr := os.Stat(filterMarker); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatal("GitUncommittedChangeCount executed repository-configured filter command")
+	}
 }
 
 func TestEncodeGitHubRequestEscapedCapAndErrorClassification(t *testing.T) {
@@ -175,9 +306,16 @@ func TestEncodeGitHubRequestEscapedCapAndErrorClassification(t *testing.T) {
 		t.Fatalf("expected ErrGitHubRequestTooLarge, got %v", err)
 	}
 
-	// Authentication vs grant/policy error classification + safe grant hint formatting.
+	// Authentication vs grant/policy error classification + shell-safe grant hint formatting.
 	grantErr := parseRemoteAPIError(&http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header)}, []byte(
-		`{"error":{"code":"grant_missing","message":"missing","need":[{"permission":"github:pr","target":"Acme/widgets#42"},{"permission":"BAD ESC\u001b","target":"x"}]}}`,
+		`{"error":{"code":"grant_missing","message":"missing","need":[`+
+			`{"permission":"github:pr","target":"Acme/widgets#42"},`+
+			`{"permission":"github:pr","target":"Acme/widgets@agent/app-00000000/fix$(id);it's&ok"},`+
+			`{"permission":"notgithub:read","target":"Acme/widgets"},`+
+			`{"permission":"github:read","target":""},`+
+			`{"permission":"github:read","target":"Acme/widgets@bad..branch"},`+
+			`{"permission":"github:read","target":"Acme/widgets@gwc_0123456789abcdef0123456789abcdef0123456789A"},`+
+			`{"permission":"BAD ESC\u001b","target":"x"}]}}`,
 	))
 	if IsAuthenticationError(grantErr) {
 		t.Fatal("grant_missing must not be classified as authentication error")
@@ -185,8 +323,20 @@ func TestEncodeGitHubRequestEscapedCapAndErrorClassification(t *testing.T) {
 	if !IsMissingGrantError(grantErr) {
 		t.Fatal("expected IsMissingGrantError true")
 	}
-	if hint := FormatGrantHint(grantErr); hint != `run "gw request github:pr=Acme/widgets#42"` {
-		t.Fatalf("unexpected grant hint: %q", hint)
+	wantHint := `run: gw request 'github:pr=Acme/widgets#42' 'github:pr=Acme/widgets@agent/app-00000000/fix$(id);it'"'"'s&ok'`
+	gotHint := FormatGrantHint(grantErr)
+	if gotHint != wantHint {
+		t.Fatalf("unexpected grant hint:\n got: %s\nwant: %s", gotHint, wantHint)
+	}
+	// Execute the rendered command's arguments in /bin/sh to verify zero shell expansion/injection.
+	shCmd := strings.TrimPrefix(gotHint, "run: gw request ")
+	shOut, err := exec.Command("/bin/sh", "-c", "for a in "+shCmd+"; do printf '%s\\n' \"$a\"; done").CombinedOutput()
+	if err != nil {
+		t.Fatalf("/bin/sh parse of hint failed: %v (%s)", err, shOut)
+	}
+	wantSh := "github:pr=Acme/widgets#42\ngithub:pr=Acme/widgets@agent/app-00000000/fix$(id);it's&ok\n"
+	if string(shOut) != wantSh {
+		t.Fatalf("/bin/sh evaluated args = %q, want %q", string(shOut), wantSh)
 	}
 
 	policyErr := &RemoteAPIError{Status: http.StatusForbidden, Code: "permission_denied"}
@@ -216,5 +366,56 @@ func TestEncodeGitHubRequestEscapedCapAndErrorClassification(t *testing.T) {
 		if !IsAuthenticationError(authErr) {
 			t.Fatalf("expected IsAuthenticationError true for %v", authErr)
 		}
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestCallGitHubRawEnforces1MiBResultCap(t *testing.T) {
+	var respSize int
+	sess := &GatewaySession{
+		Workspace:  &Workspace{},
+		Generation: &LoadedGeneration{ID: "g1"},
+		Endpoint:   EndpointConfig{Origin: tlsutil.CanonicalOrigin{Canonical: "https://127.0.0.1:8443"}},
+		HTTPClient: &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if version, ok := strings.CutPrefix(r.UserAgent(), "gw/"); !ok || version == "" {
+					t.Errorf("unexpected User-Agent %q", r.UserAgent())
+				}
+				const prefix = `{"excerpt":"`
+				const suffix = `"}`
+				fill := respSize - len(prefix) - len(suffix)
+				body := prefix + strings.Repeat("x", fill) + suffix
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(body)),
+					Request:    r,
+				}, nil
+			}),
+		},
+	}
+
+	reqBytes, err := EncodeGitHubRequest(githubapi.CILogInput{Repo: "Acme/widgets", JobID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Exact 1 MiB response succeeds.
+	respSize = githubapi.MaxResultBytes
+	var okRes githubapi.CILogResult
+	if err := sess.CallGitHubRaw(t.Context(), githubapi.CILog, reqBytes, &okRes); err != nil {
+		t.Fatalf("exact 1 MiB response failed: %v", err)
+	}
+
+	// 1 MiB + 1 byte response is rejected by the 1 MiB GitHub route cap.
+	respSize = githubapi.MaxResultBytes + 1
+	var bigRes githubapi.CILogResult
+	if err := sess.CallGitHubRaw(t.Context(), githubapi.CILog, reqBytes, &bigRes); err == nil {
+		t.Fatal("expected 1 MiB + 1 byte response to be rejected")
 	}
 }

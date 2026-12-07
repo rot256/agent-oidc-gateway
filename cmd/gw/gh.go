@@ -1136,7 +1136,7 @@ func execGHPRCreate(ctx context.Context, pf ghParsedOpts, opts cliOptions) int {
 		return code
 	}
 
-	if ucc := gwclient.GitUncommittedChangeCount(ctx, opts.cwd, opts.getenv); ucc == 1 {
+	if ucc, _ := gwclient.GitUncommittedChangeCount(ctx, opts.cwd, opts.getenv); ucc == 1 {
 		fmt.Fprintln(opts.stderr, "Warning: 1 uncommitted change")
 	} else if ucc > 1 {
 		fmt.Fprintf(opts.stderr, "Warning: %d uncommitted changes\n", ucc)
@@ -1751,7 +1751,10 @@ func runCILog(ctx context.Context, args []string, opts cliOptions) int {
 			return exitError
 		}
 		fmt.Fprintf(opts.stderr, "gw ci-log: %s\n", gwclient.SanitizeDisplayText(err.Error()))
-		return exitUsage
+		if errors.Is(err, gwclient.ErrRepoSelection) {
+			return exitUsage
+		}
+		return exitError
 	}
 
 	payload, err := gwclient.EncodeGitHubRequest(githubapi.CILogInput{
@@ -1788,7 +1791,7 @@ func runCILog(ctx context.Context, args []string, opts cliOptions) int {
 		}
 		fmt.Fprintf(opts.stderr, "gw ci-log: %s\n", gwclient.FormatGitHubAPIError(err))
 		if gwclient.IsMissingGrantError(err) {
-			return exitGHAuth
+			return exitMissingGrant
 		}
 		return exitError
 	}
