@@ -87,11 +87,19 @@ func (h *hookAuthorizer) VerifyOwnedPR(ctx context.Context, identity credservice
 	return h.Manager.VerifyOwnedPR(ctx, identity, cand, meta)
 }
 
+func (h *hookAuthorizer) VerifyCIRerun(ctx context.Context, identity credservice.Identity, cand *credservice.GitHubGrantCandidate, number int, meta credservice.OwnedPRMetadata) (*credservice.AuthorizationResult, error) {
+	if f := h.before.Load(); f != nil {
+		(*f)()
+	}
+	return h.Manager.VerifyCIRerun(ctx, identity, cand, number, meta)
+}
+
 // concFakeGitHub is a stateful fake GitHub REST API for acme/widgets that
 // records every request and lets a test intercept them.
 type concFakeGitHub struct {
-	t      *testing.T
-	srvURL string
+	t         *testing.T
+	srvURL    string
+	rerunHead string
 
 	mu       sync.Mutex
 	calls    []string    // "METHOD /path" in arrival order
@@ -106,8 +114,8 @@ type concFakeGitHub struct {
 // had returned; such a request must never reach the fake.
 const afterRevokeHeader = "X-Test-After-Revoke"
 
-func newConcFakeGitHub(t *testing.T) (*concFakeGitHub, *httptest.Server) {
-	f := &concFakeGitHub{t: t, perNum: map[int]int{}, prHeads: map[int]string{}, nextPR: 100}
+func newConcFakeGitHub(t *testing.T, identity credservice.Identity) (*concFakeGitHub, *httptest.Server) {
+	f := &concFakeGitHub{t: t, rerunHead: identity.BranchPrefix().String() + "fix", perNum: map[int]int{}, prHeads: map[int]string{}, nextPR: 100}
 	srv := httptest.NewServer(f)
 	f.srvURL = srv.URL
 	return f, srv
@@ -143,9 +151,11 @@ func (f *concFakeGitHub) numCount(n int) int {
 	return f.perNum[n]
 }
 
+var concRepoPath = "/repositories/" + strconv.FormatInt(githubrepo.ID("acme/widgets"), 10)
+
 func (f *concFakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
-	segs := strings.Split(strings.TrimPrefix(r.URL.Path, "/repos/acme/widgets"), "/")
+	segs := strings.Split(strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/repos/acme/widgets"), concRepoPath), "/")
 	num := 0
 	var request graphTestRequest
 	if r.URL.Path == "/graphql" {
@@ -192,14 +202,18 @@ func (f *concFakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("--- FAIL: TestWidget\n"))
 	case r.Method == http.MethodGet && path == "/repos/acme/widgets":
 		writeJSON(http.StatusOK, map[string]any{"id": githubrepo.ID("acme/widgets"), "full_name": "acme/widgets", "default_branch": "main"})
-	case path == "/repos/acme/widgets/actions/runs/100/logs":
+	case path == concRepoPath+"/actions/jobs/101/logs":
 		http.Redirect(w, r, f.srvURL+"/blob/logs.txt", http.StatusFound)
-	case r.Method == http.MethodGet && path == "/repos/acme/widgets/actions/runs/55":
+	case path == concRepoPath+"/actions/runs/100/jobs":
+		writeJSON(http.StatusOK, map[string]any{"jobs": []workflowJob{{ID: 101, RunID: 100, Name: "tests", Conclusion: "failure"}}})
+	case r.Method == http.MethodGet && strings.HasPrefix(path, concRepoPath+"/git/ref/tags/"):
+		w.WriteHeader(http.StatusNotFound)
+	case r.Method == http.MethodGet && path == concRepoPath+"/actions/runs/55":
 		writeJSON(http.StatusOK, map[string]any{
-			"id": 55, "event": "pull_request", "head_branch": "main", "head_sha": concHeadSHA,
+			"id": 55, "event": "push", "head_branch": f.rerunHead, "head_sha": concHeadSHA,
 			"head_repository": repoRef, "repository": repoRef,
 		})
-	case r.Method == http.MethodPost && path == "/repos/acme/widgets/actions/runs/55/rerun":
+	case r.Method == http.MethodPost && path == concRepoPath+"/actions/runs/55/rerun":
 		writeJSON(http.StatusCreated, map[string]any{})
 	case r.Method == http.MethodPost && path == "/repos/acme/widgets/pulls":
 		var in struct {
@@ -229,7 +243,7 @@ func (f *concFakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case num > 0 && len(segs) == 4 && segs[3] == "comments" && r.Method == http.MethodPost:
 		writeJSON(http.StatusCreated, map[string]any{"id": num, "body": "ok"})
 	case num > 0 && len(segs) == 4 && segs[3] == "comments":
-		writeJSON(http.StatusOK, []map[string]any{{"id": num, "body": "c"}})
+		writeJSON(http.StatusOK, []map[string]any{{"id": num, "node_id": "RC1", "body": "c", "created_at": fixtureDate, "updated_at": fixtureDate, "html_url": "https://github.com/acme/widgets/pull/1#discussion_r1"}})
 	case num > 0 && segs[1] == "issues":
 		writeJSON(http.StatusOK, map[string]any{"number": num, "title": "t", "state": "open"})
 	default:
@@ -358,7 +372,7 @@ var multiCallTools = []multiCallTool{
 			_, err := s.CIRerun(liveCtx(), CIRerunInput{Identity: g.identity, Repo: "acme/widgets", RunID: 55})
 			return err
 		},
-		first: func(int) string { return "GET /repos/acme/widgets/actions/runs/55" },
+		first: func(int) string { return "GET " + concRepoPath + "/actions/runs/55" },
 	},
 	{
 		name: "ci_log",
@@ -366,7 +380,10 @@ var multiCallTools = []multiCallTool{
 			_, err := s.CILog(liveCtx(), CILogInput{Identity: g.identity, Repo: "acme/widgets", RunID: 100})
 			return err
 		},
-		first: func(int) string { return "GET /repos/acme/widgets/actions/runs/100/logs" },
+		first: func(int) string { return "GET " + concRepoPath + "/actions/runs/100/jobs" },
+		preReauth: func(int) []string {
+			return []string{"GET " + concRepoPath + "/actions/runs/100/jobs", "GET " + concRepoPath + "/actions/jobs/101/logs"}
+		},
 	},
 }
 
@@ -377,7 +394,7 @@ func TestConcurrencyMultiCallToolsBaseline(t *testing.T) {
 		t.Run(tool.name, func(t *testing.T) {
 			mgr := newLiveManager(t)
 			g := grantLive(t, mgr, credservice.Identity{}, concAllPairs...)
-			fake, srv := newConcFakeGitHub(t)
+			fake, srv := newConcFakeGitHub(t, g.identity)
 			defer srv.Close()
 			svc := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv.URL), WithAllowInsecureHTTP())
 			n := 0
@@ -408,7 +425,7 @@ func TestConcurrencyRevokeStopsMultiCallTools(t *testing.T) {
 					mgr := newLiveManager(t)
 					hook := &hookAuthorizer{Manager: mgr}
 					g := grantLive(t, mgr, credservice.Identity{}, concAllPairs...)
-					fake, srv := newConcFakeGitHub(t)
+					fake, srv := newConcFakeGitHub(t, g.identity)
 					defer srv.Close()
 					svc := NewService(hook, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv.URL), WithAllowInsecureHTTP())
 					n := 0
@@ -448,7 +465,7 @@ func TestConcurrencyRevokeStopsMultiCallTools(t *testing.T) {
 			t.Run(tool.name+"/"+rk.name+"/in-flight", func(t *testing.T) {
 				mgr := newLiveManager(t)
 				g := grantLive(t, mgr, credservice.Identity{}, concAllPairs...)
-				fake, srv := newConcFakeGitHub(t)
+				fake, srv := newConcFakeGitHub(t, g.identity)
 				defer srv.Close()
 				svc := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv.URL), WithAllowInsecureHTTP())
 				n := 0
@@ -562,7 +579,7 @@ func TestConcurrencyToolsRacingRevoke(t *testing.T) {
 				[2]string{"github:comment", "acme/widgets"},
 				[2]string{"github:issue", "acme/widgets"},
 			)
-			fake, srv := newConcFakeGitHub(t)
+			fake, srv := newConcFakeGitHub(t, g.identity)
 
 			var revokeDone atomic.Bool
 			transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -729,7 +746,7 @@ func (d doneOnlyAuthorizer) Authorize(ctx context.Context, identity credservice.
 
 func noGoroutinesHeldByLiveGrant(t *testing.T, mgr *credservice.Manager, authz Authorizer) {
 	g := grantLive(t, mgr, credservice.Identity{}, concAllPairs...)
-	_, srv := newConcFakeGitHub(t)
+	_, srv := newConcFakeGitHub(t, g.identity)
 	defer srv.Close()
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	defer transport.CloseIdleConnections()
@@ -779,7 +796,7 @@ func TestConcurrencyOwnedPRsAcrossSessions(t *testing.T) {
 	mgr := newLiveManager(t)
 	a := grantLive(t, mgr, credservice.Identity{}, [2]string{"github:pr", "acme/widgets"})
 	b := grantLive(t, mgr, credservice.Identity{}, [2]string{"github:pr", "acme/widgets"})
-	fake, srv := newConcFakeGitHub(t)
+	fake, srv := newConcFakeGitHub(t, a.identity)
 	defer srv.Close()
 	svc := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv.URL), WithAllowInsecureHTTP())
 

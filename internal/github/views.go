@@ -19,8 +19,9 @@ const (
 	maxCollectionPages = 10
 	collectionPageSize = 100
 	actorFields        = `__typename login ... on User { id name }`
+	reactionFields     = `reactionGroups { content users { totalCount } }`
 	itemFields         = `id number title body state closed url authorAssociation createdAt updatedAt closedAt
-		author { ` + actorFields + ` } milestone { number title description dueOn }`
+		author { ` + actorFields + ` } milestone { number title description dueOn } ` + reactionFields
 	prFields = `additions deletions changedFiles isDraft merged mergedAt mergedBy { ` + actorFields + ` }
 		baseRefName baseRefOid headRefName headRefOid headRepository { id name }
 		headRepositoryOwner { __typename id login ... on User { name } }
@@ -36,10 +37,10 @@ const (
 var errResultLimit = errors.New("GitHub result exceeds limit")
 
 type graphConnection[T any] struct {
-	Nodes []T  `json:"nodes"`
+	Nodes []*T `json:"nodes"`
 	Total *int `json:"totalCount"`
 	Page  *struct {
-		Next   bool    `json:"hasNextPage"`
+		Next   *bool   `json:"hasNextPage"`
 		Cursor *string `json:"endCursor"`
 	} `json:"pageInfo"`
 }
@@ -52,13 +53,24 @@ type graphRepo[T any] struct {
 
 type viewQuery struct {
 	api.PRViewResult
-	StateReason  *string                                  `json:"stateReason"`
-	AssigneePage graphConnection[api.Actor]               `json:"assigneePage"`
-	LabelPage    graphConnection[api.Label]               `json:"labelPage"`
-	ProjectPage  graphConnection[api.ProjectItem]         `json:"projectPage"`
-	CommentPage  graphConnection[api.ConversationComment] `json:"commentPage"`
-	ReviewPage   graphConnection[api.Review]              `json:"reviewPage"`
-	RequestPage  graphConnection[api.ReviewRequest]       `json:"requestPage"`
+	Body                *string                                  `json:"body"`
+	Closed              *bool                                    `json:"closed"`
+	Additions           *int                                     `json:"additions"`
+	Deletions           *int                                     `json:"deletions"`
+	ChangedFiles        *int                                     `json:"changedFiles"`
+	Draft               *bool                                    `json:"isDraft"`
+	Merged              *bool                                    `json:"merged"`
+	CrossRepository     *bool                                    `json:"isCrossRepository"`
+	MaintainerCanModify *bool                                    `json:"maintainerCanModify"`
+	Reactions           json.RawMessage                          `json:"reactionGroups"`
+	Checks              headChecks                               `json:"checks"`
+	StateReason         *string                                  `json:"stateReason"`
+	AssigneePage        graphConnection[api.Actor]               `json:"assigneePage"`
+	LabelPage           graphConnection[api.Label]               `json:"labelPage"`
+	ProjectPage         graphConnection[api.ProjectItem]         `json:"projectPage"`
+	CommentPage         graphConnection[api.ConversationComment] `json:"commentPage"`
+	ReviewPage          graphConnection[api.Review]              `json:"reviewPage"`
+	RequestPage         graphConnection[viewReviewRequest]       `json:"requestPage"`
 }
 
 // Only fixed, provider-owned GraphQL selections reach GitHub. All selectors
@@ -99,7 +111,7 @@ const (
 		status: fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { optionId name } } } }`
 	commentSelection = `comments { nodes { ` + commentFields + ` } }`
 	reviewSelection  = `reviews { nodes { ` + reviewFields + ` } }`
-	requestSelection = `reviewRequests { nodes { requestedReviewer { __typename ... on User { login }
+	requestSelection = `reviewRequests { nodes { id requestedReviewer { __typename ... on User { login }
 		... on Team { name slug organization { login } } ... on Mannequin { login } ... on Bot { login } ... on EnterpriseTeam { name slug } } } }`
 )
 
@@ -120,6 +132,7 @@ type viewReader struct {
 	auth                    *credservice.AuthorizationResult
 	tool, owner, repo, item string
 	number                  int
+	itemID                  string
 	bytes                   int
 }
 
@@ -160,7 +173,7 @@ func (r *viewReader) countBytes(items any) error {
 	return nil
 }
 
-func viewPages[T any](r *viewReader, page graphConnection[T], selection string) ([]T, error) {
+func viewPages[T any](r *viewReader, page graphConnection[T], key func(T) string, next func(string) (graphConnection[T], error)) ([]T, error) {
 	if page.Total == nil || *page.Total < 0 {
 		return nil, ErrUpstream
 	}
@@ -169,21 +182,32 @@ func viewPages[T any](r *viewReader, page graphConnection[T], selection string) 
 		return nil, errResultLimit
 	}
 	out := make([]T, 0, total)
+	seenNodes := make(map[string]bool)
 	seenCursors := make(map[string]bool)
 	for n := 1; ; n++ {
-		if page.Page == nil || page.Total == nil || *page.Total != total || page.Nodes == nil || len(page.Nodes) > collectionPageSize || len(out)+len(page.Nodes) > total {
+		if page.Page == nil || page.Page.Next == nil || page.Total == nil || *page.Total != total || page.Nodes == nil ||
+			len(page.Nodes) > collectionPageSize || len(out)+len(page.Nodes) > total {
 			return nil, ErrUpstream
 		}
-		// An empty page contributes no result bytes. For other pages, excluding
-		// one array delimiter keeps this a lower bound on the final JSON size.
+		for _, node := range page.Nodes {
+			if node == nil {
+				return nil, ErrUpstream
+			}
+			id := key(*node)
+			if id == "" || seenNodes[id] {
+				return nil, ErrUpstream
+			}
+			seenNodes[id] = true
+			out = append(out, *node)
+		}
 		if len(page.Nodes) > 0 {
 			if err := r.countBytes(page.Nodes); err != nil {
 				return nil, err
 			}
+			// A repeated opening bracket is not part of the final result.
 			r.bytes--
 		}
-		out = append(out, page.Nodes...)
-		if !page.Page.Next {
+		if !*page.Page.Next {
 			if len(out) != total {
 				return nil, ErrUpstream
 			}
@@ -197,18 +221,34 @@ func viewPages[T any](r *viewReader, page graphConnection[T], selection string) 
 		}
 		cursor := *page.Page.Cursor
 		seenCursors[cursor] = true
-		var result *struct {
-			Page graphConnection[T] `json:"page"`
-		}
 		var err error
-		result, err = viewGraph[struct {
-			Page graphConnection[T] `json:"page"`
-		}](r, connectionSelection("page", selection, "cursor"), cursor)
+		page, err = next(cursor)
 		if err != nil {
 			return nil, err
 		}
-		page = result.Page
 	}
+}
+
+func itemPages[T any](r *viewReader, page graphConnection[T], selection string, key func(T) string) ([]T, error) {
+	type response struct {
+		ID   string             `json:"id"`
+		Page graphConnection[T] `json:"page"`
+	}
+	return viewPages(r, page, key, func(cursor string) (graphConnection[T], error) {
+		out, err := viewGraph[response](r, "id "+connectionSelection("page", selection, "cursor"), cursor)
+		if err != nil {
+			return graphConnection[T]{}, err
+		}
+		if out.ID != r.itemID {
+			return graphConnection[T]{}, ErrUpstream
+		}
+		return out.Page, nil
+	})
+}
+
+type viewReviewRequest struct {
+	api.ReviewRequest
+	ID string `json:"id"`
 }
 
 // IssueView projects one issue without querying other numbered resources.
@@ -242,7 +282,7 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 	}
 	item, tool, fields := "issue", "issue_view", itemFields+" stateReason"
 	if pr {
-		item, tool, fields = "pullRequest", "pr_view", itemFields+" "+prFields
+		item, tool, fields = "pullRequest", "pr_view", itemFields+" "+prFields+" "+checkSelection("")
 		fields += " " + connectionSelection("reviewPage", reviewSelection, "") + " " + connectionSelection("requestPage", requestSelection, "")
 	}
 	fields += " " + connectionSelection("assigneePage", assigneeSelection, "") + " " + connectionSelection("labelPage", labelSelection, "") + " " + connectionSelection("projectPage", projectSelection, "")
@@ -252,7 +292,7 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 		fields += " commentPage: comments { totalCount }"
 	}
 	pair := grants.Pair{Permission: "github:read", Target: grants.Target{Kind: grants.TargetRepoPR, Owner: owner, Repo: repo, PR: in.Number}}
-	auth, err := s.authorizePair(ctx, identity, tool, strings.ToLower(in.Repo), pair)
+	auth, err := s.authorizePair(ctx, identity, tool, pair)
 	if err != nil {
 		return nil, err
 	}
@@ -261,29 +301,69 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 	if err != nil {
 		return nil, err
 	}
-	if out.Number != in.Number || out.ID == "" || out.CommentPage.Total == nil || *out.CommentPage.Total < 0 || out.Title == "" || out.State == "" {
-		return nil, ErrUpstream
-	}
-	out.CommentsCount = *out.CommentPage.Total
-	if out.Assignees, err = viewPages(r, out.AssigneePage, assigneeSelection); err != nil {
+	if err := out.finishItem(in.Number, pr); err != nil {
 		return nil, err
 	}
-	if out.Labels, err = viewPages(r, out.LabelPage, labelSelection); err != nil {
+	r.itemID = out.ID
+	var itemResult any = &out.PRViewResult
+	if !pr {
+		itemResult = &api.IssueViewResult{ItemView: out.ItemView, StateReason: out.StateReason}
+	}
+	if err := r.countBytes(itemResult); err != nil {
 		return nil, err
 	}
-	if out.ProjectItems, err = viewPages(r, out.ProjectPage, projectSelection); err != nil {
+	if out.Assignees, err = itemPages(r, out.AssigneePage, assigneeSelection, func(a api.Actor) string {
+		if a.ID == nil || a.Login == "" {
+			return ""
+		}
+		return *a.ID
+	}); err != nil {
+		return nil, err
+	}
+	if out.Labels, err = itemPages(r, out.LabelPage, labelSelection, func(l api.Label) string {
+		if l.Name == "" || l.Color == "" {
+			return ""
+		}
+		return l.ID
+	}); err != nil {
+		return nil, err
+	}
+	if out.ProjectItems, err = itemPages(r, out.ProjectPage, projectSelection, func(p api.ProjectItem) string {
+		if p.Project.ID == "" || p.Project.Title == "" {
+			return ""
+		}
+		return p.ID
+	}); err != nil {
 		return nil, err
 	}
 	if pr {
-		if out.Reviews, err = viewPages(r, out.ReviewPage, reviewSelection); err != nil {
+		if out.Reviews, err = itemPages(r, out.ReviewPage, reviewSelection, func(v api.Review) string {
+			if v.State == "" || v.AuthorAssociation == "" {
+				return ""
+			}
+			return v.ID
+		}); err != nil {
 			return nil, err
 		}
-		if out.ReviewRequests, err = viewPages(r, out.RequestPage, requestSelection); err != nil {
+		requests, err := itemPages(r, out.RequestPage, requestSelection, func(v viewReviewRequest) string { return v.ID })
+		if err != nil {
+			return nil, err
+		}
+		out.ReviewRequests = make([]api.ReviewRequest, 0, len(requests))
+		for _, req := range requests {
+			out.ReviewRequests = append(out.ReviewRequests, req.ReviewRequest)
+		}
+		if out.StatusCheckRollup, err = r.statusChecks(out.Checks, out.HeadRefOID); err != nil {
 			return nil, err
 		}
 	}
 	if in.IncludeComments {
-		if out.Comments, err = viewPages(r, out.CommentPage, commentSelection); err != nil {
+		if out.Comments, err = itemPages(r, out.CommentPage, commentSelection, func(c api.ConversationComment) string {
+			if c.CreatedAt == "" || c.URL == "" || c.AuthorAssociation == "" {
+				return ""
+			}
+			return c.ID
+		}); err != nil {
 			return nil, err
 		}
 		if pr {
@@ -298,6 +378,39 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 	return out, nil
 }
 
+func (out *viewQuery) finishItem(number int, pr bool) error {
+	if out.Number != number || out.ID == "" || out.Title == "" || out.Body == nil || out.Closed == nil ||
+		out.State == "" || out.URL == "" || out.AuthorAssociation == "" || out.CreatedAt == "" || out.UpdatedAt == "" ||
+		len(out.Reactions) == 0 || out.CommentPage.Total == nil || *out.CommentPage.Total < 0 {
+		return ErrUpstream
+	}
+	if err := json.Unmarshal(out.Reactions, &out.ReactionGroups); err != nil {
+		return ErrUpstream
+	}
+	for _, reaction := range out.ReactionGroups {
+		if reaction.Content == "" || reaction.Users.TotalCount < 0 {
+			return ErrUpstream
+		}
+	}
+	out.ItemView.Body, out.ItemView.Closed = *out.Body, *out.Closed
+	out.CommentsCount = *out.CommentPage.Total
+	if !pr {
+		return nil
+	}
+	if out.Additions == nil || out.Deletions == nil || out.ChangedFiles == nil ||
+		*out.Additions < 0 || *out.Deletions < 0 || *out.ChangedFiles < 0 ||
+		out.Draft == nil || out.Merged == nil || out.CrossRepository == nil || out.MaintainerCanModify == nil ||
+		out.BaseRefName == "" || out.HeadRefName == "" || ValidateSHA(out.BaseRefOID) != nil ||
+		ValidateSHA(out.HeadRefOID) != nil || out.Mergeable == "" || out.MergeStateStatus == "" {
+		return ErrUpstream
+	}
+	prView := &out.PRViewResult
+	prView.Additions, prView.Deletions, prView.ChangedFiles = *out.Additions, *out.Deletions, *out.ChangedFiles
+	prView.IsDraft, prView.Merged = *out.Draft, *out.Merged
+	prView.IsCrossRepository, prView.MaintainerCanModify = *out.CrossRepository, *out.MaintainerCanModify
+	return nil
+}
+
 func (r *viewReader) reviewComments() ([]api.ReviewComment, error) {
 	out := []api.ReviewComment{}
 	seen := make(map[int64]bool)
@@ -306,7 +419,7 @@ func (r *viewReader) reviewComments() ([]api.ReviewComment, error) {
 		var items []api.ReviewComment
 		var more bool
 		_, err := r.service.doJSONPage(r.ctx, r.auth, r.tool, r.owner, r.repo, http.MethodGet,
-			[]string{"repos", r.owner, r.repo, "pulls", strconv.Itoa(r.number), "comments"}, query, nil, &items, &more)
+			append(repositoryPath(r.auth.RepoID), "pulls", strconv.Itoa(r.number), "comments"), query, nil, &items, &more)
 		if err != nil {
 			return nil, err
 		}
@@ -314,7 +427,7 @@ func (r *viewReader) reviewComments() ([]api.ReviewComment, error) {
 			return nil, ErrUpstream
 		}
 		for _, item := range items {
-			if item.ID <= 0 || seen[item.ID] {
+			if item.ID <= 0 || item.NodeID == "" || item.HTMLURL == "" || item.CreatedAt == "" || item.UpdatedAt == "" || seen[item.ID] {
 				return nil, ErrUpstream
 			}
 			seen[item.ID] = true

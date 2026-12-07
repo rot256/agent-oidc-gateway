@@ -94,6 +94,31 @@ func (s *stubAuth) Capabilities(_ context.Context, _ credservice.Identity) (*cre
 	}, nil
 }
 
+func (s *stubAuth) CaptureCIRerun(ctx context.Context, id credservice.Identity, owner, repo string) (*credservice.GitHubGrantCandidate, error) {
+	for _, p := range s.pairs {
+		if p.Permission != "github:ci-rerun" || !strings.EqualFold(p.Target.Owner, owner) || !strings.EqualFold(p.Target.Repo, repo) {
+			continue
+		}
+		auth, err := s.Authorize(ctx, id, p)
+		if err != nil {
+			return nil, err
+		}
+		return &credservice.PROwnershipCandidate{BranchPrefix: auth.BranchPrefix, SessionID: auth.SessionID, RepoID: auth.RepoID, FetchAuth: auth}, nil
+	}
+	return nil, credservice.ErrAccessDenied
+}
+
+func (s *stubAuth) VerifyCIRerun(ctx context.Context, id credservice.Identity, cand *credservice.GitHubGrantCandidate, number int, meta credservice.OwnedPRMetadata) (*credservice.AuthorizationResult, error) {
+	for _, p := range s.pairs {
+		if p.Permission == "github:ci-rerun" && (p.Target.Kind == grants.TargetRepo ||
+			p.Target.Kind == grants.TargetRepoBranch && p.Target.Branch == meta.HeadRef ||
+			p.Target.Kind == grants.TargetRepoPR && p.Target.PR == number) {
+			return s.Authorize(ctx, id, p)
+		}
+	}
+	return nil, credservice.ErrAccessDenied
+}
+
 func (s *stubAuth) CapturePROwnership(_ context.Context, _ credservice.Identity, owner, repo string, number int) (*credservice.PROwnershipCandidate, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -245,7 +270,7 @@ func TestCILog_CompressedAndExpandedSizeLimits(t *testing.T) {
 	if _, err := svcExpanded.CILog(context.Background(), CILogInput{
 		Identity: credservice.Identity{},
 		Repo:     "acme/widgets",
-		RunID:    100,
+		JobID:    100,
 	}); err == nil || !strings.Contains(err.Error(), "expanded size limit") {
 		t.Fatalf("expected expanded size limit error, got: %v", err)
 	}
@@ -259,7 +284,7 @@ func TestCILog_CompressedAndExpandedSizeLimits(t *testing.T) {
 	if _, err := svcCompressed.CILog(context.Background(), CILogInput{
 		Identity: credservice.Identity{},
 		Repo:     "acme/widgets",
-		RunID:    100,
+		JobID:    100,
 	}); err == nil || !strings.Contains(err.Error(), "compressed size limit") {
 		t.Fatalf("expected compressed size limit error, got: %v", err)
 	}
@@ -273,28 +298,13 @@ func TestCILog_CompressedAndExpandedSizeLimits(t *testing.T) {
 	res, err := svcOK.CILog(context.Background(), CILogInput{
 		Identity: credservice.Identity{},
 		Repo:     "acme/widgets",
-		RunID:    100,
+		JobID:    100,
 	})
 	if err != nil {
 		t.Fatalf("CILog within limits failed: %v", err)
 	}
 	if !res.Truncated || len(res.Excerpt) > 128 || !strings.Contains(res.Excerpt, "##[error] boom") {
 		t.Fatalf("unexpected excerpt result: %+v", res)
-	}
-}
-
-func TestCILog_SelectsFailedJobFromZip(t *testing.T) {
-	z := makeZip(t, map[string]string{
-		"0_lint.txt":  "lint ok\n",
-		"1_test.txt":  "running tests\n--- FAIL: TestWidget (0.01s)\n    widget_test.go:42: expected 2, got 3\n",
-		"2_build.txt": "build ok\n",
-	})
-	jobName, excerpt, truncated, err := extractFailedLogExcerpt(z, DefaultMaxExpandedLogBytes, DefaultMaxLogExcerptBytes)
-	if err != nil {
-		t.Fatalf("extractFailedLogExcerpt: %v", err)
-	}
-	if jobName != "1_test.txt" || truncated || !strings.Contains(excerpt, "TestWidget") || strings.Contains(excerpt, "lint ok") {
-		t.Fatalf("unexpected failed job selection: job=%q truncated=%v excerpt=%q", jobName, truncated, excerpt)
 	}
 }
 
@@ -345,8 +355,8 @@ func TestCIRerun_RefusesForbiddenTriggers(t *testing.T) {
 				Repo:     "acme/widgets",
 				RunID:    tc.run.ID,
 			})
-			if !errors.Is(err, ErrPolicyDenied) {
-				t.Fatalf("expected ErrPolicyDenied for %s, got: %v", tc.name, err)
+			if !errors.Is(err, credservice.ErrAccessDenied) {
+				t.Fatalf("expected credservice.ErrAccessDenied for %s, got: %v", tc.name, err)
 			}
 			if rerunCalled {
 				t.Fatalf("POST /rerun was called despite forbidden trigger %s", tc.name)
@@ -459,7 +469,7 @@ func TestCIRerun_PushRequiresOwnPrefixAndNoCurrentTag(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.Method + " " + r.URL.Path {
-				case "GET /repos/acme/widgets/actions/runs/99":
+				case "GET /repositories/1001/actions/runs/99":
 					_ = json.NewEncoder(w).Encode(map[string]any{
 						"id":              99,
 						"event":           "push",
@@ -467,7 +477,7 @@ func TestCIRerun_PushRequiresOwnPrefixAndNoCurrentTag(t *testing.T) {
 						"head_repository": map[string]any{"id": 1001, "full_name": "acme/widgets"},
 						"repository":      map[string]any{"id": 1001, "full_name": "acme/widgets"},
 					})
-				case "GET /repos/acme/widgets/git/ref/tags/" + tc.headBranch:
+				case "GET /repositories/1001/git/ref/tags/" + tc.headBranch:
 					tagLookups.Add(1)
 					if tc.tagStatus == 0 {
 						t.Error("unexpected tag lookup")
@@ -479,7 +489,7 @@ func TestCIRerun_PushRequiresOwnPrefixAndNoCurrentTag(t *testing.T) {
 					// Even an existing branch cannot authorize a name outside the prefix.
 					t.Error("unexpected branch lookup")
 					_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/" + tc.headBranch})
-				case "POST /repos/acme/widgets/actions/runs/99/rerun":
+				case "POST /repositories/1001/actions/runs/99/rerun":
 					reruns.Add(1)
 					w.WriteHeader(http.StatusCreated)
 				default:
@@ -499,8 +509,8 @@ func TestCIRerun_PushRequiresOwnPrefixAndNoCurrentTag(t *testing.T) {
 				if err == nil || reruns.Load() != 0 {
 					t.Fatalf("want refusal without POST, got reruns=%d err=%v", reruns.Load(), err)
 				}
-				if tc.tagStatus != http.StatusServiceUnavailable && !errors.Is(err, ErrPolicyDenied) {
-					t.Fatalf("err = %v, want ErrPolicyDenied", err)
+				if tc.tagStatus != http.StatusServiceUnavailable && !errors.Is(err, credservice.ErrAccessDenied) {
+					t.Fatalf("err = %v, want credservice.ErrAccessDenied", err)
 				}
 			}
 			if got, want := tagLookups.Load(), tc.tagStatus != 0; (got == 1) != want || got > 1 {
@@ -551,19 +561,28 @@ func TestCIRerun_BranchGrantChecksHeadRepository(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch {
-				case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/actions/runs/9":
+				case r.Method == http.MethodGet && r.URL.Path == "/repositories/1001/actions/runs/9":
 					run := map[string]any{
-						"id":            9,
-						"event":         event,
-						"head_branch":   "agent/workspace-00000000/fix",
-						"pull_requests": []any{},
-						"repository":    map[string]any{"id": 1001, "full_name": "acme/widgets"},
+						"id":          9,
+						"event":       event,
+						"head_branch": "agent/workspace-00000000/fix",
+						"pull_requests": []any{map[string]any{"number": 7,
+							"head": map[string]any{"ref": "agent/workspace-00000000/fix", "repo": map[string]any{"id": 1001}},
+							"base": map[string]any{"ref": "main", "repo": map[string]any{"id": 1001}},
+						}},
+						"repository": map[string]any{"id": 1001, "full_name": "acme/widgets"},
 					}
 					if tc.headRepo != nil {
 						run["head_repository"] = tc.headRepo
 					}
 					_ = json.NewEncoder(w).Encode(run)
-				case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/widgets/actions/runs/9/rerun":
+				case r.URL.Path == "/repositories/1001":
+					_ = json.NewEncoder(w).Encode(ghRepo{ID: 1001, FullName: "acme/widgets", DefaultBranch: "main"})
+				case r.URL.Path == "/repositories/1001/pulls/7":
+					repo := &ghRunRepo{ID: 1001, FullName: "acme/widgets"}
+					_ = json.NewEncoder(w).Encode(ghPullRequest{Number: 7,
+						Head: ghPRRef{Ref: "agent/workspace-00000000/fix", Repo: repo}, Base: ghPRRef{Ref: "main", Repo: repo}})
+				case r.Method == http.MethodPost && r.URL.Path == "/repositories/1001/actions/runs/9/rerun":
 					rerunCalled.Store(true)
 					w.WriteHeader(http.StatusCreated)
 				default:
@@ -699,7 +718,6 @@ func TestPRMergeGuards(t *testing.T) {
 	const (
 		sha1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 		sha2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-		head = "agent/workspace-00000000/fix"
 	)
 	for _, tc := range []struct {
 		name, freshBase, freshSHA, expected string
@@ -715,6 +733,11 @@ func TestPRMergeGuards(t *testing.T) {
 		{name: "guarded merge", freshBase: "main", freshSHA: sha1, expected: strings.ToUpper(sha1), ownedGrant: true, wantReads: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			mgr := newLiveManager(t, credservice.WithGitHubRepoResolver(func(context.Context, string) (int64, error) {
+				return 1001, nil
+			}))
+			id := enrollGitHub(t, mgr)
+			head := id.BranchPrefix().String() + "fix"
 			var reads, writes atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -752,8 +775,9 @@ func TestPRMergeGuards(t *testing.T) {
 			if tc.ownedGrant {
 				pairs = append(pairs, [2]string{"github:pr", "acme/widgets@" + head})
 			}
-			svc, _ := newTestService(t, srv.URL, nil, pairs...)
-			res, err := svc.PRMerge(context.Background(), PRMergeInput{Repo: "acme/widgets", Number: 42, Method: "squash", ExpectedHeadSHA: tc.expected})
+			grantLive(t, mgr, id, pairs...)
+			svc := NewService(mgr, nil, WithBaseURL(srv.URL), WithAllowInsecureHTTP())
+			res, err := svc.PRMerge(context.Background(), PRMergeInput{Identity: id, Repo: "acme/widgets", Number: 42, Method: "squash", ExpectedHeadSHA: tc.expected})
 			if !errors.Is(err, tc.wantErr) || reads.Load() != tc.wantReads {
 				t.Fatalf("merge: %+v, %v, %d reads; want error %v and %d reads", res, err, reads.Load(), tc.wantErr, tc.wantReads)
 			}
@@ -1063,7 +1087,7 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 		_, err := svc.CILog(context.Background(), CILogInput{
 			Identity: credservice.Identity{},
 			Repo:     "acme/widgets",
-			RunID:    100,
+			JobID:    100,
 		})
 		if !errors.Is(err, credservice.ErrAccessDenied) {
 			t.Fatalf("CILog err = %v, want ErrAccessDenied", err)
@@ -1082,7 +1106,7 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			switch {
-			case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/actions/runs/55":
+			case r.Method == http.MethodGet && r.URL.Path == "/repositories/1001/actions/runs/55":
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"id":              55,
 					"event":           "push",
@@ -1091,7 +1115,7 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 					"head_repository": map[string]any{"id": 1001, "full_name": "acme/widgets"},
 					"repository":      map[string]any{"id": 1001, "full_name": "acme/widgets"},
 				})
-			case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/git/ref/tags/agent/workspace-00000000/fix":
+			case r.Method == http.MethodGet && r.URL.Path == "/repositories/1001/git/ref/tags/agent/workspace-00000000/fix":
 				auth.revoke()
 				w.WriteHeader(http.StatusNotFound)
 			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/rerun"):

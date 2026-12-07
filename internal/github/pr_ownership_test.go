@@ -420,7 +420,7 @@ func TestPROwnership_CandidateGrantCancellationAndReselection(t *testing.T) {
 	defer srvNoHit.Close()
 	svcNoHit := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srvNoHit.URL), WithAllowInsecureHTTP())
 	var out ghPullRequest
-	if _, err := svcNoHit.doOwnedPRFetch(liveCtx(), cand, "pr_comment", "acme", "widgets", []string{"repos", "acme", "widgets", "pulls", "10"}, &out); !errors.Is(err, credservice.ErrAccessDenied) {
+	if _, err := svcNoHit.fetchWithCandidate(liveCtx(), cand, "pr_comment", "acme", "widgets", []string{"repos", "acme", "widgets", "pulls", "10"}, &out); !errors.Is(err, credservice.ErrAccessDenied) {
 		t.Fatalf("doOwnedPRFetch after candidate revoke: err = %v, want ErrAccessDenied", err)
 	}
 	if hits.Load() != 0 {

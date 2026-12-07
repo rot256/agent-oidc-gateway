@@ -44,18 +44,20 @@ separate from conversation comments and inline review comments.
 
 ## View fields
 
-The gateway makes these native `gh --json` fields available to a client. A
-client must format the fields to match gh, including author and review
-objects. Request `include_comments` to use `comments`.
+Views return structured author, review, check, and reaction data. Set
+`include_comments` to load conversation comments and pull request inline
+review comments.
 
 - Issue and PR views provide `assignees`, `author`, `body`, `closed`,
   `closedAt`, `comments`, `createdAt`, `id`, `labels`, `milestone`, `number`,
-  `projectItems`, `state`, `title`, `updatedAt`, and `url`.
+  `projectItems`, `reactionGroups`, `state`, `title`, `updatedAt`, and `url`.
+  Issue views also provide `stateReason`.
 - PR views also provide `additions`, `autoMergeRequest`, `baseRefName`,
   `changedFiles`, `deletions`, `headRefName`, `headRefOid`, `headRepository`,
   `headRepositoryOwner`, `isCrossRepository`, `isDraft`, `maintainerCanModify`,
   `mergeable`, `mergeCommit`, `mergedAt`, `mergedBy`, `mergeStateStatus`,
-  `potentialMergeCommit`, `reviewDecision`, `reviewRequests`, and `reviews`.
+  `potentialMergeCommit`, `reviewComments`, `reviewDecision`, `reviewRequests`,
+  `reviews`, and `statusCheckRollup`. Checks refer to the displayed head commit.
 - Run results provide `name`, `displayTitle`, `headBranch`, `headSha`,
   `createdAt`, `updatedAt`, `startedAt`, `status`, `conclusion`, `event`,
   `number`, `databaseId`, `workflowDatabaseId`, `workflowName`, and `url`.
@@ -68,9 +70,12 @@ legacy `projectCards`.
 ## Workflow runs and logs
 
 `ci-runs` defaults to 20 results and accepts up to 100. `workflow` can be an
-ID, a file name, or an unambiguous active workflow name. `ci-log` returns an
-excerpt, not the full log. For a run it favors archived logs with failure
-markers. If `truncated` is true, the returned text hit the excerpt limit.
-The gateway bounds the archive download and expansion and does not send its
-GitHub credentials to the archive host. `ci-rerun` only requests a whole-run
-rerun and does not dispatch workflows.
+ID, a file name, or an unambiguous active workflow name. Historical runs
+retain their recorded names when the workflow is unavailable.
+
+`ci-log` returns a bounded excerpt. For a run it uses logs from jobs that
+GitHub reports as failed. Use a job ID to read that job's log directly.
+`truncated` indicates that the excerpt or job limit was reached.
+
+`ci-rerun` requests a whole-run rerun for an owned branch push or an owned
+pull request in the same repository.

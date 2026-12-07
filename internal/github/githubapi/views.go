@@ -22,6 +22,7 @@ type ItemView struct {
 	CreatedAt         string                `json:"createdAt"`
 	UpdatedAt         string                `json:"updatedAt"`
 	ClosedAt          *string               `json:"closedAt"`
+	ReactionGroups    []ReactionGroup       `json:"reactionGroups"`
 	CommentsCount     int                   `json:"commentsCount"`
 	Comments          []ConversationComment `json:"comments"`
 }
@@ -57,6 +58,7 @@ type PRViewResult struct {
 	Reviews              []Review          `json:"reviews"`
 	ReviewRequests       []ReviewRequest   `json:"reviewRequests"`
 	ReviewComments       []ReviewComment   `json:"reviewComments"`
+	StatusCheckRollup    []CheckContext    `json:"statusCheckRollup"`
 }
 
 type Actor struct {
@@ -184,4 +186,30 @@ type AutoMergeRequest struct {
 	MergeMethod    string  `json:"mergeMethod"`
 	EnabledAt      string  `json:"enabledAt"`
 	EnabledBy      *Actor  `json:"enabledBy"`
+}
+
+// CheckContext carries a GitHub CheckRun or StatusContext. The type identifies
+// which fields apply, and a pending check can have a null conclusion or time.
+type CheckContext struct {
+	Type string `json:"__typename"`
+	*CheckRun
+	*StatusContext
+}
+
+type CheckRun struct {
+	Name         *string `json:"name"`
+	WorkflowName *string `json:"workflowName"`
+	Status       *string `json:"status"`
+	Conclusion   *string `json:"conclusion"`
+	StartedAt    *string `json:"startedAt"`
+	CompletedAt  *string `json:"completedAt"`
+	DetailsURL   *string `json:"detailsUrl"`
+}
+
+type StatusContext struct {
+	Context     *string `json:"context"`
+	State       *string `json:"state"`
+	TargetURL   *string `json:"targetUrl"`
+	CreatedAt   *string `json:"createdAt"`
+	Description *string `json:"description"`
 }

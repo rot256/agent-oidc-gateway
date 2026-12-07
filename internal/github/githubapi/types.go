@@ -121,12 +121,7 @@ type IssueMutationResult struct {
 }
 
 type CommentResult struct {
-	ID                int64  `json:"id"`
-	Author            string `json:"author"`
-	AuthorAssociation string `json:"author_association"`
-	Body              string `json:"body"`
-	HTMLURL           string `json:"html_url"`
-	CreatedAt         string `json:"created_at"`
+	HTMLURL string `json:"html_url"`
 }
 
 type PRMergeResult struct {

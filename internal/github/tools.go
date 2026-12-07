@@ -177,21 +177,13 @@ func (i ghIssue) isPullRequest() bool {
 }
 
 type ghComment struct {
-	ID                int64  `json:"id"`
-	User              ghUser `json:"user"`
-	AuthorAssociation string `json:"author_association"`
-	Body              string `json:"body"`
-	HTMLURL           string `json:"html_url"`
-	CreatedAt         string `json:"created_at"`
+	HTMLURL string `json:"html_url"`
 }
 
 type ghPRRef struct {
-	Ref  string `json:"ref"`
-	SHA  string `json:"sha"`
-	Repo *struct {
-		ID       int64  `json:"id"`
-		FullName string `json:"full_name"`
-	} `json:"repo"`
+	Ref  string     `json:"ref"`
+	SHA  string     `json:"sha"`
+	Repo *ghRunRepo `json:"repo"`
 }
 
 type ghPullRequest struct {
@@ -291,71 +283,13 @@ func (s *Service) authorizeForTool(ctx context.Context, identity credservice.Ide
 	return auth, nil
 }
 
-func (s *Service) authorizePair(ctx context.Context, identity credservice.Identity, tool, canonRepo string, pair grants.Pair) (*credservice.AuthorizationResult, error) {
+func (s *Service) authorizePair(ctx context.Context, identity credservice.Identity, tool string, pair grants.Pair) (*credservice.AuthorizationResult, error) {
 	auth, err := s.authorizeForTool(ctx, identity, pair)
 	if err != nil {
-		s.logWarn("github_tool_denied", "tool", tool, "repo", canonRepo, "reason", "access_denied")
+		s.logWarn("github_tool_denied", "tool", tool, "reason", "access_denied")
 		return nil, err
 	}
 	return auth, nil
-}
-
-// CILog fetches a workflow run or job log server-side without forwarding the
-// GitHub token to redirect targets, bounds compressed and expanded sizes, and
-// returns an excerpt of the failed job (requires github:read).
-func (s *Service) CILog(ctx context.Context, in CILogInput) (*CILogResult, error) {
-	if err := s.checkReady(); err != nil {
-		return nil, err
-	}
-	ctx = context.WithValue(ctx, toolRepositoryKey{}, new(int64))
-	owner, repo, err := ValidateRepo(in.Repo)
-	if err != nil {
-		return nil, err
-	}
-	if (in.RunID <= 0 && in.JobID <= 0) || in.RunID < 0 || in.JobID < 0 {
-		return nil, fmt.Errorf("%w: run_id or job_id must be a positive integer", ErrInvalidInput)
-	}
-	if in.RunID > 0 && in.JobID > 0 {
-		return nil, fmt.Errorf("%w: specify either run_id or job_id, not both", ErrInvalidInput)
-	}
-
-	canonRepo := strings.ToLower(owner + "/" + repo)
-	pair := grants.Pair{
-		Permission: "github:read",
-		Target:     grants.Target{Kind: grants.TargetRepo, Owner: owner, Repo: repo},
-	}
-	auth, err := s.authorizePair(ctx, in.Identity, "ci_log", canonRepo, pair)
-	if err != nil {
-		return nil, err
-	}
-
-	var segments []string
-	if in.JobID > 0 {
-		segments = []string{"repos", owner, repo, "actions", "jobs", strconv.FormatInt(in.JobID, 10), "logs"}
-	} else {
-		segments = []string{"repos", owner, repo, "actions", "runs", strconv.FormatInt(in.RunID, 10), "logs"}
-	}
-
-	reauth := func() (*credservice.AuthorizationResult, error) {
-		return s.authorizePair(ctx, in.Identity, "ci_log", canonRepo, pair)
-	}
-	raw, err := s.fetchLogBytes(ctx, auth, reauth, "ci_log", owner, repo, segments)
-	if err != nil {
-		return nil, err
-	}
-
-	jobName, excerpt, truncated, err := extractFailedLogExcerpt(raw, s.maxExpandedLogBytes, s.maxLogExcerptBytes)
-	if err != nil {
-		return nil, err
-	}
-
-	return &CILogResult{
-		RunID:     in.RunID,
-		JobID:     in.JobID,
-		JobName:   jobName,
-		Excerpt:   excerpt,
-		Truncated: truncated,
-	}, nil
 }
 
 // IssueComment posts a comment on a GitHub issue, refusing pull requests (requires github:comment).
@@ -375,12 +309,11 @@ func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*Comm
 		return nil, fmt.Errorf("%w: comment body is required", ErrInvalidInput)
 	}
 
-	canonRepo := strings.ToLower(owner + "/" + repo)
 	pair := grants.Pair{
 		Permission: "github:comment",
 		Target:     grants.Target{Kind: grants.TargetRepoPR, Owner: owner, Repo: repo, PR: in.Number},
 	}
-	auth, err := s.authorizePair(ctx, in.Identity, "issue_comment", canonRepo, pair)
+	auth, err := s.authorizePair(ctx, in.Identity, "issue_comment", pair)
 	if err != nil {
 		return nil, err
 	}
@@ -395,11 +328,11 @@ func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*Comm
 		return nil, ErrUpstream
 	}
 	if existing.isPullRequest() {
-		s.logWarn("github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", "issue_comment", "repo", canonRepo, "reason", "target_is_pull_request")
+		s.logWarn("github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", "issue_comment", "reason", "target_is_pull_request")
 		return nil, fmt.Errorf("%w: #%d is a pull request, not an issue", ErrPolicyDenied, in.Number)
 	}
 
-	auth, err = s.authorizePair(ctx, in.Identity, "issue_comment", canonRepo, pair)
+	auth, err = s.authorizePair(ctx, in.Identity, "issue_comment", pair)
 	if err != nil {
 		return nil, err
 	}
@@ -416,14 +349,7 @@ func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*Comm
 	if err != nil {
 		return nil, err
 	}
-	return &CommentResult{
-		ID:                created.ID,
-		Author:            created.User.Login,
-		AuthorAssociation: created.AuthorAssociation,
-		Body:              created.Body,
-		HTMLURL:           created.HTMLURL,
-		CreatedAt:         created.CreatedAt,
-	}, nil
+	return &CommentResult{HTMLURL: created.HTMLURL}, nil
 }
 
 // IssueCreate opens a new issue (requires github:issue).
@@ -440,8 +366,7 @@ func (s *Service) IssueCreate(ctx context.Context, in IssueCreateInput) (*IssueM
 		return nil, fmt.Errorf("%w: issue title is required", ErrInvalidInput)
 	}
 
-	canonRepo := strings.ToLower(owner + "/" + repo)
-	auth, err := s.authorizePair(ctx, in.Identity, "issue_create", canonRepo, grants.Pair{
+	auth, err := s.authorizePair(ctx, in.Identity, "issue_create", grants.Pair{
 		Permission: "github:issue",
 		Target:     grants.Target{Kind: grants.TargetRepo, Owner: owner, Repo: repo},
 	})
@@ -449,15 +374,13 @@ func (s *Service) IssueCreate(ctx context.Context, in IssueCreateInput) (*IssueM
 		return nil, err
 	}
 
-	payload := struct {
-		Title  string   `json:"title"`
-		Body   string   `json:"body,omitempty"`
-		Labels []string `json:"labels,omitempty"`
-	}{
-		Title:  in.Title,
-		Body:   in.Body,
-		Labels: in.Labels,
+	if len(in.Labels) != 0 {
+		return s.createLabeledIssue(ctx, auth, owner, repo, in)
 	}
+	payload := struct {
+		Title string `json:"title"`
+		Body  string `json:"body"`
+	}{Title: in.Title, Body: in.Body}
 
 	var created ghIssue
 	_, err = s.doJSON(ctx, auth, "issue_create", owner, repo, http.MethodPost,
@@ -495,12 +418,11 @@ func (s *Service) IssueSetState(ctx context.Context, in IssueSetStateInput) (*Is
 		return nil, fmt.Errorf("%w: invalid state_reason %q", ErrInvalidInput, in.StateReason)
 	}
 
-	canonRepo := strings.ToLower(owner + "/" + repo)
 	pair := grants.Pair{
 		Permission: "github:issue",
 		Target:     grants.Target{Kind: grants.TargetRepoPR, Owner: owner, Repo: repo, PR: in.Number},
 	}
-	auth, err := s.authorizePair(ctx, in.Identity, "issue_set_state", canonRepo, pair)
+	auth, err := s.authorizePair(ctx, in.Identity, "issue_set_state", pair)
 	if err != nil {
 		return nil, err
 	}
@@ -515,7 +437,7 @@ func (s *Service) IssueSetState(ctx context.Context, in IssueSetStateInput) (*Is
 		return nil, ErrUpstream
 	}
 	if existing.isPullRequest() {
-		s.logWarn("github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", "issue_set_state", "repo", canonRepo, "reason", "target_is_pull_request")
+		s.logWarn("github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", "issue_set_state", "reason", "target_is_pull_request")
 		return nil, fmt.Errorf("%w: #%d is a pull request, not an issue", ErrPolicyDenied, in.Number)
 	}
 	if existing.State == in.State {
@@ -523,7 +445,7 @@ func (s *Service) IssueSetState(ctx context.Context, in IssueSetStateInput) (*Is
 			StateReason: existing.StateReason, HTMLURL: existing.HTMLURL, Outcome: api.StateUnchanged}, nil
 	}
 
-	auth, err = s.authorizePair(ctx, in.Identity, "issue_set_state", canonRepo, pair)
+	auth, err = s.authorizePair(ctx, in.Identity, "issue_set_state", pair)
 	if err != nil {
 		return nil, err
 	}
@@ -580,13 +502,13 @@ func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*PRMutationRe
 		Permission: "github:pr",
 		Target:     grants.Target{Kind: grants.TargetRepoBranch, Owner: owner, Repo: repo, Branch: in.Head},
 	}
-	auth, err := s.authorizePair(ctx, in.Identity, "pr_create", canonRepo, pair)
+	auth, err := s.authorizePair(ctx, in.Identity, "pr_create", pair)
 	if err != nil {
 		return nil, err
 	}
 
 	if !auth.BranchPrefix.OwnsBranch(in.Head) {
-		s.logWarn("github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", "pr_create", "repo", canonRepo, "reason", "head_prefix_mismatch")
+		s.logWarn("github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", "pr_create", "reason", "head_prefix_mismatch")
 		return nil, fmt.Errorf("%w: head branch must be under %s", ErrPolicyDenied, auth.BranchPrefix.String())
 	}
 
@@ -613,7 +535,7 @@ func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*PRMutationRe
 		return nil, err
 	}
 
-	auth, err = s.authorizePair(ctx, in.Identity, "pr_create", canonRepo, pair)
+	auth, err = s.authorizePair(ctx, in.Identity, "pr_create", pair)
 	if err != nil {
 		return nil, err
 	}
@@ -653,7 +575,7 @@ func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*PRMutationRe
 
 func (s *Service) checkPRBaseAllowed(auth *credservice.AuthorizationResult, tool, canonRepo, base, defaultBranch string) error {
 	if base != defaultBranch {
-		s.logWarn("github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", tool, "repo", canonRepo, "reason", "non_default_base")
+		s.logWarn("github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", tool, "reason", "non_default_base")
 		return fmt.Errorf("%w: base branch must be the repository default branch %q", ErrPolicyDenied, defaultBranch)
 	}
 	ghCfg, _, cfgErr := s.githubConfig()
@@ -661,7 +583,7 @@ func (s *Service) checkPRBaseAllowed(auth *credservice.AuthorizationResult, tool
 		return cfgErr
 	}
 	if rp, ok := ghCfg.Repos[canonRepo]; ok && len(rp.AllowedBases) > 0 && !slices.Contains(rp.AllowedBases, base) {
-		s.logWarn("github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", tool, "repo", canonRepo, "reason", "base_not_allowed")
+		s.logWarn("github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", tool, "reason", "base_not_allowed")
 		return fmt.Errorf("%w: base branch %q is not allowed for %s", ErrPolicyDenied, base, canonRepo)
 	}
 	return nil
@@ -671,9 +593,9 @@ var errOwnedPRDenied = fmt.Errorf("%w: pull request is not accessible", ErrPolic
 
 func ownedPRDenied(_ int) error { return errOwnedPRDenied }
 
-func (s *Service) doOwnedPRFetch(
+func (s *Service) fetchWithCandidate(
 	ctx context.Context,
-	cand *credservice.PROwnershipCandidate,
+	cand *credservice.GitHubGrantCandidate,
 	tool, owner, repo string,
 	segments []string,
 	dst any,
@@ -708,7 +630,7 @@ func (s *Service) authorizeOwnedPR(ctx context.Context, identity credservice.Ide
 	canonRepo := strings.ToLower(owner + "/" + repo)
 	cand, err := s.auth.CapturePROwnership(ctx, identity, owner, repo, number)
 	if err != nil {
-		s.logWarn("github_tool_denied", "tool", tool, "repo", canonRepo, "reason", "access_denied")
+		s.logWarn("github_tool_denied", "tool", tool, "reason", "access_denied")
 		return nil, ownedPR{}, err
 	}
 	if id, ok := ctx.Value(toolRepositoryKey{}).(*int64); ok {
@@ -721,7 +643,7 @@ func (s *Service) authorizeOwnedPR(ctx context.Context, identity credservice.Ide
 	// Fetch repository default-branch policy first so the PR metadata check
 	// runs immediately before the mutation with no intervening round trips.
 	var repoInfo ghRepo
-	if _, err := s.doOwnedPRFetch(ctx, cand, tool, owner, repo, []string{"repos", owner, repo}, &repoInfo); err != nil {
+	if _, err := s.fetchWithCandidate(ctx, cand, tool, owner, repo, []string{"repos", owner, repo}, &repoInfo); err != nil {
 		return nil, ownedPR{}, err
 	}
 	if repoInfo.ID != cand.RepoID {
@@ -737,32 +659,32 @@ func (s *Service) authorizeOwnedPR(ctx context.Context, identity credservice.Ide
 	// foreign, or ungranted PRs return the same denial with no branch or
 	// existence metadata.
 	var pr ghPullRequest
-	_, err = s.doOwnedPRFetch(ctx, cand, tool, owner, repo,
+	_, err = s.fetchWithCandidate(ctx, cand, tool, owner, repo,
 		[]string{"repos", owner, repo, "pulls", strconv.Itoa(number)}, &pr)
 	if err != nil {
 		var apiErr *APIError
 		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
-			s.logWarn("github_tool_denied", "session", cand.SessionID, "tool", tool, "repo", canonRepo, "reason", "pr_not_accessible")
+			s.logWarn("github_tool_denied", "session", cand.SessionID, "tool", tool, "reason", "pr_not_accessible")
 			return nil, ownedPR{}, ownedPRDenied(number)
 		}
 		return nil, ownedPR{}, err
 	}
 	if pr.Number != number || pr.Head.Repo == nil || pr.Head.Repo.ID != cand.RepoID ||
 		!strings.EqualFold(strings.TrimSpace(pr.Head.Repo.FullName), canonRepo) {
-		s.logWarn("github_tool_denied", "session", cand.SessionID, "tool", tool, "repo", canonRepo, "reason", "head_repo_mismatch")
+		s.logWarn("github_tool_denied", "session", cand.SessionID, "tool", tool, "reason", "head_repo_mismatch")
 		return nil, ownedPR{}, ownedPRDenied(number)
 	}
 	if pr.Base.Repo == nil || pr.Base.Repo.ID != cand.RepoID ||
 		!strings.EqualFold(strings.TrimSpace(pr.Base.Repo.FullName), canonRepo) {
-		s.logWarn("github_tool_denied", "session", cand.SessionID, "tool", tool, "repo", canonRepo, "reason", "base_repo_mismatch")
+		s.logWarn("github_tool_denied", "session", cand.SessionID, "tool", tool, "reason", "base_repo_mismatch")
 		return nil, ownedPR{}, ownedPRDenied(number)
 	}
 	if ValidateBranch(owner, repo, pr.Head.Ref) != nil || !cand.BranchPrefix.OwnsBranch(pr.Head.Ref) {
-		s.logWarn("github_tool_denied", "session", cand.SessionID, "tool", tool, "repo", canonRepo, "reason", "head_prefix_mismatch")
+		s.logWarn("github_tool_denied", "session", cand.SessionID, "tool", tool, "reason", "head_prefix_mismatch")
 		return nil, ownedPR{}, ownedPRDenied(number)
 	}
 	if ValidateBranch(owner, repo, pr.Base.Ref) != nil {
-		s.logWarn("github_tool_denied", "session", cand.SessionID, "tool", tool, "repo", canonRepo, "reason", "invalid_base_branch")
+		s.logWarn("github_tool_denied", "session", cand.SessionID, "tool", tool, "reason", "invalid_base_branch")
 		return nil, ownedPR{}, ownedPRDenied(number)
 	}
 
@@ -777,7 +699,7 @@ func (s *Service) authorizeOwnedPR(ctx context.Context, identity credservice.Ide
 	// VerifyOwnedPR runs locally with zero network round trips.
 	auth, err := s.auth.VerifyOwnedPR(credservice.WithoutGrantActivity(ctx), identity, cand, meta)
 	if err != nil {
-		s.logWarn("github_tool_denied", "session", cand.SessionID, "tool", tool, "repo", canonRepo, "reason", "access_denied")
+		s.logWarn("github_tool_denied", "session", cand.SessionID, "tool", tool, "reason", "access_denied")
 		if errors.Is(err, credservice.ErrPRNotOwned) {
 			return nil, ownedPR{}, ownedPRDenied(number)
 		}
@@ -788,7 +710,7 @@ func (s *Service) authorizeOwnedPR(ctx context.Context, identity credservice.Ide
 	}
 	auth, err = s.auth.VerifyOwnedPR(ctx, identity, cand, meta)
 	if err != nil {
-		s.logWarn("github_tool_denied", "session", cand.SessionID, "tool", tool, "repo", canonRepo, "reason", "access_denied")
+		s.logWarn("github_tool_denied", "session", cand.SessionID, "tool", tool, "reason", "access_denied")
 		if errors.Is(err, credservice.ErrPRNotOwned) {
 			return nil, ownedPR{}, ownedPRDenied(number)
 		}
@@ -913,194 +835,7 @@ func (s *Service) PRComment(ctx context.Context, in PRCommentInput) (*CommentRes
 	if err != nil {
 		return nil, err
 	}
-	return &CommentResult{
-		ID:                created.ID,
-		Author:            created.User.Login,
-		AuthorAssociation: created.AuthorAssociation,
-		Body:              created.Body,
-		HTMLURL:           created.HTMLURL,
-		CreatedAt:         created.CreatedAt,
-	}, nil
-}
-
-// CIRerun re-runs a workflow run whose head branch or PR is within the grant's
-// target, refusing workflow_dispatch, schedule, release, and tag triggers (requires github:ci-rerun).
-func (s *Service) CIRerun(ctx context.Context, in CIRerunInput) (*CIRerunResult, error) {
-	if err := s.checkReady(); err != nil {
-		return nil, err
-	}
-	ctx = context.WithValue(ctx, toolRepositoryKey{}, new(int64))
-	owner, repo, err := ValidateRepo(in.Repo)
-	if err != nil {
-		return nil, err
-	}
-	if in.RunID <= 0 {
-		return nil, fmt.Errorf("%w: run_id must be a positive integer", ErrInvalidInput)
-	}
-
-	canonRepo := strings.ToLower(owner + "/" + repo)
-
-	// Refuse before any GitHub request if the session holds no live github:ci-rerun
-	// grant targeting this repository.
-	candidatePairs, err := s.liveRepoPairs(ctx, in.Identity, "github:ci-rerun", owner, repo,
-		grants.TargetRepo, grants.TargetRepoBranch, grants.TargetRepoPR)
-	if err != nil {
-		return nil, err
-	}
-	if len(candidatePairs) == 0 {
-		s.logWarn("github_tool_denied", "tool", "ci_rerun", "repo", canonRepo, "reason", "access_denied")
-		return nil, fmt.Errorf("%w: missing github:ci-rerun %s", credservice.ErrAccessDenied, canonRepo)
-	}
-
-	// Verify live grant / introspection before fetching run metadata.
-	preAuth, err := s.authorizeForTool(ctx, in.Identity, candidatePairs[0])
-	if err != nil {
-		s.logWarn("github_tool_denied", "tool", "ci_rerun", "repo", canonRepo, "reason", "access_denied")
-		return nil, err
-	}
-
-	var run ghWorkflowRun
-	_, err = s.doJSON(ctx, preAuth, "ci_rerun", owner, repo, http.MethodGet,
-		[]string{"repos", owner, repo, "actions", "runs", strconv.FormatInt(in.RunID, 10)}, nil, nil, &run)
-	if err != nil {
-		return nil, err
-	}
-
-	if run.ID != in.RunID {
-		return nil, fmt.Errorf("%w: workflow run ID does not match request", ErrPolicyDenied)
-	}
-	if forbidden, reason := isForbiddenRerunTrigger(run); forbidden {
-		s.logWarn("github_tool_denied", "session", preAuth.SessionID, "grant", preAuth.GrantID, "tool", "ci_rerun", "repo", canonRepo, "reason", "forbidden_trigger")
-		return nil, fmt.Errorf("%w: %s", ErrPolicyDenied, reason)
-	}
-	if run.Repository != nil && run.Repository.FullName != "" && !strings.EqualFold(strings.TrimSpace(run.Repository.FullName), canonRepo) {
-		s.logWarn("github_tool_denied", "session", preAuth.SessionID, "grant", preAuth.GrantID, "tool", "ci_rerun", "repo", canonRepo, "reason", "repo_mismatch")
-		return nil, fmt.Errorf("%w: workflow run repository does not match %s", ErrPolicyDenied, canonRepo)
-	}
-
-	isPush := strings.EqualFold(strings.TrimSpace(run.Event), "push")
-	if isPush && (preAuth.SessionID == "" || !preAuth.BranchPrefix.OwnsBranch(run.HeadBranch) ||
-		ValidateBranch(owner, repo, run.HeadBranch) != nil) {
-		s.logWarn("github_tool_denied", "session", preAuth.SessionID, "grant", preAuth.GrantID, "tool", "ci_rerun", "repo", canonRepo, "reason", "outside_session_branch_prefix")
-		return nil, fmt.Errorf("%w: push workflows must be on a branch in the calling session's namespace", ErrPolicyDenied)
-	}
-
-	// Authorize against repo-wide, head branch, or associated PR within the grant.
-	auth, authPair, err := s.authorizeRunTarget(ctx, in.Identity, owner, repo, run)
-	if err != nil {
-		s.logWarn("github_tool_denied", "session", preAuth.SessionID, "grant", preAuth.GrantID, "tool", "ci_rerun", "repo", canonRepo, "reason", "target_mismatch")
-		return nil, err
-	}
-
-	if isPush {
-		// GitHub reports only the bare head_branch for push runs. The git
-		// gateway permits only branch pushes under this session's prefix.
-		// Refuse a same-named tag created outside the gateway if it exists.
-		_, tagErr := s.doJSON(ctx, auth, "ci_rerun", owner, repo, http.MethodGet,
-			[]string{"repos", owner, repo, "git", "ref", "tags", run.HeadBranch}, nil, nil, nil)
-		if tagErr == nil {
-			s.logWarn("github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", "ci_rerun", "repo", canonRepo, "reason", "tag_trigger")
-			return nil, fmt.Errorf("%w: re-running a push workflow with a same-named tag is not allowed", ErrPolicyDenied)
-		}
-		var apiErr *APIError
-		if !errors.As(tagErr, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
-			return nil, tagErr
-		}
-		auth, err = s.authorizePair(ctx, in.Identity, "ci_rerun", canonRepo, authPair)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	_, err = s.doJSON(ctx, auth, "ci_rerun", owner, repo, http.MethodPost,
-		[]string{"repos", owner, repo, "actions", "runs", strconv.FormatInt(in.RunID, 10), "rerun"}, nil, nil, nil)
-	if err != nil {
-		return nil, err
-	}
-	return &CIRerunResult{
-		RunID:          in.RunID,
-		RerunRequested: true,
-	}, nil
-}
-
-func isForbiddenRerunTrigger(run ghWorkflowRun) (bool, string) {
-	ev := strings.ToLower(strings.TrimSpace(run.Event))
-	switch ev {
-	case "":
-		return true, "missing workflow run event"
-	case "pull_request", "pull_request_target", "push":
-	default:
-		return true, fmt.Sprintf("re-running %s workflows is not allowed", ev)
-	}
-	if strings.EqualFold(strings.TrimSpace(run.RefType), "tag") {
-		return true, "re-running tag-triggered workflows is not allowed"
-	}
-	if strings.HasPrefix(run.HeadBranch, "refs/tags/") || strings.HasPrefix(run.Ref, "refs/tags/") {
-		return true, "re-running tag-triggered workflows is not allowed"
-	}
-	if (ev == "pull_request" || ev == "pull_request_target") && strings.TrimSpace(run.HeadBranch) == "" && len(run.PullRequests) == 0 {
-		return true, "cannot verify branch or pull request for workflow run"
-	}
-	return false, ""
-}
-
-func (s *Service) authorizeRunTarget(ctx context.Context, identity credservice.Identity, owner, repo string, run ghWorkflowRun) (*credservice.AuthorizationResult, grants.Pair, error) {
-	canonRepo := strings.ToLower(owner + "/" + repo)
-
-	// 1. Repo-wide grant covers all allowed runs in the repo.
-	repoPair := grants.Pair{
-		Permission: "github:ci-rerun",
-		Target:     grants.Target{Kind: grants.TargetRepo, Owner: owner, Repo: repo},
-	}
-	if auth, err := s.authorizeForTool(ctx, identity, repoPair); err == nil {
-		return auth, repoPair, nil
-	} else if !errors.Is(err, credservice.ErrAccessDenied) {
-		return nil, grants.Pair{}, err
-	}
-
-	// 2. Narrowed @branch grant matching the run's head_branch, only when head_repository
-	// matches the granted repo so fork runs sharing a branch name are refused.
-	if run.HeadBranch != "" &&
-		run.HeadRepository != nil &&
-		strings.EqualFold(strings.TrimSpace(run.HeadRepository.FullName), canonRepo) {
-		if err := ValidateBranch(owner, repo, run.HeadBranch); err == nil {
-			branchPair := grants.Pair{
-				Permission: "github:ci-rerun",
-				Target:     grants.Target{Kind: grants.TargetRepoBranch, Owner: owner, Repo: repo, Branch: run.HeadBranch},
-			}
-			if auth, err := s.authorizeForTool(ctx, identity, branchPair); err == nil {
-				return auth, branchPair, nil
-			} else if !errors.Is(err, credservice.ErrAccessDenied) {
-				return nil, grants.Pair{}, err
-			}
-		}
-	}
-
-	// 3. Narrowed #n grant matching one of the run's associated PRs in the same repo.
-	for _, pr := range run.PullRequests {
-		if pr.Number <= 0 {
-			continue
-		}
-		if pr.Base.Repo != nil {
-			if pr.Base.Repo.FullName != "" && !strings.EqualFold(strings.TrimSpace(pr.Base.Repo.FullName), canonRepo) {
-				continue
-			}
-			if pr.Base.Repo.ID > 0 && run.Repository != nil && run.Repository.ID > 0 && pr.Base.Repo.ID != run.Repository.ID {
-				continue
-			}
-		}
-		prPair := grants.Pair{
-			Permission: "github:ci-rerun",
-			Target:     grants.Target{Kind: grants.TargetRepoPR, Owner: owner, Repo: repo, PR: pr.Number},
-		}
-		if auth, err := s.authorizeForTool(ctx, identity, prPair); err == nil {
-			return auth, prPair, nil
-		} else if !errors.Is(err, credservice.ErrAccessDenied) {
-			return nil, grants.Pair{}, err
-		}
-	}
-
-	return nil, grants.Pair{}, fmt.Errorf("%w: workflow run #%d is outside granted targets for %s", credservice.ErrAccessDenied, run.ID, canonRepo)
+	return &CommentResult{HTMLURL: created.HTMLURL}, nil
 }
 
 func (s *Service) liveRepoPairs(ctx context.Context, identity credservice.Identity, permission, owner, repo string, kinds ...grants.TargetKind) ([]grants.Pair, error) {

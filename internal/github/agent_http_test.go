@@ -100,11 +100,26 @@ func TestGitHubViewNeverReturnsPartialResults(t *testing.T) {
 				item["page"].(map[string]any)["nodes"] = []any{}
 			}
 		}, code: "upstream_unavailable", calls: 2},
+		{name: "null node with matching total", change: func(r graphTestRequest, item map[string]any) {
+			if r.Variables.Cursor != "" {
+				item["page"].(map[string]any)["nodes"] = []any{nil}
+			}
+		}, code: "upstream_unavailable", calls: 2},
+		{name: "duplicate node with matching total", change: func(r graphTestRequest, item map[string]any) {
+			if r.Variables.Cursor != "" {
+				item["page"].(map[string]any)["nodes"] = []any{graphComment("C1", "duplicate")}
+			}
+		}, code: "upstream_unavailable", calls: 2},
+		{name: "missing item URL", change: func(r graphTestRequest, item map[string]any) {
+			if r.Variables.Cursor == "" {
+				delete(item, "url")
+			}
+		}, code: "upstream_unavailable", calls: 1},
 		{name: "encoded result cap", change: func(r graphTestRequest, item map[string]any) {
 			if r.Variables.Cursor == "" {
 				item["body"] = strings.Repeat("<", api.MaxResultBytes/6+1)
 			}
-		}, code: "result_too_large", calls: 2},
+		}, code: "result_too_large", calls: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
@@ -136,12 +151,12 @@ func TestGitHubViewNeverReturnsPartialResults(t *testing.T) {
 
 func TestGitHubLogRedactsGatewayBearer(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, "err: gwc_"+strings.Repeat("x", 40)+"\n")
+		_, _ = io.WriteString(w, "provider: ghp_secret\nerr: gwc_"+strings.Repeat("x", 40)+"\n")
 	}))
 	defer srv.Close()
 	s, _ := newTestService(t, srv.URL, nil, [2]string{"github:read", "acme/widgets"})
 	out, err := s.CILog(t.Context(), CILogInput{Repo: "acme/widgets", JobID: 1})
-	if err != nil || out.Excerpt != "err: gwc_[REDACTED]\n" {
+	if err != nil || out.Excerpt != "provider: [REDACTED]\nerr: gwc_[REDACTED]\n" {
 		t.Fatalf("expected a redacted excerpt (error %v)", err)
 	}
 }

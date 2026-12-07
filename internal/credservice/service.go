@@ -247,6 +247,7 @@ type grantState struct {
 
 	// SSH transports used to deliver signatures, closed when the grant ends.
 	signDeliveries map[io.Closer]struct{}
+	requestCancels map[*context.CancelFunc]struct{}
 
 	// Cancellation context closed when this grant or its session ends/revokes (§5.4).
 	ctx    context.Context
@@ -563,6 +564,20 @@ func (c *memoryCore) recheckGrantPoliciesLocked(actor *actorIdentity) {
 			}
 		}
 	}
+}
+
+func (g *grantState) cancelLocked() {
+	if g.cancel != nil {
+		g.cancel()
+	}
+	for transport := range g.signDeliveries {
+		_ = transport.Close()
+	}
+	clear(g.signDeliveries)
+	for cancel := range g.requestCancels {
+		(*cancel)()
+	}
+	clear(g.requestCancels)
 }
 
 func (c *memoryCore) revokeGrantLocked(g *grantState) {
