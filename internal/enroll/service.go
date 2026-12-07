@@ -1,0 +1,608 @@
+// Package enroll implements the gw v3.1 client enrollment, nonallocating
+// bootstrap issuer check, on-demand renewal, runtime publication fence, and
+// per-request mTLS principal authority checks.
+package enroll
+
+import (
+	"context"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/namestore"
+	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+)
+
+const (
+	enrollRateWindow = time.Minute
+	renewThrottleTTL = time.Hour
+	maxTrackedRenew  = 65536
+)
+
+var (
+	ErrRestartRequired = errors.New("enroll: agent_identity name_state_dir and namespace_id changes require restart")
+	ErrLocked          = errors.New("enroll: gateway is locked")
+	ErrConfigRetired   = errors.New("enroll: activation retired while reload was in flight")
+	ErrAlreadyUnlocked = errors.New("enroll: gateway is already unlocked")
+)
+
+// RuntimeConfig holds the validated configuration inputs needed to activate or
+// reload the enrollment runtime.
+type RuntimeConfig struct {
+	Clients          map[string]config.ClientConfig
+	AgentIdentity    *config.AgentIdentityConfig
+	AdvertisedOrigin string
+}
+
+// RuntimeConfigFromConfig extracts a RuntimeConfig from a parsed gateway Config.
+func RuntimeConfigFromConfig(cfg *config.Config) RuntimeConfig {
+	if cfg == nil {
+		return RuntimeConfig{}
+	}
+	clientsCopy := make(map[string]config.ClientConfig, len(cfg.Clients))
+	maps.Copy(clientsCopy, cfg.Clients)
+	return RuntimeConfig{
+		Clients:          clientsCopy,
+		AgentIdentity:    cfg.AgentIdentity,
+		AdvertisedOrigin: cfg.Agent.HTTPSOrigin,
+	}
+}
+
+type runtimeState struct {
+	epoch            uint64
+	lockSeq          uint64
+	locked           bool
+	ca               *agentpki.CA
+	clients          map[string]config.ClientConfig
+	advertisedOrigin string
+	certLifetime     time.Duration
+	maxIdentityAge   time.Duration
+	enrollRateLimit  int
+}
+
+// APIError is a structured JSON control error returned by enrollment routes.
+type APIError struct {
+	Status     int
+	Code       string
+	Message    string
+	RetryAfter int
+}
+
+func (e *APIError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return fmt.Sprintf("%d %s: %s", e.Status, e.Code, e.Message)
+}
+
+// Option customizes Service (clock, audit logger, store options).
+type Option func(*Service)
+
+// WithClock overrides the clock used for enrollment, renewal, and rate limits.
+func WithClock(now func() time.Time) Option {
+	return func(s *Service) {
+		if now != nil {
+			s.now = now
+		}
+	}
+}
+
+// WithLogger sets the structured audit logger.
+func WithLogger(log *auditlog.Logger) Option {
+	return func(s *Service) {
+		if log != nil {
+			s.log = log
+		}
+	}
+}
+
+// WithStore injects a pre-opened namestore.Store (for restart/fencing tests).
+func WithStore(store *namestore.Store) Option {
+	return func(s *Service) {
+		s.store = store
+		s.storeExternal = true
+	}
+}
+
+// WithStoreOptions passes options to namestore.Open / OpenRecovered.
+func WithStoreOptions(opts ...namestore.Option) Option {
+	return func(s *Service) {
+		s.storeOpts = append(s.storeOpts, opts...)
+	}
+}
+
+// Service coordinates client PKI issuance, durable name and enrollment-record
+// storage, cutoff and removal commits, runtime publication fencing, and
+// per-request mTLS authorization.
+//
+// All identity state transitions (Lock, Unlock, UnlockRecovered, Reload, Close,
+// AuthenticateRequest, ServeEnroll, ServeEnrollCheck, ServeRenew) serialize on
+// a single mutex (mu) with strict lock ordering mu -> store.mu, eliminating
+// cross-lock deadlocks and post-persistence publication races. ClientCAPool is
+// read lock-free via an atomic pointer for TLS handshakes.
+type Service struct {
+	now           func() time.Time
+	log           *auditlog.Logger
+	storeOpts     []namestore.Option
+	storeExternal bool
+
+	caPool atomic.Pointer[x509.CertPool]
+
+	mu              sync.Mutex
+	store           *namestore.Store
+	state           runtimeState
+	lastIssuerCert  *x509.Certificate
+	enrollWindows   map[string][]time.Time
+	renewLast       map[string]time.Time
+	maxTrackedRenew int
+
+	// Test-only hooks for deterministic race, expiry, and fence tests.
+	afterEnrollDecodeHook func(ctx context.Context)
+	afterCheckDecodeHook  func(ctx context.Context)
+	afterPersistHook      func(ctx context.Context)
+	afterSignHook         func(ctx context.Context)
+	beforeCommitHook      func()
+}
+
+// NewService constructs a Service starting in the locked state with an empty
+// non-nil ClientCAs pool.
+func NewService(opts ...Option) *Service {
+	s := &Service{
+		now:             time.Now,
+		log:             auditlog.New(nil, 200),
+		enrollWindows:   make(map[string][]time.Time),
+		renewLast:       make(map[string]time.Time),
+		maxTrackedRenew: maxTrackedRenew,
+		state: runtimeState{
+			epoch:  1,
+			locked: true,
+		},
+	}
+	s.caPool.Store(x509.NewCertPool())
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
+}
+
+// Close releases the underlying namespace store if owned by the Service and
+// transitions the service to locked.
+func (s *Service) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lockLocked()
+	if s.store != nil && !s.storeExternal {
+		err := s.store.Close()
+		s.store = nil
+		return err
+	}
+	return nil
+}
+
+// Lock transitions the enrollment service into the locked state, immediately
+// emptying the ClientCAs pool (remaining non-nil), releasing the private client
+// CA signing key while retaining only its public certificate for subsequent
+// same-key CA checks, and bumping lockSeq and epoch so any in-flight reload
+// cannot undo the lock.
+func (s *Service) Lock() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lockLocked()
+}
+
+func (s *Service) lockLocked() {
+	if s.state.ca != nil && s.state.ca.Cert != nil {
+		s.lastIssuerCert = s.state.ca.Cert
+	}
+	s.state = runtimeState{
+		epoch:   s.state.epoch + 1,
+		lockSeq: s.state.lockSeq + 1,
+		locked:  true,
+	}
+	s.caPool.Store(x509.NewCertPool())
+}
+
+// IsLocked reports whether the service is currently locked.
+func (s *Service) IsLocked() bool {
+	s.mu.Lock()
+	locked := s.state.locked
+	s.mu.Unlock()
+	return locked
+}
+
+// ClientCAPool returns a non-nil *x509.CertPool containing solely the current
+// client CA (or empty when locked). Suitable for tlsutil.AgentTLSOptions.ClientCAs.
+func (s *Service) ClientCAPool() *x509.CertPool {
+	if pool := s.caPool.Load(); pool != nil {
+		return pool
+	}
+	return x509.NewCertPool()
+}
+
+// Unlock activates an uninterrupted namespace store and transitions the
+// service from locked to unlocked. It refuses if the store is fenced (use
+// UnlockRecovered with an independent final checkpoint) or if Lock() ran
+// concurrently during unlock.
+func (s *Service) Unlock(rc RuntimeConfig) error {
+	return s.activate(rc, false, nil)
+}
+
+// UnlockRecovered activates a restored or previously fenced namespace store
+// ONLY after verifying all three independent final-checkpoint values under the
+// exact same writer flock that the service retains (both when opening a fresh
+// handle and when recovering an already-retained handle).
+func (s *Service) UnlockRecovered(rc RuntimeConfig, checkpoint namestore.Checkpoint) error {
+	return s.activate(rc, false, &checkpoint)
+}
+
+// Reload applies an updated configuration to an already-unlocked service. If
+// Lock() or another reload retires the epoch that started this reload before
+// it enters the serialized commit section, activation is rejected without
+// mutating durable state or undoing the lock/newer epoch.
+func (s *Service) Reload(rc RuntimeConfig) error {
+	return s.activate(rc, true, nil)
+}
+
+func (s *Service) activate(rc RuntimeConfig, isReload bool, recoveryCP *namestore.Checkpoint) error {
+	s.mu.Lock()
+	startEpoch := s.state.epoch
+	startLockSeq := s.state.lockSeq
+	startLocked := s.state.locked
+	s.mu.Unlock()
+
+	if isReload {
+		if startLocked {
+			return ErrLocked
+		}
+	} else {
+		if !startLocked {
+			return ErrAlreadyUnlocked
+		}
+	}
+
+	// Validate configuration and parse CA outside s.mu (pure read-only work).
+	clientsCopy := make(map[string]config.ClientConfig, len(rc.Clients))
+	maps.Copy(clientsCopy, rc.Clients)
+	if err := config.ValidateClientMap(clientsCopy); err != nil {
+		return err
+	}
+	if len(clientsCopy) > 0 && rc.AgentIdentity == nil {
+		return errors.New("enroll: agent_identity is required when clients is nonempty")
+	}
+
+	var advertised string
+	if strings.TrimSpace(rc.AdvertisedOrigin) != "" {
+		co, err := tlsutil.CanonicalizeOrigin(rc.AdvertisedOrigin)
+		if err != nil {
+			return fmt.Errorf("enroll: invalid agent.https_origin: %w", err)
+		}
+		advertised = co.Canonical
+	}
+
+	var (
+		ca       *agentpki.CA
+		pool     = x509.NewCertPool()
+		certLife = config.DefaultLeafCertLifetime
+		maxAge   = config.DefaultMaxIdentityAge
+		rateCap  = config.DefaultEnrollRateLimit
+		stateDir string
+		nsID     string
+	)
+	if rc.AgentIdentity != nil {
+		var err error
+		ca, err = rc.AgentIdentity.ValidateAndParseCA()
+		if err != nil {
+			return err
+		}
+		pool = ca.CertPool()
+		certLife = rc.AgentIdentity.EffectiveCertLifetime()
+		maxAge = rc.AgentIdentity.EffectiveMaxIdentityAge()
+		rateCap = rc.AgentIdentity.EffectiveEnrollRateLimit()
+		stateDir = rc.AgentIdentity.NameStateDir
+		nsID = rc.AgentIdentity.NamespaceID
+	}
+
+	if recoveryCP != nil && rc.AgentIdentity == nil {
+		return errors.New("enroll: recovery checkpoint requires agent_identity configuration")
+	}
+	if recoveryCP != nil && recoveryCP.NamespaceID != nsID {
+		return fmt.Errorf("%w: config namespace_id %q != checkpoint %q", namestore.ErrNamespaceMismatch, nsID, recoveryCP.NamespaceID)
+	}
+
+	if s.beforeCommitHook != nil {
+		s.beforeCommitHook()
+	}
+
+	// Serialize preconditions, store opening/recovery, durable config commit,
+	// and runtime publication under s.mu so a rejected reload never writes
+	// durable state and a successful durable write always publishes atomically.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if isReload {
+		if s.state.locked {
+			return ErrLocked
+		}
+		if s.state.epoch != startEpoch {
+			return ErrConfigRetired
+		}
+	} else {
+		if !s.state.locked {
+			return ErrAlreadyUnlocked
+		}
+		if s.state.lockSeq != startLockSeq {
+			return ErrLocked
+		}
+	}
+
+	now := s.now().UTC()
+	if rc.AgentIdentity != nil {
+		if err := agentpki.ValidateCAForIssuance(ca, now); err != nil {
+			return err
+		}
+		var prevCert *x509.Certificate
+		if s.state.ca != nil {
+			prevCert = s.state.ca.Cert
+		} else {
+			prevCert = s.lastIssuerCert
+		}
+		if err := agentpki.ValidateSameKeyCARenewalCert(prevCert, ca.Cert); err != nil {
+			return err
+		}
+
+		if s.store == nil {
+			var (
+				opened *namestore.Store
+				err    error
+			)
+			if recoveryCP != nil {
+				opened, err = namestore.OpenRecovered(stateDir, *recoveryCP, s.storeOpts...)
+			} else {
+				opened, err = namestore.Open(stateDir, nsID, s.storeOpts...)
+			}
+			if err != nil {
+				return fmt.Errorf("enroll: open namespace store: %w", err)
+			}
+			s.store = opened
+		} else {
+			if s.store.Dir() != stateDir || s.store.NamespaceID() != nsID {
+				return ErrRestartRequired
+			}
+			if recoveryCP != nil {
+				if err := s.store.RecoverWithCheckpoint(*recoveryCP); err != nil {
+					return fmt.Errorf("enroll: recover namespace store: %w", err)
+				}
+			} else if s.store.IsFenced() {
+				return fmt.Errorf("enroll: open namespace store: %w", namestore.ErrFenced)
+			}
+		}
+	}
+
+	if s.store != nil {
+		specs := make(map[string]namestore.ClientCutoffSpec, len(clientsCopy))
+		for name, c := range clientsCopy {
+			var spec namestore.ClientCutoffSpec
+			if c.IdentitiesNotBefore != nil {
+				spec.HasCutoff = true
+				spec.CutoffUnixNano = c.IdentitiesNotBefore.UnixNano()
+			}
+			specs[name] = spec
+		}
+		if err := s.store.CommitConfigState(specs); err != nil {
+			// If a storage I/O refusal or uncertain fence error prevented
+			// committing the new policy, lock the running service immediately
+			// so no older cutoff or client policy continues serving.
+			if s.store.IsFenced() || errors.Is(err, namestore.ErrFenced) || errors.Is(err, namestore.ErrWriteRefused) {
+				s.lockLocked()
+			}
+			return err
+		}
+	}
+
+	s.state = runtimeState{
+		epoch:            s.state.epoch + 1,
+		lockSeq:          s.state.lockSeq,
+		locked:           false,
+		ca:               ca,
+		clients:          clientsCopy,
+		advertisedOrigin: advertised,
+		certLifetime:     certLife,
+		maxIdentityAge:   maxAge,
+		enrollRateLimit:  rateCap,
+	}
+	if ca != nil && ca.Cert != nil {
+		s.lastIssuerCert = ca.Cert
+	}
+	s.caPool.Store(pool)
+	return nil
+}
+
+// AuthenticateRequest derives a SealedPrincipal solely from the verified TLS
+// peer certificate and its durable namestore record (CN, leaf SPKI, and issuer
+// SPKI), then rechecks lock state, active CA, client presence, strict
+// nanosecond cutoff, leaf validity, and configured maximum age against the
+// active runtime (including on keep-alive connections).
+func (s *Service) AuthenticateRequest(r *http.Request) (agentpki.SealedPrincipal, *APIError) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.authenticateLocked(r, s.now().UTC())
+}
+
+// authenticateLocked verifies a peer leaf certificate ONCE against the active
+// CA and durable namestore record while holding s.mu. Identity is bound to the
+// leaf public key and CN; certificate serials are not tracked.
+func (s *Service) authenticateLocked(r *http.Request, now time.Time) (agentpki.SealedPrincipal, *APIError) {
+	if s.state.locked {
+		return agentpki.SealedPrincipal{}, &APIError{
+			Status:  http.StatusServiceUnavailable,
+			Code:    "locked",
+			Message: "gateway is locked",
+		}
+	}
+	if r == nil || r.TLS == nil || len(r.TLS.PeerCertificates) == 0 || len(r.TLS.VerifiedChains) == 0 {
+		return agentpki.SealedPrincipal{}, &APIError{
+			Status:  http.StatusUnauthorized,
+			Code:    "unauthorized",
+			Message: "verified client certificate is required",
+		}
+	}
+	if s.state.ca == nil {
+		return agentpki.SealedPrincipal{}, &APIError{
+			Status:  http.StatusForbidden,
+			Code:    "client_disabled",
+			Message: "client identity authority is not active",
+		}
+	}
+	leaf := r.TLS.PeerCertificates[0]
+	if now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
+		return agentpki.SealedPrincipal{}, &APIError{
+			Status:  http.StatusUnauthorized,
+			Code:    "certificate_expired",
+			Message: "client certificate is outside its validity period",
+		}
+	}
+	if s.store == nil {
+		return agentpki.SealedPrincipal{}, &APIError{
+			Status:  http.StatusServiceUnavailable,
+			Code:    "store_unavailable",
+			Message: "namespace store is not available",
+		}
+	}
+	if s.store.IsFenced() {
+		return agentpki.SealedPrincipal{}, &APIError{
+			Status:  http.StatusServiceUnavailable,
+			Code:    "store_fenced",
+			Message: "namespace store is fenced pending operator verification",
+		}
+	}
+
+	claims, ok := s.store.LookupEnrollment(leaf.Subject.CommonName)
+	if !ok {
+		if err := agentpki.VerifyLeafChain(leaf, s.state.ca.Cert, now); err != nil {
+			return agentpki.SealedPrincipal{}, &APIError{
+				Status:  http.StatusUnauthorized,
+				Code:    "issuer_changed",
+				Message: "client certificate is not valid under the current client CA",
+			}
+		}
+		return agentpki.SealedPrincipal{}, &APIError{
+			Status:  http.StatusForbidden,
+			Code:    "client_disabled",
+			Message: "enrollment record not found",
+		}
+	}
+
+	principal, err := agentpki.VerifyLeafIdentity(leaf, s.state.ca.Cert, claims, now)
+	if err != nil {
+		if !agentpki.EqualSPKIDigest(s.state.ca.SPKIDigest, claims.IssuerSPKIDigest) {
+			return agentpki.SealedPrincipal{}, &APIError{
+				Status:  http.StatusUnauthorized,
+				Code:    "issuer_changed",
+				Message: "client certificate is not valid under the current client CA",
+			}
+		}
+		return agentpki.SealedPrincipal{}, &APIError{
+			Status:  http.StatusUnauthorized,
+			Code:    "certificate_invalid",
+			Message: "client certificate does not match active enrollment record",
+		}
+	}
+
+	clientCfg, ok := s.state.clients[principal.Client()]
+	if !ok {
+		return agentpki.SealedPrincipal{}, &APIError{
+			Status:  http.StatusForbidden,
+			Code:    "client_disabled",
+			Message: "enrolled client is no longer enabled",
+		}
+	}
+	if clientCfg.IdentitiesNotBefore != nil {
+		if principal.EnrolledAtUnixNano() <= clientCfg.IdentitiesNotBefore.UnixNano() {
+			return agentpki.SealedPrincipal{}, &APIError{
+				Status:  http.StatusForbidden,
+				Code:    "client_disabled",
+				Message: "enrollment predates client cutoff",
+			}
+		}
+	}
+	enrollmentExpiresAt := computeEnrollmentExpiresAt(principal.EnrolledAtUnixNano(), s.state.maxIdentityAge, s.state.ca.Cert.NotAfter)
+	if !now.Before(enrollmentExpiresAt) {
+		return agentpki.SealedPrincipal{}, &APIError{
+			Status:  http.StatusForbidden,
+			Code:    "enrollment_expired",
+			Message: "enrollment has exceeded maximum age",
+		}
+	}
+	return principal, nil
+}
+
+func computeEnrollmentExpiresAt(enrolledAtUnixNano int64, maxAge time.Duration, issuerNotAfter time.Time) time.Time {
+	exp := time.Unix(0, enrolledAtUnixNano).UTC().Add(maxAge)
+	if issuerNotAfter.UTC().Before(exp) {
+		return issuerNotAfter.UTC()
+	}
+	return exp
+}
+
+func (s *Service) allowEnrollRateLocked(client string, limit int, now time.Time) (bool, int) {
+	if limit <= 0 {
+		limit = config.DefaultEnrollRateLimit
+	}
+	cutoff := now.Add(-enrollRateWindow)
+	ts := s.enrollWindows[client]
+	kept := ts[:0]
+	for _, t := range ts {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) >= limit {
+		s.enrollWindows[client] = kept
+		wait := int(kept[0].Add(enrollRateWindow).Sub(now).Seconds()) + 1
+		if wait < 1 {
+			wait = 1
+		}
+		return false, wait
+	}
+	s.enrollWindows[client] = append(kept, now)
+	return true, 0
+}
+
+// checkRenewThrottleLocked verifies the per-principal hourly cooldown and hard
+// table bound without recording a timestamp; ServeRenew records the timestamp
+// only after signing and final validity checks succeed.
+func (s *Service) checkRenewThrottleLocked(principalID string, now time.Time) (bool, int) {
+	if last, ok := s.renewLast[principalID]; ok {
+		if elapsed := now.Sub(last); elapsed < renewThrottleTTL {
+			wait := int((renewThrottleTTL - elapsed).Seconds()) + 1
+			if wait < 1 {
+				wait = 1
+			}
+			return false, wait
+		}
+		return true, 0
+	}
+	if len(s.renewLast) >= s.maxTrackedRenew {
+		cutoff := now.Add(-renewThrottleTTL)
+		for k, last := range s.renewLast {
+			if !last.After(cutoff) {
+				delete(s.renewLast, k)
+			}
+		}
+		if len(s.renewLast) >= s.maxTrackedRenew {
+			return false, 1
+		}
+	}
+	return true, 0
+}

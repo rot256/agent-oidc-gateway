@@ -1,0 +1,1667 @@
+package enroll
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/mldsa"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptrace"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/namestore"
+	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+)
+
+type testClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func newTestClock(t time.Time) *testClock { return &testClock{now: t.UTC()} }
+func (c *testClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+func (c *testClock) Set(t time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = t.UTC()
+}
+func (c *testClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+type enrollHarness struct {
+	t      *testing.T
+	clk    *testClock
+	logBuf *bytes.Buffer
+	svc    *Service
+	dir    string
+	nsID   string
+	ca     *agentpki.CA
+	origin tlsutil.CanonicalOrigin
+	pins   []tlsutil.PinnedSPKI
+	close  func()
+}
+
+func newEnrollHarness(t *testing.T, baseTime time.Time) *enrollHarness {
+	t.Helper()
+	clk := newTestClock(baseTime)
+	var logBuf bytes.Buffer
+	log := auditlog.New(&logBuf, 200)
+
+	dir := filepath.Join(t.TempDir(), "names")
+	rep, err := namestore.Init(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := agentpki.GenerateCA("gw client CA", baseTime, 365*24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(WithClock(clk.Now), WithLogger(log))
+
+	srvKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore:             baseTime.Add(-24 * time.Hour),
+		NotAfter:              baseTime.Add(2 * 365 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	srvDER, err := x509.CreateCertificate(rand.Reader, srvTmpl, srvTmpl, &srvKey.PublicKey, srvKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvCertPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srvDER})
+	srvKeyDER, _ := x509.MarshalPKCS8PrivateKey(srvKey)
+	srvKeyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: srvKeyDER})
+	srvPair, err := tls.X509KeyPair(srvCertPEM, srvKeyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pins, err := tlsutil.ParsePinnedServerCerts(srvCertPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ln, err := tlsutil.ListenAgent("127.0.0.1:0", srvPair, tlsutil.AgentTLSOptions{
+		ClientCAs: svc.ClientCAPool,
+		Time:      clk.Now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mux := http.NewServeMux()
+	mux.Handle("/gw/v1/", svc.Handler())
+	mux.HandleFunc("/test/whoami", func(w http.ResponseWriter, r *http.Request) {
+		p, apiErr := svc.AuthenticateRequest(r)
+		if apiErr != nil {
+			writeAPIError(w, apiErr)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{
+			"id":     p.ID(),
+			"name":   p.Name(),
+			"client": p.Client(),
+			"prefix": p.BranchPrefix().String(),
+		})
+	})
+
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(ln) }()
+
+	origin, err := tlsutil.CanonicalizeOrigin("https://" + ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return &enrollHarness{
+		t:      t,
+		clk:    clk,
+		logBuf: &logBuf,
+		svc:    svc,
+		dir:    dir,
+		nsID:   rep.NamespaceID,
+		ca:     ca,
+		origin: origin,
+		pins:   pins,
+		close: func() {
+			_ = srv.Close()
+			_ = ln.Close()
+			_ = svc.Close()
+		},
+	}
+}
+
+func (h *enrollHarness) httpClient(cc *tls.Certificate) *http.Client {
+	h.t.Helper()
+	cli, err := tlsutil.NewPinnedGatewayHTTPClient(h.origin, h.pins, nil, tlsutil.PinnedHTTPClientOptions{
+		ClientCert: cc,
+		Now:        h.clk.Now,
+	})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return cli
+}
+
+func (h *enrollHarness) postJSON(cli *http.Client, path, bearer string, body any) (*http.Response, []byte) {
+	h.t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		if err := json.NewEncoder(&buf).Encode(body); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	req, err := http.NewRequest(http.MethodPost, h.origin.Canonical+path, &buf)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	resp, err := cli.Do(req)
+	if err != nil {
+		h.t.Fatalf("POST %s: %v", path, err)
+	}
+	raw, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+		h.t.Errorf("POST %s Cache-Control = %q, want no-store", path, cc)
+	}
+	return resp, raw
+}
+
+func makeTLSCertFromPEM(t *testing.T, certPEM string, priv *mldsa.PrivateKey) tls.Certificate {
+	t.Helper()
+	block, _ := pem.Decode([]byte(certPEM))
+	if block == nil {
+		t.Fatal("failed to decode cert PEM")
+	}
+	parsed, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{block.Bytes}, PrivateKey: priv, Leaf: parsed}
+}
+
+func claimsFromEnrollResp(t *testing.T, e EnrollResponse) agentpki.IdentityClaims {
+	t.Helper()
+	nonce, err := agentpki.ParseNonceHex(e.Nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enrolledAt, err := time.Parse(time.RFC3339Nano, e.EnrolledAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return agentpki.IdentityClaims{
+		Name:               e.Name,
+		Client:             e.Client,
+		EnrolledAtUnixNano: enrolledAt.UnixNano(),
+		Nonce:              nonce,
+		IssuerSPKIDigest:   e.IssuerSPKI,
+	}
+}
+
+func TestEnrollCheckAndClientVerification(t *testing.T) {
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	h := newEnrollHarness(t, base)
+	defer h.close()
+
+	const tok = "gwc_secret_bootstrap_token_never_log_0001"
+	cli := h.httpClient(nil)
+	defer cli.CloseIdleConnections()
+
+	// Locked gateway returns 503 locked on /enroll and /enroll/check.
+	for _, path := range []string{RouteEnroll, RouteEnrollCheck} {
+		resp, raw := h.postJSON(cli, path, tok, map[string]string{"origin": h.origin.Canonical})
+		if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(raw), `"locked"`) {
+			t.Fatalf("locked %s = %d %s", path, resp.StatusCode, string(raw))
+		}
+	}
+
+	if err := h.svc.Unlock(RuntimeConfig{
+		AdvertisedOrigin: h.origin.Canonical,
+		Clients:          map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken(tok)}},
+		AgentIdentity: &config.AgentIdentityConfig{
+			CACert:       string(h.ca.CertPEM),
+			CAKey:        string(h.ca.KeyPEM),
+			NameStateDir: h.dir,
+			NamespaceID:  h.nsID,
+		},
+	}); err != nil {
+		t.Fatalf("Unlock: %v", err)
+	}
+
+	revBeforeCheck := h.svc.store.Inspect().Revision
+	resp, raw := h.postJSON(cli, RouteEnrollCheck, tok, CheckRequest{Origin: h.origin.Canonical})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("enroll/check = %d %s", resp.StatusCode, string(raw))
+	}
+	var chk CheckResponse
+	_ = json.Unmarshal(raw, &chk)
+	if chk.Origin != h.origin.Canonical || chk.Client != "client-a" || chk.IssuerSPKI != h.ca.SPKIDigest {
+		t.Fatalf("unexpected check response: %+v", chk)
+	}
+	if rev := h.svc.store.Inspect().Revision; rev != revBeforeCheck {
+		t.Fatalf("enroll/check mutated snapshot revision (%d -> %d)", revBeforeCheck, rev)
+	}
+
+	priv, _ := mldsa.GenerateKey(mldsa.MLDSA65())
+	csrPEM, _ := agentpki.CreateCSR(priv)
+
+	// Origin mismatch & issuer precondition mismatch fail BEFORE reserving.
+	resp, raw = h.postJSON(cli, RouteEnroll, tok, EnrollRequest{Origin: "https://wrong.internal:8443", Slug: "repo", CSR: string(csrPEM)})
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(raw), `"origin_mismatch"`) {
+		t.Fatalf("origin mismatch = %d %s", resp.StatusCode, string(raw))
+	}
+	resp, raw = h.postJSON(cli, RouteEnroll, tok, EnrollRequest{
+		Origin:             h.origin.Canonical,
+		Slug:               "repo",
+		CSR:                string(csrPEM),
+		ExpectedIssuerSPKI: "sha256:" + strings.Repeat("0", 64),
+	})
+	if resp.StatusCode != http.StatusConflict || !strings.Contains(string(raw), `"issuer_mismatch"`) {
+		t.Fatalf("issuer mismatch = %d %s", resp.StatusCode, string(raw))
+	}
+	if rev := h.svc.store.Inspect().Revision; rev != revBeforeCheck {
+		t.Fatalf("failed prechecks mutated snapshot revision (%d -> %d)", revBeforeCheck, rev)
+	}
+
+	// Successful enrollment.
+	h.clk.Advance(time.Millisecond)
+	resp, raw = h.postJSON(cli, RouteEnroll, tok, EnrollRequest{
+		Origin:             h.origin.Canonical,
+		Slug:               "repo",
+		CSR:                string(csrPEM),
+		ExpectedIssuerSPKI: chk.IssuerSPKI,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("enroll 1 = %d %s", resp.StatusCode, string(raw))
+	}
+	var e1 EnrollResponse
+	_ = json.Unmarshal(raw, &e1)
+	if e1.Name != "repo-00000000" || e1.Client != "client-a" {
+		t.Fatalf("unexpected enroll 1: %+v", e1)
+	}
+	p1, err := agentpki.VerifyEnrolledLeaf(
+		[]byte(e1.Certificate), []byte(e1.IssuerCert),
+		priv.PublicKey(), claimsFromEnrollResp(t, e1), "repo", e1.PrincipalID, h.clk.Now(),
+	)
+	if err != nil {
+		t.Fatalf("VerifyEnrolledLeaf: %v", err)
+	}
+
+	// Re-enrolling same SPKI gets new name and distinct Principal ID.
+	h.clk.Advance(time.Millisecond)
+	resp, raw = h.postJSON(cli, RouteEnroll, tok, EnrollRequest{Origin: h.origin.Canonical, Slug: "repo", CSR: string(csrPEM)})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("enroll 2 = %d %s", resp.StatusCode, string(raw))
+	}
+	var e2 EnrollResponse
+	_ = json.Unmarshal(raw, &e2)
+	if e2.Name != "repo-00000001" || e2.PrincipalID == e1.PrincipalID {
+		t.Fatalf("same-SPKI re-enroll aliased: e1=(%s,%s) e2=(%s,%s)", e1.Name, e1.PrincipalID, e2.Name, e2.PrincipalID)
+	}
+
+	// Bootstrap rejects client cert; mTLS whoami succeeds.
+	cc1 := makeTLSCertFromPEM(t, e1.Certificate, priv)
+	mtlsCli := h.httpClient(&cc1)
+	defer mtlsCli.CloseIdleConnections()
+	resp, raw = h.postJSON(mtlsCli, RouteEnrollCheck, tok, CheckRequest{Origin: h.origin.Canonical})
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(raw), `"client_cert_forbidden"`) {
+		t.Fatalf("enroll/check with client cert = %d %s", resp.StatusCode, string(raw))
+	}
+	whoResp, err := mtlsCli.Get(h.origin.Canonical + "/test/whoami")
+	if err != nil {
+		t.Fatal(err)
+	}
+	whoRaw, _ := io.ReadAll(whoResp.Body)
+	_ = whoResp.Body.Close()
+	if whoResp.StatusCode != http.StatusOK || !strings.Contains(string(whoRaw), p1.ID()) {
+		t.Fatalf("whoami = %d %s", whoResp.StatusCode, string(whoRaw))
+	}
+
+	// Audit log must never contain bootstrap token, CSR, or private keys.
+	logText := h.logBuf.String()
+	for _, forbidden := range []string{tok, "gwc_", "BEGIN CERTIFICATE REQUEST", "BEGIN PRIVATE KEY"} {
+		if strings.Contains(logText, forbidden) {
+			t.Fatalf("audit log leaked %q", forbidden)
+		}
+	}
+}
+
+func TestDuplicateClientTokenDigestRejectedAtUnlockAndReload(t *testing.T) {
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	h := newEnrollHarness(t, base)
+	defer h.close()
+
+	sharedTok := "gwc_shared_secret_token_never_echo"
+	sharedHash := config.HashClientToken(sharedTok)
+	ai := &config.AgentIdentityConfig{
+		CACert:       string(h.ca.CertPEM),
+		CAKey:        string(h.ca.KeyPEM),
+		NameStateDir: h.dir,
+		NamespaceID:  h.nsID,
+	}
+
+	err := h.svc.Unlock(RuntimeConfig{
+		Clients:       map[string]config.ClientConfig{"alpha": {TokenHash: sharedHash}, "beta": {TokenHash: sharedHash}},
+		AgentIdentity: ai,
+	})
+	if err == nil || !strings.Contains(err.Error(), "alpha") || !strings.Contains(err.Error(), "beta") {
+		t.Fatalf("duplicate unlock = %v, want error naming both clients", err)
+	}
+	if strings.Contains(err.Error(), sharedTok) || strings.Contains(err.Error(), sharedHash) {
+		t.Fatalf("error leaked secret/hash: %v", err)
+	}
+	if !h.svc.IsLocked() {
+		t.Fatal("service should remain locked after failed unlock")
+	}
+
+	tokA := "gwc_client_alpha_token_0001"
+	tokB := "gwc_client_beta_token_0002"
+	if err := h.svc.Unlock(RuntimeConfig{
+		Clients: map[string]config.ClientConfig{
+			"alpha": {TokenHash: config.HashClientToken(tokA)},
+			"beta":  {TokenHash: config.HashClientToken(tokB)},
+		},
+		AgentIdentity: ai,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.svc.Reload(RuntimeConfig{
+		Clients: map[string]config.ClientConfig{
+			"alpha": {TokenHash: config.HashClientToken(tokA)},
+			"beta":  {TokenHash: config.HashClientToken(tokA)},
+		},
+		AgentIdentity: ai,
+	}); err == nil || !strings.Contains(err.Error(), "alpha") || !strings.Contains(err.Error(), "beta") {
+		t.Fatalf("reload duplicate digest = %v, want error naming both clients", err)
+	}
+
+	cli := h.httpClient(nil)
+	defer cli.CloseIdleConnections()
+	resp, raw := h.postJSON(cli, RouteEnrollCheck, tokB, CheckRequest{Origin: h.origin.Canonical})
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"beta"`) {
+		t.Fatalf("beta check after rejected reload = %d %s", resp.StatusCode, string(raw))
+	}
+}
+
+func TestEnrollAndCheckRateLimit(t *testing.T) {
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	h := newEnrollHarness(t, base)
+	defer h.close()
+
+	tokA := "gwc_rate_alpha_0001"
+	tokB := "gwc_rate_beta_0002"
+	if err := h.svc.Unlock(RuntimeConfig{
+		Clients: map[string]config.ClientConfig{
+			"alpha": {TokenHash: config.HashClientToken(tokA)},
+			"beta":  {TokenHash: config.HashClientToken(tokB)},
+		},
+		AgentIdentity: &config.AgentIdentityConfig{
+			CACert:          string(h.ca.CertPEM),
+			CAKey:           string(h.ca.KeyPEM),
+			NameStateDir:    h.dir,
+			NamespaceID:     h.nsID,
+			EnrollRateLimit: 2,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cli := h.httpClient(nil)
+	defer cli.CloseIdleConnections()
+
+	for i := range 2 {
+		if resp, raw := h.postJSON(cli, RouteEnrollCheck, tokA, CheckRequest{Origin: h.origin.Canonical}); resp.StatusCode != http.StatusOK {
+			t.Fatalf("check %d = %d %s", i, resp.StatusCode, string(raw))
+		}
+	}
+	if resp, raw := h.postJSON(cli, RouteEnrollCheck, tokA, CheckRequest{Origin: h.origin.Canonical}); resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") == "" {
+		t.Fatalf("3rd check = %d Retry-After=%q %s", resp.StatusCode, resp.Header.Get("Retry-After"), string(raw))
+	}
+	if resp, _ := h.postJSON(cli, RouteEnrollCheck, tokB, CheckRequest{Origin: h.origin.Canonical}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("beta check = %d, want 200", resp.StatusCode)
+	}
+	h.clk.Advance(61 * time.Second)
+	if resp, _ := h.postJSON(cli, RouteEnrollCheck, tokA, CheckRequest{Origin: h.origin.Canonical}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("alpha after window = %d, want 200", resp.StatusCode)
+	}
+}
+
+func TestRenewThrottleExpiryCrossingLastDayNoOpAndKeyBoundIdentity(t *testing.T) {
+	base := time.Date(2026, 6, 1, 12, 0, 0, 500_000_000, time.UTC)
+	h := newEnrollHarness(t, base)
+	defer h.close()
+
+	tok := "gwc_renew_test_token_0001"
+	ai := &config.AgentIdentityConfig{
+		CACert:         string(h.ca.CertPEM),
+		CAKey:          string(h.ca.KeyPEM),
+		NameStateDir:   h.dir,
+		NamespaceID:    h.nsID,
+		CertLifetime:   config.Duration(7 * 24 * time.Hour),
+		MaxIdentityAge: config.Duration(30 * 24 * time.Hour),
+	}
+	if err := h.svc.Unlock(RuntimeConfig{
+		Clients:       map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken(tok)}},
+		AgentIdentity: ai,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	priv, _ := mldsa.GenerateKey(mldsa.MLDSA65())
+	csrPEM, _ := agentpki.CreateCSR(priv)
+	anonCli := h.httpClient(nil)
+	defer anonCli.CloseIdleConnections()
+
+	resp, raw := h.postJSON(anonCli, RouteEnroll, tok, EnrollRequest{Origin: h.origin.Canonical, Slug: "renewer", CSR: string(csrPEM)})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("enroll: %d %s", resp.StatusCode, string(raw))
+	}
+	var enrolled EnrollResponse
+	_ = json.Unmarshal(raw, &enrolled)
+	cc := makeTLSCertFromPEM(t, enrolled.Certificate, priv)
+	mtlsCli := h.httpClient(&cc)
+	defer mtlsCli.CloseIdleConnections()
+
+	// 1. Renewal does not mutate namestore, preserves PrincipalID, and leaves
+	//    the older unexpired certificate for the same key usable until expiry.
+	revBeforeRenew := h.svc.store.Inspect().Revision
+	h.clk.Advance(25 * time.Hour)
+	type renewResult struct {
+		status int
+		body   []byte
+	}
+	r1, b1 := h.postJSON(mtlsCli, RouteRenew, "", nil)
+	if r1.StatusCode != http.StatusOK {
+		t.Fatalf("first renewal = %d %s, want 200", r1.StatusCode, string(b1))
+	}
+	var renewed1 RenewResponse
+	_ = json.Unmarshal(b1, &renewed1)
+	if !renewed1.Renewed || renewed1.PrincipalID != enrolled.PrincipalID || renewed1.Name != enrolled.Name {
+		t.Fatalf("unexpected renewed1: %+v", renewed1)
+	}
+	if rev := h.svc.store.Inspect().Revision; rev != revBeforeRenew {
+		t.Fatalf("renewal mutated namestore revision (%d -> %d)", revBeforeRenew, rev)
+	}
+
+	// Older unexpired cert for the same key and CN remains valid on /test/whoami
+	// (so a lost renewal reply never strands the identity).
+	if whoResp, err := mtlsCli.Get(h.origin.Canonical + "/test/whoami"); err != nil {
+		t.Fatal(err)
+	} else {
+		whoBody, _ := io.ReadAll(whoResp.Body)
+		_ = whoResp.Body.Close()
+		if whoResp.StatusCode != http.StatusOK || !strings.Contains(string(whoBody), enrolled.PrincipalID) {
+			t.Fatalf("older unexpired leaf whoami = %d %s, want 200 with same PrincipalID", whoResp.StatusCode, string(whoBody))
+		}
+	}
+
+	// Immediate second renewal (1m later, still within 1h throttle) MUST be blocked with 429!
+	h.clk.Advance(time.Minute)
+	ccGen2 := makeTLSCertFromPEM(t, renewed1.Certificate, priv)
+	cliGen2 := h.httpClient(&ccGen2)
+	defer cliGen2.CloseIdleConnections()
+	rThrottle, bThrottle := h.postJSON(cliGen2, RouteRenew, "", nil)
+	if rThrottle.StatusCode != http.StatusTooManyRequests || rThrottle.Header.Get("Retry-After") == "" {
+		t.Fatalf("rapid renewal = %d Retry-After=%q %s, want 429", rThrottle.StatusCode, rThrottle.Header.Get("Retry-After"), string(bThrottle))
+	}
+
+	// 2. Signed renewal crossing original leaf expiry AFTER signing MUST fail with 401 and NO cert!
+	gen2NotAfter, _ := time.Parse(time.RFC3339Nano, renewed1.NotAfter)
+	h.clk.Set(gen2NotAfter.Add(-10 * time.Second))
+	expEntered := make(chan struct{})
+	expRelease := make(chan struct{})
+	h.svc.afterSignHook = func(context.Context) {
+		close(expEntered)
+		<-expRelease
+	}
+	expCh := make(chan renewResult, 1)
+	go func() {
+		r, b := h.postJSON(cliGen2, RouteRenew, "", nil)
+		expCh <- renewResult{r.StatusCode, b}
+	}()
+	<-expEntered
+	// Advance clock PAST gen2NotAfter AFTER signing!
+	h.clk.Set(gen2NotAfter.Add(time.Second))
+	h.svc.afterSignHook = nil
+	close(expRelease)
+	expRes := <-expCh
+	if expRes.status != http.StatusUnauthorized || strings.Contains(string(expRes.body), "BEGIN CERTIFICATE") {
+		t.Fatalf("renewal crossing original leaf expiry post-sign = %d %s, want 401 without cert", expRes.status, string(expRes.body))
+	}
+
+	// 3. True last-day (day 29 + 6h) end-of-enrollment no-op AFTER consuming the hourly throttle!
+	h.clk.Set(base.Add(time.Minute))
+	privLast, _ := mldsa.GenerateKey(mldsa.MLDSA65())
+	csrLast, _ := agentpki.CreateCSR(privLast)
+	respLast, rawLast := h.postJSON(anonCli, RouteEnroll, tok, EnrollRequest{Origin: h.origin.Canonical, Slug: "lastday", CSR: string(csrLast)})
+	if respLast.StatusCode != http.StatusOK {
+		t.Fatalf("enroll lastday = %d %s", respLast.StatusCode, string(rawLast))
+	}
+	var enrLast EnrollResponse
+	_ = json.Unmarshal(rawLast, &enrLast)
+	curCC := makeTLSCertFromPEM(t, enrLast.Certificate, privLast)
+	enrLastBase := base.Add(time.Minute)
+	for _, offset := range []time.Duration{
+		6 * 24 * time.Hour,
+		12 * 24 * time.Hour,
+		18 * 24 * time.Hour,
+		22*24*time.Hour + 12*time.Hour,
+		29*24*time.Hour + 6*time.Hour,
+	} {
+		h.clk.Set(enrLastBase.Add(offset))
+		c := h.httpClient(&curCC)
+		r, b := h.postJSON(c, RouteRenew, "", nil)
+		c.CloseIdleConnections()
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("offset %v renew = %d %s", offset, r.StatusCode, string(b))
+		}
+		var rr RenewResponse
+		_ = json.Unmarshal(b, &rr)
+		if !rr.Renewed {
+			t.Fatalf("offset %v renew unexpectedly no-op: %+v", offset, rr)
+		}
+		curCC = makeTLSCertFromPEM(t, rr.Certificate, privLast)
+	}
+	h.clk.Advance(time.Minute)
+	cliLastDay := h.httpClient(&curCC)
+	defer cliLastDay.CloseIdleConnections()
+	rNoop, bNoop := h.postJSON(cliLastDay, RouteRenew, "", nil)
+	if rNoop.StatusCode != http.StatusOK {
+		t.Fatalf("last-day no-op after throttle = %d %s, want 200", rNoop.StatusCode, string(bNoop))
+	}
+	var rrNoop RenewResponse
+	_ = json.Unmarshal(bNoop, &rrNoop)
+	if rrNoop.Renewed || rrNoop.Certificate != "" || rrNoop.EnrollmentExpiresAt != enrLast.EnrollmentExpiresAt {
+		t.Fatalf("unexpected last-day no-op: %+v", rrNoop)
+	}
+
+	// 4. Delayed no-op renewal crossing leaf expiry MUST also fail!
+	lastNotAfter, _ := time.Parse(time.RFC3339Nano, rrNoop.NotAfter)
+	h.clk.Set(lastNotAfter.Add(-5 * time.Second))
+	noopEntered := make(chan struct{})
+	noopRelease := make(chan struct{})
+	h.svc.afterSignHook = func(context.Context) {
+		close(noopEntered)
+		<-noopRelease
+	}
+	noopCh := make(chan renewResult, 1)
+	go func() {
+		r, b := h.postJSON(cliLastDay, RouteRenew, "", nil)
+		noopCh <- renewResult{r.StatusCode, b}
+	}()
+	<-noopEntered
+	h.clk.Set(lastNotAfter.Add(time.Second))
+	h.svc.afterSignHook = nil
+	close(noopRelease)
+	noopRes := <-noopCh
+	if noopRes.status != http.StatusUnauthorized {
+		t.Fatalf("no-op renewal crossing expiry = %d %s, want 401", noopRes.status, string(noopRes.body))
+	}
+}
+
+func TestCutoffSameSecondKeepAliveVerifiedReuseTokenRotationAndLock(t *testing.T) {
+	base := time.Date(2026, 6, 1, 12, 0, 0, 500_000_000, time.UTC)
+	h := newEnrollHarness(t, base)
+	defer h.close()
+
+	tok1 := "gwc_cutoff_token_v1_0001"
+	tok2 := "gwc_cutoff_token_v2_0002"
+	ai := &config.AgentIdentityConfig{
+		CACert:       string(h.ca.CertPEM),
+		CAKey:        string(h.ca.KeyPEM),
+		NameStateDir: h.dir,
+		NamespaceID:  h.nsID,
+	}
+	if err := h.svc.Unlock(RuntimeConfig{
+		Clients:       map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken(tok1)}},
+		AgentIdentity: ai,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	anonCli := h.httpClient(nil)
+	defer anonCli.CloseIdleConnections()
+
+	enrollOne := func(tok string) (EnrollResponse, tls.Certificate) {
+		priv, _ := mldsa.GenerateKey(mldsa.MLDSA65())
+		csrPEM, _ := agentpki.CreateCSR(priv)
+		resp, raw := h.postJSON(anonCli, RouteEnroll, tok, EnrollRequest{Origin: h.origin.Canonical, Slug: "cut", CSR: string(csrPEM)})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("enroll failed: %d %s", resp.StatusCode, string(raw))
+		}
+		var out EnrollResponse
+		_ = json.Unmarshal(raw, &out)
+		return out, makeTLSCertFromPEM(t, out.Certificate, priv)
+	}
+
+	_, cc1 := enrollOne(tok1)
+	h.clk.Set(base.Add(1 * time.Nanosecond))
+	_, cc2 := enrollOne(tok1)
+
+	keepAlive1 := h.httpClient(&cc1)
+	defer keepAlive1.CloseIdleConnections()
+	keepAlive2 := h.httpClient(&cc2)
+	defer keepAlive2.CloseIdleConnections()
+
+	checkWhoami := func(cli *http.Client, expectReused bool) (int, string) {
+		var reused atomic.Bool
+		trace := &httptrace.ClientTrace{
+			GotConn: func(info httptrace.GotConnInfo) { reused.Store(info.Reused) },
+		}
+		req, _ := http.NewRequestWithContext(httptrace.WithClientTrace(context.Background(), trace), http.MethodGet, h.origin.Canonical+"/test/whoami", nil)
+		resp, err := cli.Do(req)
+		if err != nil {
+			t.Fatalf("GET /test/whoami: %v", err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if expectReused && !reused.Load() {
+			t.Fatalf("expected reused keep-alive connection, got fresh connection")
+		}
+		return resp.StatusCode, string(b)
+	}
+
+	if code, body := checkWhoami(keepAlive1, false); code != http.StatusOK {
+		t.Fatalf("initial keepAlive1 = %d %s", code, body)
+	}
+	if code, body := checkWhoami(keepAlive2, false); code != http.StatusOK {
+		t.Fatalf("initial keepAlive2 = %d %s", code, body)
+	}
+
+	// Token rotation alone preserves existing identities on reused connection!
+	if err := h.svc.Reload(RuntimeConfig{
+		Clients:       map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken(tok2)}},
+		AgentIdentity: ai,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := checkWhoami(keepAlive1, true); code != http.StatusOK {
+		t.Fatalf("keepAlive1 failed after token rotation: %d %s", code, body)
+	}
+
+	// Same-second cutoff at exact watermark (.500000001Z).
+	cutoffTime := base.Add(1 * time.Nanosecond)
+	if err := h.svc.Reload(RuntimeConfig{
+		Clients: map[string]config.ClientConfig{
+			"client-a": {
+				TokenHash:           config.HashClientToken(tok2),
+				IdentitiesNotBefore: config.NewUTCTimestamp(cutoffTime),
+			},
+		},
+		AgentIdentity: ai,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Assert ACTUAL reused keep-alive connections reject BOTH < cutoff and == cutoff!
+	if code, body := checkWhoami(keepAlive1, true); code != http.StatusForbidden {
+		t.Fatalf("keepAlive1 (< cutoff) = %d %s, want 403", code, body)
+	}
+	if code, body := checkWhoami(keepAlive2, true); code != http.StatusForbidden {
+		t.Fatalf("keepAlive2 (== cutoff) = %d %s, want 403", code, body)
+	}
+
+	// Enroll at cutoff+1ns succeeds; then Lock() rejects reused keep-alive with 503.
+	h.clk.Set(cutoffTime.Add(1 * time.Nanosecond))
+	_, cc3 := enrollOne(tok2)
+	keepAlive3 := h.httpClient(&cc3)
+	defer keepAlive3.CloseIdleConnections()
+	if code, body := checkWhoami(keepAlive3, false); code != http.StatusOK {
+		t.Fatalf("keepAlive3 = %d %s", code, body)
+	}
+	h.svc.Lock()
+	if code, body := checkWhoami(keepAlive3, true); code != http.StatusServiceUnavailable {
+		t.Fatalf("keepAlive3 while locked = %d %s, want 503", code, body)
+	}
+}
+
+func TestEmergencyLockDuringReloadCheckBodyRaceAndSameKeySubjectCheck(t *testing.T) {
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	h := newEnrollHarness(t, base)
+	defer h.close()
+
+	tok := "gwc_lifecycle_token_0001"
+	ai := &config.AgentIdentityConfig{
+		CACert:       string(h.ca.CertPEM),
+		CAKey:        string(h.ca.KeyPEM),
+		NameStateDir: h.dir,
+		NamespaceID:  h.nsID,
+	}
+	if err := h.svc.Unlock(RuntimeConfig{
+		Clients:       map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken(tok)}},
+		AgentIdentity: ai,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Same-SPKI CA reload with altered subject MUST be rejected!
+	alteredKey := h.ca.Key
+	spki, _ := x509.MarshalPKIXPublicKey(alteredKey.PublicKey())
+	_ = spki
+	altSerial, _ := agentpki.RandomSerial128()
+	altTmpl := &x509.Certificate{
+		SerialNumber:                altSerial,
+		Subject:                     pkix.Name{CommonName: "DIFFERENT-SUBJECT-CA"},
+		NotBefore:                   base.Add(-time.Minute),
+		NotAfter:                    base.Add(365 * 24 * time.Hour),
+		KeyUsage:                    x509.KeyUsageCertSign,
+		ExtKeyUsage:                 []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		BasicConstraintsValid:       true,
+		IsCA:                        true,
+		MaxPathLen:                  0,
+		MaxPathLenZero:              true,
+		SubjectKeyId:                h.ca.Cert.SubjectKeyId,
+		AuthorityKeyId:              h.ca.Cert.AuthorityKeyId,
+		SignatureAlgorithm:          x509.MLDSA65,
+		PermittedDNSDomainsCritical: true,
+		ExcludedDNSDomains:          []string{""},
+		ExcludedEmailAddresses:      []string{""},
+		ExcludedIPRanges: []*net.IPNet{
+			{IP: net.IPv4zero.To4(), Mask: net.CIDRMask(0, 32)},
+			{IP: net.IPv6zero, Mask: net.CIDRMask(0, 128)},
+		},
+	}
+	altDER, err := x509.CreateCertificate(rand.Reader, altTmpl, altTmpl, alteredKey.PublicKey(), alteredKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	altPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: altDER})
+	if err := h.svc.Reload(RuntimeConfig{
+		Clients: map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken(tok)}},
+		AgentIdentity: &config.AgentIdentityConfig{
+			CACert:       string(altPEM),
+			CAKey:        string(h.ca.KeyPEM),
+			NameStateDir: h.dir,
+			NamespaceID:  h.nsID,
+		},
+	}); err == nil {
+		t.Fatal("Reload accepted same-SPKI CA with altered subject")
+	}
+
+	// 2. /enroll/check paused after decoding body while Reload rotates token -> rejected at publication!
+	chkEntered := make(chan struct{})
+	chkRelease := make(chan struct{})
+	h.svc.afterCheckDecodeHook = func(context.Context) {
+		close(chkEntered)
+		<-chkRelease
+	}
+	cli := h.httpClient(nil)
+	defer cli.CloseIdleConnections()
+	chkStatus := make(chan int, 1)
+	go func() {
+		r, _ := h.postJSON(cli, RouteEnrollCheck, tok, CheckRequest{Origin: h.origin.Canonical})
+		chkStatus <- r.StatusCode
+	}()
+	<-chkEntered
+	if err := h.svc.Reload(RuntimeConfig{
+		Clients:       map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken("gwc_rotated_tok_0002")}},
+		AgentIdentity: ai,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.svc.afterCheckDecodeHook = nil
+	close(chkRelease)
+	if code := <-chkStatus; code != http.StatusConflict {
+		t.Fatalf("paused /enroll/check after reload = %d, want 409 config_changed", code)
+	}
+
+	// 3. Emergency Lock() while Reload() is waiting before storage commit MUST NOT be undone!
+	reloadPaused := make(chan struct{})
+	reloadContinue := make(chan struct{})
+	h.svc.beforeCommitHook = func() {
+		close(reloadPaused)
+		<-reloadContinue
+	}
+	reloadErrCh := make(chan error, 1)
+	go func() {
+		reloadErrCh <- h.svc.Reload(RuntimeConfig{
+			Clients:       map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken("gwc_rotated_tok_0003")}},
+			AgentIdentity: ai,
+		})
+	}()
+	<-reloadPaused
+	h.svc.Lock()
+	h.svc.beforeCommitHook = nil
+	close(reloadContinue)
+
+	if err := <-reloadErrCh; !errors.Is(err, ErrLocked) {
+		t.Fatalf("Reload after emergency Lock = %v, want ErrLocked", err)
+	}
+	// 4. Same-key CA altered subject MUST ALSO be rejected across Lock() -> Unlock()!
+	if err := h.svc.Unlock(RuntimeConfig{
+		Clients: map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken("gwc_rotated_tok_0003")}},
+		AgentIdentity: &config.AgentIdentityConfig{
+			CACert:       string(altPEM),
+			CAKey:        string(h.ca.KeyPEM),
+			NameStateDir: h.dir,
+			NamespaceID:  h.nsID,
+		},
+	}); err == nil {
+		t.Fatal("Unlock accepted same-SPKI CA with altered subject after Lock()")
+	}
+	if !h.svc.IsLocked() {
+		t.Fatal("service should remain locked after rejected altered-subject Unlock")
+	}
+}
+
+func TestUnlockRecoveredGatingForFencedAndRestoredStore(t *testing.T) {
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	dir := filepath.Join(t.TempDir(), "rec-names")
+	initRep, err := namestore.Init(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := agentpki.GenerateCA("gw client CA", base, 365*24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Place a persistent fenced marker on disk (simulating crash after uncertain I/O).
+	if err := os.WriteFile(filepath.Join(dir, namestore.FencedFilename), []byte("fenced: test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	rc := RuntimeConfig{
+		Clients: map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken("gwc_rec_tok_0001")}},
+		AgentIdentity: &config.AgentIdentityConfig{
+			CACert:       string(ca.CertPEM),
+			CAKey:        string(ca.KeyPEM),
+			NameStateDir: dir,
+			NamespaceID:  initRep.NamespaceID,
+		},
+	}
+
+	svc := NewService(WithClock(func() time.Time { return base }))
+	defer svc.Close()
+
+	// 1. Ordinary Unlock without checkpoint proof MUST fail while fenced!
+	if err := svc.Unlock(rc); !errors.Is(err, namestore.ErrFenced) {
+		t.Fatalf("Unlock on fenced store = %v, want ErrFenced", err)
+	}
+	if !svc.IsLocked() {
+		t.Fatal("service should remain locked after refused Unlock")
+	}
+
+	// 2. UnlockRecovered with partial or stale checkpoint MUST fail!
+	if err := svc.UnlockRecovered(rc, namestore.Checkpoint{NamespaceID: initRep.NamespaceID}); !errors.Is(err, namestore.ErrCheckpointMismatch) {
+		t.Fatalf("UnlockRecovered partial = %v, want ErrCheckpointMismatch", err)
+	}
+	if err := svc.UnlockRecovered(rc, namestore.Checkpoint{
+		NamespaceID: initRep.NamespaceID,
+		Revision:    99,
+		HasRevision: true,
+		SHA256:      initRep.SHA256,
+	}); !errors.Is(err, namestore.ErrCheckpointMismatch) {
+		t.Fatalf("UnlockRecovered stale rev = %v, want ErrCheckpointMismatch", err)
+	}
+
+	// 3. UnlockRecovered with exact verified checkpoint activates cleanly under retained flock!
+	if err := svc.UnlockRecovered(rc, namestore.Checkpoint{
+		NamespaceID: initRep.NamespaceID,
+		Revision:    initRep.Revision,
+		HasRevision: true,
+		SHA256:      initRep.SHA256,
+	}); err != nil {
+		t.Fatalf("UnlockRecovered valid checkpoint: %v", err)
+	}
+	if svc.IsLocked() {
+		t.Fatal("service still locked after verified UnlockRecovered")
+	}
+
+	// 4. Retained-handle recovery after Lock(): UnlockRecovered MUST still verify all three checkpoint fields!
+	curRep := svc.store.Inspect()
+	svc.Lock()
+	if err := svc.UnlockRecovered(rc, namestore.Checkpoint{NamespaceID: curRep.NamespaceID}); !errors.Is(err, namestore.ErrCheckpointMismatch) {
+		t.Fatalf("retained UnlockRecovered partial = %v, want ErrCheckpointMismatch", err)
+	}
+	if err := svc.UnlockRecovered(rc, namestore.Checkpoint{
+		NamespaceID: curRep.NamespaceID,
+		Revision:    curRep.Revision,
+		HasRevision: true,
+		SHA256:      "sha256:" + strings.Repeat("0", 64),
+	}); !errors.Is(err, namestore.ErrCheckpointMismatch) {
+		t.Fatalf("retained UnlockRecovered bad sha256 = %v, want ErrCheckpointMismatch", err)
+	}
+	if err := svc.UnlockRecovered(rc, namestore.Checkpoint{
+		NamespaceID: curRep.NamespaceID,
+		Revision:    curRep.Revision,
+		HasRevision: true,
+		SHA256:      curRep.SHA256,
+	}); err != nil {
+		t.Fatalf("retained UnlockRecovered valid checkpoint: %v", err)
+	}
+
+	// 5. Retained-handle fencing: if the dirty fence marker already exists on disk during a write,
+	//    the service MUST immediately lock itself and return ErrFenced (surviving restart),
+	//    ordinary Unlock MUST fail with ErrFenced, wrong UnlockRecovered MUST fail,
+	//    and UnlockRecovered with the exact verified checkpoint clears the fence!
+	if err := os.WriteFile(filepath.Join(dir, namestore.FencedFilename), []byte("dirty\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rcAdded := RuntimeConfig{
+		Clients: map[string]config.ClientConfig{
+			"client-a": {TokenHash: config.HashClientToken("gwc_rec_tok_0001")},
+			"client-b": {TokenHash: config.HashClientToken("gwc_rec_tok_0002")},
+		},
+		AgentIdentity: rc.AgentIdentity,
+	}
+	reloadFenceErr := svc.Reload(rcAdded)
+	if !errors.Is(reloadFenceErr, namestore.ErrFenced) {
+		t.Fatalf("Reload with dirty marker on disk = %v, want ErrFenced", reloadFenceErr)
+	}
+	if !svc.store.IsFenced() {
+		t.Fatal("retained store should be fenced after failed write")
+	}
+	if !svc.IsLocked() {
+		t.Fatal("service must immediately fail closed (locked) when Reload fences the store")
+	}
+	// Verify private CA signing key was released upon locking while public cert is retained.
+	svc.mu.Lock()
+	caAfterLock := svc.state.ca
+	pubCertAfterLock := svc.lastIssuerCert
+	svc.mu.Unlock()
+	if caAfterLock != nil || pubCertAfterLock == nil {
+		t.Fatalf("after lock: state.ca=%v lastIssuerCert=%v, want nil and non-nil public cert", caAfterLock, pubCertAfterLock)
+	}
+
+	fencedRep := svc.store.Inspect()
+	if err := svc.Unlock(rc); !errors.Is(err, namestore.ErrFenced) {
+		t.Fatalf("ordinary Unlock on fenced retained store = %v, want ErrFenced", err)
+	}
+	if err := svc.UnlockRecovered(rc, namestore.Checkpoint{
+		NamespaceID: fencedRep.NamespaceID,
+		Revision:    fencedRep.Revision + 1,
+		HasRevision: true,
+		SHA256:      fencedRep.SHA256,
+	}); !errors.Is(err, namestore.ErrCheckpointMismatch) {
+		t.Fatalf("wrong UnlockRecovered on fenced retained store = %v, want ErrCheckpointMismatch", err)
+	}
+	if err := svc.UnlockRecovered(rc, namestore.Checkpoint{
+		NamespaceID: fencedRep.NamespaceID,
+		Revision:    fencedRep.Revision,
+		HasRevision: true,
+		SHA256:      fencedRep.SHA256,
+	}); err != nil {
+		t.Fatalf("valid UnlockRecovered on fenced retained store failed: %v", err)
+	}
+	if svc.store.IsFenced() || svc.IsLocked() {
+		t.Fatalf("expected unfenced unlocked service after retained recovery, fenced=%v locked=%v", svc.store.IsFenced(), svc.IsLocked())
+	}
+
+	// Test maxTrackedRenew hard table bound (protects live cooldowns and reclaims at 1h).
+	svc.mu.Lock()
+	svc.maxTrackedRenew = 1
+	ok1, _ := svc.checkRenewThrottleLocked("p1", base)
+	svc.renewLast["p1"] = base
+	ok2, _ := svc.checkRenewThrottleLocked("p2", base.Add(time.Minute))
+	ok3, _ := svc.checkRenewThrottleLocked("p2", base.Add(time.Hour+time.Second))
+	svc.mu.Unlock()
+	if !ok1 || ok2 || !ok3 {
+		t.Fatalf("maxTrackedRenew bound check = (%v, %v, %v), want (true, false, true)", ok1, ok2, ok3)
+	}
+}
+
+func TestDelayedEnrollFencedAcrossIssuerRetirementAndRestartOnly(t *testing.T) {
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	h := newEnrollHarness(t, base)
+	defer h.close()
+
+	tok := "gwc_fence_enroll_0001"
+	ai1 := &config.AgentIdentityConfig{
+		CACert:       string(h.ca.CertPEM),
+		CAKey:        string(h.ca.KeyPEM),
+		NameStateDir: h.dir,
+		NamespaceID:  h.nsID,
+	}
+	if err := h.svc.Unlock(RuntimeConfig{
+		Clients:       map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken(tok)}},
+		AgentIdentity: ai1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Enrollment paused after body/CSR decode while Reload rotates CA -> rejected with 409 before reserving!
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	h.svc.afterEnrollDecodeHook = func(context.Context) {
+		close(entered)
+		<-release
+	}
+	priv, _ := mldsa.GenerateKey(mldsa.MLDSA65())
+	csrPEM, _ := agentpki.CreateCSR(priv)
+	cli := h.httpClient(nil)
+	defer cli.CloseIdleConnections()
+
+	type resT struct {
+		status int
+		body   string
+	}
+	ch := make(chan resT, 1)
+	go func() {
+		r, b := h.postJSON(cli, RouteEnroll, tok, EnrollRequest{Origin: h.origin.Canonical, Slug: "fenced", CSR: string(csrPEM)})
+		ch <- resT{r.StatusCode, string(b)}
+	}()
+	<-entered
+
+	ca2, err := agentpki.GenerateCA("gw client CA", base, 365*24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.svc.Reload(RuntimeConfig{
+		Clients: map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken(tok)}},
+		AgentIdentity: &config.AgentIdentityConfig{
+			CACert:       string(ca2.CertPEM),
+			CAKey:        string(ca2.KeyPEM),
+			NameStateDir: h.dir,
+			NamespaceID:  h.nsID,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.svc.afterEnrollDecodeHook = nil
+	close(release)
+
+	got := <-ch
+	if got.status != http.StatusConflict || strings.Contains(got.body, "BEGIN CERTIFICATE") {
+		t.Fatalf("delayed enroll across CA rotation = %d %s, want 409 without cert", got.status, got.body)
+	}
+
+	// 2. Enrollment whose issued cert expires during persistence (after Reserve) burns fenced-00000000
+	//    and refuses delivery; next enroll gets fenced-00000001.
+	expEntered := make(chan struct{})
+	expRelease := make(chan struct{})
+	h.svc.afterPersistHook = func(context.Context) {
+		close(expEntered)
+		<-expRelease
+	}
+	ch2 := make(chan resT, 1)
+	go func() {
+		r, b := h.postJSON(cli, RouteEnroll, tok, EnrollRequest{Origin: h.origin.Canonical, Slug: "fenced", CSR: string(csrPEM)})
+		ch2 <- resT{r.StatusCode, string(b)}
+	}()
+	<-expEntered
+	h.clk.Advance(8 * 24 * time.Hour) // past 7-day leaf NotAfter
+	h.svc.afterPersistHook = nil
+	close(expRelease)
+	got2 := <-ch2
+	if got2.status != http.StatusServiceUnavailable || strings.Contains(got2.body, "BEGIN CERTIFICATE") {
+		t.Fatalf("enroll expired during persistence = %d %s, want 503 without cert", got2.status, got2.body)
+	}
+
+	h.clk.Advance(time.Millisecond)
+	r2, b2 := h.postJSON(cli, RouteEnroll, tok, EnrollRequest{Origin: h.origin.Canonical, Slug: "fenced", CSR: string(csrPEM)})
+	if r2.StatusCode != http.StatusOK {
+		t.Fatalf("enroll after burned reservation = %d %s", r2.StatusCode, string(b2))
+	}
+	var e2 EnrollResponse
+	_ = json.Unmarshal(b2, &e2)
+	if e2.Name != "fenced-00000001" {
+		t.Fatalf("expected burned reservation (want fenced-00000001), got %q", e2.Name)
+	}
+
+	// Changing name_state_dir on Reload fails with ErrRestartRequired.
+	if err := h.svc.Reload(RuntimeConfig{
+		Clients: map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken(tok)}},
+		AgentIdentity: &config.AgentIdentityConfig{
+			CACert:       string(ca2.CertPEM),
+			CAKey:        string(ca2.KeyPEM),
+			NameStateDir: "/var/lib/gateway/other-dir",
+			NamespaceID:  h.nsID,
+		},
+	}); !errors.Is(err, ErrRestartRequired) {
+		t.Fatalf("Reload changing name_state_dir = %v, want ErrRestartRequired", err)
+	}
+}
+
+func TestLoweredMaxIdentityAgeImmediatelyRejectsExistingIdentity(t *testing.T) {
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	h := newEnrollHarness(t, base)
+	defer h.close()
+
+	tok := "gwc_max_age_tok_0001"
+	ai30d := &config.AgentIdentityConfig{
+		CACert:         string(h.ca.CertPEM),
+		CAKey:          string(h.ca.KeyPEM),
+		NameStateDir:   h.dir,
+		NamespaceID:    h.nsID,
+		CertLifetime:   config.Duration(7 * 24 * time.Hour),
+		MaxIdentityAge: config.Duration(30 * 24 * time.Hour),
+	}
+	if err := h.svc.Unlock(RuntimeConfig{
+		Clients:       map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken(tok)}},
+		AgentIdentity: ai30d,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	priv, _ := mldsa.GenerateKey(mldsa.MLDSA65())
+	csrPEM, _ := agentpki.CreateCSR(priv)
+	anonCli := h.httpClient(nil)
+	defer anonCli.CloseIdleConnections()
+	resp, raw := h.postJSON(anonCli, RouteEnroll, tok, EnrollRequest{Origin: h.origin.Canonical, Slug: "age", CSR: string(csrPEM)})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("enroll = %d %s", resp.StatusCode, string(raw))
+	}
+	var e1 EnrollResponse
+	_ = json.Unmarshal(raw, &e1)
+	cc := makeTLSCertFromPEM(t, e1.Certificate, priv)
+	mtlsCli := h.httpClient(&cc)
+	defer mtlsCli.CloseIdleConnections()
+
+	// Advance 3 days (leaf still valid for 4 more days, 30d max age still has 27 days left).
+	h.clk.Advance(3 * 24 * time.Hour)
+	if who, err := mtlsCli.Get(h.origin.Canonical + "/test/whoami"); err != nil || who.StatusCode != http.StatusOK {
+		t.Fatalf("whoami at day 3 = err=%v resp=%v", err, who)
+	} else {
+		_ = who.Body.Close()
+	}
+
+	// Reload lowering max_identity_age to 48h (2 days) -> existing leaf at day 3 MUST be immediately rejected with 403 enrollment_expired!
+	ai2d := &config.AgentIdentityConfig{
+		CACert:         string(h.ca.CertPEM),
+		CAKey:          string(h.ca.KeyPEM),
+		NameStateDir:   h.dir,
+		NamespaceID:    h.nsID,
+		CertLifetime:   config.Duration(48 * time.Hour),
+		MaxIdentityAge: config.Duration(48 * time.Hour),
+	}
+	if err := h.svc.Reload(RuntimeConfig{
+		Clients:       map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken(tok)}},
+		AgentIdentity: ai2d,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	who2, err := mtlsCli.Get(h.origin.Canonical + "/test/whoami")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b2, _ := io.ReadAll(who2.Body)
+	_ = who2.Body.Close()
+	if who2.StatusCode != http.StatusForbidden || !strings.Contains(string(b2), `"enrollment_expired"`) {
+		t.Fatalf("whoami after lowered max_identity_age = %d %s, want 403 enrollment_expired", who2.StatusCode, string(b2))
+	}
+}
+
+func TestNoOpRenewReloadAndLockNoDeadlockAndRejectedReloadConsistency(t *testing.T) {
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	h := newEnrollHarness(t, base)
+	defer h.close()
+
+	tokA := "gwc_deadlock_alpha_0001"
+	tokB := "gwc_deadlock_beta_0002"
+	ai := &config.AgentIdentityConfig{
+		CACert:         string(h.ca.CertPEM),
+		CAKey:          string(h.ca.KeyPEM),
+		NameStateDir:   h.dir,
+		NamespaceID:    h.nsID,
+		CertLifetime:   config.Duration(7 * 24 * time.Hour),
+		MaxIdentityAge: config.Duration(7 * 24 * time.Hour), // leaf immediately at ceiling -> no-op renewals
+	}
+	rcBoth := RuntimeConfig{
+		Clients: map[string]config.ClientConfig{
+			"alpha": {TokenHash: config.HashClientToken(tokA)},
+			"beta":  {TokenHash: config.HashClientToken(tokB)},
+		},
+		AgentIdentity: ai,
+	}
+	if err := h.svc.Unlock(rcBoth); err != nil {
+		t.Fatal(err)
+	}
+
+	priv, _ := mldsa.GenerateKey(mldsa.MLDSA65())
+	csrPEM, _ := agentpki.CreateCSR(priv)
+	anonCli := h.httpClient(nil)
+	defer anonCli.CloseIdleConnections()
+	resp, raw := h.postJSON(anonCli, RouteEnroll, tokA, EnrollRequest{Origin: h.origin.Canonical, Slug: "noop", CSR: string(csrPEM)})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("enroll = %d %s", resp.StatusCode, string(raw))
+	}
+	var enr EnrollResponse
+	_ = json.Unmarshal(raw, &enr)
+	cc := makeTLSCertFromPEM(t, enr.Certificate, priv)
+
+	// 1. Overlapping Reload that would REMOVE beta, interrupted by a winning Reload:
+	//    the rejected Reload MUST NOT write a durable tombstone for beta!
+	losingPaused := make(chan struct{})
+	losingContinue := make(chan struct{})
+	h.svc.beforeCommitHook = func() {
+		close(losingPaused)
+		<-losingContinue
+	}
+	losingErrCh := make(chan error, 1)
+	go func() {
+		losingErrCh <- h.svc.Reload(RuntimeConfig{
+			Clients:       map[string]config.ClientConfig{"alpha": {TokenHash: config.HashClientToken(tokA)}},
+			AgentIdentity: ai,
+		})
+	}()
+	<-losingPaused
+	h.svc.beforeCommitHook = nil
+	// Winning reload keeps both alpha and beta (rotates beta token).
+	tokB2 := "gwc_deadlock_beta_0003"
+	rcWinning := RuntimeConfig{
+		Clients: map[string]config.ClientConfig{
+			"alpha": {TokenHash: config.HashClientToken(tokA)},
+			"beta":  {TokenHash: config.HashClientToken(tokB2)},
+		},
+		AgentIdentity: ai,
+	}
+	if err := h.svc.Reload(rcWinning); err != nil {
+		t.Fatalf("winning reload failed: %v", err)
+	}
+	close(losingContinue)
+	if err := <-losingErrCh; !errors.Is(err, ErrConfigRetired) {
+		t.Fatalf("losing reload = %v, want ErrConfigRetired", err)
+	}
+	// Verify beta was NOT durably tombstoned in namestore!
+	ins := h.svc.store.Inspect()
+	if ins.Clients["beta"].Removed {
+		t.Fatal("rejected losing reload durably tombstoned beta!")
+	}
+	// Beta can still enroll cleanly!
+	h.clk.Advance(time.Millisecond)
+	rBeta, bBeta := h.postJSON(anonCli, RouteEnroll, tokB2, EnrollRequest{Origin: h.origin.Canonical, Slug: "betaws", CSR: string(csrPEM)})
+	if rBeta.StatusCode != http.StatusOK {
+		t.Fatalf("beta enroll after rejected reload = %d %s, want 200", rBeta.StatusCode, string(bBeta))
+	}
+
+	// 2. Concurrent no-op renewals, Reloads, and Lock/Unlock under a hard timeout MUST NEVER deadlock!
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var wg sync.WaitGroup
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			cli := h.httpClient(&cc)
+			defer cli.CloseIdleConnections()
+			for range 25 {
+				req, _ := http.NewRequest(http.MethodPost, h.origin.Canonical+RouteRenew, nil)
+				resp, err := cli.Do(req)
+				if err == nil {
+					_, _ = io.Copy(io.Discard, resp.Body)
+					_ = resp.Body.Close()
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for range 25 {
+				_ = h.svc.Reload(rcWinning)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for range 10 {
+				h.svc.Lock()
+				_ = h.svc.Unlock(rcWinning)
+			}
+		}()
+		wg.Wait()
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("concurrent no-op renewals, reloads, and lock/unlock deadlocked!")
+	}
+}
+
+func TestFailedCutoffCommitFailsClosedImmediately(t *testing.T) {
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	h := newEnrollHarness(t, base)
+	defer h.close()
+
+	tok := "gwc_fail_closed_cutoff_0001"
+	ai := &config.AgentIdentityConfig{
+		CACert:       string(h.ca.CertPEM),
+		CAKey:        string(h.ca.KeyPEM),
+		NameStateDir: h.dir,
+		NamespaceID:  h.nsID,
+	}
+	if err := h.svc.Unlock(RuntimeConfig{
+		Clients:       map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken(tok)}},
+		AgentIdentity: ai,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	priv, _ := mldsa.GenerateKey(mldsa.MLDSA65())
+	csrPEM, _ := agentpki.CreateCSR(priv)
+	anonCli := h.httpClient(nil)
+	defer anonCli.CloseIdleConnections()
+
+	resp, raw := h.postJSON(anonCli, RouteEnroll, tok, EnrollRequest{Origin: h.origin.Canonical, Slug: "live", CSR: string(csrPEM)})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("enroll = %d %s", resp.StatusCode, string(raw))
+	}
+	var enr EnrollResponse
+	_ = json.Unmarshal(raw, &enr)
+	cc := makeTLSCertFromPEM(t, enr.Certificate, priv)
+	mtlsCli := h.httpClient(&cc)
+	defer mtlsCli.CloseIdleConnections()
+
+	// Warm keep-alive mTLS connection succeeds before failed cutoff.
+	if who, err := mtlsCli.Get(h.origin.Canonical + "/test/whoami"); err != nil || who.StatusCode != http.StatusOK {
+		t.Fatalf("initial whoami = err=%v resp=%v", err, who)
+	} else {
+		_, _ = io.Copy(io.Discard, who.Body)
+		_ = who.Body.Close()
+	}
+
+	// Make namespace dir read-only so advancing cutoff hits definite pre-mutation refusal (ErrWriteRefused).
+	rcWithCutoff := RuntimeConfig{
+		Clients: map[string]config.ClientConfig{
+			"client-a": {
+				TokenHash:           config.HashClientToken(tok),
+				IdentitiesNotBefore: config.NewUTCTimestamp(base.Add(time.Second)),
+			},
+		},
+		AgentIdentity: ai,
+	}
+	if err := os.Chmod(h.dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	reloadErr := h.svc.Reload(rcWithCutoff)
+	_ = os.Chmod(h.dir, 0o700)
+	if !errors.Is(reloadErr, namestore.ErrWriteRefused) || errors.Is(reloadErr, namestore.ErrFenced) {
+		t.Fatalf("cutoff Reload on read-only dir = %v, want ErrWriteRefused (not ErrFenced)", reloadErr)
+	}
+
+	// WITHOUT calling Lock(), running service MUST lock itself and reject authorization,
+	// check, enroll, and renew immediately!
+	if !h.svc.IsLocked() {
+		t.Fatal("service remained unlocked after refused cutoff Reload")
+	}
+	if h.svc.store.IsFenced() {
+		t.Fatal("definite pre-mutation refusal must not claim restart-persistent ErrFenced")
+	}
+	if who, err := mtlsCli.Get(h.origin.Canonical + "/test/whoami"); err != nil {
+		t.Fatal(err)
+	} else {
+		body, _ := io.ReadAll(who.Body)
+		_ = who.Body.Close()
+		if who.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("whoami after failed cutoff = %d %s, want 503", who.StatusCode, string(body))
+		}
+	}
+	if r, b := h.postJSON(mtlsCli, RouteRenew, "", nil); r.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("renew after failed cutoff = %d %s, want 503", r.StatusCode, string(b))
+	}
+	if r, b := h.postJSON(anonCli, RouteEnrollCheck, tok, CheckRequest{Origin: h.origin.Canonical}); r.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("enroll/check after failed cutoff = %d %s, want 503", r.StatusCode, string(b))
+	}
+	if r, b := h.postJSON(anonCli, RouteEnroll, tok, EnrollRequest{Origin: h.origin.Canonical, Slug: "live", CSR: string(csrPEM)}); r.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("enroll after failed cutoff = %d %s, want 503", r.StatusCode, string(b))
+	}
+
+	// Fresh process side: close writer, start a new Service with the config containing the
+	// newer cutoff, and verify Unlock commits the cutoff BEFORE serving its very first request!
+	if err := h.svc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	freshSvc := NewService(WithClock(h.clk.Now))
+	defer freshSvc.Close()
+	if err := freshSvc.Unlock(rcWithCutoff); err != nil {
+		t.Fatalf("fresh Service Unlock with newer cutoff failed: %v", err)
+	}
+	firstReq := &http.Request{
+		TLS: &tls.ConnectionState{
+			PeerCertificates: []*x509.Certificate{cc.Leaf},
+			VerifiedChains:   [][]*x509.Certificate{{cc.Leaf, h.ca.Cert}},
+		},
+	}
+	if _, apiErr := freshSvc.AuthenticateRequest(firstReq); apiErr == nil || apiErr.Status != http.StatusForbidden || apiErr.Code != "client_disabled" {
+		t.Fatalf("fresh process first request for cut-off identity = %v, want 403 client_disabled", apiErr)
+	}
+}
+
+func TestMaxIdentityAgeRaiseThenPruneLowerThenRenewAndIssuerTimeChecks(t *testing.T) {
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	h := newEnrollHarness(t, base)
+	defer h.close()
+
+	tokA := "gwc_age_raise_alpha_0001"
+	tokB := "gwc_age_raise_beta_0002"
+	clients := map[string]config.ClientConfig{
+		"alpha": {TokenHash: config.HashClientToken(tokA)},
+		"beta":  {TokenHash: config.HashClientToken(tokB)},
+	}
+	ai2d := &config.AgentIdentityConfig{
+		CACert:         string(h.ca.CertPEM),
+		CAKey:          string(h.ca.KeyPEM),
+		NameStateDir:   h.dir,
+		NamespaceID:    h.nsID,
+		CertLifetime:   config.Duration(48 * time.Hour),
+		MaxIdentityAge: config.Duration(48 * time.Hour),
+	}
+	if err := h.svc.Unlock(RuntimeConfig{Clients: clients, AgentIdentity: ai2d}); err != nil {
+		t.Fatal(err)
+	}
+
+	privA, _ := mldsa.GenerateKey(mldsa.MLDSA65())
+	csrA, _ := agentpki.CreateCSR(privA)
+	anonCli := h.httpClient(nil)
+	defer anonCli.CloseIdleConnections()
+
+	// 1. Enroll alpha under 2-day max_identity_age.
+	resp, raw := h.postJSON(anonCli, RouteEnroll, tokA, EnrollRequest{Origin: h.origin.Canonical, Slug: "raised", CSR: string(csrA)})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("enroll alpha = %d %s", resp.StatusCode, string(raw))
+	}
+	var enrA EnrollResponse
+	_ = json.Unmarshal(raw, &enrA)
+	ccA1 := makeTLSCertFromPEM(t, enrA.Certificate, privA)
+
+	// 2. Raise max_identity_age to 30 days and cert_lifetime to 7 days, then renew at +25h.
+	ai30d := &config.AgentIdentityConfig{
+		CACert:         string(h.ca.CertPEM),
+		CAKey:          string(h.ca.KeyPEM),
+		NameStateDir:   h.dir,
+		NamespaceID:    h.nsID,
+		CertLifetime:   config.Duration(7 * 24 * time.Hour),
+		MaxIdentityAge: config.Duration(30 * 24 * time.Hour),
+	}
+	if err := h.svc.Reload(RuntimeConfig{Clients: clients, AgentIdentity: ai30d}); err != nil {
+		t.Fatal(err)
+	}
+	h.clk.Set(base.Add(25 * time.Hour))
+	cliA1 := h.httpClient(&ccA1)
+	defer cliA1.CloseIdleConnections()
+	rRen, bRen := h.postJSON(cliA1, RouteRenew, "", nil)
+	if rRen.StatusCode != http.StatusOK {
+		t.Fatalf("renew alpha after raising max_identity_age = %d %s", rRen.StatusCode, string(bRen))
+	}
+	var renA RenewResponse
+	_ = json.Unmarshal(bRen, &renA)
+	if !renA.Renewed {
+		t.Fatalf("expected renewed leaf, got %+v", renA)
+	}
+	ccA2 := makeTLSCertFromPEM(t, renA.Certificate, privA)
+	cliA2 := h.httpClient(&ccA2)
+	defer cliA2.CloseIdleConnections()
+
+	// 3. Advance to day 3 (past the original 2-day max_identity_age!), perform an unrelated
+	//    enrollment (which runs pruning), and verify alpha STILL gets HTTP 200!
+	h.clk.Set(base.Add(72 * time.Hour))
+	privB, _ := mldsa.GenerateKey(mldsa.MLDSA65())
+	csrB, _ := agentpki.CreateCSR(privB)
+	if rB, bB := h.postJSON(anonCli, RouteEnroll, tokB, EnrollRequest{Origin: h.origin.Canonical, Slug: "unrelated", CSR: string(csrB)}); rB.StatusCode != http.StatusOK {
+		t.Fatalf("unrelated beta enroll = %d %s", rB.StatusCode, string(bB))
+	}
+	if who, err := cliA2.Get(h.origin.Canonical + "/test/whoami"); err != nil || who.StatusCode != http.StatusOK {
+		t.Fatalf("alpha whoami after unrelated enroll on day 3 = err=%v resp=%v", err, who)
+	} else {
+		_ = who.Body.Close()
+	}
+
+	// 4. Restart Service on the same name_state_dir under 30d max_identity_age: alpha MUST STILL authenticate!
+	if err := h.svc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	svcRestart := NewService(WithClock(h.clk.Now))
+	defer svcRestart.Close()
+	if err := svcRestart.Unlock(RuntimeConfig{Clients: clients, AgentIdentity: ai30d}); err != nil {
+		t.Fatalf("Unlock restarted service: %v", err)
+	}
+	fakeReq := &http.Request{
+		TLS: &tls.ConnectionState{
+			PeerCertificates: []*x509.Certificate{ccA2.Leaf},
+			VerifiedChains:   [][]*x509.Certificate{{ccA2.Leaf, h.ca.Cert}},
+		},
+	}
+	if p, apiErr := svcRestart.AuthenticateRequest(fakeReq); apiErr != nil || p.ID() != enrA.PrincipalID {
+		t.Fatalf("AuthenticateRequest after restart = (%+v, %v), want %s", p, apiErr, enrA.PrincipalID)
+	}
+
+	// 5. Lower max_identity_age back to 48h -> alpha MUST be immediately rejected on BOTH auth AND renew!
+	if err := svcRestart.Reload(RuntimeConfig{Clients: clients, AgentIdentity: ai2d}); err != nil {
+		t.Fatal(err)
+	}
+	if _, apiErr := svcRestart.AuthenticateRequest(fakeReq); apiErr == nil || apiErr.Status != http.StatusForbidden || apiErr.Code != "enrollment_expired" {
+		t.Fatalf("AuthenticateRequest after lowering max_identity_age = %v, want 403 enrollment_expired", apiErr)
+	}
+	rec := &responseRecorder{header: make(http.Header)}
+	renewReq := fakeReq.Clone(context.Background())
+	renewReq.Method = http.MethodPost
+	svcRestart.ServeRenew(rec, renewReq)
+	if rec.code != http.StatusForbidden || !strings.Contains(rec.body.String(), `"enrollment_expired"`) {
+		t.Fatalf("ServeRenew after lowering max_identity_age = %d %s, want 403 enrollment_expired", rec.code, rec.body.String())
+	}
+
+	// 6. Lower-then-restore round trip WITH an unrelated enrollment while the lower limit is active:
+	//    restoring max_identity_age to 30d MUST give the same HTTP 200 result regardless of the unrelated enrollment!
+	h.clk.Advance(time.Second)
+	privC, _ := mldsa.GenerateKey(mldsa.MLDSA65())
+	csrC, _ := agentpki.CreateCSR(privC)
+	unrelBody, _ := json.Marshal(EnrollRequest{Origin: h.origin.Canonical, Slug: "during-lower", CSR: string(csrC)})
+	unrelRec := &responseRecorder{header: make(http.Header)}
+	unrelReq, _ := http.NewRequest(http.MethodPost, RouteEnroll, bytes.NewReader(unrelBody))
+	unrelReq.Header.Set("Authorization", "Bearer "+tokB)
+	svcRestart.ServeEnroll(unrelRec, unrelReq)
+	if unrelRec.code != http.StatusOK {
+		t.Fatalf("unrelated enroll while max_identity_age lowered = %d %s", unrelRec.code, unrelRec.body.String())
+	}
+	// Restore max_identity_age back to 30 days and reopen on a fresh Service!
+	if err := svcRestart.Reload(RuntimeConfig{Clients: clients, AgentIdentity: ai30d}); err != nil {
+		t.Fatal(err)
+	}
+	if p, apiErr := svcRestart.AuthenticateRequest(fakeReq); apiErr != nil || p.ID() != enrA.PrincipalID {
+		t.Fatalf("AuthenticateRequest after lower->unrelated-enroll->restore = (%+v, %v), want %s", p, apiErr, enrA.PrincipalID)
+	}
+	if err := svcRestart.Close(); err != nil {
+		t.Fatal(err)
+	}
+	svcReopen := NewService(WithClock(h.clk.Now))
+	defer svcReopen.Close()
+	if err := svcReopen.Unlock(RuntimeConfig{Clients: clients, AgentIdentity: ai30d}); err != nil {
+		t.Fatal(err)
+	}
+	if p, apiErr := svcReopen.AuthenticateRequest(fakeReq); apiErr != nil || p.ID() != enrA.PrincipalID {
+		t.Fatalf("AuthenticateRequest after lower->unrelated-enroll->restore+reopen = (%+v, %v), want %s", p, apiErr, enrA.PrincipalID)
+	}
+
+	// 7. Expired CA: /gw/v1/enroll/check MUST return 503 issuer_unavailable (never advertise expired CA!).
+	h.clk.Set(h.ca.Cert.NotAfter.Add(time.Minute))
+	chkRec := &responseRecorder{header: make(http.Header)}
+	chkReq, _ := http.NewRequest(http.MethodPost, RouteEnrollCheck, strings.NewReader(`{"origin":"`+h.origin.Canonical+`"}`))
+	chkReq.Header.Set("Authorization", "Bearer "+tokA)
+	svcReopen.ServeEnrollCheck(chkRec, chkReq)
+	if chkRec.code != http.StatusServiceUnavailable || !strings.Contains(chkRec.body.String(), `"issuer_unavailable"`) {
+		t.Fatalf("enroll/check with expired CA = %d %s, want 503 issuer_unavailable", chkRec.code, chkRec.body.String())
+	}
+}
+
+type responseRecorder struct {
+	header http.Header
+	code   int
+	body   bytes.Buffer
+}
+
+func (r *responseRecorder) Header() http.Header         { return r.header }
+func (r *responseRecorder) WriteHeader(statusCode int)  { r.code = statusCode }
+func (r *responseRecorder) Write(p []byte) (int, error) { return r.body.Write(p) }
+
+func TestRefusedEnrollmentWriteLocksService(t *testing.T) {
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	h := newEnrollHarness(t, base)
+	defer h.close()
+
+	tok := "gwc_refused_enroll_write_0001"
+	if err := h.svc.Unlock(RuntimeConfig{
+		Clients: map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken(tok)}},
+		AgentIdentity: &config.AgentIdentityConfig{
+			CACert:       string(h.ca.CertPEM),
+			CAKey:        string(h.ca.KeyPEM),
+			NameStateDir: h.dir,
+			NamespaceID:  h.nsID,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	priv, _ := mldsa.GenerateKey(mldsa.MLDSA65())
+	csrPEM, _ := agentpki.CreateCSR(priv)
+	cli := h.httpClient(nil)
+	defer cli.CloseIdleConnections()
+
+	if err := os.Chmod(h.dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	resp, raw := h.postJSON(cli, RouteEnroll, tok, EnrollRequest{Origin: h.origin.Canonical, Slug: "refused", CSR: string(csrPEM)})
+	_ = os.Chmod(h.dir, 0o700)
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("enroll on read-only store = %d %s, want 503", resp.StatusCode, string(raw))
+	}
+	if !h.svc.IsLocked() {
+		t.Fatal("service remained unlocked after a refused enrollment write")
+	}
+	if h.svc.store.IsFenced() {
+		t.Fatal("a refused write must not fence the store")
+	}
+	if r, b := h.postJSON(cli, RouteEnroll, tok, EnrollRequest{Origin: h.origin.Canonical, Slug: "refused", CSR: string(csrPEM)}); r.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("enroll after refused write = %d %s, want 503", r.StatusCode, string(b))
+	}
+}
