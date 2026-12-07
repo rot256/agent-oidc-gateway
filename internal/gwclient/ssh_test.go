@@ -981,6 +981,17 @@ func sendExitStatus(ch ssh.Channel, code uint32) {
 	_, _ = ch.SendRequest("exit-status", false, b[:])
 }
 
+type sshWriteNotifier struct {
+	io.Writer
+	started chan struct{}
+	once    sync.Once
+}
+
+func (w *sshWriteNotifier) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.started) })
+	return w.Writer.Write(p)
+}
+
 func TestDialGatewaySSHAndRunExec(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	hostKey, _, hostPub := makeEd25519KeyPair(t)
@@ -1259,46 +1270,94 @@ func TestDialGatewaySSHAndRunExec(t *testing.T) {
 	})
 
 	t.Run("cancellation unblocks promptly with paused stdout or stderr pipe", func(t *testing.T) {
-		for _, pauseStderr := range []bool{false, true} {
-			name := "paused-stdout"
-			if pauseStderr {
-				name = "paused-stderr"
-			}
-			t.Run(name, func(t *testing.T) {
-				pr, pw := io.Pipe()
-				t.Cleanup(func() {
-					_ = pr.Close()
-					_ = pw.Close()
+		for _, tc := range []struct {
+			name        string
+			pauseStderr bool
+			timeout     time.Duration
+			wantErr     error
+		}{
+			{name: "paused-stdout", wantErr: context.Canceled},
+			{name: "paused-stderr", pauseStderr: true, wantErr: context.Canceled},
+			{name: "paused-stdout-deadline", timeout: 3 * time.Second, wantErr: context.DeadlineExceeded},
+			{name: "paused-stderr-deadline", pauseStderr: true, timeout: 3 * time.Second, wantErr: context.DeadlineExceeded},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				getenv := func(k string) string { return env[k] }
+				sess, err := gwclient.OpenGatewaySession(t.Context(), gwclient.SessionOptions{
+					Cwd: h.workDir, Getenv: getenv, Now: func() time.Time { return now },
 				})
-				ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-				defer cancel()
-				opts := gwclient.SSHExecOptions{
-					SessionOptions: gwclient.SessionOptions{
-						Cwd:    h.workDir,
-						Getenv: func(k string) string { return env[k] },
-						Now:    func() time.Time { return now },
-					},
-					User:    "box+ops",
-					Host:    sshHost,
-					Port:    sshPort,
-					Network: "tcp4",
-					Command: "large-both",
+				if err != nil {
+					t.Fatal(err)
 				}
-				if pauseStderr {
-					opts.Stdout = io.Discard
-					opts.Stderr = pw
+				defer sess.Close()
+				caps, err := sess.GetCapabilities(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				endpoint, err := gwclient.ResolveSSHEndpoint(caps, sshHost, sshPort, getenv)
+				if err != nil {
+					t.Fatal(err)
+				}
+				client, err := gwclient.DialGatewaySSH(t.Context(), sess, "box+ops", endpoint, "tcp4", 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer client.Close()
+
+				pr, pw := io.Pipe()
+				defer pr.Close()
+				defer pw.Close()
+				paused := &sshWriteNotifier{Writer: pw, started: make(chan struct{})}
+				req := gwclient.SSHExecRequest{Command: "large-both", Stdout: paused, Stderr: io.Discard}
+				if tc.pauseStderr {
+					req.Stdout, req.Stderr = io.Discard, paused
+				}
+
+				// Start the deadline only after the SSH handshake has completed.
+				var ctx context.Context
+				var cancel context.CancelFunc
+				if tc.timeout != 0 {
+					ctx, cancel = context.WithTimeout(t.Context(), tc.timeout)
 				} else {
-					opts.Stdout = pw
-					opts.Stderr = io.Discard
+					ctx, cancel = context.WithCancel(t.Context())
 				}
-				start := time.Now()
-				code, err := gwclient.ExecGatewaySSH(ctx, opts)
-				elapsed := time.Since(start)
-				if code != 255 || !errors.Is(err, context.DeadlineExceeded) {
-					t.Fatalf("%s: code=%d err=%v, want 255 DeadlineExceeded", name, code, err)
+				defer cancel()
+				type result struct {
+					code int
+					err  error
 				}
-				if elapsed > 2*time.Second {
-					t.Fatalf("%s hung for %v after cancellation", name, elapsed)
+				done := make(chan result, 1)
+				go func() {
+					code, err := gwclient.RunSSHExec(ctx, client, req)
+					done <- result{code, err}
+				}()
+
+				select {
+				case <-paused.started:
+					if err := ctx.Err(); err != nil {
+						t.Fatalf("context ended before observing the paused write: %v", err)
+					}
+				case got := <-done:
+					t.Fatalf("SSH exited before writing: code=%d err=%v", got.code, got.err)
+				case <-ctx.Done():
+					t.Fatalf("context ended before the paused write: %v", ctx.Err())
+				case <-time.After(30 * time.Second):
+					t.Fatal("SSH never wrote to the paused stream")
+				}
+
+				wait := 2 * time.Second
+				if deadline, ok := ctx.Deadline(); ok && tc.timeout != 0 {
+					wait += time.Until(deadline)
+				} else {
+					cancel()
+				}
+				select {
+				case got := <-done:
+					if got.code != 255 || !errors.Is(got.err, tc.wantErr) {
+						t.Fatalf("code=%d err=%v, want 255 and %v", got.code, got.err, tc.wantErr)
+					}
+				case <-time.After(wait):
+					t.Fatal("SSH hung after context ended")
 				}
 			})
 		}
