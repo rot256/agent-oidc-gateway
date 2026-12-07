@@ -893,9 +893,10 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 			"databaseId": testGHRepoID, "id": "REPO_123", "nameWithOwner": testGHRepo, "viewerPermission": "WRITE",
 			"labels": map[string]any{
 				"nodes": []any{
+					map[string]any{"id": "L_alpha", "name": "Alpha"},
 					map[string]any{"id": "L_bug", "name": "bug"},
 					map[string]any{"id": "L_docs", "name": "docs"},
-					map[string]any{"id": "L_zeta", "name": "zeta"},
+					map[string]any{"id": "L_zeta", "name": "Zeta"},
 				},
 				"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""},
 			},
@@ -960,9 +961,10 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 	}
 
 	labelCatalog := map[string]map[string]any{
-		"bug":  {"id": "L_bug", "name": "bug", "description": "Bug report", "color": "d73a4a"},
-		"docs": {"id": "L_docs", "name": "docs", "description": nil, "color": "0075ca"},
-		"zeta": {"id": "L_zeta", "name": "zeta", "description": "Last", "color": "eeeeee"},
+		"Alpha": {"id": "L_alpha", "name": "Alpha", "description": "First", "color": "112233"},
+		"bug":   {"id": "L_bug", "name": "bug", "description": "Bug report", "color": "d73a4a"},
+		"docs":  {"id": "L_docs", "name": "docs", "description": nil, "color": "0075ca"},
+		"Zeta":  {"id": "L_zeta", "name": "Zeta", "description": "Last", "color": "eeeeee"},
 	}
 	labelAliases := map[string]string{}
 	for _, m := range fakeLabelAliasRe.FindAllStringSubmatch(q, -1) {
@@ -1085,13 +1087,13 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 		map[string]any{"__typename": "User", "id": "U_zoe", "login": "zoe", "name": "Zoe"},
 		map[string]any{"__typename": "User", "id": "U_bob", "login": "bob", "name": nil},
 	)
-	labelsConn := page(2, "", labelCatalog["zeta"], labelCatalog["bug"])
+	labelsConn := page(3, "", labelCatalog["Zeta"], labelCatalog["bug"], labelCatalog["Alpha"])
 	projectsConn := page(2, "",
 		map[string]any{"id": "PI_1", "project": map[string]any{"id": "P_1", "title": "Roadmap"}, "status": map[string]any{"optionId": "OPT_1", "name": "In Progress"}},
 		map[string]any{"id": "PI_2", "project": map[string]any{"id": "P_2", "title": "Backlog"}, "status": nil},
 	)
 	milestoneVal := any(map[string]any{"number": 5, "title": "v1.0", "description": nil, "dueOn": nil})
-	reviewsConn := page(5, "",
+	reviewsConn := page(7, "",
 		// Author self-review (excluded from reviewers summary, included in --comments)
 		map[string]any{"id": "R_0", "databaseId": "20", "author": map[string]any{"__typename": "User", "login": "alice"}, "authorAssociation": "OWNER", "state": "COMMENTED", "body": "Self note", "submittedAt": "2024-02-01T01:00:00Z", "commit": map[string]any{"oid": headSHA}, "reactionGroups": []any{}},
 		// Approved reviewer
@@ -1102,11 +1104,22 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 		map[string]any{"id": "R_3", "databaseId": "23", "author": map[string]any{"__typename": "User", "login": "heidi"}, "authorAssociation": "COLLABORATOR", "state": "CHANGES_REQUESTED", "body": "", "submittedAt": "2024-02-01T02:10:00Z", "commit": nil, "reactionGroups": []any{}},
 		// Ghost dismissed review
 		map[string]any{"id": "R_4", "databaseId": "24", "author": nil, "authorAssociation": "NONE", "state": "DISMISSED", "body": "Old feedback", "submittedAt": "2024-02-01T01:30:00Z", "commit": nil, "reactionGroups": []any{}},
+		// Reviewer whose earlier APPROVED review is superseded by a newer PENDING review (last-review-wins -> suppressed in text, submittedAt: null in --json!)
+		map[string]any{"id": "R_5", "databaseId": "25", "author": map[string]any{"__typename": "User", "login": "ivan"}, "authorAssociation": "MEMBER", "state": "APPROVED", "body": "Earlier approval", "submittedAt": "2024-02-01T01:45:00Z", "commit": map[string]any{"oid": headSHA}, "reactionGroups": []any{}},
+		map[string]any{"id": "R_6", "databaseId": "26", "author": map[string]any{"__typename": "User", "login": "ivan"}, "authorAssociation": "MEMBER", "state": "PENDING", "body": "", "submittedAt": nil, "commit": nil, "reactionGroups": []any{}},
 	)
 	requestsConn := page(2, "",
 		map[string]any{"id": "REQ_1", "requestedReviewer": map[string]any{"__typename": "User", "login": "erin"}},
 		map[string]any{"id": "REQ_2", "requestedReviewer": map[string]any{"__typename": "Team", "name": "Core", "slug": "core", "organization": map[string]any{"login": "Acme"}}},
 	)
+	if prMode == "bot_reviewers" {
+		requestsConn = page(4, "",
+			map[string]any{"id": "REQ_1", "requestedReviewer": map[string]any{"__typename": "User", "login": "erin"}},
+			map[string]any{"id": "REQ_2", "requestedReviewer": map[string]any{"__typename": "Bot", "login": "copilot-swe-agent"}},
+			map[string]any{"id": "REQ_3", "requestedReviewer": map[string]any{"__typename": "Mannequin", "login": "manny"}},
+			map[string]any{"id": "REQ_4", "requestedReviewer": map[string]any{"__typename": "EnterpriseTeam", "name": "Ent Core", "slug": "ent-core"}},
+		)
+	}
 	reactionsVal := []any{map[string]any{"content": "THUMBS_UP", "users": map[string]any{"totalCount": 3}}}
 	reviewDecision := any("APPROVED")
 	autoMergeVal := any(map[string]any{
@@ -1959,6 +1972,32 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 	st.mu.Lock()
 	st.prMode = "populated"
 	st.issueMode = "populated"
+	st.multiPage = true
+	st.mu.Unlock()
+	// `--comments --json number` must NOT request comment pagination (only 1 upstream GraphQL query).
+	st.resetCounters()
+	code, out, errOut = runCLI(t.Context(), "", nil, "gh", "pr", "view", "42", "--comments", "--json", "number")
+	if code != 0 || out != "{\"number\":42}\n" || errOut != "" || st.calls.Load() != 1 {
+		t.Fatalf("pr view --comments --json number: code=%d out=%q err=%q calls=%d (want 1)", code, out, errOut, st.calls.Load())
+	}
+	st.mu.Lock()
+	st.multiPage = false
+	st.prMode = "bot_reviewers"
+	st.mu.Unlock()
+	code, out, errOut = runCLI(t.Context(), "", nil, "gh", "pr", "view", "42")
+	if code != 0 || errOut != "" {
+		t.Fatalf("bot_reviewers pr view: code=%d err=%q", code, errOut)
+	}
+	for _, wantRev := range []string{"copilot-swe-agent (Requested)", "manny (Requested)", "ent-core (Requested)"} {
+		if !strings.Contains(out, wantRev) {
+			t.Fatalf("pr view missing requested reviewer %q in:\n%s", wantRev, out)
+		}
+	}
+	if strings.Contains(out, "ivan") {
+		t.Fatalf("pr view did not suppress reviewer superseded by PENDING review:\n%s", out)
+	}
+	st.mu.Lock()
+	st.prMode = "populated"
 	st.mu.Unlock()
 
 	// Checked stdout write failure on a committed mutation reports recovery note on stderr and exits 1.
@@ -2327,7 +2366,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		{name: "pr_merge_rebase", prMode: "populated", args: []string{"pr", "merge", "42", "-r", "--match-head-commit", testGHHeadSHA}, wantCode: 0, wantWrites: 1, compareErrs: true},
 
 		// Issue mutations.
-		{name: "issue_create_comma_and_repeated_labels", issueMode: "populated", args: []string{"issue", "create", "-t", "Bug", "-b", "", "-l", "bug,docs", "-l", "zeta"}, wantCode: 0, wantWrites: 1, compareErrs: true},
+		{name: "issue_create_comma_and_repeated_labels", issueMode: "populated", args: []string{"issue", "create", "-t", "Bug", "-b", "", "-l", "bug,docs", "-l", "Zeta"}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		{name: "issue_new_alias_empty_file", issueMode: "populated", args: []string{"issue", "new", "--title=EmptyFile", "-F", "empty.md"}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		{name: "issue_comment_inline", issueMode: "populated", args: []string{"issue", "comment", "7", "--body", "Reproduced on Linux"}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		{name: "issue_close_not_planned", issueMode: "populated", args: []string{"issue", "close", "7", "--reason", "not planned"}, wantCode: 0, wantWrites: 1, compareErrs: true},

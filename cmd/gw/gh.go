@@ -1178,7 +1178,7 @@ func execGHView(ctx context.Context, pf ghParsedOpts, opts cliOptions, isPR bool
 		return rCode
 	}
 
-	includeComments := pf.bools["comments"] || slices.Contains(jsonFields, "comments")
+	includeComments := (len(jsonFields) == 0 && pf.bools["comments"]) || slices.Contains(jsonFields, "comments")
 	in := githubapi.ViewInput{
 		Repo:            repo,
 		Number:          num,
