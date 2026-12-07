@@ -75,22 +75,6 @@ func WithUpstreamCA(caPEM string) Option {
 	}
 }
 
-// WithResolver overrides DNS resolution used by the outbound dialer (tests only).
-func WithResolver(r tokenproxy.IPResolver) Option {
-	return func(h *Handler) {
-		h.resolver = r
-	}
-}
-
-// WithClock overrides the clock used for grant expiry checks (tests only).
-func WithClock(now func() time.Time) Option {
-	return func(h *Handler) {
-		if now != nil {
-			h.now = now
-		}
-	}
-}
-
 // Handler serves policy-enforced reverse-proxy endpoints for the Hetzner APIs:
 // /hcloud/<project>/v1/... and /hetzner/<project>/v1/...
 type Handler struct {
@@ -99,8 +83,6 @@ type Handler struct {
 	cloudBaseURL   string
 	hetznerBaseURL string
 	upstreamCA     string
-	resolver       tokenproxy.IPResolver
-	now            func() time.Time
 	matcher        *routeMatcher
 
 	mu        sync.Mutex
@@ -131,7 +113,6 @@ func NewHandler(auth HetznerAuthorizer, log *auditlog.Logger, opts ...Option) *H
 		log:            log,
 		cloudBaseURL:   DefaultCloudBaseURL,
 		hetznerBaseURL: DefaultHetznerBaseURL,
-		now:            time.Now,
 		matcher:        defaultRouteMatcher,
 	}
 	for _, opt := range opts {
@@ -158,7 +139,7 @@ func (h *Handler) getTransport() (*http.Transport, error) {
 	if h.transport != nil {
 		return h.transport, nil
 	}
-	tr, err := tokenproxy.NewOutboundTransport(h.upstreamCA, h.resolver)
+	tr, err := tokenproxy.NewOutboundTransport(h.upstreamCA, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -472,7 +453,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var selected []context.Context
 	ended := func() bool {
 		return grantRevoked.Load() || h.isGrantEnded(authRes) ||
-			(!operationDeadline.IsZero() && !h.now().Before(operationDeadline)) || slices.ContainsFunc(selected, func(ctx context.Context) bool {
+			(!operationDeadline.IsZero() && !time.Now().Before(operationDeadline)) || slices.ContainsFunc(selected, func(ctx context.Context) bool {
 			return ctx.Err() != nil
 		})
 	}
@@ -1110,7 +1091,7 @@ func (h *Handler) watchGrant(ctx context.Context, stopCh <-chan struct{}, authRe
 	var expiryCh <-chan time.Time
 	var expiryTimer *time.Timer
 	if !authRes.ExpiresAt.IsZero() {
-		d := authRes.ExpiresAt.Sub(h.now().UTC())
+		d := authRes.ExpiresAt.Sub(time.Now().UTC())
 		if d <= 0 {
 			onEnd()
 			return
@@ -1154,7 +1135,7 @@ func (h *Handler) isGrantEnded(authRes *hetznerpolicy.HetznerAuthResult) bool {
 		default:
 		}
 	}
-	if !authRes.ExpiresAt.IsZero() && !h.now().UTC().Before(authRes.ExpiresAt) {
+	if !authRes.ExpiresAt.IsZero() && !time.Now().UTC().Before(authRes.ExpiresAt) {
 		return true
 	}
 	return false
