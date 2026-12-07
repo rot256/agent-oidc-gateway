@@ -33,19 +33,18 @@ type DiscoveryMetadata struct {
 }
 
 type discoverer struct {
-	issuer            string
-	discoveryURL      string
-	allowInsecureHTTP bool
-	httpClient        *http.Client
-	now               func() time.Time
+	issuer       string
+	discoveryURL string
+	httpClient   *http.Client
+	now          func() time.Time
 
 	mu        sync.RWMutex
 	cached    DiscoveryMetadata
 	fetchedAt time.Time
 }
 
-func newDiscoverer(issuer string, allowInsecureHTTP bool, httpClient *http.Client, now func() time.Time) (*discoverer, error) {
-	exactIssuer, discURL, err := validateIssuerURL(issuer, allowInsecureHTTP)
+func newDiscoverer(issuer string, httpClient *http.Client, now func() time.Time) (*discoverer, error) {
+	exactIssuer, discURL, err := validateIssuerURL(issuer)
 	if err != nil {
 		return nil, err
 	}
@@ -53,15 +52,14 @@ func newDiscoverer(issuer string, allowInsecureHTTP bool, httpClient *http.Clien
 		now = time.Now
 	}
 	return &discoverer{
-		issuer:            exactIssuer,
-		discoveryURL:      discURL,
-		allowInsecureHTTP: allowInsecureHTTP,
-		httpClient:        cloneWithNoRedirects(httpClient),
-		now:               now,
+		issuer:       exactIssuer,
+		discoveryURL: discURL,
+		httpClient:   cloneWithNoRedirects(httpClient),
+		now:          now,
 	}, nil
 }
 
-func validateIssuerURL(raw string, allowInsecureHTTP bool) (issuer string, discoveryURL string, err error) {
+func validateIssuerURL(raw string) (issuer string, discoveryURL string, err error) {
 	if raw == "" {
 		return "", "", errors.New("idp: issuer URL is required")
 	}
@@ -69,8 +67,7 @@ func validateIssuerURL(raw string, allowInsecureHTTP bool) (issuer string, disco
 	if err != nil {
 		return "", "", fmt.Errorf("idp: invalid issuer URL: %w", err)
 	}
-	if u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
-		(u.Scheme != "https" && !(allowInsecureHTTP && u.Scheme == "http")) {
+	if u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "https" {
 		return "", "", fmt.Errorf("idp: issuer must be https://host[/path] (got %q)", raw)
 	}
 	discURL := strings.TrimRight(raw, "/") + discoveryWellKnownPath
@@ -83,8 +80,7 @@ func (d *discoverer) validateEndpointURL(name, raw string) error {
 		return fmt.Errorf("%w: missing %s", ErrDiscoveryFailed, name)
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || u.User != nil ||
-		(u.Scheme != "https" && !(d.allowInsecureHTTP && u.Scheme == "http")) {
+	if err != nil || u.Host == "" || u.User != nil || u.Scheme != "https" {
 		return fmt.Errorf("%w: invalid %s %q", ErrDiscoveryFailed, name, raw)
 	}
 	return nil
