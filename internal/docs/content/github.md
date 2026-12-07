@@ -21,7 +21,7 @@ token from the workspace.
 | `issue-comment` | `number`, nonempty `body` | `github:comment` on the number or repo |
 | `issue-set-state` | `number`, `state` (`open` or `closed`), optional `state_reason` | `github:issue` on the number or repo |
 | `ci-runs` | Optional `limit`, `branch`, `event`, `status`, `workflow`, `actor`, `created`, `commit` | `github:read` on the filtered branch or repo |
-| `ci-run-view` | `run_id`, optional `attempt` | `github:read` on the repo |
+| `ci-run-view` | `run_id`, optional `attempt`, `metadata_only`, `include_details` | `github:read` on the repo |
 | `ci-log` | Exactly one of `run_id` and `job_id` | `github:read` on the repo |
 | `ci-rerun` | `run_id`, optional `failed_only` | `github:ci-rerun` on the applicable repo, branch, or PR |
 | `repo-view` | Optional `include_readme` and `branch` | `github:read` on the repo |
@@ -58,14 +58,15 @@ Issue lists accept `closed` and `all`. An exact `head` filter allows
 `pr-list` to use a branch grant for same-repository PRs from that branch.
 An issue milestone can be a number or title.
 
-Use `search` for keywords and item filters within the authorized repository.
-For example, a PR search can use `status:success review:required`. A search
-cannot set its repository scope or use Boolean operators. Supply explicit
-GitHub logins for people filters.
+Use `search` for plain keywords such as `socket timeout`. Supply filters in
+their named fields, including `state` for closed or merged work. People
+filters require explicit GitHub logins. GitHub query qualifiers, Boolean
+operators, parentheses, and `@me` are rejected.
 
-List responses contain `pull_requests` or `issues`. Basic fields include
-the number, title, state, author, timestamps, and URL. Specify `fields` to
-load complete bodies and collections. Both lists support the corresponding
+List responses contain `pull_requests` or `issues`. By default they include
+the number, title, state, URL, and other columns used in the CLI list.
+Specify `fields` to select the returned fields. Both lists support the
+corresponding
 view fields below, including `body`, `assignees`, `comments`, `labels`, and
 `projectItems`. Issue lists include labels by default. PR lists also support
 `commits`, `files`, and `latestReviews`. Use `pr-view` for inline review
@@ -73,8 +74,10 @@ comments.
 
 `pr-diff` returns the unified diff in `diff`, or in `diff_base64` when the
 diff contains non-UTF-8 bytes. With `name_only` it returns `files`, an array
-of changed paths. The diff download and encoded response are each capped at
-1 MiB. Oversized responses fail with `result_too_large`.
+of changed paths from one PR revision. The diff download and encoded
+response are each capped at 1 MiB. A diff that exceeds a size limit fails
+with `result_too_large`. A diff that contains credentials fails with
+`diff_contains_credentials` so a successful patch can be used byte for byte.
 
 `repo-view` returns the canonical name, owner, URL, SSH URL, description,
 default branch, visibility, archive and fork status, and star and fork
@@ -119,7 +122,10 @@ GitHub reports as failed. Use a job ID to read that job's log directly.
 `ci-run-view` returns one run and its jobs, including job IDs, statuses,
 conclusions, start and completion times, and steps. It defaults to the
 latest attempt and accepts a positive `attempt` to inspect an earlier one.
-Use a job ID with `ci-log` to inspect that job's log.
+The run and its head must belong to the requested repository. Use
+`metadata_only` to read status without loading jobs. Use `include_details`
+to load the associated PR number when available, artifact names and expiry,
+and job annotations. Use a job ID with `ci-log` to inspect that job's log.
 
 `ci-rerun` applies to an owned branch push or an owned pull request in the
 same repository. Set `failed_only` to rerun failed jobs. The default reruns

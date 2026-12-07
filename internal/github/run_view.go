@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
@@ -11,7 +12,7 @@ import (
 )
 
 func (s *Service) CIRunView(ctx context.Context, identity credservice.Identity, in api.CIRunViewInput) (*api.CIRunViewResult, error) {
-	if in.RunID <= 0 || in.Attempt < 0 || in.Attempt > 2147483647 {
+	if in.RunID <= 0 || in.Attempt < 0 || in.Attempt > 2147483647 || in.MetadataOnly && in.IncludeDetails {
 		return nil, ErrInvalidInput
 	}
 	r, err := s.readRepository(ctx, identity, "ci_run_view", in.Repo, 0)
@@ -19,18 +20,21 @@ func (s *Service) CIRunView(ctx context.Context, identity credservice.Identity, 
 		return nil, err
 	}
 	action := append(repositoryPath(r.auth.RepoID), "actions")
-	base := append(action, "runs", strconv.FormatInt(in.RunID, 10))
+	base := slices.Concat(action, []string{"runs", strconv.FormatInt(in.RunID, 10)})
 	runPath := base
 	if in.Attempt != 0 {
-		runPath = append(base, "attempts", strconv.Itoa(in.Attempt))
+		runPath = slices.Concat(base, []string{"attempts", strconv.Itoa(in.Attempt)})
 	}
 	var raw ghWorkflowRun
-	query := url.Values{"exclude_pull_requests": {"true"}}
+	query := url.Values{"exclude_pull_requests": {strconv.FormatBool(!in.IncludeDetails)}}
 	if _, err := s.doJSON(ctx, r.auth, r.tool, r.owner, r.repo, http.MethodGet, runPath, query, nil, &raw); err != nil {
+		if isGitHubNotFound(err) {
+			return nil, credservice.ErrAccessDenied
+		}
 		return nil, err
 	}
-	if !matchesRunRepo(raw.Repository, r.auth.RepoID, in.Repo) {
-		return nil, credservice.ErrRepositoryIdentity
+	if !matchesRunRepo(raw.Repository, r.auth.RepoID, in.Repo) || !matchesRunRepo(raw.HeadRepository, r.auth.RepoID, in.Repo) {
+		return nil, credservice.ErrAccessDenied
 	}
 	if raw.ID != in.RunID || !validNumber(raw.Attempt) || in.Attempt != 0 && raw.Attempt != in.Attempt ||
 		raw.WorkflowID <= 0 || raw.Number <= 0 || raw.Status == "" || raw.Event == "" ||
@@ -44,7 +48,7 @@ func (s *Service) CIRunView(ctx context.Context, identity credservice.Identity, 
 			return nil, ErrUpstream
 		}
 	}
-	wf, err := s.getWorkflow(ctx, r.auth, r.tool, r.owner, r.repo, append(action, "workflows"), strconv.FormatInt(raw.WorkflowID, 10))
+	wf, err := s.getWorkflow(ctx, r.auth, r.tool, r.owner, r.repo, slices.Concat(action, []string{"workflows"}), strconv.FormatInt(raw.WorkflowID, 10))
 	switch {
 	case err == nil:
 		out.Run.WorkflowName = wf.Name
@@ -54,12 +58,22 @@ func (s *Service) CIRunView(ctx context.Context, identity credservice.Identity, 
 		return nil, err
 	}
 
+	if in.MetadataOnly {
+		return out, nil
+	}
+
 	// Pin the attempt from the run response even when the caller asked for the
 	// latest run, so a concurrent rerun cannot mix jobs from another attempt.
-	jobsPath := append(base, "attempts", strconv.Itoa(raw.Attempt), "jobs")
+	jobsPath := slices.Concat(base, []string{"attempts", strconv.Itoa(raw.Attempt), "jobs"})
 	out.Jobs, err = r.runJobs(jobsPath, in.RunID, raw.Attempt)
 	if err != nil {
 		return nil, err
+	}
+	if in.IncludeDetails {
+		out.Details, err = r.runDetails(base, raw, out.Jobs)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }
@@ -67,7 +81,6 @@ func (s *Service) CIRunView(ctx context.Context, identity credservice.Identity, 
 func (r *viewReader) runJobs(path []string, runID int64, attempt int) ([]api.CIJob, error) {
 	out := []api.CIJob{}
 	seen := make(map[int64]bool)
-	total := -1
 	for page := 1; page <= maxCollectionPages; page++ {
 		q := url.Values{"per_page": {strconv.Itoa(collectionPageSize)}, "page": {strconv.Itoa(page)}}
 		var payload struct {
@@ -83,21 +96,21 @@ func (r *viewReader) runJobs(path []string, runID int64, attempt int) ([]api.CIJ
 		if err != nil {
 			return nil, err
 		}
-		if page == 1 && payload.Total != nil {
-			total = *payload.Total
-		}
-		if total > maxCollectionPages*collectionPageSize {
-			return nil, errResultLimit
-		}
-		if total < 0 || payload.Total == nil || *payload.Total != total || payload.Jobs == nil ||
-			len(payload.Jobs) > collectionPageSize || more && len(payload.Jobs) == 0 || len(out)+len(payload.Jobs) > total {
+		if payload.Total == nil || *payload.Total < 0 || payload.Jobs == nil ||
+			len(payload.Jobs) > collectionPageSize {
 			return nil, ErrUpstream
+		}
+		if *payload.Total > maxCollectionPages*collectionPageSize {
+			return nil, errResultLimit
 		}
 		for _, raw := range payload.Jobs {
 			job := raw.CIJob
-			if raw.RunID != runID || raw.Attempt != nil && *raw.Attempt != attempt || job.ID <= 0 || seen[job.ID] ||
+			if raw.RunID != runID || raw.Attempt != nil && *raw.Attempt != attempt || job.ID <= 0 ||
 				job.Status == "" || job.Name == "" || job.HTMLURL == "" {
 				return nil, ErrUpstream
+			}
+			if seen[job.ID] {
+				continue
 			}
 			seen[job.ID] = true
 			if job.Steps == nil {
@@ -116,9 +129,6 @@ func (r *viewReader) runJobs(path []string, runID int64, attempt int) ([]api.CIJ
 			out = append(out, job)
 		}
 		if !more {
-			if len(out) != total {
-				return nil, ErrUpstream
-			}
 			return out, nil
 		}
 	}

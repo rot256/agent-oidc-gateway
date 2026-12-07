@@ -1,6 +1,7 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -152,6 +153,7 @@ func commentResponse(out *CommentResult, err error) (*CommentResult, error) {
 
 func agentOperation[I, O any](permission, invalid string, target func(I) string, run func(context.Context, credservice.Identity, I) (O, error)) credservice.AgentOperation {
 	runJSON := func(ctx context.Context, id credservice.Identity, in I) (json.RawMessage, error) {
+		ctx, tokens := captureProviderTokens(ctx)
 		out, err := run(ctx, id, in)
 		if err != nil {
 			return nil, err
@@ -160,27 +162,50 @@ func agentOperation[I, O any](permission, invalid string, target func(I) string,
 		if err != nil {
 			return nil, err
 		}
-		if len(raw) > api.MaxResultBytes {
+		clean := scrubGitHubJSON(raw, tokens)
+		if _, isDiff := any(out).(*api.PRDiffResult); isDiff && !bytes.Equal(raw, clean) {
+			return nil, errDiffRedacted
+		}
+		if len(clean) > api.MaxResultBytes {
 			return nil, errResultLimit
 		}
-		return scrubGitHubJSON(raw), nil
+		return clean, nil
 	}
+
 	return credservice.JSONAgentOperation(api.MaxRequestBytes, api.MaxResultBytes, runJSON, func(in I, err error) credservice.AgentProblem {
 		return githubProblem(err, permission, target(in), invalid)
 	})
+}
+
+type providerTokensKey struct{}
+type providerTokens map[string]struct{}
+
+func captureProviderTokens(ctx context.Context) (context.Context, providerTokens) {
+	if tokens, ok := ctx.Value(providerTokensKey{}).(providerTokens); ok {
+		return ctx, tokens
+	}
+	tokens := make(providerTokens)
+	return context.WithValue(ctx, providerTokensKey{}, tokens), tokens
+}
+
+func (tokens providerTokens) scrub(value string) string {
+	for token := range tokens {
+		value = strings.ReplaceAll(value, token, "[REDACTED]")
+	}
+	return logscrub.Scrub(value)
 }
 
 var jsonString = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 
 // Scrub decoded strings so wrapped credentials are handled without
 // touching JSON syntax, numeric IDs or escaped Markdown and patch text.
-func scrubGitHubJSON(body []byte) []byte {
+func scrubGitHubJSON(body []byte, tokens providerTokens) []byte {
 	return jsonString.ReplaceAllFunc(body, func(encoded []byte) []byte {
 		var value string
 		if json.Unmarshal(encoded, &value) != nil {
 			return encoded
 		}
-		clean := logscrub.Scrub(value)
+		clean := tokens.scrub(value)
 		if clean == value {
 			return encoded
 		}
@@ -199,6 +224,12 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 		return problem(http.StatusBadRequest, "invalid_input", invalid)
 	case errors.Is(err, errPRClosed):
 		return problem(http.StatusConflict, "pr_closed", "The pull request is closed.")
+	case errors.Is(err, errDiffRedacted):
+		return problem(http.StatusUnprocessableEntity, "diff_contains_credentials", "The pull request diff contains credentials and cannot be returned.")
+	case errors.Is(err, errPRRevision):
+		return problem(http.StatusConflict, "pr_revision_changed", "The pull request changed while loading the result. Retry the request.")
+	case errors.Is(err, errIssuesDisabled):
+		return problem(http.StatusConflict, "issues_disabled", "Issues are disabled for this repository.")
 	case errors.Is(err, errStaleHead):
 		return problem(http.StatusConflict, "head_changed", "The pull request head changed. Review the current tip before merging.")
 	case errors.Is(err, errMergeQueue):

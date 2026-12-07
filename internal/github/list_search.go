@@ -2,33 +2,42 @@ package github
 
 import (
 	"regexp"
-	"slices"
 	"strings"
 	"unicode"
 )
 
-var (
-	searchTokens     = regexp.MustCompile(`(?:[^"\\()\s]+|"[^"\\]*")+`)
-	searchQualifiers = strings.Fields(`assignee author base closed commenter comments created draft head in
-		involves is label linked merged milestone mentions no reason reactions review reviewed-by review-requested
-		sort state status team-review-requested type updated`)
-)
+var viewerRelative = regexp.MustCompile(`(?i)@me\b`)
 
-// Search admits issue and PR filters inside one authorized repo. Scope,
-// Boolean grouping, and mixed quoted tokens are controlled by the gateway.
+// Only the gateway can add qualifiers. Quoting each keyword still allows a
+// normal multiword search without granting the caller access to the query grammar.
+func listSearchKeywords(search string) ([]string, error) {
+	if len(search) > 1024 || strings.ContainsAny(search, `:"\()`) ||
+		strings.ContainsFunc(search, unsafeSearchRune) || viewerRelative.MatchString(search) {
+		return nil, ErrInvalidInput
+	}
+	words := strings.Fields(search)
+	for _, word := range words {
+		switch strings.ToUpper(word) {
+		case "OR", "AND", "NOT":
+			return nil, ErrInvalidInput
+		}
+	}
+	return words, nil
+}
+
 func scopedListSearch(slug string, f listFilters, pr bool) (string, error) {
-	if len(f.labels) > 100 || !safeSearch(f.search) ||
-		f.author == "@me" || f.assignee == "@me" || f.mention == "@me" {
+	words, err := listSearchKeywords(f.search)
+	if err != nil || len(f.labels) > 100 {
 		return "", ErrInvalidInput
 	}
-	if f.search == "" && f.author == "" && f.assignee == "" && f.draft == nil &&
+	if len(words) == 0 && f.author == "" && f.assignee == "" && f.draft == nil &&
 		f.milestone == "" && f.mention == "" && len(f.labels) == 0 {
 		return "", nil
 	}
 
 	var query strings.Builder
-	if f.search != "" {
-		query.WriteString(f.search + " ")
+	for _, word := range words {
+		query.WriteString(`"` + word + `" `)
 	}
 	query.WriteString("repo:" + slug)
 	if pr {
@@ -64,7 +73,7 @@ func scopedListSearch(slug string, f listFilters, pr bool) (string, error) {
 
 func appendSearchFilter(query *strings.Builder, key, value string) bool {
 	if strings.TrimSpace(value) == "" || len(value) > 256 || strings.ContainsAny(value, `"\`) ||
-		strings.ContainsFunc(value, unsafeSearchRune) {
+		strings.ContainsFunc(value, unsafeSearchRune) || viewerRelative.MatchString(value) {
 		return false
 	}
 	query.WriteString(" " + key + `:"` + value + `"`)
@@ -73,31 +82,4 @@ func appendSearchFilter(query *strings.Builder, key, value string) bool {
 
 func unsafeSearchRune(r rune) bool {
 	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r != ' ' && unicode.IsSpace(r)
-}
-
-func safeSearch(s string) bool {
-	if len(s) > 1024 || strings.ContainsFunc(s, unsafeSearchRune) {
-		return false
-	}
-	pos := 0
-	for _, span := range searchTokens.FindAllStringIndex(s, -1) {
-		if strings.TrimSpace(s[pos:span[0]]) != "" {
-			return false
-		}
-		pos = span[1]
-		token := s[span[0]:span[1]]
-		beforeQuote, quoted, hasQuote := strings.Cut(token, `"`)
-		if hasQuote && (strings.Count(quoted, `"`) != 1 || !strings.HasSuffix(quoted, `"`)) {
-			return false
-		}
-		qualifier, value, hasQualifier := strings.Cut(strings.ToLower(beforeQuote), ":")
-		if hasQualifier {
-			if hasQuote && value != "" || !slices.Contains(searchQualifiers, strings.TrimPrefix(qualifier, "-")) {
-				return false
-			}
-		} else if hasQuote && beforeQuote != "" || qualifier == "or" || qualifier == "and" || qualifier == "not" {
-			return false
-		}
-	}
-	return strings.TrimSpace(s[pos:]) == ""
 }

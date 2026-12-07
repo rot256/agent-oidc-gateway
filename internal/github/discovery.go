@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -12,7 +13,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/logscrub"
 )
 
 func (s *Service) readRepository(ctx context.Context, identity credservice.Identity, tool, repo string, number int) (*viewReader, error) {
@@ -34,31 +34,38 @@ func (s *Service) readRepository(ctx context.Context, identity credservice.Ident
 	return &viewReader{service: s, ctx: ctx, auth: auth, tool: tool, owner: owner, repo: name, number: number, item: "pullRequest"}, nil
 }
 
+var errDiffRedacted = errors.New("diff requires credential redaction")
+
 func (s *Service) PRDiff(ctx context.Context, identity credservice.Identity, in api.PRDiffInput) (*api.PRDiffResult, error) {
 	if !validNumber(in.Number) {
 		return nil, ErrInvalidInput
 	}
+	ctx, tokens := captureProviderTokens(ctx)
 	r, err := s.readRepository(ctx, identity, "pr_diff", in.Repo, in.Number)
 	if err != nil {
 		return nil, err
 	}
 	if in.NameOnly {
 		type diffFiles struct {
-			ID           string                      `json:"id"`
-			Number       int                         `json:"number"`
-			ChangedFiles *int                        `json:"changedFiles"`
+			ID           string
+			Number       int
+			HeadRefOID   string
+			BaseRefOID   string
+			ChangedFiles *int
 			Files        graphConnection[api.PRFile] `json:"filesPage"`
 		}
-		first, err := viewGraph[diffFiles](r, "id number changedFiles "+connectionSelection("filesPage", fileSelection, ""), "")
+		first, err := viewGraph[diffFiles](r, "id number headRefOid baseRefOid changedFiles "+connectionSelection("filesPage", fileSelection, ""), "")
 		if err != nil {
 			return nil, err
 		}
-		if first.ID == "" || first.Number != in.Number || first.Files.Total == nil || first.ChangedFiles == nil ||
-			*first.Files.Total != *first.ChangedFiles {
+		if first.ID == "" || first.Number != in.Number || ValidateSHA(first.HeadRefOID) != nil || ValidateSHA(first.BaseRefOID) != nil {
 			return nil, ErrUpstream
 		}
+		if err := validateFileCount(first.ChangedFiles, first.Files.Total); err != nil {
+			return nil, err
+		}
 		r.itemID = first.ID
-		files, err := itemPages(r, first.Files, fileSelection, fileKey)
+		files, err := itemRevisionPages(r, first.Files, fileSelection, fileKey, first.HeadRefOID, first.BaseRefOID)
 		if err != nil {
 			return nil, err
 		}
@@ -73,17 +80,36 @@ func (s *Service) PRDiff(ctx context.Context, identity credservice.Identity, in 
 	status, err := s.doAPI(ctx, r.auth, r.tool, http.MethodGet,
 		append(repositoryPath(r.auth.RepoID), "pulls", strconv.Itoa(in.Number)), nil, nil, &raw, nil,
 		"application/vnd.github.diff", api.MaxResultBytes)
+	if status == http.StatusNotAcceptable || status == http.StatusPartialContent {
+		return nil, errResultLimit
+	}
 	if err != nil {
 		return nil, err
 	}
 	if status != http.StatusOK {
 		return nil, ErrUpstream
 	}
-	diff := logscrub.Scrub(string(raw))
+	diff := string(raw)
+	if tokens.scrub(diff) != diff {
+		return nil, errDiffRedacted
+	}
 	if !utf8.ValidString(diff) {
 		return &api.PRDiffResult{DiffBase64: []byte(diff)}, nil
 	}
 	return &api.PRDiffResult{Diff: &diff}, nil
+}
+
+func validateFileCount(changedFiles, total *int) error {
+	if changedFiles == nil || *changedFiles < 0 {
+		return ErrUpstream
+	}
+	if *changedFiles > collectionPageSize*maxCollectionPages {
+		return errResultLimit
+	}
+	if total == nil || *changedFiles != *total {
+		return ErrUpstream
+	}
+	return nil
 }
 
 func (s *Service) RepoView(ctx context.Context, identity credservice.Identity, in api.RepoViewInput) (*api.RepoViewResult, error) {

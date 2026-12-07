@@ -1,5 +1,7 @@
 package githubapi
 
+import "encoding/json"
+
 type PRListInput struct {
 	Repo     string   `json:"repo"`
 	State    string   `json:"state,omitempty"`
@@ -29,10 +31,56 @@ type IssueListInput struct {
 
 type PRListResult struct {
 	PullRequests []PRListItem `json:"pull_requests"`
+	Fields       []string     `json:"-"`
+}
+
+func (r PRListResult) MarshalJSON() ([]byte, error) {
+	rows, err := projectListRows(r.PullRequests, r.Fields)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(struct {
+		PullRequests []map[string]json.RawMessage `json:"pull_requests"`
+	}{rows})
 }
 
 type IssueListResult struct {
 	Issues []IssueViewResult `json:"issues"`
+	Fields []string          `json:"-"`
+}
+
+func (r IssueListResult) MarshalJSON() ([]byte, error) {
+	rows, err := projectListRows(r.Issues, r.Fields)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(struct {
+		Issues []map[string]json.RawMessage `json:"issues"`
+	}{rows})
+}
+
+// Keep list projections on the same field types as their numbered views.
+func projectListRows[T any](items []T, fields []string) ([]map[string]json.RawMessage, error) {
+	out := make([]map[string]json.RawMessage, 0, len(items))
+	for _, item := range items {
+		body, err := json.Marshal(item)
+		if err != nil {
+			return nil, err
+		}
+		var values map[string]json.RawMessage
+		if err := json.Unmarshal(body, &values); err != nil {
+			return nil, err
+		}
+		if len(fields) != 0 {
+			row := make(map[string]json.RawMessage, len(fields))
+			for _, name := range fields {
+				row[name] = values[name]
+			}
+			values = row
+		}
+		out = append(out, values)
+	}
+	return out, nil
 }
 
 type PRListItem struct {
@@ -76,15 +124,38 @@ type PRDiffResult struct {
 }
 
 type CIRunViewInput struct {
-	Repo    string `json:"repo"`
-	RunID   int64  `json:"run_id"`
-	Attempt int    `json:"attempt,omitempty"`
+	Repo           string `json:"repo"`
+	RunID          int64  `json:"run_id"`
+	Attempt        int    `json:"attempt,omitempty"`
+	MetadataOnly   bool   `json:"metadata_only,omitempty"`
+	IncludeDetails bool   `json:"include_details,omitempty"`
 }
 
 type CIRunViewResult struct {
-	Run     CIRunItem `json:"run"`
-	Attempt int       `json:"attempt"`
-	Jobs    []CIJob   `json:"jobs"`
+	Run     CIRunItem     `json:"run"`
+	Attempt int           `json:"attempt"`
+	Jobs    []CIJob       `json:"jobs"`
+	Details *CIRunDetails `json:"details,omitempty"`
+}
+
+type CIRunDetails struct {
+	PullRequest int            `json:"pull_request,omitempty"`
+	Artifacts   []CIArtifact   `json:"artifacts"`
+	Annotations []CIAnnotation `json:"annotations"`
+}
+
+type CIArtifact struct {
+	ID      int64  `json:"id"`
+	Name    string `json:"name"`
+	Expired bool   `json:"expired"`
+}
+
+type CIAnnotation struct {
+	JobID     int64  `json:"job_id"`
+	Path      string `json:"path"`
+	StartLine int    `json:"start_line"`
+	Level     string `json:"annotation_level"`
+	Message   string `json:"message"`
 }
 
 type CIJob struct {

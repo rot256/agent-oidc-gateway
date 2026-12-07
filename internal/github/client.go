@@ -435,7 +435,11 @@ func (s *Service) doAPI(
 	if err != nil {
 		return 0, fmt.Errorf("%w: build request", ErrUpstream)
 	}
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(ghCfg.Token))
+	token := strings.TrimSpace(ghCfg.Token)
+	if tokens, ok := ctx.Value(providerTokensKey{}).(providerTokens); ok && token != "" {
+		tokens[token] = struct{}{}
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", mediaType)
 	req.Header.Set("X-GitHub-Api-Version", githubAPIVersion)
 	req.Header.Set("User-Agent", userAgent)
@@ -513,10 +517,7 @@ func (s *Service) doAPI(
 			"status", resp.StatusCode,
 			"code", "response_too_large",
 		)
-		if limit < maxAPIResponseBytes {
-			return resp.StatusCode, errResultLimit
-		}
-		return resp.StatusCode, fmt.Errorf("%w: response exceeds size limit", ErrUpstream)
+		return resp.StatusCode, fmt.Errorf("%w: %w", ErrUpstream, errResultLimit)
 	}
 
 	if resp.StatusCode >= 400 {
