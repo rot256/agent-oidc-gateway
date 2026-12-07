@@ -1,11 +1,17 @@
 # Request access
 
-Start with `GET /gw/v1/capabilities`. Use a permission and target from that
-gateway's catalog. The `approval_free` rules show which pairs may be granted
+Start with `gw caps` (or `GET /gw/v1/capabilities`) to inspect this gateway's
+permission catalog. The `approval_free` rules show which pairs may be granted
 without a person or a budget condition.
 
-Send one JSON object to `POST /gw/v1/requests`. For example, on a gateway with
-an approval-free read policy for this repository:
+Request access with `gw request`. For example, on a gateway with an
+approval-free read policy for this repository:
+
+```sh
+gw request github:read=OWNER/REPO --lifetime 30m --refresh=false
+```
+
+The HTTP API equivalent sends one JSON object to `POST /gw/v1/requests`:
 
 ```json
 {"pairs":[{"permission":"github:read","target":"OWNER/REPO"}],"defaults":{"lifetime":"30m","refresh":false}}
