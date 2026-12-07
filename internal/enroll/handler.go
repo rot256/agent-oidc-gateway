@@ -14,75 +14,34 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
 const (
 	// RouteEnroll is the bootstrap enrollment endpoint.
-	RouteEnroll = "/gw/v1/enroll"
+	RouteEnroll = enrollproto.RouteEnroll
 	// RouteEnrollCheck is the nonallocating bootstrap issuer check endpoint.
-	RouteEnrollCheck = "/gw/v1/enroll/check"
+	RouteEnrollCheck = enrollproto.RouteEnrollCheck
 	// RouteRenew is the mTLS-only leaf renewal endpoint.
-	RouteRenew = "/gw/v1/renew"
+	RouteRenew = enrollproto.RouteRenew
 
 	maxEnrollBodyBytes = 64 << 10
 	maxCheckBodyBytes  = 16 << 10
 	maxRenewBodyBytes  = 4 << 10
 )
 
-// EnrollRequest is the JSON body for POST /gw/v1/enroll.
-type EnrollRequest struct {
-	Origin             string `json:"origin"`
-	Slug               string `json:"slug"`
-	CSR                string `json:"csr"`
-	ExpectedIssuerSPKI string `json:"expected_issuer_spki,omitempty"`
-}
-
-// EnrollResponse is the JSON response from POST /gw/v1/enroll.
-type EnrollResponse struct {
-	Origin              string `json:"origin"`
-	Name                string `json:"name"`
-	Client              string `json:"client"`
-	PrincipalID         string `json:"principal_id"`
-	Nonce               string `json:"nonce"`
-	Certificate         string `json:"certificate"`
-	IssuerCert          string `json:"issuer_cert"`
-	IssuerSPKI          string `json:"issuer_spki"`
-	EnrolledAt          string `json:"enrolled_at"`
-	NotBefore           string `json:"not_before"`
-	NotAfter            string `json:"not_after"`
-	EnrollmentExpiresAt string `json:"enrollment_expires_at"`
-}
-
-// CheckRequest is the JSON body for POST /gw/v1/enroll/check.
-type CheckRequest struct {
-	Origin string `json:"origin"`
-}
-
-// CheckResponse is the JSON response from POST /gw/v1/enroll/check.
-type CheckResponse struct {
-	Origin     string `json:"origin"`
-	Client     string `json:"client"`
-	IssuerSPKI string `json:"issuer_spki"`
-}
-
-// RenewRequest is the optional empty JSON body for POST /gw/v1/renew.
-type RenewRequest struct{}
-
-// RenewResponse is the JSON response from POST /gw/v1/renew.
-type RenewResponse struct {
-	Renewed             bool   `json:"renewed"`
-	Name                string `json:"name"`
-	Client              string `json:"client"`
-	PrincipalID         string `json:"principal_id"`
-	Certificate         string `json:"certificate,omitempty"`
-	IssuerCert          string `json:"issuer_cert"`
-	IssuerSPKI          string `json:"issuer_spki"`
-	NotBefore           string `json:"not_before,omitempty"`
-	NotAfter            string `json:"not_after"`
-	EnrollmentExpiresAt string `json:"enrollment_expires_at"`
-}
+// Type aliases keep internal/enroll source-compatible while sharing wire
+// definitions with internal/gwclient via internal/enrollproto.
+type (
+	EnrollRequest  = enrollproto.EnrollRequest
+	EnrollResponse = enrollproto.EnrollResponse
+	CheckRequest   = enrollproto.CheckRequest
+	CheckResponse  = enrollproto.CheckResponse
+	RenewRequest   = enrollproto.RenewRequest
+	RenewResponse  = enrollproto.RenewResponse
+)
 
 type errorEnvelope struct {
 	Error errorBody `json:"error"`
