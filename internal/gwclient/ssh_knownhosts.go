@@ -280,37 +280,38 @@ func matchHashedKnownHost(pat, lookupName string) bool {
 	return hmac.Equal(mac.Sum(nil), wantHash)
 }
 
+// wildcardMatch matches str against pat byte-for-byte with OpenSSH
+// match_pattern semantics ('*' matches zero or more bytes, '?' matches any
+// single byte, and all other bytes are literal) in O(len(pat) * len(str))
+// time without recursion.
 func wildcardMatch(pat, str string) bool {
-	for {
-		if len(pat) == 0 {
-			return len(str) == 0
-		}
-		if len(str) == 0 {
-			for i := 0; i < len(pat); i++ {
-				if pat[i] != '*' {
-					return false
-				}
+	p, s := 0, 0
+	starIdx, matchIdx := -1, 0
+	for s < len(str) {
+		if p < len(pat) && pat[p] == '*' {
+			for p < len(pat) && pat[p] == '*' {
+				p++
 			}
-			return true
-		}
-		if pat[0] == '*' {
-			if len(pat) == 1 {
+			if p == len(pat) {
 				return true
 			}
-			for j := 0; j <= len(str); j++ {
-				if wildcardMatch(pat[1:], str[j:]) {
-					return true
-				}
-			}
-			return false
-		}
-		if pat[0] == '?' || pat[0] == str[0] {
-			pat = pat[1:]
-			str = str[1:]
+			starIdx = p - 1
+			matchIdx = s
+		} else if p < len(pat) && (pat[p] == '?' || pat[p] == str[s]) {
+			p++
+			s++
+		} else if starIdx != -1 {
+			p = starIdx + 1
+			matchIdx++
+			s = matchIdx
 		} else {
 			return false
 		}
 	}
+	for p < len(pat) && pat[p] == '*' {
+		p++
+	}
+	return p == len(pat)
 }
 
 func sshHostKeyAlgosFor(pub ssh.PublicKey) []string {

@@ -569,6 +569,26 @@ func TestLoadKnownHostsCallback(t *testing.T) {
 		if _, _, err := gwclient.LoadKnownHostsCallback(khRevSame, "gw.example.com", 2222); err == nil || !strings.Contains(err.Error(), "revoked") {
 			t.Fatalf("revoked key for target: err=%v", err)
 		}
+
+		// Pathological multi-'*' wildcard lines evaluate in bounded time without backtracking blowup.
+		khPathological := filepath.Join(dir, "kh-pathological")
+		pathologicalHost := strings.Repeat("a", 60) + "." + strings.Repeat("a", 60) + ".example.test"
+		pathologicalMiss := strings.Repeat("*a", 48) + "z"
+		pathologicalLine := fmt.Sprintf("%s %s\n[%s]:2222,!,%s %s\n",
+			pathologicalMiss, pub2, pathologicalHost, "!"+pathologicalMiss, pub1)
+		if err := os.WriteFile(khPathological, []byte(pathologicalLine), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cbPathological, _, err := gwclient.LoadKnownHostsCallback(khPathological, pathologicalHost, 2222)
+		if err != nil {
+			t.Fatalf("pathological known_hosts load: %v", err)
+		}
+		if err := cbPathological("", proxyRemote, k1.PublicKey()); err != nil {
+			t.Fatalf("pathological pinned key rejected: %v", err)
+		}
+		if err := cbPathological("", proxyRemote, k2.PublicKey()); err == nil {
+			t.Fatal("non-matching pathological wildcard key was accepted")
+		}
 		_ = kRev
 		_ = kCA
 	})
