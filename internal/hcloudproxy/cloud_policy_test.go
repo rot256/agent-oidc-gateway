@@ -1,9 +1,5 @@
 package hcloudproxy
 
-// Third review round: the reviewer's probes (variants around earlier fixes,
-// and the former TestR3Hole_* reproductions, which now assert the fix) plus
-// tests for the third-round fixes in the Cloud API core.
-
 import (
 	"context"
 	"encoding/json"
@@ -25,7 +21,7 @@ func pi(perm, target string) credservice.PairInput {
 	return credservice.PairInput{Permission: perm, Target: target}
 }
 
-func TestR3ServerDeleteVariants(t *testing.T) {
+func TestServerDeleteAttachmentVariants(t *testing.T) {
 	h := newTestHarness(t)
 	tok, _, _ := h.grantToken(pi("hcloud:write", "staging[env=dev]"))
 	srv := func(id int64, extra map[string]any) {
@@ -80,10 +76,10 @@ func TestR3ServerDeleteVariants(t *testing.T) {
 		{"foreign floating ip", "DELETE", cl + "/servers/403", "", "deny"},
 		{"foreign network", "DELETE", cl + "/servers/404", "", "deny"},
 		{"foreign placement group", "DELETE", cl + "/servers/405", "", "deny"},
-		// Positive evidence is required for a foreign holder (third round).
+		// Positive evidence is required for a foreign holder.
 		{"foreign fw, not listing server", "DELETE", cl + "/servers/406", "", "deny"},
-		{"(a) foreign fw by matching selector", "DELETE", cl + "/servers/407", "", "allow"},
-		{"(a) foreign lb by matching selector", "DELETE", cl + "/servers/408", "", "allow"},
+		{"foreign fw by matching selector", "DELETE", cl + "/servers/407", "", "allow"},
+		{"foreign lb by matching selector", "DELETE", cl + "/servers/408", "", "allow"},
 		{"foreign fw, selector does not match", "DELETE", cl + "/servers/409", "", "deny"},
 		{"foreign lb direct", "DELETE", cl + "/servers/410", "", "deny"},
 		{"foreign lb ip-target only", "DELETE", cl + "/servers/411", "", "deny"},
@@ -98,9 +94,8 @@ func TestR3ServerDeleteVariants(t *testing.T) {
 	})
 }
 
-// R2 (was TestR3Hole_RemoveFromForeignPlacementGroup): leaving a placement
-// group needs the group in scope, like deleting the server does.
-func TestR3RemoveFromForeignPlacementGroup(t *testing.T) {
+// Leaving a placement group needs the group in scope, like deleting the server does.
+func TestRemoveFromForeignPlacementGroup(t *testing.T) {
 	h := newTestHarness(t)
 	tok, _, _ := h.grantToken(pi("hcloud:write", "staging[env=dev]"))
 	h.api.seed("staging", "/servers", 405, "s", map[string]string{"env": "dev"}, map[string]any{"placement_group": map[string]any{"id": int64(101)}})
@@ -113,7 +108,7 @@ func TestR3RemoveFromForeignPlacementGroup(t *testing.T) {
 	mustForward(t, h, "POST", cl+"/servers/10/actions/remove_from_placement_group", tok, "")
 }
 
-func TestR3DiskContentNeedsDangerous(t *testing.T) {
+func TestDiskContentNeedsDangerous(t *testing.T) {
 	h := newTestHarness(t)
 	w, _, _ := h.grantToken(pi("hcloud:write", "staging[env=dev]"))
 	wAll, _, _ := h.grantToken(pi("hcloud:write", "staging"))
@@ -152,9 +147,9 @@ func TestR3DiskContentNeedsDangerous(t *testing.T) {
 	})
 }
 
-// (d) stays as designed: hcloud:write can move volumes, which gives access to
-// their contents (documented in permissions.md). This test pins that behaviour.
-func TestR3VolumeMoveIsPlainWrite(t *testing.T) {
+// hcloud:write can move volumes, which gives access to their contents
+// (documented in permissions.md). This test pins that behaviour.
+func TestVolumeMoveIsPlainWrite(t *testing.T) {
 	h := newTestHarness(t)
 	h.api.seed("staging", "/volumes", 23, "dev-vol-on-10", map[string]string{"env": "dev"}, map[string]any{"server": int64(10)})
 	tok, _, _ := h.grantToken(pi("hcloud:write", "staging[env=dev]"))
@@ -165,10 +160,9 @@ func TestR3VolumeMoveIsPlainWrite(t *testing.T) {
 	mustForward(t, h, "POST", cl+"/servers", all, `{"name":"x","server_type":"cx22","image":"ubuntu-24.04","volumes":[22,21]}`)
 }
 
-// R1 (was TestR3Hole_WriteAllRelabelsIntoScopedDangerous): a project-wide
-// write grant cannot put a scope label onto a resource, so a label-scoped
-// dangerous grant next to it stays bounded by its label.
-func TestR3WriteAllCannotRelabelIntoScopedDangerous(t *testing.T) {
+// A project-wide write grant cannot put a scope label onto a resource, so a
+// label-scoped dangerous grant next to it stays bounded by its label.
+func TestWriteAllCannotRelabelIntoScopedDangerous(t *testing.T) {
 	h := newTestHarness(t)
 	tok, _, _ := h.grantToken(pi("hcloud:write", "staging"), pi("hcloud:dangerous", "staging[env=dev]"))
 	mustDeny(t, h, "POST", cl+"/servers/12/actions/enable_rescue", tok, "")
@@ -192,7 +186,7 @@ func TestR3WriteAllCannotRelabelIntoScopedDangerous(t *testing.T) {
 	mustDeny(t, h, "PUT", cl+"/servers/11", tok, `{"labels":{"env":""}}`)
 }
 
-func TestR3ScopeLabelWrites(t *testing.T) {
+func TestScopeLabelWrites(t *testing.T) {
 	h := newTestHarnessWithConfig(t, []string{"team"}, reserveTeamLabel)
 
 	// A scoped write grant can stamp a new resource but cannot relabel an existing one.
@@ -237,7 +231,7 @@ func TestR3ScopeLabelWrites(t *testing.T) {
 	mustForward(t, h, "PUT", cl+"/servers/12", writeTok, `{"labels":{"env":"prod","owner":"x"}}`)
 }
 
-func TestR3Pinning(t *testing.T) {
+func TestServerReferenceIDPinning(t *testing.T) {
 	h := newTestHarness(t)
 	h.api.seed("staging", "/ssh_keys", 92, "91", map[string]string{"env": "dev"}, nil)
 	h.api.seed("staging", "/images", 85, "ubuntu-24.04", map[string]string{}, map[string]any{"type": "system", "architecture": "arm"})
@@ -291,7 +285,7 @@ func TestR3Pinning(t *testing.T) {
 // Every leaf of every registered body schema: an object, an array of objects
 // and a nested array must be refused unless the schema declares a nested
 // allowlist for it.
-func TestR3TypedLeafSweep(t *testing.T) {
+func TestBodySchemaTypedLeafSweep(t *testing.T) {
 	bad := []any{
 		map[string]any{"x": map[string]any{"y": json.Number("1")}},
 		[]any{map[string]any{"x": json.Number("1")}},
@@ -308,7 +302,7 @@ func TestR3TypedLeafSweep(t *testing.T) {
 				walk(where+"."+name, spec.Nested, seen)
 			}
 			if spec.RefKind == RefTypedAssignee {
-				continue // id/type pairs are validated together; covered by route probes in TestR3LabelsAndSiblings
+				continue // id/type pairs are validated together; covered by route probes in TestLabelsAndTargetSiblings
 			}
 			for bi, v := range bad {
 				sub := &ObjectSchema{Fields: map[string]FieldSpec{name: spec}}
@@ -335,7 +329,7 @@ func TestR3TypedLeafSweep(t *testing.T) {
 	}
 }
 
-func TestR3LabelsAndSiblings(t *testing.T) {
+func TestLabelsAndTargetSiblings(t *testing.T) {
 	h := newTestHarness(t)
 	tok, _, _ := h.grantToken(pi("hcloud:write", "staging[env=dev]"))
 	all, _, _ := h.grantToken(pi("hcloud:write", "staging"))
@@ -368,8 +362,8 @@ func TestR3LabelsAndSiblings(t *testing.T) {
 }
 
 // Backups are destroyed by deleting their server or the backup image itself,
-// so both need hcloud:dangerous (third round).
-func TestR3BackupDestruction(t *testing.T) {
+// so both need hcloud:dangerous.
+func TestBackupDestructionRequiresDangerous(t *testing.T) {
 	h := newTestHarness(t)
 	h.api.seed("staging", "/servers", 1601, "backups-on", map[string]string{"env": "dev"}, map[string]any{"backup_window": "22-02"})
 	h.api.seed("staging", "/servers", 1602, "no-backups", map[string]string{"env": "dev"}, nil)
@@ -414,7 +408,7 @@ func TestR3BackupDestruction(t *testing.T) {
 }
 
 // Evidence must belong to the requested object and lists must be complete.
-func TestR3EvidenceBinding(t *testing.T) {
+func TestUpstreamEvidenceBinding(t *testing.T) {
 	h := newTestHarness(t)
 	for i := int64(0); i < 60; i++ {
 		h.api.seed("staging", "/volumes", 3000+i, fmt.Sprintf("v-%d", i), map[string]string{"env": "dev"}, nil)
@@ -540,7 +534,7 @@ func (h *testHarness) doCtx(ctx context.Context, method, path, token, body strin
 // mutation in the project (reads pass) until its client goes away or the
 // dispatch timeout fires. Other projects are unaffected, and a waiter leaves
 // when its own client cancels.
-func TestR3LockBehaviour(t *testing.T) {
+func TestProjectLockBlocksConcurrentMutations(t *testing.T) {
 	h := newTestHarness(t)
 	a, _, _ := h.grantToken(pi("hcloud:write", "staging[env=dev]"))
 	b, _, _ := h.grantToken(pi("hcloud:write", "staging"))
@@ -608,7 +602,7 @@ func TestR3LockBehaviour(t *testing.T) {
 
 // The post-dispatch check runs before the handler returns, so the client's
 // response is not complete until it finishes.
-func TestR3PostCheckDelaysResponse(t *testing.T) {
+func TestPostCheckDelaysResponse(t *testing.T) {
 	h := newTestHarness(t)
 	tok, _, _ := h.grantToken(pi("hcloud:write", "staging[env=dev]"))
 	var mu sync.Mutex
@@ -634,7 +628,7 @@ func TestR3PostCheckDelaysResponse(t *testing.T) {
 }
 
 // No alert for ordinary allowed label-scoped operations.
-func TestR3PostCheckNoFalseAlerts(t *testing.T) {
+func TestPostCheckNoFalseAlerts(t *testing.T) {
 	h := newTestHarnessWithAgentLabels(t, []string{"note"})
 	h.api.seed("staging", "/volumes", 23, "v", map[string]string{"env": "dev"}, map[string]any{"server": int64(10)})
 	tok, _, _ := h.grantToken(pi("hcloud:write", "staging[env=dev]"), pi("hcloud:dangerous", "staging[env=dev]"))
@@ -673,11 +667,10 @@ func postCheckCases(tok string) []postCheckCase {
 	}
 }
 
-// (was TestR3Hole_PostCheckBlindSpots) A delete is re-checked too: a
-// resource that still exists after the delete (asynchronous deletion) and was
-// relabelled out of scope in the meantime raises an alert, while a resource
-// that is gone, as expected, does not.
-func TestR3PostCheckCoversDeletes(t *testing.T) {
+// A delete is re-checked too: a resource that still exists after the delete
+// (asynchronous deletion) and was relabelled out of scope in the meantime
+// raises an alert, while a resource that is gone, as expected, does not.
+func TestPostCheckCoversDeletes(t *testing.T) {
 	h := newTestHarness(t)
 	tok, _, _ := h.grantToken(pi("hcloud:write", "staging[env=dev]"))
 	h.api.mu.Lock()

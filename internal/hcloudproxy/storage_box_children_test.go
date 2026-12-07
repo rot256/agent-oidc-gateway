@@ -5,9 +5,8 @@ import (
 	"testing"
 )
 
-// (c) (was TestR3Hole_StorageChildParentNotChecked): every child route checks
-// that the child belongs to the box in the path.
-func TestR3StorageChildMustBelongToBox(t *testing.T) {
+// Every child route checks that the child belongs to the box in the path.
+func TestStorageChildMustBelongToBox(t *testing.T) {
 	h := newTestHarness(t)
 	tok, _, _ := h.grantToken(pi("hetzner:storage:write", "staging[env=dev]"), pi("hetzner:storage:dangerous", "staging[env=dev]"))
 	all, _, _ := h.grantToken(pi("hetzner:storage:write", "staging"), pi("hetzner:storage:dangerous", "staging"))
@@ -37,7 +36,7 @@ func TestR3StorageChildMustBelongToBox(t *testing.T) {
 }
 
 // A child whose labels field is null or missing is not evidence of "no labels".
-func TestR3StorageChildLabelsMustBeAMap(t *testing.T) {
+func TestStorageChildLabelsMustBeAMap(t *testing.T) {
 	h := newTestHarness(t)
 	tok, _, _ := h.grantToken(pi("hetzner:storage:write", "staging[env=dev]"))
 	h.api.seed("staging", "/storage_boxes/300/snapshots", 58, "s", nil, map[string]any{"labels": nil})
@@ -46,8 +45,8 @@ func TestR3StorageChildLabelsMustBeAMap(t *testing.T) {
 	mustForward(t, h, "PUT", hz+"/storage_boxes/300/snapshots/58", tok, `{"labels":{}}`)
 }
 
-// R1 for Storage Boxes (was part of TestR3Hole_WriteAllRelabelsIntoScopedDangerous).
-func TestR3StorageWriteAllCannotRelabelIntoScopedDangerous(t *testing.T) {
+// Project-wide storage write cannot relabel a box or snapshot into a scoped dangerous grant.
+func TestStorageWriteAllCannotRelabelIntoScopedDangerous(t *testing.T) {
 	h := newTestHarnessWithConfig(t, nil, reserveTeamLabel)
 	st, _, _ := h.grantToken(pi("hetzner:storage:write", "staging"), pi("hetzner:storage:dangerous", "staging[env=dev]"))
 	mustDeny(t, h, "POST", hz+"/storage_boxes/302/actions/reset_password", st, `{"password":"Example-Password-1!"}`)
@@ -67,7 +66,7 @@ func TestR3StorageWriteAllCannotRelabelIntoScopedDangerous(t *testing.T) {
 	}
 }
 
-func TestR3PostCheckNoFalseAlertsStorage(t *testing.T) {
+func TestPostCheckNoFalseAlertsStorage(t *testing.T) {
 	h := newTestHarness(t)
 	h.api.seed("staging", "/storage_boxes/300/snapshots", 7, "snap", map[string]string{}, nil)
 	st, _, _ := h.grantToken(pi("hetzner:storage:write", "staging[env=dev]"), pi("hetzner:storage:dangerous", "staging[env=dev]"))

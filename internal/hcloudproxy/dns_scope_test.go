@@ -9,32 +9,32 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 )
 
-func TestRecheckDNS(t *testing.T) {
+func TestDNSZoneAndRecordGrantScope(t *testing.T) {
 	h := newTestHarness(t)
 	h.api.seed("staging", "/zones", 201, "other.org", map[string]string{}, nil)
 	zoneTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:dns", Target: "staging/example.com"})
 	recTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:dns", Target: "staging/example.com/www"})
 
 	runProbes(t, h, zoneTok, []probe{
-		{"F7 zone delete", "DELETE", cl + "/zones/example.com", ``, "deny"},
-		{"F7 zone delete by id", "DELETE", cl + "/zones/200", ``, "deny"},
-		{"F7 zone create", "POST", cl + "/zones", `{"name":"example.com","mode":"primary","zonefile":"x"}`, "deny"},
-		{"F7 import", "POST", cl + "/zones/example.com/actions/import_zonefile", `{"zonefile":"x"}`, "deny"},
+		{"zone delete", "DELETE", cl + "/zones/example.com", ``, "deny"},
+		{"zone delete by id", "DELETE", cl + "/zones/200", ``, "deny"},
+		{"zone create", "POST", cl + "/zones", `{"name":"example.com","mode":"primary","zonefile":"x"}`, "deny"},
+		{"import", "POST", cl + "/zones/example.com/actions/import_zonefile", `{"zonefile":"x"}`, "deny"},
 		{"other zone by id", "POST", cl + "/zones/201/actions/change_ttl", `{"ttl":60}`, "deny"},
 		{"other zone rrset by id", "POST", cl + "/zones/201/rrsets", `{"name":"www","type":"A","records":[{"value":"1.2.3.4"}]}`, "deny"},
-		{"N2 zone labels", "PUT", cl + "/zones/example.com", `{"labels":{"env":"dev"}}`, "deny"},
+		{"zone labels", "PUT", cl + "/zones/example.com", `{"labels":{"env":"dev"}}`, "deny"},
 		{"zone NS allowed zone-wide", "POST", cl + "/zones/example.com/rrsets", `{"name":"sub","type":"NS","records":[{"value":"ns1.x."}]}`, "allow"},
 	})
 	runProbes(t, h, recTok, []probe{
-		{"F11 NS create", "POST", cl + "/zones/example.com/rrsets", `{"name":"www","type":"NS","records":[{"value":"ns1.attacker."}]}`, "deny"},
-		{"F11 ns lowercase", "POST", cl + "/zones/example.com/rrsets", `{"name":"www","type":"ns","records":[{"value":"ns1.attacker."}]}`, "deny"},
-		{"F11 NS padded", "POST", cl + "/zones/example.com/rrsets", `{"name":"www","type":" NS","records":[{"value":"ns1.attacker."}]}`, "deny"},
-		{"F11 DS", "POST", cl + "/zones/example.com/rrsets", `{"name":"www","type":"DS","records":[{"value":"1 2 3 ab"}]}`, "deny"},
-		{"F11 type missing", "POST", cl + "/zones/example.com/rrsets", `{"name":"www","records":[{"value":"1.2.3.4"}]}`, "deny"},
-		{"F11 NS via set_records", "POST", cl + "/zones/example.com/rrsets/www/NS/actions/set_records", `{"records":[{"value":"ns1.attacker."}]}`, "deny"},
-		{"F11 NS via add_records lower", "POST", cl + "/zones/example.com/rrsets/www/ns/actions/add_records", `{"records":[{"value":"ns1.attacker."}]}`, "deny"},
-		{"F11 NS via id path", "POST", cl + "/zones/200/rrsets/www/NS/actions/add_records", `{"records":[{"value":"ns1.attacker."}]}`, "deny"},
-		{"F11 NS delete", "DELETE", cl + "/zones/example.com/rrsets/www/NS", ``, "deny"},
+		{"NS create", "POST", cl + "/zones/example.com/rrsets", `{"name":"www","type":"NS","records":[{"value":"ns1.attacker."}]}`, "deny"},
+		{"ns lowercase", "POST", cl + "/zones/example.com/rrsets", `{"name":"www","type":"ns","records":[{"value":"ns1.attacker."}]}`, "deny"},
+		{"NS padded", "POST", cl + "/zones/example.com/rrsets", `{"name":"www","type":" NS","records":[{"value":"ns1.attacker."}]}`, "deny"},
+		{"DS", "POST", cl + "/zones/example.com/rrsets", `{"name":"www","type":"DS","records":[{"value":"1 2 3 ab"}]}`, "deny"},
+		{"type missing", "POST", cl + "/zones/example.com/rrsets", `{"name":"www","records":[{"value":"1.2.3.4"}]}`, "deny"},
+		{"NS via set_records", "POST", cl + "/zones/example.com/rrsets/www/NS/actions/set_records", `{"records":[{"value":"ns1.attacker."}]}`, "deny"},
+		{"NS via add_records lower", "POST", cl + "/zones/example.com/rrsets/www/ns/actions/add_records", `{"records":[{"value":"ns1.attacker."}]}`, "deny"},
+		{"NS via id path", "POST", cl + "/zones/200/rrsets/www/NS/actions/add_records", `{"records":[{"value":"ns1.attacker."}]}`, "deny"},
+		{"NS delete", "DELETE", cl + "/zones/example.com/rrsets/www/NS", ``, "deny"},
 		{"other name", "POST", cl + "/zones/example.com/rrsets", `{"name":"mail","type":"A","records":[{"value":"1.2.3.4"}]}`, "deny"},
 		{"subname", "POST", cl + "/zones/example.com/rrsets", `{"name":"a.www","type":"A","records":[{"value":"1.2.3.4"}]}`, "deny"},
 		{"wildcard below", "POST", cl + "/zones/example.com/rrsets", `{"name":"*.www","type":"A","records":[{"value":"1.2.3.4"}]}`, "deny"},
@@ -44,7 +44,7 @@ func TestRecheckDNS(t *testing.T) {
 		{"CNAME record", "POST", cl + "/zones/example.com/rrsets", `{"name":"WWW","type":"CNAME","records":[{"value":"evil.example.net."}]}`, "allow"},
 	})
 
-	t.Run("F12_reads", func(t *testing.T) {
+	t.Run("restricted_reads", func(t *testing.T) {
 		for _, c := range []struct {
 			tok, path string
 			want      int
@@ -69,7 +69,7 @@ func TestRecheckDNS(t *testing.T) {
 		}
 	})
 
-	t.Run("F8_managed_cert_coverage", func(t *testing.T) {
+	t.Run("managed_cert_coverage", func(t *testing.T) {
 		zw, _, _ := h.grantToken(
 			credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"},
 			credservice.PairInput{Permission: "hcloud:dns", Target: "staging/example.com"})
@@ -98,13 +98,13 @@ func TestRecheckDNS(t *testing.T) {
 	})
 }
 
-// TestRecheckNewFindingsDNS covers the DNS findings of the second review
-// round. Each subtest reproduced a weakness before the fix.
-func TestRecheckNewFindingsDNS(t *testing.T) {
-	// N2: the zone label that bounds label-scoped dangerous DNS operations
-	// cannot be set through a DNS grant, and changing it needs hcloud:write
-	// with the usual label rules.
-	t.Run("N2_zone_labels_follow_write_rules", func(t *testing.T) {
+// TestDNSZoneLabelsTSIGAndChildZones verifies zone label write rules, TSIG key
+// redaction on mutations, and managed certificate coverage across child zones.
+func TestDNSZoneLabelsTSIGAndChildZones(t *testing.T) {
+	// The zone label that bounds label-scoped dangerous DNS operations cannot
+	// be set through a DNS grant, and changing it needs hcloud:write with the
+	// usual label rules.
+	t.Run("zone_labels_follow_write_rules", func(t *testing.T) {
 		h := newTestHarness(t)
 		h.api.seed("staging", "/zones", 201, "other.org", map[string]string{}, nil)
 		tok, _, _ := h.grantToken(
@@ -156,8 +156,8 @@ func TestRecheckNewFindingsDNS(t *testing.T) {
 		mustDeny(t, h, "POST", cl+"/zones/example.com/actions/import_zonefile", scoped, `{"zonefile":"x"}`)
 	})
 
-	// N3: TSIG keys are redacted from every zone response.
-	t.Run("N3_tsig_key_redacted_on_mutations", func(t *testing.T) {
+	// TSIG keys are redacted from every zone response.
+	t.Run("tsig_key_redacted_on_mutations", func(t *testing.T) {
 		h := newTestHarness(t)
 		h.api.seed("staging", "/zones", 202, "sec.org", map[string]string{"k": "v"}, map[string]any{
 			"mode":                "secondary",
@@ -180,8 +180,8 @@ func TestRecheckNewFindingsDNS(t *testing.T) {
 		}
 	})
 
-	// N6: certificate coverage follows zone cuts inside the project.
-	t.Run("N6_managed_cert_child_zone", func(t *testing.T) {
+	// Certificate coverage follows zone cuts inside the project.
+	t.Run("managed_cert_child_zone", func(t *testing.T) {
 		h := newTestHarness(t)
 		h.api.seed("staging", "/zones", 203, "prod.example.com", map[string]string{}, nil)
 		parent, _, _ := h.grantToken(
@@ -225,8 +225,8 @@ func TestRecheckNewFindingsDNS(t *testing.T) {
 	})
 }
 
-// N3: every zone route, for every method, returns TSIG keys redacted, and a
-// zone response that cannot be parsed is refused instead of passed through.
+// Every zone route, for every method, returns TSIG keys redacted, and a zone
+// response that cannot be parsed is refused instead of passed through.
 func TestZoneResponsesNeverCarryTSIGKeys(t *testing.T) {
 	const secret = "dHNpZy1rZXktdGhhdC1tdXN0LW5vdC1sZWFr"
 	h := newTestHarness(t)

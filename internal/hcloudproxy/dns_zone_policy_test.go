@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestR3ZoneLabels(t *testing.T) {
+func TestZoneLabelPolicy(t *testing.T) {
 	h := newTestHarnessWithAgentLabels(t, []string{"note"})
 	h.api.seed("staging", "/zones", 201, "other.org", map[string]string{}, nil)
 	h.api.seed("staging", "/zones", 202, "mine.org", map[string]string{"env": "dev", "owner": "ops"}, nil)
@@ -59,9 +59,8 @@ func TestR3ZoneLabels(t *testing.T) {
 	}
 }
 
-// R1 for zones (was part of TestR3Hole_WriteAllRelabelsIntoScopedDangerous):
-// project-wide write cannot label a zone into a dangerous grant's scope.
-func TestR3WriteAllCannotRelabelZone(t *testing.T) {
+// Project-wide write cannot label a zone into a dangerous grant's scope.
+func TestWriteAllCannotRelabelZone(t *testing.T) {
 	h := newTestHarness(t)
 	h.api.seed("staging", "/zones", 201, "other.org", map[string]string{}, nil)
 	tok, _, _ := h.grantToken(pi("hcloud:write", "staging"), pi("hcloud:dangerous", "staging[env=dev]"), pi("hcloud:dns", "staging/other.org"))
@@ -75,7 +74,7 @@ func TestR3WriteAllCannotRelabelZone(t *testing.T) {
 	mustForward(t, h, "POST", cl+"/zones", all, `{"name":"new.org","mode":"primary","labels":{"team":"a"}}`)
 }
 
-func TestR3CertificateLongestZone(t *testing.T) {
+func TestCertificateLongestZone(t *testing.T) {
 	h := newTestHarness(t)
 	h.api.seed("staging", "/zones", 203, "prod.example.com", map[string]string{}, nil)
 	h.api.seed("staging", "/zones", 204, "www.example.com", map[string]string{}, nil)
@@ -125,7 +124,7 @@ func TestR3CertificateLongestZone(t *testing.T) {
 	mustForward(t, h, "POST", cl+"/certificates/113/actions/retry", all3, "")
 }
 
-func TestR3FilterZoneResponse(t *testing.T) {
+func TestFilterZoneResponse(t *testing.T) {
 	m := &MatchedRoute{Route: Route{Method: "PUT", Template: "/zones/{id_or_name}"}, Params: map[string]string{}}
 	for _, in := range []string{
 		`{"zone":{"primary_nameservers":[{"address":"1.2.3.4","tsig_key":"SECRET"}]}}`,
@@ -145,7 +144,7 @@ func TestR3FilterZoneResponse(t *testing.T) {
 	}
 }
 
-// Record-scoped DNS reads get a fresh, minimal envelope (Astra round 3, 4).
+// Record-scoped DNS reads get a fresh, minimal envelope.
 func TestRecordScopedReadsAreProjected(t *testing.T) {
 	caps := grantCapabilities{dnsGrants: []dnsGrant{{zone: "example.com", recordName: "www"}}}
 	zoneRoute := &MatchedRoute{Route: Route{Method: http.MethodGet, Template: "/zones/{id_or_name}"}, Params: map[string]string{"id_or_name": "example.com", resolvedZoneParam: "example.com"}}
@@ -197,7 +196,7 @@ func TestRecordScopedReadsAreProjected(t *testing.T) {
 	}
 }
 
-func TestR3PostCheckNoFalseAlertsDNS(t *testing.T) {
+func TestPostCheckNoFalseAlertsDNS(t *testing.T) {
 	h := newTestHarnessWithAgentLabels(t, []string{"note"})
 	tok, _, _ := h.grantToken(pi("hcloud:write", "staging[env=dev]"), pi("hcloud:dangerous", "staging[env=dev]"), pi("hcloud:dns", "staging/example.com"))
 	for _, c := range []postCheckCase{

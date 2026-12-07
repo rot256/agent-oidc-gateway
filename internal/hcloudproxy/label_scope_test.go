@@ -1,10 +1,5 @@
 package hcloudproxy
 
-// Regression tests for the second security review round: the re-check probe
-// tables, the new findings (each subtest now asserts the fix), and the fixes
-// for the follow-up findings (server delete, upstream evidence, ID pinning,
-// typed leaves, the project lock and the post-dispatch check).
-
 import (
 	"fmt"
 	"net/http"
@@ -74,7 +69,7 @@ const (
 	cl = "/hcloud/staging/v1"
 )
 
-func TestRecheckCloudLabelScoped(t *testing.T) {
+func TestCloudLabelScopedWriteProbes(t *testing.T) {
 	h := newTestHarness(t)
 	h.api.seed("staging", "/images", 85, "ubuntu-24.04", map[string]string{}, map[string]any{"type": "system", "architecture": "arm"})
 	h.api.seed("staging", "/images", 86, "shadow", map[string]string{}, map[string]any{"type": "system"})
@@ -95,7 +90,7 @@ func TestRecheckCloudLabelScoped(t *testing.T) {
 		credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"},
 		credservice.PairInput{Permission: "hcloud:dangerous", Target: "staging[env=dev]"})
 
-	t.Run("F1_images", func(t *testing.T) {
+	t.Run("images", func(t *testing.T) {
 		runProbes(t, h, tok, []probe{
 			{"snapshot id out of scope", "POST", cl + "/servers", `{"name":"c","image":81}`, "deny"},
 			{"snapshot id as string", "POST", cl + "/servers", `{"name":"c","image":"81"}`, "deny"},
@@ -114,7 +109,7 @@ func TestRecheckCloudLabelScoped(t *testing.T) {
 			{"case variant Image", "POST", cl + "/servers", `{"name":"c","image":82,"Image":81}`, "deny"},
 			{"system by id", "POST", cl + "/servers", `{"name":"c","image":82}`, "allow"},
 			{"system by name (two archs)", "POST", cl + "/servers", `{"name":"c","image":"ubuntu-24.04"}`, "allow"},
-			// N1: private images need hcloud:dangerous.
+			// Private images need hcloud:dangerous.
 			{"in-scope snapshot without dangerous", "POST", cl + "/servers", `{"name":"c","image":80}`, "deny"},
 			{"in-scope backup without dangerous", "POST", cl + "/servers", `{"name":"c","image":83}`, "deny"},
 		})
@@ -130,7 +125,7 @@ func TestRecheckCloudLabelScoped(t *testing.T) {
 		}
 	})
 
-	t.Run("Astra1_ssh_keys", func(t *testing.T) {
+	t.Run("ssh_keys", func(t *testing.T) {
 		runProbes(t, h, tok, []probe{
 			{"key id out of scope", "POST", cl + "/servers", `{"name":"c","image":82,"ssh_keys":[91]}`, "deny"},
 			{"key name out of scope", "POST", cl + "/servers", `{"name":"c","image":82,"ssh_keys":["other-key"]}`, "deny"},
@@ -142,7 +137,7 @@ func TestRecheckCloudLabelScoped(t *testing.T) {
 		})
 	})
 
-	t.Run("F2_Astra3_load_balancers", func(t *testing.T) {
+	t.Run("load_balancers", func(t *testing.T) {
 		runProbes(t, h, tok, []probe{
 			{"lb public_net ipv4 prod", "POST", cl + "/load_balancers", `{"name":"lb","public_net":{"ipv4":41}}`, "deny"},
 			{"lb public_net ipv6 prod", "POST", cl + "/load_balancers", `{"name":"lb","public_net":{"ipv6":41}}`, "deny"},
@@ -169,7 +164,7 @@ func TestRecheckCloudLabelScoped(t *testing.T) {
 		})
 	})
 
-	t.Run("F3_Astra2_networks", func(t *testing.T) {
+	t.Run("networks", func(t *testing.T) {
 		runProbes(t, h, tok, []probe{
 			{"create vswitch subnet", "POST", cl + "/networks", `{"name":"n","ip_range":"10.0.0.0/8","subnets":[{"type":"vswitch","ip_range":"10.1.0.0/24","network_zone":"eu-central","vswitch_id":4711}]}`, "deny"},
 			{"create vswitch_id w/ cloud type", "POST", cl + "/networks", `{"name":"n","ip_range":"10.0.0.0/8","subnets":[{"type":"cloud","ip_range":"10.1.0.0/24","vswitch_id":4711}]}`, "deny"},
@@ -194,7 +189,7 @@ func TestRecheckCloudLabelScoped(t *testing.T) {
 		})
 	})
 
-	t.Run("F4_Astra9_labels", func(t *testing.T) {
+	t.Run("labels", func(t *testing.T) {
 		runProbes(t, h, tok, []probe{
 			{"create extra label", "POST", cl + "/servers", `{"name":"m","image":82,"labels":{"env":"dev","app":"web"}}`, "deny"},
 			{"put extra label", "PUT", cl + "/servers/10", `{"labels":{"env":"dev","app":"web"}}`, "deny"},
@@ -210,7 +205,7 @@ func TestRecheckCloudLabelScoped(t *testing.T) {
 		})
 	})
 
-	t.Run("F5_F6_F8", func(t *testing.T) {
+	t.Run("dangerous_actions_body_keys_and_managed_certs", func(t *testing.T) {
 		runProbes(t, h, tok, []probe{
 			{"create_image without dangerous", "POST", cl + "/servers/10/actions/create_image", `{"type":"snapshot"}`, "deny"},
 			{"create_image backup type", "POST", cl + "/servers/10/actions/create_image", `{"type":"backup"}`, "deny"},
@@ -228,7 +223,7 @@ func TestRecheckCloudLabelScoped(t *testing.T) {
 		})
 	})
 
-	t.Run("F13_Astra7_attachments", func(t *testing.T) {
+	t.Run("resource_attachments", func(t *testing.T) {
 		runProbes(t, h, tok, []probe{
 			{"attach vol attached to prod (server)", "POST", cl + "/volumes/22/actions/attach", `{"server":10}`, "deny"},
 			{"attach vol attached to prod (assignee)", "POST", cl + "/volumes/23/actions/attach", `{"server":10}`, "deny"},
@@ -261,7 +256,7 @@ func TestRecheckCloudLabelScoped(t *testing.T) {
 		})
 	})
 
-	t.Run("F13_query_and_headers_stripped", func(t *testing.T) {
+	t.Run("query_and_headers_stripped", func(t *testing.T) {
 		h.api.resetRequests()
 		req := newReq("POST", cl+"/servers/10/actions/poweroff?force=1&label_selector=x", tok, "")
 		req.Header.Set("X-HTTP-Method-Override", "DELETE")
@@ -285,7 +280,7 @@ func TestRecheckCloudLabelScoped(t *testing.T) {
 		}
 	})
 
-	t.Run("F10_fanout", func(t *testing.T) {
+	t.Run("preflight_list_dedup_and_pagination", func(t *testing.T) {
 		for i := int64(0); i < 120; i++ {
 			h.api.seed("staging", "/volumes", 5000+i, fmt.Sprintf("bulk-%d", i), map[string]string{"env": "dev"}, nil)
 		}
@@ -342,15 +337,15 @@ func (h *testHarness) serve(r *http.Request) *nullWriter {
 	return w
 }
 
-func TestRecheckDangerousScope(t *testing.T) {
+func TestCloudDangerousScopeIntersection(t *testing.T) {
 	h := newTestHarness(t)
 
 	dOnly, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:dangerous", Target: "staging[env=dev]"})
 	runProbes(t, h, dOnly, []probe{
-		{"F1b rebuild out-of-scope image", "POST", cl + "/servers/10/actions/rebuild", `{"image":81}`, "deny"},
-		{"F1b rebuild image string", "POST", cl + "/servers/10/actions/rebuild", `{"image":"81"}`, "deny"},
-		{"F1b rebuild prod backup", "POST", cl + "/servers/10/actions/rebuild", `{"image":84}`, "deny"},
-		{"F1b rebuild by name", "POST", cl + "/servers/10/actions/rebuild", `{"image":"other-img"}`, "deny"},
+		{"rebuild out-of-scope image", "POST", cl + "/servers/10/actions/rebuild", `{"image":81}`, "deny"},
+		{"rebuild image string", "POST", cl + "/servers/10/actions/rebuild", `{"image":"81"}`, "deny"},
+		{"rebuild prod backup", "POST", cl + "/servers/10/actions/rebuild", `{"image":84}`, "deny"},
+		{"rebuild by name", "POST", cl + "/servers/10/actions/rebuild", `{"image":"other-img"}`, "deny"},
 		{"rebuild prod server", "POST", cl + "/servers/12/actions/rebuild", `{"image":82}`, "deny"},
 		{"rescue with prod key", "POST", cl + "/servers/10/actions/enable_rescue", `{"ssh_keys":[91]}`, "deny"},
 		{"rebuild system", "POST", cl + "/servers/10/actions/rebuild", `{"image":82}`, "allow"},
@@ -365,13 +360,13 @@ func TestRecheckDangerousScope(t *testing.T) {
 		credservice.PairInput{Permission: "hcloud:dangerous", Target: "staging"},
 	)
 	runProbes(t, h, mixed, []probe{
-		{"F9 reset_password prod", "POST", cl + "/servers/12/actions/reset_password", ``, "deny"},
-		{"F9 reset_password unlabeled", "POST", cl + "/servers/11/actions/reset_password", ``, "deny"},
-		{"F9 import_zonefile no dns", "POST", cl + "/zones/example.com/actions/import_zonefile", `{"zonefile":"x"}`, "deny"},
-		{"F9 zone delete no dns", "DELETE", cl + "/zones/example.com", ``, "deny"},
-		{"F9 vswitch with scoped-down dangerous", "POST", cl + "/networks/60/actions/add_subnet", `{"type":"vswitch","ip_range":"10.1.0.0/24","vswitch_id":4711}`, "deny"},
-		{"F9 rebuild dev from prod image", "POST", cl + "/servers/10/actions/rebuild", `{"image":81}`, "deny"},
-		{"F9 server from prod backup", "POST", cl + "/servers", `{"name":"s","image":84}`, "deny"},
+		{"reset_password prod", "POST", cl + "/servers/12/actions/reset_password", ``, "deny"},
+		{"reset_password unlabeled", "POST", cl + "/servers/11/actions/reset_password", ``, "deny"},
+		{"import_zonefile no dns", "POST", cl + "/zones/example.com/actions/import_zonefile", `{"zonefile":"x"}`, "deny"},
+		{"zone delete no dns", "DELETE", cl + "/zones/example.com", ``, "deny"},
+		{"vswitch with scoped-down dangerous", "POST", cl + "/networks/60/actions/add_subnet", `{"type":"vswitch","ip_range":"10.1.0.0/24","vswitch_id":4711}`, "deny"},
+		{"rebuild dev from prod image", "POST", cl + "/servers/10/actions/rebuild", `{"image":81}`, "deny"},
+		{"server from prod backup", "POST", cl + "/servers", `{"name":"s","image":84}`, "deny"},
 		{"reset_password dev", "POST", cl + "/servers/10/actions/reset_password", ``, "allow"},
 		{"server from dev backup", "POST", cl + "/servers", `{"name":"s","image":83}`, "allow"},
 	})
@@ -390,13 +385,11 @@ func TestRecheckDangerousScope(t *testing.T) {
 	})
 }
 
-// TestRecheckNewFindings covers the new findings of the second review round
-// that belong to the Cloud API core. Each subtest reproduced a weakness before
-// the fix and now asserts that it is closed. N7 (unbounded list paging) is left
-// open by design: the gateway sets no request caps.
-func TestRecheckNewFindings(t *testing.T) {
-	// N1: disk contents are readable only with hcloud:dangerous.
-	t.Run("N1_disk_contents_need_dangerous", func(t *testing.T) {
+// TestPrivateImageDangerousAndTargetVariants verifies that private disk images
+// require hcloud:dangerous and target objects reject sibling variant fields.
+func TestPrivateImageDangerousAndTargetVariants(t *testing.T) {
+	// Disk contents are readable only with hcloud:dangerous.
+	t.Run("disk_contents_need_dangerous", func(t *testing.T) {
 		h := newTestHarness(t)
 		tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"})
 		mustDeny(t, h, "POST", cl+"/servers/10/actions/create_image", tok, `{"type":"snapshot"}`)
@@ -422,8 +415,8 @@ func TestRecheckNewFindings(t *testing.T) {
 		mustForward(t, h, "POST", cl+"/servers", wdAll, `{"name":"reader3","image":84}`)
 	})
 
-	// N5: a target may not carry the object of another variant.
-	t.Run("N5_target_sibling_variant_refused", func(t *testing.T) {
+	// A target may not carry the object of another variant.
+	t.Run("target_sibling_variant_refused", func(t *testing.T) {
 		h := newTestHarness(t)
 		tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"})
 		all, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging"})
@@ -442,9 +435,9 @@ func TestRecheckNewFindings(t *testing.T) {
 	})
 }
 
-// Astra recheck 1: deleting a server must not detach or delete anything
-// outside the grant. This is the reverse direction of the volume and IP tests.
-func TestRecheckServerDeleteDependencies(t *testing.T) {
+// Deleting a server must not detach or delete anything outside the grant.
+// This is the reverse direction of the volume and IP tests.
+func TestServerDeleteChecksAttachedResources(t *testing.T) {
 	h := newTestHarness(t)
 	tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"})
 	dev := map[string]string{"env": "dev"}
@@ -515,8 +508,8 @@ func TestRecheckServerDeleteDependencies(t *testing.T) {
 	})
 }
 
-// Astra recheck 4: absent or malformed attachment evidence fails closed.
-func TestRecheckIncompleteUpstreamEvidence(t *testing.T) {
+// Absent or malformed attachment evidence fails closed.
+func TestIncompleteUpstreamEvidenceFailsClosed(t *testing.T) {
 	h := newTestHarness(t)
 	tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"})
 	dev := map[string]string{"env": "dev"}
@@ -564,9 +557,8 @@ func TestRecheckIncompleteUpstreamEvidence(t *testing.T) {
 	mustForward(t, h, "POST", cl+"/servers", tok, `{"name":"s","image":"ubuntu-24.04"}`)
 }
 
-// Astra recheck 8: every reference is forwarded as the immutable ID it was
-// authorized as.
-func TestRecheckReferencesPinnedToIDs(t *testing.T) {
+// Every reference is forwarded as the immutable ID it was authorized as.
+func TestAuthorizedReferencesPinnedToIDs(t *testing.T) {
 	h := newTestHarness(t)
 	h.api.seed("staging", "/images", 85, "ubuntu-24.04", map[string]string{}, map[string]any{"type": "system", "architecture": "arm"})
 	h.api.seed("staging", "/images", 86, "debian-12", map[string]string{}, map[string]any{"type": "system"})
@@ -595,8 +587,8 @@ func TestRecheckReferencesPinnedToIDs(t *testing.T) {
 	mustDeny(t, h, "POST", cl+"/servers", all, `{"name":"s","image":82,"ssh_keys":["no-such-key"]}`)
 }
 
-// Astra recheck 9: plain leaves are scalars and label maps are string maps.
-func TestRecheckTypedLeaves(t *testing.T) {
+// Plain leaves are scalars and label maps are string maps.
+func TestBodyLeavesRequireExpectedTypes(t *testing.T) {
 	h := newTestHarness(t)
 	all, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging"})
 	runProbes(t, h, all, []probe{
@@ -612,8 +604,8 @@ func TestRecheckTypedLeaves(t *testing.T) {
 	})
 }
 
-// Astra 8: mutations on one project are serialized from the first pre-flight
-// read until dispatch.
+// Mutations on one project are serialized from the first pre-flight read until
+// dispatch.
 func TestProjectLockSerializesPreflightAndDispatch(t *testing.T) {
 	h := newTestHarness(t)
 	tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"})
@@ -667,8 +659,8 @@ func TestProjectLockSerializesPreflightAndDispatch(t *testing.T) {
 	}
 }
 
-// Astra 8: a change by a writer outside the gateway between pre-flight and
-// dispatch is detected after dispatch and logged as an alert.
+// A change by a writer outside the gateway between pre-flight and dispatch is
+// detected after dispatch and logged as an alert.
 func TestPostDispatchScopeCheckAlerts(t *testing.T) {
 	h := newTestHarness(t)
 	tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"})

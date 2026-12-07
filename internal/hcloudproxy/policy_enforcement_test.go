@@ -24,18 +24,19 @@ func (h *testHarness) assertDenied(t *testing.T, method, path, tok, body string,
 	}
 }
 
-// TestSecurityReviewRegressionsCloud turns every Cloud API finding from the
-// Mythos (F1–F6, F8–F10, F13) and Astra (1–3, 5, 7, 9) security reviews into
-// strict regression tests.
-func TestSecurityReviewRegressionsCloud(t *testing.T) {
+// TestCloudPolicyEnforcement verifies Cloud API policy enforcement across
+// images, SSH keys, load balancers, networks, labels, body allowlists,
+// managed certificates, dangerous scope intersection, pagination, volume
+// assignees, and request query/header hardening.
+func TestCloudPolicyEnforcement(t *testing.T) {
 	h := newTestHarness(t)
 	tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"})
 	writeAllTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging"})
 	dangerDevTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:dangerous", Target: "staging[env=dev]"})
 	dangerAllTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:dangerous", Target: "staging"})
 
-	// F1 / Astra 1: Server create & rebuild image scope + SSH keys.
-	t.Run("F1_and_Astra1_images_and_ssh_keys", func(t *testing.T) {
+	// Server create & rebuild image scope + SSH keys.
+	t.Run("images_and_ssh_keys", func(t *testing.T) {
 		// Out-of-scope snapshot by ID (81) or name ("other-img") denied.
 		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/servers", tok,
 			`{"name":"clone","server_type":"cx22","image":81}`, http.StatusForbidden)
@@ -58,7 +59,7 @@ func TestSecurityReviewRegressionsCloud(t *testing.T) {
 			t.Fatalf("create with public system image ID = %d (%s), want 201", rec.Code, rec.Body.String())
 		}
 
-		// N1: booting from an in-scope snapshot or backup reads disk contents and
+		// Booting from an in-scope snapshot or backup reads disk contents and
 		// needs hcloud:dangerous in addition to write.
 		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/servers", tok,
 			`{"name":"snap","server_type":"cx22","image":"dev-img"}`, http.StatusForbidden)
@@ -89,7 +90,7 @@ func TestSecurityReviewRegressionsCloud(t *testing.T) {
 		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/servers", writeDangerTok,
 			`{"name":"bak","server_type":"cx22","image":84}`, http.StatusForbidden)
 
-		// F1b: Labeled dangerous rebuild from out-of-scope snapshot (81) or prod backup (84) denied.
+		// Labeled dangerous rebuild from out-of-scope snapshot (81) or prod backup (84) denied.
 		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/servers/10/actions/rebuild", dangerDevTok,
 			`{"image":81}`, http.StatusForbidden)
 		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/servers/10/actions/rebuild", dangerDevTok,
@@ -106,7 +107,7 @@ func TestSecurityReviewRegressionsCloud(t *testing.T) {
 			t.Fatalf("rebuild with in-scope snapshot = %d (%s), want 201", rec.Code, rec.Body.String())
 		}
 
-		// Astra 1: SSH keys on POST /servers and enable_rescue must be in scope (by ID or name).
+		// SSH keys on POST /servers and enable_rescue must be in scope (by ID or name).
 		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/servers", tok,
 			`{"name":"s","image":"ubuntu-24.04","ssh_keys":["other-key"]}`, http.StatusForbidden)
 		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/servers", tok,
@@ -123,9 +124,9 @@ func TestSecurityReviewRegressionsCloud(t *testing.T) {
 		}
 	})
 
-	// F2 & Astra 3: Load balancers (public_net IPs, IP targets, existing targets on service changes & delete).
-	t.Run("F2_and_Astra3_load_balancers", func(t *testing.T) {
-		// F2: out-of-scope Primary IP in public_net on POST /load_balancers denied.
+	// Load balancers (public_net IPs, IP targets, existing targets on service changes & delete).
+	t.Run("load_balancers", func(t *testing.T) {
+		// Out-of-scope Primary IP in public_net on POST /load_balancers denied.
 		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/load_balancers", tok,
 			`{"name":"lb","load_balancer_type":"lb11","location":"fsn1","public_net":{"ipv4":41,"ipv6":41}}`, http.StatusForbidden)
 		// In-scope Primary IP allowed.
@@ -134,7 +135,7 @@ func TestSecurityReviewRegressionsCloud(t *testing.T) {
 			t.Fatalf("LB create with in-scope Primary IP = %d (%s), want 201", rec.Code, rec.Body.String())
 		}
 
-		// Astra 3: IP targets refused under label-scoped grant (create, add_target, remove_target).
+		// IP targets refused under label-scoped grant (create, add_target, remove_target).
 		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/load_balancers", tok,
 			`{"name":"lb","load_balancer_type":"lb11","location":"fsn1","targets":[{"type":"ip","ip":{"ip":"203.0.113.10"}}]}`, http.StatusForbidden)
 		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/load_balancers/70/actions/add_target", tok,
@@ -148,7 +149,7 @@ func TestSecurityReviewRegressionsCloud(t *testing.T) {
 			t.Fatalf("unscoped write LB IP target = %d (%s), want 201", rec.Code, rec.Body.String())
 		}
 
-		// Astra 3 & 2: shared LB with out-of-scope target cannot have services changed or be deleted.
+		// Shared LB with out-of-scope target cannot have services changed or be deleted.
 		h.api.seed("staging", "/load_balancers", 72, "shared-lb", map[string]string{"env": "dev"}, map[string]any{
 			"targets": []any{
 				map[string]any{"type": "server", "server": map[string]any{"id": int64(12)}},
@@ -161,8 +162,8 @@ func TestSecurityReviewRegressionsCloud(t *testing.T) {
 		h.assertDenied(t, http.MethodDelete, "/hcloud/staging/v1/load_balancers/72", tok, "", http.StatusForbidden)
 	})
 
-	// F3 & Astra 2: Networks (vswitch_id / expose_routes_to_vswitch dangerous; shared networks checked).
-	t.Run("F3_and_Astra2_networks", func(t *testing.T) {
+	// Networks (vswitch_id / expose_routes_to_vswitch dangerous; shared networks checked).
+	t.Run("networks", func(t *testing.T) {
 		vswitchCreateBody := `{"name":"n","ip_range":"10.0.0.0/8","subnets":[{"type":"vswitch","ip_range":"10.1.0.0/24","network_zone":"eu-central","vswitch_id":4711}],"expose_routes_to_vswitch":true}`
 		vswitchSubnetBody := `{"type":"vswitch","ip_range":"10.1.0.0/24","network_zone":"eu-central","vswitch_id":4711}`
 
@@ -194,7 +195,7 @@ func TestSecurityReviewRegressionsCloud(t *testing.T) {
 			t.Fatalf("normal cloud subnet on dev network = %d (%s), want 201", rec.Code, rec.Body.String())
 		}
 
-		// Astra 2: shared network with out-of-scope server (12) attached refuses route/subnet/ip_range/delete changes.
+		// Shared network with out-of-scope server (12) attached refuses route/subnet/ip_range/delete changes.
 		h.api.seed("staging", "/networks", 62, "shared-net", map[string]string{"env": "dev"}, map[string]any{
 			"servers": []any{int64(10), int64(12)},
 		})
@@ -223,15 +224,15 @@ func TestSecurityReviewRegressionsCloud(t *testing.T) {
 		}
 	})
 
-	// F4 & Astra 9: Label allowlist (agent_label_keys) and immutability of other principals' labels.
-	t.Run("F4_and_Astra9_labels_restricted", func(t *testing.T) {
-		// F4 PoC: cannot add foreign selector labels on create or PUT.
+	// Label allowlist (agent_label_keys) and immutability of other principals' labels.
+	t.Run("labels_restricted", func(t *testing.T) {
+		// Cannot add foreign selector labels on create or PUT.
 		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/servers", tok,
 			`{"name":"mitm","labels":{"env":"dev","app":"web","tier":"prod"}}`, http.StatusForbidden)
 		h.assertDenied(t, http.MethodPut, "/hcloud/staging/v1/servers/10", tok,
 			`{"labels":{"env":"dev","app":"web","tier":"prod"}}`, http.StatusForbidden)
 
-		// Astra 9: pre-existing label from another principal on an in-scope server cannot be removed or modified.
+		// Pre-existing label from another principal on an in-scope server cannot be removed or modified.
 		h.api.seed("staging", "/servers", 13, "shared-lbl-srv", map[string]string{"env": "dev", "owner": "team-b"}, nil)
 		h.assertDenied(t, http.MethodPut, "/hcloud/staging/v1/servers/13", tok,
 			`{"labels":{"env":"dev"}}`, http.StatusForbidden)
@@ -244,8 +245,8 @@ func TestSecurityReviewRegressionsCloud(t *testing.T) {
 		}
 	})
 
-	// F5: create_image is dangerous (denied under hcloud:write).
-	t.Run("F5_create_image_requires_dangerous", func(t *testing.T) {
+	// create_image is dangerous (denied under hcloud:write).
+	t.Run("create_image_requires_dangerous", func(t *testing.T) {
 		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/servers/10/actions/create_image", tok,
 			`{"type":"snapshot"}`, http.StatusForbidden)
 		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/servers/10/actions/create_image", writeAllTok,
@@ -256,8 +257,8 @@ func TestSecurityReviewRegressionsCloud(t *testing.T) {
 		}
 	})
 
-	// F6: Unknown and case-variant body keys refused at top-level and nested levels.
-	t.Run("F6_unknown_and_case_variant_body_keys_refused", func(t *testing.T) {
+	// Unknown and case-variant body keys refused at top-level and nested levels.
+	t.Run("unknown_and_case_variant_body_keys_refused", func(t *testing.T) {
 		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/servers", tok,
 			`{"name":"s","volumes":[20],"Volumes":[21],"Labels":{"env":"prod"},"NETWORKS":[61]}`, http.StatusForbidden)
 		h.assertDenied(t, http.MethodPut, "/hcloud/staging/v1/servers/10", tok,
@@ -274,8 +275,8 @@ func TestSecurityReviewRegressionsCloud(t *testing.T) {
 			`{"name":"s","public_net":{"Ipv4":41}}`, http.StatusForbidden)
 	})
 
-	// F8 & Astra 5: Managed certificates require covering hcloud:dns grant (refused without DNS).
-	t.Run("F8_and_Astra5_managed_certificate_requires_dns", func(t *testing.T) {
+	// Managed certificates require covering hcloud:dns grant (refused without DNS).
+	t.Run("managed_certificate_requires_dns", func(t *testing.T) {
 		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/certificates", tok,
 			`{"name":"c","type":"managed","domain_names":["login.example.com"]}`, http.StatusForbidden)
 		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/certificates", writeAllTok,
@@ -296,8 +297,8 @@ func TestSecurityReviewRegressionsCloud(t *testing.T) {
 		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/certificates/112/actions/retry", writeAllTok, "", http.StatusForbidden)
 	})
 
-	// F9: Unlabelled hcloud:dangerous is intersected with accompanying label-scoped write.
-	t.Run("F9_dangerous_intersected_with_write_scope", func(t *testing.T) {
+	// Unlabelled hcloud:dangerous is intersected with accompanying label-scoped write.
+	t.Run("dangerous_intersected_with_write_scope", func(t *testing.T) {
 		mixedTok, _, _ := h.grantToken(
 			credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"},
 			credservice.PairInput{Permission: "hcloud:dangerous", Target: "staging"},
@@ -310,8 +311,8 @@ func TestSecurityReviewRegressionsCloud(t *testing.T) {
 		}
 	})
 
-	// F10: No unbounded per-ID GET fan-out; deduplicated + paginated list resolution.
-	t.Run("F10_dedup_and_paginated_list_resolution", func(t *testing.T) {
+	// No unbounded per-ID GET fan-out; deduplicated + paginated list resolution.
+	t.Run("dedup_and_paginated_list_resolution", func(t *testing.T) {
 		// 300 duplicate volume IDs -> only 1 upstream GET.
 		dupIDs := make([]string, 300)
 		for i := range dupIDs {
@@ -362,8 +363,8 @@ func TestSecurityReviewRegressionsCloud(t *testing.T) {
 		}
 	})
 
-	// Astra 7: Volume assignee field (and disagreement with deprecated server field).
-	t.Run("Astra7_volume_assignee_and_disagreement", func(t *testing.T) {
+	// Volume assignee field (and disagreement with deprecated server field).
+	t.Run("volume_assignee_and_disagreement", func(t *testing.T) {
 		// Volume with ONLY modern assignee pointing to prod server 12 (no legacy server field).
 		h.api.seed("staging", "/volumes", 23, "dev-vol-assignee-prod", map[string]string{"env": "dev"}, map[string]any{
 			"assignee": map[string]any{"id": int64(12), "type": "server"},
@@ -386,8 +387,8 @@ func TestSecurityReviewRegressionsCloud(t *testing.T) {
 		h.assertDenied(t, http.MethodDelete, "/hcloud/staging/v1/volumes/25", tok, "", http.StatusBadGateway)
 	})
 
-	// F13: Hardening — drop query string on writes, narrow header allowlist, check volume/PG/cert attachments.
-	t.Run("F13_hardening_query_headers_and_attachments", func(t *testing.T) {
+	// Drop query string on writes, narrow header allowlist, check volume/PG/cert attachments.
+	t.Run("query_headers_and_attachments", func(t *testing.T) {
 		h.api.resetRequests()
 		req := httptest.NewRequest(http.MethodPost, "https://gateway.internal/hcloud/staging/v1/servers?smuggle=1", strings.NewReader(`{"name":"clean"}`))
 		req.Header.Set("Authorization", "Bearer "+tok)
@@ -438,9 +439,10 @@ func TestSecurityReviewRegressionsCloud(t *testing.T) {
 	})
 }
 
-// TestSecurityReviewRegressionsDNS turns every DNS and certificate finding from
-// Mythos (F7, F8, F9 DNS, F11, F12) and Astra (5, 6) into regression tests.
-func TestSecurityReviewRegressionsDNS(t *testing.T) {
+// TestDNSPolicyEnforcement verifies DNS and certificate policy rules, including
+// dangerous zone lifecycle operations, managed certificate domain coverage,
+// record-scoped rrset type restrictions, and TSIG redaction.
+func TestDNSPolicyEnforcement(t *testing.T) {
 	h := newTestHarness(t)
 	h.api.seed("staging", "/zones", 200, "example.com", map[string]string{"env": "dev"}, map[string]any{
 		"mode":   "secondary",
@@ -461,19 +463,19 @@ func TestSecurityReviewRegressionsDNS(t *testing.T) {
 	recTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:dns", Target: "staging/example.com/www"})
 	readTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "staging"})
 
-	// F7: Zone create and delete are dangerous (refused under plain zone hcloud:dns).
-	t.Run("F7_zone_create_and_delete_require_dangerous", func(t *testing.T) {
+	// Zone create and delete are dangerous (refused under plain zone hcloud:dns).
+	t.Run("zone_create_and_delete_require_dangerous", func(t *testing.T) {
 		h.assertDenied(t, http.MethodDelete, "/hcloud/staging/v1/zones/example.com", zoneTok, "", http.StatusForbidden)
 		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/zones", zoneTok,
 			`{"name":"example.com","mode":"primary","zonefile":"@ 60 IN A 203.0.113.9\n"}`, http.StatusForbidden)
 
-		// Also rejected with unknown/case-variant keys on DNS writes (F6).
+		// Also rejected with unknown/case-variant keys on DNS writes.
 		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/zones/example.com/rrsets", zoneTok,
 			`{"name":"www","type":"A","Name":"other","records":[]}`, http.StatusForbidden)
 	})
 
-	// F8 & Astra 5: Managed certificate requires hcloud:dns covering every domain (create + retry).
-	t.Run("F8_and_Astra5_managed_certificate_dns_coverage", func(t *testing.T) {
+	// Managed certificate requires hcloud:dns covering every domain (create + retry).
+	t.Run("managed_certificate_dns_coverage", func(t *testing.T) {
 		// write + zone-wide DNS on example.com covers login.example.com and *.example.com,
 		// but NOT other.example.net.
 		writeWithZoneDNS, _, _ := h.grantToken(
@@ -516,8 +518,8 @@ func TestSecurityReviewRegressionsDNS(t *testing.T) {
 		h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/certificates/116/actions/retry", writeWithRecDNS, "", http.StatusForbidden)
 	})
 
-	// F9 DNS: unlabelled hcloud:dangerous without covering hcloud:dns cannot run DNS dangerous ops.
-	t.Run("F9_dns_dangerous_requires_covering_dns_scope", func(t *testing.T) {
+	// Unlabelled hcloud:dangerous without covering hcloud:dns cannot run DNS dangerous ops.
+	t.Run("dns_dangerous_requires_covering_dns_scope", func(t *testing.T) {
 		mixedTok, _, _ := h.grantToken(
 			credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"},
 			credservice.PairInput{Permission: "hcloud:dangerous", Target: "staging"},
@@ -532,8 +534,8 @@ func TestSecurityReviewRegressionsDNS(t *testing.T) {
 			`{"zonefile":"$ORIGIN example.com.\n"}`, http.StatusForbidden)
 	})
 
-	// F11: Record-scoped DNS grant refuses NS, SOA, and DS record types (create, modify, delete, actions).
-	t.Run("F11_record_grant_refuses_ns_soa_ds", func(t *testing.T) {
+	// Record-scoped DNS grant refuses NS, SOA, and DS record types (create, modify, delete, actions).
+	t.Run("record_grant_refuses_ns_soa_ds", func(t *testing.T) {
 		for _, rrType := range []string{"NS", "ns", "SOA", "DS"} {
 			h.assertDenied(t, http.MethodPost, "/hcloud/staging/v1/zones/example.com/rrsets", recTok,
 				fmt.Sprintf(`{"name":"www","type":%q,"records":[{"value":"ns1.attacker.example."}]}`, rrType), http.StatusForbidden)
@@ -551,9 +553,9 @@ func TestSecurityReviewRegressionsDNS(t *testing.T) {
 		}
 	})
 
-	// F12 & Astra 6: Project-wide actions require hcloud:read; zone GET scrubs TSIG keys and projects minimal metadata for record grants.
-	t.Run("F12_and_Astra6_actions_and_zone_tsig_redaction", func(t *testing.T) {
-		// F12: /actions/{id} and /zones/actions/{id} denied for DNS-only grants.
+	// Project-wide actions require hcloud:read; zone GET scrubs TSIG keys and projects minimal metadata for record grants.
+	t.Run("actions_and_zone_tsig_redaction", func(t *testing.T) {
+		// /actions/{id} and /zones/actions/{id} denied for DNS-only grants.
 		h.api.resetRequests()
 		if rec := h.do(http.MethodGet, "/hcloud/staging/v1/actions/123456", recTok, ""); rec.Code != http.StatusForbidden {
 			t.Fatalf("record DNS grant GET /actions/123456 = %d, want 403", rec.Code)
@@ -561,7 +563,7 @@ func TestSecurityReviewRegressionsDNS(t *testing.T) {
 		if rec := h.do(http.MethodGet, "/hcloud/staging/v1/zones/actions/123456", zoneTok, ""); rec.Code != http.StatusForbidden {
 			t.Fatalf("zone DNS grant GET /zones/actions/123456 = %d, want 403", rec.Code)
 		}
-		// Record-scoped DNS grant cannot list zone-wide actions either (Astra 6).
+		// Record-scoped DNS grant cannot list zone-wide actions either.
 		if rec := h.do(http.MethodGet, "/hcloud/staging/v1/zones/example.com/actions", recTok, ""); rec.Code != http.StatusForbidden {
 			t.Fatalf("record DNS grant GET /zones/example.com/actions = %d, want 403", rec.Code)
 		}
@@ -573,7 +575,7 @@ func TestSecurityReviewRegressionsDNS(t *testing.T) {
 			t.Fatalf("hcloud:read GET /actions/123456 was unexpectedly forbidden")
 		}
 
-		// Astra 6: Record-scoped GET /zones/example.com returns minimal projection without primary_nameservers or TSIG key.
+		// Record-scoped GET /zones/example.com returns minimal projection without primary_nameservers or TSIG key.
 		rec := h.do(http.MethodGet, "/hcloud/staging/v1/zones/example.com", recTok, "")
 		if rec.Code != http.StatusOK {
 			t.Fatalf("record DNS grant GET /zones/example.com = %d, want 200", rec.Code)
@@ -582,7 +584,7 @@ func TestSecurityReviewRegressionsDNS(t *testing.T) {
 			t.Fatalf("record DNS grant zone GET leaked primary_nameservers/TSIG: %s", rec.Body.String())
 		}
 
-		// Astra 6: Ordinary hcloud:read and zone-wide DNS GET /zones/example.com scrub tsig_key.
+		// Ordinary hcloud:read and zone-wide DNS GET /zones/example.com scrub tsig_key.
 		for name, tok := range map[string]string{"hcloud:read": readTok, "hcloud:dns_zone": zoneTok} {
 			resp := h.do(http.MethodGet, "/hcloud/staging/v1/zones/example.com", tok, "")
 			if resp.Code != http.StatusOK {
@@ -603,16 +605,16 @@ func TestSecurityReviewRegressionsDNS(t *testing.T) {
 	})
 }
 
-// TestSecurityReviewRegressionsStorageBox turns every Storage Box finding from
-// Mythos (F5b, F6, F9) and Astra (4) into strict regression tests.
-func TestSecurityReviewRegressionsStorageBox(t *testing.T) {
+// TestStorageBoxPolicyEnforcement verifies Storage Box dangerous creation
+// rules, request body key allowlists, and dangerous/write scope intersection.
+func TestStorageBoxPolicyEnforcement(t *testing.T) {
 	h := newTestHarness(t)
 	writeDevTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hetzner:storage:write", Target: "staging[env=dev]"})
 	writeAllTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hetzner:storage:write", Target: "staging"})
 	dangerDevTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hetzner:storage:dangerous", Target: "staging[env=dev]"})
 
-	// F5b & Astra 4: Subaccount create and Storage Box create require hetzner:storage:dangerous.
-	t.Run("F5b_and_Astra4_subaccount_and_box_create_dangerous", func(t *testing.T) {
+	// Subaccount create and Storage Box create require hetzner:storage:dangerous.
+	t.Run("subaccount_and_box_create_dangerous", func(t *testing.T) {
 		subBody := `{"home_directory":"/","password":"ExamplePassword123!","access_settings":{"reachable_externally":true,"ssh_enabled":true,"readonly":false}}`
 		boxBody := `{"name":"b","location":"fsn1","storage_box_type":"bx11","password":"ExamplePassword123!"}`
 
@@ -628,8 +630,8 @@ func TestSecurityReviewRegressionsStorageBox(t *testing.T) {
 		h.assertDenied(t, http.MethodPost, "/hetzner/staging/v1/storage_boxes/302/subaccounts", dangerDevTok, subBody, http.StatusForbidden)
 	})
 
-	// F6 (Storage Boxes): Unknown and case-variant keys refused (top-level and nested access_settings).
-	t.Run("F6_storage_box_body_allowlist", func(t *testing.T) {
+	// Unknown and case-variant keys refused (top-level and nested access_settings).
+	t.Run("storage_box_body_allowlist", func(t *testing.T) {
 		h.assertDenied(t, http.MethodPut, "/hetzner/staging/v1/storage_boxes/300", writeDevTok,
 			`{"Labels":{}}`, http.StatusForbidden)
 		h.assertDenied(t, http.MethodPost, "/hetzner/staging/v1/storage_boxes/300/subaccounts", dangerDevTok,
@@ -638,8 +640,8 @@ func TestSecurityReviewRegressionsStorageBox(t *testing.T) {
 			`{"max_snapshots":5,"minute":0,"hour":2,"extra":true}`, http.StatusForbidden)
 	})
 
-	// F9 (Storage Boxes): Unlabelled hetzner:storage:dangerous intersected with label-scoped write.
-	t.Run("F9_storage_dangerous_intersected_with_write", func(t *testing.T) {
+	// Unlabelled hetzner:storage:dangerous intersected with label-scoped write.
+	t.Run("storage_dangerous_intersected_with_write", func(t *testing.T) {
 		mixedTok, _, _ := h.grantToken(
 			credservice.PairInput{Permission: "hetzner:storage:write", Target: "staging[env=dev]"},
 			credservice.PairInput{Permission: "hetzner:storage:dangerous", Target: "staging"},

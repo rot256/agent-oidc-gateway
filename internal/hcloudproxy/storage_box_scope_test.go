@@ -9,11 +9,11 @@ import (
 
 const hz = "/hetzner/staging/v1"
 
-func TestRecheckStorageBox(t *testing.T) {
+func TestStorageBoxWriteAndDangerousScope(t *testing.T) {
 	h := newTestHarness(t)
 	w, _, _ := h.grantToken(credservice.PairInput{Permission: "hetzner:storage:write", Target: "staging[env=dev]"})
 	runProbes(t, h, w, []probe{
-		{"F5b subaccount create", "POST", hz + "/storage_boxes/300/subaccounts", `{"home_directory":"/","password":"Attacker-Chosen-1!"}`, "deny"},
+		{"subaccount create", "POST", hz + "/storage_boxes/300/subaccounts", `{"home_directory":"/","password":"Attacker-Chosen-1!"}`, "deny"},
 		{"box create", "POST", hz + "/storage_boxes", `{"name":"b","storage_box_type":"bx11","location":"fsn1","password":"x"}`, "deny"},
 		{"reset_password", "POST", hz + "/storage_boxes/300/actions/reset_password", `{"password":"x"}`, "deny"},
 		{"access settings", "POST", hz + "/storage_boxes/300/actions/update_access_settings", `{"reachable_externally":true}`, "deny"},
@@ -28,8 +28,8 @@ func TestRecheckStorageBox(t *testing.T) {
 		credservice.PairInput{Permission: "hetzner:storage:write", Target: "staging[env=dev]"},
 		credservice.PairInput{Permission: "hetzner:storage:dangerous", Target: "staging"})
 	runProbes(t, h, mixed, []probe{
-		{"F9 storage dangerous prod", "POST", hz + "/storage_boxes/302/actions/reset_password", `{"password":"x"}`, "deny"},
-		{"F9 subaccount on prod box", "POST", hz + "/storage_boxes/302/subaccounts", `{"home_directory":"/","password":"x"}`, "deny"},
+		{"storage dangerous prod", "POST", hz + "/storage_boxes/302/actions/reset_password", `{"password":"x"}`, "deny"},
+		{"subaccount on prod box", "POST", hz + "/storage_boxes/302/subaccounts", `{"home_directory":"/","password":"x"}`, "deny"},
 		{"subaccount dev", "POST", hz + "/storage_boxes/300/subaccounts", `{"home_directory":"/","password":"x"}`, "allow"},
 	})
 	// A Cloud dangerous grant must not unlock Storage Box dangerous routes.
@@ -41,9 +41,9 @@ func TestRecheckStorageBox(t *testing.T) {
 	})
 }
 
-// N4: PUT on a Storage Box snapshot or subaccount compares the new labels
-// with the child's own labels, and still requires the parent box in scope.
-func TestRecheckStorageChildLabels(t *testing.T) {
+// PUT on a Storage Box snapshot or subaccount compares the new labels with the
+// child's own labels, and still requires the parent box in scope.
+func TestStorageChildLabelUpdates(t *testing.T) {
 	h := newTestHarness(t)
 	h.api.seed("staging", "/storage_boxes", 303, "dev-box-2", map[string]string{"env": "dev", "owner": "ops"}, nil)
 	h.api.seed("staging", "/storage_boxes/303/snapshots", 7, "snap", map[string]string{"env": "dev", "retention": "legal-hold"}, nil)
@@ -69,10 +69,9 @@ func TestRecheckStorageChildLabels(t *testing.T) {
 	})
 }
 
-// Astra recheck 5: label injection on scoped dangerous subaccount requests is
-// limited to the collection create route, and every forwarded body matches
-// the route allowlist.
-func TestRecheckSubaccountActionBodiesNotRewritten(t *testing.T) {
+// Label injection on scoped dangerous subaccount requests is limited to the
+// collection create route, and every forwarded body matches the route allowlist.
+func TestSubaccountActionBodiesNotRewritten(t *testing.T) {
 	h := newTestHarness(t)
 	tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hetzner:storage:dangerous", Target: "staging[env=dev]"})
 	for _, tc := range []struct{ path, body string }{
