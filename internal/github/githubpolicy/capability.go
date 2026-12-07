@@ -16,7 +16,7 @@ const Scope = "any repository the owner can reach (exact targets only, no wildca
 // new slice.
 func PermissionCapabilities() []grantval.PermissionCapability {
 	return []grantval.PermissionCapability{
-		{Permission: "github:read", Description: "Fetch and read PRs, issues, CI runs, and CI logs", TargetFormat: "owner/name, owner/name@branch, or owner/name#123"},
+		{Permission: "github:read", Description: "Fetch and read repositories, PRs, diffs, issues, CI runs, and CI logs", TargetFormat: "owner/name, owner/name@branch, or owner/name#123"},
 		{Permission: "github:write", Description: "Push to your enrolled branch prefix", TargetFormat: "owner/name or owner/name@branch"},
 		{Permission: "github:pr", Description: "Create PRs from your enrolled branch and edit or comment on your own PRs", TargetFormat: "owner/name, owner/name@branch, or owner/name#123"},
 		{Permission: "github:comment", Description: "Comment on issues", TargetFormat: "owner/name or owner/name#123"},

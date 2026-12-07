@@ -88,9 +88,12 @@ type CIRunsInput struct {
 }
 
 type CILogInput struct {
-	Repo  string `json:"repo"`
-	RunID int64  `json:"run_id,omitempty"`
-	JobID int64  `json:"job_id,omitempty"`
+	Repo       string `json:"repo"`
+	RunID      int64  `json:"run_id,omitempty"`
+	JobID      int64  `json:"job_id,omitempty"`
+	Attempt    int    `json:"attempt,omitempty"`
+	FailedOnly bool   `json:"failed_only,omitempty"`
+	StepLogs   bool   `json:"step_logs,omitempty"`
 }
 
 type CIRerunInput struct {

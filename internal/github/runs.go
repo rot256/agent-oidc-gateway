@@ -7,9 +7,10 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
@@ -35,30 +36,28 @@ func (s *Service) CIRuns(ctx context.Context, in CIRunsInput) (*CIRunsResult, er
 	if limit == 0 {
 		limit = 20
 	}
-	if limit < 1 || limit > 100 {
+	if err := githubpolicy.ValidateCIRunsFilters(owner, repo, api.CIRunsInput{
+		Repo:     in.Repo,
+		Branch:   in.Branch,
+		Event:    in.Event,
+		Status:   in.Status,
+		Workflow: in.Workflow,
+		Actor:    in.Actor,
+		Created:  in.Created,
+		Commit:   in.Commit,
+		Limit:    limit,
+	}); err != nil {
 		return nil, ErrInvalidInput
 	}
 	target := grants.Target{Kind: grants.TargetRepo, Owner: owner, Repo: repo}
 	if in.Branch != "" {
-		if err := ValidateBranch(owner, repo, in.Branch); err != nil {
-			return nil, err
-		}
 		target.Kind, target.Branch = grants.TargetRepoBranch, in.Branch
 	}
 	filters := url.Values{"per_page": {strconv.Itoa(limit)}, "exclude_pull_requests": {"true"}}
 	for k, v := range map[string]string{"branch": in.Branch, "actor": in.Actor, "status": in.Status, "event": in.Event, "created": in.Created, "head_sha": in.Commit} {
-		if len(v) > 256 || strings.IndexFunc(v, unicode.IsControl) >= 0 {
-			return nil, ErrInvalidInput
-		}
 		if v != "" {
 			filters.Set(k, v)
 		}
-	}
-	if viewerRelative.MatchString(in.Actor) {
-		return nil, ErrInvalidInput
-	}
-	if len(in.Workflow) > 256 || strings.IndexFunc(in.Workflow, unicode.IsControl) >= 0 {
-		return nil, ErrInvalidInput
 	}
 	auth, err := s.authorizePair(ctx, in.Identity, "ci_runs", grants.Pair{Permission: "github:read", Target: target})
 	if err != nil {

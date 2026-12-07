@@ -115,12 +115,20 @@ func (s *Service) AgentOperations() map[string]credservice.AgentOperation {
 				return s.CIRuns(ctx, CIRunsInput{Identity: id, Repo: i.Repo, Branch: i.Branch, Event: i.Event, Status: i.Status,
 					PerPage: i.Limit, Workflow: i.Workflow, Actor: i.Actor, Created: i.Created, Commit: i.Commit})
 			}),
-		api.Prefix + api.CIRunView: agentOperation("github:read", "Supply a repository, a positive run ID and an optional attempt.",
+		api.Prefix + api.CIRunView: agentOperation("github:read", "Supply a repository, a positive run or job ID and an optional attempt.",
 			func(i api.CIRunViewInput) string { return i.Repo }, s.CIRunView),
 		api.Prefix + api.CILog: agentOperation("github:read", "Supply a repository and exactly one positive run or job ID.",
 			func(i api.CILogInput) string { return i.Repo },
 			func(ctx context.Context, id credservice.Identity, i api.CILogInput) (*api.CILogResult, error) {
-				return s.CILog(ctx, CILogInput{Identity: id, Repo: i.Repo, RunID: i.RunID, JobID: i.JobID})
+				return s.CILog(ctx, CILogInput{
+					Identity:   id,
+					Repo:       i.Repo,
+					RunID:      i.RunID,
+					JobID:      i.JobID,
+					Attempt:    i.Attempt,
+					FailedOnly: i.FailedOnly,
+					StepLogs:   i.StepLogs,
+				})
 			}),
 		api.Prefix + api.CIRerun: agentOperation("github:ci-rerun", "Supply a repository and a positive run ID.",
 			func(i api.CIRerunInput) string { return i.Repo },
@@ -220,9 +228,12 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 		return credservice.AgentProblem{Status: status, Code: code, Message: message}
 	}
 	var upstream *APIError
+	var inProg *inProgressLogError
 	switch {
 	case errors.Is(err, ErrInvalidInput):
 		return problem(http.StatusBadRequest, "invalid_input", invalid)
+	case errors.As(err, &inProg):
+		return problem(http.StatusConflict, inProg.kind+"_in_progress", inProg.Error())
 	case errors.Is(err, errPRClosed):
 		return problem(http.StatusConflict, "pr_closed", "The pull request is closed.")
 	case errors.Is(err, errDiffRedacted):

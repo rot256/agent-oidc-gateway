@@ -9,7 +9,7 @@ import (
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 )
 
-func (r *viewReader) runDetails(runPath []string, run ghWorkflowRun, jobs []api.CIJob) (*api.CIRunDetails, error) {
+func (r *viewReader) runDetails(runPath []string, run ghWorkflowRun, jobs []api.CIJob, includeArtifacts bool) (*api.CIRunDetails, error) {
 	out := &api.CIRunDetails{Artifacts: []api.CIArtifact{}, Annotations: []api.CIAnnotation{}}
 	for _, pr := range run.PullRequests {
 		if validNumber(pr.Number) && pr.Head.Ref == run.HeadBranch &&
@@ -21,33 +21,35 @@ func (r *viewReader) runDetails(runPath []string, run ghWorkflowRun, jobs []api.
 	// A display query may read many check runs. Cap their aggregate page
 	// work in addition to the per-collection and combined byte bounds.
 	budget := collectionPageSize + maxCollectionPages
-	artifactPath := slices.Concat(runPath, []string{"artifacts"})
-	seenArtifacts := make(map[int64]bool)
-	for page := 1; ; page++ {
-		var payload struct {
-			Artifacts []api.CIArtifact
-		}
-		more, err := r.runDetailPage(artifactPath, page, &budget, &payload)
-		if err != nil {
-			return nil, err
-		}
-		if payload.Artifacts == nil || len(payload.Artifacts) > collectionPageSize {
-			return nil, ErrUpstream
-		}
-		for _, artifact := range payload.Artifacts {
-			if artifact.ID <= 0 || artifact.Name == "" {
+	if includeArtifacts {
+		artifactPath := slices.Concat(runPath, []string{"artifacts"})
+		seenArtifacts := make(map[int64]bool)
+		for page := 1; ; page++ {
+			var payload struct {
+				Artifacts []api.CIArtifact
+			}
+			more, err := r.runDetailPage(artifactPath, page, &budget, &payload)
+			if err != nil {
+				return nil, err
+			}
+			if payload.Artifacts == nil || len(payload.Artifacts) > collectionPageSize {
 				return nil, ErrUpstream
 			}
-			if !seenArtifacts[artifact.ID] {
-				seenArtifacts[artifact.ID] = true
-				out.Artifacts = append(out.Artifacts, artifact)
+			for _, artifact := range payload.Artifacts {
+				if artifact.ID <= 0 || artifact.Name == "" {
+					return nil, ErrUpstream
+				}
+				if !seenArtifacts[artifact.ID] {
+					seenArtifacts[artifact.ID] = true
+					out.Artifacts = append(out.Artifacts, artifact)
+				}
 			}
-		}
-		if err := r.countBytes(payload.Artifacts); err != nil {
-			return nil, err
-		}
-		if !more {
-			break
+			if err := r.countBytes(payload.Artifacts); err != nil {
+				return nil, err
+			}
+			if !more {
+				break
+			}
 		}
 	}
 	for _, job := range jobs {

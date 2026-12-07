@@ -6,11 +6,11 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
@@ -33,11 +33,11 @@ func (s *Service) PRList(ctx context.Context, identity credservice.Identity, in 
 	if len(f.fields) == 0 {
 		f.fields = defaultPRFields
 	}
-	rows, err := s.readList(ctx, identity, in.Repo, f, true)
+	rows, totalCount, err := s.readList(ctx, identity, in.Repo, f, true)
 	if err != nil {
 		return nil, err
 	}
-	out := &api.PRListResult{PullRequests: make([]api.PRListItem, 0, len(rows)), Fields: f.fields}
+	out := &api.PRListResult{PullRequests: make([]api.PRListItem, 0, len(rows)), TotalCount: totalCount, Fields: f.fields}
 	for _, row := range rows {
 		out.PullRequests = append(out.PullRequests, api.PRListItem{PRViewResult: row.PRViewResult,
 			Files: row.files, Commits: row.commits, LatestReviews: row.latestReviews})
@@ -51,11 +51,11 @@ func (s *Service) IssueList(ctx context.Context, identity credservice.Identity, 
 	if len(f.fields) == 0 {
 		f.fields = defaultIssueFields
 	}
-	rows, err := s.readList(ctx, identity, in.Repo, f, false)
+	rows, totalCount, err := s.readList(ctx, identity, in.Repo, f, false)
 	if err != nil {
 		return nil, err
 	}
-	out := &api.IssueListResult{Issues: make([]api.IssueViewResult, 0, len(rows)), Fields: f.fields}
+	out := &api.IssueListResult{Issues: make([]api.IssueViewResult, 0, len(rows)), TotalCount: totalCount, Fields: f.fields}
 	for _, row := range rows {
 		out.Issues = append(out.Issues, api.IssueViewResult{ItemView: row.ItemView, StateReason: row.StateReason})
 	}
@@ -111,15 +111,31 @@ type listCommit struct {
 	}
 }
 
+func (f listFilters) policyFilters() githubpolicy.ListFilters {
+	return githubpolicy.ListFilters{
+		State:     f.state,
+		Head:      f.head,
+		Base:      f.base,
+		Author:    f.author,
+		Assignee:  f.assignee,
+		Milestone: f.milestone,
+		Mention:   f.mention,
+		Search:    f.search,
+		Labels:    f.labels,
+		Draft:     f.draft,
+		Limit:     f.limit,
+	}
+}
+
 // A repository grant can list fork PRs. If authorization falls back to a
 // branch grant, only same-repository heads on that exact branch are visible.
-func (s *Service) readList(ctx context.Context, identity credservice.Identity, slug string, f listFilters, pr bool) ([]*listItem, error) {
+func (s *Service) readList(ctx context.Context, identity credservice.Identity, slug string, f listFilters, pr bool) ([]*listItem, int, error) {
 	if err := s.checkReady(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	owner, repo, err := ValidateRepo(slug)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if f.limit == 0 {
 		f.limit = 30
@@ -127,26 +143,18 @@ func (s *Service) readList(ctx context.Context, identity credservice.Identity, s
 	if f.state == "" {
 		f.state = "open"
 	}
-	states := listStates(f.state, pr)
 	fields, err := listSelection(f.fields, pr)
-	if err != nil || len(states) == 0 || f.limit < 1 || f.limit > collectionPageSize ||
-		f.head != "" && ValidateBranch(owner, repo, f.head) != nil ||
-		f.base != "" && ValidateBranch(owner, repo, f.base) != nil {
-		return nil, ErrInvalidInput
+	if err != nil {
+		return nil, 0, ErrInvalidInput
+	}
+	states, search, milestoneNumber, hasMilestoneNum, err := githubpolicy.ValidateListFilters(owner, repo, slug, f.policyFilters(), pr)
+	if err != nil {
+		return nil, 0, ErrInvalidInput
 	}
 
 	tool, item := "issue_list", "issue"
 	if pr {
 		tool, item = "pr_list", "pullRequest"
-	}
-	search, err := scopedListSearch(slug, f, pr)
-	if err != nil {
-		return nil, err
-	}
-	milestoneNumber, milestoneErr := strconv.ParseInt(f.milestone, 10, 64)
-	if milestoneErr == nil && (milestoneNumber <= 0 || milestoneNumber > 2147483647) ||
-		errors.Is(milestoneErr, strconv.ErrRange) {
-		return nil, ErrInvalidInput
 	}
 
 	target := grants.Target{Kind: grants.TargetRepo, Owner: owner, Repo: repo}
@@ -161,24 +169,24 @@ func (s *Service) readList(ctx context.Context, identity credservice.Identity, s
 		if scopeHead == "" {
 			s.logWarn("github_tool_denied", "tool", tool, "reason", "access_denied")
 		}
-		return nil, err
+		return nil, 0, err
 	}
 
 	if err := credservice.AdmitAgentOperation(ctx, auth); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	// Bound list pages, per-PR hydration and collection continuations together.
 	requests := 2*collectionPageSize + maxCollectionPages
 	r := &viewReader{service: s, ctx: ctx, auth: auth, tool: tool, owner: owner, repo: repo, item: item,
 		scopeHead: scopeHead, listRequests: &requests}
-	if milestoneErr == nil {
-		f.milestone, err = r.milestoneTitle(int(milestoneNumber))
+	if hasMilestoneNum {
+		f.milestone, err = r.milestoneTitle(milestoneNumber)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		search, err = scopedListSearch(slug, f, pr)
 		if err != nil {
-			return nil, ErrUpstream
+			return nil, 0, ErrUpstream
 		}
 	}
 	return r.listPages(f, states, fields, search, pr)
@@ -208,28 +216,6 @@ func (r *viewReader) milestoneTitle(number int) (string, error) {
 		return "", ErrUpstream
 	}
 	return milestone.Title, nil
-}
-
-func listStates(state string, pr bool) []string {
-	switch state {
-	case "open":
-		return []string{"OPEN"}
-	case "closed":
-		if pr {
-			return []string{"CLOSED", "MERGED"}
-		}
-		return []string{"CLOSED"}
-	case "merged":
-		if pr {
-			return []string{"MERGED"}
-		}
-	case "all":
-		if pr {
-			return []string{"OPEN", "CLOSED", "MERGED"}
-		}
-		return []string{"OPEN", "CLOSED"}
-	}
-	return nil
 }
 
 type listFields struct {
@@ -305,7 +291,7 @@ func listSelection(requested []string, pr bool) (listFields, error) {
 	return out, nil
 }
 
-func (r *viewReader) listPages(f listFilters, states []string, fields listFields, search string, pr bool) ([]*listItem, error) {
+func (r *viewReader) listPages(f listFilters, states []string, fields listFields, search string, pr bool) ([]*listItem, int, error) {
 	vars := map[string]any{"owner": r.owner, "repo": r.repo}
 	selection := fields.selection
 	if r.scopeHead != "" {
@@ -314,6 +300,7 @@ func (r *viewReader) listPages(f listFilters, states []string, fields listFields
 	byRef := r.scopeHead != "" && search == ""
 	query := listQuery(vars, f, states, selection, search, pr, byRef)
 	out := make([]*listItem, 0, f.limit)
+	totalCount := 0
 	seen := make(map[int]bool)
 	cursors := make(map[string]bool)
 	for page := 1; page <= maxCollectionPages; page++ {
@@ -335,18 +322,18 @@ func (r *viewReader) listPages(f listFilters, states []string, fields listFields
 			Search graphConnection[listItem]
 		}
 		if err := r.graph(query, vars, &response); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		slug := r.owner + "/" + r.repo
 		if response.Repository == nil || !response.Repository.repoIdentity.matches(r.auth.RepoID, slug) {
-			return nil, credservice.ErrRepositoryIdentity
+			return nil, 0, credservice.ErrRepositoryIdentity
 		}
 		if !pr {
 			if response.Repository.HasIssuesEnabled == nil {
-				return nil, ErrUpstream
+				return nil, 0, ErrUpstream
 			}
 			if !*response.Repository.HasIssuesEnabled {
-				return nil, errIssuesDisabled
+				return nil, 0, errIssuesDisabled
 			}
 		}
 
@@ -365,11 +352,17 @@ func (r *viewReader) listPages(f listFilters, states []string, fields listFields
 		}
 		if list.Total == nil || *list.Total < 0 || list.Nodes == nil ||
 			list.Page == nil || list.Page.Next == nil || len(list.Nodes) > size {
-			return nil, ErrUpstream
+			return nil, 0, ErrUpstream
+		}
+		// Only expose upstream totalCount under a full repository grant; a
+		// branch-scoped grant filters out non-matching PRs and must not leak
+		// ungranted PR counts.
+		if r.scopeHead == "" {
+			totalCount = *list.Total
 		}
 		for _, row := range list.Nodes {
 			if row == nil {
-				return nil, credservice.ErrRepositoryIdentity
+				return nil, 0, credservice.ErrRepositoryIdentity
 			}
 			validItem := validNumber(row.Number) && row.ID != ""
 			if !row.Repository.matches(r.auth.RepoID, slug) {
@@ -378,10 +371,10 @@ func (r *viewReader) listPages(f listFilters, states []string, fields listFields
 				if byRef && validItem && row.Repository.isOtherRepository(r.auth.RepoID, slug) {
 					continue
 				}
-				return nil, credservice.ErrRepositoryIdentity
+				return nil, 0, credservice.ErrRepositoryIdentity
 			}
 			if !validItem {
-				return nil, ErrUpstream
+				return nil, 0, ErrUpstream
 			}
 			if seen[row.Number] {
 				continue
@@ -393,10 +386,10 @@ func (r *viewReader) listPages(f listFilters, states []string, fields listFields
 				r.number, r.itemID = row.Number, row.ID
 				loaded, err := viewGraph[listItem](r, fields.selection, "")
 				if err != nil {
-					return nil, err
+					return nil, 0, err
 				}
 				if loaded.ID != row.ID || loaded.Number != row.Number || !loaded.Repository.matches(r.auth.RepoID, slug) {
-					return nil, credservice.ErrAccessDenied
+					return nil, 0, credservice.ErrAccessDenied
 				}
 				if !loaded.matchesFilters(f, states) {
 					continue
@@ -404,25 +397,31 @@ func (r *viewReader) listPages(f listFilters, states []string, fields listFields
 				row = loaded
 			}
 			if err := r.completeListItem(row, fields.fields); err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			seen[row.Number] = true
 			out = append(out, row)
 			if len(out) == f.limit {
-				return out, nil
+				if r.scopeHead == "" && totalCount < len(out) {
+					totalCount = len(out)
+				}
+				return out, totalCount, nil
 			}
 		}
 		if !*list.Page.Next {
-			return out, nil
+			if r.scopeHead == "" && totalCount < len(out) {
+				totalCount = len(out)
+			}
+			return out, totalCount, nil
 		}
 		cursor := list.Page.Cursor
 		if cursor == nil || *cursor == "" || len(*cursor) > 1024 || cursors[*cursor] {
-			return nil, ErrUpstream
+			return nil, 0, ErrUpstream
 		}
 		cursors[*cursor] = true
 		vars["cursor"] = *cursor
 	}
-	return nil, errResultLimit
+	return nil, 0, errResultLimit
 }
 
 func (row *listItem) matchesFilters(f listFilters, states []string) bool {

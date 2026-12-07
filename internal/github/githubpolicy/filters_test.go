@@ -1,0 +1,94 @@
+package githubpolicy
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
+)
+
+func TestValidateListAndRunFilters(t *testing.T) {
+	// Valid PR, issue, and run filter inputs.
+	if _, q, mNum, hasM, err := ValidateListFilters("Acme", "widgets", "Acme/widgets", ListFilters{
+		State:    "open",
+		Head:     "feature/ok",
+		Base:     "main",
+		Author:   "octocat",
+		Assignee: "hubot",
+		Labels:   []string{"bug", "p1"},
+		Search:   "render crash",
+		Limit:    30,
+	}, true); err != nil || hasM || mNum != 0 || !strings.Contains(q, `repo:Acme/widgets is:pr is:open`) {
+		t.Fatalf("valid PR list filters failed: q=%q hasM=%v mNum=%d err=%v", q, hasM, mNum, err)
+	}
+
+	if _, _, mNum, hasM, err := ValidateListFilters("Acme", "widgets", "Acme/widgets", ListFilters{
+		State:     "closed",
+		Milestone: "12",
+		Mention:   "octocat",
+		Limit:     100,
+	}, false); err != nil || !hasM || mNum != 12 {
+		t.Fatalf("valid numeric milestone issue list filters failed: hasM=%v mNum=%d err=%v", hasM, mNum, err)
+	}
+
+	if err := ValidateCIRunsFilters("Acme", "widgets", githubapi.CIRunsInput{
+		Branch:   "agent/app-12345678/fix",
+		Event:    "push",
+		Status:   "completed",
+		Workflow: "ci.yml",
+		Actor:    "octocat",
+		Created:  ">=2024-01-01",
+		Commit:   "0123456789abcdef0123456789abcdef01234567",
+		Limit:    20,
+	}); err != nil {
+		t.Fatalf("valid CI runs filters failed: %v", err)
+	}
+
+	// Rejected PR/issue list filter inputs (all must trigger client fallback / gateway 400).
+	badPR := []ListFilters{
+		{Head: "fix#42"},
+		{Base: "fix#42"},
+		{Head: "fork:feat"},
+		{Head: strings.Repeat("a", 256)},
+		{Limit: 101},
+		{Search: "is:open"},
+		{Author: "@me"},
+		{Labels: []string{""}},
+	}
+	for i, f := range badPR {
+		if _, _, _, _, err := ValidateListFilters("Acme", "widgets", "Acme/widgets", f, true); err == nil {
+			t.Fatalf("badPR[%d] (%+v) unexpectedly succeeded", i, f)
+		}
+	}
+
+	badIssue := []ListFilters{
+		{Milestone: "0"},
+		{Milestone: "-3"},
+		{Milestone: "2147483648"},
+		{Milestone: "99999999999999999999999"},
+		{Assignee: "@ME"},
+		{Mention: "@me"},
+		{Milestone: strings.Repeat("m", 257)},
+	}
+	for i, f := range badIssue {
+		if _, _, _, _, err := ValidateListFilters("Acme", "widgets", "Acme/widgets", f, false); err == nil {
+			t.Fatalf("badIssue[%d] (%+v) unexpectedly succeeded", i, f)
+		}
+	}
+
+	badRuns := []githubapi.CIRunsInput{
+		{Branch: "fix#42"},
+		{Branch: strings.Repeat("x", 257)},
+		{Workflow: strings.Repeat("w", 257)},
+		{Workflow: ".github/workflows/ci.yml"},
+		{Workflow: "0"},
+		{Workflow: "-1"},
+		{Actor: "@me"},
+		{Limit: 101},
+	}
+	for i, in := range badRuns {
+		if err := ValidateCIRunsFilters("Acme", "widgets", in); err == nil {
+			t.Fatalf("badRuns[%d] (%+v) unexpectedly succeeded", i, in)
+		}
+	}
+}

@@ -172,6 +172,18 @@ func safeRemoteErrorDescription(status int, code string) (string, bool) {
 		return "GitHub refused to merge this pull request", true
 	case status == http.StatusConflict && code == "workflow_ambiguous":
 		return "more than one workflow matches; use its ID or file name", true
+	case status == http.StatusConflict && code == "pr_closed":
+		return "the pull request is closed", true
+	case status == http.StatusConflict && code == "pr_revision_changed":
+		return "the pull request changed while loading the result; retry the request", true
+	case status == http.StatusConflict && code == "issues_disabled":
+		return "issues are disabled for this repository", true
+	case status == http.StatusConflict && code == "run_in_progress":
+		return "workflow run is still in progress; logs will be available when it is complete", true
+	case status == http.StatusConflict && code == "job_in_progress":
+		return "workflow job is still in progress; logs will be available when it is complete", true
+	case status == http.StatusUnprocessableEntity && code == "diff_contains_credentials":
+		return "pull request diff contains credentials and cannot be returned", true
 	case status == http.StatusRequestEntityTooLarge && code == "body_too_large":
 		return "request body exceeds size limit", true
 	case status == http.StatusRequestEntityTooLarge && code == "value_too_large":
