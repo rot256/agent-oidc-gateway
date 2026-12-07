@@ -79,6 +79,40 @@ func (p BranchPrefix) String() string {
 	return p.value
 }
 
+// IsZero reports whether the branch prefix is unset.
+func (p BranchPrefix) IsZero() bool {
+	return p.value == ""
+}
+
+// RefsPrefix returns the canonical "refs/heads/agent/<name>/" ref prefix, or ""
+// if the branch prefix is unset.
+func (p BranchPrefix) RefsPrefix() string {
+	if p.value == "" {
+		return ""
+	}
+	return "refs/heads/" + p.value
+}
+
+// TrimBranch strips the prefix from branch and returns the nonempty suffix
+// when branch is strictly inside this identity's branch namespace.
+func (p BranchPrefix) TrimBranch(branch string) (string, bool) {
+	if p.value == "" {
+		return "", false
+	}
+	suffix, ok := strings.CutPrefix(branch, p.value)
+	if !ok || suffix == "" {
+		return "", false
+	}
+	return suffix, true
+}
+
+// OwnsBranch reports whether branch is strictly inside this identity's
+// "agent/<name>/" branch namespace with a nonempty suffix.
+func (p BranchPrefix) OwnsBranch(branch string) bool {
+	_, ok := p.TrimBranch(branch)
+	return ok
+}
+
 // SealedPrincipal is the immutable authenticated identity derived strictly from
 // a verified client certificate chain and matching durable enrollment record.
 // Its fields are unexported so authority cannot be forged from headers, IDs, or

@@ -12,19 +12,70 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
+	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 )
 
-func (h *Handler) repoLock(repoID int64) *sync.Mutex {
-	h.repoMuLock.Lock()
-	defer h.repoMuLock.Unlock()
-	m, ok := h.repoLocks[repoID]
-	if !ok {
-		m = &sync.Mutex{}
-		h.repoLocks[repoID] = m
+var errDataDirLocked = errors.New("gitgw: data directory is already in use by another gateway instance")
+
+// activeDataDirs prevents two in-process Handler instances from sharing the
+// same canonical data directory concurrently; tryFlockExclusive extends that
+// single-owner invariant across OS processes.
+var (
+	activeDataDirsMu sync.Mutex
+	activeDataDirs   = make(map[string]struct{})
+)
+
+func acquireDataDirLock(canonDataDir string) (*os.File, func(), error) {
+	activeDataDirsMu.Lock()
+	if _, held := activeDataDirs[canonDataDir]; held {
+		activeDataDirsMu.Unlock()
+		return nil, nil, errDataDirLocked
 	}
-	return m
+	activeDataDirs[canonDataDir] = struct{}{}
+	activeDataDirsMu.Unlock()
+
+	lockPath := filepath.Join(canonDataDir, "mirrors-id", ".gateway.lock")
+	lockFile, unlockFlock, err := tryFlockExclusive(lockPath)
+	if err != nil {
+		activeDataDirsMu.Lock()
+		delete(activeDataDirs, canonDataDir)
+		activeDataDirsMu.Unlock()
+		return nil, nil, err
+	}
+	var once sync.Once
+	return lockFile, func() {
+		once.Do(func() {
+			unlockFlock()
+			activeDataDirsMu.Lock()
+			delete(activeDataDirs, canonDataDir)
+			activeDataDirsMu.Unlock()
+		})
+	}, nil
+}
+
+type repoEntry struct {
+	mu          sync.RWMutex
+	initialized bool        // guarded by mu (written under Lock, read under Lock/RLock)
+	needsPrune  atomic.Bool // true when unreachable objects must be pruned before serving
+}
+
+func (h *Handler) repoEntry(repoID int64) *repoEntry {
+	key := h.mirrorPath(repoID)
+	h.repoMu.Lock()
+	defer h.repoMu.Unlock()
+	e, ok := h.repoEntries[key]
+	if !ok {
+		e = &repoEntry{}
+		h.repoEntries[key] = e
+	}
+	return e
+}
+
+func (h *Handler) repoLock(repoID int64) *sync.RWMutex {
+	return &h.repoEntry(repoID).mu
 }
 
 func (h *Handler) baseGitArgs(includeHooks bool) []string {
@@ -33,18 +84,30 @@ func (h *Handler) baseGitArgs(includeHooks bool) []string {
 		hooksPath = h.hooksDir
 	}
 	return []string{
+		"-c", "core.logAllRefUpdates=false",
 		"-c", "protocol.allow=never",
 		"-c", "protocol.file.allow=never",
 		"-c", "protocol.ext.allow=never",
 		"-c", "protocol.ssh.allow=always",
 		"-c", "credential.helper=",
 		"-c", "transfer.fsckObjects=true",
+		"-c", "transfer.advertiseObjectInfo=false",
 		"-c", "fetch.fsckObjects=true",
 		"-c", "receive.fsckObjects=true",
 		"-c", "receive.denyDeletes=true",
 		"-c", fmt.Sprintf("receive.denyNonFastForwards=%t", !h.push.ForceOwnPrefix),
 		"-c", "receive.advertisePushOptions=false",
+		"-c", "uploadpack.allowFilter=false",
+		"-c", "uploadpack.allowAnySHA1InWant=false",
+		"-c", "uploadpack.allowReachableSHA1InWant=false",
+		"-c", "uploadpack.allowTipSHA1InWant=false",
+		"-c", "uploadpackfilter.allow=false",
+		"-c", "uploadpackfilter.blob:none.allow=true",
+		"-c", "uploadpackfilter.blob:limit.allow=true",
+		"-c", "uploadpackfilter.tree.allow=true",
+		"-c", "uploadpackfilter.combine.allow=true",
 		"-c", "gc.auto=0",
+		"-c", "gc.cruftPacks=false",
 		"-c", "core.hooksPath=" + hooksPath,
 	}
 }
@@ -74,14 +137,31 @@ func (h *Handler) writeFixedMirrorConfig(mirrorPath string) error {
 	repositoryformatversion = 0
 	filemode = true
 	bare = true
+	logAllRefUpdates = false
 	hooksPath = "%s"
 [receive]
 	denyDeletes = true
 	denyNonFastForwards = %t
 	advertisePushOptions = false
 	fsckObjects = true
+[uploadpack]
+	allowFilter = false
+	allowAnySHA1InWant = false
+	allowReachableSHA1InWant = false
+	allowTipSHA1InWant = false
+[uploadpackfilter]
+	allow = false
+[uploadpackfilter "blob:none"]
+	allow = true
+[uploadpackfilter "blob:limit"]
+	allow = true
+[uploadpackfilter "tree"]
+	allow = true
+[uploadpackfilter "combine"]
+	allow = true
 [transfer]
 	fsckObjects = true
+	advertiseObjectInfo = false
 [fetch]
 	fsckObjects = true
 [credential]
@@ -96,6 +176,7 @@ func (h *Handler) writeFixedMirrorConfig(mirrorPath string) error {
 	allow = always
 [gc]
 	auto = 0
+	cruftPacks = false
 `, escapeGitConfigString(h.hooksDir), !h.push.ForceOwnPrefix)
 
 	tmp, err := os.CreateTemp(mirrorPath, ".config-*")
@@ -128,20 +209,95 @@ func (h *Handler) mirrorPath(repoID int64) string {
 	return filepath.Join(h.mirrorsDir, strconv.FormatInt(repoID, 10)+".git")
 }
 
+func (h *Handler) dirtyMarkerPath(repoID int64) string {
+	return filepath.Join(h.mirrorsDir, strconv.FormatInt(repoID, 10)+".needs-prune")
+}
+
+// mirrorDirtyLocked reports whether the mirror requires pruning before serving.
+// Caller must hold entry.mu.Lock() or entry.mu.RLock().
+func (h *Handler) mirrorDirtyLocked(repoID int64, entry *repoEntry) bool {
+	if !entry.initialized || entry.needsPrune.Load() {
+		return true
+	}
+	_, err := os.Stat(h.dirtyMarkerPath(repoID))
+	return err == nil || !errors.Is(err, os.ErrNotExist)
+}
+
+// markMirrorDirtyLocked persists the dirty marker on disk and in memory before
+// any mutating mirror operation so an interrupted refresh, crash, or failed
+// cleanup forces a prune before the next reader is admitted.
+func (h *Handler) markMirrorDirtyLocked(repoID int64, entry *repoEntry) error {
+	entry.needsPrune.Store(true)
+	if err := os.MkdirAll(h.mirrorsDir, 0o700); err != nil {
+		return fmt.Errorf("create mirror dir for dirty marker: %w", err)
+	}
+	f, err := os.OpenFile(h.dirtyMarkerPath(repoID), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("create mirror dirty marker: %w", err)
+	}
+	syncErr := f.Sync()
+	closeErr := f.Close()
+	if syncErr != nil {
+		return fmt.Errorf("sync mirror dirty marker: %w", syncErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close mirror dirty marker: %w", closeErr)
+	}
+	return nil
+}
+
+func (h *Handler) clearMirrorDirtyLocked(repoID int64, entry *repoEntry) error {
+	if err := os.Remove(h.dirtyMarkerPath(repoID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove mirror dirty marker: %w", err)
+	}
+	entry.needsPrune.Store(false)
+	return nil
+}
+
 type defaultHead struct{ ref, oid string }
 
 // ensureAndRefreshMirrorLocked initializes (if needed) and refreshes the bare
-// mirror for owner/repo from upstream. Caller must hold repoLock(repoID).Lock().
+// mirror for owner/repo from upstream. It persists a dirty marker before any
+// mutating refresh command and clears it only after verifying that no objects
+// became unreachable or after pruning unreachable objects under the exclusive
+// per-repo lock. Caller must hold repoEntry(repoID).mu.Lock().
 func (h *Handler) ensureAndRefreshMirrorLocked(ctx context.Context, repoID int64, owner, repo string) (string, defaultHead, error) {
+	entry := h.repoEntry(repoID)
 	mp := h.mirrorPath(repoID)
 	if _, err := os.Stat(filepath.Join(mp, "HEAD")); err == nil {
+		wasDirty := h.mirrorDirtyLocked(repoID, entry)
+		if err := h.markMirrorDirtyLocked(repoID, entry); err != nil {
+			return "", defaultHead{}, err
+		}
 		if err := h.writeFixedMirrorConfig(mp); err != nil {
+			return "", defaultHead{}, err
+		}
+		beforeRefs, err := h.snapshotMirrorRefs(ctx, mp)
+		if err != nil {
 			return "", defaultHead{}, err
 		}
 		head, err := h.refreshDirFromUpstream(ctx, mp, owner, repo)
 		if err != nil {
 			return "", defaultHead{}, err
 		}
+		afterRefs, err := h.snapshotMirrorRefs(ctx, mp)
+		if err != nil {
+			return "", defaultHead{}, err
+		}
+		if wasDirty || h.refsLostReachability(ctx, mp, beforeRefs, afterRefs) {
+			if err := h.pruneUnreachableObjectsLocked(ctx, mp); err != nil {
+				h.log.Warn("git_mirror_prune_failed",
+					"repo", strings.ToLower(owner+"/"+repo),
+					"repo_id", repoID,
+					"error", err.Error(),
+				)
+				return "", defaultHead{}, err
+			}
+		}
+		if err := h.clearMirrorDirtyLocked(repoID, entry); err != nil {
+			return "", defaultHead{}, err
+		}
+		entry.initialized = true
 		return mp, head, nil
 	}
 
@@ -175,7 +331,141 @@ func (h *Handler) ensureAndRefreshMirrorLocked(ctx context.Context, repoID int64
 		return "", defaultHead{}, fmt.Errorf("install bare mirror: %w", err)
 	}
 	cleanupTmp = false
+	if err := h.clearMirrorDirtyLocked(repoID, entry); err != nil {
+		return "", defaultHead{}, err
+	}
+	entry.initialized = true
 	return mp, head, nil
+}
+
+func (h *Handler) snapshotMirrorRefs(ctx context.Context, mirrorPath string) (map[string]string, error) {
+	args := append(h.baseGitArgs(false), "-C", mirrorPath, "for-each-ref", "--format=%(objectname) %(refname)")
+	out, err := h.runGitStdout(ctx, args, nil)
+	if err != nil {
+		return nil, fmt.Errorf("list mirror refs: %w", err)
+	}
+	refs := make(map[string]string)
+	sc := bufio.NewScanner(bytes.NewReader(out))
+	for sc.Scan() {
+		oid, ref, ok := strings.Cut(sc.Text(), " ")
+		if !ok || !isHexOID(oid) || ref == "" {
+			continue
+		}
+		refs[ref] = oid
+	}
+	return refs, sc.Err()
+}
+
+func (h *Handler) objectType(ctx context.Context, mirrorPath, oid string) (string, error) {
+	args := append(h.baseGitArgs(false), "-C", mirrorPath, "cat-file", "-t", oid)
+	out, err := h.runGitStdout(ctx, args, nil)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func (h *Handler) refsLostReachability(ctx context.Context, mirrorPath string, before, after map[string]string) bool {
+	for ref, oldOID := range before {
+		newOID, ok := after[ref]
+		if !ok {
+			return true
+		}
+		if newOID == oldOID {
+			continue
+		}
+		// Only branch refs whose old and new objects are both commits can use
+		// the fast-forward ancestry shortcut. Replaced annotated tags can peel
+		// to the same commit while leaving the old tag object unreachable.
+		if !strings.HasPrefix(ref, "refs/heads/") {
+			return true
+		}
+		oldType, err := h.objectType(ctx, mirrorPath, oldOID)
+		if err != nil || oldType != "commit" {
+			return true
+		}
+		newType, err := h.objectType(ctx, mirrorPath, newOID)
+		if err != nil || newType != "commit" {
+			return true
+		}
+		args := append(h.baseGitArgs(false), "-C", mirrorPath, "merge-base", "--is-ancestor", oldOID, newOID)
+		if _, err := h.runGitCombined(ctx, args, nil); err != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func readDirMatching(dir string, match func(name string) bool) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var matched []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if match(name) {
+			matched = append(matched, filepath.Join(dir, name))
+		}
+	}
+	return matched, nil
+}
+
+func (h *Handler) pruneUnreachableObjectsLocked(ctx context.Context, mirrorPath string) error {
+	// Under the exclusive per-repo lock (in-process RWMutex + OS-level flock)
+	// and after process-group termination of Git children, no Git process is
+	// using this mirror. Use literal os.ReadDir (never filepath.Glob) so data
+	// directories containing glob metacharacters such as "cache[1]" cannot
+	// bypass .keep or quarantine cleanup or verification.
+	packDir := filepath.Join(mirrorPath, "objects", "pack")
+	keepFiles, err := readDirMatching(packDir, func(name string) bool {
+		return strings.HasSuffix(name, ".keep")
+	})
+	if err != nil {
+		return fmt.Errorf("list mirror keep files: %w", err)
+	}
+	for _, keep := range keepFiles {
+		if err := os.Remove(keep); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove stale keep file: %w", err)
+		}
+	}
+	objectsDir := filepath.Join(mirrorPath, "objects")
+	incomingDirs, err := readDirMatching(objectsDir, func(name string) bool {
+		return strings.HasPrefix(name, "incoming-")
+	})
+	if err != nil {
+		return fmt.Errorf("list mirror quarantine dirs: %w", err)
+	}
+	for _, dir := range incomingDirs {
+		if err := os.RemoveAll(dir); err != nil {
+			return fmt.Errorf("remove stale quarantine dir: %w", err)
+		}
+	}
+	if err := os.Remove(filepath.Join(mirrorPath, "FETCH_HEAD")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove mirror FETCH_HEAD: %w", err)
+	}
+
+	reflogArgs := append(h.baseGitArgs(false), "-C", mirrorPath, "reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all")
+	if out, err := h.runGitCombined(ctx, reflogArgs, nil); err != nil {
+		return fmt.Errorf("expire mirror reflogs: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	gcArgs := append(h.baseGitArgs(false), "-C", mirrorPath, "-c", "gc.cruftPacks=false", "-c", "gc.pruneExpire=now", "gc", "--prune=now", "--quiet")
+	if out, err := h.runGitCombined(ctx, gcArgs, nil); err != nil {
+		return fmt.Errorf("gc mirror: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	remainingKeeps, err := readDirMatching(packDir, func(name string) bool {
+		return strings.HasSuffix(name, ".keep")
+	})
+	if err != nil {
+		return fmt.Errorf("verify mirror keep files removed: %w", err)
+	}
+	if len(remainingKeeps) > 0 {
+		return fmt.Errorf("mirror retained %d .keep pack marker(s) after prune", len(remainingKeeps))
+	}
+	return nil
 }
 
 func (h *Handler) refreshDirFromUpstream(ctx context.Context, mirrorPath, owner, repo string) (defaultHead, error) {
@@ -202,7 +492,7 @@ func (h *Handler) refreshDirFromUpstream(ctx context.Context, mirrorPath, owner,
 	err = h.withUpstreamSSH(ctx, expectedCmd, func(sockPath, token string) error {
 		args := append(h.baseGitArgs(false),
 			"-C", mirrorPath,
-			"fetch", "--prune", "--no-auto-gc", "--quiet",
+			"fetch", "--atomic", "--prune", "--no-auto-gc", "--quiet",
 			upstreamURL,
 			"+refs/heads/*:refs/heads/*",
 			"+refs/tags/*:refs/tags/*",
@@ -264,19 +554,38 @@ func (h *Handler) upstreamSSHEnv(sockPath, token string, extra ...string) []stri
 	return env
 }
 
+func (h *Handler) lockFile() *os.File {
+	if h.handlerState == nil {
+		return nil
+	}
+	return h.dataDirLockFile
+}
+
 func (h *Handler) runGitCombined(ctx context.Context, args []string, extraEnv []string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, h.gitBin, args...)
+	cmd := exec.Command(h.gitBin, args...)
 	cmd.Env = h.cleanGitEnv(extraEnv...)
-	return cmd.CombinedOutput()
+	var buf bytes.Buffer
+	cmd.Stdout = &buf
+	cmd.Stderr = &buf
+	proc, err := startGitProcess(ctx, cmd, h.lockFile())
+	if err != nil {
+		return nil, err
+	}
+	err = proc.Wait()
+	return buf.Bytes(), err
 }
 
 func (h *Handler) runGitStdout(ctx context.Context, args []string, extraEnv []string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, h.gitBin, args...)
+	cmd := exec.Command(h.gitBin, args...)
 	cmd.Env = h.cleanGitEnv(extraEnv...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	proc, err := startGitProcess(ctx, cmd, h.lockFile())
+	if err != nil {
+		return nil, err
+	}
+	if err := proc.Wait(); err != nil {
 		return nil, fmt.Errorf("%w (%s)", err, strings.TrimSpace(stderr.String()))
 	}
 	return stdout.Bytes(), nil
@@ -285,19 +594,21 @@ func (h *Handler) runGitStdout(ctx context.Context, args []string, extraEnv []st
 // validateAndPushUpstreamLocked enforces push policy inside the gateway
 // process and pushes the exact validated ref updates to upstream before
 // allowing git-receive-pack to update the mirror's refs (§6.3, §6.4).
-// Caller must hold repoLock(repoID).Lock() until receive-pack exits.
+// Caller must hold repoEntry(repoID).mu.Lock() until receive-pack exits.
 func (h *Handler) validateAndPushUpstreamLocked(
 	ctx context.Context,
-	sessionID, owner, repo, mirrorPath string,
+	sessionID string,
+	branchPrefix agentpki.BranchPrefix,
+	owner, repo, mirrorPath string,
 	head defaultHead,
 	repoID int64,
 	req hookRequest,
-) (updates []RefUpdate, outcome string, reason string, resp hookResponse) {
+) (updates []RefUpdate, outcome string, reason string, forced bool, resp hookResponse) {
 	repoSlug := strings.ToLower(owner + "/" + repo)
 
 	updates, err := ParsePreReceiveInput(strings.NewReader(req.Stdin))
 	if err != nil {
-		return nil, "rejected", "malformed_ref_updates", hookResponse{
+		return nil, "rejected", "malformed_ref_updates", false, hookResponse{
 			Allow:   false,
 			Message: "gateway: " + err.Error(),
 		}
@@ -311,10 +622,11 @@ func (h *Handler) validateAndPushUpstreamLocked(
 		quarantineEnv = append(quarantineEnv, "GIT_ALTERNATE_OBJECT_DIRECTORIES="+req.AlternateObjectDir)
 	}
 
+	anyForced := false
 	for _, u := range updates {
-		// 1. Only refs/heads/agent/<session-id>/... allowed (no main, tags, notes, or other sessions).
-		if err := ValidateAgentBranchRef(sessionID, u.Ref); err != nil {
-			return updates, "rejected", "disallowed_ref", hookResponse{
+		// 1. Only refs/heads/agent/<name>/... allowed (no main, tags, notes, or other identities).
+		if err := ValidateAgentBranchRef(branchPrefix, u.Ref); err != nil {
+			return updates, "rejected", "disallowed_ref", false, hookResponse{
 				Allow:   false,
 				Message: "gateway: " + err.Error(),
 			}
@@ -322,7 +634,7 @@ func (h *Handler) validateAndPushUpstreamLocked(
 
 		// 2. No deletes.
 		if IsZeroOID(u.NewOID) {
-			return updates, "rejected", "delete_denied", hookResponse{
+			return updates, "rejected", "delete_denied", false, hookResponse{
 				Allow:   false,
 				Message: "gateway: branch deletion is not allowed",
 			}
@@ -332,7 +644,7 @@ func (h *Handler) validateAndPushUpstreamLocked(
 		typeArgs := append(h.baseGitArgs(false), "-C", mirrorPath, "cat-file", "-t", u.NewOID)
 		typeOut, err := h.runGitStdout(ctx, typeArgs, quarantineEnv)
 		if err != nil || strings.TrimSpace(string(typeOut)) != "commit" {
-			return updates, "rejected", "non_commit_target", hookResponse{
+			return updates, "rejected", "non_commit_target", false, hookResponse{
 				Allow:   false,
 				Message: "gateway: target object must be a commit",
 			}
@@ -340,19 +652,19 @@ func (h *Handler) validateAndPushUpstreamLocked(
 
 		// 4. Branch creation vs existing ref update checks.
 		baseOID := u.OldOID
-		forced := false
+		refForced := false
 		if IsZeroOID(u.OldOID) {
 			// Verify ref does not currently exist in the mirror.
 			existArgs := append(h.baseGitArgs(false), "-C", mirrorPath, "rev-parse", "--verify", "--quiet", u.Ref)
 			if _, err := h.runGitStdout(ctx, existArgs, nil); err == nil {
-				return updates, "rejected", "ref_already_exists", hookResponse{
+				return updates, "rejected", "ref_already_exists", false, hookResponse{
 					Allow:   false,
 					Message: "gateway: ref already exists; fetch and retry",
 				}
 			}
 
 			if head.ref == "" || head.oid == "" {
-				return updates, "rejected", "missing_default_branch", hookResponse{
+				return updates, "rejected", "missing_default_branch", false, hookResponse{
 					Allow:   false,
 					Message: "gateway: upstream default branch could not be verified",
 				}
@@ -360,7 +672,7 @@ func (h *Handler) validateAndPushUpstreamLocked(
 			baseOID = head.oid
 			ancArgs := append(h.baseGitArgs(false), "-C", mirrorPath, "merge-base", "--is-ancestor", head.oid, u.NewOID)
 			if _, err := h.runGitCombined(ctx, ancArgs, quarantineEnv); err != nil {
-				return updates, "rejected", "not_descendant_of_default", hookResponse{
+				return updates, "rejected", "not_descendant_of_default", false, hookResponse{
 					Allow:   false,
 					Message: "gateway: new branch must descend from the current default branch",
 				}
@@ -369,7 +681,7 @@ func (h *Handler) validateAndPushUpstreamLocked(
 			curArgs := append(h.baseGitArgs(false), "-C", mirrorPath, "rev-parse", "--verify", "--quiet", u.Ref)
 			curOut, err := h.runGitStdout(ctx, curArgs, nil)
 			if err != nil || strings.TrimSpace(string(curOut)) != u.OldOID {
-				return updates, "rejected", "stale_old_oid", hookResponse{
+				return updates, "rejected", "stale_old_oid", false, hookResponse{
 					Allow:   false,
 					Message: "gateway: ref moved concurrently; fetch and retry",
 				}
@@ -379,28 +691,29 @@ func (h *Handler) validateAndPushUpstreamLocked(
 			if _, err := h.runGitCombined(ctx, ffArgs, quarantineEnv); err != nil {
 				var exitErr *exec.ExitError
 				if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
-					return updates, "rejected", "ancestry_check_failed", hookResponse{
+					return updates, "rejected", "ancestry_check_failed", false, hookResponse{
 						Message: "gateway: could not verify branch ancestry",
 					}
 				}
 				if !h.push.ForceOwnPrefix {
-					return updates, "rejected", "non_fast_forward", hookResponse{
+					return updates, "rejected", "non_fast_forward", false, hookResponse{
 						Message: "gateway: non-fast-forward update is not allowed",
 					}
 				}
-				forced = true
+				refForced = true
+				anyForced = true
 			}
 		}
 
 		// 5. Inspect introduced commits before issuing any upstream push.
-		path, err := h.protectedPushPath(ctx, mirrorPath, repoSlug, baseOID, u.NewOID, forced, quarantineEnv)
+		path, err := h.protectedPushPath(ctx, mirrorPath, repoSlug, baseOID, u.NewOID, refForced, quarantineEnv)
 		if err != nil {
-			return updates, "rejected", "path_check_failed", hookResponse{
+			return updates, "rejected", "path_check_failed", false, hookResponse{
 				Message: "gateway: could not verify protected paths",
 			}
 		}
 		if path != "" {
-			return updates, "rejected", "protected_path", hookResponse{
+			return updates, "rejected", "protected_path", false, hookResponse{
 				Message: fmt.Sprintf("gateway: %s touches protected path %q", u.Ref, path),
 			}
 		}
@@ -427,7 +740,7 @@ func (h *Handler) validateAndPushUpstreamLocked(
 
 	// Re-check session liveness and github:write grant right before pushing upstream.
 	if _, live := h.auth.SessionLive(sessionID); !live {
-		return updates, "denied", "session_not_live", hookResponse{
+		return updates, "denied", "session_not_live", false, hookResponse{
 			Allow:   false,
 			Message: "gateway: session ended",
 		}
@@ -438,18 +751,27 @@ func (h *Handler) validateAndPushUpstreamLocked(
 	}
 	auth, err := h.auth.AuthorizeGitPush(ctx, sessionID, owner, repo, branches...)
 	if errors.Is(err, credservice.ErrRepositoryIdentity) || (err == nil && auth.RepoID != repoID) {
-		return updates, "denied", "repo_identity_unverified", hookResponse{
+		return updates, "denied", "repo_identity_unverified", false, hookResponse{
 			Message: "gateway: GitHub repository identity does not match the grant",
 		}
 	}
 	if err != nil {
-		return updates, "denied", "access_denied", hookResponse{
-			Message: "gateway: " + err.Error(),
+		msg := "gateway: " + err.Error()
+		if _, target, ok := strings.Cut(err.Error(), "missing github:write "); ok && target != "" {
+			msg += "; run: gw request github:write=" + target
+		}
+		return updates, "denied", "access_denied", false, hookResponse{
+			Message: msg,
+		}
+	}
+	if auth.BranchPrefix != branchPrefix {
+		return updates, "denied", "branch_prefix_mismatch", false, hookResponse{
+			Message: "gateway: identity branch prefix changed; retry",
 		}
 	}
 
 	if !h.configStillCurrent(repoSlug, true) {
-		return updates, "denied", "config_changed", hookResponse{
+		return updates, "denied", "config_changed", false, hookResponse{
 			Message: "gateway: Git configuration changed; retry",
 		}
 	}
@@ -468,13 +790,13 @@ func (h *Handler) validateAndPushUpstreamLocked(
 			"repo", repoSlug,
 			"refs", formatRefUpdates(updates),
 		)
-		return updates, "upstream_error", "upstream_push_failed", hookResponse{
+		return updates, "upstream_error", "upstream_push_failed", false, hookResponse{
 			Allow:   false,
 			Message: "gateway: upstream rejected push",
 		}
 	}
 
-	return updates, "ok", "", hookResponse{Allow: true}
+	return updates, "ok", "", anyForced, hookResponse{Allow: true}
 }
 
 func formatRefUpdates(updates []RefUpdate) []string {

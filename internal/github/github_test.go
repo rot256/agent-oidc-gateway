@@ -93,6 +93,58 @@ func (s *stubAuth) Capabilities(_ context.Context, _ credservice.Identity) (*cre
 	}, nil
 }
 
+func (s *stubAuth) CapturePROwnership(_ context.Context, _ credservice.Identity, owner, repo string, number int) (*credservice.PROwnershipCandidate, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.revoked {
+		return nil, credservice.ErrAccessDenied
+	}
+	lo, lr := strings.ToLower(owner), strings.ToLower(repo)
+	for _, held := range s.pairs {
+		if held.Permission != "github:pr" || !strings.EqualFold(held.Target.Owner, lo) || !strings.EqualFold(held.Target.Repo, lr) {
+			continue
+		}
+		if held.Target.Kind == grants.TargetRepo ||
+			(held.Target.Kind == grants.TargetRepoPR && held.Target.PR == number) ||
+			(held.Target.Kind == grants.TargetRepoBranch && s.branchPrefix.OwnsBranch(held.Target.Branch)) {
+			return &credservice.PROwnershipCandidate{
+				BranchPrefix: s.branchPrefix,
+				SessionID:    s.sessionID,
+				RepoID:       1001,
+				GrantIDs:     []string{s.grantID},
+				FetchAuth: &credservice.AuthorizationResult{
+					BranchPrefix: s.branchPrefix,
+					SessionID:    s.sessionID,
+					GrantID:      s.grantID,
+					RepoID:       1001,
+					ExpiresAt:    time.Now().Add(time.Hour),
+					Done:         s.done,
+				},
+			}, nil
+		}
+	}
+	return nil, credservice.ErrAccessDenied
+}
+
+func (s *stubAuth) VerifyOwnedPR(_ context.Context, _ credservice.Identity, cand *credservice.PROwnershipCandidate, meta credservice.OwnedPRMetadata) (*credservice.AuthorizationResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.revoked {
+		return nil, credservice.ErrAccessDenied
+	}
+	if cand == nil || meta.HeadRepoID != cand.RepoID || meta.BaseRepoID != cand.RepoID || !cand.BranchPrefix.OwnsBranch(meta.HeadRef) {
+		return nil, credservice.ErrPRNotOwned
+	}
+	return &credservice.AuthorizationResult{
+		BranchPrefix: s.branchPrefix,
+		SessionID:    s.sessionID,
+		GrantID:      s.grantID,
+		RepoID:       cand.RepoID,
+		ExpiresAt:    time.Now().Add(time.Hour),
+		Done:         s.done,
+	}, nil
+}
+
 func makeZip(t *testing.T, files map[string]string) []byte {
 	t.Helper()
 	var buf bytes.Buffer

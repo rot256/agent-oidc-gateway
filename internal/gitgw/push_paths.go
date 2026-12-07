@@ -55,13 +55,14 @@ func (h *Handler) protectedPushPath(ctx context.Context, mirror, repo, base, tip
 func (h *Handler) firstProtectedPath(ctx context.Context, args, env []string, matches func(string) bool) (string, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, h.gitBin, args...)
+	cmd := exec.Command(h.gitBin, args...)
 	cmd.Env = h.cleanGitEnv(env...)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return "", err
 	}
-	if err := cmd.Start(); err != nil {
+	proc, err := startGitProcess(ctx, cmd, h.lockFile())
+	if err != nil {
 		return "", err
 	}
 	scan := bufio.NewScanner(out)
@@ -77,14 +78,14 @@ func (h *Handler) firstProtectedPath(ctx context.Context, args, env []string, ma
 	for scan.Scan() {
 		if path := scan.Text(); path != "" && matches(path) {
 			cancel()
-			_ = cmd.Wait()
+			_ = proc.Wait()
 			return path, nil
 		}
 	}
 	if err := scan.Err(); err != nil {
 		cancel()
-		_ = cmd.Wait()
+		_ = proc.Wait()
 		return "", err
 	}
-	return "", cmd.Wait()
+	return "", proc.Wait()
 }

@@ -4,6 +4,9 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
 func TestMain(m *testing.M) {
@@ -105,39 +108,43 @@ func TestParseExecCommand(t *testing.T) {
 }
 
 func TestValidateAgentBranchRef(t *testing.T) {
-	const sid = "0123456789abcdef0123456789abcdef"
+	const name = "workspace-00000000"
+	prefix := enrolled.BranchPrefix(t, name)
 
 	valid := []string{
-		"refs/heads/agent/" + sid + "/x",
-		"refs/heads/agent/" + sid + "/feat/sub-branch_1.0",
+		"refs/heads/agent/" + name + "/x",
+		"refs/heads/agent/" + name + "/feat/sub-branch_1.0",
 	}
 	for _, ref := range valid {
-		if err := ValidateAgentBranchRef(sid, ref); err != nil {
+		if err := ValidateAgentBranchRef(prefix, ref); err != nil {
 			t.Errorf("ValidateAgentBranchRef(%q) unexpected error: %v", ref, err)
 		}
 	}
 
 	invalid := []string{
 		"refs/heads/main",
-		"refs/heads/agent/" + sid,
-		"refs/heads/agent/" + sid + "/",
-		"refs/heads/agent/othersession/x",
-		"refs/heads/agent/" + sid + "2/x",
+		"refs/heads/agent/" + name,
+		"refs/heads/agent/" + name + "/",
+		"refs/heads/agent/other-00000000/x",
+		"refs/heads/agent/" + name + "2/x",
 		"refs/tags/v1.0.0",
-		"refs/tags/agent/" + sid + "/v1",
+		"refs/tags/agent/" + name + "/v1",
 		"refs/notes/commits",
-		"refs/heads/agent/" + sid + "/../main",
-		"refs/heads/agent/" + sid + "/a..b",
-		"refs/heads/agent/" + sid + "/a//b",
-		"refs/heads/agent/" + sid + "/.hidden",
-		"refs/heads/agent/" + sid + "/foo.lock",
-		"refs/heads/agent/" + sid + "/bad ref",
-		"refs/heads/agent/" + sid + "/@{0}",
+		"refs/heads/agent/" + name + "/../main",
+		"refs/heads/agent/" + name + "/a..b",
+		"refs/heads/agent/" + name + "/a//b",
+		"refs/heads/agent/" + name + "/.hidden",
+		"refs/heads/agent/" + name + "/foo.lock",
+		"refs/heads/agent/" + name + "/bad ref",
+		"refs/heads/agent/" + name + "/@{0}",
 	}
 	for _, ref := range invalid {
-		if err := ValidateAgentBranchRef(sid, ref); err == nil {
+		if err := ValidateAgentBranchRef(prefix, ref); err == nil {
 			t.Errorf("ValidateAgentBranchRef(%q) succeeded, want error", ref)
 		}
+	}
+	if err := ValidateAgentBranchRef(agentpki.BranchPrefix{}, "refs/heads/agent/"+name+"/x"); err == nil {
+		t.Errorf("ValidateAgentBranchRef with zero prefix succeeded, want error")
 	}
 }
 

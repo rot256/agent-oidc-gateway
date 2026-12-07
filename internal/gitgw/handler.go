@@ -97,8 +97,10 @@ type Handler struct {
 
 // handlerState is shared by all operations, including across config reloads.
 type handlerState struct {
-	repoMuLock sync.Mutex
-	repoLocks  map[int64]*sync.Mutex
+	repoMu             sync.Mutex
+	repoEntries        map[string]*repoEntry // keyed by canonical mirror path
+	dataDirLockFile    *os.File
+	releaseDataDirLock func()
 
 	closeOnce sync.Once
 	// opMu orders HandleExec's wg.Add against Close's wg.Wait: once
@@ -158,13 +160,35 @@ func New(cfg Config, auth Authorizer, log *auditlog.Logger) (*Handler, error) {
 	if err != nil {
 		return nil, fmt.Errorf("gitgw: resolve data dir: %w", err)
 	}
-	mirrorsDir := filepath.Join(absDataDir, "mirrors-id")
-	hooksDir := filepath.Join(absDataDir, "hooks")
-	for _, dir := range []string{absDataDir, mirrorsDir, hooksDir} {
+	if err := os.MkdirAll(absDataDir, 0o700); err != nil {
+		return nil, fmt.Errorf("gitgw: create dir %q: %w", absDataDir, err)
+	}
+	// Resolve symlinks once so Git's canonical GIT_OBJECT_DIRECTORY paths match
+	// h.mirrorsDir during pre-receive quarantine checks.
+	canonDataDir, err := filepath.EvalSymlinks(absDataDir)
+	if err != nil {
+		return nil, fmt.Errorf("gitgw: canonicalize data dir: %w", err)
+	}
+	mirrorsDir := filepath.Join(canonDataDir, "mirrors-id")
+	hooksDir := filepath.Join(canonDataDir, "hooks")
+	for _, dir := range []string{mirrorsDir, hooksDir} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, fmt.Errorf("gitgw: create dir %q: %w", dir, err)
 		}
 	}
+
+	// Claim exclusive ownership of the canonical data directory for this
+	// gateway process; fail fast if another handler or process already owns it.
+	dataDirLockFile, releaseDataDirLock, err := acquireDataDirLock(canonDataDir)
+	if err != nil {
+		return nil, err
+	}
+	keepLock := false
+	defer func() {
+		if !keepLock {
+			releaseDataDirLock()
+		}
+	}()
 
 	// Install gateway-controlled symlinks for pre-receive hook and upstream SSH shim.
 	preReceivePath := filepath.Join(hooksDir, "pre-receive")
@@ -212,6 +236,7 @@ func New(cfg Config, auth Authorizer, log *auditlog.Logger) (*Handler, error) {
 	gitPathEnv := filepath.Dir(gitBin) + ":/usr/bin:/bin"
 	baseCtx, cancel := context.WithCancel(context.Background())
 
+	keepLock = true
 	return &Handler{
 		repos:           cfg.Repos,
 		push:            cfg.Push,
@@ -235,7 +260,11 @@ func New(cfg Config, auth Authorizer, log *auditlog.Logger) (*Handler, error) {
 		sockDir:         sockDir,
 		baseCtx:         baseCtx,
 		cancelBase:      cancel,
-		handlerState:    &handlerState{repoLocks: make(map[int64]*sync.Mutex)},
+		handlerState: &handlerState{
+			repoEntries:        make(map[string]*repoEntry),
+			dataDirLockFile:    dataDirLockFile,
+			releaseDataDirLock: releaseDataDirLock,
+		},
 	}, nil
 }
 
@@ -313,8 +342,8 @@ func atomicSymlink(target, linkPath string) error {
 	return nil
 }
 
-// Close cancels in-flight git operations, waits for them to finish, and
-// removes the ephemeral socket directory.
+// Close cancels in-flight git operations, waits for them to finish, releases
+// the data directory lock, and removes the ephemeral socket directory.
 func (h *Handler) Close() error {
 	var err error
 	h.closeOnce.Do(func() {
@@ -323,6 +352,9 @@ func (h *Handler) Close() error {
 		h.opMu.Unlock()
 		h.cancelBase()
 		h.wg.Wait()
+		if h.releaseDataDirLock != nil {
+			h.releaseDataDirLock()
+		}
 		err = os.RemoveAll(h.sockDir)
 	})
 	return err
@@ -408,8 +440,8 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 		Permission: perm,
 		Target: grants.Target{
 			Kind:  grants.TargetRepo,
-			Owner: parsed.Owner,
-			Repo:  parsed.Repo,
+			Owner: strings.ToLower(parsed.Owner),
+			Repo:  strings.ToLower(parsed.Repo),
 		},
 	}
 
@@ -422,15 +454,17 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 			"result", "denied",
 			"reason", "session_not_live",
 		)
+		replySSHRequest(req.Request, true)
 		writeChannelStderr(req.Channel, "gateway: session ended\n")
-		replySSHRequest(req.Request, false)
+		_ = req.Channel.CloseWrite()
+		sendExitStatus(req.Channel, 1)
 		return
 	}
 
 	authRes, err := h.authorizeExec(opCtx, req.SessionID, pair)
 	if err != nil || authRes.RepoID <= 0 {
 		reason := "access_denied"
-		message := "gateway: access denied: missing " + pair.String()
+		message := "gateway: access denied: missing " + pair.String() + "; run: " + pair.RequestHint()
 		if err == nil || errors.Is(err, credservice.ErrRepositoryIdentity) {
 			reason = "repo_identity_unverified"
 			message = "gateway: GitHub repository identity does not match the grant"
@@ -442,8 +476,10 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 			"result", "denied",
 			"reason", reason,
 		)
+		replySSHRequest(req.Request, true)
 		writeChannelStderr(req.Channel, message+"\n")
-		replySSHRequest(req.Request, false)
+		_ = req.Channel.CloseWrite()
+		sendExitStatus(req.Channel, 1)
 		return
 	}
 
@@ -567,7 +603,10 @@ func (h *Handler) watchAuthorization(
 
 func (h *Handler) verifyRepoIdentity(ctx context.Context, req sshgw.GitExecRequest, parsed ParsedCommand, auth *credservice.AuthorizationResult) bool {
 	if !h.configStillCurrent(parsed.RepoSlug(), parsed.Direction == DirectionPush) {
+		replySSHRequest(req.Request, true)
 		writeChannelStderr(req.Channel, "gateway: Git configuration changed; retry\n")
+		_ = req.Channel.CloseWrite()
+		sendExitStatus(req.Channel, 1)
 		return false
 	}
 	perm := "github:read"
@@ -575,7 +614,7 @@ func (h *Handler) verifyRepoIdentity(ctx context.Context, req sshgw.GitExecReque
 		perm = "github:write"
 	}
 	pair := grants.Pair{Permission: perm, Target: grants.Target{
-		Kind: grants.TargetRepo, Owner: parsed.Owner, Repo: parsed.Repo,
+		Kind: grants.TargetRepo, Owner: strings.ToLower(parsed.Owner), Repo: strings.ToLower(parsed.Repo),
 	}}
 	current, err := h.authorizeExec(ctx, req.SessionID, pair)
 	if err == nil && current.RepoID == auth.RepoID {
@@ -583,23 +622,38 @@ func (h *Handler) verifyRepoIdentity(ctx context.Context, req sshgw.GitExecReque
 	}
 	h.log.Warn("git_op", "session", req.SessionID, "grant", auth.GrantID,
 		"repo", parsed.RepoSlug(), "direction", parsed.Direction, "result", "denied", "reason", "repo_identity_unverified")
+	replySSHRequest(req.Request, true)
 	writeChannelStderr(req.Channel, "gateway: GitHub repository identity does not match the grant\n")
-	replySSHRequest(req.Request, false)
+	_ = req.Channel.CloseWrite()
+	sendExitStatus(req.Channel, 1)
+	return false
+}
+
+func isGitProtocolV2(proto string) bool {
+	for tok := range strings.SplitSeq(proto, ":") {
+		if tok == "version=2" {
+			return true
+		}
+	}
 	return false
 }
 
 func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, parsed ParsedCommand, auth *credservice.AuthorizationResult) {
 	repoSlug := parsed.RepoSlug()
-	lock := h.repoLock(auth.RepoID)
+	entry := h.repoEntry(auth.RepoID)
 
-	lock.Lock()
+	// Refresh and (when needed) prune under the exclusive per-repo RWMutex
+	// before serving any fetch, then hold the shared read lock for the entire
+	// upload-pack run so every fetch sees one consistent, pruned snapshot and
+	// never overlaps pruning or receive-pack.
+	entry.mu.Lock()
 	if !h.verifyRepoIdentity(ctx, req, parsed, auth) {
-		lock.Unlock()
+		entry.mu.Unlock()
 		return
 	}
 	mp, _, err := h.ensureAndRefreshMirrorLocked(ctx, auth.RepoID, parsed.Owner, parsed.Repo)
+	entry.mu.Unlock()
 	if err != nil {
-		lock.Unlock()
 		h.log.Warn("git_op",
 			"session", req.SessionID,
 			"grant", auth.GrantID,
@@ -612,27 +666,42 @@ func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, par
 		return
 	}
 
-	if !h.verifyRepoIdentity(ctx, req, parsed, auth) {
-		lock.Unlock()
+	entry.mu.RLock()
+	if h.mirrorDirtyLocked(auth.RepoID, entry) {
+		entry.mu.RUnlock()
+		h.log.Warn("git_op",
+			"session", req.SessionID,
+			"grant", auth.GrantID,
+			"repo", repoSlug,
+			"direction", DirectionFetch,
+			"result", "error",
+			"reason", "mirror_needs_prune",
+		)
+		writeChannelStderr(req.Channel, "gateway: repository mirror is awaiting cleanup; retry\n")
+		replySSHRequest(req.Request, false)
 		return
 	}
-	lock.Unlock()
-
-	// upload-pack runs without the repo lock: it only reads the mirror and
-	// is paced by the client, so holding the lock would let one stalled
-	// fetch block every push and refresh of the repo. Concurrent writers
-	// are safe for it: nothing in the gateway deletes objects (gc.auto=0,
-	// fetch --no-auto-gc, no repack or prune), and git writes objects
-	// before the refs that point at them and updates each ref atomically.
+	if !h.verifyRepoIdentity(ctx, req, parsed, auth) {
+		entry.mu.RUnlock()
+		return
+	}
 
 	replySSHRequest(req.Request, true)
 
-	args := append(h.baseGitArgs(false), "upload-pack", mp)
+	args := h.baseGitArgs(false)
+	// Git protocol v0/v1 cannot fetch promised blobs without allowing
+	// unadvertised SHA1 wants, so advertise --filter only on protocol v2.
+	if isGitProtocolV2(req.GitProtocol) {
+		args = append(args, "-c", "uploadpack.allowFilter=true")
+	}
+	args = append(args, "upload-pack", mp)
 	var extraEnv []string
 	if req.GitProtocol != "" {
 		extraEnv = append(extraEnv, "GIT_PROTOCOL="+req.GitProtocol)
 	}
-	exitCode := h.runGitOverChannel(ctx, req.Channel, args, extraEnv, nil)
+	exitCode := h.runGitOverChannel(ctx, req.Channel, args, extraEnv, func(int) {
+		entry.mu.RUnlock()
+	})
 
 	result := "ok"
 	if exitCode != 0 {
@@ -650,16 +719,19 @@ func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, par
 
 func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, parsed ParsedCommand, auth *credservice.AuthorizationResult) {
 	repoSlug := parsed.RepoSlug()
-	lock := h.repoLock(auth.RepoID)
+	entry := h.repoEntry(auth.RepoID)
 
-	lock.Lock()
+	// Hold the exclusive per-repo RWMutex across refresh, receive-pack, hook
+	// execution, mirror ref updates, and post-push prune so receive-pack never
+	// overlaps pruning, refreshes, or upload-pack.
+	entry.mu.Lock()
 	if !h.verifyRepoIdentity(ctx, req, parsed, auth) {
-		lock.Unlock()
+		entry.mu.Unlock()
 		return
 	}
 	mp, head, err := h.ensureAndRefreshMirrorLocked(ctx, auth.RepoID, parsed.Owner, parsed.Repo)
-	lock.Unlock()
 	if err != nil {
+		entry.mu.Unlock()
 		h.log.Warn("git_op",
 			"session", req.SessionID,
 			"grant", auth.GrantID,
@@ -671,29 +743,29 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		replySSHRequest(req.Request, false)
 		return
 	}
+	if !h.verifyRepoIdentity(ctx, req, parsed, auth) {
+		entry.mu.Unlock()
+		return
+	}
 
 	var (
-		hookLocked  bool
 		hookCalled  bool
+		hookForced  bool
 		hookUpdates []RefUpdate
 		hookOutcome string
 		hookReason  string
 	)
-	// The hook takes the repo lock and keeps it until receive-pack has
-	// exited: receive-pack updates the mirror refs only after the hook
-	// returns, and a mirror refresh in between would write the pushed refs
-	// first and make receive-pack fail the push it just sent upstream.
 	sockPath, token, cleanupHook, err := h.startHookServer(ctx, mp, func(hctx context.Context, hreq hookRequest) hookResponse {
-		lock.Lock()
-		hookLocked = true
-		updates, outcome, reason, resp := h.validateAndPushUpstreamLocked(hctx, req.SessionID, parsed.Owner, parsed.Repo, mp, head, auth.RepoID, hreq)
+		updates, outcome, reason, forced, resp := h.validateAndPushUpstreamLocked(hctx, req.SessionID, auth.BranchPrefix, parsed.Owner, parsed.Repo, mp, head, auth.RepoID, hreq)
 		hookCalled = true
+		hookForced = forced
 		hookUpdates = updates
 		hookOutcome = outcome
 		hookReason = reason
 		return resp
 	})
 	if err != nil {
+		entry.mu.Unlock()
 		h.log.Warn("git_op",
 			"session", req.SessionID,
 			"grant", auth.GrantID,
@@ -706,15 +778,22 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		return
 	}
 
-	// Check under the lock before accepting the exec request. Do not
-	// hold it through receive-pack: the pre-receive hook takes it again.
-	lock.Lock()
-	if !h.verifyRepoIdentity(ctx, req, parsed, auth) {
-		lock.Unlock()
+	if err := h.markMirrorDirtyLocked(auth.RepoID, entry); err != nil {
 		cleanupHook()
+		entry.mu.Unlock()
+		h.log.Warn("git_op",
+			"session", req.SessionID,
+			"grant", auth.GrantID,
+			"repo", repoSlug,
+			"direction", DirectionPush,
+			"result", "error",
+			"reason", "dirty_marker_failed",
+		)
+		writeChannelStderr(req.Channel, "gateway: failed to prepare repository mirror\n")
+		replySSHRequest(req.Request, false)
 		return
 	}
-	lock.Unlock()
+
 	replySSHRequest(req.Request, true)
 
 	args := append(h.baseGitArgs(true), "receive-pack", mp)
@@ -726,14 +805,37 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	if req.GitProtocol != "" {
 		extraEnv = append(extraEnv, "GIT_PROTOCOL="+req.GitProtocol)
 	}
-	exitCode := h.runGitOverChannel(ctx, req.Channel, args, extraEnv, func() {
-		// Once receive-pack has exited and the hook server is done, neither
-		// can change the refs or take the lock. Release it before waiting
-		// for any remaining output to reach the client.
+	exitCode := h.runGitOverChannel(ctx, req.Channel, args, extraEnv, func(code int) {
+		// Once receive-pack has exited and the hook server is done, prune the
+		// mirror before clearing the dirty marker and releasing the exclusive
+		// lock so neither force-pushes, per-ref failures with exit 0, nor
+		// extra unreferenced pack objects can remain reachable to readers.
 		cleanupHook()
-		if hookLocked {
-			lock.Unlock()
+		if hookForced || hookCalled || code != 0 {
+			pruneCtx, cancelPrune := context.WithTimeout(h.baseCtx, h.dialTimeout)
+			pruneErr := h.pruneUnreachableObjectsLocked(pruneCtx, mp)
+			cancelPrune()
+			if pruneErr != nil {
+				h.log.Warn("git_mirror_prune_failed",
+					"repo", repoSlug,
+					"repo_id", auth.RepoID,
+					"error", pruneErr.Error(),
+				)
+			} else if clearErr := h.clearMirrorDirtyLocked(auth.RepoID, entry); clearErr != nil {
+				h.log.Warn("git_mirror_prune_failed",
+					"repo", repoSlug,
+					"repo_id", auth.RepoID,
+					"error", clearErr.Error(),
+				)
+			}
+		} else if clearErr := h.clearMirrorDirtyLocked(auth.RepoID, entry); clearErr != nil {
+			h.log.Warn("git_mirror_prune_failed",
+				"repo", repoSlug,
+				"repo_id", auth.RepoID,
+				"error", clearErr.Error(),
+			)
 		}
+		entry.mu.Unlock()
 	})
 
 	result := hookOutcome
@@ -768,19 +870,28 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	}
 }
 
-func (h *Handler) runGitOverChannel(ctx context.Context, ch ssh.Channel, args, extraEnv []string, onExit func()) int {
-	// Own the output pipes so cmd.Wait can reap git independently of the
+func (h *Handler) runGitOverChannel(
+	ctx context.Context,
+	ch ssh.Channel,
+	args, extraEnv []string,
+	onExit func(exitCode int),
+) int {
+	cmdCtx, cancelCmd := context.WithCancel(ctx)
+	defer cancelCmd()
+
+	// Own the output pipes so proc.Wait can reap git independently of the
 	// SSH writers without closing their readers and truncating output.
-	cmd := exec.CommandContext(ctx, h.gitBin, args...)
+	cmd := exec.Command(h.gitBin, args...)
 	cmd.Env = h.cleanGitEnv(extraEnv...)
-	finishProcess := func() {
+	finishProcess := func(code int) {
 		if onExit != nil {
-			onExit()
+			onExit(code)
 		}
 	}
 	fail := func(message string, code int) int {
-		finishProcess()
+		finishProcess(code)
 		writeChannelStderr(ch, message)
+		_ = ch.CloseWrite()
 		sendExitStatus(ch, uint32(code))
 		return code
 	}
@@ -805,7 +916,8 @@ func (h *Handler) runGitOverChannel(ctx context.Context, ch ssh.Channel, args, e
 	cmd.Stdout = stdoutWriter
 	cmd.Stderr = stderrWriter
 
-	if err := cmd.Start(); err != nil {
+	proc, err := startGitProcess(cmdCtx, cmd, h.lockFile())
+	if err != nil {
 		return fail("gateway: failed to start git\n", 127)
 	}
 	_ = stdoutWriter.Close()
@@ -815,8 +927,8 @@ func (h *Handler) runGitOverChannel(ctx context.Context, ch ssh.Channel, args, e
 	stdinWG.Add(1)
 	go func() {
 		defer stdinWG.Done()
+		defer stdinPipe.Close()
 		_, _ = io.Copy(stdinPipe, ch)
-		_ = stdinPipe.Close()
 	}()
 
 	var outWG sync.WaitGroup
@@ -832,10 +944,7 @@ func (h *Handler) runGitOverChannel(ctx context.Context, ch ssh.Channel, args, e
 		_, _ = io.Copy(ch.Stderr(), stderrPipe)
 	}()
 
-	waitErr := cmd.Wait()
-	finishProcess()
-	outWG.Wait()
-
+	waitErr := proc.Wait()
 	exitCode := 0
 	if waitErr != nil {
 		var exitErr *exec.ExitError
@@ -848,6 +957,8 @@ func (h *Handler) runGitOverChannel(ctx context.Context, ch ssh.Channel, args, e
 			exitCode = 128
 		}
 	}
+	finishProcess(exitCode)
+	outWG.Wait()
 
 	_ = ch.CloseWrite()
 	sendExitStatus(ch, uint32(exitCode))

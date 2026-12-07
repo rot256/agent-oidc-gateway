@@ -21,6 +21,24 @@ func TestRepositoryReplacementNeedsNewGrant(t *testing.T) {
 	s := NewService(mgr, nil, WithBaseURL(liveAPIBase), WithAllowInsecureHTTP(), WithHTTPClient(&http.Client{
 		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			requests++
+			if r.URL.Path == "/repos/acme/widgets" {
+				return jsonResponse(r, http.StatusOK, ghRepo{
+					ID:            repoID.Load(),
+					FullName:      "acme/widgets",
+					DefaultBranch: "main",
+				}), nil
+			}
+			if r.URL.Path == "/repos/acme/widgets/pulls/1" {
+				oldRepo := &struct {
+					ID       int64  `json:"id"`
+					FullName string `json:"full_name"`
+				}{ID: 100, FullName: "acme/widgets"}
+				return jsonResponse(r, http.StatusOK, ghPullRequest{
+					Number: 1,
+					Head:   ghPRRef{Ref: g.identity.BranchPrefix().String() + "branch", Repo: oldRepo},
+					Base:   ghPRRef{Ref: "main", Repo: oldRepo},
+				}), nil
+			}
 			return jsonResponse(r, http.StatusOK, ghIssue{Number: 1}), nil
 		}),
 	}))
@@ -28,7 +46,6 @@ func TestRepositoryReplacementNeedsNewGrant(t *testing.T) {
 	if _, err := s.IssueView(liveCtx(), in); err != nil {
 		t.Fatal(err)
 	}
-	s.recordOwnedPR(g.sessionID, "acme/widgets", 1, g.identity.BranchPrefix().String()+"branch", 100)
 
 	repoID.Store(101)
 	if _, err := s.IssueView(liveCtx(), in); !errors.Is(err, credservice.ErrRepositoryIdentity) {
@@ -39,15 +56,15 @@ func TestRepositoryReplacementNeedsNewGrant(t *testing.T) {
 	}
 
 	// Explicit approval in the same session gives access to the new ID,
-	// without inheriting the old identity's PR ownership.
+	// without accepting a PR whose head/base repo ID belongs to the old repository.
 	grantLive(t, mgr, g.identity, [2]string{"github:read", "acme/widgets"}, [2]string{"github:pr", "acme/widgets"})
 	if _, err := s.IssueView(liveCtx(), in); err != nil {
 		t.Fatalf("replacement grant unusable: %v", err)
 	}
-	if _, err := s.authorizeOwnedPR(liveCtx(), g.identity, "pr_edit", "acme", "widgets", 1); !errors.Is(err, ErrPolicyDenied) {
-		t.Fatalf("old PR ownership carried over to replacement: %v", err)
+	if _, _, err := s.authorizeOwnedPR(liveCtx(), g.identity, "pr_edit", "acme", "widgets", 1); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("old PR repo ID carried over to replacement: %v", err)
 	}
-	if requests != 2 {
+	if requests != 4 {
 		t.Fatalf("unexpected REST requests: %d", requests)
 	}
 }

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
@@ -30,6 +32,68 @@ func (e *ApprovalEvidenceError) Matches(pair grants.Pair) bool {
 		return githubpolicy.IsPermission(pair.Permission) && repoSlug(pair) == e.Repository
 	}
 	return pair == e.Pair
+}
+
+// ErrPRNotOwned means a live candidate grant exists for the repository, but
+// the fetched pull request does not satisfy same-repository branch-prefix
+// ownership or exact captured grant coverage.
+var ErrPRNotOwned = errors.New("pull request not owned or outside captured grant")
+
+// PROwnershipCandidate holds the live github:pr candidate grants and authority
+// generation captured before fetching numbered PR metadata from GitHub.
+type PROwnershipCandidate struct {
+	BranchPrefix agentpki.BranchPrefix
+	SessionID    string
+	RepoID       int64
+	GrantIDs     []string
+	FetchAuth    *AuthorizationResult
+
+	cfg        *config.Config
+	fetchAuths []*AuthorizationResult
+	identityID string
+	slug       string
+	owner      string
+	repo       string
+	number     int
+}
+
+// LiveFetchAuth returns a still-live authorization from the originally
+// captured candidate grants, or ErrAccessDenied once all captured candidates
+// have ended.
+func (c *PROwnershipCandidate) LiveFetchAuth() (*AuthorizationResult, error) {
+	if c == nil {
+		return nil, ErrAccessDenied
+	}
+	auths := c.fetchAuths
+	if len(auths) == 0 && c.FetchAuth != nil {
+		auths = []*AuthorizationResult{c.FetchAuth}
+	}
+	for _, a := range auths {
+		if a == nil {
+			continue
+		}
+		if a.Done != nil {
+			select {
+			case <-a.Done:
+				continue
+			default:
+			}
+		}
+		if a.Ctx != nil && a.Ctx.Err() != nil {
+			continue
+		}
+		return a, nil
+	}
+	return nil, ErrAccessDenied
+}
+
+// OwnedPRMetadata carries the GitHub-verified PR metadata used to confirm
+// same-repository branch-prefix ownership and captured grant coverage.
+type OwnedPRMetadata struct {
+	HeadRepoID int64
+	BaseRepoID int64
+	HeadRef    string
+	BaseRef    string
 }
 
 type repoBinding struct {
@@ -178,4 +242,242 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 		first.ExpiresAt = earliestDeadline(s.grants[first.GrantID].expiry(), s.deadline)
 	}
 	return first, nil
+}
+
+func grantCoversPROwnershipCandidate(g *grantState, lowerOwner, lowerRepo string, number int, prefix agentpki.BranchPrefix) bool {
+	for _, p := range g.pairs {
+		if p.Permission != "github:pr" || p.Target.Owner != lowerOwner || p.Target.Repo != lowerRepo {
+			continue
+		}
+		switch p.Target.Kind {
+		case grants.TargetRepo:
+			return true
+		case grants.TargetRepoPR:
+			if p.Target.PR == number {
+				return true
+			}
+		case grants.TargetRepoBranch:
+			if prefix.OwnsBranch(p.Target.Branch) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func grantCoversOwnedPR(g *grantState, lowerOwner, lowerRepo string, number int, headRef string) bool {
+	for _, p := range g.pairs {
+		if p.Permission != "github:pr" || p.Target.Owner != lowerOwner || p.Target.Repo != lowerRepo {
+			continue
+		}
+		switch p.Target.Kind {
+		case grants.TargetRepo:
+			return true
+		case grants.TargetRepoPR:
+			if p.Target.PR == number {
+				return true
+			}
+		case grants.TargetRepoBranch:
+			if p.Target.Branch == headRef {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// CapturePROwnership checks for at least one live github:pr candidate bound to
+// the verified repository ID (repo-wide, #number, or a branch strictly under
+// the identity's typed branch prefix) and captures those grants and the active
+// authority generation before fetching PR metadata from GitHub.
+func (c *memoryCore) CapturePROwnership(ctx context.Context, identity Identity, owner, repo string, number int) (*PROwnershipCandidate, error) {
+	if number <= 0 {
+		return nil, ErrAccessDenied
+	}
+	slug := owner + "/" + repo
+	lowerOwner, lowerRepo := strings.ToLower(owner), strings.ToLower(repo)
+	repoPair := grants.Pair{
+		Permission: "github:pr",
+		Target:     grants.Target{Kind: grants.TargetRepo, Owner: lowerOwner, Repo: lowerRepo},
+	}
+
+	c.mu.Lock()
+	now := c.now().UTC()
+	s, err := c.slotForIdentityLocked(identity, now)
+	if err != nil {
+		c.mu.Unlock()
+		return nil, err
+	}
+	prefix := s.principal.BranchPrefix()
+	if prefix.IsZero() {
+		c.mu.Unlock()
+		return nil, ErrAccessDenied
+	}
+	hasCandidate := false
+	for _, gid := range s.grantOrder {
+		g := s.grants[gid]
+		if g != nil && c.isGrantLiveLocked(g, now) && grantCoversPROwnershipCandidate(g, lowerOwner, lowerRepo, number, prefix) {
+			hasCandidate = true
+			break
+		}
+	}
+	if !hasCandidate {
+		c.mu.Unlock()
+		return nil, ErrAccessDenied
+	}
+	cfg, resolver := c.cfg, c.repoResolver
+	c.mu.Unlock()
+
+	id, err := c.resolveRepo(ctx, slug, resolver)
+	if err != nil {
+		return nil, err
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cfg != c.cfg {
+		return nil, ErrConfigChanged
+	}
+	now = c.now().UTC()
+	s, err = c.slotForIdentityLocked(identity, now)
+	if err != nil {
+		return nil, err
+	}
+	prefix = s.principal.BranchPrefix()
+	if prefix.IsZero() {
+		return nil, ErrAccessDenied
+	}
+	var (
+		matchedIDs    []string
+		matchedGrants []*grantState
+		firstGrant    *grantState
+		anyUnbound    bool
+	)
+	for _, gid := range s.grantOrder {
+		g := s.grants[gid]
+		if g == nil || !c.isGrantLiveLocked(g, now) || !grantCoversPROwnershipCandidate(g, lowerOwner, lowerRepo, number, prefix) {
+			continue
+		}
+		anyUnbound = true
+		if !matchesRepoBinding(g, repoPair, id) {
+			continue
+		}
+		matchedIDs = append(matchedIDs, g.id)
+		matchedGrants = append(matchedGrants, g)
+		if preferredGrant(g, firstGrant) {
+			firstGrant = g
+		}
+	}
+	if len(matchedIDs) == 0 {
+		if anyUnbound {
+			c.log.Warn("github_repo_identity_mismatch", "session", s.id, "repo", slug, "repo_id", id)
+			return nil, fmt.Errorf("%w: %s no longer matches the grant", ErrRepositoryIdentity, slug)
+		}
+		return nil, ErrAccessDenied
+	}
+	makeFetchAuth := func(g *grantState) *AuthorizationResult {
+		return &AuthorizationResult{
+			BranchPrefix: prefix,
+			SessionID:    s.id,
+			GrantID:      g.id,
+			RepoID:       id,
+			ExpiresAt:    earliestDeadline(g.expiry(), s.deadline),
+			Ctx:          g.ctx,
+			Done:         g.ctx.Done(),
+		}
+	}
+	fetchAuths := make([]*AuthorizationResult, 0, len(matchedGrants))
+	fetchAuths = append(fetchAuths, makeFetchAuth(firstGrant))
+	for _, g := range matchedGrants {
+		if g == firstGrant {
+			continue
+		}
+		fetchAuths = append(fetchAuths, makeFetchAuth(g))
+	}
+	return &PROwnershipCandidate{
+		BranchPrefix: prefix,
+		SessionID:    s.id,
+		RepoID:       id,
+		GrantIDs:     matchedIDs,
+		FetchAuth:    fetchAuths[0],
+		cfg:          cfg,
+		fetchAuths:   fetchAuths,
+		identityID:   s.principal.ID(),
+		slug:         slug,
+		owner:        lowerOwner,
+		repo:         lowerRepo,
+		number:       number,
+	}, nil
+}
+
+// VerifyOwnedPR revalidates same-repository branch-prefix ownership and checks
+// exact head/PR/repo coverage locally against the grants, config, and
+// generation captured in cand before authorizing a mutation or disclosure.
+// Repository identity resolution occurs before the final PR GET so no network
+// round trip happens between reading PR ownership and issuing the mutation.
+func (c *memoryCore) VerifyOwnedPR(ctx context.Context, identity Identity, cand *PROwnershipCandidate, meta OwnedPRMetadata) (*AuthorizationResult, error) {
+	if cand == nil || cand.RepoID <= 0 || cand.number <= 0 || cand.BranchPrefix.IsZero() {
+		return nil, ErrAccessDenied
+	}
+	repoPair := grants.Pair{
+		Permission: "github:pr",
+		Target:     grants.Target{Kind: grants.TargetRepo, Owner: cand.owner, Repo: cand.repo},
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cand.cfg != nil && cand.cfg != c.cfg {
+		return nil, ErrConfigChanged
+	}
+	now := c.now().UTC()
+	s, err := c.slotForIdentityLocked(identity, now)
+	if err != nil {
+		return nil, err
+	}
+	if s.id != cand.SessionID || s.principal.ID() != cand.identityID || s.principal.BranchPrefix() != cand.BranchPrefix {
+		return nil, ErrConfigChanged
+	}
+	liveCaptured := make([]*grantState, 0, len(cand.GrantIDs))
+	for _, gid := range cand.GrantIDs {
+		g := s.grants[gid]
+		if g != nil && c.isGrantLiveLocked(g, now) && matchesRepoBinding(g, repoPair, cand.RepoID) {
+			liveCaptured = append(liveCaptured, g)
+		}
+	}
+	if len(liveCaptured) == 0 {
+		return nil, ErrAccessDenied
+	}
+	if meta.HeadRepoID != cand.RepoID || meta.BaseRepoID != cand.RepoID || !cand.BranchPrefix.OwnsBranch(meta.HeadRef) {
+		return nil, ErrPRNotOwned
+	}
+	var (
+		matched []*grantState
+		best    *grantState
+	)
+	for _, g := range liveCaptured {
+		if !grantCoversOwnedPR(g, cand.owner, cand.repo, cand.number, meta.HeadRef) {
+			continue
+		}
+		matched = append(matched, g)
+		if preferredGrant(g, best) {
+			best = g
+		}
+	}
+	if best == nil {
+		return nil, ErrPRNotOwned
+	}
+	if countsAsUse(ctx) {
+		for _, g := range matched {
+			g.use(s, now)
+		}
+	}
+	return &AuthorizationResult{
+		BranchPrefix: s.principal.BranchPrefix(),
+		SessionID:    best.sessionID,
+		GrantID:      best.id,
+		RepoID:       cand.RepoID,
+		ExpiresAt:    earliestDeadline(best.expiry(), s.deadline),
+		Ctx:          best.ctx,
+		Done:         best.ctx.Done(),
+	}, nil
 }

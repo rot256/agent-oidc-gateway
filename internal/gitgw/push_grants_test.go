@@ -57,19 +57,23 @@ func TestGitTransportGrantScope(t *testing.T) {
 	}
 
 	// Start with a branch-read grant, then add a branch-write grant for
-	// exactly one branch inside the assigned session prefix.
+	// exactly one branch inside the identity's typed branch prefix.
 	session := grant(credservice.PairInput{Permission: "github:read", Target: repo + "@main"})
-	if out, err := e.lsRemote(session.SessionID); err == nil || !strings.Contains(out, "missing github:read "+repo) {
-		t.Fatalf("branch read unexpectedly admitted fetch: %v\n%s", err, out)
+	if out, err := e.lsRemote(session.SessionID); err == nil ||
+		!strings.Contains(out, "missing github:read "+repo) ||
+		!strings.Contains(out, "gw request github:read="+repo) {
+		t.Fatalf("branch read unexpectedly admitted fetch or lacked hint: %v\n%s", err, out)
 	}
-	branch := "agent/" + session.SessionID + "/allowed"
-	other := "agent/" + session.SessionID + "/other"
+	branch := identity.BranchPrefix().String() + "allowed"
+	other := identity.BranchPrefix().String() + "other"
 	grant(credservice.PairInput{Permission: "github:write", Target: repo + "@" + branch})
 
 	oid := e.commit(e.mainOID, "agent change")
 	ref := func(branch string) string { return "refs/heads/" + branch }
 	out, err := concGit(e.local, e.clientEnv(session.SessionID), "push", "--quiet", e.url(), oid+":"+ref(branch), oid+":"+ref(other))
-	if err == nil || !strings.Contains(out, "missing github:write "+repo+"@"+other) {
+	if err == nil ||
+		!strings.Contains(out, "missing github:write "+repo+"@"+other) ||
+		!strings.Contains(out, "gw request github:write="+repo+"@"+other) {
 		t.Fatalf("mixed-scope push was not denied for the ungranted branch: %v\n%s", err, out)
 	}
 	if got := e.upstreamPushLog(); len(got) != 0 {

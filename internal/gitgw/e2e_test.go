@@ -616,11 +616,15 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		fmt.Sprintf("GIT_SSH_COMMAND=ssh -F %s", sshCfgPath),
 	}
 
-	// 1. Clone without github:read grant must be refused.
+	// 1. Clone without github:read grant must be refused with exact gw request hint.
 	t.Run("clone_without_read_grant_refused", func(t *testing.T) {
 		cloneDir := filepath.Join(t.TempDir(), "no-read")
-		if out, err := runGit("", gitSSHEnv, "clone", "git@gateway.internal:acme/widgets.git", cloneDir); err == nil {
+		out, err := runGit("", gitSSHEnv, "clone", "git@gateway.internal:acme/widgets.git", cloneDir)
+		if err == nil {
 			t.Fatalf("expected clone without github:read to fail, got:\n%s", out)
+		}
+		if !strings.Contains(out, "gw request github:read=acme/widgets") {
+			t.Errorf("clone without grant missing hint, got:\n%s", out)
 		}
 	})
 
@@ -652,10 +656,17 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		}
 		mirrorCfg := string(mirrorCfgBytes)
 		for _, want := range []string{
+			"logAllRefUpdates = false",
 			"denyDeletes = true",
 			"denyNonFastForwards = true",
 			"advertisePushOptions = false",
-			"fsckObjects = true",
+			"allowFilter = false",
+			"allowAnySHA1InWant = false",
+			"allowReachableSHA1InWant = false",
+			"allowTipSHA1InWant = false",
+			"[uploadpackfilter]\n\tallow = false",
+			"[transfer]\n\tfsckObjects = true\n\tadvertiseObjectInfo = false",
+			"cruftPacks = false",
 			"hooksPath =",
 			"helper =",
 			`[protocol "file"]`,
@@ -679,8 +690,8 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		}
 	})
 
-	// Create branch agent/<session>/x with a commit descending from main.
-	agentBranch := "agent/" + sessionID + "/x"
+	// Create branch under the identity's typed agent/<name>/ prefix with a commit descending from main.
+	agentBranch := identity.BranchPrefix().String() + "x"
 	runGitMust(t, cloneDir, nil, "checkout", "-b", agentBranch)
 	if err := os.WriteFile(filepath.Join(cloneDir, "feature.txt"), []byte("v1\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -689,11 +700,15 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 	runGitMust(t, cloneDir, nil, "commit", "-m", "add feature v1")
 	commit1OID := strings.TrimSpace(runGitMust(t, cloneDir, nil, "rev-parse", "HEAD"))
 
-	// 4. Push without github:write grant must be refused and leave upstream unchanged.
+	// 4. Push without github:write grant must be refused with hint and leave upstream unchanged.
 	t.Run("push_without_write_grant_refused", func(t *testing.T) {
 		before := snapshotRefs(t, widgetsBare)
-		if out, err := runGit(cloneDir, gitSSHEnv, "push", "origin", agentBranch); err == nil {
+		out, err := runGit(cloneDir, gitSSHEnv, "push", "origin", agentBranch)
+		if err == nil {
 			t.Fatalf("expected push without github:write to fail, got:\n%s", out)
+		}
+		if !strings.Contains(out, "gw request github:write=acme/widgets") {
+			t.Errorf("push without grant missing hint, got:\n%s", out)
 		}
 		if after := snapshotRefs(t, widgetsBare); after != before {
 			t.Fatalf("upstream changed on denied push:\nbefore:\n%s\nafter:\n%s", before, after)
@@ -817,10 +832,14 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 			t.Fatalf("expected non-fast-forward push to fail, got:\n%s", out)
 		}
 
-		// Push under another session's prefix.
-		otherSessionBranch := "agent/0000000000000000000000000000000000000000000000000000000000000000/x"
-		if out, err := runGit(cloneDir, gitSSHEnv, "push", "origin", "HEAD:refs/heads/"+otherSessionBranch); err == nil {
-			t.Fatalf("expected push under another session prefix to fail, got:\n%s", out)
+		// Push under another identity's prefix or under the raw generation/session ID.
+		for _, badBranch := range []string{
+			"agent/other-00000000/x",
+			"agent/" + sessionID + "/x",
+		} {
+			if out, err := runGit(cloneDir, gitSSHEnv, "push", "origin", "HEAD:refs/heads/"+badBranch); err == nil {
+				t.Fatalf("expected push under %q to fail, got:\n%s", badBranch, out)
+			}
 		}
 
 		// New branch that does not descend from current default branch (orphan commit).
@@ -830,7 +849,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		}
 		runGitMust(t, cloneDir, nil, "add", "orphan.txt")
 		runGitMust(t, cloneDir, nil, "commit", "-m", "orphan commit")
-		if out, err := runGit(cloneDir, gitSSHEnv, "push", "origin", "HEAD:refs/heads/agent/"+sessionID+"/orphan"); err == nil {
+		if out, err := runGit(cloneDir, gitSSHEnv, "push", "origin", "HEAD:refs/heads/"+identity.BranchPrefix().String()+"orphan"); err == nil {
 			t.Fatalf("expected orphan new branch push to fail, got:\n%s", out)
 		}
 

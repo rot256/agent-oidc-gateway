@@ -27,11 +27,13 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
@@ -58,6 +60,7 @@ func concSize(full, short int) int {
 // Fake authorizer
 
 type concSession struct {
+	prefix    agentpki.BranchPrefix
 	done      chan struct{}
 	grantDone chan struct{}
 	ended     bool
@@ -70,10 +73,23 @@ type concAuth struct {
 	replacement atomic.Bool
 }
 
-func newConcAuth(ids ...string) *concAuth {
+func concIdentityName(id string) string {
+	return strings.ToLower(strings.ReplaceAll(id, "_", "-")) + "-00000000"
+}
+
+func concRef(id, suffix string) string {
+	return "refs/heads/agent/" + concIdentityName(id) + "/" + suffix
+}
+
+func newConcAuth(t testing.TB, ids ...string) *concAuth {
+	t.Helper()
 	a := &concAuth{sessions: make(map[string]*concSession)}
 	for _, id := range ids {
-		a.sessions[id] = &concSession{done: make(chan struct{}), grantDone: make(chan struct{})}
+		a.sessions[id] = &concSession{
+			prefix:    enrolled.BranchPrefix(t, concIdentityName(id)),
+			done:      make(chan struct{}),
+			grantDone: make(chan struct{}),
+		}
 	}
 	return a
 }
@@ -109,11 +125,12 @@ func (a *concAuth) AuthorizeSession(_ context.Context, id string, pair grants.Pa
 		return nil, credservice.ErrRepositoryIdentity
 	}
 	return &credservice.AuthorizationResult{
-		SessionID: id,
-		RepoID:    githubrepo.ID(pair.Target.Owner + "/" + pair.Target.Repo),
-		GrantID:   "grant-" + id,
-		ExpiresAt: time.Now().Add(time.Hour),
-		Done:      s.grantDone,
+		BranchPrefix: s.prefix,
+		SessionID:    id,
+		RepoID:       githubrepo.ID(pair.Target.Owner + "/" + pair.Target.Repo),
+		GrantID:      "grant-" + id,
+		ExpiresAt:    time.Now().Add(time.Hour),
+		Done:         s.grantDone,
 	}, nil
 }
 
@@ -558,13 +575,20 @@ func (b *gwBridge) serve(c net.Conn) {
 		Transport:   c,
 	}
 	b.mu.Lock()
+	h := b.h
 	wrapExec := b.wrapExec
 	b.mu.Unlock()
 	if wrapExec != nil {
 		wrapExec(&req)
 	}
-	b.h.HandleExec(b.ctx, req)
+	h.HandleExec(b.ctx, req)
 	b.returned.Add(1)
+}
+
+func (b *gwBridge) setHandler(h *Handler) {
+	b.mu.Lock()
+	b.h = h
+	b.mu.Unlock()
 }
 
 func (b *gwBridge) Close() {
@@ -640,7 +664,7 @@ func newConcEnv(t testing.TB, sessions ...string) *concEnv {
 
 func newConcEnvWithPushPolicy(t testing.TB, policy githubpolicy.PushPolicy, sessions ...string) *concEnv {
 	t.Helper()
-	auth := newConcAuth(sessions...)
+	auth := newConcAuth(t, sessions...)
 	e := newConcEnvWithAuthorizer(t, policy, auth)
 	e.auth = auth
 	return e
@@ -880,7 +904,7 @@ func TestConcurrencyPushDistinctBranches(t *testing.T) {
 		jobs[i] = job{
 			sid: sessions[i],
 			oid: e.commit(e.mainOID, fmt.Sprintf("work %d", i)),
-			ref: fmt.Sprintf("refs/heads/agent/%s/feature", sessions[i]),
+			ref: concRef(sessions[i], "feature"),
 		}
 	}
 
@@ -984,7 +1008,7 @@ func TestConcurrencyPushSameRefConflict(t *testing.T) {
 	baseline := runtime.NumGoroutine()
 	n := concSize(6, 2)
 	e := newConcEnv(t, "alice")
-	const ref = "refs/heads/agent/alice/race"
+	ref := concRef("alice", "race")
 
 	round := func(name, parent, wantOld string) string {
 		t.Helper()
@@ -1043,7 +1067,7 @@ func testRevokeDuringOperation(t *testing.T, push, revoke bool) {
 	}
 	baseline := runtime.NumGoroutine()
 	e := newConcEnv(t, "alice", "bob")
-	aliceRef := "refs/heads/agent/alice/feature"
+	aliceRef := concRef("alice", "feature")
 	aliceOID := e.commit(e.mainOID, "alice work")
 
 	g := e.up.setGate(gate)
@@ -1084,7 +1108,7 @@ func testRevokeDuringOperation(t *testing.T, push, revoke bool) {
 	}
 	wantLog := []pushLogEntry(nil)
 	wantRefs := 1
-	bobRef := "refs/heads/agent/bob/feature"
+	bobRef := concRef("bob", "feature")
 	if !testing.Short() {
 		bobOID := e.commit(e.mainOID, "bob work")
 		if out, err := e.push("bob", bobOID, bobRef); err != nil {
@@ -1132,7 +1156,7 @@ func TestConcurrencyRevokeWithPushesInFlight(t *testing.T) {
 			jobs = append(jobs, pushJob{
 				sid: sid,
 				oid: e.commit(e.mainOID, fmt.Sprintf("%s %d", sid, i)),
-				ref: fmt.Sprintf("refs/heads/agent/%s/b%d", sid, i),
+				ref: concRef(sid, fmt.Sprintf("b%d", i)),
 			})
 		}
 	}
@@ -1141,7 +1165,7 @@ func TestConcurrencyRevokeWithPushesInFlight(t *testing.T) {
 		lateJobs[i] = pushJob{
 			sid: "alice",
 			oid: e.commit(e.mainOID, fmt.Sprintf("alice late %d", i)),
-			ref: fmt.Sprintf("refs/heads/agent/alice/late%d", i),
+			ref: concRef("alice", fmt.Sprintf("late%d", i)),
 		}
 	}
 

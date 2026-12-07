@@ -14,7 +14,7 @@ import (
 func testCloseDuringOperation(t *testing.T, gate string) {
 	baseline := runtime.NumGoroutine()
 	e := newConcEnv(t, "alice")
-	ref := "refs/heads/agent/alice/feature"
+	ref := concRef("alice", "feature")
 	oid := e.commit(e.mainOID, "alice work")
 
 	g := e.up.setGate(gate)
