@@ -40,43 +40,6 @@ func (r *SecretRedactor) RedactHeader(hdr http.Header) bool {
 	return r.inner.RedactHeader(hdr)
 }
 
-// StreamRedactor incrementally redacts a streamed response body with bounded holdback.
-type StreamRedactor struct {
-	inner *streamRedactor
-}
-
-// NewStreamRedactor constructs a StreamRedactor backed by r.
-func NewStreamRedactor(r *SecretRedactor) *StreamRedactor {
-	var inner *secretRedactor
-	if r != nil {
-		inner = r.inner
-	}
-	return &StreamRedactor{inner: newStreamRedactor(inner)}
-}
-
-// Process appends chunk and returns safe redacted bytes ready to emit now.
-func (s *StreamRedactor) Process(chunk []byte) ([]byte, bool) {
-	return s.inner.Process(chunk)
-}
-
-// Flush emits remaining held-back bytes at clean EOF and clears internal
-// state. It reports whether it redacted a secret that was still held back,
-// which happens when a chunk ended right after a form that a longer form of
-// the secret could have extended.
-func (s *StreamRedactor) Flush() ([]byte, bool) {
-	return s.inner.Flush()
-}
-
-// Clear scrubs retained holdback bytes from memory.
-func (s *StreamRedactor) Clear() {
-	s.inner.Clear()
-}
-
-// CopySanitizedRequestHeaders copies request headers, excluding hop-by-hop, credential, and range headers.
-func CopySanitizedRequestHeaders(dst, src http.Header) {
-	copySanitizedRequestHeaders(dst, src)
-}
-
 // CopySanitizedResponseHeaders copies non-hop-by-hop headers from src to dst.
 func CopySanitizedResponseHeaders(dst, src http.Header) {
 	copySanitizedResponseHeaders(dst, src)
