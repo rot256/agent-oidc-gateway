@@ -685,8 +685,8 @@ func validateLoadedGeneration(wsPath, genID string, privKey *mldsa.PrivateKey, r
 
 // stageAndPublishGenerationLocked stages a complete new generation (key.pem,
 // record.json, cfg/), fsyncs everything, and atomically publishes `current` in
-// one rename. Prior generation files (including cfg/) remain intact on disk for
-// delayed readers while LoadGeneration immediately rejects any non-current ID.
+// one rename. A non-current directory can be either an interrupted stage or a
+// retired generation.
 // Caller must hold LockExclusive.
 func (w *Workspace) stageAndPublishGenerationLocked(genID string, keyPEM []byte, rec GenerationRecord) (*LoadedGeneration, error) {
 	if err := validateGenerationID(genID); err != nil {
@@ -758,6 +758,47 @@ func (w *Workspace) stageAndPublishGenerationLocked(genID string, keyPEM []byte,
 	}
 
 	return loaded, nil
+}
+
+// pruneGenerationsLocked removes retired generations and abandoned enrollment
+// stages. Caller must hold LockExclusive throughout the scan and deletion.
+func (w *Workspace) pruneGenerationsLocked() error {
+	current, err := w.CurrentGenerationID()
+	if err != nil && !errors.Is(err, ErrNotEnrolled) {
+		return err
+	}
+	gensPath := filepath.Join(w.Path, gensDirName)
+	gensFD, err := openPruneDirAt(w.dirFD, gensDirName)
+	if err != nil {
+		return fmt.Errorf("open %q for cleanup: %w", gensPath, err)
+	}
+	defer syscall.Close(gensFD)
+	var gensStat syscall.Stat_t
+	if err := syscall.Fstat(gensFD, &gensStat); err != nil {
+		return fmt.Errorf("stat %q: %w", gensPath, err)
+	}
+	if err := validatePrivateDirStat(gensPath, gensStat, uint32(os.Geteuid())); err != nil {
+		return err
+	}
+
+	names, err := listDirNamesAt(gensFD)
+	if err != nil {
+		return fmt.Errorf("list %q: %w", gensPath, err)
+	}
+	var pruneErr error
+	for _, name := range names {
+		if name == current || validateGenerationID(name) != nil {
+			continue
+		}
+		err := removeGenerationEntryAt(gensFD, name, uint64(gensStat.Dev), true)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			pruneErr = errors.Join(pruneErr, fmt.Errorf("remove %q: %w", filepath.Join(gensPath, name), err))
+		}
+	}
+	if err := syscall.Fsync(gensFD); err != nil {
+		pruneErr = errors.Join(pruneErr, fmt.Errorf("fsync %q: %w", gensPath, err))
+	}
+	return pruneErr
 }
 
 // updateGenerationRecordLocked atomically replaces record.json for genID ONLY

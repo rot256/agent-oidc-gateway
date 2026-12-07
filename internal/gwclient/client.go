@@ -221,10 +221,11 @@ type apiErrorEnvelope struct {
 
 // InitOptions configures Init (gw init [--name <slug>]).
 type InitOptions struct {
-	Cwd    string
-	Slug   string // optional; defaults to normalized workspace basename
-	Getenv GetenvFunc
-	Now    func() time.Time
+	Cwd      string
+	Slug     string // optional; defaults to normalized workspace basename
+	Getenv   GetenvFunc
+	Now      func() time.Time
+	Warnings io.Writer // optional destination for cleanup warnings
 }
 
 // InitResult reports the public metadata of a completed enrollment.
@@ -513,23 +514,23 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 	}
 	defer lock.Unlock()
 
-	var (
-		expectedIssuerSPKI string
-		replaced           bool
-	)
-
 	existing, loadErr := ws.loadCurrentGenerationLocked()
-	switch {
-	case errors.Is(loadErr, ErrNotEnrolled):
-		// Fresh workspace, proceed directly to enrollment.
-	case loadErr != nil:
+	replaced := loadErr == nil
+	if loadErr != nil && !errors.Is(loadErr, ErrNotEnrolled) {
 		return InitResult{}, fmt.Errorf("existing workspace state is invalid: %w", loadErr)
-	default:
-		replaced = true
-		var checkErr error
-		expectedIssuerSPKI, checkErr = checkReplacementEligibleLocked(ctx, ws, existing, endpoint, token, nowFn)
-		if checkErr != nil {
-			return InitResult{}, checkErr
+	}
+
+	// Leave room for only one new stage. Refuse before contacting the
+	// gateway if prior cleanup still cannot remove retired generations.
+	if err := ws.pruneGenerationsLocked(); err != nil {
+		return InitResult{}, fmt.Errorf("cannot enroll until old workspace identities are cleaned up: %s. Unmount anything mounted there and remove leftover generations manually", SanitizeDisplayText(err.Error()))
+	}
+
+	var expectedIssuerSPKI string
+	if replaced {
+		expectedIssuerSPKI, err = checkReplacementEligibleLocked(ctx, ws, existing, endpoint, token, nowFn)
+		if err != nil {
+			return InitResult{}, err
 		}
 	}
 
@@ -580,6 +581,10 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 	loaded, err := ws.stageAndPublishGenerationLocked(genID, keyPEM, rec)
 	if err != nil {
 		return InitResult{}, err
+	}
+
+	if err := ws.pruneGenerationsLocked(); err != nil && opts.Warnings != nil {
+		fmt.Fprintf(opts.Warnings, "gw: warning: could not remove old workspace identities (%s)\n", SanitizeDisplayText(err.Error()))
 	}
 
 	return InitResult{

@@ -14,11 +14,11 @@ import (
 )
 
 const (
-	// MaxWorkspaceConfigFiles caps distinct generated config files across all
-	// generations in a workspace. Never evicted by age/LRU.
+	// MaxWorkspaceConfigFiles caps distinct generated config files in the
+	// active generation. Never evicted by age/LRU.
 	MaxWorkspaceConfigFiles = 256
-	// MaxWorkspaceConfigBytes caps total generated config bytes across all
-	// generations in a workspace (32 MiB). Never evicted by age/LRU.
+	// MaxWorkspaceConfigBytes caps total generated config bytes in the
+	// active generation (32 MiB). Never evicted by age/LRU.
 	MaxWorkspaceConfigBytes int64 = 32 << 20
 )
 
@@ -26,7 +26,7 @@ var (
 	// ErrConfigCapacityExceeded is returned when publishing a new unique
 	// generated config would exceed MaxWorkspaceConfigFiles or
 	// MaxWorkspaceConfigBytes. Existing files are never modified or evicted.
-	ErrConfigCapacityExceeded = errors.New("workspace generated config capacity reached; clean up retired generations or recreate workspace")
+	ErrConfigCapacityExceeded = errors.New("workspace generated config capacity reached")
 )
 
 // ConfigLimits allows tests to override the default 256-file / 32 MiB caps.
@@ -129,19 +129,19 @@ func (w *Workspace) putGeneratedConfig(ctx context.Context, genID, configType st
 	absPath := filepath.Join(w.Path, gensDirName, genID, cfgDirName, filename)
 
 	// Hold exclusive workspace lock for reuse check, abandoned temp cleanup,
-	// workspace-wide capacity accounting, and single-syscall RENAME_NOREPLACE.
+	// active-generation capacity accounting, and single-syscall RENAME_NOREPLACE.
 	exLock, err := w.LockExclusiveContext(ctx)
 	if err != nil {
 		return "", err
 	}
 	defer exLock.Unlock()
 
-	reused, reuseErr := w.tryReuseConfigLocked(genID, filename, content)
-	if reuseErr != nil {
-		return "", reuseErr
+	current, err := w.CurrentGenerationID()
+	if err != nil {
+		return "", err
 	}
-	if reused {
-		return absPath, nil
+	if genID != current {
+		return "", ErrGenerationRetired
 	}
 
 	gensFD, err := openPrivateSubdir(w.dirFD, gensDirName)
@@ -149,14 +149,6 @@ func (w *Workspace) putGeneratedConfig(ctx context.Context, genID, configType st
 		return "", err
 	}
 	defer syscall.Close(gensFD)
-
-	totalFiles, totalBytes, err := countAndCleanWorkspaceConfigsLocked(gensFD)
-	if err != nil {
-		return "", err
-	}
-	if totalFiles+1 > maxFiles || totalBytes+int64(len(content)) > maxBytes {
-		return "", fmt.Errorf("%w: %d/%d files, %d/%d bytes", ErrConfigCapacityExceeded, totalFiles, maxFiles, totalBytes, maxBytes)
-	}
 
 	genFD, err := openPrivateSubdir(gensFD, genID)
 	if err != nil {
@@ -169,6 +161,22 @@ func (w *Workspace) putGeneratedConfig(ctx context.Context, genID, configType st
 		return "", err
 	}
 	defer syscall.Close(cfgFD)
+
+	err = verifyPrivateFileContentAtMode(cfgFD, filename, content, generatedConfigMode(filename))
+	if err == nil {
+		return absPath, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+
+	totalFiles, totalBytes, err := countAndCleanGenerationConfigsLocked(cfgFD)
+	if err != nil {
+		return "", err
+	}
+	if totalFiles+1 > maxFiles || totalBytes+int64(len(content)) > maxBytes {
+		return "", fmt.Errorf("%w: %d/%d files, %d/%d bytes", ErrConfigCapacityExceeded, totalFiles, maxFiles, totalBytes, maxBytes)
+	}
 
 	tmpName, err := writeExclusiveTempAtMode(cfgFD, ".tmp.", content, generatedConfigMode(filename))
 	if err != nil {
@@ -196,106 +204,44 @@ func (w *Workspace) putGeneratedConfig(ctx context.Context, genID, configType st
 	return absPath, nil
 }
 
-func (w *Workspace) tryReuseConfigLocked(genID, filename string, expected []byte) (bool, error) {
-	gensFD, err := openPrivateSubdir(w.dirFD, gensDirName)
+// countAndCleanGenerationConfigsLocked counts the active generation's config
+// files and removes temp files left by crashed writers under the workspace lock.
+func countAndCleanGenerationConfigsLocked(cfgFD int) (files int, totalBytes int64, err error) {
+	entries, err := listDirNamesAt(cfgFD)
 	if err != nil {
-		return false, err
-	}
-	defer syscall.Close(gensFD)
-
-	genFD, err := openPrivateSubdir(gensFD, genID)
-	if err != nil {
-		return false, err
-	}
-	defer syscall.Close(genFD)
-
-	cfgFD, err := openPrivateSubdir(genFD, cfgDirName)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
-		}
-		return false, err
-	}
-	defer syscall.Close(cfgFD)
-
-	err = verifyPrivateFileContentAtMode(cfgFD, filename, expected, generatedConfigMode(filename))
-	if err == nil {
-		return true, nil
-	}
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	return false, err
-}
-
-// countAndCleanWorkspaceConfigsLocked removes any abandoned .tmp.* staging
-// files left by crashed writers (safe because the caller holds the exclusive
-// workspace lock) and counts all valid generated config files and bytes across
-// every generation in the workspace.
-func countAndCleanWorkspaceConfigsLocked(gensFD int) (files int, totalBytes int64, err error) {
-	genNames, err := listDirNamesAt(gensFD)
-	if err != nil {
-		return 0, 0, fmt.Errorf("list generations: %w", err)
+		return 0, 0, err
 	}
 	euid := uint32(os.Geteuid())
-	for _, genName := range genNames {
-		if validateGenerationID(genName) != nil {
+	cleanedAny := false
+	for _, entry := range entries {
+		if strings.HasPrefix(entry, ".tmp.") {
+			if err := syscall.Unlinkat(cfgFD, entry); err != nil && !errors.Is(err, syscall.ENOENT) {
+				return 0, 0, fmt.Errorf("remove abandoned config temp %s: %w", entry, err)
+			}
+			cleanedAny = true
 			continue
 		}
-		genFD, err := openPrivateSubdir(gensFD, genName)
+		// Open with O_NONBLOCK before fstat so a FIFO cannot hang while holding the flock.
+		fd, err := syscall.Openat(cfgFD, entry, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
 		if err != nil {
+			return 0, 0, rejectPath("inspect generated config %s: %v", entry, err)
+		}
+		var st syscall.Stat_t
+		statErr := syscall.Fstat(fd, &st)
+		_ = syscall.Close(fd)
+		if statErr != nil {
+			return 0, 0, statErr
+		}
+		if err := validatePrivateFileMode(entry, st, euid, generatedConfigMode(entry)); err != nil {
 			return 0, 0, err
 		}
-		cfgFD, cfgErr := openPrivateSubdir(genFD, cfgDirName)
-		_ = syscall.Close(genFD)
-		if cfgErr != nil {
-			if errors.Is(cfgErr, os.ErrNotExist) {
-				continue
-			}
-			return 0, 0, cfgErr
+		files++
+		totalBytes += st.Size
+	}
+	if cleanedAny {
+		if err := syscall.Fsync(cfgFD); err != nil {
+			return 0, 0, fmt.Errorf("fsync cfg directory after temp cleanup: %w", err)
 		}
-		entries, listErr := listDirNamesAt(cfgFD)
-		if listErr != nil {
-			_ = syscall.Close(cfgFD)
-			return 0, 0, listErr
-		}
-		cleanedAny := false
-		for _, entry := range entries {
-			if strings.HasPrefix(entry, ".tmp.") {
-				if unlinkErr := syscall.Unlinkat(cfgFD, entry); unlinkErr != nil && !errors.Is(unlinkErr, syscall.ENOENT) {
-					_ = syscall.Close(cfgFD)
-					return 0, 0, fmt.Errorf("remove abandoned config temp %s/%s: %w", genName, entry, unlinkErr)
-				}
-				cleanedAny = true
-				continue
-			}
-			// Open with O_NONBLOCK before fstat so a FIFO cannot hang while holding the flock.
-			fd, openErr := syscall.Openat(cfgFD, entry, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
-			if openErr != nil {
-				_ = syscall.Close(cfgFD)
-				return 0, 0, rejectPath("inspect generated config %s/%s: %v", genName, entry, openErr)
-			}
-			var st syscall.Stat_t
-			statErr := syscall.Fstat(fd, &st)
-			_ = syscall.Close(fd)
-			if statErr != nil {
-				_ = syscall.Close(cfgFD)
-				return 0, 0, statErr
-			}
-			if err := validatePrivateFileMode(entry, st, euid, generatedConfigMode(entry)); err != nil {
-				_ = syscall.Close(cfgFD)
-				return 0, 0, err
-			}
-			files++
-			totalBytes += st.Size
-		}
-		if cleanedAny {
-			if syncErr := syscall.Fsync(cfgFD); syncErr != nil {
-				_ = syscall.Close(cfgFD)
-				return 0, 0, fmt.Errorf("fsync cfg directory after temp cleanup: %w", syncErr)
-			}
-		}
-		_ = syscall.Close(cfgFD)
 	}
 	return files, totalBytes, nil
 }

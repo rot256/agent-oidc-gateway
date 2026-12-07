@@ -39,18 +39,36 @@ func (b cachedBearer) reusable(now time.Time, grants string) bool {
 		margin > 0 && !now.Before(b.IssuedAt) && now.Before(b.ExpiresAt.Add(-margin))
 }
 
-// fixedBearerBatch takes one generation lock for all audiences used by a
-// handoff. The lock descriptor closes on a successful exec.
+// fixedBearerBatch holds the workspace shared lock to prevent pruning and
+// one generation lock for all audiences used by a handoff. Both descriptors
+// close on a successful exec.
 type fixedBearerBatch struct {
-	session  *GatewaySession
-	lock     *WorkspaceLock
-	cache    map[string]cachedBearer
-	previous []byte
-	minted   []string
-	staged   bool
+	session       *GatewaySession
+	lock          *WorkspaceLock
+	workspaceLock *WorkspaceLock
+	cache         map[string]cachedBearer
+	previous      []byte
+	minted        []string
+	staged        bool
 }
 
-func (s *GatewaySession) openFixedBearerBatch(ctx context.Context) (*fixedBearerBatch, error) {
+func (s *GatewaySession) openFixedBearerBatch(ctx context.Context) (_ *fixedBearerBatch, err error) {
+	workspaceLock, err := s.Workspace.LockSharedContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			_ = workspaceLock.Unlock()
+		}
+	}()
+	current, err := s.Workspace.CurrentGenerationID()
+	if err != nil {
+		return nil, err
+	}
+	if current != s.generation().ID {
+		return nil, ErrGenerationRetired
+	}
 	gensFD, err := openPrivateSubdir(s.Workspace.dirFD, gensDirName)
 	if err != nil {
 		return nil, err
@@ -69,7 +87,7 @@ func (s *GatewaySession) openFixedBearerBatch(ctx context.Context) (*fixedBearer
 		_ = lock.Unlock()
 		return nil, err
 	}
-	return &fixedBearerBatch{session: s, lock: lock, cache: cache, previous: previous}, nil
+	return &fixedBearerBatch{session: s, lock: lock, workspaceLock: workspaceLock, cache: cache, previous: previous}, nil
 }
 
 // migrateBearerCaches removes the legacy secret files on the first open
@@ -256,6 +274,7 @@ func (p *fixedBearerBatch) finish(ctx context.Context, delivered bool) {
 		}
 	}
 	_ = p.lock.Unlock()
+	_ = p.workspaceLock.Unlock()
 	p.lock = nil
 }
 

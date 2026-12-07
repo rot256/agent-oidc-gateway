@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func createValidTestWorkspace(t *testing.T, stateDir string) *Workspace {
@@ -566,6 +568,10 @@ func TestFIFOsRejectedWithoutHanging(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if err := writeFileAtomicAt(ws.dirFD, currentFilename, []byte(genID+"\n")); err != nil {
+		t.Fatal(err)
+	}
+
 	// 1. FIFO inside cfg/ must be rejected promptly during PutGeneratedConfig.
 	cfgFIFO := filepath.Join(cfgDir, "evil.cfg")
 	if err := syscall.Mkfifo(cfgFIFO, 0o600); err != nil {
@@ -618,11 +624,11 @@ func TestContentAddressedConfigStore(t *testing.T) {
 	defer ws.Close()
 
 	gen1 := "0123456789abcdef0123456789abcdef"
-	gen2 := "fedcba9876543210fedcba9876543210"
-	for _, g := range []string{gen1, gen2} {
-		if err := os.MkdirAll(filepath.Join(ws.Path, "gens", g, "cfg"), 0o700); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.MkdirAll(filepath.Join(ws.Path, "gens", gen1, "cfg"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomicAt(ws.dirFD, currentFilename, []byte(gen1+"\n")); err != nil {
+		t.Fatal(err)
 	}
 
 	// Simulate an abandoned .tmp.* staging file left by a crashed process
@@ -713,10 +719,9 @@ func TestContentAddressedConfigStore(t *testing.T) {
 		}
 	}
 
-	// Capacity refusal across generations does NOT touch or evict existing files,
-	// while still permitting reuse of already-stored content.
+	// Capacity refusal leaves existing files available for reuse.
 	limits := ConfigLimits{MaxFiles: 3, MaxBytes: 1024}
-	_, err = ws.PutGeneratedConfigWithLimits(gen2, "ca-bundle", []byte("-----BEGIN CERTIFICATE-----\n"), limits)
+	_, err = ws.PutGeneratedConfigWithLimits(gen1, "ca-bundle", []byte("-----BEGIN CERTIFICATE-----\n"), limits)
 	if !errors.Is(err, ErrConfigCapacityExceeded) {
 		t.Fatalf("expected ErrConfigCapacityExceeded, got %v", err)
 	}
@@ -746,4 +751,66 @@ func TestContentAddressedConfigStore(t *testing.T) {
 		t.Fatalf("expected ErrPathRejected for hardlinked config file, got %v", err)
 	}
 	_ = os.Remove(hardlinkTarget)
+}
+
+func TestPruneRefusesOtherDevice(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "retired")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	key := filepath.Join(target, keyFilename)
+	if err := os.WriteFile(key, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fd, st, err := openDirNoFollow(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(fd)
+
+	if err := removeGenerationEntryAt(fd, "retired", uint64(st.Dev)^1, true); !errors.Is(err, syscall.EXDEV) {
+		t.Fatalf("prune with different device = %v, want EXDEV", err)
+	}
+	if _, err := os.Stat(key); err != nil {
+		t.Fatalf("prune touched the other device: %v", err)
+	}
+}
+
+func TestPruneRefusesNestedBindMount(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source")
+	target := filepath.Join(dir, "retired", "mount")
+	for _, path := range []string{source, target} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := filepath.Join(source, keyFilename)
+	if err := os.WriteFile(key, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Mount(source, target, "", unix.MS_BIND, ""); err != nil {
+		if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.ENOSYS) {
+			t.Skipf("bind mount unavailable: %v", err)
+		}
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := unix.Unmount(target, 0); err != nil {
+			t.Errorf("unmount: %v", err)
+		}
+	})
+
+	fd, st, err := openDirNoFollow(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(fd)
+	if err := removeGenerationEntryAt(fd, "retired", uint64(st.Dev), true); !errors.Is(err, syscall.EXDEV) {
+		t.Fatalf("prune with same-device bind mount = %v, want EXDEV", err)
+	}
+	if _, err := os.Stat(key); err != nil {
+		t.Fatalf("prune touched the bind mount source: %v", err)
+	}
 }
