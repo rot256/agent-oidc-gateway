@@ -31,8 +31,6 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 )
@@ -207,13 +205,8 @@ func generateNamespaceID() (string, error) {
 }
 
 func validateClientName(name string) error {
-	if name == "" || !utf8.ValidString(name) || strings.TrimSpace(name) != name {
+	if !agentpki.ValidClientName(name) {
 		return fmt.Errorf("namestore: invalid client name %q", name)
-	}
-	for _, r := range name {
-		if unicode.IsControl(r) || unicode.IsSpace(r) {
-			return fmt.Errorf("namestore: invalid client name %q", name)
-		}
 	}
 	return nil
 }

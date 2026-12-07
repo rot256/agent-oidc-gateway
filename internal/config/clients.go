@@ -9,11 +9,10 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 )
 
@@ -143,18 +142,6 @@ func HashClientToken(token string) string {
 	return ClientTokenHashPrefix + hex.EncodeToString(sum[:])
 }
 
-func validateClientName(name string) error {
-	if name == "" || !utf8.ValidString(name) || strings.TrimSpace(name) != name {
-		return fmt.Errorf("invalid client name %q", name)
-	}
-	for _, r := range name {
-		if unicode.IsControl(r) || unicode.IsSpace(r) {
-			return fmt.Errorf("invalid client name %q", name)
-		}
-	}
-	return nil
-}
-
 const DefaultMaxClientSessions = 128
 
 func (c ClientConfig) SessionLimit() int {
@@ -174,8 +161,8 @@ func (c *Config) validateClients() error {
 	seenDigests := make(map[[32]byte]string, len(names))
 	for _, name := range names {
 		client := c.Clients[name]
-		if err := validateClientName(name); err != nil {
-			return fmt.Errorf("config: clients: %w", err)
+		if !agentpki.ValidClientName(name) {
+			return fmt.Errorf("config: clients: invalid client name %q", name)
 		}
 		if client.MaxSessions < 0 {
 			return fmt.Errorf("config: clients.%s.max_sessions must not be negative", name)

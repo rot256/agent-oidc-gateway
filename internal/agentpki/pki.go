@@ -289,16 +289,18 @@ func FloorWholeSecond(t time.Time) time.Time {
 	return time.Unix(t.Unix(), 0).UTC()
 }
 
-func validateClientName(name string) error {
-	if name == "" || !utf8.ValidString(name) || strings.TrimSpace(name) != name {
-		return fmt.Errorf("agentpki: invalid client name %q", name)
+// ValidClientName reports whether name is a valid configured client identifier:
+// non-empty valid UTF-8 containing no Unicode whitespace or control characters.
+func ValidClientName(name string) bool {
+	if name == "" || !utf8.ValidString(name) {
+		return false
 	}
 	for _, r := range name {
 		if unicode.IsControl(r) || unicode.IsSpace(r) {
-			return fmt.Errorf("agentpki: invalid client name %q", name)
+			return false
 		}
 	}
-	return nil
+	return true
 }
 
 // DecodeStrictPEMBlocks parses 1..maxBlocks strict PEM blocks of expectedType
@@ -931,8 +933,8 @@ func VerifyLeafIdentity(leaf, issuer *x509.Certificate, claims IdentityClaims, n
 	if err := VerifyLeafChain(leaf, issuer, now); err != nil {
 		return SealedPrincipal{}, err
 	}
-	if err := validateClientName(claims.Client); err != nil {
-		return SealedPrincipal{}, err
+	if !ValidClientName(claims.Client) {
+		return SealedPrincipal{}, fmt.Errorf("agentpki: invalid client name %q", claims.Client)
 	}
 	if leaf.Subject.CommonName != claims.Name {
 		return SealedPrincipal{}, errors.New("agentpki: leaf CN does not match stored identity")
