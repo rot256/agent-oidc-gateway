@@ -1,28 +1,51 @@
 # Set up a workspace identity
 
-Get the agent HTTPS origin, server public-key pin, and bootstrap token from
-the gateway owner. Keep the token and the workspace private key out of command
-arguments, logs, and version control. Verify both the hostname and the supplied
-pin before sending the token or presenting a client certificate.
+Get the agent HTTPS origin (`GW_ORIGIN`), pinned server leaf certificate PEM
+path (`GW_SERVER_CERT`), and bootstrap token (`GW_CLIENT_TOKEN_FILE` or
+`GW_CLIENT_TOKEN`) from the gateway operator, then enroll the workspace with
+`gw init`:
 
-1. Generate a workspace ML-DSA-65 key and a signed PEM certificate request.
+```sh
+export GW_ORIGIN=https://gateway.example:8443
+export GW_SERVER_CERT=/etc/gateway/gateway.crt
+GW_CLIENT_TOKEN_FILE=/run/secrets/gw_token gw init
+```
+
+Pass `--name <slug>` to choose the workspace name prefix (1–40 lowercase ASCII
+letters, digits, and hyphens); the gateway appends an eight-digit suffix. Keep
+the bootstrap token and `.gw/` private key out of command arguments, logs, and
+version control. `gw` strips bootstrap token variables from every child process
+it launches.
+
+`gw` stores workspace state in `GW_DIR` when set, or otherwise walks upward from
+the working directory to find `.gw` (stopping at `GW_CEILING_DIRECTORIES`). On
+subsequent commands, `gw` authenticates with mutual TLS and renews the leaf
+certificate automatically on demand up to `enrollment_expires_at` (shown by
+`gw caps` and `gw status`). Renewal keeps the same name, key, and active grants.
+
+When an enrollment expires, is disabled, or points to a different origin or
+rotated client CA, run `gw init` again to enroll a new identity. `gw init`
+removes superseded workspace keys and their generated configuration; running
+`gw aws` or `gw run` afterward generates fresh AWS configuration for the new
+identity (recreate any tool settings you saved inside a prior isolated AWS
+home). If `gw init` reports a leftover generation it cannot remove, clear any
+mount under the reported path and remove that generation before retrying.
+
+## HTTP API
+
+Direct API clients must verify both the server hostname and the pinned server
+leaf public key before sending the bootstrap token or presenting a client
+certificate:
+
+1. Generate an ML-DSA-65 private key and a signed PEM PKCS#10 CSR.
 2. Send `POST /gw/v1/enroll` with `Authorization: Bearer <bootstrap-token>` and
-   JSON `{"origin":"https://gateway.example","slug":"workspace","csr":"<PEM CSR>"}`.
-   The gateway chooses the numeric suffix of the workspace name.
-3. Save the returned `certificate` next to its private key. Use both as client
-   TLS credentials. Do not send the bootstrap token on subsequent calls.
-4. Send `POST /gw/v1/renew` with the current certificate and `{}` before the
-   certificate expires. If `renewed` is true, replace the leaf certificate.
-   A renewal keeps the same name, key, and grants.
-
-`GET /gw/v1/capabilities` returns the current leaf's `not_before` and
-`not_after` and the separate `enrollment_expires_at` deadline. Renewal cannot
-extend the enrollment deadline.
-
-After `gw init` replaces an enrollment, it removes superseded workspace keys
-and their generated configuration. Running `gw run` afterwards rewires AWS for
-the new generation. Recreate any tool settings you saved inside the prior
-isolated AWS home.
-
-If `gw init` reports a leftover generation it cannot remove, clear any mount
-under the reported path and remove that generation before retrying enrollment.
+   JSON `{"origin":"https://gateway.example:8443","slug":"workspace","csr":"<PEM CSR>"}`.
+   (`POST /gw/v1/enroll/check` with `{"origin":"..."}` verifies the bootstrap
+   token and returns the current client issuer SPKI digest without allocating a
+   name.)
+3. Save the returned `certificate` with its private key and present them via
+   client TLS on subsequent `/gw/v1/*` requests without the bootstrap token.
+4. Send `POST /gw/v1/renew` with the current client certificate and `{}` before
+   `not_after`. If `renewed` is true, replace the leaf certificate.
+   `GET /gw/v1/capabilities` reports `not_before`, `not_after`, and
+   `enrollment_expires_at`; renewal cannot extend `enrollment_expires_at`.

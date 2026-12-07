@@ -1,39 +1,61 @@
 # Fixed bearers
 
-For command-line use, see [Run programs](/gw/v1/docs/run) for forwarding
-references. Upgrade the gateway before updating clients
-to a version that retrieves cached bearer values.
+Use `gw run` (or `gw hcloud`) to pass short-lived forwarding, Cloudflare, and
+Hetzner project bearers to programs without writing tokens to disk:
 
-For a tool that uses a bearer token, send `POST /gw/v1/bearers` with your client certificate. Set the JSON field `audience` to one of these values.
+```sh
+gw request token:use=example@https://api.example.com --wait
+EXAMPLE_TOKEN=gwref:token/example@https://api.example.com \
+  GW_CA_FILE=/etc/gateway/ca.crt \
+  gw run my-client
 
-- `token/example@https://api.example.com` selects a configured secret and its exact HTTPS destination.
-- `cloudflare/dns@zone.example` selects a configured scope and zone. Use `account` for an account-level scope.
-- `hetzner/example` selects a Hetzner project. Use one bearer for both Cloud and Storage Boxes. Each operation uses the live grants for that identity and project. The optional JSON field `grant_id` restricts the bearer to one of those grants. Forwarding and Cloudflare always use one grant, and `grant_id` can select it.
+gw request cloudflare:dns-edit=zone.example --wait
+CF_API_TOKEN=gwref:cloudflare/dns-edit@zone.example \
+  GW_CA_FILE=/etc/gateway/ca.crt \
+  gw run my-cf-tool
 
-The response contains `id`, `token`, and `expires_at`. Delete an unused bearer with `DELETE /gw/v1/bearers/{id}` using the same enrolled identity. Up to 64 bearers may be live at once. If issuance returns 429, use `Retry-After` or delete an unused bearer.
+gw request hcloud:read=staging --wait
+GW_HCLOUD_PROJECT=staging GW_CA_FILE=/etc/gateway/ca.crt gw run terraform plan
+```
 
-Check a bearer with `GET /gw/v1/bearers/{id}?audience=<encoded-audience>`
-using the issuing identity and egress IP. A live match returns
-`expires_at`. Add `include=value` to retrieve the live bearer value in
-`token`. An unavailable bearer or a mismatched identity, egress IP, or
-audience returns 404.
+For each `gwref:token/...` or `gwref:cloudflare/...` environment variable
+`<NAME>`, `gw run` supplies the bearer in `<NAME>`, the forwarding base URL in
+`<NAME>_GW_URL`, and (when `GW_CA_FILE` names a PEM file rather than `system`)
+the generated CA bundle path in `<NAME>_GW_CA_FILE`. The workspace caches only
+non-secret bearer IDs and expiries and retrieves live values over mTLS on reuse.
+See [Run programs](/gw/v1/docs/run) and [Hetzner tools](/gw/v1/docs/hcloud) for
+complete `gw run` details. Upgrade the gateway before updating clients to a
+version that retrieves cached bearer values.
 
-Use the same egress and IP address family for issuance and proxy requests.
-The gateway binds the bearer to the IP it sees on the TLS connection and
-ignores forwarded-IP headers. Clients behind a shared NAT or CONNECT proxy
-may share that IP. Anyone who obtains the token can use it from that egress.
-Changing egress or switching between IPv4 and IPv6 can cause a 401. Use the
-gateway service's trusted TLS CA in the consuming tool.
+## HTTP API
 
-- For forwarding, send requests to `/fwd/https/<upstream-host[:port]>/<upstream-path>` with the token in the configured injection header. For Cloudflare use `Authorization: Bearer <token>` and the Cloudflare API host.
-- For Hetzner Cloud, use `/hcloud/<project>/v1`. For Hetzner Storage Boxes, use `/hetzner/<project>/v1`. Send `Authorization: Bearer <token>`.
+Direct API clients issue a bearer by sending `POST /gw/v1/bearers` with the
+workspace client certificate and JSON `audience` set to one of:
 
-The bearer expires at the earliest of its server TTL, the issuing certificate's
-expiry, and the enrollment deadline. For a bearer restricted to one grant, its
-grant deadline at issuance also caps expiry. The default TTL is two hours and
-the operator can lower it with `lifetimes.derived_ttl`.
+- `token/example@https://api.example.com` — configured secret and exact HTTPS destination.
+- `cloudflare/dns@zone.example` — configured Cloudflare scope and zone (or `account` for an account-level scope).
+- `hetzner/example` — Hetzner project covering both Cloud and Storage Boxes. Each operation checks the identity's live grants for that project. Optional `"grant_id"` restricts a bearer to one grant (forwarding and Cloudflare always bind to one grant).
 
-Deleting the bearer or ending the identity's authority stops active proxy use.
-Releasing or revoking a grant, or letting it expire, ends operations that use
-that grant. A project-wide bearer stops working when its last matching grant
-ends.
+The response contains `id`, `token`, and `expires_at`. Delete an unused bearer
+with `DELETE /gw/v1/bearers/{id}` using the same enrolled identity. Up to 64
+bearers may be live at once per identity; on HTTP 429, honor `Retry-After` or
+delete an unused bearer.
+
+Check a cached bearer with `GET /gw/v1/bearers/{id}?audience=<encoded-audience>`
+from the issuing identity and egress IP (`expires_at` is returned; add
+`include=value` to also receive `token`, or 404 on mismatch or expiry).
+
+Use the same egress and IP address family for issuance and proxy requests. The
+gateway binds each bearer to the TLS connection peer IP (ignoring forwarded-IP
+headers); changing egress or switching between IPv4 and IPv6 returns HTTP 401,
+and clients sharing a NAT or CONNECT proxy share that IP binding. Configure the
+consuming HTTP client to trust the gateway service TLS CA:
+
+- Forwarding requests go to `/fwd/https/<upstream-host[:port]>/<upstream-path>` with the bearer in the secret's configured injection header. Cloudflare requests use the advertised Cloudflare API base URL with `Authorization: Bearer <token>`.
+- Hetzner Cloud requests go to `/hcloud/<project>/v1` and Hetzner Storage Boxes requests go to `/hetzner/<project>/v1` with `Authorization: Bearer <token>`.
+
+Each bearer expires at the earliest of the server `derived_ttl` (default 2 hours),
+the issuing client certificate's expiry, the enrollment deadline, and (when
+restricted to one grant) that grant's deadline at issuance. Deleting the bearer,
+releasing or revoking its backing grants, or ending the identity's authority
+stops active proxy use immediately.

@@ -38,8 +38,8 @@ const (
 type CallMode int
 
 const (
-	// CallModeControl is for gw's own control verbs (whoami, request, status,
-	// release, caps, docs) already using an enrolled identity.
+	// CallModeControl is for gw's own control verbs (request, status, release,
+	// caps, docs, tokenize) already using an enrolled identity.
 	CallModeControl CallMode = iota
 	// CallModeWrapper is for named tool wrappers, gw run, and protocol helpers.
 	// Advisory renewal failures continue silently and enrollment expiry warnings

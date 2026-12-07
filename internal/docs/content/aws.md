@@ -1,14 +1,19 @@
 # AWS credentials
 
-Run AWS commands with `gw aws` or `gw run aws`. AWS fetches gateway
-credentials when a command needs them. By default, one credential covers
-your live AWS grants when they use the same template and source IP binding.
-If you hold overlapping grants for the same target and IP, the gateway uses
-the one with the latest deadline.
+Request an `aws:assume` grant (naming a template from `gw caps`, or
+`TEMPLATE@EXACT-RESOURCE-ARN` to narrow to one resource), then run AWS commands
+with `gw aws` or `gw run`:
 
 ```sh
+gw request aws:assume=read@arn:aws:s3:::example-bucket/object --wait
 gw aws sts get-caller-identity --region us-east-1
 ```
+
+AWS fetches gateway credentials lazily when a command needs them. By default,
+one credential covers your live AWS grants when they share the same template and
+source IP binding (using the latest deadline when overlapping grants cover the
+same target and IP). To select one grant explicitly, set `GW_AWS_TARGET` and, if
+needed, `GW_AWS_SOURCE_IP`.
 
 Unlike native `aws`, `gw aws` uses an isolated home and a read-only default
 profile. It does not read or modify your AWS config, credentials, or cached
@@ -19,14 +24,19 @@ for the CLI region. Set an endpoint with `--endpoint-url`,
 unchanged. Paths your shell expands before calling `gw aws`, such as
 `~/upload.txt`, are also unchanged.
 
-To select one grant, set `GW_AWS_TARGET` and, if needed, `GW_AWS_SOURCE_IP`.
+If grants use different templates or source IP bindings, or if their combined
+policy exceeds STS's 2,048-character or packed size limit, the gateway lists
+targets and IPs you can select with `GW_AWS_TARGET` (and `GW_AWS_SOURCE_IP`).
+Run `gw caps` for the full list of configured `aws_templates` and `live_grants`.
 
-If grants use different templates or source IP bindings, the gateway lists
-targets and IPs you can select. It also asks you to select a target if the
-combined policy exceeds STS's 2,048-character or packed size limit. Run
-`gw caps` for the full list of live grants.
+When a template has `source_ip_from_agent` enabled, pass `--source-ip <ip>` or
+`--source-ip auto` on `gw request`:
 
-`gw request --source-ip auto` looks up the public IPv4 address seen by
+```sh
+gw request aws:assume=readonly --source-ip auto --wait
+```
+
+`--source-ip auto` looks up the public IPv4 address seen by
 `checkip.amazonaws.com`, honoring `HTTPS_PROXY` (`http://` or `https://`),
 `NO_PROXY`, and `GW_PROXY_CA_FILE`, and requires a public IPv4 response. If
 AWS traffic takes a different route, or connects over IPv6, supply the
@@ -50,8 +60,7 @@ set `AWS_CONFIG_FILE=/dev/null` so SDKs and local commands such as
 `aws --version` load cleanly and find no credentials. In an enrolled workspace
 whose workspace or `gw` path contains unsupported characters, `gw run` still
 launches generic programs with `AWS_CONFIG_FILE=/dev/null` (no helper), while
-`gw aws` and `gw run aws` report the path error. Set `GW_AWS_TARGET` and, if
-needed, `GW_AWS_SOURCE_IP` to narrow to one grant. To resolve raw secret
+`gw aws` and `gw run aws` report the path error. To resolve raw secret
 references with the AWS CLI, use `gw run aws`.
 
 Because `gw run` preserves `HOME` for generic programs and directs AWS SDKs to
@@ -79,29 +88,23 @@ bearer tokens into tool config files on disk. Tokens passed to other tools (for
 example in index URLs) can also be exposed by those tools in subprocess
 arguments or logs.
 
-Check `GET /gw/v1/capabilities` for the configured `aws_templates` and your
-`live_grants`. Request `aws:assume` with the template name, or use
-`TEMPLATE@EXACT-RESOURCE-ARN` to restrict the grant to one resource.
-This example requests access to one S3 object.
+## HTTP API
+
+Inspect `aws_templates` and `live_grants` via `GET /gw/v1/capabilities` and
+request access via `POST /gw/v1/requests`:
 
 ```json
 {"pairs":[{"permission":"aws:assume","target":"read@arn:aws:s3:::example-bucket/object"}]}
 ```
 
 With live grants, send `{}` to `POST /gw/v1/aws/credentials` using your
-workspace's client certificate to combine them. The gateway returns
-HTTP 409 and lists the candidate targets if you need to choose one.
-To use one grant, send its exact target.
+workspace's client certificate to combine compatible grants (HTTP 409 lists
+candidate targets when explicit selection is required), or send an exact target
+(plus `"source_ip"` when bound):
 
 ```json
 {"target":"read@arn:aws:s3:::example-bucket/object"}
 ```
-
-If the template has `source_ip_from_agent` enabled, use a single public
-IPv4 or IPv6 address inside the template's `source_ips`, if set. Send
-that address in the grant request and when fetching credentials for
-that exact target. A request to combine grants uses the approved IP
-bindings. A template with fixed `source_ips` uses those ranges.
 
 The response contains `AccessKeyId`, `SecretAccessKey`, `Token`, and
 `Expiration` (UTC). Treat it as secret. Each grant limits its own actions,
@@ -110,13 +113,8 @@ expires by the earliest deadline across the included grants, certificate,
 and enrollment.
 
 AWS can authorize a single API call using permissions from more than one
-grant. For example, S3 `CopyObject` can read an object covered by one grant
-and write to an object covered by another. The same grants could authorize
-a separate download and upload. Every authorization check still needs
-permission from an included grant.
-
-Releasing or revoking any included grant stops the gateway from returning
-that combined credential and cancels issuance that has yet to commit to
-delivery. The next request can use the remaining live grants. Credentials
-already issued can still be used under their original limits until they
-expire.
+included grant (for example S3 `CopyObject` across two granted objects); every
+authorization check must still be allowed by an included grant. Releasing or
+revoking any included grant stops the gateway from issuing that combined
+credential and cancels uncommitted issuance; credentials already vended remain
+usable under their inline policy limits until they expire.

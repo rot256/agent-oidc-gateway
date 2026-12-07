@@ -48,3 +48,11 @@ ends) and cannot refresh during an operation. Re-running `gw run`
 obtains a fresh bearer once the cached one is expired or close to
 expiry. An issued bearer remains usable from its issuing egress IP
 until expiry or loss of access.
+
+## HTTP API
+
+`gw hcloud` and `gw run` mint a project bearer (`audience: "hetzner/<project>"`)
+from `POST /gw/v1/bearers` and point tools at `/hcloud/<project>/v1` (Hetzner
+Cloud) and `/hetzner/<project>/v1` (Hetzner Storage Boxes) with
+`Authorization: Bearer <token>`. See [Fixed bearers](/gw/v1/docs/bearers) for
+bearer issuance, inspection, and deletion routes.

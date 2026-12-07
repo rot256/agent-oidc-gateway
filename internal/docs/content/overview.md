@@ -1,40 +1,57 @@
-# Gateway agent API
+# Gateway overview
 
-Use the agent HTTPS listener for enrollment and access. The owner UI is on a
-separate listener.
+Use `gw` to enroll a workspace, request access, and run tools with gateway
+credentials:
 
-- [Enrollment](/gw/v1/docs/enrollment) explains how to set up a workspace identity.
-- [Requests](/gw/v1/docs/requests) explains how to inspect, request, and release access.
-- [Run programs](/gw/v1/docs/run) explains how to pass selected access and forwarding bearers to a program.
-- [Fixed bearers](/gw/v1/docs/bearers) explains how to issue and delete derived bearer tokens.
-- [GitHub](/gw/v1/docs/github) lists pull request, issue, and workflow operations.
-- [AWS credentials](/gw/v1/docs/aws) explains how to redeem an AWS grant.
-- [Hetzner tools](/gw/v1/docs/hcloud) explains how to run hcloud and Terraform with Hetzner grants.
-- [Raw secrets](/gw/v1/docs/raw) explains how to request and redeem a raw secret.
-- [Tokenized secrets](/gw/v1/docs/tokenize) explains how to store and redeem agent-supplied secrets in gateway memory.
-- [SSH](/gw/v1/docs/ssh) explains SSH certificates, Git transport, commit signing, and box access.
-- [Capabilities](/gw/v1/capabilities) lists this identity and the gateway's configured permissions.
+```sh
+gw init
+gw caps
+gw request github:read=OWNER/REPO --wait
+gw git clone https://github.com/OWNER/REPO.git
+gw gh pr list -R OWNER/REPO
+gw status
+gw release --all
+```
 
-Only enrollment accepts a bootstrap token. Other routes, including these docs,
-require the workspace's client certificate. The permission catalog describes
-what can be requested. It does not imply that a provider operation is available
-on this listener.
+Run `gw docs <topic>` to read any topic below:
 
-Use `gw --version` to see your installed version. Capabilities reports
-`gateway_version` and `min_gw_version`. If the gateway returns HTTP 426,
-upgrade gw to the reported minimum or later. This compatibility check uses
-the `gw/<version>` User-Agent on `/gw/v1/` requests with a semantic version.
-The gateway checks access before returning an upgrade instruction. Clients
-without a recognizable version proceed through the usual access checks.
+- `enrollment` ([/gw/v1/docs/enrollment](/gw/v1/docs/enrollment)) — enroll a workspace identity with `gw init` (authenticated `gw` commands renew the leaf certificate automatically on demand up to the enrollment deadline).
+- `requests` ([/gw/v1/docs/requests](/gw/v1/docs/requests)) — inspect, request, wait on, and release access with `gw caps`, `gw request`, `gw status`, and `gw release`.
+- `run` ([/gw/v1/docs/run](/gw/v1/docs/run)) — run programs with provider access, forwarding bearers, raw secrets, or tokenized secrets via `gw run`.
+- `github` ([/gw/v1/docs/github](/gw/v1/docs/github)) — run pull request, issue, repository, and workflow operations with `gw gh`.
+- `ssh` ([/gw/v1/docs/ssh](/gw/v1/docs/ssh)) — use `gw git` (including commit signing) and `gw ssh`.
+- `aws` ([/gw/v1/docs/aws](/gw/v1/docs/aws)) — run the AWS CLI and SDK consumers with `gw aws` and `gw run`.
+- `hcloud` ([/gw/v1/docs/hcloud](/gw/v1/docs/hcloud)) — run `hcloud` and Terraform with `gw hcloud` and `gw run`.
+- `bearers` ([/gw/v1/docs/bearers](/gw/v1/docs/bearers)) — use forwarding and project bearers via `gw run` or the bearer HTTP routes.
+- `raw` ([/gw/v1/docs/raw](/gw/v1/docs/raw)) — request and redeem raw secrets into child environments with `gw run`.
+- `tokenize` ([/gw/v1/docs/tokenize](/gw/v1/docs/tokenize)) — store agent-supplied secrets in gateway memory with `gw tokenize` and redeem them with `gw run`.
 
 When `gw` is invoked through a symlink named `aws`, `gh`, `git`, `hcloud`, or
 `ssh`, it behaves the same as `gw <tool> <args...>`. Global installations create
 these links in a dedicated directory placed earlier in `PATH` than native tools
 (for example `install -d /usr/local/lib/gw/bin` and plain `ln -s /usr/local/bin/gw`
 for `aws`, `gh`, `git`, `hcloud`, and `ssh`), leaving native tool locations intact;
-`gw` never creates these links at runtime. To run a native tool with your own credentials, call its native path or
-omit the wrapper directory from `PATH` (a native `git` started inside a wrapped
-`gw git` process still inherits transient `GIT_CONFIG_*` and `GIT_SSH_COMMAND`
-unless cleared). When `gw` starts the underlying binary, it skips any `PATH`
-entry that resolves to the running `gw` executable and caps wrapper nesting
-depth via `GW_WRAP_DEPTH`.
+`gw` never creates these links at runtime. To run a native tool with your own
+credentials, call its native path or omit the wrapper directory from `PATH` (a
+native `git` started inside a wrapped `gw git` process still inherits transient
+`GIT_CONFIG_*` and `GIT_SSH_COMMAND` unless cleared). When `gw` starts the
+underlying binary, it skips any `PATH` entry that resolves to the running `gw`
+executable and caps wrapper nesting depth via `GW_WRAP_DEPTH`.
+
+## HTTP API and version compatibility
+
+`gw` communicates with the gateway's agent HTTPS listener (`/gw/v1/*`); the
+owner UI runs on a separate listener. Only enrollment accepts a bootstrap
+token. All other routes, including `/gw/v1/docs/{topic}` and
+[capabilities](/gw/v1/capabilities), require the workspace's client
+certificate. The permission catalog in `gw caps` describes what can be
+requested; check enabled services (`gw --help` or `gw caps`) to see which
+provider integrations are configured on this gateway.
+
+Use `gw --version` to check your installed version. Capabilities reports
+`gateway_version` and `min_gw_version`. If the gateway returns HTTP 426,
+upgrade `gw` to the reported minimum or later. This compatibility check uses
+the `gw/<version>` `User-Agent` header on `/gw/v1/` requests carrying a
+semantic version; the gateway checks access before returning an upgrade
+instruction, and clients without a recognizable version proceed through the
+normal access checks.

@@ -1389,7 +1389,7 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 	}
 
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "docs")
-	if code != exitOK || errOut != "" || !strings.HasPrefix(out, "# Gateway agent API") {
+	if code != exitOK || errOut != "" || !strings.HasPrefix(out, "# Gateway overview") {
 		t.Fatalf("gw docs default: code=%d err=%q out=%q", code, errOut, out)
 	}
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "docs", "requests")

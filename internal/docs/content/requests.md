@@ -1,69 +1,83 @@
 # Request access
 
-Start with `gw caps` (or `GET /gw/v1/capabilities`) to inspect this gateway's
-permission catalog. The `approval_free` rules show which pairs may be granted
-without a person or a budget condition.
+Start with `gw caps` to inspect this gateway's permission catalog,
+`approval_free` rules, and your current `live_grants`:
 
-Request access with `gw request`. For example, on a gateway with an
-approval-free read policy for this repository:
+```sh
+gw caps
+```
+
+Request one or more `permission[=target]` pairs with `gw request`:
 
 ```sh
 gw request github:read=OWNER/REPO --lifetime 30m --refresh=false
+gw request github:write=OWNER/REPO github:pr=OWNER/REPO --reason "push fix and open PR" --wait
+gw request aws:assume=readonly --source-ip auto --wait
+gw request token:raw=deploy-key --max-redemptions 2 --wait
 ```
 
-The HTTP API equivalent sends one JSON object to `POST /gw/v1/requests`:
+Check live grants and pending or recent requests with `gw status`, and release
+grants or cancel pending requests with `gw release`:
+
+```sh
+gw status
+gw status <request_id> --wait
+gw release github:read=OWNER/REPO
+gw release --grant <grant_id>
+gw release --all
+```
+
+Use the exact GitHub owner and repository spelling. A request can set
+`--lifetime` (`default`, `never`, or a positive duration such as `30m` or `2d`
+up to 365 days), `--refresh[=bool]` (finite grants refresh on admitted use
+unless set to `false`), `--source-ip <ip|auto>` (for AWS templates that accept
+an agent source IP), `--max-redemptions <n>` (for [raw grants](/gw/v1/docs/raw)),
+and `--reason <text>` (at most 500 UTF-8 bytes for human review; never include
+credentials). For per-pair options in one batch, pass `--json <file|->`.
+
+Submit at most 128 pairs per batch. Each identity can hold up to 512 live
+grants, 64 pending requests, and four submissions in progress (you can still
+request pairs you already hold at the live grant limit). Batches are atomic: if
+any pair is rejected, nothing is created and the error identifies rejected
+pairs by zero-based index with usage and a suggestion. Accepted pairs report
+`held` (an existing single grant already satisfies all requested terms without
+refreshing it), `new`, or `extension` (adds a grant with the new terms alongside
+the older grant).
+
+Releasing by pair cancels any whole pending request containing that pair (use
+`--source-ip` to narrow an AWS pair release to one IP binding) while leaving
+broader grants intact. Releasing by `--grant` removes only the named grant IDs
+without canceling pending requests. `gw release --all` releases all active
+grants and cancels all pending requests without revoking the workspace client
+certificate. For token forwarding targets, pass `NAME@https://HOST` unless the
+origin selects a single configured secret.
+
+## HTTP API
+
+`POST /gw/v1/requests` accepts a JSON batch:
 
 ```json
-{"pairs":[{"permission":"github:read","target":"OWNER/REPO"}],"defaults":{"lifetime":"30m","refresh":false}}
+{"pairs":[{"permission":"github:read","target":"OWNER/REPO"}],"defaults":{"lifetime":"30m","refresh":false},"reason":"optional"}
 ```
 
-Use the exact GitHub owner and repository spelling. GitHub results return
-that spelling as `repo_full_name`, next to the normalized target and the
-verified `repo_id`. A pair can override the batch defaults for `lifetime`,
-`refresh`, `source_ip`, and `max_redemptions`. A lifetime is
-`default`, `never`, or a positive duration such as `30m` or `2d` (up to
-365 days). Finite grants refresh on admitted use unless you set `refresh` to
-false. Use `source_ip` only with an AWS template that requires it. Use
-`max_redemptions` only for [raw grants](/gw/v1/docs/raw). The optional
-`reason` is an explanation for a reviewer.
-Use at most 500 UTF-8 bytes and do not put credentials in it.
+GitHub pair results include `repo_full_name` and verified `repo_id` alongside
+the normalized target. Automatic grants appear immediately in `live_grants`
+from `GET /gw/v1/capabilities` without creating a request record; batches
+needing human review return `status: "pending"`, `request_id`, and
+`approval_url`.
 
-Submit at most 128 pairs. Each identity can have up to 512 live grants,
-64 pending requests, and four submissions in progress. You can still request
-pairs you already hold when you reach the live grant limit. If any pair is
-rejected, the gateway grants nothing
-from the batch. The error lists rejected pairs by their zero-based index
-with usage and a suggestion. The gateway reports each accepted canonical pair
-as `held`, `new`, or `extension`. A held grant already meets the requested
-terms, including the remaining duration. Requesting it does not refresh it.
-An extension grants the requested terms without removing the older grant.
+`GET /gw/v1/requests` lists pending and recent terminal requests newest first
+(pass `limit` 1–100 and `cursor` from `next_cursor`).
+`GET /gw/v1/requests/{id}?wait=60` long-polls up to 60 seconds for a pending
+request to change (at most two concurrent waits per identity). Terminal records
+report a machine-readable `terminal_reason` separate from `reason`.
 
-`GET /gw/v1/requests` lists this identity's pending and recent terminal
-requests, newest first. Pass `limit` (1–100) and use the returned `next_cursor`
-as `cursor` to continue. `GET /gw/v1/requests/{id}?wait=60` waits up to 60
-seconds for an existing pending request to change. At most two calls can
-wait at once for an identity. Pending records include `approval_url`.
-Terminal records use a machine-readable `terminal_reason`, separate from
-the optional agent-supplied `reason`. Automatic grants do not create request records. Find them in `live_grants` in capabilities.
+`POST /gw/v1/release` accepts exactly one selector form:
 
-Send `POST /gw/v1/release` with exactly one selector form:
+- `{"pairs":[{"permission":"github:read","target":"OWNER/REPO"}]}` (with optional `"source_ip"` on AWS pairs)
+- `{"grant_ids":["gr_…"]}`
+- `{"all":true}`
 
-- `{"pairs":[{"permission":"github:read","target":"OWNER/REPO"}]}` releases
-  all grants for that exact pair. On an AWS pair, `source_ip` limits release
-  to one IP binding.
-- `{"grant_ids":["gr_…"]}` releases the listed live grants only.
-- `{"all":true}` releases all active access for this identity.
-
-The response contains `released_grant_ids`, `canceled_request_ids`, and
-`remaining` grants. A pair selector leaves broader grants in place and
-reports only remaining coverage for the selected pairs. For GitHub pairs,
-remaining coverage is checked against the repository ID of the released
-grant. If that ID is unknown or ambiguous, check capabilities for the
-retained grant inventory. For token destinations, use the full
-`NAME@https://HOST` target unless the origin selects exactly one configured
-secret.
-
-Pair release cancels a whole pending request only when it selects a pair
-waiting for approval. Releasing by ID does not cancel requests. Releasing
-all access cancels all pending requests. Release does not revoke the client
-certificate.
+The response returns `released_grant_ids`, `canceled_request_ids`, and
+`remaining` coverage for released pair selectors (checked by `repo_id` for
+GitHub pairs; inspect `GET /gw/v1/capabilities` when no `repo_id` was known).

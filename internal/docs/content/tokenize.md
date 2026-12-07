@@ -48,3 +48,11 @@ Stored secrets live only in gateway memory:
 gw tokenize --delete "$REF"
 gw tokenize --delete --all
 ```
+
+## HTTP API
+
+Direct API clients authenticate with the workspace client certificate:
+
+- `POST /gw/v1/tokenize` with `{"value":"<utf8-secret>"}` stores a secret and returns `{"ref":"gwref:own/<id>","expires_at":"..."}`.
+- `DELETE /gw/v1/tokenize/{id}` deletes one stored secret (HTTP 204); `DELETE /gw/v1/tokenize` deletes all stored secrets for this identity (HTTP 204).
+- Redeem stored secrets via `POST /gw/v1/raw/redeem` using `{"own":"<id>","max_value_bytes":N}` items (see [raw secrets](/gw/v1/docs/raw)).
