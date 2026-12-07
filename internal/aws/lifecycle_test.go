@@ -2,7 +2,7 @@ package aws_test
 
 import (
 	"bytes"
-	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +16,8 @@ import (
 )
 
 type awsTestEnv struct {
-	handler      *aws.Handler
+	vendor       *aws.Vendor
+	lease        *aws.Lease
 	audit        *bytes.Buffer
 	assume       atomic.Int64
 	scope        atomic.Int64
@@ -67,29 +68,27 @@ func newAWSTestEnv(t *testing.T, templates map[string]aws.Template, target strin
 	t.Cleanup(fake.Close)
 	t.Setenv("AWS_ENDPOINT_URL_STS", fake.URL)
 	cfg := aws.Config{Region: "us-east-1", AccessKeyID: "gw-key", SecretAccessKey: "gw-secret", Templates: templates}
-	lease := aws.NewLease(aws.Target{Template: target}, "")
-	e.handler = aws.NewHandler(cfg, func(credential, template string) (aws.Authorization, bool) {
-		if credential != "test-aws-credential" || template != target {
-			return aws.Authorization{}, false
-		}
-		return aws.Authorization{SessionID: "test-enrollment", GrantID: "test-grant",
-			ExpiresAt: e.start.Add(40 * time.Minute), Context: context.Background(), Lease: lease}, true
-	}, auditlog.New(e.audit, 100), clock)
+	e.lease = aws.NewLease(aws.Target{Template: target}, "")
+	e.vendor = aws.NewVendor(cfg, auditlog.New(e.audit, 100), clock)
 	return e
 }
 
-func (e *awsTestEnv) get(path string, hdr http.Header) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodGet, path, nil)
-	for k, v := range hdr {
-		req.Header[k] = v
+func (e *awsTestEnv) vend(t *testing.T) (aws.Credentials, error) {
+	var out aws.Credentials
+	audit, err := e.vendor.Vend(t.Context(), e.lease, "test-grant", func(result *aws.Credentials, _ time.Time) (time.Time, error) {
+		if result != nil {
+			out = *result
+		}
+		return e.start.Add(40 * time.Minute), nil
+	})
+	if audit != nil {
+		audit()
 	}
-	out := httptest.NewRecorder()
-	e.handler.ServeHTTP(out, req)
-	return out
+	return out, err
 }
 
 const testAWSRole = "arn:aws:iam::123456789012:role/fixture"
-const testAWSPolicy = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}`
+const testAWSPolicy = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject","sts:GetScopedCredentials"],"Resource":"*"}]}`
 
 func testTemplates() map[string]aws.Template {
 	role := "arn:aws:iam::123456789012:role/"
@@ -113,8 +112,9 @@ func TestAWSTemplatePolicyReachesSTSUnchanged(t *testing.T) {
 			e := newAWSTestEnv(t, templates, "a")
 			e.failAssume.Store(true)
 
-			out := e.get(aws.Endpoint+"a", http.Header{"Authorization": {"test-aws-credential"}})
-			if out.Code != http.StatusServiceUnavailable || e.assumePolicy.Load() != raw || e.scope.Load() != 0 {
+			_, err := e.vend(t)
+			var unavailable *aws.Unavailable
+			if !errors.As(err, &unavailable) || e.assumePolicy.Load() != raw || e.scope.Load() != 0 {
 				t.Fatal("gateway changed the template or vended credentials after STS rejected it")
 			}
 		})
@@ -131,38 +131,38 @@ func TestAWSIssuanceFailureBackoff(t *testing.T) {
 				failing = &e.failScope
 			}
 			failing.Store(true)
-			get := func() *httptest.ResponseRecorder {
-				return e.get(aws.Endpoint+"a", http.Header{"Authorization": {"test-aws-credential"}})
+			assertFailure := func(retry int) {
+				t.Helper()
+				_, err := e.vend(t)
+				var unavailable *aws.Unavailable
+				if !errors.As(err, &unavailable) || unavailable.RetryAfter != retry {
+					t.Fatalf("want issuance failure with %ds retry, got %+v: %v", retry, unavailable, err)
+				}
 			}
 			for range 50 {
-				out := get()
-				if out.Code != http.StatusServiceUnavailable || out.Header().Get("Retry-After") != "5" {
-					t.Fatalf("status %d, Retry-After %q", out.Code, out.Header().Get("Retry-After"))
-				}
+				assertFailure(5)
 			}
 			if calls, warnings := e.assume.Load(), strings.Count(e.audit.String(), "aws_credentials_unavailable"); calls != 1 || warnings != 1 {
 				t.Fatalf("got %d AssumeRole calls and %d warnings during the burst", calls, warnings)
 			}
 			e.seconds.Store(5)
-			if out := get(); out.Code != http.StatusServiceUnavailable || out.Header().Get("Retry-After") != "10" {
-				t.Fatal("second consecutive failure did not double the delay")
-			}
+			assertFailure(10)
 			failing.Store(false)
 			e.seconds.Store(15)
-			if out := get(); out.Code != http.StatusOK || e.assume.Load() != 3 {
+			if _, err := e.vend(t); err != nil || e.assume.Load() != 3 {
 				t.Fatal("issuance did not recover when the delay elapsed")
 			}
 			// A failure during refresh preserves unexpired credentials.
 			e.seconds.Store(890)
 			failing.Store(true)
-			if out := get(); out.Code != http.StatusOK || e.assume.Load() != 4 {
+			if _, err := e.vend(t); err != nil || e.assume.Load() != 4 {
 				t.Fatal("refresh failure discarded unexpired credentials")
 			}
 		})
 	}
 }
 
-func TestAWSSourceIPLockVendingAndForwardingHeadersIgnored(t *testing.T) {
+func TestAWSFixedSourceIPLockVending(t *testing.T) {
 	templates := map[string]aws.Template{
 		"locked": {
 			RoleARN:       testAWSRole,
@@ -172,15 +172,8 @@ func TestAWSSourceIPLockVendingAndForwardingHeadersIgnored(t *testing.T) {
 	}
 	e := newAWSTestEnv(t, templates, "locked")
 
-	// Forwarding headers must never alter or widen the enforced CIDRs.
-	hdr := http.Header{
-		"Authorization":   {"test-aws-credential"},
-		"X-Forwarded-For": {"1.1.1.99"},
-		"X-Real-IP":       {"1.1.1.99"},
-		"Forwarded":       {"for=1.1.1.99"},
-	}
-	if out := e.get(aws.Endpoint+"locked", hdr); out.Code != http.StatusOK {
-		t.Fatalf("vend locked template: %d %s", out.Code, out.Body)
+	if _, err := e.vend(t); err != nil {
+		t.Fatal(err)
 	}
 	policy := e.lastPolicy.Load().(string)
 	for _, want := range []string{
@@ -191,8 +184,5 @@ func TestAWSSourceIPLockVendingAndForwardingHeadersIgnored(t *testing.T) {
 		if !strings.Contains(policy, want) {
 			t.Errorf("vended policy missing %s:\n%s", want, policy)
 		}
-	}
-	if strings.Contains(policy, "1.1.1.99") {
-		t.Fatalf("forwarding header leaked into policy: %s", policy)
 	}
 }

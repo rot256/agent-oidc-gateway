@@ -243,14 +243,14 @@ func TestConfigValidateSourceIPsAndSizeLimits(t *testing.T) {
 	}
 
 	// Unlocked legacy template exceeding 2,048 characters must NOT fail Validate(),
-	// and must emit a warning when constructing the handler.
+	// and must emit a warning when constructing the vendor.
 	bigSession := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::b/` + strings.Repeat("a", 2000) + `"}]}`
 	unlockedBig := base(Template{SessionPolicy: bigSession})
 	if err := unlockedBig.Validate(); err != nil {
 		t.Fatalf("unlocked legacy template > 2048 chars should not fail Validate: %v", err)
 	}
 	var auditBuf bytes.Buffer
-	NewHandler(unlockedBig, nil, auditlog.New(&auditBuf, 10), nil)
+	NewVendor(unlockedBig, auditlog.New(&auditBuf, 10), nil)
 	if !strings.Contains(auditBuf.String(), "aws_template_policy_size_warning") {
 		t.Fatalf("unlocked oversized template did not log aws_template_policy_size_warning: %s", auditBuf.String())
 	}

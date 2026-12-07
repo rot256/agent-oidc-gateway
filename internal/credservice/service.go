@@ -119,6 +119,7 @@ type memoryCore struct {
 	userIdentities  *userIdentityStore
 	repoResolver    githubpolicy.RepoResolver
 	cf              *cloudflare.Manager // nil unless cloudflare: is configured
+	awsVendor       *aws.Vendor
 
 	baseCtx    context.Context
 	cancelBase context.CancelFunc
@@ -305,6 +306,7 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.T
 		signingPubKey:   signingPubKey,
 		userIdentities:  userIdentities,
 		cf:              cf,
+		awsVendor:       aws.NewVendor(cfg.AWS, log, nowFn),
 		baseCtx:         baseCtx,
 		cancelBase:      cancel,
 

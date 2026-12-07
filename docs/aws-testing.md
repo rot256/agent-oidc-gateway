@@ -37,9 +37,13 @@ offline engine adds semantic probes for outside/missing IP, missing
 `aws:ViaAWSService`, synthetic service hops, IPv4/IPv6, an adjacent IP still
 inside the operator ceiling, just before/at/after the deadline, resource and
 region exclusion, the STS deny and template intersection. It requires Node
-20+ but no account or cloud calls after `npm ci`. The browser integration
-scenario also checks the fixed dual-stack lock on the fake STS request. The
-ordinary Go suite checks an agent IPv6 lock inside a dual-stack ceiling.
+20+ but no account or cloud calls after `npm ci`.
+
+The mTLS integration test checks the fixed dual-stack lock, policy deadline,
+and shortened STS duration through the agent listener. Frozen-clock tests also
+check the actual credential expiration, rejection of an overlong STS reply,
+the exact agent IP inside a dual-stack ceiling, and cache isolation when a
+certificate or an enrollment deadline shortens the available lifetime.
 
 ## Not covered
 

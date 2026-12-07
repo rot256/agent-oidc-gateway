@@ -16,7 +16,7 @@ func TestParseGrantTargetCatalogTemplates(t *testing.T) {
 		t.Fatalf("empty set: %v", err)
 	}
 	got, err := aws.ParseGrantTarget(target, aws.CatalogTemplates(aws.Config{Templates: map[string]aws.Template{"example-role": {}}}))
-	if err != nil || got.String() != target || got.Endpoint() != "/aws/creds/example-role" {
+	if err != nil || got.String() != target {
 		t.Fatalf("configured set: %+v %v", got, err)
 	}
 	if _, err := aws.ParseGrantTarget("Bad", nil); err == nil || strings.Contains(err.Error(), "unknown AWS template") {

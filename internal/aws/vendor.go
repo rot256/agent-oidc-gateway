@@ -1,0 +1,305 @@
+package aws
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	sdk "github.com/aws/aws-sdk-go-v2/aws"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/sts"
+	"github.com/aws/aws-sdk-go-v2/service/sts/types"
+	"github.com/aws/smithy-go/logging"
+
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+)
+
+const (
+	refreshBefore   = 30 * time.Second
+	maxScopeSeconds = 900
+	scopeHeadroom   = 5 * time.Second
+	stsTimeout      = 15 * time.Second
+	initialBackoff  = 5 * time.Second
+	maxBackoff      = time.Minute
+)
+
+// Lease holds the cache for one exact grant (identity, target and source IP).
+// Its gate serializes refresh without holding the gateway's authority lock.
+type Lease struct {
+	Target   Target
+	SourceIP string
+
+	gate       chan struct{}
+	cached     Credentials
+	policyEnd  time.Time
+	retryAfter time.Time
+	backoff    time.Duration
+}
+
+func NewLease(target Target, sourceIP string) *Lease {
+	return &Lease{Target: target, SourceIP: sourceIP, gate: make(chan struct{}, 1)}
+}
+
+type Vendor struct {
+	cfg            Config
+	log            *auditlog.Logger
+	now            func() time.Time
+	attemptTimeout time.Duration
+
+	mu     sync.Mutex
+	client *sts.Client
+}
+
+func NewVendor(cfg Config, log *auditlog.Logger, now func() time.Time) *Vendor {
+	if log != nil {
+		warnOversizedUnlockedTemplates(cfg, log)
+	}
+	return &Vendor{cfg: cfg, log: log, now: now, attemptTimeout: stsTimeout}
+}
+
+func warnOversizedUnlockedTemplates(cfg Config, log *auditlog.Logger) {
+	names := make([]string, 0, len(cfg.Templates))
+	for name := range cfg.Templates {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	sampleExpiry := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	for _, name := range names {
+		tmpl := cfg.Templates[name]
+		if tmpl.IsIPLocked() {
+			continue
+		}
+		if n := utf8.RuneCountInString(tmpl.SessionPolicy); n > maxInlinePolicyLength {
+			log.Warn("aws_template_policy_size_warning", "template", name, "kind", "session_policy", "chars", n, "limit", maxInlinePolicyLength)
+		}
+		worstTarget := Target{Template: name, Resource: maxResourcePlaceholder(name)}
+		if n := utf8.RuneCountInString(grantPolicy(tmpl, worstTarget, sampleExpiry, nil)); n > maxInlinePolicyLength {
+			log.Warn("aws_template_policy_size_warning", "template", name, "kind", "grant_policy", "chars", n, "limit", maxInlinePolicyLength)
+		}
+	}
+}
+
+// Credentials is the response to an authenticated AWS vend.
+type Credentials struct {
+	AccessKeyID     string `json:"AccessKeyId"`
+	SecretAccessKey string
+	Token           string
+	Expiration      time.Time
+}
+
+// Unavailable reports a sanitized issuance failure and any refresh backoff.
+type Unavailable struct {
+	RetryAfter int
+}
+
+func (*Unavailable) Error() string { return "AWS credentials unavailable" }
+
+// ErrGrantExpiring means the current authority leaves too little time to
+// issue new STS credentials, and there is no usable cached credential.
+var ErrGrantExpiring = errors.New("AWS credential authority expires too soon")
+
+// Vend prepares a credential for publication. authorize checks the exact grant
+// and returns its prospective deadline, without recording use for a nil result.
+// With a result, authorize must check its policy cutoff and actual expiry and
+// commit publication before returning nil. Invoke the returned audit function,
+// if any, only after delivering the response, outside the lease and core locks.
+func (v *Vendor) Vend(ctx context.Context, lease *Lease, grantID string, authorize func(*Credentials, time.Time) (time.Time, error)) (audit func(), err error) {
+	check := func() (time.Time, error) { return authorize(nil, time.Time{}) }
+	select {
+	case lease.gate <- struct{}{}:
+		defer func() { <-lease.gate }()
+	case <-ctx.Done():
+		if _, err := check(); err != nil {
+			return nil, err
+		}
+		return nil, ctx.Err()
+	}
+	deadline, err := check()
+	if err != nil {
+		return nil, err
+	}
+	deadline = deadline.UTC().Truncate(time.Second)
+	now := v.now()
+	// Never rely on shortening the returned date of a wider cached credential.
+	result, policyEnd := lease.cached, lease.policyEnd
+	if policyEnd.After(deadline) {
+		result, policyEnd = Credentials{}, time.Time{}
+	}
+	valid := now.Before(result.Expiration)
+	if !valid && scopedDuration(now, deadline) < 1 {
+		return nil, ErrGrantExpiring
+	}
+	// Don't refresh in the last few seconds of a fixed authority bound when
+	// a fresh credential would have no useful additional lifetime.
+	refresh := !valid || (result.Expiration.Sub(now) <= refreshBefore &&
+		deadline.Sub(result.Expiration) > scopeHeadroom+time.Second)
+	var issued bool
+	var failedStage string
+	if refresh && !now.Before(lease.retryAfter) {
+		fresh, stage := v.issue(ctx, lease, grantID, deadline)
+		failedStage = stage
+		if stage == "" {
+			result, policyEnd, issued = fresh, deadline, true
+		}
+	}
+
+	now = v.now()
+	valid = now.Before(result.Expiration)
+	if valid {
+		// The authority check, freshness check and response decision are
+		// serialized in the caller's publication gate. No I/O follows here.
+		if _, err := authorize(&result, policyEnd); err != nil {
+			return nil, err
+		}
+	} else if _, err := check(); err != nil {
+		return nil, err
+	}
+	if issued && valid {
+		lease.cached, lease.policyEnd = result, policyEnd
+		lease.retryAfter, lease.backoff = time.Time{}, 0
+		if v.log != nil {
+			expiry := result.Expiration.Format(time.RFC3339)
+			audit = func() {
+				v.log.Info(AuditCredentialsIssued, "grant", grantID, "source_identity", sourceIdentity(grantID), "expires_at", expiry)
+			}
+		}
+	} else if failedStage != "" {
+		now = v.now()
+		lease.backoff = min(maxBackoff, max(initialBackoff, lease.backoff*2))
+		lease.retryAfter = now.Add(lease.backoff)
+		if v.log != nil {
+			audit = func() { v.log.Warn(AuditCredentialsUnavailable, "grant", grantID, "stage", failedStage) }
+		}
+	}
+	if !valid {
+		retry := max(0, lease.retryAfter.Sub(now))
+		return audit, &Unavailable{RetryAfter: int((retry + time.Second - 1) / time.Second)}
+	}
+	return audit, nil
+}
+
+func (v *Vendor) stsClient(ctx context.Context) (*sts.Client, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.client != nil {
+		return v.client, nil
+	}
+	opts := []func(*awsconfig.LoadOptions) error{awsconfig.WithLogger(logging.Nop{})}
+	if v.cfg.Region != "" {
+		opts = append(opts, awsconfig.WithRegion(v.cfg.Region))
+	} else {
+		opts = append(opts, awsconfig.WithDefaultRegion("us-east-1"))
+	}
+	if v.cfg.AccessKeyID != "" {
+		opts = append(opts, awsconfig.WithCredentialsProvider(
+			credentials.NewStaticCredentialsProvider(v.cfg.AccessKeyID, v.cfg.SecretAccessKey, ""),
+		))
+	}
+	cfg, err := awsconfig.LoadDefaultConfig(ctx, opts...)
+	if err != nil {
+		return nil, err
+	}
+	v.client = sts.NewFromConfig(cfg)
+	return v.client, nil
+}
+
+func sourceIdentity(grantID string) string { return "gateway-" + grantID }
+
+func scopedDuration(now, bound time.Time) int {
+	return min(maxScopeSeconds, int((bound.Sub(now)-scopeHeadroom)/time.Second))
+}
+
+func (v *Vendor) issue(ctx context.Context, lease *Lease, grantID string, policyEnd time.Time) (Credentials, string) {
+	// Keep the STS attempt deadline separate from request cancellation. An
+	// upstream timeout is an issuance failure while the caller remains live.
+	ctx, cancel := context.WithTimeout(ctx, v.attemptTimeout)
+	defer cancel()
+	target := lease.Target
+	template, ok := v.cfg.Templates[target.Template]
+	if !ok {
+		return Credentials{}, "template"
+	}
+	ipLock, err := template.EffectiveSourceCIDRs(lease.SourceIP)
+	if err != nil {
+		return Credentials{}, "source_ip"
+	}
+	scopePolicy := grantPolicy(template, target, policyEnd, ipLock)
+	if utf8.RuneCountInString(scopePolicy) > maxInlinePolicyLength {
+		return Credentials{}, "scope_policy_size"
+	}
+
+	client, err := v.stsClient(ctx)
+	if err != nil {
+		return Credentials{}, "load_config"
+	}
+	duration := min(template.durationLimit(), max(minDurationSeconds, int(policyEnd.Sub(v.now())/time.Second)))
+	name := "grant-" + grantID[:min(len(grantID), 58)]
+	input := &sts.AssumeRoleInput{
+		RoleArn: sdk.String(template.RoleARN), RoleSessionName: sdk.String(name),
+		SourceIdentity: sdk.String(sourceIdentity(grantID)), Policy: sdk.String(template.SessionPolicy),
+		DurationSeconds: sdk.Int32(int32(duration)),
+	}
+	if template.ExternalID != "" {
+		input.ExternalId = sdk.String(template.ExternalID)
+	}
+	parent, err := client.AssumeRole(ctx, input)
+	if err != nil || !validCredentials(parent.Credentials) {
+		return Credentials{}, "assume_role"
+	}
+
+	// The session policy alone cannot limit some same-account resource policies.
+	// Reapply the verbatim template as a scope-down layer before adding the
+	// grant's restrictions. Each GetScopedCredentials call accepts one policy.
+	base, err := scopeCredentials(ctx, client, parent.Credentials, template.SessionPolicy, nil)
+	if err != nil || !validCredentials(base.Credentials) {
+		return Credentials{}, "scope_template"
+	}
+
+	// Account for latency between computing the duration and STS issuing
+	// the child. Discard any result that still exceeds the absolute bound.
+	bound := minTime(minTime(*parent.Credentials.Expiration, *base.Credentials.Expiration), policyEnd)
+	duration = scopedDuration(v.now(), bound)
+	if duration < 1 {
+		return Credentials{}, "credential_lifetime"
+	}
+	child, err := scopeCredentials(ctx, client, base.Credentials,
+		scopePolicy, sdk.Int32(int32(duration)))
+	if err != nil || !validCredentials(child.Credentials) || ctx.Err() != nil {
+		return Credentials{}, "scope_grant"
+	}
+	expiration := child.Credentials.Expiration.UTC()
+	if expiration.After(bound) || !v.now().Before(expiration) {
+		return Credentials{}, "credential_lifetime"
+	}
+	return Credentials{
+		AccessKeyID:     sdk.ToString(child.Credentials.AccessKeyId),
+		SecretAccessKey: sdk.ToString(child.Credentials.SecretAccessKey),
+		Token:           sdk.ToString(child.Credentials.SessionToken),
+		Expiration:      expiration,
+	}, ""
+}
+
+func scopeCredentials(ctx context.Context, client *sts.Client, input *types.Credentials, policy string, duration *int32) (*sts.GetScopedCredentialsOutput, error) {
+	return client.GetScopedCredentials(ctx, &sts.GetScopedCredentialsInput{
+		Policy: sdk.String(policy), DurationSeconds: duration,
+	}, func(o *sts.Options) {
+		o.Credentials = credentials.NewStaticCredentialsProvider(sdk.ToString(input.AccessKeyId),
+			sdk.ToString(input.SecretAccessKey), sdk.ToString(input.SessionToken))
+	})
+}
+
+func validCredentials(c *types.Credentials) bool {
+	return c != nil && c.Expiration != nil && sdk.ToString(c.AccessKeyId) != "" &&
+		sdk.ToString(c.SecretAccessKey) != "" && sdk.ToString(c.SessionToken) != ""
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}

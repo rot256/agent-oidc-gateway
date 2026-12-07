@@ -1,6 +1,6 @@
 package aws
 
-// Audit event names logged by Handler.
+// Audit event names logged by Vendor.
 const (
 	AuditCredentialsIssued      = "aws_credentials_issued"
 	AuditCredentialsUnavailable = "aws_credentials_unavailable"

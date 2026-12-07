@@ -31,6 +31,7 @@ type apiProblem struct {
 	Code    string      `json:"code"`
 	Message string      `json:"message"`
 	Pairs   []PairIssue `json:"pairs,omitempty"`
+	Need    []grantNeed `json:"need,omitempty"`
 }
 
 type requestOptions struct {
@@ -77,6 +78,8 @@ func (m *Manager) AgentHandler() http.Handler {
 			route = routeDocs + "{topic}"
 		case path == routeRelease:
 			route, method = routeRelease, http.MethodPost
+		case path == routeAWSCredentials:
+			route, method = routeAWSCredentials, http.MethodPost
 		default:
 			writeControlError(w, http.StatusNotFound, "not_found", "Route not found.", nil)
 			return
@@ -128,6 +131,8 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 	}
 
 	switch route {
+	case routeAWSCredentials:
+		return c.serveAWSCredentials(w, r, identity)
 	case routeCapabilities:
 		res, err := c.Capabilities(r.Context(), identity)
 		if err != nil {
@@ -233,9 +238,13 @@ func jsonResponse(w http.ResponseWriter, status int, value any) int {
 }
 
 func writeControlError(w http.ResponseWriter, status int, code, message string, pairs []PairIssue) int {
+	return writeControlProblem(w, status, apiProblem{Code: code, Message: message, Pairs: pairs})
+}
+
+func writeControlProblem(w http.ResponseWriter, status int, problem apiProblem) int {
 	return jsonResponse(w, status, struct {
 		Error apiProblem `json:"error"`
-	}{apiProblem{Code: code, Message: message, Pairs: pairs}})
+	}{problem})
 }
 
 func writeOperationError(w http.ResponseWriter, err error) int {

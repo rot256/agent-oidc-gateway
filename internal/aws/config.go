@@ -16,7 +16,6 @@ import (
 
 const (
 	Permission         = "aws:assume"
-	Endpoint           = "/aws/creds/"
 	minDurationSeconds = 900
 	// The default credential chain may use a role, which limits chaining to an hour.
 	maxDurationSeconds = 3600
@@ -57,7 +56,7 @@ var roleARN = regexp.MustCompile(`^arn:[a-z0-9-]+:iam::[0-9]{12}:role/[A-Za-z0-9
 //
 // Inline policy size checks (2,048 Unicode characters per STS limits) hard-fail
 // at load/reload only for templates that opt into source_ips or
-// source_ip_from_agent so existing unlocked configs keep loading; NewHandler
+// source_ip_from_agent so existing unlocked configs keep loading; NewVendor
 // logs a warning for oversized unlocked templates.
 func (c Config) Validate() error {
 	if (c.AccessKeyID == "") != (c.SecretAccessKey == "") {

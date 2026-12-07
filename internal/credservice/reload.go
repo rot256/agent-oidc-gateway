@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
@@ -78,7 +79,7 @@ func (m *Manager) applyReload(c *memoryCore, read func() ([]byte, error)) error 
 
 func (m *Manager) applyConfig(c *memoryCore, cfg *config.Config, checkBootstrap func() error) error {
 	c.mu.Lock()
-	old, oldCF, resolver := c.cfg, c.cf, c.repoResolver
+	old, oldCF, resolver, vendor := c.cfg, c.cf, c.repoResolver, c.awsVendor
 	c.mu.Unlock()
 	if err := checkRestartFields(old, cfg); err != nil {
 		return err
@@ -116,6 +117,9 @@ func (m *Manager) applyConfig(c *memoryCore, cfg *config.Config, checkBootstrap 
 			}
 		}
 	}
+	if !reflect.DeepEqual(old.AWS, cfg.AWS) {
+		vendor = aws.NewVendor(cfg.AWS, c.log, c.now)
+	}
 	signer, signingPubKey := sshpolicy.ParseSigningKey(cfg.Signing.Key)
 	err := m.enrollment.Activate(enroll.RuntimeConfigFromConfig(cfg), true, func(issuer enroll.Issuer) {
 		c.mu.Lock()
@@ -127,7 +131,7 @@ func (m *Manager) applyConfig(c *memoryCore, cfg *config.Config, checkBootstrap 
 		c.resetAdmissionsLocked()
 		c.reconcileLocked(old, cfg, now)
 		c.signingSigner, c.signingPubKey = signer, signingPubKey
-		c.cf = nextCF
+		c.cf, c.awsVendor = nextCF, vendor
 	})
 	if err != nil {
 		if cfChanged && nextCF != nil {

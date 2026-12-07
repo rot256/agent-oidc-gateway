@@ -9,7 +9,7 @@ var content embed.FS
 // Topic returns a documented topic and never interprets a topic as a path.
 func Topic(name string) ([]byte, bool) {
 	switch name {
-	case "overview", "enrollment", "requests":
+	case "overview", "enrollment", "requests", "aws":
 		body, err := content.ReadFile("content/" + name + ".md")
 		return body, err == nil
 	default:

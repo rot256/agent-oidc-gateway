@@ -28,10 +28,12 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	stsfake "github.com/rot256/agent-oidc-gateway/internal/testfixture/sts"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 	"golang.org/x/net/html"
 )
@@ -75,6 +77,16 @@ idp:
   username_claim_unique: true
 credential_groups:
   fixture-access: ["token:use fixture@https://api.example.com"]
+  fixture-aws: ["aws:assume fixture"]
+aws:
+  region: us-east-1
+  access_key_id: integration-sts-key
+  secret_access_key: integration-sts-secret
+  templates:
+    fixture:
+      role_arn: arn:aws:iam::123456789012:role/fixture
+      source_ips: ["93.184.216.0/24", "2606:2800:220::/48"]
+      session_policy: '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject","sts:GetScopedCredentials"],"Resource":"*"}]}'
 secrets:
   fixture:
     value: test-only-upstream-secret
@@ -84,6 +96,7 @@ access:
   "gateway:sessions": [%q]
   "gateway:revoke": [%q]
   fixture-access: none
+  fixture-aws: none
 clients:
   test-agent:
     token_hash: %q
@@ -177,6 +190,17 @@ func (f lifecycle) enroll(t *testing.T, bootstrap *http.Client, bearer string) (
 }
 
 func TestIntegration(t *testing.T) {
+	stsCalls := make(chan stsfake.Call, 16)
+	sts := stsfake.NewServer(t, time.Now, func(_ *http.Request, call stsfake.Call) bool {
+		select {
+		case stsCalls <- call:
+			return true
+		default:
+			t.Error("unexpected extra STS calls")
+			return false
+		}
+	})
+	t.Setenv("AWS_ENDPOINT_URL_STS", sts.URL)
 	pki := newE2EPKI(t, t.TempDir())
 	f := newLifecycle(t, pki)
 	issuer := integrationIssuer(t, pki)
@@ -286,6 +310,7 @@ func TestIntegration(t *testing.T) {
 	if granted.RequestID != "" || len(granted.Pairs) != 1 || granted.Pairs[0].Outcome != "new" || granted.Pairs[0].GrantID == "" {
 		t.Fatalf("unexpected automatic grant: %+v", granted)
 	}
+	awsCreds := assertIntegrationAWS(t, f, bootstrap, authenticated, stsCalls)
 	f.expect(t, authenticated, enroll.RouteEnrollCheck, token, check, http.StatusBadRequest, nil)
 	var renewed enroll.RenewResponse
 	f.expect(t, authenticated, enroll.RouteRenew, "", enroll.RenewRequest{}, http.StatusOK, &renewed)
@@ -370,7 +395,7 @@ func TestIntegration(t *testing.T) {
 	if replacement.Name != "workspace-00000001" || replacement.PrincipalID == initial.PrincipalID {
 		t.Fatal("issuer retirement reused enrollment authority")
 	}
-	for _, secret := range []string{token, replacementBearer, finalBearer, lifecyclePassphrase, "BEGIN PRIVATE KEY"} {
+	for _, secret := range []string{token, replacementBearer, finalBearer, lifecyclePassphrase, "BEGIN PRIVATE KEY", awsCreds.AccessKeyID, awsCreds.SecretAccessKey, awsCreds.Token} {
 		if strings.Contains(proc.logs.String(), secret) {
 			t.Fatal("gateway log exposed a credential")
 		}
@@ -391,6 +416,71 @@ func TestIntegration(t *testing.T) {
 	if afterRecovery.Name != "workspace-00000002" {
 		t.Fatal("restart after namespace recovery did not preserve the allocation sequence")
 	}
+}
+
+func assertIntegrationAWS(t *testing.T, f lifecycle, bootstrap, agent *http.Client, calls <-chan stsfake.Call) aws.Credentials {
+	t.Helper()
+	const route = "/gw/v1/aws/credentials"
+	const target = "fixture@arn:aws:s3:::fixture/object"
+	in := map[string]string{"target": target}
+	f.expect(t, bootstrap, route, enrolled.Token, in, http.StatusUnauthorized, nil)
+	f.expect(t, agent, route, "", in, http.StatusForbidden, nil)
+	batch := map[string]any{"pairs": []map[string]any{
+		{"permission": "aws:assume", "target": target, "lifetime": "2m", "refresh": false},
+	}}
+	var granted struct {
+		Pairs []struct {
+			ID        string    `json:"grant_id"`
+			ExpiresAt time.Time `json:"expires_at"`
+		}
+	}
+	f.expect(t, agent, "/gw/v1/requests", "", batch, http.StatusOK, &granted)
+	var out aws.Credentials
+	f.expect(t, agent, route, "", in, http.StatusOK, &out)
+	want := stsfake.VendCredentials(1, "scoped")
+	if len(granted.Pairs) != 1 || out.AccessKeyID != want.AccessKeyID || out.SecretAccessKey != want.SecretAccessKey ||
+		out.Token != want.SessionToken || out.Expiration.After(granted.Pairs[0].ExpiresAt.Truncate(time.Second)) {
+		t.Fatal("mTLS vend returned the wrong credential stage or expiry")
+	}
+	nextCall := func() stsfake.Call {
+		t.Helper()
+		select {
+		case call := <-calls:
+			return call
+		default:
+			t.Fatal("missing STS call")
+			return stsfake.Call{}
+		}
+	}
+	assume, scopeTemplate, scopeGrant := nextCall(), nextCall(), nextCall()
+	if !assume.SignedBy("integration-sts-key", "") || assume.Form.Get("Action") != "AssumeRole" ||
+		assume.Form.Get("Policy") != scopeTemplate.Form.Get("Policy") || scopeTemplate.Form.Get("Action") != "GetScopedCredentials" ||
+		scopeGrant.Form.Get("Action") != "GetScopedCredentials" {
+		t.Fatal("unexpected STS chain")
+	}
+	duration, err := strconv.Atoi(scopeGrant.Form.Get("DurationSeconds"))
+	if err != nil || duration < 1 || duration >= 120 || assume.Form.Get("DurationSeconds") != "900" {
+		t.Fatalf("unexpected final STS duration %d (%v) for two-minute grant", duration, err)
+	}
+	policy := scopeGrant.Form.Get("Policy")
+	for _, part := range []string{
+		`"NotResource":"arn:aws:s3:::fixture/object"`,
+		`"Effect":"Deny","Action":"sts:*"`,
+		`"NotIpAddress":{"aws:SourceIp":["93.184.216.0/24","2606:2800:220::/48"]}`,
+		`"DateGreaterThanEquals":{"aws:CurrentTime":["` + granted.Pairs[0].ExpiresAt.UTC().Format(time.RFC3339) + `"]}`,
+	} {
+		if !strings.Contains(policy, part) {
+			t.Errorf("missing from final STS policy: %s", part)
+		}
+	}
+	f.expect(t, agent, "/gw/v1/release", "", map[string][]string{"grant_ids": {granted.Pairs[0].ID}}, http.StatusOK, nil)
+	f.expect(t, agent, route, "", in, http.StatusForbidden, nil)
+	select {
+	case <-calls:
+		t.Fatal("denied or released grant called STS")
+	default:
+	}
+	return out
 }
 
 func verifyNamespaceRecovery(t *testing.T, bin, dir string) {

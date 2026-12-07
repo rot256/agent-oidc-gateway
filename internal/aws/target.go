@@ -48,12 +48,6 @@ func (t Target) String() string {
 	return t.Template
 }
 
-// Endpoint returns the container-credentials path of the target's template,
-// the destination of its gateway token.
-func (t Target) Endpoint() string {
-	return Endpoint + t.Template
-}
-
 // Matches reports whether an ACL target allows the requested AWS target.
 func (rule Target) Matches(request Target) bool {
 	return request.Template != "" && rule.Template == request.Template &&

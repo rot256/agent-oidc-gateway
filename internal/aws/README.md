@@ -1,8 +1,9 @@
 # AWS credential vending
 
-The enrollment gateway loads AWS templates and approval rules. This package
-implements STS credential issuance for in-process callers. The agent
-listener serves enrollment, issuer checks and certificate renewal only.
+The gateway vends STS credentials through `POST /gw/v1/aws/credentials` on
+the agent listener. Authenticate with the workspace's client certificate and
+send the exact `target` and, for agent-bound templates, the `source_ip` from
+the live grant. See `GET /gw/v1/docs/aws` for request examples.
 
 **Use dedicated template roles. Never map them in EKS access entries, legacy
 `aws-auth` mappings, Vault AWS IAM auth, or other systems that trust an AWS
@@ -47,7 +48,7 @@ duration in seconds, and a public description.
 
 The gateway sends the template JSON unchanged to AssumeRole and again as the
 first scope-down layer. AWS validates it. The second scope-down layer adds
-explicit denies for the grant deadline, any resource restriction, Regions
+explicit denies at the authority deadline, any resource restriction, Regions
 outside the allowlist, source-IP lock restrictions when configured, and all STS
 actions requiring authorization. The first scope-down layer makes the template
 apply even to permissions granted directly to the role session by a resource
@@ -75,9 +76,13 @@ grant time clamped to 900 seconds and the template's `max_duration_seconds`
 session, which the gateway discards after issuance, and adds no time to the
 15-minute cap on vended credentials.
 
-An STS credential issued near a grant deadline can outlive the grant by up
-to 15 minutes. Its policy denies AWS actions requiring authorization at the
-deadline captured at issuance.
+The final scope-down requests an STS lifetime of at most 15 minutes and
+shortens it to fit the earliest grant, calling certificate, or enrollment
+deadline. The gateway discards any credentials whose STS expiration exceeds
+that deadline and returns the expiration reported by STS. The inline policy
+also denies AWS actions requiring authorization at the captured deadline.
+Releasing a grant stops future vending but does not recall credentials issued
+before the release.
 
 Each inline policy must fit within 2,048 characters, and AWS applies a
 separate packed-size limit. For templates using `source_ips` or
@@ -86,8 +91,8 @@ separate packed-size limit. For templates using `source_ips` or
 generated grant policy (including a max-length resource ARN and the source-IP
 lock) at startup and on config reload. Unlocked templates that exceed 2,048
 characters log a startup/reload warning instead of failing config load so
-existing deployments do not regress. Successful issuance logs the utilization
-AWS reports.
+existing deployments do not regress. Successful issuance logs the grant ID,
+full source identity, and expiration.
 
 ## Source-IP locking
 
