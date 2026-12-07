@@ -321,15 +321,16 @@ func TestPinnedGatewayTLSRedirectsAndBodyTimeout(t *testing.T) {
 	mux.HandleFunc("/redir", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/ok", http.StatusFound)
 	})
+	slowDone := make(chan struct{})
+	defer close(slowDone)
 	mux.HandleFunc("/slow-body", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}
-		select {
-		case <-time.After(5 * time.Second):
-		case <-r.Context().Done():
-		}
+		// Hold the body open until the test ends so only the client's
+		// RequestTimeout can end the read.
+		<-slowDone
 	})
 	srv := &http.Server{Handler: mux}
 	go func() { _ = srv.Serve(ln) }()
