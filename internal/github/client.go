@@ -387,6 +387,18 @@ func (s *Service) doJSONPage(
 	tool, owner, repo, method string, segments []string, query url.Values,
 	reqBody, respOut any, more *bool,
 ) (int, error) {
+	return s.doAPI(ctx, auth, tool, method, segments, query, reqBody, respOut, more, "application/vnd.github+json", maxAPIResponseBytes)
+}
+
+type rawAPIResponse []byte
+
+// doAPI shares the same dispatch fence and redirect policy for JSON and
+// fixed raw media types. Raw responses use a smaller download bound.
+func (s *Service) doAPI(
+	ctx context.Context, auth *credservice.AuthorizationResult,
+	tool, method string, segments []string, query url.Values,
+	reqBody, respOut any, more *bool, mediaType string, limit int64,
+) (int, error) {
 	reqCtx, cancel, err := contextForAuth(ctx, auth)
 	if err != nil {
 		return 0, err
@@ -424,7 +436,7 @@ func (s *Service) doJSONPage(
 		return 0, fmt.Errorf("%w: build request", ErrUpstream)
 	}
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(ghCfg.Token))
-	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("Accept", mediaType)
 	req.Header.Set("X-GitHub-Api-Version", githubAPIVersion)
 	req.Header.Set("User-Agent", userAgent)
 	if reqBody != nil {
@@ -459,7 +471,7 @@ func (s *Service) doJSONPage(
 	}
 	defer resp.Body.Close()
 
-	rawBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponseBytes+1))
+	rawBody, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if readErr != nil {
 		if isAuthEnded(auth) {
 			s.logWarn("github_tool_denied",
@@ -493,7 +505,7 @@ func (s *Service) doJSONPage(
 		)
 		return 0, credservice.ErrAccessDenied
 	}
-	if int64(len(rawBody)) > maxAPIResponseBytes {
+	if int64(len(rawBody)) > limit {
 		s.logWarn("github_tool_call",
 			"session", auth.SessionID,
 			"grant", auth.GrantID,
@@ -501,6 +513,9 @@ func (s *Service) doJSONPage(
 			"status", resp.StatusCode,
 			"code", "response_too_large",
 		)
+		if limit < maxAPIResponseBytes {
+			return resp.StatusCode, errResultLimit
+		}
 		return resp.StatusCode, fmt.Errorf("%w: response exceeds size limit", ErrUpstream)
 	}
 
@@ -521,7 +536,9 @@ func (s *Service) doJSONPage(
 		"status", resp.StatusCode,
 	)
 
-	if respOut != nil && resp.StatusCode != http.StatusNoContent && len(bytes.TrimSpace(rawBody)) > 0 {
+	if raw, ok := respOut.(*rawAPIResponse); ok {
+		*raw = rawBody
+	} else if respOut != nil && resp.StatusCode != http.StatusNoContent && len(bytes.TrimSpace(rawBody)) > 0 {
 		if err := json.Unmarshal(rawBody, respOut); err != nil {
 			return resp.StatusCode, fmt.Errorf("%w: decode response", ErrUpstream)
 		}

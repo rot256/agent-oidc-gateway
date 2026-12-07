@@ -41,8 +41,10 @@ type githubLookupGate struct {
 type integrationGitHub struct {
 	t                     *testing.T
 	calls, writes         atomic.Int32
+	failedReruns          atomic.Int32
 	gate                  atomic.Pointer[githubLookupGate]
 	prClosed, issueClosed atomic.Bool
+	prDraft               atomic.Bool
 	archive               []byte
 }
 
@@ -109,7 +111,7 @@ func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if gh.prClosed.Load() {
 			state = "closed"
 		}
-		return map[string]any{"number": n, "title": "PR title", "state": state, "html_url": "https://github.com/" + githubRepo + "/pull/" + strconv.Itoa(n),
+		return map[string]any{"number": n, "node_id": "PR" + strconv.Itoa(n), "draft": gh.prDraft.Load(), "title": "PR title", "state": state, "html_url": "https://github.com/" + githubRepo + "/pull/" + strconv.Itoa(n),
 			"head": map[string]any{"ref": head, "sha": githubSHA, "repo": headRepo},
 			"base": map[string]any{"ref": "main", "sha": githubSHA, "repo": base}}
 	}
@@ -118,7 +120,19 @@ func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		write(base)
 	case "GET " + githubRepoPath + "/issues/7":
 		write(issue())
+	case "GET " + githubIDPath + "/readme":
+		if r.Header.Get("Accept") != "application/vnd.github.raw+json" || r.URL.Query().Get("ref") != "main" {
+			gh.t.Errorf("unexpected README request: %s %s", r.Header.Get("Accept"), r.URL)
+		}
+		_, _ = io.WriteString(w, "# Widgets\n")
 	case "GET " + githubIDPath + "/pulls/42", "GET " + githubRepoPath + "/pulls/42", "GET " + githubRepoPath + "/pulls/43", "GET " + githubRepoPath + "/pulls/44", "GET " + githubRepoPath + "/pulls/45":
+		if r.Header.Get("Accept") == "application/vnd.github.diff" {
+			if r.URL.Path != githubIDPath+"/pulls/42" {
+				gh.t.Errorf("diff used %s", r.URL.Path)
+			}
+			_, _ = io.WriteString(w, "diff --git a/main.go b/main.go\n+gwd_abcdefgh1234567890\n")
+			return
+		}
 		if gate := gh.gate.Swap(nil); gate != nil {
 			close(gate.arrived)
 			<-gate.resume
@@ -193,11 +207,34 @@ func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"event": "pull_request", "status": "completed", "conclusion": "failure", "head_sha": githubSHA,
 			"repository": base, "head_repository": base,
 		}}})
-	case "GET " + githubIDPath + "/actions/runs/100":
+	case "GET " + githubIDPath + "/actions/workflows/88":
+		write(map[string]any{"id": 88, "name": "Workflow name"})
+	case "GET " + githubIDPath + "/actions/runs/100", "GET " + githubIDPath + "/actions/runs/100/attempts/2":
 		write(map[string]any{"id": 100, "event": "pull_request", "repository": base, "head_repository": base, "head_branch": githubHead,
-			"pull_requests": []any{pr(42)}})
-	case "POST " + githubIDPath + "/actions/runs/100/rerun":
+			"pull_requests": []any{pr(42)}, "run_attempt": 2, "workflow_id": 88, "run_number": 12,
+			"name": "Run name", "display_title": "Display title", "html_url": "https://github.com/" + githubRepo + "/actions/runs/100",
+			"status": "completed", "conclusion": "failure", "created_at": githubDate, "updated_at": githubDate, "head_sha": githubSHA})
+	case "GET " + githubIDPath + "/actions/runs/100/attempts/2/jobs":
+		page := r.URL.Query().Get("page")
+		job := func(id int, name, conclusion string) map[string]any {
+			return map[string]any{"id": id, "run_id": 100, "run_attempt": 2, "name": name, "status": "completed", "conclusion": conclusion,
+				"html_url": "https://github.com/" + githubRepo + "/actions/jobs/" + strconv.Itoa(id),
+				"steps":    []any{map[string]any{"number": 1, "name": "Run tests", "status": "completed", "conclusion": conclusion}}}
+		}
+		if page == "1" {
+			w.Header().Set("Link", `<https://off-origin.invalid/page/2>; rel="next"`)
+			write(map[string]any{"total_count": 2, "jobs": []any{job(10001, "tests", "success")}})
+		} else if page == "2" {
+			write(map[string]any{"total_count": 2, "jobs": []any{job(10002, "build", "failure")}})
+		} else {
+			gh.t.Errorf("unexpected jobs page: %q", page)
+			http.NotFound(w, r)
+		}
+	case "POST " + githubIDPath + "/actions/runs/100/rerun", "POST " + githubIDPath + "/actions/runs/100/rerun-failed-jobs":
 		gh.writes.Add(1)
+		if strings.HasSuffix(r.URL.Path, "/rerun-failed-jobs") {
+			gh.failedReruns.Add(1)
+		}
 		w.WriteHeader(http.StatusCreated)
 	case "GET " + githubIDPath + "/actions/runs/100/jobs":
 		write(map[string]any{"jobs": []any{
@@ -218,13 +255,14 @@ func (gh *integrationGitHub) graphQL(r *http.Request) map[string]any {
 	var input struct {
 		Query     string
 		Variables struct {
-			Owner, Repo, Cursor string
-			Number              int
-			Input               struct {
-				RepositoryID string
-				Title        string
-				Body         *string
-				LabelIDs     []string
+			Owner, Repo, Cursor, Search, Head string
+			Number, Limit                     int
+			Input                             struct {
+				RepositoryID  string
+				PullRequestID string
+				Title         string
+				Body          *string
+				LabelIDs      []string
 			}
 		}
 	}
@@ -241,6 +279,18 @@ func (gh *integrationGitHub) graphQL(r *http.Request) map[string]any {
 			"number": 7, "state": "OPEN", "title": in.Title, "url": "https://github.com/" + githubRepo + "/issues/7",
 			"repository": map[string]any{"databaseId": 123}, "labels": map[string]any{"nodes": []any{map[string]any{"id": "L1"}, map[string]any{"id": "L2"}}},
 		}}}}
+	}
+	if strings.Contains(input.Query, "GatewayDraft") {
+		if input.Variables.Input.PullRequestID != "PR42" {
+			gh.t.Errorf("draft mutation variables: %+v", input.Variables.Input)
+		}
+		gh.writes.Add(1)
+		draft := strings.Contains(input.Query, "convertPullRequestToDraft")
+		gh.prDraft.Store(draft)
+		pr := map[string]any{"id": "PR42", "number": 42, "title": "PR title", "url": "https://github.com/" + githubRepo + "/pull/42",
+			"state": "OPEN", "isDraft": draft, "headRefName": githubHead, "headRefOid": githubSHA, "baseRefName": "main",
+			"headRepository": map[string]any{"databaseId": 123}, "baseRepository": map[string]any{"databaseId": 123}}
+		return map[string]any{"data": map[string]any{"change": map[string]any{"pullRequest": pr}}}
 	}
 	if input.Variables.Owner != "Acme" || input.Variables.Repo != "widgets" {
 		gh.t.Errorf("view fixture variables: %+v", input.Variables)
@@ -290,6 +340,57 @@ func (gh *integrationGitHub) graphQL(r *http.Request) map[string]any {
 		"reviewPage":  page(1, "", map[string]any{"id": "R1", "databaseId": "21", "state": "APPROVED", "authorAssociation": "MEMBER", "author": map[string]any{"login": "reviewer"}}),
 		"requestPage": page(1, "", map[string]any{"id": "REQ1", "requestedReviewer": map[string]any{"__typename": "User", "login": "requested"}}),
 	}
+	repo := map[string]any{"databaseId": "123", "nameWithOwner": githubRepo}
+	if strings.Contains(input.Query, "GatewayRepoView") {
+		return map[string]any{"data": map[string]any{"repository": map[string]any{
+			"databaseId": 123, "id": "REPO123", "name": "widgets", "nameWithOwner": githubRepo,
+			"description": "Tools for widgets", "owner": map[string]any{"login": "Acme", "id": "O1"},
+			"url": "https://github.com/" + githubRepo, "sshUrl": "git@github.com:" + githubRepo + ".git",
+			"isPrivate": true, "isArchived": false, "isFork": false, "isEmpty": false, "visibility": "PRIVATE",
+			"defaultBranchRef": map[string]any{"name": "main"}, "stargazerCount": 1, "forkCount": 0,
+		}}}
+	}
+	if strings.Contains(input.Query, "GatewayList") {
+		item["repository"], item["scope"] = repo, repo
+		if input.Variables.Search != "" {
+			if input.Variables.Search != `error repo:Acme/widgets is:issue is:open label:"bug"` {
+				gh.t.Errorf("unexpected issue search: %q", input.Variables.Search)
+			}
+			item["number"] = 7
+			return map[string]any{"data": map[string]any{"repository": repo, "search": page(1, "", item)}}
+		}
+		item["changedFiles"] = 1
+		item["filePage"] = page(1, "", map[string]any{"path": "main.go", "additions": 1})
+		item["latestPage"] = item["reviewPage"]
+		item["commitPage"] = page(1, "", map[string]any{"commit": map[string]any{
+			"oid": githubSHA, "messageHeadline": "Fix issue", "committedDate": githubDate, "authoredDate": githubDate,
+			"authors": page(1, "", map[string]any{"name": "Author", "email": "author@example.com"}),
+		}})
+		if input.Variables.Head != githubHead {
+			gh.t.Errorf("unexpected PR list head: %q", input.Variables.Head)
+		}
+		total, cursor := 2, ""
+		item["number"] = 42
+		if input.Variables.Cursor == "" {
+			item["number"] = 44
+			item["scope"] = map[string]any{"databaseId": 124, "nameWithOwner": "Fork/widgets"}
+			item["isCrossRepository"] = true
+			cursor = "same-repo"
+		} else if input.Variables.Cursor != "same-repo" {
+			gh.t.Errorf("unexpected list cursor %q", input.Variables.Cursor)
+		}
+		repo["list"] = page(total, cursor, item)
+		// Avoid cycles between the repository envelope and the list nodes.
+		item["repository"] = map[string]any{"databaseId": 123, "nameWithOwner": githubRepo}
+		if input.Variables.Cursor != "" {
+			item["scope"] = item["repository"]
+		}
+		return map[string]any{"data": map[string]any{"repository": repo}}
+	}
+	if strings.Contains(input.Query, "filesPage:") {
+		item["changedFiles"] = 1
+		item["filesPage"] = page(1, "", map[string]any{"path": "main.go", "additions": 1, "deletions": 0})
+	}
 	if input.Variables.Cursor != "" {
 		if input.Variables.Cursor != "second" {
 			gh.t.Error("unexpected comment cursor")
@@ -328,11 +429,11 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 	f.expect(t, bootstrap, api.Prefix+api.IssueView, enrolled.Token, api.ViewInput{Repo: githubRepo, Number: 7}, http.StatusUnauthorized, nil)
 	_, cert := f.enroll(t, bootstrap, enrolled.Token)
 	client := f.agent(t, cert)
-	call := func(op string, in any, status int, out any) {
+	call := func(t *testing.T, op string, in any, status int, out any) {
 		t.Helper()
 		f.expect(t, client, api.Prefix+op, "", in, status, out)
 	}
-	grant := func(pairs ...map[string]string) {
+	grant := func(t *testing.T, pairs ...map[string]string) {
 		t.Helper()
 		f.expect(t, client, "/gw/v1/requests", "", map[string]any{"pairs": pairs}, http.StatusOK, nil)
 	}
@@ -347,53 +448,78 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 			Need          []map[string]string
 		}
 	}
-	call(api.PREdit, prEdit, http.StatusForbidden, &denial)
+	call(t, api.PREdit, prEdit, http.StatusForbidden, &denial)
 	if gh.calls.Load() != 0 || denial.Error.Code != "grant_missing" || len(denial.Error.Need) != 1 || denial.Error.Need[0]["target"] != githubRepo+"#42" {
 		t.Fatalf("unexpected no-grant result: %+v, %d upstream calls", denial, gh.calls.Load())
 	}
 	branchPair := pair("github:pr", githubRepo+"@"+githubHead)
-	grant(branchPair, pair("github:read", githubRepo), pair("github:merge", githubRepo+"@main"), pair("github:issue", githubRepo), pair("github:comment", githubRepo+"#7"), pair("github:ci-rerun", githubRepo))
+	t.Run("discovery grant scopes", func(t *testing.T) {
+		list := api.PRListInput{Repo: githubRepo, Head: githubHead, Limit: 1}
+		scopeDenial := denial
+		scopeDenial.Error.Need = nil
+		call(t, api.PRList, list, http.StatusForbidden, &scopeDenial)
+		if len(scopeDenial.Error.Need) != 1 || scopeDenial.Error.Need[0]["target"] != githubRepo+"@"+githubHead || gh.calls.Load() != 0 {
+			t.Fatalf("unexpected branch need: %+v", scopeDenial)
+		}
+		grant(t, pair("github:read", githubRepo+"@"+githubHead))
+		var prs api.PRListResult
+		call(t, api.PRList, list, http.StatusOK, &prs)
+		if len(prs.PullRequests) != 1 || prs.PullRequests[0].Number != 42 || prs.PullRequests[0].IsCrossRepository {
+			t.Fatalf("branch list included a fork: %+v", prs)
+		}
+		before := gh.calls.Load()
+		call(t, api.PRList, api.PRListInput{Repo: githubRepo}, http.StatusForbidden, nil)
+		call(t, api.PRDiff, api.PRDiffInput{Repo: githubRepo, Number: 42}, http.StatusForbidden, nil)
+		call(t, api.IssueList, api.IssueListInput{Repo: githubRepo}, http.StatusForbidden, nil)
+		call(t, api.CIRunView, api.CIRunViewInput{Repo: githubRepo, RunID: 100}, http.StatusForbidden, nil)
+		call(t, api.RepoView, api.RepoViewInput{Repo: githubRepo}, http.StatusForbidden, nil)
+		if gh.calls.Load() != before {
+			t.Fatal("branch grant reached repository or numbered operations")
+		}
+	})
+
+	grant(t, branchPair, pair("github:read", githubRepo), pair("github:merge", githubRepo+"@main"), pair("github:issue", githubRepo), pair("github:comment", githubRepo+"#7"), pair("github:ci-rerun", githubRepo))
 
 	t.Run("typed operations", func(t *testing.T) {
 		before := gh.calls.Load()
-		call(api.IssueCreate, map[string]string{"repo": githubRepo, "title": "Missing body"}, http.StatusBadRequest, nil)
-		call(api.IssueCreate, map[string]any{"repo": githubRepo, "title": "Oversized", "body": strings.Repeat("<", api.MaxRequestBytes/6+1)}, http.StatusRequestEntityTooLarge, nil)
-		call(api.PRMerge, api.PRMergeInput{Repo: githubRepo, Number: 42, Method: "squash"}, http.StatusBadRequest, nil)
-		call(api.CILog, api.CILogInput{Repo: githubRepo, RunID: 100, JobID: 101}, http.StatusBadRequest, nil)
+		call(t, api.IssueCreate, map[string]string{"repo": githubRepo, "title": "Missing body"}, http.StatusBadRequest, nil)
+		call(t, api.IssueCreate, map[string]any{"repo": githubRepo, "title": "Oversized", "body": strings.Repeat("<", api.MaxRequestBytes/6+1)}, http.StatusRequestEntityTooLarge, nil)
+		call(t, api.PRMerge, api.PRMergeInput{Repo: githubRepo, Number: 42, Method: "squash"}, http.StatusBadRequest, nil)
+		call(t, api.CILog, api.CILogInput{Repo: githubRepo, RunID: 100, JobID: 101}, http.StatusBadRequest, nil)
 		if gh.calls.Load() != before {
 			t.Fatal("invalid inputs reached upstream")
 		}
 
 		var created api.PRMutationResult
-		call(api.PRCreate, api.PRCreateInput{Repo: githubRepo, Title: "PR title", Body: &body, Head: githubHead, Draft: true}, http.StatusOK, &created)
+		call(t, api.PRCreate, api.PRCreateInput{Repo: githubRepo, Title: "PR title", Body: &body, Head: githubHead, Draft: true}, http.StatusOK, &created)
 		if !created.Draft || created.HeadSHA != githubSHA || created.HTMLURL == "" {
 			t.Fatalf("unexpected PR result: %+v", created)
 		}
-		call(api.PREdit, prEdit, http.StatusOK, nil)
-		call(api.PRComment, api.CommentInput{Repo: githubRepo, Number: 42, Body: "hello"}, http.StatusOK, nil)
+		call(t, api.PREdit, prEdit, http.StatusOK, nil)
+		call(t, api.PRComment, api.CommentInput{Repo: githubRepo, Number: 42, Body: "hello"}, http.StatusOK, nil)
 		state := api.PREditInput{Repo: githubRepo, Number: 42, State: "closed"}
-		call(api.PREdit, state, http.StatusOK, &created)
+		call(t, api.PREdit, state, http.StatusOK, &created)
 		if created.Outcome != api.StateChanged {
 			t.Fatalf("changed PR state: %+v", created)
 		}
 		before = gh.writes.Load()
-		call(api.PREdit, state, http.StatusOK, &created)
+		call(t, api.PREdit, state, http.StatusOK, &created)
 		if created.Outcome != api.StateUnchanged || gh.writes.Load() != before {
 			t.Fatalf("unchanged PR state: %+v", created)
 		}
 		state.State = "open"
-		call(api.PREdit, state, http.StatusOK, nil)
+		call(t, api.PREdit, state, http.StatusOK, nil)
 		merge := api.PRMergeInput{Repo: githubRepo, Number: 42, Method: "squash", ExpectedHeadSHA: strings.Repeat("f", 40)}
 		before = gh.writes.Load()
-		call(api.PRMerge, merge, http.StatusConflict, nil)
+		call(t, api.PRMerge, merge, http.StatusConflict, nil)
 		if gh.writes.Load() != before {
 			t.Fatal("stale caller SHA reached merge mutation")
 		}
 		merge.ExpectedHeadSHA = githubSHA
-		call(api.PRMerge, merge, http.StatusOK, nil)
+		call(t, api.PRMerge, merge, http.StatusOK, nil)
 
 		var viewed api.PRViewResult
-		call(api.PRView, api.ViewInput{Repo: githubRepo, Number: 42, IncludeComments: true}, http.StatusOK, &viewed)
+		call(t, api.PRView, api.ViewInput{Repo: githubRepo, Number: 42, IncludeComments: true}, http.StatusOK, &viewed)
 		if viewed.Additions != 31 || viewed.Deletions != 4 || len(viewed.Assignees) != 2 || len(viewed.Reviews) != 1 || len(viewed.ReviewRequests) != 1 || len(viewed.ReviewComments) != 1 || viewed.ReviewComments[0].User == nil || viewed.ReviewComments[0].User.ID != 88 || len(viewed.Comments) != 2 || viewed.Comments[1].ID != "C2" || viewed.Milestone == nil || viewed.Milestone.DueOn != nil {
 			t.Fatalf("incomplete PR view: %+v", viewed)
 		}
@@ -402,39 +528,102 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 			t.Fatalf("PR checks and reactions: %+v, %+v", viewed.StatusCheckRollup, viewed.ReactionGroups)
 		}
 		var issue api.IssueViewResult
-		call(api.IssueView, api.ViewInput{Repo: githubRepo, Number: 7}, http.StatusOK, &issue)
+		call(t, api.IssueView, api.ViewInput{Repo: githubRepo, Number: 7}, http.StatusOK, &issue)
 		if issue.CommentsCount != 2 || issue.Comments != nil || len(issue.ProjectItems) != 1 || len(issue.Assignees) != 2 || len(issue.Labels) != 1 || len(issue.ReactionGroups) != 1 {
 			t.Fatalf("incomplete issue view: %+v", issue)
 		}
-		call(api.IssueCreate, api.IssueCreateInput{Repo: githubRepo, Title: "Issue title", Body: &body, Labels: []string{"bug", "DOCS"}}, http.StatusOK, nil)
-		call(api.IssueComment, api.CommentInput{Repo: githubRepo, Number: 7, Body: "hello"}, http.StatusOK, nil)
+		call(t, api.IssueCreate, api.IssueCreateInput{Repo: githubRepo, Title: "Issue title", Body: &body, Labels: []string{"bug", "DOCS"}}, http.StatusOK, nil)
+		call(t, api.IssueComment, api.CommentInput{Repo: githubRepo, Number: 7, Body: "hello"}, http.StatusOK, nil)
 		var changed api.IssueMutationResult
 		issueState := api.IssueSetStateInput{Repo: githubRepo, Number: 7, State: "closed", StateReason: "not_planned"}
-		call(api.IssueSetState, issueState, http.StatusOK, &changed)
+		call(t, api.IssueSetState, issueState, http.StatusOK, &changed)
 		if changed.Outcome != api.StateChanged || changed.StateReason != "not_planned" {
 			t.Fatalf("issue state: %+v", changed)
 		}
 		before = gh.writes.Load()
-		call(api.IssueSetState, issueState, http.StatusOK, &changed)
+		call(t, api.IssueSetState, issueState, http.StatusOK, &changed)
 		if changed.Outcome != api.StateUnchanged || gh.writes.Load() != before {
 			t.Fatalf("unchanged issue state: %+v", changed)
 		}
-		call(api.IssueSetState, api.IssueSetStateInput{Repo: githubRepo, Number: 7, State: "open"}, http.StatusOK, nil)
+		call(t, api.IssueSetState, api.IssueSetStateInput{Repo: githubRepo, Number: 7, State: "open"}, http.StatusOK, nil)
 
 		var runs api.CIRunsResult
-		call(api.CIRuns, api.CIRunsInput{Repo: githubRepo, Workflow: "Workflow name", Branch: "main", Actor: "octocat", Created: ">=2024-01-01", Event: "pull_request", Status: "failure", Commit: githubSHA}, http.StatusOK, &runs)
+		call(t, api.CIRuns, api.CIRunsInput{Repo: githubRepo, Workflow: "Workflow name", Branch: "main", Actor: "octocat", Created: ">=2024-01-01", Event: "pull_request", Status: "failure", Commit: githubSHA}, http.StatusOK, &runs)
 		if len(runs.Runs) != 1 || runs.Runs[0].Name != "Run name" || runs.Runs[0].WorkflowName != "Workflow name" || runs.Runs[0].DisplayTitle != "Display title" || runs.Runs[0].StartedAt == nil || *runs.Runs[0].StartedAt == runs.Runs[0].CreatedAt {
 			t.Fatalf("workflow run fields: %+v", runs)
 		}
-		call(api.CIRerun, api.CIRerunInput{Repo: githubRepo, RunID: 100}, http.StatusOK, nil)
+		call(t, api.CIRerun, api.CIRerunInput{Repo: githubRepo, RunID: 100}, http.StatusOK, nil)
 		var log api.CILogResult
-		call(api.CILog, api.CILogInput{Repo: githubRepo, RunID: 100}, http.StatusOK, &log)
+		call(t, api.CILog, api.CILogInput{Repo: githubRepo, RunID: 100}, http.StatusOK, &log)
 		if !log.Truncated || !strings.Contains(log.Excerpt, "failure in 2_build.txt") || log.JobName != "build" {
 			t.Fatalf("unexpected archive excerpt: truncated=%v names=%q", log.Truncated, log.JobName)
 		}
-		call(api.CILog, api.CILogInput{Repo: githubRepo, JobID: 101}, http.StatusOK, &log)
+		call(t, api.CILog, api.CILogInput{Repo: githubRepo, JobID: 101}, http.StatusOK, &log)
 		if log.Truncated || log.JobID != 101 || log.Excerpt != "--- FAIL: TestWidget\n" {
 			t.Fatalf("unexpected job excerpt: %+v", log)
+		}
+	})
+
+	t.Run("discovery and draft operations", func(t *testing.T) {
+		var prs api.PRListResult
+		call(t, api.PRList, api.PRListInput{Repo: githubRepo, Head: githubHead, Limit: 2, Fields: []string{"assignees", "statusCheckRollup", "files", "commits", "latestReviews"}}, http.StatusOK, &prs)
+		if len(prs.PullRequests) != 2 || !prs.PullRequests[0].IsCrossRepository || len(prs.PullRequests[1].Assignees) != 2 ||
+			len(prs.PullRequests[1].StatusCheckRollup) != 1 || len(prs.PullRequests[1].Files) != 1 ||
+			len(prs.PullRequests[1].LatestReviews) != 1 || len(prs.PullRequests[1].Commits) != 1 ||
+			len(prs.PullRequests[1].Commits[0].Authors) != 1 || prs.PullRequests[1].Commits[0].OID != githubSHA {
+			t.Fatalf("repository PR list: %+v", prs)
+		}
+		var issues api.IssueListResult
+		call(t, api.IssueList, api.IssueListInput{Repo: githubRepo, Search: "error", Labels: []string{"bug"},
+			Fields: []string{"labels", "milestone", "body"}}, http.StatusOK, &issues)
+		if len(issues.Issues) != 1 || issues.Issues[0].Number != 7 || issues.Issues[0].Body != "Body" ||
+			len(issues.Issues[0].Labels) != 1 || issues.Issues[0].Milestone == nil {
+			t.Fatalf("issue list: %+v", issues)
+		}
+		var diff api.PRDiffResult
+		call(t, api.PRDiff, api.PRDiffInput{Repo: githubRepo, Number: 42}, http.StatusOK, &diff)
+		if diff.Diff == nil || *diff.Diff != "diff --git a/main.go b/main.go\n+gwd_[REDACTED]\n" {
+			t.Fatalf("unexpected diff: %+v", diff)
+		}
+		diff = api.PRDiffResult{}
+		call(t, api.PRDiff, api.PRDiffInput{Repo: githubRepo, Number: 42, NameOnly: true}, http.StatusOK, &diff)
+		if diff.Diff != nil || diff.Files == nil || strings.Join(*diff.Files, ",") != "main.go" {
+			t.Fatalf("unexpected diff file list: %+v", diff)
+		}
+		var run api.CIRunViewResult
+		call(t, api.CIRunView, api.CIRunViewInput{Repo: githubRepo, RunID: 100, Attempt: 2}, http.StatusOK, &run)
+		if run.Attempt != 2 || run.Run.WorkflowName != "Workflow name" || !strings.HasSuffix(run.Run.HTMLURL, "/attempts/2") ||
+			len(run.Jobs) != 2 || run.Jobs[1].ID != 10002 || len(run.Jobs[1].Steps) != 1 ||
+			run.Jobs[1].Steps[0].Conclusion == nil || *run.Jobs[1].Steps[0].Conclusion != "failure" {
+			t.Fatalf("run with jobs: %+v", run)
+		}
+		var repo api.RepoViewResult
+		call(t, api.RepoView, api.RepoViewInput{Repo: githubRepo, IncludeReadme: true, Branch: "main"}, http.StatusOK, &repo)
+		if repo.NameWithOwner != githubRepo || !repo.IsPrivate || repo.DefaultBranchRef == nil ||
+			repo.DefaultBranchRef.Name != "main" || repo.Readme == nil || *repo.Readme != "# Widgets\n" {
+			t.Fatalf("repo metadata: %+v", repo)
+		}
+
+		draft := true
+		var edit api.PRMutationResult
+		input := api.PREditInput{Repo: githubRepo, Number: 42, Draft: &draft}
+		call(t, api.PREdit, input, http.StatusOK, &edit)
+		if !edit.Draft || edit.Outcome != api.StateChanged {
+			t.Fatalf("converted to draft: %+v", edit)
+		}
+		before := gh.writes.Load()
+		call(t, api.PREdit, input, http.StatusOK, &edit)
+		if edit.Outcome != api.StateUnchanged || gh.writes.Load() != before {
+			t.Fatalf("repeated draft edit: %+v", edit)
+		}
+		draft = false
+		call(t, api.PREdit, input, http.StatusOK, &edit)
+		if edit.Draft || edit.Outcome != api.StateChanged || gh.writes.Load() != before+1 {
+			t.Fatalf("marked ready: %+v", edit)
+		}
+		call(t, api.CIRerun, api.CIRerunInput{Repo: githubRepo, RunID: 100, FailedOnly: true}, http.StatusOK, nil)
+		if gh.failedReruns.Load() != 1 {
+			t.Fatal("failed-only rerun did not use the failed-jobs endpoint")
 		}
 	})
 
@@ -443,19 +632,19 @@ func runIntegrationGitHub(t *testing.T, bin string, pki *e2ePKI, issuer string) 
 	proc = start()
 	defer proc.stop()
 	before := gh.calls.Load()
-	call(api.PREdit, prEdit, http.StatusForbidden, nil)
+	call(t, api.PREdit, prEdit, http.StatusForbidden, nil)
 	if gh.calls.Load() != before {
 		t.Fatal("restart restored grants or fetched without a live candidate")
 	}
-	grant(branchPair)
-	call(api.PREdit, prEdit, http.StatusOK, nil)
-	call(api.PRView, api.ViewInput{Repo: githubRepo, Number: 42}, http.StatusForbidden, nil)
+	grant(t, branchPair)
+	call(t, api.PREdit, prEdit, http.StatusOK, nil)
+	call(t, api.PRView, api.ViewInput{Repo: githubRepo, Number: 42}, http.StatusForbidden, nil)
 	before = gh.writes.Load()
 	for n := 43; n <= 46; n++ {
 		out := denial
 		in := prEdit
 		in.Number = n
-		call(api.PREdit, in, http.StatusForbidden, &out)
+		call(t, api.PREdit, in, http.StatusForbidden, &out)
 		if out.Error.Code != denial.Error.Code || out.Error.Message != denial.Error.Message || len(out.Error.Need) != 1 || out.Error.Need[0]["target"] != fmt.Sprintf("%s#%d", githubRepo, n) {
 			t.Fatalf("PR %d did not return the uniform denial: %+v", n, out)
 		}

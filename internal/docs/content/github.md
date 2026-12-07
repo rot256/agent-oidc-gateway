@@ -9,17 +9,22 @@ token from the workspace.
 | Operation | Additional request fields | Grant |
 | --- | --- | --- |
 | `pr-create` | `title`, `body`, `head`, optional `base` and `draft` | `github:pr` on the head branch or repo |
+| `pr-list` | Optional `state`, `head`, `base`, `author`, `assignee`, `labels`, `draft`, `search`, `limit`, `fields` | `github:read` on the repo or the exact filtered head |
 | `pr-view` | `number`, optional `include_comments` | `github:read` on the number or repo |
-| `pr-edit` | `number` and `title` or `body`, or `state` (`open` or `closed`) | `github:pr` on the head branch, number, or repo |
+| `pr-diff` | `number`, optional `name_only` | `github:read` on the number or repo |
+| `pr-edit` | `number` and `title` or `body`, `state` (`open` or `closed`), or `draft` | `github:pr` on the head branch, number, or repo |
 | `pr-comment` | `number`, nonempty `body` | `github:pr` on the head branch, number, or repo |
 | `pr-merge` | `number`, `method` (`merge`, `squash`, or `rebase`), `expected_head_sha` | `github:pr` and `github:merge` on the number or repo, or branch grants for the head and base respectively |
+| `issue-list` | Optional `state`, `author`, `assignee`, `labels`, `milestone`, `mention`, `search`, `limit`, `fields` | `github:read` on the repo |
 | `issue-view` | `number`, optional `include_comments` | `github:read` on the number or repo |
 | `issue-create` | `title`, `body`, optional `labels` array | `github:issue` on the repo |
 | `issue-comment` | `number`, nonempty `body` | `github:comment` on the number or repo |
 | `issue-set-state` | `number`, `state` (`open` or `closed`), optional `state_reason` | `github:issue` on the number or repo |
 | `ci-runs` | Optional `limit`, `branch`, `event`, `status`, `workflow`, `actor`, `created`, `commit` | `github:read` on the filtered branch or repo |
+| `ci-run-view` | `run_id`, optional `attempt` | `github:read` on the repo |
 | `ci-log` | Exactly one of `run_id` and `job_id` | `github:read` on the repo |
-| `ci-rerun` | `run_id` | `github:ci-rerun` on the applicable repo, branch, or PR |
+| `ci-rerun` | `run_id`, optional `failed_only` | `github:ci-rerun` on the applicable repo, branch, or PR |
+| `repo-view` | Optional `include_readme` and `branch` | `github:read` on the repo |
 
 Use `owner/name@branch` for a branch and `owner/name#123` for a number in a
 `gw request` target. A matching grant does not make a PR yours. Its head and
@@ -29,7 +34,10 @@ base must be in the same repository, its head branch must be under
 turn on auto-merge. The gateway may return a `need` hint for a missing grant.
 
 Supply `body` on both create routes even when it is empty. On edit, omit
-unchanged fields. `body: ""` clears an existing PR body. For issue close,
+unchanged fields. `body: ""` clears an existing PR body. Set `draft` to
+`false` to mark an open PR ready for review, or to `true` to return it to
+draft. Supply draft changes on their own. Repeating the current draft status
+returns `unchanged`. For issue close,
 `state_reason` can be `completed` or `not_planned`. For reopen, omit it or use
 `reopened`. State changes report `changed`, `unchanged`, or, for PRs that are
 already merged, `merged` with no write.
@@ -41,6 +49,37 @@ view cannot fit the limits, the request fails instead of returning a partial
 view. The authoritative `commentsCount` is available even when
 `include_comments` is false. PR review summaries and reviewer requests are
 separate from conversation comments and inline review comments.
+
+## Lists, diffs, and repository metadata
+
+`pr-list` and `issue-list` default to open items and a limit of 30. The
+maximum limit is 100. PR lists also accept `closed`, `merged`, and `all`.
+Issue lists accept `closed` and `all`. An exact `head` filter allows
+`pr-list` to use a branch grant for same-repository PRs from that branch.
+An issue milestone can be a number or title.
+
+Use `search` for keywords and item filters within the authorized repository.
+For example, a PR search can use `status:success review:required`. A search
+cannot set its repository scope or use Boolean operators. Supply explicit
+GitHub logins for people filters.
+
+List responses contain `pull_requests` or `issues`. Basic fields include
+the number, title, state, author, timestamps, and URL. Specify `fields` to
+load complete bodies and collections. Both lists support the corresponding
+view fields below, including `body`, `assignees`, `comments`, `labels`, and
+`projectItems`. Issue lists include labels by default. PR lists also support
+`commits`, `files`, and `latestReviews`. Use `pr-view` for inline review
+comments.
+
+`pr-diff` returns the unified diff in `diff`, or in `diff_base64` when the
+diff contains non-UTF-8 bytes. With `name_only` it returns `files`, an array
+of changed paths. The diff download and encoded response are each capped at
+1 MiB. Oversized responses fail with `result_too_large`.
+
+`repo-view` returns the canonical name, owner, URL, SSH URL, description,
+default branch, visibility, archive and fork status, and star and fork
+counts. Set `include_readme` to fetch the repository README. Set `branch`
+with that option to select the README from a specific branch.
 
 ## View fields
 
@@ -77,5 +116,11 @@ retain their recorded names when the workflow is unavailable.
 GitHub reports as failed. Use a job ID to read that job's log directly.
 `truncated` indicates that the excerpt or job limit was reached.
 
-`ci-rerun` requests a whole-run rerun for an owned branch push or an owned
-pull request in the same repository.
+`ci-run-view` returns one run and its jobs, including job IDs, statuses,
+conclusions, start and completion times, and steps. It defaults to the
+latest attempt and accepts a positive `attempt` to inspect an earlier one.
+Use a job ID with `ci-log` to inspect that job's log.
+
+`ci-rerun` applies to an owned branch push or an owned pull request in the
+same repository. Set `failed_only` to rerun failed jobs. The default reruns
+the whole workflow.
