@@ -44,18 +44,18 @@ func TestTokenizeRoundTripCrossIdentityAndDelete(t *testing.T) {
 	// Unauthenticated requests are rejected.
 	tokenizePost(t, m, nil, `{"value":"abc"}`, http.StatusUnauthorized)
 
-	// Default name and explicit --name round trip.
-	defOut := tokenizePost(t, m, pA, `{"value":"default-name-secret"}`, http.StatusOK)
+	// Two tokenized secrets get distinct id-only references.
+	defOut := tokenizePost(t, m, pA, `{"value":"first-secret"}`, http.StatusOK)
 	defID, ok := strings.CutPrefix(defOut.Ref, "gwref:own/")
-	if !ok || !strings.HasPrefix(defID, "secret-") || secretpolicy.ValidateOwnTokenRef(defID) != nil {
-		t.Fatalf("unexpected default ref: %q", defOut.Ref)
+	if !ok || secretpolicy.ValidateOwnTokenRef(defID) != nil {
+		t.Fatalf("unexpected ref: %q", defOut.Ref)
 	}
 
-	payload, _ := json.Marshal(map[string]string{"name": "db-pass", "value": canary})
+	payload, _ := json.Marshal(map[string]string{"value": canary})
 	out := tokenizePost(t, m, pA, string(payload), http.StatusOK)
 	ownID, ok := strings.CutPrefix(out.Ref, "gwref:own/")
-	if !ok || !strings.HasPrefix(ownID, "db-pass-") || secretpolicy.ValidateOwnTokenRef(ownID) != nil {
-		t.Fatalf("unexpected named ref: %q", out.Ref)
+	if !ok || secretpolicy.ValidateOwnTokenRef(ownID) != nil {
+		t.Fatalf("unexpected ref: %q", out.Ref)
 	}
 
 	// Owner redeems repeatedly with no approval and no budget consumption.
@@ -95,7 +95,7 @@ func TestTokenizeRoundTripCrossIdentityAndDelete(t *testing.T) {
 	controlProblem(t, control(m, t.Context(), pA, http.MethodPost, routeRawRedeem,
 		fmt.Sprintf(`{"items":[%s],"available_value_bytes":65536}`, ownItem)), http.StatusNotFound)
 
-	// Default-named secret is still alive until DELETE /gw/v1/tokenize removes all.
+	// First secret is still alive until DELETE /gw/v1/tokenize removes all.
 	defItem := fmt.Sprintf(`{"own":%q,"max_value_bytes":65536}`, defID)
 	redeemItems(t, m, pA, defItem, false, 65536, http.StatusOK)
 	delAll := control(m, t.Context(), pA, http.MethodDelete, routeTokenize, "")
@@ -122,7 +122,7 @@ func TestTokenizeSizeLimitsValidationAndMixedRawBatch(t *testing.T) {
 
 	// Exact 64 KiB succeeds, including worst-case JSON-escaped control bytes.
 	exact64K := strings.Repeat("\x01", secretpolicy.MaxOwnTokenValueBytes)
-	encodedExact, _ := json.Marshal(map[string]string{"name": "max-size", "value": exact64K})
+	encodedExact, _ := json.Marshal(map[string]string{"value": exact64K})
 	out := tokenizePost(t, m, p, string(encodedExact), http.StatusOK)
 	ownID := strings.TrimPrefix(out.Ref, "gwref:own/")
 	res := redeemItems(t, m, p, fmt.Sprintf(`{"own":%q,"max_value_bytes":65536}`, ownID), false, 65536, http.StatusOK)
@@ -136,35 +136,38 @@ func TestTokenizeSizeLimitsValidationAndMixedRawBatch(t *testing.T) {
 	// Exceeding the HTTP body limit is also 413.
 	tokenizePost(t, m, p, strings.Repeat(" ", maxTokenizeRequestBytes+1), http.StatusRequestEntityTooLarge)
 
-	// Validation errors.
+	// Validation errors, including legacy "name" field.
 	for _, bad := range []string{
 		`{}`,
 		`{"value":""}`,
 		`{"value":null}`,
 		`{"value":123}`,
+		`{"name":"","value":"x"}`,
+		`{"name":"db-pass","value":"x"}`,
 		`{"name":null,"value":"x"}`,
-		`{"name":"BAD_NAME","value":"x"}`,
-		`{"name":"-leading","value":"x"}`,
 		`{"value":"has\u0000nul"}`,
 		`{"value":"ok","extra":"nope"}`,
 	} {
 		tokenizePost(t, m, p, bad, http.StatusBadRequest)
 	}
 
-	// Redeem selector validation: cannot combine secret+own or own+grant.
+	// Redeem selector validation: cannot combine secret+own, own+grant, or use legacy <name>-<id> refs.
 	for _, bad := range []string{
 		`{"items":[{"max_value_bytes":16}],"available_value_bytes":16}`,
 		fmt.Sprintf(`{"items":[{"secret":"deploy","own":%q,"max_value_bytes":16}],"available_value_bytes":16}`, ownID),
 		fmt.Sprintf(`{"items":[{"own":%q,"grant":"gr_%s","max_value_bytes":16}],"available_value_bytes":16}`, ownID, strings.Repeat("a", 64)),
 		`{"items":[{"own":"not-a-valid-ref","max_value_bytes":16}],"available_value_bytes":16}`,
+		fmt.Sprintf(`{"items":[{"own":"secret-%s","max_value_bytes":16}],"available_value_bytes":16}`, ownID),
 	} {
 		controlProblem(t, control(m, t.Context(), p, http.MethodPost, routeRawRedeem, bad), http.StatusBadRequest)
 	}
+	// DELETE rejects legacy <name>-<id> refs without matching the stored id.
+	controlProblem(t, control(m, t.Context(), p, http.MethodDelete, routeTokenize+"/secret-"+ownID, ""), http.StatusNotFound)
 
 	// Mixed raw + own batch: a missing own ref aborts before spending raw budget.
 	rawGrant := rawRequest(t, m, p, `{"permission":"token:raw","target":"deploy","max_redemptions":1}`, http.StatusOK).Pairs[0]
 	rawItem := fmt.Sprintf(`{"secret":"deploy","grant":%q,"max_value_bytes":1024}`, rawGrant.GrantID)
-	missingOwn := fmt.Sprintf(`{"own":"missing-%s","max_value_bytes":1024}`, strings.Repeat("0", 32))
+	missingOwn := fmt.Sprintf(`{"own":%q,"max_value_bytes":1024}`, strings.Repeat("0", 32))
 	controlProblem(t, control(m, t.Context(), p, http.MethodPost, routeRawRedeem,
 		fmt.Sprintf(`{"items":[%s,%s],"available_value_bytes":2048}`, rawItem, missingOwn)), http.StatusNotFound)
 
@@ -189,8 +192,8 @@ func TestTokenizeRetainedAllocationExactSize(t *testing.T) {
 	escapedVal := strings.Repeat("\x01", secretpolicy.MaxOwnTokenValueBytes)
 	unescapedVal := strings.Repeat("a", secretpolicy.MaxOwnTokenValueBytes)
 
-	encEscaped, _ := json.Marshal(map[string]string{"name": "escaped", "value": escapedVal})
-	encUnescaped, _ := json.Marshal(map[string]string{"name": "plain", "value": unescapedVal})
+	encEscaped, _ := json.Marshal(map[string]string{"value": escapedVal})
+	encUnescaped, _ := json.Marshal(map[string]string{"value": unescapedVal})
 	if len(encEscaped) < 5*len(escapedVal) {
 		t.Fatalf("expected multi-x JSON expansion for escaped value, got %d bytes", len(encEscaped))
 	}
@@ -228,13 +231,13 @@ func TestTokenizeGlobalByteBudget(t *testing.T) {
 		pA, ownerA := enrollTestPeer(t, m)
 		pB, _ := enrollTestPeer(t, m)
 
-		out1 := tokenizePost(t, m, pA, fmt.Sprintf(`{"name":"a1","value":%q}`, strings.Repeat("a", 60)), http.StatusOK)
-		out2 := tokenizePost(t, m, pA, fmt.Sprintf(`{"name":"a2","value":%q}`, strings.Repeat("b", 40)), http.StatusOK)
+		out1 := tokenizePost(t, m, pA, fmt.Sprintf(`{"value":%q}`, strings.Repeat("a", 60)), http.StatusOK)
+		out2 := tokenizePost(t, m, pA, fmt.Sprintf(`{"value":%q}`, strings.Repeat("b", 40)), http.StatusOK)
 		id1 := strings.TrimPrefix(out1.Ref, "gwref:own/")
 		id2 := strings.TrimPrefix(out2.Ref, "gwref:own/")
 
 		// Budget full: another identity is rejected without evicting A's live values.
-		rFull := control(m, t.Context(), pB, http.MethodPost, routeTokenize, `{"name":"b1","value":"x"}`)
+		rFull := control(m, t.Context(), pB, http.MethodPost, routeTokenize, `{"value":"x"}`)
 		if prob := controlProblem(t, rFull, http.StatusTooManyRequests); prob.Code != "tokenize_capacity" {
 			t.Fatalf("global budget problem = %+v", prob)
 		}
@@ -247,14 +250,14 @@ func TestTokenizeGlobalByteBudget(t *testing.T) {
 		if del := control(m, t.Context(), pA, http.MethodDelete, routeTokenize+"/"+id2, ""); del.Code != http.StatusNoContent {
 			t.Fatalf("delete status = %d", del.Code)
 		}
-		outB := tokenizePost(t, m, pB, fmt.Sprintf(`{"name":"b1","value":%q}`, strings.Repeat("c", 40)), http.StatusOK)
+		outB := tokenizePost(t, m, pB, fmt.Sprintf(`{"value":%q}`, strings.Repeat("c", 40)), http.StatusOK)
 		idB := strings.TrimPrefix(outB.Ref, "gwref:own/")
 
 		// Revoking A releases A's remaining 60 bytes so B can store 60 more.
 		if err := m.RevokeIdentity(t.Context(), ownerA.ID(), concApprover, nil); err != nil {
 			t.Fatal(err)
 		}
-		outB2 := tokenizePost(t, m, pB, fmt.Sprintf(`{"name":"b2","value":%q}`, strings.Repeat("d", 60)), http.StatusOK)
+		outB2 := tokenizePost(t, m, pB, fmt.Sprintf(`{"value":%q}`, strings.Repeat("d", 60)), http.StatusOK)
 		idB2 := strings.TrimPrefix(outB2.Ref, "gwref:own/")
 
 		// Delete all for B brings global byte count back to 0.
@@ -283,7 +286,7 @@ func TestTokenizePreservedAcrossReleaseAllAndSessionLimitReduction(t *testing.T)
 	pB, _ := enrollTestPeer(t, m)
 
 	// Both identities hold live grants; A also has a pending request and a tokenized secret.
-	out := tokenizePost(t, m, pA, `{"name":"keep-me","value":"survives-release-all"}`, http.StatusOK)
+	out := tokenizePost(t, m, pA, `{"value":"survives-release-all"}`, http.StatusOK)
 	ownID := strings.TrimPrefix(out.Ref, "gwref:own/")
 	rawGrantA := rawRequest(t, m, pA, `{"permission":"token:raw","target":"deploy","max_redemptions":2}`, http.StatusOK).Pairs[0]
 	pendingA := rawRequest(t, m, pA, `{"permission":"token:raw","target":"deploy","max_redemptions":10}`, http.StatusOK)
@@ -366,7 +369,7 @@ func TestTokenizeCapExpiryRevokeRestartAndZeroing(t *testing.T) {
 
 		refs := make([]string, 0, maxOwnTokensPerIdentity)
 		for i := range maxOwnTokensPerIdentity {
-			out := tokenizePost(t, m, p, fmt.Sprintf(`{"name":"k%d","value":"val-%d"}`, i, i), http.StatusOK)
+			out := tokenizePost(t, m, p, fmt.Sprintf(`{"value":"val-%d"}`, i), http.StatusOK)
 			refs = append(refs, strings.TrimPrefix(out.Ref, "gwref:own/"))
 		}
 		// 65th fails with 429 tokenize_limit.
@@ -378,7 +381,7 @@ func TestTokenizeCapExpiryRevokeRestartAndZeroing(t *testing.T) {
 		if res := control(m, t.Context(), p, http.MethodDelete, routeTokenize+"/"+refs[0], ""); res.Code != http.StatusNoContent {
 			t.Fatalf("delete status = %d", res.Code)
 		}
-		tokenizePost(t, m, p, `{"name":"slot-reused","value":"val-new"}`, http.StatusOK)
+		tokenizePost(t, m, p, `{"value":"val-new"}`, http.StatusOK)
 	})
 
 	t.Run("expiry cutoff revoke lock and restart", func(t *testing.T) {
@@ -389,7 +392,7 @@ func TestTokenizeCapExpiryRevokeRestartAndZeroing(t *testing.T) {
 					m, c := reloadTestCore(t, cfg)
 					p, owner := enrollTestPeer(t, m)
 
-					out := tokenizePost(t, m, p, `{"name":"ephemeral","value":"ephemeral-secret-canary"}`, http.StatusOK)
+					out := tokenizePost(t, m, p, `{"value":"ephemeral-secret-canary"}`, http.StatusOK)
 					ownID := strings.TrimPrefix(out.Ref, "gwref:own/")
 					c.mu.Lock()
 					b := c.ownTokens[owner.ID()]
@@ -457,7 +460,6 @@ func TestTokenizeCapExpiryRevokeRestartAndZeroing(t *testing.T) {
 
 func TestTokenizeNeverLoggedAuditedOrShownAndDoesNotMutateResponses(t *testing.T) {
 	const secret = "NeverLogOrShowCanary-7f3a91"
-	const label = "secret-label-canary"
 	cfg := enrolled.Config(t, rawConfig(), time.Now())
 
 	var logs bytes.Buffer
@@ -469,26 +471,26 @@ func TestTokenizeNeverLoggedAuditedOrShownAndDoesNotMutateResponses(t *testing.T
 	t.Cleanup(func() { _ = m.Close() })
 
 	p, _ := enrollTestPeer(t, m)
-	out := tokenizePost(t, m, p, fmt.Sprintf(`{"name":%q,"value":%q}`, label, secret), http.StatusOK)
+	out := tokenizePost(t, m, p, fmt.Sprintf(`{"value":%q}`, secret), http.StatusOK)
 	ownID := strings.TrimPrefix(out.Ref, "gwref:own/")
 	// Store a short common word ("gw") to verify docs and provider outputs stay untouched.
-	tokenizePost(t, m, p, `{"name":"short","value":"gw"}`, http.StatusOK)
+	tokenizePost(t, m, p, `{"value":"gw"}`, http.StatusOK)
 
 	// Redeem via raw/redeem.
 	redeemItems(t, m, p, fmt.Sprintf(`{"own":%q,"max_value_bytes":1024}`, ownID), false, 1024, http.StatusOK)
 
-	// Capabilities never expose stored values, names, or refs.
+	// Capabilities never expose stored values or refs.
 	capsResp := control(m, t.Context(), p, http.MethodGet, routeCapabilities, "")
 	if capsResp.Code != http.StatusOK {
 		t.Fatalf("capabilities status = %d", capsResp.Code)
 	}
-	for _, forbidden := range []string{secret, label, ownID} {
+	for _, forbidden := range []string{secret, ownID} {
 		if strings.Contains(capsResp.Body.String(), forbidden) {
 			t.Fatalf("capabilities leaked %q", forbidden)
 		}
 	}
 
-	// StatusSnapshot reports only the count (2), never names/refs/values.
+	// StatusSnapshot reports only the count (2), never refs/values.
 	snap, err := m.StatusSnapshot(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -497,7 +499,7 @@ func TestTokenizeNeverLoggedAuditedOrShownAndDoesNotMutateResponses(t *testing.T
 		t.Fatalf("StatusSnapshot sessions = %+v, want 1 session with TokenizedSecrets=2", snap.Sessions)
 	}
 	snapJSON, _ := json.Marshal(snap)
-	for _, forbidden := range []string{secret, label, ownID} {
+	for _, forbidden := range []string{secret, ownID} {
 		if bytes.Contains(snapJSON, []byte(forbidden)) {
 			t.Fatalf("StatusSnapshot leaked %q", forbidden)
 		}
@@ -522,19 +524,19 @@ func TestTokenizeNeverLoggedAuditedOrShownAndDoesNotMutateResponses(t *testing.T
 		t.Fatalf("provider response was unexpectedly altered: %s", rec.Body.String())
 	}
 
-	// Delete the secret and verify audit logs and tail never recorded secret, name, or ref.
+	// Delete the secret and verify audit logs and tail never recorded secret or ref.
 	if del := control(m, t.Context(), p, http.MethodDelete, routeTokenize+"/"+ownID, ""); del.Code != http.StatusNoContent {
 		t.Fatalf("delete status = %d", del.Code)
 	}
 	allLogs := logs.String()
-	for _, forbidden := range []string{secret, label, ownID} {
+	for _, forbidden := range []string{secret, ownID} {
 		if strings.Contains(allLogs, forbidden) {
 			t.Fatalf("audit log stream leaked %q:\n%s", forbidden, allLogs)
 		}
 	}
 	for _, entry := range log.Tail() {
 		rawEntry, _ := json.Marshal(entry)
-		for _, forbidden := range []string{secret, label, ownID} {
+		for _, forbidden := range []string{secret, ownID} {
 			if bytes.Contains(rawEntry, []byte(forbidden)) {
 				t.Fatalf("audit tail leaked %q: %s", forbidden, rawEntry)
 			}
@@ -562,7 +564,7 @@ func TestTokenizeRevokeIdentityRacesAndTransitions(t *testing.T) {
 		m, c := reloadTestCore(t, enrolled.Config(t, cfg, time.Now()))
 		p, owner := enrollTestPeer(t, m)
 
-		out := tokenizePost(t, m, p, `{"name":"tok","value":"survives-release"}`, http.StatusOK)
+		out := tokenizePost(t, m, p, `{"value":"survives-release"}`, http.StatusOK)
 		ownID := strings.TrimPrefix(out.Ref, "gwref:own/")
 		rawRequest(t, m, p, `{"permission":"token:raw","target":"deploy","max_redemptions":2}`, http.StatusOK)
 
@@ -598,7 +600,7 @@ func TestTokenizeRevokeIdentityRacesAndTransitions(t *testing.T) {
 		m, c := reloadTestCore(t, enrolled.Config(t, cfg, time.Now()))
 		p, owner := enrollTestPeer(t, m)
 
-		out := tokenizePost(t, m, p, `{"name":"tok","value":"token-only-at-render"}`, http.StatusOK)
+		out := tokenizePost(t, m, p, `{"value":"token-only-at-render"}`, http.StatusOK)
 		ownID := strings.TrimPrefix(out.Ref, "gwref:own/")
 
 		// Snapshot rendered when identity only has own tokens (no session ID).
@@ -667,14 +669,14 @@ func TestTokenizeRevokeIdentityRacesAndTransitions(t *testing.T) {
 		p, owner := enrollTestPeer(t, m)
 
 		// Identity has only a tokenized secret (no active session).
-		initial := tokenizePost(t, m, p, `{"name":"initial","value":"existing-secret"}`, http.StatusOK)
+		initial := tokenizePost(t, m, p, `{"value":"existing-secret"}`, http.StatusOK)
 		initialID := strings.TrimPrefix(initial.Ref, "gwref:own/")
 
 		// Start an in-flight POST /gw/v1/tokenize that blocks after admission while reading its body.
 		tokBody := &blockingBodyReader{
 			entered: make(chan struct{}),
 			release: make(chan struct{}),
-			r:       strings.NewReader(`{"name":"raced","value":"must-not-install"}`),
+			r:       strings.NewReader(`{"value":"must-not-install"}`),
 		}
 		tokRec := httptest.NewRecorder()
 		tokDone := make(chan struct{})
@@ -727,7 +729,7 @@ func TestTokenizeRevokeIdentityRacesAndTransitions(t *testing.T) {
 		}
 
 		// A newly admitted request after the revoke still works with the valid enrollment.
-		after := tokenizePost(t, m, p, `{"name":"after","value":"fresh-secret"}`, http.StatusOK)
+		after := tokenizePost(t, m, p, `{"value":"fresh-secret"}`, http.StatusOK)
 		afterID := strings.TrimPrefix(after.Ref, "gwref:own/")
 		res := redeemItems(t, m, p, fmt.Sprintf(`{"own":%q,"max_value_bytes":64}`, afterID), false, 64, http.StatusOK)
 		if len(res) != 1 || res[0].Value == nil || *res[0].Value != "fresh-secret" {
@@ -751,7 +753,7 @@ func TestTokenizeRevokeIdentityRacesAndTransitions(t *testing.T) {
 			tokBody := &blockingBodyReader{
 				entered: make(chan struct{}),
 				release: make(chan struct{}),
-				r:       strings.NewReader(`{"name":"raced-first","value":"must-not-commit"}`),
+				r:       strings.NewReader(`{"value":"must-not-commit"}`),
 			}
 			tokRec := httptest.NewRecorder()
 			tokDone := make(chan struct{})
@@ -805,7 +807,7 @@ func TestTokenizeRevokeIdentityRacesAndTransitions(t *testing.T) {
 			}
 
 			// A newly admitted POST /gw/v1/tokenize still succeeds with the enrollment.
-			fresh := tokenizePost(t, m, p, `{"name":"fresh","value":"allowed-after-fence"}`, http.StatusOK)
+			fresh := tokenizePost(t, m, p, `{"value":"allowed-after-fence"}`, http.StatusOK)
 			freshID := strings.TrimPrefix(fresh.Ref, "gwref:own/")
 			res := redeemItems(t, m, p, fmt.Sprintf(`{"own":%q,"max_value_bytes":64}`, freshID), false, 64, http.StatusOK)
 			if len(res) != 1 || res[0].Value == nil || *res[0].Value != "allowed-after-fence" {
@@ -852,7 +854,7 @@ func TestTokenizeRenewalThenOlderLeafRequest(t *testing.T) {
 			}
 
 			// Create the first token bucket presenting the OLDER still-valid leaf.
-			out := tokenizePost(t, m, pOld, `{"name":"after-renew","value":"survives-old-leaf"}`, http.StatusOK)
+			out := tokenizePost(t, m, pOld, `{"value":"survives-old-leaf"}`, http.StatusOK)
 			ownID := strings.TrimPrefix(out.Ref, "gwref:own/")
 			if !out.ExpiresAt.Equal(newLeaf.NotAfter) {
 				t.Fatalf("first bucket expires_at = %v, want renewed leaf expiry %v (old was %v)", out.ExpiresAt, newLeaf.NotAfter, oldExpiry)
@@ -898,7 +900,7 @@ func TestTokenizeRenewalThenOlderLeafRequest(t *testing.T) {
 			pOld, owner := enrollTestPeer(t, m)
 			oldExpiry := owner.principal().NotAfter()
 
-			first := tokenizePost(t, m, pOld, `{"name":"first","value":"secret-one"}`, http.StatusOK)
+			first := tokenizePost(t, m, pOld, `{"value":"secret-one"}`, http.StatusOK)
 			firstID := strings.TrimPrefix(first.Ref, "gwref:own/")
 			if !first.ExpiresAt.Equal(oldExpiry) {
 				t.Fatalf("initial expires_at = %v, want %v", first.ExpiresAt, oldExpiry)
@@ -910,7 +912,7 @@ func TestTokenizeRenewalThenOlderLeafRequest(t *testing.T) {
 			pNew, newLeaf := renewPeer(t, m, pOld)
 
 			// Subsequent tokenize and redeem with the older still-valid leaf must NOT shorten expiry.
-			second := tokenizePost(t, m, pOld, `{"name":"second","value":"secret-two"}`, http.StatusOK)
+			second := tokenizePost(t, m, pOld, `{"value":"secret-two"}`, http.StatusOK)
 			secondID := strings.TrimPrefix(second.Ref, "gwref:own/")
 			if !second.ExpiresAt.Equal(newLeaf.NotAfter) {
 				t.Fatalf("second expires_at after older-leaf request = %v, want %v", second.ExpiresAt, newLeaf.NotAfter)
@@ -968,12 +970,12 @@ func TestTokenizeGWVersionCheck(t *testing.T) {
 	wantDenial(send(http.MethodPost, routeTokenize, `{"value":"x"}`, false, "gw/v0.1.0"), http.StatusUnauthorized, "unauth POST")
 	wantDenial(send(http.MethodDelete, routeTokenize, "", false, "gw/v0.1.0"), http.StatusUnauthorized, "unauth DELETE all")
 	wantDenial(send(http.MethodPost, routeTokenize, `{"value":""}`, true, "gw/v0.1.0"), http.StatusBadRequest, "invalid POST")
-	missingRef := "secret-" + strings.Repeat("a", 32)
+	missingRef := strings.Repeat("a", 32)
 	wantDenial(send(http.MethodDelete, routeTokenize+"/"+missingRef, "", true, "gw/v0.1.0"), http.StatusNotFound, "missing DELETE ref")
 	wantDenial(send(http.MethodPost, routeRawRedeem, fmt.Sprintf(`{"items":[{"own":%q,"max_value_bytes":64}],"available_value_bytes":64}`, missingRef), true, "gw/v0.1.0"), http.StatusNotFound, "missing own redeem")
 
 	// Outdated authenticated POST /gw/v1/tokenize returns 426 and stores nothing.
-	want426(send(http.MethodPost, routeTokenize, `{"name":"old","value":"must-not-store"}`, true, "gw/v0.1.0"), "outdated POST")
+	want426(send(http.MethodPost, routeTokenize, `{"value":"must-not-store"}`, true, "gw/v0.1.0"), "outdated POST")
 	c.mu.Lock()
 	storedBytes := c.ownTokenBytes
 	c.mu.Unlock()
@@ -983,7 +985,7 @@ func TestTokenizeGWVersionCheck(t *testing.T) {
 
 	// Store a secret with a compatible client, then verify outdated DELETE, DELETE all,
 	// and raw redeem all return 426 without deleting or disclosing the secret.
-	out := tokenizePost(t, m, p, `{"name":"keep","value":"still-here"}`, http.StatusOK)
+	out := tokenizePost(t, m, p, `{"value":"still-here"}`, http.StatusOK)
 	ownID := strings.TrimPrefix(out.Ref, "gwref:own/")
 
 	want426(send(http.MethodDelete, routeTokenize+"/"+ownID, "", true, "gw/v0.1.0"), "outdated DELETE ref")

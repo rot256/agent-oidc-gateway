@@ -17,16 +17,15 @@ import (
 )
 
 func printTokenizeUsage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: gw tokenize [--name <slug>]")
+	fmt.Fprintln(w, "Usage: gw tokenize")
 	fmt.Fprintln(w, "       gw tokenize --delete <ref>...")
 	fmt.Fprintln(w, "       gw tokenize --delete --all")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Read a secret from stdin, store it in gateway memory for this identity,")
-	fmt.Fprintln(w, "and print a gwref:own/<name>-<id> reference for use with \"gw run\".")
+	fmt.Fprintln(w, "and print a gwref:own/<id> reference for use with \"gw run\".")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Options:")
-	fmt.Fprintln(w, "  --name <slug>      Label prefix (lowercase letters, digits, hyphens; 1-40 chars; default: secret)")
-	fmt.Fprintln(w, "  --delete [<ref>]   Delete one or more stored secrets by reference")
+	fmt.Fprintln(w, "  --delete [<ref>]   Delete one or more stored secrets by gwref:own/<id> or bare <id>")
 	fmt.Fprintln(w, "  --all              With --delete, remove all stored secrets for this identity")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Stdin must be a pipe or file (terminals are refused). One trailing newline")
@@ -56,8 +55,6 @@ func trimSingleTrailingNewline(raw []byte) []byte {
 
 type tokenizeFlags struct {
 	help      bool
-	name      string
-	nameSet   bool
 	deleteOpt bool
 	deleteAll bool
 	refs      []string
@@ -89,16 +86,6 @@ func parseTokenizeFlags(args []string) (tokenizeFlags, string, bool) {
 		}
 		name, val, hasEq := strings.Cut(arg[2:], "=")
 		switch name {
-		case "name":
-			if !hasEq {
-				if i+1 >= len(args) {
-					return tokenizeFlags{}, "missing value for --name", false
-				}
-				i++
-				val = args[i]
-			}
-			out.name = val
-			out.nameSet = true
 		case "delete":
 			out.deleteOpt = true
 			if hasEq {
@@ -132,10 +119,6 @@ func runTokenize(ctx context.Context, args []string, opts cliOptions) int {
 	}
 
 	if pf.deleteOpt {
-		if pf.nameSet {
-			fmt.Fprintf(opts.stderr, "%s: --name cannot be combined with --delete\n", command)
-			return exitUsage
-		}
 		if pf.deleteAll && len(pf.refs) > 0 {
 			fmt.Fprintf(opts.stderr, "%s: --all cannot be combined with reference arguments\n", command)
 			return exitUsage
@@ -154,12 +137,6 @@ func runTokenize(ctx context.Context, args []string, opts cliOptions) int {
 	if len(pf.refs) > 0 {
 		fmt.Fprintf(opts.stderr, "%s: unexpected positional argument; run \"gw tokenize --help\" for usage\n", command)
 		return exitUsage
-	}
-	if pf.nameSet {
-		if err := secretpolicy.ValidateOwnTokenName(pf.name); err != nil {
-			fmt.Fprintf(opts.stderr, "%s: invalid --name (use lowercase letters, digits, and hyphens, 1-40 chars)\n", command)
-			return exitUsage
-		}
 	}
 
 	stdin := opts.stdin
@@ -216,7 +193,7 @@ func runTokenize(ctx context.Context, args []string, opts cliOptions) int {
 	}
 	defer sess.Close()
 
-	res, err := sess.Tokenize(ctx, pf.name, secretValue)
+	res, err := sess.Tokenize(ctx, secretValue)
 	if err != nil {
 		printTokenizeError(opts.stderr, err, secretValue)
 		return exitError
@@ -236,7 +213,7 @@ func runTokenizeDelete(ctx context.Context, pf tokenizeFlags, opts cliOptions) i
 	for _, rawRef := range pf.refs {
 		id, err := gwclient.ParseOwnReference(rawRef)
 		if err != nil {
-			fmt.Fprintf(opts.stderr, "%s: invalid reference; expected gwref:own/<name>-<id>\n", command)
+			fmt.Fprintf(opts.stderr, "%s: invalid reference; expected gwref:own/<id> or <id>\n", command)
 			return exitUsage
 		}
 		if _, dup := seen[id]; dup {

@@ -2291,7 +2291,7 @@ func TestRevokeIdentityTransitionsThroughStatusPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tokResp1 := agentPost(p1, "/gw/v1/tokenize", `{"name":"s1","value":"secret-one"}`, http.StatusOK)
+	tokResp1 := agentPost(p1, "/gw/v1/tokenize", `{"value":"secret-one"}`, http.StatusOK)
 	var tok1 struct {
 		Ref string `json:"ref"`
 	}
@@ -2331,7 +2331,7 @@ func TestRevokeIdentityTransitionsThroughStatusPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tokResp2 := agentPost(p2, "/gw/v1/tokenize", `{"name":"s2","value":"secret-two"}`, http.StatusOK)
+	tokResp2 := agentPost(p2, "/gw/v1/tokenize", `{"value":"secret-two"}`, http.StatusOK)
 	var tok2 struct {
 		Ref string `json:"ref"`
 	}

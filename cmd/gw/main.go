@@ -307,7 +307,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "                                         Release grants or cancel pending requests")
 	fmt.Fprintln(w, "  caps [--json]                          Show workspace identity, catalog, and live grants")
 	fmt.Fprintln(w, "  docs [<topic>]                         Show gateway documentation (default: overview)")
-	fmt.Fprintln(w, "  tokenize [--name <slug>]               Store a secret from stdin in gateway memory")
+	fmt.Fprintln(w, "  tokenize                               Store a secret from stdin in gateway memory")
 	fmt.Fprintln(w, "  tokenize --delete <ref>... | --all     Delete stored secrets from gateway memory")
 	fmt.Fprintln(w, "  run PROG [ARGS...]                     Run a program with gateway access")
 	fmt.Fprintln(w, "  aws [<aws args>]                       Run the AWS CLI with gateway credentials")

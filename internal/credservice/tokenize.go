@@ -61,7 +61,6 @@ func (b *secretBytes) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 }
 
 type tokenizeInput struct {
-	Name  string      `json:"name,omitzero"`
 	Value secretBytes `json:"value"`
 }
 
@@ -165,12 +164,6 @@ func (c *memoryCore) serveTokenize(w http.ResponseWriter, r *http.Request, ident
 		in.Value = nil
 	}()
 
-	name := in.Name
-	if name == "" {
-		name = secretpolicy.DefaultOwnTokenName
-	} else if err := secretpolicy.ValidateOwnTokenName(name); err != nil {
-		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Use lowercase letters, digits, and hyphens (1 to 40 bytes) for name.", nil)
-	}
 	if len(in.Value) == 0 {
 		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Secret value must not be empty.", nil)
 	}
@@ -185,7 +178,7 @@ func (c *memoryCore) serveTokenize(w http.ResponseWriter, r *http.Request, ident
 	if _, err := rand.Read(idBytes[:]); err != nil {
 		return writeOperationError(w, err)
 	}
-	ref := name + "-" + hex.EncodeToString(idBytes[:])
+	ref := hex.EncodeToString(idBytes[:])
 
 	// Copy decoded bytes into an exact-sized slice so escaped wire encodings
 	// never retain oversized decoder capacity in memory.

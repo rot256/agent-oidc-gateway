@@ -14,7 +14,7 @@ import (
 
 func TestParseOwnRunReferences(t *testing.T) {
 	hex32 := "0123456789abcdef0123456789abcdef"
-	ownRef := "gwref:own/db-pass-" + hex32
+	ownRef := "gwref:own/" + hex32
 	env := []string{
 		"OWN=" + ownRef,
 		"RAW=gwref:raw/deploy-key",
@@ -24,7 +24,7 @@ func TestParseOwnRunReferences(t *testing.T) {
 	if err != nil || len(forward) != 0 || len(refs) != 2 {
 		t.Fatalf("parseRunReferences = (%v, %v, %v)", forward, refs, err)
 	}
-	if refs[0].name != "OWN" || refs[0].item.Own != "db-pass-"+hex32 || refs[0].item.Secret != "" {
+	if refs[0].name != "OWN" || refs[0].item.Own != hex32 || refs[0].item.Secret != "" {
 		t.Fatalf("unexpected own ref item: %+v", refs[0])
 	}
 	if refs[1].name != "RAW" || refs[1].item.Secret != "deploy-key" || refs[1].item.Own != "" {
@@ -61,10 +61,12 @@ func TestInvalidOwnRunReferences(t *testing.T) {
 		"gwref:own",
 		"gwref:own/",
 		"gwref:own/bad",
-		"gwref:own/secret-" + hex32[:31],
-		"gwref:own/secret-" + strings.ToUpper(hex32),
-		"gwref:own/secret-" + hex32 + "#gr_" + strings.Repeat("a", 64),
-		"gwref:own/secret-" + hex32 + "/trailing",
+		"gwref:own/" + hex32[:31],
+		"gwref:own/" + strings.ToUpper(hex32),
+		"gwref:own/" + hex32 + "#gr_" + strings.Repeat("a", 64),
+		"gwref:own/" + hex32 + "/trailing",
+		"gwref:own/secret-" + hex32,
+		"gwref:own/a-" + hex32,
 	} {
 		_, _, err := parseRunReferences([]string{"MY_VAR=" + value})
 		if !errors.Is(err, ErrRunUsage) || !strings.Contains(err.Error(), `"MY_VAR"`) || strings.Contains(err.Error(), "gwref:") {
@@ -75,14 +77,21 @@ func TestInvalidOwnRunReferences(t *testing.T) {
 
 func TestParseOwnReferenceHelper(t *testing.T) {
 	hex32 := "0123456789abcdef0123456789abcdef"
-	bare := "api-key-" + hex32
-	for _, input := range []string{"gwref:own/" + bare, bare} {
+	for _, input := range []string{"gwref:own/" + hex32, hex32} {
 		got, err := ParseOwnReference(input)
-		if err != nil || got != bare {
-			t.Fatalf("ParseOwnReference(%q) = (%q, %v), want %q", input, got, err, bare)
+		if err != nil || got != hex32 {
+			t.Fatalf("ParseOwnReference(%q) = (%q, %v), want %q", input, got, err, hex32)
 		}
 	}
-	for _, bad := range []string{"", "gwref:raw/foo", "gwref:own/bad", "foo"} {
+	for _, bad := range []string{
+		"",
+		"gwref:raw/foo",
+		"gwref:own/bad",
+		"foo",
+		"secret-" + hex32,
+		"gwref:own/secret-" + hex32,
+		"gwref:own/gwref:own/" + hex32,
+	} {
 		if _, err := ParseOwnReference(bad); err == nil {
 			t.Errorf("ParseOwnReference(%q) = nil, want error", bad)
 		}
@@ -320,10 +329,10 @@ func TestTokenizeClientUserAgentAndUpgradeRequired(t *testing.T) {
 		}
 	}
 
-	_, err = sess.Tokenize(t.Context(), "db", "secret-val")
+	_, err = sess.Tokenize(t.Context(), "secret-val")
 	check("Tokenize", err)
 
-	err = sess.DeleteTokenized(t.Context(), "gwref:own/db-"+strings.Repeat("a", 32))
+	err = sess.DeleteTokenized(t.Context(), "gwref:own/"+strings.Repeat("a", 32))
 	check("DeleteTokenized", err)
 
 	err = sess.DeleteAllTokenized(t.Context())

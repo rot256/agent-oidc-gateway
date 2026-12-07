@@ -88,10 +88,10 @@ spend a use.
 ## Tokenized secret references
 
 To pass a secret stored with [gw tokenize](/gw/v1/docs/tokenize), set the
-variable to the returned `gwref:own/<name>-<id>` reference:
+variable to the returned `gwref:own/<id>` reference:
 
 ```sh
-API_KEY=gwref:own/service-0123456789abcdef0123456789abcdef gw run my-tool
+API_KEY=gwref:own/0123456789abcdef0123456789abcdef gw run my-tool
 ```
 
 Tokenized references are redeemed in the same pre-launch batch as raw
