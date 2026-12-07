@@ -90,10 +90,9 @@ func execNativeSSH(args []string, getenv gwclient.GetenvFunc, stderr io.Writer) 
 		fmt.Fprintln(stderr, "gw ssh: ssh not found in PATH")
 		return code
 	}
-	err := syscall.Exec(path, append([]string{"ssh"}, args...), gwclient.StripBootstrapEnv(os.Environ()))
-	if errors.Is(err, os.ErrNotExist) {
+	if code := execProgram(path, append([]string{"ssh"}, args...), gwclient.StripBootstrapEnv(os.Environ())); code == 127 {
 		fmt.Fprintln(stderr, "gw ssh: ssh not found")
-		return 127
+		return code
 	}
 	fmt.Fprintln(stderr, "gw ssh: could not execute ssh")
 	return 126

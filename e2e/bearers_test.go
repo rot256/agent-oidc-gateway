@@ -4,6 +4,7 @@ package e2e_test
 
 import (
 	"crypto/tls"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -301,6 +303,36 @@ func TestIntegrationBearers(t *testing.T) {
 		f.request(t, otherIP, http.MethodGet, route+"/echo", b.Token, http.StatusUnauthorized)
 		_, otherLeaf := f.gateway.enroll(t, f.plain, enrolled.Token)
 		otherIdentity := f.gateway.agent(t, otherLeaf)
+		statusPath := bearerRoute + "/" + b.ID + "?" + url.Values{"audience": {audience}}.Encode()
+		_, status := f.request(t, f.owner, http.MethodGet, statusPath, "", http.StatusOK)
+		if strings.Contains(status, b.Token) || strings.Contains(status, `"token"`) {
+			t.Fatal("ordinary bearer status included the value")
+		}
+		valuePath := statusPath + "&include=value"
+		f.request(t, f.plain, http.MethodGet, valuePath, "", http.StatusUnauthorized)
+		f.request(t, otherIdentity, http.MethodGet, valuePath, "", http.StatusNotFound)
+		otherOwnerPeer := &http.Client{Transport: f.owner.Transport.(*http.Transport).Clone()}
+		otherOwnerPeer.Transport.(*http.Transport).DialContext = (&net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 2)}}).DialContext
+		t.Cleanup(otherOwnerPeer.CloseIdleConnections)
+		f.request(t, otherOwnerPeer, http.MethodGet, valuePath, "", http.StatusNotFound)
+		f.request(t, f.owner, http.MethodGet, bearerRoute+"/"+b.ID+"?audience=hetzner%2Ffixture&include=value", "", http.StatusNotFound)
+
+		valueReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.gateway.agentOrigin+valuePath, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		valueResponse, err := f.owner.Do(valueReq)
+		if err != nil {
+			t.Fatal("could not retrieve the bearer value from the issuing peer")
+		}
+		var recovered issuedBearer
+		decodeErr := json.NewDecoder(valueResponse.Body).Decode(&recovered)
+		_ = valueResponse.Body.Close()
+		if valueResponse.StatusCode != http.StatusOK || valueResponse.Header.Get("Cache-Control") != "no-store" ||
+			decodeErr != nil || recovered.Token != b.Token || !recovered.ExpiresAt.Equal(b.ExpiresAt) {
+			t.Fatal("owner retrieval did not return the original bearer and expiry")
+		}
+
 		f.request(t, otherIdentity, http.MethodDelete, bearerRoute+"/"+b.ID, "", http.StatusNotFound)
 		f.request(t, f.owner, http.MethodDelete, bearerRoute+"/"+b.Token, "", http.StatusNotFound)
 

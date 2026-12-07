@@ -1,7 +1,8 @@
 # AWS credentials
 
-Select an AWS grant with `gw use aws TARGET [IP]`, then run AWS commands
-with `gw aws`. AWS loads gateway credentials only when it needs them.
+Run AWS commands with `gw aws`. AWS loads gateway credentials when a
+command needs them. When exactly one grant matches, gw uses it
+automatically. Set `GW_AWS_TARGET` to choose among several grants.
 
 ```sh
 gw aws sts get-caller-identity --region us-east-1
@@ -16,16 +17,19 @@ for the CLI region. Set an endpoint with `--endpoint-url`,
 unchanged. Paths your shell expands before calling `gw aws`, such as
 `~/upload.txt`, are also unchanged.
 
-Use `gw use none aws` to clear the selection. To select a grant for just
-one invocation, set `GW_AWS_TARGET` (or `GW_AWS_TEMPLATE`) and, if needed,
-`GW_AWS_SOURCE_IP`.
+Set `GW_AWS_SOURCE_IP` alongside `GW_AWS_TARGET` when the grant
+requires a specific source IP.
 
 `gw aws-ip` shows the public IPv4 address seen by the lookup service. It
 honors `HTTPS_PROXY` and `NO_PROXY`. If AWS traffic takes a different route,
 or connects over IPv6, supply its source IP explicitly.
 
-For another AWS tool, write the shell settings to a file and source it
-before running the tool. Keep `GW_ORIGIN` and `GW_SERVER_CERT` set in that
+Use `GW_AWS_TARGET=TARGET gw run PROG [ARGS...]` with a tool that reads
+AWS config. The tool inherits an isolated home and obtains
+credentials through the same gateway helper.
+
+To reuse the shell settings across several commands, write them to a file
+and source it. Keep `GW_ORIGIN` and `GW_SERVER_CERT` set in that
 shell. The settings file contains no AWS credentials. It changes `HOME`
 for the shell, so source it in a subshell or a dedicated shell. Use the
 export for tools that read AWS config, and for tools that read files an

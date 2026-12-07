@@ -1,0 +1,366 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func recordRunChild() {
+	fmt.Fprintf(os.Stdout, "%d\x00", os.Getpid())
+	for _, arg := range os.Args {
+		fmt.Fprintf(os.Stdout, "%s\x00", arg)
+	}
+	for _, name := range []string{"GW_CLIENT_TOKEN", "GW_CLIENT_TOKEN_FILE", "GATEWAY_MCP_TOKEN", "RUN_LITERAL"} {
+		fmt.Fprintf(os.Stdout, "%s\x00", os.Getenv(name))
+	}
+	_, _ = io.Copy(os.Stdout, os.Stdin)
+	fmt.Fprint(os.Stderr, "native stderr")
+	code, _ := strconv.Atoi(os.Getenv("GW_TEST_RUN_STATUS"))
+	os.Exit(code)
+}
+
+func TestRunProcess(t *testing.T) {
+	root := t.TempDir()
+	gw := buildAWSFixtureGW(t, root)
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"release", "--help"} {
+		if err := os.Symlink(executable, filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	baseEnv := awsFixtureEnv(root, ":/usr/bin:/bin")
+	baseEnv = append(baseEnv, "GW_ORIGIN=invalid", "GW_SERVER_CERT=/no-pin")
+	recorderEnv := append(slices.Clone(baseEnv), "GW_TEST_RUN_EXEC=1", "GORACE=atexit_sleep_ms=0", "RUN_LITERAL=literal gwref:token/unused")
+	hostile := []string{"GW_CLIENT_TOKEN=hidden", "GW_CLIENT_TOKEN_FILE=hidden", "GATEWAY_MCP_TOKEN=hidden"}
+	input := "binary\x00input\xff\n"
+	args := []string{"doctor", "release", "sign", "", "two words", "a'b", "\t", "--", "--help", "--reason", "--wait", "gwref:token/unchanged"}
+
+	for _, program := range []string{"release", "--help", "./release", filepath.Join(root, "release")} {
+		t.Run(program, func(t *testing.T) {
+			for _, code := range []int{0, 42, 126, 127, 130, 143, 255} {
+				directEnv := append(slices.Clone(recorderEnv), "GW_TEST_RUN_STATUS="+strconv.Itoa(code))
+				wrappedEnv := append(slices.Clone(directEnv), hostile...)
+				direct := exec.CommandContext(t.Context(), filepath.Join(root, filepath.Base(program)), args...)
+				direct.Args[0] = program
+				wrapped := exec.CommandContext(t.Context(), gw, append([]string{"run", program}, args...)...)
+				wantOut, wantErr, wantStatus := runProcessResult(t, direct, root, directEnv, input)
+				gotOut, gotErr, gotStatus := runProcessResult(t, wrapped, root, wrappedEnv, input)
+				if gotOut != wantOut || gotErr != wantErr || gotStatus != wantStatus || gotStatus.ExitStatus() != code {
+					t.Fatalf("exit %d: wrapped (%q, %q, %v), direct (%q, %q, %v)", code, gotOut, gotErr, gotStatus, wantOut, wantErr, wantStatus)
+				}
+			}
+		})
+	}
+
+	t.Run("PATH and parse errors precede setup", func(t *testing.T) {
+		blocked := filepath.Join(root, "blocked")
+		writeAWSFixture(t, blocked, "")
+		env := append(slices.Clone(baseEnv), "BROKEN=gwref:malformed")
+		for _, tc := range []struct {
+			args []string
+			code int
+		}{
+			{[]string{"run"}, 2},
+			{[]string{"run", ""}, 2},
+			{[]string{"run", "./missing"}, 127},
+			{[]string{"run", "missing"}, 127},
+			{[]string{"run", blocked}, 126},
+			{[]string{"run", "blocked"}, 126},
+			{[]string{"run", "sh", "-c", "echo started"}, 2},
+		} {
+			r := runAWSFixture(t, gw, root, env, tc.args, "")
+			if r.code != tc.code || r.stdout != "" || strings.Contains(r.stderr, "gwref:") {
+				t.Fatalf("command %v: got %+v, want exit %d", tc.args, r, tc.code)
+			}
+		}
+	})
+
+	t.Run("PATH retries a missing interpreter", func(t *testing.T) {
+		first, second := filepath.Join(root, "first"), filepath.Join(root, "second")
+		for _, dir := range []string{first, second} {
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for dir, script := range map[string]string{
+			first: "#!/missing-interpreter\n", second: "#!/bin/sh\nexit 42\n",
+		} {
+			if err := os.WriteFile(filepath.Join(dir, "run-probe"), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		env := append(slices.Clone(baseEnv), "PATH="+first+":"+second)
+		want := runAWSFixture(t, "/usr/bin/env", root, env, []string{"run-probe"}, "")
+		got := runAWSFixture(t, gw, root, env, []string{"run", "run-probe"}, "")
+		if got != want || got.code != 42 {
+			t.Fatalf("PATH retry: wrapped %+v, direct %+v", got, want)
+		}
+		if err := os.Mkdir(filepath.Join(first, "directory-only"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		want = runAWSFixture(t, "/usr/bin/env", root, env, []string{"directory-only"}, "")
+		got = runAWSFixture(t, gw, root, env, []string{"run", "directory-only"}, "")
+		if got.code != want.code || got.code != 126 {
+			t.Fatalf("PATH directory: wrapped %+v, direct %+v", got, want)
+		}
+	})
+
+	t.Run("inherits ignored signals", func(t *testing.T) {
+		// These are the inherited ignored signals Go 1.27 preserves
+		// before main. Default dispositions are covered separately.
+		for _, sig := range []string{"INT", "HUP"} {
+			flags := []string{"--ignore-signal=" + sig, "--"}
+			args := []string{"/bin/sh", "-c", `kill -s "$1" "$$"; exit 42`, "sh", sig}
+			want := runAWSFixture(t, "/usr/bin/env", root, baseEnv, append(slices.Clone(flags), args...), "")
+			got := runAWSFixture(t, "/usr/bin/env", root, baseEnv, append(append(slices.Clone(flags), gw, "run"), args...), "")
+			if got != want || got.code != 42 {
+				t.Fatalf("ignored %s: wrapped %+v, direct %+v", sig, got, want)
+			}
+		}
+	})
+
+	t.Run("pipe", func(t *testing.T) {
+		const yes = "/usr/bin/yes"
+		native, nativeErr := runAWSClosedStdout(t, "/usr/bin/env", root, baseEnv, []string{"--default-signal=PIPE", yes})
+		wrapped, wrappedErr := runAWSClosedStdout(t, "/usr/bin/env", root, baseEnv, []string{"--default-signal=PIPE", gw, "run", yes})
+		if native.Signal() != syscall.SIGPIPE || wrapped != native || wrappedErr != nativeErr {
+			t.Fatalf("SIGPIPE mismatch: %v %q, direct %v %q", wrapped, wrappedErr, native, nativeErr)
+		}
+	})
+
+	t.Run("PID and group signals", func(t *testing.T) {
+		for _, signal := range []syscall.Signal{syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGUSR1, syscall.SIGUSR2} {
+			t.Run(signal.String(), func(t *testing.T) {
+				want := runSignaledProcess(t, root, baseEnv, "/bin/sh", nil, signal, false)
+				got := runSignaledProcess(t, root, baseEnv, gw, []string{"run", "/bin/sh"}, signal, false)
+				if want.Signal() != signal || got != want {
+					t.Fatalf("wait status = %v, direct = %v", got, want)
+				}
+			})
+		}
+		want := runSignaledProcess(t, root, baseEnv, "/bin/sh", nil, syscall.SIGTERM, true)
+		got := runSignaledProcess(t, root, baseEnv, gw, []string{"run", "/bin/sh"}, syscall.SIGTERM, true)
+		if got != want || got.ExitStatus() != 37 {
+			t.Fatalf("group TERM status = %v, direct = %v", got, want)
+		}
+	})
+
+	t.Run("shell startup and stdin", func(t *testing.T) {
+		rc := filepath.Join(root, "bash env")
+		writeAWSFixture(t, rc, "printf 'startup\\n'\n")
+		env := append(slices.Clone(baseEnv), "BASH_ENV="+rc)
+		for _, shell := range []string{"/bin/sh", "/bin/bash"} {
+			for _, tc := range []struct {
+				args  []string
+				input string
+			}{
+				{[]string{"-c", `printf '%s\000' "$0" "$@"; printf 'err' >&2`, "label", "two words", "--wait"}, ""},
+				{[]string{"-s", "--", "from stdin"}, `printf '%s\000' "$@"` + "\n"},
+				{[]string{"-lc", `printf '%s\000' "$0" "$@"`, "login", "one"}, ""},
+			} {
+				want := runAWSFixture(t, shell, root, env, tc.args, tc.input)
+				got := runAWSFixture(t, gw, root, env, append([]string{"run", shell}, tc.args...), tc.input)
+				if got != want {
+					t.Fatalf("%s %v: wrapped %+v, direct %+v", shell, tc.args, got, want)
+				}
+			}
+		}
+	})
+
+	t.Run("terminal stop and resume", func(t *testing.T) {
+		want := runTerminalJob(t, root, baseEnv, []string{"/bin/bash"})
+		got := runTerminalJob(t, root, baseEnv, []string{gw, "run", "/bin/bash"})
+		if !slices.Equal(got, want) || !slices.Equal(want, []string{"stopped:148", "resumed", "interrupted", "done:37"}) {
+			t.Fatalf("job-control events = %v, direct = %v", got, want)
+		}
+	})
+
+	t.Run("controlling terminal", func(t *testing.T) {
+		for _, mixed := range []bool{false, true} {
+			want := runTerminalInterrupt(t, root, baseEnv, "/bin/bash", nil, mixed)
+			got := runTerminalInterrupt(t, root, baseEnv, gw, []string{"run", "/bin/bash"}, mixed)
+			if want.Signal() != syscall.SIGINT || got != want {
+				t.Fatalf("Ctrl-C status = %v, direct = %v (mixed fds %v)", got, want, mixed)
+			}
+		}
+	})
+}
+
+func runProcessResult(t *testing.T, cmd *exec.Cmd, root string, env []string, input string) (string, string, syscall.WaitStatus) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	cmd.Dir, cmd.Env = root, env
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(input), &stdout, &stderr
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		t.Fatal(err)
+	}
+	pid, payload, _ := strings.Cut(stdout.String(), "\x00")
+	if pid != strconv.Itoa(cmd.Process.Pid) {
+		t.Fatalf("child did not keep PID %d, got %q", cmd.Process.Pid, pid)
+	}
+	return payload, stderr.String(), cmd.ProcessState.Sys().(syscall.WaitStatus)
+}
+
+func runSignaledProcess(t *testing.T, root string, env []string, program string, prefix []string, signal syscall.Signal, group bool) syscall.WaitStatus {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	script := `printf 'ready\n'; while :; do :; done`
+	if group {
+		script = `trap 'exit 37' TERM; sleep 60 & printf 'ready\n'; wait`
+	}
+	args := append([]string{"--default-signal=HUP,INT,QUIT,TERM,PIPE,USR1,USR2", "--", program}, prefix...)
+	cmd := exec.CommandContext(ctx, "/usr/bin/env", append(args, "-c", script)...)
+	cmd.Dir, cmd.Env = root, env
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }()
+	if line, err := bufio.NewReader(stdout).ReadString('\n'); line != "ready\n" || err != nil {
+		_ = cmd.Wait()
+		t.Fatalf("child readiness = %q, %v", line, err)
+	}
+	pid := cmd.Process.Pid
+	if group {
+		pid = -pid
+	}
+	if err := syscall.Kill(pid, signal); err != nil {
+		t.Error(err)
+	}
+	_ = cmd.Wait()
+	if ctx.Err() != nil {
+		t.Fatal("child did not handle signal")
+	}
+	return cmd.ProcessState.Sys().(syscall.WaitStatus)
+}
+
+func runTerminalInterrupt(t *testing.T, root string, env []string, program string, prefix []string, mixed bool) syscall.WaitStatus {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	master, slave, err := openTestPTY()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer master.Close()
+	defer slave.Close()
+	args := append([]string{"--default-signal=INT", program}, prefix...)
+	cmd := exec.CommandContext(ctx, "/usr/bin/env", append(args, "-c", `printf 'ready\n'; read -r line`)...)
+	cmd.Dir, cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = root, env, slave, slave, slave
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+	var output io.Reader = master
+	if mixed {
+		cmd.Stdout = nil
+		output, err = cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd.Stderr = io.Discard
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = slave.Close()
+	line, err := bufio.NewReader(output).ReadString('\n')
+	if strings.TrimSpace(line) != "ready" || err != nil {
+		_ = cmd.Wait()
+		t.Fatalf("terminal readiness = %q, %v", line, err)
+	}
+	if _, err := master.Write([]byte{3}); err != nil {
+		t.Error(err)
+	}
+	_ = cmd.Wait()
+	if ctx.Err() != nil {
+		t.Fatal("child did not exit after Ctrl-C")
+	}
+	return cmd.ProcessState.Sys().(syscall.WaitStatus)
+}
+
+func runTerminalJob(t *testing.T, root string, env, program []string) []string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	master, slave, err := openTestPTY()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer master.Close()
+	defer slave.Close()
+	stop := context.AfterFunc(ctx, func() { _ = master.Close() })
+	defer stop()
+
+	const driver = `
+set -m
+"$@"
+printf 'stopped:%s\n' "$?"
+fg >/dev/null
+printf 'done:%s\n' "$?"
+`
+	const child = `
+trap 'read -r pid comm state ppid pgid sid tty fg rest </proc/self/stat
+      test "$pgid" = "$fg" || exit 78
+      printf "resumed\n"' CONT
+trap 'printf "interrupted\n"; exit 37' INT
+printf 'ready\n'
+while :; do :; done
+`
+	args := append([]string{"--default-signal=INT", "/bin/bash", "-c", driver, "driver"}, program...)
+	cmd := exec.CommandContext(ctx, "/usr/bin/env", append(args, "-c", child)...)
+	cmd.Dir, cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = root, env, slave, slave, slave
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = slave.Close()
+
+	var events, transcript []string
+	scan := bufio.NewScanner(master)
+	for scan.Scan() {
+		line := strings.TrimSpace(scan.Text())
+		transcript = append(transcript, scan.Text())
+		switch {
+		case line == "ready":
+			if _, err := master.Write([]byte{26}); err != nil {
+				t.Error(err)
+			}
+		case strings.Contains(line, "stopped:"):
+			events = append(events, line[strings.Index(line, "stopped:"):])
+		case strings.HasSuffix(line, "resumed"):
+			events = append(events, "resumed")
+			if _, err := master.Write([]byte{3}); err != nil {
+				t.Error(err)
+			}
+		case strings.HasSuffix(line, "interrupted"):
+			events = append(events, "interrupted")
+		case strings.HasPrefix(line, "done:"):
+			events = append(events, line)
+		}
+	}
+	if err := cmd.Wait(); err != nil || ctx.Err() != nil {
+		t.Fatalf("terminal job failed: %v, events %v, transcript %q", err, events, transcript)
+	}
+	return events
+}

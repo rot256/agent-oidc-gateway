@@ -73,12 +73,14 @@ type bearerOutput struct {
 }
 
 type bearerStatus struct {
+	Token     string    `json:"token,omitempty"`
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
 type derivedBearer struct {
 	id        string
 	hash      [32]byte
+	token     string // retained only in gateway memory for owner retrieval
 	slot      *sessionState
 	grant     *grantState // nil for a project-wide Hetzner bearer
 	cfUse     *cloudflareUse
@@ -161,7 +163,7 @@ func (c *memoryCore) findBearerGrantLocked(s *sessionState, aud bearerAudience, 
 	return best
 }
 
-func (c *memoryCore) issueBearerLocked(ctx context.Context, identity Identity, aud bearerAudience, grantID, id string, hash [32]byte) (*derivedBearer, int, error) {
+func (c *memoryCore) issueBearerLocked(ctx context.Context, identity Identity, aud bearerAudience, grantID, id, token string) (*derivedBearer, int, error) {
 	now := c.now().UTC()
 	if err := c.checkIdentityLocked(identity, now); err != nil {
 		return nil, 0, err
@@ -203,6 +205,7 @@ func (c *memoryCore) issueBearerLocked(ctx context.Context, identity Identity, a
 	if len(s.bearers) >= maxBearers {
 		return nil, max(1, int((first.Sub(now)+time.Second-1)/time.Second)), nil
 	}
+	hash := sha256.Sum256([]byte(token))
 	if c.bearers[hash] != nil || s.bearers[id] != nil {
 		return nil, 0, errors.New("bearer collision")
 	}
@@ -220,7 +223,7 @@ func (c *memoryCore) issueBearerLocked(ctx context.Context, identity Identity, a
 	if !now.Before(expires) {
 		return nil, 0, ErrAccessDenied
 	}
-	b := &derivedBearer{id: id, hash: hash, slot: s, grant: g, audience: aud, origin: origin,
+	b := &derivedBearer{id: id, hash: hash, token: token, slot: s, grant: g, audience: aud, origin: origin,
 		peer: bearer.PeerIP(ctx), expiresAt: expires}
 	b.ctx, b.cancel = context.WithCancel(s.ctx)
 	if s.bearers == nil {
@@ -258,7 +261,7 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 		return writeOperationError(w, err)
 	}
 	c.mu.Lock()
-	b, retry, err := c.issueBearerLocked(ctx, identity, aud, input.GrantID, id, sha256.Sum256([]byte(token)))
+	b, retry, err := c.issueBearerLocked(ctx, identity, aud, input.GrantID, id, token)
 	c.mu.Unlock()
 	switch {
 	case errors.Is(err, ErrAccessDenied):
@@ -318,7 +321,7 @@ func validGrantID(id string) bool {
 	return ok && validHandle(suffix)
 }
 
-func (c *memoryCore) getBearerStatus(ctx context.Context, identity Identity, id string, aud bearerAudience) (bearerStatus, error) {
+func (c *memoryCore) getBearerStatus(ctx context.Context, identity Identity, id string, aud bearerAudience, includeValue bool) (bearerStatus, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now().UTC()
@@ -333,10 +336,14 @@ func (c *memoryCore) getBearerStatus(ctx context.Context, identity Identity, id 
 	if b == nil || b.audience != aud || !c.canUseBearerLocked(ctx, b, now) {
 		return bearerStatus{}, errBearerNotFound
 	}
-	return bearerStatus{ExpiresAt: b.expiresAt}, nil
+	status := bearerStatus{ExpiresAt: b.expiresAt}
+	if includeValue {
+		status.Token = b.token
+	}
+	return status, nil
 }
 
-func (c *memoryCore) serveBearerStatus(w http.ResponseWriter, r *http.Request, identity Identity, audience string) int {
+func (c *memoryCore) serveBearerStatus(w http.ResponseWriter, r *http.Request, identity Identity, audience string, includeValue bool) int {
 	id := strings.TrimPrefix(r.URL.Path, routeBearers+"/")
 	if !validHandle(id) {
 		return writeControlError(w, http.StatusNotFound, "bearer_not_found", "Bearer not found.", nil)
@@ -345,7 +352,7 @@ func (c *memoryCore) serveBearerStatus(w http.ResponseWriter, r *http.Request, i
 	if !ok {
 		return writeControlError(w, http.StatusBadRequest, "invalid_audience", "Specify an exact audience. See /gw/v1/docs/bearers.", nil)
 	}
-	status, err := c.getBearerStatus(bearer.RequestContext(r), identity, id, aud)
+	status, err := c.getBearerStatus(bearer.RequestContext(r), identity, id, aud, includeValue)
 	if errors.Is(err, errBearerNotFound) {
 		return writeControlError(w, http.StatusNotFound, "bearer_not_found", "Bearer not found.", nil)
 	}

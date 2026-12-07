@@ -38,12 +38,23 @@ type cliOptions struct {
 }
 
 func main() {
-	// Convert broken stdout/stderr pipes into syscall.EPIPE errors while
-	// gw itself is writing so it can report failures. A native tool exec
-	// retains native signal behavior.
-	sigpipeCh := make(chan os.Signal, 1)
-	signal.Notify(sigpipeCh, syscall.SIGPIPE)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	recordInheritedIgnoredSignals()
+	var sigpipeCh chan os.Signal
+	if !signal.Ignored(syscall.SIGPIPE) {
+		sigpipeCh = make(chan os.Signal, 1)
+		signal.Notify(sigpipeCh, syscall.SIGPIPE)
+	}
+	ctx := context.Background()
+	stop := func() {}
+	var cancelSignals []os.Signal
+	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM} {
+		if !signal.Ignored(sig) {
+			cancelSignals = append(cancelSignals, sig)
+		}
+	}
+	if len(cancelSignals) != 0 {
+		ctx, stop = signal.NotifyContext(ctx, cancelSignals...)
+	}
 	unregister := context.AfterFunc(ctx, stop)
 	var code int
 	if filepath.Base(os.Args[0]) == gwclient.AWSHelperName {
@@ -53,7 +64,9 @@ func main() {
 	}
 	unregister()
 	stop()
-	signal.Stop(sigpipeCh)
+	if sigpipeCh != nil {
+		signal.Stop(sigpipeCh)
+	}
 	os.Exit(code)
 }
 
@@ -115,6 +128,9 @@ func runWithOptions(ctx context.Context, args []string, opts cliOptions) int {
 		fmt.Fprintf(opts.stdout, "gw %s\n", buildinfo.Version)
 		return exitOK
 
+	case "run":
+		return runProgram(ctx, args[1:], opts)
+
 	case "aws":
 		return runAWS(ctx, args[1:], opts.sessionOptions(), opts.stderr)
 
@@ -130,6 +146,8 @@ func runWithOptions(ctx context.Context, args []string, opts cliOptions) int {
 	case "env":
 		if len(args) >= 2 {
 			switch args[1] {
+			case "token":
+				return runTokenEnv(ctx, args[2:], opts)
 			case "hcloud":
 				return runHCloudEnv(ctx, args[2:], opts)
 			case "aws":
@@ -137,22 +155,6 @@ func runWithOptions(ctx context.Context, args []string, opts cliOptions) int {
 			}
 		}
 		printProviderUsage(opts.stderr, "env")
-		return exitUsage
-
-	case "use":
-		if len(args) >= 2 {
-			provider := args[1]
-			if provider == "none" && len(args) >= 3 {
-				provider = args[2]
-			}
-			switch provider {
-			case "hcloud":
-				return runHCloudUse(ctx, args[1:], opts.sessionOptions(), opts.stderr)
-			case "aws":
-				return runAWSUse(ctx, args[1:], opts.sessionOptions(), opts.stderr)
-			}
-		}
-		printProviderUsage(opts.stderr, "use")
 		return exitUsage
 
 	case "init":
@@ -199,6 +201,9 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 	case "docs":
 		printDocsUsage(w)
 		return true
+	case "run":
+		fmt.Fprintln(w, runUsage)
+		return true
 	case "aws":
 		fmt.Fprintln(w, "Usage: gw aws [<aws args>]")
 		fmt.Fprintln(w, "Run the native AWS CLI with an isolated home and gateway credentials.")
@@ -213,7 +218,7 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 	case "aws-ip":
 		printAWSUsage(w, cmd)
 		return true
-	case "env", "use":
+	case "env":
 		printProviderUsage(w, cmd)
 		return true
 	default:
@@ -223,11 +228,8 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 
 func printProviderUsage(w io.Writer, verb string) {
 	printAWSUsage(w, verb)
-	if verb == "env" {
-		fmt.Fprintln(w, hcloudEnvUsage)
-	} else {
-		fmt.Fprintln(w, hcloudUseUsage)
-	}
+	fmt.Fprintln(w, hcloudEnvUsage)
+	fmt.Fprintln(w, tokenEnvUsage)
 }
 
 func printUsage(w io.Writer) {
@@ -241,16 +243,14 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "                                         Release grants or cancel pending requests")
 	fmt.Fprintln(w, "  caps [--json]                          Show workspace identity, catalog, and live grants")
 	fmt.Fprintln(w, "  docs [<topic>]                         Show gateway documentation (default: overview)")
+	fmt.Fprintln(w, "  run PROG [ARGS...]                     Run a program with gateway access")
 	fmt.Fprintln(w, "  aws [<aws args>]                       Run the AWS CLI with gateway credentials")
 	fmt.Fprintln(w, "  ssh [<ssh args>]                       Run SSH exec via the gateway or native ssh")
 	fmt.Fprintln(w, "  hcloud [<hcloud args>]                 Run the hcloud CLI with gateway credentials")
 	fmt.Fprintln(w, "  aws-ip                                 Show the public IPv4 address")
-	fmt.Fprintln(w, "  use aws TARGET [IP]                    Select an AWS grant for this workspace")
-	fmt.Fprintln(w, "  use none aws                           Clear the AWS selection")
 	fmt.Fprintln(w, "  env aws                                Write shell settings for AWS tools")
-	fmt.Fprintln(w, "  use hcloud PROJECT                     Select a Hetzner project for this workspace")
-	fmt.Fprintln(w, "  use none hcloud                        Clear the Hetzner project selection")
 	fmt.Fprintln(w, "  env hcloud --out /absolute/path         Write a fixed bearer to a new private shell file")
+	fmt.Fprintln(w, "  env token SECRET@DEST --out FILE       Write a forwarding bearer to a new private shell file")
 	fmt.Fprintln(w, "  --help                                 Show this usage text")
 	fmt.Fprintln(w, "  --version                              Show version")
 	fmt.Fprintln(w, "")
@@ -271,10 +271,9 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  GW_DIR                  Absolute path override for workspace state directory")
 	fmt.Fprintln(w, "  GW_CEILING_DIRECTORIES  Colon-separated absolute paths that stop upward .gw search")
 	fmt.Fprintln(w, "  GW_AWS_TARGET           Select an AWS template or template@arn")
-	fmt.Fprintln(w, "  GW_AWS_TEMPLATE         Alternate name for GW_AWS_TARGET")
 	fmt.Fprintln(w, "  GW_AWS_SOURCE_IP        Source IP bound to the AWS grant")
 	fmt.Fprintln(w, "  GW_HCLOUD_PROJECT       Select a Hetzner project")
-	fmt.Fprintln(w, "  GW_CA_FILE             Gateway service CA file or system for hcloud tools")
+	fmt.Fprintln(w, "  GW_CA_FILE              Gateway service CA file or system for bearer tools")
 	fmt.Fprintln(w, "  GW_GIT                  Optional absolute path to a trusted git binary")
 	fmt.Fprintln(w, "  GW_SSH_HOST             Optional gateway SSH host when distinct from GW_ORIGIN")
 	fmt.Fprintln(w, "  GW_KNOWN_HOSTS_FILE     Optional absolute path to pinned gateway known_hosts file")

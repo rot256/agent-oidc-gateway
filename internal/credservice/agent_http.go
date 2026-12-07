@@ -166,7 +166,7 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 	} else if route == routeRequests && r.Method == http.MethodGet {
 		keys = []string{"cursor", "limit"}
 	} else if route == routeBearers+"/{id}" && r.Method == http.MethodGet {
-		keys = []string{"audience"}
+		keys = []string{"audience", "include"}
 	}
 	for key, values := range query {
 		if !slices.Contains(keys, key) || len(values) != 1 || values[0] == "" {
@@ -181,7 +181,11 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 		return c.serveIssueBearer(w, r, identity)
 	case routeBearers + "/{id}":
 		if r.Method == http.MethodGet {
-			return c.serveBearerStatus(w, r, identity, query.Get("audience"))
+			include := query.Get("include")
+			if include != "" && include != "value" {
+				return badQuery()
+			}
+			return c.serveBearerStatus(w, r, identity, query.Get("audience"), include == "value")
 		}
 		return c.serveDeleteBearer(w, r, identity)
 	case routeAWSCredentials:

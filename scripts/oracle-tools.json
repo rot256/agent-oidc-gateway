@@ -44,6 +44,15 @@
       "binary_path": "terraform-provider-hcloud_v1.71.0"
     },
     {
+      "name": "terraform-provider-aws_v5.100.0",
+      "version": "5.100.0",
+      "platform": "linux/amd64",
+      "url": "https://releases.hashicorp.com/terraform-provider-aws/5.100.0/terraform-provider-aws_5.100.0_linux_amd64.zip",
+      "sha256": "1589a2266af699cbd5d80737a0fe02e54ec9cf2ca54e7e00ac51c7359056f274",
+      "archive_type": "zip",
+      "binary_path": "terraform-provider-aws_v5.100.0_x5"
+    },
+    {
       "name": "gh",
       "version": "2.46.0",
       "platform": "linux/amd64",

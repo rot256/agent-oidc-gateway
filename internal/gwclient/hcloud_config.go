@@ -19,9 +19,11 @@ import (
 
 const EnvServiceCAFile = "GW_CA_FILE"
 
+var ErrServiceCAUsage = errors.New("invalid gateway service CA")
+
 func (w HCloudWiring) settings() []string {
 	settings := []string{"HCLOUD_CONFIG=/dev/null"}
-	if w.token != "" {
+	if w.cloudEndpoint != "" {
 		settings = append(settings,
 			"HCLOUD_TOKEN="+w.token,
 			"HCLOUD_ENDPOINT="+w.cloudEndpoint,
@@ -37,10 +39,14 @@ func (w HCloudWiring) settings() []string {
 // Environ isolates the native hcloud CLI from inherited contexts, credentials
 // and API endpoints, keeping its noncredential flags and environment settings.
 func (w HCloudWiring) Environ(parent []string) []string {
+	return w.environ(parent, true)
+}
+
+func (w HCloudWiring) environ(parent []string, isolateHome bool) []string {
 	child := make([]string, 0, len(parent)+6)
 	for _, pair := range StripBootstrapEnv(parent) {
 		name, _, _ := strings.Cut(pair, "=")
-		if name == "HOME" || name == "XDG_CONFIG_HOME" ||
+		if (isolateHome && (name == "HOME" || name == "XDG_CONFIG_HOME")) ||
 			(name == "SSL_CERT_FILE" && w.caFile != "") ||
 			strings.HasPrefix(name, "HCLOUD_") || strings.HasPrefix(name, "HETZNER_") {
 			continue
@@ -49,7 +55,9 @@ func (w HCloudWiring) Environ(parent []string) []string {
 	}
 	// An empty config that also discards native config writes. Set it
 	// explicitly because hcloud can resolve its default home via os/user.
-	child = append(child, "HOME=/proc/self/fd", "XDG_CONFIG_HOME=/proc/self/fd")
+	if isolateHome {
+		child = append(child, "HOME=/proc/self/fd", "XDG_CONFIG_HOME=/proc/self/fd")
+	}
 	return append(child, w.settings()...)
 }
 
@@ -98,6 +106,22 @@ func ExportHCloud(ctx context.Context, opts SessionOptions, path string) (time.T
 	if err := ValidateHCloudExportPath(path); err != nil {
 		return time.Time{}, err
 	}
+	return exportPrivateShellFile(ctx, path, func() (shellExport, error) {
+		w, err := PrepareHCloud(ctx, opts)
+		if err != nil {
+			return shellExport{}, err
+		}
+		return shellExport{w.shellScript(), w.expiresAt, w.FinishHandoff}, nil
+	})
+}
+
+type shellExport struct {
+	script []byte
+	expiry time.Time
+	finish func(context.Context, bool)
+}
+
+func exportPrivateShellFile(ctx context.Context, path string, prepare func() (shellExport, error)) (time.Time, error) {
 	dirFD, _, err := openDirNoFollow(filepath.Dir(path), true)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("output directory: %s", strings.TrimPrefix(err.Error(), ErrPathRejected.Error()+": "))
@@ -110,16 +134,16 @@ func ExportHCloud(ctx context.Context, opts SessionOptions, path string) (time.T
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return time.Time{}, fmt.Errorf("check output file: %w", err)
 	}
-	w, err := PrepareHCloud(ctx, opts)
+	w, err := prepare()
 	if err != nil {
 		return time.Time{}, err
 	}
 	published := false
-	defer func() { w.FinishHandoff(ctx, published) }()
+	defer func() { w.finish(ctx, published) }()
 	if err := ctx.Err(); err != nil {
 		return time.Time{}, err
 	}
-	tmp, err := writeExclusiveTempAt(dirFD, ".hcloud-env.", w.shellScript())
+	tmp, err := writeExclusiveTempAt(dirFD, ".gw-env.", w.script)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("stage output file: %w", err)
 	}
@@ -135,7 +159,7 @@ func ExportHCloud(ctx context.Context, opts SessionOptions, path string) (time.T
 	if err := syscall.Fsync(dirFD); err != nil {
 		return time.Time{}, fmt.Errorf("output file was created but could not be synced: %w", err)
 	}
-	return w.expiresAt, nil
+	return w.expiry, nil
 }
 
 // Go on Linux reads the first available default CA file and then its CA
@@ -149,17 +173,24 @@ var systemCAFiles = []string{
 	"/etc/ssl/cert.pem",
 }
 
-func hcloudCABundle(getenv GetenvFunc) ([]byte, error) {
+func (s *GatewaySession) publishServiceCA(ctx context.Context, bundle []byte) (string, error) {
+	if bundle == nil {
+		return "", nil
+	}
+	return s.Workspace.putGeneratedConfig(ctx, s.generation().ID, "hcloud-ca", bundle, ConfigLimits{})
+}
+
+func serviceCABundle(getenv GetenvFunc) ([]byte, error) {
 	servicePath := getenv(EnvServiceCAFile)
 	if servicePath == "system" {
 		return nil, nil
 	}
 	if validateCleanAbsPath(servicePath) != nil {
-		return nil, hcloudCAUsage()
+		return nil, serviceCAUsage()
 	}
 	service, err := readCAPEM(servicePath)
 	if err != nil || len(service) == 0 {
-		return nil, fmt.Errorf("%w: %s must contain a readable PEM certificate", ErrHCloudUsage, EnvServiceCAFile)
+		return nil, fmt.Errorf("%w: %s must contain a readable PEM certificate", ErrServiceCAUsage, EnvServiceCAFile)
 	}
 	if getenv("SSL_CERT_FILE") == "/dev/null" {
 		return appendServiceRoots(nil, service), nil
@@ -179,8 +210,8 @@ func hcloudCABundle(getenv GetenvFunc) ([]byte, error) {
 	return appendServiceRoots(nil, service), nil
 }
 
-func hcloudCAUsage() error {
-	return fmt.Errorf("%w: set %s to a clean absolute CA file path or system", ErrHCloudUsage, EnvServiceCAFile)
+func serviceCAUsage() error {
+	return fmt.Errorf("%w: set %s to a clean absolute CA file path or system", ErrServiceCAUsage, EnvServiceCAFile)
 }
 
 func appendServiceRoots(roots, service []byte) []byte {

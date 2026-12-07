@@ -32,7 +32,10 @@ func awsProcessLine(helper string, sel AWSSelection) (string, error) {
 		strings.ContainsFunc(helper, func(r rune) bool { return unicode.IsControl(r) || (unicode.IsSpace(r) && r != ' ') }) {
 		return "", fmt.Errorf("the workspace path cannot be used for AWS credentials; choose a different GW_DIR")
 	}
-	line := "/usr/bin/env " + shellQuote(helper) + " " + shellQuote(sel.Target)
+	line := "/usr/bin/env " + shellQuote(helper)
+	if sel.Target != "" {
+		line += " " + shellQuote(sel.Target)
+	}
 	if sel.SourceIP != "" {
 		line += " " + shellQuote(sel.SourceIP)
 	}
@@ -168,6 +171,14 @@ func ReadAWSCredentialProcess(ctx context.Context, launcher string, sel AWSSelec
 		return AWSCredentialProcess{}, errAWSRewire
 	}
 	currentEnv := defaultGetenv(opts.Getenv)
+	if sel.Target == "" {
+		var err error
+		sel, err = awsEnvSelection(currentEnv)
+		if err != nil {
+			return AWSCredentialProcess{}, err
+		}
+	}
+
 	opts.Getenv = func(key string) string {
 		if key == EnvDir {
 			return root

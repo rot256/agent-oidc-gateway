@@ -1,5 +1,9 @@
 # Fixed bearers
 
+For command-line use, see [Run programs](/gw/v1/docs/run) for forwarding
+references and token exports. Upgrade the gateway before updating clients
+to a version that retrieves cached bearer values.
+
 For a tool that uses a bearer token, send `POST /gw/v1/bearers` with your client certificate. Set the JSON field `audience` to one of these values.
 
 - `token/example@https://api.example.com` selects a configured secret and its exact HTTPS destination.
@@ -9,9 +13,10 @@ For a tool that uses a bearer token, send `POST /gw/v1/bearers` with your client
 The response contains `id`, `token`, and `expires_at`. Delete an unused bearer with `DELETE /gw/v1/bearers/{id}` using the same enrolled identity. Up to 64 bearers may be live at once. If issuance returns 429, use `Retry-After` or delete an unused bearer.
 
 Check a bearer with `GET /gw/v1/bearers/{id}?audience=<encoded-audience>`
-using the issuing identity and egress IP. A live match returns only
-`expires_at`. An unavailable bearer or a mismatched identity, egress IP,
-or audience returns 404.
+using the issuing identity and egress IP. A live match returns
+`expires_at`. Add `include=value` to retrieve the live bearer value in
+`token`. An unavailable bearer or a mismatched identity, egress IP, or
+audience returns 404.
 
 Use the same egress and IP address family for issuance and proxy requests.
 The gateway binds the bearer to the IP it sees on the TLS connection and

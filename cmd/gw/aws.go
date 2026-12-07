@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -24,8 +23,6 @@ func printAWSUsage(w io.Writer, verb string) {
 		fmt.Fprintln(w, "Usage: gw aws-ip")
 	case "env":
 		fmt.Fprintln(w, "Usage: gw env aws")
-	case "use":
-		fmt.Fprintln(w, "Usage: gw use aws TARGET [IP] | gw use none aws")
 	}
 }
 
@@ -34,13 +31,12 @@ func runAWS(ctx context.Context, args []string, opts gwclient.SessionOptions, st
 	if code != exitOK {
 		return code
 	}
-	wiring, config, err := gwclient.PrepareAWSExec(ctx, opts)
+	wiring, err := gwclient.PrepareAWSExec(ctx, opts)
 	if err != nil {
-		return awsFailure(stderr, "gw aws", err)
+		return launchFailure(stderr, "gw aws", err)
 	}
-	defer config.Close()
 	if err := ctx.Err(); err != nil {
-		return awsFailure(stderr, "gw aws", err)
+		return launchFailure(stderr, "gw aws", err)
 	}
 	return execNativeTool(path, "aws", args, wiring.Environ(os.Environ()), stderr)
 }
@@ -56,43 +52,16 @@ func runAWSEnv(ctx context.Context, args []string, opts gwclient.SessionOptions,
 	}
 	w, err := gwclient.PrepareAWSExport(ctx, opts)
 	if err != nil {
-		return awsFailure(stderr, "gw env aws", err)
+		return launchFailure(stderr, "gw env aws", err)
 	}
 	// The script contains quoted local paths, not display text. Do not
 	// transform it with a display scrubber.
 	var buf bytes.Buffer
 	if err := w.WriteShell(&buf); err != nil {
-		return awsFailure(stderr, "gw env aws", err)
+		return launchFailure(stderr, "gw env aws", err)
 	}
 	if !writeCheckedOutput(stdout, stderr, "gw env aws", buf.Bytes(), "") {
 		return exitError
-	}
-	return exitOK
-}
-
-func runAWSUse(ctx context.Context, args []string, opts gwclient.SessionOptions, stderr io.Writer) int {
-	var sel gwclient.AWSSelection
-	switch {
-	case len(args) == 2 && args[0] == "none" && args[1] == "aws":
-	case (len(args) == 2 || len(args) == 3) && args[0] == "aws":
-		ip := ""
-		if len(args) == 3 {
-			ip = args[2]
-			if ip == "" {
-				return awsFailure(stderr, "gw use aws", gwclient.ErrAWSUsage)
-			}
-		}
-		var err error
-		sel, err = gwclient.ParseAWSSelection(args[1], ip)
-		if err != nil {
-			return awsFailure(stderr, "gw use aws", err)
-		}
-	default:
-		printAWSUsage(stderr, "use")
-		return exitUsage
-	}
-	if err := gwclient.SetAWSSelection(ctx, opts, sel); err != nil {
-		return awsFailure(stderr, "gw use", err)
 	}
 	return exitOK
 }
@@ -110,7 +79,7 @@ func runAWSIP(ctx context.Context, args []string, opts cliOptions) int {
 		ip, err = gwclient.AWSPublicIPv4(ctx)
 	}
 	if err != nil {
-		return awsFailure(opts.stderr, "gw aws-ip", err)
+		return launchFailure(opts.stderr, "gw aws-ip", err)
 	}
 	out := []byte(gwclient.SanitizeDisplayText(ip) + "\n")
 	if !writeCheckedOutput(opts.stdout, opts.stderr, "gw aws-ip", out, "") {
@@ -124,7 +93,7 @@ func runAWSHelper(ctx context.Context, argv []string, stdout, stderr io.Writer) 
 		fmt.Fprintln(stderr, "gw AWS credentials: stdout must be a pipe or file")
 		return exitError
 	}
-	if len(argv) < 2 || len(argv) > 3 || len(argv) == 3 && argv[2] == "" {
+	if len(argv) < 1 || len(argv) > 3 || len(argv) == 3 && argv[2] == "" {
 		fmt.Fprintln(stderr, "gw AWS credentials: invalid helper arguments")
 		return exitError
 	}
@@ -132,10 +101,14 @@ func runAWSHelper(ctx context.Context, argv []string, stdout, stderr io.Writer) 
 	if len(argv) == 3 {
 		ip = argv[2]
 	}
-	sel, err := gwclient.ParseAWSSelection(argv[1], ip)
-	if err != nil {
-		fmt.Fprintln(stderr, "gw AWS credentials: invalid helper arguments")
-		return exitError
+	var sel gwclient.AWSSelection
+	if len(argv) >= 2 {
+		var err error
+		sel, err = gwclient.ParseAWSSelection(argv[1], ip)
+		if err != nil {
+			fmt.Fprintln(stderr, "gw AWS credentials: invalid helper arguments")
+			return exitError
+		}
 	}
 	creds, err := gwclient.ReadAWSCredentialProcess(ctx, argv[0], sel, gwclient.SessionOptions{Getenv: os.Getenv, Now: time.Now})
 	if err != nil {
@@ -161,20 +134,4 @@ func isTerminal(w io.Writer) bool {
 	}
 	_, err := unix.IoctlGetTermios(int(f.Fd()), unix.TCGETS)
 	return err == nil
-}
-
-func awsFailure(stderr io.Writer, command string, err error) int {
-	if errors.Is(err, context.Canceled) {
-		fmt.Fprintf(stderr, "%s: interrupted\n", command)
-		return exitError
-	}
-	fmt.Fprintf(stderr, "%s: %s\n", command, gwclient.SanitizeDisplayText(err.Error()))
-	switch {
-	case errors.Is(err, gwclient.ErrAWSUsage):
-		return exitUsage
-	case errors.Is(err, gwclient.ErrAWSGrant):
-		return 4
-	default:
-		return exitError
-	}
 }

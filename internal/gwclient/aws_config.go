@@ -5,12 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-
-	"golang.org/x/sys/unix"
 )
 
 var awsCredentialEnv = []string{
@@ -85,63 +82,36 @@ unset _gw_aws_names _gw_aws_name
 	return err
 }
 
-// PrepareAWSExec never contacts the gateway. AWS can parse or run offline
-// commands without an enrollment, and only its credential resolver may
-// invoke the pinned helper. Its anonymous config cannot be changed by
-// configure commands or overwrite a caller's exported config.
-func PrepareAWSExec(ctx context.Context, opts SessionOptions) (AWSWiring, *os.File, error) {
-	home, process := awsExecPaths(ctx, opts)
-	content := awsConfigContent(process)
-	fd, err := unix.MemfdCreate("gw-aws-config", unix.MFD_ALLOW_SEALING)
-	if err != nil {
-		return AWSWiring{}, nil, errors.New("could not create isolated AWS config")
-	}
-	f := os.NewFile(uintptr(fd), "gw-aws-config")
-	if _, err := io.WriteString(f, content); err != nil {
-		_ = f.Close()
-		return AWSWiring{}, nil, errors.New("could not write isolated AWS config")
-	}
-	if _, err := unix.FcntlInt(f.Fd(), unix.F_ADD_SEALS,
-		unix.F_SEAL_WRITE|unix.F_SEAL_SHRINK|unix.F_SEAL_GROW|unix.F_SEAL_SEAL); err != nil {
-		_ = f.Close()
-		return AWSWiring{}, nil, errors.New("could not protect isolated AWS config")
-	}
-	return AWSWiring{configPath: fmt.Sprintf("/proc/self/fd/%d", fd), home: home}, f, nil
-}
-
-// Without a workspace, use an empty, non-writable view so offline commands
-// never fall back to the caller's home and do not leave temporary trees behind.
-const awsOfflineHome = "/proc/self/fd"
-
-func awsExecPaths(ctx context.Context, opts SessionOptions) (home, process string) {
+// PrepareAWSExec installs the local, read-only configuration. Only the
+// credential_process helper contacts the gateway to choose and vend a grant.
+func PrepareAWSExec(ctx context.Context, opts SessionOptions) (AWSWiring, error) {
 	ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
+	if errors.Is(err, ErrWorkspaceNotFound) {
+		return offlineAWSWiring(), nil
+	}
 	if err != nil {
-		return awsOfflineHome, ""
+		return AWSWiring{}, err
 	}
 	defer ws.Close()
-	gen, err := ws.LoadCurrentGenerationContext(ctx)
+	return ws.prepareAWSExec(ctx)
+}
+
+func offlineAWSWiring() AWSWiring {
+	return AWSWiring{configPath: "/proc/self/gw-aws-config", home: "/proc/self/fd"}
+}
+
+func (w *Workspace) prepareAWSExec(ctx context.Context) (AWSWiring, error) {
+	if w == nil {
+		return offlineAWSWiring(), nil
+	}
+	gen, err := w.LoadCurrentGenerationContext(ctx)
+	if errors.Is(err, ErrNotEnrolled) {
+		return offlineAWSWiring(), nil
+	}
 	if err != nil {
-		return awsOfflineHome, ""
+		return AWSWiring{}, err
 	}
-	home, err = ws.ensureAWSHome(gen)
-	if err != nil {
-		return awsOfflineHome, ""
-	}
-	requested, err := awsEnvSelection(defaultGetenv(opts.Getenv))
-	if err != nil {
-		return home, ""
-	}
-	if requested.Target == "" {
-		requested, err = ws.awsSelection()
-		if err != nil || requested.Target == "" {
-			return home, ""
-		}
-	}
-	process, err = awsProcessLine(filepath.Join(gen.Dir, helperBinDir, AWSHelperName), requested)
-	if err != nil || ws.ensureAWSHelper(ctx, gen) != nil {
-		return home, ""
-	}
-	return home, process
+	return w.prepareAWSWiring(ctx, gen, AWSSelection{})
 }
 
 // PrepareAWSExport resolves one grant and publishes a reusable, nonsecret
@@ -162,19 +132,22 @@ func PrepareAWSExport(ctx context.Context, opts SessionOptions) (AWSWiring, erro
 	if err != nil {
 		return AWSWiring{}, err
 	}
-	gen := s.generation()
+	return s.Workspace.prepareAWSWiring(ctx, s.generation(), sel)
+}
+
+func (w *Workspace) prepareAWSWiring(ctx context.Context, gen *LoadedGeneration, sel AWSSelection) (AWSWiring, error) {
 	process, err := awsProcessLine(filepath.Join(gen.Dir, helperBinDir, AWSHelperName), sel)
 	if err != nil {
 		return AWSWiring{}, err
 	}
-	home, err := s.Workspace.ensureAWSHome(gen)
+	home, err := w.ensureAWSHome(gen)
 	if err != nil {
 		return AWSWiring{}, err
 	}
-	if err := s.Workspace.ensureAWSHelper(ctx, gen); err != nil {
+	if err := w.ensureAWSHelper(ctx, gen); err != nil {
 		return AWSWiring{}, err
 	}
-	configPath, err := s.Workspace.PutGeneratedConfig(gen.ID, "aws", []byte(awsConfigContent(process)))
+	configPath, err := w.putGeneratedConfig(ctx, gen.ID, awsConfigType, []byte(awsConfigContent(process)), ConfigLimits{})
 	if err != nil {
 		return AWSWiring{}, err
 	}

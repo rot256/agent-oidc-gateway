@@ -1,0 +1,72 @@
+# Run programs with gateway access
+
+`gw run PROG [ARGS...]` passes every argument after the program name to
+the program. Use an explicit shell for shell syntax. The program uses your
+current directory and terminal, and its own exit status becomes the
+command's exit status. The Go runtime on Linux can reopen closed standard
+descriptors and reset some inherited signal dispositions before launch.
+
+For AWS and Hetzner tools, set the provider variables on the invocation:
+
+```sh
+GW_AWS_TARGET=AWS_TARGET GW_HCLOUD_PROJECT=PROJECT gw run terraform plan
+```
+
+Set `GW_AWS_SOURCE_IP` alongside `GW_AWS_TARGET` when the selected grant
+requires it. AWS chooses a sole live grant when the tool asks for
+credentials. For Hetzner service commands, gw selects a sole live
+project up front. If there are several matches, set the variable shown
+in the error. Other programs get provider wiring when their provider
+variables are set.
+
+AWS tools use an isolated home and a read-only configuration.
+To choose a Terraform CLI config explicitly, set `TF_CLI_CONFIG_FILE` to
+an absolute path. Hetzner tools use the gateway’s Cloud and Storage
+endpoints when a project grant is available.
+
+Use `gw run` to pass a bearer directly to the program. The workspace
+caches the bearer ID and expiry. The gateway supplies the bearer value
+when the program starts.
+
+## Forwarding references
+
+Set an environment variable to a whole forwarding reference and run the
+program that needs it:
+
+```sh
+gw request token:use=example@https://api.example.com --wait
+EXAMPLE_TOKEN=gwref:token/example@https://api.example.com gw run my-client
+```
+
+The program receives the bearer in `EXAMPLE_TOKEN` and the forwarding base
+URL in `EXAMPLE_TOKEN_GW_URL`. Leave both companion names
+`EXAMPLE_TOKEN_GW_URL` and `EXAMPLE_TOKEN_GW_CA_FILE` unset before launch.
+Configure the program to send the bearer to the supplied URL in the
+secret's configured header.
+
+For Cloudflare, use `gwref:cloudflare/SCOPE@ZONE` or
+`gwref:cloudflare/SCOPE@account`, matching the scope and target of the grant.
+Configure your client for the supplied API base URL and use the bearer in the
+`Authorization` header.
+
+Set `GW_CA_FILE` to the gateway service CA PEM path, or to `system` if
+the consuming tool already trusts the gateway. For either forwarding reference,
+the program receives the generated CA bundle path in its `_GW_CA_FILE`
+companion when a PEM path is supplied. Configure the client to use that bundle.
+
+## Export a forwarding bearer
+
+Use a private directory and a new filename when a separate shell needs a
+token file. The command displays the file path and expiry when stdout is redirected.
+
+```sh
+private_dir="$(mktemp -d)" || exit
+gw env token example@https://api.example.com --out "$private_dir/token.env" > "$private_dir/status" || exit
+. "$private_dir/token.env"
+```
+
+This explicit export writes the bearer to disk. The file sets `GW_TOKEN`, `GW_TOKEN_GW_URL`, and `GW_TOKEN_GW_CA_FILE`
+when a separate CA bundle is needed. Turn off shell tracing and verbose
+input with `set +x` and `set +v` before sourcing it. Delete the file after
+use. An issued bearer remains usable from its issuing egress IP until it
+expires or access ends.

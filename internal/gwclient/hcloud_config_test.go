@@ -29,7 +29,7 @@ func TestHCloudServiceCAIsAdditive(t *testing.T) {
 		t.Fatal(err)
 	}
 	settings := map[string]string{EnvServiceCAFile: service, "SSL_CERT_FILE": custom}
-	bundle, err := hcloudCABundle(makeMapGetenv(settings))
+	bundle, err := serviceCABundle(makeMapGetenv(settings))
 	if err != nil || !bytes.Equal(bundle, want) {
 		t.Fatal("expected caller roots and only public gateway certificate material")
 	}
@@ -38,19 +38,19 @@ func TestHCloudServiceCAIsAdditive(t *testing.T) {
 		t.Fatal(err)
 	}
 	settings["SSL_CERT_FILE"] = refreshed
-	if bundle, err := hcloudCABundle(makeMapGetenv(settings)); err != nil || !bytes.Equal(bundle, want) {
+	if bundle, err := serviceCABundle(makeMapGetenv(settings)); err != nil || !bytes.Equal(bundle, want) {
 		t.Fatal("refreshing from a generated bundle changed its contents")
 	}
 	settings["SSL_CERT_FILE"] = "/dev/null"
-	if bundle, err := hcloudCABundle(makeMapGetenv(settings)); err != nil || !bytes.Equal(bundle, want[len(read(custom)):]) {
+	if bundle, err := serviceCABundle(makeMapGetenv(settings)); err != nil || !bytes.Equal(bundle, want[len(read(custom)):]) {
 		t.Fatal("/dev/null should provide an empty caller root file")
 	}
 	settings[EnvServiceCAFile] = "system"
-	if bundle, err := hcloudCABundle(makeMapGetenv(settings)); err != nil || bundle != nil {
+	if bundle, err := serviceCABundle(makeMapGetenv(settings)); err != nil || bundle != nil {
 		t.Fatal("system mode should use the client's trust settings directly")
 	}
 	settings[EnvServiceCAFile] = filepath.Join(dir, "missing.pem")
-	if _, err := hcloudCABundle(makeMapGetenv(settings)); err == nil {
+	if _, err := serviceCABundle(makeMapGetenv(settings)); err == nil {
 		t.Fatal("accepted a missing gateway service CA")
 	}
 }
@@ -60,9 +60,9 @@ func TestHCloudCacheRefreshMargin(t *testing.T) {
 	for _, tc := range []struct{ ttl, margin time.Duration }{
 		{2 * time.Hour, 10 * time.Minute}, {time.Minute, 6 * time.Second},
 	} {
-		b := cachedHCloudBearer{
-			hcloudBearer: hcloudBearer{ID: strings.Repeat("a", 64), Token: "gwh_" + strings.Repeat("a", 60), ExpiresAt: now.Add(tc.ttl)},
-			IssuedAt:     now, Grants: "original grants",
+		b := cachedBearer{
+			ID: strings.Repeat("a", 64), ExpiresAt: now.Add(tc.ttl),
+			IssuedAt: now, Grants: "original grants",
 		}
 		refresh := b.ExpiresAt.Add(-tc.margin)
 		if !b.reusable(refresh.Add(-time.Nanosecond), "original grants") || b.reusable(refresh, "original grants") ||

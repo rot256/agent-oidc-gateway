@@ -90,7 +90,7 @@ func CanonicalHTTPSOrigin(raw string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("invalid destination %q: %w", raw, err)
 	}
-	if u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(raw, "#") || strings.HasSuffix(u.Host, ":") {
 		return "", fmt.Errorf("destination must be exact https://host[:port] (got %q)", raw)
 	}
 	if u.Path != "" && u.Path != "/" {

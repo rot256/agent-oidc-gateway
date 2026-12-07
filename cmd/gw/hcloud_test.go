@@ -101,15 +101,14 @@ func TestHCloudUsageAndInvalidSettings(t *testing.T) {
 	}{
 		{[]string{"help", "hcloud"}, nil, 0, []string{"Usage: gw hcloud"}},
 		{[]string{"help", "env"}, nil, 0, []string{"gw env aws", "gw env hcloud"}},
-		{[]string{"help", "use"}, nil, 0, []string{"gw use aws", "gw use hcloud"}},
+		{[]string{"help", "use"}, nil, 2, []string{"unknown help topic"}},
 		{[]string{"--help"}, nil, 0, []string{"hcloud [", "GW_HCLOUD_PROJECT", "GW_CA_FILE"}},
 		{[]string{"env", unsafe}, nil, 2, []string{"gw env aws", "gw env hcloud"}},
-		{[]string{"use", "none"}, nil, 2, []string{"gw use aws", "gw use hcloud"}},
+		{[]string{"use", "none"}, nil, 2, []string{"unknown command"}},
 		{[]string{"env", "hcloud", "--out", unsafe}, nil, 2, []string{"clean absolute file path"}},
 		{[]string{"env", "hcloud", "--out", filepath.Join(badWorkspace, "output")}, nil, 1, []string{"output directory:", "0700"}},
-		{[]string{"hcloud", "version"}, map[string]string{"GW_HCLOUD_PROJECT": "!" + unsafe}, 2, []string{"invalid Hetzner selection"}},
-		{[]string{"hcloud", "version"}, map[string]string{"GW_CA_FILE": unsafe}, 2, []string{"set GW_CA_FILE"}},
-		{[]string{"hcloud", "version"}, map[string]string{"GW_DIR": badWorkspace}, 1, []string{"workspace path rejected"}},
+		{[]string{"hcloud", "server", "list"}, map[string]string{"GW_HCLOUD_PROJECT": "!" + unsafe}, 2, []string{"invalid Hetzner selection"}},
+		{[]string{"hcloud", "server", "list"}, map[string]string{"GW_DIR": badWorkspace}, 1, []string{"workspace path rejected"}},
 	} {
 		getenv := func(name string) string {
 			if name == "PATH" {
@@ -178,7 +177,18 @@ func TestHCloudClientLeafStatesAndCacheRefresh(t *testing.T) {
 		t.Fatal("export reused a bearer close to expiry")
 	}
 	gateway.Advance(7 * 24 * time.Hour)
-	for _, args := range [][]string{{"hcloud", "version"}, {"env", "hcloud", "--out", filepath.Join(dir, "expired.env")}} {
+	env := func(key string) string {
+		if key == gwclient.EnvHCloudProject {
+			return ""
+		}
+		return getenv(key)
+	}
+	child, cleanup, err := gwclient.PrepareRun(t.Context(), gwclient.SessionOptions{Cwd: dir, Getenv: env, Now: gateway.Now},
+		"/bin/true", []string{"/bin/true"}, []string{"KEEP=value"})
+	if err != nil || cleanup != nil || len(child) != 1 || child[0] != "KEEP=value" {
+		t.Fatalf("plain run with expired leaf: %v, cleanup registered %t", err, cleanup != nil)
+	}
+	for _, args := range [][]string{{"hcloud", "server", "list"}, {"env", "hcloud", "--out", filepath.Join(dir, "expired.env")}} {
 		var stdout, stderr bytes.Buffer
 		if code := run(t.Context(), args, dir, getenv, &stdout, &stderr, gateway.Now); code != 1 || stdout.Len() != 0 ||
 			!strings.Contains(stderr.String(), "client certificate expired") {

@@ -5,6 +5,7 @@ separate listener.
 
 - [Enrollment](/gw/v1/docs/enrollment) explains how to set up a workspace identity.
 - [Requests](/gw/v1/docs/requests) explains how to inspect, request, and release access.
+- [Run programs](/gw/v1/docs/run) explains how to pass selected access and forwarding bearers to a program.
 - [Fixed bearers](/gw/v1/docs/bearers) explains how to issue and delete derived bearer tokens.
 - [GitHub](/gw/v1/docs/github) lists pull request, issue, and workflow operations.
 - [AWS credentials](/gw/v1/docs/aws) explains how to redeem an AWS grant.

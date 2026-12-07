@@ -48,6 +48,9 @@ const (
 )
 
 func TestMain(m *testing.M) {
+	if os.Getenv("GW_TEST_RUN_EXEC") == "1" {
+		recordRunChild()
+	}
 	if os.Getenv("GW_TEST_SSH_EXEC") == "1" {
 		fmt.Fprintf(os.Stdout, "%d\x00", os.Getpid())
 		for _, arg := range os.Args {
@@ -433,7 +436,7 @@ func TestAWSIPUsage(t *testing.T) {
 
 func TestAWSOfflineHelp(t *testing.T) {
 	env := func(string) string { return "" }
-	for _, verb := range []string{"aws", "aws-ip", "env", "use"} {
+	for _, verb := range []string{"aws", "aws-ip", "env"} {
 		var stdout, stderr bytes.Buffer
 		if code := run(t.Context(), []string{"help", verb}, "", env, &stdout, &stderr, time.Now); code != exitOK ||
 			!strings.Contains(stdout.String(), "Usage: gw "+verb) || stderr.Len() != 0 {
@@ -444,7 +447,7 @@ func TestAWSOfflineHelp(t *testing.T) {
 	if code := run(t.Context(), []string{"--help"}, "", env, &stdout, io.Discard, time.Now); code != exitOK {
 		t.Fatalf("--help: exit=%d", code)
 	}
-	for _, entry := range []string{"request ", "status ", "release ", "caps ", "docs ", "aws ", "aws-ip ", "env aws ", "use aws ", "GW_AWS_TARGET "} {
+	for _, entry := range []string{"request ", "status ", "release ", "caps ", "docs ", "aws ", "aws-ip ", "env aws ", "GW_AWS_TARGET "} {
 		if !strings.Contains(stdout.String(), "  "+entry) {
 			t.Errorf("--help is missing %q", entry)
 		}
@@ -884,22 +887,20 @@ func TestAWSOracle(t *testing.T) {
 		}
 	})
 
-	t.Run("no selection retains native missing credential status", func(t *testing.T) {
+	t.Run("sole grant used without a selector", func(t *testing.T) {
 		gateway.reset()
 		args := []string{"sts", "get-caller-identity"}
-		writeAWSFixture(t, credentialsFile, "")
+		writeAWSFixture(t, credentialsFile, homeCreds(awsFixtureKey))
 		writeAWSFixture(t, configFile, baseConfig)
 		want := runAWSFixture(t, oracle, work, env, args, "")
-		if want.code != 253 {
-			t.Fatalf("native without credentials: %+v", want)
-		}
+		wantRequests := srv.take()
 		writeAWSFixture(t, credentialsFile, homeCreds("AMBIENT_FIXTURE_ACCESS_KEY"))
 		unselected := append(slices.Clone(gwEnv), "GW_AWS_TARGET=", "GW_AWS_SOURCE_IP=")
-		if got := runAWSFixture(t, gw, work, unselected, append([]string{"aws"}, args...), ""); got != want {
-			t.Fatalf("missing selection: %+v, want %+v", got, want)
+		if got := runAWSFixture(t, gw, work, unselected, append([]string{"aws"}, args...), ""); got != want || got.code != 0 {
+			t.Fatalf("sole grant: %+v, want %+v", got, want)
 		}
-		if lookups, vends := gateway.trace(); lookups != 0 || len(vends) != 0 || len(srv.take()) != 0 {
-			t.Fatalf("missing selection: lookups=%d vends=%+v", lookups, vends)
+		if lookups, vends := gateway.trace(); lookups != 1 || len(vends) != 1 || !reflect.DeepEqual(srv.take(), wantRequests) {
+			t.Fatalf("sole grant: lookups=%d vends=%d", lookups, len(vends))
 		}
 	})
 
@@ -918,9 +919,6 @@ func TestAWSHelperSDKAndExport(t *testing.T) {
 	if got := runAWSFixture(t, gw, work, env, []string{"init", "--name", "aws-sdk"}, ""); got.code != 0 {
 		t.Fatalf("enroll: %+v", got)
 	}
-	if got := runAWSFixture(t, gw, work, offline, []string{"use", "aws", awsFixtureTarget, awsFixtureIP}, ""); got != (awsCLIResult{}) {
-		t.Fatalf("use: %+v", got)
-	}
 	gateway.mu.Lock()
 	gateway.grants = append(gateway.grants, gwclient.AWSSelection{Target: "qa", SourceIP: "1.1.1.1"})
 	gateway.mu.Unlock()
@@ -931,7 +929,7 @@ func TestAWSHelperSDKAndExport(t *testing.T) {
 		} {
 			t.Run(c.profile, func(t *testing.T) {
 				t.Parallel()
-				selected := append(slices.Clone(env), "AWS_PROFILE="+c.profile, "GW_AWS_TEMPLATE="+c.target, "GW_AWS_SOURCE_IP="+c.ip)
+				selected := append(slices.Clone(env), "AWS_PROFILE="+c.profile, "GW_AWS_TARGET="+c.target, "GW_AWS_SOURCE_IP="+c.ip)
 				out := runAWSFixture(t, gw, work, selected, []string{"env", "aws"}, "")
 				if out.code != 0 || strings.Contains(out.stdout, "export AWS_PROFILE=") {
 					t.Fatalf("export: %+v", out)
@@ -947,15 +945,19 @@ func TestAWSHelperSDKAndExport(t *testing.T) {
 			})
 		}
 	})
-	if got := runAWSFixture(t, gw, work, offline, []string{"use", "none", "aws"}, ""); got != (awsCLIResult{}) {
-		t.Fatalf("clear: %+v", got)
-	}
 	if got := runAWSFixture(t, gw, work, env, []string{"env", "aws"}, ""); got.code != 2 || got.stdout != "" {
 		t.Fatalf("ambiguous selection: %+v", got)
 	}
-	if got := runAWSFixture(t, gw, work, offline, []string{"use", "aws", awsFixtureTarget, awsFixtureIP}, ""); got != (awsCLIResult{}) {
-		t.Fatalf("use: %+v", got)
+	probe := filepath.Join(root, "aws")
+	if err := os.WriteFile(probe, []byte("#!/bin/sh\nexec /bin/sh -c \"$(sed -n 's/^credential_process = //p' \"$AWS_CONFIG_FILE\")\"\n"), 0o700); err != nil {
+		t.Fatal(err)
 	}
+	if got := runAWSFixture(t, gw, work, env, []string{"run", probe, "service"}, ""); got.code != 1 || got.stdout != "" ||
+		!strings.Contains(got.stderr, "GW_AWS_TARGET") || !strings.Contains(got.stderr, awsFixtureTarget) || !strings.Contains(got.stderr, "qa 1.1.1.1") {
+		t.Fatalf("AWS helper did not list ambiguous candidates: %+v", got)
+	}
+
+	env = append(env, "GW_AWS_TARGET="+awsFixtureTarget, "GW_AWS_SOURCE_IP="+awsFixtureIP)
 	out := runAWSFixture(t, gw, work, env, []string{"env", "aws"}, "")
 	if out.code != 0 || out.stderr != "" || strings.Contains(out.stdout, "export AWS_DEFAULT_REGION=") ||
 		strings.Contains(out.stdout, awsFixtureSecret) || strings.Contains(out.stdout, token) {
@@ -1011,7 +1013,7 @@ func TestAWSHelperSDKAndExport(t *testing.T) {
 		t.Fatalf("isolated home: path=%q, want %q; info=%v; err=%v", home, wantHome, isolated, err)
 	}
 	st, err := os.Stat(cfg)
-	if err != nil || st.Mode().Perm() != 0o600 {
+	if err != nil || st.Mode().Perm() != 0o400 {
 		t.Fatalf("config permissions: %v %v", st, err)
 	}
 	reuse := runAWSFixture(t, gw, work, env, []string{"env", "aws"}, "")

@@ -7,26 +7,22 @@ subprocesses inherit that setting.
 
 ```sh
 gw request hcloud:read=PROJECT hetzner:storage:read=PROJECT --wait
-gw use hcloud PROJECT
 gw hcloud server list
 gw hcloud storage-box list
 ```
 
-`GW_HCLOUD_PROJECT` takes precedence over the workspace selection. When exactly
-one project has a live grant, you can leave both unset. Clear a saved selection
-with `gw use none hcloud`.
+When exactly one project has a live grant, `gw hcloud` selects it
+automatically. Set `GW_HCLOUD_PROJECT` to choose among several.
 
 `gw hcloud` gives the native CLI an empty config and isolated home, and clears
 inherited `HCLOUD_*` and `HETZNER_*` settings. Run plain `hcloud` to manage
-your own contexts. An unconfigured workspace can run local hcloud commands.
-When gateway settings are present, `gw hcloud` checks access before
-launching any command. The first call can issue a bearer even for local use.
+your own contexts. Local commands such as help and version run without
+contacting the gateway. A service command without a live project grant
+runs with the isolated config and lets the CLI report that it needs a token.
 
-`gw` keeps each project's bearer in a private file in the enrollment
-generation and checks with the gateway before reusing it. It replaces a
-deleted bearer or one close to expiry. The gateway allows
-64 live bearers per identity. For a series of native calls, source one export
-in a subshell and run plain `hcloud` in that shell.
+The workspace caches the project bearer ID and expiry. Before reuse, the
+gateway checks the bearer and returns its value to the same identity and
+egress IP. Use `gw run` to pass that value directly to a program.
 
 Explicit `--endpoint`, `--hetzner-endpoint` and `--config` flags keep their
 native precedence. Use the gateway endpoints for gateway operations. An
@@ -35,6 +31,10 @@ the gateway accepts the bearer, and gateway use is bound to the peer IP that
 issued it and to the project's live grants.
 
 ## Terraform and other tools
+
+Use `GW_HCLOUD_PROJECT=PROJECT gw run terraform plan`. Set
+`GW_AWS_TARGET` on the same invocation to supply both providers'
+settings.
 
 Leave the Terraform hcloud provider's `token`, `endpoint` and
 `endpoint_hetzner` settings unset to use the exported environment.
@@ -52,7 +52,8 @@ Provider v1.71.0 can try the public Storage endpoint when
 )
 ```
 
-The export writes a new 0600 file and reports its path and expiry on stdout.
+The explicit export writes the bearer to a new 0600 file and reports its
+path and expiry on stdout.
 The file refuses to load while shell tracing or verbose input is enabled.
 Turn off both with `set +x` and `set +v` before sourcing it.
 The bearer expires at the reported time, within two hours of issue, and

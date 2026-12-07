@@ -303,3 +303,13 @@ jobs:
           GW_TERRAFORM_HCLOUD_PROVIDER: ${{ runner.temp }}/gw-oracle-tools/bin/terraform-provider-hcloud_v1.71.0
           GW_REQUIRE_HCLOUD_ORACLE: "1"
         run: go test -race -v -tags=e2e -run '^TestHCloudOracle$' ./e2e
+
+      - name: Run combined AWS and Hetzner conformance tests
+        env:
+          GW_AWS_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/aws
+          GW_HCLOUD_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/hcloud
+          GW_TERRAFORM_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/terraform
+          GW_TERRAFORM_AWS_PROVIDER: ${{ runner.temp }}/gw-oracle-tools/bin/terraform-provider-aws_v5.100.0
+          GW_TERRAFORM_HCLOUD_PROVIDER: ${{ runner.temp }}/gw-oracle-tools/bin/terraform-provider-hcloud_v1.71.0
+          GW_REQUIRE_RUN_ORACLE: "1"
+        run: go test -race -v -tags=e2e -run '^Test(IntegrationRunForwarding|RunProviderOracle)$' ./e2e

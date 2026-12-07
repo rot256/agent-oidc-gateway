@@ -792,15 +792,19 @@ func isClientCertAlert(err error) bool {
 //
 // Offline commands must never call OpenGatewaySession.
 func OpenGatewaySession(ctx context.Context, opts SessionOptions) (*GatewaySession, error) {
+	ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
+	if err != nil {
+		return nil, err
+	}
+	return openGatewaySession(ctx, opts, ws)
+}
+
+// openGatewaySession takes ownership of an already validated workspace.
+func openGatewaySession(ctx context.Context, opts SessionOptions, ws *Workspace) (*GatewaySession, error) {
 	getenv := defaultGetenv(opts.Getenv)
 	nowFn := opts.Now
 	if nowFn == nil {
 		nowFn = time.Now
-	}
-
-	ws, err := DiscoverExisting(ctx, opts.Cwd, getenv)
-	if err != nil {
-		return nil, err
 	}
 	success := false
 	defer func() {

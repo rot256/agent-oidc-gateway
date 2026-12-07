@@ -3,17 +3,14 @@ package gwclient
 import (
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"golang.org/x/net/http/httpproxy"
@@ -23,9 +20,7 @@ import (
 
 const (
 	EnvAWSTarget   = "GW_AWS_TARGET"
-	EnvAWSTemplate = "GW_AWS_TEMPLATE"
 	EnvAWSSourceIP = "GW_AWS_SOURCE_IP"
-	awsSelection   = "aws-selection.json"
 )
 
 var (
@@ -35,7 +30,7 @@ var (
 
 // AWSSelection identifies one exact grant selector, including its source IP.
 type AWSSelection struct {
-	Target   string `json:"target"`
+	Target   string `json:"target,omitempty"`
 	SourceIP string `json:"source_ip,omitempty"`
 }
 
@@ -54,60 +49,11 @@ func ParseAWSSelection(target, ip string) (AWSSelection, error) {
 	return AWSSelection{Target: t.String(), SourceIP: ip}, nil
 }
 
-// SetAWSSelection stores a workspace choice without making a gateway request.
-func SetAWSSelection(ctx context.Context, opts SessionOptions, sel AWSSelection) error {
-	ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
-	if err != nil {
-		return err
-	}
-	defer ws.Close()
-	lock, err := ws.LockExclusiveContext(ctx)
-	if err != nil {
-		return err
-	}
-	defer lock.Unlock()
-	if sel == (AWSSelection{}) {
-		if err := syscall.Unlinkat(ws.dirFD, awsSelection); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		return syscall.Fsync(ws.dirFD)
-	}
-	sel, err = ParseAWSSelection(sel.Target, sel.SourceIP)
-	if err != nil {
-		return err
-	}
-	raw, err := json.Marshal(sel)
-	if err != nil {
-		return err
-	}
-	return writeFileAtomicAt(ws.dirFD, awsSelection, raw)
-}
-
-func (w *Workspace) awsSelection() (AWSSelection, error) {
-	var sel AWSSelection
-	raw, err := readPrivateFileAt(w.dirFD, awsSelection, maxMetadataBytes)
-	if errors.Is(err, os.ErrNotExist) {
-		return sel, nil
-	}
-	if err != nil || json.Unmarshal(raw, &sel) != nil {
-		return sel, errors.New("could not read AWS selection; set it again with \"gw use aws\"")
-	}
-	return ParseAWSSelection(sel.Target, sel.SourceIP)
-}
-
 func awsEnvSelection(getenv GetenvFunc) (AWSSelection, error) {
-	target := getenv(EnvAWSTarget)
-	legacy := getenv(EnvAWSTemplate)
-	if target != "" && legacy != "" && target != legacy {
-		return AWSSelection{}, fmt.Errorf("%w: set only one of %s and %s", ErrAWSUsage, EnvAWSTarget, EnvAWSTemplate)
-	}
-	if target == "" {
-		target = legacy
-	}
-	ip := getenv(EnvAWSSourceIP)
+	target, ip := getenv(EnvAWSTarget), getenv(EnvAWSSourceIP)
 	if target == "" {
 		if ip != "" {
-			return AWSSelection{}, fmt.Errorf("%w: %s requires %s or %s", ErrAWSUsage, EnvAWSSourceIP, EnvAWSTarget, EnvAWSTemplate)
+			return AWSSelection{}, fmt.Errorf("%w: %s requires %s", ErrAWSUsage, EnvAWSSourceIP, EnvAWSTarget)
 		}
 		return AWSSelection{}, nil
 	}
@@ -115,20 +61,17 @@ func awsEnvSelection(getenv GetenvFunc) (AWSSelection, error) {
 }
 
 func (s *GatewaySession) selectAWS(ctx context.Context, requested AWSSelection) (AWSSelection, error) {
-	if requested.Target == "" {
-		var err error
-		requested, err = s.Workspace.awsSelection()
-		if err != nil {
-			return AWSSelection{}, err
-		}
-	}
 	caps, err := s.GetCapabilities(ctx)
 	if err != nil {
 		return AWSSelection{}, err
 	}
+	return matchAWSSelection(requested, caps.LiveGrants, s.now())
+}
+
+func matchAWSSelection(requested AWSSelection, grants []RequestPairResult, now time.Time) (AWSSelection, error) {
 	var matches []AWSSelection
-	for _, grant := range caps.LiveGrants {
-		if grant.Permission != aws.Permission || (grant.ExpiresAt != nil && !s.now().Before(*grant.ExpiresAt)) {
+	for _, grant := range grants {
+		if grant.Permission != aws.Permission || (grant.ExpiresAt != nil && !now.Before(*grant.ExpiresAt)) {
 			continue
 		}
 		sel, err := ParseAWSSelection(grant.Target, grant.SourceIP)
@@ -153,7 +96,7 @@ func (s *GatewaySession) selectAWS(ctx context.Context, requested AWSSelection) 
 			options = append(options, strings.TrimSpace(sel.Target+" "+sel.SourceIP))
 		}
 		slices.Sort(options)
-		return AWSSelection{}, fmt.Errorf("%w: choose one with \"gw use aws TARGET [IP]\": %s", ErrAWSUsage, strings.Join(options, ", "))
+		return AWSSelection{}, fmt.Errorf("%w: set GW_AWS_TARGET and, if needed, GW_AWS_SOURCE_IP (%s)", ErrAWSUsage, strings.Join(options, ", "))
 	}
 	return matches[0], nil
 }

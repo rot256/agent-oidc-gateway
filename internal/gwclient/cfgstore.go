@@ -47,6 +47,15 @@ func (l ConfigLimits) effective() (int, int64) {
 	return maxFiles, maxBytes
 }
 
+const awsConfigType = "aws-config"
+
+func generatedConfigMode(name string) uint32 {
+	if strings.HasPrefix(name, awsConfigType+"-") {
+		return 0o400
+	}
+	return fileModePrivate
+}
+
 func validateConfigType(configType string) error {
 	if len(configType) == 0 || len(configType) > 32 {
 		return fmt.Errorf("invalid generated config type %q", configType)
@@ -85,7 +94,7 @@ func GeneratedConfigFilename(configType string, content []byte) (string, error) 
 // hcloud preferences, additive CA bundles, etc.) under
 // <workspace>/gens/<genID>/cfg/<type>-<sha256>.cfg.
 //
-// Files are private 0600 immutable objects created via exclusive temp, fsync,
+// Files are private immutable objects created via exclusive temp, fsync,
 // single-syscall atomic no-clobber rename (renameat2 RENAME_NOREPLACE), and
 // dir fsync so link count never exceeds 1 even on crash. Abandoned staging
 // files (.tmp.*) are cleaned up under the exclusive workspace lock before
@@ -161,7 +170,7 @@ func (w *Workspace) putGeneratedConfig(ctx context.Context, genID, configType st
 	}
 	defer syscall.Close(cfgFD)
 
-	tmpName, err := writeExclusiveTempAt(cfgFD, ".tmp.", content)
+	tmpName, err := writeExclusiveTempAtMode(cfgFD, ".tmp.", content, generatedConfigMode(filename))
 	if err != nil {
 		return "", fmt.Errorf("stage generated config: %w", err)
 	}
@@ -173,7 +182,7 @@ func (w *Workspace) putGeneratedConfig(ctx context.Context, genID, configType st
 			return "", fmt.Errorf("cleanup failed config staging %s: %w", tmpName, unlinkErr)
 		}
 		if errors.Is(renErr, syscall.EEXIST) {
-			if err := verifyPrivateFileContentAt(cfgFD, filename, content); err != nil {
+			if err := verifyPrivateFileContentAtMode(cfgFD, filename, content, generatedConfigMode(filename)); err != nil {
 				return "", err
 			}
 			return absPath, nil
@@ -209,7 +218,7 @@ func (w *Workspace) tryReuseConfigLocked(genID, filename string, expected []byte
 	}
 	defer syscall.Close(cfgFD)
 
-	err = verifyPrivateFileContentAt(cfgFD, filename, expected)
+	err = verifyPrivateFileContentAtMode(cfgFD, filename, expected, generatedConfigMode(filename))
 	if err == nil {
 		return true, nil
 	}
@@ -273,7 +282,7 @@ func countAndCleanWorkspaceConfigsLocked(gensFD int) (files int, totalBytes int6
 				_ = syscall.Close(cfgFD)
 				return 0, 0, statErr
 			}
-			if err := validatePrivateFileStat(entry, st, euid); err != nil {
+			if err := validatePrivateFileMode(entry, st, euid, generatedConfigMode(entry)); err != nil {
 				_ = syscall.Close(cfgFD)
 				return 0, 0, err
 			}

@@ -203,14 +203,18 @@ func validatePrivateDirStat(label string, st syscall.Stat_t, euid uint32) error 
 }
 
 func validatePrivateFileStat(label string, st syscall.Stat_t, euid uint32) error {
+	return validatePrivateFileMode(label, st, euid, fileModePrivate)
+}
+
+func validatePrivateFileMode(label string, st syscall.Stat_t, euid, mode uint32) error {
 	if st.Mode&syscall.S_IFMT != syscall.S_IFREG {
 		return rejectPath("%s must be a regular file", label)
 	}
 	if st.Uid != euid {
 		return rejectPath("%s is owned by uid %d (expected %d)", label, st.Uid, euid)
 	}
-	if perm := st.Mode & modePermMask; perm != fileModePrivate {
-		return rejectPath("%s permissions must be 0600 (got %04o)", label, perm)
+	if perm := st.Mode & modePermMask; perm != mode {
+		return rejectPath("%s permissions must be %04o (got %04o)", label, mode, perm)
 	}
 	if st.Nlink != 1 {
 		return rejectPath("%s has suspicious link count %d (expected 1)", label, st.Nlink)
@@ -269,6 +273,10 @@ func ensurePrivateSubdir(parentFD int, name string) (int, error) {
 // without following symlinks, using O_NONBLOCK before fstat so FIFOs or special
 // files cannot hang validation.
 func readPrivateFileAt(dirFD int, name string, maxBytes int64) ([]byte, error) {
+	return readPrivateFileAtMode(dirFD, name, maxBytes, fileModePrivate)
+}
+
+func readPrivateFileAtMode(dirFD int, name string, maxBytes int64, mode uint32) ([]byte, error) {
 	if err := validateSingleName(name); err != nil {
 		return nil, err
 	}
@@ -289,7 +297,7 @@ func readPrivateFileAt(dirFD int, name string, maxBytes int64) ([]byte, error) {
 	if err := syscall.Fstat(fd, &st); err != nil {
 		return nil, fmt.Errorf("stat %s: %w", name, err)
 	}
-	if err := validatePrivateFileStat(name, st, uint32(os.Geteuid())); err != nil {
+	if err := validatePrivateFileMode(name, st, uint32(os.Geteuid()), mode); err != nil {
 		return nil, err
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
@@ -352,12 +360,16 @@ func writeFileExclusiveAt(dirFD int, name string, data []byte) error {
 // writeExclusiveTempAt creates a randomized exclusive 0600 file in dirFD,
 // writes all data, fsyncs, and closes it. Returns the temp filename.
 func writeExclusiveTempAt(dirFD int, prefix string, data []byte) (string, error) {
+	return writeExclusiveTempAtMode(dirFD, prefix, data, fileModePrivate)
+}
+
+func writeExclusiveTempAtMode(dirFD int, prefix string, data []byte, mode uint32) (string, error) {
 	var rnd [8]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
 		return "", fmt.Errorf("random temp suffix: %w", err)
 	}
 	tmpName := prefix + hex.EncodeToString(rnd[:])
-	fd, err := syscall.Openat(dirFD, tmpName, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, fileModePrivate)
+	fd, err := syscall.Openat(dirFD, tmpName, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, mode)
 	if err != nil {
 		return "", fmt.Errorf("create temp %s: %w", tmpName, err)
 	}
@@ -426,7 +438,11 @@ func listDirNamesAt(dirFD int) ([]string, error) {
 // readRegularBytesEqual checks whether an existing file in dirFD is a valid
 // private 0600 nlink==1 file whose exact contents equal expected.
 func verifyPrivateFileContentAt(dirFD int, name string, expected []byte) error {
-	got, err := readPrivateFileAt(dirFD, name, int64(len(expected))+1)
+	return verifyPrivateFileContentAtMode(dirFD, name, expected, fileModePrivate)
+}
+
+func verifyPrivateFileContentAtMode(dirFD int, name string, expected []byte, mode uint32) error {
+	got, err := readPrivateFileAtMode(dirFD, name, int64(len(expected))+1, mode)
 	if err != nil {
 		return err
 	}
