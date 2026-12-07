@@ -119,6 +119,13 @@ func unsupportedSigningKeyType(block *pem.Block) string {
 	return ""
 }
 
+// ValidateSigningPublicKey checks that pub uses an allowed commit-signing
+// algorithm (Ed25519, ECDSA P-256/P-384/P-521, or RSA 3072..8192 bits).
+func ValidateSigningPublicKey(pub ssh.PublicKey) error {
+	_, err := signingKeyAlgorithm(pub)
+	return err
+}
+
 func signingKeyAlgorithm(pub ssh.PublicKey) (string, error) {
 	if pub == nil {
 		return "", errors.New("missing signing public key")

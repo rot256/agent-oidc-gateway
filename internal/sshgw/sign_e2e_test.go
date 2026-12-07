@@ -310,11 +310,17 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 			t.Fatal(err)
 		}
 		defer sess.Close()
+		var stdout, stderr bytes.Buffer
 		sess.Stdin = bytes.NewReader(bytes.Replace(commitPayload,
 			[]byte("committer Alice Example"), []byte("committer Another Person"), 1))
-		out, err := sess.Output("sign")
-		if err == nil || len(out) != 0 {
-			t.Fatalf("wrong committer: stdout length = %d, err = %v", len(out), err)
+		sess.Stdout = &stdout
+		sess.Stderr = &stderr
+		err = sess.Run("sign")
+		if err == nil || stdout.Len() != 0 {
+			t.Fatalf("wrong committer: stdout length = %d, err = %v", stdout.Len(), err)
+		}
+		if !strings.Contains(stderr.String(), "does not match configured commit identity") {
+			t.Fatalf("wrong committer stderr = %q, want clear identity mismatch message", stderr.String())
 		}
 	})
 
