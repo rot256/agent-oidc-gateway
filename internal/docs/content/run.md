@@ -4,7 +4,10 @@
 the program. Use an explicit shell for shell syntax. The program uses your
 current directory and terminal, and its own exit status becomes the
 command's exit status. The Go runtime on Linux can reopen closed standard
-descriptors and reset some inherited signal dispositions before launch.
+descriptors before launch. In `gw run` and tool wrappers, Go exposes
+inherited `SIG_IGN` only for `SIGHUP` and `SIGINT`; inherited `SIGQUIT`,
+`SIGTERM`, `SIGPIPE`, `SIGUSR1`, and `SIGUSR2` dispositions are not
+preserved for the child.
 
 For AWS and Hetzner tools, run the tool under `gw run`:
 
@@ -100,6 +103,7 @@ any redemptions. Set `GW_ALLOW_MISSING=1` to omit the affected variables and
 run with the rest. After a lost response, use `gw status` to check remaining
 redemptions before retrying. A launch that fails after redemption can still
 spend a use.
+
 ## Tokenized secret references
 
 To pass a secret stored with [gw tokenize](/gw/v1/docs/tokenize), set the
