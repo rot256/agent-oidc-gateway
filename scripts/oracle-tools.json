@@ -72,6 +72,16 @@
       "archive_type": "openssh-src",
       "version_args": ["-V"],
       "version_regex": "^OpenSSH_10\\.0p2\\b"
+    },
+    {
+      "name": "git",
+      "version": "2.47.3",
+      "platform": "linux/amd64",
+      "url": "https://www.kernel.org/pub/software/scm/git/git-2.47.3.tar.gz",
+      "sha256": "c073471530e92b716641ea2b381fcd0ece53eea9a76a9c5415f93f89e870dd5f",
+      "archive_type": "git-src",
+      "version_args": ["--version"],
+      "version_regex": "^git version 2\\.47\\.3$"
     }
   ]
 }
