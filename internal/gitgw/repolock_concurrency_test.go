@@ -36,7 +36,7 @@ import (
 func testCancelWhileQueuedOnLock(t *testing.T, how string) {
 	baseline := runtime.NumGoroutine()
 	e := newConcEnv(t, "alice", "bob")
-	aliceRef, bobRef := "refs/heads/agent/alice/feature", "refs/heads/agent/bob/feature"
+	aliceRef, bobRef := concRef("alice", "feature"), concRef("bob", "feature")
 	aliceOID, bobOID := e.commit(e.mainOID, "alice work"), e.commit(e.mainOID, "bob work")
 
 	g := e.up.setGate("git-receive-pack")
@@ -186,43 +186,59 @@ func (r *rawFetch) close() {
 	<-r.readerDone
 }
 
-// A fetch whose client stops reading after the ref advertisement must not
-// hold up other sessions: bob's push and a later fetch both complete while
-// the stalled upload-pack is still running.
-func TestConcurrencyStalledFetchDoesNotBlockPush(t *testing.T) {
+// An active fetch holds the repo's shared lock so its upload-pack sees one
+// consistent, pruned snapshot: a push to the same repo waits until the fetch
+// finishes or is canceled, while a push and fetch on another repo complete
+// without waiting.
+func TestConcurrencyActiveFetchSerializesSameRepoAndAllowsOtherRepo(t *testing.T) {
 	baseline := runtime.NumGoroutine()
 	e := newConcEnv(t, "alice", "bob")
-	bobRef := "refs/heads/agent/bob/feature"
+	bobRef := concRef("bob", "feature")
 	bobOID := e.commit(e.mainOID, "bob work")
+
+	// Set up a second repo to verify a stalled fetch on repo 1 never blocks repo 2.
+	const repo2 = concRepo + "-2"
+	upRepo2 := filepath.Join(e.up.reposDir, concOwner, repo2+".git")
+	concGitMust(t, "", "init", "--quiet", "--bare", "-b", "main", upRepo2)
+	concGitMust(t, e.local, "push", "--quiet", upRepo2, e.mainOID+":refs/heads/main")
+	url2 := "git@gateway.invalid:" + concOwner + "/" + repo2 + ".git"
 
 	fetch := e.startRawFetch("alice", true)
 	defer fetch.close()
 	waitOrFatal(t, fetch.advertised, "ref advertisement")
 
+	// Push to the same repo must wait for the active fetch's shared lock.
 	bobDone := make(chan struct{})
 	var bobRes pushResult
 	go func() {
 		defer close(bobDone)
 		bobRes.out, bobRes.err = e.push("bob", bobOID, bobRef)
 	}()
-	waitOrFatal(t, bobDone, "bob's push while alice's fetch is stalled")
+	if !waitParkedOrDone(t, "handlePush", bobDone) {
+		t.Fatalf("push mutated repo 1 while alice's fetch held the snapshot lock: %v\n%s", bobRes.err, bobRes.out)
+	}
+
+	// Push and fetch on repo 2 complete immediately while repo 1's fetch is stalled.
+	if out, err := concGit(e.local, e.clientEnv("bob"), "push", "--quiet", url2, bobOID+":"+bobRef); err != nil {
+		t.Fatalf("push to repo 2 while repo 1 fetch is stalled failed: %v\n%s", err, out)
+	}
+	if out, err := concGit("", e.clientEnv("bob"), "ls-remote", url2); err != nil || !strings.Contains(out, bobOID+"\t"+bobRef) {
+		t.Fatalf("ls-remote repo 2 while repo 1 fetch is stalled: err=%v out=%q", err, out)
+	}
+
+	// Ending alice's fetch releases the shared lock and lets bob's push complete.
+	fetch.close()
+	waitOrFatal(t, bobDone, "bob's push after alice's fetch ends")
 	if bobRes.err != nil {
 		t.Fatalf("bob's push failed: %v\n%s", bobRes.err, bobRes.out)
 	}
 	out, err := e.lsRemote("bob")
 	if err != nil {
-		t.Fatalf("fetch while alice's fetch is stalled failed: %v\n%s", err, out)
+		t.Fatalf("fetch after bob's push failed: %v\n%s", err, out)
 	}
 	if !strings.Contains(out, bobOID+"\t"+bobRef) {
 		t.Errorf("fetch does not list %s at %s:\n%s", bobRef, bobOID, out)
 	}
-	select {
-	case <-fetch.returned:
-		t.Fatal("stalled fetch ended on its own")
-	default:
-	}
-
-	fetch.close()
 	if log, want := e.upstreamPushLog(), []pushLogEntry{{zeroOID, bobOID, bobRef}}; fmt.Sprint(log) != fmt.Sprint(want) {
 		t.Errorf("upstream push log = %v, want %v", log, want)
 	}
@@ -280,7 +296,7 @@ func TestConcurrencyReposLockedIndependently(t *testing.T) {
 	concGitMust(t, e.local, "push", "--quiet", upRepo2, e.mainOID+":refs/heads/main")
 	url2 := "git@gateway.invalid:" + concOwner + "/" + repo2 + ".git"
 
-	ref := "refs/heads/agent/alice/feature"
+	ref := concRef("alice", "feature")
 	oid1, oid2 := e.commit(e.mainOID, "repo 1 work"), e.commit(e.mainOID, "repo 2 work")
 
 	g := e.up.setGate("git-receive-pack")
@@ -405,7 +421,7 @@ func TestPushDoesNotAdvertiseReplacementRefs(t *testing.T) {
 			go func() {
 				defer close(done)
 				env := append(e.clientEnv(session), "GIT_TRACE_PACKET=1")
-				res.out, res.err = concGit(e.local, env, "push", e.url(), oid+":refs/heads/agent/"+session+"/work")
+				res.out, res.err = concGit(e.local, env, "push", e.url(), oid+":"+concRef(session, "work"))
 			}()
 			if gate != nil {
 				waitOrFatal(t, gate.arrived, "push to start upstream refresh")
@@ -459,7 +475,7 @@ func (c *closeSignalTransport) Close() error {
 func TestConcurrencyStalledPushOutputDoesNotHoldRepoLock(t *testing.T) {
 	e := newConcEnv(t, "alice", "bob")
 	e.h.opTimeout = 5 * time.Second
-	ref := "refs/heads/agent/alice/feature"
+	ref := concRef("alice", "feature")
 	oid := e.commit(e.mainOID, "alice work")
 	armed, blocked := make(chan struct{}), make(chan struct{})
 	transport := &closeSignalTransport{closed: make(chan struct{})}

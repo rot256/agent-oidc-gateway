@@ -26,7 +26,7 @@ func TestLiveConfigRecheckedByPushHook(t *testing.T) {
 	var current atomic.Pointer[githubpolicy.GitHubConfig]
 	var candidate atomic.Pointer[githubpolicy.GitHubConfig]
 	auth := &livePushAuthorizer{
-		concAuth:   newConcAuth("alice"),
+		concAuth:   newConcAuth(t, "alice"),
 		beforePush: func() { current.Store(candidate.Load()) },
 	}
 	e := newConcEnvWithAuthorizer(t, githubpolicy.PushPolicy{}, auth, func(cfg *Config) {
@@ -39,13 +39,13 @@ func TestLiveConfigRecheckedByPushHook(t *testing.T) {
 	unrelated := initial
 	unrelated.Repos = map[string]githubpolicy.RepoPolicy{"acme/different": {ProtectedPaths: []string{"ops"}}}
 	candidate.Store(&unrelated)
-	if out, err := e.push("alice", e.commit(e.mainOID, "unrelated edit"), "refs/heads/agent/alice/first"); err != nil {
+	if out, err := e.push("alice", e.commit(e.mainOID, "unrelated edit"), concRef("alice", "first")); err != nil {
 		t.Fatalf("unrelated repo policy blocked push: %v, %s", err, out)
 	}
 	changed := initial
 	changed.Repos = map[string]githubpolicy.RepoPolicy{concOwner + "/" + concRepo: {ProtectedPaths: []string{"ops"}}}
 	candidate.Store(&changed)
-	out, err := e.push("alice", e.commit(e.mainOID, "changed policy"), "refs/heads/agent/alice/second")
+	out, err := e.push("alice", e.commit(e.mainOID, "changed policy"), concRef("alice", "second"))
 	if err == nil || !strings.Contains(out, "Git configuration changed; retry") {
 		t.Fatalf("push with retired repo policy: %v, %s", err, out)
 	}

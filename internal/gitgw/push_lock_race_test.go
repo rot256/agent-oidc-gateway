@@ -81,8 +81,9 @@ func parkedOnRepoLock(fn string) bool {
 	}
 	for _, g := range strings.Split(string(buf), "\n\n") {
 		header, _, _ := strings.Cut(g, "\n")
-		parked := strings.Contains(header, "[sync.Mutex.Lock")
-		if parked && strings.Contains(g, "sync.(*Mutex).Lock(") && strings.Contains(g, "gitgw.(*Handler)."+fn+"(") {
+		parked := strings.Contains(header, "[sync.Mutex.Lock") || strings.Contains(header, "[sync.RWMutex.Lock") || strings.Contains(header, "[semacquire")
+		lockedCall := strings.Contains(g, "sync.(*Mutex).Lock(") || strings.Contains(g, "sync.(*RWMutex).Lock(")
+		if parked && lockedCall && strings.Contains(g, "gitgw.(*Handler)."+fn+"(") {
 			return true
 		}
 	}
@@ -118,7 +119,7 @@ func waitParkedOrDone(t testing.TB, fn string, done <-chan struct{}) bool {
 func TestConcurrencyFetchBeforeMirrorRefUpdate(t *testing.T) {
 	baseline := runtime.NumGoroutine()
 	e := newConcEnv(t, "alice")
-	ref := "refs/heads/agent/alice/feature"
+	ref := concRef("alice", "feature")
 	oid := e.commit(e.mainOID, "alice work")
 
 	pause := e.pauseNextHook()

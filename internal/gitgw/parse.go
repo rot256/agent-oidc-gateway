@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
@@ -45,9 +46,8 @@ func (c ParsedCommand) UpstreamExecCommand() string {
 }
 
 var (
-	reOwner     = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
-	reRepo      = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
-	reSessionID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+	reOwner = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
+	reRepo  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 )
 
 // ParseExecCommand strictly parses a git@ SSH exec command.
@@ -230,19 +230,19 @@ func ParsePreReceiveInput(r io.Reader) ([]RefUpdate, error) {
 	return updates, nil
 }
 
-// ValidateAgentBranchRef enforces that ref is strictly inside
-// `refs/heads/agent/<sessionID>/...` and is a valid git branch name.
-// It rejects default branches, tags, notes, other sessions' prefixes, and
+// ValidateAgentBranchRef enforces that ref is strictly inside the identity's
+// typed `refs/heads/agent/<name>/...` namespace and is a valid git branch name.
+// It rejects default branches, tags, notes, other identities' prefixes, and
 // malformed branch names.
-func ValidateAgentBranchRef(sessionID, ref string) error {
-	if !reSessionID.MatchString(sessionID) {
-		return errors.New("invalid session ID")
+func ValidateAgentBranchRef(branchPrefix agentpki.BranchPrefix, ref string) error {
+	prefix := branchPrefix.RefsPrefix()
+	if prefix == "" {
+		return errors.New("missing agent branch prefix")
 	}
-	prefix := "refs/heads/" + githubpolicy.BranchPrefix(sessionID)
-	if !strings.HasPrefix(ref, prefix) {
+	suffix, ok := strings.CutPrefix(ref, prefix)
+	if !ok {
 		return fmt.Errorf("ref %q is outside allowed prefix %q", ref, prefix)
 	}
-	suffix := ref[len(prefix):]
 	if err := validateBranchSuffix(suffix); err != nil {
 		return fmt.Errorf("invalid branch name in %q: %w", ref, err)
 	}

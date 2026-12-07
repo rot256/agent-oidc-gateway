@@ -13,7 +13,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
@@ -75,6 +74,8 @@ type Authorizer interface {
 	IsLocked() bool
 	Authorize(ctx context.Context, identity credservice.Identity, pair grants.Pair) (*credservice.AuthorizationResult, error)
 	Capabilities(ctx context.Context, identity credservice.Identity) (*credservice.CapabilitiesResult, error)
+	CapturePROwnership(ctx context.Context, identity credservice.Identity, owner, repo string, number int) (*credservice.PROwnershipCandidate, error)
+	VerifyOwnedPR(ctx context.Context, identity credservice.Identity, cand *credservice.PROwnershipCandidate, meta credservice.OwnedPRMetadata) (*credservice.AuthorizationResult, error)
 }
 
 // ConfigProvider returns the active decrypted gateway Config once unlocked.
@@ -121,17 +122,6 @@ func WithLogLimits(compressed, expanded int64, excerpt int) Option {
 	}
 }
 
-type prKey struct {
-	sessionID string
-	repo      string
-	number    int
-}
-
-type ownedPRInfo struct {
-	head   string
-	repoID int64
-}
-
 // Service implements the gateway's typed GitHub REST tools (§6.4, §6.5).
 type Service struct {
 	auth                  Authorizer
@@ -145,9 +135,6 @@ type Service struct {
 	maxCompressedLogBytes int64
 	maxExpandedLogBytes   int64
 	maxLogExcerptBytes    int
-
-	mu       sync.Mutex
-	ownedPRs map[prKey]ownedPRInfo
 }
 
 // NewService constructs a typed GitHub REST tool service backed by auth.
@@ -160,7 +147,6 @@ func NewService(auth Authorizer, log *auditlog.Logger, opts ...Option) *Service 
 		maxCompressedLogBytes: DefaultMaxCompressedLogBytes,
 		maxExpandedLogBytes:   DefaultMaxExpandedLogBytes,
 		maxLogExcerptBytes:    DefaultMaxLogExcerptBytes,
-		ownedPRs:              make(map[prKey]ownedPRInfo),
 	}
 	if cp, ok := auth.(ConfigProvider); ok {
 		s.cfgProvider = cp
@@ -319,22 +305,6 @@ func (s *Service) buildEndpointURL(baseURL string, segments []string, query url.
 		b.WriteString(query.Encode())
 	}
 	return b.String(), nil
-}
-
-func (s *Service) recordOwnedPR(sessionID, canonRepo string, number int, head string, repoID int64) {
-	s.mu.Lock()
-	s.ownedPRs[prKey{sessionID: sessionID, repo: canonRepo, number: number}] = ownedPRInfo{
-		head:   head,
-		repoID: repoID,
-	}
-	s.mu.Unlock()
-}
-
-func (s *Service) lookupOwnedPR(sessionID, canonRepo string, number int) (ownedPRInfo, bool) {
-	s.mu.Lock()
-	info, ok := s.ownedPRs[prKey{sessionID: sessionID, repo: canonRepo, number: number}]
-	s.mu.Unlock()
-	return info, ok
 }
 
 func isAuthEnded(auth *credservice.AuthorizationResult) bool {

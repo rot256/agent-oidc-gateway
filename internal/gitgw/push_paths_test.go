@@ -139,8 +139,8 @@ func TestForcePushPolicy(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newConcEnvWithPushPolicy(t, githubpolicy.PushPolicy{ForceOwnPrefix: tc.enabled}, session, other)
-			const ownRef = "refs/heads/agent/" + session + "/branch"
-			const otherRef = "refs/heads/agent/" + other + "/branch"
+			ownRef := concRef(session, "branch")
+			otherRef := concRef(other, "branch")
 			old, next := e.commit(e.mainOID, "old"), e.commit(e.mainOID, "replacement")
 			for sid, ref := range map[string]string{session: ownRef, other: otherRef} {
 				if out, err := e.push(sid, old, ref); err != nil {
@@ -176,7 +176,7 @@ func TestNewBranchRequiresVerifiedUpstreamHEAD(t *testing.T) {
 		t.Fatalf("populate mirror: %v\n%s", err, out)
 	}
 	concGitMust(t, e.upRepo, "update-ref", "--no-deref", "HEAD", e.mainOID)
-	ref := "refs/heads/agent/" + session + "/branch"
+	ref := concRef(session, "branch")
 	out, err := e.push(session, e.commit(e.mainOID, "new branch"), ref)
 	if err == nil || !strings.Contains(out, "upstream default branch could not be verified") {
 		t.Fatalf("push with detached upstream HEAD: %v\n%s", err, out)

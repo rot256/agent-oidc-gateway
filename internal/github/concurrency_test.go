@@ -21,6 +21,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
 const concHeadSHA = "0123456789012345678901234567890123456789"
@@ -70,6 +71,20 @@ func (h *hookAuthorizer) Authorize(ctx context.Context, identity credservice.Ide
 		(*f)()
 	}
 	return h.Manager.Authorize(ctx, identity, pair)
+}
+
+func (h *hookAuthorizer) CapturePROwnership(ctx context.Context, identity credservice.Identity, owner, repo string, number int) (*credservice.PROwnershipCandidate, error) {
+	if f := h.before.Load(); f != nil {
+		(*f)()
+	}
+	return h.Manager.CapturePROwnership(ctx, identity, owner, repo, number)
+}
+
+func (h *hookAuthorizer) VerifyOwnedPR(ctx context.Context, identity credservice.Identity, cand *credservice.PROwnershipCandidate, meta credservice.OwnedPRMetadata) (*credservice.AuthorizationResult, error) {
+	if f := h.before.Load(); f != nil {
+		(*f)()
+	}
+	return h.Manager.VerifyOwnedPR(ctx, identity, cand, meta)
 }
 
 // concFakeGitHub is a stateful fake GitHub REST API for acme/widgets that
@@ -159,7 +174,7 @@ func (f *concFakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(v)
 	}
-	repoRef := map[string]any{"id": 1001, "full_name": "acme/widgets"}
+	repoRef := map[string]any{"id": githubrepo.ID("acme/widgets"), "full_name": "acme/widgets"}
 	path := r.URL.Path
 	switch {
 	case path == "/blob/logs.txt":
@@ -227,9 +242,10 @@ type multiCallTool struct {
 	name string
 	// setup runs before the revoke is armed and returns the target number
 	// (only pr_edit and pr_comment need one: a PR created by the session).
-	setup func(t *testing.T, s *Service, g liveGrant) int
-	call  func(s *Service, g liveGrant, n int) error
-	first func(n int) string // "METHOD /path" of the first upstream call
+	setup     func(t *testing.T, s *Service, g liveGrant) int
+	call      func(s *Service, g liveGrant, n int) error
+	first     func(n int) string   // "METHOD /path" of the first upstream call
+	preReauth func(n int) []string // upstream read calls before s.auth re-authorizes, if > 1
 }
 
 func createOwnedPR(t *testing.T, s *Service, g liveGrant) int {
@@ -293,7 +309,10 @@ var multiCallTools = []multiCallTool{
 			_, err := s.PREdit(liveCtx(), PREditInput{Identity: g.identity, Repo: "acme/widgets", Number: n, Title: &title})
 			return err
 		},
-		first: func(n int) string { return "GET /repos/acme/widgets/pulls/" + strconv.Itoa(n) },
+		first: func(int) string { return "GET /repos/acme/widgets" },
+		preReauth: func(n int) []string {
+			return []string{"GET /repos/acme/widgets", "GET /repos/acme/widgets/pulls/" + strconv.Itoa(n)}
+		},
 	},
 	{
 		name:  "pr_comment",
@@ -302,7 +321,10 @@ var multiCallTools = []multiCallTool{
 			_, err := s.PRComment(liveCtx(), PRCommentInput{Identity: g.identity, Repo: "acme/widgets", Number: n, Body: "hi"})
 			return err
 		},
-		first: func(n int) string { return "GET /repos/acme/widgets/pulls/" + strconv.Itoa(n) },
+		first: func(int) string { return "GET /repos/acme/widgets" },
+		preReauth: func(n int) []string {
+			return []string{"GET /repos/acme/widgets", "GET /repos/acme/widgets/pulls/" + strconv.Itoa(n)}
+		},
 	},
 	{
 		name: "pr_merge",
@@ -394,8 +416,12 @@ func TestConcurrencyRevokeStopsMultiCallTools(t *testing.T) {
 				if !isAuthzErr(err) {
 					t.Fatalf("err = %v, want an authorization error", err)
 				}
-				if calls := fake.callsSince(base); len(calls) != 1 || calls[0] != tool.first(n) {
-					t.Fatalf("upstream calls = %v, want only %q", calls, tool.first(n))
+				wantCalls := []string{tool.first(n)}
+				if tool.preReauth != nil {
+					wantCalls = tool.preReauth(n)
+				}
+				if calls := fake.callsSince(base); fmt.Sprint(calls) != fmt.Sprint(wantCalls) {
+					t.Fatalf("upstream calls = %v, want %v", calls, wantCalls)
 				}
 			})
 
