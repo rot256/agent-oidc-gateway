@@ -20,9 +20,10 @@ const (
 	collectionPageSize = 100
 	actorFields        = `__typename login ... on User { id name }`
 	reactionFields     = `reactionGroups { content users { totalCount } }`
-	itemFields         = `id number title body state closed url authorAssociation createdAt updatedAt closedAt
+	itemBaseFields     = `id number title state closed url authorAssociation createdAt updatedAt closedAt
 		author { ` + actorFields + ` } milestone { number title description dueOn } ` + reactionFields
-	prFields = `additions deletions changedFiles isDraft merged mergedAt mergedBy { ` + actorFields + ` }
+	itemFields = itemBaseFields + " body"
+	prFields   = `additions deletions changedFiles isDraft merged mergedAt mergedBy { ` + actorFields + ` }
 		baseRefName baseRefOid headRefName headRefOid headRepository { id name }
 		headRepositoryOwner { __typename id login ... on User { name } }
 		isCrossRepository maintainerCanModify mergeable mergeStateStatus reviewDecision
@@ -49,6 +50,11 @@ type graphRepo[T any] struct {
 	DatabaseID json.Number `json:"databaseId"`
 	Name       string      `json:"nameWithOwner"`
 	Item       *T          `json:"item"`
+	Scope      *struct {
+		ID          string
+		HeadRefName string
+		Head        *repoIdentity `json:"scope"`
+	} `json:"scope"`
 }
 
 type viewQuery struct {
@@ -132,7 +138,7 @@ type viewReader struct {
 	auth                    *credservice.AuthorizationResult
 	tool, owner, repo, item string
 	number                  int
-	itemID                  string
+	itemID, scopeHead       string
 	bytes                   int
 }
 
@@ -143,8 +149,12 @@ func viewGraph[T any](r *viewReader, fields, cursor string) (*T, error) {
 		decl = ", $cursor: String!"
 		vars["cursor"] = cursor
 	}
+	scope := ""
+	if r.scopeHead != "" {
+		scope = `scope:pullRequest(number:$number) { id headRefName ` + prIdentityFields + ` }`
+	}
 	query := `query GatewayView($owner:String!, $repo:String!, $number:Int!` + decl + `) {
-		repository(owner:$owner,name:$repo) { databaseId: fullDatabaseId nameWithOwner item:` + r.item + `(number:$number) { ` + fields + ` } } }`
+		repository(owner:$owner,name:$repo) { databaseId: fullDatabaseId nameWithOwner item:` + r.item + `(number:$number) { ` + fields + ` }` + scope + ` } }`
 	var response struct {
 		Repository *graphRepo[T] `json:"repository"`
 	}
@@ -154,6 +164,13 @@ func viewGraph[T any](r *viewReader, fields, cursor string) (*T, error) {
 	if response.Repository == nil || !repoIDEquals(response.Repository.DatabaseID, r.auth.RepoID) ||
 		!strings.EqualFold(response.Repository.Name, r.owner+"/"+r.repo) {
 		return nil, credservice.ErrRepositoryIdentity
+	}
+	if r.scopeHead != "" {
+		scope := response.Repository.Scope
+		if scope == nil || scope.ID != r.itemID || scope.HeadRefName != r.scopeHead ||
+			!scope.Head.matches(r.auth.RepoID, r.owner+"/"+r.repo) {
+			return nil, credservice.ErrAccessDenied
+		}
 	}
 	if response.Repository.Item == nil {
 		return nil, &APIError{StatusCode: http.StatusNotFound}
@@ -312,70 +329,95 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 	if err := r.countBytes(itemResult); err != nil {
 		return nil, err
 	}
-	if out.Assignees, err = itemPages(r, out.AssigneePage, assigneeSelection, func(a api.Actor) string {
-		if a.ID == nil || a.Login == "" {
-			return ""
-		}
-		return *a.ID
-	}); err != nil {
+	collections := map[string]bool{
+		"assignees": true, "labels": true, "projectItems": true, "comments": in.IncludeComments,
+		"reviews": pr, "reviewRequests": pr, "statusCheckRollup": pr,
+	}
+	if err := r.completeCollections(out, collections); err != nil {
 		return nil, err
 	}
-	if out.Labels, err = itemPages(r, out.LabelPage, labelSelection, func(l api.Label) string {
-		if l.Name == "" || l.Color == "" {
-			return ""
-		}
-		return l.ID
-	}); err != nil {
-		return nil, err
-	}
-	if out.ProjectItems, err = itemPages(r, out.ProjectPage, projectSelection, func(p api.ProjectItem) string {
-		if p.Project.ID == "" || p.Project.Title == "" {
-			return ""
-		}
-		return p.ID
-	}); err != nil {
-		return nil, err
-	}
-	if pr {
-		if out.Reviews, err = itemPages(r, out.ReviewPage, reviewSelection, func(v api.Review) string {
-			if v.State == "" || v.AuthorAssociation == "" {
-				return ""
-			}
-			return v.ID
-		}); err != nil {
+	if pr && in.IncludeComments {
+		if out.ReviewComments, err = r.reviewComments(); err != nil {
 			return nil, err
-		}
-		requests, err := itemPages(r, out.RequestPage, requestSelection, func(v viewReviewRequest) string { return v.ID })
-		if err != nil {
-			return nil, err
-		}
-		out.ReviewRequests = make([]api.ReviewRequest, 0, len(requests))
-		for _, req := range requests {
-			out.ReviewRequests = append(out.ReviewRequests, req.ReviewRequest)
-		}
-		if out.StatusCheckRollup, err = r.statusChecks(out.Checks, out.HeadRefOID); err != nil {
-			return nil, err
-		}
-	}
-	if in.IncludeComments {
-		if out.Comments, err = itemPages(r, out.CommentPage, commentSelection, func(c api.ConversationComment) string {
-			if c.CreatedAt == "" || c.URL == "" || c.AuthorAssociation == "" {
-				return ""
-			}
-			return c.ID
-		}); err != nil {
-			return nil, err
-		}
-		if pr {
-			if out.ReviewComments, err = r.reviewComments(); err != nil {
-				return nil, err
-			}
 		}
 	}
 	if isAuthEnded(auth) {
 		return nil, credservice.ErrAccessDenied
 	}
 	return out, nil
+}
+
+func (r *viewReader) completeCollections(out *viewQuery, fields map[string]bool) error {
+	var err error
+	if fields["assignees"] {
+		out.Assignees, err = itemPages(r, out.AssigneePage, assigneeSelection, func(a api.Actor) string {
+			if a.ID == nil || a.Login == "" {
+				return ""
+			}
+			return *a.ID
+		})
+		if err != nil {
+			return err
+		}
+	}
+	if fields["labels"] {
+		out.Labels, err = itemPages(r, out.LabelPage, labelSelection, func(l api.Label) string {
+			if l.Name == "" || l.Color == "" {
+				return ""
+			}
+			return l.ID
+		})
+		if err != nil {
+			return err
+		}
+	}
+	if fields["projectItems"] {
+		out.ProjectItems, err = itemPages(r, out.ProjectPage, projectSelection, func(p api.ProjectItem) string {
+			if p.Project.ID == "" || p.Project.Title == "" {
+				return ""
+			}
+			return p.ID
+		})
+		if err != nil {
+			return err
+		}
+	}
+	if fields["reviews"] {
+		if out.Reviews, err = itemPages(r, out.ReviewPage, reviewSelection, reviewKey); err != nil {
+			return err
+		}
+	}
+	if fields["reviewRequests"] {
+		requests, err := itemPages(r, out.RequestPage, requestSelection, func(v viewReviewRequest) string { return v.ID })
+		if err != nil {
+			return err
+		}
+		out.ReviewRequests = make([]api.ReviewRequest, 0, len(requests))
+		for _, req := range requests {
+			out.ReviewRequests = append(out.ReviewRequests, req.ReviewRequest)
+		}
+	}
+	if fields["statusCheckRollup"] {
+		if out.StatusCheckRollup, err = r.statusChecks(out.Checks, out.HeadRefOID); err != nil {
+			return err
+		}
+	}
+	if fields["comments"] {
+		out.Comments, err = itemPages(r, out.CommentPage, commentSelection, func(c api.ConversationComment) string {
+			if c.CreatedAt == "" || c.URL == "" || c.AuthorAssociation == "" {
+				return ""
+			}
+			return c.ID
+		})
+	}
+	return err
+}
+
+func reviewKey(v api.Review) string {
+	if v.State == "" || v.AuthorAssociation == "" {
+		return ""
+	}
+	return v.ID
 }
 
 func (out *viewQuery) finishItem(number int, pr bool) error {

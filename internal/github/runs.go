@@ -103,13 +103,7 @@ func (s *Service) CIRuns(ctx context.Context, in CIRunsInput) (*CIRunsResult, er
 				(r.HeadBranch != in.Branch || !matchesRunRepo(r.HeadRepository, auth.RepoID, slug)) {
 				continue
 			}
-			var message string
-			if r.HeadCommit != nil {
-				message = r.HeadCommit.Message
-			}
-			out.Runs = append(out.Runs, CIRunItem{ID: r.ID, Name: r.Name, DisplayTitle: r.DisplayTitle, HeadCommitMessage: message,
-				WorkflowID: r.WorkflowID, Number: r.Number, Event: r.Event, Status: r.Status, Conclusion: r.Conclusion,
-				HeadBranch: r.HeadBranch, HeadSHA: r.HeadSHA, HTMLURL: r.HTMLURL, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, StartedAt: r.StartedAt})
+			out.Runs = append(out.Runs, r.item())
 		}
 		if len(out.Runs) == limit || !more {
 			break
@@ -149,9 +143,9 @@ func (s *Service) CIRuns(ctx context.Context, in CIRunsInput) (*CIRunsResult, er
 	return out, nil
 }
 
-func (s *Service) getWorkflow(ctx context.Context, auth *credservice.AuthorizationResult, owner, repo string, base []string, selector string) (workflow, error) {
+func (s *Service) getWorkflow(ctx context.Context, auth *credservice.AuthorizationResult, tool, owner, repo string, base []string, selector string) (workflow, error) {
 	var wf workflow
-	_, err := s.doJSON(ctx, auth, "ci_runs", owner, repo, http.MethodGet, append(base, selector), nil, nil, &wf)
+	_, err := s.doJSON(ctx, auth, tool, owner, repo, http.MethodGet, append(base, selector), nil, nil, &wf)
 	if err != nil {
 		return wf, err
 	}
@@ -171,7 +165,7 @@ func (s *Service) resolveWorkflow(ctx context.Context, auth *credservice.Authori
 		if err == nil && id <= 0 || strings.ContainsAny(selector, `/\%`) {
 			return workflow{}, ErrInvalidInput
 		}
-		return s.getWorkflow(ctx, auth, owner, repo, base, selector)
+		return s.getWorkflow(ctx, auth, "ci_runs", owner, repo, base, selector)
 	}
 	workflows, err := s.listWorkflows(ctx, auth, owner, repo, base)
 	if err != nil {
@@ -221,4 +215,15 @@ func (s *Service) listWorkflows(ctx context.Context, auth *credservice.Authoriza
 		}
 	}
 	return out, errResultLimit
+}
+
+func (r ghWorkflowRun) item() CIRunItem {
+	var message string
+	if r.HeadCommit != nil {
+		message = r.HeadCommit.Message
+	}
+	return CIRunItem{ID: r.ID, Name: r.Name, DisplayTitle: r.DisplayTitle, HeadCommitMessage: message,
+		WorkflowID: r.WorkflowID, Number: r.Number, Event: r.Event, Status: r.Status, Conclusion: r.Conclusion,
+		HeadBranch: r.HeadBranch, HeadSHA: r.HeadSHA, HTMLURL: r.HTMLURL, CreatedAt: r.CreatedAt,
+		UpdatedAt: r.UpdatedAt, StartedAt: r.StartedAt}
 }

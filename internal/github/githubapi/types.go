@@ -5,14 +5,19 @@ const (
 	Prefix          = "/gw/v1/github/"
 	PRCreate        = "pr-create"
 	PRView          = "pr-view"
+	PRList          = "pr-list"
+	PRDiff          = "pr-diff"
 	PREdit          = "pr-edit"
 	PRComment       = "pr-comment"
 	PRMerge         = "pr-merge"
 	IssueView       = "issue-view"
+	IssueList       = "issue-list"
+	RepoView        = "repo-view"
 	IssueCreate     = "issue-create"
 	IssueComment    = "issue-comment"
 	IssueSetState   = "issue-set-state"
 	CIRuns          = "ci-runs"
+	CIRunView       = "ci-run-view"
 	CILog           = "ci-log"
 	CIRerun         = "ci-rerun"
 	MaxRequestBytes = 256 << 10
@@ -40,6 +45,7 @@ type PREditInput struct {
 	Title  *string `json:"title,omitempty"`
 	Body   *string `json:"body,omitempty"`
 	State  string  `json:"state,omitempty"`
+	Draft  *bool   `json:"draft,omitempty"`
 }
 
 type CommentInput struct {
@@ -88,8 +94,9 @@ type CILogInput struct {
 }
 
 type CIRerunInput struct {
-	Repo  string `json:"repo"`
-	RunID int64  `json:"run_id"`
+	Repo       string `json:"repo"`
+	RunID      int64  `json:"run_id"`
+	FailedOnly bool   `json:"failed_only,omitempty"`
 }
 
 // State outcomes describe whether a request wrote to GitHub.

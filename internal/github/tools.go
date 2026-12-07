@@ -108,6 +108,7 @@ type PREditInput struct {
 	Title    *string
 	Body     *string
 	State    string
+	Draft    *bool
 }
 
 // PRCommentInput are the arguments for pr_comment (github:pr).
@@ -135,9 +136,10 @@ type PRMergeResult = api.PRMergeResult
 
 // CIRerunInput are the arguments for ci_rerun (github:ci-rerun).
 type CIRerunInput struct {
-	Identity credservice.Identity
-	Repo     string
-	RunID    int64
+	Identity   credservice.Identity
+	Repo       string
+	RunID      int64
+	FailedOnly bool
 }
 
 // CIRerunResult is the structured output of ci_rerun.
@@ -187,6 +189,7 @@ type ghPRRef struct {
 }
 
 type ghPullRequest struct {
+	NodeID            string  `json:"node_id"`
 	Number            int     `json:"number"`
 	Title             string  `json:"title"`
 	State             string  `json:"state"`
@@ -220,6 +223,7 @@ type ghRunRepo struct {
 }
 
 type ghWorkflowRun struct {
+	Attempt      int     `json:"run_attempt"`
 	ID           int64   `json:"id"`
 	Name         string  `json:"name"`
 	DisplayTitle string  `json:"display_title"`
@@ -736,8 +740,9 @@ func (s *Service) PREdit(ctx context.Context, in PREditInput) (*PRMutationResult
 	if in.Number <= 0 {
 		return nil, fmt.Errorf("%w: pull request number must be a positive integer", ErrInvalidInput)
 	}
-	if in.Title == nil && in.Body == nil && in.State == "" {
-		return nil, fmt.Errorf("%w: at least one of title, body, or state must be set", ErrInvalidInput)
+	if in.Draft != nil && (in.Title != nil || in.Body != nil || in.State != "") ||
+		in.Title == nil && in.Body == nil && in.State == "" && in.Draft == nil {
+		return nil, ErrInvalidInput
 	}
 	if in.State != "" && in.State != "open" && in.State != "closed" {
 		return nil, fmt.Errorf("%w: state must be \"open\" or \"closed\"", ErrInvalidInput)
@@ -746,6 +751,9 @@ func (s *Service) PREdit(ctx context.Context, in PREditInput) (*PRMutationResult
 	auth, meta, err := s.authorizeOwnedPR(ctx, in.Identity, "pr_edit", owner, repo, in.Number)
 	if err != nil {
 		return nil, err
+	}
+	if in.Draft != nil {
+		return s.setPRDraft(ctx, auth, owner, repo, meta, *in.Draft)
 	}
 	if in.State != "" && (meta.pr.Merged || meta.pr.State == in.State) {
 		outcome := api.StateUnchanged

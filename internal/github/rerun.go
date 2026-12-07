@@ -85,7 +85,11 @@ func (s *Service) CIRerun(ctx context.Context, in CIRerunInput) (*CIRerunResult,
 	if err != nil {
 		return nil, rerunLookupError(err)
 	}
-	_, err = s.doJSON(ctx, auth, tool, owner, repo, http.MethodPost, append(base, "rerun"), nil, nil, nil)
+	action := "rerun"
+	if in.FailedOnly {
+		action = "rerun-failed-jobs"
+	}
+	_, err = s.doJSON(ctx, auth, tool, owner, repo, http.MethodPost, append(base, action), nil, nil, nil)
 	if err != nil {
 		return nil, rerunLookupError(err)
 	}
