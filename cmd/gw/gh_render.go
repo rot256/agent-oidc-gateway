@@ -98,8 +98,8 @@ var (
 	}
 )
 
-func parseJSONFieldList(raw string, hasValue bool, allowed []string) ([]string, string, bool) {
-	if !hasValue || strings.TrimSpace(raw) == "" {
+func parseJSONFieldList(rawFields []string, hasValue bool, allowed []string) ([]string, string, bool) {
+	if !hasValue || len(rawFields) == 0 {
 		var b strings.Builder
 		b.WriteString("Specify one or more comma-separated fields for `--json`:\n")
 		for _, f := range allowed {
@@ -111,11 +111,7 @@ func parseJSONFieldList(raw string, hasValue bool, allowed []string) ([]string, 
 	}
 
 	var fields []string
-	for p := range strings.SplitSeq(raw, ",") {
-		f := strings.TrimSpace(p)
-		if f == "" {
-			continue
-		}
+	for _, f := range rawFields {
 		if !slices.Contains(allowed, f) {
 			var b strings.Builder
 			fmt.Fprintf(&b, "Unknown JSON field: %q\nAvailable fields:\n", gwclient.SanitizeDisplayText(f))
@@ -129,16 +125,6 @@ func parseJSONFieldList(raw string, hasValue bool, allowed []string) ([]string, 
 		if !slices.Contains(fields, f) {
 			fields = append(fields, f)
 		}
-	}
-	if len(fields) == 0 {
-		var b strings.Builder
-		b.WriteString("Specify one or more comma-separated fields for `--json`:\n")
-		for _, f := range allowed {
-			b.WriteString("  ")
-			b.WriteString(f)
-			b.WriteByte('\n')
-		}
-		return nil, b.String(), false
 	}
 	return fields, "", true
 }
