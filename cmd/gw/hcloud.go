@@ -3,20 +3,15 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 )
 
-const (
-	hcloudEnvUsage = "Usage: gw env hcloud --out /absolute/path"
-	hcloudHelpHint = "for help, run plain `hcloud <args>` (no gateway needed)"
-)
+const hcloudHelpHint = "for help, run plain `hcloud <args>` (no gateway needed)"
 
 func hasHCloudHelpArg(args []string) bool {
 	for _, arg := range args {
@@ -64,40 +59,4 @@ func runHCloud(ctx context.Context, args []string, opts gwclient.SessionOptions,
 		return launchFailure(stderr, "gw hcloud", err)
 	}
 	return execNativeTool(path, "hcloud", args, wiring.Environ(os.Environ()), stderr)
-}
-
-func runHCloudEnv(ctx context.Context, args []string, opts cliOptions) int {
-	const command = "gw env hcloud"
-	fs := flag.NewFlagSet(command, flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	path := fs.String("out", "", "Write a fixed bearer to a new private shell file")
-	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
-		if !writeCheckedOutput(opts.stdout, opts.stderr, command, []byte(hcloudEnvUsage+"\n"), "") {
-			return exitError
-		}
-		return exitOK
-	} else if err != nil || fs.NArg() != 0 || *path == "" {
-		fmt.Fprintln(opts.stderr, hcloudEnvUsage)
-		return exitUsage
-	}
-	if err := gwclient.ValidateHCloudExportPath(*path); err != nil {
-		return launchFailure(opts.stderr, command, err)
-	}
-	if isTerminal(opts.stdout) {
-		fmt.Fprintln(opts.stderr, "gw env hcloud: redirect stdout to a pipe or file")
-		return exitError
-	}
-	expires, err := gwclient.ExportHCloud(ctx, opts.sessionOptions(), *path)
-	if err != nil {
-		return launchFailure(opts.stderr, command, err)
-	}
-	return printExportStatus(opts, command, *path, expires)
-}
-
-func printExportStatus(opts cliOptions, command, path string, expires time.Time) int {
-	status := fmt.Appendf(nil, "path: %s\nexpires_at: %s\n", gwclient.SanitizeDisplayText(path), expires.UTC().Format(time.RFC3339))
-	if !writeCheckedOutput(opts.stdout, opts.stderr, command, status, "") {
-		return exitError
-	}
-	return exitOK
 }

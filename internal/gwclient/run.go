@@ -109,7 +109,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		return nil, nil, err
 	}
 	explicitAWS := awsSelection.Target != ""
-	useAWS := program == "aws" || explicitAWS
+	isolateAWSHome := program == "aws"
 	project := getenv(EnvHCloudProject)
 	explicitHCloud := project != ""
 	if explicitHCloud {
@@ -122,9 +122,6 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		env = hcloud.environ(env, false)
 	}
 	wantHCloudBearer := explicitHCloud || program == "hcloud" && !HCloudLocalCommand(argv[1:])
-	if !useAWS && !wantHCloudBearer && noRefs {
-		return env, nil, checkExecSize(path, argv, env)
-	}
 
 	ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
 	if errors.Is(err, ErrWorkspaceNotFound) && noRefs && !explicitAWS && !explicitHCloud {
@@ -139,19 +136,30 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 			_ = ws.Close()
 		}
 	}()
-	if useAWS {
-		wiring, err := ws.prepareAWSExec(ctx)
-		if err != nil {
+	// Always isolate ambient AWS credentials and wire the lazy credential_process
+	// without consulting gateway capabilities; only direct AWS CLI invocations
+	// replace HOME or fail on unsupported workspace/binary path characters.
+	wiring, err := ws.prepareAWSExec(ctx, isolateAWSHome)
+	if err != nil {
+		var pathErr awsConfigPathError
+		if !isolateAWSHome && errors.As(err, &pathErr) {
+			wiring = offlineAWSWiring(false)
+			err = nil
+		} else {
 			return nil, nil, err
 		}
-		env = wiring.Environ(preserveTerraformConfig(env, getenv))
 	}
-	if wantHCloudBearer {
-		_, err := ws.CurrentGenerationID()
-		if !explicitHCloud && (errors.Is(err, ErrNotEnrolled) || err == nil && getenv(EnvServiceCAFile) == "") {
+	env = wiring.Environ(env)
+	if ws != nil {
+		_, genErr := ws.CurrentGenerationID()
+		if errors.Is(genErr, ErrNotEnrolled) {
+			if !explicitHCloud {
+				wantHCloudBearer = false
+			}
+		} else if genErr != nil {
+			return nil, nil, genErr
+		} else if wantHCloudBearer && !explicitHCloud && getenv(EnvServiceCAFile) == "" {
 			wantHCloudBearer = false
-		} else if err != nil {
-			return nil, nil, err
 		}
 	}
 	if !explicitAWS && !wantHCloudBearer && noRefs {
@@ -312,28 +320,6 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		}
 	}
 	return env, abort, nil
-}
-
-// AWS needs an isolated home. Keep Terraform's default caller configuration
-// reachable through Terraform's own configuration override.
-func preserveTerraformConfig(env []string, getenv GetenvFunc) []string {
-	if getenv("TF_CLI_CONFIG_FILE") != "" || getenv("HOME") == "" {
-		return env
-	}
-	config, err := filepath.Abs(filepath.Join(getenv("HOME"), ".terraformrc"))
-	if err != nil {
-		return env
-	}
-	if _, err := os.Stat(config); errors.Is(err, os.ErrNotExist) {
-		return env
-	}
-	for i, item := range env {
-		if item == "TF_CLI_CONFIG_FILE=" {
-			env[i] = "TF_CLI_CONFIG_FILE=" + config
-			return env
-		}
-	}
-	return append(env, "TF_CLI_CONFIG_FILE="+config)
 }
 
 func hasCloudflareReference(refs []forwardReference) bool {

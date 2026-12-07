@@ -9,12 +9,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"syscall"
-	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 const EnvServiceCAFile = "GW_CA_FILE"
@@ -59,106 +55,6 @@ func (w HCloudWiring) environ(parent []string, isolateHome bool) []string {
 		child = append(child, "HOME=/proc/self/fd", "XDG_CONFIG_HOME=/proc/self/fd")
 	}
 	return append(child, w.settings()...)
-}
-
-func (w HCloudWiring) shellScript() []byte {
-	var b bytes.Buffer
-	b.WriteString(`case $- in
-    *x*|*v*) printf '%s\n' 'Disable shell tracing and verbose mode before sourcing the Hetzner export.' >&2; return 1 2>/dev/null || exit 1 ;;
-esac
-`)
-	b.WriteString("unset")
-	for _, name := range append([]string{
-		"HCLOUD_TOKEN", "HCLOUD_ENDPOINT", "HCLOUD_CONTEXT", "HCLOUD_CONFIG", "HETZNER_ENDPOINT",
-	}, scrubbedBootstrapEnv...) {
-		fmt.Fprintf(&b, " %s", name)
-	}
-	// Match exported names at source time. NUL records keep credential
-	// values that span multiple lines from being interpreted as names.
-	b.WriteString(` || return 1
-_gw_hcloud_names=$(/usr/bin/env -0 | /usr/bin/awk 'BEGIN { RS = "\0"; FS = "=" } $1 ~ /^(HCLOUD|HETZNER)_[A-Za-z0-9_]*$/ { print $1 }') || return 1
-while IFS= read -r _gw_hcloud_name; do
-    if [ -n "$_gw_hcloud_name" ]; then unset "$_gw_hcloud_name" || return 1; fi
-done <<GW_HCLOUD_UNSET
-$_gw_hcloud_names
-GW_HCLOUD_UNSET
-unset _gw_hcloud_names _gw_hcloud_name
-`)
-	for _, pair := range w.settings() {
-		name, value, _ := strings.Cut(pair, "=")
-		fmt.Fprintf(&b, "export %s=%s || return 1\n", name, shellQuote(value))
-	}
-	return b.Bytes()
-}
-
-// ValidateHCloudExportPath checks syntax without quoting the supplied path.
-func ValidateHCloudExportPath(path string) error {
-	if path == "/" || validateCleanAbsPath(path) != nil {
-		return fmt.Errorf("%w: --out requires a clean absolute file path", ErrHCloudUsage)
-	}
-	return nil
-}
-
-// ExportHCloud writes a fixed bearer and its environment to a new private
-// file. It returns the expiry reported by the gateway for the bearer.
-func ExportHCloud(ctx context.Context, opts SessionOptions, path string) (time.Time, error) {
-	if err := ValidateHCloudExportPath(path); err != nil {
-		return time.Time{}, err
-	}
-	return exportPrivateShellFile(ctx, path, func() (shellExport, error) {
-		w, err := PrepareHCloud(ctx, opts)
-		if err != nil {
-			return shellExport{}, err
-		}
-		return shellExport{w.shellScript(), w.expiresAt, w.FinishHandoff}, nil
-	})
-}
-
-type shellExport struct {
-	script []byte
-	expiry time.Time
-	finish func(context.Context, bool)
-}
-
-func exportPrivateShellFile(ctx context.Context, path string, prepare func() (shellExport, error)) (time.Time, error) {
-	dirFD, _, err := openDirNoFollow(filepath.Dir(path), true)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("output directory: %s", strings.TrimPrefix(err.Error(), ErrPathRejected.Error()+": "))
-	}
-	defer syscall.Close(dirFD)
-	name := filepath.Base(path)
-	var stat unix.Stat_t
-	if err := unix.Fstatat(dirFD, name, &stat, unix.AT_SYMLINK_NOFOLLOW); err == nil {
-		return time.Time{}, errors.New("output file already exists")
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return time.Time{}, fmt.Errorf("check output file: %w", err)
-	}
-	w, err := prepare()
-	if err != nil {
-		return time.Time{}, err
-	}
-	published := false
-	defer func() { w.finish(ctx, published) }()
-	if err := ctx.Err(); err != nil {
-		return time.Time{}, err
-	}
-	tmp, err := writeExclusiveTempAt(dirFD, ".gw-env.", w.script)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("stage output file: %w", err)
-	}
-	if err := ctx.Err(); err != nil {
-		_ = syscall.Unlinkat(dirFD, tmp)
-		return time.Time{}, err
-	}
-	if err := renameNoReplaceAt(dirFD, tmp, dirFD, name); err != nil {
-		_ = syscall.Unlinkat(dirFD, tmp)
-		return time.Time{}, fmt.Errorf("publish output file: %w", err)
-	}
-	published = true
-	if err := syscall.Fsync(dirFD); err != nil {
-		return time.Time{}, fmt.Errorf("output file was created but could not be synced: %w", err)
-	}
-	return w.expiry, nil
 }
 
 // Go on Linux reads the first available default CA file and then its CA

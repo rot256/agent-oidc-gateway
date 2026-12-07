@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"math/big"
 	"net"
@@ -217,13 +218,15 @@ func runAWSFixture(t *testing.T, path, dir string, env, args []string, stdin str
 }
 
 type awsGatewayFixture struct {
-	mu      sync.Mutex
-	grants  []gwclient.AWSSelection
-	vended  []gwclient.AWSSelection
-	lookups int
-	deny    bool
-	short   bool
-	union   bool
+	mu         sync.Mutex
+	grants     []gwclient.AWSSelection
+	vended     []gwclient.AWSSelection
+	lookups    int
+	capsStatus int
+	vendStatus int
+	deny       bool
+	short      bool
+	union      bool
 }
 
 func (f *awsGatewayFixture) reset() {
@@ -273,6 +276,10 @@ func newAWSTestGateway(t *testing.T, dir string) (*awsGatewayFixture, string, st
 		switch r.Method + " " + r.URL.Path {
 		case "GET /gw/v1/capabilities":
 			f.lookups++
+			if f.capsStatus != 0 {
+				w.WriteHeader(f.capsStatus)
+				return
+			}
 			grants := make([]map[string]any, 0, len(f.grants))
 			for _, sel := range f.grants {
 				grants = append(grants, map[string]any{
@@ -293,6 +300,10 @@ func newAWSTestGateway(t *testing.T, dir string) (*awsGatewayFixture, string, st
 				return
 			}
 			f.vended = append(f.vended, sel)
+			if f.vendStatus != 0 {
+				w.WriteHeader(f.vendStatus)
+				return
+			}
 			if sel == (gwclient.AWSSelection{}) && !f.union && len(f.grants) > 1 {
 				w.WriteHeader(http.StatusConflict)
 				_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{
@@ -423,6 +434,9 @@ func (f *awsServiceFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(r.URL.Path, "/model/"):
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"fixture":true}`)
+	case r.Method == "GET" && r.URL.Path == "/clusters/demo":
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"cluster":{"name":"demo","arn":"arn:aws:eks:us-east-1:123456789012:cluster/demo","endpoint":"https://demo.eks.example.invalid","certificateAuthority":{"data":"QUFBQQ=="},"status":"ACTIVE"}}`)
 	case strings.Contains(string(raw), "Action=UpdateTerminationProtection"):
 		fmt.Fprint(w, `<UpdateTerminationProtectionResponse xmlns="http://cloudformation.amazonaws.com/doc/2010-05-15/"><UpdateTerminationProtectionResult><StackId>fixture</StackId></UpdateTerminationProtectionResult></UpdateTerminationProtectionResponse>`)
 	case r.Method == "POST":
@@ -442,30 +456,32 @@ func (f *awsServiceFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func TestAWSOfflineHelp(t *testing.T) {
 	env := func(string) string { return "" }
-	for _, verb := range []string{"aws", "env"} {
+	for _, verb := range []string{"aws"} {
 		var stdout, stderr bytes.Buffer
 		if code := run(t.Context(), []string{"help", verb}, "", env, &stdout, &stderr, time.Now); code != exitOK ||
 			!strings.Contains(stdout.String(), "Usage: gw "+verb) || stderr.Len() != 0 {
 			t.Fatalf("help %s: exit=%d, stdout=%q, stderr=%q", verb, code, &stdout, &stderr)
 		}
 	}
-	for _, removed := range [][]string{{"aws-ip"}, {"help", "aws-ip"}} {
+	for _, removed := range [][]string{{"aws-ip"}, {"help", "aws-ip"}, {"env"}, {"env", "aws"}, {"help", "env"}} {
 		var stdout, stderr bytes.Buffer
-		if code := run(t.Context(), removed, "", env, &stdout, &stderr, time.Now); code != exitUsage || stdout.Len() != 0 {
-			t.Fatalf("gw %v: exit=%d stdout=%q stderr=%q, want exit 2", removed, code, &stdout, &stderr)
+		if code := run(t.Context(), removed, "", env, &stdout, &stderr, time.Now); code != exitUsage || stdout.Len() != 0 || stderr.Len() == 0 {
+			t.Fatalf("removed command %v: exit=%d, stdout=%q, stderr=%q", removed, code, &stdout, &stderr)
 		}
 	}
 	var stdout bytes.Buffer
 	if code := run(t.Context(), []string{"--help"}, "", env, &stdout, io.Discard, time.Now); code != exitOK {
 		t.Fatalf("--help: exit=%d", code)
 	}
-	for _, entry := range []string{"request ", "status ", "release ", "caps ", "docs ", "aws ", "env aws ", "GW_AWS_TARGET "} {
+	for _, entry := range []string{"request ", "status ", "release ", "caps ", "docs ", "run ", "aws ", "GW_AWS_TARGET "} {
 		if !strings.Contains(stdout.String(), "  "+entry) {
 			t.Errorf("--help is missing %q", entry)
 		}
 	}
-	if strings.Contains(stdout.String(), "aws-ip") {
-		t.Errorf("--help still mentions removed aws-ip command:\n%s", stdout.String())
+	for _, forbidden := range []string{"aws-ip", "  env "} {
+		if strings.Contains(stdout.String(), forbidden) {
+			t.Errorf("--help still mentions removed command %q:\n%s", forbidden, stdout.String())
+		}
 	}
 }
 
@@ -836,19 +852,13 @@ func TestAWSOracle(t *testing.T) {
 			t.Fatalf("native logout did not reach the fixture: %+v", requests)
 		}
 
-		export := runAWSFixture(t, gw, work, safeEnv, []string{"env", "aws"}, "")
-		if export.code != 0 {
-			t.Fatalf("env: %+v", export)
-		}
-		script := filepath.Join(root, "logout.aws-env")
-		writeAWSFixture(t, script, export.stdout)
 		for _, c := range []struct {
 			name, program string
 			env, args     []string
 		}{
 			{name: "enrolled", program: gw, env: safeEnv, args: []string{"aws", "sso", "logout"}},
 			{name: "unenrolled", program: gw, env: append(slices.Clone(safeEnv), "GW_DIR="+filepath.Join(root, "no-workspace")), args: []string{"aws", "sso", "logout"}},
-			{name: "sourced export", program: "/bin/sh", env: safeEnv, args: []string{"-c", ". \"$1\" && exec \"$2\" sso logout", "sh", script, oracle}},
+			{name: "gw run", program: gw, env: safeEnv, args: []string{"run", oracle, "sso", "logout"}},
 		} {
 			t.Run(c.name, func(t *testing.T) {
 				if got := runAWSFixture(t, c.program, work, c.env, c.args, ""); got != (awsCLIResult{}) {
@@ -923,22 +933,25 @@ func TestAWSOracle(t *testing.T) {
 		}
 	})
 
-	t.Run("configure cannot mutate a sourced config", func(t *testing.T) {
+	t.Run("configure cannot mutate generated config", func(t *testing.T) {
 		writeAWSFixture(t, configFile, baseConfig)
-		out := runAWSFixture(t, gw, work, gwEnv, []string{"env", "aws"}, "")
-		if out.code != 0 {
-			t.Fatalf("env: %+v", out)
+		out := runAWSFixture(t, gw, work, gwEnv, []string{"run", "/bin/sh", "-c", `printf '%s' "$AWS_CONFIG_FILE"`}, "")
+		if out.code != 0 || out.stderr != "" || out.stdout == "" {
+			t.Fatalf("run probe: %+v", out)
 		}
-		_, after, _ := strings.Cut(out.stdout, "export AWS_CONFIG_FILE='")
-		cfg, _, _ := strings.Cut(after, "' || return 1\n")
+		cfg := out.stdout
 		want, err := os.ReadFile(cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
-		sourced := append(slices.Clone(gwEnv), "AWS_CONFIG_FILE="+cfg)
-		got := runAWSFixture(t, gw, work, sourced, []string{"aws", "configure", "set", "region", "us-west-1"}, "")
-		if got.code == 0 {
-			t.Fatalf("configure set unexpectedly wrote config: %+v", got)
+		for _, args := range [][]string{
+			{"aws", "configure", "set", "region", "us-west-1"},
+			{"run", "aws", "configure", "set", "region", "us-west-1"},
+		} {
+			got := runAWSFixture(t, gw, work, gwEnv, args, "")
+			if got.code == 0 {
+				t.Fatalf("%v unexpectedly wrote config: %+v", args, got)
+			}
 		}
 		if got, err := os.ReadFile(cfg); err != nil || !bytes.Equal(got, want) {
 			t.Fatalf("shared config changed: read error=%v", err)
@@ -975,10 +988,65 @@ func TestAWSOracle(t *testing.T) {
 		}
 	})
 
+	t.Run("eks kubeconfig with explicit KUBECONFIG keeps credentials off disk", func(t *testing.T) {
+		gateway.reset()
+		kubePath := filepath.Join(work, "kubeconfig")
+		unselected := append(slices.Clone(gwEnv), "GW_AWS_TARGET=", "GW_AWS_SOURCE_IP=",
+			"KUBECONFIG="+kubePath,
+			"AWS_CONFIG_FILE="+filepath.Join(root, "ambient-sentinel"))
+		eks := runAWSFixture(t, gw, work, unselected, []string{"aws", "eks", "update-kubeconfig", "--name", "demo", "--region", "us-east-1"}, "")
+		if eks.code != 0 || eks.stderr != "" {
+			t.Fatalf("targetless eks update-kubeconfig: %+v", eks)
+		}
+		kubeBytes, err := os.ReadFile(kubePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kubeText := string(kubeBytes)
+		if !strings.Contains(kubeText, "eks") || !strings.Contains(kubeText, "get-token") {
+			t.Fatalf("kubeconfig missing exec plugin:\n%s", kubeText)
+		}
+		if _, err := os.Stat(filepath.Join(root, ".kube", "config")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("eks update-kubeconfig wrote to caller home: %v", err)
+		}
+		assertNoSecretsUnderDirs(t, []string{root, filepath.Join(work, ".gw")},
+			awsFixtureKey, awsFixtureSecret, awsFixtureToken)
+	})
+
 	assertNoWorkspaceBinOrSymlinks(t, filepath.Join(work, ".gw"))
 }
 
-func TestAWSHelperSDKAndExport(t *testing.T) {
+func assertNoSecretsUnderDirs(t *testing.T, dirs []string, secrets ...string) {
+	t.Helper()
+	for _, dir := range dirs {
+		err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if !entry.Type().IsRegular() {
+				return nil
+			}
+			if filepath.Base(path) == "gw" || filepath.Base(path) == "credentials" {
+				return nil
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			for _, secret := range secrets {
+				if secret != "" && bytes.Contains(raw, []byte(secret)) {
+					return fmt.Errorf("secret persisted in %s", path)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestAWSHelperSDKAndRun(t *testing.T) {
 	root := t.TempDir()
 	gw := buildAWSFixtureGW(t, root)
 	gateway, origin, pin, token := newAWSTestGateway(t, root)
@@ -994,6 +1062,25 @@ func TestAWSHelperSDKAndExport(t *testing.T) {
 	gateway.mu.Lock()
 	gateway.grants = append(gateway.grants, gwclient.AWSSelection{Target: "qa", SourceIP: "1.1.1.1"})
 	gateway.mu.Unlock()
+	const probeScript = `#!/bin/sh
+if [ "$1" = "--version" ]; then
+	printf 'native version\n'
+	exit 0
+fi
+if [ "$AWS_CONFIG_FILE" = "/ambient/sentinel" ] || [ -n "${AWS_ACCESS_KEY_ID-}" ] || [ -n "${AWS_PROFILE-}" ]; then
+	printf 'leaked ambient AWS settings\n' >&2
+	exit 91
+fi
+exec /bin/sh -c "$(sed -n 's/^credential_process = //p' "$AWS_CONFIG_FILE")"
+`
+	awsProbe := filepath.Join(root, "aws")
+	sdkProbe := filepath.Join(root, "sdk-probe")
+	for _, p := range []string{awsProbe, sdkProbe} {
+		writeAWSFixture(t, p, probeScript)
+		if err := os.Chmod(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	t.Run("concurrent IP bindings", func(t *testing.T) {
 		for _, c := range []struct{ profile, target, ip string }{
 			{"office", awsFixtureTarget, awsFixtureIP},
@@ -1002,66 +1089,38 @@ func TestAWSHelperSDKAndExport(t *testing.T) {
 			t.Run(c.profile, func(t *testing.T) {
 				t.Parallel()
 				selected := append(slices.Clone(env), "AWS_PROFILE="+c.profile, "GW_AWS_TARGET="+c.target, "GW_AWS_SOURCE_IP="+c.ip)
-				out := runAWSFixture(t, gw, work, selected, []string{"env", "aws"}, "")
-				if out.code != 0 || strings.Contains(out.stdout, "export AWS_PROFILE=") {
-					t.Fatalf("export: %+v", out)
-				}
-				start := "export AWS_CONFIG_FILE='"
-				_, after, _ := strings.Cut(out.stdout, start)
-				cfg, _, _ := strings.Cut(after, "' || return 1\n")
-				raw, err := os.ReadFile(cfg)
-				if err != nil || !strings.Contains(string(raw), "[default]") ||
-					!strings.Contains(string(raw), "'"+c.target+"' '"+c.ip+"'") {
-					t.Fatalf("config %q: %v, %s", cfg, err, raw)
+				out := runAWSFixture(t, gw, work, selected, []string{"run", "/bin/sh", "-c",
+					`test "${AWS_PROFILE-unset}" = unset && exec "$1" service`, "sh", sdkProbe}, "")
+				if out.code != 0 || out.stderr != "" || !strings.Contains(out.stdout, awsFixtureKey) {
+					t.Fatalf("concurrent run (%s): %+v", c.profile, out)
 				}
 			})
 		}
 	})
-	t.Run("lazy run and sourced export use the same helper", func(t *testing.T) {
-		probe := filepath.Join(root, "aws")
-		writeAWSFixture(t, probe, `#!/bin/sh
-if [ "$1" = "--version" ]; then
-	printf 'native version\n'
-	exit 0
-fi
-exec /bin/sh -c "$(sed -n 's/^credential_process = //p' "$AWS_CONFIG_FILE")"
-`)
-		if err := os.Chmod(probe, 0o700); err != nil {
-			t.Fatal(err)
-		}
+	t.Run("lazy run and non-aws union use the gateway helper", func(t *testing.T) {
 		gateway.reset()
-		if got := runAWSFixture(t, gw, work, env, []string{"run", probe, "--version"}, ""); got != (awsCLIResult{stdout: "native version\n"}) {
+		if got := runAWSFixture(t, gw, work, env, []string{"run", awsProbe, "--version"}, ""); got != (awsCLIResult{stdout: "native version\n"}) {
 			t.Fatalf("lazy AWS launch: %+v", got)
 		}
-		out := runAWSFixture(t, gw, work, env, []string{"env", "aws"}, "")
-		if out.code != 0 || out.stderr != "" {
-			t.Fatalf("targetless export: %+v", out)
-		}
-		export := filepath.Join(root, "aws-unselected-env")
-		writeAWSFixture(t, export, out.stdout)
 		if lookups, vends := gateway.trace(); lookups != 0 || len(vends) != 0 {
 			t.Fatalf("setup reached credential selection: lookups=%d vends=%+v", lookups, vends)
 		}
-		run := func() awsCLIResult {
-			return runAWSFixture(t, gw, work, env, []string{"run", probe, "service"}, "")
+		ambientEnv := append(slices.Clone(env), "AWS_CONFIG_FILE=/ambient/sentinel", "AWS_ACCESS_KEY_ID=hostile", "AWS_PROFILE=ambient")
+		runNonAWS := func(invocationEnv []string) awsCLIResult {
+			return runAWSFixture(t, gw, work, invocationEnv, []string{"run", sdkProbe, "service"}, "")
 		}
-		source := func(invocationEnv []string) awsCLIResult {
-			return runAWSFixture(t, "/bin/sh", root, invocationEnv,
-				[]string{"-c", `. "$1" && exec "$2" service`, "sh", export, probe}, "")
+		if got := runNonAWS(ambientEnv); got.code != 1 || got.stdout != "" || !strings.Contains(got.stderr, "GW_AWS_TARGET") ||
+			!strings.Contains(got.stderr, awsFixtureTarget) || !strings.Contains(got.stderr, "qa (GW_AWS_SOURCE_IP=1.1.1.1)") ||
+			strings.Contains(got.stderr, "private response marker") {
+			t.Fatalf("non-aws credential helper conflict: %+v", got)
 		}
-		for _, got := range []awsCLIResult{run(), source(env)} {
-			if got.code != 1 || got.stdout != "" || !strings.Contains(got.stderr, "GW_AWS_TARGET") ||
-				!strings.Contains(got.stderr, awsFixtureTarget) || !strings.Contains(got.stderr, "qa (GW_AWS_SOURCE_IP=1.1.1.1)") ||
-				strings.Contains(got.stderr, "private response marker") {
-				t.Fatalf("credential helper conflict: %+v", got)
-			}
+		selected := append(slices.Clone(ambientEnv), "GW_AWS_TARGET="+awsFixtureTarget, "GW_AWS_SOURCE_IP="+awsFixtureIP)
+		if got := runAWSFixture(t, gw, work, selected, []string{"run", "/bin/sh", "-c", `exec "$1" service`, "sh", sdkProbe}, ""); got.code != 0 ||
+			got.stderr != "" || !strings.Contains(got.stdout, awsFixtureKey) {
+			t.Fatalf("gw run with explicit selector: %+v", got)
 		}
-		selected := append(slices.Clone(env), "GW_AWS_TARGET="+awsFixtureTarget, "GW_AWS_SOURCE_IP="+awsFixtureIP)
-		if got := source(selected); got.code != 0 || got.stderr != "" || !strings.Contains(got.stdout, awsFixtureKey) {
-			t.Fatalf("sourced AWS selector: %+v", got)
-		}
-		byTarget := append(slices.Clone(env), "GW_AWS_TARGET="+awsFixtureTarget)
-		if got := runAWSFixture(t, gw, work, byTarget, []string{"run", "/bin/sh", "-c", `exec "$1" service`, "sh", probe}, ""); got.code != 0 ||
+		byTarget := append(slices.Clone(ambientEnv), "GW_AWS_TARGET="+awsFixtureTarget)
+		if got := runAWSFixture(t, gw, work, byTarget, []string{"run", "/bin/sh", "-c", `exec "$1" service`, "sh", sdkProbe}, ""); got.code != 0 ||
 			got.stderr != "" || !strings.Contains(got.stdout, awsFixtureKey) {
 			t.Fatalf("gw run with target selector: %+v", got)
 		}
@@ -1073,43 +1132,240 @@ exec /bin/sh -c "$(sed -n 's/^credential_process = //p' "$AWS_CONFIG_FILE")"
 			gateway.union = false
 			gateway.mu.Unlock()
 		}()
-		for _, got := range []awsCLIResult{run(), source(env)} {
-			if got.code != 0 || got.stderr != "" || !strings.Contains(got.stdout, awsFixtureKey) {
-				t.Fatalf("combined credentials: %+v", got)
-			}
+		if got := runNonAWS(ambientEnv); got.code != 0 || got.stderr != "" || !strings.Contains(got.stdout, awsFixtureKey) {
+			t.Fatalf("targetless non-aws union credentials: %+v", got)
 		}
 		selection := gwclient.AWSSelection{Target: awsFixtureTarget, SourceIP: awsFixtureIP}
-		// The target selector is checked before exec, and the helper
-		// resolves its source IP when the child asks for credentials.
-		if lookups, vends := gateway.trace(); lookups != 2 || !slices.Equal(vends, []gwclient.AWSSelection{
-			{}, {}, selection, selection, {}, {},
+		// Targetless non-aws probes wire AWS unconditionally without calling
+		// capabilities; explicit selectors check capabilities before exec and
+		// the target-only selector also resolves its source IP in the helper.
+		if lookups, vends := gateway.trace(); lookups != 3 || !slices.Equal(vends, []gwclient.AWSSelection{
+			{}, selection, selection, {},
 		}) {
 			t.Fatalf("lazy credential helper: lookups=%d vends=%+v", lookups, vends)
 		}
 	})
 
+	t.Run("targetless gw run preserves caller HOME and git config while isolating AWS", func(t *testing.T) {
+		gateway.reset()
+		gateway.mu.Lock()
+		gateway.union = true
+		gateway.mu.Unlock()
+		defer func() {
+			gateway.mu.Lock()
+			gateway.union = false
+			gateway.mu.Unlock()
+		}()
+		writeAWSFixture(t, filepath.Join(root, ".gitconfig"), "[user]\n\tname = Caller Git User\n")
+		if err := os.MkdirAll(filepath.Join(root, ".aws"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeAWSFixture(t, filepath.Join(root, ".aws", "credentials"),
+			"[default]\naws_access_key_id = AMBIENT_HOME_KEY\naws_secret_access_key = ambient-home-secret\n")
+		writeAWSFixture(t, filepath.Join(root, ".aws", "config"), "[default]\nregion = eu-west-1\n")
+
+		ambientEnv := append(slices.Clone(env),
+			"AWS_ACCESS_KEY_ID=AMBIENT_ENV_KEY",
+			"AWS_SECRET_ACCESS_KEY=ambient-env-secret",
+			"AMAZON_ACCESS_KEY_ID=AMBIENT_AMZN_KEY",
+			"AMAZON_SECRET_ACCESS_KEY=ambient-amzn-secret",
+			"AMAZON_SESSION_TOKEN=ambient-amzn-token",
+			"AWS_PROFILE=ambient",
+			"AWS_SDK_CONFIG_OPT_OUT=1",
+			"AWS_SDK_LOAD_CONFIG=0",
+			"AWS_CONFIG_FILE=/ambient/sentinel",
+			"AWS_CREDENTIAL_PROFILES_FILE=/ambient/java-creds",
+		)
+		gitRes := runAWSFixture(t, gw, work, ambientEnv, []string{"run", "/bin/sh", "-c",
+			`printf '%s\n%s\n' "$HOME" "$(git config --global --get user.name)"`}, "")
+		wantGit := root + "\nCaller Git User\n"
+		if gitRes.code != 0 || gitRes.stderr != "" || gitRes.stdout != wantGit {
+			t.Fatalf("targetless gw run HOME/git config: got %+v, want stdout %q", gitRes, wantGit)
+		}
+
+		// Verify Go AWS SDK with the child env keeps caller HOME (with ambient
+		// ~/.aws/credentials) yet retrieves only gateway credentials.
+		probeEnvRes := runAWSFixture(t, gw, work, ambientEnv, []string{"run", "/bin/sh", "-c", "/usr/bin/env -0"}, "")
+		if probeEnvRes.code != 0 || probeEnvRes.stderr != "" {
+			t.Fatalf("targetless env probe: %+v", probeEnvRes)
+		}
+		for _, k := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+			"AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN"} {
+			t.Setenv(k, "")
+		}
+		gotHome := ""
+		gotCredProfiles := ""
+		gotLoadConfig := ""
+		for kv := range strings.SplitSeq(probeEnvRes.stdout, "\x00") {
+			if k, v, ok := strings.Cut(kv, "="); ok {
+				switch k {
+				case "HOME":
+					gotHome = v
+					t.Setenv(k, v)
+				case "AWS_CREDENTIAL_PROFILES_FILE":
+					gotCredProfiles = v
+				case "AWS_SDK_LOAD_CONFIG":
+					gotLoadConfig = v
+				case "AMAZON_ACCESS_KEY_ID", "AMAZON_SECRET_ACCESS_KEY", "AMAZON_SESSION_TOKEN", "AWS_SDK_CONFIG_OPT_OUT":
+					t.Fatalf("targetless gw run leaked %s=%q", k, v)
+				case "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "AWS_EC2_METADATA_DISABLED", "BOTO_CONFIG",
+					"GW_ORIGIN", "GW_SERVER_CERT":
+					t.Setenv(k, v)
+				}
+			}
+		}
+		if gotHome != root || gotCredProfiles != "/dev/null" || gotLoadConfig != "1" {
+			t.Fatalf("targetless gw run HOME=%q (want %q), AWS_CREDENTIAL_PROFILES_FILE=%q, AWS_SDK_LOAD_CONFIG=%q",
+				gotHome, root, gotCredProfiles, gotLoadConfig)
+		}
+		sdkCfg, err := awsconfig.LoadDefaultConfig(t.Context())
+		if err != nil {
+			t.Fatalf("Go SDK LoadDefaultConfig under targetless gw run: %v", err)
+		}
+		sdkCreds, err := sdkCfg.Credentials.Retrieve(t.Context())
+		if err != nil || sdkCreds.AccessKeyID != awsFixtureKey {
+			t.Fatalf("Go SDK Retrieve under targetless gw run: creds=%+v err=%v", sdkCreds, err)
+		}
+		if lookups, vends := gateway.trace(); lookups != 0 || !slices.Equal(vends, []gwclient.AWSSelection{{}}) {
+			t.Fatalf("targetless gw run SDK probe trace: lookups=%d vends=%+v", lookups, vends)
+		}
+		if jsModules := os.Getenv("GW_AWS_JS_V2_ORACLE"); jsModules != "" {
+			jsEnv := append(slices.Clone(ambientEnv), "NODE_PATH="+jsModules)
+			jsRes := runAWSFixture(t, gw, work, jsEnv, []string{"run", "node", "-e", `
+const AWS = require("aws-sdk");
+AWS.config.getCredentials((err, creds) => {
+  if (err) { console.error(err); process.exit(1); }
+  if (creds.accessKeyId !== "` + awsFixtureKey + `") { console.error("unexpected key:", creds.accessKeyId); process.exit(2); }
+});
+`}, "")
+			if jsRes.code != 0 {
+				t.Fatalf("JS SDK v2 under targetless gw run: %+v", jsRes)
+			}
+		}
+	})
+
+	t.Run("capabilities 503 outage still strips ambient AWS credentials without fallback", func(t *testing.T) {
+		gateway.reset()
+		gateway.mu.Lock()
+		gateway.capsStatus = http.StatusServiceUnavailable
+		gateway.vendStatus = http.StatusServiceUnavailable
+		gateway.mu.Unlock()
+		defer func() {
+			gateway.mu.Lock()
+			gateway.capsStatus = 0
+			gateway.vendStatus = 0
+			gateway.mu.Unlock()
+		}()
+		ambientEnv := append(slices.Clone(env),
+			"AWS_ACCESS_KEY_ID=AMBIENT_503_KEY",
+			"AWS_SECRET_ACCESS_KEY=ambient-503-secret",
+			"AWS_PROFILE=ambient",
+			"AWS_CONFIG_FILE=/ambient/sentinel",
+		)
+		// Non-AWS child still launches cleanly, keeps HOME, strips ambient AWS
+		// credentials, and does not consult /gw/v1/capabilities.
+		shRes := runAWSFixture(t, gw, work, ambientEnv, []string{"run", "/bin/sh", "-c",
+			`printf '%s|%s|%s|%s|%s' "$HOME" "${AWS_ACCESS_KEY_ID-unset}" "${AWS_PROFILE-unset}" "$AWS_SHARED_CREDENTIALS_FILE" "$AWS_CONFIG_FILE"`}, "")
+		if shRes.code != 0 || shRes.stderr != "" {
+			t.Fatalf("targetless gw run during capabilities 503: %+v", shRes)
+		}
+		parts := strings.Split(shRes.stdout, "|")
+		if len(parts) != 5 || parts[0] != root || parts[1] != "unset" || parts[2] != "unset" ||
+			parts[3] != "/dev/null" || !strings.HasPrefix(parts[4], filepath.Join(work, ".gw")+string(filepath.Separator)) {
+			t.Fatalf("targetless gw run env during capabilities 503: %q", shRes.stdout)
+		}
+		// During a gateway 503 outage, an AWS consumer fails clearly via the
+		// helper instead of falling back to ambient credentials.
+		outageRes := runAWSFixture(t, gw, work, ambientEnv, []string{"run", sdkProbe, "service"}, "")
+		if outageRes.code == 0 || strings.Contains(outageRes.stdout, "AMBIENT") ||
+			!strings.Contains(outageRes.stderr, "503") {
+			t.Fatalf("AWS consumer during 503 outage: %+v", outageRes)
+		}
+		// If credential vending works while capabilities returns 503, targetless
+		// AWS still succeeds via the lazy helper without calling capabilities.
+		gateway.mu.Lock()
+		gateway.vendStatus = 0
+		gateway.union = true
+		gateway.mu.Unlock()
+		defer func() {
+			gateway.mu.Lock()
+			gateway.union = false
+			gateway.mu.Unlock()
+		}()
+		okRes := runAWSFixture(t, gw, work, ambientEnv, []string{"run", sdkProbe, "service"}, "")
+		if okRes.code != 0 || okRes.stderr != "" || !strings.Contains(okRes.stdout, awsFixtureKey) {
+			t.Fatalf("targetless AWS vend during capabilities 503: %+v", okRes)
+		}
+		if lookups, _ := gateway.trace(); lookups != 0 {
+			t.Fatalf("targetless gw run consulted capabilities during 503: lookups=%d", lookups)
+		}
+	})
+
+	t.Run("eks kubeconfig with explicit KUBECONFIG works across gw aws and gw run kubectl", func(t *testing.T) {
+		gateway.mu.Lock()
+		gateway.union = true
+		gateway.mu.Unlock()
+		defer func() {
+			gateway.mu.Lock()
+			gateway.union = false
+			gateway.mu.Unlock()
+		}()
+		toolBin := t.TempDir()
+		if err := os.Chmod(toolBin, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeAWSFixture(t, filepath.Join(toolBin, "aws"), `#!/bin/sh
+case "$1 $2" in
+"eks update-kubeconfig")
+	/bin/sh -c "$(sed -n 's/^credential_process = //p' "$AWS_CONFIG_FILE")" >/dev/null || exit 1
+	test -n "${KUBECONFIG-}" || exit 1
+	printf 'cluster=%s\nexec=aws eks get-token\n' "$4" > "$KUBECONFIG"
+	;;
+"eks get-token")
+	exec /bin/sh -c "$(sed -n 's/^credential_process = //p' "$AWS_CONFIG_FILE")"
+	;;
+*)
+	exit 2
+	;;
+esac
+`)
+		writeAWSFixture(t, filepath.Join(toolBin, "kubectl"), `#!/bin/sh
+test "$HOME" = "$EXPECT_HOME" || exit 1
+grep -q '^cluster=demo$' "$KUBECONFIG" || exit 1
+exec aws eks get-token
+`)
+		for _, name := range []string{"aws", "kubectl"} {
+			if err := os.Chmod(filepath.Join(toolBin, name), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		kubePath := filepath.Join(work, "shared-kubeconfig")
+		toolEnv := append(slices.Clone(env), "PATH="+toolBin+":/usr/bin:/bin", "KUBECONFIG="+kubePath, "EXPECT_HOME="+root)
+		eksSetup := runAWSFixture(t, gw, work, toolEnv, []string{"aws", "eks", "update-kubeconfig", "--name", "demo", "--region", "us-east-1"}, "")
+		if eksSetup.code != 0 || eksSetup.stderr != "" {
+			t.Fatalf("gw aws eks update-kubeconfig: %+v", eksSetup)
+		}
+		kubectlFollowup := runAWSFixture(t, gw, work, toolEnv, []string{"run", "kubectl", "get", "pods"}, "")
+		if kubectlFollowup.code != 0 || kubectlFollowup.stderr != "" || !strings.Contains(kubectlFollowup.stdout, awsFixtureKey) {
+			t.Fatalf("separate targetless gw run kubectl: %+v", kubectlFollowup)
+		}
+		if _, err := os.Stat(filepath.Join(root, ".kube", "config")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("eks update-kubeconfig wrote into caller home: %v", err)
+		}
+		assertNoSecretsUnderDirs(t, []string{root, filepath.Join(work, ".gw")},
+			awsFixtureKey, awsFixtureSecret, awsFixtureToken)
+	})
+
 	env = append(env, "GW_AWS_TARGET="+awsFixtureTarget, "GW_AWS_SOURCE_IP="+awsFixtureIP)
-	out := runAWSFixture(t, gw, work, env, []string{"env", "aws"}, "")
-	if out.code != 0 || out.stderr != "" || strings.Contains(out.stdout, "export AWS_DEFAULT_REGION=") ||
-		strings.Contains(out.stdout, awsFixtureSecret) || strings.Contains(out.stdout, token) {
-		t.Fatalf("export: %+v", out)
-	}
-	export := filepath.Join(root, "aws-env")
-	writeAWSFixture(t, export, out.stdout)
-	sourced := runAWSFixture(t, "/bin/sh", root, append(slices.Clone(env), "AWS_ACCESS_KEY_ID=hostile", "AWS_CA_BUNDLE=service-ca", "AWS_BEARER_TOKEN_BEDROCK=ambient-bedrock-key",
+	sourced := runAWSFixture(t, gw, work, append(slices.Clone(env), "AWS_ACCESS_KEY_ID=hostile", "AWS_CA_BUNDLE=service-ca", "AWS_BEARER_TOKEN_BEDROCK=ambient-bedrock-key",
 		"AWS_BEARER_TOKEN_FUTURE=ambient-bearer", "AWS_API_KEY_FUTURE=ambient-key", "AWS_PROFILE=ambient",
 		"UNRELATED=keep\nAWS_API_KEY_FUTURE=fake-variable", "AWS_DEFAULT_REGION=us-east-2", "AWS_ENDPOINT_URL_STS=https://example.invalid"),
-		[]string{"-c", ". \"$1\" && /usr/bin/env -0", "sh", export}, "")
+		[]string{"run", "/bin/sh", "-c", "/usr/bin/env -0"}, "")
 	if sourced.code != 0 || strings.Contains(sourced.stdout, "AWS_ACCESS_KEY_ID=") ||
 		strings.Contains(sourced.stdout, "GW_CLIENT_TOKEN=") || strings.Contains(sourced.stdout, "ambient-") ||
 		strings.Contains(sourced.stdout, "AWS_PROFILE=") || !strings.Contains(sourced.stdout, "AWS_CA_BUNDLE=service-ca\x00") ||
 		!strings.Contains(sourced.stdout, "AWS_DEFAULT_REGION=us-east-2\x00") || !strings.Contains(sourced.stdout, "AWS_ENDPOINT_URL_STS=https://example.invalid\x00") {
-		t.Fatalf("source export: %+v", sourced)
-	}
-	readonly := runAWSFixture(t, "/bin/sh", root, env,
-		[]string{"-c", "readonly AWS_ACCESS_KEY_ID=fixed; export AWS_ACCESS_KEY_ID; . \"$1\" && printf continued", "sh", export}, "")
-	if readonly.code == 0 || readonly.stdout != "" {
-		t.Fatalf("export did not refuse a readonly ambient AWS credential: %+v", readonly)
+		t.Fatalf("gw run environment isolation: %+v", sourced)
 	}
 
 	cfg, home := "", ""
@@ -1125,7 +1381,8 @@ exec /bin/sh -c "$(sed -n 's/^credential_process = //p' "$AWS_CONFIG_FILE")"
 			cfg = v
 			fallthrough
 		case "AWS_PROFILE", "AWS_SHARED_CREDENTIALS_FILE", "AWS_DEFAULT_REGION", "AWS_REGION",
-			"AWS_EC2_METADATA_DISABLED", "BOTO_CONFIG", "GW_ORIGIN", "GW_SERVER_CERT":
+			"AWS_EC2_METADATA_DISABLED", "BOTO_CONFIG", "GW_ORIGIN", "GW_SERVER_CERT",
+			"GW_AWS_TARGET", "GW_AWS_SOURCE_IP":
 			if ok {
 				t.Setenv(k, v)
 			}
@@ -1138,22 +1395,38 @@ exec /bin/sh -c "$(sed -n 's/^credential_process = //p' "$AWS_CONFIG_FILE")"
 	if cfg == "" || !strings.Contains(cfg, "work space") {
 		t.Fatalf("missing config in workspace with spaces: %q", cfg)
 	}
+	if home != root {
+		t.Fatalf("gw run /bin/sh did not preserve caller HOME: got %q, want %q", home, root)
+	}
+	// Direct AWS CLI invocations (gw aws / gw run aws) still receive an isolated aws-home.
 	wantHome := filepath.Join(filepath.Dir(filepath.Dir(cfg)), "aws-home")
-	isolated, err := os.Stat(home)
-	if err != nil || home != wantHome || !isolated.IsDir() || isolated.Mode().Perm() != 0o700 {
-		t.Fatalf("isolated home: path=%q, want %q; info=%v; err=%v", home, wantHome, isolated, err)
+	awsHomeProbe := filepath.Join(t.TempDir(), "aws")
+	writeAWSFixture(t, awsHomeProbe, "#!/bin/sh\nprintf '%s' \"$HOME\"\n")
+	if err := os.Chmod(awsHomeProbe, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"aws"}, {"run", awsHomeProbe}} {
+		awsEnv := append(slices.Clone(env), "PATH="+filepath.Dir(awsHomeProbe)+":/usr/bin:/bin")
+		res := runAWSFixture(t, gw, work, awsEnv, args, "")
+		if res.code != 0 || res.stderr != "" || res.stdout != wantHome {
+			t.Fatalf("%v isolated home: got %+v, want %q", args, res, wantHome)
+		}
+	}
+	isolated, err := os.Stat(wantHome)
+	if err != nil || !isolated.IsDir() || isolated.Mode().Perm() != 0o700 {
+		t.Fatalf("isolated home: path=%q info=%v err=%v", wantHome, isolated, err)
 	}
 	st, err := os.Stat(cfg)
 	if err != nil || st.Mode().Perm() != 0o400 {
 		t.Fatalf("config permissions: %v %v", st, err)
 	}
-	reuse := runAWSFixture(t, gw, work, env, []string{"env", "aws"}, "")
-	if reuse != out {
-		t.Fatalf("identical export changed: %+v != %+v", reuse, out)
+	reuse := runAWSFixture(t, gw, work, env, []string{"run", "/bin/sh", "-c", `printf '%s' "$AWS_CONFIG_FILE"`}, "")
+	if reuse.code != 0 || reuse.stderr != "" || reuse.stdout != cfg {
+		t.Fatalf("repeat gw run changed config path: %+v != %q", reuse, cfg)
 	}
 	st2, err := os.Stat(cfg)
 	if err != nil || !os.SameFile(st, st2) {
-		t.Fatalf("identical export did not reuse inode: %v", err)
+		t.Fatalf("repeat gw run did not reuse config inode: %v", err)
 	}
 	wsDir := filepath.Join(work, ".gw")
 	assertNoWorkspaceBinOrSymlinks(t, wsDir)
@@ -1175,7 +1448,7 @@ exec /bin/sh -c "$(sed -n 's/^credential_process = //p' "$AWS_CONFIG_FILE")"
 		t.Fatalf("enroll decoy: %+v", got)
 	}
 	decoyEnv := append(slices.Clone(env), "GW_DIR="+filepath.Join(decoyWork, ".gw"))
-	helperArgs := []string{gwclient.AWSCredentialProcessInternalFlag, wsDir, awsFixtureTarget, awsFixtureIP, genID}
+	helperArgs := []string{gwclient.AWSCredentialProcessInternalFlag, wsDir, genID}
 	raw := runAWSFixture(t, gw, decoyWork, decoyEnv, helperArgs, "")
 	var response map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(raw.stdout), &response); raw.code != 0 || raw.stderr != "" || err != nil || len(response) != 5 ||
@@ -1184,9 +1457,14 @@ exec /bin/sh -c "$(sed -n 's/^credential_process = //p' "$AWS_CONFIG_FILE")"
 		string(response["SessionToken"]) != `"`+awsFixtureToken+`"` || !json.Valid(response["Expiration"]) {
 		t.Fatalf("helper protocol: code=%d stderr=%q parse=%v", raw.code, raw.stderr, err)
 	}
+	if got := runAWSFixture(t, gw, decoyWork, append(slices.Clone(decoyEnv), "GW_AWS_SOURCE_IP=1.1.1.1"), helperArgs, ""); got.code != 1 ||
+		got.stdout != "" || got.stderr == "" || strings.Contains(got.stderr, "private response marker") {
+		t.Fatalf("helper mismatched source IP: %+v", got)
+	}
 	for _, args := range [][]string{
-		{gwclient.AWSCredentialProcessInternalFlag, wsDir, awsFixtureTarget, "1.1.1.1", genID},
-		{gwclient.AWSCredentialProcessInternalFlag, wsDir, awsFixtureTarget, awsFixtureIP, genID, "extra"},
+		{gwclient.AWSCredentialProcessInternalFlag, wsDir, awsFixtureTarget, genID},
+		{gwclient.AWSCredentialProcessInternalFlag, wsDir, awsFixtureTarget, awsFixtureIP, genID},
+		{gwclient.AWSCredentialProcessInternalFlag, wsDir, genID, "extra"},
 		{gwclient.AWSCredentialProcessInternalFlag, wsDir},
 		{gwclient.AWSCredentialProcessInternalFlag, "relative/.gw", genID},
 		{gwclient.AWSCredentialProcessInternalFlag, wsDir, "not-a-generation"},
@@ -1196,14 +1474,12 @@ exec /bin/sh -c "$(sed -n 's/^credential_process = //p' "$AWS_CONFIG_FILE")"
 			t.Fatalf("helper failure (%v): %+v", args, got)
 		}
 	}
-	verifyAWSTTYRefusal(t, gw, work, env, []string{"env", "aws"})
 	verifyAWSTTYRefusal(t, gw, work, env, helperArgs)
 
 	for _, c := range []struct {
 		program, prefix string
 		args            []string
 	}{
-		{gw, "gw env aws", []string{"env", "aws"}},
 		{gw, "gw AWS credentials", helperArgs},
 	} {
 		status, stderr := runAWSClosedStdout(t, c.program, work, env, c.args)
@@ -1278,15 +1554,44 @@ assert second.access_key == first.access_key + "REFRESH"
 		if _, got := gateway.trace(); !reflect.DeepEqual(got, vends) {
 			t.Fatalf("boto3 changed selector: %+v", got)
 		}
+		gateway.reset()
+		gateway.mu.Lock()
+		gateway.short = false
+		gateway.union = true
+		gateway.mu.Unlock()
+		defer func() {
+			gateway.mu.Lock()
+			gateway.union = false
+			gateway.mu.Unlock()
+		}()
+		targetlessEnv := append(slices.Clone(offline), "GW_ORIGIN="+origin, "GW_SERVER_CERT="+pin,
+			"AWS_CONFIG_FILE=/ambient/sentinel", "AWS_ACCESS_KEY_ID=hostile", "AWS_PROFILE=ambient")
+		unionResult := runAWSFixture(t, gw, work, targetlessEnv, []string{"run", python, "-c", `
+import os, boto3
+assert os.environ["HOME"] == "` + root + `"
+assert os.environ["AWS_CONFIG_FILE"] != "/ambient/sentinel"
+assert os.environ["AWS_SHARED_CREDENTIALS_FILE"] == "/dev/null"
+assert "AWS_ACCESS_KEY_ID" not in os.environ
+creds = boto3.Session().get_credentials()
+assert creds.method == "custom-process"
+assert creds.get_frozen_credentials().access_key.endswith("FIXTURE")
+`}, "")
+		if unionResult != (awsCLIResult{}) {
+			t.Fatalf("targetless boto3 union under gw run: %+v", unionResult)
+		}
+		if _, got := gateway.trace(); !slices.Equal(got, []gwclient.AWSSelection{{}}) {
+			t.Fatalf("targetless boto3 union selector: %+v", got)
+		}
 	})
 
+	gateway.reset()
 	current := filepath.Join(work, ".gw", "current")
 	writeAWSFixture(t, current, strings.Repeat("a", 32)+"\n")
 	if got := runAWSFixture(t, gw, root, env, helperArgs, ""); got.code != 1 ||
 		got.stdout != "" || !strings.Contains(got.stderr, "rewire") {
 		t.Fatalf("retired generation: %+v", got)
 	}
-	if _, got := gateway.trace(); !reflect.DeepEqual(got, vends) {
+	if _, got := gateway.trace(); len(got) != 0 {
 		t.Fatal("retired helper reached AWS credential vending")
 	}
 
@@ -1313,23 +1618,16 @@ assert second.access_key == first.access_key + "REFRESH"
 		if got := runAWSFixture(t, specialGW, specialWork, env, []string{"init", "--name", "aws-quote"}, ""); got.code != 0 {
 			t.Fatalf("enroll special workspace: %+v", got)
 		}
-		expOut := runAWSFixture(t, specialGW, specialWork, env, []string{"env", "aws"}, "")
-		if expOut.code != 0 {
-			t.Fatalf("export special workspace: %+v", expOut)
+		specialSourced := runAWSFixture(t, specialGW, specialWork, env, []string{"run", "/bin/sh", "-c", "/usr/bin/env -0"}, "")
+		if specialSourced.code != 0 {
+			t.Fatalf("gw run on special workspace: %+v", specialSourced)
 		}
 		assertNoWorkspaceBinOrSymlinks(t, filepath.Join(specialWork, ".gw"))
-
-		specialScript := filepath.Join(root, "special-aws-env")
-		writeAWSFixture(t, specialScript, expOut.stdout)
-		specialSourced := runAWSFixture(t, "/bin/sh", root, env,
-			[]string{"-c", `. "$1" && /usr/bin/env -0`, "sh", specialScript}, "")
-		if specialSourced.code != 0 {
-			t.Fatalf("source special export: %+v", specialSourced)
-		}
 		for kv := range strings.SplitSeq(specialSourced.stdout, "\x00") {
 			if k, v, ok := strings.Cut(kv, "="); ok {
 				switch k {
-				case "HOME", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "AWS_EC2_METADATA_DISABLED", "BOTO_CONFIG", "GW_ORIGIN", "GW_SERVER_CERT":
+				case "HOME", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "AWS_EC2_METADATA_DISABLED", "BOTO_CONFIG",
+					"GW_ORIGIN", "GW_SERVER_CERT", "GW_AWS_TARGET", "GW_AWS_SOURCE_IP":
 					t.Setenv(k, v)
 				}
 			}
@@ -1361,15 +1659,18 @@ assert c.access_key == "` + awsFixtureKey + `"
 			}
 		}
 
-		// Workspace under a literal "$HOME" or "~" directory is refused before
-		// publishing any AWS config (preventing botocore/CLI expandvars/expanduser
-		// from opening a different path).
+		// Workspaces under unsupported path characters are refused by direct AWS
+		// CLI invocations (gw aws / gw run aws) before publishing any AWS config,
+		// while generic gw run launches still succeed with no-AWS wiring
+		// (AWS_CONFIG_FILE=/dev/null, ambient credentials stripped).
 		for _, tc := range []struct {
 			dirName string
 			badChar string
 		}{
 			{"$HOME", `'$'`},
 			{"~tilde", `'~'`},
+			{"dir(paren)", `'('`},
+			{"café", `'\u00e9'`},
 		} {
 			badWork := filepath.Join(root, tc.dirName, "project")
 			if err := os.MkdirAll(badWork, 0o700); err != nil {
@@ -1381,22 +1682,119 @@ assert c.access_key == "` + awsFixtureKey + `"
 			badWS := filepath.Join(badWork, ".gw")
 			badEnv := append(slices.Clone(env), "PATH="+root+":/usr/bin:/bin")
 			for _, cmdArgs := range [][]string{
-				{"env", "aws"},
 				{"aws", "--version"},
-				{"run", "/bin/true"},
+				{"run", "aws", "--version"},
 			} {
 				got := runAWSFixture(t, gw, badWork, badEnv, cmdArgs, "")
 				trimmed := strings.TrimSuffix(got.stderr, "\n")
 				if got.code != 1 || got.stdout != "" || strings.Contains(trimmed, "\n") ||
-					!strings.Contains(trimmed, tc.badChar) || !strings.Contains(trimmed, badWS) {
+					!strings.Contains(trimmed, tc.badChar) || !strings.Contains(trimmed, strconv.QuoteToASCII(badWS)) {
 					t.Fatalf("%s (%v): expected single-line refusal naming %s and %s, got %+v",
-						tc.dirName, cmdArgs, tc.badChar, badWS, got)
+						tc.dirName, cmdArgs, tc.badChar, strconv.QuoteToASCII(badWS), got)
+				}
+			}
+			// Generic gw run succeeds with caller HOME preserved, ambient AWS
+			// credentials stripped, and AWS_CONFIG_FILE set to the absent sentinel.
+			targetlessBadEnv := append(slices.Clone(offline),
+				"GW_ORIGIN="+origin, "GW_SERVER_CERT="+pin,
+				"AWS_ACCESS_KEY_ID=AMBIENT_BADPATH_KEY",
+				"AWS_SECRET_ACCESS_KEY=ambient-badpath-secret",
+				"AMAZON_ACCESS_KEY_ID=AMBIENT_AMZN_KEY",
+				"AMAZON_SECRET_ACCESS_KEY=ambient-amzn-secret",
+				"AMAZON_SESSION_TOKEN=ambient-amzn-token",
+				"AWS_PROFILE=ambient",
+				"AWS_SDK_CONFIG_OPT_OUT=1",
+				"AWS_SDK_LOAD_CONFIG=0",
+				"AWS_CONFIG_FILE=/ambient/sentinel",
+				"AWS_CREDENTIAL_PROFILES_FILE=/ambient/java-creds",
+			)
+			if got := runAWSFixture(t, gw, badWork, targetlessBadEnv, []string{"run", "/bin/true"}, ""); got != (awsCLIResult{}) {
+				t.Fatalf("%s generic gw run /bin/true failed: %+v", tc.dirName, got)
+			}
+			envProbe := runAWSFixture(t, gw, badWork, targetlessBadEnv, []string{"run", "/bin/sh", "-c", "/usr/bin/env -0"}, "")
+			if envProbe.code != 0 || envProbe.stderr != "" {
+				t.Fatalf("%s generic gw run env probe failed: %+v", tc.dirName, envProbe)
+			}
+			gotMap := make(map[string]string)
+			for kv := range strings.SplitSeq(envProbe.stdout, "\x00") {
+				if k, v, ok := strings.Cut(kv, "="); ok {
+					gotMap[k] = v
+				}
+			}
+			if gotMap["HOME"] != root || gotMap["AWS_CONFIG_FILE"] != "/dev/null" ||
+				gotMap["AWS_SHARED_CREDENTIALS_FILE"] != "/dev/null" ||
+				gotMap["AWS_CREDENTIAL_PROFILES_FILE"] != "/dev/null" ||
+				gotMap["AWS_SDK_LOAD_CONFIG"] != "1" ||
+				gotMap["BOTO_CONFIG"] != "/dev/null" ||
+				gotMap["AWS_EC2_METADATA_DISABLED"] != "true" ||
+				gotMap["AWS_ACCESS_KEY_ID"] != "" || gotMap["AMAZON_ACCESS_KEY_ID"] != "" ||
+				gotMap["AMAZON_SECRET_ACCESS_KEY"] != "" || gotMap["AMAZON_SESSION_TOKEN"] != "" ||
+				gotMap["AWS_PROFILE"] != "" || gotMap["AWS_SDK_CONFIG_OPT_OUT"] != "" {
+				t.Fatalf("%s generic gw run unexpected env: %v", tc.dirName, gotMap)
+			}
+			// An AWS SDK call under that child env (with no AWS_REGION or
+			// AMAZON_REGION set) loads cleanly, does not read caller ~/.aws/config
+			// region, and fails credential resolution without ambient fallback.
+			for _, k := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+				"AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN",
+				"AWS_REGION", "AWS_DEFAULT_REGION", "AMAZON_REGION"} {
+				t.Setenv(k, "")
+			}
+			for _, k := range []string{"HOME", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE",
+				"AWS_CREDENTIAL_PROFILES_FILE", "AWS_SDK_LOAD_CONFIG", "AWS_EC2_METADATA_DISABLED", "BOTO_CONFIG"} {
+				t.Setenv(k, gotMap[k])
+			}
+			noAWSCfg, err := awsconfig.LoadDefaultConfig(t.Context())
+			if err != nil {
+				t.Fatalf("%s generic gw run Go SDK LoadDefaultConfig failed with no region: %v", tc.dirName, err)
+			}
+			if noAWSCfg.Region != "" {
+				t.Fatalf("%s generic gw run Go SDK leaked region %q from caller ~/.aws/config", tc.dirName, noAWSCfg.Region)
+			}
+			if creds, credErr := noAWSCfg.Credentials.Retrieve(t.Context()); credErr == nil {
+				t.Fatalf("%s generic gw run Go SDK unexpectedly resolved credentials: %+v", tc.dirName, creds)
+			}
+			if python := os.Getenv("GW_AWS_PYTHON_ORACLE"); python != "" {
+				pyRes := runAWSFixture(t, gw, badWork, targetlessBadEnv, []string{"run", python, "-c", `
+import os, boto3
+assert os.environ["HOME"] == "` + root + `"
+assert os.environ["AWS_CONFIG_FILE"] == "/dev/null"
+assert "AWS_ACCESS_KEY_ID" not in os.environ
+sess = boto3.Session()
+assert sess.region_name is None
+assert sess.get_credentials() is None
+`}, "")
+				if pyRes != (awsCLIResult{}) {
+					t.Fatalf("%s generic gw run boto3 unexpectedly found credentials: %+v", tc.dirName, pyRes)
+				}
+			}
+			if jsModules := os.Getenv("GW_AWS_JS_V2_ORACLE"); jsModules != "" {
+				// Cover both no-region import+lookup and explicit-region lookup.
+				for _, extra := range [][]string{
+					{"NODE_PATH=" + jsModules},
+					{"NODE_PATH=" + jsModules, "AWS_REGION=us-east-1"},
+				} {
+					jsEnv := append(slices.Clone(targetlessBadEnv), extra...)
+					jsRes := runAWSFixture(t, gw, badWork, jsEnv, []string{"run", "node", "-e", `
+const AWS = require("aws-sdk");
+if (!process.env.AWS_REGION && AWS.config.region !== undefined) {
+  console.error("leaked region:", AWS.config.region); process.exit(4);
+}
+if (AWS.config.credentials !== null) { console.error("leaked sync creds"); process.exit(2); }
+AWS.config.getCredentials((err, creds) => {
+  if (!err) { console.error("leaked async creds:", creds.accessKeyId); process.exit(3); }
+});
+`}, "")
+					if jsRes.code != 0 {
+						t.Fatalf("%s generic gw run JS SDK v2 (%v): %+v", tc.dirName, extra, jsRes)
+					}
 				}
 			}
 			assertNoWorkspaceBinOrSymlinks(t, badWS)
 		}
 
-		// Installed gw binary under a literal "$HOME" directory is also refused.
+		// Installed gw binary under a literal "$HOME" directory is refused by
+		// gw aws / gw run aws, while generic gw run still launches with no-AWS wiring.
 		badBinDir := filepath.Join(root, "$HOME", "bin")
 		if err := os.MkdirAll(badBinDir, 0o700); err != nil {
 			t.Fatal(err)
@@ -1405,11 +1803,24 @@ assert c.access_key == "` + awsFixtureKey + `"
 		if err := os.WriteFile(badGW, gwBytes, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		got := runAWSFixture(t, badGW, specialWork, env, []string{"env", "aws"}, "")
-		trimmed := strings.TrimSuffix(got.stderr, "\n")
-		if got.code != 1 || got.stdout != "" || strings.Contains(trimmed, "\n") ||
-			!strings.Contains(trimmed, `'$'`) || !strings.Contains(trimmed, badGW) {
-			t.Fatalf("bad gw path: expected single-line refusal naming '$' and %s, got %+v", badGW, got)
+		badBinEnv := append(slices.Clone(env), "PATH="+root+":/usr/bin:/bin")
+		for _, cmdArgs := range [][]string{
+			{"aws", "--version"},
+			{"run", "aws", "--version"},
+		} {
+			got := runAWSFixture(t, badGW, specialWork, badBinEnv, cmdArgs, "")
+			trimmed := strings.TrimSuffix(got.stderr, "\n")
+			if got.code != 1 || got.stdout != "" || strings.Contains(trimmed, "\n") ||
+				!strings.Contains(trimmed, `'$'`) || !strings.Contains(trimmed, strconv.QuoteToASCII(badGW)) {
+				t.Fatalf("bad gw path (%v): expected single-line refusal naming '$' and %s, got %+v", cmdArgs, strconv.QuoteToASCII(badGW), got)
+			}
+		}
+		badBinGeneric := runAWSFixture(t, badGW, specialWork, append(slices.Clone(offline),
+			"GW_ORIGIN="+origin, "GW_SERVER_CERT="+pin, "AWS_ACCESS_KEY_ID=AMBIENT_BADGW_KEY"),
+			[]string{"run", "/bin/sh", "-c", `printf '%s|%s|%s' "$HOME" "${AWS_ACCESS_KEY_ID-unset}" "$AWS_CONFIG_FILE"`}, "")
+		wantBadBinGeneric := root + "|unset|/dev/null"
+		if badBinGeneric.code != 0 || badBinGeneric.stderr != "" || badBinGeneric.stdout != wantBadBinGeneric {
+			t.Fatalf("bad gw path generic gw run: got %+v, want %q", badBinGeneric, wantBadBinGeneric)
 		}
 	})
 }

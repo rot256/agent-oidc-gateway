@@ -20,9 +20,9 @@ pin before sending the token or presenting a client certificate.
 extend the enrollment deadline.
 
 After `gw init` replaces an enrollment, it removes superseded workspace keys
-and their generated configuration. Run `gw env aws` again if you use AWS
-configuration exported before re-enrollment. Recreate any tool settings you
-saved inside the prior isolated AWS home.
+and their generated configuration. Running `gw run` afterwards rewires AWS for
+the new generation. Recreate any tool settings you saved inside the prior
+isolated AWS home.
 
 If `gw init` reports a leftover generation it cannot remove, clear any mount
 under the reported path and remove that generation before retrying enrollment.

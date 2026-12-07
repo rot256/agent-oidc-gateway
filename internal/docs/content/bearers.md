@@ -1,7 +1,7 @@
 # Fixed bearers
 
 For command-line use, see [Run programs](/gw/v1/docs/run) for forwarding
-references and token exports. Upgrade the gateway before updating clients
+references. Upgrade the gateway before updating clients
 to a version that retrieves cached bearer values.
 
 For a tool that uses a bearer token, send `POST /gw/v1/bearers` with your client certificate. Set the JSON field `audience` to one of these values.

@@ -253,10 +253,12 @@ exec "$@"
 		t.Fatal("repeat launch did not reuse the live project bearer and STS lease")
 	}
 
-	hcloudOnly := runHCloudOracle(t, work, append(slices.Clone(wrapped), "GW_AWS_TARGET="), gw, "run", "/bin/sh", "-c",
-		`test "$HOME" = "$1" && exec hcloud server list --output json`, "sh", root)
-	wantHCloud := runHCloudOracle(t, work, native, hcloud, "server", "list", "--output", "json")
-	requireHCloudOracleResult(t, hcloudOnly, wantHCloud)
+	targetless := runHCloudOracle(t, work, append(slices.Clone(wrapped), "GW_AWS_TARGET="), gw, append([]string{"run", "/bin/sh"}, args...)...)
+	targetless.out = normalizeTerraformTiming(targetless.out)
+	requireHCloudOracleResult(t, targetless, want)
+	if f.mints.Load() != issued+1 {
+		t.Fatal("targetless combined launch did not reuse the live project bearer")
+	}
 
 	awsOnly := runHCloudOracle(t, work, append(slices.Clone(wrapped), "SSL_CERT_FILE=/dev/null", "GW_HCLOUD_PROJECT="), gw, "run", "/bin/sh", "-c",
 		`test "$SSL_CERT_FILE" = /dev/null && exec aws sts get-caller-identity --query Account --output text`)
