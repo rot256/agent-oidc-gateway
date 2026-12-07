@@ -84,6 +84,7 @@ type Service interface {
 	// gateway:revoke, and self-revoke (§5.7, §10b).
 	RevokeGrant(ctx context.Context, sessionID, grantID, actorUsername string, actorGroups []string) error
 	RevokeSession(ctx context.Context, sessionID, actorUsername string, actorGroups []string) error
+	RevokeIdentity(ctx context.Context, principalID, actorUsername string, actorGroups []string) error
 	RevokeAll(ctx context.Context, actorUsername string, actorGroups []string) (int, error)
 	StatusSnapshot(ctx context.Context) (*StatusSnapshot, error)
 
@@ -325,9 +326,11 @@ type StatusSnapshot struct {
 // SessionView is a non-secret view of one live session.
 type SessionView struct {
 	PendingRequests   int
+	TokenizedSecrets  int
 	HasSSHCertificate bool
 	Identity          IdentityView
 	AuthorityExpires  time.Time
+	PrincipalID       string
 	ID                string
 	ShortID           string
 	Client            string

@@ -629,6 +629,14 @@ func (m *Manager) RevokeSession(ctx context.Context, sessionID, actorUsername st
 	return c.RevokeSession(ctx, sessionID, actorUsername, actorGroups)
 }
 
+func (m *Manager) RevokeIdentity(ctx context.Context, principalID, actorUsername string, actorGroups []string) error {
+	c, err := m.getCore()
+	if err != nil {
+		return err
+	}
+	return c.RevokeIdentity(ctx, principalID, actorUsername, actorGroups)
+}
+
 func (m *Manager) RevokeAll(ctx context.Context, actorUsername string, actorGroups []string) (int, error) {
 	c, err := m.getCore()
 	if err != nil {

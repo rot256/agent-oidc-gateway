@@ -483,6 +483,9 @@ func (m *mockLockableService) RevokeGrant(context.Context, string, string, strin
 func (m *mockLockableService) RevokeSession(context.Context, string, string, []string) error {
 	return nil
 }
+func (m *mockLockableService) RevokeIdentity(context.Context, string, string, []string) error {
+	return nil
+}
 func (m *mockLockableService) RevokeAll(context.Context, string, []string) (int, error) {
 	return 0, nil
 }
@@ -2212,4 +2215,126 @@ func TestRawRedemptionAuditPageShowsOnlyIDs(t *testing.T) {
 	expectPage(t, request(http.MethodGet, "/log", nil), http.StatusOK,
 		[]string{"Raw secret redeemed", "identity-raw", "gr_raw"},
 		[]string{"private-raw-canary", "private-secret-name", "secret_name"})
+}
+
+func TestRevokeIdentityTransitionsThroughStatusPage(t *testing.T) {
+	log := auditlog.New(io.Discard, 50)
+	svc, err := credservice.NewUnlocked(enrolled.Config(t, testStatusConfig(), time.Now()), log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	uiReq := renderTestUI(t, svc, log)
+	agentPost := func(peer *http.Request, path, body string, want int) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, enrolled.Origin+path, strings.NewReader(body))
+		req.TLS = peer.TLS
+		rec := httptest.NewRecorder()
+		svc.AgentHandler().ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("POST %s = %d %s, want %d", path, rec.Code, rec.Body.String(), want)
+		}
+		return rec.Body.String()
+	}
+	extractPrincipalID := func(body string) string {
+		t.Helper()
+		const marker = `name="principal_id" value="`
+		idx := strings.Index(body, marker)
+		if idx < 0 {
+			t.Fatalf("missing principal_id input in page:\n%s", body)
+		}
+		rest := body[idx+len(marker):]
+		end := strings.IndexByte(rest, '"')
+		if end <= 0 {
+			t.Fatalf("malformed principal_id input in page:\n%s", body)
+		}
+		return rest[:end]
+	}
+
+	// Case 1: Session removed between page render and click.
+	p1, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token, "ui-removed")
+	id1, err := svc.Admit(p1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokResp1 := agentPost(p1, "/gw/v1/tokenize", `{"name":"s1","value":"secret-one"}`, http.StatusOK)
+	var tok1 struct {
+		Ref string `json:"ref"`
+	}
+	if err := json.Unmarshal([]byte(tokResp1), &tok1); err != nil {
+		t.Fatal(err)
+	}
+	ownID1 := strings.TrimPrefix(tok1.Ref, "gwref:own/")
+	if _, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{
+		Identity: id1, Lifetime: "1h", Pairs: []credservice.PairInput{{Permission: "github:read", Target: "acme/widgets"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Render page while both session and own token exist.
+	page1 := uiReq(http.MethodGet, "/", nil)
+	if page1.Code != http.StatusOK {
+		t.Fatalf("GET / = %d", page1.Code)
+	}
+	csrf1 := extractCSRF(t, page1.Body.String())
+	pid1 := extractPrincipalID(page1.Body.String())
+
+	// Release ends the session before owner clicks "End current access".
+	agentPost(p1, "/gw/v1/release", `{"all":true}`, http.StatusOK)
+
+	post1 := uiReq(http.MethodPost, "/revoke/identity", url.Values{
+		"csrf_token":   {csrf1},
+		"principal_id": {pid1},
+	})
+	if post1.Code != http.StatusSeeOther {
+		t.Fatalf("POST /revoke/identity (session removed) = %d %s", post1.Code, post1.Body.String())
+	}
+	agentPost(p1, "/gw/v1/raw/redeem", `{"items":[{"own":"`+ownID1+`","max_value_bytes":64}],"available_value_bytes":64}`, http.StatusNotFound)
+
+	// Case 2: Session added between page render and click.
+	p2, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token, "ui-added")
+	id2, err := svc.Admit(p2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokResp2 := agentPost(p2, "/gw/v1/tokenize", `{"name":"s2","value":"secret-two"}`, http.StatusOK)
+	var tok2 struct {
+		Ref string `json:"ref"`
+	}
+	if err := json.Unmarshal([]byte(tokResp2), &tok2); err != nil {
+		t.Fatal(err)
+	}
+	ownID2 := strings.TrimPrefix(tok2.Ref, "gwref:own/")
+
+	// Render page while identity has only an own token (no session yet).
+	page2 := uiReq(http.MethodGet, "/", nil)
+	if page2.Code != http.StatusOK {
+		t.Fatalf("GET / = %d", page2.Code)
+	}
+	csrf2 := extractCSRF(t, page2.Body.String())
+	pid2 := extractPrincipalID(page2.Body.String())
+
+	// Before owner clicks, identity acquires an active grant.
+	req2, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{
+		Identity: id2, Lifetime: "1h", Pairs: []credservice.PairInput{{Permission: "github:read", Target: "acme/widgets"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, live := svc.SessionLive(req2.SessionID); !live {
+		t.Fatal("expected live session before click")
+	}
+
+	post2 := uiReq(http.MethodPost, "/revoke/identity", url.Values{
+		"csrf_token":   {csrf2},
+		"principal_id": {pid2},
+	})
+	if post2.Code != http.StatusSeeOther {
+		t.Fatalf("POST /revoke/identity (session added) = %d %s", post2.Code, post2.Body.String())
+	}
+	if _, live := svc.SessionLive(req2.SessionID); live {
+		t.Fatal("POST /revoke/identity left newly added session live")
+	}
+	agentPost(p2, "/gw/v1/raw/redeem", `{"items":[{"own":"`+ownID2+`","max_value_bytes":64}],"available_value_bytes":64}`, http.StatusNotFound)
 }

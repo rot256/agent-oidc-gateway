@@ -736,6 +736,7 @@ func TestConcurrencyRevokeThenAuthorizeFails(t *testing.T) {
 	for round := range rounds {
 		reqs := make([]*credservice.RequestAccessResult, agents)
 		grantIDs := make([]string, agents)
+		principalIDs := make([]string, agents)
 		for i := range reqs {
 			reqs[i] = newPendingRequest(t, svc)
 			view, err := svc.ApprovePageView(ctx, reqs[i].RequestID)
@@ -749,6 +750,20 @@ func TestConcurrencyRevokeThenAuthorizeFails(t *testing.T) {
 			grantIDs[i] = ar.GrantID
 			if _, err := svc.AuthorizeSession(ctx, reqs[i].SessionID, reqs[i].Pairs[0]); err != nil {
 				t.Fatalf("AuthorizeSession before revoke: %v", err)
+			}
+		}
+		snap, err := svc.StatusSnapshot(ctx)
+		if err != nil {
+			t.Fatalf("StatusSnapshot: %v", err)
+		}
+		principalBySession := make(map[string]string, len(snap.Sessions))
+		for _, s := range snap.Sessions {
+			principalBySession[s.ID] = s.PrincipalID
+		}
+		for i := range reqs {
+			principalIDs[i] = principalBySession[reqs[i].SessionID]
+			if principalIDs[i] == "" {
+				t.Fatalf("missing principal ID for session %s", reqs[i].SessionID)
 			}
 		}
 		toks := c.mustCSRFTokens(t, ui, "/", agents)
@@ -775,11 +790,11 @@ func TestConcurrencyRevokeThenAuthorizeFails(t *testing.T) {
 		for i := range agents {
 			wg.Go(func() {
 				<-start
-				form := url.Values{"csrf_token": {toks[i]}, "authority_id": {reqs[i].SessionID}}
+				form := url.Values{"csrf_token": {toks[i]}, "principal_id": {principalIDs[i]}}
 				path := "/revoke/identity"
 				if i%2 == 0 {
 					path = "/revoke/grant"
-					form.Set("grant_id", grantIDs[i])
+					form = url.Values{"csrf_token": {toks[i]}, "authority_id": {reqs[i].SessionID}, "grant_id": {grantIDs[i]}}
 				}
 				if r := c.do(http.MethodPost, path, ui, form); r.Code != http.StatusSeeOther {
 					t.Errorf("POST %s = %d %q, want 303", path, r.Code, r.Body)
