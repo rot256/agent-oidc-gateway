@@ -222,6 +222,17 @@ type RequestAccessResult struct {
 
 // ApprovePairView describes one pair on `/approve/<request_id>` with the exact
 // lifetime and refresh setting that will be issued for it.
+// IdentityView contains public enrollment details for the owner UI.
+type IdentityView struct {
+	Name               string
+	Client             string
+	Fingerprint        string
+	KeyType            string
+	EnrolledAt         time.Time
+	CertificateExpires time.Time
+	EnrollmentExpires  time.Time
+}
+
 type ApprovePairView struct {
 	RepoFullName   string
 	RepoID         int64
@@ -232,26 +243,31 @@ type ApprovePairView struct {
 	AWSIPLocked    bool
 	AWSSourceIPs   []string
 	AWSSourceIP    string
+	Scope          []grants.Pair
+	Extension      bool
 }
 
 // ApprovePageView holds all non-secret details rendered on `/approve/<request_id>` (§5.2 step 4).
 type ApprovePageView struct {
-	Terms        string // Digest of the grant terms shown on this page.
-	Instance     string
-	RequestID    string
-	ShortID      string
-	State        RequestState
-	Reason       string
-	SessionID    string
-	SessionShort string
-	Pairs        []grants.Pair
-	PairViews    []ApprovePairView
-	Lifetime     string
-	Refresh      bool
-	PrivateRead  bool
-	CreatedAt    time.Time
-	ExpiresAt    time.Time
-	ExpiresIn    time.Duration
+	Identity             IdentityView
+	ActiveGrants         int
+	ApprovedGrantsActive bool
+	Terms                string // Digest of the grant terms shown on this page.
+	Instance             string
+	RequestID            string
+	ShortID              string
+	State                RequestState
+	Reason               string
+	SessionID            string
+	SessionShort         string
+	Pairs                []grants.Pair
+	PairViews            []ApprovePairView
+	Lifetime             string
+	Refresh              bool
+	PrivateRead          bool
+	CreatedAt            time.Time
+	ExpiresAt            time.Time
+	ExpiresIn            time.Duration
 }
 
 // ApproveRequestResult summarizes the outcome of approving a pending request (§5.2, §5.6).
@@ -294,13 +310,15 @@ type StatusSnapshot struct {
 
 // SessionView is a non-secret view of one live session.
 type SessionView struct {
-	ID         string
-	ShortID    string
-	Client     string
-	CreatedAt  time.Time
-	LastUsedAt time.Time
-	IdleFor    time.Duration
-	Grants     []GrantView
+	Identity         IdentityView
+	AuthorityExpires time.Time
+	ID               string
+	ShortID          string
+	Client           string
+	CreatedAt        time.Time
+	LastUsedAt       time.Time
+	IdleFor          time.Duration
+	Grants           []GrantView
 }
 
 // GrantView is a non-secret view of one grant.
@@ -315,6 +333,7 @@ type GrantView struct {
 	AccessDuration time.Duration
 	Refreshable    bool
 	AutoApproved   bool
-	SourceIP       string `json:"source_ip,omitempty"`
-	OwnedByActor   bool   `json:"-"` // Set only on status snapshots for a verified actor.
+	SourceIP       string        `json:"source_ip,omitempty"`
+	Scope          []grants.Pair `json:"-"` // Additional restrictions shown in the owner UI.
+	OwnedByActor   bool          `json:"-"` // Set only on status snapshots for a verified actor.
 }

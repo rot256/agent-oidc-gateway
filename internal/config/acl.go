@@ -464,6 +464,27 @@ func (c *Config) CanApprovePair(username string, groups []string, pair grants.Pa
 	return false
 }
 
+// ApprovalPrincipals returns the effective approval rules for one pair.
+// The "none" entry represents an approval-free rule.
+func (c *Config) ApprovalPrincipals(pair grants.Pair) []string {
+	var principals []string
+	for group, entry := range c.Access {
+		if entry == nil || group == BuiltinPermSessions || group == BuiltinPermRevoke ||
+			!slices.ContainsFunc(c.rulesForGroup(group), func(rule CredentialRule) bool { return rule.MatchesPair(pair) }) {
+			continue
+		}
+		if entry.None {
+			if !c.ForbidsAutoApproval(pair) {
+				principals = append(principals, "none")
+			}
+		} else {
+			principals = append(principals, entry.Principals...)
+		}
+	}
+	slices.Sort(principals)
+	return slices.Compact(principals)
+}
+
 // HasApproverForPairs reports whether the ACL could authorize one user
 // to approve every pair. A group can supply access independently of the
 // user's name; pairs covered only by user principals must share a name.

@@ -84,13 +84,17 @@ func TestAgentCapabilitiesAndDocs(t *testing.T) {
 	controlProblem(t, control(m, ctx, peer, http.MethodGet, routeDocs+"../enroll", ""), http.StatusNotFound)
 }
 
-func TestAgentRequestAtomicValidationAndManualGate(t *testing.T) {
+func TestAgentRequestAtomicValidationAndManualApproval(t *testing.T) {
 	lookups := 0
-	m := newConcManager(t, concConfig(t), WithGitHubRepoResolver(func(_ context.Context, slug string) (int64, error) {
+	cfg := concConfig(t)
+	cfg.CredentialGroups["all-github"] = []string{"github:* example/*"}
+	m := newConcManager(t, cfg, WithGitHubRepoResolver(func(_ context.Context, slug string) (int64, error) {
 		lookups++
 		switch slug {
 		case concAutoRepo:
 			return 19, nil
+		case concRepo:
+			return 23, nil
 		case "example/missing":
 			return 0, githubpolicy.ErrRepoNotFound
 		default:
@@ -138,9 +142,9 @@ func TestAgentRequestAtomicValidationAndManualGate(t *testing.T) {
 	manual := send(`{"pairs":[{"permission":"github:read","target":"example/auto-repo"},
 		{"permission":"github:read","target":"private/repo"}]}`)
 	p = controlProblem(t, manual, http.StatusForbidden)
-	if len(p.Pairs) != 1 || p.Pairs[0].Code != "manual_approval_unavailable" || lookups != 0 ||
+	if len(p.Pairs) != 1 || p.Pairs[0].Code != "permission_denied" || lookups != 0 ||
 		strings.Contains(manual.Body.String(), "approval_url") {
-		t.Fatalf("manual request looked up unauthorized repository or produced a URL: %+v", p)
+		t.Fatalf("policy denial looked up a repository or produced a URL: %+v", p)
 	}
 	caps := controlResult[CapabilitiesResult](t, control(m, t.Context(), peer, http.MethodGet, routeCapabilities, ""), http.StatusOK)
 	page := controlResult[requestPage](t, control(m, t.Context(), peer, http.MethodGet, routeRequests, ""), http.StatusOK)
@@ -152,7 +156,7 @@ func TestAgentRequestAtomicValidationAndManualGate(t *testing.T) {
 	// permanent and transient lookup failures.
 	next := *m.Config()
 	// Reload via a distinct valid config.
-	next.CredentialGroups = map[string][]string{"auto-read": {"github:read example/*"}}
+	next.CredentialGroups = map[string][]string{"auto-read": {"github:read example/*"}, "all-github": {"github:* example/*"}}
 	if err := m.applyConfig(m.core, &next, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -175,6 +179,20 @@ func TestAgentRequestAtomicValidationAndManualGate(t *testing.T) {
 	if len(caps.LiveGrantTerms) != 0 {
 		t.Fatalf("upstream failure committed grants: %+v", caps.LiveGrantTerms)
 	}
+
+	valid := controlResult[submission](t, send(`{"reason":"review the change","pairs":[
+		{"permission":"github:read","target":"example/auto-repo"},
+		{"permission":"github:write","target":"example/test-repo@feature"}]}`), http.StatusOK)
+	if valid.Status != RequestPending || valid.RequestID == "" || valid.ApprovalURL != cfg.StatusPage.EffectiveBaseURL()+"/approve/"+valid.RequestID ||
+		len(valid.Pairs) != 2 || valid.Pairs[0].GrantID == "" || valid.Pairs[1].GrantID != "" {
+		t.Fatalf("mixed submission = %+v", valid)
+	}
+	view, err := m.ApprovePageView(t.Context(), valid.RequestID)
+	if err != nil || len(view.PairViews) != 1 || view.PairViews[0].RepoID != 23 ||
+		view.Reason != "review the change" || view.ActiveGrants != 1 || view.Identity.Client != "test-agent" {
+		t.Fatalf("mixed review = %+v, %v", view, err)
+	}
+
 }
 
 func TestAgentCumulativeTermsAndRelease(t *testing.T) {
@@ -288,8 +306,6 @@ func TestAgentRequestStatusOwnerCursorPollAndCancel(t *testing.T) {
 		peer, owner := enrollTestPeer(t, m)
 		other, _ := enrollTestPeer(t, m)
 		ctx := t.Context()
-		// In-process submissions exercise pending status without exposing the
-		// manual request path on the agent listener.
 		makePending := func(target string) *RequestAccessResult {
 			t.Helper()
 			res, err := m.RequestAccess(ctx, RequestAccessInput{Identity: owner, Reason: "Read a deployment log", Pairs: []PairInput{

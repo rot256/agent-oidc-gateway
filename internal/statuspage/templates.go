@@ -1,326 +1,413 @@
 package statuspage
 
-import _ "embed"
+import (
+	_ "embed"
+	"fmt"
+	"html/template"
+	"strings"
+	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+)
 
 //go:embed style.css
 var statusCSS string
 
-//go:embed bastion-bg.jpg
-var bastionBgJPG []byte
+var (
+	loginTemplate    = parsePage("login", loginPageHTML)
+	unlockTemplate   = parsePage("unlock", unlockPageHTML)
+	approveTemplate  = parsePage("approval", approvePageHTML)
+	sessionsTemplate = parsePage("agents", sessionsPageHTML)
+	logTemplate      = parsePage("log", logPageHTML)
+	errorTemplate    = parsePage("error", errorPageHTML)
+)
 
-const loginPageHTML = `<!DOCTYPE html>
+func parsePage(name, body string) *template.Template {
+	return template.Must(template.New(name).Funcs(template.FuncMap{
+		"date": displayDate,
+		"logValue": func(attr auditlog.Attr) string {
+			if t, err := time.Parse(time.RFC3339, attr.Value); err == nil {
+				return displayDate(t)
+			}
+			return attr.Value
+		},
+		"remaining": func(d time.Duration) string {
+			if d < time.Minute {
+				return fmt.Sprintf("%d s", (d+time.Second-1)/time.Second)
+			}
+			return fmt.Sprintf("%d min", (d+time.Minute-1)/time.Minute)
+		},
+		"soon": func(d time.Duration) bool { return d < 2*time.Minute },
+		"levelClass": func(level string) string {
+			switch level {
+			case "WARN":
+				return "warning-text"
+			case "ERROR":
+				return "danger-text"
+			default:
+				return ""
+			}
+		},
+		"eventLabel": func(event string) string {
+			switch event {
+			case "ui_login_succeeded":
+				return "UI sign-in succeeded"
+			case "session_revoked":
+				return "Agent access revoked"
+			case "session_revoke_denied":
+				return "Agent access revocation denied"
+			case "all_revoked":
+				return "Gateway access revoked"
+			}
+			label := strings.ReplaceAll(event, "_", " ")
+			if label == "" {
+				return ""
+			}
+			return strings.ToUpper(label[:1]) + label[1:]
+		},
+	}).Parse(sharedTemplates + body))
+}
+
+func displayDate(t time.Time) string {
+	if t.IsZero() {
+		return "—"
+	}
+	return t.UTC().Format("2006-01-02 15:04 UTC")
+}
+
+const sharedTemplates = `{{define "head" -}}<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Gateway</title>
+  <title>{{.Title}} · Gateway</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<div class="lg">
-  <div class="lg-left">
-    <div class="lg-card">
-      <div class="lg-logo"><i></i></div>
-      <h1>Gateway</h1>
-      {{- if .Error}}
-      <p class="err-msg">{{.Error}}</p>
-      {{- end}}
-      <form class="lg-form" method="POST" action="/login">
-        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-        {{- if .Next}}
-        <input type="hidden" name="next" value="{{.Next}}">
-        {{- end}}
-        <button class="lg-btn" type="submit">Sign in</button>
-      </form>
-    </div>
-  </div>
-  <div class="lg-right">
-    <img src="/static/bastion-bg.jpg" alt="">
-    <span class="lg-credit">Peter van de Velde, Coastal Fortress with Stormy Sea</span>
-  </div>
-</div>
-</body>
-</html>
-`
-
-const unlockPageHTML = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Unlock</title>
-  <link rel="stylesheet" href="/static/style.css">
-</head>
-<body>
-<div class="page">
-  <div class="bar">
-    <div class="logo"><i></i></div>
-    <span class="brand">Gateway</span>
-    <span class="host">{{.Host}}/unlock</span>
-    <form class="inline-form" method="POST" action="/logout">
-      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-      <button class="out" type="submit">Log out</button>
+{{end}}
+{{- define "csrf" -}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
+{{- define "bar" -}}
+<header class="bar">
+  <div class="brand">{{if .CanViewSessions}}<a href="/">Gateway</a>{{else}}Gateway{{end}}</div>
+  {{if .Instance}}<span class="instance">{{.Instance}}</span>{{end}}
+  {{if .Navigation}}
+  <nav aria-label="Gateway">
+    <a href="/"{{if eq .Navigation "agents"}} aria-current="page"{{end}}>Agents</a>
+    <a href="/log"{{if eq .Navigation "log"}} aria-current="page"{{end}}>Log</a>
+  </nav>
+  {{end}}
+  {{if .Actor}}
+  <div class="account">
+    <span>Signed in as <bdi>{{.Actor}}</bdi></span>
+    <form method="post" action="/logout">
+      {{template "csrf" .}}
+      <button class="text-button" type="submit">Log out</button>
     </form>
   </div>
-  <div class="wrap unlock-wrap">
-    <h1>Unlock</h1>
-    {{- if .Error}}
-    <p class="err-msg">{{.Error}}</p>
-    {{- end}}
-    <div class="card unlock-card">
-      {{- if .Plan}}
-      {{- if .Plan.Groups}}
-      <div class="kg-list">
-        {{- range .Plan.Groups}}
-        <div class="kg-row">
-          <span class="mono">Group {{.Index}}</span>
-          {{- if .Satisfied}}
-          <span class="pill ok">satisfied</span>
-          {{- else}}
-          <span class="pill priv">needed</span>
-          {{- end}}
-        </div>
-        {{- end}}
-      </div>
-      {{- end}}
-      {{- end}}
-      <form method="POST" action="/unlock">
-        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-        {{- if .ShowPassphrase}}
-        <input class="field" name="passphrase" type="password" placeholder="Passphrase" autocomplete="current-password">
-        {{- end}}
-        {{- if and .ShowPassphrase .ShowAgeKey}}
-        <div class="or">or</div>
-        {{- end}}
-        {{- if .ShowAgeKey}}
-        <input class="field" name="age_key" type="password" placeholder="Age secret key" autocomplete="off">
-        {{- end}}
-        <button class="btn primary full" type="submit">Unlock</button>
-      </form>
-    </div>
-  </div>
-  <div class="status"><span><span class="dot warn"></span>locked</span></div>
+  {{end}}
+</header>
+{{end}}
+{{- define "identityDetails" -}}
+<dl class="identity-details">
+  <div><dt>Client</dt><dd><bdi>{{.Client}}</bdi></dd></div>
+  <div><dt>Key type</dt><dd>{{.KeyType}}</dd></div>
+  <div><dt>SPKI fingerprint</dt><dd><code>{{.Fingerprint}}</code></dd></div>
+  <div><dt>Enrolled</dt><dd>{{date .EnrolledAt}}</dd></div>
+  <div><dt>Certificate expires</dt><dd>{{date .CertificateExpires}}</dd></div>
+  {{if not .EnrollmentExpires.IsZero}}
+  <div><dt>Enrollment expires</dt><dd>{{date .EnrollmentExpires}}</dd></div>
+  {{end}}
+</dl>
+{{end}}
+{{- define "lifetime" -}}
+<span class="pill{{if .Class}} {{.Class}}{{end}}">{{.Label}}</span>
+{{end}}
+{{- define "permission" -}}
+<strong>{{.Action}}</strong>
+{{if .Target}}<code class="target"><bdi>{{.Target}}</bdi></code>{{end}}
+{{if .EscapedTarget}}<span class="term">Escaped target <code>{{.EscapedTarget}}</code></span>{{end}}
+{{if .Unverified}}
+<span class="term danger-text">Repository identity unverified</span>
+{{else if .RepoID}}
+<span class="term">Verified repo ID {{.RepoID}}</span>
+{{end}}
+{{if .AllowedIPs}}
+<span class="term">Allowed IPs <code>{{.AllowedIPs}}</code></span>
+{{else if and .IPRestricted (not .ReportedIP)}}
+<span class="term">Credentials are IP-restricted.</span>
+{{end}}
+{{if .ReportedIP}}<span class="term warning-text">Agent-reported IP <code>{{.ReportedIP}}</code> (unverified)</span>{{end}}
+{{if .Scope}}
+<div class="term">Restricted to
+  <ul class="scope">{{range .Scope}}<li><code>{{.}}</code></li>{{end}}</ul>
 </div>
+{{else if .Scoped}}
+<span class="term">The requested labels do not match any resources allowed by this grant.</span>
+{{end}}
+{{if .Extension}}<span class="term">Extends existing grant</span>{{end}}
+{{end}}
+`
+
+const loginPageHTML = `
+{{template "head" .}}
+<main class="login card">
+  <h1>Gateway</h1>
+  <p class="muted">{{.Host}}{{if .Instance}} · {{.Instance}}{{end}}</p>
+  <p>{{.Prompt}}</p>
+  {{if .Error}}<p class="notice danger" role="alert">{{.Error}}</p>{{end}}
+  <form method="post" action="/login">
+    {{template "csrf" .}}
+    <input type="hidden" name="next" value="{{.Next}}">
+    <button class="button primary full" type="submit">Sign in</button>
+  </form>
+</main>
 </body>
 </html>
 `
 
-const lifetimePillTemplate = `{{define "lifetimePills"}}{{if .Label}}<span class="pill life{{if .Never}} never{{end}}" title="{{.Title}}">{{.Label}}</span>{{if .Refresh}} <span class="pill refresh" title="{{.RefreshTitle}}">refresh</span>{{end}}{{end}}{{end}}`
-
-const approvePageHTML = lifetimePillTemplate + `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Approval</title>
-  <link rel="stylesheet" href="/static/style.css">
-</head>
-<body>
-<div class="page">
-  <div class="bar">
-    <div class="logo"><i></i></div>
-    <span class="brand">Gateway</span>
-    <span class="host">{{.Host}}/approve/{{.View.ShortID}}…</span>
+const unlockPageHTML = `
+{{template "head" .}}
+{{template "bar" .}}
+<main class="wrap narrow">
+  <div class="page-heading"><h1>{{.Title}}</h1><span class="pill warning">Locked</span></div>
+  {{if .Error}}<p class="notice danger" role="alert">{{.Error}}</p>{{end}}
+  <div class="card panel">
+    {{with .Plan}}
+    {{if gt (len .Groups) 1}}
+    <h2>Key groups ({{$.GroupsReady}} of {{.Threshold}} required)</h2>
+    <ul class="key-groups">
+      {{range .Groups}}
+      <li>Group {{.Index}} · {{if .Satisfied}}Ready{{else}}<span class="pill warning">Key missing</span>{{end}}</li>
+      {{end}}
+    </ul>
+    {{end}}
+    {{end}}
+    <form method="post" action="/unlock">
+      {{template "csrf" .}}
+      {{if .ShowPassphrase}}
+      <label for="passphrase">Passphrase</label>
+      <input class="field" id="passphrase" name="passphrase" type="password" autocomplete="current-password">
+      {{end}}
+      {{if and .ShowPassphrase .ShowAgeKey}}<p class="muted">or</p>{{end}}
+      {{if .ShowAgeKey}}
+      <label for="age_key">Age secret key</label>
+      <input class="field mono" id="age_key" name="age_key" type="password" autocomplete="off">
+      {{end}}
+      <button class="button primary full" type="submit">Unlock</button>
+    </form>
   </div>
-  <div class="wrap ap">
-    <div class="ap-head">
-      <h1>Approval</h1>
-      {{- if eq .View.State "pending"}}
-      <span class="ap-exp">expires in {{fmtDur .View.ExpiresIn}}</span>
-      {{- else}}
-      <span class="ap-exp">{{.View.State}}</span>
-      {{- end}}
+</main>
+</body>
+</html>
+`
+
+const approvePageHTML = `
+{{template "head" .}}
+{{template "bar" .}}
+<main class="wrap review">
+  <div class="page-heading">
+    <h1>{{.Title}}</h1>
+    {{if eq .View.State "pending"}}
+    <span class="{{if soon .View.ExpiresIn}}warning-text{{else}}muted{{end}}">Request expires in {{remaining .View.ExpiresIn}}</span>
+    {{end}}
+  </div>
+  {{if .Notice}}<p class="notice {{.NoticeClass}}" role="alert">{{.Notice}}</p>{{end}}
+  {{if eq .View.State "approved"}}
+  <p class="notice success">{{if .View.ApprovedGrantsActive}}These grants are active.{{else}}Grants were created for the permissions below.{{end}}{{if .CanViewSessions}} <a href="/">View active agents</a>{{end}}</p>
+  {{else if eq .View.State "declined"}}
+  <p class="notice">No grants were created for the permissions below.</p>
+  {{else if eq .View.State "expired"}}
+  <p class="notice">Ask the agent to submit a new request if access is still needed.</p>
+  {{else if eq .View.State "canceled"}}
+  <p class="notice">The agent canceled the request before approval.</p>
+  {{end}}
+
+  <section class="card panel" aria-labelledby="requesting-agent">
+    <h2 id="requesting-agent">Requesting agent</h2>
+    <p class="identity-name"><strong><code><bdi>{{.View.Identity.Name}}</bdi></code></strong> <span class="muted">Agent-chosen prefix</span></p>
+    {{template "identityDetails" .View.Identity}}
+    <p class="grant-count">Active grants <strong>{{if .View.ActiveGrants}}{{.View.ActiveGrants}}{{else}}None{{end}}</strong></p>
+    {{if and .AllAllowed .View.Reason}}
+    <div class="reason">
+      <h3>Reason (agent-supplied)</h3>
+      <blockquote dir="auto">{{.View.Reason}}</blockquote>
     </div>
+    {{end}}
+  </section>
 
-    {{- if .Error}}
-    <p class="err-msg">{{.Error}}</p>
-    {{- end}}
+  <section aria-labelledby="requested-permissions">
+    <h2 id="requested-permissions">Requested permissions ({{len .Rows}})</h2>
+    <ul class="card permissions">
+      {{range .Rows}}
+      <li class="permission-row{{if or .NotAuthorized .Unverified}} blocked{{end}}">
+        <div>{{template "permission" .}}</div>
+        <div class="row-aside">
+          {{if .NotAuthorized}}<span class="pill danger">Not authorized</span>{{end}}
+          {{if .Dangerous}}<span class="pill danger">Dangerous</span>{{end}}
+          {{template "lifetime" .Lifetime}}
+          {{if .Lifetime.Note}}<span class="term">{{.Lifetime.Note}}</span>{{end}}
+        </div>
+      </li>
+      {{end}}
+    </ul>
+  </section>
 
-    <div class="card">
-      {{- range .Rows}}
-      <div class="ar{{if .Lack}} lack{{end}}">
-        <span class="ar-t"><span class="ar-n">{{.Target}}{{if .EscapedTarget}}<code class="ar-escaped">{{.EscapedTarget}}</code>{{end}}</span>{{- if .Private}} <span class="pill priv">private</span>{{- end}}{{- if .IPLocked}} <span class="pill iplock"{{if .IPLockTitle}} title="{{.IPLockTitle}}"{{end}}>ip-locked{{if .IPLockLabel}} {{.IPLockLabel}}{{end}}</span>{{- end}}{{- if .SourceIP}} <span class="pill ip" title="Credentials restricted to this agent-reported IP address">ip {{.SourceIP}} (agent-reported)</span>{{- end}}</span>
-        <span class="ar-p">{{.PermLabel}}{{- if .Detail}} <span class="ar-b">{{.Detail}}</span>{{- end}}</span>
-        <span class="ar-l">{{if .Lack}}not allowed{{else}}{{template "lifetimePills" .Lifetime}}{{end}}</span>
-      </div>
-      {{- end}}
-    </div>
-
-    {{- if and .TargetsVisible (eq .View.State "pending")}}
-    <div class="ap-actions">
-      <form method="POST" action="/approve/{{.View.RequestID}}/decline">
-        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-        <button class="btn ghost" type="submit"{{if not .AllAllowed}} disabled{{end}}>Decline</button>
+  {{if eq .View.State "pending"}}
+    {{if not .AllAllowed}}
+    <p class="notice warning">Your account is not authorized to approve or decline the marked items. All permissions in a request must be decided together.</p>
+    {{else if not .AllVerified}}
+    <p class="notice warning">Approval is blocked because a repository identity could not be verified. Decline or ask the agent to retry.</p>
+    {{end}}
+    {{if .CanDecide}}
+    <div class="decision-actions">
+      <form method="post" action="/approve/{{.View.RequestID}}/decline">
+        {{template "csrf" .}}
+        <button class="button decline full" type="submit">Decline</button>
       </form>
-      <form method="POST" action="/approve/{{.View.RequestID}}/continue">
-        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-        {{- if .CanApprove}}
+      {{if .AllVerified}}
+      <form method="post" action="/approve/{{.View.RequestID}}/continue">
+        {{template "csrf" .}}
         <input type="hidden" name="approval_terms" value="{{.View.Terms}}">
-        {{- end}}
-        <button class="btn primary" type="submit"{{if not .CanApprove}} disabled{{end}}>Approve</button>
+        <button class="button primary full" type="submit">Approve {{len .Rows}} permission{{if ne (len .Rows) 1}}s{{end}}</button>
       </form>
+      {{end}}
     </div>
-    {{- end}}
-  </div>
-  <div class="status"><span><span class="dot"></span>gateway-{{.View.Instance}}</span></div>
-</div>
+    {{end}}
+  {{end}}
+</main>
 </body>
 </html>
 `
 
-const sessionsPageHTML = lifetimePillTemplate + `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Sessions</title>
-  <link rel="stylesheet" href="/static/style.css">
-</head>
-<body>
-<div class="page">
-  <div class="bar">
-    <div class="logo"><i></i></div>
-    <span class="brand">Gateway</span>
-    <nav class="nav"><a class="on" href="/">Sessions</a><a href="/log">Log</a></nav>
-    <span class="host">{{.Host}}</span>
-    <form class="inline-form" method="POST" action="/logout">
-      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-      <button class="out" type="submit">Log out</button>
+const sessionsPageHTML = `
+{{template "head" .}}
+{{template "bar" .}}
+<main class="wrap">
+  {{if .Snapshot.Reload.Error}}
+  <p class="notice danger" role="alert">Config reload failed ({{date .Snapshot.Reload.At}}). {{.Snapshot.Reload.Error}}. Running previous configuration.</p>
+  {{end}}
+  <div class="page-heading">
+    <h1>{{.Title}}{{if .Agents}} <span class="muted count">({{len .Agents}})</span>{{end}}</h1>
+    {{if and .CanRevokeAll .Agents}}
+    <form method="post" action="/revoke/all">
+      {{template "csrf" .}}
+      <button class="button decline" type="submit">Revoke all</button>
     </form>
+    {{end}}
   </div>
-  <div class="wrap">
-    <div class="tbl-head">
-      <h1>Sessions</h1>
-      {{- if .CanRevokeAll}}
-      <form class="inline-form sp" method="POST" action="/revoke/all">
-        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-        <button class="link" type="submit">Revoke all</button>
-      </form>
-      {{- end}}
-    </div>
-
-    {{- if not .Snapshot.Reload.At.IsZero}}
-    <div class="card"><div class="sess"><span class="smeta">Config reload {{.Snapshot.Reload.At.Format "2006-01-02 15:04:05 MST"}}: {{if .Snapshot.Reload.Error}}failed · {{.Snapshot.Reload.Error}}{{else}}succeeded{{end}}</span></div></div>
-    {{- end}}
-    {{- if not .Snapshot.Sessions}}
-    <div class="card"><div class="sess"><span class="smeta">No active sessions</span></div></div>
-    {{- end}}
-
-    {{- range $s := .Snapshot.Sessions}}
-    <div class="card">
-      <div class="sess">
-        <span class="sid">{{$s.ShortID}}…</span>
-        <span class="smeta">created {{fmtHM $s.CreatedAt}} · idle {{fmtDur $s.IdleFor}}</span>
-        {{- if $.CanRevokeAll}}
-        <form class="inline-form sp" method="POST" action="/revoke/session">
-          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-          <input type="hidden" name="session_id" value="{{$s.ID}}">
-          <button class="link" type="submit">Revoke session</button>
+  {{if .Agents}}
+  {{if .CanRevokeAll}}<p class="muted">Revoking all grants ends current access and leaves enrollment certificates valid.</p>{{end}}
+  {{else}}
+  <p class="muted">No agents currently hold active grants.</p>
+  {{end}}
+  {{range .Agents}}
+  {{$agent := .}}
+  <article class="card agent">
+    <div class="panel">
+      <div class="agent-heading">
+        <h2 class="identity-name"><code><bdi>{{.Identity.Name}}</bdi></code></h2>
+        {{if $.CanRevokeAll}}
+        <form method="post" action="/revoke/identity">
+          {{template "csrf" $}}
+          <input type="hidden" name="authority_id" value="{{.ID}}">
+          <button class="button decline" type="submit">Revoke all grants</button>
         </form>
-        {{- end}}
+        {{end}}
       </div>
-      {{- if $s.Grants}}
-      <div class="tree">
-        {{- range $idx, $g := $s.Grants}}
-        <div class="gblock">
-          <div class="grant">
-            <span class="gname">Grant {{add1 $idx}}</span>
-            <span class="gmeta">approved <b>{{fmtHM $g.ApprovedAt}}</b> · last used <b>{{fmtHM $g.LastUsedAt}}</b></span>
-            {{- if or $.CanRevokeAll $g.OwnedByActor}}
-            <form class="inline-form sp" method="POST" action="/revoke/grant">
-              <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-              <input type="hidden" name="session_id" value="{{$s.ID}}">
-              <input type="hidden" name="grant_id" value="{{$g.ID}}">
-              <button class="link" type="submit">Revoke</button>
-            </form>
-            {{- end}}
-          </div>
-          {{- range $p := $g.Pairs}}
-          <div class="perm-line"><span class="perm">{{$p.Permission}}</span><span class="tgt">{{$p.Target.String}}</span><span class="ar-l">{{template "lifetimePills" (grantPills $g)}}{{if not $g.ExpiresAt.IsZero}} <span class="grant-expiry">expires {{fmtDateTime $g.ExpiresAt}}</span>{{end}}</span></div>
-          {{- end}}
+      {{template "identityDetails" .Identity}}
+      <p class="grant-count">{{len .Grants}} active grant{{if ne (len .Grants) 1}}s{{end}} · Current access ends by {{date .AuthorityExpires}}</p>
+    </div>
+    {{range .Grants}}
+    <div class="grant panel">
+      <div class="grant-heading">
+        <div>
+          <strong>{{if .AutoApproved}}Auto-approved{{else}}Approved by <bdi>{{.ApprovedBy}}</bdi>{{end}}</strong>
+          <p class="term">{{date .ApprovedAt}} · {{if .LastUsedAt.IsZero}}Unused{{else}}Last used {{date .LastUsedAt}}{{end}}</p>
         </div>
-        {{- end}}
+        {{if or $.CanRevokeAll .OwnedByActor}}
+        <form method="post" action="/revoke/grant">
+          {{template "csrf" $}}
+          <input type="hidden" name="authority_id" value="{{$agent.ID}}">
+          <input type="hidden" name="grant_id" value="{{.ID}}">
+          <button class="button decline" type="submit">Revoke</button>
+        </form>
+        {{end}}
       </div>
-      {{- end}}
+      <p class="grant-lifetime">{{template "lifetime" .Duration}}{{if not .ExpiresAt.IsZero}} <span class="term-inline">Expires {{date .ExpiresAt}}</span>{{end}}</p>
+      <ul class="grant-permissions">
+        {{range .Rows}}<li>{{template "permission" .}}{{if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}</li>{{end}}
+      </ul>
     </div>
-    {{- end}}
+    {{end}}
+  </article>
+  {{end}}
 
-    {{- if .Snapshot.Credentials}}
-    <h2>Credentials</h2>
-    <div class="card">
-      {{- range .Snapshot.Credentials}}
-      <div class="inv-row">
-        <span class="inv-name">{{.Name}}</span>
-        <span class="inv-meta">{{.Type}} · {{fmtDateTime .LoadedAt}}</span>
-        <span class="inv-fp">{{if .Fingerprint}}{{.Fingerprint}}{{else}}—{{end}}</span>
-      </div>
-      {{- end}}
-    </div>
-    {{- end}}
-
-    {{- if .Snapshot.Secrets}}
-    <h2>Tokenized Secrets</h2>
-    <div class="card">
-      {{- range .Snapshot.Secrets}}
-      <div class="inv-row">
-        <span class="inv-name">{{.Name}}</span>
-        <span class="inv-meta">{{range .Destinations}}{{.}} {{end}}</span>
-      </div>
-      {{- end}}
-    </div>
-    {{- end}}
-
-    {{- if .Snapshot.Boxes}}
-    <h2>Boxes</h2>
-    <div class="card">
-      {{- range .Snapshot.Boxes}}
-      <div class="inv-row">
-        <span class="inv-name">{{.Name}}</span>
-        <span class="inv-meta">{{.Host}}</span>
-        <span class="inv-fp">{{range .Accounts}}{{.}} {{end}}</span>
-      </div>
-      {{- end}}
-    </div>
-    {{- end}}
-  </div>
-  <div class="status"><span><span class="dot"></span>gateway-{{.Snapshot.Instance}}</span></div>
-</div>
+  {{with .Snapshot}}
+  {{if or .Credentials .Secrets .Boxes}}
+  <details class="inventory">
+    <summary>Configured resources ({{len .Credentials}} credentials, {{len .Secrets}} secrets, {{len .Boxes}} boxes)</summary>
+    {{if .Credentials}}
+    <table>
+      <caption>Credentials</caption>
+      <thead><tr><th scope="col">Name</th><th scope="col">Loaded</th><th scope="col">Fingerprint</th></tr></thead>
+      <tbody>{{range .Credentials}}<tr><th scope="row">{{.Name}}</th><td>{{.Type}} · {{date .LoadedAt}}</td><td><code>{{.Fingerprint}}</code></td></tr>{{end}}</tbody>
+    </table>
+    {{end}}
+    {{if .Secrets}}
+    <table>
+      <caption>API Secrets</caption>
+      <thead><tr><th scope="col">Name</th><th scope="col">Destinations</th></tr></thead>
+      <tbody>{{range .Secrets}}<tr><th scope="row">{{.Name}}</th><td>{{range .Destinations}}<code class="target">{{.}}</code>{{end}}</td></tr>{{end}}</tbody>
+    </table>
+    {{end}}
+    {{if .Boxes}}
+    <table>
+      <caption>Boxes</caption>
+      <thead><tr><th scope="col">Name</th><th scope="col">Host</th><th scope="col">Accounts</th></tr></thead>
+      <tbody>{{range .Boxes}}<tr><th scope="row">{{.Name}}</th><td><code>{{.Host}}</code></td><td>{{range .Accounts}}<code class="target">{{.}}</code>{{end}}</td></tr>{{end}}</tbody>
+    </table>
+    {{end}}
+  </details>
+  {{end}}
+  {{end}}
+</main>
 </body>
 </html>
 `
 
-const logPageHTML = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Log</title>
-  <link rel="stylesheet" href="/static/style.css">
-</head>
-<body>
-<div class="page">
-  <div class="bar">
-    <div class="logo"><i></i></div>
-    <span class="brand">Gateway</span>
-    <nav class="nav"><a href="/">Sessions</a><a class="on" href="/log">Log</a></nav>
-    <span class="host">{{.Host}}/log</span>
-    <form class="inline-form" method="POST" action="/logout">
-      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-      <button class="out" type="submit">Log out</button>
-    </form>
-  </div>
-  <div class="wrap">
-    <div class="log">
-      {{- if not .Logs}}
-      <div><span class="t">—</span> no events</div>
-      {{- end}}
-      {{- range .Logs}}
-      <div><span class="t">{{fmtHMS .Time}}</span> <span class="{{levelClass .Level}}">{{.Message}}</span>{{range .Attrs}} {{.Key}}={{.Value}}{{end}}</div>
-      {{- end}}
-    </div>
-  </div>
-  <div class="status"><span><span class="dot"></span>gateway-{{.Instance}}</span></div>
-</div>
+const logPageHTML = `
+{{template "head" .}}
+{{template "bar" .}}
+<main class="wrap">
+  <div class="page-heading"><h1>{{.Title}}</h1><span class="muted">Newest first · UTC</span></div>
+  {{if .Logs}}
+  <ol class="card log">
+    {{range .Logs}}
+    <li>
+      <time>{{date .Time}}</time>
+      <div>
+        <strong class="{{levelClass .Level}}">{{eventLabel .Message}}</strong>
+        {{with .Attrs}}<dl class="log-attributes">{{range .}}<div><dt>{{eventLabel .Key}}</dt><dd>{{logValue .}}</dd></div>{{end}}</dl>{{end}}
+      </div>
+    </li>
+    {{end}}
+  </ol>
+  {{else}}
+  <p class="muted">No events recorded yet.</p>
+  {{end}}
+</main>
+</body>
+</html>
+`
+
+const errorPageHTML = `
+{{template "head" .}}
+{{template "bar" .}}
+<main class="wrap review">
+  <h1>{{.Title}}</h1>
+  {{if .Message}}<p>{{.Message}}</p>{{end}}
+  {{if not .Actor}}<p><a href="/login">Sign in</a></p>{{end}}
+</main>
 </body>
 </html>
 `

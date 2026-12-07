@@ -504,9 +504,9 @@ func TestReloadResolvesPendingDefaultLifetimeAtApproval(t *testing.T) {
 	}
 	html, err := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if err != nil || resp.StatusCode != 200 || !strings.Contains(string(html), ">10m</span>") || strings.Contains(string(html), ">12h</span>") {
+	if err != nil || resp.StatusCode != 200 || !strings.Contains(string(html), ">10m idle</span>") || strings.Contains(string(html), ">12h idle</span>") {
 		view, viewErr := svc.ApprovePageView(ctx, pending.RequestID)
-		t.Fatalf("approval page did not display the new default (HTTP %d): %v, view=%+v viewErr=%v, allowed=%v", resp.StatusCode, err, view, viewErr, strings.Contains(string(html), "not allowed"))
+		t.Fatalf("approval page did not display the new default (HTTP %d): %v, view=%+v viewErr=%v, allowed=%v", resp.StatusCode, err, view, viewErr, !strings.Contains(string(html), "Not authorized"))
 	}
 	for _, tc := range []struct {
 		req    *credservice.RequestAccessResult
@@ -533,7 +533,7 @@ func TestReloadResolvesPendingDefaultLifetimeAtApproval(t *testing.T) {
 	}
 }
 
-func TestReloadRejectsApprovalOfStaleLifetimePills(t *testing.T) {
+func TestReloadRejectsApprovalOfStaleLifetime(t *testing.T) {
 	now := time.Now().UTC()
 	f := startReloadFixture(t, false, func(opts *gatewayOptions, plain *string) {
 		opts.managerOpts = append(opts.managerOpts, credservice.WithClock(func() time.Time { return now }))
@@ -572,10 +572,10 @@ func TestReloadRejectsApprovalOfStaleLifetimePills(t *testing.T) {
 		body, err := io.ReadAll(resp.Body)
 		html := string(body)
 		if err != nil || resp.StatusCode != http.StatusOK ||
-			!strings.Contains(html, `title="Expires after `+lifetime+` without use">`+lifetime+`</span>`) ||
-			!strings.Contains(html, `class="pill life never"`) ||
-			strings.Count(html, `class="pill refresh"`) != 1 {
-			t.Fatalf("GET approval did not show %q, never and one refresh pill (HTTP %d): %v", lifetime, resp.StatusCode, err)
+			!strings.Contains(html, `>`+lifetime+` idle</span>`) ||
+			!strings.Contains(html, "No expiry") ||
+			strings.Count(html, "Extends on use.") != 1 {
+			t.Fatalf("GET approval did not show %q, no expiry and one idle explanation (HTTP %d): %v", lifetime, resp.StatusCode, err)
 		}
 		return statusform.Approval(t, html)
 	}
@@ -600,7 +600,7 @@ func TestReloadRejectsApprovalOfStaleLifetimePills(t *testing.T) {
 
 	missing := open("10m")
 	missing.Del("approval_terms")
-	const termsChanged = "Approval terms changed. Reload the page before approving."
+	const termsChanged = "Approval terms changed while you were reviewing. Check the updated items below before approving."
 	submit(missing, http.StatusConflict, termsChanged)
 	stale := open("10m")
 	if err := svc.Reload(f.encrypted(t, strings.Replace(f.plaintext, "access: 10m", "access: 12h", 1))); err != nil {
@@ -612,7 +612,7 @@ func TestReloadRejectsApprovalOfStaleLifetimePills(t *testing.T) {
 		t.Fatalf("stale form changed request state: %+v, %v", view, err)
 	}
 
-	submit(open("12h"), http.StatusOK, `<span class="ap-exp">approved</span>`)
+	submit(open("12h"), http.StatusOK, `<h1>Access approved</h1>`)
 	caps, err := svc.Capabilities(ctx, readmitReloadIdentity(t, svc, peer))
 	if err != nil || len(caps.LiveGrants) != 2 {
 		t.Fatalf("expected two approved grants: %+v, %v", caps, err)

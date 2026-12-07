@@ -28,6 +28,7 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
+	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
@@ -77,6 +78,7 @@ idp:
   username_claim_unique: true
 credential_groups:
   fixture-access: ["token:use fixture@https://api.example.com"]
+  review-access: ["token:use review@https://review.example.com"]
   fixture-aws: ["aws:assume fixture"]
 aws:
   region: us-east-1
@@ -92,17 +94,22 @@ secrets:
     value: test-only-upstream-secret
     destinations: ["https://api.example.com"]
     inject: {header: "Authorization: Bearer {}"}
+  review:
+    value: test-only-review-secret
+    destinations: ["https://review.example.com"]
+    inject: {header: "Authorization: Bearer {}"}
 access:
   "gateway:sessions": [%q]
   "gateway:revoke": [%q]
   fixture-access: none
   fixture-aws: none
+  review-access: [%q]
 clients:
   test-agent:
     token_hash: %q
 %s`, strings.TrimPrefix(f.agentOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn,
 		strings.TrimPrefix(f.uiOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn, f.uiOrigin, f.agentOrigin,
-		issuer, clientID, groupsScope, acl, acl, config.HashClientToken(bearer), extra) + unlock + enrolled.YAML(ca)
+		issuer, clientID, groupsScope, acl, acl, acl, config.HashClientToken(bearer), extra) + unlock + enrolled.YAML(ca)
 }
 
 func (f lifecycle) wait(t *testing.T) {
@@ -351,6 +358,7 @@ func TestIntegration(t *testing.T) {
 	if len(released.ReleasedGrantIDs) != 1 || released.ReleasedGrantIDs[0] != held.Pairs[0].GrantID {
 		t.Fatalf("release did not report the granted pair: %+v", released)
 	}
+	exerciseApproval(t, f, ui, authenticated, initial)
 	// Publish a larger ceiling with a distinct bearer as a reload observation.
 	// The certificate remains authenticated and renewal issues a distinct leaf.
 	const finalBearer = "gwc_test_renewal_enrollment_0123456789"
@@ -597,7 +605,82 @@ func loadForm(t *testing.T, client *http.Client, endpoint, action string) uiForm
 	return uiForm{}
 }
 
-func submitForm(t *testing.T, client *http.Client, origin string, form uiForm, want int) {
+func exerciseApproval(t *testing.T, f lifecycle, ui, agent *http.Client, identity enroll.EnrollResponse) {
+	t.Helper()
+	const reason = "review a temporary deployment"
+	batch := map[string]any{
+		"reason": reason,
+		"pairs": []map[string]any{{
+			"permission": "token:use", "target": "review@https://review.example.com",
+			"lifetime": "1h", "refresh": false,
+		}},
+	}
+	var result struct {
+		ID     string `json:"request_id"`
+		URL    string `json:"approval_url"`
+		Status string `json:"status"`
+	}
+	start := func() string {
+		t.Helper()
+		f.expect(t, agent, "/gw/v1/requests", "", batch, http.StatusOK, &result)
+		path := "/approve/" + result.ID
+		if result.ID == "" || result.URL != f.uiOrigin+path || result.Status != "pending" {
+			t.Fatalf("unexpected approval response: %+v", result)
+		}
+		return path
+	}
+	checkPage := func(body string, terms ...string) {
+		t.Helper()
+		for _, term := range terms {
+			if !strings.Contains(body, term) {
+				t.Fatalf("browser page is missing %q", term)
+			}
+		}
+	}
+
+	path := start()
+	decline := loadForm(t, ui, result.URL, path+"/decline")
+	checkPage(submitForm(t, ui, f.uiOrigin, decline, http.StatusOK), "Request declined", "No grants were created")
+
+	path = start()
+	f.expect(t, agent, "/gw/v1/release", "", map[string]any{"all": true}, http.StatusOK, nil)
+	resp, err := ui.Get(f.uiOrigin + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("canceled review returned %d: %v", resp.StatusCode, err)
+	}
+	checkPage(string(body), "Request canceled", identity.Name)
+
+	path = start()
+	approve := loadForm(t, ui, result.URL, path+"/continue")
+	approve.Fields.Set("approval_terms", "stale")
+	bodyText := submitForm(t, ui, f.uiOrigin, approve, http.StatusConflict)
+	checkPage(bodyText, "Approval terms changed", identity.Name, identity.Client, agentpki.SPKIDigest(enrolled.Certificate(t, identity.Certificate).RawSubjectPublicKeyInfo),
+		"Reason (agent-supplied)", reason, "review@https://review.example.com", "1h fixed", "Approve 1 permission")
+	approve = loadForm(t, ui, result.URL, path+"/continue")
+	checkPage(submitForm(t, ui, f.uiOrigin, approve, http.StatusOK), "Access approved", "View active agents")
+	revoke := loadForm(t, ui, f.uiOrigin, "/revoke/identity")
+	checkPage(submitForm(t, ui, f.uiOrigin, revoke, http.StatusOK), "No agents currently hold active grants.")
+	resp, err = agent.Get(f.agentOrigin + "/gw/v1/capabilities")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var caps struct {
+		Name       string            `json:"name"`
+		LiveGrants []json.RawMessage `json:"live_grants"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&caps); err != nil ||
+		resp.StatusCode != http.StatusOK || caps.Name != identity.Name || len(caps.LiveGrants) != 0 {
+		t.Fatalf("revoke changed the enrollment or left live grants: status %d, %+v, %v", resp.StatusCode, caps, err)
+	}
+}
+
+func submitForm(t *testing.T, client *http.Client, origin string, form uiForm, want int) string {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, origin+form.Action, strings.NewReader(form.Fields.Encode()))
 	if err != nil {
@@ -610,10 +693,14 @@ func submitForm(t *testing.T, client *http.Client, origin string, form uiForm, w
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if resp.StatusCode != want {
-		raw, _ := io.ReadAll(resp.Body)
 		t.Fatalf("UI form %s returned %d, want %d: %s", form.Action, resp.StatusCode, want, scrubSecrets(string(raw), lifecyclePassphrase))
 	}
+	return string(raw)
 }
 
 func integrationIssuer(t *testing.T, pki *e2ePKI) string {

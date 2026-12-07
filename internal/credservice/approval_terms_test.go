@@ -214,7 +214,8 @@ func TestApprovalTermsThroughRequestAccess(t *testing.T) {
 	mgr, _ := reloadTestCore(t, testConfig(), WithGitHubRepoResolver(githubrepo.Resolve))
 	ctx := t.Context()
 	noRefresh := false
-	r, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: newTestIdentity(t, mgr), Lifetime: "1h", Refresh: &noRefresh, Pairs: []PairInput{
+	identity := newTestIdentity(t, mgr)
+	r, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Lifetime: "1h", Refresh: &noRefresh, Pairs: []PairInput{
 		{Permission: "github:write", Target: "acme/zeta"},
 		{Permission: "github:read", Target: "acme/zeta"},
 		{Permission: "github:write", Target: "acme/alpha@feature/x"},
@@ -241,6 +242,16 @@ func TestApprovalTermsThroughRequestAccess(t *testing.T) {
 		"\"github:read\" \"acme/zeta\" 3600000000000 \"1h\" false\n" +
 		"\"github:write\" \"acme/alpha@feature/x\" 3600000000000 \"1h\" false\n" +
 		"\"github:write\" \"acme/zeta\" 3600000000000 \"1h\" false\n"
+	pairSum := sha256.Sum256([]byte(preimage))
+	preimage = fmt.Sprintf("%q %q %q %q %d\n", hex.EncodeToString(pairSum[:]), identity.ID(),
+		view.Identity.Client, view.Identity.Name, view.Identity.EnrollmentExpires.UnixNano())
+	for _, slug := range []string{"acme/alpha", "acme/zeta", "acme/alpha", "acme/zeta"} {
+		id, err := githubrepo.Resolve(ctx, slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		preimage += fmt.Sprintf("%q %d \"\" [\"user:approver-1\"] false\n", slug, id)
+	}
 	sum := sha256.Sum256([]byte(preimage))
 	if want := hex.EncodeToString(sum[:]); view.Terms != want {
 		t.Fatalf("approve page terms = %s, want %s", view.Terms, want)

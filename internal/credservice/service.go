@@ -238,6 +238,7 @@ type grantState struct {
 }
 
 type pendingRequest struct {
+	identity      IdentityView
 	hash          [32]byte
 	principalID   string
 	terminalEntry *list.Element
@@ -920,6 +921,22 @@ func approvalTerms(requestID string, specs []pairWithSpec) string {
 	return hex.EncodeToString(digest.Sum(nil))
 }
 
+// reviewTerms binds the displayed pair terms and provider evidence to the
+// requesting enrollment and the configuration under which they were reviewed.
+func (c *memoryCore) reviewTermsLocked(pr *pendingRequest, specs []pairWithSpec, enrollmentExpires time.Time) string {
+	digest := sha256.New()
+	fmt.Fprintf(digest, "%q %q %q %q %d\n", approvalTerms(pr.id, specs), pr.principalID, pr.identity.Client, pr.identity.Name, enrollmentExpires.UnixNano())
+	for _, ps := range specs {
+		binding := pr.repoBindings[repoSlug(ps.pair)]
+		fmt.Fprintf(digest, "%q %d %q %q %t", binding.slug, binding.id, ps.cloudflareResource, c.cfg.ApprovalPrincipals(ps.pair), ps.scope != nil)
+		for _, scope := range ps.scope {
+			fmt.Fprintf(digest, " %q", scope.Target.String())
+		}
+		fmt.Fprintln(digest)
+	}
+	return hex.EncodeToString(digest.Sum(nil))
+}
+
 func (c *memoryCore) findRequestLocked(hash [32]byte, now time.Time) *pendingRequest {
 	pr := c.pendingByHash[hash]
 	if pr == nil {
@@ -948,19 +965,37 @@ func (c *memoryCore) ApprovePageView(_ context.Context, requestID string) (*Appr
 	if pr == nil {
 		return nil, ErrRequestNotFound
 	}
+	identity := pr.identity
+	active := c.active[pr.principalID]
+	activeGrants := 0
+	if active != nil && c.pruneSessionLocked(active, now) {
+		activeGrants = len(active.grants)
+	} else {
+		active = nil
+	}
+	// A renewal does not change the certificate used to submit this request.
 	if s := c.sessionsByID[pr.sessionID]; s != nil && pr.state == RequestPending {
-		c.pruneSessionLocked(s, now)
+		identity.EnrollmentExpires = c.identityDeadlineLocked(s.principal, now)
 	}
 
 	specs := c.approvalSpecsLocked(pr)
 	pairViews := make([]ApprovePairView, 0, len(specs))
+	outcomes := make(map[[2]string]RequestPairResult, len(pr.outcomes))
+	for _, outcome := range pr.outcomes {
+		outcomes[[2]string{outcome.Permission, outcome.Target}] = outcome
+	}
+	approvedGrantsActive := pr.state == RequestApproved && active != nil
 	for _, ps := range specs {
+		outcome := outcomes[[2]string{ps.pair.Permission, ps.pair.Target.String()}]
+		approvedGrantsActive = approvedGrantsActive && active.grants[outcome.GrantID] != nil
 		pv := ApprovePairView{
 			Pair: ps.pair, AccessDuration: ps.spec.accessDur,
 			Lifetime: ps.spec.lifetimeLabel, Refresh: ps.spec.refresh,
 			AWSIPLocked:  len(ps.awsSourceIPs) > 0 || ps.awsSourceIP != "",
 			AWSSourceIPs: slices.Clone(ps.awsSourceIPs),
 			AWSSourceIP:  ps.awsSourceIP,
+			Scope:        slices.Clone(ps.scope),
+			Extension:    outcome.Outcome == "extension",
 		}
 		pairViews = append(pairViews, pv)
 	}
@@ -972,22 +1007,25 @@ func (c *memoryCore) ApprovePageView(_ context.Context, requestID string) (*Appr
 	}
 
 	return &ApprovePageView{
-		Terms:        approvalTerms(pr.id, specs),
-		Instance:     c.cfg.Instance,
-		RequestID:    pr.id,
-		ShortID:      shortID(pr.id),
-		State:        pr.state,
-		Reason:       pr.reason,
-		SessionID:    pr.sessionID,
-		SessionShort: shortID(pr.sessionID),
-		Pairs:        append([]grants.Pair(nil), pr.pairs...),
-		PairViews:    pairViews,
-		Lifetime:     pr.lifetime,
-		Refresh:      pr.refresh,
-		PrivateRead:  pr.privateRead,
-		CreatedAt:    pr.createdAt,
-		ExpiresAt:    pr.expiresAt,
-		ExpiresIn:    max(0, pr.expiresAt.Sub(now)),
+		Identity:             identity,
+		ActiveGrants:         activeGrants,
+		ApprovedGrantsActive: approvedGrantsActive,
+		Terms:                c.reviewTermsLocked(pr, specs, identity.EnrollmentExpires),
+		Instance:             c.cfg.Instance,
+		RequestID:            pr.id,
+		ShortID:              shortID(pr.id),
+		State:                pr.state,
+		Reason:               pr.agentReason,
+		SessionID:            pr.sessionID,
+		SessionShort:         shortID(pr.sessionID),
+		Pairs:                append([]grants.Pair(nil), pr.pairs...),
+		PairViews:            pairViews,
+		Lifetime:             pr.lifetime,
+		Refresh:              pr.refresh,
+		PrivateRead:          pr.privateRead,
+		CreatedAt:            pr.createdAt,
+		ExpiresAt:            pr.expiresAt,
+		ExpiresIn:            max(0, pr.expiresAt.Sub(now)),
 	}, nil
 }
 
@@ -1091,7 +1129,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 	// lock that guards grant issuance and config reload.
 	specs := c.approvalSpecsLocked(pr)
 	submitted, hasTerms := ctx.Value(approvalTermsCtxKey{}).(string)
-	if !hasTerms || submitted == "" || submitted != approvalTerms(pr.id, specs) {
+	if !hasTerms || submitted == "" || submitted != c.reviewTermsLocked(pr, specs, c.identityDeadlineLocked(s.principal, now)) {
 		return nil, ErrApprovalTermsChanged
 	}
 
@@ -1398,12 +1436,14 @@ func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error
 	sessions := make([]SessionView, 0, len(c.sessionsByID))
 	for _, s := range c.sessionsByID {
 		sv := SessionView{
-			ID:         s.id,
-			ShortID:    shortID(s.id),
-			Client:     s.client,
-			CreatedAt:  s.createdAt,
-			LastUsedAt: s.lastUsedAt.at(),
-			IdleFor:    max(0, now.Sub(s.lastUsedAt.at())),
+			Identity:         enrollmentView(s.principal, s.maxLeafExpiry, c.identityDeadlineLocked(s.principal, now)),
+			AuthorityExpires: s.deadline,
+			ID:               s.id,
+			ShortID:          shortID(s.id),
+			Client:           s.client,
+			CreatedAt:        s.createdAt,
+			LastUsedAt:       s.lastUsedAt.at(),
+			IdleFor:          max(0, now.Sub(s.lastUsedAt.at())),
 		}
 		for _, gid := range s.grantOrder {
 			if g, ok := s.grants[gid]; ok && !g.revoked {
@@ -1448,6 +1488,7 @@ func grantToView(g *grantState) GrantView {
 		Refreshable:    g.refreshable,
 		AutoApproved:   g.autoApproved,
 		SourceIP:       g.awsSourceIP(),
+		Scope:          slices.Clone(g.hetznerScope),
 	}
 }
 

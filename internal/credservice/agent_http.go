@@ -264,7 +264,7 @@ func writeOperationError(w http.ResponseWriter, err error) int {
 				if status != http.StatusBadRequest {
 					status, code = http.StatusBadGateway, "upstream_unavailable"
 				}
-			case "permission_denied", "no_batch_approver", "manual_approval_unavailable":
+			case "permission_denied", "no_batch_approver":
 			default:
 				status, code = http.StatusBadRequest, "invalid_pairs"
 			}

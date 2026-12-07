@@ -85,6 +85,13 @@ func (m *Manager) admit(r *http.Request, submitting bool) (Identity, *requestFen
 	return identity, fence, err
 }
 
+func enrollmentView(p agentpki.SealedPrincipal, certificate, enrollment time.Time) IdentityView {
+	return IdentityView{
+		Name: p.Name(), Client: p.Client(), Fingerprint: p.LeafSPKIDigest(), KeyType: p.KeyType(),
+		EnrolledAt: p.EnrolledAt(), CertificateExpires: certificate, EnrollmentExpires: enrollment,
+	}
+}
+
 func (c *memoryCore) identityDeadlineLocked(p agentpki.SealedPrincipal, now time.Time) time.Time {
 	client, enabled := c.cfg.Clients[p.Client()]
 	if !enabled || c.cfg.AgentIdentity == nil || p.IssuerSPKIDigest() != c.issuer.SPKI ||

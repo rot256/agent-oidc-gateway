@@ -117,8 +117,8 @@ func signIn(t *testing.T, client *http.Client, baseURL string, auth *stubUIAuth)
 	if strings.Contains(body, "style=") || strings.Contains(body, "<script") {
 		t.Fatalf("login page must not contain inline styles or scripts")
 	}
-	if !strings.Contains(body, "/static/bastion-bg.jpg") || !strings.Contains(body, "Peter van de Velde") {
-		t.Fatalf("login page missing embedded painting and credit")
+	if strings.Contains(body, "<img") || strings.Contains(body, "Peter van de Velde") || !strings.Contains(body, "gw1") {
+		t.Fatalf("unexpected login page: %s", body)
 	}
 	csrf := extractCSRF(t, body)
 	var loginCSRFCookie *http.Cookie
@@ -267,15 +267,14 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 
-	// 0. Embedded painting is served with CSP.
+	// 0. Removed login artwork is unavailable.
 	resp, err := client.Get(ts.URL + "/static/bastion-bg.jpg")
 	if err != nil {
 		t.Fatal(err)
 	}
-	imgBytes, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || len(imgBytes) == 0 || resp.Header.Get("Content-Type") != "image/jpeg" {
-		t.Fatalf("bastion-bg.jpg failed: status=%d ct=%q len=%d", resp.StatusCode, resp.Header.Get("Content-Type"), len(imgBytes))
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("removed painting returned %d, want 404", resp.StatusCode)
 	}
 
 	// 1. Unauthenticated requests to /, /log, /approve/<id>, and POST /revoke/all are gated.
@@ -332,7 +331,7 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 		t.Errorf("sessions page must never list pending requests")
 	}
 
-	// 4. Approve page renders mockup (button reads "Approve") and approves directly on POST.
+	// 4. The review shows the exact permissions and approves directly on POST.
 	resp, apHTML := doGet("/approve/" + res.RequestID)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /approve = %d, want 200", resp.StatusCode)
@@ -343,7 +342,7 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 	if strings.Contains(apHTML, "style=") || strings.Contains(apHTML, "<script") {
 		t.Errorf("approve page must not contain inline styles or scripts")
 	}
-	for _, want := range []string{"<h1>Approval</h1>", "acme/infra", "agent/abc/work", "private", "api.openai.com", ">Approve</button>", ">Decline</button>"} {
+	for _, want := range []string{"<h1>Approve access</h1>", "acme/infra", "agent/abc/work", "Verified repo ID", "api.openai.com", ">Approve 3 permissions</button>", ">Decline</button>"} {
 		if !strings.Contains(apHTML, want) {
 			t.Errorf("approve page missing %q", want)
 		}
@@ -355,7 +354,7 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 		t.Fatalf("continue with bad Origin = %d, want 403", resp.StatusCode)
 	}
 	resp, doneHTML := doPost("/approve/"+res.RequestID+"/continue", approval, ts.URL)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(doneHTML, `<span class="ap-exp">approved</span>`) {
+	if resp.StatusCode != http.StatusOK || !strings.Contains(doneHTML, `<h1>Access approved</h1>`) {
 		t.Fatalf("continue failed: status=%d body=%s", resp.StatusCode, doneHTML)
 	}
 
@@ -394,7 +393,7 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 	if resp.StatusCode != http.StatusMethodNotAllowed {
 		t.Errorf("GET /revoke/grant = %d, want 405", resp.StatusCode)
 	}
-	form := url.Values{"csrf_token": {csrf}, "session_id": {sid}, "grant_id": {gid}}
+	form := url.Values{"csrf_token": {csrf}, "authority_id": {sid}, "grant_id": {gid}}
 	resp, _ = doPost("/revoke/grant", form, "")
 	if resp.StatusCode != http.StatusForbidden {
 		t.Errorf("POST without Origin = %d, want 403", resp.StatusCode)
@@ -531,7 +530,7 @@ func TestUnlockPage_RequiresUILoginAndUnlocksWithAgeKey(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("authenticated locked GET / = %d, want 200", resp.StatusCode)
 	}
-	for _, want := range []string{"Group 1", "satisfied", "Group 2", "needed", `name="passphrase"`, `name="age_key"`, `class="btn primary full"`} {
+	for _, want := range []string{"Key groups (1 of 2 required)", "Group 1", "Ready", "Group 2", "Key missing", `<label for="passphrase">`, `<label for="age_key">`, `class="button primary full"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("unlock page missing %q", want)
 		}
@@ -573,7 +572,7 @@ func TestUnlockPage_RequiresUILoginAndUnlocksWithAgeKey(t *testing.T) {
 	resp, _ = client.Do(reqReady)
 	readyBody, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(readyBody), "<h1>Sessions</h1>") {
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(readyBody), "<h1>Active Agents</h1>") {
 		t.Fatalf("expected Sessions page after unlock, got status=%d", resp.StatusCode)
 	}
 }
@@ -636,7 +635,7 @@ func TestCSRFBindingAndLoginStateReplayProtection(t *testing.T) {
 	}
 
 	// 2. Unauthenticated POSTs to all protected routes return 401.
-	for _, path := range []string{"/revoke/all", "/revoke/session", "/revoke/grant", "/approve/deadbeef/continue", "/approve/deadbeef/decline", "/unlock", "/logout"} {
+	for _, path := range []string{"/revoke/all", "/revoke/identity", "/revoke/grant", "/approve/deadbeef/continue", "/approve/deadbeef/decline", "/unlock", "/logout"} {
 		req, _ := http.NewRequest(http.MethodPost, ts.URL+path, nil)
 		r, _ := client.Do(req)
 		r.Body.Close()
@@ -822,11 +821,11 @@ func TestApproverRoleRestrictionsAndDisallowedRows(t *testing.T) {
 		resp, _ := client.Do(req)
 		b, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(b), "not authorized") {
+		if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(b), messageForbidden) || !strings.Contains(string(b), "/logout") {
 			t.Fatalf("approver GET %s = %d body=%q, want 403 not authorized", p, resp.StatusCode, string(b))
 		}
 	}
-	for _, p := range []string{"/revoke/all", "/revoke/session", "/revoke/grant"} {
+	for _, p := range []string{"/revoke/all", "/revoke/identity", "/revoke/grant"} {
 		req, _ := http.NewRequest(http.MethodPost, ts.URL+p, nil)
 		req.AddCookie(reviewerCookie)
 		resp, _ := client.Do(req)
@@ -857,20 +856,18 @@ func TestApproverRoleRestrictionsAndDisallowedRows(t *testing.T) {
 	if respAp.StatusCode != http.StatusOK {
 		t.Fatalf("approver GET /approve = %d, want 200", respAp.StatusCode)
 	}
-	if !strings.Contains(apHTML, `class="ar lack"`) {
+	if !strings.Contains(apHTML, `class="permission-row blocked"`) {
 		t.Errorf("expected disallowed row with class='ar lack':\n%s", apHTML)
 	}
-	if !strings.Contains(apHTML, `<span class="ar-l">not allowed</span>`) {
+	if !strings.Contains(apHTML, `<span class="pill danger">Not authorized</span>`) {
 		t.Errorf("expected disallowed row labelled 'not allowed':\n%s", apHTML)
 	}
 	if strings.Contains(apHTML, "owner-1") {
 		t.Errorf("approve page must NOT disclose who could approve disallowed rows:\n%s", apHTML)
 	}
-	if !strings.Contains(apHTML, `<button class="btn primary" type="submit" disabled>Approve</button>`) {
-		t.Errorf("expected disabled Approve button when any row is not allowed:\n%s", apHTML)
-	}
-	if !strings.Contains(apHTML, `<button class="btn ghost" type="submit" disabled>Decline</button>`) {
-		t.Errorf("expected disabled Decline button when any row is not allowed:\n%s", apHTML)
+	if strings.Contains(apHTML, "/continue") || strings.Contains(apHTML, "/decline") ||
+		!strings.Contains(apHTML, "All permissions in a request must be decided together.") {
+		t.Errorf("expected an explanation without decision buttons:\n%s", apHTML)
 	}
 
 	// Server-side enforcement: direct POST /continue AND POST /decline MUST return 403!
@@ -923,7 +920,7 @@ func TestApproverRoleRestrictionsAndDisallowedRows(t *testing.T) {
 	okBytes, _ := io.ReadAll(respOk.Body)
 	respOk.Body.Close()
 	okHTML := string(okBytes)
-	if strings.Contains(okHTML, `class="ar lack"`) || strings.Contains(okHTML, `disabled>Approve`) {
+	if strings.Contains(okHTML, `class="permission-row blocked"`) || !strings.Contains(okHTML, ">Approve 1 permission</button>") {
 		t.Errorf("allowed-only request unexpectedly marked disallowed:\n%s", okHTML)
 	}
 	reqOkCont, _ := http.NewRequest(http.MethodPost, ts.URL+"/approve/"+okReq.RequestID+"/continue",
@@ -934,7 +931,7 @@ func TestApproverRoleRestrictionsAndDisallowedRows(t *testing.T) {
 	respOkCont, _ := client.Do(reqOkCont)
 	okContBody, _ := io.ReadAll(respOkCont.Body)
 	respOkCont.Body.Close()
-	if respOkCont.StatusCode != http.StatusOK || !strings.Contains(string(okContBody), `<span class="ap-exp">approved</span>`) {
+	if respOkCont.StatusCode != http.StatusOK || !strings.Contains(string(okContBody), `<h1>Access approved</h1>`) {
 		t.Fatalf("allowed approver POST /continue = %d body=%s, want 200 approved", respOkCont.StatusCode, string(okContBody))
 	}
 	stOK, err := svc.ApprovePageView(context.Background(), okReq.RequestID)
@@ -1040,7 +1037,7 @@ func TestUnlockEmptyPassphrase_InvalidCallbackNoSnapshot_LogHidesPending(t *test
 		}
 	}
 	// Non-pending events like ui_login_succeeded still appear in /log.
-	if !strings.Contains(logHTML, "ui_login_succeeded") {
+	if !strings.Contains(logHTML, "UI sign-in succeeded") {
 		t.Errorf("browser /log missing expected ui_login_succeeded event:\n%s", logHTML)
 	}
 
@@ -1281,7 +1278,7 @@ func TestEndToEndHTTPOIDCProviderLoginGroupsAndApproval(t *testing.T) {
 	respApprove, _ := httpClient.Do(reqApprove)
 	approveBody, _ := io.ReadAll(respApprove.Body)
 	respApprove.Body.Close()
-	if respApprove.StatusCode != http.StatusOK || !strings.Contains(string(approveBody), `<span class="ap-exp">approved</span>`) {
+	if respApprove.StatusCode != http.StatusOK || !strings.Contains(string(approveBody), `<h1>Access approved</h1>`) {
 		t.Fatalf("group approver POST /continue = %d body=%s", respApprove.StatusCode, string(approveBody))
 	}
 	st, err := svc.ApprovePageView(context.Background(), readReq.RequestID)
@@ -1387,7 +1384,7 @@ func TestSessionsViewerSelfRevokeWithoutGatewayRevoke(t *testing.T) {
 	if respSess.StatusCode != http.StatusOK {
 		t.Fatalf("bob GET / = %d, want 200", respSess.StatusCode)
 	}
-	if strings.Contains(sessHTML, "/revoke/all") || strings.Contains(sessHTML, "/revoke/session") {
+	if strings.Contains(sessHTML, "/revoke/all") || strings.Contains(sessHTML, "/revoke/identity") {
 		t.Errorf("bob without gateway:revoke should not see Revoke all / Revoke session buttons:\n%s", sessHTML)
 	}
 	if strings.Contains(sessHTML, gAlice.GrantID) {
@@ -1400,9 +1397,9 @@ func TestSessionsViewerSelfRevokeWithoutGatewayRevoke(t *testing.T) {
 	// Server-side: Bob trying to revoke Alice's grant -> 403.
 	csrf := extractCSRF(t, sessHTML)
 	reqRevAlice, _ := http.NewRequest(http.MethodPost, ts.URL+"/revoke/grant", strings.NewReader(url.Values{
-		"csrf_token": {csrf},
-		"session_id": {r1.SessionID},
-		"grant_id":   {gAlice.GrantID},
+		"csrf_token":   {csrf},
+		"authority_id": {r1.SessionID},
+		"grant_id":     {gAlice.GrantID},
 	}.Encode()))
 	reqRevAlice.AddCookie(bobCookie)
 	reqRevAlice.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -1422,9 +1419,9 @@ func TestSessionsViewerSelfRevokeWithoutGatewayRevoke(t *testing.T) {
 	csrf2 := extractCSRF(t, string(sessBytes2))
 
 	reqRevBob, _ := http.NewRequest(http.MethodPost, ts.URL+"/revoke/grant", strings.NewReader(url.Values{
-		"csrf_token": {csrf2},
-		"session_id": {r1.SessionID},
-		"grant_id":   {gBob.GrantID},
+		"csrf_token":   {csrf2},
+		"authority_id": {r1.SessionID},
+		"grant_id":     {gBob.GrantID},
 	}.Encode()))
 	reqRevBob.AddCookie(bobCookie)
 	reqRevBob.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -1736,17 +1733,17 @@ func TestApprovePageShowsPerPairRealLifetimes(t *testing.T) {
 	page := string(bodyBytes)
 
 	for _, want := range []string{
-		`class="pill life" title="Expires after 48h without use">48h</span>`,
-		`class="pill refresh" title="Each use extends the grant by 48h">refresh</span>`,
-		`class="pill life" title="Expires 30 days after approval">30d</span>`,
-		`class="pill life never" title="Never expires; ends on revocation, session end or restart">never</span>`,
+		`class="pill warning">48h idle</span>`,
+		"Extends on use.",
+		`class="pill">30d fixed</span>`,
+		`class="pill danger">No expiry</span>`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("approve page missing %s", want)
 		}
 	}
-	if strings.Count(page, `class="pill refresh"`) != 1 {
-		t.Error("expected exactly one refresh pill")
+	if strings.Count(page, "Extends on use.") != 1 {
+		t.Error("expected exactly one explanation of idle renewal")
 	}
 	if view, err := svc.ApprovePageView(t.Context(), res.RequestID); err != nil {
 		t.Fatal(err)
@@ -1761,7 +1758,7 @@ func TestApprovePageShowsPerPairRealLifetimes(t *testing.T) {
 	}
 	defer resp.Body.Close()
 	html, _ := io.ReadAll(resp.Body)
-	for _, want := range []string{`title="Never expires; ends on revocation, session end or restart">never</span>`, `title="Expires after 48h without use">48h</span>`, `class="grant-expiry">expires `} {
+	for _, want := range []string{"No expiry", "48h idle", `class="term-inline">Expires `} {
 		if !strings.Contains(string(html), want) {
 			t.Errorf("sessions page missing %s", want)
 		}
@@ -1817,9 +1814,9 @@ func TestAutoApprovedGrantSelfRevokeHiddenAndForbiddenForPolicyNoneUser(t *testi
 	// Obtain a valid session CSRF token from the logout form and attempt POST /revoke/grant.
 	csrf := extractCSRF(t, page)
 	postRev, _ := http.NewRequest(http.MethodPost, ts.URL+"/revoke/grant", strings.NewReader(url.Values{
-		"csrf_token": {csrf},
-		"session_id": {res.SessionID},
-		"grant_id":   {res.GrantID},
+		"csrf_token":   {csrf},
+		"authority_id": {res.SessionID},
+		"grant_id":     {res.GrantID},
 	}.Encode()))
 	postRev.AddCookie(cookie)
 	postRev.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -2007,8 +2004,8 @@ func TestApprovalRepositoryIdentityVisibility(t *testing.T) {
 			}{
 				{"acme/private", !tc.canApprove},
 				{"Acme/Private", tc.canApprove},
-				{"repository ID 1729", tc.canApprove && tc.repoID > 0},
-				{`type="submit">Approve</button>`, tc.canApprove && tc.repoID > 0},
+				{"Verified repo ID 1729", tc.canApprove && tc.repoID > 0},
+				{`type="submit">Approve 1 permission</button>`, tc.canApprove && tc.repoID > 0},
 				{`type="submit">Decline</button>`, tc.canApprove},
 			} {
 				if strings.Contains(html, check.text) != check.want {
@@ -2090,7 +2087,7 @@ func TestUsernameChangeInvalidatesUISessionsAndGrantRefresh(t *testing.T) {
 			t.Errorf("old cookie returned %d, want redirect to login", code)
 		}
 	}
-	if code, page := getPage(newCookie); code != http.StatusOK || !strings.Contains(page, `disabled>Approve</button>`) {
+	if code, page := getPage(newCookie); code != http.StatusOK || !strings.Contains(page, "Not authorized") || strings.Contains(page, "approval_terms") {
 		t.Errorf("new cookie approval page = %d, want 200 with approval disabled", code)
 	}
 	if _, err := svc.ApproveRequest(actorCtx, pending.RequestID, "old-name", nil); !errors.Is(err, credservice.ErrNotAuthorized) {
@@ -2166,9 +2163,9 @@ func TestGrantSelfRevokeFollowsOIDCSubject(t *testing.T) {
 		}
 
 		form := url.Values{
-			"csrf_token": {extractCSRF(t, string(body))},
-			"session_id": {req.SessionID},
-			"grant_id":   {grant.GrantID},
+			"csrf_token":   {extractCSRF(t, string(body))},
+			"authority_id": {req.SessionID},
+			"grant_id":     {grant.GrantID},
 		}
 		post, _ := http.NewRequest(http.MethodPost, ts.URL+"/revoke/grant", strings.NewReader(form.Encode()))
 		post.AddCookie(cookie)

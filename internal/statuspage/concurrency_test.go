@@ -322,13 +322,19 @@ func countAudit(log *auditlog.Logger, msg, requestID string) int {
 }
 
 func stateSpan(state credservice.RequestState) string {
-	return `<span class="ap-exp">` + string(state) + `</span>`
+	headings := map[credservice.RequestState]string{
+		credservice.RequestApproved: "Access approved",
+		credservice.RequestDeclined: "Request declined",
+		credservice.RequestExpired:  "Request expired",
+		credservice.RequestCanceled: "Request canceled",
+	}
+	return "<h1>" + headings[state] + "</h1>"
 }
 
 // TestConcurrencyApproveDeclineSingleWinner races Approve and Decline POSTs,
 // each carrying its own valid CSRF token, on one pending request. Exactly one
 // must win; every other POST must observe the terminal state and fail with
-// 400, and the service state must match the winner.
+// 409, and the service state must match the winner.
 func TestConcurrencyApproveDeclineSingleWinner(t *testing.T) {
 	rounds := concSize(16, 3)
 	const perSide = 6
@@ -380,9 +386,8 @@ func TestConcurrencyApproveDeclineSingleWinner(t *testing.T) {
 		}
 		for i, o := range out {
 			if i != winner {
-				verb := map[string]string{"continue": "approve", "decline": "decline"}[o.action]
-				if o.resp.Code != http.StatusBadRequest || !strings.Contains(o.resp.Body, "Unable to "+verb+" request") {
-					t.Fatalf("round %d: loser #%d %s = %d, want 400 Unable to %s", round, i, o.action, o.resp.Code, verb)
+				if o.resp.Code != http.StatusConflict {
+					t.Fatalf("round %d: loser #%d %s = %d, want 409", round, i, o.action, o.resp.Code)
 				}
 			}
 			// Every response is rendered after its service call returned, so
@@ -444,7 +449,7 @@ func TestConcurrencyManyApprovesSingleGrant(t *testing.T) {
 					switch {
 					case r.Code == http.StatusOK && strings.Contains(r.Body, stateSpan(credservice.RequestApproved)):
 						ok.Add(1)
-					case r.Code == http.StatusBadRequest && strings.Contains(r.Body, "Unable to approve request"):
+					case r.Code == http.StatusConflict && strings.Contains(r.Body, stateSpan(credservice.RequestApproved)):
 						notPending.Add(1)
 					default:
 						other.Add(1)
@@ -481,7 +486,7 @@ func TestConcurrencySessionCSRFTokenSingleUse(t *testing.T) {
 	owner := c.mustLogin(t)
 	other := c.mustLogin(t)
 	form := func(tok string) url.Values {
-		return url.Values{"csrf_token": {tok}, "session_id": {"s_missing"}, "grant_id": {"gr_missing"}}
+		return url.Values{"csrf_token": {tok}, "authority_id": {"s_missing"}, "grant_id": {"gr_missing"}}
 	}
 
 	for round := range rounds {
@@ -505,7 +510,7 @@ func TestConcurrencySessionCSRFTokenSingleUse(t *testing.T) {
 					accepted.Add(1)
 				case r.Code == http.StatusSeeOther:
 					acceptedForeign.Add(1)
-				case r.Code == http.StatusForbidden && strings.Contains(r.Body, "invalid csrf token"):
+				case r.Code == http.StatusForbidden && strings.Contains(r.Body, "Form expired"):
 					rejected.Add(1)
 				}
 			})
@@ -575,7 +580,7 @@ func TestConcurrencyCSRFTokenStoreBounded(t *testing.T) {
 		for _, wt := range toks[s] {
 			for _, tok := range wt {
 				r := c.do(http.MethodPost, "/revoke/grant", cookies[s],
-					url.Values{"csrf_token": {tok}, "session_id": {"s_missing"}, "grant_id": {"gr_missing"}})
+					url.Values{"csrf_token": {tok}, "authority_id": {"s_missing"}, "grant_id": {"gr_missing"}})
 				if r.Code == http.StatusSeeOther {
 					redeemed++
 				}
@@ -770,8 +775,8 @@ func TestConcurrencyRevokeThenAuthorizeFails(t *testing.T) {
 		for i := range agents {
 			wg.Go(func() {
 				<-start
-				form := url.Values{"csrf_token": {toks[i]}, "session_id": {reqs[i].SessionID}}
-				path := "/revoke/session"
+				form := url.Values{"csrf_token": {toks[i]}, "authority_id": {reqs[i].SessionID}}
+				path := "/revoke/identity"
 				if i%2 == 0 {
 					path = "/revoke/grant"
 					form.Set("grant_id", grantIDs[i])
@@ -892,12 +897,12 @@ func TestConcurrencyRevokeAllRacesApprovals(t *testing.T) {
 				if n != 1 {
 					t.Fatalf("round %d: approve #%d = 200 but grant_approved logged %d times", round, i, n)
 				}
-			case http.StatusBadRequest, http.StatusNotFound:
+			case http.StatusConflict, http.StatusNotFound:
 				if n > 1 {
 					t.Fatalf("round %d: approve #%d: grant_approved logged %d times", round, i, n)
 				}
 			default:
-				t.Fatalf("round %d: approve #%d = %d, want 200, 400, or 404", round, i, codes[i])
+				t.Fatalf("round %d: approve #%d = %d, want 200, 409, or 404", round, i, codes[i])
 			}
 			if _, err := svc.AuthorizeSession(ctx, reqs[i].SessionID, reqs[i].Pairs[0]); err == nil {
 				t.Fatalf("round %d: agent %d authorized after revoke-all", round, i)
@@ -1008,7 +1013,7 @@ func TestConcurrencyUnlockRace(t *testing.T) {
 		if goodRedirect.Load() < 1 || unexpected.Load() != 0 {
 			t.Fatalf("round %d: goodRedirect=%d unexpected=%d", round, goodRedirect.Load(), unexpected.Load())
 		}
-		if r := c.do(http.MethodGet, "/", sess, nil); r.Code != http.StatusOK || !strings.Contains(r.Body, "<h1>Sessions</h1>") {
+		if r := c.do(http.MethodGet, "/", sess, nil); r.Code != http.StatusOK || !strings.Contains(r.Body, "<h1>Active Agents</h1>") {
 			t.Fatalf("round %d: GET / after unlock = %d", round, r.Code)
 		}
 	}
@@ -1193,7 +1198,7 @@ func TestTimingSessionCSRFTokenTTL(t *testing.T) {
 		toks := c.mustCSRFTokens(t, sess, "/", 2)
 		post := func(tok string) concResp {
 			return c.do(http.MethodPost, "/revoke/grant", sess,
-				url.Values{"csrf_token": {tok}, "session_id": {"s1"}, "grant_id": {"g1"}})
+				url.Values{"csrf_token": {tok}, "authority_id": {"s1"}, "grant_id": {"g1"}})
 		}
 
 		time.Sleep(csrfTTL - time.Second)
@@ -1201,8 +1206,8 @@ func TestTimingSessionCSRFTokenTTL(t *testing.T) {
 			t.Fatalf("token before TTL = %d %q, want 303", r.Code, r.Body)
 		}
 		time.Sleep(time.Second)
-		if r := post(toks[1]); r.Code != http.StatusForbidden || !strings.Contains(r.Body, "invalid csrf token") {
-			t.Fatalf("token at TTL = %d %q, want 403 invalid csrf token", r.Code, r.Body)
+		if r := post(toks[1]); r.Code != http.StatusForbidden || !strings.Contains(r.Body, "Form expired") {
+			t.Fatalf("token at TTL = %d %q, want 403 Form expired", r.Code, r.Body)
 		}
 	})
 }
@@ -1244,8 +1249,8 @@ func TestTimingLoginTransactionTTL(t *testing.T) {
 			t.Fatalf("callback at TTL = %d, want 400 Sign in expired", r.Code)
 		}
 		r = c.do(http.MethodPost, "/login", nil, url.Values{"csrf_token": {form.csrf()}}, form.cookie(loginCSRFCookieName))
-		if r.Code != http.StatusForbidden || !strings.Contains(r.Body, "invalid csrf token") {
-			t.Fatalf("POST /login with expired form token = %d %q, want 403 invalid csrf token", r.Code, r.Body)
+		if r.Code != http.StatusForbidden || !strings.Contains(r.Body, "Form expired") {
+			t.Fatalf("POST /login with expired form token = %d %q, want 403 Form expired", r.Code, r.Body)
 		}
 
 		// State A was consumed with expiry t0+TTL; once past it, the next
@@ -1275,7 +1280,7 @@ func TestTimingCSRFEvictionUnderRenderBurst(t *testing.T) {
 		sess := c.mustLogin(t)
 		post := func(tok string) concResp {
 			return c.do(http.MethodPost, "/revoke/grant", sess,
-				url.Values{"csrf_token": {tok}, "session_id": {"s1"}, "grant_id": {"g1"}})
+				url.Values{"csrf_token": {tok}, "authority_id": {"s1"}, "grant_id": {"g1"}})
 		}
 		burst := func(n int) []string {
 			toks := make([]string, n)
@@ -1309,8 +1314,8 @@ func TestTimingCSRFEvictionUnderRenderBurst(t *testing.T) {
 		open := c.mustCSRFTokens(t, sess, "/", 1)[0]
 		time.Sleep(time.Second)
 		fresh := burst(maxSessionCSRFTokens)
-		if r := post(open); r.Code != http.StatusForbidden || !strings.Contains(r.Body, "invalid csrf token") {
-			t.Fatalf("open form after %d renders = %d %q, want 403 invalid csrf token", maxSessionCSRFTokens, r.Code, r.Body)
+		if r := post(open); r.Code != http.StatusForbidden || !strings.Contains(r.Body, "Form expired") {
+			t.Fatalf("open form after %d renders = %d %q, want 403 Form expired", maxSessionCSRFTokens, r.Code, r.Body)
 		}
 		for i, tok := range fresh {
 			if r := post(tok); r.Code != http.StatusSeeOther {

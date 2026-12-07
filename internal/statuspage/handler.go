@@ -1,7 +1,6 @@
 package statuspage
 
 import (
-	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -12,26 +11,20 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"html/template"
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
-	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/gitgw/gitpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -117,6 +110,7 @@ type Handler struct {
 	approveTmpl  *template.Template
 	sessionsTmpl *template.Template
 	logTmpl      *template.Template
+	errorTmpl    *template.Template
 
 	loginAEAD cipher.AEAD
 
@@ -128,52 +122,6 @@ type Handler struct {
 // NewHandler constructs the owner status/approval HTTP handler requiring
 // OIDC UI login via auth (§5.6, §10b).
 func NewHandler(svc credservice.Service, auth UIAuthClient, log *auditlog.Logger, instance string, opts ...HandlerOption) *Handler {
-	funcMap := template.FuncMap{
-		"add1": func(i int) int { return i + 1 },
-		"fmtHM": func(t time.Time) string {
-			if t.IsZero() {
-				return "never"
-			}
-			return t.UTC().Format("15:04")
-		},
-		"fmtHMS": func(t time.Time) string {
-			if t.IsZero() {
-				return "—"
-			}
-			return t.UTC().Format("15:04:05")
-		},
-		"fmtDateTime": func(t time.Time) string {
-			if t.IsZero() {
-				return "never"
-			}
-			return t.UTC().Format(time.RFC3339)
-		},
-		"grantPills": func(g credservice.GrantView) lifetimePills {
-			return grantLifetimePills(g.Lifetime, g.AccessDuration, g.Refreshable)
-		},
-		"fmtDur": func(d time.Duration) string {
-			if d < time.Second {
-				return "0 s"
-			}
-			if d < time.Minute {
-				return fmt.Sprintf("%d s", int(d.Seconds()))
-			}
-			if d < time.Hour {
-				return fmt.Sprintf("%d min", int(d.Minutes()))
-			}
-			return fmt.Sprintf("%d h %d min", int(d.Hours()), int(d.Minutes())%60)
-		},
-		"levelClass": func(level string) string {
-			switch strings.ToUpper(level) {
-			case "WARN":
-				return "w"
-			case "ERROR":
-				return "e"
-			default:
-				return "ok"
-			}
-		},
-	}
 
 	var key [32]byte
 	if _, err := rand.Read(key[:]); err != nil {
@@ -194,11 +142,12 @@ func NewHandler(svc credservice.Service, auth UIAuthClient, log *auditlog.Logger
 		log:                 log,
 		instance:            instance,
 		now:                 time.Now,
-		loginTmpl:           template.Must(template.New("login").Funcs(funcMap).Parse(loginPageHTML)),
-		unlockTmpl:          template.Must(template.New("unlock").Funcs(funcMap).Parse(unlockPageHTML)),
-		approveTmpl:         template.Must(template.New("approve").Funcs(funcMap).Parse(approvePageHTML)),
-		sessionsTmpl:        template.Must(template.New("sessions").Funcs(funcMap).Parse(sessionsPageHTML)),
-		logTmpl:             template.Must(template.New("log").Funcs(funcMap).Parse(logPageHTML)),
+		loginTmpl:           loginTemplate,
+		unlockTmpl:          unlockTemplate,
+		approveTmpl:         approveTemplate,
+		sessionsTmpl:        sessionsTemplate,
+		logTmpl:             logTemplate,
+		errorTmpl:           errorTemplate,
 		loginAEAD:           aead,
 		sessions:            make(map[[32]byte]*uiSession),
 		consumedLoginStates: make(map[[32]byte]time.Time),
@@ -219,11 +168,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(statusCSS))
 		return
 	}
-	if r.URL.Path == "/static/bastion-bg.jpg" && r.Method == http.MethodGet {
-		w.Header().Set("Content-Type", "image/jpeg")
-		_, _ = w.Write(bastionBgJPG)
-		return
-	}
 
 	// Unauthenticated login endpoints (§5.6, §10b).
 	switch r.URL.Path {
@@ -234,12 +178,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case http.MethodPost:
 			h.handleStartLogin(w, r)
 		default:
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			h.renderError(w, r, nil, http.StatusMethodNotAllowed, messageMethod)
 		}
 		return
 	case "/login/callback":
 		if r.Method != http.MethodGet {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			h.renderError(w, r, nil, http.StatusMethodNotAllowed, messageMethod)
 			return
 		}
 		h.handleLoginCallback(w, r)
@@ -256,7 +200,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if r.URL.Path == "/logout" {
 		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			h.renderError(w, r, sess, http.StatusMethodNotAllowed, messageMethod)
 			return
 		}
 		h.handleLogout(w, r, sess)
@@ -267,11 +211,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// unlock page and POST /unlock, restricted to cleartext `unlock:` principals (§5.7, §10b, §12a).
 	if h.svc.IsLocked() {
 		if !h.svc.HasUnlock() {
-			http.NotFound(w, r)
+			h.renderError(w, r, sess, http.StatusNotFound, messageNotFound)
 			return
 		}
 		if !h.svc.CanUnlock(sess.sub, sess.groups) {
-			http.Error(w, "not authorized", http.StatusForbidden)
+			h.renderError(w, r, sess, http.StatusForbidden, "Only authorized operators can unlock this gateway.")
 			return
 		}
 		switch r.URL.Path {
@@ -284,9 +228,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				h.handleUnlock(w, r, sess)
 				return
 			}
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			h.renderError(w, r, sess, http.StatusMethodNotAllowed, messageMethod)
 		default:
-			http.NotFound(w, r)
+			h.renderError(w, r, sess, http.StatusNotFound, messageNotFound)
 		}
 		return
 	}
@@ -294,7 +238,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Re-check access using the verified identity and latest groups for this session.
 	groups := sess.groups
 	if !h.svc.CanAccessUI(sess.sub, groups) {
-		http.Error(w, "not authorized", http.StatusForbidden)
+		h.renderError(w, r, sess, http.StatusForbidden, messageForbidden)
 		return
 	}
 
@@ -306,40 +250,40 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/":
 		if r.Method != http.MethodGet {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			h.renderError(w, r, sess, http.StatusMethodNotAllowed, messageMethod)
 			return
 		}
 		if !h.svc.CanViewSessions(sess.sub, groups) {
-			http.Error(w, "not authorized", http.StatusForbidden)
+			h.renderError(w, r, sess, http.StatusForbidden, messageForbidden)
 			return
 		}
 		h.renderSessions(w, r, sess)
 	case "/log":
 		if r.Method != http.MethodGet {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			h.renderError(w, r, sess, http.StatusMethodNotAllowed, messageMethod)
 			return
 		}
 		if !h.svc.CanViewSessions(sess.sub, groups) {
-			http.Error(w, "not authorized", http.StatusForbidden)
+			h.renderError(w, r, sess, http.StatusForbidden, messageForbidden)
 			return
 		}
 		h.renderLog(w, r, sess)
 	case "/revoke/grant":
 		h.handleRevoke(w, r, sess, "grant")
-	case "/revoke/session":
+	case "/revoke/identity":
 		if !h.svc.CanRevokeAll(sess.sub, groups) {
-			http.Error(w, "not authorized", http.StatusForbidden)
+			h.renderError(w, r, sess, http.StatusForbidden, messageForbidden)
 			return
 		}
-		h.handleRevoke(w, r, sess, "session")
+		h.handleRevoke(w, r, sess, "identity")
 	case "/revoke/all":
 		if !h.svc.CanRevokeAll(sess.sub, groups) {
-			http.Error(w, "not authorized", http.StatusForbidden)
+			h.renderError(w, r, sess, http.StatusForbidden, messageForbidden)
 			return
 		}
 		h.handleRevoke(w, r, sess, "all")
 	default:
-		http.NotFound(w, r)
+		h.renderError(w, r, sess, http.StatusNotFound, messageNotFound)
 	}
 }
 
@@ -348,7 +292,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) rejectUnauthenticated(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		if !isUIGETRoute(r.URL.Path) {
-			http.NotFound(w, r)
+			h.renderError(w, r, nil, http.StatusNotFound, messageNotFound)
 			return
 		}
 		next := h.sanitizeNextPath(r.URL.RequestURI())
@@ -359,7 +303,7 @@ func (h *Handler) rejectUnauthenticated(w http.ResponseWriter, r *http.Request) 
 		http.Redirect(w, r, target, http.StatusSeeOther)
 		return
 	}
-	http.Error(w, "unauthorized", http.StatusUnauthorized)
+	h.renderError(w, r, nil, http.StatusUnauthorized, "Sign in again and reopen the page to continue.")
 }
 
 func setSecurityHeaders(w http.ResponseWriter) {
@@ -579,19 +523,19 @@ var errSessionGone = errors.New("session expired")
 // request as unauthenticated; on any failure it writes the response and
 // returns false.
 func (h *Handler) pageCSRFToken(w http.ResponseWriter, r *http.Request, sess *uiSession) (string, bool) {
-	tok, err := h.issueSessionCSRFToken(sess)
+	tok, err := h.issueSessionCSRFToken(sess, false)
 	switch {
 	case err == nil:
 		return tok, true
 	case errors.Is(err, errSessionGone):
 		h.rejectUnauthenticated(w, r)
 	default:
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		h.renderError(w, r, nil, http.StatusInternalServerError, messageUnavailable)
 	}
 	return "", false
 }
 
-func (h *Handler) issueSessionCSRFToken(sess *uiSession) (string, error) {
+func (h *Handler) issueSessionCSRFToken(sess *uiSession, reuseExisting bool) (string, error) {
 	tok, err := randomToken()
 	if err != nil {
 		return "", err
@@ -607,6 +551,13 @@ func (h *Handler) issueSessionCSRFToken(sess *uiSession) (string, error) {
 	for k, exp := range live.csrfTokens {
 		if !now.Before(exp) {
 			delete(live.csrfTokens, k)
+		}
+	}
+	// Error pages only need a logout form. Reuse an existing token so a
+	// rejected submission cannot evict other open forms.
+	if reuseExisting {
+		for token := range live.csrfTokens {
+			return token, nil
 		}
 	}
 	if len(live.csrfTokens) >= maxSessionCSRFTokens {
@@ -738,36 +689,35 @@ func (h *Handler) verifyLoginCSRFToken(w http.ResponseWriter, r *http.Request, s
 }
 
 type loginViewData struct {
-	Host      string
-	Instance  string
-	Locked    bool
-	CSRFToken string
-	Next      string
-	Error     string
+	pageData
+	Host   string
+	Prompt string
+	Next   string
+	Error  string
 }
 
 func (h *Handler) renderLogin(w http.ResponseWriter, r *http.Request, status int, nextPath, errMsg string) {
 	reuseExisting := r.Method == http.MethodGet && r.URL.Path == "/login"
 	tok, err := h.issueLoginCSRFToken(w, r, reuseExisting)
 	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		h.renderError(w, r, nil, http.StatusInternalServerError, messageUnavailable)
 		return
 	}
-	var buf bytes.Buffer
-	if err := h.loginTmpl.Execute(&buf, loginViewData{
-		Host:      h.displayHost(r),
-		Instance:  h.instance,
-		Locked:    h.svc.IsLocked(),
-		CSRFToken: tok,
-		Next:      h.sanitizeNextPath(nextPath),
-		Error:     errMsg,
-	}); err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
+	next := h.sanitizeNextPath(nextPath)
+	prompt := "Sign in to continue."
+	switch {
+	case h.svc.IsLocked():
+		prompt = "The gateway is locked. Sign in to unlock it."
+	case strings.HasPrefix(next, "/approve/"):
+		prompt = "Sign in to review an access request."
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(status)
-	_, _ = w.Write(buf.Bytes())
+	renderPage(w, status, h.loginTmpl, loginViewData{
+		pageData: pageData{Title: "Sign in", Instance: h.instance, CSRFToken: tok},
+		Host:     h.displayHost(r),
+		Prompt:   prompt,
+		Next:     next,
+		Error:    errMsg,
+	})
 }
 
 func (h *Handler) sealLoginCookie(p loginCookiePayload) (string, error) {
@@ -802,36 +752,36 @@ func (h *Handler) openLoginCookie(val string) (loginCookiePayload, bool) {
 
 func (h *Handler) handleStartLogin(w http.ResponseWriter, r *http.Request) {
 	if h.auth == nil {
-		http.Error(w, "login unavailable", http.StatusServiceUnavailable)
+		h.renderError(w, r, nil, http.StatusServiceUnavailable, "Sign in is unavailable. Try again later.")
 		return
 	}
 	if !h.verifyOrigin(r) {
-		http.Error(w, "forbidden: invalid origin", http.StatusForbidden)
+		h.renderError(w, r, nil, http.StatusForbidden, messageFormExpired)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, "bad request", http.StatusBadRequest)
+		h.renderError(w, r, nil, http.StatusBadRequest, messageInvalidForm)
 		return
 	}
 	if !h.verifyLoginCSRFToken(w, r, r.PostForm.Get("csrf_token")) {
-		http.Error(w, "forbidden: invalid csrf token", http.StatusForbidden)
+		h.renderError(w, r, nil, http.StatusForbidden, messageFormExpired)
 		return
 	}
 
 	verifier, challenge, err := idp.GeneratePKCE()
 	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		h.renderError(w, r, nil, http.StatusInternalServerError, messageUnavailable)
 		return
 	}
 	state, err := randomToken()
 	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		h.renderError(w, r, nil, http.StatusInternalServerError, messageUnavailable)
 		return
 	}
 	nonce, err := randomToken()
 	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		h.renderError(w, r, nil, http.StatusInternalServerError, messageUnavailable)
 		return
 	}
 
@@ -852,7 +802,7 @@ func (h *Handler) handleStartLogin(w http.ResponseWriter, r *http.Request) {
 		ExpiresUnix:  exp.Unix(),
 	})
 	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		h.renderError(w, r, nil, http.StatusInternalServerError, messageUnavailable)
 		return
 	}
 
@@ -879,7 +829,7 @@ func (h *Handler) handleStartLogin(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleLoginCallback(w http.ResponseWriter, r *http.Request) {
 	if h.auth == nil {
-		http.Error(w, "login unavailable", http.StatusServiceUnavailable)
+		h.renderError(w, r, nil, http.StatusServiceUnavailable, "Sign in is unavailable. Try again later.")
 		return
 	}
 	txCookie, cookieErr := r.Cookie(loginTxCookieName)
@@ -974,10 +924,10 @@ func (h *Handler) handleLoginCallback(w http.ResponseWriter, r *http.Request) {
 			if h.log != nil {
 				h.log.Warn("ui_login_not_authorized", "sub", principal)
 			}
-			h.renderLogin(w, r, http.StatusForbidden, "/", "not authorized")
+			h.renderLogin(w, r, http.StatusForbidden, "/", "Your account is not authorized to use this gateway.")
 			return
 		}
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		h.renderError(w, r, nil, http.StatusInternalServerError, messageUnavailable)
 		return
 	}
 	if h.log != nil {
@@ -987,17 +937,7 @@ func (h *Handler) handleLoginCallback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request, sess *uiSession) {
-	if !h.verifyOrigin(r) {
-		http.Error(w, "forbidden: invalid origin", http.StatusForbidden)
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4096)
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "bad request", http.StatusBadRequest)
-		return
-	}
-	if !h.verifySessionCSRFToken(sess, r.PostForm.Get("csrf_token")) {
-		http.Error(w, "forbidden: invalid csrf token", http.StatusForbidden)
+	if !h.readActionForm(w, r, sess, 4096) {
 		return
 	}
 	h.clearSession(w, r)
@@ -1008,59 +948,43 @@ func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request, sess *uiS
 }
 
 type unlockViewData struct {
-	Host           string
-	CSRFToken      string
+	pageData
 	Error          string
 	Plan           *config.UnlockPlan
+	GroupsReady    int
 	ShowPassphrase bool
 	ShowAgeKey     bool
 }
 
 func (h *Handler) renderUnlock(w http.ResponseWriter, r *http.Request, sess *uiSession, status int, errMsg string) {
-	tok, ok := h.pageCSRFToken(w, r, sess)
+	if !h.svc.HasUnlock() {
+		h.renderError(w, r, sess, http.StatusNotFound, messageNotFound)
+		return
+	}
+	if !h.svc.CanUnlock(sess.sub, sess.groups) {
+		h.renderError(w, r, sess, http.StatusForbidden, "Only authorized operators can unlock this gateway.")
+		return
+	}
+	page, ok := h.authPage(w, r, sess, "Unlock")
 	if !ok {
 		return
 	}
-	plan := h.svc.UnlockPlan()
-	showPass := true
-	showAge := false
-	if plan != nil {
-		showPass = plan.AcceptsPassphrase
-		showAge = plan.AcceptsAgeKey
-		if !showPass && !showAge {
-			showPass = true
+	page.CanViewSessions = false
+	data := unlockViewData{pageData: page, Error: errMsg, Plan: h.svc.UnlockPlan(), ShowPassphrase: true}
+	if data.Plan != nil {
+		data.ShowAgeKey = data.Plan.AcceptsAgeKey
+		data.ShowPassphrase = data.Plan.AcceptsPassphrase || !data.ShowAgeKey
+		for _, group := range data.Plan.Groups {
+			if group.Satisfied {
+				data.GroupsReady++
+			}
 		}
 	}
-
-	var buf bytes.Buffer
-	if err := h.unlockTmpl.Execute(&buf, unlockViewData{
-		Host:           h.displayHost(r),
-		CSRFToken:      tok,
-		Error:          errMsg,
-		Plan:           plan,
-		ShowPassphrase: showPass,
-		ShowAgeKey:     showAge,
-	}); err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(status)
-	_, _ = w.Write(buf.Bytes())
+	renderPage(w, status, h.unlockTmpl, data)
 }
 
 func (h *Handler) handleUnlock(w http.ResponseWriter, r *http.Request, sess *uiSession) {
-	if !h.verifyOrigin(r) {
-		http.Error(w, "forbidden: invalid origin", http.StatusForbidden)
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, 8192)
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "bad request", http.StatusBadRequest)
-		return
-	}
-	if !h.verifySessionCSRFToken(sess, r.PostForm.Get("csrf_token")) {
-		http.Error(w, "forbidden: invalid csrf token", http.StatusForbidden)
+	if !h.readActionForm(w, r, sess, 8192) {
 		return
 	}
 	pass := r.PostForm.Get("passphrase")
@@ -1078,9 +1002,9 @@ func (h *Handler) handleUnlock(w http.ResponseWriter, r *http.Request, sess *uiS
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		}
-		msg := "Unlock failed"
+		msg := "Unlock failed. Check your passphrase or key and try again."
 		if errors.Is(err, config.ErrEmbeddedIdentityRecipient) {
-			msg = "Unlock failed: " + config.ErrEmbeddedIdentityRecipient.Error()
+			msg = "The decrypted key is not an allowed recipient for this configuration."
 		}
 		h.renderUnlock(w, r, sess, http.StatusForbidden, msg)
 		return
@@ -1088,318 +1012,12 @@ func (h *Handler) handleUnlock(w http.ResponseWriter, r *http.Request, sess *uiS
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
-const approvalTargetError = "Unable to display every requested target"
-
-type approveRow struct {
-	EscapedTarget string
-	Target        string
-	Private       bool
-	IPLocked      bool
-	IPLockLabel   string
-	IPLockTitle   string
-	SourceIP      string
-	PermLabel     string
-	Detail        string
-	Lifetime      lifetimePills
-	Lack          bool
-}
-
-type approveViewData struct {
-	Host           string
-	CSRFToken      string
-	Error          string
-	View           *credservice.ApprovePageView
-	Rows           []approveRow
-	AllAllowed     bool
-	CanApprove     bool
-	TargetsVisible bool
-}
-
-func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiSession) {
-	rest := strings.TrimPrefix(r.URL.Path, "/approve/")
-	parts := strings.Split(rest, "/")
-	if len(parts) == 0 || parts[0] == "" {
-		http.NotFound(w, r)
-		return
-	}
-	reqID := parts[0]
-
-	switch len(parts) {
-	case 1:
-		if r.Method != http.MethodGet {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		h.renderApprove(w, r, sess, reqID, http.StatusOK, "")
-	case 2:
-		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		if !h.verifyOrigin(r) {
-			http.Error(w, "forbidden: invalid origin", http.StatusForbidden)
-			return
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, 4096)
-		if err := r.ParseForm(); err != nil {
-			http.Error(w, "bad request", http.StatusBadRequest)
-			return
-		}
-		if !h.verifySessionCSRFToken(sess, r.PostForm.Get("csrf_token")) {
-			http.Error(w, "forbidden: invalid csrf token", http.StatusForbidden)
-			return
-		}
-
-		groups := sess.groups
-		actCtx := h.actorCtx(r, sess)
-		switch parts[1] {
-		case "continue":
-			view, err := h.svc.ApprovePageView(r.Context(), reqID)
-			if err != nil {
-				if errors.Is(err, credservice.ErrRequestNotFound) {
-					http.NotFound(w, r)
-					return
-				}
-				http.Error(w, "internal error", http.StatusInternalServerError)
-				return
-			}
-			for _, pair := range view.Pairs {
-				if _, ok := pairToApproveRow(pair, lifetimePills{}); !ok {
-					http.Error(w, approvalTargetError, http.StatusBadRequest)
-					return
-				}
-			}
-			if !completePairViews(view) {
-				http.Error(w, "permission lifetime unavailable", http.StatusServiceUnavailable)
-				return
-			}
-			actCtx = credservice.WithApprovalTerms(actCtx, r.PostForm.Get("approval_terms"))
-			if _, err := h.svc.ApproveRequest(actCtx, reqID, sess.sub, groups); err != nil {
-				if errors.Is(err, credservice.ErrApprovalTermsChanged) {
-					h.renderApprove(w, r, sess, reqID, http.StatusConflict, "Approval terms changed. Reload the page before approving.")
-					return
-				}
-				if errors.Is(err, credservice.ErrRequestNotFound) {
-					http.NotFound(w, r)
-					return
-				}
-				if errors.Is(err, credservice.ErrNotAuthorized) {
-					http.Error(w, "not authorized", http.StatusForbidden)
-					return
-				}
-				h.renderApprove(w, r, sess, reqID, http.StatusBadRequest, "Unable to approve request")
-				return
-			}
-			h.renderApprove(w, r, sess, reqID, http.StatusOK, "")
-		case "decline":
-			if err := h.svc.DeclineRequest(actCtx, reqID, sess.sub, groups); err != nil {
-				if errors.Is(err, credservice.ErrRequestNotFound) {
-					http.NotFound(w, r)
-					return
-				}
-				if errors.Is(err, credservice.ErrNotAuthorized) {
-					http.Error(w, "not authorized", http.StatusForbidden)
-					return
-				}
-				h.renderApprove(w, r, sess, reqID, http.StatusBadRequest, "Unable to decline request")
-				return
-			}
-			h.renderApprove(w, r, sess, reqID, http.StatusOK, "")
-		default:
-			http.NotFound(w, r)
-		}
-	default:
-		http.NotFound(w, r)
-	}
-}
-
-func completePairViews(view *credservice.ApprovePageView) bool {
-	return slices.EqualFunc(view.PairViews, view.Pairs, func(p credservice.ApprovePairView, pair grants.Pair) bool {
-		return p.Pair == pair && (p.Lifetime == "never" || p.AccessDuration > 0)
-	})
-}
-
-func (h *Handler) renderApprove(w http.ResponseWriter, r *http.Request, sess *uiSession, reqID string, status int, errMsg string) {
-	view, err := h.svc.ApprovePageView(r.Context(), reqID)
-	if err != nil {
-		if errors.Is(err, credservice.ErrRequestNotFound) {
-			http.NotFound(w, r)
-			return
-		}
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	tok, ok := h.pageCSRFToken(w, r, sess)
-	if !ok {
-		return
-	}
-
-	groups := sess.groups
-	pairViews := view.PairViews
-	if !completePairViews(view) {
-		http.Error(w, "permission lifetime unavailable", http.StatusServiceUnavailable)
-		return
-	}
-
-	rows := make([]approveRow, 0, len(pairViews))
-	allAllowed, allVerified := true, true
-	targetsVisible := true
-	for i, pair := range view.Pairs {
-		pv := pairViews[i]
-		row, ok := pairToApproveRow(pair, grantLifetimePills(pv.Lifetime, pv.AccessDuration, pv.Refresh))
-		if !ok {
-			targetsVisible = false
-			errMsg = approvalTargetError
-			row.Target = "Unavailable"
-		}
-		// Show code-point differences that can look identical in the browser.
-		if strings.ContainsFunc(row.Target, func(r rune) bool { return r >= utf8.RuneSelf }) {
-			row.EscapedTarget = strconv.QuoteToASCII(row.Target)
-		}
-		if !h.svc.CanApprovePair(sess.sub, groups, pair) {
-			row.Lack = true
-			allAllowed = false
-			if pv.AWSIPLocked || len(pv.AWSSourceIPs) > 0 || pv.AWSSourceIP != "" {
-				row.IPLocked = true
-				row.IPLockTitle = "Credentials are IP-restricted"
-			}
-		} else {
-			if len(pv.AWSSourceIPs) > 0 {
-				row.IPLocked = true
-				row.IPLockLabel, row.IPLockTitle = formatIPLockPill(pv.AWSSourceIPs)
-			} else if pv.AWSIPLocked && pv.AWSSourceIP == "" {
-				row.IPLocked = true
-				row.IPLockTitle = "Credentials restricted to configured source CIDRs"
-			}
-			row.SourceIP = pv.AWSSourceIP
-			if pv.RepoFullName != "" && ok {
-				// Keep any branch or PR suffix in the full approval target.
-				row.Target = pv.RepoFullName + strings.TrimPrefix(row.Target, pair.Target.Owner+"/"+pair.Target.Repo)
-				if pv.RepoID > 0 {
-					row.Target += fmt.Sprintf(" (repository ID %d)", pv.RepoID)
-				} else {
-					row.Target += " (repository identity unverified)"
-					row.Lack = true
-					allVerified = false
-				}
-			}
-		}
-		rows = append(rows, row)
-	}
-
-	var buf bytes.Buffer
-	if err := h.approveTmpl.Execute(&buf, approveViewData{
-		Host:           h.displayHost(r),
-		CSRFToken:      tok,
-		Error:          errMsg,
-		View:           view,
-		Rows:           rows,
-		AllAllowed:     allAllowed,
-		CanApprove:     allAllowed && allVerified,
-		TargetsVisible: targetsVisible,
-	}); err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(status)
-	_, _ = w.Write(buf.Bytes())
-}
-
-type sessionsViewData struct {
-	Host         string
-	CSRFToken    string
-	Snapshot     *credservice.StatusSnapshot
-	CanRevokeAll bool
-}
-
-func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *uiSession) {
-	snap, err := h.svc.StatusSnapshot(h.actorCtx(r, sess))
-	if err != nil {
-		if errors.Is(err, credservice.ErrLocked) && h.svc.HasUnlock() {
-			h.renderUnlock(w, r, sess, http.StatusOK, "")
-			return
-		}
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	tok, ok := h.pageCSRFToken(w, r, sess)
-	if !ok {
-		return
-	}
-
-	var buf bytes.Buffer
-	if err := h.sessionsTmpl.Execute(&buf, sessionsViewData{
-		Host:         h.displayHost(r),
-		CSRFToken:    tok,
-		Snapshot:     snap,
-		CanRevokeAll: h.svc.CanRevokeAll(sess.sub, sess.groups),
-	}); err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(buf.Bytes())
-}
-
-type logViewData struct {
-	Host      string
-	Instance  string
-	CSRFToken string
-	Logs      []auditlog.Entry
-}
-
-func (h *Handler) renderLog(w http.ResponseWriter, r *http.Request, sess *uiSession) {
-	snap, err := h.svc.StatusSnapshot(r.Context())
-	if err != nil {
-		if errors.Is(err, credservice.ErrLocked) && h.svc.HasUnlock() {
-			h.renderUnlock(w, r, sess, http.StatusOK, "")
-			return
-		}
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	tok, ok := h.pageCSRFToken(w, r, sess)
-	if !ok {
-		return
-	}
-	var logs []auditlog.Entry
-	if h.log != nil {
-		logs = filterLogForUI(h.log.Tail())
-		slices.Reverse(logs)
-	}
-	var buf bytes.Buffer
-	if err := h.logTmpl.Execute(&buf, logViewData{
-		Host:      h.displayHost(r),
-		Instance:  snap.Instance,
-		CSRFToken: tok,
-		Logs:      logs,
-	}); err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(buf.Bytes())
-}
-
 func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiSession, kind string) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		h.renderError(w, r, sess, http.StatusMethodNotAllowed, messageMethod)
 		return
 	}
-	if !h.verifyOrigin(r) {
-		http.Error(w, "forbidden: invalid origin", http.StatusForbidden)
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4096)
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "bad request", http.StatusBadRequest)
-		return
-	}
-	if !h.verifySessionCSRFToken(sess, r.PostForm.Get("csrf_token")) {
-		http.Error(w, "forbidden: invalid csrf token", http.StatusForbidden)
+	if !h.readActionForm(w, r, sess, 4096) {
 		return
 	}
 
@@ -1407,33 +1025,33 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 	actCtx := h.actorCtx(r, sess)
 	switch kind {
 	case "grant":
-		sid := r.PostForm.Get("session_id")
+		sid := r.PostForm.Get("authority_id")
 		gid := r.PostForm.Get("grant_id")
 		if err := h.svc.RevokeGrant(actCtx, sid, gid, sess.sub, groups); err != nil && !errors.Is(err, credservice.ErrGrantNotFound) {
 			if errors.Is(err, credservice.ErrNotAuthorized) {
-				http.Error(w, "not authorized", http.StatusForbidden)
+				h.renderError(w, r, sess, http.StatusForbidden, "Your account cannot revoke these grants.")
 				return
 			}
-			http.Error(w, "revoke failed", http.StatusInternalServerError)
+			h.renderError(w, r, sess, http.StatusInternalServerError, "The gateway could not revoke access. Try again.")
 			return
 		}
-	case "session":
-		sid := r.PostForm.Get("session_id")
+	case "identity":
+		sid := r.PostForm.Get("authority_id")
 		if err := h.svc.RevokeSession(actCtx, sid, sess.sub, groups); err != nil && !errors.Is(err, credservice.ErrGrantNotFound) {
 			if errors.Is(err, credservice.ErrNotAuthorized) {
-				http.Error(w, "not authorized", http.StatusForbidden)
+				h.renderError(w, r, sess, http.StatusForbidden, "Your account cannot revoke these grants.")
 				return
 			}
-			http.Error(w, "revoke failed", http.StatusInternalServerError)
+			h.renderError(w, r, sess, http.StatusInternalServerError, "The gateway could not revoke access. Try again.")
 			return
 		}
 	case "all":
 		if _, err := h.svc.RevokeAll(actCtx, sess.sub, groups); err != nil {
 			if errors.Is(err, credservice.ErrNotAuthorized) {
-				http.Error(w, "not authorized", http.StatusForbidden)
+				h.renderError(w, r, sess, http.StatusForbidden, "Your account cannot revoke these grants.")
 				return
 			}
-			http.Error(w, "revoke failed", http.StatusInternalServerError)
+			h.renderError(w, r, sess, http.StatusInternalServerError, "The gateway could not revoke access. Try again.")
 			return
 		}
 	}
@@ -1442,8 +1060,10 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte("revoked\n"))
+	page, ok := h.authPage(w, r, sess, "Grant revoked")
+	if ok {
+		renderPage(w, http.StatusOK, h.errorTmpl, errorViewData{pageData: page})
+	}
 }
 
 // uiAllowedLogEvents is the core part of the explicit allowlist of audit
@@ -1454,6 +1074,8 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 // dropped so `/log` never acts as a pending-request discovery channel (§5.2,
 // §10b).
 var uiAllowedLogEvents = map[string]struct{}{
+	"config_reload_failed":        {},
+	"config_reloaded":             {},
 	"agent_cert_reload_failed":    {},
 	"agent_cert_reloaded":         {},
 	"agent_listener_started":      {},
@@ -1526,100 +1148,4 @@ func filterLogForUI(entries []auditlog.Entry) []auditlog.Entry {
 		out = append(out, e)
 	}
 	return out
-}
-
-type lifetimePills struct {
-	Label        string
-	Title        string
-	Refresh      bool
-	RefreshTitle string
-	Never        bool
-}
-
-func grantLifetimePills(label string, duration time.Duration, refresh bool) lifetimePills {
-	if label == "never" {
-		return lifetimePills{Label: "never", Title: "Never expires; ends on revocation, session end or restart", Never: true}
-	}
-	if duration == 0 {
-		return lifetimePills{}
-	}
-	if label == "" || label == "default" {
-		label = duration.String()
-		if duration%time.Hour == 0 {
-			label = fmt.Sprintf("%dh", duration/time.Hour)
-		} else if duration%time.Minute == 0 {
-			label = fmt.Sprintf("%dm", duration/time.Minute)
-		}
-	}
-	spoken := label
-	if days, ok := strings.CutSuffix(label, "d"); ok {
-		switch days {
-		case "1":
-			spoken = "1 day"
-		default:
-			spoken = days + " days"
-		}
-	}
-	title := "Expires " + spoken + " after approval"
-	if refresh {
-		title = "Expires after " + spoken + " without use"
-	}
-	return lifetimePills{Label: label, Title: title, Refresh: refresh, RefreshTitle: "Each use extends the grant by " + label}
-}
-
-func formatIPLockPill(cidrs []string) (label, title string) {
-	full := strings.Join(cidrs, ", ")
-	title = "Credentials restricted to configured source CIDRs: " + full
-	if len(cidrs) <= 2 && len(full) <= 44 {
-		return full, title
-	}
-	if len(cidrs) > 2 && len(cidrs[0])+2+len(cidrs[1]) <= 40 {
-		return fmt.Sprintf("%s, %s, +%d more", cidrs[0], cidrs[1], len(cidrs)-2), title
-	}
-	return fmt.Sprintf("%s, +%d more", cidrs[0], len(cidrs)-1), title
-}
-
-func pairToApproveRow(p grants.Pair, lifetime lifetimePills) (approveRow, bool) {
-	row := approveRow{Lifetime: lifetime}
-
-	switch p.Target.Kind {
-	case grants.TargetRepo, grants.TargetRepoBranch, grants.TargetRepoPR:
-		row.Target = githubpolicy.ApproveRow(p.Target)
-	case grants.TargetBox:
-		row.Target, row.Detail = sshpolicy.ApproveRow(p.Target)
-	case grants.TargetAWS:
-		row.Target = aws.ApproveRow(p.Target.AWS)
-	case grants.TargetDestination:
-		row.Target = secretpolicy.ApproveRow(p.Target)
-	case grants.TargetCloudflare:
-		row.Target = cloudflare.ApproveRow(p.Target)
-	case grants.TargetHetznerProject, grants.TargetHCloudDNS:
-		row.Target = hetznerpolicy.ApproveRow(p.Target)
-	case grants.TargetNone:
-		row.Target, row.Detail = sshpolicy.ApproveRow(p.Target)
-	default:
-		return row, false
-	}
-
-	switch {
-	case githubpolicy.IsPermission(p.Permission):
-		row.PermLabel, row.Private = githubpolicy.PermLabel(p.Permission)
-	case p.Permission == sshpolicy.PermSignCommit:
-		row.PermLabel = sshpolicy.SignCommitLabel
-	case p.Permission == secretpolicy.PermTokenUse:
-		row.PermLabel = secretpolicy.PermLabel
-	default:
-		if strings.HasPrefix(p.Permission, sshpolicy.PermissionPrefix) {
-			var account string
-			var hasAccount bool
-			row.PermLabel, account, hasAccount = sshpolicy.PermLabel(p.Permission)
-			if hasAccount {
-				row.Detail = account
-			}
-		} else {
-			row.PermLabel = p.Permission
-		}
-	}
-
-	return row, p.Target.Kind == grants.TargetNone || strings.TrimSpace(row.Target) != ""
 }

@@ -93,7 +93,7 @@ func TestE2E_PocketID_And_Keycloak(t *testing.T) {
 		ctx, cancel := newHeadlessBrowser(t, pki)
 		defer cancel()
 		signInViaKeycloak(t, ctx, f.uiOrigin+"/", f.uiOrigin, kc.username, kc.password)
-		waitForBodyText(t, ctx, "Sessions", 10*time.Second)
+		waitForBodyText(t, ctx, "Active Agents", 10*time.Second)
 		issued, cert := f.enroll(t, f.agent(t, nil), enrolled.Token)
 		var renewed enroll.RenewResponse
 		f.expect(t, f.agent(t, cert), enroll.RouteRenew, "", enroll.RenewRequest{}, http.StatusOK, &renewed)

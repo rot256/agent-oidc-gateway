@@ -18,6 +18,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
@@ -33,13 +34,19 @@ type approvalTargetService struct {
 func (s *approvalTargetService) ApprovePageView(context.Context, string) (*credservice.ApprovePageView, error) {
 	pairs := []grants.Pair{{Permission: "sign:commit"}, s.pair}
 	view := &credservice.ApprovePageView{
+		Identity:  testReviewIdentity(),
+		Terms:     "ab12",
 		RequestID: "req",
 		State:     credservice.RequestPending,
 		Pairs:     pairs,
 	}
 	if !s.omitLifetime {
 		for _, pair := range pairs {
-			view.PairViews = append(view.PairViews, credservice.ApprovePairView{Pair: pair, AccessDuration: time.Hour})
+			pv := credservice.ApprovePairView{Pair: pair, AccessDuration: time.Hour}
+			if githubpolicy.IsPermission(pair.Permission) {
+				pv.RepoFullName, pv.RepoID = pair.Target.Owner+"/"+pair.Target.Repo, 12
+			}
+			view.PairViews = append(view.PairViews, pv)
 		}
 	}
 	return view, nil
@@ -60,7 +67,7 @@ func TestApprovePageRendersEveryTargetKind(t *testing.T) {
 		target     grants.Target
 		want       string
 	}{
-		grants.TargetNone:        {{"sign:commit", grants.Target{}, "commit signing"}},
+		grants.TargetNone:        {{"sign:commit", grants.Target{}, ""}},
 		grants.TargetRepo:        {{"github:read", grants.Target{Owner: "acme", Repo: "infra"}, "acme/infra"}},
 		grants.TargetRepoBranch:  {{"github:write", grants.Target{Owner: "acme", Repo: "infra", Branch: "feature"}, "acme/infra@feature"}},
 		grants.TargetRepoPR:      {{"github:merge", grants.Target{Owner: "acme", Repo: "infra", PR: 42}, "acme/infra#42"}},
@@ -89,8 +96,8 @@ func TestApprovePageRendersEveryTargetKind(t *testing.T) {
 				h, cookie := newApprovalTargetHandler(t, svc)
 				got := getApprovalTargetPage(h, cookie)
 				body := html.UnescapeString(got.Body.String())
-				if got.Code != http.StatusOK || !strings.Contains(body, `class="ar-n">`+tc.want+"</span>") ||
-					!strings.Contains(body, `class="btn primary" type="submit">Approve</button>`) {
+				if got.Code != http.StatusOK || !strings.Contains(body, tc.want) ||
+					!strings.Contains(body, `type="submit">Approve 2 permissions</button>`) {
 					t.Fatalf("approval page does not display an approvable target %q: %d %s", tc.want, got.Code, body)
 				}
 			})
@@ -107,8 +114,8 @@ func TestApprovePageRejectsInvisibleTarget(t *testing.T) {
 
 			svc.pair.Target = grants.Target{Kind: kind}
 			got := getApprovalTargetPage(h, cookie)
-			if got.Code != http.StatusOK || !strings.Contains(got.Body.String(), approvalTargetError) ||
-				strings.Contains(got.Body.String(), ">Approve</button>") {
+			if got.Code != http.StatusServiceUnavailable || !strings.Contains(got.Body.String(), approvalTargetError) ||
+				strings.Contains(got.Body.String(), "approval_terms") || strings.Contains(got.Body.String(), "/decline") {
 				t.Fatalf("approval page did not fail closed: %d %s", got.Code, got.Body)
 			}
 			post := httptest.NewRequest(http.MethodPost, "https://ui.example.internal/approve/req/continue",
@@ -118,7 +125,7 @@ func TestApprovePageRejectsInvisibleTarget(t *testing.T) {
 			post.AddCookie(cookie)
 			resp := httptest.NewRecorder()
 			h.ServeHTTP(resp, post)
-			if resp.Code != http.StatusBadRequest || svc.approved {
+			if resp.Code != http.StatusServiceUnavailable || svc.approved {
 				t.Fatalf("approval POST did not fail closed: %d %s", resp.Code, resp.Body)
 			}
 		})
@@ -163,7 +170,7 @@ func TestApprovePageDistinguishesUnicodeBranchSpellings(t *testing.T) {
 			if res.Code != http.StatusOK || !strings.Contains(body, "acme/infra@"+tc.branch) {
 				t.Fatalf("approval page does not display raw branch %q: %d %s", tc.branch, res.Code, body)
 			}
-			const marker = `<code class="ar-escaped">`
+			const marker = `Escaped target <code>`
 			if tc.escaped == "" {
 				if strings.Contains(body, marker) {
 					t.Fatal("ASCII target has an escaped duplicate")
@@ -179,7 +186,7 @@ func TestApprovePageRefusesMissingPairLifetime(t *testing.T) {
 	svc := &approvalTargetService{omitLifetime: true, pair: grants.Pair{Permission: "github:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "infra"}}}
 	h, cookie := newApprovalTargetHandler(t, svc)
 	resp := getApprovalTargetPage(h, cookie)
-	if resp.Code != http.StatusServiceUnavailable || strings.Contains(resp.Body.String(), ">Approve<") {
+	if resp.Code != http.StatusServiceUnavailable || strings.Contains(resp.Body.String(), "approval_terms") || !strings.Contains(resp.Body.String(), approvalDetailsMissing) {
 		t.Fatalf("missing pair metadata rendered approval controls: %d %s", resp.Code, resp.Body)
 	}
 }
@@ -200,6 +207,7 @@ func (s *awsIPLockApprovalService) ApprovePageView(context.Context, string) (*cr
 		terms = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	}
 	return &credservice.ApprovePageView{
+		Identity:  testReviewIdentity(),
 		Terms:     terms,
 		RequestID: "req",
 		State:     credservice.RequestPending,
@@ -218,7 +226,7 @@ func (s *awsIPLockApprovalService) CanApprovePair(string, []string, grants.Pair)
 	return s.canApprove
 }
 
-func TestApprovePageRendersAWSIPLockPills(t *testing.T) {
+func TestApprovePageRendersAWSIPRestrictions(t *testing.T) {
 	const testDigest = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
 	cases := []struct {
 		name        string
@@ -235,35 +243,35 @@ func TestApprovePageRendersAWSIPLockPills(t *testing.T) {
 			wantContain: []string{
 				`name="approval_terms" value="` + testDigest + `"`,
 			},
-			wantAbsent: []string{"ip-locked", "(agent-reported)"},
+			wantAbsent: []string{"Allowed IPs", "Agent-reported IP"},
 		},
 		{
 			name:       "static source_ips short authorized",
 			sourceIPs:  []string{"93.184.216.0/24"},
 			canApprove: true,
 			wantContain: []string{
-				`class="pill iplock" title="Credentials restricted to configured source CIDRs: 93.184.216.0/24">ip-locked 93.184.216.0/24</span>`,
+				`Allowed IPs <code>93.184.216.0/24</code>`,
 				`name="approval_terms" value="` + testDigest + `"`,
 			},
-			wantAbsent: []string{`class="pill ok"`, "(agent-reported)"},
+			wantAbsent: []string{`class="pill ok"`, "Agent-reported IP"},
 		},
 		{
-			name:       "static source_ips long abbreviated with full tooltip",
+			name:       "static source_ips shown in full",
 			sourceIPs:  []string{"1.1.1.0/24", "8.8.8.0/24", "93.184.216.0/24", "2606:2800:220::/48"},
 			canApprove: true,
 			wantContain: []string{
-				`class="pill iplock" title="Credentials restricted to configured source CIDRs: 1.1.1.0/24, 8.8.8.0/24, 93.184.216.0/24, 2606:2800:220::/48">ip-locked 1.1.1.0/24, 8.8.8.0/24, &#43;2 more</span>`,
+				`Allowed IPs <code>1.1.1.0/24, 8.8.8.0/24, 93.184.216.0/24, 2606:2800:220::/48</code>`,
 			},
-			wantAbsent: []string{`class="pill ok"`, "(agent-reported)"},
+			wantAbsent: []string{`class="pill ok"`, "Agent-reported IP"},
 		},
 		{
 			name:       "agent-reported only authorized",
 			sourceIP:   "93.184.216.34",
 			canApprove: true,
 			wantContain: []string{
-				`class="pill ip" title="Credentials restricted to this agent-reported IP address">ip 93.184.216.34 (agent-reported)</span>`,
+				`Agent-reported IP <code>93.184.216.34</code> (unverified)`,
 			},
-			wantAbsent: []string{"ip-locked"},
+			wantAbsent: []string{"Allowed IPs"},
 		},
 		{
 			name:       "ceiling plus agent-reported ipv6 authorized",
@@ -271,8 +279,8 @@ func TestApprovePageRendersAWSIPLockPills(t *testing.T) {
 			sourceIP:   "2606:2800:220::7",
 			canApprove: true,
 			wantContain: []string{
-				`class="pill iplock" title="Credentials restricted to configured source CIDRs: 93.184.216.0/24, 2606:2800:220::/48">ip-locked 93.184.216.0/24, 2606:2800:220::/48</span>`,
-				`class="pill ip" title="Credentials restricted to this agent-reported IP address">ip 2606:2800:220::7 (agent-reported)</span>`,
+				`Allowed IPs <code>93.184.216.0/24, 2606:2800:220::/48</code>`,
+				`Agent-reported IP <code>2606:2800:220::7</code> (unverified)`,
 			},
 			wantAbsent: []string{`class="pill ok"`},
 		},
@@ -281,7 +289,7 @@ func TestApprovePageRendersAWSIPLockPills(t *testing.T) {
 			sourceIPs:  []string{"93.184.216.0/24", "2606:2800:220::/48"},
 			canApprove: false,
 			wantContain: []string{
-				`class="pill iplock" title="Credentials are IP-restricted">ip-locked</span>`,
+				"Credentials are IP-restricted.",
 			},
 			wantAbsent: []string{
 				"93.184.216.0/24",
@@ -295,11 +303,11 @@ func TestApprovePageRendersAWSIPLockPills(t *testing.T) {
 			sourceIP:   "93.184.216.34",
 			canApprove: false,
 			wantContain: []string{
-				`class="pill iplock" title="Credentials are IP-restricted">ip-locked</span>`,
+				"Credentials are IP-restricted.",
 			},
 			wantAbsent: []string{
 				"93.184.216.34",
-				"(agent-reported)",
+				"Agent-reported IP",
 				"approval_terms",
 				testDigest,
 			},
@@ -310,12 +318,12 @@ func TestApprovePageRendersAWSIPLockPills(t *testing.T) {
 			sourceIP:   "93.184.216.34",
 			canApprove: false,
 			wantContain: []string{
-				`class="pill iplock" title="Credentials are IP-restricted">ip-locked</span>`,
+				"Credentials are IP-restricted.",
 			},
 			wantAbsent: []string{
 				"93.184.216.0/24",
 				"93.184.216.34",
-				"(agent-reported)",
+				"Agent-reported IP",
 				"approval_terms",
 				testDigest,
 			},
@@ -397,7 +405,7 @@ func TestApprovePageAWSAgentSourceIPDigestEnforcement(t *testing.T) {
 
 	h := NewHandler(svc, &stubUIAuth{}, nil, "test")
 
-	// Unauthorized signed-in viewer sees bare ip-locked, never the IP, ceiling CIDR, or approval_terms digest.
+	// Unauthorized signed-in viewer sees the general IP restriction, never the IP, ceiling CIDR, or approval_terms digest.
 	wUnauth := httptest.NewRecorder()
 	if err := h.createSession(wUnauth, "https://idp.example.com", idp.User{Sub: "viewer-only"}); err != nil {
 		t.Fatal(err)
@@ -410,10 +418,10 @@ func TestApprovePageAWSAgentSourceIPDigestEnforcement(t *testing.T) {
 		t.Fatalf("GET approve (unauthorized): %d %s", unauthResp.Code, unauthResp.Body)
 	}
 	unauthBody := unauthResp.Body.String()
-	if !strings.Contains(unauthBody, `class="pill iplock" title="Credentials are IP-restricted">ip-locked</span>`) {
-		t.Fatalf("unauthorized viewer missing neutral bare ip-locked pill:\n%s", unauthBody)
+	if !strings.Contains(unauthBody, "Credentials are IP-restricted.") {
+		t.Fatalf("unauthorized viewer missing neutral the general IP restriction pill:\n%s", unauthBody)
 	}
-	for _, secret := range []string{"93.184.216", "(agent-reported)", "approval_terms"} {
+	for _, secret := range []string{"93.184.216", "Agent-reported IP", "approval_terms"} {
 		if strings.Contains(unauthBody, secret) {
 			t.Fatalf("unauthorized viewer leaked %q:\n%s", secret, unauthBody)
 		}
@@ -433,7 +441,7 @@ func TestApprovePageAWSAgentSourceIPDigestEnforcement(t *testing.T) {
 		t.Fatalf("GET approve: %d %s", getResp.Code, getResp.Body)
 	}
 	body := getResp.Body.String()
-	for _, want := range []string{">ip-locked 93.184.216.0/24</span>", ">ip 93.184.216.34 (agent-reported)</span>"} {
+	for _, want := range []string{"Allowed IPs <code>93.184.216.0/24</code>", "Agent-reported IP <code>93.184.216.34</code> (unverified)"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("GET approve missing %q\n%s", want, body)
 		}

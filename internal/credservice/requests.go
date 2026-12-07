@@ -343,8 +343,19 @@ func validReason(reason string) bool {
 	})
 }
 
-func manualUnavailable(bad *batchError, item requestPair) {
-	bad.add(item.index, item.pair.Permission, "manual_approval_unavailable", "This pair requires human approval, which is not available yet.", "Use an approval-free pair from capabilities or ask the gateway owner.")
+func checkBatchApprover(cfg *config.Config, manual []requestPair, bad *batchError) {
+	if len(manual) == 0 {
+		return
+	}
+	pairs := make([]grants.Pair, 0, len(manual))
+	for _, item := range manual {
+		pairs = append(pairs, item.pair)
+	}
+	if !cfg.HasApproverForPairs(pairs) {
+		for _, item := range manual {
+			bad.add(item.index, item.pair.Permission, "no_batch_approver", "No one can approve all the pairs in this batch.", "Request these pairs separately or ask the gateway owner to update access.")
+		}
+	}
 }
 
 func (c *memoryCore) RequestAccess(ctx context.Context, req RequestAccessInput) (*RequestAccessResult, error) {
@@ -404,9 +415,9 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	defer stop()
 
 	specs, bad := validatePairs(req, cfg, catalog, signingConfigured)
-	// Do not look up a manual pair for a public request unless live authority
-	// already covers its shape. Never use repo existence as an access hint.
-	if req.public {
+	// Check batch eligibility before looking up targets. Existing coverage may
+	// satisfy some pairs; confirm that coverage against evidence at commit.
+	if len(bad.issues) == 0 {
 		c.mu.Lock()
 		now := c.now().UTC()
 		if err := c.checkIdentityLocked(req.Identity, now); err != nil {
@@ -421,6 +432,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		if s != nil && !c.pruneSessionLocked(s, now) {
 			s = nil
 		}
+		var manual []requestPair
 		for _, item := range specs {
 			if cfg.IsAutoApprovedPair(item.pair) {
 				continue
@@ -430,8 +442,9 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 					continue
 				}
 			}
-			manualUnavailable(bad, item)
+			manual = append(manual, item)
 		}
+		checkBatchApprover(cfg, manual, bad)
 		c.mu.Unlock()
 	}
 	var bindings map[string]repoBinding
@@ -507,19 +520,12 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	slices.SortFunc(auto, byCanonicalPair)
 	slices.SortFunc(manual, byCanonicalPair)
 	approvalPairs := make([]grants.Pair, 0, len(manual))
+	manualItems := make([]requestPair, 0, len(manual))
 	for _, i := range manual {
 		approvalPairs = append(approvalPairs, specs[i].pair)
+		manualItems = append(manualItems, specs[i])
 	}
-	switch {
-	case len(manual) > 0 && !cfg.HasApproverForPairs(approvalPairs):
-		for _, i := range manual {
-			bad.add(specs[i].index, specs[i].pair.Permission, "no_batch_approver", "No one can approve all the pairs in this batch.", "Request these pairs separately or ask the gateway owner to update access.")
-		}
-	case req.public:
-		for _, i := range manual {
-			manualUnavailable(bad, specs[i])
-		}
-	}
+	checkBatchApprover(cfg, manualItems, bad)
 	if len(bad.issues) != 0 {
 		return nil, bad
 	}
@@ -597,8 +603,10 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		return res, nil
 	}
 
+	principal := req.Identity.principal()
 	pr := &pendingRequest{
-		id: reqID, hash: sha256.Sum256([]byte(reqID)), principalID: id, sessionID: s.id,
+		identity: enrollmentView(principal, principal.NotAfter(), c.identityDeadlineLocked(principal, now)),
+		id:       reqID, hash: sha256.Sum256([]byte(reqID)), principalID: id, sessionID: s.id,
 		repoBindings: bindingsForPairs(bindings, approvalPairs), pairs: approvalPairs,
 		lifetime: specs[manual[0]].spec.lifetimeLabel, state: RequestPending, agentReason: req.Reason,
 		createdAt: now, expiresAt: now.Add(requestExpiryDuration), done: make(chan struct{}),
