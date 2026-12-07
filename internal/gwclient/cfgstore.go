@@ -144,13 +144,7 @@ func (w *Workspace) putGeneratedConfig(ctx context.Context, genID, configType st
 		return "", ErrGenerationRetired
 	}
 
-	gensFD, err := openPrivateSubdir(w.dirFD, gensDirName)
-	if err != nil {
-		return "", err
-	}
-	defer syscall.Close(gensFD)
-
-	genFD, err := openPrivateSubdir(gensFD, genID)
+	genFD, err := w.openGenerationDir(genID)
 	if err != nil {
 		return "", err
 	}

@@ -66,12 +66,7 @@ func (s *GatewaySession) openFixedBearerBatch(ctx context.Context) (_ *fixedBear
 	if current != s.generation().ID {
 		return nil, ErrGenerationRetired
 	}
-	gensFD, err := openPrivateSubdir(s.Workspace.dirFD, gensDirName)
-	if err != nil {
-		return nil, err
-	}
-	defer syscall.Close(gensFD)
-	fd, err := openPrivateSubdir(gensFD, s.generation().ID)
+	fd, err := s.Workspace.openGenerationDir(s.generation().ID)
 	if err != nil {
 		return nil, err
 	}

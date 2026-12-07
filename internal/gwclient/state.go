@@ -525,17 +525,20 @@ func (w *Workspace) LoadGenerationContext(ctx context.Context, genID string) (*L
 	return w.loadGenerationFilesLocked(genID)
 }
 
+func (w *Workspace) openGenerationDir(genID string) (int, error) {
+	gensFD, err := openPrivateSubdir(w.dirFD, gensDirName)
+	if err != nil {
+		return -1, err
+	}
+	defer syscall.Close(gensFD)
+	return openPrivateSubdir(gensFD, genID)
+}
+
 func (w *Workspace) loadGenerationFilesLocked(genID string) (*LoadedGeneration, error) {
 	if err := validateGenerationID(genID); err != nil {
 		return nil, err
 	}
-	gensFD, err := openPrivateSubdir(w.dirFD, gensDirName)
-	if err != nil {
-		return nil, err
-	}
-	defer syscall.Close(gensFD)
-
-	genFD, err := openPrivateSubdir(gensFD, genID)
+	genFD, err := w.openGenerationDir(genID)
 	if err != nil {
 		return nil, err
 	}
@@ -821,13 +824,7 @@ func (w *Workspace) updateGenerationRecordLocked(genID string, privKey *mldsa.Pr
 		return nil, err
 	}
 
-	gensFD, err := openPrivateSubdir(w.dirFD, gensDirName)
-	if err != nil {
-		return nil, err
-	}
-	defer syscall.Close(gensFD)
-
-	genFD, err := openPrivateSubdir(gensFD, genID)
+	genFD, err := w.openGenerationDir(genID)
 	if err != nil {
 		return nil, err
 	}

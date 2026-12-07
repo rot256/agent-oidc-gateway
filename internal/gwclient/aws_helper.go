@@ -126,12 +126,7 @@ func (w *Workspace) ensureAWSHome(ctx context.Context, g *LoadedGeneration) (str
 	if current != g.ID {
 		return "", ErrGenerationRetired
 	}
-	gensFD, err := openPrivateSubdir(w.dirFD, gensDirName)
-	if err != nil {
-		return "", fmt.Errorf("could not prepare isolated AWS home: %w", err)
-	}
-	defer syscall.Close(gensFD)
-	genFD, err := openPrivateSubdir(gensFD, g.ID)
+	genFD, err := w.openGenerationDir(g.ID)
 	if err != nil {
 		return "", fmt.Errorf("could not prepare isolated AWS home: %w", err)
 	}
