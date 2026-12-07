@@ -1053,7 +1053,7 @@ func TestUpgrade_FakeClockRecheckExpiry(t *testing.T) {
 
 	var (
 		mu      sync.Mutex
-		now     = time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+		now     = time.Now()
 		expired bool
 	)
 	clock := func() time.Time {

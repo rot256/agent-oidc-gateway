@@ -2,11 +2,13 @@ package hcloudproxy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +19,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
 type hetznerAuth func(context.Context, string, string) (*hetznerpolicy.HetznerAuthResult, error)
@@ -176,8 +179,10 @@ func (w *blockedHetznerWriter) FlushError() error {
 	return nil
 }
 
-func (w *blockedHetznerWriter) SetWriteDeadline(time.Time) error {
-	w.once.Do(func() { close(w.canceled) })
+func (w *blockedHetznerWriter) SetWriteDeadline(end time.Time) error {
+	if !end.After(time.Now()) {
+		w.once.Do(func() { close(w.canceled) })
+	}
 	return nil
 }
 
@@ -216,6 +221,108 @@ func TestConcurrencyHetznerRevokesBlockedDownstreamWrite(t *testing.T) {
 	}
 }
 
+type socketHetznerWriter struct {
+	*httptest.ResponseRecorder
+	conn                        net.Conn
+	flushing                    chan struct{}
+	readDeadline, writeDeadline time.Time
+	err                         error
+}
+
+func (w *socketHetznerWriter) SetReadDeadline(end time.Time) error {
+	w.readDeadline = end
+	return w.conn.SetReadDeadline(end)
+}
+
+func (w *socketHetznerWriter) SetWriteDeadline(end time.Time) error {
+	w.writeDeadline = end
+	return w.conn.SetWriteDeadline(end)
+}
+
+func (w *socketHetznerWriter) FlushError() error {
+	close(w.flushing)
+	_, w.err = w.conn.Write(w.Body.Bytes())
+	return w.err
+}
+
+func TestHetznerSelectedGrantDeadlineStopsPendingWrite(t *testing.T) {
+	h := newTestHarness(t)
+	handler := h.svc.AgentHandler()
+	peer, _ := enrolled.Request(t, handler, enrolled.Origin, enrolled.Token, "hetzner")
+	identity, err := h.svc.Admit(peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixed := false
+	grant := func(permission, lifetime string) time.Time {
+		t.Helper()
+		res, err := h.svc.RequestAccess(t.Context(), credservice.RequestAccessInput{Identity: identity, Pairs: []credservice.PairInput{
+			{Permission: permission, Target: "staging", Lifetime: lifetime, Refresh: &fixed},
+		}})
+		if err != nil || !res.GrantedImmediately || res.ExpiresAt.IsZero() {
+			t.Fatalf("issue %s grant: %v", permission, err)
+		}
+		return res.ExpiresAt
+	}
+	grant("hetzner:storage:read", "1h")
+	cloudEnd := grant("hcloud:read", "2s")
+	issue := httptest.NewRequest(http.MethodPost, enrolled.Origin+"/gw/v1/bearers", strings.NewReader(`{"audience":"hetzner/staging"}`))
+	issue.TLS = peer.TLS
+	out := httptest.NewRecorder()
+	handler.ServeHTTP(out, issue)
+	var issued struct {
+		Token     string
+		ExpiresAt time.Time `json:"expires_at"`
+	}
+	if err := json.Unmarshal(out.Body.Bytes(), &issued); err != nil || out.Code != http.StatusOK ||
+		issued.Token == "" || !issued.ExpiresAt.After(cloudEnd) {
+		t.Fatalf("issue project bearer: status %d, expiry %v, error %v", out.Code, issued.ExpiresAt, err)
+	}
+
+	proxy := NewHandler(hetznerAuth(func(ctx context.Context, raw, project string) (*hetznerpolicy.HetznerAuthResult, error) {
+		res, err := h.svc.AuthorizeHetznerToken(ctx, raw, project)
+		if err != nil {
+			return nil, err
+		}
+		confirm := res.ConfirmUse
+		res.ConfirmUse = func(ctx context.Context, used []grants.Pair) ([]context.Context, time.Time, bool) {
+			selected, end, ok := confirm(ctx, used)
+			for i, grantCtx := range selected {
+				// Keep cancellation from reaching the writer. Only its
+				// installed socket deadline can interrupt the flush.
+				selected[i] = context.WithoutCancel(grantCtx)
+			}
+			return selected, end, ok
+		}
+		return res, nil
+	}), nil, WithCloudBaseURL(h.api.cloudBaseURL()), WithUpstreamCA(h.api.caPEM))
+	defer proxy.CloseIdleConnections()
+
+	client, conn := net.Pipe()
+	defer client.Close()
+	defer conn.Close()
+	w := &socketHetznerWriter{ResponseRecorder: httptest.NewRecorder(), conn: conn, flushing: make(chan struct{})}
+	r := httptest.NewRequest(http.MethodGet, enrolled.Origin+"/hcloud/staging/v1/servers", nil)
+	r.Header.Set("Authorization", "Bearer "+issued.Token)
+	result := make(chan any, 1)
+	go func() {
+		defer func() { result <- recover() }()
+		proxy.ServeHTTP(w, r)
+	}()
+	awaitHetznerFence(t, w.flushing, "pending downstream flush")
+	if !w.readDeadline.Equal(cloudEnd) || !w.writeDeadline.Equal(cloudEnd) {
+		t.Fatalf("operation deadlines read %v, write %v, want selected grant deadline %v", w.readDeadline, w.writeDeadline, cloudEnd)
+	}
+	select {
+	case p := <-result:
+		if p != http.ErrAbortHandler || !errors.Is(w.err, os.ErrDeadlineExceeded) {
+			t.Fatalf("flush returned %v, handler recovered %v, want socket deadline and abort", w.err, p)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("selected-grant expiry did not interrupt the pending flush")
+	}
+}
+
 type deadlineCallbackWriter struct {
 	*httptest.ResponseRecorder
 	cancelGrant                     context.CancelFunc
@@ -243,8 +350,8 @@ func TestConcurrencyHetznerJoinsSelectedGrantCallback(t *testing.T) {
 	proxy := NewHandler(hetznerAuth(func(ctx context.Context, raw, project string) (*hetznerpolicy.HetznerAuthResult, error) {
 		res, err := h.auth.AuthorizeHetznerToken(ctx, raw, project)
 		if err == nil {
-			res.ConfirmUse = func(context.Context, []grants.Pair) ([]context.Context, bool) {
-				return []context.Context{selected}, true
+			res.ConfirmUse = func(context.Context, []grants.Pair) ([]context.Context, time.Time, bool) {
+				return []context.Context{selected}, time.Time{}, true
 			}
 		}
 		return res, err

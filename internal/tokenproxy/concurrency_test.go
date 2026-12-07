@@ -22,6 +22,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -2071,4 +2072,142 @@ func testExpiryEndsStreamsAndUpgrades(t *testing.T, lifetime time.Duration) bool
 		t.Errorf("post-expiry request status = %d, want 401", resp.StatusCode)
 	}
 	return true
+}
+
+// Advance the disclosure clock without delivering watcher cancellation.
+func TestBearerDeadlineStopsForwardingWithoutCancellation(t *testing.T) {
+	for _, outcome := range []string{"response_headers", "stream_body", "upgrade"} {
+		t.Run(outcome, func(t *testing.T) {
+			start := time.Now()
+			expires := start.Add(time.Hour)
+			var expired atomic.Bool
+			clock := func() time.Time {
+				if expired.Load() {
+					return expires
+				}
+				return start
+			}
+			gate := make(chan struct{})
+			started := make(chan struct{})
+			release := sync.OnceFunc(func() { close(gate) })
+			upstream, origin, ca := startTLSServerWithCA(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if outcome == "stream_body" {
+					_, _ = io.WriteString(w, strings.Repeat("x", 256))
+					_ = http.NewResponseController(w).Flush()
+				}
+				close(started)
+				<-gate
+				if outcome == "upgrade" {
+					w.Header().Set("Connection", "Upgrade")
+					w.Header().Set("Upgrade", "websocket")
+					w.WriteHeader(http.StatusSwitchingProtocols)
+					return
+				}
+				w.Header().Set("X-Too-Late", "late header")
+				_, _ = io.WriteString(w, "late body")
+			}))
+			defer upstream.Close()
+
+			token := concToken(90)
+			grantDone := make(chan struct{})
+			auth := &staticAuth{tokens: map[string]*credservice.TokenAuthResult{token: {
+				SessionID: "session", GrantID: "grant", Destination: origin,
+				SecretValue: "upstream-secret", Inject: secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
+				UpstreamCA: ca, Upgrade: true, ExpiresAt: expires, Done: grantDone,
+			}}}
+			h := NewHandler(auth, nil, WithClock(clock), WithRecheckInterval(time.Hour))
+			defer h.CloseIdleConnections()
+			gw := httptest.NewServer(withTestTLSPeer(h))
+			defer gw.Close()
+			defer release()
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet,
+				gw.URL+"/fwd/https/"+strings.TrimPrefix(origin, "https://")+"/echo", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+token)
+			if outcome == "upgrade" {
+				req.Header.Set("Connection", "Upgrade")
+				req.Header.Set("Upgrade", "websocket")
+			}
+			client := gw.Client()
+			client.Timeout = 5 * time.Second
+			type result struct {
+				resp *http.Response
+				err  error
+			}
+			resultCh := make(chan result, 1)
+			go func() {
+				resp, err := client.Do(req)
+				resultCh <- result{resp, err}
+			}()
+			var res result
+			if outcome == "stream_body" {
+				res = <-resultCh
+				if res.err != nil || res.resp.StatusCode != http.StatusOK {
+					t.Fatalf("start stream: %v", res.err)
+				}
+				var first [1]byte
+				if _, err := io.ReadFull(res.resp.Body, first[:]); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				select {
+				case <-started:
+				case <-time.After(5 * time.Second):
+					t.Fatal("forwarding did not reach upstream")
+				}
+			}
+			expired.Store(true)
+			release()
+			if outcome != "stream_body" {
+				res = <-resultCh
+			}
+			if res.err != nil {
+				t.Fatal(res.err)
+			}
+			defer res.resp.Body.Close()
+			body, err := io.ReadAll(res.resp.Body)
+			if strings.Contains(string(body), "late body") || res.resp.Header.Get("X-Too-Late") != "" {
+				t.Fatal("proxy disclosed bytes after the bearer deadline")
+			}
+			if outcome == "stream_body" && err == nil {
+				t.Fatal("expired stream completed without interruption")
+			}
+			if outcome != "stream_body" && res.resp.StatusCode != http.StatusForbidden {
+				t.Fatalf("late response status = %d, want 403", res.resp.StatusCode)
+			}
+		})
+	}
+}
+
+func TestConfirmUseDenialIsAuditedBeforeDial(t *testing.T) {
+	dialed := atomic.Bool{}
+	upstream, origin, ca := startTLSServerWithCA(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		dialed.Store(true)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+	token := concToken(90)
+	auth := &staticAuth{tokens: map[string]*credservice.TokenAuthResult{token: {
+		SessionID: "session", GrantID: "grant", Destination: origin,
+		SecretValue: "upstream-secret", Inject: secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
+		UpstreamCA: ca, ConfirmUse: func(context.Context) (time.Time, error) {
+			return time.Time{}, credservice.ErrInvalidToken
+		},
+	}}}
+	var log syncBuffer
+	h := NewHandler(auth, auditlog.New(&log, 32))
+	defer h.CloseIdleConnections()
+	req := httptest.NewRequest(http.MethodGet, "/fwd/https/"+strings.TrimPrefix(origin, "https://")+"/echo", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	withTestTLSPeer(h).ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden || dialed.Load() {
+		t.Fatal("confirmation denial did not stop dispatch")
+	}
+	if audit := log.String(); !strings.Contains(audit, "confirm_use_denied") || strings.Contains(audit, token) ||
+		strings.Contains(audit, "upstream-secret") {
+		t.Fatal("confirmation denial audit missing or contains a credential")
+	}
 }

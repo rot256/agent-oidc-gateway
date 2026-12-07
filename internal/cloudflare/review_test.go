@@ -310,13 +310,18 @@ func TestMintsForDifferentTargetsDoNotBlock(t *testing.T) {
 	f := newFakeCloudflare(t)
 	m := newTestManager(t, f, nil)
 	ctx := context.Background()
-	release := f.GateCreate(f.ZoneID("example.org"))
+	started, release := f.GateCreate(f.ZoneID("example.org"))
+	defer release()
 	slow := make(chan error, 1)
 	go func() {
 		_, err := m.Token(ctx, ctx, "gr_a", "dns-edit", "example.org", time.Now().Add(time.Hour))
 		slow <- err
 	}()
-	time.Sleep(20 * time.Millisecond)
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("example.org mint did not start")
+	}
 	fast := make(chan error, 1)
 	go func() {
 		_, err := m.Token(ctx, ctx, "gr_b", "dns-edit", "example.com", time.Now().Add(time.Hour))

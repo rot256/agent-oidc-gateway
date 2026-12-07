@@ -54,7 +54,7 @@ type Fake struct {
 	createFailure         string
 	createFailures        int  // fail this many creates with HTTP 503
 	omitCondition         bool // leave condition out of the create response
-	createGate            map[string]chan struct{}
+	createGate            map[string]*createGate
 	deletes               int
 	updates               int
 	protectedAuth         []string
@@ -123,7 +123,7 @@ func New(t *testing.T, gzipEcho bool) *Fake {
 			"auto.example.com": "5f2a6d4b3c1e0f9a8b7c6d5e4f3a2b1c",
 		},
 		tokens:     make(map[string]*Token),
-		createGate: make(map[string]chan struct{}),
+		createGate: make(map[string]*createGate),
 	}
 	// The operator's minting token: Account API Tokens Write and Zone Read on
 	// the account. The fake authorizes every call by the caller's policy.
@@ -213,13 +213,19 @@ func (f *Fake) SetOmitCondition(v bool) {
 	f.mu.Unlock()
 }
 
-// gateCreate makes creates whose resource names zoneID block until release.
-func (f *Fake) GateCreate(zoneID string) (release func()) {
-	ch := make(chan struct{})
+type createGate struct {
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+// GateCreate holds matching creates and signals when the first one arrives.
+func (f *Fake) GateCreate(zoneID string) (started <-chan struct{}, release func()) {
+	gate := &createGate{started: make(chan struct{}), release: make(chan struct{})}
 	f.mu.Lock()
-	f.createGate[zoneID] = ch
+	f.createGate[zoneID] = gate
 	f.mu.Unlock()
-	return func() { close(ch) }
+	return gate.started, sync.OnceFunc(func() { close(gate.release) })
 }
 
 func (f *Fake) Names() []string {
@@ -465,13 +471,14 @@ func (f *Fake) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.mu.Lock()
-	var gate chan struct{}
+	var gate *createGate
 	for res := range body.Policies[0].Resources {
 		gate = f.createGate[strings.TrimPrefix(res, "com.cloudflare.api.account.zone.")]
 	}
 	f.mu.Unlock()
 	if gate != nil {
-		<-gate
+		gate.once.Do(func() { close(gate.started) })
+		<-gate.release
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
