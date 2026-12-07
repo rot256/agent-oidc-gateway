@@ -18,7 +18,7 @@ func TestRepositoryReplacementNeedsNewGrant(t *testing.T) {
 	}))
 	g := grantLive(t, mgr, credservice.Identity{}, [2]string{"github:read", "acme/widgets"}, [2]string{"github:pr", "acme/widgets"})
 	var requests int
-	s := NewService(mgr, nil, WithBaseURL(liveAPIBase), WithAllowInsecureHTTP(), WithHTTPClient(&http.Client{
+	s := NewService(mgr, nil, WithBaseURL(liveAPIBase), WithHTTPClient(&http.Client{
 		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			requests++
 			if r.URL.Path == "/repositories/101" {

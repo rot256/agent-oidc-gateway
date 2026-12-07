@@ -154,7 +154,7 @@ func TestGitHubDiscoveryRejectsWrongPagesAndOversizedDiff(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			svc := NewService(mgr, nil, WithBaseURL(liveAPIBase), WithAllowInsecureHTTP(),
+			svc := NewService(mgr, nil, WithBaseURL(liveAPIBase),
 				WithHTTPClient(&http.Client{Transport: roundTripFunc(tc.transport)}))
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, enrolled.Origin+api.Prefix+tc.op, strings.NewReader(tc.body))
 			r.TLS = peer.TLS
@@ -305,7 +305,7 @@ func TestPRListSkipsOutgoingPullRequestsFromBranchRef(t *testing.T) {
 				}
 				return jsonResponse(r, http.StatusOK, map[string]any{"data": map[string]any{"repository": repository}}), nil
 			})
-			svc := NewService(mgr, nil, WithBaseURL(liveAPIBase), WithAllowInsecureHTTP(), WithHTTPClient(&http.Client{Transport: upstream}))
+			svc := NewService(mgr, nil, WithBaseURL(liveAPIBase), WithHTTPClient(&http.Client{Transport: upstream}))
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, enrolled.Origin+api.Prefix+api.PRList,
 				strings.NewReader(`{"repo":"acme/widgets","head":"feature/fix","limit":1,"fields":["number","title"]}`))
 			r.TLS = peer.TLS

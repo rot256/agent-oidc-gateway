@@ -19,6 +19,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -359,10 +360,11 @@ func (st *ghFixtureState) resetCounters() {
 }
 
 type fakeGitHubUpstream struct {
-	state    *ghFixtureState
-	httpURL  string
-	proxyURL string
-	caFile   string
+	state     *ghFixtureState
+	apiURL    string
+	apiClient *http.Client
+	proxyURL  string
+	caFile    string
 }
 
 type notifyCloseConn struct {
@@ -463,14 +465,9 @@ func startFakeGitHubUpstream(t *testing.T, state *ghFixtureState) *fakeGitHubUps
 		state.serveHTTP(t, w, r)
 	})
 
-	// Plain HTTP listener for in-process `github.Service` (`WithAllowInsecureHTTP()`).
-	httpLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	httpSrv := &http.Server{Handler: handler}
-	go func() { _ = httpSrv.Serve(httpLn) }()
-	t.Cleanup(func() { _ = httpSrv.Close() })
+	// TLS server for in-process `github.Service`.
+	apiSrv := httptest.NewTLSServer(handler)
+	t.Cleanup(apiSrv.Close)
 
 	// CONNECT HTTPS proxy listener for the `gh 2.46.0` oracle subprocess so
 	// `gh` talks TLS to `api.github.com` locally without touching the network.
@@ -516,10 +513,11 @@ func startFakeGitHubUpstream(t *testing.T, state *ghFixtureState) *fakeGitHubUps
 	})
 
 	return &fakeGitHubUpstream{
-		state:    state,
-		httpURL:  "http://" + httpLn.Addr().String(),
-		proxyURL: "http://" + proxyLn.Addr().String(),
-		caFile:   caFile,
+		state:     state,
+		apiURL:    apiSrv.URL,
+		apiClient: apiSrv.Client(),
+		proxyURL:  "http://" + proxyLn.Addr().String(),
+		caFile:    caFile,
 	}
 }
 
@@ -1402,7 +1400,7 @@ func startGHGatewayHarness(t *testing.T, baseNow time.Time, certLifetime, maxAge
 		Lifetimes: config.LifetimesConfig{Access: config.Duration(2 * time.Hour)},
 		GitHub: githubpolicy.GitHubConfig{
 			Token:      testGHGatewayToken,
-			APIBaseURL: upstream.httpURL,
+			APIBaseURL: upstream.apiURL,
 			Repos: map[string]githubpolicy.RepoPolicy{
 				"acme/widgets": {AllowedBases: []string{"main"}},
 			},
@@ -1444,7 +1442,7 @@ func startGHGatewayHarness(t *testing.T, baseNow time.Time, certLifetime, maxAge
 		t.Fatal(err)
 	}
 	h.mgr = mgr
-	h.ghSvc = ghsvc.NewService(mgr, nil, ghsvc.WithBaseURL(upstream.httpURL), ghsvc.WithAllowInsecureHTTP())
+	h.ghSvc = ghsvc.NewService(mgr, nil, ghsvc.WithBaseURL(upstream.apiURL), ghsvc.WithHTTPClient(upstream.apiClient))
 	agentHandler := mgr.AgentHandler(h.ghSvc.AgentOperations())
 
 	agentOpts := mgr.AgentTLSOptions()

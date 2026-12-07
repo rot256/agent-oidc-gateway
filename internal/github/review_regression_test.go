@@ -46,7 +46,7 @@ func reviewCall(t *testing.T, h http.Handler, peer *http.Request, operation, bod
 }
 
 func reviewProvider(mgr *credservice.Manager, log *auditlog.Logger, rt roundTripFunc) *Service {
-	return NewService(mgr, log, WithBaseURL(liveAPIBase), WithAllowInsecureHTTP(), WithHTTPClient(&http.Client{Transport: rt}))
+	return NewService(mgr, log, WithBaseURL(liveAPIBase), WithHTTPClient(&http.Client{Transport: rt}))
 }
 
 func TestCIRerunCapturedAuthorityAndUniformDenial(t *testing.T) {
@@ -164,7 +164,7 @@ func TestCIRunsPinsEveryPageAndHandlesDeletedWorkflow(t *testing.T) {
 	for _, replacement := range []bool{false, true} {
 		t.Run(fmt.Sprint("replacement=", replacement), func(t *testing.T) {
 			var runPages, workflowPages atomic.Int64
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/repositories/1001/actions/runs":
 					page := runPages.Add(1)
@@ -186,7 +186,7 @@ func TestCIRunsPinsEveryPageAndHandlesDeletedWorkflow(t *testing.T) {
 				}
 			}))
 			defer srv.Close()
-			svc, _ := newTestService(t, srv.URL, nil, [2]string{"github:read", "acme/widgets@" + branch})
+			svc, _ := newTestService(t, srv, nil, [2]string{"github:read", "acme/widgets@" + branch})
 			out, err := svc.CIRuns(t.Context(), CIRunsInput{Repo: "acme/widgets", Branch: branch, PerPage: 2})
 			if replacement {
 				if out != nil || !errors.Is(err, credservice.ErrRepositoryIdentity) || workflowPages.Load() != 0 {
@@ -216,7 +216,7 @@ func TestLabeledIssueCreation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var writes atomic.Int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var payload struct {
 					Query     string
 					Variables map[string]json.RawMessage
@@ -260,7 +260,7 @@ func TestLabeledIssueCreation(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"data": out})
 			}))
 			defer srv.Close()
-			svc, _ := newTestService(t, srv.URL, nil, [2]string{"github:issue", "acme/widgets"})
+			svc, _ := newTestService(t, srv, nil, [2]string{"github:issue", "acme/widgets"})
 			out, err := svc.IssueCreate(t.Context(), IssueCreateInput{Repo: "acme/widgets", Title: "Issue", Labels: []string{"BUG"}})
 			if !errors.Is(err, tc.wantErr) || int(writes.Load()) != tc.wantWrites || (out != nil) != tc.assigned {
 				t.Fatalf("got %+v, %v, %d writes", out, err, writes.Load())
@@ -326,7 +326,7 @@ func TestCILogUsesJobConclusions(t *testing.T) {
 	for _, failure := range []bool{false, true} {
 		t.Run(strconv.FormatBool(failure), func(t *testing.T) {
 			var downloads atomic.Int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/repositories/1001/actions/runs/77/jobs":
 					jobs := []workflowJob{{ID: 1, RunID: 77, Name: "passed", Conclusion: "success"}}
@@ -343,7 +343,7 @@ func TestCILogUsesJobConclusions(t *testing.T) {
 				}
 			}))
 			defer srv.Close()
-			svc, _ := newTestService(t, srv.URL, nil, [2]string{"github:read", "acme/widgets"})
+			svc, _ := newTestService(t, srv, nil, [2]string{"github:read", "acme/widgets"})
 			out, err := svc.CILog(t.Context(), CILogInput{Repo: "acme/widgets", RunID: 77})
 			if err != nil || out.Truncated {
 				t.Fatalf("log result %+v, %v", out, err)
@@ -435,7 +435,7 @@ func TestCILogRedactsPrivateKeyAcrossArchiveEntriesAndJobs(t *testing.T) {
 
 	// 3. Multi-job CILog run: header in failed job 2, inert payload in failed job 3
 	// exceeding maxLogExcerptBytes.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repositories/1001/actions/runs/88/jobs":
 			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": []workflowJob{
@@ -456,7 +456,7 @@ func TestCILogRedactsPrivateKeyAcrossArchiveEntriesAndJobs(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	svc, _ := newTestService(t, srv.URL, nil, [2]string{"github:read", "acme/widgets"})
+	svc, _ := newTestService(t, srv, nil, [2]string{"github:read", "acme/widgets"})
 	WithLogLimits(1<<20, 2<<20, 96)(svc)
 	out, err := svc.CILog(t.Context(), CILogInput{Repo: "acme/widgets", RunID: 88})
 	if err != nil {

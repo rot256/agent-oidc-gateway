@@ -37,7 +37,7 @@ func TestGitHubAgentRoutesStrictInputsAndExactEncodedLimit(t *testing.T) {
 		}
 		return jsonResponse(r, http.StatusCreated, map[string]any{"number": 7, "html_url": "https://github.com/acme/widgets/issues/7"}), nil
 	})
-	svc := NewService(mgr, nil, WithBaseURL(liveAPIBase), WithAllowInsecureHTTP(), WithHTTPClient(&http.Client{Transport: upstream}))
+	svc := NewService(mgr, nil, WithBaseURL(liveAPIBase), WithHTTPClient(&http.Client{Transport: upstream}))
 	h := mgr.AgentHandler(svc.AgentOperations())
 	send := func(method, path, body string, want int) *httptest.ResponseRecorder {
 		t.Helper()
@@ -148,7 +148,7 @@ func TestOutdatedGWChecksPROwnershipBeforeRejectingDraftChanges(t *testing.T) {
 			return nil, fmt.Errorf("unexpected lookup %s", r.URL.Path)
 		}
 	})
-	svc := NewService(mgr, nil, WithBaseURL(liveAPIBase), WithAllowInsecureHTTP(), WithHTTPClient(&http.Client{Transport: upstream}))
+	svc := NewService(mgr, nil, WithBaseURL(liveAPIBase), WithHTTPClient(&http.Client{Transport: upstream}))
 	h := mgr.AgentHandler(svc.AgentOperations())
 	send := func(want int) {
 		t.Helper()
@@ -210,7 +210,7 @@ func TestOutdatedGWChecksCIRunRepositoryBeforeUpgrade(t *testing.T) {
 					"head_repository": map[string]any{"id": githubrepo.ID(tc.headRepo), "full_name": tc.headRepo},
 				}), nil
 			})
-			svc := NewService(mgr, nil, WithBaseURL(liveAPIBase), WithAllowInsecureHTTP(), WithHTTPClient(&http.Client{Transport: upstream}))
+			svc := NewService(mgr, nil, WithBaseURL(liveAPIBase), WithHTTPClient(&http.Client{Transport: upstream}))
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, enrolled.Origin+api.Prefix+api.CIRunView,
 				strings.NewReader(`{"repo":"acme/widgets","run_id":42}`))
 			r.TLS = peer.TLS
@@ -282,7 +282,7 @@ func TestGitHubViewNeverReturnsPartialResults(t *testing.T) {
 				tc.change(g, out["data"].(map[string]any)["repository"].(map[string]any)["item"].(map[string]any))
 				return jsonResponse(r, http.StatusOK, out), nil
 			})
-			svc := NewService(mgr, nil, WithBaseURL(liveAPIBase), WithAllowInsecureHTTP(), WithHTTPClient(&http.Client{Transport: upstream}))
+			svc := NewService(mgr, nil, WithBaseURL(liveAPIBase), WithHTTPClient(&http.Client{Transport: upstream}))
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, enrolled.Origin+api.Prefix+api.IssueView, strings.NewReader(`{"repo":"acme/widgets","number":7,"include_comments":true}`))
 			r.TLS = peer.TLS
 			w := httptest.NewRecorder()
@@ -299,11 +299,11 @@ func TestGitHubViewNeverReturnsPartialResults(t *testing.T) {
 }
 
 func TestGitHubLogRedactsGatewayBearer(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "provider: ghp_secret\nerr: gwc_"+strings.Repeat("x", 40)+"\n")
 	}))
 	defer srv.Close()
-	s, _ := newTestService(t, srv.URL, nil, [2]string{"github:read", "acme/widgets"})
+	s, _ := newTestService(t, srv, nil, [2]string{"github:read", "acme/widgets"})
 	out, err := s.CILog(t.Context(), CILogInput{Repo: "acme/widgets", JobID: 1})
 	if err != nil || out.Excerpt != "provider: [REDACTED]\nerr: gwc_[REDACTED]\n" {
 		t.Fatalf("expected a redacted excerpt (error %v)", err)

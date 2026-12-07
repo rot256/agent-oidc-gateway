@@ -26,8 +26,8 @@ const (
 	liveApprover    = "alice"
 	liveGitHubToken = "ghp_live_test_token"
 	// liveAPIBase is never dialled: requests go to an in-process transport.
-	liveAPIBase  = "http://api.example.com"
-	liveBlobBase = "http://blob.example.com"
+	liveAPIBase  = "https://api.example.com"
+	liveBlobBase = "https://blob.example.com"
 )
 
 // newLiveManager returns a real, unlocked credential service so grant and
@@ -151,7 +151,7 @@ func jsonResponse(r *http.Request, status int, v any) *http.Response {
 // used by the revoke tests.
 func fakeGitHubReply(r *http.Request) *http.Response {
 	switch {
-	case r.URL.Host == strings.TrimPrefix(liveBlobBase, "http://"):
+	case r.URL.Host == strings.TrimPrefix(liveBlobBase, "https://"):
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{},
@@ -306,7 +306,6 @@ func TestConcurrencyRevokeBeforeResponseDeniesResult(t *testing.T) {
 				})
 				svc := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50),
 					WithBaseURL(liveAPIBase),
-					WithAllowInsecureHTTP(),
 					WithHTTPClient(&http.Client{Transport: rt}),
 				)
 				res, err := tc.call(svc, g.identity)
@@ -374,7 +373,7 @@ func TestConcurrencyRevokeDuringFirstCallStopsTool(t *testing.T) {
 					released = make(chan struct{})
 				)
 				release := sync.OnceFunc(func() { close(released) })
-				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					n := calls.Add(1)
 					got := r.Method + " " + r.URL.Path
 					if n > 1 {
@@ -393,7 +392,7 @@ func TestConcurrencyRevokeDuringFirstCallStopsTool(t *testing.T) {
 				// Runs before srv.Close even on t.Fatal, so the held handler
 				// never blocks the shutdown.
 				defer release()
-				svc := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv.URL), WithAllowInsecureHTTP())
+				svc := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
 
 				errc := make(chan error, 1)
 				go func() { errc <- tc.call(svc, g.identity) }()
