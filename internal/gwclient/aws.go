@@ -258,6 +258,9 @@ func lookupPublicIPv4(ctx context.Context, getenv GetenvFunc, opts publicIPv4Opt
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return "", context.Canceled
 		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) && !errors.Is(err, context.DeadlineExceeded) {
+			return "", fmt.Errorf("public IPv4 lookup failed (%w); supply the source IP explicitly", context.DeadlineExceeded)
+		}
 		return "", fmt.Errorf("public IPv4 lookup failed (%w); supply the source IP explicitly", err)
 	}
 	defer resp.Body.Close()
@@ -269,6 +272,9 @@ func lookupPublicIPv4(ctx context.Context, getenv GetenvFunc, opts publicIPv4Opt
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return "", context.Canceled
+		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) && !errors.Is(err, context.DeadlineExceeded) {
+			return "", fmt.Errorf("read public IPv4 lookup response (%w); supply the source IP explicitly", context.DeadlineExceeded)
 		}
 		return "", fmt.Errorf("read public IPv4 lookup response (%w); supply the source IP explicitly", err)
 	}
