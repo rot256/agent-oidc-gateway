@@ -269,12 +269,19 @@ func TestPreCreatedDirRecoversFromInterruptedInitTempFiles(t *testing.T) {
 	}
 }
 
+func runTestGit(t *testing.T, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Env = minimalSanitizedGitEnv()
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v: %s", args, err, out)
+	}
+}
+
 func TestRejectedInitDoesNotOverwriteTrackedGitignore(t *testing.T) {
 	base := t.TempDir()
 	repo := filepath.Join(base, "repo")
-	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v: %s", err, out)
-	}
+	runTestGit(t, "init", "-q", repo)
 	gwDir := filepath.Join(repo, ".gw")
 	if err := os.Mkdir(gwDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -287,9 +294,7 @@ func TestRejectedInitDoesNotOverwriteTrackedGitignore(t *testing.T) {
 	if err := os.WriteFile(giPath, []byte(customGI), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("git", "-C", repo, "add", ".gw/.gitignore").CombinedOutput(); err != nil {
-		t.Fatalf("git add .gw/.gitignore: %v: %s", err, out)
-	}
+	runTestGit(t, "-C", repo, "add", ".gw/.gitignore")
 
 	if _, err := ResolveForInit(context.Background(), repo, makeMapGetenv(nil)); !errors.Is(err, ErrPathRejected) {
 		t.Fatalf("expected ErrPathRejected for tracked .gw/.gitignore, got %v", err)
@@ -306,13 +311,9 @@ func TestRejectedInitDoesNotOverwriteTrackedGitignore(t *testing.T) {
 func TestGitNestedRepoChecksEnclosingIndexAndPreservesSubmodule(t *testing.T) {
 	base := t.TempDir()
 	outer := filepath.Join(base, "outer")
-	if out, err := exec.Command("git", "init", "-q", outer).CombinedOutput(); err != nil {
-		t.Fatalf("git init outer: %v: %s", err, out)
-	}
+	runTestGit(t, "init", "-q", outer)
 	for _, kv := range [][2]string{{"user.email", "t@example.com"}, {"user.name", "t"}} {
-		if out, err := exec.Command("git", "-C", outer, "config", kv[0], kv[1]).CombinedOutput(); err != nil {
-			t.Fatalf("git config outer: %v: %s", err, out)
-		}
+		runTestGit(t, "-C", outer, "config", kv[0], kv[1])
 	}
 
 	// Case A: overlapping nested repo where outer tracks inner/.gw/tracked while
@@ -325,15 +326,9 @@ func TestGitNestedRepoChecksEnclosingIndexAndPreservesSubmodule(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(innerGW, "tracked"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("git", "-C", outer, "add", "inner/.gw/tracked").CombinedOutput(); err != nil {
-		t.Fatalf("git add outer: %v: %s", err, out)
-	}
-	if out, err := exec.Command("git", "-C", outer, "commit", "-q", "-m", "outer").CombinedOutput(); err != nil {
-		t.Fatalf("git commit outer: %v: %s", err, out)
-	}
-	if out, err := exec.Command("git", "init", "-q", inner).CombinedOutput(); err != nil {
-		t.Fatalf("git init inner: %v: %s", err, out)
-	}
+	runTestGit(t, "-C", outer, "add", "inner/.gw/tracked")
+	runTestGit(t, "-C", outer, "commit", "-q", "-m", "outer")
+	runTestGit(t, "init", "-q", inner)
 
 	if err := checkGitState(context.Background(), innerGW, nil, false); !errors.Is(err, ErrPathRejected) {
 		t.Fatalf("expected ErrPathRejected when enclosing repo tracks inner/.gw, got %v", err)
@@ -341,26 +336,16 @@ func TestGitNestedRepoChecksEnclosingIndexAndPreservesSubmodule(t *testing.T) {
 
 	// Case B: legitimate submodule where outer tracks only the gitlink.
 	subSrc := filepath.Join(base, "subsrc")
-	if out, err := exec.Command("git", "init", "-q", subSrc).CombinedOutput(); err != nil {
-		t.Fatalf("git init subsrc: %v: %s", err, out)
-	}
+	runTestGit(t, "init", "-q", subSrc)
 	for _, kv := range [][2]string{{"user.email", "t@example.com"}, {"user.name", "t"}} {
-		if out, err := exec.Command("git", "-C", subSrc, "config", kv[0], kv[1]).CombinedOutput(); err != nil {
-			t.Fatalf("git config subsrc: %v: %s", err, out)
-		}
+		runTestGit(t, "-C", subSrc, "config", kv[0], kv[1])
 	}
 	if err := os.WriteFile(filepath.Join(subSrc, "file.txt"), []byte("hi\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("git", "-C", subSrc, "add", "file.txt").CombinedOutput(); err != nil {
-		t.Fatalf("git add subsrc: %v: %s", err, out)
-	}
-	if out, err := exec.Command("git", "-C", subSrc, "commit", "-q", "-m", "sub").CombinedOutput(); err != nil {
-		t.Fatalf("git commit subsrc: %v: %s", err, out)
-	}
-	if out, err := exec.Command("git", "-c", "protocol.file.allow=always", "-C", outer, "submodule", "-q", "add", subSrc, "submod").CombinedOutput(); err != nil {
-		t.Fatalf("git submodule add: %v: %s", err, out)
-	}
+	runTestGit(t, "-C", subSrc, "add", "file.txt")
+	runTestGit(t, "-C", subSrc, "commit", "-q", "-m", "sub")
+	runTestGit(t, "-c", "protocol.file.allow=always", "-C", outer, "submodule", "-q", "add", subSrc, "submod")
 
 	submodDir := filepath.Join(outer, "submod")
 	ws, err := ResolveForInit(context.Background(), submodDir, makeMapGetenv(nil))
@@ -396,15 +381,9 @@ func TestGitTrackedRejectedAndDotGitignoreOverridesReincludeRules(t *testing.T) 
 	decoy := filepath.Join(base, "decoy")
 
 	for _, r := range []string{repo, decoy} {
-		cmd := exec.Command("git", "init", "-q", r)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git init %s: %v: %s", r, err, out)
-		}
+		runTestGit(t, "init", "-q", r)
 		for _, kv := range [][2]string{{"user.email", "test@example.com"}, {"user.name", "test"}} {
-			c := exec.Command("git", "-C", r, "config", kv[0], kv[1])
-			if out, err := c.CombinedOutput(); err != nil {
-				t.Fatalf("git config: %v: %s", err, out)
-			}
+			runTestGit(t, "-C", r, "config", kv[0], kv[1])
 		}
 	}
 
@@ -416,17 +395,11 @@ func TestGitTrackedRejectedAndDotGitignoreOverridesReincludeRules(t *testing.T) 
 	if err := os.WriteFile(filepath.Join(repo, ".git", "info", "exclude"), []byte(reincludeRules), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("git", "-C", repo, "add", ".gitignore").CombinedOutput(); err != nil {
-		t.Fatalf("git add .gitignore: %v: %s", err, out)
-	}
-	if out, err := exec.Command("git", "-C", repo, "commit", "-q", "-m", "init").CombinedOutput(); err != nil {
-		t.Fatalf("git commit: %v: %s", err, out)
-	}
+	runTestGit(t, "-C", repo, "add", ".gitignore")
+	runTestGit(t, "-C", repo, "commit", "-q", "-m", "init")
 
 	linkedWT := filepath.Join(base, "linked-wt")
-	if out, err := exec.Command("git", "-C", repo, "worktree", "add", "-q", "-b", "wt-branch", linkedWT).CombinedOutput(); err != nil {
-		t.Fatalf("git worktree add: %v: %s", err, out)
-	}
+	runTestGit(t, "-C", repo, "worktree", "add", "-q", "-b", "wt-branch", linkedWT)
 
 	// Track a file inside nested custom state path.
 	trackedState := filepath.Join(repo, "sub", "custom-state")
@@ -436,9 +409,7 @@ func TestGitTrackedRejectedAndDotGitignoreOverridesReincludeRules(t *testing.T) 
 	if err := os.WriteFile(filepath.Join(trackedState, "secret"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("git", "-C", repo, "add", "sub/custom-state/secret").CombinedOutput(); err != nil {
-		t.Fatalf("git add: %v: %s", err, out)
-	}
+	runTestGit(t, "-C", repo, "add", "sub/custom-state/secret")
 
 	// Poison process GIT_* env to point to the clean decoy repo.
 	t.Setenv("GIT_DIR", filepath.Join(decoy, ".git"))
