@@ -621,6 +621,9 @@ func concGitEnv(extra ...string) []string {
 	if tmp := os.Getenv("TMPDIR"); tmp != "" {
 		env = append(env, "TMPDIR="+tmp)
 	}
+	if coverDir := os.Getenv("GOCOVERDIR"); coverDir != "" {
+		env = append(env, "GOCOVERDIR="+coverDir)
+	}
 	return append(env, extra...)
 }
 
@@ -686,8 +689,12 @@ func newConcEnvWithAuthorizer(t testing.TB, policy githubpolicy.PushPolicy, auth
 	// exiting (see pauseNextHook).
 	helperDir := t.TempDir()
 	wrapper := filepath.Join(helperDir, "gateway")
+	coverLine := ""
+	if coverDir := os.Getenv("GOCOVERDIR"); coverDir != "" {
+		coverLine = fmt.Sprintf("export GOCOVERDIR='%s'\n", strings.ReplaceAll(coverDir, "'", `'\''`))
+	}
 	script := fmt.Sprintf(`#!/bin/sh
-d='%[1]s'
+%[5]sd='%[1]s'
 if [ "$%[3]s" = %[4]s ] && mv "$d/pause" "$d/paused" 2>/dev/null; then
 	GORACE=atexit_sleep_ms=0 '%[2]s' "$@"
 	rc=$?
@@ -696,7 +703,7 @@ if [ "$%[3]s" = %[4]s ] && mv "$d/pause" "$d/paused" 2>/dev/null; then
 	exit "$rc"
 fi
 GORACE=atexit_sleep_ms=0 exec '%[2]s' "$@"
-`, helperDir, testBin, envGitHelper, helperPreReceive)
+`, helperDir, testBin, envGitHelper, helperPreReceive, coverLine)
 	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -617,7 +617,7 @@ func TestSSHNativeExecFidelity(t *testing.T) {
 		}
 		args := []string{"foreign@other.invalid", "doctor", "sign", "release", "", "two words", "a'b", "--help", "--reason", "--wait"}
 		input := []byte("bin\x00in\xff")
-		env := []string{
+		env := appendTestExecEnv([]string{
 			"HOME=" + home,
 			"PATH=rec-bin:/usr/bin:/bin",
 			"GW_TEST_SSH_EXEC=1",
@@ -626,7 +626,7 @@ func TestSSHNativeExecFidelity(t *testing.T) {
 			gwclient.EnvClientToken + "=gwc_secret_should_not_leak",
 			gwclient.EnvClientTokenFile + "=/secret/file",
 			"GATEWAY_MCP_TOKEN=gwc_secret_should_not_leak",
-		}
+		})
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, gwBin, append([]string{"ssh"}, args...)...)

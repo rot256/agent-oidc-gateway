@@ -31,14 +31,14 @@ func TestHCloudNativeEntry(t *testing.T) {
 	if err := os.Symlink(recorder, hcloud); err != nil {
 		t.Fatal(err)
 	}
-	env := []string{
+	env := appendTestExecEnv([]string{
 		"PATH=relative bin", "GW_TEST_HCLOUD_EXEC=1",
 		"HOME=" + root, "XDG_CONFIG_HOME=" + root,
 		"GW_CLIENT_TOKEN=ambient", "GW_CLIENT_TOKEN_FILE=ambient", "GATEWAY_MCP_TOKEN=ambient",
 		"HCLOUD_CONFIG=ambient.toml", "HCLOUD_CONTEXT=ambient", "HCLOUD_TOKEN=ambient", "HCLOUD_ENDPOINT=ambient",
 		"HETZNER_ENDPOINT=ambient", "HETZNER_FUTURE_TOKEN=ambient", "HCLOUD_HTTP_TIMEOUT=2s",
 		"SSL_CERT_FILE=ambient.pem", "SSL_CERT_DIR=ambient-dir",
-	}
+	})
 	args := []string{"hcloud", "", "two words", "a'b", "\t", "release", "sign", "--", "--help", "--context", "--reason", "--wait"}
 	input := "binary\x00stdin\xff"
 	cmd := exec.CommandContext(t.Context(), gw, args...)
