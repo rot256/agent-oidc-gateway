@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -201,7 +202,8 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 		})
 	}
 
-	// 1. Session without sign:commit grant (only github:read) must be refused at sign@.
+	// 1. Identity without sign:commit grant authenticates to sign@, then fails at
+	//    exec admission with the exact gw request hint on stderr.
 	t.Run("without_sign_grant_refused", func(t *testing.T) {
 		identity := newEnrolledIdentity(t, svc)
 		outNoSign, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: []credservice.PairInput{
@@ -212,9 +214,30 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 		}
 		approveViaStatusUI(t, httpClient, statusTS.URL, uiCookie, outNoSign.RequestID)
 		_, _, noSignCert := issueCert(identity)
-		if c, err := dialSign(noSignCert); err == nil {
-			_ = c.Close()
-			t.Fatalf("expected sign@ without sign:commit grant to be refused")
+		c, err := dialSign(noSignCert)
+		if err != nil {
+			t.Fatalf("dial sign@ without sign:commit grant: %v", err)
+		}
+		defer c.Close()
+		s, err := c.NewSession()
+		if err != nil {
+			t.Fatalf("NewSession without sign:commit grant: %v", err)
+		}
+		defer s.Close()
+		var stdout, stderr bytes.Buffer
+		s.Stdin = strings.NewReader("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n")
+		s.Stdout = &stdout
+		s.Stderr = &stderr
+		err = s.Run("sign")
+		var exitErr *ssh.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitStatus() == 0 {
+			t.Fatalf("sign without grant: err=%v, want nonzero *ssh.ExitError", err)
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("sign without grant wrote stdout: %q", stdout.String())
+		}
+		if !strings.Contains(stderr.String(), "gw request sign:commit") {
+			t.Errorf("sign without grant stderr = %q, want gw request sign:commit", stderr.String())
 		}
 	})
 
@@ -419,6 +442,19 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 		}
 		defer liveClient.Close()
 
+		// Exercise the grant on this connection so it is definitely watched
+		// before RevokeGrant races with connection startup.
+		warm, err := liveClient.NewSession()
+		if err != nil {
+			t.Fatalf("warm NewSession: %v", err)
+		}
+		warm.Stdin = bytes.NewReader(commitPayload)
+		if out, err := warm.Output("sign"); err != nil || !strings.HasPrefix(string(out), "-----BEGIN SSH SIGNATURE-----\n") {
+			_ = warm.Close()
+			t.Fatalf("warm sign failed: err=%v len=%d", err, len(out))
+		}
+		_ = warm.Close()
+
 		connClosed := make(chan error, 1)
 		go func() {
 			connClosed <- liveClient.Wait()
@@ -434,9 +470,24 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 			t.Fatalf("live sign@ connection was not closed after grant revocation")
 		}
 
-		if c, err := dialSign(certSigner); err == nil {
+		if c, err := dialSign(certSigner); err != nil {
+			t.Fatalf("dial sign@ after grant revocation: %v", err)
+		} else {
+			s, err := c.NewSession()
+			if err != nil {
+				_ = c.Close()
+				t.Fatalf("NewSession after grant revocation: %v", err)
+			}
+			var stdout, stderr bytes.Buffer
+			s.Stdin = bytes.NewReader(commitPayload)
+			s.Stdout = &stdout
+			s.Stderr = &stderr
+			err = s.Run("sign")
+			_ = s.Close()
 			_ = c.Close()
-			t.Fatalf("expected new sign@ connection after grant revocation to be refused")
+			if err == nil || stdout.Len() != 0 || !strings.Contains(stderr.String(), "gw request sign:commit") {
+				t.Fatalf("sign after grant revocation: err=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+			}
 		}
 	})
 
@@ -675,8 +726,23 @@ func TestSSHSignClosesAndRefusesOnGrantExpiry(t *testing.T) {
 		t.Fatalf("live sign@ connection was not closed after grant expired")
 	}
 
-	if c, err := dial(); err == nil {
+	if c, err := dial(); err != nil {
+		t.Fatalf("dial sign@ after grant expiry: %v", err)
+	} else {
+		s, err := c.NewSession()
+		if err != nil {
+			_ = c.Close()
+			t.Fatalf("NewSession after grant expiry: %v", err)
+		}
+		var stdout, stderr bytes.Buffer
+		s.Stdin = strings.NewReader("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n")
+		s.Stdout = &stdout
+		s.Stderr = &stderr
+		err = s.Run("sign")
+		_ = s.Close()
 		_ = c.Close()
-		t.Fatalf("expected sign@ connection after grant expiry to be refused")
+		if err == nil || stdout.Len() != 0 || !strings.Contains(stderr.String(), "gw request sign:commit") {
+			t.Fatalf("sign after grant expiry: err=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+		}
 	}
 }

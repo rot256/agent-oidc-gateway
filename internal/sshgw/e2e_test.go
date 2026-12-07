@@ -930,27 +930,10 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 		}
 	})
 
-	t.Run("sftp_upload_and_download", func(t *testing.T) {
-		sftpClient, err := openMiniSFTP(client)
-		if err != nil {
-			t.Fatalf("openMiniSFTP: %v", err)
-		}
-		defer sftpClient.Close()
-
-		remoteFile := filepath.ToSlash(filepath.Join(target.remoteDir, fmt.Sprintf("gw-e2e-%d.bin", time.Now().UnixNano())))
-		payload := bytes.Repeat([]byte("gateway-sftp-roundtrip-0123456789\n"), 200)
-
-		if err := sftpClient.Upload(remoteFile, payload); err != nil {
-			t.Fatalf("sftp Upload: %v", err)
-		}
-		defer func() { _ = sftpClient.Remove(remoteFile) }()
-
-		got, err := sftpClient.Download(remoteFile)
-		if err != nil {
-			t.Fatalf("sftp Download: %v", err)
-		}
-		if !bytes.Equal(got, payload) {
-			t.Fatalf("downloaded %d bytes != uploaded %d bytes", len(got), len(payload))
+	t.Run("sftp_subsystem_refused_under_broad_grant", func(t *testing.T) {
+		if sf, err := openMiniSFTP(client); err == nil {
+			_ = sf.Close()
+			t.Fatalf("expected sftp subsystem to be refused even under broad ssh:box1:<user> grant")
 		}
 	})
 
@@ -1046,17 +1029,42 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 	})
 
 	t.Run("ungranted_box_or_account_refused", func(t *testing.T) {
-		// Box without a grant.
-		if c, err := dialGateway("box2+"+target.user, nil, nil); err == nil {
+		// Configured box and account without a grant authenticate, then fail at
+		// exec admission with the exact gw request hint on stderr.
+		for _, tc := range []struct {
+			user     string
+			wantHint string
+		}{
+			{"box2+" + target.user, "gw request ssh:box2:" + target.user + ":exec=box2"},
+			{"box1+other", "gw request ssh:box1:other:exec=box1"},
+		} {
+			c, err := dialGateway(tc.user, nil, nil)
+			if err != nil {
+				t.Fatalf("dial %s without grant: %v", tc.user, err)
+			}
+			s, err := c.NewSession()
+			if err != nil {
+				_ = c.Close()
+				t.Fatalf("NewSession %s: %v", tc.user, err)
+			}
+			var stdout, stderr bytes.Buffer
+			s.Stdout = &stdout
+			s.Stderr = &stderr
+			err = s.Run("echo should-not-run")
+			_ = s.Close()
 			_ = c.Close()
-			t.Errorf("expected ungranted box2 to be refused")
+			var exitErr *ssh.ExitError
+			if !errors.As(err, &exitErr) || exitErr.ExitStatus() == 0 {
+				t.Fatalf("%s exec without grant: err=%v, want nonzero *ssh.ExitError", tc.user, err)
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("%s exec without grant wrote stdout: %q", tc.user, stdout.String())
+			}
+			if !strings.Contains(stderr.String(), tc.wantHint) {
+				t.Errorf("%s exec stderr = %q, want hint %q", tc.user, stderr.String(), tc.wantHint)
+			}
 		}
-		// Account without a grant.
-		if c, err := dialGateway("box1+other", nil, nil); err == nil {
-			_ = c.Close()
-			t.Errorf("expected ungranted account box1+other to be refused")
-		}
-		// Unknown box.
+		// Unknown box is refused at handshake.
 		if c, err := dialGateway("box99+"+target.user, nil, nil); err == nil {
 			_ = c.Close()
 			t.Errorf("expected unknown box99 to be refused")
@@ -1124,10 +1132,24 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 			t.Fatalf("live SSH connection was not closed after grant revocation")
 		}
 
-		// New channel on existing client or new connection must also be refused.
-		if c, err := dialGateway("box1+"+target.user, nil, nil); err == nil {
+		// New connection after grant revoke authenticates while generation is live,
+		// but exec is refused with a grant hint.
+		if c, err := dialGateway("box1+"+target.user, nil, nil); err != nil {
+			t.Fatalf("dial after grant revoke: %v", err)
+		} else {
+			s, err := c.NewSession()
+			if err != nil {
+				_ = c.Close()
+				t.Fatalf("NewSession after grant revoke: %v", err)
+			}
+			var stderr bytes.Buffer
+			s.Stderr = &stderr
+			err = s.Run("echo after-revoke")
+			_ = s.Close()
 			_ = c.Close()
-			t.Errorf("expected new connection after grant revoke to be refused")
+			if err == nil || !strings.Contains(stderr.String(), "gw request ssh:box1:"+target.user+":exec=box1") {
+				t.Errorf("exec after grant revoke: err=%v stderr=%q", err, stderr.String())
+			}
 		}
 
 		// End the session completely and assert certificate is refused.
@@ -1189,7 +1211,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 	// Wait for all server goroutines to finish flushing audit logs before inspecting them.
 	_ = sshSrv.Close()
 
-	// Verify audit logs recorded session, grant, box, account, exec command length and sftp operation, exit_status,
+	// Verify audit logs recorded session, grant, box, account, exec command length, exit_status,
 	// and NEVER leaked any private key material.
 	logs := logBuf.String()
 	for _, want := range []string{
@@ -1198,7 +1220,6 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 		`"box":"box1"`,
 		`"account":"` + target.user + `"`,
 		`"command_bytes":3`,
-		`"operation":"sftp"`,
 		`"exit_status":42`,
 		`"exit_status":0`,
 	} {

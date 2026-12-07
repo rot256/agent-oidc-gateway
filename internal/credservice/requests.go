@@ -133,11 +133,13 @@ func (c *memoryCore) fenceRequestsLocked(id string) {
 	}
 }
 
-func (c *memoryCore) captureRequestFenceLocked(id string) (*requestFence, error) {
-	if c.submissions[id] >= maxSubmissionsPerIdentity {
-		return nil, errSubmissionLimit
+func (c *memoryCore) captureRequestFenceLocked(id string, countSubmission bool) (*requestFence, error) {
+	if countSubmission {
+		if c.submissions[id] >= maxSubmissionsPerIdentity {
+			return nil, errSubmissionLimit
+		}
+		c.submissions[id]++
 	}
-	c.submissions[id]++
 	fence := c.operations[id]
 	if fence == nil {
 		ctx, cancel := context.WithCancel(c.baseCtx)
@@ -148,12 +150,14 @@ func (c *memoryCore) captureRequestFenceLocked(id string) (*requestFence, error)
 	return fence, nil
 }
 
-func (c *memoryCore) dropRequestFence(id string, fence *requestFence) {
+func (c *memoryCore) dropRequestFence(id string, fence *requestFence, countSubmission bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.submissions[id]--
-	if c.submissions[id] == 0 {
-		delete(c.submissions, id)
+	if countSubmission {
+		c.submissions[id]--
+		if c.submissions[id] == 0 {
+			delete(c.submissions, id)
+		}
 	}
 	fence.users--
 	if fence.users == 0 && c.operations[id] == fence {
@@ -388,12 +392,12 @@ func (c *memoryCore) RequestAccess(ctx context.Context, req RequestAccessInput) 
 		c.mu.Unlock()
 		return nil, err
 	}
-	fence, err := c.captureRequestFenceLocked(id)
+	fence, err := c.captureRequestFenceLocked(id, true)
 	c.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	defer c.dropRequestFence(id, fence)
+	defer c.dropRequestFence(id, fence, true)
 	return c.requestAccess(ctx, req, fence)
 }
 

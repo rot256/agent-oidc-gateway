@@ -1,9 +1,9 @@
 // Package sshgw implements the gateway's direct SSH server, SSH-to-box
 // bastion, and commit-signing endpoint (§3a, §7, §8). It accepts only
 // mlkem768x25519-sha256 key exchange and short-lived OpenSSH user certificates
-// signed by the gateway's SSH CA, re-checks live sessions and grants on every
-// channel, closes connections when a session ends or a grant is revoked or
-// expires, and permits only exec and the sftp subsystem to configured boxes or
+// signed by the gateway's SSH CA, re-checks live sessions and grants at exec
+// admission, closes connections when a session ends or a grant is revoked or
+// expires, and permits only exec to configured boxes, `git@` exec channels, or
 // the bounded `sign` exec command on `sign@`.
 package sshgw
 
@@ -80,7 +80,7 @@ type Config struct {
 }
 
 // Server serves direct SSH connections for authorized box bastion channels
-// (exec and sftp only), commit signing (`sign@`, exec `sign` only), and
+// (exec only), commit signing (`sign@`, exec `sign` only), and
 // `git@` exec channels when a GitHandler is configured.
 // Authority supplies the grant checks used by the SSH transport.
 type Authority interface {
@@ -375,13 +375,6 @@ func (s *Server) authenticateUser(user string, pubKey ssh.PublicKey) (*ssh.Permi
 		return nil, errors.New("box or account not configured")
 	}
 
-	ctx, cancel := context.WithTimeout(s.baseCtx, s.handshakeTimeout)
-	defer cancel()
-	if _, err := s.authorizeAnyBoxMode(credservice.WithoutGrantActivity(ctx), sessionID, box, account); err != nil {
-		s.log.Warn("ssh_auth_rejected", "session", sessionID, "reason", "access_denied", "box", box, "account", account)
-		return nil, errors.New("access denied")
-	}
-
 	return &ssh.Permissions{
 		Extensions: map[string]string{
 			extSessionID: sessionID,
@@ -405,13 +398,6 @@ func sshBoxPair(box, account, mode string) grants.Pair {
 
 func (s *Server) authorizeBoxMode(ctx context.Context, sessionID, box, account, mode string) (*credservice.AuthorizationResult, error) {
 	return s.svc.AuthorizeSession(ctx, sessionID, sshBoxPair(box, account, mode))
-}
-
-func (s *Server) authorizeAnyBoxMode(ctx context.Context, sessionID, box, account string) (*credservice.AuthorizationResult, error) {
-	if res, err := s.authorizeBoxMode(ctx, sessionID, box, account, "exec"); err == nil {
-		return res, nil
-	}
-	return s.authorizeBoxMode(ctx, sessionID, box, account, "sftp")
 }
 
 type bastionConn struct {
@@ -561,7 +547,7 @@ func (bc *bastionConn) checkGrant(mode string, use bool) (*credservice.Authoriza
 		return bc.srv.authorizeSign(ctx, bc.sessionID)
 	}
 	if mode == "" {
-		return bc.srv.authorizeAnyBoxMode(ctx, bc.sessionID, bc.box, bc.account)
+		mode = "exec"
 	}
 	return bc.srv.authorizeBoxMode(ctx, bc.sessionID, bc.box, bc.account, mode)
 }
@@ -642,13 +628,23 @@ func (s *Server) handleConn(rawConn net.Conn) {
 		s.unregisterConn(bc)
 	}()
 
-	// Verify initial grant and start watching it for revocation/expiry immediately.
-	initAuth, err := bc.checkGrant("", false)
-	if err != nil {
-		bc.closeAll()
-		return
+	// Close the SSH connection immediately when the authority generation ends
+	// or is reset, even when no grant has been exercised on this connection.
+	bc.wg.Add(1)
+	go func() {
+		defer bc.wg.Done()
+		select {
+		case <-bc.sessDone:
+			bc.closeAll()
+		case <-bc.ctx.Done():
+		}
+	}()
+	// If the identity already holds a matching grant when connecting, watch it
+	// so revocation or expiry closes this connection promptly. A valid identity
+	// with zero grants still stays connected so exec can return a grant hint.
+	if initAuth, err := bc.checkGrant("", false); err == nil {
+		bc.watchGrant(initAuth, "")
 	}
-	bc.watchGrant(initAuth, "")
 
 	// Close upstream if the client disconnects.
 	bc.wg.Add(1)
@@ -677,19 +673,12 @@ func (s *Server) handleConn(rawConn net.Conn) {
 			continue
 		}
 
-		// Re-check session liveness and grant on every new channel (§3a).
+		// Re-check authority generation liveness on every new channel.
 		if _, live := s.svc.SessionLive(bc.sessionID); !live {
 			_ = newChannel.Reject(ssh.Prohibited, "session ended")
 			bc.closeAll()
 			return
 		}
-		chanAuth, err := bc.checkGrant("", false)
-		if err != nil {
-			_ = newChannel.Reject(ssh.Prohibited, "access denied")
-			bc.closeAll()
-			return
-		}
-		bc.watchGrant(chanAuth, "")
 
 		ch, inReqs, err := newChannel.Accept()
 		if err != nil {
@@ -723,10 +712,13 @@ func (bc *bastionConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.R
 			authRes, err := bc.checkGrant("exec", true)
 			if err != nil {
 				bc.srv.log.Warn("ssh_exec_denied", bc.channelAuditFields("", "exec", payload.Command)...)
-				replyRequest(req, false)
+				replyRequest(req, true)
 				if errors.Is(err, credservice.ErrInvalidSession) {
+					finishChannelError(ch, "gateway: session ended\n")
 					bc.closeAll()
+					return
 				}
+				finishChannelError(ch, missingGrantStderr(sshBoxPair(bc.box, bc.account, "exec")))
 				return
 			}
 			bc.watchGrant(authRes, "exec")
@@ -744,50 +736,8 @@ func (bc *bastionConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.R
 			bc.proxyToUpstream(ch, req, authRes.GrantID, "exec", payload.Command, clientClosed)
 			return
 
-		case "subsystem":
-			var payload struct {
-				Subsystem string
-			}
-			if err := ssh.Unmarshal(req.Payload, &payload); err != nil || payload.Subsystem != "sftp" {
-				bc.srv.log.Warn("ssh_request_refused",
-					"session", bc.sessionID,
-					"box", bc.box,
-					"account", bc.account,
-					"type", req.Type,
-				)
-				replyRequest(req, false)
-				continue
-			}
-			authRes, err := bc.checkGrant("sftp", true)
-			if err != nil {
-				bc.srv.log.Warn("ssh_sftp_denied",
-					"session", bc.sessionID,
-					"box", bc.box,
-					"account", bc.account,
-				)
-				replyRequest(req, false)
-				if errors.Is(err, credservice.ErrInvalidSession) {
-					bc.closeAll()
-				}
-				return
-			}
-			bc.watchGrant(authRes, "sftp")
-
-			// Refuse any further requests on this session channel while sftp
-			// runs. inReqs ends only when the channel is closed, which tells
-			// the proxy that the client is gone.
-			clientClosed := make(chan struct{})
-			bc.wg.Add(1)
-			go func() {
-				defer bc.wg.Done()
-				defer close(clientClosed)
-				refuseRemainingRequests(inReqs, bc)
-			}()
-			bc.proxyToUpstream(ch, req, authRes.GrantID, "sftp", "sftp", clientClosed)
-			return
-
 		default:
-			// Refuse shell, pty-req, env, agent forwarding, X11, window-change, etc.
+			// Refuse shell, pty-req, subsystem (including sftp), env, agent forwarding, X11, window-change, etc.
 			bc.srv.log.Warn("ssh_request_refused",
 				"session", bc.sessionID,
 				"box", bc.box,
@@ -968,8 +918,6 @@ func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, grantID
 	switch mode {
 	case "exec":
 		ok, err = upCh.SendRequest("exec", true, ssh.Marshal(struct{ Command string }{Command: command}))
-	case "sftp":
-		ok, err = upCh.SendRequest("subsystem", true, ssh.Marshal(struct{ Subsystem string }{Subsystem: "sftp"}))
 	default:
 		replyRequest(req, false)
 		return

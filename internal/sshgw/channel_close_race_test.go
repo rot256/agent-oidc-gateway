@@ -37,11 +37,7 @@ func TestConcurrencyChannelCloseTearsDownUpstreamExec(t *testing.T) {
 				t.Errorf("StdinPipe: %v", err)
 				return
 			}
-			if i%2 == 0 {
-				err = s.Start("block")
-			} else {
-				err = s.RequestSubsystem("sftp")
-			}
+			err = s.Start("block")
 			if err != nil {
 				t.Errorf("start %d: %v", i, err)
 				return

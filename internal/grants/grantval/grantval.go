@@ -144,6 +144,15 @@ func (p Pair) String() string {
 	return p.Permission + " " + t
 }
 
+// RequestHint returns the canonical `gw request` command for this pair.
+func (p Pair) RequestHint() string {
+	t := p.Target.String()
+	if t == "" {
+		return "gw request " + p.Permission
+	}
+	return "gw request " + p.Permission + "=" + t
+}
+
 // PermissionCapability describes one grantable permission class (§5.1a).
 type PermissionCapability struct {
 	Permission   string `json:"permission"`
