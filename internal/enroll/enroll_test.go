@@ -1525,7 +1525,7 @@ func TestMaxIdentityAgeRaiseThenPruneLowerThenRenewAndIssuerTimeChecks(t *testin
 	defer cliA2.CloseIdleConnections()
 
 	// 3. Advance to day 3 (past the original 2-day max_identity_age!), perform an unrelated
-	//    enrollment (which runs pruning), and verify alpha STILL gets HTTP 200!
+	//    enrollment, and verify alpha's record is retained and STILL gets HTTP 200!
 	h.clk.Set(base.Add(72 * time.Hour))
 	privB, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 	csrB, _ := agentpki.CreateCSR(privB)

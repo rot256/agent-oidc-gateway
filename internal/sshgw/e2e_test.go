@@ -381,7 +381,7 @@ func postApproveViaStatusUI(t *testing.T, client *http.Client, baseURL string, s
 	return resp.StatusCode
 }
 
-func postUnauthorizedApproveViaStatusUI(t *testing.T, client *http.Client, baseURL string, sessCookie *http.Cookie, requestID string) int {
+func getUnauthorizedApproveViaStatusUI(t *testing.T, client *http.Client, baseURL string, sessCookie *http.Cookie, requestID string) int {
 	t.Helper()
 	reqGet, _ := http.NewRequest(http.MethodGet, baseURL+"/approve/"+requestID, nil)
 	reqGet.AddCookie(sessCookie)
@@ -391,25 +391,10 @@ func postUnauthorizedApproveViaStatusUI(t *testing.T, client *http.Client, baseU
 	}
 	bodyBytes, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	body := string(bodyBytes)
-	if strings.Contains(body, `name="approval_terms"`) {
+	if strings.Contains(string(bodyBytes), `name="approval_terms"`) {
 		t.Fatalf("unauthorized approval page leaked approval_terms")
 	}
-	if resp.StatusCode != http.StatusOK {
-		// A reviewer who cannot approve every pair gets a generic denial.
-		return resp.StatusCode
-	}
-	csrf := extractCSRF(t, body)
-	form := url.Values{"csrf_token": {csrf}}
-	reqPost, _ := http.NewRequest(http.MethodPost, baseURL+"/approve/"+requestID+"/continue", strings.NewReader(form.Encode()))
-	reqPost.AddCookie(sessCookie)
-	reqPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	reqPost.Header.Set("Origin", baseURL)
-	resp, err = client.Do(reqPost)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
+	// A reviewer who cannot approve every pair gets a generic denial.
 	return resp.StatusCode
 }
 
@@ -813,8 +798,8 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 	}
 
 	// 2. Verify ACL blocks an unauthorized reviewer, then approve as an idp:gateway-ops member.
-	if status := postUnauthorizedApproveViaStatusUI(t, httpClient, statusTS.URL, unauthorizedCookie, reqOut.RequestID); status != http.StatusForbidden {
-		t.Fatalf("unauthorized approver POST /approve/%s/continue = %d, want 403", reqOut.RequestID, status)
+	if status := getUnauthorizedApproveViaStatusUI(t, httpClient, statusTS.URL, unauthorizedCookie, reqOut.RequestID); status != http.StatusForbidden {
+		t.Fatalf("unauthorized approver GET /approve/%s = %d, want 403", reqOut.RequestID, status)
 	}
 	approveViaStatusUI(t, httpClient, statusTS.URL, uiCookie, reqOut.RequestID)
 
