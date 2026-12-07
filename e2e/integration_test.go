@@ -80,6 +80,7 @@ credential_groups:
   fixture-access: ["token:use fixture@https://api.example.com"]
   review-access: ["token:use review@https://review.example.com"]
   fixture-aws: ["aws:assume fixture"]
+  fixture-raw: ["token:raw raw-fixture"]
 aws:
   region: us-east-1
   access_key_id: integration-sts-key
@@ -90,6 +91,9 @@ aws:
       source_ips: ["93.184.216.0/24", "2606:2800:220::/48"]
       session_policy: '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject","sts:GetScopedCredentials"],"Resource":"*"}]}'
 secrets:
+  raw-fixture:
+    raw: true
+    value: test-only-raw-secret
   fixture:
     value: test-only-upstream-secret
     destinations: ["https://api.example.com"]
@@ -104,12 +108,13 @@ access:
   fixture-access: none
   fixture-aws: none
   review-access: [%q]
+  fixture-raw: {approvers: [%q], max_redemptions: 1}
 clients:
   test-agent:
     token_hash: %q
 %s`, strings.TrimPrefix(f.agentOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn,
 		strings.TrimPrefix(f.uiOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn, f.uiOrigin, f.agentOrigin,
-		issuer, clientID, groupsScope, acl, acl, acl, config.HashClientToken(bearer), extra) + unlock + enrolled.YAML(ca)
+		issuer, clientID, groupsScope, acl, acl, acl, acl, config.HashClientToken(bearer), extra) + unlock + enrolled.YAML(ca)
 }
 
 func (f lifecycle) wait(t *testing.T) {
@@ -318,6 +323,7 @@ func TestIntegration(t *testing.T) {
 		t.Fatalf("unexpected automatic grant: %+v", granted)
 	}
 	awsCreds := assertIntegrationAWS(t, f, ui, bootstrap, authenticated, stsCalls)
+	exerciseRawApproval(t, f, ui, bootstrap, authenticated)
 	f.expect(t, authenticated, enroll.RouteEnrollCheck, token, check, http.StatusBadRequest, nil)
 	var renewed enroll.RenewResponse
 	f.expect(t, authenticated, enroll.RouteRenew, "", enroll.RenewRequest{}, http.StatusOK, &renewed)
@@ -403,7 +409,7 @@ func TestIntegration(t *testing.T) {
 	if replacement.Name != "workspace-00000001" || replacement.PrincipalID == initial.PrincipalID {
 		t.Fatal("issuer retirement reused enrollment authority")
 	}
-	for _, secret := range []string{token, replacementBearer, finalBearer, lifecyclePassphrase, "BEGIN PRIVATE KEY", awsCreds.AccessKeyID, awsCreds.SecretAccessKey, awsCreds.Token} {
+	for _, secret := range []string{token, replacementBearer, finalBearer, lifecyclePassphrase, "BEGIN PRIVATE KEY", awsCreds.AccessKeyID, awsCreds.SecretAccessKey, awsCreds.Token, "test-only-raw-secret"} {
 		if strings.Contains(proc.logs.String(), secret) {
 			t.Fatal("gateway log exposed a credential")
 		}
@@ -424,6 +430,44 @@ func TestIntegration(t *testing.T) {
 	if afterRecovery.Name != "workspace-00000002" {
 		t.Fatal("restart after namespace recovery did not preserve the allocation sequence")
 	}
+}
+
+func exerciseRawApproval(t *testing.T, f lifecycle, ui, bootstrap, agent *http.Client) {
+	t.Helper()
+	const route = "/gw/v1/raw/redeem"
+	const fixtureValue = "test-only-raw-secret"
+	in := json.RawMessage(`{"items":[{"secret":"raw-fixture","max_value_bytes":128},{"secret":"raw-fixture","max_value_bytes":128}],"available_value_bytes":256}`)
+	f.expect(t, bootstrap, route, enrolled.Token, in, http.StatusUnauthorized, nil)
+	f.expect(t, agent, route, "", in, http.StatusForbidden, nil)
+	var request struct {
+		ID     string `json:"request_id"`
+		Status string `json:"status"`
+	}
+	batch := json.RawMessage(`{"pairs":[{"permission":"token:raw","target":"raw-fixture","max_redemptions":1}]}`)
+	f.expect(t, agent, "/gw/v1/requests", "", batch, http.StatusOK, &request)
+	if request.ID == "" || request.Status != "pending" {
+		t.Fatal("raw grant did not require human approval")
+	}
+	path := "/approve/" + request.ID
+	form := loadForm(t, ui, f.uiOrigin+path, path+"/continue")
+	approved := submitForm(t, ui, f.uiOrigin, form, http.StatusOK)
+	if !strings.Contains(approved, "Access approved") ||
+		!strings.Contains(approved, "its process receives the secret value") ||
+		!strings.Contains(approved, "Redemption limit 1") || strings.Contains(approved, fixtureValue) {
+		t.Fatal("approval page did not safely describe raw delivery and the budget")
+	}
+	var out struct {
+		Results []struct {
+			Index int    `json:"index"`
+			Value string `json:"value"`
+		} `json:"results"`
+	}
+	f.expect(t, agent, route, "", in, http.StatusOK, &out)
+	if len(out.Results) != 2 || out.Results[0].Index != 0 || out.Results[1].Index != 1 ||
+		out.Results[0].Value != fixtureValue || out.Results[1].Value != fixtureValue {
+		t.Fatal("mTLS redemption did not return both indexed aliases")
+	}
+	f.expect(t, agent, route, "", in, http.StatusForbidden, nil)
 }
 
 func assertIntegrationAWS(t *testing.T, f lifecycle, ui, bootstrap, agent *http.Client, calls <-chan stsfake.Call) aws.Credentials {

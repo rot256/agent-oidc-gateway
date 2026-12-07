@@ -6,6 +6,7 @@ separate listener.
 - [Enrollment](/gw/v1/docs/enrollment) explains how to set up a workspace identity.
 - [Requests](/gw/v1/docs/requests) explains how to inspect, request, and release access.
 - [AWS credentials](/gw/v1/docs/aws) explains how to redeem an AWS grant.
+- [Raw secrets](/gw/v1/docs/raw) explains how to request and redeem a raw secret.
 - [Capabilities](/gw/v1/capabilities) lists this identity and the gateway's configured permissions.
 
 Only enrollment accepts a bootstrap token. Other routes, including these docs,

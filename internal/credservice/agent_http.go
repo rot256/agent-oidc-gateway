@@ -35,10 +35,10 @@ type apiProblem struct {
 }
 
 type requestOptions struct {
-	Lifetime  string `json:"lifetime"`
-	Refresh   *bool  `json:"refresh"`
-	SourceIP  string `json:"source_ip"`
-	RawBudget *int   `json:"raw_budget"`
+	Lifetime       string `json:"lifetime"`
+	Refresh        *bool  `json:"refresh"`
+	SourceIP       string `json:"source_ip"`
+	MaxRedemptions *int   `json:"max_redemptions"`
 }
 
 type requestBody struct {
@@ -78,6 +78,8 @@ func (m *Manager) AgentHandler() http.Handler {
 			route = routeDocs + "{topic}"
 		case path == routeRelease:
 			route, method = routeRelease, http.MethodPost
+		case path == routeRawRedeem:
+			route, method = routeRawRedeem, http.MethodPost
 		case path == routeAWSCredentials:
 			route, method = routeAWSCredentials, http.MethodPost
 		default:
@@ -131,6 +133,8 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 	}
 
 	switch route {
+	case routeRawRedeem:
+		return c.serveRawRedeem(w, r, identity)
 	case routeAWSCredentials:
 		return c.serveAWSCredentials(w, r, identity)
 	case routeCapabilities:
@@ -158,7 +162,7 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 			defer cancel()
 			res, err := c.requestAccess(ctx, RequestAccessInput{
 				Identity: identity, Pairs: in.Pairs, Lifetime: in.Defaults.Lifetime, Refresh: in.Defaults.Refresh,
-				SourceIP: in.Defaults.SourceIP, RawBudget: in.Defaults.RawBudget, Reason: in.Reason, public: true,
+				SourceIP: in.Defaults.SourceIP, MaxRedemptions: in.Defaults.MaxRedemptions, Reason: in.Reason, public: true,
 			}, fence)
 			if err != nil {
 				return writeOperationError(w, err)
@@ -217,10 +221,14 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 }
 
 func readControlJSON(w http.ResponseWriter, r *http.Request, out any) int {
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxControlBody))
+	return readBoundedControlJSON(w, r, out, maxControlBody, "Request body exceeds 256 KiB.")
+}
+
+func readBoundedControlJSON(w http.ResponseWriter, r *http.Request, out any, maxBytes int64, sizeMessage string) int {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBytes))
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
-		return writeControlError(w, http.StatusRequestEntityTooLarge, "body_too_large", "Request body exceeds 256 KiB.", nil)
+		return writeControlError(w, http.StatusRequestEntityTooLarge, "body_too_large", sizeMessage, nil)
 	}
 	trimmed := bytes.Trim(raw, " \t\n\r")
 	if err != nil || len(trimmed) == 0 || trimmed[0] != '{' ||
@@ -309,6 +317,8 @@ func writeOperationError(w http.ResponseWriter, err error) int {
 		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Submit at most 128 release selectors.", nil)
 	case errors.Is(err, errInvalidDefaultLifetime):
 		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Use default, never, or a positive duration up to 365d for defaults.lifetime.", nil)
+	case errors.Is(err, errInvalidDefaultRedemptions):
+		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Use a positive integer up to 2147483647 for defaults.max_redemptions.", nil)
 	case errors.Is(err, errInvalidDefaultIP):
 		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Use a single public IP address for defaults.source_ip.", nil)
 	case errors.Is(err, ErrTooManyPairs):

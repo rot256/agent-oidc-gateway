@@ -19,6 +19,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 const (
@@ -156,21 +157,25 @@ func grantLifetime(label string, duration time.Duration, refresh bool) lifetimeV
 }
 
 type permissionRow struct {
-	EvidenceKind       string
-	CloudflareResource string
-	Action             string
-	Target             string
-	EscapedTarget      string
-	Dangerous          bool
-	Unverified         bool
-	RepoID             int64
-	IPRestricted       bool
-	AllowedIPs         string
-	ReportedIP         string
-	Scoped             bool
-	Scope              []string
-	Extension          bool
-	Lifetime           lifetimeView
+	EvidenceKind         string
+	CloudflareResource   string
+	Action               string
+	Target               string
+	EscapedTarget        string
+	Dangerous            bool
+	Unverified           bool
+	RepoID               int64
+	IPRestricted         bool
+	AllowedIPs           string
+	ReportedIP           string
+	Raw                  bool
+	RawDeliverable       bool
+	MaxRedemptions       int
+	RemainingRedemptions *int
+	Scoped               bool
+	Scope                []string
+	Extension            bool
+	Lifetime             lifetimeView
 }
 
 var permissionActions = map[string]string{
@@ -189,7 +194,8 @@ var permissionActions = map[string]string{
 	"hetzner:storage:read":      "Hetzner Storage read",
 	"hetzner:storage:write":     "Hetzner Storage write",
 	"hetzner:storage:dangerous": "Hetzner Storage dangerous actions",
-	"token:use":                 "API secret",
+	secretpolicy.PermTokenUse:   "API secret",
+	secretpolicy.PermTokenRaw:   "Raw secret",
 	"sign:commit":               "Sign commits",
 }
 
@@ -295,6 +301,10 @@ func reviewPermission(pv credservice.ApprovePairView) (permissionRow, bool) {
 	row.IPRestricted = pv.AWSIPLocked
 	row.AllowedIPs = strings.Join(pv.AWSSourceIPs, ", ")
 	row.ReportedIP = pv.AWSSourceIP
+	row.Raw = pv.Pair.Permission == secretpolicy.PermTokenRaw
+	row.RawDeliverable = pv.RawDeliverable
+	row.MaxRedemptions = pv.MaxRedemptions
+	row.RemainingRedemptions = pv.RemainingRedemptions
 	row.RepoID = pv.RepoID
 	row.CloudflareResource = pv.CloudflareResource
 	switch {

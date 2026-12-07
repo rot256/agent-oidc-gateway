@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"unicode"
@@ -29,15 +30,46 @@ const (
 )
 
 // AccessEntry is one entry under the top-level `access:` map (§5.7).
-// In YAML it is either the scalar "none" (auto-granted without human approval)
-// or a non-empty list of principals ("user:<name>" or "idp:<group>").
+// In YAML it is "none", a principal list, or a mapping with approvers and a raw cap.
 type AccessEntry struct {
-	None       bool
-	Principals []string
+	None           bool
+	Principals     []string
+	MaxRedemptions *int32
 }
 
 func (a *AccessEntry) UnmarshalYAML(value *yaml.Node) error {
 	switch value.Kind {
+	case yaml.MappingNode:
+		var entry AccessEntry
+		var haveApprovers bool
+		for i := 0; i < len(value.Content); i += 2 {
+			field, node := value.Content[i].Value, value.Content[i+1]
+			switch field {
+			case "approvers":
+				if node.Kind != yaml.ScalarNode && node.Kind != yaml.SequenceNode {
+					return errors.New("access approvers must be \"none\" or a list of principals")
+				}
+				var approvers AccessEntry
+				if err := approvers.UnmarshalYAML(node); err != nil {
+					return err
+				}
+				entry.None, entry.Principals = approvers.None, approvers.Principals
+				haveApprovers = true
+			case "max_redemptions":
+				var limit int32
+				if node.Kind != yaml.ScalarNode || node.Tag != "!!int" || node.Decode(&limit) != nil || limit <= 0 {
+					return errors.New("access max_redemptions must be a positive integer up to 2147483647")
+				}
+				entry.MaxRedemptions = &limit
+			default:
+				return fmt.Errorf("unknown access entry field %q", field)
+			}
+		}
+		if !haveApprovers {
+			return errors.New("access entry requires approvers")
+		}
+		*a = entry
+		return nil
 	case yaml.ScalarNode:
 		s := strings.TrimSpace(value.Value)
 		if s == "none" {
@@ -189,7 +221,13 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 		}
 		return CredentialRule{Raw: raw, Permission: perm, Target: target}, nil
 
-	case secretpolicy.IsPermission(perm):
+	case perm == secretpolicy.PermTokenRaw:
+		if _, err := secretpolicy.ParseRawTarget(target, nil); err != nil {
+			return CredentialRule{}, fmt.Errorf("credential group rule %q: %w", raw, err)
+		}
+		return CredentialRule{Raw: raw, Permission: perm, Target: target}, nil
+
+	case perm == secretpolicy.PermTokenUse:
 		ruleTarget, dr := secretpolicy.ParseRule(target)
 		return CredentialRule{Raw: raw, Permission: perm, Target: ruleTarget, DestinationRule: dr}, nil
 
@@ -230,7 +268,10 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 	case strings.HasPrefix(r.Permission, githubpolicy.PermissionPrefix):
 		return r.RepoRule.MatchesRepo(r.Permission, r.Target, pair)
 
-	case secretpolicy.IsPermission(r.Permission):
+	case r.Permission == secretpolicy.PermTokenRaw:
+		return pair.Permission == r.Permission && pair.Target.Kind == grants.TargetRawSecret && pair.Target.Secret == r.Target
+
+	case r.Permission == secretpolicy.PermTokenUse:
 		return r.DestinationRule.MatchesDestination(r.Target, pair)
 
 	case hetznerpolicy.IsRulePermission(r.Permission):
@@ -256,6 +297,7 @@ func (c *Config) validateACL() error {
 
 	compiled := make(map[string][]CredentialRule, len(c.CredentialGroups))
 	groupHasBuiltin := make(map[string]bool, len(c.CredentialGroups))
+	groupHasRaw := make(map[string]bool, len(c.CredentialGroups))
 	for name, rawRules := range c.CredentialGroups {
 		trimmed := strings.TrimSpace(name)
 		if trimmed == "" || trimmed != name || strings.ContainsAny(trimmed, " \t\r\n") {
@@ -276,6 +318,9 @@ func (c *Config) validateACL() error {
 			if rule.Permission == BuiltinPermSessions || rule.Permission == BuiltinPermRevoke {
 				groupHasBuiltin[name] = true
 			}
+			if rule.Permission == secretpolicy.PermTokenRaw {
+				groupHasRaw[name] = true
+			}
 			rules = append(rules, rule)
 		}
 		compiled[name] = rules
@@ -291,7 +336,13 @@ func (c *Config) validateACL() error {
 				return fmt.Errorf("config: access references unknown credential group %q", groupName)
 			}
 		}
+		if entry.MaxRedemptions != nil && (!groupHasRaw[groupName] || isBuiltin || groupHasBuiltin[groupName] || *entry.MaxRedemptions <= 0) {
+			return fmt.Errorf("config: access.%s.max_redemptions requires an exact raw rule and no built-in permission", groupName)
+		}
 		if entry.None {
+			if groupHasRaw[groupName] && entry.MaxRedemptions == nil {
+				return fmt.Errorf("config: access.%s requires max_redemptions for automatic raw grants", groupName)
+			}
 			if isBuiltin || groupHasBuiltin[groupName] {
 				return fmt.Errorf("config: access.%s cannot be \"none\" for built-in gateway permissions", groupName)
 			}
@@ -383,20 +434,47 @@ func (c *Config) ForbidsAutoApproval(pair grants.Pair) bool {
 	return ok && tmpl.SourceIPFromAgent && len(tmpl.SourceIPs) == 0
 }
 
-// IsAutoApprovedPair reports whether pair falls inside any credential group
-// whose `access:` entry is "none" (§5.7).
-func (c *Config) IsAutoApprovedPair(pair grants.Pair) bool {
-	if c.ForbidsAutoApproval(pair) {
+// ApprovalPair holds the request-specific terms used by access paths.
+// MaxRedemptions is zero for an unlimited raw grant, or for non-raw pairs.
+type ApprovalPair struct {
+	Pair           grants.Pair
+	MaxRedemptions int
+}
+
+func (c *Config) matchesAccess(group string, entry *AccessEntry, terms ApprovalPair) bool {
+	if entry == nil || group == BuiltinPermSessions || group == BuiltinPermRevoke {
 		return false
 	}
-	for groupName, entry := range c.Access {
-		if entry == nil || !entry.None {
-			continue
+	if terms.Pair.Permission == secretpolicy.PermTokenRaw {
+		n := terms.MaxRedemptions
+		if n < 0 || n > math.MaxInt32 {
+			return false
 		}
-		for _, r := range c.rulesForGroup(groupName) {
-			if r.MatchesPair(pair) {
-				return true
+		if entry.MaxRedemptions != nil {
+			if n == 0 || n > int(*entry.MaxRedemptions) {
+				return false
 			}
+		} else if entry.None {
+			return false
+		}
+	} else if entry.None && c.ForbidsAutoApproval(terms.Pair) {
+		return false
+	}
+	return slices.ContainsFunc(c.rulesForGroup(group), func(rule CredentialRule) bool {
+		return rule.MatchesPair(terms.Pair)
+	})
+}
+
+// IsAutoApprovedPair checks a pair without a finite raw budget.
+func (c *Config) IsAutoApprovedPair(pair grants.Pair) bool {
+	return c.IsAutoApproved(ApprovalPair{Pair: pair})
+}
+
+// IsAutoApproved reports whether one whole automatic path covers the terms.
+func (c *Config) IsAutoApproved(terms ApprovalPair) bool {
+	for group, entry := range c.Access {
+		if entry != nil && entry.None && c.matchesAccess(group, entry, terms) {
+			return true
 		}
 	}
 	return false
@@ -411,7 +489,7 @@ func (c *Config) ApprovalFreeRules() []string {
 			continue
 		}
 		for _, r := range c.rulesForGroup(groupName) {
-			if r.Permission == BuiltinPermSessions || r.Permission == BuiltinPermRevoke {
+			if r.Permission == BuiltinPermSessions || r.Permission == BuiltinPermRevoke || r.Permission == secretpolicy.PermTokenRaw {
 				continue
 			}
 			if aws.IsPermission(r.Permission) {
@@ -438,70 +516,76 @@ func (c *Config) ApprovalFreeRules() []string {
 	return slices.Compact(out)
 }
 
-// CanApprovePair reports whether (username, groups) may approve pair according
-// to `credential_groups:` and `access:` (§5.7). Deny-by-default.
+// CanApprovePair checks a pair without a finite raw budget.
 func (c *Config) CanApprovePair(username string, groups []string, pair grants.Pair) bool {
+	return c.CanApprove(username, groups, ApprovalPair{Pair: pair})
+}
+
+// CanApprove checks the current actor against a complete approval path.
+func (c *Config) CanApprove(username string, groups []string, terms ApprovalPair) bool {
 	if username == "" {
 		return false
 	}
-	forbidAuto := c.ForbidsAutoApproval(pair)
-	for groupName, entry := range c.Access {
-		if entry == nil || groupName == BuiltinPermSessions || groupName == BuiltinPermRevoke {
+	for group, entry := range c.Access {
+		if !c.matchesAccess(group, entry, terms) {
 			continue
 		}
-		if entry.None && forbidAuto {
-			continue
-		}
-		if !entry.None && !MatchesPrincipals(entry.Principals, username, groups) {
-			continue
-		}
-		for _, r := range c.rulesForGroup(groupName) {
-			if r.MatchesPair(pair) {
-				return true
-			}
+		if entry.None && terms.Pair.Permission != secretpolicy.PermTokenRaw ||
+			!entry.None && MatchesPrincipals(entry.Principals, username, groups) {
+			return true
 		}
 	}
 	return false
 }
 
-// ApprovalPrincipals returns the effective approval rules for one pair.
-// The "none" entry represents an approval-free rule.
-func (c *Config) ApprovalPrincipals(pair grants.Pair) []string {
-	var principals []string
+// ApprovalPaths describes the matching paths for the review digest. Include
+// the raw cap and principals from the same entry so edits cannot swap them.
+func (c *Config) ApprovalPaths(terms ApprovalPair) []string {
+	var paths []string
 	for group, entry := range c.Access {
-		if entry == nil || group == BuiltinPermSessions || group == BuiltinPermRevoke ||
-			!slices.ContainsFunc(c.rulesForGroup(group), func(rule CredentialRule) bool { return rule.MatchesPair(pair) }) {
+		if !c.matchesAccess(group, entry, terms) {
 			continue
 		}
-		if entry.None {
-			if !c.ForbidsAutoApproval(pair) {
-				principals = append(principals, "none")
+		if terms.Pair.Permission == secretpolicy.PermTokenRaw {
+			principals := slices.Clone(entry.Principals)
+			slices.Sort(principals)
+			var cap int32
+			if entry.MaxRedemptions != nil {
+				cap = *entry.MaxRedemptions
 			}
+			paths = append(paths, fmt.Sprintf("%q %t %d %q", group, entry.None, cap, principals))
+		} else if entry.None {
+			paths = append(paths, "none")
 		} else {
-			principals = append(principals, entry.Principals...)
+			paths = append(paths, entry.Principals...)
 		}
 	}
-	slices.Sort(principals)
-	return slices.Compact(principals)
+	slices.Sort(paths)
+	return slices.Compact(paths)
 }
 
-// HasApproverForPairs reports whether the ACL could authorize one user
-// to approve every pair. A group can supply access independently of the
-// user's name; pairs covered only by user principals must share a name.
+// HasApproverForPairs checks pairs without a finite raw budget.
 func (c *Config) HasApproverForPairs(pairs []grants.Pair) bool {
+	terms := make([]ApprovalPair, len(pairs))
+	for i, pair := range pairs {
+		terms[i].Pair = pair
+	}
+	return c.HasApprover(terms)
+}
+
+// HasApprover reports whether one user could approve every pair. Pairs
+// covered only by user principals must share a name.
+func (c *Config) HasApprover(pairs []ApprovalPair) bool {
 	var candidates map[string]bool
-	for _, pair := range pairs {
-		forbidAuto := c.ForbidsAutoApproval(pair)
+	for _, terms := range pairs {
 		names := make(map[string]bool)
 		groupAccess := false
 		for name, entry := range c.Access {
-			if entry == nil || !slices.ContainsFunc(c.rulesForGroup(name), func(rule CredentialRule) bool {
-				return rule.MatchesPair(pair)
-			}) {
+			if !c.matchesAccess(name, entry, terms) {
 				continue
 			}
 			if entry.None {
-				if forbidAuto {
+				if terms.Pair.Permission == secretpolicy.PermTokenRaw {
 					continue
 				}
 				groupAccess = true

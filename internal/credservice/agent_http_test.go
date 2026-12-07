@@ -74,7 +74,7 @@ func TestAgentCapabilitiesAndDocs(t *testing.T) {
 		caps.SigningPublicKey == "" || caps.SSHCertificateLifetime == "" || len(caps.LiveGrantTerms) != 0 {
 		t.Fatalf("capabilities signing and SSH terms: %+v", caps)
 	}
-	for _, topic := range []string{"overview", "enrollment", "requests", "aws"} {
+	for _, topic := range []string{"overview", "enrollment", "requests", "aws", "raw"} {
 		doc := control(m, ctx, peer, http.MethodGet, routeDocs+topic, "")
 		if doc.Code != http.StatusOK || doc.Header().Get("Cache-Control") != "no-store" ||
 			doc.Header().Get("Content-Type") != "text/markdown; charset=utf-8" || !bytes.HasPrefix(doc.Body.Bytes(), []byte("# ")) {
@@ -123,7 +123,7 @@ func TestAgentRequestAtomicValidationAndManualApproval(t *testing.T) {
 	body := `{"pairs":[{"permission":"github:read","target":"example/auto-repo"},
 		{"permission":"gwc_never_print_this","target":"foo"},
 		{"permission":"github:read","target":"example/auto-repo","lifetime":"0s"},
-		{"permission":"github:read","target":"example/auto-repo","raw_budget":3}]}`
+		{"permission":"github:read","target":"example/auto-repo","max_redemptions":3}]}`
 	r := send(body)
 	p := controlProblem(t, r, http.StatusBadRequest)
 	if len(p.Pairs) != 3 || lookups != 0 || strings.Contains(r.Body.String(), "gwc_never_print_this") {

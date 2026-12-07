@@ -18,7 +18,9 @@ func CatalogSecrets(secrets map[string]SecretConfig) map[string]map[string]struc
 				dests[canon] = struct{}{}
 			}
 		}
-		out[secName] = dests
+		if len(dests) != 0 {
+			out[secName] = dests
+		}
 	}
 	return out
 }
@@ -53,6 +55,7 @@ type SecretCapability struct {
 	Destinations []string `json:"destinations"`
 	Description  string   `json:"description,omitempty"`
 	Upgrade      bool     `json:"upgrade,omitempty"`
+	Raw          bool     `json:"raw,omitempty"`
 }
 
 // Capabilities describes the registered secrets for the capabilities
@@ -67,6 +70,7 @@ func Capabilities(secrets map[string]SecretConfig) []SecretCapability {
 			Destinations: dests,
 			Description:  sec.Description,
 			Upgrade:      sec.Upgrade,
+			Raw:          sec.Raw,
 		})
 	}
 	slices.SortFunc(out, func(a, b SecretCapability) int {
@@ -79,7 +83,7 @@ func Capabilities(secrets map[string]SecretConfig) []SecretCapability {
 // destination no longer matches its forwarding configuration after a reload
 // from old to next. It is true when the secret is missing from either side,
 // when the destination no longer resolves in next, or when the injection
-// header, upgrade flag or the CA selected for the destination differs. The
+// header, upgrade or raw flag or the CA selected for the destination differs. The
 // selected CA is the destination's own CA when configured, otherwise the
 // secret-level upstream CA (see Resolve).
 //
@@ -93,5 +97,5 @@ func ForwardingChanged(old, next map[string]SecretConfig, name, destination stri
 	oldTarget, _ := Resolve(old, name, destination)
 	newTarget, ok := Resolve(next, name, destination)
 	return !beforeOK || !afterOK || !ok || before.Inject != after.Inject ||
-		before.Upgrade != after.Upgrade || oldTarget.UpstreamCA != newTarget.UpstreamCA
+		before.Upgrade != after.Upgrade || before.Raw != after.Raw || oldTarget.UpstreamCA != newTarget.UpstreamCA
 }

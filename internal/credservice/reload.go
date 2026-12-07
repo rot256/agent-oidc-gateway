@@ -199,6 +199,11 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 		before, after := old.Boxes[box], next.Boxes[box]
 		return err != nil || before.DialAddr() != after.DialAddr() ||
 			before.HostKey != after.HostKey || before.Accounts[account] != after.Accounts[account]
+	case grants.TargetRawSecret:
+		before, beforeOK := old.Secrets[pair.Target.Secret]
+		after, afterOK := next.Secrets[pair.Target.Secret]
+		before.Description, after.Description = "", ""
+		return !beforeOK || !afterOK || !after.Raw || !reflect.DeepEqual(before, after)
 	case grants.TargetDestination:
 		return secretpolicy.ForwardingChanged(old.Secrets, next.Secrets, pair.Target.Secret, pair.Target.Destination)
 	case grants.TargetAWS:
@@ -231,10 +236,10 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 
 func (c *memoryCore) approvalStillAllowed(next *config.Config, p grantApproval) bool {
 	if p.auto {
-		return next.IsAutoApprovedPair(p.pair)
+		return next.IsAutoApproved(p.terms)
 	}
 	approver, verified := c.userIdentities.get(p.issuer, p.subject)
-	return verified && next.CanApprovePair(approver.username, approver.groups, p.pair)
+	return verified && next.CanApprove(approver.username, approver.groups, p.terms)
 }
 
 func (c *memoryCore) reconcileLocked(old, next *config.Config, now time.Time) {
@@ -255,7 +260,11 @@ func (c *memoryCore) reconcileLocked(old, next *config.Config, now time.Time) {
 			if pr.state != RequestPending {
 				continue
 			}
-			if !next.HasApproverForPairs(pr.pairs) || slices.ContainsFunc(pr.pairs, func(p grants.Pair) bool {
+			terms := make([]config.ApprovalPair, 0, len(pr.pairSpecs))
+			for _, ps := range pr.pairSpecs {
+				terms = append(terms, ps.approvalPair())
+			}
+			if !next.HasApprover(terms) || slices.ContainsFunc(pr.pairs, func(p grants.Pair) bool {
 				return pairBackingChanged(p, old, next)
 			}) {
 				c.markPendingTerminalLocked(pr, RequestExpired, "config_changed", now)

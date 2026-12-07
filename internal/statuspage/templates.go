@@ -174,6 +174,12 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 <span class="term">Credentials are IP-restricted.</span>
 {{end}}
 {{if .ReportedIP}}<span class="term warning-text">Agent-reported IP <code>{{.ReportedIP}}</code> (unverified). Credentials are restricted to this address.</span>{{end}}
+{{if .Raw}}
+<span class="term danger-text">When the agent redeems this grant, its process receives the secret value. It can be copied and used outside the gateway. Revoking access cannot recall copies. Rotate the secret to invalidate them.</span>
+<span class="term">Redemption limit {{if .MaxRedemptions}}{{.MaxRedemptions}}{{else}}Unlimited{{end}}{{if .RemainingRedemptions}} ({{.RemainingRedemptions}} remaining){{end}}</span>
+{{else if .RawDeliverable}}
+<span class="term warning-text">This secret can also be shared through a separate raw grant. This permission only forwards requests.</span>
+{{end}}
 {{if .Scope}}
 <div class="term">Restricted to
   <ul class="scope">{{range .Scope}}<li><code>{{.}}</code></li>{{end}}</ul>

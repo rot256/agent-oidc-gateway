@@ -54,6 +54,7 @@ const (
 	TargetCloudflare
 	TargetHetznerProject
 	TargetHCloudDNS
+	TargetRawSecret
 	// TargetKindCount is the number of canonical target kinds.
 	TargetKindCount
 )
@@ -73,7 +74,7 @@ type Target struct {
 
 	AWS aws.Target
 
-	// Destination target fields (token:use).
+	// Secret target fields (token:raw and token:use).
 	Secret      string // optional registered secret name
 	Destination string // canonical https://host[:port]
 
@@ -105,6 +106,8 @@ func (t Target) String() string {
 		return t.Box
 	case TargetAWS:
 		return t.AWS.String()
+	case TargetRawSecret:
+		return t.Secret
 	case TargetDestination:
 		if t.Secret != "" {
 			return t.Secret + "@" + t.Destination
@@ -156,7 +159,8 @@ type Catalog struct {
 	// Boxes maps box name -> set of configured account names.
 	Boxes map[string]map[string]struct{}
 	// Secrets maps secret name -> set of canonical https://host[:port] origins.
-	Secrets map[string]map[string]struct{}
+	Secrets    map[string]map[string]struct{}
+	RawSecrets map[string]struct{}
 	// CloudflareScopes is the set of configured Cloudflare scope names.
 	CloudflareScopes map[string]struct{}
 	// HetznerProjects maps each configured project to its reserved scope label keys.

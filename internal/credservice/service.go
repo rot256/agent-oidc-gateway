@@ -145,13 +145,16 @@ type memoryCore struct {
 }
 
 type grantApproval struct {
-	pair            grants.Pair
+	terms           config.ApprovalPair
 	issuer, subject string
 	auto            bool
 }
 
 func (g *grantState) approval() grantApproval {
-	return grantApproval{pair: g.pairs[0], issuer: g.approverIssuer, subject: g.approverSub, auto: g.autoApproved}
+	return grantApproval{
+		terms:  config.ApprovalPair{Pair: g.pairs[0], MaxRedemptions: g.maxRedemptions},
+		issuer: g.approverIssuer, subject: g.approverSub, auto: g.autoApproved,
+	}
 }
 
 type sessionState struct {
@@ -199,6 +202,12 @@ type pairWithSpec struct {
 	awsSourceIP        string
 	awsSourceIPs       []string
 	cloudflareResource string
+	maxRedemptions     int
+	rawDeliverable     bool
+}
+
+func (ps pairWithSpec) approvalPair() config.ApprovalPair {
+	return config.ApprovalPair{Pair: ps.pair, MaxRedemptions: ps.maxRedemptions}
 }
 
 func (g *grantState) awsSourceIP() string {
@@ -223,6 +232,9 @@ type grantState struct {
 	refreshable    bool
 	autoApproved   bool
 	revoked        bool
+
+	maxRedemptions int // Frozen approved limit. Zero denotes unlimited.
+	rawRemaining   int
 
 	awsLease           *aws.Lease
 	hetznerScope       []grants.Pair
@@ -355,6 +367,14 @@ func buildCatalog(cfg *config.Config) *grants.Catalog {
 		Secrets:          secretpolicy.CatalogSecrets(cfg.Secrets),
 		HetznerProjects:  hetznerpolicy.CatalogProjects(cfg.Hetzner),
 	}
+	for name, secret := range cfg.Secrets {
+		if secret.Raw {
+			if cat.RawSecrets == nil {
+				cat.RawSecrets = make(map[string]struct{})
+			}
+			cat.RawSecrets[name] = struct{}{}
+		}
+	}
 	return cat
 }
 
@@ -421,20 +441,16 @@ func (c *memoryCore) canRevokeAll(username string, groups []string) bool {
 	return c.cfg.HasBuiltinPermission(config.BuiltinPermRevoke, username, groups)
 }
 
-func (c *memoryCore) isAutoApprovedPair(pair grants.Pair) bool {
-	return c.cfg.IsAutoApprovedPair(pair)
-}
-
 func (c *memoryCore) canApprovePair(username string, groups []string, pair grants.Pair) bool {
 	return c.cfg.CanApprovePair(username, groups, pair)
 }
 
-func (c *memoryCore) canApproveAllPairs(username string, groups []string, pairs []grants.Pair) bool {
+func (c *memoryCore) canApproveAllPairs(username string, groups []string, pairs []pairWithSpec) bool {
 	if username == "" || len(pairs) == 0 {
 		return false
 	}
 	for _, p := range pairs {
-		if !c.canApprovePair(username, groups, p) {
+		if !c.cfg.CanApprove(username, groups, p.approvalPair()) {
 			return false
 		}
 	}
@@ -534,22 +550,10 @@ func (c *memoryCore) recheckGrantPoliciesLocked(actor *actorIdentity) {
 			if !c.isGrantLiveLocked(g, now) {
 				continue
 			}
-			allowed := true
-			if g.autoApproved {
-				if actor != nil {
-					continue
-				}
-				for _, pair := range g.pairs {
-					allowed = allowed && c.isAutoApprovedPair(pair)
-				}
-			} else {
-				if actor != nil && !g.ownedBy(actor.issuer, actor.subject) {
-					continue
-				}
-				approver, ok := c.userIdentities.get(g.approverIssuer, g.approverSub)
-				allowed = ok && c.canApproveAllPairs(approver.username, approver.groups, g.pairs)
+			if actor != nil && (g.autoApproved || !g.ownedBy(actor.issuer, actor.subject)) {
+				continue
 			}
-			if !allowed {
+			if !c.approvalStillAllowed(c.cfg, g.approval()) {
 				c.revokeGrantLocked(g)
 				c.log.Warn("grant_revoked_policy_change", "session", s.id, "grant", g.id)
 			}
@@ -695,7 +699,7 @@ func (c *memoryCore) requestCoverageLocked(s *sessionState, ps pairWithSpec, now
 				(ps.cloudflareResource != "" && g.cloudflareResource != ps.cloudflareResource) {
 				continue
 			}
-			if g.coversTerms(ps.spec, now) {
+			if g.coversTerms(ps.spec, now) && g.coversRawBudget(ps.maxRedemptions) {
 				if preferredGrant(g, held) {
 					held = g
 				}
@@ -910,6 +914,9 @@ func approvalTerms(requestID string, specs []pairWithSpec) string {
 		default:
 			fmt.Fprintf(digest, "%q %q %d %q %t\n", pair.Permission, pair.Target.String(), spec.accessDur, spec.lifetimeLabel, spec.refresh)
 		}
+		if ps.rawDeliverable {
+			fmt.Fprintf(digest, "raw_deliverable max_redemptions:%d\n", ps.maxRedemptions)
+		}
 		if ps.cloudflareResource != "" {
 			fmt.Fprintf(digest, "cloudflare_resource %q\n", ps.cloudflareResource)
 		}
@@ -930,7 +937,7 @@ func (c *memoryCore) reviewTermsLocked(pr *pendingRequest, specs []pairWithSpec,
 	fmt.Fprintf(digest, "%q %q %q %q %d\n", approvalTerms(pr.id, specs), pr.principalID, pr.identity.Client, pr.identity.Name, enrollmentExpires.UnixNano())
 	for i, ps := range specs {
 		binding := pr.repoBindings[repoSlug(ps.pair)]
-		fmt.Fprintf(digest, "%q %d %q %t %t", binding.slug, binding.id, c.cfg.ApprovalPrincipals(ps.pair), ps.scope != nil, extensions[i])
+		fmt.Fprintf(digest, "%q %d %q %t %t", binding.slug, binding.id, c.cfg.ApprovalPaths(ps.approvalPair()), ps.scope != nil, extensions[i])
 		for _, scope := range ps.scope {
 			fmt.Fprintf(digest, " %q", scope.Target.String())
 		}
@@ -972,7 +979,7 @@ func (c *memoryCore) ApprovePageView(_ context.Context, requestID string) (*Appr
 	return c.approvePageView(requestID, nil)
 }
 
-func (c *memoryCore) approvePageView(requestID string, allowed func([]grants.Pair) bool) (*ApprovePageView, error) {
+func (c *memoryCore) approvePageView(requestID string, allowed func([]pairWithSpec) bool) (*ApprovePageView, error) {
 	reqHash := sha256.Sum256([]byte(requestID))
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -985,7 +992,7 @@ func (c *memoryCore) approvePageView(requestID string, allowed func([]grants.Pai
 	if pr == nil {
 		return nil, ErrRequestNotFound
 	}
-	if allowed != nil && !allowed(pr.pairs) {
+	if allowed != nil && !allowed(pr.pairSpecs) {
 		return nil, ErrNotAuthorized
 	}
 	identity := pr.identity
@@ -1022,11 +1029,13 @@ func (c *memoryCore) approvePageView(requestID string, allowed func([]grants.Pai
 			CloudflareResource: ps.cloudflareResource,
 			Pair:               ps.pair, AccessDuration: ps.spec.accessDur,
 			Lifetime: ps.spec.lifetimeLabel, Refresh: ps.spec.refresh,
-			AWSIPLocked:  len(ps.awsSourceIPs) > 0 || ps.awsSourceIP != "",
-			AWSSourceIPs: slices.Clone(ps.awsSourceIPs),
-			AWSSourceIP:  ps.awsSourceIP,
-			Scope:        slices.Clone(ps.scope),
-			Extension:    extensions[i],
+			AWSIPLocked:    len(ps.awsSourceIPs) > 0 || ps.awsSourceIP != "",
+			AWSSourceIPs:   slices.Clone(ps.awsSourceIPs),
+			AWSSourceIP:    ps.awsSourceIP,
+			Scope:          slices.Clone(ps.scope),
+			Extension:      extensions[i],
+			RawDeliverable: ps.rawDeliverable,
+			MaxRedemptions: ps.maxRedemptions,
 		}
 		pairViews = append(pairViews, pv)
 	}
@@ -1101,7 +1110,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		c.markPendingTerminalLocked(pr, RequestExpired, "identity_authority_ended", now)
 		return nil, ErrInvalidSession
 	}
-	if !c.canApproveAllPairs(effectiveUsername, effectiveGroups, pr.pairs) {
+	if !c.canApproveAllPairs(effectiveUsername, effectiveGroups, pr.pairSpecs) {
 		c.log.Warn("approval_denied", "session", pr.sessionID, "request", requestID, "actor", effectiveUsername)
 		return &ApproveRequestResult{
 			RequestID: pr.id,
@@ -1150,7 +1159,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		// Use the latest login after the lookup. RecordUserIdentity shares
 		// this lock, so the checked identity remains current through installation.
 		_, _, effectiveUsername, effectiveGroups = c.resolveActor(ctx, actorUsername, actorGroups)
-		if !c.canApproveAllPairs(effectiveUsername, effectiveGroups, pr.pairs) {
+		if !c.canApproveAllPairs(effectiveUsername, effectiveGroups, pr.pairSpecs) {
 			return nil, ErrNotAuthorized
 		}
 	}
@@ -1214,12 +1223,13 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 			pairs:              []grants.Pair{item.pair},
 			hetznerScope:       item.scope,
 			cloudflareResource: item.cloudflareResource,
-			lifetime:           item.spec.lifetimeLabel,
-			accessDuration:     item.spec.accessDur,
-			approvedAt:         now,
-			refreshable:        item.spec.refresh,
-			ctx:                gCtx,
-			cancel:             gCancel,
+			maxRedemptions:     item.maxRedemptions, rawRemaining: item.maxRedemptions,
+			lifetime:       item.spec.lifetimeLabel,
+			accessDuration: item.spec.accessDur,
+			approvedAt:     now,
+			refreshable:    item.spec.refresh,
+			ctx:            gCtx,
+			cancel:         gCancel,
 		}
 		s.grants[grantID] = g
 		s.grantOrder = append(s.grantOrder, grantID)
@@ -1279,7 +1289,7 @@ func (c *memoryCore) DeclineRequest(ctx context.Context, requestID, actorUsernam
 	if pr.state != RequestPending {
 		return ErrRequestNotPending
 	}
-	if !c.canApproveAllPairs(actorUsername, effectiveGroups, pr.pairs) {
+	if !c.canApproveAllPairs(actorUsername, effectiveGroups, pr.pairSpecs) {
 		c.log.Warn("approval_decline_denied", "request", requestID, "actor", actorUsername)
 		return ErrNotAuthorized
 	}
@@ -1491,7 +1501,9 @@ func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error
 					details := ApprovePairView{
 						Pair: pair, RepoFullName: binding.slug, RepoID: binding.id,
 						CloudflareResource: g.cloudflareResource, Scope: view.Scope,
-						AWSSourceIP: view.SourceIP,
+						AWSSourceIP:    view.SourceIP,
+						RawDeliverable: (pair.Permission == secretpolicy.PermTokenRaw || pair.Permission == secretpolicy.PermTokenUse) && c.cfg.Secrets[pair.Target.Secret].Raw,
+						MaxRedemptions: g.maxRedemptions, RemainingRedemptions: g.remainingRawBudget(),
 					}
 					if aws.IsPermission(pair.Permission) {
 						details.AWSSourceIPs = c.cfg.AWS.Templates[pair.Target.AWS.Template].CanonicalSourceIPs()

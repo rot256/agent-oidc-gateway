@@ -148,25 +148,25 @@ type CapabilitiesResult struct {
 
 // PairInput is an unparsed (permission, target) pair submitted by an agent.
 type PairInput struct {
-	Permission string `json:"permission"`
-	Target     string `json:"target"`
-	Lifetime   string `json:"lifetime,omitempty"`
-	Refresh    *bool  `json:"refresh,omitempty"`
-	SourceIP   string `json:"source_ip,omitempty"`
-	RawBudget  *int   `json:"raw_budget,omitempty"`
+	Permission     string `json:"permission"`
+	Target         string `json:"target"`
+	Lifetime       string `json:"lifetime,omitempty"`
+	Refresh        *bool  `json:"refresh,omitempty"`
+	SourceIP       string `json:"source_ip,omitempty"`
+	MaxRedemptions *int   `json:"max_redemptions,omitempty"`
 }
 
 // RequestAccessInput is the request payload for RequestAccess.
 type RequestAccessInput struct {
 	Identity Identity
 
-	Pairs     []PairInput
-	Lifetime  string // default, a positive duration, or never
-	Refresh   *bool  // nil defaults to true (§5.3)
-	SourceIP  string
-	RawBudget *int
-	Reason    string
-	public    bool // the agent route cannot create manual requests until the review UI is ready
+	Pairs          []PairInput
+	Lifetime       string // default, a positive duration, or never
+	Refresh        *bool  // nil defaults to true (§5.3)
+	SourceIP       string
+	MaxRedemptions *int
+	Reason         string
+	public         bool // applies the public agent API permission restrictions
 }
 
 // RequestState represents the lifecycle state of a pending approval request (§5.2).
@@ -237,18 +237,21 @@ type IdentityView struct {
 }
 
 type ApprovePairView struct {
-	CloudflareResource string
-	RepoFullName       string
-	RepoID             int64
-	Pair               grants.Pair
-	AccessDuration     time.Duration
-	Lifetime           string
-	Refresh            bool
-	AWSIPLocked        bool
-	AWSSourceIPs       []string
-	AWSSourceIP        string
-	Scope              []grants.Pair
-	Extension          bool
+	CloudflareResource   string
+	RepoFullName         string
+	RepoID               int64
+	Pair                 grants.Pair
+	AccessDuration       time.Duration
+	Lifetime             string
+	Refresh              bool
+	AWSIPLocked          bool
+	AWSSourceIPs         []string
+	AWSSourceIP          string
+	Scope                []grants.Pair
+	Extension            bool
+	RawDeliverable       bool
+	MaxRedemptions       int // Zero is unlimited for token:raw.
+	RemainingRedemptions *int
 }
 
 // ApprovePageView holds all non-secret details rendered on `/approve/<request_id>` (§5.2 step 4).

@@ -26,9 +26,11 @@ import (
 
 type approvalTargetService struct {
 	mockLockableService
-	pair         grants.Pair
-	approved     bool
-	omitLifetime bool
+	pair           grants.Pair
+	approved       bool
+	omitLifetime   bool
+	rawLimit       int
+	rawDeliverable bool
 }
 
 func (s *approvalTargetService) ReviewRequest(context.Context, string, string, []string) (*credservice.ApprovePageView, error) {
@@ -43,6 +45,10 @@ func (s *approvalTargetService) ReviewRequest(context.Context, string, string, [
 	if !s.omitLifetime {
 		for _, pair := range pairs {
 			pv := credservice.ApprovePairView{Pair: pair, AccessDuration: time.Hour}
+			if pair == s.pair {
+				pv.RawDeliverable = s.rawDeliverable
+				pv.MaxRedemptions = s.rawLimit
+			}
 			if pair.Target.Kind == grants.TargetCloudflare {
 				pv.CloudflareResource = "cloudflare-zone-id"
 			}
@@ -75,6 +81,7 @@ func TestApprovePageRendersEveryTargetKind(t *testing.T) {
 		grants.TargetRepoBranch:  {{"github:write", grants.Target{Owner: "acme", Repo: "infra", Branch: "feature"}, "acme/infra@feature"}},
 		grants.TargetRepoPR:      {{"github:merge", grants.Target{Owner: "acme", Repo: "infra", PR: 42}, "acme/infra#42"}},
 		grants.TargetBox:         {{"ssh:box:agent", grants.Target{Box: "box"}, "box"}},
+		grants.TargetRawSecret:   {{"token:raw", grants.Target{Secret: "inference"}, "inference"}},
 		grants.TargetDestination: {{"token:use", grants.Target{Secret: "inference", Destination: "https://api.example.com:8443"}, "inference@https://api.example.com:8443"}},
 		grants.TargetAWS:         {{"aws:assume", grants.Target{AWS: aws.Target{Template: "read", Resource: "arn:aws:s3:::example"}}, "read@arn:aws:s3:::example"}},
 		grants.TargetCloudflare:  {{"cloudflare:read", grants.Target{Cloudflare: "example.com"}, "example.com"}},
@@ -485,5 +492,33 @@ func TestApprovePageAWSAgentSourceIPDigestEnforcement(t *testing.T) {
 	h.ServeHTTP(okResp, okPost)
 	if okResp.Code != http.StatusOK || !strings.Contains(okResp.Body.String(), "approved") {
 		t.Fatalf("valid approval POST failed: %d %s", okResp.Code, okResp.Body)
+	}
+}
+
+func TestRawSecretApprovalShowsDeliveryAndBudget(t *testing.T) {
+	for _, tc := range []struct {
+		permission string
+		target     grants.Target
+		limit      int
+		want       []string
+	}{
+		{"token:raw", grants.Target{Kind: grants.TargetRawSecret, Secret: "deploy-key"}, 3,
+			[]string{"Raw secret", "Redemption limit 3", "When the agent redeems this grant, its process receives the secret value.", "Revoking access cannot recall copies."}},
+		{"token:raw", grants.Target{Kind: grants.TargetRawSecret, Secret: "deploy-key"}, 0,
+			[]string{"Redemption limit Unlimited"}},
+		{"token:use", grants.Target{Kind: grants.TargetDestination, Secret: "deploy-key", Destination: "https://api.example.com"}, 0,
+			[]string{"This secret can also be shared through a separate raw grant. This permission only forwards requests."}},
+	} {
+		svc := &approvalTargetService{
+			pair: grants.Pair{Permission: tc.permission, Target: tc.target}, rawLimit: tc.limit, rawDeliverable: true,
+		}
+		h, cookie := newApprovalTargetHandler(t, svc)
+		got := getApprovalTargetPage(h, cookie)
+		body := html.UnescapeString(got.Body.String())
+		for _, want := range tc.want {
+			if got.Code != http.StatusOK || !strings.Contains(body, want) {
+				t.Fatalf("raw terms missing %q in HTTP %d: %s", want, got.Code, body)
+			}
+		}
 	}
 }

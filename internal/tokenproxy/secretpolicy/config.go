@@ -30,6 +30,7 @@ type SecretConfig struct {
 	UpstreamCA     string            `yaml:"upstream_ca,omitempty"`
 	Inject         InjectConfig      `yaml:"inject"`
 	Upgrade        bool              `yaml:"upgrade,omitempty"`
+	Raw            bool              `yaml:"raw,omitempty"`
 }
 
 func mustMarshalNode(n *yaml.Node) []byte {
@@ -54,6 +55,9 @@ func (s *SecretConfig) UnmarshalYAML(value *yaml.Node) error {
 		field := rewritten.Content[i].Value
 		if field == "lifetime" || field == "refresh" {
 			return fmt.Errorf("secret %s was removed; set it per pair in request_access", field)
+		}
+		if field == "raw" && rewritten.Content[i+1].Tag != "!!bool" {
+			return errors.New("secret raw must be a boolean")
 		}
 		if field != "destinations" {
 			continue
@@ -113,6 +117,14 @@ func (s *SecretConfig) UnmarshalYAML(value *yaml.Node) error {
 		return err
 	}
 	*s = SecretConfig(decoded)
+	if s.Raw && len(s.Destinations) == 0 {
+		for i := 0; i < len(value.Content); i += 2 {
+			switch value.Content[i].Value {
+			case "inject", "upstream_ca", "destination_cas", "upgrade":
+				return errors.New("secret forwarding settings require destinations")
+			}
+		}
+	}
 
 	if len(inlineCAs) > 0 {
 		if s.DestinationCAs == nil {
@@ -163,7 +175,13 @@ func ValidateSecrets(secrets map[string]SecretConfig) error {
 			return fmt.Errorf("config: secrets.%s.value must not contain NUL bytes", secName)
 		}
 		if len(sec.Destinations) == 0 {
-			return fmt.Errorf("config: secrets.%s.destinations must not be empty", secName)
+			switch {
+			case !sec.Raw:
+				return fmt.Errorf("config: secrets.%s.destinations must not be empty unless raw is enabled", secName)
+			case sec.Inject != (InjectConfig{}) || len(sec.DestinationCAs) > 0 || sec.UpstreamCA != "" || sec.Upgrade:
+				return fmt.Errorf("config: secrets.%s forwarding settings require destinations", secName)
+			}
+			continue
 		}
 		destSet := make(map[string]struct{}, len(sec.Destinations))
 		canonDests := make([]string, 0, len(sec.Destinations))

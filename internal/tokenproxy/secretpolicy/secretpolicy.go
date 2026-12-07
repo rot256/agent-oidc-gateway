@@ -1,5 +1,5 @@
 // Package secretpolicy is the tokenized-secret backend's policy surface that
-// the core calls by name: the token:use permission and target grammar, the
+// the core calls by name: the token:use and token:raw target grammar, the
 // `secrets` configuration, credential group rules, and the capability, status
 // and approve-page descriptions of registered secrets. It also holds the
 // hooks credservice calls (Resolve for /fwd authorization,
@@ -18,16 +18,18 @@ import "github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 // through the forward proxy.
 const PermTokenUse = "token:use"
 
-// PermissionCapabilities describes token:use in the capabilities permission list.
+// PermTokenRaw is the unsafe permission for receiving the actual secret value.
+const PermTokenRaw = "token:raw"
+
+// PermissionCapabilities describes the secret permissions.
 func PermissionCapabilities() []grantval.PermissionCapability {
 	return []grantval.PermissionCapability{{
 		Permission:   PermTokenUse,
 		Description:  "Use a registered tokenized secret bound to an approved destination",
 		TargetFormat: "https://host[:port] or <secret>@https://host[:port]",
+	}, {
+		Permission:   PermTokenRaw,
+		Description:  "Receive a raw-enabled secret value.",
+		TargetFormat: "SECRET",
 	}}
-}
-
-// IsPermission reports whether perm is a tokenized-secret permission.
-func IsPermission(perm string) bool {
-	return perm == PermTokenUse
 }

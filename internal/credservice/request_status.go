@@ -45,10 +45,20 @@ func (c *memoryCore) viewRequestLocked(pr *pendingRequest) requestView {
 	}
 	if pr.state == RequestPending {
 		view.ApprovalURL = c.approvalURLLocked(pr.id)
-		for i := range view.Pairs {
-			pair := &view.Pairs[i]
-			if pair.GrantID == "" && pair.Lifetime == "default" {
-				pair.AccessDuration = c.cfg.Lifetimes.Access.Std().String()
+	}
+	s := c.active[pr.principalID]
+	now := c.now().UTC()
+	for i := range view.Pairs {
+		pair := &view.Pairs[i]
+		if pr.state == RequestPending && pair.GrantID == "" && pair.Lifetime == "default" {
+			pair.AccessDuration = c.cfg.Lifetimes.Access.Std().String()
+		}
+		if pair.RemainingRedemptions != nil {
+			pair.RemainingRedemptions = nil
+			if s != nil && now.Before(s.deadline) {
+				if g := s.grants[pair.GrantID]; g != nil && c.isGrantLiveLocked(g, now) {
+					pair.RemainingRedemptions = g.remainingRawBudget()
+				}
 			}
 		}
 	}

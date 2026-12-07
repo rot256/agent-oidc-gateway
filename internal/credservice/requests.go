@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 const (
@@ -28,15 +30,16 @@ const (
 )
 
 var (
-	errLiveGrantLimit         = errors.New("identity live grant limit reached")
-	errPendingLimit           = errors.New("identity pending request limit reached")
-	errSubmissionLimit        = errors.New("identity submission limit reached")
-	errInvalidDefaultLifetime = errors.New("invalid defaults.lifetime")
-	errInvalidDefaultIP       = errors.New("invalid defaults.source_ip")
-	errEmptyRequest           = errors.New("at least one pair is required")
-	errInvalidReason          = errors.New("invalid request reason")
-	errActiveLimit            = errors.New("client active identity limit reached")
-	errOperationFenced        = errors.New("access changed during the request")
+	errLiveGrantLimit            = errors.New("identity live grant limit reached")
+	errPendingLimit              = errors.New("identity pending request limit reached")
+	errSubmissionLimit           = errors.New("identity submission limit reached")
+	errInvalidDefaultLifetime    = errors.New("invalid defaults.lifetime")
+	errInvalidDefaultRedemptions = errors.New("invalid defaults.max_redemptions")
+	errInvalidDefaultIP          = errors.New("invalid defaults.source_ip")
+	errEmptyRequest              = errors.New("at least one pair is required")
+	errInvalidReason             = errors.New("invalid request reason")
+	errActiveLimit               = errors.New("client active identity limit reached")
+	errOperationFenced           = errors.New("access changed during the request")
 )
 
 var awsPermission = grantval.PermissionCapability{
@@ -61,18 +64,20 @@ func (e *batchError) Error() string { return "The batch was rejected. See the li
 
 // RequestPairResult describes the terms of a requested or live pair.
 type RequestPairResult struct {
-	Permission     string     `json:"permission"`
-	Target         string     `json:"target"`
-	RepoFullName   string     `json:"repo_full_name,omitempty"`
-	RepoID         int64      `json:"repo_id,omitempty"`
-	SourceIP       string     `json:"source_ip,omitempty"`
-	Lifetime       string     `json:"lifetime"`
-	AccessDuration string     `json:"access_duration,omitempty"`
-	Refresh        bool       `json:"refresh"`
-	Scope          *[]string  `json:"scope,omitempty"`
-	Outcome        string     `json:"outcome,omitempty"`
-	GrantID        string     `json:"grant_id,omitempty"`
-	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
+	Permission           string     `json:"permission"`
+	Target               string     `json:"target"`
+	RepoFullName         string     `json:"repo_full_name,omitempty"`
+	RepoID               int64      `json:"repo_id,omitempty"`
+	SourceIP             string     `json:"source_ip,omitempty"`
+	MaxRedemptions       int        `json:"max_redemptions,omitempty"`
+	RemainingRedemptions *int       `json:"remaining_redemptions,omitempty"`
+	Lifetime             string     `json:"lifetime"`
+	AccessDuration       string     `json:"access_duration,omitempty"`
+	Refresh              bool       `json:"refresh"`
+	Scope                *[]string  `json:"scope,omitempty"`
+	Outcome              string     `json:"outcome,omitempty"`
+	GrantID              string     `json:"grant_id,omitempty"`
+	ExpiresAt            *time.Time `json:"expires_at,omitempty"`
 }
 
 func deadlinePointer(t time.Time) *time.Time {
@@ -85,7 +90,7 @@ func deadlinePointer(t time.Time) *time.Time {
 func pairResult(ps pairWithSpec) RequestPairResult {
 	res := RequestPairResult{
 		Permission: ps.pair.Permission, Target: ps.pair.Target.String(),
-		SourceIP: ps.awsSourceIP, Lifetime: ps.spec.lifetimeLabel, Refresh: ps.spec.refresh,
+		SourceIP: ps.awsSourceIP, MaxRedemptions: ps.maxRedemptions, Lifetime: ps.spec.lifetimeLabel, Refresh: ps.spec.refresh,
 	}
 	if ps.spec.accessDur != 0 {
 		res.AccessDuration = ps.spec.accessDur.String()
@@ -102,12 +107,13 @@ func pairResult(ps pairWithSpec) RequestPairResult {
 
 func liveGrantResult(s *sessionState, g *grantState, pair grants.Pair) RequestPairResult {
 	res := pairResult(pairWithSpec{
-		pair: pair, awsSourceIP: g.awsSourceIP(), scope: g.hetznerScope,
+		pair: pair, awsSourceIP: g.awsSourceIP(), scope: g.hetznerScope, maxRedemptions: g.maxRedemptions,
 		spec: pairGrantSpec{lifetimeLabel: g.lifetime, accessDur: g.accessDuration, refresh: g.refreshable},
 	})
 	b := g.repoBindings[repoSlug(pair)]
 	res.RepoFullName, res.RepoID = b.slug, b.id
 	res.GrantID = g.id
+	res.RemainingRedemptions = g.remainingRawBudget()
 	res.ExpiresAt = deadlinePointer(earliestDeadline(g.expiry(), s.deadline))
 	return res
 }
@@ -171,7 +177,9 @@ func pairUsage(permission string) string {
 		return "sign:commit (empty target)"
 	case strings.HasPrefix(permission, "ssh:"):
 		return "ssh:BOX:ACCOUNT[:exec] [BOX]"
-	case permission == "token:use":
+	case permission == secretpolicy.PermTokenRaw:
+		return "token:raw SECRET"
+	case permission == secretpolicy.PermTokenUse:
 		return "token:use NAME@https://HOST[:PORT]"
 	case cloudflare.IsPermission(permission):
 		return "cloudflare:SCOPE ZONE|account"
@@ -215,7 +223,27 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 			bad.add(i, pair.Permission, "permission_denied", "Commit signing is not configured.", "Ask the gateway owner to configure commit signing.")
 			continue
 		}
-		if !cfg.IsAutoApprovedPair(pair) && !cfg.HasApproverForPairs([]grants.Pair{pair}) {
+		item := requestPair{pairWithSpec: pairWithSpec{pair: pair}, index: i}
+		budget := input.MaxRedemptions
+		if budget == nil {
+			budget = req.MaxRedemptions
+		}
+		if pair.Permission == secretpolicy.PermTokenRaw {
+			item.rawDeliverable = true
+			if budget != nil {
+				if *budget <= 0 || *budget > math.MaxInt32 {
+					bad.add(i, pair.Permission, "invalid_max_redemptions", "The redemption limit must be a positive integer up to 2147483647.", "Omit max_redemptions to request unlimited redemptions.")
+					continue
+				}
+				item.maxRedemptions = *budget
+			}
+		} else if budget != nil {
+			bad.add(i, pair.Permission, "invalid_max_redemptions", "Only token:raw supports max_redemptions.", "Remove max_redemptions from this pair and its defaults.")
+			continue
+		} else if pair.Permission == secretpolicy.PermTokenUse {
+			item.rawDeliverable = cfg.Secrets[pair.Target.Secret].Raw
+		}
+		if !cfg.IsAutoApproved(item.approvalPair()) && !cfg.HasApprover([]config.ApprovalPair{item.approvalPair()}) {
 			if cfg.ForbidsAutoApproval(pair) {
 				bad.add(i, pair.Permission, "permission_denied", "This AWS template needs a human approver or an operator-set source_ips limit.", "Ask the gateway owner to review the AWS template.")
 			} else {
@@ -223,7 +251,6 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 			}
 			continue
 		}
-		item := requestPair{pairWithSpec: pairWithSpec{pair: pair}, index: i}
 		sourceIP := input.SourceIP
 		if sourceIP == "" {
 			sourceIP = req.SourceIP
@@ -238,10 +265,6 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 			item.awsSourceIPs = tmpl.CanonicalSourceIPs()
 		} else if sourceIP != "" {
 			bad.add(i, pair.Permission, "invalid_source_ip", "Only aws:assume supports source_ip.", "Remove source_ip from this pair and its defaults.")
-			continue
-		}
-		if input.RawBudget != nil || req.RawBudget != nil {
-			bad.add(i, pair.Permission, "unsupported_raw_budget", "This gateway does not support raw grants.", "Remove raw_budget from this pair and its defaults.")
 			continue
 		}
 		lifetime, refresh := input.Lifetime, input.Refresh
@@ -273,7 +296,7 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 		if old, duplicate := seen[pair]; duplicate {
 			if old.spec.accessDur != item.spec.accessDur || old.spec.refresh != item.spec.refresh ||
 				(old.spec.lifetimeLabel == "default") != (item.spec.lifetimeLabel == "default") ||
-				old.awsSourceIP != item.awsSourceIP {
+				old.awsSourceIP != item.awsSourceIP || old.maxRedemptions != item.maxRedemptions {
 				for _, conflict := range []requestPair{old, item} {
 					bad.add(conflict.index, pair.Permission, "conflicting_pair", "This pair has conflicting terms in the batch.", "Submit the canonical pair once with one set of terms.")
 				}
@@ -347,11 +370,11 @@ func checkBatchApprover(cfg *config.Config, manual []requestPair, bad *batchErro
 	if len(manual) == 0 {
 		return
 	}
-	pairs := make([]grants.Pair, 0, len(manual))
+	pairs := make([]config.ApprovalPair, 0, len(manual))
 	for _, item := range manual {
-		pairs = append(pairs, item.pair)
+		pairs = append(pairs, item.approvalPair())
 	}
-	if !cfg.HasApproverForPairs(pairs) {
+	if !cfg.HasApprover(pairs) {
 		for _, item := range manual {
 			bad.add(item.index, item.pair.Permission, "no_batch_approver", "No one can approve all the pairs in this batch.", "Request these pairs separately or ask the gateway owner to update access.")
 		}
@@ -409,6 +432,10 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		}
 	}
 
+	if req.MaxRedemptions != nil && (*req.MaxRedemptions <= 0 || *req.MaxRedemptions > math.MaxInt32) {
+		return nil, errInvalidDefaultRedemptions
+	}
+
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(fence.ctx, cancel)
@@ -434,7 +461,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		}
 		var manual []requestPair
 		for _, item := range specs {
-			if cfg.IsAutoApprovedPair(item.pair) {
+			if cfg.IsAutoApproved(item.approvalPair()) {
 				continue
 			}
 			if s != nil {
@@ -500,7 +527,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			}
 		}
 		res.Outcomes[i] = itemResult
-		if cfg.IsAutoApprovedPair(item.pair) {
+		if cfg.IsAutoApproved(item.approvalPair()) {
 			auto = append(auto, i)
 		} else {
 			manual = append(manual, i)
@@ -575,6 +602,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			sessionID: s.id, pairs: []grants.Pair{item.pair}, approvedBy: "policy:none",
 			hetznerScope: item.scope, cloudflareResource: item.cloudflareResource,
 			lifetime: item.spec.lifetimeLabel, accessDuration: item.spec.accessDur,
+			maxRedemptions: item.maxRedemptions, rawRemaining: item.maxRedemptions,
 			approvedAt: now, refreshable: item.spec.refresh, autoApproved: true, ctx: gCtx, cancel: gCancel,
 		}
 		if aws.IsPermission(item.pair.Permission) {
@@ -586,6 +614,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		c.scheduleGrantExpiryLocked(g, now)
 
 		res.Outcomes[i].GrantID = gid
+		res.Outcomes[i].RemainingRedemptions = g.remainingRawBudget()
 		res.Outcomes[i].ExpiresAt = deadlinePointer(earliestDeadline(g.expiry(), s.deadline))
 		if j == 0 {
 			res.GrantID, res.Lifetime = gid, g.lifetime

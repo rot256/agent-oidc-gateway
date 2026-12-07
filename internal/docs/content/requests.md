@@ -2,7 +2,7 @@
 
 Start with `GET /gw/v1/capabilities`. Use a permission and target from that
 gateway's catalog. The `approval_free` rules show which pairs may be granted
-without a person. Requests that need human approval are not available yet.
+without a person or a budget condition.
 
 Send one JSON object to `POST /gw/v1/requests`. For example, on a gateway with
 an approval-free read policy for this repository:
@@ -13,11 +13,13 @@ an approval-free read policy for this repository:
 
 Use the exact GitHub owner and repository spelling. GitHub results return
 that spelling as `repo_full_name`, next to the normalized target and the
-verified `repo_id`. A pair can override the batch defaults for `lifetime`, `refresh`, and `source_ip`. A lifetime is
+verified `repo_id`. A pair can override the batch defaults for `lifetime`,
+`refresh`, `source_ip`, and `max_redemptions`. A lifetime is
 `default`, `never`, or a positive duration such as `30m` or `2d` (up to
 365 days). Finite grants refresh on admitted use unless you set `refresh` to
-false. Use `source_ip` only with an AWS template that requires it. Raw grants
-are not available. The optional `reason` is an explanation for a reviewer.
+false. Use `source_ip` only with an AWS template that requires it. Use
+`max_redemptions` only for [raw grants](/gw/v1/docs/raw). The optional
+`reason` is an explanation for a reviewer.
 Use at most 500 UTF-8 bytes and do not put credentials in it.
 
 Submit at most 128 pairs. Each identity can have up to 512 live grants,

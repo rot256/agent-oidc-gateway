@@ -554,7 +554,7 @@ func (m *Manager) ReviewRequest(ctx context.Context, requestID, actor string, gr
 	if err != nil {
 		return nil, err
 	}
-	return c.approvePageView(requestID, func(pairs []grants.Pair) bool {
+	return c.approvePageView(requestID, func(pairs []pairWithSpec) bool {
 		_, _, username, groups := c.resolveActor(ctx, actor, groups)
 		return c.canApproveAllPairs(username, groups, pairs)
 	})

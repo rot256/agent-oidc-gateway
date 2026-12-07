@@ -10,6 +10,19 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 )
 
+// ParseRawTarget accepts an exact secret name, never an origin or wildcard.
+func ParseRawTarget(name string, cat *grantval.Catalog) (grantval.Target, error) {
+	if !reSecretName.MatchString(name) {
+		return grantval.Target{}, fmt.Errorf("token:raw requires an exact secret name")
+	}
+	if cat != nil {
+		if _, ok := cat.RawSecrets[name]; !ok {
+			return grantval.Target{}, fmt.Errorf("secret is not available for raw access")
+		}
+	}
+	return grantval.Target{Kind: grantval.TargetRawSecret, Secret: name}, nil
+}
+
 // ParseDestinationTarget parses a tokenized-secret destination target: either
 // `https://host[:port]` or `<secret>@https://host[:port]` (§6a).
 func ParseDestinationTarget(raw string, cat *grantval.Catalog) (grantval.Target, error) {
