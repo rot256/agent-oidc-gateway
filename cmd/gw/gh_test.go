@@ -1832,7 +1832,7 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 		t.Fatalf("branch grant hint not shell-quoted: code=%d out=%q err=%q", code, out, errOut)
 	}
 
-	// 3. Cancellation -> exit 2 (including during local git discovery)!
+	// 3. Cancellation -> exit 2 (including during local git discovery and blocked FIFO --body-file open)!
 	canceledCtx, cancelNow := context.WithCancel(t.Context())
 	cancelNow()
 	code, out, _ = runCLI(canceledCtx, "stdin body", nil, "gh", "issue", "create", "-t", "T", "-F", "-")
@@ -1842,6 +1842,25 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 	code, out, _ = runCLI(canceledCtx, "", nil, "gh", "pr", "view", "42")
 	if code != 2 || out != "" {
 		t.Fatalf("canceled gw gh repo discovery: code=%d out=%q (want 2)", code, out)
+	}
+	fifoPath := filepath.Join(root, "body.fifo")
+	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
+		t.Fatalf("mkfifo: %v", err)
+	}
+	fifoCtx, fifoCancel := context.WithTimeout(t.Context(), 40*time.Millisecond)
+	defer fifoCancel()
+	t.Cleanup(func() {
+		// Unblock the background os.Open goroutine cleanly on test exit.
+		if wf, err := os.OpenFile(fifoPath, os.O_RDWR|syscall.O_NONBLOCK, 0); err == nil {
+			_ = wf.Close()
+		}
+	})
+	// Convert deadline/cancel: cancel explicitly after 30ms so errors.Is(err, context.Canceled) holds.
+	fifoCancelCtx, cancelFifo := context.WithCancel(fifoCtx)
+	time.AfterFunc(25*time.Millisecond, cancelFifo)
+	code, out, _ = runCLI(fifoCancelCtx, "", nil, "gh", "-R", "Acme/widgets", "issue", "create", "-t", "T", "-F", fifoPath)
+	if code != 2 || out != "" {
+		t.Fatalf("canceled FIFO --body-file open: code=%d out=%q (want 2)", code, out)
 	}
 
 	// Grant all GitHub permissions on Acme/widgets.

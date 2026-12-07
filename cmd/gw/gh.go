@@ -953,20 +953,16 @@ func readGHBodyInput(ctx context.Context, pf ghParsedOpts, allowBoth bool, opts 
 		}
 		raw = data
 	} else {
-		if err := ctx.Err(); err != nil {
-			if errors.Is(err, context.Canceled) {
-				fmt.Fprintln(opts.stderr, "gw gh: canceled")
-				return "", false, exitGHCancel
-			}
-			fmt.Fprintf(opts.stderr, "gw gh: %s\n", gwclient.SanitizeDisplayText(err.Error()))
-			return "", false, exitGHError
-		}
 		openPath := src
 		if opts.cwd != "" && !filepath.IsAbs(openPath) {
 			openPath = filepath.Join(opts.cwd, openPath)
 		}
-		f, err := os.Open(openPath)
+		f, err := openFileWithContext(ctx, openPath)
 		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				fmt.Fprintln(opts.stderr, "gw gh: canceled")
+				return "", false, exitGHCancel
+			}
 			fmt.Fprintf(opts.stderr, "gw gh: open --body-file: %s\n", gwclient.SanitizeDisplayText(err.Error()))
 			return "", false, exitGHError
 		}
@@ -1001,6 +997,32 @@ func readGHBodyInput(ctx context.Context, pf ghParsedOpts, allowBoth bool, opts 
 		return "", false, exitGHError
 	}
 	return string(raw), true, exitOK
+}
+
+func openFileWithContext(ctx context.Context, path string) (*os.File, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	type openResult struct {
+		f   *os.File
+		err error
+	}
+	ch := make(chan openResult, 1)
+	go func() {
+		f, err := os.Open(path)
+		ch <- openResult{f: f, err: err}
+	}()
+	select {
+	case res := <-ch:
+		return res.f, res.err
+	case <-ctx.Done():
+		go func() {
+			if res := <-ch; res.f != nil {
+				_ = res.f.Close()
+			}
+		}()
+		return nil, ctx.Err()
+	}
 }
 
 func resolveGHRepoOrFail(ctx context.Context, pf ghParsedOpts, opts cliOptions) (string, int) {
@@ -1123,6 +1145,15 @@ func execGHPRCreate(ctx context.Context, pf ghParsedOpts, opts cliOptions) int {
 		return exitGHError
 	}
 
+	// Probe dirty worktree status locally (without running repository filters)
+	// before calling the gateway so the post-commit path never spawns git or
+	// blocks publishing the created PR URL.
+	ucc, uccErr := gwclient.GitUncommittedChangeCount(ctx, opts.cwd, opts.getenv)
+	if errors.Is(uccErr, context.Canceled) {
+		fmt.Fprintln(opts.stderr, "gw gh: canceled")
+		return exitGHCancel
+	}
+
 	var res githubapi.PRMutationResult
 	code := callGHGateway(ctx, opts, githubapi.PRCreate, githubapi.PRCreateInput{
 		Repo:  repo,
@@ -1136,7 +1167,7 @@ func execGHPRCreate(ctx context.Context, pf ghParsedOpts, opts cliOptions) int {
 		return code
 	}
 
-	if ucc, _ := gwclient.GitUncommittedChangeCount(ctx, opts.cwd, opts.getenv); ucc == 1 {
+	if ucc == 1 {
 		fmt.Fprintln(opts.stderr, "Warning: 1 uncommitted change")
 	} else if ucc > 1 {
 		fmt.Fprintf(opts.stderr, "Warning: %d uncommitted changes\n", ucc)
