@@ -423,12 +423,19 @@ func buildAWSFixtureGW(t *testing.T, root string) string {
 	return dst
 }
 
+func appendTestExecEnv(env []string) []string {
+	if coverDir := os.Getenv("GOCOVERDIR"); coverDir != "" {
+		env = append(env, "GOCOVERDIR="+coverDir)
+	}
+	return env
+}
+
 func awsFixtureEnv(home, path string) []string {
-	return []string{
+	return appendTestExecEnv([]string{
 		"PATH=" + path, "HOME=" + home, "XDG_CONFIG_HOME=" + home, "LC_ALL=C", "TZ=UTC",
 		"COLUMNS=80", "TERM=dumb", "PAGER=cat", "AWS_PAGER=", "AWS_CLI_AUTO_PROMPT=off",
 		"AWS_EC2_METADATA_DISABLED=true", "AWS_MAX_ATTEMPTS=1",
-	}
+	})
 }
 
 type awsServiceRequest struct {
