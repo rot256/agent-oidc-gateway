@@ -352,7 +352,7 @@ var (
 	reTokenGWC = regexp.MustCompile(`gwc_[A-Za-z0-9_-]{8,}`)
 	reTokenCF  = regexp.MustCompile(`cfat_[A-Za-z0-9_-]{8,}`)
 	reAgeKey   = regexp.MustCompile(`AGE-SECRET-KEY-[A-Z0-9]+`)
-	rePEMBlock = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]+PRIVATE KEY-----.*?-----END [A-Z ]+PRIVATE KEY-----`)
+	rePEMBlock = regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z0-9-]+ )*PRIVATE KEY-----.*?-----END (?:[A-Z0-9-]+ )*PRIVATE KEY-----`)
 )
 
 func scrubSecrets(raw string, extras ...string) string {
@@ -368,6 +368,15 @@ func scrubSecrets(raw string, extras ...string) string {
 		}
 	}
 	return out
+}
+
+func TestScrubSecretsRedactsPrivateKeyPEM(t *testing.T) {
+	for _, label := range []string{"PRIVATE KEY", "EC PRIVATE KEY", "OPENSSH PRIVATE KEY", "ENCRYPTED PRIVATE KEY"} {
+		input := "before\n-----BEGIN " + label + "-----\nsentinel-only\n-----END " + label + "-----\nafter"
+		if got := scrubSecrets(input); got != "before\n[REDACTED PRIVATE KEY]\nafter" {
+			t.Errorf("%s fixture was not scrubbed: %q", label, got)
+		}
+	}
 }
 
 func writeScrubbedLogOnFailure(t *testing.T, name string, raw string, secrets ...string) {

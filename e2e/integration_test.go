@@ -213,6 +213,7 @@ func TestIntegration(t *testing.T) {
 	unlock = loadForm(t, ui, f.uiOrigin+"/unlock", "/unlock")
 	unlock.Fields.Set("passphrase", lifecyclePassphrase)
 	submitForm(t, ui, f.uiOrigin, unlock, http.StatusOK)
+	runUnauthenticatedProbes(t, f, token, []string{token, lifecyclePassphrase, "BEGIN PRIVATE KEY"})
 
 	var checked enroll.CheckResponse
 	f.expect(t, bootstrap, enroll.RouteEnrollCheck, token, check, http.StatusOK, &checked)
