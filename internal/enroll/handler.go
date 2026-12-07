@@ -1,6 +1,7 @@
 package enroll
 
 import (
+	"bytes"
 	"crypto/mldsa"
 	"crypto/x509"
 	"encoding/hex"
@@ -102,14 +103,14 @@ func decodeStrictJSON(r *http.Request, maxBytes int64, dst any, allowEmpty bool)
 	if int64(len(raw)) > maxBytes {
 		return &APIError{Status: http.StatusRequestEntityTooLarge, Code: "body_too_large", Message: "request body exceeds size limit"}
 	}
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
 		if allowEmpty {
 			return nil
 		}
 		return &APIError{Status: http.StatusBadRequest, Code: "invalid_json", Message: "request body is required"}
 	}
-	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
 		return &APIError{Status: http.StatusBadRequest, Code: "invalid_json", Message: "malformed JSON request"}

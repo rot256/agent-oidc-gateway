@@ -1744,3 +1744,59 @@ func TestRenewalPublicationWaitRejectsExpiredPresentedLeaf(t *testing.T) {
 		t.Fatal("failed renewal consumed the throttle")
 	}
 }
+
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) { return 0, errors.New("read failed") }
+
+func TestDecodeStrictJSONInputs(t *testing.T) {
+	const limit = 64
+	exactBody := `{"origin":"https://gw.internal"}` + strings.Repeat(" ", limit-len(`{"origin":"https://gw.internal"}`))
+
+	cases := []struct {
+		name       string
+		body       io.Reader
+		allowEmpty bool
+		wantStatus int
+		wantCode   string
+		wantMsg    string
+		wantOrigin string
+	}{
+		{name: "nil_disallowed", body: nil, allowEmpty: false, wantStatus: http.StatusBadRequest, wantCode: "invalid_json", wantMsg: "request body is required"},
+		{name: "nil_allowed", body: nil, allowEmpty: true},
+		{name: "empty_disallowed", body: strings.NewReader(""), allowEmpty: false, wantStatus: http.StatusBadRequest, wantCode: "invalid_json", wantMsg: "request body is required"},
+		{name: "empty_allowed", body: strings.NewReader(""), allowEmpty: true},
+		{name: "whitespace_disallowed", body: strings.NewReader(" \t\r\n\u00a0 "), allowEmpty: false, wantStatus: http.StatusBadRequest, wantCode: "invalid_json", wantMsg: "request body is required"},
+		{name: "whitespace_allowed", body: strings.NewReader(" \t\r\n\u00a0 "), allowEmpty: true},
+		{name: "read_error", body: failingReader{}, allowEmpty: true, wantStatus: http.StatusBadRequest, wantCode: "invalid_json", wantMsg: "failed to read request body"},
+		{name: "exact_limit_valid", body: strings.NewReader(exactBody), allowEmpty: false, wantOrigin: "https://gw.internal"},
+		{name: "oversized_json", body: strings.NewReader(exactBody + " "), allowEmpty: false, wantStatus: http.StatusRequestEntityTooLarge, wantCode: "body_too_large", wantMsg: "request body exceeds size limit"},
+		{name: "oversized_whitespace_allowed", body: strings.NewReader(strings.Repeat(" ", limit+1)), allowEmpty: true, wantStatus: http.StatusRequestEntityTooLarge, wantCode: "body_too_large", wantMsg: "request body exceeds size limit"},
+		{name: "malformed_json", body: strings.NewReader(`{"origin":`), allowEmpty: false, wantStatus: http.StatusBadRequest, wantCode: "invalid_json", wantMsg: "malformed JSON request"},
+		{name: "unknown_field", body: strings.NewReader(`{"origin":"https://gw.internal","extra":1}`), allowEmpty: false, wantStatus: http.StatusBadRequest, wantCode: "invalid_json", wantMsg: "malformed JSON request"},
+		{name: "trailing_json", body: strings.NewReader(`{"origin":"https://gw.internal"} {}`), allowEmpty: false, wantStatus: http.StatusBadRequest, wantCode: "invalid_json", wantMsg: "unexpected trailing JSON data"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := &http.Request{Method: http.MethodPost}
+			if tc.body != nil {
+				req.Body = io.NopCloser(tc.body)
+			}
+			var dst CheckRequest
+			apiErr := decodeStrictJSON(req, limit, &dst, tc.allowEmpty)
+			if tc.wantStatus == 0 {
+				if apiErr != nil {
+					t.Fatalf("unexpected error: %v", apiErr)
+				}
+				if dst.Origin != tc.wantOrigin {
+					t.Fatalf("Origin = %q, want %q", dst.Origin, tc.wantOrigin)
+				}
+				return
+			}
+			if apiErr == nil || apiErr.Status != tc.wantStatus || apiErr.Code != tc.wantCode || apiErr.Message != tc.wantMsg {
+				t.Fatalf("got %+v, want (%d, %q, %q)", apiErr, tc.wantStatus, tc.wantCode, tc.wantMsg)
+			}
+		})
+	}
+}
