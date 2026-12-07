@@ -20,6 +20,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" --notes ""
 
+  # Release binaries target Linux amd64 and arm64 only; the gw client is Linux-only.
   build:
     needs: create
     strategy:

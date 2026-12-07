@@ -30,14 +30,14 @@ Check the installed build with `gateway -version`. It prints the version without
 
 ### Install the `gw` CLI and wrapper symlinks
 
-Install the `gw` client binary on agent hosts from source or from a release:
+The `gw` client builds and runs on Linux only (`linux/amd64` and `linux/arm64`). Install `gw` on Linux agent hosts from source or from a release:
 
 ```sh
-CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o gw ./cmd/gw
+GOOS=linux CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o gw ./cmd/gw
 install -m 0755 gw /usr/local/bin/gw
 ```
 
-Or download a release binary:
+Or download a static Linux release binary:
 
 ```sh
 gh release download "$TAG" \
