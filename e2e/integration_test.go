@@ -430,6 +430,11 @@ func TestIntegration(t *testing.T) {
 	if afterRecovery.Name != "workspace-00000002" {
 		t.Fatal("restart after namespace recovery did not preserve the allocation sequence")
 	}
+	restarted.stop()
+
+	t.Run("SSH git sign and box", func(t *testing.T) {
+		runIntegrationSSHGitSignBox(t, bin, pki, issuer)
+	})
 }
 
 func exerciseRawApproval(t *testing.T, f lifecycle, ui, bootstrap, agent *http.Client) {
