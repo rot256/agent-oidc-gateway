@@ -68,7 +68,7 @@ func revokeBeforeSend(t *testing.T, tool multiCallTool, revoke func(liveGrant) e
 	g := grantLive(t, mgr, credservice.Identity{}, concAllPairs...)
 	fake, srv := newConcFakeGitHub(t, g.identity)
 	defer srv.Close()
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport := srv.Client().Transport.(*http.Transport).Clone()
 	defer transport.CloseIdleConnections()
 	rt := &revokeInTransport{
 		t: t, base: transport,
@@ -76,7 +76,7 @@ func revokeBeforeSend(t *testing.T, tool multiCallTool, revoke func(liveGrant) e
 		revoke: func() error { return revoke(g) },
 	}
 	svc := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50),
-		WithBaseURL(srv.URL), WithAllowInsecureHTTP(),
+		WithBaseURL(srv.URL),
 		WithHTTPClient(&http.Client{Transport: rt}))
 	n := 0
 	if tool.setup != nil {
@@ -124,7 +124,7 @@ func TestMergeAtTransportRequiresBothGrants(t *testing.T) {
 			if revokePR {
 				revoke = own.revokeGrant
 			}
-			transport := http.DefaultTransport.(*http.Transport).Clone()
+			transport := srv.Client().Transport.(*http.Transport).Clone()
 			defer transport.CloseIdleConnections()
 			reached := false
 			wrapped := roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -139,7 +139,7 @@ func TestMergeAtTransportRequiresBothGrants(t *testing.T) {
 				}
 				return transport.RoundTrip(r)
 			})
-			s := NewService(mgr, nil, WithBaseURL(srv.URL), WithAllowInsecureHTTP(), WithHTTPClient(&http.Client{Transport: wrapped}))
+			s := NewService(mgr, nil, WithBaseURL(srv.URL), WithHTTPClient(&http.Client{Transport: wrapped}))
 			number := createOwnedPR(t, s, own)
 			before := fake.count()
 			_, err := s.PRMerge(t.Context(), PRMergeInput{Identity: own.identity, Repo: "acme/widgets", Number: number, Method: "squash", ExpectedHeadSHA: concHeadSHA})

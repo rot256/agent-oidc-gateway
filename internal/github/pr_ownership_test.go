@@ -100,7 +100,7 @@ func TestPROwnership_BranchOnlyGrantAfterRestartAndUniformDenials(t *testing.T) 
 		17: {status: http.StatusOK, headRepoID: repoID, headRepo: repoSlug, baseRepoID: repoID, baseRepo: repoSlug, headRef: siblingBranch, baseRef: "release-secret"},    // sibling branch with non-default base
 	}
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upstreamCalls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		switch {
@@ -139,7 +139,7 @@ func TestPROwnership_BranchOnlyGrantAfterRestartAndUniformDenials(t *testing.T) 
 	}))
 	defer srv.Close()
 
-	svc := NewService(mgr2, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv.URL), WithAllowInsecureHTTP())
+	svc := NewService(mgr2, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
 
 	// 1. Without any live github:pr candidate, no upstream fetch may happen.
 	if _, err := svc.PRComment(liveCtx(), PRCommentInput{Identity: identity, Repo: repoSlug, Number: 10, Body: "no grant"}); !errors.Is(err, credservice.ErrInvalidSession) && !errors.Is(err, credservice.ErrAccessDenied) {
@@ -204,7 +204,7 @@ func TestPROwnership_BranchOnlyGrantAfterRestartAndUniformDenials(t *testing.T) 
 	// 5. Withdrawing the captured grant during metadata fetch prevents mutation even if a replacement
 	// grant is approved before Stage 2 completes.
 	var swapped atomic.Bool
-	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv2 := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == concRepoPath:
@@ -244,7 +244,7 @@ func TestPROwnership_BranchOnlyGrantAfterRestartAndUniformDenials(t *testing.T) 
 	defer srv2.Close()
 
 	beforeSwapMut := mutations.Load()
-	svc2 := NewService(mgr2, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv2.URL), WithAllowInsecureHTTP())
+	svc2 := NewService(mgr2, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv2.URL), WithHTTPClient(srv2.Client()))
 	if _, err := svc2.PRComment(liveCtx(), PRCommentInput{Identity: identity, Repo: repoSlug, Number: 10, Body: "raced"}); !errors.Is(err, credservice.ErrAccessDenied) {
 		t.Fatalf("PRComment after captured grant withdrawn during fetch: err = %v, want ErrAccessDenied", err)
 	}
@@ -289,7 +289,7 @@ func TestPROwnership_RetargetDuringMetadataLookupRejected(t *testing.T) {
 		retargeted   atomic.Bool
 		mutations    atomic.Int32
 	)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == concRepoPath:
@@ -334,7 +334,7 @@ func TestPROwnership_RetargetDuringMetadataLookupRejected(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	svc := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv.URL), WithAllowInsecureHTTP())
+	svc := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
 	title := "updated"
 
 	// 1. Head renamed to foreign prefix during metadata round-trip: no PATCH or disclosure.
@@ -413,12 +413,12 @@ func TestPROwnership_CandidateGrantCancellationAndReselection(t *testing.T) {
 		t.Fatal(err)
 	}
 	var hits atomic.Int32
-	srvNoHit := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srvNoHit := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srvNoHit.Close()
-	svcNoHit := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srvNoHit.URL), WithAllowInsecureHTTP())
+	svcNoHit := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srvNoHit.URL), WithHTTPClient(srvNoHit.Client()))
 	var out ghPullRequest
 	if _, err := svcNoHit.fetchWithCandidate(liveCtx(), cand, "pr_comment", "acme", "widgets", []string{"repos", "acme", "widgets", "pulls", "10"}, &out); !errors.Is(err, credservice.ErrAccessDenied) {
 		t.Fatalf("doOwnedPRFetch after candidate revoke: err = %v, want ErrAccessDenied", err)
@@ -431,7 +431,7 @@ func TestPROwnership_CandidateGrantCancellationAndReselection(t *testing.T) {
 	g2 := grantLive(t, mgr, identity, [2]string{"github:pr", repoSlug + "@" + ownedBranch})
 	entered := make(chan struct{})
 	srvCanceled := make(chan struct{})
-	srvSlow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srvSlow := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == concRepoPath {
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": repoID, "full_name": repoSlug, "default_branch": "main"})
@@ -442,7 +442,7 @@ func TestPROwnership_CandidateGrantCancellationAndReselection(t *testing.T) {
 		close(srvCanceled)
 	}))
 	defer srvSlow.Close()
-	svcSlow := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srvSlow.URL), WithAllowInsecureHTTP())
+	svcSlow := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srvSlow.URL), WithHTTPClient(srvSlow.Client()))
 	doneErr := make(chan error, 1)
 	go func() {
 		_, err := svcSlow.PRComment(liveCtx(), PRCommentInput{Identity: identity, Repo: repoSlug, Number: 10, Body: "slow"})
@@ -531,7 +531,7 @@ func TestPROwnership_ZeroNetworkLookupAfterFinalPRGet(t *testing.T) {
 	ownedBranch := identity.BranchPrefix().String() + "fix"
 	grantLive(t, mgr, identity, [2]string{"github:pr", repoSlug + "@" + ownedBranch})
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		record(r.Method + " " + r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
 		switch {
@@ -562,7 +562,7 @@ func TestPROwnership_ZeroNetworkLookupAfterFinalPRGet(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	svc := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv.URL), WithAllowInsecureHTTP())
+	svc := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
 
 	title := "Updated"
 	events = nil

@@ -96,11 +96,6 @@ func WithBaseURL(rawURL string) Option {
 	return func(s *Service) { s.baseURLOverride = strings.TrimRight(strings.TrimSpace(rawURL), "/") }
 }
 
-// WithAllowInsecureHTTP permits plain http:// API and redirect URLs (for httptest servers only).
-func WithAllowInsecureHTTP() Option {
-	return func(s *Service) { s.allowInsecureHTTP = true }
-}
-
 // WithHTTPClient provides a custom base HTTP client (its transport and timeout are reused
 // with redirect-blocking policies applied).
 func WithHTTPClient(c *http.Client) Option {
@@ -128,7 +123,6 @@ type Service struct {
 	cfgProvider           ConfigProvider
 	log                   *auditlog.Logger
 	baseURLOverride       string
-	allowInsecureHTTP     bool
 	baseHTTPClient        *http.Client
 	apiClient             *http.Client
 	logRedirectClient     *http.Client
@@ -247,9 +241,6 @@ func (s *Service) validateBaseURL(raw string) error {
 	case "https":
 		return nil
 	case "http":
-		if s.allowInsecureHTTP {
-			return nil
-		}
 		return fmt.Errorf("%w: base URL must use https", ErrNotConfigured)
 	default:
 		return fmt.Errorf("%w: unsupported base URL scheme", ErrNotConfigured)
@@ -658,9 +649,7 @@ func (s *Service) fetchLogBytes(
 		switch targetURL.Scheme {
 		case "https":
 		case "http":
-			if !s.allowInsecureHTTP {
-				return nil, fmt.Errorf("%w: redirect target must use https", ErrUpstream)
-			}
+			return nil, fmt.Errorf("%w: redirect target must use https", ErrUpstream)
 		default:
 			return nil, fmt.Errorf("%w: unsupported redirect scheme", ErrUpstream)
 		}

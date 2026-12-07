@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
@@ -23,6 +24,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
 type stubAuth struct {
@@ -236,7 +238,7 @@ func TestCILog_CompressedAndExpandedSizeLimits(t *testing.T) {
 		t.Fatalf("expected small compressed zip, got %d bytes", len(zipBomb))
 	}
 
-	blobSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	blobSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Authorization"); got != "" {
 			t.Errorf("blob redirect target received Authorization header: %q", got)
 		}
@@ -245,10 +247,11 @@ func TestCILog_CompressedAndExpandedSizeLimits(t *testing.T) {
 	}))
 	defer blobSrv.Close()
 
-	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	apiSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, blobSrv.URL+"/logs.zip?sig=secret-sas-sig", http.StatusFound)
 	}))
 	defer apiSrv.Close()
+	tlsClient := tlsServerClient(apiSrv, blobSrv)
 
 	readPair, _ := grants.ParsePair("github:read", "acme/widgets", nil)
 	auth := &stubAuth{
@@ -264,7 +267,7 @@ func TestCILog_CompressedAndExpandedSizeLimits(t *testing.T) {
 	// 1. Expanded limit exceeded (compressed fits, expanded does not).
 	svcExpanded := NewService(auth, auditlog.New(&bytes.Buffer{}, 20),
 		WithBaseURL(apiSrv.URL),
-		WithAllowInsecureHTTP(),
+		WithHTTPClient(tlsClient),
 		WithLogLimits(4096, 1024, 512),
 	)
 	if _, err := svcExpanded.CILog(context.Background(), CILogInput{
@@ -278,7 +281,7 @@ func TestCILog_CompressedAndExpandedSizeLimits(t *testing.T) {
 	// 2. Compressed limit exceeded.
 	svcCompressed := NewService(auth, auditlog.New(&bytes.Buffer{}, 20),
 		WithBaseURL(apiSrv.URL),
-		WithAllowInsecureHTTP(),
+		WithHTTPClient(tlsClient),
 		WithLogLimits(64, 65536, 512),
 	)
 	if _, err := svcCompressed.CILog(context.Background(), CILogInput{
@@ -292,7 +295,7 @@ func TestCILog_CompressedAndExpandedSizeLimits(t *testing.T) {
 	// 3. Within limits: selects failed job and truncates excerpt to maxExcerpt.
 	svcOK := NewService(auth, auditlog.New(&bytes.Buffer{}, 20),
 		WithBaseURL(apiSrv.URL),
-		WithAllowInsecureHTTP(),
+		WithHTTPClient(tlsClient),
 		WithLogLimits(65536, 65536, 128),
 	)
 	res, err := svcOK.CILog(context.Background(), CILogInput{
@@ -328,7 +331,7 @@ func TestCIRerun_RefusesForbiddenTriggers(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			rerunCalled := false
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, "/rerun") {
 					rerunCalled = true
 					w.WriteHeader(http.StatusCreated)
@@ -348,7 +351,7 @@ func TestCIRerun_RefusesForbiddenTriggers(t *testing.T) {
 			}
 			svc := NewService(auth, auditlog.New(&bytes.Buffer{}, 20),
 				WithBaseURL(srv.URL),
-				WithAllowInsecureHTTP(),
+				WithHTTPClient(srv.Client()),
 			)
 			_, err := svc.CIRerun(context.Background(), CIRerunInput{
 				Identity: credservice.Identity{},
@@ -366,7 +369,7 @@ func TestCIRerun_RefusesForbiddenTriggers(t *testing.T) {
 }
 
 func TestReadTool_BlocksUnexpectedRedirect(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "https://other.example.com/steal", http.StatusFound)
 	}))
 	defer srv.Close()
@@ -381,7 +384,7 @@ func TestReadTool_BlocksUnexpectedRedirect(t *testing.T) {
 	}
 	svc := NewService(auth, auditlog.New(&bytes.Buffer{}, 20),
 		WithBaseURL(srv.URL),
-		WithAllowInsecureHTTP(),
+		WithHTTPClient(srv.Client()),
 	)
 	_, err := svc.IssueView(context.Background(), IssueViewInput{
 		Identity: credservice.Identity{},
@@ -414,11 +417,35 @@ func TestBaseURL_RequiresHTTPSByDefault(t *testing.T) {
 		Number:   1,
 	})
 	if !errors.Is(err, ErrNotConfigured) {
-		t.Fatalf("expected ErrNotConfigured for http base URL without AllowInsecureHTTP, got: %v", err)
+		t.Fatalf("expected ErrNotConfigured for http base URL, got: %v", err)
+	}
+
+	apiSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://127.0.0.1:9999/logs.zip", http.StatusFound)
+	}))
+	defer apiSrv.Close()
+	svcRedirect, _ := newTestService(t, apiSrv, nil, [2]string{"github:read", "acme/widgets"})
+	if _, err := svcRedirect.CILog(context.Background(), CILogInput{
+		Identity: credservice.Identity{},
+		Repo:     "acme/widgets",
+		JobID:    100,
+	}); !errors.Is(err, ErrUpstream) || !strings.Contains(err.Error(), "https") {
+		t.Fatalf("expected ErrUpstream for http log redirect target, got: %v", err)
 	}
 }
 
-func newTestService(t *testing.T, baseURL string, cfg *config.Config, rawPairs ...[2]string) (*Service, *stubAuth) {
+func tlsServerClient(srvs ...*httptest.Server) *http.Client {
+	pool := x509.NewCertPool()
+	for _, srv := range srvs {
+		pool.AddCert(srv.Certificate())
+	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.TLSClientConfig = tlsutil.OutboundClientConfig()
+	tr.TLSClientConfig.RootCAs = pool
+	return &http.Client{Transport: tr}
+}
+
+func newTestService(t *testing.T, srv *httptest.Server, cfg *config.Config, rawPairs ...[2]string) (*Service, *stubAuth) {
 	t.Helper()
 	pairs := make([]grants.Pair, 0, len(rawPairs))
 	for _, rp := range rawPairs {
@@ -440,8 +467,8 @@ func newTestService(t *testing.T, baseURL string, cfg *config.Config, rawPairs .
 		cfg:          cfg,
 	}
 	svc := NewService(auth, auditlog.New(&bytes.Buffer{}, 50),
-		WithBaseURL(baseURL),
-		WithAllowInsecureHTTP(),
+		WithBaseURL(srv.URL),
+		WithHTTPClient(srv.Client()),
 	)
 	return svc, auth
 }
@@ -466,7 +493,7 @@ func TestCIRerun_PushRequiresOwnPrefixAndNoCurrentTag(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var tagLookups, reruns atomic.Int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.Method + " " + r.URL.Path {
 				case "GET /repositories/1001/actions/runs/99":
@@ -499,7 +526,7 @@ func TestCIRerun_PushRequiresOwnPrefixAndNoCurrentTag(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			svc, _ := newTestService(t, srv.URL, nil, [2]string{"github:ci-rerun", "acme/widgets"})
+			svc, _ := newTestService(t, srv, nil, [2]string{"github:ci-rerun", "acme/widgets"})
 			_, err := svc.CIRerun(context.Background(), CIRerunInput{Identity: credservice.Identity{}, Repo: "acme/widgets", RunID: 99})
 			if tc.wantRerun {
 				if err != nil || reruns.Load() != 1 {
@@ -558,7 +585,7 @@ func TestCIRerun_BranchGrantChecksHeadRepository(t *testing.T) {
 				event = "pull_request"
 			}
 			var rerunCalled atomic.Bool
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch {
 				case r.Method == http.MethodGet && r.URL.Path == "/repositories/1001/actions/runs/9":
@@ -591,7 +618,7 @@ func TestCIRerun_BranchGrantChecksHeadRepository(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			svc, _ := newTestService(t, srv.URL, nil, [2]string{"github:ci-rerun", "acme/widgets@agent/workspace-00000000/fix"})
+			svc, _ := newTestService(t, srv, nil, [2]string{"github:ci-rerun", "acme/widgets@agent/workspace-00000000/fix"})
 			_, err := svc.CIRerun(context.Background(), CIRerunInput{
 				Identity: credservice.Identity{},
 				Repo:     "acme/widgets",
@@ -619,7 +646,7 @@ func TestIssueTools_RefusePullRequests(t *testing.T) {
 		mu       sync.Mutex
 		mutCalls []string
 	)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method != http.MethodGet {
 			mu.Lock()
@@ -667,7 +694,7 @@ func TestIssueTools_RefusePullRequests(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	svc, _ := newTestService(t, srv.URL, nil,
+	svc, _ := newTestService(t, srv, nil,
 		[2]string{"github:issue", "acme/widgets"},
 		[2]string{"github:comment", "acme/widgets"},
 	)
@@ -739,7 +766,7 @@ func TestPRMergeGuards(t *testing.T) {
 			id := enrollGitHub(t, mgr)
 			head := id.BranchPrefix().String() + "fix"
 			var reads, writes atomic.Int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.Method + " " + r.URL.Path {
 				case "GET /repositories/1001":
@@ -776,7 +803,7 @@ func TestPRMergeGuards(t *testing.T) {
 				pairs = append(pairs, [2]string{"github:pr", "acme/widgets@" + head})
 			}
 			grantLive(t, mgr, id, pairs...)
-			svc := NewService(mgr, nil, WithBaseURL(srv.URL), WithAllowInsecureHTTP())
+			svc := NewService(mgr, nil, WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
 			res, err := svc.PRMerge(context.Background(), PRMergeInput{Identity: id, Repo: "acme/widgets", Number: 42, Method: "squash", ExpectedHeadSHA: tc.expected})
 			if !errors.Is(err, tc.wantErr) || reads.Load() != tc.wantReads {
 				t.Fatalf("merge: %+v, %v, %d reads; want error %v and %d reads", res, err, reads.Load(), tc.wantErr, tc.wantReads)
@@ -797,7 +824,7 @@ func TestOwnedPRTools_UseCurrentBaseFromGitHubAndNeverEditBase(t *testing.T) {
 		patchBodies []string
 		commentSent bool
 	)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		body, _ := io.ReadAll(r.Body)
 		switch {
@@ -868,7 +895,7 @@ func TestOwnedPRTools_UseCurrentBaseFromGitHubAndNeverEditBase(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	svc, _ := newTestService(t, srv.URL, nil, [2]string{"github:pr", "acme/widgets"})
+	svc, _ := newTestService(t, srv, nil, [2]string{"github:pr", "acme/widgets"})
 	if _, err := svc.PRCreate(context.Background(), PRCreateInput{
 		Identity: credservice.Identity{},
 		Repo:     "acme/widgets",
@@ -928,7 +955,7 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 			auth       *stubAuth
 			postCalled atomic.Bool
 		)
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			if r.Method == http.MethodGet && r.URL.Path == "/repositories/1001" {
 				auth.revoke()
@@ -945,7 +972,7 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 		defer srv.Close()
 
 		var svc *Service
-		svc, auth = newTestService(t, srv.URL, nil, [2]string{"github:pr", "acme/widgets"})
+		svc, auth = newTestService(t, srv, nil, [2]string{"github:pr", "acme/widgets"})
 		_, err := svc.PRCreate(context.Background(), PRCreateInput{
 			Identity: credservice.Identity{},
 			Repo:     "acme/widgets",
@@ -965,7 +992,7 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 			auth        *stubAuth
 			patchCalled atomic.Bool
 		)
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			if r.Method == http.MethodGet && r.URL.Path == "/repositories/1001/issues/78" {
 				auth.revoke()
@@ -980,7 +1007,7 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 		defer srv.Close()
 
 		var svc *Service
-		svc, auth = newTestService(t, srv.URL, nil, [2]string{"github:issue", "acme/widgets"})
+		svc, auth = newTestService(t, srv, nil, [2]string{"github:issue", "acme/widgets"})
 		_, err := svc.IssueSetState(context.Background(), IssueSetStateInput{
 			Identity: credservice.Identity{},
 			Repo:     "acme/widgets",
@@ -1000,7 +1027,7 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 			auth       *stubAuth
 			postCalled atomic.Bool
 		)
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			if r.Method == http.MethodGet && r.URL.Path == "/repositories/1001/issues/78" {
 				auth.revoke()
@@ -1015,7 +1042,7 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 		defer srv.Close()
 
 		var svc *Service
-		svc, auth = newTestService(t, srv.URL, nil, [2]string{"github:comment", "acme/widgets"})
+		svc, auth = newTestService(t, srv, nil, [2]string{"github:comment", "acme/widgets"})
 		_, err := svc.IssueComment(context.Background(), IssueCommentInput{
 			Identity: credservice.Identity{},
 			Repo:     "acme/widgets",
@@ -1035,7 +1062,7 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 			auth           *stubAuth
 			commentsCalled atomic.Bool
 		)
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			if r.URL.Path == "/graphql" && testGraphRequest(r).Variables.Cursor == "" {
 				auth.revoke()
@@ -1050,7 +1077,7 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 		defer srv.Close()
 
 		var svc *Service
-		svc, auth = newTestService(t, srv.URL, nil, [2]string{"github:read", "acme/widgets"})
+		svc, auth = newTestService(t, srv, nil, [2]string{"github:read", "acme/widgets"})
 		_, err := svc.IssueView(context.Background(), IssueViewInput{
 			Identity:        credservice.Identity{},
 			Repo:            "acme/widgets",
@@ -1070,20 +1097,20 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 			auth       *stubAuth
 			blobCalled atomic.Bool
 		)
-		blobSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		blobSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			blobCalled.Store(true)
 			_, _ = w.Write([]byte("log"))
 		}))
 		defer blobSrv.Close()
 
-		apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		apiSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			auth.revoke()
 			http.Redirect(w, r, blobSrv.URL+"/logs.zip", http.StatusFound)
 		}))
 		defer apiSrv.Close()
 
 		var svc *Service
-		svc, auth = newTestService(t, apiSrv.URL, nil, [2]string{"github:read", "acme/widgets"})
+		svc, auth = newTestService(t, apiSrv, nil, [2]string{"github:read", "acme/widgets"})
 		_, err := svc.CILog(context.Background(), CILogInput{
 			Identity: credservice.Identity{},
 			Repo:     "acme/widgets",
@@ -1103,7 +1130,7 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 			auth        *stubAuth
 			rerunCalled atomic.Bool
 		)
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			switch {
 			case r.Method == http.MethodGet && r.URL.Path == "/repositories/1001/actions/runs/55":
@@ -1128,7 +1155,7 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 		defer srv.Close()
 
 		var svc *Service
-		svc, auth = newTestService(t, srv.URL, nil, [2]string{"github:ci-rerun", "acme/widgets"})
+		svc, auth = newTestService(t, srv, nil, [2]string{"github:ci-rerun", "acme/widgets"})
 		_, err := svc.CIRerun(context.Background(), CIRerunInput{
 			Identity: credservice.Identity{},
 			Repo:     "acme/widgets",
@@ -1145,7 +1172,7 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 	t.Run("in-flight HTTP request cancels when auth.Done closes", func(t *testing.T) {
 		var auth *stubAuth
 		started := make(chan struct{})
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.Copy(io.Discard, r.Body)
 			close(started)
 			<-r.Context().Done()
@@ -1153,7 +1180,7 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 		defer srv.Close()
 
 		var svc *Service
-		svc, auth = newTestService(t, srv.URL, nil, [2]string{"github:read", "acme/widgets"})
+		svc, auth = newTestService(t, srv, nil, [2]string{"github:read", "acme/widgets"})
 		go func() {
 			<-started
 			auth.revoke()

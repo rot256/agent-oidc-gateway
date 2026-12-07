@@ -116,7 +116,7 @@ const afterRevokeHeader = "X-Test-After-Revoke"
 
 func newConcFakeGitHub(t *testing.T, identity credservice.Identity) (*concFakeGitHub, *httptest.Server) {
 	f := &concFakeGitHub{t: t, rerunHead: identity.BranchPrefix().String() + "fix", perNum: map[int]int{}, prHeads: map[int]string{}, nextPR: 100}
-	srv := httptest.NewServer(f)
+	srv := httptest.NewTLSServer(f)
 	f.srvURL = srv.URL
 	return f, srv
 }
@@ -396,7 +396,7 @@ func TestConcurrencyMultiCallToolsBaseline(t *testing.T) {
 			g := grantLive(t, mgr, credservice.Identity{}, concAllPairs...)
 			fake, srv := newConcFakeGitHub(t, g.identity)
 			defer srv.Close()
-			svc := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv.URL), WithAllowInsecureHTTP())
+			svc := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
 			n := 0
 			if tool.setup != nil {
 				n = tool.setup(t, svc, g)
@@ -427,7 +427,7 @@ func TestConcurrencyRevokeStopsMultiCallTools(t *testing.T) {
 					g := grantLive(t, mgr, credservice.Identity{}, concAllPairs...)
 					fake, srv := newConcFakeGitHub(t, g.identity)
 					defer srv.Close()
-					svc := NewService(hook, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv.URL), WithAllowInsecureHTTP())
+					svc := NewService(hook, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
 					n := 0
 					if tool.setup != nil {
 						n = tool.setup(t, svc, g)
@@ -467,7 +467,7 @@ func TestConcurrencyRevokeStopsMultiCallTools(t *testing.T) {
 				g := grantLive(t, mgr, credservice.Identity{}, concAllPairs...)
 				fake, srv := newConcFakeGitHub(t, g.identity)
 				defer srv.Close()
-				svc := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv.URL), WithAllowInsecureHTTP())
+				svc := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
 				n := 0
 				if tool.setup != nil {
 					n = tool.setup(t, svc, g)
@@ -582,10 +582,10 @@ func TestConcurrencyToolsRacingRevoke(t *testing.T) {
 			fake, srv := newConcFakeGitHub(t, g.identity)
 
 			var revokeDone atomic.Bool
-			transport := http.DefaultTransport.(*http.Transport).Clone()
+			transport := srv.Client().Transport.(*http.Transport).Clone()
 			rtLog := &roundTripLog{base: transport, revokeDone: &revokeDone, afterRevoke: map[int]int{}, beforeRevoke: map[int]int{}}
 			svc := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50),
-				WithBaseURL(srv.URL), WithAllowInsecureHTTP(),
+				WithBaseURL(srv.URL),
 				WithHTTPClient(&http.Client{Transport: rtLog}))
 
 			// Revoke once wave 1 is about three quarters done upstream.
@@ -748,10 +748,10 @@ func noGoroutinesHeldByLiveGrant(t *testing.T, mgr *credservice.Manager, authz A
 	g := grantLive(t, mgr, credservice.Identity{}, concAllPairs...)
 	_, srv := newConcFakeGitHub(t, g.identity)
 	defer srv.Close()
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport := srv.Client().Transport.(*http.Transport).Clone()
 	defer transport.CloseIdleConnections()
 	svc := NewService(authz, auditlog.New(&bytes.Buffer{}, 50),
-		WithBaseURL(srv.URL), WithAllowInsecureHTTP(),
+		WithBaseURL(srv.URL),
 		WithHTTPClient(&http.Client{Transport: transport}))
 
 	baseline := runtime.NumGoroutine()
@@ -798,7 +798,7 @@ func TestConcurrencyOwnedPRsAcrossSessions(t *testing.T) {
 	b := grantLive(t, mgr, credservice.Identity{}, [2]string{"github:pr", "acme/widgets"})
 	fake, srv := newConcFakeGitHub(t, a.identity)
 	defer srv.Close()
-	svc := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv.URL), WithAllowInsecureHTTP())
+	svc := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
 
 	type created struct {
 		owner liveGrant
@@ -902,7 +902,7 @@ func TestTimingGrantExpiryCancelsInFlightCall(t *testing.T) {
 			return nil, r.Context().Err()
 		})
 		svc := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50),
-			WithBaseURL(liveAPIBase), WithAllowInsecureHTTP(),
+			WithBaseURL(liveAPIBase),
 			// Longer than the grant so expiry, not the client timeout, ends the call.
 			WithHTTPClient(&http.Client{Transport: rt, Timeout: 48 * time.Hour}))
 

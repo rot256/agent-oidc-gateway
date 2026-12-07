@@ -72,7 +72,7 @@ func startScenarioFakeGitHubAPI(t *testing.T, gitBin, upBare string) (*scenarioF
 		upBare: upBare,
 		prs:    make(map[int]*scenarioPR),
 	}
-	srv := httptest.NewServer(api)
+	srv := httptest.NewTLSServer(api)
 	t.Cleanup(srv.Close)
 	return api, srv
 }
@@ -565,7 +565,6 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 
 	ghSvc := github.NewService(unlocked, log,
 		github.WithBaseURL(fakeGH.URL),
-		github.WithAllowInsecureHTTP(),
 		github.WithHTTPClient(fakeGH.Client()),
 	)
 	httpSrv := &http.Server{Handler: unlocked.AgentHandler(ghSvc.AgentOperations())}
