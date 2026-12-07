@@ -31,7 +31,7 @@ type approvalTargetService struct {
 	omitLifetime bool
 }
 
-func (s *approvalTargetService) ApprovePageView(context.Context, string) (*credservice.ApprovePageView, error) {
+func (s *approvalTargetService) ReviewRequest(context.Context, string, string, []string) (*credservice.ApprovePageView, error) {
 	pairs := []grants.Pair{{Permission: "sign:commit"}, s.pair}
 	view := &credservice.ApprovePageView{
 		Identity:  testReviewIdentity(),
@@ -43,6 +43,9 @@ func (s *approvalTargetService) ApprovePageView(context.Context, string) (*creds
 	if !s.omitLifetime {
 		for _, pair := range pairs {
 			pv := credservice.ApprovePairView{Pair: pair, AccessDuration: time.Hour}
+			if pair.Target.Kind == grants.TargetCloudflare {
+				pv.CloudflareResource = "cloudflare-zone-id"
+			}
 			if githubpolicy.IsPermission(pair.Permission) {
 				pv.RepoFullName, pv.RepoID = pair.Target.Owner+"/"+pair.Target.Repo, 12
 			}
@@ -200,7 +203,10 @@ type awsIPLockApprovalService struct {
 	terms      string
 }
 
-func (s *awsIPLockApprovalService) ApprovePageView(context.Context, string) (*credservice.ApprovePageView, error) {
+func (s *awsIPLockApprovalService) ReviewRequest(context.Context, string, string, []string) (*credservice.ApprovePageView, error) {
+	if !s.canApprove {
+		return nil, credservice.ErrNotAuthorized
+	}
 	pair := grants.Pair{Permission: aws.Permission, Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Template: "read"}}}
 	terms := s.terms
 	if terms == "" {
@@ -289,7 +295,7 @@ func TestApprovePageRendersAWSIPRestrictions(t *testing.T) {
 			sourceIPs:  []string{"93.184.216.0/24", "2606:2800:220::/48"},
 			canApprove: false,
 			wantContain: []string{
-				"Credentials are IP-restricted.",
+				"Your account cannot review this request.",
 			},
 			wantAbsent: []string{
 				"93.184.216.0/24",
@@ -303,7 +309,7 @@ func TestApprovePageRendersAWSIPRestrictions(t *testing.T) {
 			sourceIP:   "93.184.216.34",
 			canApprove: false,
 			wantContain: []string{
-				"Credentials are IP-restricted.",
+				"Your account cannot review this request.",
 			},
 			wantAbsent: []string{
 				"93.184.216.34",
@@ -318,7 +324,7 @@ func TestApprovePageRendersAWSIPRestrictions(t *testing.T) {
 			sourceIP:   "93.184.216.34",
 			canApprove: false,
 			wantContain: []string{
-				"Credentials are IP-restricted.",
+				"Your account cannot review this request.",
 			},
 			wantAbsent: []string{
 				"93.184.216.0/24",
@@ -346,8 +352,12 @@ func TestApprovePageRendersAWSIPRestrictions(t *testing.T) {
 			}
 			cookie := w.Result().Cookies()[0]
 			got := getApprovalTargetPage(h, cookie)
-			if got.Code != http.StatusOK {
-				t.Fatalf("status %d: %s", got.Code, got.Body)
+			wantStatus := http.StatusForbidden
+			if tc.canApprove {
+				wantStatus = http.StatusOK
+			}
+			if got.Code != wantStatus {
+				t.Fatalf("status %d, want %d: %s", got.Code, wantStatus, got.Body)
 			}
 			body := got.Body.String()
 			for _, want := range tc.wantContain {
@@ -414,12 +424,12 @@ func TestApprovePageAWSAgentSourceIPDigestEnforcement(t *testing.T) {
 	unauthReq.AddCookie(wUnauth.Result().Cookies()[0])
 	unauthResp := httptest.NewRecorder()
 	h.ServeHTTP(unauthResp, unauthReq)
-	if unauthResp.Code != http.StatusOK {
+	if unauthResp.Code != http.StatusForbidden {
 		t.Fatalf("GET approve (unauthorized): %d %s", unauthResp.Code, unauthResp.Body)
 	}
 	unauthBody := unauthResp.Body.String()
-	if !strings.Contains(unauthBody, "Credentials are IP-restricted.") {
-		t.Fatalf("unauthorized viewer missing neutral the general IP restriction pill:\n%s", unauthBody)
+	if !strings.Contains(unauthBody, "Your account cannot review this request.") {
+		t.Fatalf("unauthorized viewer missing the access denial:\n%s", unauthBody)
 	}
 	for _, secret := range []string{"93.184.216", "Agent-reported IP", "approval_terms"} {
 		if strings.Contains(unauthBody, secret) {

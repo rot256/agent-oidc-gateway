@@ -48,22 +48,12 @@ func parsePage(name, body string) *template.Template {
 				return ""
 			}
 		},
-		"eventLabel": func(event string) string {
-			switch event {
-			case "ui_login_succeeded":
-				return "UI sign-in succeeded"
-			case "session_revoked":
-				return "Agent access revoked"
-			case "session_revoke_denied":
-				return "Agent access revocation denied"
-			case "all_revoked":
-				return "Gateway access revoked"
+		"eventLabel": eventLabel,
+		"count": func(n int, singular, plural string) string {
+			if n == 1 {
+				return "1 " + singular
 			}
-			label := strings.ReplaceAll(event, "_", " ")
-			if label == "" {
-				return ""
-			}
-			return strings.ToUpper(label[:1]) + label[1:]
+			return fmt.Sprintf("%d %s", n, plural)
 		},
 	}).Parse(sharedTemplates + body))
 }
@@ -73,6 +63,49 @@ func displayDate(t time.Time) string {
 		return "—"
 	}
 	return t.UTC().Format("2006-01-02 15:04 UTC")
+}
+
+var auditAcronyms = map[string]string{
+	"ui": "UI", "ssh": "SSH", "github": "GitHub", "aws": "AWS",
+	"sts": "STS", "id": "ID", "api": "API", "tls": "TLS",
+}
+
+func eventLabel(event string) string {
+	switch event {
+	case "ui_login_succeeded":
+		return "UI sign-in succeeded"
+	case "ui_login_failed":
+		return "UI sign-in failed"
+	case "ui_login_not_authorized":
+		return "UI sign-in denied"
+	case "ui_login_start_failed":
+		return "UI sign-in could not start"
+	case "session_revoked":
+		return "Agent access revoked"
+	case "session_revoke_denied":
+		return "Agent access revocation denied"
+	case "all_revoked":
+		return "Gateway access revoked"
+	case "all_revoke_denied":
+		return "Gateway access revocation denied"
+	case "sub":
+		return "User"
+	case "session":
+		return "Authority"
+	case "sessions_revoked":
+		return "Agents affected"
+	case "principal_id":
+		return "Identity ID"
+	}
+	words := strings.Split(event, "_")
+	for i, word := range words {
+		if acronym := auditAcronyms[word]; acronym != "" {
+			words[i] = acronym
+		} else if i == 0 && word != "" {
+			words[i] = strings.ToUpper(word[:1]) + word[1:]
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 const sharedTemplates = `{{define "head" -}}<!doctype html>
@@ -123,13 +156,17 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 <span class="pill{{if .Class}} {{.Class}}{{end}}">{{.Label}}</span>
 {{end}}
 {{- define "permission" -}}
-<strong>{{.Action}}</strong>
+<strong>{{.Action}}</strong>{{if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}
 {{if .Target}}<code class="target"><bdi>{{.Target}}</bdi></code>{{end}}
 {{if .EscapedTarget}}<span class="term">Escaped target <code>{{.EscapedTarget}}</code></span>{{end}}
+{{if .RepoID}}
+<span class="term">Repository ID {{.RepoID}} (verified when requested)</span>
+{{end}}
+{{if .CloudflareResource}}
+<span class="term">{{.EvidenceKind}} ID <code>{{.CloudflareResource}}</code> (verified when requested)</span>
+{{end}}
 {{if .Unverified}}
-<span class="term danger-text">Repository identity unverified</span>
-{{else if .RepoID}}
-<span class="term">Verified repo ID {{.RepoID}}</span>
+<span class="term danger-text">{{.EvidenceKind}} identity could not be verified.</span>
 {{end}}
 {{if .AllowedIPs}}
 <span class="term">Allowed IPs <code>{{.AllowedIPs}}</code></span>
@@ -184,11 +221,13 @@ const unlockPageHTML = `
     {{end}}
     <form method="post" action="/unlock">
       {{template "csrf" .}}
+      {{if and .ShowPassphrase .ShowAgeKey}}
+      <p class="muted unlock-hint">Enter the credentials required for the missing key groups.</p>
+      {{end}}
       {{if .ShowPassphrase}}
       <label for="passphrase">Passphrase</label>
       <input class="field" id="passphrase" name="passphrase" type="password" autocomplete="current-password">
       {{end}}
-      {{if and .ShowPassphrase .ShowAgeKey}}<p class="muted">or</p>{{end}}
       {{if .ShowAgeKey}}
       <label for="age_key">Age secret key</label>
       <input class="field mono" id="age_key" name="age_key" type="password" autocomplete="off">
@@ -227,7 +266,7 @@ const approvePageHTML = `
     <p class="identity-name"><strong><code><bdi>{{.View.Identity.Name}}</bdi></code></strong> <span class="muted">Agent-chosen prefix</span></p>
     {{template "identityDetails" .View.Identity}}
     <p class="grant-count">Active grants <strong>{{if .View.ActiveGrants}}{{.View.ActiveGrants}}{{else}}None{{end}}</strong></p>
-    {{if and .AllAllowed .View.Reason}}
+    {{if .View.Reason}}
     <div class="reason">
       <h3>Reason (agent-supplied)</h3>
       <blockquote dir="auto">{{.View.Reason}}</blockquote>
@@ -239,11 +278,9 @@ const approvePageHTML = `
     <h2 id="requested-permissions">Requested permissions ({{len .Rows}})</h2>
     <ul class="card permissions">
       {{range .Rows}}
-      <li class="permission-row{{if or .NotAuthorized .Unverified}} blocked{{end}}">
+      <li class="permission-row{{if .Unverified}} blocked{{end}}">
         <div>{{template "permission" .}}</div>
         <div class="row-aside">
-          {{if .NotAuthorized}}<span class="pill danger">Not authorized</span>{{end}}
-          {{if .Dangerous}}<span class="pill danger">Dangerous</span>{{end}}
           {{template "lifetime" .Lifetime}}
           {{if .Lifetime.Note}}<span class="term">{{.Lifetime.Note}}</span>{{end}}
         </div>
@@ -253,10 +290,8 @@ const approvePageHTML = `
   </section>
 
   {{if eq .View.State "pending"}}
-    {{if not .AllAllowed}}
-    <p class="notice warning">Your account is not authorized to approve or decline the marked items. All permissions in a request must be decided together.</p>
-    {{else if not .AllVerified}}
-    <p class="notice warning">Approval is blocked because a repository identity could not be verified. Decline or ask the agent to retry.</p>
+    {{if not .AllVerified}}
+    <p class="notice warning">Approval is blocked because a target could not be verified. Decline or ask the agent to retry.</p>
     {{end}}
     {{if .CanDecide}}
     <div class="decision-actions">
@@ -284,7 +319,10 @@ const sessionsPageHTML = `
 {{template "bar" .}}
 <main class="wrap">
   {{if .Snapshot.Reload.Error}}
-  <p class="notice danger" role="alert">Config reload failed ({{date .Snapshot.Reload.At}}). {{.Snapshot.Reload.Error}}. Running previous configuration.</p>
+  <div class="notice danger" role="alert">
+    <p>Config reload failed at {{date .Snapshot.Reload.At}}. The previous configuration is still in use.</p>
+    <p>{{.Snapshot.Reload.Error}}</p>
+  </div>
   {{end}}
   <div class="page-heading">
     <h1>{{.Title}}{{if .Agents}} <span class="muted count">({{len .Agents}})</span>{{end}}</h1>
@@ -296,9 +334,9 @@ const sessionsPageHTML = `
     {{end}}
   </div>
   {{if .Agents}}
-  {{if .CanRevokeAll}}<p class="muted">Revoking all grants ends current access and leaves enrollment certificates valid.</p>{{end}}
+  {{if .CanRevokeAll}}<p class="muted">Ending current access revokes grants and SSH access and closes pending requests. Enrollment certificates stay valid.</p>{{end}}
   {{else}}
-  <p class="muted">No agents currently hold active grants.</p>
+  <p class="muted">No agents currently have active access or pending requests.</p>
   {{end}}
   {{range .Agents}}
   {{$agent := .}}
@@ -310,12 +348,17 @@ const sessionsPageHTML = `
         <form method="post" action="/revoke/identity">
           {{template "csrf" $}}
           <input type="hidden" name="authority_id" value="{{.ID}}">
-          <button class="button decline" type="submit">Revoke all grants</button>
+          <button class="button decline" type="submit" aria-label="End current access for {{.Identity.Name}}">End current access</button>
         </form>
         {{end}}
       </div>
       {{template "identityDetails" .Identity}}
-      <p class="grant-count">{{len .Grants}} active grant{{if ne (len .Grants) 1}}s{{end}} · Current access ends by {{date .AuthorityExpires}}</p>
+      <p class="grant-count">
+        {{count (len .Grants) "active grant" "active grants"}}
+        {{if .PendingRequests}} · {{count .PendingRequests "pending request" "pending requests"}}{{end}}
+        {{if .HasSSHCertificate}} · Live SSH certificate{{end}}
+        · Current access ends by {{date .AuthorityExpires}}
+      </p>
     </div>
     {{range .Grants}}
     <div class="grant panel">
@@ -329,13 +372,13 @@ const sessionsPageHTML = `
           {{template "csrf" $}}
           <input type="hidden" name="authority_id" value="{{$agent.ID}}">
           <input type="hidden" name="grant_id" value="{{.ID}}">
-          <button class="button decline" type="submit">Revoke</button>
+          <button class="button decline" type="submit" aria-label="Revoke grant {{.Ordinal}} for {{$agent.Identity.Name}}.{{range .Rows}} {{.Action}}{{with .Target}} {{.}}{{end}}.{{end}}">Revoke</button>
         </form>
         {{end}}
       </div>
       <p class="grant-lifetime">{{template "lifetime" .Duration}}{{if not .ExpiresAt.IsZero}} <span class="term-inline">Expires {{date .ExpiresAt}}</span>{{end}}</p>
       <ul class="grant-permissions">
-        {{range .Rows}}<li>{{template "permission" .}}{{if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}</li>{{end}}
+        {{range .Rows}}<li>{{template "permission" .}}</li>{{end}}
       </ul>
     </div>
     {{end}}
@@ -345,7 +388,7 @@ const sessionsPageHTML = `
   {{with .Snapshot}}
   {{if or .Credentials .Secrets .Boxes}}
   <details class="inventory">
-    <summary>Configured resources ({{len .Credentials}} credentials, {{len .Secrets}} secrets, {{len .Boxes}} boxes)</summary>
+    <summary>Configured resources ({{count (len .Credentials) "credential" "credentials"}}, {{count (len .Secrets) "secret" "secrets"}}, {{count (len .Boxes) "box" "boxes"}})</summary>
     {{if .Credentials}}
     <table>
       <caption>Credentials</caption>
@@ -386,8 +429,8 @@ const logPageHTML = `
     <li>
       <time>{{date .Time}}</time>
       <div>
-        <strong class="{{levelClass .Level}}">{{eventLabel .Message}}</strong>
-        {{with .Attrs}}<dl class="log-attributes">{{range .}}<div><dt>{{eventLabel .Key}}</dt><dd>{{logValue .}}</dd></div>{{end}}</dl>{{end}}
+        <strong{{with levelClass .Level}} class="{{.}}"{{end}}>{{eventLabel .Message}}</strong>
+        {{with .Attrs}}<dl class="log-attributes">{{range .}}<div><dt>{{eventLabel .Key}}</dt><dd><bdi>{{logValue .}}</bdi></dd></div>{{end}}</dl>{{end}}
       </div>
     </li>
     {{end}}

@@ -136,15 +136,18 @@ func grantLifetime(label string, duration time.Duration, refresh bool) lifetimeV
 	if label == "never" {
 		return lifetimeView{"No expiry", "danger", "Ends on revocation, restart, or loss of enrollment access."}
 	}
-	if label == "" || label == "default" {
-		switch {
-		case duration%time.Hour == 0:
-			label = fmt.Sprintf("%dh", duration/time.Hour)
-		case duration%time.Minute == 0:
-			label = fmt.Sprintf("%dm", duration/time.Minute)
-		default:
-			label = duration.String()
-		}
+	if duration <= 0 {
+		return lifetimeView{Label: "Lifetime unavailable"}
+	}
+	switch {
+	case duration%(24*time.Hour) == 0:
+		label = fmt.Sprintf("%dd", duration/(24*time.Hour))
+	case duration%time.Hour == 0:
+		label = fmt.Sprintf("%dh", duration/time.Hour)
+	case duration%time.Minute == 0:
+		label = fmt.Sprintf("%dm", duration/time.Minute)
+	default:
+		label = duration.String()
 	}
 	if refresh {
 		return lifetimeView{label + " idle", "warning", "Extends on use."}
@@ -153,20 +156,21 @@ func grantLifetime(label string, duration time.Duration, refresh bool) lifetimeV
 }
 
 type permissionRow struct {
-	Action        string
-	Target        string
-	EscapedTarget string
-	Dangerous     bool
-	NotAuthorized bool
-	Unverified    bool
-	RepoID        int64
-	IPRestricted  bool
-	AllowedIPs    string
-	ReportedIP    string
-	Scoped        bool
-	Scope         []string
-	Extension     bool
-	Lifetime      lifetimeView
+	EvidenceKind       string
+	CloudflareResource string
+	Action             string
+	Target             string
+	EscapedTarget      string
+	Dangerous          bool
+	Unverified         bool
+	RepoID             int64
+	IPRestricted       bool
+	AllowedIPs         string
+	ReportedIP         string
+	Scoped             bool
+	Scope              []string
+	Extension          bool
+	Lifetime           lifetimeView
 }
 
 var permissionActions = map[string]string{
@@ -240,7 +244,6 @@ type approveViewData struct {
 	pageData
 	View        *credservice.ApprovePageView
 	Rows        []permissionRow
-	AllAllowed  bool
 	AllVerified bool
 	Notice      string
 	NoticeClass string
@@ -248,8 +251,10 @@ type approveViewData struct {
 }
 
 func (h *Handler) approvalView(w http.ResponseWriter, r *http.Request, sess *uiSession, id string) (*credservice.ApprovePageView, bool) {
-	view, err := h.svc.ApprovePageView(r.Context(), id)
+	view, err := h.svc.ReviewRequest(h.actorCtx(r, sess), id, sess.sub, sess.groups)
 	switch {
+	case errors.Is(err, credservice.ErrNotAuthorized):
+		h.renderError(w, r, sess, http.StatusForbidden, "Your account cannot review this request.")
 	case errors.Is(err, credservice.ErrRequestNotFound):
 		h.renderError(w, r, sess, http.StatusNotFound, "This access request was not found. Ask the agent to send a new request if access is still needed.")
 	case err != nil || view == nil:
@@ -260,8 +265,8 @@ func (h *Handler) approvalView(w http.ResponseWriter, r *http.Request, sess *uiS
 	return nil, false
 }
 
-func (h *Handler) reviewRows(sess *uiSession, view *credservice.ApprovePageView, repoCheckFailed bool) (approveViewData, string) {
-	data := approveViewData{View: view, AllAllowed: true, AllVerified: true}
+func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalEvidenceError) (approveViewData, string) {
+	data := approveViewData{View: view, AllVerified: true}
 	identity := view.Identity
 	if len(view.Pairs) == 0 || !slices.EqualFunc(view.PairViews, view.Pairs, func(p credservice.ApprovePairView, pair grants.Pair) bool {
 		return p.Pair == pair && (p.Lifetime == "never" || p.AccessDuration > 0)
@@ -271,31 +276,39 @@ func (h *Handler) reviewRows(sess *uiSession, view *credservice.ApprovePageView,
 		return data, approvalDetailsMissing
 	}
 	for _, pv := range view.PairViews {
-		allowed := h.svc.CanApprovePair(sess.sub, sess.groups, pv.Pair)
-		repoName := ""
-		if allowed {
-			repoName = pv.RepoFullName
-		}
-		row, ok := newPermissionRow(pv.Pair, repoName, pv.Scope)
+		row, ok := reviewPermission(pv)
 		if !ok {
 			return data, approvalTargetError
 		}
 		row.Lifetime = grantLifetime(pv.Lifetime, pv.AccessDuration, pv.Refresh)
 		row.Extension = pv.Extension
-		row.NotAuthorized = !allowed
-		row.IPRestricted = pv.AWSIPLocked
-		if allowed {
-			row.RepoID = pv.RepoID
-			row.Unverified = githubpolicy.IsPermission(pv.Pair.Permission) && (pv.RepoID <= 0 || repoName == "" || repoCheckFailed)
-			row.AllowedIPs = strings.Join(pv.AWSSourceIPs, ", ")
-			row.ReportedIP = pv.AWSSourceIP
-		}
-		data.AllAllowed = data.AllAllowed && allowed
+		row.Unverified = row.Unverified || (failed != nil && failed.Matches(pv.Pair))
 		data.AllVerified = data.AllVerified && !row.Unverified
 		data.Rows = append(data.Rows, row)
 	}
-	data.CanDecide = view.State == credservice.RequestPending && data.AllAllowed
+	data.CanDecide = view.State == credservice.RequestPending
 	return data, ""
+}
+
+func reviewPermission(pv credservice.ApprovePairView) (permissionRow, bool) {
+	row, ok := newPermissionRow(pv.Pair, pv.RepoFullName, pv.Scope)
+	row.IPRestricted = pv.AWSIPLocked
+	row.AllowedIPs = strings.Join(pv.AWSSourceIPs, ", ")
+	row.ReportedIP = pv.AWSSourceIP
+	row.RepoID = pv.RepoID
+	row.CloudflareResource = pv.CloudflareResource
+	switch {
+	case githubpolicy.IsPermission(pv.Pair.Permission):
+		row.EvidenceKind = "Repository"
+		row.Unverified = pv.RepoID <= 0 || pv.RepoFullName == ""
+	case cloudflare.IsPermission(pv.Pair.Permission):
+		row.EvidenceKind = "Cloudflare zone"
+		if pv.Pair.Target.Cloudflare == cloudflare.AccountTarget {
+			row.EvidenceKind = "Cloudflare account"
+		}
+		row.Unverified = pv.CloudflareResource == ""
+	}
+	return row, ok
 }
 
 func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiSession) {
@@ -306,7 +319,7 @@ func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiS
 		return
 	}
 	if !hasAction && r.Method == http.MethodGet {
-		h.renderApprove(w, r, sess, id, http.StatusOK, "", "", false)
+		h.renderApprove(w, r, sess, id, http.StatusOK, "", "", nil)
 		return
 	}
 	if !hasAction || r.Method != http.MethodPost {
@@ -321,13 +334,10 @@ func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiS
 	if !ok {
 		return
 	}
-	data, problem := h.reviewRows(sess, view, false)
+	data, problem := reviewRows(view, nil)
 	switch {
 	case problem != "":
 		h.renderError(w, r, sess, http.StatusServiceUnavailable, problem)
-		return
-	case !data.AllAllowed:
-		h.writeReview(w, r, sess, http.StatusForbidden, data)
 		return
 	case !data.CanDecide:
 		h.writeReview(w, r, sess, http.StatusConflict, data)
@@ -345,30 +355,31 @@ func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiS
 	} else {
 		err = h.svc.DeclineRequest(ctx, id, sess.sub, sess.groups)
 	}
+	var failed *credservice.ApprovalEvidenceError
 	switch {
 	case err == nil:
-		h.renderApprove(w, r, sess, id, http.StatusOK, "", "", false)
+		h.renderApprove(w, r, sess, id, http.StatusOK, "", "", nil)
+	case errors.As(err, &failed):
+		h.renderApprove(w, r, sess, id, http.StatusConflict, "", "", failed)
 	case errors.Is(err, credservice.ErrApprovalTermsChanged):
-		h.renderApprove(w, r, sess, id, http.StatusConflict, approvalTermsChanged, "warning", false)
-	case errors.Is(err, credservice.ErrRepositoryIdentity):
-		h.renderApprove(w, r, sess, id, http.StatusConflict, "", "", true)
+		h.renderApprove(w, r, sess, id, http.StatusConflict, approvalTermsChanged, "warning", nil)
 	case errors.Is(err, credservice.ErrRequestNotPending), errors.Is(err, credservice.ErrInvalidSession):
-		h.renderApprove(w, r, sess, id, http.StatusConflict, "", "", false)
+		h.renderApprove(w, r, sess, id, http.StatusConflict, "", "", nil)
 	case errors.Is(err, credservice.ErrNotAuthorized):
-		h.renderError(w, r, sess, http.StatusForbidden, "Your account cannot decide this request.")
+		h.renderError(w, r, sess, http.StatusForbidden, "Your account cannot review this request.")
 	case errors.Is(err, credservice.ErrRequestNotFound):
 		h.renderError(w, r, sess, http.StatusNotFound, messageNotFound)
 	default:
-		h.renderApprove(w, r, sess, id, http.StatusServiceUnavailable, "The gateway could not save your decision. Review the request and try again.", "danger", false)
+		h.renderApprove(w, r, sess, id, http.StatusServiceUnavailable, "The gateway could not save your decision. Review the request and try again.", "danger", nil)
 	}
 }
 
-func (h *Handler) renderApprove(w http.ResponseWriter, r *http.Request, sess *uiSession, id string, status int, notice, class string, repoCheckFailed bool) {
+func (h *Handler) renderApprove(w http.ResponseWriter, r *http.Request, sess *uiSession, id string, status int, notice, class string, failed *credservice.ApprovalEvidenceError) {
 	view, ok := h.approvalView(w, r, sess, id)
 	if !ok {
 		return
 	}
-	data, problem := h.reviewRows(sess, view, repoCheckFailed)
+	data, problem := reviewRows(view, failed)
 	if problem != "" {
 		h.renderError(w, r, sess, http.StatusServiceUnavailable, problem)
 		return
@@ -402,6 +413,7 @@ func (h *Handler) writeReview(w http.ResponseWriter, r *http.Request, sess *uiSe
 }
 
 type sessionGrant struct {
+	Ordinal int
 	credservice.GrantView
 	Rows     []permissionRow
 	Duration lifetimeView
@@ -436,18 +448,14 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 	page.Navigation = "agents"
 	data := sessionsViewData{pageData: page, Snapshot: snap, CanRevokeAll: h.svc.CanRevokeAll(sess.sub, sess.groups)}
 	for _, identity := range snap.Sessions {
-		if len(identity.Grants) == 0 {
-			continue
-		}
 		agent := activeAgent{SessionView: identity}
-		for _, grant := range identity.Grants {
-			entry := sessionGrant{GrantView: grant, Duration: grantLifetime(grant.Lifetime, grant.AccessDuration, grant.Refreshable)}
-			for _, pair := range grant.Pairs {
-				row, ok := newPermissionRow(pair, "", grant.Scope)
+		for i, grant := range identity.Grants {
+			entry := sessionGrant{Ordinal: i + 1, GrantView: grant, Duration: grantLifetime(grant.Lifetime, grant.AccessDuration, grant.Refreshable)}
+			for _, pair := range grant.ReviewPairs {
+				row, ok := reviewPermission(pair)
 				if !ok {
 					row.Action = "Permission details unavailable"
 				}
-				row.ReportedIP = grant.SourceIP
 				entry.Rows = append(entry.Rows, row)
 			}
 			agent.Grants = append(agent.Grants, entry)

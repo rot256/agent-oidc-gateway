@@ -3,11 +3,14 @@ package credservice
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"maps"
 	"testing"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
@@ -250,10 +253,95 @@ func TestApprovalTermsThroughRequestAccess(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		preimage += fmt.Sprintf("%q %d \"\" [\"user:approver-1\"] false\n", slug, id)
+		preimage += fmt.Sprintf("%q %d [\"user:approver-1\"] false false\n", slug, id)
 	}
 	sum := sha256.Sum256([]byte(preimage))
 	if want := hex.EncodeToString(sum[:]); view.Terms != want {
 		t.Fatalf("approve page terms = %s, want %s", view.Terms, want)
+	}
+}
+
+func TestReviewRechecksLiveExtension(t *testing.T) {
+	m := newConcManager(t, concConfig(t))
+	_, identity := enrollTestPeer(t, m)
+	ctx := t.Context()
+	refresh := false
+	submit := func(lifetime string) *RequestAccessResult {
+		t.Helper()
+		req, err := m.RequestAccess(ctx, RequestAccessInput{Identity: identity, Lifetime: lifetime, Refresh: &refresh,
+			Pairs: []PairInput{{Permission: "github:read", Target: concRepo}}})
+		if err != nil || req.Status != RequestPending {
+			t.Fatalf("submit %s: %+v, %v", lifetime, req, err)
+		}
+		return req
+	}
+	pending := submit("2h")
+	checkReview := func(wantExtension bool, wantGrants int) string {
+		t.Helper()
+		view, err := m.ReviewRequest(ctx, pending.RequestID, concApprover, nil)
+		if err != nil || len(view.PairViews) != 1 || view.PairViews[0].Extension != wantExtension || view.ActiveGrants != wantGrants {
+			t.Fatalf("review extension=%v grants=%d: %+v, %v", wantExtension, wantGrants, view, err)
+		}
+		return view.Terms
+	}
+	original := checkReview(false, 0)
+	newlyLive := approveRequest(t, m, submit("1h").RequestID)
+	extended := checkReview(true, 1)
+	if original == extended {
+		t.Fatal("new overlap did not change the review terms")
+	}
+	if _, err := m.ApproveRequest(WithApprovalTerms(ctx, original), pending.RequestID, concApprover, nil); !errors.Is(err, ErrApprovalTermsChanged) {
+		t.Fatalf("stale new-grant decision: %v", err)
+	}
+	if err := m.RevokeGrant(ctx, pending.SessionID, newlyLive.GrantID, concApprover, nil); err != nil {
+		t.Fatal(err)
+	}
+	fresh := checkReview(false, 0)
+	if _, err := m.ApproveRequest(WithApprovalTerms(ctx, extended), pending.RequestID, concApprover, nil); !errors.Is(err, ErrApprovalTermsChanged) {
+		t.Fatalf("stale extension after revoke: %v", err)
+	}
+	if _, err := m.ApproveRequest(WithApprovalTerms(ctx, fresh), pending.RequestID, concApprover, nil); err != nil {
+		t.Fatalf("fresh review failed: %v", err)
+	}
+	checkReview(false, 1)
+}
+
+func TestReviewDigestTracksPolicyAndEnrollmentExpiry(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*config.Config)
+	}{
+		{"approval principals", func(cfg *config.Config) {
+			cfg.Access = maps.Clone(cfg.Access)
+			cfg.Access["all-github"] = &config.AccessEntry{Principals: []string{"user:" + concApprover, "user:additional"}}
+		}},
+		{"enrollment expiry", func(cfg *config.Config) {
+			identity := *cfg.AgentIdentity
+			identity.MaxIdentityAge = config.Duration(5 * 24 * time.Hour)
+			cfg.AgentIdentity = &identity
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newConcManager(t, concConfig(t))
+			_, identity := enrollTestPeer(t, m)
+			ctx := t.Context()
+			req, err := m.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: "github:read", Target: concRepo}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			old, err := m.ReviewRequest(ctx, req.RequestID, concApprover, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := *m.Config()
+			tc.edit(&next)
+			if err := m.applyConfig(m.core, &next, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.ApproveRequest(WithApprovalTerms(ctx, old.Terms), req.RequestID, concApprover, nil); !errors.Is(err, ErrApprovalTermsChanged) {
+				t.Fatalf("old form remained valid after %s changed: %v", tc.name, err)
+			}
+			approveRequest(t, m, req.RequestID)
+		})
 	}
 }

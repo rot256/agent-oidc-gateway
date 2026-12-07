@@ -13,9 +13,12 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 func testReviewIdentity() credservice.IdentityView {
@@ -30,15 +33,21 @@ func testReviewIdentity() credservice.IdentityView {
 
 type reviewRenderService struct {
 	mockLockableService
-	view       credservice.ApprovePageView
-	snapshot   credservice.StatusSnapshot
-	denied     bool
-	approveErr error
-	approved   int
-	declined   int
+	view         credservice.ApprovePageView
+	snapshot     credservice.StatusSnapshot
+	denied       bool
+	hideSessions bool
+	unlockErr    error
+	requireBoth  bool
+	approveErr   error
+	approved     int
+	declined     int
 }
 
-func (s *reviewRenderService) ApprovePageView(context.Context, string) (*credservice.ApprovePageView, error) {
+func (s *reviewRenderService) ReviewRequest(context.Context, string, string, []string) (*credservice.ApprovePageView, error) {
+	if s.denied {
+		return nil, credservice.ErrNotAuthorized
+	}
 	return &s.view, nil
 }
 
@@ -46,8 +55,18 @@ func (s *reviewRenderService) StatusSnapshot(context.Context) (*credservice.Stat
 	return &s.snapshot, nil
 }
 
-func (s *reviewRenderService) CanApprovePair(string, []string, grants.Pair) bool {
-	return !s.denied
+func (s *reviewRenderService) CanViewSessions(actor string, groups []string) bool {
+	return !s.hideSessions && s.mockLockableService.CanViewSessions(actor, groups)
+}
+
+func (s *reviewRenderService) Unlock(ctx context.Context, input config.UnlockInput) error {
+	if s.unlockErr != nil {
+		return s.unlockErr
+	}
+	if s.requireBoth && (!input.HasPassphrase || input.Passphrase != s.pass || input.AgeSecretKey != s.ageKey) {
+		return errors.New("both credentials are required")
+	}
+	return s.mockLockableService.Unlock(ctx, input)
 }
 
 func (s *reviewRenderService) ApproveRequest(context.Context, string, string, []string) (*credservice.ApproveRequestResult, error) {
@@ -126,20 +145,20 @@ func TestReviewRendersIdentityTermsAndDecisionStates(t *testing.T) {
 		identity.Name, "Agent-chosen prefix", identity.Client, identity.KeyType, identity.Fingerprint,
 		"2026-12-06 09:12 UTC", "2026-12-13 09:12 UTC", "2027-01-05 09:12 UTC", "Active grants <strong>2",
 		"Reason (agent-supplied)", "&lt;img src=x onerror=alert(1)&gt;",
-		"Requested permissions (2)", "GitHub write", "Example/Changes@" + branch, "Verified repo ID 1729",
-		"12h idle", "Extends on use.", "Extends existing grant", "Hetzner Cloud dangerous actions", "prod[env=staging]",
+		"Requested permissions (2)", "GitHub write", "Example/Changes@" + branch, "Repository ID 1729",
+		"12h idle", "Extends on use.", "Extends existing grant", `Hetzner Cloud dangerous actions</strong> <span class="pill danger">Dangerous</span>`, "prod[env=staging]",
 		"No expiry", "Ends on revocation, restart, or loss of enrollment access.", "Dangerous",
 		"Approve 2 permissions", "Decline", "approval_terms",
 	}, []string{reason, "hcloud:dangerous", "github:write", "disabled", "class=\"status\"", "/approve/deadbeef…"})
 
 	t.Run("repository recheck failure allows only decline", func(t *testing.T) {
-		svc.approveErr = credservice.ErrRepositoryIdentity
+		svc.approveErr = &credservice.ApprovalEvidenceError{Repository: "example/changes", Cause: credservice.ErrRepositoryIdentity}
 		conflict := request(http.MethodPost, path+"/continue", url.Values{
 			"csrf_token": {extractCSRF(t, page.Body.String())}, "approval_terms": {view.Terms},
 		})
 		expectPage(t, conflict, http.StatusConflict, []string{
-			"Repository identity unverified", "Approval is blocked", "Decline",
-		}, []string{"Verified repo ID", "Not authorized", "approval_terms", path + "/continue"})
+			"Repository identity could not be verified.", "Approval is blocked", "Decline",
+		}, []string{"approval_terms", path + "/continue"})
 		result := request(http.MethodPost, path+"/decline", url.Values{"csrf_token": {extractCSRF(t, conflict.Body.String())}})
 		expectPage(t, result, http.StatusOK, []string{"<h1>Request declined</h1>", "No grants were created"}, []string{"approval_terms", path + "/decline"})
 		if svc.approved != 1 || svc.declined != 1 {
@@ -152,7 +171,7 @@ func TestReviewRendersIdentityTermsAndDecisionStates(t *testing.T) {
 		svc.view.PairViews = append([]credservice.ApprovePairView(nil), view.PairViews...)
 		svc.view.PairViews[0].RepoID = 0
 		page := request(http.MethodGet, path, nil)
-		expectPage(t, page, http.StatusOK, []string{"Repository identity unverified", path + "/decline"}, []string{path + "/continue", "Not authorized"})
+		expectPage(t, page, http.StatusOK, []string{"Repository identity could not be verified.", path + "/decline"}, []string{path + "/continue", "Not authorized"})
 		forged := request(http.MethodPost, path+"/continue", url.Values{
 			"csrf_token": {extractCSRF(t, page.Body.String())}, "approval_terms": {view.Terms},
 		})
@@ -165,12 +184,20 @@ func TestReviewRendersIdentityTermsAndDecisionStates(t *testing.T) {
 	t.Run("policy denial never offers either decision", func(t *testing.T) {
 		svc.view, svc.denied = view, true
 		page := request(http.MethodGet, path, nil)
-		expectPage(t, page, http.StatusOK, []string{"Not authorized", "All permissions in a request must be decided together."},
-			[]string{"Repository identity unverified", "Verified repo ID", "Reason (agent-supplied)", path + "/continue", path + "/decline"})
-		for _, action := range []string{"continue", "decline"} {
-			page = request(http.MethodPost, path+"/"+action, url.Values{"csrf_token": {extractCSRF(t, page.Body.String())}})
-			expectPage(t, page, http.StatusForbidden, []string{"Not authorized"}, []string{"approval_terms", path + "/decline"})
+		private := []string{
+			identity.Name, identity.Client, identity.Fingerprint, "2026-12-06", "example/changes",
+			"Example/Changes", branch, "prod[env=staging]", "Active grants", "Extends existing grant",
+			"Reason (agent-supplied)", "onerror=alert", "These grants are active.", "Access approved",
+			"approval_terms", path + "/continue", path + "/decline",
 		}
+		for _, action := range []string{"continue", "decline"} {
+			expectPage(t, page, http.StatusForbidden, []string{"Your account cannot review this request."}, private)
+			page = request(http.MethodPost, path+"/"+action, url.Values{"csrf_token": {extractCSRF(t, page.Body.String())}})
+			expectPage(t, page, http.StatusForbidden, []string{"Your account cannot review this request."}, private)
+		}
+		svc.view.State, svc.view.ApprovedGrantsActive = credservice.RequestApproved, true
+		expectPage(t, request(http.MethodGet, path, nil), http.StatusForbidden, []string{"Your account cannot review this request."}, private)
+
 		if svc.approved != 1 || svc.declined != 1 {
 			t.Fatal("commit handler was called for a denied request")
 		}
@@ -202,44 +229,120 @@ func TestAgentListAndLogRenderOnlyRelevantState(t *testing.T) {
 	pair := grants.Pair{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS}}
 	pair.Target.AWS.Template = "deploy"
 	svc := &reviewRenderService{snapshot: credservice.StatusSnapshot{
-		Reload:   credservice.ReloadStatus{At: stamp},
-		Sessions: []credservice.SessionView{{ID: "pending-only", Identity: credservice.IdentityView{Name: "pending-only"}}},
+		Reload: credservice.ReloadStatus{At: stamp},
 	}}
 	log := auditlog.New(io.Discard, 10)
 	request := renderTestUI(t, svc, log)
 	expectPage(t, request(http.MethodGet, "/", nil), http.StatusOK,
-		[]string{"<h1>Active Agents</h1>", "No agents currently hold active grants."},
+		[]string{"<h1>Active Agents</h1>", "No agents currently have active access or pending requests."},
 		[]string{"Config reload", "/revoke/all", "pending-only"})
 	expectPage(t, request(http.MethodGet, "/log", nil), http.StatusOK,
 		[]string{"<h1>Audit Log</h1>", "No events recorded yet."}, []string{"class=\"card log\""})
+
+	svc.snapshot.Sessions = []credservice.SessionView{
+		{ID: "pending-only", Identity: credservice.IdentityView{Name: "pending-only"}, PendingRequests: 1},
+		{ID: "ssh-only", Identity: credservice.IdentityView{Name: "ssh-only"}, HasSSHCertificate: true},
+	}
+	expectPage(t, request(http.MethodGet, "/", nil), http.StatusOK,
+		[]string{"pending-only", "1 pending request", "ssh-only", "Live SSH certificate", "/revoke/all", "End current access for pending-only"},
+		[]string{"/revoke/grant"})
 
 	svc.snapshot.Reload.Error = "<configuration error>"
 	svc.snapshot.Sessions = append(svc.snapshot.Sessions, credservice.SessionView{
 		Identity: identity, ID: "current-authority", ShortID: "short-hash", AuthorityExpires: stamp.Add(24 * time.Hour),
 		Grants: []credservice.GrantView{
-			{ID: "manual", ApprovedBy: "alice", Pairs: []grants.Pair{pair, pair}, ApprovedAt: stamp,
+			{ID: "manual", ApprovedBy: "alice", ReviewPairs: []credservice.ApprovePairView{{Pair: pair, AWSSourceIP: "203.0.113.1"}, {Pair: pair, AWSSourceIPs: []string{"192.0.2.0/24"}}}, ApprovedAt: stamp,
 				LastUsedAt: stamp.Add(time.Hour), ExpiresAt: stamp.Add(2 * time.Hour), AccessDuration: time.Hour,
 				Refreshable: true, SourceIP: "203.0.113.1"},
-			{ID: "automatic", AutoApproved: true, ApprovedBy: "policy:none", Pairs: []grants.Pair{pair}, ApprovedAt: stamp, Lifetime: "never"},
+			{ID: "automatic", AutoApproved: true, ApprovedBy: "policy:none", ReviewPairs: []credservice.ApprovePairView{{Pair: pair, AWSSourceIPs: []string{"203.0.113.0/24"}, AWSSourceIP: "203.0.113.19"}}, ApprovedAt: stamp, Lifetime: "never"},
 		},
 	})
 	page := request(http.MethodGet, "/", nil)
 	expectPage(t, page, http.StatusOK, []string{
-		"Config reload failed (2026-12-06 09:12 UTC)", "&lt;configuration error&gt;", "Running previous configuration.",
+		"Config reload failed at 2026-12-06 09:12 UTC.", "&lt;configuration error&gt;", "The previous configuration is still in use.",
 		identity.Name, identity.Fingerprint, identity.Client, "Current access ends by 2026-12-07 09:12 UTC",
 		"Approved by <bdi>alice</bdi>", "Auto-approved", "Last used 2026-12-06 10:12 UTC", "Unused", "AWS role",
-		"Agent-reported IP <code>203.0.113.1</code> (unverified)", "1h idle", "Expires 2026-12-06 11:12 UTC",
-	}, []string{"short-hash", "pending-only", "<configuration error>", "Grant 1", "policy:none", "T09:12:"})
+		"Agent-reported IP <code>203.0.113.1</code> (unverified)", "Allowed IPs <code>192.0.2.0/24</code>",
+		"Allowed IPs <code>203.0.113.0/24</code>", "Agent-reported IP <code>203.0.113.19</code> (unverified)",
+		"Revoke grant 1 for " + identity.Name + ". AWS role deploy.", "Revoke grant 2 for " + identity.Name + ". AWS role deploy.",
+		"1h idle", "Expires 2026-12-06 11:12 UTC",
+	}, []string{"short-hash", "<configuration error>", "Grant 1", "policy:none", "T09:12:"})
 	if strings.Count(page.Body.String(), "Expires 2026-12-06 11:12 UTC") != 1 ||
-		!strings.Contains(page.Body.String(), "leaves enrollment certificates valid") ||
+		!strings.Contains(page.Body.String(), "Enrollment certificates stay valid.") ||
 		!strings.Contains(page.Body.String(), `action="/revoke/identity"`) {
 		t.Fatalf("grant expiry or revocation controls are wrong\n%s", page.Body)
 	}
+	log.Info("ui_logout", "sub", "<reviewer>", "reason", "private-reason")
+	log.Info("ssh_certificate_issued", "session", "safe-authority")
+	log.Info("github_tool_call", "target", "private-repository")
 	log.Info("config_reloaded")
 	log.Info("session_revoked")
 	log.Warn("config_reload_failed", "reason", "could not read configuration")
 	expectPage(t, request(http.MethodGet, "/log", nil), http.StatusOK,
-		[]string{"Config reloaded", `<strong class="">Agent access revoked</strong>`, `class="warning-text">Config reload failed`}, nil)
+		[]string{"Config reloaded", `<strong>Agent access revoked</strong>`, `class="warning-text">Config reload failed`,
+			"UI logout", "<dt>User</dt><dd><bdi>&lt;reviewer&gt;</bdi>", "SSH certificate issued", "GitHub tool call", "<dt>Authority</dt>"},
+		[]string{"private-reason", "private-repository", `class="">`, "<dt>Sub</dt>", "<dt>Session</dt>"})
+}
+
+func TestLoginPromptsAndMultiKeyUnlock(t *testing.T) {
+	svc := &reviewRenderService{}
+	request := renderTestUI(t, svc, nil)
+	expectPage(t, request(http.MethodGet, "/login?next=/approve/deadbeef", nil), http.StatusOK,
+		[]string{"Sign in to review an access request.", "ui.example", "test gateway"}, nil)
+
+	svc.locked, svc.requireBoth = true, true
+	svc.pass, svc.ageKey = "pass", "age-key"
+	svc.plan = &config.UnlockPlan{
+		AcceptsPassphrase: true, AcceptsAgeKey: true, Threshold: 2,
+		Groups: []config.KeyGroupStatus{{Index: 1}, {Index: 2}},
+	}
+	expectPage(t, request(http.MethodGet, "/login", nil), http.StatusOK,
+		[]string{"The gateway is locked. Sign in to unlock it."}, nil)
+	page := request(http.MethodGet, "/unlock", nil)
+	expectPage(t, page, http.StatusOK, []string{
+		"Key groups (0 of 2 required)", "Enter the credentials required for the missing key groups.",
+		`<label for="passphrase">`, `<label for="age_key">`,
+	}, []string{">or</p>"})
+	unlock := func(page *httptest.ResponseRecorder, ageKey string) *httptest.ResponseRecorder {
+		t.Helper()
+		return request(http.MethodPost, "/unlock", url.Values{
+			"csrf_token": {extractCSRF(t, page.Body.String())}, "passphrase": {"pass"}, "age_key": {ageKey},
+		})
+	}
+	one := unlock(page, "")
+	expectPage(t, one, http.StatusForbidden, []string{"Check your passphrase or key and try again."}, nil)
+	svc.unlockErr = config.ErrEmbeddedIdentityRecipient
+	recipient := unlock(one, "bad-key")
+	expectPage(t, recipient, http.StatusForbidden, []string{"The decrypted key is not an allowed recipient for this configuration."}, []string{"SOPS", "armored identity"})
+	svc.unlockErr = nil
+	if done := unlock(recipient, "age-key"); done.Code != http.StatusSeeOther || svc.IsLocked() {
+		t.Fatalf("unlock with both credentials returned %d (locked = %v)", done.Code, svc.IsLocked())
+	}
+}
+
+func TestInventoryAndRevokeConfirmations(t *testing.T) {
+	identity := testReviewIdentity()
+	svc := &reviewRenderService{snapshot: credservice.StatusSnapshot{
+		Credentials: []cfgval.CredentialSummary{{Name: "deployment-key", LoadedAt: identity.EnrolledAt}},
+		Secrets:     []secretpolicy.SecretSummary{{Name: "deploy", Destinations: []string{"https://example.net"}}},
+		Boxes:       []sshpolicy.BoxSummary{{Name: "builder", Host: "build.example.net", Accounts: []string{"agent"}}},
+	}}
+	request := renderTestUI(t, svc, nil)
+	page := request(http.MethodGet, "/", nil)
+	expectPage(t, page, http.StatusOK,
+		[]string{`<details class="inventory">`, "Configured resources (1 credential, 1 secret, 1 box)", "<caption>Credentials</caption>",
+			"<caption>API Secrets</caption>", "<caption>Boxes</caption>", "deployment-key", "build.example.net"},
+		[]string{`<details class="inventory" open`})
+
+	svc.hideSessions = true
+	for _, tc := range []struct{ kind, title string }{
+		{"grant", "Grant revoked"}, {"identity", "Agent access revoked"}, {"all", "All access revoked"},
+	} {
+		page = request(http.MethodPost, "/revoke/"+tc.kind, url.Values{
+			"csrf_token": {extractCSRF(t, page.Body.String())}, "authority_id": {"current"}, "grant_id": {"gr_example"},
+		})
+		expectPage(t, page, http.StatusOK, []string{"<h1>" + tc.title + "</h1>", "/logout"}, []string{`<a href="/">`})
+	}
 }
 
 func TestUnlockAndFormErrorsAreHumanReadable(t *testing.T) {
@@ -270,4 +373,70 @@ func TestReviewCommitErrorKeepsReviewVisible(t *testing.T) {
 	form := url.Values{"csrf_token": {extractCSRF(t, page.Body.String())}, "approval_terms": {svc.view.Terms}}
 	expectPage(t, request(http.MethodPost, path+"/continue", form), http.StatusServiceUnavailable,
 		[]string{"The gateway could not save your decision.", "Sign commits", "Approve 1 permission"}, []string{"internal diagnostic"})
+}
+
+func TestReviewShowsOnlyTheFailedBinding(t *testing.T) {
+	repo := grants.Pair{Permission: "github:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "one"}}
+	otherRepo := repo
+	otherRepo.Target.Repo = "two"
+	zone := grants.Pair{Permission: "cloudflare:dns", Target: grants.Target{Kind: grants.TargetCloudflare, Cloudflare: "example.com"}}
+	const resourceID = "9a7806061c88ada191ed06f989cc3dac"
+	svc := &reviewRenderService{view: credservice.ApprovePageView{
+		Identity: testReviewIdentity(), RequestID: "deadbeef", Terms: "abcd", State: credservice.RequestPending,
+		Pairs: []grants.Pair{repo, otherRepo, zone},
+		PairViews: []credservice.ApprovePairView{
+			{Pair: repo, RepoFullName: "acme/one", RepoID: 11, AccessDuration: time.Hour},
+			{Pair: otherRepo, RepoFullName: "acme/two", RepoID: 22, AccessDuration: time.Hour},
+			{Pair: zone, CloudflareResource: resourceID, AccessDuration: time.Hour},
+		},
+	}}
+	request := renderTestUI(t, svc, nil)
+	const path = "/approve/deadbeef"
+	for _, tc := range []struct {
+		err     *credservice.ApprovalEvidenceError
+		present string
+		absent  string
+	}{
+		{&credservice.ApprovalEvidenceError{Repository: "acme/one", Cause: credservice.ErrRepositoryIdentity}, "Repository identity could not be verified.", "Cloudflare zone identity could not be verified."},
+		{&credservice.ApprovalEvidenceError{Pair: zone, Cause: credservice.ErrApprovalTermsChanged}, "Cloudflare zone identity could not be verified.", "Repository identity could not be verified."},
+	} {
+		svc.approveErr = tc.err
+		page := request(http.MethodGet, path, nil)
+		expectPage(t, page, http.StatusOK, []string{"Repository ID 22 (verified when requested)", "Cloudflare zone ID <code>" + resourceID + "</code>", "approval_terms"}, nil)
+		posted := request(http.MethodPost, path+"/continue", url.Values{"csrf_token": {extractCSRF(t, page.Body.String())}, "approval_terms": {svc.view.Terms}})
+		expectPage(t, posted, http.StatusConflict, []string{tc.present, "Approval is blocked", "Repository ID 22 (verified when requested)", path + "/decline"},
+			[]string{tc.absent, "approval_terms", path + "/continue"})
+		if strings.Count(posted.Body.String(), "identity could not be verified.") != 1 {
+			t.Fatal("verification failure marked more than one binding")
+		}
+	}
+}
+
+func TestFiniteLifetimeUsesEffectiveDuration(t *testing.T) {
+	for _, label := range []string{"1h", "30m30m", "default"} {
+		if got := grantLifetime(label, time.Hour, false).Label; got != "1h fixed" {
+			t.Errorf("label %q rendered as %q", label, got)
+		}
+	}
+	if got := grantLifetime("", 0, false).Label; got != "Lifetime unavailable" {
+		t.Errorf("missing terms rendered as %q", got)
+	}
+}
+
+func TestReviewRequiresDisplayableIdentity(t *testing.T) {
+	pair := grants.Pair{Permission: "sign:commit"}
+	svc := &reviewRenderService{view: credservice.ApprovePageView{
+		RequestID: "deadbeef", Terms: "abcd", State: credservice.RequestPending,
+		Pairs: []grants.Pair{pair}, PairViews: []credservice.ApprovePairView{{Pair: pair, AccessDuration: time.Hour}},
+	}}
+	request := renderTestUI(t, svc, nil)
+	const path = "/approve/deadbeef"
+	page := request(http.MethodGet, path, nil)
+	expectPage(t, page, http.StatusServiceUnavailable, []string{approvalDetailsMissing}, []string{"approval_terms"})
+	form := url.Values{"csrf_token": {extractCSRF(t, page.Body.String())}, "approval_terms": {svc.view.Terms}}
+	expectPage(t, request(http.MethodPost, path+"/continue", form), http.StatusServiceUnavailable,
+		[]string{approvalDetailsMissing}, []string{"approval_terms"})
+	if svc.approved != 0 {
+		t.Fatal("approval reached the decision handler without displayed identity")
+	}
 }

@@ -923,12 +923,12 @@ func approvalTerms(requestID string, specs []pairWithSpec) string {
 
 // reviewTerms binds the displayed pair terms and provider evidence to the
 // requesting enrollment and the configuration under which they were reviewed.
-func (c *memoryCore) reviewTermsLocked(pr *pendingRequest, specs []pairWithSpec, enrollmentExpires time.Time) string {
+func (c *memoryCore) reviewTermsLocked(pr *pendingRequest, specs []pairWithSpec, extensions []bool, enrollmentExpires time.Time) string {
 	digest := sha256.New()
 	fmt.Fprintf(digest, "%q %q %q %q %d\n", approvalTerms(pr.id, specs), pr.principalID, pr.identity.Client, pr.identity.Name, enrollmentExpires.UnixNano())
-	for _, ps := range specs {
+	for i, ps := range specs {
 		binding := pr.repoBindings[repoSlug(ps.pair)]
-		fmt.Fprintf(digest, "%q %d %q %q %t", binding.slug, binding.id, ps.cloudflareResource, c.cfg.ApprovalPrincipals(ps.pair), ps.scope != nil)
+		fmt.Fprintf(digest, "%q %d %q %t %t", binding.slug, binding.id, c.cfg.ApprovalPrincipals(ps.pair), ps.scope != nil, extensions[i])
 		for _, scope := range ps.scope {
 			fmt.Fprintf(digest, " %q", scope.Target.String())
 		}
@@ -955,15 +955,36 @@ func (c *memoryCore) findRequestLocked(hash [32]byte, now time.Time) *pendingReq
 	return pr
 }
 
+func (c *memoryCore) reviewExtensionsLocked(pr *pendingRequest, specs []pairWithSpec, s *sessionState, now time.Time) []bool {
+	extensions := make([]bool, len(specs))
+	if s != nil {
+		for i, ps := range specs {
+			held, shortfall := c.requestCoverageLocked(s, ps, now, pr.repoBindings[repoSlug(ps.pair)].id)
+			extensions[i] = held != nil || shortfall != nil
+		}
+	}
+	return extensions
+}
+
 func (c *memoryCore) ApprovePageView(_ context.Context, requestID string) (*ApprovePageView, error) {
+	return c.approvePageView(requestID, nil)
+}
+
+func (c *memoryCore) approvePageView(requestID string, allowed func([]grants.Pair) bool) (*ApprovePageView, error) {
 	reqHash := sha256.Sum256([]byte(requestID))
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.closed {
+		return nil, ErrClosed
+	}
 	now := c.now().UTC()
 
 	pr := c.findRequestLocked(reqHash, now)
 	if pr == nil {
 		return nil, ErrRequestNotFound
+	}
+	if allowed != nil && !allowed(pr.pairs) {
+		return nil, ErrNotAuthorized
 	}
 	identity := pr.identity
 	active := c.active[pr.principalID]
@@ -985,17 +1006,25 @@ func (c *memoryCore) ApprovePageView(_ context.Context, requestID string) (*Appr
 		outcomes[[2]string{outcome.Permission, outcome.Target}] = outcome
 	}
 	approvedGrantsActive := pr.state == RequestApproved && active != nil
-	for _, ps := range specs {
+	extensions := make([]bool, len(specs))
+	if pr.state == RequestPending {
+		extensions = c.reviewExtensionsLocked(pr, specs, active, now)
+	}
+	for i, ps := range specs {
 		outcome := outcomes[[2]string{ps.pair.Permission, ps.pair.Target.String()}]
 		approvedGrantsActive = approvedGrantsActive && active.grants[outcome.GrantID] != nil
+		if pr.state != RequestPending {
+			extensions[i] = outcome.Outcome == "extension"
+		}
 		pv := ApprovePairView{
-			Pair: ps.pair, AccessDuration: ps.spec.accessDur,
+			CloudflareResource: ps.cloudflareResource,
+			Pair:               ps.pair, AccessDuration: ps.spec.accessDur,
 			Lifetime: ps.spec.lifetimeLabel, Refresh: ps.spec.refresh,
 			AWSIPLocked:  len(ps.awsSourceIPs) > 0 || ps.awsSourceIP != "",
 			AWSSourceIPs: slices.Clone(ps.awsSourceIPs),
 			AWSSourceIP:  ps.awsSourceIP,
 			Scope:        slices.Clone(ps.scope),
-			Extension:    outcome.Outcome == "extension",
+			Extension:    extensions[i],
 		}
 		pairViews = append(pairViews, pv)
 	}
@@ -1010,7 +1039,7 @@ func (c *memoryCore) ApprovePageView(_ context.Context, requestID string) (*Appr
 		Identity:             identity,
 		ActiveGrants:         activeGrants,
 		ApprovedGrantsActive: approvedGrantsActive,
-		Terms:                c.reviewTermsLocked(pr, specs, identity.EnrollmentExpires),
+		Terms:                c.reviewTermsLocked(pr, specs, extensions, identity.EnrollmentExpires),
 		Instance:             c.cfg.Instance,
 		RequestID:            pr.id,
 		ShortID:              shortID(pr.id),
@@ -1081,20 +1110,19 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 	}
 	// Recheck provider bindings without holding the core lock. The
 	// pending inputs are immutable until the request reaches a decision.
-	var repoBindings map[string]repoBinding
 	hasCloudflare := slices.ContainsFunc(pr.pairSpecs, func(ps pairWithSpec) bool {
 		return ps.cloudflareResource != ""
 	})
 	if len(pr.repoBindings) > 0 || hasCloudflare {
 		resolver, cf, specs := c.repoResolver, c.cf, pr.pairSpecs
 		c.mu.Unlock()
-		resolved, err := c.approveRepoBindings(ctx, pr.repoBindings, resolver)
+		err := c.approveRepoBindings(ctx, pr.repoBindings, resolver)
 		if err == nil && hasCloudflare {
 			for _, ps := range specs {
 				if ps.cloudflareResource != "" {
 					resource, lookupErr := cf.ResolveGrantTarget(ctx, ps.pair)
 					if lookupErr != nil || resource != ps.cloudflareResource {
-						err = ErrApprovalTermsChanged
+						err = &ApprovalEvidenceError{Pair: ps.pair, Cause: ErrApprovalTermsChanged}
 						break
 					}
 				}
@@ -1123,19 +1151,13 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		if !c.canApproveAllPairs(effectiveUsername, effectiveGroups, pr.pairs) {
 			return nil, ErrNotAuthorized
 		}
-		repoBindings = resolved
 	}
-	// Resolve and verify after the repository check, while holding the same
-	// lock that guards grant issuance and config reload.
 	specs := c.approvalSpecsLocked(pr)
-	submitted, hasTerms := ctx.Value(approvalTermsCtxKey{}).(string)
-	if !hasTerms || submitted == "" || submitted != c.reviewTermsLocked(pr, specs, c.identityDeadlineLocked(s.principal, now)) {
+
+	submitted, _ := ctx.Value(approvalTermsCtxKey{}).(string)
+	if submitted == "" {
 		return nil, ErrApprovalTermsChanged
 	}
-
-	// Seed userIdentities for direct non-UI callers that did not log in first;
-	// if the user already logged in, recordIfAbsent preserves their latest identity.
-	c.userIdentities.recordIfAbsent(actorIssuer, actorSub, effectiveUsername, effectiveGroups)
 
 	// Allocate IDs before the final expiry check and before installing any grants.
 	grantIDs := make([]string, len(specs))
@@ -1165,6 +1187,14 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		return nil, errLiveGrantLimit
 	}
 
+	extensions := c.reviewExtensionsLocked(pr, specs, s, now)
+	if submitted != c.reviewTermsLocked(pr, specs, extensions, c.identityDeadlineLocked(s.principal, now)) {
+		return nil, ErrApprovalTermsChanged
+	}
+
+	// Seed identities for direct callers while keeping a recorded login current.
+	c.userIdentities.recordIfAbsent(actorIssuer, actorSub, effectiveUsername, effectiveGroups)
+
 	firstGrantID := grantIDs[0]
 	var earliestExp time.Time
 	for i, item := range specs {
@@ -1174,7 +1204,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		gCtx, gCancel := context.WithCancel(s.ctx)
 		g := &grantState{
 			id:                 grantID,
-			repoBindings:       repoBindings,
+			repoBindings:       pr.repoBindings,
 			sessionID:          pr.sessionID,
 			approvedBy:         effectiveUsername,
 			approverIssuer:     actorIssuer,
@@ -1211,7 +1241,10 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		for j := range pr.outcomes {
 			if pr.outcomes[j].Permission == ps.pair.Permission && pr.outcomes[j].Target == ps.pair.Target.String() {
 				result := liveGrantResult(s, s.grants[grantIDs[i]], ps.pair)
-				result.Outcome = pr.outcomes[j].Outcome
+				result.Outcome = "new"
+				if extensions[i] {
+					result.Outcome = "extension"
+				}
 				pr.outcomes[j] = result
 			}
 		}
@@ -1436,19 +1469,33 @@ func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error
 	sessions := make([]SessionView, 0, len(c.sessionsByID))
 	for _, s := range c.sessionsByID {
 		sv := SessionView{
-			Identity:         enrollmentView(s.principal, s.maxLeafExpiry, c.identityDeadlineLocked(s.principal, now)),
-			AuthorityExpires: s.deadline,
-			ID:               s.id,
-			ShortID:          shortID(s.id),
-			Client:           s.client,
-			CreatedAt:        s.createdAt,
-			LastUsedAt:       s.lastUsedAt.at(),
-			IdleFor:          max(0, now.Sub(s.lastUsedAt.at())),
+			PendingRequests:   len(s.pending),
+			HasSSHCertificate: now.Before(s.sshUntil),
+			Identity:          enrollmentView(s.principal, s.maxLeafExpiry, c.identityDeadlineLocked(s.principal, now)),
+			AuthorityExpires:  s.deadline,
+			ID:                s.id,
+			ShortID:           shortID(s.id),
+			Client:            s.client,
+			CreatedAt:         s.createdAt,
+			LastUsedAt:        s.lastUsedAt.at(),
+			IdleFor:           max(0, now.Sub(s.lastUsedAt.at())),
 		}
 		for _, gid := range s.grantOrder {
 			if g, ok := s.grants[gid]; ok && !g.revoked {
 				view := grantToView(g)
 				view.OwnedByActor = g.ownedBy(actor.issuer, actor.subject)
+				for _, pair := range g.pairs {
+					binding := g.repoBindings[repoSlug(pair)]
+					details := ApprovePairView{
+						Pair: pair, RepoFullName: binding.slug, RepoID: binding.id,
+						CloudflareResource: g.cloudflareResource, Scope: view.Scope,
+						AWSSourceIP: view.SourceIP,
+					}
+					if aws.IsPermission(pair.Permission) {
+						details.AWSSourceIPs = c.cfg.AWS.Templates[pair.Target.AWS.Template].CanonicalSourceIPs()
+					}
+					view.ReviewPairs = append(view.ReviewPairs, details)
+				}
 				sv.Grants = append(sv.Grants, view)
 			}
 		}

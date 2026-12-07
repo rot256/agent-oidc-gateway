@@ -548,6 +548,18 @@ func (m *Manager) ApprovePageView(ctx context.Context, requestID string) (*Appro
 	return c.ApprovePageView(ctx, requestID)
 }
 
+// ReviewRequest returns review details only for a currently eligible approver.
+func (m *Manager) ReviewRequest(ctx context.Context, requestID, actor string, groups []string) (*ApprovePageView, error) {
+	c, err := m.getCore()
+	if err != nil {
+		return nil, err
+	}
+	return c.approvePageView(requestID, func(pairs []grants.Pair) bool {
+		_, _, username, groups := c.resolveActor(ctx, actor, groups)
+		return c.canApproveAllPairs(username, groups, pairs)
+	})
+}
+
 func (m *Manager) ApproveRequest(ctx context.Context, requestID, actorSub string, actorGroups []string) (*ApproveRequestResult, error) {
 	c, err := m.getCore()
 	if err != nil {

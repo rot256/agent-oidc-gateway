@@ -391,12 +391,13 @@ func postUnauthorizedApproveViaStatusUI(t *testing.T, client *http.Client, baseU
 	}
 	bodyBytes, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /approve/%s = %d", requestID, resp.StatusCode)
-	}
 	body := string(bodyBytes)
 	if strings.Contains(body, `name="approval_terms"`) {
 		t.Fatalf("unauthorized approval page leaked approval_terms")
+	}
+	if resp.StatusCode != http.StatusOK {
+		// A reviewer who cannot approve every pair gets a generic denial.
+		return resp.StatusCode
 	}
 	csrf := extractCSRF(t, body)
 	form := url.Values{"csrf_token": {csrf}}

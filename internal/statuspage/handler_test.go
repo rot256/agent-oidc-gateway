@@ -342,7 +342,7 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 	if strings.Contains(apHTML, "style=") || strings.Contains(apHTML, "<script") {
 		t.Errorf("approve page must not contain inline styles or scripts")
 	}
-	for _, want := range []string{"<h1>Approve access</h1>", "acme/infra", "agent/abc/work", "Verified repo ID", "api.openai.com", ">Approve 3 permissions</button>", ">Decline</button>"} {
+	for _, want := range []string{"<h1>Approve access</h1>", "acme/infra", "agent/abc/work", "Repository ID", "api.openai.com", ">Approve 3 permissions</button>", ">Decline</button>"} {
 		if !strings.Contains(apHTML, want) {
 			t.Errorf("approve page missing %q", want)
 		}
@@ -365,10 +365,14 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 	}
 
 	// 6. Log page escapes agent strings and never renders them as links.
-	log.Info("github_tool_call", "payload", `<script>alert("xss")</script> https://evil.example`)
+	log.Info("github_tool_call", "payload", "private-provider-target")
+	log.Info("ui_logout", "sub", `<script>alert("xss")</script> https://evil.example`)
 	resp, logHTML := doGet("/log")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /log = %d, want 200", resp.StatusCode)
+	}
+	if strings.Contains(logHTML, "private-provider-target") {
+		t.Fatal("log rendered an attribute outside the allowlist")
 	}
 	if !strings.Contains(logHTML, "&lt;script&gt;alert(&#34;xss&#34;)&lt;/script&gt;") {
 		t.Errorf("log page failed to HTML-escape script payload")
@@ -464,7 +468,7 @@ func (m *mockLockableService) StatusSnapshot(_ context.Context) (*credservice.St
 	}
 	return &credservice.StatusSnapshot{Instance: "gw1", GeneratedAt: time.Now().UTC()}, nil
 }
-func (m *mockLockableService) ApprovePageView(context.Context, string) (*credservice.ApprovePageView, error) {
+func (m *mockLockableService) ReviewRequest(context.Context, string, string, []string) (*credservice.ApprovePageView, error) {
 	return nil, credservice.ErrLocked
 }
 func (m *mockLockableService) ApproveRequest(context.Context, string, string, []string) (*credservice.ApproveRequestResult, error) {
@@ -853,21 +857,13 @@ func TestApproverRoleRestrictionsAndDisallowedRows(t *testing.T) {
 	apBytes, _ := io.ReadAll(respAp.Body)
 	respAp.Body.Close()
 	apHTML := string(apBytes)
-	if respAp.StatusCode != http.StatusOK {
-		t.Fatalf("approver GET /approve = %d, want 200", respAp.StatusCode)
+	if respAp.StatusCode != http.StatusForbidden || !strings.Contains(apHTML, "Your account cannot review this request.") {
+		t.Fatalf("mixed-policy review = %d, want generic 403", respAp.StatusCode)
 	}
-	if !strings.Contains(apHTML, `class="permission-row blocked"`) {
-		t.Errorf("expected disallowed row with class='ar lack':\n%s", apHTML)
-	}
-	if !strings.Contains(apHTML, `<span class="pill danger">Not authorized</span>`) {
-		t.Errorf("expected disallowed row labelled 'not allowed':\n%s", apHTML)
-	}
-	if strings.Contains(apHTML, "owner-1") {
-		t.Errorf("approve page must NOT disclose who could approve disallowed rows:\n%s", apHTML)
-	}
-	if strings.Contains(apHTML, "/continue") || strings.Contains(apHTML, "/decline") ||
-		!strings.Contains(apHTML, "All permissions in a request must be decided together.") {
-		t.Errorf("expected an explanation without decision buttons:\n%s", apHTML)
+	for _, private := range []string{"owner-1", "acme/infra", "box1", "test-agent", "ui-00000000", "Active grants", "/continue", "/decline"} {
+		if strings.Contains(apHTML, private) {
+			t.Errorf("mixed-policy denial disclosed %q", private)
+		}
 	}
 
 	// Server-side enforcement: direct POST /continue AND POST /decline MUST return 403!
@@ -1733,7 +1729,7 @@ func TestApprovePageShowsPerPairRealLifetimes(t *testing.T) {
 	page := string(bodyBytes)
 
 	for _, want := range []string{
-		`class="pill warning">48h idle</span>`,
+		`class="pill warning">2d idle</span>`,
 		"Extends on use.",
 		`class="pill">30d fixed</span>`,
 		`class="pill danger">No expiry</span>`,
@@ -1758,7 +1754,7 @@ func TestApprovePageShowsPerPairRealLifetimes(t *testing.T) {
 	}
 	defer resp.Body.Close()
 	html, _ := io.ReadAll(resp.Body)
-	for _, want := range []string{"No expiry", "48h idle", `class="term-inline">Expires `} {
+	for _, want := range []string{"No expiry", "2d idle", `class="term-inline">Expires `} {
 		if !strings.Contains(string(html), want) {
 			t.Errorf("sessions page missing %s", want)
 		}
@@ -1994,17 +1990,22 @@ func TestApprovalRepositoryIdentityVisibility(t *testing.T) {
 			}
 			defer resp.Body.Close()
 			raw, err := io.ReadAll(resp.Body)
-			if err != nil || resp.StatusCode != http.StatusOK {
-				t.Fatalf("read approval page: status %d, %v", resp.StatusCode, err)
+			wantStatus := http.StatusForbidden
+			if tc.canApprove {
+				wantStatus = http.StatusOK
+			}
+			if err != nil || resp.StatusCode != wantStatus {
+				t.Fatalf("read approval page: status %d, want %d, %v", resp.StatusCode, wantStatus, err)
 			}
 			html := string(raw)
 			for _, check := range []struct {
 				text string
 				want bool
 			}{
-				{"acme/private", !tc.canApprove},
+				{"acme/private", false},
+				{"Your account cannot review this request.", !tc.canApprove},
 				{"Acme/Private", tc.canApprove},
-				{"Verified repo ID 1729", tc.canApprove && tc.repoID > 0},
+				{"Repository ID 1729", tc.canApprove && tc.repoID > 0},
 				{`type="submit">Approve 1 permission</button>`, tc.canApprove && tc.repoID > 0},
 				{`type="submit">Decline</button>`, tc.canApprove},
 			} {
@@ -2087,8 +2088,8 @@ func TestUsernameChangeInvalidatesUISessionsAndGrantRefresh(t *testing.T) {
 			t.Errorf("old cookie returned %d, want redirect to login", code)
 		}
 	}
-	if code, page := getPage(newCookie); code != http.StatusOK || !strings.Contains(page, "Not authorized") || strings.Contains(page, "approval_terms") {
-		t.Errorf("new cookie approval page = %d, want 200 with approval disabled", code)
+	if code, page := getPage(newCookie); code != http.StatusForbidden || !strings.Contains(page, "Your account cannot review this request.") || strings.Contains(page, "approval_terms") {
+		t.Errorf("new cookie approval page = %d, want generic 403", code)
 	}
 	if _, err := svc.ApproveRequest(actorCtx, pending.RequestID, "old-name", nil); !errors.Is(err, credservice.ErrNotAuthorized) {
 		t.Errorf("stale username approval: %v, want ErrNotAuthorized", err)

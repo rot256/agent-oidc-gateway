@@ -415,27 +415,41 @@ func TestAgentApproveRechecksCloudflareResource(t *testing.T) {
 		Scopes: map[string]cloudflare.Scope{"dns": {PermissionGroups: []string{cffake.DNSWriteID}}},
 	}
 	m := newConcManager(t, cfg, WithCloudflareOptions(cloudflare.WithBaseURL(fake.BaseURL()), cloudflare.WithUpstreamCA(fake.CAPEM)))
-	peer, owner := enrollTestPeer(t, m)
+	peer, _ := enrollTestPeer(t, m)
 	ctx := t.Context()
-	req, err := m.RequestAccess(ctx, RequestAccessInput{Identity: owner, Pairs: []PairInput{{Permission: "cloudflare:dns", Target: "example.com"}}})
-	if err != nil {
-		t.Fatal(err)
+	req := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+		`{"pairs":[{"permission":"cloudflare:dns","target":"example.com"},{"permission":"sign:commit"}]}`), http.StatusOK)
+	if req.Status != RequestPending {
+		t.Fatalf("mixed manual request was not pending: %+v", req)
 	}
-	view, err := m.ApprovePageView(ctx, req.RequestID)
-	if err != nil {
-		t.Fatal(err)
-	}
+
+	view, err := m.ReviewRequest(ctx, req.RequestID, concApprover, nil)
 	baseID := fake.ZoneID("example.com")
+	if err != nil || len(view.PairViews) != 2 || view.PairViews[0].CloudflareResource != baseID {
+		t.Fatalf("review did not record the zone binding: %+v, %v", view, err)
+	}
+
+	checkBlocked := func() {
+		t.Helper()
+		var failed *ApprovalEvidenceError
+		_, err := m.ApproveRequest(WithApprovalTerms(ctx, view.Terms), req.RequestID, concApprover, nil)
+		if !errors.As(err, &failed) || !failed.Matches(view.PairViews[0].Pair) || failed.Matches(view.PairViews[1].Pair) {
+			t.Fatalf("approval did not identify the failed Cloudflare binding: %v", err)
+		}
+		caps := controlResult[CapabilitiesResult](t, control(m, ctx, peer, http.MethodGet, routeCapabilities, ""), http.StatusOK)
+		if len(caps.LiveGrantTerms) != 0 {
+			t.Fatal("failed evidence check installed part of the batch")
+		}
+	}
 	fake.SetZone("example.com", strings.Repeat("f", 32))
-	if _, err := m.ApproveRequest(WithApprovalTerms(ctx, view.Terms), req.RequestID, concApprover, nil); !errors.Is(err, ErrApprovalTermsChanged) {
-		t.Fatalf("approval accepted replacement zone: %v", err)
-	}
-	caps := controlResult[CapabilitiesResult](t, control(m, ctx, peer, http.MethodGet, routeCapabilities, ""), http.StatusOK)
-	if len(caps.LiveGrantTerms) != 0 {
-		t.Fatalf("approval installed a grant for replacement zone")
-	}
+	checkBlocked()
 	fake.SetZone("example.com", baseID)
-	approveRequest(t, m, req.RequestID)
+	fake.SetZoneLookupUnavailable(true)
+	checkBlocked()
+	fake.SetZoneLookupUnavailable(false)
+	if granted, err := m.ApproveRequest(WithApprovalTerms(ctx, view.Terms), req.RequestID, concApprover, nil); err != nil || len(granted.GrantIDs) != 2 {
+		t.Fatalf("unchanged zone did not allow the full batch: %+v, %v", granted, err)
+	}
 }
 
 func TestAgentInvalidDefaultsSelectorsAndCursor(t *testing.T) {

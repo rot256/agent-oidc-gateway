@@ -116,6 +116,7 @@ label { display: block; font-weight: 600; }
   color: var(--fg);
 }
 .field.mono { font-family: var(--mono); }
+.unlock-hint { margin-bottom: .75rem; }
 .key-groups { padding-inline-start: 1.25rem; margin: .5rem 0 1.25rem; }
 .key-groups li + li { margin-top: .375rem; }
 

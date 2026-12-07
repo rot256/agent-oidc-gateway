@@ -76,7 +76,7 @@ type Service interface {
 	CanApprovePair(username string, groups []string, pair grants.Pair) bool
 
 	// Approver operations served on the UI listener (§5.2, §5.6, §5.7, §10b).
-	ApprovePageView(ctx context.Context, requestID string) (*ApprovePageView, error)
+	ReviewRequest(ctx context.Context, requestID, actor string, groups []string) (*ApprovePageView, error)
 	ApproveRequest(ctx context.Context, requestID, actorUsername string, actorGroups []string) (*ApproveRequestResult, error)
 	DeclineRequest(ctx context.Context, requestID, actorUsername string, actorGroups []string) error
 
@@ -234,17 +234,18 @@ type IdentityView struct {
 }
 
 type ApprovePairView struct {
-	RepoFullName   string
-	RepoID         int64
-	Pair           grants.Pair
-	AccessDuration time.Duration
-	Lifetime       string
-	Refresh        bool
-	AWSIPLocked    bool
-	AWSSourceIPs   []string
-	AWSSourceIP    string
-	Scope          []grants.Pair
-	Extension      bool
+	CloudflareResource string
+	RepoFullName       string
+	RepoID             int64
+	Pair               grants.Pair
+	AccessDuration     time.Duration
+	Lifetime           string
+	Refresh            bool
+	AWSIPLocked        bool
+	AWSSourceIPs       []string
+	AWSSourceIP        string
+	Scope              []grants.Pair
+	Extension          bool
 }
 
 // ApprovePageView holds all non-secret details rendered on `/approve/<request_id>` (§5.2 step 4).
@@ -310,19 +311,22 @@ type StatusSnapshot struct {
 
 // SessionView is a non-secret view of one live session.
 type SessionView struct {
-	Identity         IdentityView
-	AuthorityExpires time.Time
-	ID               string
-	ShortID          string
-	Client           string
-	CreatedAt        time.Time
-	LastUsedAt       time.Time
-	IdleFor          time.Duration
-	Grants           []GrantView
+	PendingRequests   int
+	HasSSHCertificate bool
+	Identity          IdentityView
+	AuthorityExpires  time.Time
+	ID                string
+	ShortID           string
+	Client            string
+	CreatedAt         time.Time
+	LastUsedAt        time.Time
+	IdleFor           time.Duration
+	Grants            []GrantView
 }
 
 // GrantView is a non-secret view of one grant.
 type GrantView struct {
+	ReviewPairs    []ApprovePairView `json:"-"` // Captured evidence and constraints for the owner UI.
 	ID             string
 	ApprovedBy     string
 	Pairs          []grants.Pair

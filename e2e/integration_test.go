@@ -656,6 +656,12 @@ func exerciseApproval(t *testing.T, f lifecycle, ui, agent *http.Client, identit
 	checkPage(string(body), "Request canceled", identity.Name)
 
 	path = start()
+	previous := loadForm(t, ui, result.URL, path+"/continue")
+	revokePending := loadForm(t, ui, f.uiOrigin, "/revoke/identity")
+	checkPage(submitForm(t, ui, f.uiOrigin, revokePending, http.StatusOK), "No agents currently have active access or pending requests.")
+	checkPage(submitForm(t, ui, f.uiOrigin, previous, http.StatusConflict), "Request expired")
+
+	path = start()
 	approve := loadForm(t, ui, result.URL, path+"/continue")
 	approve.Fields.Set("approval_terms", "stale")
 	bodyText := submitForm(t, ui, f.uiOrigin, approve, http.StatusConflict)
@@ -664,7 +670,7 @@ func exerciseApproval(t *testing.T, f lifecycle, ui, agent *http.Client, identit
 	approve = loadForm(t, ui, result.URL, path+"/continue")
 	checkPage(submitForm(t, ui, f.uiOrigin, approve, http.StatusOK), "Access approved", "View active agents")
 	revoke := loadForm(t, ui, f.uiOrigin, "/revoke/identity")
-	checkPage(submitForm(t, ui, f.uiOrigin, revoke, http.StatusOK), "No agents currently hold active grants.")
+	checkPage(submitForm(t, ui, f.uiOrigin, revoke, http.StatusOK), "No agents currently have active access or pending requests.")
 	resp, err = agent.Get(f.agentOrigin + "/gw/v1/capabilities")
 	if err != nil {
 		t.Fatal(err)

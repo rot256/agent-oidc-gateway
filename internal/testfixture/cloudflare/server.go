@@ -45,18 +45,19 @@ type Fake struct {
 	gzipEcho   bool
 	gzipEchoes int
 
-	mu             sync.Mutex
-	zones          map[string]string // name -> id
-	tokens         map[string]*Token
-	order          []string
-	deleteFailures int // fail this many deletes with HTTP 500
-	createFailure  string
-	createFailures int  // fail this many creates with HTTP 503
-	omitCondition  bool // leave condition out of the create response
-	createGate     map[string]chan struct{}
-	deletes        int
-	updates        int
-	protectedAuth  []string
+	mu                    sync.Mutex
+	zones                 map[string]string // name -> id
+	zoneLookupUnavailable bool
+	tokens                map[string]*Token
+	order                 []string
+	deleteFailures        int // fail this many deletes with HTTP 500
+	createFailure         string
+	createFailures        int  // fail this many creates with HTTP 503
+	omitCondition         bool // leave condition out of the create response
+	createGate            map[string]chan struct{}
+	deletes               int
+	updates               int
+	protectedAuth         []string
 }
 
 type Token struct {
@@ -156,6 +157,13 @@ func (f *Fake) SetZone(name, id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.zones[name] = id
+}
+
+// SetZoneLookupUnavailable controls whether zone lookups return HTTP 503.
+func (f *Fake) SetZoneLookupUnavailable(unavailable bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.zoneLookupUnavailable = unavailable
 }
 
 func randHex(n int) string {
@@ -303,6 +311,13 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 405, 10000, "method not allowed")
 		}
 	case path == "/zones" && r.Method == http.MethodGet:
+		f.mu.Lock()
+		unavailable := f.zoneLookupUnavailable
+		f.mu.Unlock()
+		if unavailable {
+			writeErr(w, http.StatusServiceUnavailable, 1000, "zone lookup unavailable")
+			return
+		}
 		caller, ok := f.authorize(w, r, ZoneReadID, "")
 		if !ok {
 			return

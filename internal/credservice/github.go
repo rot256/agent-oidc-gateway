@@ -15,6 +15,23 @@ import (
 // bound to the grant or pending request.
 var ErrRepositoryIdentity = errors.New("GitHub repository identity not verified")
 
+// ApprovalEvidenceError identifies the binding that failed a decision-time check.
+type ApprovalEvidenceError struct {
+	Repository string // Canonical owner/repository key for a GitHub binding.
+	Pair       grants.Pair
+	Cause      error
+}
+
+func (e *ApprovalEvidenceError) Error() string { return e.Cause.Error() }
+func (e *ApprovalEvidenceError) Unwrap() error { return e.Cause }
+
+func (e *ApprovalEvidenceError) Matches(pair grants.Pair) bool {
+	if e.Repository != "" {
+		return githubpolicy.IsPermission(pair.Permission) && repoSlug(pair) == e.Repository
+	}
+	return pair == e.Pair
+}
+
 type repoBinding struct {
 	slug string // exact GitHub full_name
 	id   int64
@@ -56,22 +73,17 @@ func bindingsForPairs(bindings map[string]repoBinding, pairs []grants.Pair) map[
 	return subset
 }
 
-func (c *memoryCore) approveRepoBindings(ctx context.Context, bindings map[string]repoBinding, resolver githubpolicy.RepoResolver) (map[string]repoBinding, error) {
-	resolved := make(map[string]repoBinding, len(bindings))
+func (c *memoryCore) approveRepoBindings(ctx context.Context, bindings map[string]repoBinding, resolver githubpolicy.RepoResolver) error {
 	for key, b := range bindings {
 		if b.id <= 0 {
-			return nil, fmt.Errorf("%w: %s was not verified when requested", ErrRepositoryIdentity, b.slug)
+			return &ApprovalEvidenceError{Repository: key, Cause: ErrRepositoryIdentity}
 		}
 		id, err := c.resolveRepo(ctx, b.slug, resolver)
-		if err != nil {
-			return nil, err
+		if err != nil || id != b.id {
+			return &ApprovalEvidenceError{Repository: key, Cause: ErrRepositoryIdentity}
 		}
-		if id != b.id {
-			return nil, fmt.Errorf("%w: %s changed since the request was made", ErrRepositoryIdentity, b.slug)
-		}
-		resolved[key] = repoBinding{slug: b.slug, id: id}
 	}
-	return resolved, nil
+	return nil
 }
 
 // findGitPushGrantLocked is only for SSH receive-pack admission, before

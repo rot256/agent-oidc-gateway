@@ -1060,9 +1060,16 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	page, ok := h.authPage(w, r, sess, "Grant revoked")
+	title, message := "Grant revoked", "The agent can no longer use this grant."
+	switch kind {
+	case "identity":
+		title, message = "Agent access revoked", "The agent’s current access has ended."
+	case "all":
+		title, message = "All access revoked", "Current access has ended for all agents."
+	}
+	page, ok := h.authPage(w, r, sess, title)
 	if ok {
-		renderPage(w, http.StatusOK, h.errorTmpl, errorViewData{pageData: page})
+		renderPage(w, http.StatusOK, h.errorTmpl, errorViewData{pageData: page, Message: message})
 	}
 }
 
@@ -1122,29 +1129,44 @@ func uiLogEventAllowed(name string) bool {
 		slices.Contains(aws.UILogEvents, name)
 }
 
+// Show only the attributes used to identify these events. Provider payloads
+// and private request terms belong outside the browser audit log.
+var uiLogFields = map[string][]string{
+	"all_revoked":                 {"actor", "sessions_revoked"},
+	"all_revoke_denied":           {"actor"},
+	"config_reload_failed":        {"reason"},
+	"gateway_unlocked":            {"instance"},
+	"grant_approved":              {"session", "grant"},
+	"grant_auto_approved":         {"session", "grant"},
+	"grant_expired":               {"session", "grant"},
+	"grant_refreshed":             {"session", "grant"},
+	"grant_revoke_denied":         {"session", "grant", "actor"},
+	"grant_revoked":               {"session", "grant", "actor"},
+	"grant_revoked_policy_change": {"session", "grant"},
+	"identity_authority_started":  {"session", "principal_id", "client"},
+	"identity_authority_ended":    {"session", "principal_id", "client"},
+	"session_revoke_denied":       {"session", "actor"},
+	"session_revoked":             {"session", "actor"},
+	"ssh_certificate_issued":      {"session", "valid_before"},
+	"ui_login_succeeded":          {"sub"},
+	"ui_login_not_authorized":     {"sub"},
+	"ui_logout":                   {"sub"},
+}
+
 func filterLogForUI(entries []auditlog.Entry) []auditlog.Entry {
 	out := make([]auditlog.Entry, 0, len(entries))
 	for _, e := range entries {
 		if !uiLogEventAllowed(e.Message) {
 			continue
 		}
-		hasRequest := false
-		for _, a := range e.Attrs {
-			if a.Key == "request" {
-				hasRequest = true
-				break
+		fields := uiLogFields[e.Message]
+		var attrs []auditlog.Attr
+		for _, attr := range e.Attrs {
+			if slices.Contains(fields, attr.Key) {
+				attrs = append(attrs, attr)
 			}
 		}
-		if hasRequest {
-			filtered := make([]auditlog.Attr, 0, len(e.Attrs))
-			for _, a := range e.Attrs {
-				if a.Key == "request" {
-					continue
-				}
-				filtered = append(filtered, a)
-			}
-			e.Attrs = filtered
-		}
+		e.Attrs = attrs
 		out = append(out, e)
 	}
 	return out
