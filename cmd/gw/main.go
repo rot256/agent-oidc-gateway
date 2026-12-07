@@ -149,6 +149,12 @@ func runWithOptions(ctx context.Context, args []string, opts cliOptions) int {
 	case gwclient.GitSSHInternalFlag:
 		return runGitSSHHelper(ctx, args[1:], opts)
 
+	case "gh":
+		return runGH(ctx, args[1:], opts)
+
+	case "ci-log":
+		return runCILog(ctx, args[1:], opts)
+
 	case "aws-ip":
 		return runAWSIP(ctx, args[1:], opts)
 
@@ -235,6 +241,12 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 	case "git":
 		printGitUsage(w)
 		return true
+	case "gh":
+		printGHRootHelp(w)
+		return true
+	case "ci-log":
+		printCILogUsage(w)
+		return true
 	case "aws-ip":
 		printAWSUsage(w, cmd)
 		return true
@@ -268,6 +280,8 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  ssh [<ssh args>]                       Run SSH exec via the gateway or native ssh")
 	fmt.Fprintln(w, "  hcloud [<hcloud args>]                 Run the hcloud CLI with gateway credentials")
 	fmt.Fprintln(w, "  git [<git args>]                       Run git with gateway routing for GitHub remotes")
+	fmt.Fprintln(w, "  gh <command> <subcommand> [flags]      Run supported GitHub CLI commands via the gateway")
+	fmt.Fprintln(w, "  ci-log (--run <id> | --job <id>)       Show a bounded failed-log excerpt for a workflow run or job")
 	fmt.Fprintln(w, "  aws-ip                                 Show the public IPv4 address")
 	fmt.Fprintln(w, "  env aws                                Write shell settings for AWS tools")
 	fmt.Fprintln(w, "  env hcloud --out /absolute/path         Write a fixed bearer to a new private shell file")
@@ -279,7 +293,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  0   Approved or command completed")
 	fmt.Fprintln(w, "  1   Operational, policy, or canceled-request error")
 	fmt.Fprintln(w, "  2   Invalid command or flag usage")
-	fmt.Fprintln(w, "  4   No matching provider grant")
+	fmt.Fprintln(w, "  4   No matching provider grant (or authentication required for gw gh)")
 	fmt.Fprintln(w, "  10  Request is pending human approval")
 	fmt.Fprintln(w, "  11  Request was declined")
 	fmt.Fprintln(w, "  12  Request expired")

@@ -130,3 +130,33 @@ and job annotations. Use a job ID with `ci-log` to inspect that job's log.
 `ci-rerun` applies to an owned branch push or an owned pull request in the
 same repository. Set `failed_only` to rerun failed jobs. The default reruns
 the whole workflow.
+
+## Using `gw gh` and `gw ci-log`
+
+`gw gh` provides a non-interactive subset of `gh` backed by these routes. It
+never invokes a local `gh` binary or connects directly to GitHub. Select the
+`github.com` repository with `-R OWNER/REPO`, `GH_REPO`, or an unambiguous
+local Git remote (`remote.<name>.gh-resolved` or the repository's raw GitHub
+remote URL).
+
+Supported commands:
+
+- `gw gh pr create` (alias `new`): `--title`, `--body` or `--body-file`, optional `--draft`, `--head`, `--base`
+- `gw gh pr view <number>`: optional `--comments`, `--json`
+- `gw gh pr edit <number>`: `--title` and/or `--body` or `--body-file`
+- `gw gh pr close <number>`, `gw gh pr reopen <number>`
+- `gw gh pr comment <number>`: `--body` or `--body-file`
+- `gw gh pr merge <number>`: `--merge`, `--squash`, or `--rebase`, plus `--match-head-commit <sha>`
+- `gw gh issue view <number>`: optional `--comments`, `--json`
+- `gw gh issue create` (alias `new`): `--title`, `--body` or `--body-file`, optional `--label`
+- `gw gh issue comment <number>`: `--body` or `--body-file`
+- `gw gh issue close <number>` (optional `--reason completed` or `--reason "not planned"`), `gw gh issue reopen <number>`
+- `gw gh run list` (alias `ls`): optional `--branch`, `--commit`, `--created`, `--event`, `--limit` (1-100), `--status`, `--user`, `--workflow`, `--json`
+- `gw gh run rerun <run_id>`
+- `gw ci-log --run <run_id>` or `gw ci-log --job <job_id>`: prints the bounded log excerpt to stdout; exits 1 with a stderr notice when truncated
+
+Allowlisted `--json` fields:
+
+- `issue view --json`: `assignees`, `author`, `body`, `closed`, `closedAt`, `comments`, `createdAt`, `id`, `labels`, `milestone`, `number`, `projectItems`, `reactionGroups`, `state`, `title`, `updatedAt`, `url`
+- `pr view --json`: all `issue view --json` fields plus `additions`, `autoMergeRequest`, `baseRefName`, `changedFiles`, `deletions`, `headRefName`, `headRefOid`, `headRepository`, `headRepositoryOwner`, `isCrossRepository`, `isDraft`, `maintainerCanModify`, `mergeCommit`, `mergeStateStatus`, `mergeable`, `mergedAt`, `mergedBy`, `potentialMergeCommit`, `reviewDecision`, `reviewRequests`, `reviews`, `statusCheckRollup`
+- `run list --json`: `conclusion`, `createdAt`, `databaseId`, `displayTitle`, `event`, `headBranch`, `headSha`, `name`, `number`, `startedAt`, `status`, `updatedAt`, `url`, `workflowDatabaseId`, `workflowName`
