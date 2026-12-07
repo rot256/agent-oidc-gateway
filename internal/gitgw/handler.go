@@ -201,9 +201,17 @@ func New(cfg Config, auth Authorizer, log *auditlog.Logger) (*Handler, error) {
 	}
 
 	// Keep ephemeral Unix socket paths short to stay well under sun_path limits.
-	sockDir, err := os.MkdirTemp("", "gwgit-*")
-	if err != nil {
-		return nil, fmt.Errorf("gitgw: create socket dir: %w", err)
+	var sockDir string
+	if len(os.TempDir()) > 60 {
+		if st, statErr := os.Stat("/tmp"); statErr == nil && st.IsDir() {
+			sockDir, _ = os.MkdirTemp("/tmp", "gwgit-*")
+		}
+	}
+	if sockDir == "" {
+		sockDir, err = os.MkdirTemp("", "gwgit-*")
+		if err != nil {
+			return nil, fmt.Errorf("gitgw: create socket dir: %w", err)
+		}
 	}
 	if err := os.Chmod(sockDir, 0o700); err != nil {
 		_ = os.RemoveAll(sockDir)

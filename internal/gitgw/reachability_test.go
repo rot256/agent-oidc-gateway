@@ -528,12 +528,12 @@ func TestGitMirrorRestartWithKeptPackPrunesUnreachableObjects(t *testing.T) {
 		SSHKeyPEM:    e.up.ownerPEM,
 		UpstreamAddr: e.up.addr,
 		HostKeys:     []string{e.up.hostKey},
-		BinaryPath:   e.testBin,
+		BinaryPath:   e.helperBin,
 	}, e.auth, auditlog.New(io.Discard, 200))
 	if err != nil {
 		t.Fatalf("New restarted handler: %v", err)
 	}
-	defer restarted.Close()
+	t.Cleanup(func() { _ = restarted.Close() })
 
 	// Point the bridge at the restarted handler so real git CLI fetches go through it.
 	e.bridge.setHandler(restarted)
@@ -656,12 +656,12 @@ func TestGitMirrorRestartWithKeptPackInGlobMetaDataDir(t *testing.T) {
 		SSHKeyPEM:    e.up.ownerPEM,
 		UpstreamAddr: e.up.addr,
 		HostKeys:     []string{e.up.hostKey},
-		BinaryPath:   e.testBin,
+		BinaryPath:   e.helperBin,
 	}, e.auth, auditlog.New(io.Discard, 200))
 	if err != nil {
 		t.Fatalf("New restarted handler on cache[1]: %v", err)
 	}
-	defer restarted.Close()
+	t.Cleanup(func() { _ = restarted.Close() })
 	e.bridge.setHandler(restarted)
 	defer func() { e.bridge.setHandler(e.h) }()
 
@@ -719,7 +719,7 @@ func TestGitMirrorDataDirExclusiveLock(t *testing.T) {
 			SSHKeyPEM:    e.up.ownerPEM,
 			UpstreamAddr: e.up.addr,
 			HostKeys:     []string{e.up.hostKey},
-			BinaryPath:   e.testBin,
+			BinaryPath:   e.helperBin,
 		}, e.auth, auditlog.New(io.Discard, 200))
 		if !errors.Is(err, errDataDirLocked) || h2 != nil {
 			if h2 != nil {
@@ -747,12 +747,12 @@ func TestGitMirrorDataDirExclusiveLock(t *testing.T) {
 		SSHKeyPEM:    e.up.ownerPEM,
 		UpstreamAddr: e.up.addr,
 		HostKeys:     []string{e.up.hostKey},
-		BinaryPath:   e.testBin,
+		BinaryPath:   e.helperBin,
 	}, e.auth, auditlog.New(io.Discard, 200))
 	if err != nil {
 		t.Fatalf("New replacement handler after Close: %v", err)
 	}
-	defer replacement.Close()
+	t.Cleanup(func() { _ = replacement.Close() })
 }
 
 func TestGitMirrorConcurrentDifferentReposNoRace(t *testing.T) {
@@ -849,7 +849,7 @@ func TestGitMirrorCrashMidFetchAndPushRecoverOnRestart(t *testing.T) {
 		SSHKeyPEM:    e.up.ownerPEM,
 		UpstreamAddr: e.up.addr,
 		HostKeys:     []string{e.up.hostKey},
-		BinaryPath:   e.testBin,
+		BinaryPath:   e.helperBin,
 	}
 	restart := func() *Handler {
 		t.Helper()
@@ -875,6 +875,7 @@ func TestGitMirrorCrashMidFetchAndPushRecoverOnRestart(t *testing.T) {
 		}
 	}
 	restarted1 := restart()
+	t.Cleanup(func() { _ = restarted1.Close() })
 	e.bridge.setHandler(restarted1)
 	assertObjectsUnreachable(t, e, restarted1, env, mainOID, "refs/heads/ephemeral", ephCommit, ephBlob)
 	if _, err := os.Stat(restarted1.dirtyMarkerPath(repoID)); !os.IsNotExist(err) {
@@ -916,7 +917,7 @@ func TestGitMirrorCrashMidFetchAndPushRecoverOnRestart(t *testing.T) {
 	}
 
 	restarted2 := restart()
-	defer restarted2.Close()
+	t.Cleanup(func() { _ = restarted2.Close() })
 	e.bridge.setHandler(restarted2)
 	defer func() { e.bridge.setHandler(e.h) }()
 

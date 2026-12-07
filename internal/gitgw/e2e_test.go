@@ -228,6 +228,25 @@ func writeAgentSSHConfig(t *testing.T, sshAddr string, gwHostPub ssh.PublicKey, 
 	return cfgPath
 }
 
+func fastHelperBinary(t testing.TB) string {
+	t.Helper()
+	testBin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapper := filepath.Join(t.TempDir(), "gitgw-helper")
+	coverLine := ""
+	if coverDir := os.Getenv("GOCOVERDIR"); coverDir != "" {
+		coverLine = fmt.Sprintf("export GOCOVERDIR='%s'\n", strings.ReplaceAll(coverDir, "'", `'\''`))
+	}
+	script := fmt.Sprintf("#!/bin/sh\n%sGORACE=atexit_sleep_ms=0 exec '%s' \"$@\"\n",
+		coverLine, strings.ReplaceAll(testBin, "'", `'\''`))
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return wrapper
+}
+
 func TestGitOverSSHEndToEnd(t *testing.T) {
 	upstream := startUpstreamGitSSHD(t)
 	widgetsBare, widgetsMainOID := seedBareRepo(t, upstream.reposDir, "acme", "widgets", "hello widgets\n")
@@ -303,6 +322,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 	statusTS := httptest.NewTLSServer(statuspage.NewHandler(svc, uiAuth, log, "gw1"))
 	defer statusTS.Close()
 
+	helperBin := fastHelperBinary(t)
 	dataDir := t.TempDir()
 	gitHandler, err := gitgw.New(gitgw.Config{
 		DataDir:      dataDir,
@@ -310,6 +330,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		UpstreamAddr: upstream.addr,
 		UpstreamUser: upstream.user,
 		HostKeys:     []string{upstream.hostKey},
+		BinaryPath:   helperBin,
 		Repos:        cfg.GitHub.Repos,
 	}, svc, log)
 	if err != nil {
@@ -333,9 +354,6 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 	go func() { _ = sshSrv.Serve(sshLn) }()
 	defer sshSrv.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-
 	httpClient := statusTS.Client()
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	uiCookie := statusui.SignIn(t, httpClient, statusTS.URL, uiAuth, idp.User{Sub: "approver-1", Username: "approver-1"})
@@ -345,16 +363,21 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	requestAndApprove := func(pairs []credservice.PairInput) {
-		reqOut, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: pairs})
+	requestAndApprove := func(tb testing.TB, pairs []credservice.PairInput) {
+		tb.Helper()
+		opCtx, opCancel := context.WithTimeout(tb.Context(), 20*time.Second)
+		defer opCancel()
+		reqOut, err := svc.RequestAccess(opCtx, credservice.RequestAccessInput{Identity: identity, Pairs: pairs})
 		if err != nil || reqOut.Status != credservice.RequestPending {
-			t.Fatalf("request Git access: %v", err)
+			tb.Fatalf("request Git access: %v", err)
 		}
-		statusui.Approve(t, httpClient, statusTS.URL, uiCookie, reqOut.RequestID)
+		statusui.Approve(tb, httpClient, statusTS.URL, uiCookie, reqOut.RequestID)
 	}
-	requestAndApprove([]credservice.PairInput{{Permission: "github:issue", Target: "acme/widgets"}})
+	requestAndApprove(t, []credservice.PairInput{{Permission: "github:issue", Target: "acme/widgets"}})
 	agentPrivPEM, agentPubAuth := sshtest.GenerateEd25519KeyPair(t)
-	certOut, err := svc.IssueSSHCertificate(ctx, identity, agentPubAuth)
+	certCtx, certCancel := context.WithTimeout(t.Context(), 20*time.Second)
+	certOut, err := svc.IssueSSHCertificate(certCtx, identity, agentPubAuth)
+	certCancel()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,7 +415,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 	})
 
 	// Grant github:read on acme/widgets.
-	requestAndApprove([]credservice.PairInput{
+	requestAndApprove(t, []credservice.PairInput{
 		{Permission: "github:read", Target: "acme/widgets"},
 	})
 
@@ -479,7 +502,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 	})
 
 	// Grant github:write on acme/widgets.
-	requestAndApprove([]credservice.PairInput{
+	requestAndApprove(t, []credservice.PairInput{
 		{Permission: "github:write", Target: "acme/widgets"},
 	})
 
@@ -701,7 +724,9 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 
 	// 8. Revoking grants immediately refuses subsequent fetch and push.
 	t.Run("revoked_grants_refused", func(t *testing.T) {
-		snap, err := svc.StatusSnapshot(ctx)
+		opCtx, opCancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer opCancel()
+		snap, err := svc.StatusSnapshot(opCtx)
 		if err != nil {
 			t.Fatalf("StatusSnapshot: %v", err)
 		}
@@ -709,7 +734,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 			t.Fatalf("expected 1 session with grants, got %+v", snap.Sessions)
 		}
 		for _, g := range snap.Sessions[0].Grants {
-			if err := svc.RevokeGrant(ctx, snap.Sessions[0].ID, g.ID, "approver-1", nil); err != nil {
+			if err := svc.RevokeGrant(opCtx, snap.Sessions[0].ID, g.ID, "approver-1", nil); err != nil {
 				t.Fatalf("RevokeGrant(%s): %v", g.ID, err)
 			}
 		}
@@ -745,6 +770,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 			UpstreamAddr: upstream.addr,
 			UpstreamUser: upstream.user,
 			HostKeys:     []string{wrongUpstreamHostPub},
+			BinaryPath:   helperBin,
 		}, svc, log)
 		if err != nil {
 			t.Fatalf("gitgw.New bad host key: %v", err)
@@ -767,7 +793,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		defer badSSHSrv.Close()
 
 		// Re-grant github:read so auth passes and upstream host key check is reached.
-		requestAndApprove([]credservice.PairInput{
+		requestAndApprove(t, []credservice.PairInput{
 			{Permission: "github:read", Target: "acme/widgets"},
 		})
 
