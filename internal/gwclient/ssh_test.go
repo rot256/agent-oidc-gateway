@@ -1356,6 +1356,9 @@ func TestDialGatewaySSHAndRunExec(t *testing.T) {
 					if got.code != 255 || !errors.Is(got.err, tc.wantErr) {
 						t.Fatalf("code=%d err=%v, want 255 and %v", got.code, got.err, tc.wantErr)
 					}
+					if tc.timeout != 0 && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+						t.Fatalf("returned %v before deadline expired (ctx.Err()=%v)", got.err, ctx.Err())
+					}
 				case <-time.After(wait):
 					t.Fatal("SSH hung after context ended")
 				}
