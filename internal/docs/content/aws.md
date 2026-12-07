@@ -28,11 +28,23 @@ For another AWS tool, write the shell settings to a file and source it
 before running the tool. Keep `GW_ORIGIN` and `GW_SERVER_CERT` set in that
 shell. The settings file contains no AWS credentials. It changes `HOME`
 for the shell, so source it in a subshell or a dedicated shell. Use the
-export only for tools that read AWS config.
+export for tools that read AWS config, and for tools that read files an
+AWS command writes.
+
+Some AWS commands configure another tool: `aws eks update-kubeconfig`
+writes a kubeconfig and `aws codeartifact login` writes tool settings such
+as `.pypirc`. Under `gw aws` these files land in the isolated home, not in
+your own, and the credential command they install (for example
+`aws eks get-token`) also needs the gateway settings. Run the setup and the
+tool that uses it in the same subshell:
 
 ```sh
 gw env aws > aws-env.sh &&
   ( . ./aws-env.sh && aws sts get-caller-identity --region us-east-1 )
+
+( . ./aws-env.sh &&
+  aws eks update-kubeconfig --name "$cluster" --region us-east-1 &&
+  kubectl get pods )
 ```
 
 Check `GET /gw/v1/capabilities` for the configured `aws_templates` and your
