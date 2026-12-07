@@ -130,7 +130,7 @@ func newFakeOIDC(t *testing.T) *fakeOIDC {
 		})
 	})
 
-	f.srv = httptest.NewServer(mux)
+	f.srv = httptest.NewTLSServer(mux)
 	t.Cleanup(f.srv.Close)
 	return f
 }
@@ -192,10 +192,41 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func TestCheckCapabilities(t *testing.T) {
+	t.Run("http issuer refused", func(t *testing.T) {
+		if _, err := NewClient(Config{Issuer: "http://idp.example.com", ClientID: "gw-ui"}); err == nil || !strings.Contains(err.Error(), "https://") {
+			t.Fatalf("expected https:// issuer requirement, got %v", err)
+		}
+	})
+
+	t.Run("http discovery endpoints refused", func(t *testing.T) {
+		for _, field := range []string{"authorization_endpoint", "token_endpoint", "jwks_uri"} {
+			var srv *httptest.Server
+			srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				doc := map[string]any{
+					"issuer":                           srv.URL,
+					"authorization_endpoint":           srv.URL + "/idp/authorize",
+					"token_endpoint":                   srv.URL + "/idp/token",
+					"jwks_uri":                         srv.URL + "/idp/jwks",
+					"code_challenge_methods_supported": []string{"S256"},
+				}
+				doc[field] = strings.Replace(doc[field].(string), "https://", "http://", 1)
+				writeJSON(w, http.StatusOK, doc)
+			}))
+			t.Cleanup(srv.Close)
+			c, err := NewClient(Config{Issuer: srv.URL, ClientID: "gw-ui", HTTPClient: srv.Client()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := c.CheckCapabilities(context.Background()); !errors.Is(err, ErrDiscoveryFailed) || !strings.Contains(err.Error(), field) {
+				t.Fatalf("field %s: expected ErrDiscoveryFailed, got %v", field, err)
+			}
+		}
+	})
+
 	t.Run("missing S256 refused", func(t *testing.T) {
 		f := newFakeOIDC(t)
 		f.codeMethods = []string{"plain"}
-		c, err := NewClient(Config{Issuer: f.srv.URL, ClientID: "gw-ui", AllowInsecureHTTP: true, Now: f.nowFunc()})
+		c, err := NewClient(Config{Issuer: f.srv.URL, ClientID: "gw-ui", HTTPClient: f.srv.Client(), Now: f.nowFunc()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -207,7 +238,7 @@ func TestCheckCapabilities(t *testing.T) {
 	t.Run("missing jwks_uri refused", func(t *testing.T) {
 		f := newFakeOIDC(t)
 		f.omitJWKSURI = true
-		c, err := NewClient(Config{Issuer: f.srv.URL, ClientID: "gw-ui", AllowInsecureHTTP: true, Now: f.nowFunc()})
+		c, err := NewClient(Config{Issuer: f.srv.URL, ClientID: "gw-ui", HTTPClient: f.srv.Client(), Now: f.nowFunc()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -243,7 +274,7 @@ func TestIDTokenAlgorithmsAndClaims(t *testing.T) {
 			f.pubJWK = jose.JSONWebKey{Key: tc.pub, KeyID: "kid-" + tc.name, Algorithm: string(tc.alg), Use: "sig"}
 			f.mu.Unlock()
 
-			c, err := NewClient(Config{Issuer: f.srv.URL, ClientID: "gw-ui", AllowInsecureHTTP: true, Now: f.nowFunc()})
+			c, err := NewClient(Config{Issuer: f.srv.URL, ClientID: "gw-ui", HTTPClient: f.srv.Client(), Now: f.nowFunc()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -259,7 +290,7 @@ func TestIDTokenAlgorithmsAndClaims(t *testing.T) {
 	}
 
 	f := newFakeOIDC(t)
-	c, err := NewClient(Config{Issuer: f.srv.URL, ClientID: "gw-ui", AllowInsecureHTTP: true, Now: f.nowFunc()})
+	c, err := NewClient(Config{Issuer: f.srv.URL, ClientID: "gw-ui", HTTPClient: f.srv.Client(), Now: f.nowFunc()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +340,7 @@ func TestIDTokenAlgorithmsAndClaims(t *testing.T) {
 func TestUsernameClaimSafetyAndExchange(t *testing.T) {
 	f := newFakeOIDC(t)
 	if _, err := NewClient(Config{
-		Issuer: f.srv.URL, ClientID: "gw-ui", UsernameClaim: "preferred_username", AllowInsecureHTTP: true,
+		Issuer: f.srv.URL, ClientID: "gw-ui", UsernameClaim: "preferred_username", HTTPClient: f.srv.Client(),
 	}); err == nil {
 		t.Fatalf("expected error when username_claim != sub without username_claim_unique")
 	}
@@ -322,7 +353,7 @@ func TestUsernameClaimSafetyAndExchange(t *testing.T) {
 		GroupsScope:         "roles",
 		UsernameClaim:       "preferred_username",
 		UsernameClaimUnique: true,
-		AllowInsecureHTTP:   true,
+		HTTPClient:          f.srv.Client(),
 		Now:                 f.nowFunc(),
 	})
 	if err != nil {
@@ -449,7 +480,7 @@ func TestResolveLoginScopeForUsernameClaim(t *testing.T) {
 
 func TestIDTokenProbes_ExactIssuerAndVerbatimClaims(t *testing.T) {
 	f := newFakeOIDC(t)
-	c, err := NewClient(Config{Issuer: f.srv.URL, ClientID: "gw-ui", AllowInsecureHTTP: true, Now: f.nowFunc()})
+	c, err := NewClient(Config{Issuer: f.srv.URL, ClientID: "gw-ui", HTTPClient: f.srv.Client(), Now: f.nowFunc()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -508,7 +539,7 @@ func TestIDTokenProbes_ExactIssuerAndVerbatimClaims(t *testing.T) {
 		ClientID:            "gw-ui",
 		UsernameClaim:       "preferred_username",
 		UsernameClaimUnique: true,
-		AllowInsecureHTTP:   true,
+		HTTPClient:          f.srv.Client(),
 		Now:                 f.nowFunc(),
 	})
 	if err != nil {
@@ -529,7 +560,7 @@ func TestIDTokenProbes_ExactIssuerAndVerbatimClaims(t *testing.T) {
 	fSlash.mu.Lock()
 	fSlash.issuerOverride = fSlash.srv.URL + "/"
 	fSlash.mu.Unlock()
-	cSlash, err := NewClient(Config{Issuer: fSlash.srv.URL + "/", ClientID: "gw-ui", AllowInsecureHTTP: true, Now: fSlash.nowFunc()})
+	cSlash, err := NewClient(Config{Issuer: fSlash.srv.URL + "/", ClientID: "gw-ui", HTTPClient: fSlash.srv.Client(), Now: fSlash.nowFunc()})
 	if err != nil {
 		t.Fatal(err)
 	}

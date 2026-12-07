@@ -67,7 +67,6 @@ type Config struct {
 	UsernameClaim       string // optional; defaults to "sub"
 	UsernameClaimUnique bool   // required true when UsernameClaim is not "sub"
 	HTTPClient          *http.Client
-	AllowInsecureHTTP   bool // test-only
 	Now                 func() time.Time
 }
 
@@ -90,7 +89,7 @@ type Client struct {
 
 // NewClient constructs a validated generic OIDC login client.
 func NewClient(cfg Config) (*Client, error) {
-	disc, err := newDiscoverer(cfg.Issuer, cfg.AllowInsecureHTTP, cfg.HTTPClient, cfg.Now)
+	disc, err := newDiscoverer(cfg.Issuer, cfg.HTTPClient, cfg.Now)
 	if err != nil {
 		return nil, err
 	}

@@ -62,7 +62,6 @@ type gatewayOptions struct {
 	unlockPrincipalsOverride []string
 	dataDir                  string
 	log                      *auditlog.Logger
-	allowInsecureOIDC        bool
 	oidcHTTPClient           *http.Client
 	managerOpts              []credservice.ManagerOption
 	uiAuthOverride           statuspage.UIAuthClient
@@ -387,7 +386,6 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 			UsernameClaim:       statusBS.UsernameClaim,
 			UsernameClaimUnique: statusBS.UsernameClaimUnique,
 			HTTPClient:          opts.oidcHTTPClient,
-			AllowInsecureHTTP:   opts.allowInsecureOIDC,
 		})
 		if err != nil {
 			_ = svc.Close()
