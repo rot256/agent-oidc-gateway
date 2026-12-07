@@ -27,57 +27,6 @@ const (
 	reviewSecret = "REAL/SECRET+do=not&leak-12345"
 )
 
-// TestResponseRedaction_RedirectLocationHeader verifies response header redaction:
-// an upstream redirect whose Location header reflects the real secret (raw or base64)
-// has it redacted and emits an alert.
-func TestResponseRedaction_RedirectLocationHeader(t *testing.T) {
-	_, origin, caPEM := startTLSServerWithCA(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		auth := r.Header.Get("Authorization")
-		secret := strings.TrimPrefix(auth, "Bearer ")
-		http.Redirect(w, r, "/v1/models/?echo="+secret, http.StatusTemporaryRedirect)
-	}))
-
-	var logBuf syncBuffer
-	log := auditlog.New(&logBuf, 50)
-	auth := &staticAuth{tokens: map[string]*credservice.TokenAuthResult{
-		reviewTok: {
-			SessionID:   "s1",
-			GrantID:     "g1",
-			SecretName:  "hdr-sec",
-			Destination: origin,
-			SecretValue: reviewSecret,
-			Inject:      secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
-			UpstreamCA:  caPEM,
-		},
-	}}
-	h := NewHandler(auth, log)
-	defer h.CloseIdleConnections()
-
-	host := strings.TrimPrefix(origin, "https://")
-	req := httptest.NewRequest(http.MethodGet, "/fwd/https/"+host+"/v1/models", nil)
-	req.Header.Set("Authorization", "Bearer "+reviewTok)
-	rec := httptest.NewRecorder()
-	withTestTLSPeer(h).ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusTemporaryRedirect {
-		t.Fatalf("expected 307 redirect, got %d", rec.Code)
-	}
-	loc := rec.Header().Get("Location")
-	if strings.Contains(loc, reviewSecret) {
-		t.Fatalf("Location header leaked real secret: %q", loc)
-	}
-	if !strings.Contains(loc, redactedPlaceholder) {
-		t.Fatalf("Location header missing redaction placeholder: %q", loc)
-	}
-	logs := logBuf.String()
-	if !strings.Contains(logs, `"msg":"token_response_secret_redacted"`) || !strings.Contains(logs, `"alert":true`) || !strings.Contains(logs, `"location":"headers"`) {
-		t.Fatalf("expected header redaction alert in log:\n%s", logs)
-	}
-	if strings.Contains(logs, reviewSecret) {
-		t.Fatalf("audit log leaked secret:\n%s", logs)
-	}
-}
-
 // TestRefuseTRACEAndCONNECT verifies Mythos PoC #1b: TRACE and CONNECT methods are
 // refused outright before reaching upstream.
 func TestRefuseTRACEAndCONNECT(t *testing.T) {
@@ -164,6 +113,10 @@ func TestResponseRedaction_HeadersTrailersAndStreamedBodyAllEncodings(t *testing
 	sseChunk1Ack := make(chan struct{})
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/models", func(w http.ResponseWriter, r *http.Request) {
+		secret := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		http.Redirect(w, r, "/v1/models/?echo="+secret, http.StatusTemporaryRedirect)
+	})
 	mux.HandleFunc("/echo-all", func(w http.ResponseWriter, r *http.Request) {
 		gotAcceptEncoding.Store(r.Header.Get("Accept-Encoding"))
 		w.Header().Set("Trailer", "X-Echo-Trailer, X-Echo-Trailer-B64")
@@ -316,6 +269,30 @@ func TestResponseRedaction_HeadersTrailersAndStreamedBodyAllEncodings(t *testing
 	}
 	if strings.Contains(string(restSSE), sec) || !strings.Contains(string(restSSE), "data: chunk-2 [REDACTED]") {
 		t.Fatalf("unexpected SSE chunk 2: %q", string(restSSE))
+	}
+
+	// 4. HTTP 307 redirect whose relative Location reflects the injected secret is redacted and audited.
+	logBeforeRedir := logBuf.String()
+	reqRedir := httptest.NewRequest(http.MethodGet, "/fwd/https/"+host+"/v1/models", nil)
+	reqRedir.Header.Set("Authorization", "Bearer "+reviewTok)
+	recRedir := httptest.NewRecorder()
+	withTestTLSPeer(proxy).ServeHTTP(recRedir, reqRedir)
+	if recRedir.Code != http.StatusTemporaryRedirect {
+		t.Fatalf("expected 307 redirect, got %d", recRedir.Code)
+	}
+	redirLoc := recRedir.Header().Get("Location")
+	if strings.Contains(redirLoc, sec) {
+		t.Fatalf("307 Location header leaked real secret: %q", redirLoc)
+	}
+	if !strings.Contains(redirLoc, redactedPlaceholder) {
+		t.Fatalf("307 Location header missing redaction placeholder: %q", redirLoc)
+	}
+	redirLogs := strings.TrimPrefix(logBuf.String(), logBeforeRedir)
+	if !strings.Contains(redirLogs, `"msg":"token_response_secret_redacted"`) || !strings.Contains(redirLogs, `"alert":true`) || !strings.Contains(redirLogs, `"location":"headers"`) {
+		t.Fatalf("expected 307 header redaction alert in log:\n%s", redirLogs)
+	}
+	if strings.Contains(redirLogs, sec) {
+		t.Fatalf("307 audit log leaked secret:\n%s", redirLogs)
 	}
 
 	logs := logBuf.String()
