@@ -178,7 +178,7 @@ func FuzzPolicyProxy(f *testing.F) {
 		mintPairs(credservice.PairInput{Permission: "hcloud:write", Target: "staging"}, credservice.PairInput{Permission: "hcloud:dangerous", Target: "staging[env=dev]"}),
 	}
 
-	proxy := NewHandler(auth, testTokenFormat, log,
+	proxy := NewHandler(auth, log,
 		WithCloudBaseURL(api.cloudBaseURL()),
 		WithHetznerBaseURL(api.hetznerBaseURL()),
 		WithUpstreamCA(api.caPEM),
@@ -215,7 +215,7 @@ func FuzzPolicyProxy(f *testing.F) {
 		api.resetRequests()
 
 		rec := httptest.NewRecorder()
-		proxy.ServeHTTP(rec, req)
+		withTestTLSPeer(proxy).ServeHTTP(rec, req)
 		_, _ = io.ReadAll(rec.Body)
 
 		reqs := api.requests()

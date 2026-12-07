@@ -395,7 +395,7 @@ func TestSecurityReviewRegressionsCloud(t *testing.T) {
 		req.Header.Set("X-Custom-Header", "drop-me")
 		req.Header.Set("User-Agent", "hcloud-cli/1.0")
 		rec := httptest.NewRecorder()
-		h.proxy.ServeHTTP(rec, req)
+		withTestTLSPeer(h.proxy).ServeHTTP(rec, req)
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("clean POST with extra headers = %d (%s), want 201", rec.Code, rec.Body.String())
 		}

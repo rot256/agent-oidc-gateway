@@ -9,13 +9,13 @@ import (
 	"testing"
 )
 
-func TestAuditLog_RedactsClientTokenInBothSinks(t *testing.T) {
+func TestAuditLog_RedactsGatewayBearersInBothSinks(t *testing.T) {
 	var buf bytes.Buffer
 	log := New(&buf, 10)
 
 	const clientTok = "gwc_secret_client_bearer_0123456789"
-	const derivedTok = "gwd_secret_forward_bearer_0123456789"
-	const hcloudTok = "gwh_secret_hetzner_bearer_0123456789"
+	const derivedTok = "gwd_0123456789abcdefghijklmnopqrstuvwxyzABCDEF-"
+	const hcloudTok = "gwh_0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-_"
 	log.Warn("request_failed",
 		"path", "/gw/v1/enroll?bearer="+clientTok,
 		"cmd", "curl -H 'Authorization: Bearer "+clientTok+"'",

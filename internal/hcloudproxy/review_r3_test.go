@@ -531,7 +531,7 @@ func (h *testHarness) doCtx(ctx context.Context, method, path, token, body strin
 	req = req.WithContext(ctx)
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
-	h.proxy.ServeHTTP(rec, req)
+	withTestTLSPeer(h.proxy).ServeHTTP(rec, req)
 	return rec
 }
 

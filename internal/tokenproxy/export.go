@@ -19,9 +19,9 @@ type SecretRedactor struct {
 	inner *secretRedactor
 }
 
-// NewSecretRedactor constructs a SecretRedactor for secret.
-func NewSecretRedactor(secret string) *SecretRedactor {
-	return &SecretRedactor{inner: newSecretRedactor(secret)}
+// NewSecretRedactor constructs a SecretRedactor for the supplied secrets.
+func NewSecretRedactor(secrets ...string) *SecretRedactor {
+	return &SecretRedactor{inner: newSecretRedactor(secrets...)}
 }
 
 // RedactString replaces all occurrences of secret variants in s with [REDACTED].

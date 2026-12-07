@@ -43,7 +43,7 @@ func (a *rotatingAuth) AuthorizeToken(_ context.Context, _, _ string) (*credserv
 
 func TestHandler_SecretReplacedBetweenChecks(t *testing.T) {
 	const (
-		tok       = "tkn_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+		tok       = "gwd_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
 		oldSecret = "cfat_old-minted-value-1111111111"
 		newSecret = "cfat_new-minted-value-2222222222"
 	)
@@ -56,9 +56,9 @@ func TestHandler_SecretReplacedBetweenChecks(t *testing.T) {
 		gotAuth = r.Header.Get("Authorization")
 		mu.Unlock()
 		// Echo the credential received and the previous one in headers and body.
-		w.Header().Set("X-Echo", r.Header.Get("Authorization")+" "+oldSecret)
+		w.Header().Set("X-Echo", r.Header.Get("Authorization")+" "+oldSecret+" "+tok)
 		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = io.WriteString(w, `{"seen":"`+r.Header.Get("Authorization")+`","old":"`+oldSecret+`"}`)
+		_, _ = io.WriteString(w, `{"seen":"`+r.Header.Get("Authorization")+`","old":"`+oldSecret+`","derived":"`+tok+`"}`)
 	}))
 	defer upstream.Close()
 
@@ -74,9 +74,9 @@ func TestHandler_SecretReplacedBetweenChecks(t *testing.T) {
 		secrets: []string{oldSecret, newSecret},
 	}
 	var logBuf bytes.Buffer
-	proxy := NewHandler(auth, testTokenFormat, auditlog.New(&logBuf, 100))
+	proxy := NewHandler(auth, auditlog.New(&logBuf, 100))
 	defer proxy.CloseIdleConnections()
-	gw := httptest.NewServer(proxy)
+	gw := httptest.NewTLSServer(proxy)
 	defer gw.Close()
 
 	req, _ := http.NewRequest(http.MethodGet, gw.URL+"/fwd/https/"+strings.TrimPrefix(origin, "https://")+"/client/v4/zones", nil)
@@ -95,7 +95,7 @@ func TestHandler_SecretReplacedBetweenChecks(t *testing.T) {
 		t.Fatalf("upstream got %q, want the final snapshot's secret", sent)
 	}
 	all := string(body) + " " + resp.Header.Get("X-Echo")
-	for _, s := range []string{oldSecret, newSecret} {
+	for _, s := range []string{oldSecret, newSecret, tok} {
 		if strings.Contains(all, s) {
 			t.Fatalf("response leaks %q: %s", s, all)
 		}

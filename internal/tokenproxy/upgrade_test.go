@@ -235,8 +235,8 @@ func TestUpgrade_EndToEnd(t *testing.T) {
 		}
 		for k, vals := range r.Header {
 			for _, v := range vals {
-				if strings.Contains(v, "tkn_") {
-					http.Error(w, "upstream saw tkn_ token in "+k, http.StatusInternalServerError)
+				if strings.Contains(v, "gwd_") {
+					http.Error(w, "upstream saw gwd_ token in "+k, http.StatusInternalServerError)
 					return
 				}
 			}
@@ -407,7 +407,7 @@ secrets:
 	defer svc.Close()
 
 	auth := &fixtureAuthority{svc: svc}
-	proxy := NewHandler(auth, testTokenFormat, log)
+	proxy := NewHandler(auth, log)
 	defer proxy.CloseIdleConnections()
 
 	agentCert, agentCA := issueGatewayTLS(t, "gateway.internal")
@@ -477,7 +477,7 @@ secrets:
 	}
 
 	// 1. WebSocket-style Upgrade (101 Switching Protocols): bytes flow both ways,
-	//    upstream sees real secret (never tkn_), extra creds stripped, pipelined bytes preserved.
+	//    upstream sees real secret (never gwd_), extra creds stripped, pipelined bytes preserved.
 	_, sessID1, grantID1, clusterTok := mintToken("cluster-api")
 	wsKey := "dGhlIHNhbXBsZSBub25jZQ=="
 	rawWSReq := fmt.Sprintf(
@@ -837,10 +837,10 @@ secrets:
 
 func TestUpgrade_SecurityEdgeCases(t *testing.T) {
 	const (
-		tokNoCA     = "tkn_CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
-		tokMismatch = "tkn_DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
-		tokBadProto = "tkn_EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"
-		tokWrongCA  = "tkn_FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
+		tokNoCA     = "gwd_CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
+		tokMismatch = "gwd_DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
+		tokBadProto = "gwd_EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"
+		tokWrongCA  = "gwd_FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
 	)
 
 	var (
@@ -918,14 +918,14 @@ func TestUpgrade_SecurityEdgeCases(t *testing.T) {
 		},
 	}
 
-	proxy := NewHandler(auth, testTokenFormat, log, WithResolver(staticResolver{
+	proxy := NewHandler(auth, log, WithResolver(staticResolver{
 		hosts: map[string][]net.IPAddr{
 			"private-rebind.example.com": {{IP: net.ParseIP("127.0.0.1")}},
 		},
 	}))
 	defer proxy.CloseIdleConnections()
 
-	gw := httptest.NewServer(proxy)
+	gw := httptest.NewServer(withTestTLSPeer(proxy))
 	defer gw.Close()
 	gwAddr := strings.TrimPrefix(gw.URL, "http://")
 
@@ -1036,7 +1036,7 @@ func TestIsWebSocketUpgrade(t *testing.T) {
 }
 
 func TestUpgrade_FakeClockRecheckExpiry(t *testing.T) {
-	const tok = "tkn_GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG"
+	const tok = "gwd_GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG"
 
 	_, origin, caPEM := startUpgradeUpstreamTLS(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rc := http.NewResponseController(w)
@@ -1083,10 +1083,10 @@ func TestUpgrade_FakeClockRecheckExpiry(t *testing.T) {
 
 	var logBuf syncBuffer
 	log := auditlog.New(&logBuf, 50)
-	proxy := NewHandler(auth, testTokenFormat, log, WithClock(clock), WithRecheckInterval(25*time.Millisecond))
+	proxy := NewHandler(auth, log, WithClock(clock), WithRecheckInterval(25*time.Millisecond))
 	defer proxy.CloseIdleConnections()
 
-	gw := httptest.NewServer(proxy)
+	gw := httptest.NewServer(withTestTLSPeer(proxy))
 	defer gw.Close()
 	gwAddr := strings.TrimPrefix(gw.URL, "http://")
 

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -72,7 +73,6 @@ type transportKey struct {
 // Handler serves the explicit reverse-proxy endpoint /fwd/https/<host[:port]>/<path>
 // for tokenized API secrets (§6a).
 type Handler struct {
-	tokenFormat     TokenFormat
 	auth            TokenAuthorizer
 	log             *auditlog.Logger
 	resolver        IPResolver
@@ -84,10 +84,9 @@ type Handler struct {
 }
 
 // NewHandler constructs a tokenized-secret forwarding handler backed by auth.
-func NewHandler(auth TokenAuthorizer, format TokenFormat, log *auditlog.Logger, opts ...Option) *Handler {
+func NewHandler(auth TokenAuthorizer, log *auditlog.Logger, opts ...Option) *Handler {
 	h := &Handler{
 		auth:            auth,
-		tokenFormat:     format,
 		log:             log,
 		resolver:        net.DefaultResolver,
 		now:             time.Now,
@@ -151,7 +150,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"reason", "invalid_query",
 			"destination", destOrigin,
 			"method", r.Method,
-			"path", upstreamPath,
 			"status", http.StatusBadRequest,
 		)
 		http.Error(w, "invalid query string", http.StatusBadRequest)
@@ -163,20 +161,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"reason", "invalid_query",
 			"destination", destOrigin,
 			"method", r.Method,
-			"path", upstreamPath,
 			"status", http.StatusBadRequest,
 		)
 		http.Error(w, "invalid query string", http.StatusBadRequest)
 		return
 	}
 
-	rawToken, tokCount := h.tokenFormat.Extract(r.Header, parsedQuery, r.URL.RawQuery)
+	rawToken, tokCount := bearer.Extract(bearer.ForwardPrefix, bearer.ForwardLength, r.Header, parsedQuery, r.URL.RawQuery)
 	if tokCount == 0 {
 		h.logWarn("token_proxy_denied",
 			"reason", "missing_token",
 			"destination", destOrigin,
 			"method", r.Method,
-			"path", upstreamPath,
 			"status", http.StatusUnauthorized,
 		)
 		http.Error(w, "missing token", http.StatusUnauthorized)
@@ -187,13 +183,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"reason", "multiple_tokens",
 			"destination", destOrigin,
 			"method", r.Method,
-			"path", upstreamPath,
 			"status", http.StatusForbidden,
 		)
 		http.Error(w, "multiple tokens in request", http.StatusForbidden)
 		return
 	}
 
+	r = r.WithContext(bearer.RequestContext(r))
+	if !bearer.PeerIP(r.Context()).IsValid() {
+		http.Error(w, "TLS peer required", http.StatusUnauthorized)
+		return
+	}
 	authRes, err := h.auth.AuthorizeToken(credservice.WithoutGrantActivity(r.Context()), rawToken, destOrigin)
 	if err != nil {
 		switch {
@@ -208,7 +208,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"destination", destOrigin,
 				"approved_destination", authRes.Destination,
 				"method", r.Method,
-				"path", upstreamPath,
 				"status", http.StatusForbidden,
 			)
 			http.Error(w, "destination mismatch", http.StatusForbidden)
@@ -217,7 +216,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"reason", "invalid_token",
 				"destination", destOrigin,
 				"method", r.Method,
-				"path", upstreamPath,
 				"status", http.StatusUnauthorized,
 			)
 			http.Error(w, "invalid token", http.StatusUnauthorized)
@@ -226,7 +224,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"reason", "access_denied",
 				"destination", destOrigin,
 				"method", r.Method,
-				"path", upstreamPath,
 				"status", http.StatusForbidden,
 			}
 			if authRes != nil {
@@ -253,7 +250,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"secret_name", authRes.SecretName,
 			"destination", destOrigin,
 			"method", r.Method,
-			"path", upstreamPath,
 			"status", http.StatusForbidden,
 		)
 		http.Error(w, "token placement rejected", http.StatusForbidden)
@@ -330,7 +326,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					"secret_name", authRes.SecretName,
 					"destination", destOrigin,
 					"method", r.Method,
-					"path", upstreamPath,
 					"status", http.StatusForbidden,
 				)
 				http.Error(w, "token not allowed in request body", http.StatusForbidden)
@@ -344,7 +339,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					"secret_name", authRes.SecretName,
 					"destination", destOrigin,
 					"method", r.Method,
-					"path", upstreamPath,
 					"status", http.StatusForbidden,
 				)
 				http.Error(w, "access denied", http.StatusForbidden)
@@ -357,7 +351,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"secret_name", authRes.SecretName,
 				"destination", destOrigin,
 				"method", r.Method,
-				"path", upstreamPath,
 				"status", http.StatusBadRequest,
 			)
 			http.Error(w, "failed to read request body", http.StatusBadRequest)
@@ -376,7 +369,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"secret_name", authRes.SecretName,
 				"destination", destOrigin,
 				"method", r.Method,
-				"path", upstreamPath,
 				"status", http.StatusForbidden,
 			)
 			http.Error(w, "upgrade not permitted", http.StatusForbidden)
@@ -390,7 +382,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"secret_name", authRes.SecretName,
 				"destination", destOrigin,
 				"method", r.Method,
-				"path", upstreamPath,
 				"status", http.StatusBadRequest,
 			)
 			http.Error(w, "only WebSocket upgrades are supported", http.StatusBadRequest)
@@ -404,7 +395,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"secret_name", authRes.SecretName,
 				"destination", destOrigin,
 				"method", r.Method,
-				"path", upstreamPath,
 				"status", http.StatusHTTPVersionNotSupported,
 			)
 			http.Error(w, "upgrade requires HTTP/1.1", http.StatusHTTPVersionNotSupported)
@@ -427,7 +417,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"secret_name", authRes.SecretName,
 				"destination", destOrigin,
 				"method", r.Method,
-				"path", upstreamPath,
 				"status", http.StatusUnauthorized,
 			)
 			http.Error(w, "invalid token", http.StatusUnauthorized)
@@ -439,14 +428,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"secret_name", authRes.SecretName,
 				"destination", destOrigin,
 				"method", r.Method,
-				"path", upstreamPath,
 				"status", http.StatusForbidden,
 			)
 			http.Error(w, "access denied", http.StatusForbidden)
 		}
 		return
 	}
-	if grantRevoked.Load() || isGrantEnded(recheckRes) {
+	if grantRevoked.Load() || !sameBacking(authRes, recheckRes) {
 		h.logWarn("token_proxy_denied",
 			"reason", "grant_ended",
 			"session", authRes.SessionID,
@@ -454,7 +442,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"secret_name", authRes.SecretName,
 			"destination", destOrigin,
 			"method", r.Method,
-			"path", upstreamPath,
 			"status", http.StatusForbidden,
 		)
 		http.Error(w, "access denied", http.StatusForbidden)
@@ -468,7 +455,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"secret_name", authRes.SecretName,
 			"destination", destOrigin,
 			"method", r.Method,
-			"path", upstreamPath,
 			"protocol", webSocketProtocol,
 			"status", http.StatusForbidden,
 		)
@@ -489,7 +475,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"secret_name", authRes.SecretName,
 			"destination", destOrigin,
 			"method", r.Method,
-			"path", upstreamPath,
 			"status", http.StatusForbidden,
 		)
 		http.Error(w, "token placement rejected", http.StatusForbidden)
@@ -515,7 +500,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"secret_name", authRes.SecretName,
 			"destination", destOrigin,
 			"method", r.Method,
-			"path", upstreamPath,
 			"status", http.StatusBadRequest,
 		)
 		http.Error(w, "invalid upstream request", http.StatusBadRequest)
@@ -559,13 +543,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"secret_name", authRes.SecretName,
 			"destination", destOrigin,
 			"method", r.Method,
-			"path", upstreamPath,
 			"status", http.StatusInternalServerError,
 		)
 		http.Error(w, "upstream configuration error", http.StatusInternalServerError)
 		return
 	}
 
+	if grantRevoked.Load() || isGrantEnded(authRes) {
+		http.Error(w, "access denied", http.StatusForbidden)
+		return
+	}
 	// RoundTrip never follows redirects; 3xx responses are returned as-is.
 	resp, err := tr.RoundTrip(outReq)
 	if err != nil {
@@ -577,7 +564,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"secret_name", authRes.SecretName,
 				"destination", destOrigin,
 				"method", r.Method,
-				"path", upstreamPath,
 				"status", http.StatusForbidden,
 			)
 			http.Error(w, "token not allowed in request body", http.StatusForbidden)
@@ -591,7 +577,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"secret_name", authRes.SecretName,
 				"destination", destOrigin,
 				"method", r.Method,
-				"path", upstreamPath,
 				"status", http.StatusForbidden,
 			)
 			http.Error(w, "destination address is not public", http.StatusForbidden)
@@ -605,7 +590,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"secret_name", authRes.SecretName,
 				"destination", destOrigin,
 				"method", r.Method,
-				"path", upstreamPath,
 				"status", http.StatusForbidden,
 			)
 			http.Error(w, "access denied", http.StatusForbidden)
@@ -620,7 +604,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"secret_name", authRes.SecretName,
 			"destination", destOrigin,
 			"method", r.Method,
-			"path", upstreamPath,
 			"status", http.StatusBadGateway,
 		)
 		http.Error(w, "upstream request failed", http.StatusBadGateway)
@@ -649,7 +632,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"secret_name", authRes.SecretName,
 			"destination", destOrigin,
 			"method", r.Method,
-			"path", upstreamPath,
 			"status", http.StatusForbidden,
 		)
 		http.Error(w, "token not allowed in request body", http.StatusForbidden)
@@ -664,7 +646,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"secret_name", authRes.SecretName,
 			"destination", destOrigin,
 			"method", r.Method,
-			"path", upstreamPath,
 			"status", http.StatusBadGateway,
 		)
 		http.Error(w, "upstream partial response not allowed", http.StatusBadGateway)
@@ -684,7 +665,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"secret_name", authRes.SecretName,
 			"destination", destOrigin,
 			"method", r.Method,
-			"path", upstreamPath,
 			"status", http.StatusBadGateway,
 		)
 		http.Error(w, "unsupported upstream content encoding", http.StatusBadGateway)
@@ -693,7 +673,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	defer body.Close()
 
-	redactor := newSecretRedactor(authRes.SecretValue, firstSecret)
+	redactor := newSecretRedactor(authRes.SecretValue, firstSecret, rawToken)
 	if authRes.OnUpstreamStatus != nil {
 		authRes.OnUpstreamStatus(resp.StatusCode)
 	}
@@ -707,14 +687,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"secret_name", authRes.SecretName,
 				"destination", destOrigin,
 				"method", r.Method,
-				"path", upstreamPath,
 				"status", http.StatusBadGateway,
 			)
 			http.Error(w, "unexpected protocol upgrade from upstream", http.StatusBadGateway)
 			return
 		}
 		stopGrantWatch()
-		h.handleUpgradeResponse(w, r, resp, rawToken, destOrigin, upstreamPath, authRes, redactor)
+		h.handleUpgradeResponse(w, r, resp, rawToken, destOrigin, authRes, redactor)
 		return
 	}
 
@@ -726,7 +705,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"secret_name", authRes.SecretName,
 			"destination", destOrigin,
 			"method", r.Method,
-			"path", upstreamPath,
 			"status", http.StatusForbidden,
 		)
 		http.Error(w, "access denied", http.StatusForbidden)
@@ -739,7 +717,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"secret_name", authRes.SecretName,
 		"destination", destOrigin,
 		"method", r.Method,
-		"path", upstreamPath,
 		"status", resp.StatusCode,
 	)
 
@@ -757,7 +734,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"secret_name", authRes.SecretName,
 			"destination", destOrigin,
 			"method", r.Method,
-			"path", upstreamPath,
 			"location", "headers",
 		)
 	}
@@ -768,14 +744,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Streaming redaction may alter body length; let net/http frame via chunking.
 		w.Header().Del("Content-Length")
 	}
+	if grantRevoked.Load() || isGrantEnded(authRes) {
+		clear(w.Header())
+		http.Error(w, "access denied", http.StatusForbidden)
+		return
+	}
 	w.WriteHeader(resp.StatusCode)
-	_ = rc.Flush()
 
 	// The transport may still be reading the client's upload, holding the
 	// request body's lock while it waits for more bytes. Interrupt that read
 	// too, or the abort would wait for the client in the deferred
 	// scanner.Close.
 	setOnRevoke(func() {
+		_ = rc.SetWriteDeadline(time.Now())
 		_ = resp.Body.Close()
 		if scanner != nil {
 			_ = rc.SetReadDeadline(time.Now())
@@ -783,6 +764,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	})
 	defer setOnRevoke(nil)
+	_ = rc.Flush()
 
 	stream := newStreamRedactor(redactor)
 	defer stream.Clear()
@@ -799,7 +781,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"secret_name", authRes.SecretName,
 				"destination", destOrigin,
 				"method", r.Method,
-				"path", upstreamPath,
 			)
 			abortResponse()
 		}
@@ -813,7 +794,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					"secret_name", authRes.SecretName,
 					"destination", destOrigin,
 					"method", r.Method,
-					"path", upstreamPath,
 				)
 				abortResponse()
 			}
@@ -827,7 +807,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					"secret_name", authRes.SecretName,
 					"destination", destOrigin,
 					"method", r.Method,
-					"path", upstreamPath,
 					"location", "body",
 				)
 			}
@@ -851,7 +830,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					"secret_name", authRes.SecretName,
 					"destination", destOrigin,
 					"method", r.Method,
-					"path", upstreamPath,
 				)
 			}
 			abortResponse()
@@ -872,7 +850,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"secret_name", authRes.SecretName,
 				"destination", destOrigin,
 				"method", r.Method,
-				"path", upstreamPath,
 				"location", "body",
 			)
 		}
@@ -923,80 +900,7 @@ func parseForwardPath(u *url.URL) (destOrigin, destHost, upstreamPath, rawUpstre
 	return destOrigin, destHost, upstreamPath, rawUpstreamPath, nil
 }
 
-// TokenFormat describes the opaque credential matched by a proxy adapter.
-type TokenFormat struct {
-	Prefix string
-	Length int
-}
-
-// Extract scans headers and query parameters. It returns the sole distinct
-// credential and its count, capped at two.
-func (format TokenFormat) Extract(hdr http.Header, parsedQuery url.Values, rawQuery string) (token string, distinctCount int) {
-	if format.Prefix == "" || format.Length <= len(format.Prefix) {
-		return "", 0
-	}
-	seen := make(map[string]struct{}, 2)
-	scan := func(s string) {
-		for offset := 0; offset < len(s); {
-			idx := strings.Index(s[offset:], format.Prefix)
-			if idx < 0 {
-				return
-			}
-			start := offset + idx
-			if start+format.Length <= len(s) {
-				cand := s[start : start+format.Length]
-				if isBase64URL(cand[len(format.Prefix):]) {
-					seen[cand] = struct{}{}
-					if len(seen) > 1 {
-						return
-					}
-				}
-			}
-			offset = start + len(format.Prefix)
-		}
-	}
-	for k, vals := range hdr {
-		scan(k)
-		for _, v := range vals {
-			scan(v)
-		}
-		if len(seen) > 1 {
-			return "", 2
-		}
-	}
-	scan(rawQuery)
-	for k, vals := range parsedQuery {
-		scan(k)
-		for _, v := range vals {
-			scan(v)
-		}
-		if len(seen) > 1 {
-			return "", 2
-		}
-	}
-	for tok := range seen {
-		return tok, 1
-	}
-	return "", 0
-}
-
-func isBase64URL(s string) bool {
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
-			continue
-		}
-		return false
-	}
-	return true
-}
-
 func substituteAndCheckNoLeak(r *http.Request, parsedQuery url.Values, rawToken string, auth *credservice.TokenAuthResult) (headerKey, headerVal, denyReason string) {
-	// Token must never appear in the URL path.
-	if strings.Contains(r.URL.Path, rawToken) || strings.Contains(r.URL.RawPath, rawToken) {
-		return "", "", "token_leakage"
-	}
-
 	canonKey, format, err := secretpolicy.ParseInjectHeader(auth.Inject.Header)
 	if err != nil {
 		return "", "", "invalid_inject_format"
@@ -1008,37 +912,8 @@ func substituteAndCheckNoLeak(r *http.Request, parsedQuery url.Values, rawToken 
 	expectedVal := prefix + rawToken + suffix
 	realVal := prefix + auth.SecretValue + suffix
 
-	vals := r.Header[canonKey]
-	if len(vals) != 1 || vals[0] != expectedVal {
-		return "", "", "token_misplaced"
-	}
-	// Ensure token appears in no other header name or value.
-	for k, hvals := range r.Header {
-		if strings.Contains(k, rawToken) {
-			return "", "", "token_leakage"
-		}
-		for i, v := range hvals {
-			if k == canonKey && i == 0 {
-				continue
-			}
-			if strings.Contains(v, rawToken) {
-				return "", "", "token_leakage"
-			}
-		}
-	}
-	// Ensure token appears nowhere in the query string.
-	if strings.Contains(r.URL.RawQuery, rawToken) {
-		return "", "", "token_leakage"
-	}
-	for k, qvals := range parsedQuery {
-		if strings.Contains(k, rawToken) {
-			return "", "", "token_leakage"
-		}
-		for _, v := range qvals {
-			if strings.Contains(v, rawToken) {
-				return "", "", "token_leakage"
-			}
-		}
+	if reason := bearer.CheckPlacement(r, parsedQuery, rawToken, canonKey, expectedVal); reason != "" {
+		return "", "", reason
 	}
 	return canonKey, realVal, ""
 }

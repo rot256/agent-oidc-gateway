@@ -349,14 +349,14 @@ func (b *syncBuffer) String() string {
 }
 
 var (
-	reTokenGWC = regexp.MustCompile(`gwc_[A-Za-z0-9_-]{8,}`)
-	reTokenCF  = regexp.MustCompile(`cfat_[A-Za-z0-9_-]{8,}`)
-	reAgeKey   = regexp.MustCompile(`AGE-SECRET-KEY-[A-Z0-9]+`)
-	rePEMBlock = regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z0-9-]+ )*PRIVATE KEY-----.*?-----END (?:[A-Z0-9-]+ )*PRIVATE KEY-----`)
+	reGatewayBearer = regexp.MustCompile(`(gwc|gwd|gwh)_[A-Za-z0-9_-]{8,}`)
+	reTokenCF       = regexp.MustCompile(`cfat_[A-Za-z0-9_-]{8,}`)
+	reAgeKey        = regexp.MustCompile(`AGE-SECRET-KEY-[A-Z0-9]+`)
+	rePEMBlock      = regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z0-9-]+ )*PRIVATE KEY-----.*?-----END (?:[A-Z0-9-]+ )*PRIVATE KEY-----`)
 )
 
 func scrubSecrets(raw string, extras ...string) string {
-	out := reTokenGWC.ReplaceAllString(raw, "gwc_[REDACTED]")
+	out := reGatewayBearer.ReplaceAllString(raw, "${1}_[REDACTED]")
 	out = reTokenCF.ReplaceAllString(out, "cfat_[REDACTED]")
 	out = reAgeKey.ReplaceAllString(out, "AGE-SECRET-KEY-[REDACTED]")
 	out = rePEMBlock.ReplaceAllString(out, "[REDACTED PRIVATE KEY]")
@@ -368,6 +368,17 @@ func scrubSecrets(raw string, extras ...string) string {
 		}
 	}
 	return out
+}
+
+func TestScrubSecretsRedactsDerivedBearers(t *testing.T) {
+	for prefix, size := range map[string]int{"gwd_": 43, "gwh_": 60} {
+		token := prefix + strings.Repeat("a", size-2) + "-_"
+		raw := "header=Bearer " + token + " path=/" + token + " body=\"" + token + "\""
+		want := strings.ReplaceAll(raw, token, prefix+"[REDACTED]")
+		if got := scrubSecrets(raw); got != want {
+			t.Errorf("%s fixture was not scrubbed: %q", prefix, got)
+		}
+	}
 }
 
 func TestScrubSecretsRedactsPrivateKeyPEM(t *testing.T) {

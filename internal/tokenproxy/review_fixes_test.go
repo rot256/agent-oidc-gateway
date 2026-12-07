@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	reviewTok    = "tkn_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+	reviewTok    = "gwd_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
 	reviewSecret = "REAL/SECRET+do=not&leak-12345"
 )
 
@@ -50,14 +50,14 @@ func TestResponseRedaction_RedirectLocationHeader(t *testing.T) {
 			UpstreamCA:  caPEM,
 		},
 	}}
-	h := NewHandler(auth, testTokenFormat, log)
+	h := NewHandler(auth, log)
 	defer h.CloseIdleConnections()
 
 	host := strings.TrimPrefix(origin, "https://")
 	req := httptest.NewRequest(http.MethodGet, "/fwd/https/"+host+"/v1/models", nil)
 	req.Header.Set("Authorization", "Bearer "+reviewTok)
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
+	withTestTLSPeer(h).ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusTemporaryRedirect {
 		t.Fatalf("expected 307 redirect, got %d", rec.Code)
@@ -101,7 +101,7 @@ func TestRefuseTRACEAndCONNECT(t *testing.T) {
 			UpstreamCA:  caPEM,
 		},
 	}}
-	h := NewHandler(auth, testTokenFormat, log)
+	h := NewHandler(auth, log)
 	defer h.CloseIdleConnections()
 
 	host := strings.TrimPrefix(origin, "https://")
@@ -109,7 +109,7 @@ func TestRefuseTRACEAndCONNECT(t *testing.T) {
 		req := httptest.NewRequest(method, "/fwd/https/"+host+"/", nil)
 		req.Header.Set("Authorization", "Bearer "+reviewTok)
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
+		withTestTLSPeer(h).ServeHTTP(rec, req)
 		if rec.Code != http.StatusMethodNotAllowed {
 			t.Fatalf("%s status = %d, want 405", method, rec.Code)
 		}
@@ -227,9 +227,9 @@ func TestResponseRedaction_HeadersTrailersAndStreamedBodyAllEncodings(t *testing
 			UpstreamCA:  caPEM,
 		},
 	}}
-	proxy := NewHandler(auth, testTokenFormat, log)
+	proxy := NewHandler(auth, log)
 	defer proxy.CloseIdleConnections()
-	gw := httptest.NewServer(proxy)
+	gw := httptest.NewServer(withTestTLSPeer(proxy))
 	defer gw.Close()
 	host := strings.TrimPrefix(origin, "https://")
 
@@ -406,9 +406,9 @@ func TestRevocationStopsInFlightStream(t *testing.T) {
 	defer svc.Close()
 
 	auth := &fixtureAuthority{svc: svc}
-	proxy := NewHandler(auth, testTokenFormat, log)
+	proxy := NewHandler(auth, log)
 	defer proxy.CloseIdleConnections()
-	front := httptest.NewServer(proxy)
+	front := httptest.NewServer(withTestTLSPeer(proxy))
 	defer front.Close()
 
 	ctx := context.Background()
@@ -579,9 +579,9 @@ func TestRevocationDuringPreScanPreventsUpstreamDial(t *testing.T) {
 		t.Fatalf("RequestAccess: err=%v res=%+v", err, reqRes)
 	}
 	tok := auth.bind(identity, "upload-api", origin)
-	proxy := NewHandler(auth, testTokenFormat, log)
+	proxy := NewHandler(auth, log)
 	defer proxy.CloseIdleConnections()
-	front := httptest.NewServer(proxy)
+	front := httptest.NewServer(withTestTLSPeer(proxy))
 	defer front.Close()
 	host := strings.TrimPrefix(origin, "https://")
 

@@ -2,7 +2,9 @@ package tokenproxy
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
+	"net/http"
 	"sync"
 	"testing"
 
@@ -38,7 +40,7 @@ func (a *fixtureAuthority) bind(identity credservice.Identity, secret, origin st
 	if a.grants == nil {
 		a.grants = make(map[string]fixtureGrant)
 	}
-	token := fmt.Sprintf("tkn_%043d", len(a.grants))
+	token := fmt.Sprintf("gwd_%043d", len(a.grants))
 	a.grants[token] = fixtureGrant{identity: identity, pair: grants.Pair{
 		Permission: "token:use",
 		Target:     grants.Target{Kind: grants.TargetDestination, Secret: secret, Destination: origin},
@@ -69,3 +71,17 @@ func (a *fixtureAuthority) AuthorizeToken(ctx context.Context, token, destinatio
 }
 
 func (a *fixtureAuthority) IsLocked() bool { return a.svc.IsLocked() }
+
+// Supply the inbound TLS metadata in tests that exercise the handler over
+// a recorder or use raw HTTP to control the transport.
+func withTestTLSPeer(next http.Handler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil {
+			r.TLS = &tls.ConnectionState{}
+		}
+		if r.RemoteAddr == "" {
+			r.RemoteAddr = "127.0.0.1:12345"
+		}
+		next.ServeHTTP(w, r)
+	}
+}

@@ -336,7 +336,7 @@ func (n *nullWriter) WriteHeader(c int)           { n.code = c }
 
 func (h *testHarness) serve(r *http.Request) *nullWriter {
 	w := &nullWriter{h: http.Header{}}
-	h.proxy.ServeHTTP(w, r)
+	withTestTLSPeer(h.proxy).ServeHTTP(w, r)
 	return w
 }
 

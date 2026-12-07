@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 )
 
 // Entry is a single sanitized audit log record kept in the rolling in-memory tail
@@ -194,8 +196,8 @@ func scrubJSONValue(value any) any {
 
 func looksLikeSecret(v string) bool {
 	return strings.Contains(v, "gwc_") ||
-		strings.Contains(v, "gwd_") ||
-		strings.Contains(v, "gwh_") ||
+		strings.Contains(v, bearer.ForwardPrefix) ||
+		strings.Contains(v, bearer.HetznerPrefix) ||
 		strings.Contains(v, "ghp_") ||
 		strings.Contains(v, "gho_") ||
 		strings.Contains(v, "ghu_") ||

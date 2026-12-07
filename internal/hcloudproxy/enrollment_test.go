@@ -2,8 +2,10 @@ package hcloudproxy
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -11,10 +13,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
-	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy"
 )
-
-var testTokenFormat = tokenproxy.TokenFormat{Prefix: "tkn_", Length: 47}
 
 type testBinding struct {
 	identity credservice.Identity
@@ -46,7 +45,7 @@ func (a *testAuthorizer) bind(identity credservice.Identity, pair credservice.Pa
 	if a.bindings == nil {
 		a.bindings = make(map[string]testBinding)
 	}
-	token := fmt.Sprintf("tkn_%043d", len(a.bindings))
+	token := fmt.Sprintf("gwh_%060d", len(a.bindings))
 	a.bindings[token] = testBinding{identity: identity, project: project}
 	return token
 }
@@ -72,3 +71,17 @@ func (a *testAuthorizer) AuthorizeHetznerToken(_ context.Context, token, project
 }
 
 func (a *testAuthorizer) IsLocked() bool { return a.svc.IsLocked() }
+
+// Supply the inbound TLS metadata in tests that exercise the handler over
+// a recorder or use raw HTTP to control the transport.
+func withTestTLSPeer(next http.Handler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil {
+			r.TLS = &tls.ConnectionState{}
+		}
+		if r.RemoteAddr == "" {
+			r.RemoteAddr = "127.0.0.1:12345"
+		}
+		next.ServeHTTP(w, r)
+	}
+}

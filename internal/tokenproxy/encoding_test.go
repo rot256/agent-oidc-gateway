@@ -35,14 +35,14 @@ func encodingProxyLog(t *testing.T, logw io.Writer, handler http.HandlerFunc) (g
 			UpstreamCA:  caPEM,
 		},
 	}}
-	proxy := NewHandler(auth, testTokenFormat, auditlog.New(logw, 10))
+	proxy := NewHandler(auth, auditlog.New(logw, 10))
 	t.Cleanup(proxy.CloseIdleConnections)
-	gw = httptest.NewServer(proxy)
+	gw = httptest.NewServer(withTestTLSPeer(proxy))
 	t.Cleanup(gw.Close)
 	return gw, strings.TrimPrefix(origin, "https://")
 }
 
-const encTok = "tkn_CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
+const encTok = "gwd_CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
 
 // rawClient does not decode responses, so the test sees exactly what the
 // proxy sent.

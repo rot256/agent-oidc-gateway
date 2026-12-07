@@ -61,12 +61,12 @@ func startStreamingUpstream(t *testing.T, truncate bool) *streamingUpstream {
 // newStreamingFront serves the proxy over real HTTP/1.
 func newStreamingFront(t *testing.T, h *testHarness, up *streamingUpstream) *httptest.Server {
 	t.Helper()
-	proxy := NewHandler(h.auth, testTokenFormat, auditlog.New(io.Discard, 100),
+	proxy := NewHandler(h.auth, auditlog.New(io.Discard, 100),
 		WithCloudBaseURL(up.srv.URL+"/v1"),
 		WithUpstreamCA(up.caPEM),
 	)
 	t.Cleanup(proxy.CloseIdleConnections)
-	front := httptest.NewServer(proxy)
+	front := httptest.NewServer(withTestTLSPeer(proxy))
 	t.Cleanup(front.Close)
 	return front
 }

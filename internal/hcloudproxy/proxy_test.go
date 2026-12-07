@@ -172,7 +172,7 @@ func newTestHarnessWithConfig(t *testing.T, stagingAgentLabelKeys []string, adju
 	t.Cleanup(func() { _ = svc.Close() })
 
 	auth := &testAuthorizer{svc: svc}
-	proxy := NewHandler(auth, testTokenFormat, log,
+	proxy := NewHandler(auth, log,
 		WithCloudBaseURL(api.cloudBaseURL()),
 		WithHetznerBaseURL(api.hetznerBaseURL()),
 		WithUpstreamCA(api.caPEM),
@@ -219,7 +219,7 @@ func (h *testHarness) do(method, path, token, body string) *httptest.ResponseRec
 		req.Header.Set("Content-Type", "application/json")
 	}
 	rec := httptest.NewRecorder()
-	h.proxy.ServeHTTP(rec, req)
+	withTestTLSPeer(h.proxy).ServeHTTP(rec, req)
 	return rec
 }
 
@@ -589,7 +589,7 @@ func TestUnknownRoutesDuplicateJSONAndProjectIsolation(t *testing.T) {
 	h := newTestHarness(t)
 	stagingTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging"})
 	prodTok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "prod"})
-	secretTok, _, _ := h.grantToken(credservice.PairInput{Permission: "token:use", Target: "other-api@https://api.example.com"})
+	secretTok := "gwd_" + strings.Repeat("s", 43)
 
 	// Unknown route & traversal refused.
 	h.api.resetRequests()
@@ -728,12 +728,13 @@ func TestResponseScrubbingAndAuditLogging(t *testing.T) {
 	h.api.mu.Unlock()
 
 	tok, sessID, grantID := h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "staging"})
+	h.api.seed("staging", "/servers", 10, tok, nil, nil)
 	rec := h.do(http.MethodGet, "/hcloud/staging/v1/servers/10", tok, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /servers/10 = %d, want 200", rec.Code)
 	}
-	if strings.Contains(rec.Body.String(), testStagingToken) {
-		t.Errorf("upstream project token leaked in response body: %s", rec.Body.String())
+	if strings.Contains(rec.Body.String(), testStagingToken) || strings.Contains(rec.Body.String(), tok) {
+		t.Errorf("credential leaked in response body: %s", rec.Body.String())
 	}
 	if !strings.Contains(rec.Body.String(), "[REDACTED]") {
 		t.Errorf("expected [REDACTED] in response body, got: %s", rec.Body.String())
@@ -768,7 +769,7 @@ func TestProxyDisallowsByteRanges(t *testing.T) {
 	req.Header.Set("Range", "bytes=0-1")
 	req.Header.Set("If-Range", `"example"`)
 	rec := httptest.NewRecorder()
-	h.proxy.ServeHTTP(rec, req)
+	withTestTLSPeer(h.proxy).ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadGateway || rec.Header().Get("X-Upstream") != "" || rec.Body.String() != "upstream partial response not allowed\n" {
 		t.Fatalf("unexpected response: %d %v %q", rec.Code, rec.Header(), rec.Body.String())
 	}

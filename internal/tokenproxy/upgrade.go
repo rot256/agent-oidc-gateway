@@ -68,14 +68,24 @@ func grantDoneChans(authRes *credservice.TokenAuthResult) (ctxDone, grantDone <-
 
 func isGrantEnded(authRes *credservice.TokenAuthResult) bool {
 	ctxDone, grantDone := grantDoneChans(authRes)
-	return isClosed(ctxDone) || isClosed(grantDone)
+	return authRes == nil || isClosed(ctxDone) || isClosed(grantDone)
+}
+
+// A running operation must keep its selected backing and token lifetime.
+func sameBacking(initial, next *credservice.TokenAuthResult) bool {
+	if isGrantEnded(initial) || isGrantEnded(next) || initial.SessionID != next.SessionID || initial.GrantID != next.GrantID {
+		return false
+	}
+	initialToken, initialGrant := grantDoneChans(initial)
+	nextToken, nextGrant := grantDoneChans(next)
+	return initialToken == nextToken && initialGrant == nextGrant
 }
 
 func (h *Handler) handleUpgradeResponse(
 	w http.ResponseWriter,
 	r *http.Request,
 	resp *http.Response,
-	rawToken, destOrigin, upstreamPath string,
+	rawToken, destOrigin string,
 	authRes *credservice.TokenAuthResult,
 	redactor *secretRedactor,
 ) {
@@ -87,7 +97,6 @@ func (h *Handler) handleUpgradeResponse(
 			"secret_name", authRes.SecretName,
 			"destination", destOrigin,
 			"method", r.Method,
-			"path", upstreamPath,
 			"status", http.StatusBadGateway,
 		)
 		http.Error(w, "invalid upstream upgrade response", http.StatusBadGateway)
@@ -103,7 +112,6 @@ func (h *Handler) handleUpgradeResponse(
 			"secret_name", authRes.SecretName,
 			"destination", destOrigin,
 			"method", r.Method,
-			"path", upstreamPath,
 			"protocol", webSocketProtocol,
 			"status", http.StatusBadGateway,
 		)
@@ -119,7 +127,6 @@ func (h *Handler) handleUpgradeResponse(
 			"secret_name", authRes.SecretName,
 			"destination", destOrigin,
 			"method", r.Method,
-			"path", upstreamPath,
 			"protocol", webSocketProtocol,
 			"status", http.StatusForbidden,
 		)
@@ -137,7 +144,6 @@ func (h *Handler) handleUpgradeResponse(
 			"secret_name", authRes.SecretName,
 			"destination", destOrigin,
 			"method", r.Method,
-			"path", upstreamPath,
 			"protocol", webSocketProtocol,
 			"status", http.StatusBadGateway,
 		)
@@ -169,7 +175,6 @@ func (h *Handler) handleUpgradeResponse(
 			"secret_name", authRes.SecretName,
 			"destination", destOrigin,
 			"method", r.Method,
-			"path", upstreamPath,
 			"location", "headers",
 		)
 	}
@@ -181,6 +186,11 @@ func (h *Handler) handleUpgradeResponse(
 		ProtoMajor: 1,
 		ProtoMinor: 1,
 		Header:     outHdr,
+	}
+	if isGrantEnded(authRes) {
+		_ = clientConn.Close()
+		_ = backConn.Close()
+		return
 	}
 	if err := clientResp.Write(brw); err != nil {
 		_ = clientConn.Close()
@@ -200,12 +210,11 @@ func (h *Handler) handleUpgradeResponse(
 		"secret_name", authRes.SecretName,
 		"destination", destOrigin,
 		"method", r.Method,
-		"path", upstreamPath,
 		"protocol", webSocketProtocol,
 		"status", http.StatusSwitchingProtocols,
 	)
 
-	spliceCtx, cancelSplice := context.WithCancel(context.Background())
+	spliceCtx, cancelSplice := context.WithCancel(context.WithoutCancel(r.Context()))
 
 	var (
 		closeOnce   sync.Once
@@ -268,7 +277,6 @@ func (h *Handler) handleUpgradeResponse(
 				"secret_name", authRes.SecretName,
 				"destination", destOrigin,
 				"method", r.Method,
-				"path", upstreamPath,
 				"location", "upgrade_stream",
 			)
 		})
@@ -313,7 +321,6 @@ func (h *Handler) handleUpgradeResponse(
 		"secret_name", authRes.SecretName,
 		"destination", destOrigin,
 		"method", r.Method,
-		"path", upstreamPath,
 		"protocol", webSocketProtocol,
 		"duration_ms", dur.Milliseconds(),
 		"bytes_in", bytesIn,
@@ -381,8 +388,12 @@ func (h *Handler) watchGrant(
 			return
 		case <-expC:
 			next, err := h.auth.AuthorizeToken(credservice.WithoutGrantActivity(ctx), rawToken, destOrigin)
-			if err != nil || (requireUpgrade && !next.Upgrade) {
+			if err != nil || next == nil || (requireUpgrade && !next.Upgrade) {
 				onEnd("grant_expired")
+				return
+			}
+			if !sameBacking(current, next) {
+				onEnd("grant_ended")
 				return
 			}
 			if !next.ExpiresAt.IsZero() && !next.ExpiresAt.After(current.ExpiresAt) {
@@ -404,8 +415,12 @@ func (h *Handler) watchGrant(
 		case <-recheckTicker.C:
 			stopExp()
 			next, err := h.auth.AuthorizeToken(credservice.WithoutGrantActivity(ctx), rawToken, destOrigin)
-			if err != nil || (requireUpgrade && !next.Upgrade) {
+			if err != nil || next == nil || (requireUpgrade && !next.Upgrade) {
 				onEnd("grant_expired")
+				return
+			}
+			if !sameBacking(current, next) {
+				onEnd("grant_ended")
 				return
 			}
 			current = next

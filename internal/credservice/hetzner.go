@@ -113,24 +113,7 @@ func (m *Manager) AuthorizeHetzner(identity Identity, project string) (*hetznerp
 		if current, err := c.slotForIdentityLocked(identity, now); err != nil || current != s || len(used) == 0 {
 			return nil, false
 		}
-		for _, pair := range used {
-			if !slices.ContainsFunc(backing[pair], func(g *grantState) bool {
-				return c.isGrantLiveLocked(g, now)
-			}) {
-				return nil, false
-			}
-		}
-		for effective, candidates := range backing {
-			if !slices.ContainsFunc(used, func(pair grants.Pair) bool { return grants.Covers(effective, pair) }) {
-				continue
-			}
-			for _, g := range candidates {
-				if c.isGrantLiveLocked(g, now) {
-					g.use(s, now)
-				}
-			}
-		}
-		var contexts []context.Context
+		var selected []*grantState
 		for _, pair := range used {
 			var best *grantState
 			for _, g := range backing[pair] {
@@ -138,9 +121,17 @@ func (m *Manager) AuthorizeHetzner(identity Identity, project string) (*hetznerp
 					best = g
 				}
 			}
-			if !slices.Contains(contexts, best.ctx) {
-				contexts = append(contexts, best.ctx)
+			if best == nil {
+				return nil, false
 			}
+			if !slices.Contains(selected, best) {
+				selected = append(selected, best)
+			}
+		}
+		contexts := make([]context.Context, 0, len(selected))
+		for _, g := range selected {
+			g.use(s, now)
+			contexts = append(contexts, g.ctx)
 		}
 		return contexts, true
 	}

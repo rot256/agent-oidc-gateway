@@ -27,10 +27,8 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
-const tokenPrefix = "tkn_"
+const tokenPrefix = "gwd_"
 const tokenLength = 47
-
-var testTokenFormat = TokenFormat{Prefix: tokenPrefix, Length: tokenLength}
 
 func TestIsPublicIP(t *testing.T) {
 	cases := []struct {
@@ -97,7 +95,7 @@ func (r *oneByteReader) Read(p []byte) (int, error) {
 func (r *oneByteReader) Close() error { return nil }
 
 func TestTokenScanReader_StreamingBoundaryAndLargeBody(t *testing.T) {
-	tok := "tkn_0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"
+	tok := "gwd_0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"
 	if len(tok) != tokenLength {
 		t.Fatalf("test token len = %d, want %d", len(tok), tokenLength)
 	}
@@ -157,7 +155,7 @@ func TestTokenScanReader_StreamingBoundaryAndLargeBody(t *testing.T) {
 	if emitted.Len() > preScanLimit-10 {
 		t.Fatalf("emitted %d bytes, which could include token bytes starting at %d", emitted.Len(), preScanLimit-10)
 	}
-	if strings.Contains(emitted.String(), "tkn_") {
+	if strings.Contains(emitted.String(), "gwd_") {
 		t.Fatalf("emitted output leaked token prefix")
 	}
 }
@@ -267,7 +265,7 @@ func startTLSServerWithCA(t *testing.T, handler http.Handler) (srv *httptest.Ser
 
 func TestHandler_HeaderInjection_LargeStreamingBody_AndNoSecretLogOnError(t *testing.T) {
 	const (
-		tok        = "tkn_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+		tok        = "gwd_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 		realSecret = "super-real-header-secret-999"
 	)
 
@@ -319,9 +317,9 @@ func TestHandler_HeaderInjection_LargeStreamingBody_AndNoSecretLogOnError(t *tes
 		},
 	}
 
-	proxy := NewHandler(auth, testTokenFormat, log)
+	proxy := NewHandler(auth, log)
 	defer proxy.CloseIdleConnections()
-	gw := httptest.NewServer(proxy)
+	gw := httptest.NewServer(withTestTLSPeer(proxy))
 	defer gw.Close()
 
 	hostPort := strings.TrimPrefix(origin, "https://")
@@ -439,7 +437,7 @@ func TestHandler_HeaderInjection_LargeStreamingBody_AndNoSecretLogOnError(t *tes
 }
 
 func TestHandler_RefusesPrivateAndRebindingAddressesWithoutCA(t *testing.T) {
-	const tok = "tkn_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+	const tok = "gwd_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
 	_, origin, _ := startTLSServerWithCA(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		t.Errorf("upstream should never be reached for unlisted private address")
 		w.WriteHeader(http.StatusOK)
@@ -464,13 +462,13 @@ func TestHandler_RefusesPrivateAndRebindingAddressesWithoutCA(t *testing.T) {
 		},
 	}
 
-	proxy := NewHandler(auth, testTokenFormat, log, WithResolver(staticResolver{
+	proxy := NewHandler(auth, log, WithResolver(staticResolver{
 		hosts: map[string][]net.IPAddr{
 			"rebind.example.com": {{IP: net.ParseIP("127.0.0.1")}},
 		},
 	}))
 	defer proxy.CloseIdleConnections()
-	gw := httptest.NewServer(proxy)
+	gw := httptest.NewServer(withTestTLSPeer(proxy))
 	defer gw.Close()
 
 	req, _ := http.NewRequest(http.MethodGet, gw.URL+"/fwd/https/rebind.example.com:"+port+"/v1/models", nil)
@@ -501,7 +499,7 @@ func TestHandler_RefusesPrivateAndRebindingAddressesWithoutCA(t *testing.T) {
 }
 
 func TestHandlerDisallowsByteRanges(t *testing.T) {
-	const tok = "tkn_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	const tok = "gwd_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 	for _, tc := range []struct {
 		name       string
 		status     int
@@ -533,7 +531,7 @@ func TestHandlerDisallowsByteRanges(t *testing.T) {
 					UpstreamCA:  caPEM,
 				},
 			}}
-			proxy := NewHandler(auth, testTokenFormat, nil)
+			proxy := NewHandler(auth, nil)
 			defer proxy.CloseIdleConnections()
 
 			req := httptest.NewRequest(http.MethodGet, "/fwd/https/"+strings.TrimPrefix(origin, "https://")+"/v1/check", nil)
@@ -541,7 +539,7 @@ func TestHandlerDisallowsByteRanges(t *testing.T) {
 			req.Header.Set("Range", "bytes=0-1")
 			req.Header.Set("If-Range", `"example"`)
 			rec := httptest.NewRecorder()
-			proxy.ServeHTTP(rec, req)
+			withTestTLSPeer(proxy).ServeHTTP(rec, req)
 			if rec.Code != tc.wantStatus {
 				t.Fatalf("status = %d, want %d", rec.Code, tc.wantStatus)
 			}

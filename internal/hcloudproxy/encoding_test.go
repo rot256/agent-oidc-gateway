@@ -64,7 +64,7 @@ func TestResponseContentEncoding(t *testing.T) {
 			defer up.Close()
 			ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: up.Certificate().Raw})
 			h := newTestHarness(t)
-			h.proxy = NewHandler(h.auth, testTokenFormat, nil, WithCloudBaseURL(up.URL+"/v1"), WithUpstreamCA(string(ca)))
+			h.proxy = NewHandler(h.auth, nil, WithCloudBaseURL(up.URL+"/v1"), WithUpstreamCA(string(ca)))
 			t.Cleanup(h.proxy.CloseIdleConnections)
 			tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "staging"})
 
@@ -132,7 +132,7 @@ func TestOrdinaryResponseRequiresBoundedJSON(t *testing.T) {
 			defer up.Close()
 			ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: up.Certificate().Raw})
 			h := newTestHarness(t)
-			h.proxy = NewHandler(h.auth, testTokenFormat, auditlog.New(h.logBuf, 100), WithCloudBaseURL(up.URL+"/v1"), WithUpstreamCA(string(ca)))
+			h.proxy = NewHandler(h.auth, auditlog.New(h.logBuf, 100), WithCloudBaseURL(up.URL+"/v1"), WithUpstreamCA(string(ca)))
 			t.Cleanup(h.proxy.CloseIdleConnections)
 			tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "staging"})
 
@@ -169,7 +169,7 @@ func TestResponseScrubsDecodedJSONStrings(t *testing.T) {
 		p.Token = projectToken
 		cfg.Hetzner.Projects["staging"] = p
 	})
-	h.proxy = NewHandler(h.auth, testTokenFormat, nil, WithCloudBaseURL(up.URL+"/v1"), WithUpstreamCA(string(ca)))
+	h.proxy = NewHandler(h.auth, nil, WithCloudBaseURL(up.URL+"/v1"), WithUpstreamCA(string(ca)))
 	t.Cleanup(h.proxy.CloseIdleConnections)
 	tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "staging"})
 

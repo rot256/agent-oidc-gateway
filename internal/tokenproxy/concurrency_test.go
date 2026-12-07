@@ -39,7 +39,7 @@ func concSize(full, short int) int {
 	return full
 }
 
-// concToken builds a syntactically valid tkn_ token unique to i.
+// concToken builds a syntactically valid gwd_ token unique to i.
 func concToken(i int) string {
 	return fmt.Sprintf("%s%043d", tokenPrefix, i)
 }
@@ -136,13 +136,13 @@ func newConcFixtureFront(t *testing.T, h2Upstream, h2Front bool, upstream http.H
 		f.upstream, f.origin, f.caPEM = startTLSServerWithCA(t, upstream)
 	}
 	f.hostPort = strings.TrimPrefix(f.origin, "https://")
-	f.proxy = NewHandler(f.auth, testTokenFormat, nil)
+	f.proxy = NewHandler(f.auth, nil)
 	if h2Front {
 		f.front = httptest.NewUnstartedServer(f.proxy)
 		f.front.EnableHTTP2 = true
 		f.front.StartTLS()
 	} else {
-		f.front = httptest.NewServer(f.proxy)
+		f.front = httptest.NewServer(withTestTLSPeer(f.proxy))
 	}
 	t.Cleanup(func() {
 		f.front.Close()
@@ -877,7 +877,7 @@ func TestTimingWatchGrantEndsAtExpiry(t *testing.T) {
 			}
 			return timingGrant(exp, nil), nil
 		}}
-		h := NewHandler(auth, testTokenFormat, nil)
+		h := NewHandler(auth, nil)
 		ended, exited := startWatch(h, context.Background(), nil, timingGrant(exp, nil), false)
 
 		time.Sleep(10*time.Minute - time.Nanosecond)
@@ -913,7 +913,7 @@ func TestTimingWatchGrantFollowsRefresh(t *testing.T) {
 			}
 			return timingGrant(exp, nil), nil
 		}}
-		h := NewHandler(auth, testTokenFormat, nil, WithRecheckInterval(time.Hour))
+		h := NewHandler(auth, nil, WithRecheckInterval(time.Hour))
 		ended, exited := startWatch(h, context.Background(), nil, timingGrant(exp, nil), true)
 
 		time.Sleep(12*time.Minute - time.Nanosecond)
@@ -924,6 +924,24 @@ func TestTimingWatchGrantFollowsRefresh(t *testing.T) {
 		}
 		time.Sleep(time.Nanosecond)
 		expectEnd(t, ended, exited, "grant_expired", 12*time.Minute)
+	})
+}
+
+func TestTimingWatchGrantRejectsBackingReplacement(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		initial := timingGrant(time.Now().Add(time.Hour), make(chan struct{}))
+		next := *initial
+		next.GrantID = "replacement"
+		auth := &scriptedAuth{answer: func(time.Time) (*credservice.TokenAuthResult, error) {
+			return &next, nil
+		}}
+		h := NewHandler(auth, nil, WithRecheckInterval(time.Minute))
+		ended, exited := startWatch(h, context.Background(), nil, initial, true)
+
+		time.Sleep(time.Minute - time.Nanosecond)
+		expectNoEnd(t, ended, "before recheck")
+		time.Sleep(time.Nanosecond)
+		expectEnd(t, ended, exited, "grant_ended", time.Minute)
 	})
 }
 
@@ -944,7 +962,7 @@ func TestTimingWatchGrantRevokeIsImmediate(t *testing.T) {
 					cp := *initial
 					return &cp, nil
 				}}
-				h := NewHandler(auth, testTokenFormat, nil)
+				h := NewHandler(auth, nil)
 				ended, exited := startWatch(h, context.Background(), nil, initial, false)
 
 				time.Sleep(90 * time.Second)
@@ -970,7 +988,7 @@ func TestTimingWatchGrantUpgradeDropped(t *testing.T) {
 			res.Upgrade = now.Before(dropAt)
 			return res, nil
 		}}
-		h := NewHandler(auth, testTokenFormat, nil, WithRecheckInterval(time.Minute))
+		h := NewHandler(auth, nil, WithRecheckInterval(time.Minute))
 		ended, exited := startWatch(h, context.Background(), nil, timingGrant(exp, nil), true)
 
 		time.Sleep(2*time.Minute - time.Nanosecond)
@@ -994,7 +1012,7 @@ func TestTimingWatchGrantStopIsSilent(t *testing.T) {
 					cp := *initial
 					return &cp, nil
 				}}
-				h := NewHandler(auth, testTokenFormat, nil)
+				h := NewHandler(auth, nil)
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				stop := make(chan struct{})
