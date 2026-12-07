@@ -319,3 +319,9 @@ jobs:
           GW_GIT_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/git
           GW_REQUIRE_GIT_ORACLE: "1"
         run: go test -race -v -run '^TestGit' ./cmd/gw
+
+      - name: Run gh 2.46.0 conformance tests
+        env:
+          GW_GH_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/gh
+          GW_REQUIRE_GH_ORACLE: "1"
+        run: go test -race -v -run '^TestGH' ./cmd/gw
