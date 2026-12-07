@@ -9,8 +9,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -205,33 +208,170 @@ func validateOwnerRepo(owner, repo string) (string, error) {
 	return owner + "/" + repo, nil
 }
 
-// ParseGitHubRepoSpec parses a `-R/--repo` or `GH_REPO` repository selector in
-// `[HOST/]OWNER/REPO` or GitHub HTTPS/SSH URL form, accepting github.com only
-// and preserving the supplied `OWNER/REPO` casing.
+func isNonGitHubHostEnv(ghHost string) bool {
+	return ghHost != "" && !strings.EqualFold(ghHost, "github.com")
+}
+
+// ghConfigDir resolves gh 2.46.0's configuration directory (`GH_CONFIG_DIR`,
+// else `$XDG_CONFIG_HOME/gh`, else `$AppData/GitHub CLI` on Windows, else
+// `$HOME/.config/gh`), anchored against `cwd` when relative.
+func ghConfigDir(cwd string, getenv GetenvFunc) string {
+	getenv = defaultGetenv(getenv)
+	var dir string
+	if d := getenv("GH_CONFIG_DIR"); d != "" {
+		dir = d
+	} else if d := getenv("XDG_CONFIG_HOME"); d != "" {
+		dir = filepath.Join(d, "gh")
+	} else if runtime.GOOS == "windows" && getenv("AppData") != "" {
+		dir = filepath.Join(getenv("AppData"), "GitHub CLI")
+	} else {
+		dir = filepath.Join(getenv("HOME"), ".config", "gh")
+	}
+	if !filepath.IsAbs(dir) && cwd != "" {
+		dir = filepath.Join(cwd, dir)
+	}
+	return dir
+}
+
+// hasNonGitHubOrUserGHConfig reports whether `GH_HOST` selects a host other
+// than github.com or gh's configuration directory has `config.yml` or
+// `hosts.yml` present (checked with os.Lstat only — never opened or parsed).
+// Presence of either entry, or any stat error other than os.ErrNotExist, routes
+// unqualified selectors and inferred remotes to native `gh`.
+func hasNonGitHubOrUserGHConfig(cwd string, getenv GetenvFunc) bool {
+	getenv = defaultGetenv(getenv)
+	if isNonGitHubHostEnv(getenv("GH_HOST")) {
+		return true
+	}
+	dir := ghConfigDir(cwd, getenv)
+	for _, name := range []string{"config.yml", "hosts.yml"} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+	}
+	return false
+}
+
+// ParseGitHubRepoSpec parses a `-R/--repo`, `GH_REPO`, or positional `repo view`
+// repository selector using `gh 2.46.0`'s exact selector grammar
+// (`[HOST/]OWNER/REPO` or a `gh`-recognized URL), accepting exact `github.com`
+// targets only and preserving the supplied `OWNER/REPO` casing.
 func ParseGitHubRepoSpec(raw string) (string, error) {
+	return parseGitHubRepoSpec(raw, nil)
+}
+
+// ResolveGitHubRepoSpec parses a repository selector like ParseGitHubRepoSpec
+// while routing unqualified `OWNER/REPO` selectors to ErrNonGitHubHost whenever
+// `GH_HOST` selects another host or gh's config directory contains `config.yml`
+// or `hosts.yml`. Explicit `github.com/OWNER/REPO` and `https://github.com/...`
+// selectors skip the config-directory check entirely and resolve to github.com.
+func ResolveGitHubRepoSpec(raw, cwd string, getenv GetenvFunc) (string, error) {
+	return parseGitHubRepoSpec(raw, func() bool {
+		return hasNonGitHubOrUserGHConfig(cwd, getenv)
+	})
+}
+
+// ghIsURL, ghIsSupportedProtocol, ghIsPossibleProtocol, ghParseURL, and
+// ghRepoInfoFromURL are ported verbatim from cli/go-gh/v2 v2.6.0
+// internal/git/url.go and pkg/repository/repository.go (paired with
+// cli/cli v2.46.0 internal/ghrepo/repo.go) so explicit `-R`, `GH_REPO`, and
+// positional `repo view` selectors match `gh 2.46.0`'s case-sensitive scheme,
+// SCP `git@`, path-segment, and `.git`-trimming rules.
+func ghIsURL(u string) bool {
+	return strings.HasPrefix(u, "git@") || ghIsSupportedProtocol(u)
+}
+
+func ghIsSupportedProtocol(u string) bool {
+	return strings.HasPrefix(u, "ssh:") ||
+		strings.HasPrefix(u, "git+ssh:") ||
+		strings.HasPrefix(u, "git:") ||
+		strings.HasPrefix(u, "http:") ||
+		strings.HasPrefix(u, "git+https:") ||
+		strings.HasPrefix(u, "https:")
+}
+
+func ghIsPossibleProtocol(u string) bool {
+	return ghIsSupportedProtocol(u) ||
+		strings.HasPrefix(u, "ftp:") ||
+		strings.HasPrefix(u, "ftps:") ||
+		strings.HasPrefix(u, "file:")
+}
+
+func ghParseURL(rawURL string) (*url.URL, error) {
+	if !ghIsPossibleProtocol(rawURL) &&
+		strings.ContainsRune(rawURL, ':') &&
+		!strings.ContainsRune(rawURL, '\\') {
+		rawURL = "ssh://" + strings.Replace(rawURL, ":", "/", 1)
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	if u.Scheme == "git+ssh" {
+		u.Scheme = "ssh"
+	}
+	if u.Scheme == "git+https" {
+		u.Scheme = "https"
+	}
+	if u.Scheme != "ssh" {
+		return u, nil
+	}
+	if strings.HasPrefix(u.Path, "//") {
+		u.Path = strings.TrimPrefix(u.Path, "/")
+	}
+	if idx := strings.Index(u.Host, ":"); idx >= 0 {
+		u.Host = u.Host[0:idx]
+	}
+	return u, nil
+}
+
+func ghRepoInfoFromURL(u *url.URL) (host, owner, name string, err error) {
+	if u.Hostname() == "" {
+		return "", "", "", fmt.Errorf("no hostname detected")
+	}
+	parts := strings.SplitN(strings.Trim(u.Path, "/"), "/", 3)
+	if len(parts) != 2 {
+		return "", "", "", fmt.Errorf("invalid path: %s", u.Path)
+	}
+	return u.Hostname(), parts[0], strings.TrimSuffix(parts[1], ".git"), nil
+}
+
+func parseGitHubRepoSpec(raw string, nonGitHubDefault func() bool) (string, error) {
 	if raw == "" || !utf8.ValidString(raw) || strings.IndexFunc(raw, unicode.IsControl) >= 0 {
 		return "", fmt.Errorf("%w: expected the \"[HOST/]OWNER/REPO\" format", ErrRepoSelection)
 	}
-	if strings.Contains(raw, "://") || isSCPRemoteLike(raw) {
-		repo, isGitHub, err := parseRemoteURLToRepo(raw)
+	if ghIsURL(raw) {
+		u, err := ghParseURL(raw)
+		if err != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "ssh" && (u.User != nil || u.Port() != "")) {
+			return "", fmt.Errorf("%w: expected the \"[HOST/]OWNER/REPO\" format", ErrRepoSelection)
+		}
+		host, owner, name, err := ghRepoInfoFromURL(u)
 		if err != nil {
 			return "", fmt.Errorf("%w: expected the \"[HOST/]OWNER/REPO\" format", ErrRepoSelection)
 		}
-		if !isGitHub {
+		if !strings.EqualFold(host, "github.com") {
 			return "", fmt.Errorf("%w: %w", ErrRepoSelection, ErrNonGitHubHost)
 		}
-		return repo, nil
+		return validateOwnerRepo(owner, name)
 	}
 
-	parts := strings.Split(raw, "/")
+	parts := strings.SplitN(raw, "/", 4)
+	for _, p := range parts {
+		if len(p) == 0 {
+			return "", fmt.Errorf("%w: expected the \"[HOST/]OWNER/REPO\" format", ErrRepoSelection)
+		}
+	}
 	switch len(parts) {
-	case 2:
-		return validateOwnerRepo(parts[0], parts[1])
 	case 3:
 		if !strings.EqualFold(parts[0], "github.com") {
 			return "", fmt.Errorf("%w: %w", ErrRepoSelection, ErrNonGitHubHost)
 		}
 		return validateOwnerRepo(parts[1], parts[2])
+	case 2:
+		if nonGitHubDefault != nil && nonGitHubDefault() {
+			return "", fmt.Errorf("%w: %w", ErrRepoSelection, ErrNonGitHubHost)
+		}
+		return validateOwnerRepo(parts[0], parts[1])
 	default:
 		return "", fmt.Errorf("%w: expected the \"[HOST/]OWNER/REPO\" format", ErrRepoSelection)
 	}
@@ -318,10 +458,13 @@ func parseRemoteURLToRepo(raw string) (ownerRepo string, isGitHub bool, err erro
 func ResolveGitHubRepo(ctx context.Context, cwd string, flagRepo string, flagRepoSet bool, getenv GetenvFunc) (string, error) {
 	getenv = defaultGetenv(getenv)
 	if flagRepoSet {
-		return ParseGitHubRepoSpec(flagRepo)
+		return ResolveGitHubRepoSpec(flagRepo, cwd, getenv)
 	}
 	if envRepo := getenv("GH_REPO"); envRepo != "" {
-		return ParseGitHubRepoSpec(envRepo)
+		return ResolveGitHubRepoSpec(envRepo, cwd, getenv)
+	}
+	if hasNonGitHubOrUserGHConfig(cwd, getenv) {
+		return "", fmt.Errorf("%w: %w", ErrRepoSelection, ErrNonGitHubHost)
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -410,6 +553,7 @@ func selectRepoFromGitConfigNull(raw []byte) (string, error) {
 	// any `gh-resolved` markers attached to them) are ignored.
 	var ghRemoteNames []string
 	hasAnyFetchRemote := false
+	hasNonGitHubHostRemote := false
 	for name, ent := range remotes {
 		if len(ent.urls) == 0 {
 			continue
@@ -423,6 +567,7 @@ func selectRepoFromGitConfigNull(raw []byte) (string, error) {
 			continue
 		}
 		if !isGH {
+			hasNonGitHubHostRemote = true
 			continue
 		}
 		ent.fetchRepo = fetchRepo
@@ -433,6 +578,9 @@ func selectRepoFromGitConfigNull(raw []byte) (string, error) {
 		return "", fmt.Errorf("%w: could not determine base repository: no git remotes configured; pass -R owner/repo", ErrRepoSelection)
 	}
 	if len(ghRemoteNames) == 0 {
+		if hasNonGitHubHostRemote {
+			return "", fmt.Errorf("%w: %w: no github.com remote found; pass -R owner/repo", ErrRepoSelection, ErrNonGitHubHost)
+		}
 		return "", fmt.Errorf("%w: no github.com remote found; pass -R owner/repo", ErrRepoSelection)
 	}
 

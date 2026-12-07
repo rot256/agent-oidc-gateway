@@ -31,6 +31,7 @@ type IssueListInput struct {
 
 type PRListResult struct {
 	PullRequests []PRListItem `json:"pull_requests"`
+	TotalCount   int          `json:"total_count,omitempty"`
 	Fields       []string     `json:"-"`
 }
 
@@ -41,12 +42,14 @@ func (r PRListResult) MarshalJSON() ([]byte, error) {
 	}
 	return json.Marshal(struct {
 		PullRequests []map[string]json.RawMessage `json:"pull_requests"`
-	}{rows})
+		TotalCount   int                          `json:"total_count,omitempty"`
+	}{rows, r.TotalCount})
 }
 
 type IssueListResult struct {
-	Issues []IssueViewResult `json:"issues"`
-	Fields []string          `json:"-"`
+	Issues     []IssueViewResult `json:"issues"`
+	TotalCount int               `json:"total_count,omitempty"`
+	Fields     []string          `json:"-"`
 }
 
 func (r IssueListResult) MarshalJSON() ([]byte, error) {
@@ -55,8 +58,9 @@ func (r IssueListResult) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 	return json.Marshal(struct {
-		Issues []map[string]json.RawMessage `json:"issues"`
-	}{rows})
+		Issues     []map[string]json.RawMessage `json:"issues"`
+		TotalCount int                          `json:"total_count,omitempty"`
+	}{rows, r.TotalCount})
 }
 
 // Keep list projections on the same field types as their numbered views.
@@ -124,11 +128,13 @@ type PRDiffResult struct {
 }
 
 type CIRunViewInput struct {
-	Repo           string `json:"repo"`
-	RunID          int64  `json:"run_id"`
-	Attempt        int    `json:"attempt,omitempty"`
-	MetadataOnly   bool   `json:"metadata_only,omitempty"`
-	IncludeDetails bool   `json:"include_details,omitempty"`
+	Repo             string `json:"repo"`
+	RunID            int64  `json:"run_id,omitempty"`
+	JobID            int64  `json:"job_id,omitempty"`
+	Attempt          int    `json:"attempt,omitempty"`
+	MetadataOnly     bool   `json:"metadata_only,omitempty"`
+	IncludeDetails   bool   `json:"include_details,omitempty"`
+	ExcludeArtifacts bool   `json:"exclude_artifacts,omitempty"`
 }
 
 type CIRunViewResult struct {

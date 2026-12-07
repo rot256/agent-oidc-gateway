@@ -48,10 +48,13 @@ type CIRunsResult = api.CIRunsResult
 
 // CILogInput are the arguments for ci_log (github:read).
 type CILogInput struct {
-	Identity credservice.Identity
-	Repo     string
-	RunID    int64
-	JobID    int64
+	Identity   credservice.Identity
+	Repo       string
+	RunID      int64
+	JobID      int64
+	Attempt    int
+	FailedOnly bool
+	StepLogs   bool
 }
 
 // CILogResult is the structured output of ci_log.

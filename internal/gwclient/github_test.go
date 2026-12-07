@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
@@ -25,12 +26,18 @@ func TestParseGitHubRepoSpec(t *testing.T) {
 		{"github.com/Acme/widgets", "Acme/widgets"},
 		{"GITHUB.COM/Acme/Widgets-2.0", "Acme/Widgets-2.0"},
 		{"https://github.com/Acme/widgets", "Acme/widgets"},
+		{"https://GITHUB.COM/Acme/widgets", "Acme/widgets"},
+		{"http://github.com/Acme/widgets", "Acme/widgets"},
+		{"git://github.com/Acme/widgets.git", "Acme/widgets"},
+		{"git+https://github.com/Acme/widgets.git", "Acme/widgets"},
+		{"git+ssh://git@github.com/Acme/widgets.git", "Acme/widgets"},
 		{"https://github.com/Acme/widgets.git", "Acme/widgets"},
-		{"https://github.com/Acme/widgets.Git", "Acme/widgets"},
-		{"https://github.com/Acme/widgets.GIT", "Acme/widgets"},
+		{"https://github.com/Acme/widgets.git/", "Acme/widgets"},
 		{"https://github.com/Acme/widgets/", "Acme/widgets"},
+		{"https://github.com/Acme/widgets///", "Acme/widgets"},
 		{"git@github.com:Acme/widgets.git", "Acme/widgets"},
 		{"git@github.com:Acme/widgets", "Acme/widgets"},
+		{"git@GITHUB.COM:Acme/widgets.git", "Acme/widgets"},
 		{"ssh://git@github.com/Acme/widgets.git", "Acme/widgets"},
 		{"ssh://git@github.com:22/Acme/widgets.git", "Acme/widgets"},
 	}
@@ -44,6 +51,9 @@ func TestParseGitHubRepoSpec(t *testing.T) {
 	nonGitHub := []string{
 		"gitlab.com/Acme/widgets",
 		"ghe.corp.internal/Acme/widgets",
+		"www.github.com/Acme/widgets",
+		"WWW.GITHUB.COM/Acme/widgets",
+		"https://www.github.com/Acme/widgets",
 		"https://gitlab.com/Acme/widgets.git",
 		"git@gitlab.com:Acme/widgets.git",
 		"ssh://git@gw.invalid/Acme/widgets.git",
@@ -57,12 +67,31 @@ func TestParseGitHubRepoSpec(t *testing.T) {
 	invalid := []string{
 		"",
 		"badrepo",
+		"HTTPS://github.com/Acme/widgets",
+		"Http://github.com/Acme/widgets",
+		"SSH://git@github.com/Acme/widgets.git",
+		"GIT@github.com:Acme/widgets.git",
+		"user@github.com:Acme/widgets.git",
+		"Acme/widgets/",
+		"/Acme/widgets",
+		"github.com/Acme/widgets/",
 		"Acme/widgets.git",
+		"github.com/Acme/widgets.git",
+		"https://github.com/Acme/widgets.Git",
+		"https://github.com/Acme/widgets.GIT",
+		"https://github.com/Acme/.git",
 		"Acme/..",
 		"Acme/.",
 		"-bad/widgets",
 		"Acme/widgets/extra",
+		"github.com/Acme/widgets/extra",
+		"https://github.com/Acme/widgets/extra",
+		"https://github.com/Acme//widgets",
+		"https:github.com/Acme/widgets",
 		"https://github.com/Acme/widgets?foo=1",
+		"https://github.com/Acme/widgets#frag",
+		"https://user@github.com/Acme/widgets",
+		"https://github.com:8443/Acme/widgets",
 		"https://github.com/Acme",
 		"Acme/wid\ngets",
 	}
@@ -202,7 +231,9 @@ func TestResolveGitHubRepoAndBranch(t *testing.T) {
 		t.Fatalf("conflicting pushurl disambiguated by gh-resolved=base = (%q, %v), want Acme/widgets", got, err)
 	}
 
-	// 5. Foreign-only remote with gh-resolved pointing to GitHub must fail closed.
+	// 5. Foreign-only remote with gh-resolved pointing to GitHub must fail closed
+	// and classify as ErrNonGitHubHost so `gw gh` routes to native `gh`, while
+	// local-path-only remotes fail closed without ErrNonGitHubHost.
 	foreignOnly := filepath.Join(root, "foreign-only")
 	if err := os.Mkdir(foreignOnly, 0o755); err != nil {
 		t.Fatal(err)
@@ -210,8 +241,156 @@ func TestResolveGitHubRepoAndBranch(t *testing.T) {
 	runGit(foreignOnly, "init", "-b", "main")
 	runGit(foreignOnly, "remote", "add", "origin", "https://gitlab.com/Org/Repo.git")
 	runGit(foreignOnly, "config", "remote.origin.gh-resolved", "Acme/widgets")
-	if _, err := ResolveGitHubRepo(t.Context(), foreignOnly, "", false, func(string) string { return "" }); !errors.Is(err, ErrRepoSelection) {
-		t.Fatalf("expected failure when only non-GitHub remote exists, got %v", err)
+	if _, err := ResolveGitHubRepo(t.Context(), foreignOnly, "", false, func(string) string { return "" }); !errors.Is(err, ErrRepoSelection) || !errors.Is(err, ErrNonGitHubHost) {
+		t.Fatalf("expected ErrRepoSelection+ErrNonGitHubHost when only non-GitHub remote exists, got %v", err)
+	}
+
+	localOnly := filepath.Join(root, "local-only")
+	if err := os.Mkdir(localOnly, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(localOnly, "init", "-b", "main")
+	runGit(localOnly, "remote", "add", "origin", "../backup")
+	if _, err := ResolveGitHubRepo(t.Context(), localOnly, "", false, func(string) string { return "" }); !errors.Is(err, ErrRepoSelection) || errors.Is(err, ErrNonGitHubHost) {
+		t.Fatalf("expected ErrRepoSelection without ErrNonGitHubHost for local-path-only remote, got %v", err)
+	}
+
+	// 5b. GH_HOST environment variable: non-github.com GH_HOST routes unqualified
+	// -R, GH_REPO, and git-remote discovery to ErrNonGitHubHost, while explicit
+	// github.com host qualification overrides GH_HOST.
+	gheEnv := func(extra map[string]string) GetenvFunc {
+		return func(k string) string {
+			if v, ok := extra[k]; ok {
+				return v
+			}
+			if k == "GH_HOST" {
+				return "ghe.example.com"
+			}
+			return ""
+		}
+	}
+	if _, err := ResolveGitHubRepo(t.Context(), steerDir, "Acme/widgets", true, gheEnv(nil)); !errors.Is(err, ErrNonGitHubHost) {
+		t.Fatalf("GH_HOST with unqualified -R err = %v, want ErrNonGitHubHost", err)
+	}
+	if _, err := ResolveGitHubRepo(t.Context(), steerDir, "", false, gheEnv(map[string]string{"GH_REPO": "Acme/widgets"})); !errors.Is(err, ErrNonGitHubHost) {
+		t.Fatalf("GH_HOST with unqualified GH_REPO err = %v, want ErrNonGitHubHost", err)
+	}
+	if _, err := ResolveGitHubRepo(t.Context(), steerDir, "", false, gheEnv(nil)); !errors.Is(err, ErrNonGitHubHost) {
+		t.Fatalf("GH_HOST with local git remote err = %v, want ErrNonGitHubHost", err)
+	}
+	if got, err := ResolveGitHubRepo(t.Context(), steerDir, "github.com/Acme/widgets", true, gheEnv(nil)); err != nil || got != "Acme/widgets" {
+		t.Fatalf("GH_HOST overridden by explicit github.com -R = (%q, %v), want Acme/widgets", got, err)
+	}
+	if got, err := ResolveGitHubRepo(t.Context(), steerDir, "Acme/widgets", true, func(k string) string {
+		if k == "GH_HOST" {
+			return "GITHUB.COM"
+		}
+		return ""
+	}); err != nil || got != "Acme/widgets" {
+		t.Fatalf("GH_HOST=GITHUB.COM with -R Acme/widgets = (%q, %v), want Acme/widgets", got, err)
+	}
+
+	// 5c. gh configuration directory (`GH_CONFIG_DIR`, else `XDG_CONFIG_HOME/gh`,
+	// else `HOME/.config/gh`): checked with os.Lstat only (never opened or read).
+	// Unqualified selectors and git-remote inference succeed only when neither
+	// `config.yml` nor `hosts.yml` exists; presence of either file (including a
+	// FIFO, symlink to FIFO, or `null` YAML) returns ErrNonGitHubHost without
+	// blocking, while explicit `github.com/...` selectors skip the probe entirely.
+	cfgEmpty := filepath.Join(root, "ghcfg-empty")
+	cfgConfigOnly := filepath.Join(root, "ghcfg-configonly")
+	cfgHostsOnly := filepath.Join(root, "ghcfg-hostsonly")
+	cfgNullHosts := filepath.Join(root, "ghcfg-nullhosts")
+	cfgFIFO := filepath.Join(root, "ghcfg-fifo")
+	cfgSymlinkFIFO := filepath.Join(root, "ghcfg-symfifo")
+	xdgBase := filepath.Join(root, "xdg-base")
+	homeWithCfg := filepath.Join(root, "home-cfg")
+	for _, d := range []string{
+		cfgEmpty, cfgConfigOnly, cfgHostsOnly, cfgNullHosts, cfgFIFO, cfgSymlinkFIFO,
+		filepath.Join(xdgBase, "gh"),
+		filepath.Join(homeWithCfg, ".config", "gh"),
+	} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(cfgConfigOnly, "config.yml"), []byte("version: \"1\"\nhosts:\n  enterprise.example:\n    user: reviewer\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgHostsOnly, "hosts.yml"), []byte("github.com:\n    user: octocat\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgNullHosts, "hosts.yml"), []byte("null\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fifoPath := filepath.Join(cfgFIFO, "hosts.yml")
+	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
+		t.Fatalf("mkfifo: %v", err)
+	}
+	if err := os.Symlink(fifoPath, filepath.Join(cfgSymlinkFIFO, "config.yml")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(xdgBase, "gh", "config.yml"), []byte("version: \"1\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(homeWithCfg, ".config", "gh", "hosts.yml"), []byte("enterprise.example:\n    user: home\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mixedDir := filepath.Join(root, "mixed-checkout")
+	if err := os.Mkdir(mixedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(mixedDir, "init", "-b", "main")
+	runGit(mixedDir, "remote", "add", "origin", "https://enterprise.example/Team/one.git")
+	runGit(mixedDir, "config", "remote.origin.gh-resolved", "base")
+	runGit(mixedDir, "remote", "add", "upstream", "https://github.com/Other/two.git")
+
+	mapEnv := func(m map[string]string) GetenvFunc {
+		return func(k string) string { return m[k] }
+	}
+
+	// Empty GH_CONFIG_DIR (neither config.yml nor hosts.yml) overrides populated XDG/HOME and permits unqualified selectors.
+	emptyCfgEnv := mapEnv(map[string]string{
+		"GH_CONFIG_DIR":   cfgEmpty,
+		"XDG_CONFIG_HOME": xdgBase,
+		"HOME":            homeWithCfg,
+	})
+	if got, err := ResolveGitHubRepo(t.Context(), steerDir, "Acme/widgets", true, emptyCfgEnv); err != nil || got != "Acme/widgets" {
+		t.Fatalf("empty GH_CONFIG_DIR -R = (%q, %v), want Acme/widgets", got, err)
+	}
+	if got, err := ResolveGitHubRepo(t.Context(), steerDir, "", false, emptyCfgEnv); err != nil || got != "Acme/widgets" {
+		t.Fatalf("empty GH_CONFIG_DIR remote = (%q, %v), want Acme/widgets", got, err)
+	}
+
+	// Presence of config.yml or hosts.yml (including null YAML, FIFO, symlink-to-FIFO, XDG, HOME) returns ErrNonGitHubHost without opening files.
+	for name, env := range map[string]GetenvFunc{
+		"config_only": mapEnv(map[string]string{"GH_CONFIG_DIR": cfgConfigOnly}),
+		"hosts_only":  mapEnv(map[string]string{"GH_CONFIG_DIR": cfgHostsOnly}),
+		"null_hosts":  mapEnv(map[string]string{"GH_CONFIG_DIR": cfgNullHosts}),
+		"fifo_hosts":  mapEnv(map[string]string{"GH_CONFIG_DIR": cfgFIFO}),
+		"symfifo_cfg": mapEnv(map[string]string{"GH_CONFIG_DIR": cfgSymlinkFIFO}),
+		"xdg_config":  mapEnv(map[string]string{"XDG_CONFIG_HOME": xdgBase, "HOME": root}),
+		"home_hosts":  mapEnv(map[string]string{"HOME": homeWithCfg}),
+	} {
+		if _, err := ResolveGitHubRepo(t.Context(), steerDir, "Acme/widgets", true, env); !errors.Is(err, ErrNonGitHubHost) {
+			t.Fatalf("%s unqualified -R err = %v, want ErrNonGitHubHost", name, err)
+		}
+		if _, err := ResolveGitHubRepoSpec("Acme/widgets", steerDir, env); !errors.Is(err, ErrNonGitHubHost) {
+			t.Fatalf("%s unqualified repo spec err = %v, want ErrNonGitHubHost", name, err)
+		}
+		if _, err := ResolveGitHubRepo(t.Context(), steerDir, "", false, env); !errors.Is(err, ErrNonGitHubHost) {
+			t.Fatalf("%s git remote inference err = %v, want ErrNonGitHubHost", name, err)
+		}
+		if _, err := ResolveGitHubRepo(t.Context(), mixedDir, "", false, env); !errors.Is(err, ErrNonGitHubHost) {
+			t.Fatalf("%s mixed git checkout err = %v, want ErrNonGitHubHost", name, err)
+		}
+		// Explicit github.com selectors skip the config probe and resolve immediately without blocking on FIFOs.
+		if got, err := ResolveGitHubRepo(t.Context(), mixedDir, "github.com/Acme/widgets", true, env); err != nil || got != "Acme/widgets" {
+			t.Fatalf("%s explicit github.com -R = (%q, %v), want Acme/widgets", name, got, err)
+		}
+		if got, err := ResolveGitHubRepoSpec("https://github.com/Acme/widgets", mixedDir, env); err != nil || got != "Acme/widgets" {
+			t.Fatalf("%s explicit https://github.com spec = (%q, %v), want Acme/widgets", name, got, err)
+		}
 	}
 
 	// 6. Worktree config (`extensions.worktreeConfig=true`) and repo-local `[include]` are honored.

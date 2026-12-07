@@ -26,8 +26,10 @@ const (
 	DefaultMaxCompressedLogBytes int64 = 10 << 20 // 10 MiB
 	// DefaultMaxExpandedLogBytes caps total decompressed ci_log bytes across all archive entries.
 	DefaultMaxExpandedLogBytes int64 = 20 << 20 // 20 MiB
-	// DefaultMaxLogExcerptBytes caps the excerpt returned to the agent.
+	// DefaultMaxLogExcerptBytes caps the excerpt returned to the agent for raw job/run logs.
 	DefaultMaxLogExcerptBytes = 16 << 10 // 16 KiB
+	// DefaultMaxStepLogExcerptBytes caps the formatted step-log excerpt returned for `gw gh run view --log`.
+	DefaultMaxStepLogExcerptBytes = 256 << 10 // 256 KiB
 
 	maxAPIResponseBytes int64 = 4 << 20 // 4 MiB
 	maxZipEntries             = 500
@@ -113,23 +115,25 @@ func WithLogLimits(compressed, expanded int64, excerpt int) Option {
 		}
 		if excerpt > 0 {
 			s.maxLogExcerptBytes = excerpt
+			s.maxStepLogExcerptBytes = excerpt
 		}
 	}
 }
 
 // Service implements the gateway's typed GitHub REST tools (§6.4, §6.5).
 type Service struct {
-	auth                  Authorizer
-	cfgProvider           ConfigProvider
-	log                   *auditlog.Logger
-	baseURLOverride       string
-	baseHTTPClient        *http.Client
-	apiClient             *http.Client
-	logRedirectClient     *http.Client
-	maxCompressedLogBytes int64
-	maxExpandedLogBytes   int64
-	maxLogExcerptBytes    int
-	logSlots              chan struct{}
+	auth                   Authorizer
+	cfgProvider            ConfigProvider
+	log                    *auditlog.Logger
+	baseURLOverride        string
+	baseHTTPClient         *http.Client
+	apiClient              *http.Client
+	logRedirectClient      *http.Client
+	maxCompressedLogBytes  int64
+	maxExpandedLogBytes    int64
+	maxLogExcerptBytes     int
+	maxStepLogExcerptBytes int
+	logSlots               chan struct{}
 }
 
 // NewService constructs a typed GitHub REST tool service backed by auth.
@@ -137,12 +141,13 @@ type Service struct {
 // used automatically once unlocked.
 func NewService(auth Authorizer, log *auditlog.Logger, opts ...Option) *Service {
 	s := &Service{
-		auth:                  auth,
-		log:                   log,
-		maxCompressedLogBytes: DefaultMaxCompressedLogBytes,
-		maxExpandedLogBytes:   DefaultMaxExpandedLogBytes,
-		maxLogExcerptBytes:    DefaultMaxLogExcerptBytes,
-		logSlots:              make(chan struct{}, 4),
+		auth:                   auth,
+		log:                    log,
+		maxCompressedLogBytes:  DefaultMaxCompressedLogBytes,
+		maxExpandedLogBytes:    DefaultMaxExpandedLogBytes,
+		maxLogExcerptBytes:     DefaultMaxLogExcerptBytes,
+		maxStepLogExcerptBytes: DefaultMaxStepLogExcerptBytes,
+		logSlots:               make(chan struct{}, 4),
 	}
 	if cp, ok := auth.(ConfigProvider); ok {
 		s.cfgProvider = cp
@@ -267,11 +272,7 @@ func ValidateRepo(raw string) (owner, repo string, err error) {
 
 // ValidateBranch validates a git branch name against ref-format and injection rules.
 func ValidateBranch(owner, repo, branch string) error {
-	if branch == "" || strings.ContainsAny(branch, ":@#?%\\") {
-		return fmt.Errorf("%w: invalid branch name", ErrInvalidInput)
-	}
-	t, err := githubpolicy.ParseRepoTarget(owner + "/" + repo + "@" + branch)
-	if err != nil || t.Kind != grants.TargetRepoBranch {
+	if err := githubpolicy.ValidateBranchName(owner, repo, branch); err != nil {
 		return fmt.Errorf("%w: invalid branch name", ErrInvalidInput)
 	}
 	return nil
