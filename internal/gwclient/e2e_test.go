@@ -54,6 +54,11 @@ type testGateway struct {
 	checkHits   atomic.Int64
 	renewHits   atomic.Int64
 	capsHits    atomic.Int64
+	awsHits     atomic.Int64
+
+	liveGrants   []RequestPairResult
+	renewHandler http.HandlerFunc
+	awsHandler   http.HandlerFunc
 
 	lastAuthLeafMu  sync.Mutex
 	lastAuthLeafDER []byte
@@ -155,6 +160,13 @@ func startTestGatewayWithEnrollHook(t *testing.T, baseNow time.Time, onEnroll fu
 	})
 	mux.HandleFunc(enroll.RouteRenew, func(w http.ResponseWriter, r *http.Request) {
 		gw.renewHits.Add(1)
+		gw.mu.Lock()
+		h := gw.renewHandler
+		gw.mu.Unlock()
+		if h != nil {
+			h(w, r)
+			return
+		}
 		gw.svc.ServeRenew(w, r)
 	})
 	mux.HandleFunc(RouteCapabilities, func(w http.ResponseWriter, r *http.Request) {
@@ -176,6 +188,7 @@ func startTestGatewayWithEnrollHook(t *testing.T, baseNow time.Time, onEnroll fu
 		if gw.ca != nil && gw.ca.Cert != nil && gw.ca.Cert.NotAfter.Before(exp) {
 			exp = gw.ca.Cert.NotAfter
 		}
+		grants := append([]RequestPairResult(nil), gw.liveGrants...)
 		gw.mu.Unlock()
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
@@ -198,8 +211,25 @@ func startTestGatewayWithEnrollHook(t *testing.T, baseNow time.Time, onEnroll fu
 				Options: []string{"default", "duration", "never"},
 			},
 			BranchPrefix: p.BranchPrefix().String(),
-			LiveGrants:   []RequestPairResult{},
+			LiveGrants:   grants,
 		})
+	})
+	mux.HandleFunc("/gw/v1/aws/credentials", func(w http.ResponseWriter, r *http.Request) {
+		gw.awsHits.Add(1)
+		if _, apiErr := gw.svc.AuthenticateRequest(r); apiErr != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(apiErr.Status)
+			fmt.Fprintf(w, `{"error":{"code":%q,"message":%q}}`, apiErr.Code, apiErr.Message)
+			return
+		}
+		gw.mu.Lock()
+		h := gw.awsHandler
+		gw.mu.Unlock()
+		if h == nil {
+			http.NotFound(w, r)
+			return
+		}
+		h(w, r)
 	})
 	mux.HandleFunc("/gw/v1/test-auth", func(w http.ResponseWriter, r *http.Request) {
 		p, apiErr := gw.svc.AuthenticateRequest(r)

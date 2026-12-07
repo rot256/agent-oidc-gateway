@@ -38,14 +38,15 @@ func TestRunProviderOracle(t *testing.T) {
 		}
 	}
 	root := t.TempDir()
-	gw := buildRunGW(t, root)
-	work := filepath.Join(root, "work")
+	gwDir := filepath.Join(root, "gw bin")
+	work := filepath.Join(root, "work space")
 	bin := filepath.Join(root, "bin")
-	for _, dir := range []string{work, bin} {
+	for _, dir := range []string{gwDir, work, bin} {
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
+	gw := buildRunGW(t, gwDir)
 	for _, tool := range []struct{ path, link string }{{awsCLI, "aws"}, {hcloud, "hcloud"}} {
 		if err := os.Symlink(tool.path, filepath.Join(bin, tool.link)); err != nil {
 			t.Fatal(err)

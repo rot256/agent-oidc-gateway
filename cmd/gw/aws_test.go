@@ -975,6 +975,7 @@ func TestAWSOracle(t *testing.T) {
 		}
 	})
 
+	assertNoWorkspaceBinOrSymlinks(t, filepath.Join(work, ".gw"))
 }
 
 func TestAWSHelperSDKAndExport(t *testing.T) {
@@ -1154,8 +1155,28 @@ exec /bin/sh -c "$(sed -n 's/^credential_process = //p' "$AWS_CONFIG_FILE")"
 	if err != nil || !os.SameFile(st, st2) {
 		t.Fatalf("identical export did not reuse inode: %v", err)
 	}
-	helper := filepath.Join(filepath.Dir(filepath.Dir(cfg)), "bin", gwclient.AWSHelperName)
-	raw := runAWSFixture(t, helper, root, env, []string{awsFixtureTarget, awsFixtureIP}, "")
+	wsDir := filepath.Join(work, ".gw")
+	assertNoWorkspaceBinOrSymlinks(t, wsDir)
+	genID := filepath.Base(filepath.Dir(filepath.Dir(cfg)))
+	cfgText, err := os.ReadFile(cfg)
+	if err != nil || !strings.Contains(string(cfgText), gwclient.AWSCredentialProcessInternalFlag) ||
+		strings.Contains(string(cfgText), "/usr/bin/env") {
+		t.Fatalf("unexpected generated config %q: err=%v\n%s", cfg, err, cfgText)
+	}
+
+	// Verify helper binds strictly to its explicit workspace+generation and
+	// ignores both inherited cwd (containing a different enrolled workspace)
+	// and ambient GW_DIR.
+	decoyWork := filepath.Join(root, "decoy-work")
+	if err := os.Mkdir(decoyWork, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := runAWSFixture(t, gw, decoyWork, env, []string{"init", "--name", "decoy"}, ""); got.code != 0 {
+		t.Fatalf("enroll decoy: %+v", got)
+	}
+	decoyEnv := append(slices.Clone(env), "GW_DIR="+filepath.Join(decoyWork, ".gw"))
+	helperArgs := []string{gwclient.AWSCredentialProcessInternalFlag, wsDir, awsFixtureTarget, awsFixtureIP, genID}
+	raw := runAWSFixture(t, gw, decoyWork, decoyEnv, helperArgs, "")
 	var response map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(raw.stdout), &response); raw.code != 0 || raw.stderr != "" || err != nil || len(response) != 5 ||
 		string(response["Version"]) != "1" || string(response["AccessKeyId"]) != `"`+awsFixtureKey+`"` ||
@@ -1163,21 +1184,27 @@ exec /bin/sh -c "$(sed -n 's/^credential_process = //p' "$AWS_CONFIG_FILE")"
 		string(response["SessionToken"]) != `"`+awsFixtureToken+`"` || !json.Valid(response["Expiration"]) {
 		t.Fatalf("helper protocol: code=%d stderr=%q parse=%v", raw.code, raw.stderr, err)
 	}
-	for _, args := range [][]string{{awsFixtureTarget, "1.1.1.1"}, {awsFixtureTarget, awsFixtureIP, "extra"}} {
-		got := runAWSFixture(t, helper, root, env, args, "")
+	for _, args := range [][]string{
+		{gwclient.AWSCredentialProcessInternalFlag, wsDir, awsFixtureTarget, "1.1.1.1", genID},
+		{gwclient.AWSCredentialProcessInternalFlag, wsDir, awsFixtureTarget, awsFixtureIP, genID, "extra"},
+		{gwclient.AWSCredentialProcessInternalFlag, wsDir},
+		{gwclient.AWSCredentialProcessInternalFlag, "relative/.gw", genID},
+		{gwclient.AWSCredentialProcessInternalFlag, wsDir, "not-a-generation"},
+	} {
+		got := runAWSFixture(t, gw, decoyWork, decoyEnv, args, "")
 		if got.code != 1 || got.stdout != "" || got.stderr == "" || strings.Contains(got.stderr, "private response marker") {
-			t.Fatalf("helper failure: %+v", got)
+			t.Fatalf("helper failure (%v): %+v", args, got)
 		}
 	}
 	verifyAWSTTYRefusal(t, gw, work, env, []string{"env", "aws"})
-	verifyAWSTTYRefusal(t, helper, work, env, []string{awsFixtureTarget, awsFixtureIP})
+	verifyAWSTTYRefusal(t, gw, work, env, helperArgs)
 
 	for _, c := range []struct {
 		program, prefix string
 		args            []string
 	}{
 		{gw, "gw env aws", []string{"env", "aws"}},
-		{helper, "gw AWS credentials", []string{awsFixtureTarget, awsFixtureIP}},
+		{gw, "gw AWS credentials", helperArgs},
 	} {
 		status, stderr := runAWSClosedStdout(t, c.program, work, env, c.args)
 		if !status.Exited() || status.ExitStatus() != exitError || !strings.Contains(stderr, c.prefix+": write output:") {
@@ -1255,12 +1282,158 @@ assert second.access_key == first.access_key + "REFRESH"
 
 	current := filepath.Join(work, ".gw", "current")
 	writeAWSFixture(t, current, strings.Repeat("a", 32)+"\n")
-	if got := runAWSFixture(t, helper, root, env, []string{awsFixtureTarget, awsFixtureIP}, ""); got.code != 1 ||
+	if got := runAWSFixture(t, gw, root, env, helperArgs, ""); got.code != 1 ||
 		got.stdout != "" || !strings.Contains(got.stderr, "rewire") {
 		t.Fatalf("retired generation: %+v", got)
 	}
 	if _, got := gateway.trace(); !reflect.DeepEqual(got, vends) {
 		t.Fatal("retired helper reached AWS credential vending")
+	}
+
+	t.Run("conservative path alphabet and dollar expansion refusal", func(t *testing.T) {
+		specialRoot := filepath.Join(root, "dir with spaces_1.2-3+4@host,a:b")
+		if err := os.MkdirAll(specialRoot, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		gwBytes, err := os.ReadFile(gw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		specialGW := filepath.Join(specialRoot, "gw")
+		if err := os.WriteFile(specialGW, gwBytes, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		specialWork := filepath.Join(specialRoot, "work space + @ , : _ - 1.0")
+		if err := os.Mkdir(specialWork, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		gateway.mu.Lock()
+		gateway.short = false
+		gateway.mu.Unlock()
+		if got := runAWSFixture(t, specialGW, specialWork, env, []string{"init", "--name", "aws-quote"}, ""); got.code != 0 {
+			t.Fatalf("enroll special workspace: %+v", got)
+		}
+		expOut := runAWSFixture(t, specialGW, specialWork, env, []string{"env", "aws"}, "")
+		if expOut.code != 0 {
+			t.Fatalf("export special workspace: %+v", expOut)
+		}
+		assertNoWorkspaceBinOrSymlinks(t, filepath.Join(specialWork, ".gw"))
+
+		specialScript := filepath.Join(root, "special-aws-env")
+		writeAWSFixture(t, specialScript, expOut.stdout)
+		specialSourced := runAWSFixture(t, "/bin/sh", root, env,
+			[]string{"-c", `. "$1" && /usr/bin/env -0`, "sh", specialScript}, "")
+		if specialSourced.code != 0 {
+			t.Fatalf("source special export: %+v", specialSourced)
+		}
+		for kv := range strings.SplitSeq(specialSourced.stdout, "\x00") {
+			if k, v, ok := strings.Cut(kv, "="); ok {
+				switch k {
+				case "HOME", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "AWS_EC2_METADATA_DISABLED", "BOTO_CONFIG", "GW_ORIGIN", "GW_SERVER_CERT":
+					t.Setenv(k, v)
+				}
+			}
+		}
+		specialCfg, err := awsconfig.LoadDefaultConfig(t.Context())
+		if err != nil {
+			t.Fatalf("Go SDK LoadDefaultConfig on conservative path: %v", err)
+		}
+		gotCreds, err := specialCfg.Credentials.Retrieve(t.Context())
+		if err != nil || gotCreds.AccessKeyID != awsFixtureKey {
+			t.Fatalf("Go SDK Retrieve on conservative path: creds=%+v err=%v", gotCreds, err)
+		}
+		specialEnv := slices.DeleteFunc(strings.Split(specialSourced.stdout, "\x00"), func(kv string) bool { return kv == "" })
+		if oracle := os.Getenv("GW_AWS_ORACLE"); oracle != "" {
+			res := runAWSFixture(t, oracle, root, specialEnv, []string{"configure", "export-credentials"}, "")
+			var exported gwclient.AWSCredentialProcess
+			if res.code != 0 || json.Unmarshal([]byte(res.stdout), &exported) != nil || exported.AccessKeyID != awsFixtureKey {
+				t.Fatalf("AWS CLI export-credentials on conservative path: %+v", res)
+			}
+		}
+		if python := os.Getenv("GW_AWS_PYTHON_ORACLE"); python != "" {
+			res := runAWSFixture(t, python, root, specialEnv, []string{"-c", `
+import boto3
+c = boto3.Session().get_credentials().get_frozen_credentials()
+assert c.access_key == "` + awsFixtureKey + `"
+`}, "")
+			if res != (awsCLIResult{}) {
+				t.Fatalf("boto3 on conservative path: %+v", res)
+			}
+		}
+
+		// Workspace under a literal "$HOME" or "~" directory is refused before
+		// publishing any AWS config (preventing botocore/CLI expandvars/expanduser
+		// from opening a different path).
+		for _, tc := range []struct {
+			dirName string
+			badChar string
+		}{
+			{"$HOME", `'$'`},
+			{"~tilde", `'~'`},
+		} {
+			badWork := filepath.Join(root, tc.dirName, "project")
+			if err := os.MkdirAll(badWork, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if got := runAWSFixture(t, gw, badWork, env, []string{"init", "--name", "bad-path"}, ""); got.code != 0 {
+				t.Fatalf("enroll %s workspace: %+v", tc.dirName, got)
+			}
+			badWS := filepath.Join(badWork, ".gw")
+			badEnv := append(slices.Clone(env), "PATH="+root+":/usr/bin:/bin")
+			for _, cmdArgs := range [][]string{
+				{"env", "aws"},
+				{"aws", "--version"},
+				{"run", "/bin/true"},
+			} {
+				got := runAWSFixture(t, gw, badWork, badEnv, cmdArgs, "")
+				trimmed := strings.TrimSuffix(got.stderr, "\n")
+				if got.code != 1 || got.stdout != "" || strings.Contains(trimmed, "\n") ||
+					!strings.Contains(trimmed, tc.badChar) || !strings.Contains(trimmed, badWS) {
+					t.Fatalf("%s (%v): expected single-line refusal naming %s and %s, got %+v",
+						tc.dirName, cmdArgs, tc.badChar, badWS, got)
+				}
+			}
+			assertNoWorkspaceBinOrSymlinks(t, badWS)
+		}
+
+		// Installed gw binary under a literal "$HOME" directory is also refused.
+		badBinDir := filepath.Join(root, "$HOME", "bin")
+		if err := os.MkdirAll(badBinDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		badGW := filepath.Join(badBinDir, "gw")
+		if err := os.WriteFile(badGW, gwBytes, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		got := runAWSFixture(t, badGW, specialWork, env, []string{"env", "aws"}, "")
+		trimmed := strings.TrimSuffix(got.stderr, "\n")
+		if got.code != 1 || got.stdout != "" || strings.Contains(trimmed, "\n") ||
+			!strings.Contains(trimmed, `'$'`) || !strings.Contains(trimmed, badGW) {
+			t.Fatalf("bad gw path: expected single-line refusal naming '$' and %s, got %+v", badGW, got)
+		}
+	})
+}
+
+func assertNoWorkspaceBinOrSymlinks(t *testing.T, wsDir string) {
+	t.Helper()
+	err := filepath.WalkDir(wsDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			t.Fatalf("unexpected symlink in workspace state: %s", path)
+		}
+		if filepath.Base(path) == "bin" {
+			t.Fatalf("unexpected bin entry in workspace state: %s", path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk workspace state %s: %v", wsDir, err)
 	}
 }
 

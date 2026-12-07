@@ -487,12 +487,6 @@ func removeGenerationEntryAt(parentFD int, name string, gensDevice uint64, gener
 	return unix.Unlinkat(parentFD, name, unix.AT_REMOVEDIR)
 }
 
-// readRegularBytesEqual checks whether an existing file in dirFD is a valid
-// private 0600 nlink==1 file whose exact contents equal expected.
-func verifyPrivateFileContentAt(dirFD int, name string, expected []byte) error {
-	return verifyPrivateFileContentAtMode(dirFD, name, expected, fileModePrivate)
-}
-
 func verifyPrivateFileContentAtMode(dirFD int, name string, expected []byte, mode uint32) error {
 	got, err := readPrivateFileAtMode(dirFD, name, int64(len(expected))+1, mode)
 	if err != nil {
