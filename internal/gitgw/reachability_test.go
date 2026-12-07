@@ -844,16 +844,37 @@ func TestGitMirrorCrashMidFetchAndPushRecoverOnRestart(t *testing.T) {
 	if err := e.h.Close(); err != nil {
 		t.Fatalf("close after mid-fetch cancel: %v", err)
 	}
-	restarted1, err := New(Config{
+	restartConfig := Config{
 		DataDir:      dataDir,
 		SSHKeyPEM:    e.up.ownerPEM,
 		UpstreamAddr: e.up.addr,
 		HostKeys:     []string{e.up.hostKey},
 		BinaryPath:   e.testBin,
-	}, e.auth, auditlog.New(io.Discard, 200))
-	if err != nil {
-		t.Fatalf("New restarted1: %v", err)
 	}
+	restart := func() *Handler {
+		t.Helper()
+		// Git descendants inherit the flock descriptor. A descendant can
+		// still be exiting after Close has joined the process group leader.
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		retry := time.NewTicker(10 * time.Millisecond)
+		defer retry.Stop()
+		for {
+			h, err := New(restartConfig, e.auth, auditlog.New(io.Discard, 200))
+			if err == nil {
+				return h
+			}
+			if !errors.Is(err, errDataDirLocked) {
+				t.Fatalf("restart mirror handler: %v", err)
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("mirror lock still held after shutdown: %v", err)
+			case <-retry.C:
+			}
+		}
+	}
+	restarted1 := restart()
 	e.bridge.setHandler(restarted1)
 	assertObjectsUnreachable(t, e, restarted1, env, mainOID, "refs/heads/ephemeral", ephCommit, ephBlob)
 	if _, err := os.Stat(restarted1.dirtyMarkerPath(repoID)); !os.IsNotExist(err) {
@@ -884,6 +905,7 @@ func TestGitMirrorCrashMidFetchAndPushRecoverOnRestart(t *testing.T) {
 	// prune sees canceled baseCtx, leaving the on-disk dirty marker behind!
 	closeDone := make(chan error, 1)
 	go func() { closeDone <- restarted1.Close() }()
+	waitOrFatal(t, restarted1.baseCtx.Done(), "mirror shutdown to start")
 	gatePush.open()
 	waitOrFatal(t, pushDone, "aborted push")
 	if err := <-closeDone; err != nil {
@@ -893,16 +915,7 @@ func TestGitMirrorCrashMidFetchAndPushRecoverOnRestart(t *testing.T) {
 		t.Fatalf("dirty marker missing after mid-push handler close: %v", err)
 	}
 
-	restarted2, err := New(Config{
-		DataDir:      dataDir,
-		SSHKeyPEM:    e.up.ownerPEM,
-		UpstreamAddr: e.up.addr,
-		HostKeys:     []string{e.up.hostKey},
-		BinaryPath:   e.testBin,
-	}, e.auth, auditlog.New(io.Discard, 200))
-	if err != nil {
-		t.Fatalf("New restarted2: %v", err)
-	}
+	restarted2 := restart()
 	defer restarted2.Close()
 	e.bridge.setHandler(restarted2)
 	defer func() { e.bridge.setHandler(e.h) }()
