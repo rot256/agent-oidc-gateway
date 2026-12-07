@@ -196,7 +196,9 @@ lifetimes:
 
 # GitHub credentials, commit identity, and repository push policy.
 github:
-  # GitHub personal access token used by GitHub REST operations.
+  # GitHub personal access token used for the GitHub operations below.
+  # Issue and pull request views also read Projects data. Give the token
+  # permission to read the projects that should appear in those views.
   token: ghp_REPLACE_ME_GITHUB_TOKEN
   # Optional GitHub REST API origin override (defaults to https://api.github.com).
   # With SSH enabled, a custom API origin requires github.ssh_upstream_addr

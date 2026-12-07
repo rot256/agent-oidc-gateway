@@ -79,7 +79,7 @@ func TestAgentCapabilitiesAndDocs(t *testing.T) {
 		caps.SigningPublicKey == "" || caps.SSHCertificateLifetime == "" || len(caps.LiveGrantTerms) != 0 {
 		t.Fatalf("capabilities signing and SSH terms: %+v", caps)
 	}
-	for _, topic := range []string{"overview", "enrollment", "requests", "aws", "raw"} {
+	for _, topic := range []string{"overview", "enrollment", "requests", "github", "aws", "raw"} {
 		doc := control(m, ctx, peer, http.MethodGet, routeDocs+topic, "")
 		if doc.Code != http.StatusOK || doc.Header().Get("Cache-Control") != "no-store" ||
 			doc.Header().Get("Content-Type") != "text/markdown; charset=utf-8" || !bytes.HasPrefix(doc.Body.Bytes(), []byte("# ")) {

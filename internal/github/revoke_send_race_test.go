@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"net/http"
-	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -23,7 +22,7 @@ type revokeInTransport struct {
 
 	n       atomic.Int32
 	revoked atomic.Bool
-	sent    atomic.Pointer[string] // "METHOD /path" of the revoking request
+	stopped atomic.Int32 // index of the revoking request
 }
 
 func (rt *revokeInTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -32,8 +31,7 @@ func (rt *revokeInTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 		if err := rt.revoke(); err != nil {
 			rt.t.Errorf("revoke: %v", err)
 		}
-		call := r.Method + " " + r.URL.Path
-		rt.sent.Store(&call)
+		rt.stopped.Store(int32(n))
 		rt.revoked.Store(true)
 	}
 	return rt.base.RoundTrip(r)
@@ -93,7 +91,7 @@ func revokeBeforeSend(t *testing.T, tool multiCallTool, revoke func(liveGrant) e
 		if readOnlyTools[tool.name] {
 			return i == skip+2
 		}
-		return r.Method != http.MethodGet
+		return r.Method != http.MethodGet && r.URL.Path != "/graphql"
 	}
 
 	err := tool.call(svc, g, n)
@@ -104,8 +102,7 @@ func revokeBeforeSend(t *testing.T, tool multiCallTool, revoke func(liveGrant) e
 		t.Fatalf("%s: err = %v, want ErrAccessDenied", tool.name, err)
 	}
 	srv.Close() // waits for in-flight handlers, so the call log is final
-	stopped := *rt.sent.Load()
-	if calls := fake.callsSince(base); slices.Contains(calls, stopped) {
-		t.Fatalf("%s: %s reached GitHub after the revoke returned (upstream calls %v)", tool.name, stopped, calls)
+	if calls := fake.callsSince(base); len(calls) != int(rt.stopped.Load())-skip-1 {
+		t.Fatalf("%s: upstream received a request after revoke (calls %v)", tool.name, calls)
 	}
 }

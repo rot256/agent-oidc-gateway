@@ -432,6 +432,9 @@ func TestIntegration(t *testing.T) {
 	}
 	restarted.stop()
 
+	t.Run("typed GitHub operations", func(t *testing.T) {
+		runIntegrationGitHub(t, bin, pki, issuer)
+	})
 	t.Run("SSH git sign and box", func(t *testing.T) {
 		runIntegrationSSHGitSignBox(t, bin, pki, issuer)
 	})

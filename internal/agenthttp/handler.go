@@ -8,19 +8,23 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/github"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy"
 )
 
 type Handler struct {
 	control http.Handler
+	github  *github.Service
 	forward *tokenproxy.Handler
 	hetzner *hcloudproxy.Handler
 }
 
 func New(svc *credservice.Manager, log *auditlog.Logger, hetznerOptions ...hcloudproxy.Option) *Handler {
+	gh := github.NewService(svc, log)
 	return &Handler{
-		control: svc.AgentHandler(),
+		control: svc.AgentHandler(gh.AgentOperations()),
+		github:  gh,
 		forward: tokenproxy.NewHandler(svc, log),
 		hetzner: hcloudproxy.NewHandler(svc, log, hetznerOptions...),
 	}
@@ -54,6 +58,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) CloseIdleConnections() {
+	h.github.CloseIdleConnections()
 	h.forward.CloseIdleConnections()
 	h.hetzner.CloseIdleConnections()
 }

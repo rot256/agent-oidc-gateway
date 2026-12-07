@@ -147,7 +147,11 @@ func (f *concFakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	segs := strings.Split(strings.TrimPrefix(r.URL.Path, "/repos/acme/widgets"), "/")
 	num := 0
-	if len(segs) >= 3 && (segs[1] == "issues" || segs[1] == "pulls") {
+	var request graphTestRequest
+	if r.URL.Path == "/graphql" {
+		_ = json.Unmarshal(body, &request)
+		num = request.Variables.Number
+	} else if len(segs) >= 3 && (segs[1] == "issues" || segs[1] == "pulls") {
 		num, _ = strconv.Atoi(segs[2])
 	}
 
@@ -177,10 +181,17 @@ func (f *concFakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	repoRef := map[string]any{"id": githubrepo.ID("acme/widgets"), "full_name": "acme/widgets"}
 	path := r.URL.Path
 	switch {
+	case path == "/graphql" && strings.Contains(request.Query, "GatewayMergeGuard"):
+		f.mu.Lock()
+		head := f.prHeads[num]
+		f.mu.Unlock()
+		writeJSON(http.StatusOK, graphMergeResponse(num, githubrepo.ID("acme/widgets"), head, "main", concHeadSHA, false))
+	case path == "/graphql":
+		writeJSON(http.StatusOK, graphViewResponse(request, githubrepo.ID("acme/widgets")))
 	case path == "/blob/logs.txt":
 		_, _ = w.Write([]byte("--- FAIL: TestWidget\n"))
 	case r.Method == http.MethodGet && path == "/repos/acme/widgets":
-		writeJSON(http.StatusOK, map[string]any{"full_name": "acme/widgets", "default_branch": "main"})
+		writeJSON(http.StatusOK, map[string]any{"id": githubrepo.ID("acme/widgets"), "full_name": "acme/widgets", "default_branch": "main"})
 	case path == "/repos/acme/widgets/actions/runs/100/logs":
 		http.Redirect(w, r, f.srvURL+"/blob/logs.txt", http.StatusFound)
 	case r.Method == http.MethodGet && path == "/repos/acme/widgets/actions/runs/55":
@@ -203,7 +214,7 @@ func (f *concFakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(http.StatusCreated, map[string]any{"number": n, "state": "open", "head": map[string]any{"ref": in.Head}})
 	case num > 0 && segs[1] == "pulls" && len(segs) == 4 && segs[3] == "merge":
 		writeJSON(http.StatusOK, map[string]any{"merged": true, "sha": concHeadSHA})
-	case num > 0 && segs[1] == "pulls":
+	case num > 0 && segs[1] == "pulls" && len(segs) == 3:
 		f.mu.Lock()
 		head, ok := f.prHeads[num]
 		f.mu.Unlock()
@@ -242,10 +253,11 @@ type multiCallTool struct {
 	name string
 	// setup runs before the revoke is armed and returns the target number
 	// (only pr_edit and pr_comment need one: a PR created by the session).
-	setup     func(t *testing.T, s *Service, g liveGrant) int
-	call      func(s *Service, g liveGrant, n int) error
-	first     func(n int) string   // "METHOD /path" of the first upstream call
-	preReauth func(n int) []string // upstream read calls before s.auth re-authorizes, if > 1
+	setup      func(t *testing.T, s *Service, g liveGrant) int
+	call       func(s *Service, g liveGrant, n int) error
+	first      func(n int) string   // "METHOD /path" of the first upstream call
+	preReauth  func(n int) []string // upstream read calls before s.auth re-authorizes, if > 1
+	pinnedRead bool                 // paging stays under one exact grant instead of re-authorizing
 }
 
 func createOwnedPR(t *testing.T, s *Service, g liveGrant) int {
@@ -262,20 +274,22 @@ func createOwnedPR(t *testing.T, s *Service, g liveGrant) int {
 
 var multiCallTools = []multiCallTool{
 	{
-		name: "issue_view",
+		name:       "issue_view",
+		pinnedRead: true,
 		call: func(s *Service, g liveGrant, _ int) error {
 			_, err := s.IssueView(liveCtx(), IssueViewInput{Identity: g.identity, Repo: "acme/widgets", Number: 7, IncludeComments: true})
 			return err
 		},
-		first: func(int) string { return "GET /repos/acme/widgets/issues/7" },
+		first: func(int) string { return "POST /graphql" },
 	},
 	{
-		name: "pr_view",
+		name:       "pr_view",
+		pinnedRead: true,
 		call: func(s *Service, g liveGrant, _ int) error {
 			_, err := s.PRView(liveCtx(), PRViewInput{Identity: g.identity, Repo: "acme/widgets", Number: 42, IncludeComments: true})
 			return err
 		},
-		first: func(int) string { return "GET /repos/acme/widgets/pulls/42" },
+		first: func(int) string { return "POST /graphql" },
 	},
 	{
 		name: "issue_comment",
@@ -327,12 +341,16 @@ var multiCallTools = []multiCallTool{
 		},
 	},
 	{
-		name: "pr_merge",
-		call: func(s *Service, g liveGrant, _ int) error {
-			_, err := s.PRMerge(liveCtx(), PRMergeInput{Identity: g.identity, Repo: "acme/widgets", Number: 42, Method: "squash", ExpectedHeadSHA: concHeadSHA})
+		name:  "pr_merge",
+		setup: createOwnedPR,
+		call: func(s *Service, g liveGrant, n int) error {
+			_, err := s.PRMerge(liveCtx(), PRMergeInput{Identity: g.identity, Repo: "acme/widgets", Number: n, Method: "squash", ExpectedHeadSHA: concHeadSHA})
 			return err
 		},
-		first: func(int) string { return "GET /repos/acme/widgets/pulls/42" },
+		first: func(int) string { return "GET /repos/acme/widgets" },
+		preReauth: func(n int) []string {
+			return []string{"GET /repos/acme/widgets", "GET /repos/acme/widgets/pulls/" + strconv.Itoa(n)}
+		},
 	},
 	{
 		name: "ci_rerun",
@@ -385,45 +403,47 @@ func TestConcurrencyMultiCallToolsBaseline(t *testing.T) {
 func TestConcurrencyRevokeStopsMultiCallTools(t *testing.T) {
 	for _, tool := range multiCallTools {
 		for _, rk := range revokeKinds {
-			t.Run(tool.name+"/"+rk.name+"/between-calls", func(t *testing.T) {
-				mgr := newLiveManager(t)
-				hook := &hookAuthorizer{Manager: mgr}
-				g := grantLive(t, mgr, credservice.Identity{}, concAllPairs...)
-				fake, srv := newConcFakeGitHub(t)
-				defer srv.Close()
-				svc := NewService(hook, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv.URL), WithAllowInsecureHTTP())
-				n := 0
-				if tool.setup != nil {
-					n = tool.setup(t, svc, g)
-				}
-				base := fake.count()
-				var revoked atomic.Bool
-				before := func() {
-					// The first Authorize after call 1 was answered: calls are
-					// sequential, so call 1 completed before this point.
-					if fake.count() > base && !revoked.Swap(true) {
-						if err := rk.revoke(g); err != nil {
-							t.Errorf("revoke: %v", err)
+			if !tool.pinnedRead {
+				t.Run(tool.name+"/"+rk.name+"/between-calls", func(t *testing.T) {
+					mgr := newLiveManager(t)
+					hook := &hookAuthorizer{Manager: mgr}
+					g := grantLive(t, mgr, credservice.Identity{}, concAllPairs...)
+					fake, srv := newConcFakeGitHub(t)
+					defer srv.Close()
+					svc := NewService(hook, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv.URL), WithAllowInsecureHTTP())
+					n := 0
+					if tool.setup != nil {
+						n = tool.setup(t, svc, g)
+					}
+					base := fake.count()
+					var revoked atomic.Bool
+					before := func() {
+						// The first Authorize after call 1 was answered: calls are
+						// sequential, so call 1 completed before this point.
+						if fake.count() > base && !revoked.Swap(true) {
+							if err := rk.revoke(g); err != nil {
+								t.Errorf("revoke: %v", err)
+							}
 						}
 					}
-				}
-				hook.before.Store(&before)
+					hook.before.Store(&before)
 
-				err := tool.call(svc, g, n)
-				if !revoked.Load() {
-					t.Fatalf("tool never re-authorized after call 1 (err=%v)", err)
-				}
-				if !isAuthzErr(err) {
-					t.Fatalf("err = %v, want an authorization error", err)
-				}
-				wantCalls := []string{tool.first(n)}
-				if tool.preReauth != nil {
-					wantCalls = tool.preReauth(n)
-				}
-				if calls := fake.callsSince(base); fmt.Sprint(calls) != fmt.Sprint(wantCalls) {
-					t.Fatalf("upstream calls = %v, want %v", calls, wantCalls)
-				}
-			})
+					err := tool.call(svc, g, n)
+					if !revoked.Load() {
+						t.Fatalf("tool never re-authorized after call 1 (err=%v)", err)
+					}
+					if !isAuthzErr(err) {
+						t.Fatalf("err = %v, want an authorization error", err)
+					}
+					wantCalls := []string{tool.first(n)}
+					if tool.preReauth != nil {
+						wantCalls = tool.preReauth(n)
+					}
+					if calls := fake.callsSince(base); fmt.Sprint(calls) != fmt.Sprint(wantCalls) {
+						t.Fatalf("upstream calls = %v, want %v", calls, wantCalls)
+					}
+				})
+			}
 
 			t.Run(tool.name+"/"+rk.name+"/in-flight", func(t *testing.T) {
 				mgr := newLiveManager(t)
@@ -499,7 +519,9 @@ func (l *roundTripLog) RoundTrip(r *http.Request) (*http.Response, error) {
 	after := l.revokeDone.Load()
 	segs := strings.Split(r.URL.Path, "/")
 	n := 0
-	if len(segs) >= 6 {
+	if r.URL.Path == "/graphql" {
+		n = testGraphRequest(r).Variables.Number
+	} else if len(segs) >= 6 {
 		n, _ = strconv.Atoi(segs[5])
 	}
 	l.mu.Lock()

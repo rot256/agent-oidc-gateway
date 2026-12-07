@@ -105,7 +105,7 @@ func TestPROwnership_BranchOnlyGrantAfterRestartAndUniformDenials(t *testing.T) 
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets":
-			_ = json.NewEncoder(w).Encode(map[string]any{"full_name": repoSlug, "default_branch": "main"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": repoID, "full_name": repoSlug, "default_branch": "main"})
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/pulls/"):
 			n, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/repos/acme/widgets/pulls/"))
 			fx, ok := fixtures[n]

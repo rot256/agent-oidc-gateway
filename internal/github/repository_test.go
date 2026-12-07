@@ -39,7 +39,7 @@ func TestRepositoryReplacementNeedsNewGrant(t *testing.T) {
 					Base:   ghPRRef{Ref: "main", Repo: oldRepo},
 				}), nil
 			}
-			return jsonResponse(r, http.StatusOK, ghIssue{Number: 1}), nil
+			return jsonResponse(r, http.StatusOK, graphViewResponse(testGraphRequest(r), repoID.Load())), nil
 		}),
 	}))
 	in := IssueViewInput{Identity: g.identity, Repo: "acme/widgets", Number: 1}
@@ -52,7 +52,7 @@ func TestRepositoryReplacementNeedsNewGrant(t *testing.T) {
 		t.Fatalf("expected identity error for old grant, got %v", err)
 	}
 	if requests != 1 {
-		t.Fatalf("old grant reached the replacement: %d REST requests", requests)
+		t.Fatalf("old grant reached the replacement: %d upstream requests", requests)
 	}
 
 	// Explicit approval in the same session gives access to the new ID,
@@ -65,6 +65,6 @@ func TestRepositoryReplacementNeedsNewGrant(t *testing.T) {
 		t.Fatalf("old PR repo ID carried over to replacement: %v", err)
 	}
 	if requests != 4 {
-		t.Fatalf("unexpected REST requests: %d", requests)
+		t.Fatalf("unexpected upstream requests: %d", requests)
 	}
 }
