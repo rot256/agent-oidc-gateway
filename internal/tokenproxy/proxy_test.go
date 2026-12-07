@@ -17,6 +17,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -545,6 +547,338 @@ func TestHandlerDisallowsByteRanges(t *testing.T) {
 			}
 			if rec.Code == http.StatusBadGateway && (rec.Header().Get("X-Upstream") != "" || rec.Body.String() != "upstream partial response not allowed\n") {
 				t.Fatalf("unexpected error response: %v %q", rec.Header(), rec.Body.String())
+			}
+		})
+	}
+}
+
+type errBodyReader struct{}
+
+func (errBodyReader) Read([]byte) (int, error) { return 0, errors.New("read failed") }
+func (errBodyReader) Close() error             { return nil }
+
+type revokeOnReadBody struct{ closeDone func() }
+
+func (b revokeOnReadBody) Read([]byte) (int, error) {
+	b.closeDone()
+	return 0, errors.New("read aborted")
+}
+func (revokeOnReadBody) Close() error { return nil }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type callbackAuth struct {
+	fn func(ctx context.Context, rawToken, requestedDest string, selected *credservice.TokenAuthResult) (*credservice.TokenAuthResult, error)
+}
+
+func (a callbackAuth) IsLocked() bool { return false }
+
+func (a callbackAuth) AuthorizeToken(ctx context.Context, rawToken, requestedDest string, selected *credservice.TokenAuthResult) (*credservice.TokenAuthResult, error) {
+	return a.fn(ctx, rawToken, requestedDest, selected)
+}
+
+func TestHandler_PreHeaderDenialsPreserveAuditAndResponses(t *testing.T) {
+	const (
+		tok        = "gwd_DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
+		sessionID  = "sess-deny"
+		grantID    = "gr-deny"
+		secretName = "deny-secret"
+	)
+
+	_, origin, caPEM := startTLSServerWithCA(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		switch r.URL.Path {
+		case "/partial":
+			w.Header().Set("Content-Range", "bytes 0-1/4")
+			w.WriteHeader(http.StatusPartialContent)
+		case "/encoding":
+			w.Header().Set("Content-Encoding", "br")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("compressed"))
+		case "/unexpected-upgrade":
+			w.WriteHeader(http.StatusSwitchingProtocols)
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	hostPort := strings.TrimPrefix(origin, "https://")
+
+	closedSrv, closedOrigin, closedCA := startTLSServerWithCA(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	closedSrv.Close()
+	closedHostPort := strings.TrimPrefix(closedOrigin, "https://")
+
+	privateResolver := staticResolver{
+		hosts: map[string][]net.IPAddr{"private.example.com": {{IP: net.ParseIP("127.0.0.1")}}},
+	}
+	streamTokenBody := append(bytes.Repeat([]byte("a"), preScanLimit+1024), []byte(tok)...)
+
+	cases := []struct {
+		name              string
+		method            string
+		dest              string
+		target            string
+		body              io.Reader
+		revokeOnBodyRead  bool
+		contentLen        int64
+		headers           map[string]string
+		proto2            bool
+		resolver          IPResolver
+		mutate            func(*credservice.TokenAuthResult)
+		recheckMutate     func(*credservice.TokenAuthResult)
+		recheckErr        error
+		recheckID         string
+		roundTrip         func(*http.Request, func()) (*http.Response, error)
+		closeDoneOnStatus bool
+		wantSecret        string
+		wantReason        string
+		wantStatus        int
+		wantBody          string
+	}{
+		{
+			name: "invalid_inject_format", mutate: func(r *credservice.TokenAuthResult) { r.Inject.Header = "X-Api-Key" },
+			wantReason: "invalid_inject_format", wantStatus: http.StatusForbidden, wantBody: "token placement rejected\n",
+		},
+		{
+			name: "token_misplaced", mutate: func(r *credservice.TokenAuthResult) { r.Inject.Header = "X-Api-Key: {}" },
+			wantReason: "token_misplaced", wantStatus: http.StatusForbidden, wantBody: "token placement rejected\n",
+		},
+		{
+			name: "prescan_token_in_body", method: http.MethodPost, body: strings.NewReader("payload " + tok),
+			wantReason: "token_in_body", wantStatus: http.StatusForbidden, wantBody: "token not allowed in request body\n",
+		},
+		{
+			name: "prescan_grant_ended", method: http.MethodPost, revokeOnBodyRead: true, contentLen: 16,
+			wantReason: "grant_ended", wantStatus: http.StatusForbidden, wantBody: "access denied\n",
+		},
+		{
+			name: "prescan_body_read_error", method: http.MethodPost, body: errBodyReader{}, contentLen: 16,
+			wantReason: "body_read_error", wantStatus: http.StatusBadRequest, wantBody: "failed to read request body\n",
+		},
+		{
+			name:       "upgrade_not_allowed",
+			headers:    map[string]string{"Connection": "Upgrade", "Upgrade": "websocket"},
+			wantReason: "upgrade_not_allowed", wantStatus: http.StatusForbidden, wantBody: "upgrade not permitted\n",
+		},
+		{
+			name:       "invalid_upgrade",
+			mutate:     func(r *credservice.TokenAuthResult) { r.Upgrade = true },
+			headers:    map[string]string{"Connection": "Upgrade", "Upgrade": "h2c"},
+			wantReason: "invalid_upgrade", wantStatus: http.StatusBadRequest, wantBody: "only WebSocket upgrades are supported\n",
+		},
+		{
+			name:   "upgrade_requires_http1",
+			mutate: func(r *credservice.TokenAuthResult) { r.Upgrade = true },
+			proto2: true,
+			headers: map[string]string{
+				"Connection": "Upgrade", "Upgrade": "websocket",
+				"Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+			},
+			wantReason: "upgrade_requires_http1", wantStatus: http.StatusHTTPVersionNotSupported, wantBody: "upgrade requires HTTP/1.1\n",
+		},
+		{
+			name: "recheck_invalid_token", recheckErr: credservice.ErrInvalidToken,
+			wantReason: "invalid_token", wantStatus: http.StatusUnauthorized, wantBody: "invalid token\n",
+		},
+		{
+			name: "recheck_grant_ended_error", recheckErr: credservice.ErrAccessDenied,
+			wantReason: "grant_ended", wantStatus: http.StatusForbidden, wantBody: "access denied\n",
+		},
+		{
+			name: "recheck_backing_changed", recheckID: "gr-other",
+			wantReason: "grant_ended", wantStatus: http.StatusForbidden, wantBody: "access denied\n",
+		},
+		{
+			name: "recheck_token_misplaced",
+			recheckMutate: func(r *credservice.TokenAuthResult) {
+				r.SecretName = "recheck-secret"
+				r.Inject.Header = "X-Api-Key: {}"
+			},
+			wantSecret: "recheck-secret",
+			wantReason: "token_misplaced", wantStatus: http.StatusForbidden, wantBody: "token placement rejected\n",
+		},
+		{
+			name: "invalid_request", method: "BAD METHOD",
+			wantReason: "invalid_request", wantStatus: http.StatusBadRequest, wantBody: "invalid upstream request\n",
+		},
+		{
+			name: "invalid_upstream_ca", mutate: func(r *credservice.TokenAuthResult) { r.UpstreamCA = "not-a-valid-pem" },
+			wantReason: "invalid_upstream_ca", wantStatus: http.StatusInternalServerError, wantBody: "upstream configuration error\n",
+		},
+		{
+			name: "roundtrip_token_in_body", method: http.MethodPost, body: bytes.NewReader(streamTokenBody),
+			wantReason: "token_in_body", wantStatus: http.StatusForbidden, wantBody: "token not allowed in request body\n",
+		},
+		{
+			name: "private_address", dest: "https://private.example.com", target: "/fwd/https/private.example.com/v1/test",
+			resolver:   privateResolver,
+			mutate:     func(r *credservice.TokenAuthResult) { r.Destination = "https://private.example.com"; r.UpstreamCA = "" },
+			wantReason: "private_address", wantStatus: http.StatusForbidden, wantBody: "destination address is not public\n",
+		},
+		{
+			name: "roundtrip_grant_ended",
+			roundTrip: func(_ *http.Request, closeDone func()) (*http.Response, error) {
+				closeDone()
+				return nil, context.Canceled
+			},
+			wantReason: "grant_ended", wantStatus: http.StatusForbidden, wantBody: "access denied\n",
+		},
+		{
+			name: "upstream_error", dest: closedOrigin, target: "/fwd/https/" + closedHostPort + "/v1/test",
+			mutate:     func(r *credservice.TokenAuthResult) { r.Destination = closedOrigin; r.UpstreamCA = closedCA },
+			wantReason: "upstream_error", wantStatus: http.StatusBadGateway, wantBody: "upstream request failed\n",
+		},
+		{
+			name: "post_roundtrip_token_in_body", method: http.MethodPost, body: bytes.NewReader(streamTokenBody),
+			roundTrip: func(r *http.Request, _ func()) (*http.Response, error) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody}, nil
+			},
+			wantReason: "token_in_body", wantStatus: http.StatusForbidden, wantBody: "token not allowed in request body\n",
+		},
+		{
+			name: "partial_response", target: "/fwd/https/" + hostPort + "/partial",
+			wantReason: "partial_response", wantStatus: http.StatusBadGateway, wantBody: "upstream partial response not allowed\n",
+		},
+		{
+			name: "unsupported_content_encoding", target: "/fwd/https/" + hostPort + "/encoding",
+			wantReason: "unsupported_content_encoding", wantStatus: http.StatusBadGateway, wantBody: "unsupported upstream content encoding\n",
+		},
+		{
+			name: "post_roundtrip_grant_ended", closeDoneOnStatus: true,
+			wantReason: "grant_ended", wantStatus: http.StatusForbidden, wantBody: "access denied\n",
+		},
+		{
+			name: "unexpected_upgrade", target: "/fwd/https/" + hostPort + "/unexpected-upgrade",
+			wantReason: "unexpected_upgrade", wantStatus: http.StatusBadGateway, wantBody: "unexpected protocol upgrade from upstream\n",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			method := tc.method
+			if method == "" {
+				method = http.MethodGet
+			}
+			dest := tc.dest
+			if dest == "" {
+				dest = origin
+			}
+			target := tc.target
+			if target == "" {
+				target = "/fwd/https/" + hostPort + "/v1/test"
+			}
+			wantSecret := tc.wantSecret
+			if wantSecret == "" {
+				wantSecret = secretName
+			}
+
+			doneCh := make(chan struct{})
+			var closeOnce sync.Once
+			closeDone := func() { closeOnce.Do(func() { close(doneCh) }) }
+
+			makeRes := func() *credservice.TokenAuthResult {
+				res := &credservice.TokenAuthResult{
+					SessionID:   sessionID,
+					GrantID:     grantID,
+					SecretName:  secretName,
+					Destination: origin,
+					SecretValue: "real-secret-value-12345",
+					Inject:      secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
+					UpstreamCA:  caPEM,
+					Done:        doneCh,
+				}
+				if tc.closeDoneOnStatus {
+					res.OnUpstreamStatus = func(int) { closeDone() }
+				}
+				if tc.mutate != nil {
+					tc.mutate(res)
+				}
+				return res
+			}
+			auth := callbackAuth{fn: func(_ context.Context, _ string, _ string, selected *credservice.TokenAuthResult) (*credservice.TokenAuthResult, error) {
+				if selected != nil && tc.recheckErr != nil {
+					return nil, tc.recheckErr
+				}
+				res := makeRes()
+				if selected != nil {
+					if tc.recheckID != "" {
+						res.GrantID = tc.recheckID
+					}
+					if tc.recheckMutate != nil {
+						tc.recheckMutate(res)
+					}
+				}
+				return res, nil
+			}}
+
+			log := auditlog.New(io.Discard, 16)
+			var opts []Option
+			if tc.resolver != nil {
+				opts = append(opts, WithResolver(tc.resolver))
+			}
+			proxy := NewHandler(auth, log, opts...)
+			defer proxy.CloseIdleConnections()
+			if tc.roundTrip != nil {
+				tr, err := proxy.transportForCA(caPEM, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tr.RegisterProtocol("https", roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					return tc.roundTrip(r, closeDone)
+				}))
+			}
+
+			var body io.Reader
+			if tc.revokeOnBodyRead {
+				body = revokeOnReadBody{closeDone: closeDone}
+			} else if tc.body != nil {
+				if br, ok := tc.body.(*bytes.Reader); ok {
+					_, _ = br.Seek(0, io.SeekStart)
+				}
+				body = tc.body
+			}
+			req := httptest.NewRequest(http.MethodGet, target, body)
+			req.Method = method
+			if tc.contentLen > 0 {
+				req.ContentLength = tc.contentLen
+			}
+			if tc.proto2 {
+				req.Proto, req.ProtoMajor, req.ProtoMinor = "HTTP/2.0", 2, 0
+			}
+			req.Header.Set("Authorization", "Bearer "+tok)
+			for k, v := range tc.headers {
+				req.Header.Set(k, v)
+			}
+
+			rec := httptest.NewRecorder()
+			withTestTLSPeer(proxy).ServeHTTP(rec, req)
+
+			if rec.Code != tc.wantStatus || rec.Body.String() != tc.wantBody {
+				t.Fatalf("got (%d, %q), want (%d, %q)", rec.Code, rec.Body.String(), tc.wantStatus, tc.wantBody)
+			}
+			entries := log.Tail()
+			if len(entries) != 1 {
+				t.Fatalf("audit entries = %d, want 1: %+v", len(entries), entries)
+			}
+			entry := entries[0]
+			if entry.Level != "WARN" || entry.Message != "token_proxy_denied" {
+				t.Fatalf("audit entry = (%s, %q), want (WARN, token_proxy_denied)", entry.Level, entry.Message)
+			}
+			wantAttrs := []auditlog.Attr{
+				{Key: "reason", Value: tc.wantReason},
+				{Key: "session", Value: sessionID},
+				{Key: "grant", Value: grantID},
+				{Key: "secret_name", Value: wantSecret},
+				{Key: "destination", Value: dest},
+				{Key: "method", Value: method},
+				{Key: "status", Value: strconv.Itoa(tc.wantStatus)},
+			}
+			if !slices.Equal(entry.Attrs, wantAttrs) {
+				t.Fatalf("audit attrs = %+v, want %+v", entry.Attrs, wantAttrs)
 			}
 		})
 	}

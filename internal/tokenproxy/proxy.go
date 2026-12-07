@@ -230,20 +230,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	deny := func(reason string, status int, message string) {
+		h.logWarn("token_proxy_denied", "reason", reason, "session", authRes.SessionID, "grant", authRes.GrantID,
+			"secret_name", authRes.SecretName, "destination", destOrigin, "method", r.Method, "status", status)
+		http.Error(w, message, status)
+	}
+
 	// Verify the token is in the exact declared inject header and appears
 	// nowhere else in headers, path, or query string.
 	_, _, reason = substituteCredential(r, rawToken, authRes)
 	if reason != "" {
-		h.logWarn("token_proxy_denied",
-			"reason", reason,
-			"session", authRes.SessionID,
-			"grant", authRes.GrantID,
-			"secret_name", authRes.SecretName,
-			"destination", destOrigin,
-			"method", r.Method,
-			"status", http.StatusForbidden,
-		)
-		http.Error(w, "token placement rejected", http.StatusForbidden)
+		deny(reason, http.StatusForbidden, "token placement rejected")
 		return
 	}
 
@@ -319,41 +316,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		preScanErr := scanner.PreScan(preScanLimit)
 		if preScanErr != nil {
 			if errors.Is(preScanErr, errTokenInBody) {
-				h.logWarn("token_proxy_denied",
-					"reason", "token_in_body",
-					"session", authRes.SessionID,
-					"grant", authRes.GrantID,
-					"secret_name", authRes.SecretName,
-					"destination", destOrigin,
-					"method", r.Method,
-					"status", http.StatusForbidden,
-				)
-				http.Error(w, "token not allowed in request body", http.StatusForbidden)
+				deny("token_in_body", http.StatusForbidden, "token not allowed in request body")
 				return
 			}
 			if grantRevoked.Load() || h.useEnded(authRes) {
-				h.logWarn("token_proxy_denied",
-					"reason", "grant_ended",
-					"session", authRes.SessionID,
-					"grant", authRes.GrantID,
-					"secret_name", authRes.SecretName,
-					"destination", destOrigin,
-					"method", r.Method,
-					"status", http.StatusForbidden,
-				)
-				http.Error(w, "access denied", http.StatusForbidden)
+				deny("grant_ended", http.StatusForbidden, "access denied")
 				return
 			}
-			h.logWarn("token_proxy_denied",
-				"reason", "body_read_error",
-				"session", authRes.SessionID,
-				"grant", authRes.GrantID,
-				"secret_name", authRes.SecretName,
-				"destination", destOrigin,
-				"method", r.Method,
-				"status", http.StatusBadRequest,
-			)
-			http.Error(w, "failed to read request body", http.StatusBadRequest)
+			deny("body_read_error", http.StatusBadRequest, "failed to read request body")
 			return
 		}
 		outBody = scanner
@@ -362,42 +332,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	isUpgrade := hasConnectionUpgrade(r.Header) || len(r.Header.Values("Upgrade")) != 0
 	if isUpgrade {
 		if !authRes.Upgrade {
-			h.logWarn("token_proxy_denied",
-				"reason", "upgrade_not_allowed",
-				"session", authRes.SessionID,
-				"grant", authRes.GrantID,
-				"secret_name", authRes.SecretName,
-				"destination", destOrigin,
-				"method", r.Method,
-				"status", http.StatusForbidden,
-			)
-			http.Error(w, "upgrade not permitted", http.StatusForbidden)
+			deny("upgrade_not_allowed", http.StatusForbidden, "upgrade not permitted")
 			return
 		}
 		if !isWebSocketUpgrade(r.Header) {
-			h.logWarn("token_proxy_denied",
-				"reason", "invalid_upgrade",
-				"session", authRes.SessionID,
-				"grant", authRes.GrantID,
-				"secret_name", authRes.SecretName,
-				"destination", destOrigin,
-				"method", r.Method,
-				"status", http.StatusBadRequest,
-			)
-			http.Error(w, "only WebSocket upgrades are supported", http.StatusBadRequest)
+			deny("invalid_upgrade", http.StatusBadRequest, "only WebSocket upgrades are supported")
 			return
 		}
 		if r.ProtoMajor != 1 {
-			h.logWarn("token_proxy_denied",
-				"reason", "upgrade_requires_http1",
-				"session", authRes.SessionID,
-				"grant", authRes.GrantID,
-				"secret_name", authRes.SecretName,
-				"destination", destOrigin,
-				"method", r.Method,
-				"status", http.StatusHTTPVersionNotSupported,
-			)
-			http.Error(w, "upgrade requires HTTP/1.1", http.StatusHTTPVersionNotSupported)
+			deny("upgrade_requires_http1", http.StatusHTTPVersionNotSupported, "upgrade requires HTTP/1.1")
 			return
 		}
 	}
@@ -410,41 +353,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(recheckErr, credservice.ErrLocked):
 			http.Error(w, "locked", http.StatusServiceUnavailable)
 		case errors.Is(recheckErr, credservice.ErrInvalidToken):
-			h.logWarn("token_proxy_denied",
-				"reason", "invalid_token",
-				"session", authRes.SessionID,
-				"grant", authRes.GrantID,
-				"secret_name", authRes.SecretName,
-				"destination", destOrigin,
-				"method", r.Method,
-				"status", http.StatusUnauthorized,
-			)
-			http.Error(w, "invalid token", http.StatusUnauthorized)
+			deny("invalid_token", http.StatusUnauthorized, "invalid token")
 		default:
-			h.logWarn("token_proxy_denied",
-				"reason", "grant_ended",
-				"session", authRes.SessionID,
-				"grant", authRes.GrantID,
-				"secret_name", authRes.SecretName,
-				"destination", destOrigin,
-				"method", r.Method,
-				"status", http.StatusForbidden,
-			)
-			http.Error(w, "access denied", http.StatusForbidden)
+			deny("grant_ended", http.StatusForbidden, "access denied")
 		}
 		return
 	}
 	if grantRevoked.Load() || !sameBacking(authRes, recheckRes) {
-		h.logWarn("token_proxy_denied",
-			"reason", "grant_ended",
-			"session", authRes.SessionID,
-			"grant", authRes.GrantID,
-			"secret_name", authRes.SecretName,
-			"destination", destOrigin,
-			"method", r.Method,
-			"status", http.StatusForbidden,
-		)
-		http.Error(w, "access denied", http.StatusForbidden)
+		deny("grant_ended", http.StatusForbidden, "access denied")
 		return
 	}
 	if isUpgrade && !recheckRes.Upgrade {
@@ -468,16 +384,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	authRes = recheckRes
 	injectedHeaderKey, injectedHeaderVal, reason := substituteCredential(r, rawToken, authRes)
 	if reason != "" {
-		h.logWarn("token_proxy_denied",
-			"reason", reason,
-			"session", authRes.SessionID,
-			"grant", authRes.GrantID,
-			"secret_name", authRes.SecretName,
-			"destination", destOrigin,
-			"method", r.Method,
-			"status", http.StatusForbidden,
-		)
-		http.Error(w, "token placement rejected", http.StatusForbidden)
+		deny(reason, http.StatusForbidden, "token placement rejected")
 		return
 	}
 
@@ -493,16 +400,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	outReq, err := http.NewRequestWithContext(upstreamCtx, r.Method, outURL.String(), outBody)
 	if err != nil {
-		h.logWarn("token_proxy_denied",
-			"reason", "invalid_request",
-			"session", authRes.SessionID,
-			"grant", authRes.GrantID,
-			"secret_name", authRes.SecretName,
-			"destination", destOrigin,
-			"method", r.Method,
-			"status", http.StatusBadRequest,
-		)
-		http.Error(w, "invalid upstream request", http.StatusBadRequest)
+		deny("invalid_request", http.StatusBadRequest, "invalid upstream request")
 		return
 	}
 	outReq.URL = outURL
@@ -533,24 +431,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	tr, err := h.transportForCA(authRes.UpstreamCA, isUpgrade)
 	if err != nil {
-		h.logWarn("token_proxy_denied",
-			"reason", "invalid_upstream_ca",
-			"session", authRes.SessionID,
-			"grant", authRes.GrantID,
-			"secret_name", authRes.SecretName,
-			"destination", destOrigin,
-			"method", r.Method,
-			"status", http.StatusInternalServerError,
-		)
-		http.Error(w, "upstream configuration error", http.StatusInternalServerError)
+		deny("invalid_upstream_ca", http.StatusInternalServerError, "upstream configuration error")
 		return
 	}
 
-	deny := func(reason string, status int, message string) {
-		h.logWarn("token_proxy_denied", "reason", reason, "session", authRes.SessionID, "grant", authRes.GrantID,
-			"secret_name", authRes.SecretName, "destination", destOrigin, "method", r.Method, "status", status)
-		http.Error(w, message, status)
-	}
 	if grantRevoked.Load() || h.useEnded(authRes) {
 		deny("grant_ended", http.StatusForbidden, "access denied")
 		return
@@ -606,56 +490,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	resp, err := tr.RoundTrip(outReq)
 	if err != nil {
 		if (scanner != nil && scanner.Found()) || errors.Is(err, errTokenInBody) {
-			h.logWarn("token_proxy_denied",
-				"reason", "token_in_body",
-				"session", authRes.SessionID,
-				"grant", authRes.GrantID,
-				"secret_name", authRes.SecretName,
-				"destination", destOrigin,
-				"method", r.Method,
-				"status", http.StatusForbidden,
-			)
-			http.Error(w, "token not allowed in request body", http.StatusForbidden)
+			deny("token_in_body", http.StatusForbidden, "token not allowed in request body")
 			return
 		}
 		if errors.Is(err, errPrivateAddress) {
-			h.logWarn("token_proxy_denied",
-				"reason", "private_address",
-				"session", authRes.SessionID,
-				"grant", authRes.GrantID,
-				"secret_name", authRes.SecretName,
-				"destination", destOrigin,
-				"method", r.Method,
-				"status", http.StatusForbidden,
-			)
-			http.Error(w, "destination address is not public", http.StatusForbidden)
+			deny("private_address", http.StatusForbidden, "destination address is not public")
 			return
 		}
 		if grantRevoked.Load() || h.useEnded(authRes) {
-			h.logWarn("token_proxy_denied",
-				"reason", "grant_ended",
-				"session", authRes.SessionID,
-				"grant", authRes.GrantID,
-				"secret_name", authRes.SecretName,
-				"destination", destOrigin,
-				"method", r.Method,
-				"status", http.StatusForbidden,
-			)
-			http.Error(w, "access denied", http.StatusForbidden)
+			deny("grant_ended", http.StatusForbidden, "access denied")
 			return
 		}
 		// Never log raw err.Error() since *url.Error includes outReq.URL, which
 		// may carry sensitive request query values.
-		h.logWarn("token_proxy_denied",
-			"reason", "upstream_error",
-			"session", authRes.SessionID,
-			"grant", authRes.GrantID,
-			"secret_name", authRes.SecretName,
-			"destination", destOrigin,
-			"method", r.Method,
-			"status", http.StatusBadGateway,
-		)
-		http.Error(w, "upstream request failed", http.StatusBadGateway)
+		deny("upstream_error", http.StatusBadGateway, "upstream request failed")
 		return
 	}
 	defer resp.Body.Close()
@@ -674,30 +522,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if scanner != nil && scanner.Found() {
-		h.logWarn("token_proxy_denied",
-			"reason", "token_in_body",
-			"session", authRes.SessionID,
-			"grant", authRes.GrantID,
-			"secret_name", authRes.SecretName,
-			"destination", destOrigin,
-			"method", r.Method,
-			"status", http.StatusForbidden,
-		)
-		http.Error(w, "token not allowed in request body", http.StatusForbidden)
+		deny("token_in_body", http.StatusForbidden, "token not allowed in request body")
 		return
 	}
 
 	if IsPartialResponse(resp) {
-		h.logWarn("token_proxy_denied",
-			"reason", "partial_response",
-			"session", authRes.SessionID,
-			"grant", authRes.GrantID,
-			"secret_name", authRes.SecretName,
-			"destination", destOrigin,
-			"method", r.Method,
-			"status", http.StatusBadGateway,
-		)
-		http.Error(w, "upstream partial response not allowed", http.StatusBadGateway)
+		deny("partial_response", http.StatusBadGateway, "upstream partial response not allowed")
 		return
 	}
 
@@ -707,16 +537,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// closed. The raw value is not logged: it is upstream-controlled.
 	body, decoded, err := DecodeResponseBody(r.Method, resp)
 	if err != nil {
-		h.logWarn("token_proxy_denied",
-			"reason", "unsupported_content_encoding",
-			"session", authRes.SessionID,
-			"grant", authRes.GrantID,
-			"secret_name", authRes.SecretName,
-			"destination", destOrigin,
-			"method", r.Method,
-			"status", http.StatusBadGateway,
-		)
-		http.Error(w, "unsupported upstream content encoding", http.StatusBadGateway)
+		deny("unsupported_content_encoding", http.StatusBadGateway, "unsupported upstream content encoding")
 		return
 	}
 
@@ -728,31 +549,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if grantRevoked.Load() || h.useEnded(authRes) {
-		h.logWarn("token_proxy_denied",
-			"reason", "grant_ended",
-			"session", authRes.SessionID,
-			"grant", authRes.GrantID,
-			"secret_name", authRes.SecretName,
-			"destination", destOrigin,
-			"method", r.Method,
-			"status", http.StatusForbidden,
-		)
-		http.Error(w, "access denied", http.StatusForbidden)
+		deny("grant_ended", http.StatusForbidden, "access denied")
 		return
 	}
 
 	if resp.StatusCode == http.StatusSwitchingProtocols {
 		if !isUpgrade {
-			h.logWarn("token_proxy_denied",
-				"reason", "unexpected_upgrade",
-				"session", authRes.SessionID,
-				"grant", authRes.GrantID,
-				"secret_name", authRes.SecretName,
-				"destination", destOrigin,
-				"method", r.Method,
-				"status", http.StatusBadGateway,
-			)
-			http.Error(w, "unexpected protocol upgrade from upstream", http.StatusBadGateway)
+			deny("unexpected_upgrade", http.StatusBadGateway, "unexpected protocol upgrade from upstream")
 			return
 		}
 		h.handleUpgradeResponse(w, r, resp, destOrigin, authRes, redactor, grantRevoked.Load, setOnRevoke)
