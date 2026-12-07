@@ -194,6 +194,8 @@ func scrubJSONValue(value any) any {
 
 func looksLikeSecret(v string) bool {
 	return strings.Contains(v, "gwc_") ||
+		strings.Contains(v, "gwd_") ||
+		strings.Contains(v, "gwh_") ||
 		strings.Contains(v, "gws_") ||
 		strings.Contains(v, "gwt_") ||
 		strings.Contains(v, "ghp_") ||

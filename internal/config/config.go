@@ -28,6 +28,7 @@ type Config struct {
 	Listen           ListenConfig                         `yaml:"listen"`
 	SSH              sshpolicy.SSHConfig                  `yaml:"ssh,omitempty"`
 	Agent            AgentConfig                          `yaml:"agent,omitempty"`
+	AgentIdentity    *AgentIdentityConfig                 `yaml:"agent_identity,omitempty"`
 	StatusPage       StatusPageConfig                     `yaml:"status_page"`
 	IDP              IDPConfig                            `yaml:"idp"`
 	Clients          map[string]ClientConfig              `yaml:"clients,omitempty"`
@@ -270,6 +271,11 @@ func (c *Config) Validate() error {
 	if err := c.validateClients(); err != nil {
 		return cfgval.Check("invalid clients configuration", err)
 	}
+	if c.AgentIdentity != nil {
+		if err := c.AgentIdentity.Validate(); err != nil {
+			return cfgval.Check("invalid agent_identity configuration", err)
+		}
+	}
 
 	if c.Lifetimes.Access.Std() <= 0 {
 		return cfgval.Check("lifetimes.access must be positive", errors.New("config: lifetimes.access must be positive"))
@@ -337,6 +343,14 @@ func (c *Config) CredentialSummaries() []cfgval.CredentialSummary {
 	var out []cfgval.CredentialSummary
 	if strings.TrimSpace(c.IDP.ClientSecret) != "" {
 		out = append(out, cfgval.CredentialSummary{Name: "idp_client_secret", Type: "oidc-client-secret", LoadedAt: c.LoadedAt})
+	}
+	if c.AgentIdentity != nil {
+		out = append(out, cfgval.CredentialSummary{
+			Name:        "agent_identity_ca",
+			Type:        "mldsa65-client-ca",
+			LoadedAt:    c.LoadedAt,
+			Fingerprint: c.AgentIdentity.SPKIDigest(),
+		})
 	}
 	out = append(out, githubpolicy.CredentialSummaries(c.GitHub, c.LoadedAt)...)
 	out = append(out, sshpolicy.CredentialSummaries(c.Signing, c.SSH, c.Boxes, c.LoadedAt)...)

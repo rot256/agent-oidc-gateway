@@ -14,15 +14,21 @@ func TestAuditLog_RedactsClientTokenInBothSinks(t *testing.T) {
 	log := New(&buf, 10)
 
 	const clientTok = "gwc_secret_client_bearer_0123456789"
+	const derivedTok = "gwd_secret_forward_bearer_0123456789"
+	const hcloudTok = "gwh_secret_hetzner_bearer_0123456789"
 	log.Warn("request_failed",
 		"path", "/mcp?bearer="+clientTok,
 		"cmd", "curl -H 'Authorization: Bearer "+clientTok+"'",
 		"plain", clientTok,
+		"fwd", derivedTok,
+		"hcloud", hcloudTok,
 	)
 
 	out := buf.String()
-	if strings.Contains(out, clientTok) || strings.Contains(out, "gwc_") {
-		t.Fatalf("client token leaked to JSON log output: %s", out)
+	for _, tok := range []string{clientTok, derivedTok, hcloudTok, "gwc_", "gwd_", "gwh_"} {
+		if strings.Contains(out, tok) {
+			t.Fatalf("token %q leaked to JSON log output: %s", tok, out)
+		}
 	}
 
 	tail := log.Tail()
