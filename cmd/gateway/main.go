@@ -212,6 +212,12 @@ func main() {
 	if code, handled := gitgw.MaybeRunHelper(os.Args); handled {
 		os.Exit(code)
 	}
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "init-ca", "init-namespace", "verify-namespace":
+			os.Exit(runIdentitySubcommand(os.Args[1], os.Args[2:], os.Stdout, os.Stderr))
+		}
+	}
 
 	var (
 		showVersion    = flag.Bool("version", false, "print the gateway version and exit")
