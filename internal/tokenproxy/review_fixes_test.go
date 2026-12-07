@@ -640,7 +640,7 @@ func TestTokenScanReader_ConcurrentReadAndClose(t *testing.T) {
 	needle := []byte(reviewTok)
 	for i := 0; i < 64; i++ {
 		pr, pw := io.Pipe()
-		sr := newTokenScanReader(pr, needle, nil)
+		sr := newTokenScanReader(pr, len(needle), func(b []byte) bool { return bytes.Contains(b, needle) }, nil)
 
 		var wg sync.WaitGroup
 		wg.Add(2)

@@ -1130,7 +1130,7 @@ type expiringAuth struct {
 
 func (a *expiringAuth) IsLocked() bool { return false }
 
-func (a *expiringAuth) AuthorizeToken(_ context.Context, _, _ string) (*credservice.TokenAuthResult, error) {
+func (a *expiringAuth) AuthorizeToken(_ context.Context, _, _ string, _ *credservice.TokenAuthResult) (*credservice.TokenAuthResult, error) {
 	if a.isExpired() {
 		return nil, errors.New("expired")
 	}

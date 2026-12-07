@@ -27,7 +27,7 @@ type rotatingAuth struct {
 
 func (a *rotatingAuth) IsLocked() bool { return false }
 
-func (a *rotatingAuth) AuthorizeToken(_ context.Context, _, _ string) (*credservice.TokenAuthResult, error) {
+func (a *rotatingAuth) AuthorizeToken(_ context.Context, _, _ string, _ *credservice.TokenAuthResult) (*credservice.TokenAuthResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	res := a.base

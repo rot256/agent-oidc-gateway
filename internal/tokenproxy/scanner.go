@@ -1,7 +1,6 @@
 package tokenproxy
 
 import (
-	"bytes"
 	"errors"
 	"io"
 	"net"
@@ -13,18 +12,16 @@ var errTokenInBody = errors.New("token found in request body")
 
 const scanChunkSize = 32 << 10
 
-// tokenScanReader streams bytes from src while ensuring needle never appears
-// anywhere in the stream (including across arbitrary Read boundaries). It uses
-// O(1) memory regardless of body size and holds back len(needle)-1 trailing
-// bytes until subsequent bytes or EOF confirm they do not start needle, so no
-// byte of needle is ever emitted upstream.
+// tokenScanReader rejects credential matches across arbitrary Read boundaries.
+// It holds back the longest possible partial match before forwarding bytes.
 //
 // Close may be called concurrently with Read (per the net/http request-body
 // contract): Close closes src immediately to interrupt any blocked Read, and
 // bufMu synchronizes buffer access without ever being held across src.Read.
 type tokenScanReader struct {
 	src       io.ReadCloser
-	needle    []byte
+	match     func([]byte) bool
+	overlap   int
 	scratch   []byte
 	bufMu     sync.Mutex
 	buf       []byte
@@ -37,12 +34,10 @@ type tokenScanReader struct {
 	closeErr  error
 }
 
-func newTokenScanReader(src io.ReadCloser, needle []byte, onFound func()) *tokenScanReader {
+func newTokenScanReader(src io.ReadCloser, longest int, match func([]byte) bool, onFound func()) *tokenScanReader {
 	return &tokenScanReader{
-		src:     src,
-		needle:  append([]byte(nil), needle...),
-		scratch: make([]byte, scanChunkSize),
-		onFound: onFound,
+		src: src, match: match, overlap: longest - 1,
+		scratch: make([]byte, scanChunkSize), onFound: onFound,
 	}
 }
 
@@ -80,7 +75,7 @@ func (r *tokenScanReader) PreScan(limit int) error {
 		if n > 0 {
 			r.buf = append(r.buf, r.scratch[:n]...)
 			clear(r.scratch[:n])
-			if bytes.Contains(r.buf, r.needle) {
+			if r.match(r.buf[max(0, len(r.buf)-n-r.overlap):]) {
 				r.markFoundLocked()
 				r.bufMu.Unlock()
 				if r.onFound != nil {
@@ -133,7 +128,6 @@ func (r *tokenScanReader) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	overlap := len(r.needle) - 1
 	for {
 		r.bufMu.Lock()
 		if r.found.Load() {
@@ -146,7 +140,7 @@ func (r *tokenScanReader) Read(p []byte) (int, error) {
 		}
 		safe := len(r.buf)
 		if !r.eof {
-			safe -= overlap
+			safe -= r.overlap
 		}
 		if safe > 0 {
 			n := copy(p, r.buf[:safe])
@@ -180,7 +174,7 @@ func (r *tokenScanReader) Read(p []byte) (int, error) {
 		if n > 0 {
 			r.buf = append(r.buf, r.scratch[:n]...)
 			clear(r.scratch[:n])
-			if bytes.Contains(r.buf, r.needle) {
+			if r.match(r.buf[max(0, len(r.buf)-n-r.overlap):]) {
 				r.markFoundLocked()
 				r.bufMu.Unlock()
 				if r.onFound != nil {

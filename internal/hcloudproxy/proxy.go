@@ -201,29 +201,25 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rawToken, tokCount := bearer.Extract(bearer.HetznerPrefix, bearer.HetznerLength, r.Header, parsedQuery, r.URL.RawQuery)
-	if tokCount == 0 {
-		h.logDecision("", "", project, r.Method, "unknown", "", "deny", "missing_token", http.StatusUnauthorized)
-		http.Error(w, "missing token", http.StatusUnauthorized)
-		return
-	}
-	if tokCount > 1 {
-		h.logDecision("", "", project, r.Method, "unknown", "", "deny", "multiple_tokens", http.StatusForbidden)
-		http.Error(w, "multiple tokens in request", http.StatusForbidden)
-		return
-	}
-
-	// Token must appear ONLY as "Authorization: Bearer <credential>" and nowhere
-	// else in headers, path, or query string.
-	if reason := bearer.CheckPlacement(r, parsedQuery, rawToken, "Authorization", "Bearer "+rawToken); reason != "" {
-		h.logDecision("", "", project, r.Method, "unknown", "", "deny", reason, http.StatusForbidden)
-		http.Error(w, "token placement rejected", http.StatusForbidden)
-		return
-	}
-
 	r = r.WithContext(bearer.RequestContext(r))
 	if !bearer.PeerIP(r.Context()).IsValid() {
+		h.logDecision("", "", project, r.Method, "unknown", "", "deny", "tls_peer_required", http.StatusUnauthorized)
 		http.Error(w, "TLS peer required", http.StatusUnauthorized)
+		return
+	}
+	rawToken, reason := bearer.ExtractHeader(r, parsedQuery, bearer.HetznerPrefix)
+	if reason != "" {
+		status := http.StatusForbidden
+		if reason == "missing_token" {
+			status = http.StatusUnauthorized
+		}
+		h.logDecision("", "", project, r.Method, "unknown", "", "deny", reason, status)
+		http.Error(w, "token placement rejected", status)
+		return
+	}
+	if !bearer.CheckPlacement(r, "Authorization", "Bearer "+rawToken) {
+		h.logDecision("", "", project, r.Method, "unknown", "", "deny", "token_misplaced", http.StatusForbidden)
+		http.Error(w, "token placement rejected", http.StatusForbidden)
 		return
 	}
 	authRes, err := h.auth.AuthorizeHetznerToken(r.Context(), rawToken, project)
@@ -283,7 +279,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 			return
 		}
-		if bytes.Contains(bodyBytes, []byte(rawToken)) {
+		if containsRequestCredential(bodyBytes) {
 			h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "token_in_body", http.StatusForbidden)
 			http.Error(w, "token not allowed in request body", http.StatusForbidden)
 			return
@@ -385,45 +381,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	forwardBody, pErr := evaluatePolicy(upstreamCtx, authRes.Pairs, authRes.ScopeLabelKeys, project, authRes.AgentLabelKeys, matched, rawBody, policyClient)
 	if pErr != nil {
 		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", pErr.reason, pErr.status)
-		http.Error(w, pErr.message, pErr.status)
+		message := pErr.message
+		if bearer.Contains([]byte(message)) {
+			message = "request rejected"
+		}
+		http.Error(w, message, pErr.status)
 		return
 	}
-
-	// Re-verify grant liveness right before forwarding upstream so a grant
-	// revoked during pre-flight evaluation never dispatches the upstream call.
-	confirmed := false
-	var selected []context.Context
-	ended := func() bool {
-		return grantRevoked.Load() || h.isGrantEnded(authRes) || slices.ContainsFunc(selected, func(ctx context.Context) bool {
-			return ctx.Err() != nil
-		})
-	}
-	if authRes.ConfirmUse != nil {
-		used := authRes.Pairs
-		if evidence != nil {
-			used = evidence.authorizedPairs(upstreamCtx, used, authRes.ScopeLabelKeys, project, authRes.AgentLabelKeys, matched, rawBody, forwardBody)
-		}
-		selected, confirmed = authRes.ConfirmUse(used)
-		if confirmed {
-			for _, grantCtx := range selected {
-				if grantCtx.Err() != nil {
-					confirmed = false
-					break
-				}
-				defer context.AfterFunc(grantCtx, triggerGrantEnd)()
-			}
-		}
-	} else {
-		recheck, err := h.auth.AuthorizeHetznerToken(upstreamCtx, rawToken, project)
-		confirmed = err == nil && !h.isGrantEnded(recheck) &&
-			recheck.SessionID == authRes.SessionID && recheck.GrantID == authRes.GrantID
-		if confirmed {
-			authRes = recheck
-		}
-	}
-	if !confirmed || ended() {
-		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
-		http.Error(w, "access denied", http.StatusForbidden)
+	if containsRequestCredential(forwardBody) {
+		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "token_in_body", http.StatusForbidden)
+		http.Error(w, "token not allowed in request body", http.StatusForbidden)
 		return
 	}
 
@@ -474,15 +441,53 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// custom proxy headers can never reach upstream.
 	copyAllowedRequestHeaders(outReq.Header, r.Header)
 	outReq.Header.Set("Accept-Encoding", "identity")
-	outReq.Header.Set("Authorization", "Bearer "+authRes.TokenValue)
 	if len(forwardBody) > 0 {
 		outReq.Header.Set("Content-Type", "application/json")
 	}
 
-	if ended() {
+	// Re-verify grant liveness right before forwarding upstream so a grant
+	// revoked during pre-flight evaluation never dispatches the upstream call.
+	var selected []context.Context
+	ended := func() bool {
+		return grantRevoked.Load() || h.isGrantEnded(authRes) || slices.ContainsFunc(selected, func(ctx context.Context) bool {
+			return ctx.Err() != nil
+		})
+	}
+	if ended() || dispatchCtx.Err() != nil {
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
 	}
+	confirmed := false
+	if authRes.ConfirmUse != nil {
+		used := authRes.Pairs
+		if evidence != nil {
+			used = evidence.authorizedPairs(upstreamCtx, used, authRes.ScopeLabelKeys, project, authRes.AgentLabelKeys, matched, rawBody, forwardBody)
+		}
+		selected, confirmed = authRes.ConfirmUse(dispatchCtx, used)
+		if confirmed {
+			for _, grantCtx := range selected {
+				if grantCtx.Err() != nil {
+					confirmed = false
+					break
+				}
+				defer context.AfterFunc(grantCtx, triggerGrantEnd)()
+			}
+		}
+	} else {
+		recheck, err := h.auth.AuthorizeHetznerToken(upstreamCtx, rawToken, project)
+		confirmed = err == nil && !h.isGrantEnded(recheck) &&
+			recheck.SessionID == authRes.SessionID && recheck.GrantID == authRes.GrantID &&
+			contextDone(recheck.Ctx) == contextDone(authRes.Ctx) && recheck.Done == authRes.Done
+		if confirmed {
+			authRes = recheck
+		}
+	}
+	if !confirmed || ended() {
+		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
+		http.Error(w, "access denied", http.StatusForbidden)
+		return
+	}
+	outReq.Header.Set("Authorization", "Bearer "+authRes.TokenValue)
 	// RoundTrip never follows redirects; 3xx responses are returned as-is.
 	resp, err := tr.RoundTrip(outReq)
 	dispatchTimer.Stop()
@@ -554,6 +559,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer body.Close()
 
 	redactor := tokenproxy.NewSecretRedactor(authRes.TokenValue, rawToken)
+	beginDisclosure := func() bool {
+		if ended() {
+			return false
+		}
+		setOnRevoke(func() { _ = http.NewResponseController(w).SetWriteDeadline(time.Now()) })
+		return !ended()
+	}
 
 	// Every DNS zone response, for every method and status, is buffered and
 	// rewritten before any header is sent: TSIG keys are redacted wherever
@@ -561,7 +573,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// that cannot be parsed is refused rather than passed through (N3).
 	if isZoneRoute(matched.Route) {
 		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "allow", "", resp.StatusCode)
-		h.serveZoneResponse(w, resp, body, decoded, matched, authRes, project, redactor, ended)
+		h.serveZoneResponse(w, resp, body, decoded, matched, authRes, project, redactor, ended, beginDisclosure)
 		return
 	}
 
@@ -614,7 +626,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if len(raw) != 0 {
 		w.Header().Set("Content-Type", "application/json")
 	}
-	if ended() {
+	if !beginDisclosure() {
 		clear(w.Header())
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
@@ -623,6 +635,32 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if len(cleaned) != 0 {
 		_, _ = w.Write(cleaned)
 	}
+}
+
+// Read raw and decoded JSON tokens. Decoder.Token includes object keys and
+// finds escaped credentials even when policy later rejects a duplicate key.
+func containsRequestCredential(raw []byte) bool {
+	if bearer.Contains(raw) {
+		return true
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	for {
+		token, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		if value, ok := token.(string); ok && bearer.Contains([]byte(value)) {
+			return true
+		}
+	}
+}
+
+func contextDone(ctx context.Context) <-chan struct{} {
+	if ctx == nil {
+		return nil
+	}
+	return ctx.Done()
 }
 
 // scrubJSONResponse matches decoded JSON strings so alternate JSON escaping
@@ -696,7 +734,7 @@ func (h *Handler) serveZoneResponse(
 	authRes *hetznerpolicy.HetznerAuthResult,
 	project string,
 	redactor *tokenproxy.SecretRedactor,
-	ended func() bool,
+	ended, beginDisclosure func() bool,
 ) {
 	rawResp, readErr := io.ReadAll(io.LimitReader(body, maxPreflightBytes+1))
 	if ended() {
@@ -743,7 +781,7 @@ func (h *Handler) serveZoneResponse(
 			"location", location,
 		)
 	}
-	if ended() {
+	if !beginDisclosure() {
 		clear(w.Header())
 		http.Error(w, "access denied", http.StatusForbidden)
 		return

@@ -85,9 +85,11 @@ func (h *Handler) handleUpgradeResponse(
 	w http.ResponseWriter,
 	r *http.Request,
 	resp *http.Response,
-	rawToken, destOrigin string,
+	destOrigin string,
 	authRes *credservice.TokenAuthResult,
 	redactor *secretRedactor,
+	revoked func() bool,
+	setOnRevoke func(func(string)),
 ) {
 	if !isWebSocketUpgrade(resp.Header) || len(resp.Header.Values(webSocketExtensions)) != 0 {
 		h.logWarn("token_proxy_denied",
@@ -119,7 +121,8 @@ func (h *Handler) handleUpgradeResponse(
 		return
 	}
 
-	if isGrantEnded(authRes) {
+	if revoked() || isGrantEnded(authRes) ||
+		(!authRes.ExpiresAt.IsZero() && !h.now().Before(authRes.ExpiresAt)) {
 		h.logWarn("token_proxy_denied",
 			"reason", "grant_ended",
 			"session", authRes.SessionID,
@@ -150,6 +153,33 @@ func (h *Handler) handleUpgradeResponse(
 		http.Error(w, "upgrade not supported", http.StatusBadGateway)
 		return
 	}
+
+	var (
+		closeOnce   sync.Once
+		reasonMu    sync.Mutex
+		closeReason = "closed"
+	)
+	setReason := func(reason string) {
+		if reason == "" {
+			return
+		}
+		reasonMu.Lock()
+		if closeReason == "closed" {
+			closeReason = reason
+		}
+		reasonMu.Unlock()
+	}
+	closeBoth := func(reason string) {
+		setReason(reason)
+		closeOnce.Do(func() {
+			_ = clientConn.Close()
+			_ = backConn.Close()
+		})
+	}
+
+	setOnRevoke(closeBoth)
+	defer setOnRevoke(nil)
+	defer closeBoth("")
 
 	// Clear any server ReadTimeout/WriteTimeout deadlines inherited from http.Server.
 	_ = clientConn.SetDeadline(time.Time{})
@@ -187,19 +217,13 @@ func (h *Handler) handleUpgradeResponse(
 		ProtoMinor: 1,
 		Header:     outHdr,
 	}
-	if isGrantEnded(authRes) {
-		_ = clientConn.Close()
-		_ = backConn.Close()
+	if revoked() || isGrantEnded(authRes) {
 		return
 	}
 	if err := clientResp.Write(brw); err != nil {
-		_ = clientConn.Close()
-		_ = backConn.Close()
 		return
 	}
 	if err := brw.Flush(); err != nil {
-		_ = clientConn.Close()
-		_ = backConn.Close()
 		return
 	}
 
@@ -213,38 +237,6 @@ func (h *Handler) handleUpgradeResponse(
 		"protocol", webSocketProtocol,
 		"status", http.StatusSwitchingProtocols,
 	)
-
-	spliceCtx, cancelSplice := context.WithCancel(context.WithoutCancel(r.Context()))
-
-	var (
-		closeOnce   sync.Once
-		reasonMu    sync.Mutex
-		closeReason = "closed"
-	)
-	setReason := func(reason string) {
-		if reason == "" {
-			return
-		}
-		reasonMu.Lock()
-		if closeReason == "closed" {
-			closeReason = reason
-		}
-		reasonMu.Unlock()
-	}
-	closeBoth := func(reason string) {
-		setReason(reason)
-		closeOnce.Do(func() {
-			_ = clientConn.Close()
-			_ = backConn.Close()
-		})
-	}
-
-	var watchWG sync.WaitGroup
-	watchWG.Add(1)
-	go func() {
-		defer watchWG.Done()
-		h.watchGrant(spliceCtx, nil, rawToken, destOrigin, authRes, true, closeBoth)
-	}()
 
 	type copyResult struct {
 		n   int64
@@ -307,8 +299,6 @@ func (h *Handler) handleUpgradeResponse(
 	}
 
 	closeBoth("closed")
-	cancelSplice()
-	watchWG.Wait()
 
 	reasonMu.Lock()
 	finalReason := closeReason
@@ -387,43 +377,25 @@ func (h *Handler) watchGrant(
 			onEnd(endReason())
 			return
 		case <-expC:
-			next, err := h.auth.AuthorizeToken(credservice.WithoutGrantActivity(ctx), rawToken, destOrigin)
-			if err != nil || next == nil || (requireUpgrade && !next.Upgrade) {
-				onEnd("grant_expired")
-				return
-			}
-			if !sameBacking(current, next) {
-				onEnd("grant_ended")
-				return
-			}
-			if !next.ExpiresAt.IsZero() && !next.ExpiresAt.After(current.ExpiresAt) {
-				select {
-				case <-ctx.Done():
-					return
-				case <-stopCh:
-					return
-				case <-ctxDone:
-					onEnd("grant_ended")
-					return
-				case <-grantDone:
-					onEnd("grant_ended")
-					return
-				case <-time.After(10 * time.Millisecond):
-				}
-			}
-			current = next
 		case <-recheckTicker.C:
-			stopExp()
-			next, err := h.auth.AuthorizeToken(credservice.WithoutGrantActivity(ctx), rawToken, destOrigin)
-			if err != nil || next == nil || (requireUpgrade && !next.Upgrade) {
-				onEnd("grant_expired")
-				return
-			}
-			if !sameBacking(current, next) {
-				onEnd("grant_ended")
-				return
-			}
-			current = next
 		}
+		stopExp()
+		next, err := h.auth.AuthorizeToken(credservice.WithoutGrantActivity(ctx), rawToken, destOrigin, initial)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil || next == nil || (requireUpgrade && !next.Upgrade) {
+			onEnd("grant_expired")
+			return
+		}
+		if !sameBacking(current, next) {
+			onEnd("grant_ended")
+			return
+		}
+		if !next.ExpiresAt.IsZero() && !h.now().Before(next.ExpiresAt) {
+			onEnd("grant_expired")
+			return
+		}
+		current = next
 	}
 }

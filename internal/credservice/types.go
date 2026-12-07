@@ -196,6 +196,9 @@ type TokenAuthResult struct {
 	ExpiresAt   time.Time
 	Ctx         context.Context
 	Done        <-chan struct{}
+	// ConfirmUse validates the selected backing and records activity atomically.
+	// Call it only immediately before dispatch.
+	ConfirmUse func(context.Context) (time.Time, error)
 	// OnUpstreamStatus, when set, is called with the upstream response status
 	// (used to notice a minted credential the provider no longer accepts).
 	OnUpstreamStatus func(status int)

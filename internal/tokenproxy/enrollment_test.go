@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
@@ -48,7 +49,7 @@ func (a *fixtureAuthority) bind(identity credservice.Identity, secret, origin st
 	return token
 }
 
-func (a *fixtureAuthority) AuthorizeToken(ctx context.Context, token, destination string) (*credservice.TokenAuthResult, error) {
+func (a *fixtureAuthority) AuthorizeToken(ctx context.Context, token, destination string, selected *credservice.TokenAuthResult) (*credservice.TokenAuthResult, error) {
 	a.mu.Lock()
 	grant, ok := a.grants[token]
 	a.mu.Unlock()
@@ -58,7 +59,11 @@ func (a *fixtureAuthority) AuthorizeToken(ctx context.Context, token, destinatio
 	if destination != grant.pair.Target.Destination {
 		return &credservice.TokenAuthResult{Destination: grant.pair.Target.Destination}, credservice.ErrDestinationMismatch
 	}
-	auth, err := a.svc.Authorize(ctx, grant.identity, grant.pair)
+	grantID := ""
+	if selected != nil {
+		grantID = selected.GrantID
+	}
+	auth, err := a.svc.AuthorizeForwardingGrant(ctx, grant.identity, grant.pair, grantID)
 	if err != nil {
 		return nil, credservice.ErrInvalidToken
 	}
@@ -66,6 +71,13 @@ func (a *fixtureAuthority) AuthorizeToken(ctx context.Context, token, destinatio
 	return &credservice.TokenAuthResult{
 		SessionID: auth.SessionID, GrantID: auth.GrantID, Ctx: auth.Ctx, Done: auth.Done, ExpiresAt: auth.ExpiresAt,
 		SecretName: grant.pair.Target.Secret, SecretValue: secret.Value,
+		ConfirmUse: func(ctx context.Context) (time.Time, error) {
+			res, err := a.svc.AuthorizeForwardingGrant(ctx, grant.identity, grant.pair, auth.GrantID)
+			if err != nil {
+				return time.Time{}, err
+			}
+			return res.ExpiresAt, nil
+		},
 		Destination: destination, UpstreamCA: secret.DestinationCAs[destination], Upgrade: secret.Upgrade, Inject: secret.Inject,
 	}, nil
 }

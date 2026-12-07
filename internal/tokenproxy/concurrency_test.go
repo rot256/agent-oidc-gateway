@@ -22,6 +22,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -83,7 +84,7 @@ func (a *revocableAuth) Revoke(tok string) {
 
 func (a *revocableAuth) IsLocked() bool { return false }
 
-func (a *revocableAuth) AuthorizeToken(_ context.Context, rawToken, requestedDest string) (*credservice.TokenAuthResult, error) {
+func (a *revocableAuth) AuthorizeToken(_ context.Context, rawToken, requestedDest string, _ *credservice.TokenAuthResult) (*credservice.TokenAuthResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	g, ok := a.grants[rawToken]
@@ -798,7 +799,7 @@ type scriptedAuth struct {
 
 func (a *scriptedAuth) IsLocked() bool { return false }
 
-func (a *scriptedAuth) AuthorizeToken(context.Context, string, string) (*credservice.TokenAuthResult, error) {
+func (a *scriptedAuth) AuthorizeToken(context.Context, string, string, *credservice.TokenAuthResult) (*credservice.TokenAuthResult, error) {
 	a.calls.Add(1)
 	return a.answer(time.Now())
 }
@@ -1413,7 +1414,7 @@ const (
 	stalledSent = preScanLimit + 8<<10
 	// The scanner holds back len(token)-1 bytes until it knows they do not
 	// start the token, so upstream sees the rest.
-	stalledForwarded = stalledSent - (tokenLength - 1)
+	stalledForwarded = stalledSent - (bearer.MaxLength - 1)
 	// Far more than is ever sent, and more than net/http's HTTP/1 server
 	// would try to drain before writing a response.
 	stalledDeclared = 1 << 20

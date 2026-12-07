@@ -106,11 +106,11 @@ func (m *Manager) AuthorizeHetzner(identity Identity, project string) (*hetznerp
 		meta.Ctx, meta.Done = best.ctx, best.ctx.Done()
 	}
 	// The proxy confirms the same set of grants after route policy checks.
-	meta.ConfirmUse = func(used []grants.Pair) ([]context.Context, bool) {
+	meta.ConfirmUse = func(ctx context.Context, used []grants.Pair) ([]context.Context, bool) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		now := c.now().UTC()
-		if current, err := c.slotForIdentityLocked(identity, now); err != nil || current != s || len(used) == 0 {
+		if current, err := c.slotForIdentityLocked(identity, now); err != nil || current != s || len(used) == 0 || ctx.Err() != nil {
 			return nil, false
 		}
 		var selected []*grantState

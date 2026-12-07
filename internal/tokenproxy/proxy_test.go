@@ -102,7 +102,7 @@ func TestTokenScanReader_StreamingBoundaryAndLargeBody(t *testing.T) {
 
 	// 1. Clean 256 KiB stream read in tiny 7-byte chunks reproduces exact payload.
 	clean := bytes.Repeat([]byte("abcdefghij"), 26*1024)
-	sr := newTokenScanReader(io.NopCloser(bytes.NewReader(clean)), []byte(tok), nil)
+	sr := newTokenScanReader(io.NopCloser(bytes.NewReader(clean)), len(tok), func(b []byte) bool { return bytes.Contains(b, []byte(tok)) }, nil)
 	if err := sr.PreScan(preScanLimit); err != nil {
 		t.Fatalf("PreScan clean: %v", err)
 	}
@@ -132,7 +132,7 @@ func TestTokenScanReader_StreamingBoundaryAndLargeBody(t *testing.T) {
 	straddle.Write(bytes.Repeat([]byte("B"), 1024))
 
 	cancelled := false
-	sr2 := newTokenScanReader(&oneByteReader{data: straddle.Bytes()}, []byte(tok), func() { cancelled = true })
+	sr2 := newTokenScanReader(&oneByteReader{data: straddle.Bytes()}, len(tok), func(b []byte) bool { return bytes.Contains(b, []byte(tok)) }, func() { cancelled = true })
 	if err := sr2.PreScan(preScanLimit); err != nil {
 		t.Fatalf("PreScan should not fail before token completes: %v", err)
 	}
@@ -172,7 +172,7 @@ func (a *staticAuth) IsLocked() bool {
 	return a.locked
 }
 
-func (a *staticAuth) AuthorizeToken(_ context.Context, rawToken, requestedDest string) (*credservice.TokenAuthResult, error) {
+func (a *staticAuth) AuthorizeToken(_ context.Context, rawToken, requestedDest string, _ *credservice.TokenAuthResult) (*credservice.TokenAuthResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.locked {

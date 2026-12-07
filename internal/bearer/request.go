@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -16,99 +18,69 @@ const (
 	HetznerLength = 64
 )
 
-// Extract finds the sole candidate of the requested family in headers and
-// query parameters. CheckPlacement must validate its exact location and value.
-func Extract(prefix string, length int, headers http.Header, query url.Values, rawQuery string) (string, int) {
-	n := length - len(prefix)
-	if prefix == "" || n <= 0 {
-		return "", 0
-	}
-	found := ""
-	scan := func(s string) bool {
-		for {
-			_, tail, ok := strings.Cut(s, prefix)
-			if !ok {
-				return true
-			}
-			if len(tail) >= n && isBase64URL(tail[:n]) {
-				candidate := prefix + tail[:n]
-				if found != "" && candidate != found {
-					return false
-				}
-				found = candidate
-			}
-			s = tail
-		}
-	}
-	scanValues := func(values map[string][]string) bool {
-		for key, vals := range values {
-			if !scan(key) {
-				return false
-			}
-			for _, value := range vals {
-				if !scan(value) {
-					return false
-				}
-			}
-		}
-		return true
-	}
-	if !scanValues(headers) || !scan(rawQuery) || !scanValues(query) {
-		return "", 2
-	}
-	if found == "" {
-		return "", 0
-	}
-	return found, 1
+const (
+	BootstrapPrefix = "gwc_"
+	BootstrapLength = 47
+	MaxLength       = HetznerLength
+)
+
+func pattern(prefix string, length int) string {
+	return prefix + "[A-Za-z0-9_-]{" + strconv.Itoa(length-len(prefix)) + "}"
 }
 
-func isBase64URL(s string) bool {
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
-			continue
-		}
-		return false
-	}
-	return true
-}
+var credential = regexp.MustCompile(pattern(BootstrapPrefix, BootstrapLength) + "|" +
+	pattern(ForwardPrefix, ForwardLength) + "|" + pattern(HetznerPrefix, HetznerLength))
 
-// CheckPlacement requires an exact single header value and rules out copies
-// of the credential in other headers or in raw and decoded URL components.
-func CheckPlacement(r *http.Request, query url.Values, token, header, value string) string {
-	if strings.Contains(r.URL.Path, token) || strings.Contains(r.URL.RawPath, token) {
-		return "token_leakage"
-	}
-	if vals := r.Header[header]; len(vals) != 1 || vals[0] != value {
-		return "token_misplaced"
-	}
-	for key, values := range r.Header {
-		if strings.Contains(key, token) {
-			return "token_leakage"
-		}
-		for i, v := range values {
-			if key == header && i == 0 {
-				continue
-			}
-			if strings.Contains(v, token) {
-				return "token_leakage"
-			}
-		}
-	}
-	if strings.Contains(r.URL.RawQuery, token) {
-		return "token_leakage"
+// Contains reports whether data contains a gateway credential in wire form.
+func Contains(data []byte) bool { return credential.Match(data) }
+
+func contains(s string) bool { return credential.MatchString(s) }
+
+// ExtractHeader rejects gateway credentials in URL components and header names
+// before returning the sole candidate from header values. The caller still
+// has to check the exact header and value allowed for that candidate.
+func ExtractHeader(r *http.Request, query url.Values, prefix string) (token, reason string) {
+	if contains(r.URL.Path) || contains(r.URL.RawPath) || contains(r.URL.RawQuery) {
+		return "", "token_leakage"
 	}
 	for key, values := range query {
-		if strings.Contains(key, token) {
-			return "token_leakage"
+		if contains(key) {
+			return "", "token_leakage"
 		}
 		for _, v := range values {
-			if strings.Contains(v, token) {
-				return "token_leakage"
+			if contains(v) {
+				return "", "token_leakage"
 			}
 		}
 	}
-	return ""
+	count := 0
+	for key, values := range r.Header {
+		// net/http canonicalizes header names before exposing them.
+		if contains(strings.ToLower(key)) {
+			return "", "token_leakage"
+		}
+		for _, v := range values {
+			for _, candidate := range credential.FindAllString(v, 2) {
+				count++
+				if count > 1 {
+					return "", "multiple_tokens"
+				}
+				if strings.HasPrefix(candidate, prefix) {
+					token = candidate
+				}
+			}
+		}
+	}
+	if token == "" {
+		return "", "missing_token"
+	}
+	return token, ""
+}
+
+// CheckPlacement requires an exact single value for the authorized header.
+func CheckPlacement(r *http.Request, header, value string) bool {
+	vals := r.Header[header]
+	return len(vals) == 1 && vals[0] == value
 }
 
 type peerKey struct{}

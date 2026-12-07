@@ -33,7 +33,9 @@ const (
 // TokenAuthorizer is the credential-service subset needed by the token proxy.
 type TokenAuthorizer interface {
 	IsLocked() bool
-	AuthorizeToken(ctx context.Context, rawToken, requestedDest string) (*credservice.TokenAuthResult, error)
+	// AuthorizeToken inspects authority without recording activity. A non-nil
+	// selection pins rechecks to the same backing.
+	AuthorizeToken(ctx context.Context, rawToken, requestedDest string, selected *credservice.TokenAuthResult) (*credservice.TokenAuthResult, error)
 }
 
 // Option customizes a Handler (primarily for tests).
@@ -167,34 +169,23 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rawToken, tokCount := bearer.Extract(bearer.ForwardPrefix, bearer.ForwardLength, r.Header, parsedQuery, r.URL.RawQuery)
-	if tokCount == 0 {
-		h.logWarn("token_proxy_denied",
-			"reason", "missing_token",
-			"destination", destOrigin,
-			"method", r.Method,
-			"status", http.StatusUnauthorized,
-		)
-		http.Error(w, "missing token", http.StatusUnauthorized)
-		return
-	}
-	if tokCount > 1 {
-		h.logWarn("token_proxy_denied",
-			"reason", "multiple_tokens",
-			"destination", destOrigin,
-			"method", r.Method,
-			"status", http.StatusForbidden,
-		)
-		http.Error(w, "multiple tokens in request", http.StatusForbidden)
-		return
-	}
-
 	r = r.WithContext(bearer.RequestContext(r))
 	if !bearer.PeerIP(r.Context()).IsValid() {
+		h.logWarn("token_proxy_denied", "reason", "tls_peer_required", "method", r.Method, "status", http.StatusUnauthorized)
 		http.Error(w, "TLS peer required", http.StatusUnauthorized)
 		return
 	}
-	authRes, err := h.auth.AuthorizeToken(credservice.WithoutGrantActivity(r.Context()), rawToken, destOrigin)
+	rawToken, reason := bearer.ExtractHeader(r, parsedQuery, bearer.ForwardPrefix)
+	if reason != "" {
+		status := http.StatusForbidden
+		if reason == "missing_token" {
+			status = http.StatusUnauthorized
+		}
+		h.logWarn("token_proxy_denied", "reason", reason, "destination", destOrigin, "method", r.Method, "status", status)
+		http.Error(w, "token placement rejected", status)
+		return
+	}
+	authRes, err := h.auth.AuthorizeToken(credservice.WithoutGrantActivity(r.Context()), rawToken, destOrigin, nil)
 	if err != nil {
 		switch {
 		case errors.Is(err, credservice.ErrLocked):
@@ -241,7 +232,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Verify the token is in the exact declared inject header and appears
 	// nowhere else in headers, path, or query string.
-	_, _, reason := substituteAndCheckNoLeak(r, parsedQuery, rawToken, authRes)
+	_, _, reason = substituteCredential(r, rawToken, authRes)
 	if reason != "" {
 		h.logWarn("token_proxy_denied",
 			"reason", reason,
@@ -262,40 +253,45 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var (
 		grantRevoked atomic.Bool
 		onRevokeMu   sync.Mutex
-		onRevokeFn   func()
-		watchStopCh  = make(chan struct{})
-		watchStopped sync.Once
-		watchWG      sync.WaitGroup
+		onRevokeFn   func(string)
+		revokeReason string
 	)
-	setOnRevoke := func(fn func()) {
+	setOnRevoke := func(fn func(string)) {
 		onRevokeMu.Lock()
 		onRevokeFn = fn
-		already := grantRevoked.Load()
+		reason := revokeReason
 		onRevokeMu.Unlock()
-		if already && fn != nil {
-			fn()
+		if reason != "" && fn != nil {
+			fn(reason)
 		}
 	}
-	stopGrantWatch := func() {
-		watchStopped.Do(func() { close(watchStopCh) })
-		watchWG.Wait()
-	}
-	triggerGrantEnd := func(_ string) {
-		grantRevoked.Store(true)
-		cancelUpstream()
+	triggerGrantEnd := func(reason string) {
 		onRevokeMu.Lock()
+		revokeReason = reason
+		grantRevoked.Store(true)
 		fn := onRevokeFn
 		onRevokeMu.Unlock()
+		cancelUpstream()
 		if fn != nil {
-			fn()
+			fn(reason)
 		}
 	}
-	watchWG.Add(1)
-	go func(initial *credservice.TokenAuthResult) {
-		defer watchWG.Done()
-		h.watchGrant(upstreamCtx, watchStopCh, rawToken, destOrigin, initial, false, triggerGrantEnd)
-	}(authRes)
-	defer stopGrantWatch()
+	stopWatch := func() {}
+	startWatch := func(snapshot *credservice.TokenAuthResult, upgrade bool) {
+		stopWatch()
+		watchCtx, cancel := context.WithCancel(upstreamCtx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			h.watchGrant(watchCtx, nil, rawToken, destOrigin, snapshot, upgrade, triggerGrantEnd)
+		}()
+		stopWatch = func() {
+			cancel()
+			<-done
+		}
+	}
+	startWatch(authRes, false)
+	defer func() { stopWatch() }()
 
 	rc := http.NewResponseController(w)
 
@@ -305,14 +301,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	)
 	hasBody := r.Body != nil && r.Body != http.NoBody && (r.ContentLength != 0 || len(r.TransferEncoding) > 0)
 	if hasBody {
-		scanner = newTokenScanReader(r.Body, []byte(rawToken), cancelUpstream)
+		scanner = newTokenScanReader(r.Body, bearer.MaxLength, bearer.Contains, cancelUpstream)
 		defer scanner.Close()
 		// The hook stays armed past PreScan: the transport keeps reading
 		// the body through the scanner while it streams it upstream. A
 		// blocked net/http body Read holds the body's lock, so closing
 		// the scanner (and writing the response) would otherwise wait
 		// for the client to send more bytes; the deadline breaks that.
-		setOnRevoke(func() {
+		setOnRevoke(func(string) {
 			_ = rc.SetReadDeadline(time.Now())
 			_ = scanner.Close()
 		})
@@ -404,7 +400,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Re-verify authorization immediately before dialing upstream so a grant
 	// revoked or expired during body pre-scan never initiates upstream work.
-	recheckRes, recheckErr := h.auth.AuthorizeToken(upstreamCtx, rawToken, destOrigin)
+	recheckRes, recheckErr := h.auth.AuthorizeToken(credservice.WithoutGrantActivity(upstreamCtx), rawToken, destOrigin, authRes)
 	if recheckErr != nil {
 		switch {
 		case errors.Is(recheckErr, credservice.ErrLocked):
@@ -466,7 +462,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// that is minted per grant (Cloudflare) can be replaced in between.
 	firstSecret := authRes.SecretValue
 	authRes = recheckRes
-	injectedHeaderKey, injectedHeaderVal, reason := substituteAndCheckNoLeak(r, parsedQuery, rawToken, authRes)
+	injectedHeaderKey, injectedHeaderVal, reason := substituteCredential(r, rawToken, authRes)
 	if reason != "" {
 		h.logWarn("token_proxy_denied",
 			"reason", reason,
@@ -550,6 +546,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if grantRevoked.Load() || isGrantEnded(authRes) {
+		http.Error(w, "access denied", http.StatusForbidden)
+		return
+	}
+	if authRes.ConfirmUse != nil {
+		end, err := authRes.ConfirmUse(upstreamCtx)
+		if err != nil {
+			http.Error(w, "access denied", http.StatusForbidden)
+			return
+		}
+		final := *authRes
+		final.ExpiresAt = end
+		authRes = &final
+	}
+	startWatch(authRes, isUpgrade)
+	if grantRevoked.Load() || isGrantEnded(authRes) ||
+		(!authRes.ExpiresAt.IsZero() && !h.now().Before(authRes.ExpiresAt)) {
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
 	}
@@ -678,6 +690,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		authRes.OnUpstreamStatus(resp.StatusCode)
 	}
 
+	if grantRevoked.Load() || isGrantEnded(authRes) {
+		h.logWarn("token_proxy_denied",
+			"reason", "grant_ended",
+			"session", authRes.SessionID,
+			"grant", authRes.GrantID,
+			"secret_name", authRes.SecretName,
+			"destination", destOrigin,
+			"method", r.Method,
+			"status", http.StatusForbidden,
+		)
+		http.Error(w, "access denied", http.StatusForbidden)
+		return
+	}
+
 	if resp.StatusCode == http.StatusSwitchingProtocols {
 		if !isUpgrade {
 			h.logWarn("token_proxy_denied",
@@ -692,22 +718,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "unexpected protocol upgrade from upstream", http.StatusBadGateway)
 			return
 		}
-		stopGrantWatch()
-		h.handleUpgradeResponse(w, r, resp, rawToken, destOrigin, authRes, redactor)
-		return
-	}
-
-	if grantRevoked.Load() || isGrantEnded(authRes) {
-		h.logWarn("token_proxy_denied",
-			"reason", "grant_ended",
-			"session", authRes.SessionID,
-			"grant", authRes.GrantID,
-			"secret_name", authRes.SecretName,
-			"destination", destOrigin,
-			"method", r.Method,
-			"status", http.StatusForbidden,
-		)
-		http.Error(w, "access denied", http.StatusForbidden)
+		h.handleUpgradeResponse(w, r, resp, destOrigin, authRes, redactor, grantRevoked.Load, setOnRevoke)
 		return
 	}
 
@@ -749,13 +760,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
 	}
-	w.WriteHeader(resp.StatusCode)
-
 	// The transport may still be reading the client's upload, holding the
 	// request body's lock while it waits for more bytes. Interrupt that read
 	// too, or the abort would wait for the client in the deferred
 	// scanner.Close.
-	setOnRevoke(func() {
+	setOnRevoke(func(string) {
 		_ = rc.SetWriteDeadline(time.Now())
 		_ = resp.Body.Close()
 		if scanner != nil {
@@ -764,6 +773,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	})
 	defer setOnRevoke(nil)
+	if grantRevoked.Load() || isGrantEnded(authRes) {
+		clear(w.Header())
+		http.Error(w, "access denied", http.StatusForbidden)
+		return
+	}
+	w.WriteHeader(resp.StatusCode)
 	_ = rc.Flush()
 
 	stream := newStreamRedactor(redactor)
@@ -900,7 +915,7 @@ func parseForwardPath(u *url.URL) (destOrigin, destHost, upstreamPath, rawUpstre
 	return destOrigin, destHost, upstreamPath, rawUpstreamPath, nil
 }
 
-func substituteAndCheckNoLeak(r *http.Request, parsedQuery url.Values, rawToken string, auth *credservice.TokenAuthResult) (headerKey, headerVal, denyReason string) {
+func substituteCredential(r *http.Request, rawToken string, auth *credservice.TokenAuthResult) (headerKey, headerVal, denyReason string) {
 	canonKey, format, err := secretpolicy.ParseInjectHeader(auth.Inject.Header)
 	if err != nil {
 		return "", "", "invalid_inject_format"
@@ -912,8 +927,8 @@ func substituteAndCheckNoLeak(r *http.Request, parsedQuery url.Values, rawToken 
 	expectedVal := prefix + rawToken + suffix
 	realVal := prefix + auth.SecretValue + suffix
 
-	if reason := bearer.CheckPlacement(r, parsedQuery, rawToken, canonKey, expectedVal); reason != "" {
-		return "", "", reason
+	if !bearer.CheckPlacement(r, canonKey, expectedVal) {
+		return "", "", "token_misplaced"
 	}
 	return canonKey, realVal, ""
 }
