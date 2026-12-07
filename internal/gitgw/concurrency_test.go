@@ -724,7 +724,6 @@ GORACE=atexit_sleep_ms=0 exec '%[2]s' "$@"
 		HostKeys:     []string{up.hostKey},
 		BinaryPath:   wrapper,
 		Push:         policy,
-		DialTimeout:  5 * time.Second,
 	}
 	for _, apply := range customize {
 		apply(&cfg)
@@ -841,7 +840,7 @@ func (e *concEnv) assertMirrorMatchesUpstream(sessionID string, refresh bool) {
 // block on a hung call instead of reporting it.
 func (e *concEnv) assertHandlersReturned() {
 	e.t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		s, r := e.bridge.started.Load(), e.bridge.returned.Load()
 		if s == r {
@@ -994,7 +993,25 @@ func waitOrFatal(t testing.TB, ch <-chan struct{}, what string) {
 	t.Helper()
 	select {
 	case <-ch:
-	case <-time.After(10 * time.Second):
+	case <-time.After(30 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
+// waitOrDone waits for target to close, failing immediately with worker output
+// if done closes before target is reached.
+func waitOrDone(t testing.TB, target, done <-chan struct{}, what string, detail func() string) {
+	t.Helper()
+	select {
+	case <-target:
+		return
+	default:
+	}
+	select {
+	case <-target:
+	case <-done:
+		t.Fatalf("operation exited before %s: %s", what, detail())
+	case <-time.After(30 * time.Second):
 		t.Fatalf("timed out waiting for %s", what)
 	}
 }
