@@ -3,7 +3,6 @@ package hetznerpolicy
 import (
 	"context"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
@@ -15,82 +14,6 @@ func CatalogProjects(c HetznerConfig) map[string][]string {
 	out := make(map[string][]string, len(c.Projects))
 	for projName, project := range c.Projects {
 		out[projName] = slices.Clone(project.ScopeLabelKeys)
-	}
-	return out
-}
-
-// SecretName is the secret name a project's grant token is issued and
-// recorded under: "hetzner:<project>".
-func SecretName(project string) string {
-	return "hetzner:" + project
-}
-
-// CloudEndpoint is the Hetzner Cloud API proxy endpoint prefix of
-// project: "/hcloud/<project>/v1".
-func CloudEndpoint(project string) string {
-	return "/hcloud/" + project + "/v1"
-}
-
-// StorageEndpoint is the Hetzner API (Storage Boxes) proxy endpoint prefix
-// of project: "/hetzner/<project>/v1".
-func StorageEndpoint(project string) string {
-	return "/hetzner/" + project + "/v1"
-}
-
-// TokenSpec is one grant token to issue for a project: the project and the
-// comma-separated proxy endpoint prefixes the token is bound to.
-type TokenSpec struct {
-	Project     string
-	Destination string
-}
-
-// TokenSpecs groups Hetzner pairs by project and returns one
-// (project, endpoint) tuple per distinct project in deterministic order.
-// Pairs that are not Hetzner pairs or name no project are skipped. The
-// destination is "/hcloud/<project>/v1" for hcloud:* pairs only,
-// "/hetzner/<project>/v1" for hetzner:storage:* pairs only, and both,
-// comma-joined, for a mix. It runs under the credservice core lock, so it
-// must stay pure.
-func TokenSpecs(pairs []grantval.Pair) []TokenSpec {
-	type apiFlags struct {
-		cloud   bool
-		hetzner bool
-	}
-	byProject := make(map[string]apiFlags)
-	var projects []string
-	for _, p := range pairs {
-		if !IsPermission(p.Permission) || p.Target.Project == "" {
-			continue
-		}
-		fl, exists := byProject[p.Target.Project]
-		if !exists {
-			projects = append(projects, p.Target.Project)
-		}
-		if strings.HasPrefix(p.Permission, storagePermissionPrefix) {
-			fl.hetzner = true
-		} else {
-			fl.cloud = true
-		}
-		byProject[p.Target.Project] = fl
-	}
-	if len(projects) == 0 {
-		return nil
-	}
-	slices.Sort(projects)
-	out := make([]TokenSpec, 0, len(projects))
-	for _, proj := range projects {
-		fl := byProject[proj]
-		dest := CloudEndpoint(proj)
-		switch {
-		case fl.cloud && fl.hetzner:
-			dest = CloudEndpoint(proj) + "," + StorageEndpoint(proj)
-		case fl.hetzner:
-			dest = StorageEndpoint(proj)
-		}
-		out = append(out, TokenSpec{
-			Project:     proj,
-			Destination: dest,
-		})
 	}
 	return out
 }
