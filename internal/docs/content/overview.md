@@ -31,10 +31,8 @@ When `gw` is invoked through a symlink named `aws`, `gh`, `git`, `hcloud`, or
 `ssh`, it behaves the same as `gw <tool> <args...>`. Global installations create
 these links in a dedicated directory placed earlier in `PATH` than native tools
 (for example `install -d /usr/local/lib/gw/bin` and plain `ln -s /usr/local/bin/gw`
-for `aws`, `git`, `hcloud`, and `ssh`), leaving native tool locations intact;
-`gw` never creates these links at runtime. `gh` is left out of the default link
-set for now because unsupported `gw gh` commands do not fall through to native
-`gh`. To run a native tool with your own credentials, call its native path or
+for `aws`, `gh`, `git`, `hcloud`, and `ssh`), leaving native tool locations intact;
+`gw` never creates these links at runtime. To run a native tool with your own credentials, call its native path or
 omit the wrapper directory from `PATH` (a native `git` started inside a wrapped
 `gw git` process still inherits transient `GIT_CONFIG_*` and `GIT_SSH_COMMAND`
 unless cleared). When `gw` starts the underlying binary, it skips any `PATH`

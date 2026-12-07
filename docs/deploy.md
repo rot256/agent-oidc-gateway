@@ -52,13 +52,11 @@ When `gw` is invoked through a symlink whose basename is one of the wrapped tool
 
 ```sh
 install -d -m 0755 /usr/local/lib/gw/bin
-for tool in aws git hcloud ssh; do
+for tool in aws gh git hcloud ssh; do
   ln -s /usr/local/bin/gw "/usr/local/lib/gw/bin/$tool"
 done
 export PATH="/usr/local/lib/gw/bin:$PATH"
 ```
-
-A `gh` symlink (`ln -s /usr/local/bin/gw /usr/local/lib/gw/bin/gh`) is also supported as opt-in and left out of the default link set for now because unsupported `gw gh` commands do not fall through to native `gh`.
 
 `gw` never creates these symlinks at runtime. When launching an underlying tool, `gw` skips any `PATH` entry that resolves to the running `gw` executable and caps wrapper handoff depth (`GW_WRAP_DEPTH`, max 16) so overlapping installations cannot loop. To run a native tool directly with your own credentials, invoke its native path (for example `/usr/bin/git`, `/usr/local/bin/aws`, or `/usr/bin/gh`) or omit `/usr/local/lib/gw/bin` from `PATH`; note that a native `git` started inside an already-wrapped `gw git` process still inherits transient `GIT_CONFIG_*` and `GIT_SSH_COMMAND` settings unless cleared.
 
