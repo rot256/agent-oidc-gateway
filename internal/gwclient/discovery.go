@@ -306,7 +306,7 @@ func finishExistingOrPartialWorkspace(ctx context.Context, stateDir string, dirF
 			_ = ws.Close()
 			return nil, err
 		}
-		if err := ws.ensureLayoutLockedOrExisting(); err != nil {
+		if err := ws.ensureLayoutLockedOrExisting(ctx); err != nil {
 			_ = ws.Close()
 			return nil, err
 		}
@@ -325,7 +325,7 @@ func finishExistingOrPartialWorkspace(ctx context.Context, stateDir string, dirF
 		_ = ws.Close()
 		return nil, err
 	}
-	if err := ws.initLayout(); err != nil {
+	if err := ws.initLayout(ctx); err != nil {
 		_ = ws.Close()
 		return nil, err
 	}

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -53,6 +54,7 @@ type RemoteAPIError struct {
 	Status     int
 	Code       string
 	RetryAfter int
+	Pairs      []PairIssue
 }
 
 // Error formats a fixed local safe diagnostic mapped from Status and Code
@@ -81,6 +83,10 @@ func safeRemoteErrorDescription(status int, code string) (string, bool) {
 		return "enrollment is disabled; run \"gw init\" to enroll a new identity", true
 	case status == http.StatusForbidden && code == "enrollment_expired":
 		return "enrollment has expired; run \"gw init\" to enroll a new identity", true
+	case status == http.StatusForbidden && code == "identity_inactive":
+		return "this identity no longer has active access", true
+	case status == http.StatusForbidden && code == "permission_denied":
+		return "request denied by gateway policy", true
 	case status == http.StatusForbidden && code == "cutoff_active":
 		return "gateway clock has not passed client cutoff", true
 	case status == http.StatusBadRequest && code == "origin_mismatch":
@@ -89,16 +95,48 @@ func safeRemoteErrorDescription(status int, code string) (string, bool) {
 		return "invalid workspace slug", true
 	case status == http.StatusBadRequest && code == "invalid_csr":
 		return "invalid enrollment CSR", true
+	case status == http.StatusBadRequest && code == "invalid_json":
+		return "invalid JSON request body", true
+	case status == http.StatusBadRequest && code == "invalid_query":
+		return "invalid request query parameters", true
+	case status == http.StatusBadRequest && code == "invalid_request":
+		return "invalid request parameters", true
+	case status == http.StatusBadRequest && code == "invalid_pairs":
+		return "one or more pairs in the request are invalid", true
+	case status == http.StatusBadRequest && code == "too_many_pairs":
+		return "too many pairs in batch (maximum 128)", true
+	case status == http.StatusNotFound && code == "not_found":
+		return "gateway route not found", true
+	case status == http.StatusNotFound && code == "topic_not_found":
+		return "documentation topic not found; run \"gw docs\" for overview", true
+	case status == http.StatusNotFound && code == "request_not_found":
+		return "request not found", true
+	case status == http.StatusNotFound && code == "grant_not_found":
+		return "no live grant matches the specified ID", true
+	case status == http.StatusMethodNotAllowed && code == "method_not_allowed":
+		return "HTTP method not allowed", true
 	case status == http.StatusConflict && code == "issuer_mismatch":
 		return "gateway client issuer changed during enrollment; retry \"gw init\"", true
 	case status == http.StatusConflict && code == "config_changed":
 		return "gateway configuration changed during request; retry", true
+	case status == http.StatusConflict && code == "access_changed":
+		return "access changed during the request; retry", true
 	case status == http.StatusConflict && code == "quota_exceeded":
 		return "gateway name allocation quota exceeded", true
+	case status == http.StatusRequestEntityTooLarge && code == "body_too_large":
+		return "request body exceeds 256 KiB limit", true
 	case status == http.StatusTooManyRequests && code == "rate_limited":
 		return "rate limit exceeded; retry later", true
+	case status == http.StatusTooManyRequests && code == "limit_reached":
+		return "gateway limit reached for this identity or client; retry or release unused access", true
+	case status == http.StatusBadGateway && code == "upstream_unavailable":
+		return "gateway could not verify target with upstream service; retry", true
+	case status == http.StatusBadGateway && code == "request_interrupted":
+		return "gateway could not finish checking this request; retry", true
 	case status == http.StatusServiceUnavailable && code == "locked":
 		return "gateway is locked", true
+	case status == http.StatusServiceUnavailable && code == "unavailable":
+		return "gateway is unavailable", true
 	case status == http.StatusServiceUnavailable && code == "store_fenced":
 		return "gateway namespace store is fenced pending operator verification", true
 	case status == http.StatusServiceUnavailable && code == "store_unavailable":
@@ -109,6 +147,8 @@ func safeRemoteErrorDescription(status int, code string) (string, bool) {
 		return "gateway clock is not ready for enrollment", true
 	case status == http.StatusServiceUnavailable && code == "certificate_expired":
 		return "gateway could not publish a valid certificate; retry", true
+	case status == http.StatusInternalServerError && code == "internal_error":
+		return "gateway could not complete the request", true
 	default:
 		return "", false
 	}
@@ -116,8 +156,9 @@ func safeRemoteErrorDescription(status int, code string) (string, bool) {
 
 type apiErrorEnvelope struct {
 	Error struct {
-		Code    string `json:"code"`
-		Message string `json:"message"`
+		Code    string      `json:"code"`
+		Message string      `json:"message"`
+		Pairs   []PairIssue `json:"pairs"`
 	} `json:"error"`
 }
 
@@ -162,6 +203,25 @@ type GatewaySession struct {
 	HTTPClient *http.Client
 	Renewed    bool
 	nowFn      func() time.Time
+
+	genMu        sync.RWMutex
+	mode         CallMode
+	warnings     io.Writer
+	warnMu       sync.Mutex
+	warnedExpiry bool
+
+	pollMu      sync.Mutex
+	pollClients map[time.Duration]*http.Client
+}
+
+func (s *GatewaySession) generation() *LoadedGeneration {
+	if s == nil {
+		return nil
+	}
+	s.genMu.RLock()
+	g := s.Generation
+	s.genMu.RUnlock()
+	return g
 }
 
 // Close releases pooled idle connections and the workspace directory fd.
@@ -172,10 +232,87 @@ func (s *GatewaySession) Close() error {
 	if s.HTTPClient != nil {
 		s.HTTPClient.CloseIdleConnections()
 	}
+	s.pollMu.Lock()
+	for _, c := range s.pollClients {
+		c.CloseIdleConnections()
+	}
+	s.pollClients = nil
+	s.pollMu.Unlock()
 	if s.Workspace != nil {
 		return s.Workspace.Close()
 	}
 	return nil
+}
+
+func (s *GatewaySession) longPollHTTPClient(waitDur time.Duration) (*http.Client, error) {
+	gen := s.generation()
+	if gen == nil {
+		return nil, errors.New("session generation is not loaded")
+	}
+	s.pollMu.Lock()
+	defer s.pollMu.Unlock()
+	if c := s.pollClients[waitDur]; c != nil {
+		return c, nil
+	}
+	certCopy := gen.ClientTLSCert
+	c, err := tlsutil.NewPinnedGatewayHTTPClient(
+		s.Endpoint.Origin,
+		s.Endpoint.ServerPins,
+		s.Endpoint.ProxyDialer,
+		tlsutil.PinnedHTTPClientOptions{
+			ClientCert:            &certCopy,
+			Now:                   s.nowFn,
+			ResponseHeaderTimeout: waitDur + 15*time.Second,
+			RequestTimeout:        waitDur + 20*time.Second,
+		},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create pinned long-poll mTLS client: %w", err)
+	}
+	if s.pollClients == nil {
+		s.pollClients = make(map[time.Duration]*http.Client)
+	}
+	s.pollClients[waitDur] = c
+	return c, nil
+}
+
+func (s *GatewaySession) maybeEmitExpiryWarning(exp time.Time) {
+	if s == nil || s.mode != CallModeControl || s.warnings == nil || exp.IsZero() {
+		return
+	}
+	s.warnMu.Lock()
+	defer s.warnMu.Unlock()
+	if s.warnedExpiry {
+		return
+	}
+	if emitEnrollmentExpiryWarning(s.warnings, exp, s.now()) {
+		s.warnedExpiry = true
+	}
+}
+
+func emitEnrollmentExpiryWarning(w io.Writer, exp, now time.Time) bool {
+	if w == nil || exp.IsZero() {
+		return false
+	}
+	rem := exp.Sub(now)
+	switch {
+	case rem <= 0:
+		fmt.Fprintf(w,
+			"gw: warning: recorded enrollment deadline (%s) has passed; if the gateway rejects this identity, run \"gw init\"\n",
+			exp.UTC().Format(time.RFC3339),
+		)
+		return true
+	case rem <= enrollmentWarnThreshold:
+		fmt.Fprintf(w,
+			"gw: warning: enrollment expires in %s (%s); run \"gw init\" after it expires, or set %s to enroll a separate workspace sooner\n",
+			formatRemainingDuration(rem),
+			exp.UTC().Format(time.RFC3339),
+			EnvDir,
+		)
+		return true
+	default:
+		return false
+	}
 }
 
 // UpdateEnrollmentExpiresAt persists an updated advisory enrollment_expires_at
@@ -183,14 +320,22 @@ func (s *GatewaySession) Close() error {
 // serialized under the workspace lock and never overwriting a replaced
 // generation.
 func (s *GatewaySession) UpdateEnrollmentExpiresAt(newExp time.Time) error {
-	if s == nil || s.Workspace == nil || s.Generation == nil {
+	return s.UpdateEnrollmentExpiresAtContext(context.Background(), newExp)
+}
+
+// UpdateEnrollmentExpiresAtContext persists an updated advisory
+// enrollment_expires_at timestamp under the workspace lock, aborting if ctx is
+// canceled while waiting for the lock.
+func (s *GatewaySession) UpdateEnrollmentExpiresAtContext(ctx context.Context, newExp time.Time) error {
+	gen := s.generation()
+	if s == nil || s.Workspace == nil || gen == nil {
 		return errors.New("session is not initialized")
 	}
 	newExp = newExp.UTC()
 	if newExp.IsZero() {
 		return errors.New("enrollment_expires_at is zero")
 	}
-	lock, err := s.Workspace.LockExclusive()
+	lock, err := s.Workspace.LockExclusiveContext(ctx)
 	if err != nil {
 		return err
 	}
@@ -200,7 +345,7 @@ func (s *GatewaySession) UpdateEnrollmentExpiresAt(newExp time.Time) error {
 	if err != nil {
 		return err
 	}
-	if curID != s.Generation.ID {
+	if curID != gen.ID {
 		return nil // never overwrite a replaced generation
 	}
 	fresh, err := s.Workspace.loadGenerationFilesLocked(curID)
@@ -217,7 +362,9 @@ func (s *GatewaySession) UpdateEnrollmentExpiresAt(newExp time.Time) error {
 	if err != nil {
 		return err
 	}
+	s.genMu.Lock()
 	s.Generation = updated
+	s.genMu.Unlock()
 	return nil
 }
 
@@ -301,7 +448,7 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 		slug = deriveDefaultSlug(ws.Path, opts.Cwd, getenv)
 	}
 
-	lock, err := ws.LockExclusive()
+	lock, err := ws.LockExclusiveContext(ctx)
 	if err != nil {
 		return InitResult{}, err
 	}
@@ -409,9 +556,8 @@ func deriveDefaultSlug(wsPath, cwd string, getenv GetenvFunc) string {
 // expectedIssuerSPKI precondition when replacing an unexpired same-origin leaf
 // after client-CA rotation.
 //
-// NOTE: Uses POST /gw/v1/renew as the mTLS liveness probe while only PR 1's
-// enrollment endpoints are mounted; PR 3b will switch this probe to read-only
-// GET /gw/v1/capabilities once PR 2b lands.
+// Uses read-only GET /gw/v1/capabilities as the mTLS liveness probe so checking
+// an active enrollment never issues a leaf or charges the renewal throttle.
 func checkReplacementEligibleLocked(
 	ctx context.Context,
 	ws *Workspace,
@@ -434,20 +580,22 @@ func checkReplacementEligibleLocked(
 		return "", nil
 	}
 
-	// Same-origin, locally unexpired leaf: probe gateway over pinned mTLS.
-	renewResp, probeErr := probeActiveIdentityMTLS(ctx, existing, endpoint, nowFn)
+	// Same-origin, locally unexpired leaf: probe gateway over pinned mTLS using
+	// read-only GET /gw/v1/capabilities.
+	capsResp, probeErr := probeActiveIdentityMTLS(ctx, existing, endpoint, nowFn)
 	if probeErr == nil {
-		// Identity is still active on the gateway. Because POST /gw/v1/renew
-		// may have issued a renewed leaf and charged the hourly renewal
-		// throttle, verify and atomically persist the response under the held
-		// workspace lock so a duplicate init near expiry never discards a
-		// renewed leaf or strands the workspace behind the throttle.
-		updatedRec, err := verifyAndBuildRenewRecord(renewResp, existing, nowFn().UTC())
-		if err != nil {
-			return "", fmt.Errorf("active enrollment probe returned invalid renewal response: %w", err)
+		if capsResp.PrincipalID != existing.Record.PrincipalID ||
+			capsResp.Name != existing.Record.Name ||
+			capsResp.Client != existing.Record.Client {
+			return "", errors.New("active enrollment probe returned mismatched identity; keeping current workspace state")
 		}
-		if _, err := ws.updateGenerationRecordLocked(existing.ID, existing.PrivateKey, updatedRec); err != nil {
-			return "", fmt.Errorf("failed to persist active enrollment metadata: %w", err)
+		if !capsResp.EnrollmentExpiresAt.IsZero() && !capsResp.EnrollmentExpiresAt.UTC().Equal(existing.EnrollmentExpiresAt) {
+			rec := existing.Record
+			rec.EnrollmentExpiresAt = capsResp.EnrollmentExpiresAt.UTC().Format(time.RFC3339Nano)
+			rec.UpdatedAt = nowFn().UTC().Format(time.RFC3339Nano)
+			if _, err := ws.updateGenerationRecordLocked(existing.ID, existing.PrivateKey, rec); err != nil {
+				return "", fmt.Errorf("failed to persist active enrollment metadata: %w", err)
+			}
 		}
 		return "", fmt.Errorf("workspace already has an active enrollment (%s) for %s; use a different %s for another identity", existing.Record.Name, existing.Record.Origin, EnvDir)
 	}
@@ -455,17 +603,15 @@ func checkReplacementEligibleLocked(
 	var apiErr *RemoteAPIError
 	if errors.As(probeErr, &apiErr) {
 		switch {
-		case apiErr.Status == http.StatusTooManyRequests && apiErr.Code == "rate_limited":
-			// Hourly renew throttle only runs AFTER mTLS auth succeeded -> still active!
-			return "", fmt.Errorf("workspace already has an active enrollment (%s) for %s; use a different %s for another identity", existing.Record.Name, existing.Record.Origin, EnvDir)
 		case (apiErr.Status == http.StatusForbidden && (apiErr.Code == "client_disabled" || apiErr.Code == "enrollment_expired")) ||
 			(apiErr.Status == http.StatusUnauthorized && apiErr.Code == "certificate_expired"):
-			// Authoritative pinned HTTP status+code directly establishes invalidity.
+			// Authoritative enrollment-specific status+code directly establishes invalidity.
+			// Generic 403 identity_inactive is intentionally excluded so a transient
+			// namespace fence or authority check never replaces a valid same-issuer identity.
 			return "", nil
 		case apiErr.Status == http.StatusServiceUnavailable:
-			// Locked, store_fenced, issuer_unavailable, or 503 certificate_expired
-			// (new leaf failed publication while presented leaf is still valid)
-			// are NEVER proof that the existing identity is dead.
+			// Locked, store_fenced, unavailable, issuer_unavailable, or 503
+			// certificate_expired are NEVER proof that the existing identity is dead.
 			return "", fmt.Errorf("cannot verify existing enrollment while gateway is unavailable (%s); keeping current workspace state", apiErr.Error())
 		case apiErr.Status == http.StatusUnauthorized && (apiErr.Code == "unauthorized" || apiErr.Code == "issuer_changed"):
 			// Pinned 401 (no acceptable client cert requested or issuer changed):
@@ -481,25 +627,26 @@ func checkReplacementEligibleLocked(
 	// timeout, ambiguous reset, or unclassified TLS failure is NEVER proof of
 	// disable.
 	if !isClientCertAlert(probeErr) {
-		return "", fmt.Errorf("cannot verify existing enrollment: %s; keeping current workspace state", ScrubSecrets(probeErr.Error(), bootstrapToken))
+		return "", fmt.Errorf("cannot verify existing enrollment: %s; keeping current workspace state", SanitizeDisplayText(probeErr.Error(), bootstrapToken))
 	}
 
 	return runIssuerRotationBootstrapCheck(ctx, existing, endpoint, bootstrapToken, nowFn)
 }
 
-// probeActiveIdentityMTLS probes the gateway over a fresh pinned mTLS
-// connection. In TLS 1.3 on fast links, a peer rejecting the client certificate
-// immediately after Finished can close the socket and trigger a TCP RST/EPIPE
-// before the client's HTTP write finishes draining the peer's TLS alert record.
-// On a non-dial connection reset/EOF, this retries a bounded number of fresh
-// connections to observe a qualifying TLS alert; dial/pin/hostname errors never
-// retry and an ambiguous reset after retries still refuses replacement.
+// probeActiveIdentityMTLS probes GET /gw/v1/capabilities over a fresh pinned
+// mTLS connection. In TLS 1.3 on fast links, a peer rejecting the client
+// certificate immediately after Finished can close the socket and trigger a TCP
+// RST/EPIPE before the client's HTTP write finishes draining the peer's TLS
+// alert record. On a non-dial connection reset/EOF, this retries a bounded
+// number of fresh connections to observe a qualifying TLS alert;
+// dial/pin/hostname errors never retry and an ambiguous reset after retries
+// still refuses replacement.
 func probeActiveIdentityMTLS(
 	ctx context.Context,
 	existing *LoadedGeneration,
 	endpoint EndpointConfig,
 	nowFn func() time.Time,
-) (enrollproto.RenewResponse, error) {
+) (CapabilitiesResponse, error) {
 	var lastErr error
 	for attempt := 0; attempt < maxMTLSProbeResetRetries; attempt++ {
 		if attempt > 0 {
@@ -507,7 +654,7 @@ func probeActiveIdentityMTLS(
 			select {
 			case <-ctx.Done():
 				timer.Stop()
-				return enrollproto.RenewResponse{}, ctx.Err()
+				return CapabilitiesResponse{}, ctx.Err()
 			case <-timer.C:
 			}
 		}
@@ -523,20 +670,20 @@ func probeActiveIdentityMTLS(
 			},
 		)
 		if err != nil {
-			return enrollproto.RenewResponse{}, fmt.Errorf("create mTLS probe client: %w", err)
+			return CapabilitiesResponse{}, fmt.Errorf("create mTLS probe client: %w", err)
 		}
 
-		resp, probeErr := postRenew(ctx, mtlsClient, endpoint.Origin.Canonical)
+		resp, probeErr := getCapabilities(ctx, mtlsClient, endpoint.Origin.Canonical)
 		mtlsClient.CloseIdleConnections()
 		if probeErr == nil {
 			return resp, nil
 		}
 		lastErr = probeErr
 		if !isRetryableReset(probeErr) {
-			return enrollproto.RenewResponse{}, probeErr
+			return CapabilitiesResponse{}, probeErr
 		}
 	}
-	return enrollproto.RenewResponse{}, lastErr
+	return CapabilitiesResponse{}, lastErr
 }
 
 func isRetryableReset(err error) bool {
@@ -663,9 +810,9 @@ func OpenGatewaySession(ctx context.Context, opts SessionOptions) (*GatewaySessi
 
 	var gen *LoadedGeneration
 	if opts.ExpectedGeneration != "" {
-		gen, err = ws.LoadGeneration(opts.ExpectedGeneration)
+		gen, err = ws.LoadGenerationContext(ctx, opts.ExpectedGeneration)
 	} else {
-		gen, err = ws.LoadCurrentGeneration()
+		gen, err = ws.LoadCurrentGenerationContext(ctx)
 	}
 	if err != nil {
 		return nil, err
@@ -721,39 +868,28 @@ func OpenGatewaySession(ctx context.Context, opts SessionOptions) (*GatewaySessi
 				return nil, fmt.Errorf("client certificate expired at %s; run \"gw init\" to enroll a new identity", gen.NotAfter.Format(time.RFC3339))
 			}
 			if opts.Mode == CallModeControl && opts.Warnings != nil {
-				fmt.Fprintf(opts.Warnings, "gw: warning: certificate renewal failed (%s); continuing with current certificate\n", ScrubSecrets(advisoryErr.Error()))
+				fmt.Fprintf(opts.Warnings, "gw: warning: certificate renewal failed (%s); continuing with current certificate\n", SanitizeDisplayText(advisoryErr.Error()))
 			}
 		}
 	}
 
 	// Emit <=3d enrollment age warning ONLY on gw's own control verbs.
+	warnedExpiry := false
 	if opts.Mode == CallModeControl && opts.Warnings != nil {
-		now = nowFn().UTC()
-		rem := gen.EnrollmentExpiresAt.Sub(now)
-		switch {
-		case rem <= 0:
-			fmt.Fprintf(opts.Warnings,
-				"gw: warning: recorded enrollment deadline (%s) has passed; if the gateway rejects this identity, run \"gw init\"\n",
-				gen.EnrollmentExpiresAt.UTC().Format(time.RFC3339),
-			)
-		case rem <= enrollmentWarnThreshold:
-			fmt.Fprintf(opts.Warnings,
-				"gw: warning: enrollment expires in %s (%s); run \"gw init\" after it expires, or set %s to enroll a separate workspace sooner\n",
-				formatRemainingDuration(rem),
-				gen.EnrollmentExpiresAt.UTC().Format(time.RFC3339),
-				EnvDir,
-			)
-		}
+		warnedExpiry = emitEnrollmentExpiryWarning(opts.Warnings, gen.EnrollmentExpiresAt, nowFn().UTC())
 	}
 
 	success = true
 	return &GatewaySession{
-		Workspace:  ws,
-		Generation: gen,
-		Endpoint:   endpoint,
-		HTTPClient: httpClient,
-		Renewed:    renewed,
-		nowFn:      nowFn,
+		Workspace:    ws,
+		Generation:   gen,
+		Endpoint:     endpoint,
+		HTTPClient:   httpClient,
+		Renewed:      renewed,
+		nowFn:        nowFn,
+		mode:         opts.Mode,
+		warnings:     opts.Warnings,
+		warnedExpiry: warnedExpiry,
 	}, nil
 }
 
@@ -771,7 +907,7 @@ func performRenewal(
 	curClient *http.Client,
 	nowFn func() time.Time,
 ) (outGen *LoadedGeneration, outClient *http.Client, didRenew bool, fatalErr error, advisoryErr error) {
-	lock, err := ws.LockExclusive()
+	lock, err := ws.LockExclusiveContext(ctx)
 	if err != nil {
 		return gen, curClient, false, err, nil
 	}
@@ -1078,15 +1214,36 @@ func postRenew(ctx context.Context, client *http.Client, origin string) (enrollp
 }
 
 func doJSONPost(ctx context.Context, client *http.Client, urlStr, bearerToken string, reqBody any, dst any) error {
-	payload, err := json.Marshal(reqBody)
-	if err != nil {
-		return fmt.Errorf("encode request: %w", err)
+	return doJSONRequest(ctx, client, http.MethodPost, urlStr, bearerToken, reqBody, maxControlResponseBytes, dst)
+}
+
+const maxParsedRetryAfterSeconds = 365 * 24 * 3600
+
+var errResponseTooLarge = errors.New("gateway response exceeds maximum size")
+
+type rawJSONBody []byte
+
+func doJSONRequest(ctx context.Context, client *http.Client, method, urlStr, bearerToken string, reqBody any, maxBytes int64, dst any) error {
+	var bodyReader io.Reader
+	if reqBody != nil {
+		switch v := reqBody.(type) {
+		case rawJSONBody:
+			bodyReader = bytes.NewReader(v)
+		default:
+			payload, err := json.Marshal(reqBody)
+			if err != nil {
+				return fmt.Errorf("encode request: %w", err)
+			}
+			bodyReader = bytes.NewReader(payload)
+		}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, urlStr, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, method, urlStr, bodyReader)
 	if err != nil {
 		return fmt.Errorf("build request: %w", err)
 	}
-	req.Header.Set("Content-Type", "application/json")
+	if reqBody != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	req.Header.Set("Accept", "application/json")
 	if bearerToken != "" {
 		req.Header.Set("Authorization", "Bearer "+bearerToken)
@@ -1098,20 +1255,26 @@ func doJSONPost(ctx context.Context, client *http.Client, urlStr, bearerToken st
 	}
 	defer resp.Body.Close()
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxControlResponseBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
 		return fmt.Errorf("read gateway response: %w", err)
 	}
-	if len(raw) > maxControlResponseBytes {
-		return errors.New("gateway response exceeds maximum size")
+	if int64(len(raw)) > maxBytes {
+		return errResponseTooLarge
 	}
 
 	if resp.StatusCode != http.StatusOK {
 		return parseRemoteAPIError(resp.StatusCode, resp.Header.Get("Retry-After"), raw)
 	}
 
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return errors.New("malformed gateway JSON response")
+	}
+	// Do not call dec.DisallowUnknownFields() on server responses so additive
+	// fields in newer gateway releases remain forward-compatible with installed
+	// gw binaries.
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	if err := dec.Decode(dst); err != nil {
 		return errors.New("malformed gateway JSON response")
 	}
@@ -1124,14 +1287,26 @@ func doJSONPost(ctx context.Context, client *http.Client, urlStr, bearerToken st
 
 func parseRemoteAPIError(status int, retryAfterHeader string, body []byte) *RemoteAPIError {
 	apiErr := &RemoteAPIError{Status: status}
-	if retryAfterHeader != "" {
-		if n, err := strconv.Atoi(strings.TrimSpace(retryAfterHeader)); err == nil && n > 0 {
+	if trimmed := strings.TrimSpace(retryAfterHeader); trimmed != "" {
+		n, err := strconv.Atoi(trimmed)
+		switch {
+		case err == nil && n > 0:
+			if n > maxParsedRetryAfterSeconds {
+				n = maxParsedRetryAfterSeconds
+			}
 			apiErr.RetryAfter = n
+		case errors.Is(err, strconv.ErrRange) && !strings.HasPrefix(trimmed, "-"):
+			apiErr.RetryAfter = maxParsedRetryAfterSeconds
 		}
 	}
 	var env apiErrorEnvelope
-	if json.Unmarshal(body, &env) == nil && env.Error.Code != "" {
-		apiErr.Code = env.Error.Code
+	if json.Unmarshal(body, &env) == nil {
+		if env.Error.Code != "" {
+			apiErr.Code = env.Error.Code
+		}
+		if len(env.Error.Pairs) > 0 {
+			apiErr.Pairs = env.Error.Pairs
+		}
 	}
 	return apiErr
 }

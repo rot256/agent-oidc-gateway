@@ -2,6 +2,7 @@ package gwclient
 
 import (
 	"bytes"
+	"context"
 	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/tls"
@@ -85,15 +86,33 @@ func (l *WorkspaceLock) Unlock() error {
 
 // LockExclusive acquires an exclusive flock on the stable root lock file.
 func (w *Workspace) LockExclusive() (*WorkspaceLock, error) {
-	return w.acquireLock(syscall.LOCK_EX)
+	return w.LockExclusiveContext(context.Background())
+}
+
+// LockExclusiveContext acquires an exclusive flock on the stable root lock file,
+// aborting promptly if ctx is canceled while waiting.
+func (w *Workspace) LockExclusiveContext(ctx context.Context) (*WorkspaceLock, error) {
+	return w.acquireLock(ctx, syscall.LOCK_EX)
 }
 
 // LockShared acquires a shared flock on the stable root lock file.
 func (w *Workspace) LockShared() (*WorkspaceLock, error) {
-	return w.acquireLock(syscall.LOCK_SH)
+	return w.LockSharedContext(context.Background())
 }
 
-func (w *Workspace) acquireLock(how int) (*WorkspaceLock, error) {
+// LockSharedContext acquires a shared flock on the stable root lock file,
+// aborting promptly if ctx is canceled while waiting.
+func (w *Workspace) LockSharedContext(ctx context.Context) (*WorkspaceLock, error) {
+	return w.acquireLock(ctx, syscall.LOCK_SH)
+}
+
+func (w *Workspace) acquireLock(ctx context.Context, how int) (*WorkspaceLock, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if w == nil || w.dirFD < 0 {
 		return nil, errors.New("workspace is closed")
 	}
@@ -111,16 +130,35 @@ func (w *Workspace) acquireLock(how int) (*WorkspaceLock, error) {
 		_ = syscall.Close(fd)
 		return nil, err
 	}
+
+	wait := 5 * time.Millisecond
 	for {
-		err := syscall.Flock(fd, how)
+		err := syscall.Flock(fd, how|syscall.LOCK_NB)
 		if err == nil {
 			return &WorkspaceLock{fd: fd}, nil
 		}
 		if errors.Is(err, syscall.EINTR) {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				_ = syscall.Close(fd)
+				return nil, ctxErr
+			}
 			continue
 		}
-		_ = syscall.Close(fd)
-		return nil, fmt.Errorf("flock workspace: %w", err)
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) {
+			_ = syscall.Close(fd)
+			return nil, fmt.Errorf("flock workspace: %w", err)
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			_ = syscall.Close(fd)
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+		if wait < 20*time.Millisecond {
+			wait *= 2
+		}
 	}
 }
 
@@ -230,12 +268,12 @@ func (w *Workspace) cleanInitTempsLocked() error {
 	return nil
 }
 
-func (w *Workspace) initLayout() error {
+func (w *Workspace) initLayout(ctx context.Context) error {
 	// Create stable lock file first (never replaced once created).
 	if err := w.ensureLockFile(); err != nil {
 		return err
 	}
-	lock, err := w.LockExclusive()
+	lock, err := w.LockExclusiveContext(ctx)
 	if err != nil {
 		return err
 	}
@@ -269,11 +307,11 @@ func (w *Workspace) initLayout() error {
 	return syscall.Fsync(w.dirFD)
 }
 
-func (w *Workspace) ensureLayoutLockedOrExisting() error {
+func (w *Workspace) ensureLayoutLockedOrExisting(ctx context.Context) error {
 	if err := w.ensureLockFile(); err != nil {
 		return err
 	}
-	lock, err := w.LockExclusive()
+	lock, err := w.LockExclusiveContext(ctx)
 	if err != nil {
 		return err
 	}
@@ -425,7 +463,13 @@ func (w *Workspace) CurrentGenerationID() (string, error) {
 // under a shared workspace lock. It does not fail solely because the
 // certificate has expired so callers can distinguish expiry from corruption.
 func (w *Workspace) LoadCurrentGeneration() (*LoadedGeneration, error) {
-	lock, err := w.LockShared()
+	return w.LoadCurrentGenerationContext(context.Background())
+}
+
+// LoadCurrentGenerationContext reads and strictly validates the active
+// generation under a shared workspace lock, aborting if ctx is canceled.
+func (w *Workspace) LoadCurrentGenerationContext(ctx context.Context) (*LoadedGeneration, error) {
+	lock, err := w.LockSharedContext(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -447,10 +491,16 @@ func (w *Workspace) loadCurrentGenerationLocked() (*LoadedGeneration, error) {
 // with ErrGenerationRetired immediately, with no separate retirement marker
 // crash window.
 func (w *Workspace) LoadGeneration(genID string) (*LoadedGeneration, error) {
+	return w.LoadGenerationContext(context.Background(), genID)
+}
+
+// LoadGenerationContext reads and strictly validates a specific generation
+// under a shared workspace lock, aborting if ctx is canceled.
+func (w *Workspace) LoadGenerationContext(ctx context.Context, genID string) (*LoadedGeneration, error) {
 	if err := validateGenerationID(genID); err != nil {
 		return nil, err
 	}
-	lock, err := w.LockShared()
+	lock, err := w.LockSharedContext(ctx)
 	if err != nil {
 		return nil, err
 	}

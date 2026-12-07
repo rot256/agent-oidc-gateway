@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -189,13 +190,45 @@ func StripBootstrapEnv(environ []string) []string {
 	return out
 }
 
-var (
-	gwTokenPattern    = regexp.MustCompile(`gw[cdhst]_[A-Za-z0-9_-]{4,}`)
-	pemPrivKeyPattern = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+const (
+	credWrapPattern     = `(?:\r?\n[ \t]{0,8})?`
+	credBase64Alphabet  = `[A-Za-z0-9_-]`
+	credNonSpacePattern = `[^\s\p{Z}\p{Cc}]`
 )
 
-// ScrubSecrets redacts gateway bearer tokens, PEM private keys, and any
-// explicitly supplied secret values from diagnostic text.
+func compileWrappedBearerPattern(prefix string, length int) *regexp.Regexp {
+	stem := strings.TrimSuffix(prefix, "_")
+	p := strings.Join(strings.Split(stem, ""), credWrapPattern)
+	p += credWrapPattern + `(?:_|%5[fF])` + credWrapPattern
+	p += `(?:` + credBase64Alphabet + credWrapPattern + `){` + strconv.Itoa(length-len(prefix)-1) + `}`
+	p += credBase64Alphabet + credNonSpacePattern + `*`
+	return regexp.MustCompile(p)
+}
+
+var (
+	// Full-length wire bearers (47-char gwc_/gwd_ and 64-char gwh_) are
+	// matched anywhere in text, including across line wraps or embedded
+	// substrings.
+	wrappedGatewayPatterns = []*regexp.Regexp{
+		compileWrappedBearerPattern(bearer.BootstrapPrefix, bearer.BootstrapLength),
+		compileWrappedBearerPattern(bearer.ForwardPrefix, bearer.ForwardLength),
+		compileWrappedBearerPattern(bearer.HetznerPrefix, bearer.HetznerLength),
+	}
+	// Shorter or punctuation-bearing credential forms require a token boundary
+	// (start of string or a non-alphanumeric, non-underscore character) before
+	// the prefix so ordinary words like "boroughs_east" are never mangled.
+	prefixedCredPattern = regexp.MustCompile(
+		`(^|[^A-Za-z0-9_])(?:(?:(?:gw[cdhst]|cfat|gh[pousr]|github_pat)(?:_|%5[fF])|AGE-SECRET-KEY-)` + credNonSpacePattern + `+` +
+			`|(?:AKIA|ASIA)[0-9A-Z]{16}` + credNonSpacePattern + `*)`,
+	)
+	pemPrivKeyPattern         = regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z0-9-]+ )*PRIVATE KEY-----.*?-----END (?:[A-Z0-9-]+ )*PRIVATE KEY-----`)
+	pemUnclosedPrivKeyPattern = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9-]+ )*PRIVATE KEY-----[^\r\n]*`)
+)
+
+// ScrubSecrets redacts gateway bearer tokens (both fixed-length wrapped wire
+// forms and token-bounded prefixed credentials), upstream secret formats, PEM
+// private keys, and any explicitly supplied secret values from display and
+// diagnostic text.
 func ScrubSecrets(s string, knownSecrets ...string) string {
 	for _, secret := range knownSecrets {
 		if secret != "" {
@@ -203,6 +236,10 @@ func ScrubSecrets(s string, knownSecrets ...string) string {
 		}
 	}
 	s = pemPrivKeyPattern.ReplaceAllString(s, "[REDACTED PRIVATE KEY]")
-	s = gwTokenPattern.ReplaceAllString(s, "[REDACTED]")
+	s = pemUnclosedPrivKeyPattern.ReplaceAllString(s, "[REDACTED PRIVATE KEY]")
+	for _, re := range wrappedGatewayPatterns {
+		s = re.ReplaceAllString(s, "[REDACTED]")
+	}
+	s = prefixedCredPattern.ReplaceAllString(s, "${1}[REDACTED]")
 	return s
 }
