@@ -105,8 +105,12 @@ func safeRemoteErrorDescription(status int, code string) (string, bool) {
 		return "one or more pairs in the request are invalid", true
 	case status == http.StatusBadRequest && code == "too_many_pairs":
 		return "too many pairs in batch (maximum 128)", true
+	case status == http.StatusBadRequest && code == "invalid_public_key":
+		return "gateway rejected the SSH public key", true
 	case status == http.StatusNotFound && code == "not_found":
 		return "gateway route not found", true
+	case status == http.StatusNotFound && code == "ssh_not_configured":
+		return "SSH is not configured on this gateway", true
 	case status == http.StatusNotFound && code == "topic_not_found":
 		return "documentation topic not found; run \"gw docs\" for overview", true
 	case status == http.StatusNotFound && code == "request_not_found":

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -180,7 +181,29 @@ func (d *ProxyDialer) DialContext(ctx context.Context, network, targetAddr strin
 		return dialer.DialContext(dialCtx, network, targetAddr)
 	}
 
-	conn, err := dialer.DialContext(dialCtx, network, d.proxyAddr)
+	// Enforce explicit IPv4/IPv6 target-family requests before dialing the
+	// proxy: IP literals must match the requested family, and DNS hostnames
+	// cannot have their proxy-side resolution restricted by client flags.
+	if network == "tcp4" || network == "tcp6" {
+		targetHost, _, err := net.SplitHostPort(targetAddr)
+		if err != nil {
+			return nil, fmt.Errorf("tlsutil: invalid target address: %w", err)
+		}
+		addr, err := netip.ParseAddr(targetHost)
+		if err != nil {
+			return nil, errors.New("tlsutil: explicit IPv4/IPv6 restriction is not supported for hostnames through HTTPS_PROXY")
+		}
+		unmapped := addr.Unmap()
+		if network == "tcp4" && !unmapped.Is4() {
+			return nil, errors.New("tlsutil: target address is not IPv4")
+		}
+		if network == "tcp6" && !unmapped.Is6() {
+			return nil, errors.New("tlsutil: target address is not IPv6")
+		}
+	}
+
+	// Do not restrict the outer proxy dial to the target's address family.
+	conn, err := dialer.DialContext(dialCtx, "tcp", d.proxyAddr)
 	if err != nil {
 		return nil, fmt.Errorf("tlsutil: dial proxy %s: %w", d.proxyAddr, err)
 	}

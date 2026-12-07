@@ -37,6 +37,10 @@ const (
 	EnvProxyCAFile = "GW_PROXY_CA_FILE"
 	// EnvGit optionally specifies an operator-controlled absolute path to git.
 	EnvGit = "GW_GIT"
+	// EnvSSHHost optionally selects the gateway SSH hostname when it differs from GW_ORIGIN.
+	EnvSSHHost = "GW_SSH_HOST"
+	// EnvKnownHostsFile optionally pins the gateway SSH host key file path.
+	EnvKnownHostsFile = "GW_KNOWN_HOSTS_FILE"
 	// EnvLegacyMCPToken is stripped from child environments alongside bootstrap vars.
 	EnvLegacyMCPToken = "GATEWAY_MCP_TOKEN"
 

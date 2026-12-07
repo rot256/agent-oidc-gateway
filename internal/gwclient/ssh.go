@@ -1,0 +1,516 @@
+package gwclient
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+)
+
+const (
+	// RouteSSHCert is the mTLS-authenticated ephemeral SSH certificate mint route.
+	RouteSSHCert = "/gw/v1/ssh/cert"
+
+	defaultSSHHandshakeTimeout = 15 * time.Second
+	sshExitTransportError      = 255
+)
+
+// ErrSSHExecRejected is returned when the remote SSH server replies false to
+// the session "exec" request.
+var ErrSSHExecRejected = errors.New("remote server rejected exec request")
+
+type sshCertRequest struct {
+	PublicKey string `json:"public_key"`
+}
+
+// SSHCertificate is the response payload returned by POST /gw/v1/ssh/cert.
+type SSHCertificate struct {
+	Certificate string    `json:"certificate"`
+	ValidAfter  time.Time `json:"valid_after"`
+	ValidBefore time.Time `json:"valid_before"`
+}
+
+// SSHEndpoint holds the verified gateway SSH host, port, and known_hosts path
+// for one invocation.
+type SSHEndpoint struct {
+	Host           string
+	Port           int
+	KnownHostsPath string
+}
+
+// SSHExecRequest describes one SSH exec channel invocation on an established
+// ssh.Client connection.
+type SSHExecRequest struct {
+	Command string
+	SendEnv map[string]string
+	Stdin   io.Reader
+	Stdout  io.Writer
+	Stderr  io.Writer
+}
+
+// SSHExecOptions configures ExecGatewaySSH.
+type SSHExecOptions struct {
+	SessionOptions
+	User             string
+	Host             string
+	Port             int // 0 to use capabilities port, or explicit port to verify
+	Network          string
+	SendEnv          map[string]string
+	Command          string
+	Stdin            io.Reader
+	Stdout           io.Writer
+	Stderr           io.Writer
+	HandshakeTimeout time.Duration
+}
+
+// MintSSHCertificate generates an in-memory ephemeral Ed25519 key pair,
+// requests a short-lived OpenSSH user certificate from POST /gw/v1/ssh/cert,
+// validates the returned certificate against the ephemeral public key, and
+// returns an ssh.Signer ready for SSH public-key authentication.
+func (s *GatewaySession) MintSSHCertificate(ctx context.Context) (ssh.Signer, SSHCertificate, error) {
+	if err := s.requireInitialized(); err != nil {
+		return nil, SSHCertificate{}, err
+	}
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, SSHCertificate{}, fmt.Errorf("generate ephemeral SSH key: %w", err)
+	}
+	sshPub, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		return nil, SSHCertificate{}, fmt.Errorf("encode ephemeral SSH public key: %w", err)
+	}
+	keySigner, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		return nil, SSHCertificate{}, fmt.Errorf("create ephemeral SSH signer: %w", err)
+	}
+
+	req := sshCertRequest{
+		PublicKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub))),
+	}
+	var resp SSHCertificate
+	if err := doJSONPost(ctx, s.HTTPClient, s.Endpoint.Origin.Canonical+RouteSSHCert, "", req, &resp); err != nil {
+		return nil, SSHCertificate{}, err
+	}
+
+	parsed, _, _, _, err := ssh.ParseAuthorizedKey([]byte(strings.TrimSpace(resp.Certificate)))
+	if err != nil {
+		return nil, SSHCertificate{}, errors.New("gateway returned malformed SSH certificate")
+	}
+	cert, ok := parsed.(*ssh.Certificate)
+	if !ok || cert.CertType != ssh.UserCert {
+		return nil, SSHCertificate{}, errors.New("gateway returned non-user SSH certificate")
+	}
+	if cert.Key == nil || !bytes.Equal(cert.Key.Marshal(), sshPub.Marshal()) {
+		return nil, SSHCertificate{}, errors.New("gateway SSH certificate does not match ephemeral key")
+	}
+	if cert.ValidAfter == 0 || cert.ValidBefore == ssh.CertTimeInfinity || cert.ValidBefore <= cert.ValidAfter {
+		return nil, SSHCertificate{}, errors.New("gateway returned SSH certificate with invalid validity window")
+	}
+	nowUnix := s.now().Unix()
+	if nowUnix > 0 && uint64(nowUnix) >= cert.ValidBefore {
+		return nil, SSHCertificate{}, errors.New("gateway returned already-expired SSH certificate")
+	}
+
+	certSigner, err := ssh.NewCertSigner(cert, keySigner)
+	if err != nil {
+		return nil, SSHCertificate{}, fmt.Errorf("build SSH certificate signer: %w", err)
+	}
+	return certSigner, resp, nil
+}
+
+// ResolveSSHEndpoint confirms the gateway's advertised SSH host and port from
+// authenticated capabilities against expectedHost and requestedPort, and
+// resolves the known_hosts file path from GW_KNOWN_HOSTS_FILE (falling back to
+// capabilities agent.known_hosts_path).
+func ResolveSSHEndpoint(caps CapabilitiesResponse, expectedHost string, requestedPort int, getenv GetenvFunc) (SSHEndpoint, error) {
+	getenv = defaultGetenv(getenv)
+	if caps.Agent == nil || caps.Agent.SSHHost == "" || caps.Agent.SSHPort < 1 || caps.Agent.SSHPort > 65535 {
+		return SSHEndpoint{}, errors.New("gateway does not advertise an SSH endpoint")
+	}
+	advHost, err := CanonicalizeSSHHost(caps.Agent.SSHHost)
+	if err != nil {
+		return SSHEndpoint{}, errors.New("gateway advertised an invalid SSH host")
+	}
+	if expectedHost != "" {
+		wantHost, err := CanonicalizeSSHHost(expectedHost)
+		if err != nil {
+			return SSHEndpoint{}, fmt.Errorf("invalid SSH destination host: %w", err)
+		}
+		if wantHost != advHost {
+			return SSHEndpoint{}, fmt.Errorf("SSH destination host does not match gateway SSH host; use the gateway SSH hostname in both the destination and %s", EnvSSHHost)
+		}
+	}
+	if requestedPort != 0 && requestedPort != caps.Agent.SSHPort {
+		return SSHEndpoint{}, fmt.Errorf("requested port %d does not match gateway SSH port %d", requestedPort, caps.Agent.SSHPort)
+	}
+
+	khPath := getenv(EnvKnownHostsFile)
+	if khPath == "" {
+		khPath = caps.Agent.KnownHostsPath
+	}
+	if khPath == "" {
+		return SSHEndpoint{}, fmt.Errorf("no SSH known_hosts file configured; set %s", EnvKnownHostsFile)
+	}
+	return SSHEndpoint{
+		Host:           advHost,
+		Port:           caps.Agent.SSHPort,
+		KnownHostsPath: khPath,
+	}, nil
+}
+
+// DialGatewaySSH loads and validates the pinned known_hosts file, mints an
+// ephemeral SSH user certificate on demand, dials the gateway SSH listener
+// through the shared HTTP/HTTPS CONNECT ProxyDialer, and performs an
+// mlkem768x25519-sha256 SSH handshake verifying the pinned host key.
+func DialGatewaySSH(
+	ctx context.Context,
+	sess *GatewaySession,
+	user string,
+	ep SSHEndpoint,
+	network string,
+	handshakeTimeout time.Duration,
+) (*ssh.Client, error) {
+	if err := sess.requireInitialized(); err != nil {
+		return nil, err
+	}
+	if user == "" {
+		return nil, errors.New("SSH username is required")
+	}
+	if network == "" {
+		network = "tcp"
+	}
+	switch network {
+	case "tcp", "tcp4", "tcp6":
+	default:
+		return nil, fmt.Errorf("unsupported network %q", network)
+	}
+	if handshakeTimeout <= 0 {
+		handshakeTimeout = defaultSSHHandshakeTimeout
+	}
+
+	// Read and validate the pinned known_hosts file BEFORE minting a cert or dialing.
+	hostKeyCB, hostKeyAlgos, err := LoadKnownHostsCallback(ep.KnownHostsPath, ep.Host, ep.Port)
+	if err != nil {
+		return nil, err
+	}
+
+	certSigner, _, err := sess.MintSSHCertificate(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	proxyDialer := sess.Endpoint.ProxyDialer
+	if proxyDialer == nil {
+		proxyDialer, err = tlsutil.NewProxyDialer(tlsutil.ProxyConfig{})
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	targetAddr := net.JoinHostPort(ep.Host, strconv.Itoa(ep.Port))
+	dialCtx, cancelDial := context.WithTimeout(ctx, handshakeTimeout)
+	defer cancelDial()
+
+	rawConn, err := proxyDialer.DialContext(dialCtx, network, targetAddr)
+	if err != nil {
+		return nil, fmt.Errorf("dial gateway SSH: %w", err)
+	}
+
+	clientCfg := &ssh.ClientConfig{
+		Config: ssh.Config{
+			KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519},
+		},
+		User:              user,
+		Auth:              []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
+		HostKeyCallback:   hostKeyCB,
+		HostKeyAlgorithms: hostKeyAlgos,
+		Timeout:           handshakeTimeout,
+	}
+
+	if deadline, ok := dialCtx.Deadline(); ok {
+		_ = rawConn.SetDeadline(deadline)
+	}
+	stopCancel := context.AfterFunc(dialCtx, func() { _ = rawConn.Close() })
+	c, chans, reqs, err := ssh.NewClientConn(rawConn, targetAddr, clientCfg)
+	stopCancel()
+	if err != nil {
+		_ = rawConn.Close()
+		return nil, fmt.Errorf("SSH handshake failed: %w", err)
+	}
+	_ = rawConn.SetDeadline(time.Time{})
+
+	return ssh.NewClient(c, chans, reqs), nil
+}
+
+// RunSSHExec opens a single SSH session channel on client, optionally sends
+// requested env variables, sends an "exec" request with req.Command, relays
+// binary stdin (half-closing on EOF) and separate stdout/stderr streams to
+// completion, and parses "exit-status" explicitly.
+//
+// Matching OpenSSH 10.0p2, missing exit-status, exit-signal without
+// exit-status, refused exec requests, and transport/cancellation errors return
+// exit code 255.
+func RunSSHExec(ctx context.Context, client *ssh.Client, req SSHExecRequest) (int, error) {
+	if client == nil {
+		return sshExitTransportError, errors.New("SSH client is nil")
+	}
+	if err := ctx.Err(); err != nil {
+		return sshExitTransportError, err
+	}
+
+	ch, chReqs, err := client.OpenChannel("session", nil)
+	if err != nil {
+		return sshExitTransportError, fmt.Errorf("open SSH session channel: %w", err)
+	}
+
+	var pr *io.PipeReader
+	var pw *io.PipeWriter
+	if req.Stdin != nil {
+		pr, pw = io.Pipe()
+	}
+	closePipe := func() {
+		if pw != nil {
+			_ = pw.Close()
+		}
+		if pr != nil {
+			_ = pr.Close()
+		}
+	}
+
+	stopCancel := context.AfterFunc(ctx, func() {
+		if pw != nil {
+			_ = pw.Close()
+		}
+		_ = ch.Close()
+	})
+	defer stopCancel()
+
+	if len(req.SendEnv) > 0 {
+		keys := make([]string, 0, len(req.SendEnv))
+		for k := range req.SendEnv {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			payload := ssh.Marshal(struct {
+				Name  string
+				Value string
+			}{Name: k, Value: req.SendEnv[k]})
+			// OpenSSH sends requested env vars before exec and continues if declined.
+			if _, err := ch.SendRequest("env", true, payload); err != nil {
+				closePipe()
+				_ = ch.Close()
+				return sshExitTransportError, fmt.Errorf("send SSH env request: %w", err)
+			}
+		}
+	}
+
+	ok, err := ch.SendRequest("exec", true, ssh.Marshal(struct{ Command string }{Command: req.Command}))
+	if err != nil {
+		closePipe()
+		_ = ch.Close()
+		return sshExitTransportError, fmt.Errorf("send SSH exec request: %w", err)
+	}
+	if !ok {
+		closePipe()
+		_ = ch.Close()
+		return sshExitTransportError, ErrSSHExecRejected
+	}
+
+	// Stdin forwarding: use an io.Pipe so we can unblock the channel writer as
+	// soon as the remote session closes without hanging on an open local stdin.
+	stdinCopyDone := make(chan struct{})
+	if req.Stdin == nil {
+		_ = ch.CloseWrite()
+		close(stdinCopyDone)
+	} else {
+		go func() {
+			_, copyErr := io.Copy(pw, req.Stdin)
+			_ = pw.CloseWithError(copyErr)
+		}()
+		go func() {
+			defer close(stdinCopyDone)
+			_, _ = io.Copy(ch, pr)
+			_ = ch.CloseWrite()
+		}()
+	}
+
+	stdout := req.Stdout
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	stderr := req.Stderr
+	if stderr == nil {
+		stderr = io.Discard
+	}
+
+	var (
+		outWG         sync.WaitGroup
+		stdoutErr     error
+		stderrErr     error
+		hasExitStatus bool
+		exitStatus    int
+	)
+	outWG.Add(3)
+
+	go func() {
+		defer outWG.Done()
+		if _, err := io.Copy(stdout, ch); err != nil {
+			if isBrokenPipeErr(err) {
+				// Match OpenSSH: inform remote peer via eow@openssh.com and drain
+				// remaining output so we still receive exit-status.
+				_, _ = ch.SendRequest("eow@openssh.com", false, nil)
+				_, _ = io.Copy(io.Discard, ch)
+				return
+			}
+			stdoutErr = err
+			_ = ch.Close()
+		}
+	}()
+
+	go func() {
+		defer outWG.Done()
+		if _, err := io.Copy(stderr, ch.Stderr()); err != nil {
+			if isBrokenPipeErr(err) {
+				_, _ = io.Copy(io.Discard, ch.Stderr())
+				return
+			}
+			stderrErr = err
+			_ = ch.Close()
+		}
+	}()
+
+	go func() {
+		defer outWG.Done()
+		for r := range chReqs {
+			switch r.Type {
+			case "exit-status":
+				if len(r.Payload) == 4 {
+					code := binary.BigEndian.Uint32(r.Payload)
+					exitStatus = int(code & 0xff)
+					hasExitStatus = true
+				}
+				if r.WantReply {
+					_ = r.Reply(true, nil)
+				}
+			case "exit-signal":
+				// OpenSSH returns 255 on exit-signal without exit-status;
+				// never synthesize 128+signal.
+				if r.WantReply {
+					_ = r.Reply(true, nil)
+				}
+			default:
+				if r.WantReply {
+					_ = r.Reply(false, nil)
+				}
+			}
+		}
+		if pw != nil {
+			_ = pw.Close()
+		}
+	}()
+
+	done := make(chan struct{})
+	go func() {
+		outWG.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		_ = ch.Close()
+		<-stdinCopyDone
+		closePipe()
+	case <-ctx.Done():
+		_ = ch.Close()
+		closePipe()
+		// Wait briefly for goroutines not blocked on a paused local pipe, then
+		// return immediately without reading shared outcome fields so SIGINT or
+		// SIGTERM never hangs under output backpressure.
+		select {
+		case <-done:
+			<-stdinCopyDone
+		case <-time.After(100 * time.Millisecond):
+		}
+		return sshExitTransportError, ctx.Err()
+	}
+
+	if err := ctx.Err(); err != nil {
+		return sshExitTransportError, err
+	}
+	if stdoutErr != nil {
+		return sshExitTransportError, stdoutErr
+	}
+	if stderrErr != nil {
+		return sshExitTransportError, stderrErr
+	}
+	if !hasExitStatus {
+		return sshExitTransportError, nil
+	}
+	return exitStatus, nil
+}
+
+func isBrokenPipeErr(err error) bool {
+	return errors.Is(err, syscall.EPIPE) || errors.Is(err, os.ErrClosed) || errors.Is(err, io.ErrClosedPipe)
+}
+
+// ExecGatewaySSH opens an authenticated wrapper session, verifies the gateway
+// SSH host/port from capabilities, dials the gateway SSH listener with a
+// freshly minted ephemeral certificate and pinned host key, and executes
+// opts.Command.
+func ExecGatewaySSH(ctx context.Context, opts SSHExecOptions) (int, error) {
+	sessOpts := opts.SessionOptions
+	sessOpts.Mode = CallModeWrapper
+	sessOpts.Warnings = nil
+
+	sess, err := OpenGatewaySession(ctx, sessOpts)
+	if err != nil {
+		return sshExitTransportError, err
+	}
+	defer sess.Close()
+
+	caps, err := sess.GetCapabilities(ctx)
+	if err != nil {
+		return sshExitTransportError, err
+	}
+
+	ep, err := ResolveSSHEndpoint(caps, opts.Host, opts.Port, sessOpts.Getenv)
+	if err != nil {
+		return sshExitTransportError, err
+	}
+
+	client, err := DialGatewaySSH(ctx, sess, opts.User, ep, opts.Network, opts.HandshakeTimeout)
+	if err != nil {
+		return sshExitTransportError, err
+	}
+	stopClient := context.AfterFunc(ctx, func() { _ = client.Close() })
+	defer func() {
+		stopClient()
+		_ = client.Close()
+	}()
+
+	return RunSSHExec(ctx, client, SSHExecRequest{
+		Command: opts.Command,
+		SendEnv: opts.SendEnv,
+		Stdin:   opts.Stdin,
+		Stdout:  opts.Stdout,
+		Stderr:  opts.Stderr,
+	})
+}

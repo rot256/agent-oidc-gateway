@@ -723,17 +723,7 @@ func (bc *bastionConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.R
 			}
 			bc.watchGrant(authRes, "exec")
 
-			// Refuse any further requests on this session channel while exec
-			// runs. inReqs ends only when the channel is closed, which tells
-			// the proxy that the client is gone.
-			clientClosed := make(chan struct{})
-			bc.wg.Add(1)
-			go func() {
-				defer bc.wg.Done()
-				defer close(clientClosed)
-				refuseRemainingRequests(inReqs, bc)
-			}()
-			bc.proxyToUpstream(ch, req, authRes.GrantID, "exec", payload.Command, clientClosed)
+			bc.proxyToUpstream(ch, req, inReqs, authRes.GrantID, "exec", payload.Command)
 			return
 
 		default:
@@ -749,8 +739,15 @@ func (bc *bastionConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.R
 	}
 }
 
-func refuseRemainingRequests(inReqs <-chan *ssh.Request, bc *bastionConn) {
+func handleExecChannelRequests(inReqs <-chan *ssh.Request, bc *bastionConn, upCh ssh.Channel) {
 	for req := range inReqs {
+		// Forward OpenSSH end-of-write notification so remote producers exit
+		// promptly when the client's local stdout pipe closes.
+		if req.Type == "eow@openssh.com" && len(req.Payload) == 0 {
+			_, _ = upCh.SendRequest("eow@openssh.com", false, nil)
+			replyRequest(req, true)
+			continue
+		}
 		bc.srv.log.Warn("ssh_request_refused",
 			"session", bc.sessionID,
 			"box", bc.box,
@@ -905,7 +902,7 @@ func (bc *bastionConn) channelAuditFields(grantID, mode, command string) []any {
 	return fields
 }
 
-func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, grantID, mode, command string, clientClosed <-chan struct{}) {
+func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs <-chan *ssh.Request, grantID, mode, command string) {
 	upCh, upReqs, err := bc.openUpstreamSession()
 	if err != nil {
 		bc.srv.log.Warn("ssh_upstream_failed", bc.channelAuditFields(grantID, mode, command)...)
@@ -930,6 +927,17 @@ func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, grantID
 	}
 
 	replyRequest(req, true)
+
+	// Forward eow@openssh.com and refuse all other channel requests while exec
+	// runs. inReqs ends only when the client closes its channel, which tells
+	// the proxy that the client is gone.
+	clientClosed := make(chan struct{})
+	bc.wg.Add(1)
+	go func() {
+		defer bc.wg.Done()
+		defer close(clientClosed)
+		handleExecChannelRequests(inReqs, bc, upCh)
+	}()
 
 	// Tear down the upstream session when the client closes its channel.
 	// Stdin EOF is forwarded separately and does not end the session, so
