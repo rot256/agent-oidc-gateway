@@ -232,6 +232,9 @@ def install_git_src(archive: Path, dest_root: Path, bin_dir: Path) -> None:
             "NO_CURL=1",
             "NO_OPENSSL=1",
             "RUNTIME_PREFIX=YesPlease",
+            # GCC 15 defaults to C23, where `unreachable` is a standard macro
+            # that collides with Git 2.47's reflog.c; build as gnu17.
+            "CFLAGS=-g -O2 -std=gnu17",
         ]
         subprocess.run(
             ["make", *make_flags, "install"],
