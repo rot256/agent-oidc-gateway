@@ -39,7 +39,7 @@ type cliOptions struct {
 
 func main() {
 	// Convert broken stdout/stderr pipes into syscall.EPIPE errors while
-	// gw itself is writing so it can report failures. A native AWS exec
+	// gw itself is writing so it can report failures. A native tool exec
 	// retains native signal behavior.
 	sigpipeCh := make(chan os.Signal, 1)
 	signal.Notify(sigpipeCh, syscall.SIGPIPE)
@@ -116,7 +116,10 @@ func runWithOptions(ctx context.Context, args []string, opts cliOptions) int {
 		return exitOK
 
 	case "aws":
-		return runAWS(ctx, args[1:], opts.awsSessionOptions(), opts.stderr)
+		return runAWS(ctx, args[1:], opts.sessionOptions(), opts.stderr)
+
+	case "hcloud":
+		return runHCloud(ctx, args[1:], opts.sessionOptions(), opts.stderr)
 
 	case "ssh":
 		return runSSH(ctx, args[1:], opts)
@@ -125,10 +128,16 @@ func runWithOptions(ctx context.Context, args []string, opts cliOptions) int {
 		return runAWSIP(ctx, args[1:], opts)
 
 	case "env":
-		return runAWSEnv(ctx, args[1:], opts.awsSessionOptions(), opts.stdout, opts.stderr)
+		if len(args) >= 2 && args[1] == "hcloud" {
+			return runHCloudEnv(ctx, args[2:], opts)
+		}
+		return runAWSEnv(ctx, args[1:], opts.sessionOptions(), opts.stdout, opts.stderr)
 
 	case "use":
-		return runAWSUse(ctx, args[1:], opts.awsSessionOptions(), opts.stderr)
+		if len(args) >= 2 && (args[1] == "hcloud" || (args[1] == "none" && len(args) >= 3 && args[2] == "hcloud")) {
+			return runHCloudUse(ctx, args[1:], opts.sessionOptions(), opts.stderr)
+		}
+		return runAWSUse(ctx, args[1:], opts.sessionOptions(), opts.stderr)
 
 	case "init":
 		return runInit(ctx, args[1:], opts.cwd, opts.getenv, opts.stdout, opts.stderr, opts.nowFn)
@@ -181,8 +190,18 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 	case "ssh":
 		printSSHUsage(w)
 		return true
+	case "hcloud":
+		fmt.Fprintln(w, "Usage: gw hcloud [<hcloud args>]")
+		fmt.Fprintln(w, "Run the native hcloud CLI with gateway credentials and isolated config.")
+		return true
 	case "aws-ip", "env", "use":
 		printAWSUsage(w, cmd)
+		if cmd == "env" {
+			fmt.Fprintln(w, "       gw env hcloud --out /absolute/path")
+		}
+		if cmd == "use" {
+			fmt.Fprintln(w, "       gw use hcloud PROJECT | gw use none hcloud")
+		}
 		return true
 	default:
 		return false
@@ -202,10 +221,14 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  docs [<topic>]                         Show gateway documentation (default: overview)")
 	fmt.Fprintln(w, "  aws [<aws args>]                       Run the AWS CLI with gateway credentials")
 	fmt.Fprintln(w, "  ssh [<ssh args>]                       Run SSH exec via the gateway or native ssh")
+	fmt.Fprintln(w, "  hcloud [<hcloud args>]                 Run the hcloud CLI with gateway credentials")
 	fmt.Fprintln(w, "  aws-ip                                 Show the public IPv4 address")
 	fmt.Fprintln(w, "  use aws TARGET [IP]                    Select an AWS grant for this workspace")
 	fmt.Fprintln(w, "  use none aws                           Clear the AWS selection")
 	fmt.Fprintln(w, "  env aws                                Write shell settings for AWS tools")
+	fmt.Fprintln(w, "  use hcloud PROJECT                     Select a Hetzner project for this workspace")
+	fmt.Fprintln(w, "  use none hcloud                        Clear the Hetzner project selection")
+	fmt.Fprintln(w, "  env hcloud --out /absolute/path         Write a fixed bearer to a new private shell file")
 	fmt.Fprintln(w, "  --help                                 Show this usage text")
 	fmt.Fprintln(w, "  --version                              Show version")
 	fmt.Fprintln(w, "")
@@ -213,7 +236,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  0   Approved or command completed")
 	fmt.Fprintln(w, "  1   Operational, policy, or canceled-request error")
 	fmt.Fprintln(w, "  2   Invalid command or flag usage")
-	fmt.Fprintln(w, "  4   No matching AWS grant")
+	fmt.Fprintln(w, "  4   No matching provider grant")
 	fmt.Fprintln(w, "  10  Request is pending human approval")
 	fmt.Fprintln(w, "  11  Request was declined")
 	fmt.Fprintln(w, "  12  Request expired")
@@ -228,6 +251,8 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  GW_AWS_TARGET           Select an AWS template or template@arn")
 	fmt.Fprintln(w, "  GW_AWS_TEMPLATE         Alternate name for GW_AWS_TARGET")
 	fmt.Fprintln(w, "  GW_AWS_SOURCE_IP        Source IP bound to the AWS grant")
+	fmt.Fprintln(w, "  GW_HCLOUD_PROJECT       Select a Hetzner project")
+	fmt.Fprintln(w, "  GW_CA_FILE             Gateway service CA file or system for hcloud tools")
 	fmt.Fprintln(w, "  GW_GIT                  Optional absolute path to a trusted git binary")
 	fmt.Fprintln(w, "  GW_SSH_HOST             Optional gateway SSH host when distinct from GW_ORIGIN")
 	fmt.Fprintln(w, "  GW_KNOWN_HOSTS_FILE     Optional absolute path to pinned gateway known_hosts file")

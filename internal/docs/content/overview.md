@@ -8,6 +8,7 @@ separate listener.
 - [Fixed bearers](/gw/v1/docs/bearers) explains how to issue and delete derived bearer tokens.
 - [GitHub](/gw/v1/docs/github) lists pull request, issue, and workflow operations.
 - [AWS credentials](/gw/v1/docs/aws) explains how to redeem an AWS grant.
+- [Hetzner tools](/gw/v1/docs/hcloud) explains how to run hcloud and Terraform with Hetzner grants.
 - [Raw secrets](/gw/v1/docs/raw) explains how to request and redeem a raw secret.
 - [SSH](/gw/v1/docs/ssh) explains SSH certificates, Git transport, commit signing, and box access.
 - [Capabilities](/gw/v1/capabilities) lists this identity and the gateway's configured permissions.

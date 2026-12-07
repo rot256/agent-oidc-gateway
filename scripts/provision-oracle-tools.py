@@ -295,7 +295,9 @@ def main() -> int:
             else:
                 raise RuntimeError(f"unsupported archive_type: {archive_type}")
 
-            line = verify_tool_version(tool, bin_dir)
+            # Terraform plugins have no standalone version command. Terraform
+            # checks the pinned provider version and lock in the conformance test.
+            line = verify_tool_version(tool, bin_dir) if "version_args" in tool else tool["version"]
             print(f"verified {tool['name']} ({source}, sha256 ok): {line}")
     finally:
         if temp_cache is not None:

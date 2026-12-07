@@ -60,15 +60,26 @@ func TestMain(m *testing.M) {
 		_, _ = io.WriteString(os.Stderr, "native ssh stderr")
 		os.Exit(37)
 	}
-	if os.Getenv("GW_TEST_AWS_EXEC") == "1" {
+	awsRecorder := os.Getenv("GW_TEST_AWS_EXEC") == "1"
+	hcloudRecorder := os.Getenv("GW_TEST_HCLOUD_EXEC") == "1"
+	if awsRecorder || hcloudRecorder {
 		fmt.Fprintf(os.Stdout, "%d\x00", os.Getpid())
 		for _, arg := range os.Args {
 			fmt.Fprintf(os.Stdout, "%s\x00", arg)
 		}
-		if os.Getenv("GW_CLIENT_TOKEN") != "" || os.Getenv("GW_CLIENT_TOKEN_FILE") != "" || os.Getenv("GATEWAY_MCP_TOKEN") != "" ||
-			os.Getenv("AWS_BEARER_TOKEN_BEDROCK") != "" || os.Getenv("AWS_API_KEY_FUTURE") != "" ||
+		if os.Getenv("GW_CLIENT_TOKEN") != "" || os.Getenv("GW_CLIENT_TOKEN_FILE") != "" || os.Getenv("GATEWAY_MCP_TOKEN") != "" {
+			os.Exit(89)
+		}
+		if awsRecorder && (os.Getenv("AWS_BEARER_TOKEN_BEDROCK") != "" || os.Getenv("AWS_API_KEY_FUTURE") != "" ||
 			os.Getenv("AWS_PROFILE") != "" || os.Getenv("AWS_DEFAULT_PROFILE") != "" ||
-			os.Getenv("AWS_SSO_CACHE_DIR") != "" || os.Getenv("AWS_LOGIN_CACHE_DIRECTORY") != "" {
+			os.Getenv("AWS_SSO_CACHE_DIR") != "" || os.Getenv("AWS_LOGIN_CACHE_DIRECTORY") != "") {
+			os.Exit(89)
+		}
+		if hcloudRecorder && (os.Getenv("HOME") != "/proc/self/fd" || os.Getenv("XDG_CONFIG_HOME") != "/proc/self/fd" ||
+			os.Getenv("HCLOUD_CONFIG") != "/dev/null" || os.Getenv("HCLOUD_CONTEXT") != "" || os.Getenv("HCLOUD_TOKEN") != "" ||
+			os.Getenv("HCLOUD_ENDPOINT") != "" || os.Getenv("HETZNER_ENDPOINT") != "" || os.Getenv("HETZNER_FUTURE_TOKEN") != "" ||
+			os.Getenv("HCLOUD_HTTP_TIMEOUT") != "2s" || os.Getenv("SSL_CERT_FILE") != "ambient.pem" ||
+			os.Getenv("SSL_CERT_DIR") != "ambient-dir") {
 			os.Exit(89)
 		}
 		_, _ = io.Copy(os.Stdout, os.Stdin)

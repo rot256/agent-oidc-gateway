@@ -8,15 +8,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
-	"syscall"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"golang.org/x/sys/unix"
 )
 
-func (opts cliOptions) awsSessionOptions() gwclient.SessionOptions {
+func (opts cliOptions) sessionOptions() gwclient.SessionOptions {
 	return gwclient.SessionOptions{Cwd: opts.cwd, Getenv: opts.getenv, Now: opts.nowFn}
 }
 
@@ -32,13 +30,8 @@ func printAWSUsage(w io.Writer, verb string) {
 }
 
 func runAWS(ctx context.Context, args []string, opts gwclient.SessionOptions, stderr io.Writer) int {
-	path, code := findAWS(opts.Getenv)
-	switch code {
-	case 126:
-		fmt.Fprintln(stderr, "gw aws: aws is not executable")
-		return code
-	case 127:
-		fmt.Fprintln(stderr, "gw aws: aws not found in PATH")
+	path, code := resolveNativeTool("aws", opts.Getenv, stderr)
+	if code != exitOK {
 		return code
 	}
 	wiring, config, err := gwclient.PrepareAWSExec(ctx, opts)
@@ -49,43 +42,7 @@ func runAWS(ctx context.Context, args []string, opts gwclient.SessionOptions, st
 	if err := ctx.Err(); err != nil {
 		return awsFailure(stderr, "gw aws", err)
 	}
-	err = syscall.Exec(path, append([]string{"aws"}, args...), wiring.Environ(os.Environ()))
-	if errors.Is(err, os.ErrNotExist) {
-		fmt.Fprintln(stderr, "gw aws: aws not found")
-		return 127
-	}
-	fmt.Fprintln(stderr, "gw aws: could not execute aws")
-	return 126
-}
-
-func findAWS(getenv gwclient.GetenvFunc) (string, int) {
-	return findExecutable("aws", getenv)
-}
-
-func findExecutable(name string, getenv gwclient.GetenvFunc) (string, int) {
-	path := getenv("PATH")
-	blocked := false
-	for _, dir := range strings.Split(path, ":") {
-		candidate := name
-		if dir != "" {
-			candidate = dir + "/" + name
-		}
-		st, err := os.Stat(candidate)
-		if err != nil {
-			if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
-				blocked = true
-			}
-			continue
-		}
-		if st.Mode().IsRegular() && unix.Faccessat(unix.AT_FDCWD, candidate, unix.X_OK, unix.AT_EACCESS) == nil {
-			return candidate, exitOK
-		}
-		blocked = blocked || !st.IsDir()
-	}
-	if blocked {
-		return "", 126
-	}
-	return "", 127
+	return execNativeTool(path, "aws", args, wiring.Environ(os.Environ()), stderr)
 }
 
 func runAWSEnv(ctx context.Context, args []string, opts gwclient.SessionOptions, stdout, stderr io.Writer) int {

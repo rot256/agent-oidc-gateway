@@ -295,3 +295,11 @@ jobs:
           GW_SSH_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/ssh
           GW_REQUIRE_SSH_ORACLE: "1"
         run: go test -race -v -run '^TestSSH' ./cmd/gw
+
+      - name: Run hcloud and Terraform conformance tests
+        env:
+          GW_HCLOUD_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/hcloud
+          GW_TERRAFORM_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/terraform
+          GW_TERRAFORM_HCLOUD_PROVIDER: ${{ runner.temp }}/gw-oracle-tools/bin/terraform-provider-hcloud_v1.71.0
+          GW_REQUIRE_HCLOUD_ORACLE: "1"
+        run: go test -race -v -tags=e2e -run '^TestHCloudOracle$' ./e2e
