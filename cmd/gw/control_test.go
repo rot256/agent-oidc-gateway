@@ -47,6 +47,20 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
+func TestRawGrantBudgetRendering(t *testing.T) {
+	grant := gwclient.RequestPairResult{Permission: "token:raw", Target: "fixture"}
+	if out := formatLiveGrantLine(grant); strings.Contains(out, "redemptions=") {
+		t.Fatal("unlimited raw grant displayed a finite budget")
+	}
+	grant.MaxRedemptions = 1
+	grant.RemainingRedemptions = new(0)
+	for _, out := range []string{formatLiveGrantLine(grant), formatPairOutcomeLine(grant, gwclient.RequestStateApproved)} {
+		if !strings.Contains(out, "max_redemptions=1 remaining_redemptions=0") {
+			t.Fatal("zero remaining uses were omitted")
+		}
+	}
+}
+
 func TestParsePositionalPairs(t *testing.T) {
 	cases := []struct {
 		name string

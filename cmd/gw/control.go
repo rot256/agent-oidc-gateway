@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"slices"
@@ -305,14 +306,14 @@ func runRequest(ctx context.Context, args []string, opts cliOptions) int {
 			return exitUsage
 		}
 
-		var rawBudget *int
+		var maxRedemptions *int
 		if pf.stringSet["max-redemptions"] {
-			n, err := strconv.Atoi(pf.strings["max-redemptions"])
-			if err != nil {
-				fmt.Fprintln(opts.stderr, "gw request: --max-redemptions requires an integer; run \"gw request --help\" for usage")
+			n, err := strconv.ParseInt(pf.strings["max-redemptions"], 10, 32)
+			if err != nil || n <= 0 {
+				fmt.Fprintln(opts.stderr, "gw request: --max-redemptions must be an integer from 1 to 2147483647")
 				return exitUsage
 			}
-			rawBudget = &n
+			maxRedemptions = new(int(n))
 		}
 
 		var refreshPtr *bool
@@ -333,7 +334,7 @@ func runRequest(ctx context.Context, args []string, opts cliOptions) int {
 			pairs[i].Lifetime = lifetime
 			pairs[i].Refresh = refreshPtr
 			pairs[i].SourceIP = sourceIP
-			pairs[i].RawBudget = rawBudget
+			pairs[i].MaxRedemptions = maxRedemptions
 		}
 		subInput = gwclient.RequestSubmissionInput{
 			Pairs:  pairs,
@@ -508,12 +509,22 @@ func readAndValidateRequestJSON(ctx context.Context, src string, opts cliOptions
 		fmt.Fprintln(opts.stderr, "gw request: invalid --json request object")
 		return nil, exitUsage
 	}
+	if invalidRedemptionLimit(in.Defaults.MaxRedemptions) || slices.ContainsFunc(in.Pairs, func(p gwclient.PairInput) bool {
+		return invalidRedemptionLimit(p.MaxRedemptions)
+	}) {
+		fmt.Fprintln(opts.stderr, "gw request: max_redemptions must be an integer from 1 to 2147483647")
+		return nil, exitUsage
+	}
 	if in.Defaults.SourceIP == "auto" || slices.ContainsFunc(in.Pairs, func(p gwclient.PairInput) bool { return p.SourceIP == "auto" }) {
 		fmt.Fprintln(opts.stderr, "gw request: source_ip \"auto\" is not supported in --json; pass an explicit IPv4 address (from \"gw aws-ip\") or use \"gw request <pair>... --source-ip auto\"")
 		return nil, exitUsage
 	}
 	// Forward the exact original bytes unmodified.
 	return raw, exitOK
+}
+
+func invalidRedemptionLimit(limit *int) bool {
+	return limit != nil && (*limit <= 0 || *limit > math.MaxInt32)
 }
 
 func runStatus(ctx context.Context, args []string, opts cliOptions) int {
@@ -921,7 +932,7 @@ func formatPairOutcomeLine(p gwclient.RequestPairResult, reqStatus gwclient.Requ
 	if p.ExpiresAt != nil && !p.ExpiresAt.IsZero() {
 		parts = append(parts, "expires_at="+p.ExpiresAt.UTC().Format(time.RFC3339))
 	}
-	return strings.Join(parts, " ")
+	return strings.Join(appendRedemptionTerms(parts, p), " ")
 }
 
 func formatLiveGrantLine(g gwclient.RequestPairResult) string {
@@ -950,7 +961,17 @@ func formatLiveGrantLine(g gwclient.RequestPairResult) string {
 	if g.ExpiresAt != nil && !g.ExpiresAt.IsZero() {
 		parts = append(parts, "expires_at="+g.ExpiresAt.UTC().Format(time.RFC3339))
 	}
-	return strings.Join(parts, " ")
+	return strings.Join(appendRedemptionTerms(parts, g), " ")
+}
+
+func appendRedemptionTerms(parts []string, grant gwclient.RequestPairResult) []string {
+	if grant.MaxRedemptions > 0 {
+		parts = append(parts, fmt.Sprintf("max_redemptions=%d", grant.MaxRedemptions))
+	}
+	if grant.RemainingRedemptions != nil {
+		parts = append(parts, fmt.Sprintf("remaining_redemptions=%d", *grant.RemainingRedemptions))
+	}
+	return parts
 }
 
 func printOverallStatus(w io.Writer, caps gwclient.CapabilitiesResponse, reqs []gwclient.RequestView) {
@@ -1132,6 +1153,9 @@ func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
 		for _, sec := range caps.Secrets {
 			var parts []string
 			parts = append(parts, gwclient.SanitizeDisplayText(sec.Name))
+			if sec.Raw {
+				parts = append(parts, "raw=true")
+			}
 			if len(sec.Destinations) > 0 {
 				parts = append(parts, "destinations="+gwclient.SanitizeDisplayText(strings.Join(sec.Destinations, ",")))
 			}

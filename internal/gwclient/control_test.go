@@ -379,7 +379,7 @@ func TestForwardCompatibleServerJSONDecoding(t *testing.T) {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"status":"approved","future_submission_field":123,"pairs":[{"permission":"token:raw","target":"s","lifetime":"1h","refresh":false,"outcome":"new","grant_id":"gr_1","raw_budget":5}]}`))
+			_, _ = w.Write([]byte(`{"status":"approved","future_submission_field":123,"pairs":[{"permission":"token:raw","target":"s","lifetime":"1h","refresh":false,"outcome":"new","grant_id":"gr_1","max_redemptions":5}]}`))
 			return
 		case RouteRequests + "/" + reqID:
 			if _, apiErr := gw.svc.AuthenticateRequest(r); apiErr != nil {

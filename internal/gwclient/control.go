@@ -79,20 +79,20 @@ type PairIssue struct {
 
 // PairInput is one requested (permission, target) pair and optional per-pair terms.
 type PairInput struct {
-	Permission string `json:"permission"`
-	Target     string `json:"target"`
-	Lifetime   string `json:"lifetime,omitempty"`
-	Refresh    *bool  `json:"refresh,omitempty"`
-	SourceIP   string `json:"source_ip,omitempty"`
-	RawBudget  *int   `json:"raw_budget,omitempty"`
+	Permission     string `json:"permission"`
+	Target         string `json:"target"`
+	Lifetime       string `json:"lifetime,omitempty"`
+	Refresh        *bool  `json:"refresh,omitempty"`
+	SourceIP       string `json:"source_ip,omitempty"`
+	MaxRedemptions *int   `json:"max_redemptions,omitempty"`
 }
 
 // RequestDefaults holds optional batch-wide default terms for POST /gw/v1/requests.
 type RequestDefaults struct {
-	Lifetime  string `json:"lifetime,omitempty"`
-	Refresh   *bool  `json:"refresh,omitempty"`
-	SourceIP  string `json:"source_ip,omitempty"`
-	RawBudget *int   `json:"raw_budget,omitempty"`
+	Lifetime       string `json:"lifetime,omitempty"`
+	Refresh        *bool  `json:"refresh,omitempty"`
+	SourceIP       string `json:"source_ip,omitempty"`
+	MaxRedemptions *int   `json:"max_redemptions,omitempty"`
 }
 
 // RequestSubmissionInput is the JSON body sent to POST /gw/v1/requests.
@@ -104,18 +104,20 @@ type RequestSubmissionInput struct {
 
 // RequestPairResult describes the effective terms and outcome of a requested or live pair.
 type RequestPairResult struct {
-	Permission     string     `json:"permission"`
-	Target         string     `json:"target"`
-	RepoFullName   string     `json:"repo_full_name,omitempty"`
-	RepoID         int64      `json:"repo_id,omitempty"`
-	SourceIP       string     `json:"source_ip,omitempty"`
-	Lifetime       string     `json:"lifetime"`
-	AccessDuration string     `json:"access_duration,omitempty"`
-	Refresh        bool       `json:"refresh"`
-	Scope          *[]string  `json:"scope,omitempty"`
-	Outcome        string     `json:"outcome,omitempty"`
-	GrantID        string     `json:"grant_id,omitempty"`
-	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
+	Permission           string     `json:"permission"`
+	Target               string     `json:"target"`
+	RepoFullName         string     `json:"repo_full_name,omitempty"`
+	RepoID               int64      `json:"repo_id,omitempty"`
+	SourceIP             string     `json:"source_ip,omitempty"`
+	Lifetime             string     `json:"lifetime"`
+	AccessDuration       string     `json:"access_duration,omitempty"`
+	Refresh              bool       `json:"refresh"`
+	Scope                *[]string  `json:"scope,omitempty"`
+	Outcome              string     `json:"outcome,omitempty"`
+	GrantID              string     `json:"grant_id,omitempty"`
+	ExpiresAt            *time.Time `json:"expires_at,omitempty"`
+	MaxRedemptions       int        `json:"max_redemptions,omitempty"`
+	RemainingRedemptions *int       `json:"remaining_redemptions,omitempty"`
 }
 
 // RequestSubmission is the JSON response returned by POST /gw/v1/requests.
@@ -199,12 +201,13 @@ type AWSTemplateCapability struct {
 	AllowedRegions    []string `json:"allowed_regions,omitempty"`
 }
 
-// SecretCapability describes a configured tokenized secret destination.
+// SecretCapability describes how a configured secret can be used.
 type SecretCapability struct {
 	Name         string   `json:"name"`
-	Destinations []string `json:"destinations"`
+	Destinations []string `json:"destinations,omitempty"`
 	Description  string   `json:"description,omitempty"`
 	Upgrade      bool     `json:"upgrade,omitempty"`
+	Raw          bool     `json:"raw,omitempty"`
 }
 
 // HetznerProjectCapability describes a configured Hetzner project.
@@ -895,6 +898,7 @@ func SanitizeCapabilities(caps CapabilitiesResponse, knownSecrets ...string) Cap
 				Destinations: sanitizeStringSlice(sec.Destinations, knownSecrets...),
 				Description:  SanitizeDisplayText(sec.Description, knownSecrets...),
 				Upgrade:      sec.Upgrade,
+				Raw:          sec.Raw,
 			}
 		}
 		caps.Secrets = secs
