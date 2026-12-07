@@ -25,7 +25,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -45,6 +44,7 @@ import (
 	sopsyaml "github.com/getsops/sops/v3/stores/yaml"
 	"github.com/rot256/age-plugin-sym/sym"
 
+	"github.com/rot256/agent-oidc-gateway/internal/logscrub"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -348,18 +348,8 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
-var (
-	reGatewayBearer = regexp.MustCompile(`(gwc|gwd|gwh)_[A-Za-z0-9_-]{8,}`)
-	reTokenCF       = regexp.MustCompile(`cfat_[A-Za-z0-9_-]{8,}`)
-	reAgeKey        = regexp.MustCompile(`AGE-SECRET-KEY-[A-Z0-9]+`)
-	rePEMBlock      = regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z0-9-]+ )*PRIVATE KEY-----.*?-----END (?:[A-Z0-9-]+ )*PRIVATE KEY-----`)
-)
-
 func scrubSecrets(raw string, extras ...string) string {
-	out := reGatewayBearer.ReplaceAllString(raw, "${1}_[REDACTED]")
-	out = reTokenCF.ReplaceAllString(out, "cfat_[REDACTED]")
-	out = reAgeKey.ReplaceAllString(out, "AGE-SECRET-KEY-[REDACTED]")
-	out = rePEMBlock.ReplaceAllString(out, "[REDACTED PRIVATE KEY]")
+	out := logscrub.Scrub(raw)
 	for _, secret := range extras {
 		for _, line := range strings.Split(strings.TrimSpace(secret), "\n") {
 			if line != "" {
@@ -378,6 +368,17 @@ func TestScrubSecretsRedactsDerivedBearers(t *testing.T) {
 		if got := scrubSecrets(raw); got != want {
 			t.Errorf("%s fixture was not scrubbed: %q", prefix, got)
 		}
+	}
+}
+
+func TestScrubSecretsRedactsWrappedCapture(t *testing.T) {
+	token := "gwh_" + strings.Repeat("m", 59) + "_"
+	var capture syncBuffer
+	for _, chunk := range []string{"before ", token[:2], "\n", token[2:6], "\n ", token[6:7], token[7:], "\nafter"} {
+		_, _ = io.WriteString(&capture, chunk)
+	}
+	if got := scrubSecrets(capture.String()); got != "before gwh_[REDACTED]\nafter" {
+		t.Fatalf("scrubbed capture = %q", got)
 	}
 }
 

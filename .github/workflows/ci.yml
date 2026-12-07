@@ -200,10 +200,10 @@ jobs:
         if: failure()
         run: |
           mkdir -p "${RUNNER_TEMP}/e2e-logs"
+          go build -o "${RUNNER_TEMP}/scrub-logs" ./internal/logscrub/cmd
           for name in pocket-id keycloak; do
-            docker logs "$name" 2>&1 \
-              | sed -E 's/(gwc|gwd|gwh)_[A-Za-z0-9_-]{8,}/\1_[REDACTED]/g; s/AGE-SECRET-KEY-[A-Z0-9]+/AGE-SECRET-KEY-[REDACTED]/g; s/e2e-pocketid-[A-Za-z0-9-]+/[REDACTED]/g; s/e2e-kc-[A-Za-z0-9-]+/[REDACTED]/g; s/e2e-sym-[A-Za-z0-9-]+/[REDACTED]/g' \
-              > "${RUNNER_TEMP}/e2e-logs/${name}.log" || true
+            { docker logs "$name" 2>&1 || true; } \
+              | "${RUNNER_TEMP}/scrub-logs" > "${RUNNER_TEMP}/e2e-logs/${name}.log"
           done
 
       - name: Upload failure logs
@@ -238,7 +238,7 @@ jobs:
       - name: Run integrated enrollment lifecycle
         env:
           E2E_LOG_DIR: ${{ runner.temp }}/integration-logs
-        run: go test -race -v -tags e2e -run '^Test(Integration|ScrubSecretsRedacts(PrivateKeyPEM|DerivedBearers))$' -timeout 10m ./e2e
+        run: go test -race -v -tags e2e -run '^Test(Integration|ScrubSecretsRedacts(PrivateKeyPEM|DerivedBearers|WrappedCapture))$' -timeout 10m ./e2e
 
       - name: Upload failure logs
         if: failure()
