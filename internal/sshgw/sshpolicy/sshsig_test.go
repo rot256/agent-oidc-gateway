@@ -382,3 +382,98 @@ func verifySSHSIGWithOpenSSH(t *testing.T, authorizedKey string, payload []byte,
 		t.Fatalf("ssh-keygen -Y verify rejected signature: %v\n%s", err, out)
 	}
 }
+
+func TestVerifySSHSIG(t *testing.T) {
+	_, edPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edSigner, err := ssh.NewSignerFromKey(edPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, otherPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherSigner, err := ssh.NewSignerFromKey(otherPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaKey, err := testRSA3072()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaSigner, err := ssh.NewSignerFromKey(rsaKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecSigner, err := ssh.NewSignerFromKey(ecKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	payload := []byte(testCommitPayload)
+	for _, tc := range []struct {
+		name   string
+		signer ssh.Signer
+	}{
+		{"ed25519", edSigner},
+		{"ecdsa-p256", ecSigner},
+		{"rsa-3072", rsaSigner},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sig, err := SignSSHSIG(tc.signer, sshSigNamespaceGit, payload)
+			if err != nil {
+				t.Fatalf("SignSSHSIG: %v", err)
+			}
+			if err := VerifySSHSIG(tc.signer.PublicKey(), sshSigNamespaceGit, payload, sig); err != nil {
+				t.Fatalf("VerifySSHSIG valid: %v", err)
+			}
+			if err := VerifySSHSIG(otherSigner.PublicKey(), sshSigNamespaceGit, payload, sig); err == nil {
+				t.Fatal("VerifySSHSIG accepted wrong key")
+			}
+			if err := VerifySSHSIG(tc.signer.PublicKey(), "file", payload, sig); err == nil {
+				t.Fatal("VerifySSHSIG accepted wrong namespace")
+			}
+			tampered := append([]byte(nil), payload...)
+			tampered[len(tampered)-2] ^= 0x01
+			if err := VerifySSHSIG(tc.signer.PublicKey(), sshSigNamespaceGit, tampered, sig); err == nil {
+				t.Fatal("VerifySSHSIG accepted tampered payload")
+			}
+			if err := VerifySSHSIG(tc.signer.PublicKey(), sshSigNamespaceGit, payload, sig+"extra"); err == nil {
+				t.Fatal("VerifySSHSIG accepted trailing bytes")
+			}
+			noNewlineBeforeEnd := strings.Replace(sig, "\n-----END SSH SIGNATURE-----\n", "-----END SSH SIGNATURE-----\n", 1)
+			if err := VerifySSHSIG(tc.signer.PublicKey(), sshSigNamespaceGit, payload, noNewlineBeforeEnd); err == nil {
+				t.Fatal("VerifySSHSIG accepted missing newline before footer")
+			}
+			emptyLineInBody := strings.Replace(sig, "-----BEGIN SSH SIGNATURE-----\n", "-----BEGIN SSH SIGNATURE-----\n\n", 1)
+			if err := VerifySSHSIG(tc.signer.PublicKey(), sshSigNamespaceGit, payload, emptyLineInBody); err == nil {
+				t.Fatal("VerifySSHSIG accepted empty line in armor body")
+			}
+		})
+	}
+
+	an, ae, cn, ce, err := ValidateCommitStructure(payload)
+	if err != nil || an != "Alice Example" || ae != "alice@example.com" || cn != "Alice Example" || ce != "alice@example.com" {
+		t.Fatalf("ValidateCommitStructure valid = (%q,%q,%q,%q,%v)", an, ae, cn, ce, err)
+	}
+	if _, _, _, _, err := ValidateCommitStructure([]byte("object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\ntype commit\ntag v1\n\nmsg\n")); err != ErrInvalidCommit {
+		t.Fatalf("ValidateCommitStructure tag = %v, want ErrInvalidCommit", err)
+	}
+
+	if err := ValidateCommitPayload(payload, "Alice Example", "alice@example.com"); err != nil {
+		t.Fatalf("ValidateCommitPayload valid: %v", err)
+	}
+	if err := ValidateCommitPayload(payload, "Bob Example", "alice@example.com"); err != ErrCommitIdentityMismatch {
+		t.Fatalf("ValidateCommitPayload wrong identity = %v, want ErrCommitIdentityMismatch", err)
+	}
+	if err := ValidateCommitPayload([]byte("object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\ntype commit\ntag v1\n\nmsg\n"), "Alice Example", "alice@example.com"); err != ErrInvalidCommit {
+		t.Fatalf("ValidateCommitPayload tag = %v, want ErrInvalidCommit", err)
+	}
+}

@@ -172,7 +172,14 @@ func (bc *bastionConn) executeSign(ch ssh.Channel) {
 			bc.closeAll()
 			return
 		}
-		finishChannelError(ch, "commit signing refused\n")
+		switch {
+		case errors.Is(err, sshpolicy.ErrCommitIdentityMismatch):
+			finishChannelError(ch, "gateway: commit author/committer does not match configured commit identity\n")
+		case errors.Is(err, sshpolicy.ErrInvalidCommit):
+			finishChannelError(ch, "gateway: commit signing refused: invalid unsigned git commit payload\n")
+		default:
+			finishChannelError(ch, "commit signing refused\n")
+		}
 		return
 	}
 
