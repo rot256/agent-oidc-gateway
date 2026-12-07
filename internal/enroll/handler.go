@@ -217,7 +217,7 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case s.state.locked:
 		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is locked"}
-	case s.store != nil && s.store.IsFenced():
+	case s.fencedLocked():
 		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: "store_fenced", Message: "namespace store is fenced pending operator verification"}
 	default:
 		var authOK bool
@@ -330,7 +330,7 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "store_unavailable", Message: "namespace store is not available"}
 			return
 		}
-		if s.store.IsFenced() {
+		if s.fencedLocked() {
 			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "store_fenced", Message: "namespace store is fenced pending operator verification"}
 			return
 		}
@@ -358,9 +358,7 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 			Nonce:      nonce,
 		}, func() time.Time { return now })
 		if err != nil {
-			if s.store.IsFenced() || errors.Is(err, namestore.ErrWriteRefused) {
-				s.lockLocked()
-			}
+			s.handleWriteFailureLocked(err)
 			apiErr = mapReserveError(err)
 			return
 		}
@@ -398,7 +396,7 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 		// Final post-persistence validity checks at fresh publication time.
 		pubNow := s.now().UTC()
 		switch {
-		case s.store.IsFenced():
+		case s.fencedLocked():
 			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "store_fenced", Message: "namespace store is fenced"}
 			return
 		case agentpki.ValidateCAForIssuance(s.state.ca, pubNow) != nil:
@@ -488,7 +486,7 @@ func (s *Service) ServeEnrollCheck(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case s.state.locked:
 		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is locked"}
-	case s.store != nil && s.store.IsFenced():
+	case s.fencedLocked():
 		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: "store_fenced", Message: "namespace store is fenced pending operator verification"}
 	default:
 		var authOK bool
@@ -534,7 +532,7 @@ func (s *Service) ServeEnrollCheck(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case s.state.locked:
 		pubErr = &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is locked"}
-	case s.store != nil && s.store.IsFenced():
+	case s.fencedLocked():
 		pubErr = &APIError{Status: http.StatusServiceUnavailable, Code: "store_fenced", Message: "namespace store is fenced pending operator verification"}
 	case s.state.epoch != startEpoch:
 		pubErr = &APIError{Status: http.StatusConflict, Code: "config_changed", Message: "gateway configuration changed during bootstrap check"}
@@ -688,37 +686,39 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 			s.afterSignHook(r.Context())
 		}
 
-		// Final freshness check at fresh clock sample while holding s.mu,
-		// immediately before returning the new certificate.
-		pubNow := s.now().UTC()
-		switch {
-		case pubNow.Before(origLeaf.NotBefore) || !pubNow.Before(origLeaf.NotAfter):
-			apiErr = &APIError{Status: http.StatusUnauthorized, Code: "certificate_expired", Message: "presented client certificate expired before renewal completed"}
-			return
-		case agentpki.ValidateCAForIssuance(s.state.ca, pubNow) != nil:
-			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "issuer_unavailable", Message: "client CA is no longer valid at publication"}
-			return
-		case !pubNow.Before(enrollmentExpiresAt):
-			apiErr = &APIError{Status: http.StatusForbidden, Code: "enrollment_expired", Message: "enrollment expired before renewal completed"}
-			return
-		case pubNow.Before(newLeafCert.NotBefore) || !pubNow.Before(newLeafCert.NotAfter):
-			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "certificate_expired", Message: "renewed certificate is not valid at publication"}
-			return
-		}
+		commit := func() (time.Time, *APIError) {
+			pubNow := s.now().UTC()
+			switch {
+			case pubNow.Before(origLeaf.NotBefore) || !pubNow.Before(origLeaf.NotAfter):
+				return pubNow, &APIError{Status: http.StatusUnauthorized, Code: "certificate_expired", Message: "presented client certificate expired before renewal completed"}
+			case agentpki.ValidateCAForIssuance(s.state.ca, pubNow) != nil:
+				return pubNow, &APIError{Status: http.StatusServiceUnavailable, Code: "issuer_unavailable", Message: "client CA is no longer valid at publication"}
+			case !pubNow.Before(enrollmentExpiresAt):
+				return pubNow, &APIError{Status: http.StatusForbidden, Code: "enrollment_expired", Message: "enrollment expired before renewal completed"}
+			case pubNow.Before(newLeafCert.NotBefore) || !pubNow.Before(newLeafCert.NotAfter):
+				return pubNow, &APIError{Status: http.StatusServiceUnavailable, Code: "certificate_expired", Message: "renewed certificate is not valid at publication"}
+			}
 
-		s.renewLast[principal.ID()] = pubNow
-		outcome = "renewed"
-		resp = RenewResponse{
-			Renewed:             true,
-			Name:                principal.Name(),
-			Client:              principal.Client(),
-			PrincipalID:         principal.ID(),
-			Certificate:         string(leafPEM),
-			IssuerCert:          string(s.state.ca.CertPEM),
-			IssuerSPKI:          s.state.ca.SPKIDigest,
-			NotBefore:           newLeafCert.NotBefore.UTC().Format(time.RFC3339Nano),
-			NotAfter:            newLeafCert.NotAfter.UTC().Format(time.RFC3339Nano),
-			EnrollmentExpiresAt: enrollmentExpiresAt.Format(time.RFC3339Nano),
+			s.renewLast[principal.ID()] = pubNow
+			outcome = "renewed"
+			resp = RenewResponse{
+				Renewed:             true,
+				Name:                principal.Name(),
+				Client:              principal.Client(),
+				PrincipalID:         principal.ID(),
+				Certificate:         string(leafPEM),
+				IssuerCert:          string(s.state.ca.CertPEM),
+				IssuerSPKI:          s.state.ca.SPKIDigest,
+				NotBefore:           newLeafCert.NotBefore.UTC().Format(time.RFC3339Nano),
+				NotAfter:            newLeafCert.NotAfter.UTC().Format(time.RFC3339Nano),
+				EnrollmentExpiresAt: enrollmentExpiresAt.Format(time.RFC3339Nano),
+			}
+			return pubNow, nil
+		}
+		if s.renewalGate != nil {
+			apiErr = s.renewalGate(principal, newLeafCert, commit)
+		} else {
+			_, apiErr = commit()
 		}
 	}()
 

@@ -58,6 +58,8 @@ func RuntimeConfigFromConfig(cfg *config.Config) RuntimeConfig {
 }
 
 type runtimeState struct {
+	nameStateDir     string
+	namespaceID      string
 	epoch            uint64
 	lockSeq          uint64
 	locked           bool
@@ -130,12 +132,15 @@ func WithStoreOptions(opts ...namestore.Option) Option {
 // cross-lock deadlocks and post-persistence publication races. ClientCAPool is
 // read lock-free via an atomic pointer for TLS handshakes.
 type Service struct {
+	renewalGate   func(agentpki.SealedPrincipal, *x509.Certificate, func() (time.Time, *APIError)) *APIError
+	onLock        func()
 	now           func() time.Time
 	log           *auditlog.Logger
 	storeOpts     []namestore.Option
 	storeExternal bool
 
-	caPool atomic.Pointer[x509.CertPool]
+	caPool        atomic.Pointer[x509.CertPool]
+	authorityLive atomic.Bool
 
 	mu              sync.Mutex
 	store           *namestore.Store
@@ -151,6 +156,19 @@ type Service struct {
 	afterPersistHook      func(ctx context.Context)
 	afterSignHook         func(ctx context.Context)
 	beforeCommitHook      func()
+}
+
+// WithRenewalGate lets the authority consumer hold its state lock while commit
+// checks freshness and publishes the renewal. The gate runs under the enrollment
+// lock and must invoke commit synchronously, before observing the replacement.
+func WithRenewalGate(gate func(agentpki.SealedPrincipal, *x509.Certificate, func() (time.Time, *APIError)) *APIError) Option {
+	return func(s *Service) { s.renewalGate = gate }
+}
+
+// WithLockObserver retires consumer authority synchronously under the publication
+// lock, including when a namespace write fences the enrollment service.
+func WithLockObserver(observe func()) Option {
+	return func(s *Service) { s.onLock = observe }
 }
 
 // NewService constructs a Service starting in the locked state with an empty
@@ -202,6 +220,7 @@ func (s *Service) Lock() {
 }
 
 func (s *Service) lockLocked() {
+	s.authorityLive.Store(false)
 	if s.state.ca != nil && s.state.ca.Cert != nil {
 		s.lastIssuerCert = s.state.ca.Cert
 	}
@@ -211,6 +230,27 @@ func (s *Service) lockLocked() {
 		locked:  true,
 	}
 	s.caPool.Store(x509.NewCertPool())
+	if s.onLock != nil {
+		s.onLock()
+	}
+}
+
+func (s *Service) fencedLocked() bool {
+	if s.store == nil || !s.store.IsFenced() {
+		return false
+	}
+	if !s.state.locked {
+		s.lockLocked()
+	}
+	return true
+}
+
+// A refused or uncertain namespace write must retire the previously published
+// policy even when the store knows that no snapshot bytes changed.
+func (s *Service) handleWriteFailureLocked(err error) {
+	if s.store.IsFenced() || errors.Is(err, namestore.ErrFenced) || errors.Is(err, namestore.ErrWriteRefused) {
+		s.lockLocked()
+	}
 }
 
 // IsLocked reports whether the service is currently locked.
@@ -235,7 +275,7 @@ func (s *Service) ClientCAPool() *x509.CertPool {
 // UnlockRecovered with an independent final checkpoint) or if Lock() ran
 // concurrently during unlock.
 func (s *Service) Unlock(rc RuntimeConfig) error {
-	return s.activate(rc, false, nil)
+	return s.activate(rc, false, nil, nil)
 }
 
 // UnlockRecovered activates a restored or previously fenced namespace store
@@ -243,7 +283,7 @@ func (s *Service) Unlock(rc RuntimeConfig) error {
 // exact same writer flock that the service retains (both when opening a fresh
 // handle and when recovering an already-retained handle).
 func (s *Service) UnlockRecovered(rc RuntimeConfig, checkpoint namestore.Checkpoint) error {
-	return s.activate(rc, false, &checkpoint)
+	return s.activate(rc, false, &checkpoint, nil)
 }
 
 // Reload applies an updated configuration to an already-unlocked service. If
@@ -251,10 +291,23 @@ func (s *Service) UnlockRecovered(rc RuntimeConfig, checkpoint namestore.Checkpo
 // it enters the serialized commit section, activation is rejected without
 // mutating durable state or undoing the lock/newer epoch.
 func (s *Service) Reload(rc RuntimeConfig) error {
-	return s.activate(rc, true, nil)
+	return s.activate(rc, true, nil, nil)
 }
 
-func (s *Service) activate(rc RuntimeConfig, isReload bool, recoveryCP *namestore.Checkpoint) error {
+// Issuer identifies the active CA and bounds enrollment authority.
+type Issuer struct {
+	SPKI      string
+	NotBefore time.Time
+	NotAfter  time.Time
+}
+
+// Activate publishes enrollment and its consumer's configuration after durable
+// cutoff validation. publish runs inside the publication gate and must do no I/O.
+func (s *Service) Activate(rc RuntimeConfig, reload bool, publish func(Issuer)) error {
+	return s.activate(rc, reload, nil, publish)
+}
+
+func (s *Service) activate(rc RuntimeConfig, isReload bool, recoveryCP *namestore.Checkpoint, onPublish func(Issuer)) error {
 	s.mu.Lock()
 	startEpoch := s.state.epoch
 	startLockSeq := s.state.lockSeq
@@ -346,6 +399,10 @@ func (s *Service) activate(rc RuntimeConfig, isReload bool, recoveryCP *namestor
 		}
 	}
 
+	if isReload && (stateDir != s.state.nameStateDir || nsID != s.state.namespaceID) {
+		return ErrRestartRequired
+	}
+
 	now := s.now().UTC()
 	if rc.AgentIdentity != nil {
 		if err := agentpki.ValidateCAForIssuance(ca, now); err != nil {
@@ -400,17 +457,14 @@ func (s *Service) activate(rc RuntimeConfig, isReload bool, recoveryCP *namestor
 			specs[name] = spec
 		}
 		if err := s.store.CommitConfigState(specs); err != nil {
-			// If a storage I/O refusal or uncertain fence error prevented
-			// committing the new policy, lock the running service immediately
-			// so no older cutoff or client policy continues serving.
-			if s.store.IsFenced() || errors.Is(err, namestore.ErrFenced) || errors.Is(err, namestore.ErrWriteRefused) {
-				s.lockLocked()
-			}
+			s.handleWriteFailureLocked(err)
 			return err
 		}
 	}
 
 	s.state = runtimeState{
+		nameStateDir:     stateDir,
+		namespaceID:      nsID,
 		epoch:            s.state.epoch + 1,
 		lockSeq:          s.state.lockSeq,
 		locked:           false,
@@ -424,6 +478,14 @@ func (s *Service) activate(rc RuntimeConfig, isReload bool, recoveryCP *namestor
 	if ca != nil && ca.Cert != nil {
 		s.lastIssuerCert = ca.Cert
 	}
+	if onPublish != nil {
+		var issuer Issuer
+		if ca != nil {
+			issuer = Issuer{SPKI: ca.SPKIDigest, NotBefore: ca.Cert.NotBefore, NotAfter: ca.Cert.NotAfter}
+		}
+		onPublish(issuer)
+	}
+	s.authorityLive.Store(true)
 	s.caPool.Store(pool)
 	return nil
 }
@@ -437,6 +499,42 @@ func (s *Service) AuthenticateRequest(r *http.Request) (agentpki.SealedPrincipal
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.authenticateLocked(r, s.now().UTC())
+}
+
+// Peer is a certificate authenticated by this service against the active
+// runtime and durable enrollment record.
+type Peer struct {
+	principal agentpki.SealedPrincipal
+	store     *namestore.Store
+	live      *atomic.Bool
+}
+
+func (p Peer) Principal() agentpki.SealedPrincipal { return p.principal }
+
+// CurrentEnrollment checks the durable identity binding again at authority
+// commit. Renewal preserves this binding for all the enrollment's leaves.
+func (p Peer) CurrentEnrollment() bool {
+	if p.store == nil || !p.live.Load() {
+		return false
+	}
+	claims, ok := p.store.LookupEnrollment(p.principal.Name())
+	return ok && claims.Client == p.principal.Client() &&
+		claims.EnrolledAtUnixNano == p.principal.EnrolledAtUnixNano() &&
+		claims.Nonce == p.principal.Nonce() &&
+		claims.LeafSPKIDigest == p.principal.LeafSPKIDigest() &&
+		claims.IssuerSPKIDigest == p.principal.IssuerSPKIDigest()
+}
+
+// Admit binds the caller's authority to the same runtime that verified its
+// peer. The callback runs under the publication gate and must do no I/O.
+func (s *Service) Admit(r *http.Request, capture func(Peer) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	principal, apiErr := s.authenticateLocked(r, s.now().UTC())
+	if apiErr != nil {
+		return apiErr
+	}
+	return capture(Peer{principal: principal, store: s.store, live: &s.authorityLive})
 }
 
 // authenticateLocked verifies a peer leaf certificate ONCE against the active
@@ -479,7 +577,7 @@ func (s *Service) authenticateLocked(r *http.Request, now time.Time) (agentpki.S
 			Message: "namespace store is not available",
 		}
 	}
-	if s.store.IsFenced() {
+	if s.fencedLocked() {
 		return agentpki.SealedPrincipal{}, &APIError{
 			Status:  http.StatusServiceUnavailable,
 			Code:    "store_fenced",

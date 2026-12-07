@@ -313,7 +313,8 @@ type Store struct {
 	maxSnapshotBytes int
 	ops              fsOps
 
-	fenced atomic.Bool // wait-free latch
+	readSnapshot atomic.Pointer[Snapshot]
+	fenced       atomic.Bool // wait-free latch
 
 	mu       sync.Mutex
 	snap     *Snapshot
@@ -923,6 +924,7 @@ func openStore(dir, expectedNamespaceID string, recoveryCP *Checkpoint, opts ...
 
 	s.lockFile = lockFile
 	s.snap = snap
+	s.readSnapshot.Store(snap)
 	s.sha256 = digest
 	return s, nil
 }
@@ -958,6 +960,7 @@ func (s *Store) RecoverWithCheckpoint(checkpoint Checkpoint) error {
 		return err
 	}
 	s.snap = snap
+	s.readSnapshot.Store(snap)
 	s.sha256 = digest
 	s.fenced.Store(false)
 	s.fenceErr = nil
@@ -972,6 +975,7 @@ func (s *Store) Close() error {
 		return nil
 	}
 	s.closed = true
+	s.readSnapshot.Store(nil)
 	if s.lockFile != nil {
 		_ = syscall.Flock(int(s.lockFile.Fd()), syscall.LOCK_UN)
 		err := s.lockFile.Close()
@@ -1015,15 +1019,14 @@ func (s *Store) Inspect() VerificationReport {
 	}
 }
 
-// LookupEnrollment retrieves the durable IdentityClaims for an allocated CN.
-// Returns false when the store is closed or fenced.
+// LookupEnrollment reads the last committed immutable snapshot without
+// waiting for filesystem I/O. Closed and fenced stores provide no authority.
 func (s *Store) LookupEnrollment(name string) (agentpki.IdentityClaims, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.fenced.Load() || s.snap == nil {
+	snapshot := s.readSnapshot.Load()
+	if snapshot == nil || s.fenced.Load() {
 		return agentpki.IdentityClaims{}, false
 	}
-	enr, ok := s.snap.Enrollments[name]
+	enr, ok := snapshot.Enrollments[name]
 	if !ok {
 		return agentpki.IdentityClaims{}, false
 	}
@@ -1097,10 +1100,10 @@ func (s *Store) persistNextLocked(nextSnap *Snapshot, sizeLimit int) error {
 	}
 
 	// 6. Best-effort directory fsync for the unlink. The snapshot is already
-	//    durably synced and in-memory state already holds the committed revision;
-	//    if power is lost before the unlink reaches storage, the marker reappears
-	//    and fails closed on restart.
+	// durably synced; if power is lost before the unlink reaches storage,
+	// the marker reappears and fails closed on restart.
 	_ = s.ops.syncAfterUnlink(s.dir)
+	s.readSnapshot.Store(nextSnap)
 	return nil
 }
 

@@ -17,6 +17,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/http/httptrace"
 	"os"
 	"path/filepath"
@@ -1663,5 +1664,83 @@ func TestRefusedEnrollmentWriteLocksService(t *testing.T) {
 	}
 	if r, b := h.postJSON(cli, RouteEnroll, tok, EnrollRequest{Origin: h.origin.Canonical, Slug: "refused", CSR: string(csrPEM)}); r.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("enroll after refused write = %d %s, want 503", r.StatusCode, string(b))
+	}
+}
+
+func TestRenewalPublicationWaitRejectsExpiredPresentedLeaf(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	h := newEnrollHarness(t, now)
+	defer h.close()
+	const bearer = "gwc_test_renewal_gate_0123456789"
+	if err := h.svc.Unlock(RuntimeConfig{
+		Clients: map[string]config.ClientConfig{"agent": {TokenHash: config.HashClientToken(bearer)}},
+		AgentIdentity: &config.AgentIdentityConfig{
+			CACert: string(h.ca.CertPEM), CAKey: string(h.ca.KeyPEM), NameStateDir: h.dir, NamespaceID: h.nsID,
+			CertLifetime: config.Duration(48 * time.Hour),
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+	csr, err := agentpki.CreateCSR(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	anon := h.httpClient(nil)
+	defer anon.CloseIdleConnections()
+	resp, raw := h.postJSON(anon, RouteEnroll, bearer, EnrollRequest{Origin: h.origin.Canonical, Slug: "gate", CSR: string(csr)})
+	var enrolled EnrollResponse
+	if err := json.Unmarshal(raw, &enrolled); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("enrollment = %d, %v", resp.StatusCode, err)
+	}
+	pair := makeTLSCertFromPEM(t, enrolled.Certificate, key)
+	entered, unlock := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(unlock) })
+	defer unblock()
+	h.svc.mu.Lock()
+	h.svc.renewalGate = func(_ agentpki.SealedPrincipal, _ *x509.Certificate, commit func() (time.Time, *APIError)) *APIError {
+		close(entered)
+		<-unlock
+		_, err := commit()
+		return err
+	}
+	h.svc.mu.Unlock()
+
+	h.clk.Set(pair.Leaf.NotAfter.Add(-time.Second))
+	req := httptest.NewRequest(http.MethodPost, h.origin.Canonical+RouteRenew, nil)
+	req.TLS = &tls.ConnectionState{
+		PeerCertificates: []*x509.Certificate{pair.Leaf},
+		VerifiedChains:   [][]*x509.Certificate{{pair.Leaf, h.ca.Cert}},
+	}
+	rec := httptest.NewRecorder()
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		h.svc.Handler().ServeHTTP(rec, req)
+	}()
+	select {
+	case <-entered:
+	case <-finished:
+		t.Fatalf("renewal returned before entering the publication gate: %d", rec.Code)
+	case <-time.After(5 * time.Second):
+		t.Fatal("renewal failed to reach the publication gate")
+	}
+	h.clk.Set(pair.Leaf.NotAfter)
+	unblock()
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("renewal did not finish")
+	}
+	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "certificate_expired") || strings.Contains(rec.Body.String(), "BEGIN CERTIFICATE") {
+		t.Fatalf("renewal returned %d after the presented leaf expired", rec.Code)
+	}
+	h.svc.mu.Lock()
+	defer h.svc.mu.Unlock()
+	if len(h.svc.renewLast) != 0 {
+		t.Fatal("failed renewal consumed the throttle")
 	}
 }

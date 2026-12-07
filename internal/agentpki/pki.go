@@ -205,8 +205,7 @@ func ComputePrincipalID(nonce [16]byte, caSPKISHA256 [32]byte, leafRawSPKI []byt
 	return PrincipalIDPrefix + hex.EncodeToString(h.Sum(nil))
 }
 
-// RandomSerial128 generates a random positive 128-bit X.509 serial number
-// (1..2^127-1).
+// RandomSerial128 generates a positive X.509 serial number in 128 signed bits.
 func RandomSerial128() (*big.Int, error) {
 	var b [16]byte
 	for {
@@ -219,15 +218,6 @@ func RandomSerial128() (*big.Int, error) {
 			return n, nil
 		}
 	}
-}
-
-// FormatSerialHex formats a positive 128-bit serial number as canonical
-// lowercase hex without leading zeros.
-func FormatSerialHex(serial *big.Int) (string, error) {
-	if serial == nil || serial.Sign() <= 0 || serial.BitLen() > 127 {
-		return "", errors.New("agentpki: serial must be a positive 128-bit integer")
-	}
-	return serial.Text(16), nil
 }
 
 // RandomNonce generates a cryptographically random 128-bit enrollment nonce.
@@ -771,11 +761,12 @@ func IssueLeaf(ca *CA, params LeafParams) ([]byte, *x509.Certificate, error) {
 	var err error
 	if serial == nil {
 		serial, err = RandomSerial128()
-	} else {
-		_, err = FormatSerialHex(serial)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
-	if err != nil {
-		return nil, nil, err
+	if serial.Sign() <= 0 || serial.BitLen() > 127 {
+		return nil, nil, errors.New("agentpki: serial must be positive and fit in 128 signed bits")
 	}
 	spki, err := x509.MarshalPKIXPublicKey(params.PublicKey)
 	if err != nil {
@@ -816,9 +807,6 @@ func IssueLeaf(ca *CA, params LeafParams) ([]byte, *x509.Certificate, error) {
 func ValidateLeafProfile(cert *x509.Certificate) error {
 	if cert == nil {
 		return errors.New("agentpki: leaf certificate is nil")
-	}
-	if _, err := FormatSerialHex(cert.SerialNumber); err != nil {
-		return err
 	}
 	if len(cert.UnhandledCriticalExtensions) != 0 {
 		return errors.New("agentpki: leaf contains unhandled critical extensions")
