@@ -1,0 +1,194 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/enroll"
+	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"github.com/rot256/agent-oidc-gateway/internal/namestore"
+	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+)
+
+func TestOfflineHelpVersionAndUsage(t *testing.T) {
+	emptyEnv := func(string) string { return "" }
+
+	// --help, -h, help, help init, init --help, --version are all offline with exit 0.
+	offlineOK := [][]string{
+		{"--help"},
+		{"-h"},
+		{"help"},
+		{"help", "init"},
+		{"init", "--help"},
+		{"--version"},
+	}
+	for _, argv := range offlineOK {
+		var out, errOut bytes.Buffer
+		code := run(context.Background(), argv, "", emptyEnv, &out, &errOut, time.Now)
+		if code != exitOK {
+			t.Fatalf("gw %v: exit=%d, want 0 (stderr=%q)", argv, code, errOut.String())
+		}
+		if out.Len() == 0 {
+			t.Fatalf("gw %v: expected stdout output", argv)
+		}
+		if errOut.Len() != 0 {
+			t.Fatalf("gw %v: expected empty stderr, got %q", argv, errOut.String())
+		}
+	}
+
+	// No args, unknown command, disallowed env-override flags, empty --name=,
+	// and invalid --name exit 2 offline without echoing raw user arguments.
+	usageCases := [][]string{
+		{},
+		{"unknown-verb-RAW_SENTINEL"},
+		{"init", "--origin", "https://gw.example.com"},
+		{"init", "--server-cert", "/tmp/pin.pem"},
+		{"init", "--dir", "/tmp/gw"},
+		{"init", "--token=RAW_SENTINEL"},
+		{"init", "--name="},
+		{"init", "--name", ""},
+		{"init", "--name", "INVALID_SLUG_RAW_SENTINEL"},
+		{"init", "extra-positional-RAW_SENTINEL"},
+		{"--help", "RAW_SENTINEL"},
+		{"--version", "RAW_SENTINEL"},
+	}
+	for _, argv := range usageCases {
+		var out, errOut bytes.Buffer
+		code := run(context.Background(), argv, "", emptyEnv, &out, &errOut, time.Now)
+		if code != exitUsage {
+			t.Fatalf("gw %v: exit=%d, want 2 (stdout=%q stderr=%q)", argv, code, out.String(), errOut.String())
+		}
+		if out.Len() != 0 {
+			t.Fatalf("gw %v: expected empty stdout on usage error, got %q", argv, out.String())
+		}
+		if errOut.Len() == 0 {
+			t.Fatalf("gw %v: expected stderr usage diagnostic", argv)
+		}
+		if strings.Contains(errOut.String(), "RAW_SENTINEL") {
+			t.Fatalf("gw %v: stderr echoed raw argument: %q", argv, errOut.String())
+		}
+	}
+}
+
+func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	nsDir := filepath.Join(dir, "ns")
+	if err := os.Mkdir(nsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := namestore.Init(nsDir)
+	if err != nil {
+		t.Fatalf("namestore.Init: %v", err)
+	}
+	ca, err := agentpki.GenerateCA("cli-test CA", baseNow, 365*24*time.Hour)
+	if err != nil {
+		t.Fatalf("GenerateCA: %v", err)
+	}
+
+	srvKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(7),
+		Subject:               pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore:             baseNow.Add(-time.Hour),
+		NotAfter:              baseNow.Add(365 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	srvDER, err := x509.CreateCertificate(rand.Reader, srvTmpl, srvTmpl, srvKey.Public(), srvKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinFile := filepath.Join(dir, "pin.pem")
+	if err := os.WriteFile(pinFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srvDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	token := "gwc_cli_e2e_super_secret_token_999"
+	svc := enroll.NewService(enroll.WithClock(func() time.Time { return baseNow }))
+	ln, err := tlsutil.ListenAgent("127.0.0.1:0", tls.Certificate{
+		Certificate: [][]byte{srvDER},
+		PrivateKey:  srvKey,
+	}, tlsutil.AgentTLSOptions{
+		ClientCAs: svc.ClientCAPool,
+		Time:      func() time.Time { return baseNow },
+	})
+	if err != nil {
+		t.Fatalf("ListenAgent: %v", err)
+	}
+	origin := "https://" + ln.Addr().String()
+	if err := svc.Unlock(enroll.RuntimeConfig{
+		AdvertisedOrigin: origin,
+		Clients: map[string]config.ClientConfig{
+			"dev": {TokenHash: config.HashClientToken(token)},
+		},
+		AgentIdentity: &config.AgentIdentityConfig{
+			NameStateDir: nsDir,
+			NamespaceID:  rep.NamespaceID,
+			CACert:       string(ca.CertPEM),
+			CAKey:        string(ca.KeyPEM),
+		},
+	}); err != nil {
+		t.Fatalf("svc.Unlock: %v", err)
+	}
+	srv := &http.Server{Handler: svc.Handler()}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() {
+		_ = srv.Close()
+		_ = svc.Close()
+	})
+
+	workDir := filepath.Join(dir, "workspace")
+	if err := os.Mkdir(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{
+		gwclient.EnvOrigin:      origin,
+		gwclient.EnvServerCert:  pinFile,
+		gwclient.EnvClientToken: token,
+	}
+	getenv := func(k string) string { return env[k] }
+
+	var stdout, stderr bytes.Buffer
+	code := run(context.Background(), []string{"init", "--name", "demo-app"}, workDir, getenv, &stdout, &stderr, func() time.Time { return baseNow })
+	if code != exitOK {
+		t.Fatalf("gw init exit=%d, want 0 (stderr=%q)", code, stderr.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("expected empty stderr on init success, got %q", stderr.String())
+	}
+	outStr := stdout.String()
+	for _, want := range []string{"name: demo-app-00000000", "client: dev", "origin: " + origin, "enrollment_expires_at:"} {
+		if !strings.Contains(outStr, want) {
+			t.Fatalf("stdout missing %q:\n%s", want, outStr)
+		}
+	}
+	// Output hygiene: never leak token or private key.
+	for _, forbidden := range []string{token, "PRIVATE KEY"} {
+		if strings.Contains(outStr, forbidden) || strings.Contains(stderr.String(), forbidden) {
+			t.Fatalf("CLI output leaked %q", forbidden)
+		}
+	}
+}
