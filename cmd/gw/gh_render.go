@@ -101,35 +101,20 @@ var (
 	}
 )
 
-func parseJSONFieldList(rawFields []string, hasValue bool, allowed []string) ([]string, string, bool) {
-	if !hasValue || len(rawFields) == 0 {
-		var b strings.Builder
-		b.WriteString("Specify one or more comma-separated fields for `--json`:\n")
-		for _, f := range allowed {
-			b.WriteString("  ")
-			b.WriteString(f)
-			b.WriteByte('\n')
-		}
-		return nil, b.String(), false
+func parseAllowedJSONFields(rawFields, allowed []string) ([]string, bool) {
+	if len(rawFields) == 0 {
+		return nil, false
 	}
-
-	var fields []string
+	fields := make([]string, 0, len(rawFields))
 	for _, f := range rawFields {
 		if !slices.Contains(allowed, f) {
-			var b strings.Builder
-			fmt.Fprintf(&b, "Unknown JSON field: %q\nAvailable fields:\n", gwclient.SanitizeDisplayText(f))
-			for _, af := range allowed {
-				b.WriteString("  ")
-				b.WriteString(af)
-				b.WriteByte('\n')
-			}
-			return nil, b.String(), false
+			return nil, false
 		}
 		if !slices.Contains(fields, f) {
 			fields = append(fields, f)
 		}
 	}
-	return fields, "", true
+	return fields, true
 }
 
 func renderPRViewText(pr *githubapi.PRViewResult) string {
@@ -836,96 +821,7 @@ func renderIssueViewJSON(iss *githubapi.IssueViewResult, fields []string) ([]byt
 }
 
 func renderPRViewJSON(pr *githubapi.PRViewResult, fields []string) ([]byte, error) {
-	m := make(map[string]any, len(fields))
-	for _, f := range fields {
-		switch f {
-		case "additions":
-			m[f] = pr.Additions
-		case "autoMergeRequest":
-			if pr.AutoMergeRequest == nil {
-				m[f] = nil
-			} else {
-				m[f] = ghJSONAutoMerge{
-					AuthorEmail:    scrubStr(pr.AutoMergeRequest.AuthorEmail),
-					CommitBody:     scrubStrPtr(pr.AutoMergeRequest.CommitBody),
-					CommitHeadline: scrubStrPtr(pr.AutoMergeRequest.CommitHeadline),
-					MergeMethod:    scrubStr(pr.AutoMergeRequest.MergeMethod),
-					EnabledAt:      scrubStr(pr.AutoMergeRequest.EnabledAt),
-					EnabledBy:      exportGHAuthor(pr.AutoMergeRequest.EnabledBy),
-				}
-			}
-		case "baseRefName":
-			m[f] = scrubStr(pr.BaseRefName)
-		case "changedFiles":
-			m[f] = pr.ChangedFiles
-		case "deletions":
-			m[f] = pr.Deletions
-		case "headRefName":
-			m[f] = scrubStr(pr.HeadRefName)
-		case "headRefOid":
-			m[f] = scrubStr(pr.HeadRefOID)
-		case "headRepository":
-			if pr.HeadRepository == nil {
-				m[f] = nil
-			} else {
-				m[f] = ghJSONRepository{
-					ID:   scrubStr(pr.HeadRepository.ID),
-					Name: scrubStr(pr.HeadRepository.Name),
-				}
-			}
-		case "headRepositoryOwner":
-			var owner ghJSONRepoOwner
-			if pr.HeadRepositoryOwner != nil {
-				owner = ghJSONRepoOwner{
-					ID:    derefScrub(pr.HeadRepositoryOwner.ID),
-					Name:  derefScrub(pr.HeadRepositoryOwner.Name),
-					Login: scrubStr(pr.HeadRepositoryOwner.Login),
-				}
-			}
-			m[f] = owner
-		case "isCrossRepository":
-			m[f] = pr.IsCrossRepository
-		case "isDraft":
-			m[f] = pr.IsDraft
-		case "maintainerCanModify":
-			m[f] = pr.MaintainerCanModify
-		case "mergeCommit":
-			if pr.MergeCommit == nil {
-				m[f] = nil
-			} else {
-				m[f] = ghJSONCommit{OID: scrubStr(pr.MergeCommit.OID)}
-			}
-		case "mergeStateStatus":
-			m[f] = scrubStr(pr.MergeStateStatus)
-		case "mergeable":
-			m[f] = scrubStr(pr.Mergeable)
-		case "mergedAt":
-			m[f] = scrubStrPtr(pr.MergedAt)
-		case "mergedBy":
-			if pr.MergedBy == nil {
-				m[f] = nil
-			} else {
-				m[f] = exportGHAuthor(pr.MergedBy)
-			}
-		case "potentialMergeCommit":
-			if pr.PotentialMergeCommit == nil {
-				m[f] = nil
-			} else {
-				m[f] = ghJSONCommit{OID: scrubStr(pr.PotentialMergeCommit.OID)}
-			}
-		case "reviewDecision":
-			m[f] = derefScrub(pr.ReviewDecision)
-		case "reviewRequests":
-			m[f] = exportReviewRequests(pr.ReviewRequests)
-		case "reviews":
-			m[f] = exportReviews(pr.Reviews)
-		case "statusCheckRollup":
-			m[f] = exportStatusCheckRollup(pr.StatusCheckRollup)
-		default:
-			m[f] = exportItemField(&pr.ItemView, f)
-		}
-	}
-	return marshalCompactJSONLine(m)
+	return marshalCompactJSONLine(exportPRViewMap(pr, fields))
 }
 
 func renderRunListJSON(runs []githubapi.CIRunItem, fields []string) ([]byte, error) {

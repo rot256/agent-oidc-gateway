@@ -3,10 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/csv"
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,14 +18,20 @@ import (
 	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"github.com/spf13/pflag"
 )
 
 const (
-	exitGHError  = 1
-	exitGHCancel = 2
-	exitGHAuth   = 4
+	exitGHError            = 1
+	exitGHCancel           = 2
+	exitGHAuth             = 4
+	ghFallbackNative       = -1
+	defaultMaxGHWatchPolls = 1200 // 1 hour at default 3s interval
 )
+
+var maxGHWatchPolls = defaultMaxGHWatchPolls
 
 var validGHRunStatuses = []string{
 	"queued",
@@ -43,307 +50,243 @@ var validGHRunStatuses = []string{
 	"timed_out",
 }
 
-const ghSupportedCommandsSummary = `Supported "gw gh" commands:
+const ghSupportedCommandsSummary = `Gateway-routed "gw gh" commands:
   pr create (alias: new)   --title <t> (--body <b> | --body-file <f|->) [--draft] [--head <h>] [--base <b>] [-R <owner/repo>]
+  pr list (alias: ls)      [--state <s>] [--head <h>] [--base <b>] [--author <a>] [--assignee <a>] [--label <l>...] [--draft] [--search <q>] [--limit <n>] [--json <fields>] [-R <owner/repo>]
   pr view <number>         [--comments] [--json <fields>] [-R <owner/repo>]
-  pr edit <number>         [--title <t>] [--body <b> | --body-file <f|-> ] [-R <owner/repo>]
+  pr checks <number>       [-R <owner/repo>]
+  pr diff <number>         [--name-only] [--color <always|never|auto>] [-R <owner/repo>]
+  pr edit <number>         [--title <t>] [--body <b> | --body-file <f|->] [-R <owner/repo>]
+  pr ready <number>        [--undo] [-R <owner/repo>]
   pr close <number>        [-R <owner/repo>]
   pr reopen <number>       [-R <owner/repo>]
   pr comment <number>      (--body <b> | --body-file <f|->) [-R <owner/repo>]
-  pr merge <number>        (--merge | --squash | --rebase) --match-head-commit <sha> [-R <owner/repo>]
+  pr merge <number>        (--merge | --squash | --rebase) [--match-head-commit <sha>] [-R <owner/repo>]
+  issue list (alias: ls)   [--state <s>] [--author <a>] [--assignee <a>] [--label <l>...] [--milestone <m>] [--mention <u>] [--search <q>] [--limit <n>] [--json <fields>] [-R <owner/repo>]
   issue view <number>      [--comments] [--json <fields>] [-R <owner/repo>]
   issue create (alias: new) --title <t> (--body <b> | --body-file <f|->) [--label <l>...] [-R <owner/repo>]
   issue comment <number>   (--body <b> | --body-file <f|->) [-R <owner/repo>]
   issue close <number>     [--reason completed|"not planned"] [-R <owner/repo>]
   issue reopen <number>    [-R <owner/repo>]
   run list (alias: ls)     [--branch <b>] [--commit <sha>] [--created <d>] [--event <e>] [--limit <n>] [--status <s>] [--user <u>] [--workflow <w>] [--json <fields>] [-R <owner/repo>]
-  run rerun <run-id>       [-R <owner/repo>]
+  run view [<run-id>]      [--job <id>] [--attempt <n>] [--verbose] [--exit-status] [--log | --log-failed] [--json <fields>] [-R <owner/repo>]
+  run rerun <run-id>       [--failed] [-R <owner/repo>]
+  run watch <run-id>       [--exit-status] [--interval <sec>] [-R <owner/repo>]
+  repo view [<owner/repo>] [--branch <b>] [--json <fields>]
 
-For bounded failed-job workflow log excerpts, use "gw ci-log --run <id>" or "gw ci-log --job <id>".`
+If you have your own gh configuration (config.yml or hosts.yml), unqualified
+commands use your native gh; pass github.com/OWNER/REPO to route via the gateway.
+Any other gh command or flag combination runs native gh unchanged.`
 
-type ghOptKind int
-
-const (
-	ghOptBool ghOptKind = iota
-	ghOptString
-	ghOptStringSlice
-)
-
-type ghOptSpec struct {
-	long  string
-	short byte
-	kind  ghOptKind
+type ghTargetProbe struct {
+	probed   bool
+	fallback bool
+	repo     string
+	err      error
 }
 
-type ghParsedOpts struct {
-	help       bool
-	bools      map[string]bool
-	boolSet    map[string]bool
-	strings    map[string]string
-	stringSet  map[string]bool
-	slices     map[string][]string
-	positional []string
+// ghNilBoolValue and ghNilBoolFlag are ported verbatim from cli/cli v2.46.0
+// pkg/cmdutil/flags.go#L19-L25, L96-L125 (`NilBoolFlag` / `boolValue`).
+type ghNilBoolValue struct {
+	b **bool
 }
 
-type ghFlagParseErr struct {
-	missingJSONArg bool
-	unknownFlag    bool
-	msg            string
+func (b *ghNilBoolValue) Set(value string) error {
+	v, err := strconv.ParseBool(value)
+	*b.b = &v
+	return err
 }
 
-var ghRepoOptSpecs = []ghOptSpec{
-	{long: "repo", short: 'R', kind: ghOptString},
+func (b *ghNilBoolValue) String() string {
+	if b.b == nil || *b.b == nil {
+		return "false"
+	} else if **b.b {
+		return "true"
+	}
+	return "false"
 }
 
-func parseGHCommandFlags(args []string, specs []ghOptSpec) (ghParsedOpts, *ghFlagParseErr) {
-	byLong := make(map[string]ghOptSpec, len(specs)+1)
-	byShort := make(map[byte]ghOptSpec, len(specs)+1)
-	allSpecs := make([]ghOptSpec, 0, len(specs)+1)
-	allSpecs = append(allSpecs,
-		ghOptSpec{long: "help", short: 'h', kind: ghOptBool},
-	)
-	allSpecs = append(allSpecs, specs...)
-	for _, s := range allSpecs {
-		byLong[s.long] = s
-		if s.short != 0 {
-			byShort[s.short] = s
+func (b *ghNilBoolValue) Type() string     { return "bool" }
+func (b *ghNilBoolValue) IsBoolFlag() bool { return true }
+
+func ghNilBoolFlag(fs *pflag.FlagSet, p **bool, name, shorthand string) {
+	f := fs.VarPF(&ghNilBoolValue{b: p}, name, shorthand, "")
+	f.NoOptDefVal = "true"
+}
+
+// ghEnumValue and ghStringEnumFlag are ported verbatim from cli/cli v2.46.0
+// pkg/cmdutil/flags.go#L27-L36, L68-L70, L127-L147, L175-L182 (`StringEnumFlag` / `enumValue`),
+// validating each flag occurrence case-insensitively during `pflag.Parse` while
+// preserving the caller's raw value string without lowercasing.
+type ghEnumValue struct {
+	s       *string
+	options []string
+}
+
+func (e *ghEnumValue) Set(value string) error {
+	if !isGHEnumIncluded(value, e.options) {
+		return fmt.Errorf("valid values are {%s}", strings.Join(e.options, "|"))
+	}
+	*e.s = value
+	return nil
+}
+
+func (e *ghEnumValue) String() string { return *e.s }
+func (e *ghEnumValue) Type() string   { return "string" }
+
+func isGHEnumIncluded(value string, opts []string) bool {
+	for _, opt := range opts {
+		if strings.EqualFold(opt, value) {
+			return true
 		}
 	}
+	return false
+}
 
-	out := ghParsedOpts{
-		bools:     make(map[string]bool),
-		boolSet:   make(map[string]bool),
-		strings:   make(map[string]string),
-		stringSet: make(map[string]bool),
-		slices:    make(map[string][]string),
+func ghStringEnumFlag(fs *pflag.FlagSet, p *string, name, shorthand, defaultValue string, options []string) {
+	*p = defaultValue
+	fs.VarPF(&ghEnumValue{s: p, options: options}, name, shorthand, "")
+}
+
+func ghFlagHasNoOptDefVal(name string, fs *pflag.FlagSet) bool {
+	flag := fs.Lookup(name)
+	if flag == nil {
+		return false
 	}
+	return flag.NoOptDefVal != ""
+}
 
-	recordVal := func(sp ghOptSpec, val string) *ghFlagParseErr {
-		switch sp.kind {
-		case ghOptBool:
-			b, err := strconv.ParseBool(val)
-			if err != nil {
-				return &ghFlagParseErr{msg: fmt.Sprintf("invalid boolean value for --%s", sp.long)}
-			}
-			out.bools[sp.long] = b
-			out.boolSet[sp.long] = true
-			if sp.long == "help" && b {
-				out.help = true
-			}
-		case ghOptString:
-			out.strings[sp.long] = val
-			out.stringSet[sp.long] = true
-		case ghOptStringSlice:
-			items, err := splitGHStringSliceValue(val)
-			if err != nil {
-				flagDesc := "--" + sp.long
-				if sp.short != 0 {
-					flagDesc = fmt.Sprintf("-%c, --%s", sp.short, sp.long)
-				}
-				return &ghFlagParseErr{
-					msg: fmt.Sprintf("invalid argument %q for %q flag: %s",
-						gwclient.SanitizeDisplayText(val), flagDesc, gwclient.SanitizeDisplayText(err.Error())),
-				}
-			}
-			out.slices[sp.long] = append(out.slices[sp.long], items...)
-			out.stringSet[sp.long] = true
-		}
-		return nil
+func ghShortHasNoOptDefVal(name string, fs *pflag.FlagSet) bool {
+	if len(name) == 0 {
+		return false
 	}
+	flag := fs.ShorthandLookup(name[:1])
+	if flag == nil {
+		return false
+	}
+	return flag.NoOptDefVal != ""
+}
 
-	afterDashDash := false
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if afterDashDash {
-			out.positional = append(out.positional, arg)
-			continue
-		}
-		if arg == "--" {
-			afterDashDash = true
-			continue
-		}
-		if arg == "-" || !strings.HasPrefix(arg, "-") {
-			out.positional = append(out.positional, arg)
-			continue
-		}
-
-		if strings.HasPrefix(arg, "--") {
-			name, val, hasEq := strings.Cut(arg[2:], "=")
-			if name == "" {
-				return ghParsedOpts{}, &ghFlagParseErr{unknownFlag: true, msg: "invalid flag syntax"}
-			}
-			sp, ok := byLong[name]
-			if !ok {
-				return ghParsedOpts{}, &ghFlagParseErr{
-					unknownFlag: true,
-					msg:         fmt.Sprintf("unsupported or unknown flag: --%s", gwclient.SanitizeDisplayText(name)),
-				}
-			}
-			if sp.kind == ghOptBool {
-				if hasEq {
-					if pErr := recordVal(sp, val); pErr != nil {
-						return ghParsedOpts{}, pErr
-					}
-				} else {
-					out.bools[sp.long] = true
-					out.boolSet[sp.long] = true
-					if sp.long == "help" {
-						out.help = true
-					}
-				}
+// stripGHFlags is ported verbatim from github.com/spf13/cobra v1.6.1
+// command.go#L618-L654 (`stripFlags`), matching how `gh 2.46.0` discovers
+// `<group>` and `<subcommand>` across interspersed flags.
+func stripGHFlags(args []string, flags *pflag.FlagSet) []string {
+	if len(args) == 0 {
+		return args
+	}
+	commands := []string{}
+Loop:
+	for len(args) > 0 {
+		s := args[0]
+		args = args[1:]
+		switch {
+		case s == "--":
+			break Loop
+		case strings.HasPrefix(s, "--") && !strings.Contains(s, "=") && !ghFlagHasNoOptDefVal(s[2:], flags):
+			fallthrough
+		case strings.HasPrefix(s, "-") && !strings.Contains(s, "=") && len(s) == 2 && !ghShortHasNoOptDefVal(s[1:], flags):
+			if len(args) <= 1 {
+				break Loop
+			} else {
+				args = args[1:]
 				continue
 			}
-			if hasEq {
-				if pErr := recordVal(sp, val); pErr != nil {
-					return ghParsedOpts{}, pErr
-				}
-				continue
-			}
-			if i+1 >= len(args) {
-				if sp.long == "json" {
-					return ghParsedOpts{}, &ghFlagParseErr{missingJSONArg: true}
-				}
-				return ghParsedOpts{}, &ghFlagParseErr{msg: fmt.Sprintf("flag needs an argument: --%s", sp.long)}
-			}
-			i++
-			if pErr := recordVal(sp, args[i]); pErr != nil {
-				return ghParsedOpts{}, pErr
-			}
-			continue
-		}
-
-		// Short flag or short-flag cluster (-d, -dtTitle, -R=owner/repo, -R owner/repo).
-		shorts := arg[1:]
-		for j := 0; j < len(shorts); j++ {
-			ch := shorts[j]
-			sp, ok := byShort[ch]
-			if !ok {
-				return ghParsedOpts{}, &ghFlagParseErr{
-					unknownFlag: true,
-					msg:         fmt.Sprintf("unsupported or unknown shorthand flag: -%s", gwclient.SanitizeDisplayText(string(ch))),
-				}
-			}
-			rest := shorts[j+1:]
-			if sp.kind == ghOptBool {
-				if strings.HasPrefix(rest, "=") {
-					if pErr := recordVal(sp, rest[1:]); pErr != nil {
-						return ghParsedOpts{}, pErr
-					}
-					break
-				}
-				out.bools[sp.long] = true
-				out.boolSet[sp.long] = true
-				if sp.long == "help" {
-					out.help = true
-				}
-				continue
-			}
-			// Value-taking short flag consumes the remainder of the cluster or the next argv token.
-			if strings.HasPrefix(rest, "=") {
-				if pErr := recordVal(sp, rest[1:]); pErr != nil {
-					return ghParsedOpts{}, pErr
-				}
-				break
-			}
-			if rest != "" {
-				if pErr := recordVal(sp, rest); pErr != nil {
-					return ghParsedOpts{}, pErr
-				}
-				break
-			}
-			if i+1 >= len(args) {
-				return ghParsedOpts{}, &ghFlagParseErr{msg: fmt.Sprintf("flag needs an argument: -%c", ch)}
-			}
-			i++
-			if pErr := recordVal(sp, args[i]); pErr != nil {
-				return ghParsedOpts{}, pErr
-			}
-			break
+		case s != "" && !strings.HasPrefix(s, "-"):
+			commands = append(commands, s)
 		}
 	}
-
-	return out, nil
+	return commands
 }
 
-func splitGHStringSliceValue(val string) ([]string, error) {
-	if val == "" {
-		return nil, nil
+// ghArgsMinusFirstX is ported verbatim from github.com/spf13/cobra v1.6.1
+// command.go#L658-L668 (`argsMinusFirstX`).
+func ghArgsMinusFirstX(args []string, x string) []string {
+	for i, y := range args {
+		if x == y {
+			ret := make([]string, 0, len(args)-1)
+			ret = append(ret, args[:i]...)
+			ret = append(ret, args[i+1:]...)
+			return ret
+		}
 	}
-	r := csv.NewReader(strings.NewReader(val))
-	return r.Read()
+	return args
 }
 
-// extractGHCommandWords scans only persistent flags (`-h`/`--help` and
-// `-R`/`--repo`) to collect up to 2 command words (`<group> <subcommand>`, or
-// up to 3 words for `help <group> <subcommand>`), stopping at `--` or any
-// non-persistent flag so `parseGHCommandFlags` diagnoses flag errors accurately.
-func extractGHCommandWords(args []string) (words []string, rest []string) {
-	maxWords := 2
-	picked := make(map[int]bool, 3)
-	for i := 0; i < len(args) && len(words) < maxWords; i++ {
-		arg := args[i]
-		if arg == "--" {
-			break
-		}
-		if strings.HasPrefix(arg, "--") {
-			name, _, hasEq := strings.Cut(arg[2:], "=")
-			if name == "help" {
-				continue
-			}
-			if name == "repo" && (len(words) == 0 || words[0] != "help") {
-				if !hasEq && i+1 < len(args) {
-					i++
-				}
-				continue
-			}
-			break
-		}
-		if strings.HasPrefix(arg, "-") && arg != "-" {
-			shorts := arg[1:]
-			stop := false
-			for j := 0; j < len(shorts); j++ {
-				ch := shorts[j]
-				rem := shorts[j+1:]
-				if ch == 'h' {
-					if strings.HasPrefix(rem, "=") {
-						break
-					}
-					continue
-				}
-				if ch == 'R' && (len(words) == 0 || words[0] != "help") {
-					if rem == "" && i+1 < len(args) {
-						i++
-					}
-					break
-				}
-				stop = true
-				break
-			}
-			if stop {
-				break
-			}
-			continue
-		}
-		words = append(words, arg)
-		picked[i] = true
-		if len(words) == 1 && arg == "help" {
-			maxWords = 3
-		}
-	}
+type ghCommandFlags struct {
+	fs           *pflag.FlagSet
+	help         bool
+	repo         string
+	title        string
+	body         string
+	bodyFile     string
+	base         string
+	head         string
+	draft        bool
+	draftNil     *bool
+	limit        int
+	state        string
+	labels       []string
+	author       string
+	assignee     string
+	search       string
+	jsonFields   []string
+	resolvedJSON []string
+	comments     bool
+	color        string
+	nameOnly     bool
+	undo         bool
+	merge        bool
+	rebase       bool
+	squash       bool
+	matchHead    string
+	mention      string
+	milestone    string
+	reason       string
+	workflow     string
+	branch       string
+	user         string
+	event        string
+	created      string
+	commit       string
+	status       string
+	verbose      bool
+	exitStatus   bool
+	job          string
+	log          bool
+	logFailed    bool
+	attempt      uint64
+	failed       bool
+	interval     int
+	positional   []string
+	target       ghTargetProbe
+}
 
-	rest = make([]string, 0, len(args)-len(words))
-	for i, arg := range args {
-		if !picked[i] {
-			rest = append(rest, arg)
-		}
+func (pf *ghCommandFlags) changed(name string) bool {
+	return pf != nil && pf.fs != nil && pf.fs.Changed(name)
+}
+
+func newSilentGHFlagSet(name string) *pflag.FlagSet {
+	fs := pflag.NewFlagSet(name, pflag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	return fs
+}
+
+func execNativeGH(rawArgs []string, opts cliOptions) int {
+	if err := checkWrapDepth(opts.getenv); err != nil {
+		fmt.Fprintf(opts.stderr, "gw gh: %s\n", err)
+		return exitGHError
 	}
-	return words, rest
+	path, code := resolveNativeTool("gh", opts.getenv, opts.stderr)
+	if code != exitOK {
+		return code
+	}
+	return execNativeTool(path, "gh", rawArgs, gwclient.StripBootstrapEnv(os.Environ()), opts.stderr)
 }
 
 func printGHRootHelp(w io.Writer) {
 	fmt.Fprintln(w, "Usage: gw gh <command> <subcommand> [flags]")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Run supported non-interactive GitHub CLI operations through the gateway.")
+	fmt.Fprintln(w, "Run GitHub CLI operations through the gateway or native gh.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, ghSupportedCommandsSummary)
 }
@@ -356,18 +299,24 @@ func printGHGroupHelp(w io.Writer, group string) bool {
 		fmt.Fprintln(w, "USAGE")
 		fmt.Fprintln(w, "  gw gh pr <command> [flags]")
 		fmt.Fprintln(w, "")
-		fmt.Fprintln(w, "AVAILABLE COMMANDS")
+		fmt.Fprintln(w, "GATEWAY-ROUTED COMMANDS")
 		fmt.Fprintln(w, "  create (new):  Create a pull request")
+		fmt.Fprintln(w, "  list (ls):     List pull requests in a repository")
 		fmt.Fprintln(w, "  view:          View a pull request by number")
+		fmt.Fprintln(w, "  checks:        Show CI status for a pull request")
+		fmt.Fprintln(w, "  diff:          View changes in a pull request")
 		fmt.Fprintln(w, "  edit:          Edit an owned pull request title or body")
+		fmt.Fprintln(w, "  ready:         Mark an owned pull request ready for review (or convert to draft)")
 		fmt.Fprintln(w, "  close:         Close an owned pull request")
 		fmt.Fprintln(w, "  reopen:        Reopen an owned pull request")
 		fmt.Fprintln(w, "  comment:       Add a comment to an owned pull request")
-		fmt.Fprintln(w, "  merge:         Merge an owned pull request at a reviewed head SHA")
+		fmt.Fprintln(w, "  merge:         Merge an owned pull request")
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "FLAGS")
 		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
 		fmt.Fprintln(w, "  -h, --help                     Show help for command")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "Any other subcommand or flag combination runs native gh unchanged.")
 		return true
 	case "issue":
 		fmt.Fprintln(w, "Work with GitHub issues through the gateway.")
@@ -375,8 +324,9 @@ func printGHGroupHelp(w io.Writer, group string) bool {
 		fmt.Fprintln(w, "USAGE")
 		fmt.Fprintln(w, "  gw gh issue <command> [flags]")
 		fmt.Fprintln(w, "")
-		fmt.Fprintln(w, "AVAILABLE COMMANDS")
+		fmt.Fprintln(w, "GATEWAY-ROUTED COMMANDS")
 		fmt.Fprintln(w, "  create (new):  Create a new issue")
+		fmt.Fprintln(w, "  list (ls):     List issues in a repository")
 		fmt.Fprintln(w, "  view:          View an issue by number")
 		fmt.Fprintln(w, "  comment:       Add a comment to an issue")
 		fmt.Fprintln(w, "  close:         Close an issue")
@@ -385,22 +335,40 @@ func printGHGroupHelp(w io.Writer, group string) bool {
 		fmt.Fprintln(w, "FLAGS")
 		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
 		fmt.Fprintln(w, "  -h, --help                     Show help for command")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "Any other subcommand or flag combination runs native gh unchanged.")
 		return true
 	case "run":
-		fmt.Fprintln(w, "List and rerun GitHub Actions workflow runs through the gateway.")
+		fmt.Fprintln(w, "View, watch, list, and rerun GitHub Actions workflow runs through the gateway.")
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "USAGE")
 		fmt.Fprintln(w, "  gw gh run <command> [flags]")
 		fmt.Fprintln(w, "")
-		fmt.Fprintln(w, "AVAILABLE COMMANDS")
+		fmt.Fprintln(w, "GATEWAY-ROUTED COMMANDS")
 		fmt.Fprintln(w, "  list (ls):     List recent workflow runs")
-		fmt.Fprintln(w, "  rerun:         Rerun a whole workflow run by ID")
+		fmt.Fprintln(w, "  view:          View a workflow run summary, jobs, or bounded step logs")
+		fmt.Fprintln(w, "  rerun:         Rerun a workflow run (or failed jobs) by ID")
+		fmt.Fprintln(w, "  watch:         Watch a workflow run until it completes")
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "FLAGS")
 		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
 		fmt.Fprintln(w, "  -h, --help                     Show help for command")
 		fmt.Fprintln(w, "")
-		fmt.Fprintln(w, "For bounded failed-job log excerpts, use \"gw ci-log --run <id>\" or \"gw ci-log --job <id>\".")
+		fmt.Fprintln(w, "Any other subcommand or flag combination runs native gh unchanged.")
+		return true
+	case "repo":
+		fmt.Fprintln(w, "Work with GitHub repositories through the gateway.")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "USAGE")
+		fmt.Fprintln(w, "  gw gh repo <command> [flags]")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "GATEWAY-ROUTED COMMANDS")
+		fmt.Fprintln(w, "  view:          View repository metadata and README")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "FLAGS")
+		fmt.Fprintln(w, "  -h, --help                     Show help for command")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "Any other subcommand or flag combination runs native gh unchanged.")
 		return true
 	default:
 		return false
@@ -413,13 +381,17 @@ func normalizeGHSubcommand(group, sub string) (string, bool) {
 		switch sub {
 		case "create", "new":
 			return "create", true
-		case "view", "edit", "close", "reopen", "comment", "merge":
+		case "list", "ls":
+			return "list", true
+		case "view", "checks", "diff", "edit", "ready", "close", "reopen", "comment", "merge":
 			return sub, true
 		}
 	case "issue":
 		switch sub {
 		case "create", "new":
 			return "create", true
+		case "list", "ls":
+			return "list", true
 		case "view", "comment", "close", "reopen":
 			return sub, true
 		}
@@ -427,8 +399,12 @@ func normalizeGHSubcommand(group, sub string) (string, bool) {
 		switch sub {
 		case "list", "ls":
 			return "list", true
-		case "rerun":
-			return "rerun", true
+		case "view", "rerun", "watch":
+			return sub, true
+		}
+	case "repo":
+		if sub == "view" {
+			return "view", true
 		}
 	}
 	return "", false
@@ -458,6 +434,31 @@ func printGHSubcommandHelp(w io.Writer, group, sub string) bool {
 		fmt.Fprintln(w, "  -B, --base branch              Base branch (must match repository default branch)")
 		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
 		fmt.Fprintln(w, "  -h, --help                     Show help for command")
+	case "pr list":
+		fmt.Fprintln(w, "List pull requests in a GitHub repository.")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "USAGE")
+		fmt.Fprintln(w, "  gw gh pr list [flags]")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "ALIASES")
+		fmt.Fprintln(w, "  ls")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "FLAGS")
+		fmt.Fprintln(w, "  -a, --assignee string          Filter by assignee login (@me delegates to native gh)")
+		fmt.Fprintln(w, "  -A, --author string            Filter by author login (@me delegates to native gh)")
+		fmt.Fprintln(w, "  -B, --base string              Filter by base branch")
+		fmt.Fprintln(w, "  -d, --draft                    Filter by draft state")
+		fmt.Fprintln(w, "  -H, --head string              Filter by head branch")
+		fmt.Fprintln(w, "      --json fields              Output JSON with the specified comma-separated fields")
+		fmt.Fprintln(w, "  -l, --label string             Filter by label (repeatable or comma-separated)")
+		fmt.Fprintln(w, "  -L, --limit int                Maximum number of items to fetch (1-100 via gateway; >100 via native gh)")
+		fmt.Fprintln(w, "  -S, --search query             Search pull requests (plain keywords via gateway; qualifiers via native gh)")
+		fmt.Fprintln(w, "  -s, --state string             Filter by state: {open|closed|merged|all} (default \"open\")")
+		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
+		fmt.Fprintln(w, "  -h, --help                     Show help for command")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "JSON FIELDS")
+		fmt.Fprintf(w, "  %s\n", strings.Join(prListJSONFields, ", "))
 	case "pr view":
 		fmt.Fprintln(w, "Display the title, body, and metadata of a pull request.")
 		fmt.Fprintln(w, "")
@@ -472,6 +473,26 @@ func printGHSubcommandHelp(w io.Writer, group, sub string) bool {
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "JSON FIELDS")
 		fmt.Fprintf(w, "  %s\n", strings.Join(prViewJSONFields, ", "))
+	case "pr checks":
+		fmt.Fprintln(w, "Show CI status for a single pull request.")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "USAGE")
+		fmt.Fprintln(w, "  gw gh pr checks <number> [flags]")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "FLAGS")
+		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
+		fmt.Fprintln(w, "  -h, --help                     Show help for command")
+	case "pr diff":
+		fmt.Fprintln(w, "View changes in a pull request.")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "USAGE")
+		fmt.Fprintln(w, "  gw gh pr diff <number> [flags]")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "FLAGS")
+		fmt.Fprintln(w, "      --color string             Use color in diff output: {always|never|auto} (default \"auto\")")
+		fmt.Fprintln(w, "      --name-only                Display only names of changed files")
+		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
+		fmt.Fprintln(w, "  -h, --help                     Show help for command")
 	case "pr edit":
 		fmt.Fprintln(w, "Edit an owned pull request.")
 		fmt.Fprintln(w, "")
@@ -482,6 +503,16 @@ func printGHSubcommandHelp(w io.Writer, group, sub string) bool {
 		fmt.Fprintln(w, "  -t, --title string             Set the new title")
 		fmt.Fprintln(w, "  -b, --body string              Set the new body (empty string clears body)")
 		fmt.Fprintln(w, "  -F, --body-file file           Read body text from file (use \"-\" for stdin)")
+		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
+		fmt.Fprintln(w, "  -h, --help                     Show help for command")
+	case "pr ready":
+		fmt.Fprintln(w, "Mark an owned pull request as ready for review.")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "USAGE")
+		fmt.Fprintln(w, "  gw gh pr ready <number> [flags]")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "FLAGS")
+		fmt.Fprintln(w, "      --undo                     Convert a pull request to \"draft\"")
 		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
 		fmt.Fprintln(w, "  -h, --help                     Show help for command")
 	case "pr close":
@@ -517,15 +548,39 @@ func printGHSubcommandHelp(w io.Writer, group, sub string) bool {
 		fmt.Fprintln(w, "Merge an owned pull request on GitHub.")
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "USAGE")
-		fmt.Fprintln(w, "  gw gh pr merge <number> (--merge | --squash | --rebase) --match-head-commit <SHA> [flags]")
+		fmt.Fprintln(w, "  gw gh pr merge <number> (--merge | --squash | --rebase) [--match-head-commit <SHA>] [flags]")
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "FLAGS")
 		fmt.Fprintln(w, "  -m, --merge                    Merge the commits with the base branch")
 		fmt.Fprintln(w, "  -s, --squash                   Squash the commits into one commit and merge")
 		fmt.Fprintln(w, "  -r, --rebase                   Rebase the commits onto the base branch")
-		fmt.Fprintln(w, "      --match-head-commit SHA    Reviewed 40-char commit SHA that the PR head must match (required)")
+		fmt.Fprintln(w, "      --match-head-commit SHA    Bind merge to a reviewed 40-char commit SHA (otherwise uses current headRefOid)")
 		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
 		fmt.Fprintln(w, "  -h, --help                     Show help for command")
+	case "issue list":
+		fmt.Fprintln(w, "List issues in a GitHub repository.")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "USAGE")
+		fmt.Fprintln(w, "  gw gh issue list [flags]")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "ALIASES")
+		fmt.Fprintln(w, "  ls")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "FLAGS")
+		fmt.Fprintln(w, "  -a, --assignee string          Filter by assignee login (@me delegates to native gh)")
+		fmt.Fprintln(w, "  -A, --author string            Filter by author login (@me delegates to native gh)")
+		fmt.Fprintln(w, "      --json fields              Output JSON with the specified comma-separated fields")
+		fmt.Fprintln(w, "  -l, --label string             Filter by label (repeatable or comma-separated)")
+		fmt.Fprintln(w, "  -L, --limit int                Maximum number of issues to fetch (1-100 via gateway; >100 via native gh)")
+		fmt.Fprintln(w, "      --mention string           Filter by mentioned login (@me delegates to native gh)")
+		fmt.Fprintln(w, "  -m, --milestone number|title   Filter by milestone number or title")
+		fmt.Fprintln(w, "  -S, --search query             Search issues (plain keywords via gateway; qualifiers via native gh)")
+		fmt.Fprintln(w, "  -s, --state string             Filter by state: {open|closed|all} (default \"open\")")
+		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
+		fmt.Fprintln(w, "  -h, --help                     Show help for command")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "JSON FIELDS")
+		fmt.Fprintf(w, "  %s\n", strings.Join(issueViewJSONFields, ", "))
 	case "issue view":
 		fmt.Fprintln(w, "Display the title, body, and metadata of an issue.")
 		fmt.Fprintln(w, "")
@@ -601,7 +656,7 @@ func printGHSubcommandHelp(w io.Writer, group, sub string) bool {
 		fmt.Fprintln(w, "      --created date             Filter runs by creation date expression")
 		fmt.Fprintln(w, "  -e, --event event              Filter runs by triggering event")
 		fmt.Fprintln(w, "      --json fields              Output JSON with the specified comma-separated fields")
-		fmt.Fprintln(w, "  -L, --limit int                Maximum number of runs to fetch (1-100, default 20)")
+		fmt.Fprintln(w, "  -L, --limit int                Maximum number of runs to fetch (1-100 via gateway; >100 via native gh)")
 		fmt.Fprintln(w, "  -s, --status string            Filter runs by status or conclusion")
 		fmt.Fprintln(w, "  -u, --user string              Filter runs by triggering actor")
 		fmt.Fprintln(w, "  -w, --workflow string          Filter runs by workflow name, ID, or file name")
@@ -610,22 +665,61 @@ func printGHSubcommandHelp(w io.Writer, group, sub string) bool {
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "JSON FIELDS")
 		fmt.Fprintf(w, "  %s\n", strings.Join(runListJSONFields, ", "))
+	case "run view":
+		fmt.Fprintln(w, "View a summary or step logs of a workflow run.")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "USAGE")
+		fmt.Fprintln(w, "  gw gh run view [<run-id>] [flags]")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "FLAGS")
+		fmt.Fprintln(w, "  -a, --attempt uint             The attempt number of the workflow run")
+		fmt.Fprintln(w, "      --exit-status              Exit with non-zero status if run failed")
+		fmt.Fprintln(w, "  -j, --job string               View a specific job ID from a run")
+		fmt.Fprintln(w, "      --json fields              Output JSON with the specified comma-separated fields")
+		fmt.Fprintln(w, "      --log                      View step logs (up to 256 KiB tail excerpt) for a run or job")
+		fmt.Fprintln(w, "      --log-failed               View failed-step logs (up to 256 KiB tail excerpt) for a run or job")
+		fmt.Fprintln(w, "  -v, --verbose                  Show job steps")
+		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
+		fmt.Fprintln(w, "  -h, --help                     Show help for command")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "JSON FIELDS")
+		fmt.Fprintf(w, "  %s\n", strings.Join(runViewJSONFields, ", "))
 	case "run rerun":
-		fmt.Fprintln(w, "Rerun a whole workflow run.")
+		fmt.Fprintln(w, "Rerun a workflow run.")
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "USAGE")
 		fmt.Fprintln(w, "  gw gh run rerun <run-id> [flags]")
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "FLAGS")
+		fmt.Fprintln(w, "      --failed                   Rerun only failed jobs, including dependencies")
 		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
 		fmt.Fprintln(w, "  -h, --help                     Show help for command")
+	case "run watch":
+		fmt.Fprintln(w, "Watch a run until it completes, showing its progress.")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "USAGE")
+		fmt.Fprintln(w, "  gw gh run watch <run-id> [flags]")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "FLAGS")
+		fmt.Fprintln(w, "      --exit-status              Exit with non-zero status if run fails")
+		fmt.Fprintln(w, "  -i, --interval int             Refresh interval in seconds (>= 1, default 3; up to 1200 polls)")
+		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
+		fmt.Fprintln(w, "  -h, --help                     Show help for command")
+	case "repo view":
+		fmt.Fprintln(w, "Display the description and the README of a GitHub repository.")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "USAGE")
+		fmt.Fprintln(w, "  gw gh repo view [<repository>] [flags]")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "FLAGS")
+		fmt.Fprintln(w, "  -b, --branch string            View a specific branch of the repository")
+		fmt.Fprintln(w, "      --json fields              Output JSON with the specified comma-separated fields")
+		fmt.Fprintln(w, "  -h, --help                     Show help for command")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "JSON FIELDS")
+		fmt.Fprintf(w, "  %s\n", strings.Join(repoViewJSONFields, ", "))
 	}
 	return true
-}
-
-func failGHUnsupported(stderr io.Writer, msg string) int {
-	fmt.Fprintf(stderr, "gw gh: %s\n\n%s\n", gwclient.SanitizeDisplayText(msg), ghSupportedCommandsSummary)
-	return exitGHError
 }
 
 func emitGHHelp(opts cliOptions, fn func(io.Writer)) int {
@@ -637,239 +731,358 @@ func emitGHHelp(opts cliOptions, fn func(io.Writer)) int {
 	return exitOK
 }
 
+func ghNow(opts cliOptions) time.Time {
+	if opts.nowFn != nil {
+		return opts.nowFn().UTC()
+	}
+	return time.Now().UTC()
+}
+
 func runGH(ctx context.Context, args []string, opts cliOptions) int {
 	if len(args) == 0 {
 		return emitGHHelp(opts, printGHRootHelp)
 	}
 
-	words, rest := extractGHCommandWords(args)
-	if len(words) == 0 {
-		// Only flags or `-- ...` were supplied without a command group.
-		pf, pErr := parseGHCommandFlags(rest, nil)
-		if pErr != nil {
-			if pErr.unknownFlag {
-				return failGHUnsupported(opts.stderr, pErr.msg)
-			}
-			fmt.Fprintf(opts.stderr, "%s\n", gwclient.SanitizeDisplayText(pErr.msg))
-			return exitGHError
-		}
-		if pf.help && len(pf.positional) == 0 {
+	// Root command flags from cli/cli v2.46.0 pkg/cmd/root/root.go#L91, L99
+	// (no `-h` shorthand registered; pflag handles `-h` via pflag.ErrHelp).
+	rootFS := newSilentGHFlagSet("gh")
+	var rootHelp, rootVersion bool
+	rootFS.BoolVar(&rootHelp, "help", false, "")
+	rootFS.BoolVar(&rootVersion, "version", false, "")
+
+	rootCmds := stripGHFlags(args, rootFS)
+	if len(rootCmds) == 0 {
+		err := rootFS.Parse(args)
+		if errors.Is(err, pflag.ErrHelp) || (err == nil && rootHelp && !rootVersion && len(rootFS.Args()) == 0) {
 			return emitGHHelp(opts, printGHRootHelp)
 		}
-		if len(pf.positional) > 0 {
-			return failGHUnsupported(opts.stderr, fmt.Sprintf("unsupported command %q", pf.positional[0]))
-		}
-		return emitGHHelp(opts, printGHRootHelp)
+		return execNativeGH(args, opts)
 	}
+
+	firstWord := rootCmds[0]
+	afterFirst := ghArgsMinusFirstX(args, firstWord)
 
 	// `gw gh help [group [subcommand]]`
-	if words[0] == "help" {
-		pf, pErr := parseGHCommandFlags(rest, nil)
-		if pErr != nil {
-			return failGHUnsupported(opts.stderr, pErr.msg)
-		}
-		if len(pf.positional) > 0 {
-			return failGHUnsupported(opts.stderr, "unexpected arguments to help")
-		}
-		switch len(words) {
-		case 1:
+	if firstWord == "help" {
+		helpFS := newSilentGHFlagSet("help")
+		var helpFlag bool
+		helpFS.BoolVar(&helpFlag, "help", false, "")
+		err := helpFS.Parse(afterFirst)
+		if errors.Is(err, pflag.ErrHelp) || (err == nil && helpFlag) {
 			return emitGHHelp(opts, printGHRootHelp)
+		}
+		if err != nil {
+			return execNativeGH(args, opts)
+		}
+		pos := helpFS.Args()
+		switch len(pos) {
+		case 0:
+			return emitGHHelp(opts, printGHRootHelp)
+		case 1:
+			var buf bytes.Buffer
+			if printGHGroupHelp(&buf, pos[0]) {
+				if !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh", buf.Bytes(), "") {
+					return exitGHError
+				}
+				return exitOK
+			}
+			return execNativeGH(args, opts)
 		case 2:
 			var buf bytes.Buffer
-			if printGHGroupHelp(&buf, words[1]) {
+			if printGHSubcommandHelp(&buf, pos[0], pos[1]) {
 				if !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh", buf.Bytes(), "") {
 					return exitGHError
 				}
 				return exitOK
 			}
-			return failGHUnsupported(opts.stderr, fmt.Sprintf("unsupported command %q", words[1]))
-		case 3:
-			var buf bytes.Buffer
-			if printGHSubcommandHelp(&buf, words[1], words[2]) {
-				if !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh", buf.Bytes(), "") {
-					return exitGHError
-				}
-				return exitOK
-			}
-			return failGHUnsupported(opts.stderr, fmt.Sprintf("unsupported command \"%s %s\"", words[1], words[2]))
+			return execNativeGH(args, opts)
+		default:
+			return execNativeGH(args, opts)
 		}
 	}
 
-	group := words[0]
-	if group != "pr" && group != "issue" && group != "run" {
-		return failGHUnsupported(opts.stderr, fmt.Sprintf("unsupported command %q", group))
+	group := firstWord
+	if group != "pr" && group != "issue" && group != "run" && group != "repo" {
+		return execNativeGH(args, opts)
 	}
 
-	if len(words) == 1 {
-		pf, pErr := parseGHCommandFlags(rest, ghRepoOptSpecs)
-		if pErr != nil {
-			if pErr.unknownFlag {
-				return failGHUnsupported(opts.stderr, pErr.msg)
-			}
-			fmt.Fprintf(opts.stderr, "%s\n", gwclient.SanitizeDisplayText(pErr.msg))
-			return exitGHError
-		}
-		if len(pf.positional) > 0 {
-			return failGHUnsupported(opts.stderr, fmt.Sprintf("unsupported command \"%s %s\"", group, pf.positional[0]))
-		}
-		return emitGHHelp(opts, func(w io.Writer) { printGHGroupHelp(w, group) })
+	// Group persistent flags from cli/cli v2.46.0 pkg/cmd/root/root.go#L91 and
+	// pkg/cmdutil/repo_override.go#L23 (`pr`, `issue`, `run` enable `-R, --repo`; `repo` does not).
+	groupFS := newSilentGHFlagSet(group)
+	var groupHelp bool
+	var groupRepo string
+	groupFS.BoolVar(&groupHelp, "help", false, "")
+	if group != "repo" {
+		groupFS.StringVarP(&groupRepo, "repo", "R", "", "")
 	}
 
-	rawSub := words[1]
+	groupCmds := stripGHFlags(afterFirst, groupFS)
+	if len(groupCmds) == 0 {
+		err := groupFS.Parse(afterFirst)
+		if errors.Is(err, pflag.ErrHelp) || (err == nil && len(groupFS.Args()) == 0) {
+			return emitGHHelp(opts, func(w io.Writer) { printGHGroupHelp(w, group) })
+		}
+		return execNativeGH(args, opts)
+	}
+
+	rawSub := groupCmds[0]
 	canonSub, supported := normalizeGHSubcommand(group, rawSub)
 	if !supported {
-		if group == "run" && rawSub == "view" {
-			return failGHUnsupported(opts.stderr, "unsupported command \"run view\" (full/job logs are not served via gw gh; use \"gw ci-log --run <id>\" or \"gw ci-log --job <id>\")")
-		}
-		return failGHUnsupported(opts.stderr, fmt.Sprintf("unsupported command \"%s %s\"", group, rawSub))
+		return execNativeGH(args, opts)
 	}
 
-	specs := append([]ghOptSpec(nil), ghRepoOptSpecs...)
-	specs = append(specs, ghSubcommandFlagSpecs(group, canonSub)...)
-	pf, pErr := parseGHCommandFlags(rest, specs)
-	if pErr != nil {
-		if pErr.missingJSONArg {
-			_, msg, _ := parseJSONFieldList(nil, false, ghJSONAllowlist(group, canonSub))
-			fmt.Fprint(opts.stderr, msg)
-			return exitGHError
+	subArgs := ghArgsMinusFirstX(afterFirst, rawSub)
+	pf := newGHSubcommandFlagSet(group, canonSub)
+	if err := pf.fs.Parse(subArgs); err != nil {
+		if errors.Is(err, pflag.ErrHelp) {
+			return emitGHHelp(opts, func(w io.Writer) { printGHSubcommandHelp(w, group, canonSub) })
 		}
-		if pErr.unknownFlag {
-			return failGHUnsupported(opts.stderr, pErr.msg)
-		}
-		fmt.Fprintf(opts.stderr, "%s\n", gwclient.SanitizeDisplayText(pErr.msg))
-		return exitGHError
+		return execNativeGH(args, opts)
 	}
+	pf.positional = pf.fs.Args()
 	if pf.help {
 		return emitGHHelp(opts, func(w io.Writer) { printGHSubcommandHelp(w, group, canonSub) })
 	}
 
-	switch group + " " + canonSub {
-	case "pr create":
-		return execGHPRCreate(ctx, pf, opts)
-	case "pr view":
-		return execGHView(ctx, pf, opts, true)
-	case "pr edit":
-		return execGHPREdit(ctx, pf, opts)
-	case "pr close":
-		return execGHPRSetState(ctx, pf, opts, "closed")
-	case "pr reopen":
-		return execGHPRSetState(ctx, pf, opts, "open")
-	case "pr comment":
-		return execGHComment(ctx, pf, opts, true)
-	case "pr merge":
-		return execGHPRMerge(ctx, pf, opts)
-	case "issue view":
-		return execGHView(ctx, pf, opts, false)
-	case "issue create":
-		return execGHIssueCreate(ctx, pf, opts)
-	case "issue comment":
-		return execGHComment(ctx, pf, opts, false)
-	case "issue close":
-		return execGHIssueSetState(ctx, pf, opts, "closed")
-	case "issue reopen":
-		return execGHIssueSetState(ctx, pf, opts, "open")
-	case "run list":
-		return execGHRunList(ctx, pf, opts)
-	case "run rerun":
-		return execGHRunRerun(ctx, pf, opts)
-	default:
-		return failGHUnsupported(opts.stderr, "unsupported command")
+	if pf.changed("json") {
+		fields, ok := parseAllowedJSONFields(pf.jsonFields, ghJSONAllowlist(group, canonSub))
+		if !ok {
+			return execNativeGH(args, opts)
+		}
+		pf.resolvedJSON = fields
 	}
+
+	ioState := detectGHIO(opts)
+	if hasGHTerminalOverrideEnv(opts, ioState) {
+		return execNativeGH(args, opts)
+	}
+
+	// Upfront routing decision using argv, environment, TTY state, Lstat checks
+	// on gh's config directory, and read-only git remote checks before reading
+	// stdin/--body-file or running gateway-only validation. Capture the target
+	// resolution once so handlers reuse the same decision without TOCTOU re-probing.
+	pf.target = probeGHTarget(ctx, group, pf, opts)
+	if pf.target.fallback {
+		return execNativeGH(args, opts)
+	}
+	if len(pf.resolvedJSON) > 0 && ioState.cs.enabled {
+		return execNativeGH(args, opts)
+	}
+	fullCmd := group + " " + canonSub
+	if len(pf.resolvedJSON) == 0 && ioState.stdoutTTY &&
+		(fullCmd == "pr view" || fullCmd == "issue view" || fullCmd == "repo view") {
+		return execNativeGH(args, opts)
+	}
+
+	var code int
+	switch fullCmd {
+	case "pr create":
+		code = execGHPRCreate(ctx, pf, opts)
+	case "pr list":
+		code = execGHPRList(ctx, pf, opts)
+	case "pr view":
+		code = execGHView(ctx, pf, opts, true)
+	case "pr checks":
+		code = execGHPRChecks(ctx, pf, opts)
+	case "pr diff":
+		code = execGHPRDiff(ctx, pf, opts)
+	case "pr edit":
+		code = execGHPREdit(ctx, pf, opts)
+	case "pr ready":
+		code = execGHPRReady(ctx, pf, opts)
+	case "pr close":
+		code = execGHPRSetState(ctx, pf, opts, "closed")
+	case "pr reopen":
+		code = execGHPRSetState(ctx, pf, opts, "open")
+	case "pr comment":
+		code = execGHComment(ctx, pf, opts, true)
+	case "pr merge":
+		code = execGHPRMerge(ctx, pf, opts)
+	case "issue list":
+		code = execGHIssueList(ctx, pf, opts)
+	case "issue view":
+		code = execGHView(ctx, pf, opts, false)
+	case "issue create":
+		code = execGHIssueCreate(ctx, pf, opts)
+	case "issue comment":
+		code = execGHComment(ctx, pf, opts, false)
+	case "issue close":
+		code = execGHIssueSetState(ctx, pf, opts, "closed")
+	case "issue reopen":
+		code = execGHIssueSetState(ctx, pf, opts, "open")
+	case "run list":
+		code = execGHRunList(ctx, pf, opts)
+	case "run view":
+		code = execGHRunView(ctx, pf, opts)
+	case "run rerun":
+		code = execGHRunRerun(ctx, pf, opts)
+	case "run watch":
+		code = execGHRunWatch(ctx, pf, opts)
+	case "repo view":
+		code = execGHRepoView(ctx, pf, opts)
+	default:
+		return execNativeGH(args, opts)
+	}
+
+	if code == ghFallbackNative {
+		return execNativeGH(args, opts)
+	}
+	return code
 }
 
-func ghSubcommandFlagSpecs(group, canonSub string) []ghOptSpec {
+// newGHSubcommandFlagSet registers gateway-routed flags using the exact names,
+// shorthands, types, defaults, and enum validators from cli/cli v2.46.0.
+func newGHSubcommandFlagSet(group, canonSub string) *ghCommandFlags {
+	fs := newSilentGHFlagSet(group + " " + canonSub)
+	pf := &ghCommandFlags{fs: fs}
+
+	// Persistent flags: pkg/cmd/root/root.go#L91 and pkg/cmdutil/repo_override.go#L23.
+	fs.BoolVar(&pf.help, "help", false, "")
+	if group != "repo" {
+		fs.StringVarP(&pf.repo, "repo", "R", "", "")
+	}
+
 	switch group + " " + canonSub {
 	case "pr create":
-		return []ghOptSpec{
-			{long: "title", short: 't', kind: ghOptString},
-			{long: "body", short: 'b', kind: ghOptString},
-			{long: "body-file", short: 'F', kind: ghOptString},
-			{long: "draft", short: 'd', kind: ghOptBool},
-			{long: "head", short: 'H', kind: ghOptString},
-			{long: "base", short: 'B', kind: ghOptString},
-		}
+		// cli/cli v2.46.0 pkg/cmd/pr/create/create.go#L209-L214
+		fs.BoolVarP(&pf.draft, "draft", "d", false, "")
+		fs.StringVarP(&pf.title, "title", "t", "", "")
+		fs.StringVarP(&pf.body, "body", "b", "", "")
+		fs.StringVarP(&pf.bodyFile, "body-file", "F", "", "")
+		fs.StringVarP(&pf.base, "base", "B", "", "")
+		fs.StringVarP(&pf.head, "head", "H", "", "")
+	case "pr list":
+		// cli/cli v2.46.0 pkg/cmd/pr/list/list.go#L102-L112 & pkg/cmdutil/json_flags.go#L28
+		fs.IntVarP(&pf.limit, "limit", "L", 30, "")
+		ghStringEnumFlag(fs, &pf.state, "state", "s", "open", []string{"open", "closed", "merged", "all"})
+		fs.StringVarP(&pf.base, "base", "B", "", "")
+		fs.StringVarP(&pf.head, "head", "H", "", "")
+		fs.StringSliceVarP(&pf.labels, "label", "l", nil, "")
+		fs.StringVarP(&pf.author, "author", "A", "", "")
+		fs.StringVarP(&pf.assignee, "assignee", "a", "", "")
+		fs.StringVarP(&pf.search, "search", "S", "", "")
+		ghNilBoolFlag(fs, &pf.draftNil, "draft", "d")
+		fs.StringSliceVar(&pf.jsonFields, "json", nil, "")
 	case "pr view", "issue view":
-		return []ghOptSpec{
-			{long: "comments", short: 'c', kind: ghOptBool},
-			{long: "json", kind: ghOptStringSlice},
-		}
+		// cli/cli v2.46.0 pkg/cmd/pr/view/view.go#L74-L75 & pkg/cmd/issue/view/view.go#L73-L74
+		fs.BoolVarP(&pf.comments, "comments", "c", false, "")
+		fs.StringSliceVar(&pf.jsonFields, "json", nil, "")
+	case "pr checks", "pr close", "pr reopen", "issue reopen":
+		// cli/cli v2.46.0 pkg/cmd/pr/{checks,close,reopen} & pkg/cmd/issue/reopen (no gateway-routed local flags)
+	case "pr diff":
+		// cli/cli v2.46.0 pkg/cmd/pr/diff/diff.go#L91-L93
+		ghStringEnumFlag(fs, &pf.color, "color", "", "auto", []string{"always", "never", "auto"})
+		fs.BoolVar(&pf.nameOnly, "name-only", false, "")
 	case "pr edit":
-		return []ghOptSpec{
-			{long: "title", short: 't', kind: ghOptString},
-			{long: "body", short: 'b', kind: ghOptString},
-			{long: "body-file", short: 'F', kind: ghOptString},
-		}
-	case "pr close", "pr reopen", "issue reopen", "run rerun":
-		return nil
+		// cli/cli v2.46.0 pkg/cmd/pr/edit/edit.go#L139-L141
+		fs.StringVarP(&pf.title, "title", "t", "", "")
+		fs.StringVarP(&pf.body, "body", "b", "", "")
+		fs.StringVarP(&pf.bodyFile, "body-file", "F", "", "")
+	case "pr ready":
+		// cli/cli v2.46.0 pkg/cmd/pr/ready/ready.go#L62
+		fs.BoolVar(&pf.undo, "undo", false, "")
 	case "pr comment", "issue comment":
-		return []ghOptSpec{
-			{long: "body", short: 'b', kind: ghOptString},
-			{long: "body-file", short: 'F', kind: ghOptString},
-		}
+		// cli/cli v2.46.0 pkg/cmd/pr/comment/comment.go#L73-L74 & pkg/cmd/issue/comment/comment.go#L67-L68
+		fs.StringVarP(&pf.body, "body", "b", "", "")
+		fs.StringVarP(&pf.bodyFile, "body-file", "F", "", "")
 	case "pr merge":
-		return []ghOptSpec{
-			{long: "merge", short: 'm', kind: ghOptBool},
-			{long: "squash", short: 's', kind: ghOptBool},
-			{long: "rebase", short: 'r', kind: ghOptBool},
-			{long: "match-head-commit", kind: ghOptString},
-		}
+		// cli/cli v2.46.0 pkg/cmd/pr/merge/merge.go#L179-L184
+		fs.BoolVarP(&pf.merge, "merge", "m", false, "")
+		fs.BoolVarP(&pf.rebase, "rebase", "r", false, "")
+		fs.BoolVarP(&pf.squash, "squash", "s", false, "")
+		fs.StringVar(&pf.matchHead, "match-head-commit", "", "")
+	case "issue list":
+		// cli/cli v2.46.0 pkg/cmd/issue/list/list.go#L100-L109 & pkg/cmdutil/json_flags.go#L28
+		fs.StringVarP(&pf.assignee, "assignee", "a", "", "")
+		fs.StringSliceVarP(&pf.labels, "label", "l", nil, "")
+		ghStringEnumFlag(fs, &pf.state, "state", "s", "open", []string{"open", "closed", "all"})
+		fs.IntVarP(&pf.limit, "limit", "L", 30, "")
+		fs.StringVarP(&pf.author, "author", "A", "", "")
+		fs.StringVar(&pf.mention, "mention", "", "")
+		fs.StringVarP(&pf.milestone, "milestone", "m", "", "")
+		fs.StringVarP(&pf.search, "search", "S", "", "")
+		fs.StringSliceVar(&pf.jsonFields, "json", nil, "")
 	case "issue create":
-		return []ghOptSpec{
-			{long: "title", short: 't', kind: ghOptString},
-			{long: "body", short: 'b', kind: ghOptString},
-			{long: "body-file", short: 'F', kind: ghOptString},
-			{long: "label", short: 'l', kind: ghOptStringSlice},
-		}
+		// cli/cli v2.46.0 pkg/cmd/issue/create/create.go#L112-L117
+		fs.StringVarP(&pf.title, "title", "t", "", "")
+		fs.StringVarP(&pf.body, "body", "b", "", "")
+		fs.StringVarP(&pf.bodyFile, "body-file", "F", "", "")
+		fs.StringSliceVarP(&pf.labels, "label", "l", nil, "")
 	case "issue close":
-		return []ghOptSpec{
-			{long: "reason", short: 'r', kind: ghOptString},
-		}
+		// cli/cli v2.46.0 pkg/cmd/issue/close/close.go#L57
+		ghStringEnumFlag(fs, &pf.reason, "reason", "r", "", []string{"completed", "not planned"})
 	case "run list":
-		return []ghOptSpec{
-			{long: "branch", short: 'b', kind: ghOptString},
-			{long: "commit", short: 'c', kind: ghOptString},
-			{long: "created", kind: ghOptString},
-			{long: "event", short: 'e', kind: ghOptString},
-			{long: "json", kind: ghOptStringSlice},
-			{long: "limit", short: 'L', kind: ghOptString},
-			{long: "status", short: 's', kind: ghOptString},
-			{long: "user", short: 'u', kind: ghOptString},
-			{long: "workflow", short: 'w', kind: ghOptString},
-		}
-	default:
-		return nil
+		// cli/cli v2.46.0 pkg/cmd/run/list/list.go#L75-L83 & pkg/cmdutil/json_flags.go#L28
+		fs.IntVarP(&pf.limit, "limit", "L", 20, "")
+		fs.StringVarP(&pf.workflow, "workflow", "w", "", "")
+		fs.StringVarP(&pf.branch, "branch", "b", "", "")
+		fs.StringVarP(&pf.user, "user", "u", "", "")
+		fs.StringVarP(&pf.event, "event", "e", "", "")
+		fs.StringVar(&pf.created, "created", "", "")
+		fs.StringVarP(&pf.commit, "commit", "c", "", "")
+		ghStringEnumFlag(fs, &pf.status, "status", "s", "", validGHRunStatuses)
+		fs.StringSliceVar(&pf.jsonFields, "json", nil, "")
+	case "run view":
+		// cli/cli v2.46.0 pkg/cmd/run/view/view.go#L161-L169 & pkg/cmdutil/json_flags.go#L28
+		fs.BoolVarP(&pf.verbose, "verbose", "v", false, "")
+		fs.BoolVar(&pf.exitStatus, "exit-status", false, "")
+		fs.StringVarP(&pf.job, "job", "j", "", "")
+		fs.BoolVar(&pf.log, "log", false, "")
+		fs.BoolVar(&pf.logFailed, "log-failed", false, "")
+		fs.Uint64VarP(&pf.attempt, "attempt", "a", 0, "")
+		fs.StringSliceVar(&pf.jsonFields, "json", nil, "")
+	case "run rerun":
+		// cli/cli v2.46.0 pkg/cmd/run/rerun/rerun.go#L82
+		fs.BoolVar(&pf.failed, "failed", false, "")
+	case "run watch":
+		// cli/cli v2.46.0 pkg/cmd/run/watch/watch.go#L80-L81
+		fs.BoolVar(&pf.exitStatus, "exit-status", false, "")
+		fs.IntVarP(&pf.interval, "interval", "i", 3, "")
+	case "repo view":
+		// cli/cli v2.46.0 pkg/cmd/repo/view/view.go#L68-L69 & pkg/cmdutil/json_flags.go#L28
+		fs.StringVarP(&pf.branch, "branch", "b", "", "")
+		fs.StringSliceVar(&pf.jsonFields, "json", nil, "")
 	}
+	return pf
 }
 
 func ghJSONAllowlist(group, canonSub string) []string {
 	switch group + " " + canonSub {
 	case "pr view":
 		return prViewJSONFields
-	case "issue view":
+	case "pr list":
+		return prListJSONFields
+	case "issue view", "issue list":
 		return issueViewJSONFields
 	case "run list":
 		return runListJSONFields
+	case "run view":
+		return runViewJSONFields
+	case "repo view":
+		return repoViewJSONFields
 	default:
 		return nil
 	}
 }
 
-func parsePositiveItemNumber(pos []string, kindName string) (int, string, bool) {
-	if len(pos) == 0 {
-		return 0, fmt.Sprintf("%s number is required (URL and branch selectors are not supported)", kindName), false
-	}
-	if len(pos) > 1 {
-		return 0, fmt.Sprintf("accepts 1 arg(s), received %d", len(pos)), false
+// parseGHItemNumber parses a single positive 32-bit `<number>` or `#<number>`
+// selector for a `pr` or `issue` command. Any other selector or argument count
+// (0-arg current-branch PR lookup, branch names, URLs, invalid formats, or
+// extra arguments) returns `ok == false` so the caller delegates unchanged to
+// native `gh`.
+func parseGHItemNumber(pos []string) (int, bool) {
+	if len(pos) != 1 {
+		return 0, false
 	}
 	raw := strings.TrimPrefix(pos[0], "#")
 	if raw == "" || !isAllASCIIDigits(raw) {
-		return 0, fmt.Sprintf("invalid %s selector: supply a positive %s number (URL and branch selectors are not supported)", kindName, kindName), false
+		return 0, false
 	}
 	n, err := strconv.Atoi(raw)
-	if err != nil || n <= 0 || n > 2147483647 {
-		return 0, fmt.Sprintf("invalid %s number", kindName), false
+	if err != nil || n <= 0 || n > math.MaxInt32 {
+		return 0, false
 	}
-	return n, "", true
+	return n, true
 }
 
 func parsePositiveInt64ID(raw string) (int64, bool) {
@@ -912,30 +1125,21 @@ func isValidHexSHA40(s string) bool {
 	return true
 }
 
-func readGHBodyInput(ctx context.Context, pf ghParsedOpts, allowBoth bool, opts cliOptions) (string, bool, int) {
-	hasBody := pf.stringSet["body"]
-	hasFile := pf.stringSet["body-file"]
-	if hasBody && hasFile && !allowBoth {
-		fmt.Fprintln(opts.stderr, "specify only one of `--body` or `--body-file`")
-		return "", false, exitGHError
-	}
-	if !hasBody && !hasFile {
-		return "", false, exitOK
-	}
+func readGHBodyInput(ctx context.Context, pf *ghCommandFlags, opts cliOptions) (string, bool, int) {
+	hasBody := pf.changed("body")
+	hasFile := pf.bodyFile != ""
 	if !hasFile {
-		b := pf.strings["body"]
-		if !utf8.ValidString(b) {
+		if !hasBody {
+			return "", false, exitOK
+		}
+		if !utf8.ValidString(pf.body) {
 			fmt.Fprintln(opts.stderr, "gw gh: --body must be valid UTF-8")
 			return "", false, exitGHError
 		}
-		return b, true, exitOK
+		return pf.body, true, exitOK
 	}
 
-	src := pf.strings["body-file"]
-	if src == "" {
-		fmt.Fprintln(opts.stderr, "gw gh: --body-file path cannot be empty")
-		return "", false, exitGHError
-	}
+	src := pf.bodyFile
 	var raw []byte
 	if src == "-" {
 		in := opts.stdin
@@ -1025,9 +1229,81 @@ func openFileWithContext(ctx context.Context, path string) (*os.File, error) {
 	}
 }
 
-func resolveGHRepoOrFail(ctx context.Context, pf ghParsedOpts, opts cliOptions) (string, int) {
-	repo, err := gwclient.ResolveGitHubRepo(ctx, opts.cwd, pf.strings["repo"], pf.stringSet["repo"], opts.getenv)
+func withoutGHRepoEnv(getenv gwclient.GetenvFunc) gwclient.GetenvFunc {
+	return func(k string) string {
+		if k == "GH_REPO" {
+			return ""
+		}
+		if getenv != nil {
+			return getenv(k)
+		}
+		return ""
+	}
+}
+
+func probeGHTarget(ctx context.Context, group string, pf *ghCommandFlags, opts cliOptions) ghTargetProbe {
+	if group == "repo" {
+		if len(pf.positional) > 1 {
+			return ghTargetProbe{probed: true}
+		}
+		if len(pf.positional) == 1 {
+			rawArg := pf.positional[0]
+			if rawArg == "" || !strings.Contains(rawArg, "/") {
+				return ghTargetProbe{probed: true, fallback: true}
+			}
+			repo, err := gwclient.ResolveGitHubRepoSpec(rawArg, opts.cwd, opts.getenv)
+			return ghTargetProbe{
+				probed:   true,
+				fallback: err != nil,
+				repo:     repo,
+				err:      err,
+			}
+		}
+		repo, err := gwclient.ResolveGitHubRepo(ctx, opts.cwd, "", false, withoutGHRepoEnv(opts.getenv))
+		return ghTargetProbe{
+			probed:   true,
+			fallback: errors.Is(err, gwclient.ErrNonGitHubHost),
+			repo:     repo,
+			err:      err,
+		}
+	}
+	hasRepoFlag := pf.changed("repo")
+	hasExplicitSelector := hasRepoFlag || (opts.getenv != nil && opts.getenv("GH_REPO") != "")
+	repo, err := gwclient.ResolveGitHubRepo(ctx, opts.cwd, pf.repo, hasRepoFlag, opts.getenv)
+	fallback := errors.Is(err, gwclient.ErrNonGitHubHost)
+	if hasExplicitSelector && err != nil && !errors.Is(err, context.Canceled) {
+		fallback = true
+	}
+	return ghTargetProbe{
+		probed:   true,
+		fallback: fallback,
+		repo:     repo,
+		err:      err,
+	}
+}
+
+func filterValidationTarget(pf *ghCommandFlags) (owner, repo, slug string) {
+	if pf.target.probed && pf.target.err == nil && pf.target.repo != "" {
+		owner, repo, _ = strings.Cut(pf.target.repo, "/")
+		if owner != "" && repo != "" {
+			return owner, repo, pf.target.repo
+		}
+	}
+	return "o", "r", "o/r"
+}
+
+func resolveGHRepoOrFail(ctx context.Context, pf *ghCommandFlags, opts cliOptions) (string, int) {
+	var repo string
+	var err error
+	if pf.target.probed {
+		repo, err = pf.target.repo, pf.target.err
+	} else {
+		repo, err = gwclient.ResolveGitHubRepo(ctx, opts.cwd, pf.repo, pf.changed("repo"), opts.getenv)
+	}
 	if err != nil {
+		if errors.Is(err, gwclient.ErrNonGitHubHost) {
+			return "", ghFallbackNative
+		}
 		if errors.Is(err, context.Canceled) {
 			fmt.Fprintln(opts.stderr, "gw gh: canceled")
 			return "", exitGHCancel
@@ -1038,11 +1314,10 @@ func resolveGHRepoOrFail(ctx context.Context, pf ghParsedOpts, opts cliOptions) 
 	return repo, exitOK
 }
 
-func callGHGateway(ctx context.Context, opts cliOptions, operation string, input any, dst any) int {
+func callGHGatewayErr(ctx context.Context, opts cliOptions, operation string, input any, dst any) error {
 	payload, err := gwclient.EncodeGitHubRequest(input)
 	if err != nil {
-		fmt.Fprintf(opts.stderr, "gw gh: %s\n", gwclient.SanitizeDisplayText(err.Error()))
-		return exitGHError
+		return err
 	}
 	sess, err := gwclient.OpenGatewaySession(ctx, gwclient.SessionOptions{
 		Cwd:    opts.cwd,
@@ -1051,11 +1326,14 @@ func callGHGateway(ctx context.Context, opts cliOptions, operation string, input
 		Now:    opts.nowFn,
 	})
 	if err != nil {
-		return reportGHError(opts.stderr, err)
+		return err
 	}
 	defer sess.Close()
+	return sess.CallGitHubRaw(ctx, operation, payload, dst)
+}
 
-	if err := sess.CallGitHubRaw(ctx, operation, payload, dst); err != nil {
+func callGHGateway(ctx context.Context, opts cliOptions, operation string, input any, dst any) int {
+	if err := callGHGatewayErr(ctx, opts, operation, input, dst); err != nil {
 		return reportGHError(opts.stderr, err)
 	}
 	return exitOK
@@ -1086,25 +1364,41 @@ func writeCheckedGHOutput(stdout, stderr io.Writer, prefix string, data []byte, 
 	return true
 }
 
-func execGHPRCreate(ctx context.Context, pf ghParsedOpts, opts cliOptions) int {
+func execGHPRCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+	// cli/cli v2.46.0 pkg/cmd/pr/create/create.go#L135, L175-L191
 	if len(pf.positional) > 0 {
-		fmt.Fprintf(opts.stderr, "accepts 0 arg(s), received %d\n", len(pf.positional))
-		return exitGHError
+		return ghFallbackNative
 	}
-	hasTitle := pf.stringSet["title"]
-	hasBodyFlag := pf.stringSet["body"] || pf.stringSet["body-file"]
-	if !hasTitle || !hasBodyFlag {
-		fmt.Fprintln(opts.stderr, "must provide `--title` and `--body` when not running interactively")
-		return exitGHError
+
+	// Check cross-owner `--head otherowner:branch` before interactive checks and
+	// before reading stdin/--body-file so native `gh` receives stdin untouched.
+	if pf.changed("head") {
+		if ownerPrefix, branchPart, hasColon := strings.Cut(pf.head, ":"); hasColon &&
+			strings.TrimSpace(ownerPrefix) != "" && strings.TrimSpace(branchPart) != "" {
+			if pf.target.probed && pf.target.err == nil && pf.target.repo != "" {
+				repoOwner, _, _ := strings.Cut(pf.target.repo, "/")
+				if !strings.EqualFold(ownerPrefix, repoOwner) {
+					return ghFallbackNative
+				}
+			} else if r, err := gwclient.ResolveGitHubRepo(ctx, opts.cwd, pf.repo, pf.changed("repo"), opts.getenv); err == nil {
+				repoOwner, _, _ := strings.Cut(r, "/")
+				if !strings.EqualFold(ownerPrefix, repoOwner) {
+					return ghFallbackNative
+				}
+			} else if errors.Is(err, gwclient.ErrNonGitHubHost) {
+				return ghFallbackNative
+			}
+		}
 	}
-	title := pf.strings["title"]
-	if !isValidGHTitle(title) {
+
+	hasTitle := pf.changed("title")
+	hasBody := pf.changed("body") || pf.bodyFile != ""
+	if !hasTitle || !hasBody {
+		return ghFallbackNative
+	}
+	if !isValidGHTitle(pf.title) {
 		fmt.Fprintln(opts.stderr, "gw gh: --title must be non-empty, at most 1024 bytes, and free of control characters")
 		return exitGHError
-	}
-	body, _, bCode := readGHBodyInput(ctx, pf, true, opts)
-	if bCode != exitOK {
-		return bCode
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
@@ -1113,16 +1407,19 @@ func execGHPRCreate(ctx context.Context, pf ghParsedOpts, opts cliOptions) int {
 	}
 	repoOwner, _, _ := strings.Cut(repo, "/")
 
-	head := pf.strings["head"]
-	if pf.stringSet["head"] {
+	head := pf.head
+	if pf.changed("head") {
 		if strings.TrimSpace(head) == "" || !utf8.ValidString(head) || strings.IndexFunc(head, unicode.IsControl) >= 0 {
 			fmt.Fprintln(opts.stderr, "gw gh: invalid --head branch")
 			return exitGHError
 		}
 		if ownerPrefix, branchPart, hasColon := strings.Cut(head, ":"); hasColon {
-			if !strings.EqualFold(ownerPrefix, repoOwner) || strings.TrimSpace(branchPart) == "" {
-				fmt.Fprintln(opts.stderr, "gw gh: cross-repository fork head branches are not supported")
+			if strings.TrimSpace(ownerPrefix) == "" || strings.TrimSpace(branchPart) == "" {
+				fmt.Fprintln(opts.stderr, "gw gh: invalid --head branch")
 				return exitGHError
+			}
+			if !strings.EqualFold(ownerPrefix, repoOwner) {
+				return ghFallbackNative
 			}
 			head = branchPart
 		}
@@ -1139,10 +1436,15 @@ func execGHPRCreate(ctx context.Context, pf ghParsedOpts, opts cliOptions) int {
 		}
 	}
 
-	base := pf.strings["base"]
-	if pf.stringSet["base"] && (strings.TrimSpace(base) == "" || !utf8.ValidString(base) || strings.IndexFunc(base, unicode.IsControl) >= 0) {
+	base := pf.base
+	if pf.changed("base") && (strings.TrimSpace(base) == "" || !utf8.ValidString(base) || strings.IndexFunc(base, unicode.IsControl) >= 0) {
 		fmt.Fprintln(opts.stderr, "gw gh: invalid --base branch")
 		return exitGHError
+	}
+
+	body, _, bCode := readGHBodyInput(ctx, pf, opts)
+	if bCode != exitOK {
+		return bCode
 	}
 
 	// Probe dirty worktree status locally (without running repository filters)
@@ -1157,11 +1459,11 @@ func execGHPRCreate(ctx context.Context, pf ghParsedOpts, opts cliOptions) int {
 	var res githubapi.PRMutationResult
 	code := callGHGateway(ctx, opts, githubapi.PRCreate, githubapi.PRCreateInput{
 		Repo:  repo,
-		Title: title,
+		Title: pf.title,
 		Body:  &body,
 		Head:  head,
 		Base:  base,
-		Draft: pf.bools["draft"],
+		Draft: pf.draft,
 	}, &res)
 	if code != exitOK {
 		return code
@@ -1180,28 +1482,26 @@ func execGHPRCreate(ctx context.Context, pf ghParsedOpts, opts cliOptions) int {
 	return exitOK
 }
 
-func execGHView(ctx context.Context, pf ghParsedOpts, opts cliOptions, isPR bool) int {
-	kindName := "issue"
-	allowlist := issueViewJSONFields
-	if isPR {
-		kindName = "pull request"
-		allowlist = prViewJSONFields
+func execGHPRList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+	// cli/cli v2.46.0 pkg/cmd/pr/list/list.go#L82-L97, L142
+	if len(pf.positional) > 0 || pf.limit < 1 || pf.limit > 100 {
+		return ghFallbackNative
 	}
 
-	var jsonFields []string
-	if pf.stringSet["json"] {
-		fields, errMsg, ok := parseJSONFieldList(pf.slices["json"], true, allowlist)
-		if !ok {
-			fmt.Fprint(opts.stderr, errMsg)
-			return exitGHError
-		}
-		jsonFields = fields
-	}
-
-	num, errMsg, ok := parsePositiveItemNumber(pf.positional, kindName)
-	if !ok {
-		fmt.Fprintln(opts.stderr, errMsg)
-		return exitGHError
+	state := strings.ToLower(pf.state)
+	owner, repoName, slug := filterValidationTarget(pf)
+	if _, _, _, _, err := githubpolicy.ValidateListFilters(owner, repoName, slug, githubpolicy.ListFilters{
+		State:    state,
+		Head:     pf.head,
+		Base:     pf.base,
+		Author:   pf.author,
+		Assignee: pf.assignee,
+		Labels:   pf.labels,
+		Draft:    pf.draftNil,
+		Search:   pf.search,
+		Limit:    pf.limit,
+	}, true); err != nil {
+		return ghFallbackNative
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
@@ -1209,7 +1509,145 @@ func execGHView(ctx context.Context, pf ghParsedOpts, opts cliOptions, isPR bool
 		return rCode
 	}
 
-	includeComments := (len(jsonFields) == 0 && pf.bools["comments"]) || slices.Contains(jsonFields, "comments")
+	var res githubapi.PRListResult
+	code := callGHGateway(ctx, opts, githubapi.PRList, githubapi.PRListInput{
+		Repo:     repo,
+		State:    state,
+		Head:     pf.head,
+		Base:     pf.base,
+		Author:   pf.author,
+		Assignee: pf.assignee,
+		Labels:   pf.labels,
+		Draft:    pf.draftNil,
+		Search:   pf.search,
+		Limit:    pf.limit,
+		Fields:   pf.resolvedJSON,
+	}, &res)
+	if code != exitOK {
+		return code
+	}
+
+	if len(pf.resolvedJSON) > 0 {
+		encoded, err := renderPRListJSON(res.PullRequests, pf.resolvedJSON)
+		if err != nil {
+			fmt.Fprintf(opts.stderr, "gw gh: encode JSON: %s\n", gwclient.SanitizeDisplayText(err.Error()))
+			return exitGHError
+		}
+		if !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh pr list", encoded, "") {
+			return exitGHError
+		}
+		return exitOK
+	}
+
+	ioState := detectGHIO(opts)
+	hasFilters := state != "open" || len(pf.labels) > 0 ||
+		pf.assignee != "" || pf.author != "" ||
+		pf.base != "" || pf.head != "" || pf.search != ""
+	if len(res.PullRequests) == 0 {
+		if ioState.stdoutTTY {
+			fmt.Fprintln(opts.stderr, ghListNoResultsMessage(repo, "pull request", hasFilters))
+		}
+		return exitOK
+	}
+
+	text := renderPRListOutput(res.PullRequests, res.TotalCount, repo, hasFilters, ghNow(opts), ioState)
+	if text != "" && !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh pr list", []byte(text), "") {
+		return exitGHError
+	}
+	return exitOK
+}
+
+func execGHIssueList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+	// cli/cli v2.46.0 pkg/cmd/issue/list/list.go#L81-L94, L134
+	if len(pf.positional) > 0 || pf.limit < 1 || pf.limit > 100 {
+		return ghFallbackNative
+	}
+
+	state := strings.ToLower(pf.state)
+	owner, repoName, slug := filterValidationTarget(pf)
+	if _, _, _, _, err := githubpolicy.ValidateListFilters(owner, repoName, slug, githubpolicy.ListFilters{
+		State:     state,
+		Author:    pf.author,
+		Assignee:  pf.assignee,
+		Labels:    pf.labels,
+		Milestone: pf.milestone,
+		Mention:   pf.mention,
+		Search:    pf.search,
+		Limit:     pf.limit,
+	}, false); err != nil {
+		return ghFallbackNative
+	}
+
+	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
+	if rCode != exitOK {
+		return rCode
+	}
+
+	reqFields := pf.resolvedJSON
+	if len(reqFields) == 0 {
+		reqFields = []string{"number", "title", "url", "state", "updatedAt", "labels", "stateReason"}
+	}
+
+	var res githubapi.IssueListResult
+	code := callGHGateway(ctx, opts, githubapi.IssueList, githubapi.IssueListInput{
+		Repo:      repo,
+		State:     state,
+		Author:    pf.author,
+		Assignee:  pf.assignee,
+		Labels:    pf.labels,
+		Milestone: pf.milestone,
+		Mention:   pf.mention,
+		Search:    pf.search,
+		Limit:     pf.limit,
+		Fields:    reqFields,
+	}, &res)
+	if code != exitOK {
+		return code
+	}
+
+	if len(pf.resolvedJSON) > 0 {
+		encoded, err := renderIssueListJSON(res.Issues, pf.resolvedJSON)
+		if err != nil {
+			fmt.Fprintf(opts.stderr, "gw gh: encode JSON: %s\n", gwclient.SanitizeDisplayText(err.Error()))
+			return exitGHError
+		}
+		if !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh issue list", encoded, "") {
+			return exitGHError
+		}
+		return exitOK
+	}
+
+	ioState := detectGHIO(opts)
+	hasFilters := state != "open" || len(pf.labels) > 0 ||
+		pf.assignee != "" || pf.author != "" ||
+		pf.mention != "" || pf.milestone != "" || pf.search != ""
+	if len(res.Issues) == 0 {
+		if ioState.stdoutTTY {
+			fmt.Fprintln(opts.stderr, ghListNoResultsMessage(repo, "issue", hasFilters))
+		}
+		return exitOK
+	}
+
+	text := renderIssueListOutput(res.Issues, res.TotalCount, repo, hasFilters, ghNow(opts), ioState)
+	if text != "" && !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh issue list", []byte(text), "") {
+		return exitGHError
+	}
+	return exitOK
+}
+
+func execGHView(ctx context.Context, pf *ghCommandFlags, opts cliOptions, isPR bool) int {
+	num, ok := parseGHItemNumber(pf.positional)
+	if !ok {
+		return ghFallbackNative
+	}
+
+	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
+	if rCode != exitOK {
+		return rCode
+	}
+
+	jsonFields := pf.resolvedJSON
+	includeComments := (len(jsonFields) == 0 && pf.comments) || slices.Contains(jsonFields, "comments")
 	in := githubapi.ViewInput{
 		Repo:            repo,
 		Number:          num,
@@ -1229,7 +1667,7 @@ func execGHView(ctx context.Context, pf ghParsedOpts, opts cliOptions, isPR bool
 				return exitGHError
 			}
 			out = encoded
-		} else if pf.bools["comments"] {
+		} else if pf.comments {
 			out = []byte(renderCommentsText(res.Comments, res.Reviews))
 		} else {
 			out = []byte(renderPRViewText(&res))
@@ -1252,7 +1690,7 @@ func execGHView(ctx context.Context, pf ghParsedOpts, opts cliOptions, isPR bool
 			return exitGHError
 		}
 		out = encoded
-	} else if pf.bools["comments"] {
+	} else if pf.comments {
 		out = []byte(renderCommentsText(res.Comments, nil))
 	} else {
 		out = []byte(renderIssueViewText(&res))
@@ -1263,40 +1701,149 @@ func execGHView(ctx context.Context, pf ghParsedOpts, opts cliOptions, isPR bool
 	return exitOK
 }
 
-func execGHPREdit(ctx context.Context, pf ghParsedOpts, opts cliOptions) int {
-	num, errMsg, ok := parsePositiveItemNumber(pf.positional, "pull request")
+func execGHPRChecks(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+	num, ok := parseGHItemNumber(pf.positional)
 	if !ok {
-		fmt.Fprintln(opts.stderr, errMsg)
+		return ghFallbackNative
+	}
+
+	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
+	if rCode != exitOK {
+		return rCode
+	}
+
+	var res githubapi.PRViewResult
+	if code := callGHGateway(ctx, opts, githubapi.PRView, githubapi.ViewInput{
+		Repo:            repo,
+		Number:          num,
+		IncludeComments: false,
+	}, &res); code != exitOK {
+		return code
+	}
+
+	if len(res.StatusCheckRollup) == 0 {
+		fmt.Fprintf(opts.stderr, "no checks reported on the '%s' branch\n", gwclient.SanitizeDisplayText(res.HeadRefName))
 		return exitGHError
 	}
 
-	body, hasBody, bCode := readGHBodyInput(ctx, pf, false, opts)
-	if bCode != exitOK {
-		return bCode
-	}
-	hasTitle := pf.stringSet["title"]
-	if !hasTitle && !hasBody {
-		fmt.Fprintln(opts.stderr, "--title or --body/--body-file required when not running interactively")
+	ioState := detectGHIO(opts)
+	checks, counts := aggregateGHPRChecks(res.StatusCheckRollup)
+	out := renderPRChecksOutput(checks, counts, ioState)
+	if out != "" && !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh pr checks", []byte(out), "") {
 		return exitGHError
+	}
+	if counts.failed > 0 {
+		return exitGHError
+	}
+	if counts.pending > 0 {
+		return exitGHPending
+	}
+	return exitOK
+}
+
+func execGHPRDiff(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+	// cli/cli v2.46.0 pkg/cmd/pr/diff/diff.go#L65-L83: `StringEnumFlag` validates
+	// case-insensitively during pflag.Parse, and RunE then checks an exact
+	// lowercase switch (`"always"`, `"auto"`, `"never"`).
+	switch pf.color {
+	case "always", "never", "auto":
+	default:
+		return ghFallbackNative
+	}
+
+	num, ok := parseGHItemNumber(pf.positional)
+	if !ok {
+		return ghFallbackNative
+	}
+
+	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
+	if rCode != exitOK {
+		return rCode
+	}
+
+	var res githubapi.PRDiffResult
+	if code := callGHGateway(ctx, opts, githubapi.PRDiff, githubapi.PRDiffInput{
+		Repo:   repo,
+		Number: num,
+	}, &res); code != exitOK {
+		return code
+	}
+
+	var raw []byte
+	if res.Diff != nil {
+		raw = []byte(*res.Diff)
+	} else {
+		raw = res.DiffBase64
+	}
+	if len(raw) == 0 {
+		return exitOK
+	}
+	if gwclient.ScrubSecrets(string(raw)) != string(raw) {
+		fmt.Fprintln(opts.stderr, "gw gh pr diff: diff contains credentials and cannot be emitted")
+		return exitGHError
+	}
+
+	ioState := detectGHIO(opts)
+	out := raw
+	if ioState.stdoutTTY {
+		out = sanitizeDiffForTTY(out)
+	}
+	if pf.nameOnly {
+		names := extractGHDiffChangedFileNames(out)
+		if len(names) > 0 && !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh pr diff", names, "") {
+			return exitGHError
+		}
+		return exitOK
+	}
+	useColor := pf.color == "always" || (pf.color == "auto" && ioState.cs.enabled)
+	if useColor {
+		out = colorizeGHDiff(out)
+	}
+	if !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh pr diff", out, "") {
+		return exitGHError
+	}
+	return exitOK
+}
+
+func execGHPREdit(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+	// cli/cli v2.46.0 pkg/cmd/pr/edit/edit.go#L72-L128
+	num, ok := parseGHItemNumber(pf.positional)
+	if !ok {
+		return ghFallbackNative
+	}
+
+	hasTitle := pf.changed("title")
+	bodyProvided := pf.changed("body")
+	bodyFileProvided := pf.bodyFile != ""
+	if bodyProvided && bodyFileProvided {
+		return ghFallbackNative
+	}
+	if !hasTitle && !bodyProvided && !bodyFileProvided {
+		return ghFallbackNative
 	}
 
 	var titlePtr *string
 	if hasTitle {
-		t := pf.strings["title"]
+		t := pf.title
 		if !isValidGHTitle(t) {
 			fmt.Fprintln(opts.stderr, "gw gh: --title must be non-empty, at most 1024 bytes, and free of control characters")
 			return exitGHError
 		}
 		titlePtr = &t
 	}
-	var bodyPtr *string
-	if hasBody {
-		bodyPtr = &body
-	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
 	if rCode != exitOK {
 		return rCode
+	}
+
+	body, hasBody, bCode := readGHBodyInput(ctx, pf, opts)
+	if bCode != exitOK {
+		return bCode
+	}
+	var bodyPtr *string
+	if hasBody {
+		bodyPtr = &body
 	}
 
 	var res githubapi.PRMutationResult
@@ -1317,11 +1864,65 @@ func execGHPREdit(ctx context.Context, pf ghParsedOpts, opts cliOptions) int {
 	return exitOK
 }
 
-func execGHPRSetState(ctx context.Context, pf ghParsedOpts, opts cliOptions, wantState string) int {
-	num, errMsg, ok := parsePositiveItemNumber(pf.positional, "pull request")
+func execGHPRReady(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+	num, ok := parseGHItemNumber(pf.positional)
 	if !ok {
-		fmt.Fprintln(opts.stderr, errMsg)
+		return ghFallbackNative
+	}
+
+	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
+	if rCode != exitOK {
+		return rCode
+	}
+
+	undo := pf.undo
+	ioState := detectGHIO(opts)
+	cleanRepo := gwclient.SanitizeDisplayText(repo)
+
+	var res githubapi.PRMutationResult
+	err := callGHGatewayErr(ctx, opts, githubapi.PREdit, githubapi.PREditInput{
+		Repo:   repo,
+		Number: num,
+		Draft:  &undo,
+	}, &res)
+	if err != nil {
+		var apiErr *gwclient.RemoteAPIError
+		if errors.As(err, &apiErr) && apiErr.Status == http.StatusConflict && apiErr.Code == "pr_closed" {
+			fmt.Fprintf(opts.stderr, "%s Pull request %s#%d is closed. Only draft pull requests can be marked as \"ready for review\"\n",
+				ioState.cs.failureIcon(), cleanRepo, num)
+			return exitGHError
+		}
+		return reportGHError(opts.stderr, err)
+	}
+
+	var writeErr error
+	if undo {
+		if res.Outcome == githubapi.StateUnchanged {
+			_, writeErr = fmt.Fprintf(opts.stderr, "%s Pull request %s#%d is already \"in draft\"\n",
+				ioState.cs.warningIcon(), cleanRepo, num)
+		} else {
+			_, writeErr = fmt.Fprintf(opts.stderr, "%s Pull request %s#%d is converted to \"draft\"\n",
+				ioState.cs.successIcon(), cleanRepo, num)
+		}
+	} else {
+		if res.Outcome == githubapi.StateUnchanged {
+			_, writeErr = fmt.Fprintf(opts.stderr, "%s Pull request %s#%d is already \"ready for review\"\n",
+				ioState.cs.warningIcon(), cleanRepo, num)
+		} else {
+			_, writeErr = fmt.Fprintf(opts.stderr, "%s Pull request %s#%d is marked as \"ready for review\"\n",
+				ioState.cs.successIcon(), cleanRepo, num)
+		}
+	}
+	if writeErr != nil {
 		return exitGHError
+	}
+	return exitOK
+}
+
+func execGHPRSetState(ctx context.Context, pf *ghCommandFlags, opts cliOptions, wantState string) int {
+	num, ok := parseGHItemNumber(pf.positional)
+	if !ok {
+		return ghFallbackNative
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
@@ -1339,28 +1940,29 @@ func execGHPRSetState(ctx context.Context, pf ghParsedOpts, opts cliOptions, wan
 		return code
 	}
 
+	ioState := detectGHIO(opts)
 	cleanRepo := gwclient.SanitizeDisplayText(repo)
 	cleanTitle := gwclient.SanitizeDisplayText(res.Title)
 	var writeErr error
 	switch res.Outcome {
 	case githubapi.StateMerged:
 		if wantState == "closed" {
-			fmt.Fprintf(opts.stderr, "X Pull request %s#%d (%s) can't be closed because it was already merged\n", cleanRepo, num, cleanTitle)
+			fmt.Fprintf(opts.stderr, "%s Pull request %s#%d (%s) can't be closed because it was already merged\n", ioState.cs.failureIcon(), cleanRepo, num, cleanTitle)
 		} else {
-			fmt.Fprintf(opts.stderr, "X Pull request %s#%d (%s) can't be reopened because it was already merged\n", cleanRepo, num, cleanTitle)
+			fmt.Fprintf(opts.stderr, "%s Pull request %s#%d (%s) can't be reopened because it was already merged\n", ioState.cs.failureIcon(), cleanRepo, num, cleanTitle)
 		}
 		return exitGHError
 	case githubapi.StateUnchanged:
 		if wantState == "closed" {
-			_, writeErr = fmt.Fprintf(opts.stderr, "! Pull request %s#%d (%s) is already closed\n", cleanRepo, num, cleanTitle)
+			_, writeErr = fmt.Fprintf(opts.stderr, "%s Pull request %s#%d (%s) is already closed\n", ioState.cs.warningIcon(), cleanRepo, num, cleanTitle)
 		} else {
-			_, writeErr = fmt.Fprintf(opts.stderr, "! Pull request %s#%d (%s) is already open\n", cleanRepo, num, cleanTitle)
+			_, writeErr = fmt.Fprintf(opts.stderr, "%s Pull request %s#%d (%s) is already open\n", ioState.cs.warningIcon(), cleanRepo, num, cleanTitle)
 		}
 	default:
 		if wantState == "closed" {
-			_, writeErr = fmt.Fprintf(opts.stderr, "✓ Closed pull request %s#%d (%s)\n", cleanRepo, num, cleanTitle)
+			_, writeErr = fmt.Fprintf(opts.stderr, "%s Closed pull request %s#%d (%s)\n", ioState.cs.successIcon(), cleanRepo, num, cleanTitle)
 		} else {
-			_, writeErr = fmt.Fprintf(opts.stderr, "✓ Reopened pull request %s#%d (%s)\n", cleanRepo, num, cleanTitle)
+			_, writeErr = fmt.Fprintf(opts.stderr, "%s Reopened pull request %s#%d (%s)\n", ioState.cs.successIcon(), cleanRepo, num, cleanTitle)
 		}
 	}
 	if writeErr != nil {
@@ -1369,38 +1971,38 @@ func execGHPRSetState(ctx context.Context, pf ghParsedOpts, opts cliOptions, wan
 	return exitOK
 }
 
-func execGHComment(ctx context.Context, pf ghParsedOpts, opts cliOptions, isPR bool) int {
-	kindName := "issue"
+func execGHComment(ctx context.Context, pf *ghCommandFlags, opts cliOptions, isPR bool) int {
+	// cli/cli v2.46.0 pkg/cmd/pr/shared/commentable.go#L51-L80
 	operation := githubapi.IssueComment
 	prefix := "gw gh issue comment"
 	if isPR {
-		kindName = "pull request"
 		operation = githubapi.PRComment
 		prefix = "gw gh pr comment"
 	}
 
-	num, errMsg, ok := parsePositiveItemNumber(pf.positional, kindName)
+	num, ok := parseGHItemNumber(pf.positional)
 	if !ok {
-		fmt.Fprintln(opts.stderr, errMsg)
-		return exitGHError
+		return ghFallbackNative
 	}
 
-	body, hasBody, bCode := readGHBodyInput(ctx, pf, false, opts)
-	if bCode != exitOK {
-		return bCode
-	}
-	if !hasBody {
-		fmt.Fprintln(opts.stderr, "flags required when not running interactively")
-		return exitGHError
-	}
-	if strings.TrimSpace(body) == "" {
-		fmt.Fprintln(opts.stderr, "comment body cannot be blank")
-		return exitGHError
+	hasBodyFlag := pf.changed("body")
+	hasFileFlag := pf.changed("body-file")
+	if (!hasBodyFlag && !hasFileFlag) || (hasBodyFlag && hasFileFlag) {
+		return ghFallbackNative
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
 	if rCode != exitOK {
 		return rCode
+	}
+
+	body, _, bCode := readGHBodyInput(ctx, pf, opts)
+	if bCode != exitOK {
+		return bCode
+	}
+	if strings.TrimSpace(body) == "" {
+		fmt.Fprintln(opts.stderr, "comment body cannot be blank")
+		return exitGHError
 	}
 
 	var res githubapi.CommentResult
@@ -1420,40 +2022,34 @@ func execGHComment(ctx context.Context, pf ghParsedOpts, opts cliOptions, isPR b
 	return exitOK
 }
 
-func execGHPRMerge(ctx context.Context, pf ghParsedOpts, opts cliOptions) int {
-	num, errMsg, ok := parsePositiveItemNumber(pf.positional, "pull request")
+func execGHPRMerge(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+	// cli/cli v2.46.0 pkg/cmd/pr/merge/merge.go#L95-L120
+	num, ok := parseGHItemNumber(pf.positional)
 	if !ok {
-		fmt.Fprintln(opts.stderr, errMsg)
-		return exitGHError
+		return ghFallbackNative
 	}
 
 	methods := 0
 	method := ""
-	if pf.bools["merge"] {
+	if pf.merge {
 		methods++
 		method = "merge"
 	}
-	if pf.bools["squash"] {
+	if pf.squash {
 		methods++
 		method = "squash"
 	}
-	if pf.bools["rebase"] {
+	if pf.rebase {
 		methods++
 		method = "rebase"
 	}
-	if methods == 0 {
-		fmt.Fprintln(opts.stderr, "--merge, --rebase, or --squash required when not running interactively")
-		return exitGHError
-	}
-	if methods > 1 {
-		fmt.Fprintln(opts.stderr, "only one of --merge, --rebase, or --squash can be enabled")
-		return exitGHError
+	if methods != 1 {
+		return ghFallbackNative
 	}
 
-	// Never fill expected head SHA from a view or local tracking ref (§5.1).
-	sha := pf.strings["match-head-commit"]
-	if !pf.stringSet["match-head-commit"] || !isValidHexSHA40(sha) {
-		fmt.Fprintln(opts.stderr, "gw gh pr merge: --match-head-commit <40-char-hex-sha> is required")
+	explicitSHA := pf.matchHead
+	if explicitSHA != "" && !isValidHexSHA40(explicitSHA) {
+		fmt.Fprintln(opts.stderr, "gw gh pr merge: --match-head-commit must be a 40-character hex commit SHA")
 		return exitGHError
 	}
 
@@ -1462,37 +2058,80 @@ func execGHPRMerge(ctx context.Context, pf ghParsedOpts, opts cliOptions) int {
 		return rCode
 	}
 
-	var res githubapi.PRMergeResult
-	return callGHGateway(ctx, opts, githubapi.PRMerge, githubapi.PRMergeInput{
+	if explicitSHA != "" {
+		var res githubapi.PRMergeResult
+		return callGHGateway(ctx, opts, githubapi.PRMerge, githubapi.PRMergeInput{
+			Repo:            repo,
+			Number:          num,
+			Method:          method,
+			ExpectedHeadSHA: explicitSHA,
+		}, &res)
+	}
+
+	// When --match-head-commit is omitted, fetch the PR's current headRefOid
+	// immediately before merging on the same gateway session so GitHub's atomic
+	// head check still guards against concurrent pushes after that read.
+	viewPayload, err := gwclient.EncodeGitHubRequest(githubapi.ViewInput{
+		Repo:            repo,
+		Number:          num,
+		IncludeComments: false,
+	})
+	if err != nil {
+		fmt.Fprintf(opts.stderr, "gw gh: %s\n", gwclient.SanitizeDisplayText(err.Error()))
+		return exitGHError
+	}
+	sess, err := gwclient.OpenGatewaySession(ctx, gwclient.SessionOptions{
+		Cwd:    opts.cwd,
+		Mode:   gwclient.CallModeWrapper,
+		Getenv: opts.getenv,
+		Now:    opts.nowFn,
+	})
+	if err != nil {
+		return reportGHError(opts.stderr, err)
+	}
+	defer sess.Close()
+
+	var viewRes githubapi.PRViewResult
+	if err := sess.CallGitHubRaw(ctx, githubapi.PRView, viewPayload, &viewRes); err != nil {
+		return reportGHError(opts.stderr, err)
+	}
+	if !isValidHexSHA40(viewRes.HeadRefOID) {
+		fmt.Fprintln(opts.stderr, "gw gh pr merge: could not determine pull request head commit SHA")
+		return exitGHError
+	}
+	mergePayload, err := gwclient.EncodeGitHubRequest(githubapi.PRMergeInput{
 		Repo:            repo,
 		Number:          num,
 		Method:          method,
-		ExpectedHeadSHA: sha,
-	}, &res)
+		ExpectedHeadSHA: viewRes.HeadRefOID,
+	})
+	if err != nil {
+		fmt.Fprintf(opts.stderr, "gw gh: %s\n", gwclient.SanitizeDisplayText(err.Error()))
+		return exitGHError
+	}
+	var res githubapi.PRMergeResult
+	if err := sess.CallGitHubRaw(ctx, githubapi.PRMerge, mergePayload, &res); err != nil {
+		return reportGHError(opts.stderr, err)
+	}
+	return exitOK
 }
 
-func execGHIssueCreate(ctx context.Context, pf ghParsedOpts, opts cliOptions) int {
+func execGHIssueCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+	// cli/cli v2.46.0 pkg/cmd/issue/create/create.go#L65, L72-L103
 	if len(pf.positional) > 0 {
-		fmt.Fprintf(opts.stderr, "accepts 0 arg(s), received %d\n", len(pf.positional))
-		return exitGHError
+		return ghFallbackNative
 	}
-	hasTitle := pf.stringSet["title"]
-	hasBodyFlag := pf.stringSet["body"] || pf.stringSet["body-file"]
-	if !hasTitle || !hasBodyFlag {
-		fmt.Fprintln(opts.stderr, "must provide `--title` and `--body` when not running interactively")
-		return exitGHError
+	hasTitle := pf.changed("title")
+	hasBody := pf.changed("body") || pf.bodyFile != ""
+	if !hasTitle || !hasBody {
+		return ghFallbackNative
 	}
-	title := pf.strings["title"]
-	if !isValidGHTitle(title) {
+	if !isValidGHTitle(pf.title) {
 		fmt.Fprintln(opts.stderr, "gw gh: --title must be non-empty, at most 1024 bytes, and free of control characters")
 		return exitGHError
 	}
-	body, _, bCode := readGHBodyInput(ctx, pf, true, opts)
-	if bCode != exitOK {
-		return bCode
-	}
 
-	labels := pf.slices["label"]
+	labels := pf.labels
 	if len(labels) > 100 {
 		fmt.Fprintln(opts.stderr, "gw gh: at most 100 labels may be specified")
 		return exitGHError
@@ -1509,10 +2148,15 @@ func execGHIssueCreate(ctx context.Context, pf ghParsedOpts, opts cliOptions) in
 		return rCode
 	}
 
+	body, _, bCode := readGHBodyInput(ctx, pf, opts)
+	if bCode != exitOK {
+		return bCode
+	}
+
 	var res githubapi.IssueMutationResult
 	code := callGHGateway(ctx, opts, githubapi.IssueCreate, githubapi.IssueCreateInput{
 		Repo:   repo,
-		Title:  title,
+		Title:  pf.title,
 		Body:   &body,
 		Labels: labels,
 	}, &res)
@@ -1527,24 +2171,25 @@ func execGHIssueCreate(ctx context.Context, pf ghParsedOpts, opts cliOptions) in
 	return exitOK
 }
 
-func execGHIssueSetState(ctx context.Context, pf ghParsedOpts, opts cliOptions, wantState string) int {
-	num, errMsg, ok := parsePositiveItemNumber(pf.positional, "issue")
+func execGHIssueSetState(ctx context.Context, pf *ghCommandFlags, opts cliOptions, wantState string) int {
+	num, ok := parseGHItemNumber(pf.positional)
 	if !ok {
-		fmt.Fprintln(opts.stderr, errMsg)
-		return exitGHError
+		return ghFallbackNative
 	}
 
+	// Match cli/cli v2.46.0 pkg/cmd/issue/close/close.go#L126-L134 verbatim:
+	// `StringEnumFlag` accepts `completed` and `not planned` case-insensitively
+	// while preserving the raw string, and `apiClose` maps only exact lowercase
+	// `"not planned"` to `NOT_PLANNED` and all other non-empty values (including
+	// `"Not Planned"` / `"NOT PLANNED"`) to `COMPLETED`.
 	var apiReason string
-	if wantState == "closed" && pf.stringSet["reason"] {
-		switch pf.strings["reason"] {
-		case "completed":
-			apiReason = "completed"
+	if wantState == "closed" {
+		switch pf.reason {
+		case "":
 		case "not planned":
 			apiReason = "not_planned"
 		default:
-			fmt.Fprintf(opts.stderr, "invalid argument %q for \"-r, --reason\" flag: valid values are {completed|not planned}\n",
-				gwclient.SanitizeDisplayText(pf.strings["reason"]))
-			return exitGHError
+			apiReason = "completed"
 		}
 	}
 
@@ -1564,19 +2209,20 @@ func execGHIssueSetState(ctx context.Context, pf ghParsedOpts, opts cliOptions, 
 		return code
 	}
 
+	ioState := detectGHIO(opts)
 	cleanRepo := gwclient.SanitizeDisplayText(repo)
 	cleanTitle := gwclient.SanitizeDisplayText(res.Title)
 	var writeErr error
 	if res.Outcome == githubapi.StateUnchanged {
 		if wantState == "closed" {
-			_, writeErr = fmt.Fprintf(opts.stderr, "! Issue %s#%d (%s) is already closed\n", cleanRepo, num, cleanTitle)
+			_, writeErr = fmt.Fprintf(opts.stderr, "%s Issue %s#%d (%s) is already closed\n", ioState.cs.warningIcon(), cleanRepo, num, cleanTitle)
 		} else {
-			_, writeErr = fmt.Fprintf(opts.stderr, "! Issue %s#%d (%s) is already open\n", cleanRepo, num, cleanTitle)
+			_, writeErr = fmt.Fprintf(opts.stderr, "%s Issue %s#%d (%s) is already open\n", ioState.cs.warningIcon(), cleanRepo, num, cleanTitle)
 		}
 	} else if wantState == "closed" {
-		_, writeErr = fmt.Fprintf(opts.stderr, "✓ Closed issue %s#%d (%s)\n", cleanRepo, num, cleanTitle)
+		_, writeErr = fmt.Fprintf(opts.stderr, "%s Closed issue %s#%d (%s)\n", ioState.cs.successIcon(), cleanRepo, num, cleanTitle)
 	} else {
-		_, writeErr = fmt.Fprintf(opts.stderr, "✓ Reopened issue %s#%d (%s)\n", cleanRepo, num, cleanTitle)
+		_, writeErr = fmt.Fprintf(opts.stderr, "%s Reopened issue %s#%d (%s)\n", ioState.cs.successIcon(), cleanRepo, num, cleanTitle)
 	}
 	if writeErr != nil {
 		return exitGHError
@@ -1584,66 +2230,25 @@ func execGHIssueSetState(ctx context.Context, pf ghParsedOpts, opts cliOptions, 
 	return exitOK
 }
 
-func execGHRunList(ctx context.Context, pf ghParsedOpts, opts cliOptions) int {
-	if len(pf.positional) > 0 {
-		fmt.Fprintf(opts.stderr, "accepts 0 arg(s), received %d\n", len(pf.positional))
-		return exitGHError
+func execGHRunList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+	// cli/cli v2.46.0 pkg/cmd/run/list/list.go#L52-L67, L105 (forwards `opts.Status`
+	// verbatim without lowercasing).
+	if len(pf.positional) > 0 || pf.limit <= 0 || pf.limit > 100 {
+		return ghFallbackNative
 	}
 
-	var jsonFields []string
-	if pf.stringSet["json"] {
-		fields, errMsg, ok := parseJSONFieldList(pf.slices["json"], true, runListJSONFields)
-		if !ok {
-			fmt.Fprint(opts.stderr, errMsg)
-			return exitGHError
-		}
-		jsonFields = fields
-	}
-
-	limit := 20
-	if pf.stringSet["limit"] {
-		parsedLimit, err := strconv.ParseInt(pf.strings["limit"], 0, 32)
-		if err != nil {
-			fmt.Fprintf(opts.stderr, "invalid argument %q for \"-L, --limit\" flag: %s\n",
-				gwclient.SanitizeDisplayText(pf.strings["limit"]), gwclient.SanitizeDisplayText(err.Error()))
-			return exitGHError
-		}
-		n := int(parsedLimit)
-		if n <= 0 {
-			fmt.Fprintf(opts.stderr, "invalid limit: %d\n", n)
-			return exitGHError
-		}
-		if n > 100 {
-			fmt.Fprintf(opts.stderr, "invalid limit: %d (maximum 100)\n", n)
-			return exitGHError
-		}
-		limit = n
-	}
-
-	status := ""
-	if pf.stringSet["status"] {
-		rawStatus := pf.strings["status"]
-		matched := ""
-		for _, candidate := range validGHRunStatuses {
-			if strings.EqualFold(rawStatus, candidate) {
-				matched = candidate
-				break
-			}
-		}
-		if matched == "" {
-			fmt.Fprintf(opts.stderr, "invalid argument %q for \"-s, --status\" flag: valid values are {%s}\n",
-				gwclient.SanitizeDisplayText(rawStatus), strings.Join(validGHRunStatuses, "|"))
-			return exitGHError
-		}
-		status = matched
-	}
-
-	for _, flagName := range []string{"branch", "commit", "created", "event", "user", "workflow"} {
-		v := pf.strings[flagName]
-		if len(v) > 256 || !utf8.ValidString(v) || strings.IndexFunc(v, unicode.IsControl) >= 0 {
-			fmt.Fprintf(opts.stderr, "gw gh: invalid --%s filter value\n", flagName)
-			return exitGHError
-		}
+	owner, repoName, _ := filterValidationTarget(pf)
+	if err := githubpolicy.ValidateCIRunsFilters(owner, repoName, githubapi.CIRunsInput{
+		Branch:   pf.branch,
+		Event:    pf.event,
+		Status:   pf.status,
+		Workflow: pf.workflow,
+		Actor:    pf.user,
+		Created:  pf.created,
+		Commit:   pf.commit,
+		Limit:    pf.limit,
+	}); err != nil {
+		return ghFallbackNative
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
@@ -1654,21 +2259,21 @@ func execGHRunList(ctx context.Context, pf ghParsedOpts, opts cliOptions) int {
 	var res githubapi.CIRunsResult
 	code := callGHGateway(ctx, opts, githubapi.CIRuns, githubapi.CIRunsInput{
 		Repo:     repo,
-		Branch:   pf.strings["branch"],
-		Event:    pf.strings["event"],
-		Status:   status,
-		Workflow: pf.strings["workflow"],
-		Actor:    pf.strings["user"],
-		Created:  pf.strings["created"],
-		Commit:   pf.strings["commit"],
-		Limit:    limit,
+		Branch:   pf.branch,
+		Event:    pf.event,
+		Status:   pf.status,
+		Workflow: pf.workflow,
+		Actor:    pf.user,
+		Created:  pf.created,
+		Commit:   pf.commit,
+		Limit:    pf.limit,
 	}, &res)
 	if code != exitOK {
 		return code
 	}
 
-	if len(jsonFields) > 0 {
-		encoded, err := renderRunListJSON(res.Runs, jsonFields)
+	if len(pf.resolvedJSON) > 0 {
+		encoded, err := renderRunListJSON(res.Runs, pf.resolvedJSON)
 		if err != nil {
 			fmt.Fprintf(opts.stderr, "gw gh: encode JSON: %s\n", gwclient.SanitizeDisplayText(err.Error()))
 			return exitGHError
@@ -1679,30 +2284,48 @@ func execGHRunList(ctx context.Context, pf ghParsedOpts, opts cliOptions) int {
 		return exitOK
 	}
 
-	now := time.Now().UTC()
-	if opts.nowFn != nil {
-		now = opts.nowFn().UTC()
+	ioState := detectGHIO(opts)
+	if len(res.Runs) == 0 {
+		if ioState.stdoutTTY {
+			fmt.Fprintln(opts.stderr, "no runs found")
+		}
+		return exitOK
 	}
-	text := renderRunListText(res.Runs, now)
+
+	text := renderRunListOutput(res.Runs, ghNow(opts), ioState)
 	if text != "" && !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh run list", []byte(text), "") {
 		return exitGHError
 	}
 	return exitOK
 }
 
-func execGHRunRerun(ctx context.Context, pf ghParsedOpts, opts cliOptions) int {
-	if len(pf.positional) == 0 {
-		fmt.Fprintln(opts.stderr, "`<run-id>` required when not running interactively")
-		return exitGHError
+func execGHRunView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+	// cli/cli v2.46.0 pkg/cmd/run/view/view.go#L105, L129-L154
+	if len(pf.positional) > 1 || pf.attempt > math.MaxInt32 {
+		return ghFallbackNative
 	}
-	if len(pf.positional) > 1 {
-		fmt.Fprintf(opts.stderr, "accepts 1 arg(s), received %d\n", len(pf.positional))
-		return exitGHError
+
+	hasJob := pf.job != ""
+	if len(pf.positional) == 0 && !hasJob {
+		return ghFallbackNative
 	}
-	runID, ok := parsePositiveInt64ID(pf.positional[0])
-	if !ok {
-		fmt.Fprintln(opts.stderr, "gw gh run rerun: <run-id> must be a positive integer")
-		return exitGHError
+	if pf.log && pf.logFailed {
+		return ghFallbackNative
+	}
+
+	var runID, jobID int64
+	if hasJob {
+		id, ok := parsePositiveInt64ID(pf.job)
+		if !ok {
+			return ghFallbackNative
+		}
+		jobID = id
+	} else {
+		id, ok := parsePositiveInt64ID(pf.positional[0])
+		if !ok {
+			return ghFallbackNative
+		}
+		runID = id
 	}
 
 	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
@@ -1710,97 +2333,182 @@ func execGHRunRerun(ctx context.Context, pf ghParsedOpts, opts cliOptions) int {
 		return rCode
 	}
 
-	var res githubapi.CIRerunResult
-	return callGHGateway(ctx, opts, githubapi.CIRerun, githubapi.CIRerunInput{
-		Repo:  repo,
-		RunID: runID,
-	}, &res)
-}
-
-func printCILogUsage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: gw ci-log (--run <run_id> | --job <job_id>) [-R <[HOST/]OWNER/REPO>]")
-	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Fetch a bounded failed-job log excerpt for a GitHub Actions workflow run,")
-	fmt.Fprintln(w, "or a bounded log excerpt for a single job, through the gateway.")
-	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Exits 0 when the complete excerpt is returned, 1 if the excerpt or failed-job")
-	fmt.Fprintln(w, "count was truncated (writing an explicit truncation notice to stderr) or on")
-	fmt.Fprintln(w, "operational failure, 2 on invalid usage, and 4 when a github:read grant is missing.")
-	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Options:")
-	fmt.Fprintln(w, "      --run <run_id>             Workflow run ID (mutually exclusive with --job)")
-	fmt.Fprintln(w, "      --job <job_id>             Workflow job ID (mutually exclusive with --run)")
-	fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
-}
-
-func runCILog(ctx context.Context, args []string, opts cliOptions) int {
-	pf, pErr := parseGHCommandFlags(args, []ghOptSpec{
-		{long: "repo", short: 'R', kind: ghOptString},
-		{long: "run", kind: ghOptString},
-		{long: "job", kind: ghOptString},
-	})
-	if pErr != nil {
-		fmt.Fprintln(opts.stderr, "gw ci-log: invalid flags; run \"gw ci-log --help\" for usage")
-		return exitUsage
+	ioState := detectGHIO(opts)
+	attempt := int(pf.attempt)
+	if hasJob && len(pf.positional) > 0 && pf.positional[0] != "" && ioState.canPrompt {
+		fmt.Fprintf(opts.stderr, "%s both run and job IDs specified; ignoring run ID\n", ioState.cs.warningIcon())
 	}
-	if pf.help {
-		var buf bytes.Buffer
-		printCILogUsage(&buf)
-		if !writeCheckedOutput(opts.stdout, opts.stderr, "gw ci-log", buf.Bytes(), "") {
-			return exitError
+
+	jsonFields := pf.resolvedJSON
+	if len(jsonFields) > 0 {
+		var res githubapi.CIRunViewResult
+		code := callGHGateway(ctx, opts, githubapi.CIRunView, githubapi.CIRunViewInput{
+			Repo:         repo,
+			RunID:        runID,
+			JobID:        jobID,
+			Attempt:      attempt,
+			MetadataOnly: !slices.Contains(jsonFields, "jobs"),
+		}, &res)
+		if code != exitOK {
+			return code
+		}
+		encoded, err := renderRunViewJSON(&res, jsonFields)
+		if err != nil {
+			fmt.Fprintf(opts.stderr, "gw gh: encode JSON: %s\n", gwclient.SanitizeDisplayText(err.Error()))
+			return exitGHError
+		}
+		if !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh run view", encoded, "") {
+			return exitGHError
 		}
 		return exitOK
 	}
-	if len(pf.positional) > 0 {
-		fmt.Fprintln(opts.stderr, "gw ci-log: unexpected positional argument; run \"gw ci-log --help\" for usage")
-		return exitUsage
+
+	if pf.log || pf.logFailed {
+		var res githubapi.CILogResult
+		err := callGHGatewayErr(ctx, opts, githubapi.CILog, githubapi.CILogInput{
+			Repo:       repo,
+			RunID:      runID,
+			JobID:      jobID,
+			Attempt:    attempt,
+			FailedOnly: pf.logFailed,
+			StepLogs:   true,
+		}, &res)
+		if err != nil {
+			var apiErr *gwclient.RemoteAPIError
+			if errors.As(err, &apiErr) {
+				if apiErr.Code == "job_in_progress" && jobID > 0 {
+					fmt.Fprintf(opts.stderr, "job %d is still in progress; logs will be available when it is complete\n", jobID)
+					return exitGHError
+				}
+				if apiErr.Code == "run_in_progress" {
+					msgRunID := runID
+					if msgRunID == 0 && jobID > 0 {
+						var meta githubapi.CIRunViewResult
+						if callGHGatewayErr(ctx, opts, githubapi.CIRunView, githubapi.CIRunViewInput{
+							Repo:         repo,
+							JobID:        jobID,
+							MetadataOnly: true,
+						}, &meta) == nil {
+							msgRunID = meta.Run.ID
+						}
+					}
+					if msgRunID > 0 {
+						fmt.Fprintf(opts.stderr, "run %d is still in progress; logs will be available when it is complete\n", msgRunID)
+						return exitGHError
+					}
+				}
+			}
+			return reportGHError(opts.stderr, err)
+		}
+
+		cleaned := gwclient.SanitizeMultilineDisplayText(res.Excerpt)
+		if cleaned != "" && !strings.HasSuffix(cleaned, "\n") {
+			cleaned += "\n"
+		}
+		if cleaned != "" && !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh run view", []byte(cleaned), "") {
+			return exitGHError
+		}
+		if res.Truncated {
+			fmt.Fprintln(opts.stderr, "gw gh: log output truncated to 256 KiB gateway limit")
+		}
+		return exitOK
 	}
 
-	hasRun := pf.stringSet["run"]
-	hasJob := pf.stringSet["job"]
-	if hasRun == hasJob {
-		fmt.Fprintln(opts.stderr, "gw ci-log: specify exactly one of --run <run_id> or --job <job_id>; run \"gw ci-log --help\" for usage")
-		return exitUsage
+	var res githubapi.CIRunViewResult
+	if code := callGHGateway(ctx, opts, githubapi.CIRunView, githubapi.CIRunViewInput{
+		Repo:           repo,
+		RunID:          runID,
+		JobID:          jobID,
+		Attempt:        attempt,
+		IncludeDetails: true,
+	}, &res); code != exitOK {
+		return code
 	}
 
-	var runID, jobID int64
-	if hasRun {
-		id, ok := parsePositiveInt64ID(pf.strings["run"])
-		if !ok {
-			fmt.Fprintln(opts.stderr, "gw ci-log: --run requires a positive integer ID")
-			return exitUsage
-		}
-		runID = id
-	} else {
-		id, ok := parsePositiveInt64ID(pf.strings["job"])
-		if !ok {
-			fmt.Fprintln(opts.stderr, "gw ci-log: --job requires a positive integer ID")
-			return exitUsage
-		}
-		jobID = id
+	out, failed := renderRunViewSummary(&res, repo, attempt, jobID > 0, pf.verbose, ghNow(opts), ioState.cs)
+	if out != "" && !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh run view", []byte(out), "") {
+		return exitGHError
+	}
+	if pf.exitStatus && failed {
+		return exitGHError
+	}
+	return exitOK
+}
+
+func execGHRunRerun(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+	// cli/cli v2.46.0 pkg/cmd/run/rerun/rerun.go#L56-L74
+	if len(pf.positional) != 1 {
+		return ghFallbackNative
+	}
+	runID, ok := parsePositiveInt64ID(pf.positional[0])
+	if !ok {
+		return ghFallbackNative
 	}
 
-	repo, err := gwclient.ResolveGitHubRepo(ctx, opts.cwd, pf.strings["repo"], pf.stringSet["repo"], opts.getenv)
-	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			fmt.Fprintln(opts.stderr, "gw ci-log: interrupted")
-			return exitError
-		}
-		fmt.Fprintf(opts.stderr, "gw ci-log: %s\n", gwclient.SanitizeDisplayText(err.Error()))
-		if errors.Is(err, gwclient.ErrRepoSelection) {
-			return exitUsage
-		}
-		return exitError
+	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
+	if rCode != exitOK {
+		return rCode
 	}
 
-	payload, err := gwclient.EncodeGitHubRequest(githubapi.CILogInput{
-		Repo:  repo,
-		RunID: runID,
-		JobID: jobID,
+	onlyFailed := pf.failed
+	var res githubapi.CIRerunResult
+	if code := callGHGateway(ctx, opts, githubapi.CIRerun, githubapi.CIRerunInput{
+		Repo:       repo,
+		RunID:      runID,
+		FailedOnly: onlyFailed,
+	}, &res); code != exitOK {
+		return code
+	}
+
+	ioState := detectGHIO(opts)
+	if ioState.stdoutTTY {
+		onlyFailedMsg := ""
+		if onlyFailed {
+			onlyFailedMsg = "(failed jobs) "
+		}
+		line := fmt.Sprintf("%s Requested rerun %sof run %s\n",
+			ioState.cs.successIcon(),
+			onlyFailedMsg,
+			ioState.cs.cyan(strconv.FormatInt(runID, 10)))
+		if !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh run rerun", []byte(line), "rerun was requested on GitHub") {
+			return exitGHError
+		}
+	}
+	return exitOK
+}
+
+func execGHRunWatch(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+	// cli/cli v2.46.0 pkg/cmd/run/watch/watch.go#L61-L81, L146
+	if len(pf.positional) != 1 {
+		return ghFallbackNative
+	}
+	if pf.interval <= 0 {
+		fmt.Fprintln(opts.stderr, "interval cannot be zero or negative")
+		return exitGHError
+	}
+	if int64(pf.interval) > math.MaxInt64/int64(time.Second) {
+		return ghFallbackNative
+	}
+
+	runID, ok := parsePositiveInt64ID(pf.positional[0])
+	if !ok {
+		return ghFallbackNative
+	}
+
+	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
+	if rCode != exitOK {
+		return rCode
+	}
+
+	payload, err := gwclient.EncodeGitHubRequest(githubapi.CIRunViewInput{
+		Repo:             repo,
+		RunID:            runID,
+		IncludeDetails:   true,
+		ExcludeArtifacts: true,
 	})
 	if err != nil {
-		fmt.Fprintf(opts.stderr, "gw ci-log: %s\n", gwclient.SanitizeDisplayText(err.Error()))
-		return exitError
+		fmt.Fprintf(opts.stderr, "gw gh: %s\n", gwclient.SanitizeDisplayText(err.Error()))
+		return exitGHError
 	}
 
 	sess, err := gwclient.OpenGatewaySession(ctx, gwclient.SessionOptions{
@@ -1810,38 +2518,182 @@ func runCILog(ctx context.Context, args []string, opts cliOptions) int {
 		Now:    opts.nowFn,
 	})
 	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			fmt.Fprintln(opts.stderr, "gw ci-log: interrupted")
-			return exitError
-		}
-		fmt.Fprintf(opts.stderr, "gw ci-log: %s\n", gwclient.SanitizeDisplayText(err.Error()))
-		return exitError
+		return reportGHError(opts.stderr, err)
 	}
 	defer sess.Close()
 
-	var res githubapi.CILogResult
-	if err := sess.CallGitHubRaw(ctx, githubapi.CILog, payload, &res); err != nil {
-		if errors.Is(err, context.Canceled) {
-			fmt.Fprintln(opts.stderr, "gw ci-log: interrupted")
-			return exitError
-		}
-		fmt.Fprintf(opts.stderr, "gw ci-log: %s\n", gwclient.FormatGitHubAPIError(err))
-		if gwclient.IsMissingGrantError(err) {
-			return exitMissingGrant
-		}
-		return exitError
+	var res githubapi.CIRunViewResult
+	if err := sess.CallGitHubRaw(ctx, githubapi.CIRunView, payload, &res); err != nil {
+		return reportGHError(opts.stderr, err)
 	}
 
-	cleaned := gwclient.SanitizeMultilineDisplayText(res.Excerpt)
-	if cleaned != "" && !strings.HasSuffix(cleaned, "\n") {
-		cleaned += "\n"
+	ioState := detectGHIO(opts)
+	if strings.EqualFold(res.Run.Status, "completed") {
+		wfName := gwclient.SanitizeDisplayText(res.Run.WorkflowName)
+		conc := gwclient.SanitizeDisplayText(res.Run.Conclusion)
+		line := fmt.Sprintf("Run %s (%s) has already completed with '%s'\n",
+			ioState.cs.bold(wfName),
+			ioState.cs.cyan(strconv.FormatInt(res.Run.ID, 10)),
+			conc)
+		if !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh run watch", []byte(line), "") {
+			return exitGHError
+		}
+		if pf.exitStatus && res.Run.Conclusion != "success" {
+			return exitGHError
+		}
+		return exitOK
 	}
-	if cleaned != "" && !writeCheckedOutput(opts.stdout, opts.stderr, "gw ci-log", []byte(cleaned), "") {
-		return exitError
+
+	intervalSec := pf.interval
+	pollDuration := time.Duration(intervalSec) * time.Second
+	altActive := false
+	stopAlt := func() {
+		if altActive {
+			_, _ = io.WriteString(opts.stdout, "\x1b[?1049l")
+			altActive = false
+		}
 	}
-	if res.Truncated {
-		fmt.Fprintln(opts.stderr, "gw ci-log: log excerpt truncated")
-		return exitError
+	if ioState.altScreen {
+		if _, wErr := io.WriteString(opts.stdout, "\x1b[?1049h"); wErr != nil {
+			fmt.Fprintf(opts.stderr, "gw gh run watch: write output: %s\n", gwclient.SanitizeDisplayText(wErr.Error()))
+			return exitGHError
+		}
+		altActive = true
+	}
+	defer stopAlt()
+
+	maxPolls := max(maxGHWatchPolls, 1)
+	polls := 0
+	for !strings.EqualFold(res.Run.Status, "completed") {
+		var screen bytes.Buffer
+		if altActive {
+			screen.WriteString("\x1b[0;0H\x1b[J")
+		}
+		fmt.Fprintf(&screen, "%s\n\n", ioState.cs.bold(fmt.Sprintf("Refreshing run status every %d seconds. Press Ctrl+C to quit.", intervalSec)))
+		screen.WriteString(renderRunWatchFrame(&res, repo, ghNow(opts), ioState.cs))
+		if !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh run watch", screen.Bytes(), "") {
+			stopAlt()
+			return exitGHError
+		}
+
+		polls++
+		if polls >= maxPolls {
+			stopAlt()
+			fmt.Fprintf(opts.stderr, "gw gh run watch: exceeded maximum %d status polls\n", maxPolls)
+			return exitGHError
+		}
+
+		waitDur := max(pollDuration, time.Second)
+		timer := time.NewTimer(waitDur)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			stopAlt()
+			fmt.Fprintln(opts.stderr, "gw gh: canceled")
+			return exitGHCancel
+		case <-timer.C:
+		}
+
+		res = githubapi.CIRunViewResult{}
+		if err := sess.CallGitHubRaw(ctx, githubapi.CIRunView, payload, &res); err != nil {
+			stopAlt()
+			return reportGHError(opts.stderr, err)
+		}
+	}
+
+	stopAlt()
+	finalBuf := bytes.NewBufferString(renderRunWatchFrame(&res, repo, ghNow(opts), ioState.cs))
+	if ioState.stdoutTTY {
+		sym, symColor := ghRunSymbol(ioState.cs, res.Run.Status, res.Run.Conclusion)
+		wfName := gwclient.SanitizeDisplayText(res.Run.WorkflowName)
+		conc := gwclient.SanitizeDisplayText(res.Run.Conclusion)
+		fmt.Fprintf(finalBuf, "\n%s Run %s (%s) completed with '%s'\n",
+			symColor(sym),
+			ioState.cs.bold(wfName),
+			ioState.cs.cyan(strconv.FormatInt(res.Run.ID, 10)),
+			conc)
+	}
+	if !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh run watch", finalBuf.Bytes(), "") {
+		return exitGHError
+	}
+	if pf.exitStatus && res.Run.Conclusion != "success" {
+		return exitGHError
+	}
+	return exitOK
+}
+
+func execGHRepoView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+	// cli/cli v2.46.0 pkg/cmd/repo/view/view.go#L55, L80-L160
+	if len(pf.positional) > 1 {
+		return ghFallbackNative
+	}
+
+	jsonFields := pf.resolvedJSON
+	if len(jsonFields) == 0 && pf.branch != "" {
+		owner, repoName, _ := filterValidationTarget(pf)
+		if githubpolicy.ValidateBranchName(owner, repoName, pf.branch) != nil {
+			return ghFallbackNative
+		}
+	}
+
+	var repo string
+	if len(pf.positional) == 1 {
+		rawArg := pf.positional[0]
+		// Bare `<repo>` without `OWNER/` requires resolving the viewer's own login;
+		// delegate that form to native `gh`.
+		if rawArg == "" || !strings.Contains(rawArg, "/") {
+			return ghFallbackNative
+		}
+		var parsed string
+		var err error
+		if pf.target.probed {
+			parsed, err = pf.target.repo, pf.target.err
+		} else {
+			parsed, err = gwclient.ResolveGitHubRepoSpec(rawArg, opts.cwd, opts.getenv)
+		}
+		if err != nil {
+			return ghFallbackNative
+		}
+		repo = parsed
+	} else {
+		noEnvOpts := opts
+		noEnvOpts.getenv = withoutGHRepoEnv(opts.getenv)
+		resolved, rCode := resolveGHRepoOrFail(ctx, pf, noEnvOpts)
+		if rCode != exitOK {
+			return rCode
+		}
+		repo = resolved
+	}
+
+	in := githubapi.RepoViewInput{
+		Repo:          repo,
+		IncludeReadme: len(jsonFields) == 0,
+	}
+	if len(jsonFields) == 0 {
+		in.Branch = pf.branch
+	}
+
+	var res githubapi.RepoViewResult
+	if code := callGHGateway(ctx, opts, githubapi.RepoView, in, &res); code != exitOK {
+		return code
+	}
+
+	if len(jsonFields) > 0 {
+		encoded, err := renderRepoViewJSON(&res, jsonFields)
+		if err != nil {
+			fmt.Fprintf(opts.stderr, "gw gh: encode JSON: %s\n", gwclient.SanitizeDisplayText(err.Error()))
+			return exitGHError
+		}
+		if !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh repo view", encoded, "") {
+			return exitGHError
+		}
+		return exitOK
+	}
+
+	ioState := detectGHIO(opts)
+	out := renderRepoViewOutput(repo, &res, pf.branch, ioState)
+	if out != "" && !writeCheckedGHOutput(opts.stdout, opts.stderr, "gw gh repo view", []byte(out), "") {
+		return exitGHError
 	}
 	return exitOK
 }
