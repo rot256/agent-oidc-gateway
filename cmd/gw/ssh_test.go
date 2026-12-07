@@ -533,6 +533,7 @@ func startMiniSSHGateway(t *testing.T, now time.Time, sshHost string, sshPort in
 					SSHPort:        sshPort,
 					KnownHostsPath: khFile,
 				},
+				LiveGrants: []gwclient.RequestPairResult{},
 			})
 		case gwclient.RouteSSHCert:
 			mg.mintHits.Add(1)

@@ -25,6 +25,22 @@ func printGitUsage(w io.Writer) {
 	fmt.Fprintln(w, "over command-line -c rules (use a longer prefix with -c to override gw).")
 	fmt.Fprintln(w, "Non-GitHub hosts use your existing SSH command or ssh. Use plain git for")
 	fmt.Fprintln(w, "non-OpenSSH SSH variants or local commands that inspect git config.")
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "When the workspace holds a sign:commit grant and the gateway has commit")
+	fmt.Fprintln(w, "signing configured, gw git adds transient SSH signing config using the")
+	fmt.Fprintln(w, "gateway's commit_identity (git itself decides when to sign, including")
+	fmt.Fprintln(w, "aliases). gw git runs as plain git (nothing signing-related added) only")
+	fmt.Fprintln(w, "when GW_DIR is unset (not present in the environment) and no .gw exists,")
+	fmt.Fprintln(w, "or when an authenticated capabilities response confirms sign:commit is")
+	fmt.Fprintln(w, "not held. Every other state (empty/missing/invalid explicit GW_DIR, a")
+	fmt.Fprintln(w, "discovered .gw that cannot be opened, an existing .gw with no active")
+	fmt.Fprintln(w, "enrollment or damaged state, expired certificate, missing")
+	fmt.Fprintln(w, "GW_ORIGIN/GW_SERVER_CERT, capabilities errors, or invalid")
+	fmt.Fprintln(w, "GIT_CONFIG_COUNT when signing is required) stops before git starts,")
+	fmt.Fprintln(w, "including for read-only commands such as status.")
+	fmt.Fprintln(w, "Inherited GIT_AUTHOR_* and GIT_COMMITTER_* variables override user.name and")
+	fmt.Fprintln(w, "user.email in git; if they differ from commit_identity, signing is refused")
+	fmt.Fprintln(w, "(unset them or pass --no-gpg-sign for an unsigned commit).")
 }
 
 func runGit(ctx context.Context, args []string, opts cliOptions) int {
@@ -33,10 +49,11 @@ func runGit(ctx context.Context, args []string, opts cliOptions) int {
 		return code
 	}
 
-	plan, err := gwclient.PrepareGitExec(args, gwclient.GitExecOptions{
+	plan, err := gwclient.PrepareGitExec(ctx, args, gwclient.GitExecOptions{
 		Cwd:     opts.cwd,
 		Getenv:  opts.getenv,
 		Environ: os.Environ(),
+		Now:     opts.nowFn,
 	})
 	if err != nil {
 		return launchFailure(opts.stderr, "gw git", err)

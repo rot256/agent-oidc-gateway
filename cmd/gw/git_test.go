@@ -466,7 +466,6 @@ func TestGitDispatchAndOfflineFidelity(t *testing.T) {
 		extra []string
 	}{
 		{"no-state", []string{"GW_CEILING_DIRECTORIES=" + root}},
-		{"expired", []string{"GW_DIR=" + filepath.Join(expiredWS, ".gw"), "GW_ORIGIN=" + expiredGW.origin, "GW_SERVER_CERT=" + expiredGW.pinFile}},
 		{"healthy", []string{"GW_DIR=" + filepath.Join(healthyWS, ".gw"), "GW_ORIGIN=" + miniGW.origin, "GW_SERVER_CERT=" + miniGW.pinFile}},
 	}
 
@@ -494,6 +493,8 @@ func TestGitDispatchAndOfflineFidelity(t *testing.T) {
 
 	miniGW.capsHits.Store(0)
 	miniGW.mintHits.Store(0)
+	expiredGW.capsHits.Store(0)
+	expiredGW.mintHits.Store(0)
 
 	for _, st := range states {
 		for _, tc := range cases {
@@ -530,9 +531,38 @@ func TestGitDispatchAndOfflineFidelity(t *testing.T) {
 				}
 			})
 		}
+		if st.name == "no-state" {
+			if miniGW.capsHits.Load() != 0 {
+				t.Fatalf("state %s contacted gateway capabilities: healthy=%d", st.name, miniGW.capsHits.Load())
+			}
+		}
 	}
 
+	// An expired enrollment fails closed before starting Git (never silently drops signing)
+	// with zero network requests and a clear re-enrollment error.
+	t.Run("expired/fail-closed", func(t *testing.T) {
+		resetTwin()
+		expiredEnv := gitTestBaseEnv(homeDir, fullPATH, globalCfg,
+			"GW_DIR="+filepath.Join(expiredWS, ".gw"),
+			"GW_ORIGIN="+expiredGW.origin,
+			"GW_SERVER_CERT="+expiredGW.pinFile,
+		)
+		for _, args := range [][]string{{"status", "--short"}, {"commit", "--allow-empty", "-m", "expired"}} {
+			code, out, errOut := runSubprocess(t, twinDir, expiredEnv, nil, gwBin, append([]string{"git"}, args...)...)
+			if code == 0 || len(out) != 0 {
+				t.Fatalf("expired gw git %v unexpectedly succeeded: code=%d out=%q err=%q", args, code, out, errOut)
+			}
+			if !strings.Contains(string(errOut), "expired") || !strings.Contains(string(errOut), "gw init") {
+				t.Fatalf("expired gw git %v missing re-enrollment diagnostic: %q", args, errOut)
+			}
+		}
+		if expiredGW.capsHits.Load() != 0 || expiredGW.mintHits.Load() != 0 {
+			t.Fatalf("expired enrollment contacted gateway: caps=%d mints=%d", expiredGW.capsHits.Load(), expiredGW.mintHits.Load())
+		}
+	})
+
 	// Offline `gw git ls-remote --get-url <github-url>` works with NO .gw state!
+	capsBeforeNoState := miniGW.capsHits.Load()
 	noStateEnv := gitTestBaseEnv(homeDir, fullPATH, globalCfg, "GW_CEILING_DIRECTORIES="+root)
 	code, out, errOut := runSubprocess(t, twinDir, noStateEnv, nil, gwBin, "git", "ls-remote", "--get-url", "https://github.com/octo/widgets.git")
 	if code != 0 || strings.TrimSpace(string(out)) != "ssh://git@gw.invalid/octo/widgets.git" {
@@ -545,9 +575,9 @@ func TestGitDispatchAndOfflineFidelity(t *testing.T) {
 		t.Fatalf("config --list --show-origin missing routing entry: code=%d out=%q err=%q", code, out, errOut)
 	}
 
-	if miniGW.capsHits.Load() != 0 || miniGW.mintHits.Load() != 0 || gitSrv.dials.Load() != 0 {
-		t.Fatalf("offline/local git commands contacted gateway: caps=%d certs=%d dials=%d",
-			miniGW.capsHits.Load(), miniGW.mintHits.Load(), gitSrv.dials.Load())
+	if miniGW.capsHits.Load() != capsBeforeNoState || miniGW.mintHits.Load() != 0 || expiredGW.mintHits.Load() != 0 || gitSrv.dials.Load() != 0 {
+		t.Fatalf("offline/local git commands minted certs, dialed SSH, or queried caps without state: capsDelta=%d certs=%d expCerts=%d dials=%d",
+			miniGW.capsHits.Load()-capsBeforeNoState, miniGW.mintHits.Load(), expiredGW.mintHits.Load(), gitSrv.dials.Load())
 	}
 
 	// Secret values referenced by `--config-env` must never be copied into
@@ -587,6 +617,8 @@ func TestGitDispatchAndOfflineFidelity(t *testing.T) {
 	for i := range 5 {
 		e := gitTestBaseEnv(homeDir, fullPATH, globalCfg,
 			"GW_DIR="+filepath.Join(healthyWS, ".gw"),
+			"GW_ORIGIN="+miniGW.origin,
+			"GW_SERVER_CERT="+miniGW.pinFile,
 			fmt.Sprintf("GIT_SSH_COMMAND=ssh -o SetEnv=UNIQUE_TOKEN_%d", i),
 		)
 		if code, _, errOut := runSubprocess(t, twinDir, e, nil, gwBin, "git", "status"); code != 0 {
