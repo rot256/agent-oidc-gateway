@@ -302,7 +302,7 @@ func TestAWSAgentSourceIPNoCeilingPerPathACLReload(t *testing.T) {
 		}
 		identity = admitTestPeer(t, mgr, peer)
 
-		// Mixed request with unrelated auto-approved pair: unrelated pair succeeds and only the affected pair fails.
+		// An unrelated automatic pair must not be installed when another pair is denied.
 		mixed, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity,
 
 			Pairs: []PairInput{
@@ -310,8 +310,13 @@ func TestAWSAgentSourceIPNoCeilingPerPathACLReload(t *testing.T) {
 				{Permission: "aws:assume", Target: "agent-role", SourceIP: "93.184.216.36"},
 			},
 		})
-		if err != nil || !mixed.GrantedImmediately || len(mixed.AutoGrantedPairs) != 1 || mixed.AutoGrantedPairs[0].Permission != "sign:commit" || len(mixed.Failures) != 1 {
-			t.Fatalf("mixed request should grant unrelated pair and fail only affected pair: %+v, %v", mixed, err)
+		var rejected *batchError
+		if mixed != nil || !errors.As(err, &rejected) || len(rejected.issues) != 1 || rejected.issues[0].Index != 1 {
+			t.Fatalf("mixed request must be rejected atomically: %+v, %v", mixed, err)
+		}
+		caps, err = mgr.Capabilities(ctx, identity)
+		if err != nil || len(caps.LiveGrants) != 0 {
+			t.Fatalf("rejected batch installed a grant: %+v, %v", caps, err)
 		}
 	})
 
@@ -438,58 +443,15 @@ func TestAWSMixedAlreadyCoveredAndRejectedCeilinglessPair(t *testing.T) {
 	})
 
 	cases := []struct {
-		name           string
-		signAuto       bool
-		extraPair      *PairInput
-		wantAlready    bool
-		wantImmediate  bool
-		wantStatus     RequestState
-		wantPairPerm   string
-		wantPairTarget string
-		wantAutoCount  int
+		name      string
+		signAuto  bool
+		extraPair *PairInput
 	}{
-		{
-			name:           "2-pair covered + rejected",
-			signAuto:       true,
-			wantAlready:    true,
-			wantStatus:     RequestApproved,
-			wantPairPerm:   "aws:assume",
-			wantPairTarget: "fixed",
-		},
-		{
-			name:          "3-pair covered + rejected + auto sign",
-			signAuto:      true,
-			extraPair:     &PairInput{Permission: "sign:commit"},
-			wantImmediate: true,
-			wantStatus:    RequestApproved,
-			wantPairPerm:  "sign:commit",
-			wantAutoCount: 1,
-		},
-		{
-			name:         "3-pair covered + rejected + pending human sign",
-			signAuto:     false,
-			extraPair:    &PairInput{Permission: "sign:commit"},
-			wantStatus:   RequestPending,
-			wantPairPerm: "sign:commit",
-		},
-		{
-			name:           "3-pair covered + rejected + auto second aws grant",
-			signAuto:       true,
-			extraPair:      &PairInput{Permission: "aws:assume", Target: "fixed2"},
-			wantImmediate:  true,
-			wantStatus:     RequestApproved,
-			wantPairPerm:   "aws:assume",
-			wantPairTarget: "fixed2",
-			wantAutoCount:  1,
-		},
-		{
-			name:           "3-pair covered + rejected + pending human aws",
-			signAuto:       false,
-			extraPair:      &PairInput{Permission: "aws:assume", Target: "human-role"},
-			wantStatus:     RequestPending,
-			wantPairPerm:   "aws:assume",
-			wantPairTarget: "human-role",
-		},
+		{name: "held and rejected"},
+		{name: "held, rejected, and automatic sign", signAuto: true, extraPair: &PairInput{Permission: "sign:commit"}},
+		{name: "held, rejected, and manual sign", extraPair: &PairInput{Permission: "sign:commit"}},
+		{name: "held, rejected, and automatic AWS", extraPair: &PairInput{Permission: "aws:assume", Target: "fixed2"}},
+		{name: "held, rejected, and manual AWS", extraPair: &PairInput{Permission: "aws:assume", Target: "human-role"}},
 	}
 
 	for _, tc := range cases {
@@ -519,31 +481,18 @@ func TestAWSMixedAlreadyCoveredAndRejectedCeilinglessPair(t *testing.T) {
 
 				Pairs: pairs,
 			})
-			if err != nil {
-				t.Fatalf("mixed request returned error: %v", err)
+			var bad *batchError
+			if res != nil || !errors.As(err, &bad) || len(bad.issues) != 1 ||
+				bad.issues[0].Index != 1 || bad.issues[0].Code != "permission_denied" {
+				t.Fatalf("mixed request was not rejected atomically: %+v, %v", res, err)
 			}
-			if res.AlreadyGranted != tc.wantAlready || res.GrantedImmediately != tc.wantImmediate || res.Status != tc.wantStatus {
-				t.Fatalf("flags/status mismatch: got already=%v immediate=%v status=%s, want already=%v immediate=%v status=%s (res=%+v)",
-					res.AlreadyGranted, res.GrantedImmediately, res.Status, tc.wantAlready, tc.wantImmediate, tc.wantStatus, res)
+			caps, err := mgr.Capabilities(ctx, identity)
+			if err != nil || len(caps.LiveGrants) != 1 || caps.LiveGrants[0].ID != first.GrantID {
+				t.Fatalf("mixed request modified existing grants: %+v, %v", caps, err)
 			}
-			if len(res.Pairs) != 1 || res.Pairs[0].Permission != tc.wantPairPerm || res.Pairs[0].Target.AWS.Template != tc.wantPairTarget {
-				t.Fatalf("Pairs = %+v, want [%s %s]", res.Pairs, tc.wantPairPerm, tc.wantPairTarget)
-			}
-			if len(res.AutoGrantedPairs) != tc.wantAutoCount {
-				t.Fatalf("AutoGrantedPairs = %+v, want %d", res.AutoGrantedPairs, tc.wantAutoCount)
-			}
-			fixed, err := mgr.Authorize(ctx, identity, awsPair("fixed"))
-			if err != nil || fixed.GrantID != first.GrantID {
-				t.Fatalf("original covered grant changed: %+v, %v", fixed, err)
-			}
-			if tc.extraPair != nil && tc.extraPair.Target == "fixed2" {
-				next, err := mgr.Authorize(ctx, identity, awsPair("fixed2"))
-				if err != nil || next.GrantID == first.GrantID {
-					t.Fatalf("separate automatic AWS grant missing: %+v, %v", next, err)
-				}
-			}
-			if len(res.Failures) != 1 || res.Failures[0].Pair.Target.AWS.Template != "agent-only" {
-				t.Fatalf("Failures = %+v, want single agent-only failure", res.Failures)
+			page, err := identity.core.listRequests(identity, 100, "")
+			if err != nil || len(page.Requests) != 0 {
+				t.Fatalf("mixed request created a review: %+v, %v", page, err)
 			}
 		})
 	}

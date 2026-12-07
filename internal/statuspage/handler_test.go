@@ -1972,6 +1972,12 @@ func TestApprovalRepositoryIdentityVisibility(t *testing.T) {
 			req, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{Identity: reqIdentity, Pairs: []credservice.PairInput{
 				{Permission: "github:read", Target: "Acme/Private"},
 			}})
+			if tc.repoID == 0 {
+				if err == nil || req != nil {
+					t.Fatalf("unverified repository created an approval: %+v, %v", req, err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2002,7 +2008,6 @@ func TestApprovalRepositoryIdentityVisibility(t *testing.T) {
 				{"acme/private", !tc.canApprove},
 				{"Acme/Private", tc.canApprove},
 				{"repository ID 1729", tc.canApprove && tc.repoID > 0},
-				{"repository identity unverified", tc.canApprove && tc.repoID == 0},
 				{`type="submit">Approve</button>`, tc.canApprove && tc.repoID > 0},
 				{`type="submit">Decline</button>`, tc.canApprove},
 			} {

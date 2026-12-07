@@ -226,9 +226,10 @@ func TestAWSAutoApproveRejectsAgentSourceIPWithoutCeiling(t *testing.T) {
 	identity := newTestIdentity(t, mgr)
 
 	// Auto-approved request without operator ceiling must be rejected without creating a session.
+	var bad *batchError
 	if _, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity,
 		Pairs: []PairInput{{Permission: "aws:assume", Target: "agent-only", SourceIP: "93.184.216.34"}},
-	}); err == nil || !strings.Contains(err.Error(), "source_ips") {
+	}); !errors.As(err, &bad) || len(bad.issues) != 1 || !strings.Contains(bad.issues[0].Message, "source_ips") {
 		t.Fatalf("expected clear error rejecting auto-approved agent-only template, got %v", err)
 	}
 	core.mu.RLock()

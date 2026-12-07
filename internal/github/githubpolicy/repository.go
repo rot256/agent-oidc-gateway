@@ -16,6 +16,9 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
+// ErrRepoNotFound marks a repository that does not match the requested name.
+var ErrRepoNotFound = errors.New("repository does not match the requested name")
+
 // RepoResolver resolves an exact, case-preserving owner/name to its immutable ID.
 type RepoResolver func(context.Context, string) (int64, error)
 
@@ -60,6 +63,9 @@ func newRepoResolver(cfg GitHubConfig, transport http.RoundTripper) RepoResolver
 			return 0, errors.New("GitHub repository lookup failed")
 		}
 		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+			return 0, ErrRepoNotFound
+		}
 		if resp.StatusCode != http.StatusOK {
 			return 0, fmt.Errorf("GitHub repository lookup returned HTTP %d", resp.StatusCode)
 		}
@@ -77,7 +83,7 @@ func newRepoResolver(cfg GitHubConfig, transport http.RoundTripper) RepoResolver
 			return 0, errors.New("GitHub response lacks a repository ID")
 		}
 		if result.FullName != slug {
-			return 0, fmt.Errorf("GitHub repository spelling does not match %q", slug)
+			return 0, ErrRepoNotFound
 		}
 		return result.ID, nil
 	}

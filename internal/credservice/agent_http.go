@@ -1,0 +1,289 @@
+package credservice
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/docs"
+	"github.com/rot256/agent-oidc-gateway/internal/enroll"
+)
+
+const (
+	routeCapabilities = "/gw/v1/capabilities"
+	routeDocs         = "/gw/v1/docs/"
+	routeRequests     = "/gw/v1/requests"
+	routeRelease      = "/gw/v1/release"
+	maxControlBody    = 256 << 10
+)
+
+type apiProblem struct {
+	Code    string      `json:"code"`
+	Message string      `json:"message"`
+	Pairs   []PairIssue `json:"pairs,omitempty"`
+}
+
+type requestOptions struct {
+	Lifetime  string `json:"lifetime"`
+	Refresh   *bool  `json:"refresh"`
+	SourceIP  string `json:"source_ip"`
+	RawBudget *int   `json:"raw_budget"`
+}
+
+type requestBody struct {
+	Pairs    []PairInput    `json:"pairs"`
+	Defaults requestOptions `json:"defaults"`
+	Reason   string         `json:"reason"`
+}
+
+type submission struct {
+	Status      RequestState        `json:"status"`
+	Pairs       []RequestPairResult `json:"pairs"`
+	RequestID   string              `json:"request_id,omitempty"`
+	ApprovalURL string              `json:"approval_url,omitempty"`
+}
+
+// AgentHandler serves only the gateway's agent control routes.
+func (m *Manager) AgentHandler() http.Handler {
+	enrollment := m.enrollment.Handler()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		path := r.URL.Path
+		route, method := "", http.MethodGet
+		switch {
+		case path == enroll.RouteEnroll || path == enroll.RouteEnrollCheck || path == enroll.RouteRenew:
+			enrollment.ServeHTTP(w, r)
+			return
+		case path == routeCapabilities:
+			route = routeCapabilities
+		case path == routeRequests:
+			route = routeRequests
+			if r.Method == http.MethodPost {
+				method = http.MethodPost
+			}
+		case strings.HasPrefix(path, routeRequests+"/"):
+			route = routeRequests + "/{id}"
+		case strings.HasPrefix(path, routeDocs):
+			route = routeDocs + "{topic}"
+		case path == routeRelease:
+			route, method = routeRelease, http.MethodPost
+		default:
+			writeControlError(w, http.StatusNotFound, "not_found", "Route not found.", nil)
+			return
+		}
+		if r.Method != method {
+			allow := method
+			if route == routeRequests {
+				allow = "GET, POST"
+			}
+			w.Header().Set("Allow", allow)
+			writeControlError(w, http.StatusMethodNotAllowed, "method_not_allowed", "Use a method listed in the Allow header.", nil)
+			return
+		}
+		start := time.Now()
+		identity, err := m.Admit(r)
+		status := http.StatusOK
+		if err != nil {
+			status = writeOperationError(w, err)
+		} else {
+			status = m.serveControl(w, r, identity, route)
+		}
+		m.log.Info("agent_control", "method", r.Method, "route", route, "principal_id", identity.ID(),
+			"status", status, "duration_ms", time.Since(start).Milliseconds())
+	})
+}
+
+func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity Identity, route string) int {
+	c := identity.core
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	badQuery := func() int {
+		return writeControlError(w, http.StatusBadRequest, "invalid_query", "Query parameters do not match this route. See /gw/v1/docs/requests.", nil)
+	}
+	if err != nil {
+		return badQuery()
+	}
+	keys := []string(nil)
+	if route == routeRequests+"/{id}" {
+		keys = []string{"wait"}
+	} else if route == routeRequests && r.Method == http.MethodGet {
+		keys = []string{"cursor", "limit"}
+	}
+	for key, values := range query {
+		if !slices.Contains(keys, key) || len(values) != 1 || values[0] == "" {
+			return badQuery()
+		}
+	}
+
+	switch route {
+	case routeCapabilities:
+		res, err := c.Capabilities(r.Context(), identity)
+		if err != nil {
+			return writeOperationError(w, err)
+		}
+		return jsonResponse(w, http.StatusOK, res)
+	case routeDocs + "{topic}":
+		topic := strings.TrimPrefix(r.URL.Path, routeDocs)
+		body, ok := docs.Topic(topic)
+		if !ok {
+			return writeControlError(w, http.StatusNotFound, "topic_not_found", "Topic not found. See /gw/v1/docs/overview.", nil)
+		}
+		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+		_, _ = w.Write(body)
+		return http.StatusOK
+	case routeRequests:
+		if r.Method == http.MethodPost {
+			var in requestBody
+			if status := readControlJSON(w, r, &in); status != 0 {
+				return status
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+			defer cancel()
+			res, err := c.RequestAccess(ctx, RequestAccessInput{
+				Identity: identity, Pairs: in.Pairs, Lifetime: in.Defaults.Lifetime, Refresh: in.Defaults.Refresh,
+				SourceIP: in.Defaults.SourceIP, RawBudget: in.Defaults.RawBudget, Reason: in.Reason, public: true,
+			})
+			if err != nil {
+				return writeOperationError(w, err)
+			}
+			return jsonResponse(w, http.StatusOK, submission{
+				Status: res.Status, Pairs: res.Outcomes, RequestID: res.RequestID, ApprovalURL: res.ApproveURL,
+			})
+		}
+		limit := maxRequestPage
+		if value := query.Get("limit"); value != "" {
+			limit, err = strconv.Atoi(value)
+			if err != nil || limit < 1 || limit > maxRequestPage {
+				return badQuery()
+			}
+		}
+		res, err := c.listRequests(identity, limit, query.Get("cursor"))
+		if err != nil {
+			return writeOperationError(w, err)
+		}
+		return jsonResponse(w, http.StatusOK, res)
+	case routeRequests + "/{id}":
+		id := strings.TrimPrefix(r.URL.Path, routeRequests+"/")
+		if !validHandle(id) {
+			return writeOperationError(w, ErrRequestNotFound)
+		}
+		var wait time.Duration
+		if value := query.Get("wait"); value != "" {
+			sec, err := strconv.Atoi(value)
+			if err != nil || sec < 0 || sec > int(maxRequestWait/time.Second) {
+				return badQuery()
+			}
+			wait = time.Duration(sec) * time.Second
+		}
+		if wait > 0 {
+			// Only the long-poll route needs more than the listener's ordinary
+			// write deadline. Leave time to send the response after waiting.
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(wait + 10*time.Second))
+		}
+		res, err := c.requestStatus(r.Context(), identity, id, wait)
+		if err != nil {
+			return writeOperationError(w, err)
+		}
+		return jsonResponse(w, http.StatusOK, res)
+	case routeRelease:
+		var in releaseInput
+		if status := readControlJSON(w, r, &in); status != 0 {
+			return status
+		}
+		res, err := c.release(r.Context(), identity, in)
+		if err != nil {
+			return writeOperationError(w, err)
+		}
+		return jsonResponse(w, http.StatusOK, res)
+	}
+	panic("unregistered control route")
+}
+
+func readControlJSON(w http.ResponseWriter, r *http.Request, out any) int {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxControlBody))
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		return writeControlError(w, http.StatusRequestEntityTooLarge, "body_too_large", "Request body exceeds 256 KiB.", nil)
+	}
+	trimmed := bytes.Trim(raw, " \t\n\r")
+	if err != nil || len(trimmed) == 0 || trimmed[0] != '{' ||
+		jsonv2.Unmarshal(trimmed, out, jsonv2.RejectUnknownMembers(true)) != nil {
+		return writeControlError(w, http.StatusBadRequest, "invalid_json", "Send one JSON object with the fields documented for this route.", nil)
+	}
+	return 0
+}
+
+func jsonResponse(w http.ResponseWriter, status int, value any) int {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+	return status
+}
+
+func writeControlError(w http.ResponseWriter, status int, code, message string, pairs []PairIssue) int {
+	return jsonResponse(w, status, struct {
+		Error apiProblem `json:"error"`
+	}{apiProblem{Code: code, Message: message, Pairs: pairs}})
+}
+
+func writeOperationError(w http.ResponseWriter, err error) int {
+	var auth *enroll.APIError
+	var batch *batchError
+	switch {
+	case errors.As(err, &auth):
+		if auth.RetryAfter > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(auth.RetryAfter))
+		}
+		return writeControlError(w, auth.Status, auth.Code, auth.Message, nil)
+	case errors.As(err, &batch):
+		status, code := http.StatusForbidden, "permission_denied"
+		for _, issue := range batch.issues {
+			switch issue.Code {
+			case "upstream_unavailable":
+				if status != http.StatusBadRequest {
+					status, code = http.StatusBadGateway, "upstream_unavailable"
+				}
+			case "permission_denied", "no_batch_approver", "manual_approval_unavailable":
+			default:
+				status, code = http.StatusBadRequest, "invalid_pairs"
+			}
+		}
+		slices.SortStableFunc(batch.issues, func(a, b PairIssue) int { return cmp.Compare(a.Index, b.Index) })
+		return writeControlError(w, status, code, batch.Error(), batch.issues)
+	case errors.Is(err, ErrLocked):
+		return writeControlError(w, http.StatusServiceUnavailable, "locked", "The gateway is locked.", nil)
+	case errors.Is(err, ErrClosed):
+		return writeControlError(w, http.StatusServiceUnavailable, "unavailable", "The gateway is not available.", nil)
+	case errors.Is(err, errCertificateValidity):
+		return writeControlError(w, http.StatusUnauthorized, "certificate_expired", "The client certificate is outside its validity period.", nil)
+	case errors.Is(err, ErrInvalidSession):
+		return writeControlError(w, http.StatusForbidden, "identity_inactive", "This identity no longer has access.", nil)
+	case errors.Is(err, ErrRequestNotFound):
+		return writeControlError(w, http.StatusNotFound, "request_not_found", "Request not found.", nil)
+	case errors.Is(err, ErrGrantNotFound):
+		return writeControlError(w, http.StatusNotFound, "grant_not_found", "No live grant matches that ID.", nil)
+	case errors.Is(err, errOperationFenced), errors.Is(err, ErrConfigChanged):
+		return writeControlError(w, http.StatusConflict, "access_changed", "Access changed during the request. Check capabilities and try again.", nil)
+	case errors.Is(err, errSelector):
+		return writeControlError(w, http.StatusConflict, "selector_conflict", "Use exactly one of all, grant_ids, or pairs with up to 128 selectors.", nil)
+	case errors.Is(err, errPollLimit), errors.Is(err, errActiveLimit):
+		return writeControlError(w, http.StatusTooManyRequests, "limit_reached", err.Error(), nil)
+	case errors.Is(err, errEmptyRequest), errors.Is(err, errInvalidReason), errors.Is(err, errCursor):
+		return writeControlError(w, http.StatusBadRequest, "invalid_request", err.Error(), nil)
+	case errors.Is(err, ErrTooManyPairs):
+		return writeControlError(w, http.StatusBadRequest, "too_many_pairs", "Submit at most 128 pairs in a batch.", nil)
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		return writeControlError(w, http.StatusBadGateway, "request_interrupted", "The gateway could not finish checking this request.", nil)
+	default:
+		return writeControlError(w, http.StatusInternalServerError, "internal_error", "The gateway could not complete this request.", nil)
+	}
+}

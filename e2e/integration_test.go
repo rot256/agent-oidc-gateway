@@ -73,9 +73,17 @@ idp:
   groups_scope: %q
   username_claim: preferred_username
   username_claim_unique: true
+credential_groups:
+  fixture-access: ["token:use fixture@https://api.example.com"]
+secrets:
+  fixture:
+    value: test-only-upstream-secret
+    destinations: ["https://api.example.com"]
+    inject: {header: "Authorization: Bearer {}"}
 access:
   "gateway:sessions": [%q]
   "gateway:revoke": [%q]
+  fixture-access: none
 clients:
   test-agent:
     token_hash: %q
@@ -219,18 +227,65 @@ func TestIntegration(t *testing.T) {
 	f.expect(t, bootstrap, enroll.RouteEnrollCheck, token, check, http.StatusOK, &checked)
 	f.expect(t, bootstrap, enroll.RouteEnrollCheck, token, enroll.CheckRequest{Origin: "https://other.example"}, http.StatusBadRequest, nil)
 	f.expect(t, bootstrap, enroll.RouteRenew, token, enroll.RenewRequest{}, http.StatusUnauthorized, nil)
-	for _, route := range []string{"/mcp", "/fwd/https/example.com", "/aws/creds/example", "/hcloud/example/v1/servers", "/hetzner/example/v1/storage_boxes", "/gw/v1/requests"} {
+	for _, route := range []string{"/mcp", "/fwd/https/example.com", "/aws/creds/example", "/hcloud/example/v1/servers", "/hetzner/example/v1/storage_boxes"} {
 		response, _, err := f.post(t, bootstrap, route, token, struct{}{})
 		if err != nil || response.StatusCode != http.StatusNotFound {
 			t.Fatalf("unexpected agent route %s: %v", route, err)
 		}
 	}
 
+	f.expect(t, bootstrap, "/gw/v1/requests", token, struct{}{}, http.StatusUnauthorized, nil)
 	initial, cert := f.enroll(t, bootstrap, token)
 	if initial.Name != "workspace-00000000" || initial.IssuerSPKI != checked.IssuerSPKI || initial.Client != checked.Client {
 		t.Fatal("bootstrap check allocated a name or differed from enrollment")
 	}
 	authenticated := f.agent(t, cert)
+	capabilities := func(client *http.Client, status int) []byte {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.agentOrigin+"/gw/v1/capabilities", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != status || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("capabilities returned %d and %v: %s", resp.StatusCode, err, body)
+		}
+		return body
+	}
+	var caps struct {
+		PrincipalID         string            `json:"principal_id"`
+		NotAfter            string            `json:"not_after"`
+		EnrollmentExpiresAt string            `json:"enrollment_expires_at"`
+		LiveGrants          []json.RawMessage `json:"live_grants"`
+	}
+	if err := json.Unmarshal(capabilities(authenticated, http.StatusOK), &caps); err != nil ||
+		caps.PrincipalID != initial.PrincipalID || caps.NotAfter != initial.NotAfter ||
+		caps.EnrollmentExpiresAt != initial.EnrollmentExpiresAt || len(caps.LiveGrants) != 0 {
+		t.Fatalf("initial capabilities: %+v, %v", caps, err)
+	}
+	pair := map[string]string{"permission": "token:use", "target": "fixture@https://api.example.com"}
+	batch := map[string]any{"pairs": []map[string]string{pair, {"permission": "not:a-permission"}}}
+	f.expect(t, authenticated, "/gw/v1/requests", "", batch, http.StatusBadRequest, nil)
+	if err := json.Unmarshal(capabilities(authenticated, http.StatusOK), &caps); err != nil || len(caps.LiveGrants) != 0 {
+		t.Fatalf("rejected batch changed live grants: %+v, %v", caps, err)
+	}
+	batch["pairs"] = []map[string]string{pair}
+	var granted struct {
+		RequestID string `json:"request_id"`
+		Pairs     []struct {
+			Outcome string `json:"outcome"`
+			GrantID string `json:"grant_id"`
+		} `json:"pairs"`
+	}
+	f.expect(t, authenticated, "/gw/v1/requests", "", batch, http.StatusOK, &granted)
+	if granted.RequestID != "" || len(granted.Pairs) != 1 || granted.Pairs[0].Outcome != "new" || granted.Pairs[0].GrantID == "" {
+		t.Fatalf("unexpected automatic grant: %+v", granted)
+	}
 	f.expect(t, authenticated, enroll.RouteEnrollCheck, token, check, http.StatusBadRequest, nil)
 	var renewed enroll.RenewResponse
 	f.expect(t, authenticated, enroll.RouteRenew, "", enroll.RenewRequest{}, http.StatusOK, &renewed)
@@ -256,6 +311,20 @@ func TestIntegration(t *testing.T) {
 	waitForCheck(t, f, bootstrap, replacementBearer, checked.IssuerSPKI)
 	f.expect(t, bootstrap, enroll.RouteEnrollCheck, token, check, http.StatusUnauthorized, nil)
 	f.expect(t, authenticated, enroll.RouteRenew, "", enroll.RenewRequest{}, http.StatusOK, nil)
+	grantID := granted.Pairs[0].GrantID
+	held := granted
+	held.Pairs = nil
+	f.expect(t, authenticated, "/gw/v1/requests", "", batch, http.StatusOK, &held)
+	if len(held.Pairs) != 1 || held.Pairs[0].Outcome != "held" || held.Pairs[0].GrantID != grantID {
+		t.Fatalf("bootstrap rotation affected the live grant: %+v", held)
+	}
+	var released struct {
+		ReleasedGrantIDs []string `json:"released_grant_ids"`
+	}
+	f.expect(t, authenticated, "/gw/v1/release", "", map[string]any{"pairs": []map[string]string{pair}}, http.StatusOK, &released)
+	if len(released.ReleasedGrantIDs) != 1 || released.ReleasedGrantIDs[0] != held.Pairs[0].GrantID {
+		t.Fatalf("release did not report the granted pair: %+v", released)
+	}
 	// Publish a larger ceiling with a distinct bearer as a reload observation.
 	// The certificate remains authenticated and renewal issues a distinct leaf.
 	const finalBearer = "gwc_test_renewal_enrollment_0123456789"

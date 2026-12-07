@@ -3,7 +3,7 @@ package credservice
 import (
 	"container/list"
 	"context"
-	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -27,6 +27,8 @@ type Identity struct {
 	enrollmentVersion uint64
 }
 
+var errCertificateValidity = fmt.Errorf("%w: certificate outside its validity period", ErrInvalidSession)
+
 type identityReset struct {
 	peer    enroll.Peer
 	version uint64
@@ -39,9 +41,6 @@ func (i Identity) principal() agentpki.SealedPrincipal {
 func (i Identity) ID() string { return i.principal().ID() }
 
 func (i Identity) BranchPrefix() agentpki.BranchPrefix { return i.principal().BranchPrefix() }
-
-// AgentHandler serves the enrollment and renewal routes.
-func (m *Manager) AgentHandler() http.Handler { return m.enrollment.Handler() }
 
 // AgentTLSOptions supplies the live client CA pool to both TLS listener paths.
 func (m *Manager) AgentTLSOptions() tlsutil.AgentTLSOptions {
@@ -98,8 +97,10 @@ func (c *memoryCore) checkIdentityLocked(i Identity, now time.Time) error {
 		return ErrConfigChanged
 	}
 	p := i.principal()
-	if now.Before(p.NotBefore()) || !now.Before(p.NotAfter()) ||
-		!now.Before(c.identityDeadlineLocked(p, now)) || !i.peer.CurrentEnrollment() {
+	if now.Before(p.NotBefore()) || !now.Before(p.NotAfter()) {
+		return errCertificateValidity
+	}
+	if !now.Before(c.identityDeadlineLocked(p, now)) || !i.peer.CurrentEnrollment() {
 		return ErrInvalidSession
 	}
 	return nil
@@ -147,7 +148,7 @@ func (c *memoryCore) startSlotLocked(i Identity, now time.Time) (*sessionState, 
 		}
 	}
 	if count >= c.cfg.Clients[client].SessionLimit() {
-		return nil, errors.New("client active identity limit reached")
+		return nil, errActiveLimit
 	}
 	generation, err := generateRandomID("")
 	if err != nil {
@@ -203,6 +204,7 @@ func (c *memoryCore) endSlotLocked(s *sessionState, reason string, now time.Time
 
 func (c *memoryCore) resetSlotLocked(s *sessionState, reason string, now time.Time) {
 	id := s.principal.ID()
+	c.fenceRequestsLocked(id)
 	c.identityResets[id] = identityReset{peer: s.peer, version: c.identityResets[id].version + 1}
 	c.endSlotLocked(s, reason, now)
 }
@@ -210,6 +212,11 @@ func (c *memoryCore) resetSlotLocked(s *sessionState, reason string, now time.Ti
 func (c *memoryCore) resetAdmissionsLocked() {
 	c.resetVersion++
 	clear(c.identityResets)
+	close(c.admissionsChanged)
+	c.admissionsChanged = make(chan struct{})
+	for id := range c.operations {
+		c.fenceRequestsLocked(id)
+	}
 }
 
 func (c *memoryCore) retireAllLocked(reason string, now time.Time) {

@@ -2,6 +2,7 @@ package cloudflare
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -26,11 +27,35 @@ func (m *Manager) CheckPairs(ctx context.Context, pairs []grantval.Pair) error {
 		if m == nil {
 			return fmt.Errorf("%s: %s", p, notConfigured)
 		}
-		if err := m.CheckTarget(ctx, scopeOf(p), p.Target.Cloudflare); err != nil {
+		if _, err := m.ResolveGrantTarget(ctx, p); err != nil {
 			return fmt.Errorf("%s: %w", p, err)
 		}
 	}
 	return nil
+}
+
+// ResolveGrantTarget validates the scope and resolves the exact account or
+// zone backing the grant. It does not mint a token or use the minting cache.
+func (m *Manager) ResolveGrantTarget(ctx context.Context, pair grantval.Pair) (string, error) {
+	if m == nil {
+		return "", scopeError(notConfigured)
+	}
+	target := pair.Target.Cloudflare
+	if err := m.CheckTarget(ctx, scopeOf(pair), target); err != nil {
+		return "", err
+	}
+	if target == AccountTarget {
+		return m.cfg.AccountID, nil
+	}
+	id, err := m.api.zoneID(ctx, target)
+	switch {
+	case errors.Is(err, errZoneNotFound):
+		return "", scopeError("zone is not in the Cloudflare account")
+	case err != nil:
+		return "", apiFailure("look up the zone", err)
+	default:
+		return id, nil
+	}
 }
 
 // TokenForPair fetches or mints a token using the grant context and expiry

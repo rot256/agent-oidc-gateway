@@ -116,6 +116,13 @@ type AgentCapability struct {
 
 // CapabilitiesResult is the in-process provider and grant inventory.
 type CapabilitiesResult struct {
+	PrincipalID         string                                   `json:"principal_id"`
+	Name                string                                   `json:"name"`
+	Client              string                                   `json:"client"`
+	EnrolledAt          time.Time                                `json:"enrolled_at"`
+	NotBefore           time.Time                                `json:"not_before"`
+	NotAfter            time.Time                                `json:"not_after"`
+	EnrollmentExpiresAt time.Time                                `json:"enrollment_expires_at"`
 	AuthorityGeneration string                                   `json:"-"`
 	Permissions         []grantval.PermissionCapability          `json:"permissions"`
 	GitHubScope         string                                   `json:"github_scope"`
@@ -134,32 +141,32 @@ type CapabilitiesResult struct {
 	// SSHCertificateLifetime is the configured maximum for SSH certificates.
 	SSHCertificateLifetime string                 `json:"ssh_certificate_lifetime,omitempty"`
 	BranchPrefix           string                 `json:"branch_prefix,omitempty"`
-	LiveGrants             []GrantView            `json:"live_grants,omitempty"`
+	LiveGrants             []GrantView            `json:"-"`
+	LiveGrantTerms         []RequestPairResult    `json:"live_grants"`
 	Cloudflare             *cloudflare.Capability `json:"cloudflare,omitempty"`
 }
 
 // PairInput is an unparsed (permission, target) pair submitted by an agent.
 type PairInput struct {
-	Permission string
-	Target     string
-	Lifetime   string
-	Refresh    *bool
-	SourceIP   string
-}
-
-// PairFailure is a pair that was approved but could not be issued.
-type PairFailure struct {
-	Pair   grants.Pair
-	Reason string
+	Permission string `json:"permission"`
+	Target     string `json:"target"`
+	Lifetime   string `json:"lifetime,omitempty"`
+	Refresh    *bool  `json:"refresh,omitempty"`
+	SourceIP   string `json:"source_ip,omitempty"`
+	RawBudget  *int   `json:"raw_budget,omitempty"`
 }
 
 // RequestAccessInput is the request payload for RequestAccess.
 type RequestAccessInput struct {
 	Identity Identity
 
-	Pairs    []PairInput
-	Lifetime string // default, a positive duration, or never
-	Refresh  *bool  // nil defaults to true (§5.3)
+	Pairs     []PairInput
+	Lifetime  string // default, a positive duration, or never
+	Refresh   *bool  // nil defaults to true (§5.3)
+	SourceIP  string
+	RawBudget *int
+	Reason    string
+	public    bool // the agent route cannot create manual requests until the review UI is ready
 }
 
 // RequestState represents the lifecycle state of a pending approval request (§5.2).
@@ -170,6 +177,7 @@ const (
 	RequestApproved RequestState = "approved"
 	RequestDeclined RequestState = "declined"
 	RequestExpired  RequestState = "expired"
+	RequestCanceled RequestState = "canceled"
 )
 
 // TokenAuthResult holds the authorized secret configuration for one forwarded
@@ -209,7 +217,7 @@ type RequestAccessResult struct {
 	Lifetime  string
 	Refresh   bool
 	ExpiresAt time.Time
-	Failures  []PairFailure // approved pairs that could not be issued
+	Outcomes  []RequestPairResult
 }
 
 // ApprovePairView describes one pair on `/approve/<request_id>` with the exact

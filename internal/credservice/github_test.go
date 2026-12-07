@@ -25,13 +25,20 @@ func TestPendingGitHubRequestPinsIdentity(t *testing.T) {
 		req, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: newTestIdentity(t, mgr), Pairs: []PairInput{
 			{Permission: "github:read", Target: "Acme/Widgets"},
 		}})
+		if initialID == 0 {
+			var bad *batchError
+			if req != nil || !errors.As(err, &bad) || len(bad.issues) != 1 || bad.issues[0].Code != "upstream_unavailable" {
+				t.Fatalf("unverified repository must not create a request: %+v, %v", req, err)
+			}
+			mgr.Close()
+			continue
+		}
 		if err != nil || req.Status != RequestPending || req.RequestID == "" {
-			t.Fatalf("lookup outcome must still yield a pending request: %+v, %v", req, err)
+			t.Fatalf("verified repository must yield a pending request: %+v, %v", req, err)
 		}
 		view, err := mgr.ApprovePageView(ctx, req.RequestID)
 		if err != nil || len(view.PairViews) != 1 || view.PairViews[0].RepoFullName != "Acme/Widgets" ||
-			(initialID > 0 && view.PairViews[0].RepoID != initialID) ||
-			(initialID == 0 && view.PairViews[0].RepoID > 0) {
+			view.PairViews[0].RepoID != initialID {
 			t.Fatalf("unexpected approval identity: %+v, %v", view, err)
 		}
 		id = 101

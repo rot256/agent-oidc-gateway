@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
@@ -36,54 +35,12 @@ func (c *memoryCore) resolveRepo(ctx context.Context, slug string, resolver gith
 	defer cancel()
 	id, err := resolver(ctx, slug)
 	if err != nil {
-		return 0, fmt.Errorf("%w: %s: %v", ErrRepositoryIdentity, slug, err)
+		return 0, fmt.Errorf("%w: %s: %w", ErrRepositoryIdentity, slug, err)
 	}
 	if id <= 0 {
 		return 0, fmt.Errorf("%w: %s lacks a repository ID", ErrRepositoryIdentity, slug)
 	}
 	return id, nil
-}
-
-// Pin the exact spelling and ID at request time. For a manually approved
-// pair, a failed lookup still produces a pending request, but cannot be
-// approved. Do not expose repository existence to the requesting agent.
-func (c *memoryCore) prepareRepoBindings(ctx context.Context, req RequestAccessInput, pairs []grants.Pair, cfg *config.Config, resolver githubpolicy.RepoResolver) (map[string]repoBinding, error) {
-	var bindings map[string]repoBinding
-	auto := make(map[string]bool)
-	for i, pair := range pairs {
-		if !githubpolicy.IsPermission(pair.Permission) {
-			continue
-		}
-		slug := req.Pairs[i].Target
-		if j := strings.IndexAny(slug, "@#"); j >= 0 {
-			slug = slug[:j]
-		}
-		key := repoSlug(pair)
-		if b, ok := bindings[key]; ok && b.slug != slug {
-			return nil, fmt.Errorf("%w: inconsistent spelling of %s", ErrRepositoryIdentity, slug)
-		}
-		if bindings == nil {
-			bindings = make(map[string]repoBinding)
-		}
-		bindings[key] = repoBinding{slug: slug, id: -1} // unresolved, cannot deduplicate
-		auto[key] = auto[key] || cfg.IsAutoApprovedPair(pair)
-	}
-	if len(bindings) == 0 {
-		return nil, nil
-	}
-	for key, b := range bindings {
-		id, err := c.resolveRepo(ctx, b.slug, resolver)
-		if err != nil {
-			// Auto-approved access is already authorized by the owner.
-			if auto[key] {
-				return nil, err
-			}
-			continue
-		}
-		b.id = id
-		bindings[key] = b
-	}
-	return bindings, nil
 }
 
 func bindingsForPairs(bindings map[string]repoBinding, pairs []grants.Pair) map[string]repoBinding {
