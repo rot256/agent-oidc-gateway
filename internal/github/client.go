@@ -88,11 +88,6 @@ type ConfigProvider interface {
 // Option configures a GitHub Service (primarily for tests).
 type Option func(*Service)
 
-// WithConfigProvider overrides where GitHub credentials and repo policies are read from.
-func WithConfigProvider(p ConfigProvider) Option {
-	return func(s *Service) { s.cfgProvider = p }
-}
-
 // WithBaseURL overrides the GitHub API base URL (intended for tests against a fake server).
 func WithBaseURL(rawURL string) Option {
 	return func(s *Service) { s.baseURLOverride = strings.TrimRight(strings.TrimSpace(rawURL), "/") }
