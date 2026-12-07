@@ -7,13 +7,14 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sockettest"
 )
 
 func TestMain(m *testing.M) {
 	if code, handled := MaybeRunHelper(os.Args); handled {
 		os.Exit(code)
 	}
-	os.Exit(m.Run())
+	os.Exit(sockettest.Run(m))
 }
 
 func TestParseExecCommand(t *testing.T) {

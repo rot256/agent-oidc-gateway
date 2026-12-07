@@ -37,6 +37,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/sockettest"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -1477,6 +1478,7 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sockettest.Use(t)
 	gitHandler, err := gitgw.New(gitgw.Config{
 		DataDir:      gitDataDir,
 		SSHKeyPEM:    upOwnerPEM,
