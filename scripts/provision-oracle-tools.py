@@ -209,6 +209,47 @@ def install_openssh_src(archive: Path, bin_dir: Path) -> None:
             dest.chmod(0o755)
 
 
+def install_git_src(archive: Path, dest_root: Path, bin_dir: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix="git-build-") as tmp:
+        tmp_path = Path(tmp)
+        safe_extract_targz(archive, tmp_path)
+        src_dirs = sorted(p for p in tmp_path.iterdir() if p.is_dir())
+        if len(src_dirs) != 1 or not (src_dirs[0] / "Makefile").is_file():
+            raise RuntimeError("unexpected Git source archive layout")
+        src_dir = src_dirs[0]
+        install_dir = dest_root / "git"
+        if install_dir.exists():
+            shutil.rmtree(install_dir)
+        jobs = str(min(os.cpu_count() or 2, 4))
+        make_flags = [
+            f"-j{jobs}",
+            f"prefix={install_dir}",
+            "NO_TCLTK=1",
+            "NO_GETTEXT=1",
+            "NO_PERL=1",
+            "NO_PYTHON=1",
+            "NO_EXPAT=1",
+            "NO_CURL=1",
+            "NO_OPENSSL=1",
+            "RUNTIME_PREFIX=YesPlease",
+        ]
+        subprocess.run(
+            ["make", *make_flags, "install"],
+            cwd=src_dir,
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        for name in ("git", "git-upload-pack", "git-receive-pack"):
+            target = install_dir / "bin" / name
+            if not target.is_file():
+                raise RuntimeError(f"Git build did not produce {name}")
+            link_path = bin_dir / name
+            rel = os.path.relpath(target, bin_dir)
+            if link_path.exists() or link_path.is_symlink():
+                link_path.unlink()
+            link_path.symlink_to(rel)
+
+
 def verify_tool_version(tool: dict, bin_dir: Path) -> str:
     bin_path = bin_dir / tool["name"]
     if not bin_path.exists():
@@ -292,6 +333,8 @@ def main() -> int:
                 install_awscli_zip(archive, dest_root, bin_dir)
             elif archive_type == "openssh-src":
                 install_openssh_src(archive, bin_dir)
+            elif archive_type == "git-src":
+                install_git_src(archive, dest_root, bin_dir)
             else:
                 raise RuntimeError(f"unsupported archive_type: {archive_type}")
 
