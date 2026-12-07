@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -27,11 +28,11 @@ type forwardReference struct {
 	selector forwardSelector
 }
 
-// parseRunReferences validates references before any gateway use. Raw reference
-// parsing and redemption can join the launch plan here once supported.
-func parseRunReferences(env []string) ([]forwardReference, error) {
+// parseRunReferences validates references before any gateway use.
+func parseRunReferences(env []string) ([]forwardReference, []rawReference, error) {
 	names := make(map[string]int, len(env))
 	var refs []forwardReference
+	var rawRefs []rawReference
 	for _, pair := range env {
 		name, value, _ := strings.Cut(pair, "=")
 		names[name]++
@@ -40,21 +41,38 @@ func parseRunReferences(env []string) ([]forwardReference, error) {
 			continue
 		}
 		kind, target, _ := strings.Cut(raw, "/")
+		ref := runReference{name: name, original: pair}
+		if kind == "raw" {
+			item, err := parseRawSelector(target)
+			if err != nil {
+				return nil, nil, fmt.Errorf("%w: malformed reference in %q", ErrRunUsage, name)
+			}
+			rawRefs = append(rawRefs, rawReference{runReference: ref, item: item})
+			continue
+		}
 		f, err := parseForwardSelector(kind, target)
 		if err != nil {
-			return nil, fmt.Errorf("%w: malformed reference in %q", ErrRunUsage, name)
+			return nil, nil, fmt.Errorf("%w: malformed reference in %q", ErrRunUsage, name)
 		}
-		refs = append(refs, forwardReference{runReference: runReference{name: name, original: pair}, selector: f})
+		refs = append(refs, forwardReference{runReference: ref, selector: f})
 	}
 	for _, ref := range refs {
 		if names[ref.name] != 1 {
-			return nil, fmt.Errorf("%w: duplicate environment variable %q", ErrRunUsage, ref.name)
+			return nil, nil, fmt.Errorf("%w: duplicate environment variable %q", ErrRunUsage, ref.name)
 		}
 		if names[ref.name+"_GW_URL"] > 0 || names[ref.name+"_GW_CA_FILE"] > 0 {
-			return nil, fmt.Errorf("%w: companion variable already set for %q", ErrRunUsage, ref.name)
+			return nil, nil, fmt.Errorf("%w: companion variable already set for %q", ErrRunUsage, ref.name)
 		}
 	}
-	return refs, nil
+	for _, ref := range rawRefs {
+		if names[ref.name] != 1 {
+			return nil, nil, fmt.Errorf("%w: duplicate environment variable %q", ErrRunUsage, ref.name)
+		}
+	}
+	if len(rawRefs) > maxRawItems {
+		return nil, nil, fmt.Errorf("%w: at most %d raw references are allowed", ErrRunUsage, maxRawItems)
+	}
+	return refs, rawRefs, nil
 }
 
 // PrepareRun applies requested provider wiring and whole-value references to a
@@ -64,10 +82,11 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	if err := checkExecSize(path, argv, env); err != nil {
 		return nil, nil, err
 	}
-	refs, err := parseRunReferences(env)
+	refs, rawRefs, err := parseRunReferences(env)
 	if err != nil {
 		return nil, nil, err
 	}
+	noRefs := len(refs) == 0 && len(rawRefs) == 0
 
 	getenv := defaultGetenv(opts.Getenv)
 	program := filepath.Base(argv[0])
@@ -79,12 +98,12 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		env = hcloud.environ(env, false)
 	}
 	wantHCloudBearer := useHCloud && (program != "hcloud" || !HCloudLocalCommand(argv[1:]))
-	if !useAWS && !wantHCloudBearer && len(refs) == 0 {
+	if !useAWS && !wantHCloudBearer && noRefs {
 		return env, nil, checkExecSize(path, argv, env)
 	}
 
 	ws, err := DiscoverExisting(ctx, opts.Cwd, opts.Getenv)
-	if errors.Is(err, ErrWorkspaceNotFound) && len(refs) == 0 {
+	if errors.Is(err, ErrWorkspaceNotFound) && noRefs {
 		ws = nil
 		wantHCloudBearer = false
 	} else if err != nil {
@@ -115,7 +134,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 			return nil, nil, err
 		}
 	}
-	if !wantHCloudBearer && len(refs) == 0 {
+	if !wantHCloudBearer && noRefs {
 		return env, nil, checkExecSize(path, argv, env)
 	}
 
@@ -152,18 +171,22 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 			return nil, nil, err
 		}
 	}
-	if !wantHCloudBearer && len(refs) == 0 {
+	useBearers := wantHCloudBearer || len(refs) != 0
+	if !useBearers && len(rawRefs) == 0 {
 		_ = s.Close()
 		return env, nil, checkExecSize(path, argv, env)
 	}
 
-	caBundle, err := serviceCABundle(getenv)
-	if err != nil {
-		return nil, nil, err
-	}
-	caFile, err := s.publishServiceCA(ctx, caBundle)
-	if err != nil {
-		return nil, nil, err
+	var caFile string
+	if useBearers {
+		caBundle, err := serviceCABundle(getenv)
+		if err != nil {
+			return nil, nil, err
+		}
+		caFile, err = s.publishServiceCA(ctx, caBundle)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	if wantHCloudBearer {
 		hcloud = newHCloudWiring(s.Endpoint.Origin.Canonical, project, caFile)
@@ -175,13 +198,16 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := checkExecSize(path, argv, env); err != nil {
+	rawBatch, err := planRawEnvironment(path, argv, env, rawRefs, slices.Contains(env, "GW_ALLOW_MISSING=1"))
+	if err != nil {
 		return nil, nil, err
 	}
 
-	batch, err = s.openFixedBearerBatch(ctx)
-	if err != nil {
-		return nil, nil, err
+	if useBearers {
+		batch, err = s.openFixedBearerBatch(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	issued := make(map[string]fixedBearer)
 	for _, ref := range refs {
@@ -206,8 +232,10 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 			}
 		}
 	}
-	if err := batch.stage(); err != nil {
-		return nil, nil, err
+	if batch != nil {
+		if err := batch.stage(); err != nil {
+			return nil, nil, err
+		}
 	}
 	now := s.now()
 	for _, b := range issued {
@@ -217,6 +245,18 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	}
 	if wantHCloudBearer && !now.Before(hcloud.expiresAt) {
 		return nil, nil, errors.New("the Hetzner bearer expired before launch")
+	}
+	// Raw redemption spends quota. Finish every other preparation before
+	// sending the batch, then hand the values directly to exec.
+	if len(rawRefs) != 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		values, err := s.redeemRawForRun(ctx, rawBatch, rawRefs)
+		if err != nil {
+			return nil, nil, err
+		}
+		env = applyRawValues(env, rawRefs, values)
 	}
 	return env, abort, nil
 }
@@ -301,7 +341,7 @@ func (ref *runReference) bind(env []string, positions map[string]int) error {
 
 // Linux bounds individual strings at 32 pages and the aggregate at one
 // quarter of the soft stack limit, with a 128 KiB floor and a 6 MiB ceiling.
-func checkExecSize(path string, argv, env []string) error {
+func remainingExecBytes(path string, argv, env []string) (int, error) {
 	const minTotal = 128 << 10
 	var stack unix.Rlimit
 	limit := uint64(minTotal)
@@ -314,13 +354,18 @@ func checkExecSize(path string, argv, env []string) error {
 	for _, list := range [][]string{argv, env} {
 		for _, item := range list {
 			if len(item) >= maxString || strings.ContainsRune(item, 0) {
-				return fmt.Errorf("%w: argument or environment entry exceeds exec limits", ErrRunUsage)
+				return 0, fmt.Errorf("%w: argument or environment entry exceeds exec limits", ErrRunUsage)
 			}
 			total += uint64(len(item) + 1)
 		}
 	}
 	if total > limit {
-		return fmt.Errorf("%w: arguments and environment exceed exec limits", ErrRunUsage)
+		return 0, fmt.Errorf("%w: arguments and environment exceed exec limits", ErrRunUsage)
 	}
-	return nil
+	return int(limit - total), nil
+}
+
+func checkExecSize(path string, argv, env []string) error {
+	_, err := remainingExecBytes(path, argv, env)
+	return err
 }

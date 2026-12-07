@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 )
@@ -27,7 +28,8 @@ func runProgram(ctx context.Context, argv []string, opts cliOptions) int {
 			path = candidate
 		}
 	}
-	env, cleanup, err := gwclient.PrepareRun(ctx, opts.sessionOptions(), path, argv, os.Environ())
+	parent := os.Environ()
+	env, cleanup, err := gwclient.PrepareRun(ctx, opts.sessionOptions(), path, argv, parent)
 	if err != nil {
 		return launchFailure(opts.stderr, "gw run", err)
 	}
@@ -35,30 +37,51 @@ func runProgram(ctx context.Context, argv []string, opts cliOptions) int {
 		defer cleanup()
 	}
 	if err := ctx.Err(); err != nil {
-		return launchFailure(opts.stderr, "gw run", err)
+		return launchFailure(opts.stderr, "gw run", err, rawRunValues(parent, env)...)
 	}
-	return runExecFailure(opts.stderr, execProgramPaths(paths, code, argv, env))
+	code = execProgramPaths(paths, code, argv, env)
+	return runExecFailure(opts.stderr, code, rawRunValues(parent, env)...)
 }
 
-func runExecFailure(stderr io.Writer, code int) int {
-	if code == 127 {
-		fmt.Fprintln(stderr, "gw run: program not found")
-	} else {
-		fmt.Fprintln(stderr, "gw run: could not execute program")
+// Collect the redeemed values for diagnostics only if launch returns.
+func rawRunValues(parent, child []string) []string {
+	names := make(map[string]bool)
+	for _, entry := range parent {
+		name, value, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(value, "gwref:raw/") {
+			names[name] = true
+		}
 	}
+	var values []string
+	for _, entry := range child {
+		name, value, _ := strings.Cut(entry, "=")
+		if names[name] {
+			values = append(values, value)
+		}
+	}
+	return values
+}
+
+func runExecFailure(stderr io.Writer, code int, knownSecrets ...string) int {
+	message := "gw run: could not execute program"
+	if code == 127 {
+		message = "gw run: program not found"
+	}
+	fmt.Fprintln(stderr, gwclient.SanitizeDisplayText(message, knownSecrets...))
 	return code
 }
 
-func launchFailure(stderr io.Writer, command string, err error) int {
+func launchFailure(stderr io.Writer, command string, err error, knownSecrets ...string) int {
 	if errors.Is(err, context.Canceled) {
 		err = errors.New("interrupted")
 	}
-	fmt.Fprintf(stderr, "%s: %s\n", command, gwclient.SanitizeDisplayText(err.Error()))
+	fmt.Fprintln(stderr, gwclient.SanitizeDisplayText(command+": "+err.Error(), knownSecrets...))
 	switch {
 	case errors.Is(err, gwclient.ErrRunUsage), errors.Is(err, gwclient.ErrForwardUsage),
 		errors.Is(err, gwclient.ErrAWSUsage), errors.Is(err, gwclient.ErrHCloudUsage), errors.Is(err, gwclient.ErrServiceCAUsage):
 		return exitUsage
-	case errors.Is(err, gwclient.ErrForwardGrant), errors.Is(err, gwclient.ErrAWSGrant), errors.Is(err, gwclient.ErrHCloudGrant):
+	case errors.Is(err, gwclient.ErrForwardGrant), errors.Is(err, gwclient.ErrAWSGrant), errors.Is(err, gwclient.ErrHCloudGrant),
+		errors.Is(err, gwclient.ErrRawGrant):
 		return 4
 	default:
 		return exitError

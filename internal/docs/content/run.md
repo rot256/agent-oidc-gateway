@@ -55,6 +55,26 @@ the consuming tool already trusts the gateway. For either forwarding reference,
 the program receives the generated CA bundle path in its `_GW_CA_FILE`
 companion when a PEM path is supplied. Configure the client to use that bundle.
 
+## Raw secret references
+
+With an approved [raw grant](/gw/v1/docs/raw), set the variable to
+`gwref:raw/SECRET` or append `#GRANT_ID` to require a specific grant:
+
+```sh
+DEPLOY_KEY=gwref:raw/deploy-key gw run deploy
+```
+
+`gw run` redeems all raw references together just before starting the program.
+Each grant used spends one redemption, even if several variables use it.
+The program receives the values in its environment, where it can read and
+copy them. References in arguments and inside other environment values pass
+through literally.
+
+A missing or exhausted grant stops the launch without spending any
+redemptions. Set `GW_ALLOW_MISSING=1` to omit the affected variables and run
+with the rest. Check your remaining redemptions before retrying after a lost
+response. A failed launch after redemption can also spend a redemption.
+
 ## Export a forwarding bearer
 
 Use a private directory and a new filename when a separate shell needs a

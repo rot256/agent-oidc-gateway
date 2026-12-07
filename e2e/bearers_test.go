@@ -51,6 +51,11 @@ type bearerFixture struct {
 
 func newBearerFixture(t *testing.T, ttl time.Duration, prepare ...func(*http.Server)) *bearerFixture {
 	t.Helper()
+	return newConfiguredBearerFixture(t, ttl, nil, prepare...)
+}
+
+func newConfiguredBearerFixture(t *testing.T, ttl time.Duration, configure func(*config.Config), prepare ...func(*http.Server)) *bearerFixture {
+	t.Helper()
 	f := &bearerFixture{log: &syncBuffer{}, stream: make(chan struct{})}
 	f.upstream = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.calls.Add(1)
@@ -135,6 +140,9 @@ func newBearerFixture(t *testing.T, ttl time.Duration, prepare ...func(*http.Ser
 			"fixture": {Token: testProjectSecret}, "other": {Token: "other-project-secret"},
 		}},
 	}, time.Now())
+	if configure != nil {
+		configure(cfg)
+	}
 	log := auditlog.New(f.log, 1000)
 	svc, err := credservice.NewUnlocked(cfg, log, credservice.WithCloudflareOptions(
 		cloudflare.WithBaseURL(f.cf.BaseURL()), cloudflare.WithUpstreamCA(f.cf.CAPEM),

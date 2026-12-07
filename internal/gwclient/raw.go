@@ -1,0 +1,208 @@
+package gwclient
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"slices"
+	"strings"
+
+	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
+)
+
+const (
+	rawRedeemRoute      = "/gw/v1/raw/redeem"
+	maxRawItems         = 128
+	maxRawRequestBytes  = 16 << 10
+	maxRawResponseBytes = 1 << 20
+)
+
+var (
+	ErrRawGrant = errors.New("raw grant is missing or exhausted")
+	errRawReply = errors.New("could not confirm raw redemption. Check remaining redemptions before trying again")
+)
+
+type rawReference struct {
+	runReference
+	item rawRedeemItem
+}
+
+type rawRedeemItem struct {
+	Secret        string `json:"secret"`
+	Grant         string `json:"grant,omitempty"`
+	MaxValueBytes int    `json:"max_value_bytes"`
+}
+
+type rawRedeemRequest struct {
+	Items               []rawRedeemItem `json:"items"`
+	AllowMissing        bool            `json:"allow_missing,omitempty"`
+	AvailableValueBytes int             `json:"available_value_bytes"`
+	payload             []byte
+}
+
+func parseRawSelector(selector string) (rawRedeemItem, error) {
+	name, grant, pinned := strings.Cut(selector, "#")
+	target, err := secretpolicy.ParseRawTarget(name, nil)
+	if err != nil {
+		return rawRedeemItem{}, err
+	}
+	if pinned {
+		id, ok := strings.CutPrefix(grant, "gr_")
+		if !ok || !validFixedBearerID(id) {
+			return rawRedeemItem{}, errors.New("expected a full raw grant ID")
+		}
+	}
+	return rawRedeemItem{Secret: target.Secret, Grant: grant}, nil
+}
+
+// Reserve the names, equals signs, NULs, and pointers for every raw variable.
+// The gateway checks the remaining space before spending any grant.
+func planRawEnvironment(path string, argv, env []string, refs []rawReference, allowMissing bool) (rawRedeemRequest, error) {
+	if len(refs) == 0 {
+		return rawRedeemRequest{}, checkExecSize(path, argv, env)
+	}
+	in := rawRedeemRequest{Items: make([]rawRedeemItem, 0, len(refs)), AllowMissing: allowMissing}
+	positions := environmentPositions(env)
+	for i := range refs {
+		ref := &refs[i]
+		if err := ref.bind(env, positions); err != nil {
+			return rawRedeemRequest{}, err
+		}
+		limit := 32*os.Getpagesize() - len(ref.name) - len("=\x00")
+		if limit <= 0 {
+			return rawRedeemRequest{}, fmt.Errorf("%w: no room for a raw value in %q", ErrRunUsage, ref.name)
+		}
+		item := ref.item
+		item.MaxValueBytes = min(limit, secretpolicy.MaxRawValueBytes)
+		in.Items = append(in.Items, item)
+		env[ref.envIndex] = ref.name + "="
+	}
+	available, err := remainingExecBytes(path, argv, env)
+	if err != nil {
+		return rawRedeemRequest{}, err
+	}
+	in.AvailableValueBytes = available
+	in.payload, err = json.Marshal(in)
+	if err != nil {
+		return rawRedeemRequest{}, errors.New("could not encode raw references")
+	}
+	if len(in.payload) > maxRawRequestBytes {
+		return rawRedeemRequest{}, fmt.Errorf("%w: raw references exceed the gateway's batch size limit", ErrRunUsage)
+	}
+	return in, nil
+}
+
+func (s *GatewaySession) redeemRawForRun(ctx context.Context, in rawRedeemRequest, refs []rawReference) ([]*string, error) {
+	// Use a fresh pinned HTTP/1.1 client. The POST has no replay body and
+	// the pinned client rejects redirects.
+	client, err := tlsutil.NewPinnedGatewayHTTPClient(
+		s.Endpoint.Origin, s.Endpoint.ServerPins, s.Endpoint.ProxyDialer,
+		tlsutil.PinnedHTTPClientOptions{
+			ClientCert:     &s.generation().ClientTLSCert,
+			Now:            s.nowFn,
+			RequestTimeout: defaultControlTimeout,
+		},
+	)
+	if err != nil {
+		return nil, errors.New("could not prepare raw redemption")
+	}
+	defer client.CloseIdleConnections()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.Endpoint.Origin.Canonical+rawRedeemRoute, bytes.NewReader(in.payload))
+	if err != nil {
+		return nil, errors.New("could not prepare raw redemption")
+	}
+	req.GetBody = nil
+	req.Close = true
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, errRawReply
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRawResponseBytes+1))
+	if err != nil || len(body) > maxRawResponseBytes {
+		return nil, errRawReply
+	}
+	if resp.StatusCode != http.StatusOK {
+		remote := parseRemoteAPIError(resp.StatusCode, "", body)
+		switch {
+		case remote.Status == http.StatusForbidden && remote.Code == "grant_missing":
+			if len(remote.Pairs) == 1 {
+				i := remote.Pairs[0].Index
+				if i >= 0 && i < len(refs) {
+					return nil, fmt.Errorf("%w for %q", ErrRawGrant, refs[i].name)
+				}
+			}
+			return nil, ErrRawGrant
+		case remote.Status == http.StatusRequestEntityTooLarge && remote.Code == "raw_size_limit":
+			return nil, errors.New("raw values exceed the environment or gateway response size limit")
+		default:
+			return nil, fmt.Errorf("raw redemption failed: %w", remote)
+		}
+	}
+	return decodeRawValues(in, body)
+}
+
+func decodeRawValues(in rawRedeemRequest, body []byte) ([]*string, error) {
+	var out struct {
+		Results []struct {
+			Index *int    `json:"index"`
+			Value *string `json:"value"`
+			Error *struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		} `json:"results"`
+	}
+	if jsonv2.Unmarshal(body, &out) != nil || len(out.Results) != len(in.Items) {
+		return nil, errRawReply
+	}
+	values := make([]*string, len(in.Items))
+	seen := make([]bool, len(in.Items))
+	remaining := in.AvailableValueBytes
+	for _, result := range out.Results {
+		if result.Index == nil || *result.Index < 0 || *result.Index >= len(values) || seen[*result.Index] {
+			return nil, errRawReply
+		}
+		i := *result.Index
+		seen[i] = true
+		if result.Value == nil {
+			if !in.AllowMissing || result.Error == nil || result.Error.Code != "grant_missing" {
+				return nil, errRawReply
+			}
+			continue
+		}
+		value := *result.Value
+		if result.Error != nil || strings.ContainsRune(value, 0) || len(value) > in.Items[i].MaxValueBytes || len(value) > remaining {
+			return nil, errRawReply
+		}
+		values[i] = result.Value
+		remaining -= len(value)
+	}
+	return values, nil
+}
+
+func applyRawValues(env []string, refs []rawReference, values []*string) []string {
+	missing := false
+	for i, value := range values {
+		ref := refs[i]
+		if value == nil {
+			env[ref.envIndex] = ""
+			missing = true
+			continue
+		}
+		env[ref.envIndex] = ref.name + "=" + *value
+	}
+	if missing {
+		env = slices.DeleteFunc(env, func(s string) bool { return s == "" })
+	}
+	return env
+}
