@@ -85,6 +85,9 @@ func (s *Service) CIRerun(ctx context.Context, in CIRerunInput) (*CIRerunResult,
 	if err != nil {
 		return nil, rerunLookupError(err)
 	}
+	if err := credservice.AdmitAgentOperation(ctx, auth); err != nil {
+		return nil, err
+	}
 	action := "rerun"
 	if in.FailedOnly {
 		action = "rerun-failed-jobs"

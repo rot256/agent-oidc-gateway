@@ -343,6 +343,9 @@ func (s *Service) readView(ctx context.Context, identity credservice.Identity, i
 	if err != nil {
 		return nil, err
 	}
+	if err := credservice.AdmitAgentOperation(ctx, auth); err != nil {
+		return nil, err
+	}
 	r := &viewReader{service: s, ctx: ctx, auth: auth, tool: tool, owner: owner, repo: repo, item: item, number: in.Number}
 	out, err := viewGraph[viewQuery](r, fields, "")
 	if err != nil {

@@ -20,11 +20,13 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -812,11 +814,14 @@ func (c *memoryCore) cancelSessionPendingLocked(s *sessionState, reason string, 
 	}
 }
 
-func (c *memoryCore) Capabilities(_ context.Context, identity Identity) (*CapabilitiesResult, error) {
+func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*CapabilitiesResult, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now().UTC()
 	if err := c.checkIdentityLocked(identity, now); err != nil {
+		return nil, err
+	}
+	if err := gwcompat.Check(ctx); err != nil {
 		return nil, err
 	}
 	perms := slices.Concat(
@@ -840,6 +845,8 @@ func (c *memoryCore) Capabilities(_ context.Context, identity Identity) (*Capabi
 
 	p := identity.principal()
 	res := &CapabilitiesResult{
+		GatewayVersion:      buildinfo.Version,
+		MinGWVersion:        gwcompat.Minimum,
 		PrincipalID:         p.ID(),
 		Name:                p.Name(),
 		Client:              p.Client(),
@@ -1395,6 +1402,9 @@ func (c *memoryCore) issueSSHCertificate(ctx context.Context, identity Identity,
 	}
 	if fence != nil && fence.ctx.Err() != nil {
 		return nil, errOperationFenced
+	}
+	if err := gwcompat.Check(ctx); err != nil {
+		return nil, err
 	}
 	s := c.active[identity.ID()]
 	if s == nil || !c.pruneSessionLocked(s, now) {

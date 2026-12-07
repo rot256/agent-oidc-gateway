@@ -15,7 +15,7 @@ func (s *Service) CIRunView(ctx context.Context, identity credservice.Identity, 
 	if in.RunID <= 0 || in.Attempt < 0 || in.Attempt > 2147483647 || in.MetadataOnly && in.IncludeDetails {
 		return nil, ErrInvalidInput
 	}
-	r, err := s.readRepository(ctx, identity, "ci_run_view", in.Repo, 0)
+	r, err := s.authorizeRepositoryRead(ctx, identity, "ci_run_view", in.Repo, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -35,6 +35,9 @@ func (s *Service) CIRunView(ctx context.Context, identity credservice.Identity, 
 	}
 	if !matchesRunRepo(raw.Repository, r.auth.RepoID, in.Repo) || !matchesRunRepo(raw.HeadRepository, r.auth.RepoID, in.Repo) {
 		return nil, credservice.ErrAccessDenied
+	}
+	if err := credservice.AdmitAgentOperation(ctx, r.auth); err != nil {
+		return nil, err
 	}
 	if raw.ID != in.RunID || !validNumber(raw.Attempt) || in.Attempt != 0 && raw.Attempt != in.Attempt ||
 		raw.WorkflowID <= 0 || raw.Number <= 0 || raw.Status == "" || raw.Event == "" ||

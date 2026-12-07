@@ -168,6 +168,9 @@ func TestHCloudClientLeafStatesAndCacheRefresh(t *testing.T) {
 	gateway.Advance(25 * time.Hour)
 	gateway.renewalOffline.Store(true)
 	first := export("stale-valid.env")
+	if cached := export("cached-bearer.env"); !bytes.Equal(first, cached) {
+		t.Fatal("export did not reuse the cached bearer")
+	}
 	if gateway.offlineRenewals.Load() == 0 {
 		t.Fatal("expected a stale but valid leaf to attempt renewal")
 	}

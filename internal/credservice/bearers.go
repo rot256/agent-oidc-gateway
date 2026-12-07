@@ -15,6 +15,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -223,6 +224,9 @@ func (c *memoryCore) issueBearerLocked(ctx context.Context, identity Identity, a
 	if !now.Before(expires) {
 		return nil, 0, ErrAccessDenied
 	}
+	if err := gwcompat.Check(ctx); err != nil {
+		return nil, 0, err
+	}
 	b := &derivedBearer{id: id, hash: hash, token: token, slot: s, grant: g, audience: aud, origin: origin,
 		peer: bearer.PeerIP(ctx), expiresAt: expires}
 	b.ctx, b.cancel = context.WithCancel(s.ctx)
@@ -336,6 +340,9 @@ func (c *memoryCore) getBearerStatus(ctx context.Context, identity Identity, id 
 	if b == nil || b.audience != aud || !c.canUseBearerLocked(ctx, b, now) {
 		return bearerStatus{}, errBearerNotFound
 	}
+	if err := gwcompat.Check(ctx); err != nil {
+		return bearerStatus{}, err
+	}
 	status := bearerStatus{ExpiresAt: b.expiresAt}
 	if includeValue {
 		status.Token = b.token
@@ -362,7 +369,7 @@ func (c *memoryCore) serveBearerStatus(w http.ResponseWriter, r *http.Request, i
 	return jsonResponse(w, http.StatusOK, status)
 }
 
-func (c *memoryCore) deleteBearer(identity Identity, id string) error {
+func (c *memoryCore) deleteBearer(ctx context.Context, identity Identity, id string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now().UTC()
@@ -377,6 +384,9 @@ func (c *memoryCore) deleteBearer(identity Identity, id string) error {
 	if b == nil || !now.Before(b.expiresAt) {
 		return errBearerNotFound
 	}
+	if err := gwcompat.Check(ctx); err != nil {
+		return err
+	}
 	c.removeBearerLocked(b)
 	return nil
 }
@@ -386,7 +396,7 @@ func (c *memoryCore) serveDeleteBearer(w http.ResponseWriter, r *http.Request, i
 	if !validHandle(id) {
 		return writeControlError(w, http.StatusNotFound, "bearer_not_found", "Bearer not found.", nil)
 	}
-	if err := c.deleteBearer(identity, id); err != nil {
+	if err := c.deleteBearer(r.Context(), identity, id); err != nil {
 		if errors.Is(err, errBearerNotFound) {
 			return writeControlError(w, http.StatusNotFound, "bearer_not_found", "Bearer not found.", nil)
 		}

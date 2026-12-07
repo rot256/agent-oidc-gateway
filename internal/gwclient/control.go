@@ -254,6 +254,8 @@ type CloudflareCapability struct {
 
 // CapabilitiesResponse is the JSON payload returned by GET /gw/v1/capabilities.
 type CapabilitiesResponse struct {
+	GatewayVersion         string                     `json:"gateway_version"`
+	MinGWVersion           string                     `json:"min_gw_version"`
 	PrincipalID            string                     `json:"principal_id"`
 	Name                   string                     `json:"name"`
 	Client                 string                     `json:"client"`
@@ -647,7 +649,7 @@ func doTextGet(ctx context.Context, client *http.Client, urlStr string, maxBytes
 	}
 	req.Header.Set("Accept", "text/markdown, application/json;q=0.9")
 
-	resp, err := client.Do(req)
+	resp, err := doGatewayRequest(client, req)
 	if err != nil {
 		return "", err
 	}
@@ -661,7 +663,7 @@ func doTextGet(ctx context.Context, client *http.Client, urlStr string, maxBytes
 		return "", errResponseTooLarge
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", parseRemoteAPIError(resp.StatusCode, resp.Header.Get("Retry-After"), raw)
+		return "", parseRemoteAPIError(resp, raw)
 	}
 	if !utf8.Valid(raw) {
 		return "", errors.New("gateway documentation response is not valid UTF-8")
@@ -817,6 +819,8 @@ func sanitizePairResult(p RequestPairResult, knownSecrets ...string) RequestPair
 // through SanitizeDisplayText so JSON and text serialization never emit
 // gateway tokens, private keys, terminal controls, bare CR, or BiDi overrides.
 func SanitizeCapabilities(caps CapabilitiesResponse, knownSecrets ...string) CapabilitiesResponse {
+	caps.GatewayVersion = SanitizeDisplayText(caps.GatewayVersion, knownSecrets...)
+	caps.MinGWVersion = SanitizeDisplayText(caps.MinGWVersion, knownSecrets...)
 	caps.PrincipalID = SanitizeDisplayText(caps.PrincipalID, knownSecrets...)
 	caps.Name = SanitizeDisplayText(caps.Name, knownSecrets...)
 	caps.Client = SanitizeDisplayText(caps.Client, knownSecrets...)

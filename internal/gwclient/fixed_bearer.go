@@ -80,7 +80,7 @@ func (s *GatewaySession) deleteFixedBearer(ctx context.Context, id string) {
 func (s *GatewaySession) deleteFixedBearerBeforeDeadline(ctx context.Context, id string) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, s.Endpoint.Origin.Canonical+fixedBearerRoute+"/"+id, nil)
 	if err == nil {
-		if resp, err := s.HTTPClient.Do(req); err == nil {
+		if resp, err := doGatewayRequest(s.HTTPClient, req); err == nil {
 			_ = resp.Body.Close()
 		}
 	}

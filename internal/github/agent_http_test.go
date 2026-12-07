@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
+	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
@@ -21,9 +22,9 @@ func TestGitHubAgentRoutesStrictInputsAndExactEncodedLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	grantLive(t, mgr, identity, [2]string{"github:issue", "acme/widgets"})
-	writes := 0
+	writes, calls := 0, 0
 	upstream := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
 		if r.Method != http.MethodPost || r.URL.Path != concRepoPath+"/issues" {
 			return nil, fmt.Errorf("unexpected provider method or path %s %s", r.Method, r.URL.Path)
 		}
@@ -48,6 +49,39 @@ func TestGitHubAgentRoutesStrictInputsAndExactEncodedLimit(t *testing.T) {
 			t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body)
 		}
 		return w
+	}
+	withoutGrant, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "no-grant")
+	grantLive(t, mgr, identity, [2]string{"github:issue", "acme/widgets"}, [2]string{"github:read", "acme/widgets"})
+	for _, tc := range []struct {
+		route, body string
+	}{
+		{api.IssueCreate, `{"repo":"acme/widgets","title":"Title","body":"<<<<done"}`},
+		{api.IssueCreate, `{"repo":"acme/widgets","title":"Title","body":"<<<<done","labels":["bug"]}`},
+		{api.CILog, `{"repo":"acme/widgets","run_id":42}`},
+	} {
+		for _, want := range []int{http.StatusForbidden, http.StatusUpgradeRequired} {
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, enrolled.Origin+api.Prefix+tc.route, strings.NewReader(tc.body))
+			r.TLS = peer.TLS
+			if want == http.StatusForbidden {
+				r.TLS = withoutGrant.TLS
+			}
+			r.Header.Set("User-Agent", "gw/v0.1.0")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != want {
+				t.Fatalf("outdated client %s: HTTP %d %q, want %d", tc.route, w.Code, w.Body, want)
+			}
+			if want == http.StatusForbidden {
+				if w.Header().Get(gwcompat.MinimumHeader) != "" || !strings.Contains(w.Body.String(), "grant_missing") {
+					t.Fatalf("unexpected denial: %v %q", w.Header(), w.Body)
+				}
+			} else if w.Header().Get(gwcompat.MinimumHeader) != gwcompat.Minimum {
+				t.Fatal("authorized upgrade response omitted the minimum version")
+			}
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("outdated clients made %d upstream calls", calls)
 	}
 	if w := send(http.MethodGet, api.IssueCreate, "", http.StatusMethodNotAllowed); w.Header().Get("Allow") != http.MethodPost {
 		t.Fatal("wrong Allow header")
@@ -75,6 +109,121 @@ func TestGitHubAgentRoutesStrictInputsAndExactEncodedLimit(t *testing.T) {
 	send(http.MethodPost, api.IssueCreate, wire, http.StatusOK)
 	if writes != 1 {
 		t.Fatalf("gateway made %d writes for one exact-limit request", writes)
+	}
+}
+
+func TestOutdatedGWChecksPROwnershipBeforeRejectingDraftChanges(t *testing.T) {
+	const repo = "acme/widgets"
+	id := githubrepo.ID(repo)
+	mgr := newLiveManager(t)
+	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "draft")
+	identity, err := mgr.Admit(peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	branch := identity.BranchPrefix().String() + "topic"
+	draft, owned := false, true
+	lookups, mutations := 0, 0
+	upstream := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodGet {
+			mutations++
+			return nil, fmt.Errorf("unexpected mutation %s %s", r.Method, r.URL.Path)
+		}
+		lookups++
+		ref := branch
+		if !owned {
+			ref = "agent/someone-else-00000000/topic"
+		}
+		repoInfo := map[string]any{"id": id, "full_name": repo, "default_branch": "main"}
+		switch r.URL.Path {
+		case concRepoPath:
+			return jsonResponse(r, http.StatusOK, repoInfo), nil
+		case concRepoPath + "/pulls/7":
+			return jsonResponse(r, http.StatusOK, map[string]any{
+				"number": 7, "node_id": "PR_7", "title": "Title", "state": "open", "draft": draft,
+				"head": map[string]any{"ref": ref, "sha": concHeadSHA, "repo": repoInfo},
+				"base": map[string]any{"ref": "main", "sha": concHeadSHA, "repo": repoInfo},
+			}), nil
+		default:
+			return nil, fmt.Errorf("unexpected lookup %s", r.URL.Path)
+		}
+	})
+	svc := NewService(mgr, nil, WithBaseURL(liveAPIBase), WithAllowInsecureHTTP(), WithHTTPClient(&http.Client{Transport: upstream}))
+	h := mgr.AgentHandler(svc.AgentOperations())
+	send := func(want int) {
+		t.Helper()
+		body := fmt.Sprintf(`{"repo":"%s","number":7,"draft":%t}`, repo, !draft)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, enrolled.Origin+api.Prefix+api.PREdit, strings.NewReader(body))
+		r.TLS = peer.TLS
+		r.Header.Set("User-Agent", "gw/v0.1.0")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want || (w.Header().Get(gwcompat.MinimumHeader) != "") != (want == http.StatusUpgradeRequired) || mutations != 0 {
+			t.Fatalf("draft change: HTTP %d %v %q, %d mutation calls", w.Code, w.Header(), w.Body, mutations)
+		}
+	}
+	send(http.StatusForbidden)
+	if lookups != 0 {
+		t.Fatalf("caller without a grant made %d ownership lookups", lookups)
+	}
+	grantLive(t, mgr, identity, [2]string{"github:pr", repo})
+	owned = false
+	send(http.StatusForbidden)
+	owned = true
+	send(http.StatusUpgradeRequired)
+	draft = true
+	send(http.StatusUpgradeRequired)
+	if lookups != 6 {
+		t.Fatalf("got %d ownership lookups, want six", lookups)
+	}
+}
+
+func TestOutdatedGWChecksCIRunRepositoryBeforeUpgrade(t *testing.T) {
+	const repo = "acme/widgets"
+	id := githubrepo.ID(repo)
+	mgr := newLiveManager(t)
+	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "run-view")
+	identity, err := mgr.Admit(peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grantLive(t, mgr, identity, [2]string{"github:read", repo})
+	for _, tc := range []struct {
+		name                 string
+		upstreamStatus, want int
+		headRepo             string
+	}{
+		{"missing run", http.StatusNotFound, http.StatusForbidden, ""},
+		{"fork-owned run", http.StatusOK, http.StatusForbidden, "fork/widgets"},
+		{"same-repository run", http.StatusOK, http.StatusUpgradeRequired, repo},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			upstream := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if r.Method != http.MethodGet || r.URL.Path != concRepoPath+"/actions/runs/42" {
+					t.Errorf("unexpected upstream call: %s %s", r.Method, r.URL.Path)
+				}
+				return jsonResponse(r, tc.upstreamStatus, map[string]any{
+					"id":              42,
+					"repository":      map[string]any{"id": id, "full_name": repo},
+					"head_repository": map[string]any{"id": githubrepo.ID(tc.headRepo), "full_name": tc.headRepo},
+				}), nil
+			})
+			svc := NewService(mgr, nil, WithBaseURL(liveAPIBase), WithAllowInsecureHTTP(), WithHTTPClient(&http.Client{Transport: upstream}))
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, enrolled.Origin+api.Prefix+api.CIRunView,
+				strings.NewReader(`{"repo":"acme/widgets","run_id":42}`))
+			r.TLS = peer.TLS
+			r.Header.Set("User-Agent", "gw/v0.1.0")
+			w := httptest.NewRecorder()
+			mgr.AgentHandler(svc.AgentOperations()).ServeHTTP(w, r)
+			if w.Code != tc.want || calls != 1 {
+				t.Fatalf("got HTTP %d %q and %d upstream calls, want HTTP %d and one run lookup", w.Code, w.Body, calls, tc.want)
+			}
+			if tc.want == http.StatusForbidden && (w.Header().Get(gwcompat.MinimumHeader) != "" || !strings.Contains(w.Body.String(), "grant_missing")) {
+				t.Fatalf("unexpected denial: %v %q", w.Header(), w.Body)
+			}
+		})
 	}
 }
 

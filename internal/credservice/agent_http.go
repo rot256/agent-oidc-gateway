@@ -18,6 +18,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/docs"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
+	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
 
@@ -81,6 +82,7 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		path := r.URL.Path
+		r = gwcompat.Mark(r)
 		route, method := "", http.MethodGet
 		switch {
 		case path == enroll.RouteEnroll || path == enroll.RouteEnrollCheck || path == enroll.RouteRenew:
@@ -204,6 +206,9 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 		if !ok {
 			return writeControlError(w, http.StatusNotFound, "topic_not_found", "Topic not found. See /gw/v1/docs/overview.", nil)
 		}
+		if gwcompat.Check(r.Context()) != nil {
+			return gwcompat.Reject(w)
+		}
 		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 		_, _ = w.Write(body)
 		return http.StatusOK
@@ -233,7 +238,7 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 				return badQuery()
 			}
 		}
-		res, err := c.listRequests(identity, limit, query.Get("cursor"))
+		res, err := c.listRequests(r.Context(), identity, limit, query.Get("cursor"))
 		if err != nil {
 			return writeOperationError(w, err)
 		}
@@ -349,6 +354,8 @@ func writeOperationError(w http.ResponseWriter, err error) int {
 	var auth *enroll.APIError
 	var batch *batchError
 	switch {
+	case errors.Is(err, gwcompat.ErrUpgradeRequired):
+		return gwcompat.Reject(w)
 	case errors.As(err, &auth):
 		if auth.RetryAfter > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(auth.RetryAfter))

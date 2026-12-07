@@ -15,6 +15,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
+	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
@@ -69,7 +70,13 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	_ = json.NewEncoder(w).Encode(payload)
 }
 
+var upgradeRequired = &APIError{Status: http.StatusUpgradeRequired, Code: "upgrade_required"}
+
 func writeAPIError(w http.ResponseWriter, apiErr *APIError) {
+	if apiErr == upgradeRequired {
+		gwcompat.Reject(w)
+		return
+	}
 	if apiErr.RetryAfter > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(apiErr.RetryAfter))
 	}
@@ -185,8 +192,11 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 			admitErr = &APIError{Status: http.StatusUnauthorized, Code: "unauthorized", Message: "invalid bootstrap bearer token"}
 		} else {
 			startEpoch = s.state.epoch
-			if allowed, retryAfter := s.allowEnrollRateLocked(client, s.state.enrollRateLimit, s.now().UTC()); !allowed {
+			current := gwcompat.Check(r.Context()) == nil
+			if allowed, retryAfter := s.allowEnrollRateLocked(client, s.state.enrollRateLimit, s.now().UTC(), current); !allowed {
 				admitErr = &APIError{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "enrollment rate limit exceeded", RetryAfter: retryAfter}
+			} else if !current {
+				admitErr = upgradeRequired
 			}
 		}
 	}
@@ -454,8 +464,11 @@ func (s *Service) ServeEnrollCheck(w http.ResponseWriter, r *http.Request) {
 			admitErr = &APIError{Status: http.StatusUnauthorized, Code: "unauthorized", Message: "invalid bootstrap bearer token"}
 		} else {
 			startEpoch = s.state.epoch
-			if allowed, retryAfter := s.allowEnrollRateLocked(client, s.state.enrollRateLimit, s.now().UTC()); !allowed {
+			current := gwcompat.Check(r.Context()) == nil
+			if allowed, retryAfter := s.allowEnrollRateLocked(client, s.state.enrollRateLimit, s.now().UTC(), current); !allowed {
 				admitErr = &APIError{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "admission rate limit exceeded", RetryAfter: retryAfter}
+			} else if !current {
+				admitErr = upgradeRequired
 			}
 		}
 	}
@@ -591,6 +604,10 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 				apiErr = &APIError{Status: http.StatusForbidden, Code: "enrollment_expired", Message: "enrollment expired before renewal completed"}
 				return
 			}
+			if gwcompat.Check(r.Context()) != nil {
+				apiErr = upgradeRequired
+				return
+			}
 			outcome = "noop"
 			resp = RenewResponse{
 				Renewed:             false,
@@ -622,6 +639,10 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 		pubKey, ok := origLeaf.PublicKey.(*mldsa.PublicKey)
 		if !ok {
 			apiErr = &APIError{Status: http.StatusForbidden, Code: "invalid_key", Message: "peer certificate key is not ML-DSA-65"}
+			return
+		}
+		if gwcompat.Check(r.Context()) != nil {
+			apiErr = upgradeRequired
 			return
 		}
 		newSerialBig, err := agentpki.RandomSerial128()

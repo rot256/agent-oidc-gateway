@@ -18,3 +18,10 @@ Only enrollment accepts a bootstrap token. Other routes, including these docs,
 require the workspace's client certificate. The permission catalog describes
 what can be requested. It does not imply that a provider operation is available
 on this listener.
+
+Use `gw --version` to see your installed version. Capabilities reports
+`gateway_version` and `min_gw_version`. If the gateway returns HTTP 426,
+upgrade gw to the reported minimum or later. This compatibility check uses
+the `gw/<version>` User-Agent on `/gw/v1/` requests with a semantic version.
+The gateway checks access before returning an upgrade instruction. Clients
+without a recognizable version proceed through the usual access checks.

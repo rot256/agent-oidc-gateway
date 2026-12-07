@@ -10,6 +10,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -74,7 +75,9 @@ func (m *Manager) admit(r *http.Request, fenced, countSubmission bool) (Identity
 		if err := c.checkIdentityLocked(i, now); err != nil {
 			return err
 		}
-		c.observeLeafLocked(p, p.NotBefore(), p.NotAfter(), now)
+		if gwcompat.Check(r.Context()) == nil {
+			c.observeLeafLocked(p, p.NotBefore(), p.NotAfter(), now)
+		}
 		identity = i
 		if fenced {
 			fence, err = c.captureRequestFenceLocked(i.ID(), countSubmission)

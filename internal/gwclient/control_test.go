@@ -112,9 +112,11 @@ func TestSanitizeDisplayAndMultilineAndCapabilities(t *testing.T) {
 	// 3. SanitizeCapabilities scrubs tokens and strips controls/BiDi across all fields.
 	scopeSlice := []string{"staging[env=dev]\u202e"}
 	caps := CapabilitiesResponse{
-		PrincipalID: "sha256:abc\x1b[31m",
-		Name:        "app-00000000\u202e",
-		Client:      "dev\rclient",
+		GatewayVersion: "gwc_embedded_token_abcdef",
+		MinGWVersion:   "v0.1.1\x1b[31m",
+		PrincipalID:    "sha256:abc\x1b[31m",
+		Name:           "app-00000000\u202e",
+		Client:         "dev\rclient",
 		Permissions: []PermissionCapability{{
 			Permission:   "token:use",
 			Description:  "Forward using gwh_secret_hetzner_token_123456\u009b31m",

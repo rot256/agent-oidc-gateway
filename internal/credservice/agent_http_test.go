@@ -18,9 +18,12 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
@@ -56,6 +59,107 @@ func controlProblem(t *testing.T, r *httptest.ResponseRecorder, status int) apiP
 	return controlResult[struct {
 		Error apiProblem `json:"error"`
 	}](t, r, status).Error
+}
+
+func TestAgentGWVersion(t *testing.T) {
+	m := newConcManager(t, concConfig(t))
+	handler := m.AgentHandler()
+	peer, _ := enrolled.Request(t, handler, enrolled.Origin, enrolled.Token, "wire")
+	for _, tc := range []struct {
+		ua       string
+		rejected bool
+	}{
+		{"gw/v0.1.0", true},
+		{"gw/0.1.1-rc.1", true},
+		{"gw/" + gwcompat.Minimum, false},
+		{"gw/1.0.0+build", false},
+		{"", false},
+		{"other/v0.1.0", false},
+		{"gw/(devel)", false},
+		{"gw/v0.1", false},
+	} {
+		t.Run(tc.ua, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, enrolled.Origin+routeCapabilities, nil)
+			req.TLS = peer.TLS
+			req.Header.Set("User-Agent", tc.ua)
+			out := httptest.NewRecorder()
+			handler.ServeHTTP(out, req)
+			if tc.rejected {
+				want := "Upgrade gw to " + gwcompat.Minimum + " or later.\n"
+				if out.Code != http.StatusUpgradeRequired || out.Body.String() != want ||
+					out.Header().Get("X-Min-Gw-Version") != gwcompat.Minimum || !strings.HasPrefix(out.Header().Get("Content-Type"), "text/plain") {
+					t.Fatalf("got HTTP %d %v %q, want 426 and %q", out.Code, out.Header(), out.Body.String(), want)
+				}
+				return
+			}
+			caps := controlResult[CapabilitiesResult](t, out, http.StatusOK)
+			if caps.GatewayVersion != buildinfo.Version || caps.MinGWVersion != gwcompat.Minimum {
+				t.Fatalf("unexpected capabilities versions: %q, %q", caps.GatewayVersion, caps.MinGWVersion)
+			}
+		})
+	}
+}
+
+func TestAgentGWVersionPreservesDenials(t *testing.T) {
+	cfg := concConfig(t)
+	m := newConcManager(t, cfg)
+	h := m.AgentHandler()
+	peer, _ := enrolled.Request(t, h, enrolled.Origin, enrolled.Token, "wire")
+
+	send := func(method, path, body, token string, authenticated bool, version string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequestWithContext(t.Context(), method, enrolled.Origin+path, strings.NewReader(body))
+		req.Header.Set("User-Agent", version)
+		if authenticated {
+			req.TLS = peer.TLS
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		out := httptest.NewRecorder()
+		h.ServeHTTP(out, req)
+		return out
+	}
+	denial := func(method, path, body, token string, authenticated bool, want int) {
+		t.Helper()
+		baseline := send(method, path, body, token, authenticated, "")
+		out := send(method, path, body, token, authenticated, "gw/v0.1.0")
+		if out.Code != want || out.Code != baseline.Code || out.Body.String() != baseline.Body.String() ||
+			out.Header().Get(gwcompat.MinimumHeader) != "" || strings.Contains(out.Body.String(), gwcompat.Minimum) {
+			t.Fatalf("%s %s: got HTTP %d %v %q, want normal denial HTTP %d %q", method, path, out.Code, out.Header(), out.Body.String(), want, baseline.Body.String())
+		}
+	}
+
+	denial(http.MethodGet, routeCapabilities, "", "", false, http.StatusUnauthorized)
+	denial(http.MethodPost, enroll.RouteEnroll, "", "wrong", false, http.StatusUnauthorized)
+	denial(http.MethodPost, enroll.RouteEnrollCheck, "", "wrong", false, http.StatusUnauthorized)
+	denial(http.MethodPost, enroll.RouteRenew, "{}", "", false, http.StatusUnauthorized)
+	denial(http.MethodPost, routeRawRedeem, `{"items":[{"secret":"absent","max_value_bytes":128}],"available_value_bytes":128}`, "", true, http.StatusForbidden)
+
+	_, csr := enrolled.CSR(t)
+	enrollment, err := json.Marshal(enroll.EnrollRequest{Origin: enrolled.Origin, Slug: "old", CSR: csr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Rejected enrollments must not consume the bootstrap rate budget.
+	for range cfg.AgentIdentity.EffectiveEnrollRateLimit() + 1 {
+		out := send(http.MethodPost, enroll.RouteEnroll, string(enrollment), enrolled.Token, false, "gw/v0.1.0")
+		if out.Code != http.StatusUpgradeRequired {
+			t.Fatalf("authorized old enrollment: HTTP %d %q", out.Code, out.Body.String())
+		}
+	}
+	out := send(http.MethodPost, enroll.RouteRenew, "{}", "", true, "gw/v0.1.0")
+	if out.Code != http.StatusUpgradeRequired {
+		t.Fatalf("authorized old renewal: HTTP %d %q", out.Code, out.Body.String())
+	}
+
+	next := *cfg
+	next.Clients = map[string]config.ClientConfig{}
+	if err := m.applyConfig(m.core, &next, nil); err != nil {
+		t.Fatal(err)
+	}
+	denial(http.MethodGet, routeCapabilities, "", "", true, http.StatusForbidden)
+	denial(http.MethodPost, enroll.RouteRenew, "{}", "", true, http.StatusForbidden)
 }
 
 func TestAgentCapabilitiesAndDocs(t *testing.T) {

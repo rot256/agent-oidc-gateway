@@ -18,6 +18,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 )
 
 const routeAWSCredentials = "/gw/v1/aws/credentials"
@@ -65,11 +66,12 @@ func (c *memoryCore) serveAWSCredentials(w http.ResponseWriter, r *http.Request,
 	var union *awsUnionVend
 	var ip string
 	if all {
-		members, union, err = c.awsUnionLocked(identity)
+		members, union, err = c.awsUnionLocked(ctx, identity)
 	} else {
 		var g *grantState
 		g, ip, err = c.awsGrantLocked(identity, pair, in.SourceIP)
 		if err == nil {
+			err = gwcompat.Check(ctx)
 			members = []*grantState{g}
 		}
 	}
@@ -235,7 +237,7 @@ type awsUnionVend struct {
 	lease   func() (*aws.Lease, error)
 }
 
-func (c *memoryCore) awsUnionLocked(identity Identity) ([]*grantState, *awsUnionVend, error) {
+func (c *memoryCore) awsUnionLocked(ctx context.Context, identity Identity) ([]*grantState, *awsUnionVend, error) {
 	now := c.now().UTC()
 	if err := c.checkIdentityLocked(identity, now); err != nil {
 		return nil, nil, err
@@ -245,10 +247,13 @@ func (c *memoryCore) awsUnionLocked(identity Identity) ([]*grantState, *awsUnion
 		return nil, nil, ErrAccessDenied
 	}
 	members := c.liveAWSGrantsLocked(s, now)
-	switch len(members) {
-	case 0:
+	if len(members) == 0 {
 		return nil, nil, ErrAccessDenied
-	case 1:
+	}
+	if err := gwcompat.Check(ctx); err != nil {
+		return nil, nil, err
+	}
+	if len(members) == 1 {
 		return members, nil, nil
 	}
 	if s.awsUnion == nil || !slices.Equal(s.awsUnion.members, members) {

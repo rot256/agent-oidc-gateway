@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 )
 
 const maxRequestPage = 100
@@ -90,6 +92,9 @@ func (c *memoryCore) requestStatus(ctx context.Context, identity Identity, id st
 	if pr == nil {
 		return requestView{}, ErrRequestNotFound
 	}
+	if err := gwcompat.Check(ctx); err != nil {
+		return requestView{}, err
+	}
 	if s := c.active[owner]; s != nil && pr.state == RequestPending {
 		c.pruneSessionLocked(s, now)
 	}
@@ -161,7 +166,7 @@ func decodeCursor(cursor string) (time.Time, string, error) {
 	return created, id, nil
 }
 
-func (c *memoryCore) listRequests(identity Identity, limit int, cursor string) (requestPage, error) {
+func (c *memoryCore) listRequests(ctx context.Context, identity Identity, limit int, cursor string) (requestPage, error) {
 	var after time.Time
 	var afterID string
 	if cursor != "" {
@@ -175,6 +180,9 @@ func (c *memoryCore) listRequests(identity Identity, limit int, cursor string) (
 	defer c.mu.Unlock()
 	now := c.now().UTC()
 	if err := c.checkIdentityLocked(identity, now); err != nil {
+		return requestPage{}, err
+	}
+	if err := gwcompat.Check(ctx); err != nil {
 		return requestPage{}, err
 	}
 	var records []*pendingRequest

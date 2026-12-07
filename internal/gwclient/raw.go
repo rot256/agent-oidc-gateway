@@ -147,7 +147,7 @@ func (s *GatewaySession) redeemRawForRun(ctx context.Context, in rawRedeemReques
 	req.Close = true
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
+	resp, err := doGatewayRequest(client, req)
 	if err != nil {
 		return nil, errRawReply
 	}
@@ -157,7 +157,7 @@ func (s *GatewaySession) redeemRawForRun(ctx context.Context, in rawRedeemReques
 		return nil, errRawReply
 	}
 	if resp.StatusCode != http.StatusOK {
-		remote := parseRemoteAPIError(resp.StatusCode, resp.Header.Get("Retry-After"), body)
+		remote := parseRemoteAPIError(resp, body)
 		switch {
 		case remote.Status == http.StatusForbidden && remote.Code == "grant_missing":
 			if len(remote.Pairs) == 1 {

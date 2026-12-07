@@ -19,7 +19,9 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
 	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
+	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -54,6 +56,7 @@ type RemoteAPIError struct {
 	Status               int
 	Code                 string
 	RetryAfter           int
+	minGWVersion         string
 	Pairs                []PairIssue
 	awsCandidates        []AWSSelection
 	awsOmittedCandidates int
@@ -64,6 +67,12 @@ type RemoteAPIError struct {
 func (e *RemoteAPIError) Error() string {
 	if e == nil {
 		return ""
+	}
+	if e.Status == http.StatusUpgradeRequired {
+		if e.minGWVersion != "" {
+			return fmt.Sprintf("gw %s is too old. Upgrade gw to %s or later.", buildinfo.Version, e.minGWVersion)
+		}
+		return fmt.Sprintf("gateway rejected gw %s. Upgrade gw.", buildinfo.Version)
 	}
 	if desc, ok := safeRemoteErrorDescription(e.Status, e.Code); ok {
 		return fmt.Sprintf("gateway error (%d %s): %s", e.Status, e.Code, desc)
@@ -621,6 +630,8 @@ func checkReplacementEligibleLocked(
 			// Generic 403 identity_inactive is intentionally excluded so a transient
 			// namespace fence or authority check never replaces a valid same-issuer identity.
 			return "", nil
+		case apiErr.Status == http.StatusUpgradeRequired:
+			return "", apiErr
 		case apiErr.Status == http.StatusServiceUnavailable:
 			// Locked, store_fenced, unavailable, issuer_unavailable, or 503
 			// certificate_expired are NEVER proof that the existing identity is dead.
@@ -988,7 +999,7 @@ func performRenewal(
 
 	resp, err := postRenew(ctx, curClient, endpoint.Origin.Canonical)
 	if err != nil {
-		if isFatalIdentityError(err) {
+		if isFatalIdentityError(err) || isUpgradeRequired(err) {
 			return gen, curClient, false, err, nil
 		}
 		return fresh, curClient, false, nil, err
@@ -1025,6 +1036,11 @@ func performRenewal(
 	}
 	curClient.CloseIdleConnections()
 	return updatedGen, freshClient, true, nil, nil
+}
+
+func isUpgradeRequired(err error) bool {
+	var remote *RemoteAPIError
+	return errors.As(err, &remote) && remote.Status == http.StatusUpgradeRequired
 }
 
 func isFatalIdentityError(err error) bool {
@@ -1276,7 +1292,7 @@ func doJSONRequest(ctx context.Context, client *http.Client, method, urlStr, bea
 		req.Header.Set("Authorization", "Bearer "+bearerToken)
 	}
 
-	resp, err := client.Do(req)
+	resp, err := doGatewayRequest(client, req)
 	if err != nil {
 		return err
 	}
@@ -1291,7 +1307,7 @@ func doJSONRequest(ctx context.Context, client *http.Client, method, urlStr, bea
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return parseRemoteAPIError(resp.StatusCode, resp.Header.Get("Retry-After"), raw)
+		return parseRemoteAPIError(resp, raw)
 	}
 
 	trimmed := bytes.TrimSpace(raw)
@@ -1312,9 +1328,18 @@ func doJSONRequest(ctx context.Context, client *http.Client, method, urlStr, bea
 	return nil
 }
 
-func parseRemoteAPIError(status int, retryAfterHeader string, body []byte) *RemoteAPIError {
-	apiErr := &RemoteAPIError{Status: status}
-	if trimmed := strings.TrimSpace(retryAfterHeader); trimmed != "" {
+func doGatewayRequest(client *http.Client, req *http.Request) (*http.Response, error) {
+	req.Header.Set("User-Agent", "gw/"+buildinfo.Version)
+	return client.Do(req)
+}
+
+func parseRemoteAPIError(resp *http.Response, body []byte) *RemoteAPIError {
+	apiErr := &RemoteAPIError{Status: resp.StatusCode}
+	if resp.StatusCode == http.StatusUpgradeRequired {
+		apiErr.minGWVersion = buildinfo.Semver(resp.Header.Get(gwcompat.MinimumHeader))
+		return apiErr
+	}
+	if trimmed := strings.TrimSpace(resp.Header.Get("Retry-After")); trimmed != "" {
 		n, err := strconv.Atoi(trimmed)
 		switch {
 		case err == nil && n > 0:
