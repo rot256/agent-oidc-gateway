@@ -44,6 +44,16 @@
       "binary_path": "gh_2.46.0_linux_amd64/bin/gh",
       "version_args": ["--version"],
       "version_regex": "^gh version 2\\.46\\.0 \\("
+    },
+    {
+      "name": "ssh",
+      "version": "10.0p2",
+      "platform": "linux/amd64",
+      "url": "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-10.0p2.tar.gz",
+      "sha256": "021a2e709a0edf4250b1256bd5a9e500411a90dddabea830ed59cef90eb9d85c",
+      "archive_type": "openssh-src",
+      "version_args": ["-V"],
+      "version_regex": "^OpenSSH_10\\.0p2\\b"
     }
   ]
 }

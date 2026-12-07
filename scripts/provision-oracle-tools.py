@@ -158,6 +158,57 @@ def install_awscli_zip(archive: Path, dest_root: Path, bin_dir: Path) -> None:
                 link_path.symlink_to(rel)
 
 
+def safe_extract_targz(archive: Path, out_dir: Path) -> None:
+    out_resolved = out_dir.resolve()
+    with tarfile.open(archive, "r:gz") as tf:
+        members = tf.getmembers()
+        for member in members:
+            if member.isdev() or member.isfifo():
+                raise RuntimeError(f"refusing special tar member: {member.name}")
+            member_path = (out_dir / member.name).resolve()
+            if member_path != out_resolved and out_resolved not in member_path.parents:
+                raise RuntimeError(f"unsafe tar member path: {member.name}")
+            if member.issym():
+                link_target = (member_path.parent / member.linkname).resolve()
+                if link_target != out_resolved and out_resolved not in link_target.parents:
+                    raise RuntimeError(f"unsafe tar symlink target: {member.name} -> {member.linkname}")
+            elif member.islnk():
+                link_target = (out_dir / member.linkname).resolve()
+                if link_target != out_resolved and out_resolved not in link_target.parents:
+                    raise RuntimeError(f"unsafe tar hardlink target: {member.name} -> {member.linkname}")
+        tf.extractall(out_dir, members=members, filter="data")
+
+
+def install_openssh_src(archive: Path, bin_dir: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix="openssh-build-") as tmp:
+        tmp_path = Path(tmp)
+        safe_extract_targz(archive, tmp_path)
+        src_dirs = sorted(p for p in tmp_path.iterdir() if p.is_dir())
+        if len(src_dirs) != 1 or not (src_dirs[0] / "configure").is_file():
+            raise RuntimeError("unexpected OpenSSH source archive layout")
+        src_dir = src_dirs[0]
+        jobs = str(min(os.cpu_count() or 2, 4))
+        subprocess.run(
+            ["./configure", "--without-openssl", "--without-zlib"],
+            cwd=src_dir,
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        subprocess.run(
+            ["make", f"-j{jobs}", "ssh", "ssh-keygen"],
+            cwd=src_dir,
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        for name in ("ssh", "ssh-keygen"):
+            built = src_dir / name
+            if not built.is_file():
+                raise RuntimeError(f"OpenSSH build did not produce {name}")
+            dest = bin_dir / name
+            shutil.copy2(built, dest)
+            dest.chmod(0o755)
+
+
 def verify_tool_version(tool: dict, bin_dir: Path) -> str:
     bin_path = bin_dir / tool["name"]
     if not bin_path.exists():
@@ -239,6 +290,8 @@ def main() -> int:
                 install_binary_from_zip(archive, tool["binary_path"], bin_dir / tool["name"])
             elif archive_type == "awscli-zip":
                 install_awscli_zip(archive, dest_root, bin_dir)
+            elif archive_type == "openssh-src":
+                install_openssh_src(archive, bin_dir)
             else:
                 raise RuntimeError(f"unsupported archive_type: {archive_type}")
 

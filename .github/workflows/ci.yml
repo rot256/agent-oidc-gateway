@@ -250,7 +250,7 @@ jobs:
 
   oracle-tools:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -289,3 +289,9 @@ jobs:
           GW_AWS_PYTHON_ORACLE: ${{ runner.temp }}/gw-aws-python/bin/python
           GW_REQUIRE_AWS_ORACLE: "1"
         run: go test -race -v -run '^TestAWS' ./cmd/gw
+
+      - name: Run OpenSSH 10.0p2 conformance tests
+        env:
+          GW_SSH_ORACLE: ${{ runner.temp }}/gw-oracle-tools/bin/ssh
+          GW_REQUIRE_SSH_ORACLE: "1"
+        run: go test -race -v -run '^TestSSH' ./cmd/gw
