@@ -69,6 +69,20 @@ func (s *GatewaySession) selectAWS(ctx context.Context, requested AWSSelection) 
 	return matchAWSSelection(requested, caps.LiveGrants, s.now())
 }
 
+// selectAWSReadOnly resolves an AWS selector against live capabilities without
+// persisting advisory enrollment metadata, so callers holding a shared
+// workspace lock never upgrade to an exclusive lock.
+func (s *GatewaySession) selectAWSReadOnly(ctx context.Context, requested AWSSelection) (AWSSelection, error) {
+	if err := s.requireInitialized(); err != nil {
+		return AWSSelection{}, err
+	}
+	caps, err := getCapabilities(ctx, s.HTTPClient, s.Endpoint.Origin.Canonical)
+	if err != nil {
+		return AWSSelection{}, err
+	}
+	return matchAWSSelection(requested, caps.LiveGrants, s.now())
+}
+
 func matchAWSSelection(requested AWSSelection, grants []RequestPairResult, now time.Time) (AWSSelection, error) {
 	var matches []AWSSelection
 	for _, grant := range grants {

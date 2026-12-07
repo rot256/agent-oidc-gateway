@@ -1,53 +1,109 @@
 package gwclient
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
-	"unicode"
-
-	"golang.org/x/sys/unix"
+	"time"
+	"unicode/utf8"
 )
 
 const (
-	AWSHelperName  = "gw-aws-credentials"
-	awsBindingName = "aws-binding"
-	helperBinDir   = "bin"
-	awsHomeDir     = "aws-home"
+	// AWSCredentialProcessInternalFlag is the internal flag used when gw
+	// invokes itself as the AWS credential_process helper.
+	AWSCredentialProcessInternalFlag = "--gw-aws-credential-process"
+	awsHomeDir                       = "aws-home"
 )
 
-var errAWSRewire = errors.New("AWS wiring does not match this workspace; run \"gw aws\" or regenerate \"gw env aws\"")
+var (
+	errAWSRewire            = errors.New("AWS wiring does not match this workspace; run \"gw aws\" or regenerate \"gw env aws\"")
+	testAfterAWSSessionOpen atomic.Pointer[func()]
+	testAWSHelperTimeout    atomic.Int64
+)
 
-// awsProcessLine uses the common subset of botocore's shlex and the Go SDK's
-// shell. The Go INI parser would strip the outer quotes if the first word
-// were quoted. In particular it cannot handle '=' in the first quoted word.
-func awsProcessLine(helper string, sel AWSSelection) (string, error) {
-	if !filepath.IsAbs(helper) || filepath.Clean(helper) != helper ||
-		strings.ContainsAny(helper, "'\"=\x60\\#;[]") ||
-		strings.ContainsFunc(helper, func(r rune) bool { return unicode.IsControl(r) || (unicode.IsSpace(r) && r != ' ') }) {
-		return "", fmt.Errorf("the workspace path cannot be used for AWS credentials; choose a different GW_DIR")
+func isAWSPathByte(c byte) bool {
+	switch {
+	case 'a' <= c && c <= 'z':
+		return true
+	case 'A' <= c && c <= 'Z':
+		return true
+	case '0' <= c && c <= '9':
+		return true
 	}
-	line := "/usr/bin/env " + shellQuote(helper)
+	switch c {
+	case ' ', '.', '_', '-', '+', '/', '@', ',', ':':
+		return true
+	default:
+		return false
+	}
+}
+
+func formatOffendingAWSPathChar(tail string) string {
+	r, size := utf8.DecodeRuneInString(tail)
+	if r == utf8.RuneError && size == 1 {
+		return fmt.Sprintf("'\\x%02x'", tail[0])
+	}
+	return strconv.QuoteRuneToASCII(r)
+}
+
+func validateAWSConfigPath(label, p, remedy string) error {
+	if !filepath.IsAbs(p) || filepath.Clean(p) != p {
+		return fmt.Errorf("%s %s must be a clean absolute path%s", label, strconv.QuoteToASCII(p), remedy)
+	}
+	for i := 0; i < len(p); i++ {
+		if !isAWSPathByte(p[i]) {
+			return fmt.Errorf("%s %s contains unsupported character %s for AWS config (allowed: letters, digits, space, and . _ - + / @ , :)%s",
+				label, strconv.QuoteToASCII(p), formatOffendingAWSPathChar(p[i:]), remedy)
+		}
+	}
+	return nil
+}
+
+// awsProcessLine formats a credential_process command invoking the installed gw
+// executable directly by absolute path. Both paths are restricted to a
+// conservative ASCII alphabet (letters, digits, space, and . _ - + / @ , :)
+// and single-quoted with shellQuote. Placing the unquoted 32-hex generation ID
+// last ensures the INI value starts with "'" and ends with a hex digit so
+// aws-sdk-go-v2's INI parser never strips outer matching quotes.
+func awsProcessLine(executable, workspaceDir, genID string, sel AWSSelection) (string, error) {
+	if err := validateAWSConfigPath("installed gw path", executable, ""); err != nil {
+		return "", err
+	}
+	if err := validateAWSConfigPath("workspace path", workspaceDir, "; choose a different "+EnvDir); err != nil {
+		return "", err
+	}
+	if err := validateGenerationID(genID); err != nil {
+		return "", err
+	}
+	if sel.Target == "" && sel.SourceIP != "" {
+		return "", fmt.Errorf("%w: %s requires %s", ErrAWSUsage, EnvAWSSourceIP, EnvAWSTarget)
+	}
+	if sel.Target != "" {
+		var err error
+		sel, err = ParseAWSSelection(sel.Target, sel.SourceIP)
+		if err != nil {
+			return "", err
+		}
+	}
+	line := shellQuote(executable) + " " + AWSCredentialProcessInternalFlag + " " + shellQuote(workspaceDir)
 	if sel.Target != "" {
 		line += " " + shellQuote(sel.Target)
 	}
 	if sel.SourceIP != "" {
 		line += " " + shellQuote(sel.SourceIP)
 	}
+	line += " " + genID
 	return line, nil
 }
 
 func shellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
-}
-
-func awsBinding(g *LoadedGeneration) []byte {
-	return []byte(g.Record.Origin + "\n" + g.Record.PrincipalID + "\n")
 }
 
 func installedExecutable() (string, error) {
@@ -71,104 +127,60 @@ func installedExecutable() (string, error) {
 	return path, nil
 }
 
-func (w *Workspace) awsGenerationDir(generation, name string, create bool) (int, error) {
-	gensFD, err := openPrivateSubdir(w.dirFD, gensDirName)
-	if err != nil {
-		return -1, err
-	}
-	defer syscall.Close(gensFD)
-	genFD, err := openPrivateSubdir(gensFD, generation)
-	if err != nil {
-		return -1, err
-	}
-	defer syscall.Close(genFD)
-	if !create {
-		return openPrivateSubdir(genFD, name)
-	}
-	fd, err := ensurePrivateSubdir(genFD, name)
-	if err != nil {
-		return -1, err
-	}
-	if err := syscall.Fsync(genFD); err != nil {
-		_ = syscall.Close(fd)
-		return -1, err
-	}
-	return fd, nil
-}
-
-func (w *Workspace) ensureAWSHome(g *LoadedGeneration) (string, error) {
-	fd, err := w.awsGenerationDir(g.ID, awsHomeDir, true)
-	if err != nil {
-		return "", fmt.Errorf("could not prepare isolated AWS home: %w", err)
-	}
-	_ = syscall.Close(fd)
-	return filepath.Join(g.Dir, awsHomeDir), nil
-}
-
-func (w *Workspace) ensureAWSHelper(ctx context.Context, g *LoadedGeneration) error {
-	exe, err := installedExecutable()
-	if err != nil {
-		return err
-	}
+func (w *Workspace) ensureAWSHome(ctx context.Context, g *LoadedGeneration) (string, error) {
 	lock, err := w.LockExclusiveContext(ctx)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer lock.Unlock()
 	current, err := w.CurrentGenerationID()
 	if err != nil {
-		return err
+		return "", err
 	}
 	if current != g.ID {
-		return ErrGenerationRetired
+		return "", ErrGenerationRetired
 	}
-	fd, err := w.awsGenerationDir(g.ID, helperBinDir, true)
+	gensFD, err := openPrivateSubdir(w.dirFD, gensDirName)
 	if err != nil {
-		return err
+		return "", fmt.Errorf("could not prepare isolated AWS home: %w", err)
 	}
-	defer syscall.Close(fd)
-	want := awsBinding(g)
-	switch err := verifyPrivateFileContentAt(fd, awsBindingName, want); {
-	case err == nil:
-	case errors.Is(err, os.ErrNotExist):
-		if err := writeFileAtomicAt(fd, awsBindingName, want); err != nil {
-			return err
-		}
-	default:
-		return errAWSRewire
+	defer syscall.Close(gensFD)
+	genFD, err := openPrivateSubdir(gensFD, g.ID)
+	if err != nil {
+		return "", fmt.Errorf("could not prepare isolated AWS home: %w", err)
 	}
-	if err := unix.Symlinkat(exe, fd, AWSHelperName); err != nil && err != syscall.EEXIST {
-		return fmt.Errorf("could not install AWS credentials helper: %w", err)
+	defer syscall.Close(genFD)
+	fd, err := ensurePrivateSubdir(genFD, awsHomeDir)
+	if err != nil {
+		return "", fmt.Errorf("could not prepare isolated AWS home: %w", err)
 	}
-	if !isAWSHelperLink(fd, exe) {
-		return fmt.Errorf("AWS helper points to a different gw installation; use the original installation or re-enroll in another workspace")
+	_ = syscall.Close(fd)
+	if err := syscall.Fsync(genFD); err != nil {
+		return "", fmt.Errorf("could not prepare isolated AWS home: %w", err)
 	}
-	return syscall.Fsync(fd)
+	return filepath.Join(g.Dir, awsHomeDir), nil
 }
 
-func isAWSHelperLink(fd int, exe string) bool {
-	var st unix.Stat_t
-	if err := unix.Fstatat(fd, AWSHelperName, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil ||
-		st.Mode&unix.S_IFMT != unix.S_IFLNK || st.Nlink != 1 || st.Uid != uint32(os.Geteuid()) {
-		return false
-	}
-	buf := make([]byte, len(exe)+1)
-	n, err := unix.Readlinkat(fd, AWSHelperName, buf)
-	return err == nil && bytes.Equal(buf[:n], []byte(exe))
-}
-
-// ReadAWSCredentialProcess admits only a validated generation's own helper
-// link. Workspace discovery never falls back to the helper's inherited cwd.
-func ReadAWSCredentialProcess(ctx context.Context, launcher string, sel AWSSelection, opts SessionOptions) (AWSCredentialProcess, error) {
-	bin := filepath.Dir(launcher)
-	gen := filepath.Dir(bin)
-	gens := filepath.Dir(gen)
-	root := filepath.Dir(gens)
-	genID := filepath.Base(gen)
-	if !filepath.IsAbs(launcher) || filepath.Clean(launcher) != launcher ||
-		filepath.Base(launcher) != AWSHelperName || filepath.Base(bin) != helperBinDir ||
-		filepath.Base(gens) != gensDirName || validateGenerationID(genID) != nil {
+// ReadAWSCredentialProcess vends AWS credentials bound strictly to the explicit
+// workspace directory and generation ID. Workspace discovery never inspects or
+// falls back to the helper's inherited cwd or ambient GW_DIR. One overall
+// deadline created at entry bounds every workspace lock wait (discovery,
+// generation load, renewal, and vend recheck) as well as the gateway fetch,
+// while holding the workspace shared lock across generation revalidation and
+// vending so concurrent re-enrollment or pruning cannot retire it mid-vend.
+func ReadAWSCredentialProcess(ctx context.Context, workspaceDir, genID string, sel AWSSelection, opts SessionOptions) (AWSCredentialProcess, error) {
+	if validateAWSConfigPath("workspace path", workspaceDir, "") != nil || validateGenerationID(genID) != nil {
 		return AWSCredentialProcess{}, errAWSRewire
+	}
+	if sel.Target == "" && sel.SourceIP != "" {
+		return AWSCredentialProcess{}, fmt.Errorf("%w: %s requires %s", ErrAWSUsage, EnvAWSSourceIP, EnvAWSTarget)
+	}
+	if sel.Target != "" {
+		var err error
+		sel, err = ParseAWSSelection(sel.Target, sel.SourceIP)
+		if err != nil {
+			return AWSCredentialProcess{}, err
+		}
 	}
 	currentEnv := defaultGetenv(opts.Getenv)
 	if sel.Target == "" {
@@ -179,39 +191,78 @@ func ReadAWSCredentialProcess(ctx context.Context, launcher string, sel AWSSelec
 		}
 	}
 
+	timeout := defaultControlTimeout
+	if override := testAWSHelperTimeout.Load(); override > 0 {
+		timeout = time.Duration(override)
+	}
+	helperCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	wrapHelperErr := func(err error, stage string) error {
+		if err == nil {
+			return nil
+		}
+		if cerr := ctx.Err(); errors.Is(cerr, context.Canceled) {
+			return cerr
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			switch stage {
+			case "fetch":
+				return fmt.Errorf("timed out fetching AWS credentials (%w); check gateway connectivity and retry", context.DeadlineExceeded)
+			case "renew":
+				return fmt.Errorf("timed out renewing client certificate (%w); check gateway connectivity and retry", context.DeadlineExceeded)
+			default:
+				return fmt.Errorf("timed out waiting for workspace lock (%w); wait for any concurrent gw command to finish and retry", context.DeadlineExceeded)
+			}
+		}
+		return err
+	}
+
+	opts.Cwd = ""
 	opts.Getenv = func(key string) string {
 		if key == EnvDir {
-			return root
+			return workspaceDir
 		}
 		return currentEnv(key)
 	}
 	opts.ExpectedGeneration = genID
 	opts.Mode = CallModeWrapper
-	opts.checkGeneration = func(w *Workspace, g *LoadedGeneration) error {
-		exe, err := installedExecutable()
-		if err != nil {
-			return err
-		}
-		fd, err := w.awsGenerationDir(g.ID, helperBinDir, false)
-		if err != nil {
-			return errAWSRewire
-		}
-		defer syscall.Close(fd)
-		if !isAWSHelperLink(fd, exe) || verifyPrivateFileContentAt(fd, awsBindingName, awsBinding(g)) != nil {
-			return errAWSRewire
-		}
-		return nil
+	s, err := OpenGatewaySession(helperCtx, opts)
+	if err != nil {
+		return AWSCredentialProcess{}, wrapHelperErr(err, "lock")
 	}
-	s, err := OpenGatewaySession(ctx, opts)
+	defer s.Close()
+	if s.renewPosted && helperCtx.Err() != nil {
+		return AWSCredentialProcess{}, wrapHelperErr(helperCtx.Err(), "renew")
+	}
+
+	if hook := testAfterAWSSessionOpen.Load(); hook != nil {
+		(*hook)()
+	}
+
+	lock, err := s.Workspace.LockSharedContext(helperCtx)
+	if err != nil {
+		return AWSCredentialProcess{}, wrapHelperErr(err, "lock")
+	}
+	defer lock.Unlock()
+
+	curID, err := s.Workspace.CurrentGenerationID()
 	if err != nil {
 		return AWSCredentialProcess{}, err
 	}
-	defer s.Close()
+	if curID != genID {
+		return AWSCredentialProcess{}, fmt.Errorf("%w: %s", ErrGenerationRetired, genID)
+	}
+
 	if sel.Target != "" && sel.SourceIP == "" {
-		sel, err = s.selectAWS(ctx, sel)
+		sel, err = s.selectAWSReadOnly(helperCtx, sel)
 		if err != nil {
-			return AWSCredentialProcess{}, err
+			return AWSCredentialProcess{}, wrapHelperErr(err, "fetch")
 		}
 	}
-	return s.fetchAWSCredentials(ctx, sel)
+	creds, err := s.fetchAWSCredentials(helperCtx, sel)
+	if err != nil {
+		return AWSCredentialProcess{}, wrapHelperErr(err, "fetch")
+	}
+	return creds, nil
 }

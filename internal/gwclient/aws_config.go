@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -142,15 +141,16 @@ func PrepareAWSExport(ctx context.Context, opts SessionOptions) (AWSWiring, erro
 }
 
 func (w *Workspace) prepareAWSWiring(ctx context.Context, gen *LoadedGeneration, sel AWSSelection) (AWSWiring, error) {
-	process, err := awsProcessLine(filepath.Join(gen.Dir, helperBinDir, AWSHelperName), sel)
+	exe, err := installedExecutable()
 	if err != nil {
 		return AWSWiring{}, err
 	}
-	home, err := w.ensureAWSHome(gen)
+	process, err := awsProcessLine(exe, w.Path, gen.ID, sel)
 	if err != nil {
 		return AWSWiring{}, err
 	}
-	if err := w.ensureAWSHelper(ctx, gen); err != nil {
+	home, err := w.ensureAWSHome(ctx, gen)
+	if err != nil {
 		return AWSWiring{}, err
 	}
 	configPath, err := w.putGeneratedConfig(ctx, gen.ID, awsConfigType, []byte(awsConfigContent(process)), ConfigLimits{})

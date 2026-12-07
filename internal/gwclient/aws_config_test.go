@@ -1,30 +1,441 @@
 package gwclient
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
 )
 
 func TestAWSProcessLauncher(t *testing.T) {
+	const gen = "0123456789abcdef0123456789abcdef"
+	exe := "/abs/bin gw_1.2-3+4@host,a:b/gw"
+	ws := "/abs/work space_1.2-3+4@host,a:b/.gw"
+
+	gotNone, err := awsProcessLine(exe, ws, gen, AWSSelection{})
+	if err != nil {
+		t.Fatalf("targetless awsProcessLine: %v", err)
+	}
+	wantPrefix := "'/abs/bin gw_1.2-3+4@host,a:b/gw' --gw-aws-credential-process '/abs/work space_1.2-3+4@host,a:b/.gw'"
+	if gotNone != wantPrefix+" "+gen {
+		t.Fatalf("got %q, want %q", gotNone, wantPrefix+" "+gen)
+	}
+
 	sel := AWSSelection{Target: "read@arn:aws:s3:::example/key=a"}
-	want := "/usr/bin/env '/abs/work space/.gw/gens/G/bin/gw-aws-credentials' 'read@arn:aws:s3:::example/key=a'"
-	got, err := awsProcessLine("/abs/work space/.gw/gens/G/bin/gw-aws-credentials", sel)
-	if err != nil || got != want {
-		t.Fatalf("got %q, %v, want %q", got, err, want)
+	wantTarget := wantPrefix + " 'read@arn:aws:s3:::example/key=a' " + gen
+	got, err := awsProcessLine(exe, ws, gen, sel)
+	if err != nil || got != wantTarget {
+		t.Fatalf("got %q, %v, want %q", got, err, wantTarget)
 	}
+
 	sel.SourceIP = "2606:4700:4700::1111"
-	got, err = awsProcessLine("/abs/work space/.gw/gens/G/bin/gw-aws-credentials", sel)
-	if err != nil || got != want+" '2606:4700:4700::1111'" {
-		t.Fatalf("got %q, %v", got, err)
+	wantIP := wantPrefix + " 'read@arn:aws:s3:::example/key=a' '2606:4700:4700::1111' " + gen
+	got, err = awsProcessLine(exe, ws, gen, sel)
+	if err != nil || got != wantIP {
+		t.Fatalf("got %q, %v, want %q", got, err, wantIP)
 	}
-	for _, path := range []string{"relative/bin", "/a=b/bin", "/a'b/bin", "/a\nb/bin", "/a\tb/bin", "/a#b/bin", "/a;b/bin", "/a\\b/bin"} {
-		if got, err := awsProcessLine(path, sel); err == nil || got != "" {
-			t.Errorf("path %q yielded %q, %v", path, got, err)
+
+	for _, line := range []string{gotNone, wantTarget, wantIP} {
+		if !strings.HasPrefix(line, "'") || strings.HasSuffix(line, "'") || strings.HasSuffix(line, `"`) {
+			t.Fatalf("line %q would trigger Go SDK outer-quote stripping", line)
 		}
+	}
+
+	for _, tc := range []struct {
+		path string
+		want string
+	}{
+		{"relative/bin", `"relative/bin"`},
+		{"/a/../b/bin", `"/a/../b/bin"`},
+		{"/tmp/$HOME/work", `'$'`},
+		{"/tmp/~user/work", `'~'`},
+		{"/a=b/bin", `'='`},
+		{"/a'b/bin", `'\''`},
+		{`/a"b/bin`, `'"'`},
+		{"/a#b/bin", `'#'`},
+		{"/a;b/bin", `';'`},
+		{"/a\\b/bin", `'\\'`},
+		{"/a`b/bin", "'`'"},
+		{"/a[b]/bin", `'['`},
+		{"/a\nb/bin", `'\n'`},
+		{"/a\rb/bin", `'\r'`},
+		{"/a\tb/bin", `'\t'`},
+		{"/a\x00b/bin", `'\x00'`},
+		{"/a\u00a0b/bin", `'\u00a0'`},
+		{"/aé/bin", `'\u00e9'`},
+		{"/a\xffb/bin", `'\xff'`},
+	} {
+		for _, checkExe := range []bool{true, false} {
+			exeArg, wsArg := "/abs/gw", tc.path
+			if checkExe {
+				exeArg, wsArg = tc.path, "/abs/.gw"
+			}
+			got, err := awsProcessLine(exeArg, wsArg, gen, sel)
+			if err == nil || got != "" {
+				t.Fatalf("path %q (exe=%v) unexpectedly succeeded: %q", tc.path, checkExe, got)
+			}
+			msg := err.Error()
+			if strings.ContainsAny(msg, "\r\n") {
+				t.Fatalf("error for %q is not single-line: %q", tc.path, msg)
+			}
+			if !strings.Contains(msg, tc.want) {
+				t.Fatalf("error for %q missing offending token %s: %q", tc.path, tc.want, msg)
+			}
+		}
+	}
+	if got, err := awsProcessLine("/abs/gw", "/abs/.gw", "not-a-gen", sel); err == nil || got != "" {
+		t.Errorf("invalid generation ID yielded %q, %v", got, err)
+	}
+	if got, err := awsProcessLine("/abs/gw", "/abs/.gw", gen, AWSSelection{SourceIP: "8.8.8.8"}); err == nil || got != "" {
+		t.Errorf("source IP without target yielded %q, %v", got, err)
+	}
+}
+
+func TestAWSCredentialProcessHoldsSharedLockAcrossVend(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	gw1 := startTestGateway(t, baseNow)
+	gw2 := startTestGateway(t, baseNow)
+
+	exp := baseNow.Add(time.Hour)
+	gw1.mu.Lock()
+	gw1.liveGrants = []RequestPairResult{{
+		Permission: aws.Permission,
+		Target:     "qa",
+		SourceIP:   "8.8.8.8",
+		ExpiresAt:  &exp,
+	}}
+	gw1.mu.Unlock()
+
+	workDir := filepath.Join(t.TempDir(), "work space")
+	if err := os.Mkdir(workDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	env1 := func(k string) string {
+		switch k {
+		case EnvOrigin:
+			return gw1.origin
+		case EnvServerCert:
+			return gw1.pinFile
+		case EnvClientToken:
+			return gw1.token
+		default:
+			return ""
+		}
+	}
+	env2 := func(k string) string {
+		switch k {
+		case EnvOrigin:
+			return gw2.origin
+		case EnvServerCert:
+			return gw2.pinFile
+		case EnvClientToken:
+			return gw2.token
+		default:
+			return ""
+		}
+	}
+
+	initRes1, err := Init(t.Context(), InitOptions{
+		Cwd:    workDir,
+		Slug:   "aws-race",
+		Getenv: env1,
+		Now:    gw1.Now,
+	})
+	if err != nil {
+		t.Fatalf("initial Init: %v", err)
+	}
+
+	// 1. In-flight vend holds workspace shared lock, blocking concurrent
+	// re-enrollment (exclusive lock) until the credential response returns.
+	vendEntered := make(chan struct{})
+	releaseVend := make(chan struct{})
+	gw1.mu.Lock()
+	gw1.awsHandler = func(w http.ResponseWriter, r *http.Request) {
+		close(vendEntered)
+		<-releaseVend
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(aws.Credentials{
+			AccessKeyID:     "ASIAGATEWAYLOCKTEST1",
+			SecretAccessKey: "secret",
+			Token:           "token",
+			Expiration:      baseNow.Add(15 * time.Minute),
+		})
+	}
+	gw1.mu.Unlock()
+
+	type vendResult struct {
+		creds AWSCredentialProcess
+		err   error
+	}
+	vendCh := make(chan vendResult, 1)
+	go func() {
+		// Pass Target without SourceIP so selectAWSReadOnly also runs under
+		// the workspace shared lock against a gateway returning EnrollmentExpiresAt.
+		creds, vendErr := ReadAWSCredentialProcess(
+			t.Context(),
+			initRes1.WorkspacePath,
+			initRes1.Generation,
+			AWSSelection{Target: "qa"},
+			SessionOptions{Getenv: env1, Now: gw1.Now},
+		)
+		vendCh <- vendResult{creds, vendErr}
+	}()
+
+	select {
+	case <-vendEntered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for credential request to enter server")
+	}
+
+	initDone := make(chan error, 1)
+	var initRes2 InitResult
+	go func() {
+		var rerr error
+		initRes2, rerr = Init(t.Context(), InitOptions{
+			Cwd:    workDir,
+			Slug:   "aws-race",
+			Getenv: env2,
+			Now:    gw2.Now,
+		})
+		initDone <- rerr
+	}()
+
+	// Give Init time to reach LockExclusiveContext; it must block while the
+	// vend holds the shared lock, leaving current == initRes1.Generation.
+	select {
+	case rerr := <-initDone:
+		t.Fatalf("re-enrollment completed while vend was still in flight (err=%v)", rerr)
+	case <-time.After(80 * time.Millisecond):
+	}
+	curBytes, err := os.ReadFile(filepath.Join(initRes1.WorkspacePath, currentFilename))
+	if err != nil || strings.TrimSpace(string(curBytes)) != initRes1.Generation {
+		t.Fatalf("current changed during in-flight vend: got %q (err=%v), want %q", curBytes, err, initRes1.Generation)
+	}
+	gen1Dir := filepath.Join(initRes1.WorkspacePath, gensDirName, initRes1.Generation)
+	if _, err := os.Stat(gen1Dir); err != nil {
+		t.Fatalf("active generation directory was pruned during in-flight vend: %v", err)
+	}
+
+	close(releaseVend)
+
+	vr := <-vendCh
+	if vr.err != nil || vr.creds.AccessKeyID != "ASIAGATEWAYLOCKTEST1" {
+		t.Fatalf("in-flight vend failed: creds=%+v err=%v", vr.creds, vr.err)
+	}
+	if rerr := <-initDone; rerr != nil {
+		t.Fatalf("re-enrollment after vend failed: %v", rerr)
+	}
+	if initRes2.Generation == initRes1.Generation {
+		t.Fatalf("re-enrollment did not advance generation: %s", initRes2.Generation)
+	}
+	if _, err := os.Stat(gen1Dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("retired generation directory was not pruned after vend finished: err=%v", err)
+	}
+
+	// Subsequent vend for the retired generation fails before hitting the gateway.
+	hitsBefore := gw1.awsHits.Load()
+	_, err = ReadAWSCredentialProcess(
+		t.Context(),
+		initRes1.WorkspacePath,
+		initRes1.Generation,
+		AWSSelection{Target: "qa", SourceIP: "8.8.8.8"},
+		SessionOptions{Getenv: env1, Now: gw1.Now},
+	)
+	if !errors.Is(err, ErrGenerationRetired) || gw1.awsHits.Load() != hitsBefore {
+		t.Fatalf("retired generation after re-enrollment: err=%v awsHits=%d (want %d)", err, gw1.awsHits.Load(), hitsBefore)
+	}
+
+	// 2. Retirement occurring right after OpenGatewaySession (before the vend
+	// shared lock is acquired) is caught by the current-generation recheck
+	// under the shared lock with zero credential requests sent.
+	hookFn := func() {
+		gw1.Advance(time.Second)
+		if _, herr := Init(t.Context(), InitOptions{
+			Cwd:    workDir,
+			Slug:   "aws-race",
+			Getenv: env1,
+			Now:    gw1.Now,
+		}); herr != nil {
+			t.Errorf("hook re-enrollment failed: %v", herr)
+		}
+	}
+	testAfterAWSSessionOpen.Store(&hookFn)
+	t.Cleanup(func() { testAfterAWSSessionOpen.Store(nil) })
+
+	gw2HitsBefore := gw2.awsHits.Load()
+	_, err = ReadAWSCredentialProcess(
+		t.Context(),
+		initRes2.WorkspacePath,
+		initRes2.Generation,
+		AWSSelection{Target: "qa", SourceIP: "8.8.8.8"},
+		SessionOptions{Getenv: env2, Now: gw2.Now},
+	)
+	testAfterAWSSessionOpen.Store(nil)
+	if !errors.Is(err, ErrGenerationRetired) || gw2.awsHits.Load() != gw2HitsBefore {
+		t.Fatalf("post-open retirement bypassed recheck: err=%v awsHits=%d (want %d)", err, gw2.awsHits.Load(), gw2HitsBefore)
+	}
+
+	// 3. Deadline-free caller (context.Background): ReadAWSCredentialProcess
+	// enforces its own overall invocation deadline across initial generation
+	// load, post-open lock reacquisition, and gateway fetch, while preserving
+	// signal/caller cancellation.
+	ws, err := DiscoverExisting(context.Background(), workDir, env1)
+	if err != nil {
+		t.Fatalf("DiscoverExisting: %v", err)
+	}
+	defer ws.Close()
+	curGen, err := ws.CurrentGenerationID()
+	if err != nil {
+		t.Fatalf("CurrentGenerationID: %v", err)
+	}
+
+	testAWSHelperTimeout.Store(int64(150 * time.Millisecond))
+	t.Cleanup(func() { testAWSHelperTimeout.Store(0) })
+
+	// 3a. Exclusive lock already held before helper startup (initial generation load).
+	exLock, err := ws.LockExclusive()
+	if err != nil {
+		t.Fatalf("LockExclusive: %v", err)
+	}
+	start := time.Now()
+	_, err = ReadAWSCredentialProcess(
+		context.Background(),
+		ws.Path,
+		curGen,
+		AWSSelection{Target: "qa", SourceIP: "8.8.8.8"},
+		SessionOptions{Getenv: env1, Now: gw1.Now},
+	)
+	elapsed := time.Since(start)
+	if !errors.Is(err, context.DeadlineExceeded) ||
+		!strings.Contains(err.Error(), "timed out waiting for workspace lock") ||
+		!strings.Contains(err.Error(), "concurrent gw command") {
+		_ = exLock.Unlock()
+		t.Fatalf("initial lock contention with context.Background(): err=%v", err)
+	}
+	if elapsed > 3*time.Second {
+		_ = exLock.Unlock()
+		t.Fatalf("helper took too long to time out on held lock: %s", elapsed)
+	}
+
+	// 3b. Signal/caller cancellation on a deadline-free context while waiting on lock.
+	testAWSHelperTimeout.Store(0)
+	sigCtx, sigCancel := context.WithCancel(context.Background())
+	time.AfterFunc(30*time.Millisecond, sigCancel)
+	_, err = ReadAWSCredentialProcess(
+		sigCtx,
+		ws.Path,
+		curGen,
+		AWSSelection{Target: "qa", SourceIP: "8.8.8.8"},
+		SessionOptions{Getenv: env1, Now: gw1.Now},
+	)
+	_ = exLock.Unlock()
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled on signal cancellation, got %v", err)
+	}
+
+	// 3c. Gateway credential fetch stalling past the helper's overall deadline.
+	testAWSHelperTimeout.Store(int64(600 * time.Millisecond))
+	gw1.mu.Lock()
+	gw1.awsHandler = func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}
+	gw1.mu.Unlock()
+	_, err = ReadAWSCredentialProcess(
+		context.Background(),
+		ws.Path,
+		curGen,
+		AWSSelection{Target: "qa", SourceIP: "8.8.8.8"},
+		SessionOptions{Getenv: env1, Now: gw1.Now},
+	)
+	testAWSHelperTimeout.Store(0)
+	if !errors.Is(err, context.DeadlineExceeded) ||
+		!strings.Contains(err.Error(), "timed out fetching AWS credentials") {
+		t.Fatalf("stalled fetch with context.Background(): err=%v", err)
+	}
+
+	// 3d. Stalled renewal HTTP request exhausting the helper deadline reports a
+	// renewal/gateway timeout (not workspace lock contention), while explicit
+	// caller cancellation during renewal still surfaces context.Canceled.
+	gw1.Advance(25 * time.Hour)
+	gw1.mu.Lock()
+	gw1.renewHandler = func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}
+	gw1.mu.Unlock()
+	renewBefore := gw1.renewHits.Load()
+	testAWSHelperTimeout.Store(int64(600 * time.Millisecond))
+	_, err = ReadAWSCredentialProcess(
+		context.Background(),
+		ws.Path,
+		curGen,
+		AWSSelection{Target: "qa", SourceIP: "8.8.8.8"},
+		SessionOptions{Getenv: env1, Now: gw1.Now},
+	)
+	testAWSHelperTimeout.Store(0)
+	if gw1.renewHits.Load() <= renewBefore {
+		t.Fatal("expected renewal request to reach /gw/v1/renew")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) ||
+		!strings.Contains(err.Error(), "timed out renewing client certificate") ||
+		!strings.Contains(err.Error(), "check gateway connectivity and retry") ||
+		strings.Contains(err.Error(), "workspace lock") {
+		t.Fatalf("stalled renewal with context.Background(): err=%v", err)
+	}
+
+	renewSigCtx, renewSigCancel := context.WithCancel(context.Background())
+	gw1.mu.Lock()
+	gw1.renewHandler = func(w http.ResponseWriter, r *http.Request) {
+		renewSigCancel()
+		<-r.Context().Done()
+	}
+	gw1.mu.Unlock()
+	_, err = ReadAWSCredentialProcess(
+		renewSigCtx,
+		ws.Path,
+		curGen,
+		AWSSelection{Target: "qa", SourceIP: "8.8.8.8"},
+		SessionOptions{Getenv: env1, Now: gw1.Now},
+	)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled on cancellation during renewal, got %v", err)
+	}
+
+	// Fast advisory renewal failure (budget still remaining) falls back to the
+	// still-valid leaf certificate and vends credentials normally.
+	gw1.mu.Lock()
+	gw1.renewHandler = func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":{"code":"unavailable","message":"temporary"}}`))
+	}
+	gw1.awsHandler = func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(aws.Credentials{
+			AccessKeyID:     "ASIAGATEWAYRENEWFALLBACK",
+			SecretAccessKey: "secret",
+			Token:           "token",
+			Expiration:      gw1.Now().Add(15 * time.Minute),
+		})
+	}
+	gw1.mu.Unlock()
+	fallbackCreds, err := ReadAWSCredentialProcess(
+		context.Background(),
+		ws.Path,
+		curGen,
+		AWSSelection{Target: "qa", SourceIP: "8.8.8.8"},
+		SessionOptions{Getenv: env1, Now: gw1.Now},
+	)
+	if err != nil || fallbackCreds.AccessKeyID != "ASIAGATEWAYRENEWFALLBACK" {
+		t.Fatalf("advisory renewal failure with budget remaining should still vend: creds=%+v err=%v", fallbackCreds, err)
 	}
 }
 

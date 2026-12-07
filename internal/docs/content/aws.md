@@ -35,15 +35,19 @@ source IP explicitly.
 
 Use `GW_AWS_TARGET=TARGET gw run PROG [ARGS...]` with a tool that reads
 AWS config. The tool inherits an isolated home and obtains
-credentials through the same gateway helper.
+credentials through `gw`.
 To resolve raw secret references, use `gw run aws`.
 
 To reuse the shell settings across several commands, write them to a file
 and source it. Keep `GW_ORIGIN` and `GW_SERVER_CERT` set in that
-shell. The settings file contains no AWS credentials. It changes `HOME`
-for the shell, so source it in a subshell or a dedicated shell. Use the
-export for tools that read AWS config, and for tools that read files an
-AWS command writes.
+shell. The settings file contains no AWS credentials, and its AWS config
+calls the installed `gw` binary for this workspace enrollment (regenerate
+the file if you re-enroll or move `gw`). The installed `gw` path and the
+workspace path (or `GW_DIR`) used for AWS config may contain only ASCII
+letters, digits, spaces, and `. _ - + / @ , :`. It changes `HOME` for the
+shell, so source it in a subshell or a dedicated shell. Use the export for
+tools that read AWS config, and for tools that read files an AWS command
+writes.
 
 Some AWS commands configure another tool: `aws eks update-kubeconfig`
 writes a kubeconfig and `aws codeartifact login` writes tool settings such

@@ -262,18 +262,18 @@ type SessionOptions struct {
 	Warnings           io.Writer // stderr for CallModeControl warnings only
 	KnownSecrets       []string  // optional secret values scrubbed from emitted warnings
 	checkWorkspace     func(*Workspace) error
-	checkGeneration    func(*Workspace, *LoadedGeneration) error
 }
 
 // GatewaySession holds an authenticated pinned mTLS client and validated
 // workspace state for one short-lived gw invocation.
 type GatewaySession struct {
-	Workspace  *Workspace
-	Generation *LoadedGeneration
-	Endpoint   EndpointConfig
-	HTTPClient *http.Client
-	Renewed    bool
-	nowFn      func() time.Time
+	Workspace   *Workspace
+	Generation  *LoadedGeneration
+	Endpoint    EndpointConfig
+	HTTPClient  *http.Client
+	Renewed     bool
+	nowFn       func() time.Time
+	renewPosted bool
 
 	genMu        sync.RWMutex
 	mode         CallMode
@@ -907,12 +907,6 @@ func openGatewaySession(ctx context.Context, opts SessionOptions, ws *Workspace)
 		return nil, err
 	}
 
-	if opts.checkGeneration != nil {
-		if err := opts.checkGeneration(ws, gen); err != nil {
-			return nil, err
-		}
-	}
-
 	if gen.Record.Origin != endpoint.Origin.Canonical {
 		return nil, fmt.Errorf("workspace is enrolled for %s, not %s; run \"gw init\" to re-enroll or set %s", gen.Record.Origin, endpoint.Origin.Canonical, EnvDir)
 	}
@@ -942,8 +936,9 @@ func openGatewaySession(ctx context.Context, opts SessionOptions, ws *Workspace)
 	}
 
 	renewed := false
+	renewPosted := false
 	if NeedsRenewal(gen, now) {
-		updatedGen, newClient, didRenew, fatalErr, advisoryErr := performRenewal(ctx, ws, gen, endpoint, httpClient, nowFn)
+		updatedGen, newClient, didRenew, didPost, fatalErr, advisoryErr := performRenewal(ctx, ws, gen, endpoint, httpClient, nowFn)
 		if fatalErr != nil {
 			httpClient.CloseIdleConnections()
 			if newClient != nil && newClient != httpClient {
@@ -954,6 +949,7 @@ func openGatewaySession(ctx context.Context, opts SessionOptions, ws *Workspace)
 		gen = updatedGen
 		httpClient = newClient
 		renewed = didRenew
+		renewPosted = didPost
 		if advisoryErr != nil {
 			// Recheck leaf validity at a fresh clock sample after waiting on
 			// lock/network before deciding to continue with the current cert.
@@ -983,6 +979,7 @@ func openGatewaySession(ctx context.Context, opts SessionOptions, ws *Workspace)
 		HTTPClient:   httpClient,
 		Renewed:      renewed,
 		nowFn:        nowFn,
+		renewPosted:  renewPosted,
 		mode:         opts.Mode,
 		warnings:     opts.Warnings,
 		knownSecrets: append([]string(nil), opts.KnownSecrets...),
@@ -1003,31 +1000,31 @@ func performRenewal(
 	endpoint EndpointConfig,
 	curClient *http.Client,
 	nowFn func() time.Time,
-) (outGen *LoadedGeneration, outClient *http.Client, didRenew bool, fatalErr error, advisoryErr error) {
+) (outGen *LoadedGeneration, outClient *http.Client, didRenew bool, didPost bool, fatalErr error, advisoryErr error) {
 	lock, err := ws.LockExclusiveContext(ctx)
 	if err != nil {
-		return gen, curClient, false, err, nil
+		return gen, curClient, false, false, err, nil
 	}
 	defer lock.Unlock()
 
 	// Reread the current generation under the workspace lock before renewing.
 	fresh, err := ws.loadCurrentGenerationLocked()
 	if err != nil {
-		return gen, curClient, false, err, nil
+		return gen, curClient, false, false, err, nil
 	}
 	if fresh.ID != gen.ID {
-		return gen, curClient, false, fmt.Errorf("%w: workspace identity changed during renewal; retry the command", ErrGenerationRetired), nil
+		return gen, curClient, false, false, fmt.Errorf("%w: workspace identity changed during renewal; retry the command", ErrGenerationRetired), nil
 	}
 	if fresh.Record.Origin != endpoint.Origin.Canonical {
-		return gen, curClient, false, fmt.Errorf("workspace origin changed to %s", fresh.Record.Origin), nil
+		return gen, curClient, false, false, fmt.Errorf("workspace origin changed to %s", fresh.Record.Origin), nil
 	}
 
 	now := nowFn().UTC()
 	if !now.Before(fresh.NotAfter) {
-		return gen, curClient, false, fmt.Errorf("%w at %s; run \"gw init\" to enroll a new identity", ErrCertificateExpired, fresh.NotAfter.Format(time.RFC3339)), nil
+		return gen, curClient, false, false, fmt.Errorf("%w at %s; run \"gw init\" to enroll a new identity", ErrCertificateExpired, fresh.NotAfter.Format(time.RFC3339)), nil
 	}
 	if now.Before(fresh.NotBefore) {
-		return gen, curClient, false, fmt.Errorf("%w until %s", ErrCertificateNotYetValid, fresh.NotBefore.Format(time.RFC3339)), nil
+		return gen, curClient, false, false, fmt.Errorf("%w until %s", ErrCertificateNotYetValid, fresh.NotBefore.Format(time.RFC3339)), nil
 	}
 
 	// Same generation, leaf refreshed concurrently by another invocation: adopt
@@ -1044,38 +1041,38 @@ func performRenewal(
 			},
 		)
 		if err != nil {
-			return gen, curClient, false, err, nil
+			return gen, curClient, false, false, err, nil
 		}
 		curClient.CloseIdleConnections()
 		gen = fresh
 		curClient = newClient
 		if !NeedsRenewal(fresh, now) {
-			return fresh, curClient, false, nil, nil
+			return fresh, curClient, false, false, nil, nil
 		}
 	} else if !NeedsRenewal(fresh, now) {
-		return fresh, curClient, false, nil, nil
+		return fresh, curClient, false, false, nil, nil
 	}
 
 	resp, err := postRenew(ctx, curClient, endpoint.Origin.Canonical)
 	if err != nil {
 		if isFatalIdentityError(err) || isUpgradeRequired(err) {
-			return gen, curClient, false, err, nil
+			return gen, curClient, false, true, err, nil
 		}
-		return fresh, curClient, false, nil, err
+		return fresh, curClient, false, true, nil, err
 	}
 
 	updatedRec, err := verifyAndBuildRenewRecord(resp, fresh, nowFn().UTC())
 	if err != nil {
-		return fresh, curClient, false, nil, err
+		return fresh, curClient, false, true, nil, err
 	}
 
 	updatedGen, err := ws.updateGenerationRecordLocked(fresh.ID, fresh.PrivateKey, updatedRec)
 	if err != nil {
-		return gen, curClient, false, err, nil
+		return gen, curClient, false, true, err, nil
 	}
 
 	if !resp.Renewed {
-		return updatedGen, curClient, false, nil, nil
+		return updatedGen, curClient, false, true, nil, nil
 	}
 
 	// Switch to a fresh client transport using the newly installed leaf and
@@ -1091,10 +1088,10 @@ func performRenewal(
 		},
 	)
 	if err != nil {
-		return updatedGen, curClient, true, err, nil
+		return updatedGen, curClient, true, true, err, nil
 	}
 	curClient.CloseIdleConnections()
-	return updatedGen, freshClient, true, nil, nil
+	return updatedGen, freshClient, true, true, nil, nil
 }
 
 func isUpgradeRequired(err error) bool {

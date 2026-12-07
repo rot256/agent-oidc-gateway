@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
-	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"golang.org/x/sys/unix"
@@ -63,40 +63,65 @@ func runAWSEnv(ctx context.Context, args []string, opts gwclient.SessionOptions,
 	return exitOK
 }
 
-func runAWSHelper(ctx context.Context, argv []string, stdout, stderr io.Writer) int {
-	if isTerminal(stdout) {
-		fmt.Fprintln(stderr, "gw AWS credentials: stdout must be a pipe or file")
-		return exitError
-	}
-	if len(argv) < 1 || len(argv) > 3 || len(argv) == 3 && argv[2] == "" {
-		fmt.Fprintln(stderr, "gw AWS credentials: invalid helper arguments")
-		return exitError
-	}
-	var ip string
-	if len(argv) == 3 {
-		ip = argv[2]
-	}
-	var sel gwclient.AWSSelection
-	if len(argv) >= 2 {
-		var err error
-		sel, err = gwclient.ParseAWSSelection(argv[1], ip)
+func parseAWSHelperArgs(args []string) (string, string, gwclient.AWSSelection, bool) {
+	switch len(args) {
+	case 2:
+		if args[0] == "" || args[1] == "" {
+			return "", "", gwclient.AWSSelection{}, false
+		}
+		return args[0], args[1], gwclient.AWSSelection{}, true
+	case 3:
+		if args[0] == "" || args[1] == "" || args[2] == "" {
+			return "", "", gwclient.AWSSelection{}, false
+		}
+		sel, err := gwclient.ParseAWSSelection(args[1], "")
 		if err != nil {
-			fmt.Fprintln(stderr, "gw AWS credentials: invalid helper arguments")
+			return "", "", gwclient.AWSSelection{}, false
+		}
+		return args[0], args[2], sel, true
+	case 4:
+		if args[0] == "" || args[1] == "" || args[2] == "" || args[3] == "" {
+			return "", "", gwclient.AWSSelection{}, false
+		}
+		sel, err := gwclient.ParseAWSSelection(args[1], args[2])
+		if err != nil {
+			return "", "", gwclient.AWSSelection{}, false
+		}
+		return args[0], args[3], sel, true
+	default:
+		return "", "", gwclient.AWSSelection{}, false
+	}
+}
+
+func runAWSHelper(ctx context.Context, args []string, opts cliOptions) int {
+	if isTerminal(opts.stdout) {
+		fmt.Fprintln(opts.stderr, "gw AWS credentials: stdout must be a pipe or file")
+		return exitError
+	}
+	workspaceDir, genID, sel, ok := parseAWSHelperArgs(args)
+	if !ok {
+		fmt.Fprintln(opts.stderr, "gw AWS credentials: invalid helper arguments")
+		return exitError
+	}
+	creds, err := gwclient.ReadAWSCredentialProcess(ctx, workspaceDir, genID, sel, gwclient.SessionOptions{
+		Getenv: opts.getenv,
+		Now:    opts.nowFn,
+	})
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			fmt.Fprintln(opts.stderr, "gw AWS credentials: interrupted")
 			return exitError
 		}
-	}
-	creds, err := gwclient.ReadAWSCredentialProcess(ctx, argv[0], sel, gwclient.SessionOptions{Getenv: os.Getenv, Now: time.Now})
-	if err != nil {
-		fmt.Fprintf(stderr, "gw AWS credentials: %s\n", gwclient.SanitizeDisplayText(err.Error()))
+		fmt.Fprintf(opts.stderr, "gw AWS credentials: %s\n", gwclient.SanitizeDisplayText(err.Error()))
 		return exitError
 	}
 	// The credential_process JSON is a machine protocol, not display text.
 	out, err := json.Marshal(creds)
 	if err != nil {
-		fmt.Fprintln(stderr, "gw AWS credentials: could not encode credentials")
+		fmt.Fprintln(opts.stderr, "gw AWS credentials: could not encode credentials")
 		return exitError
 	}
-	if !writeCheckedOutput(stdout, stderr, "gw AWS credentials", append(out, '\n'), "") {
+	if !writeCheckedOutput(opts.stdout, opts.stderr, "gw AWS credentials", append(out, '\n'), "") {
 		return exitError
 	}
 	return exitOK
