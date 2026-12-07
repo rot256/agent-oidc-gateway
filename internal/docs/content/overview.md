@@ -11,6 +11,7 @@ separate listener.
 - [AWS credentials](/gw/v1/docs/aws) explains how to redeem an AWS grant.
 - [Hetzner tools](/gw/v1/docs/hcloud) explains how to run hcloud and Terraform with Hetzner grants.
 - [Raw secrets](/gw/v1/docs/raw) explains how to request and redeem a raw secret.
+- [Tokenized secrets](/gw/v1/docs/tokenize) explains how to store and redeem agent-supplied secrets in gateway memory.
 - [SSH](/gw/v1/docs/ssh) explains SSH certificates, Git transport, commit signing, and box access.
 - [Capabilities](/gw/v1/capabilities) lists this identity and the gateway's configured permissions.
 

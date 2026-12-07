@@ -6,11 +6,13 @@
 package gwclient
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -247,8 +249,12 @@ type secretSpan struct {
 // are detected across the original string and its control/format/escape-stripped
 // projections and redacted in a single union pass.
 func ScrubSecrets(s string, knownSecrets ...string) string {
+	return applySecretSpans(s, collectSecretSpans(s, knownSecrets))
+}
+
+func collectSecretSpans(s string, knownSecrets []string) []secretSpan {
 	if s == "" {
-		return ""
+		return nil
 	}
 	var allSpans []secretSpan
 	if pemStart := logscrub.FindPrivateKeyStart(s); pemStart >= 0 {
@@ -264,15 +270,37 @@ func ScrubSecrets(s string, knownSecrets ...string) string {
 		escNonPEM := mapProjectedSpans(findNonPEMSecretSpans(noEsc, knownSecrets), escStart, escEnd)
 		allSpans = mergeOrderedSpans(allSpans, mapProjectedSpans(escNonPEM, fmtStart, fmtEnd))
 	}
-	if len(allSpans) == 0 {
+	return allSpans
+}
+
+func applySecretSpans(s string, allSpans []secretSpan) string {
+	if s == "" || len(allSpans) == 0 {
 		return s
 	}
-
-	merged := make([]secretSpan, 0, len(allSpans))
+	filtered := make([]secretSpan, 0, len(allSpans))
 	for _, sp := range allSpans {
-		if sp.end <= sp.start {
-			continue
+		if sp.start < 0 {
+			sp.start = 0
 		}
+		if sp.end > len(s) {
+			sp.end = len(s)
+		}
+		if sp.start < sp.end {
+			filtered = append(filtered, sp)
+		}
+	}
+	if len(filtered) == 0 {
+		return s
+	}
+	slices.SortFunc(filtered, func(a, b secretSpan) int {
+		if a.start != b.start {
+			return cmp.Compare(a.start, b.start)
+		}
+		return cmp.Compare(b.end, a.end)
+	})
+
+	merged := filtered[:0]
+	for _, sp := range filtered {
 		if len(merged) == 0 || sp.start >= merged[len(merged)-1].end {
 			merged = append(merged, sp)
 			continue
@@ -323,7 +351,7 @@ func findNonPEMSecretSpans(text string, knownSecrets []string) []secretSpan {
 			start := pos + idx
 			end := start + len(secret)
 			sSpans = append(sSpans, secretSpan{start: start, end: end})
-			pos = end
+			pos = start + 1
 		}
 		spans = mergeOrderedSpans(spans, sSpans)
 	}

@@ -672,12 +672,163 @@ func doTextGet(ctx context.Context, client *http.Client, urlStr string, maxBytes
 	return string(raw), nil
 }
 
-// stripTerminalEscapes removes 7-bit ESC (\x1b) and 8-bit C1 (U+0090, U+0098,
-// U+009B, U+009D, U+009E, U+009F) CSI, OSC/DCS/SOS/PM/APC, and Fe/nF escape
-// sequences so neither escape introducers nor their parameter payloads reach
-// terminal output.
-func stripTerminalEscapes(s string) string {
-	return logscrub.StripTerminalEscapes(s)
+func normalizeCRLFWithMap(s string) (string, []int) {
+	posMap := make([]int, len(s)+1)
+	if !strings.Contains(s, "\r\n") {
+		for i := range posMap {
+			posMap[i] = i
+		}
+		return s, posMap
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		posMap[i] = b.Len()
+		if s[i] == '\r' && i+1 < len(s) && s[i+1] == '\n' {
+			b.WriteByte('\n')
+			posMap[i+1] = b.Len()
+			i += 2
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	posMap[len(s)] = b.Len()
+	return b.String(), posMap
+}
+
+func filterDisplayRunesWithMap(s string, multiline bool) (string, []int) {
+	posMap := make([]int, len(s)+1)
+	var b strings.Builder
+	b.Grow(len(s))
+	markSkipped := func(start, end, dst int) {
+		for j := start; j < end; j++ {
+			posMap[j] = dst
+		}
+	}
+	for i := 0; i < len(s); {
+		cur := b.Len()
+		r, width := utf8.DecodeRuneInString(s[i:])
+		if nextPos, ok := logscrub.SkipTerminalEscape(s, i, r, width); ok {
+			markSkipped(i, nextPos, cur)
+			i = nextPos
+			continue
+		}
+		markSkipped(i, i+width, cur)
+		if multiline {
+			if r == '\n' || r == '\t' {
+				b.WriteRune(r)
+			} else if r != '\r' && r != '\u2028' && r != '\u2029' && !unicode.IsControl(r) && !unicode.Is(unicode.Cf, r) {
+				b.WriteRune(r)
+			}
+		} else {
+			if r == '\t' || r == '\n' || r == '\r' || r == '\u2028' || r == '\u2029' {
+				b.WriteByte(' ')
+			} else if !unicode.IsControl(r) && !unicode.Is(unicode.Cf, r) {
+				b.WriteRune(r)
+			}
+		}
+		i += width
+	}
+	posMap[len(s)] = b.Len()
+	return b.String(), posMap
+}
+
+func filterDisplayRunes(s string, multiline bool) string {
+	norm, _ := normalizeCRLFWithMap(s)
+	out, _ := filterDisplayRunesWithMap(norm, multiline)
+	return out
+}
+
+func crlfNormalizedSecrets(knownSecrets []string) []string {
+	if len(knownSecrets) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(knownSecrets))
+	for _, secret := range knownSecrets {
+		if secret == "" {
+			continue
+		}
+		out = append(out, strings.ReplaceAll(secret, "\r\n", "\n"))
+	}
+	return out
+}
+
+func displayNormalizedSecrets(knownSecrets []string, multiline bool) []string {
+	if len(knownSecrets) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(knownSecrets))
+	for _, secret := range knownSecrets {
+		if secret == "" {
+			continue
+		}
+		norm := filterDisplayRunes(secret, multiline)
+		// Avoid redacting ordinary spaces when a control- or whitespace-only
+		// secret collapses to whitespace; raw matches were already scrubbed.
+		if strings.TrimSpace(norm) != "" {
+			out = append(out, norm)
+		}
+	}
+	return out
+}
+
+func sanitizeDisplay(s string, multiline bool, knownSecrets []string) string {
+	if s == "" {
+		return ""
+	}
+	norm, rawToNorm := normalizeCRLFWithMap(s)
+	filtered, normToFiltered := filterDisplayRunesWithMap(norm, multiline)
+
+	var spans []secretSpan
+	for _, sp := range collectSecretSpans(s, knownSecrets) {
+		spans = append(spans, secretSpan{
+			start: normToFiltered[rawToNorm[sp.start]],
+			end:   normToFiltered[rawToNorm[sp.end]],
+			isPEM: sp.isPEM,
+		})
+	}
+	if norm != s || len(knownSecrets) > 0 {
+		for _, sp := range collectSecretSpans(norm, crlfNormalizedSecrets(knownSecrets)) {
+			spans = append(spans, secretSpan{
+				start: normToFiltered[sp.start],
+				end:   normToFiltered[sp.end],
+				isPEM: sp.isPEM,
+			})
+		}
+	}
+	spans = append(spans, collectSecretSpans(filtered, displayNormalizedSecrets(knownSecrets, multiline))...)
+	return applySecretSpans(filtered, spans)
+}
+
+// FormatSafeDiagnostic checks message against knownSecrets before any display
+// normalization so secrets containing newlines, tabs, or control characters are
+// caught, masks the entire diagnostic if any known secret matches, and applies
+// single-line display sanitization to safe messages.
+func FormatSafeDiagnostic(message string, knownSecrets ...string) string {
+	normMsg := strings.ReplaceAll(message, "\r\n", "\n")
+	for _, value := range knownSecrets {
+		if value == "" {
+			continue
+		}
+		normVal := strings.ReplaceAll(value, "\r\n", "\n")
+		if strings.Contains(message, value) || strings.Contains(normMsg, normVal) {
+			return "[REDACTED]"
+		}
+	}
+	clean := SanitizeDisplayText(message)
+	for _, value := range knownSecrets {
+		if value == "" {
+			continue
+		}
+		if strings.Contains(clean, value) {
+			return "[REDACTED]"
+		}
+		if norm := SanitizeDisplayText(value); strings.TrimSpace(norm) != "" && strings.Contains(clean, norm) {
+			return "[REDACTED]"
+		}
+	}
+	return SanitizeDisplayText(message, knownSecrets...)
 }
 
 // SanitizeDisplayText scrubs gateway bearer tokens and private keys, removes
@@ -685,22 +836,7 @@ func stripTerminalEscapes(s string) string {
 // spaces, and strips all C0/C1 control characters, line/paragraph separators,
 // and Unicode format/BiDi characters (unicode.Cf).
 func SanitizeDisplayText(s string, knownSecrets ...string) string {
-	s = ScrubSecrets(s, knownSecrets...)
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	s = stripTerminalEscapes(s)
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if r == '\t' || r == '\n' || r == '\r' || r == '\u2028' || r == '\u2029' {
-			b.WriteByte(' ')
-			continue
-		}
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return ScrubSecrets(b.String(), knownSecrets...)
+	return sanitizeDisplay(s, false, knownSecrets)
 }
 
 // SanitizeMultilineDisplayText scrubs gateway bearer tokens and private keys,
@@ -708,22 +844,7 @@ func SanitizeDisplayText(s string, knownSecrets ...string) string {
 // LF and TAB for Markdown layout/indentation, and strips bare CR, U+2028/U+2029,
 // C0/C1 controls, and Unicode format/BiDi characters (unicode.Cf).
 func SanitizeMultilineDisplayText(s string, knownSecrets ...string) string {
-	s = ScrubSecrets(s, knownSecrets...)
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	s = stripTerminalEscapes(s)
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if r == '\n' || r == '\t' {
-			b.WriteRune(r)
-			continue
-		}
-		if r == '\r' || r == '\u2028' || r == '\u2029' || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return ScrubSecrets(b.String(), knownSecrets...)
+	return sanitizeDisplay(s, true, knownSecrets)
 }
 
 func sanitizeStringSlice(in []string, knownSecrets ...string) []string {

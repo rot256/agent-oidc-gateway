@@ -26,8 +26,10 @@ const (
 )
 
 var (
-	ErrRawGrant = errors.New("raw grant is missing or exhausted")
-	errRawReply = errors.New("could not confirm raw redemption. Check remaining redemptions with \"gw status\" before trying again")
+	ErrRawGrant   = errors.New("raw grant is missing or exhausted")
+	ErrOwnMissing = errors.New("stored secret is missing or expired")
+	errRawReply   = errors.New("could not confirm raw redemption. Check remaining redemptions with \"gw status\" before trying again")
+	errOwnReply   = errors.New("could not redeem stored secret")
 )
 
 type rawReference struct {
@@ -36,8 +38,9 @@ type rawReference struct {
 }
 
 type rawRedeemItem struct {
-	Secret        string `json:"secret"`
+	Secret        string `json:"secret,omitempty"`
 	Grant         string `json:"grant,omitempty"`
+	Own           string `json:"own,omitempty"`
 	MaxValueBytes int    `json:"max_value_bytes"`
 }
 
@@ -61,6 +64,22 @@ func parseRawSelector(selector string) (rawRedeemItem, error) {
 		}
 	}
 	return rawRedeemItem{Secret: target.Secret, Grant: grant}, nil
+}
+
+func parseOwnSelector(selector string) (rawRedeemItem, error) {
+	if err := secretpolicy.ValidateOwnTokenRef(selector); err != nil {
+		return rawRedeemItem{}, err
+	}
+	return rawRedeemItem{Own: selector}, nil
+}
+
+func hasRawGrantRef(refs []rawReference) bool {
+	for _, ref := range refs {
+		if ref.item.Secret != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func preflightRawRequest(refs []rawReference, getenv GetenvFunc) (rawRedeemRequest, error) {
@@ -147,14 +166,19 @@ func (s *GatewaySession) redeemRawForRun(ctx context.Context, in rawRedeemReques
 	req.Close = true
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/json")
+	replyErr := errRawReply
+	if !hasRawGrantRef(refs) {
+		replyErr = errOwnReply
+	}
 	resp, err := doGatewayRequest(client, req)
 	if err != nil {
-		return nil, errRawReply
+		return nil, replyErr
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRawResponseBytes+1))
+	defer clear(body[:cap(body)])
 	if err != nil || len(body) > maxRawResponseBytes {
-		return nil, errRawReply
+		return nil, replyErr
 	}
 	if resp.StatusCode != http.StatusOK {
 		remote := parseRemoteAPIError(resp, body)
@@ -167,6 +191,14 @@ func (s *GatewaySession) redeemRawForRun(ctx context.Context, in rawRedeemReques
 				}
 			}
 			return nil, ErrRawGrant
+		case remote.Status == http.StatusNotFound && remote.Code == "own_missing":
+			if len(remote.Pairs) == 1 {
+				i := remote.Pairs[0].Index
+				if i >= 0 && i < len(refs) {
+					return nil, fmt.Errorf("%w for %q", ErrOwnMissing, refs[i].name)
+				}
+			}
+			return nil, ErrOwnMissing
 		case remote.Status == http.StatusRequestEntityTooLarge && remote.Code == "raw_size_limit":
 			return nil, errors.New("raw values exceed the environment or gateway response size limit")
 		case remote.Status == http.StatusTooManyRequests && remote.RetryAfter > 0:
@@ -175,7 +207,11 @@ func (s *GatewaySession) redeemRawForRun(ctx context.Context, in rawRedeemReques
 			return nil, fmt.Errorf("raw redemption failed: %w", remote)
 		}
 	}
-	return decodeRawValues(in, body)
+	values, err := decodeRawValues(in, body)
+	if err != nil {
+		return nil, replyErr
+	}
+	return values, nil
 }
 
 func decodeRawValues(in rawRedeemRequest, body []byte) ([]*string, error) {
@@ -201,7 +237,11 @@ func decodeRawValues(in rawRedeemRequest, body []byte) ([]*string, error) {
 		i := *result.Index
 		seen[i] = true
 		if result.Value == nil {
-			if !in.AllowMissing || result.Error == nil || result.Error.Code != "grant_missing" {
+			wantCode := "grant_missing"
+			if in.Items[i].Own != "" {
+				wantCode = "own_missing"
+			}
+			if !in.AllowMissing || result.Error == nil || result.Error.Code != wantCode {
 				return nil, errRawReply
 			}
 			continue

@@ -39,7 +39,9 @@ Do not send an Authorization bearer or environment variable names.
 ```
 
 Put one item per consumer variable in order, and include `grant` only to
-require a specific grant. An unpinned item picks the earliest expiring
+require a specific grant. For an agent-supplied secret stored with
+[gw tokenize](/gw/v1/docs/tokenize), send `{"own":"<name>-<id>","max_value_bytes":N}`
+instead of `secret` and `grant`. An unpinned item picks the earliest expiring
 matching grant, then the least remaining budget, then the lowest grant ID.
 A batch accepts at most 128 items and 16 KiB of JSON. Both byte limits are
 integers. The per-item limit must be positive and the combined limit can

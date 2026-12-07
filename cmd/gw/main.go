@@ -191,6 +191,9 @@ func runWithOptions(ctx context.Context, args []string, opts cliOptions) int {
 	case "docs":
 		return runDocs(ctx, args[1:], opts)
 
+	case "tokenize":
+		return runTokenize(ctx, args[1:], opts)
+
 	default:
 		fmt.Fprintln(opts.stderr, "gw: unknown command; run \"gw --help\" for usage")
 		return exitUsage
@@ -217,9 +220,12 @@ func printTopicHelp(w io.Writer, cmd string) bool {
 	case "docs":
 		printDocsUsage(w)
 		return true
+	case "tokenize":
+		printTokenizeUsage(w)
+		return true
 	case "run":
 		fmt.Fprintln(w, runUsage)
-		fmt.Fprintln(w, "  GW_ALLOW_MISSING=1  Omit environment variables whose raw grants are missing or exhausted")
+		fmt.Fprintln(w, "  GW_ALLOW_MISSING=1  Omit environment variables whose raw grants or stored secrets are unavailable")
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "Explicit AWS or Hetzner selectors require the gateway, even for version checks.")
 		fmt.Fprintln(w, "Local commands work offline with provider selectors and references unset.")
@@ -276,6 +282,8 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "                                         Release grants or cancel pending requests")
 	fmt.Fprintln(w, "  caps [--json]                          Show workspace identity, catalog, and live grants")
 	fmt.Fprintln(w, "  docs [<topic>]                         Show gateway documentation (default: overview)")
+	fmt.Fprintln(w, "  tokenize [--name <slug>]               Store a secret from stdin in gateway memory")
+	fmt.Fprintln(w, "  tokenize --delete <ref>... | --all     Delete stored secrets from gateway memory")
 	fmt.Fprintln(w, "  run PROG [ARGS...]                     Run a program with gateway access")
 	fmt.Fprintln(w, "  aws [<aws args>]                       Run the AWS CLI with gateway credentials")
 	fmt.Fprintln(w, "  ssh [<ssh args>]                       Run SSH exec via the gateway or native ssh")
@@ -311,7 +319,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  GW_AWS_SOURCE_IP        Source IP bound to the AWS grant")
 	fmt.Fprintln(w, "  GW_HCLOUD_PROJECT       Select a Hetzner project")
 	fmt.Fprintln(w, "  GW_CA_FILE              Gateway service CA file or system for bearer tools")
-	fmt.Fprintln(w, "  GW_ALLOW_MISSING        Set to 1 to omit variables with unavailable raw grants (gw run)")
+	fmt.Fprintln(w, "  GW_ALLOW_MISSING        Set to 1 to omit variables with unavailable raw grants or stored secrets (gw run)")
 	fmt.Fprintln(w, "  GW_GIT                  Optional absolute path to a trusted git binary")
 	fmt.Fprintln(w, "  GW_SSH_HOST             Optional gateway SSH host when distinct from GW_ORIGIN")
 	fmt.Fprintln(w, "  GW_KNOWN_HOSTS_FILE     Optional absolute path to pinned gateway known_hosts file")

@@ -52,6 +52,14 @@ func parseRunReferences(env []string) ([]forwardReference, []rawReference, error
 			rawRefs = append(rawRefs, rawReference{runReference: ref, item: item})
 			continue
 		}
+		if kind == "own" {
+			item, err := parseOwnSelector(target)
+			if err != nil {
+				return nil, nil, fmt.Errorf("%w: malformed reference in %q", ErrRunUsage, name)
+			}
+			rawRefs = append(rawRefs, rawReference{runReference: ref, item: item})
+			continue
+		}
 		f, err := parseForwardSelector(kind, target)
 		if err != nil {
 			return nil, nil, fmt.Errorf("%w: malformed reference in %q", ErrRunUsage, name)
@@ -199,6 +207,9 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		_ = s.Close()
 		return env, nil, checkExecSize(path, argv, env)
 	}
+	if err := DisableCoreDumps(); err != nil {
+		return nil, nil, err
+	}
 
 	var caFile string
 	if useBearers {
@@ -288,10 +299,16 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		}
 		env = applyRawValues(env, rawRefs, values)
 		if !deadline.IsZero() && !s.now().Before(deadline) {
-			return nil, nil, fmt.Errorf("%s expired before launch. Check remaining redemptions with \"gw status\"", expiring)
+			if hasRawGrantRef(rawRefs) {
+				return nil, nil, fmt.Errorf("%s expired before launch. Check remaining redemptions with \"gw status\"", expiring)
+			}
+			return nil, nil, fmt.Errorf("%s expired before launch", expiring)
 		}
 		if err := checkAWSGrant(); err != nil {
-			return nil, nil, fmt.Errorf("%w. Check remaining redemptions with \"gw status\"", err)
+			if hasRawGrantRef(rawRefs) {
+				return nil, nil, fmt.Errorf("%w. Check remaining redemptions with \"gw status\"", err)
+			}
+			return nil, nil, err
 		}
 	}
 	return env, abort, nil
