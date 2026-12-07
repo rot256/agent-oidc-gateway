@@ -1,80 +1,41 @@
-# Cloudflare: minted per-grant API tokens
+# Cloudflare account tokens
 
-This package lets agents call the Cloudflare API through the gateway without
-ever holding a Cloudflare credential. Agent-facing usage is in
-[`docs.md`](docs.md), served by the MCP `docs` tool as topic `cloudflare`.
+With Cloudflare configured, the enrollment gateway starts permission-group
+validation and orphan cleanup after it acquires the namespace writer lock.
+The agent listener serves enrollment, issuer checks and certificate renewal.
+Cloudflare token issuance is available to in-process callers.
 
-## How it works
+## Permission groups and cleanup
 
-1. The operator configures a `cloudflare:` section with one *minting token* and
-   named *scopes* (sets of Cloudflare permission groups).
-2. After unlock, the gateway reads the permission groups from
-   `GET /accounts/{id}/tokens/permission_groups`. It disables any scope that
-   names an unknown group, a token or member management group, a group that
-   applies to neither zones nor the account (user-level groups), or a mix of
-   zone-level and account-level groups. A disabled scope is logged
-   (`cloudflare_scope_refused`) and every request for it fails.
-3. An agent requests `cloudflare:<scope>` with target `<zone>` (for example
-   `example.com`) or `account`. A zone-level scope only accepts a zone, an
-   account-level scope only `account`. The gateway checks this when the access
-   is requested, before approval, and never sends a policy broader than the
-   target. Approval goes through the normal `access:` list.
-4. When the agent collects the grant (`request_access` for approval-free pairs,
-   `access_status` after approval), the gateway creates an account-owned API
-   token with exactly one policy:
-   - the scope's permission groups;
-   - one resource: `com.cloudflare.api.account.zone.<zone id>` for a zone
-     target, or `com.cloudflare.api.account.<account id>` for `account`;
-   - `condition.request_ip.in` set to `egress_ips`;
-   - `not_before` now and `expires_on` the grant's access expiry, rounded
-     down to the second (for 3d/7d grants: the current access window, not the
-     lease end);
-   - name `gateway-<instance>-<grant id>`, for example
-     `gateway-main-gr_0123…`.
+The operator configures a minting token and named scopes. The worker resolves
+the permission groups for those scopes at startup. It disables scopes with
+unknown, prohibited, user-level or mixed zone/account groups and logs
+`cloudflare_scope_refused`.
 
-   The gateway refuses to use the token unless the create response echoes the
-   same IP condition, and deletes it. The token value is kept only in memory.
-   The agent gets a `gwt_` token for `https://api.cloudflare.com`; the `/fwd`
-   proxy swaps it for the Cloudflare token on each request. It takes one
-   authorization snapshot per request: the value it injects is the value it
-   scrubs from the response (raw and base64), together with any value seen
-   earlier in the same request. The proxy reads every `Content-Encoding`
-   field before writing anything: no coding and `identity` pass, a single
-   `gzip` is decoded before scrubbing, and anything else (stacked, mixed,
-   unknown) is refused with 502 and no body. Upstream trailers are never
-   forwarded.
-5. Refreshing a grant (including the automatic renewal of 3d/7d grants) moves
-   `expires_on` to the new access expiry (`PUT …/tokens/{id}`). If that fails,
-   the next request mints a replacement and deletes the old token.
-6. When the grant ends (revoke, expiry, release, session end, gateway
-   shutdown) the token is deleted, retrying with exponential backoff and
-   logging each attempt.
-7. If Cloudflare answers 401 or 403 to a forwarded request, the gateway
-   verifies the cached bearer itself (`GET …/tokens/verify`, at most every 30
-   seconds per token). If Cloudflare no longer accepts it, or it names another
-   or an inactive token (deleted or rolled out of band, or deactivated after a
-   leak), the gateway deletes it and the next request mints a new one. A
-   merely forbidden request leaves the token alone.
-8. After unlock and then every 15 minutes, the gateway lists the account's
-   tokens (including expired ones, paging until a short page) and deletes
-   every token named `gateway-<instance>-gr_<64 hex>` that it does not hold.
-   The gateway keeps no state, so after a restart every such token is an
-   orphan. The minting token sits in the encrypted config, so no sweep runs
-   while the gateway is locked.
+At startup and every 15 minutes the worker lists account tokens, including
+expired ones. It deletes tokens matching `gateway-<instance>-gr_<64 hex>` unless
+this process holds the token or is minting one with the same name. The manager
+keeps minted tokens in memory, so a new process treats matching tokens from
+the previous run as orphans. The enrollment namespace is stored separately
+on disk.
 
-Creating a token is retried with backoff on transport errors, HTTP 429 and
-5xx. If it still fails, only that Cloudflare pair is dropped from its grant;
-the grant's other pairs stay. The agent sees a message written by the gateway
-that names the pair and gives the HTTP status and Cloudflare's numeric error
-codes. Cloudflare's own error text is discarded as soon as it is received, so
-it reaches neither agents nor the log; the log records the operation, the HTTP
-status and numeric codes, or the class of a transport failure. As a second
-layer, logged text is scrubbed of the minting token and of every minted value
-whose token has not been deleted yet.
+## Token policy and lifetime
 
-Logs record the grant, scope, target and Cloudflare token ID (`cloudflare_id`)
-for every mint, extend, delete and orphan cleanup. Token values never reach
-the log.
+The adapter checks the scope and target for each `cloudflare:<scope>` grant.
+A zone scope accepts a zone name and an account scope accepts `account`.
+Each token has one allow policy containing the scope's permission groups and
+one resource, either `com.cloudflare.api.account.zone.<zone id>` or
+`com.cloudflare.api.account.<account id>`. The token request sets
+`condition.request_ip.in` to the configured egress IPs. The adapter requires
+Cloudflare to echo this condition and schedules deletion if it differs.
+
+Token validity starts at the current second and ends at the earlier of the
+grant deadline and 12 hours from the start of the current UTC hour. The
+manager reuses tokens for the same grant, scope and target. It can extend
+a token as its deadline approaches. Ending the grant context triggers deletion
+with retry and backoff. Audit events identify the grant and Cloudflare token
+ID. API errors retain the HTTP status and numeric error codes and discard
+upstream error text.
 
 ## Configuration
 
@@ -115,8 +76,8 @@ access:
 - **Never allowed in a scope:** groups that create, edit or read API tokens,
   manage members and their roles, or administer users, billing, the
   organization or account settings. A token holding one could mint, roll or
-  read tokens through `/fwd` (values the gateway cannot scrub, which outlive
-  the grant) or give someone lasting access to the account. An explicit list
+  read independent tokens or give someone lasting access to the account.
+  An explicit list
   always misses one (`SCIM Provisioning`, which Cloudflare's account members
   API accepts for adding members with roles, was missed once), so a group is
   refused if it is on the list **or** its case-folded name matches the pattern.
@@ -173,19 +134,20 @@ the gateway's IPs.
 5. Put the value in `cloudflare.api_token` and the account ID in
    `cloudflare.account_id`.
 
-## Before production: one live smoke test
+## Verifying the token policy
 
-Everything here was tested against a fake API only. Before relying on it,
-check against the real account, with a throwaway scope:
+The Go suite uses a fake Cloudflare API. To check upstream behavior in a test
+account, use a throwaway scope and issue an account token directly through
+the Cloudflare API with the policy, IP condition and expiry described above.
 
-- a minted token works on its zone from the gateway and is refused (403) from
-  another address; use a protected call such as listing DNS records, not
-  `/tokens/verify`, which is exempt from IP filtering;
-- the create response echoes `condition.request_ip` (otherwise every mint
-  fails with "did not confirm the IP condition");
-- `PUT …/tokens/{id}` with the same body and a later `expires_on` succeeds;
-- the list endpoint pages as expected;
-- a deleted token stops working, and how long that takes.
+- Call a protected API such as listing DNS records from an allowed egress
+  range and again from an address outside it. Check for success and 403
+  respectively. The verification endpoint is exempt from IP filtering.
+- Confirm that the create response echoes `condition.request_ip`.
+- Check that `PUT …/tokens/{id}` accepts a later `expires_on` and that the
+  list endpoint returns every page.
+- Delete the test token and measure how long it takes for a protected API
+  call to stop succeeding.
 
 ## Caveats
 
@@ -193,23 +155,16 @@ check against the real account, with a throwaway scope:
   document what bounds a token-minting token; a report on the Terraform
   provider (#7241, closed "not planned") says it can mint permissions beyond its
   own. Anyone who reads the decrypted config can mint anything.
-- **500 account tokens per account.** Each granted Cloudflare pair uses one
-  token while its grant lives. Nothing limits how many approval-free pairs an
-  agent requests, so an approval-free Cloudflare rule lets one agent use up the
-  cap for everyone; keep Cloudflare rules approval-required, or narrow. When
-  the cap is hit, minting fails.
-- **Several gateways on one account** are fine as long as each has its own
-  `instance` name: each sweeps only tokens named for its instance. Two
-  processes with the same instance name (for example during a rolling upgrade)
-  sweep each other's tokens; the older process's grants then fail upstream
-  until its agents request access from the new one.
-- **Revocation at the gateway versus at Cloudflare.** The gateway stops
-  accepting the `gwt_` token as soon as the grant ends. Deleting the Cloudflare
-  token is a separate API call whose effect is not documented to be
-  immediate; community reports say a deleted token can keep working for a
-  while. Until then a leaked minted token keeps working from the egress
-  ranges, for at most its `expires_on` (the access expiry). Use Audit Logs v2
-  (`actor.token_id`) to look for use after deletion.
+- **Account token quota.** Each token minted by the adapter consumes one
+  account-token slot. Allow capacity for other uses of the same account.
+- **Several gateways on one account.** Give deployments with separate
+  namespace stores distinct `instance` names. Each worker deletes matching
+  tokens that its manager does not hold. A shared namespace store permits
+  only one gateway writer at a time.
+- **Upstream revocation.** Deleting an account token requires a Cloudflare
+  API call. Deletion can take time to propagate. Until it takes effect, a
+  leaked token can work from an allowed egress range until its `expires_on`.
+  Use Audit Logs v2 (`actor.token_id`) to look for use after deletion.
 - **IP condition key.** The how-to guide spells it `request.ip`; the account
   token API reference spells it `request_ip`. The gateway sends `request_ip`
   and requires the create response to echo it, so a mismatch fails closed.

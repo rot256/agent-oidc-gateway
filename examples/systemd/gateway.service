@@ -13,8 +13,7 @@ Type=simple
 # under /etc/gateway/tls/ are owned by root:gateway with mode 0640.
 User=gateway
 Group=gateway
-# /etc/gateway (read-only for the service) and /var/lib/gateway (mirrors and
-# hooks, the only persistent writable path).
+# /etc/gateway is read-only. Initialize the durable namespace below /var/lib/gateway.
 ConfigurationDirectory=gateway
 ConfigurationDirectoryMode=0755
 StateDirectory=gateway
@@ -23,8 +22,7 @@ UMask=0077
 # Unlock in the owner UI using the passphrase for age_identity.
 ExecStart=/usr/local/bin/gateway \
   -config /etc/gateway/gateway.sops.yaml \
-  -allowed-recipients age1REPLACE_ME_GATEWAY_AGE_PUBLIC_KEY \
-  -data-dir %S/gateway
+  -allowed-recipients age1REPLACE_ME_GATEWAY_AGE_PUBLIC_KEY
 # Reloads the encrypted config and the TLS certificate files.
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
@@ -34,7 +32,7 @@ RestartSec=5
 MemorySwapMax=0
 LimitCORE=0
 
-# The listeners use unprivileged ports (8443, 2222, 8444), so the service
+# The listeners use unprivileged ports (8443, 8444), so the service
 # needs no capabilities. To bind a port below 1024, set both of these to
 # CAP_NET_BIND_SERVICE.
 CapabilityBoundingSet=
@@ -42,7 +40,7 @@ AmbientCapabilities=
 NoNewPrivileges=yes
 
 # Filesystem: everything read-only except the state directory and a private
-# /tmp (git socket and temporary directories).
+# /tmp.
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
@@ -60,18 +58,15 @@ ProtectHostname=yes
 PrivateIPC=yes
 RemoveIPC=yes
 
-# TCP for the listeners and upstreams; Unix sockets between the gateway and
-# its git child processes, and for the journal.
+# TCP for the listeners and identity provider.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 RestrictNamespaces=yes
 LockPersonality=yes
-# Go and git do not need writable executable memory.
+# The gateway does not need writable executable memory.
 MemoryDenyWriteExecute=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
 
-# These also apply to the git processes the gateway runs, and to the gateway
-# binary git re-runs as its pre-receive hook and SSH helper.
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources

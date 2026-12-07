@@ -1,5 +1,9 @@
 # AWS credential vending
 
+The enrollment gateway loads AWS templates and approval rules. This package
+implements STS credential issuance for in-process callers. The agent
+listener serves enrollment, issuer checks and certificate renewal only.
+
 **Use dedicated template roles. Never map them in EKS access entries, legacy
 `aws-auth` mappings, Vault AWS IAM auth, or other systems that trust an AWS
 role as a login identity.** A vended credential proves membership in the
@@ -17,8 +21,7 @@ See [the example gateway config](../../examples/gateway.yaml) for the `aws`
 section and its access-list rule. Each template names an IAM role, a base JSON
 session policy, and optionally an external ID, allowed endpoint Regions,
 source-IP lock settings (`source_ips` and/or `source_ip_from_agent`), maximum
-duration in seconds, and a public description. Agents see templates in
-`capabilities` and can read `docs("aws:example-role")`.
+duration in seconds, and a public description.
 
 ## AWS setup
 
@@ -58,30 +61,23 @@ need other resources or require `Resource: "*"`. AWS documents services that
 may reject scoped credentials and KMS data-key caching limitations.
 [GetScopedCredentials permissions and restrictions](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_temp_control-access_getscopedcredentials.html)
 
-## Grants and delivery
+## Grant policy and STS issuance
 
 The permission is `aws:assume`. The target is `<template>` or
 `<template>@<exact-resource-arn>`. In `credential_groups`, a template-only
 rule covers that whole template and its exact-resource requests. A rule with a
 resource ARN covers only that ARN on that template. Normal approval and
-`access: none` both use these rules. See the [agent instructions](agent.md)
-for how to give the token to the AWS SDK or CLI.
+`access: none` both use these rules.
 
-AssumeRole requires at least 900 seconds. The gateway requests the remaining
+AssumeRole requires at least 900 seconds. The adapter requests the remaining
 grant time clamped to 900 seconds and the template's `max_duration_seconds`
 (900–3600, default 900). Keep the default. A higher value extends the parent
 session, which the gateway discards after issuance, and adds no time to the
 15-minute cap on vended credentials.
 
-The endpoint can issue credentials even in the final second of a grant. The
-STS credential can outlive the grant by up to 15 minutes. Its policy denies
-AWS actions requiring authorization at the grant deadline captured at
-issuance. Requests share a per-target grant cache and can trigger refresh
-within 30 seconds of credential expiry. After an issuance failure the endpoint
-keeps serving unexpired cached credentials and backs off from 5 seconds to a
-maximum of 60 seconds. If the cache is empty or expired it returns HTTP 503
-with `Retry-After`. The Go SDK begins checking for refresh five minutes before
-expiry, and botocore starts earlier.
+An STS credential issued near a grant deadline can outlive the grant by up
+to 15 minutes. Its policy denies AWS actions requiring authorization at the
+deadline captured at issuance.
 
 Each inline policy must fit within 2,048 characters, and AWS applies a
 separate packed-size limit. For templates using `source_ips` or
@@ -110,7 +106,7 @@ fields:
   authorized approvers on the approval page and bound into the approval-terms
   digest; viewers who cannot approve a row see only a bare `ip-locked` badge
   with no addresses and no approval-terms digest.
-- `source_ip_from_agent: true`: each `aws:assume` pair in `request_access` must
+- `source_ip_from_agent: true`: each requested `aws:assume` pair must
   include a single globally routable public unicast IPv4 or IPv6 address in
   `source_ip` (no CIDR ranges; non-public ranges are rejected).
   When `source_ips` is also configured on the template, `source_ips` acts as a
@@ -118,19 +114,12 @@ fields:
   policy enforces the exact reported IP (`/32` or `/128`), not the wider
   ceiling. The reported IP is shown to authorized approvers on the approval
   page (`ip <addr> (agent-reported)`), hashed into the approval-terms digest,
-  and stored with the grant so every vend and refresh uses the same IP; a new
-  IP requires a new request and gets its own gateway token handle. Issued and
-  reused token metadata and session-local live-grant listings include the bound
-  `source_ip`.
-  For templates with `source_ip_from_agent: true`, `rotate_token` always
-  requires `source_ip` (even when only one live handle exists) so an
-  unqualified rotation after one handle expires can never replace a different
-  container's handle.
+  and stored with the grant. Changing the IP requires a new request.
 - For a `source_ip_from_agent: true` template **without** an operator
   `source_ips` ceiling, the ceiling-less automatic (`access: none`) policy path
   is excluded per matching policy path: it never auto-approves requests, never
   satisfies approval eligibility or pending-request viability on reload, and
-  never keeps live or dormant grants alive during reload or periodic policy
+  never keeps grants alive during reload or periodic policy
   revalidation. Already-covered pairs and unrelated pairs in a request are
   unaffected, separate human paths still authorize their named reviewers, and
   an affected pair with no human approver is rejected rather than letting an
@@ -139,8 +128,8 @@ fields:
 
 Changing `source_ips` (other than purely reordering the same canonical CIDR
 set) or `source_ip_from_agent` on a template counts as a template change on
-reload and revokes existing live grants, dormant handles, and pending requests
-for that template while leaving other templates intact.
+reload. It revokes grants for the changed template and expires pending requests
+that include it.
 
 ### Policy semantics and VPC endpoints
 
@@ -187,16 +176,16 @@ Why both statements and these exact operators:
 
 ### Verifying against real AWS before relying on it
 
-Before enabling an IP-locked template in production, verify all three cases
-against real AWS using a permitted API action (for example `aws s3api
-head-object` — do **not** use `aws sts get-caller-identity`, because it
-requires no IAM permissions and ignores explicit denies):
+To verify an IP-locked template in a test AWS account, obtain scoped STS
+credentials using the role and both scope-down layers described above. Use
+the same credentials for these checks. Choose an allowed API action such as
+`aws s3api head-object`. The unprivileged `sts:GetCallerIdentity` operation
+cannot test IAM denies.
 
-1. **Allowed egress IP:** On the agent host, confirm the IPv4 egress address
-   AWS sees with `curl -fsS https://checkip.amazonaws.com` (check IPv6
-   separately if your host uses IPv6 or split egress paths). Obtain vended
-   credentials for the locked template and run a permitted AWS API call. Confirm
-   it succeeds.
+1. **Allowed egress IP.** From a host within the lock, confirm the IPv4
+   address AWS sees with `curl -fsS https://checkip.amazonaws.com` (check
+   IPv6 separately for dual-stack or split egress). Confirm the permitted
+   AWS API call succeeds.
 2. **Disallowed IP:** Export the same temporary `AWS_ACCESS_KEY_ID`,
    `AWS_SECRET_ACCESS_KEY`, and `AWS_SESSION_TOKEN` on a host whose public
    egress IP is outside `source_ips` (or differs from the agent-reported
@@ -213,7 +202,7 @@ requires no IAM permissions and ignores explicit denies):
 
 ## What can outlive revocation
 
-The 15-minute limit applies to the AWS credentials delivered by the gateway.
+The 15-minute limit applies to scoped credentials issued by the adapter.
 Derived access can have a separate lifetime:
 
 - Console federation can use a separate console session duration. Whether
@@ -234,9 +223,9 @@ Derived access can have a separate lifetime:
 
 ## Emergency revocation
 
-1. Revoke the grant in the gateway first to stop vending. Disable fresh
+1. Stop the credential issuer and revoke the affected grants. Disable fresh
    approvals or automatic grants for affected templates as needed. A role-wide
-   cutoff alone still lets a live gateway grant obtain a newer session.
+   cutoff alone allows a trusted issuer to obtain a newer session.
 2. For urgent per-grant revocation, attach an explicit `Deny` on
    `Action: "*"` and `Resource: "*"` with `StringEquals` on
    `aws:SourceIdentity` set to the exact audit value `gateway-<grant-id>`.
@@ -252,10 +241,9 @@ Derived access can have a separate lifetime:
 
 ### Compromised gateway key
 
-Stop AWS vending in the gateway. In IAM, deactivate the compromised access
-key and attach an explicit deny-all (`Action: "*"`, `Resource: "*"`) to the
-assume-only user. Then revoke sessions issued before the current time on
-every template role the compromised principal could assume, including roles
+In IAM, deactivate the compromised access key and attach an explicit deny-all
+(`Action: "*"`, `Resource: "*"`) to the assume-only user. Then revoke sessions
+issued before the current time on every template role the compromised principal could assume, including roles
 with no known active grants. If the gateway uses a role through the standard
 credential chain, contain that role and revoke its sessions as well.
 Investigate and contain derived access separately before restoring vending.
