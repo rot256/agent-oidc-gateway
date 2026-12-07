@@ -27,6 +27,11 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
+const tokenPrefix = "tkn_"
+const tokenLength = 47
+
+var testTokenFormat = TokenFormat{Prefix: tokenPrefix, Length: tokenLength}
+
 func TestIsPublicIP(t *testing.T) {
 	cases := []struct {
 		ip   string
@@ -92,7 +97,7 @@ func (r *oneByteReader) Read(p []byte) (int, error) {
 func (r *oneByteReader) Close() error { return nil }
 
 func TestTokenScanReader_StreamingBoundaryAndLargeBody(t *testing.T) {
-	tok := "gwt_0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"
+	tok := "tkn_0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"
 	if len(tok) != tokenLength {
 		t.Fatalf("test token len = %d, want %d", len(tok), tokenLength)
 	}
@@ -152,7 +157,7 @@ func TestTokenScanReader_StreamingBoundaryAndLargeBody(t *testing.T) {
 	if emitted.Len() > preScanLimit-10 {
 		t.Fatalf("emitted %d bytes, which could include token bytes starting at %d", emitted.Len(), preScanLimit-10)
 	}
-	if strings.Contains(emitted.String(), "gwt_") {
+	if strings.Contains(emitted.String(), "tkn_") {
 		t.Fatalf("emitted output leaked token prefix")
 	}
 }
@@ -262,7 +267,7 @@ func startTLSServerWithCA(t *testing.T, handler http.Handler) (srv *httptest.Ser
 
 func TestHandler_HeaderInjection_LargeStreamingBody_AndNoSecretLogOnError(t *testing.T) {
 	const (
-		tok        = "gwt_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+		tok        = "tkn_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 		realSecret = "super-real-header-secret-999"
 	)
 
@@ -314,7 +319,7 @@ func TestHandler_HeaderInjection_LargeStreamingBody_AndNoSecretLogOnError(t *tes
 		},
 	}
 
-	proxy := NewHandler(auth, log)
+	proxy := NewHandler(auth, testTokenFormat, log)
 	defer proxy.CloseIdleConnections()
 	gw := httptest.NewServer(proxy)
 	defer gw.Close()
@@ -434,7 +439,7 @@ func TestHandler_HeaderInjection_LargeStreamingBody_AndNoSecretLogOnError(t *tes
 }
 
 func TestHandler_RefusesPrivateAndRebindingAddressesWithoutCA(t *testing.T) {
-	const tok = "gwt_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+	const tok = "tkn_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
 	_, origin, _ := startTLSServerWithCA(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		t.Errorf("upstream should never be reached for unlisted private address")
 		w.WriteHeader(http.StatusOK)
@@ -459,7 +464,7 @@ func TestHandler_RefusesPrivateAndRebindingAddressesWithoutCA(t *testing.T) {
 		},
 	}
 
-	proxy := NewHandler(auth, log, WithResolver(staticResolver{
+	proxy := NewHandler(auth, testTokenFormat, log, WithResolver(staticResolver{
 		hosts: map[string][]net.IPAddr{
 			"rebind.example.com": {{IP: net.ParseIP("127.0.0.1")}},
 		},
@@ -496,7 +501,7 @@ func TestHandler_RefusesPrivateAndRebindingAddressesWithoutCA(t *testing.T) {
 }
 
 func TestHandlerDisallowsByteRanges(t *testing.T) {
-	const tok = "gwt_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	const tok = "tkn_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 	for _, tc := range []struct {
 		name       string
 		status     int
@@ -528,7 +533,7 @@ func TestHandlerDisallowsByteRanges(t *testing.T) {
 					UpstreamCA:  caPEM,
 				},
 			}}
-			proxy := NewHandler(auth, nil)
+			proxy := NewHandler(auth, testTokenFormat, nil)
 			defer proxy.CloseIdleConnections()
 
 			req := httptest.NewRequest(http.MethodGet, "/fwd/https/"+strings.TrimPrefix(origin, "https://")+"/v1/check", nil)

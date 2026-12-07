@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
@@ -24,16 +26,21 @@ func TestReloadRotatesCommitSigningKey(t *testing.T) {
 	cfg := concConfig(t)
 	mgr, core := reloadTestCore(t, cfg)
 	ctx := t.Context()
-	approveSigning := func(sessionKey string) *RequestAccessResult {
+	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "sign")
+	approveSigning := func() *RequestAccessResult {
 		t.Helper()
-		req, err := mgr.RequestAccess(ctx, RequestAccessInput{Client: "agent", SessionKey: sessionKey, Pairs: []PairInput{{Permission: "sign:commit"}}})
+		identity, err := mgr.Admit(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: "sign:commit"}}})
 		if err != nil || req.Status != RequestPending {
 			t.Fatalf("RequestAccess: expected pending signing request, got %+v, %v", req, err)
 		}
 		approveRequest(t, mgr, req.RequestID)
 		return req
 	}
-	first := approveSigning("")
+	first := approveSigning()
 	payload := []byte(concCommit)
 	if _, err := mgr.SignCommit(ctx, first.SessionID, payload); err != nil {
 		t.Fatalf("SignCommit before rotation: %v", err)
@@ -59,11 +66,11 @@ func TestReloadRotatesCommitSigningKey(t *testing.T) {
 	if got, want := mgr.SigningPublicKey(), strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))); got != want {
 		t.Fatalf("signing public key after reload = %q, want %q", got, want)
 	}
-	if _, err := mgr.SignCommit(ctx, first.SessionID, payload); !errors.Is(err, ErrAccessDenied) {
+	if _, err := mgr.SignCommit(ctx, first.SessionID, payload); !errors.Is(err, ErrInvalidSession) {
 		t.Fatalf("SignCommit after rotation: got %v, want revoked grant", err)
 	}
-	_ = approveSigning(first.SessionKey)
-	result, err := mgr.SignCommit(ctx, first.SessionID, payload)
+	after := approveSigning()
+	result, err := mgr.SignCommit(ctx, after.SessionID, payload)
 	if err != nil {
 		t.Fatalf("SignCommit with new key after reapproval: %v", err)
 	}
@@ -207,7 +214,7 @@ func TestConcurrencySignDeliveryRevocation(t *testing.T) {
 			return err
 		}},
 		{"release", func(ctx context.Context, mgr *Manager, s concSession) error {
-			return mgr.ReleaseAccess(ctx, "", s.key)
+			return mgr.ReleaseAccess(ctx, s.identity)
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

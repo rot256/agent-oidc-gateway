@@ -79,7 +79,7 @@ func TestParseStrict_ClientTokenHashValidation(t *testing.T) {
 	sampleHash := HashClientToken("gwc_sample_config_test_token_0123456789")
 	baseNoClients := strings.Replace(base, "clients:\n  claude:\n    token_hash: \""+sampleHash+"\"\n", "", 1)
 
-	// Missing or empty clients is accepted at startup (every /mcp request gets 401).
+	// Missing or empty clients is accepted at startup (bootstrap requests receive 401).
 	cfgEmpty, err := ParseStrict([]byte(baseNoClients))
 	if err != nil {
 		t.Fatalf("ParseStrict without clients: %v", err)

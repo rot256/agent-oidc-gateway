@@ -78,11 +78,12 @@ func (c *memoryCore) signingGrantLocked(ctx context.Context, auth *Authorization
 		return nil, err
 	}
 	s := c.sessionsByID[auth.SessionID]
-	if s == nil || s.ctx.Err() != nil {
+	now := c.now().UTC()
+	if s == nil || !c.pruneSessionLocked(s, now) || s.ctx.Err() != nil {
 		return nil, ErrInvalidSession
 	}
 	g := s.grants[auth.GrantID]
-	if g == nil || auth.Ctx.Err() != nil || !c.isGrantLiveLocked(g, c.now().UTC()) {
+	if g == nil || auth.Ctx.Err() != nil || !c.isGrantLiveLocked(g, now) {
 		return nil, ErrAccessDenied
 	}
 	return g, nil

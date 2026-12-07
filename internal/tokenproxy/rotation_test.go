@@ -43,7 +43,7 @@ func (a *rotatingAuth) AuthorizeToken(_ context.Context, _, _ string) (*credserv
 
 func TestHandler_SecretReplacedBetweenChecks(t *testing.T) {
 	const (
-		tok       = "gwt_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+		tok       = "tkn_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
 		oldSecret = "cfat_old-minted-value-1111111111"
 		newSecret = "cfat_new-minted-value-2222222222"
 	)
@@ -74,7 +74,7 @@ func TestHandler_SecretReplacedBetweenChecks(t *testing.T) {
 		secrets: []string{oldSecret, newSecret},
 	}
 	var logBuf bytes.Buffer
-	proxy := NewHandler(auth, auditlog.New(&logBuf, 100))
+	proxy := NewHandler(auth, testTokenFormat, auditlog.New(&logBuf, 100))
 	defer proxy.CloseIdleConnections()
 	gw := httptest.NewServer(proxy)
 	defer gw.Close()

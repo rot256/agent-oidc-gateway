@@ -9,7 +9,7 @@ import (
 func TestPendingGitHubRequestPinsIdentity(t *testing.T) {
 	for _, initialID := range []int64{0, 100} {
 		id := initialID
-		mgr, err := NewUnlocked(testConfig(), nil, WithGitHubRepoResolver(func(_ context.Context, slug string) (int64, error) {
+		mgr, err := newTestManager(t, testConfig(), nil, WithGitHubRepoResolver(func(_ context.Context, slug string) (int64, error) {
 			if slug != "Acme/Widgets" {
 				t.Fatalf("lost exact spelling: %q", slug)
 			}
@@ -22,7 +22,7 @@ func TestPendingGitHubRequestPinsIdentity(t *testing.T) {
 			t.Fatal(err)
 		}
 		ctx := t.Context()
-		req, err := mgr.RequestAccess(ctx, RequestAccessInput{Client: "test", Pairs: []PairInput{
+		req, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: newTestIdentity(t, mgr), Pairs: []PairInput{
 			{Permission: "github:read", Target: "Acme/Widgets"},
 		}})
 		if err != nil || req.Status != RequestPending || req.RequestID == "" {
@@ -72,7 +72,7 @@ func TestGitHubApprovalRechecksIdentityAfterRepositoryLookup(t *testing.T) {
 			ctx := WithActorIdentity(t.Context(), issuer, subject)
 			groups := []string{"repo-approvers"}
 			mgr.RecordUserIdentity(issuer, subject, "approver-1", groups)
-			req := timingRequest(t, mgr, "", "", nil)
+			req := timingRequest(t, mgr, newTestIdentity(t, mgr), "", nil)
 
 			// Complete a verified login while approval is checking the repository.
 			loginRecorded := false

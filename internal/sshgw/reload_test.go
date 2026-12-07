@@ -11,12 +11,11 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
 
 type liveBoxCredentials struct {
-	credservice.Service
+	Authority
 	value *sshpolicy.BoxCredentials
 }
 

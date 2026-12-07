@@ -9,6 +9,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
@@ -28,7 +29,7 @@ func (m *Manager) ReloadReadResult(raw []byte, readErr error) error {
 	return m.reload(func() ([]byte, error) { return raw, readErr })
 }
 
-// Reload applies an encrypted config without replacing the session store.
+// Reload applies an encrypted config without replacing active authority.
 func (m *Manager) Reload(raw []byte) error {
 	return m.ReloadReadResult(raw, nil)
 }
@@ -91,6 +92,10 @@ func (m *Manager) applyConfig(c *memoryCore, cfg *config.Config, checkBootstrap 
 	previous, candidate := *old, *cfg
 	previous.LoadedAt, candidate.LoadedAt = time.Time{}, time.Time{}
 	if reflect.DeepEqual(previous, candidate) {
+		// A failed namespace write can lock enrollment without changing c.cfg.
+		if m.enrollment.IsLocked() {
+			return enroll.ErrLocked
+		}
 		return nil
 	}
 
@@ -110,31 +115,32 @@ func (m *Manager) applyConfig(c *memoryCore, cfg *config.Config, checkBootstrap 
 				return errors.New("could not initialize Cloudflare credentials")
 			}
 		}
-		if oldCF != nil {
-			oldCF.StopSweeping()
-		}
 	}
 	signer, signingPubKey := sshpolicy.ParseSigningKey(cfg.Signing.Key)
-	awsChanged := !reflect.DeepEqual(old.AWS, cfg.AWS)
-
-	c.mu.Lock()
-	now := m.opts.now().UTC()
-	c.pruneAllLocked(now)
-	c.reconcileLocked(old, cfg, now)
-	c.cfg, c.catalog, c.repoResolver = cfg, catalog, resolver
-	c.requireConfiguredClient = true
-	c.signingSigner, c.signingPubKey = signer, signingPubKey
-	c.cf = nextCF
-	if awsChanged {
-		c.awsCredentials = c.buildAWS(cfg.AWS)
-	}
-	c.mu.Unlock()
-	if cfChanged {
-		if nextCF != nil {
-			nextCF.Start()
+	err := m.enrollment.Activate(enroll.RuntimeConfigFromConfig(cfg), true, func(issuer enroll.Issuer) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		now := m.opts.now().UTC()
+		c.pruneAllLocked(now)
+		c.cfg, c.catalog, c.repoResolver = cfg, catalog, resolver
+		c.issuer = issuer
+		c.resetAdmissionsLocked()
+		c.reconcileLocked(old, cfg, now)
+		c.signingSigner, c.signingPubKey = signer, signingPubKey
+		c.cf = nextCF
+	})
+	if err != nil {
+		if cfChanged && nextCF != nil {
+			nextCF.Close()
 		}
+		return err
+	}
+	if cfChanged {
 		if oldCF != nil {
 			oldCF.Close()
+		}
+		if nextCF != nil && cfg.AgentIdentity != nil {
+			nextCF.Start()
 		}
 	}
 	return nil
@@ -220,7 +226,7 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 	}
 }
 
-func (c *memoryCore) approvalStillAllowed(next *config.Config, p tokenApproval) bool {
+func (c *memoryCore) approvalStillAllowed(next *config.Config, p grantApproval) bool {
 	if p.auto {
 		return next.IsAutoApprovedPair(p.pair)
 	}
@@ -230,36 +236,18 @@ func (c *memoryCore) approvalStillAllowed(next *config.Config, p tokenApproval) 
 
 func (c *memoryCore) reconcileLocked(old, next *config.Config, now time.Time) {
 	for _, s := range c.sessionsByID {
-		before, configured := old.Clients[s.client]
-		after, exists := next.Clients[s.client]
-		clientRevoked := !configured || !exists || before.TokenHash != after.TokenHash
+		deadline := c.identityDeadlineLocked(s.principal, now)
+		if !now.Before(deadline) {
+			c.endSlotLocked(s, "enrollment retired by configuration", now)
+			continue
+		}
+		s.deadline = earliestDeadline(s.maxLeafExpiry, deadline)
 		for _, g := range s.grants {
-			if clientRevoked || !c.approvalStillAllowed(next, g.approval()) || pairBackingChanged(g.pairs[0], old, next) {
+			if !c.approvalStillAllowed(next, g.approval()) || pairBackingChanged(g.pairs[0], old, next) {
 				c.revokeGrantLocked(g)
 				c.log.Warn("grant_revoked_policy_change", "session", s.id, "grant", g.id, "lifetime", g.lifetime, "reason", "config_reload")
 			}
 		}
-		if clientRevoked {
-			c.cancelSessionPendingLocked(s, "client removed or rotated by config reload")
-			c.dropSessionTokensLocked(s)
-			s.cancel()
-			delete(c.sessionsByID, s.id)
-			delete(c.sessionsByHash, s.keyHash)
-			c.log.Info("session_revoked", "session", s.id, "reason", "config_client_changed")
-			continue
-		}
-		for key, rec := range s.tokenIndex {
-			for p := range rec.dormant {
-				if !c.approvalStillAllowed(next, p) || pairBackingChanged(p.pair, old, next) {
-					delete(rec.dormant, p)
-				}
-			}
-			if len(rec.backing) == 0 && len(rec.dormant) == 0 {
-				c.forgetTokenLocked(rec)
-				delete(s.tokenIndex, key)
-			}
-		}
-
 		for _, pr := range s.pending {
 			if pr.state != RequestPending {
 				continue
@@ -270,6 +258,9 @@ func (c *memoryCore) reconcileLocked(old, next *config.Config, now time.Time) {
 				c.markPendingTerminalLocked(pr, RequestExpired, "config changed", now)
 				c.log.Info("request_cancelled", "session", s.id, "request", pr.id, "reason", "config_reload")
 			}
+		}
+		if c.pruneSessionLocked(s, now) {
+			c.scheduleSlotExpiryLocked(s, now)
 		}
 	}
 }

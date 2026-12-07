@@ -4,24 +4,22 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
 	"io"
 	"maps"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
-	"testing/synctest"
-	"time"
 
 	"filippo.io/age"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
-	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
-	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -84,8 +82,7 @@ func TestCloseReleasesIdentityInputsAndWipesRetainedIdentity(t *testing.T) {
 
 func reloadTestCore(t *testing.T, cfg *config.Config, opts ...ManagerOption) (*Manager, *memoryCore) {
 	t.Helper()
-	cfg.Clients = map[string]config.ClientConfig{"agent": {TokenHash: config.HashClientToken("gwc_reload_test")}}
-	mgr, err := NewUnlocked(cfg, auditlog.New(io.Discard, 20), opts...)
+	mgr, err := newTestManager(t, cfg, auditlog.New(io.Discard, 20), opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,89 +90,57 @@ func reloadTestCore(t *testing.T, cfg *config.Config, opts ...ManagerOption) (*M
 	return mgr, mgr.core
 }
 
-func TestAWSReloadRetiresHandlerWhilePreservingUnchangedTemplateGrant(t *testing.T) {
+func TestReloadRejectsSSHListenerAndGitUpstreamChanges(t *testing.T) {
 	cfg := testConfig()
-	cfg.CredentialGroups = map[string][]string{"aws": {"aws:assume read"}}
-	cfg.Access = map[string]*config.AccessEntry{"aws": {None: true}}
-	cfg.AWS.Templates = map[string]aws.Template{"read": {RoleARN: "arn:aws:iam::123456789012:role/read", SessionPolicy: "{}"}}
-	mgr, core := reloadTestCore(t, cfg)
-	grant, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Client: "agent", Pairs: []PairInput{
-		{Permission: "aws:assume", Target: "read"},
-	}})
-	if err != nil || len(grant.Tokens) != 1 {
-		t.Fatalf("AWS grant: %v", err)
-	}
-	token := grant.Tokens[0].Token
-	old := core.awsCredentials
-	if _, ok := core.authorizeAWSTokenFor(old, token, "read"); !ok {
-		t.Fatal("original handler could not redeem token")
-	}
-	next := *cfg
-	next.AWS.Templates = map[string]aws.Template{"read": cfg.AWS.Templates["read"], "new": {RoleARN: "arn:aws:iam::123456789012:role/new", SessionPolicy: "{}"}}
-	if err := mgr.applyConfig(core, &next, nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := core.authorizeAWSTokenFor(old, token, "read"); ok {
-		t.Fatal("retired handler redeemed AWS token")
-	}
-	if _, ok := core.authorizeAWSTokenFor(core.awsCredentials, token, "read"); !ok {
-		t.Fatal("replacement handler lost the unchanged template's token")
+	cfg.SSH.Addr = "127.0.0.1:2222"
+	for _, tc := range []struct {
+		field string
+		edit  func(*config.Config)
+	}{
+		{"SSH listener", func(next *config.Config) { next.SSH.Addr = "127.0.0.1:2223" }},
+		{"SSH listener", func(next *config.Config) { next.SSH.CAKey = "changed" }},
+		{"github.ssh_upstream_addr", func(next *config.Config) { next.GitHub.SSHUpstreamAddr = "example.net:22" }},
+	} {
+		next := *cfg
+		tc.edit(&next)
+		if err := checkRestartFields(cfg, &next); err == nil || !strings.Contains(err.Error(), tc.field) {
+			t.Fatalf("restart-required %s: %v", tc.field, err)
+		}
 	}
 }
 
-func TestAWSReloadRevokesGrantWhenSourceIPsOrAgentModeChanges(t *testing.T) {
-	cfg := testConfig()
-	cfg.CredentialGroups = map[string][]string{
-		"aws-auto":   {"aws:assume locked", "aws:assume keep"},
-		"aws-manual": {"aws:assume pending"},
-	}
-	cfg.Access = map[string]*config.AccessEntry{
-		"aws-auto":   {None: true},
-		"aws-manual": {Principals: []string{"user:alice"}},
-	}
-	cfg.AWS.Templates = map[string]aws.Template{
-		"locked":  {RoleARN: "arn:aws:iam::123456789012:role/locked", SessionPolicy: "{}", SourceIPs: []string{"93.184.216.0/24"}},
-		"keep":    {RoleARN: "arn:aws:iam::123456789012:role/keep", SessionPolicy: "{}", SourceIPs: []string{"1.1.1.0/24"}},
-		"pending": {RoleARN: "arn:aws:iam::123456789012:role/pending", SessionPolicy: "{}", SourceIPs: []string{"93.184.216.0/24"}},
-	}
-	mgr, core := reloadTestCore(t, cfg)
-	ctx := context.Background()
-
-	res, err := mgr.RequestAccess(ctx, RequestAccessInput{Client: "agent", Pairs: []PairInput{
-		{Permission: "aws:assume", Target: "locked"},
-		{Permission: "aws:assume", Target: "keep"},
-		{Permission: "aws:assume", Target: "pending"},
-	}})
-	if err != nil || len(res.Tokens) != 2 || res.RequestID == "" {
-		t.Fatalf("initial AWS request: %+v, %v", res, err)
-	}
-	byTarget := map[string]string{}
-	for _, tok := range res.Tokens {
-		byTarget[tok.AWSTarget] = tok.Token
-	}
-
-	// Change source_ips on "locked" and toggle source_ip_from_agent on "pending"; leave "keep" unchanged.
-	next := *cfg
-	next.AWS.Templates = maps.Clone(cfg.AWS.Templates)
-	locked := next.AWS.Templates["locked"]
-	locked.SourceIPs = []string{"93.184.216.0/25"}
-	next.AWS.Templates["locked"] = locked
-	pend := next.AWS.Templates["pending"]
-	pend.SourceIPFromAgent = true
-	next.AWS.Templates["pending"] = pend
-
-	if err := mgr.applyConfig(core, &next, nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := core.authorizeAWSTokenFor(core.awsCredentials, byTarget["locked"], "locked"); ok {
-		t.Fatal("grant survived source_ips change on its template")
-	}
-	if _, ok := core.authorizeAWSTokenFor(core.awsCredentials, byTarget["keep"], "keep"); !ok {
-		t.Fatal("unchanged template grant was revoked by unrelated source_ips change")
-	}
-	status, err := mgr.AccessStatus(ctx, AccessStatusInput{Client: "agent", SessionKey: res.SessionKey, RequestID: res.RequestID})
-	if err != nil || status.Status != RequestExpired {
-		t.Fatalf("pending request was not expired on source_ip_from_agent change: %+v, %v", status, err)
+func TestReloadForwardingChangeExpiresPendingRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*secretpolicy.SecretConfig)
+	}{
+		{"inject header", func(s *secretpolicy.SecretConfig) { s.Inject.Header = "X-Api-Key: {}" }},
+		{"upgrade", func(s *secretpolicy.SecretConfig) { s.Upgrade = true }},
+		{"upstream CA", func(s *secretpolicy.SecretConfig) { s.UpstreamCA = "test-upstream-ca" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testConfig()
+			mgr, core := reloadTestCore(t, cfg, WithGitHubRepoResolver(githubrepo.Resolve))
+			ctx := t.Context()
+			r, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: newTestIdentity(t, mgr), Pairs: []PairInput{
+				{Permission: "token:use", Target: "https://api.openai.com", Lifetime: "1h"},
+			}})
+			if err != nil || r.Status != RequestPending {
+				t.Fatalf("request: %+v, %v", r, err)
+			}
+			next := *cfg
+			next.Secrets = maps.Clone(cfg.Secrets)
+			sec := next.Secrets["openai"]
+			tc.edit(&sec)
+			next.Secrets["openai"] = sec
+			if err := mgr.applyConfig(core, &next, nil); err != nil {
+				t.Fatal(err)
+			}
+			st, err := mgr.ApprovePageView(ctx, r.RequestID)
+			if err != nil || st.State != RequestExpired {
+				t.Fatalf("pending request must end when its backing changes: %+v, %v", st, err)
+			}
+		})
 	}
 }
 
@@ -192,18 +157,17 @@ func TestAWSAgentSourceIPApprovalTermsDigest(t *testing.T) {
 		},
 	}
 	mgr, core := reloadTestCore(t, cfg)
-	ctx := context.Background()
+	ctx := t.Context()
+	identity := newTestIdentity(t, mgr)
 
-	reqA, err := mgr.RequestAccess(ctx, RequestAccessInput{
-		Client: "agent",
-		Pairs:  []PairInput{{Permission: "aws:assume", Target: "role", SourceIP: "93.184.216.34"}},
+	reqA, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity,
+		Pairs: []PairInput{{Permission: "aws:assume", Target: "role", SourceIP: "93.184.216.34"}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	reqB, err := mgr.RequestAccess(ctx, RequestAccessInput{
-		Client: "agent",
-		Pairs:  []PairInput{{Permission: "aws:assume", Target: "role", SourceIP: "93.184.216.35"}},
+	reqB, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity,
+		Pairs: []PairInput{{Permission: "aws:assume", Target: "role", SourceIP: "93.184.216.35"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -258,12 +222,12 @@ func TestAWSAutoApproveRejectsAgentSourceIPWithoutCeiling(t *testing.T) {
 		"manual-agent": {RoleARN: "arn:aws:iam::123456789012:role/manual-agent", SessionPolicy: "{}", SourceIPFromAgent: true},
 	}
 	mgr, core := reloadTestCore(t, cfg)
-	ctx := context.Background()
+	ctx := t.Context()
+	identity := newTestIdentity(t, mgr)
 
 	// Auto-approved request without operator ceiling must be rejected without creating a session.
-	if _, err := mgr.RequestAccess(ctx, RequestAccessInput{
-		Client: "agent",
-		Pairs:  []PairInput{{Permission: "aws:assume", Target: "agent-only", SourceIP: "93.184.216.34"}},
+	if _, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity,
+		Pairs: []PairInput{{Permission: "aws:assume", Target: "agent-only", SourceIP: "93.184.216.34"}},
 	}); err == nil || !strings.Contains(err.Error(), "source_ips") {
 		t.Fatalf("expected clear error rejecting auto-approved agent-only template, got %v", err)
 	}
@@ -275,9 +239,8 @@ func TestAWSAutoApproveRejectsAgentSourceIPWithoutCeiling(t *testing.T) {
 	}
 
 	// Human-approved request for a source_ip_from_agent template without ceiling must succeed.
-	req, err := mgr.RequestAccess(ctx, RequestAccessInput{
-		Client: "agent",
-		Pairs:  []PairInput{{Permission: "aws:assume", Target: "manual-agent", SourceIP: "93.184.216.34"}},
+	req, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity,
+		Pairs: []PairInput{{Permission: "aws:assume", Target: "manual-agent", SourceIP: "93.184.216.34"}},
 	})
 	if err != nil || req.Status != RequestPending {
 		t.Fatalf("human-approved agent-only request failed: %+v, %v", req, err)
@@ -288,34 +251,114 @@ func TestAWSAutoApproveRejectsAgentSourceIPWithoutCeiling(t *testing.T) {
 	}
 }
 
-func TestCloudflareDeferredMintSurvivesTokenRotation(t *testing.T) {
-	fake := cffake.New(t, false)
+func TestAWSReloadRevokesGrantWhenSourceIPsOrAgentModeChanges(t *testing.T) {
 	cfg := testConfig()
-	cfg.CredentialGroups = map[string][]string{"cf": {"cloudflare:workers account"}}
-	cfg.Access = map[string]*config.AccessEntry{"cf": {None: true}}
-	cfg.Cloudflare = &cloudflare.Config{
-		AccountID: cffake.AccountID, APIToken: cffake.AdminToken, EgressIPs: []string{"127.0.0.1"},
-		Scopes: map[string]cloudflare.Scope{"workers": {PermissionGroups: []string{cffake.WorkersID}}},
+	cfg.CredentialGroups = map[string][]string{
+		"aws-auto": {"aws:assume locked", "aws:assume keep"}, "aws-manual": {"aws:assume pending"},
 	}
-	mgr, core := reloadTestCore(t, cfg, WithCloudflareOptions(cloudflare.WithBaseURL(fake.BaseURL()), cloudflare.WithUpstreamCA(fake.CAPEM)))
+	cfg.Access = map[string]*config.AccessEntry{
+		"aws-auto": {None: true}, "aws-manual": {Principals: []string{"user:alice"}},
+	}
+	cfg.AWS.Templates = map[string]aws.Template{
+		"locked":  {RoleARN: "arn:aws:iam::123456789012:role/locked", SessionPolicy: "{}", SourceIPs: []string{"93.184.216.0/24"}},
+		"keep":    {RoleARN: "arn:aws:iam::123456789012:role/keep", SessionPolicy: "{}", SourceIPs: []string{"1.1.1.0/24"}},
+		"pending": {RoleARN: "arn:aws:iam::123456789012:role/pending", SessionPolicy: "{}", SourceIPs: []string{"93.184.216.0/24"}},
+	}
+	mgr, core := reloadTestCore(t, cfg)
+	peer, identity := enrollTestPeer(t, mgr)
 	ctx := t.Context()
-	pair := PairInput{Permission: "cloudflare:workers", Target: "account"}
-	var jobs []deferredMint
-	var created []*grantState
-	grant, err := core.requestAccess(ctx, RequestAccessInput{Client: "agent", Pairs: []PairInput{pair}}, &jobs, &created)
-	if err != nil || len(jobs) != 1 || len(grant.Tokens) != 1 {
-		t.Fatalf("reserve Cloudflare token: %v, %d deferred jobs", err, len(jobs))
+	res, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{
+		{Permission: "aws:assume", Target: "locked"},
+		{Permission: "aws:assume", Target: "keep"},
+		{Permission: "aws:assume", Target: "pending"},
+	}})
+	if err != nil || len(res.AutoGrantedPairs) != 2 || res.RequestID == "" {
+		t.Fatalf("initial AWS request: %+v, %v", res, err)
 	}
-	replacement, err := mgr.RotateToken("agent", "", grant.SessionKey, pair)
+	lockedPair, keepPair := awsPair("locked"), awsPair("keep")
+	lockedUse, err := mgr.Authorize(ctx, identity, lockedPair)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if failures := core.runDeferredMints(ctx, jobs); len(failures) != 0 {
-		t.Fatalf("rotated token's grant was reported as ended: %v", failures)
+	keepUse, err := mgr.Authorize(ctx, identity, keepPair)
+	if err != nil {
+		t.Fatal(err)
 	}
-	auth, err := mgr.AuthorizeToken(ctx, replacement.Token, replacement.Destination)
-	if err != nil || auth.SecretValue == "" {
-		t.Fatalf("replacement token cannot use the minted Cloudflare credential: %v", err)
+
+	next := *cfg
+	next.AWS.Templates = maps.Clone(cfg.AWS.Templates)
+	locked := next.AWS.Templates["locked"]
+	locked.SourceIPs = []string{"93.184.216.0/25"}
+	next.AWS.Templates["locked"] = locked
+	pend := next.AWS.Templates["pending"]
+	pend.SourceIPFromAgent = true
+	next.AWS.Templates["pending"] = pend
+	if err := mgr.applyConfig(core, &next, nil); err != nil {
+		t.Fatal(err)
+	}
+	assertPendingRetired(t, mgr, res.RequestID)
+	if !isClosed(lockedUse.Done) || isClosed(keepUse.Done) {
+		t.Fatal("AWS reload did not retire only the changed grant")
+	}
+	fresh := admitTestPeer(t, mgr, peer)
+	if _, err := mgr.Authorize(ctx, fresh, lockedPair); !errors.Is(err, ErrAccessDenied) {
+		t.Fatalf("changed AWS grant survived: %v", err)
+	}
+	after, err := mgr.Authorize(ctx, fresh, keepPair)
+	if err != nil || after.GrantID != keepUse.GrantID {
+		t.Fatalf("unchanged AWS grant did not survive: %+v, %v", after, err)
+	}
+}
+
+func awsPair(template string) grants.Pair {
+	return grants.Pair{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS, AWS: aws.Target{Template: template}}}
+}
+
+func TestAWSReloadPureCIDRReorderPreservesAuthority(t *testing.T) {
+	cfg := testConfig()
+	cfg.CredentialGroups["aws-auto"] = []string{"aws:assume live"}
+	cfg.CredentialGroups["aws-manual"] = []string{"aws:assume pending"}
+	cfg.Access["aws-auto"] = &config.AccessEntry{None: true}
+	cfg.Access["aws-manual"] = &config.AccessEntry{Principals: []string{"user:alice"}}
+	cfg.AWS.Templates = map[string]aws.Template{
+		"live":    {RoleARN: "arn:aws:iam::123456789012:role/live", SessionPolicy: "{}", SourceIPs: []string{"93.184.216.0/24", "2606:2800:220::/48"}},
+		"pending": {RoleARN: "arn:aws:iam::123456789012:role/pending", SessionPolicy: "{}", SourceIPs: []string{"93.184.216.0/24", "2606:2800:220::/48"}},
+	}
+	mgr, core := reloadTestCore(t, cfg)
+	peer, identity := enrollTestPeer(t, mgr)
+	ctx := t.Context()
+	req, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{
+		{Permission: "aws:assume", Target: "live", Lifetime: "never"},
+		{Permission: "aws:assume", Target: "pending"},
+	}})
+	if err != nil || len(req.AutoGrantedPairs) != 1 || req.Status != RequestPending {
+		t.Fatalf("request: %+v, %v", req, err)
+	}
+	before, err := mgr.Authorize(ctx, identity, awsPair("live"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	approval, err := mgr.ApprovePageView(ctx, req.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	next := *cfg
+	next.AWS.Templates = maps.Clone(cfg.AWS.Templates)
+	for name, template := range next.AWS.Templates {
+		template.SourceIPs = []string{"2606:2800:220::/48", "93.184.216.0/24"}
+		next.AWS.Templates[name] = template
+	}
+	if err := mgr.applyConfig(core, &next, nil); err != nil {
+		t.Fatal(err)
+	}
+	after, err := mgr.Authorize(ctx, admitTestPeer(t, mgr, peer), awsPair("live"))
+	if err != nil || after.GrantID != before.GrantID || isClosed(before.Done) {
+		t.Fatalf("CIDR reorder changed live authority: %+v, %v", after, err)
+	}
+	view, err := mgr.ApprovePageView(ctx, req.RequestID)
+	if err != nil || view.State != RequestPending || view.Terms != approval.Terms {
+		t.Fatalf("CIDR reorder changed pending authority: %+v, %v", view, err)
 	}
 }
 
@@ -329,21 +372,21 @@ func TestCloudflareReloadRetiresManagerAndKeepsUnchangedScope(t *testing.T) {
 		Scopes: map[string]cloudflare.Scope{"workers": {PermissionGroups: []string{cffake.WorkersID}}},
 	}
 	mgr, core := reloadTestCore(t, cfg, WithCloudflareOptions(cloudflare.WithBaseURL(fake.BaseURL()), cloudflare.WithUpstreamCA(fake.CAPEM)))
-	ctx := context.Background()
-	grant, err := mgr.RequestAccess(ctx, RequestAccessInput{Client: "agent", Pairs: []PairInput{
+	peer, identity := enrollTestPeer(t, mgr)
+	ctx := t.Context()
+	res, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{
 		{Permission: "cloudflare:workers", Target: "account"},
 	}})
-	if err != nil || len(grant.Tokens) != 1 {
-		t.Fatalf("Cloudflare grant: %v", err)
+	if err != nil || !res.GrantedImmediately {
+		t.Fatalf("Cloudflare grant: %+v, %v", res, err)
 	}
-	before, err := mgr.AuthorizeToken(ctx, grant.Tokens[0].Token, grant.Tokens[0].Destination)
+	pair := res.Pairs[0]
+	before, err := mgr.Authorize(ctx, identity, pair)
 	if err != nil {
 		t.Fatal(err)
 	}
-	core.mu.Lock()
-	g := core.sessionsByID[grant.SessionID].grants[grant.GrantID]
-	_, job, err := core.issueTokenLocked(core.sessionsByID[grant.SessionID], g, g.pairs[0])
-	core.mu.Unlock()
+	oldManager := core.cf
+	oldToken, err := oldManager.Token(ctx, before.Ctx, before.GrantID, "workers", "account", before.ExpiresAt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,14 +401,17 @@ func TestCloudflareReloadRetiresManagerAndKeepsUnchangedScope(t *testing.T) {
 	if err := mgr.applyConfig(core, &next, nil); err != nil {
 		t.Fatal(err)
 	}
-	if core.cf == job.cf {
+	if core.cf == oldManager {
 		t.Fatal("Cloudflare manager was not replaced")
 	}
-	if failures := core.runDeferredMints(ctx, []deferredMint{job}); len(failures) != 0 {
-		t.Fatalf("retired mint removed a surviving pair: %v", failures)
+	if _, err := oldManager.Token(ctx, before.Ctx, before.GrantID, "workers", "account", before.ExpiresAt); err == nil {
+		t.Fatal("retired Cloudflare manager still issued credentials")
 	}
-	after, err := mgr.AuthorizeToken(ctx, grant.Tokens[0].Token, grant.Tokens[0].Destination)
-	if err != nil || after.SecretValue == before.SecretValue {
+	after, err := mgr.Authorize(ctx, admitTestPeer(t, mgr, peer), pair)
+	if err != nil || after.GrantID != before.GrantID {
+		t.Fatalf("unchanged Cloudflare grant did not survive: %+v, %v", after, err)
+	}
+	if token, err := core.cf.Token(ctx, after.Ctx, after.GrantID, "workers", "account", after.ExpiresAt); err != nil || token == oldToken {
 		t.Fatalf("replacement manager did not mint an updated upstream credential: %v", err)
 	}
 	if deletes, _ := fake.Counts(); deletes == 0 {
@@ -373,416 +419,44 @@ func TestCloudflareReloadRetiresManagerAndKeepsUnchangedScope(t *testing.T) {
 	}
 }
 
-func TestReloadRejectsSSHListenerAndGitUpstreamChanges(t *testing.T) {
-	cfg := testConfig()
-	cfg.SSH.Addr = "127.0.0.1:2222"
-	for _, tc := range []struct {
-		field string
-		edit  func(*config.Config)
-	}{
-		{"SSH listener", func(next *config.Config) { next.SSH.Addr = "127.0.0.1:2223" }},
-		{"SSH listener", func(next *config.Config) { next.SSH.CAKey = "changed" }},
-		{"github.ssh_upstream_addr", func(next *config.Config) { next.GitHub.SSHUpstreamAddr = "example.net:22" }},
-	} {
-		next := *cfg
-		tc.edit(&next)
-		if err := checkRestartFields(cfg, &next); err == nil || !strings.Contains(err.Error(), tc.field) {
-			t.Fatalf("restart-required %s: %v", tc.field, err)
-		}
-	}
-}
-
-func TestDormantGatewayTokenLosesApprovalOnReload(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		cfg := testConfig()
-		cfg.Access["secrets"] = &config.AccessEntry{None: true}
-		mgr, core := reloadTestCore(t, cfg, WithGitHubRepoResolver(githubrepo.Resolve))
-		ctx := t.Context()
-		r, err := mgr.RequestAccess(ctx, RequestAccessInput{Client: "agent", Pairs: []PairInput{
-			{Permission: "token:use", Target: "https://api.openai.com", Lifetime: "1m"},
-			{Permission: "github:read", Target: "acme/keep", Lifetime: "never"},
-		}})
-		if err != nil || len(r.Tokens) != 1 {
-			t.Fatalf("request: %+v, %v", r, err)
-		}
-		approveRequest(t, mgr, r.RequestID)
-		time.Sleep(time.Minute)
-		if _, err := mgr.Capabilities(ctx, "agent", r.SessionKey); err != nil {
-			t.Fatal(err)
-		}
-		next := *cfg
-		next.Access = maps.Clone(cfg.Access)
-		delete(next.Access, "secrets")
-		if err := mgr.applyConfig(core, &next, nil); err != nil {
-			t.Fatal(err)
-		}
-		if err := mgr.applyConfig(core, cfg, nil); err != nil {
-			t.Fatal(err)
-		}
-		reissue, err := mgr.RequestAccess(ctx, RequestAccessInput{Client: "agent", SessionKey: r.SessionKey, Pairs: []PairInput{
-			{Permission: "token:use", Target: "https://api.openai.com", Lifetime: "1m"},
-		}})
-		if err != nil || len(reissue.Tokens) != 1 || reissue.Tokens[0].Token == r.Tokens[0].Token {
-			t.Fatalf("reload did not discard old dormant handle: %+v, %v", reissue, err)
-		}
-	})
-}
-
-func TestReloadKeepsDormantTokenForUnchangedHetznerProject(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		cfg := testConfig()
-		cfg.CredentialGroups["hetzner"] = []string{"hcloud:read *"}
-		cfg.Access["hetzner"] = &config.AccessEntry{None: true}
-		cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{
-			"one": {Token: "one"}, "two": {Token: "two"},
-		}
-		mgr, core := reloadTestCore(t, cfg, WithGitHubRepoResolver(githubrepo.Resolve))
-		ctx := t.Context()
-		pairs := []PairInput{{Permission: "hcloud:read", Target: "one", Lifetime: "1m"}, {Permission: "hcloud:read", Target: "two", Lifetime: "1m"}}
-		r, err := mgr.RequestAccess(ctx, RequestAccessInput{Client: "agent", Pairs: append(slices.Clone(pairs), PairInput{Permission: "github:read", Target: "acme/keep", Lifetime: "never"})})
-		if err != nil || len(r.Tokens) != 2 {
-			t.Fatalf("request: %+v, %v", r, err)
-		}
-		approveRequest(t, mgr, r.RequestID)
-		time.Sleep(time.Minute)
-		next := *cfg
-		next.Hetzner.Projects = maps.Clone(cfg.Hetzner.Projects)
-		next.Hetzner.Projects["two"] = hetznerpolicy.HetznerProjectConfig{Token: "replacement"}
-		if err := mgr.applyConfig(core, &next, nil); err != nil {
-			t.Fatal(err)
-		}
-		out, err := mgr.RequestAccess(ctx, RequestAccessInput{Client: "agent", SessionKey: r.SessionKey, Pairs: pairs})
-		if err != nil || len(out.Tokens) != 1 || len(out.ReusedTokens) != 1 || out.ReusedTokens[0].Destination != "/hcloud/one/v1" {
-			t.Fatalf("expected to retain only the unchanged project's handle: %+v, %v", out, err)
-		}
-	})
-}
-
-// openAIWithHeader returns cfg with the openai secret's injection header
-// replaced, as a real reload of the same change would produce.
-func openAIWithHeader(cfg *config.Config, header string) *config.Config {
-	next := *cfg
-	next.Secrets = maps.Clone(cfg.Secrets)
-	sec := next.Secrets["openai"]
-	sec.Inject.Header = header
-	next.Secrets["openai"] = sec
-	return &next
-}
-
-// approvedOpenAIToken requests the openai pair, approves it as a human and
-// returns its handle from AccessStatus.
-func approvedOpenAIToken(t *testing.T, mgr *Manager, sessionKey string) (string, string) {
-	t.Helper()
-	ctx := t.Context()
-	r, err := mgr.RequestAccess(ctx, RequestAccessInput{Client: "agent", SessionKey: sessionKey, Pairs: []PairInput{
-		{Permission: "token:use", Target: "https://api.openai.com", Lifetime: "1h"},
-	}})
-	if err != nil || r.Status != RequestPending {
-		t.Fatalf("request: %+v, %v", r, err)
-	}
-	if sessionKey == "" {
-		sessionKey = r.SessionKey
-	}
-	approveRequest(t, mgr, r.RequestID)
-	st, err := mgr.AccessStatus(ctx, AccessStatusInput{Client: "agent", SessionKey: sessionKey, RequestID: r.RequestID})
-	if err != nil || st.Status != RequestApproved || len(st.Tokens) != 1 {
-		t.Fatalf("access status: %+v, %v", st, err)
-	}
-	return sessionKey, st.Tokens[0].Token
-}
-
 func TestReloadForwardingChangeRequiresFreshHumanApproval(t *testing.T) {
 	cfg := testConfig()
-	mgr, core := reloadTestCore(t, cfg, WithGitHubRepoResolver(githubrepo.Resolve))
+	mgr, core := reloadTestCore(t, cfg)
+	peer, identity := enrollTestPeer(t, mgr)
 	ctx := t.Context()
-	session, oldToken := approvedOpenAIToken(t, mgr, "")
-	if _, err := mgr.AuthorizeToken(ctx, oldToken, "https://api.openai.com"); err != nil {
-		t.Fatalf("approved handle must authorize: %v", err)
-	}
-
-	if err := mgr.applyConfig(core, openAIWithHeader(cfg, "X-Api-Key: {}"), nil); err != nil {
+	input := RequestAccessInput{Identity: identity, Pairs: []PairInput{
+		{Permission: "token:use", Target: "openai@https://api.openai.com", Lifetime: "never"},
+	}}
+	req, err := mgr.RequestAccess(ctx, input)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mgr.AuthorizeToken(ctx, oldToken, "https://api.openai.com"); err == nil {
-		t.Fatal("handle must stop authorizing after its injection header changed")
-	}
-	if err := mgr.applyConfig(core, cfg, nil); err != nil {
+	approveRequest(t, mgr, req.RequestID)
+	use, err := mgr.Authorize(ctx, identity, req.Pairs[0])
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mgr.AuthorizeToken(ctx, oldToken, "https://api.openai.com"); err == nil {
-		t.Fatal("restoring the header must not revive the withdrawn handle")
-	}
-
-	_, newToken := approvedOpenAIToken(t, mgr, session)
-	if newToken == oldToken {
-		t.Fatal("reapproval after change and restore must issue a fresh handle")
-	}
-	if _, err := mgr.AuthorizeToken(ctx, newToken, "https://api.openai.com"); err != nil {
-		t.Fatalf("reapproved handle must authorize: %v", err)
-	}
-	if _, err := mgr.AuthorizeToken(ctx, oldToken, "https://api.openai.com"); err == nil {
-		t.Fatal("old handle must stay rejected after reapproval")
-	}
-}
-
-func TestReloadSecretValueRotationKeepsHandle(t *testing.T) {
-	cfg := testConfig()
-	mgr, core := reloadTestCore(t, cfg, WithGitHubRepoResolver(githubrepo.Resolve))
-	ctx := t.Context()
-	_, token := approvedOpenAIToken(t, mgr, "")
-
 	next := *cfg
 	next.Secrets = maps.Clone(cfg.Secrets)
-	sec := next.Secrets["openai"]
-	sec.Value = "sk-rotated"
-	next.Secrets["openai"] = sec
+	secret := next.Secrets["openai"]
+	secret.Inject.Header = "X-Api-Key: {}"
+	next.Secrets["openai"] = secret
 	if err := mgr.applyConfig(core, &next, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mgr.AuthorizeToken(ctx, token, "https://api.openai.com"); err != nil {
-		t.Fatalf("value rotation must keep the existing handle: %v", err)
+	if !isClosed(use.Done) {
+		t.Fatal("changed forwarding policy left the existing grant active")
 	}
-}
-
-func TestReloadForwardingChangeExpiresPendingRequest(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		edit func(*secretpolicy.SecretConfig)
-	}{
-		{"inject header", func(s *secretpolicy.SecretConfig) { s.Inject.Header = "X-Api-Key: {}" }},
-		{"upgrade", func(s *secretpolicy.SecretConfig) { s.Upgrade = true }},
-		{"upstream CA", func(s *secretpolicy.SecretConfig) { s.UpstreamCA = "test-upstream-ca" }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := testConfig()
-			mgr, core := reloadTestCore(t, cfg, WithGitHubRepoResolver(githubrepo.Resolve))
-			ctx := t.Context()
-			r, err := mgr.RequestAccess(ctx, RequestAccessInput{Client: "agent", Pairs: []PairInput{
-				{Permission: "token:use", Target: "https://api.openai.com", Lifetime: "1h"},
-			}})
-			if err != nil || r.Status != RequestPending {
-				t.Fatalf("request: %+v, %v", r, err)
-			}
-			next := *cfg
-			next.Secrets = maps.Clone(cfg.Secrets)
-			sec := next.Secrets["openai"]
-			tc.edit(&sec)
-			next.Secrets["openai"] = sec
-			if err := mgr.applyConfig(core, &next, nil); err != nil {
-				t.Fatal(err)
-			}
-			st, err := mgr.AccessStatus(ctx, AccessStatusInput{Client: "agent", SessionKey: r.SessionKey, RequestID: r.RequestID})
-			if err != nil || st.Status != RequestExpired {
-				t.Fatalf("pending request must end when its backing changes: %+v, %v", st, err)
-			}
-		})
+	input.Identity = admitTestPeer(t, mgr, peer)
+	if _, err := mgr.Authorize(ctx, input.Identity, req.Pairs[0]); err == nil {
+		t.Fatal("existing approval authorized changed forwarding policy")
 	}
-}
-
-func TestAWSReloadCeilingTighteningRevokesLivePendingAndDormant(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		cfg := testConfig()
-		cfg.CredentialGroups["aws-agent"] = []string{"aws:assume role"}
-		cfg.CredentialGroups["aws-pend"] = []string{"aws:assume role"}
-		cfg.Access["aws-agent"] = &config.AccessEntry{None: true}
-		cfg.Access["aws-pend"] = &config.AccessEntry{Principals: []string{"user:alice"}}
-		cfg.AWS.Templates = map[string]aws.Template{
-			"role": {
-				RoleARN:           "arn:aws:iam::123456789012:role/role",
-				SessionPolicy:     "{}",
-				SourceIPs:         []string{"93.184.216.0/24"},
-				SourceIPFromAgent: true,
-			},
-			"pend": {
-				RoleARN:           "arn:aws:iam::123456789012:role/pend",
-				SessionPolicy:     "{}",
-				SourceIPs:         []string{"93.184.216.0/24"},
-				SourceIPFromAgent: true,
-			},
-		}
-		cfg.CredentialGroups["aws-pend-only"] = []string{"aws:assume pend"}
-		cfg.Access["aws-pend-only"] = &config.AccessEntry{Principals: []string{"user:alice"}}
-
-		mgr, core := reloadTestCore(t, cfg)
-		ctx := t.Context()
-
-		approveAsAlice := func(reqID string) {
-			t.Helper()
-			view, err := mgr.ApprovePageView(ctx, reqID)
-			if err != nil {
-				t.Fatalf("ApprovePageView: %v", err)
-			}
-			if _, err := mgr.ApproveRequest(WithApprovalTerms(ctx, view.Terms), reqID, "alice", nil); err != nil {
-				t.Fatalf("ApproveRequest(alice): %v", err)
-			}
-		}
-
-		// 1. Live grant (.34, never), short auto grant (.35, 1m -> becomes dormant),
-		// and short human-approved grant (.37, 1m -> becomes dormant).
-		r1, err := mgr.RequestAccess(ctx, RequestAccessInput{
-			Client: "agent",
-			Pairs: []PairInput{
-				{Permission: "aws:assume", Target: "role", SourceIP: "93.184.216.34", Lifetime: "never"},
-			},
-		})
-		if err != nil || len(r1.Tokens) != 1 {
-			t.Fatalf("live grant: %+v, %v", r1, err)
-		}
-		rDormant, err := mgr.RequestAccess(ctx, RequestAccessInput{
-			Client:     "agent",
-			SessionKey: r1.SessionKey,
-			Pairs:      []PairInput{{Permission: "aws:assume", Target: "role", SourceIP: "93.184.216.35", Lifetime: "1m"}},
-		})
-		if err != nil || len(rDormant.Tokens) != 1 {
-			t.Fatalf("short grant: %+v, %v", rDormant, err)
-		}
-		rHumanDormant, err := mgr.RequestAccess(ctx, RequestAccessInput{
-			Client:     "agent",
-			SessionKey: r1.SessionKey,
-			Pairs:      []PairInput{{Permission: "aws:assume", Target: "pend", SourceIP: "93.184.216.37", Lifetime: "1m"}},
-		})
-		if err != nil || rHumanDormant.Status != RequestPending {
-			t.Fatalf("short human grant: %+v, %v", rHumanDormant, err)
-		}
-		approveAsAlice(rHumanDormant.RequestID)
-		stHumanDormant, err := mgr.AccessStatus(ctx, AccessStatusInput{Client: "agent", SessionKey: r1.SessionKey, RequestID: rHumanDormant.RequestID})
-		if err != nil || len(stHumanDormant.Tokens) != 1 {
-			t.Fatalf("short human status: %+v, %v", stHumanDormant, err)
-		}
-		// Advance clock past 1m so .35 and .37 expire into dormant handles while .34 stays live.
-		time.Sleep(time.Minute)
-		if _, err := mgr.Capabilities(ctx, "agent", r1.SessionKey); err != nil {
-			t.Fatal(err)
-		}
-		// 2. Pending request (.36) on a template whose ceiling will also tighten.
-		rPend, err := mgr.RequestAccess(ctx, RequestAccessInput{
-			Client:     "agent",
-			SessionKey: r1.SessionKey,
-			Pairs:      []PairInput{{Permission: "aws:assume", Target: "pend", SourceIP: "93.184.216.36"}},
-		})
-		if err != nil || rPend.Status != RequestPending {
-			t.Fatalf("pending request: %+v, %v", rPend, err)
-		}
-
-		// Tighten both ceilings from /24 to /25 — all four IPs (.34, .35, .36, .37) remain inside /25!
-		next := *cfg
-		next.AWS.Templates = maps.Clone(cfg.AWS.Templates)
-		roleT := next.AWS.Templates["role"]
-		roleT.SourceIPs = []string{"93.184.216.0/25"}
-		next.AWS.Templates["role"] = roleT
-		pendT := next.AWS.Templates["pend"]
-		pendT.SourceIPs = []string{"93.184.216.0/25"}
-		next.AWS.Templates["pend"] = pendT
-		if err := mgr.applyConfig(core, &next, nil); err != nil {
-			t.Fatal(err)
-		}
-
-		// Live grant (.34) must be revoked.
-		if _, ok := core.authorizeAWSTokenFor(core.awsCredentials, r1.Tokens[0].Token, "role"); ok {
-			t.Fatal("live grant survived ceiling tightening")
-		}
-		// Pending request (.36) must become terminal.
-		stPend, err := mgr.AccessStatus(ctx, AccessStatusInput{Client: "agent", SessionKey: r1.SessionKey, RequestID: rPend.RequestID})
-		if err != nil || stPend.Status != RequestExpired {
-			t.Fatalf("pending request survived ceiling tightening: %+v, %v", stPend, err)
-		}
-		// Auto dormant handle (.35) must be discarded so re-requesting mints a fresh token.
-		reissue, err := mgr.RequestAccess(ctx, RequestAccessInput{
-			Client:     "agent",
-			SessionKey: r1.SessionKey,
-			Pairs:      []PairInput{{Permission: "aws:assume", Target: "role", SourceIP: "93.184.216.35", Lifetime: "1m"}},
-		})
-		if err != nil || len(reissue.Tokens) != 1 || reissue.Tokens[0].Token == rDormant.Tokens[0].Token || len(reissue.ReusedTokens) != 0 {
-			t.Fatalf("dormant handle was not discarded on ceiling tightening: %+v, %v", reissue, err)
-		}
-		// Human dormant handle (.37) must also be discarded so human reapproval mints a fresh token.
-		rHumanReapprove, err := mgr.RequestAccess(ctx, RequestAccessInput{
-			Client:     "agent",
-			SessionKey: r1.SessionKey,
-			Pairs:      []PairInput{{Permission: "aws:assume", Target: "pend", SourceIP: "93.184.216.37", Lifetime: "1m"}},
-		})
-		if err != nil || rHumanReapprove.Status != RequestPending {
-			t.Fatalf("human reapproval request: %+v, %v", rHumanReapprove, err)
-		}
-		approveAsAlice(rHumanReapprove.RequestID)
-		stHumanReapprove, err := mgr.AccessStatus(ctx, AccessStatusInput{Client: "agent", SessionKey: r1.SessionKey, RequestID: rHumanReapprove.RequestID})
-		if err != nil || len(stHumanReapprove.Tokens) != 1 || stHumanReapprove.Tokens[0].Token == stHumanDormant.Tokens[0].Token || len(stHumanReapprove.ReusedTokens) != 0 {
-			t.Fatalf("human reapproval reused discarded dormant handle: %+v, %v", stHumanReapprove, err)
-		}
-	})
-}
-
-func TestAWSReloadPureCIDRReorderPreservesAuthority(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		cfg := testConfig()
-		cfg.CredentialGroups["aws-auto"] = []string{"aws:assume live", "aws:assume dormant"}
-		cfg.CredentialGroups["aws-manual"] = []string{"aws:assume pend"}
-		cfg.Access["aws-auto"] = &config.AccessEntry{None: true}
-		cfg.Access["aws-manual"] = &config.AccessEntry{Principals: []string{"user:alice"}}
-		cidrsA := []string{"93.184.216.0/24", "2606:2800:220::/48"}
-		cidrsReordered := []string{"2606:2800:220::/48", "93.184.216.0/24"}
-		cfg.AWS.Templates = map[string]aws.Template{
-			"live":    {RoleARN: "arn:aws:iam::123456789012:role/live", SessionPolicy: "{}", SourceIPs: cidrsA},
-			"dormant": {RoleARN: "arn:aws:iam::123456789012:role/dormant", SessionPolicy: "{}", SourceIPs: cidrsA},
-			"pend":    {RoleARN: "arn:aws:iam::123456789012:role/pend", SessionPolicy: "{}", SourceIPs: cidrsA},
-		}
-		mgr, core := reloadTestCore(t, cfg)
-		ctx := t.Context()
-
-		r, err := mgr.RequestAccess(ctx, RequestAccessInput{
-			Client: "agent",
-			Pairs: []PairInput{
-				{Permission: "aws:assume", Target: "live", Lifetime: "never"},
-				{Permission: "aws:assume", Target: "dormant", Lifetime: "1m"},
-			},
-		})
-		if err != nil || len(r.Tokens) != 2 {
-			t.Fatalf("initial grants: %+v, %v", r, err)
-		}
-		byTarget := map[string]string{}
-		for _, tok := range r.Tokens {
-			byTarget[tok.AWSTarget] = tok.Token
-		}
-		// Let dormant expire while live keeps the session alive.
-		time.Sleep(time.Minute)
-		if _, err := mgr.Capabilities(ctx, "agent", r.SessionKey); err != nil {
-			t.Fatal(err)
-		}
-		rPend, err := mgr.RequestAccess(ctx, RequestAccessInput{
-			Client:     "agent",
-			SessionKey: r.SessionKey,
-			Pairs:      []PairInput{{Permission: "aws:assume", Target: "pend"}},
-		})
-		if err != nil || rPend.Status != RequestPending {
-			t.Fatalf("pending request: %+v, %v", rPend, err)
-		}
-
-		// Reload with the exact same CIDRs in reversed order.
-		next := *cfg
-		next.AWS.Templates = map[string]aws.Template{
-			"live":    {RoleARN: "arn:aws:iam::123456789012:role/live", SessionPolicy: "{}", SourceIPs: cidrsReordered},
-			"dormant": {RoleARN: "arn:aws:iam::123456789012:role/dormant", SessionPolicy: "{}", SourceIPs: cidrsReordered},
-			"pend":    {RoleARN: "arn:aws:iam::123456789012:role/pend", SessionPolicy: "{}", SourceIPs: cidrsReordered},
-		}
-		if err := mgr.applyConfig(core, &next, nil); err != nil {
-			t.Fatal(err)
-		}
-
-		// Live grant, pending request, and dormant handle must all survive intact.
-		if _, ok := core.authorizeAWSTokenFor(core.awsCredentials, byTarget["live"], "live"); !ok {
-			t.Fatal("live grant was revoked by pure CIDR reordering")
-		}
-		viewPend, err := mgr.ApprovePageView(ctx, rPend.RequestID)
-		if err != nil || viewPend.State != RequestPending {
-			t.Fatalf("pending request was cancelled by pure CIDR reordering: %+v, %v", viewPend, err)
-		}
-		reused, err := mgr.RequestAccess(ctx, RequestAccessInput{
-			Client:     "agent",
-			SessionKey: r.SessionKey,
-			Pairs:      []PairInput{{Permission: "aws:assume", Target: "dormant", Lifetime: "1m"}},
-		})
-		if err != nil || len(reused.Tokens) != 0 || len(reused.ReusedTokens) != 1 || reused.ReusedTokens[0].AWSTarget != "dormant" {
-			t.Fatalf("dormant handle was discarded by pure CIDR reordering: %+v, %v", reused, err)
-		}
-	})
+	request, err := mgr.RequestAccess(ctx, input)
+	if err != nil || request.Status != RequestPending {
+		t.Fatalf("changed forwarding policy did not require a new approval: %+v, %v", request, err)
+	}
+	approveRequest(t, mgr, request.RequestID)
+	if _, err := mgr.Authorize(ctx, input.Identity, req.Pairs[0]); err != nil {
+		t.Fatalf("new approval did not authorize changed forwarding policy: %v", err)
+	}
 }

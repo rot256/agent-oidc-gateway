@@ -1,7 +1,4 @@
-// Command gateway runs the Phase 1 credential gateway: in-memory credential
-// service, generic OIDC login client, MCP server over streamable HTTP
-// (TLS 1.3 + X25519MLKEM768), and the owner status page on its dedicated
-// HTTPS listener (§2, §3, §5.6, §10b, §12a).
+// Command gateway serves agent enrollment and the owner UI on separate TLS listeners.
 package main
 
 import (
@@ -19,22 +16,15 @@ import (
 	"syscall"
 	"time"
 
-	"golang.org/x/crypto/ssh"
-
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
-	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/gitgw"
-	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
-	"github.com/rot256/agent-oidc-gateway/internal/mcpserver"
-	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/statuspage"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
-	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy"
 )
 
 type stringSliceFlag []string
@@ -66,15 +56,11 @@ type gatewayOptions struct {
 	uiClientIDOverride       string
 	issuerOverride           string
 	unlockPrincipalsOverride []string
-	dataDir                  string
-
-	log               *auditlog.Logger
-	allowInsecureOIDC bool
-	oidcHTTPClient    *http.Client
-	managerOpts       []credservice.ManagerOption
-	tokenProxyOpts    []tokenproxy.Option
-	hcloudProxyOpts   []hcloudproxy.Option
-	uiAuthOverride    statuspage.UIAuthClient
+	log                      *auditlog.Logger
+	allowInsecureOIDC        bool
+	oidcHTTPClient           *http.Client
+	managerOpts              []credservice.ManagerOption
+	uiAuthOverride           statuspage.UIAuthClient
 }
 
 type runningGateway struct {
@@ -83,71 +69,12 @@ type runningGateway struct {
 	agentReloader  *tlsutil.CertReloader
 	statusServer   *http.Server
 	agentServer    *http.Server
-	tokenProxy     *tokenproxy.Handler
-	hcloudProxy    *hcloudproxy.Handler
 	statusAddr     string
 	agentAddr      string
-	sshMu          sync.Mutex
-	sshClosed      bool
-	sshServer      *sshgw.Server
-	gitHandler     *gitgw.Handler
-	dataDir        string
-	tempDataDir    string
 	doneCh         chan struct{}
+	stopOnce       sync.Once
 	reloadCh       chan struct{}
 	errCh          chan error
-}
-
-func (g *runningGateway) startSSH(cfg *config.Config, log *auditlog.Logger) error {
-	if cfg == nil || strings.TrimSpace(cfg.SSH.Addr) == "" {
-		return nil
-	}
-
-	gitHandler, tempDataDir, err := g.newGitHandler(cfg, log)
-	if err != nil {
-		return err
-	}
-
-	sshSrv, err := sshgw.NewServer(sshgw.Config{
-		HostKeyPEM: cfg.SSH.HostKey,
-		CAKeyPEM:   cfg.SSH.CAKey,
-		GitHandler: gitHandler,
-	}, g.svc, log)
-	if err != nil {
-		closeGitHandler(gitHandler, tempDataDir)
-		return fmt.Errorf("initialize ssh server: %w", err)
-	}
-	sshLn, err := net.Listen("tcp", cfg.SSH.Addr)
-	if err != nil {
-		_ = sshSrv.Close()
-		closeGitHandler(gitHandler, tempDataDir)
-		return fmt.Errorf("listen ssh on %s: %w", cfg.SSH.Addr, err)
-	}
-
-	g.sshMu.Lock()
-	if g.sshClosed {
-		g.sshMu.Unlock()
-		_ = sshLn.Close()
-		_ = sshSrv.Close()
-		closeGitHandler(gitHandler, tempDataDir)
-		return nil
-	}
-	g.sshServer = sshSrv
-	g.gitHandler = gitHandler
-	g.tempDataDir = tempDataDir
-	addr := addrString(sshLn)
-	g.sshMu.Unlock()
-
-	log.Info("ssh_listener_started",
-		"addr", addr,
-		"host_key_fingerprint", ssh.FingerprintSHA256(sshSrv.HostPublicKey()),
-	)
-	go func() {
-		if err := sshSrv.Serve(sshLn); err != nil {
-			g.errCh <- fmt.Errorf("ssh listener: %w", err)
-		}
-	}()
-	return nil
 }
 
 func (g *runningGateway) reloadCerts(log *auditlog.Logger) {
@@ -166,43 +93,17 @@ func (g *runningGateway) reloadCerts(log *auditlog.Logger) {
 }
 
 func (g *runningGateway) shutdown(ctx context.Context) {
-	g.sshMu.Lock()
-	alreadyClosed := g.sshClosed
-	g.sshClosed = true
-	sshSrv := g.sshServer
-	gitHandler := g.gitHandler
-	tempDataDir := g.tempDataDir
-	g.sshServer = nil
-	g.gitHandler = nil
-	g.tempDataDir = ""
-	g.sshMu.Unlock()
-	if !alreadyClosed && g.doneCh != nil {
-		close(g.doneCh)
+	g.stopOnce.Do(func() { close(g.doneCh) })
+	if g.svc != nil {
+		_ = g.svc.Close()
 	}
-	if sshSrv != nil {
-		_ = sshSrv.Close()
-	}
-	closeGitHandler(gitHandler, tempDataDir)
 	if g.statusServer != nil {
 		_ = g.statusServer.Shutdown(ctx)
 	}
 	if g.agentServer != nil {
 		_ = g.agentServer.Shutdown(ctx)
 	}
-	if g.tokenProxy != nil {
-		g.tokenProxy.CloseIdleConnections()
-	}
-	if g.hcloudProxy != nil {
-		g.hcloudProxy.CloseIdleConnections()
-	}
-	if g.svc != nil {
-		_ = g.svc.Close()
-	}
 }
-
-// Integration builds can inject upstream fixtures before startup.
-var managerOptions []credservice.ManagerOption
-var hcloudOptions []hcloudproxy.Option
 
 func main() {
 	// with AGEDEBUG=plugin, age's plugin client (used by sops for plugin
@@ -233,7 +134,6 @@ func main() {
 		issuerFlag     = flag.String("idp-issuer", "", "optional override for OIDC issuer URL while locked")
 		unlockFlag     = flag.String("unlock", "", "optional comma-separated principals (user:<name>,idp:<group>) allowed to unlock while locked")
 		uiAgeRecips    = flag.String("ui-age-recipients", "", "comma-separated age recipients permitted via pasted key on the unlock page")
-		dataDirFlag    = flag.String("data-dir", "", "optional data directory for gateway state such as git mirrors")
 		ageKeyFiles    stringSliceFlag
 	)
 	flag.Var(&ageKeyFiles, "age-key-file", "path to a plain age identity file (repeatable)")
@@ -273,9 +173,6 @@ func main() {
 		uiClientIDOverride:       *uiClientIDFlag,
 		issuerOverride:           *issuerFlag,
 		unlockPrincipalsOverride: splitCSV(*unlockFlag),
-		dataDir:                  *dataDirFlag,
-		managerOpts:              managerOptions,
-		hcloudProxyOpts:          hcloudOptions,
 		log:                      log,
 	})
 	if err != nil {
@@ -358,7 +255,6 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 
 	// Construct the credential service BEFORE constructing HTTP handlers so no
 	// callback can ever observe an uninitialized Manager pointer.
-	unlockCh := make(chan *config.Config, 1)
 	mgrOpts := append([]credservice.ManagerOption(nil), opts.managerOpts...)
 	mgrOpts = append(mgrOpts, credservice.WithReloadValidation(func(raw []byte, cfg *config.Config, locked bool) error {
 		candidate, err := bootstrapOpts.parse(raw)
@@ -372,14 +268,9 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		if !reflect.DeepEqual(candidate, statusBS) {
 			return errors.New("effective listener or login bootstrap configuration change requires restart")
 		}
-		return validateGitReload(cfg)
+		return nil
 	}))
-	mgrOpts = append(mgrOpts, credservice.WithOnUnlock(func(cfg *config.Config) {
-		select {
-		case unlockCh <- cfg:
-		default:
-		}
-	}))
+
 	if len(opts.unlockPrincipalsOverride) > 0 {
 		mgrOpts = append(mgrOpts, credservice.WithUnlockPrincipals(opts.unlockPrincipalsOverride))
 	}
@@ -432,7 +323,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		return nil, fmt.Errorf("listen status page on %s: %w", statusBS.Addr, err)
 	}
 
-	// Bind the agent MCP HTTPS listener immediately when cert/key are available.
+	// Bind the agent HTTPS listener immediately when cert/key are available.
 	// Support both external key file paths (reloadable on SIGHUP, works while
 	// locked) and inline decrypted private key PEM from SOPS without ever
 	// passing key material to os.Stat or echoing it in errors (§3, §12a).
@@ -450,7 +341,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 			_ = svc.Close()
 			return nil, fmt.Errorf("load agent listener inline TLS key pair: %w", err)
 		}
-		agentLn, err = tlsutil.Listen(statusBS.ListenAddr, cert)
+		agentLn, err = tlsutil.ListenAgent(statusBS.ListenAddr, cert, svc.AgentTLSOptions())
 		if err != nil {
 			_ = statusLn.Close()
 			_ = svc.Close()
@@ -464,7 +355,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 			_ = svc.Close()
 			return nil, fmt.Errorf("load agent listener TLS certificate: %w", err)
 		}
-		agentLn, err = tlsutil.ListenWithReloader(statusBS.ListenAddr, agentReloader)
+		agentLn, err = tlsutil.ListenAgentWithReloader(statusBS.ListenAddr, agentReloader, svc.AgentTLSOptions())
 		if err != nil {
 			_ = statusLn.Close()
 			_ = svc.Close()
@@ -488,19 +379,11 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		MaxHeaderBytes:    64 << 10,
 	}
 
-	tokenProxyHandler := tokenproxy.NewHandler(svc, log, opts.tokenProxyOpts...)
-	hcloudProxyHandler := hcloudproxy.NewHandler(svc, log, opts.hcloudProxyOpts...)
-	agentMux := http.NewServeMux()
-	agentMux.Handle("/mcp", mcpserver.NewHTTPHandler(svc, log))
-	agentMux.Handle("/fwd/", tokenProxyHandler)
-	agentMux.HandleFunc(aws.Endpoint, svc.ServeAWSCredentials)
-	agentMux.Handle("/hcloud/", hcloudProxyHandler)
-	agentMux.Handle("/hetzner/", hcloudProxyHandler)
-	// TODO(phase-2): mount commit signing (§7) and git transport (§6.2).
 	agentSrv := &http.Server{
-		Handler:           agentMux,
+		Handler:           svc.AgentHandler(),
 		ReadHeaderTimeout: 10 * time.Second,
-		WriteTimeout:      16 * time.Minute, // covers 15m access_status long-poll (§5.2)
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    64 << 10,
 	}
@@ -511,36 +394,11 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		agentReloader:  agentReloader,
 		statusServer:   statusSrv,
 		agentServer:    agentSrv,
-		tokenProxy:     tokenProxyHandler,
-		hcloudProxy:    hcloudProxyHandler,
 		statusAddr:     addrString(statusLn),
 		agentAddr:      addrString(agentLn),
-		dataDir:        opts.dataDir,
 		doneCh:         make(chan struct{}),
 		reloadCh:       make(chan struct{}, 1),
 		errCh:          errCh,
-	}
-
-	if cfg := svc.Config(); cfg != nil {
-		// Startup already supplied the config. Release the callback's copy so
-		// it does not keep the initial decrypted config alive after reload.
-		<-unlockCh
-		if err := gw.startSSH(cfg, log); err != nil {
-			_ = agentLn.Close()
-			_ = statusLn.Close()
-			_ = svc.Close()
-			return nil, err
-		}
-	} else {
-		go func() {
-			select {
-			case cfg := <-unlockCh:
-				if err := gw.startSSH(cfg, log); err != nil {
-					errCh <- err
-				}
-			case <-gw.doneCh:
-			}
-		}()
 	}
 
 	log.Info("status_listener_started", "addr", gw.statusAddr, "locked", svc.IsLocked())

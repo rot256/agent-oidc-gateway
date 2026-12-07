@@ -10,6 +10,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 )
 
 // Hold a successful service result before the front end starts writing it.
@@ -32,7 +33,7 @@ func (s pauseSignService) SignCommit(ctx context.Context, sessionID string, payl
 func TestConcurrencyRevokeBeforeSignDelivery(t *testing.T) {
 	signed := make(chan struct{})
 	release := make(chan struct{})
-	env := newConcEnvWith(t, func(m *credservice.Manager) credservice.Service {
+	env := newConcEnvWith(t, func(m *credservice.Manager) sshgw.Authority {
 		return pauseSignService{gateOnlyService: gateOnlyService{m}, signed: signed, release: release}
 	})
 	defer func() {
@@ -86,7 +87,7 @@ func TestConcurrencyRevokeBeforeSignDelivery(t *testing.T) {
 // exact point in x/crypto/ssh: a completed sign channel must leave the still
 // open transport registered with the grant, even without the async watcher.
 func TestConcurrencyRevokeAfterSignChannelCloses(t *testing.T) {
-	env := newConcEnvWith(t, func(m *credservice.Manager) credservice.Service {
+	env := newConcEnvWith(t, func(m *credservice.Manager) sshgw.Authority {
 		return gateOnlyService{m}
 	})
 	env.serve()

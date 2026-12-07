@@ -160,7 +160,6 @@ access:
   inference: ["user:alice"]
 lifetimes:
   access: 12h
-  session_idle: 60m
 github:
   token: ghp_test_token_value
   ssh_key: |
@@ -238,9 +237,6 @@ func TestDecryptAndLoad_SingleAgeKey(t *testing.T) {
 		t.Errorf("access lifetime = %v, want 12h", cfg.Lifetimes.Access.Std())
 	}
 
-	if cfg.Lifetimes.SessionIdle.Std() != 60*time.Minute {
-		t.Errorf("session idle = %v, want 60m", cfg.Lifetimes.SessionIdle.Std())
-	}
 	if _, ok := os.LookupEnv("SOPS_AGE_KEY"); ok {
 		t.Errorf("SOPS_AGE_KEY leaked into environment after DecryptAndLoad")
 	}

@@ -7,7 +7,7 @@
 # gateway-bootstrap
 instance: main
 
-# Primary agent-facing HTTPS listener (/mcp, /fwd/https/..., /hcloud/..., and /hetzner/...), TLS 1.3 + X25519MLKEM768.
+# Primary agent enrollment listener, TLS 1.3 + X25519MLKEM768.
 # gateway-bootstrap
 listen:
   # Bind address (host:port) reachable only from agent hosts.
@@ -17,27 +17,24 @@ listen:
   # Path to the ECDSA TLS private key PEM file (kept outside SOPS for locked startup).
   key: /etc/gateway/tls/gateway.key
 
-# Optional direct SSH listener for git transport, box bastion, and commit signing (mlkem768x25519-sha256 only).
+# SSH adapter settings. The enrollment-only gateway does not bind this listener.
 ssh:
   # Bind address (host:port) reachable from agent hosts for direct SSH.
   addr: 100.64.0.10:2222
   # Ed25519 SSH host private key PEM presented to connecting agents.
   host_key: |
     REPLACE_ME_SSH_HOST_ED25519_PRIVATE_KEY
-  # SSH CA private key PEM used to sign per-session user certificates.
+  # SSH CA private key PEM used to sign short-lived SSH user certificates.
   # The gateway closes connections when their certificate expires.
   ca_key: |
     REPLACE_ME_SSH_CA_ED25519_PRIVATE_KEY
 
-# Optional connection facts that capabilities() returns to agents (under "agent"). They describe how the
-# AGENT MACHINE reaches the gateway, which can differ from the bind addresses above (NAT, DNS names, proxies),
-# so set them explicitly. None is a secret. Every field is optional; unset fields are omitted from capabilities().
-# These reload without a restart.
+# Agent connection settings. The advertised HTTPS origin can differ from the
+# bind address (NAT, DNS names, or a proxy).
 agent:
-  # Exact https://host[:port] origin agents use for /mcp, /fwd/..., /hcloud/..., /hetzner/... and /aws/creds/<template>.
+  # Exact https://host[:port] origin for /gw/v1 enrollment.
   # Lowercase https, a valid host name or IP (IPv6 in brackets) and an optional port 1-65535; no path, query,
   # fragment, user information or trailing slash.
-  # When set, each AWS template in capabilities() gets a full credentials_uri (<https_origin>/aws/creds/<template>).
   https_origin: https://gateway.internal:8443
   # Host name or IP address agents use for the direct SSH listener (requires the ssh section).
   ssh_host: gateway.internal
@@ -47,8 +44,6 @@ agent:
   # Absolute path, on the agent machine, of the known_hosts file pinning the SSH host key above (requires the ssh section).
   # Paths may only contain letters, digits and . _ / + @ - so agents can paste them into shells and ssh_config.
   known_hosts_path: /etc/gateway/known_hosts
-  # Absolute path, on the agent machine, of the CA certificate that signs the listen.cert TLS certificate.
-  ca_cert_path: /etc/gateway/ca.crt
 
 # Owner and approver web UI HTTPS listener (TLS 1.3 + X25519MLKEM768).
 # gateway-bootstrap
@@ -81,15 +76,24 @@ idp:
   # Required to be true when username_claim is not "sub" (attests names are unique and never reassigned).
   username_claim_unique: true
 
-# Authenticated MCP clients presenting "Authorization: Bearer gwc_..." on /mcp.
+# Run gateway init-ca and gateway init-namespace before deploying this config.
+agent_identity:
+  name_state_dir: /var/lib/gateway/names
+  namespace_id: "ns_0123456789abcdef0123456789abcdef"
+  ca_cert: |
+    REPLACE_ME_CLIENT_CA_CERT_PEM
+  ca_key: |
+    REPLACE_ME_CLIENT_CA_KEY_PEM
+
+# Bootstrap bearers authenticate enrollment and issuer check.
 clients:
   claude:
     # SHA-256 digest ("sha256:<64 lowercase hex>") of the full gwc_ bearer token.
     token_hash: "sha256:0000000000000000000000000000000000000000000000000000000000000001"
-    # Optional maximum concurrent sessions for this client (default 128).
+    # Optional maximum active enrollments for this client (default 128).
     # max_sessions: 128
   codex:
-    # Unique SHA-256 digest for a second harness; sessions stay bound to their creating client.
+    # Unique SHA-256 digest for a second client. Each enrollment stays bound to its client.
     token_hash: "sha256:0000000000000000000000000000000000000000000000000000000000000002"
 
 # Unencrypted principals ("user:<name>" or "idp:<group>") allowed to open /unlock while locked.
@@ -113,8 +117,8 @@ credential_groups:
   github-read-all:
     - "github:read *"
   # SSH pushes can use branch-scoped writes. Request the exact branch target,
-  # such as "github:write acme/widgets@agent/<session>/work". Every pushed
-  # branch still has to be within the session's own agent/<session>/ prefix.
+  # such as "github:write acme/widgets@agent/<name>/work". Every pushed
+  # branch still has to be within the enrollment's agent/<name>/ prefix.
   github-agent:
     - "github:write acme/*@agent/*"
     - "github:pr acme/*"
@@ -185,16 +189,14 @@ access:
   # Approvers for Cloudflare Workers deploys on one account.
   cf-workers: ["user:alice", "user:bob"]
 
-# Default grant and session lifetime limits.
+# Default grant lifetime.
 lifetimes:
   # Required positive default duration of an approved grant.
   access: 12h
-  # Idle timeout after which a session with no live grants expires (defaults to 60m).
-  session_idle: 60m
 
 # GitHub credentials, commit identity, and repository push policy.
 github:
-  # GitHub personal access token used by typed REST MCP tools.
+  # GitHub personal access token used by GitHub REST operations.
   token: ghp_REPLACE_ME_GITHUB_TOKEN
   # Optional GitHub REST API origin override (defaults to https://api.github.com).
   # With SSH enabled, a custom API origin requires github.ssh_upstream_addr
@@ -222,7 +224,7 @@ github:
       allowed_bases: [main]
   # Global git push policy flags.
   push:
-    # Allow non-fast-forward pushes within the session's own agent/<session>/ prefix (default false).
+    # Allow non-fast-forward pushes within the enrollment's agent/<name>/ prefix (default false).
     force_own_prefix: false
     # Reject changes to the root .github path or any descendant, folding case (default false).
     deny_github_dir: true
@@ -249,15 +251,15 @@ boxes:
         key: |
           REPLACE_ME_BOX1_AGENT_SSH_PRIVATE_KEY
 
-# Tokenized API secrets proxied at /fwd/https/<host[:port]>/<path> using gwt_ tokens.
+# Upstream secret forwarding policy.
 secrets:
   example-api:
-    # Real upstream API key substituted by the gateway in place of the agent's gwt_ token.
+    # Real upstream API key substituted by the gateway when forwarding an authorized request.
     value: sk-REPLACE_ME_EXAMPLE_API_KEY
     # Allowed exact https://host[:port] upstream origins for this secret.
     destinations:
       - https://api.example.com
-    # Single HTTP header where the gwt_ token is accepted and replaced with value.
+    # Single HTTP header used to pass the upstream credential.
     inject:
       # Request header and value template with one {} placeholder for the secret.
       header: "Authorization: Bearer {}"
@@ -289,10 +291,7 @@ secrets:
       # Request header and value template with one {} placeholder for the secret.
       header: "x-api-key: {}"
 
-# Policy-aware Hetzner API proxy. Agents get a grant-scoped gwt_ token for
-# /hcloud/<project>/v1 or /hetzner/<project>/v1, depending on the permission.
-# Both API proxies strip byte-range request headers and reject partial responses.
-# Hetzner responses are size-bounded, JSON-validated, and scrubbed after decoding.
+# Hetzner project credentials and policy.
 hetzner:
   projects:
     staging:
@@ -347,8 +346,7 @@ aws:
       # source_ips: ["203.0.113.0/24", "2001:db8::/48"]
       # Require a single agent-reported source_ip per aws:assume pair (bounded by source_ips if set).
       # source_ip_from_agent: true
-      # Shown to agents in capabilities() and docs("aws:<template>"). Agents cannot see session_policy, so state
-      # here what the template allows: the actions and the resource ARN patterns (never secrets).
+      # Non-secret description of allowed actions and resource ARN patterns.
       description: >-
         Read-only: s3:GetObject on arn:aws:s3:::example-bucket/* (no listing, no writes, no other services).
         Region us-east-1 only.

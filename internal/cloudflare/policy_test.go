@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -50,10 +49,7 @@ func TestCredentialSummaries(t *testing.T) {
 }
 
 func TestUnconfiguredManager(t *testing.T) {
-	m := StartManager(nil, "gateway", nil)
-	if m != nil {
-		t.Fatal("expected a nil manager")
-	}
+	var m *Manager
 	if err := m.CheckPairs(context.Background(), []grantval.Pair{{Permission: "sign:commit"}}); err != nil {
 		t.Fatalf("unexpected error for another backend: %v", err)
 	}
@@ -98,20 +94,6 @@ func TestCapabilityRendering(t *testing.T) {
 	}
 	if got := caps.PermissionCapabilities(); !slices.Equal(got, want) {
 		t.Fatalf("permission capabilities = %#v", got)
-	}
-	var b strings.Builder
-	(*Capability)(nil).RenderCapabilities(&b)
-	if b.Len() != 0 {
-		t.Fatalf("unconfigured capability block = %q", b.String())
-	}
-	caps.RenderCapabilities(&b)
-	if b.String() != "\n"+caps.Render()+"\n" {
-		t.Fatalf("unexpected capability block: %q", b.String())
-	}
-	b.Reset()
-	RenderDocsIndex(&b)
-	if b.String() != "\n\n## Cloudflare\n\n- `cloudflare`: requesting `cloudflare:<scope>` grants and calling the Cloudflare API through the gateway." {
-		t.Fatalf("unexpected docs index block: %q", b.String())
 	}
 	if got := ApproveRow(grantval.Target{Kind: grantval.TargetCloudflare, Cloudflare: "account"}); got != "account" {
 		t.Fatalf("approve row = %q", got)

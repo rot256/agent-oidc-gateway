@@ -15,6 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
@@ -23,14 +26,15 @@ import (
 )
 
 type stubAuth struct {
-	mu        sync.Mutex
-	locked    bool
-	revoked   bool
-	done      chan struct{}
-	sessionID string
-	grantID   string
-	pairs     []grants.Pair
-	cfg       *config.Config
+	branchPrefix agentpki.BranchPrefix
+	mu           sync.Mutex
+	locked       bool
+	revoked      bool
+	done         chan struct{}
+	sessionID    string
+	grantID      string
+	pairs        []grants.Pair
+	cfg          *config.Config
 }
 
 func (s *stubAuth) IsLocked() bool {
@@ -56,7 +60,7 @@ func (s *stubAuth) revoke() {
 	}
 }
 
-func (s *stubAuth) Authorize(_ context.Context, _, _ string, pair grants.Pair) (*credservice.AuthorizationResult, error) {
+func (s *stubAuth) Authorize(_ context.Context, _ credservice.Identity, pair grants.Pair) (*credservice.AuthorizationResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.revoked {
@@ -64,7 +68,7 @@ func (s *stubAuth) Authorize(_ context.Context, _, _ string, pair grants.Pair) (
 	}
 	for _, held := range s.pairs {
 		if grants.Covers(held, pair) {
-			return &credservice.AuthorizationResult{
+			return &credservice.AuthorizationResult{BranchPrefix: s.branchPrefix,
 				SessionID: s.sessionID,
 				GrantID:   s.grantID,
 				ExpiresAt: time.Now().Add(time.Hour),
@@ -75,7 +79,7 @@ func (s *stubAuth) Authorize(_ context.Context, _, _ string, pair grants.Pair) (
 	return nil, credservice.ErrAccessDenied
 }
 
-func (s *stubAuth) Capabilities(_ context.Context, _, _ string) (*credservice.CapabilitiesResult, error) {
+func (s *stubAuth) Capabilities(_ context.Context, _ credservice.Identity) (*credservice.CapabilitiesResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var live []credservice.GrantView
@@ -83,8 +87,9 @@ func (s *stubAuth) Capabilities(_ context.Context, _, _ string) (*credservice.Ca
 		live = []credservice.GrantView{{ID: s.grantID, Pairs: s.pairs}}
 	}
 	return &credservice.CapabilitiesResult{
-		BranchPrefix: "agent/" + s.sessionID + "/",
-		LiveGrants:   live,
+		BranchPrefix:        s.branchPrefix.String(),
+		AuthorityGeneration: s.sessionID,
+		LiveGrants:          live,
 	}, nil
 }
 
@@ -169,9 +174,10 @@ func TestCILog_CompressedAndExpandedSizeLimits(t *testing.T) {
 
 	readPair, _ := grants.ParsePair("github:read", "acme/widgets", nil)
 	auth := &stubAuth{
-		sessionID: "sess1234",
-		grantID:   "grant5678",
-		pairs:     []grants.Pair{readPair},
+		branchPrefix: enrolled.BranchPrefix(t, "workspace-00000000"),
+		sessionID:    "sess1234",
+		grantID:      "grant5678",
+		pairs:        []grants.Pair{readPair},
 		cfg: &config.Config{
 			GitHub: githubpolicy.GitHubConfig{Token: testToken},
 		},
@@ -184,9 +190,9 @@ func TestCILog_CompressedAndExpandedSizeLimits(t *testing.T) {
 		WithLogLimits(4096, 1024, 512),
 	)
 	if _, err := svcExpanded.CILog(context.Background(), CILogInput{
-		SessionKey: "gws_test",
-		Repo:       "acme/widgets",
-		RunID:      100,
+		Identity: credservice.Identity{},
+		Repo:     "acme/widgets",
+		RunID:    100,
 	}); err == nil || !strings.Contains(err.Error(), "expanded size limit") {
 		t.Fatalf("expected expanded size limit error, got: %v", err)
 	}
@@ -198,9 +204,9 @@ func TestCILog_CompressedAndExpandedSizeLimits(t *testing.T) {
 		WithLogLimits(64, 65536, 512),
 	)
 	if _, err := svcCompressed.CILog(context.Background(), CILogInput{
-		SessionKey: "gws_test",
-		Repo:       "acme/widgets",
-		RunID:      100,
+		Identity: credservice.Identity{},
+		Repo:     "acme/widgets",
+		RunID:    100,
 	}); err == nil || !strings.Contains(err.Error(), "compressed size limit") {
 		t.Fatalf("expected compressed size limit error, got: %v", err)
 	}
@@ -212,9 +218,9 @@ func TestCILog_CompressedAndExpandedSizeLimits(t *testing.T) {
 		WithLogLimits(65536, 65536, 128),
 	)
 	res, err := svcOK.CILog(context.Background(), CILogInput{
-		SessionKey: "gws_test",
-		Repo:       "acme/widgets",
-		RunID:      100,
+		Identity: credservice.Identity{},
+		Repo:     "acme/widgets",
+		RunID:    100,
 	})
 	if err != nil {
 		t.Fatalf("CILog within limits failed: %v", err)
@@ -251,9 +257,9 @@ func TestCIRerun_RefusesForbiddenTriggers(t *testing.T) {
 		{"tag ref_type", ghWorkflowRun{ID: 5, Event: "push", RefType: "tag", HeadBranch: "v1.0.0"}},
 		{"refs/tags prefix", ghWorkflowRun{ID: 6, Event: "push", HeadBranch: "refs/tags/v1.0.0"}},
 		{"no branch or pr", ghWorkflowRun{ID: 7, Event: "push"}},
-		{"create on own prefix", ghWorkflowRun{ID: 8, Event: "create", HeadBranch: "agent/sess1234/fix"}},
-		{"workflow_run on own prefix", ghWorkflowRun{ID: 9, Event: "workflow_run", HeadBranch: "agent/sess1234/fix"}},
-		{"tag-marked own prefix", ghWorkflowRun{ID: 10, Event: "push", HeadBranch: "agent/sess1234/fix", RefType: "tag"}},
+		{"create on own prefix", ghWorkflowRun{ID: 8, Event: "create", HeadBranch: "agent/workspace-00000000/fix"}},
+		{"workflow_run on own prefix", ghWorkflowRun{ID: 9, Event: "workflow_run", HeadBranch: "agent/workspace-00000000/fix"}},
+		{"tag-marked own prefix", ghWorkflowRun{ID: 10, Event: "push", HeadBranch: "agent/workspace-00000000/fix", RefType: "tag"}},
 	}
 
 	for _, tc := range cases {
@@ -271,19 +277,20 @@ func TestCIRerun_RefusesForbiddenTriggers(t *testing.T) {
 
 			pair, _ := grants.ParsePair("github:ci-rerun", "acme/widgets", nil)
 			auth := &stubAuth{
-				sessionID: "sess1234",
-				grantID:   "grant5678",
-				pairs:     []grants.Pair{pair},
-				cfg:       &config.Config{GitHub: githubpolicy.GitHubConfig{Token: "ghp_secret"}},
+				branchPrefix: enrolled.BranchPrefix(t, "workspace-00000000"),
+				sessionID:    "sess1234",
+				grantID:      "grant5678",
+				pairs:        []grants.Pair{pair},
+				cfg:          &config.Config{GitHub: githubpolicy.GitHubConfig{Token: "ghp_secret"}},
 			}
 			svc := NewService(auth, auditlog.New(&bytes.Buffer{}, 20),
 				WithBaseURL(srv.URL),
 				WithAllowInsecureHTTP(),
 			)
 			_, err := svc.CIRerun(context.Background(), CIRerunInput{
-				SessionKey: "gws_test",
-				Repo:       "acme/widgets",
-				RunID:      tc.run.ID,
+				Identity: credservice.Identity{},
+				Repo:     "acme/widgets",
+				RunID:    tc.run.ID,
 			})
 			if !errors.Is(err, ErrPolicyDenied) {
 				t.Fatalf("expected ErrPolicyDenied for %s, got: %v", tc.name, err)
@@ -303,19 +310,20 @@ func TestReadTool_BlocksUnexpectedRedirect(t *testing.T) {
 
 	pair, _ := grants.ParsePair("github:read", "acme/widgets", nil)
 	auth := &stubAuth{
-		sessionID: "sess1234",
-		grantID:   "grant5678",
-		pairs:     []grants.Pair{pair},
-		cfg:       &config.Config{GitHub: githubpolicy.GitHubConfig{Token: "ghp_secret"}},
+		branchPrefix: enrolled.BranchPrefix(t, "workspace-00000000"),
+		sessionID:    "sess1234",
+		grantID:      "grant5678",
+		pairs:        []grants.Pair{pair},
+		cfg:          &config.Config{GitHub: githubpolicy.GitHubConfig{Token: "ghp_secret"}},
 	}
 	svc := NewService(auth, auditlog.New(&bytes.Buffer{}, 20),
 		WithBaseURL(srv.URL),
 		WithAllowInsecureHTTP(),
 	)
 	_, err := svc.IssueView(context.Background(), IssueViewInput{
-		SessionKey: "gws_test",
-		Repo:       "acme/widgets",
-		Number:     1,
+		Identity: credservice.Identity{},
+		Repo:     "acme/widgets",
+		Number:   1,
 	})
 	if !errors.Is(err, ErrRedirectBlocked) {
 		t.Fatalf("expected ErrRedirectBlocked, got: %v", err)
@@ -325,9 +333,10 @@ func TestReadTool_BlocksUnexpectedRedirect(t *testing.T) {
 func TestBaseURL_RequiresHTTPSByDefault(t *testing.T) {
 	pair, _ := grants.ParsePair("github:read", "acme/widgets", nil)
 	auth := &stubAuth{
-		sessionID: "sess1234",
-		grantID:   "grant5678",
-		pairs:     []grants.Pair{pair},
+		branchPrefix: enrolled.BranchPrefix(t, "workspace-00000000"),
+		sessionID:    "sess1234",
+		grantID:      "grant5678",
+		pairs:        []grants.Pair{pair},
 		cfg: &config.Config{
 			GitHub: githubpolicy.GitHubConfig{
 				Token:      "ghp_secret",
@@ -337,9 +346,9 @@ func TestBaseURL_RequiresHTTPSByDefault(t *testing.T) {
 	}
 	svc := NewService(auth, auditlog.New(&bytes.Buffer{}, 20))
 	_, err := svc.IssueView(context.Background(), IssueViewInput{
-		SessionKey: "gws_test",
-		Repo:       "acme/widgets",
-		Number:     1,
+		Identity: credservice.Identity{},
+		Repo:     "acme/widgets",
+		Number:   1,
 	})
 	if !errors.Is(err, ErrNotConfigured) {
 		t.Fatalf("expected ErrNotConfigured for http base URL without AllowInsecureHTTP, got: %v", err)
@@ -360,11 +369,12 @@ func newTestService(t *testing.T, baseURL string, cfg *config.Config, rawPairs .
 		cfg = &config.Config{GitHub: githubpolicy.GitHubConfig{Token: "ghp_secret"}}
 	}
 	auth := &stubAuth{
-		sessionID: "sess1234",
-		grantID:   "grant5678",
-		done:      make(chan struct{}),
-		pairs:     pairs,
-		cfg:       cfg,
+		branchPrefix: enrolled.BranchPrefix(t, "workspace-00000000"),
+		sessionID:    "sess1234",
+		grantID:      "grant5678",
+		done:         make(chan struct{}),
+		pairs:        pairs,
+		cfg:          cfg,
 	}
 	svc := NewService(auth, auditlog.New(&bytes.Buffer{}, 50),
 		WithBaseURL(baseURL),
@@ -375,7 +385,7 @@ func newTestService(t *testing.T, baseURL string, cfg *config.Config, rawPairs .
 
 // GitHub represents both tag and branch pushes with a bare head_branch.
 func TestCIRerun_PushRequiresOwnPrefixAndNoCurrentTag(t *testing.T) {
-	const ownBranch = "agent/sess1234/fix"
+	const ownBranch = "agent/workspace-00000000/fix"
 	for _, tc := range []struct {
 		name       string
 		headBranch string
@@ -387,8 +397,8 @@ func TestCIRerun_PushRequiresOwnPrefixAndNoCurrentTag(t *testing.T) {
 		{"tag lookup failure", ownBranch, http.StatusServiceUnavailable, false},
 		{"deleted tag with same-named branch outside prefix", "v2.20.4", 0, false},
 		{"another session's branch", "agent/other/fix", 0, false},
-		{"prefix lookalike", "agent/sess12345/fix", 0, false},
-		{"invalid ref", "agent/sess1234/../fix", 0, false},
+		{"prefix lookalike", "agent/workspace-000000000/fix", 0, false},
+		{"invalid ref", "agent/workspace-00000000/../fix", 0, false},
 		{"qualified ref", "refs/heads/" + ownBranch, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -427,7 +437,7 @@ func TestCIRerun_PushRequiresOwnPrefixAndNoCurrentTag(t *testing.T) {
 			defer srv.Close()
 
 			svc, _ := newTestService(t, srv.URL, nil, [2]string{"github:ci-rerun", "acme/widgets"})
-			_, err := svc.CIRerun(context.Background(), CIRerunInput{SessionKey: "gws_test", Repo: "acme/widgets", RunID: 99})
+			_, err := svc.CIRerun(context.Background(), CIRerunInput{Identity: credservice.Identity{}, Repo: "acme/widgets", RunID: 99})
 			if tc.wantRerun {
 				if err != nil || reruns.Load() != 1 {
 					t.Fatalf("want one successful rerun, got reruns=%d err=%v", reruns.Load(), err)
@@ -492,7 +502,7 @@ func TestCIRerun_BranchGrantChecksHeadRepository(t *testing.T) {
 					run := map[string]any{
 						"id":            9,
 						"event":         event,
-						"head_branch":   "agent/sess1234/fix",
+						"head_branch":   "agent/workspace-00000000/fix",
 						"pull_requests": []any{},
 						"repository":    map[string]any{"id": 1001, "full_name": "acme/widgets"},
 					}
@@ -509,11 +519,11 @@ func TestCIRerun_BranchGrantChecksHeadRepository(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			svc, _ := newTestService(t, srv.URL, nil, [2]string{"github:ci-rerun", "acme/widgets@agent/sess1234/fix"})
+			svc, _ := newTestService(t, srv.URL, nil, [2]string{"github:ci-rerun", "acme/widgets@agent/workspace-00000000/fix"})
 			_, err := svc.CIRerun(context.Background(), CIRerunInput{
-				SessionKey: "gws_test",
-				Repo:       "acme/widgets",
-				RunID:      9,
+				Identity: credservice.Identity{},
+				Repo:     "acme/widgets",
+				RunID:    9,
 			})
 			if tc.wantOK {
 				if err != nil || !rerunCalled.Load() {
@@ -591,18 +601,18 @@ func TestIssueTools_RefusePullRequests(t *testing.T) {
 	)
 
 	if _, err := svc.IssueSetState(context.Background(), IssueSetStateInput{
-		SessionKey: "gws_test",
-		Repo:       "acme/widgets",
-		Number:     77,
-		State:      "closed",
+		Identity: credservice.Identity{},
+		Repo:     "acme/widgets",
+		Number:   77,
+		State:    "closed",
 	}); !errors.Is(err, ErrPolicyDenied) {
 		t.Fatalf("IssueSetState on PR: err = %v, want ErrPolicyDenied", err)
 	}
 	if _, err := svc.IssueComment(context.Background(), IssueCommentInput{
-		SessionKey: "gws_test",
-		Repo:       "acme/widgets",
-		Number:     77,
-		Body:       "lgtm",
+		Identity: credservice.Identity{},
+		Repo:     "acme/widgets",
+		Number:   77,
+		Body:     "lgtm",
 	}); !errors.Is(err, ErrPolicyDenied) {
 		t.Fatalf("IssueComment on PR: err = %v, want ErrPolicyDenied", err)
 	}
@@ -614,18 +624,18 @@ func TestIssueTools_RefusePullRequests(t *testing.T) {
 
 	// Real issue #78 succeeds for both tools.
 	if _, err := svc.IssueSetState(context.Background(), IssueSetStateInput{
-		SessionKey: "gws_test",
-		Repo:       "acme/widgets",
-		Number:     78,
-		State:      "closed",
+		Identity: credservice.Identity{},
+		Repo:     "acme/widgets",
+		Number:   78,
+		State:    "closed",
 	}); err != nil {
 		t.Fatalf("IssueSetState on issue failed: %v", err)
 	}
 	if _, err := svc.IssueComment(context.Background(), IssueCommentInput{
-		SessionKey: "gws_test",
-		Repo:       "acme/widgets",
-		Number:     78,
-		Body:       "hello",
+		Identity: credservice.Identity{},
+		Repo:     "acme/widgets",
+		Number:   78,
+		Body:     "hello",
 	}); err != nil {
 		t.Fatalf("IssueComment on issue failed: %v", err)
 	}
@@ -685,7 +695,7 @@ func TestPRMerge_BranchGrantRefetchesBaseAndHeadSHA(t *testing.T) {
 						"number": 42,
 						"state":  "open",
 						"head": map[string]any{
-							"ref":  "agent/sess1234/fix",
+							"ref":  "agent/workspace-00000000/fix",
 							"sha":  headSHA,
 							"repo": map[string]any{"id": 1001, "full_name": "acme/widgets"},
 						},
@@ -710,7 +720,7 @@ func TestPRMerge_BranchGrantRefetchesBaseAndHeadSHA(t *testing.T) {
 
 			svc, _ := newTestService(t, srv.URL, nil, [2]string{"github:merge", "acme/widgets@main"})
 			res, err := svc.PRMerge(context.Background(), PRMergeInput{
-				SessionKey:      "gws_test",
+				Identity:        credservice.Identity{},
 				Repo:            "acme/widgets",
 				Number:          42,
 				Method:          "squash",
@@ -760,7 +770,7 @@ func TestOwnedPRTools_UseCurrentBaseFromGitHubAndNeverEditBase(t *testing.T) {
 				"title":  "Initial",
 				"state":  "open",
 				"head": map[string]any{
-					"ref":  "agent/sess1234/fix",
+					"ref":  "agent/workspace-00000000/fix",
 					"sha":  "1111111111111111111111111111111111111111",
 					"repo": map[string]any{"id": 1001, "full_name": "acme/widgets"},
 				},
@@ -779,7 +789,7 @@ func TestOwnedPRTools_UseCurrentBaseFromGitHubAndNeverEditBase(t *testing.T) {
 				"title":  "Initial",
 				"state":  "open",
 				"head": map[string]any{
-					"ref":  "agent/sess1234/fix",
+					"ref":  "agent/workspace-00000000/fix",
 					"sha":  "1111111111111111111111111111111111111111",
 					"repo": map[string]any{"id": 1001, "full_name": "acme/widgets"},
 				},
@@ -816,10 +826,10 @@ func TestOwnedPRTools_UseCurrentBaseFromGitHubAndNeverEditBase(t *testing.T) {
 
 	svc, _ := newTestService(t, srv.URL, nil, [2]string{"github:pr", "acme/widgets"})
 	if _, err := svc.PRCreate(context.Background(), PRCreateInput{
-		SessionKey: "gws_test",
-		Repo:       "acme/widgets",
-		Title:      "Initial",
-		Head:       "agent/sess1234/fix",
+		Identity: credservice.Identity{},
+		Repo:     "acme/widgets",
+		Title:    "Initial",
+		Head:     "agent/workspace-00000000/fix",
 	}); err != nil {
 		t.Fatalf("PRCreate: %v", err)
 	}
@@ -827,10 +837,10 @@ func TestOwnedPRTools_UseCurrentBaseFromGitHubAndNeverEditBase(t *testing.T) {
 	// While base is still main, pr_edit succeeds and sends no "base" field.
 	title := "Updated"
 	if _, err := svc.PREdit(context.Background(), PREditInput{
-		SessionKey: "gws_test",
-		Repo:       "acme/widgets",
-		Number:     100,
-		Title:      &title,
+		Identity: credservice.Identity{},
+		Repo:     "acme/widgets",
+		Number:   100,
+		Title:    &title,
 	}); err != nil {
 		t.Fatalf("PREdit on default base: %v", err)
 	}
@@ -845,18 +855,18 @@ func TestOwnedPRTools_UseCurrentBaseFromGitHubAndNeverEditBase(t *testing.T) {
 	mu.Unlock()
 
 	if _, err := svc.PREdit(context.Background(), PREditInput{
-		SessionKey: "gws_test",
-		Repo:       "acme/widgets",
-		Number:     100,
-		Title:      &title,
+		Identity: credservice.Identity{},
+		Repo:     "acme/widgets",
+		Number:   100,
+		Title:    &title,
 	}); !errors.Is(err, ErrPolicyDenied) {
 		t.Fatalf("PREdit after retarget: err = %v, want ErrPolicyDenied", err)
 	}
 	if _, err := svc.PRComment(context.Background(), PRCommentInput{
-		SessionKey: "gws_test",
-		Repo:       "acme/widgets",
-		Number:     100,
-		Body:       "comment after retarget",
+		Identity: credservice.Identity{},
+		Repo:     "acme/widgets",
+		Number:   100,
+		Body:     "comment after retarget",
 	}); !errors.Is(err, ErrPolicyDenied) {
 		t.Fatalf("PRComment after retarget: err = %v, want ErrPolicyDenied", err)
 	}
@@ -893,10 +903,10 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 		var svc *Service
 		svc, auth = newTestService(t, srv.URL, nil, [2]string{"github:pr", "acme/widgets"})
 		_, err := svc.PRCreate(context.Background(), PRCreateInput{
-			SessionKey: "gws_test",
-			Repo:       "acme/widgets",
-			Title:      "Fix",
-			Head:       "agent/sess1234/fix",
+			Identity: credservice.Identity{},
+			Repo:     "acme/widgets",
+			Title:    "Fix",
+			Head:     "agent/workspace-00000000/fix",
 		})
 		if !errors.Is(err, credservice.ErrAccessDenied) {
 			t.Fatalf("PRCreate err = %v, want ErrAccessDenied", err)
@@ -928,10 +938,10 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 		var svc *Service
 		svc, auth = newTestService(t, srv.URL, nil, [2]string{"github:issue", "acme/widgets"})
 		_, err := svc.IssueSetState(context.Background(), IssueSetStateInput{
-			SessionKey: "gws_test",
-			Repo:       "acme/widgets",
-			Number:     78,
-			State:      "closed",
+			Identity: credservice.Identity{},
+			Repo:     "acme/widgets",
+			Number:   78,
+			State:    "closed",
 		})
 		if !errors.Is(err, credservice.ErrAccessDenied) {
 			t.Fatalf("IssueSetState err = %v, want ErrAccessDenied", err)
@@ -963,10 +973,10 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 		var svc *Service
 		svc, auth = newTestService(t, srv.URL, nil, [2]string{"github:comment", "acme/widgets"})
 		_, err := svc.IssueComment(context.Background(), IssueCommentInput{
-			SessionKey: "gws_test",
-			Repo:       "acme/widgets",
-			Number:     78,
-			Body:       "note",
+			Identity: credservice.Identity{},
+			Repo:     "acme/widgets",
+			Number:   78,
+			Body:     "note",
 		})
 		if !errors.Is(err, credservice.ErrAccessDenied) {
 			t.Fatalf("IssueComment err = %v, want ErrAccessDenied", err)
@@ -998,7 +1008,7 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 		var svc *Service
 		svc, auth = newTestService(t, srv.URL, nil, [2]string{"github:read", "acme/widgets"})
 		_, err := svc.IssueView(context.Background(), IssueViewInput{
-			SessionKey:      "gws_test",
+			Identity:        credservice.Identity{},
 			Repo:            "acme/widgets",
 			Number:          78,
 			IncludeComments: true,
@@ -1031,9 +1041,9 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 		var svc *Service
 		svc, auth = newTestService(t, apiSrv.URL, nil, [2]string{"github:read", "acme/widgets"})
 		_, err := svc.CILog(context.Background(), CILogInput{
-			SessionKey: "gws_test",
-			Repo:       "acme/widgets",
-			RunID:      100,
+			Identity: credservice.Identity{},
+			Repo:     "acme/widgets",
+			RunID:    100,
 		})
 		if !errors.Is(err, credservice.ErrAccessDenied) {
 			t.Fatalf("CILog err = %v, want ErrAccessDenied", err)
@@ -1056,12 +1066,12 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"id":              55,
 					"event":           "push",
-					"head_branch":     "agent/sess1234/fix",
+					"head_branch":     "agent/workspace-00000000/fix",
 					"head_sha":        sha,
 					"head_repository": map[string]any{"id": 1001, "full_name": "acme/widgets"},
 					"repository":      map[string]any{"id": 1001, "full_name": "acme/widgets"},
 				})
-			case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/git/ref/tags/agent/sess1234/fix":
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/git/ref/tags/agent/workspace-00000000/fix":
 				auth.revoke()
 				w.WriteHeader(http.StatusNotFound)
 			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/rerun"):
@@ -1076,9 +1086,9 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 		var svc *Service
 		svc, auth = newTestService(t, srv.URL, nil, [2]string{"github:ci-rerun", "acme/widgets"})
 		_, err := svc.CIRerun(context.Background(), CIRerunInput{
-			SessionKey: "gws_test",
-			Repo:       "acme/widgets",
-			RunID:      55,
+			Identity: credservice.Identity{},
+			Repo:     "acme/widgets",
+			RunID:    55,
 		})
 		if !errors.Is(err, credservice.ErrAccessDenied) {
 			t.Fatalf("CIRerun err = %v, want ErrAccessDenied", err)
@@ -1104,9 +1114,9 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 			auth.revoke()
 		}()
 		_, err := svc.IssueView(context.Background(), IssueViewInput{
-			SessionKey: "gws_test",
-			Repo:       "acme/widgets",
-			Number:     1,
+			Identity: credservice.Identity{},
+			Repo:     "acme/widgets",
+			Number:   1,
 		})
 		if !errors.Is(err, credservice.ErrAccessDenied) {
 			t.Fatalf("IssueView err = %v, want ErrAccessDenied on auth.Done close", err)

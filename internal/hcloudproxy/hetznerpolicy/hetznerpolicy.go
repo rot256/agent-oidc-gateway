@@ -9,11 +9,11 @@
 // CatalogProjects, AuthorizeProject, AppendProjectPairs), the
 // HetznerAuthResult the proxy runtime receives, the /hcloud and /hetzner
 // proxy endpoint prefixes (CloudEndpoint, StorageEndpoint) that
-// credservice and docs render, and the capability and MCP capabilities
+// credservice and docs render, and the capability and capability
 // text descriptions of the configured projects. The hooks
 // that run under the credservice core lock must stay pure: no locks, no
 // I/O. It imports only the stdlib and the shared grantval and cfgval
-// leaves, never grants, config, credservice, mcpserver, statuspage, docs,
+// leaves, never grants, config, credservice, statuspage, docs,
 // idp or a backend runtime package, so the core can call it by name; the
 // policy proxy runtime lives in package hcloudproxy.
 package hetznerpolicy

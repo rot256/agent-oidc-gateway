@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -81,12 +80,6 @@ func CopySanitizedRequestHeaders(dst, src http.Header) {
 // CopySanitizedResponseHeaders copies non-hop-by-hop headers from src to dst.
 func CopySanitizedResponseHeaders(dst, src http.Header) {
 	copySanitizedResponseHeaders(dst, src)
-}
-
-// ExtractCandidateToken scans headers and query values for valid-length gwt_ tokens.
-// Returns the sole distinct token and distinct count (capped at 2).
-func ExtractCandidateToken(hdr http.Header, parsedQuery url.Values, rawQuery string) (string, int) {
-	return extractCandidateToken(hdr, parsedQuery, rawQuery)
 }
 
 // IsPartialResponse reports whether the upstream marks this response as partial.

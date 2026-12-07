@@ -508,7 +508,7 @@ func (r *ReloadIdentities) Reload(encryptedYAML []byte, opts LoadOptions) (*Conf
 }
 
 // BootstrapStatusPage holds the unencrypted fields needed to bind both the
-// UI listener and the agent MCP listener and to authenticate UI login while
+// UI listener and the agent HTTPS listener and to authenticate UI login while
 // the SOPS config is still locked (§5.6, §5.7, §10b, §12a).
 type BootstrapStatusPage struct {
 	Instance            string

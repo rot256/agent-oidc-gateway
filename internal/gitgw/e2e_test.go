@@ -7,7 +7,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -27,7 +26,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
@@ -36,10 +34,10 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/gitgw"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
-	"github.com/rot256/agent-oidc-gateway/internal/mcpserver"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/statuspage"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/statusform"
 )
@@ -423,19 +421,6 @@ func approveViaStatusUI(t *testing.T, client *http.Client, baseURL string, sessC
 	}
 }
 
-func decodeStructured[T any](t *testing.T, res *mcp.CallToolResult) T {
-	t.Helper()
-	b, err := json.Marshal(res.StructuredContent)
-	if err != nil {
-		t.Fatalf("marshal structured content: %v", err)
-	}
-	var out T
-	if err := json.Unmarshal(b, &out); err != nil {
-		t.Fatalf("unmarshal structured content: %v", err)
-	}
-	return out
-}
-
 func writeAgentSSHConfig(t *testing.T, sshAddr string, gwHostPub ssh.PublicKey, agentPrivPEM, agentCertAuth string) (sshConfigPath string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -523,8 +508,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 			"github":                   {Principals: []string{"user:approver-1"}},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access:      config.Duration(12 * time.Hour),
-			SessionIdle: config.Duration(30 * time.Minute),
+			Access: config.Duration(12 * time.Hour),
 		},
 		GitHub: githubpolicy.GitHubConfig{
 			Token:    "ghp_test_secret_token",
@@ -541,7 +525,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 
 	var widgetsID atomic.Int64
 	widgetsID.Store(githubrepo.ID("acme/widgets"))
-	svc, err := credservice.NewUnlocked(cfg, log, credservice.WithGitHubRepoResolver(func(ctx context.Context, slug string) (int64, error) {
+	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log, credservice.WithGitHubRepoResolver(func(ctx context.Context, slug string) (int64, error) {
 		if slug == "acme/widgets" {
 			return widgetsID.Load(), nil
 		}
@@ -551,11 +535,6 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		t.Fatalf("NewUnlocked: %v", err)
 	}
 	defer svc.Close()
-
-	mcpMux := http.NewServeMux()
-	mcpMux.Handle("/mcp", mcpserver.NewHTTPHandler(svc, log))
-	mcpTS := httptest.NewServer(mcpMux)
-	defer mcpTS.Close()
 
 	statusTS := httptest.NewServer(statuspage.NewHandler(svc, uiAuth, log, "gw1"))
 	defer statusTS.Close()
@@ -593,82 +572,29 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	mcpHTTP := &http.Client{
-		Transport: bearerRT{base: mcpTS.Client().Transport, token: testClientToken},
-	}
-	mcpClient := mcp.NewClient(&mcp.Implementation{Name: "test-agent", Version: "1.0.0"}, nil)
-	mcpSession, err := mcpClient.Connect(ctx, &mcp.StreamableClientTransport{
-		Endpoint:             mcpTS.URL + "/mcp",
-		HTTPClient:           mcpHTTP,
-		DisableStandaloneSSE: true,
-	}, nil)
-	if err != nil {
-		t.Fatalf("MCP Connect: %v", err)
-	}
-	defer mcpSession.Close()
-
 	httpClient := &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	uiCookie := signInStatusUI(t, httpClient, statusTS.URL, uiAuth)
 
-	requestAndApprove := func(sessionKey string, pairs []map[string]any) (string, string) {
-		args := map[string]any{"pairs": pairs}
-		if sessionKey != "" {
-			args["session_key"] = sessionKey
+	request, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token, "git")
+	identity, err := svc.Admit(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestAndApprove := func(pairs []credservice.PairInput) {
+		reqOut, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: pairs})
+		if err != nil || reqOut.Status != credservice.RequestPending {
+			t.Fatalf("request Git access: %v", err)
 		}
-		reqRes, err := mcpSession.CallTool(ctx, &mcp.CallToolParams{
-			Name:      "request_access",
-			Arguments: args,
-		})
-		if err != nil || reqRes.IsError {
-			t.Fatalf("request_access failed: err=%v res=%+v", err, reqRes)
-		}
-		reqOut := decodeStructured[mcpserver.RequestAccessOutput](t, reqRes)
-		if reqOut.RequestID == "" || reqOut.Status != "pending" {
-			t.Fatalf("unexpected request_access output: %+v", reqOut)
-		}
-		if sessionKey == "" {
-			sessionKey = reqOut.SessionKey
-		}
-
 		approveViaStatusUI(t, httpClient, statusTS.URL, uiCookie, reqOut.RequestID)
-
-		stRes, err := mcpSession.CallTool(ctx, &mcp.CallToolParams{
-			Name: "access_status",
-			Arguments: map[string]any{
-				"session_key": sessionKey,
-				"request":     reqOut.RequestID,
-			},
-		})
-		if err != nil || stRes.IsError {
-			t.Fatalf("access_status failed: err=%v res=%+v", err, stRes)
-		}
-		stOut := decodeStructured[mcpserver.AccessStatusOutput](t, stRes)
-		if stOut.Status != "approved" {
-			t.Fatalf("access_status = %q, want approved", stOut.Status)
-		}
-		return sessionKey, reqOut.RequestID
 	}
-
-	// Create a live session with an unrelated grant first so we can issue an SSH
-	// certificate and verify that cloning acme/widgets without github:read is refused.
-	sessionKey, _ := requestAndApprove("", []map[string]any{
-		{"permission": "github:issue", "target": "acme/widgets"},
-	})
-
+	requestAndApprove([]credservice.PairInput{{Permission: "github:issue", Target: "acme/widgets"}})
 	agentPrivPEM, agentPubAuth := generateEd25519KeyPair(t)
-	certRes, err := mcpSession.CallTool(ctx, &mcp.CallToolParams{
-		Name: "ssh_certificate",
-		Arguments: map[string]any{
-			"session_key": sessionKey,
-			"public_key":  agentPubAuth,
-		},
-	})
-	if err != nil || certRes.IsError {
-		t.Fatalf("ssh_certificate failed: err=%v res=%+v", err, certRes)
+	certOut, err := svc.IssueSSHCertificate(ctx, identity, agentPubAuth)
+	if err != nil {
+		t.Fatal(err)
 	}
-	certOut := decodeStructured[sshpolicy.SSHCertificateOutput](t, certRes)
 	parsedCertPub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(certOut.Certificate))
 	if err != nil {
 		t.Fatalf("parse cert: %v", err)
@@ -699,8 +625,8 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 	})
 
 	// Grant github:read on acme/widgets.
-	requestAndApprove(sessionKey, []map[string]any{
-		{"permission": "github:read", "target": "acme/widgets"},
+	requestAndApprove([]credservice.PairInput{
+		{Permission: "github:read", Target: "acme/widgets"},
 	})
 
 	// 2. Clone with github:read grant works, and mirror config is hardened.
@@ -775,8 +701,8 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 	})
 
 	// Grant github:write on acme/widgets.
-	requestAndApprove(sessionKey, []map[string]any{
-		{"permission": "github:write", "target": "acme/widgets"},
+	requestAndApprove([]credservice.PairInput{
+		{Permission: "github:write", Target: "acme/widgets"},
 	})
 
 	t.Run("protected_push_is_audited_and_leaves_upstream_unchanged", func(t *testing.T) {
@@ -1059,8 +985,8 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		defer badSSHSrv.Close()
 
 		// Re-grant github:read so auth passes and upstream host key check is reached.
-		requestAndApprove(sessionKey, []map[string]any{
-			{"permission": "github:read", "target": "acme/widgets"},
+		requestAndApprove([]credservice.PairInput{
+			{Permission: "github:read", Target: "acme/widgets"},
 		})
 
 		badCfgPath := writeAgentSSHConfig(t, badLn.Addr().String(), badSSHSrv.HostPublicKey(), agentPrivPEM, certOut.Certificate)
@@ -1098,7 +1024,6 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		gwCAPrivPEM,
 		upstream.privateKey,
 		agentPrivPEM,
-		sessionKey,
 		testClientToken,
 		"ghp_test_secret_token",
 	} {
@@ -1106,19 +1031,4 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 			t.Errorf("audit log leaked secret material")
 		}
 	}
-}
-
-type bearerRT struct {
-	base  http.RoundTripper
-	token string
-}
-
-func (b bearerRT) RoundTrip(r *http.Request) (*http.Response, error) {
-	clone := r.Clone(r.Context())
-	clone.Header.Set("Authorization", "Bearer "+b.token)
-	base := b.base
-	if base == nil {
-		base = http.DefaultTransport
-	}
-	return base.RoundTrip(clone)
 }

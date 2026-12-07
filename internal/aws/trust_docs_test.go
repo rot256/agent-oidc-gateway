@@ -14,8 +14,8 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 )
 
-// These tests pin the claims in agent.md about trusting a private gateway CA
-// for the pinned Go SDK: AWS_CA_BUNDLE does not apply to the container
+// These tests verify how the Go SDK trusts a private gateway CA
+// for container credentials. AWS_CA_BUNDLE does not apply to the container
 // credentials fetch and that a credential_process that calls curl --cacert
 // works, with environment keys outranking the profile.
 
@@ -40,7 +40,7 @@ func TestTrustChild(t *testing.T) {
 func credentialsServer(t *testing.T) (url, caPath string) {
 	t.Helper()
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "gwt_test_token" {
+		if r.Header.Get("Authorization") != "fixture-aws-token" {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
@@ -67,7 +67,7 @@ func runTrustChild(t *testing.T, env ...string) string {
 
 func TestGoSDKContainerCredentialsTrust(t *testing.T) {
 	url, ca := credentialsServer(t)
-	container := []string{"AWS_CONTAINER_CREDENTIALS_FULL_URI=" + url, "AWS_CONTAINER_AUTHORIZATION_TOKEN=gwt_test_token"}
+	container := []string{"AWS_CONTAINER_CREDENTIALS_FULL_URI=" + url, "AWS_CONTAINER_AUTHORIZATION_TOKEN=fixture-aws-token"}
 
 	if out := runTrustChild(t, append(container, "AWS_CA_BUNDLE="+ca)...); !strings.Contains(out, "unknown authority") {
 		t.Errorf("AWS_CA_BUNDLE alone unexpectedly worked or failed differently (docs say it does not apply):\n%s", out)
@@ -86,10 +86,10 @@ func TestGoSDKCredentialProcessWithCurlCACert(t *testing.T) {
 	url, ca := credentialsServer(t)
 	dir := t.TempDir()
 	header := filepath.Join(dir, "aws-header")
-	if err := os.WriteFile(header, []byte("Authorization: gwt_test_token\n"), 0o600); err != nil {
+	if err := os.WriteFile(header, []byte("Authorization: fixture-aws-token\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Same script and config as in agent.md, with the placeholders filled.
+	// Fetch credentials with a process that pins the test server CA.
 	script := "#!/bin/bash\nset -euo pipefail\ncurl -fsS --cacert '" + ca + "' -H @" + header + " '" + url + "' \\\n" +
 		"  | jq '{Version: 1, AccessKeyId, SecretAccessKey, SessionToken: .Token, Expiration}'\n"
 	scriptPath := filepath.Join(dir, "aws-creds.sh")
@@ -102,7 +102,7 @@ func TestGoSDKCredentialProcessWithCurlCACert(t *testing.T) {
 	}
 	out := runTrustChild(t, "AWS_CONFIG_FILE="+cfgPath, "AWS_PROFILE=gateway",
 		"AWS_ACCESS_KEY_ID=competing", "AWS_SECRET_ACCESS_KEY=competing") // set below, then check precedence
-	// Environment access keys win over a profile: this is why agent.md says to unset them.
+	// Environment access keys take precedence over a credentials profile.
 	if !strings.Contains(out, "RETRIEVED competing") {
 		t.Errorf("environment keys should take precedence over the profile (docs say to unset them):\n%s", out)
 	}

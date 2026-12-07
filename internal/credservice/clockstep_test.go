@@ -1,7 +1,6 @@
 package credservice
 
 import (
-	"context"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -22,29 +21,16 @@ func TestTimingRequestExpiryClockStepBack(t *testing.T) {
 		clock := func() time.Time { return time.Now().Add(time.Duration(skew.Load())) }
 		mgr := newTimingManager(t, testConfig(), WithClock(clock))
 		defer mgr.Close()
-		ctx := context.Background()
 
+		identity := newTestIdentity(t, mgr)
 		t0 := time.Now()
-		r := timingRequest(t, mgr, "", "", nil)
+		r := timingRequest(t, mgr, identity, "", nil)
 		expiresAt := t0.Add(requestExpiryDuration)
 		if !r.ExpiresAt.Equal(expiresAt) {
 			t.Fatalf("request ExpiresAt = %v, want %v", r.ExpiresAt, expiresAt)
 		}
 
 		sleepUntil(t, t0.Add(requestExpiryDuration-time.Minute))
-		type pollResult struct {
-			res *AccessStatusResult
-			err error
-			at  time.Time
-		}
-		polled := make(chan pollResult, 1)
-		go func() {
-			res, err := mgr.AccessStatus(ctx, AccessStatusInput{
-				SessionKey: r.SessionKey, RequestID: r.RequestID, WaitSeconds: 300,
-			})
-			polled <- pollResult{res, err, clock()}
-		}()
-		synctest.Wait()
 
 		// The wall clock steps back; from now on the gateway sees
 		// bubble time minus step.
@@ -60,26 +46,10 @@ func TestTimingRequestExpiryClockStepBack(t *testing.T) {
 		if st, _ := pendingState(t, mgr, r.RequestID); st != RequestPending {
 			t.Fatalf("request state %q one tick before its wall-clock expiry", st)
 		}
-		select {
-		case p := <-polled:
-			t.Fatalf("long-poll returned before expiry: %+v err=%v", p.res, p.err)
-		default:
-		}
 
 		sleepUntil(t, t0.Add(requestExpiryDuration+step))
 		if st, _ := pendingState(t, mgr, r.RequestID); st != RequestExpired {
 			t.Fatalf("request state %q at its wall-clock expiresAt, want expired", st)
-		}
-		select {
-		case p := <-polled:
-			if p.err != nil || p.res.Status != RequestExpired {
-				t.Fatalf("long-poll result = %+v err=%v, want expired", p.res, p.err)
-			}
-			if !p.at.Equal(expiresAt) {
-				t.Fatalf("long-poll returned at wall %v, want %v", p.at, expiresAt)
-			}
-		default:
-			t.Fatal("long-poll not woken at the request's wall-clock expiry")
 		}
 	})
 }

@@ -19,6 +19,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
@@ -267,7 +269,7 @@ func (c *concHarness) sessionCount() int {
 func newConcService(t *testing.T) (*credservice.Manager, *auditlog.Logger) {
 	t.Helper()
 	log := auditlog.New(io.Discard, 4096)
-	svc, err := credservice.NewUnlocked(testStatusConfig(), log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
+	svc, err := credservice.NewUnlocked(enrolled.Config(t, testStatusConfig(), time.Now()), log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatalf("NewUnlocked: %v", err)
 	}
@@ -275,9 +277,9 @@ func newConcService(t *testing.T) (*credservice.Manager, *auditlog.Logger) {
 	return svc, log
 }
 
-func newPendingRequest(t *testing.T, svc credservice.Service) *credservice.RequestAccessResult {
+func newPendingRequest(t *testing.T, svc *credservice.Manager) *credservice.RequestAccessResult {
 	t.Helper()
-	res, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
+	res, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{Identity: newUIIdentity(t, svc),
 		Pairs: []credservice.PairInput{{Permission: "github:read", Target: "example/test-repo"}},
 	})
 	if err != nil {
@@ -883,21 +885,19 @@ func TestConcurrencyRevokeAllRacesApprovals(t *testing.T) {
 			t.Fatalf("round %d: %d sessions survived revoke-all", round, len(snap.Sessions))
 		}
 		for i := range reqs {
-			// 200: approved and rendered before revoke-all. 404: revoke-all
-			// dropped the request first, or between the approval and the
-			// page render (so a 404 may still follow a real approval).
+			// A terminal request retained after revoke-all can no longer be approved.
 			n := countAudit(log, "grant_approved", reqs[i].RequestID)
 			switch codes[i] {
 			case http.StatusOK:
 				if n != 1 {
 					t.Fatalf("round %d: approve #%d = 200 but grant_approved logged %d times", round, i, n)
 				}
-			case http.StatusNotFound:
+			case http.StatusBadRequest, http.StatusNotFound:
 				if n > 1 {
 					t.Fatalf("round %d: approve #%d: grant_approved logged %d times", round, i, n)
 				}
 			default:
-				t.Fatalf("round %d: approve #%d = %d, want 200 or 404", round, i, codes[i])
+				t.Fatalf("round %d: approve #%d = %d, want 200, 400, or 404", round, i, codes[i])
 			}
 			if _, err := svc.AuthorizeSession(ctx, reqs[i].SessionID, reqs[i].Pairs[0]); err == nil {
 				t.Fatalf("round %d: agent %d authorized after revoke-all", round, i)
@@ -1060,7 +1060,7 @@ func TestConcurrencyNoGoroutineLeakAfterShutdown(t *testing.T) {
 	baseline := settledGoroutineCount()
 
 	log := auditlog.New(io.Discard, 512)
-	svc, err := credservice.NewUnlocked(testStatusConfig(), log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
+	svc, err := credservice.NewUnlocked(enrolled.Config(t, testStatusConfig(), time.Now()), log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatal(err)
 	}

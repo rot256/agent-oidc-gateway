@@ -35,21 +35,6 @@ const (
 	accountLevel = "com.cloudflare.api.account"
 )
 
-// StartManager starts token management for a configured gateway.
-func StartManager(cfg *Config, instance string, log *auditlog.Logger, opts ...Option) *Manager {
-	if cfg == nil {
-		return nil
-	}
-	opts = append([]Option{WithInstance(instance)}, opts...)
-	m, err := New(cfg, log, opts...)
-	if err != nil {
-		log.Error("cloudflare_disabled", "error", err.Error())
-		return nil
-	}
-	m.Start()
-	return m
-}
-
 // Option customizes a Manager.
 type Option func(*Manager)
 

@@ -16,6 +16,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -28,6 +29,7 @@ type testHarness struct {
 	t      *testing.T
 	api    *fakeHetznerAPI
 	svc    *credservice.Manager
+	auth   *testAuthorizer
 	proxy  *Handler
 	logBuf *bytes.Buffer
 }
@@ -140,8 +142,7 @@ func newTestHarnessWithConfig(t *testing.T, stagingAgentLabelKeys []string, adju
 			"all-tokens":               {None: true},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access:      config.Duration(1 * time.Hour),
-			SessionIdle: config.Duration(30 * time.Minute),
+			Access: config.Duration(1 * time.Hour),
 		},
 		Hetzner: hetznerpolicy.HetznerConfig{
 			Projects: map[string]hetznerpolicy.HetznerProjectConfig{
@@ -164,13 +165,14 @@ func newTestHarnessWithConfig(t *testing.T, stagingAgentLabelKeys []string, adju
 
 	var logBuf bytes.Buffer
 	log := auditlog.New(&logBuf, 500)
-	svc, err := credservice.NewUnlocked(cfg, log, opts...)
+	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log, opts...)
 	if err != nil {
 		t.Fatalf("NewUnlocked: %v", err)
 	}
 	t.Cleanup(func() { _ = svc.Close() })
 
-	proxy := NewHandler(svc, log,
+	auth := &testAuthorizer{svc: svc}
+	proxy := NewHandler(auth, testTokenFormat, log,
 		WithCloudBaseURL(api.cloudBaseURL()),
 		WithHetznerBaseURL(api.hetznerBaseURL()),
 		WithUpstreamCA(api.caPEM),
@@ -181,6 +183,7 @@ func newTestHarnessWithConfig(t *testing.T, stagingAgentLabelKeys []string, adju
 		t:      t,
 		api:    api,
 		svc:    svc,
+		auth:   auth,
 		proxy:  proxy,
 		logBuf: &logBuf,
 	}
@@ -188,17 +191,18 @@ func newTestHarnessWithConfig(t *testing.T, stagingAgentLabelKeys []string, adju
 
 func (h *testHarness) grantToken(pairs ...credservice.PairInput) (token, sessionID, grantID string) {
 	h.t.Helper()
+	identity := h.auth.admit(h.t)
 	res, err := h.svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
-		Client: "test-agent",
-		Pairs:  pairs,
+		Identity: identity,
+		Pairs:    pairs,
 	})
 	if err != nil {
 		h.t.Fatalf("RequestAccess(%+v): %v", pairs, err)
 	}
-	if !res.GrantedImmediately || len(res.Tokens) == 0 {
-		h.t.Fatalf("expected immediate grant with token, got %+v", res)
+	if !res.GrantedImmediately {
+		h.t.Fatalf("expected immediate grant, got %+v", res)
 	}
-	return res.Tokens[0].Token, res.SessionID, res.GrantID
+	return h.auth.bind(identity, pairs[0]), res.SessionID, res.GrantID
 }
 
 func (h *testHarness) do(method, path, token, body string) *httptest.ResponseRecorder {
@@ -649,7 +653,21 @@ func TestUnknownRoutesDuplicateJSONAndProjectIsolation(t *testing.T) {
 
 func TestRevocationMidRequest(t *testing.T) {
 	h := newTestHarness(t)
-	tok, sessID, grantID := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"})
+	identity := h.auth.admit(t)
+	ctx := t.Context()
+	projectPair := credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"}
+	project, err := h.svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: []credservice.PairInput{projectPair}})
+	if err != nil || !project.GrantedImmediately {
+		t.Fatalf("project grant: %+v, %v", project, err)
+	}
+	unrelated, err := h.svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: []credservice.PairInput{
+		{Permission: "token:use", Target: "other-api@https://api.example.com"},
+	}})
+	if err != nil || !unrelated.GrantedImmediately || unrelated.SessionID != project.SessionID {
+		t.Fatalf("unrelated grant: %+v, %v", unrelated, err)
+	}
+	tok := h.auth.bind(identity, projectPair)
+	sessID, grantID := project.SessionID, project.GrantID
 
 	// Block on the pre-flight GET /servers/10 until we revoke the grant;
 	// verify the POST /servers/10/actions/poweroff NEVER reaches upstream.
@@ -686,6 +704,10 @@ func TestRevocationMidRequest(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("revoked mid-request did not cancel promptly")
+	}
+
+	if _, live := h.svc.SessionLive(sessID); !live {
+		t.Fatal("unrelated grant should keep the authority slot live")
 	}
 
 	if writes := h.api.nonPreflightRequests(); len(writes) != 0 {

@@ -182,7 +182,7 @@ func provisionPocketID(t *testing.T, pki *e2ePKI, backendHTTP, proxyAddr, apiKey
 }
 
 // signInViaPocketID completes gateway /login -> Pocket ID WebAuthn passkey -> /login/callback.
-func signInViaPocketID(t *testing.T, ctx context.Context, startURL, uiBaseURL string) {
+func signInViaPocketID(t *testing.T, ctx context.Context, startURL, uiBaseURL string, allowed bool) {
 	t.Helper()
 	if err := chromedp.Do(ctx, chromedp.Navigate(startURL)); err != nil {
 		t.Fatalf("navigate %s: %v", startURL, err)
@@ -194,8 +194,14 @@ func signInViaPocketID(t *testing.T, ctx context.Context, startURL, uiBaseURL st
 	deadline := time.Now().Add(25 * time.Second)
 	for time.Now().Before(deadline) {
 		loc, _ := chromedp.Run(ctx, chromedp.Location())
-		if strings.HasPrefix(loc, uiBaseURL) && !strings.Contains(loc, "/login") {
+		if allowed && strings.HasPrefix(loc, uiBaseURL) && !strings.Contains(loc, "/login") {
 			return
+		}
+		if !allowed && strings.HasPrefix(loc, uiBaseURL+"/login/callback") {
+			body, _ := chromedp.Run(ctx, chromedp.Text(chromedp.CSS("body")))
+			if strings.Contains(body, "not authorized") {
+				return
+			}
 		}
 		if !strings.HasPrefix(loc, uiBaseURL) {
 			if clickButtonByText(ctx, "Sign in") == nil ||
@@ -367,8 +373,4 @@ func signInViaKeycloak(t *testing.T, ctx context.Context, startURL, uiBaseURL, u
 	}
 	loc, _ := chromedp.Run(ctx, chromedp.Location())
 	t.Fatalf("Keycloak login did not return to %s (last=%q)", uiBaseURL, loc)
-}
-
-func fmtPort(port int) string {
-	return fmt.Sprintf("127.0.0.1:%d", port)
 }

@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
@@ -358,8 +360,7 @@ func TestApprovePageAWSAgentSourceIPDigestEnforcement(t *testing.T) {
 	cfg := &config.Config{
 		Instance: "test",
 		Lifetimes: config.LifetimesConfig{
-			Access:      config.Duration(time.Hour),
-			SessionIdle: config.Duration(time.Hour),
+			Access: config.Duration(time.Hour),
 		},
 		AWS: aws.Config{
 			Region: "us-east-1",
@@ -381,13 +382,13 @@ func TestApprovePageAWSAgentSourceIPDigestEnforcement(t *testing.T) {
 			"other": {Principals: []string{"user:viewer-only"}},
 		},
 	}
-	svc, err := credservice.NewUnlocked(cfg, auditlog.New(io.Discard, 20))
+	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), auditlog.New(io.Discard, 20))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer svc.Close()
 
-	req, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{
+	req, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{Identity: newUIIdentity(t, svc),
 		Pairs: []credservice.PairInput{{Permission: aws.Permission, Target: "role", SourceIP: "93.184.216.34"}},
 	})
 	if err != nil {

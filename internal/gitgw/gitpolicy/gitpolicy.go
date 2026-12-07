@@ -5,7 +5,7 @@
 // and push with the github:read and github:write permissions, which belong
 // to package githubpolicy together with the upstream SSH key and host keys
 // of the `github` configuration. It imports only the shared cfgval leaf,
-// never grants, config, credservice, mcpserver, statuspage, docs, idp or a
+// never grants, config, credservice, statuspage, docs, idp or a
 // backend runtime package, so the core can call it by name; the git
 // handler, mirrors, hooks and upstream runtime live in package gitgw.
 package gitpolicy

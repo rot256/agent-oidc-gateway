@@ -82,8 +82,17 @@ type Config struct {
 // Server serves direct SSH connections for authorized box bastion channels
 // (exec and sftp only), commit signing (`sign@`, exec `sign` only), and
 // `git@` exec channels when a GitHandler is configured.
+// Authority supplies the grant checks used by the SSH transport.
+type Authority interface {
+	SessionLive(string) (<-chan struct{}, bool)
+	AuthorizeSession(context.Context, string, grants.Pair) (*credservice.AuthorizationResult, error)
+	BoxCredentials(string, string) (*sshpolicy.BoxCredentials, error)
+	SigningPublicKey() string
+	SignCommit(context.Context, string, []byte) (*credservice.SignCommitResult, error)
+}
+
 type Server struct {
-	svc              credservice.Service
+	svc              Authority
 	gitHandler       GitHandler
 	log              *auditlog.Logger
 	now              func() time.Time
@@ -107,7 +116,7 @@ type Server struct {
 }
 
 // NewServer constructs a direct SSH server backed by svc.
-func NewServer(cfg Config, svc credservice.Service, log *auditlog.Logger) (*Server, error) {
+func NewServer(cfg Config, svc Authority, log *auditlog.Logger) (*Server, error) {
 	if svc == nil {
 		return nil, errors.New("sshgw: credential service is required")
 	}

@@ -19,8 +19,7 @@ import (
 // operator sets them explicitly. None of them is a secret, and none is needed
 // for the gateway to run.
 type AgentConfig struct {
-	// HTTPSOrigin is the https://host[:port] origin agents use for /mcp,
-	// /fwd/..., /hcloud/..., /hetzner/... and /aws/creds/<template>.
+	// HTTPSOrigin is the canonical https://host[:port] origin for enrollment.
 	HTTPSOrigin string `yaml:"https_origin,omitempty"`
 	// SSHHost is the host name or IP address agents use for the direct SSH
 	// listener. It requires the ssh section.
@@ -33,9 +32,6 @@ type AgentConfig struct {
 	// known_hosts file that pins the gateway's SSH host key. It requires the
 	// ssh section.
 	KnownHostsPath string `yaml:"known_hosts_path,omitempty"`
-	// CACertPath is the absolute path, on the agent machine, of the CA
-	// certificate PEM that signs the gateway's agent listener certificate.
-	CACertPath string `yaml:"ca_cert_path,omitempty"`
 }
 
 // AgentPort is a TCP port from the configuration. Zero means "not set"; the
@@ -189,8 +185,5 @@ func (a AgentConfig) Validate(sshConfigured bool) error {
 	if a.KnownHostsPath != "" && !sshConfigured {
 		return fmt.Errorf("config: agent.known_hosts_path requires the ssh section")
 	}
-	if err := validateAgentPath("agent.known_hosts_path", a.KnownHostsPath); err != nil {
-		return err
-	}
-	return validateAgentPath("agent.ca_cert_path", a.CACertPath)
+	return validateAgentPath("agent.known_hosts_path", a.KnownHostsPath)
 }

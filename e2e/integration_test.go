@@ -3,523 +3,463 @@
 package e2e_test
 
 import (
-	"context"
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/http/httptrace"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
-	"github.com/chromedp/chromedp"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"go.yaml.in/yaml/v3"
-
+	"github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/mcpserver"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
+	"github.com/rot256/agent-oidc-gateway/internal/enroll"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
+	"golang.org/x/net/html"
 )
 
-const (
-	integrationRepo = "example/widgets"
-	clientOne       = "gwc_integration_one_0123456789abcdef"
-	clientTwo       = "gwc_integration_two_0123456789abcdef"
-)
+const lifecyclePassphrase = "e2e-sym-enrollment-passphrase"
 
-type integration struct {
-	ctx              context.Context
-	pki              *e2ePKI
-	pocket           *pocketIDSetup
-	agentAddr, uiURL string
-	proxy            *integrationProxy
-	ssh              *integrationSSH
-	git              *integrationGit
-	private, logOnly []string
-	scenarios        []integrationScenario
-	responses        syncBuffer
+type lifecycle struct {
+	pki                   *e2ePKI
+	uiOrigin, agentOrigin string
 }
 
-type integrationSession struct {
-	client  *mcp.ClientSession
-	key, id string
-	token   string
-	ssh     *agentSSH
+func newLifecycle(t *testing.T, pki *e2ePKI) lifecycle {
+	t.Helper()
+	return lifecycle{
+		pki:         pki,
+		uiOrigin:    fmt.Sprintf("https://localhost:%d", reserveTCPPort(t)),
+		agentOrigin: fmt.Sprintf("https://127.0.0.1:%d", reserveTCPPort(t)),
+	}
 }
 
-// A backend supplies its operator configuration, the permissions to exercise
-// in the mixed request, and the same probe for live and revoked grants.
-type integrationScenario struct {
-	config              map[string]any
-	automatic, approval []mcpserver.PairArg
-	probe               func(*testing.T, *integrationSession, bool)
-	browserApproval     []mcpserver.PairArg
-	exercise            func(*testing.T, *mcp.ClientSession, *mcp.ClientSession)
-	whileRestartLocked  func(*testing.T)
-	afterRestartUnlock  func(*testing.T)
+func (f lifecycle) yaml(issuer, clientID, groupsScope, acl, unlock string, ca *config.AgentIdentityConfig, bearer, cutoff string) string {
+	extra := ""
+	if cutoff != "" {
+		extra = fmt.Sprintf("    identities_not_before: %q\n", cutoff)
+	}
+	return fmt.Sprintf(`instance: enroll-e2e
+listen: {addr: %q, cert: %q, key: %q}
+status_page: {addr: %q, cert: %q, key: %q, base_url: %q}
+agent: {https_origin: %q}
+lifetimes: {access: 1h}
+github:
+  token: ghp_enrollment_fixture
+  ssh_key: enrollment-fixture
+  identity: {name: Fixture Owner, email: owner@example.com}
+idp:
+  issuer: %q
+  client_id: %q
+  groups_claim: groups
+  groups_scope: %q
+  username_claim: preferred_username
+  username_claim_unique: true
+access:
+  "gateway:sessions": [%q]
+  "gateway:revoke": [%q]
+clients:
+  test-agent:
+    token_hash: %q
+%s`, strings.TrimPrefix(f.agentOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn,
+		strings.TrimPrefix(f.uiOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn, f.uiOrigin, f.agentOrigin,
+		issuer, clientID, groupsScope, acl, acl, config.HashClientToken(bearer), extra) + unlock + enrolled.YAML(ca)
 }
 
-var integrationScenarios = []func(*testing.T, *integration) integrationScenario{
-	configureIntegrationProxy,
-	configureIntegrationSSH,
-	configureIntegrationGitHub,
-	configureIntegrationAWS,
-	configureIntegrationCloudflare,
-	configureIntegrationHetzner,
+func (f lifecycle) wait(t *testing.T) {
+	t.Helper()
+	waitForTLSListener(t, f.pki, strings.TrimPrefix(f.uiOrigin, "https://"), "localhost")
+	waitForTLSListener(t, f.pki, strings.TrimPrefix(f.agentOrigin, "https://"), "localhost")
+}
+
+func (f lifecycle) agent(t *testing.T, cert *tls.Certificate) *http.Client {
+	t.Helper()
+	origin, err := tlsutil.CanonicalizeOrigin(f.agentOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pins, err := tlsutil.LoadPinnedServerCerts(f.pki.leafCertFn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := tlsutil.PinnedGatewayTLSConfig(origin, pins, tlsutil.PinnedTLSOptions{ClientCert: cert})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cert != nil {
+		// Force presentation even after issuer retirement, to test TLS rejection.
+		cfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return cert, nil }
+	}
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: cfg}, Timeout: 5 * time.Second}
+	t.Cleanup(client.CloseIdleConnections)
+	return client
+}
+
+func (f lifecycle) post(t *testing.T, c *http.Client, route, bearer string, body any) (*http.Response, []byte, error) {
+	t.Helper()
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, f.agentOrigin+route, bytes.NewReader(encoded))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp, raw, nil
+}
+
+func (f lifecycle) expect(t *testing.T, c *http.Client, route, bearer string, body any, status int, out any) *http.Response {
+	t.Helper()
+	resp, wire, err := f.post(t, c, route, bearer, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != status || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("%s received status %d and cache policy %q, wanted %d and no-store", route, resp.StatusCode, resp.Header.Get("Cache-Control"), status)
+	}
+	if out != nil {
+		if err := json.Unmarshal(wire, out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return resp
+}
+
+func (f lifecycle) enroll(t *testing.T, bootstrap *http.Client, bearer string) (enroll.EnrollResponse, *tls.Certificate) {
+	t.Helper()
+	key, csr := enrolled.CSR(t)
+	var issued enroll.EnrollResponse
+	resp := f.expect(t, bootstrap, enroll.RouteEnroll, bearer, enroll.EnrollRequest{Origin: f.agentOrigin, Slug: "workspace", CSR: csr}, http.StatusOK, &issued)
+	if resp.TLS.Version != tls.VersionTLS13 || resp.TLS.CurveID != tls.X25519MLKEM768 || resp.TLS.DidResume {
+		t.Fatal("unexpected enrollment TLS profile")
+	}
+	leaf := enrolled.Certificate(t, issued.Certificate)
+	return issued, &tls.Certificate{Certificate: [][]byte{leaf.Raw}, PrivateKey: key, Leaf: leaf}
 }
 
 func TestIntegration(t *testing.T) {
-	if os.Getenv("GATEWAY_INTEGRATION") != "1" {
-		t.Skip("set GATEWAY_INTEGRATION=1 with the integration job's fixtures")
+	pki := newE2EPKI(t, t.TempDir())
+	f := newLifecycle(t, pki)
+	issuer := integrationIssuer(t, pki)
+	bin := buildGatewayBinary(t, "-race")
+	ca := enrolled.Namespace(t, time.Now())
+	ca.MaxIdentityAge = config.Duration(24 * time.Hour)
+	token := enrolled.Token
+	symRecipient := testSymRecipient
+	plain := func(identity *config.AgentIdentityConfig, bearer, cutoff string) string {
+		return f.yaml(issuer, "gateway-enrollment", "groups", "idp:ops", "unlock: [\"idp:ops\"]\n", identity, bearer, cutoff)
 	}
-	workDir := t.TempDir()
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
-	defer cancel()
-	f := &integration{
-		ctx: ctx, pki: newE2EPKI(t, workDir),
-		agentAddr: fmtPort(reserveTCPPort(t)),
-		uiURL:     fmt.Sprintf("https://localhost:%d", reserveTCPPort(t)),
-	}
-	uiAddr := "127.0.0.1:" + strings.TrimPrefix(f.uiURL, "https://localhost:")
-	apiKey := integrationEnv(t, "E2E_POCKETID_API_KEY")
-	passphrase := "integration-unlock-passphrase-0123456789"
-	identity := agekey.NewHybrid(t)
-	tlsKey, err := os.ReadFile(f.pki.leafKeyFn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.private = []string{apiKey, passphrase, identity.String(), string(tlsKey), clientOne, clientTwo}
-	for _, configure := range integrationScenarios {
-		f.scenarios = append(f.scenarios, configure(t, f))
-	}
-
-	bin := buildGatewayBinary(t, "-tags", "gateway_integration")
-	f.pocket = provisionPocketID(t, f.pki, integrationEnv(t, "E2E_POCKETID_URL"),
-		"127.0.0.1:"+integrationEnv(t, "E2E_POCKETID_PROXY_PORT"), apiKey, []string{f.uiURL + "/login/callback"})
-
-	cfg := map[string]any{
-		"instance":    "integration",
-		"listen":      config.ListenConfig{Addr: f.agentAddr, Cert: f.pki.leafCertFn, Key: f.pki.leafKeyFn},
-		"status_page": config.StatusPageConfig{Addr: uiAddr, BaseURL: f.uiURL, Cert: f.pki.leafCertFn, Key: f.pki.leafKeyFn},
-		"idp": config.IDPConfig{
-			Issuer: f.pocket.issuerURL, ClientID: f.pocket.clientID,
-			GroupsClaim: "groups", GroupsScope: "groups",
-			UsernameClaim: "preferred_username", UsernameClaimUnique: true,
-		},
-		"clients": map[string]config.ClientConfig{
-			"first":  {TokenHash: config.HashClientToken(clientOne)},
-			"second": {TokenHash: config.HashClientToken(clientTwo)},
-		},
-		"unlock":       []string{"idp:ops"},
-		"age_identity": agekey.ArmorWithPassphrase(t, identity.String(), passphrase),
-		"access": map[string]any{
-			"gateway:sessions": []string{"user:alice", "user:bob"},
-			"gateway:revoke":   []string{"user:alice"},
-			"automatic":        "none", "secondary": "none", "interactive": []string{"idp:ops"},
-		},
-		"lifetimes": map[string]string{"access": "90s", "session_idle": "5m"},
-	}
-	automatic, approval := f.pairs()
-	groups := map[string][]string{
-		"automatic":   integrationRules(automatic),
-		"interactive": integrationRules(approval),
-		"secondary":   {"token:use secondary"},
-	}
-	for _, scenario := range f.scenarios {
-		groups["interactive"] = append(groups["interactive"], integrationRules(scenario.browserApproval)...)
-		for key, value := range scenario.config {
-			cfg[key] = value
-		}
-	}
-	cfg["credential_groups"] = groups
-	recipients := []string{identity.Recipient().String()}
-	encrypt := func(t *testing.T) []byte {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "gateway.yaml")
+	write := func(source string) {
 		t.Helper()
-		plain, err := yaml.Marshal(cfg)
-		if err != nil {
-			t.Fatalf("marshal integration configuration: %v", err)
-		}
-		return encryptSOPSFields(t, plain, recipients, nil,
-			"^(clients|ssh|github|signing|boxes|secrets|aws|cloudflare|hetzner)$")
-	}
-	cfgPath := filepath.Join(workDir, "gateway.sops.yaml")
-	writeIntegrationFile(t, cfgPath, encrypt(t))
-	args := []string{"-config", cfgPath, "-allowed-recipients", strings.Join(recipients, ","),
-		"-data-dir", filepath.Join(workDir, "state")}
-	logSecrets := append(append([]string{}, f.private...), f.logOnly...)
-	start := func(name string) *gatewayProc {
-		proc := runGatewayProcess(t, bin, f.pki, args, logSecrets, name)
-		t.Cleanup(func() {
-			proc.stop()
-			f.checkLeaks(t, "gateway "+name, proc.logs.String(), f.private)
-			f.checkLeaks(t, "gateway "+name, proc.logs.String(), f.logOnly)
-		})
-		waitForTLSListener(t, f.pki, uiAddr, "localhost")
-		waitForTLSListener(t, f.pki, f.agentAddr, "gateway.internal")
-		return proc
-	}
-	t.Cleanup(func() { f.checkLeaks(t, "agent responses", f.responses.String(), f.private) })
-	proc := start("gateway-initial")
-	f.checkLocked(t)
-	f.unlock(t, passphrase)
-
-	first := f.connect(t, clientOne)
-	second := f.connect(t, clientTwo)
-	t.Run("reload a secret after UI passphrase unlock", func(t *testing.T) {
-		grant := integrationTool[mcpserver.RequestAccessOutput](t, f, first, "request_access", mcpserver.RequestAccessArgs{
-			Pairs: []mcpserver.PairArg{f.proxy.pair("secondary")},
-		})
-		if !grant.GrantedImmediately || len(grant.Tokens) != 1 {
-			t.Fatal("expected an auto-approved forwarding token")
-		}
-		session := &integrationSession{client: first, key: grant.SessionKey, token: grant.Tokens[0].Token}
-		before := f.proxy.forward(t, f, "secondary", session.token, http.MethodGet, "/v1/models")
-		if body := f.readResponse(t, before); before.StatusCode != http.StatusOK || !strings.Contains(body, "fixture-model") {
-			t.Fatalf("forward before rotation returned HTTP %d", before.StatusCode)
-		}
-		replacement := f.proxy.secrets["secondary"]
-		replacement.Value = rotatedSecondarySecret
-		f.proxy.secrets["secondary"] = replacement
-		next := cfgPath + ".next"
-		writeIntegrationFile(t, next, encrypt(t))
-		if err := os.Rename(next, cfgPath); err != nil {
+		if _, err := config.ParseStrict([]byte(source)); err != nil {
 			t.Fatal(err)
 		}
-		f.proxy.rotated.Store(true)
-		deadline := time.Now().Add(5 * time.Second)
-		for {
-			resp := f.proxy.forward(t, f, "secondary", session.token, http.MethodGet, "/v1/models")
-			body := f.readResponse(t, resp)
-			if resp.StatusCode == http.StatusOK && strings.Contains(body, "fixture-model") {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("existing grant did not forward with the new secret, last HTTP status %d", resp.StatusCode)
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-		f.release(t, session)
-	})
-	for _, scenario := range f.scenarios {
-		if scenario.exercise != nil {
-			scenario.exercise(t, first, second)
-		}
-	}
-
-	s := f.requestMixed(t, first)
-	f.checkRepository(t, s.integrationSession, true)
-	f.git.check(t, f, s.integrationSession, true)
-	f.ssh.checkSigning(t, f, s.integrationSession, true)
-	f.git.pushSignedCommit(t, f, s.integrationSession)
-	f.ssh.checkBox(t, f, s.integrationSession, false)
-	f.proxy.check(t, f, "", false)
-
-	f.denyApproval(t, s.request)
-	f.approve(t, s.request)
-	s.integrationSession.token = f.approvedToken(t, s)
-	f.useAll(t, s.integrationSession, true)
-
-	t.Run("client and session isolation", func(t *testing.T) {
-		f.checkIsolation(t, s, second)
-	})
-
-	t.Run("revoke one grant with active connections", func(t *testing.T) {
-		stopShell := f.ssh.openShell(t, f, s.integrationSession.ssh)
-		f.clickRevokeGrant(t, s.integrationSession.id, f.ssh.pair().Permission)
-		stopShell()
-		f.proxy.check(t, f, s.integrationSession.token, true)
-		stopStream := f.proxy.openStream(t, f, s.integrationSession.token)
-		f.clickRevokeGrant(t, s.integrationSession.id, "token:use")
-		stopStream()
-		f.proxy.check(t, f, s.integrationSession.token, false)
-		f.ssh.checkBox(t, f, s.integrationSession, false)
-		f.checkRepository(t, s.integrationSession, true)
-		f.git.check(t, f, s.integrationSession, true)
-		f.ssh.checkSigning(t, f, s.integrationSession, true)
-	})
-
-	f.revokeAll(t)
-	f.useAll(t, s.integrationSession, false)
-
-	t.Run("use and release", func(t *testing.T) {
-		current := f.approvedSession(t, first)
-		before := f.capabilities(t, current).LiveGrants
-		// Expiry timestamps have one-second precision on the wire.
-		time.Sleep(time.Second)
-		f.useAll(t, current, true)
-		after := f.capabilities(t, current).LiveGrants
-		if len(after) != len(before) {
-			t.Fatalf("grant count changed: %d before, %d after", len(before), len(after))
-		}
-
-		f.release(t, current)
-		f.useAll(t, current, false)
-	})
-
-	t.Run("concurrent grant mutations", func(t *testing.T) {
-		f.checkConcurrency(t, first, second)
-	})
-
-	restart := f.approvedSession(t, first)
-	f.useAll(t, restart, true)
-	_ = first.Close()
-	_ = second.Close()
-	proc.stop()
-	start("gateway-restarted")
-	f.checkLocked(t)
-	for _, scenario := range f.scenarios {
-		if scenario.whileRestartLocked != nil {
-			scenario.whileRestartLocked(t)
-		}
-	}
-	f.unlock(t, passphrase)
-	for _, scenario := range f.scenarios {
-		if scenario.afterRestartUnlock != nil {
-			scenario.afterRestartUnlock(t)
-		}
-	}
-	restartedClient := f.connect(t, clientOne)
-	restart.client = restartedClient
-	f.expectToolError(t, restartedClient, "capabilities", sessionArgs(restart))
-	f.useAll(t, restart, false)
-}
-
-func (f *integration) connect(t *testing.T, token string) *mcp.ClientSession {
-	t.Helper()
-	return connectMCPTransport(t, f.ctx, &mcp.LoggingTransport{
-		Transport: mcpTransport(t, f.pki, f.agentAddr, token),
-		Writer:    &f.responses,
-	})
-}
-
-type mixedRequest struct {
-	*integrationSession
-	request mcpserver.RequestAccessOutput
-}
-
-func (f *integration) pairs() (automatic, approval []mcpserver.PairArg) {
-	for _, scenario := range f.scenarios {
-		automatic = append(automatic, scenario.automatic...)
-		approval = append(approval, scenario.approval...)
-	}
-	return automatic, approval
-}
-
-func integrationRules(pairs []mcpserver.PairArg) []string {
-	var rules []string
-	for _, pair := range pairs {
-		rule := pair.Permission
-		if pair.Target != "" && !strings.HasPrefix(rule, "ssh:") {
-			rule += " " + pair.Target
-		}
-		rules = append(rules, rule)
-	}
-	return rules
-}
-
-func (f *integration) requestMixed(t *testing.T, client *mcp.ClientSession) mixedRequest {
-	t.Helper()
-	automatic, approval := f.pairs()
-	pairs := append(automatic, approval...)
-	req := integrationTool[mcpserver.RequestAccessOutput](t, f, client, "request_access", mcpserver.RequestAccessArgs{Pairs: pairs})
-	if req.Status != "pending" || req.RequestID == "" || req.SessionKey == "" ||
-		len(req.AutoGrantedPairs) != len(automatic) || len(req.Pairs) != len(approval) {
-		t.Fatal("mixed request did not split into live and pending pairs")
-	}
-	for _, token := range req.Tokens {
-		if token.Secret == "inference" {
-			t.Fatal("mixed request issued an inference token before approval")
-		}
-	}
-	s := &integrationSession{client: client, key: req.SessionKey, id: strings.TrimSuffix(strings.TrimPrefix(req.BranchPrefix, "agent/"), "/")}
-	s.ssh = f.ssh.issue(t, f, s)
-	return mixedRequest{integrationSession: s, request: req}
-}
-
-func (f *integration) approvedToken(t *testing.T, req mixedRequest) string {
-	t.Helper()
-	out := integrationTool[mcpserver.AccessStatusOutput](t, f, req.client, "access_status", mcpserver.AccessStatusArgs{
-		SessionKey: req.key, Request: req.request.RequestID,
-	})
-	if out.Status != "approved" || len(out.Tokens) != 1 || out.Tokens[0].Secret != "inference" || out.Tokens[0].Token == "" {
-		t.Fatal("approved request did not return an inference token")
-	}
-	return out.Tokens[0].Token
-}
-
-func (f *integration) approvedSession(t *testing.T, client *mcp.ClientSession) *integrationSession {
-	t.Helper()
-	req := f.requestMixed(t, client)
-	f.approve(t, req.request)
-	req.token = f.approvedToken(t, req)
-	return req.integrationSession
-}
-
-func (f *integration) useAll(t *testing.T, s *integrationSession, allowed bool) {
-	t.Helper()
-	for _, scenario := range f.scenarios {
-		if scenario.probe != nil {
-			scenario.probe(t, s, allowed)
-		}
-	}
-}
-
-func (f *integration) checkLocked(t *testing.T) {
-	t.Helper()
-	for _, check := range []struct {
-		token  string
-		status int
-	}{
-		{"", http.StatusUnauthorized}, {clientOne, http.StatusServiceUnavailable},
-	} {
-		hc := newMCPHTTPClient(t, f.pki, check.token)
-		req, err := http.NewRequestWithContext(f.ctx, http.MethodPost, "https://"+f.agentAddr+"/mcp", strings.NewReader("{}"))
-		if err != nil {
+		encrypted := encryptSOPSConfig(t, []byte(source), []string{symRecipient}, map[string]string{symRecipient: lifecyclePassphrase})
+		tmp := path + ".next"
+		enrolled.WritePrivateFile(t, tmp, encrypted)
+		if err := os.Rename(tmp, path); err != nil {
 			t.Fatal(err)
 		}
-		resp, err := hc.Do(req)
-		if err != nil {
-			t.Fatalf("probe locked gateway: %v", err)
-		}
-		body := f.readResponse(t, resp)
-		if resp.StatusCode != check.status || (check.token != "" && strings.TrimSpace(body) != "locked") {
-			t.Errorf("locked MCP status = %d, want %d", resp.StatusCode, check.status)
-		}
 	}
-	conn, err := net.DialTimeout("tcp", f.ssh.addr, time.Second)
-	if err == nil {
-		_ = conn.Close()
-		t.Error("SSH listener started before unlock")
-	}
-}
+	write(plain(ca, token, ""))
+	proc := startGatewayProcess(t, bin, pki, path, []string{symRecipient}, "", token, lifecyclePassphrase)
+	f.wait(t)
+	bootstrap := f.agent(t, nil)
+	check := enroll.CheckRequest{Origin: f.agentOrigin}
+	f.expect(t, bootstrap, enroll.RouteEnrollCheck, token, check, http.StatusServiceUnavailable, nil)
+	f.expect(t, bootstrap, enroll.RouteRenew, "", enroll.RenewRequest{}, http.StatusServiceUnavailable, nil)
 
-func (f *integration) unlock(t *testing.T, passphrase string) {
-	t.Helper()
-	clearBrowserCookies(t, f.pocket.aliceCtx)
-	signInViaPocketID(t, f.pocket.aliceCtx, f.uiURL+"/", f.uiURL)
-	waitForBodyText(t, f.pocket.aliceCtx, "Unlock", 15*time.Second)
-	if err := chromedp.Do(f.pocket.aliceCtx,
-		chromedp.SendKeys(chromedp.CSS(`input[name="passphrase"]`), passphrase),
-		chromedp.Click(chromedp.CSS(`button[type="submit"].primary`)),
-	); err != nil {
+	ui := pki.httpClient(t, "localhost")
+	ui.Jar, _ = cookiejar.New(nil)
+	login := loadForm(t, ui, f.uiOrigin+"/unlock", "/login")
+	submitForm(t, ui, f.uiOrigin, login, http.StatusOK)
+	unlock := loadForm(t, ui, f.uiOrigin+"/unlock", "/unlock")
+	unlock.Fields.Set("passphrase", "wrong-passphrase")
+	submitForm(t, ui, f.uiOrigin, unlock, http.StatusForbidden)
+	f.expect(t, bootstrap, enroll.RouteEnrollCheck, token, check, http.StatusServiceUnavailable, nil)
+	unlock = loadForm(t, ui, f.uiOrigin+"/unlock", "/unlock")
+	unlock.Fields.Set("passphrase", lifecyclePassphrase)
+	submitForm(t, ui, f.uiOrigin, unlock, http.StatusOK)
+
+	var checked enroll.CheckResponse
+	f.expect(t, bootstrap, enroll.RouteEnrollCheck, token, check, http.StatusOK, &checked)
+	f.expect(t, bootstrap, enroll.RouteEnrollCheck, token, enroll.CheckRequest{Origin: "https://other.example"}, http.StatusBadRequest, nil)
+	f.expect(t, bootstrap, enroll.RouteRenew, token, enroll.RenewRequest{}, http.StatusUnauthorized, nil)
+	for _, route := range []string{"/mcp", "/fwd/https/example.com", "/aws/creds/example", "/hcloud/example/v1/servers", "/hetzner/example/v1/storage_boxes", "/gw/v1/requests"} {
+		response, _, err := f.post(t, bootstrap, route, token, struct{}{})
+		if err != nil || response.StatusCode != http.StatusNotFound {
+			t.Fatalf("unexpected agent route %s: %v", route, err)
+		}
+	}
+
+	initial, cert := f.enroll(t, bootstrap, token)
+	if initial.Name != "workspace-00000000" || initial.IssuerSPKI != checked.IssuerSPKI || initial.Client != checked.Client {
+		t.Fatal("bootstrap check allocated a name or differed from enrollment")
+	}
+	authenticated := f.agent(t, cert)
+	f.expect(t, authenticated, enroll.RouteEnrollCheck, token, check, http.StatusBadRequest, nil)
+	var renewed enroll.RenewResponse
+	f.expect(t, authenticated, enroll.RouteRenew, "", enroll.RenewRequest{}, http.StatusOK, &renewed)
+	if renewed.Renewed || renewed.PrincipalID != initial.PrincipalID || renewed.EnrollmentExpiresAt != initial.EnrollmentExpiresAt {
+		t.Fatal("renewal at the enrollment ceiling changed the identity")
+	}
+	// The separate UI listener must never request the enrollment certificate.
+	uiTLS := tlsutil.GatewayClientConfig("localhost", pki.certPool(t))
+	uiTLS.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+		return nil, fmt.Errorf("UI requested an enrollment certificate")
+	}
+	uiConn, err := tls.Dial("tcp", strings.TrimPrefix(f.uiOrigin, "https://"), uiTLS)
+	if err != nil {
 		t.Fatal(err)
 	}
-	waitForBodyText(t, f.pocket.aliceCtx, "No active sessions", 15*time.Second)
-	f.ssh.waitForListener(t)
-}
+	_ = uiConn.Close()
 
-func sessionArgs(s *integrationSession) mcpserver.SessionKeyArgs {
-	return mcpserver.SessionKeyArgs{SessionKey: s.key}
-}
-
-func (f *integration) capabilities(t *testing.T, s *integrationSession) mcpserver.CapabilitiesOutput {
-	t.Helper()
-	return integrationTool[mcpserver.CapabilitiesOutput](t, f, s.client, "capabilities", sessionArgs(s))
-}
-
-func (f *integration) release(t *testing.T, s *integrationSession) {
-	t.Helper()
-	out := integrationTool[mcpserver.ReleaseAccessOutput](t, f, s.client, "release_access", sessionArgs(s))
-	if !out.Released {
-		t.Error("release_access did not confirm release")
+	const replacementBearer = "gwc_test_rotated_enrollment_0123456789"
+	write(plain(ca, replacementBearer, ""))
+	if err := proc.signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func integrationTool[T any](t *testing.T, f *integration, client *mcp.ClientSession, name string, args any) T {
-	t.Helper()
-	res := f.call(t, client, name, args)
-	var out T
-	if res.IsError {
-		t.Fatalf("%s returned a tool error: %s", name, scrubSecrets(integrationResult(res), f.private...))
+	waitForCheck(t, f, bootstrap, replacementBearer, checked.IssuerSPKI)
+	f.expect(t, bootstrap, enroll.RouteEnrollCheck, token, check, http.StatusUnauthorized, nil)
+	f.expect(t, authenticated, enroll.RouteRenew, "", enroll.RenewRequest{}, http.StatusOK, nil)
+	// Publish a larger ceiling with a distinct bearer as a reload observation.
+	// The certificate remains authenticated and renewal issues a distinct leaf.
+	const finalBearer = "gwc_test_renewal_enrollment_0123456789"
+	ca.MaxIdentityAge = config.Duration(30 * 24 * time.Hour)
+	write(plain(ca, finalBearer, ""))
+	if err := proc.signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
 	}
-	b, err := json.Marshal(res.StructuredContent)
+	waitForCheck(t, f, bootstrap, finalBearer, checked.IssuerSPKI)
+	f.expect(t, authenticated, enroll.RouteRenew, "", enroll.RenewRequest{}, http.StatusOK, &renewed)
+	if !renewed.Renewed || renewed.PrincipalID != initial.PrincipalID || renewed.Name != initial.Name {
+		t.Fatal("renewal changed enrollment")
+	}
+	f.expect(t, authenticated, enroll.RouteRenew, "", enroll.RenewRequest{}, http.StatusTooManyRequests, nil)
+	leaf := enrolled.Certificate(t, renewed.Certificate)
+	if leaf.SerialNumber.Cmp(cert.Leaf.SerialNumber) == 0 || !leaf.NotAfter.After(cert.Leaf.NotAfter) {
+		t.Fatal("renewal did not issue a distinct leaf with a later expiry")
+	}
+	currentCert := &tls.Certificate{Certificate: [][]byte{leaf.Raw}, PrivateKey: cert.PrivateKey, Leaf: leaf}
+	authenticated = f.agent(t, currentCert)
+
+	write(plain(ca, finalBearer, initial.EnrolledAt))
+	if err := proc.signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	waitForRenewStatus(t, f, authenticated, http.StatusForbidden)
+
+	rotated, err := agentCAWithNewKey(t, ca)
 	if err != nil {
-		t.Fatalf("%s structured content: %v", name, err)
+		t.Fatal(err)
 	}
-	if err := json.Unmarshal(b, &out); err != nil {
-		t.Fatalf("%s structured content has the wrong type: %T", name, err)
+	write(plain(rotated, finalBearer, initial.EnrolledAt))
+	if err := proc.signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
 	}
-	return out
-}
-
-func (f *integration) call(t *testing.T, client *mcp.ClientSession, name string, args any) *mcp.CallToolResult {
-	t.Helper()
-	res, err := client.CallTool(f.ctx, &mcp.CallToolParams{Name: name, Arguments: args})
-	if err != nil {
-		t.Fatalf("%s transport failed: %s", name, scrubSecrets(err.Error(), f.private...))
+	waitForCheck(t, f, bootstrap, finalBearer, rotated.SPKIDigest())
+	stale := f.agent(t, currentCert)
+	if _, _, err := f.post(t, stale, enroll.RouteRenew, "", enroll.RenewRequest{}); err == nil {
+		t.Fatal("fresh TLS connection accepted a retired issuer")
 	}
-	f.record(integrationResult(res))
-	return res
-}
-
-func (f *integration) expectToolError(t *testing.T, client *mcp.ClientSession, name string, args any) {
-	t.Helper()
-	if !f.call(t, client, name, args).IsError {
-		t.Errorf("%s unexpectedly succeeded", name)
+	replacement, _ := f.enroll(t, bootstrap, finalBearer)
+	if replacement.Name != "workspace-00000001" || replacement.PrincipalID == initial.PrincipalID {
+		t.Fatal("issuer retirement reused enrollment authority")
 	}
-}
-
-func integrationResult(res *mcp.CallToolResult) string {
-	var text strings.Builder
-	data, _ := json.Marshal(res)
-	text.Write(data)
-	for _, item := range res.Content {
-		if item, ok := item.(*mcp.TextContent); ok {
-			text.WriteByte('\n')
-			text.WriteString(item.Text)
+	for _, secret := range []string{token, replacementBearer, finalBearer, lifecyclePassphrase, "BEGIN PRIVATE KEY"} {
+		if strings.Contains(proc.logs.String(), secret) {
+			t.Fatal("gateway log exposed a credential")
 		}
 	}
-	return text.String()
 }
 
-func (f *integration) record(response string) {
-	_, _ = f.responses.Write([]byte(response + "\n"))
-}
-
-func (f *integration) readResponse(t *testing.T, resp *http.Response) string {
+func waitForCheck(t *testing.T, f lifecycle, client *http.Client, bearer, issuer string) {
 	t.Helper()
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	f.record(fmt.Sprint(resp.Header, string(body), resp.Trailer))
-	if err != nil {
-		t.Fatalf("read HTTP response: %s", scrubSecrets(err.Error(), f.private...))
-	}
-	return string(body)
-}
-
-func (f *integration) checkLeaks(t *testing.T, source, output string, private []string) {
-	t.Helper()
-	for _, secret := range private {
-		secret = strings.TrimSpace(secret)
-		// Check the complete value and its JSON string representation. An
-		// individual line of an OpenSSH key can contain public key material
-		// that legitimately appears in an issued certificate.
-		encoded, _ := json.Marshal(secret)
-		if secret != "" && (strings.Contains(output, secret) || strings.Contains(output, string(encoded[1:len(encoded)-1]))) {
-			t.Errorf("%s exposed a fixture credential", source)
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
+		resp, body, err := f.post(t, client, enroll.RouteEnrollCheck, bearer, enroll.CheckRequest{Origin: f.agentOrigin})
+		var out enroll.CheckResponse
+		if err == nil && resp.StatusCode == http.StatusOK && json.Unmarshal(body, &out) == nil && out.IssuerSPKI == issuer {
 			return
 		}
 	}
-	if strings.Contains(output, "-----BEGIN OPENSSH PRIVATE KEY-----") || strings.Contains(output, "-----BEGIN PRIVATE KEY-----") {
-		t.Errorf("%s exposed private key material", source)
-	}
+	t.Fatal("updated enrollment config did not become visible")
 }
 
-func integrationEnv(t *testing.T, key string) string {
+func waitForRenewStatus(t *testing.T, f lifecycle, client *http.Client, want int) {
 	t.Helper()
-	value := os.Getenv(key)
-	if value == "" {
-		t.Fatalf("%s is required for integration", key)
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
+		resp, _, err := f.post(t, client, enroll.RouteRenew, "", enroll.RenewRequest{})
+		if err == nil && resp.StatusCode == want {
+			reused := false
+			traced := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
+				GotConn: func(info httptrace.GotConnInfo) { reused = info.Reused },
+			})
+			request, err := http.NewRequestWithContext(traced, http.MethodPost, f.agentOrigin+enroll.RouteRenew, strings.NewReader("{}"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			check, err := client.Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check.Body.Close()
+			if !reused || check.StatusCode != want {
+				t.Fatalf("reused connection received status %d, reused=%v", check.StatusCode, reused)
+			}
+			return
+		}
 	}
-	return value
+	t.Fatalf("renewal did not return %d after cutoff", want)
 }
 
-func writeIntegrationFile(t *testing.T, path string, body []byte) {
+func agentCAWithNewKey(t *testing.T, previous *config.AgentIdentityConfig) (*config.AgentIdentityConfig, error) {
 	t.Helper()
-	if err := os.WriteFile(path, body, 0o600); err != nil {
+	rotated := enrolled.Namespace(t, time.Now())
+	rotated.NameStateDir, rotated.NamespaceID = previous.NameStateDir, previous.NamespaceID
+	rotated.MaxIdentityAge = previous.MaxIdentityAge
+	return rotated, rotated.Validate()
+}
+
+type uiForm struct {
+	Action string
+	Fields url.Values
+}
+
+func loadForm(t *testing.T, client *http.Client, endpoint, action string) uiForm {
+	t.Helper()
+	response, err := client.Get(endpoint)
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer response.Body.Close()
+	doc, err := html.Parse(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attr := func(node *html.Node, key string) string {
+		for _, attribute := range node.Attr {
+			if attribute.Key == key {
+				return attribute.Val
+			}
+		}
+		return ""
+	}
+	for node := range doc.Descendants() {
+		if node.Type != html.ElementNode || node.Data != "form" || attr(node, "action") != action {
+			continue
+		}
+		form := uiForm{Action: action, Fields: make(url.Values)}
+		for field := range node.Descendants() {
+			if field.Type == html.ElementNode && field.Data == "input" && attr(field, "type") == "hidden" {
+				form.Fields.Set(attr(field, "name"), attr(field, "value"))
+			}
+		}
+		return form
+	}
+	t.Fatalf("missing %s form at %s (status %d)", action, endpoint, response.StatusCode)
+	return uiForm{}
+}
+
+func submitForm(t *testing.T, client *http.Client, origin string, form uiForm, want int) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, origin+form.Action, strings.NewReader(form.Fields.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Origin", origin)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != want {
+		raw, _ := io.ReadAll(resp.Body)
+		t.Fatalf("UI form %s returned %d, want %d: %s", form.Action, resp.StatusCode, want, scrubSecrets(string(raw), lifecyclePassphrase))
+	}
+}
+
+func integrationIssuer(t *testing.T, pki *e2ePKI) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key}, (&jose.SignerOptions{}).WithHeader("kid", "issuer-key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var nonce string
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		issuer := "https://" + r.Host
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer": issuer, "authorization_endpoint": issuer + "/authorize",
+				"token_endpoint": issuer + "/token", "jwks_uri": issuer + "/jwks",
+				"code_challenge_methods_supported": []string{"S256"},
+			})
+		case "/authorize":
+			q := r.URL.Query()
+			mu.Lock()
+			nonce = q.Get("nonce")
+			mu.Unlock()
+			http.Redirect(w, r, q.Get("redirect_uri")+"?"+url.Values{"code": {"owner"}, "state": {q.Get("state")}}.Encode(), http.StatusFound)
+		case "/jwks":
+			_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "issuer-key", Algorithm: "ES256", Use: "sig"}}})
+		case "/token":
+			mu.Lock()
+			n := nonce
+			mu.Unlock()
+			now := time.Now()
+			idToken, err := jwt.Signed(signer).Claims(map[string]any{
+				"iss": issuer, "aud": "gateway-enrollment", "sub": "owner",
+				"preferred_username": "owner", "groups": []string{"ops"}, "nonce": n,
+				"iat": now.Unix(), "exp": now.Add(5 * time.Minute).Unix(),
+			}).Serialize()
+			if err != nil {
+				http.Error(w, "signing failed", http.StatusInternalServerError)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"id_token": idToken, "access_token": "owner-access", "token_type": "Bearer"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{pki.leafCert}}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	return server.URL
 }

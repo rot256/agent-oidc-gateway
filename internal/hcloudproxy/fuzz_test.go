@@ -14,6 +14,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
 // FuzzPolicyProxy fuzzes HTTP methods, paths, query strings, and JSON bodies
@@ -136,8 +137,7 @@ func FuzzPolicyProxy(f *testing.F) {
 			"all-hstorage":             {None: true},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access:      config.Duration(1 * time.Hour),
-			SessionIdle: config.Duration(30 * time.Minute),
+			Access: config.Duration(1 * time.Hour),
 		},
 		Hetzner: hetznerpolicy.HetznerConfig{
 			Projects: map[string]hetznerpolicy.HetznerProjectConfig{
@@ -149,28 +149,23 @@ func FuzzPolicyProxy(f *testing.F) {
 
 	var logBuf bytes.Buffer
 	log := auditlog.New(&logBuf, 100)
-	svc, err := credservice.NewUnlocked(cfg, log)
+	svc, err := credservice.NewUnlocked(enrolled.Config(f, cfg, time.Now()), log)
 	if err != nil {
 		f.Fatalf("NewUnlocked: %v", err)
 	}
 	f.Cleanup(func() { _ = svc.Close() })
 
+	auth := &testAuthorizer{svc: svc}
 	mintPairs := func(pairs ...credservice.PairInput) string {
-		res, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{Client: "fuzz-agent", Pairs: pairs})
-		if err != nil || len(res.Tokens) != 1 {
-			f.Fatalf("mint %+v failed: err=%v res=%+v", pairs, err, res)
+		identity := auth.admit(f)
+		res, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{Identity: identity, Pairs: pairs})
+		if err != nil || !res.GrantedImmediately {
+			f.Fatalf("grant %+v failed: err=%v res=%+v", pairs, err, res)
 		}
-		return res.Tokens[0].Token
+		return auth.bind(identity, pairs[0])
 	}
 	mint := func(perm, target string) string {
-		res, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
-			Client: "fuzz-agent",
-			Pairs:  []credservice.PairInput{{Permission: perm, Target: target}},
-		})
-		if err != nil || len(res.Tokens) != 1 {
-			f.Fatalf("mint %s %s failed: err=%v res=%+v", perm, target, err, res)
-		}
-		return res.Tokens[0].Token
+		return mintPairs(credservice.PairInput{Permission: perm, Target: target})
 	}
 
 	tokens := []string{
@@ -183,7 +178,7 @@ func FuzzPolicyProxy(f *testing.F) {
 		mintPairs(credservice.PairInput{Permission: "hcloud:write", Target: "staging"}, credservice.PairInput{Permission: "hcloud:dangerous", Target: "staging[env=dev]"}),
 	}
 
-	proxy := NewHandler(svc, log,
+	proxy := NewHandler(auth, testTokenFormat, log,
 		WithCloudBaseURL(api.cloudBaseURL()),
 		WithHetznerBaseURL(api.hetznerBaseURL()),
 		WithUpstreamCA(api.caPEM),

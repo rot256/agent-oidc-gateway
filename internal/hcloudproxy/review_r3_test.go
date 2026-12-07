@@ -218,18 +218,19 @@ func TestR3ScopeLabelWrites(t *testing.T) {
 
 	// An expanded project token still enforces the label-write policy.
 	ctx := context.Background()
-	first, err := h.svc.RequestAccess(ctx, credservice.RequestAccessInput{Client: "test-agent", Pairs: []credservice.PairInput{pi("hcloud:write", "staging")}})
-	if err != nil || len(first.Tokens) != 1 {
+	identity := h.auth.admit(t)
+	first, err := h.svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: []credservice.PairInput{pi("hcloud:write", "staging")}})
+	if err != nil || !first.GrantedImmediately {
 		t.Fatalf("first grant: %v %+v", err, first)
 	}
-	second, err := h.svc.RequestAccess(ctx, credservice.RequestAccessInput{Client: "test-agent", SessionKey: first.SessionKey, Pairs: []credservice.PairInput{pi("hcloud:dangerous", "staging[env=dev]")}})
-	if err != nil || len(second.Tokens) != 0 {
+	second, err := h.svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: []credservice.PairInput{pi("hcloud:dangerous", "staging[env=dev]")}})
+	if err != nil || !second.GrantedImmediately {
 		t.Fatalf("second grant: %v %+v", err, second)
 	}
 	if !second.GrantedImmediately || second.SessionID != first.SessionID {
 		t.Fatalf("second grant not in the same session: %+v", second)
 	}
-	writeTok := first.Tokens[0].Token
+	writeTok := h.auth.bind(identity, pi("hcloud:write", "staging"))
 	h.api.seed("staging", "/servers", 12, "other-srv", map[string]string{"env": "prod"}, nil)
 	mustDeny(t, h, "PUT", cl+"/servers/12", writeTok, `{"labels":{"env":"dev"}}`)
 	mustForward(t, h, "PUT", cl+"/servers/12", writeTok, `{"labels":{"env":"prod","owner":"x"}}`)
@@ -768,22 +769,23 @@ func TestDangerousScopeUsesFullRequestAcrossApprovalBoundaries(t *testing.T) {
 			})
 			ctx := t.Context()
 			write := pi("hcloud:write", "staging[env=dev]")
-			request := func(key string, pairs ...credservice.PairInput) *credservice.RequestAccessResult {
+			identity := h.auth.admit(t)
+			request := func(pairs ...credservice.PairInput) *credservice.RequestAccessResult {
 				t.Helper()
-				r, err := h.svc.RequestAccess(ctx, credservice.RequestAccessInput{Client: "test-agent", SessionKey: key, Pairs: pairs})
+				r, err := h.svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: pairs})
 				if err != nil {
 					t.Fatal(err)
 				}
 				return r
 			}
-			var key, token string
+			var token string
 			if alreadyHeld {
-				r := request("", write)
-				key, token = r.SessionKey, r.Tokens[0].Token
+				request(write)
+				token = h.auth.bind(identity, write)
 			}
-			r := request(key, write, pi("hcloud:dangerous", "staging"))
+			r := request(write, pi("hcloud:dangerous", "staging"))
 			if !alreadyHeld {
-				token = r.Tokens[0].Token
+				token = h.auth.bind(identity, write)
 			}
 			view, err := h.svc.ApprovePageView(ctx, r.RequestID)
 			if err != nil {
@@ -806,30 +808,6 @@ func TestDangerousScopeUsesFullRequestAcrossApprovalBoundaries(t *testing.T) {
 			mustDeny(t, h, "POST", cl+"/servers/12/actions/create_image", token, `{"type":"snapshot"}`)
 			mustForward(t, h, "POST", cl+"/servers/10/actions/create_image", token, `{"type":"snapshot"}`)
 		})
-	}
-}
-
-func TestProjectTokenReportsBothEndpointsAtIssuanceAndExpansion(t *testing.T) {
-	ctx := t.Context()
-	h := newTestHarness(t)
-	cloud, storage := pi("hcloud:read", "staging"), pi("hetzner:storage:read", "staging")
-	request := func(key string, pairs ...credservice.PairInput) *credservice.RequestAccessResult {
-		t.Helper()
-		r, err := h.svc.RequestAccess(ctx, credservice.RequestAccessInput{Client: "test-agent", SessionKey: key, Pairs: pairs})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return r
-	}
-	want := "/hcloud/staging/v1,/hetzner/staging/v1"
-	both := request("", cloud, storage)
-	if len(both.Tokens) != 1 || both.Tokens[0].Destination != want {
-		t.Fatalf("mixed project token metadata: %+v", both.Tokens)
-	}
-	first := request("", cloud)
-	expanded := request(first.SessionKey, storage)
-	if len(expanded.Tokens) != 0 || len(expanded.ReusedTokens) != 1 || expanded.ReusedTokens[0].Destination != want {
-		t.Fatalf("expanded project token metadata: %+v", expanded.ReusedTokens)
 	}
 }
 

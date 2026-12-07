@@ -214,7 +214,7 @@ func TestApprovalTermsThroughRequestAccess(t *testing.T) {
 	mgr, _ := reloadTestCore(t, testConfig(), WithGitHubRepoResolver(githubrepo.Resolve))
 	ctx := t.Context()
 	noRefresh := false
-	r, err := mgr.RequestAccess(ctx, RequestAccessInput{Client: "agent", Lifetime: "1h", Refresh: &noRefresh, Pairs: []PairInput{
+	r, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: newTestIdentity(t, mgr), Lifetime: "1h", Refresh: &noRefresh, Pairs: []PairInput{
 		{Permission: "github:write", Target: "acme/zeta"},
 		{Permission: "github:read", Target: "acme/zeta"},
 		{Permission: "github:write", Target: "acme/alpha@feature/x"},

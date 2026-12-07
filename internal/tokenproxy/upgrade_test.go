@@ -32,6 +32,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -234,8 +235,8 @@ func TestUpgrade_EndToEnd(t *testing.T) {
 		}
 		for k, vals := range r.Header {
 			for _, v := range vals {
-				if strings.Contains(v, "gwt_") {
-					http.Error(w, "upstream saw gwt_ token in "+k, http.StatusInternalServerError)
+				if strings.Contains(v, "tkn_") {
+					http.Error(w, "upstream saw tkn_ token in "+k, http.StatusInternalServerError)
 					return
 				}
 			}
@@ -350,7 +351,6 @@ access:
   cluster-access: ["user:approver-1"]
 lifetimes:
   access: 12h
-  session_idle: 60m
 github:
   token: ghp_test
   ssh_key: |
@@ -400,13 +400,14 @@ secrets:
 
 	var logBuf syncBuffer
 	log := auditlog.New(&logBuf, 200)
-	svc, err := credservice.NewUnlocked(cfg, log)
+	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log)
 	if err != nil {
 		t.Fatalf("NewUnlocked: %v", err)
 	}
 	defer svc.Close()
 
-	proxy := NewHandler(svc, log)
+	auth := &fixtureAuthority{svc: svc}
+	proxy := NewHandler(auth, testTokenFormat, log)
 	defer proxy.CloseIdleConnections()
 
 	agentCert, agentCA := issueGatewayTLS(t, "gateway.internal")
@@ -432,16 +433,17 @@ secrets:
 	clientTLS := tlsutil.GatewayClientConfig("gateway.internal", agentCA)
 	ctx := context.Background()
 
-	// Helper: real request -> approve -> access_status -> gwt_ token flow.
-	mintToken := func(secretName string) (sessionKey, sessionID, grantID, token string) {
+	// Helper: Bind a fixture credential to an approved enrollment.
+	mintToken := func(secretName string) (identity credservice.Identity, sessionID, grantID, token string) {
 		t.Helper()
 		lifetime := ""
 		noRefresh := false
 		if secretName == "short-cluster-api" {
 			lifetime = "250ms"
 		}
-		reqRes, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
-			Client:   "test-agent",
+		identity = auth.admit(t)
+		reqRes, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity,
+
 			Lifetime: lifetime, Refresh: &noRefresh,
 			Pairs: []credservice.PairInput{
 				{Permission: "token:use", Target: secretName + "@" + upstreamOrigin},
@@ -458,19 +460,11 @@ secrets:
 		if err != nil {
 			t.Fatalf("ApproveRequest(%s): %v", secretName, err)
 		}
-		stRes, err := svc.AccessStatus(ctx, credservice.AccessStatusInput{
-			Client:     "test-agent",
-			SessionKey: reqRes.SessionKey,
-			RequestID:  reqRes.RequestID,
-		})
-		if err != nil || stRes.Status != credservice.RequestApproved || len(stRes.Tokens) != 1 {
-			t.Fatalf("AccessStatus(%s): err=%v res=%+v", secretName, err, stRes)
-		}
-		return reqRes.SessionKey, reqRes.SessionID, approveRes.GrantID, stRes.Tokens[0].Token
+		return identity, reqRes.SessionID, approveRes.GrantID, auth.bind(identity, secretName, upstreamOrigin)
 	}
 
 	// Verify capabilities() reports upgrade=true only for upgrade-enabled secrets.
-	caps, err := svc.Capabilities(ctx, "", "")
+	caps, err := svc.Capabilities(ctx, auth.admit(t))
 	if err != nil {
 		t.Fatalf("Capabilities: %v", err)
 	}
@@ -483,8 +477,8 @@ secrets:
 	}
 
 	// 1. WebSocket-style Upgrade (101 Switching Protocols): bytes flow both ways,
-	//    upstream sees real secret (never gwt_), extra creds stripped, pipelined bytes preserved.
-	sessKey1, sessID1, grantID1, clusterTok := mintToken("cluster-api")
+	//    upstream sees real secret (never tkn_), extra creds stripped, pipelined bytes preserved.
+	_, sessID1, grantID1, clusterTok := mintToken("cluster-api")
 	wsKey := "dGhlIHNhbXBsZSBub25jZQ=="
 	rawWSReq := fmt.Sprintf(
 		"GET /fwd/https/%s/api/v1/namespaces/default/pods/demo/exec?command=id HTTP/1.1\r\n"+
@@ -691,29 +685,7 @@ secrets:
 			"\r\n",
 		upstreamHostPort, clusterTok, wsKey,
 	)
-	t.Run("rotation closes an open WebSocket", func(t *testing.T) {
-		conn, br, resp := dialRawUpgrade(t, gwAddr, clientTLS, rawRevokeReq)
-		defer conn.Close()
-		if resp.StatusCode != http.StatusSwitchingProtocols {
-			t.Fatalf("upgrade status = %d, want 101", resp.StatusCode)
-		}
-		<-observedHeaders
-		rotated, err := svc.RotateToken("test-agent", "", sessKey1, credservice.PairInput{
-			Permission: "token:use", Target: "cluster-api@" + upstreamOrigin,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
-			t.Fatal(err)
-		}
-		_, err = br.ReadByte()
-		var netErr net.Error
-		if err == nil || (errors.As(err, &netErr) && netErr.Timeout()) {
-			t.Fatalf("old WebSocket did not close promptly after rotation: %v", err)
-		}
-		rawRevokeReq = strings.Replace(rawRevokeReq, clusterTok, rotated.Token, 1)
-	})
+
 	connRev, brRev, respRev := dialRawUpgrade(t, gwAddr, clientTLS, rawRevokeReq)
 	defer connRev.Close()
 	if respRev.StatusCode != http.StatusSwitchingProtocols {
@@ -752,7 +724,7 @@ secrets:
 	}
 
 	// 7. Ending the session (ReleaseAccess) closes a live spliced connection promptly.
-	sessKey2, _, _, tok2 := mintToken("cluster-api")
+	identity2, _, _, tok2 := mintToken("cluster-api")
 	rawReleaseReq := fmt.Sprintf(
 		"GET /fwd/https/%s/api/v1/namespaces/default/pods/demo/exec HTTP/1.1\r\n"+
 			"Host: gateway.internal\r\n"+
@@ -775,7 +747,7 @@ secrets:
 		_, rerr := brRel.Read(tmp[:])
 		releaseDone <- rerr
 	}()
-	if err := svc.ReleaseAccess(ctx, "test-agent", sessKey2); err != nil {
+	if err := svc.ReleaseAccess(ctx, identity2); err != nil {
 		t.Fatalf("ReleaseAccess: %v", err)
 	}
 	select {
@@ -865,10 +837,10 @@ secrets:
 
 func TestUpgrade_SecurityEdgeCases(t *testing.T) {
 	const (
-		tokNoCA     = "gwt_CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
-		tokMismatch = "gwt_DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
-		tokBadProto = "gwt_EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"
-		tokWrongCA  = "gwt_FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
+		tokNoCA     = "tkn_CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
+		tokMismatch = "tkn_DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
+		tokBadProto = "tkn_EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"
+		tokWrongCA  = "tkn_FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
 	)
 
 	var (
@@ -946,7 +918,7 @@ func TestUpgrade_SecurityEdgeCases(t *testing.T) {
 		},
 	}
 
-	proxy := NewHandler(auth, log, WithResolver(staticResolver{
+	proxy := NewHandler(auth, testTokenFormat, log, WithResolver(staticResolver{
 		hosts: map[string][]net.IPAddr{
 			"private-rebind.example.com": {{IP: net.ParseIP("127.0.0.1")}},
 		},
@@ -1064,7 +1036,7 @@ func TestIsWebSocketUpgrade(t *testing.T) {
 }
 
 func TestUpgrade_FakeClockRecheckExpiry(t *testing.T) {
-	const tok = "gwt_GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG"
+	const tok = "tkn_GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG"
 
 	_, origin, caPEM := startUpgradeUpstreamTLS(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rc := http.NewResponseController(w)
@@ -1111,7 +1083,7 @@ func TestUpgrade_FakeClockRecheckExpiry(t *testing.T) {
 
 	var logBuf syncBuffer
 	log := auditlog.New(&logBuf, 50)
-	proxy := NewHandler(auth, log, WithClock(clock), WithRecheckInterval(25*time.Millisecond))
+	proxy := NewHandler(auth, testTokenFormat, log, WithClock(clock), WithRecheckInterval(25*time.Millisecond))
 	defer proxy.CloseIdleConnections()
 
 	gw := httptest.NewServer(proxy)

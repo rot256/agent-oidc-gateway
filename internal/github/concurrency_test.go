@@ -37,7 +37,7 @@ func concSize(full int) int {
 // isAuthzErr reports whether err is an authorization failure: a revoked or
 // expired grant yields ErrAccessDenied, a revoked session ErrInvalidSession.
 func isAuthzErr(err error) bool {
-	return errors.Is(err, credservice.ErrAccessDenied) || errors.Is(err, credservice.ErrInvalidSession)
+	return errors.Is(err, credservice.ErrAccessDenied) || errors.Is(err, credservice.ErrInvalidSession) || errors.Is(err, credservice.ErrConfigChanged)
 }
 
 // waitForGoroutines polls until the goroutine count drops back to baseline.
@@ -65,11 +65,11 @@ type hookAuthorizer struct {
 	before atomic.Pointer[func()]
 }
 
-func (h *hookAuthorizer) Authorize(ctx context.Context, client, key string, pair grants.Pair) (*credservice.AuthorizationResult, error) {
+func (h *hookAuthorizer) Authorize(ctx context.Context, identity credservice.Identity, pair grants.Pair) (*credservice.AuthorizationResult, error) {
 	if f := h.before.Load(); f != nil {
 		(*f)()
 	}
-	return h.Manager.Authorize(ctx, client, key, pair)
+	return h.Manager.Authorize(ctx, identity, pair)
 }
 
 // concFakeGitHub is a stateful fake GitHub REST API for acme/widgets that
@@ -235,8 +235,8 @@ type multiCallTool struct {
 func createOwnedPR(t *testing.T, s *Service, g liveGrant) int {
 	t.Helper()
 	res, err := s.PRCreate(liveCtx(), PRCreateInput{
-		SessionKey: g.sessionKey, Repo: "acme/widgets", Title: "Fix",
-		Head: "agent/" + g.sessionID + "/fix",
+		Identity: g.identity, Repo: "acme/widgets", Title: "Fix",
+		Head: g.identity.BranchPrefix().String() + "fix",
 	})
 	if err != nil {
 		t.Fatalf("setup PRCreate: %v", err)
@@ -248,7 +248,7 @@ var multiCallTools = []multiCallTool{
 	{
 		name: "issue_view",
 		call: func(s *Service, g liveGrant, _ int) error {
-			_, err := s.IssueView(liveCtx(), IssueViewInput{SessionKey: g.sessionKey, Repo: "acme/widgets", Number: 7, IncludeComments: true})
+			_, err := s.IssueView(liveCtx(), IssueViewInput{Identity: g.identity, Repo: "acme/widgets", Number: 7, IncludeComments: true})
 			return err
 		},
 		first: func(int) string { return "GET /repos/acme/widgets/issues/7" },
@@ -256,7 +256,7 @@ var multiCallTools = []multiCallTool{
 	{
 		name: "pr_view",
 		call: func(s *Service, g liveGrant, _ int) error {
-			_, err := s.PRView(liveCtx(), PRViewInput{SessionKey: g.sessionKey, Repo: "acme/widgets", Number: 42, IncludeComments: true})
+			_, err := s.PRView(liveCtx(), PRViewInput{Identity: g.identity, Repo: "acme/widgets", Number: 42, IncludeComments: true})
 			return err
 		},
 		first: func(int) string { return "GET /repos/acme/widgets/pulls/42" },
@@ -264,7 +264,7 @@ var multiCallTools = []multiCallTool{
 	{
 		name: "issue_comment",
 		call: func(s *Service, g liveGrant, _ int) error {
-			_, err := s.IssueComment(liveCtx(), IssueCommentInput{SessionKey: g.sessionKey, Repo: "acme/widgets", Number: 7, Body: "hi"})
+			_, err := s.IssueComment(liveCtx(), IssueCommentInput{Identity: g.identity, Repo: "acme/widgets", Number: 7, Body: "hi"})
 			return err
 		},
 		first: func(int) string { return "GET /repos/acme/widgets/issues/7" },
@@ -272,7 +272,7 @@ var multiCallTools = []multiCallTool{
 	{
 		name: "issue_set_state",
 		call: func(s *Service, g liveGrant, _ int) error {
-			_, err := s.IssueSetState(liveCtx(), IssueSetStateInput{SessionKey: g.sessionKey, Repo: "acme/widgets", Number: 7, State: "closed"})
+			_, err := s.IssueSetState(liveCtx(), IssueSetStateInput{Identity: g.identity, Repo: "acme/widgets", Number: 7, State: "closed"})
 			return err
 		},
 		first: func(int) string { return "GET /repos/acme/widgets/issues/7" },
@@ -280,7 +280,7 @@ var multiCallTools = []multiCallTool{
 	{
 		name: "pr_create",
 		call: func(s *Service, g liveGrant, _ int) error {
-			_, err := s.PRCreate(liveCtx(), PRCreateInput{SessionKey: g.sessionKey, Repo: "acme/widgets", Title: "Fix", Head: "agent/" + g.sessionID + "/fix"})
+			_, err := s.PRCreate(liveCtx(), PRCreateInput{Identity: g.identity, Repo: "acme/widgets", Title: "Fix", Head: g.identity.BranchPrefix().String() + "fix"})
 			return err
 		},
 		first: func(int) string { return "GET /repos/acme/widgets" },
@@ -290,7 +290,7 @@ var multiCallTools = []multiCallTool{
 		setup: createOwnedPR,
 		call: func(s *Service, g liveGrant, n int) error {
 			title := "Updated"
-			_, err := s.PREdit(liveCtx(), PREditInput{SessionKey: g.sessionKey, Repo: "acme/widgets", Number: n, Title: &title})
+			_, err := s.PREdit(liveCtx(), PREditInput{Identity: g.identity, Repo: "acme/widgets", Number: n, Title: &title})
 			return err
 		},
 		first: func(n int) string { return "GET /repos/acme/widgets/pulls/" + strconv.Itoa(n) },
@@ -299,7 +299,7 @@ var multiCallTools = []multiCallTool{
 		name:  "pr_comment",
 		setup: createOwnedPR,
 		call: func(s *Service, g liveGrant, n int) error {
-			_, err := s.PRComment(liveCtx(), PRCommentInput{SessionKey: g.sessionKey, Repo: "acme/widgets", Number: n, Body: "hi"})
+			_, err := s.PRComment(liveCtx(), PRCommentInput{Identity: g.identity, Repo: "acme/widgets", Number: n, Body: "hi"})
 			return err
 		},
 		first: func(n int) string { return "GET /repos/acme/widgets/pulls/" + strconv.Itoa(n) },
@@ -307,7 +307,7 @@ var multiCallTools = []multiCallTool{
 	{
 		name: "pr_merge",
 		call: func(s *Service, g liveGrant, _ int) error {
-			_, err := s.PRMerge(liveCtx(), PRMergeInput{SessionKey: g.sessionKey, Repo: "acme/widgets", Number: 42, Method: "squash", ExpectedHeadSHA: concHeadSHA})
+			_, err := s.PRMerge(liveCtx(), PRMergeInput{Identity: g.identity, Repo: "acme/widgets", Number: 42, Method: "squash", ExpectedHeadSHA: concHeadSHA})
 			return err
 		},
 		first: func(int) string { return "GET /repos/acme/widgets/pulls/42" },
@@ -315,7 +315,7 @@ var multiCallTools = []multiCallTool{
 	{
 		name: "ci_rerun",
 		call: func(s *Service, g liveGrant, _ int) error {
-			_, err := s.CIRerun(liveCtx(), CIRerunInput{SessionKey: g.sessionKey, Repo: "acme/widgets", RunID: 55})
+			_, err := s.CIRerun(liveCtx(), CIRerunInput{Identity: g.identity, Repo: "acme/widgets", RunID: 55})
 			return err
 		},
 		first: func(int) string { return "GET /repos/acme/widgets/actions/runs/55" },
@@ -323,7 +323,7 @@ var multiCallTools = []multiCallTool{
 	{
 		name: "ci_log",
 		call: func(s *Service, g liveGrant, _ int) error {
-			_, err := s.CILog(liveCtx(), CILogInput{SessionKey: g.sessionKey, Repo: "acme/widgets", RunID: 100})
+			_, err := s.CILog(liveCtx(), CILogInput{Identity: g.identity, Repo: "acme/widgets", RunID: 100})
 			return err
 		},
 		first: func(int) string { return "GET /repos/acme/widgets/actions/runs/100/logs" },
@@ -336,7 +336,7 @@ func TestConcurrencyMultiCallToolsBaseline(t *testing.T) {
 	for _, tool := range multiCallTools {
 		t.Run(tool.name, func(t *testing.T) {
 			mgr := newLiveManager(t)
-			g := grantLive(t, mgr, "", concAllPairs...)
+			g := grantLive(t, mgr, credservice.Identity{}, concAllPairs...)
 			fake, srv := newConcFakeGitHub(t)
 			defer srv.Close()
 			svc := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv.URL), WithAllowInsecureHTTP())
@@ -366,7 +366,7 @@ func TestConcurrencyRevokeStopsMultiCallTools(t *testing.T) {
 			t.Run(tool.name+"/"+rk.name+"/between-calls", func(t *testing.T) {
 				mgr := newLiveManager(t)
 				hook := &hookAuthorizer{Manager: mgr}
-				g := grantLive(t, mgr, "", concAllPairs...)
+				g := grantLive(t, mgr, credservice.Identity{}, concAllPairs...)
 				fake, srv := newConcFakeGitHub(t)
 				defer srv.Close()
 				svc := NewService(hook, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv.URL), WithAllowInsecureHTTP())
@@ -401,7 +401,7 @@ func TestConcurrencyRevokeStopsMultiCallTools(t *testing.T) {
 
 			t.Run(tool.name+"/"+rk.name+"/in-flight", func(t *testing.T) {
 				mgr := newLiveManager(t)
-				g := grantLive(t, mgr, "", concAllPairs...)
+				g := grantLive(t, mgr, credservice.Identity{}, concAllPairs...)
 				fake, srv := newConcFakeGitHub(t)
 				defer srv.Close()
 				svc := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv.URL), WithAllowInsecureHTTP())
@@ -509,7 +509,7 @@ func TestConcurrencyToolsRacingRevoke(t *testing.T) {
 		t.Run(fmt.Sprintf("round%d", round), func(t *testing.T) {
 			baseline := runtime.NumGoroutine()
 			mgr := newLiveManager(t)
-			g := grantLive(t, mgr, "",
+			g := grantLive(t, mgr, credservice.Identity{},
 				[2]string{"github:read", "acme/widgets"},
 				[2]string{"github:comment", "acme/widgets"},
 				[2]string{"github:issue", "acme/widgets"},
@@ -542,11 +542,11 @@ func TestConcurrencyToolsRacingRevoke(t *testing.T) {
 				startedAfter[i] = revokeDone.Load()
 				switch i % 3 {
 				case 0:
-					_, errs[i] = svc.IssueView(liveCtx(), IssueViewInput{SessionKey: g.sessionKey, Repo: "acme/widgets", Number: num, IncludeComments: true})
+					_, errs[i] = svc.IssueView(liveCtx(), IssueViewInput{Identity: g.identity, Repo: "acme/widgets", Number: num, IncludeComments: true})
 				case 1:
-					_, errs[i] = svc.IssueComment(liveCtx(), IssueCommentInput{SessionKey: g.sessionKey, Repo: "acme/widgets", Number: num, Body: "hi"})
+					_, errs[i] = svc.IssueComment(liveCtx(), IssueCommentInput{Identity: g.identity, Repo: "acme/widgets", Number: num, Body: "hi"})
 				default:
-					_, errs[i] = svc.IssueSetState(liveCtx(), IssueSetStateInput{SessionKey: g.sessionKey, Repo: "acme/widgets", Number: num, State: "closed"})
+					_, errs[i] = svc.IssueSetState(liveCtx(), IssueSetStateInput{Identity: g.identity, Repo: "acme/widgets", Number: num, State: "closed"})
 				}
 			}
 
@@ -630,7 +630,7 @@ func TestConcurrencyToolsRacingRevoke(t *testing.T) {
 			// the fake after that invocation returned, so the total count is
 			// not stable here.
 			fresh := total + 1
-			if _, err := svc.IssueView(liveCtx(), IssueViewInput{SessionKey: g.sessionKey, Repo: "acme/widgets", Number: fresh}); !isAuthzErr(err) {
+			if _, err := svc.IssueView(liveCtx(), IssueViewInput{Identity: g.identity, Repo: "acme/widgets", Number: fresh}); !isAuthzErr(err) {
 				t.Fatalf("IssueView after revoke: err = %v, want authorization error", err)
 			}
 
@@ -669,8 +669,8 @@ func TestConcurrencyNoGoroutinesHeldByLiveGrant(t *testing.T) {
 // the credential service would.
 type doneOnlyAuthorizer struct{ *credservice.Manager }
 
-func (d doneOnlyAuthorizer) Authorize(ctx context.Context, client, key string, pair grants.Pair) (*credservice.AuthorizationResult, error) {
-	res, err := d.Manager.Authorize(ctx, client, key, pair)
+func (d doneOnlyAuthorizer) Authorize(ctx context.Context, identity credservice.Identity, pair grants.Pair) (*credservice.AuthorizationResult, error) {
+	res, err := d.Manager.Authorize(ctx, identity, pair)
 	if res != nil {
 		cp := *res
 		cp.Ctx = nil
@@ -680,7 +680,7 @@ func (d doneOnlyAuthorizer) Authorize(ctx context.Context, client, key string, p
 }
 
 func noGoroutinesHeldByLiveGrant(t *testing.T, mgr *credservice.Manager, authz Authorizer) {
-	g := grantLive(t, mgr, "", concAllPairs...)
+	g := grantLive(t, mgr, credservice.Identity{}, concAllPairs...)
 	_, srv := newConcFakeGitHub(t)
 	defer srv.Close()
 	transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -697,13 +697,13 @@ func noGoroutinesHeldByLiveGrant(t *testing.T, mgr *credservice.Manager, authz A
 			var err error
 			switch i % 4 {
 			case 0:
-				_, err = svc.IssueView(liveCtx(), IssueViewInput{SessionKey: g.sessionKey, Repo: "acme/widgets", Number: num, IncludeComments: true})
+				_, err = svc.IssueView(liveCtx(), IssueViewInput{Identity: g.identity, Repo: "acme/widgets", Number: num, IncludeComments: true})
 			case 1:
-				_, err = svc.IssueComment(liveCtx(), IssueCommentInput{SessionKey: g.sessionKey, Repo: "acme/widgets", Number: num, Body: "hi"})
+				_, err = svc.IssueComment(liveCtx(), IssueCommentInput{Identity: g.identity, Repo: "acme/widgets", Number: num, Body: "hi"})
 			case 2:
-				_, err = svc.IssueSetState(liveCtx(), IssueSetStateInput{SessionKey: g.sessionKey, Repo: "acme/widgets", Number: num, State: "closed"})
+				_, err = svc.IssueSetState(liveCtx(), IssueSetStateInput{Identity: g.identity, Repo: "acme/widgets", Number: num, State: "closed"})
 			default:
-				_, err = svc.CILog(liveCtx(), CILogInput{SessionKey: g.sessionKey, Repo: "acme/widgets", RunID: 100})
+				_, err = svc.CILog(liveCtx(), CILogInput{Identity: g.identity, Repo: "acme/widgets", RunID: 100})
 			}
 			if err != nil {
 				t.Errorf("invocation %d: %v", i, err)
@@ -718,7 +718,7 @@ func noGoroutinesHeldByLiveGrant(t *testing.T, mgr *credservice.Manager, authz A
 	waitForGoroutines(t, baseline)
 
 	// The grant was live for the whole check.
-	if _, err := svc.IssueView(liveCtx(), IssueViewInput{SessionKey: g.sessionKey, Repo: "acme/widgets", Number: 1}); err != nil {
+	if _, err := svc.IssueView(liveCtx(), IssueViewInput{Identity: g.identity, Repo: "acme/widgets", Number: 1}); err != nil {
 		t.Fatalf("IssueView on the live grant: %v", err)
 	}
 }
@@ -729,8 +729,8 @@ func noGoroutinesHeldByLiveGrant(t *testing.T, mgr *credservice.Manager, authz A
 func TestConcurrencyOwnedPRsAcrossSessions(t *testing.T) {
 	perSession := concSize(16)
 	mgr := newLiveManager(t)
-	a := grantLive(t, mgr, "", [2]string{"github:pr", "acme/widgets"})
-	b := grantLive(t, mgr, "", [2]string{"github:pr", "acme/widgets"})
+	a := grantLive(t, mgr, credservice.Identity{}, [2]string{"github:pr", "acme/widgets"})
+	b := grantLive(t, mgr, credservice.Identity{}, [2]string{"github:pr", "acme/widgets"})
 	fake, srv := newConcFakeGitHub(t)
 	defer srv.Close()
 	svc := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv.URL), WithAllowInsecureHTTP())
@@ -749,15 +749,15 @@ func TestConcurrencyOwnedPRsAcrossSessions(t *testing.T) {
 		for i := range perSession {
 			wg.Go(func() {
 				res, err := svc.PRCreate(liveCtx(), PRCreateInput{
-					SessionKey: g.sessionKey, Repo: "acme/widgets", Title: "Fix",
-					Head: fmt.Sprintf("agent/%s/fix-%d", g.sessionID, i),
+					Identity: g.identity, Repo: "acme/widgets", Title: "Fix",
+					Head: fmt.Sprintf("%sfix-%d", g.identity.BranchPrefix().String(), i),
 				})
 				if err != nil {
 					failure.Add(1)
 					t.Errorf("PRCreate: %v", err)
 					return
 				}
-				if _, err := svc.PRComment(liveCtx(), PRCommentInput{SessionKey: g.sessionKey, Repo: "acme/widgets", Number: res.Number, Body: "own"}); err != nil {
+				if _, err := svc.PRComment(liveCtx(), PRCommentInput{Identity: g.identity, Repo: "acme/widgets", Number: res.Number, Body: "own"}); err != nil {
 					t.Errorf("PRComment on own PR #%d: %v", res.Number, err)
 				}
 				mu.Lock()
@@ -786,7 +786,7 @@ func TestConcurrencyOwnedPRsAcrossSessions(t *testing.T) {
 			other = b
 		}
 		wg.Go(func() {
-			if _, err := svc.PRComment(liveCtx(), PRCommentInput{SessionKey: other.sessionKey, Repo: "acme/widgets", Number: pr.num, Body: "cross"}); !errors.Is(err, ErrPolicyDenied) {
+			if _, err := svc.PRComment(liveCtx(), PRCommentInput{Identity: other.identity, Repo: "acme/widgets", Number: pr.num, Body: "cross"}); !errors.Is(err, ErrPolicyDenied) {
 				t.Errorf("cross-session comment on #%d: err = %v, want ErrPolicyDenied", pr.num, err)
 			}
 		})
@@ -813,10 +813,11 @@ func TestTimingGrantExpiryCancelsInFlightCall(t *testing.T) {
 		defer mgr.Close() // stop the sweeper inside the bubble
 		noRefresh := false
 		ctx := context.Background()
+		identity := enrollGitHub(t, mgr)
 		req, err := mgr.RequestAccess(ctx, credservice.RequestAccessInput{
-			Client:  liveClientName,
-			Pairs:   []credservice.PairInput{{Permission: "github:read", Target: "acme/widgets"}},
-			Refresh: &noRefresh,
+			Identity: identity,
+			Pairs:    []credservice.PairInput{{Permission: "github:read", Target: "acme/widgets"}},
+			Refresh:  &noRefresh,
 		})
 		if err != nil {
 			t.Fatalf("RequestAccess: %v", err)
@@ -849,7 +850,7 @@ func TestTimingGrantExpiryCancelsInFlightCall(t *testing.T) {
 			finished time.Time
 		)
 		go func() {
-			_, result = svc.IssueView(liveCtx(), IssueViewInput{SessionKey: req.SessionKey, Repo: "acme/widgets", Number: 7, IncludeComments: true})
+			_, result = svc.IssueView(liveCtx(), IssueViewInput{Identity: identity, Repo: "acme/widgets", Number: 7, IncludeComments: true})
 			finished = time.Now()
 			done.Store(true)
 		}()
@@ -873,7 +874,7 @@ func TestTimingGrantExpiryCancelsInFlightCall(t *testing.T) {
 		if n := calls.Load(); n != 1 {
 			t.Fatalf("upstream calls = %d, want 1 (the comments call must not start)", n)
 		}
-		if _, err := svc.IssueView(liveCtx(), IssueViewInput{SessionKey: req.SessionKey, Repo: "acme/widgets", Number: 7}); !isAuthzErr(err) {
+		if _, err := svc.IssueView(liveCtx(), IssueViewInput{Identity: identity, Repo: "acme/widgets", Number: 7}); !isAuthzErr(err) {
 			t.Fatalf("IssueView after expiry: err = %v, want authorization error", err)
 		}
 		if n := calls.Load(); n != 1 {

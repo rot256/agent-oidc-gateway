@@ -1454,7 +1454,6 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 // dropped so `/log` never acts as a pending-request discovery channel (§5.2,
 // §10b).
 var uiAllowedLogEvents = map[string]struct{}{
-	"access_released":             {},
 	"agent_cert_reload_failed":    {},
 	"agent_cert_reloaded":         {},
 	"agent_listener_started":      {},
@@ -1470,10 +1469,8 @@ var uiAllowedLogEvents = map[string]struct{}{
 	"grant_revoke_denied":         {},
 	"grant_revoked":               {},
 	"grant_revoked_policy_change": {},
-	"mcp_client_auth_failed":      {},
-	"mcp_handler_panic":           {},
-	"session_created":             {},
-	"session_expired":             {},
+	"identity_authority_started":  {},
+	"identity_authority_ended":    {},
 	"session_revoke_denied":       {},
 	"session_revoked":             {},
 	"ssh_channel_refused":         {},

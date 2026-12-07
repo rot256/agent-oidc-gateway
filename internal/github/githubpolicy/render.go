@@ -1,34 +1,6 @@
 package githubpolicy
 
-import (
-	"fmt"
-	"strings"
-
-	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
-)
-
-// RenderTargets writes the GitHub targets section of the capabilities text:
-// the scope and the target matching rules.
-func RenderTargets(b *strings.Builder, scope string) {
-	fmt.Fprintf(b, "\nGitHub targets: %s\n", scope)
-	b.WriteString("Target matching: owner/repo covers all branches and PRs; owner/repo@branch covers that branch only (and PRs targeting that base for merge/ci-rerun); owner/repo#123 covers that PR only. Owner/repo is case-insensitive; branch names are exact and case-sensitive. Wildcards are not allowed in request_access.\n")
-}
-
-// RenderRepoPolicies writes the configured repo policies section of the
-// capabilities text, if there are any policies. Unlike the other sections it
-// starts without a blank line.
-func RenderRepoPolicies(b *strings.Builder, policies []RepoPolicyCapability) {
-	if len(policies) > 0 {
-		b.WriteString("Configured repo policies:\n")
-		for _, rp := range policies {
-			fmt.Fprintf(b, "  - %s (allowed_bases: %s; protected_paths: %s)\n",
-				rp.Repo,
-				strings.Join(rp.AllowedBases, ", "),
-				strings.Join(rp.ProtectedPaths, ", "),
-			)
-		}
-	}
-}
+import "github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 
 // UILogEvents are the GitHub tool audit event names allowlisted on the
 // status page's /log.

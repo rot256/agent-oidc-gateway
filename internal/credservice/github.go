@@ -71,14 +71,6 @@ func (c *memoryCore) prepareRepoBindings(ctx context.Context, req RequestAccessI
 	if len(bindings) == 0 {
 		return nil, nil
 	}
-	if req.SessionKey != "" {
-		c.mu.Lock()
-		_, err := c.lookupSessionLocked(req.SessionKey, req.Client, c.now().UTC())
-		c.mu.Unlock()
-		if err != nil {
-			return nil, err
-		}
-	}
 	for key, b := range bindings {
 		id, err := c.resolveRepo(ctx, b.slug, resolver)
 		if err != nil {
@@ -214,7 +206,7 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 		for _, pair := range pairs {
 			c.usePairLocked(s, pair, now, id)
 		}
-		first.ExpiresAt = s.grants[first.GrantID].expiry()
+		first.ExpiresAt = earliestDeadline(s.grants[first.GrantID].expiry(), s.deadline)
 	}
 	return first, nil
 }

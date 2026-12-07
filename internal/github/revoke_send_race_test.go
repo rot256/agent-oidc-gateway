@@ -66,7 +66,7 @@ func TestConcurrencyRevokeBeforeSendStopsRequest(t *testing.T) {
 func revokeBeforeSend(t *testing.T, tool multiCallTool, revoke func(liveGrant) error) {
 	t.Helper()
 	mgr := newLiveManager(t)
-	g := grantLive(t, mgr, "", concAllPairs...)
+	g := grantLive(t, mgr, credservice.Identity{}, concAllPairs...)
 	fake, srv := newConcFakeGitHub(t)
 	defer srv.Close()
 	transport := http.DefaultTransport.(*http.Transport).Clone()

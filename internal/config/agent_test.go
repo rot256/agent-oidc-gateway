@@ -31,7 +31,6 @@ func TestAgentConfigAccepted(t *testing.T) {
   ssh_host: gateway.internal
   ssh_port: 2200
   known_hosts_path: /etc/gateway/known_hosts
-  ca_cert_path: /etc/gateway/ca.crt
 `, true))
 	if err != nil {
 		t.Fatalf("ParseStrict: %v", err)
@@ -41,7 +40,6 @@ func TestAgentConfigAccepted(t *testing.T) {
 		SSHHost:        "gateway.internal",
 		SSHPort:        2200,
 		KnownHostsPath: "/etc/gateway/known_hosts",
-		CACertPath:     "/etc/gateway/ca.crt",
 	}
 	if cfg.Agent != want {
 		t.Fatalf("agent = %+v, want %+v", cfg.Agent, want)
@@ -82,7 +80,7 @@ func TestAgentConfigValidation(t *testing.T) {
 		wantErr string
 	}{
 		// https_origin must be exactly https://host[:port]
-		{"origin with path", "agent:\n  https_origin: https://gw.example/mcp\n", false, "agent.https_origin"},
+		{"origin with path", "agent:\n  https_origin: https://gw.example/enroll\n", false, "agent.https_origin"},
 		{"origin trailing slash", "agent:\n  https_origin: https://gw.example/\n", false, "agent.https_origin"},
 		{"origin http", "agent:\n  https_origin: http://gw.example\n", false, "agent.https_origin"},
 		{"origin uppercase scheme", "agent:\n  https_origin: HTTPS://gw.example\n", false, "agent.https_origin"},
@@ -131,7 +129,6 @@ func TestAgentConfigValidation(t *testing.T) {
 		{"known hosts root", "agent:\n  known_hosts_path: /\n", true, "agent.known_hosts_path must be a clean absolute path"},
 		{"known hosts ssh token", "agent:\n  known_hosts_path: /home/%u/known_hosts\n", true, "agent.known_hosts_path may only contain"},
 		{"known hosts tilde", "agent:\n  known_hosts_path: ~/known_hosts\n", true, "agent.known_hosts_path may only contain"},
-		{"ca path relative", "agent:\n  ca_cert_path: ca.crt\n", false, "agent.ca_cert_path must be a clean absolute path"},
 		{"unknown field rejected", "agent:\n  secret: x\n", false, "secret"},
 	}
 	for _, tc := range tests {
@@ -153,13 +150,13 @@ func TestAgentConfigRejectsUnsafePathCharacters(t *testing.T) {
 		"/etc/*.crt", "/etc/ca?.crt", "/etc/\"ca.crt", "/etc/'ca.crt", "/etc/ca\\.crt", "/etc/ca<x>", "/etc/(x)", "/etc/{x}",
 		"/etc/[x]", "/etc/ca!", "/etc/ca#", "/etc/ca%u", "/etc/ca=x", "/etc/ca,x", "/etc/ca:x", "/etc/\u00e9.crt",
 	} {
-		block := "agent:\n  ca_cert_path: '" + strings.ReplaceAll(bad, "'", "''") + "'\n"
-		if _, err := ParseStrict(agentConfigYAML(t, block, false)); err == nil || !strings.Contains(err.Error(), "agent.ca_cert_path may only contain") {
-			t.Errorf("ca_cert_path %q: error = %v, want allowlist rejection", bad, err)
+		block := "agent:\n  known_hosts_path: '" + strings.ReplaceAll(bad, "'", "''") + "'\n"
+		if _, err := ParseStrict(agentConfigYAML(t, block, true)); err == nil || !strings.Contains(err.Error(), "agent.known_hosts_path may only contain") {
+			t.Errorf("known_hosts_path %q: error = %v, want allowlist rejection", bad, err)
 		}
 	}
-	good := "agent:\n  ca_cert_path: /opt/Gateway_CA-2/root.v1+x@host.pem\n"
-	if _, err := ParseStrict(agentConfigYAML(t, good, false)); err != nil {
+	good := "agent:\n  known_hosts_path: /opt/Gateway_CA-2/root.v1+x@host.pem\n"
+	if _, err := ParseStrict(agentConfigYAML(t, good, true)); err != nil {
 		t.Errorf("safe path rejected: %v", err)
 	}
 }
@@ -181,7 +178,7 @@ func TestAgentConfigOriginForms(t *testing.T) {
 }
 
 func TestAgentConfigDuplicateKeyRejected(t *testing.T) {
-	_, err := ParseStrict(agentConfigYAML(t, "agent:\n  ca_cert_path: /a.crt\n  ca_cert_path: /b.crt\n", false))
+	_, err := ParseStrict(agentConfigYAML(t, "agent:\n  https_origin: https://a.example\n  https_origin: https://b.example\n", false))
 	if err == nil || !strings.Contains(err.Error(), "duplicate key") {
 		t.Fatalf("error = %v, want duplicate key", err)
 	}
@@ -199,7 +196,7 @@ func TestAgentConfigIPv6Host(t *testing.T) {
 // An explicit null (or empty value) is not the same as an omitted key: it must
 // not silently fall back to a default such as the ssh.addr port.
 func TestAgentConfigRejectsExplicitNull(t *testing.T) {
-	for _, field := range []string{"https_origin", "ssh_host", "ssh_port", "known_hosts_path", "ca_cert_path"} {
+	for _, field := range []string{"https_origin", "ssh_host", "ssh_port", "known_hosts_path"} {
 		for _, value := range []string{"null", "~", "Null", ""} {
 			block := "agent:\n  ssh_host: gw.example\n  " + field + ": " + value + "\n"
 			if field == "ssh_host" {

@@ -30,7 +30,7 @@ const (
 
 var (
 	ErrRestartRequired = errors.New("enroll: agent_identity name_state_dir and namespace_id changes require restart")
-	ErrLocked          = errors.New("enroll: gateway is locked")
+	ErrLocked          = errors.New("enrollment is locked")
 	ErrConfigRetired   = errors.New("enroll: activation retired while reload was in flight")
 	ErrAlreadyUnlocked = errors.New("enroll: gateway is already unlocked")
 )

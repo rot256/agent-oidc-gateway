@@ -4,12 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/idp"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/statusform"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,15 +28,14 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
-	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/idp"
+	"github.com/rot256/agent-oidc-gateway/internal/enroll"
+	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
-	"github.com/rot256/agent-oidc-gateway/internal/testfixture/statusform"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
-const reloadOrigin = "https://api.example.internal"
-
 type reloadFixture struct {
+	log            *auditlog.Logger
 	caPEM          []byte
 	uiAuth         *e2eUIAuth
 	fileKeyPath    string
@@ -79,6 +83,7 @@ func startReloadFixture(t *testing.T, watch bool, edits ...func(*gatewayOptions,
 			t.Fatal(err)
 		}
 	}
+	f.log = auditlog.New(io.Discard, 200)
 	f.caPEM = caPEM
 	f.uiAuth = &e2eUIAuth{}
 	opts := gatewayOptions{
@@ -88,7 +93,7 @@ func startReloadFixture(t *testing.T, watch bool, edits ...func(*gatewayOptions,
 		allowedRecipients: []string{recipient, f.replacementKey.Recipient().String()},
 		ageKeyFiles:       append([]string{keyPath}, options.ageKeyFiles...),
 		uiAuthOverride:    f.uiAuth,
-		log:               auditlog.New(io.Discard, 200),
+		log:               f.log,
 		managerOpts:       options.managerOpts,
 	}
 	gw := startReloadGateway(t, opts)
@@ -115,104 +120,6 @@ func (f *reloadFixture) encrypted(t *testing.T, plaintext string) []byte {
 	return encryptGatewayFixture(t, []byte(plaintext), f.groups, 0, nil)
 }
 
-func (f *reloadFixture) request(t *testing.T, client, session, name string) *credservice.RequestAccessResult {
-	t.Helper()
-	res, err := f.gateway.svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
-		Client:     client,
-		SessionKey: session,
-		Pairs:      []credservice.PairInput{{Permission: "token:use", Target: name + "@" + reloadOrigin}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return res
-}
-
-func (f *reloadFixture) assertValue(t *testing.T, token, want string) {
-	t.Helper()
-	auth, err := f.gateway.svc.AuthorizeToken(context.Background(), token, reloadOrigin)
-	if err != nil || auth.SecretValue != want {
-		t.Fatalf("token did not authorize with expected secret: %v", err)
-	}
-}
-
-func TestReloadConfigReconcilesSessions(t *testing.T) {
-	f := startReloadFixture(t, false)
-	svc := f.gateway.svc
-	ctx := context.Background()
-	grant := f.request(t, "test-agent", "", "api")
-	token := grant.Tokens[0].Token
-	removed := f.request(t, "removed-client", "", "api")
-	done, live := svc.SessionLive(removed.SessionID)
-	if !live {
-		t.Fatal("missing second client session")
-	}
-	pending := f.request(t, "test-agent", grant.SessionKey, "pending")
-	manual := f.request(t, "test-agent", "", "pending")
-	if view, err := svc.ApprovePageView(ctx, manual.RequestID); err != nil {
-		t.Fatal(err)
-	} else if _, err := svc.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), manual.RequestID, "approver-1", nil); err != nil {
-		t.Fatal(err)
-	}
-	f.assertValue(t, token, "original-value")
-
-	if err := svc.Reload([]byte(":: invalid SOPS")); err == nil {
-		t.Fatal("accepted invalid replacement")
-	}
-	snap, err := svc.StatusSnapshot(ctx)
-	if err != nil || snap.Reload.At.IsZero() || snap.Reload.Error == "" {
-		t.Fatalf("missing reload failure status: %v", err)
-	}
-	f.assertValue(t, token, "original-value")
-	restart := strings.Replace(f.plaintext, "instance: gw1", "instance: gw2", 1)
-	if err := svc.Reload(f.encrypted(t, restart)); err == nil || !strings.Contains(err.Error(), "requires restart") {
-		t.Fatalf("restart-only change = %v", err)
-	}
-
-	rotated := strings.Replace(f.plaintext, "original-value", "rotated-value", 1)
-	if err := svc.Reload(f.encrypted(t, rotated)); err != nil {
-		t.Fatal(err)
-	}
-	f.assertValue(t, token, "rotated-value")
-	caps, err := svc.Capabilities(ctx, "test-agent", manual.SessionKey)
-	if err != nil || len(caps.LiveGrants) != 1 {
-		t.Fatalf("unrelated secret rotation dropped the manual grant: %v", err)
-	}
-	snap, err = svc.StatusSnapshot(ctx)
-	if err != nil || snap.Reload.At.IsZero() || snap.Reload.Error != "" {
-		t.Fatalf("missing successful reload status: %v", err)
-	}
-
-	restricted := strings.ReplaceAll(rotated, "\n  api: none\n", "\n")
-	restricted = strings.ReplaceAll(restricted, "\n  pending: [\"user:approver-1\"]\n", "\n")
-	restricted = strings.Replace(restricted, "\n  removed-client:\n    token_hash: "+config.HashClientToken("gwc_removed_client"), "", 1)
-	if err := svc.Reload(f.encrypted(t, restricted)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.AuthorizeToken(ctx, token, reloadOrigin); err == nil {
-		t.Fatal("revoked grant token still authorizes")
-	}
-	caps, err = svc.Capabilities(ctx, "test-agent", manual.SessionKey)
-	if err != nil || len(caps.LiveGrants) != 0 {
-		t.Fatalf("manual grant survived loss of approver ACL: %v", err)
-	}
-	if _, live := svc.SessionLive(grant.SessionID); !live {
-		t.Fatal("retained client's session ended")
-	}
-	if _, live := svc.SessionLive(removed.SessionID); live {
-		t.Fatal("removed client's session survived")
-	}
-	select {
-	case <-done:
-	default:
-		t.Fatal("removed client's session context was not cancelled")
-	}
-	view, err := svc.ApprovePageView(ctx, pending.RequestID)
-	if err != nil || view.State != credservice.RequestExpired {
-		t.Fatalf("invalid pending approval survived: %+v, %v", view, err)
-	}
-}
-
 func TestReloadRereadsIdentityFile(t *testing.T) {
 	f := startReloadFixture(t, false)
 	groups := [][]string{{f.replacementKey.Recipient().String()}}
@@ -225,60 +132,6 @@ func TestReloadRereadsIdentityFile(t *testing.T) {
 	}
 	if err := f.gateway.svc.Reload(raw); err != nil {
 		t.Fatalf("reload with replaced identity file: %v", err)
-	}
-}
-
-func TestConcurrencyConfigReloadAndTokenRequests(t *testing.T) {
-	f := startReloadFixture(t, true)
-	svc := f.gateway.svc
-	grant := f.request(t, "test-agent", "", "api")
-	token := grant.Tokens[0].Token
-	rotated := f.encrypted(t, strings.Replace(f.plaintext, "original-value", "rotated-value", 1))
-	next := f.path + ".next"
-	if err := os.WriteFile(next, rotated, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	stop := make(chan struct{})
-	ready := make(chan struct{}, 4)
-	var workers sync.WaitGroup
-	for range 4 {
-		workers.Go(func() {
-			ready <- struct{}{}
-			for {
-				select {
-				case <-stop:
-					return
-				case <-time.After(5 * time.Millisecond):
-				}
-				res, err := svc.AuthorizeToken(context.Background(), token, reloadOrigin)
-				if err != nil || (res.SecretValue != "original-value" && res.SecretValue != "rotated-value") {
-					t.Errorf("authorization during reload failed: %v", err)
-					return
-				}
-				if _, err := svc.Capabilities(context.Background(), "test-agent", grant.SessionKey); err != nil {
-					t.Errorf("session unavailable during reload: %v", err)
-					return
-				}
-			}
-		})
-	}
-	defer func() { close(stop); workers.Wait() }()
-	for range 4 {
-		<-ready
-	}
-	if err := os.Rename(next, f.path); err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		res, err := svc.AuthorizeToken(context.Background(), token, reloadOrigin)
-		if err == nil && res.SecretValue == "rotated-value" {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("rename-replace did not reload config")
-		}
-		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -368,57 +221,84 @@ func TestReloadRejectsRestartOnlyFields(t *testing.T) {
 	}
 }
 
-func TestReloadNoopAndRotatedClient(t *testing.T) {
+func TestReloadNoopAndRotatedBootstrap(t *testing.T) {
 	f := startReloadFixture(t, false)
-	gw := f.gateway
-	ctx := context.Background()
-	grant := f.request(t, "test-agent", "", "api")
-	old := gw.svc.Config()
-	if err := gw.svc.Reload(f.encrypted(t, f.plaintext)); err != nil || gw.svc.Config() != old {
+	svc := f.gateway.svc
+	old := svc.Config()
+	if err := svc.Reload(f.encrypted(t, f.plaintext)); err != nil || svc.Config() != old {
 		t.Fatalf("reencrypting unchanged config replaced the snapshot: %v", err)
 	}
-	oldHash := config.HashClientToken(testMCPClientToken)
-	next := strings.Replace(f.plaintext, oldHash, config.HashClientToken("gwc_new_test_token"), 1)
-	if err := gw.svc.Reload(f.encrypted(t, next)); err != nil {
+	request, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, testBootstrapToken, "rotation")
+	before, err := svc.Admit(request)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, live := gw.svc.SessionLive(grant.SessionID); live {
-		t.Fatal("session survived client token rotation")
+	oldHash := config.HashClientToken(testBootstrapToken)
+	const newBearer = "gwc_rotated_bootstrap_token_0123456789"
+	next := strings.Replace(f.plaintext, oldHash, config.HashClientToken(newBearer), 1)
+	if err := svc.Reload(f.encrypted(t, next)); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := gw.svc.AuthorizeToken(ctx, grant.Tokens[0].Token, reloadOrigin); err == nil {
-		t.Fatal("forwarding token survived client token rotation")
+	after, err := svc.Admit(request)
+	if err != nil || before.ID() != after.ID() {
+		t.Fatalf("bootstrap rotation retired enrollment: %v", err)
 	}
-	if _, err := gw.svc.RequestAccess(ctx, credservice.RequestAccessInput{
-		Client: "test-agent", ClientTokenHash: oldHash, Pairs: []credservice.PairInput{{Permission: "token:use", Target: "api@" + reloadOrigin}},
-	}); !errors.Is(err, credservice.ErrInvalidClientToken) {
-		t.Fatalf("request authenticated before rotation could create a new session: %v", err)
-	}
+	checkEnrollment(t, f.gateway, f.caPEM, http.StatusUnauthorized)
+	enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, newBearer, "rotation")
 }
 
-func TestReloadPrunesExpiredSessionsAtOldDeadline(t *testing.T) {
-	var clock atomic.Int64
-	clock.Store(time.Now().UnixNano())
-	now := func() time.Time { return time.Unix(0, clock.Load()) }
-	f := startReloadFixture(t, false, func(opts *gatewayOptions, plain *string) {
-		opts.managerOpts = append(opts.managerOpts, credservice.WithClock(now), credservice.WithSweeperInterval(time.Hour))
-		*plain = strings.Replace(*plain, "session_idle: 60m", "session_idle: 2s", 1)
-	})
-	pending := f.request(t, "test-agent", "", "pending")
-	done, live := f.gateway.svc.SessionLive(pending.SessionID)
-	if !live {
-		t.Fatal("fixture session was not live")
-	}
-	clock.Add(int64(3 * time.Second))
-	if err := f.gateway.svc.Reload(f.encrypted(t, strings.Replace(f.plaintext, "session_idle: 2s", "session_idle: 30s", 1))); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-done:
-	default:
-		t.Fatal("reload failed to prune the expired session")
-	}
-	if _, live := f.gateway.svc.SessionLive(pending.SessionID); live {
-		t.Fatal("reload revived an expired session")
+func TestReloadUnchangedConfigAfterNamespaceWriteFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want error
+	}{
+		{"fenced", namestore.ErrFenced},
+		{"write refused", namestore.ErrWriteRefused},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := startReloadFixture(t, false)
+			svc := f.gateway.svc
+			dir := svc.Config().AgentIdentity.NameStateDir
+			if tc.want == namestore.ErrFenced {
+				// A dirty marker fences the next namespace write.
+				if err := os.WriteFile(filepath.Join(dir, namestore.FencedFilename), []byte("dirty\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				// A missing directory refuses the write before the marker is created.
+				if err := os.Rename(dir, dir+".offline"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			changed := strings.Replace(f.plaintext, "  removed-client:\n", "  removed-client:\n    identities_not_before: 2026-01-01T00:00:00Z\n", 1)
+			if err := svc.Reload(f.encrypted(t, changed)); !errors.Is(err, tc.want) {
+				t.Fatalf("reload with cutoff = %v, want %v", err, tc.want)
+			}
+			if tc.want == namestore.ErrWriteRefused {
+				if err := os.Rename(dir+".offline", dir); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			err := svc.Reload(f.encrypted(t, f.plaintext))
+			if !errors.Is(err, enroll.ErrLocked) {
+				t.Fatalf("reload of last accepted config = %v, want enrollment locked", err)
+			}
+			snapshot, snapErr := svc.StatusSnapshot(t.Context())
+			if snapErr != nil || snapshot.Reload.Error != err.Error() {
+				t.Fatalf("owner reload status = %+v, error %v", snapshot, snapErr)
+			}
+			var events []string
+			for _, entry := range f.log.Tail() {
+				if entry.Message == "config_reload_failed" || entry.Message == "config_reloaded" {
+					events = append(events, entry.Message)
+				}
+			}
+			if !slices.Equal(events, []string{"config_reload_failed", "config_reload_failed"}) {
+				t.Fatalf("reload audit events = %v", events)
+			}
+			checkEnrollment(t, f.gateway, f.caPEM, http.StatusServiceUnavailable)
+		})
 	}
 }
 
@@ -461,52 +341,6 @@ func TestConfigWatcherRetriesConfigBeforeIdentityAndUnreadablePath(t *testing.T)
 	waitForReload(t, func() bool { return svc.Config().Secrets["api"].Value == "rotated-value" })
 }
 
-func TestReloadNarrowsGrantAndPreservesLifetime(t *testing.T) {
-	f := startReloadFixture(t, false, func(_ *gatewayOptions, plain *string) {
-		*plain = strings.Replace(*plain, "pending: [\"user:approver-1\"]", "pending: none", 1)
-	})
-	ctx := context.Background()
-	svc := f.gateway.svc
-	hard := false
-	res, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Client: "test-agent", Refresh: &hard, Pairs: []credservice.PairInput{
-		{Permission: "token:use", Target: "api@" + reloadOrigin},
-		{Permission: "token:use", Target: "pending@" + reloadOrigin},
-	}})
-	if err != nil || len(res.Tokens) != 2 {
-		t.Fatalf("request for two forwarding tokens: %v", err)
-	}
-	tokens := map[string]string{}
-	for _, token := range res.Tokens {
-		tokens[token.Secret] = token.Token
-	}
-	before, err := svc.Capabilities(ctx, "test-agent", res.SessionKey)
-	if err != nil || len(before.LiveGrants) != 2 {
-		t.Fatalf("expected two independently expiring grants: %v", err)
-	}
-	next := strings.NewReplacer(
-		"\n  pending: none\n", "\n",
-		"access: 12h", "access: 10m",
-		"\ngithub:", "\ngithub:\n  repos: {acme/unrelated: {protected_paths: [ops]}}",
-	).Replace(f.plaintext) + `  newly-added:
-    value: unrelated
-    destinations: [https://api.example.internal]
-    inject: {header: "Authorization: Bearer {}"}
-`
-	if err := svc.Reload(f.encrypted(t, next)); err != nil {
-		t.Fatal(err)
-	}
-	f.assertValue(t, tokens["api"], "original-value")
-	if _, err := svc.AuthorizeToken(ctx, tokens["pending"], reloadOrigin); err == nil {
-		t.Fatal("removed pair's token still authorizes")
-	}
-	after, err := svc.Capabilities(ctx, "test-agent", res.SessionKey)
-	beforeGrant := before.LiveGrants[0]
-	if err != nil || len(after.LiveGrants) != 1 || after.LiveGrants[0].ID != beforeGrant.ID ||
-		!after.LiveGrants[0].ExpiresAt.Equal(beforeGrant.ExpiresAt) || len(after.LiveGrants[0].Pairs) != 1 {
-		t.Fatalf("surviving grant changed identity or lifetime: %v", err)
-	}
-}
-
 func TestConfigWatcherDebouncesAndBacksOffFailedCandidates(t *testing.T) {
 	before := configObservation{digest: [32]byte{1}}
 	next := configObservation{digest: [32]byte{2}}
@@ -527,236 +361,6 @@ func TestConfigWatcherDebouncesAndBacksOffFailedCandidates(t *testing.T) {
 	s.finish(next, now, nil)
 	if s.ready(next, now, false) || !s.ready(next, now, true) {
 		t.Fatal("forced reload did not bypass the unchanged-file check")
-	}
-}
-
-func TestReloadWithdrawsOnlyRemovedSecretOrigin(t *testing.T) {
-	const sibling = "https://other.example.internal"
-	f := startReloadFixture(t, false, func(_ *gatewayOptions, plain *string) {
-		*plain = strings.Replace(*plain, "destinations: [https://api.example.internal]", "destinations: ["+reloadOrigin+", "+sibling+"]", 1)
-		*plain = strings.Replace(*plain, "api: none", `api: ["user:approver-1"]`, 1)
-	})
-	svc := f.gateway.svc
-	ctx := context.Background()
-	request := func(origins ...string) *credservice.RequestAccessResult {
-		t.Helper()
-		req := credservice.RequestAccessInput{Client: "test-agent"}
-		for _, origin := range origins {
-			req.Pairs = append(req.Pairs, credservice.PairInput{Permission: "token:use", Target: "api@" + origin})
-		}
-		r, err := svc.RequestAccess(ctx, req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return r
-	}
-	active := request(reloadOrigin, sibling)
-	if view, err := svc.ApprovePageView(ctx, active.RequestID); err != nil {
-		t.Fatal(err)
-	} else if _, err := svc.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), active.RequestID, "approver-1", nil); err != nil {
-		t.Fatal(err)
-	}
-	status, err := svc.AccessStatus(ctx, credservice.AccessStatusInput{Client: "test-agent", SessionKey: active.SessionKey, RequestID: active.RequestID})
-	if err != nil || len(status.Tokens) != 2 {
-		t.Fatalf("approval tokens: %v", err)
-	}
-	tokens := map[string]string{}
-	for _, tok := range status.Tokens {
-		tokens[tok.Destination] = tok.Token
-		if _, err := svc.AuthorizeToken(ctx, tok.Token, tok.Destination); err != nil {
-			t.Fatal(err)
-		}
-	}
-	withdrawn := request(reloadOrigin)
-	retained := request(sibling)
-	next := strings.Replace(f.plaintext, "["+reloadOrigin+", "+sibling+"]", "["+sibling+"]", 1)
-	if err := svc.Reload(f.encrypted(t, next)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.AuthorizeToken(ctx, tokens[reloadOrigin], reloadOrigin); err == nil {
-		t.Fatal("withdrawn origin still accepted the existing forwarding token")
-	}
-	if _, err := svc.AuthorizeToken(ctx, tokens[sibling], sibling); err != nil {
-		t.Fatalf("sibling origin lost its token: %v", err)
-	}
-	caps, err := svc.Capabilities(ctx, "test-agent", active.SessionKey)
-	if err != nil || len(caps.LiveGrants) != 1 || len(caps.LiveGrants[0].Pairs) != 1 ||
-		caps.LiveGrants[0].Pairs[0].Target.Destination != sibling {
-		t.Fatalf("active grant did not retain only the sibling origin: %v", err)
-	}
-	if view, err := svc.ApprovePageView(ctx, withdrawn.RequestID); err != nil || view.State != credservice.RequestExpired {
-		t.Fatalf("withdrawn origin's request should be expired: %v", err)
-	}
-	if _, err := svc.ApproveRequest(ctx, withdrawn.RequestID, "approver-1", nil); !errors.Is(err, credservice.ErrRequestNotPending) {
-		t.Fatalf("withdrawn origin's request was still approvable: %v", err)
-	}
-	if view, err := svc.ApprovePageView(ctx, retained.RequestID); err != nil {
-		t.Fatal(err)
-	} else if _, err := svc.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), retained.RequestID, "approver-1", nil); err != nil {
-		t.Fatalf("sibling origin's pending request did not survive: %v", err)
-	}
-}
-
-func TestReloadResolvesPendingDefaultLifetimeAtApproval(t *testing.T) {
-	now := time.Now().UTC()
-	f := startReloadFixture(t, false, func(opts *gatewayOptions, _ *string) {
-		opts.managerOpts = append(opts.managerOpts, credservice.WithClock(func() time.Time { return now }))
-	})
-	ctx := context.Background()
-	svc := f.gateway.svc
-	request := func(lifetime string) *credservice.RequestAccessResult {
-		t.Helper()
-		r, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
-			Client: "test-agent", Lifetime: lifetime,
-			Pairs: []credservice.PairInput{{Permission: "token:use", Target: "pending@" + reloadOrigin}},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return r
-	}
-	pending := request("default")
-	implicit := request("")
-	explicit := request("12h")
-	threeDays := request("3d")
-	if err := svc.Reload(f.encrypted(t, strings.Replace(f.plaintext, "access: 12h", "access: 10m", 1))); err != nil {
-		t.Fatal(err)
-	}
-	client := newStatusHTTPClient(t, f.caPEM)
-	defer client.CloseIdleConnections()
-	statusBase := "https://" + f.gateway.statusAddr
-	signInStatusUI(t, client, statusBase, f.uiAuth, idp.User{Sub: "approver-1", Username: "approver-1"})
-	resp, err := client.Get(statusBase + "/approve/" + pending.RequestID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	html, err := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if err != nil || resp.StatusCode != 200 || !strings.Contains(string(html), ">10m</span>") || strings.Contains(string(html), ">12h</span>") {
-		view, viewErr := svc.ApprovePageView(ctx, pending.RequestID)
-		t.Fatalf("approval page did not display the new default (HTTP %d): %v, view=%+v viewErr=%v, allowed=%v", resp.StatusCode, err, view, viewErr, strings.Contains(string(html), "not allowed"))
-	}
-	for _, tc := range []struct {
-		req    *credservice.RequestAccessResult
-		access time.Duration
-	}{
-		{pending, 10 * time.Minute}, {implicit, 10 * time.Minute}, {explicit, 12 * time.Hour},
-		{threeDays, 72 * time.Hour},
-	} {
-		view, err := svc.ApprovePageView(ctx, tc.req.RequestID)
-		if err != nil || len(view.PairViews) != 1 || view.PairViews[0].AccessDuration != tc.access {
-			t.Fatalf("unexpected approval duration: %+v, %v", view, err)
-		}
-		res, err := svc.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), tc.req.RequestID, "approver-1", nil)
-		if err != nil || !res.ExpiresAt.Equal(now.Add(tc.access)) {
-			t.Fatalf("grant expiry did not match approval view: %+v, %v", res, err)
-		}
-	}
-	if err := svc.Reload(f.encrypted(t, strings.Replace(f.plaintext, "access: 12h", "access: 5m", 1))); err != nil {
-		t.Fatal(err)
-	}
-	view, err := svc.ApprovePageView(ctx, pending.RequestID)
-	if err != nil || view.PairViews[0].AccessDuration != 10*time.Minute {
-		t.Fatalf("approved request did not retain its recorded terms: %v", err)
-	}
-}
-
-func TestReloadRejectsApprovalOfStaleLifetimePills(t *testing.T) {
-	now := time.Now().UTC()
-	f := startReloadFixture(t, false, func(opts *gatewayOptions, plain *string) {
-		opts.managerOpts = append(opts.managerOpts, credservice.WithClock(func() time.Time { return now }))
-		*plain = strings.NewReplacer(
-			"access: 12h", "access: 10m",
-			"api: none", `api: ["user:approver-1"]`,
-		).Replace(*plain)
-	})
-	svc := f.gateway.svc
-	ctx := t.Context()
-	refresh := true
-	req, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
-		Client: "test-agent", Lifetime: "default", Refresh: &refresh,
-		Pairs: []credservice.PairInput{
-			{Permission: "token:use", Target: "api@" + reloadOrigin, Lifetime: "never"},
-			{Permission: "token:use", Target: "pending@" + reloadOrigin},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	client := newStatusHTTPClient(t, f.caPEM)
-	defer client.CloseIdleConnections()
-	base := "https://" + f.gateway.statusAddr
-	signInStatusUI(t, client, base, f.uiAuth, idp.User{Sub: "approver-1", Username: "approver-1"})
-	page := base + "/approve/" + req.RequestID
-
-	open := func(lifetime string) url.Values {
-		t.Helper()
-		resp, err := client.Get(page)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		body, err := io.ReadAll(resp.Body)
-		html := string(body)
-		if err != nil || resp.StatusCode != http.StatusOK ||
-			!strings.Contains(html, `title="Expires after `+lifetime+` without use">`+lifetime+`</span>`) ||
-			!strings.Contains(html, `class="pill life never"`) ||
-			strings.Count(html, `class="pill refresh"`) != 1 {
-			t.Fatalf("GET approval did not show %q, never and one refresh pill (HTTP %d): %v", lifetime, resp.StatusCode, err)
-		}
-		return statusform.Approval(t, html)
-	}
-	submit := func(form url.Values, wantStatus int, wantText string) {
-		t.Helper()
-		post, err := http.NewRequestWithContext(ctx, http.MethodPost, page+"/continue", strings.NewReader(form.Encode()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		post.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		post.Header.Set("Origin", "https://status.internal")
-		resp, err := client.Do(post)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		body, err := io.ReadAll(resp.Body)
-		if err != nil || resp.StatusCode != wantStatus || !strings.Contains(string(body), wantText) {
-			t.Fatalf("POST approval = %d, want %d with %q, read error %v", resp.StatusCode, wantStatus, wantText, err)
-		}
-	}
-
-	missing := open("10m")
-	missing.Del("approval_terms")
-	const termsChanged = "Approval terms changed. Reload the page before approving."
-	submit(missing, http.StatusConflict, termsChanged)
-	stale := open("10m")
-	if err := svc.Reload(f.encrypted(t, strings.Replace(f.plaintext, "access: 10m", "access: 12h", 1))); err != nil {
-		t.Fatal(err)
-	}
-	submit(stale, http.StatusConflict, termsChanged)
-	view, err := svc.ApprovePageView(ctx, req.RequestID)
-	if err != nil || view.State != credservice.RequestPending {
-		t.Fatalf("stale form changed request state: %+v, %v", view, err)
-	}
-
-	submit(open("12h"), http.StatusOK, `<span class="ap-exp">approved</span>`)
-	caps, err := svc.Capabilities(ctx, "test-agent", req.SessionKey)
-	if err != nil || len(caps.LiveGrants) != 2 {
-		t.Fatalf("expected two approved grants: %+v, %v", caps, err)
-	}
-	for _, g := range caps.LiveGrants {
-		switch g.Pairs[0].Target.Secret {
-		case "api":
-			if g.Lifetime != "never" || g.Refreshable || !g.ExpiresAt.IsZero() {
-				t.Fatalf("never grant differs from its approval pill: %+v", g)
-			}
-		case "pending":
-			if !g.Refreshable || !g.ExpiresAt.Equal(now.Add(12*time.Hour)) {
-				t.Fatalf("sliding grant differs from its approval pills: %+v", g)
-			}
-		default:
-			t.Fatalf("unexpected approved pair: %+v", g.Pairs)
-		}
 	}
 }
 
@@ -864,74 +468,436 @@ func TestReloadReportsDistinctAWSFailuresWithoutValues(t *testing.T) {
 	}
 }
 
-func TestReloadPreservesPairLifetimesAndToken(t *testing.T) {
-	f := startReloadFixture(t, false)
+func TestReloadResolvesPendingDefaultLifetimeAtApproval(t *testing.T) {
+	now := time.Now().UTC()
+	f := startReloadFixture(t, false, func(opts *gatewayOptions, _ *string) {
+		opts.managerOpts = append(opts.managerOpts, credservice.WithClock(func() time.Time { return now }))
+	})
+	ctx := context.Background()
 	svc := f.gateway.svc
-	ctx := t.Context()
-	hard := false
-	original, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
-		Client: "test-agent",
-		Pairs: []credservice.PairInput{
-			{Permission: "token:use", Target: "api@" + reloadOrigin, Lifetime: "1h", Refresh: &hard},
-			{Permission: "token:use", Target: "pending@" + reloadOrigin, Lifetime: "2h"},
-		},
-	})
-	if err != nil || len(original.Tokens) != 1 {
-		t.Fatalf("request: %+v, %v", original, err)
-	}
-	if view, err := svc.ApprovePageView(ctx, original.RequestID); err != nil {
-		t.Fatal(err)
-	} else if _, err := svc.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), original.RequestID, "approver-1", nil); err != nil {
-		t.Fatal(err)
-	}
-	upgrade, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
-		Client: "test-agent", SessionKey: original.SessionKey,
-		Pairs: []credservice.PairInput{{Permission: "token:use", Target: "api@" + reloadOrigin, Lifetime: "never"}},
-	})
-	if err != nil || !upgrade.GrantedImmediately || len(upgrade.Tokens) != 0 {
-		t.Fatalf("upgrade: %+v, %v", upgrade, err)
-	}
-
-	caps := func() []credservice.GrantView {
+	_, identity := reloadIdentity(t, svc, testBootstrapToken, "default-lifetime")
+	request := func(lifetime string) *credservice.RequestAccessResult {
 		t.Helper()
-		result, err := svc.Capabilities(ctx, "test-agent", original.SessionKey)
+		r, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
+			Identity: identity, Lifetime: lifetime,
+			Pairs: []credservice.PairInput{{Permission: "token:use", Target: "pending@" + reloadOrigin}},
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return result.LiveGrants
+		return r
 	}
-	before := caps()
-	rotated := strings.NewReplacer(
-		"original-value", "rotated-value",
-		"access: 12h", "access: 4h",
-	).Replace(f.plaintext)
+	pending := request("default")
+	implicit := request("")
+	explicit := request("12h")
+	threeDays := request("3d")
+	if err := svc.Reload(f.encrypted(t, strings.Replace(f.plaintext, "access: 12h", "access: 10m", 1))); err != nil {
+		t.Fatal(err)
+	}
+	client := newStatusHTTPClient(t, f.caPEM)
+	defer client.CloseIdleConnections()
+	statusBase := "https://" + f.gateway.statusAddr
+	signInStatusUI(t, client, statusBase, f.uiAuth, idp.User{Sub: "approver-1", Username: "approver-1"})
+	resp, err := client.Get(statusBase + "/approve/" + pending.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	html, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil || resp.StatusCode != 200 || !strings.Contains(string(html), ">10m</span>") || strings.Contains(string(html), ">12h</span>") {
+		view, viewErr := svc.ApprovePageView(ctx, pending.RequestID)
+		t.Fatalf("approval page did not display the new default (HTTP %d): %v, view=%+v viewErr=%v, allowed=%v", resp.StatusCode, err, view, viewErr, strings.Contains(string(html), "not allowed"))
+	}
+	for _, tc := range []struct {
+		req    *credservice.RequestAccessResult
+		access time.Duration
+	}{
+		{pending, 10 * time.Minute}, {implicit, 10 * time.Minute}, {explicit, 12 * time.Hour},
+		{threeDays, 72 * time.Hour},
+	} {
+		view, err := svc.ApprovePageView(ctx, tc.req.RequestID)
+		if err != nil || len(view.PairViews) != 1 || view.PairViews[0].AccessDuration != tc.access {
+			t.Fatalf("unexpected approval duration: %+v, %v", view, err)
+		}
+		res, err := svc.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), tc.req.RequestID, "approver-1", nil)
+		if err != nil || !res.ExpiresAt.Equal(now.Add(tc.access)) {
+			t.Fatalf("grant expiry did not match approval view: %+v, %v", res, err)
+		}
+	}
+	if err := svc.Reload(f.encrypted(t, strings.Replace(f.plaintext, "access: 12h", "access: 5m", 1))); err != nil {
+		t.Fatal(err)
+	}
+	view, err := svc.ApprovePageView(ctx, pending.RequestID)
+	if err != nil || view.PairViews[0].AccessDuration != 10*time.Minute {
+		t.Fatalf("approved request did not retain its recorded terms: %v", err)
+	}
+}
+
+func TestReloadRejectsApprovalOfStaleLifetimePills(t *testing.T) {
+	now := time.Now().UTC()
+	f := startReloadFixture(t, false, func(opts *gatewayOptions, plain *string) {
+		opts.managerOpts = append(opts.managerOpts, credservice.WithClock(func() time.Time { return now }))
+		*plain = strings.NewReplacer(
+			"access: 12h", "access: 10m",
+			"api: none", `api: ["user:approver-1"]`,
+		).Replace(*plain)
+	})
+	svc := f.gateway.svc
+	peer, identity := reloadIdentity(t, svc, testBootstrapToken, "stale-lifetimes")
+	ctx := t.Context()
+	refresh := true
+	req, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
+		Identity: identity, Lifetime: "default", Refresh: &refresh,
+		Pairs: []credservice.PairInput{
+			{Permission: "token:use", Target: "api@" + reloadOrigin, Lifetime: "never"},
+			{Permission: "token:use", Target: "pending@" + reloadOrigin},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := newStatusHTTPClient(t, f.caPEM)
+	defer client.CloseIdleConnections()
+	base := "https://" + f.gateway.statusAddr
+	signInStatusUI(t, client, base, f.uiAuth, idp.User{Sub: "approver-1", Username: "approver-1"})
+	page := base + "/approve/" + req.RequestID
+
+	open := func(lifetime string) url.Values {
+		t.Helper()
+		resp, err := client.Get(page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		html := string(body)
+		if err != nil || resp.StatusCode != http.StatusOK ||
+			!strings.Contains(html, `title="Expires after `+lifetime+` without use">`+lifetime+`</span>`) ||
+			!strings.Contains(html, `class="pill life never"`) ||
+			strings.Count(html, `class="pill refresh"`) != 1 {
+			t.Fatalf("GET approval did not show %q, never and one refresh pill (HTTP %d): %v", lifetime, resp.StatusCode, err)
+		}
+		return statusform.Approval(t, html)
+	}
+	submit := func(form url.Values, wantStatus int, wantText string) {
+		t.Helper()
+		post, err := http.NewRequestWithContext(ctx, http.MethodPost, page+"/continue", strings.NewReader(form.Encode()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		post.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		post.Header.Set("Origin", "https://status.internal")
+		resp, err := client.Do(post)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != wantStatus || !strings.Contains(string(body), wantText) {
+			t.Fatalf("POST approval = %d, want %d with %q, read error %v", resp.StatusCode, wantStatus, wantText, err)
+		}
+	}
+
+	missing := open("10m")
+	missing.Del("approval_terms")
+	const termsChanged = "Approval terms changed. Reload the page before approving."
+	submit(missing, http.StatusConflict, termsChanged)
+	stale := open("10m")
+	if err := svc.Reload(f.encrypted(t, strings.Replace(f.plaintext, "access: 10m", "access: 12h", 1))); err != nil {
+		t.Fatal(err)
+	}
+	submit(stale, http.StatusConflict, termsChanged)
+	view, err := svc.ApprovePageView(ctx, req.RequestID)
+	if err != nil || view.State != credservice.RequestPending {
+		t.Fatalf("stale form changed request state: %+v, %v", view, err)
+	}
+
+	submit(open("12h"), http.StatusOK, `<span class="ap-exp">approved</span>`)
+	caps, err := svc.Capabilities(ctx, readmitReloadIdentity(t, svc, peer))
+	if err != nil || len(caps.LiveGrants) != 2 {
+		t.Fatalf("expected two approved grants: %+v, %v", caps, err)
+	}
+	for _, g := range caps.LiveGrants {
+		switch g.Pairs[0].Target.Secret {
+		case "api":
+			if g.Lifetime != "never" || g.Refreshable || !g.ExpiresAt.IsZero() {
+				t.Fatalf("never grant differs from its approval pill: %+v", g)
+			}
+		case "pending":
+			if !g.Refreshable || !g.ExpiresAt.Equal(now.Add(12*time.Hour)) {
+				t.Fatalf("sliding grant differs from its approval pills: %+v", g)
+			}
+		default:
+			t.Fatalf("unexpected approved pair: %+v", g.Pairs)
+		}
+	}
+}
+
+func reloadIdentity(t *testing.T, svc *credservice.Manager, token, slug string) (*http.Request, credservice.Identity) {
+	t.Helper()
+	peer, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, token, slug)
+	return peer, readmitReloadIdentity(t, svc, peer)
+}
+
+func readmitReloadIdentity(t *testing.T, svc *credservice.Manager, peer *http.Request) credservice.Identity {
+	t.Helper()
+	identity, err := svc.Admit(peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return identity
+}
+
+const reloadOrigin = "https://api.example.internal"
+
+func TestReloadConfigReconcilesSessions(t *testing.T) {
+	f := startReloadFixture(t, false)
+	svc, ctx := f.gateway.svc, t.Context()
+	peer, identity := reloadIdentity(t, svc, testBootstrapToken, "retained")
+	removedPeer, other := reloadIdentity(t, svc, "gwc_removed_client", "removed")
+	request := func(identity credservice.Identity, secret string, lifetime string) *credservice.RequestAccessResult {
+		t.Helper()
+		res, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Lifetime: lifetime,
+			Pairs: []credservice.PairInput{{Permission: "token:use", Target: secret + "@" + reloadOrigin}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	grant := request(identity, "api", "never")
+	removed := request(other, "api", "never")
+	done, live := svc.SessionLive(removed.SessionID)
+	if !live {
+		t.Fatal("missing second client authority")
+	}
+	pending := request(identity, "pending", "")
+	manual := request(identity, "pending", "never")
+	if view, err := svc.ApprovePageView(ctx, manual.RequestID); err != nil {
+		t.Fatal(err)
+	} else if _, err := svc.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), manual.RequestID, "approver-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	before, err := svc.Authorize(ctx, identity, grant.Pairs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Reload([]byte(":: invalid SOPS")); err == nil {
+		t.Fatal("accepted invalid replacement")
+	}
+	snap, err := svc.StatusSnapshot(ctx)
+	if err != nil || snap.Reload.At.IsZero() || snap.Reload.Error == "" {
+		t.Fatalf("missing reload failure status: %v", err)
+	}
+	if _, err := svc.Authorize(ctx, identity, grant.Pairs[0]); err != nil {
+		t.Fatalf("invalid reload retired live authority: %v", err)
+	}
+	restart := strings.Replace(f.plaintext, "instance: gw1", "instance: gw2", 1)
+	if err := svc.Reload(f.encrypted(t, restart)); err == nil || !strings.Contains(err.Error(), "requires restart") {
+		t.Fatalf("restart-only change = %v", err)
+	}
+
+	rotated := strings.Replace(f.plaintext, "original-value", "rotated-value", 1)
 	if err := svc.Reload(f.encrypted(t, rotated)); err != nil {
 		t.Fatal(err)
 	}
-	after := caps()
-	if len(before) != 3 || len(after) != len(before) {
-		t.Fatalf("reload retained %d of %d grants, want 3", len(after), len(before))
+	identity = readmitReloadIdentity(t, svc, peer)
+	after, err := svc.Authorize(ctx, identity, grant.Pairs[0])
+	if err != nil || after.GrantID != before.GrantID || svc.Config().Secrets["api"].Value != "rotated-value" {
+		t.Fatalf("secret value rotation changed grant authority or failed to update config: %v", err)
 	}
-	for i, g := range before {
-		got := after[i]
-		if got.ID != g.ID || !got.ExpiresAt.Equal(g.ExpiresAt) || got.Refreshable != g.Refreshable {
-			t.Fatalf("reload changed grant settings: before=%+v after=%+v", g, got)
-		}
+	caps, err := svc.Capabilities(ctx, identity)
+	if err != nil || len(caps.LiveGrants) != 2 {
+		t.Fatalf("unrelated secret rotation dropped the manual grant: %v", err)
 	}
-	token := original.Tokens[0].Token
-	f.assertValue(t, token, "rotated-value")
-	if auth, err := svc.AuthorizeToken(ctx, token, reloadOrigin); err != nil || !auth.ExpiresAt.IsZero() {
-		t.Fatalf("never grant after reload: %+v, %v", auth, err)
+	snap, err = svc.StatusSnapshot(ctx)
+	if err != nil || snap.Reload.At.IsZero() || snap.Reload.Error != "" {
+		t.Fatalf("missing successful reload status: %v", err)
 	}
 
 	restricted := strings.ReplaceAll(rotated, "\n  api: none\n", "\n")
+	restricted = strings.ReplaceAll(restricted, "\n  pending: [\"user:approver-1\"]\n", "\n")
+	restricted = strings.Replace(restricted, "\n  removed-client:\n    token_hash: "+config.HashClientToken("gwc_removed_client"), "", 1)
 	if err := svc.Reload(f.encrypted(t, restricted)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.AuthorizeToken(ctx, token, reloadOrigin); err == nil {
-		t.Fatal("token stayed usable after all corresponding grants lost approval policy")
+	identity = readmitReloadIdentity(t, svc, peer)
+	caps, err = svc.Capabilities(ctx, identity)
+	if err != nil || len(caps.LiveGrants) != 0 {
+		t.Fatalf("grants survived loss of ACL: %+v, %v", caps, err)
 	}
-	if live := caps(); len(live) != 1 || live[0].Lifetime != "2h" {
-		t.Fatalf("independent approved pair was not retained: %+v", live)
+	if _, err := svc.Admit(removedPeer); err == nil {
+		t.Fatal("removed client's enrollment was admitted")
+	}
+	if _, live := svc.SessionLive(removed.SessionID); live {
+		t.Fatal("removed client's authority survived")
+	}
+	select {
+	case <-done:
+	default:
+		t.Fatal("removed client's context was not cancelled")
+	}
+	view, err := svc.ApprovePageView(ctx, pending.RequestID)
+	if err != nil || view.State != credservice.RequestExpired {
+		t.Fatalf("invalid pending approval survived: %+v, %v", view, err)
+	}
+}
+
+func TestReloadNarrowsGrantAndPreservesLifetime(t *testing.T) {
+	f := startReloadFixture(t, false, func(_ *gatewayOptions, plain *string) {
+		*plain = strings.Replace(*plain, "pending: [\"user:approver-1\"]", "pending: none", 1)
+	})
+	svc, ctx := f.gateway.svc, t.Context()
+	peer, identity := reloadIdentity(t, svc, testBootstrapToken, "narrowing")
+	hard := false
+	res, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Refresh: &hard, Pairs: []credservice.PairInput{
+		{Permission: "token:use", Target: "api@" + reloadOrigin},
+		{Permission: "token:use", Target: "pending@" + reloadOrigin},
+	}})
+	if err != nil || len(res.AutoGrantedPairs) != 2 {
+		t.Fatalf("request for two forwarding grants: %+v, %v", res, err)
+	}
+	byTarget := map[string]grants.Pair{}
+	for _, pair := range res.Pairs {
+		byTarget[pair.Target.Secret] = pair
+	}
+	before, err := svc.Authorize(ctx, identity, byTarget["api"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	removed, err := svc.Authorize(ctx, identity, byTarget["pending"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := strings.NewReplacer(
+		"\n  pending: none\n", "\n",
+		"access: 12h", "access: 10m",
+		"\ngithub:", "\ngithub:\n  repos: {acme/unrelated: {protected_paths: [ops]}}",
+	).Replace(f.plaintext)
+	if err := svc.Reload(f.encrypted(t, next)); err != nil {
+		t.Fatal(err)
+	}
+	identity = readmitReloadIdentity(t, svc, peer)
+	if _, err := svc.Authorize(ctx, identity, byTarget["pending"]); err == nil {
+		t.Fatal("removed pair still authorizes")
+	}
+	select {
+	case <-removed.Done:
+	default:
+		t.Fatal("removed grant context is still active")
+	}
+	after, err := svc.Authorize(ctx, identity, byTarget["api"])
+	if err != nil || after.GrantID != before.GrantID || !after.ExpiresAt.Equal(before.ExpiresAt) {
+		t.Fatalf("surviving grant changed identity or lifetime: %+v, %v", after, err)
+	}
+}
+
+func TestConcurrencyConfigReloadAndIdentityRequests(t *testing.T) {
+	f := startReloadFixture(t, true)
+	svc, ctx := f.gateway.svc, t.Context()
+	peer, identity := reloadIdentity(t, svc, testBootstrapToken, "concurrent-reload")
+	grant, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: []credservice.PairInput{
+		{Permission: "token:use", Target: "api@" + reloadOrigin},
+	}})
+	if err != nil || !grant.GrantedImmediately {
+		t.Fatalf("establish authority: %+v, %v", grant, err)
+	}
+	rotated := f.encrypted(t, strings.Replace(f.plaintext, "original-value", "rotated-value", 1))
+	next := f.path + ".next"
+	if err := os.WriteFile(next, rotated, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	ready := make(chan struct{}, 4)
+	var workers sync.WaitGroup
+	for range 4 {
+		workers.Go(func() {
+			ready <- struct{}{}
+			ticker := time.NewTicker(5 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stop:
+					return
+				case <-ticker.C:
+				}
+				current, err := svc.Admit(peer)
+				if err != nil {
+					t.Errorf("enrollment unavailable during reload: %v", err)
+					return
+				}
+				use, err := svc.Authorize(ctx, current, grant.Pairs[0])
+				if errors.Is(err, credservice.ErrConfigChanged) {
+					continue
+				}
+				if err != nil || use.GrantID != grant.GrantID {
+					t.Errorf("unchanged grant unavailable during reload: %+v, %v", use, err)
+					return
+				}
+				caps, err := svc.Capabilities(ctx, current)
+				if errors.Is(err, credservice.ErrConfigChanged) {
+					continue
+				}
+				if err != nil || len(caps.LiveGrants) != 1 || caps.AuthorityGeneration != grant.SessionID {
+					t.Errorf("authority changed during reload: %+v, %v", caps, err)
+					return
+				}
+			}
+		})
+	}
+	defer func() { close(stop); workers.Wait() }()
+	for range 4 {
+		<-ready
+	}
+	if err := os.Rename(next, f.path); err != nil {
+		t.Fatal(err)
+	}
+	waitForReload(t, func() bool {
+		return svc.Config().Secrets["api"].Value == "rotated-value"
+	})
+	use, err := svc.Authorize(ctx, readmitReloadIdentity(t, svc, peer), grant.Pairs[0])
+	if err != nil || use.GrantID != grant.GrantID {
+		t.Fatalf("watcher reload changed established authority: %+v, %v", use, err)
+	}
+}
+
+func TestReloadDoesNotReviveExpiredAuthority(t *testing.T) {
+	var clock atomic.Int64
+	clock.Store(time.Now().Truncate(time.Second).UnixNano())
+	now := func() time.Time { return time.Unix(0, clock.Load()) }
+	f := startReloadFixture(t, false, func(opts *gatewayOptions, _ *string) {
+		opts.managerOpts = append(opts.managerOpts, credservice.WithClock(now), credservice.WithSweeperInterval(time.Hour))
+	})
+	svc, ctx := f.gateway.svc, t.Context()
+	peer, identity := reloadIdentity(t, svc, testBootstrapToken, "old-deadline")
+	res, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: []credservice.PairInput{
+		{Permission: "token:use", Target: "pending@" + reloadOrigin},
+	}})
+	if err != nil || res.Status != credservice.RequestPending {
+		t.Fatalf("pending request: %+v, %v", res, err)
+	}
+	done, live := svc.SessionLive(res.SessionID)
+	if !live {
+		t.Fatal("fixture authority was not live")
+	}
+	short := strings.Replace(f.plaintext, "\n  name_state_dir:", "\n  max_identity_age: 2s\n  name_state_dir:", 1)
+	if err := svc.Reload(f.encrypted(t, short)); err != nil {
+		t.Fatal(err)
+	}
+	clock.Add(int64(3 * time.Second))
+	if err := svc.Reload(f.encrypted(t, f.plaintext)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	default:
+		t.Fatal("reload revived expired authority")
+	}
+	caps, err := svc.Capabilities(ctx, readmitReloadIdentity(t, svc, peer))
+	if err != nil || caps.AuthorityGeneration != "" {
+		t.Fatalf("fresh admission recovered an old generation: %+v, %v", caps, err)
+	}
+	view, err := svc.ApprovePageView(ctx, res.RequestID)
+	if err != nil || view.State != credservice.RequestExpired {
+		t.Fatalf("reload revived expired pending approval: %+v, %v", view, err)
 	}
 }

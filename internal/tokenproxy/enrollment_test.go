@@ -1,0 +1,71 @@
+package tokenproxy
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"testing"
+
+	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+)
+
+type fixtureGrant struct {
+	identity credservice.Identity
+	pair     grants.Pair
+}
+
+type fixtureAuthority struct {
+	svc    *credservice.Manager
+	mu     sync.Mutex
+	grants map[string]fixtureGrant
+}
+
+func (a *fixtureAuthority) admit(t *testing.T) credservice.Identity {
+	t.Helper()
+	req, _ := enrolled.Request(t, a.svc.AgentHandler(), enrolled.Origin, enrolled.Token, "proxy")
+	identity, err := a.svc.Admit(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return identity
+}
+
+func (a *fixtureAuthority) bind(identity credservice.Identity, secret, origin string) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.grants == nil {
+		a.grants = make(map[string]fixtureGrant)
+	}
+	token := fmt.Sprintf("tkn_%043d", len(a.grants))
+	a.grants[token] = fixtureGrant{identity: identity, pair: grants.Pair{
+		Permission: "token:use",
+		Target:     grants.Target{Kind: grants.TargetDestination, Secret: secret, Destination: origin},
+	}}
+	return token
+}
+
+func (a *fixtureAuthority) AuthorizeToken(ctx context.Context, token, destination string) (*credservice.TokenAuthResult, error) {
+	a.mu.Lock()
+	grant, ok := a.grants[token]
+	a.mu.Unlock()
+	if !ok {
+		return nil, credservice.ErrInvalidToken
+	}
+	if destination != grant.pair.Target.Destination {
+		return &credservice.TokenAuthResult{Destination: grant.pair.Target.Destination}, credservice.ErrDestinationMismatch
+	}
+	auth, err := a.svc.Authorize(ctx, grant.identity, grant.pair)
+	if err != nil {
+		return nil, credservice.ErrInvalidToken
+	}
+	secret := a.svc.Config().Secrets[grant.pair.Target.Secret]
+	return &credservice.TokenAuthResult{
+		SessionID: auth.SessionID, GrantID: auth.GrantID, Ctx: auth.Ctx, Done: auth.Done, ExpiresAt: auth.ExpiresAt,
+		SecretName: grant.pair.Target.Secret, SecretValue: secret.Value,
+		Destination: destination, UpstreamCA: secret.DestinationCAs[destination], Upgrade: secret.Upgrade, Inject: secret.Inject,
+	}, nil
+}
+
+func (a *fixtureAuthority) IsLocked() bool { return a.svc.IsLocked() }

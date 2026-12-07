@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -27,7 +26,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
@@ -35,10 +33,10 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
-	"github.com/rot256/agent-oidc-gateway/internal/mcpserver"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/statuspage"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/statusform"
 )
@@ -683,19 +681,6 @@ func (c *miniSFTP) Remove(path string) error {
 	return nil
 }
 
-func decodeStructured[T any](t *testing.T, res *mcp.CallToolResult) T {
-	t.Helper()
-	b, err := json.Marshal(res.StructuredContent)
-	if err != nil {
-		t.Fatalf("marshal structured content: %v", err)
-	}
-	var out T
-	if err := json.Unmarshal(b, &out); err != nil {
-		t.Fatalf("unmarshal structured content: %v", err)
-	}
-	return out
-}
-
 func TestSSHBastionEndToEnd(t *testing.T) {
 	target := startTargetSSHD(t)
 
@@ -743,8 +728,7 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 			"github-read":              {Principals: []string{"user:other-reviewer"}},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access:      config.Duration(12 * time.Hour),
-			SessionIdle: config.Duration(30 * time.Minute),
+			Access: config.Duration(12 * time.Hour),
 		},
 		Boxes: map[string]sshpolicy.BoxConfig{
 			"box1": {
@@ -773,17 +757,11 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 		LoadedAt: time.Now().UTC(),
 	}
 
-	svc, err := credservice.NewUnlocked(cfg, log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
+	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatalf("NewUnlocked: %v", err)
 	}
 	defer svc.Close()
-
-	// Start MCP server, status/approval HTTP server, and direct SSH server.
-	mcpMux := http.NewServeMux()
-	mcpMux.Handle("/mcp", mcpserver.NewHTTPHandler(svc, log))
-	mcpTS := httptest.NewServer(mcpMux)
-	defer mcpTS.Close()
 
 	statusTS := httptest.NewServer(statuspage.NewHandler(svc, uiAuth, log, "gw1"))
 	defer statusTS.Close()
@@ -803,23 +781,9 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 	go func() { _ = sshSrv.Serve(sshLn) }()
 	defer sshSrv.Close()
 
-	// Connect MCP client.
+	// Bound the test operations.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-
-	mcpHTTP := &http.Client{
-		Transport: bearerRT{base: mcpTS.Client().Transport, token: "gwc_sshgw_e2e_test_token_0123456789abcdef"},
-	}
-	mcpClient := mcp.NewClient(&mcp.Implementation{Name: "test-agent", Version: "1.0.0"}, nil)
-	mcpSession, err := mcpClient.Connect(ctx, &mcp.StreamableClientTransport{
-		Endpoint:             mcpTS.URL + "/mcp",
-		HTTPClient:           mcpHTTP,
-		DisableStandaloneSSE: true,
-	}, nil)
-	if err != nil {
-		t.Fatalf("MCP Connect: %v", err)
-	}
-	defer mcpSession.Close()
 
 	// Sign in two UI users to test ACL enforcement on ssh: approvals:
 	// other-reviewer is not in idp:gateway-ops, whereas approver-1 is.
@@ -838,22 +802,13 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 	uiAuth.mu.Unlock()
 	uiCookie := signInStatusUI(t, httpClient, statusTS.URL, uiAuth)
 
-	// 1. request_access for ssh:box1:<user> and ssh:box-wrongkey:<user>.
-	reqRes, err := mcpSession.CallTool(ctx, &mcp.CallToolParams{
-		Name: "request_access",
-		Arguments: map[string]any{
-			"pairs": []map[string]any{
-				{"permission": "ssh:box1:" + target.user, "target": "box1"},
-				{"permission": "ssh:box-wrongkey:" + target.user, "target": "box-wrongkey"},
-			},
-		},
-	})
-	if err != nil || reqRes.IsError {
-		t.Fatalf("request_access failed: err=%v res=%+v", err, reqRes)
-	}
-	reqOut := decodeStructured[mcpserver.RequestAccessOutput](t, reqRes)
-	if reqOut.SessionKey == "" || reqOut.RequestID == "" || reqOut.Status != "pending" {
-		t.Fatalf("unexpected request_access output: %+v", reqOut)
+	identity := newEnrolledIdentity(t, svc)
+	reqOut, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: []credservice.PairInput{
+		{Permission: "ssh:box1:" + target.user, Target: "box1"},
+		{Permission: "ssh:box-wrongkey:" + target.user, Target: "box-wrongkey"},
+	}})
+	if err != nil || reqOut.Status != credservice.RequestPending {
+		t.Fatalf("request SSH access: %v", err)
 	}
 
 	// 2. Verify ACL blocks an unauthorized reviewer, then approve as an idp:gateway-ops member.
@@ -862,39 +817,16 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 	}
 	approveViaStatusUI(t, httpClient, statusTS.URL, uiCookie, reqOut.RequestID)
 
-	stRes, err := mcpSession.CallTool(ctx, &mcp.CallToolParams{
-		Name: "access_status",
-		Arguments: map[string]any{
-			"session_key": reqOut.SessionKey,
-			"request":     reqOut.RequestID,
-		},
-	})
-	if err != nil || stRes.IsError {
-		t.Fatalf("access_status failed: err=%v res=%+v", err, stRes)
-	}
-	stOut := decodeStructured[mcpserver.AccessStatusOutput](t, stRes)
-	if stOut.Status != "approved" {
-		t.Fatalf("access_status = %q, want approved", stOut.Status)
-	}
-
-	// 3. Generate ephemeral agent Ed25519 key pair and request ssh_certificate via MCP.
 	agentPrivPEM, agentPubAuth := generateEd25519KeyPair(t)
 	agentSigner, err := ssh.ParsePrivateKey([]byte(agentPrivPEM))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	certRes, err := mcpSession.CallTool(ctx, &mcp.CallToolParams{
-		Name: "ssh_certificate",
-		Arguments: map[string]any{
-			"session_key": reqOut.SessionKey,
-			"public_key":  agentPubAuth,
-		},
-	})
-	if err != nil || certRes.IsError {
-		t.Fatalf("ssh_certificate failed: err=%v res=%+v", err, certRes)
+	certOut, err := svc.IssueSSHCertificate(ctx, identity, agentPubAuth)
+	if err != nil {
+		t.Fatal(err)
 	}
-	certOut := decodeStructured[sshpolicy.SSHCertificateOutput](t, certRes)
 	parsedPub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(certOut.Certificate))
 	if err != nil {
 		t.Fatalf("parse returned certificate: %v", err)
@@ -906,8 +838,8 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 	if cert.CertType != ssh.UserCert || cert.KeyId == "" || len(cert.ValidPrincipals) != 1 || cert.ValidPrincipals[0] != cert.KeyId {
 		t.Fatalf("unexpected cert identity: type=%d keyId=%q principals=%v", cert.CertType, cert.KeyId, cert.ValidPrincipals)
 	}
-	if gotDur := time.Duration(cert.ValidBefore-cert.ValidAfter) * time.Second; gotDur > 30*time.Minute {
-		t.Fatalf("cert validity %s exceeds session_idle 30m", gotDur)
+	if gotDur := time.Duration(cert.ValidBefore-cert.ValidAfter) * time.Second; gotDur > 15*time.Minute {
+		t.Fatalf("cert validity %s exceeds the 15-minute SSH certificate TTL", gotDur)
 	}
 	if len(cert.Extensions) != 0 {
 		t.Fatalf("cert must have no extensions, got %v", cert.Extensions)
@@ -1208,31 +1140,18 @@ func TestSSHBastionEndToEnd(t *testing.T) {
 	})
 
 	t.Run("narrowed_exec_grant_refuses_sftp", func(t *testing.T) {
-		reqRes2, err := mcpSession.CallTool(ctx, &mcp.CallToolParams{
-			Name: "request_access",
-			Arguments: map[string]any{
-				"pairs": []map[string]any{
-					{"permission": "ssh:box1:" + target.user + ":exec", "target": "box1"},
-				},
-			},
-		})
-		if err != nil || reqRes2.IsError {
-			t.Fatalf("request_access exec-only: err=%v res=%+v", err, reqRes2)
+		identity := newEnrolledIdentity(t, svc)
+		out2, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: []credservice.PairInput{
+			{Permission: "ssh:box1:" + target.user + ":exec", Target: "box1"},
+		}})
+		if err != nil {
+			t.Fatal(err)
 		}
-		out2 := decodeStructured[mcpserver.RequestAccessOutput](t, reqRes2)
 		approveViaStatusUI(t, httpClient, statusTS.URL, uiCookie, out2.RequestID)
-
-		certRes2, err := mcpSession.CallTool(ctx, &mcp.CallToolParams{
-			Name: "ssh_certificate",
-			Arguments: map[string]any{
-				"session_key": out2.SessionKey,
-				"public_key":  agentPubAuth,
-			},
-		})
-		if err != nil || certRes2.IsError {
-			t.Fatalf("ssh_certificate exec-only: err=%v res=%+v", err, certRes2)
+		certOut2, err := svc.IssueSSHCertificate(ctx, identity, agentPubAuth)
+		if err != nil {
+			t.Fatal(err)
 		}
-		certOut2 := decodeStructured[sshpolicy.SSHCertificateOutput](t, certRes2)
 		p2, _, _, _, err := ssh.ParseAuthorizedKey([]byte(certOut2.Certificate))
 		if err != nil {
 			t.Fatal(err)
@@ -1327,8 +1246,7 @@ func TestSSHBastionClosesOnGrantExpiry(t *testing.T) {
 			"box1-auto": {None: true},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access:      config.Duration(700 * time.Millisecond),
-			SessionIdle: config.Duration(5 * time.Minute),
+			Access: config.Duration(700 * time.Millisecond),
 		},
 		Boxes: map[string]sshpolicy.BoxConfig{
 			"box1": {
@@ -1344,7 +1262,7 @@ func TestSSHBastionClosesOnGrantExpiry(t *testing.T) {
 		LoadedAt: time.Now().UTC(),
 	}
 
-	svc, err := credservice.NewUnlocked(cfg, log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
+	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1366,7 +1284,8 @@ func TestSSHBastionClosesOnGrantExpiry(t *testing.T) {
 	defer sshSrv.Close()
 
 	ctx := context.Background()
-	reqRes, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
+	identity := newEnrolledIdentity(t, svc)
+	reqRes, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity,
 		Pairs: []credservice.PairInput{{Permission: "ssh:box1:" + target.user, Target: "box1"}},
 	})
 	if err != nil || !reqRes.GrantedImmediately {
@@ -1375,7 +1294,7 @@ func TestSSHBastionClosesOnGrantExpiry(t *testing.T) {
 
 	agentPrivPEM, agentPubAuth := generateEd25519KeyPair(t)
 	agentSigner, _ := ssh.ParsePrivateKey([]byte(agentPrivPEM))
-	certRes, err := svc.IssueSSHCertificate(ctx, "", reqRes.SessionKey, agentPubAuth)
+	certRes, err := svc.IssueSSHCertificate(ctx, identity, agentPubAuth)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1421,17 +1340,12 @@ func TestSSHBastionClosesOnGrantExpiry(t *testing.T) {
 	}
 }
 
-type bearerRT struct {
-	base  http.RoundTripper
-	token string
-}
-
-func (b bearerRT) RoundTrip(r *http.Request) (*http.Response, error) {
-	clone := r.Clone(r.Context())
-	clone.Header.Set("Authorization", "Bearer "+b.token)
-	base := b.base
-	if base == nil {
-		base = http.DefaultTransport
+func newEnrolledIdentity(t *testing.T, svc *credservice.Manager) credservice.Identity {
+	t.Helper()
+	request, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token, "ssh")
+	identity, err := svc.Admit(request)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return base.RoundTrip(clone)
+	return identity
 }

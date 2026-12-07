@@ -92,6 +92,7 @@ func WithClock(now func() time.Time) Option {
 // Handler serves policy-enforced reverse-proxy endpoints for the Hetzner APIs:
 // /hcloud/<project>/v1/... and /hetzner/<project>/v1/...
 type Handler struct {
+	tokenFormat    tokenproxy.TokenFormat
 	auth           HetznerAuthorizer
 	log            *auditlog.Logger
 	cloudBaseURL   string
@@ -123,9 +124,10 @@ func (h *Handler) lockProject(ctx context.Context, project string) (func(), erro
 }
 
 // NewHandler constructs a policy-aware Hetzner API proxy handler.
-func NewHandler(auth HetznerAuthorizer, log *auditlog.Logger, opts ...Option) *Handler {
+func NewHandler(auth HetznerAuthorizer, format tokenproxy.TokenFormat, log *auditlog.Logger, opts ...Option) *Handler {
 	h := &Handler{
 		auth:           auth,
+		tokenFormat:    format,
 		log:            log,
 		cloudBaseURL:   DefaultCloudBaseURL,
 		hetznerBaseURL: DefaultHetznerBaseURL,
@@ -199,7 +201,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rawToken, tokCount := tokenproxy.ExtractCandidateToken(r.Header, parsedQuery, r.URL.RawQuery)
+	rawToken, tokCount := h.tokenFormat.Extract(r.Header, parsedQuery, r.URL.RawQuery)
 	if tokCount == 0 {
 		h.logDecision("", "", project, r.Method, "unknown", "", "deny", "missing_token", http.StatusUnauthorized)
 		http.Error(w, "missing token", http.StatusUnauthorized)
@@ -245,7 +247,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Token must appear ONLY as "Authorization: Bearer <gwt_...>" and nowhere
+	// Token must appear ONLY as "Authorization: Bearer <credential>" and nowhere
 	// else in headers, path, or query string.
 	if reason := verifyBearerPlacementAndNoLeak(r, parsedQuery, rawToken); reason != "" {
 		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, "unknown", "", "deny", reason, http.StatusForbidden)
@@ -261,7 +263,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Read bounded request body and ensure the gwt_ token is never smuggled in it.
+	// Read bounded request body and ensure the credential is never smuggled in it.
 	var rawBody []byte
 	if r.Body != nil && r.Body != http.NoBody {
 		limited := io.LimitReader(r.Body, maxRequestBodyBytes+1)

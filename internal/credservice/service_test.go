@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -14,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"filippo.io/age"
@@ -32,6 +32,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -83,8 +84,7 @@ func testConfig() *config.Config {
 			"signing":                  {Principals: []string{"user:approver-1"}},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access:      config.Duration(12 * time.Hour),
-			SessionIdle: config.Duration(60 * time.Minute),
+			Access: config.Duration(12 * time.Hour),
 		},
 		Boxes: map[string]sshpolicy.BoxConfig{
 			"box1": {
@@ -101,233 +101,6 @@ func testConfig() *config.Config {
 			},
 		},
 		LoadedAt: time.Now().UTC(),
-	}
-}
-
-func TestSessionKeyFormatGrantsLifecycleAndRefresh(t *testing.T) {
-	var nowMu sync.Mutex
-	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	getNow := func() time.Time {
-		nowMu.Lock()
-		defer nowMu.Unlock()
-		return now
-	}
-	advance := func(d time.Duration) {
-		nowMu.Lock()
-		now = now.Add(d)
-		nowMu.Unlock()
-	}
-
-	var logBuf bytes.Buffer
-	log := auditlog.New(&logBuf, 50)
-
-	mgr, err := NewUnlocked(testConfig(), log, WithGitHubRepoResolver(githubrepo.Resolve), WithClock(getNow))
-	if err != nil {
-		t.Fatalf("NewUnlocked: %v", err)
-	}
-	defer mgr.Close()
-
-	// 1. First RequestAccess creates a session and returns a gws_ 256-bit key + approve_url.
-	reqRes, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs: []PairInput{
-			{Permission: "github:write", Target: "acme/infra"},
-			{Permission: "github:read", Target: "acme/infra"},
-		},
-	})
-	if err != nil {
-		t.Fatalf("RequestAccess: %v", err)
-	}
-	if !strings.HasPrefix(reqRes.SessionKey, "gws_") {
-		t.Fatalf("expected gws_ prefix on session key, got %q", reqRes.SessionKey)
-	}
-	rawKey, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(reqRes.SessionKey, "gws_"))
-	if err != nil || len(rawKey) != 32 {
-		t.Fatalf("expected 32 random bytes (256 bits) in session key, got len=%d err=%v", len(rawKey), err)
-	}
-	if len(reqRes.SessionID) != 64 || len(reqRes.RequestID) != 64 {
-		t.Fatalf("expected 256-bit hex IDs (64 chars), got session=%q request=%q", reqRes.SessionID, reqRes.RequestID)
-	}
-	if reqRes.ApproveURL != "https://ui.example.internal/approve/"+reqRes.RequestID {
-		t.Fatalf("approve_url = %q", reqRes.ApproveURL)
-	}
-	if reqRes.Status != RequestPending {
-		t.Fatalf("status = %q, want pending", reqRes.Status)
-	}
-	if strings.Contains(logBuf.String(), reqRes.SessionKey) {
-		t.Fatalf("session key leaked into audit log!")
-	}
-
-	// Verify ApprovePageView includes PrivateRead and pairs.
-	view, err := mgr.ApprovePageView(context.Background(), reqRes.RequestID)
-	if err != nil || !view.PrivateRead || len(view.Pairs) != 2 {
-		t.Fatalf("ApprovePageView = %+v err=%v", view, err)
-	}
-
-	// 2. Long-poll AccessStatus wakes up immediately upon owner approval.
-	go func() {
-		time.Sleep(15 * time.Millisecond)
-		approveRequest(t, mgr, reqRes.RequestID)
-	}()
-	st, err := mgr.AccessStatus(context.Background(), AccessStatusInput{
-		SessionKey:  reqRes.SessionKey,
-		RequestID:   reqRes.RequestID,
-		WaitSeconds: 5,
-	})
-	if err != nil {
-		t.Fatalf("AccessStatus: %v", err)
-	}
-	if st.Status != RequestApproved {
-		t.Fatalf("status = %q, want approved", st.Status)
-	}
-
-	// 3. Re-requesting an already-covered pair requires no approval and does not echo session key.
-	dupRes, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		SessionKey: reqRes.SessionKey,
-		Pairs:      []PairInput{{Permission: "github:write", Target: "acme/infra@agent/abc/branch"}},
-	})
-	if err != nil {
-		t.Fatalf("RequestAccess duplicate: %v", err)
-	}
-	if !dupRes.AlreadyGranted || dupRes.SessionKey != "" {
-		t.Errorf("unexpected duplicate result: %+v", dupRes)
-	}
-
-	// 4. Authorize checks grant + updates LastUsedAt.
-	pair, _ := grants.ParsePair("github:write", "acme/infra", nil)
-	if _, err := mgr.Authorize(context.Background(), "", reqRes.SessionKey, pair); err != nil {
-		t.Fatalf("Authorize failed: %v", err)
-	}
-
-	for range 3 {
-		advance(11 * time.Hour)
-		if _, err := mgr.Authorize(t.Context(), "", reqRes.SessionKey, pair); err != nil {
-			t.Fatalf("authorized use before idle expiry: %v", err)
-		}
-	}
-
-	// 7. ReleaseAccess drops all grants; after session_idle (60m), session key expires.
-	if err := mgr.ReleaseAccess(context.Background(), "", reqRes.SessionKey); err != nil {
-		t.Fatalf("ReleaseAccess: %v", err)
-	}
-	if _, err := mgr.Authorize(context.Background(), "", reqRes.SessionKey, pair); !errors.Is(err, ErrAccessDenied) {
-		t.Fatalf("expected ErrAccessDenied after ReleaseAccess, got %v", err)
-	}
-	advance(61 * time.Minute)
-	if _, err := mgr.Authorize(context.Background(), "", reqRes.SessionKey, pair); !errors.Is(err, ErrInvalidSession) {
-		t.Fatalf("expected ErrInvalidSession after idle timeout, got %v", err)
-	}
-}
-
-func TestDeclineAndRequestExpiry(t *testing.T) {
-	var nowMu sync.Mutex
-	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	getNow := func() time.Time {
-		nowMu.Lock()
-		defer nowMu.Unlock()
-		return now
-	}
-	mgr, err := NewUnlocked(testConfig(), auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(getNow))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer mgr.Close()
-
-	// Decline case: long-poll wakes with "declined".
-	r1, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs: []PairInput{{Permission: "github:merge", Target: "acme/infra#41"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	go func() {
-		time.Sleep(15 * time.Millisecond)
-		_ = mgr.DeclineRequest(context.Background(), r1.RequestID, "approver-1", nil)
-	}()
-	st, err := mgr.AccessStatus(context.Background(), AccessStatusInput{
-		SessionKey:  r1.SessionKey,
-		RequestID:   r1.RequestID,
-		WaitSeconds: 5,
-	})
-	if err != nil || st.Status != RequestDeclined {
-		t.Fatalf("expected declined, got st=%+v err=%v", st, err)
-	}
-
-	// 15-minute expiry case: advancing clock expires request.
-	r2, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		SessionKey: r1.SessionKey,
-		Pairs:      []PairInput{{Permission: "github:pr", Target: "acme/infra"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	nowMu.Lock()
-	now = now.Add(16 * time.Minute)
-	nowMu.Unlock()
-
-	st2, err := mgr.AccessStatus(context.Background(), AccessStatusInput{
-		SessionKey: r1.SessionKey,
-		RequestID:  r2.RequestID,
-	})
-	if err != nil || st2.Status != RequestExpired {
-		t.Fatalf("expected expired after 15m, got st=%+v err=%v", st2, err)
-	}
-}
-
-func TestRevokeGrantSessionAndAll(t *testing.T) {
-	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-
-	mgr, err := NewUnlocked(testConfig(), auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(func() time.Time { return now }))
-	if err != nil {
-		t.Fatalf("NewUnlocked: %v", err)
-	}
-	defer mgr.Close()
-
-	r1, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	approveRequest(t, mgr, r1.RequestID)
-
-	r2, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs: []PairInput{{Permission: "github:pr", Target: "acme/infra"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	approveRequest(t, mgr, r2.RequestID)
-
-	snap, err := mgr.StatusSnapshot(context.Background())
-	if err != nil || len(snap.Sessions) != 2 {
-		t.Fatalf("expected 2 sessions in snapshot, got %d err=%v", len(snap.Sessions), err)
-	}
-
-	s0 := snap.Sessions[0]
-	if err := mgr.RevokeGrant(context.Background(), s0.ID, s0.Grants[0].ID, "approver-1", nil); err != nil {
-		t.Fatalf("RevokeGrant: %v", err)
-	}
-	snap, _ = mgr.StatusSnapshot(context.Background())
-	for _, sv := range snap.Sessions {
-		if sv.ID == s0.ID && len(sv.Grants) != 0 {
-			t.Fatalf("expected 0 grants remaining in session %s", s0.ID)
-		}
-	}
-
-	if err := mgr.RevokeSession(context.Background(), s0.ID, "approver-1", nil); err != nil {
-		t.Fatalf("RevokeSession: %v", err)
-	}
-	snap, _ = mgr.StatusSnapshot(context.Background())
-	if len(snap.Sessions) != 1 {
-		t.Fatalf("expected 1 session after RevokeSession, got %d", len(snap.Sessions))
-	}
-
-	if n, err := mgr.RevokeAll(context.Background(), "approver-1", nil); err != nil || n != 1 {
-		t.Fatalf("RevokeAll returned (%d, %v), want (1, nil)", n, err)
-	}
-	snap, _ = mgr.StatusSnapshot(context.Background())
-	if len(snap.Sessions) != 0 {
-		t.Fatalf("expected 0 sessions after RevokeAll, got %d", len(snap.Sessions))
 	}
 }
 
@@ -364,10 +137,11 @@ func (s *testSymEncryptKS) Encrypt(ctx context.Context, req *keyservice.EncryptR
 // lockedTestFixture is a SOPS config that needs both a file age key and a
 // passphrase, so a manager loaded with a passphrase provider starts locked.
 type lockedTestFixture struct {
-	encYAML    []byte
-	policy     config.LoadPolicy
-	fileIDPath string
-	passphrase string
+	identityConfig *config.AgentIdentityConfig
+	encYAML        []byte
+	policy         config.LoadPolicy
+	fileIDPath     string
+	passphrase     string
 }
 
 func newLockedTestFixture(t *testing.T) lockedTestFixture {
@@ -411,7 +185,6 @@ access:
   all-github: ["user:approver-1"]
 lifetimes:
   access: 12h
-  session_idle: 60m
 github:
   token: ghp_test
   ssh_key: |
@@ -423,6 +196,9 @@ signing:
   key: |
     ` + sshKeyIndent + `
 `)
+
+	identityConfig := enrolled.Namespace(t, time.Now())
+	plainYAML = append(plainYAML, enrolled.YAML(identityConfig)...)
 
 	store := sopsyaml.NewStore(&sopsconfig.YAMLStoreConfig{})
 	branches, err := store.LoadPlainFile(plainYAML)
@@ -466,7 +242,8 @@ signing:
 	}
 
 	return lockedTestFixture{
-		encYAML: encYAML,
+		identityConfig: identityConfig,
+		encYAML:        encYAML,
 		policy: config.LoadPolicy{
 			AllowedKeyTypes:    []string{"age"},
 			AllowedRecipients:  []string{fileKey.Recipient().String(), symRecipient},
@@ -514,9 +291,8 @@ func TestLockedToReadyTransition(t *testing.T) {
 	if !mgr.IsLocked() {
 		t.Fatalf("expected manager to start locked")
 	}
-	// While locked, AuthenticateClient must return ErrLocked and never trust unencrypted bootstrap YAML.
-	if _, err := mgr.AuthenticateClient("gwc_locked_transition_token_0123456789"); !errors.Is(err, ErrLocked) {
-		t.Fatalf("AuthenticateClient while locked = %v, want ErrLocked", err)
+	if _, err := mgr.Admit(nil); !errors.Is(err, ErrLocked) {
+		t.Fatalf("locked admission = %v", err)
 	}
 	if _, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
 		Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
@@ -542,9 +318,7 @@ func TestLockedToReadyTransition(t *testing.T) {
 	if mgr.IsLocked() {
 		t.Fatalf("expected manager to be ready after unlock")
 	}
-	if name, err := mgr.AuthenticateClient("gwc_locked_transition_token_0123456789"); err != nil || name != "claude" {
-		t.Fatalf("AuthenticateClient after unlock = (%q, %v), want (\"claude\", nil)", name, err)
-	}
+
 	if !unlockedCallbackCalled {
 		t.Errorf("expected onUnlock callback to be invoked")
 	}
@@ -552,7 +326,12 @@ func TestLockedToReadyTransition(t *testing.T) {
 		t.Errorf("expected encryptedYAML to be dropped after unlock")
 	}
 
-	res, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
+	req, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, "gwc_locked_transition_token_0123456789", "locked")
+	identity, err := mgr.Admit(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: identity,
 		Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
 	})
 	if err != nil {
@@ -560,330 +339,6 @@ func TestLockedToReadyTransition(t *testing.T) {
 	}
 	if res.ApproveURL == "" {
 		t.Fatalf("expected approve_url after unlock")
-	}
-}
-
-func TestAlreadyGrantedChecksLifetimeAndRefreshAndReportsRealValues(t *testing.T) {
-	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	mgr, err := NewUnlocked(testConfig(), auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(func() time.Time { return now }))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer mgr.Close()
-
-	// Grant default lifetime with refresh=false.
-	noRefresh := false
-	r1, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs:   []PairInput{{Permission: "github:write", Target: "acme/infra"}},
-		Refresh: &noRefresh,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	approveRequest(t, mgr, r1.RequestID)
-
-	// Requesting the SAME pair with refresh=true or lifetime=7d must NOT be AlreadyGranted.
-	yesRefresh := true
-	rNeedRefresh, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		SessionKey: r1.SessionKey,
-		Pairs:      []PairInput{{Permission: "github:write", Target: "acme/infra"}},
-		Refresh:    &yesRefresh,
-	})
-	if err != nil || rNeedRefresh.AlreadyGranted || rNeedRefresh.ApproveURL == "" {
-		t.Fatalf("expected new approval when requesting refresh=true over refresh=false grant: res=%+v err=%v", rNeedRefresh, err)
-	}
-
-	rNeed7d, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		SessionKey: r1.SessionKey,
-		Pairs:      []PairInput{{Permission: "github:write", Target: "acme/infra"}},
-		Lifetime:   "7d",
-		Refresh:    &noRefresh,
-	})
-	if err != nil || rNeed7d.AlreadyGranted || rNeed7d.ApproveURL == "" {
-		t.Fatalf("expected new approval when requesting 7d over default grant: res=%+v err=%v", rNeed7d, err)
-	}
-
-	// Approve a 3d refresh=true grant, then request default refresh=false:
-	// AlreadyGranted must report the ACTUAL covering grant's 3d / refresh=true / lease end.
-	r3d, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		SessionKey: r1.SessionKey,
-		Pairs:      []PairInput{{Permission: "github:pr", Target: "acme/infra"}},
-		Lifetime:   "3d",
-		Refresh:    &yesRefresh,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	approveRequest(t, mgr, r3d.RequestID)
-
-	covered, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		SessionKey: r1.SessionKey,
-		Pairs:      []PairInput{{Permission: "github:pr", Target: "acme/infra"}},
-		Lifetime:   "default",
-		Refresh:    &noRefresh,
-	})
-	if err != nil || !covered.AlreadyGranted {
-		t.Fatalf("expected AlreadyGranted=true, got res=%+v err=%v", covered, err)
-	}
-	if covered.Lifetime != "3d" || !covered.Refresh || !covered.ExpiresAt.Equal(now.Add(72*time.Hour)) {
-		t.Fatalf("AlreadyGranted echoed wrong values: lifetime=%q refresh=%v expires=%v", covered.Lifetime, covered.Refresh, covered.ExpiresAt)
-	}
-}
-
-func TestSweeperReclaimsExpiredAndIdleState(t *testing.T) {
-	var nowMu sync.Mutex
-	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	getNow := func() time.Time {
-		nowMu.Lock()
-		defer nowMu.Unlock()
-		return now
-	}
-	mgr, err := NewUnlocked(testConfig(), auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve),
-		WithClock(getNow),
-		WithSweeperInterval(15*time.Millisecond),
-		WithTerminalGrace(1*time.Minute),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer mgr.Close()
-
-	if _, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	// Advance past request expiry (15m) + terminal grace (1m) + session idle (60m).
-	nowMu.Lock()
-	now = now.Add(2 * time.Hour)
-	nowMu.Unlock()
-
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		core, _ := mgr.getCore()
-		core.mu.Lock()
-		nSess := len(core.sessionsByID)
-		nPend := len(core.pendingByHash)
-		core.mu.Unlock()
-		if nSess == 0 && nPend == 0 {
-			return
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	t.Fatalf("sweeper failed to reclaim expired pending request and idle session")
-}
-
-func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
-	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	cfg := testConfig()
-	cfg.Secrets["example-api"] = secretpolicy.SecretConfig{
-		Value:        "example-api-secret",
-		Destinations: []string{"https://api.example.com"},
-		Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
-	}
-	cfg.CredentialGroups = map[string][]string{
-		"github-read":  {"github:read acme/*"},
-		"github-write": {"github:write acme/*"},
-		"automation":   {"token:use example-api"},
-	}
-	cfg.Access = map[string]*config.AccessEntry{
-		config.BuiltinPermSessions: {Principals: []string{"user:owner-1"}},
-		config.BuiltinPermRevoke:   {Principals: []string{"user:owner-1"}},
-		"github-read":              {Principals: []string{"user:owner-1", "user:reviewer-2"}},
-		"github-write":             {Principals: []string{"user:owner-1"}},
-		"automation":               {None: true},
-	}
-
-	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(func() time.Time { return now }))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer mgr.Close()
-
-	// 1. Built-in ACL checks (no special owner role).
-	if !mgr.CanViewSessions("owner-1", nil) || !mgr.CanRevokeAll("owner-1", nil) {
-		t.Fatalf("owner-1 should have gateway:sessions and gateway:revoke")
-	}
-	if !mgr.CanAccessUI("reviewer-2", nil) || mgr.CanViewSessions("reviewer-2", nil) || mgr.CanRevokeAll("reviewer-2", nil) {
-		t.Fatalf("reviewer-2 should have UI access only, not gateway:sessions or gateway:revoke")
-	}
-	if mgr.CanAccessUI("stranger", nil) {
-		t.Fatalf("stranger should not have UI access")
-	}
-
-	// 2. access: none grants immediately with no ApproveURL and is usable + revocable.
-	autoRes, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs: []PairInput{{Permission: "token:use", Target: "example-api@https://api.example.com"}},
-	})
-	if err != nil {
-		t.Fatalf("RequestAccess access:none failed: %v", err)
-	}
-	if !autoRes.GrantedImmediately || autoRes.Status != RequestApproved || autoRes.ApproveURL != "" {
-		t.Fatalf("unexpected access:none result: %+v", autoRes)
-	}
-	apiPair, _ := grants.ParsePair("token:use", "example-api@https://api.example.com", buildCatalog(cfg))
-	if _, err := mgr.Authorize(context.Background(), "", autoRes.SessionKey, apiPair); err != nil {
-		t.Fatalf("Authorize for access:none grant failed: %v", err)
-	}
-	// reviewer-2 lacks gateway:revoke and did not approve autoRes -> denied.
-	if err := mgr.RevokeGrant(context.Background(), autoRes.SessionID, autoRes.GrantID, "reviewer-2", nil); !errors.Is(err, ErrNotAuthorized) {
-		t.Fatalf("expected ErrNotAuthorized for reviewer-2 revoking auto-granted grant, got %v", err)
-	}
-	if err := mgr.RevokeGrant(context.Background(), autoRes.SessionID, autoRes.GrantID, "owner-1", nil); err != nil {
-		t.Fatalf("RevokeGrant for access:none failed: %v", err)
-	}
-	if _, err := mgr.Authorize(context.Background(), "", autoRes.SessionKey, apiPair); !errors.Is(err, ErrAccessDenied) {
-		t.Fatalf("expected ErrAccessDenied after revoking auto-granted grant, got %v", err)
-	}
-
-	// 3. Multi-group request: reviewer-2 can approve github-read, NOT github-write.
-	reqRes, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		SessionKey: autoRes.SessionKey,
-		Pairs: []PairInput{
-			{Permission: "github:read", Target: "acme/infra"},
-			{Permission: "github:write", Target: "acme/infra"},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := mgr.ApproveRequest(context.Background(), reqRes.RequestID, "reviewer-2", nil); !errors.Is(err, ErrNotAuthorized) {
-		t.Fatalf("expected ErrNotAuthorized for reviewer-2 on mixed request, got %v", err)
-	}
-
-	// 4. owner-1 CAN approve the mixed request.
-	ownerGrant, err := mgr.ApproveRequest(approveCtxWithTerms(context.Background(), mgr, reqRes.RequestID), reqRes.RequestID, "owner-1", nil)
-	if err != nil || ownerGrant.Status != RequestApproved {
-		t.Fatalf("owner-1 ApproveRequest on mixed request failed: res=%+v err=%v", ownerGrant, err)
-	}
-
-	// 5. reviewer-2 CAN approve a github:read-only request end-to-end and self-revoke it
-	// without holding gateway:revoke, while still denied revoking owner-1's grant or sessions.
-	readReq, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		SessionKey: autoRes.SessionKey,
-		Pairs:      []PairInput{{Permission: "github:read", Target: "acme/other"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	res, err := mgr.ApproveRequest(approveCtxWithTerms(context.Background(), mgr, readReq.RequestID), readReq.RequestID, "reviewer-2", nil)
-	if err != nil || res.Status != RequestApproved {
-		t.Fatalf("reviewer-2 ApproveRequest on github:read failed: res=%+v err=%v", res, err)
-	}
-	if err := mgr.RevokeGrant(context.Background(), autoRes.SessionID, ownerGrant.GrantID, "reviewer-2", nil); !errors.Is(err, ErrNotAuthorized) {
-		t.Fatalf("reviewer-2 must not revoke owner-1's grant: got %v", err)
-	}
-	if err := mgr.RevokeSession(context.Background(), autoRes.SessionID, "reviewer-2", nil); !errors.Is(err, ErrNotAuthorized) {
-		t.Fatalf("reviewer-2 must not revoke session: got %v", err)
-	}
-	if _, err := mgr.RevokeAll(context.Background(), "reviewer-2", nil); !errors.Is(err, ErrNotAuthorized) {
-		t.Fatalf("reviewer-2 must not revoke all: got %v", err)
-	}
-	if err := mgr.RevokeGrant(context.Background(), autoRes.SessionID, res.GrantID, "reviewer-2", nil); err != nil {
-		t.Fatalf("reviewer-2 self-revoke failed: %v", err)
-	}
-}
-
-func TestCrossSessionIsolationGroupApproverAndPollCap(t *testing.T) {
-	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	cfg := testConfig()
-	cfg.CredentialGroups = map[string][]string{
-		"github-read": {"github:read acme/*"},
-		"github-pr":   {"github:pr acme/*"},
-	}
-	cfg.Access = map[string]*config.AccessEntry{
-		config.BuiltinPermSessions: {Principals: []string{"user:owner-1"}},
-		config.BuiltinPermRevoke:   {Principals: []string{"user:owner-1"}},
-		"github-read":              {Principals: []string{"idp:ops"}},
-		"github-pr":                {Principals: []string{"user:owner-1"}},
-	}
-	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(func() time.Time { return now }))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer mgr.Close()
-
-	// Unknown request ID is rejected.
-	if _, err := mgr.ApproveRequest(context.Background(), "nonexistent-request", "owner-1", nil); !errors.Is(err, ErrRequestNotFound) {
-		t.Fatalf("expected ErrRequestNotFound for unknown request, got %v", err)
-	}
-
-	// Create two sessions.
-	rA, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	rB, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs: []PairInput{{Permission: "github:pr", Target: "acme/infra"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Cross-session AccessStatus must return ErrRequestNotFound.
-	if _, err := mgr.AccessStatus(context.Background(), AccessStatusInput{
-		SessionKey: rB.SessionKey,
-		RequestID:  rA.RequestID,
-	}); !errors.Is(err, ErrRequestNotFound) {
-		t.Fatalf("expected ErrRequestNotFound for cross-session AccessStatus, got %v", err)
-	}
-
-	// Group-only approver with groups=["ops"] can approve github:read, not github:pr.
-	if _, err := mgr.ApproveRequest(context.Background(), rB.RequestID, "ops-user-1", []string{"ops"}); !errors.Is(err, ErrNotAuthorized) {
-		t.Fatalf("expected ErrNotAuthorized for ops group member on github:pr, got %v", err)
-	}
-	resA, err := mgr.ApproveRequest(approveCtxWithTerms(context.Background(), mgr, rA.RequestID), rA.RequestID, "ops-user-1", []string{"ops"})
-	if err != nil || resA.Status != RequestApproved {
-		t.Fatalf("ops group member ApproveRequest on github:read failed: res=%+v err=%v", resA, err)
-	}
-	// Approving an already-approved request returns ErrRequestNotPending.
-	if _, err := mgr.ApproveRequest(context.Background(), rA.RequestID, "ops-user-1", []string{"ops"}); !errors.Is(err, ErrRequestNotPending) {
-		t.Fatalf("expected ErrRequestNotPending on duplicate approval, got %v", err)
-	}
-
-	// Concurrent AccessStatus poll cap per session (maxPollsPerSession = 2).
-	rC, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		SessionKey: rB.SessionKey,
-		Pairs:      []PairInput{{Permission: "github:issue", Target: "acme/infra"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	pollCtx, cancelPolls := context.WithCancel(context.Background())
-	defer cancelPolls()
-	for range maxPollsPerSession {
-		go func() {
-			_, _ = mgr.AccessStatus(pollCtx, AccessStatusInput{
-				SessionKey:  rB.SessionKey,
-				RequestID:   rC.RequestID,
-				WaitSeconds: 5,
-			})
-		}()
-	}
-	// Wait for the background pollers to register before issuing the overflow poll.
-	core, _ := mgr.getCore()
-	waitDeadline := time.Now().Add(time.Second)
-	for time.Now().Before(waitDeadline) {
-		core.mu.Lock()
-		active := 0
-		if sess := core.sessionsByID[rB.SessionID]; sess != nil {
-			active = sess.activePolls
-		}
-		core.mu.Unlock()
-		if active == maxPollsPerSession {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if _, err := mgr.AccessStatus(context.Background(), AccessStatusInput{
-		SessionKey:  rB.SessionKey,
-		RequestID:   rC.RequestID,
-		WaitSeconds: 1,
-	}); !errors.Is(err, ErrTooManyPolls) {
-		t.Fatalf("expected ErrTooManyPolls when exceeding per-session poll cap, got %v", err)
 	}
 }
 
@@ -901,14 +356,14 @@ func TestRestrictedApproverCannotDeclineAndPairLimit(t *testing.T) {
 		"github-write":             {Principals: []string{"user:owner-1"}},
 	}
 
-	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(func() time.Time { return now }))
+	mgr, err := newTestManager(t, cfg, auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(func() time.Time { return now }))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer mgr.Close()
 
 	// 1. Restricted approver cannot decline a request containing disallowed pairs.
-	req, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
+	req, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: newTestIdentity(t, mgr),
 		Pairs: []PairInput{
 			{Permission: "github:read", Target: "acme/infra"},
 			{Permission: "github:write", Target: "acme/infra"},
@@ -920,9 +375,9 @@ func TestRestrictedApproverCannotDeclineAndPairLimit(t *testing.T) {
 	if err := mgr.DeclineRequest(context.Background(), req.RequestID, "reviewer-2", nil); !errors.Is(err, ErrNotAuthorized) {
 		t.Fatalf("expected ErrNotAuthorized when restricted approver declines disallowed request, got %v", err)
 	}
-	st, _ := mgr.AccessStatus(context.Background(), AccessStatusInput{SessionKey: req.SessionKey, RequestID: req.RequestID})
-	if st.Status != RequestPending {
-		t.Fatalf("request state changed after unauthorized decline: %q", st.Status)
+	st, _ := mgr.ApprovePageView(context.Background(), req.RequestID)
+	if st.State != RequestPending {
+		t.Fatalf("request state changed after unauthorized decline: %q", st.State)
 	}
 
 	// 2. Pair count cap.
@@ -935,294 +390,19 @@ func TestRestrictedApproverCannotDeclineAndPairLimit(t *testing.T) {
 	}
 }
 
-func TestPerSessionPollConcurrencyDoesNotStarveOtherSessions(t *testing.T) {
-	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	mgr, err := NewUnlocked(testConfig(), auditlog.New(&bytes.Buffer{}, 20), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(func() time.Time { return now }))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer mgr.Close()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	// Spin up 36 independent sessions each holding maxPollsPerSession concurrent long-polls.
-	var wg sync.WaitGroup
-	for i := 0; i < 36; i++ {
-		r, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-			Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		for j := 0; j < maxPollsPerSession; j++ {
-			wg.Add(1)
-			go func(sk, reqID string) {
-				defer wg.Done()
-				_, _ = mgr.AccessStatus(ctx, AccessStatusInput{
-					SessionKey:  sk,
-					RequestID:   reqID,
-					WaitSeconds: 60,
-				})
-			}(r.SessionKey, r.RequestID)
-		}
-	}
-	time.Sleep(50 * time.Millisecond)
-
-	// A separate victim session must still be able to long-poll without ErrTooManyPolls.
-	victim, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	pollCtx, pollCancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
-	defer pollCancel()
-	_, pollErr := mgr.AccessStatus(pollCtx, AccessStatusInput{
-		SessionKey:  victim.SessionKey,
-		RequestID:   victim.RequestID,
-		WaitSeconds: 30,
-	})
-	if errors.Is(pollErr, ErrTooManyPolls) {
-		t.Fatalf("unrelated sessions starved victim's long-poll with ErrTooManyPolls")
-	}
-	if !errors.Is(pollErr, context.DeadlineExceeded) {
-		t.Fatalf("expected victim long-poll to wait until context deadline, got %v", pollErr)
-	}
-
-	cancel()
-	wg.Wait()
-}
-
-func TestSSHCertificateAndSessionAuthorizationLifecycle(t *testing.T) {
-	_, caPriv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	caBlock, err := ssh.MarshalPrivateKey(caPriv, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	caPEM := string(pem.EncodeToMemory(caBlock))
-
-	userPub, _, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	userSSHPub, err := ssh.NewPublicKey(userPub)
-	if err != nil {
-		t.Fatal(err)
-	}
-	userPubLine := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(userSSHPub)))
-
-	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	clock := func() time.Time { return now }
-
-	// Without ssh.ca_key configured, IssueSSHCertificate returns ErrSSHNotConfigured.
-	mgrNoSSH, err := NewUnlocked(testConfig(), auditlog.New(&bytes.Buffer{}, 20), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(clock))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer mgrNoSSH.Close()
-	r0, err := mgrNoSSH.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := mgrNoSSH.IssueSSHCertificate(context.Background(), "", r0.SessionKey, userPubLine); !errors.Is(err, sshpolicy.ErrSSHNotConfigured) {
-		t.Fatalf("expected ErrSSHNotConfigured, got %v", err)
-	}
-
-	// With ssh.ca_key configured and ACL granting auto-approval for box1:agent,
-	// IssueSSHCertificate issues a valid session-bound cert.
-	cfg := testConfig()
-	cfg.SSH.CAKey = caPEM
-	cfg.Lifetimes.SessionIdle = config.Duration(45 * time.Minute)
-	cfg.Boxes["box1"] = sshpolicy.BoxConfig{
-		Host:    "box1.example.internal:22",
-		HostKey: "ssh-ed25519 AAAA",
-		Accounts: map[string]sshpolicy.BoxAccountConfig{
-			"agent": {Key: "box-key"},
-		},
-	}
-	cfg.CredentialGroups["box1-auto"] = []string{"ssh:box1:agent"}
-	cfg.Access["box1-auto"] = &config.AccessEntry{None: true}
-
-	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 20), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(clock))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer mgr.Close()
-
-	req, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Pairs: []PairInput{{Permission: "ssh:box1:agent", Target: "box1", Lifetime: "never"}},
-	})
-	if err != nil || !req.GrantedImmediately {
-		t.Fatalf("RequestAccess ssh: res=%+v err=%v", req, err)
-	}
-
-	certRes, err := mgr.IssueSSHCertificate(context.Background(), "", req.SessionKey, userPubLine)
-	if err != nil {
-		t.Fatalf("IssueSSHCertificate: %v", err)
-	}
-	if certRes.KeyID != req.SessionID || certRes.Principal != req.SessionID {
-		t.Fatalf("cert identity mismatch: keyID=%q principal=%q want %q", certRes.KeyID, certRes.Principal, req.SessionID)
-	}
-	if certRes.ValidBefore.Sub(certRes.ValidAfter) > 45*time.Minute {
-		t.Fatalf("cert validity %s exceeds session idle timeout 45m", certRes.ValidBefore.Sub(certRes.ValidAfter))
-	}
-
-	// Re-signing a certificate as a public key must be rejected.
-	if _, err := mgr.IssueSSHCertificate(context.Background(), "", req.SessionKey, certRes.Certificate); !errors.Is(err, sshpolicy.ErrInvalidPublicKey) {
-		t.Fatalf("expected ErrInvalidPublicKey for nested cert, got %v", err)
-	}
-
-	// AuthorizeSession covers :exec and :sftp from ssh:box1:agent and closes Done on revoke.
-	execPair, _ := grants.ParsePair("ssh:box1:agent:exec", "box1", nil)
-	authExec, err := mgr.AuthorizeSession(context.Background(), req.SessionID, execPair)
-	if err != nil {
-		t.Fatalf("AuthorizeSession exec: %v", err)
-	}
-	sftpPair, _ := grants.ParsePair("ssh:box1:agent:sftp", "box1", nil)
-	if _, err := mgr.AuthorizeSession(context.Background(), req.SessionID, sftpPair); err != nil {
-		t.Fatalf("AuthorizeSession sftp: %v", err)
-	}
-
-	if err := mgr.RevokeGrant(context.Background(), req.SessionID, authExec.GrantID, "approver-1", nil); err != nil {
-		t.Fatalf("RevokeGrant: %v", err)
-	}
-	select {
-	case <-authExec.Done:
-	default:
-		t.Fatalf("expected authExec.Done channel to close on RevokeGrant")
-	}
-
-	sessDone, live := mgr.SessionLive(req.SessionID)
-	if !live {
-		t.Fatalf("expected session to remain live until revoked or idle")
-	}
-	if err := mgr.RevokeSession(context.Background(), req.SessionID, "approver-1", nil); err != nil {
-		t.Fatalf("RevokeSession: %v", err)
-	}
-	select {
-	case <-sessDone:
-	default:
-		t.Fatalf("expected session Done channel to close on RevokeSession")
-	}
-	if _, live := mgr.SessionLive(req.SessionID); live {
-		t.Fatalf("expected revoked session to report not live")
-	}
-	if _, err := mgr.IssueSSHCertificate(context.Background(), "", req.SessionKey, userPubLine); !errors.Is(err, ErrInvalidSession) {
-		t.Fatalf("expected ErrInvalidSession for revoked session, got %v", err)
-	}
-}
-
-func TestSessionBoundToCreatingClient(t *testing.T) {
-	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	mgr, err := NewUnlocked(testConfig(), auditlog.New(&bytes.Buffer{}, 20), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(func() time.Time { return now }))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer mgr.Close()
-
-	req, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Client: "claude",
-		Pairs:  []PairInput{{Permission: "github:read", Target: "acme/infra"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	approveRequest(t, mgr, req.RequestID)
-
-	pair, _ := grants.ParsePair("github:read", "acme/infra", nil)
-	if _, err := mgr.Authorize(context.Background(), "claude", req.SessionKey, pair); err != nil {
-		t.Fatalf("creating client Authorize failed: %v", err)
-	}
-	if _, err := mgr.Authorize(context.Background(), "codex", req.SessionKey, pair); !errors.Is(err, ErrInvalidSession) {
-		t.Fatalf("other client Authorize = %v, want ErrInvalidSession", err)
-	}
-	if _, err := mgr.Capabilities(context.Background(), "codex", req.SessionKey); !errors.Is(err, ErrInvalidSession) {
-		t.Fatalf("other client Capabilities = %v, want ErrInvalidSession", err)
-	}
-	if _, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-		Client:     "codex",
-		SessionKey: req.SessionKey,
-		Pairs:      []PairInput{{Permission: "github:pr", Target: "acme/infra"}},
-	}); !errors.Is(err, ErrInvalidSession) {
-		t.Fatalf("other client RequestAccess = %v, want ErrInvalidSession", err)
-	}
-	if _, err := mgr.AccessStatus(context.Background(), AccessStatusInput{
-		Client:     "codex",
-		SessionKey: req.SessionKey,
-		RequestID:  req.RequestID,
-	}); !errors.Is(err, ErrInvalidSession) {
-		t.Fatalf("other client AccessStatus = %v, want ErrInvalidSession", err)
-	}
-	if err := mgr.ReleaseAccess(context.Background(), "codex", req.SessionKey); !errors.Is(err, ErrInvalidSession) {
-		t.Fatalf("other client ReleaseAccess = %v, want ErrInvalidSession", err)
-	}
-}
-
-func TestNeverGrantRevokedOnApproverRelogin(t *testing.T) {
-	var mu sync.Mutex
-	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
-	cfg := testConfig()
-	cfg.Access["all-github"] = &config.AccessEntry{Principals: []string{"idp:gh-approvers"}}
-
-	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(clock))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer mgr.Close()
-
-	ctx := context.Background()
-	const issuer = "https://idp.example.com"
-	const sub = "sub-mallory-42"
-
-	// Initial login records mallory as a member of gh-approvers under (issuer, sub).
-	mgr.RecordUserIdentity(issuer, sub, "mallory", []string{"gh-approvers"})
-
-	res, err := mgr.RequestAccess(ctx, RequestAccessInput{
-		Pairs: []PairInput{{Permission: "github:write", Target: "acme/infra", Lifetime: "never"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	actCtx := approveCtxWithTerms(WithActorIdentity(ctx, issuer, sub), mgr, res.RequestID)
-	if _, err := mgr.ApproveRequest(actCtx, res.RequestID, "mallory", []string{"gh-approvers"}); err != nil {
-		t.Fatalf("ApproveRequest with recorded group: %v", err)
-	}
-
-	pair, _ := grants.ParsePair("github:write", "acme/infra", nil)
-	auth, err := mgr.Authorize(ctx, "", res.SessionKey, pair)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mgr.RecordUserIdentity("https://other-idp.example.com", sub, "mallory", nil)
-	if isClosed(auth.Done) {
-		t.Fatal("unrelated issuer ended the grant")
-	}
-	mgr.RecordUserIdentity(issuer, sub, "mallory", nil)
-	if !isClosed(auth.Done) {
-		t.Fatal("login did not end the never grant before returning")
-	}
-}
-
 func TestApprovePageViewReportsPerPairLifetimes(t *testing.T) {
 	cfg := testConfig()
 	cfg.Lifetimes.Access = config.Duration(48 * time.Hour)
 	noRefresh := false
 
-	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve))
+	mgr, err := newTestManager(t, cfg, auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer mgr.Close()
 
 	ctx := context.Background()
-	res, err := mgr.RequestAccess(ctx, RequestAccessInput{Pairs: []PairInput{
+	res, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: newTestIdentity(t, mgr), Pairs: []PairInput{
 		{Permission: "github:read", Target: "acme/infra"},
 		{Permission: "token:use", Target: "https://api.openai.com", Lifetime: "30d", Refresh: &noRefresh},
 	}})
@@ -1263,14 +443,14 @@ func TestAutoApprovedGrantCannotBeSelfRevokedByPolicyNoneUser(t *testing.T) {
 	cfg.Access["auto-read"] = &config.AccessEntry{None: true}
 	cfg.Access[config.BuiltinPermSessions] = &config.AccessEntry{Principals: []string{"user:approver-1", "user:policy:none"}}
 
-	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve))
+	mgr, err := newTestManager(t, cfg, auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer mgr.Close()
 
 	ctx := context.Background()
-	res, err := mgr.RequestAccess(ctx, RequestAccessInput{
+	res, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: newTestIdentity(t, mgr),
 		Pairs: []PairInput{{Permission: "github:read", Target: "acme/infra"}},
 	})
 	if err != nil {
@@ -1290,4 +470,418 @@ func TestAutoApprovedGrantCannotBeSelfRevokedByPolicyNoneUser(t *testing.T) {
 	if err := mgr.RevokeGrant(ctx, res.SessionID, res.GrantID, "approver-1", nil); err != nil {
 		t.Fatalf("RevokeGrant by admin = %v, want nil", err)
 	}
+}
+
+func TestAlreadyGrantedChecksLifetimeAndRefreshAndReportsRealValues(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	mgr, err := newTestManager(t, testConfig(), auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	identity := newTestIdentity(t, mgr)
+
+	// Grant default lifetime with refresh=false.
+	noRefresh := false
+	r1, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: identity,
+		Pairs:   []PairInput{{Permission: "github:write", Target: "acme/infra"}},
+		Refresh: &noRefresh,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approveRequest(t, mgr, r1.RequestID)
+
+	// Requesting the SAME pair with refresh=true or lifetime=7d must NOT be AlreadyGranted.
+	yesRefresh := true
+	rNeedRefresh, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: identity,
+		Pairs:   []PairInput{{Permission: "github:write", Target: "acme/infra"}},
+		Refresh: &yesRefresh,
+	})
+	if err != nil || rNeedRefresh.AlreadyGranted || rNeedRefresh.ApproveURL == "" {
+		t.Fatalf("expected new approval when requesting refresh=true over refresh=false grant: res=%+v err=%v", rNeedRefresh, err)
+	}
+
+	rNeed7d, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: identity,
+		Pairs:    []PairInput{{Permission: "github:write", Target: "acme/infra"}},
+		Lifetime: "7d",
+		Refresh:  &noRefresh,
+	})
+	if err != nil || rNeed7d.AlreadyGranted || rNeed7d.ApproveURL == "" {
+		t.Fatalf("expected new approval when requesting 7d over default grant: res=%+v err=%v", rNeed7d, err)
+	}
+
+	// Approve a 3d refresh=true grant, then request default refresh=false:
+	// AlreadyGranted must report the ACTUAL covering grant's 3d / refresh=true / lease end.
+	r3d, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: identity,
+		Pairs:    []PairInput{{Permission: "github:pr", Target: "acme/infra"}},
+		Lifetime: "3d",
+		Refresh:  &yesRefresh,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approveRequest(t, mgr, r3d.RequestID)
+
+	covered, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: identity,
+		Pairs:    []PairInput{{Permission: "github:pr", Target: "acme/infra"}},
+		Lifetime: "default",
+		Refresh:  &noRefresh,
+	})
+	if err != nil || !covered.AlreadyGranted {
+		t.Fatalf("expected AlreadyGranted=true, got res=%+v err=%v", covered, err)
+	}
+	if covered.Lifetime != "3d" || !covered.Refresh || !covered.ExpiresAt.Equal(now.Add(72*time.Hour)) {
+		t.Fatalf("AlreadyGranted echoed wrong values: lifetime=%q refresh=%v expires=%v", covered.Lifetime, covered.Refresh, covered.ExpiresAt)
+	}
+}
+
+func TestApprovalNoneImmediateGrantAndMultiApproverEnforcement(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	cfg := testConfig()
+	cfg.Secrets["example-api"] = secretpolicy.SecretConfig{
+		Value:        "example-api-secret",
+		Destinations: []string{"https://api.example.com"},
+		Inject:       secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
+	}
+	cfg.CredentialGroups = map[string][]string{
+		"github-read":  {"github:read acme/*"},
+		"github-write": {"github:write acme/*"},
+		"automation":   {"token:use example-api"},
+	}
+	cfg.Access = map[string]*config.AccessEntry{
+		config.BuiltinPermSessions: {Principals: []string{"user:owner-1"}},
+		config.BuiltinPermRevoke:   {Principals: []string{"user:owner-1"}},
+		"github-read":              {Principals: []string{"user:owner-1", "user:reviewer-2"}},
+		"github-write":             {Principals: []string{"user:owner-1"}},
+		"automation":               {None: true},
+	}
+
+	mgr, err := newTestManager(t, cfg, auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	identity := newTestIdentity(t, mgr)
+
+	// 1. Built-in ACL checks (no special owner role).
+	if !mgr.CanViewSessions("owner-1", nil) || !mgr.CanRevokeAll("owner-1", nil) {
+		t.Fatalf("owner-1 should have gateway:sessions and gateway:revoke")
+	}
+	if !mgr.CanAccessUI("reviewer-2", nil) || mgr.CanViewSessions("reviewer-2", nil) || mgr.CanRevokeAll("reviewer-2", nil) {
+		t.Fatalf("reviewer-2 should have UI access only, not gateway:sessions or gateway:revoke")
+	}
+	if mgr.CanAccessUI("stranger", nil) {
+		t.Fatalf("stranger should not have UI access")
+	}
+
+	// 2. access: none grants immediately with no ApproveURL and is usable + revocable.
+	autoRes, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: identity,
+		Pairs: []PairInput{{Permission: "token:use", Target: "example-api@https://api.example.com"}},
+	})
+	if err != nil {
+		t.Fatalf("RequestAccess access:none failed: %v", err)
+	}
+	if !autoRes.GrantedImmediately || autoRes.Status != RequestApproved || autoRes.ApproveURL != "" {
+		t.Fatalf("unexpected access:none result: %+v", autoRes)
+	}
+	apiPair, _ := grants.ParsePair("token:use", "example-api@https://api.example.com", buildCatalog(cfg))
+	if _, err := mgr.Authorize(context.Background(), identity, apiPair); err != nil {
+		t.Fatalf("Authorize for access:none grant failed: %v", err)
+	}
+	// reviewer-2 lacks gateway:revoke and did not approve autoRes -> denied.
+	if err := mgr.RevokeGrant(context.Background(), autoRes.SessionID, autoRes.GrantID, "reviewer-2", nil); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("expected ErrNotAuthorized for reviewer-2 revoking auto-granted grant, got %v", err)
+	}
+	if err := mgr.RevokeGrant(context.Background(), autoRes.SessionID, autoRes.GrantID, "owner-1", nil); err != nil {
+		t.Fatalf("RevokeGrant for access:none failed: %v", err)
+	}
+	if _, err := mgr.Authorize(context.Background(), identity, apiPair); !errors.Is(err, ErrInvalidSession) {
+		t.Fatalf("expected ErrAccessDenied after revoking auto-granted grant, got %v", err)
+	}
+
+	// 3. Multi-group request: reviewer-2 can approve github-read, NOT github-write.
+	reqRes, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: identity,
+		Pairs: []PairInput{
+			{Permission: "github:read", Target: "acme/infra"},
+			{Permission: "github:write", Target: "acme/infra"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.ApproveRequest(context.Background(), reqRes.RequestID, "reviewer-2", nil); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("expected ErrNotAuthorized for reviewer-2 on mixed request, got %v", err)
+	}
+
+	// 4. owner-1 CAN approve the mixed request.
+	ownerGrant, err := mgr.ApproveRequest(approveCtxWithTerms(context.Background(), mgr, reqRes.RequestID), reqRes.RequestID, "owner-1", nil)
+	if err != nil || ownerGrant.Status != RequestApproved {
+		t.Fatalf("owner-1 ApproveRequest on mixed request failed: res=%+v err=%v", ownerGrant, err)
+	}
+
+	// 5. reviewer-2 CAN approve a github:read-only request end-to-end and self-revoke it
+	// without holding gateway:revoke, while still denied revoking owner-1's grant or sessions.
+	readReq, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: identity,
+		Pairs: []PairInput{{Permission: "github:read", Target: "acme/other"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := mgr.ApproveRequest(approveCtxWithTerms(context.Background(), mgr, readReq.RequestID), readReq.RequestID, "reviewer-2", nil)
+	if err != nil || res.Status != RequestApproved {
+		t.Fatalf("reviewer-2 ApproveRequest on github:read failed: res=%+v err=%v", res, err)
+	}
+	if err := mgr.RevokeGrant(context.Background(), reqRes.SessionID, ownerGrant.GrantID, "reviewer-2", nil); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("reviewer-2 must not revoke owner-1's grant: got %v", err)
+	}
+	if err := mgr.RevokeSession(context.Background(), reqRes.SessionID, "reviewer-2", nil); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("reviewer-2 must not revoke session: got %v", err)
+	}
+	if _, err := mgr.RevokeAll(context.Background(), "reviewer-2", nil); !errors.Is(err, ErrNotAuthorized) {
+		t.Fatalf("reviewer-2 must not revoke all: got %v", err)
+	}
+	if err := mgr.RevokeGrant(context.Background(), readReq.SessionID, res.GrantID, "reviewer-2", nil); err != nil {
+		t.Fatalf("reviewer-2 self-revoke failed: %v", err)
+	}
+}
+
+func TestNeverGrantRevokedOnApproverRelogin(t *testing.T) {
+	var mu sync.Mutex
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	cfg := testConfig()
+	cfg.Access["all-github"] = &config.AccessEntry{Principals: []string{"idp:gh-approvers"}}
+
+	mgr, err := newTestManager(t, cfg, auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(clock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	identity := newTestIdentity(t, mgr)
+
+	ctx := context.Background()
+	const issuer = "https://idp.example.com"
+	const sub = "sub-mallory-42"
+
+	// Initial login records mallory as a member of gh-approvers under (issuer, sub).
+	mgr.RecordUserIdentity(issuer, sub, "mallory", []string{"gh-approvers"})
+
+	res, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity,
+		Pairs: []PairInput{{Permission: "github:write", Target: "acme/infra", Lifetime: "never"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actCtx := approveCtxWithTerms(WithActorIdentity(ctx, issuer, sub), mgr, res.RequestID)
+	if _, err := mgr.ApproveRequest(actCtx, res.RequestID, "mallory", []string{"gh-approvers"}); err != nil {
+		t.Fatalf("ApproveRequest with recorded group: %v", err)
+	}
+
+	pair, _ := grants.ParsePair("github:write", "acme/infra", nil)
+	auth, err := mgr.Authorize(ctx, identity, pair)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr.RecordUserIdentity("https://other-idp.example.com", sub, "mallory", nil)
+	if isClosed(auth.Done) {
+		t.Fatal("unrelated issuer ended the grant")
+	}
+	mgr.RecordUserIdentity(issuer, sub, "mallory", nil)
+	if !isClosed(auth.Done) {
+		t.Fatal("login did not end the never grant before returning")
+	}
+}
+
+func TestSSHCertificateAndSessionAuthorizationLifecycle(t *testing.T) {
+	_, caPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caBlock, err := ssh.MarshalPrivateKey(caPriv, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	caPEM := string(pem.EncodeToMemory(caBlock))
+
+	userPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userSSHPub, err := ssh.NewPublicKey(userPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userPubLine := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(userSSHPub)))
+
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	// Without ssh.ca_key configured, IssueSSHCertificate returns ErrSSHNotConfigured.
+	mgrNoSSH, err := newTestManager(t, testConfig(), auditlog.New(&bytes.Buffer{}, 20), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(clock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgrNoSSH.Close()
+	noSSH := newTestIdentity(t, mgrNoSSH)
+	if _, err := mgrNoSSH.IssueSSHCertificate(context.Background(), noSSH, userPubLine); !errors.Is(err, sshpolicy.ErrSSHNotConfigured) {
+		t.Fatalf("expected ErrSSHNotConfigured, got %v", err)
+	}
+
+	// With ssh.ca_key configured and ACL granting auto-approval for box1:agent,
+	// IssueSSHCertificate issues a valid session-bound cert.
+	cfg := testConfig()
+	cfg.SSH.CAKey = caPEM
+	cfg.Boxes["box1"] = sshpolicy.BoxConfig{
+		Host:    "box1.example.internal:22",
+		HostKey: "ssh-ed25519 AAAA",
+		Accounts: map[string]sshpolicy.BoxAccountConfig{
+			"agent": {Key: "box-key"},
+		},
+	}
+	cfg.CredentialGroups["box1-auto"] = []string{"ssh:box1:agent"}
+	cfg.Access["box1-auto"] = &config.AccessEntry{None: true}
+
+	mgr, err := newTestManager(t, cfg, auditlog.New(&bytes.Buffer{}, 20), WithGitHubRepoResolver(githubrepo.Resolve), WithClock(clock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	identity := newTestIdentity(t, mgr)
+
+	req, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: identity,
+		Pairs: []PairInput{{Permission: "ssh:box1:agent", Target: "box1", Lifetime: "never"}},
+	})
+	if err != nil || !req.GrantedImmediately {
+		t.Fatalf("RequestAccess ssh: res=%+v err=%v", req, err)
+	}
+
+	certRes, err := mgr.IssueSSHCertificate(context.Background(), identity, userPubLine)
+	if err != nil {
+		t.Fatalf("IssueSSHCertificate: %v", err)
+	}
+	if certRes.KeyID != req.SessionID || certRes.Principal != req.SessionID {
+		t.Fatalf("cert identity mismatch: keyID=%q principal=%q want %q", certRes.KeyID, certRes.Principal, req.SessionID)
+	}
+	if certRes.ValidBefore.Sub(certRes.ValidAfter) > sshCertificateTTL {
+		t.Fatalf("cert validity %s exceeds the SSH certificate TTL", certRes.ValidBefore.Sub(certRes.ValidAfter))
+	}
+
+	// Re-signing a certificate as a public key must be rejected.
+	if _, err := mgr.IssueSSHCertificate(context.Background(), identity, certRes.Certificate); !errors.Is(err, sshpolicy.ErrInvalidPublicKey) {
+		t.Fatalf("expected ErrInvalidPublicKey for nested cert, got %v", err)
+	}
+
+	// AuthorizeSession covers :exec and :sftp from ssh:box1:agent and closes Done on revoke.
+	execPair, _ := grants.ParsePair("ssh:box1:agent:exec", "box1", nil)
+	authExec, err := mgr.AuthorizeSession(context.Background(), req.SessionID, execPair)
+	if err != nil {
+		t.Fatalf("AuthorizeSession exec: %v", err)
+	}
+	sftpPair, _ := grants.ParsePair("ssh:box1:agent:sftp", "box1", nil)
+	if _, err := mgr.AuthorizeSession(context.Background(), req.SessionID, sftpPair); err != nil {
+		t.Fatalf("AuthorizeSession sftp: %v", err)
+	}
+
+	if err := mgr.RevokeGrant(context.Background(), req.SessionID, authExec.GrantID, "approver-1", nil); err != nil {
+		t.Fatalf("RevokeGrant: %v", err)
+	}
+	select {
+	case <-authExec.Done:
+	default:
+		t.Fatalf("expected authExec.Done channel to close on RevokeGrant")
+	}
+
+	sessDone, live := mgr.SessionLive(req.SessionID)
+	if !live {
+		t.Fatalf("expected session to remain live while the SSH certificate is live")
+	}
+	if err := mgr.RevokeSession(context.Background(), req.SessionID, "approver-1", nil); err != nil {
+		t.Fatalf("RevokeSession: %v", err)
+	}
+	select {
+	case <-sessDone:
+	default:
+		t.Fatalf("expected session Done channel to close on RevokeSession")
+	}
+	if _, live := mgr.SessionLive(req.SessionID); live {
+		t.Fatalf("expected revoked session to report not live")
+	}
+	if _, err := mgr.IssueSSHCertificate(context.Background(), identity, userPubLine); !errors.Is(err, ErrConfigChanged) {
+		t.Fatalf("expected ErrConfigChanged for revoked authority, got %v", err)
+	}
+}
+
+func TestDeclineAndRequestExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mgr := newTimingManager(t, testConfig())
+		defer mgr.Close()
+		identity := newTestIdentity(t, mgr)
+		declined := timingRequest(t, mgr, identity, "", nil)
+		if err := mgr.DeclineRequest(t.Context(), declined.RequestID, "approver-1", nil); err != nil {
+			t.Fatal(err)
+		}
+		view, err := mgr.ApprovePageView(t.Context(), declined.RequestID)
+		if err != nil || view.State != RequestDeclined {
+			t.Fatalf("declined approval: %+v, %v", view, err)
+		}
+
+		expired := timingRequest(t, mgr, identity, "", nil)
+		sleepUntil(t, expired.ExpiresAt)
+		view, err = mgr.ApprovePageView(t.Context(), expired.RequestID)
+		if err != nil || view.State != RequestExpired {
+			t.Fatalf("expired approval: %+v, %v", view, err)
+		}
+	})
+}
+
+func TestRevokeGrantSessionAndAll(t *testing.T) {
+	mgr := newConcManager(t, concConfig(t))
+	first, second := concApprovedSession(t, mgr), concApprovedSession(t, mgr)
+	ctx := t.Context()
+	snapshot, err := mgr.StatusSnapshot(ctx)
+	if err != nil || len(snapshot.Sessions) != 2 {
+		t.Fatalf("initial snapshot: %+v, %v", snapshot, err)
+	}
+	if err := mgr.RevokeGrant(ctx, first.id, first.grantID, concApprover, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := concGrantCount(t, mgr, first.id); n != 2 {
+		t.Fatalf("first slot has %d grants after revoking one, want 2", n)
+	}
+	if err := mgr.RevokeSession(ctx, first.id, concApprover, nil); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err = mgr.StatusSnapshot(ctx)
+	if err != nil || len(snapshot.Sessions) != 1 || snapshot.Sessions[0].ID != second.id {
+		t.Fatalf("snapshot after targeted revoke: %+v, %v", snapshot, err)
+	}
+	if n, err := mgr.RevokeAll(ctx, concApprover, nil); err != nil || n != 1 {
+		t.Fatalf("RevokeAll = %d, %v", n, err)
+	}
+	snapshot, err = mgr.StatusSnapshot(ctx)
+	if err != nil || len(snapshot.Sessions) != 0 {
+		t.Fatalf("snapshot after RevokeAll: %+v, %v", snapshot, err)
+	}
+}
+
+func TestSweeperReclaimsExpiredRequestAndEmptySlot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mgr := newTimingManager(t, testConfig(), WithSweeperInterval(time.Minute), WithTerminalGrace(time.Minute))
+		defer mgr.Close()
+		start := time.Now()
+		identity := newTestIdentity(t, mgr)
+		req := timingRequest(t, mgr, identity, "", nil)
+		sleepUntil(t, req.ExpiresAt)
+		if _, live := mgr.SessionLive(req.SessionID); live {
+			t.Fatal("expired request kept its slot")
+		}
+		if st, ok := pendingState(t, mgr, req.RequestID); !ok || st != RequestExpired {
+			t.Fatalf("terminal summary missing: %s, %v", st, ok)
+		}
+		sleepUntil(t, start.Add(17*time.Minute))
+		if _, ok := pendingState(t, mgr, req.RequestID); ok {
+			t.Fatal("sweeper retained expired terminal summary")
+		}
+	})
 }

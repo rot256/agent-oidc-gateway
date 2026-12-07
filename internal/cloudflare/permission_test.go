@@ -114,25 +114,12 @@ func TestConfigValidate(t *testing.T) {
 	}
 }
 
-func TestCapabilityDocs(t *testing.T) {
+func TestCapabilityScopeDescriptions(t *testing.T) {
 	f := newFakeCloudflare(t)
 	m := newTestManager(t, f, nil)
 	c := m.Capability()
 	if len(c.Scopes) != 2 || c.Scopes[0].Name != "dns-edit" || c.Scopes[0].Description != "Edit DNS records" {
 		t.Fatalf("scopes = %+v", c.Scopes)
-	}
-	text := c.Render()
-	if !strings.Contains(text, "cloudflare:dns-edit") || !strings.Contains(text, "Edit DNS records") {
-		t.Fatalf("render:\n%s", text)
-	}
-	docs := c.Docs()
-	for _, want := range []string{"# Cloudflare", "CLOUDFLARE_API_BASE_URL", "/fwd/https/127.0.0.1", "`cloudflare:workers`", "Authorization: Bearer gwt_"} {
-		if !strings.Contains(docs, want) {
-			t.Errorf("docs missing %q", want)
-		}
-	}
-	if strings.Contains(docs, "{{") {
-		t.Error("docs contain an unreplaced placeholder")
 	}
 }
 

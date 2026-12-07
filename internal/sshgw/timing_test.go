@@ -14,6 +14,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
 // pipeListener is an in-memory net.Listener (of memConns) so the gateway can run inside a
@@ -146,7 +147,7 @@ func TestTimingGrantExpiryClosesBastionConnection(t *testing.T) {
 		// The box is never dialled: no exec is run on this connection.
 		cfg := concConfig(hostPEM, caPEM, signPEM, "127.0.0.1:1", boxHostKey, acctPEM, access)
 
-		svc, err := credservice.NewUnlocked(cfg, auditlog.New(io.Discard, 100))
+		svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), auditlog.New(io.Discard, 100))
 		if err != nil {
 			t.Fatal(err)
 		}

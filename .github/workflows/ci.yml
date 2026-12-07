@@ -70,8 +70,7 @@ jobs:
           go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
           govulncheck ./...
 
-      - &start_target_ssh
-        name: Start target OpenSSH server for tests
+      - name: Start target OpenSSH server for tests
         run: |
           set -euo pipefail
           key_dir="$RUNNER_TEMP/ssh-e2e"
@@ -190,7 +189,7 @@ jobs:
           E2E_KEYCLOAK_ADMIN_PASS: e2e-kc-admin-password
           E2E_KEYCLOAK_PROXY_PORT: "18444"
           E2E_LOG_DIR: ${{ runner.temp }}/e2e-logs
-        run: go test -v -tags e2e -timeout 10m ./e2e
+        run: go test -v -tags e2e -run '^Test(E2E|TLSProxy)' -timeout 10m ./e2e
 
       - name: Collect scrubbed container logs on failure
         if: failure()
@@ -198,7 +197,7 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/e2e-logs"
           for name in pocket-id keycloak; do
             docker logs "$name" 2>&1 \
-              | sed -E 's/gwc_[A-Za-z0-9_-]{8,}/gwc_[REDACTED]/g; s/gws_[A-Za-z0-9_-]{8,}/gws_[REDACTED]/g; s/AGE-SECRET-KEY-[A-Z0-9]+/AGE-SECRET-KEY-[REDACTED]/g; s/e2e-pocketid-[A-Za-z0-9-]+/[REDACTED]/g; s/e2e-kc-[A-Za-z0-9-]+/[REDACTED]/g; s/e2e-sym-[A-Za-z0-9-]+/[REDACTED]/g' \
+              | sed -E 's/gwc_[A-Za-z0-9_-]{8,}/gwc_[REDACTED]/g; s/AGE-SECRET-KEY-[A-Z0-9]+/AGE-SECRET-KEY-[REDACTED]/g; s/e2e-pocketid-[A-Za-z0-9-]+/[REDACTED]/g; s/e2e-kc-[A-Za-z0-9-]+/[REDACTED]/g; s/e2e-sym-[A-Za-z0-9-]+/[REDACTED]/g' \
               > "${RUNNER_TEMP}/e2e-logs/${name}.log" || true
           done
 
@@ -231,44 +230,10 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - *start_target_ssh
-
-      - name: Start Pocket ID
-        run: |
-          mkdir -p "${RUNNER_TEMP}/integration-logs"
-          docker run -d --name pocket-id \
-            -p 127.0.0.1:1411:1411 \
-            -e APP_URL="https://localhost:18443" \
-            -e TRUST_PROXY="true" \
-            -e ENCRYPTION_KEY="e2e-pocketid-encryption-key-0123456789" \
-            -e STATIC_API_KEY="e2e-pocketid-static-api-key-0123456789" \
-            ghcr.io/pocket-id/pocket-id:v2.19.3@sha256:189e03bb73bb86d7108fe81cbe2237c408cff2176b14cd7a39cc12a2ee8b2762
-
-      - name: Route the gateway's Git SSH upstream to the local fixture
-        run: |
-          # The subprocess uses the same fixed github.com:22 destination as a deployment.
-          echo '127.0.0.2 github.com' | sudo tee -a /etc/hosts >/dev/null
-          sudo iptables -t nat -A OUTPUT -p tcp -d 127.0.0.2 --dport 22 -j REDIRECT --to-ports 22223
-
-      - name: Run integrated gateway lifecycle
+      - name: Run integrated enrollment lifecycle
         env:
-          GATEWAY_INTEGRATION: "1"
-          INTEGRATION_GIT_LISTEN: "127.0.0.1:22223"
-          E2E_POCKETID_URL: http://127.0.0.1:1411
-          E2E_POCKETID_API_KEY: e2e-pocketid-static-api-key-0123456789
-          E2E_POCKETID_PROXY_PORT: "18443"
           E2E_LOG_DIR: ${{ runner.temp }}/integration-logs
         run: go test -race -v -tags e2e -run '^TestIntegration$' -timeout 10m ./e2e
-
-      - name: Collect scrubbed container logs on failure
-        if: failure()
-        run: |
-          mkdir -p "${RUNNER_TEMP}/integration-logs"
-          for name in pocket-id ssh-e2e-box; do
-            docker logs "$name" 2>&1 \
-              | sed -E 's/gw[cst]_[A-Za-z0-9_-]{8,}/[REDACTED]/g; s/AGE-SECRET-KEY-[A-Z0-9]+/[REDACTED]/g; s/e2e-pocketid-[A-Za-z0-9-]+/[REDACTED]/g; s/integration-[A-Za-z0-9-]+-0123456789/[REDACTED]/g; /-----BEGIN [A-Z ]+PRIVATE KEY-----/,/-----END [A-Z ]+PRIVATE KEY-----/d' \
-              > "${RUNNER_TEMP}/integration-logs/${name}.log" || true
-          done
 
       - name: Upload failure logs
         if: failure()
@@ -277,7 +242,3 @@ jobs:
           name: integration-failure-logs
           path: ${{ runner.temp }}/integration-logs
           if-no-files-found: ignore
-
-      - name: Stop containers
-        if: always()
-        run: docker rm -f pocket-id ssh-e2e-box || true

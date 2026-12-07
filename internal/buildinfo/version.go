@@ -5,7 +5,7 @@ import "runtime/debug"
 // releaseVersion is set by the release build with -ldflags -X.
 var releaseVersion string
 
-// Version identifies the build in the CLI and the MCP handshake.
+// Version identifies the build in the CLI.
 var Version = detectVersion()
 
 func detectVersion() string {

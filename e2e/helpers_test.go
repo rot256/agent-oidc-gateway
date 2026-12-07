@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
-	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
@@ -44,9 +43,7 @@ import (
 	sopsconfig "github.com/getsops/sops/v3/config"
 	"github.com/getsops/sops/v3/keyservice"
 	sopsyaml "github.com/getsops/sops/v3/stores/yaml"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/rot256/age-plugin-sym/sym"
-	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
@@ -282,7 +279,7 @@ func (s *symEncryptKS) Encrypt(ctx context.Context, req *keyservice.EncryptReque
 
 func encryptSOPSConfig(t *testing.T, plainYAML []byte, recipients []string, symPass map[string]string) []byte {
 	t.Helper()
-	return encryptSOPSFields(t, plainYAML, recipients, symPass, "^(client_secret|token|ssh_key|value)$")
+	return encryptSOPSFields(t, plainYAML, recipients, symPass, "^(client_secret|token|ssh_key|value|ca_key|ca_cert)$")
 }
 
 func encryptSOPSFields(t *testing.T, plainYAML []byte, recipients []string, symPass map[string]string, fields string) []byte {
@@ -334,19 +331,6 @@ func encryptSOPSFields(t *testing.T, plainYAML []byte, recipients []string, symP
 	return enc
 }
 
-func testSSHKeyIndent(t *testing.T) string {
-	t.Helper()
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	block, err := ssh.MarshalPrivateKey(priv, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return strings.ReplaceAll(strings.TrimRight(string(pem.EncodeToMemory(block)), "\n"), "\n", "\n    ")
-}
-
 type syncBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -366,8 +350,6 @@ func (b *syncBuffer) String() string {
 
 var (
 	reTokenGWC = regexp.MustCompile(`gwc_[A-Za-z0-9_-]{8,}`)
-	reTokenGWS = regexp.MustCompile(`gws_[A-Za-z0-9_-]{8,}`)
-	reTokenGWT = regexp.MustCompile(`gwt_[A-Za-z0-9_-]{8,}`)
 	reTokenCF  = regexp.MustCompile(`cfat_[A-Za-z0-9_-]{8,}`)
 	reAgeKey   = regexp.MustCompile(`AGE-SECRET-KEY-[A-Z0-9]+`)
 	rePEMBlock = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]+PRIVATE KEY-----.*?-----END [A-Z ]+PRIVATE KEY-----`)
@@ -375,8 +357,6 @@ var (
 
 func scrubSecrets(raw string, extras ...string) string {
 	out := reTokenGWC.ReplaceAllString(raw, "gwc_[REDACTED]")
-	out = reTokenGWS.ReplaceAllString(out, "gws_[REDACTED]")
-	out = reTokenGWT.ReplaceAllString(out, "gwt_[REDACTED]")
 	out = reTokenCF.ReplaceAllString(out, "cfat_[REDACTED]")
 	out = reAgeKey.ReplaceAllString(out, "AGE-SECRET-KEY-[REDACTED]")
 	out = rePEMBlock.ReplaceAllString(out, "[REDACTED PRIVATE KEY]")
@@ -405,8 +385,9 @@ func writeScrubbedLogOnFailure(t *testing.T, name string, raw string, secrets ..
 }
 
 type gatewayProc struct {
-	logs *syncBuffer
-	stop func()
+	signal func(os.Signal) error
+	logs   *syncBuffer
+	stop   func()
 }
 
 func startGatewayProcess(t *testing.T, binPath string, pki *e2ePKI, cfgPath string, allowedRecips []string, ageKeyFile string, extraSecrets ...string) *gatewayProc {
@@ -454,7 +435,7 @@ func runGatewayProcess(t *testing.T, binPath string, pki *e2ePKI, args, secrets 
 		stop()
 		writeScrubbedLogOnFailure(t, logName, logs.String(), secrets...)
 	})
-	return &gatewayProc{logs: logs, stop: stop}
+	return &gatewayProc{logs: logs, stop: stop, signal: cmd.Process.Signal}
 }
 
 func waitForTLSListener(t *testing.T, pki *e2ePKI, addr, serverName string) {
@@ -470,56 +451,6 @@ func waitForTLSListener(t *testing.T, pki *e2ePKI, addr, serverName string) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatalf("gateway listener %s did not become ready in time", addr)
-}
-
-type bearerRT struct {
-	base  http.RoundTripper
-	token string
-}
-
-func (b bearerRT) RoundTrip(r *http.Request) (*http.Response, error) {
-	clone := r.Clone(r.Context())
-	if b.token != "" {
-		clone.Header.Set("Authorization", "Bearer "+b.token)
-	}
-	return b.base.RoundTrip(clone)
-}
-
-func newMCPHTTPClient(t *testing.T, pki *e2ePKI, token string) *http.Client {
-	t.Helper()
-	tlsCfg := tlsutil.GatewayClientConfig("gateway.internal", pki.certPool(t))
-	return &http.Client{
-		Transport: bearerRT{
-			base:  &http.Transport{TLSClientConfig: tlsCfg},
-			token: token,
-		},
-		Timeout: 30 * time.Second,
-	}
-}
-
-func connectMCPClient(t *testing.T, ctx context.Context, pki *e2ePKI, agentAddr, token string) *mcp.ClientSession {
-	t.Helper()
-	return connectMCPTransport(t, ctx, mcpTransport(t, pki, agentAddr, token))
-}
-
-func mcpTransport(t *testing.T, pki *e2ePKI, agentAddr, token string) *mcp.StreamableClientTransport {
-	t.Helper()
-	return &mcp.StreamableClientTransport{
-		Endpoint:             "https://" + agentAddr + "/mcp",
-		HTTPClient:           newMCPHTTPClient(t, pki, token),
-		DisableStandaloneSSE: true,
-	}
-}
-
-func connectMCPTransport(t *testing.T, ctx context.Context, transport mcp.Transport) *mcp.ClientSession {
-	t.Helper()
-	client := mcp.NewClient(&mcp.Implementation{Name: "e2e-mcp-client", Version: "1.0.0"}, nil)
-	sess, err := client.Connect(ctx, transport, nil)
-	if err != nil {
-		t.Fatalf("MCP Connect: %v", err)
-	}
-	t.Cleanup(func() { _ = sess.Close() })
-	return sess
 }
 
 func newHeadlessBrowser(t *testing.T, pki *e2ePKI) (context.Context, context.CancelFunc) {

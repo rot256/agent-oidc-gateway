@@ -18,11 +18,12 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
 const (
-	reviewTok    = "gwt_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+	reviewTok    = "tkn_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
 	reviewSecret = "REAL/SECRET+do=not&leak-12345"
 )
 
@@ -49,7 +50,7 @@ func TestResponseRedaction_RedirectLocationHeader(t *testing.T) {
 			UpstreamCA:  caPEM,
 		},
 	}}
-	h := NewHandler(auth, log)
+	h := NewHandler(auth, testTokenFormat, log)
 	defer h.CloseIdleConnections()
 
 	host := strings.TrimPrefix(origin, "https://")
@@ -100,7 +101,7 @@ func TestRefuseTRACEAndCONNECT(t *testing.T) {
 			UpstreamCA:  caPEM,
 		},
 	}}
-	h := NewHandler(auth, log)
+	h := NewHandler(auth, testTokenFormat, log)
 	defer h.CloseIdleConnections()
 
 	host := strings.TrimPrefix(origin, "https://")
@@ -226,7 +227,7 @@ func TestResponseRedaction_HeadersTrailersAndStreamedBodyAllEncodings(t *testing
 			UpstreamCA:  caPEM,
 		},
 	}}
-	proxy := NewHandler(auth, log)
+	proxy := NewHandler(auth, testTokenFormat, log)
 	defer proxy.CloseIdleConnections()
 	gw := httptest.NewServer(proxy)
 	defer gw.Close()
@@ -377,8 +378,7 @@ func TestRevocationStopsInFlightStream(t *testing.T) {
 			"stream-apis":              {Principals: []string{"user:approver-1"}},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access:      config.Duration(12 * time.Hour),
-			SessionIdle: config.Duration(60 * time.Minute),
+			Access: config.Duration(12 * time.Hour),
 		},
 		Secrets: map[string]secretpolicy.SecretConfig{
 			"stream-api": {
@@ -399,13 +399,14 @@ func TestRevocationStopsInFlightStream(t *testing.T) {
 
 	var logBuf syncBuffer
 	log := auditlog.New(&logBuf, 100)
-	svc, err := credservice.NewUnlocked(cfg, log)
+	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer svc.Close()
 
-	proxy := NewHandler(svc, log)
+	auth := &fixtureAuthority{svc: svc}
+	proxy := NewHandler(auth, testTokenFormat, log)
 	defer proxy.CloseIdleConnections()
 	front := httptest.NewServer(proxy)
 	defer front.Close()
@@ -413,14 +414,15 @@ func TestRevocationStopsInFlightStream(t *testing.T) {
 	ctx := context.Background()
 	host := strings.TrimPrefix(origin, "https://")
 
-	mint := func(secretName string) (sessionKey, sessionID, grantID, tok string) {
+	mint := func(secretName string) (identity credservice.Identity, sessionID, grantID, tok string) {
 		t.Helper()
 		lifetime := ""
 		noRefresh := false
 		if secretName == "short-stream-api" {
 			lifetime = "200ms"
 		}
-		reqRes, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
+		identity = auth.admit(t)
+		reqRes, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity,
 			Lifetime: lifetime, Refresh: &noRefresh,
 			Pairs: []credservice.PairInput{{Permission: "token:use", Target: secretName + "@" + origin}},
 		})
@@ -435,14 +437,7 @@ func TestRevocationStopsInFlightStream(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		stRes, err := svc.AccessStatus(ctx, credservice.AccessStatusInput{
-			SessionKey: reqRes.SessionKey,
-			RequestID:  reqRes.RequestID,
-		})
-		if err != nil || len(stRes.Tokens) != 1 {
-			t.Fatalf("AccessStatus: err=%v res=%+v", err, stRes)
-		}
-		return reqRes.SessionKey, reqRes.SessionID, appRes.GrantID, stRes.Tokens[0].Token
+		return identity, reqRes.SessionID, appRes.GrantID, auth.bind(identity, secretName, origin)
 	}
 
 	// 1. RevokeGrant mid-stream stops stream immediately with zero post-revoke chunks.
@@ -553,8 +548,7 @@ func TestRevocationDuringPreScanPreventsUpstreamDial(t *testing.T) {
 			"upload-apis":              {None: true},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access:      config.Duration(12 * time.Hour),
-			SessionIdle: config.Duration(60 * time.Minute),
+			Access: config.Duration(12 * time.Hour),
 		},
 		Secrets: map[string]secretpolicy.SecretConfig{
 			"upload-api": {
@@ -569,22 +563,23 @@ func TestRevocationDuringPreScanPreventsUpstreamDial(t *testing.T) {
 
 	var logBuf syncBuffer
 	log := auditlog.New(&logBuf, 50)
-	svc, err := credservice.NewUnlocked(cfg, log)
+	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer svc.Close()
 
 	ctx := context.Background()
-	reqRes, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
+	auth := &fixtureAuthority{svc: svc}
+	identity := auth.admit(t)
+	reqRes, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity,
 		Pairs: []credservice.PairInput{{Permission: "token:use", Target: "upload-api@" + origin}},
 	})
-	if err != nil || len(reqRes.Tokens) != 1 {
+	if err != nil || !reqRes.GrantedImmediately {
 		t.Fatalf("RequestAccess: err=%v res=%+v", err, reqRes)
 	}
-	tok := reqRes.Tokens[0].Token
-
-	proxy := NewHandler(svc, log)
+	tok := auth.bind(identity, "upload-api", origin)
+	proxy := NewHandler(auth, testTokenFormat, log)
 	defer proxy.CloseIdleConnections()
 	front := httptest.NewServer(proxy)
 	defer front.Close()

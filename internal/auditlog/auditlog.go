@@ -29,7 +29,7 @@ type Attr struct {
 }
 
 // Logger emits structured JSON logs via log/slog and retains a bounded rolling
-// tail in memory. Secrets and session keys are scrubbed as defense-in-depth (§11).
+// tail in memory. Secrets are scrubbed as defense-in-depth (§11).
 type Logger struct {
 	slog *slog.Logger
 	tail *ringBuffer
@@ -90,7 +90,7 @@ func sensitiveKey(key string) bool {
 	if key == "secret_name" {
 		return false
 	}
-	for _, sensitive := range []string{"secret", "token", "password", "passphrase", "session_key", "private_key", "authorization"} {
+	for _, sensitive := range []string{"secret", "token", "password", "passphrase", "private_key", "authorization"} {
 		if strings.Contains(key, sensitive) {
 			return true
 		}
@@ -196,8 +196,6 @@ func looksLikeSecret(v string) bool {
 	return strings.Contains(v, "gwc_") ||
 		strings.Contains(v, "gwd_") ||
 		strings.Contains(v, "gwh_") ||
-		strings.Contains(v, "gws_") ||
-		strings.Contains(v, "gwt_") ||
 		strings.Contains(v, "ghp_") ||
 		strings.Contains(v, "gho_") ||
 		strings.Contains(v, "ghu_") ||

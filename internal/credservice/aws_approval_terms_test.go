@@ -183,7 +183,7 @@ func TestApprovalRequiresTermsInCore(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			req, err := mgr.RequestAccess(ctx, RequestAccessInput{Client: "agent", Pairs: tc.pairs})
+			req, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: newTestIdentity(t, mgr), Pairs: tc.pairs})
 			if err != nil || req.Status != RequestPending {
 				t.Fatalf("RequestAccess: %+v, %v", req, err)
 			}
@@ -235,12 +235,13 @@ func TestAWSAgentSourceIPNoCeilingPerPathACLReload(t *testing.T) {
 	t.Run("outcome 1: ACL-only reload leaves only none", func(t *testing.T) {
 		cfg := baseCfg()
 		mgr, core := reloadTestCore(t, cfg)
-		ctx := context.Background()
+		ctx := t.Context()
+		peer, identity := enrollTestPeer(t, mgr)
 
 		// Despite aws-auto (access: none), the pair drops the automatic path and goes pending for human review.
-		req1, err := mgr.RequestAccess(ctx, RequestAccessInput{
-			Client: "agent",
-			Pairs:  []PairInput{{Permission: "aws:assume", Target: "agent-role", SourceIP: "93.184.216.34"}},
+		req1, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity,
+
+			Pairs: []PairInput{{Permission: "aws:assume", Target: "agent-role", SourceIP: "93.184.216.34"}},
 		})
 		if err != nil || req1.Status != RequestPending {
 			t.Fatalf("expected pending human approval, got %+v, %v", req1, err)
@@ -256,15 +257,18 @@ func TestAWSAgentSourceIPNoCeilingPerPathACLReload(t *testing.T) {
 		if _, err := mgr.ApproveRequest(WithApprovalTerms(ctx, view1.Terms), req1.RequestID, "alice", nil); err != nil {
 			t.Fatalf("alice approve: %v", err)
 		}
-		st1, err := mgr.AccessStatus(ctx, AccessStatusInput{Client: "agent", SessionKey: req1.SessionKey, RequestID: req1.RequestID})
-		if err != nil || len(st1.Tokens) != 1 || st1.Tokens[0].SourceIP != "93.184.216.34" {
-			t.Fatalf("access_status 1: %+v, %v", st1, err)
+		use, err := mgr.Authorize(ctx, identity, req1.Pairs[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		caps, err := mgr.Capabilities(ctx, identity)
+		if err != nil || len(caps.LiveGrants) != 1 || caps.LiveGrants[0].SourceIP != "93.184.216.34" {
+			t.Fatalf("approved source IP missing from grant: %+v, %v", caps, err)
 		}
 
 		// Already-covered pair in a mixed request succeeds untouched.
-		covered, err := mgr.RequestAccess(ctx, RequestAccessInput{
-			Client:     "agent",
-			SessionKey: req1.SessionKey,
+		covered, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity,
+
 			Pairs: []PairInput{
 				{Permission: "aws:assume", Target: "agent-role", SourceIP: "93.184.216.34"},
 			},
@@ -274,10 +278,9 @@ func TestAWSAgentSourceIPNoCeilingPerPathACLReload(t *testing.T) {
 		}
 
 		// Second pending request (different IP).
-		req2, err := mgr.RequestAccess(ctx, RequestAccessInput{
-			Client:     "agent",
-			SessionKey: req1.SessionKey,
-			Pairs:      []PairInput{{Permission: "aws:assume", Target: "agent-role", SourceIP: "93.184.216.35"}},
+		req2, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity,
+
+			Pairs: []PairInput{{Permission: "aws:assume", Target: "agent-role", SourceIP: "93.184.216.35"}},
 		})
 		if err != nil || req2.Status != RequestPending {
 			t.Fatalf("second pending request: %+v, %v", req2, err)
@@ -293,17 +296,15 @@ func TestAWSAgentSourceIPNoCeilingPerPathACLReload(t *testing.T) {
 		}
 
 		// Pending request becomes terminal, and alice's existing human-approved grant is revoked.
-		st2, err := mgr.AccessStatus(ctx, AccessStatusInput{Client: "agent", SessionKey: req1.SessionKey, RequestID: req2.RequestID})
-		if err != nil || st2.Status != RequestExpired {
-			t.Fatalf("pending request not terminal after removing human paths: %+v, %v", st2, err)
-		}
-		if _, ok := core.authorizeAWSTokenFor(core.awsCredentials, st1.Tokens[0].Token, "agent-role"); ok {
+		assertPendingRetired(t, mgr, req2.RequestID)
+		if !isClosed(use.Done) {
 			t.Fatal("existing human-approved grant survived when only ceiling-less none path remained")
 		}
+		identity = admitTestPeer(t, mgr, peer)
 
 		// Mixed request with unrelated auto-approved pair: unrelated pair succeeds and only the affected pair fails.
-		mixed, err := mgr.RequestAccess(ctx, RequestAccessInput{
-			Client: "agent",
+		mixed, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity,
+
 			Pairs: []PairInput{
 				{Permission: "sign:commit"},
 				{Permission: "aws:assume", Target: "agent-role", SourceIP: "93.184.216.36"},
@@ -317,12 +318,13 @@ func TestAWSAgentSourceIPNoCeilingPerPathACLReload(t *testing.T) {
 	t.Run("outcome 2: ACL-only reload keeps one human path alongside none", func(t *testing.T) {
 		cfg := baseCfg()
 		mgr, core := reloadTestCore(t, cfg)
-		ctx := context.Background()
+		ctx := t.Context()
+		peer, identity := enrollTestPeer(t, mgr)
 
 		// Alice and Bob each approve a grant; a third request stays pending.
-		reqAlice, err := mgr.RequestAccess(ctx, RequestAccessInput{
-			Client: "agent",
-			Pairs:  []PairInput{{Permission: "aws:assume", Target: "agent-role", SourceIP: "93.184.216.34"}},
+		reqAlice, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity,
+
+			Pairs: []PairInput{{Permission: "aws:assume", Target: "agent-role", SourceIP: "93.184.216.34"}},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -331,12 +333,10 @@ func TestAWSAgentSourceIPNoCeilingPerPathACLReload(t *testing.T) {
 		if _, err := mgr.ApproveRequest(WithApprovalTerms(ctx, viewAlice.Terms), reqAlice.RequestID, "alice", nil); err != nil {
 			t.Fatal(err)
 		}
-		stAlice, _ := mgr.AccessStatus(ctx, AccessStatusInput{Client: "agent", SessionKey: reqAlice.SessionKey, RequestID: reqAlice.RequestID})
 
-		reqBob, err := mgr.RequestAccess(ctx, RequestAccessInput{
-			Client:     "agent",
-			SessionKey: reqAlice.SessionKey,
-			Pairs:      []PairInput{{Permission: "aws:assume", Target: "agent-role", SourceIP: "93.184.216.35"}},
+		reqBob, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity,
+
+			Pairs: []PairInput{{Permission: "aws:assume", Target: "agent-role", SourceIP: "93.184.216.35"}},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -345,12 +345,10 @@ func TestAWSAgentSourceIPNoCeilingPerPathACLReload(t *testing.T) {
 		if _, err := mgr.ApproveRequest(WithApprovalTerms(ctx, viewBob.Terms), reqBob.RequestID, "bob", nil); err != nil {
 			t.Fatal(err)
 		}
-		stBob, _ := mgr.AccessStatus(ctx, AccessStatusInput{Client: "agent", SessionKey: reqAlice.SessionKey, RequestID: reqBob.RequestID})
 
-		reqPending, err := mgr.RequestAccess(ctx, RequestAccessInput{
-			Client:     "agent",
-			SessionKey: reqAlice.SessionKey,
-			Pairs:      []PairInput{{Permission: "aws:assume", Target: "agent-role", SourceIP: "93.184.216.36"}},
+		reqPending, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity,
+
+			Pairs: []PairInput{{Permission: "aws:assume", Target: "agent-role", SourceIP: "93.184.216.36"}},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -365,11 +363,10 @@ func TestAWSAgentSourceIPNoCeilingPerPathACLReload(t *testing.T) {
 		}
 
 		// Alice's grant survives; Bob's is revoked.
-		if _, ok := core.authorizeAWSTokenFor(core.awsCredentials, stAlice.Tokens[0].Token, "agent-role"); !ok {
-			t.Fatal("alice's grant was revoked despite remaining human path")
-		}
-		if _, ok := core.authorizeAWSTokenFor(core.awsCredentials, stBob.Tokens[0].Token, "agent-role"); ok {
-			t.Fatal("bob's grant survived via ceiling-less none path")
+		identity = admitTestPeer(t, mgr, peer)
+		caps, err := mgr.Capabilities(ctx, identity)
+		if err != nil || len(caps.LiveGrants) != 1 || caps.LiveGrants[0].ApprovedBy != "alice" || caps.LiveGrants[0].SourceIP != "93.184.216.34" {
+			t.Fatalf("ACL reload did not preserve just Alice's grant: %+v, %v", caps, err)
 		}
 
 		// Pending request stays viable for alice ONLY (bob and charlie are rejected).
@@ -418,7 +415,7 @@ func TestAWSMixedAlreadyCoveredAndRejectedCeilinglessPair(t *testing.T) {
 			"human-role": {RoleARN: "arn:aws:iam::123456789012:role/human-role", SessionPolicy: "{}", SourceIPs: []string{"8.8.8.0/24"}},
 		}
 		var auditBuf bytes.Buffer
-		mgr, err := NewUnlocked(cfg, auditlog.New(&auditBuf, 50))
+		mgr, err := newTestManager(t, cfg, auditlog.New(&auditBuf, 50))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -426,30 +423,30 @@ func TestAWSMixedAlreadyCoveredAndRejectedCeilinglessPair(t *testing.T) {
 		return mgr, &auditBuf
 	}
 
-	t.Run("fully rejected new session logs no session_created", func(t *testing.T) {
+	t.Run("fully rejected enrollment request logs no identity_authority_started", func(t *testing.T) {
 		mgr, auditBuf := newTestMgr(t, true)
-		if _, err := mgr.RequestAccess(context.Background(), RequestAccessInput{
-			Client: "agent",
-			Pairs:  []PairInput{{Permission: "aws:assume", Target: "agent-only", SourceIP: "93.184.216.34"}},
+		identity := newTestIdentity(t, mgr)
+		if _, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: identity,
+
+			Pairs: []PairInput{{Permission: "aws:assume", Target: "agent-only", SourceIP: "93.184.216.34"}},
 		}); err == nil {
 			t.Fatal("expected ceiling-less auto-approved request to fail")
 		}
-		if strings.Contains(auditBuf.String(), "session_created") {
-			t.Fatalf("fully rejected new-session request logged spurious session_created: %s", auditBuf.String())
+		if strings.Contains(auditBuf.String(), "identity_authority_started") {
+			t.Fatalf("fully rejected request logged spurious identity_authority_started: %s", auditBuf.String())
 		}
 	})
 
 	cases := []struct {
-		name            string
-		signAuto        bool
-		extraPair       *PairInput
-		wantAlready     bool
-		wantImmediate   bool
-		wantStatus      RequestState
-		wantPairPerm    string
-		wantPairTarget  string
-		wantAutoCount   int
-		wantTokenTarget string
+		name           string
+		signAuto       bool
+		extraPair      *PairInput
+		wantAlready    bool
+		wantImmediate  bool
+		wantStatus     RequestState
+		wantPairPerm   string
+		wantPairTarget string
+		wantAutoCount  int
 	}{
 		{
 			name:           "2-pair covered + rejected",
@@ -476,15 +473,14 @@ func TestAWSMixedAlreadyCoveredAndRejectedCeilinglessPair(t *testing.T) {
 			wantPairPerm: "sign:commit",
 		},
 		{
-			name:            "3-pair covered + rejected + auto second aws token",
-			signAuto:        true,
-			extraPair:       &PairInput{Permission: "aws:assume", Target: "fixed2"},
-			wantImmediate:   true,
-			wantStatus:      RequestApproved,
-			wantPairPerm:    "aws:assume",
-			wantPairTarget:  "fixed2",
-			wantAutoCount:   1,
-			wantTokenTarget: "fixed2",
+			name:           "3-pair covered + rejected + auto second aws grant",
+			signAuto:       true,
+			extraPair:      &PairInput{Permission: "aws:assume", Target: "fixed2"},
+			wantImmediate:  true,
+			wantStatus:     RequestApproved,
+			wantPairPerm:   "aws:assume",
+			wantPairTarget: "fixed2",
+			wantAutoCount:  1,
 		},
 		{
 			name:           "3-pair covered + rejected + pending human aws",
@@ -499,14 +495,15 @@ func TestAWSMixedAlreadyCoveredAndRejectedCeilinglessPair(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			mgr, _ := newTestMgr(t, tc.signAuto)
+			identity := newTestIdentity(t, mgr)
 			ctx := context.Background()
 
 			// Acquire the fixed pair first so it is covered on the mixed request.
-			first, err := mgr.RequestAccess(ctx, RequestAccessInput{
-				Client: "agent",
-				Pairs:  []PairInput{{Permission: "aws:assume", Target: "fixed"}},
+			first, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity,
+
+				Pairs: []PairInput{{Permission: "aws:assume", Target: "fixed"}},
 			})
-			if err != nil || !first.GrantedImmediately || len(first.Tokens) != 1 {
+			if err != nil || !first.GrantedImmediately || len(first.AutoGrantedPairs) != 1 {
 				t.Fatalf("initial fixed grant: %+v, %v", first, err)
 			}
 
@@ -518,10 +515,9 @@ func TestAWSMixedAlreadyCoveredAndRejectedCeilinglessPair(t *testing.T) {
 				pairs = append(pairs, *tc.extraPair)
 			}
 
-			res, err := mgr.RequestAccess(ctx, RequestAccessInput{
-				Client:     "agent",
-				SessionKey: first.SessionKey,
-				Pairs:      pairs,
+			res, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity,
+
+				Pairs: pairs,
 			})
 			if err != nil {
 				t.Fatalf("mixed request returned error: %v", err)
@@ -536,15 +532,15 @@ func TestAWSMixedAlreadyCoveredAndRejectedCeilinglessPair(t *testing.T) {
 			if len(res.AutoGrantedPairs) != tc.wantAutoCount {
 				t.Fatalf("AutoGrantedPairs = %+v, want %d", res.AutoGrantedPairs, tc.wantAutoCount)
 			}
-			if tc.wantTokenTarget != "" {
-				if len(res.Tokens) != 1 || res.Tokens[0].AWSTarget != tc.wantTokenTarget {
-					t.Fatalf("Tokens = %+v, want new token for %s", res.Tokens, tc.wantTokenTarget)
-				}
-			} else if len(res.Tokens) != 0 {
-				t.Fatalf("unexpected new Tokens = %+v", res.Tokens)
+			fixed, err := mgr.Authorize(ctx, identity, awsPair("fixed"))
+			if err != nil || fixed.GrantID != first.GrantID {
+				t.Fatalf("original covered grant changed: %+v, %v", fixed, err)
 			}
-			if len(res.ReusedTokens) != 1 || res.ReusedTokens[0].AWSTarget != "fixed" {
-				t.Fatalf("ReusedTokens = %+v, want covered fixed handle", res.ReusedTokens)
+			if tc.extraPair != nil && tc.extraPair.Target == "fixed2" {
+				next, err := mgr.Authorize(ctx, identity, awsPair("fixed2"))
+				if err != nil || next.GrantID == first.GrantID {
+					t.Fatalf("separate automatic AWS grant missing: %+v, %v", next, err)
+				}
 			}
 			if len(res.Failures) != 1 || res.Failures[0].Pair.Target.AWS.Template != "agent-only" {
 				t.Fatalf("Failures = %+v, want single agent-only failure", res.Failures)

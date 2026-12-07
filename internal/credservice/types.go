@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
@@ -23,8 +24,8 @@ var (
 	ErrLocked = errors.New("locked")
 	// ErrAlreadyUnlocked is returned if Unlock is called when already ready.
 	ErrAlreadyUnlocked = errors.New("already unlocked")
-	// ErrInvalidSession indicates an unknown or expired session key.
-	ErrInvalidSession = errors.New("invalid or expired session key")
+	// ErrInvalidSession indicates an inactive authority generation.
+	ErrInvalidSession = errors.New("identity authority is inactive")
 	// ErrRequestNotFound indicates the request handle does not exist.
 	ErrRequestNotFound = errors.New("request not found")
 	// ErrRequestNotPending indicates the request is already approved, declined, or expired.
@@ -41,16 +42,14 @@ var (
 	ErrRequestDeclined = errors.New("request_declined")
 	// ErrNotAuthorized indicates the signed-in user lacks permission for the requested UI action or pair.
 	ErrNotAuthorized = errors.New("not authorized")
-	// ErrTooManyPolls indicates too many concurrent access_status long-polls are active.
-	ErrTooManyPolls = errors.New("too many concurrent access_status polls")
+
 	// ErrTooManyPairs indicates a single request_access call exceeded the pair limit.
 	ErrTooManyPairs = errors.New("too many pairs in request")
 	// ErrInvalidToken indicates an unknown, malformed, or revoked secret token (§6a).
 	ErrInvalidToken = errors.New("invalid token")
 	// ErrDestinationMismatch indicates a secret token was presented for a destination other than its approved origin (§6a).
 	ErrDestinationMismatch = errors.New("destination mismatch")
-	// ErrInvalidClientToken indicates a missing or unknown MCP client bearer token (§3b).
-	ErrInvalidClientToken = errors.New("invalid client token")
+
 	// ErrClosed indicates the credential service has been shut down by Close.
 	ErrConfigChanged = errors.New("configuration changed during request; retry")
 	ErrClosed        = errors.New("credential service closed")
@@ -75,27 +74,6 @@ type Service interface {
 	CanViewSessions(username string, groups []string) bool
 	CanRevokeAll(username string, groups []string) bool
 	CanApprovePair(username string, groups []string, pair grants.Pair) bool
-
-	// MCP client authentication (§3b).
-	AuthenticateClient(token string) (string, error)
-
-	// Agent-facing MCP operations (§3b, §4, §5.1a, §5.2, §5.3).
-	Capabilities(ctx context.Context, client, sessionKey string) (*CapabilitiesResult, error)
-	RequestAccess(ctx context.Context, req RequestAccessInput) (*RequestAccessResult, error)
-	AccessStatus(ctx context.Context, req AccessStatusInput) (*AccessStatusResult, error)
-	ReleaseAccess(ctx context.Context, client, sessionKey string) error
-	RotateToken(client, clientHash, sessionKey string, pair PairInput) (IssuedToken, error)
-
-	// Authorize checks whether the session holds a live grant covering pair.
-	Authorize(ctx context.Context, client, sessionKey string, pair grants.Pair) (*AuthorizationResult, error)
-
-	// Direct SSH session certificates, session liveness, bastion credentials, and commit signing (§3a, §7, §8).
-	IssueSSHCertificate(ctx context.Context, client, sessionKey, publicKey string) (*sshpolicy.SSHCertificateResult, error)
-	SessionLive(sessionID string) (done <-chan struct{}, ok bool)
-	AuthorizeSession(ctx context.Context, sessionID string, pair grants.Pair) (*AuthorizationResult, error)
-	BoxCredentials(box, account string) (*sshpolicy.BoxCredentials, error)
-	SigningPublicKey() string
-	SignCommit(ctx context.Context, sessionID string, payload []byte) (*SignCommitResult, error)
 
 	// Approver operations served on the UI listener (§5.2, §5.6, §5.7, §10b).
 	ApprovePageView(ctx context.Context, requestID string) (*ApprovePageView, error)
@@ -127,39 +105,33 @@ type LifetimesCapability struct {
 // the `agent` config section. It never carries secrets. Unset fields are
 // omitted.
 type AgentCapability struct {
-	// HTTPSOrigin is the origin of the agent listener (/mcp, /fwd, /aws, ...).
+	// HTTPSOrigin is the HTTPS origin for enrollment.
 	HTTPSOrigin string `json:"https_origin,omitempty"`
 	// SSHHost and SSHPort locate the direct SSH listener.
 	SSHHost string `json:"ssh_host,omitempty"`
 	SSHPort int    `json:"ssh_port,omitempty"`
 	// KnownHostsPath pins the gateway SSH host key on the agent machine.
 	KnownHostsPath string `json:"known_hosts_path,omitempty"`
-	// CACertPath is the CA certificate, on the agent machine, that signs the
-	// agent listener's TLS certificate.
-	CACertPath string `json:"ca_cert_path,omitempty"`
 }
 
-// CapabilitiesResult is the inventory returned by the MCP capabilities() tool (§5.1a).
+// CapabilitiesResult is the in-process provider and grant inventory.
 type CapabilitiesResult struct {
-	Permissions      []grantval.PermissionCapability          `json:"permissions"`
-	GitHubScope      string                                   `json:"github_scope"`
-	RepoPolicies     []githubpolicy.RepoPolicyCapability      `json:"repo_policies"`
-	Boxes            []sshpolicy.BoxCapability                `json:"boxes"`
-	AWSTemplates     []aws.TemplateDescription                `json:"aws_templates,omitempty"`
-	Secrets          []secretpolicy.SecretCapability          `json:"secrets"`
-	HetznerProjects  []hetznerpolicy.HetznerProjectCapability `json:"hetzner_projects,omitempty"`
-	ApprovalFree     []string                                 `json:"approval_free,omitempty"`
-	SigningPublicKey string                                   `json:"signing_public_key,omitempty"`
+	AuthorityGeneration string                                   `json:"-"`
+	Permissions         []grantval.PermissionCapability          `json:"permissions"`
+	GitHubScope         string                                   `json:"github_scope"`
+	RepoPolicies        []githubpolicy.RepoPolicyCapability      `json:"repo_policies"`
+	Boxes               []sshpolicy.BoxCapability                `json:"boxes"`
+	AWSTemplates        []aws.TemplateDescription                `json:"aws_templates,omitempty"`
+	Secrets             []secretpolicy.SecretCapability          `json:"secrets"`
+	HetznerProjects     []hetznerpolicy.HetznerProjectCapability `json:"hetzner_projects,omitempty"`
+	ApprovalFree        []string                                 `json:"approval_free,omitempty"`
+	SigningPublicKey    string                                   `json:"signing_public_key,omitempty"`
 	// CommitIdentity is the author and committer identity of commits the
 	// gateway signs (github.identity). Present only when signing is configured.
 	CommitIdentity *sshpolicy.CommitIdentityCapability `json:"commit_identity,omitempty"`
 	Lifetimes      LifetimesCapability                 `json:"lifetimes"`
 	Agent          *AgentCapability                    `json:"agent,omitempty"`
-	// SSHCertificateLifetime is how long ssh_certificate certificates stay
-	// valid: the session's idle timeout. With a session key it is that
-	// session's own value (fixed when the session was created); without one it
-	// is the current lifetimes.session_idle that new sessions get. Empty when
-	// SSH is not configured.
+	// SSHCertificateLifetime is the configured maximum for SSH certificates.
 	SSHCertificateLifetime string                 `json:"ssh_certificate_lifetime,omitempty"`
 	BranchPrefix           string                 `json:"branch_prefix,omitempty"`
 	LiveGrants             []GrantView            `json:"live_grants,omitempty"`
@@ -183,12 +155,11 @@ type PairFailure struct {
 
 // RequestAccessInput is the request payload for RequestAccess.
 type RequestAccessInput struct {
-	ClientTokenHash string // digest from the authenticated HTTP request
-	Client          string // authenticated MCP client name (§3b)
-	SessionKey      string // empty on first call; creates a new session
-	Pairs           []PairInput
-	Lifetime        string // default, a positive duration, or never
-	Refresh         *bool  // nil defaults to true (§5.3)
+	Identity Identity
+
+	Pairs    []PairInput
+	Lifetime string // default, a positive duration, or never
+	Refresh  *bool  // nil defaults to true (§5.3)
 }
 
 // RequestState represents the lifecycle state of a pending approval request (§5.2).
@@ -200,16 +171,6 @@ const (
 	RequestDeclined RequestState = "declined"
 	RequestExpired  RequestState = "expired"
 )
-
-// IssuedToken is a grant token shown once to the agent. The gateway stores only
-// its SHA-256 hash.
-type IssuedToken struct {
-	AWSTarget   string `json:"aws_target,omitempty"`
-	SourceIP    string `json:"source_ip,omitempty"`
-	Secret      string `json:"secret,omitempty"`
-	Destination string `json:"destination"`
-	Token       string `json:"token"`
-}
 
 // TokenAuthResult holds the authorized secret configuration for one forwarded
 // tokenized-secret request (§6a). SecretValue is populated only on success.
@@ -237,39 +198,18 @@ type RequestAccessResult struct {
 	AlreadyGranted     bool
 	GrantedImmediately bool
 	GrantID            string
-	SessionKey         string // populated ONLY when a new session was created
-	SessionID          string
-	RequestID          string
-	ApproveURL         string
-	Status             RequestState
-	Pairs              []grants.Pair
-	AutoGrantedPairs   []grants.Pair
-	Tokens             []IssuedToken
-	ReusedTokens       []IssuedToken
-	Lifetime           string
-	Refresh            bool
-	ExpiresAt          time.Time
-	Failures           []PairFailure // approved pairs that could not be issued
-}
 
-// AccessStatusInput queries or long-polls a pending request (§5.2 step 7).
-type AccessStatusInput struct {
-	Client      string // authenticated MCP client name (§3b)
-	SessionKey  string
-	RequestID   string
-	WaitSeconds int
-}
+	SessionID        string
+	RequestID        string
+	ApproveURL       string
+	Status           RequestState
+	Pairs            []grants.Pair
+	AutoGrantedPairs []grants.Pair
 
-// AccessStatusResult reports the state of a pending request.
-type AccessStatusResult struct {
-	RequestID    string
-	Status       RequestState
-	Pairs        []grants.Pair
-	Tokens       []IssuedToken
-	ReusedTokens []IssuedToken
-	ExpiresAt    time.Time
-	Reason       string
-	Failures     []PairFailure // approved pairs that could not be issued
+	Lifetime  string
+	Refresh   bool
+	ExpiresAt time.Time
+	Failures  []PairFailure // approved pairs that could not be issued
 }
 
 // ApprovePairView describes one pair on `/approve/<request_id>` with the exact
@@ -324,12 +264,13 @@ type ApproveRequestResult struct {
 // guarantee to a watcher. Ctx may be nil for results not produced by the
 // credential service.
 type AuthorizationResult struct {
-	SessionID string
-	GrantID   string
-	RepoID    int64 // immutable repository ID for GitHub pairs, otherwise zero
-	ExpiresAt time.Time
-	Ctx       context.Context
-	Done      <-chan struct{}
+	BranchPrefix agentpki.BranchPrefix
+	SessionID    string
+	GrantID      string
+	RepoID       int64 // immutable repository ID for GitHub pairs, otherwise zero
+	ExpiresAt    time.Time
+	Ctx          context.Context
+	Done         <-chan struct{}
 }
 
 // StatusSnapshot is the non-secret read-only view displayed on the owner status page (§10b).
@@ -352,7 +293,6 @@ type SessionView struct {
 	LastUsedAt time.Time
 	IdleFor    time.Duration
 	Grants     []GrantView
-	Pending    []PendingView
 }
 
 // GrantView is a non-secret view of one grant.
@@ -369,14 +309,4 @@ type GrantView struct {
 	AutoApproved   bool
 	SourceIP       string `json:"source_ip,omitempty"`
 	OwnedByActor   bool   `json:"-"` // Set only on status snapshots for a verified actor.
-}
-
-// PendingView is a non-secret view of one pending approval request.
-type PendingView struct {
-	RequestID string
-	ShortID   string
-	Pairs     []grants.Pair
-	CreatedAt time.Time
-	ExpiresAt time.Time
-	ExpiresIn time.Duration
 }

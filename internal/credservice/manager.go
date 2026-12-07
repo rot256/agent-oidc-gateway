@@ -2,17 +2,19 @@ package credservice
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"sync"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
-	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
 
@@ -89,6 +91,7 @@ func WithUnlockPrincipals(principals []string) ManagerOption {
 // When no interactive unlock key (passphrase or UI-supplied age key) is configured,
 // there is no locked state: NewManager decrypts at startup or returns an error.
 type Manager struct {
+	enrollment       *enroll.Service
 	log              *auditlog.Logger
 	opts             managerOpts
 	hasUnlock        bool
@@ -142,7 +145,8 @@ func NewManager(encryptedYAML []byte, loadOpts config.LoadOptions, log *auditlog
 	}
 	hasInteractive := startupOpts.HasInteractiveProvider()
 	m := &Manager{
-		log:              log,
+		log: log,
+
 		opts:             mo,
 		hasUnlock:        hasInteractive,
 		unlockPrincipals: unlockPrincipals,
@@ -151,6 +155,7 @@ func NewManager(encryptedYAML []byte, loadOpts config.LoadOptions, log *auditlog
 		loadOpts:         loadOpts,
 	}
 
+	m.initEnrollment()
 	cfg, ids, err := config.DecryptForReload(m.encryptedYAML, startupOpts)
 	if err != nil {
 		if hasInteractive && errors.Is(err, config.ErrPassphraseRequired) {
@@ -165,6 +170,7 @@ func NewManager(encryptedYAML []byte, loadOpts config.LoadOptions, log *auditlog
 	}
 
 	if err := m.activate(cfg, ids); err != nil {
+		_ = m.enrollment.Close()
 		return nil, err
 	}
 	if mo.onUnlock != nil {
@@ -190,13 +196,39 @@ func NewUnlocked(cfg *config.Config, log *auditlog.Logger, opts ...ManagerOption
 	for _, fn := range opts {
 		fn(&mo)
 	}
-	ug := newUserIdentityStore()
-	return &Manager{
-		log:            log,
-		opts:           mo,
-		userIdentities: ug,
-		core:           newMemoryCore(cfg, log, mo.now, mo.sweeperInterval, mo.terminalGrace, ug, mo.cloudflareOpts, mo.repoResolver),
-	}, nil
+	m := &Manager{
+		log: log, opts: mo, userIdentities: newUserIdentityStore(),
+	}
+	m.initEnrollment()
+	if err := m.activate(cfg, config.ReloadIdentities{}); err != nil {
+		_ = m.enrollment.Close()
+		return nil, err
+	}
+	return m, nil
+}
+
+func (m *Manager) initEnrollment() {
+	m.enrollment = enroll.NewService(enroll.WithLogger(m.log), enroll.WithClock(m.opts.now),
+		enroll.WithRenewalGate(func(p agentpki.SealedPrincipal, leaf *x509.Certificate, commit func() (time.Time, *enroll.APIError)) *enroll.APIError {
+			// Activation publishes the core under the same enrollment lock.
+			c := m.core
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			now, err := commit()
+			if err == nil {
+				c.observeLeafLocked(p, leaf.NotBefore, leaf.NotAfter, now)
+			}
+			return err
+		}),
+		enroll.WithLockObserver(func() {
+			if c := m.core; c != nil {
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				c.issuer = enroll.Issuer{}
+				c.retireAllLocked("enrollment locked", c.now().UTC())
+			}
+		}),
+	)
 }
 
 func (m *Manager) activate(cfg *config.Config, ids config.ReloadIdentities) error {
@@ -211,7 +243,18 @@ func (m *Manager) activate(cfg *config.Config, ids config.ReloadIdentities) erro
 		ids.Close()
 		return ErrClosed
 	}
-	m.core = core
+	if err := m.enrollment.Activate(enroll.RuntimeConfigFromConfig(cfg), false, func(issuer enroll.Issuer) {
+		core.issuer = issuer
+		m.core = core
+	}); err != nil {
+		m.mu.Unlock()
+		_ = core.close()
+		ids.Close()
+		return err
+	}
+	if core.cf != nil && cfg.AgentIdentity != nil {
+		core.cf.Start()
+	}
 	clear(m.encryptedYAML)
 	m.encryptedYAML = nil
 	m.identities = ids
@@ -391,28 +434,12 @@ func (m *Manager) unlock(in config.UnlockInput) (*config.Config, error) {
 	return cfg, nil
 }
 
-// AuthenticateClient verifies a presented MCP bearer token against the
-// decrypted config's clients in constant time and returns the client name (§3b).
-// While locked, it returns ErrLocked without consulting unencrypted bootstrap config.
-func (m *Manager) AuthenticateClient(token string) (string, error) {
-	c, err := m.getCore()
-	if err != nil {
-		return "", err
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if name, ok := c.cfg.AuthenticateClient(token); ok {
-		return name, nil
-	}
-	return "", ErrInvalidClientToken
-}
-
-func (m *Manager) Capabilities(ctx context.Context, client, sessionKey string) (*CapabilitiesResult, error) {
+func (m *Manager) Capabilities(ctx context.Context, identity Identity) (*CapabilitiesResult, error) {
 	c, err := m.getCore()
 	if err != nil {
 		return nil, err
 	}
-	return c.Capabilities(ctx, client, sessionKey)
+	return c.Capabilities(ctx, identity)
 }
 
 func (m *Manager) RequestAccess(ctx context.Context, req RequestAccessInput) (*RequestAccessResult, error) {
@@ -423,60 +450,28 @@ func (m *Manager) RequestAccess(ctx context.Context, req RequestAccessInput) (*R
 	return c.RequestAccess(ctx, req)
 }
 
-func (m *Manager) AccessStatus(ctx context.Context, req AccessStatusInput) (*AccessStatusResult, error) {
-	c, err := m.getCore()
-	if err != nil {
-		return nil, err
-	}
-	return c.AccessStatus(ctx, req)
-}
-
-func (m *Manager) RotateToken(client, clientHash, sessionKey string, pair PairInput) (IssuedToken, error) {
-	c, err := m.getCore()
-	if err != nil {
-		return IssuedToken{}, err
-	}
-	return c.RotateToken(client, clientHash, sessionKey, pair)
-}
-
-func (m *Manager) ReleaseAccess(ctx context.Context, client, sessionKey string) error {
+func (m *Manager) ReleaseAccess(ctx context.Context, identity Identity) error {
 	c, err := m.getCore()
 	if err != nil {
 		return err
 	}
-	return c.ReleaseAccess(ctx, client, sessionKey)
+	return c.ReleaseAccess(ctx, identity)
 }
 
-func (m *Manager) Authorize(ctx context.Context, client, sessionKey string, pair grants.Pair) (*AuthorizationResult, error) {
+func (m *Manager) Authorize(ctx context.Context, identity Identity, pair grants.Pair) (*AuthorizationResult, error) {
 	c, err := m.getCore()
 	if err != nil {
 		return nil, err
 	}
-	return c.Authorize(ctx, client, sessionKey, pair)
+	return c.Authorize(ctx, identity, pair)
 }
 
-func (m *Manager) AuthorizeToken(ctx context.Context, rawToken, requestedDest string) (*TokenAuthResult, error) {
+func (m *Manager) IssueSSHCertificate(ctx context.Context, identity Identity, publicKey string) (*sshpolicy.SSHCertificateResult, error) {
 	c, err := m.getCore()
 	if err != nil {
 		return nil, err
 	}
-	return c.AuthorizeToken(ctx, rawToken, requestedDest)
-}
-
-func (m *Manager) AuthorizeHetznerToken(ctx context.Context, rawToken, project string) (*hetznerpolicy.HetznerAuthResult, error) {
-	c, err := m.getCore()
-	if err != nil {
-		return nil, err
-	}
-	return c.AuthorizeHetznerToken(ctx, rawToken, project)
-}
-
-func (m *Manager) IssueSSHCertificate(ctx context.Context, client, sessionKey, publicKey string) (*sshpolicy.SSHCertificateResult, error) {
-	c, err := m.getCore()
-	if err != nil {
-		return nil, err
-	}
-	return c.IssueSSHCertificate(ctx, client, sessionKey, publicKey)
+	return c.IssueSSHCertificate(ctx, identity, publicKey)
 }
 
 func (m *Manager) SessionLive(sessionID string) (<-chan struct{}, bool) {
@@ -619,6 +614,7 @@ func (m *Manager) Close() error {
 	m.closed = true
 	c := m.core
 	m.mu.Unlock()
+	m.enrollment.Lock()
 	m.reloadMu.Lock()
 	defer m.reloadMu.Unlock()
 	m.unlockMu.Lock()
@@ -627,8 +623,8 @@ func (m *Manager) Close() error {
 	clear(m.encryptedYAML)
 	m.encryptedYAML = nil
 	m.unlockMu.Unlock()
-	if c == nil {
-		return nil
+	if c != nil {
+		_ = c.close()
 	}
-	return c.close()
+	return m.enrollment.Close()
 }

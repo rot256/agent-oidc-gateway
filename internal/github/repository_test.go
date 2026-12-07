@@ -16,7 +16,7 @@ func TestRepositoryReplacementNeedsNewGrant(t *testing.T) {
 	mgr := newLiveManager(t, credservice.WithGitHubRepoResolver(func(context.Context, string) (int64, error) {
 		return repoID.Load(), nil
 	}))
-	g := grantLive(t, mgr, "", [2]string{"github:read", "acme/widgets"}, [2]string{"github:pr", "acme/widgets"})
+	g := grantLive(t, mgr, credservice.Identity{}, [2]string{"github:read", "acme/widgets"}, [2]string{"github:pr", "acme/widgets"})
 	var requests int
 	s := NewService(mgr, nil, WithBaseURL(liveAPIBase), WithAllowInsecureHTTP(), WithHTTPClient(&http.Client{
 		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -24,11 +24,11 @@ func TestRepositoryReplacementNeedsNewGrant(t *testing.T) {
 			return jsonResponse(r, http.StatusOK, ghIssue{Number: 1}), nil
 		}),
 	}))
-	in := IssueViewInput{SessionKey: g.sessionKey, Repo: "acme/widgets", Number: 1}
+	in := IssueViewInput{Identity: g.identity, Repo: "acme/widgets", Number: 1}
 	if _, err := s.IssueView(liveCtx(), in); err != nil {
 		t.Fatal(err)
 	}
-	s.recordOwnedPR(g.sessionID, "acme/widgets", 1, "agent/"+g.sessionID+"/branch", 100)
+	s.recordOwnedPR(g.sessionID, "acme/widgets", 1, g.identity.BranchPrefix().String()+"branch", 100)
 
 	repoID.Store(101)
 	if _, err := s.IssueView(liveCtx(), in); !errors.Is(err, credservice.ErrRepositoryIdentity) {
@@ -40,11 +40,11 @@ func TestRepositoryReplacementNeedsNewGrant(t *testing.T) {
 
 	// Explicit approval in the same session gives access to the new ID,
 	// without inheriting the old identity's PR ownership.
-	grantLive(t, mgr, g.sessionKey, [2]string{"github:read", "acme/widgets"}, [2]string{"github:pr", "acme/widgets"})
+	grantLive(t, mgr, g.identity, [2]string{"github:read", "acme/widgets"}, [2]string{"github:pr", "acme/widgets"})
 	if _, err := s.IssueView(liveCtx(), in); err != nil {
 		t.Fatalf("replacement grant unusable: %v", err)
 	}
-	if _, err := s.authorizeOwnedPR(liveCtx(), g.sessionKey, "pr_edit", "acme", "widgets", 1); !errors.Is(err, ErrPolicyDenied) {
+	if _, err := s.authorizeOwnedPR(liveCtx(), g.identity, "pr_edit", "acme", "widgets", 1); !errors.Is(err, ErrPolicyDenied) {
 		t.Fatalf("old PR ownership carried over to replacement: %v", err)
 	}
 	if requests != 2 {

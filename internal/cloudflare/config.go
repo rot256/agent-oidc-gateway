@@ -3,8 +3,7 @@
 // tokens. For every granted `cloudflare:<scope> <target>` pair it creates an
 // account-owned token limited to the scope's permission groups on exactly one
 // zone or the account, valid only until the grant ends and only from the
-// gateway's egress IPs, and deletes it when the grant ends. The agent never
-// sees that token: it gets a gwt_ token that the forwarding proxy swaps for it.
+// gateway's egress IPs, and deletes it when the grant ends.
 package cloudflare
 
 import (

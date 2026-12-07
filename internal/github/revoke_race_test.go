@@ -18,11 +18,11 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
 const (
-	liveClientName  = "agent-a"
 	liveApprover    = "alice"
 	liveGitHubToken = "ghp_live_test_token"
 	// liveAPIBase is never dialled: requests go to an in-process transport.
@@ -45,13 +45,12 @@ func newLiveManager(t *testing.T, opts ...credservice.ManagerOption) *credservic
 			"all-github":             {Principals: []string{"user:" + liveApprover}},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access:      config.Duration(12 * time.Hour),
-			SessionIdle: config.Duration(60 * time.Minute),
+			Access: config.Duration(12 * time.Hour),
 		},
 		GitHub:   githubpolicy.GitHubConfig{Token: liveGitHubToken},
 		LoadedAt: time.Now().UTC(),
 	}
-	mgr, err := credservice.NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50), append([]credservice.ManagerOption{credservice.WithGitHubRepoResolver(githubrepo.Resolve)}, opts...)...)
+	mgr, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), auditlog.New(&bytes.Buffer{}, 50), append([]credservice.ManagerOption{credservice.WithGitHubRepoResolver(githubrepo.Resolve)}, opts...)...)
 	if err != nil {
 		t.Fatalf("NewUnlocked: %v", err)
 	}
@@ -61,17 +60,20 @@ func newLiveManager(t *testing.T, opts ...credservice.ManagerOption) *credservic
 
 // liveGrant is one approved grant in a real credential service session.
 type liveGrant struct {
-	mgr        *credservice.Manager
-	sessionKey string
-	sessionID  string
-	grantIDs   []string
+	mgr       *credservice.Manager
+	identity  credservice.Identity
+	sessionID string
+	grantIDs  []string
 }
 
-// grantLive requests and approves pairs for sessionKey (a new session when
+// grantLive requests and approves pairs for identity (a new session when
 // empty) and returns the resulting grant.
-func grantLive(t *testing.T, mgr *credservice.Manager, sessionKey string, pairs ...[2]string) liveGrant {
+func grantLive(t *testing.T, mgr *credservice.Manager, identity credservice.Identity, pairs ...[2]string) liveGrant {
 	t.Helper()
-	in := credservice.RequestAccessInput{Client: liveClientName, SessionKey: sessionKey}
+	if identity.ID() == "" {
+		identity = enrollGitHub(t, mgr)
+	}
+	in := credservice.RequestAccessInput{Identity: identity}
 	for _, p := range pairs {
 		in.Pairs = append(in.Pairs, credservice.PairInput{Permission: p[0], Target: p[1]})
 	}
@@ -79,9 +81,6 @@ func grantLive(t *testing.T, mgr *credservice.Manager, sessionKey string, pairs 
 	req, err := mgr.RequestAccess(ctx, in)
 	if err != nil {
 		t.Fatalf("RequestAccess: %v", err)
-	}
-	if req.SessionKey != "" {
-		sessionKey = req.SessionKey
 	}
 	view, err := mgr.ApprovePageView(ctx, req.RequestID)
 	if err != nil {
@@ -91,7 +90,18 @@ func grantLive(t *testing.T, mgr *credservice.Manager, sessionKey string, pairs 
 	if err != nil {
 		t.Fatalf("ApproveRequest: %v", err)
 	}
-	return liveGrant{mgr: mgr, sessionKey: sessionKey, sessionID: req.SessionID, grantIDs: ap.GrantIDs}
+	return liveGrant{mgr: mgr, identity: identity, sessionID: req.SessionID, grantIDs: ap.GrantIDs}
+}
+
+func enrollGitHub(t *testing.T, mgr *credservice.Manager) credservice.Identity {
+	t.Helper()
+	time.Sleep(time.Nanosecond)
+	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "github")
+	identity, err := mgr.Admit(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return identity
 }
 
 func (g liveGrant) revokeGrant() error {
@@ -118,7 +128,7 @@ var revokeKinds = []struct {
 }
 
 func liveCtx() context.Context {
-	return WithClientName(context.Background(), liveClientName)
+	return context.Background()
 }
 
 // roundTripFunc serves GitHub API requests in-process.
@@ -197,73 +207,73 @@ func TestConcurrencyRevokeBeforeResponseDeniesResult(t *testing.T) {
 		name     string
 		revokeOn func(*http.Request) bool
 		reply    func(*http.Request) *http.Response // nil: fakeGitHubReply
-		call     func(*Service, string) (any, error)
+		call     func(*Service, credservice.Identity) (any, error)
 	}{
 		{
 			name:     "issue_view",
 			revokeOn: func(r *http.Request) bool { return r.URL.Path == "/repos/acme/widgets/issues/7" },
-			call: func(s *Service, key string) (any, error) {
-				return s.IssueView(liveCtx(), IssueViewInput{SessionKey: key, Repo: "acme/widgets", Number: 7})
+			call: func(s *Service, key credservice.Identity) (any, error) {
+				return s.IssueView(liveCtx(), IssueViewInput{Identity: key, Repo: "acme/widgets", Number: 7})
 			},
 		},
 		{
 			name:     "pr_view comments (last of two calls)",
 			revokeOn: func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/issues/42/comments") },
-			call: func(s *Service, key string) (any, error) {
-				return s.PRView(liveCtx(), PRViewInput{SessionKey: key, Repo: "acme/widgets", Number: 42, IncludeComments: true})
+			call: func(s *Service, key credservice.Identity) (any, error) {
+				return s.PRView(liveCtx(), PRViewInput{Identity: key, Repo: "acme/widgets", Number: 42, IncludeComments: true})
 			},
 		},
 		{
 			name:     "ci_runs",
 			revokeOn: func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/actions/runs") },
-			call: func(s *Service, key string) (any, error) {
-				return s.CIRuns(liveCtx(), CIRunsInput{SessionKey: key, Repo: "acme/widgets"})
+			call: func(s *Service, key credservice.Identity) (any, error) {
+				return s.CIRuns(liveCtx(), CIRunsInput{Identity: key, Repo: "acme/widgets"})
 			},
 		},
 		{
 			name:     "ci_log redirect download",
 			revokeOn: func(r *http.Request) bool { return r.URL.Path == "/logs.txt" },
-			call: func(s *Service, key string) (any, error) {
-				return s.CILog(liveCtx(), CILogInput{SessionKey: key, Repo: "acme/widgets", RunID: 100})
+			call: func(s *Service, key credservice.Identity) (any, error) {
+				return s.CILog(liveCtx(), CILogInput{Identity: key, Repo: "acme/widgets", RunID: 100})
 			},
 		},
 		{
 			name:     "ci_log direct body",
 			revokeOn: func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/runs/200/logs") },
-			call: func(s *Service, key string) (any, error) {
-				return s.CILog(liveCtx(), CILogInput{SessionKey: key, Repo: "acme/widgets", RunID: 200})
+			call: func(s *Service, key credservice.Identity) (any, error) {
+				return s.CILog(liveCtx(), CILogInput{Identity: key, Repo: "acme/widgets", RunID: 200})
 			},
 		},
 		{
 			name:     "issue_view 404",
 			revokeOn: func(r *http.Request) bool { return r.URL.Path == "/repos/acme/widgets/issues/7" },
 			reply:    notFoundReply,
-			call: func(s *Service, key string) (any, error) {
-				return s.IssueView(liveCtx(), IssueViewInput{SessionKey: key, Repo: "acme/widgets", Number: 7})
+			call: func(s *Service, key credservice.Identity) (any, error) {
+				return s.IssueView(liveCtx(), IssueViewInput{Identity: key, Repo: "acme/widgets", Number: 7})
 			},
 		},
 		{
 			name:     "ci_log direct 404",
 			revokeOn: func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/runs/200/logs") },
 			reply:    notFoundReply,
-			call: func(s *Service, key string) (any, error) {
-				return s.CILog(liveCtx(), CILogInput{SessionKey: key, Repo: "acme/widgets", RunID: 200})
+			call: func(s *Service, key credservice.Identity) (any, error) {
+				return s.CILog(liveCtx(), CILogInput{Identity: key, Repo: "acme/widgets", RunID: 200})
 			},
 		},
 		{
 			name:     "ci_log redirect 404",
 			revokeOn: func(r *http.Request) bool { return r.URL.Path == "/logs.txt" },
 			reply:    notFoundReply,
-			call: func(s *Service, key string) (any, error) {
-				return s.CILog(liveCtx(), CILogInput{SessionKey: key, Repo: "acme/widgets", RunID: 100})
+			call: func(s *Service, key credservice.Identity) (any, error) {
+				return s.CILog(liveCtx(), CILogInput{Identity: key, Repo: "acme/widgets", RunID: 100})
 			},
 		},
 		{
 			name:     "ci_rerun run lookup 404",
 			revokeOn: func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/actions/runs/55") },
 			reply:    notFoundReply,
-			call: func(s *Service, key string) (any, error) {
-				return s.CIRerun(liveCtx(), CIRerunInput{SessionKey: key, Repo: "acme/widgets", RunID: 55})
+			call: func(s *Service, key credservice.Identity) (any, error) {
+				return s.CIRerun(liveCtx(), CIRerunInput{Identity: key, Repo: "acme/widgets", RunID: 55})
 			},
 		},
 	}
@@ -271,7 +281,7 @@ func TestConcurrencyRevokeBeforeResponseDeniesResult(t *testing.T) {
 		for _, rk := range revokeKinds {
 			t.Run(tc.name+"/"+rk.name, func(t *testing.T) {
 				mgr := newLiveManager(t)
-				g := grantLive(t, mgr, "",
+				g := grantLive(t, mgr, credservice.Identity{},
 					[2]string{"github:read", "acme/widgets"},
 					[2]string{"github:ci-rerun", "acme/widgets"},
 				)
@@ -295,7 +305,7 @@ func TestConcurrencyRevokeBeforeResponseDeniesResult(t *testing.T) {
 					WithAllowInsecureHTTP(),
 					WithHTTPClient(&http.Client{Transport: rt}),
 				)
-				res, err := tc.call(svc, g.sessionKey)
+				res, err := tc.call(svc, g.identity)
 				if !revoked.Load() {
 					t.Fatalf("revoke hook never fired (err=%v)", err)
 				}
@@ -318,29 +328,29 @@ func TestConcurrencyRevokeDuringFirstCallStopsTool(t *testing.T) {
 	cases := []struct {
 		name  string
 		first string // "METHOD /path" of call 1
-		call  func(*Service, string) error
+		call  func(*Service, credservice.Identity) error
 	}{
 		{
 			name:  "issue_view comments",
 			first: "GET /repos/acme/widgets/issues/7",
-			call: func(s *Service, key string) error {
-				_, err := s.IssueView(liveCtx(), IssueViewInput{SessionKey: key, Repo: "acme/widgets", Number: 7, IncludeComments: true})
+			call: func(s *Service, key credservice.Identity) error {
+				_, err := s.IssueView(liveCtx(), IssueViewInput{Identity: key, Repo: "acme/widgets", Number: 7, IncludeComments: true})
 				return err
 			},
 		},
 		{
 			name:  "issue_comment",
 			first: "GET /repos/acme/widgets/issues/7",
-			call: func(s *Service, key string) error {
-				_, err := s.IssueComment(liveCtx(), IssueCommentInput{SessionKey: key, Repo: "acme/widgets", Number: 7, Body: "hi"})
+			call: func(s *Service, key credservice.Identity) error {
+				_, err := s.IssueComment(liveCtx(), IssueCommentInput{Identity: key, Repo: "acme/widgets", Number: 7, Body: "hi"})
 				return err
 			},
 		},
 		{
 			name:  "issue_set_state",
 			first: "GET /repos/acme/widgets/issues/7",
-			call: func(s *Service, key string) error {
-				_, err := s.IssueSetState(liveCtx(), IssueSetStateInput{SessionKey: key, Repo: "acme/widgets", Number: 7, State: "closed"})
+			call: func(s *Service, key credservice.Identity) error {
+				_, err := s.IssueSetState(liveCtx(), IssueSetStateInput{Identity: key, Repo: "acme/widgets", Number: 7, State: "closed"})
 				return err
 			},
 		},
@@ -349,7 +359,7 @@ func TestConcurrencyRevokeDuringFirstCallStopsTool(t *testing.T) {
 		for _, rk := range revokeKinds {
 			t.Run(tc.name+"/"+rk.name, func(t *testing.T) {
 				mgr := newLiveManager(t)
-				g := grantLive(t, mgr, "",
+				g := grantLive(t, mgr, credservice.Identity{},
 					[2]string{"github:read", "acme/widgets"},
 					[2]string{"github:comment", "acme/widgets"},
 					[2]string{"github:issue", "acme/widgets"},
@@ -382,7 +392,7 @@ func TestConcurrencyRevokeDuringFirstCallStopsTool(t *testing.T) {
 				svc := NewService(mgr, auditlog.New(&bytes.Buffer{}, 50), WithBaseURL(srv.URL), WithAllowInsecureHTTP())
 
 				errc := make(chan error, 1)
-				go func() { errc <- tc.call(svc, g.sessionKey) }()
+				go func() { errc <- tc.call(svc, g.identity) }()
 				select {
 				case <-arrived:
 				case err := <-errc:

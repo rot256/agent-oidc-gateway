@@ -8,14 +8,7 @@
 // session CA and signing keys, validating agent public keys and building
 // session certificates, box credential lookup, commit signing with the
 // SSHSIG signer, the SSH sentinel errors and result types, and the
-// capability, MCP capabilities text, approve-page and /log descriptions of
-// boxes and signing, plus the ssh_certificate MCP tool (RegisterTools) and
-// its error mapping (MapToolError). The MCP tool lives here rather than in
-// package sshgw because mcpserver must not import the sshgw runtime. The
-// covering and wide-index hooks run under the credservice core lock, so
-// they must stay pure: no locks, no I/O. It imports only the stdlib,
-// golang.org/x/crypto/ssh, the MCP SDK and the shared grantval and cfgval
-// leaves, never grants, config, credservice, mcpserver, statuspage, docs,
-// idp or a backend runtime package, so the core can call it by name; the
-// SSH listener, bastion and signing runtime lives in package sshgw.
+// capability and approval-page descriptions of boxes and signing. The
+// covering and wide-index hooks run under the core lock and perform no I/O.
+// The SSH listener, bastion and signing runtime lives in package sshgw.
 package sshpolicy

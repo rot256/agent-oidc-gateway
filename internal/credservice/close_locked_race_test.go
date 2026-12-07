@@ -39,8 +39,8 @@ func concAssertClosed(t *testing.T, mgr *Manager, what string) {
 	}); !errors.Is(err, ErrClosed) {
 		t.Errorf("%s: RequestAccess = %+v, %v; want ErrClosed", what, res, err)
 	}
-	if name, err := mgr.AuthenticateClient("gwc_locked_transition_token_0123456789"); !errors.Is(err, ErrClosed) {
-		t.Errorf("%s: AuthenticateClient = %q, %v; want ErrClosed", what, name, err)
+	if _, err := mgr.Admit(nil); !errors.Is(err, ErrClosed) {
+		t.Errorf("%s: admission = %v, want ErrClosed", what, err)
 	}
 	if _, err := mgr.StatusSnapshot(ctx); !errors.Is(err, ErrClosed) {
 		t.Errorf("%s: StatusSnapshot = %v, want ErrClosed", what, err)

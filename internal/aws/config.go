@@ -331,9 +331,6 @@ type TemplateDescription struct {
 	SourceIPFromAgent bool     `json:"source_ip_from_agent,omitempty"`
 	// AllowedRegions lists the AWS Regions the template permits (all when empty).
 	AllowedRegions []string `json:"allowed_regions,omitempty"`
-	// CredentialsURI is the full AWS_CONTAINER_CREDENTIALS_FULL_URI for this
-	// template. It is set when the operator configures agent.https_origin.
-	CredentialsURI string `json:"credentials_uri,omitempty"`
 }
 
 func (c Config) DescribeTemplates() []TemplateDescription {

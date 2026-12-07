@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
@@ -29,7 +28,7 @@ type CommentItem struct {
 
 // IssueViewInput are the arguments for issue_view (github:read).
 type IssueViewInput struct {
-	SessionKey      string
+	Identity        credservice.Identity
 	Repo            string
 	Number          int
 	IncludeComments bool
@@ -53,7 +52,7 @@ type IssueViewResult struct {
 
 // PRViewInput are the arguments for pr_view (github:read).
 type PRViewInput struct {
-	SessionKey      string
+	Identity        credservice.Identity
 	Repo            string
 	Number          int
 	IncludeComments bool
@@ -81,12 +80,12 @@ type PRViewResult struct {
 
 // CIRunsInput are the arguments for ci_runs (github:read).
 type CIRunsInput struct {
-	SessionKey string
-	Repo       string
-	Branch     string
-	Event      string
-	Status     string
-	PerPage    int
+	Identity credservice.Identity
+	Repo     string
+	Branch   string
+	Event    string
+	Status   string
+	PerPage  int
 }
 
 // CIRunItem describes a single GitHub Actions workflow run with author attribution.
@@ -114,10 +113,10 @@ type CIRunsResult struct {
 
 // CILogInput are the arguments for ci_log (github:read).
 type CILogInput struct {
-	SessionKey string
-	Repo       string
-	RunID      int64
-	JobID      int64
+	Identity credservice.Identity
+	Repo     string
+	RunID    int64
+	JobID    int64
 }
 
 // CILogResult is the structured output of ci_log.
@@ -131,10 +130,10 @@ type CILogResult struct {
 
 // IssueCommentInput are the arguments for issue_comment (github:comment).
 type IssueCommentInput struct {
-	SessionKey string
-	Repo       string
-	Number     int
-	Body       string
+	Identity credservice.Identity
+	Repo     string
+	Number   int
+	Body     string
 }
 
 // CommentResult is the structured output of issue_comment and pr_comment.
@@ -149,16 +148,16 @@ type CommentResult struct {
 
 // IssueCreateInput are the arguments for issue_create (github:issue).
 type IssueCreateInput struct {
-	SessionKey string
-	Repo       string
-	Title      string
-	Body       string
-	Labels     []string
+	Identity credservice.Identity
+	Repo     string
+	Title    string
+	Body     string
+	Labels   []string
 }
 
 // IssueSetStateInput are the arguments for issue_set_state (github:issue).
 type IssueSetStateInput struct {
-	SessionKey  string
+	Identity    credservice.Identity
 	Repo        string
 	Number      int
 	State       string
@@ -176,31 +175,31 @@ type IssueMutationResult struct {
 
 // PRCreateInput are the arguments for pr_create (github:pr).
 type PRCreateInput struct {
-	SessionKey string
-	Repo       string
-	Title      string
-	Body       string
-	Head       string
-	Base       string
-	Draft      bool
+	Identity credservice.Identity
+	Repo     string
+	Title    string
+	Body     string
+	Head     string
+	Base     string
+	Draft    bool
 }
 
 // PREditInput are the arguments for pr_edit (github:pr).
 type PREditInput struct {
-	SessionKey string
-	Repo       string
-	Number     int
-	Title      *string
-	Body       *string
-	State      string
+	Identity credservice.Identity
+	Repo     string
+	Number   int
+	Title    *string
+	Body     *string
+	State    string
 }
 
 // PRCommentInput are the arguments for pr_comment (github:pr).
 type PRCommentInput struct {
-	SessionKey string
-	Repo       string
-	Number     int
-	Body       string
+	Identity credservice.Identity
+	Repo     string
+	Number   int
+	Body     string
 }
 
 // PRMutationResult is the structured output of pr_create and pr_edit.
@@ -217,7 +216,7 @@ type PRMutationResult struct {
 
 // PRMergeInput are the arguments for pr_merge (github:merge).
 type PRMergeInput struct {
-	SessionKey      string
+	Identity        credservice.Identity
 	Repo            string
 	Number          int
 	Method          string
@@ -233,9 +232,9 @@ type PRMergeResult struct {
 
 // CIRerunInput are the arguments for ci_rerun (github:ci-rerun).
 type CIRerunInput struct {
-	SessionKey string
-	Repo       string
-	RunID      int64
+	Identity credservice.Identity
+	Repo     string
+	RunID    int64
 }
 
 // CIRerunResult is the structured output of ci_rerun.
@@ -371,8 +370,8 @@ func (s *Service) checkReady() error {
 
 type toolRepositoryKey struct{}
 
-func (s *Service) authorizeForTool(ctx context.Context, sessionKey string, pair grants.Pair) (*credservice.AuthorizationResult, error) {
-	auth, err := s.auth.Authorize(ctx, clientNameFromContext(ctx), sessionKey, pair)
+func (s *Service) authorizeForTool(ctx context.Context, identity credservice.Identity, pair grants.Pair) (*credservice.AuthorizationResult, error) {
+	auth, err := s.auth.Authorize(ctx, identity, pair)
 	if err != nil {
 		return nil, err
 	}
@@ -385,8 +384,8 @@ func (s *Service) authorizeForTool(ctx context.Context, sessionKey string, pair 
 	return auth, nil
 }
 
-func (s *Service) authorizePair(ctx context.Context, sessionKey, tool, canonRepo string, pair grants.Pair) (*credservice.AuthorizationResult, error) {
-	auth, err := s.authorizeForTool(ctx, sessionKey, pair)
+func (s *Service) authorizePair(ctx context.Context, identity credservice.Identity, tool, canonRepo string, pair grants.Pair) (*credservice.AuthorizationResult, error) {
+	auth, err := s.authorizeForTool(ctx, identity, pair)
 	if err != nil {
 		s.logWarn("github_tool_denied", "tool", tool, "repo", canonRepo, "reason", "access_denied")
 		return nil, err
@@ -412,7 +411,7 @@ func (s *Service) IssueView(ctx context.Context, in IssueViewInput) (*IssueViewR
 		Permission: "github:read",
 		Target:     grants.Target{Kind: grants.TargetRepoPR, Owner: owner, Repo: repo, PR: in.Number},
 	}
-	auth, err := s.authorizePair(ctx, in.SessionKey, "issue_view", canonRepo, pair)
+	auth, err := s.authorizePair(ctx, in.Identity, "issue_view", canonRepo, pair)
 	if err != nil {
 		return nil, err
 	}
@@ -443,7 +442,7 @@ func (s *Service) IssueView(ctx context.Context, in IssueViewInput) (*IssueViewR
 	}
 
 	if in.IncludeComments {
-		auth, err = s.authorizePair(ctx, in.SessionKey, "issue_view", canonRepo, pair)
+		auth, err = s.authorizePair(ctx, in.Identity, "issue_view", canonRepo, pair)
 		if err != nil {
 			return nil, err
 		}
@@ -476,7 +475,7 @@ func (s *Service) PRView(ctx context.Context, in PRViewInput) (*PRViewResult, er
 		Permission: "github:read",
 		Target:     grants.Target{Kind: grants.TargetRepoPR, Owner: owner, Repo: repo, PR: in.Number},
 	}
-	auth, err := s.authorizePair(ctx, in.SessionKey, "pr_view", canonRepo, pair)
+	auth, err := s.authorizePair(ctx, in.Identity, "pr_view", canonRepo, pair)
 	if err != nil {
 		return nil, err
 	}
@@ -507,7 +506,7 @@ func (s *Service) PRView(ctx context.Context, in PRViewInput) (*PRViewResult, er
 	}
 
 	if in.IncludeComments {
-		auth, err = s.authorizePair(ctx, in.SessionKey, "pr_view", canonRepo, pair)
+		auth, err = s.authorizePair(ctx, in.Identity, "pr_view", canonRepo, pair)
 		if err != nil {
 			return nil, err
 		}
@@ -544,7 +543,7 @@ func (s *Service) CIRuns(ctx context.Context, in CIRunsInput) (*CIRunsResult, er
 	}
 
 	canonRepo := strings.ToLower(owner + "/" + repo)
-	auth, err := s.authorizePair(ctx, in.SessionKey, "ci_runs", canonRepo, grants.Pair{
+	auth, err := s.authorizePair(ctx, in.Identity, "ci_runs", canonRepo, grants.Pair{
 		Permission: "github:read",
 		Target:     target,
 	})
@@ -631,7 +630,7 @@ func (s *Service) CILog(ctx context.Context, in CILogInput) (*CILogResult, error
 		Permission: "github:read",
 		Target:     grants.Target{Kind: grants.TargetRepo, Owner: owner, Repo: repo},
 	}
-	auth, err := s.authorizePair(ctx, in.SessionKey, "ci_log", canonRepo, pair)
+	auth, err := s.authorizePair(ctx, in.Identity, "ci_log", canonRepo, pair)
 	if err != nil {
 		return nil, err
 	}
@@ -644,7 +643,7 @@ func (s *Service) CILog(ctx context.Context, in CILogInput) (*CILogResult, error
 	}
 
 	reauth := func() (*credservice.AuthorizationResult, error) {
-		return s.authorizePair(ctx, in.SessionKey, "ci_log", canonRepo, pair)
+		return s.authorizePair(ctx, in.Identity, "ci_log", canonRepo, pair)
 	}
 	raw, err := s.fetchLogBytes(ctx, auth, reauth, "ci_log", owner, repo, segments)
 	if err != nil {
@@ -687,7 +686,7 @@ func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*Comm
 		Permission: "github:comment",
 		Target:     grants.Target{Kind: grants.TargetRepoPR, Owner: owner, Repo: repo, PR: in.Number},
 	}
-	auth, err := s.authorizePair(ctx, in.SessionKey, "issue_comment", canonRepo, pair)
+	auth, err := s.authorizePair(ctx, in.Identity, "issue_comment", canonRepo, pair)
 	if err != nil {
 		return nil, err
 	}
@@ -703,7 +702,7 @@ func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*Comm
 		return nil, fmt.Errorf("%w: #%d is a pull request, not an issue", ErrPolicyDenied, in.Number)
 	}
 
-	auth, err = s.authorizePair(ctx, in.SessionKey, "issue_comment", canonRepo, pair)
+	auth, err = s.authorizePair(ctx, in.Identity, "issue_comment", canonRepo, pair)
 	if err != nil {
 		return nil, err
 	}
@@ -745,7 +744,7 @@ func (s *Service) IssueCreate(ctx context.Context, in IssueCreateInput) (*IssueM
 	}
 
 	canonRepo := strings.ToLower(owner + "/" + repo)
-	auth, err := s.authorizePair(ctx, in.SessionKey, "issue_create", canonRepo, grants.Pair{
+	auth, err := s.authorizePair(ctx, in.Identity, "issue_create", canonRepo, grants.Pair{
 		Permission: "github:issue",
 		Target:     grants.Target{Kind: grants.TargetRepo, Owner: owner, Repo: repo},
 	})
@@ -803,7 +802,7 @@ func (s *Service) IssueSetState(ctx context.Context, in IssueSetStateInput) (*Is
 		Permission: "github:issue",
 		Target:     grants.Target{Kind: grants.TargetRepoPR, Owner: owner, Repo: repo, PR: in.Number},
 	}
-	auth, err := s.authorizePair(ctx, in.SessionKey, "issue_set_state", canonRepo, pair)
+	auth, err := s.authorizePair(ctx, in.Identity, "issue_set_state", canonRepo, pair)
 	if err != nil {
 		return nil, err
 	}
@@ -819,7 +818,7 @@ func (s *Service) IssueSetState(ctx context.Context, in IssueSetStateInput) (*Is
 		return nil, fmt.Errorf("%w: #%d is a pull request, not an issue", ErrPolicyDenied, in.Number)
 	}
 
-	auth, err = s.authorizePair(ctx, in.SessionKey, "issue_set_state", canonRepo, pair)
+	auth, err = s.authorizePair(ctx, in.Identity, "issue_set_state", canonRepo, pair)
 	if err != nil {
 		return nil, err
 	}
@@ -875,12 +874,12 @@ func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*PRMutationRe
 		Permission: "github:pr",
 		Target:     grants.Target{Kind: grants.TargetRepoBranch, Owner: owner, Repo: repo, Branch: in.Head},
 	}
-	auth, err := s.authorizePair(ctx, in.SessionKey, "pr_create", canonRepo, pair)
+	auth, err := s.authorizePair(ctx, in.Identity, "pr_create", canonRepo, pair)
 	if err != nil {
 		return nil, err
 	}
 
-	wantPrefix := githubpolicy.BranchPrefix(auth.SessionID)
+	wantPrefix := auth.BranchPrefix.String()
 	if !strings.HasPrefix(in.Head, wantPrefix) || len(in.Head) <= len(wantPrefix) {
 		s.logWarn("github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", "pr_create", "repo", canonRepo, "reason", "head_prefix_mismatch")
 		return nil, fmt.Errorf("%w: head branch must be under %s", ErrPolicyDenied, wantPrefix)
@@ -906,7 +905,7 @@ func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*PRMutationRe
 		return nil, err
 	}
 
-	auth, err = s.authorizePair(ctx, in.SessionKey, "pr_create", canonRepo, pair)
+	auth, err = s.authorizePair(ctx, in.Identity, "pr_create", canonRepo, pair)
 	if err != nil {
 		return nil, err
 	}
@@ -962,13 +961,13 @@ func (s *Service) checkPRBaseAllowed(auth *credservice.AuthorizationResult, tool
 	return nil
 }
 
-func (s *Service) authorizeOwnedPR(ctx context.Context, sessionKey, tool, owner, repo string, number int) (*credservice.AuthorizationResult, error) {
+func (s *Service) authorizeOwnedPR(ctx context.Context, identity credservice.Identity, tool, owner, repo string, number int) (*credservice.AuthorizationResult, error) {
 	canonRepo := strings.ToLower(owner + "/" + repo)
 	authPair := grants.Pair{
 		Permission: "github:pr",
 		Target:     grants.Target{Kind: grants.TargetRepoPR, Owner: owner, Repo: repo, PR: number},
 	}
-	auth, err := s.authorizeForTool(ctx, sessionKey, authPair)
+	auth, err := s.authorizeForTool(ctx, identity, authPair)
 	if err == nil {
 		if info, ok := s.lookupOwnedPR(auth.SessionID, canonRepo, number); !ok || info.repoID != auth.RepoID {
 			s.logWarn("github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", tool, "repo", canonRepo, "reason", "pr_not_owned")
@@ -979,15 +978,11 @@ func (s *Service) authorizeOwnedPR(ctx context.Context, sessionKey, tool, owner,
 			return nil, err
 		}
 		// Fallback for a session holding a narrowed github:pr owner/repo@<head> grant.
-		caps, capErr := s.auth.Capabilities(ctx, clientNameFromContext(ctx), sessionKey)
+		caps, capErr := s.auth.Capabilities(ctx, identity)
 		if capErr != nil {
 			return nil, err
 		}
-		sid, ok := githubpolicy.SessionFromBranchPrefix(caps.BranchPrefix)
-		if !ok {
-			s.logWarn("github_tool_denied", "tool", tool, "repo", canonRepo, "reason", "access_denied")
-			return nil, err
-		}
+		sid := caps.AuthorityGeneration
 		info, owned := s.lookupOwnedPR(sid, canonRepo, number)
 		if !owned {
 			s.logWarn("github_tool_denied", "session", sid, "tool", tool, "repo", canonRepo, "reason", "pr_not_owned")
@@ -997,7 +992,7 @@ func (s *Service) authorizeOwnedPR(ctx context.Context, sessionKey, tool, owner,
 			Permission: "github:pr",
 			Target:     grants.Target{Kind: grants.TargetRepoBranch, Owner: owner, Repo: repo, Branch: info.head},
 		}
-		auth, err = s.authorizeForTool(ctx, sessionKey, authPair)
+		auth, err = s.authorizeForTool(ctx, identity, authPair)
 		if err != nil {
 			s.logWarn("github_tool_denied", "session", sid, "tool", tool, "repo", canonRepo, "reason", "access_denied")
 			return nil, err
@@ -1027,7 +1022,7 @@ func (s *Service) authorizeOwnedPR(ctx context.Context, sessionKey, tool, owner,
 		s.logWarn("github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", tool, "repo", canonRepo, "reason", "invalid_head_branch")
 		return nil, fmt.Errorf("%w: pull request #%d has invalid head branch", ErrPolicyDenied, number)
 	}
-	wantPrefix := githubpolicy.BranchPrefix(auth.SessionID)
+	wantPrefix := auth.BranchPrefix.String()
 	if !strings.HasPrefix(pr.Head.Ref, wantPrefix) || len(pr.Head.Ref) <= len(wantPrefix) {
 		s.logWarn("github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", tool, "repo", canonRepo, "reason", "head_prefix_mismatch")
 		return nil, fmt.Errorf("%w: pull request #%d head branch must be under %s", ErrPolicyDenied, number, wantPrefix)
@@ -1040,7 +1035,7 @@ func (s *Service) authorizeOwnedPR(ctx context.Context, sessionKey, tool, owner,
 		authPair.Target.Branch = pr.Head.Ref
 	}
 
-	auth, err = s.authorizePair(ctx, sessionKey, tool, canonRepo, authPair)
+	auth, err = s.authorizePair(ctx, identity, tool, canonRepo, authPair)
 	if err != nil {
 		return nil, err
 	}
@@ -1059,7 +1054,7 @@ func (s *Service) authorizeOwnedPR(ctx context.Context, sessionKey, tool, owner,
 		return nil, err
 	}
 
-	return s.authorizePair(ctx, sessionKey, tool, canonRepo, authPair)
+	return s.authorizePair(ctx, identity, tool, canonRepo, authPair)
 }
 
 // PREdit edits title, body, or state of a PR created by this session (requires github:pr).
@@ -1083,7 +1078,7 @@ func (s *Service) PREdit(ctx context.Context, in PREditInput) (*PRMutationResult
 		return nil, fmt.Errorf("%w: state must be \"open\" or \"closed\"", ErrInvalidInput)
 	}
 
-	auth, err := s.authorizeOwnedPR(ctx, in.SessionKey, "pr_edit", owner, repo, in.Number)
+	auth, err := s.authorizeOwnedPR(ctx, in.Identity, "pr_edit", owner, repo, in.Number)
 	if err != nil {
 		return nil, err
 	}
@@ -1133,7 +1128,7 @@ func (s *Service) PRComment(ctx context.Context, in PRCommentInput) (*CommentRes
 		return nil, fmt.Errorf("%w: comment body is required", ErrInvalidInput)
 	}
 
-	auth, err := s.authorizeOwnedPR(ctx, in.SessionKey, "pr_comment", owner, repo, in.Number)
+	auth, err := s.authorizeOwnedPR(ctx, in.Identity, "pr_comment", owner, repo, in.Number)
 	if err != nil {
 		return nil, err
 	}
@@ -1184,7 +1179,7 @@ func (s *Service) PRMerge(ctx context.Context, in PRMergeInput) (*PRMergeResult,
 	canonRepo := strings.ToLower(owner + "/" + repo)
 
 	// Direct authorization covers repo-wide owner/repo and exact owner/repo#number.
-	auth, err := s.authorizeForTool(ctx, in.SessionKey, grants.Pair{
+	auth, err := s.authorizeForTool(ctx, in.Identity, grants.Pair{
 		Permission: "github:merge",
 		Target:     grants.Target{Kind: grants.TargetRepoPR, Owner: owner, Repo: repo, PR: in.Number},
 	})
@@ -1194,7 +1189,7 @@ func (s *Service) PRMerge(ctx context.Context, in PRMergeInput) (*PRMergeResult,
 		}
 		// Check whether the session holds any live github:merge @branch grant for this repo
 		// before touching GitHub at all.
-		branchPairs, capErr := s.liveRepoPairs(ctx, in.SessionKey, "github:merge", owner, repo, grants.TargetRepoBranch)
+		branchPairs, capErr := s.liveRepoPairs(ctx, in.Identity, "github:merge", owner, repo, grants.TargetRepoBranch)
 		if capErr != nil {
 			return nil, capErr
 		}
@@ -1203,7 +1198,7 @@ func (s *Service) PRMerge(ctx context.Context, in PRMergeInput) (*PRMergeResult,
 			return nil, err
 		}
 		// Verify a live @branch grant via Authorize before fetching PR metadata.
-		preAuth, preErr := s.authorizeForTool(ctx, in.SessionKey, branchPairs[0])
+		preAuth, preErr := s.authorizeForTool(ctx, in.Identity, branchPairs[0])
 		if preErr != nil {
 			s.logWarn("github_tool_denied", "tool", "pr_merge", "repo", canonRepo, "reason", "access_denied")
 			return nil, preErr
@@ -1221,7 +1216,7 @@ func (s *Service) PRMerge(ctx context.Context, in PRMergeInput) (*PRMergeResult,
 			Permission: "github:merge",
 			Target:     grants.Target{Kind: grants.TargetRepoBranch, Owner: owner, Repo: repo, Branch: pr.Base.Ref},
 		}
-		auth, err = s.authorizePair(ctx, in.SessionKey, "pr_merge", canonRepo, basePair)
+		auth, err = s.authorizePair(ctx, in.Identity, "pr_merge", canonRepo, basePair)
 		if err != nil {
 			return nil, err
 		}
@@ -1240,7 +1235,7 @@ func (s *Service) PRMerge(ctx context.Context, in PRMergeInput) (*PRMergeResult,
 		if err := validateMergePRTarget(owner, repo, canonRepo, freshPR); err != nil {
 			return nil, err
 		}
-		auth, err = s.authorizePair(ctx, in.SessionKey, "pr_merge", canonRepo, grants.Pair{
+		auth, err = s.authorizePair(ctx, in.Identity, "pr_merge", canonRepo, grants.Pair{
 			Permission: "github:merge",
 			Target:     grants.Target{Kind: grants.TargetRepoBranch, Owner: owner, Repo: repo, Branch: freshPR.Base.Ref},
 		})
@@ -1307,7 +1302,7 @@ func (s *Service) CIRerun(ctx context.Context, in CIRerunInput) (*CIRerunResult,
 
 	// Refuse before any GitHub request if the session holds no live github:ci-rerun
 	// grant targeting this repository.
-	candidatePairs, err := s.liveRepoPairs(ctx, in.SessionKey, "github:ci-rerun", owner, repo,
+	candidatePairs, err := s.liveRepoPairs(ctx, in.Identity, "github:ci-rerun", owner, repo,
 		grants.TargetRepo, grants.TargetRepoBranch, grants.TargetRepoPR)
 	if err != nil {
 		return nil, err
@@ -1318,7 +1313,7 @@ func (s *Service) CIRerun(ctx context.Context, in CIRerunInput) (*CIRerunResult,
 	}
 
 	// Verify live grant / introspection before fetching run metadata.
-	preAuth, err := s.authorizeForTool(ctx, in.SessionKey, candidatePairs[0])
+	preAuth, err := s.authorizeForTool(ctx, in.Identity, candidatePairs[0])
 	if err != nil {
 		s.logWarn("github_tool_denied", "tool", "ci_rerun", "repo", canonRepo, "reason", "access_denied")
 		return nil, err
@@ -1344,14 +1339,14 @@ func (s *Service) CIRerun(ctx context.Context, in CIRerunInput) (*CIRerunResult,
 	}
 
 	isPush := strings.EqualFold(strings.TrimSpace(run.Event), "push")
-	if isPush && (preAuth.SessionID == "" || !strings.HasPrefix(run.HeadBranch, githubpolicy.BranchPrefix(preAuth.SessionID)) ||
+	if isPush && (preAuth.SessionID == "" || !strings.HasPrefix(run.HeadBranch, preAuth.BranchPrefix.String()) ||
 		ValidateBranch(owner, repo, run.HeadBranch) != nil) {
 		s.logWarn("github_tool_denied", "session", preAuth.SessionID, "grant", preAuth.GrantID, "tool", "ci_rerun", "repo", canonRepo, "reason", "outside_session_branch_prefix")
 		return nil, fmt.Errorf("%w: push workflows must be on a branch in the calling session's namespace", ErrPolicyDenied)
 	}
 
 	// Authorize against repo-wide, head branch, or associated PR within the grant.
-	auth, authPair, err := s.authorizeRunTarget(ctx, in.SessionKey, owner, repo, run)
+	auth, authPair, err := s.authorizeRunTarget(ctx, in.Identity, owner, repo, run)
 	if err != nil {
 		s.logWarn("github_tool_denied", "session", preAuth.SessionID, "grant", preAuth.GrantID, "tool", "ci_rerun", "repo", canonRepo, "reason", "target_mismatch")
 		return nil, err
@@ -1371,7 +1366,7 @@ func (s *Service) CIRerun(ctx context.Context, in CIRerunInput) (*CIRerunResult,
 		if !errors.As(tagErr, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
 			return nil, tagErr
 		}
-		auth, err = s.authorizePair(ctx, in.SessionKey, "ci_rerun", canonRepo, authPair)
+		auth, err = s.authorizePair(ctx, in.Identity, "ci_rerun", canonRepo, authPair)
 		if err != nil {
 			return nil, err
 		}
@@ -1409,7 +1404,7 @@ func isForbiddenRerunTrigger(run ghWorkflowRun) (bool, string) {
 	return false, ""
 }
 
-func (s *Service) authorizeRunTarget(ctx context.Context, sessionKey, owner, repo string, run ghWorkflowRun) (*credservice.AuthorizationResult, grants.Pair, error) {
+func (s *Service) authorizeRunTarget(ctx context.Context, identity credservice.Identity, owner, repo string, run ghWorkflowRun) (*credservice.AuthorizationResult, grants.Pair, error) {
 	canonRepo := strings.ToLower(owner + "/" + repo)
 
 	// 1. Repo-wide grant covers all allowed runs in the repo.
@@ -1417,7 +1412,7 @@ func (s *Service) authorizeRunTarget(ctx context.Context, sessionKey, owner, rep
 		Permission: "github:ci-rerun",
 		Target:     grants.Target{Kind: grants.TargetRepo, Owner: owner, Repo: repo},
 	}
-	if auth, err := s.authorizeForTool(ctx, sessionKey, repoPair); err == nil {
+	if auth, err := s.authorizeForTool(ctx, identity, repoPair); err == nil {
 		return auth, repoPair, nil
 	} else if !errors.Is(err, credservice.ErrAccessDenied) {
 		return nil, grants.Pair{}, err
@@ -1433,7 +1428,7 @@ func (s *Service) authorizeRunTarget(ctx context.Context, sessionKey, owner, rep
 				Permission: "github:ci-rerun",
 				Target:     grants.Target{Kind: grants.TargetRepoBranch, Owner: owner, Repo: repo, Branch: run.HeadBranch},
 			}
-			if auth, err := s.authorizeForTool(ctx, sessionKey, branchPair); err == nil {
+			if auth, err := s.authorizeForTool(ctx, identity, branchPair); err == nil {
 				return auth, branchPair, nil
 			} else if !errors.Is(err, credservice.ErrAccessDenied) {
 				return nil, grants.Pair{}, err
@@ -1458,7 +1453,7 @@ func (s *Service) authorizeRunTarget(ctx context.Context, sessionKey, owner, rep
 			Permission: "github:ci-rerun",
 			Target:     grants.Target{Kind: grants.TargetRepoPR, Owner: owner, Repo: repo, PR: pr.Number},
 		}
-		if auth, err := s.authorizeForTool(ctx, sessionKey, prPair); err == nil {
+		if auth, err := s.authorizeForTool(ctx, identity, prPair); err == nil {
 			return auth, prPair, nil
 		} else if !errors.Is(err, credservice.ErrAccessDenied) {
 			return nil, grants.Pair{}, err
@@ -1468,8 +1463,8 @@ func (s *Service) authorizeRunTarget(ctx context.Context, sessionKey, owner, rep
 	return nil, grants.Pair{}, fmt.Errorf("%w: workflow run #%d is outside granted targets for %s", credservice.ErrAccessDenied, run.ID, canonRepo)
 }
 
-func (s *Service) liveRepoPairs(ctx context.Context, sessionKey, permission, owner, repo string, kinds ...grants.TargetKind) ([]grants.Pair, error) {
-	caps, err := s.auth.Capabilities(ctx, clientNameFromContext(ctx), sessionKey)
+func (s *Service) liveRepoPairs(ctx context.Context, identity credservice.Identity, permission, owner, repo string, kinds ...grants.TargetKind) ([]grants.Pair, error) {
+	caps, err := s.auth.Capabilities(ctx, identity)
 	if err != nil {
 		return nil, err
 	}

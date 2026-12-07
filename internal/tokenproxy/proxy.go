@@ -24,9 +24,7 @@ import (
 
 const (
 	forwardPrefix = "/fwd/https/"
-	tokenPrefix   = "gwt_"
-	// tokenLength is len("gwt_") + 43 base64url chars (256 random bits).
-	tokenLength            = 4 + 43
+
 	preScanLimit           = 32 << 10
 	defaultRecheckInterval = 60 * time.Second
 )
@@ -74,6 +72,7 @@ type transportKey struct {
 // Handler serves the explicit reverse-proxy endpoint /fwd/https/<host[:port]>/<path>
 // for tokenized API secrets (§6a).
 type Handler struct {
+	tokenFormat     TokenFormat
 	auth            TokenAuthorizer
 	log             *auditlog.Logger
 	resolver        IPResolver
@@ -85,9 +84,10 @@ type Handler struct {
 }
 
 // NewHandler constructs a tokenized-secret forwarding handler backed by auth.
-func NewHandler(auth TokenAuthorizer, log *auditlog.Logger, opts ...Option) *Handler {
+func NewHandler(auth TokenAuthorizer, format TokenFormat, log *auditlog.Logger, opts ...Option) *Handler {
 	h := &Handler{
 		auth:            auth,
+		tokenFormat:     format,
 		log:             log,
 		resolver:        net.DefaultResolver,
 		now:             time.Now,
@@ -170,7 +170,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rawToken, tokCount := extractCandidateToken(r.Header, parsedQuery, r.URL.RawQuery)
+	rawToken, tokCount := h.tokenFormat.Extract(r.Header, parsedQuery, r.URL.RawQuery)
 	if tokCount == 0 {
 		h.logWarn("token_proxy_denied",
 			"reason", "missing_token",
@@ -923,27 +923,36 @@ func parseForwardPath(u *url.URL) (destOrigin, destHost, upstreamPath, rawUpstre
 	return destOrigin, destHost, upstreamPath, rawUpstreamPath, nil
 }
 
-// extractCandidateToken scans all request headers and query parameters for
-// valid-length gwt_ tokens. Returns the sole distinct token and count (capped at 2).
-func extractCandidateToken(hdr http.Header, parsedQuery url.Values, rawQuery string) (token string, distinctCount int) {
+// TokenFormat describes the opaque credential matched by a proxy adapter.
+type TokenFormat struct {
+	Prefix string
+	Length int
+}
+
+// Extract scans headers and query parameters. It returns the sole distinct
+// credential and its count, capped at two.
+func (format TokenFormat) Extract(hdr http.Header, parsedQuery url.Values, rawQuery string) (token string, distinctCount int) {
+	if format.Prefix == "" || format.Length <= len(format.Prefix) {
+		return "", 0
+	}
 	seen := make(map[string]struct{}, 2)
 	scan := func(s string) {
 		for offset := 0; offset < len(s); {
-			idx := strings.Index(s[offset:], tokenPrefix)
+			idx := strings.Index(s[offset:], format.Prefix)
 			if idx < 0 {
 				return
 			}
 			start := offset + idx
-			if start+tokenLength <= len(s) {
-				cand := s[start : start+tokenLength]
-				if isBase64URL(cand[len(tokenPrefix):]) {
+			if start+format.Length <= len(s) {
+				cand := s[start : start+format.Length]
+				if isBase64URL(cand[len(format.Prefix):]) {
 					seen[cand] = struct{}{}
 					if len(seen) > 1 {
 						return
 					}
 				}
 			}
-			offset = start + len(tokenPrefix)
+			offset = start + len(format.Prefix)
 		}
 	}
 	for k, vals := range hdr {

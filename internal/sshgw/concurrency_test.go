@@ -24,6 +24,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
 
 // The tests in this file drive the gateway against an in-process
@@ -327,7 +328,7 @@ func newConcEnv(t *testing.T) *concEnv {
 
 // newConcEnvWith is newConcEnv with the gateway using wrap(svc) as its
 // credential service, or svc itself if wrap is nil.
-func newConcEnvWith(t *testing.T, wrap func(*credservice.Manager) credservice.Service, opts ...credservice.ManagerOption) *concEnv {
+func newConcEnvWith(t *testing.T, wrap func(*credservice.Manager) sshgw.Authority, opts ...credservice.ManagerOption) *concEnv {
 	t.Helper()
 	target := startFakeTarget(t)
 	gwHostPrivPEM, _ := generateEd25519KeyPair(t)
@@ -335,13 +336,13 @@ func newConcEnvWith(t *testing.T, wrap func(*credservice.Manager) credservice.Se
 	signPrivPEM, _ := generateEd25519KeyPair(t)
 	log := auditlog.New(io.Discard, 100)
 	cfg := concConfig(gwHostPrivPEM, gwCAPrivPEM, signPrivPEM, target.addr(), target.hostKeyAuth, target.acctPrivPEM, time.Hour)
-	svc, err := credservice.NewUnlocked(cfg, log, opts...)
+	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = svc.Close() })
 
-	var gwSvc credservice.Service = svc
+	var gwSvc sshgw.Authority = svc
 	if wrap != nil {
 		gwSvc = wrap(svc)
 	}
@@ -399,8 +400,7 @@ func concConfig(hostKeyPEM, caKeyPEM, signKeyPEM, boxAddr, boxHostKey, boxAcctKe
 			"box1-auto":                {None: true},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access:      config.Duration(access),
-			SessionIdle: config.Duration(time.Hour),
+			Access: config.Duration(access),
 		},
 		Signing: sshpolicy.SigningConfig{Key: signKeyPEM},
 		GitHub: githubpolicy.GitHubConfig{
@@ -443,7 +443,8 @@ func newConcSessionWithRefresh(t *testing.T, svc *credservice.Manager, refresh *
 	t.Helper()
 	ctx := context.Background()
 	permission := "ssh:" + concBox + ":" + concAccount + modeSuffix
-	res, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Refresh: refresh,
+	identity := newEnrolledIdentity(t, svc)
+	res, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Refresh: refresh,
 		Pairs: []credservice.PairInput{
 			{Permission: permission, Target: concBox},
 			{Permission: sshpolicy.PermSignCommit},
@@ -457,7 +458,7 @@ func newConcSessionWithRefresh(t *testing.T, svc *credservice.Manager, refresh *
 	if err != nil {
 		t.Fatal(err)
 	}
-	certRes, err := svc.IssueSSHCertificate(ctx, "", res.SessionKey, agentPubAuth)
+	certRes, err := svc.IssueSSHCertificate(ctx, identity, agentPubAuth)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -829,7 +830,7 @@ func TestConcurrencyRevokeWithChurningChannels(t *testing.T) {
 func TestConcurrencyRevokeGateWithoutWatcher(t *testing.T) {
 	for _, kind := range []string{"session", "grant"} {
 		t.Run(kind, func(t *testing.T) {
-			env := newConcEnvWith(t, func(m *credservice.Manager) credservice.Service {
+			env := newConcEnvWith(t, func(m *credservice.Manager) sshgw.Authority {
 				return gateOnlyService{m}
 			})
 			env.serve()
@@ -1155,9 +1156,9 @@ func TestConcurrencySignTeardown(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var wrap func(*credservice.Manager) credservice.Service
+			var wrap func(*credservice.Manager) sshgw.Authority
 			if tc.gateOnly {
-				wrap = func(m *credservice.Manager) credservice.Service { return gateOnlyService{m} }
+				wrap = func(m *credservice.Manager) sshgw.Authority { return gateOnlyService{m} }
 			}
 			env := newConcEnvWith(t, wrap)
 			env.serve()

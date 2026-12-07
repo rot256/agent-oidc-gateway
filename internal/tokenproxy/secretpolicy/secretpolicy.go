@@ -3,11 +3,11 @@
 // `secrets` configuration, credential group rules, and the capability, status
 // and approve-page descriptions of registered secrets. It also holds the
 // hooks credservice calls (Resolve for /fwd authorization,
-// CatalogSecrets), the MCP capabilities text renderer (RenderCapabilities)
+// CatalogSecrets)
 // and the helpers the forward proxy runtime imports (ParseInjectHeader,
 // CanonicalHTTPSOrigin). Resolve runs under the credservice core lock, so
 // these hooks must stay pure: no locks, no I/O. It imports only the shared
-// grantval and cfgval leaves, never grants, config, credservice, mcpserver,
+// grantval and cfgval leaves, never grants, config, credservice,
 // statuspage, docs, idp or a backend runtime package, so the core can call it
 // by name; the forward proxy runtime lives in package tokenproxy.
 package secretpolicy

@@ -17,7 +17,7 @@ func TestAuditLog_RedactsClientTokenInBothSinks(t *testing.T) {
 	const derivedTok = "gwd_secret_forward_bearer_0123456789"
 	const hcloudTok = "gwh_secret_hetzner_bearer_0123456789"
 	log.Warn("request_failed",
-		"path", "/mcp?bearer="+clientTok,
+		"path", "/gw/v1/enroll?bearer="+clientTok,
 		"cmd", "curl -H 'Authorization: Bearer "+clientTok+"'",
 		"plain", clientTok,
 		"fwd", derivedTok,
@@ -46,13 +46,13 @@ func TestAuditLog_RedactsSecretsAndKeepsRollingTail(t *testing.T) {
 	var buf bytes.Buffer
 	log := New(&buf, 3)
 
-	log.Info("event_1", "session_key", "gws_supersecretkey", "client_secret", "shh")
+	log.Info("event_1", "bootstrap_token", "gwc_supersecretkey", "client_secret", "shh")
 	log.Info("event_2", "note", "AGE-SECRET-KEY-1ABCDEF")
 	log.Info("event_3", "repo", "acme/infra", "secret_name", "example-api")
-	log.Info("event_4", "repo", "acme/other", "secret_name", "Bearer gwt_shouldredact")
+	log.Info("event_4", "repo", "acme/other", "secret_name", "Bearer gwd_shouldredact")
 
 	out := buf.String()
-	for _, secret := range []string{"gws_supersecretkey", "shh", "AGE-SECRET-KEY-1ABCDEF", "gwt_shouldredact"} {
+	for _, secret := range []string{"gwc_supersecretkey", "shh", "AGE-SECRET-KEY-1ABCDEF", "gwd_shouldredact"} {
 		if strings.Contains(out, secret) {
 			t.Errorf("secret %q leaked to JSON log output: %s", secret, out)
 		}
@@ -78,15 +78,15 @@ func TestAuditLog_RedactsSecretsAndKeepsRollingTail(t *testing.T) {
 func TestAuditLog_RedactsNestedAttributesInBothSinks(t *testing.T) {
 	var buf bytes.Buffer
 	log := New(&buf, 10)
-	const sessionKey = "gws_example"
+	const bootstrapToken = "gwc_example"
 	const bearer = "ghp_example"
-	pairs := []string{"github:read acme/infra", "github:write acme/infra@" + sessionKey}
+	pairs := []string{"github:read acme/infra", "github:write acme/infra@" + bootstrapToken}
 	log.Slog().With("pairs", pairs).Info("request_created",
 		slog.Group("details", slog.Any("payload", []struct {
 			Values map[string]string `json:"values"`
 		}{{Values: map[string]string{"header": "Bearer " + bearer, "secret_name": "example-api", "password": "unprefixed-value"}}})),
 	)
-	if pairs[1] != "github:write acme/infra@"+sessionKey {
+	if pairs[1] != "github:write acme/infra@"+bootstrapToken {
 		t.Fatal("scrubbing mutated the caller's slice")
 	}
 
@@ -110,7 +110,7 @@ func TestAuditLog_RedactsNestedAttributesInBothSinks(t *testing.T) {
 	if len(tail) != 1 || len(tail[0].Attrs) != 2 {
 		t.Fatalf("unexpected tail: %+v", tail)
 	}
-	for _, secret := range []string{sessionKey, bearer, "unprefixed-value"} {
+	for _, secret := range []string{bootstrapToken, bearer, "unprefixed-value"} {
 		if strings.Contains(buf.String(), secret) {
 			t.Errorf("credential %q appeared in JSON output", secret)
 		}
@@ -130,7 +130,7 @@ func TestAuditLog_RedactsNestedAttributesInBothSinks(t *testing.T) {
 type brokenAuditValue struct{}
 
 func (brokenAuditValue) MarshalJSON() ([]byte, error) {
-	panic("gws_example")
+	panic("gwc_example")
 }
 
 func TestAuditLog_RedactsPanickingAttributeInBothSinks(t *testing.T) {
@@ -152,7 +152,7 @@ func TestAuditLog_RedactsKeysAndGroupPaths(t *testing.T) {
 		With("event_id", "safe-event").
 		WithGroup("outer").
 		With("details", map[string]string{
-			"prefix-gwt_fixture": "hidden-map-value",
+			"prefix-gwd_fixture": "hidden-map-value",
 			"safe_key":           "visible-map-value",
 		}).
 		WithGroup("authorization").
@@ -185,8 +185,8 @@ func TestAuditLog_RedactsKeysAndGroupPaths(t *testing.T) {
 	}
 
 	buf.Reset()
-	log.Slog().WithGroup("gws_fixture").Info("group", "field", "hidden-group-value")
-	if strings.Contains(buf.String(), "gws_fixture") || strings.Contains(buf.String(), "hidden-group-value") ||
+	log.Slog().WithGroup("gwc_fixture").Info("group", "field", "hidden-group-value")
+	if strings.Contains(buf.String(), "gwc_fixture") || strings.Contains(buf.String(), "hidden-group-value") ||
 		len(log.Tail()[1].Attrs) != 0 {
 		t.Fatal("credential-shaped group name was retained")
 	}

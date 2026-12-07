@@ -10,6 +10,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
@@ -17,8 +18,7 @@ func TestGitTransportGrantScope(t *testing.T) {
 	cfg := &config.Config{
 		Instance: "git-test",
 		Lifetimes: config.LifetimesConfig{
-			Access:      config.Duration(time.Hour),
-			SessionIdle: config.Duration(time.Hour),
+			Access: config.Duration(time.Hour),
 		},
 		CredentialGroups: map[string][]string{
 			"github": {"github:* *"},
@@ -27,7 +27,7 @@ func TestGitTransportGrantScope(t *testing.T) {
 			"github": {Principals: []string{"user:approver"}},
 		},
 	}
-	mgr, err := credservice.NewUnlocked(cfg, auditlog.New(io.Discard, 50), credservice.WithGitHubRepoResolver(githubrepo.Resolve))
+	mgr, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), auditlog.New(io.Discard, 50), credservice.WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,9 +35,14 @@ func TestGitTransportGrantScope(t *testing.T) {
 	e := newConcEnvWithAuthorizer(t, githubpolicy.PushPolicy{}, mgr)
 	ctx := t.Context()
 	repo := concOwner + "/" + concRepo
-	grant := func(key string, pairs ...credservice.PairInput) *credservice.RequestAccessResult {
+	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "git")
+	identity, err := mgr.Admit(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant := func(pairs ...credservice.PairInput) *credservice.RequestAccessResult {
 		t.Helper()
-		req, err := mgr.RequestAccess(ctx, credservice.RequestAccessInput{SessionKey: key, Pairs: pairs})
+		req, err := mgr.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: pairs})
 		if err != nil || req.RequestID == "" {
 			t.Fatalf("request access: %+v, %v", req, err)
 		}
@@ -53,13 +58,13 @@ func TestGitTransportGrantScope(t *testing.T) {
 
 	// Start with a branch-read grant, then add a branch-write grant for
 	// exactly one branch inside the assigned session prefix.
-	session := grant("", credservice.PairInput{Permission: "github:read", Target: repo + "@main"})
+	session := grant(credservice.PairInput{Permission: "github:read", Target: repo + "@main"})
 	if out, err := e.lsRemote(session.SessionID); err == nil || !strings.Contains(out, "missing github:read "+repo) {
 		t.Fatalf("branch read unexpectedly admitted fetch: %v\n%s", err, out)
 	}
 	branch := "agent/" + session.SessionID + "/allowed"
 	other := "agent/" + session.SessionID + "/other"
-	grant(session.SessionKey, credservice.PairInput{Permission: "github:write", Target: repo + "@" + branch})
+	grant(credservice.PairInput{Permission: "github:write", Target: repo + "@" + branch})
 
 	oid := e.commit(e.mainOID, "agent change")
 	ref := func(branch string) string { return "refs/heads/" + branch }
@@ -74,7 +79,7 @@ func TestGitTransportGrantScope(t *testing.T) {
 		t.Fatalf("push to granted branch: %v\n%s", err, out)
 	}
 
-	grant(session.SessionKey,
+	grant(
 		credservice.PairInput{Permission: "github:write", Target: repo},
 		credservice.PairInput{Permission: "github:read", Target: repo},
 	)

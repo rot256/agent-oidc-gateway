@@ -49,7 +49,7 @@ type Config struct {
 }
 
 // ListenConfig defines the primary agent-facing TLS listener (§3, §12a).
-// Cert and Key are file paths outside SOPS encryption so /mcp stays up while
+// Cert and Key are file paths outside SOPS encryption so enrollment stays available while
 // the gateway is locked and returns the fixed `locked` error.
 type ListenConfig struct {
 	Addr string `yaml:"addr"`
@@ -121,8 +121,7 @@ const MaxGrantDuration = 365 * 24 * time.Hour
 
 // LifetimesConfig defines grant and session duration policy (§4, §5.3).
 type LifetimesConfig struct {
-	Access      Duration `yaml:"access"`
-	SessionIdle Duration `yaml:"session_idle"`
+	Access Duration `yaml:"access"`
 }
 
 // Duration is the YAML duration type shared with the backend configuration
@@ -282,11 +281,6 @@ func (c *Config) Validate() error {
 	}
 	if c.Lifetimes.Access.Std() > MaxGrantDuration {
 		return errors.New("config: lifetimes.access must be at most 365d")
-	}
-	if c.Lifetimes.SessionIdle == 0 {
-		c.Lifetimes.SessionIdle = Duration(60 * time.Minute)
-	} else if c.Lifetimes.SessionIdle.Std() < 0 {
-		return cfgval.Check("lifetimes.session_idle must be positive", errors.New("config: lifetimes.session_idle must be positive"))
 	}
 
 	if err := githubpolicy.ValidateGitHub(&c.GitHub); err != nil {

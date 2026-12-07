@@ -15,6 +15,7 @@ import (
 	sopsyaml "github.com/getsops/sops/v3/stores/yaml"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
@@ -37,10 +38,17 @@ func loadFilledExampleGatewayYAML(t *testing.T) []byte {
 	box1AgentKey, _ := testSSHPrivateKeyPEM(t)
 	k8sCAPEM := testSelfSignedCAPEM(t)
 
+	clientCA, err := agentpki.GenerateCA("example client CA", time.Now(), agentpki.DefaultCAValidity)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	replacements := []struct {
 		placeholder string
 		value       string
 	}{
+		{"    REPLACE_ME_CLIENT_CA_CERT_PEM", indentBlock(string(clientCA.CertPEM), "    ")},
+		{"    REPLACE_ME_CLIENT_CA_KEY_PEM", indentBlock(string(clientCA.KeyPEM), "    ")},
 		{"    REPLACE_ME_SSH_HOST_ED25519_PRIVATE_KEY", indentBlock(sshHostKey, "    ")},
 		{"    REPLACE_ME_SSH_CA_ED25519_PRIVATE_KEY", indentBlock(sshCAKey, "    ")},
 		{"    REPLACE_ME_GITHUB_SSH_PRIVATE_KEY", indentBlock(githubSSHKey, "    ")},
@@ -81,7 +89,7 @@ func TestExampleGatewayConfigValid(t *testing.T) {
 	if cfg.SSH.Addr == "" || cfg.SSH.HostKey == "" || cfg.SSH.CAKey == "" {
 		t.Errorf("expected ssh section to be populated")
 	}
-	if cfg.Agent.HTTPSOrigin == "" || cfg.Agent.SSHHost == "" || cfg.Agent.KnownHostsPath == "" || cfg.Agent.CACertPath == "" {
+	if cfg.Agent.HTTPSOrigin == "" || cfg.Agent.SSHHost == "" || cfg.Agent.KnownHostsPath == "" {
 		t.Errorf("expected agent section to be populated, got %+v", cfg.Agent)
 	}
 	if len(cfg.Clients) < 2 {

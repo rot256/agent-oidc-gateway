@@ -3,13 +3,11 @@ package credservice
 import (
 	"bytes"
 	"context"
-	"errors"
-	"golang.org/x/crypto/ssh"
-	"strings"
-	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
@@ -45,7 +43,6 @@ func TestParseGrantSpec(t *testing.T) {
 func TestTimingPerPairGrantActivityAndExpiry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := testConfig()
-		cfg.Lifetimes.SessionIdle = config.Duration(time.Minute)
 		mgr := newTimingManager(t, cfg)
 		defer mgr.Close()
 		ctx := t.Context()
@@ -56,7 +53,8 @@ func TestTimingPerPairGrantActivityAndExpiry(t *testing.T) {
 			{Permission: "github:read", Target: "acme/never", Lifetime: "never"},
 			{Permission: "github:read", Target: "acme/never-refresh", Lifetime: "never", Refresh: &sliding},
 		}
-		r, err := mgr.RequestAccess(ctx, RequestAccessInput{Pairs: pairs, Lifetime: "1m", Refresh: &hard})
+		identity := newTestIdentity(t, mgr)
+		r, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: pairs, Lifetime: "1m", Refresh: &hard})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -69,7 +67,7 @@ func TestTimingPerPairGrantActivityAndExpiry(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			res, err := mgr.Authorize(ctx, "", r.SessionKey, pair)
+			res, err := mgr.Authorize(ctx, identity, pair)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -94,13 +92,13 @@ func TestTimingPerPairGrantActivityAndExpiry(t *testing.T) {
 		if !isClosed(slidingAuth.Done) {
 			t.Fatal("idle sliding grant remains live")
 		}
-		// Check the session after the idle timeout and before performing another use.
+		// The never grant still keeps the authority slot live.
 		if _, ok := mgr.SessionLive(r.SessionID); !ok {
-			t.Fatal("session idled out while it still held a never grant")
+			t.Fatal("authority ended while it still held a never grant")
 		}
 		for _, i := range []int{2, 3} {
-			if end := auth(i, ctx).ExpiresAt; !end.IsZero() {
-				t.Fatalf("never grant has deadline %v", end)
+			if end := auth(i, ctx).ExpiresAt; !end.Equal(identity.principal().NotAfter()) {
+				t.Fatalf("never grant did not inherit the leaf deadline: %v", end)
 			}
 		}
 	})
@@ -117,11 +115,12 @@ func TestTimingSweeperRechecksAllGrantModes(t *testing.T) {
 		hard := false
 		auto := []PairInput{{Permission: "github:read", Target: "acme/auto", Lifetime: "never"}}
 		c := timingCore(t, mgr)
-		free, err := mgr.RequestAccess(ctx, RequestAccessInput{Pairs: auto})
+		identity := newTestIdentity(t, mgr)
+		free, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: auto})
 		if err != nil || !free.GrantedImmediately {
 			t.Fatalf("approval-free never = %+v, %v", free, err)
 		}
-		r, err := mgr.RequestAccess(ctx, RequestAccessInput{SessionKey: free.SessionKey, Pairs: []PairInput{
+		r, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{
 			{Permission: "github:read", Target: "acme/hard", Lifetime: "3d", Refresh: &hard},
 			{Permission: "github:read", Target: "acme/sliding", Lifetime: "1h"},
 			{Permission: "github:read", Target: "acme/never", Lifetime: "never"},
@@ -140,7 +139,10 @@ func TestTimingSweeperRechecksAllGrantModes(t *testing.T) {
 		sleepUntil(t, start.Add(c.sweeperInterval))
 		// Read the state directly so the test cannot pass via a request path.
 		c.mu.RLock()
-		n := len(c.sessionsByID[r.SessionID].grants)
+		n := 0
+		if slot := c.sessionsByID[r.SessionID]; slot != nil {
+			n = len(slot.grants)
+		}
 		c.mu.RUnlock()
 		if n != 0 {
 			t.Fatalf("sweeper retained %d grants after policy removal", n)
@@ -148,105 +150,9 @@ func TestTimingSweeperRechecksAllGrantModes(t *testing.T) {
 	})
 }
 
-func TestTimingTokenStaysBoundThroughPairExpansionAndReapproval(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		logged := new(lockedLogBuffer)
-		mgr, err := NewUnlocked(testConfig(), auditlog.New(logged, 50), WithGitHubRepoResolver(githubrepo.Resolve))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer mgr.Close()
-		ctx := t.Context()
-		const dest = "https://api.openai.com"
-		hard := false
-		secret := PairInput{Permission: "token:use", Target: dest, Lifetime: "1m", Refresh: &hard}
-		request := func(key string, pairs ...PairInput) *RequestAccessResult {
-			t.Helper()
-			r, err := mgr.RequestAccess(ctx, RequestAccessInput{SessionKey: key, Pairs: pairs})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if r.RequestID == "" {
-				t.Fatalf("expected approval: %+v", r)
-			}
-			approveRequest(t, mgr, r.RequestID)
-			return r
-		}
-		status := func(r *RequestAccessResult, key string) *AccessStatusResult {
-			t.Helper()
-			out, err := mgr.AccessStatus(ctx, AccessStatusInput{SessionKey: key, RequestID: r.RequestID})
-			if err != nil || out.Status != RequestApproved {
-				t.Fatalf("AccessStatus = %+v, %v", out, err)
-			}
-			return out
-		}
-
-		r := request("", secret)
-		initial := status(r, r.SessionKey)
-		if len(initial.Tokens) != 1 {
-			t.Fatalf("issued %d tokens, want one", len(initial.Tokens))
-		}
-		token := initial.Tokens[0].Token
-		expanded := request(r.SessionKey, PairInput{Permission: "github:read", Target: "acme/infra", Lifetime: "never"})
-		if expanded.SessionID != r.SessionID || expanded.SessionKey != "" {
-			t.Fatal("expansion unexpectedly created a new session")
-		}
-
-		time.Sleep(time.Minute)
-		if _, err := mgr.AuthorizeToken(ctx, token, dest); !errors.Is(err, ErrAccessDenied) {
-			t.Fatalf("dormant token: %v", err)
-		}
-		reapproved := request(r.SessionKey, secret)
-		if out := status(reapproved, r.SessionKey); len(out.Tokens) != 0 {
-			t.Fatal("reapproval disclosed a replacement token")
-		}
-		if _, err := mgr.AuthorizeToken(ctx, token, dest); err != nil {
-			t.Fatalf("the old token failed after reapproval: %v", err)
-		}
-
-		secret.Lifetime = "never"
-		upgraded := request(r.SessionKey, secret)
-		auth, err := mgr.AuthorizeToken(ctx, token, dest)
-		if err != nil || !auth.ExpiresAt.IsZero() {
-			t.Fatalf("upgraded token before polling: %+v, %v", auth, err)
-		}
-		if out := status(upgraded, r.SessionKey); len(out.Tokens) != 0 || !out.ExpiresAt.IsZero() {
-			t.Fatalf("never approval reported tokens=%d expiry=%v", len(out.Tokens), out.ExpiresAt)
-		}
-		covered, err := mgr.RequestAccess(ctx, RequestAccessInput{
-			SessionKey: r.SessionKey, Pairs: []PairInput{{Permission: "token:use", Target: dest, Lifetime: "7d"}},
-		})
-		if err != nil || !covered.AlreadyGranted || covered.Lifetime != "never" {
-			t.Fatalf("never grant did not cover sliding finite request: %+v, %v", covered, err)
-		}
-		time.Sleep(time.Minute)
-		if err := mgr.RevokeGrant(ctx, r.SessionID, auth.GrantID, "approver-1", nil); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := mgr.AuthorizeToken(ctx, token, dest); !errors.Is(err, ErrInvalidToken) {
-			t.Fatalf("revoked token: %v", err)
-		}
-		if !strings.Contains(logged.String(), `"lifetime":"never"`) {
-			t.Fatal("audit log omitted the never lifetime")
-		}
-	})
-}
-
-func TestStableTokenSelectsSameGrantAcrossOverlappingNeverApprovals(t *testing.T) {
-	now := time.Now()
-	first := &grantState{id: "first", approvedAt: now, ctx: t.Context()}
-	latest := &grantState{id: "latest", approvedAt: now.Add(time.Second), ctx: t.Context()}
-	record := &tokenRecord{backing: map[string]*grantState{first.id: first, latest.id: latest}}
-	core := new(memoryCore)
-	for range 100 {
-		if got := core.bestTokenGrantLocked(record, latest.approvedAt); got != latest {
-			t.Fatalf("overlapping never approvals selected %s, want %s", got.id, latest.id)
-		}
-	}
-}
 func TestShadowedSlidingGrantRecordsEveryAuthorizedUse(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		mgr, err := NewUnlocked(testConfig(), auditlog.New(new(bytes.Buffer), 50), WithGitHubRepoResolver(githubrepo.Resolve))
+		mgr, err := newTestManager(t, testConfig(), auditlog.New(new(bytes.Buffer), 50), WithGitHubRepoResolver(githubrepo.Resolve))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -254,18 +160,15 @@ func TestShadowedSlidingGrantRecordsEveryAuthorizedUse(t *testing.T) {
 		ctx := t.Context()
 		const dest = "https://api.openai.com"
 		yes, no := true, false
-		r, err := mgr.RequestAccess(ctx, RequestAccessInput{Pairs: []PairInput{{Permission: "token:use", Target: dest, Lifetime: "2m", Refresh: &yes}}})
+		identity := newTestIdentity(t, mgr)
+		r, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: "token:use", Target: dest, Lifetime: "2m", Refresh: &yes}}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		approveRequest(t, mgr, r.RequestID)
-		st, err := mgr.AccessStatus(ctx, AccessStatusInput{SessionKey: r.SessionKey, RequestID: r.RequestID})
-		if err != nil || len(st.Tokens) != 1 {
-			t.Fatal(st, err)
-		}
-		tok := st.Tokens[0].Token
+		pair := concPair(t, "token:use", "openai@"+dest)
 		time.Sleep(30 * time.Second)
-		r2, err := mgr.RequestAccess(ctx, RequestAccessInput{SessionKey: r.SessionKey, Pairs: []PairInput{{Permission: "token:use", Target: dest, Lifetime: "10m", Refresh: &no}}})
+		r2, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{{Permission: "token:use", Target: dest, Lifetime: "10m", Refresh: &no}}})
 		if err != nil || r2.RequestID == "" {
 			t.Fatal(r2, err)
 		}
@@ -273,7 +176,7 @@ func TestShadowedSlidingGrantRecordsEveryAuthorizedUse(t *testing.T) {
 		start := time.Now()
 		// Use the token every 30s for 11 minutes.
 		for i := 0; i < 22; i++ {
-			if _, err := mgr.AuthorizeToken(ctx, tok, dest); err != nil {
+			if _, err := mgr.Authorize(ctx, identity, pair); err != nil {
 				t.Fatalf("use at +%v after fixed approval failed: %v (sliding 2m grant was used every 30s)", time.Since(start), err)
 			}
 			time.Sleep(30 * time.Second)
@@ -288,26 +191,23 @@ func TestTimingUseRacesExpiryCallback(t *testing.T) {
 		ctx := t.Context()
 		const dest = "https://api.openai.com"
 		for _, offset := range []time.Duration{-time.Nanosecond, 0} {
-			r, err := mgr.RequestAccess(ctx, RequestAccessInput{Pairs: []PairInput{
+			identity := newTestIdentity(t, mgr)
+			r, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{
 				{Permission: "token:use", Target: dest, Lifetime: "1m"},
 			}})
 			if err != nil {
 				t.Fatal(err)
 			}
 			approved := approveRequest(t, mgr, r.RequestID)
-			st, err := mgr.AccessStatus(ctx, AccessStatusInput{SessionKey: r.SessionKey, RequestID: r.RequestID})
-			if err != nil || len(st.Tokens) != 1 {
-				t.Fatalf("issue token: %v", err)
-			}
-			token := st.Tokens[0].Token
-			passive, err := mgr.AuthorizeToken(WithoutGrantActivity(ctx), token, dest)
+			pair := concPair(t, "token:use", "openai@"+dest)
+			passive, err := mgr.Authorize(WithoutGrantActivity(ctx), identity, pair)
 			if err != nil {
 				t.Fatal(err)
 			}
 			result := make(chan error, 1)
 			go func() {
 				time.Sleep(time.Until(approved.ExpiresAt.Add(offset)))
-				_, err := mgr.AuthorizeToken(ctx, token, dest)
+				_, err := mgr.Authorize(ctx, identity, pair)
 				result <- err
 			}()
 			sleepUntil(t, approved.ExpiresAt)
@@ -337,17 +237,18 @@ func TestCoveredRequestAndCertificateDoNotKeepUnusedPairAlive(t *testing.T) {
 		ctx := t.Context()
 		box := PairInput{Permission: "ssh:box1:agent", Target: "box1", Lifetime: "1m"}
 		repo := PairInput{Permission: "github:read", Target: "acme/infra", Lifetime: "1m"}
-		r, err := mgr.RequestAccess(ctx, RequestAccessInput{Pairs: []PairInput{box, repo}})
+		identity := newTestIdentity(t, mgr)
+		r, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{box, repo}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		approved := approveRequest(t, mgr, r.RequestID)
 		time.Sleep(45 * time.Second)
-		covered, err := mgr.RequestAccess(ctx, RequestAccessInput{SessionKey: r.SessionKey, Pairs: []PairInput{repo}})
+		covered, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity, Pairs: []PairInput{repo}})
 		if err != nil || !covered.AlreadyGranted {
 			t.Fatalf("covered request: %+v, %v", covered, err)
 		}
-		if _, err := mgr.IssueSSHCertificate(ctx, "", r.SessionKey, userKey); err != nil {
+		if _, err := mgr.IssueSSHCertificate(ctx, identity, userKey); err != nil {
 			t.Fatal(err)
 		}
 		pair, err := grants.ParsePair(box.Permission, box.Target, nil)
@@ -359,74 +260,9 @@ func TestCoveredRequestAndCertificateDoNotKeepUnusedPairAlive(t *testing.T) {
 			t.Fatalf("box activity: %+v, %v", boxUse, err)
 		}
 		sleepUntil(t, approved.ExpiresAt)
-		live, err := mgr.Capabilities(ctx, "", r.SessionKey)
+		live, err := mgr.Capabilities(ctx, identity)
 		if err != nil || len(live.LiveGrants) != 1 || live.LiveGrants[0].Pairs[0] != pair {
 			t.Fatalf("live grants after unused repo expired: %+v, %v", live, err)
 		}
 	})
-}
-
-func TestNeverSessionCapAndTokenRotation(t *testing.T) {
-	cfg := testConfig()
-	cfg.Clients = map[string]config.ClientConfig{
-		"agent": {TokenHash: config.HashClientToken("gwc_agent"), MaxSessions: 1},
-		"other": {TokenHash: config.HashClientToken("gwc_other"), MaxSessions: 1},
-	}
-	cfg.Access["secrets"] = &config.AccessEntry{None: true}
-	mgr := newTimingManager(t, cfg)
-	defer mgr.Close()
-	ctx := t.Context()
-	const dest = "https://api.openai.com"
-	pair := PairInput{Permission: "token:use", Target: dest, Lifetime: "never"}
-	input := RequestAccessInput{Client: "agent", Pairs: []PairInput{pair}}
-	r, err := mgr.RequestAccess(ctx, input)
-	if err != nil || len(r.Tokens) != 1 {
-		t.Fatalf("first never session: %+v, %v", r, err)
-	}
-	if _, err := mgr.RequestAccess(ctx, input); err == nil || !strings.Contains(err.Error(), "session limit reached") {
-		t.Fatalf("session limit error = %v", err)
-	}
-	input.SessionKey = r.SessionKey
-	covered, err := mgr.RequestAccess(ctx, input)
-	if err != nil || !covered.AlreadyGranted || len(covered.ReusedTokens) != 1 || covered.ReusedTokens[0].Token != "" {
-		t.Fatalf("covered token reuse: %+v, %v", covered, err)
-	}
-	if _, err := mgr.RotateToken("other", "", r.SessionKey, pair); !errors.Is(err, ErrInvalidSession) {
-		t.Fatalf("cross-client rotation: %v", err)
-	}
-	rotated, err := mgr.RotateToken("agent", "", r.SessionKey, pair)
-	if err != nil || rotated.Token == "" || rotated.Token == r.Tokens[0].Token {
-		t.Fatalf("token rotation did not issue a replacement: %v", err)
-	}
-	if _, err := mgr.AuthorizeToken(ctx, r.Tokens[0].Token, dest); !errors.Is(err, ErrInvalidToken) {
-		t.Fatalf("old token: %v", err)
-	}
-	if _, err := mgr.AuthorizeToken(ctx, rotated.Token, dest); err != nil {
-		t.Fatal(err)
-	}
-	if err := mgr.RevokeSession(ctx, r.SessionID, "approver-1", nil); err != nil {
-		t.Fatal(err)
-	}
-	input.SessionKey = ""
-	if _, err := mgr.RequestAccess(ctx, input); err != nil {
-		t.Fatalf("session cap did not free the revoked session: %v", err)
-	}
-}
-
-// lockedLogBuffer lets a test read audit output while the sweeper logs.
-type lockedLogBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *lockedLogBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *lockedLogBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
 }

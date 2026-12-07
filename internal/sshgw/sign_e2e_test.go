@@ -1,7 +1,6 @@
 package sshgw_test
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto"
@@ -13,7 +12,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/pem"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -26,190 +24,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/docs"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
-	"github.com/rot256/agent-oidc-gateway/internal/mcpserver"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/statuspage"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
-
-func systemSSHSupportsMLKEM() bool {
-	out, err := exec.Command("ssh", "-Q", "kex").Output()
-	if err != nil {
-		return false
-	}
-	for line := range strings.SplitSeq(string(out), "\n") {
-		if strings.TrimSpace(line) == ssh.KeyExchangeMLKEM768X25519 {
-			return true
-		}
-	}
-	return false
-}
-
-// TestSSHHelperProcess acts as an ML-KEM-capable SSH client subprocess for
-// `git commit -S` tests on hosts whose system `ssh` binary predates OpenSSH 9.9.
-func TestSSHHelperProcess(t *testing.T) {
-	if os.Getenv("GW_TEST_SSH_HELPER") != "1" {
-		return
-	}
-	args := os.Args
-	idx := -1
-	for i, a := range args {
-		if a == "--" {
-			idx = i + 1
-			break
-		}
-	}
-	if idx < 0 || idx >= len(args) {
-		fmt.Fprintln(os.Stderr, "ssh helper: missing arguments after --")
-		os.Exit(2)
-	}
-	os.Exit(runSSHHelper(args[idx:]))
-}
-
-func runSSHHelper(args []string) int {
-	var cfgPath string
-	var pos []string
-	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "-F":
-			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, "ssh helper: -F requires argument")
-				return 2
-			}
-			cfgPath = args[i+1]
-			i++
-		case "-T":
-			// ignore
-		default:
-			if strings.HasPrefix(args[i], "-") {
-				continue
-			}
-			pos = append(pos, args[i])
-		}
-	}
-	if cfgPath == "" || len(pos) < 2 {
-		fmt.Fprintf(os.Stderr, "ssh helper: invalid args %v\n", args)
-		return 2
-	}
-	userHost := pos[0]
-	cmdStr := strings.Join(pos[1:], " ")
-	userName, _, ok := strings.Cut(userHost, "@")
-	if !ok || userName == "" {
-		fmt.Fprintf(os.Stderr, "ssh helper: missing user in %q\n", userHost)
-		return 2
-	}
-
-	opts, err := parseSimpleSSHConfig(cfgPath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "ssh helper: parse config: %v\n", err)
-		return 2
-	}
-	addr := net.JoinHostPort(opts["hostname"], opts["port"])
-
-	privBytes, err := os.ReadFile(opts["identityfile"])
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "ssh helper: read identity: %v\n", err)
-		return 2
-	}
-	keySigner, err := ssh.ParsePrivateKey(privBytes)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "ssh helper: parse identity: %v\n", err)
-		return 2
-	}
-	certBytes, err := os.ReadFile(opts["certificatefile"])
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "ssh helper: read cert: %v\n", err)
-		return 2
-	}
-	certPub, _, _, _, err := ssh.ParseAuthorizedKey(certBytes)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "ssh helper: parse cert: %v\n", err)
-		return 2
-	}
-	certSigner, err := ssh.NewCertSigner(certPub.(*ssh.Certificate), keySigner)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "ssh helper: NewCertSigner: %v\n", err)
-		return 2
-	}
-
-	khBytes, err := os.ReadFile(opts["userknownhostsfile"])
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "ssh helper: read known_hosts: %v\n", err)
-		return 2
-	}
-	_, _, hostPub, _, _, err := ssh.ParseKnownHosts(khBytes)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "ssh helper: parse known_hosts: %v\n", err)
-		return 2
-	}
-
-	client, err := ssh.Dial("tcp", addr, &ssh.ClientConfig{
-		Config:          ssh.Config{KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519}},
-		User:            userName,
-		Auth:            []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
-		HostKeyCallback: ssh.FixedHostKey(hostPub),
-		Timeout:         10 * time.Second,
-	})
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "ssh helper: dial: %v\n", err)
-		return 255
-	}
-	defer client.Close()
-
-	sess, err := client.NewSession()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "ssh helper: session: %v\n", err)
-		return 255
-	}
-	defer sess.Close()
-	sess.Stdin = os.Stdin
-	sess.Stdout = os.Stdout
-	sess.Stderr = os.Stderr
-
-	if err := sess.Run(cmdStr); err != nil {
-		var exitErr *ssh.ExitError
-		if errors.As(err, &exitErr) {
-			return exitErr.ExitStatus()
-		}
-		fmt.Fprintf(os.Stderr, "ssh helper: run: %v\n", err)
-		return 1
-	}
-	return 0
-}
-
-func parseSimpleSSHConfig(path string) (map[string]string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	out := make(map[string]string)
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			continue
-		}
-		key := strings.ToLower(fields[0])
-		val := strings.TrimSpace(strings.TrimPrefix(line, fields[0]))
-		out[key] = val
-	}
-	return out, sc.Err()
-}
 
 var ownerTestRSA = sync.OnceValues(func() (*rsa.PrivateKey, error) {
 	return rsa.GenerateKey(rand.Reader, 3072)
@@ -246,7 +72,7 @@ func TestSSHCommitSigningEndToEnd(t *testing.T) {
 
 func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 	t.Helper()
-	gwHostPrivPEM, gwHostPubAuth := generateEd25519KeyPair(t)
+	gwHostPrivPEM, _ := generateEd25519KeyPair(t)
 	gwCAPrivPEM, _ := generateEd25519KeyPair(t)
 	ownerBlock, err := ssh.MarshalPrivateKey(ownerKey, "")
 	if err != nil {
@@ -294,8 +120,7 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 			"github-read":              {Principals: []string{"user:approver-1"}},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access:      config.Duration(12 * time.Hour),
-			SessionIdle: config.Duration(30 * time.Minute),
+			Access: config.Duration(12 * time.Hour),
 		},
 		Signing: sshpolicy.SigningConfig{
 			Key: ownerSignPrivPEM,
@@ -306,16 +131,11 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 		LoadedAt: time.Now().UTC(),
 	}
 
-	svc, err := credservice.NewUnlocked(cfg, log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
+	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatalf("NewUnlocked: %v", err)
 	}
 	defer svc.Close()
-
-	mcpMux := http.NewServeMux()
-	mcpMux.Handle("/mcp", mcpserver.NewHTTPHandler(svc, log))
-	mcpTS := httptest.NewServer(mcpMux)
-	defer mcpTS.Close()
 
 	statusTS := httptest.NewServer(statuspage.NewHandler(svc, uiAuth, log, "gw1"))
 	defer statusTS.Close()
@@ -332,7 +152,7 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 		t.Fatalf("listen ssh: %v", err)
 	}
 	sshAddr := sshLn.Addr().String()
-	_, sshPort, err := net.SplitHostPort(sshAddr)
+	_, _, err = net.SplitHostPort(sshAddr)
 	if err != nil {
 		t.Fatalf("split ssh addr: %v", err)
 	}
@@ -342,37 +162,6 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	mcpHTTP := &http.Client{
-		Transport: bearerRT{base: mcpTS.Client().Transport, token: "gwc_sshgw_sign_e2e_token_0123456789abcdef"},
-	}
-	mcpClient := mcp.NewClient(&mcp.Implementation{Name: "test-agent", Version: "1.0.0"}, nil)
-	mcpSession, err := mcpClient.Connect(ctx, &mcp.StreamableClientTransport{
-		Endpoint:             mcpTS.URL + "/mcp",
-		HTTPClient:           mcpHTTP,
-		DisableStandaloneSSE: true,
-	}, nil)
-	if err != nil {
-		t.Fatalf("MCP Connect: %v", err)
-	}
-	defer mcpSession.Close()
-
-	// 0. capabilities() returns the owner's signing public key and never the private key.
-	capRes, err := mcpSession.CallTool(ctx, &mcp.CallToolParams{
-		Name:      "capabilities",
-		Arguments: map[string]any{},
-	})
-	if err != nil || capRes.IsError {
-		t.Fatalf("capabilities failed: err=%v res=%+v", err, capRes)
-	}
-	capOut := decodeStructured[mcpserver.CapabilitiesOutput](t, capRes)
-	if capOut.SigningPublicKey != ownerSignPubAuth {
-		t.Fatalf("capabilities signing_public_key = %q, want %q", capOut.SigningPublicKey, ownerSignPubAuth)
-	}
-	capText := capRes.Content[0].(*mcp.TextContent).Text
-	if !strings.Contains(capText, ownerSignPubAuth) || strings.Contains(capText, "BEGIN OPENSSH PRIVATE KEY") {
-		t.Fatalf("unexpected capabilities text:\n%s", capText)
-	}
-
 	// Sign in to statuspage UI for real approval handler flow.
 	httpClient := &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -380,24 +169,17 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 	uiCookie := signInStatusUI(t, httpClient, statusTS.URL, uiAuth)
 
 	// Helper to issue a session cert for an agent key.
-	issueCert := func(sessionKey string) (privPEM string, certStr string, signer ssh.Signer) {
+	issueCert := func(identity credservice.Identity) (privPEM string, certStr string, signer ssh.Signer) {
 		t.Helper()
 		agentPrivPEM, agentPubAuth := generateEd25519KeyPair(t)
 		agentSigner, err := ssh.ParsePrivateKey([]byte(agentPrivPEM))
 		if err != nil {
 			t.Fatal(err)
 		}
-		certRes, err := mcpSession.CallTool(ctx, &mcp.CallToolParams{
-			Name: "ssh_certificate",
-			Arguments: map[string]any{
-				"session_key": sessionKey,
-				"public_key":  agentPubAuth,
-			},
-		})
-		if err != nil || certRes.IsError {
-			t.Fatalf("ssh_certificate failed: err=%v res=%+v", err, certRes)
+		certOut, err := svc.IssueSSHCertificate(ctx, identity, agentPubAuth)
+		if err != nil {
+			t.Fatal(err)
 		}
-		certOut := decodeStructured[sshpolicy.SSHCertificateOutput](t, certRes)
 		parsedPub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(certOut.Certificate))
 		if err != nil {
 			t.Fatalf("parse cert: %v", err)
@@ -421,21 +203,15 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 
 	// 1. Session without sign:commit grant (only github:read) must be refused at sign@.
 	t.Run("without_sign_grant_refused", func(t *testing.T) {
-		reqNoSign, err := mcpSession.CallTool(ctx, &mcp.CallToolParams{
-			Name: "request_access",
-			Arguments: map[string]any{
-				"pairs": []map[string]any{
-					{"permission": "github:read", "target": "acme/infra"},
-				},
-			},
-		})
-		if err != nil || reqNoSign.IsError {
-			t.Fatalf("request_access github:read: err=%v res=%+v", err, reqNoSign)
+		identity := newEnrolledIdentity(t, svc)
+		outNoSign, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: []credservice.PairInput{
+			{Permission: "github:read", Target: "acme/widgets"},
+		}})
+		if err != nil {
+			t.Fatal(err)
 		}
-		outNoSign := decodeStructured[mcpserver.RequestAccessOutput](t, reqNoSign)
 		approveViaStatusUI(t, httpClient, statusTS.URL, uiCookie, outNoSign.RequestID)
-
-		_, _, noSignCert := issueCert(outNoSign.SessionKey)
+		_, _, noSignCert := issueCert(identity)
 		if c, err := dialSign(noSignCert); err == nil {
 			_ = c.Close()
 			t.Fatalf("expected sign@ without sign:commit grant to be refused")
@@ -443,36 +219,13 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 	})
 
 	// 2. Request sign:commit -> approve via statuspage -> ssh_certificate -> sign payload -> ssh-keygen -Y verify.
-	reqRes, err := mcpSession.CallTool(ctx, &mcp.CallToolParams{
-		Name: "request_access",
-		Arguments: map[string]any{
-			"pairs": []map[string]any{
-				{"permission": "sign:commit", "target": ""},
-			},
-		},
-	})
-	if err != nil || reqRes.IsError {
-		t.Fatalf("request_access sign:commit failed: err=%v res=%+v", err, reqRes)
+	identity := newEnrolledIdentity(t, svc)
+	reqOut, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: []credservice.PairInput{{Permission: "sign:commit"}}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	reqOut := decodeStructured[mcpserver.RequestAccessOutput](t, reqRes)
 	approveViaStatusUI(t, httpClient, statusTS.URL, uiCookie, reqOut.RequestID)
-
-	stRes, err := mcpSession.CallTool(ctx, &mcp.CallToolParams{
-		Name: "access_status",
-		Arguments: map[string]any{
-			"session_key": reqOut.SessionKey,
-			"request":     reqOut.RequestID,
-		},
-	})
-	if err != nil || stRes.IsError {
-		t.Fatalf("access_status failed: err=%v res=%+v", err, stRes)
-	}
-	if got := decodeStructured[mcpserver.AccessStatusOutput](t, stRes).Status; got != "approved" {
-		t.Fatalf("access_status = %q, want approved", got)
-	}
-
-	agentPrivPEM, agentCertStr, certSigner := issueCert(reqOut.SessionKey)
-
+	_, _, certSigner := issueCert(identity)
 	client, err := dialSign(certSigner)
 	if err != nil {
 		t.Fatalf("ssh.Dial sign@ failed: %v", err)
@@ -539,174 +292,6 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 		out, err := sess.Output("sign")
 		if err == nil || len(out) != 0 {
 			t.Fatalf("wrong committer: stdout length = %d, err = %v", len(out), err)
-		}
-	})
-
-	// 3. Real `git commit -S` using scripts/gw-ssh-sign and `git verify-commit`.
-	t.Run("git_commit_and_verify_with_wrapper", func(t *testing.T) {
-		wrapperPath, err := filepath.Abs(filepath.Join("..", "..", "scripts", "gw-ssh-sign"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		wrapperBytes, err := os.ReadFile(wrapperPath)
-		if err != nil {
-			t.Fatalf("read scripts/gw-ssh-sign: %v", err)
-		}
-		setupDoc, err := docs.Topic("setup")
-		if err != nil {
-			t.Fatalf("docs setup: %v", err)
-		}
-		if !strings.Contains(setupDoc, strings.TrimSpace(string(wrapperBytes))) {
-			t.Fatalf("docs setup.md wrapper script diverged from scripts/gw-ssh-sign")
-		}
-
-		agentKeyFile := filepath.Join(tmpDir, "id_ed25519")
-		agentCertFile := filepath.Join(tmpDir, "id_ed25519-cert.pub")
-		knownHostsFile := filepath.Join(tmpDir, "known_hosts")
-		sshConfigFile := filepath.Join(tmpDir, "ssh_config")
-		if err := os.WriteFile(agentKeyFile, []byte(agentPrivPEM), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(agentCertFile, []byte(agentCertStr+"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		knownHostsLine := fmt.Sprintf("[127.0.0.1]:%s %s\ngateway.internal %s\n", sshPort, gwHostPubAuth, gwHostPubAuth)
-		if err := os.WriteFile(knownHostsFile, []byte(knownHostsLine), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		sshConf := fmt.Sprintf(`Host gateway.internal
-  HostName 127.0.0.1
-  Port %s
-  KexAlgorithms mlkem768x25519-sha256
-  IdentityFile %s
-  CertificateFile %s
-  IdentitiesOnly yes
-  UserKnownHostsFile %s
-  StrictHostKeyChecking yes
-  BatchMode yes
-`, sshPort, agentKeyFile, agentCertFile, knownHostsFile)
-		if err := os.WriteFile(sshConfigFile, []byte(sshConf), 0o600); err != nil {
-			t.Fatal(err)
-		}
-
-		var gitSSHCmd string
-		var extraEnv []string
-		testBin, err := os.Executable()
-		if err != nil {
-			t.Fatal(err)
-		}
-		helperSSHCmd := fmt.Sprintf("%q -test.run=^TestSSHHelperProcess$ -- -F %q", testBin, sshConfigFile)
-		usedSystemSSH := systemSSHSupportsMLKEM()
-		if usedSystemSSH {
-			t.Logf("using real system ssh binary with mlkem768x25519-sha256")
-			gitSSHCmd = fmt.Sprintf("ssh -F %q", sshConfigFile)
-		} else {
-			t.Logf("system ssh lacks mlkem768x25519-sha256; using in-process Go ML-KEM ssh helper")
-			gitSSHCmd = helperSSHCmd
-			extraEnv = append(extraEnv, "GW_TEST_SSH_HELPER=1")
-		}
-
-		repoDir := filepath.Join(tmpDir, "repo")
-		runGit := func(args ...string) string {
-			t.Helper()
-			cmd := exec.Command("git", args...)
-			cmd.Dir = repoDir
-			cmd.Env = append(os.Environ(),
-				"GIT_SSH_COMMAND="+gitSSHCmd,
-				"GIT_CONFIG_NOSYSTEM=1",
-				"GIT_AUTHOR_NAME=Alice Example", "GIT_AUTHOR_EMAIL=alice@example.com",
-				"GIT_COMMITTER_NAME=Alice Example", "GIT_COMMITTER_EMAIL=alice@example.com",
-				"HOME="+tmpDir,
-			)
-			cmd.Env = append(cmd.Env, extraEnv...)
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
-			}
-			return string(out)
-		}
-
-		if err := os.MkdirAll(repoDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		runGit("init", "-q")
-		runGit("config", "user.name", "Alice Example")
-		runGit("config", "user.email", "alice@example.com")
-		runGit("config", "gpg.format", "ssh")
-		runGit("config", "gpg.ssh.program", wrapperPath)
-		runGit("config", "gpg.ssh.allowedSignersFile", allowedSigners)
-		runGit("config", "commit.gpgSign", "true")
-
-		// Case A: user.signingkey set to literal public key (`key::...`, git passes -U).
-		runGit("config", "user.signingkey", "key::"+ownerSignPubAuth)
-		if err := os.WriteFile(filepath.Join(repoDir, "hello.txt"), []byte("hello\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		runGit("add", "hello.txt")
-		runGit("commit", "-S", "-m", "feat: signed commit via key literal")
-		verifyOut := runGit("verify-commit", "HEAD")
-		if !strings.Contains(verifyOut, `Good "git" signature for alice@example.com`) {
-			t.Fatalf("unexpected verify-commit output:\n%s", verifyOut)
-		}
-
-		// Case B: user.signingkey set to public key file path (git omits -U).
-		ownerPubFile := filepath.Join(tmpDir, "owner_signing.pub")
-		if err := os.WriteFile(ownerPubFile, []byte(ownerSignPubAuth+"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		runGit("config", "user.signingkey", ownerPubFile)
-		if err := os.WriteFile(filepath.Join(repoDir, "hello.txt"), []byte("hello 2\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		runGit("add", "hello.txt")
-		runGit("commit", "-S", "-m", "feat: signed commit via key file")
-		verifyOut2 := runGit("verify-commit", "HEAD")
-		if !strings.Contains(verifyOut2, `Good "git" signature for alice@example.com`) {
-			t.Fatalf("unexpected verify-commit output (key file):\n%s", verifyOut2)
-		}
-
-		// Also exercise the Go ML-KEM helper fallback path when system ssh was used.
-		if usedSystemSSH {
-			gitSSHCmd = helperSSHCmd
-			extraEnv = []string{"GW_TEST_SSH_HELPER=1"}
-			if err := os.WriteFile(filepath.Join(repoDir, "hello.txt"), []byte("hello 3\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			runGit("add", "hello.txt")
-			runGit("commit", "-S", "-m", "feat: signed commit via helper fallback")
-			verifyOut3 := runGit("verify-commit", "HEAD")
-			if !strings.Contains(verifyOut3, `Good "git" signature for alice@example.com`) {
-				t.Fatalf("unexpected verify-commit output (helper):\n%s", verifyOut3)
-			}
-		}
-
-		// Git uses a different signature header for SHA-256 commits. Its
-		// signing payload still has no signature header and uses 64-hex IDs.
-		repoDir = filepath.Join(tmpDir, "repo-sha256")
-		if err := os.Mkdir(repoDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		runGit("init", "-q", "--object-format=sha256")
-		runGit("config", "gpg.format", "ssh")
-		runGit("config", "gpg.ssh.program", wrapperPath)
-		runGit("config", "gpg.ssh.allowedSignersFile", allowedSigners)
-		runGit("config", "user.signingkey", ownerPubFile)
-		runGit("commit", "-S", "--allow-empty", "-m", "signed SHA-256 commit")
-		sha256VerifyOut := runGit("verify-commit", "HEAD")
-		if !strings.Contains(sha256VerifyOut, `Good "git" signature for alice@example.com`) {
-			t.Fatalf("unexpected SHA-256 verify-commit output:\n%s", sha256VerifyOut)
-		}
-
-		// Wrapper argument validation: non-git namespace and missing payload rejected.
-		dummyFile := filepath.Join(tmpDir, "dummy")
-		if err := os.WriteFile(dummyFile, []byte("abc"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if out, err := exec.Command(wrapperPath, "-Y", "sign", "-n", "file", "-f", ownerPubFile, dummyFile).CombinedOutput(); err == nil {
-			t.Fatalf("expected wrapper to reject non-git namespace, output: %s", string(out))
-		}
-		if out, err := exec.Command(wrapperPath, "-Y", "sign", "-n", "git", "-f", ownerPubFile).CombinedOutput(); err == nil {
-			t.Fatalf("expected wrapper to reject missing payload file, output: %s", string(out))
 		}
 	})
 
@@ -878,7 +463,6 @@ func testSSHCommitSigningEndToEnd(t *testing.T, ownerKey crypto.Signer) {
 		ownerSignPrivPEM,
 		gwHostPrivPEM,
 		gwCAPrivPEM,
-		reqOut.SessionKey,
 	} {
 		if strings.Contains(logs, secret) {
 			t.Errorf("audit log leaked sensitive content")
@@ -918,14 +502,13 @@ func TestSSHSignRefusedWithoutSigningKeyConfigured(t *testing.T) {
 			"sign-auto": {None: true},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access:      config.Duration(time.Hour),
-			SessionIdle: config.Duration(5 * time.Minute),
+			Access: config.Duration(time.Hour),
 		},
 		// Signing.Key intentionally empty.
 		LoadedAt: time.Now().UTC(),
 	}
 
-	svc, err := credservice.NewUnlocked(cfg, log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
+	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -946,7 +529,8 @@ func TestSSHSignRefusedWithoutSigningKeyConfigured(t *testing.T) {
 	defer sshSrv.Close()
 
 	ctx := context.Background()
-	reqRes, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
+	identity := newEnrolledIdentity(t, svc)
+	reqRes, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity,
 		Pairs: []credservice.PairInput{{Permission: "sign:commit"}},
 	})
 	if err != nil || !reqRes.GrantedImmediately {
@@ -955,7 +539,7 @@ func TestSSHSignRefusedWithoutSigningKeyConfigured(t *testing.T) {
 
 	agentPrivPEM, agentPubAuth := generateEd25519KeyPair(t)
 	agentSigner, _ := ssh.ParsePrivateKey([]byte(agentPrivPEM))
-	certRes, err := svc.IssueSSHCertificate(ctx, "", reqRes.SessionKey, agentPubAuth)
+	certRes, err := svc.IssueSSHCertificate(ctx, identity, agentPubAuth)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1013,8 +597,7 @@ func TestSSHSignClosesAndRefusesOnGrantExpiry(t *testing.T) {
 			"sign-auto": {None: true},
 		},
 		Lifetimes: config.LifetimesConfig{
-			Access:      config.Duration(400 * time.Millisecond),
-			SessionIdle: config.Duration(5 * time.Minute),
+			Access: config.Duration(400 * time.Millisecond),
 		},
 		Signing: sshpolicy.SigningConfig{
 			Key: ownerSignPrivPEM,
@@ -1022,7 +605,7 @@ func TestSSHSignClosesAndRefusesOnGrantExpiry(t *testing.T) {
 		LoadedAt: time.Now().UTC(),
 	}
 
-	svc, err := credservice.NewUnlocked(cfg, log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
+	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1044,7 +627,8 @@ func TestSSHSignClosesAndRefusesOnGrantExpiry(t *testing.T) {
 	defer sshSrv.Close()
 
 	ctx := context.Background()
-	reqRes, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{
+	identity := newEnrolledIdentity(t, svc)
+	reqRes, err := svc.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity,
 		Pairs: []credservice.PairInput{{Permission: "sign:commit"}},
 	})
 	if err != nil || !reqRes.GrantedImmediately {
@@ -1053,7 +637,7 @@ func TestSSHSignClosesAndRefusesOnGrantExpiry(t *testing.T) {
 
 	agentPrivPEM, agentPubAuth := generateEd25519KeyPair(t)
 	agentSigner, _ := ssh.ParsePrivateKey([]byte(agentPrivPEM))
-	certRes, err := svc.IssueSSHCertificate(ctx, "", reqRes.SessionKey, agentPubAuth)
+	certRes, err := svc.IssueSSHCertificate(ctx, identity, agentPubAuth)
 	if err != nil {
 		t.Fatal(err)
 	}

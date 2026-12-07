@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
-	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -30,8 +29,9 @@ import (
 	sopsconfig "github.com/getsops/sops/v3/config"
 	"github.com/getsops/sops/v3/keyservice"
 	sopsyaml "github.com/getsops/sops/v3/stores/yaml"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/rot256/age-plugin-sym/sym"
+	"github.com/rot256/agent-oidc-gateway/internal/enroll"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
@@ -155,7 +155,7 @@ func newTestOIDCDiscoveryServer(t *testing.T, codeChallengeMethods []string) *ht
 	return srv
 }
 
-const testMCPClientToken = "gwc_gateway_test_token_0123456789abcdef0123456789"
+const testBootstrapToken = "gwc_gateway_test_token_0123456789abcdef0123456789"
 
 type testBearerRT struct {
 	base  http.RoundTripper
@@ -164,7 +164,7 @@ type testBearerRT struct {
 
 func (t testBearerRT) RoundTrip(r *http.Request) (*http.Response, error) {
 	clone := r.Clone(r.Context())
-	if clone.Header.Get("Authorization") == "" && strings.HasPrefix(clone.URL.Path, "/mcp") {
+	if clone.Header.Get("Authorization") == "" && clone.URL.Path == enroll.RouteEnrollCheck {
 		clone.Header.Set("Authorization", "Bearer "+t.token)
 	}
 	return t.base.RoundTrip(clone)
@@ -233,7 +233,6 @@ access:
   all-github: ["user:approver-1"]
 lifetimes:
   access: 12h
-  session_idle: 60m
 github:
   token: ghp_test
   ssh_key: |
@@ -244,7 +243,9 @@ github:
 signing:
   key: |
     %s
-`, agentCertPath, agentKeyPath, statusCertPath, statusKeyPath, issuerURL, config.HashClientToken(testMCPClientToken), sshIndent, sshIndent))
+`, agentCertPath, agentKeyPath, statusCertPath, statusKeyPath, issuerURL, config.HashClientToken(testBootstrapToken), sshIndent, sshIndent))
+
+	plainYAML = append(plainYAML, enrolled.YAML(enrolled.Namespace(t, time.Now()))...)
 
 	for _, edit := range edits {
 		plainYAML = edit(plainYAML)
@@ -254,7 +255,7 @@ signing:
 
 func encryptGatewayFixture(t *testing.T, plainYAML []byte, groups [][]string, threshold int, symPass map[string]string, encryptedFields ...string) []byte {
 	t.Helper()
-	fields := "^(client_secret|token|ssh_key|value)$"
+	fields := "^(client_secret|token|ssh_key|value|ca_key|ca_cert)$"
 	if len(encryptedFields) > 0 {
 		fields = encryptedFields[0]
 	}
@@ -325,7 +326,7 @@ func newAgentHTTPClient(t *testing.T, caPEM []byte) *http.Client {
 	return &http.Client{
 		Transport: testBearerRT{
 			base:  &http.Transport{TLSClientConfig: tlsCfg},
-			token: testMCPClientToken,
+			token: testBootstrapToken,
 		},
 		Timeout: 5 * time.Second,
 	}
@@ -365,24 +366,7 @@ func TestGatewayStartup_UnlockedEndToEnd(t *testing.T) {
 		t.Fatalf("expected HasUnlock() == false when no interactive unlock key is configured")
 	}
 
-	// Real MCP call over TLS to /mcp must succeed without panicking on nil svc!
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	client := mcp.NewClient(&mcp.Implementation{Name: "e2e-agent", Version: "1.0.0"}, nil)
-	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
-		Endpoint:             "https://" + gw.agentAddr + "/mcp",
-		HTTPClient:           newAgentHTTPClient(t, caPEM),
-		DisableStandaloneSSE: true,
-	}, nil)
-	if err != nil {
-		t.Fatalf("MCP Connect failed: %v", err)
-	}
-	defer session.Close()
-
-	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "capabilities", Arguments: map[string]any{}})
-	if err != nil || res.IsError {
-		t.Fatalf("capabilities over TLS failed: err=%v res=%+v", err, res)
-	}
+	checkEnrollment(t, gw, caPEM, http.StatusOK)
 }
 
 func TestGatewayStartup_LockedThenUnlockEndToEnd(t *testing.T) {
@@ -414,45 +398,7 @@ func TestGatewayStartup_LockedThenUnlockEndToEnd(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	httpClient := newAgentHTTPClient(t, caPEM)
-	defer httpClient.CloseIdleConnections()
-
-	// While locked, /mcp returns 401 for missing or non-gwc_ Authorization headers
-	// and 503 "locked" for Bearer gwc_... without consulting bootstrap config.
-	rawPool := x509.NewCertPool()
-	rawPool.AppendCertsFromPEM(caPEM)
-	rawClient := &http.Client{
-		Transport: &http.Transport{TLSClientConfig: tlsutil.GatewayClientConfig("gateway.internal", rawPool)},
-		Timeout:   5 * time.Second,
-	}
-	defer rawClient.CloseIdleConnections()
-
-	for _, hdr := range []string{"", "Bearer not-gwc"} {
-		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+gw.agentAddr+"/mcp", strings.NewReader(`{}`))
-		if hdr != "" {
-			req.Header.Set("Authorization", hdr)
-		}
-		resp, err := rawClient.Do(req)
-		if err != nil {
-			t.Fatalf("/mcp probe (%q): %v", hdr, err)
-		}
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusUnauthorized {
-			t.Fatalf("/mcp while locked (%q) = %d, want 401", hdr, resp.StatusCode)
-		}
-	}
-
-	reqLocked, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+gw.agentAddr+"/mcp", strings.NewReader(`{}`))
-	reqLocked.Header.Set("Authorization", "Bearer gwc_any_token_while_locked")
-	respLocked, err := rawClient.Do(reqLocked)
-	if err != nil {
-		t.Fatalf("/mcp locked probe: %v", err)
-	}
-	lockedBody, _ := io.ReadAll(respLocked.Body)
-	respLocked.Body.Close()
-	if respLocked.StatusCode != http.StatusServiceUnavailable || strings.TrimSpace(string(lockedBody)) != "locked" {
-		t.Fatalf("/mcp while locked with Bearer gwc_ = (%d, %q), want (503, \"locked\")", respLocked.StatusCode, string(lockedBody))
-	}
+	checkEnrollment(t, gw, caPEM, http.StatusServiceUnavailable)
 
 	// Wrong passphrase keeps the gateway locked.
 	if err := gw.svc.Unlock(ctx, config.UnlockInput{Passphrase: "wrong-passphrase"}); err == nil {
@@ -462,24 +408,10 @@ func TestGatewayStartup_LockedThenUnlockEndToEnd(t *testing.T) {
 		t.Fatalf("gateway should remain locked after wrong passphrase")
 	}
 
-	// Unlock with the right passphrase -> /mcp authenticates against decrypted clients and becomes ready!
 	if err := gw.svc.Unlock(ctx, config.UnlockInput{HasPassphrase: true, Passphrase: passphrase}); err != nil {
 		t.Fatalf("Unlock failed: %v", err)
 	}
-	client := mcp.NewClient(&mcp.Implementation{Name: "e2e-agent", Version: "1.0.0"}, nil)
-	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
-		Endpoint:             "https://" + gw.agentAddr + "/mcp",
-		HTTPClient:           httpClient,
-		DisableStandaloneSSE: true,
-	}, nil)
-	if err != nil {
-		t.Fatalf("MCP Connect after unlock failed: %v", err)
-	}
-	defer session.Close()
-	readyRes, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "capabilities", Arguments: map[string]any{}})
-	if err != nil || readyRes.IsError {
-		t.Fatalf("capabilities after unlock failed: err=%v res=%+v", err, readyRes)
-	}
+	checkEnrollment(t, gw, caPEM, http.StatusOK)
 }
 
 func TestGatewayStartup_EmptyPassphraseUnlockEndToEnd(t *testing.T) {
@@ -515,23 +447,7 @@ func TestGatewayStartup_EmptyPassphraseUnlockEndToEnd(t *testing.T) {
 		t.Fatalf("empty passphrase Unlock failed: %v", err)
 	}
 
-	httpClient := newAgentHTTPClient(t, caPEM)
-	defer httpClient.CloseIdleConnections()
-	client := mcp.NewClient(&mcp.Implementation{Name: "e2e-agent", Version: "1.0.0"}, nil)
-	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
-		Endpoint:             "https://" + gw.agentAddr + "/mcp",
-		HTTPClient:           httpClient,
-		DisableStandaloneSSE: true,
-	}, nil)
-	if err != nil {
-		t.Fatalf("MCP Connect failed: %v", err)
-	}
-	defer session.Close()
-
-	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "capabilities", Arguments: map[string]any{}})
-	if err != nil || res.IsError {
-		t.Fatalf("capabilities after empty-passphrase unlock failed: err=%v res=%+v", err, res)
-	}
+	checkEnrollment(t, gw, caPEM, http.StatusOK)
 }
 
 func TestGatewayStartup_InlineEncryptedListenKeyAndNoKeyLeak(t *testing.T) {
@@ -602,7 +518,6 @@ access:
   all-github: ["user:approver-1"]
 lifetimes:
   access: 12h
-  session_idle: 60m
 github:
   token: ghp_test
   ssh_key: |
@@ -613,7 +528,9 @@ github:
 signing:
   key: |
     %s
-`, agentCertPath, agentKeyIndent, statusCertPath, statusKeyPath, idpSrv.URL, config.HashClientToken(testMCPClientToken), sshIndent, sshIndent))
+`, agentCertPath, agentKeyIndent, statusCertPath, statusKeyPath, idpSrv.URL, config.HashClientToken(testBootstrapToken), sshIndent, sshIndent))
+
+	plainYAML = append(plainYAML, enrolled.YAML(enrolled.Namespace(t, time.Now()))...)
 
 	store := sopsyaml.NewStore(&sopsconfig.YAMLStoreConfig{})
 	branches, err := store.LoadPlainFile(plainYAML)
@@ -628,7 +545,7 @@ signing:
 		Branches: branches,
 		Metadata: sops.Metadata{
 			KeyGroups:      []sops.KeyGroup{{mk}},
-			EncryptedRegex: "^(client_secret|token|ssh_key|key)$",
+			EncryptedRegex: "^(client_secret|token|ssh_key|key|ca_key|ca_cert)$",
 			LastModified:   time.Now().UTC(),
 			Version:        "3.13.3",
 		},
@@ -673,23 +590,7 @@ signing:
 		gw.shutdown(ctx)
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	client := mcp.NewClient(&mcp.Implementation{Name: "e2e-inline", Version: "1.0.0"}, nil)
-	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
-		Endpoint:             "https://" + gw.agentAddr + "/mcp",
-		HTTPClient:           newAgentHTTPClient(t, ca.certPEM),
-		DisableStandaloneSSE: true,
-	}, nil)
-	if err != nil {
-		t.Fatalf("MCP Connect with inline listen.key failed: %v", err)
-	}
-	defer session.Close()
-
-	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "capabilities", Arguments: map[string]any{}})
-	if err != nil || res.IsError {
-		t.Fatalf("capabilities with inline listen.key failed: err=%v res=%+v", err, res)
-	}
+	checkEnrollment(t, gw, ca.certPEM, http.StatusOK)
 
 	// Passing an inline PEM private key as statusKeyOverride must fail WITHOUT leaking key text.
 	const marker = "SUPER-SECRET-INLINE-KEY-MARKER"
@@ -772,5 +673,21 @@ func TestGatewayStartup_FailsWhenOIDCLacksS256(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "S256") {
 		t.Fatalf("expected startup failure mentioning S256, got %v", err)
+	}
+}
+
+func checkEnrollment(t *testing.T, gw *runningGateway, caPEM []byte, want int) {
+	t.Helper()
+	client := newAgentHTTPClient(t, caPEM)
+	defer client.CloseIdleConnections()
+	origin := "https://gateway.internal"
+	response, err := client.Post("https://"+gw.agentAddr+enroll.RouteEnrollCheck, "application/json",
+		strings.NewReader(`{"origin":"`+origin+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != want || response.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("enrollment check status=%d, cache policy=%q", response.StatusCode, response.Header.Get("Cache-Control"))
 	}
 }
