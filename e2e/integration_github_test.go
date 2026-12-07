@@ -118,14 +118,14 @@ func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch p := r.Method + " " + r.URL.Path; p {
 	case "GET " + githubRepoPath, "GET " + githubIDPath:
 		write(base)
-	case "GET " + githubRepoPath + "/issues/7":
+	case "GET " + githubIDPath + "/issues/7":
 		write(issue())
 	case "GET " + githubIDPath + "/readme":
 		if r.Header.Get("Accept") != "application/vnd.github.raw+json" || r.URL.Query().Get("ref") != "main" {
 			gh.t.Errorf("unexpected README request: %s %s", r.Header.Get("Accept"), r.URL)
 		}
 		_, _ = io.WriteString(w, "# Widgets\n")
-	case "GET " + githubIDPath + "/pulls/42", "GET " + githubRepoPath + "/pulls/42", "GET " + githubRepoPath + "/pulls/43", "GET " + githubRepoPath + "/pulls/44", "GET " + githubRepoPath + "/pulls/45":
+	case "GET " + githubIDPath + "/pulls/42", "GET " + githubIDPath + "/pulls/43", "GET " + githubIDPath + "/pulls/44", "GET " + githubIDPath + "/pulls/45":
 		if r.Header.Get("Accept") == "application/vnd.github.diff" {
 			if r.URL.Path != githubIDPath+"/pulls/42" {
 				gh.t.Errorf("diff used %s", r.URL.Path)
@@ -139,9 +139,9 @@ func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		n, _ := strconv.Atoi(filepath.Base(r.URL.Path))
 		write(pr(n))
-	case "GET " + githubRepoPath + "/pulls/46":
+	case "GET " + githubIDPath + "/pulls/46":
 		http.Error(w, "private upstream error", http.StatusNotFound)
-	case "POST " + githubRepoPath + "/pulls":
+	case "POST " + githubIDPath + "/pulls":
 		gh.writes.Add(1)
 		var input struct {
 			Head, Base string
@@ -153,7 +153,7 @@ func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		out := pr(42)
 		out["draft"] = true
 		write(out)
-	case "PATCH " + githubRepoPath + "/pulls/42":
+	case "PATCH " + githubIDPath + "/pulls/42":
 		gh.writes.Add(1)
 		var input struct {
 			State string
@@ -166,7 +166,7 @@ func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			gh.prClosed.Store(input.State == "closed")
 		}
 		write(pr(42))
-	case "PUT " + githubRepoPath + "/pulls/42/merge":
+	case "PUT " + githubIDPath + "/pulls/42/merge":
 		gh.writes.Add(1)
 		var input struct {
 			SHA    string
@@ -176,7 +176,7 @@ func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			gh.t.Errorf("merge fixture input: %+v, %v", input, err)
 		}
 		write(map[string]any{"merged": true, "sha": githubSHA})
-	case "PATCH " + githubRepoPath + "/issues/7":
+	case "PATCH " + githubIDPath + "/issues/7":
 		gh.writes.Add(1)
 		var input struct {
 			State  string
@@ -187,7 +187,7 @@ func (gh *integrationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		gh.issueClosed.Store(input.State == "closed")
 		write(issue())
-	case "POST " + githubRepoPath + "/issues/7/comments", "POST " + githubRepoPath + "/issues/42/comments":
+	case "POST " + githubIDPath + "/issues/7/comments", "POST " + githubIDPath + "/issues/42/comments":
 		gh.writes.Add(1)
 		write(map[string]any{"id": 9, "body": "hello", "html_url": "https://github.com/" + githubRepo + "/issues/7#issuecomment-9"})
 	case "GET " + githubIDPath + "/pulls/42/comments":

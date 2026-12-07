@@ -104,10 +104,10 @@ func TestPROwnership_BranchOnlyGrantAfterRestartAndUniformDenials(t *testing.T) 
 		upstreamCalls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets":
+		case r.Method == http.MethodGet && r.URL.Path == concRepoPath:
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": repoID, "full_name": repoSlug, "default_branch": "main"})
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/pulls/"):
-			n, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/repos/acme/widgets/pulls/"))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, concRepoPath+"/pulls/"):
+			n, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Path, concRepoPath+"/pulls/"))
 			fx, ok := fixtures[n]
 			if !ok || fx.status == http.StatusNotFound {
 				w.WriteHeader(http.StatusNotFound)
@@ -207,9 +207,9 @@ func TestPROwnership_BranchOnlyGrantAfterRestartAndUniformDenials(t *testing.T) 
 	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets":
+		case r.Method == http.MethodGet && r.URL.Path == concRepoPath:
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": repoID, "full_name": repoSlug, "default_branch": "main"})
-		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/pulls/10":
+		case r.Method == http.MethodGet && r.URL.Path == concRepoPath+"/pulls/10":
 			if swapped.CompareAndSwap(false, true) {
 				if err := mgr2.RevokeGrant(context.Background(), ownedGrant.sessionID, ownedGrant.grantIDs[0], liveApprover, nil); err != nil {
 					t.Errorf("RevokeGrant during metadata fetch: %v", err)
@@ -292,12 +292,12 @@ func TestPROwnership_RetargetDuringMetadataLookupRejected(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets":
+		case r.Method == http.MethodGet && r.URL.Path == concRepoPath:
 			if retargetMode.Load() == 1 || retargetMode.Load() == 2 {
 				retargeted.Store(true)
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": repoID, "full_name": repoSlug, "default_branch": "main"})
-		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/pulls/42":
+		case r.Method == http.MethodGet && r.URL.Path == concRepoPath+"/pulls/42":
 			headRef := ownedBranch
 			baseRef := "main"
 			if retargeted.Load() && retargetMode.Load() == 1 {
@@ -313,7 +313,7 @@ func TestPROwnership_RetargetDuringMetadataLookupRejected(t *testing.T) {
 				"head":   map[string]any{"ref": headRef, "sha": concHeadSHA, "repo": map[string]any{"id": repoID, "full_name": repoSlug}},
 				"base":   map[string]any{"ref": baseRef, "sha": concHeadSHA, "repo": map[string]any{"id": repoID, "full_name": repoSlug}},
 			})
-		case r.Method == http.MethodPatch && r.URL.Path == "/repos/acme/widgets/pulls/42":
+		case r.Method == http.MethodPatch && r.URL.Path == concRepoPath+"/pulls/42":
 			mutations.Add(1)
 			// Simulate an upstream retarget that landed between final GET and PATCH.
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -324,7 +324,7 @@ func TestPROwnership_RetargetDuringMetadataLookupRejected(t *testing.T) {
 				"head":     map[string]any{"ref": "agent/other-00000000/secret", "sha": concHeadSHA, "repo": map[string]any{"id": repoID, "full_name": repoSlug}},
 				"base":     map[string]any{"ref": "prod-secret", "sha": concHeadSHA, "repo": map[string]any{"id": repoID, "full_name": repoSlug}},
 			})
-		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/widgets/issues/42/comments":
+		case r.Method == http.MethodPost && r.URL.Path == concRepoPath+"/issues/42/comments":
 			mutations.Add(1)
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "user": map[string]any{"login": "owner"}, "body": "ok"})
@@ -433,7 +433,7 @@ func TestPROwnership_CandidateGrantCancellationAndReselection(t *testing.T) {
 	srvCanceled := make(chan struct{})
 	srvSlow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/repos/acme/widgets" {
+		if r.URL.Path == concRepoPath {
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": repoID, "full_name": repoSlug, "default_branch": "main"})
 			return
 		}
@@ -535,9 +535,9 @@ func TestPROwnership_ZeroNetworkLookupAfterFinalPRGet(t *testing.T) {
 		record(r.Method + " " + r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets":
+		case r.Method == http.MethodGet && r.URL.Path == concRepoPath:
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": repoID, "full_name": repoSlug, "default_branch": "main"})
-		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/pulls/42":
+		case r.Method == http.MethodGet && r.URL.Path == concRepoPath+"/pulls/42":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"number": 42,
 				"title":  "PR",
@@ -545,7 +545,7 @@ func TestPROwnership_ZeroNetworkLookupAfterFinalPRGet(t *testing.T) {
 				"head":   map[string]any{"ref": ownedBranch, "sha": concHeadSHA, "repo": map[string]any{"id": repoID, "full_name": repoSlug}},
 				"base":   map[string]any{"ref": "main", "sha": concHeadSHA, "repo": map[string]any{"id": repoID, "full_name": repoSlug}},
 			})
-		case r.Method == http.MethodPatch && r.URL.Path == "/repos/acme/widgets/pulls/42":
+		case r.Method == http.MethodPatch && r.URL.Path == concRepoPath+"/pulls/42":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"number": 42,
 				"title":  "Updated",
@@ -553,7 +553,7 @@ func TestPROwnership_ZeroNetworkLookupAfterFinalPRGet(t *testing.T) {
 				"head":   map[string]any{"ref": ownedBranch, "sha": concHeadSHA, "repo": map[string]any{"id": repoID, "full_name": repoSlug}},
 				"base":   map[string]any{"ref": "main", "sha": concHeadSHA, "repo": map[string]any{"id": repoID, "full_name": repoSlug}},
 			})
-		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/widgets/issues/42/comments":
+		case r.Method == http.MethodPost && r.URL.Path == concRepoPath+"/issues/42/comments":
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "user": map[string]any{"login": "owner"}, "body": "ok"})
 		default:
@@ -571,9 +571,9 @@ func TestPROwnership_ZeroNetworkLookupAfterFinalPRGet(t *testing.T) {
 	}
 	wantEdit := []string{
 		"resolve:acme/widgets",
-		"GET /repos/acme/widgets",
-		"GET /repos/acme/widgets/pulls/42",
-		"PATCH /repos/acme/widgets/pulls/42",
+		"GET " + concRepoPath,
+		"GET " + concRepoPath + "/pulls/42",
+		"PATCH " + concRepoPath + "/pulls/42",
 	}
 	if strings.Join(events, ",") != strings.Join(wantEdit, ",") {
 		t.Fatalf("PREdit sequence = %v, want %v (no network call may occur after final PR GET)", events, wantEdit)
@@ -585,9 +585,9 @@ func TestPROwnership_ZeroNetworkLookupAfterFinalPRGet(t *testing.T) {
 	}
 	wantComment := []string{
 		"resolve:acme/widgets",
-		"GET /repos/acme/widgets",
-		"GET /repos/acme/widgets/pulls/42",
-		"POST /repos/acme/widgets/issues/42/comments",
+		"GET " + concRepoPath,
+		"GET " + concRepoPath + "/pulls/42",
+		"POST " + concRepoPath + "/issues/42/comments",
 	}
 	if strings.Join(events, ",") != strings.Join(wantComment, ",") {
 		t.Fatalf("PRComment sequence = %v, want %v (no network call may occur after final PR GET)", events, wantComment)

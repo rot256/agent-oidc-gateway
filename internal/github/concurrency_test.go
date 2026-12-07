@@ -155,7 +155,7 @@ var concRepoPath = "/repositories/" + strconv.FormatInt(githubrepo.ID("acme/widg
 
 func (f *concFakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
-	segs := strings.Split(strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/repos/acme/widgets"), concRepoPath), "/")
+	segs := strings.Split(strings.TrimPrefix(r.URL.Path, concRepoPath), "/")
 	num := 0
 	var request graphTestRequest
 	if r.URL.Path == "/graphql" {
@@ -200,7 +200,7 @@ func (f *concFakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(http.StatusOK, graphViewResponse(request, githubrepo.ID("acme/widgets")))
 	case path == "/blob/logs.txt":
 		_, _ = w.Write([]byte("--- FAIL: TestWidget\n"))
-	case r.Method == http.MethodGet && path == "/repos/acme/widgets":
+	case r.Method == http.MethodGet && path == concRepoPath:
 		writeJSON(http.StatusOK, map[string]any{"id": githubrepo.ID("acme/widgets"), "full_name": "acme/widgets", "default_branch": "main"})
 	case path == concRepoPath+"/actions/jobs/101/logs":
 		http.Redirect(w, r, f.srvURL+"/blob/logs.txt", http.StatusFound)
@@ -215,7 +215,7 @@ func (f *concFakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 	case r.Method == http.MethodPost && path == concRepoPath+"/actions/runs/55/rerun":
 		writeJSON(http.StatusCreated, map[string]any{})
-	case r.Method == http.MethodPost && path == "/repos/acme/widgets/pulls":
+	case r.Method == http.MethodPost && path == concRepoPath+"/pulls":
 		var in struct {
 			Head string `json:"head"`
 		}
@@ -311,7 +311,7 @@ var multiCallTools = []multiCallTool{
 			_, err := s.IssueComment(liveCtx(), IssueCommentInput{Identity: g.identity, Repo: "acme/widgets", Number: 7, Body: "hi"})
 			return err
 		},
-		first: func(int) string { return "GET /repos/acme/widgets/issues/7" },
+		first: func(int) string { return "GET " + concRepoPath + "/issues/7" },
 	},
 	{
 		name: "issue_set_state",
@@ -319,7 +319,7 @@ var multiCallTools = []multiCallTool{
 			_, err := s.IssueSetState(liveCtx(), IssueSetStateInput{Identity: g.identity, Repo: "acme/widgets", Number: 7, State: "closed"})
 			return err
 		},
-		first: func(int) string { return "GET /repos/acme/widgets/issues/7" },
+		first: func(int) string { return "GET " + concRepoPath + "/issues/7" },
 	},
 	{
 		name: "pr_create",
@@ -327,7 +327,7 @@ var multiCallTools = []multiCallTool{
 			_, err := s.PRCreate(liveCtx(), PRCreateInput{Identity: g.identity, Repo: "acme/widgets", Title: "Fix", Head: g.identity.BranchPrefix().String() + "fix"})
 			return err
 		},
-		first: func(int) string { return "GET /repos/acme/widgets" },
+		first: func(int) string { return "GET " + concRepoPath },
 	},
 	{
 		name:  "pr_edit",
@@ -337,9 +337,9 @@ var multiCallTools = []multiCallTool{
 			_, err := s.PREdit(liveCtx(), PREditInput{Identity: g.identity, Repo: "acme/widgets", Number: n, Title: &title})
 			return err
 		},
-		first: func(int) string { return "GET /repos/acme/widgets" },
+		first: func(int) string { return "GET " + concRepoPath },
 		preReauth: func(n int) []string {
-			return []string{"GET /repos/acme/widgets", "GET /repos/acme/widgets/pulls/" + strconv.Itoa(n)}
+			return []string{"GET " + concRepoPath, "GET " + concRepoPath + "/pulls/" + strconv.Itoa(n)}
 		},
 	},
 	{
@@ -349,9 +349,9 @@ var multiCallTools = []multiCallTool{
 			_, err := s.PRComment(liveCtx(), PRCommentInput{Identity: g.identity, Repo: "acme/widgets", Number: n, Body: "hi"})
 			return err
 		},
-		first: func(int) string { return "GET /repos/acme/widgets" },
+		first: func(int) string { return "GET " + concRepoPath },
 		preReauth: func(n int) []string {
-			return []string{"GET /repos/acme/widgets", "GET /repos/acme/widgets/pulls/" + strconv.Itoa(n)}
+			return []string{"GET " + concRepoPath, "GET " + concRepoPath + "/pulls/" + strconv.Itoa(n)}
 		},
 	},
 	{
@@ -361,9 +361,9 @@ var multiCallTools = []multiCallTool{
 			_, err := s.PRMerge(liveCtx(), PRMergeInput{Identity: g.identity, Repo: "acme/widgets", Number: n, Method: "squash", ExpectedHeadSHA: concHeadSHA})
 			return err
 		},
-		first: func(int) string { return "GET /repos/acme/widgets" },
+		first: func(int) string { return "GET " + concRepoPath },
 		preReauth: func(n int) []string {
-			return []string{"GET /repos/acme/widgets", "GET /repos/acme/widgets/pulls/" + strconv.Itoa(n)}
+			return []string{"GET " + concRepoPath, "GET " + concRepoPath + "/pulls/" + strconv.Itoa(n)}
 		},
 	},
 	{

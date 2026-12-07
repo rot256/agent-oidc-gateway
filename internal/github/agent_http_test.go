@@ -24,7 +24,7 @@ func TestGitHubAgentRoutesStrictInputsAndExactEncodedLimit(t *testing.T) {
 	grantLive(t, mgr, identity, [2]string{"github:issue", "acme/widgets"})
 	writes := 0
 	upstream := roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if r.Method != http.MethodPost || r.URL.Path != "/repos/acme/widgets/issues" {
+		if r.Method != http.MethodPost || r.URL.Path != concRepoPath+"/issues" {
 			return nil, fmt.Errorf("unexpected provider method or path %s %s", r.Method, r.URL.Path)
 		}
 		writes++

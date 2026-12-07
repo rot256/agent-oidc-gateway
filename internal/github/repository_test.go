@@ -21,14 +21,14 @@ func TestRepositoryReplacementNeedsNewGrant(t *testing.T) {
 	s := NewService(mgr, nil, WithBaseURL(liveAPIBase), WithAllowInsecureHTTP(), WithHTTPClient(&http.Client{
 		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			requests++
-			if r.URL.Path == "/repos/acme/widgets" {
+			if r.URL.Path == "/repositories/101" {
 				return jsonResponse(r, http.StatusOK, ghRepo{
 					ID:            repoID.Load(),
 					FullName:      "acme/widgets",
 					DefaultBranch: "main",
 				}), nil
 			}
-			if r.URL.Path == "/repos/acme/widgets/pulls/1" {
+			if r.URL.Path == "/repositories/101/pulls/1" {
 				oldRepo := &ghRunRepo{ID: 100, FullName: "acme/widgets"}
 				return jsonResponse(r, http.StatusOK, ghPullRequest{
 					Number: 1,
