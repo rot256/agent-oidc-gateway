@@ -263,11 +263,11 @@ func TestIntegration(t *testing.T) {
 	f.expect(t, bootstrap, enroll.RouteEnrollCheck, token, check, http.StatusOK, &checked)
 	f.expect(t, bootstrap, enroll.RouteEnrollCheck, token, enroll.CheckRequest{Origin: "https://other.example"}, http.StatusBadRequest, nil)
 	f.expect(t, bootstrap, enroll.RouteRenew, token, enroll.RenewRequest{}, http.StatusUnauthorized, nil)
-	for _, route := range []string{"/mcp", "/fwd/https/example.com", "/aws/creds/example", "/hcloud/example/v1/servers", "/hetzner/example/v1/storage_boxes"} {
-		response, _, err := f.post(t, bootstrap, route, token, struct{}{})
-		if err != nil || response.StatusCode != http.StatusNotFound {
-			t.Fatalf("unexpected agent route %s: %v", route, err)
-		}
+	for _, route := range []string{"/mcp", "/aws/creds/example"} {
+		f.expect(t, bootstrap, route, token, struct{}{}, http.StatusNotFound, nil)
+	}
+	for _, route := range []string{"/fwd/https/example.com", "/hcloud/example/v1/servers", "/hetzner/example/v1/storage_boxes", "/gw/v1/bearers"} {
+		f.expect(t, bootstrap, route, token, struct{}{}, http.StatusUnauthorized, nil)
 	}
 
 	f.expect(t, bootstrap, "/gw/v1/requests", token, struct{}{}, http.StatusUnauthorized, nil)
