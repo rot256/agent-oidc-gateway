@@ -324,7 +324,7 @@ func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*Comm
 
 	var existing ghIssue
 	_, err = s.doJSON(ctx, auth, "issue_comment", owner, repo, http.MethodGet,
-		[]string{"repos", owner, repo, "issues", strconv.Itoa(in.Number)}, nil, nil, &existing)
+		append(repositoryPath(auth.RepoID), "issues", strconv.Itoa(in.Number)), nil, nil, &existing)
 	if err != nil {
 		return nil, err
 	}
@@ -343,7 +343,7 @@ func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*Comm
 
 	var created ghComment
 	_, err = s.doJSON(ctx, auth, "issue_comment", owner, repo, http.MethodPost,
-		[]string{"repos", owner, repo, "issues", strconv.Itoa(in.Number), "comments"},
+		append(repositoryPath(auth.RepoID), "issues", strconv.Itoa(in.Number), "comments"),
 		nil,
 		struct {
 			Body string `json:"body"`
@@ -388,7 +388,7 @@ func (s *Service) IssueCreate(ctx context.Context, in IssueCreateInput) (*IssueM
 
 	var created ghIssue
 	_, err = s.doJSON(ctx, auth, "issue_create", owner, repo, http.MethodPost,
-		[]string{"repos", owner, repo, "issues"}, nil, payload, &created)
+		append(repositoryPath(auth.RepoID), "issues"), nil, payload, &created)
 	if err != nil {
 		return nil, err
 	}
@@ -433,7 +433,7 @@ func (s *Service) IssueSetState(ctx context.Context, in IssueSetStateInput) (*Is
 
 	var existing ghIssue
 	_, err = s.doJSON(ctx, auth, "issue_set_state", owner, repo, http.MethodGet,
-		[]string{"repos", owner, repo, "issues", strconv.Itoa(in.Number)}, nil, nil, &existing)
+		append(repositoryPath(auth.RepoID), "issues", strconv.Itoa(in.Number)), nil, nil, &existing)
 	if err != nil {
 		return nil, err
 	}
@@ -464,7 +464,7 @@ func (s *Service) IssueSetState(ctx context.Context, in IssueSetStateInput) (*Is
 
 	var updated ghIssue
 	_, err = s.doJSON(ctx, auth, "issue_set_state", owner, repo, http.MethodPatch,
-		[]string{"repos", owner, repo, "issues", strconv.Itoa(in.Number)}, nil, payload, &updated)
+		append(repositoryPath(auth.RepoID), "issues", strconv.Itoa(in.Number)), nil, payload, &updated)
 	if err != nil {
 		return nil, err
 	}
@@ -519,7 +519,7 @@ func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*PRMutationRe
 	// Fetch repo metadata to enforce base == default_branch.
 	var repoInfo ghRepo
 	_, err = s.doJSON(ctx, auth, "pr_create", owner, repo, http.MethodGet,
-		[]string{"repos", owner, repo}, nil, nil, &repoInfo)
+		repositoryPath(auth.RepoID), nil, nil, &repoInfo)
 	if err != nil {
 		return nil, err
 	}
@@ -560,7 +560,7 @@ func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*PRMutationRe
 
 	var created ghPullRequest
 	_, err = s.doJSON(ctx, auth, "pr_create", owner, repo, http.MethodPost,
-		[]string{"repos", owner, repo, "pulls"}, nil, payload, &created)
+		append(repositoryPath(auth.RepoID), "pulls"), nil, payload, &created)
 	if err != nil {
 		return nil, err
 	}
@@ -647,7 +647,7 @@ func (s *Service) authorizeOwnedPR(ctx context.Context, identity credservice.Ide
 	// Fetch repository default-branch policy first so the PR metadata check
 	// runs immediately before the mutation with no intervening round trips.
 	var repoInfo ghRepo
-	if _, err := s.fetchWithCandidate(ctx, cand, tool, owner, repo, []string{"repos", owner, repo}, &repoInfo); err != nil {
+	if _, err := s.fetchWithCandidate(ctx, cand, tool, owner, repo, repositoryPath(cand.RepoID), &repoInfo); err != nil {
 		return nil, ownedPR{}, err
 	}
 	if repoInfo.ID != cand.RepoID {
@@ -664,7 +664,7 @@ func (s *Service) authorizeOwnedPR(ctx context.Context, identity credservice.Ide
 	// existence metadata.
 	var pr ghPullRequest
 	_, err = s.fetchWithCandidate(ctx, cand, tool, owner, repo,
-		[]string{"repos", owner, repo, "pulls", strconv.Itoa(number)}, &pr)
+		append(repositoryPath(cand.RepoID), "pulls", strconv.Itoa(number)), &pr)
 	if err != nil {
 		var apiErr *APIError
 		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
@@ -781,7 +781,7 @@ func (s *Service) PREdit(ctx context.Context, in PREditInput) (*PRMutationResult
 	// metadata that does not match the verified ownership decision.
 	var updated ghPullRequest
 	_, err = s.doJSON(ctx, auth, "pr_edit", owner, repo, http.MethodPatch,
-		[]string{"repos", owner, repo, "pulls", strconv.Itoa(in.Number)}, nil, payload, &updated)
+		append(repositoryPath(auth.RepoID), "pulls", strconv.Itoa(in.Number)), nil, payload, &updated)
 	if err != nil {
 		return nil, err
 	}
@@ -833,7 +833,7 @@ func (s *Service) PRComment(ctx context.Context, in PRCommentInput) (*CommentRes
 	// conditional head-ref or base-ref precondition.
 	var created ghComment
 	_, err = s.doJSON(ctx, auth, "pr_comment", owner, repo, http.MethodPost,
-		[]string{"repos", owner, repo, "issues", strconv.Itoa(in.Number), "comments"},
+		append(repositoryPath(auth.RepoID), "issues", strconv.Itoa(in.Number), "comments"),
 		nil,
 		struct {
 			Body string `json:"body"`

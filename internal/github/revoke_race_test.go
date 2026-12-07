@@ -344,7 +344,7 @@ func TestConcurrencyRevokeDuringFirstCallStopsTool(t *testing.T) {
 		},
 		{
 			name:  "issue_comment",
-			first: "GET /repos/acme/widgets/issues/7",
+			first: "GET " + concRepoPath + "/issues/7",
 			call: func(s *Service, key credservice.Identity) error {
 				_, err := s.IssueComment(liveCtx(), IssueCommentInput{Identity: key, Repo: "acme/widgets", Number: 7, Body: "hi"})
 				return err
@@ -352,7 +352,7 @@ func TestConcurrencyRevokeDuringFirstCallStopsTool(t *testing.T) {
 		},
 		{
 			name:  "issue_set_state",
-			first: "GET /repos/acme/widgets/issues/7",
+			first: "GET " + concRepoPath + "/issues/7",
 			call: func(s *Service, key credservice.Identity) error {
 				_, err := s.IssueSetState(liveCtx(), IssueSetStateInput{Identity: key, Repo: "acme/widgets", Number: 7, State: "closed"})
 				return err

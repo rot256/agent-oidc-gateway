@@ -627,7 +627,7 @@ func TestIssueTools_RefusePullRequests(t *testing.T) {
 			mu.Unlock()
 		}
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/issues/77":
+		case r.Method == http.MethodGet && r.URL.Path == "/repositories/1001/issues/77":
 			// Real GitHub shape for a PR fetched through the issues endpoint.
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"number": 77,
@@ -641,19 +641,19 @@ func TestIssueTools_RefusePullRequests(t *testing.T) {
 					"merged_at": nil,
 				},
 			})
-		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/issues/78":
+		case r.Method == http.MethodGet && r.URL.Path == "/repositories/1001/issues/78":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"number": 78,
 				"title":  "Real issue",
 				"state":  "open",
 			})
-		case r.Method == http.MethodPatch && r.URL.Path == "/repos/acme/widgets/issues/78":
+		case r.Method == http.MethodPatch && r.URL.Path == "/repositories/1001/issues/78":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"number": 78,
 				"title":  "Real issue",
 				"state":  "closed",
 			})
-		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/widgets/issues/78/comments":
+		case r.Method == http.MethodPost && r.URL.Path == "/repositories/1001/issues/78/comments":
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id":                 501,
@@ -742,9 +742,9 @@ func TestPRMergeGuards(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.Method + " " + r.URL.Path {
-				case "GET /repos/acme/widgets":
+				case "GET /repositories/1001":
 					_ = json.NewEncoder(w).Encode(ghRepo{ID: 1001, FullName: "acme/widgets", DefaultBranch: "main"})
-				case "GET /repos/acme/widgets/pulls/42":
+				case "GET /repositories/1001/pulls/42":
 					reads.Add(1)
 					ref := map[string]any{"id": 1001, "full_name": "acme/widgets"}
 					_ = json.NewEncoder(w).Encode(map[string]any{
@@ -755,7 +755,7 @@ func TestPRMergeGuards(t *testing.T) {
 				case "POST /graphql":
 					reads.Add(1)
 					_ = json.NewEncoder(w).Encode(graphMergeResponse(42, 1001, head, tc.freshBase, tc.freshSHA, tc.queue))
-				case "PUT /repos/acme/widgets/pulls/42/merge":
+				case "PUT /repositories/1001/pulls/42/merge":
 					writes.Add(1)
 					var body struct {
 						SHA    string
@@ -801,13 +801,13 @@ func TestOwnedPRTools_UseCurrentBaseFromGitHubAndNeverEditBase(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		body, _ := io.ReadAll(r.Body)
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets":
+		case r.Method == http.MethodGet && r.URL.Path == "/repositories/1001":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id":             1001,
 				"full_name":      "acme/widgets",
 				"default_branch": "main",
 			})
-		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/widgets/pulls":
+		case r.Method == http.MethodPost && r.URL.Path == "/repositories/1001/pulls":
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"number": 100,
@@ -824,7 +824,7 @@ func TestOwnedPRTools_UseCurrentBaseFromGitHubAndNeverEditBase(t *testing.T) {
 					"repo": map[string]any{"id": 1001, "full_name": "acme/widgets"},
 				},
 			})
-		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/pulls/100":
+		case r.Method == http.MethodGet && r.URL.Path == "/repositories/1001/pulls/100":
 			mu.Lock()
 			base := currentBase
 			mu.Unlock()
@@ -843,7 +843,7 @@ func TestOwnedPRTools_UseCurrentBaseFromGitHubAndNeverEditBase(t *testing.T) {
 					"repo": map[string]any{"id": 1001, "full_name": "acme/widgets"},
 				},
 			})
-		case r.Method == http.MethodPatch && r.URL.Path == "/repos/acme/widgets/pulls/100":
+		case r.Method == http.MethodPatch && r.URL.Path == "/repositories/1001/pulls/100":
 			mu.Lock()
 			patchBodies = append(patchBodies, string(body))
 			mu.Unlock()
@@ -852,7 +852,7 @@ func TestOwnedPRTools_UseCurrentBaseFromGitHubAndNeverEditBase(t *testing.T) {
 				"title":  "Updated",
 				"state":  "open",
 			})
-		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/widgets/issues/100/comments":
+		case r.Method == http.MethodPost && r.URL.Path == "/repositories/1001/issues/100/comments":
 			mu.Lock()
 			commentSent = true
 			mu.Unlock()
@@ -930,12 +930,12 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 		)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			if r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets" {
+			if r.Method == http.MethodGet && r.URL.Path == "/repositories/1001" {
 				auth.revoke()
 				_ = json.NewEncoder(w).Encode(map[string]any{"id": 1001, "full_name": "acme/widgets", "default_branch": "main"})
 				return
 			}
-			if r.Method == http.MethodPost && r.URL.Path == "/repos/acme/widgets/pulls" {
+			if r.Method == http.MethodPost && r.URL.Path == "/repositories/1001/pulls" {
 				postCalled.Store(true)
 				w.WriteHeader(http.StatusCreated)
 				return
@@ -967,7 +967,7 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 		)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			if r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/issues/78" {
+			if r.Method == http.MethodGet && r.URL.Path == "/repositories/1001/issues/78" {
 				auth.revoke()
 				_ = json.NewEncoder(w).Encode(map[string]any{"number": 78, "state": "open"})
 				return
@@ -1002,7 +1002,7 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 		)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			if r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/issues/78" {
+			if r.Method == http.MethodGet && r.URL.Path == "/repositories/1001/issues/78" {
 				auth.revoke()
 				_ = json.NewEncoder(w).Encode(map[string]any{"number": 78, "state": "open"})
 				return

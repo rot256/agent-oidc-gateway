@@ -136,7 +136,7 @@ func (s *Service) PRMerge(ctx context.Context, in PRMergeInput) (*PRMergeResult,
 	// GitHub's REST merge checks head SHA atomically. It has no matching
 	// precondition for the base, so the exact base was checked on the last read.
 	_, err = s.doJSON(guardCtx, mergeAuth, "pr_merge", owner, repo, http.MethodPut,
-		[]string{"repos", owner, repo, "pulls", strconv.Itoa(in.Number), "merge"}, nil, payload, &merged)
+		append(repositoryPath(mergeAuth.RepoID), "pulls", strconv.Itoa(in.Number), "merge"), nil, payload, &merged)
 	if isAuthEnded(ownedAuth) {
 		return nil, credservice.ErrAccessDenied
 	}
