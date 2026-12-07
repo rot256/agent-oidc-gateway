@@ -4,6 +4,7 @@ package agenthttp
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
@@ -22,6 +23,19 @@ func New(svc *credservice.Manager, log *auditlog.Logger, hetznerOptions ...hclou
 		control: svc.AgentHandler(),
 		forward: tokenproxy.NewHandler(svc, log),
 		hetzner: hcloudproxy.NewHandler(svc, log, hetznerOptions...),
+	}
+}
+
+// NewServer applies the production defaults for the agent listener. Authorized
+// data routes replace the control deadlines with their authority deadline.
+func NewServer(h *Handler) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    64 << 10,
 	}
 }
 

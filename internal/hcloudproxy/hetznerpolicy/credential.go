@@ -142,8 +142,8 @@ func WidePair(p grantval.Pair) (grantval.Pair, bool) {
 
 // HetznerAuthResult holds the authorized project token and grant pairs for one
 // policy-proxied Hetzner API request. TokenValue is populated only on success.
-// Ctx is cancelled when this token is invalidated. Done closes when the
-// sole backing grant ends, or when the session ends for a multi-grant token.
+// Ctx is cancelled when this token is invalidated. Done tracks the backing
+// of a single-grant bearer.
 type HetznerAuthResult struct {
 	SessionID      string
 	GrantID        string
@@ -158,7 +158,11 @@ type HetznerAuthResult struct {
 	ExpiresAt       time.Time
 	Ctx             context.Context
 	Done            <-chan struct{}
-	ConfirmUse      func(ctx context.Context, used []grantval.Pair) ([]context.Context, bool)
+	// ConfirmUse returns the selected grants' contexts and their effective deadline.
+	ConfirmUse func(ctx context.Context, used []grantval.Pair) ([]context.Context, time.Time, bool)
+	// FinishUse rechecks the selected grants before disclosure, records
+	// accepted use, and returns the resulting effective deadline.
+	FinishUse func(ctx context.Context, accepted bool) (time.Time, bool)
 }
 
 // AppendProjectPairs appends the Hetzner pairs of pairs that name project

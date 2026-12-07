@@ -3,6 +3,7 @@ package credservice
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
@@ -49,6 +50,11 @@ func (g *grantState) projectPairs() []grants.Pair {
 	return g.pairs
 }
 
+func matchesHetznerProject(g *grantState, project string) bool {
+	pair := g.pairs[0]
+	return pair.Target.Project == project && hetznerpolicy.IsPermission(pair.Permission) && len(g.projectPairs()) != 0
+}
+
 // AuthorizeHetzner projects the live grants for one enrolled identity and
 // project for the in-process provider transport.
 func (m *Manager) AuthorizeHetzner(identity Identity, project string) (*hetznerpolicy.HetznerAuthResult, error) {
@@ -63,22 +69,27 @@ func (m *Manager) AuthorizeHetzner(identity Identity, project string) (*hetznerp
 	if err != nil {
 		return nil, err
 	}
+	current := func(_ context.Context, now time.Time) bool {
+		slot, err := c.slotForIdentityLocked(identity, now)
+		return err == nil && slot == s
+	}
+	return c.projectHetznerLocked(s, project, nil, current, now)
+}
+
+func (c *memoryCore) projectHetznerLocked(s *sessionState, project string, b *derivedBearer, current func(context.Context, time.Time) bool, now time.Time) (*hetznerpolicy.HetznerAuthResult, error) {
 	var best *grantState
 	var backingGrants int
 	backing := make(map[grants.Pair][]*grantState)
 	for _, g := range s.grants {
-		if !c.isGrantLiveLocked(g, now) || g.pairs[0].Target.Project != project {
-			continue
-		}
-		pairs := g.projectPairs()
-		if len(pairs) == 0 {
+		if (b != nil && b.grant != nil && g != b.grant) || !matchesHetznerProject(g, project) ||
+			!c.isGrantLiveLocked(g, now) || !c.approvalStillAllowed(c.cfg, g.approval()) {
 			continue
 		}
 		if preferredGrant(g, best) {
 			best = g
 		}
 		backingGrants++
-		for _, pair := range pairs {
+		for _, pair := range g.projectPairs() {
 			backing[pair] = append(backing[pair], g)
 		}
 	}
@@ -93,52 +104,88 @@ func (m *Manager) AuthorizeHetzner(identity Identity, project string) (*hetznerp
 	for pair := range backing {
 		pairs = append(pairs, pair)
 	}
-	if len(pairs) > 0 {
-		pairs, _ = grants.CanonicalizePairs(pairs)
-	}
+	pairs, _ = grants.CanonicalizePairs(pairs)
 	if !hetznerpolicy.AuthorizeProject(c.cfg.Hetzner, project, pairs, meta) {
 		return meta, ErrAccessDenied
 	}
-	// If there is exactly one backing grant, pre-flight can already
-	// watch it. With several candidates the proxy determines which ones
-	// the route needs before attaching their cancellation contexts.
-	if backingGrants == 1 {
+	if b != nil {
+		meta.ExpiresAt = earliestDeadline(b.expiresAt, s.deadline)
+		meta.Ctx, meta.Done = b.ctx, b.ctx.Done()
+		if b.grant != nil {
+			meta.Done = b.grant.ctx.Done()
+		}
+	} else if backingGrants == 1 {
 		meta.Ctx, meta.Done = best.ctx, best.ctx.Done()
 	}
-	// The proxy confirms the same set of grants after route policy checks.
-	meta.ConfirmUse = func(ctx context.Context, used []grants.Pair) ([]context.Context, bool) {
+	// The proxy confirms the providers of the pairs that its policy used.
+	// Selected grants are request-local and are never replaced during use.
+	var selected []*grantState
+	live := func(g *grantState, now time.Time) bool {
+		return s.grants[g.id] == g && c.isGrantLiveLocked(g, now) && c.approvalStillAllowed(c.cfg, g.approval())
+	}
+	bearerDeadline := meta.ExpiresAt
+	deadline := func() time.Time {
+		end := earliestDeadline(bearerDeadline, s.deadline)
+		for _, g := range selected {
+			end = earliestDeadline(end, g.expiry())
+		}
+		return end
+	}
+	meta.ConfirmUse = func(ctx context.Context, used []grants.Pair) ([]context.Context, time.Time, bool) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		now := c.now().UTC()
-		if current, err := c.slotForIdentityLocked(identity, now); err != nil || current != s || len(used) == 0 || ctx.Err() != nil {
-			return nil, false
+		selected = nil
+		if len(used) == 0 || ctx.Err() != nil || !current(ctx, now) {
+			return nil, time.Time{}, false
 		}
-		var selected []*grantState
+		var choices []*grantState
 		for _, pair := range used {
 			var best *grantState
 			for _, g := range backing[pair] {
-				if c.isGrantLiveLocked(g, now) && preferredGrant(g, best) {
+				if live(g, now) && preferredGrant(g, best) {
 					best = g
 				}
 			}
 			if best == nil {
-				return nil, false
+				return nil, time.Time{}, false
 			}
-			if !slices.Contains(selected, best) {
-				selected = append(selected, best)
+			if !slices.Contains(choices, best) {
+				choices = append(choices, best)
 			}
 		}
+		selected = choices
 		contexts := make([]context.Context, 0, len(selected))
 		for _, g := range selected {
-			g.use(s, now)
+			if b == nil {
+				g.use(s, now)
+			}
 			contexts = append(contexts, g.ctx)
 		}
-		return contexts, true
+		return contexts, deadline(), true
+	}
+	if b != nil {
+		meta.FinishUse = func(ctx context.Context, accepted bool) (time.Time, bool) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			now := c.now().UTC()
+			if len(selected) == 0 || !current(ctx, now) ||
+				slices.ContainsFunc(selected, func(g *grantState) bool { return !live(g, now) }) {
+				return time.Time{}, false
+			}
+			if accepted {
+				for _, g := range selected {
+					c.recordBearerUseLocked(b, g, now)
+				}
+			}
+			return deadline(), true
+		}
 	}
 	return meta, nil
 }
 
-// AuthorizeHetznerToken projects only the grant captured when raw was issued.
+// AuthorizeHetznerToken projects the identity's live grants for the bearer
+// project, restricted to the selected grant when issuance specified one.
 func (m *Manager) AuthorizeHetznerToken(ctx context.Context, raw, project string) (*hetznerpolicy.HetznerAuthResult, error) {
 	c, err := m.getCore()
 	if err != nil {
@@ -153,27 +200,16 @@ func (m *Manager) AuthorizeHetznerToken(ctx context.Context, raw, project string
 	if b.audience.project == "" {
 		return nil, ErrInvalidToken
 	}
-	res := &hetznerpolicy.HetznerAuthResult{
-		SessionID: b.slot.id, GrantID: b.grant.id, Project: b.audience.project,
-		ExpiresAt: earliestDeadline(b.expiresAt, b.slot.deadline), Ctx: b.ctx, Done: b.grant.ctx.Done(),
-	}
-	if res.Project != project {
+	if b.audience.project != project {
+		res := &hetznerpolicy.HetznerAuthResult{SessionID: b.slot.id, Project: b.audience.project}
+		if b.grant != nil {
+			res.GrantID = b.grant.id
+		}
 		return res, ErrDestinationMismatch
 	}
 	cfg := c.cfg
-	if !hetznerpolicy.AuthorizeProject(cfg.Hetzner, project, b.grant.projectPairs(), res) {
-		return nil, ErrAccessDenied
+	current := func(ctx context.Context, now time.Time) bool {
+		return c.cfg == cfg && c.canUseBearerLocked(ctx, b, now)
 	}
-	res.ConfirmUse = func(ctx context.Context, used []grants.Pair) ([]context.Context, bool) {
-		if len(used) == 0 || slices.ContainsFunc(used, func(pair grants.Pair) bool {
-			return !slices.Contains(res.Pairs, pair)
-		}) {
-			return nil, false
-		}
-		if _, err := c.commitBearerUse(ctx, b, func() bool { return c.cfg == cfg }); err != nil {
-			return nil, false
-		}
-		return []context.Context{b.grant.ctx}, true
-	}
-	return res, nil
+	return c.projectHetznerLocked(b.slot, project, b, current, c.now().UTC())
 }

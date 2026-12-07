@@ -45,6 +45,42 @@ func (m *Manager) AuthorizeForwardingGrant(ctx context.Context, identity Identit
 	return c.authorizeSessionLocked(WithoutGrantActivity(ctx), s, pair, now, 0, g)
 }
 
+// A grant can share one provider credential across the bearers that have
+// used it. Cancelling the last reference also cleans up a pending mint.
+type cloudflareUse struct {
+	id     string
+	ctx    context.Context
+	cancel context.CancelFunc
+	users  int
+}
+
+func (b *derivedBearer) useCloudflareLocked(now time.Time) (*cloudflareUse, time.Time) {
+	g := b.grant
+	lease := g.cfUse
+	if lease == nil {
+		lease = &cloudflareUse{id: b.id}
+		lease.ctx, lease.cancel = context.WithCancel(g.ctx)
+		g.cfUse = lease
+	}
+	if b.cfUse == nil {
+		b.cfUse = lease
+		lease.users++
+	}
+	end := b.expiresAt
+	for _, other := range b.slot.bearers {
+		if other.cfUse == lease && other.expiresAt.After(end) {
+			end = other.expiresAt
+		}
+	}
+	grantEnd := g.expiry()
+	if g.refreshable && !grantEnd.IsZero() {
+		if next := now.Add(g.accessDuration); next.After(grantEnd) {
+			grantEnd = next
+		}
+	}
+	return lease, earliestDeadline(end, earliestDeadline(grantEnd, b.slot.deadline))
+}
+
 // AuthorizeToken inspects a forwarding bearer without acquiring an upstream
 // credential. The proxy loads Cloudflare credentials only before dispatch.
 func (m *Manager) AuthorizeToken(ctx context.Context, rawToken, origin string, selected *TokenAuthResult) (*TokenAuthResult, error) {
@@ -70,7 +106,22 @@ func (m *Manager) AuthorizeToken(ctx context.Context, rawToken, origin string, s
 	cfg, cf := c.cfg, c.cf
 	current := func() bool { return cfg == c.cfg }
 	res.ConfirmUse = func(ctx context.Context) (time.Time, error) {
-		return c.commitBearerUse(ctx, b, current)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if !current() || !c.canUseBearerLocked(ctx, b, c.now().UTC()) {
+			return time.Time{}, ErrInvalidToken
+		}
+		return earliestDeadline(b.expiresAt, b.slot.deadline), nil
+	}
+	res.RecordUse = func(ctx context.Context) error {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		now := c.now().UTC()
+		if !current() || !c.canUseBearerLocked(ctx, b, now) {
+			return ErrInvalidToken
+		}
+		c.recordBearerUseLocked(b, b.grant, now)
+		return nil
 	}
 	switch pair.Target.Kind {
 	case grants.TargetDestination:
@@ -94,7 +145,7 @@ func (m *Manager) AuthorizeToken(ctx context.Context, rawToken, origin string, s
 		res.UpstreamCA = cf.UpstreamCA()
 		res.LoadSecret = func(ctx context.Context) (string, func(int), error) {
 			c.mu.Lock()
-			live := ctx.Err() == nil && current() && c.bearerLiveLocked(b, c.now().UTC())
+			live := current() && c.canUseBearerLocked(ctx, b, c.now().UTC())
 			c.mu.Unlock()
 			if !live {
 				return "", nil, ErrAccessDenied
@@ -104,17 +155,24 @@ func (m *Manager) AuthorizeToken(ctx context.Context, rawToken, origin string, s
 				return "", nil, ErrBearerUpstream
 			}
 			c.mu.Lock()
-			live = ctx.Err() == nil && current() && c.bearerLiveLocked(b, c.now().UTC()) && resource == b.grant.cloudflareResource
-			end := earliestDeadline(b.grant.expiry(), b.slot.deadline)
-			c.mu.Unlock()
-			if !live {
+			now := c.now().UTC()
+			if !current() || !c.canUseBearerLocked(ctx, b, now) {
+				c.mu.Unlock()
 				return "", nil, ErrAccessDenied
 			}
-			value, err := cf.TokenForPair(ctx, b.grant.ctx, b.grant.id, pair, resource, end)
+			if resource != b.grant.cloudflareResource {
+				c.mu.Unlock()
+				c.log.Warn("cloudflare_resource_mismatch", "alert", true, "grant", b.grant.id,
+					"bearer_id", b.id, "principal_id", b.slot.principal.ID(), "session", b.slot.id)
+				return "", nil, ErrAccessDenied
+			}
+			lease, end := b.useCloudflareLocked(now)
+			c.mu.Unlock()
+			value, err := cf.TokenForPair(ctx, lease.ctx, b.grant.id, lease.id, pair, resource, end)
 			if err != nil {
 				return "", nil, ErrBearerUpstream
 			}
-			return value, cf.RejectionHandler(b.grant.id, pair, value), nil
+			return value, cf.RejectionHandler(b.grant.id, lease.id, pair, value), nil
 		}
 	default:
 		return nil, ErrAccessDenied

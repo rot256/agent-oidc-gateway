@@ -199,9 +199,10 @@ type TokenAuthResult struct {
 	// LoadSecret supplies the provider credential after placement and request
 	// checks. It is omitted for configured static secrets.
 	LoadSecret func(context.Context) (string, func(int), error)
-	// ConfirmUse validates the selected backing and records activity atomically.
-	// Call it only immediately before dispatch.
+	// ConfirmUse validates the selected backing immediately before dispatch.
 	ConfirmUse func(context.Context) (time.Time, error)
+	// RecordUse rechecks the backing and records activity after upstream acceptance.
+	RecordUse func(context.Context) error
 	// OnUpstreamStatus, when set, is called with the upstream response status
 	// (used to notice a minted credential the provider no longer accepts).
 	OnUpstreamStatus func(status int)

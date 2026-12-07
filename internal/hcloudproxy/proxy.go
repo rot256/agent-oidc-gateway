@@ -264,27 +264,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Read bounded request body and ensure the credential is never smuggled in it.
-	var rawBody []byte
-	if r.Body != nil && r.Body != http.NoBody {
-		limited := io.LimitReader(r.Body, maxRequestBodyBytes+1)
-		bodyBytes, readErr := io.ReadAll(limited)
-		if readErr != nil {
-			h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "body_read_error", http.StatusBadRequest)
-			http.Error(w, "failed to read request body", http.StatusBadRequest)
-			return
-		}
-		if len(bodyBytes) > maxRequestBodyBytes {
-			h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "body_too_large", http.StatusRequestEntityTooLarge)
-			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
-			return
-		}
-		if containsRequestCredential(bodyBytes) {
-			h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "token_in_body", http.StatusForbidden)
-			http.Error(w, "token not allowed in request body", http.StatusForbidden)
-			return
-		}
-		rawBody = bodyBytes
+	rc := http.NewResponseController(w)
+	operationDeadline := authRes.ExpiresAt
+	if !operationDeadline.IsZero() {
+		_ = rc.SetReadDeadline(operationDeadline)
+		_ = rc.SetWriteDeadline(operationDeadline)
 	}
 
 	// Tie upstream work (pre-flight fetches, forwarded request, response stream)
@@ -323,12 +307,50 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fn()
 		}
 	})
+	applyOperationDeadline := func(end time.Time) bool {
+		onRevokeMu.Lock()
+		defer onRevokeMu.Unlock()
+		if grantRevoked.Load() {
+			return false
+		}
+		if !end.IsZero() && !end.Equal(operationDeadline) {
+			_ = rc.SetReadDeadline(end)
+			_ = rc.SetWriteDeadline(end)
+			operationDeadline = end
+		}
+		return true
+	}
 	watchWG.Add(1)
 	go func(initial *hetznerpolicy.HetznerAuthResult) {
 		defer watchWG.Done()
 		h.watchGrant(upstreamCtx, watchStopCh, initial, triggerGrantEnd)
 	}(authRes)
 	defer stopGrantWatch()
+
+	// Read bounded request body and ensure the credential is never smuggled in it.
+	var rawBody []byte
+	if r.Body != nil && r.Body != http.NoBody {
+		setOnRevoke(func() { _ = rc.SetReadDeadline(time.Now()) })
+		limited := io.LimitReader(r.Body, maxRequestBodyBytes+1)
+		bodyBytes, readErr := io.ReadAll(limited)
+		setOnRevoke(nil)
+		if readErr != nil {
+			h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "body_read_error", http.StatusBadRequest)
+			http.Error(w, "failed to read request body", http.StatusBadRequest)
+			return
+		}
+		if len(bodyBytes) > maxRequestBodyBytes {
+			h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "body_too_large", http.StatusRequestEntityTooLarge)
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		if containsRequestCredential(bodyBytes) {
+			h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "token_in_body", http.StatusForbidden)
+			http.Error(w, "token not allowed in request body", http.StatusForbidden)
+			return
+		}
+		rawBody = bodyBytes
+	}
 
 	tr, err := h.getTransport()
 	if err != nil {
@@ -449,7 +471,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// revoked during pre-flight evaluation never dispatches the upstream call.
 	var selected []context.Context
 	ended := func() bool {
-		return grantRevoked.Load() || h.isGrantEnded(authRes) || slices.ContainsFunc(selected, func(ctx context.Context) bool {
+		return grantRevoked.Load() || h.isGrantEnded(authRes) ||
+			(!operationDeadline.IsZero() && !h.now().Before(operationDeadline)) || slices.ContainsFunc(selected, func(ctx context.Context) bool {
 			return ctx.Err() != nil
 		})
 	}
@@ -463,8 +486,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if evidence != nil {
 			used = evidence.authorizedPairs(upstreamCtx, used, authRes.ScopeLabelKeys, project, authRes.AgentLabelKeys, matched, rawBody, forwardBody)
 		}
-		selected, confirmed = authRes.ConfirmUse(dispatchCtx, used)
-		if confirmed {
+		var end time.Time
+		selected, end, confirmed = authRes.ConfirmUse(dispatchCtx, used)
+		if confirmed && applyOperationDeadline(end) {
 			for _, grantCtx := range selected {
 				if grantCtx.Err() != nil {
 					confirmed = false
@@ -497,6 +521,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.logDecision(authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
+	}
+	if !operationDeadline.IsZero() {
+		operationCtx, cancelOperation := context.WithDeadline(dispatchCtx, operationDeadline)
+		defer cancelOperation()
+		outReq = outReq.WithContext(operationCtx)
 	}
 	outReq.Header.Set("Authorization", "Bearer "+authRes.TokenValue)
 	// RoundTrip never follows redirects; 3xx responses are returned as-is.
@@ -574,7 +603,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if ended() {
 			return false
 		}
-		setOnRevoke(func() { _ = http.NewResponseController(w).SetWriteDeadline(time.Now()) })
+		setOnRevoke(func() { _ = rc.SetWriteDeadline(time.Now()) })
+		if authRes.FinishUse != nil {
+			end, ok := authRes.FinishUse(upstreamCtx, resp.StatusCode >= 200 && resp.StatusCode < 300)
+			if !ok || !applyOperationDeadline(end) {
+				return false
+			}
+		}
 		return !ended()
 	}
 

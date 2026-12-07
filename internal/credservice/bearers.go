@@ -8,7 +8,6 @@ import (
 	"errors"
 	"net/http"
 	"net/netip"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -27,7 +26,6 @@ const (
 
 var (
 	errBearerNotFound = errors.New("bearer not found")
-	errBearerSelector = errors.New("select an exact backing grant")
 
 	// ErrBearerUpstream reports a failure to prepare a provider credential.
 	ErrBearerUpstream = errors.New("upstream credential unavailable")
@@ -78,7 +76,8 @@ type derivedBearer struct {
 	id        string
 	hash      [32]byte
 	slot      *sessionState
-	grant     *grantState
+	grant     *grantState // nil for a project-wide Hetzner bearer
+	cfUse     *cloudflareUse
 	audience  bearerAudience
 	origin    string
 	peer      netip.Addr
@@ -98,11 +97,24 @@ func (c *memoryCore) removeBearerLocked(b *derivedBearer) {
 	delete(c.bearers, b.hash)
 	delete(b.slot.bearers, b.id)
 	b.cancel()
+	if lease := b.cfUse; lease != nil {
+		b.cfUse = nil
+		lease.users--
+		if lease.users == 0 {
+			b.grant.cfUse = nil
+			lease.cancel()
+		}
+	}
 }
 
 func (c *memoryCore) removeGrantBearersLocked(s *sessionState, g *grantState) {
+	if len(s.bearers) == 0 {
+		return
+	}
+	project := g.pairs[0].Target.Project
+	projectEnded := project != "" && c.findBearerGrantLocked(s, bearerAudience{project: project}, "", c.now().UTC()) == nil
 	for _, b := range s.bearers {
-		if b.grant == g {
+		if b.grant == g || (projectEnded && b.grant == nil && b.audience.project == project) {
 			c.removeBearerLocked(b)
 		}
 	}
@@ -124,10 +136,10 @@ func (c *memoryCore) scheduleBearerExpiryLocked(b *derivedBearer, now time.Time)
 	})
 }
 
-func (c *memoryCore) bearerGrantLocked(s *sessionState, aud bearerAudience, id string) (*grantState, error) {
+func (c *memoryCore) findBearerGrantLocked(s *sessionState, aud bearerAudience, id string, now time.Time) *grantState {
 	var best *grantState
 	for _, g := range s.grants {
-		if (id != "" && g.id != id) || !c.approvalStillAllowed(c.cfg, g.approval()) {
+		if (id != "" && g.id != id) || !c.isGrantLiveLocked(g, now) || !c.approvalStillAllowed(c.cfg, g.approval()) {
 			continue
 		}
 		pair := g.pairs[0]
@@ -135,17 +147,14 @@ func (c *memoryCore) bearerGrantLocked(s *sessionState, aud bearerAudience, id s
 			if pair != aud.pair {
 				continue
 			}
-		} else if pair.Target.Project != aud.project || !hetznerpolicy.IsPermission(pair.Permission) || len(g.projectPairs()) == 0 {
+		} else if !matchesHetznerProject(g, aud.project) {
 			continue
-		}
-		if best != nil && aud.project != "" && !slices.Equal(best.projectPairs(), g.projectPairs()) {
-			return nil, errBearerSelector
 		}
 		if preferredGrant(g, best) {
 			best = g
 		}
 	}
-	return best, nil
+	return best
 }
 
 func (c *memoryCore) issueBearerLocked(ctx context.Context, identity Identity, aud bearerAudience, grantID, id string, hash [32]byte) (*derivedBearer, int, error) {
@@ -157,10 +166,7 @@ func (c *memoryCore) issueBearerLocked(ctx context.Context, identity Identity, a
 	if s == nil || !c.pruneSessionLocked(s, now) {
 		return nil, 0, ErrAccessDenied
 	}
-	g, err := c.bearerGrantLocked(s, aud, grantID)
-	if err != nil {
-		return nil, 0, err
-	}
+	g := c.findBearerGrantLocked(s, aud, grantID, now)
 	if g == nil {
 		return nil, 0, ErrAccessDenied
 	}
@@ -200,7 +206,13 @@ func (c *memoryCore) issueBearerLocked(ctx context.Context, identity Identity, a
 		return nil, 0, err
 	}
 	expires := earliestDeadline(now.Add(c.cfg.Lifetimes.EffectiveDerivedTTL()), identity.principal().NotAfter())
-	expires = earliestDeadline(expires, earliestDeadline(g.expiry(), s.deadline))
+	expires = earliestDeadline(expires, s.deadline)
+	if aud.project != "" && grantID == "" {
+		g = nil
+	}
+	if g != nil {
+		expires = earliestDeadline(expires, g.expiry())
+	}
 	if !now.Before(expires) {
 		return nil, 0, ErrAccessDenied
 	}
@@ -245,10 +257,9 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 	b, retry, err := c.issueBearerLocked(ctx, identity, aud, input.GrantID, id, sha256.Sum256([]byte(token)))
 	c.mu.Unlock()
 	switch {
-	case errors.Is(err, errBearerSelector):
-		return writeControlError(w, http.StatusConflict, "grant_required", "More than one grant applies. Specify the grant ID to use.", nil)
 	case errors.Is(err, ErrAccessDenied):
-		return writeControlError(w, http.StatusForbidden, "grant_missing", "Request a grant for this exact audience.", nil)
+		c.log.Warn("bearer_issue_denied", "reason", "grant_missing", "principal_id", identity.ID())
+		return writeControlProblem(w, http.StatusForbidden, c.bearerGrantMissing(aud, input.GrantID))
 	case err != nil:
 		return writeOperationError(w, err)
 	case retry > 0:
@@ -259,8 +270,43 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 	// commit cancels the credential even if its response is still in flight.
 	status := jsonResponse(w, http.StatusOK, bearerOutput{ID: id, Token: token, ExpiresAt: b.expiresAt})
 	_ = http.NewResponseController(w).Flush()
-	c.log.Info("bearer_issued", "bearer_id", id, "grant", b.grant.id, "principal_id", identity.ID())
+	fields := []any{"bearer_id", id, "principal_id", identity.ID()}
+	if b.grant != nil {
+		fields = append(fields, "grant", b.grant.id)
+	}
+	if aud.project != "" {
+		fields = append(fields, "project", aud.project)
+	}
+	c.log.Info("bearer_issued", fields...)
 	return status
+}
+
+func (c *memoryCore) bearerGrantMissing(aud bearerAudience, grantID string) apiProblem {
+	problem := apiProblem{Code: "grant_missing", Message: "Request a grant for this exact audience."}
+	if grantID != "" {
+		problem.Message = "The selected grant is unavailable or does not match this audience."
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var need grantNeed
+	switch {
+	case aud.project != "":
+		if _, ok := c.cfg.Hetzner.Projects[aud.project]; ok && grantID == "" {
+			problem.Message = "Request a Hetzner permission for this project."
+		}
+	case aud.pair.Target.Kind == grants.TargetCloudflare:
+		if _, ok := cloudflare.CatalogScopes(c.cfg.Cloudflare)[strings.TrimPrefix(aud.pair.Permission, cloudflare.PermissionPrefix)]; ok {
+			need = grantNeed{Permission: aud.pair.Permission, Target: aud.pair.Target.String()}
+		}
+	default:
+		if _, ok := secretpolicy.Resolve(c.cfg.Secrets, aud.pair.Target.Secret, aud.pair.Target.Destination); ok {
+			need = grantNeed{Permission: aud.pair.Permission, Target: aud.pair.Target.String()}
+		}
+	}
+	if need.Permission != "" {
+		problem.Need = []grantNeed{need}
+	}
+	return problem
 }
 
 func validGrantID(id string) bool {
@@ -308,8 +354,17 @@ func (c *memoryCore) bearerLiveLocked(b *derivedBearer, now time.Time) bool {
 		return false
 	}
 	s := b.slot
-	return c.active[s.principal.ID()] == s && c.pruneSessionLocked(s, now) &&
-		s.grants[b.grant.id] == b.grant && c.approvalStillAllowed(c.cfg, b.grant.approval())
+	if c.active[s.principal.ID()] != s || !c.pruneSessionLocked(s, now) || c.bearers[b.hash] != b {
+		return false
+	}
+	if b.grant == nil {
+		if c.findBearerGrantLocked(s, b.audience, "", now) != nil {
+			return true
+		}
+		c.removeBearerLocked(b)
+		return false
+	}
+	return s.grants[b.grant.id] == b.grant && c.approvalStillAllowed(c.cfg, b.grant.approval())
 }
 
 func (c *memoryCore) lookupBearerLocked(ctx context.Context, raw string) (*derivedBearer, error) {
@@ -317,22 +372,21 @@ func (c *memoryCore) lookupBearerLocked(ctx context.Context, raw string) (*deriv
 		return nil, ErrClosed
 	}
 	b := c.bearers[sha256.Sum256([]byte(raw))]
-	if b == nil || b.peer != bearer.PeerIP(ctx) || !c.bearerLiveLocked(b, c.now().UTC()) {
+	if !c.bearerLiveLocked(b, c.now().UTC()) {
+		return nil, ErrInvalidToken
+	}
+	if b.peer != bearer.PeerIP(ctx) {
+		c.log.Warn("bearer_peer_mismatch", "bearer_id", b.id, "principal_id", b.slot.principal.ID())
 		return nil, ErrInvalidToken
 	}
 	return b, nil
 }
 
-func (c *memoryCore) commitBearerUse(ctx context.Context, b *derivedBearer, current func() bool) (time.Time, error) {
-	c.mu.Lock()
-	now := c.now().UTC()
-	if ctx.Err() != nil || c.closed || b.peer != bearer.PeerIP(ctx) || !c.bearerLiveLocked(b, now) || !current() {
-		c.mu.Unlock()
-		return time.Time{}, ErrInvalidToken
-	}
-	b.grant.use(b.slot, now)
-	end := earliestDeadline(b.expiresAt, earliestDeadline(b.grant.expiry(), b.slot.deadline))
-	c.mu.Unlock()
-	c.log.Info("bearer_used", "bearer_id", b.id, "grant", b.grant.id, "principal_id", b.slot.principal.ID())
-	return end, nil
+func (c *memoryCore) canUseBearerLocked(ctx context.Context, b *derivedBearer, now time.Time) bool {
+	return ctx.Err() == nil && !c.closed && b.peer == bearer.PeerIP(ctx) && c.bearerLiveLocked(b, now)
+}
+
+func (c *memoryCore) recordBearerUseLocked(b *derivedBearer, g *grantState, now time.Time) {
+	g.use(b.slot, now)
+	c.log.Info("bearer_used", "bearer_id", b.id, "grant", g.id, "principal_id", b.slot.principal.ID())
 }

@@ -49,11 +49,11 @@ func Contains(data []byte) bool { return credential.Match(data) }
 
 func contains(s string) bool { return credential.MatchString(s) }
 
-// ExtractHeader rejects gateway credentials in URL components and header names
+// ExtractHeader rejects gateway credentials in the method, URL, and header names
 // before returning the sole candidate from header values. The caller still
 // has to check the exact header and value allowed for that candidate.
 func ExtractHeader(r *http.Request, query url.Values, prefix string) (token, reason string) {
-	if contains(r.URL.Path) || contains(r.URL.RawPath) || contains(r.URL.RawQuery) {
+	if contains(r.Method) || contains(r.URL.Path) || contains(r.URL.RawPath) || contains(r.URL.RawQuery) {
 		return "", "token_leakage"
 	}
 	for key, values := range query {

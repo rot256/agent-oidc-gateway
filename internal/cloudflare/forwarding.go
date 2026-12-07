@@ -60,15 +60,15 @@ func (m *Manager) ResolveGrantTarget(ctx context.Context, pair grantval.Pair) (s
 
 // TokenForPair uses the exact resource recorded in the grant when creating
 // or reusing its upstream token.
-func (m *Manager) TokenForPair(ctx, grantCtx context.Context, grantID string, pair grantval.Pair, resource string, end time.Time) (string, error) {
+func (m *Manager) TokenForPair(ctx, leaseCtx context.Context, grantID, leaseID string, pair grantval.Pair, resource string, end time.Time) (string, error) {
 	if !reHexID.MatchString(resource) || (pair.Target.Cloudflare == AccountTarget && resource != m.cfg.AccountID) {
 		return "", ErrScope
 	}
-	return m.token(ctx, grantCtx, key{grantID, scopeOf(pair), pair.Target.Cloudflare}, resource, end)
+	return m.token(ctx, leaseCtx, key{grant: grantID, scope: scopeOf(pair), target: pair.Target.Cloudflare, lease: leaseID}, resource, end)
 }
 
 // RejectionHandler reports upstream rejections of the exact token forwarded.
-func (m *Manager) RejectionHandler(grantID string, pair grantval.Pair, token string) func(int) {
-	scope, target := scopeOf(pair), pair.Target.Cloudflare
-	return func(status int) { m.Rejected(grantID, scope, target, token, status) }
+func (m *Manager) RejectionHandler(grantID, leaseID string, pair grantval.Pair, token string) func(int) {
+	k := key{grant: grantID, scope: scopeOf(pair), target: pair.Target.Cloudflare, lease: leaseID}
+	return func(status int) { m.rejected(k, token, status) }
 }

@@ -83,6 +83,7 @@ type key struct {
 	grant  string
 	scope  string
 	target string
+	lease  string
 }
 
 type token struct {
@@ -413,7 +414,7 @@ func (m *Manager) CheckTarget(ctx context.Context, scope, target string) error {
 // It mints or renews up to end, capped at 12 hours from now. grantCtx is the grant's lifetime: once it ends the
 // token is deleted.
 func (m *Manager) Token(ctx, grantCtx context.Context, grantID, scope, target string, end time.Time) (string, error) {
-	return m.token(ctx, grantCtx, key{grantID, scope, target}, "", end)
+	return m.token(ctx, grantCtx, key{grant: grantID, scope: scope, target: target}, "", end)
 }
 
 func (m *Manager) token(ctx, grantCtx context.Context, k key, resource string, end time.Time) (string, error) {
@@ -443,6 +444,11 @@ func (m *Manager) token(ctx, grantCtx context.Context, k key, resource string, e
 		end = cap
 	}
 	need := floorSecond(end)
+	// Cloudflare accepts whole seconds. A bearer with less than one
+	// second left still needs a credential, which its lease will delete.
+	if k.lease != "" && !need.After(now) && end.After(now) {
+		need = need.Add(time.Second)
+	}
 	if grantCtx.Err() != nil {
 		return "", ErrGrantEnded
 	}
@@ -554,10 +560,13 @@ func (m *Manager) extend(ctx context.Context, k key, t *token, need time.Time) e
 // one. Verifying instead of trusting the status keeps an agent from forcing
 // token churn with requests that are merely forbidden.
 func (m *Manager) Rejected(grantID, scope, target, value string, status int) {
+	m.rejected(key{grant: grantID, scope: scope, target: target}, value, status)
+}
+
+func (m *Manager) rejected(k key, value string, status int) {
 	if status != http.StatusUnauthorized && status != http.StatusForbidden {
 		return
 	}
-	k := key{grantID, scope, target}
 	now := m.now()
 	m.mu.Lock()
 	t := m.tokens[k]

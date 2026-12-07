@@ -241,6 +241,7 @@ type grantState struct {
 	awsLease           *aws.Lease
 	hetznerScope       []grants.Pair
 	cloudflareResource string
+	cfUse              *cloudflareUse
 
 	expiryTimer *time.Timer
 

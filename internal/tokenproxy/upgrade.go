@@ -71,6 +71,22 @@ func isGrantEnded(authRes *credservice.TokenAuthResult) bool {
 	return authRes == nil || isClosed(ctxDone) || isClosed(grantDone)
 }
 
+func (h *Handler) useEnded(auth *credservice.TokenAuthResult) bool {
+	return isGrantEnded(auth) || (!auth.ExpiresAt.IsZero() && !h.now().Before(auth.ExpiresAt))
+}
+
+type upgradeWriter struct {
+	io.Writer
+	ended func() bool
+}
+
+func (w upgradeWriter) Write(p []byte) (int, error) {
+	if w.ended() {
+		return 0, context.Canceled
+	}
+	return w.Writer.Write(p)
+}
+
 // A running operation must keep its selected backing and token lifetime.
 func sameBacking(initial, next *credservice.TokenAuthResult) bool {
 	if isGrantEnded(initial) || isGrantEnded(next) || initial.SessionID != next.SessionID || initial.GrantID != next.GrantID {
@@ -121,8 +137,8 @@ func (h *Handler) handleUpgradeResponse(
 		return
 	}
 
-	if revoked() || isGrantEnded(authRes) ||
-		(!authRes.ExpiresAt.IsZero() && !h.now().Before(authRes.ExpiresAt)) {
+	ended := func() bool { return revoked() || h.useEnded(authRes) }
+	if ended() {
 		h.logWarn("token_proxy_denied",
 			"reason", "grant_ended",
 			"session", authRes.SessionID,
@@ -181,8 +197,7 @@ func (h *Handler) handleUpgradeResponse(
 	defer setOnRevoke(nil)
 	defer closeBoth("")
 
-	// Clear any server ReadTimeout/WriteTimeout deadlines inherited from http.Server.
-	_ = clientConn.SetDeadline(time.Time{})
+	_ = clientConn.SetDeadline(authRes.ExpiresAt)
 
 	var clientReader io.Reader = clientConn
 	if bufferedLen := brw.Reader.Buffered(); bufferedLen > 0 {
@@ -218,10 +233,18 @@ func (h *Handler) handleUpgradeResponse(
 		ProtoMinor: 1,
 		Header:     outHdr,
 	}
-	if revoked() || isGrantEnded(authRes) {
+	if authRes.RecordUse != nil && authRes.RecordUse(r.Context()) != nil {
+		h.logWarn("token_proxy_denied", "reason", "grant_ended", "session", authRes.SessionID, "grant", authRes.GrantID,
+			"secret_name", authRes.SecretName, "destination", destOrigin, "method", r.Method, "protocol", webSocketProtocol)
 		return
 	}
-	if err := clientResp.Write(brw); err != nil {
+	if ended() {
+		return
+	}
+	if err := clientResp.Write(upgradeWriter{brw, ended}); err != nil {
+		return
+	}
+	if ended() {
 		return
 	}
 	if err := brw.Flush(); err != nil {
@@ -273,7 +296,7 @@ func (h *Handler) handleUpgradeResponse(
 				"location", "upgrade_stream",
 			)
 		})
-		n, err := copyWebSocketUpgrade(clientConn, backConn, redactor, alertOnce)
+		n, err := copyWebSocketUpgrade(upgradeWriter{clientConn, ended}, backConn, redactor, alertOnce)
 		if err == nil {
 			if cw, ok := clientConn.(interface{ CloseWrite() error }); ok {
 				err = cw.CloseWrite()
@@ -304,6 +327,9 @@ func (h *Handler) handleUpgradeResponse(
 	reasonMu.Lock()
 	finalReason := closeReason
 	reasonMu.Unlock()
+	if finalReason != "grant_ended" && !authRes.ExpiresAt.IsZero() && !h.now().Before(authRes.ExpiresAt) {
+		finalReason = "grant_expired"
+	}
 
 	dur := max(0, h.now().Sub(start))
 	h.logInfo("token_proxy_upgrade_closed",

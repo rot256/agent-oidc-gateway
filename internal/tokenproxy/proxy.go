@@ -247,6 +247,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	rc := http.NewResponseController(w)
+	if !authRes.ExpiresAt.IsZero() {
+		_ = rc.SetReadDeadline(authRes.ExpiresAt)
+		_ = rc.SetWriteDeadline(authRes.ExpiresAt)
+	}
+
 	upstreamCtx, cancelUpstream := context.WithCancel(r.Context())
 	defer cancelUpstream()
 
@@ -293,8 +299,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	startWatch(authRes, false)
 	defer func() { stopWatch() }()
 
-	rc := http.NewResponseController(w)
-
 	var (
 		outBody io.Reader = http.NoBody
 		scanner *tokenScanReader
@@ -327,7 +331,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "token not allowed in request body", http.StatusForbidden)
 				return
 			}
-			if grantRevoked.Load() || isGrantEnded(authRes) {
+			if grantRevoked.Load() || h.useEnded(authRes) {
 				h.logWarn("token_proxy_denied",
 					"reason", "grant_ended",
 					"session", authRes.SessionID,
@@ -542,17 +546,24 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if grantRevoked.Load() || isGrantEnded(authRes) {
-		http.Error(w, "access denied", http.StatusForbidden)
+	deny := func(reason string, status int, message string) {
+		h.logWarn("token_proxy_denied", "reason", reason, "session", authRes.SessionID, "grant", authRes.GrantID,
+			"secret_name", authRes.SecretName, "destination", destOrigin, "method", r.Method, "status", status)
+		http.Error(w, message, status)
+	}
+	if grantRevoked.Load() || h.useEnded(authRes) {
+		deny("grant_ended", http.StatusForbidden, "access denied")
 		return
 	}
 	if authRes.LoadSecret != nil {
 		value, onStatus, err := authRes.LoadSecret(upstreamCtx)
 		if err != nil {
-			if errors.Is(err, credservice.ErrBearerUpstream) && !grantRevoked.Load() && !isGrantEnded(authRes) {
-				http.Error(w, "upstream credential unavailable", http.StatusBadGateway)
+			if grantRevoked.Load() || h.useEnded(authRes) {
+				deny("grant_ended", http.StatusForbidden, "access denied")
+			} else if errors.Is(err, credservice.ErrBearerUpstream) {
+				deny("credential_unavailable", http.StatusBadGateway, "upstream credential unavailable")
 			} else {
-				http.Error(w, "access denied", http.StatusForbidden)
+				deny("credential_denied", http.StatusForbidden, "access denied")
 			}
 			return
 		}
@@ -561,7 +572,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		authRes = &final
 		injectedHeaderKey, injectedHeaderVal, reason = substituteCredential(r, rawToken, authRes)
 		if reason != "" {
-			http.Error(w, "token placement rejected", http.StatusForbidden)
+			deny(reason, http.StatusForbidden, "token placement rejected")
 			return
 		}
 	}
@@ -569,17 +580,26 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if authRes.ConfirmUse != nil {
 		end, err := authRes.ConfirmUse(upstreamCtx)
 		if err != nil {
-			http.Error(w, "access denied", http.StatusForbidden)
+			deny("confirm_use_denied", http.StatusForbidden, "access denied")
 			return
 		}
 		final := *authRes
-		final.ExpiresAt = end
+		if !end.IsZero() && (final.ExpiresAt.IsZero() || end.Before(final.ExpiresAt)) {
+			final.ExpiresAt = end
+		}
 		authRes = &final
+		// Revocation can shorten these deadlines concurrently. Do not
+		// reinstall a future deadline once the end hook has fired.
+		onRevokeMu.Lock()
+		if !grantRevoked.Load() && !final.ExpiresAt.IsZero() {
+			_ = rc.SetReadDeadline(final.ExpiresAt)
+			_ = rc.SetWriteDeadline(final.ExpiresAt)
+		}
+		onRevokeMu.Unlock()
 	}
 	startWatch(authRes, isUpgrade)
-	if grantRevoked.Load() || isGrantEnded(authRes) ||
-		(!authRes.ExpiresAt.IsZero() && !h.now().Before(authRes.ExpiresAt)) {
-		http.Error(w, "access denied", http.StatusForbidden)
+	if grantRevoked.Load() || h.useEnded(authRes) {
+		deny("grant_ended", http.StatusForbidden, "access denied")
 		return
 	}
 	// RoundTrip never follows redirects; 3xx responses are returned as-is.
@@ -611,7 +631,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "destination address is not public", http.StatusForbidden)
 			return
 		}
-		if grantRevoked.Load() || isGrantEnded(authRes) {
+		if grantRevoked.Load() || h.useEnded(authRes) {
 			h.logWarn("token_proxy_denied",
 				"reason", "grant_ended",
 				"session", authRes.SessionID,
@@ -707,7 +727,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		authRes.OnUpstreamStatus(resp.StatusCode)
 	}
 
-	if grantRevoked.Load() || isGrantEnded(authRes) {
+	if grantRevoked.Load() || h.useEnded(authRes) {
 		h.logWarn("token_proxy_denied",
 			"reason", "grant_ended",
 			"session", authRes.SessionID,
@@ -773,7 +793,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Streaming redaction may alter body length; let net/http frame via chunking.
 		w.Header().Del("Content-Length")
 	}
-	if grantRevoked.Load() || isGrantEnded(authRes) {
+	if grantRevoked.Load() || h.useEnded(authRes) {
 		clear(w.Header())
 		w.Header().Set("Cache-Control", "no-store")
 		http.Error(w, "access denied", http.StatusForbidden)
@@ -792,14 +812,30 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	})
 	defer setOnRevoke(nil)
-	if grantRevoked.Load() || isGrantEnded(authRes) {
+	if grantRevoked.Load() || h.useEnded(authRes) {
 		clear(w.Header())
 		w.Header().Set("Cache-Control", "no-store")
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
 	}
+	if authRes.RecordUse != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		if err := authRes.RecordUse(upstreamCtx); err != nil || grantRevoked.Load() || h.useEnded(authRes) {
+			clear(w.Header())
+			w.Header().Set("Cache-Control", "no-store")
+			deny("grant_ended", http.StatusForbidden, "access denied")
+			return
+		}
+	}
 	w.WriteHeader(resp.StatusCode)
-	_ = rc.Flush()
+	flush := func() bool {
+		if grantRevoked.Load() || h.useEnded(authRes) {
+			abortResponse()
+		}
+		return rc.Flush() == nil
+	}
+	if !flush() {
+		return
+	}
 
 	stream := newStreamRedactor(redactor)
 	defer stream.Clear()
@@ -808,7 +844,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	bodyAlerted := false
 	cleanEOF := false
 	for {
-		if grantRevoked.Load() || isGrantEnded(authRes) {
+		if grantRevoked.Load() || h.useEnded(authRes) {
 			h.logWarn("token_proxy_stream_aborted",
 				"reason", "grant_ended",
 				"session", authRes.SessionID,
@@ -821,7 +857,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		n, readErr := body.Read(buf)
 		if n > 0 {
-			if grantRevoked.Load() || isGrantEnded(authRes) {
+			if grantRevoked.Load() || h.useEnded(authRes) {
 				h.logWarn("token_proxy_stream_aborted",
 					"reason", "grant_ended",
 					"session", authRes.SessionID,
@@ -846,10 +882,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				)
 			}
 			if len(out) > 0 {
-				if _, writeErr := w.Write(out); writeErr != nil {
+				if grantRevoked.Load() || h.useEnded(authRes) {
+					abortResponse()
+				}
+				if _, writeErr := w.Write(out); writeErr != nil || !flush() {
 					return
 				}
-				_ = rc.Flush()
 			}
 		}
 		if readErr == io.EOF {
@@ -857,7 +895,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		if readErr != nil {
-			if grantRevoked.Load() || isGrantEnded(authRes) {
+			if grantRevoked.Load() || h.useEnded(authRes) {
 				h.logWarn("token_proxy_stream_aborted",
 					"reason", "grant_ended",
 					"session", authRes.SessionID,
@@ -872,7 +910,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if cleanEOF {
-		if grantRevoked.Load() || isGrantEnded(authRes) {
+		if grantRevoked.Load() || h.useEnded(authRes) {
 			abortResponse()
 		}
 		tail, hit := stream.Flush()
@@ -888,11 +926,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"location", "body",
 			)
 		}
+		if grantRevoked.Load() || h.useEnded(authRes) {
+			abortResponse()
+		}
 		if len(tail) > 0 {
-			if _, writeErr := w.Write(tail); writeErr != nil {
+			if _, writeErr := w.Write(tail); writeErr != nil || !flush() {
 				return
 			}
-			_ = rc.Flush()
 		}
 	}
 
