@@ -285,10 +285,10 @@ func TestApprovePageRendersAWSIPRestrictions(t *testing.T) {
 			sourceIP:   "2606:2800:220::7",
 			canApprove: true,
 			wantContain: []string{
-				`Allowed IPs <code>93.184.216.0/24, 2606:2800:220::/48</code>`,
-				`Agent-reported IP <code>2606:2800:220::7</code> (unverified)`,
+				`Configured IP ceiling <code>93.184.216.0/24, 2606:2800:220::/48</code>`,
+				`Agent-reported IP <code>2606:2800:220::7</code> (unverified). Credentials are restricted to this address.`,
 			},
-			wantAbsent: []string{`class="pill ok"`},
+			wantAbsent: []string{"Allowed IPs"},
 		},
 		{
 			name:       "unauthorized viewer hides static CIDRs and approval_terms",
@@ -451,7 +451,7 @@ func TestApprovePageAWSAgentSourceIPDigestEnforcement(t *testing.T) {
 		t.Fatalf("GET approve: %d %s", getResp.Code, getResp.Body)
 	}
 	body := getResp.Body.String()
-	for _, want := range []string{"Allowed IPs <code>93.184.216.0/24</code>", "Agent-reported IP <code>93.184.216.34</code> (unverified)"} {
+	for _, want := range []string{"Configured IP ceiling <code>93.184.216.0/24</code>", "Agent-reported IP <code>93.184.216.34</code> (unverified). Credentials are restricted to this address."} {
 		if !strings.Contains(body, want) {
 			t.Errorf("GET approve missing %q\n%s", want, body)
 		}

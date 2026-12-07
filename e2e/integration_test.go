@@ -317,7 +317,7 @@ func TestIntegration(t *testing.T) {
 	if granted.RequestID != "" || len(granted.Pairs) != 1 || granted.Pairs[0].Outcome != "new" || granted.Pairs[0].GrantID == "" {
 		t.Fatalf("unexpected automatic grant: %+v", granted)
 	}
-	awsCreds := assertIntegrationAWS(t, f, bootstrap, authenticated, stsCalls)
+	awsCreds := assertIntegrationAWS(t, f, ui, bootstrap, authenticated, stsCalls)
 	f.expect(t, authenticated, enroll.RouteEnrollCheck, token, check, http.StatusBadRequest, nil)
 	var renewed enroll.RenewResponse
 	f.expect(t, authenticated, enroll.RouteRenew, "", enroll.RenewRequest{}, http.StatusOK, &renewed)
@@ -426,7 +426,7 @@ func TestIntegration(t *testing.T) {
 	}
 }
 
-func assertIntegrationAWS(t *testing.T, f lifecycle, bootstrap, agent *http.Client, calls <-chan stsfake.Call) aws.Credentials {
+func assertIntegrationAWS(t *testing.T, f lifecycle, ui, bootstrap, agent *http.Client, calls <-chan stsfake.Call) aws.Credentials {
 	t.Helper()
 	const route = "/gw/v1/aws/credentials"
 	const target = "fixture@arn:aws:s3:::fixture/object"
@@ -479,6 +479,31 @@ func assertIntegrationAWS(t *testing.T, f lifecycle, bootstrap, agent *http.Clie
 	} {
 		if !strings.Contains(policy, part) {
 			t.Errorf("missing from final STS policy: %s", part)
+		}
+	}
+	// The active grant page should describe the same exact target and IP
+	// ranges the final STS policy enforces.
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.uiOrigin+"/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := ui.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("active agents returned %d: %v", resp.StatusCode, err)
+	}
+	for _, term := range []string{"AWS role", target, "Allowed IPs <code>93.184.216.0/24, 2606:2800:220::/48</code>"} {
+		if !bytes.Contains(page, []byte(term)) {
+			t.Errorf("active AWS grant is missing %q", term)
+		}
+	}
+	for _, secret := range []string{out.AccessKeyID, out.SecretAccessKey, out.Token} {
+		if bytes.Contains(page, []byte(secret)) {
+			t.Fatal("active grant page exposed vended AWS credentials")
 		}
 	}
 	f.expect(t, agent, "/gw/v1/release", "", map[string][]string{"grant_ids": {granted.Pairs[0].ID}}, http.StatusOK, nil)

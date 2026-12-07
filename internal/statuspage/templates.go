@@ -169,11 +169,11 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 <span class="term danger-text">{{.EvidenceKind}} identity could not be verified.</span>
 {{end}}
 {{if .AllowedIPs}}
-<span class="term">Allowed IPs <code>{{.AllowedIPs}}</code></span>
+<span class="term">{{if .ReportedIP}}Configured IP ceiling{{else}}Allowed IPs{{end}} <code>{{.AllowedIPs}}</code></span>
 {{else if and .IPRestricted (not .ReportedIP)}}
 <span class="term">Credentials are IP-restricted.</span>
 {{end}}
-{{if .ReportedIP}}<span class="term warning-text">Agent-reported IP <code>{{.ReportedIP}}</code> (unverified)</span>{{end}}
+{{if .ReportedIP}}<span class="term warning-text">Agent-reported IP <code>{{.ReportedIP}}</code> (unverified). Credentials are restricted to this address.</span>{{end}}
 {{if .Scope}}
 <div class="term">Restricted to
   <ul class="scope">{{range .Scope}}<li><code>{{.}}</code></li>{{end}}</ul>

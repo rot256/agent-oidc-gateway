@@ -263,7 +263,7 @@ func TestAgentListAndLogRenderOnlyRelevantState(t *testing.T) {
 		identity.Name, identity.Fingerprint, identity.Client, "Current access ends by 2026-12-07 09:12 UTC",
 		"Approved by <bdi>alice</bdi>", "Auto-approved", "Last used 2026-12-06 10:12 UTC", "Unused", "AWS role",
 		"Agent-reported IP <code>203.0.113.1</code> (unverified)", "Allowed IPs <code>192.0.2.0/24</code>",
-		"Allowed IPs <code>203.0.113.0/24</code>", "Agent-reported IP <code>203.0.113.19</code> (unverified)",
+		"Configured IP ceiling <code>203.0.113.0/24</code>", "Agent-reported IP <code>203.0.113.19</code> (unverified). Credentials are restricted to this address.",
 		"Revoke grant 1 for " + identity.Name + ". AWS role deploy.", "Revoke grant 2 for " + identity.Name + ". AWS role deploy.",
 		"1h idle", "Expires 2026-12-06 11:12 UTC",
 	}, []string{"short-hash", "<configuration error>", "Grant 1", "policy:none", "T09:12:"})
