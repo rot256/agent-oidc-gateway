@@ -35,6 +35,12 @@ type identityReset struct {
 	version uint64
 }
 
+type observedLeaf struct {
+	principal agentpki.SealedPrincipal
+	minStart  time.Time
+	maxExpiry time.Time
+}
+
 func (i Identity) principal() agentpki.SealedPrincipal {
 	return i.peer.Principal()
 }
@@ -80,7 +86,7 @@ func (m *Manager) admit(r *http.Request, fenced, countSubmission bool) (Identity
 		}
 		identity = i
 		if fenced {
-			fence, err = c.captureRequestFenceLocked(i.ID(), countSubmission)
+			fence, err = c.captureRequestFenceLocked(i.ID(), i.peer, countSubmission)
 			return err
 		}
 		return nil
@@ -129,23 +135,75 @@ func (c *memoryCore) checkIdentityLocked(i Identity, now time.Time) error {
 }
 
 func (c *memoryCore) observeLeafLocked(p agentpki.SealedPrincipal, notBefore, notAfter, now time.Time) {
-	s := c.active[p.ID()]
+	id := p.ID()
+	deadline := c.identityDeadlineLocked(p, now)
+	if !now.Before(deadline) {
+		delete(c.observedLeaves, id)
+		if s := c.active[id]; s != nil {
+			c.endSlotLocked(s, "identity_authority_expired", now)
+		}
+		c.clearOwnBucketLocked(id)
+		return
+	}
+	obs := c.observedLeaves[id]
+	if obs.maxExpiry.IsZero() || !now.Before(obs.maxExpiry) {
+		obs = observedLeaf{principal: p, minStart: notBefore, maxExpiry: notAfter}
+	} else {
+		obs.principal = p
+		if notBefore.Before(obs.minStart) {
+			obs.minStart = notBefore
+		}
+		if notAfter.After(obs.maxExpiry) {
+			obs.maxExpiry = notAfter
+		}
+	}
+	if c.observedLeaves == nil {
+		c.observedLeaves = make(map[string]observedLeaf)
+	}
+	c.observedLeaves[id] = obs
+
+	c.observeOwnLeafLocked(id, obs.minStart, obs.maxExpiry, deadline, now)
+	s := c.active[id]
 	if s == nil || !c.pruneSessionLocked(s, now) {
 		return
 	}
-	deadline := c.identityDeadlineLocked(p, now)
-	if !now.Before(deadline) {
-		c.endSlotLocked(s, "identity_authority_expired", now)
-		return
-	}
 	// The observed leaf and the active interval both cover now.
-	if notBefore.Before(s.minLeafStart) {
-		s.minLeafStart = notBefore
+	if obs.minStart.Before(s.minLeafStart) {
+		s.minLeafStart = obs.minStart
 	}
-	if notAfter.After(s.maxLeafExpiry) {
-		s.maxLeafExpiry = notAfter
-		s.deadline = earliestDeadline(notAfter, deadline)
+	if obs.maxExpiry.After(s.maxLeafExpiry) {
+		s.maxLeafExpiry = obs.maxExpiry
+		s.deadline = earliestDeadline(s.maxLeafExpiry, deadline)
 		c.scheduleSlotExpiryLocked(s, now)
+	}
+}
+
+func (c *memoryCore) observedLeafWindowLocked(p agentpki.SealedPrincipal, now time.Time) (minStart, maxExpiry time.Time) {
+	minStart, maxExpiry = p.NotBefore(), p.NotAfter()
+	if obs, ok := c.observedLeaves[p.ID()]; ok && now.Before(obs.maxExpiry) {
+		if obs.minStart.Before(minStart) {
+			minStart = obs.minStart
+		}
+		if obs.maxExpiry.After(maxExpiry) {
+			maxExpiry = obs.maxExpiry
+		}
+	}
+	if s := c.active[p.ID()]; s != nil && c.pruneSessionLocked(s, now) {
+		if s.minLeafStart.Before(minStart) {
+			minStart = s.minLeafStart
+		}
+		if s.maxLeafExpiry.After(maxExpiry) {
+			maxExpiry = s.maxLeafExpiry
+		}
+	}
+	return minStart, maxExpiry
+}
+
+func (c *memoryCore) pruneObservedLeavesLocked(now time.Time) {
+	for id, obs := range c.observedLeaves {
+		if !now.Before(obs.maxExpiry) || !now.Before(c.identityDeadlineLocked(obs.principal, now)) {
+			delete(c.observedLeaves, id)
+		}
 	}
 }
 
@@ -176,11 +234,12 @@ func (c *memoryCore) startSlotLocked(i Identity, now time.Time) (*sessionState, 
 	if err != nil {
 		return nil, err
 	}
+	minLeafStart, maxLeafExpiry := c.observedLeafWindowLocked(p, now)
 	ctx, cancel := context.WithCancel(c.baseCtx)
 	s := &sessionState{
 		id: generation, principal: p, peer: i.peer, client: client, createdAt: now,
-		minLeafStart: p.NotBefore(), maxLeafExpiry: p.NotAfter(),
-		deadline: earliestDeadline(p.NotAfter(), c.identityDeadlineLocked(p, now)),
+		minLeafStart: minLeafStart, maxLeafExpiry: maxLeafExpiry,
+		deadline: earliestDeadline(maxLeafExpiry, c.identityDeadlineLocked(p, now)),
 		ctx:      ctx, cancel: cancel, grants: make(map[string]*grantState),
 		pending: make(map[[32]byte]*pendingRequest),
 	}
@@ -224,11 +283,37 @@ func (c *memoryCore) endSlotLocked(s *sessionState, reason string, now time.Time
 	c.log.Info("identity_authority_ended", "session", s.id, "principal_id", s.principal.ID(), "client", s.client, "reason", reason)
 }
 
-func (c *memoryCore) resetSlotLocked(s *sessionState, reason string, now time.Time) {
-	id := s.principal.ID()
+func (c *memoryCore) resetPrincipalAdmissionsLocked(id string, peer enroll.Peer) {
 	c.fenceRequestsLocked(id)
-	c.identityResets[id] = identityReset{peer: s.peer, version: c.identityResets[id].version + 1}
+	c.identityResets[id] = identityReset{peer: peer, version: c.identityResets[id].version + 1}
+}
+
+func (c *memoryCore) resetSlotLocked(s *sessionState, reason string, now time.Time) {
+	c.resetPrincipalAdmissionsLocked(s.principal.ID(), s.peer)
 	c.endSlotLocked(s, reason, now)
+}
+
+func (c *memoryCore) principalPeerLocked(id string) (enroll.Peer, bool) {
+	if s := c.active[id]; s != nil {
+		return s.peer, true
+	}
+	if b := c.ownTokens[id]; b != nil {
+		return b.peer, true
+	}
+	if f := c.operations[id]; f != nil {
+		return f.peer, true
+	}
+	return enroll.Peer{}, false
+}
+
+// revokePrincipalLocked ends every live session, grant, pending request, SSH
+// authority, and own token for id under the same admission fence.
+func (c *memoryCore) revokePrincipalLocked(id string, peer enroll.Peer, reason string, now time.Time) {
+	c.resetPrincipalAdmissionsLocked(id, peer)
+	if s := c.active[id]; s != nil {
+		c.endSlotLocked(s, reason, now)
+	}
+	c.clearOwnBucketLocked(id)
 }
 
 func (c *memoryCore) resetAdmissionsLocked() {
@@ -246,6 +331,8 @@ func (c *memoryCore) retireAllLocked(reason string, now time.Time) {
 	for _, s := range c.active {
 		c.endSlotLocked(s, reason, now)
 	}
+	c.clearAllOwnTokensLocked()
+	clear(c.observedLeaves)
 }
 
 func (c *memoryCore) expireSlotRequestsLocked(s *sessionState, now time.Time) {
@@ -270,6 +357,10 @@ func (c *memoryCore) pruneAllLocked(now time.Time) {
 	for _, s := range c.active {
 		c.pruneSessionLocked(s, now)
 	}
+	for _, b := range c.ownTokens {
+		c.pruneOwnBucketLocked(b, now)
+	}
+	c.pruneObservedLeavesLocked(now)
 	for entry := c.terminal.Front(); entry != nil; {
 		next := entry.Next()
 		pr := entry.Value.(*pendingRequest)

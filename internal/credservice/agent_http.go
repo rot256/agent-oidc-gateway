@@ -103,6 +103,15 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 			route, method = routeRelease, http.MethodPost
 		case path == routeRawRedeem:
 			route, method = routeRawRedeem, http.MethodPost
+		case path == routeTokenize:
+			route = routeTokenize
+			if r.Method == http.MethodDelete {
+				method = http.MethodDelete
+			} else {
+				method = http.MethodPost
+			}
+		case strings.HasPrefix(path, routeTokenize+"/"):
+			route, method = routeTokenize+"/{ref}", http.MethodDelete
 		case path == routeBearers:
 			route, method = routeBearers, http.MethodPost
 		case strings.HasPrefix(path, routeBearers+"/"):
@@ -126,13 +135,15 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 				allow = "GET, POST"
 			} else if route == routeBearers+"/{id}" {
 				allow = "GET, DELETE"
+			} else if route == routeTokenize {
+				allow = "POST, DELETE"
 			}
 			w.Header().Set("Allow", allow)
 			writeControlError(w, http.StatusMethodNotAllowed, "method_not_allowed", "Use a method listed in the Allow header.", nil)
 			return
 		}
 		start := time.Now()
-		wantFence := (route == routeRequests || route == routeSSHCert) && r.Method == http.MethodPost
+		wantFence := (route == routeRequests || route == routeSSHCert || route == routeTokenize) && r.Method == http.MethodPost
 		countSubmission := route == routeRequests && r.Method == http.MethodPost
 		identity, fence, err := m.admit(r, wantFence, countSubmission)
 		if fence != nil {
@@ -181,6 +192,13 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 	switch route {
 	case routeRawRedeem:
 		return c.serveRawRedeem(w, r, identity)
+	case routeTokenize:
+		if r.Method == http.MethodDelete {
+			return c.serveDeleteAllTokenize(w, r, identity)
+		}
+		return c.serveTokenize(w, r, identity, fence)
+	case routeTokenize + "/{ref}":
+		return c.serveDeleteTokenize(w, r, identity)
 	case routeBearers:
 		return c.serveIssueBearer(w, r, identity)
 	case routeBearers + "/{id}":
@@ -300,6 +318,7 @@ func readControlJSON(w http.ResponseWriter, r *http.Request, out any) int {
 
 func readBoundedControlJSON(w http.ResponseWriter, r *http.Request, out any, maxBytes int64, rejectNull bool) int {
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBytes))
+	defer clear(raw[:cap(raw)])
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
 		return writeControlError(w, http.StatusRequestEntityTooLarge, "body_too_large", "Request body exceeds "+strconv.FormatInt(maxBytes>>10, 10)+" KiB.", nil)

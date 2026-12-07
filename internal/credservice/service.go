@@ -131,14 +131,18 @@ type memoryCore struct {
 	mu     sync.RWMutex
 	closed bool
 
-	bearers        map[[32]byte]*derivedBearer
-	sessionsByID   map[string]*sessionState
-	active         map[string]*sessionState
-	terminal       list.List
-	terminalByID   map[string]*list.List
-	resetVersion   uint64
-	identityResets map[string]identityReset
-	issuer         enroll.Issuer
+	bearers          map[[32]byte]*derivedBearer
+	sessionsByID     map[string]*sessionState
+	active           map[string]*sessionState
+	ownTokens        map[string]*ownTokenBucket
+	ownTokenBytes    int
+	maxOwnTokenBytes int
+	observedLeaves   map[string]observedLeaf
+	terminal         list.List
+	terminalByID     map[string]*list.List
+	resetVersion     uint64
+	identityResets   map[string]identityReset
+	issuer           enroll.Issuer
 
 	pendingByHash     map[[32]byte]*pendingRequest
 	operations        map[string]*requestFence
@@ -334,6 +338,9 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.T
 		bearers:           make(map[[32]byte]*derivedBearer),
 		sessionsByID:      make(map[string]*sessionState),
 		active:            make(map[string]*sessionState),
+		ownTokens:         make(map[string]*ownTokenBucket),
+		maxOwnTokenBytes:  maxOwnTokenTotalBytes,
+		observedLeaves:    make(map[string]observedLeaf),
 		terminalByID:      make(map[string]*list.List),
 		identityResets:    make(map[string]identityReset),
 		pendingByHash:     make(map[[32]byte]*pendingRequest),
@@ -1500,10 +1507,30 @@ func (c *memoryCore) RevokeSession(ctx context.Context, sessionID, actorUsername
 		c.mu.Unlock()
 		return ErrGrantNotFound
 	}
-	c.resetSlotLocked(s, "revoked_by_owner", c.now().UTC())
+	c.revokePrincipalLocked(s.principal.ID(), s.peer, "revoked_by_owner", c.now().UTC())
 	c.mu.Unlock()
 
 	c.log.Info("session_revoked", "session", sessionID, "actor", actorUsername)
+	return nil
+}
+
+func (c *memoryCore) RevokeIdentity(ctx context.Context, principalID, actorUsername string, actorGroups []string) error {
+	c.mu.Lock()
+	_, _, actorUsername, effectiveGroups := c.resolveActor(ctx, actorUsername, actorGroups)
+	if !c.canRevokeAll(actorUsername, effectiveGroups) {
+		c.mu.Unlock()
+		c.log.Warn("session_revoke_denied", "principal_id", principalID, "actor", actorUsername)
+		return ErrNotAuthorized
+	}
+	peer, ok := c.principalPeerLocked(principalID)
+	if !ok {
+		c.mu.Unlock()
+		return ErrGrantNotFound
+	}
+	c.revokePrincipalLocked(principalID, peer, "revoked_by_owner", c.now().UTC())
+	c.mu.Unlock()
+
+	c.log.Info("session_revoked", "principal_id", principalID, "actor", actorUsername)
 	return nil
 }
 
@@ -1516,6 +1543,11 @@ func (c *memoryCore) RevokeAll(ctx context.Context, actorUsername string, actorG
 		return 0, ErrNotAuthorized
 	}
 	count := len(c.sessionsByID)
+	for owner := range c.ownTokens {
+		if c.active[owner] == nil {
+			count++
+		}
+	}
 	c.retireAllLocked("revoked_by_owner", c.now().UTC())
 	c.mu.Unlock()
 
@@ -1529,13 +1561,21 @@ func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error
 	now := c.now().UTC()
 	c.pruneAllLocked(now)
 
-	sessions := make([]SessionView, 0, len(c.sessionsByID))
+	sessions := make([]SessionView, 0, len(c.sessionsByID)+len(c.ownTokens))
+	seenPrincipals := make(map[string]struct{}, len(c.sessionsByID))
 	for _, s := range c.sessionsByID {
+		seenPrincipals[s.principal.ID()] = struct{}{}
+		tokenCount := 0
+		if b := c.ownTokens[s.principal.ID()]; b != nil {
+			tokenCount = len(b.tokens)
+		}
 		sv := SessionView{
 			PendingRequests:   len(s.pending),
+			TokenizedSecrets:  tokenCount,
 			HasSSHCertificate: now.Before(s.sshUntil),
 			Identity:          enrollmentView(s.principal, s.maxLeafExpiry, c.identityDeadlineLocked(s.principal, now)),
 			AuthorityExpires:  s.deadline,
+			PrincipalID:       s.principal.ID(),
 			ID:                s.id,
 			ShortID:           shortID(s.id),
 			Client:            s.client,
@@ -1566,11 +1606,29 @@ func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error
 		}
 		sessions = append(sessions, sv)
 	}
+	for owner, b := range c.ownTokens {
+		if _, listed := seenPrincipals[owner]; listed {
+			continue
+		}
+		sessions = append(sessions, SessionView{
+			TokenizedSecrets: len(b.tokens),
+			Identity:         enrollmentView(b.principal, b.maxLeafExpiry, c.identityDeadlineLocked(b.principal, now)),
+			AuthorityExpires: b.deadline,
+			PrincipalID:      b.principal.ID(),
+			Client:           b.client,
+			CreatedAt:        b.createdAt,
+			LastUsedAt:       b.lastUsedAt,
+			IdleFor:          max(0, now.Sub(b.lastUsedAt)),
+		})
+	}
 	cfg, reload := c.cfg, c.reloadStatus
 	c.mu.Unlock()
 
 	slices.SortFunc(sessions, func(a, b SessionView) int {
 		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.PrincipalID, b.PrincipalID); c != 0 {
 			return c
 		}
 		return cmp.Compare(a.ID, b.ID)

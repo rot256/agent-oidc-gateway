@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"net/http"
 	"strconv"
 	"strings"
@@ -22,8 +23,9 @@ const (
 )
 
 type rawRedeemItem struct {
-	Secret        string  `json:"secret"`
+	Secret        string  `json:"secret,omitzero"`
 	Grant         *string `json:"grant,omitzero"`
+	Own           string  `json:"own,omitzero"`
 	MaxValueBytes *int32  `json:"max_value_bytes"`
 }
 
@@ -59,23 +61,39 @@ func (c *memoryCore) serveRawRedeem(w http.ResponseWriter, r *http.Request, iden
 	if len(in.Items) == 0 || len(in.Items) > maxPairsPerRequest || in.AvailableValueBytes == nil || *in.AvailableValueBytes < 0 {
 		return writeControlError(w, http.StatusBadRequest, "invalid_request", "Submit 1 to 128 items and a nonnegative available_value_bytes limit.", nil)
 	}
-	pairs := make([]grants.Pair, 0, len(in.Items))
+	pairs := make([]grants.Pair, len(in.Items))
 	for i, item := range in.Items {
+		hasSecret := item.Secret != ""
+		hasOwn := item.Own != ""
+		if hasSecret == hasOwn || item.MaxValueBytes == nil || *item.MaxValueBytes <= 0 {
+			return writeControlError(w, http.StatusBadRequest, "invalid_request", "Use an exact secret name or tokenized reference and a positive max_value_bytes limit.", []PairIssue{{
+				Index: i, Code: "invalid_raw_selector", Message: "Check this raw selector and its byte limit.",
+			}})
+		}
+		if hasOwn {
+			if item.Grant != nil || secretpolicy.ValidateOwnTokenRef(item.Own) != nil {
+				return writeControlError(w, http.StatusBadRequest, "invalid_request", "Use an exact tokenized reference without a grant ID and a positive max_value_bytes limit.", []PairIssue{{
+					Index: i, Code: "invalid_raw_selector", Message: "Check this raw selector and its byte limit.",
+				}})
+			}
+			continue
+		}
 		pair, err := grants.ParsePair(secretpolicy.PermTokenRaw, item.Secret, nil)
 		validID := true
 		if item.Grant != nil {
 			raw, found := strings.CutPrefix(*item.Grant, "gr_")
 			validID = found && validHandle(raw)
 		}
-		if err != nil || !validID || item.MaxValueBytes == nil || *item.MaxValueBytes <= 0 {
+		if err != nil || !validID {
 			return writeControlError(w, http.StatusBadRequest, "invalid_request", "Use an exact secret name, an optional full grant ID, and a positive max_value_bytes limit.", []PairIssue{{
 				Index: i, Code: "invalid_raw_selector", Message: "Check this raw selector and its byte limit.",
 			}})
 		}
-		pairs = append(pairs, pair)
+		pairs[i] = pair
 	}
 
 	body, problem, status, err := c.redeemRaw(r.Context(), identity, in, pairs)
+	defer clear(body[:cap(body)])
 	if err != nil {
 		return writeOperationError(w, err)
 	}
@@ -107,14 +125,43 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 	if s != nil && !c.pruneSessionLocked(s, now) {
 		s = nil
 	}
-	results := make([]rawRedeemResult, len(pairs))
+	ownBucket := c.ownTokens[identity.ID()]
+	if ownBucket != nil && !c.pruneOwnBucketLocked(ownBucket, now) {
+		ownBucket = nil
+	}
+
+	results := make([]rawRedeemResult, len(in.Items))
+	ownValues := make([][]byte, len(in.Items))
 	chosen := make(map[*grantState]struct{})
-	for i, pair := range pairs {
+	usedOwn := false
+	for i, item := range in.Items {
 		result := &results[i]
 		result.Index = i
+		if item.Own != "" {
+			var tok []byte
+			var ok bool
+			if ownBucket != nil {
+				tok, ok = ownBucket.tokens[item.Own]
+			}
+			if ok {
+				ownValues[i] = tok
+				usedOwn = true
+				continue
+			}
+			missing := apiProblem{
+				Code: "own_missing", Message: "No stored secret matches this reference.",
+			}
+			if !in.AllowMissing {
+				missing.Pairs = []PairIssue{{Index: i, Code: missing.Code, Message: missing.Message}}
+				return nil, missing, http.StatusNotFound, nil
+			}
+			result.Error = &missing
+			continue
+		}
+		pair := pairs[i]
 		var g *grantState
 		if s != nil && c.cfg.Secrets[pair.Target.Secret].Raw {
-			g = c.rawGrantLocked(s, pair, in.Items[i].Grant, now)
+			g = c.rawGrantLocked(s, pair, item.Grant, now)
 		}
 		if g != nil {
 			chosen[g] = struct{}{}
@@ -137,13 +184,42 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 		return nil, apiProblem{}, 0, err
 	}
 
-	var encoded bytes.Buffer
-	encoded.WriteString(`{"results":[`)
+	var encoded wipeBuffer
+	committed := false
+	defer func() {
+		if !committed {
+			encoded.clear()
+		}
+	}()
+	encoded.writeString(`{"results":[`)
 	var sum int
 	for i, result := range results {
-		if result.Error == nil {
+		item := in.Items[i]
+		var encodedItem []byte
+		var err error
+		if result.Error != nil {
+			encodedItem, err = json.Marshal(result)
+			if err != nil {
+				return nil, apiProblem{Code: "internal_error", Message: "The gateway could not encode the raw response."}, http.StatusInternalServerError, nil
+			}
+		} else if item.Own != "" {
+			tok := ownValues[i]
+			if len(tok) > secretpolicy.MaxOwnTokenValueBytes || len(tok) > int(*item.MaxValueBytes) ||
+				len(tok) > int(*in.AvailableValueBytes)-sum {
+				return rawSizeFailure()
+			}
+			if !utf8.Valid(tok) || bytes.IndexByte(tok, 0) >= 0 {
+				return nil, apiProblem{Code: "invalid_raw_value", Message: "A stored secret cannot be delivered as an environment value."}, http.StatusInternalServerError, nil
+			}
+			sum += len(tok)
+			encodedItem, err = encodeOwnRedeemItem(i, tok)
+			if err != nil {
+				clear(encodedItem[:cap(encodedItem)])
+				return nil, apiProblem{Code: "internal_error", Message: "The gateway could not encode the raw response."}, http.StatusInternalServerError, nil
+			}
+		} else {
 			value := c.cfg.Secrets[pairs[i].Target.Secret].Value
-			if len(value) > secretpolicy.MaxRawValueBytes || len(value) > int(*in.Items[i].MaxValueBytes) ||
+			if len(value) > secretpolicy.MaxRawValueBytes || len(value) > int(*item.MaxValueBytes) ||
 				len(value) > int(*in.AvailableValueBytes)-sum {
 				return rawSizeFailure()
 			}
@@ -152,21 +228,23 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 			}
 			sum += len(value) // Every item consumes environment space, including aliases.
 			result.Value = &value
+			encodedItem, err = json.Marshal(result)
+			if err != nil {
+				return nil, apiProblem{Code: "internal_error", Message: "The gateway could not encode the raw response."}, http.StatusInternalServerError, nil
+			}
 		}
 
-		item, err := json.Marshal(result)
-		if err != nil {
-			return nil, apiProblem{Code: "internal_error", Message: "The gateway could not encode the raw response."}, http.StatusInternalServerError, nil
-		}
 		if i > 0 {
-			encoded.WriteByte(',')
+			encoded.writeByte(',')
 		}
-		if encoded.Len()+len(item)+len("]}") > maxRawResponseBytes {
+		if encoded.len()+len(encodedItem)+len("]}") > maxRawResponseBytes {
+			clear(encodedItem[:cap(encodedItem)])
 			return rawSizeFailure()
 		}
-		encoded.Write(item)
+		encoded.write(encodedItem)
+		clear(encodedItem[:cap(encodedItem)])
 	}
-	encoded.WriteString("]}")
+	encoded.writeString("]}")
 
 	if err := ctx.Err(); err != nil {
 		return nil, apiProblem{}, 0, err
@@ -176,6 +254,9 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 		return nil, apiProblem{}, 0, err
 	}
 	if len(chosen) > 0 && !now.Before(s.deadline) {
+		return nil, apiProblem{}, 0, errOperationFenced
+	}
+	if usedOwn && (ownBucket == nil || !now.Before(ownBucket.deadline)) {
 		return nil, apiProblem{}, 0, errOperationFenced
 	}
 	for g := range chosen {
@@ -195,10 +276,70 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 		}
 		c.log.Info("raw_redeemed", "principal_id", identity.ID(), "grant", g.id)
 	}
+	if usedOwn {
+		ownBucket.lastUsedAt = now
+	}
 	if len(chosen) > 0 {
 		c.pruneSessionLocked(s, now)
 	}
-	return encoded.Bytes(), apiProblem{}, http.StatusOK, nil
+	committed = true
+	return encoded.buf, apiProblem{}, http.StatusOK, nil
+}
+
+// wipeBuffer clears replaced backing arrays whenever growth reallocates so
+// transient plaintext copies are not left on the heap.
+type wipeBuffer struct {
+	buf []byte
+}
+
+func (w *wipeBuffer) grow(n int) {
+	need := len(w.buf) + n
+	if need <= cap(w.buf) {
+		return
+	}
+	nextCap := max(2*cap(w.buf), need)
+	next := make([]byte, len(w.buf), nextCap)
+	copy(next, w.buf)
+	clear(w.buf[:cap(w.buf)])
+	w.buf = next
+}
+
+func (w *wipeBuffer) write(p []byte) {
+	w.grow(len(p))
+	w.buf = append(w.buf, p...)
+}
+
+func (w *wipeBuffer) writeString(s string) {
+	w.grow(len(s))
+	w.buf = append(w.buf, s...)
+}
+
+func (w *wipeBuffer) writeByte(b byte) {
+	w.grow(1)
+	w.buf = append(w.buf, b)
+}
+
+func (w *wipeBuffer) len() int { return len(w.buf) }
+
+func (w *wipeBuffer) clear() {
+	clear(w.buf[:cap(w.buf)])
+	w.buf = nil
+}
+
+func encodeOwnRedeemItem(index int, value []byte) ([]byte, error) {
+	// Reserve worst-case JSON escaping (\uXXXX = 6 bytes per byte) plus
+	// framing so AppendQuote never reallocates and abandons plaintext bytes.
+	buf := make([]byte, 0, len(value)*6+48)
+	buf = append(buf, `{"index":`...)
+	buf = strconv.AppendInt(buf, int64(index), 10)
+	buf = append(buf, `,"value":`...)
+	var err error
+	buf, err = jsontext.AppendQuote(buf, value)
+	if err != nil {
+		return buf, err
+	}
+	buf = append(buf, '}')
+	return buf, nil
 }
 
 func rawSizeFailure() ([]byte, apiProblem, int, error) {

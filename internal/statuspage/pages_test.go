@@ -249,7 +249,7 @@ func TestAgentListAndLogRenderOnlyRelevantState(t *testing.T) {
 
 	svc.snapshot.Reload.Error = "<configuration error>"
 	svc.snapshot.Sessions = append(svc.snapshot.Sessions, credservice.SessionView{
-		Identity: identity, ID: "current-authority", ShortID: "short-hash", AuthorityExpires: stamp.Add(24 * time.Hour),
+		Identity: identity, PrincipalID: "sha256:principal-1", ID: "current-authority", ShortID: "short-hash", AuthorityExpires: stamp.Add(24 * time.Hour),
 		Grants: []credservice.GrantView{
 			{ID: "manual", ApprovedBy: "alice", ReviewPairs: []credservice.ApprovePairView{{Pair: pair, AWSSourceIP: "203.0.113.1"}, {Pair: pair, AWSSourceIPs: []string{"192.0.2.0/24"}}}, ApprovedAt: stamp,
 				LastUsedAt: stamp.Add(time.Hour), ExpiresAt: stamp.Add(2 * time.Hour), AccessDuration: time.Hour,
@@ -462,5 +462,20 @@ func TestRawSecretInventoryAndLiveGrant(t *testing.T) {
 		`Redemption limit <strong class="warning-text">Unlimited</strong>`,
 		"<caption>Secrets</caption>", "Raw delivery only", "Raw delivery enabled",
 		"https://api.example.net", "https://forward.example.net", "raw secret ·",
-	}, []string{"never-render-raw-value"})
+	}, []string{"never-render-raw-value", "0 tokenized secret"})
+}
+
+func TestTokenizedSecretsCountRendered(t *testing.T) {
+	identity := testReviewIdentity()
+	svc := &reviewRenderService{snapshot: credservice.StatusSnapshot{
+		Sessions: []credservice.SessionView{
+			{ID: "one", Identity: identity, TokenizedSecrets: 1},
+			{ID: "three", Identity: identity, TokenizedSecrets: 3},
+		},
+	}}
+	request := renderTestUI(t, svc, nil)
+	expectPage(t, request(http.MethodGet, "/", nil), http.StatusOK, []string{
+		"1 tokenized secret",
+		"3 tokenized secrets",
+	}, nil)
 }

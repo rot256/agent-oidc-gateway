@@ -1036,8 +1036,8 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 			return
 		}
 	case "identity":
-		sid := r.PostForm.Get("authority_id")
-		if err := h.svc.RevokeSession(actCtx, sid, sess.sub, groups); err != nil && !errors.Is(err, credservice.ErrGrantNotFound) {
+		pid := r.PostForm.Get("principal_id")
+		if err := h.svc.RevokeIdentity(actCtx, pid, sess.sub, groups); err != nil && !errors.Is(err, credservice.ErrGrantNotFound) {
 			if errors.Is(err, credservice.ErrNotAuthorized) {
 				h.renderError(w, r, sess, http.StatusForbidden, "Your account cannot revoke these grants.")
 				return
@@ -1146,8 +1146,8 @@ var uiLogFields = map[string][]string{
 	"identity_authority_started":  {"session", "principal_id", "client"},
 	"identity_authority_ended":    {"session", "principal_id", "client"},
 	"raw_redeemed":                {"principal_id", "grant"},
-	"session_revoke_denied":       {"session", "actor"},
-	"session_revoked":             {"session", "actor"},
+	"session_revoke_denied":       {"session", "principal_id", "actor"},
+	"session_revoked":             {"session", "principal_id", "actor"},
 	"ssh_certificate_issued":      {"session", "valid_before"},
 	"ui_login_succeeded":          {"sub"},
 	"ui_login_not_authorized":     {"sub"},

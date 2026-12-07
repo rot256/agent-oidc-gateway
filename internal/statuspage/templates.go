@@ -342,7 +342,7 @@ const sessionsPageHTML = `
     {{end}}
   </div>
   {{if .Agents}}
-  {{if .CanRevokeAll}}<p class="muted">Ending current access revokes grants and SSH access and closes pending requests. Enrollment certificates stay valid.</p>{{end}}
+  {{if .CanRevokeAll}}<p class="muted">Ending current access revokes grants and SSH access, closes pending requests, and clears tokenized secrets. Enrollment certificates stay valid.</p>{{end}}
   {{else}}
   <p class="muted">No agents currently have active access or pending requests.</p>
   {{end}}
@@ -355,7 +355,7 @@ const sessionsPageHTML = `
         {{if $.CanRevokeAll}}
         <form method="post" action="/revoke/identity">
           {{template "csrf" $}}
-          <input type="hidden" name="authority_id" value="{{.ID}}">
+          <input type="hidden" name="principal_id" value="{{.PrincipalID}}">
           <button class="button decline" type="submit" aria-label="End current access for {{.Identity.Name}}">End current access</button>
         </form>
         {{end}}
@@ -364,6 +364,7 @@ const sessionsPageHTML = `
       <p class="grant-count">
         {{count (len .Grants) "active grant" "active grants"}}
         {{if .PendingRequests}} · {{count .PendingRequests "pending request" "pending requests"}}{{end}}
+        {{if .TokenizedSecrets}} · {{count .TokenizedSecrets "tokenized secret" "tokenized secrets"}}{{end}}
         {{if .HasSSHCertificate}} · Live SSH certificate{{end}}
         · Current access ends by {{date .AuthorityExpires}}
       </p>

@@ -15,6 +15,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
@@ -122,6 +123,7 @@ func liveGrantResult(s *sessionState, g *grantState, pair grants.Pair) RequestPa
 // Only in-flight preparations need a fence entry. Withdrawal invalidates it
 // without keeping a tombstone for idle identities.
 type requestFence struct {
+	peer   enroll.Peer
 	ctx    context.Context
 	cancel context.CancelFunc
 	users  int
@@ -134,7 +136,7 @@ func (c *memoryCore) fenceRequestsLocked(id string) {
 	}
 }
 
-func (c *memoryCore) captureRequestFenceLocked(id string, countSubmission bool) (*requestFence, error) {
+func (c *memoryCore) captureRequestFenceLocked(id string, peer enroll.Peer, countSubmission bool) (*requestFence, error) {
 	if countSubmission {
 		if c.submissions[id] >= maxSubmissionsPerIdentity {
 			return nil, errSubmissionLimit
@@ -144,7 +146,7 @@ func (c *memoryCore) captureRequestFenceLocked(id string, countSubmission bool) 
 	fence := c.operations[id]
 	if fence == nil {
 		ctx, cancel := context.WithCancel(c.baseCtx)
-		fence = &requestFence{ctx: ctx, cancel: cancel}
+		fence = &requestFence{peer: peer, ctx: ctx, cancel: cancel}
 		c.operations[id] = fence
 	}
 	fence.users++
@@ -393,7 +395,7 @@ func (c *memoryCore) RequestAccess(ctx context.Context, req RequestAccessInput) 
 		c.mu.Unlock()
 		return nil, err
 	}
-	fence, err := c.captureRequestFenceLocked(id, true)
+	fence, err := c.captureRequestFenceLocked(id, req.Identity.peer, true)
 	c.mu.Unlock()
 	if err != nil {
 		return nil, err
