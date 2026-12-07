@@ -17,7 +17,9 @@ import (
 	"net/http/httptrace"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -28,6 +30,7 @@ import (
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
+	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 	"golang.org/x/net/html"
@@ -301,6 +304,49 @@ func TestIntegration(t *testing.T) {
 			t.Fatal("gateway log exposed a credential")
 		}
 	}
+	proc.stop()
+	verifyNamespaceRecovery(t, bin, ca.NameStateDir)
+	restarted := startGatewayProcess(t, bin, pki, path, []string{symRecipient}, "", finalBearer, lifecyclePassphrase)
+	defer restarted.stop()
+	f.wait(t)
+	ui = pki.httpClient(t, "localhost")
+	ui.Jar, _ = cookiejar.New(nil)
+	login = loadForm(t, ui, f.uiOrigin+"/unlock", "/login")
+	submitForm(t, ui, f.uiOrigin, login, http.StatusOK)
+	unlock = loadForm(t, ui, f.uiOrigin+"/unlock", "/unlock")
+	unlock.Fields.Set("passphrase", lifecyclePassphrase)
+	submitForm(t, ui, f.uiOrigin, unlock, http.StatusOK)
+	afterRecovery, _ := f.enroll(t, f.agent(t, nil), finalBearer)
+	if afterRecovery.Name != "workspace-00000002" {
+		t.Fatal("restart after namespace recovery did not preserve the allocation sequence")
+	}
+}
+
+func verifyNamespaceRecovery(t *testing.T, bin, dir string) {
+	t.Helper()
+	report, err := namestore.Verify(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, namestore.FencedFilename)
+	enrolled.WritePrivateFile(t, marker, []byte("dirty\n"))
+	base := []string{"recover-namespace", "--dir", dir, "--expect-namespace-id", report.NamespaceID,
+		"--expect-sha256", report.SHA256, "--expect-revision"}
+	_, wrongErr := exec.CommandContext(t.Context(), bin, append(base, strconv.FormatUint(report.Revision+1, 10))...).CombinedOutput()
+	if wrongErr == nil {
+		t.Fatal("recovery accepted a mismatched checkpoint")
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("mismatched recovery changed the fence marker: %v", err)
+	}
+	out, err := exec.CommandContext(t.Context(), bin, append(base, strconv.FormatUint(report.Revision, 10))...).CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "fenced: false") {
+		t.Fatalf("recovery rejected the matching checkpoint: %v, %s", err, out)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("matching recovery left a fence marker: %v", err)
+	}
+
 }
 
 func waitForCheck(t *testing.T, f lifecycle, client *http.Client, bearer, issuer string) {

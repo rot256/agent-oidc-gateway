@@ -22,8 +22,8 @@ func runIdentitySubcommand(subcmd string, args []string, stdout, stderr io.Write
 		err = runInitCA(args, stdout, stderr)
 	case "init-namespace":
 		err = runInitNamespace(args, stdout, stderr)
-	case "verify-namespace":
-		err = runVerifyNamespace(args, stdout, stderr)
+	case "verify-namespace", "recover-namespace":
+		err = runNamespaceCheck(subcmd, args, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "gateway: unknown subcommand %q\n", subcmd)
 		return 2
@@ -153,19 +153,27 @@ func runInitNamespace(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
-func runVerifyNamespace(args []string, stdout, stderr io.Writer) error {
-	fs := flag.NewFlagSet("verify-namespace", flag.ContinueOnError)
+func runNamespaceCheck(command string, args []string, stdout, stderr io.Writer) error {
+	recover := command == "recover-namespace"
+	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: gateway verify-namespace --dir <abs-path> [--client <name>] [--expect-namespace-id <id> --expect-revision <rev> --expect-sha256 <sha256>]")
-		fmt.Fprintln(stderr, "")
-		fmt.Fprintln(stderr, "Validates a quiesced namespace store on disk. Restore and fence recovery require")
-		fmt.Fprintln(stderr, "all three independent out-of-band final checkpoint values and operator confirmation")
-		fmt.Fprintln(stderr, "that the writer stayed stopped after that checkpoint.")
+		checkpoint := "--expect-namespace-id <id> --expect-revision <rev> --expect-sha256 <sha256>"
+		if recover {
+			fmt.Fprintf(stderr, "Usage: gateway %s --dir <abs-path> %s\n", command, checkpoint)
+			fmt.Fprintln(stderr, "Verifies the checkpoint and clears the fence while holding the writer lock.")
+			fmt.Fprintln(stderr, "Use only an independent final checkpoint and confirm there were no later writes.")
+		} else {
+			fmt.Fprintf(stderr, "Usage: gateway %s --dir <abs-path> [--client <name>] [%s]\n", command, checkpoint)
+			fmt.Fprintln(stderr, "Validates a quiesced namespace store on disk.")
+		}
 		fs.PrintDefaults()
 	}
 	dir := fs.String("dir", "", "absolute path to the durable namespace state directory (required)")
-	client := fs.String("client", "", "optional client name to inspect durable watermark and cutoff")
+	var client string
+	if !recover {
+		fs.StringVar(&client, "client", "", "optional client name to inspect durable watermark and cutoff")
+	}
 	expectNS := fs.String("expect-namespace-id", "", "expected independent checkpoint namespace ID")
 	expectRev := fs.String("expect-revision", "", "expected independent checkpoint revision")
 	expectSHA := fs.String("expect-sha256", "", "expected independent checkpoint SHA-256 digest")
@@ -184,7 +192,7 @@ func runVerifyNamespace(args []string, stdout, stderr io.Writer) error {
 		err error
 	)
 	anyExpect := *expectNS != "" || *expectRev != "" || *expectSHA != ""
-	if anyExpect {
+	if recover || anyExpect {
 		if *expectNS == "" || *expectRev == "" || *expectSHA == "" {
 			return errors.New("--expect-namespace-id, --expect-revision, and --expect-sha256 must all be provided together")
 		}
@@ -192,12 +200,22 @@ func runVerifyNamespace(args []string, stdout, stderr io.Writer) error {
 		if parseErr != nil {
 			return fmt.Errorf("invalid --expect-revision %q: %w", *expectRev, parseErr)
 		}
-		rep, err = namestore.VerifyCheckpoint(*dir, namestore.Checkpoint{
+		checkpoint := namestore.Checkpoint{
 			NamespaceID: strings.TrimSpace(*expectNS),
 			Revision:    rev,
 			HasRevision: true,
 			SHA256:      strings.TrimSpace(*expectSHA),
-		})
+		}
+		if recover {
+			store, openErr := namestore.OpenRecovered(*dir, checkpoint)
+			if openErr != nil {
+				return openErr
+			}
+			rep = store.Inspect()
+			err = store.Close()
+		} else {
+			rep, err = namestore.VerifyCheckpoint(*dir, checkpoint)
+		}
 	} else {
 		rep, err = namestore.Verify(*dir)
 	}
@@ -208,7 +226,7 @@ func runVerifyNamespace(args []string, stdout, stderr io.Writer) error {
 	fmt.Fprintf(stdout, "namespace_id: %s\nrevision: %d\nsha256: %s\nfenced: %t\n",
 		rep.NamespaceID, rep.Revision, rep.SHA256, rep.Fenced)
 
-	if name := strings.TrimSpace(*client); name != "" {
+	if name := strings.TrimSpace(client); name != "" {
 		rec, exists := rep.Clients[name]
 		fmt.Fprintf(stdout, "client: %s\n", name)
 		if !exists {
