@@ -851,6 +851,17 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 		cursor, _ = req.Variables["endCursor"].(string)
 	}
 
+	if ownerVar, ok := req.Variables["owner"].(string); ok && ownerVar != "" && !strings.EqualFold(ownerVar, "Acme") {
+		_ = json.NewEncoder(w).Encode(map[string]any{"errors": []any{map[string]any{"type": "NOT_FOUND", "message": "unexpected owner " + ownerVar}}})
+		return
+	}
+	for _, rk := range []string{"repo", "name"} {
+		if repoVar, ok := req.Variables[rk].(string); ok && repoVar != "" && !strings.EqualFold(repoVar, "widgets") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"errors": []any{map[string]any{"type": "NOT_FOUND", "message": "unexpected repo " + repoVar}}})
+			return
+		}
+	}
+
 	// GatewayCreateIssue / gh IssueCreate / PR mutations via GraphQL (for gh oracle).
 	switch {
 	case strings.Contains(q, "GatewayCreateIssue"):
@@ -1783,18 +1794,27 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 	// Enroll workspace (`agent-00000000`).
 	h.enrollWorkspace(t, wsDir, "agent")
 
-	// 2. Enrolled with zero grants: policy/grant refusal -> exit 1 with safe `gw request` hint (NOT exit 4!).
+	// 2. Enrolled with zero grants: policy/grant refusal -> exit 1 with shell-quoted `gw request` hint (NOT exit 4!).
 	code, out, errOut = runCLI(t.Context(), "", nil, "gh", "pr", "view", "42")
-	if code != 1 || out != "" || !strings.Contains(errOut, `run "gw request github:read=Acme/widgets#42"`) {
-		t.Fatalf("missing grant gw gh: code=%d out=%q err=%q (want exit 1 with hint)", code, out, errOut)
+	if code != 1 || out != "" || !strings.Contains(errOut, `run: gw request 'github:read=Acme/widgets#42'`) {
+		t.Fatalf("missing grant gw gh: code=%d out=%q err=%q (want exit 1 with shell-quoted hint)", code, out, errOut)
+	}
+	// Branch filter containing shell metacharacters is safely single-quoted in the grant hint.
+	code, out, errOut = runCLI(t.Context(), "", nil, "gh", "run", "list", "-b", "agent/agent-00000000/fix$(id);it's")
+	if code != 1 || out != "" || !strings.Contains(errOut, `run: gw request 'github:read=Acme/widgets@agent/agent-00000000/fix$(id);it'"'"'s'`) {
+		t.Fatalf("branch grant hint not shell-quoted: code=%d out=%q err=%q", code, out, errOut)
 	}
 
-	// 3. Cancellation -> exit 2!
+	// 3. Cancellation -> exit 2 (including during local git discovery)!
 	canceledCtx, cancelNow := context.WithCancel(t.Context())
 	cancelNow()
 	code, out, _ = runCLI(canceledCtx, "stdin body", nil, "gh", "issue", "create", "-t", "T", "-F", "-")
 	if code != 2 || out != "" {
-		t.Fatalf("canceled gw gh: code=%d out=%q (want 2)", code, out)
+		t.Fatalf("canceled gw gh stdin: code=%d out=%q (want 2)", code, out)
+	}
+	code, out, _ = runCLI(canceledCtx, "", nil, "gh", "pr", "view", "42")
+	if code != 2 || out != "" {
+		t.Fatalf("canceled gw gh repo discovery: code=%d out=%q (want 2)", code, out)
 	}
 
 	// Grant all GitHub permissions on Acme/widgets.
@@ -1974,10 +1994,22 @@ func TestCILogEndToEndGroup6(t *testing.T) {
 		return code, out.String(), errOut.String()
 	}
 
-	// Missing grant -> exit 4 with safe `gw request` hint.
+	// Missing grant -> exit 4 with shell-quoted `gw request` hint.
 	code, out, errOut := runLog("--job", "202", "-R", "Acme/widgets")
-	if code != 4 || out != "" || !strings.Contains(errOut, `run "gw request github:read=Acme/widgets"`) {
+	if code != 4 || out != "" || !strings.Contains(errOut, `run: gw request 'github:read=Acme/widgets'`) {
 		t.Fatalf("ci-log missing grant: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Missing repo outside git worktree -> exit 2 (usage/repo selection), whereas
+	// invalid GW_GIT operational failure -> exit 1.
+	code, out, _ = runLog("--job", "202")
+	if code != 2 || out != "" {
+		t.Fatalf("ci-log missing repo outside git: code=%d out=%q (want 2)", code, out)
+	}
+	var opOut, opErr bytes.Buffer
+	opCode := run(t.Context(), []string{"ci-log", "--job", "202"}, wsDir, h.getenvMap(map[string]string{gwclient.EnvGit: "/nonexistent/git"}), &opOut, &opErr, h.Now)
+	if opCode != 1 || opOut.Len() != 0 {
+		t.Fatalf("ci-log invalid GW_GIT operational failure: code=%d out=%q err=%q (want 1)", opCode, opOut.String(), opErr.String())
 	}
 
 	h.grantPairs(t, wsDir, "github:read=Acme/widgets")
@@ -2108,7 +2140,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 	}
 	poisonMarker := installPoisonGH(t, poisonDir)
 
-	resetTwinWorkspace := func(remoteName, remoteURL string, cleanTree, singleDirty bool) {
+	resetTwinWorkspace := func(remoteName, remoteURL string, cleanTree, singleDirty bool, extraGit [][]string) {
 		t.Helper()
 		if err := os.RemoveAll(twinPath); err != nil {
 			t.Fatal(err)
@@ -2116,10 +2148,10 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		if err := os.MkdirAll(twinPath, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		for _, gitArgs := range [][]string{
+		for _, gitArgs := range append([][]string{
 			{"init", "-b", "agent/agent-00000000/fix"},
 			{"remote", "add", remoteName, remoteURL},
-		} {
+		}, extraGit...) {
 			if out, err := exec.Command("git", append([]string{"-C", twinPath}, gitArgs...)...).CombinedOutput(); err != nil {
 				t.Fatalf("git %v: %v (%s)", gitArgs, err, out)
 			}
@@ -2169,21 +2201,23 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 	}
 
 	type pairedCase struct {
-		name        string
-		prMode      string
-		issueMode   string
-		runsMode    string
-		multiPage   bool
-		cleanTree   bool
-		singleDirty bool
-		remoteName  string
-		remoteURL   string
-		extraEnv    []string
-		stdin       []byte
-		args        []string
-		wantCode    int
-		wantWrites  int64
-		compareErrs bool // true when stderr string itself is identical (not just non-empty on exit 1)
+		name         string
+		prMode       string
+		issueMode    string
+		runsMode     string
+		multiPage    bool
+		cleanTree    bool
+		singleDirty  bool
+		remoteName   string
+		remoteURL    string
+		gitSetup     [][]string
+		extraEnv     []string
+		stdin        []byte
+		args         []string
+		wantCode     int
+		wantWrites   int64
+		wantLocalErr bool // assert zero gateway requests on local parse/validation/repo errors
+		compareErrs  bool // true when stderr string itself is identical (not just non-empty on exit 1)
 	}
 
 	allPRJSON := strings.Join(prViewJSONFields, ",")
@@ -2202,6 +2236,54 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		{name: "pr_view_json_all_39_populated", prMode: "populated", multiPage: true, args: []string{"pr", "view", "42", "--json", allPRJSON}, wantCode: 0, compareErrs: true},
 		{name: "pr_view_json_all_39_merged_bot", prMode: "merged", args: []string{"pr", "view", "42", "--json=" + allPRJSON}, wantCode: 0, compareErrs: true},
 		{name: "pr_view_json_all_39_empty_nulls", prMode: "empty", args: []string{"pr", "view", "42", "--json", allPRJSON}, wantCode: 0, compareErrs: true},
+
+		// Repository resolution parity against gh 2.46.0 (orphan gh-resolved, non-GitHub gh-resolved, fork named gh-resolved, worktree config, pushurl).
+		{
+			name: "repo_orphan_gh_resolved_ignored", issueMode: "populated",
+			gitSetup: [][]string{{"config", "remote.ghost.gh-resolved", "Other/victim"}},
+			args:     []string{"issue", "view", "7"}, wantCode: 0, compareErrs: true,
+		},
+		{
+			name: "repo_non_github_remote_gh_resolved_ignored", issueMode: "populated",
+			gitSetup: [][]string{
+				{"remote", "add", "gitlab", "https://gitlab.com/Other/victim.git"},
+				{"config", "remote.gitlab.gh-resolved", "Other/victim"},
+				{"remote", "add", "localbak", "../backup"},
+				{"config", "remote.localbak.gh-resolved", "Other/local"},
+			},
+			args: []string{"issue", "view", "7"}, wantCode: 0, compareErrs: true,
+		},
+		{
+			name: "repo_fork_named_gh_resolved_preserved", issueMode: "populated",
+			remoteName: "origin", remoteURL: "https://github.com/myfork/widgets.git",
+			gitSetup: [][]string{{"config", "remote.origin.gh-resolved", "Acme/widgets"}},
+			args:     []string{"issue", "view", "7"}, wantCode: 0, compareErrs: true,
+		},
+		{
+			name: "repo_worktree_config_gh_resolved", issueMode: "populated",
+			remoteName: "origin", remoteURL: "https://github.com/myfork/widgets.git",
+			gitSetup: [][]string{
+				{"config", "extensions.worktreeConfig", "true"},
+				{"config", "--worktree", "remote.origin.gh-resolved", "Acme/widgets"},
+			},
+			args: []string{"issue", "view", "7"}, wantCode: 0, compareErrs: true,
+		},
+		{
+			name: "repo_same_repo_ssh_pushurl_and_gw_pushurl", issueMode: "populated",
+			gitSetup: [][]string{
+				{"config", "--add", "remote.origin.pushurl", "git@github.com:Acme/widgets.git"},
+				{"config", "--add", "remote.origin.pushurl", "ssh://git@gw.invalid/Acme/widgets.git"},
+			},
+			args: []string{"issue", "view", "7"}, wantCode: 0, compareErrs: true,
+		},
+		{
+			name: "repo_conflicting_pushurl_disambiguated_by_gh_resolved_base", issueMode: "populated",
+			gitSetup: [][]string{
+				{"config", "--add", "remote.origin.pushurl", "https://github.com/Other/victim.git"},
+				{"config", "remote.origin.gh-resolved", "base"},
+			},
+			args: []string{"issue", "view", "7"}, wantCode: 0, compareErrs: true,
+		},
 
 		{name: "issue_view_populated", issueMode: "populated", args: []string{"issue", "view", "7"}, wantCode: 0, compareErrs: true},
 		{name: "issue_view_closed_GH_REPO", issueMode: "closed", remoteName: "origin", remoteURL: "https://github.com/Other/unused.git", extraEnv: []string{"GH_REPO=Acme/widgets"}, args: []string{"issue", "view", "7"}, wantCode: 0, compareErrs: true},
@@ -2265,6 +2347,23 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		{name: "err_pr_merge_two_methods", args: []string{"pr", "merge", "42", "-m", "-s", "--match-head-commit", testGHHeadSHA}, wantCode: 1, wantWrites: 0},
 		{name: "err_unknown_flag", args: []string{"pr", "view", "--bogus"}, wantCode: 1, wantWrites: 0},
 		{name: "err_unknown_verb", args: []string{"bogus"}, wantCode: 1, wantWrites: 0},
+		{
+			name:       "err_repo_non_github_only_with_gh_resolved",
+			remoteName: "origin", remoteURL: "https://gitlab.com/Other/victim.git",
+			gitSetup: [][]string{{"config", "remote.origin.gh-resolved", "Acme/widgets"}},
+			args:     []string{"issue", "view", "7"}, wantCode: 1, wantWrites: 0, wantLocalErr: true,
+		},
+		{
+			name:       "err_repo_non_github_fetch_with_github_pushurl",
+			remoteName: "origin", remoteURL: "https://gitlab.com/Other/repo.git",
+			gitSetup: [][]string{{"config", "--add", "remote.origin.pushurl", "https://github.com/Acme/widgets.git"}},
+			args:     []string{"issue", "view", "7"}, wantCode: 1, wantWrites: 0, wantLocalErr: true,
+		},
+		{
+			name:     "err_repo_malformed_gh_resolved",
+			gitSetup: [][]string{{"config", "remote.origin.gh-resolved", "not_a_valid_repo"}},
+			args:     []string{"issue", "view", "7"}, wantCode: 1, wantWrites: 0, wantLocalErr: true,
+		},
 	}
 
 	for _, tc := range cases {
@@ -2297,19 +2396,24 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			}
 
 			// 1. Run pinned `gh 2.46.0` oracle at `twinPath`.
-			resetTwinWorkspace(remName, remURL, tc.cleanTree, tc.singleDirty)
+			resetTwinWorkspace(remName, remURL, tc.cleanTree, tc.singleDirty, tc.gitSetup)
 			configureState()
 			oracleRes := runCapturedSubprocess(t, twinPath, oracleEnv(tc.extraEnv...), tc.stdin, ghOracle, tc.args...)
 			oracleRes.writes = st.writes.Load()
 
 			// 2. Reset `twinPath` at the exact same visible directory path and run `gw gh`.
-			resetTwinWorkspace(remName, remURL, tc.cleanTree, tc.singleDirty)
+			resetTwinWorkspace(remName, remURL, tc.cleanTree, tc.singleDirty, tc.gitSetup)
 			configureState()
+			gwHitsBefore := h.gatewayHits.Load()
 			gwRes := runCapturedSubprocess(t, twinPath, gwEnv(tc.extraEnv...), tc.stdin, gwBin, append([]string{"gh"}, tc.args...)...)
 			gwRes.writes = st.writes.Load()
+			gwHitsDelta := h.gatewayHits.Load() - gwHitsBefore
 
 			if oracleRes.signaled || gwRes.signaled {
 				t.Fatalf("unexpected signal termination: oracle=%v gw=%v", oracleRes.signaled, gwRes.signaled)
+			}
+			if tc.wantLocalErr && gwHitsDelta != 0 {
+				t.Fatalf("expected 0 gateway requests on local error, got %d", gwHitsDelta)
 			}
 			if oracleRes.code != tc.wantCode || gwRes.code != oracleRes.code {
 				t.Fatalf("exit code mismatch: got gw=%d, oracle=%d, want=%d\ngw stderr: %q\noracle stderr: %q",
@@ -2341,7 +2445,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 	// Controlling PTY & mixed-fd verification (§5.1 & §8: `gw gh` is non-interactive
 	// and always emits pipe-format output even on a TTY, never prompting).
 	t.Run("controlling_pty_emits_pipe_format_and_never_prompts", func(t *testing.T) {
-		resetTwinWorkspace("origin", "https://github.com/Acme/widgets.git", false, false)
+		resetTwinWorkspace("origin", "https://github.com/Acme/widgets.git", false, false, nil)
 		st.mu.Lock()
 		st.prMode = "populated"
 		st.issueMode = "populated"

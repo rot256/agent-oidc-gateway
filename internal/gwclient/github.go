@@ -6,15 +6,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"os/exec"
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 )
 
 var (
@@ -23,10 +27,12 @@ var (
 	ErrGitHubRequestTooLarge = errors.New("encoded request exceeds 256 KiB limit")
 	// ErrNonGitHubHost indicates a repository selector targeted a host other than github.com.
 	ErrNonGitHubHost = errors.New("only github.com repositories are supported")
+	// ErrRepoSelection indicates invalid or ambiguous repository selection input
+	// (distinct from operational working-directory or git execution errors).
+	ErrRepoSelection = errors.New("repository selection failed")
 
 	reGitHubOwner = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
 	reGitHubRepo  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
-	reNeedPerm    = regexp.MustCompile(`^[a-z0-9][a-z0-9:-]{0,63}$`)
 )
 
 func sanitizeGrantNeeds(in []GrantNeed) []GrantNeed {
@@ -45,13 +51,16 @@ func sanitizeGrantNeeds(in []GrantNeed) []GrantNeed {
 }
 
 func isValidGrantNeed(n GrantNeed) bool {
-	if !reNeedPerm.MatchString(n.Permission) || ScrubSecrets(n.Permission) != n.Permission {
+	if !githubpolicy.IsPermission(n.Permission) {
 		return false
 	}
-	if n.Target == "" {
-		return true
+	if SanitizeDisplayText(n.Permission) != n.Permission || ScrubSecrets(n.Permission) != n.Permission {
+		return false
 	}
-	if len(n.Target) > 256 || !utf8.ValidString(n.Target) {
+	if n.Target == "" || !utf8.ValidString(n.Target) {
+		return false
+	}
+	if _, err := githubpolicy.ParseRepoTarget(n.Target); err != nil {
 		return false
 	}
 	if SanitizeDisplayText(n.Target) != n.Target || ScrubSecrets(n.Target) != n.Target {
@@ -103,8 +112,9 @@ func IsAuthenticationError(err error) bool {
 	return false
 }
 
-// FormatGrantHint formats a safe `gw request` command hint when err is a
-// gateway 403 grant_missing error carrying validated Need selectors.
+// FormatGrantHint formats a safe, POSIX-shell-quoted `gw request` command hint
+// when err is a gateway 403 grant_missing error carrying validated GitHub Need
+// selectors.
 func FormatGrantHint(err error) string {
 	var apiErr *RemoteAPIError
 	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden || apiErr.Code != "grant_missing" || len(apiErr.Need) == 0 {
@@ -115,16 +125,13 @@ func FormatGrantHint(err error) string {
 		if !isValidGrantNeed(n) {
 			continue
 		}
-		if n.Target != "" {
-			parts = append(parts, n.Permission+"="+n.Target)
-		} else {
-			parts = append(parts, n.Permission)
-		}
+		pair := SanitizeDisplayText(n.Permission + "=" + n.Target)
+		parts = append(parts, shellQuote(pair))
 	}
 	if len(parts) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("run \"gw request %s\"", strings.Join(parts, " "))
+	return SanitizeDisplayText("run: gw request " + strings.Join(parts, " "))
 }
 
 // FormatGitHubAPIError formats a safe diagnostic for errors returned by
@@ -183,17 +190,17 @@ func (s *GatewaySession) CallGitHubRaw(ctx context.Context, operation string, pa
 		s.Endpoint.Origin.Canonical+githubapi.Prefix+operation,
 		"",
 		rawJSONBody(payload),
-		maxAuthenticatedResponseBytes,
+		githubapi.MaxResultBytes,
 		dst,
 	)
 }
 
 func validateOwnerRepo(owner, repo string) (string, error) {
 	if !reGitHubOwner.MatchString(owner) {
-		return "", fmt.Errorf("invalid repository owner")
+		return "", fmt.Errorf("%w: invalid repository owner", ErrRepoSelection)
 	}
 	if !reGitHubRepo.MatchString(repo) || repo == "." || repo == ".." || strings.HasSuffix(strings.ToLower(repo), ".git") {
-		return "", fmt.Errorf("invalid repository name")
+		return "", fmt.Errorf("%w: invalid repository name", ErrRepoSelection)
 	}
 	return owner + "/" + repo, nil
 }
@@ -203,15 +210,15 @@ func validateOwnerRepo(owner, repo string) (string, error) {
 // and preserving the supplied `OWNER/REPO` casing.
 func ParseGitHubRepoSpec(raw string) (string, error) {
 	if raw == "" || !utf8.ValidString(raw) || strings.IndexFunc(raw, unicode.IsControl) >= 0 {
-		return "", fmt.Errorf("expected the \"[HOST/]OWNER/REPO\" format")
+		return "", fmt.Errorf("%w: expected the \"[HOST/]OWNER/REPO\" format", ErrRepoSelection)
 	}
 	if strings.Contains(raw, "://") || isSCPRemoteLike(raw) {
 		repo, isGitHub, err := parseRemoteURLToRepo(raw)
 		if err != nil {
-			return "", fmt.Errorf("expected the \"[HOST/]OWNER/REPO\" format")
+			return "", fmt.Errorf("%w: expected the \"[HOST/]OWNER/REPO\" format", ErrRepoSelection)
 		}
 		if !isGitHub {
-			return "", ErrNonGitHubHost
+			return "", fmt.Errorf("%w: %w", ErrRepoSelection, ErrNonGitHubHost)
 		}
 		return repo, nil
 	}
@@ -222,11 +229,11 @@ func ParseGitHubRepoSpec(raw string) (string, error) {
 		return validateOwnerRepo(parts[0], parts[1])
 	case 3:
 		if !strings.EqualFold(parts[0], "github.com") {
-			return "", ErrNonGitHubHost
+			return "", fmt.Errorf("%w: %w", ErrRepoSelection, ErrNonGitHubHost)
 		}
 		return validateOwnerRepo(parts[1], parts[2])
 	default:
-		return "", fmt.Errorf("expected the \"[HOST/]OWNER/REPO\" format")
+		return "", fmt.Errorf("%w: expected the \"[HOST/]OWNER/REPO\" format", ErrRepoSelection)
 	}
 }
 
@@ -290,9 +297,9 @@ func parseRemoteURLToRepo(raw string) (ownerRepo string, isGitHub bool, err erro
 	if len(parts) != 2 {
 		return "", true, errors.New("invalid GitHub repository path")
 	}
-	repoName := strings.TrimSuffix(parts[1], ".git")
-	if strings.HasSuffix(parts[1], ".GIT") && repoName == parts[1] {
-		repoName = parts[1][:len(parts[1])-4]
+	repoName := parts[1]
+	if len(repoName) > 4 && strings.EqualFold(repoName[len(repoName)-4:], ".git") {
+		repoName = repoName[:len(repoName)-4]
 	}
 	validated, valErr := validateOwnerRepo(parts[0], repoName)
 	if valErr != nil {
@@ -317,6 +324,9 @@ func ResolveGitHubRepo(ctx context.Context, cwd string, flagRepo string, flagRep
 		return ParseGitHubRepoSpec(envRepo)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	dir, err := resolveWorkingDir(cwd)
 	if err != nil {
 		return "", fmt.Errorf("resolve working directory: %w", err)
@@ -326,21 +336,31 @@ func ResolveGitHubRepo(ctx context.Context, cwd string, flagRepo string, flagRep
 		return "", errors.New("could not determine GitHub repository (trusted git unavailable); pass -R owner/repo")
 	}
 
-	// Verify we are inside a Git repository before reading local config.
+	// Verify we are inside a Git repository before reading effective repo config.
 	if _, _, revErr := runSanitizedGit(ctx, gitBin, dir, "rev-parse", "--git-dir"); revErr != nil {
-		return "", errors.New("could not determine base repository; pass -R owner/repo")
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", ctxErr
+		}
+		return "", fmt.Errorf("%w: could not determine base repository; pass -R owner/repo", ErrRepoSelection)
 	}
 
-	out, _, cfgErr := runSanitizedGit(ctx, gitBin, dir, "config", "--local", "--null", "--get-regexp", `^remote\..*\.(url|gh-resolved)$`)
+	// Query repository-local, included, and worktree config (system and global
+	// config remain disabled by minimalSanitizedGitEnv).
+	out, _, cfgErr := runSanitizedGit(ctx, gitBin, dir, "config", "--includes", "--null", "--get-regexp", `^remote\..*\.(url|pushurl|gh-resolved)$`)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", ctxErr
+	}
 	if cfgErr != nil && len(out) == 0 {
-		return "", errors.New("could not determine base repository from git remotes; pass -R owner/repo")
+		return "", fmt.Errorf("%w: could not determine base repository from git remotes; pass -R owner/repo", ErrRepoSelection)
 	}
 	return selectRepoFromGitConfigNull(out)
 }
 
 type remoteConfigEntry struct {
 	urls       []string
+	pushURLs   []string
 	ghResolved string
+	fetchRepo  string
 }
 
 func selectRepoFromGitConfigNull(raw []byte) (string, error) {
@@ -373,58 +393,74 @@ func selectRepoFromGitConfigNull(raw []byte) (string, error) {
 		switch prop {
 		case "url":
 			ent.urls = append(ent.urls, val)
+		case "pushurl":
+			ent.pushURLs = append(ent.pushURLs, val)
 		case "gh-resolved":
 			ent.ghResolved = strings.TrimSpace(val)
 		}
 	}
 
 	if len(remotes) == 0 {
-		return "", errors.New("could not determine base repository: no git remotes configured; pass -R owner/repo")
+		return "", fmt.Errorf("%w: could not determine base repository: no git remotes configured; pass -R owner/repo", ErrRepoSelection)
 	}
 
-	names := make([]string, 0, len(remotes))
-	for name := range remotes {
-		names = append(names, name)
+	// Enumerate only remotes that have a valid raw github.com fetch URL (`urls[0]`),
+	// matching `gh 2.46.0` (`git remote -v` + `context.TranslateRemotes`):
+	// orphan `gh-resolved` keys without a URL and non-GitHub remotes (along with
+	// any `gh-resolved` markers attached to them) are ignored.
+	var ghRemoteNames []string
+	hasAnyFetchRemote := false
+	for name, ent := range remotes {
+		if len(ent.urls) == 0 {
+			continue
+		}
+		hasAnyFetchRemote = true
+		fetchRepo, isGH, err := parseRemoteURLToRepo(ent.urls[0])
+		if err != nil {
+			if isGH {
+				return "", fmt.Errorf("%w: invalid GitHub URL on remote %s; pass -R owner/repo", ErrRepoSelection, name)
+			}
+			continue
+		}
+		if !isGH {
+			continue
+		}
+		ent.fetchRepo = fetchRepo
+		ghRemoteNames = append(ghRemoteNames, name)
 	}
+
+	if !hasAnyFetchRemote {
+		return "", fmt.Errorf("%w: could not determine base repository: no git remotes configured; pass -R owner/repo", ErrRepoSelection)
+	}
+	if len(ghRemoteNames) == 0 {
+		return "", fmt.Errorf("%w: no github.com remote found; pass -R owner/repo", ErrRepoSelection)
+	}
+
 	// Deterministic priority order when deduplicating same-repo spellings:
 	// origin first, then alphabetical.
-	sort.Slice(names, func(i, j int) bool {
-		if (names[i] == "origin") != (names[j] == "origin") {
-			return names[i] == "origin"
+	sort.Slice(ghRemoteNames, func(i, j int) bool {
+		if (ghRemoteNames[i] == "origin") != (ghRemoteNames[j] == "origin") {
+			return ghRemoteNames[i] == "origin"
 		}
-		return names[i] < names[j]
+		return ghRemoteNames[i] < ghRemoteNames[j]
 	})
 
-	// 1. Check explicit `remote.<name>.gh-resolved` default repository markers.
+	// 1. Check explicit `remote.<name>.gh-resolved` default repository markers on
+	// validated GitHub fetch remotes. Fail closed on malformed or conflicting markers.
 	var resolvedOrder []string
 	resolvedSeen := make(map[string]string)
-	for _, name := range names {
+	for _, name := range ghRemoteNames {
 		ent := remotes[name]
 		if ent.ghResolved == "" || ent.ghResolved == "false" {
 			continue
 		}
 		var repo string
 		if ent.ghResolved == "base" {
-			var found string
-			for _, u := range ent.urls {
-				r, isGH, err := parseRemoteURLToRepo(u)
-				if err == nil && isGH {
-					if found != "" && !strings.EqualFold(found, r) {
-						return "", errors.New("ambiguous GitHub URLs on configured default remote; pass -R owner/repo")
-					}
-					if found == "" {
-						found = r
-					}
-				}
-			}
-			if found == "" {
-				return "", errors.New("configured default remote does not point to github.com; pass -R owner/repo")
-			}
-			repo = found
+			repo = ent.fetchRepo
 		} else {
 			parsed, err := ParseGitHubRepoSpec(ent.ghResolved)
 			if err != nil {
-				return "", fmt.Errorf("invalid remote.%s.gh-resolved default repository: %w", name, err)
+				return "", fmt.Errorf("%w: invalid remote.%s.gh-resolved default repository: %w", ErrRepoSelection, name, err)
 			}
 			repo = parsed
 		}
@@ -438,45 +474,64 @@ func selectRepoFromGitConfigNull(raw []byte) (string, error) {
 		return resolvedSeen[resolvedOrder[0]], nil
 	}
 	if len(resolvedOrder) > 1 {
-		return "", errors.New("multiple default GitHub remotes configured; pass -R owner/repo")
+		return "", fmt.Errorf("%w: multiple default GitHub remotes configured; pass -R owner/repo", ErrRepoSelection)
 	}
 
-	// 2. Otherwise require all GitHub remotes to agree on one unambiguous repository.
+	// 2. Otherwise require all GitHub fetch and push URLs across all GitHub
+	// remotes to agree on one unambiguous repository.
 	var ghOrder []string
 	ghSeen := make(map[string]string)
-	for _, name := range names {
+	addCandidate := func(repo string) {
+		canon := strings.ToLower(repo)
+		if _, ok := ghSeen[canon]; !ok {
+			ghSeen[canon] = repo
+			ghOrder = append(ghOrder, canon)
+		}
+	}
+	for _, name := range ghRemoteNames {
 		ent := remotes[name]
-		for _, u := range ent.urls {
-			repo, isGH, err := parseRemoteURLToRepo(u)
+		addCandidate(ent.fetchRepo)
+		for _, extraURL := range ent.urls[1:] {
+			repo, isGH, err := parseRemoteURLToRepo(extraURL)
 			if err != nil {
 				if isGH {
-					return "", fmt.Errorf("invalid GitHub URL on remote %s; pass -R owner/repo", name)
+					return "", fmt.Errorf("%w: invalid GitHub URL on remote %s; pass -R owner/repo", ErrRepoSelection, name)
 				}
 				continue
 			}
-			if !isGH {
+			if isGH {
+				addCandidate(repo)
+			}
+		}
+		for _, pushURL := range ent.pushURLs {
+			repo, isGH, err := parseRemoteURLToRepo(pushURL)
+			if err != nil {
+				if isGH {
+					return "", fmt.Errorf("%w: invalid GitHub push URL on remote %s; pass -R owner/repo", ErrRepoSelection, name)
+				}
 				continue
 			}
-			canon := strings.ToLower(repo)
-			if _, ok := ghSeen[canon]; !ok {
-				ghSeen[canon] = repo
-				ghOrder = append(ghOrder, canon)
+			if isGH {
+				addCandidate(repo)
 			}
 		}
 	}
 	switch len(ghOrder) {
 	case 0:
-		return "", errors.New("no github.com remote found; pass -R owner/repo")
+		return "", fmt.Errorf("%w: no github.com remote found; pass -R owner/repo", ErrRepoSelection)
 	case 1:
 		return ghSeen[ghOrder[0]], nil
 	default:
-		return "", errors.New("multiple GitHub remotes configured; pass -R owner/repo to disambiguate")
+		return "", fmt.Errorf("%w: multiple GitHub remotes configured; pass -R owner/repo to disambiguate", ErrRepoSelection)
 	}
 }
 
 // CurrentGitBranch returns the current local Git branch name (for example
 // `agent/app-00000000/fix`) in cwd using a sanitized trusted git invocation.
 func CurrentGitBranch(ctx context.Context, cwd string, getenv GetenvFunc) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	dir, err := resolveWorkingDir(cwd)
 	if err != nil {
 		return "", fmt.Errorf("resolve working directory: %w", err)
@@ -487,6 +542,9 @@ func CurrentGitBranch(ctx context.Context, cwd string, getenv GetenvFunc) (strin
 	}
 	out, _, err := runSanitizedGit(ctx, gitBin, dir, "symbolic-ref", "--quiet", "--short", "HEAD")
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", ctxErr
+		}
 		return "", errors.New("could not determine current branch (not on a local branch); pass --head <branch>")
 	}
 	branch := strings.TrimRight(string(out), "\r\n")
@@ -496,27 +554,95 @@ func CurrentGitBranch(ctx context.Context, cwd string, getenv GetenvFunc) (strin
 	return branch, nil
 }
 
+const uncommittedProbeTimeout = 3 * time.Second
+
 // GitUncommittedChangeCount returns the number of porcelain working-tree change
-// lines in cwd using a sanitized trusted git invocation, or 0 if cwd is not in
-// a Git working tree.
-func GitUncommittedChangeCount(ctx context.Context, cwd string, getenv GetenvFunc) int {
+// lines in cwd using a bounded, filter-safe local git probe, or 0 if cwd is not
+// in a Git working tree or configures repository filter/diff programs that
+// status could invoke. If ctx is canceled, ctx.Err() is returned.
+func GitUncommittedChangeCount(ctx context.Context, cwd string, getenv GetenvFunc) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	dir, err := resolveWorkingDir(cwd)
 	if err != nil {
-		return 0
+		return 0, nil
 	}
 	gitBin, err := findTrustedGit(getenv)
 	if err != nil {
-		return 0
+		return 0, nil
 	}
-	out, _, err := runSanitizedGit(ctx, gitBin, dir, "status", "--porcelain")
+
+	// Refuse to run `git status` if repository/worktree/included config defines
+	// any clean/smudge/process filter or external diff/textconv command that
+	// index refresh could spawn outside the typed gateway path.
+	filterCfg, _, _ := runSanitizedGit(ctx, gitBin, dir, "config", "--includes", "--null", "--get-regexp", `^(filter\.|diff\..*\.(command|textconv)$|diff\.external$)`)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return 0, ctxErr
+	}
+	if len(filterCfg) > 0 {
+		return 0, nil
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, uncommittedProbeTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(probeCtx, gitBin,
+		"--no-lazy-fetch",
+		"-C", dir,
+		"-c", "core.fsmonitor=false",
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.untrackedCache=false",
+		"-c", "core.quotePath=false",
+		"-c", "diff.external=",
+		"status",
+		"--porcelain",
+		"--no-ahead-behind",
+		"--no-renames",
+		"--ignore-submodules=all",
+	)
+	cmd.Env = minimalSanitizedGitEnv()
+	cmd.Stderr = io.Discard
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return 0
+		return 0, nil
 	}
+	if err := cmd.Start(); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return 0, ctxErr
+		}
+		return 0, nil
+	}
+
+	// Stream stdout in fixed-size chunks so memory stays O(1) regardless of worktree size.
+	var buf [4096]byte
 	count := 0
-	for line := range strings.SplitSeq(string(out), "\n") {
-		if line != "" {
-			count++
+	lineNonEmpty := false
+	for {
+		n, readErr := stdout.Read(buf[:])
+		for _, b := range buf[:n] {
+			if b == '\n' {
+				if lineNonEmpty {
+					count++
+					lineNonEmpty = false
+				}
+			} else {
+				lineNonEmpty = true
+			}
+		}
+		if readErr != nil {
+			if readErr == io.EOF && lineNonEmpty {
+				count++
+			}
+			break
 		}
 	}
-	return count
+	waitErr := cmd.Wait()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return 0, ctxErr
+	}
+	if waitErr != nil {
+		return 0, nil
+	}
+	return count, nil
 }

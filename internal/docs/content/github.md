@@ -133,11 +133,10 @@ the whole workflow.
 
 ## Using `gw gh` and `gw ci-log`
 
-`gw gh` provides a non-interactive subset of `gh` backed by these routes. It
-never invokes a local `gh` binary or connects directly to GitHub. Select the
-`github.com` repository with `-R OWNER/REPO`, `GH_REPO`, or an unambiguous
-local Git remote (`remote.<name>.gh-resolved` or the repository's raw GitHub
-remote URL).
+`gw gh` runs supported non-interactive `gh` commands through these routes.
+Select the `github.com` repository with `-R OWNER/REPO`, `GH_REPO`, or an
+unambiguous local GitHub remote (`remote.<name>.gh-resolved` on a GitHub
+remote, or the repository's raw GitHub remote URL).
 
 Supported commands:
 

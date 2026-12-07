@@ -114,6 +114,7 @@ func minimalSanitizedGitEnv() []string {
 		"GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_OPTIONAL_LOCKS=0",
+		"GIT_NO_LAZY_FETCH=1",
 	}
 }
 
@@ -121,8 +122,9 @@ func runSanitizedGit(ctx context.Context, gitBin, dir string, args ...string) (s
 	runCtx, cancel := context.WithTimeout(ctx, gitCheckTimeout)
 	defer cancel()
 
-	fullArgs := make([]string, 0, len(args)+10)
+	fullArgs := make([]string, 0, len(args)+11)
 	fullArgs = append(fullArgs,
+		"--no-lazy-fetch",
 		"-C", dir,
 		"-c", "core.fsmonitor=false",
 		"-c", "core.hooksPath=/dev/null",
