@@ -100,6 +100,7 @@ type Server struct {
 	dialTimeout      time.Duration
 	recheckInterval  time.Duration
 	signTimeout      time.Duration
+	dialContext      func(ctx context.Context, network, addr string) (net.Conn, error)
 
 	caPubKeyBytes []byte
 	hostPublicKey ssh.PublicKey
@@ -830,8 +831,13 @@ func (bc *bastionConn) dialUpstream(creds *sshpolicy.BoxCredentials) (*ssh.Clien
 		return nil, errors.New("invalid upstream account private key")
 	}
 
-	dialer := &net.Dialer{Timeout: bc.srv.dialTimeout}
-	tcpConn, err := dialer.DialContext(bc.ctx, "tcp", creds.Addr)
+	var tcpConn net.Conn
+	if bc.srv.dialContext != nil {
+		tcpConn, err = bc.srv.dialContext(bc.ctx, "tcp", creds.Addr)
+	} else {
+		dialer := &net.Dialer{Timeout: bc.srv.dialTimeout}
+		tcpConn, err = dialer.DialContext(bc.ctx, "tcp", creds.Addr)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("dial upstream tcp: %w", err)
 	}
