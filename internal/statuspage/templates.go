@@ -80,6 +80,8 @@ func eventLabel(event string) string {
 		return "UI sign-in denied"
 	case "ui_login_start_failed":
 		return "UI sign-in could not start"
+	case "raw_redeemed":
+		return "Raw secret redeemed"
 	case "session_revoked":
 		return "Agent access revoked"
 	case "session_revoke_denied":
@@ -156,7 +158,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 <span class="pill{{if .Class}} {{.Class}}{{end}}">{{.Label}}</span>
 {{end}}
 {{- define "permission" -}}
-<strong>{{.Action}}</strong>{{if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}
+<strong>{{.Action}}</strong>{{if .Raw}} <span class="pill danger">Unsafe</span>{{else if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}
 {{if .Target}}<code class="target"><bdi>{{.Target}}</bdi></code>{{end}}
 {{if .EscapedTarget}}<span class="term">Escaped target <code>{{.EscapedTarget}}</code></span>{{end}}
 {{if .RepoID}}
@@ -176,7 +178,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{if .ReportedIP}}<span class="term warning-text">Agent-reported IP <code>{{.ReportedIP}}</code> (unverified). Credentials are restricted to this address.</span>{{end}}
 {{if .Raw}}
 <span class="term danger-text">When the agent redeems this grant, its process receives the secret value. It can be copied and used outside the gateway. Revoking access cannot recall copies. Rotate the secret to invalidate them.</span>
-<span class="term">Redemption limit {{if .MaxRedemptions}}{{.MaxRedemptions}}{{else}}Unlimited{{end}}{{if .RemainingRedemptions}} ({{.RemainingRedemptions}} remaining){{end}}</span>
+<span class="term">Redemption limit {{if .MaxRedemptions}}{{.MaxRedemptions}}{{else}}<strong class="warning-text">Unlimited</strong>{{end}}{{if .RemainingRedemptions}} ({{.RemainingRedemptions}} remaining){{end}}</span>
 {{else if .RawDeliverable}}
 <span class="term warning-text">This secret can also be shared through a separate raw grant. This permission only forwards requests.</span>
 {{end}}
@@ -404,9 +406,12 @@ const sessionsPageHTML = `
     {{end}}
     {{if .Secrets}}
     <table>
-      <caption>API Secrets</caption>
-      <thead><tr><th scope="col">Name</th><th scope="col">Destinations</th></tr></thead>
-      <tbody>{{range .Secrets}}<tr><th scope="row">{{.Name}}</th><td>{{range .Destinations}}<code class="target">{{.}}</code>{{end}}</td></tr>{{end}}</tbody>
+      <caption>Secrets</caption>
+      <thead><tr><th scope="col">Name</th><th scope="col">Delivery</th></tr></thead>
+      <tbody>{{range .Secrets}}<tr><th scope="row">{{.Name}}</th><td>
+        {{if .Raw}}{{if .Destinations}}<span class="term">Raw delivery enabled</span>{{else}}Raw delivery only{{end}}{{end}}
+        {{range .Destinations}}<code class="target">{{.}}</code>{{end}}
+      </td></tr>{{end}}</tbody>
     </table>
     {{end}}
     {{if .Boxes}}

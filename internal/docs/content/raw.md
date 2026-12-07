@@ -5,24 +5,10 @@ agent’s process. The process can copy it or use it elsewhere. Releasing,
 revoking or expiring a grant stops future redemptions, not use of existing
 copies. Rotate the secret at its source to invalidate copies.
 
-## Configure and request access
+## Request access
 
-Enable `raw: true` for the named secret and give it an exact `token:raw SECRET`
-rule. Wildcards and destination rules do not grant raw access. Omit
-`destinations` and all forwarding settings for a raw-only secret. A secret
-can support both access methods when configured for forwarding as well.
-
-```yaml
-credential_groups:
-  deploy-raw: ["token:raw deploy-key"]
-access:
-  deploy-raw:
-    approvers: ["user:ops"]
-    max_redemptions: 2
-```
-
-Use `approvers: none` for automatic approval. An automatic path must have a
-finite `max_redemptions` cap. A human approval path can be uncapped.
+Find a secret with `raw: true` in the `secrets` list from
+[capabilities](/gw/v1/capabilities).
 
 Request the exact pair through [requests](/gw/v1/docs/requests):
 

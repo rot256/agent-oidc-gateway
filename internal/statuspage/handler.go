@@ -1145,6 +1145,7 @@ var uiLogFields = map[string][]string{
 	"grant_revoked_policy_change": {"session", "grant"},
 	"identity_authority_started":  {"session", "principal_id", "client"},
 	"identity_authority_ended":    {"session", "principal_id", "client"},
+	"raw_redeemed":                {"principal_id", "grant"},
 	"session_revoke_denied":       {"session", "actor"},
 	"session_revoked":             {"session", "actor"},
 	"ssh_certificate_issued":      {"session", "valid_before"},

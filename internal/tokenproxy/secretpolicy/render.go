@@ -2,9 +2,10 @@ package secretpolicy
 
 import "github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 
-// UILogEvents are the forward proxy audit event names allowlisted on the
+// UILogEvents are the secret delivery audit event names allowlisted on the
 // status page's /log; other proxy events are not shown.
 var UILogEvents = []string{
+	"raw_redeemed",
 	"token_destination_mismatch",
 	"token_proxy_denied",
 	"token_proxy_panic",

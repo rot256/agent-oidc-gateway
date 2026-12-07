@@ -326,16 +326,21 @@ func isHTTPTokenByte(c byte) bool {
 type SecretSummary struct {
 	Name         string
 	Destinations []string
+	Raw          bool
 }
 
 // CredentialSummaries returns the status page credential rows of the
 // registered secrets, one per secret, in map order.
 func CredentialSummaries(secrets map[string]SecretConfig, loadedAt time.Time) []cfgval.CredentialSummary {
 	var out []cfgval.CredentialSummary
-	for secName := range secrets {
+	for secName, sec := range secrets {
+		kind := "tokenized-secret"
+		if sec.Raw && len(sec.Destinations) == 0 {
+			kind = "raw secret"
+		}
 		out = append(out, cfgval.CredentialSummary{
 			Name:     "secret:" + secName,
-			Type:     "tokenized-secret",
+			Type:     kind,
 			LoadedAt: loadedAt,
 		})
 	}
@@ -351,6 +356,7 @@ func SecretSummaries(secrets map[string]SecretConfig) []SecretSummary {
 		out = append(out, SecretSummary{
 			Name:         name,
 			Destinations: dests,
+			Raw:          sec.Raw,
 		})
 	}
 	slices.SortFunc(out, func(a, b SecretSummary) int {

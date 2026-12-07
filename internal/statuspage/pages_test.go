@@ -331,7 +331,7 @@ func TestInventoryAndRevokeConfirmations(t *testing.T) {
 	page := request(http.MethodGet, "/", nil)
 	expectPage(t, page, http.StatusOK,
 		[]string{`<details class="inventory">`, "Configured resources (1 credential, 1 secret, 1 box)", "<caption>Credentials</caption>",
-			"<caption>API Secrets</caption>", "<caption>Boxes</caption>", "deployment-key", "build.example.net"},
+			"<caption>Secrets</caption>", "<caption>Boxes</caption>", "deployment-key", "build.example.net"},
 		[]string{`<details class="inventory" open`})
 
 	svc.hideSessions = true
@@ -439,4 +439,28 @@ func TestReviewRequiresDisplayableIdentity(t *testing.T) {
 	if svc.approved != 0 {
 		t.Fatal("approval reached the decision handler without displayed identity")
 	}
+}
+
+func TestRawSecretInventoryAndLiveGrant(t *testing.T) {
+	identity := testReviewIdentity()
+	pair := grants.Pair{Permission: "token:raw", Target: grants.Target{Kind: grants.TargetRawSecret, Secret: "deploy-key"}}
+	secrets := map[string]secretpolicy.SecretConfig{
+		"deploy-key": {Raw: true, Value: "never-render-raw-value"},
+		"dual":       {Raw: true, Destinations: []string{"https://api.example.net"}},
+		"forward":    {Destinations: []string{"https://forward.example.net"}},
+	}
+	svc := &reviewRenderService{snapshot: credservice.StatusSnapshot{
+		Credentials: secretpolicy.CredentialSummaries(secrets, identity.EnrolledAt),
+		Secrets:     secretpolicy.SecretSummaries(secrets),
+		Sessions: []credservice.SessionView{{ID: "current", Identity: identity, Grants: []credservice.GrantView{
+			{ID: "gr_raw", Lifetime: "never", ReviewPairs: []credservice.ApprovePairView{{Pair: pair}}},
+		}}},
+	}}
+	request := renderTestUI(t, svc, nil)
+	expectPage(t, request(http.MethodGet, "/", nil), http.StatusOK, []string{
+		`<span class="pill danger">Unsafe</span>`,
+		`Redemption limit <strong class="warning-text">Unlimited</strong>`,
+		"<caption>Secrets</caption>", "Raw delivery only", "Raw delivery enabled",
+		"https://api.example.net", "https://forward.example.net", "raw secret ·",
+	}, []string{"never-render-raw-value"})
 }

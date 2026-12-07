@@ -81,6 +81,11 @@ func TestAgentCapabilitiesAndDocs(t *testing.T) {
 			t.Fatalf("docs %s: %d %v %s", topic, doc.Code, doc.Header(), doc.Body)
 		}
 	}
+	rawDoc := control(m, ctx, peer, http.MethodGet, routeDocs+"raw", "").Body.String()
+	if strings.Contains(rawDoc, "```yaml") || strings.Contains(rawDoc, "credential_groups:") ||
+		!strings.Contains(rawDoc, "/gw/v1/capabilities") || !strings.Contains(rawDoc, "/gw/v1/raw/redeem") {
+		t.Fatal("raw topic did not describe the agent-side flow")
+	}
 	controlProblem(t, control(m, ctx, peer, http.MethodGet, routeDocs+"../enroll", ""), http.StatusNotFound)
 }
 

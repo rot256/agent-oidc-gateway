@@ -503,9 +503,9 @@ func TestRawSecretApprovalShowsDeliveryAndBudget(t *testing.T) {
 		want       []string
 	}{
 		{"token:raw", grants.Target{Kind: grants.TargetRawSecret, Secret: "deploy-key"}, 3,
-			[]string{"Raw secret", "Redemption limit 3", "When the agent redeems this grant, its process receives the secret value.", "Revoking access cannot recall copies."}},
+			[]string{"Raw secret", `<span class="pill danger">Unsafe</span>`, "Redemption limit 3", "When the agent redeems this grant, its process receives the secret value.", "Revoking access cannot recall copies."}},
 		{"token:raw", grants.Target{Kind: grants.TargetRawSecret, Secret: "deploy-key"}, 0,
-			[]string{"Redemption limit Unlimited"}},
+			[]string{`Redemption limit <strong class="warning-text">Unlimited</strong>`}},
 		{"token:use", grants.Target{Kind: grants.TargetDestination, Secret: "deploy-key", Destination: "https://api.example.com"}, 0,
 			[]string{"This secret can also be shared through a separate raw grant. This permission only forwards requests."}},
 	} {

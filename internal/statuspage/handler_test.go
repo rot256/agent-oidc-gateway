@@ -2203,3 +2203,13 @@ func newUIIdentity(t *testing.T, svc *credservice.Manager) credservice.Identity 
 	}
 	return identity
 }
+
+func TestRawRedemptionAuditPageShowsOnlyIDs(t *testing.T) {
+	log := auditlog.New(io.Discard, 10)
+	log.Info("raw_redeemed", "principal_id", "identity-raw", "grant", "gr_raw",
+		"value", "private-raw-canary", "secret_name", "private-secret-name")
+	request := renderTestUI(t, &reviewRenderService{}, log)
+	expectPage(t, request(http.MethodGet, "/log", nil), http.StatusOK,
+		[]string{"Raw secret redeemed", "identity-raw", "gr_raw"},
+		[]string{"private-raw-canary", "private-secret-name", "secret_name"})
+}
