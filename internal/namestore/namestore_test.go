@@ -15,6 +15,27 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 )
 
+// WithLimits overrides the default slug caps (for fast quota tests).
+func WithLimits(maxGlobalSlugs, maxClientSlugs int) Option {
+	return func(s *Store) {
+		if maxGlobalSlugs > 0 {
+			s.maxGlobalSlugs = maxGlobalSlugs
+		}
+		if maxClientSlugs > 0 {
+			s.maxClientSlugs = maxClientSlugs
+		}
+	}
+}
+
+// WithMaxSnapshotBytes overrides the 16 MiB snapshot size limit (for tests).
+func WithMaxSnapshotBytes(maxBytes int) Option {
+	return func(s *Store) {
+		if maxBytes > 0 {
+			s.maxSnapshotBytes = maxBytes
+		}
+	}
+}
+
 func initTestDir(t *testing.T) (string, VerificationReport) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "namestore")

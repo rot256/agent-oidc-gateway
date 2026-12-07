@@ -283,27 +283,6 @@ func syncDirectory(dir string) error {
 // Option configures Store behavior (primarily for testing quotas and size limits).
 type Option func(*Store)
 
-// WithLimits overrides the default slug caps (for fast quota tests).
-func WithLimits(maxGlobalSlugs, maxClientSlugs int) Option {
-	return func(s *Store) {
-		if maxGlobalSlugs > 0 {
-			s.maxGlobalSlugs = maxGlobalSlugs
-		}
-		if maxClientSlugs > 0 {
-			s.maxClientSlugs = maxClientSlugs
-		}
-	}
-}
-
-// WithMaxSnapshotBytes overrides the 16 MiB snapshot size limit (for tests).
-func WithMaxSnapshotBytes(maxBytes int) Option {
-	return func(s *Store) {
-		if maxBytes > 0 {
-			s.maxSnapshotBytes = maxBytes
-		}
-	}
-}
-
 // Store owns the process-lifetime lock and allocator mutex for one namespace.
 type Store struct {
 	dir              string

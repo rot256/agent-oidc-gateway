@@ -87,7 +87,7 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("%d %s: %s", e.Status, e.Code, e.Message)
 }
 
-// Option customizes Service (clock, audit logger, store options).
+// Option customizes Service (clock, audit logger, renewal and lock hooks).
 type Option func(*Service)
 
 // WithClock overrides the clock used for enrollment, renewal, and rate limits.
@@ -108,21 +108,6 @@ func WithLogger(log *auditlog.Logger) Option {
 	}
 }
 
-// WithStore injects a pre-opened namestore.Store (for restart/fencing tests).
-func WithStore(store *namestore.Store) Option {
-	return func(s *Service) {
-		s.store = store
-		s.storeExternal = true
-	}
-}
-
-// WithStoreOptions passes options to namestore.Open / OpenRecovered.
-func WithStoreOptions(opts ...namestore.Option) Option {
-	return func(s *Service) {
-		s.storeOpts = append(s.storeOpts, opts...)
-	}
-}
-
 // Service coordinates client PKI issuance, durable name and enrollment-record
 // storage, cutoff and removal commits, runtime publication fencing, and
 // per-request mTLS authorization.
@@ -133,12 +118,10 @@ func WithStoreOptions(opts ...namestore.Option) Option {
 // cross-lock deadlocks and post-persistence publication races. ClientCAPool is
 // read lock-free via an atomic pointer for TLS handshakes.
 type Service struct {
-	renewalGate   func(agentpki.SealedPrincipal, *x509.Certificate, func() (time.Time, *APIError)) *APIError
-	onLock        func()
-	now           func() time.Time
-	log           *auditlog.Logger
-	storeOpts     []namestore.Option
-	storeExternal bool
+	renewalGate func(agentpki.SealedPrincipal, *x509.Certificate, func() (time.Time, *APIError)) *APIError
+	onLock      func()
+	now         func() time.Time
+	log         *auditlog.Logger
 
 	caPool        atomic.Pointer[x509.CertPool]
 	authorityLive atomic.Bool
@@ -195,13 +178,13 @@ func NewService(opts ...Option) *Service {
 	return s
 }
 
-// Close releases the underlying namespace store if owned by the Service and
-// transitions the service to locked.
+// Close releases the underlying namespace store and transitions the service to
+// locked.
 func (s *Service) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.lockLocked()
-	if s.store != nil && !s.storeExternal {
+	if s.store != nil {
 		err := s.store.Close()
 		s.store = nil
 		return err
@@ -425,9 +408,9 @@ func (s *Service) activate(rc RuntimeConfig, isReload bool, recoveryCP *namestor
 				err    error
 			)
 			if recoveryCP != nil {
-				opened, err = namestore.OpenRecovered(stateDir, *recoveryCP, s.storeOpts...)
+				opened, err = namestore.OpenRecovered(stateDir, *recoveryCP)
 			} else {
-				opened, err = namestore.Open(stateDir, nsID, s.storeOpts...)
+				opened, err = namestore.Open(stateDir, nsID)
 			}
 			if err != nil {
 				return fmt.Errorf("enroll: open namespace store: %w", err)
