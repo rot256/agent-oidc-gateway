@@ -83,15 +83,11 @@ func (r *repoIdentity) matches(id int64, slug string) bool {
 }
 
 func (r *repoIdentity) isOtherRepository(id int64, slug string) bool {
-	if r == nil || strings.EqualFold(r.Name, slug) {
+	if r == nil || strings.TrimSpace(r.Name) == "" || strings.EqualFold(r.Name, slug) {
 		return false
 	}
 	otherID, err := r.ID.Int64()
-	if err != nil || otherID <= 0 || otherID == id {
-		return false
-	}
-	_, _, err = ValidateRepo(r.Name)
-	return err == nil
+	return err == nil && otherID > 0 && otherID != id
 }
 
 type listItem struct {

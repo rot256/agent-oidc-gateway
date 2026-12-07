@@ -243,19 +243,35 @@ func TestPRListSkipsOutgoingPullRequestsFromBranchRef(t *testing.T) {
 		"id": "outgoing-node", "number": 42, "state": "OPEN", "headRefName": head, "baseRefName": "main",
 		"repository": map[string]any{"databaseId": id + 1, "nameWithOwner": "upstream/widgets"}, "scope": localRepo,
 	}
+	outgoingEMU := map[string]any{
+		"id": "outgoing-emu-node", "number": 42, "state": "OPEN", "headRefName": head, "baseRefName": "main",
+		"repository": map[string]any{"databaseId": id + 2, "nameWithOwner": "upstream_emu/widgets"}, "scope": localRepo,
+	}
+	outgoingLegacy := map[string]any{
+		"id": "outgoing-legacy-node", "number": 99, "state": "OPEN", "headRefName": head, "baseRefName": "main",
+		"repository": map[string]any{"databaseId": id + 3, "nameWithOwner": "_legacy_owner/widgets"}, "scope": localRepo,
+	}
 	local := map[string]any{
 		"id": "local-node", "number": 42, "state": "OPEN", "headRefName": head, "baseRefName": "main",
 		"title": "Local PR", "repository": localRepo, "scope": localRepo,
 	}
 	for _, tc := range []struct {
 		name      string
+		first     []any
 		mixed     bool
+		wantCode  int
 		want      string
 		wantCalls int
 	}{
-		{name: "outgoing only", want: `{"pull_requests":[]}`, wantCalls: 1},
-		{name: "overlapping local number on next page", mixed: true,
-			want: `{"pull_requests":[{"number":42,"title":"Local PR"}]}`, wantCalls: 3},
+		{name: "outgoing only", first: []any{outgoing}, wantCode: http.StatusOK, want: `{"pull_requests":[]}`, wantCalls: 1},
+		{name: "outgoing to EMU and legacy underscore owners", first: []any{outgoingEMU, outgoingLegacy},
+			wantCode: http.StatusOK, want: `{"pull_requests":[]}`, wantCalls: 1},
+		{name: "overlapping local number on next page", first: []any{outgoing, outgoingEMU}, mixed: true,
+			wantCode: http.StatusOK, want: `{"pull_requests":[{"number":42,"title":"Local PR"}]}`, wantCalls: 3},
+		{name: "replaced same-slug repository still rejected", first: []any{map[string]any{
+			"id": "replaced-node", "number": 42, "state": "OPEN", "headRefName": head, "baseRefName": "main",
+			"repository": map[string]any{"databaseId": id + 1, "nameWithOwner": "ACME/Widgets"}, "scope": localRepo,
+		}}, wantCode: http.StatusForbidden, wantCalls: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
@@ -268,16 +284,16 @@ func TestPRListSkipsOutgoingPullRequestsFromBranchRef(t *testing.T) {
 					if !strings.Contains(g.Query, "associatedPullRequests") || g.Variables.Cursor != "" {
 						t.Errorf("unexpected first ref page: %+v", g)
 					}
-					page := graphPage(1, "", outgoing)
+					page := graphPage(len(tc.first), "", tc.first...)
 					if tc.mixed {
-						page = graphPage(2, "local-page", outgoing)
+						page = graphPage(len(tc.first)+1, "local-page", tc.first...)
 					}
 					repository["ref"] = map[string]any{"list": page}
 				case 2:
 					if !tc.mixed || !strings.Contains(g.Query, "associatedPullRequests") || g.Variables.Cursor != "local-page" {
 						t.Errorf("expected next ref page, got %+v", g)
 					}
-					repository["ref"] = map[string]any{"list": graphPage(2, "", local)}
+					repository["ref"] = map[string]any{"list": graphPage(len(tc.first)+1, "", local)}
 				case 3:
 					if !strings.Contains(g.Query, "scope:pullRequest") || g.Variables.Number != 42 {
 						t.Errorf("expected local PR hydration, got %+v", g)
@@ -295,9 +311,42 @@ func TestPRListSkipsOutgoingPullRequestsFromBranchRef(t *testing.T) {
 			r.TLS = peer.TLS
 			w := httptest.NewRecorder()
 			mgr.AgentHandler(svc.AgentOperations()).ServeHTTP(w, r)
-			if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != tc.want || calls != tc.wantCalls {
+			if w.Code != tc.wantCode || tc.want != "" && strings.TrimSpace(w.Body.String()) != tc.want || calls != tc.wantCalls {
 				t.Fatalf("got HTTP %d after %d upstream calls: %s", w.Code, calls, w.Body)
 			}
 		})
+	}
+}
+
+func TestRepoIdentityIsOtherRepository(t *testing.T) {
+	const id = 100
+	const slug = "acme/widgets"
+	var nilRepo *repoIdentity
+	if nilRepo.isOtherRepository(id, slug) {
+		t.Fatal("nil repoIdentity matched as other repository")
+	}
+	for _, tc := range []struct {
+		id   json.Number
+		name string
+		want bool
+	}{
+		{"101", "upstream/widgets", true},
+		{"101", "enterprise_emu/widgets", true},
+		{"101", "_legacy_owner/widgets", true},
+		{"101", "invalid..owner/..", true},
+		{"101", "non-matching-invalid", true},
+		{"101", "acme/widgets", false},
+		{"101", "ACME/Widgets", false},
+		{"100", "renamed/widgets", false},
+		{"101", "", false},
+		{"101", "   ", false},
+		{"0", "upstream/widgets", false},
+		{"-5", "upstream/widgets", false},
+		{"bad", "upstream/widgets", false},
+	} {
+		r := &repoIdentity{ID: tc.id, Name: tc.name}
+		if got := r.isOtherRepository(id, slug); got != tc.want {
+			t.Fatalf("repoIdentity{%q, %q}.isOtherRepository(%d, %q) = %v, want %v", tc.id, tc.name, id, slug, got, tc.want)
+		}
 	}
 }
