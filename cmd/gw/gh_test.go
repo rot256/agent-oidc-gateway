@@ -23,6 +23,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -305,19 +306,21 @@ const (
 type ghFixtureState struct {
 	mu sync.Mutex
 
-	prMode          string // "populated", "empty", "draft", "closed", "merged", "queue", "scrub"
-	issueMode       string // "populated", "empty", "closed", "scrub"
-	runsMode        string // "populated", "empty"
-	multiPage       bool
-	prHeadRef       string
-	prHeadSHA       string
-	lastCreatedPR   map[string]any
-	lastEditedPR    map[string]any
-	lastMergedPR    map[string]any
-	lastCreatedIss  map[string]any
-	lastIssueState  map[string]any
-	lastCommentBody string
-	lastRunsQuery   string
+	prMode           string // "populated", "empty", "draft", "closed", "merged", "queue", "scrub"
+	issueMode        string // "populated", "empty", "closed", "scrub"
+	runsMode         string // "populated", "empty"
+	multiPage        bool
+	customBodyActive bool
+	customBody       string
+	prHeadRef        string
+	prHeadSHA        string
+	lastCreatedPR    map[string]any
+	lastEditedPR     map[string]any
+	lastMergedPR     map[string]any
+	lastCreatedIss   map[string]any
+	lastIssueState   map[string]any
+	lastCommentBody  string
+	lastRunsQuery    string
 
 	calls  atomic.Int64
 	writes atomic.Int64
@@ -842,6 +845,8 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 	prMode := st.prMode
 	issMode := st.issueMode
 	multiPage := st.multiPage
+	customBodyActive := st.customBodyActive
+	customBody := st.customBody
 	headRef := st.prHeadRef
 	headSHA := st.prHeadSHA
 	st.mu.Unlock()
@@ -1008,7 +1013,9 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 		}
 	} else {
 		cBody1 := "First conversation comment"
-		if prMode == "scrub" || issMode == "scrub" {
+		if customBodyActive {
+			cBody1 = customBody
+		} else if prMode == "scrub" || issMode == "scrub" {
 			cBody1 = "Secret gwd_0123456789abcdef0123456789abcdef0123456789A and \x1b[32mgreen\x1b[0m\u202e"
 		}
 		allComments = []any{
@@ -1057,9 +1064,13 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 
 	prBody := "PR line 1\nPR line 2"
 	prTitle := "Fix widget rendering"
-	if prMode == "scrub" {
-		prTitle = "PR \x1b[31mtitle\x1b[0m"
-		prBody = "Token gwh_" + strings.Repeat("a", 60) + "\n-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----"
+	if customBodyActive {
+		prBody = customBody
+	} else if prMode == "scrub" {
+		prTitle = "PR \x1b[31mtitle\x1b[0m \x1b[31\x18Error \u009b32mC1 \u009d0;osc\u009c \u202eBIDI \U000e0001TAG"
+		prBody = "line1\r\n\tline2\nToken gwh_" + strings.Repeat("a", 60) +
+			"\nSplit gwc_0123456789\u200babcdef0123456789abcdef0123456789A" +
+			"\n-----BEGIN PRIVATE KEY-----\n\x1b]0;-----END PRIVATE KEY-----\x07\nINERT_PR_KEY_LINE_ONE==\nINERT_PR_KEY_LINE_TWO=="
 	}
 
 	checksNodes := []any{
@@ -1093,11 +1104,15 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 		map[string]any{"id": "PI_2", "project": map[string]any{"id": "P_2", "title": "Backlog"}, "status": nil},
 	)
 	milestoneVal := any(map[string]any{"number": 5, "title": "v1.0", "description": nil, "dueOn": nil})
+	r1Body := "Ship it"
+	if customBodyActive {
+		r1Body = customBody
+	}
 	reviewsConn := page(7, "",
 		// Author self-review (excluded from reviewers summary, included in --comments)
 		map[string]any{"id": "R_0", "databaseId": "20", "author": map[string]any{"__typename": "User", "login": "alice"}, "authorAssociation": "OWNER", "state": "COMMENTED", "body": "Self note", "submittedAt": "2024-02-01T01:00:00Z", "commit": map[string]any{"oid": headSHA}, "reactionGroups": []any{}},
 		// Approved reviewer
-		map[string]any{"id": "R_1", "databaseId": "21", "author": map[string]any{"__typename": "User", "login": "dave"}, "authorAssociation": "MEMBER", "state": "APPROVED", "body": "Ship it", "submittedAt": "2024-02-01T02:01:30Z", "commit": map[string]any{"oid": headSHA}, "reactionGroups": []any{}},
+		map[string]any{"id": "R_1", "databaseId": "21", "author": map[string]any{"__typename": "User", "login": "dave"}, "authorAssociation": "MEMBER", "state": "APPROVED", "body": r1Body, "submittedAt": "2024-02-01T02:01:30Z", "commit": map[string]any{"oid": headSHA}, "reactionGroups": []any{}},
 		// Empty COMMENTED review (omitted from --comments)
 		map[string]any{"id": "R_2", "databaseId": "22", "author": map[string]any{"__typename": "User", "login": "carol"}, "authorAssociation": "MEMBER", "state": "COMMENTED", "body": "", "submittedAt": "2024-02-01T02:05:00Z", "commit": nil, "reactionGroups": []any{}},
 		// Changes requested with empty body (included in --comments!)
@@ -1214,9 +1229,12 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 	}
 	issBody := "Issue line 1\nIssue line 2"
 	issTitle := "Widget crash on startup"
-	if issMode == "scrub" {
-		issTitle = "Issue \x1b[33mwarn\x1b[0m"
-		issBody = "Bootstrap gwc_0123456789abcdef0123456789abcdef0123456789A"
+	if customBodyActive {
+		issBody = customBody
+	} else if issMode == "scrub" {
+		issTitle = "Issue \x1b[33mwarn\x1b[0m \u009b31\x1aError"
+		issBody = "Intro before key\nBootstrap gwc_0123456789abcdef0123456789abcdef0123456789A\n" +
+			"-----BEGIN\u200b " + strings.Repeat("L", 72) + " PRIVATE KEY-----\nINERT_ISS_KEY_\u200cLINE_ONE==\nINERT_ISS_KEY_LINE_TWO=="
 	}
 	issAssignees := assigneesConn
 	issLabels := labelsConn
@@ -1969,13 +1987,26 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 	if code != 0 || errOut != "" {
 		t.Fatalf("scrubbed pr view: code=%d err=%q", code, errOut)
 	}
-	for _, forbidden := range []string{"\x1b", "\u202e", "gwh_", "BEGIN PRIVATE KEY", "SECRET"} {
+	for _, forbidden := range []string{"\x1b", "\u202e", "gwh_", "BEGIN PRIVATE KEY", "END", "INERT_PR_KEY_LINE_ONE", "INERT_PR_KEY_LINE_TWO"} {
 		if strings.Contains(out, forbidden) {
 			t.Fatalf("pr view leaked %q in output:\n%s", forbidden, out)
 		}
 	}
-	if !strings.Contains(out, "[REDACTED]") || !strings.Contains(out, "[REDACTED PRIVATE KEY]") {
-		t.Fatalf("expected redaction markers in pr view:\n%s", out)
+	if !strings.Contains(out, "[REDACTED]") || !strings.Contains(out, "[REDACTED PRIVATE KEY]") || !strings.Contains(out, "PR title Error C1") {
+		t.Fatalf("expected redaction markers and intact Error after CAN in pr view:\n%s", out)
+	}
+
+	code, out, errOut = runCLI(t.Context(), "", nil, "gh", "issue", "view", "7")
+	if code != 0 || errOut != "" {
+		t.Fatalf("scrubbed issue view: code=%d err=%q", code, errOut)
+	}
+	for _, forbidden := range []string{"\x1b", "\u202e", "gwc_", "BEGIN", "PRIVATE KEY-----", "INERT_ISS_KEY_", "LINE_ONE", "LINE_TWO"} {
+		if strings.Contains(out, forbidden) {
+			t.Fatalf("issue view leaked %q in output:\n%s", forbidden, out)
+		}
+	}
+	if !strings.Contains(out, "[REDACTED]") || !strings.Contains(out, "[REDACTED PRIVATE KEY]") || !strings.Contains(out, "Intro before key") || !strings.Contains(out, "Issue warn Error") {
+		t.Fatalf("expected redaction markers, leading prose, and intact Error after SUB in issue view:\n%s", out)
 	}
 
 	code, out, errOut = runCLI(t.Context(), "", nil, "gh", "issue", "view", "7", "--comments")
@@ -1985,6 +2016,65 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 	for _, forbidden := range []string{"\x1b", "\u202e", "gwd_", "gwc_"} {
 		if strings.Contains(out, forbidden) {
 			t.Fatalf("issue view --comments leaked %q in output:\n%s", forbidden, out)
+		}
+	}
+
+	// JSON view terminal-safety & span-union secret redaction: raw bytes contain
+	// no literal ESC, C1 controls (U+0080..U+009F), or Unicode Cf/BiDi runes,
+	// split-delimiter PEM payloads are completely redacted before encoding, and
+	// escaped \uXXXX sequences and CRLF+TAB multiline content decode losslessly.
+	code, out, errOut = runCLI(t.Context(), "", nil, "gh", "pr", "view", "42", "--json", "title,body,comments")
+	if code != 0 || errOut != "" {
+		t.Fatalf("scrubbed pr view --json: code=%d err=%q", code, errOut)
+	}
+	for _, r := range strings.TrimSuffix(out, "\n") {
+		if r == 0x7f || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			t.Fatalf("pr view --json emitted raw control/Cf rune U+%04X in:\n%q", r, out)
+		}
+	}
+	for _, forbidden := range []string{"gwh_", "gwc_", "gwd_", "BEGIN PRIVATE KEY", "PRIVATE KEY-----", "INERT_PR_KEY_LINE_ONE", "INERT_PR_KEY_LINE_TWO"} {
+		if strings.Contains(out, forbidden) {
+			t.Fatalf("pr view --json leaked %q in:\n%s", forbidden, out)
+		}
+	}
+	for _, wantEsc := range []string{`\u001b`, `\u009b`, `\u009d`, `\u202e`, `\udb40\udc01`, `\r\n\t`, `[REDACTED]`, `[REDACTED PRIVATE KEY]`} {
+		if !strings.Contains(out, wantEsc) {
+			t.Fatalf("pr view --json missing expected escape/redaction %q in:\n%s", wantEsc, out)
+		}
+	}
+	var decodedJSON struct {
+		Title string `json:"title"`
+		Body  string `json:"body"`
+	}
+	if err := json.Unmarshal([]byte(out), &decodedJSON); err != nil {
+		t.Fatalf("pr view --json produced invalid JSON: %v\nraw: %s", err, out)
+	}
+	if !strings.HasPrefix(decodedJSON.Body, "line1\r\n\tline2\n") || !strings.Contains(decodedJSON.Body, "[REDACTED PRIVATE KEY]") || !strings.Contains(decodedJSON.Title, "\U000e0001TAG") {
+		t.Fatalf("decoded JSON altered multiline or astral Cf value: title=%q body=%q", decodedJSON.Title, decodedJSON.Body)
+	}
+	for _, leak := range []string{"INERT_PR_KEY_LINE_ONE", "INERT_PR_KEY_LINE_TWO", "PRIVATE KEY-----"} {
+		if strings.Contains(decodedJSON.Body, leak) {
+			t.Fatalf("decoded pr view --json body leaked %q: %q", leak, decodedJSON.Body)
+		}
+	}
+
+	code, out, errOut = runCLI(t.Context(), "", nil, "gh", "issue", "view", "7", "--json", "title,body")
+	if code != 0 || errOut != "" {
+		t.Fatalf("scrubbed issue view --json: code=%d err=%q", code, errOut)
+	}
+	var decodedIssJSON struct {
+		Title string `json:"title"`
+		Body  string `json:"body"`
+	}
+	if err := json.Unmarshal([]byte(out), &decodedIssJSON); err != nil {
+		t.Fatalf("issue view --json produced invalid JSON: %v\nraw: %s", err, out)
+	}
+	if !strings.HasPrefix(decodedIssJSON.Body, "Intro before key\n") || !strings.Contains(decodedIssJSON.Body, "[REDACTED PRIVATE KEY]") {
+		t.Fatalf("decoded issue view --json body missing leading prose or redaction marker: %q", decodedIssJSON.Body)
+	}
+	for _, leak := range []string{"INERT_ISS_KEY_", "LINE_ONE", "LINE_TWO", "PRIVATE KEY-----"} {
+		if strings.Contains(decodedIssJSON.Body, leak) {
+			t.Fatalf("decoded issue view --json body leaked %q: %q", leak, decodedIssJSON.Body)
 		}
 	}
 
@@ -2103,6 +2193,29 @@ func TestCILogEndToEndGroup6(t *testing.T) {
 	code, out, errOut = runLog("--run", "102", "-R", "Acme/widgets")
 	if code != 1 || !strings.Contains(out, "assertion failed in TestWidget") || !strings.Contains(errOut, "log excerpt truncated") {
 		t.Fatalf("ci-log truncated: code=%d out_len=%d err=%q", code, len(out), errOut)
+	}
+
+	// Private-key header in ZIP entry 1 with inert payload in ZIP entry 2 stays
+	// redacted to the end of the combined gw ci-log output.
+	var keyZip bytes.Buffer
+	kzw := zip.NewWriter(&keyZip)
+	kw1, err := kzw.Create("1_header.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.WriteString(kw1, "before key\n-----BEGIN -RSA- PRIVATE KEY-----\n")
+	kw2, err := kzw.Create("2_payload.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.WriteString(kw2, "MIIEpAIBAAKCAQEAinertCrossEntryPayload==\ntrailing after key\n")
+	if err := kzw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h.upstream.state.zipBytes = keyZip.Bytes()
+	code, out, errOut = runLog("--run", "102", "-R", "Acme/widgets")
+	if code != 0 || errOut != "" || out != "before key\n[REDACTED PRIVATE KEY]\n" {
+		t.Fatalf("ci-log cross-entry key redaction: code=%d out=%q err=%q", code, out, errOut)
 	}
 }
 
@@ -2681,4 +2794,349 @@ func TestGHAndCILogVersionCheck426(t *testing.T) {
 				tc.argv, code, out, errOut, tc.want, st.calls.Load(), st.writes.Load())
 		}
 	}
+}
+
+func TestMarshalCompactJSONLineKeepsJSONValidAroundCredentialPrefixes(t *testing.T) {
+	for _, tail := range []string{"ghp_", "gwc_", "github_pat_", "AGE-SECRET-KEY-", "ghp_\n", "gwc_\t"} {
+		in := map[string]any{"title": "token " + tail, "number": 42, "state": "OPEN"}
+		line, err := marshalCompactJSONLine(in)
+		if err != nil {
+			t.Fatalf("marshal %q: %v", tail, err)
+		}
+		var out map[string]any
+		if err := json.Unmarshal(line, &out); err != nil {
+			t.Fatalf("tail %q produced invalid JSON %q: %v", tail, line, err)
+		}
+		if out["number"] != float64(42) || out["state"] != "OPEN" {
+			t.Fatalf("tail %q dropped fields: %q", tail, line)
+		}
+	}
+}
+
+func TestRenderTextAndJSONRedactsPrivateKeysFromFirstHeader(t *testing.T) {
+	long64 := strings.Repeat("A", 64)
+	long80 := "CUSTOM-LONG-KEY-" + strings.Repeat("B", 80)
+
+	cases := []struct {
+		name     string
+		body     string
+		wantKeep []string
+	}{
+		{
+			name: "header_split_by_lf_crlf_and_spaces",
+			body: "Intro\r\nToken ghp_head99\x07tail88\r\n- - - - - B E G I N\r\nR S A\nP R I V A T E\tK E Y - - - - -\r\nMIIEpAIBAAKCAQEAinertpayloadA==\r\nMIIEpAIBAAKCAQEAinertpayloadB==",
+		},
+		{
+			name: "header_split_by_zwsp_bidi_and_c0_interrupted_csi",
+			body: "Intro\n-----BEGIN \x1b[3\x071mEC\u200c\u202e PRIVATE\u200b KEY-----\nMHcCAQEEIInertEcLineOne==\nMHcCAQEEIInertEcLineTwo==",
+		},
+		{
+			name: "header_split_by_can_sub_canceled_csi",
+			body: "Intro\n-----BEGIN \x1b[31\x18OPENSSH \u009b32\x1aPRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEA\u200dinertOne==\nb3BlbnNzaC1rZXktdjEA\x07inertTwo==",
+		},
+		{
+			name: "fake_footer_inside_osc_escape",
+			body: "Intro\n-----BEGIN PRIVATE KEY-----\n\x1b]0;-----END PRIVATE KEY-----\x07\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC\nBKkwggSlAgEAAoIBAQC9inertfixture",
+		},
+		{
+			name: "two_keys_sequential",
+			body: "Intro\n-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----\nMiddleBetweenKeys\n-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAinertpayloadB==\n-----END RSA PRIVATE KEY-----",
+		},
+		{
+			name: "two_keys_nested_second_begin_before_first_end",
+			body: "Intro\n-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC\n-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAinertpayloadA==\n-----END PRIVATE KEY-----\nMIIEpAIBAAKCAQEAinertpayloadB==",
+		},
+		{
+			name:     "public_certificate_preserved_before_private_key",
+			body:     "Intro\n-----BEGIN CERTIFICATE-----\nPUBLIC_CERT_BODY_ALLOWED\n-----END CERTIFICATE-----\n-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC",
+			wantKeep: []string{"PUBLIC_CERT_BODY_ALLOWED"},
+		},
+		{
+			name:     "adjacent_public_certificate_and_private_key",
+			body:     "Intro\n-----BEGIN CERTIFICATE-----\nPUBLIC_CERT_BODY_ALLOWED\n-----END CERTIFICATE----------BEGIN DSA PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC",
+			wantKeep: []string{"PUBLIC_CERT_BODY_ALLOWED", "-----END CERTIFICATE-----"},
+		},
+		{
+			name: "main_label_encrypted_private_key",
+			body: "Intro\n-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC\n-----END ENCRYPTED PRIVATE KEY-----",
+		},
+		{
+			name: "hyphenated_and_mixed_case_labels",
+			body: "Intro\n-----BEGIN -Custom-Mixed----Key- PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC\n-----END -Custom-Mixed----Key- PRIVATE KEY-----",
+		},
+		{
+			name: "five_and_six_hyphen_run_labels",
+			body: "Intro\n-----BEGIN FOO-----BAR ------ PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC\n-----END FOO-----BAR ------ PRIVATE KEY-----",
+		},
+		{
+			name:     "anchor_without_begin_after_certificate",
+			body:     "Intro\n-----BEGIN CERTIFICATE-----\nPUBLIC_CERT_BODY_ALLOWED\n-----END CERTIFICATE-----\nOrphan RSA PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC",
+			wantKeep: []string{"PUBLIC_CERT_BODY_ALLOWED", "Orphan RSA"},
+		},
+		{
+			name: "long_label_64_chars",
+			body: "Intro\n-----BEGIN " + long64 + " PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC\nBKkwggSlAgEAAoIBAQC9inertfixture",
+		},
+		{
+			name: "long_label_over_64_chars",
+			body: "Intro\n-----BEGIN " + long80 + " PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC\nBKkwggSlAgEAAoIBAQC9inertfixture",
+		},
+		{
+			name: "missing_footer",
+			body: "Intro\n-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC\nBKkwggSlAgEAAoIBAQC9inertfixture\ntrailing_unclosed_tail",
+		},
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	h := startGHGatewayHarness(t, now, 7*24*time.Hour, 30*24*time.Hour)
+	st := h.upstream.state
+	wsDir := filepath.Join(t.TempDir(), "repo")
+	if err := os.Mkdir(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "-C", wsDir, "init", "-b", "agent/agent-00000000/fix").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v (%s)", err, out)
+	}
+	if out, err := exec.Command("git", "-C", wsDir, "remote", "add", "origin", "https://github.com/Acme/widgets.git").CombinedOutput(); err != nil {
+		t.Fatalf("git remote add: %v (%s)", err, out)
+	}
+	h.enrollWorkspace(t, wsDir, "agent")
+	h.grantPairs(t, wsDir, "github:read=Acme/widgets")
+	st.mu.Lock()
+	st.customBodyActive = true
+	st.mu.Unlock()
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// 1. Direct client renderer checks on un-preprocessed input.
+			checkRenderedOutputs := func(mode string, pr *githubapi.PRViewResult, iss *githubapi.IssueViewResult) {
+				prText := renderPRViewText(pr)
+				issText := renderIssueViewText(iss)
+				commentsText := renderCommentsText(pr.Comments, pr.Reviews)
+				prJSONRaw, err := renderPRViewJSON(pr, []string{"body", "comments", "reviews"})
+				if err != nil {
+					t.Fatalf("%s renderPRViewJSON: %v", mode, err)
+				}
+				issJSONRaw, err := renderIssueViewJSON(iss, []string{"body", "comments"})
+				if err != nil {
+					t.Fatalf("%s renderIssueViewJSON: %v", mode, err)
+				}
+
+				var prDecoded struct {
+					Body     string `json:"body"`
+					Comments []struct {
+						Body string `json:"body"`
+					} `json:"comments"`
+					Reviews []struct {
+						Body string `json:"body"`
+					} `json:"reviews"`
+				}
+				var issDecoded struct {
+					Body     string `json:"body"`
+					Comments []struct {
+						Body string `json:"body"`
+					} `json:"comments"`
+				}
+				if err := json.Unmarshal(prJSONRaw, &prDecoded); err != nil {
+					t.Fatalf("%s unmarshal PR JSON: %v\nraw: %s", mode, err, prJSONRaw)
+				}
+				if err := json.Unmarshal(issJSONRaw, &issDecoded); err != nil {
+					t.Fatalf("%s unmarshal Issue JSON: %v\nraw: %s", mode, err, issJSONRaw)
+				}
+
+				outputs := map[string]string{
+					mode + "/prText":         prText,
+					mode + "/issText":        issText,
+					mode + "/commentsText":   commentsText,
+					mode + "/prJSONRaw":      string(prJSONRaw),
+					mode + "/issJSONRaw":     string(issJSONRaw),
+					mode + "/prDecodedBody":  prDecoded.Body,
+					mode + "/issDecodedBody": issDecoded.Body,
+					mode + "/prCommentBody":  prDecoded.Comments[0].Body,
+					mode + "/prReviewBody":   prDecoded.Reviews[0].Body,
+					mode + "/issCommentBody": issDecoded.Comments[0].Body,
+				}
+				for label, val := range outputs {
+					if !strings.Contains(val, "[REDACTED PRIVATE KEY]") {
+						t.Fatalf("%s missing [REDACTED PRIVATE KEY]:\n%s", label, val)
+					}
+					if !strings.Contains(val, "Intro") {
+						t.Fatalf("%s lost leading prose:\n%s", label, val)
+					}
+					for _, keep := range tc.wantKeep {
+						if !strings.Contains(val, keep) {
+							t.Fatalf("%s lost expected leading text %q:\n%s", label, keep, val)
+						}
+					}
+					for _, leak := range []string{
+						"MIIEvg", "BKkwgg", "inertfixture",
+						"MIIEpA", "inertpayloadA", "inertpayloadB",
+						"MHcCAQ", "InertEcLineOne", "InertEcLineTwo",
+						"b3BlbnNza", "inertOne", "inertTwo",
+						"PRIVATE KEY-----", "P R I V A T E", "head99", "tail88",
+						"trailing_unclosed_tail", "MiddleBetweenKeys",
+					} {
+						if strings.Contains(val, leak) {
+							t.Fatalf("%s leaked %q:\n%s", label, leak, val)
+						}
+					}
+				}
+			}
+
+			mkViews := func(body string) (*githubapi.PRViewResult, *githubapi.IssueViewResult) {
+				pr := &githubapi.PRViewResult{
+					ID:          "PR_42",
+					Number:      42,
+					Title:       "Check PEM redaction",
+					State:       "OPEN",
+					Body:        body,
+					BaseRefName: "main",
+					HeadRefName: "agent/app-00000000/fix",
+					URL:         "https://github.com/Acme/widgets/pull/42",
+					Author:      &githubapi.Actor{Login: "alice"},
+					Comments: []githubapi.ConversationComment{{
+						ID:                "C_1",
+						Author:            &githubapi.Actor{Login: "bob"},
+						AuthorAssociation: "MEMBER",
+						Body:              body,
+						CreatedAt:         "2024-02-01T00:00:00Z",
+						URL:               "https://github.com/Acme/widgets/pull/42#issuecomment-1",
+					}},
+					Reviews: []githubapi.Review{{
+						ID:                "R_1",
+						Author:            &githubapi.Actor{Login: "carol"},
+						AuthorAssociation: "MEMBER",
+						State:             "COMMENTED",
+						Body:              body,
+					}},
+				}
+				iss := &githubapi.IssueViewResult{
+					ID:       "ISS_7",
+					Number:   7,
+					Title:    "Check PEM redaction",
+					State:    "OPEN",
+					Body:     body,
+					URL:      "https://github.com/Acme/widgets/issues/7",
+					Author:   &githubapi.Actor{Login: "alice"},
+					Comments: pr.Comments,
+				}
+				return pr, iss
+			}
+
+			rawPR, rawIss := mkViews(tc.body)
+			checkRenderedOutputs("raw", rawPR, rawIss)
+
+			// 2. Full end-to-end gateway response path (upstream GraphQL ->
+			// internal/github scrubGitHubJSON -> mTLS -> gw gh text and --json).
+			st.mu.Lock()
+			st.customBody = tc.body
+			st.mu.Unlock()
+
+			for _, argv := range [][]string{
+				{"gh", "pr", "view", "42"},
+				{"gh", "pr", "view", "42", "--comments"},
+				{"gh", "pr", "view", "42", "--json", "body,comments,reviews"},
+				{"gh", "issue", "view", "7"},
+				{"gh", "issue", "view", "7", "--comments"},
+				{"gh", "issue", "view", "7", "--json", "body,comments"},
+			} {
+				var outBuf, errBuf bytes.Buffer
+				code := runWithOptions(t.Context(), argv, cliOptions{
+					cwd:    wsDir,
+					getenv: h.getenvMap(nil),
+					stdin:  strings.NewReader(""),
+					stdout: &outBuf,
+					stderr: &errBuf,
+					nowFn:  h.Now,
+				})
+				if code != 0 || errBuf.Len() != 0 {
+					t.Fatalf("e2e %v: code=%d err=%q", argv, code, errBuf.String())
+				}
+				val := outBuf.String()
+				if !strings.Contains(val, "[REDACTED PRIVATE KEY]") || !strings.Contains(val, "Intro") {
+					t.Fatalf("e2e %v missing marker or Intro:\n%s", argv, val)
+				}
+				for _, keep := range tc.wantKeep {
+					if !strings.Contains(val, keep) {
+						t.Fatalf("e2e %v lost expected leading text %q:\n%s", argv, keep, val)
+					}
+				}
+				for _, leak := range []string{
+					"MIIEvg", "BKkwgg", "inertfixture",
+					"MIIEpA", "inertpayloadA", "inertpayloadB",
+					"MHcCAQ", "InertEcLineOne", "InertEcLineTwo",
+					"b3BlbnNza", "inertOne", "inertTwo",
+					"PRIVATE KEY-----", "P R I V A T E", "head99", "tail88",
+					"trailing_unclosed_tail", "MiddleBetweenKeys",
+				} {
+					if strings.Contains(val, leak) {
+						t.Fatalf("e2e %v leaked %q:\n%s", argv, leak, val)
+					}
+				}
+				if slices.Contains(argv, "--json") {
+					var parsed struct {
+						Body     string `json:"body"`
+						Comments []struct {
+							Body string `json:"body"`
+						} `json:"comments"`
+						Reviews []struct {
+							Body string `json:"body"`
+						} `json:"reviews"`
+					}
+					if err := json.Unmarshal(outBuf.Bytes(), &parsed); err != nil {
+						t.Fatalf("e2e %v invalid JSON: %v\nraw: %s", argv, err, val)
+					}
+					fields := []string{parsed.Body, parsed.Comments[0].Body}
+					if len(parsed.Reviews) > 1 {
+						fields = append(fields, parsed.Reviews[1].Body)
+					}
+					for _, f := range fields {
+						if !strings.Contains(f, "[REDACTED PRIVATE KEY]") || !strings.Contains(f, "Intro") {
+							t.Fatalf("e2e %v decoded field missing marker or Intro: %q", argv, f)
+						}
+					}
+				}
+			}
+		})
+	}
+
+	// A public CERTIFICATE block followed by ordinary prose must pass untouched
+	// through both the gateway response path and client text/JSON renderers.
+	t.Run("public_certificate_followed_by_ordinary_prose_untouched", func(t *testing.T) {
+		certBody := "Intro\n-----BEGIN CERTIFICATE-----\nPUBLIC_CERT_BODY_ALLOWED\n-----END CERTIFICATE-----\nOrdinary trailing prose after certificate."
+		st.mu.Lock()
+		st.customBody = certBody
+		st.mu.Unlock()
+
+		for _, argv := range [][]string{
+			{"gh", "pr", "view", "42"},
+			{"gh", "pr", "view", "42", "--comments"},
+			{"gh", "pr", "view", "42", "--json", "body,comments,reviews"},
+			{"gh", "issue", "view", "7"},
+			{"gh", "issue", "view", "7", "--comments"},
+			{"gh", "issue", "view", "7", "--json", "body,comments"},
+		} {
+			var outBuf, errBuf bytes.Buffer
+			code := runWithOptions(t.Context(), argv, cliOptions{
+				cwd:    wsDir,
+				getenv: h.getenvMap(nil),
+				stdin:  strings.NewReader(""),
+				stdout: &outBuf,
+				stderr: &errBuf,
+				nowFn:  h.Now,
+			})
+			if code != 0 || errBuf.Len() != 0 {
+				t.Fatalf("e2e cert+prose %v: code=%d err=%q", argv, code, errBuf.String())
+			}
+			val := outBuf.String()
+			if strings.Contains(val, "[REDACTED") {
+				t.Fatalf("e2e cert+prose %v unexpectedly redacted:\n%s", argv, val)
+			}
+			for _, keep := range []string{"Intro", "BEGIN CERTIFICATE", "PUBLIC_CERT_BODY_ALLOWED", "END CERTIFICATE", "Ordinary trailing prose after certificate."} {
+				if !strings.Contains(val, keep) {
+					t.Fatalf("e2e cert+prose %v missing %q:\n%s", argv, keep, val)
+				}
+			}
+		}
+	})
 }

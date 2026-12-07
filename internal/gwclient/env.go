@@ -16,6 +16,7 @@ import (
 	"syscall"
 
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
+	"github.com/rot256/agent-oidc-gateway/internal/logscrub"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -227,25 +228,166 @@ var (
 		`(^|[^A-Za-z0-9_])(?:(?:(?:gw[cdhst]|cfat|gh[pousr]|github_pat)(?:_|%5[fF])|AGE-SECRET-KEY-)` + credNonSpacePattern + `+` +
 			`|(?:AKIA|ASIA)[0-9A-Z]{16}` + credNonSpacePattern + `*)`,
 	)
-	pemPrivKeyPattern         = regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z0-9-]+ )*PRIVATE KEY-----.*?-----END (?:[A-Z0-9-]+ )*PRIVATE KEY-----`)
-	pemUnclosedPrivKeyPattern = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9-]+ )*PRIVATE KEY-----[^\r\n]*`)
 )
+
+type secretSpan struct {
+	start int
+	end   int
+	isPEM bool
+}
 
 // ScrubSecrets redacts gateway bearer tokens (both fixed-length wrapped wire
 // forms and token-bounded prefixed credentials), upstream secret formats, PEM
 // private keys, and any explicitly supplied secret values from display and
 // diagnostic text.
+//
+// Private-key detection uses the shared logscrub.FindPrivateKeyStart scanner on
+// the original string before any lossy replacement and redacts from the first
+// private-key BEGIN header to the end of the field. Non-PEM credential spans
+// are detected across the original string and its control/format/escape-stripped
+// projections and redacted in a single union pass.
 func ScrubSecrets(s string, knownSecrets ...string) string {
-	for _, secret := range knownSecrets {
-		if secret != "" {
-			s = strings.ReplaceAll(s, secret, "[REDACTED]")
+	if s == "" {
+		return ""
+	}
+	var allSpans []secretSpan
+	if pemStart := logscrub.FindPrivateKeyStart(s); pemStart >= 0 {
+		allSpans = []secretSpan{{start: pemStart, end: len(s), isPEM: true}}
+	}
+	allSpans = mergeOrderedSpans(allSpans, findNonPEMSecretSpans(s, knownSecrets))
+	if logscrub.HasObfuscatingRunes(s) {
+		noCtrl, start1, end1 := logscrub.StripObfuscatingMapped(s, false, false)
+		allSpans = mergeOrderedSpans(allSpans, mapProjectedSpans(findNonPEMSecretSpans(noCtrl, knownSecrets), start1, end1))
+
+		noFmt, fmtStart, fmtEnd := logscrub.StripObfuscatingMapped(s, true, false)
+		noEsc, escStart, escEnd := logscrub.StripObfuscatingMapped(noFmt, false, true)
+		escNonPEM := mapProjectedSpans(findNonPEMSecretSpans(noEsc, knownSecrets), escStart, escEnd)
+		allSpans = mergeOrderedSpans(allSpans, mapProjectedSpans(escNonPEM, fmtStart, fmtEnd))
+	}
+	if len(allSpans) == 0 {
+		return s
+	}
+
+	merged := make([]secretSpan, 0, len(allSpans))
+	for _, sp := range allSpans {
+		if sp.end <= sp.start {
+			continue
+		}
+		if len(merged) == 0 || sp.start >= merged[len(merged)-1].end {
+			merged = append(merged, sp)
+			continue
+		}
+		last := &merged[len(merged)-1]
+		if sp.end > last.end {
+			last.end = sp.end
+		}
+		if sp.isPEM {
+			last.isPEM = true
 		}
 	}
-	s = pemPrivKeyPattern.ReplaceAllString(s, "[REDACTED PRIVATE KEY]")
-	s = pemUnclosedPrivKeyPattern.ReplaceAllString(s, "[REDACTED PRIVATE KEY]")
-	for _, re := range wrappedGatewayPatterns {
-		s = re.ReplaceAllString(s, "[REDACTED]")
+	if len(merged) == 0 {
+		return s
 	}
-	s = prefixedCredPattern.ReplaceAllString(s, "${1}[REDACTED]")
-	return s
+
+	var out strings.Builder
+	out.Grow(len(s))
+	prev := 0
+	for _, sp := range merged {
+		out.WriteString(s[prev:sp.start])
+		if sp.isPEM {
+			out.WriteString("[REDACTED PRIVATE KEY]")
+		} else {
+			out.WriteString("[REDACTED]")
+		}
+		prev = sp.end
+	}
+	out.WriteString(s[prev:])
+	return out.String()
+}
+
+func findNonPEMSecretSpans(text string, knownSecrets []string) []secretSpan {
+	if text == "" {
+		return nil
+	}
+	var spans []secretSpan
+	for _, secret := range knownSecrets {
+		if secret == "" || len(secret) > len(text) {
+			continue
+		}
+		var sSpans []secretSpan
+		for pos := 0; pos <= len(text)-len(secret); {
+			idx := strings.Index(text[pos:], secret)
+			if idx < 0 {
+				break
+			}
+			start := pos + idx
+			end := start + len(secret)
+			sSpans = append(sSpans, secretSpan{start: start, end: end})
+			pos = end
+		}
+		spans = mergeOrderedSpans(spans, sSpans)
+	}
+	for _, re := range wrappedGatewayPatterns {
+		matches := re.FindAllStringIndex(text, -1)
+		if len(matches) == 0 {
+			continue
+		}
+		reSpans := make([]secretSpan, len(matches))
+		for i, m := range matches {
+			reSpans[i] = secretSpan{start: m[0], end: m[1]}
+		}
+		spans = mergeOrderedSpans(spans, reSpans)
+	}
+	var prefSpans []secretSpan
+	for _, m := range prefixedCredPattern.FindAllStringSubmatchIndex(text, -1) {
+		if len(m) >= 4 && m[3] >= 0 && m[3] < m[1] {
+			end := m[1]
+			if strings.HasSuffix(text[m[3]:end], "[REDACTED") && strings.HasPrefix(text[end:], " PRIVATE KEY]") && end-len("[REDACTED") > m[3] {
+				end -= len("[REDACTED")
+			}
+			prefSpans = append(prefSpans, secretSpan{start: m[3], end: end})
+		}
+	}
+	return mergeOrderedSpans(spans, prefSpans)
+}
+
+func mergeOrderedSpans(a, b []secretSpan) []secretSpan {
+	if len(a) == 0 {
+		return b
+	}
+	if len(b) == 0 {
+		return a
+	}
+	out := make([]secretSpan, 0, len(a)+len(b))
+	i, j := 0, 0
+	for i < len(a) && j < len(b) {
+		if a[i].start < b[j].start || (a[i].start == b[j].start && a[i].end >= b[j].end) {
+			out = append(out, a[i])
+			i++
+		} else {
+			out = append(out, b[j])
+			j++
+		}
+	}
+	out = append(out, a[i:]...)
+	out = append(out, b[j:]...)
+	return out
+}
+
+func mapProjectedSpans(spans []secretSpan, origStart, origEnd []int) []secretSpan {
+	if len(spans) == 0 {
+		return nil
+	}
+	out := make([]secretSpan, 0, len(spans))
+	for _, sp := range spans {
+		if sp.start < 0 || sp.end <= sp.start || sp.end > len(origEnd) {
+			continue
+		}
+		out = append(out, secretSpan{
+			start: origStart[sp.start],
+			end:   origEnd[sp.end-1],
+			isPEM: sp.isPEM,
+		})
+	}
+	return out
 }

@@ -91,6 +91,7 @@ func (s *Service) CILog(ctx context.Context, in CILogInput) (*CILogResult, error
 		return current, nil
 	}
 	compressed, expanded := s.maxCompressedLogBytes, s.maxExpandedLogBytes
+	var keyOpen bool
 	for _, job := range jobs {
 		var token string
 		segments := append(base, "jobs", strconv.FormatInt(job.ID, 10), "logs")
@@ -99,18 +100,19 @@ func (s *Service) CILog(ctx context.Context, in CILogInput) (*CILogResult, error
 			return nil, err
 		}
 		compressed -= int64(len(raw))
-		excerpt, used, truncated, err := extractLogExcerpt(raw, expanded, s.maxLogExcerptBytes, token)
+		banner := ""
+		if len(jobs) == 1 {
+			result.JobName = scrubLogField(job.Name, token)
+		} else {
+			banner = "\n=== " + job.Name + " ===\n"
+		}
+		var used int64
+		var truncated bool
+		result.Excerpt, used, truncated, err = extractLogExcerptWithState(result.Excerpt, banner, raw, expanded, s.maxLogExcerptBytes, token, &keyOpen)
 		if err != nil {
 			return nil, err
 		}
 		expanded -= used
-		result.Truncated = result.Truncated || truncated
-		if len(jobs) == 1 {
-			result.JobName = scrubLog(job.Name, token)
-		} else if excerpt != "" {
-			excerpt = "\n=== " + scrubLog(job.Name, token) + " ===\n" + excerpt
-		}
-		result.Excerpt, truncated = truncateTail(result.Excerpt+excerpt, s.maxLogExcerptBytes)
 		result.Truncated = result.Truncated || truncated
 	}
 	if isAuthEnded(auth) {
@@ -202,12 +204,33 @@ func boundedZipDirectory(raw []byte) error {
 }
 
 func extractLogExcerpt(raw []byte, maxExpanded int64, maxExcerpt int, token string) (string, int64, bool, error) {
+	var keyOpen bool
+	return extractLogExcerptWithState("", "", raw, maxExpanded, maxExcerpt, token, &keyOpen)
+}
+
+func extractLogExcerptWithState(excerpt, banner string, raw []byte, maxExpanded int64, maxExcerpt int, token string, keyOpen *bool) (string, int64, bool, error) {
+	appendWithBanner := func(cur, chunk string) (string, bool) {
+		if chunk == "" {
+			return cur, false
+		}
+		var truncated bool
+		if banner != "" {
+			var bannerCut bool
+			cur, bannerCut = appendLogChunk(cur, banner, token, maxExcerpt, keyOpen)
+			truncated = truncated || bannerCut
+			banner = ""
+		}
+		var cut bool
+		cur, cut = appendLogChunk(cur, chunk, token, maxExcerpt, keyOpen)
+		return cur, truncated || cut
+	}
+
 	if !bytes.HasPrefix(raw, []byte("PK\x03\x04")) && !bytes.HasPrefix(raw, []byte("PK\x05\x06")) {
 		if int64(len(raw)) > maxExpanded {
 			return "", 0, false, fmt.Errorf("%w: ci log exceeds expanded size limit", ErrUpstream)
 		}
-		excerpt, truncated := truncateTail(scrubLog(string(raw), token), maxExcerpt)
-		return excerpt, int64(len(raw)), truncated, nil
+		out, truncated := appendWithBanner(excerpt, string(raw))
+		return out, int64(len(raw)), truncated, nil
 	}
 
 	if err := boundedZipDirectory(raw); err != nil {
@@ -218,7 +241,6 @@ func extractLogExcerpt(raw []byte, maxExpanded int64, maxExcerpt int, token stri
 		return "", 0, false, fmt.Errorf("%w: invalid zip archive", ErrUpstream)
 	}
 
-	var excerpt string
 	var used int64
 	var truncated bool
 	for _, f := range zr.File {
@@ -243,17 +265,41 @@ func extractLogExcerpt(raw []byte, maxExpanded int64, maxExcerpt int, token stri
 		}
 		used += int64(len(b))
 		var cut bool
-		excerpt, cut = truncateTail(excerpt+scrubLog(string(b), token), maxExcerpt)
+		excerpt, cut = appendWithBanner(excerpt, string(b))
 		truncated = truncated || cut
 	}
 	return excerpt, used, truncated, nil
 }
 
-func scrubLog(s, token string) string {
+func scrubLogField(s, token string) string {
+	s = logscrub.RedactPrivateKey(s)
+	return scrubLogTokensOnly(s, token)
+}
+
+func scrubLogTokensOnly(s, token string) string {
+	s = strings.ToValidUTF8(s, "\uFFFD")
 	if token != "" {
 		s = strings.ReplaceAll(s, token, "[REDACTED]")
 	}
-	return logscrub.Scrub(strings.ToValidUTF8(s, "\uFFFD"))
+	return logscrub.Scrub(s)
+}
+
+func appendLogChunk(excerpt, rawChunk, token string, maxExcerpt int, keyOpen *bool) (string, bool) {
+	if *keyOpen || rawChunk == "" {
+		return excerpt, false
+	}
+	if start := logscrub.FindPrivateKeyStart(excerpt + rawChunk); start >= 0 {
+		*keyOpen = true
+		var combined string
+		if start <= len(excerpt) {
+			combined = excerpt[:start]
+		} else {
+			combined = excerpt + scrubLogTokensOnly(rawChunk[:start-len(excerpt)], token)
+		}
+		return truncateTail(combined+"[REDACTED PRIVATE KEY]", maxExcerpt)
+	}
+	clean := scrubLogTokensOnly(rawChunk, token)
+	return truncateTail(excerpt+clean, maxExcerpt)
 }
 
 func truncateTail(s string, maxBytes int) (string, bool) {

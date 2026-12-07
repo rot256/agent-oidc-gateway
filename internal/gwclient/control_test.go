@@ -246,6 +246,136 @@ func TestSanitizeDisplayAndMultilineAndCapabilities(t *testing.T) {
 			}
 		}
 	}
+
+	// 5. Private-key BEGIN headers (split by \n, \r\n, spaces, invisible Cf
+	// runes, C0/C1 controls, CSI escapes, C0-interrupted CSI, or CAN/SUB-canceled
+	// CSI, with any label length including 64 and >64 chars, fake footers in OSC
+	// escapes, two keys, or missing footers) redact from the first header to the
+	// end of the field while preserving leading prose.
+	long64 := strings.Repeat("A", 64)
+	long80 := "CUSTOM-LONG-KEY-" + strings.Repeat("B", 80)
+	pemCases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "header_split_lf_crlf_spaces",
+			raw:  "header\n- - - - - B E G I N\r\nR S A\nP R I V A T E\tK E Y - - - - -\nMIIEpAIBAAKCAQEAinertpayloadA==\n-----END RSA PRIVATE KEY-----\ntrailing",
+		},
+		{
+			name: "header_split_zwsp_bidi_and_c0_interrupted_csi",
+			raw:  "header\n-----BEGIN \x1b\u200b[3\x071mEC\u202e PRIVATE\u200c KEY-----\nINERT_EC_\u200dLINE_ONE\x07_TAIL==\nINERT_EC_\ufeffLINE_TWO\u009b32m_TAIL==",
+		},
+		{
+			name: "header_split_can_sub_canceled_csi",
+			raw:  "header\n-----BEGIN \x1b[31\x18PRIVATE \u009b32\x1aKEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC",
+		},
+		{
+			name: "fake_footer_inside_osc_escape",
+			raw:  "header\n-----BEGIN PRIVATE KEY-----\n\x1b]0;-----END PRIVATE KEY-----\x07\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC\nBKkwggSlAgEAAoIBAQC9inertline2==",
+		},
+		{
+			name: "two_keys_sequential_and_nested",
+			raw:  "header\n-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----\nmiddle\n-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAinertpayloadB==\n-----END RSA PRIVATE KEY-----",
+		},
+		{
+			name: "long_label_64_chars",
+			raw:  "header\n-----BEGIN " + long64 + " PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC",
+		},
+		{
+			name: "long_label_over_64_chars",
+			raw:  "header\n-----BEGIN " + long80 + " PRIVATE KEY-----\nBKkwggSlAgEAAoIBAQC9inertline2==",
+		},
+		{
+			name: "missing_footer",
+			raw:  "header\n-----BEGIN\u200b OPENSSH PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC\ninline_inert_key_head",
+		},
+		{
+			name: "main_labels_dsa_and_encrypted",
+			raw:  "header\n-----BEGIN DSA PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC\n-----END DSA PRIVATE KEY-----\n-----BEGIN ENCRYPTED PRIVATE KEY-----\nBKkwggSlAgEAAoIBAQC9inertline2==",
+		},
+		{
+			name: "hyphenated_and_mixed_case_labels",
+			raw:  "header\n-----BEGIN -Custom-Mixed----Key- PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC",
+		},
+		{
+			name: "five_hyphen_label_and_cert_before_key",
+			raw:  "header\n-----BEGIN CERTIFICATE-----\nCERT_OK\n-----END CERTIFICATE-----\n-----BEGIN FOO-----BAR PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC",
+		},
+		{
+			name: "anchor_without_begin",
+			raw:  "header\n-----BEGIN CERTIFICATE-----\nCERT_OK\n-----END CERTIFICATE-----\norphan RSA PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC",
+		},
+	}
+	for _, tc := range pemCases {
+		for fnName, fn := range map[string]func(string, ...string) string{
+			"ScrubSecrets":                 ScrubSecrets,
+			"SanitizeDisplayText":          SanitizeDisplayText,
+			"SanitizeMultilineDisplayText": SanitizeMultilineDisplayText,
+		} {
+			got := fn(tc.raw)
+			if !strings.Contains(got, "[REDACTED PRIVATE KEY]") {
+				t.Fatalf("%s(%s): missing [REDACTED PRIVATE KEY] in %q", fnName, tc.name, got)
+			}
+			for _, leak := range []string{
+				"PRIVATE KEY-----",
+				"MIIEvg", "BKkwgg", "inertline2",
+				"MIIEpA", "inertpayloadA", "inertpayloadB",
+				"INERT_EC_", "LINE_ONE", "LINE_TWO", "_TAIL",
+				"inline_inert_key_head", "middle", "trailing",
+			} {
+				if strings.Contains(got, leak) {
+					t.Fatalf("%s(%s): leaked %q in %q", fnName, tc.name, leak, got)
+				}
+			}
+			if !strings.Contains(got, "header") {
+				t.Fatalf("%s(%s): lost leading prose in %q", fnName, tc.name, got)
+			}
+		}
+	}
+
+	certAndProse := "header\n-----BEGIN CERTIFICATE-----\nCERT_OK\n-----END CERTIFICATE-----\nordinary prose after cert"
+	if got := ScrubSecrets(certAndProse); got != certAndProse {
+		t.Fatalf("ScrubSecrets altered public cert + prose: %q", got)
+	}
+	if got := SanitizeMultilineDisplayText(certAndProse); got != certAndProse {
+		t.Fatalf("SanitizeMultilineDisplayText altered public cert + prose: %q", got)
+	}
+
+	// 6. CAN (0x18) and SUB (0x1A) cancel an in-progress CSI sequence without
+	// consuming the following printable character ("Error" stays intact).
+	for _, canceled := range []string{
+		"prefix \x1b[31\x18Error suffix",
+		"prefix \x1b[31\x1aError suffix",
+		"prefix \u009b31\x18Error suffix",
+		"prefix \u009b31\x1aError suffix",
+	} {
+		if got := SanitizeDisplayText(canceled); got != "prefix Error suffix" {
+			t.Fatalf("SanitizeDisplayText(%q) = %q, want %q", canceled, got, "prefix Error suffix")
+		}
+		if got := SanitizeMultilineDisplayText(canceled); got != "prefix Error suffix" {
+			t.Fatalf("SanitizeMultilineDisplayText(%q) = %q, want %q", canceled, got, "prefix Error suffix")
+		}
+	}
+
+	for _, splitCred := range []string{
+		"tok=ghp_head123\x07tailSecret456",
+		"tok=ghp_head123\u200btailSecret456",
+		"tok=\x1b[31mghp_head123\x1b[0mtailSecret456",
+		"tok=AGE-SECRET-KEY-1\u200cQQQQQQQQQQtailSecret456",
+		"tok=AKIA\u200dIOSFODNN7EXAMPLEtailSecret456",
+	} {
+		for fnName, fn := range map[string]func(string, ...string) string{
+			"ScrubSecrets":                 ScrubSecrets,
+			"SanitizeDisplayText":          SanitizeDisplayText,
+			"SanitizeMultilineDisplayText": SanitizeMultilineDisplayText,
+		} {
+			got := fn(splitCred)
+			if !strings.Contains(got, "[REDACTED]") || strings.Contains(got, "head123") || strings.Contains(got, "tailSecret456") {
+				t.Fatalf("%s(%q) = %q, leaked split credential", fnName, splitCred, got)
+			}
+		}
+	}
 }
 
 func TestResolveAutoSourceIPv4(t *testing.T) {

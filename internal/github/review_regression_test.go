@@ -1,6 +1,7 @@
 package github
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -382,6 +383,92 @@ func TestLogArchiveEntryBoundsAndRedaction(t *testing.T) {
 	}
 	if tail, _ := truncateTail("é123", 4); tail != "123" {
 		t.Fatalf("truncation split a UTF-8 rune: %q", tail)
+	}
+}
+
+func makeOrderedZip(t *testing.T, entries [][2]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, e := range entries {
+		w, err := zw.Create(e[0])
+		if err != nil {
+			t.Fatalf("zip create %s: %v", e[0], err)
+		}
+		if _, err := io.WriteString(w, e[1]); err != nil {
+			t.Fatalf("zip write %s: %v", e[0], err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestCILogRedactsPrivateKeyAcrossArchiveEntriesAndJobs(t *testing.T) {
+	// 1. Header in ZIP entry 1, inert payload in ZIP entry 2 exceeding maxExcerpt
+	// so tail truncation would discard entry 1 if redaction state were reset.
+	zipCrossEntry := makeOrderedZip(t, [][2]string{
+		{"1_setup.txt", "step 1 ok \xff\n-----BEGIN FOO-----BAR PRIVATE KEY-----\n"},
+		{"2_test.txt", strings.Repeat("INERT_ZIP_ENTRY2_PAYLOAD_LINE==\n", 40)},
+	})
+	ex, _, _, err := extractLogExcerpt(zipCrossEntry, 1<<20, 96, "")
+	if err != nil {
+		t.Fatalf("extractLogExcerpt cross-entry: %v", err)
+	}
+	if !strings.HasSuffix(ex, "[REDACTED PRIVATE KEY]") || strings.Contains(ex, "INERT_ZIP_ENTRY2_PAYLOAD_LINE") || strings.Contains(ex, "PRIVATE KEY-----") {
+		t.Fatalf("cross-entry ZIP excerpt leaked payload: %q", ex)
+	}
+
+	// 2. Header itself split across the seam between ZIP entry 1 and entry 2.
+	zipSplitSeam := makeOrderedZip(t, [][2]string{
+		{"1_setup.txt", "step 1 ok\n-----BEGIN OPENSSH "},
+		{"2_test.txt", "PRIVATE KEY-----\n" + strings.Repeat("INERT_SEAM_PAYLOAD_LINE==\n", 40)},
+	})
+	seamEx, _, _, err := extractLogExcerpt(zipSplitSeam, 1<<20, 96, "")
+	if err != nil {
+		t.Fatalf("extractLogExcerpt seam-split: %v", err)
+	}
+	if seamEx != "step 1 ok\n[REDACTED PRIVATE KEY]" {
+		t.Fatalf("seam-split ZIP excerpt = %q, want %q", seamEx, "step 1 ok\n[REDACTED PRIVATE KEY]")
+	}
+
+	// 3. Multi-job CILog run: header in failed job 2, inert payload in failed job 3
+	// exceeding maxLogExcerptBytes.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repositories/1001/actions/runs/88/jobs":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": []workflowJob{
+				{ID: 2, RunID: 88, Name: "build", Conclusion: "failure"},
+				{ID: 3, RunID: 88, Name: "deploy", Conclusion: "failure"},
+			}})
+		case "/repositories/1001/actions/jobs/2/logs":
+			_, _ = w.Write(makeOrderedZip(t, [][2]string{
+				{"1_key.txt", "build start\n-----BEGIN -DSA- PRIVATE KEY-----\nINERT_JOB2_PAYLOAD==\n"},
+			}))
+		case "/repositories/1001/actions/jobs/3/logs":
+			_, _ = w.Write(makeOrderedZip(t, [][2]string{
+				{"1_tail.txt", strings.Repeat("INERT_JOB3_PAYLOAD_LINE==\n", 40)},
+			}))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	svc, _ := newTestService(t, srv.URL, nil, [2]string{"github:read", "acme/widgets"})
+	WithLogLimits(1<<20, 2<<20, 96)(svc)
+	out, err := svc.CILog(t.Context(), CILogInput{Repo: "acme/widgets", RunID: 88})
+	if err != nil {
+		t.Fatalf("CILog multi-job: %v", err)
+	}
+	if !strings.HasSuffix(out.Excerpt, "[REDACTED PRIVATE KEY]") {
+		t.Fatalf("CILog multi-job missing trailing redaction marker: %q", out.Excerpt)
+	}
+	for _, leak := range []string{"INERT_JOB2_PAYLOAD", "INERT_JOB3_PAYLOAD_LINE", "=== deploy ===", "PRIVATE KEY-----"} {
+		if strings.Contains(out.Excerpt, leak) {
+			t.Fatalf("CILog multi-job leaked %q in %q", leak, out.Excerpt)
+		}
 	}
 }
 
