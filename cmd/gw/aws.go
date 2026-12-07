@@ -9,7 +9,6 @@ import (
 	"os"
 
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
-	"golang.org/x/sys/unix"
 )
 
 func (opts cliOptions) sessionOptions() gwclient.SessionOptions {
@@ -74,13 +73,4 @@ func runAWSHelper(ctx context.Context, args []string, opts cliOptions) int {
 		return exitError
 	}
 	return exitOK
-}
-
-func isTerminal(w io.Writer) bool {
-	f, ok := w.(*os.File)
-	if !ok {
-		return false
-	}
-	_, err := unix.IoctlGetTermios(int(f.Fd()), unix.TCGETS)
-	return err == nil
 }

@@ -13,7 +13,6 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
-	"golang.org/x/sys/unix"
 )
 
 func printTokenizeUsage(w io.Writer) {
@@ -32,15 +31,6 @@ func printTokenizeUsage(w io.Writer) {
 	fmt.Fprintln(w, "(\\n or \\r\\n) is stripped; all other bytes are kept verbatim. Each value may be")
 	fmt.Fprintln(w, "up to 64 KiB of UTF-8 without NUL bytes, with at most 64 stored secrets per")
 	fmt.Fprintln(w, "identity. Stored secrets expire with the identity and are lost on restart.")
-}
-
-func isTerminalReader(r io.Reader) bool {
-	f, ok := r.(*os.File)
-	if !ok {
-		return false
-	}
-	_, err := unix.IoctlGetTermios(int(f.Fd()), unix.TCGETS)
-	return err == nil
 }
 
 func trimSingleTrailingNewline(raw []byte) []byte {
@@ -143,7 +133,7 @@ func runTokenize(ctx context.Context, args []string, opts cliOptions) int {
 	if stdin == nil {
 		stdin = os.Stdin
 	}
-	if isTerminalReader(stdin) {
+	if isTerminal(stdin) {
 		fmt.Fprintf(opts.stderr, "%s: stdin is a terminal; pipe the secret on stdin\n", command)
 		return exitUsage
 	}

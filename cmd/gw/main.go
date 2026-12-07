@@ -16,6 +16,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"golang.org/x/term"
 )
 
 const (
@@ -414,4 +415,9 @@ func writeCheckedOutput(stdout, stderr io.Writer, prefix string, data []byte, co
 		return false
 	}
 	return true
+}
+
+func isTerminal(v any) bool {
+	f, ok := v.(*os.File)
+	return ok && f != nil && term.IsTerminal(int(f.Fd()))
 }
