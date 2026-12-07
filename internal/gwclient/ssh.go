@@ -252,6 +252,9 @@ func DialGatewaySSH(
 	stopCancel()
 	if err != nil {
 		_ = rawConn.Close()
+		if ctxErr := dialCtx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
+			return nil, fmt.Errorf("SSH handshake failed: %w (%w)", ctxErr, err)
+		}
 		return nil, fmt.Errorf("SSH handshake failed: %w", err)
 	}
 	_ = rawConn.SetDeadline(time.Time{})
@@ -277,6 +280,9 @@ func RunSSHExec(ctx context.Context, client *ssh.Client, req SSHExecRequest) (in
 
 	ch, chReqs, err := client.OpenChannel("session", nil)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
+			return sshExitTransportError, fmt.Errorf("open SSH session channel: %w (%w)", ctxErr, err)
+		}
 		return sshExitTransportError, fmt.Errorf("open SSH session channel: %w", err)
 	}
 
@@ -317,6 +323,9 @@ func RunSSHExec(ctx context.Context, client *ssh.Client, req SSHExecRequest) (in
 			if _, err := ch.SendRequest("env", true, payload); err != nil {
 				closePipe()
 				_ = ch.Close()
+				if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
+					return sshExitTransportError, fmt.Errorf("send SSH env request: %w (%w)", ctxErr, err)
+				}
 				return sshExitTransportError, fmt.Errorf("send SSH env request: %w", err)
 			}
 		}
@@ -326,6 +335,9 @@ func RunSSHExec(ctx context.Context, client *ssh.Client, req SSHExecRequest) (in
 	if err != nil {
 		closePipe()
 		_ = ch.Close()
+		if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
+			return sshExitTransportError, fmt.Errorf("send SSH exec request: %w (%w)", ctxErr, err)
+		}
 		return sshExitTransportError, fmt.Errorf("send SSH exec request: %w", err)
 	}
 	if !ok {
