@@ -166,7 +166,7 @@ func printRequestUsage(w io.Writer) {
 	fmt.Fprintln(w, "Options:")
 	fmt.Fprintln(w, "  --lifetime <value>        Grant lifetime: default, never, or duration (e.g. 30m, 2h, 7d)")
 	fmt.Fprintln(w, "  --refresh[=<bool>]        Refresh finite grant on admitted use (default: true)")
-	fmt.Fprintln(w, "  --source-ip <ip|auto>     AWS source IP binding (auto queries IPv4 checkip.amazonaws.com)")
+	fmt.Fprintln(w, "  --source-ip <ip|auto>     AWS source IP binding (auto looks up public IPv4 via checkip.amazonaws.com)")
 	fmt.Fprintln(w, "  --max-redemptions <n>     Requested raw grant redemption budget")
 	fmt.Fprintln(w, "  --reason <text>           Explanation for human review (at most 500 UTF-8 bytes)")
 	fmt.Fprintln(w, "  --wait                    Wait for human decision if request is pending")
@@ -221,7 +221,7 @@ func resolveAutoSourceIP(ctx context.Context, opts cliOptions) (string, error) {
 	if opts.resolveAutoIP != nil {
 		return opts.resolveAutoIP(ctx, opts.getenv)
 	}
-	return gwclient.ResolveAutoSourceIPv4(ctx, opts.getenv, "")
+	return gwclient.PublicIPv4(ctx, opts.getenv)
 }
 
 func openControlSession(ctx context.Context, opts cliOptions) (*gwclient.GatewaySession, error) {
@@ -516,7 +516,7 @@ func readAndValidateRequestJSON(ctx context.Context, src string, opts cliOptions
 		return nil, exitUsage
 	}
 	if in.Defaults.SourceIP == "auto" || slices.ContainsFunc(in.Pairs, func(p gwclient.PairInput) bool { return p.SourceIP == "auto" }) {
-		fmt.Fprintln(opts.stderr, "gw request: source_ip \"auto\" is not supported in --json; pass an explicit IPv4 address (from \"gw aws-ip\") or use \"gw request <pair>... --source-ip auto\"")
+		fmt.Fprintln(opts.stderr, "gw request: source_ip \"auto\" is not supported in --json; pass an explicit IP address or use \"gw request <pair>... --source-ip auto\"")
 		return nil, exitUsage
 	}
 	// Forward the exact original bytes unmodified.

@@ -18,7 +18,6 @@ import (
 	"math/big"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -375,70 +374,6 @@ func TestSanitizeDisplayAndMultilineAndCapabilities(t *testing.T) {
 				t.Fatalf("%s(%q) = %q, leaked split credential", fnName, splitCred, got)
 			}
 		}
-	}
-}
-
-func TestResolveAutoSourceIPv4(t *testing.T) {
-	var status atomic.Int32
-	status.Store(http.StatusOK)
-	var body atomic.Value
-	body.Store("  93.184.216.34\n")
-	var redirect atomic.Bool
-
-	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if redirect.Load() {
-			http.Redirect(w, r, "https://127.0.0.1/other", http.StatusFound)
-			return
-		}
-		code := int(status.Load())
-		w.WriteHeader(code)
-		_, _ = io.WriteString(w, body.Load().(string))
-	}))
-	defer ts.Close()
-
-	roots := x509.NewCertPool()
-	roots.AddCert(ts.Certificate())
-	noProxyEnv := makeMapGetenv(nil)
-
-	ip, err := resolveAutoSourceIPv4(context.Background(), noProxyEnv, ts.URL, roots)
-	if err != nil {
-		t.Fatalf("resolveAutoSourceIPv4 valid IPv4: %v", err)
-	}
-	if ip != "93.184.216.34" {
-		t.Fatalf("ip = %q, want 93.184.216.34", ip)
-	}
-
-	// IPv6 payload must be refused with explicit IPv6 guidance.
-	body.Store("2001:db8::42\n")
-	if _, err := resolveAutoSourceIPv4(context.Background(), noProxyEnv, ts.URL, roots); err == nil || !strings.Contains(err.Error(), "IPv6") {
-		t.Fatalf("expected IPv6 guidance error, got %v", err)
-	}
-
-	// Non-200 HTTP status reports actual status code.
-	status.Store(http.StatusServiceUnavailable)
-	body.Store("unavailable")
-	if _, err := resolveAutoSourceIPv4(context.Background(), noProxyEnv, ts.URL, roots); err == nil || !strings.Contains(err.Error(), "HTTP 503") {
-		t.Fatalf("expected HTTP 503 error, got %v", err)
-	}
-
-	// Oversized 200 body reports oversize error (never "HTTP 200").
-	status.Store(http.StatusOK)
-	body.Store(strings.Repeat("9", maxAutoIPRespLength+10))
-	if _, err := resolveAutoSourceIPv4(context.Background(), noProxyEnv, ts.URL, roots); err == nil || strings.Contains(err.Error(), "HTTP 200") || !strings.Contains(err.Error(), "maximum size") {
-		t.Fatalf("expected oversize body error without 'HTTP 200', got %v", err)
-	}
-
-	// Malformed payload refused.
-	body.Store("not-an-ip\n")
-	if _, err := resolveAutoSourceIPv4(context.Background(), noProxyEnv, ts.URL, roots); err == nil {
-		t.Fatal("expected error for malformed IP response")
-	}
-
-	// Redirects refused.
-	body.Store("93.184.216.34\n")
-	redirect.Store(true)
-	if _, err := resolveAutoSourceIPv4(context.Background(), noProxyEnv, ts.URL, roots); err == nil {
-		t.Fatal("expected error when checkip redirects")
 	}
 }
 

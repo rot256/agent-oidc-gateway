@@ -3,17 +3,17 @@ package gwclient
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
 	"time"
-
-	"golang.org/x/net/http/httpproxy"
 
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 )
@@ -167,49 +167,119 @@ func awsTargetConflict(remote *RemoteAPIError) error {
 	return fmt.Errorf("%s Set %s to one of %s", message, EnvAWSTarget, strings.Join(options, ", "))
 }
 
-const awsIPURL = "https://checkip.amazonaws.com/"
+const (
+	defaultPublicIPv4URL       = "https://checkip.amazonaws.com/"
+	defaultPublicIPv4Timeout   = 10 * time.Second
+	maxPublicIPv4ResponseBytes = 64
+)
 
-// AWSPublicIPv4 looks up the caller's public IPv4 without using gateway state.
-// A proxy's own connection to checkip determines the reported address.
-func AWSPublicIPv4(ctx context.Context) (string, error) {
-	transport := awsIPTransport(httpproxy.FromEnvironment(), (&net.Dialer{}).DialContext, "checkip.amazonaws.com:443")
-	defer transport.CloseIdleConnections()
-	return lookupAWSPublicIPv4(ctx, transport, awsIPURL)
+type publicIPv4Options struct {
+	endpoint   string
+	directAddr string
+	rootCAs    *x509.CertPool
+	timeout    time.Duration
+	onDial     func(network, addr string)
 }
 
-func awsIPTransport(proxy *httpproxy.Config, dial func(context.Context, string, string) (net.Conn, error), target string) *http.Transport {
-	selectProxy := proxy.ProxyFunc()
-	return &http.Transport{
-		Proxy:           func(r *http.Request) (*url.URL, error) { return selectProxy(r.URL) },
-		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			// Don't restrict the proxy connection itself to IPv4.
-			if addr == target {
-				network = "tcp4"
+// PublicIPv4 looks up the caller's public IPv4 egress address without using
+// gateway state, honoring HTTPS_PROXY, NO_PROXY, and GW_PROXY_CA_FILE.
+// When routed through a proxy, the proxy's connection to checkip determines
+// the reported address.
+func PublicIPv4(ctx context.Context, getenv GetenvFunc) (string, error) {
+	return lookupPublicIPv4(ctx, getenv, publicIPv4Options{})
+}
+
+func lookupPublicIPv4(ctx context.Context, getenv GetenvFunc, opts publicIPv4Options) (string, error) {
+	endpoint := opts.endpoint
+	if endpoint == "" {
+		endpoint = defaultPublicIPv4URL
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" || u.User != nil || u.Hostname() == "" {
+		return "", errors.New("invalid public IPv4 lookup URL")
+	}
+
+	timeout := opts.timeout
+	if timeout <= 0 {
+		timeout = defaultPublicIPv4Timeout
+	}
+	pd, err := newProxyDialer(getenv, timeout)
+	if err != nil {
+		return "", fmt.Errorf("configure proxy for public IPv4 lookup: %w", err)
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	transport := &http.Transport{
+		Proxy: nil,
+		DialContext: func(dCtx context.Context, _, addr string) (net.Conn, error) {
+			network := "tcp4"
+			if pd.UsesProxy(addr) {
+				network = "tcp"
+			} else if opts.directAddr != "" {
+				addr = opts.directAddr
 			}
-			return dial(ctx, network, addr)
+			if opts.onDial != nil {
+				opts.onDial(network, addr)
+			}
+			return pd.DialContext(dCtx, network, addr)
+		},
+		TLSClientConfig: &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			RootCAs:    opts.rootCAs,
+		},
+		TLSHandshakeTimeout:   timeout,
+		ResponseHeaderTimeout: timeout,
+		DisableKeepAlives:     true,
+	}
+	defer transport.CloseIdleConnections()
+
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
 		},
 	}
-}
 
-func lookupAWSPublicIPv4(ctx context.Context, transport http.RoundTripper, endpoint string) (string, error) {
-	client := &http.Client{Transport: transport, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("build public IPv4 lookup request: %w", err)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", errors.New("could not look up public IPv4; supply the source IP explicitly")
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return "", context.Canceled
+		}
+		return "", fmt.Errorf("public IPv4 lookup failed (%w); supply the source IP explicitly", err)
 	}
 	defer resp.Body.Close()
-	const maxIPBytes = 64
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxIPBytes+1))
-	addr, parseErr := aws.ParseAgentSourceIP(strings.TrimSpace(string(raw)))
-	if err != nil || len(raw) > maxIPBytes || resp.StatusCode != http.StatusOK || parseErr != nil || !addr.Is4() {
-		return "", errors.New("could not determine public IPv4; supply the source IP explicitly")
+
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("public IPv4 lookup returned HTTP %d; supply the source IP explicitly", resp.StatusCode)
 	}
-	return addr.String(), nil
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxPublicIPv4ResponseBytes+1))
+	if err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return "", context.Canceled
+		}
+		return "", fmt.Errorf("read public IPv4 lookup response (%w); supply the source IP explicitly", err)
+	}
+	if len(raw) > maxPublicIPv4ResponseBytes {
+		return "", errors.New("public IPv4 lookup response exceeds maximum size; supply the source IP explicitly")
+	}
+
+	trimmed := strings.TrimSpace(string(raw))
+	addr, err := aws.ParseAgentSourceIP(trimmed)
+	if err == nil && addr.Is4() {
+		return addr.String(), nil
+	}
+	if parsed, parseErr := netip.ParseAddr(trimmed); parseErr == nil {
+		if !parsed.Is4() {
+			return "", errors.New("public IPv4 lookup returned an IPv6 address; supply the source IP explicitly")
+		}
+		return "", errors.New("public IPv4 lookup returned a non-public IPv4 address; supply a public source IP explicitly")
+	}
+	return "", errors.New("public IPv4 lookup did not return an IPv4 address; supply the source IP explicitly")
 }

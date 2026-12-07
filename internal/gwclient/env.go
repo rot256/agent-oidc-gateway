@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/bearer"
 	"github.com/rot256/agent-oidc-gateway/internal/logscrub"
@@ -103,19 +104,7 @@ func LoadEndpointConfig(getenv GetenvFunc) (EndpointConfig, error) {
 		return EndpointConfig{}, fmt.Errorf("load %s: %w", EnvServerCert, err)
 	}
 
-	httpsProxy := getenv("HTTPS_PROXY")
-	if httpsProxy == "" {
-		httpsProxy = getenv("https_proxy")
-	}
-	noProxy := getenv("NO_PROXY")
-	if noProxy == "" {
-		noProxy = getenv("no_proxy")
-	}
-	proxyDialer, err := tlsutil.NewProxyDialer(tlsutil.ProxyConfig{
-		HTTPSProxy:  httpsProxy,
-		NOProxy:     noProxy,
-		ProxyCAFile: getenv(EnvProxyCAFile),
-	})
+	proxyDialer, err := newProxyDialer(getenv, 0)
 	if err != nil {
 		return EndpointConfig{}, fmt.Errorf("configure proxy: %w", err)
 	}
@@ -124,6 +113,24 @@ func LoadEndpointConfig(getenv GetenvFunc) (EndpointConfig, error) {
 		ServerPins:  pins,
 		ProxyDialer: proxyDialer,
 	}, nil
+}
+
+func newProxyDialer(getenv GetenvFunc, dialTimeout time.Duration) (*tlsutil.ProxyDialer, error) {
+	getenv = defaultGetenv(getenv)
+	httpsProxy := getenv("HTTPS_PROXY")
+	if httpsProxy == "" {
+		httpsProxy = getenv("https_proxy")
+	}
+	noProxy := getenv("NO_PROXY")
+	if noProxy == "" {
+		noProxy = getenv("no_proxy")
+	}
+	return tlsutil.NewProxyDialer(tlsutil.ProxyConfig{
+		HTTPSProxy:  httpsProxy,
+		NOProxy:     noProxy,
+		ProxyCAFile: getenv(EnvProxyCAFile),
+		DialTimeout: dialTimeout,
+	})
 }
 
 // LoadBootstrapToken reads the operator-provisioned gwc_ bootstrap token from

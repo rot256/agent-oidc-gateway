@@ -2,6 +2,7 @@ package tlsutil
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -743,29 +744,84 @@ func startTestConnectProxy(t *testing.T, proxyTLS *tls.Config, redirectMode bool
 }
 
 func TestConnectProxyDialerDirectBypassHTTPHTTPSRedactionAndDeadlines(t *testing.T) {
-	// Proxy URL parse errors MUST NOT leak credentials!
-	if _, err := NewProxyDialer(ProxyConfig{HTTPSProxy: "http://user:s3cr3tpass@bad host:8080"}); err == nil {
-		t.Fatal("accepted malformed proxy URL")
-	} else if strings.Contains(err.Error(), "s3cr3tpass") {
-		t.Fatalf("proxy URL error leaked credentials: %v", err)
+	// Lazy proxy validation: NewProxyDialer succeeds without parsing HTTPS_PROXY;
+	// non-bypassed DialContext validates and names supported forms without leaking credentials.
+	for _, badProxy := range []string{
+		"http://user:s3cr3tpass@bad host:8080",
+		"proxy.example:3128",
+		"127.0.0.1:3128",
+		"[::1]:3128",
+		"user:s3cr3tpass@proxy.example:3128",
+		"socks5://127.0.0.1:1080",
+		"socks5h://user:s3cr3tpass@127.0.0.1:1080",
+		"http://",
+		"https://",
+	} {
+		dBad, err := NewProxyDialer(ProxyConfig{
+			HTTPSProxy: badProxy,
+			NOProxy:    "bypass.example:443,.invalid,198.51.100.0/24,203.0.113.10",
+		})
+		if err != nil {
+			t.Fatalf("NewProxyDialer(%q) failed eagerly: %v", badProxy, err)
+		}
+		if dBad.UsesProxy("bypass.example:443") {
+			t.Fatalf("%q: expected bypass.example:443 to bypass proxy", badProxy)
+		}
+		if !dBad.UsesProxy("bypass.example:2222") {
+			t.Fatalf("%q: expected bypass.example:2222 to require proxy", badProxy)
+		}
+		if _, err := dBad.DialContext(t.Context(), "tcp", "bypass.example:2222"); err == nil {
+			t.Fatalf("DialContext accepted unsupported proxy %q", badProxy)
+		} else {
+			if strings.Contains(err.Error(), "s3cr3tpass") {
+				t.Fatalf("proxy error for %q leaked credentials: %v", badProxy, err)
+			}
+			if !strings.Contains(err.Error(), "http://host[:port]") || !strings.Contains(err.Error(), "https://host[:port]") {
+				t.Fatalf("proxy error for %q missing supported forms: %v", badProxy, err)
+			}
+		}
 	}
 
-	// Standard Go NO_PROXY semantics: leading dot matches subdomains only, not apex; * matches all.
+	// Standard Go NO_PROXY semantics: leading dot, *, .invalid isolation, port rules, and CIDR/IP rules.
 	dLeadDot, err := NewProxyDialer(ProxyConfig{
 		HTTPSProxy: "http://127.0.0.1:8080",
-		NOProxy:    ".example.internal",
+		NOProxy:    ".example.internal,.invalid,gw.example:443,198.51.100.0/24,203.0.113.10,2001:db8::/32",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dLeadDot.shouldUseProxy("sub.example.internal:443") {
-		t.Error("expected .example.internal to bypass sub.example.internal")
+	for _, bypassed := range []string{
+		"sub.example.internal:443",
+		"probe.invalid:443",
+		"gw.example:443",
+		"198.51.100.42:443",
+		"203.0.113.10:2222",
+		"[2001:db8::9]:443",
+		"127.0.0.1:8443",
+		"[::1]:8443",
+		"localhost:8443",
+	} {
+		if dLeadDot.UsesProxy(bypassed) {
+			t.Errorf("expected %s to bypass proxy", bypassed)
+		}
 	}
-	if !dLeadDot.shouldUseProxy("example.internal:443") {
-		t.Error("expected .example.internal NOT to bypass apex example.internal")
+	for _, proxied := range []string{
+		"example.internal:443",
+		"gw.example:2222",
+		"checkip.amazonaws.com:443",
+		"198.51.101.1:443",
+		"203.0.113.11:443",
+		"[2001:db9::1]:443",
+	} {
+		if !dLeadDot.UsesProxy(proxied) {
+			t.Errorf("expected %s to use proxy", proxied)
+		}
 	}
-	dStar, _ := NewProxyDialer(ProxyConfig{HTTPSProxy: "http://127.0.0.1:8080", NOProxy: "*"})
-	if dStar.shouldUseProxy("any.host:443") {
+	dStar, err := NewProxyDialer(ProxyConfig{HTTPSProxy: "socks5://127.0.0.1:1080", NOProxy: "*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dStar.UsesProxy("any.host:443") {
 		t.Error("expected NO_PROXY=* to bypass all hosts")
 	}
 
@@ -1054,6 +1110,92 @@ func TestConnectProxy2xxIgnoresFramingHeaders(t *testing.T) {
 		if conn, err := d.DialContext(t.Context(), "tcp", "target.example:443"); err == nil {
 			_ = conn.Close()
 			t.Fatalf("accepted non-2xx CONNECT response %q", badLine)
+		}
+	}
+}
+
+func TestConnectProxyResponseHeaderLimitAndBufferedTunnelBytes(t *testing.T) {
+	// 1. Exact maxConnectResponseHeaderBytes header block followed immediately in the
+	// same write by buffered tunnel bytes + >128 KiB stream must succeed intact.
+	const statusAndPrefix = "HTTP/1.1 200 OK\r\nX-Pad: "
+	const headerSuffix = "\r\n\r\n"
+	padLen := maxConnectResponseHeaderBytes - len(statusAndPrefix) - len(headerSuffix)
+	exactHeaders := statusAndPrefix + strings.Repeat("a", padLen) + headerSuffix
+	if len(exactHeaders) != maxConnectResponseHeaderBytes {
+		t.Fatalf("exactHeaders len = %d, want %d", len(exactHeaders), maxConnectResponseHeaderBytes)
+	}
+	eagerPrefix := []byte("SSH-2.0-eager-banner\r\n")
+	streamTail := bytes.Repeat([]byte("Z"), 2*maxConnectResponseHeaderBytes+512)
+
+	okLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer okLn.Close()
+	go func() {
+		c, err := okLn.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		br := bufio.NewReader(c)
+		if _, err := http.ReadRequest(br); err != nil {
+			return
+		}
+		firstChunk := append([]byte(exactHeaders), eagerPrefix...)
+		if _, err := c.Write(firstChunk); err != nil {
+			return
+		}
+		_, _ = c.Write(streamTail)
+	}()
+
+	dOK, err := NewProxyDialer(ProxyConfig{HTTPSProxy: "http://" + okLn.Addr().String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tunConn, err := dOK.DialContext(t.Context(), "tcp", "target.example:443")
+	if err != nil {
+		t.Fatalf("exact header boundary CONNECT failed: %v", err)
+	}
+	gotStream, err := io.ReadAll(tunConn)
+	_ = tunConn.Close()
+	if err != nil {
+		t.Fatalf("read tunneled stream: %v", err)
+	}
+	wantStream := append(append([]byte(nil), eagerPrefix...), streamTail...)
+	if !bytes.Equal(gotStream, wantStream) {
+		t.Fatalf("tunneled bytes mismatch: got %d bytes, want %d bytes", len(gotStream), len(wantStream))
+	}
+
+	// 2. Header block of maxConnectResponseHeaderBytes+1 bytes and multi-MiB header flood must fail.
+	for _, extra := range []int{1, 256 << 10} {
+		badLn, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer badLn.Close()
+		go func(pad int) {
+			c, err := badLn.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			br := bufio.NewReader(c)
+			if _, err := http.ReadRequest(br); err != nil {
+				return
+			}
+			_, _ = io.WriteString(c, statusAndPrefix+strings.Repeat("b", pad)+headerSuffix)
+		}(padLen + extra)
+
+		dBad, err := NewProxyDialer(ProxyConfig{HTTPSProxy: "http://" + badLn.Addr().String()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if conn, err := dBad.DialContext(t.Context(), "tcp", "target.example:443"); err == nil {
+			_ = conn.Close()
+			t.Fatalf("extra=%d: accepted oversized CONNECT headers", extra)
+		} else if !strings.Contains(err.Error(), "exceed maximum size") {
+			t.Fatalf("extra=%d: unexpected error %v", extra, err)
 		}
 	}
 }

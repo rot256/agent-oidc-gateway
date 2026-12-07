@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math/big"
 	"net"
 	"net/http"
@@ -25,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -438,54 +440,101 @@ func (f *awsServiceFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func TestAWSIPUsage(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	if code := runAWSIP(t.Context(), []string{"--unexpected"}, cliOptions{stdout: &stdout, stderr: &stderr}); code != exitUsage ||
-		stdout.Len() != 0 || !strings.Contains(stderr.String(), "Usage: gw aws-ip") {
-		t.Fatalf("unexpected usage: exit=%d, stdout=%q, stderr=%q", code, &stdout, &stderr)
-	}
-}
-
 func TestAWSOfflineHelp(t *testing.T) {
 	env := func(string) string { return "" }
-	for _, verb := range []string{"aws", "aws-ip", "env"} {
+	for _, verb := range []string{"aws", "env"} {
 		var stdout, stderr bytes.Buffer
 		if code := run(t.Context(), []string{"help", verb}, "", env, &stdout, &stderr, time.Now); code != exitOK ||
 			!strings.Contains(stdout.String(), "Usage: gw "+verb) || stderr.Len() != 0 {
 			t.Fatalf("help %s: exit=%d, stdout=%q, stderr=%q", verb, code, &stdout, &stderr)
 		}
 	}
+	for _, removed := range [][]string{{"aws-ip"}, {"help", "aws-ip"}} {
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), removed, "", env, &stdout, &stderr, time.Now); code != exitUsage || stdout.Len() != 0 {
+			t.Fatalf("gw %v: exit=%d stdout=%q stderr=%q, want exit 2", removed, code, &stdout, &stderr)
+		}
+	}
 	var stdout bytes.Buffer
 	if code := run(t.Context(), []string{"--help"}, "", env, &stdout, io.Discard, time.Now); code != exitOK {
 		t.Fatalf("--help: exit=%d", code)
 	}
-	for _, entry := range []string{"request ", "status ", "release ", "caps ", "docs ", "aws ", "aws-ip ", "env aws ", "GW_AWS_TARGET "} {
+	for _, entry := range []string{"request ", "status ", "release ", "caps ", "docs ", "aws ", "env aws ", "GW_AWS_TARGET "} {
 		if !strings.Contains(stdout.String(), "  "+entry) {
 			t.Errorf("--help is missing %q", entry)
 		}
 	}
+	if strings.Contains(stdout.String(), "aws-ip") {
+		t.Errorf("--help still mentions removed aws-ip command:\n%s", stdout.String())
+	}
 }
 
-func TestAWSIPUsesSharedOutputHandling(t *testing.T) {
-	unsafe := "probe failed \x1b[31m" + "gwc_" + strings.Repeat("a", 42) + "A" + "\nextra\u202e"
-	var stderr bytes.Buffer
-	opts := cliOptions{
-		stdout: failingWriter{err: errors.New(unsafe)}, stderr: &stderr,
-		resolveAutoIP: func(context.Context, gwclient.GetenvFunc) (string, error) {
-			return "8.8.8.8", nil
-		},
+func TestRequestAutoSourceIPHonorsProxyEnvAndCA(t *testing.T) {
+	var connects atomic.Int32
+	proxy := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodConnect && r.Host == "checkip.amazonaws.com:443" {
+			connects.Add(1)
+		}
+		http.Error(w, "blocked", http.StatusBadGateway)
+	}))
+	proxy.Config.ErrorLog = log.New(io.Discard, "", 0)
+	proxy.StartTLS()
+	defer proxy.Close()
+
+	caFile := filepath.Join(t.TempDir(), "proxy-ca.pem")
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: proxy.Certificate().Raw})
+	if err := os.WriteFile(caFile, caPEM, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if code := runAWSIP(t.Context(), nil, opts); code != exitError ||
-		stderr.String() != "gw aws-ip: write output: probe failed [REDACTED] extra\n" {
-		t.Fatalf("write failure: exit=%d, stderr=%q", code, &stderr)
+
+	baseNow := time.Date(2026, 7, 10, 9, 0, 0, 0, time.UTC)
+	cg := startCLIRealGateway(t, baseNow, 30*24*time.Hour)
+	workDir := filepath.Join(t.TempDir(), "req-auto-proxy")
+	if err := os.Mkdir(workDir, 0o755); err != nil {
+		t.Fatal(err)
 	}
+	if code, _, errOut := cg.execCLI(t, t.Context(), workDir, true, "", "init", "--name", "autoip"); code != exitOK || errOut != "" {
+		t.Fatalf("gw init: code=%d err=%q", code, errOut)
+	}
+
+	makeReqEnv := func(proxyURL, caPath string) gwclient.GetenvFunc {
+		return func(k string) string {
+			switch k {
+			case gwclient.EnvOrigin:
+				return cg.origin
+			case gwclient.EnvServerCert:
+				return cg.pinFile
+			case "HTTPS_PROXY":
+				return proxyURL
+			case gwclient.EnvProxyCAFile:
+				return caPath
+			default:
+				return ""
+			}
+		}
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"request", "aws:assume=deploy-role", "--source-ip", "auto"}, workDir, makeReqEnv(proxy.URL, ""), &stdout, &stderr, cg.Now); code != exitError || connects.Load() != 0 {
+		t.Fatalf("without GW_PROXY_CA_FILE: exit=%d connects=%d stderr=%q", code, connects.Load(), &stderr)
+	}
+
+	stdout.Reset()
 	stderr.Reset()
-	opts.resolveAutoIP = func(context.Context, gwclient.GetenvFunc) (string, error) {
-		return "", errors.New(unsafe)
+	if code := run(t.Context(), []string{"request", "aws:assume=deploy-role", "--source-ip", "auto"}, workDir, makeReqEnv(proxy.URL, caFile), &stdout, &stderr, cg.Now); code != exitError ||
+		connects.Load() != 1 || !strings.Contains(stderr.String(), "status 502") {
+		t.Fatalf("with GW_PROXY_CA_FILE: exit=%d connects=%d stderr=%q", code, connects.Load(), &stderr)
 	}
-	if code := runAWSIP(t.Context(), nil, opts); code != exitError ||
-		stderr.String() != "gw aws-ip: probe failed [REDACTED] extra\n" {
-		t.Fatalf("lookup failure: exit=%d, stderr=%q", code, &stderr)
+
+	// Unsupported proxy forms fail lazily when checkip dials through the proxy,
+	// naming supported http:// and https:// forms.
+	for _, badProxy := range []string{"proxy.example:3128", "socks5://127.0.0.1:1080"} {
+		stdout.Reset()
+		stderr.Reset()
+		if code := run(t.Context(), []string{"request", "aws:assume=deploy-role", "--source-ip", "auto"}, workDir, makeReqEnv(badProxy, ""), &stdout, &stderr, cg.Now); code != exitError ||
+			!strings.Contains(stderr.String(), "http://host[:port]") || !strings.Contains(stderr.String(), "https://host[:port]") {
+			t.Fatalf("request --source-ip auto HTTPS_PROXY=%q: exit=%d stderr=%q", badProxy, code, &stderr)
+		}
 	}
 }
 

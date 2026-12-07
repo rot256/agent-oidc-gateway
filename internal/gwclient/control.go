@@ -1,16 +1,11 @@
 package gwclient
 
 import (
-	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -19,7 +14,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/logscrub"
-	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
 const (
@@ -51,10 +45,6 @@ const (
 	defaultRateLimitInitBackoff  = time.Second
 	defaultRateLimitMaxBackoff   = 5 * time.Second
 	defaultMaxRateLimitBudget    = 75 * time.Second
-
-	defaultAutoIPURL    = "https://checkip.amazonaws.com"
-	autoIPTimeout       = 10 * time.Second
-	maxAutoIPRespLength = 256
 )
 
 // RequestState represents the lifecycle state of a grant request.
@@ -1002,99 +992,4 @@ func SanitizeCapabilities(caps CapabilitiesResponse, knownSecrets ...string) Cap
 		caps.LiveGrants = lgs
 	}
 	return caps
-}
-
-// ResolveAutoSourceIPv4 queries checkURL (default https://checkip.amazonaws.com)
-// over IPv4 and returns the canonical IPv4 egress address. If IPv4 egress is
-// unavailable or returns a non-IPv4 address, it directs the caller to pass an
-// explicit --source-ip (such as an IPv6 address).
-func ResolveAutoSourceIPv4(ctx context.Context, getenv GetenvFunc, checkURL string) (string, error) {
-	return resolveAutoSourceIPv4(ctx, getenv, checkURL, nil)
-}
-
-func resolveAutoSourceIPv4(ctx context.Context, getenv GetenvFunc, checkURL string, rootCAs *x509.CertPool) (string, error) {
-	getenv = defaultGetenv(getenv)
-	if checkURL == "" {
-		checkURL = defaultAutoIPURL
-	}
-	u, err := url.Parse(checkURL)
-	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" {
-		return "", errors.New("invalid source IP check URL")
-	}
-
-	reqCtx, cancel := context.WithTimeout(ctx, autoIPTimeout)
-	defer cancel()
-
-	dialer := &net.Dialer{Timeout: autoIPTimeout}
-	transport := &http.Transport{
-		Proxy: nil,
-		DialContext: func(dCtx context.Context, _, addr string) (net.Conn, error) {
-			return dialer.DialContext(dCtx, "tcp4", addr)
-		},
-		TLSClientConfig: &tls.Config{
-			MinVersion: tls.VersionTLS12,
-			RootCAs:    rootCAs,
-		},
-		TLSHandshakeTimeout:   autoIPTimeout,
-		ResponseHeaderTimeout: autoIPTimeout,
-		DisableKeepAlives:     true,
-	}
-
-	httpsProxy := getenv("HTTPS_PROXY")
-	if httpsProxy == "" {
-		httpsProxy = getenv("https_proxy")
-	}
-	noProxy := getenv("NO_PROXY")
-	if noProxy == "" {
-		noProxy = getenv("no_proxy")
-	}
-	if httpsProxy != "" {
-		pd, err := tlsutil.NewProxyDialer(tlsutil.ProxyConfig{
-			HTTPSProxy:  httpsProxy,
-			NOProxy:     noProxy,
-			ProxyCAFile: getenv(EnvProxyCAFile),
-			DialTimeout: autoIPTimeout,
-		})
-		if err != nil {
-			return "", fmt.Errorf("configure proxy for source IP check: %w", err)
-		}
-		transport.DialContext = func(dCtx context.Context, _, addr string) (net.Conn, error) {
-			return pd.DialContext(dCtx, "tcp4", addr)
-		}
-	}
-
-	client := &http.Client{
-		Transport: transport,
-		Timeout:   autoIPTimeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return errors.New("redirects are disallowed for source IP lookup")
-		},
-	}
-	defer client.CloseIdleConnections()
-
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, checkURL, nil)
-	if err != nil {
-		return "", fmt.Errorf("build source IP request: %w", err)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("resolve IPv4 source IP failed (%v); pass an explicit --source-ip (required for IPv6 egress)", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("resolve IPv4 source IP returned HTTP %d; pass an explicit --source-ip", resp.StatusCode)
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAutoIPRespLength+1))
-	if err != nil {
-		return "", fmt.Errorf("read source IP response: %w", err)
-	}
-	if len(raw) > maxAutoIPRespLength {
-		return "", errors.New("source IP lookup response exceeds maximum size; pass an explicit --source-ip")
-	}
-	addr, err := netip.ParseAddr(strings.TrimSpace(string(bytes.TrimSpace(raw))))
-	if err != nil || !addr.Is4() {
-		return "", errors.New("source IP lookup did not return an IPv4 address; pass an explicit --source-ip for IPv6 egress")
-	}
-	return addr.String(), nil
 }

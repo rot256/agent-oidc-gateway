@@ -17,15 +17,20 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/net/http/httpproxy"
 )
 
 const (
-	defaultHandshakeTimeout = 10 * time.Second
-	defaultRequestTimeout   = 30 * time.Second
-	defaultIdleConnTimeout  = 60 * time.Second
+	defaultHandshakeTimeout       = 10 * time.Second
+	defaultRequestTimeout         = 30 * time.Second
+	defaultIdleConnTimeout        = 60 * time.Second
+	maxConnectResponseHeaderBytes = 64 << 10
+	connectReadBufSize            = 4 << 10
+
+	proxySupportedForms = "use http://host[:port] or https://host[:port]"
 )
 
 // ProxyConfig configures explicit HTTP/HTTPS CONNECT proxying for gateway HTTPS
@@ -56,24 +61,32 @@ func ProxyConfigFromEnv() ProxyConfig {
 	}
 }
 
-// ProxyDialer dials target addresses directly or through an explicit HTTP or
-// HTTPS CONNECT proxy, honoring standard Go NO_PROXY bypass rules. For an HTTPS
-// proxy, the outer TLS handshake uses proxy-only roots (system roots or
-// GW_PROXY_CA_FILE) and never presents gateway pins or enrollment client
-// certificates.
-type ProxyDialer struct {
-	proxyURL     *url.URL
-	proxyAddr    string
-	proxyHost    string
-	proxyAuth    string
-	proxyRootCAs *x509.CertPool
-	proxyFunc    func(*url.URL) (*url.URL, error)
-	dialTimeout  time.Duration
-	dialer       *net.Dialer
+type resolvedProxy struct {
+	scheme  string
+	addr    string
+	host    string
+	auth    string
+	rootCAs *x509.CertPool
 }
 
-// NewProxyDialer validates cfg and constructs a ProxyDialer. Error messages
-// never include raw proxy URLs or credentials.
+// ProxyDialer dials target addresses directly or through an explicit HTTP or
+// HTTPS CONNECT proxy, honoring standard Go NO_PROXY bypass rules per target.
+// Proxy URL and GW_PROXY_CA_FILE validation runs lazily when a non-bypassed
+// dial needs the proxy. For an HTTPS proxy, the outer TLS handshake uses
+// proxy-only roots (system roots or GW_PROXY_CA_FILE) and never presents
+// gateway pins or enrollment client certificates.
+type ProxyDialer struct {
+	hasProxy    bool
+	proxySelect func(*url.URL) (*url.URL, error)
+	resolveOnce func() (resolvedProxy, error)
+	dialTimeout time.Duration
+	dialer      *net.Dialer
+}
+
+// NewProxyDialer constructs a ProxyDialer for cfg. NO_PROXY matching is
+// evaluated per destination address at dial time, and HTTPS_PROXY /
+// GW_PROXY_CA_FILE validation is deferred until a non-bypassed dial needs the
+// proxy. Error messages never include raw proxy URLs or credentials.
 func NewProxyDialer(cfg ProxyConfig) (*ProxyDialer, error) {
 	timeout := cfg.DialTimeout
 	if timeout <= 0 {
@@ -88,18 +101,37 @@ func NewProxyDialer(cfg ProxyConfig) (*ProxyDialer, error) {
 	if rawProxy == "" {
 		return d, nil
 	}
+	d.hasProxy = true
+	hpCfg := &httpproxy.Config{
+		HTTPSProxy: "http://127.0.0.1:80",
+		NoProxy:    cfg.NOProxy,
+	}
+	d.proxySelect = hpCfg.ProxyFunc()
+	proxyCAFile := strings.TrimSpace(cfg.ProxyCAFile)
+	proxyRootCAs := cfg.ProxyRootCAs
+	d.resolveOnce = sync.OnceValues(func() (resolvedProxy, error) {
+		return parseAndLoadProxy(rawProxy, proxyCAFile, proxyRootCAs)
+	})
+	return d, nil
+}
+
+func parseAndLoadProxy(rawProxy, proxyCAFile string, proxyRootCAs *x509.CertPool) (resolvedProxy, error) {
+	if strings.Index(rawProxy, "://") <= 0 {
+		// Fixed error string avoids echoing credentials or bare host:port values.
+		return resolvedProxy{}, errors.New("tlsutil: invalid HTTPS_PROXY URL (" + proxySupportedForms + ")")
+	}
 	u, err := url.Parse(rawProxy)
 	if err != nil {
 		// Fixed error string avoids echoing credentials embedded in malformed proxy URLs.
-		return nil, errors.New("tlsutil: invalid HTTPS_PROXY URL")
+		return resolvedProxy{}, errors.New("tlsutil: invalid HTTPS_PROXY URL (" + proxySupportedForms + ")")
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "http" && scheme != "https" {
-		return nil, fmt.Errorf("tlsutil: unsupported proxy scheme %q (want http or https)", u.Scheme)
+		return resolvedProxy{}, errors.New("tlsutil: unsupported HTTPS_PROXY scheme (" + proxySupportedForms + ")")
 	}
 	host := u.Hostname()
 	if host == "" {
-		return nil, errors.New("tlsutil: HTTPS_PROXY missing host")
+		return resolvedProxy{}, errors.New("tlsutil: HTTPS_PROXY missing host (" + proxySupportedForms + ")")
 	}
 	port := u.Port()
 	if port == "" {
@@ -109,36 +141,32 @@ func NewProxyDialer(cfg ProxyConfig) (*ProxyDialer, error) {
 			port = "80"
 		}
 	}
-	d.proxyURL = u
-	d.proxyHost = host
-	d.proxyAddr = net.JoinHostPort(host, port)
+	rp := resolvedProxy{
+		scheme: scheme,
+		host:   host,
+		addr:   net.JoinHostPort(host, port),
+	}
 	if u.User != nil {
 		pass, _ := u.User.Password()
 		cred := u.User.Username() + ":" + pass
-		d.proxyAuth = "Basic " + base64.StdEncoding.EncodeToString([]byte(cred))
+		rp.auth = "Basic " + base64.StdEncoding.EncodeToString([]byte(cred))
 	}
-	hpCfg := &httpproxy.Config{
-		HTTPSProxy: rawProxy,
-		NoProxy:    cfg.NOProxy,
-	}
-	d.proxyFunc = hpCfg.ProxyFunc()
-
 	if scheme == "https" {
-		if cfg.ProxyRootCAs != nil {
-			d.proxyRootCAs = cfg.ProxyRootCAs
-		} else if p := strings.TrimSpace(cfg.ProxyCAFile); p != "" {
-			pemBytes, err := os.ReadFile(p)
+		if proxyRootCAs != nil {
+			rp.rootCAs = proxyRootCAs
+		} else if proxyCAFile != "" {
+			pemBytes, err := os.ReadFile(proxyCAFile)
 			if err != nil {
-				return nil, fmt.Errorf("tlsutil: read GW_PROXY_CA_FILE: %w", err)
+				return resolvedProxy{}, fmt.Errorf("tlsutil: read GW_PROXY_CA_FILE: %w", err)
 			}
 			pool := x509.NewCertPool()
 			if !pool.AppendCertsFromPEM(pemBytes) {
-				return nil, errors.New("tlsutil: GW_PROXY_CA_FILE contains no valid PEM certificates")
+				return resolvedProxy{}, errors.New("tlsutil: GW_PROXY_CA_FILE contains no valid PEM certificates")
 			}
-			d.proxyRootCAs = pool
+			rp.rootCAs = pool
 		}
 	}
-	return d, nil
+	return rp, nil
 }
 
 func capContextDeadline(ctx context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
@@ -152,12 +180,13 @@ func capContextDeadline(ctx context.Context, limit time.Duration) (context.Conte
 	return context.WithDeadline(ctx, wantDeadline)
 }
 
-func (d *ProxyDialer) shouldUseProxy(targetAddr string) bool {
-	if d == nil || d.proxyURL == nil || d.proxyFunc == nil {
+// UsesProxy reports whether targetAddr ("host:port") routes through HTTPS_PROXY
+// rather than dialing directly under Go's httpproxy NO_PROXY and loopback rules.
+func (d *ProxyDialer) UsesProxy(targetAddr string) bool {
+	if d == nil || !d.hasProxy || d.proxySelect == nil || strings.TrimSpace(targetAddr) == "" {
 		return false
 	}
-	u := &url.URL{Scheme: "https", Host: targetAddr}
-	selected, err := d.proxyFunc(u)
+	selected, err := d.proxySelect(&url.URL{Scheme: "https", Host: targetAddr})
 	return err == nil && selected != nil
 }
 
@@ -180,8 +209,13 @@ func (d *ProxyDialer) DialContext(ctx context.Context, network, targetAddr strin
 	dialCtx, cancel := capContextDeadline(ctx, timeout)
 	defer cancel()
 
-	if !d.shouldUseProxy(targetAddr) {
+	if !d.UsesProxy(targetAddr) {
 		return dialer.DialContext(dialCtx, network, targetAddr)
+	}
+
+	proxyCfg, err := d.resolveOnce()
+	if err != nil {
+		return nil, err
 	}
 
 	// Enforce explicit IPv4/IPv6 target-family requests before dialing the
@@ -206,19 +240,19 @@ func (d *ProxyDialer) DialContext(ctx context.Context, network, targetAddr strin
 	}
 
 	// Do not restrict the outer proxy dial to the target's address family.
-	conn, err := dialer.DialContext(dialCtx, "tcp", d.proxyAddr)
+	conn, err := dialer.DialContext(dialCtx, "tcp", proxyCfg.addr)
 	if err != nil {
-		return nil, fmt.Errorf("tlsutil: dial proxy %s: %w", d.proxyAddr, err)
+		return nil, fmt.Errorf("tlsutil: dial proxy %s: %w", proxyCfg.addr, err)
 	}
 
-	if strings.EqualFold(d.proxyURL.Scheme, "https") {
+	if proxyCfg.scheme == "https" {
 		// Distinct outer TLS handshake for the HTTPS proxy ONLY:
 		// verifies proxy hostname against proxy roots (system or GW_PROXY_CA_FILE),
 		// never sends gateway pin or enrollment client cert.
 		proxyTLS := &tls.Config{
 			MinVersion:             tls.VersionTLS12,
-			ServerName:             d.proxyHost,
-			RootCAs:                d.proxyRootCAs,
+			ServerName:             proxyCfg.host,
+			RootCAs:                proxyCfg.rootCAs,
 			SessionTicketsDisabled: true,
 		}
 		tlsConn := tls.Client(conn, proxyTLS)
@@ -243,19 +277,29 @@ func (d *ProxyDialer) DialContext(ctx context.Context, network, targetAddr strin
 		Host:   targetAddr,
 		Header: make(http.Header),
 	}
-	if d.proxyAuth != "" {
-		connectReq.Header.Set("Proxy-Authorization", d.proxyAuth)
+	if proxyCfg.auth != "" {
+		connectReq.Header.Set("Proxy-Authorization", proxyCfg.auth)
 	}
 	if err := connectReq.Write(conn); err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("tlsutil: write CONNECT request: %w", err)
 	}
 
-	br := bufio.NewReader(conn)
+	initialLimit := int64(maxConnectResponseHeaderBytes + connectReadBufSize + 1)
+	lr := &io.LimitedReader{R: conn, N: initialLimit}
+	br := bufio.NewReaderSize(lr, connectReadBufSize)
 	statusCode, err := readConnectResponseStatus(br)
 	if err != nil {
 		_ = conn.Close()
+		if lr.N == 0 {
+			return nil, errors.New("tlsutil: proxy CONNECT response headers exceed maximum size")
+		}
 		return nil, fmt.Errorf("tlsutil: read CONNECT response: %w", err)
+	}
+	headerBytes := initialLimit - lr.N - int64(br.Buffered())
+	if headerBytes > maxConnectResponseHeaderBytes {
+		_ = conn.Close()
+		return nil, errors.New("tlsutil: proxy CONNECT response headers exceed maximum size")
 	}
 
 	// Do not follow CONNECT redirects; accept any 2xx status per RFC 9110 §9.3.6.
@@ -270,8 +314,13 @@ func (d *ProxyDialer) DialContext(ctx context.Context, network, targetAddr strin
 		return nil, err
 	}
 	_ = conn.SetDeadline(time.Time{})
-	if br.Buffered() > 0 {
-		return &bufferedConn{Conn: conn, br: br}, nil
+	if n := br.Buffered(); n > 0 {
+		prefix := make([]byte, n)
+		if _, err := io.ReadFull(br, prefix); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("tlsutil: drain buffered CONNECT bytes: %w", err)
+		}
+		return &bufferedConn{Conn: conn, prefix: prefix}, nil
 	}
 	return conn, nil
 }
@@ -316,11 +365,16 @@ func readConnectResponseStatus(r *bufio.Reader) (int, error) {
 
 type bufferedConn struct {
 	net.Conn
-	br *bufio.Reader
+	prefix []byte
 }
 
 func (c *bufferedConn) Read(p []byte) (int, error) {
-	return c.br.Read(p)
+	if len(c.prefix) > 0 {
+		n := copy(p, c.prefix)
+		c.prefix = c.prefix[n:]
+		return n, nil
+	}
+	return c.Conn.Read(p)
 }
 
 // PinnedHTTPClientOptions configures NewPinnedGatewayHTTPClient.
