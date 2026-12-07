@@ -405,33 +405,16 @@ func approveViaStatusUI(t *testing.T, client *http.Client, baseURL string, sessC
 	}
 }
 
-// Minimal SFTP v3 client helper using only stdlib + golang.org/x/crypto/ssh.
+// Minimal SFTP v3 handshake probe using only stdlib + golang.org/x/crypto/ssh.
 const (
 	sshFXPInit    = 1
 	sshFXPVersion = 2
-	sshFXPOpen    = 3
-	sshFXPClose   = 4
-	sshFXPRead    = 5
-	sshFXPWrite   = 6
-	sshFXPRemove  = 13
-	sshFXPStatus  = 101
-	sshFXPHandle  = 102
-	sshFXPData    = 103
-
-	sshFXFRead  = 0x00000001
-	sshFXFWrite = 0x00000002
-	sshFXFCreat = 0x00000008
-	sshFXFTrunc = 0x00000010
-
-	sshFXOk  = 0
-	sshFXEOF = 1
 )
 
 type miniSFTP struct {
-	sess   *ssh.Session
-	w      io.WriteCloser
-	r      io.Reader
-	nextID uint32
+	sess *ssh.Session
+	w    io.WriteCloser
+	r    io.Reader
 }
 
 func openMiniSFTP(client *ssh.Client) (*miniSFTP, error) {
@@ -453,7 +436,7 @@ func openMiniSFTP(client *ssh.Client) (*miniSFTP, error) {
 		_ = sess.Close()
 		return nil, err
 	}
-	c := &miniSFTP{sess: sess, w: w, r: r, nextID: 1}
+	c := &miniSFTP{sess: sess, w: w, r: r}
 	var initBody [4]byte
 	binary.BigEndian.PutUint32(initBody[:], 3)
 	if err := c.writePacket(sshFXPInit, initBody[:]); err != nil {
@@ -507,164 +490,6 @@ func (c *miniSFTP) readPacket() (byte, []byte, error) {
 		return 0, nil, err
 	}
 	return buf[0], buf[1:], nil
-}
-
-func appendSFTPString(dst []byte, s string) []byte {
-	dst = binary.BigEndian.AppendUint32(dst, uint32(len(s)))
-	return append(dst, s...)
-}
-
-func parseSFTPBytes(p []byte) ([]byte, []byte, error) {
-	if len(p) < 4 {
-		return nil, nil, errors.New("short sftp string")
-	}
-	n := binary.BigEndian.Uint32(p[:4])
-	if uint64(len(p)-4) < uint64(n) {
-		return nil, nil, errors.New("truncated sftp string")
-	}
-	return p[4 : 4+n], p[4+n:], nil
-}
-
-func (c *miniSFTP) openHandle(path string, pflags uint32) ([]byte, error) {
-	id := c.nextID
-	c.nextID++
-	var p []byte
-	p = binary.BigEndian.AppendUint32(p, id)
-	p = appendSFTPString(p, path)
-	p = binary.BigEndian.AppendUint32(p, pflags)
-	p = binary.BigEndian.AppendUint32(p, 0) // attrs flags = 0
-	if err := c.writePacket(sshFXPOpen, p); err != nil {
-		return nil, err
-	}
-	typ, resp, err := c.readPacket()
-	if err != nil {
-		return nil, err
-	}
-	if typ != sshFXPHandle || len(resp) < 4 {
-		return nil, fmt.Errorf("sftp open failed: packet type %d", typ)
-	}
-	handle, _, err := parseSFTPBytes(resp[4:])
-	return handle, err
-}
-
-func (c *miniSFTP) closeHandle(handle []byte) error {
-	id := c.nextID
-	c.nextID++
-	var p []byte
-	p = binary.BigEndian.AppendUint32(p, id)
-	p = appendSFTPString(p, string(handle))
-	if err := c.writePacket(sshFXPClose, p); err != nil {
-		return err
-	}
-	typ, resp, err := c.readPacket()
-	if err != nil {
-		return err
-	}
-	if typ != sshFXPStatus || len(resp) < 8 {
-		return fmt.Errorf("sftp close unexpected type %d", typ)
-	}
-	if code := binary.BigEndian.Uint32(resp[4:8]); code != sshFXOk {
-		return fmt.Errorf("sftp close status %d", code)
-	}
-	return nil
-}
-
-func (c *miniSFTP) Upload(path string, data []byte) error {
-	handle, err := c.openHandle(path, sshFXFWrite|sshFXFCreat|sshFXFTrunc)
-	if err != nil {
-		return err
-	}
-	defer c.closeHandle(handle)
-
-	id := c.nextID
-	c.nextID++
-	var p []byte
-	p = binary.BigEndian.AppendUint32(p, id)
-	p = appendSFTPString(p, string(handle))
-	p = binary.BigEndian.AppendUint64(p, 0) // offset
-	p = appendSFTPString(p, string(data))
-	if err := c.writePacket(sshFXPWrite, p); err != nil {
-		return err
-	}
-	typ, resp, err := c.readPacket()
-	if err != nil {
-		return err
-	}
-	if typ != sshFXPStatus || len(resp) < 8 {
-		return fmt.Errorf("sftp write unexpected type %d", typ)
-	}
-	if code := binary.BigEndian.Uint32(resp[4:8]); code != sshFXOk {
-		return fmt.Errorf("sftp write status %d", code)
-	}
-	return nil
-}
-
-func (c *miniSFTP) Download(path string) ([]byte, error) {
-	handle, err := c.openHandle(path, sshFXFRead)
-	if err != nil {
-		return nil, err
-	}
-	defer c.closeHandle(handle)
-
-	var out []byte
-	var offset uint64
-	for {
-		id := c.nextID
-		c.nextID++
-		var p []byte
-		p = binary.BigEndian.AppendUint32(p, id)
-		p = appendSFTPString(p, string(handle))
-		p = binary.BigEndian.AppendUint64(p, offset)
-		p = binary.BigEndian.AppendUint32(p, 32768)
-		if err := c.writePacket(sshFXPRead, p); err != nil {
-			return nil, err
-		}
-		typ, resp, err := c.readPacket()
-		if err != nil {
-			return nil, err
-		}
-		if typ == sshFXPStatus && len(resp) >= 8 {
-			code := binary.BigEndian.Uint32(resp[4:8])
-			if code == sshFXEOF {
-				return out, nil
-			}
-			return nil, fmt.Errorf("sftp read status %d", code)
-		}
-		if typ != sshFXPData || len(resp) < 4 {
-			return nil, fmt.Errorf("sftp read unexpected type %d", typ)
-		}
-		chunk, _, err := parseSFTPBytes(resp[4:])
-		if err != nil {
-			return nil, err
-		}
-		if len(chunk) == 0 {
-			return out, nil
-		}
-		out = append(out, chunk...)
-		offset += uint64(len(chunk))
-	}
-}
-
-func (c *miniSFTP) Remove(path string) error {
-	id := c.nextID
-	c.nextID++
-	var p []byte
-	p = binary.BigEndian.AppendUint32(p, id)
-	p = appendSFTPString(p, path)
-	if err := c.writePacket(sshFXPRemove, p); err != nil {
-		return err
-	}
-	typ, resp, err := c.readPacket()
-	if err != nil {
-		return err
-	}
-	if typ != sshFXPStatus || len(resp) < 8 {
-		return fmt.Errorf("sftp remove unexpected type %d", typ)
-	}
-	if code := binary.BigEndian.Uint32(resp[4:8]); code != sshFXOk {
-		return fmt.Errorf("sftp remove status %d", code)
-	}
-	return nil
 }
 
 func TestSSHBastionEndToEnd(t *testing.T) {
