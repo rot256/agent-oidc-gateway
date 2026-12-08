@@ -22,6 +22,9 @@ func TestSearchOnlyAncestorAllowsInitDiscoveryAndTrustedGit(t *testing.T) {
 	gw := startTestGateway(t, baseNow)
 
 	base := t.TempDir()
+	if err := os.Chmod(base, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	hidden := filepath.Join(base, "hidden-home")
 	work := filepath.Join(hidden, "work")
 	nested := filepath.Join(work, "a", "b")
@@ -165,6 +168,9 @@ func TestSearchOnlyAncestorAllowsInitDiscoveryAndTrustedGit(t *testing.T) {
 
 func TestPlaceholderEmptyDotGitAllowedAndFailClosedCases(t *testing.T) {
 	base := t.TempDir()
+	if err := os.Chmod(base, 0o700); err != nil {
+		t.Fatal(err)
+	}
 
 	// 1. Empty read-only .git directory in the workspace itself (with and without git).
 	wsWithPlaceholder := filepath.Join(base, "nonrepo-placeholder")
@@ -248,38 +254,292 @@ func TestPlaceholderEmptyDotGitAllowedAndFailClosedCases(t *testing.T) {
 		t.Fatalf("resolveTransientSigningConfig in non-repo with placeholder .git: %v", err)
 	}
 
-	// 4. Fail-closed cases.
-	t.Run("non_empty_dot_git_dir", func(t *testing.T) {
-		dir := filepath.Join(base, "nonempty-dotgit")
-		if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
+	// 4. Partial/non-git .git directories skipped (matching git rev-parse).
+	t.Run("partial_dot_git_dirs_skipped_matching_git", func(t *testing.T) {
+		gitBin, err := findTrustedGit(nil)
+		if err != nil {
+			t.Fatalf("expected trusted git in test environment: %v", err)
+		}
+		cases := []struct {
+			name  string
+			setup func(t *testing.T, dotGit string)
+		}{
+			{
+				name:  "empty",
+				setup: func(t *testing.T, dotGit string) {},
+			},
+			{
+				name: "junk_file",
+				setup: func(t *testing.T, dotGit string) {
+					if err := os.WriteFile(filepath.Join(dotGit, "junk"), []byte("x"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				},
+			},
+			{
+				name: "only_HEAD",
+				setup: func(t *testing.T, dotGit string) {
+					if err := os.WriteFile(filepath.Join(dotGit, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				},
+			},
+			{
+				name: "HEAD_and_objects",
+				setup: func(t *testing.T, dotGit string) {
+					if err := os.WriteFile(filepath.Join(dotGit, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Mkdir(filepath.Join(dotGit, "objects"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				},
+			},
+			{
+				name: "HEAD_and_refs",
+				setup: func(t *testing.T, dotGit string) {
+					if err := os.WriteFile(filepath.Join(dotGit, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Mkdir(filepath.Join(dotGit, "refs"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				},
+			},
+			{
+				name: "objects_and_refs_without_HEAD",
+				setup: func(t *testing.T, dotGit string) {
+					if err := os.Mkdir(filepath.Join(dotGit, "objects"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Mkdir(filepath.Join(dotGit, "refs"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				},
+			},
+			{
+				name: "HEAD_is_dir",
+				setup: func(t *testing.T, dotGit string) {
+					for _, sub := range []string{"HEAD", "objects", "refs"} {
+						if err := os.Mkdir(filepath.Join(dotGit, sub), 0o755); err != nil {
+							t.Fatal(err)
+						}
+					}
+				},
+			},
+			{
+				name: "objects_is_file",
+				setup: func(t *testing.T, dotGit string) {
+					if err := os.WriteFile(filepath.Join(dotGit, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(dotGit, "objects"), []byte("x"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Mkdir(filepath.Join(dotGit, "refs"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := filepath.Join(base, "partial-"+tc.name)
+				dotGit := filepath.Join(dir, ".git")
+				if err := os.MkdirAll(dotGit, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				tc.setup(t, dotGit)
+
+				// Verify real git rev-parse also ignores this directory.
+				_, errOut, gitErr := runSanitizedGit(context.Background(), gitBin, dir, "rev-parse", "--is-inside-work-tree")
+				if gitErr == nil || !strings.Contains(string(errOut), "not a git repository") {
+					t.Fatalf("expected real git to ignore %s, got err=%v stderr=%q", tc.name, gitErr, string(errOut))
+				}
+
+				if err := checkGitState(context.Background(), filepath.Join(dir, DefaultStateDirName), nil, false); err != nil {
+					t.Fatalf("checkGitState with git for %s: %v", tc.name, err)
+				}
+				// Also skipped when trusted git is absent.
+				origPaths := defaultTrustedGitPaths
+				defaultTrustedGitPaths = nil
+				err := checkGitState(context.Background(), filepath.Join(dir, DefaultStateDirName), nil, false)
+				defaultTrustedGitPaths = origPaths
+				if err != nil {
+					t.Fatalf("checkGitState without git for %s: %v", tc.name, err)
+				}
+			})
+		}
+	})
+
+	// 5. Outer real repo above a placeholder .git directory is still checked.
+	t.Run("outer_repo_above_placeholder_still_checked", func(t *testing.T) {
+		outer := filepath.Join(base, "outer-repo")
+		runTestGit(t, "init", "-q", outer)
+		for _, kv := range [][2]string{{"user.email", "t@example.com"}, {"user.name", "t"}} {
+			runTestGit(t, "-C", outer, "config", kv[0], kv[1])
+		}
+
+		sub := filepath.Join(outer, "sub")
+		subPlaceholder := filepath.Join(sub, ".git")
+		if err := os.MkdirAll(subPlaceholder, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, ".git", "junk"), []byte("x"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(subPlaceholder, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
+
+		// Untracked state dir under sub (with .gitignore) is checked against outer.
+		subGW := filepath.Join(sub, DefaultStateDirName)
+		ws := createValidTestWorkspace(t, subGW)
+		_ = ws.Close()
+		if err := checkGitState(context.Background(), subGW, nil, true); err != nil {
+			t.Fatalf("expected ignored stateDir under placeholder inside outer repo to pass: %v", err)
+		}
+
+		// When trusted git is unavailable, hasEnclosingDotGit skips sub/.git
+		// and finds outer/.git, failing closed.
+		origPaths := defaultTrustedGitPaths
+		defaultTrustedGitPaths = nil
+		errNoGit := checkGitState(context.Background(), subGW, nil, false)
+		defaultTrustedGitPaths = origPaths
+		if !errors.Is(errNoGit, ErrPathRejected) {
+			t.Fatalf("expected ErrPathRejected without git when outer repo encloses placeholder, got %v", errNoGit)
+		}
+
+		// Track a file in outer under sub/tracked-gw and confirm checkGitState rejects it.
+		trackedDir := filepath.Join(sub, "tracked-gw")
+		if err := os.MkdirAll(trackedDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(trackedDir, "secret"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runTestGit(t, "-C", outer, "add", "sub/tracked-gw/secret")
+		runTestGit(t, "-C", outer, "commit", "-q", "-m", "track secret")
+		if err := checkGitState(context.Background(), trackedDir, nil, false); !errors.Is(err, ErrPathRejected) {
+			t.Fatalf("expected ErrPathRejected when outer repo tracks stateDir beneath placeholder .git, got %v", err)
+		}
+
+		// State dir inside the placeholder .git component itself must still be
+		// rejected unconditionally even when an outer real repo encloses it.
+		insidePlaceholder := filepath.Join(subPlaceholder, DefaultStateDirName)
+		if err := checkGitState(context.Background(), insidePlaceholder, nil, false); !errors.Is(err, ErrPathRejected) {
+			t.Fatalf("expected ErrPathRejected for stateDir inside placeholder .git under outer repo, got %v", err)
+		}
+		deepInsidePlaceholder := filepath.Join(subPlaceholder, "nested", DefaultStateDirName)
+		if err := checkGitState(context.Background(), deepInsidePlaceholder, nil, false); !errors.Is(err, ErrPathRejected) {
+			t.Fatalf("expected ErrPathRejected for nested stateDir inside placeholder .git under outer repo, got %v", err)
+		}
+	})
+
+	// 6. Valid gitdir detection and fail-closed cases.
+	t.Run("valid_gitdir_detected", func(t *testing.T) {
+		dir := filepath.Join(base, "valid-gitdir")
+		dotGit := filepath.Join(dir, ".git")
+		for _, sub := range []string{"objects", "refs"} {
+			if err := os.MkdirAll(filepath.Join(dotGit, sub), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dotGit, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// Without trusted git, valid gitdir must fail closed (both direct and ancestor).
+		origPaths := defaultTrustedGitPaths
+		t.Cleanup(func() { defaultTrustedGitPaths = origPaths })
+		defaultTrustedGitPaths = nil
+
 		if err := checkGitState(context.Background(), filepath.Join(dir, DefaultStateDirName), nil, false); !errors.Is(err, ErrPathRejected) {
-			t.Fatalf("expected ErrPathRejected for non-empty .git dir, got %v", err)
+			t.Fatalf("expected ErrPathRejected without git for valid gitdir, got %v", err)
 		}
-		// Non-empty .git in an ancestor must also fail closed.
 		nested := filepath.Join(dir, "sub")
 		if err := os.MkdirAll(nested, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		if err := checkGitState(context.Background(), filepath.Join(nested, DefaultStateDirName), nil, false); !errors.Is(err, ErrPathRejected) {
-			t.Fatalf("expected ErrPathRejected for non-empty ancestor .git dir, got %v", err)
+			t.Fatalf("expected ErrPathRejected without git for ancestor valid gitdir, got %v", err)
+		}
+
+		// Corrupted HEAD in a valid gitdir structure must also fail closed when git IS available.
+		defaultTrustedGitPaths = origPaths
+		if err := os.WriteFile(filepath.Join(dotGit, "HEAD"), []byte("corrupt\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkGitState(context.Background(), filepath.Join(dir, DefaultStateDirName), nil, false); !errors.Is(err, ErrPathRejected) {
+			t.Fatalf("expected ErrPathRejected for corrupted HEAD with objects and refs, got %v", err)
+		}
+	})
+
+	t.Run("valid_commondir_gitdir_detected", func(t *testing.T) {
+		gitBin, err := findTrustedGit(nil)
+		if err != nil {
+			t.Fatalf("expected trusted git in test environment: %v", err)
+		}
+		common := filepath.Join(base, "shared-common")
+		for _, sub := range []string{"objects", "refs"} {
+			if err := os.MkdirAll(filepath.Join(common, sub), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		dir := filepath.Join(base, "commondir-work")
+		dotGit := filepath.Join(dir, ".git")
+		if err := os.MkdirAll(dotGit, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dotGit, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dotGit, "commondir"), []byte("../../shared-common\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// Confirm real git recognizes this linked-worktree layout.
+		out, errOut, gitErr := runSanitizedGit(context.Background(), gitBin, dir, "rev-parse", "--is-inside-work-tree")
+		if gitErr != nil || strings.TrimSpace(string(out)) != "true" {
+			t.Fatalf("expected real git to recognize commondir layout, got out=%q errOut=%q err=%v", out, errOut, gitErr)
+		}
+
+		// Without trusted git, commondir gitdir must fail closed.
+		origPaths := defaultTrustedGitPaths
+		t.Cleanup(func() { defaultTrustedGitPaths = origPaths })
+		defaultTrustedGitPaths = nil
+		if err := checkGitState(context.Background(), filepath.Join(dir, DefaultStateDirName), nil, false); !errors.Is(err, ErrPathRejected) {
+			t.Fatalf("expected ErrPathRejected without git for commondir gitdir, got %v", err)
+		}
+
+		// Broken commondir target must fail closed with git as well.
+		defaultTrustedGitPaths = origPaths
+		if err := os.WriteFile(filepath.Join(dotGit, "commondir"), []byte("/nonexistent/common\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkGitState(context.Background(), filepath.Join(dir, DefaultStateDirName), nil, false); !errors.Is(err, ErrPathRejected) {
+			t.Fatalf("expected ErrPathRejected for broken commondir target, got %v", err)
 		}
 	})
 
 	t.Run("dot_git_file", func(t *testing.T) {
-		dir := filepath.Join(base, "dotgit-file")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: /nonexistent\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := checkGitState(context.Background(), filepath.Join(dir, DefaultStateDirName), nil, false); !errors.Is(err, ErrPathRejected) {
-			t.Fatalf("expected ErrPathRejected for .git file, got %v", err)
+		for _, tc := range []struct {
+			name    string
+			content string
+		}{
+			{"invalid_gitdir", "gitdir: /nonexistent\n"},
+			{"empty_file", ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := filepath.Join(base, "dotgit-file-"+tc.name)
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, ".git"), []byte(tc.content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := checkGitState(context.Background(), filepath.Join(dir, DefaultStateDirName), nil, false); !errors.Is(err, ErrPathRejected) {
+					t.Fatalf("expected ErrPathRejected for .git file (%s), got %v", tc.name, err)
+				}
+			})
 		}
 	})
 
@@ -300,21 +560,64 @@ func TestPlaceholderEmptyDotGitAllowedAndFailClosedCases(t *testing.T) {
 		}
 	})
 
-	t.Run("unreadable_empty_dot_git_dir", func(t *testing.T) {
+	t.Run("dot_git_internal_symlinks_fail_closed", func(t *testing.T) {
+		// Symlink HEAD fails closed even without objects/refs.
+		dirHead := filepath.Join(base, "symlink-head")
+		if err := os.MkdirAll(filepath.Join(dirHead, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("refs/heads/main", filepath.Join(dirHead, ".git", "HEAD")); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkGitState(context.Background(), filepath.Join(dirHead, DefaultStateDirName), nil, false); !errors.Is(err, ErrPathRejected) {
+			t.Fatalf("expected ErrPathRejected for symlink .git/HEAD, got %v", err)
+		}
+
+		// Symlink objects fails closed when HEAD exists.
+		dirObj := filepath.Join(base, "symlink-objects")
+		realObj := filepath.Join(base, "real-objects")
+		if err := os.MkdirAll(filepath.Join(dirObj, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(realObj, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dirObj, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(realObj, filepath.Join(dirObj, ".git", "objects")); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkGitState(context.Background(), filepath.Join(dirObj, DefaultStateDirName), nil, false); !errors.Is(err, ErrPathRejected) {
+			t.Fatalf("expected ErrPathRejected for symlink .git/objects, got %v", err)
+		}
+	})
+
+	t.Run("unreadable_or_unsearchable_empty_dot_git_dir", func(t *testing.T) {
 		if os.Geteuid() == 0 {
 			t.Skip("skipping unreadable .git test as root (root bypasses directory permissions)")
 		}
-		dir := filepath.Join(base, "unreadable-dotgit")
-		dotGit := filepath.Join(dir, ".git")
-		if err := os.MkdirAll(dotGit, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(dotGit, 0o111); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(dotGit, 0o755) })
-		if err := checkGitState(context.Background(), filepath.Join(dir, DefaultStateDirName), nil, false); !errors.Is(err, ErrPathRejected) {
-			t.Fatalf("expected ErrPathRejected for unreadable empty .git dir, got %v", err)
+		for _, tc := range []struct {
+			name string
+			mode os.FileMode
+		}{
+			{"unreadable_0111", 0o111},
+			{"unsearchable_0444", 0o444},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := filepath.Join(base, "perm-dotgit-"+tc.name)
+				dotGit := filepath.Join(dir, ".git")
+				if err := os.MkdirAll(dotGit, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(dotGit, tc.mode); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(dotGit, 0o755) })
+				if err := checkGitState(context.Background(), filepath.Join(dir, DefaultStateDirName), nil, false); !errors.Is(err, ErrPathRejected) {
+					t.Fatalf("expected ErrPathRejected for mode %04o empty .git dir, got %v", tc.mode, err)
+				}
+			})
 		}
 	})
 
