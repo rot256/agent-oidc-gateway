@@ -58,9 +58,27 @@ func TestGitRequiresExplicitSSHUpstreamForCustomAPI(t *testing.T) {
 		SSHKey: "fixture-key",
 	}}
 	gw := &runningGateway{}
-	h, dir, err := gw.newGitHandler(cfg, nil)
-	if err == nil || !strings.Contains(err.Error(), "github.ssh_upstream_addr") || h != nil || dir != "" {
+	h, err := gw.newGitHandler(cfg, nil)
+	if err == nil || !strings.Contains(err.Error(), "github.ssh_upstream_addr") || h != nil {
 		t.Fatalf("expected custom API to be refused before git setup, got %v", err)
+	}
+}
+
+func TestGitRequiresDataDir(t *testing.T) {
+	if defaultDataDir != "/var/lib/gateway" {
+		t.Fatalf("defaultDataDir = %q, want /var/lib/gateway", defaultDataDir)
+	}
+	gitKey, _, _ := testSSHKeyPair(t)
+	_, gitHostPub, _ := testSSHKeyPair(t)
+	cfg := &config.Config{GitHub: githubpolicy.GitHubConfig{
+		Token:    "fixture-token",
+		SSHKey:   gitKey,
+		HostKeys: []string{gitHostPub},
+	}}
+	gw := &runningGateway{}
+	h, err := gw.newGitHandler(cfg, nil)
+	if err == nil || !strings.Contains(err.Error(), "-data-dir") || h != nil {
+		t.Fatalf("expected empty dataDir to be refused, got (%v, %v)", h, err)
 	}
 }
 
@@ -124,12 +142,11 @@ func TestSSHStartupWithGitDisabledDoesNotPanic(t *testing.T) {
 		gw.sshClosed = true
 		srv := gw.sshServer
 		gh := gw.gitHandler
-		td := gw.tempDataDir
 		gw.sshMu.Unlock()
 		if srv != nil {
 			_ = srv.Close()
 		}
-		closeGitHandler(gh, td)
+		closeGitHandler(gh)
 	}()
 	if gw.gitHandler != nil {
 		t.Fatal("expected nil gitHandler when github.ssh_key is unset")
@@ -214,7 +231,8 @@ boxes:
 	gh1 := fmt.Sprintf("\ngithub:\n  token: ghp_test\n  ssh_key: %q\n  host_keys: [%q]\n  identity: { name: Owner, email: owner@example.com }", gitKey1, gitHostPub)
 	gh2 := fmt.Sprintf("\ngithub:\n  token: ghp_test\n  ssh_key: %q\n  host_keys: [%q]\n  identity: { name: Owner, email: owner@example.com }", gitKey2, gitHostPub)
 
-	f := startReloadFixture(t, false, func(_ *gatewayOptions, plain *string) {
+	f := startReloadFixture(t, false, func(opts *gatewayOptions, plain *string) {
+		opts.dataDir = t.TempDir()
 		*plain = replaceGitHubSection(*plain, gh1) + sshBlock
 	})
 	if f.gateway.gitHandler == nil {

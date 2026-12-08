@@ -32,6 +32,8 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
+const defaultDataDir = "/var/lib/gateway"
+
 type stringSliceFlag []string
 
 func (s *stringSliceFlag) String() string { return strings.Join(*s, ",") }
@@ -82,7 +84,6 @@ type runningGateway struct {
 	sshServer      *sshgw.Server
 	gitHandler     *gitgw.Handler
 	dataDir        string
-	tempDataDir    string
 	doneCh         chan struct{}
 	stopOnce       sync.Once
 	reloadCh       chan struct{}
@@ -94,7 +95,7 @@ func (g *runningGateway) startSSH(cfg *config.Config, log *auditlog.Logger) erro
 		return nil
 	}
 
-	gitHandler, tempDataDir, err := g.newGitHandler(cfg, log)
+	gitHandler, err := g.newGitHandler(cfg, log)
 	if err != nil {
 		return err
 	}
@@ -108,13 +109,13 @@ func (g *runningGateway) startSSH(cfg *config.Config, log *auditlog.Logger) erro
 	}
 	sshSrv, err := sshgw.NewServer(sshCfg, g.svc, log)
 	if err != nil {
-		closeGitHandler(gitHandler, tempDataDir)
+		closeGitHandler(gitHandler)
 		return fmt.Errorf("initialize ssh server: %w", err)
 	}
 	sshLn, err := net.Listen("tcp", cfg.SSH.Addr)
 	if err != nil {
 		_ = sshSrv.Close()
-		closeGitHandler(gitHandler, tempDataDir)
+		closeGitHandler(gitHandler)
 		return fmt.Errorf("listen ssh on %s: %w", cfg.SSH.Addr, err)
 	}
 
@@ -123,12 +124,11 @@ func (g *runningGateway) startSSH(cfg *config.Config, log *auditlog.Logger) erro
 		g.sshMu.Unlock()
 		_ = sshLn.Close()
 		_ = sshSrv.Close()
-		closeGitHandler(gitHandler, tempDataDir)
+		closeGitHandler(gitHandler)
 		return nil
 	}
 	g.sshServer = sshSrv
 	g.gitHandler = gitHandler
-	g.tempDataDir = tempDataDir
 	addr := addrString(sshLn)
 	g.sshMu.Unlock()
 
@@ -165,15 +165,13 @@ func (g *runningGateway) shutdown(ctx context.Context) {
 	g.sshClosed = true
 	sshSrv := g.sshServer
 	gitHandler := g.gitHandler
-	tempDataDir := g.tempDataDir
 	g.sshServer = nil
 	g.gitHandler = nil
-	g.tempDataDir = ""
 	g.sshMu.Unlock()
 	if sshSrv != nil {
 		_ = sshSrv.Close()
 	}
-	closeGitHandler(gitHandler, tempDataDir)
+	closeGitHandler(gitHandler)
 	if g.svc != nil {
 		_ = g.svc.Close()
 	}
@@ -217,7 +215,7 @@ func main() {
 		issuerFlag     = flag.String("idp-issuer", "", "optional override for OIDC issuer URL while locked")
 		unlockFlag     = flag.String("unlock", "", "optional comma-separated principals (user:<name>,idp:<group>) allowed to unlock while locked")
 		uiAgeRecips    = flag.String("ui-age-recipients", "", "comma-separated age recipients permitted via pasted key on the unlock page")
-		dataDirFlag    = flag.String("data-dir", "", "optional directory for bare git mirrors and hooks")
+		dataDirFlag    = flag.String("data-dir", defaultDataDir, "directory for bare git mirrors and hooks")
 		ageKeyFiles    stringSliceFlag
 	)
 	flag.Var(&ageKeyFiles, "age-key-file", "path to a plain age identity file (repeatable)")
@@ -229,6 +227,10 @@ func main() {
 
 	if strings.TrimSpace(*configPath) == "" {
 		fmt.Fprintln(os.Stderr, "gateway: -config is required")
+		os.Exit(1)
+	}
+	if strings.TrimSpace(*dataDirFlag) == "" {
+		fmt.Fprintln(os.Stderr, "gateway: -data-dir is required")
 		os.Exit(1)
 	}
 
