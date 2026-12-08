@@ -2,6 +2,7 @@ package gwclient
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"net/http"
@@ -23,6 +24,7 @@ func TestLockedRoundTripperRelabelsOnlySafeFailures(t *testing.T) {
 		{http.MethodPost, io.ErrUnexpectedEOF, false},
 		{http.MethodDelete, io.EOF, false},
 		{http.MethodGet, errors.New("dial tcp: connection refused"), false},
+		{http.MethodPost, tls.AlertError(116), true}, // handshake refused: request never processed
 	}
 	for _, tc := range cases {
 		probes := 0
