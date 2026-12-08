@@ -210,8 +210,8 @@ func isInitTempName(name string) bool {
 // validateRecoverablePartialLayout returns nil only if w contains solely a
 // subset of an empty or interrupted initial gw layout: valid 0600 lock, valid
 // empty 0700 gens directory, strictly validated 0600 initialization temp files
-// (.tmp.format.<16hex>), and/or an existing .gitignore from older versions
-// (left untouched without validation or modification). Any other entry causes
+// (.tmp.format.<16hex>), and/or a regular .gitignore file from older versions
+// (never read, modified or deleted). Any other entry causes
 // refusal without modifying the directory.
 func (w *Workspace) validateRecoverablePartialLayout() error {
 	entries, err := listDirNamesAt(w.dirFD)

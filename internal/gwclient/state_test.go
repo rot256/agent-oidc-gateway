@@ -804,3 +804,29 @@ func TestPruneRefusesNestedBindMount(t *testing.T) {
 		t.Fatalf("prune touched the bind mount source: %v", err)
 	}
 }
+
+func TestLegacyGitignoreMustBeRegularFile(t *testing.T) {
+	for name, make := range map[string]func(path string) error{
+		"symlink":   func(p string) error { return os.Symlink("/etc/passwd", p) },
+		"directory": func(p string) error { return os.Mkdir(p, 0o700) },
+		"fifo":      func(p string) error { return syscall.Mkfifo(p, 0o600) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "state")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, lockFilename), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := make(filepath.Join(dir, ".gitignore")); err != nil {
+				t.Fatal(err)
+			}
+			ws, err := ResolveForInit(context.Background(), "", makeMapGetenv(map[string]string{EnvDir: dir}))
+			if err == nil {
+				ws.Close()
+				t.Fatalf("partial layout with a %s .gitignore was accepted", name)
+			}
+		})
+	}
+}

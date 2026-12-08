@@ -123,12 +123,12 @@ func runMainWithLookup(
 			invokedAs: invokedAs,
 		})
 	}
-	if len(argv) == 0 {
-		return runArgs(nil, "")
-	}
 	if err := checkGWDirSet(lookupEnv); err != nil {
 		fmt.Fprintf(stderr, "gw: %v\n", err)
 		return exitUsage
+	}
+	if len(argv) == 0 {
+		return runArgs(nil, "")
 	}
 	base := filepath.Base(argv[0])
 	switch {

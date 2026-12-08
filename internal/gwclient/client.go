@@ -71,12 +71,12 @@ const (
 	GatewayStateUnlocked GatewayState = "unlocked"
 )
 
-// ErrGatewayLocked is matched by errors.Is when a failed gateway request is
-// confirmed locked via GET /gw/v1/state.
 // ErrActiveEnrollment reports that gw init found a still-valid enrollment in
 // the state directory.
 var ErrActiveEnrollment = errors.New("workspace already has an active enrollment")
 
+// ErrGatewayLocked is matched by errors.Is when a failed gateway request is
+// confirmed locked via GET /gw/v1/state.
 var ErrGatewayLocked = errors.New("the gateway is locked; an operator must unlock it before agents can use it")
 
 // RemoteAPIError represents a structured JSON error returned by the gateway
