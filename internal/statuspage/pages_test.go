@@ -16,9 +16,12 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
 
@@ -585,4 +588,76 @@ func TestApprovedByShowsName(t *testing.T) {
 	page := httptest.NewRecorder()
 	h.ServeHTTP(page, r)
 	expectPage(t, page, http.StatusOK, []string{`Approved by <bdi title="approver-1">Alice</bdi>`}, nil)
+}
+
+func TestReviewNonAgentWriteDangerousPill(t *testing.T) {
+	run := func(t *testing.T, resolverOpt credservice.ManagerOption, target func(prefix string) string, want, absent []string) {
+		t.Helper()
+		cfg := testStatusConfig()
+		cfg.CredentialGroups["all-github"] = append(cfg.CredentialGroups["all-github"], "github:write acme/*@*")
+		svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), auditlog.New(&bytes.Buffer{}, 50), resolverOpt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer svc.Close()
+
+		identity := newUIIdentity(t, svc)
+		req, err := svc.RequestAccess(t.Context(), credservice.RequestAccessInput{
+			Identity: identity,
+			Pairs:    []credservice.PairInput{{Permission: "github:write", Target: target(identity.BranchPrefix().String())}},
+		})
+		if err != nil {
+			t.Fatalf("RequestAccess: %v", err)
+		}
+		request := renderTestUI(t, svc, nil)
+		page := request(http.MethodGet, "/approve/"+req.RequestID, nil)
+		expectPage(t, page, http.StatusOK, want, absent)
+
+		// Approve and verify the sessions page renders the same warning state.
+		view, err := svc.ApprovePageView(t.Context(), req.RequestID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.ApproveRequest(credservice.WithApprovalTerms(t.Context(), view.Terms), req.RequestID, "approver-1", nil); err != nil {
+			t.Fatal(err)
+		}
+		sessions := request(http.MethodGet, "/", nil)
+		expectPage(t, sessions, http.StatusOK, want, absent)
+	}
+
+	withDefaultMain := credservice.WithGitHubRepoIdentityResolver(func(_ context.Context, slug string) (githubpolicy.RepoIdentity, error) {
+		return githubpolicy.RepoIdentity{ID: githubrepo.ID(slug), DefaultBranch: "main"}, nil
+	})
+	withoutDefault := credservice.WithGitHubRepoResolver(githubrepo.Resolve)
+
+	t.Run("default branch shows Dangerous pill and default branch note", func(t *testing.T) {
+		run(t, withDefaultMain, func(string) string { return "acme/widgets@main" },
+			[]string{`<strong>GitHub write</strong> <span class="pill danger">Dangerous</span>`, `Default branch of this repository.`},
+			nil,
+		)
+	})
+	t.Run("non-default non-agent branch shows Dangerous pill only", func(t *testing.T) {
+		run(t, withDefaultMain, func(string) string { return "acme/widgets@release/v1" },
+			[]string{`<strong>GitHub write</strong> <span class="pill danger">Dangerous</span>`},
+			[]string{`Default branch of this repository.`},
+		)
+	})
+	t.Run("unknown default branch shows Dangerous pill only", func(t *testing.T) {
+		run(t, withoutDefault, func(string) string { return "acme/widgets@main" },
+			[]string{`<strong>GitHub write</strong> <span class="pill danger">Dangerous</span>`},
+			[]string{`Default branch of this repository.`},
+		)
+	})
+	t.Run("own agent prefix branch shows neither pill nor default note", func(t *testing.T) {
+		run(t, withDefaultMain, func(prefix string) string { return "acme/widgets@" + prefix + "work" },
+			[]string{`<strong>GitHub write</strong>`},
+			[]string{`<span class="pill danger">Dangerous</span>`, `Default branch of this repository.`},
+		)
+	})
+	t.Run("repo-wide write shows neither pill nor default note", func(t *testing.T) {
+		run(t, withDefaultMain, func(string) string { return "acme/widgets" },
+			[]string{`<strong>GitHub write</strong>`},
+			[]string{`<span class="pill danger">Dangerous</span>`, `Default branch of this repository.`},
+		)
+	})
 }

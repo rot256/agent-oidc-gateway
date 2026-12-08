@@ -166,6 +166,7 @@ type permissionRow struct {
 	Target               string
 	EscapedTarget        string
 	Dangerous            bool
+	DefaultBranch        bool
 	Unverified           bool
 	RepoID               int64
 	IPRestricted         bool
@@ -299,6 +300,10 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 
 func reviewPermission(pv credservice.ApprovePairView) (permissionRow, bool) {
 	row, ok := newPermissionRow(pv.Pair, pv.RepoFullName, pv.Scope)
+	if pv.OutsideAgentPrefix {
+		row.Dangerous = true
+	}
+	row.DefaultBranch = pv.DefaultBranch
 	row.IPRestricted = pv.AWSIPLocked
 	row.AllowedIPs = strings.Join(pv.AWSSourceIPs, ", ")
 	row.ReportedIP = pv.AWSSourceIP

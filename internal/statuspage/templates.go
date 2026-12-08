@@ -191,6 +191,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 <strong>{{.Action}}</strong>{{if .Raw}} <span class="pill danger">Unsafe</span>{{else if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}
 {{if .Target}}<code class="target"><bdi>{{.Target}}</bdi></code>{{end}}
 {{if .EscapedTarget}}<span class="term">Escaped target <code>{{.EscapedTarget}}</code></span>{{end}}
+{{if .DefaultBranch}}<span class="term danger-text">Default branch of this repository.</span>{{end}}
 {{if .RepoID}}
 <span class="term">Repository ID {{.RepoID}} (verified when requested)</span>
 {{end}}

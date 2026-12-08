@@ -256,6 +256,7 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 	uiAuth := &stubUIAuth{}
 	log := auditlog.New(&bytes.Buffer{}, 50)
 	cfg := testStatusConfig()
+	cfg.CredentialGroups["all-github"] = append(cfg.CredentialGroups["all-github"], "github:write acme/*@*")
 	svc, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), log, credservice.WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatalf("NewUnlocked: %v", err)
