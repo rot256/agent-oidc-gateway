@@ -289,8 +289,10 @@ func TestConfigValidateSourceIPsAndSizeLimits(t *testing.T) {
 		if !strings.Contains(err.Error(), "example-role") {
 			t.Fatalf("%s: error %q missing template name", name, err.Error())
 		}
-		if tmpl.EffectiveSourceIPFromAgent() && !strings.Contains(err.Error(), "source_ip_from_agent: false") {
-			t.Fatalf("%s: error %q missing source_ip_from_agent: false fix hint", name, err.Error())
+		// The source-IP lock adds nothing to session_policy, so the hint must
+		// not suggest disabling it.
+		if strings.Contains(err.Error(), "source_ip_from_agent") {
+			t.Fatalf("%s: session_policy error %q suggests disabling the source-IP lock", name, err.Error())
 		}
 	}
 

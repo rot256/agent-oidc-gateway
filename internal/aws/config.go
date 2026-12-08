@@ -105,8 +105,10 @@ func (c Config) Validate() error {
 				fixHint = "shorten the policy or reduce source_ips"
 			}
 			if n := utf8.RuneCountInString(template.SessionPolicy); n > maxInlinePolicyLength {
-				msg := fmt.Sprintf("aws.templates.%s.session_policy exceeds AWS %d-character inline policy limit; %s", name, maxInlinePolicyLength, fixHint)
-				return cfgval.Check(msg, fmt.Errorf("aws: template %q session_policy length %d exceeds AWS limit of %d characters (%s): %w", name, n, maxInlinePolicyLength, fixHint, ErrInlinePolicySize))
+				// The source-IP lock adds nothing to session_policy itself, so
+				// only shortening it helps.
+				msg := fmt.Sprintf("aws.templates.%s.session_policy exceeds AWS %d-character inline policy limit; shorten the policy", name, maxInlinePolicyLength)
+				return cfgval.Check(msg, fmt.Errorf("aws: template %q session_policy length %d exceeds AWS limit of %d characters (shorten the policy): %w", name, n, maxInlinePolicyLength, ErrInlinePolicySize))
 			}
 			worstTarget := Target{Template: name, Resource: maxResourcePlaceholder(name)}
 			if n := utf8.RuneCountInString(grantPolicy(template, worstTarget, sampleExpiry, worstCaseIPLock(template))); n > maxInlinePolicyLength {

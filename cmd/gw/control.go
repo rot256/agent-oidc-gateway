@@ -390,12 +390,9 @@ func runRequest(ctx context.Context, args []string, opts cliOptions) int {
 	resolvedIP := ""
 	if !useRawJSON {
 		var autoIPIndices []int
-		if flagAutoIP {
-			autoIPIndices = make([]int, len(subInput.Pairs))
-			for i := range subInput.Pairs {
-				autoIPIndices[i] = i
-			}
-		} else if !pf.stringSet["source-ip"] && hasAWSPair(subInput.Pairs) {
+		// --source-ip auto and an omitted --source-ip both fill in the looked-up
+		// address only for AWS pairs whose template is bound to a source IP.
+		if (flagAutoIP || !pf.stringSet["source-ip"]) && hasAWSPair(subInput.Pairs) {
 			caps, capErr := sess.GetCapabilities(ctx)
 			if capErr != nil {
 				printControlAPIError(opts.stderr, "gw request", capErr, false)

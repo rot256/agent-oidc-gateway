@@ -174,13 +174,15 @@ Because `source_ip_from_agent` is now enabled by default:
   operator `source_ips` ceiling, human approval, or `source_ip_from_agent: false`.
 - Agents running `gw request` need HTTPS reachability to `checkip.amazonaws.com`
   (directly or through `HTTPS_PROXY`) or must pass `--source-ip <ip>` explicitly.
+  Older `gw` versions do not look the address up on their own; with them, agents
+  must pass `--source-ip auto` or `--source-ip <ip>` for bound templates.
   Direct HTTP API callers (`POST /gw/v1/requests`, `POST /gw/v1/aws/credentials`,
   and `gw request --json`) must include `source_ip` or receive
   `source_ip_required`.
-- Templates whose `session_policy` or worst-case grant policy (including the IP
-  deny statements) exceeds 2,048 characters fail config load/reload with an
-  error naming the template; shorten the policy or set
-  `source_ip_from_agent: false`.
+- Templates whose `session_policy` exceeds 2,048 characters fail config
+  load/reload with an error naming the template; shorten the policy. A
+  worst-case grant policy that exceeds the limit only because of the IP deny
+  statements can also be fixed by setting `source_ip_from_agent: false`.
 
 Changing `source_ips` (other than purely reordering the same canonical CIDR
 set) or toggling `source_ip_from_agent` between enabled and disabled on a

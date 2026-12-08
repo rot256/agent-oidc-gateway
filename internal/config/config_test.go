@@ -1203,13 +1203,13 @@ func TestAWSSourceIPsStrictYAMLAndReloadValidation(t *testing.T) {
 	bigYAML := []byte(base + "\naws:\n  region: us-east-1\n  templates:\n    oversized-role:\n      role_arn: arn:aws:iam::123456789012:role/oversized\n      session_policy: '" + bigPolicy + "'\n")
 	if _, err := ParseStrict(bigYAML); err == nil {
 		t.Fatal("ParseStrict accepted oversized default-bound AWS template")
-	} else if !strings.Contains(err.Error(), "oversized-role") || !strings.Contains(err.Error(), "source_ip_from_agent: false") {
+	} else if !strings.Contains(err.Error(), "oversized-role") || !strings.Contains(err.Error(), "shorten the policy") {
 		t.Fatalf("ParseStrict oversized error = %q, want template name and fix", err.Error())
 	}
 	encBig := encryptSOPSFixture(t, bigYAML, [][]string{{recipient.recipient}}, 0)
 	if _, _, err := retained.Reload(encBig, opts); err == nil {
 		t.Fatal("Reload accepted oversized default-bound AWS template")
-	} else if !strings.Contains(err.Error(), "oversized-role") || !strings.Contains(err.Error(), "source_ip_from_agent: false") {
+	} else if !strings.Contains(err.Error(), "oversized-role") || !strings.Contains(err.Error(), "shorten the policy") {
 		t.Fatalf("Reload oversized error = %q, want template name and fix", err.Error())
 	}
 
