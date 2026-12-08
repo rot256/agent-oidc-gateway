@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/gitgw/gitpolicy"
@@ -649,6 +650,36 @@ func (h *Handler) authorizeExec(ctx context.Context, sessionID string, pair gran
 	return h.auth.AuthorizeSession(ctx, sessionID, pair)
 }
 
+func (h *Handler) hasRepoRead(ctx context.Context, sessionID, owner, repo string, repoID int64) bool {
+	readPair := grants.Pair{
+		Permission: "github:read",
+		Target: grants.Target{
+			Kind:  grants.TargetRepo,
+			Owner: strings.ToLower(owner),
+			Repo:  strings.ToLower(repo),
+		},
+	}
+	res, err := h.auth.AuthorizeSession(credservice.WithoutGrantActivity(ctx), sessionID, readPair)
+	return err == nil && res != nil && res.RepoID == repoID
+}
+
+// receiveHideRefsArgs restricts git-receive-pack ref and .have advertisement to
+// the verified default branch and the caller's own agent/<name>/ prefix when
+// the session lacks repo-wide github:read. Referencing an object from a hidden
+// ref in a push pack or thin delta requires already knowing its object ID (and,
+// for thin-pack delta bases, its exact uncompressed size), which hiding those
+// refs prevents.
+func receiveHideRefsArgs(head defaultHead, prefix agentpki.BranchPrefix) []string {
+	args := []string{"-c", "receive.hideRefs=refs/"}
+	if head.ref != "" && ValidHeadsRef(head.ref) {
+		args = append(args, "-c", "receive.hideRefs=!"+head.ref)
+	}
+	if p := prefix.RefsPrefix(); p != "" {
+		args = append(args, "-c", "receive.hideRefs=!"+p)
+	}
+	return args
+}
+
 func (h *Handler) watchAuthorization(
 	ctx context.Context,
 	done <-chan struct{},
@@ -985,8 +1016,11 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 
 	args := append(h.baseGitArgs(true),
 		"-c", fmt.Sprintf("receive.maxInputSize=%d", maxPackSize),
-		"receive-pack", mp,
 	)
+	if !h.hasRepoRead(ctx, req.SessionID, parsed.Owner, parsed.Repo, auth.RepoID) {
+		args = append(args, receiveHideRefsArgs(head, auth.BranchPrefix)...)
+	}
+	args = append(args, "receive-pack", mp)
 	extraEnv := []string{
 		envGitHelper + "=" + helperPreReceive,
 		envHookSock + "=" + sockPath,
