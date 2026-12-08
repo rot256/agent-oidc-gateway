@@ -1161,3 +1161,36 @@ func TestAWSSourceIPsStrictYAMLAndReloadValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestDenyGitHubDirDefault(t *testing.T) {
+	ghKey, _ := testSSHPrivateKeyPEM(t)
+	signKey, _ := testSSHPrivateKeyPEM(t)
+	base := string(sampleConfigYAML(t, ghKey, signKey))
+	const oldBlock = "  push:\n    force_own_prefix: false\n    deny_github_dir: true\n"
+	if !strings.Contains(base, oldBlock) {
+		t.Fatalf("sample config missing expected push block")
+	}
+
+	for _, tc := range []struct {
+		name    string
+		replace string
+		want    bool
+	}{
+		{name: "omitted push block defaults true", replace: "", want: true},
+		{name: "empty push block defaults true", replace: "  push: {}\n", want: true},
+		{name: "omitted field defaults true", replace: "  push:\n    force_own_prefix: true\n", want: true},
+		{name: "explicit true", replace: "  push:\n    deny_github_dir: true\n", want: true},
+		{name: "explicit false", replace: "  push:\n    deny_github_dir: false\n", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := []byte(strings.Replace(base, oldBlock, tc.replace, 1))
+			cfg, err := ParseStrict(raw)
+			if err != nil {
+				t.Fatalf("ParseStrict: %v", err)
+			}
+			if got := cfg.GitHub.Push.EffectiveDenyGitHubDir(); got != tc.want {
+				t.Fatalf("EffectiveDenyGitHubDir() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

@@ -17,12 +17,13 @@ import (
 // a protected path without introducing any commits.
 func (h *Handler) protectedPushPath(ctx context.Context, mirror, repo, base, tip string, forced bool, env []string) (string, error) {
 	prefixes := h.repos[repo].ProtectedPaths
-	if len(prefixes) == 0 && !h.push.DenyGitHubDir {
+	denyGitHubDir := h.push.EffectiveDenyGitHubDir()
+	if len(prefixes) == 0 && !denyGitHubDir {
 		return "", nil
 	}
 
 	matches := func(path string) bool {
-		if h.push.DenyGitHubDir {
+		if denyGitHubDir {
 			first, _, _ := strings.Cut(path, "/")
 			if strings.EqualFold(first, ".github") {
 				return true

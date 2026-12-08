@@ -21,7 +21,6 @@ func TestProtectedPushPath(t *testing.T) {
 		repos: map[string]githubpolicy.RepoPolicy{
 			"acme/widgets": {ProtectedPaths: []string{"secrets/", "policy.yml"}},
 		},
-		push: githubpolicy.PushPolicy{DenyGitHubDir: true},
 	}
 
 	for _, tc := range []struct {
@@ -123,6 +122,64 @@ func TestProtectedPushPath(t *testing.T) {
 			got, err := h.protectedPushPath(t.Context(), dir, "acme/widgets", base, git("rev-parse", "HEAD"), tc.forced, nil)
 			if err != nil || got != tc.want {
 				t.Fatalf("protected path = %q, err = %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestDenyGitHubDirDefaultAndOverride(t *testing.T) {
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	boolPtr := func(v bool) *bool { return &v }
+	for _, tc := range []struct {
+		name string
+		push githubpolicy.PushPolicy
+		want string
+	}{
+		{name: "default denies .github", push: githubpolicy.PushPolicy{}, want: ".github/workflows/ci.yml"},
+		{name: "explicit true denies .github", push: githubpolicy.PushPolicy{DenyGitHubDir: boolPtr(true)}, want: ".github/workflows/ci.yml"},
+		{name: "explicit false allows .github", push: githubpolicy.PushPolicy{DenyGitHubDir: boolPtr(false)}, want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &Handler{
+				gitBin:     gitBin,
+				gitPathEnv: filepath.Dir(gitBin) + ":/usr/bin:/bin",
+				push:       tc.push,
+			}
+			dir := t.TempDir()
+			git := func(args ...string) string {
+				t.Helper()
+				out, err := h.runGitCombined(t.Context(), append([]string{"-C", dir}, args...), nil)
+				if err != nil {
+					t.Fatalf("git %v: %v\n%s", args, err, out)
+				}
+				return strings.TrimSpace(string(out))
+			}
+			git("init", "-b", "main")
+			git("config", "user.name", "Test")
+			git("config", "user.email", "test@example.com")
+			if err := os.WriteFile(filepath.Join(dir, "open.txt"), []byte("ok"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			git("add", "open.txt")
+			git("commit", "-m", "root")
+			base := git("rev-parse", "HEAD")
+
+			wfPath := filepath.Join(dir, ".github", "workflows", "ci.yml")
+			if err := os.MkdirAll(filepath.Dir(wfPath), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(wfPath, []byte("on: push\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			git("add", ".github/workflows/ci.yml")
+			git("commit", "-m", "add workflow")
+
+			got, err := h.protectedPushPath(t.Context(), dir, "acme/widgets", base, git("rev-parse", "HEAD"), false, nil)
+			if err != nil || got != tc.want {
+				t.Fatalf("protectedPushPath = (%q, %v), want (%q, nil)", got, err, tc.want)
 			}
 		})
 	}

@@ -495,9 +495,6 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 			Repos: map[string]githubpolicy.RepoPolicy{
 				scenarioRepoSlug: {AllowedBases: []string{"main"}},
 			},
-			Push: githubpolicy.PushPolicy{
-				DenyGitHubDir: true,
-			},
 		},
 		CredentialGroups: map[string][]string{
 			"scenario-auto": {"github:read", "github:write", "github:pr", "github:merge", "sign:commit"},

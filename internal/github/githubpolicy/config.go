@@ -47,8 +47,14 @@ type RepoPolicy struct {
 
 // PushPolicy holds global git push enforcement flags (§6.3).
 type PushPolicy struct {
-	ForceOwnPrefix bool `yaml:"force_own_prefix"`
-	DenyGitHubDir  bool `yaml:"deny_github_dir"`
+	ForceOwnPrefix bool  `yaml:"force_own_prefix"`
+	DenyGitHubDir  *bool `yaml:"deny_github_dir,omitempty"`
+}
+
+// EffectiveDenyGitHubDir reports whether changes to the root .github path are
+// rejected. It defaults to true unless explicitly set to false.
+func (p PushPolicy) EffectiveDenyGitHubDir() bool {
+	return p.DenyGitHubDir == nil || *p.DenyGitHubDir
 }
 
 // ValidateCommitIdentity checks that the identity can appear in a commit the
