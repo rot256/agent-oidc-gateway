@@ -339,21 +339,52 @@ func (h *Handler) ensureAndRefreshMirrorLocked(ctx context.Context, repoID int64
 }
 
 func (h *Handler) snapshotMirrorRefs(ctx context.Context, mirrorPath string) (map[string]string, error) {
+	cmdCtx, cancelCmd := context.WithCancel(ctx)
+	defer cancelCmd()
+
 	args := append(h.baseGitArgs(false), "-C", mirrorPath, "for-each-ref", "--format=%(objectname) %(refname)")
-	out, err := h.runGitStdout(ctx, args, nil)
+	cmd := exec.Command(h.gitBin, args...)
+	cmd.Env = h.cleanGitEnv()
+	stderr := newTailBuffer(h.diagLimit())
+	cmd.Stderr = stderr
+	outPipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, fmt.Errorf("list mirror refs: %w", err)
 	}
+	proc, err := startGitProcess(cmdCtx, cmd, h.lockFile())
+	if err != nil {
+		return nil, fmt.Errorf("list mirror refs: %w", err)
+	}
+
+	byteLimit := h.refSnapshotByteLimit()
+	recordLimit := h.refSnapshotRecordLimit()
 	refs := make(map[string]string)
-	sc := bufio.NewScanner(bytes.NewReader(out))
+	sc := bufio.NewScanner(newByteLimitReader(outPipe, byteLimit))
+	sc.Buffer(make([]byte, 0, 4096), maxRefSnapshotLineBytes)
 	for sc.Scan() {
 		oid, ref, ok := strings.Cut(sc.Text(), " ")
 		if !ok || !isHexOID(oid) || ref == "" {
 			continue
 		}
+		if _, exists := refs[ref]; !exists && len(refs) >= recordLimit {
+			cancelCmd()
+			_ = proc.Wait()
+			return nil, fmt.Errorf("list mirror refs: exceeded %d ref limit", recordLimit)
+		}
 		refs[ref] = oid
 	}
-	return refs, sc.Err()
+	if err := sc.Err(); err != nil {
+		cancelCmd()
+		_ = proc.Wait()
+		if errors.Is(err, errOutputLimitExceeded) {
+			return nil, fmt.Errorf("list mirror refs: output exceeded %d-byte limit", byteLimit)
+		}
+		return nil, fmt.Errorf("list mirror refs: %w", err)
+	}
+	if err := proc.Wait(); err != nil {
+		return nil, fmt.Errorf("list mirror refs: %w (%s)", err, strings.TrimSpace(stderr.String()))
+	}
+	return refs, nil
 }
 
 func (h *Handler) objectType(ctx context.Context, mirrorPath, oid string) (string, error) {
@@ -474,10 +505,10 @@ func (h *Handler) refreshDirFromUpstream(ctx context.Context, mirrorPath, owner,
 
 	// 1. Discover upstream default branch symref (HEAD).
 	var head defaultHead
-	err := h.withUpstreamSSH(ctx, expectedCmd, func(sockPath, token string) error {
+	err := h.withUpstreamSSHLimited(ctx, expectedCmd, int64(h.refSnapshotByteLimit()), func(sockPath, token string) error {
 		args := append(h.baseGitArgs(false), "ls-remote", "--symref", upstreamURL, "HEAD")
 		env := h.upstreamSSHEnv(sockPath, token)
-		out, err := h.runGitStdout(ctx, args, env)
+		out, err := h.runGitStdoutLimited(ctx, h.lsRemoteStdoutLimit(), args, env)
 		if err != nil {
 			return err
 		}
@@ -564,9 +595,9 @@ func (h *Handler) lockFile() *os.File {
 func (h *Handler) runGitCombined(ctx context.Context, args []string, extraEnv []string) ([]byte, error) {
 	cmd := exec.Command(h.gitBin, args...)
 	cmd.Env = h.cleanGitEnv(extraEnv...)
-	var buf bytes.Buffer
-	cmd.Stdout = &buf
-	cmd.Stderr = &buf
+	buf := newTailBuffer(h.diagLimit())
+	cmd.Stdout = buf
+	cmd.Stderr = buf
 	proc, err := startGitProcess(ctx, cmd, h.lockFile())
 	if err != nil {
 		return nil, err
@@ -576,17 +607,32 @@ func (h *Handler) runGitCombined(ctx context.Context, args []string, extraEnv []
 }
 
 func (h *Handler) runGitStdout(ctx context.Context, args []string, extraEnv []string) ([]byte, error) {
+	return h.runGitStdoutLimited(ctx, maxSmallGitStdoutBytes, args, extraEnv)
+}
+
+func (h *Handler) runGitStdoutLimited(ctx context.Context, maxStdoutBytes int, args []string, extraEnv []string) ([]byte, error) {
+	cmdCtx, cancelCmd := context.WithCancel(ctx)
+	defer cancelCmd()
+
 	cmd := exec.Command(h.gitBin, args...)
 	cmd.Env = h.cleanGitEnv(extraEnv...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	proc, err := startGitProcess(ctx, cmd, h.lockFile())
+	stdout := &limitCancelWriter{
+		limit:  maxStdoutBytes,
+		cancel: cancelCmd,
+	}
+	stderr := newTailBuffer(h.diagLimit())
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	proc, err := startGitProcess(cmdCtx, cmd, h.lockFile())
 	if err != nil {
 		return nil, err
 	}
-	if err := proc.Wait(); err != nil {
-		return nil, fmt.Errorf("%w (%s)", err, strings.TrimSpace(stderr.String()))
+	waitErr := proc.Wait()
+	if stdout.Exceeded() {
+		return nil, fmt.Errorf("%w: stdout exceeded %d bytes", errOutputLimitExceeded, maxStdoutBytes)
+	}
+	if waitErr != nil {
+		return nil, fmt.Errorf("%w (%s)", waitErr, strings.TrimSpace(stderr.String()))
 	}
 	return stdout.Bytes(), nil
 }

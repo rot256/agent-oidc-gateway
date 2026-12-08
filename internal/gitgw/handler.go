@@ -76,6 +76,11 @@ type Handler struct {
 	opTimeout       time.Duration
 	recheckInterval time.Duration
 
+	maxDiagBytes          int
+	maxLSRemoteBytes      int
+	maxRefSnapshotBytes   int
+	maxRefSnapshotRecords int
+
 	ownerSigner  ssh.Signer
 	upstreamAddr string
 	upstreamUser string

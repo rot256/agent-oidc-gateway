@@ -250,6 +250,10 @@ func randomHex(nBytes int) (string, error) {
 // exactly one upstream SSH exec of expectedCmd using the gateway's in-memory
 // owner SSH key. The key never leaves the gateway process (§6.4).
 func (h *Handler) withUpstreamSSH(ctx context.Context, expectedCmd string, fn func(sockPath, token string) error) error {
+	return h.withUpstreamSSHLimited(ctx, expectedCmd, 0, fn)
+}
+
+func (h *Handler) withUpstreamSSHLimited(ctx context.Context, expectedCmd string, maxStdoutBytes int64, fn func(sockPath, token string) error) error {
 	token, err := randomHex(32)
 	if err != nil {
 		return fmt.Errorf("generate upstream op token: %w", err)
@@ -277,7 +281,11 @@ func (h *Handler) withUpstreamSSH(ctx context.Context, expectedCmd string, fn fu
 		_ = os.Remove(sockPath)
 	}()
 
-	var wg sync.WaitGroup
+	var (
+		wg            sync.WaitGroup
+		exceededMu    sync.Mutex
+		limitExceeded bool
+	)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -290,17 +298,27 @@ func (h *Handler) withUpstreamSSH(ctx context.Context, expectedCmd string, fn fu
 			return
 		}
 		defer conn.Close()
-		h.serveUpstreamShimConn(opCtx, conn, token, expectedCmd)
+		if h.serveUpstreamShimConn(opCtx, conn, token, expectedCmd, maxStdoutBytes) {
+			exceededMu.Lock()
+			limitExceeded = true
+			exceededMu.Unlock()
+		}
 	}()
 
 	fnErr := fn(sockPath, token)
 	cancelOp()
 	_ = ln.Close()
 	wg.Wait()
+	exceededMu.Lock()
+	exceeded := limitExceeded
+	exceededMu.Unlock()
+	if exceeded {
+		return fmt.Errorf("%w: upstream stream exceeded %d bytes", errOutputLimitExceeded, maxStdoutBytes)
+	}
 	return fnErr
 }
 
-func (h *Handler) serveUpstreamShimConn(ctx context.Context, conn net.Conn, expectedToken, expectedCmd string) {
+func (h *Handler) serveUpstreamShimConn(ctx context.Context, conn net.Conn, expectedToken, expectedCmd string, maxStdoutBytes int64) (stdoutExceeded bool) {
 	stopConn := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stopConn()
 
@@ -407,6 +425,7 @@ func (h *Handler) serveUpstreamShimConn(ctx context.Context, conn net.Conn, expe
 		streamFail     bool
 		stdoutCleanEOF bool
 		stderrCleanEOF bool
+		limitExceeded  bool
 		stoppingStdin  atomic.Bool
 	)
 	noteStreamFailure := func() {
@@ -464,9 +483,21 @@ func (h *Handler) serveUpstreamShimConn(ctx context.Context, conn net.Conn, expe
 	go func() {
 		defer outWG.Done()
 		buf := make([]byte, 32*1024)
+		var total int64
 		for {
 			n, err := upCh.Read(buf)
 			if n > 0 {
+				total += int64(n)
+				if maxStdoutBytes > 0 && total > maxStdoutBytes {
+					streamMu.Lock()
+					streamFail = true
+					limitExceeded = true
+					streamMu.Unlock()
+					rawConn.markClosing()
+					_ = upCh.Close()
+					_ = client.Close()
+					return
+				}
 				if werr := sendFrame(frameStdout, buf[:n]); werr != nil {
 					noteStreamFailure()
 					return
@@ -584,6 +615,7 @@ func (h *Handler) serveUpstreamShimConn(ctx context.Context, conn net.Conn, expe
 	streamMu.Lock()
 	cleanOutputs := stdoutCleanEOF && stderrCleanEOF
 	failed := streamFail
+	exceeded := limitExceeded
 	streamMu.Unlock()
 	exitMu.Lock()
 	code := exitStatus
@@ -592,11 +624,16 @@ func (h *Handler) serveUpstreamShimConn(ctx context.Context, conn net.Conn, expe
 	}
 	exitMu.Unlock()
 
-	sendExit(code, "")
+	errMsg := ""
+	if exceeded {
+		errMsg = "gateway: upstream response exceeded size limit\n"
+	}
+	sendExit(code, errMsg)
 	rawConn.markClosing()
 	_ = upCh.Close()
 	_ = client.Close()
 	_ = conn.Close()
+	return exceeded
 }
 
 func writeFrame(w io.Writer, typ byte, payload []byte) error {

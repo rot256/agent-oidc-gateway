@@ -58,6 +58,8 @@ func (h *Handler) firstProtectedPath(ctx context.Context, args, env []string, ma
 	defer cancel()
 	cmd := exec.Command(h.gitBin, args...)
 	cmd.Env = h.cleanGitEnv(env...)
+	stderr := newTailBuffer(h.diagLimit())
+	cmd.Stderr = stderr
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return "", err
@@ -88,5 +90,8 @@ func (h *Handler) firstProtectedPath(ctx context.Context, args, env []string, ma
 		_ = proc.Wait()
 		return "", err
 	}
-	return "", proc.Wait()
+	if err := proc.Wait(); err != nil {
+		return "", fmt.Errorf("%w (%s)", err, strings.TrimSpace(stderr.String()))
+	}
+	return "", nil
 }
