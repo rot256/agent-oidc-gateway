@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
@@ -35,7 +36,9 @@ import (
 	"github.com/getsops/sops/v3/keyservice"
 	sopsyaml "github.com/getsops/sops/v3/stores/yaml"
 	"github.com/rot256/age-plugin-sym/sym"
+	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
+	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"golang.org/x/crypto/ssh"
 
@@ -260,7 +263,7 @@ signing:
 
 func encryptGatewayFixture(t *testing.T, plainYAML []byte, groups [][]string, threshold int, symPass map[string]string, encryptedFields ...string) []byte {
 	t.Helper()
-	fields := "^(client_secret|token|ssh_key|value|ca_key|ca_cert)$"
+	fields := "^(client_secret|token|ssh_key|value|ca_key)$"
 	if len(encryptedFields) > 0 {
 		fields = encryptedFields[0]
 	}
@@ -949,5 +952,304 @@ func TestGatewayShutdownReturnsAuditDeliveryError(t *testing.T) {
 	}
 	if !strings.Contains(shutdownErr.Error(), "stderr broken") {
 		t.Fatalf("gw.shutdown error = %q, want stderr broken", shutdownErr.Error())
+	}
+}
+
+func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
+	idpSrv := newTestOIDCDiscoveryServer(t, []string{"S256"})
+	const pass = "locked-mtls-passphrase"
+	symPass := map[string]string{testSymRecipient: pass}
+
+	var plainCopy []byte
+	encYAML, srvCAPEM := makeGatewayFixture(t, idpSrv.URL, [][]string{{testSymRecipient}}, 0, symPass, func(plain []byte) []byte {
+		plainCopy = append([]byte(nil), plain...)
+		return plain
+	})
+
+	// 1. Locked startup MUST fail clearly when agent_identity.ca_cert is encrypted or missing.
+	encWithEncryptedCA := encryptGatewayFixture(t, plainCopy, [][]string{{testSymRecipient}}, 0, symPass, "^(client_secret|token|ssh_key|value|ca_key|ca_cert)$")
+	if gw, err := startGateway(gatewayOptions{
+		rawYAML:           encWithEncryptedCA,
+		allowedTypes:      []string{"age"},
+		allowedRecipients: []string{testSymRecipient},
+		oidcHTTPClient:    idpSrv.Client(),
+		log:               auditlog.New(&bytes.Buffer{}, 50),
+	}); err == nil {
+		_ = gw.shutdown(context.Background())
+		t.Fatal("locked startup succeeded with encrypted agent_identity.ca_cert")
+	} else if !errors.Is(err, config.ErrBootstrapCACertEncrypted) || !strings.Contains(err.Error(), "# gateway-bootstrap") {
+		t.Fatalf("locked startup with encrypted ca_cert = %v, want ErrBootstrapCACertEncrypted with # gateway-bootstrap guidance", err)
+	}
+
+	withoutAI := plainCopy[:bytes.Index(plainCopy, []byte("\nagent_identity:"))]
+	encMissingCA := encryptGatewayFixture(t, withoutAI, [][]string{{testSymRecipient}}, 0, symPass)
+	if gw, err := startGateway(gatewayOptions{
+		rawYAML:           encMissingCA,
+		allowedTypes:      []string{"age"},
+		allowedRecipients: []string{testSymRecipient},
+		oidcHTTPClient:    idpSrv.Client(),
+		log:               auditlog.New(&bytes.Buffer{}, 50),
+	}); err == nil {
+		_ = gw.shutdown(context.Background())
+		t.Fatal("locked startup succeeded without agent_identity.ca_cert")
+	} else if !errors.Is(err, config.ErrBootstrapCACertMissing) || !strings.Contains(err.Error(), "# gateway-bootstrap") {
+		t.Fatalf("locked startup without ca_cert = %v, want ErrBootstrapCACertMissing with # gateway-bootstrap guidance", err)
+	}
+
+	// 2. Start locked with cleartext agent_identity.ca_cert.
+	gw, err := startGateway(gatewayOptions{
+		rawYAML:           encYAML,
+		allowedTypes:      []string{"age"},
+		allowedRecipients: []string{testSymRecipient},
+		oidcHTTPClient:    idpSrv.Client(),
+		log:               auditlog.New(&bytes.Buffer{}, 200),
+	})
+	if err != nil {
+		t.Fatalf("startGateway locked failed: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = gw.shutdown(ctx)
+	}()
+	if !gw.svc.IsLocked() {
+		t.Fatal("expected gateway to start locked")
+	}
+
+	// Parse the test CA from plaintext to issue a valid leaf, a bad-profile leaf (with DNS SAN),
+	// and a leaf from an untrusted CA.
+	parsedPlain, err := config.ParseStrict(plainCopy)
+	if err != nil {
+		t.Fatalf("ParseStrict fixture: %v", err)
+	}
+	clientCA, err := parsedPlain.AgentIdentity.ValidateAndParseCA()
+	if err != nil {
+		t.Fatalf("ValidateAndParseCA: %v", err)
+	}
+	now := time.Now().UTC()
+
+	validKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+	validPEM, validCert, err := agentpki.IssueLeaf(clientCA, agentpki.LeafParams{
+		Name: "locked-agent-00000001", PublicKey: validKey.PublicKey(),
+		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(24 * time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	validBlock, _ := pem.Decode(validPEM)
+	validTLSCert := tls.Certificate{Certificate: [][]byte{validBlock.Bytes}, PrivateKey: validKey, Leaf: validCert}
+
+	// Leaf signed by the trusted CA but violating the SAN-less leaf profile.
+	sanKey, _ := mldsa.GenerateKey(mldsa.MLDSA65())
+	sanTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(777),
+		Subject:      pkix.Name{CommonName: "san-agent-00000001"},
+		NotBefore:    now.Add(-time.Minute),
+		NotAfter:     now.Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		DNSNames:     []string{"forbidden.example.internal"},
+	}
+	sanDER, err := x509.CreateCertificate(rand.Reader, sanTmpl, clientCA.Cert, sanKey.PublicKey(), clientCA.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sanTLSCert := tls.Certificate{Certificate: [][]byte{sanDER}, PrivateKey: sanKey}
+
+	otherCA, err := agentpki.GenerateCA("untrusted CA", now.Add(-time.Hour), 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherKey, _ := mldsa.GenerateKey(mldsa.MLDSA65())
+	otherPEM, _, err := agentpki.IssueLeaf(otherCA, agentpki.LeafParams{
+		Name: "other-00000001", PublicKey: otherKey.PublicKey(),
+		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(24 * time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherBlock, _ := pem.Decode(otherPEM)
+	otherTLSCert := tls.Certificate{Certificate: [][]byte{otherBlock.Bytes}, PrivateKey: otherKey}
+
+	newMTLSClient := func(cc tls.Certificate, forceSend bool) *http.Client {
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(srvCAPEM) {
+			t.Fatal("failed to parse server CA PEM")
+		}
+		cfg := tlsutil.GatewayClientConfig("gateway.internal", pool)
+		if forceSend {
+			certCopy := cc
+			cfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+				return &certCopy, nil
+			}
+		} else {
+			cfg.Certificates = []tls.Certificate{cc}
+		}
+		return &http.Client{
+			Timeout:   5 * time.Second,
+			Transport: &http.Transport{TLSClientConfig: cfg},
+		}
+	}
+
+	allRoutes := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPost, enroll.RouteEnroll, `{}`},
+		{http.MethodPost, enroll.RouteEnrollCheck, `{}`},
+		{http.MethodPost, enroll.RouteRenew, `{}`},
+		{http.MethodGet, "/gw/v1/capabilities", ""},
+		{http.MethodGet, "/gw/v1/docs/overview", ""},
+		{http.MethodGet, "/gw/v1/requests", ""},
+		{http.MethodPost, "/gw/v1/requests", `{}`},
+		{http.MethodGet, "/gw/v1/requests/req_00000000000000000000000000000000", ""},
+		{http.MethodPost, "/gw/v1/release", `{}`},
+		{http.MethodPost, "/gw/v1/raw/redeem", `{}`},
+		{http.MethodPost, "/gw/v1/tokenize", `{}`},
+		{http.MethodDelete, "/gw/v1/tokenize", ""},
+		{http.MethodDelete, "/gw/v1/tokenize/ref_00000000000000000000000000000000", ""},
+		{http.MethodPost, "/gw/v1/bearers", `{}`},
+		{http.MethodGet, "/gw/v1/bearers/br_00000000000000000000000000000000", ""},
+		{http.MethodDelete, "/gw/v1/bearers/br_00000000000000000000000000000000", ""},
+		{http.MethodPost, "/gw/v1/aws/credentials", `{}`},
+		{http.MethodPost, "/gw/v1/ssh/cert", `{}`},
+		{http.MethodPost, "/gw/v1/github/pr-list", `{}`},
+		{http.MethodPost, "/gw/v1/github/repo-view", `{}`},
+		{http.MethodGet, "/fwd/https/api.example.com/v1/test", ""},
+		{http.MethodGet, "/hcloud/staging/v1/servers", ""},
+		{http.MethodGet, "/hetzner/staging/v1/storage_boxes", ""},
+	}
+
+	assertAllLocked := func(stage string, cli *http.Client) {
+		t.Helper()
+		for _, tc := range allRoutes {
+			var body io.Reader
+			if tc.body != "" {
+				body = strings.NewReader(tc.body)
+			}
+			req, err := http.NewRequest(tc.method, "https://"+gw.agentAddr+tc.path, body)
+			if err != nil {
+				t.Fatalf("%s build %s %s: %v", stage, tc.method, tc.path, err)
+			}
+			resp, err := cli.Do(req)
+			if err != nil {
+				t.Fatalf("%s %s %s failed: %v", stage, tc.method, tc.path, err)
+			}
+			raw, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusServiceUnavailable {
+				t.Fatalf("%s %s %s = HTTP %d body=%q, want 503", stage, tc.method, tc.path, resp.StatusCode, string(raw))
+			}
+			var env struct {
+				Error struct {
+					Code string `json:"code"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(raw, &env); err != nil || env.Error.Code != "locked" {
+				t.Fatalf("%s %s %s body=%q, want JSON error.code=locked (err=%v)", stage, tc.method, tc.path, string(raw), err)
+			}
+		}
+	}
+
+	validCli := newMTLSClient(validTLSCert, false)
+	defer validCli.CloseIdleConnections()
+	assertAllLocked("locked-startup", validCli)
+
+	// /gw/v1/state was removed and returns 404.
+	stateResp, err := validCli.Get("https://" + gw.agentAddr + "/gw/v1/state")
+	if err != nil {
+		t.Fatalf("GET /gw/v1/state: %v", err)
+	}
+	_ = stateResp.Body.Close()
+	if stateResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET /gw/v1/state = %d, want 404", stateResp.StatusCode)
+	}
+
+	// Untrusted CA cert and bad-profile cert are still rejected at the TLS handshake while locked.
+	for name, badCert := range map[string]tls.Certificate{
+		"untrusted-ca": otherTLSCert,
+		"bad-profile":  sanTLSCert,
+	} {
+		badCli := newMTLSClient(badCert, true)
+		if resp, err := badCli.Get("https://" + gw.agentAddr + "/gw/v1/capabilities"); err == nil {
+			_ = resp.Body.Close()
+			badCli.CloseIdleConnections()
+			t.Fatalf("%s cert completed TLS handshake while locked", name)
+		}
+		badCli.CloseIdleConnections()
+	}
+
+	// Unauthenticated client (no client cert) gets 401 on mTLS routes even while locked.
+	unauthCli := newAgentHTTPClient(t, srvCAPEM)
+	defer unauthCli.CloseIdleConnections()
+	if resp, err := unauthCli.Get("https://" + gw.agentAddr + "/gw/v1/capabilities"); err != nil {
+		t.Fatalf("unauthenticated GET capabilities while locked: %v", err)
+	} else {
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("unauthenticated GET capabilities while locked = %d, want 401", resp.StatusCode)
+		}
+	}
+
+	// 3. Unlock -> normal enrollment and capabilities work.
+	if err := gw.svc.Unlock(context.Background(), config.UnlockInput{Passphrase: pass}); err != nil {
+		t.Fatalf("Unlock: %v", err)
+	}
+	anonCli := newAgentHTTPClient(t, srvCAPEM)
+	defer anonCli.CloseIdleConnections()
+	eKey, _ := mldsa.GenerateKey(mldsa.MLDSA65())
+	csrPEM, _ := agentpki.CreateCSR(eKey)
+	enrollReqBody, _ := json.Marshal(enroll.EnrollRequest{Origin: "https://gateway.internal", Slug: "unlocked", CSR: string(csrPEM)})
+	enrollReq, _ := http.NewRequest(http.MethodPost, "https://"+gw.agentAddr+enroll.RouteEnroll, bytes.NewReader(enrollReqBody))
+	enrollReq.Header.Set("Authorization", "Bearer "+testBootstrapToken)
+	enrollResp, err := anonCli.Do(enrollReq)
+	if err != nil {
+		t.Fatalf("unlocked enroll: %v", err)
+	}
+	enrollRaw, _ := io.ReadAll(enrollResp.Body)
+	_ = enrollResp.Body.Close()
+	if enrollResp.StatusCode != http.StatusOK {
+		t.Fatalf("unlocked enroll = %d %s", enrollResp.StatusCode, string(enrollRaw))
+	}
+	var er enroll.EnrollResponse
+	if err := json.Unmarshal(enrollRaw, &er); err != nil {
+		t.Fatal(err)
+	}
+	leafBlock, _ := pem.Decode([]byte(er.Certificate))
+	enrolledCli := newMTLSClient(tls.Certificate{Certificate: [][]byte{leafBlock.Bytes}, PrivateKey: eKey}, false)
+	defer enrolledCli.CloseIdleConnections()
+
+	capsResp, err := enrolledCli.Get("https://" + gw.agentAddr + "/gw/v1/capabilities")
+	if err != nil {
+		t.Fatalf("unlocked capabilities: %v", err)
+	}
+	_ = capsResp.Body.Close()
+	if capsResp.StatusCode != http.StatusOK {
+		t.Fatalf("unlocked capabilities = %d, want 200", capsResp.StatusCode)
+	}
+
+	// 4. Re-lock enrollment via a fenced namespace write on reload: fresh mTLS
+	// handshakes with the enrolled cert still complete and every route answers 503 locked,
+	// while untrusted certs are still rejected in the TLS handshake.
+	nsDir := parsedPlain.AgentIdentity.NameStateDir
+	if err := os.WriteFile(filepath.Join(nsDir, namestore.FencedFilename), []byte("dirty\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	withCutoff := strings.Replace(string(plainCopy), "  test-agent:\n", "  test-agent:\n    identities_not_before: "+now.Add(time.Hour).Format(time.RFC3339)+"\n", 1)
+	if err := gw.svc.Reload(encryptGatewayFixture(t, []byte(withCutoff), [][]string{{testSymRecipient}}, 0, symPass)); !errors.Is(err, namestore.ErrFenced) {
+		t.Fatalf("expected fenced reload to fail with ErrFenced, got: %v", err)
+	}
+	enrolledCli.CloseIdleConnections()
+	assertAllLocked("relocked", enrolledCli)
+
+	badCli := newMTLSClient(otherTLSCert, true)
+	defer badCli.CloseIdleConnections()
+	if resp, err := badCli.Get("https://" + gw.agentAddr + "/gw/v1/capabilities"); err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("untrusted cert completed TLS handshake after re-lock")
 	}
 }

@@ -97,6 +97,9 @@ func (m *Manager) AuthorizeToken(ctx context.Context, rawToken, origin string, s
 	if err != nil {
 		return nil, err
 	}
+	if m.enrollment.IsLocked() {
+		return nil, ErrLocked
+	}
 	c.mu.Lock()
 	defer c.unlock()
 	b, err := c.lookupBearerLocked(ctx, rawToken)

@@ -173,6 +173,9 @@ func TestReloadAfterHybridPassphraseUnlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForReload(t, func() bool { return gw.svc.Config().GitHub.Token == "rotated-test-value" })
+	// Reloading an interactive-unlock config that accidentally encrypted agent_identity.ca_cert must fail.
+	encryptedCA := encryptGatewayFixture(t, []byte(next), groups, 0, nil, "^(client_secret|token|ssh_key|value|ca_key|ca_cert)$")
+	expectReloadError(t, gw, encryptedCA, "agent_identity.ca_cert must be unencrypted")
 	changed := strings.Replace(next, strings.Split(blob, "\n")[1], "replaced-armor", 1)
 	expectReloadError(t, gw, encryptGatewayFixture(t, []byte(changed), groups, 0, nil), "age_identity change requires restart")
 }

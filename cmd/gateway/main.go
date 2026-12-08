@@ -387,6 +387,11 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		if err != nil {
 			return err
 		}
+		if locked {
+			if _, err := config.ParseBootstrapClientCACert(raw); err != nil {
+				return cfgval.Diagnostic(err, "bootstrap agent_identity.ca_cert validation failed")
+			}
+		}
 		if !reflect.DeepEqual(candidate, statusBS) {
 			return errors.New("effective listener or login bootstrap configuration change requires restart")
 		}

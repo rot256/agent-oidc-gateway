@@ -3,6 +3,7 @@ package credservice
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -743,89 +744,45 @@ func TestAgentSSHCertFirstMintFencedByReleaseAll(t *testing.T) {
 	}
 }
 
-func TestAgentStateRoute(t *testing.T) {
+func TestAgentStateRouteRemovedAndLockedStartupRequiresBootstrapCACert(t *testing.T) {
 	fx := newLockedTestFixture(t)
-	auditOut := &yieldingAuditWriter{}
-	mgr, err := NewManager(fx.encYAML, fx.loadOptions(true), auditlog.New(auditOut, 50), WithGitHubRepoResolver(githubrepo.Resolve))
+	mgr, err := NewManager(fx.encYAML, fx.loadOptions(true), auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve))
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
 	defer mgr.Close()
 
+	// Locked startup loads the cleartext client CA into the listener pool.
+	emptyPool := x509.NewCertPool()
+	if mgr.AgentTLSOptions().ClientCAs().Equal(emptyPool) {
+		t.Fatal("locked manager exposed an empty client CA pool")
+	}
+
 	h := mgr.AgentHandler()
-	send := func(method, target, ua string) *httptest.ResponseRecorder {
+	send := func(method, target string) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequestWithContext(t.Context(), method, enrolled.Origin+target, nil)
-		if ua != "" {
-			req.Header.Set("User-Agent", ua)
-		}
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		return rec
 	}
-	assertState := func(rec *httptest.ResponseRecorder, want string) {
-		t.Helper()
-		if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" ||
-			rec.Header().Get("Content-Type") != "application/json" {
-			t.Fatalf("HTTP %d headers=%v body=%q, want 200 application/json no-store", rec.Code, rec.Header(), rec.Body.String())
-		}
-		var fields map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &fields); err != nil {
-			t.Fatalf("decode state response: %v: %q", err, rec.Body.String())
-		}
-		if len(fields) != 1 || fields["state"] != want {
-			t.Fatalf("state payload = %v, want only state=%q", fields, want)
-		}
+
+	// /gw/v1/state was removed and returns 404 both locked and unlocked.
+	if problem := controlProblem(t, send(http.MethodGet, "/gw/v1/state"), http.StatusNotFound); problem.Code != "not_found" {
+		t.Fatalf("GET locked /gw/v1/state: code=%q, want not_found", problem.Code)
 	}
 
-	// 1. Locked: no client cert, no bearer token, and outdated gw User-Agent all work.
-	assertState(send(http.MethodGet, routeState, ""), "locked")
-	assertState(send(http.MethodGet, routeState, "gw/v0.1.0"), "locked")
-
-	// Wrong methods get 405 with Allow: GET.
-	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodHead} {
-		rec := send(method, routeState, "gw/v0.1.0")
-		problem := controlProblem(t, rec, http.StatusMethodNotAllowed)
-		if problem.Code != "method_not_allowed" || rec.Header().Get("Allow") != http.MethodGet {
-			t.Fatalf("%s /gw/v1/state: code=%q allow=%q, want method_not_allowed and GET", method, problem.Code, rec.Header().Get("Allow"))
-		}
-	}
-
-	// Query parameters get 400 invalid_query.
-	for _, target := range []string{routeState + "?foo=bar", routeState + "?%zz"} {
-		rec := send(http.MethodGet, target, "")
-		if problem := controlProblem(t, rec, http.StatusBadRequest); problem.Code != "invalid_query" {
-			t.Fatalf("GET %s: code=%q, want invalid_query", target, problem.Code)
-		}
-	}
-
-	// 2. Unlocked: transitions to unlocked without requiring client cert or bearer token.
 	if err := mgr.Unlock(t.Context(), config.UnlockInput{Passphrase: fx.passphrase}); err != nil {
 		t.Fatalf("Unlock: %v", err)
 	}
-	assertState(send(http.MethodGet, routeState, ""), "unlocked")
-	assertState(send(http.MethodGet, routeState, "gw/v0.1.0"), "unlocked")
-	if problem := controlProblem(t, send(http.MethodPost, routeState, ""), http.StatusMethodNotAllowed); problem.Code != "method_not_allowed" {
-		t.Fatalf("POST unlocked /gw/v1/state: code=%q, want method_not_allowed", problem.Code)
-	}
-	if problem := controlProblem(t, send(http.MethodGet, routeState+"?x=1", ""), http.StatusBadRequest); problem.Code != "invalid_query" {
-		t.Fatalf("GET unlocked /gw/v1/state?x=1: code=%q, want invalid_query", problem.Code)
+	if problem := controlProblem(t, send(http.MethodGet, "/gw/v1/state"), http.StatusNotFound); problem.Code != "not_found" {
+		t.Fatalf("GET unlocked /gw/v1/state: code=%q, want not_found", problem.Code)
 	}
 
-	// 3. Closed manager: returns 503 unavailable like other control routes, and
-	// Close drains all pending audit records so we can verify none came from /gw/v1/state.
-	if err := mgr.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	if problem := controlProblem(t, send(http.MethodGet, routeState, ""), http.StatusServiceUnavailable); problem.Code != "unavailable" {
-		t.Fatalf("GET closed /gw/v1/state: code=%q, want unavailable", problem.Code)
-	}
-	for _, rec := range parseAuditLines(t, auditOut.String()) {
-		if rec.Msg == "agent_control" {
-			t.Fatalf("unexpected agent_control audit event from /gw/v1/state:\n%s", auditOut.String())
-		}
-	}
-	if strings.Contains(auditOut.String(), routeState) {
-		t.Fatalf("unexpected audit reference to %s:\n%s", routeState, auditOut.String())
+	// Locked startup MUST fail clearly when agent_identity.ca_cert is still encrypted.
+	noComment := bytes.ReplaceAll(fx.plainYAML, []byte("  # gateway-bootstrap\n"), nil)
+	encryptedCACertYAML := fx.encryptYAML(t, noComment)
+	if _, err := NewManager(encryptedCACertYAML, fx.loadOptions(true), auditlog.New(&bytes.Buffer{}, 50), WithGitHubRepoResolver(githubrepo.Resolve)); !errors.Is(err, config.ErrBootstrapCACertEncrypted) {
+		t.Fatalf("NewManager with encrypted ca_cert = %v, want ErrBootstrapCACertEncrypted", err)
 	}
 }

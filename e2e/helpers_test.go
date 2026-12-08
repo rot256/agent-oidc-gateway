@@ -280,7 +280,7 @@ func (s *symEncryptKS) Encrypt(ctx context.Context, req *keyservice.EncryptReque
 
 func encryptSOPSConfig(t *testing.T, plainYAML []byte, recipients []string, symPass map[string]string) []byte {
 	t.Helper()
-	return encryptSOPSFields(t, plainYAML, recipients, symPass, "^(client_secret|token|ssh_key|value|ca_key|ca_cert)$")
+	return encryptSOPSFields(t, plainYAML, recipients, symPass, "^(client_secret|token|ssh_key|value|ca_key)$")
 }
 
 func encryptSOPSFields(t *testing.T, plainYAML []byte, recipients []string, symPass map[string]string, fields string) []byte {

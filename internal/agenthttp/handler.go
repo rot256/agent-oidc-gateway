@@ -20,13 +20,22 @@ type Handler struct {
 	hetzner *hcloudproxy.Handler
 }
 
+type agentProxyAuth struct {
+	*credservice.Manager
+}
+
+func (a agentProxyAuth) IsLocked() bool {
+	return a.IsAgentLocked()
+}
+
 func New(svc *credservice.Manager, log *auditlog.Logger, hetznerOptions ...hcloudproxy.Option) *Handler {
 	gh := github.NewService(svc, log)
+	proxyAuth := agentProxyAuth{Manager: svc}
 	return &Handler{
 		control: svc.AgentHandler(gh.AgentOperations()),
 		github:  gh,
-		forward: tokenproxy.NewHandler(svc, log),
-		hetzner: hcloudproxy.NewHandler(svc, log, hetznerOptions...),
+		forward: tokenproxy.NewHandler(proxyAuth, log),
+		hetzner: hcloudproxy.NewHandler(proxyAuth, log, hetznerOptions...),
 	}
 }
 

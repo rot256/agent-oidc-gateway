@@ -146,6 +146,7 @@ type Service struct {
 	store           *namestore.Store
 	state           runtimeState
 	lastIssuerCert  *x509.Certificate
+	lockedCACert    *x509.Certificate
 	enrollWindows   map[string][]time.Time
 	renewLast       map[string]time.Time
 	maxTrackedRenew int
@@ -183,8 +184,19 @@ func WithAuditSink(enqueue func(level slog.Level, msg string, args ...any), drai
 	}
 }
 
-// NewService constructs a Service starting in the locked state with an empty
-// non-nil ClientCAs pool.
+// WithBootstrapCACert configures the public client CA certificate trusted for
+// mTLS handshakes while the service starts locked before SOPS unlock. No
+// signing key or encrypted state is held; requests over that CA receive only
+// HTTP 503 locked until Activate publishes the full unlocked authority.
+func WithBootstrapCACert(cert *x509.Certificate) Option {
+	return func(s *Service) {
+		s.lockedCACert = cert
+	}
+}
+
+// NewService constructs a Service starting in the locked state. Its ClientCAs
+// pool contains only the configured bootstrap CA certificate (or is empty when
+// none was supplied), and live authority is false until Activate succeeds.
 func NewService(opts ...Option) *Service {
 	s := &Service{
 		now:             time.Now,
@@ -197,13 +209,21 @@ func NewService(opts ...Option) *Service {
 			locked: true,
 		},
 	}
-	s.published.Store(&publishedAuthority{pool: x509.NewCertPool()})
 	for _, opt := range opts {
 		if opt != nil {
 			opt(s)
 		}
 	}
+	s.published.Store(&publishedAuthority{pool: s.lockedPool()})
 	return s
+}
+
+func (s *Service) lockedPool() *x509.CertPool {
+	pool := x509.NewCertPool()
+	if s.lockedCACert != nil {
+		pool.AddCert(s.lockedCACert)
+	}
+	return pool
 }
 
 func (s *Service) unlock() {
@@ -218,9 +238,10 @@ func (s *Service) unlock() {
 	}
 }
 
-// Close releases the underlying namespace store and transitions the service to
-// locked.
+// Close withdraws authority permanently, releases the underlying namespace
+// store, and transitions the service to locked.
 func (s *Service) Close() error {
+	s.WithdrawAuthority()
 	s.mu.Lock()
 	defer s.unlock()
 	s.lockLocked()
@@ -260,10 +281,12 @@ func (s *Service) WithdrawAuthority() {
 }
 
 // Lock transitions the enrollment service into the locked state, immediately
-// emptying the ClientCAs pool (remaining non-nil), releasing the private client
-// CA signing key while retaining only its public certificate for subsequent
-// same-key CA checks, and bumping lockSeq and epoch so any in-flight reload
-// cannot undo the lock.
+// retiring live authority, releasing the private client CA signing key while
+// retaining only its public certificate so enrolled agents can still complete
+// mTLS handshakes and receive HTTP 503 locked (and for subsequent same-key CA
+// checks), and bumping lockSeq and epoch so any in-flight reload cannot undo
+// the lock. Terminal shutdown via WithdrawAuthority/Close still empties the
+// pool permanently via closedAuthority.
 func (s *Service) Lock() {
 	s.mu.Lock()
 	defer s.unlock()
@@ -271,10 +294,11 @@ func (s *Service) Lock() {
 }
 
 func (s *Service) lockLocked() {
-	s.publishLocked(&publishedAuthority{pool: x509.NewCertPool()})
 	if s.state.ca != nil && s.state.ca.Cert != nil {
 		s.lastIssuerCert = s.state.ca.Cert
+		s.lockedCACert = s.state.ca.Cert
 	}
+	s.publishLocked(&publishedAuthority{pool: s.lockedPool()})
 	s.state = runtimeState{
 		epoch:   s.state.epoch + 1,
 		lockSeq: s.state.lockSeq + 1,
@@ -314,7 +338,8 @@ func (s *Service) IsLocked() bool {
 }
 
 // ClientCAPool returns a non-nil *x509.CertPool containing solely the current
-// client CA (or empty when locked). Suitable for tlsutil.AgentTLSOptions.ClientCAs.
+// client CA (the public bootstrap/last CA when locked, or empty when closed or
+// unconfigured). Suitable for tlsutil.AgentTLSOptions.ClientCAs.
 func (s *Service) ClientCAPool() *x509.CertPool {
 	if pub := s.published.Load(); pub != nil && pub.pool != nil {
 		return pub.pool
@@ -538,6 +563,9 @@ func (s *Service) activate(rc RuntimeConfig, isReload bool, recoveryCP *namestor
 	}
 	if ca != nil && ca.Cert != nil {
 		s.lastIssuerCert = ca.Cert
+		s.lockedCACert = ca.Cert
+	} else {
+		s.lockedCACert = nil
 	}
 	if onPublish != nil {
 		var issuer Issuer
@@ -618,18 +646,18 @@ func (s *Service) Admit(r *http.Request, capture func(Peer) error) error {
 // CA and durable namestore record while holding s.mu. Identity is bound to the
 // leaf public key and CN; certificate serials are not tracked.
 func (s *Service) authenticateLocked(r *http.Request, now time.Time) (agentpki.SealedPrincipal, *APIError) {
-	if s.state.locked {
-		return agentpki.SealedPrincipal{}, &APIError{
-			Status:  http.StatusServiceUnavailable,
-			Code:    "locked",
-			Message: "gateway is locked",
-		}
-	}
 	if r == nil || r.TLS == nil || len(r.TLS.PeerCertificates) == 0 || len(r.TLS.VerifiedChains) == 0 {
 		return agentpki.SealedPrincipal{}, &APIError{
 			Status:  http.StatusUnauthorized,
 			Code:    "unauthorized",
 			Message: "verified client certificate is required",
+		}
+	}
+	if s.state.locked {
+		return agentpki.SealedPrincipal{}, &APIError{
+			Status:  http.StatusServiceUnavailable,
+			Code:    "locked",
+			Message: "gateway is locked",
 		}
 	}
 	if s.state.ca == nil {

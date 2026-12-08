@@ -133,6 +133,13 @@ func (h *Handler) CloseIdleConnections() {
 	}
 }
 
+func writeLockedError(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_, _ = io.WriteString(w, `{"error":{"code":"locked","message":"The gateway is locked."}}`+"\n")
+}
+
 func (h *Handler) getTransport() (*http.Transport, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -159,7 +166,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	if h.auth.IsLocked() {
-		http.Error(w, "locked", http.StatusServiceUnavailable)
+		writeLockedError(w)
 		return
 	}
 
@@ -207,7 +214,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case errors.Is(err, credservice.ErrLocked):
-			http.Error(w, "locked", http.StatusServiceUnavailable)
+			writeLockedError(w)
 		case errors.Is(err, credservice.ErrDestinationMismatch):
 			h.logAlert(authRes.Client, "hcloud_project_mismatch",
 				"alert", true,

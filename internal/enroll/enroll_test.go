@@ -1992,3 +1992,266 @@ func TestWithdrawAuthorityInterleavedWithActivateCannotRestoreAuthority(t *testi
 		t.Fatal("service not locked after failed post-withdrawal Reload")
 	}
 }
+
+func TestBootstrapCACertLockedHandshakeUnlockAndRelock(t *testing.T) {
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	clk := newTestClock(base)
+	ca, err := agentpki.GenerateCA("bootstrap locked CA", base.Add(-time.Hour), 365*24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherCA, err := agentpki.GenerateCA("untrusted CA", base.Add(-time.Hour), 365*24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "ns")
+	rep, err := namestore.Init(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(WithClock(clk.Now), WithBootstrapCACert(ca.Cert))
+	defer svc.Close()
+
+	srvKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore:             base.Add(-24 * time.Hour),
+		NotAfter:              base.Add(365 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	srvDER, err := x509.CreateCertificate(rand.Reader, srvTmpl, srvTmpl, &srvKey.PublicKey, srvKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvCert := tls.Certificate{Certificate: [][]byte{srvDER}, PrivateKey: srvKey}
+	srvPool := x509.NewCertPool()
+	srvPool.AppendCertsFromPEM(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srvDER}))
+
+	ln, err := tlsutil.ListenAgent("127.0.0.1:0", srvCert, tlsutil.AgentTLSOptions{
+		ClientCAs: svc.ClientCAPool,
+		Time:      clk.Now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	mux := http.NewServeMux()
+	mux.Handle(RouteEnroll, svc.Handler())
+	mux.Handle(RouteEnrollCheck, svc.Handler())
+	mux.Handle(RouteRenew, svc.Handler())
+	mux.HandleFunc("/test/whoami", func(w http.ResponseWriter, r *http.Request) {
+		p, apiErr := svc.AuthenticateRequest(r)
+		if apiErr != nil {
+			writeAPIError(w, apiErr)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"principal_id": p.ID()})
+	})
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+
+	origin := "https://" + ln.Addr().String()
+	newClient := func(cc *tls.Certificate, forceSend bool) *http.Client {
+		cfg := &tls.Config{
+			MinVersion:       tls.VersionTLS13,
+			MaxVersion:       tls.VersionTLS13,
+			CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
+			RootCAs:          srvPool,
+			ServerName:       "127.0.0.1",
+			Time:             clk.Now,
+		}
+		if cc != nil {
+			if forceSend {
+				certCopy := *cc
+				cfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+					return &certCopy, nil
+				}
+			} else {
+				cfg.Certificates = []tls.Certificate{*cc}
+			}
+		}
+		return &http.Client{Transport: &http.Transport{TLSClientConfig: cfg}}
+	}
+
+	// Issue a valid leaf under the bootstrap CA and an untrusted leaf under otherCA.
+	validKey, _ := mldsa.GenerateKey(mldsa.MLDSA65())
+	validPEM, _, err := agentpki.IssueLeaf(ca, agentpki.LeafParams{
+		Name: "agent-00000001", PublicKey: validKey.PublicKey(),
+		NotBefore: base.Add(-time.Minute), NotAfter: base.Add(24 * time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	validCC := makeTLSCertFromPEM(t, string(validPEM), validKey)
+
+	otherKey, _ := mldsa.GenerateKey(mldsa.MLDSA65())
+	otherPEM, _, err := agentpki.IssueLeaf(otherCA, agentpki.LeafParams{
+		Name: "other-00000001", PublicKey: otherKey.PublicKey(),
+		NotBefore: base.Add(-time.Minute), NotAfter: base.Add(24 * time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherCC := makeTLSCertFromPEM(t, string(otherPEM), otherKey)
+
+	// 1. Locked startup: valid leaf completes mTLS and gets 503 locked on all routes;
+	// presenting an untrusted leaf fails the TLS handshake, and omitting a cert gets 401.
+	validCli := newClient(&validCC, false)
+	defer validCli.CloseIdleConnections()
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/test/whoami"},
+		{http.MethodPost, RouteRenew},
+		{http.MethodPost, RouteEnroll},
+		{http.MethodPost, RouteEnrollCheck},
+	} {
+		req, _ := http.NewRequest(tc.method, origin+tc.path, strings.NewReader(`{}`))
+		resp, err := validCli.Do(req)
+		if err != nil {
+			t.Fatalf("locked %s %s: %v", tc.method, tc.path, err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(raw), `"locked"`) {
+			t.Fatalf("locked %s %s = %d %s, want 503 locked", tc.method, tc.path, resp.StatusCode, string(raw))
+		}
+	}
+
+	otherCli := newClient(&otherCC, true)
+	defer otherCli.CloseIdleConnections()
+	if resp, err := otherCli.Get(origin + "/test/whoami"); err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("untrusted client cert completed handshake while locked")
+	}
+	anonLockedCli := newClient(nil, false)
+	defer anonLockedCli.CloseIdleConnections()
+	if resp, err := anonLockedCli.Get(origin + "/test/whoami"); err != nil {
+		t.Fatalf("anon GET whoami while locked: %v", err)
+	} else {
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("anon GET whoami while locked = %d, want 401", resp.StatusCode)
+		}
+	}
+
+	// 2. Unlock: normal enrollment and mTLS requests work.
+	const tok = "gwc_bootstrap_ca_test_token_0123456789________A"
+	rc := RuntimeConfig{
+		AdvertisedOrigin: origin,
+		Clients:          map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken(tok)}},
+		AgentIdentity: &config.AgentIdentityConfig{
+			CACert: string(ca.CertPEM), CAKey: string(ca.KeyPEM),
+			NameStateDir: dir, NamespaceID: rep.NamespaceID,
+		},
+	}
+	if err := svc.Unlock(rc); err != nil {
+		t.Fatalf("Unlock: %v", err)
+	}
+
+	anonCli := newClient(nil, false)
+	defer anonCli.CloseIdleConnections()
+	eKey, _ := mldsa.GenerateKey(mldsa.MLDSA65())
+	csr, _ := agentpki.CreateCSR(eKey)
+	enrollBody, _ := json.Marshal(EnrollRequest{Origin: origin, Slug: "live", CSR: string(csr)})
+	req, _ := http.NewRequest(http.MethodPost, origin+RouteEnroll, bytes.NewReader(enrollBody))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := anonCli.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("unlocked enroll = %d %s", resp.StatusCode, string(raw))
+	}
+	var enrolledResp EnrollResponse
+	if err := json.Unmarshal(raw, &enrolledResp); err != nil {
+		t.Fatal(err)
+	}
+	enrolledCC := makeTLSCertFromPEM(t, enrolledResp.Certificate, eKey)
+	enrolledCli := newClient(&enrolledCC, false)
+	defer enrolledCli.CloseIdleConnections()
+
+	whoResp, err := enrolledCli.Get(origin + "/test/whoami")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = whoResp.Body.Close()
+	if whoResp.StatusCode != http.StatusOK {
+		t.Fatalf("unlocked whoami = %d, want 200", whoResp.StatusCode)
+	}
+
+	// Capture a live Peer before re-locking to confirm live authority retires immediately.
+	var peer Peer
+	fakeReq := httptest.NewRequest(http.MethodGet, origin+"/test/whoami", nil)
+	leafCert := enrolledCC.Leaf
+	if leafCert == nil {
+		leafCert, _ = x509.ParseCertificate(enrolledCC.Certificate[0])
+	}
+	chains, err := leafCert.Verify(x509.VerifyOptions{
+		Roots:       ca.CertPool(),
+		CurrentTime: clk.Now(),
+		KeyUsages:   []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeReq.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leafCert}, VerifiedChains: chains}
+	if err := svc.Admit(fakeReq, func(p Peer) error { peer = p; return nil }); err != nil {
+		t.Fatalf("Admit unlocked: %v", err)
+	}
+	if !peer.AuthorityAvailable() {
+		t.Fatal("peer.AuthorityAvailable() = false while unlocked")
+	}
+
+	// 3. Re-lock: live authority retires and CA private key is dropped, while
+	// the public CA stays in ClientCAPool so fresh mTLS handshakes get 503 locked.
+	svc.Lock()
+	if peer.AuthorityAvailable() {
+		t.Fatal("peer.AuthorityAvailable() = true after Lock()")
+	}
+	svc.mu.Lock()
+	hasPrivateCA := svc.state.ca != nil
+	svc.mu.Unlock()
+	if hasPrivateCA {
+		t.Fatal("Lock() retained private CA key in state.ca")
+	}
+	enrolledCli.CloseIdleConnections()
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/test/whoami"},
+		{http.MethodPost, RouteRenew},
+	} {
+		req, _ := http.NewRequest(tc.method, origin+tc.path, strings.NewReader(`{}`))
+		resp, err := enrolledCli.Do(req)
+		if err != nil {
+			t.Fatalf("relocked %s %s: %v", tc.method, tc.path, err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(raw), `"locked"`) {
+			t.Fatalf("relocked %s %s = %d %s, want 503 locked", tc.method, tc.path, resp.StatusCode, string(raw))
+		}
+	}
+	otherCli.CloseIdleConnections()
+	if resp, err := otherCli.Get(origin + "/test/whoami"); err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("untrusted client cert completed handshake after re-lock")
+	}
+
+	// 4. Close withdraws authority permanently and empties ClientCAPool.
+	if err := svc.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if !svc.ClientCAPool().Equal(x509.NewCertPool()) {
+		t.Fatal("ClientCAPool() not empty after Close()")
+	}
+}

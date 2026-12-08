@@ -198,6 +198,9 @@ func (m *Manager) AuthorizeHetznerToken(ctx context.Context, raw, project string
 	if err != nil {
 		return nil, err
 	}
+	if m.enrollment.IsLocked() {
+		return nil, ErrLocked
+	}
 	c.mu.Lock()
 	defer c.unlock()
 	b, err := c.lookupBearerLocked(ctx, raw)

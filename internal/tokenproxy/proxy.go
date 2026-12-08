@@ -110,6 +110,13 @@ func (h *Handler) CloseIdleConnections() {
 	}
 }
 
+func writeLockedError(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_, _ = io.WriteString(w, `{"error":{"code":"locked","message":"The gateway is locked."}}`+"\n")
+}
+
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		if rec := recover(); rec != nil {
@@ -122,7 +129,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	if h.auth.IsLocked() {
-		http.Error(w, "locked", http.StatusServiceUnavailable)
+		writeLockedError(w)
 		return
 	}
 
@@ -189,7 +196,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case errors.Is(err, credservice.ErrLocked):
-			http.Error(w, "locked", http.StatusServiceUnavailable)
+			writeLockedError(w)
 		case errors.Is(err, credservice.ErrDestinationMismatch):
 			h.logAlert(authRes.Client, "token_destination_mismatch",
 				"alert", true,
@@ -353,7 +360,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if recheckErr != nil {
 		switch {
 		case errors.Is(recheckErr, credservice.ErrLocked):
-			http.Error(w, "locked", http.StatusServiceUnavailable)
+			writeLockedError(w)
 		case errors.Is(recheckErr, credservice.ErrInvalidToken):
 			deny("invalid_token", http.StatusUnauthorized, "invalid token")
 		default:

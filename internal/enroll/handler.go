@@ -187,6 +187,11 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, &APIError{Status: http.StatusMethodNotAllowed, Code: "method_not_allowed", Message: "POST is required"})
 		return
 	}
+	if s.IsLocked() {
+		s.logOutcome(r.Method, RouteEnroll, "", "", "locked", start)
+		writeAPIError(w, &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is locked"})
+		return
+	}
 	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
 		s.logOutcome(r.Method, RouteEnroll, "", "", "client_cert_forbidden", start)
 		writeAPIError(w, &APIError{Status: http.StatusBadRequest, Code: "client_cert_forbidden", Message: "bootstrap enrollment must not present a client certificate"})
@@ -478,6 +483,11 @@ func (s *Service) ServeEnrollCheck(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, &APIError{Status: http.StatusMethodNotAllowed, Code: "method_not_allowed", Message: "POST is required"})
 		return
 	}
+	if s.IsLocked() {
+		s.logOutcome(r.Method, RouteEnrollCheck, "", "", "locked", start)
+		writeAPIError(w, &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is locked"})
+		return
+	}
 	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
 		s.logOutcome(r.Method, RouteEnrollCheck, "", "", "client_cert_forbidden", start)
 		writeAPIError(w, &APIError{Status: http.StatusBadRequest, Code: "client_cert_forbidden", Message: "bootstrap check must not present a client certificate"})
@@ -595,6 +605,16 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	if r.Method != http.MethodPost {
 		writeAPIError(w, &APIError{Status: http.StatusMethodNotAllowed, Code: "method_not_allowed", Message: "POST is required"})
+		return
+	}
+	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 || len(r.TLS.VerifiedChains) == 0 {
+		s.logOutcome(r.Method, RouteRenew, "", "", "unauthorized", start)
+		writeAPIError(w, &APIError{Status: http.StatusUnauthorized, Code: "unauthorized", Message: "verified client certificate is required"})
+		return
+	}
+	if s.IsLocked() {
+		s.logOutcome(r.Method, RouteRenew, "", "", "locked", start)
+		writeAPIError(w, &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is locked"})
 		return
 	}
 

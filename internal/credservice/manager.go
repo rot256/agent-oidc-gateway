@@ -174,10 +174,16 @@ func NewManager(encryptedYAML []byte, loadOpts config.LoadOptions, log *auditlog
 		loadOpts:         loadOpts,
 	}
 
-	m.initEnrollment()
 	cfg, ids, err := config.DecryptForReload(m.encryptedYAML, startupOpts)
 	if err != nil {
 		if hasInteractive && errors.Is(err, config.ErrPassphraseRequired) {
+			caCert, caErr := config.ParseBootstrapClientCACert(m.encryptedYAML)
+			if caErr != nil {
+				clear(m.encryptedYAML)
+				m.encryptedYAML = nil
+				return nil, caErr
+			}
+			m.initEnrollment(caCert)
 			plan, _ := config.InspectUnlockPlan(m.encryptedYAML, startupOpts)
 			m.unlockPlan = plan
 			m.audit.emit(auditInfo, "gateway_locked", "reason", "unlock_required")
@@ -188,6 +194,7 @@ func NewManager(encryptedYAML []byte, loadOpts config.LoadOptions, log *auditlog
 		return nil, err
 	}
 
+	m.initEnrollment(nil)
 	if err := m.activate(cfg, ids, false); err != nil {
 		_ = m.enrollment.Close()
 		return nil, err
@@ -218,7 +225,7 @@ func NewUnlocked(cfg *config.Config, log *auditlog.Logger, opts ...ManagerOption
 	m := &Manager{
 		log: log, audit: newAuditEmitter(log), opts: mo, userIdentities: newUserIdentityStore(),
 	}
-	m.initEnrollment()
+	m.initEnrollment(nil)
 	if err := m.activate(cfg, config.ReloadIdentities{}, false); err != nil {
 		_ = m.enrollment.Close()
 		return nil, err
@@ -226,8 +233,9 @@ func NewUnlocked(cfg *config.Config, log *auditlog.Logger, opts ...ManagerOption
 	return m, nil
 }
 
-func (m *Manager) initEnrollment() {
+func (m *Manager) initEnrollment(bootstrapCACert *x509.Certificate) {
 	m.enrollment = enroll.NewService(
+		enroll.WithBootstrapCACert(bootstrapCACert),
 		enroll.WithLogger(m.audit.asyncLogger()),
 		enroll.WithAuditSink(
 			func(level slog.Level, msg string, args ...any) {
@@ -331,6 +339,17 @@ func (m *Manager) IsLocked() bool {
 	locked := m.core == nil
 	m.mu.RUnlock()
 	return locked
+}
+
+// IsAgentLocked reports whether agent requests must be rejected as locked,
+// covering both initial locked startup (before SOPS unlock) and post-unlock
+// enrollment locks (such as namespace fencing). It returns false once shutdown
+// has begun so closing reports unavailable rather than locked.
+func (m *Manager) IsAgentLocked() bool {
+	if m.closing.Load() {
+		return false
+	}
+	return m.IsLocked() || m.enrollment.IsLocked()
 }
 
 // HasUnlock reports whether an interactive UI unlock key (passphrase or pasted

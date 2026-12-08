@@ -214,10 +214,11 @@ signing:
 	tree := sops.Tree{
 		Branches: branches,
 		Metadata: sops.Metadata{
-			KeyGroups:       []sops.KeyGroup{{mk1}, {mk2}},
-			ShamirThreshold: 2,
-			LastModified:    time.Now().UTC(),
-			Version:         "3.13.3",
+			KeyGroups:               []sops.KeyGroup{{mk1}, {mk2}},
+			ShamirThreshold:         2,
+			UnencryptedCommentRegex: `^\s*gateway-bootstrap\s*$`,
+			LastModified:            time.Now().UTC(),
+			Version:                 "3.13.3",
 		},
 	}
 	ks := keyservice.NewCustomLocalClient(&testSymEncryptKS{symRecipient: symRecipient, passphrase: passphrase})
@@ -274,10 +275,11 @@ func (f lockedTestFixture) encryptYAML(t *testing.T, plainYAML []byte) []byte {
 	tree := sops.Tree{
 		Branches: branches,
 		Metadata: sops.Metadata{
-			KeyGroups:       []sops.KeyGroup{{mk1}, {mk2}},
-			ShamirThreshold: 2,
-			LastModified:    time.Now().UTC(),
-			Version:         "3.13.3",
+			KeyGroups:               []sops.KeyGroup{{mk1}, {mk2}},
+			ShamirThreshold:         2,
+			UnencryptedCommentRegex: `^\s*gateway-bootstrap\s*$`,
+			LastModified:            time.Now().UTC(),
+			Version:                 "3.13.3",
 		},
 	}
 	ks := keyservice.NewCustomLocalClient(&testSymEncryptKS{symRecipient: f.symRecipient, passphrase: f.passphrase})
