@@ -19,7 +19,7 @@ func TestProtectedPushPath(t *testing.T) {
 		gitBin:     gitBin,
 		gitPathEnv: filepath.Dir(gitBin) + ":/usr/bin:/bin",
 		repos: map[string]githubpolicy.RepoPolicy{
-			"acme/widgets": {ProtectedPaths: []string{"secrets/", "policy.yml"}},
+			"acme/widgets": {ProtectedPaths: []string{"secrets/", "policy.yml", "deploy/gateway/"}},
 		},
 	}
 
@@ -30,13 +30,26 @@ func TestProtectedPushPath(t *testing.T) {
 	}{
 		{name: "component boundary", change: func(git func(...string) string, write func(string)) {
 			write("secrets-backup/file")
+			write("Secrets-backup/file")
 			write("policy.yml.old")
-			write("Secrets/file")
+			write("deploy/other/file")
 			git("commit", "-m", "unprotected paths")
 		}},
 		{name: "protected prefix", want: "secrets/line\nbreak", change: func(git func(...string) string, write func(string)) {
 			write("secrets/line\nbreak")
 			git("commit", "-m", "change secrets")
+		}},
+		{name: "protected prefix case variant", want: "Secrets/file", change: func(git func(...string) string, write func(string)) {
+			write("Secrets/file")
+			git("commit", "-m", "case-folded protected dir")
+		}},
+		{name: "protected nested case variant", want: "Deploy/Gateway/prod.yaml", change: func(git func(...string) string, write func(string)) {
+			write("Deploy/Gateway/prod.yaml")
+			git("commit", "-m", "case-folded nested protected dir")
+		}},
+		{name: "protected file case variant", want: "Policy.YML", change: func(git func(...string) string, write func(string)) {
+			write("Policy.YML")
+			git("commit", "-m", "case-folded protected file")
 		}},
 		{name: "github directory", want: ".github/workflows/test.yml", change: func(git func(...string) string, write func(string)) {
 			write(".github/workflows/test.yml")

@@ -30,8 +30,7 @@ func (h *Handler) protectedPushPath(ctx context.Context, mirror, repo, base, tip
 			}
 		}
 		for _, prefix := range prefixes {
-			prefix = strings.TrimRight(prefix, "/")
-			if path == prefix || strings.HasPrefix(path, prefix+"/") {
+			if hasPathPrefixFold(path, prefix) {
 				return true
 			}
 		}
@@ -94,4 +93,26 @@ func (h *Handler) firstProtectedPath(ctx context.Context, args, env []string, ma
 		return "", fmt.Errorf("%w (%s)", err, strings.TrimSpace(stderr.String()))
 	}
 	return "", nil
+}
+
+func hasPathPrefixFold(path, prefix string) bool {
+	prefix = strings.Trim(prefix, "/")
+	if prefix == "" {
+		return false
+	}
+	for {
+		pComp, pRest, pMore := strings.Cut(prefix, "/")
+		cComp, cRest, cMore := strings.Cut(path, "/")
+		if !strings.EqualFold(cComp, pComp) {
+			return false
+		}
+		if !pMore {
+			return true
+		}
+		if !cMore {
+			return false
+		}
+		prefix = pRest
+		path = cRest
+	}
 }
