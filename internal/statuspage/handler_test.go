@@ -1433,7 +1433,7 @@ func TestLoginCSRFFaviconAndReuseHardening(t *testing.T) {
 
 	// 1. Unknown unauthenticated GET paths (such as browser /favicon.ico fetches)
 	// return 404 without redirecting to /login or mutating login cookies.
-	for _, p := range []string{"/favicon.ico", "/robots.txt", "/apple-touch-icon.png", "/approve/not-hex"} {
+	for _, p := range []string{"/robots.txt", "/static/missing.css", "/approve/not-hex"} {
 		resp, err := client.Get(ts.URL + p)
 		if err != nil {
 			t.Fatalf("GET %s: %v", p, err)
@@ -1444,6 +1444,18 @@ func TestLoginCSRFFaviconAndReuseHardening(t *testing.T) {
 		}
 		if len(resp.Cookies()) != 0 {
 			t.Fatalf("unauthenticated GET %s set cookies %v, want none", p, resp.Cookies())
+		}
+	}
+
+	// Browser icon fetches are served without a session and set no cookies.
+	for _, p := range []string{"/favicon.ico", "/apple-touch-icon.png", "/static/icon.svg"} {
+		resp, err := client.Get(ts.URL + p)
+		if err != nil {
+			t.Fatalf("GET %s: %v", p, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || len(resp.Cookies()) != 0 {
+			t.Fatalf("unauthenticated GET %s = %d with cookies %v, want 200 and none", p, resp.StatusCode, resp.Cookies())
 		}
 	}
 

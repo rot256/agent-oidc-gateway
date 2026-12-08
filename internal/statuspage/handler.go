@@ -110,6 +110,8 @@ type Handler struct {
 	log        *auditlog.Logger
 	uiLog      *uiLogTail
 	instance   string
+	namesMu    sync.Mutex
+	names      map[string]string // principal -> display name, from sign-ins
 	baseOrigin string
 	baseHost   string
 	now        func() time.Time
@@ -164,6 +166,7 @@ func NewHandler(svc credservice.Service, auth UIAuthClient, log *auditlog.Logger
 		maxSessions:           maxUISessions,
 		maxSessionsPerSubject: maxSessionsPerSubject,
 		sessions:              make(map[[32]byte]*uiSession),
+		names:                 make(map[string]string),
 		consumedLoginStates:   make(map[[32]byte]time.Time),
 	}
 	for _, opt := range opts {
@@ -177,14 +180,9 @@ func NewHandler(svc credservice.Service, auth UIAuthClient, log *auditlog.Logger
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	setSecurityHeaders(w)
 
-	if r.URL.Path == "/static/style.css" && r.Method == http.MethodGet {
-		w.Header().Set("Content-Type", "text/css; charset=utf-8")
-		_, _ = w.Write([]byte(statusCSS))
-		return
-	}
-	if r.URL.Path == "/static/icon.svg" && r.Method == http.MethodGet {
-		w.Header().Set("Content-Type", "image/svg+xml")
-		_, _ = w.Write([]byte(iconSVG))
+	if asset, ok := staticAssets[r.URL.Path]; ok && r.Method == http.MethodGet {
+		w.Header().Set("Content-Type", asset.contentType)
+		_, _ = w.Write(asset.body)
 		return
 	}
 
@@ -505,6 +503,7 @@ func (h *Handler) createSession(w http.ResponseWriter, issuer string, user idp.U
 		csrfTokens: make(map[string]time.Time),
 	}
 	h.sessMu.Unlock()
+	h.rememberName(principal, user.DisplayName)
 
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
@@ -519,6 +518,33 @@ func (h *Handler) createSession(w http.ResponseWriter, issuer string, user idp.U
 		SameSite: http.SameSiteLaxMode,
 	})
 	return nil
+}
+
+// maxRememberedNames bounds the principal-to-name directory. Only users who
+// passed the UI access check are recorded, so this is rarely reached.
+const maxRememberedNames = 1024
+
+// rememberName records the display name a signed-in user's provider sent, so
+// pages can show it in place of the principal. It is display-only.
+func (h *Handler) rememberName(principal, name string) {
+	h.namesMu.Lock()
+	defer h.namesMu.Unlock()
+	if name == "" || name == principal {
+		delete(h.names, principal)
+		return
+	}
+	if _, ok := h.names[principal]; !ok && len(h.names) >= maxRememberedNames {
+		return
+	}
+	h.names[principal] = name
+}
+
+// personName returns the remembered display name for principal, or "" when
+// none is known.
+func (h *Handler) personName(principal string) string {
+	h.namesMu.Lock()
+	defer h.namesMu.Unlock()
+	return h.names[principal]
 }
 
 func (h *Handler) clearSession(w http.ResponseWriter, r *http.Request) {

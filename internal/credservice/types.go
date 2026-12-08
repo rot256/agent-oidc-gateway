@@ -318,6 +318,7 @@ type StatusSnapshot struct {
 	Instance         string
 	GeneratedAt      time.Time
 	Sessions         []SessionView
+	Clients          []config.ClientSummary
 	Credentials      []cfgval.CredentialSummary
 	Secrets          []secretpolicy.SecretSummary
 	Boxes            []sshpolicy.BoxSummary

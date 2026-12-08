@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -884,6 +885,9 @@ func TestRevokeGrantSessionAndAll(t *testing.T) {
 	snapshot, err := mgr.StatusSnapshot(ctx)
 	if err != nil || len(snapshot.Sessions) != 2 {
 		t.Fatalf("initial snapshot: %+v, %v", snapshot, err)
+	}
+	if want := config.ClientSummaries(mgr.Config().Clients); len(want) == 0 || !slices.Equal(snapshot.Clients, want) {
+		t.Fatalf("snapshot clients = %+v, want %+v", snapshot.Clients, want)
 	}
 	if err := mgr.RevokeGrant(ctx, first.id, first.grantID, concApprover, nil); err != nil {
 		t.Fatal(err)

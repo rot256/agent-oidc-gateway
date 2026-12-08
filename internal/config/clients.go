@@ -107,6 +107,23 @@ type ClientConfig struct {
 	parsed              bool
 }
 
+// ClientSummary is the non-secret status page view of one client: its name
+// and the SHA-256 digest of its bootstrap token.
+type ClientSummary struct {
+	Name      string
+	TokenHash string
+}
+
+// ClientSummaries returns the configured clients sorted by name.
+func ClientSummaries(clients map[string]ClientConfig) []ClientSummary {
+	out := make([]ClientSummary, 0, len(clients))
+	for name, client := range clients {
+		out = append(out, ClientSummary{Name: name, TokenHash: client.TokenHash})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
 // ParseClientTokenHash strictly validates and decodes an OCI-style SHA-256
 // client token digest of the form "sha256:<64 lowercase hex>" (§3b).
 func ParseClientTokenHash(raw string) ([32]byte, error) {

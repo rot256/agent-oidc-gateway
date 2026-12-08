@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -313,5 +314,19 @@ func TestClientNameValidationAcrossBoundaries(t *testing.T) {
 	}
 	if err := reopened.Close(); err != nil {
 		t.Fatalf("reopened Close: %v", err)
+	}
+}
+
+func TestClientSummariesSortedByName(t *testing.T) {
+	got := ClientSummaries(map[string]ClientConfig{
+		"zeta":  {TokenHash: "sha256:" + strings.Repeat("1", 64)},
+		"alpha": {TokenHash: "sha256:" + strings.Repeat("2", 64)},
+	})
+	want := []ClientSummary{
+		{Name: "alpha", TokenHash: "sha256:" + strings.Repeat("2", 64)},
+		{Name: "zeta", TokenHash: "sha256:" + strings.Repeat("1", 64)},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("ClientSummaries = %+v, want %+v", got, want)
 	}
 }

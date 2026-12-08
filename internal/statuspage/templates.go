@@ -14,7 +14,28 @@ import (
 var statusCSS string
 
 //go:embed icon.svg
-var iconSVG string
+var iconSVG []byte
+
+// favicon.ico and apple-touch-icon.png are rasterized from icon.svg.
+//
+//go:embed favicon.ico
+var faviconICO []byte
+
+//go:embed apple-touch-icon.png
+var appleTouchIconPNG []byte
+
+type staticAsset struct {
+	contentType string
+	body        []byte
+}
+
+// staticAssets are served without a session, like the sign-in page.
+var staticAssets = map[string]staticAsset{
+	"/static/style.css":     {"text/css; charset=utf-8", []byte(statusCSS)},
+	"/static/icon.svg":      {"image/svg+xml", iconSVG},
+	"/favicon.ico":          {"image/x-icon", faviconICO},
+	"/apple-touch-icon.png": {"image/png", appleTouchIconPNG},
+}
 
 var (
 	loginTemplate    = parsePage("login", loginPageHTML)
@@ -123,7 +144,9 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{.Title}} · Gateway</title>
+  <link rel="icon" href="/favicon.ico" sizes="48x48">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -385,7 +408,7 @@ const sessionsPageHTML = `
     <div class="grant panel">
       <div class="grant-heading">
         <div>
-          <strong>{{if .AutoApproved}}Auto-approved{{else}}Approved by <bdi>{{.ApprovedBy}}</bdi>{{end}}</strong>
+          <strong>{{if .AutoApproved}}Auto-approved{{else}}Approved by {{if .ApproverName}}<bdi title="{{.ApprovedBy}}">{{.ApproverName}}</bdi>{{else}}<bdi>{{.ApprovedBy}}</bdi>{{end}}{{end}}</strong>
           <p class="term">{{date .ApprovedAt}} · {{if .LastUsedAt.IsZero}}Unused{{else}}Last used {{date .LastUsedAt}}{{end}}</p>
         </div>
         {{if or $.CanRevokeAll .OwnedByActor}}
@@ -407,9 +430,16 @@ const sessionsPageHTML = `
   {{end}}
 
   {{with .Snapshot}}
-  {{if or .Credentials .Secrets .Boxes}}
+  {{if or .Clients .Credentials .Secrets .Boxes}}
   <details class="inventory">
-    <summary>Configured resources ({{count (len .Credentials) "credential" "credentials"}}, {{count (len .Secrets) "secret" "secrets"}}, {{count (len .Boxes) "box" "boxes"}})</summary>
+    <summary>Configured resources ({{count (len .Clients) "client" "clients"}}, {{count (len .Credentials) "credential" "credentials"}}, {{count (len .Secrets) "secret" "secrets"}}, {{count (len .Boxes) "box" "boxes"}})</summary>
+    {{if .Clients}}
+    <table>
+      <caption>Clients</caption>
+      <thead><tr><th scope="col">Name</th><th scope="col">Bootstrap token SHA-256</th></tr></thead>
+      <tbody>{{range .Clients}}<tr><th scope="row">{{.Name}}</th><td><code>{{.TokenHash}}</code></td></tr>{{end}}</tbody>
+    </table>
+    {{end}}
     {{if .Credentials}}
     <table>
       <caption>Credentials</caption>
@@ -454,7 +484,7 @@ const logPageHTML = `
       <time>{{date .Time}}</time>
       <div>
         <strong{{with levelClass .Level}} class="{{.}}"{{end}}>{{eventLabel .Message}}</strong>
-        {{with .Attrs}}<dl class="log-attributes">{{range .}}<div><dt>{{eventLabel .Key}}</dt><dd><bdi>{{logValue .}}</bdi></dd></div>{{end}}</dl>{{end}}
+        {{with .Attrs}}<dl class="log-attributes">{{range .}}<div><dt>{{eventLabel .Key}}</dt><dd>{{if .Name}}<bdi title="{{.Value}}">{{.Name}}</bdi>{{else}}<bdi>{{logValue .Attr}}</bdi>{{end}}</dd></div>{{end}}</dl>{{end}}
       </div>
     </li>
     {{end}}

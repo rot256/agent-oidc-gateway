@@ -1,6 +1,7 @@
 package statuspage
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -326,6 +327,7 @@ func TestLoginPromptsAndMultiKeyUnlock(t *testing.T) {
 func TestInventoryAndRevokeConfirmations(t *testing.T) {
 	identity := testReviewIdentity()
 	svc := &reviewRenderService{snapshot: credservice.StatusSnapshot{
+		Clients:     []config.ClientSummary{{Name: "laptop", TokenHash: "sha256:" + strings.Repeat("ab", 32)}},
 		Credentials: []cfgval.CredentialSummary{{Name: "deployment-key", LoadedAt: identity.EnrolledAt}},
 		Secrets:     []secretpolicy.SecretSummary{{Name: "deploy", Destinations: []string{"https://example.net"}}},
 		Boxes:       []sshpolicy.BoxSummary{{Name: "builder", Host: "build.example.net", Accounts: []string{"agent"}}},
@@ -333,7 +335,8 @@ func TestInventoryAndRevokeConfirmations(t *testing.T) {
 	request := renderTestUI(t, svc, nil)
 	page := request(http.MethodGet, "/", nil)
 	expectPage(t, page, http.StatusOK,
-		[]string{`<details class="inventory">`, "Configured resources (1 credential, 1 secret, 1 box)", "<caption>Credentials</caption>",
+		[]string{`<details class="inventory">`, "Configured resources (1 client, 1 credential, 1 secret, 1 box)", "<caption>Clients</caption>",
+			`<th scope="row">laptop</th><td><code>sha256:` + strings.Repeat("ab", 32) + `</code>`, "<caption>Credentials</caption>",
 			"<caption>Secrets</caption>", "<caption>Boxes</caption>", "deployment-key", "build.example.net"},
 		[]string{`<details class="inventory" open`})
 
@@ -487,7 +490,10 @@ func TestTokenizedSecretsCountRendered(t *testing.T) {
 }
 
 func TestBarShowsDisplayNameAndIcon(t *testing.T) {
-	h := NewHandler(&reviewRenderService{}, &stubUIAuth{}, nil, "test gateway", WithBaseURL("https://ui.example"))
+	log := auditlog.New(&bytes.Buffer{}, 50)
+	h := NewHandler(&reviewRenderService{}, &stubUIAuth{}, log, "test gateway", WithBaseURL("https://ui.example"))
+	log.Info("ui_login_succeeded", "sub", "approver-1")
+	log.Info("gateway_unlocked", "instance", "test gateway")
 	w := httptest.NewRecorder()
 	if err := h.createSession(w, "https://idp.example", idp.User{Sub: "7003c520", Username: "approver-1", DisplayName: "Alice"}); err != nil {
 		t.Fatal(err)
@@ -497,7 +503,7 @@ func TestBarShowsDisplayNameAndIcon(t *testing.T) {
 	page := httptest.NewRecorder()
 	h.ServeHTTP(page, r)
 	expectPage(t, page, http.StatusOK,
-		[]string{`Signed in as <bdi title="approver-1">Alice</bdi>`, `<link rel="icon" href="/static/icon.svg"`, `<img src="/static/icon.svg"`},
+		[]string{`Signed in as <bdi title="approver-1">Alice</bdi>`, `<dd><bdi title="approver-1">Alice</bdi></dd>`, "Gateway unlocked", `<link rel="icon" href="/favicon.ico"`, `<link rel="icon" href="/static/icon.svg"`, `<link rel="apple-touch-icon"`, `<img src="/static/icon.svg"`},
 		[]string{"7003c520", "test gateway"})
 
 	w = httptest.NewRecorder()
@@ -510,9 +516,15 @@ func TestBarShowsDisplayNameAndIcon(t *testing.T) {
 	h.ServeHTTP(page, r)
 	expectPage(t, page, http.StatusOK, []string{`Signed in as <bdi title="approver-1">approver-1</bdi>`}, nil)
 
-	icon := httptest.NewRecorder()
-	h.ServeHTTP(icon, httptest.NewRequest(http.MethodGet, "https://ui.example/static/icon.svg", nil))
-	if icon.Code != http.StatusOK || icon.Header().Get("Content-Type") != "image/svg+xml" || !strings.HasPrefix(icon.Body.String(), "<svg") {
-		t.Fatalf("icon: status %d, type %q", icon.Code, icon.Header().Get("Content-Type"))
+	for path, want := range map[string]struct{ contentType, prefix string }{
+		"/static/icon.svg":      {"image/svg+xml", "<svg"},
+		"/favicon.ico":          {"image/x-icon", "\x00\x00\x01\x00"},
+		"/apple-touch-icon.png": {"image/png", "\x89PNG"},
+	} {
+		icon := httptest.NewRecorder()
+		h.ServeHTTP(icon, httptest.NewRequest(http.MethodGet, "https://ui.example"+path, nil))
+		if icon.Code != http.StatusOK || icon.Header().Get("Content-Type") != want.contentType || !strings.HasPrefix(icon.Body.String(), want.prefix) {
+			t.Fatalf("%s: status %d, type %q", path, icon.Code, icon.Header().Get("Content-Type"))
+		}
 	}
 }

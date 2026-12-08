@@ -1653,6 +1653,7 @@ func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error
 		AuditDropped:     auditDropped,
 		AuditWriteErrors: auditWriteErrors,
 		Sessions:         sessions,
+		Clients:          config.ClientSummaries(cfg.Clients),
 		Credentials:      cfg.CredentialSummaries(),
 		Secrets:          secretpolicy.SecretSummaries(cfg.Secrets),
 		Boxes:            sshpolicy.BoxSummaries(cfg.Boxes),
