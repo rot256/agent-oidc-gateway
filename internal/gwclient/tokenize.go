@@ -103,7 +103,7 @@ func (s *GatewaySession) Tokenize(ctx context.Context, value string) (TokenizeRe
 		return TokenizeResult{}, errResponseTooLarge
 	}
 	if resp.StatusCode != http.StatusOK {
-		return TokenizeResult{}, confirmLockedAPIError(ctx, client, parseRemoteAPIError(resp, body))
+		return TokenizeResult{}, parseRemoteAPIError(resp, body)
 	}
 
 	var out TokenizeResult
@@ -163,5 +163,5 @@ func (s *GatewaySession) deleteTokenizedURL(ctx context.Context, targetURL strin
 	if resp.StatusCode == http.StatusNoContent {
 		return nil
 	}
-	return confirmLockedAPIError(ctx, s.HTTPClient, parseRemoteAPIError(resp, body))
+	return parseRemoteAPIError(resp, body)
 }

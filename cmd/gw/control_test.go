@@ -503,16 +503,6 @@ func startCLIRealGateway(t *testing.T, baseNow time.Time, maxIdentityAge time.Du
 	cg.mgr = mgr
 
 	agentOpts := mgr.AgentTLSOptions()
-	baseClientCAs := agentOpts.ClientCAs
-	agentOpts.ClientCAs = func() *x509.CertPool {
-		if cg.locked.Load() {
-			return x509.NewCertPool()
-		}
-		if baseClientCAs != nil {
-			return baseClientCAs()
-		}
-		return x509.NewCertPool()
-	}
 	agentOpts.Time = cg.Now
 	tlsCfg, err := tlsutil.AgentServerConfig(srvTLSCert, agentOpts)
 	if err != nil {
@@ -529,13 +519,6 @@ func startCLIRealGateway(t *testing.T, baseNow time.Time, maxIdentityAge time.Du
 				t.Errorf("%s %s: unexpected User-Agent %q", r.Method, r.URL.Path, r.UserAgent())
 			}
 			if cg.locked.Load() {
-				if r.URL.Path == gwclient.RouteState && r.Method == http.MethodGet {
-					w.Header().Set("Cache-Control", "no-store")
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(http.StatusOK)
-					_, _ = io.WriteString(w, `{"state":"locked"}`+"\n")
-					return
-				}
 				w.Header().Set("Cache-Control", "no-store")
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -1939,8 +1922,8 @@ func TestCLIReportsLockedGateway(t *testing.T) {
 		t.Fatalf("gw status unlocked: code=%d out=%q err=%q", code, out, errOut)
 	}
 
-	// 2. Lock the gateway (empty client-CA pool + /gw/v1/state -> locked).
-	// Every control command reports the lock through the shared error path.
+	// 2. Lock the gateway: the client CA stays trusted so mTLS completes and
+	// routes return HTTP 503 "locked", mapped directly to ErrGatewayLocked.
 	cg.locked.Store(true)
 	const lockedMsg = "the gateway is locked; an operator must unlock it before agents can use it\n"
 	for _, args := range [][]string{{"status"}, {"status", reqID}} {
@@ -1966,8 +1949,13 @@ func TestCLIReportsLockedGateway(t *testing.T) {
 	if code != exitError || out != "" || errOut != wantRelErr {
 		t.Fatalf("gw release locked: code=%d out=%q err=%q, want code=1 out=\"\" err=%q", code, out, errOut, wantRelErr)
 	}
+	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "", "request", "sign:commit")
+	wantReqErr := "gw request: " + lockedMsg
+	if code != exitError || out != "" || errOut != wantReqErr {
+		t.Fatalf("gw request locked: code=%d out=%q err=%q, want code=1 out=\"\" err=%q", code, out, errOut, wantReqErr)
+	}
 
-	// 3. Probe failure (wrong server pin): prints the original error, not the lock.
+	// 3. Wrong server pin: prints the TLS pin error, not the lock message.
 	badKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)

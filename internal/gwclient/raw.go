@@ -172,9 +172,6 @@ func (s *GatewaySession) redeemRawForRun(ctx context.Context, in rawRedeemReques
 	}
 	resp, err := doGatewayRequest(client, req)
 	if err != nil {
-		if errors.Is(err, ErrGatewayLocked) {
-			return nil, err
-		}
 		return nil, replyErr
 	}
 	defer resp.Body.Close()
@@ -184,8 +181,10 @@ func (s *GatewaySession) redeemRawForRun(ctx context.Context, in rawRedeemReques
 		return nil, replyErr
 	}
 	if resp.StatusCode != http.StatusOK {
-		remote := confirmLockedAPIError(ctx, client, parseRemoteAPIError(resp, body))
+		remote := parseRemoteAPIError(resp, body)
 		switch {
+		case errors.Is(remote, ErrGatewayLocked):
+			return nil, remote
 		case remote.Status == http.StatusForbidden && remote.Code == "grant_missing":
 			if len(remote.Pairs) == 1 {
 				i := remote.Pairs[0].Index

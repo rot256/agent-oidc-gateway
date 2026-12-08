@@ -106,3 +106,52 @@ func TestBoundedGatewayResponses(t *testing.T) {
 		}
 	})
 }
+
+func TestRemoteAPIErrorLockedMapping(t *testing.T) {
+	newClient := func(status int, body string) *http.Client {
+		return &http.Client{
+			Transport: httpRoundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: status,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader(body)),
+				}, nil
+			}),
+		}
+	}
+
+	var dst map[string]any
+	err := doJSONRequest(t.Context(), newClient(http.StatusServiceUnavailable, `{"error":{"code":"locked","message":"The gateway is locked."}}`), http.MethodGet, "https://gw.example/gw/v1/capabilities", "", nil, 1024, &dst)
+	if !errors.Is(err, ErrGatewayLocked) {
+		t.Fatalf("503 locked err = %v, want ErrGatewayLocked", err)
+	}
+	if err.Error() != ErrGatewayLocked.Error() {
+		t.Fatalf("503 locked error text = %q, want %q", err.Error(), ErrGatewayLocked.Error())
+	}
+	if IsAuthenticationError(err) {
+		t.Fatalf("503 locked must not be classified as an authentication error: %v", err)
+	}
+	var remote *RemoteAPIError
+	if !errors.As(err, &remote) || remote.Status != http.StatusServiceUnavailable || remote.Code != "locked" {
+		t.Fatalf("503 locked err = %T %v, want RemoteAPIError 503 locked", err, err)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"503 unavailable", http.StatusServiceUnavailable, `{"error":{"code":"unavailable"}}`},
+		{"503 store_fenced", http.StatusServiceUnavailable, `{"error":{"code":"store_fenced"}}`},
+		{"503 empty body", http.StatusServiceUnavailable, ""},
+		{"500 locked code", http.StatusInternalServerError, `{"error":{"code":"locked"}}`},
+		{"403 locked code", http.StatusForbidden, `{"error":{"code":"locked"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := doJSONRequest(t.Context(), newClient(tc.status, tc.body), http.MethodGet, "https://gw.example/gw/v1/capabilities", "", nil, 1024, &dst)
+			if errors.Is(err, ErrGatewayLocked) {
+				t.Fatalf("%s unexpectedly matched ErrGatewayLocked: %v", tc.name, err)
+			}
+		})
+	}
+}

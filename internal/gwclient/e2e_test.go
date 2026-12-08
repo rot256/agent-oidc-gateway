@@ -50,17 +50,16 @@ type testGateway struct {
 	ln     net.Listener
 
 	requestHits atomic.Int64
-	stateHits   atomic.Int64
 	enrollHits  atomic.Int64
 	checkHits   atomic.Int64
 	renewHits   atomic.Int64
 	capsHits    atomic.Int64
 	awsHits     atomic.Int64
 
-	liveGrants         []RequestPairResult
-	renewHandler       http.HandlerFunc
-	awsHandler         http.HandlerFunc
-	lastStatePeerCerts atomic.Int64
+	liveGrants   []RequestPairResult
+	renewHandler http.HandlerFunc
+	awsHandler   http.HandlerFunc
+	rawHandler   http.HandlerFunc
 
 	lastAuthLeafMu  sync.Mutex
 	lastAuthLeafDER []byte
@@ -149,28 +148,6 @@ func startTestGatewayWithEnrollHook(t *testing.T, baseNow time.Time, onEnroll fu
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc(RouteState, func(w http.ResponseWriter, r *http.Request) {
-		gw.stateHits.Add(1)
-		if r.TLS != nil {
-			gw.lastStatePeerCerts.Store(int64(len(r.TLS.PeerCertificates)))
-		}
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", http.MethodGet)
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			_, _ = w.Write([]byte(`{"error":{"code":"method_not_allowed","message":"GET is required"}}`))
-			return
-		}
-		state := GatewayStateUnlocked
-		if gw.svc.IsLocked() {
-			state = GatewayStateLocked
-		}
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(struct {
-			State GatewayState `json:"state"`
-		}{State: state})
-	})
 	mux.HandleFunc(enroll.RouteEnroll, func(w http.ResponseWriter, r *http.Request) {
 		count := gw.enrollHits.Add(1)
 		if onEnroll != nil {
@@ -192,6 +169,23 @@ func startTestGatewayWithEnrollHook(t *testing.T, baseNow time.Time, onEnroll fu
 			return
 		}
 		gw.svc.ServeRenew(w, r)
+	})
+	mux.HandleFunc(rawRedeemRoute, func(w http.ResponseWriter, r *http.Request) {
+		gw.mu.Lock()
+		h := gw.rawHandler
+		gw.mu.Unlock()
+		if h != nil {
+			h(w, r)
+			return
+		}
+		if _, apiErr := gw.svc.AuthenticateRequest(r); apiErr != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(apiErr.Status)
+			fmt.Fprintf(w, `{"error":{"code":%q,"message":%q}}`, apiErr.Code, apiErr.Message)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[]}`))
 	})
 	mux.HandleFunc(RouteCapabilities, func(w http.ResponseWriter, r *http.Request) {
 		gw.capsHits.Add(1)
@@ -1466,55 +1460,25 @@ func TestE2EDuplicateInitNearLeafExpiryUsesReadOnlyCapabilitiesProbe(t *testing.
 	}
 }
 
-func TestE2EProbeGatewayStateAndLockedSessionError(t *testing.T) {
+func TestE2ELockedGatewayMTLSAndRawRedemption(t *testing.T) {
 	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	gw := startTestGateway(t, baseNow)
-
-	// 1. ProbeGatewayState works without an enrolled workspace or client cert.
-	envOnly := makeMapGetenv(map[string]string{
-		EnvOrigin:     gw.origin,
-		EnvServerCert: gw.pinFile,
-	})
-	state, err := ProbeGatewayState(context.Background(), envOnly, gw.Now)
-	if err != nil || state != GatewayStateUnlocked {
-		t.Fatalf("ProbeGatewayState unlocked = (%q, %v), want (%q, nil)", state, err, GatewayStateUnlocked)
-	}
-	if got := gw.lastStatePeerCerts.Load(); got != 0 {
-		t.Fatalf("ProbeGatewayState sent %d client certs, want 0", got)
-	}
-
-	// Wrong server pin is rejected.
-	wrongPin := writeTestServerCertPEM(t, t.TempDir(), "wrong.pem", false)
-	if _, err := ProbeGatewayState(context.Background(), makeMapGetenv(map[string]string{
-		EnvOrigin:     gw.origin,
-		EnvServerCert: wrongPin,
-	}), gw.Now); err == nil {
-		t.Fatal("expected ProbeGatewayState to fail with wrong server pin")
-	}
 
 	// Enroll a workspace while unlocked.
 	workDir := t.TempDir()
 	gwDir := filepath.Join(workDir, ".gw")
 	if _, err := Init(context.Background(), InitOptions{
 		Cwd:    workDir,
-		Slug:   "lockprobe",
+		Slug:   "lockmtls",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	}); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
 
-	// 2. Lock the gateway: ProbeGatewayState reports locked with no client cert,
-	// and an enrolled mTLS session call translates the client-cert TLS alert into ErrGatewayLocked.
+	// 1. Lock the gateway: client CA pool stays trusted, so mTLS completes and
+	// routes return explicit HTTP 503 "locked", mapped directly to ErrGatewayLocked.
 	gw.svc.Lock()
-
-	state, err = ProbeGatewayState(context.Background(), envOnly, gw.Now)
-	if err != nil || state != GatewayStateLocked {
-		t.Fatalf("ProbeGatewayState locked = (%q, %v), want (%q, nil)", state, err, GatewayStateLocked)
-	}
-	if got := gw.lastStatePeerCerts.Load(); got != 0 {
-		t.Fatalf("ProbeGatewayState while locked sent %d client certs, want 0", got)
-	}
 
 	sess, err := OpenGatewaySession(context.Background(), SessionOptions{
 		Cwd:    workDir,
@@ -1539,17 +1503,54 @@ func TestE2EProbeGatewayStateAndLockedSessionError(t *testing.T) {
 		t.Fatalf("locked gateway error = %T %v, want RemoteAPIError 503 locked", err, err)
 	}
 
-	// HTTP 503 "locked" confirmed via /gw/v1/state also maps to ErrGatewayLocked.
-	confirmed := confirmLockedAPIError(context.Background(), sess.HTTPClient, &RemoteAPIError{
-		Status: http.StatusServiceUnavailable,
-		Code:   "locked",
-	})
-	if !errors.Is(confirmed, ErrGatewayLocked) {
-		t.Fatalf("confirmLockedAPIError while locked = %v, want ErrGatewayLocked", confirmed)
+	// Explicit 503 locked on POST /gw/v1/raw/redeem maps to ErrGatewayLocked (request was not spent).
+	refs := []rawReference{{
+		runReference: runReference{name: "API_SECRET"},
+		item:         rawRedeemItem{Secret: "deploy-key", MaxValueBytes: 1024},
+	}}
+	in, err := preflightRawRequest(refs, makeMapGetenv(nil))
+	if err != nil {
+		t.Fatalf("preflightRawRequest: %v", err)
+	}
+	in.AvailableValueBytes = 4096
+	if err := in.encode(); err != nil {
+		t.Fatalf("encode raw request: %v", err)
+	}
+	if _, err := sess.redeemRawForRun(context.Background(), in, refs); !errors.Is(err, ErrGatewayLocked) {
+		t.Fatalf("redeemRawForRun while locked err = %v, want ErrGatewayLocked", err)
 	}
 
-	// 3. Unlock with a rotated client CA: mTLS fails with a client-cert alert,
-	// /gw/v1/state reports unlocked, and the original TLS alert is preserved.
+	// A transport drop/reset during POST /gw/v1/raw/redeem MUST keep the
+	// "redemption may have been spent" warning instead of reporting ErrGatewayLocked.
+	gw.mu.Lock()
+	gw.rawHandler = func(w http.ResponseWriter, r *http.Request) {
+		if hj, ok := w.(http.Hijacker); ok {
+			if conn, _, hijErr := hj.Hijack(); hijErr == nil {
+				_ = conn.Close()
+				return
+			}
+		}
+		panic(http.ErrAbortHandler)
+	}
+	gw.mu.Unlock()
+	if _, err := sess.redeemRawForRun(context.Background(), in, refs); !errors.Is(err, errRawReply) || errors.Is(err, ErrGatewayLocked) {
+		t.Fatalf("redeemRawForRun on dropped connection = %v, want errRawReply (not ErrGatewayLocked)", err)
+	}
+	gw.mu.Lock()
+	gw.rawHandler = nil
+	gw.mu.Unlock()
+
+	// 2. Unlock with the same CA: normal service resumes.
+	if err := gw.svc.Unlock(gw.runtimeConfig(nil, 7*24*time.Hour, 30*24*time.Hour)); err != nil {
+		t.Fatalf("Unlock same CA: %v", err)
+	}
+	if _, err := sess.GetCapabilities(context.Background()); err != nil {
+		t.Fatalf("GetCapabilities after unlock: %v", err)
+	}
+
+	// 3. Re-lock and unlock with a rotated client CA: mTLS fails in handshake
+	// and must NOT be misreported as ErrGatewayLocked.
+	gw.svc.Lock()
 	newCA, err := agentpki.GenerateCA("rotated client CA", gw.Now(), 365*24*time.Hour)
 	if err != nil {
 		t.Fatalf("GenerateCA: %v", err)
@@ -1560,14 +1561,7 @@ func TestE2EProbeGatewayStateAndLockedSessionError(t *testing.T) {
 	if err := gw.svc.Unlock(gw.runtimeConfig(nil, 7*24*time.Hour, 30*24*time.Hour)); err != nil {
 		t.Fatalf("Unlock with rotated CA: %v", err)
 	}
-
-	unconfirmed := confirmLockedAPIError(context.Background(), sess.HTTPClient, &RemoteAPIError{
-		Status: http.StatusServiceUnavailable,
-		Code:   "locked",
-	})
-	if errors.Is(unconfirmed, ErrGatewayLocked) {
-		t.Fatalf("confirmLockedAPIError while unlocked must not confirm locked: %v", unconfirmed)
-	}
+	sess.HTTPClient.CloseIdleConnections()
 
 	_, err = sess.GetCapabilities(context.Background())
 	if err == nil {
@@ -1575,6 +1569,18 @@ func TestE2EProbeGatewayStateAndLockedSessionError(t *testing.T) {
 	}
 	if errors.Is(err, ErrGatewayLocked) {
 		t.Fatalf("client CA rotation while unlocked must not report ErrGatewayLocked: %v", err)
+	}
+
+	// 4. Re-lock after CA rotation: the old workspace cert is untrusted by the
+	// new locked CA pool and must be rejected during TLS handshake, not get 503 locked.
+	gw.svc.Lock()
+	sess.HTTPClient.CloseIdleConnections()
+	_, err = sess.GetCapabilities(context.Background())
+	if err == nil {
+		t.Fatal("expected untrusted cert to fail handshake while locked")
+	}
+	if errors.Is(err, ErrGatewayLocked) {
+		t.Fatalf("untrusted cert while locked must not get ErrGatewayLocked: %v", err)
 	}
 }
 

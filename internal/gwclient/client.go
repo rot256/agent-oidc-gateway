@@ -61,22 +61,12 @@ var ErrCertificateExpired = errors.New("client certificate expired")
 // NotBefore is in the future.
 var ErrCertificateNotYetValid = errors.New("client certificate is not valid")
 
-// GatewayState reports whether the gateway is locked or unlocked.
-type GatewayState string
-
-const (
-	// GatewayStateLocked indicates the gateway is waiting for an operator unlock.
-	GatewayStateLocked GatewayState = "locked"
-	// GatewayStateUnlocked indicates the gateway is unlocked and serving requests.
-	GatewayStateUnlocked GatewayState = "unlocked"
-)
-
 // ErrActiveEnrollment reports that gw init found a still-valid enrollment in
 // the state directory.
 var ErrActiveEnrollment = errors.New("workspace already has an active enrollment")
 
-// ErrGatewayLocked is matched by errors.Is when a failed gateway request is
-// confirmed locked via GET /gw/v1/state.
+// ErrGatewayLocked is matched by errors.Is when the gateway responds with
+// HTTP 503 and error code "locked".
 var ErrGatewayLocked = errors.New("the gateway is locked; an operator must unlock it before agents can use it")
 
 // RemoteAPIError represents a structured JSON error returned by the gateway
@@ -90,7 +80,10 @@ type RemoteAPIError struct {
 	Need                 []GrantNeed
 	awsCandidates        []AWSSelection
 	awsOmittedCandidates int
-	confirmedLocked      bool
+}
+
+func (e *RemoteAPIError) isLocked() bool {
+	return e != nil && e.Status == http.StatusServiceUnavailable && e.Code == "locked"
 }
 
 // Error formats a fixed local safe diagnostic mapped from Status and Code
@@ -99,7 +92,7 @@ func (e *RemoteAPIError) Error() string {
 	if e == nil {
 		return ""
 	}
-	if e.confirmedLocked {
+	if e.isLocked() {
 		return ErrGatewayLocked.Error()
 	}
 	if e.Status == http.StatusUpgradeRequired {
@@ -114,10 +107,9 @@ func (e *RemoteAPIError) Error() string {
 	return fmt.Sprintf("gateway error (HTTP %d)", e.Status)
 }
 
-// Unwrap exposes ErrGatewayLocked when a failure was confirmed locked via
-// /gw/v1/state.
+// Unwrap exposes ErrGatewayLocked for HTTP 503 "locked" responses.
 func (e *RemoteAPIError) Unwrap() error {
-	if e != nil && e.confirmedLocked {
+	if e.isLocked() {
 		return ErrGatewayLocked
 	}
 	return nil
@@ -237,8 +229,6 @@ func safeRemoteErrorDescription(status int, code string) (string, bool) {
 		return "GitHub did not accept the requested issue labels", true
 	case status == http.StatusBadGateway && code == "result_too_large":
 		return "complete GitHub result exceeds the gateway limit", true
-	case status == http.StatusServiceUnavailable && code == "locked":
-		return "gateway is locked", true
 	case status == http.StatusServiceUnavailable && code == "unavailable":
 		return "gateway is unavailable", true
 	case status == http.StatusServiceUnavailable && code == "store_fenced":
@@ -884,85 +874,6 @@ func runIssuerRotationBootstrapCheck(
 	return checkResp.IssuerSPKI, nil
 }
 
-// ProbeGatewayState queries GET /gw/v1/state over a server-only pinned HTTPS
-// connection (without a client certificate) using endpoint settings loaded from
-// the environment. It does not require an enrolled workspace or mTLS session.
-func ProbeGatewayState(ctx context.Context, getenv GetenvFunc, nowFn func() time.Time) (GatewayState, error) {
-	if nowFn == nil {
-		nowFn = time.Now
-	}
-	endpoint, err := LoadEndpointConfig(getenv)
-	if err != nil {
-		return "", err
-	}
-	return probeGatewayState(ctx, endpoint, nowFn)
-}
-
-func probeGatewayState(ctx context.Context, endpoint EndpointConfig, nowFn func() time.Time) (GatewayState, error) {
-	client, err := tlsutil.NewPinnedGatewayHTTPClient(
-		endpoint.Origin,
-		endpoint.ServerPins,
-		endpoint.ProxyDialer,
-		tlsutil.PinnedHTTPClientOptions{
-			Now:            nowFn,
-			RequestTimeout: defaultControlTimeout,
-		},
-	)
-	if err != nil {
-		return "", fmt.Errorf("create pinned gateway state client: %w", err)
-	}
-	defer client.CloseIdleConnections()
-
-	var resp struct {
-		State GatewayState `json:"state"`
-	}
-	if err := doJSONRequest(ctx, client, http.MethodGet, endpoint.Origin.Canonical+RouteState, "", nil, maxControlResponseBytes, &resp); err != nil {
-		return "", err
-	}
-	switch resp.State {
-	case GatewayStateLocked, GatewayStateUnlocked:
-		return resp.State, nil
-	default:
-		return "", errors.New("malformed gateway state response")
-	}
-}
-
-type lockedStateRoundTripper struct {
-	base  http.RoundTripper
-	probe func(context.Context) (GatewayState, error)
-}
-
-func (rt *lockedStateRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	resp, err := rt.base.RoundTrip(req)
-	if err == nil {
-		return resp, nil
-	}
-	// A client-certificate alert means the handshake was refused, so the
-	// request was never processed. A reset can arrive after the gateway
-	// processed a request, so only idempotent requests may be relabelled;
-	// a failed POST keeps its own error (e.g. a possibly spent redemption).
-	idempotent := req.Method == http.MethodGet || req.Method == http.MethodHead
-	if req.Context().Err() == nil && (isClientCertAlert(err) || (idempotent && isRetryableReset(err))) {
-		if state, probeErr := rt.probe(req.Context()); probeErr == nil && state == GatewayStateLocked {
-			return nil, &RemoteAPIError{
-				Status:          http.StatusServiceUnavailable,
-				Code:            "locked",
-				confirmedLocked: true,
-			}
-		}
-	}
-	return nil, err
-}
-
-func (rt *lockedStateRoundTripper) CloseIdleConnections() {
-	type closeIdler interface {
-		CloseIdleConnections()
-	}
-	if tr, ok := rt.base.(closeIdler); ok {
-		tr.CloseIdleConnections()
-	}
-}
-
 func newSessionMTLSClient(
 	endpoint EndpointConfig,
 	cert *tls.Certificate,
@@ -971,22 +882,12 @@ func newSessionMTLSClient(
 ) (*http.Client, error) {
 	opts.ClientCert = cert
 	opts.Now = nowFn
-	client, err := tlsutil.NewPinnedGatewayHTTPClient(
+	return tlsutil.NewPinnedGatewayHTTPClient(
 		endpoint.Origin,
 		endpoint.ServerPins,
 		endpoint.ProxyDialer,
 		opts,
 	)
-	if err != nil {
-		return nil, err
-	}
-	client.Transport = &lockedStateRoundTripper{
-		base: client.Transport,
-		probe: func(ctx context.Context) (GatewayState, error) {
-			return probeGatewayState(ctx, endpoint, nowFn)
-		},
-	}
-	return client, nil
 }
 
 // isClientCertAlert reports whether err wraps a remote TLS alert specifically

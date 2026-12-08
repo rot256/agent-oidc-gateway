@@ -51,7 +51,7 @@ var errResponseTooLarge = errors.New("gateway response exceeds maximum size")
 
 type rawJSONBody []byte
 
-func readBoundedGatewayResponse(ctx context.Context, client *http.Client, resp *http.Response, maxBytes int64) ([]byte, error) {
+func readBoundedGatewayResponse(resp *http.Response, maxBytes int64) ([]byte, error) {
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read gateway response: %w", err)
@@ -60,7 +60,7 @@ func readBoundedGatewayResponse(ctx context.Context, client *http.Client, resp *
 		return nil, errResponseTooLarge
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, confirmLockedAPIError(ctx, client, parseRemoteAPIError(resp, raw))
+		return nil, parseRemoteAPIError(resp, raw)
 	}
 	return raw, nil
 }
@@ -97,7 +97,7 @@ func doJSONRequest(ctx context.Context, client *http.Client, method, urlStr, bea
 	}
 	defer resp.Body.Close()
 
-	raw, err := readBoundedGatewayResponse(ctx, client, resp, maxBytes)
+	raw, err := readBoundedGatewayResponse(resp, maxBytes)
 	if err != nil {
 		return err
 	}
@@ -133,7 +133,7 @@ func doTextGet(ctx context.Context, client *http.Client, urlStr string, maxBytes
 	}
 	defer resp.Body.Close()
 
-	raw, err := readBoundedGatewayResponse(ctx, client, resp, maxBytes)
+	raw, err := readBoundedGatewayResponse(resp, maxBytes)
 	if err != nil {
 		return "", err
 	}
@@ -145,32 +145,7 @@ func doTextGet(ctx context.Context, client *http.Client, urlStr string, maxBytes
 
 func doGatewayRequest(client *http.Client, req *http.Request) (*http.Response, error) {
 	req.Header.Set("User-Agent", "gw/"+buildinfo.Version)
-	resp, err := client.Do(req)
-	if err != nil {
-		var remote *RemoteAPIError
-		if errors.As(err, &remote) && remote.confirmedLocked {
-			return nil, remote
-		}
-		return nil, err
-	}
-	return resp, nil
-}
-
-func confirmLockedAPIError(ctx context.Context, client *http.Client, apiErr *RemoteAPIError) *RemoteAPIError {
-	if apiErr == nil || apiErr.confirmedLocked || apiErr.Status != http.StatusServiceUnavailable || apiErr.Code != "locked" {
-		return apiErr
-	}
-	if ctx == nil || ctx.Err() != nil || client == nil {
-		return apiErr
-	}
-	rt, ok := client.Transport.(*lockedStateRoundTripper)
-	if !ok {
-		return apiErr
-	}
-	if state, err := rt.probe(ctx); err == nil && state == GatewayStateLocked {
-		apiErr.confirmedLocked = true
-	}
-	return apiErr
+	return client.Do(req)
 }
 
 func parseRemoteAPIError(resp *http.Response, body []byte) *RemoteAPIError {
