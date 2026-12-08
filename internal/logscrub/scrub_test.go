@@ -2,6 +2,7 @@ package logscrub
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -37,6 +38,101 @@ func TestScrubWrappedGatewayCredentials(t *testing.T) {
 	raw := "ordinary text gwd_\nunfinished\nmore log lines"
 	if got := Scrub(raw); got != raw {
 		t.Errorf("ordinary text changed: %q", got)
+	}
+}
+
+func TestSecretPrefixesCompleteAndScrubbed(t *testing.T) {
+	wantPrefixes := []string{
+		"gwc_",
+		"gwd_",
+		"gwh_",
+		"cfat_",
+		"ghp_",
+		"gho_",
+		"ghu_",
+		"ghs_",
+		"ghr_",
+		"github_pat_",
+		"AGE-SECRET-KEY-",
+	}
+	if !slices.Equal(SecretPrefixes, wantPrefixes) {
+		t.Fatalf("SecretPrefixes = %v, want %v", SecretPrefixes, wantPrefixes)
+	}
+
+	for _, prefix := range SecretPrefixes {
+		t.Run(prefix, func(t *testing.T) {
+			const tail = "1A2B3C4D5E6F7G8H"
+			tok := prefix + tail
+			for _, candidate := range []string{
+				tok,
+				"header=" + tok,
+				"var_" + tok,
+				"abc" + tok,
+				"123" + tok,
+			} {
+				if !ContainsSecret(candidate) {
+					t.Fatalf("ContainsSecret(%q) = false, want true", candidate)
+				}
+			}
+
+			wantToken := prefix + "[REDACTED]"
+			for _, tc := range []struct {
+				in   string
+				want string
+			}{
+				{tok, wantToken},
+				{"before " + tok + "; after", "before " + wantToken + "; after"},
+				{"var_" + tok + " next " + tok, "var_" + wantToken + " next " + wantToken},
+				{"abc" + tok + "; after", "abc" + wantToken + "; after"},
+				{"123" + tok + "; after", "123" + wantToken + "; after"},
+			} {
+				if got := Scrub(tc.in); got != tc.want {
+					t.Fatalf("Scrub(%q) = %q, want %q", tc.in, got, tc.want)
+				}
+			}
+
+			if stem, ok := strings.CutSuffix(prefix, "_"); ok {
+				for _, enc := range []string{"%5F", "%5f"} {
+					encodedTok := stem + enc + tail
+					for _, candidate := range []string{
+						encodedTok,
+						"abc" + encodedTok,
+						"123" + encodedTok,
+					} {
+						if !ContainsSecret(candidate) {
+							t.Fatalf("ContainsSecret(%q) = false, want true", candidate)
+						}
+					}
+					for _, pred := range []string{"url=/", "abc", "123"} {
+						if got, want := Scrub(pred+encodedTok+"?x=1"), pred+prefix+"[REDACTED]?x=1"; got != want {
+							t.Fatalf("Scrub(%q) = %q, want %q", pred+encodedTok, got, want)
+						}
+					}
+				}
+			}
+		})
+	}
+
+	// Regression cases for tokens embedded immediately after letters or digits.
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{"abcghp_12345678", "abcghp_[REDACTED]"},
+		{"9ghp_12345678", "9ghp_[REDACTED]"},
+		{"abcgwd_12345678", "abcgwd_[REDACTED]"},
+		{"9gwd_12345678", "9gwd_[REDACTED]"},
+		{"abccfat_12345678", "abccfat_[REDACTED]"},
+		{"9cfat_12345678", "9cfat_[REDACTED]"},
+		{"abcAGE-SECRET-KEY-1ABCDEF", "abcAGE-SECRET-KEY-[REDACTED]"},
+		{"123AGE-SECRET-KEY-1ABCDEF", "123AGE-SECRET-KEY-[REDACTED]"},
+	} {
+		if !ContainsSecret(tc.in) {
+			t.Errorf("ContainsSecret(%q) = false, want true", tc.in)
+		}
+		if got := Scrub(tc.in); got != tc.want {
+			t.Errorf("Scrub(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }
 

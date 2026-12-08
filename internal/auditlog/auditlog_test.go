@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/rot256/agent-oidc-gateway/internal/logscrub"
 )
 
 func TestAuditLog_RedactsGatewayBearersInBothSinks(t *testing.T) {
@@ -211,5 +213,69 @@ func TestAuditLog_ScrubsRecordPairList(t *testing.T) {
 	}
 	if pairs[1] != "github:write example/repo@agent/ghp_fixture" {
 		t.Error("scrubbing changed the caller's pair list")
+	}
+}
+
+func TestAuditLog_RedactsEverySharedSecretPrefix(t *testing.T) {
+	if len(logscrub.SecretPrefixes) == 0 {
+		t.Fatal("logscrub.SecretPrefixes is empty")
+	}
+	for _, prefix := range logscrub.SecretPrefixes {
+		t.Run(prefix, func(t *testing.T) {
+			var buf bytes.Buffer
+			log := New(&buf, 10)
+			const suffix = "1A2B3C4D5E6F"
+			secret := prefix + suffix
+
+			log.Info("event"+secret,
+				"plain", "Bearer "+secret,
+				"after_letter", "abc"+secret,
+				"after_digit", "123"+secret,
+				"nested", map[string]string{
+					"val":             secret,
+					"letter_val":      "abc" + secret,
+					"digit_val":       "9" + secret,
+					"key-" + secret:   "hidden",
+					"keyabc" + secret: "hidden-letter",
+					"key9" + secret:   "hidden-digit",
+					"safe":            "ok",
+				},
+			)
+
+			out := buf.String()
+			if strings.Contains(out, secret) || strings.Contains(out, suffix) || strings.Contains(out, "hidden") {
+				t.Fatalf("prefix %q leaked in JSON output: %s", prefix, out)
+			}
+			tail := log.Tail()
+			if len(tail) != 1 {
+				t.Fatalf("tail len = %d, want 1", len(tail))
+			}
+			if tail[0].Message != redacted {
+				t.Fatalf("tail message = %q, want %q", tail[0].Message, redacted)
+			}
+			for _, a := range tail[0].Attrs {
+				if strings.Contains(a.Key, secret) || strings.Contains(a.Value, secret) ||
+					strings.Contains(a.Value, suffix) || strings.Contains(a.Value, "hidden") {
+					t.Fatalf("prefix %q leaked in tail attr %+v", prefix, a)
+				}
+			}
+
+			if stem, ok := strings.CutSuffix(prefix, "_"); ok {
+				for _, enc := range []string{"%5F", "%5f"} {
+					buf.Reset()
+					encLog := New(&buf, 4)
+					encoded := stem + enc + suffix
+					encLog.Info("encoded", "letter", "abc"+encoded, "digit", "9"+encoded)
+					if strings.Contains(buf.String(), suffix) || strings.Contains(buf.String(), encoded) {
+						t.Fatalf("encoded prefix %q leaked in JSON output: %s", encoded, buf.String())
+					}
+					for _, a := range encLog.Tail()[0].Attrs {
+						if a.Value != redacted {
+							t.Fatalf("encoded prefix %q leaked in tail attr %+v", encoded, a)
+						}
+					}
+				}
+			}
+		})
 	}
 }

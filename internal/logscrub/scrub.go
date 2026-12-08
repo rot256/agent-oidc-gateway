@@ -45,16 +45,83 @@ var gateway = []format{
 	wrappedFormat(bearer.HetznerPrefix, bearer.HetznerLength),
 }
 
+// SecretPrefixes is the canonical list of credential prefixes recognized by
+// both upstream text scrubbing (Scrub) and structured audit log redaction
+// (ContainsSecret).
+var SecretPrefixes = []string{
+	bearer.BootstrapPrefix,
+	bearer.ForwardPrefix,
+	bearer.HetznerPrefix,
+	"cfat_",
+	"ghp_",
+	"gho_",
+	"ghu_",
+	"ghs_",
+	"ghr_",
+	"github_pat_",
+	"AGE-SECRET-KEY-",
+}
+
+type prefixScrubRule struct {
+	re   *regexp.Regexp
+	repl string
+}
+
 var (
-	// A shorter contiguous fragment can also be sensitive, even when the log
-	// did not retain the full value.
-	fragment         = regexp.MustCompile(`(gwc|gwd|gwh|cfat)(?:_|%5[fF])[A-Za-z0-9_-]{8,}`)
-	ageKey           = regexp.MustCompile(`AGE-SECRET-KEY-[A-Z0-9]+`)
+	// Shorter contiguous fragments and third-party tokens can also be
+	// sensitive, including when embedded directly after letters or digits.
+	prefixRules, secretPrefixPattern = buildPrefixMatchers(SecretPrefixes)
+
 	pemAnchorPattern = regexp.MustCompile(flexPEMWord("PRIVATE") + pemWS + flexPEMWord("KEY") + pemWS + flexPEMWord("-----"))
 	pemBeginPattern  = regexp.MustCompile(flexPEMWord("-----") + pemWS + flexPEMWord("BEGIN"))
 	pemDashesPattern = regexp.MustCompile(flexPEMWord("-----"))
 	fixture          = regexp.MustCompile(`e2e-(?:pocketid|kc|sym)-[A-Za-z0-9-]+`)
 )
+
+func buildPrefixMatchers(prefixes []string) ([]prefixScrubRule, *regexp.Regexp) {
+	var underscoreStems []string
+	var dashPrefixes []string
+	var containsAlts []string
+
+	for _, p := range prefixes {
+		if stem, ok := strings.CutSuffix(p, "_"); ok {
+			escaped := regexp.QuoteMeta(stem)
+			underscoreStems = append(underscoreStems, escaped)
+			containsAlts = append(containsAlts, escaped+"(?:_|%5[fF])")
+		} else {
+			escaped := regexp.QuoteMeta(p)
+			dashPrefixes = append(dashPrefixes, escaped)
+			containsAlts = append(containsAlts, escaped)
+		}
+	}
+
+	var rules []prefixScrubRule
+	if len(underscoreStems) > 0 {
+		rules = append(rules, prefixScrubRule{
+			re:   regexp.MustCompile(`(` + strings.Join(underscoreStems, "|") + `)(?:_|%5[fF])[A-Za-z0-9_-]{8,}`),
+			repl: "${1}_[REDACTED]",
+		})
+	}
+	if len(dashPrefixes) > 0 {
+		rules = append(rules, prefixScrubRule{
+			re:   regexp.MustCompile(`(` + strings.Join(dashPrefixes, "|") + `)[A-Za-z0-9]+`),
+			repl: "${1}[REDACTED]",
+		})
+	}
+	containsRe := regexp.MustCompile(`(?:` + strings.Join(containsAlts, "|") + `)`)
+	return rules, containsRe
+}
+
+// ContainsSecret reports whether s contains a gateway bearer, a token matching
+// any prefix in SecretPrefixes, or a PEM private-key header.
+func ContainsSecret(s string) bool {
+	if s == "" {
+		return false
+	}
+	return bearer.Contains([]byte(s)) ||
+		secretPrefixPattern.MatchString(s) ||
+		FindPrivateKeyStart(s) >= 0
+}
 
 func findPrivateKeyStartIn(p string) int {
 	m := pemAnchorPattern.FindStringIndex(p)
@@ -129,8 +196,9 @@ func Scrub(raw string) string {
 		// Redact the whole wrapped bearer before masking contiguous fragments.
 		raw = f.wrapped.ReplaceAllString(raw, f.prefix+"[REDACTED]")
 	}
-	raw = fragment.ReplaceAllString(raw, "${1}_[REDACTED]")
-	raw = ageKey.ReplaceAllString(raw, "AGE-SECRET-KEY-[REDACTED]")
+	for _, r := range prefixRules {
+		raw = r.re.ReplaceAllString(raw, r.repl)
+	}
 	return fixture.ReplaceAllString(raw, "[REDACTED]")
 }
 

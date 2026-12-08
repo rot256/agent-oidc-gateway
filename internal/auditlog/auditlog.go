@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rot256/agent-oidc-gateway/internal/bearer"
+	"github.com/rot256/agent-oidc-gateway/internal/logscrub"
 )
 
 // Entry is a single sanitized audit log record kept in the rolling in-memory tail
@@ -258,17 +258,7 @@ func scrubJSONValue(value any) any {
 }
 
 func looksLikeSecret(v string) bool {
-	return strings.Contains(v, "gwc_") ||
-		strings.Contains(v, bearer.ForwardPrefix) ||
-		strings.Contains(v, bearer.HetznerPrefix) ||
-		strings.Contains(v, "ghp_") ||
-		strings.Contains(v, "gho_") ||
-		strings.Contains(v, "ghu_") ||
-		strings.Contains(v, "ghs_") ||
-		strings.Contains(v, "ghr_") ||
-		strings.Contains(v, "github_pat_") ||
-		strings.Contains(v, "AGE-SECRET-KEY-") ||
-		strings.Contains(v, "PRIVATE KEY-----")
+	return logscrub.ContainsSecret(v)
 }
 
 type teeHandler struct {
