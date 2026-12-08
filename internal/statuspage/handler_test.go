@@ -2438,3 +2438,177 @@ func TestRevokeIdentityTransitionsThroughStatusPage(t *testing.T) {
 	}
 	agentPost(p2, "/gw/v1/raw/redeem", `{"items":[{"own":"`+ownID2+`","max_value_bytes":64}],"available_value_bytes":64}`, http.StatusNotFound)
 }
+
+func TestSessionStorePerSubjectCapAndStoreFullProtection(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	cfg := testStatusConfig()
+	cfg.Access[config.BuiltinPermSessions] = &config.AccessEntry{
+		Principals: []string{"user:approver-1", "user:approver-2", "user:approver-3"},
+	}
+	svc, err := credservice.NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	auth := &stubUIAuth{sub: "approver-3"}
+	h := NewHandler(svc, auth, auditlog.New(&bytes.Buffer{}, 50), "test", WithBaseURL("https://ui.example.com"))
+	h.now = func() time.Time { return now }
+	h.maxSessionsPerSubject = 2
+	h.maxSessions = 3
+
+	login := func(at time.Time, sub, username string) (*http.Cookie, error) {
+		now = at
+		rec := httptest.NewRecorder()
+		err := h.createSession(rec, "https://idp.example.com", idp.User{Sub: sub, Username: username})
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range rec.Result().Cookies() {
+			if c.Name == sessionCookieName {
+				return c, nil
+			}
+		}
+		t.Fatal("missing session cookie")
+		return nil, nil
+	}
+	valid := func(c *http.Cookie) bool {
+		req := httptest.NewRequest(http.MethodGet, "https://ui.example.com/", nil)
+		req.AddCookie(c)
+		_, ok := h.authenticatedSession(req)
+		return ok
+	}
+
+	// Owner 2 signs in first (oldest session overall).
+	owner2C1, err := login(now, "sub-2", "approver-2")
+	if err != nil {
+		t.Fatalf("owner2 login: %v", err)
+	}
+
+	// Owner 1 signs in repeatedly past maxSessionsPerSubject=2.
+	// Only owner 1's oldest session may be evicted; owner 2's older live session stays valid.
+	owner1C1, err := login(now.Add(1*time.Minute), "sub-1", "approver-1")
+	if err != nil {
+		t.Fatalf("owner1 login 1: %v", err)
+	}
+	owner1C2, err := login(now.Add(2*time.Minute), "sub-1", "approver-1")
+	if err != nil {
+		t.Fatalf("owner1 login 2: %v", err)
+	}
+	owner1C3, err := login(now.Add(3*time.Minute), "sub-1", "approver-1")
+	if err != nil {
+		t.Fatalf("owner1 login 3: %v", err)
+	}
+
+	h.sessMu.Lock()
+	gotLen := len(h.sessions)
+	h.sessMu.Unlock()
+	if gotLen != 3 {
+		t.Fatalf("len(sessions) = %d, want 3", gotLen)
+	}
+	if valid(owner1C1) {
+		t.Fatal("owner 1's oldest session was not evicted at per-subject cap")
+	}
+	if !valid(owner2C1) {
+		t.Fatal("owner 2's older live session was evicted by owner 1")
+	}
+	if !valid(owner1C2) || !valid(owner1C3) {
+		t.Fatal("owner 1's newest sessions should remain valid")
+	}
+
+	// Store is now full (3/3: owner 2 x1, owner 1 x2).
+	// Owner 3 must be rejected with errSessionCapacity (and HTTP 503 on callback)
+	// without evicting owner 1 or owner 2's live sessions.
+	if _, err := login(now.Add(4*time.Minute), "sub-3", "approver-3"); !errors.Is(err, errSessionCapacity) {
+		t.Fatalf("owner3 login when store full: err = %v, want errSessionCapacity", err)
+	}
+	// Exercise the full OIDC login callback path to verify HTTP 503 response.
+	now = now.Add(5 * time.Minute)
+	verifierSum := sha256.Sum256([]byte("verifier"))
+	auth.lastRedirect = "https://ui.example.com/login/callback"
+	auth.lastNonce = "nonce"
+	auth.lastChallenge = base64.RawURLEncoding.EncodeToString(verifierSum[:])
+	tx, err := h.sealLoginCookie(loginCookiePayload{
+		State: "state-cap", CodeVerifier: "verifier", Nonce: "nonce",
+		RedirectURI: "https://ui.example.com/login/callback", NextPath: "/",
+		ExpiresUnix: now.Add(5 * time.Minute).Unix(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cbReq := httptest.NewRequest(http.MethodGet, "https://ui.example.com/login/callback?state=state-cap&code=ok", nil)
+	cbReq.AddCookie(&http.Cookie{Name: loginTxCookieName, Value: tx})
+	cbRec := httptest.NewRecorder()
+	h.ServeHTTP(cbRec, cbReq)
+	if cbRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("callback at session capacity = %d, want 503", cbRec.Code)
+	}
+	if !valid(owner2C1) || !valid(owner1C2) || !valid(owner1C3) {
+		t.Fatal("existing owners' live sessions were disrupted when store was full")
+	}
+
+	// Owner 2 (who already holds a slot) can still sign in again when global store is full
+	// by replacing only their own oldest session without touching owner 1.
+	owner2C2, err := login(now.Add(6*time.Minute), "sub-2", "approver-2")
+	if err != nil {
+		t.Fatalf("owner2 re-login when store full: %v", err)
+	}
+	if valid(owner2C1) {
+		t.Fatal("owner 2's old session should have been replaced")
+	}
+	if !valid(owner2C2) || !valid(owner1C2) || !valid(owner1C3) {
+		t.Fatal("expected owner 2's new session and owner 1's sessions to remain valid")
+	}
+
+	// Once existing sessions expire, owner 3 can sign in cleanly.
+	owner3C1, err := login(now.Add(sessionLifetime+time.Hour), "sub-3", "approver-3")
+	if err != nil {
+		t.Fatalf("owner3 login after expiry: %v", err)
+	}
+	if !valid(owner3C1) {
+		t.Fatal("owner 3 session should be valid after expired entries reclaimed")
+	}
+}
+
+func TestUnauthorizedLoginDoesNotGrowUserIdentityStore(t *testing.T) {
+	svc, err := credservice.NewUnlocked(testStatusConfig(), auditlog.New(&bytes.Buffer{}, 50))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	h := NewHandler(svc, &stubUIAuth{sub: "approver-1"}, auditlog.New(&bytes.Buffer{}, 50), "test", WithBaseURL("https://ui.example.com"))
+	const issuer = "https://idp.example.com"
+
+	// Brand-new unauthorized IdP users must not be inserted into userIdentityStore.
+	for i := range 5 {
+		sub := "outsider-" + string(rune('a'+i))
+		rec := httptest.NewRecorder()
+		err := h.createSession(rec, issuer, idp.User{Sub: sub, Username: sub})
+		if !errors.Is(err, credservice.ErrNotAuthorized) {
+			t.Fatalf("outsider %d: err = %v, want ErrNotAuthorized", i, err)
+		}
+		if _, _, ok := svc.UserIdentity(issuer, sub); ok {
+			t.Fatalf("unauthorized user %q was recorded in userIdentityStore", sub)
+		}
+	}
+
+	// An authorized user is recorded on login.
+	rec := httptest.NewRecorder()
+	if err := h.createSession(rec, issuer, idp.User{Sub: "known-sub", Username: "approver-1", Groups: []string{"ops"}}); err != nil {
+		t.Fatalf("authorized login: %v", err)
+	}
+	if user, groups, ok := svc.UserIdentity(issuer, "known-sub"); !ok || user != "approver-1" || len(groups) != 1 || groups[0] != "ops" {
+		t.Fatalf("UserIdentity after authorized login = (%q, %v, %v)", user, groups, ok)
+	}
+
+	// If that known user later loses UI access (e.g. renamed or removed from groups),
+	// their existing record is still updated on denial so stale rights cannot linger.
+	rec = httptest.NewRecorder()
+	if err := h.createSession(rec, issuer, idp.User{Sub: "known-sub", Username: "former-approver", Groups: nil}); !errors.Is(err, credservice.ErrNotAuthorized) {
+		t.Fatalf("revoked user login: err = %v, want ErrNotAuthorized", err)
+	}
+	if user, groups, ok := svc.UserIdentity(issuer, "known-sub"); !ok || user != "former-approver" || len(groups) != 0 {
+		t.Fatalf("UserIdentity after revoked login = (%q, %v, %v), want updated identity", user, groups, ok)
+	}
+}

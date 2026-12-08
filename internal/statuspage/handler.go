@@ -1,6 +1,7 @@
 package statuspage
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -41,7 +42,11 @@ const (
 	csrfTTL                = 30 * time.Minute
 	maxSessionCSRFTokens   = 64
 	maxConsumedLoginStates = 1024
+	maxUISessions          = 256
+	maxSessionsPerSubject  = 32
 )
+
+var errSessionCapacity = errors.New("statuspage: session store at capacity")
 
 // UIAuthClient is the OIDC login client used by the owner UI (§5.6, §10b).
 type UIAuthClient interface {
@@ -114,9 +119,11 @@ type Handler struct {
 
 	loginAEAD cipher.AEAD
 
-	sessMu              sync.Mutex
-	sessions            map[[32]byte]*uiSession
-	consumedLoginStates map[[32]byte]time.Time
+	sessMu                sync.Mutex
+	maxSessions           int
+	maxSessionsPerSubject int
+	sessions              map[[32]byte]*uiSession
+	consumedLoginStates   map[[32]byte]time.Time
 }
 
 // NewHandler constructs the owner status/approval HTTP handler requiring
@@ -137,20 +144,22 @@ func NewHandler(svc credservice.Service, auth UIAuthClient, log *auditlog.Logger
 	}
 
 	h := &Handler{
-		svc:                 svc,
-		auth:                auth,
-		log:                 log,
-		instance:            instance,
-		now:                 time.Now,
-		loginTmpl:           loginTemplate,
-		unlockTmpl:          unlockTemplate,
-		approveTmpl:         approveTemplate,
-		sessionsTmpl:        sessionsTemplate,
-		logTmpl:             logTemplate,
-		errorTmpl:           errorTemplate,
-		loginAEAD:           aead,
-		sessions:            make(map[[32]byte]*uiSession),
-		consumedLoginStates: make(map[[32]byte]time.Time),
+		svc:                   svc,
+		auth:                  auth,
+		log:                   log,
+		instance:              instance,
+		now:                   time.Now,
+		loginTmpl:             loginTemplate,
+		unlockTmpl:            unlockTemplate,
+		approveTmpl:           approveTemplate,
+		sessionsTmpl:          sessionsTemplate,
+		logTmpl:               logTemplate,
+		errorTmpl:             errorTemplate,
+		loginAEAD:             aead,
+		maxSessions:           maxUISessions,
+		maxSessionsPerSubject: maxSessionsPerSubject,
+		sessions:              make(map[[32]byte]*uiSession),
+		consumedLoginStates:   make(map[[32]byte]time.Time),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -410,18 +419,70 @@ func (h *Handler) createSession(w http.ResponseWriter, issuer string, user idp.U
 	}
 
 	h.sessMu.Lock()
-	// Record verified identity even when policy denies the new login.
-	// Keep the update, invalidation and cookie creation in callback order.
-	h.svc.RecordUserIdentity(issuer, rawSub, principal, user.Groups)
+	_, _, known := h.svc.UserIdentity(issuer, rawSub)
+	allowed := h.svc.CanAccessUI(principal, user.Groups)
+	if known || allowed {
+		// Record new verified identities only after UI authorization passes,
+		// while still updating already-known identities on denial so removed
+		// rights or renames take effect immediately.
+		h.svc.RecordUserIdentity(issuer, rawSub, principal, user.Groups)
+	}
 	for k, s := range h.sessions {
 		renamed := s.issuer == issuer && s.rawSub == rawSub && s.sub != principal
 		if renamed || !now.Before(s.expiresAt) {
 			delete(h.sessions, k)
 		}
 	}
-	if !h.svc.CanAccessUI(principal, user.Groups) {
+	if !allowed {
 		h.sessMu.Unlock()
 		return credservice.ErrNotAuthorized
+	}
+	limit := h.maxSessions
+	if limit <= 0 {
+		limit = maxUISessions
+	}
+	perSubLimit := h.maxSessionsPerSubject
+	if perSubLimit <= 0 {
+		perSubLimit = maxSessionsPerSubject
+	}
+	evictOldestForSubject := func() bool {
+		var oldestKey [32]byte
+		var oldest *uiSession
+		for k, s := range h.sessions {
+			if s.issuer != issuer || s.rawSub != rawSub {
+				continue
+			}
+			if oldest == nil || s.createdAt.Before(oldest.createdAt) ||
+				(s.createdAt.Equal(oldest.createdAt) && bytes.Compare(k[:], oldestKey[:]) < 0) {
+				oldest = s
+				oldestKey = k
+			}
+		}
+		if oldest == nil {
+			return false
+		}
+		delete(h.sessions, oldestKey)
+		return true
+	}
+	subjectCount := 0
+	for _, s := range h.sessions {
+		if s.issuer == issuer && s.rawSub == rawSub {
+			subjectCount++
+		}
+	}
+	for subjectCount >= perSubLimit {
+		if !evictOldestForSubject() {
+			break
+		}
+		subjectCount--
+	}
+	for len(h.sessions) >= limit {
+		// Never evict another subject's live session; only replace this
+		// subject's own oldest session when global capacity is full.
+		if !evictOldestForSubject() {
+			h.sessMu.Unlock()
+			return errSessionCapacity
+		}
 	}
 	h.sessions[sum] = &uiSession{
 		key:        sum,
@@ -937,6 +998,13 @@ func (h *Handler) handleLoginCallback(w http.ResponseWriter, r *http.Request) {
 				h.log.Warn("ui_login_not_authorized", "sub", principal)
 			}
 			h.renderLogin(w, r, http.StatusForbidden, "/", "Your account is not authorized to use this gateway.")
+			return
+		}
+		if errors.Is(err, errSessionCapacity) {
+			if h.log != nil {
+				h.log.Warn("ui_login_failed", "code", "session_capacity")
+			}
+			h.renderError(w, r, nil, http.StatusServiceUnavailable, "Too many active sign-in sessions. Try again later.")
 			return
 		}
 		h.renderError(w, r, nil, http.StatusInternalServerError, messageUnavailable)
