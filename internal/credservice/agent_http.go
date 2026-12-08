@@ -23,6 +23,7 @@ import (
 )
 
 const (
+	routeState        = "/gw/v1/state"
 	routeCapabilities = "/gw/v1/capabilities"
 	routeDocs         = "/gw/v1/docs/"
 	routeRequests     = "/gw/v1/requests"
@@ -92,6 +93,29 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 			}
 			defer m.httpProducers.end()
 			enrollment.ServeHTTP(w, r)
+			return
+		case path == routeState:
+			if r.Method != http.MethodGet {
+				w.Header().Set("Allow", http.MethodGet)
+				writeControlError(w, http.StatusMethodNotAllowed, "method_not_allowed", "Use a method listed in the Allow header.", nil)
+				return
+			}
+			if !m.httpProducers.begin() {
+				writeOperationError(w, ErrClosed)
+				return
+			}
+			defer m.httpProducers.end()
+			if r.URL.RawQuery != "" {
+				writeControlError(w, http.StatusBadRequest, "invalid_query", "Do not send query parameters to this route.", nil)
+				return
+			}
+			state := "unlocked"
+			if m.IsLocked() {
+				state = "locked"
+			}
+			jsonResponse(w, http.StatusOK, struct {
+				State string `json:"state"`
+			}{State: state})
 			return
 		case path == routeCapabilities:
 			route = routeCapabilities
