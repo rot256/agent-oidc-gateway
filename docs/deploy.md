@@ -128,6 +128,19 @@ Put the `sha256:...` digest in `clients.<name>.token_hash` and give the bootstra
 
 Fill in the copied examples with your deployment settings. Remove integrations you do not use and their corresponding `credential_groups` rules and `access` entries. Remove any unused example client entries.
 
+**Git push branch rules.** Repo-wide `github:write` rules without `@<branch>` (such as `github:write acme/*` or `github:write *`) cover only the repository target and branches inside the requesting agent's own `agent/<name>/` prefix; they never authorize or auto-approve pushes to branches outside that prefix. To allow an agent to request push access to a non-agent branch (such as `main` or a release branch), add an explicit branch rule in `credential_groups` with human approvers under `access:`, for example:
+
+```yaml
+credential_groups:
+  github-push-protected:
+    - "github:write acme/widgets@main"
+    - "github:write acme/*@release/*"
+access:
+  github-push-protected: ["user:alice"]
+```
+
+Repo names fold case (`acme/widgets`), while branch names match byte-exactly (case-sensitive) unless a `*` wildcard appears after `@` (`acme/widgets@*` matches any branch on `acme/widgets`, and `acme/*@main` matches `main` on any `acme` repository). Agents must request the exact branch (`gw request github:write=OWNER/REPO@BRANCH`); the approval page marks requests outside the agent prefix as Dangerous (and notes when the branch is the repository's default branch), and non-fast-forward updates, deletions, tags, and protected-path edits remain rejected.
+
 Keep the standalone `# gateway-bootstrap` comment immediately above each top-level bootstrap section (`instance`, `listen`, `status_page`, `idp`, `unlock`, and `age_identity`). The example SOPS rule leaves those fields readable while locked and encrypts the other settings.
 
 ```sh

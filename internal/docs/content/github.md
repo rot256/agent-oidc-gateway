@@ -17,11 +17,14 @@ Select the `github.com` repository with `-R [github.com/]OWNER/REPO` (on `pr`,
 `github.com` remote URL).
 
 In `gw request` targets, use `owner/name` for a repository, `owner/name@branch`
-for a branch, and `owner/name#123` for a pull request or issue number. Pull
-request mutations (`pr edit`, `pr ready`, `pr close`, `pr reopen`, `pr comment`,
-`pr merge`) require an owned PR: its head and base must be in the same
-repository, its head branch must be under `agent/<your-name>/`, and its base
-must be an allowed base branch (defaulting to the repository's default branch).
+for a branch, and `owner/name#123` for a pull request or issue number. For
+`github:write`, `owner/name` covers only your `agent/<your-name>/` branch
+prefix, while an exact `owner/name@branch` grant can authorize pushing to a
+branch outside your prefix. Pull request creation and mutations (`pr create`,
+`pr edit`, `pr ready`, `pr close`, `pr reopen`, `pr comment`, `pr merge`) still
+require an owned PR: its head and base must be in the same repository, its head
+branch must be under `agent/<your-name>/`, and its base must be an allowed base
+branch (defaulting to the repository's default branch).
 
 Before reading `stdin` or `--body-file`, validating gateway-only constraints, or
 opening a gateway session, `gw gh` parses `argv` with `pflag` using `gh 2.46.0`'s

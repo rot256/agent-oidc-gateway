@@ -120,8 +120,9 @@ credential_groups:
   github-read-all:
     - "github:read *"
   # SSH pushes can use branch-scoped writes. Request the exact branch target,
-  # such as "github:write acme/widgets@agent/<name>/work". Every pushed
-  # branch still has to be within the enrollment's agent/<name>/ prefix.
+  # such as "github:write acme/widgets@agent/<name>/work". A repo-wide rule
+  # like "github:write acme/*" covers only the requesting agent's own
+  # agent/<name>/ prefix and never authorizes branches outside it.
   github-agent:
     - "github:write acme/*@agent/*"
     - "github:pr acme/*"
@@ -129,6 +130,12 @@ credential_groups:
     - "github:issue acme/*"
     - "github:ci-rerun acme/*"
     - "sign:commit"
+  # Optional separate group for pushing to branches outside agent/<name>/.
+  # Branch patterns after "@" are case-sensitive (exact name or "*" wildcard).
+  # Agents must still request the exact branch (github:write=OWNER/REPO@BRANCH).
+  # github-branches:
+  #   - "github:write acme/widgets@main"
+  #   - "github:write acme/*@release/*"
   # Separate approval group for merging pull requests in acme/*.
   github-merge:
     - "github:merge acme/*"

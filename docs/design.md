@@ -83,6 +83,8 @@ Each entry in `credential_groups:` has the form `<permission>` or `<permission> 
 
 - **GitHub rules** cover `github:*`, `github:read`, `github:write`, `github:pr`, `github:comment`, `github:merge`, `github:ci-rerun`, and `github:issue`.
   Repo and branch/PR parts are parsed and matched separately. Case is folded only for `owner/repo`. Branch names compare byte-exactly (case-sensitive) unless a `*` wildcard is written in the branch part. A `*` in the repo part never crosses `@` or `#`.
+  A repo-wide `github:write` rule without `@<branch>` (including `github:write *`, `github:write acme/*`, `github:write acme/app`, and `github:*` without `@<branch>`) covers only the repo target and branches inside the requesting agent's own `agent/<name>/` prefix; it never approves or auto-approves `github:write` for a branch outside that prefix. Requests to push to a non-agent branch require a rule that names branches explicitly (for example `github:write acme/app@main`, `github:write acme/*@release/*`, or `github:write acme/app@*`).
+  At push time, a repo-wide `github:write` grant covers only the agent's own `agent/<name>/` prefix; pushing to any branch outside `agent/<name>/` requires a live exact `github:write=owner/repo@branch` grant for that branch. Non-agent branches keep every push safety check (no deletions, commit targets only, `--force-with-lease` with exact old OIDs, protected paths, mirror budgets, and new branches descending from the default branch) and always reject non-fast-forward updates (`github.push.force_own_prefix` applies only to the agent's own prefix). Tags and any non-`refs/heads/` refs remain rejected.
   `github.push.deny_github_dir` defaults to `true` (set `false` explicitly to allow `.github/` changes). Workflows that already run on `push` will still execute agent-modified code on the pushed branch.
 - **SSH rules** include `ssh:*`, `ssh:<box>:<account>`, and `ssh:<box>:<account>:exec`.
   Only `exec` channels are permitted on the bastion (subsystems including SFTP, interactive shells, PTYs, and port forwarding are refused; `exec` already implies file transfer). Removed `:sftp` rules are rejected at config validation. Wildcards `*` may appear in box, account, or mode segments.
@@ -96,9 +98,9 @@ Each entry in `credential_groups:` has the form `<permission>` or `<permission> 
 
 | Rule | Covers | Does not cover |
 |---|---|---|
-| `github:write *` | Every repo, branch, and PR | Other permissions (e.g. `github:merge`) |
-| `github:write acme/*` | Every `acme` repo with all its branches and PRs | `other/app`, `acme-evil/app` |
-| `github:write acme/app` | `acme/app` and every branch and PR of `acme/app` (repo case-insensitive) | `acme/other` |
+| `github:write *` | Every repo and branches inside the requesting agent's own `agent/<name>/` prefix | Non-agent branches (e.g. `acme/app@main`), other permissions (e.g. `github:merge`) |
+| `github:write acme/*` | Every `acme` repo and branches inside the requesting agent's own `agent/<name>/` prefix | `acme/app@main`, `other/app`, `acme-evil/app` |
+| `github:write acme/app` | `acme/app` and branches of `acme/app` inside the requesting agent's own `agent/<name>/` prefix (repo case-insensitive) | `acme/app@main`, `acme/other` |
 | `github:write acme/*@main` | Branch `main` of every `acme` repo | `acme/app` (repo-wide), `acme/app@MAIN`, `acme/app@evil@main`, `acme/app#12` |
 | `github:write acme/app@agent/*` | Every branch of `acme/app` starting with `agent/` (case-sensitive) | `acme/app@Agent/work`, `acme/app@agentx/work`, `acme/app` |
 | `github:write acme/app@*` | Every branch of `acme/app` | `acme/app` (repo-wide), `acme/app#12` |
