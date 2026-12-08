@@ -59,7 +59,7 @@ func acquireDataDirLock(canonDataDir string) (*os.File, func(), error) {
 type repoEntry struct {
 	mu          sync.RWMutex
 	initialized bool        // guarded by mu (written under Lock, read under Lock/RLock)
-	needsPrune  atomic.Bool // true when unreachable objects must be pruned before serving
+	needsPrune  atomic.Bool // true when reachability-loss scrubbing must finish before serving
 }
 
 func (h *Handler) repoEntry(repoID int64) *repoEntry {
@@ -213,7 +213,8 @@ func (h *Handler) dirtyMarkerPath(repoID int64) string {
 	return filepath.Join(h.mirrorsDir, strconv.FormatInt(repoID, 10)+".needs-prune")
 }
 
-// mirrorDirtyLocked reports whether the mirror requires pruning before serving.
+// mirrorDirtyLocked reports whether the mirror has pending reachability-loss or
+// interrupted-operation scrubbing (`.needs-prune`) that must finish before serving.
 // Caller must hold entry.mu.Lock() or entry.mu.RLock().
 func (h *Handler) mirrorDirtyLocked(repoID int64, entry *repoEntry) bool {
 	if !entry.initialized || entry.needsPrune.Load() {
@@ -223,9 +224,13 @@ func (h *Handler) mirrorDirtyLocked(repoID int64, entry *repoEntry) bool {
 	return err == nil || !errors.Is(err, os.ErrNotExist)
 }
 
-// markMirrorDirtyLocked persists the dirty marker on disk and in memory before
-// any mutating mirror operation so an interrupted refresh, crash, or failed
-// cleanup forces a prune before the next reader is admitted.
+// markMirrorDirtyLocked persists `.needs-prune` on disk and in memory before any
+// mutating mirror operation. Clearing `.needs-prune` guarantees reachability-loss
+// scrubbing: objects made unreachable by upstream ref deletions or rewrites,
+// force-pushes, or interrupted operations have been removed by full GC, and
+// routine push quarantine/loose artifacts have been pruned. Unreferenced extra
+// objects embedded inside an accepted non-forced push packfile are reclaimed
+// lazily by periodic GC rather than eager repack.
 func (h *Handler) markMirrorDirtyLocked(repoID int64, entry *repoEntry) error {
 	entry.needsPrune.Store(true)
 	if err := os.MkdirAll(h.mirrorsDir, 0o700); err != nil {
@@ -284,14 +289,17 @@ func (h *Handler) ensureAndRefreshMirrorLocked(ctx context.Context, repoID int64
 		if err != nil {
 			return "", defaultHead{}, err
 		}
-		if wasDirty || h.refsLostReachability(ctx, mp, beforeRefs, afterRefs) {
-			if err := h.pruneUnreachableObjectsLocked(ctx, mp); err != nil {
+		if wasDirty || h.refsLostReachability(ctx, mp, beforeRefs, afterRefs) || h.mirrorNeedsFullGCLocked(mp) {
+			gcCtx, cancelGC := context.WithTimeout(ctx, h.gcTimeout)
+			pruneErr := h.fullGCMirrorLocked(gcCtx, mp)
+			cancelGC()
+			if pruneErr != nil {
 				h.log.Warn("git_mirror_prune_failed",
 					"repo", strings.ToLower(owner+"/"+repo),
 					"repo_id", repoID,
-					"error", err.Error(),
+					"error", pruneErr.Error(),
 				)
-				return "", defaultHead{}, err
+				return "", defaultHead{}, pruneErr
 			}
 		}
 		if err := h.clearMirrorDirtyLocked(repoID, entry); err != nil {
@@ -445,12 +453,57 @@ func readDirMatching(dir string, match func(name string) bool) ([]string, error)
 	return matched, nil
 }
 
-func (h *Handler) pruneUnreachableObjectsLocked(ctx context.Context, mirrorPath string) error {
-	// Under the exclusive per-repo lock (in-process RWMutex + OS-level flock)
-	// and after process-group termination of Git children, no Git process is
-	// using this mirror. Use literal os.ReadDir (never filepath.Glob) so data
-	// directories containing glob metacharacters such as "cache[1]" cannot
-	// bypass .keep or quarantine cleanup or verification.
+func isLowerHexByte(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')
+}
+
+func countLooseObjectsUpTo(objectsDir string, limit int) int {
+	fanout, err := os.ReadDir(objectsDir)
+	if err != nil {
+		return 0
+	}
+	count := 0
+	for _, dir := range fanout {
+		name := dir.Name()
+		if len(name) != 2 || !isLowerHexByte(name[0]) || !isLowerHexByte(name[1]) {
+			continue
+		}
+		entries, err := os.ReadDir(filepath.Join(objectsDir, name))
+		if err != nil {
+			continue
+		}
+		count += len(entries)
+		if count >= limit {
+			return count
+		}
+	}
+	return count
+}
+
+func (h *Handler) mirrorNeedsFullGCLocked(mirrorPath string) bool {
+	packLimit := h.fullGCPackLimit
+	if packLimit <= 0 {
+		packLimit = defaultFullGCPackLimit
+	}
+	if packLimit < 2 {
+		packLimit = 2
+	}
+	packDir := filepath.Join(mirrorPath, "objects", "pack")
+	packs, err := readDirMatching(packDir, func(name string) bool {
+		return strings.HasSuffix(name, ".pack")
+	})
+	if err == nil && len(packs) >= packLimit {
+		return true
+	}
+
+	looseLimit := h.fullGCLooseLimit
+	if looseLimit <= 0 {
+		looseLimit = defaultFullGCLooseLimit
+	}
+	return countLooseObjectsUpTo(filepath.Join(mirrorPath, "objects"), looseLimit) >= looseLimit
+}
+
+func removeMainPackKeepFilesLocked(mirrorPath string) error {
 	packDir := filepath.Join(mirrorPath, "objects", "pack")
 	keepFiles, err := readDirMatching(packDir, func(name string) bool {
 		return strings.HasSuffix(name, ".keep")
@@ -463,9 +516,21 @@ func (h *Handler) pruneUnreachableObjectsLocked(ctx context.Context, mirrorPath 
 			return fmt.Errorf("remove stale keep file: %w", err)
 		}
 	}
+	return verifyNoMirrorKeepFilesLocked(packDir)
+}
+
+func (h *Handler) cleanupMirrorTempStateLocked(mirrorPath string) error {
+	// Under the exclusive per-repo lock (in-process RWMutex + OS-level flock)
+	// and after process-group termination of Git children, no Git process is
+	// using this mirror. Use literal os.ReadDir (never filepath.Glob) so data
+	// directories containing glob metacharacters such as "cache[1]" cannot
+	// bypass .keep or quarantine cleanup or verification.
+	if err := removeMainPackKeepFilesLocked(mirrorPath); err != nil {
+		return err
+	}
 	objectsDir := filepath.Join(mirrorPath, "objects")
 	incomingDirs, err := readDirMatching(objectsDir, func(name string) bool {
-		return strings.HasPrefix(name, "incoming-")
+		return strings.HasPrefix(name, "incoming-") || strings.HasPrefix(name, "tmp_objdir-")
 	})
 	if err != nil {
 		return fmt.Errorf("list mirror quarantine dirs: %w", err)
@@ -478,15 +543,10 @@ func (h *Handler) pruneUnreachableObjectsLocked(ctx context.Context, mirrorPath 
 	if err := os.Remove(filepath.Join(mirrorPath, "FETCH_HEAD")); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove mirror FETCH_HEAD: %w", err)
 	}
+	return nil
+}
 
-	reflogArgs := append(h.baseGitArgs(false), "-C", mirrorPath, "reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all")
-	if out, err := h.runGitCombined(ctx, reflogArgs, nil); err != nil {
-		return fmt.Errorf("expire mirror reflogs: %w (%s)", err, strings.TrimSpace(string(out)))
-	}
-	gcArgs := append(h.baseGitArgs(false), "-C", mirrorPath, "-c", "gc.cruftPacks=false", "-c", "gc.pruneExpire=now", "gc", "--prune=now", "--quiet")
-	if out, err := h.runGitCombined(ctx, gcArgs, nil); err != nil {
-		return fmt.Errorf("gc mirror: %w (%s)", err, strings.TrimSpace(string(out)))
-	}
+func verifyNoMirrorKeepFilesLocked(packDir string) error {
 	remainingKeeps, err := readDirMatching(packDir, func(name string) bool {
 		return strings.HasSuffix(name, ".keep")
 	})
@@ -497,6 +557,49 @@ func (h *Handler) pruneUnreachableObjectsLocked(ctx context.Context, mirrorPath 
 		return fmt.Errorf("mirror retained %d .keep pack marker(s) after prune", len(remainingKeeps))
 	}
 	return nil
+}
+
+func (h *Handler) expireMirrorReflogsLocked(ctx context.Context, mirrorPath string) error {
+	reflogArgs := append(h.baseGitArgs(false), "-C", mirrorPath, "reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all")
+	if out, err := h.runGitCombined(ctx, reflogArgs, nil); err != nil {
+		return fmt.Errorf("expire mirror reflogs: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// pruneLooseObjectsLocked removes stale temporary/quarantine artifacts,
+// expires reflogs, and runs fast `git prune --expire=now` without recompressing
+// existing packfiles. Used after routine non-forced pushes.
+func (h *Handler) pruneLooseObjectsLocked(ctx context.Context, mirrorPath string) error {
+	if err := h.cleanupMirrorTempStateLocked(mirrorPath); err != nil {
+		return err
+	}
+	if err := h.expireMirrorReflogsLocked(ctx, mirrorPath); err != nil {
+		return err
+	}
+	pruneArgs := append(h.baseGitArgs(false), "-C", mirrorPath, "prune", "--expire=now")
+	if out, err := h.runGitCombined(ctx, pruneArgs, nil); err != nil {
+		return fmt.Errorf("prune mirror: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return verifyNoMirrorKeepFilesLocked(filepath.Join(mirrorPath, "objects", "pack"))
+}
+
+// fullGCMirrorLocked repacks reachable objects and prunes all unreachable
+// packed and loose objects (`git gc --prune=now`). Used when refs lose
+// reachability (force-push, upstream branch/tag deletion or rewrite), after
+// an interrupted/dirty mirror state, or when packfile count reaches the limit.
+func (h *Handler) fullGCMirrorLocked(ctx context.Context, mirrorPath string) error {
+	if err := h.cleanupMirrorTempStateLocked(mirrorPath); err != nil {
+		return err
+	}
+	if err := h.expireMirrorReflogsLocked(ctx, mirrorPath); err != nil {
+		return err
+	}
+	gcArgs := append(h.baseGitArgs(false), "-C", mirrorPath, "-c", "gc.cruftPacks=false", "-c", "gc.pruneExpire=now", "gc", "--prune=now", "--quiet")
+	if out, err := h.runGitCombined(ctx, gcArgs, nil); err != nil {
+		return fmt.Errorf("gc mirror: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return verifyNoMirrorKeepFilesLocked(filepath.Join(mirrorPath, "objects", "pack"))
 }
 
 func (h *Handler) refreshDirFromUpstream(ctx context.Context, mirrorPath, owner, repo string) (defaultHead, error) {

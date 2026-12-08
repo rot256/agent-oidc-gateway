@@ -300,8 +300,12 @@ func TestGitMirrorPartialCloneAndReachabilityAcrossProtocols(t *testing.T) {
 		t.Fatalf("disallowed sparse:oid filter unexpectedly succeeded:\n%s", out)
 	}
 
-	// 2. Delete refs/heads/ephemeral upstream; mirror refresh must prune its objects
-	// so they are unreachable via fetch-by-id, shallow/deepen, and want-ref on 0/1/2.
+	// 2. Repack the mirror so ephemeralCommit and ephemeralBlob live inside a
+	// packfile (not loose), then delete refs/heads/ephemeral upstream; mirror
+	// refresh must scrub packed unreachable objects so they are unextractable
+	// via fetch-by-id, shallow/deepen, and want-ref on protocols 0, 1, and 2.
+	mp := e.h.mirrorPath(githubrepo.ID(concOwner + "/" + concRepo))
+	concGitMust(t, mp, "repack", "-a", "-d", "-q")
 	concGitMust(t, e.upRepo, "update-ref", "-d", "refs/heads/ephemeral")
 	assertObjectsUnreachable(t, e, e.h, env, mainOID, "refs/heads/ephemeral", ephemeralCommit, ephemeralBlob)
 }
@@ -427,6 +431,33 @@ func TestGitMirrorForcePushAndReceivePackPrune(t *testing.T) {
 		t.Fatalf("initial push failed: %v\n%s", err, out)
 	}
 
+	// Repack the mirror (plus an extra packed unreachable blob) so oldCommit,
+	// oldBlob, and packedExtraBlob all reside inside packfiles rather than loose
+	// objects (`git prune` alone would not remove them). Force-pushing the branch
+	// loses reachability and must scrub all packed unreachable objects before
+	// clearing `.needs-prune`.
+	mp := e.h.mirrorPath(repoID)
+	packedExtraCmd := exec.CommandContext(t.Context(), "git", "-C", mp, "hash-object", "-w", "--stdin")
+	packedExtraCmd.Stdin = strings.NewReader("packed-unreachable-secret-before-force-push\n")
+	packedExtraOut, err := packedExtraCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("hash-object packed extra blob: %v\n%s", err, string(packedExtraOut))
+	}
+	packedExtraBlob := strings.TrimSpace(string(packedExtraOut))
+	packExtraCmd := exec.CommandContext(t.Context(), "git", "-C", mp, "pack-objects", "-q", filepath.Join(mp, "objects", "pack", "extra-unreach"))
+	packExtraCmd.Stdin = strings.NewReader(packedExtraBlob + "\n")
+	if out, err := packExtraCmd.CombinedOutput(); err != nil {
+		t.Fatalf("pack-objects extra blob: %v\n%s", err, string(out))
+	}
+	concGitMust(t, mp, "repack", "-d", "-q")
+	concGitMust(t, mp, "prune-packed", "-q")
+	if countLooseObjectsUpTo(filepath.Join(mp, "objects"), 1) != 0 {
+		t.Fatal("expected zero loose objects in mirror after repack + prune-packed")
+	}
+	if _, err := concGit(mp, nil, "cat-file", "-e", packedExtraBlob); err != nil {
+		t.Fatalf("expected packedExtraBlob %s to remain packed before force-push: %v", packedExtraBlob, err)
+	}
+
 	// Rewrite the branch without secret.txt and force-push it.
 	concGitMust(t, work, "reset", "--hard", "HEAD~1")
 	if err := os.WriteFile(filepath.Join(work, "clean.txt"), []byte("clean\n"), 0o600); err != nil {
@@ -438,15 +469,16 @@ func TestGitMirrorForcePushAndReceivePackPrune(t *testing.T) {
 		t.Fatalf("force push failed: %v\n%s", err, out)
 	}
 
-	// Replaced commit and blob must be pruned immediately and unextractable on 0/1/2.
-	assertObjectsUnreachable(t, e, e.h, env, mainOID, "", oldCommit, oldBlob)
+	// Replaced packed commit/blob (and packed unreachable extra blob) must be
+	// scrubbed immediately by force-push full GC and unextractable on 0/1/2.
+	assertObjectsUnreachable(t, e, e.h, env, mainOID, "", oldCommit, oldBlob, packedExtraBlob)
 
-	// Simulate an unreferenced object left in the mirror ODB (e.g. extra pack
-	// object migrated during a zero-exit receive-pack) and verify an ordinary
-	// fast-forward push still cleans it before clearing the dirty marker.
-	mp := e.h.mirrorPath(repoID)
+	// Routine non-forced fast-forward pushes run cheap `git prune --expire=now`
+	// to clean up dangling loose objects and temporary/quarantine state (while
+	// unreferenced packed objects from routine pushes are reclaimed lazily by
+	// periodic or budget-path GC).
 	danglingCmd := exec.CommandContext(t.Context(), "git", "-C", mp, "hash-object", "-w", "--stdin")
-	danglingCmd.Stdin = strings.NewReader("dangling-receive-pack-secret\n")
+	danglingCmd.Stdin = strings.NewReader("dangling-loose-receive-pack-secret\n")
 	danglingOut, err := danglingCmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("hash-object dangling blob: %v\n%s", err, string(danglingOut))
@@ -462,7 +494,7 @@ func TestGitMirrorForcePushAndReceivePackPrune(t *testing.T) {
 		t.Fatalf("fast-forward push failed: %v\n%s", err, out)
 	}
 	if _, err := concGit(mp, nil, "cat-file", "-e", danglingBlob); err == nil {
-		t.Fatalf("receive-pack did not prune unreferenced object %s before unlocking", danglingBlob)
+		t.Fatalf("receive-pack did not prune unreferenced loose object %s before unlocking", danglingBlob)
 	}
 	if _, err := os.Stat(e.h.dirtyMarkerPath(repoID)); !os.IsNotExist(err) {
 		t.Fatalf("dirty marker remained after clean receive-pack prune: %v", err)

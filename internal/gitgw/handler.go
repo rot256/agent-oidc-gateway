@@ -24,9 +24,13 @@ import (
 )
 
 const (
-	defaultDialTimeout     = 15 * time.Second
-	defaultOpTimeout       = 10 * time.Minute
-	defaultRecheckInterval = 60 * time.Second
+	defaultDialTimeout      = 15 * time.Second
+	defaultOpTimeout        = 10 * time.Minute
+	defaultRecheckInterval  = 60 * time.Second
+	defaultPruneTimeout     = 1 * time.Minute
+	defaultGCTimeout        = 5 * time.Minute
+	defaultFullGCPackLimit  = 50
+	defaultFullGCLooseLimit = 1024
 )
 
 // Authorizer is the narrow subset of credservice.Service needed by gitgw.
@@ -57,24 +61,32 @@ type Config struct {
 	// LiveConfig supplies the immutable GitHub settings for each newly authorized operation.
 	LiveConfig func() *githubpolicy.GitHubConfig
 
-	Now             func() time.Time
-	DialTimeout     time.Duration
-	OpTimeout       time.Duration
-	RecheckInterval time.Duration
+	Now              func() time.Time
+	DialTimeout      time.Duration
+	OpTimeout        time.Duration
+	RecheckInterval  time.Duration
+	PruneTimeout     time.Duration
+	GCTimeout        time.Duration
+	FullGCPackLimit  int
+	FullGCLooseLimit int
 }
 
 // Handler implements sshgw.GitHandler for git@ SSH sessions.
 type Handler struct {
-	repos           map[string]githubpolicy.RepoPolicy
-	push            githubpolicy.PushPolicy
-	auth            Authorizer
-	liveConfig      func() *githubpolicy.GitHubConfig
-	operationConfig *githubpolicy.GitHubConfig
-	log             *auditlog.Logger
-	now             func() time.Time
-	dialTimeout     time.Duration
-	opTimeout       time.Duration
-	recheckInterval time.Duration
+	repos            map[string]githubpolicy.RepoPolicy
+	push             githubpolicy.PushPolicy
+	auth             Authorizer
+	liveConfig       func() *githubpolicy.GitHubConfig
+	operationConfig  *githubpolicy.GitHubConfig
+	log              *auditlog.Logger
+	now              func() time.Time
+	dialTimeout      time.Duration
+	opTimeout        time.Duration
+	recheckInterval  time.Duration
+	pruneTimeout     time.Duration
+	gcTimeout        time.Duration
+	fullGCPackLimit  int
+	fullGCLooseLimit int
 
 	maxDiagBytes          int
 	maxLSRemoteBytes      int
@@ -239,6 +251,22 @@ func New(cfg Config, auth Authorizer, log *auditlog.Logger) (*Handler, error) {
 	if recheckInterval <= 0 {
 		recheckInterval = defaultRecheckInterval
 	}
+	pruneTimeout := cfg.PruneTimeout
+	if pruneTimeout <= 0 {
+		pruneTimeout = defaultPruneTimeout
+	}
+	gcTimeout := cfg.GCTimeout
+	if gcTimeout <= 0 {
+		gcTimeout = defaultGCTimeout
+	}
+	fullGCPackLimit := cfg.FullGCPackLimit
+	if fullGCPackLimit <= 0 {
+		fullGCPackLimit = defaultFullGCPackLimit
+	}
+	fullGCLooseLimit := cfg.FullGCLooseLimit
+	if fullGCLooseLimit <= 0 {
+		fullGCLooseLimit = defaultFullGCLooseLimit
+	}
 
 	// Live operations obtain the current upstream identity on demand.
 	if cfg.LiveConfig != nil {
@@ -251,28 +279,32 @@ func New(cfg Config, auth Authorizer, log *auditlog.Logger) (*Handler, error) {
 
 	keepLock = true
 	return &Handler{
-		repos:           cfg.Repos,
-		push:            cfg.Push,
-		auth:            auth,
-		liveConfig:      cfg.LiveConfig,
-		log:             log,
-		now:             nowFn,
-		dialTimeout:     dialTimeout,
-		opTimeout:       opTimeout,
-		recheckInterval: recheckInterval,
-		ownerSigner:     ownerSigner,
-		upstreamAddr:    upstreamAddr,
-		upstreamUser:    upstreamUser,
-		hostKeys:        hostKeys,
-		hostKeyAlgos:    hostKeyAlgos,
-		gitBin:          gitBin,
-		gitPathEnv:      gitPathEnv,
-		mirrorsDir:      mirrorsDir,
-		hooksDir:        hooksDir,
-		sshShimPath:     sshShimPath,
-		sockDir:         sockDir,
-		baseCtx:         baseCtx,
-		cancelBase:      cancel,
+		repos:            cfg.Repos,
+		push:             cfg.Push,
+		auth:             auth,
+		liveConfig:       cfg.LiveConfig,
+		log:              log,
+		now:              nowFn,
+		dialTimeout:      dialTimeout,
+		opTimeout:        opTimeout,
+		recheckInterval:  recheckInterval,
+		pruneTimeout:     pruneTimeout,
+		gcTimeout:        gcTimeout,
+		fullGCPackLimit:  fullGCPackLimit,
+		fullGCLooseLimit: fullGCLooseLimit,
+		ownerSigner:      ownerSigner,
+		upstreamAddr:     upstreamAddr,
+		upstreamUser:     upstreamUser,
+		hostKeys:         hostKeys,
+		hostKeyAlgos:     hostKeyAlgos,
+		gitBin:           gitBin,
+		gitPathEnv:       gitPathEnv,
+		mirrorsDir:       mirrorsDir,
+		hooksDir:         hooksDir,
+		sshShimPath:      sshShimPath,
+		sockDir:          sockDir,
+		baseCtx:          baseCtx,
+		cancelBase:       cancel,
 		handlerState: &handlerState{
 			repoEntries:        make(map[string]*repoEntry),
 			dataDirLockFile:    dataDirLockFile,
@@ -867,28 +899,34 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		extraEnv = append(extraEnv, "GIT_PROTOCOL="+req.GitProtocol)
 	}
 	exitCode := h.runGitOverChannel(ctx, req.Channel, args, extraEnv, func(code int) {
-		// Once receive-pack has exited and the hook server is done, prune the
-		// mirror before clearing the dirty marker and releasing the exclusive
-		// lock so neither force-pushes, per-ref failures with exit 0, nor
-		// extra unreferenced pack objects can remain reachable to readers.
+		// Once receive-pack has exited and the hook server is done, finish
+		// post-push cleanup before clearing `.needs-prune` and releasing the
+		// exclusive lock. Force-pushes lose reachability on existing refs and run
+		// full `git gc --prune=now` so replaced objects are scrubbed before any
+		// reader is admitted (also run when pack or loose-object accumulation hits
+		// the periodic GC threshold). Routine non-forced pushes run cheap
+		// `git prune --expire=now` for quarantine and loose artifacts; any
+		// unreferenced extra objects embedded inside an accepted push packfile
+		// are reclaimed lazily by periodic GC.
 		cleanupHook()
-		if hookForced || hookCalled || code != 0 {
-			pruneCtx, cancelPrune := context.WithTimeout(h.baseCtx, h.dialTimeout)
-			pruneErr := h.pruneUnreachableObjectsLocked(pruneCtx, mp)
+		var pruneErr error
+		if hookForced || ((hookCalled || code != 0) && h.mirrorNeedsFullGCLocked(mp)) {
+			gcCtx, cancelGC := context.WithTimeout(h.baseCtx, h.gcTimeout)
+			pruneErr = h.fullGCMirrorLocked(gcCtx, mp)
+			cancelGC()
+		} else if hookCalled || code != 0 {
+			pruneCtx, cancelPrune := context.WithTimeout(h.baseCtx, h.pruneTimeout)
+			pruneErr = h.pruneLooseObjectsLocked(pruneCtx, mp)
 			cancelPrune()
-			if pruneErr != nil {
-				h.log.Warn("git_mirror_prune_failed",
-					"repo", repoSlug,
-					"repo_id", auth.RepoID,
-					"error", pruneErr.Error(),
-				)
-			} else if clearErr := h.clearMirrorDirtyLocked(auth.RepoID, entry); clearErr != nil {
-				h.log.Warn("git_mirror_prune_failed",
-					"repo", repoSlug,
-					"repo_id", auth.RepoID,
-					"error", clearErr.Error(),
-				)
-			}
+		} else {
+			pruneErr = h.cleanupMirrorTempStateLocked(mp)
+		}
+		if pruneErr != nil {
+			h.log.Warn("git_mirror_prune_failed",
+				"repo", repoSlug,
+				"repo_id", auth.RepoID,
+				"error", pruneErr.Error(),
+			)
 		} else if clearErr := h.clearMirrorDirtyLocked(auth.RepoID, entry); clearErr != nil {
 			h.log.Warn("git_mirror_prune_failed",
 				"repo", repoSlug,

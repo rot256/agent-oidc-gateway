@@ -13,10 +13,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
 func testHelperBinary(t testing.TB) string {
@@ -618,3 +621,223 @@ func TestOversizedGitStdoutAndRefSnapshotCanceled(t *testing.T) {
 		}
 	})
 }
+
+func makeInstrumentedGitWrapper(t *testing.T) (wrapperPath, logPath, controlDir string) {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	controlDir = t.TempDir()
+	logPath = filepath.Join(controlDir, "git-subcommands.log")
+	wrapperPath = filepath.Join(controlDir, "git-wrap")
+	script := fmt.Sprintf(`#!/bin/sh
+REAL_GIT='%s'
+LOG_FILE='%s'
+CTRL_DIR='%s'
+sub=""
+prev_c=0
+for arg in "$@"; do
+  if [ "$prev_c" = "1" ]; then
+    prev_c=0
+    continue
+  fi
+  case "$arg" in
+    -c|-C) prev_c=1 ;;
+    -*) ;;
+    *) sub="$arg"; break ;;
+  esac
+done
+printf '%%s\n' "$sub" >> "$LOG_FILE"
+if [ "$sub" = "prune" ] && [ -f "$CTRL_DIR/prune_sleep" ]; then
+  sleep "$(cat "$CTRL_DIR/prune_sleep")"
+fi
+if [ "$sub" = "gc" ] && [ -f "$CTRL_DIR/gc_sleep" ]; then
+  sleep "$(cat "$CTRL_DIR/gc_sleep")"
+fi
+exec "$REAL_GIT" "$@"
+`, strings.ReplaceAll(realGit, "'", `'\''`),
+		strings.ReplaceAll(logPath, "'", `'\''`),
+		strings.ReplaceAll(controlDir, "'", `'\''`))
+	if err := os.WriteFile(wrapperPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return wrapperPath, logPath, controlDir
+}
+
+func readSubcommandCounts(t *testing.T, logPath string) (prunes, gcs int) {
+	t.Helper()
+	raw, err := os.ReadFile(logPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		switch strings.TrimSpace(line) {
+		case "prune":
+			prunes++
+		case "gc":
+			gcs++
+		}
+	}
+	return prunes, gcs
+}
+
+func setConcHandler(e *concEnv, fn func(*Handler)) {
+	e.assertHandlersReturned()
+	next := *e.h
+	fn(&next)
+	e.h = &next
+	e.bridge.setHandler(&next)
+}
+
+func TestPostPushPruneDecoupledFromDialTimeoutAndSlowGC(t *testing.T) {
+	gitWrap, logPath, ctrlDir := makeInstrumentedGitWrapper(t)
+	var auditBuf bytes.Buffer
+	var auditMu sync.Mutex
+	safeLogWriter := writerFunc(func(p []byte) (int, error) {
+		auditMu.Lock()
+		defer auditMu.Unlock()
+		return auditBuf.Write(p)
+	})
+
+	repoID := githubrepo.ID(concOwner + "/" + concRepo)
+	auth := newConcAuth(t, "alice")
+	e := newConcEnvWithAuthorizer(t, githubpolicy.PushPolicy{ForceOwnPrefix: true}, auth, func(cfg *Config) {
+		cfg.GitBin = gitWrap
+		cfg.DialTimeout = 120 * time.Millisecond
+		cfg.PruneTimeout = 3 * time.Second
+		cfg.GCTimeout = 250 * time.Millisecond
+	})
+	setConcHandler(e, func(h *Handler) {
+		h.log = auditlog.New(safeLogWriter, 200)
+	})
+
+	// 1. Routine push uses cheap `git prune`, never `git gc`, and succeeds even
+	//    when prune takes longer (250ms) than DialTimeout (120ms).
+	if err := os.WriteFile(filepath.Join(ctrlDir, "prune_sleep"), []byte("0.25"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	branch := concRef("alice", "routine")
+	c1 := e.commit(e.mainOID, "routine commit 1")
+	if out, err := e.push("alice", c1, branch); err != nil {
+		t.Fatalf("routine push failed despite PruneTimeout > prune_sleep: %v\n%s", err, out)
+	}
+	_ = os.Remove(filepath.Join(ctrlDir, "prune_sleep"))
+
+	prunes, gcs := readSubcommandCounts(t, logPath)
+	if prunes != 1 || gcs != 0 {
+		t.Fatalf("after routine push: prunes=%d gcs=%d, want prunes=1 gcs=0", prunes, gcs)
+	}
+	if _, err := os.Stat(e.h.dirtyMarkerPath(repoID)); !os.IsNotExist(err) {
+		t.Fatalf("dirty marker remained after routine push prune: %v", err)
+	}
+
+	// Fast-forward update also uses cheap `git prune`, not `git gc`.
+	c2 := e.commit(c1, "routine commit 2")
+	if out, err := e.push("alice", c2, branch); err != nil {
+		t.Fatalf("fast-forward push failed: %v\n%s", err, out)
+	}
+	prunes, gcs = readSubcommandCounts(t, logPath)
+	if prunes != 2 || gcs != 0 {
+		t.Fatalf("after fast-forward push: prunes=%d gcs=%d, want prunes=2 gcs=0", prunes, gcs)
+	}
+
+	// 2. Failure injection: slow `git gc` on a force-push exceeds GCTimeout (250ms),
+	//    is terminated promptly, logs git_mirror_prune_failed, and retains .needs-prune.
+	if err := os.WriteFile(filepath.Join(ctrlDir, "gc_sleep"), []byte("3"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cRewrite := e.commit(e.mainOID, "rewritten branch tip")
+	start := time.Now()
+	out, err := concGit(e.local, e.clientEnv("alice"), "push", "--force", e.url(), cRewrite+":"+branch)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("force-push failed: %v\n%s", err, out)
+	}
+	if elapsed >= 2500*time.Millisecond {
+		t.Fatalf("slow gc was not bounded by GCTimeout (elapsed=%v)", elapsed)
+	}
+	if _, err := os.Stat(e.h.dirtyMarkerPath(repoID)); err != nil {
+		t.Fatalf("expected .needs-prune to stay set after timed-out gc: %v", err)
+	}
+	auditMu.Lock()
+	logged := auditBuf.String()
+	auditMu.Unlock()
+	if !strings.Contains(logged, `"msg":"git_mirror_prune_failed"`) {
+		t.Fatalf("expected git_mirror_prune_failed audit log, got:\n%s", logged)
+	}
+
+	// While slow gc persists, fetches fail closed because refresh gc also times out.
+	if out, err := e.lsRemote("alice"); err == nil {
+		t.Fatalf("fetch succeeded while mirror dirty and gc still timing out:\n%s", out)
+	}
+
+	// Once gc completes within GCTimeout, the next fetch runs full gc, clears
+	// .needs-prune, and serves the repository cleanly.
+	_ = os.Remove(filepath.Join(ctrlDir, "gc_sleep"))
+	setConcHandler(e, func(h *Handler) {
+		h.gcTimeout = 5 * time.Second
+	})
+	if out, err := e.lsRemote("alice"); err != nil {
+		t.Fatalf("recovery fetch after slow gc cleared failed: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(e.h.dirtyMarkerPath(repoID)); !os.IsNotExist(err) {
+		t.Fatalf("dirty marker survived recovery gc: %v", err)
+	}
+	_, gcs = readSubcommandCounts(t, logPath)
+	if gcs < 3 {
+		t.Fatalf("expected full gc calls across force-push, failed refresh, and recovery refresh; got gcs=%d", gcs)
+	}
+
+	// 3. Packfile accumulation reaching fullGCPackLimit (>= 2 packs) triggers
+	//    full gc to consolidate packs back to 1, after which routine pushes
+	//    return to cheap `git prune`.
+	e.assertHandlersReturned()
+	mp := e.h.mirrorPath(repoID)
+	extraBlob := strings.TrimSpace(concGitMust(t, mp, "hash-object", "-w", "--stdin"))
+	_ = extraBlob
+	packCmd := exec.CommandContext(t.Context(), "git", "-C", mp, "pack-objects", filepath.Join(mp, "objects", "pack", "extra"))
+	packCmd.Stdin = strings.NewReader(e.mainOID + "\n")
+	if out, err := packCmd.CombinedOutput(); err != nil {
+		t.Fatalf("pack-objects extra pack: %v\n%s", err, string(out))
+	}
+	setConcHandler(e, func(h *Handler) {
+		h.fullGCPackLimit = 2
+	})
+	beforePrunes, beforeGCs := readSubcommandCounts(t, logPath)
+	c3 := e.commit(cRewrite, "routine commit triggering pack-limit gc")
+	if out, err := e.push("alice", c3, branch); err != nil {
+		t.Fatalf("pack-limit routine push failed: %v\n%s", err, out)
+	}
+	afterPrunes, afterGCs := readSubcommandCounts(t, logPath)
+	if afterGCs != beforeGCs+1 || afterPrunes != beforePrunes+1 {
+		// Refresh consolidated the 2 packs via 1 full gc, then post-push saw 1 pack and used 1 cheap prune.
+		t.Fatalf("pack-limit push: prunes %d->%d, gcs %d->%d; want +1 prune, +1 gc", beforePrunes, afterPrunes, beforeGCs, afterGCs)
+	}
+
+	// 4. Loose-object accumulation reaching fullGCLooseLimit triggers periodic
+	//    full gc to repack reachable loose objects so mirror tree walks stay cheap.
+	setConcHandler(e, func(h *Handler) {
+		h.fullGCPackLimit = defaultFullGCPackLimit
+		h.fullGCLooseLimit = 2
+	})
+	beforePrunes, beforeGCs = readSubcommandCounts(t, logPath)
+	c4 := e.commit(c3, "routine commit triggering loose-object limit gc")
+	if out, err := e.push("alice", c4, branch); err != nil {
+		t.Fatalf("loose-limit routine push failed: %v\n%s", err, out)
+	}
+	afterPrunes, afterGCs = readSubcommandCounts(t, logPath)
+	if afterGCs < beforeGCs+1 {
+		t.Fatalf("expected loose-object limit to trigger full gc: gcs %d->%d (prunes %d->%d)", beforeGCs, afterGCs, beforePrunes, afterPrunes)
+	}
+	if gotLoose := countLooseObjectsUpTo(filepath.Join(mp, "objects"), 10); gotLoose != 0 {
+		t.Fatalf("expected 0 loose objects after loose-limit full gc, got %d", gotLoose)
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
