@@ -332,6 +332,11 @@ const sessionsPageHTML = `
     <p>{{.Snapshot.Reload.Error}}</p>
   </div>
   {{end}}
+  {{if or .Snapshot.AuditDropped .Snapshot.AuditWriteErrors}}
+  <div class="notice danger" role="alert">
+    <p>Audit log delivery degraded: {{if .Snapshot.AuditDropped}}{{.Snapshot.AuditDropped}} dropped{{end}}{{if and .Snapshot.AuditDropped .Snapshot.AuditWriteErrors}}, {{end}}{{if .Snapshot.AuditWriteErrors}}{{.Snapshot.AuditWriteErrors}} write errors{{end}}.</p>
+  </div>
+  {{end}}
   <div class="page-heading">
     <h1>{{.Title}}{{if .Agents}} <span class="muted count">({{len .Agents}})</span>{{end}}</h1>
     {{if and .CanRevokeAll .Agents}}

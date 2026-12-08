@@ -2,6 +2,7 @@ package credservice
 
 import (
 	"context"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/json"
 	"encoding/pem"
@@ -13,6 +14,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -890,4 +893,1167 @@ func TestTerminalSummariesFairPerClient(t *testing.T) {
 	if got := core.terminalByClient[enrolled.Client].Len(); got != clientShare {
 		t.Fatalf("flooding client retained %d terminal summaries, want fair share %d", got, clientShare)
 	}
+}
+
+type blockingAuditWriter struct {
+	armed       atomic.Bool
+	entered     chan struct{}
+	release     chan struct{}
+	once        sync.Once
+	releaseOnce sync.Once
+
+	mu  sync.Mutex
+	buf []byte
+}
+
+func newBlockingAuditWriter() *blockingAuditWriter {
+	return &blockingAuditWriter{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+}
+
+func (w *blockingAuditWriter) unblock() {
+	w.armed.Store(false)
+	w.releaseOnce.Do(func() { close(w.release) })
+}
+
+func (w *blockingAuditWriter) Write(p []byte) (int, error) {
+	if w.armed.Load() {
+		w.once.Do(func() { close(w.entered) })
+		<-w.release
+	}
+	w.mu.Lock()
+	w.buf = append(w.buf, p...)
+	w.mu.Unlock()
+	return len(p), nil
+}
+
+func (w *blockingAuditWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return string(w.buf)
+}
+
+type parsedAuditLine struct {
+	Msg          string `json:"msg"`
+	Session      string `json:"session"`
+	PrincipalID  string `json:"principal_id"`
+	Alert        bool   `json:"alert"`
+	Dropped      uint64 `json:"dropped"`
+	TotalDropped uint64 `json:"total_dropped"`
+	Seq          int    `json:"seq"`
+}
+
+func parseAuditLines(t *testing.T, raw string) []parsedAuditLine {
+	t.Helper()
+	var lines []parsedAuditLine
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+		if line == "" {
+			continue
+		}
+		var rec parsedAuditLine
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("unmarshal audit line %q: %v", line, err)
+		}
+		lines = append(lines, rec)
+	}
+	return lines
+}
+
+func TestStalledAuditSinkDoesNotBlockRevocation(t *testing.T) {
+	w := newBlockingAuditWriter()
+
+	cfg := enrolled.Config(t, concConfig(t), time.Now())
+	cfg.AgentIdentity.EnrollRateLimit = 100
+	mgr, err := NewUnlocked(cfg, auditlog.New(w, 200), WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	defer w.unblock()
+
+	pubKey := concUserPubKey(t)
+	id1 := newTestIdentity(t, mgr)
+	time.Sleep(time.Millisecond)
+	id2 := newTestIdentity(t, mgr)
+
+	// Establish a live grant and SSH certificate on id1 before stalling the audit sink.
+	autoPair := concPair(t, "github:read", concAutoRepo)
+	granted, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+		Identity: id1,
+		Pairs:    []PairInput{{Permission: "github:read", Target: concAutoRepo}},
+	})
+	if err != nil || !granted.GrantedImmediately {
+		t.Fatalf("seed auto grant = (%+v, %v)", granted, err)
+	}
+	auth1, err := mgr.Authorize(t.Context(), id1, autoPair)
+	if err != nil {
+		t.Fatalf("seed Authorize: %v", err)
+	}
+	cert1, err := mgr.IssueSSHCertificate(t.Context(), id1, pubKey)
+	if err != nil {
+		t.Fatalf("seed IssueSSHCertificate: %v", err)
+	}
+	sshDone, live := mgr.SessionLive(cert1.Principal)
+	if !live {
+		t.Fatal("seed SSH session not live")
+	}
+
+	// Stall the audit sink, then issue an SSH certificate for id2 (creating a new
+	// slot and queueing both identity_authority_started and ssh_certificate_issued).
+	w.armed.Store(true)
+	sshErrCh := make(chan error, 1)
+	go func() {
+		_, err := mgr.IssueSSHCertificate(t.Context(), id2, pubKey)
+		sshErrCh <- err
+	}()
+	select {
+	case <-w.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("IssueSSHCertificate did not reach the stalled audit writer")
+	}
+
+	// While IssueSSHCertificate is blocked inside the audit writer, owner revocation
+	// must complete and return immediately without waiting on emitMu or the sink.
+	revokeErrCh := make(chan error, 1)
+	go func() {
+		revokeErrCh <- mgr.RevokeSession(t.Context(), granted.SessionID, concApprover, nil)
+	}()
+	select {
+	case err := <-revokeErrCh:
+		if err != nil {
+			t.Fatalf("RevokeSession during stalled audit = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("RevokeSession blocked while audit writer was stalled")
+	}
+	select {
+	case <-auth1.Done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("grant authority remained live while audit writer was stalled")
+	}
+	select {
+	case <-sshDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("SSH session authority remained live while audit writer was stalled")
+	}
+	if _, err := mgr.Authorize(t.Context(), id1, autoPair); !errors.Is(err, ErrConfigChanged) {
+		t.Fatalf("Authorize after revocation during stalled audit = %v, want ErrConfigChanged", err)
+	}
+
+	// Unblock the audit sink and verify all events flush in causal order.
+	w.unblock()
+	if err := <-sshErrCh; err != nil {
+		t.Fatalf("IssueSSHCertificate after unblocking audit = %v", err)
+	}
+	mgr.audit.wait()
+
+	// Also verify revocation does not block when it is the very first writer to
+	// hit a newly stalled sink.
+	w2 := newBlockingAuditWriter()
+	cfg2 := enrolled.Config(t, concConfig(t), time.Now())
+	cfg2.AgentIdentity.EnrollRateLimit = 100
+	mgr2, err := NewUnlocked(cfg2, auditlog.New(w2, 200), WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr2.Close()
+	defer w2.unblock()
+
+	id3 := newTestIdentity(t, mgr2)
+	cert3, err := mgr2.IssueSSHCertificate(t.Context(), id3, pubKey)
+	if err != nil {
+		t.Fatalf("seed id3 SSH cert: %v", err)
+	}
+	w2.armed.Store(true)
+	firstRevokeCh := make(chan error, 1)
+	go func() {
+		firstRevokeCh <- mgr2.RevokeSession(t.Context(), cert3.Principal, concApprover, nil)
+	}()
+	select {
+	case err := <-firstRevokeCh:
+		if err != nil {
+			t.Fatalf("first-writer RevokeSession during stalled audit = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("first-writer RevokeSession blocked on stalled audit sink")
+	}
+	select {
+	case <-w2.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("background drain did not reach stalled sink")
+	}
+	w2.unblock()
+	mgr2.audit.wait()
+
+	lines := parseAuditLines(t, w.String())
+	var startedIdx, endedIdx, revokedIdx = -1, -1, -1
+	for i, rec := range lines {
+		if rec.Session != granted.SessionID {
+			continue
+		}
+		switch rec.Msg {
+		case "identity_authority_started":
+			startedIdx = i
+		case "identity_authority_ended":
+			endedIdx = i
+		case "session_revoked":
+			revokedIdx = i
+		}
+	}
+	if startedIdx < 0 || endedIdx < 0 || revokedIdx < 0 || !(startedIdx < endedIdx && endedIdx < revokedIdx) {
+		t.Fatalf("unexpected audit order for revoked session %s: started=%d ended=%d revoked=%d\n%s",
+			granted.SessionID, startedIdx, endedIdx, revokedIdx, w.String())
+	}
+	lines2 := parseAuditLines(t, w2.String())
+	var ended2, revoked2 = -1, -1
+	for i, rec := range lines2 {
+		if rec.Session != cert3.Principal {
+			continue
+		}
+		switch rec.Msg {
+		case "identity_authority_ended":
+			ended2 = i
+		case "session_revoked":
+			revoked2 = i
+		}
+	}
+	if ended2 < 0 || revoked2 < 0 || !(ended2 < revoked2) {
+		t.Fatalf("unexpected first-writer revocation audit sequence: ended=%d revoked=%d\n%s", ended2, revoked2, w2.String())
+	}
+}
+
+type yieldingAuditWriter struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+func (w *yieldingAuditWriter) Write(p []byte) (int, error) {
+	runtime.Gosched()
+	w.mu.Lock()
+	w.buf = append(w.buf, p...)
+	w.mu.Unlock()
+	return len(p), nil
+}
+
+func (w *yieldingAuditWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return string(w.buf)
+}
+
+func TestConcurrentCreateRevokeAuditOrder(t *testing.T) {
+	w := &yieldingAuditWriter{}
+	cfg := enrolled.Config(t, concConfig(t), time.Now())
+	client := cfg.Clients[enrolled.Client]
+	client.MaxSessions = 64
+	cfg.Clients[enrolled.Client] = client
+	cfg.AgentIdentity.EnrollRateLimit = 200
+
+	mgr, err := NewUnlocked(cfg, auditlog.New(w, 512), WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	const count = 24
+	pubKey := concUserPubKey(t)
+	ids := make([]Identity, count)
+	for i := range ids {
+		if i > 0 {
+			time.Sleep(time.Millisecond)
+		}
+		ids[i] = newTestIdentity(t, mgr)
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, count*2)
+	for _, id := range ids {
+		wg.Add(2)
+		go func(id Identity) {
+			defer wg.Done()
+			if _, err := mgr.IssueSSHCertificate(t.Context(), id, pubKey); err != nil && !errors.Is(err, ErrConfigChanged) {
+				errs <- fmt.Errorf("IssueSSHCertificate(%s): %w", id.ID(), err)
+			}
+		}(id)
+		go func(id Identity) {
+			defer wg.Done()
+			for {
+				err := mgr.RevokeIdentity(t.Context(), id.ID(), concApprover, nil)
+				if err == nil {
+					return
+				}
+				if !errors.Is(err, ErrGrantNotFound) {
+					errs <- fmt.Errorf("RevokeIdentity(%s): %w", id.ID(), err)
+					return
+				}
+				runtime.Gosched()
+			}
+		}(id)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	mgr.audit.wait()
+
+	lines := parseAuditLines(t, w.String())
+	sessionOfPrincipal := make(map[string]string, count)
+	startedAt := make(map[string]int, count)
+	issuedAt := make(map[string]int, count)
+	endedAt := make(map[string]int, count)
+	revokedAt := make(map[string]int, count)
+	for i, rec := range lines {
+		switch rec.Msg {
+		case "identity_authority_started":
+			startedAt[rec.Session] = i
+			sessionOfPrincipal[rec.PrincipalID] = rec.Session
+		case "ssh_certificate_issued":
+			issuedAt[rec.Session] = i
+		case "identity_authority_ended":
+			endedAt[rec.Session] = i
+		case "session_revoked":
+			revokedAt[rec.PrincipalID] = i
+		}
+	}
+	for _, id := range ids {
+		sid := sessionOfPrincipal[id.ID()]
+		if sid == "" {
+			t.Fatalf("missing identity_authority_started for principal %s", id.ID())
+		}
+		sIdx, okS := startedAt[sid]
+		iIdx, okI := issuedAt[sid]
+		eIdx, okE := endedAt[sid]
+		rIdx, okR := revokedAt[id.ID()]
+		if !okS || !okI || !okE || !okR {
+			t.Fatalf("incomplete audit events for principal %s (session %s): started=%v issued=%v ended=%v revoked=%v",
+				id.ID(), sid, okS, okI, okE, okR)
+		}
+		if !(sIdx < iIdx && iIdx < eIdx && eIdx < rIdx) {
+			t.Fatalf("out-of-order audit events for principal %s (session %s): started=%d issued=%d ended=%d revoked=%d",
+				id.ID(), sid, sIdx, iIdx, eIdx, rIdx)
+		}
+	}
+}
+
+func TestStalledAuditSinkDoesNotBlockReload(t *testing.T) {
+	fx := newLockedTestFixture(t)
+	w := newBlockingAuditWriter()
+	mgr, err := NewManager(fx.encYAML, fx.loadOptions(true), auditlog.New(w, 200), WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	defer w.unblock()
+
+	if err := mgr.Unlock(t.Context(), config.UnlockInput{Passphrase: fx.passphrase}); err != nil {
+		t.Fatalf("Unlock: %v", err)
+	}
+	mgr.audit.wait()
+
+	// Seed a manual grant that reload 1 will revoke by changing the GitHub token.
+	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, "gwc_locked_transition_token_0123456789________A", "workspace")
+	identity := admitTestPeer(t, mgr, peer)
+	req, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+		Identity: identity,
+		Pairs:    []PairInput{{Permission: "github:read", Target: concRepo}},
+	})
+	if err != nil {
+		t.Fatalf("RequestAccess: %v", err)
+	}
+	approveRequest(t, mgr, req.RequestID)
+	auth, err := mgr.Authorize(t.Context(), identity, concPair(t, "github:read", concRepo))
+	if err != nil {
+		t.Fatalf("Authorize: %v", err)
+	}
+
+	raw1 := fx.encryptYAML(t, []byte(strings.Replace(string(fx.plainYAML), "token: ghp_test", "token: ghp_rotated_1", 1)))
+	raw2 := fx.encryptYAML(t, []byte(strings.Replace(string(fx.plainYAML), "token: ghp_test", "token: ghp_rotated_2", 1)))
+
+	// Stall the audit sink before reload 1 so reload 1 is the first writer to hit
+	// the stalled sink, then run reload 2 while the sink is still stalled.
+	w.armed.Store(true)
+	reload1Ch := make(chan error, 1)
+	go func() {
+		reload1Ch <- mgr.Reload(raw1)
+	}()
+	select {
+	case err := <-reload1Ch:
+		if err != nil {
+			t.Fatalf("first Reload during stalled audit = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("first Reload blocked on stalled audit sink")
+	}
+	select {
+	case <-w.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("reload audit drain did not reach stalled sink")
+	}
+	select {
+	case <-auth.Done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("policy change grant revocation did not take effect immediately during stalled audit")
+	}
+
+	// Second reload must also complete immediately without waiting on emitMu or the sink.
+	reload2Ch := make(chan error, 1)
+	go func() {
+		reload2Ch <- mgr.Reload(raw2)
+	}()
+	select {
+	case err := <-reload2Ch:
+		if err != nil {
+			t.Fatalf("second Reload during stalled audit = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("second Reload blocked while audit sink was stalled")
+	}
+
+	// Re-admitting peer sees the revoked grant immediately even while sink is stalled.
+	if _, err := mgr.Authorize(t.Context(), admitTestPeer(t, mgr, peer), concPair(t, "github:read", concRepo)); !errors.Is(err, ErrInvalidSession) && !errors.Is(err, ErrAccessDenied) {
+		t.Fatalf("Authorize after policy reload = %v, want ErrInvalidSession or ErrAccessDenied", err)
+	}
+
+	w.unblock()
+	mgr.audit.wait()
+
+	lines := parseAuditLines(t, w.String())
+	var policyRevokeIdx = -1
+	var reloadedIndices []int
+	for i, rec := range lines {
+		switch rec.Msg {
+		case "grant_revoked_policy_change":
+			policyRevokeIdx = i
+		case "config_reloaded":
+			reloadedIndices = append(reloadedIndices, i)
+		}
+	}
+	if policyRevokeIdx < 0 || len(reloadedIndices) != 2 || !(policyRevokeIdx < reloadedIndices[0] && reloadedIndices[0] < reloadedIndices[1]) {
+		t.Fatalf("unexpected reload audit sequence: policyRevoke=%d reloaded=%v\n%s",
+			policyRevokeIdx, reloadedIndices, w.String())
+	}
+}
+
+func TestAuditOverflowReportsDroppedEventsAndStatus(t *testing.T) {
+	w := newBlockingAuditWriter()
+	cfg := enrolled.Config(t, concConfig(t), time.Now())
+	mgr, err := NewUnlocked(cfg, auditlog.New(w, 200), WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	defer w.unblock()
+
+	mgr.audit.setCap(4)
+
+	// Stall the sink with one in-flight event, then enqueue 7 more: 4 fill the
+	// bounded ring and 3 overflow (never dropped silently).
+	w.armed.Store(true)
+	mgr.audit.enqueue(deferredAudit{level: auditInfo, event: "probe_event", args: []any{"seq", 0}})
+	mgr.audit.drainAsync()
+	select {
+	case <-w.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("drainer did not reach stalled sink")
+	}
+	for seq := 1; seq <= 7; seq++ {
+		mgr.audit.enqueue(deferredAudit{level: auditInfo, event: "probe_event", args: []any{"seq", seq}})
+	}
+
+	snap, err := mgr.StatusSnapshot(t.Context())
+	if err != nil {
+		t.Fatalf("StatusSnapshot: %v", err)
+	}
+	if snap.AuditDropped != 3 || snap.AuditWriteErrors != 0 {
+		t.Fatalf("StatusSnapshot audit counters = (dropped=%d, writeErrors=%d), want (3, 0)", snap.AuditDropped, snap.AuditWriteErrors)
+	}
+
+	// Unblock and wait for drain: surviving events arrive in FIFO order followed
+	// by one audit_events_dropped alert reporting the exact dropped count.
+	w.unblock()
+	mgr.audit.wait()
+
+	// Subsequent event after recovery is delivered cleanly.
+	mgr.audit.emit(auditInfo, "probe_event", "seq", 8)
+
+	lines := parseAuditLines(t, w.String())
+	var probeSeqs []int
+	var dropLines []parsedAuditLine
+	var dropIdx = -1
+	var seq8Idx = -1
+	for i, rec := range lines {
+		switch rec.Msg {
+		case "probe_event":
+			probeSeqs = append(probeSeqs, rec.Seq)
+			if rec.Seq == 8 {
+				seq8Idx = i
+			}
+		case "audit_events_dropped":
+			dropIdx = i
+			dropLines = append(dropLines, rec)
+		}
+	}
+	if len(dropLines) != 1 || !dropLines[0].Alert || dropLines[0].Dropped != 3 || dropLines[0].TotalDropped != 3 {
+		t.Fatalf("audit_events_dropped lines = %+v, want 1 alert with dropped=3 total_dropped=3", dropLines)
+	}
+	wantSeqs := []int{0, 1, 2, 3, 4, 8}
+	if len(probeSeqs) != len(wantSeqs) {
+		t.Fatalf("probe_event seqs = %v, want %v", probeSeqs, wantSeqs)
+	}
+	for i, want := range wantSeqs {
+		if probeSeqs[i] != want {
+			t.Fatalf("probe_event seqs = %v, want %v", probeSeqs, wantSeqs)
+		}
+	}
+	if !(dropIdx >= 0 && seq8Idx > dropIdx) {
+		t.Fatalf("expected audit_events_dropped (idx=%d) before post-recovery event seq=8 (idx=%d)", dropIdx, seq8Idx)
+	}
+	// Even after recovery and alert emission, Close must report lifetime loss
+	// rather than returning nil.
+	closeErr := mgr.Close()
+	if closeErr == nil {
+		t.Fatal("Close after overflow drops = nil, want non-nil loss error")
+	}
+	if !strings.Contains(closeErr.Error(), "3 dropped") {
+		t.Fatalf("Close error = %q, want mention of 3 dropped", closeErr.Error())
+	}
+}
+
+func TestUnlockAuditOrderedBeforeReloadAndShutdown(t *testing.T) {
+	t.Run("reload during paused onUnlock", func(t *testing.T) {
+		fx := newLockedTestFixture(t)
+		w := &yieldingAuditWriter{}
+		entered := make(chan struct{})
+		resume := make(chan struct{})
+		mgr, err := NewManager(fx.encYAML, fx.loadOptions(true), auditlog.New(w, 200),
+			WithGitHubRepoResolver(githubrepo.Resolve),
+			WithOnUnlock(func(*config.Config) {
+				close(entered)
+				<-resume
+			}),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer mgr.Close()
+
+		unlockErrCh := make(chan error, 1)
+		go func() {
+			unlockErrCh <- mgr.Unlock(t.Context(), config.UnlockInput{Passphrase: fx.passphrase})
+		}()
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("onUnlock callback did not run")
+		}
+
+		// Trigger both a failed and a successful reload while onUnlock is still paused.
+		if err := mgr.Reload([]byte("not: valid: sops")); err == nil {
+			t.Fatal("expected invalid Reload to fail")
+		}
+		raw1 := fx.encryptYAML(t, []byte(strings.Replace(string(fx.plainYAML), "token: ghp_test", "token: ghp_rotated_unlock", 1)))
+		if err := mgr.Reload(raw1); err != nil {
+			t.Fatalf("valid Reload during paused onUnlock: %v", err)
+		}
+
+		close(resume)
+		if err := <-unlockErrCh; err != nil {
+			t.Fatalf("Unlock: %v", err)
+		}
+		mgr.audit.wait()
+
+		lines := parseAuditLines(t, w.String())
+		unlockIdx, failIdx, okIdx := -1, -1, -1
+		for i, rec := range lines {
+			switch rec.Msg {
+			case "gateway_unlocked":
+				unlockIdx = i
+			case "config_reload_failed":
+				failIdx = i
+			case "config_reloaded":
+				okIdx = i
+			}
+		}
+		if unlockIdx < 0 || failIdx < 0 || okIdx < 0 || !(unlockIdx < failIdx && failIdx < okIdx) {
+			t.Fatalf("expected gateway_unlocked < config_reload_failed < config_reloaded, got unlock=%d fail=%d ok=%d\n%s",
+				unlockIdx, failIdx, okIdx, w.String())
+		}
+	})
+
+	t.Run("close during paused onUnlock", func(t *testing.T) {
+		fx := newLockedTestFixture(t)
+		w := &yieldingAuditWriter{}
+		entered := make(chan struct{})
+		resume := make(chan struct{})
+		mgr, err := NewManager(fx.encYAML, fx.loadOptions(true), auditlog.New(w, 200),
+			WithGitHubRepoResolver(githubrepo.Resolve),
+			WithOnUnlock(func(*config.Config) {
+				close(entered)
+				<-resume
+			}),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		unlockErrCh := make(chan error, 1)
+		go func() {
+			unlockErrCh <- mgr.Unlock(t.Context(), config.UnlockInput{Passphrase: fx.passphrase})
+		}()
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("onUnlock callback did not run")
+		}
+
+		// Close while onUnlock is still paused: gateway_unlocked was already
+		// enqueued at publication time, so it must be delivered before Close returns.
+		if err := mgr.Close(); err != nil {
+			t.Fatalf("Close during paused onUnlock: %v", err)
+		}
+		beforeResume := w.String()
+		close(resume)
+		if err := <-unlockErrCh; err != nil {
+			t.Fatalf("Unlock: %v", err)
+		}
+
+		lines := parseAuditLines(t, beforeResume)
+		unlockIdx := -1
+		for i, rec := range lines {
+			if rec.Msg == "gateway_unlocked" {
+				unlockIdx = i
+				break
+			}
+		}
+		if unlockIdx < 0 {
+			t.Fatalf("gateway_unlocked missing before Close returned:\n%s", beforeResume)
+		}
+		if afterResume := w.String(); afterResume != beforeResume {
+			t.Fatalf("late audit event emitted after Close returned:\nbefore:\n%s\nafter:\n%s", beforeResume, afterResume)
+		}
+	})
+}
+
+func TestAuditCloseBoundedTimeoutOnStalledSink(t *testing.T) {
+	w := newBlockingAuditWriter()
+	defer w.unblock()
+
+	cfg := enrolled.Config(t, concConfig(t), time.Now())
+	mgr, err := NewUnlocked(cfg, auditlog.New(w, 200), WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr.audit.setCap(2)
+	mgr.audit.mu.Lock()
+	mgr.audit.closeTimeout = 100 * time.Millisecond
+	mgr.audit.mu.Unlock()
+
+	w.armed.Store(true)
+	mgr.audit.enqueue(deferredAudit{level: auditInfo, event: "stalled_0"})
+	mgr.audit.drainAsync()
+	select {
+	case <-w.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("drainer did not reach stalled sink")
+	}
+	for i := 1; i <= 4; i++ {
+		mgr.audit.enqueue(deferredAudit{level: auditInfo, event: fmt.Sprintf("stalled_%d", i)})
+	}
+
+	start := time.Now()
+	closeErr := mgr.Close()
+	elapsed := time.Since(start)
+	if elapsed > 2*time.Second {
+		t.Fatalf("Close took %v on stalled sink, expected bounded timeout", elapsed)
+	}
+	if closeErr == nil {
+		t.Fatal("Close on stalled sink = nil, want delivery error")
+	}
+	if !strings.Contains(closeErr.Error(), "undelivered") || !strings.Contains(closeErr.Error(), "dropped") {
+		t.Fatalf("Close error = %q, want undelivered and dropped counts", closeErr.Error())
+	}
+
+	// Unblock so the stalled background drainer exits cleanly before the test ends.
+	w.unblock()
+	mgr.audit.wait()
+}
+
+type failingAuditWriter struct {
+	err error
+}
+
+func (w failingAuditWriter) Write([]byte) (int, error) {
+	return 0, w.err
+}
+
+func TestAuditCloseReportsSinkWriteFailure(t *testing.T) {
+	cfg := enrolled.Config(t, concConfig(t), time.Now())
+	mgr, err := NewUnlocked(cfg, auditlog.New(failingAuditWriter{err: errors.New("disk full")}, 200),
+		WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	id := newTestIdentity(t, mgr)
+	if _, err := mgr.IssueSSHCertificate(t.Context(), id, concUserPubKey(t)); err != nil {
+		t.Fatalf("IssueSSHCertificate: %v", err)
+	}
+	snap, err := mgr.StatusSnapshot(t.Context())
+	if err != nil {
+		t.Fatalf("StatusSnapshot: %v", err)
+	}
+	if snap.AuditWriteErrors == 0 {
+		t.Fatalf("StatusSnapshot.AuditWriteErrors = 0, want > 0")
+	}
+	closeErr := mgr.Close()
+	if closeErr == nil {
+		t.Fatal("Close after sink write errors = nil, want delivery error")
+	}
+	if !strings.Contains(closeErr.Error(), "sink write errors") || !strings.Contains(closeErr.Error(), "disk full") {
+		t.Fatalf("Close error = %q, want sink write error with cause", closeErr.Error())
+	}
+}
+
+type pausingResponseWriter struct {
+	*httptest.ResponseRecorder
+	entered     chan struct{}
+	release     chan struct{}
+	enterOnce   sync.Once
+	releaseOnce sync.Once
+}
+
+func newPausingResponseWriter() *pausingResponseWriter {
+	return &pausingResponseWriter{
+		ResponseRecorder: httptest.NewRecorder(),
+		entered:          make(chan struct{}),
+		release:          make(chan struct{}),
+	}
+}
+
+func (w *pausingResponseWriter) unblock() {
+	w.releaseOnce.Do(func() { close(w.release) })
+}
+
+func (w *pausingResponseWriter) Write(p []byte) (int, error) {
+	w.enterOnce.Do(func() { close(w.entered) })
+	<-w.release
+	return w.ResponseRecorder.Write(p)
+}
+
+func TestCloseWaitsForInFlightHTTPProducerAndReportsUnfinished(t *testing.T) {
+	t.Run("finishes before deadline and delivers agent_control", func(t *testing.T) {
+		w := &yieldingAuditWriter{}
+		cfg := enrolled.Config(t, concConfig(t), time.Now())
+		mgr, err := NewUnlocked(cfg, auditlog.New(w, 200), WithGitHubRepoResolver(githubrepo.Resolve))
+		if err != nil {
+			t.Fatal(err)
+		}
+		peer, _ := enrollTestPeer(t, mgr)
+		handler := mgr.AgentHandler()
+
+		rw := newPausingResponseWriter()
+		defer rw.unblock()
+		req := httptest.NewRequest(http.MethodGet, enrolled.Origin+routeCapabilities, nil)
+		req.TLS = peer.TLS
+
+		reqDone := make(chan struct{})
+		go func() {
+			defer close(reqDone)
+			handler.ServeHTTP(rw, req)
+		}()
+		select {
+		case <-rw.entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("GET /gw/v1/capabilities did not reach paused ResponseWriter")
+		}
+
+		closeErrCh := make(chan error, 1)
+		go func() {
+			closeErrCh <- mgr.Close()
+		}()
+		// Give Close a moment to enter the producer wait, then release the writer
+		// well before the 5s deadline.
+		time.Sleep(30 * time.Millisecond)
+		rw.unblock()
+		<-reqDone
+
+		if err := <-closeErrCh; err != nil {
+			t.Fatalf("Close after in-flight HTTP producer finished = %v, want nil", err)
+		}
+		if rw.Code != http.StatusOK {
+			t.Fatalf("GET status = %d, want 200", rw.Code)
+		}
+		lines := parseAuditLines(t, w.String())
+		found := false
+		for _, rec := range lines {
+			if rec.Msg == "agent_control" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("agent_control record missing after Close returned:\n%s", w.String())
+		}
+	})
+
+	t.Run("unfinished producer past deadline fails Close", func(t *testing.T) {
+		w := &yieldingAuditWriter{}
+		cfg := enrolled.Config(t, concConfig(t), time.Now())
+		mgr, err := NewUnlocked(cfg, auditlog.New(w, 200), WithGitHubRepoResolver(githubrepo.Resolve))
+		if err != nil {
+			t.Fatal(err)
+		}
+		mgr.audit.mu.Lock()
+		mgr.audit.closeTimeout = 100 * time.Millisecond
+		mgr.audit.mu.Unlock()
+
+		peer, _ := enrollTestPeer(t, mgr)
+		handler := mgr.AgentHandler()
+
+		rw := newPausingResponseWriter()
+		defer rw.unblock()
+		req := httptest.NewRequest(http.MethodGet, enrolled.Origin+routeCapabilities, nil)
+		req.TLS = peer.TLS
+
+		reqDone := make(chan struct{})
+		go func() {
+			defer close(reqDone)
+			handler.ServeHTTP(rw, req)
+		}()
+		select {
+		case <-rw.entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("GET /gw/v1/capabilities did not reach paused ResponseWriter")
+		}
+
+		start := time.Now()
+		closeErr := mgr.Close()
+		elapsed := time.Since(start)
+		if elapsed > 2*time.Second {
+			t.Fatalf("Close took %v with stalled HTTP producer, expected bounded deadline", elapsed)
+		}
+		if closeErr == nil || !strings.Contains(closeErr.Error(), "in-flight producers did not finish") {
+			t.Fatalf("Close error = %v, want unfinished producer error", closeErr)
+		}
+
+		// Releasing the writer after Close must complete cleanly with no race.
+		rw.unblock()
+		<-reqDone
+	})
+}
+
+func TestCloseReportsEnrollmentSinkWriteFailure(t *testing.T) {
+	cfg := enrolled.Config(t, concConfig(t), time.Now())
+	mgr, err := NewUnlocked(cfg, auditlog.New(failingAuditWriter{err: errors.New("enroll sink broken")}, 200),
+		WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Only perform an enrollment (no core operations) against a failing sink.
+	enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "enroll-fail-sink")
+
+	snap, err := mgr.StatusSnapshot(t.Context())
+	if err != nil {
+		t.Fatalf("StatusSnapshot: %v", err)
+	}
+	if snap.AuditWriteErrors == 0 {
+		t.Fatalf("StatusSnapshot.AuditWriteErrors = 0 after enrollment on failing sink, want > 0")
+	}
+	closeErr := mgr.Close()
+	if closeErr == nil {
+		t.Fatal("Close after enrollment sink write failure = nil, want delivery error")
+	}
+	if !strings.Contains(closeErr.Error(), "sink write errors") || !strings.Contains(closeErr.Error(), "enroll sink broken") {
+		t.Fatalf("Close error = %q, want sink write error with cause", closeErr.Error())
+	}
+}
+
+func TestReloadProviderWarningDoesNotBlockCloseOnStalledSink(t *testing.T) {
+	fx := newLockedTestFixture(t)
+	w := newBlockingAuditWriter()
+	defer w.unblock()
+
+	mgr, err := NewManager(fx.encYAML, fx.loadOptions(true), auditlog.New(w, 200), WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr.audit.mu.Lock()
+	mgr.audit.closeTimeout = 120 * time.Millisecond
+	mgr.audit.mu.Unlock()
+
+	if err := mgr.Unlock(t.Context(), config.UnlockInput{Passphrase: fx.passphrase}); err != nil {
+		t.Fatalf("Unlock: %v", err)
+	}
+	mgr.audit.wait()
+
+	// Build a reloaded config that introduces an AWS template with an oversized
+	// session_policy (> 2048 chars), causing aws.NewVendor to emit
+	// aws_template_policy_size_warning during applyReload while reloadMu is held.
+	oversizedPolicy := `{"Version":"2012-10-17","Statement":[{"Sid":"` + strings.Repeat("a", 2100) + `","Effect":"Allow","Action":"sts:GetCallerIdentity","Resource":"*"}]}`
+	awsBlock := "\naws:\n  region: us-east-1\n  access_key_id: AKIAIOSFODNN7EXAMPLE\n  secret_access_key: test-aws-secret\n  templates:\n    oversized:\n      role_arn: arn:aws:iam::123456789012:role/test\n      session_policy: '" + oversizedPolicy + "'\n"
+	rawWithAWS := fx.encryptYAML(t, append(append([]byte(nil), fx.plainYAML...), []byte(awsBlock)...))
+
+	// Stall the audit sink before reloading with the warning-emitting AWS config.
+	w.armed.Store(true)
+	reloadCh := make(chan error, 1)
+	go func() {
+		reloadCh <- mgr.Reload(rawWithAWS)
+	}()
+	select {
+	case err := <-reloadCh:
+		if err != nil {
+			t.Fatalf("Reload with AWS warning during stalled audit = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Reload blocked in provider warning while audit sink was stalled")
+	}
+	select {
+	case <-w.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("queued provider warning did not reach stalled sink")
+	}
+
+	// Close must return within the bounded deadline even while the provider warning
+	// is stalled in the sink.
+	start := time.Now()
+	closeErr := mgr.Close()
+	elapsed := time.Since(start)
+	if elapsed > 2*time.Second {
+		t.Fatalf("Close took %v on stalled provider warning, expected bounded deadline", elapsed)
+	}
+	if closeErr == nil || !strings.Contains(closeErr.Error(), "undelivered") {
+		t.Fatalf("Close error = %v, want undelivered error", closeErr)
+	}
+
+	w.unblock()
+	mgr.audit.wait()
+	if !strings.Contains(w.String(), `"aws_template_policy_size_warning"`) {
+		t.Fatalf("expected aws_template_policy_size_warning in flushed audit log:\n%s", w.String())
+	}
+}
+
+func TestCloseHonorsDeadlineWhenEnrollmentHoldsLock(t *testing.T) {
+	var armed atomic.Bool
+	var clockCalls atomic.Int32
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var enterOnce, releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+
+	clock := func() time.Time {
+		if armed.Load() {
+			// Call #1 is enrollRateCheckLocked; call #2 is inside ServeEnroll's
+			// reservation/issuance critical section right before namestore.Reserve.
+			if clockCalls.Add(1) == 2 {
+				enterOnce.Do(func() { close(entered) })
+				<-release
+			}
+		}
+		return time.Now()
+	}
+
+	cfg := enrolled.Config(t, concConfig(t), time.Now())
+	mgr, err := NewUnlocked(cfg, auditlog.New(io.Discard, 200),
+		WithClock(clock),
+		WithGitHubRepoResolver(githubrepo.Resolve),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr.audit.mu.Lock()
+	mgr.audit.closeTimeout = 100 * time.Millisecond
+	mgr.audit.mu.Unlock()
+
+	priv, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+	csrPEM, err := agentpki.CreateCSR(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Start a real enrollment whose clock sample pauses while holding enrollment.mu
+	// immediately before durable namestore reservation.
+	armed.Store(true)
+	enrollRec := httptest.NewRecorder()
+	enrollDone := make(chan struct{})
+	go func() {
+		defer close(enrollDone)
+		body, _ := json.Marshal(enroll.EnrollRequest{
+			Origin: enrolled.Origin,
+			Slug:   "lock-hold",
+			CSR:    string(csrPEM),
+		})
+		req := httptest.NewRequest(http.MethodPost, enrolled.Origin+enroll.RouteEnroll, strings.NewReader(string(body)))
+		req.Header.Set("Authorization", "Bearer "+enrolled.Token)
+		mgr.AgentHandler().ServeHTTP(enrollRec, req)
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ServeEnroll did not reach the paused clock inside enrollment.mu")
+	}
+
+	// Close with a 100ms budget must NOT block waiting for enrollment.mu to be
+	// released; it must return promptly with a timeout and unfinished-producer error.
+	start := time.Now()
+	closeErr := mgr.Close()
+	elapsed := time.Since(start)
+	if elapsed > 400*time.Millisecond {
+		t.Fatalf("Close blocked for %v while enrollment held lock, want bounded ~100ms deadline", elapsed)
+	}
+	if closeErr == nil {
+		t.Fatal("Close while enrollment held lock = nil, want bounded timeout error")
+	}
+	if !strings.Contains(closeErr.Error(), "shutdown cleanup timed out") || !strings.Contains(closeErr.Error(), "in-flight producers did not finish") {
+		t.Fatalf("Close error = %q, want cleanup timeout and unfinished producer details", closeErr.Error())
+	}
+
+	// Release the enrollment handler: because Close already marked enrollment as
+	// closing, it must refuse with HTTP 503 and commit ZERO durable enrollments.
+	armed.Store(false)
+	unblock()
+	<-enrollDone
+	_ = mgr.Close()
+
+	if enrollRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("resumed ServeEnroll after Close = HTTP %d (%s), want 503", enrollRec.Code, enrollRec.Body.String())
+	}
+	rep, err := namestore.Verify(cfg.AgentIdentity.NameStateDir)
+	if err != nil {
+		t.Fatalf("namestore.Verify after refused post-Close enrollment: %v", err)
+	}
+	if rep.EnrollmentCount != 0 {
+		t.Fatalf("namestore committed %d enrollments after Close began, want 0", rep.EnrollmentCount)
+	}
+}
+
+func TestRecordUserIdentityIgnoredAfterClose(t *testing.T) {
+	cfg := enrolled.Config(t, concConfig(t), time.Now())
+	mgr, err := NewUnlocked(cfg, auditlog.New(io.Discard, 200), WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	mgr.RecordUserIdentity(cfg.IDP.Issuer, "post-close-sub", "alice", []string{"ops"})
+	if u, g, ok := mgr.UserIdentity(cfg.IDP.Issuer, "post-close-sub"); ok {
+		t.Fatalf("RecordUserIdentity mutated state after Close: user=%q groups=%v", u, g)
+	}
+}
+
+func TestRevokeAllCloseAuditDeliveryAndPostCloseRace(t *testing.T) {
+	t.Run("RevokeAll then Close delivers all_revoked", func(t *testing.T) {
+		w := &yieldingAuditWriter{}
+		cfg := enrolled.Config(t, concConfig(t), time.Now())
+		mgr, err := NewUnlocked(cfg, auditlog.New(w, 200), WithGitHubRepoResolver(githubrepo.Resolve))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		id := newTestIdentity(t, mgr)
+		res, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+			Identity: id,
+			Pairs:    []PairInput{{Permission: "github:read", Target: concAutoRepo}},
+		})
+		if err != nil || !res.GrantedImmediately {
+			t.Fatalf("seed auto grant = (%+v, %v)", res, err)
+		}
+
+		n, err := mgr.RevokeAll(t.Context(), concApprover, nil)
+		if err != nil || n != 1 {
+			t.Fatalf("RevokeAll = (%d, %v), want (1, nil)", n, err)
+		}
+		if err := mgr.Close(); err != nil {
+			t.Fatalf("Close after RevokeAll = %v, want nil", err)
+		}
+
+		lines := parseAuditLines(t, w.String())
+		endedIdx, allRevokedIdx := -1, -1
+		for i, rec := range lines {
+			switch rec.Msg {
+			case "identity_authority_ended":
+				endedIdx = i
+			case "all_revoked":
+				allRevokedIdx = i
+			}
+		}
+		if endedIdx < 0 || allRevokedIdx < 0 || !(endedIdx < allRevokedIdx) {
+			t.Fatalf("expected identity_authority_ended before all_revoked, got ended=%d all_revoked=%d\n%s",
+				endedIdx, allRevokedIdx, w.String())
+		}
+	})
+
+	t.Run("post-getCore owner actions after Close return ErrClosed without losing audit", func(t *testing.T) {
+		w := &yieldingAuditWriter{}
+		cfg := enrolled.Config(t, concConfig(t), time.Now())
+		mgr, err := NewUnlocked(cfg, auditlog.New(w, 200), WithGitHubRepoResolver(githubrepo.Resolve))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		id1 := newTestIdentity(t, mgr)
+		time.Sleep(time.Millisecond)
+		id2 := newTestIdentity(t, mgr)
+		granted, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+			Identity: id1,
+			Pairs:    []PairInput{{Permission: "github:read", Target: concAutoRepo}},
+		})
+		if err != nil || !granted.GrantedImmediately {
+			t.Fatalf("seed auto grant = (%+v, %v)", granted, err)
+		}
+		pending, err := mgr.RequestAccess(t.Context(), RequestAccessInput{
+			Identity: id2,
+			Pairs:    []PairInput{{Permission: "github:read", Target: concRepo}},
+		})
+		if err != nil || pending.RequestID == "" {
+			t.Fatalf("seed pending request = (%+v, %v)", pending, err)
+		}
+
+		// Simulate a status handler that resolved core via getCore() just before Close().
+		core := mgr.core
+		if err := mgr.Close(); err != nil {
+			t.Fatalf("Close = %v, want nil", err)
+		}
+		before := w.String()
+
+		if _, err := core.RevokeAll(t.Context(), concApprover, nil); !errors.Is(err, ErrClosed) {
+			t.Fatalf("authorized core.RevokeAll after Close = %v, want ErrClosed", err)
+		}
+		if _, err := core.RevokeAll(t.Context(), "unauthorized-user", nil); !errors.Is(err, ErrClosed) {
+			t.Fatalf("unauthorized core.RevokeAll after Close = %v, want ErrClosed", err)
+		}
+		if err := core.RevokeSession(t.Context(), granted.SessionID, concApprover, nil); !errors.Is(err, ErrClosed) {
+			t.Fatalf("core.RevokeSession after Close = %v, want ErrClosed", err)
+		}
+		if err := core.RevokeIdentity(t.Context(), id1.ID(), concApprover, nil); !errors.Is(err, ErrClosed) {
+			t.Fatalf("core.RevokeIdentity after Close = %v, want ErrClosed", err)
+		}
+		if err := core.RevokeGrant(t.Context(), granted.SessionID, granted.GrantID, concApprover, nil); !errors.Is(err, ErrClosed) {
+			t.Fatalf("core.RevokeGrant after Close = %v, want ErrClosed", err)
+		}
+		if _, err := core.ApproveRequest(t.Context(), pending.RequestID, concApprover, nil); !errors.Is(err, ErrClosed) {
+			t.Fatalf("core.ApproveRequest after Close = %v, want ErrClosed", err)
+		}
+		if err := core.DeclineRequest(t.Context(), pending.RequestID, concApprover, nil); !errors.Is(err, ErrClosed) {
+			t.Fatalf("core.DeclineRequest after Close = %v, want ErrClosed", err)
+		}
+		if _, err := core.StatusSnapshot(t.Context()); !errors.Is(err, ErrClosed) {
+			t.Fatalf("core.StatusSnapshot after Close = %v, want ErrClosed", err)
+		}
+		if after := w.String(); after != before {
+			t.Fatalf("unexpected audit lines written after Close:\nbefore:\n%s\nafter:\n%s", before, after)
+		}
+		if dropped, writeErrs := mgr.audit.stats(); dropped != 0 || writeErrs != 0 {
+			t.Fatalf("audit stats after Close = (dropped=%d, writeErrs=%d), want (0, 0)", dropped, writeErrs)
+		}
+	})
 }

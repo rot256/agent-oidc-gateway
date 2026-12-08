@@ -76,7 +76,7 @@ func (c *memoryCore) scheduleOwnBucketExpiryLocked(b *ownTokenBucket, now time.T
 		b.expiryTimer.Stop()
 		b.expiryTimer = nil
 	}
-	if c.closed {
+	if c.isClosedLocked() {
 		return
 	}
 	owner := b.principal.ID()
@@ -229,7 +229,7 @@ func (c *memoryCore) serveTokenize(w http.ResponseWriter, r *http.Request, ident
 	}
 	if c.ownTokenBytes+len(storedValue) > c.maxOwnTokenBytes ||
 		c.ownTokenBytesByClient[client]+len(storedValue) > clientLimit {
-		c.mu.Unlock()
+		c.unlock()
 		return writeControlError(w, http.StatusTooManyRequests, "tokenize_capacity", "The stored secret memory cap for this client or gateway has been reached. Delete unused secrets with \"gw tokenize --delete\", wait for existing secrets to expire, or revoke unused identities and try again.", nil)
 	}
 
@@ -239,15 +239,15 @@ func (c *memoryCore) serveTokenize(w http.ResponseWriter, r *http.Request, ident
 		b = nil
 	}
 	if b != nil && len(b.tokens) >= maxOwnTokensPerIdentity {
-		c.mu.Unlock()
+		c.unlock()
 		return writeControlError(w, http.StatusTooManyRequests, "tokenize_limit", "This identity already has 64 stored secrets. Delete unused secrets with \"gw tokenize --delete\" and try again.", nil)
 	}
 	if b != nil && b.bytes+len(storedValue) > maxOwnTokenBytesPerIdentity {
-		c.mu.Unlock()
+		c.unlock()
 		return writeControlError(w, http.StatusTooManyRequests, "tokenize_capacity", "This identity's stored secret memory limit has been reached. Delete unused secrets with \"gw tokenize --delete\" and try again.", nil)
 	}
 	if b != nil && b.tokens[ref] != nil {
-		c.mu.Unlock()
+		c.unlock()
 		return writeControlError(w, http.StatusInternalServerError, "internal_error", "The gateway could not complete this request.", nil)
 	}
 	if b == nil {
@@ -280,7 +280,7 @@ func (c *memoryCore) serveTokenize(w http.ResponseWriter, r *http.Request, ident
 	stored = true
 	b.lastUsedAt = now
 	expiresAt := b.deadline
-	c.mu.Unlock()
+	c.unlock()
 
 	status := jsonResponse(w, http.StatusOK, tokenizeOutput{
 		Ref:       secretpolicy.OwnRefPrefix + ref,

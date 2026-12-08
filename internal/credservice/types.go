@@ -310,13 +310,15 @@ type AuthorizationResult struct {
 
 // StatusSnapshot is the non-secret read-only view displayed on the owner status page (§10b).
 type StatusSnapshot struct {
-	Reload      ReloadStatus
-	Instance    string
-	GeneratedAt time.Time
-	Sessions    []SessionView
-	Credentials []cfgval.CredentialSummary
-	Secrets     []secretpolicy.SecretSummary
-	Boxes       []sshpolicy.BoxSummary
+	Reload           ReloadStatus
+	AuditDropped     uint64
+	AuditWriteErrors uint64
+	Instance         string
+	GeneratedAt      time.Time
+	Sessions         []SessionView
+	Credentials      []cfgval.CredentialSummary
+	Secrets          []secretpolicy.SecretSummary
+	Boxes            []sshpolicy.BoxSummary
 }
 
 // SessionView is a non-secret view of one live session.

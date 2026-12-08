@@ -5,7 +5,9 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
@@ -93,6 +95,8 @@ func WithUnlockPrincipals(principals []string) ManagerOption {
 type Manager struct {
 	enrollment       *enroll.Service
 	log              *auditlog.Logger
+	audit            *auditEmitter
+	httpProducers    producerTracker
 	opts             managerOpts
 	hasUnlock        bool
 	unlockPrincipals []string
@@ -104,6 +108,7 @@ type Manager struct {
 	mu            sync.RWMutex
 	core          *memoryCore
 	closed        bool // set by Close; no core is activated afterwards
+	closing       atomic.Bool
 	encryptedYAML []byte
 	loadOpts      config.LoadOptions
 	unlockPlan    *config.UnlockPlan
@@ -145,8 +150,8 @@ func NewManager(encryptedYAML []byte, loadOpts config.LoadOptions, log *auditlog
 	}
 	hasInteractive := startupOpts.HasInteractiveProvider()
 	m := &Manager{
-		log: log,
-
+		log:              log,
+		audit:            newAuditEmitter(log),
 		opts:             mo,
 		hasUnlock:        hasInteractive,
 		unlockPrincipals: unlockPrincipals,
@@ -161,7 +166,7 @@ func NewManager(encryptedYAML []byte, loadOpts config.LoadOptions, log *auditlog
 		if hasInteractive && errors.Is(err, config.ErrPassphraseRequired) {
 			plan, _ := config.InspectUnlockPlan(m.encryptedYAML, startupOpts)
 			m.unlockPlan = plan
-			log.Info("gateway_locked", "reason", "unlock_required")
+			m.audit.emit(auditInfo, "gateway_locked", "reason", "unlock_required")
 			return m, nil
 		}
 		clear(m.encryptedYAML)
@@ -169,7 +174,7 @@ func NewManager(encryptedYAML []byte, loadOpts config.LoadOptions, log *auditlog
 		return nil, err
 	}
 
-	if err := m.activate(cfg, ids); err != nil {
+	if err := m.activate(cfg, ids, false); err != nil {
 		_ = m.enrollment.Close()
 		return nil, err
 	}
@@ -197,10 +202,10 @@ func NewUnlocked(cfg *config.Config, log *auditlog.Logger, opts ...ManagerOption
 		fn(&mo)
 	}
 	m := &Manager{
-		log: log, opts: mo, userIdentities: newUserIdentityStore(),
+		log: log, audit: newAuditEmitter(log), opts: mo, userIdentities: newUserIdentityStore(),
 	}
 	m.initEnrollment()
-	if err := m.activate(cfg, config.ReloadIdentities{}); err != nil {
+	if err := m.activate(cfg, config.ReloadIdentities{}, false); err != nil {
 		_ = m.enrollment.Close()
 		return nil, err
 	}
@@ -208,36 +213,54 @@ func NewUnlocked(cfg *config.Config, log *auditlog.Logger, opts ...ManagerOption
 }
 
 func (m *Manager) initEnrollment() {
-	m.enrollment = enroll.NewService(enroll.WithLogger(m.log), enroll.WithClock(m.opts.now),
-		enroll.WithRenewalGate(func(p agentpki.SealedPrincipal, leaf *x509.Certificate, commit func() (time.Time, *enroll.APIError)) *enroll.APIError {
+	m.enrollment = enroll.NewService(
+		enroll.WithLogger(m.audit.asyncLogger()),
+		enroll.WithAuditSink(
+			func(level slog.Level, msg string, args ...any) {
+				m.audit.enqueueLevel(level, msg, args...)
+			},
+			m.audit.drain,
+		),
+		enroll.WithClock(m.opts.now),
+		enroll.WithRenewalGate(func(p agentpki.SealedPrincipal, leaf *x509.Certificate, commit func() (time.Time, *enroll.APIError)) (*enroll.APIError, func()) {
 			// Activation publishes the core under the same enrollment lock.
 			c := m.core
 			c.mu.Lock()
-			defer c.mu.Unlock()
 			now, err := commit()
 			if err == nil {
 				c.observeLeafLocked(p, leaf.NotBefore, leaf.NotAfter, now)
 			}
-			return err
+			hasAudit := c.enqueuePendingAuditLocked()
+			c.mu.Unlock()
+			if !hasAudit {
+				return err, nil
+			}
+			return err, c.audit.drain
 		}),
-		enroll.WithLockObserver(func() {
+		enroll.WithLockObserver(func() func() {
 			if c := m.core; c != nil {
 				c.mu.Lock()
-				defer c.mu.Unlock()
 				c.issuer = enroll.Issuer{}
 				if !c.closed {
 					c.retireAllLocked("enrollment_locked", c.now().UTC())
 				}
+				hasAudit := c.enqueuePendingAuditLocked()
+				c.mu.Unlock()
+				if hasAudit {
+					return c.audit.drainAsync
+				}
 			}
+			return nil
 		}),
 	)
 }
 
-func (m *Manager) activate(cfg *config.Config, ids config.ReloadIdentities) error {
-	core := newMemoryCore(cfg, m.log, m.opts.now, m.opts.sweeperInterval, m.opts.terminalGrace, m.userIdentities, m.opts.cloudflareOpts, m.opts.repoResolver)
+func (m *Manager) activate(cfg *config.Config, ids config.ReloadIdentities, emitUnlocked bool) error {
+	core := newMemoryCore(cfg, m.log, m.audit, m.opts.now, m.opts.sweeperInterval, m.opts.terminalGrace, m.userIdentities, m.opts.cloudflareOpts, m.opts.repoResolver)
+	core.closing = &m.closing
 
 	m.mu.Lock()
-	if m.closed {
+	if m.closed || m.closing.Load() {
 		// Close ran while the config was being decrypted: never start a
 		// core (and its sweeper) that nothing would stop.
 		m.mu.Unlock()
@@ -263,16 +286,24 @@ func (m *Manager) activate(cfg *config.Config, ids config.ReloadIdentities) erro
 	m.loadOpts.Passphrase = ""
 	m.loadOpts.Unlock = config.UnlockInput{}
 	m.unlockPlan = nil
+	if emitUnlocked {
+		// Enqueue while holding m.mu so gateway_unlocked is strictly ordered
+		// before any reload or authority event on the newly published core.
+		m.audit.enqueue(deferredAudit{level: auditInfo, event: "gateway_unlocked", args: []any{"instance", cfg.Instance}})
+	}
 	m.mu.Unlock()
 
 	return nil
 }
 
 func (m *Manager) getCore() (*memoryCore, error) {
+	if m.closing.Load() {
+		return nil, ErrClosed
+	}
 	m.mu.RLock()
 	c, closed := m.core, m.closed
 	m.mu.RUnlock()
-	if closed {
+	if closed || m.closing.Load() {
 		return nil, ErrClosed
 	}
 	if c == nil {
@@ -304,18 +335,35 @@ func (m *Manager) CanUnlock(username string, groups []string) bool {
 // RecordUserIdentity records the latest verified IdP username and groups
 // for (issuer, subject) from a login callback (§5.4, §5.6).
 func (m *Manager) RecordUserIdentity(issuer, subject, username string, groups []string) {
+	if m.closing.Load() {
+		return
+	}
 	// Keep the core stable across this write, including during unlock.
 	m.mu.RLock()
-	defer m.mu.RUnlock()
+	if m.closed || m.closing.Load() {
+		m.mu.RUnlock()
+		return
+	}
 	c := m.core
+	var hasAudit bool
 	if c != nil {
 		// Serialize login updates with approval ACL checks and grant installation.
 		c.mu.Lock()
-		defer c.mu.Unlock()
+		if c.isClosedLocked() {
+			c.mu.Unlock()
+			m.mu.RUnlock()
+			return
+		}
 	}
 	m.userIdentities.record(issuer, subject, username, groups)
 	if c != nil {
 		c.recheckGrantPoliciesLocked(&actorIdentity{issuer: issuer, subject: subject})
+		hasAudit = c.enqueuePendingAuditLocked()
+		c.mu.Unlock()
+	}
+	m.mu.RUnlock()
+	if hasAudit {
+		c.audit.drain()
 	}
 }
 
@@ -394,46 +442,52 @@ func (m *Manager) Unlock(_ context.Context, in config.UnlockInput) error {
 		return config.ErrPassphraseRequired
 	}
 	m.unlockMu.Lock()
-	cfg, err := m.unlock(in)
+	cfg, hasAudit, err := m.unlock(in)
 	m.unlockMu.Unlock()
+	if hasAudit {
+		m.audit.drainAsync()
+	}
 	if err != nil {
 		return err
 	}
 	if m.opts.onUnlock != nil {
 		m.opts.onUnlock(cfg)
 	}
-	m.log.Info("gateway_unlocked", "instance", cfg.Instance)
 	return nil
 }
 
-func (m *Manager) unlock(in config.UnlockInput) (*config.Config, error) {
-
+func (m *Manager) unlock(in config.UnlockInput) (*config.Config, bool, error) {
 	m.mu.RLock()
-	closed := m.closed
+	closed := m.closed || m.closing.Load()
 	m.mu.RUnlock()
 	if closed {
-		return nil, ErrClosed
+		return nil, false, ErrClosed
 	}
 	if !m.IsLocked() {
-		return nil, ErrAlreadyUnlocked
+		return nil, false, ErrAlreadyUnlocked
 	}
 
 	opts, err := config.StartupLoadOptions(m.encryptedYAML, m.loadOpts)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	opts.Unlock = in
 	cfg, ids, err := config.DecryptForReload(m.encryptedYAML, opts)
 	opts.Unlock = config.UnlockInput{}
 	if err != nil {
-		m.log.Warn("unlock_failed")
-		return nil, fmt.Errorf("unlock failed: %w", err)
+		if m.closing.Load() {
+			return nil, false, ErrClosed
+		}
+		// Enqueue under m.unlockMu so unlock_failed is ordered against any
+		// subsequent unlock attempt or Close().
+		m.audit.enqueue(deferredAudit{level: auditWarn, event: "unlock_failed"})
+		return nil, true, fmt.Errorf("unlock failed: %w", err)
 	}
 
-	if err := m.activate(cfg, ids); err != nil {
-		return nil, err
+	if err := m.activate(cfg, ids, true); err != nil {
+		return nil, false, err
 	}
-	return cfg, nil
+	return cfg, true, nil
 }
 
 func (m *Manager) Capabilities(ctx context.Context, identity Identity) (*CapabilitiesResult, error) {
@@ -667,26 +721,68 @@ func (m *Manager) Config() *config.Config {
 
 // Close shuts the credential service down. It is idempotent, and once it
 // has been called every call fails with ErrClosed, including an Unlock
-// that is in progress or comes later.
+// that is in progress or comes later. All blocking teardown and waiting is
+// bounded by a single deadline started at entry.
 func (m *Manager) Close() error {
-	m.mu.Lock()
-	m.closed = true
-	c := m.core
-	m.mu.Unlock()
-	if c != nil {
-		c.stop()
+	deadline := time.Now().Add(m.audit.timeout())
+
+	m.closing.Store(true)
+	m.httpProducers.stop()
+	m.enrollment.WithdrawAuthority()
+
+	var cleanupWG sync.WaitGroup
+	cleanupDone := make(chan error, 1)
+	cleanupWG.Add(1)
+	go func() {
+		defer cleanupWG.Done()
+		m.mu.Lock()
+		m.closed = true
+		c := m.core
+		m.mu.Unlock()
+		if c != nil {
+			c.stop()
+		}
+		m.enrollment.Lock()
+		m.reloadMu.Lock()
+		m.unlockMu.Lock()
+		m.identities.Close()
+		m.loadOpts = config.LoadOptions{}
+		clear(m.encryptedYAML)
+		m.encryptedYAML = nil
+		m.unlockMu.Unlock()
+		if c != nil {
+			_ = c.close()
+		}
+		err := m.enrollment.Close()
+		m.reloadMu.Unlock()
+		cleanupDone <- err
+	}()
+
+	var enrollErr error
+	var cleanupTimedOut bool
+	if rem := time.Until(deadline); rem > 0 {
+		timer := time.NewTimer(rem)
+		select {
+		case enrollErr = <-cleanupDone:
+			timer.Stop()
+			cleanupWG.Wait()
+		case <-timer.C:
+			cleanupTimedOut = true
+		}
+	} else {
+		select {
+		case enrollErr = <-cleanupDone:
+			cleanupWG.Wait()
+		default:
+			cleanupTimedOut = true
+		}
 	}
-	m.enrollment.Lock()
-	m.reloadMu.Lock()
-	defer m.reloadMu.Unlock()
-	m.unlockMu.Lock()
-	m.identities.Close()
-	m.loadOpts = config.LoadOptions{}
-	clear(m.encryptedYAML)
-	m.encryptedYAML = nil
-	m.unlockMu.Unlock()
-	if c != nil {
-		_ = c.close()
+
+	unfinishedProducers := m.httpProducers.wait(deadline)
+	auditErr := m.audit.close(deadline, unfinishedProducers)
+	var timeoutErr error
+	if cleanupTimedOut {
+		timeoutErr = errors.New("shutdown cleanup timed out")
 	}
-	return m.enrollment.Close()
+	return errors.Join(enrollErr, timeoutErr, auditErr)
 }

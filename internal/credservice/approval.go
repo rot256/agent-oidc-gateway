@@ -118,7 +118,7 @@ func (c *memoryCore) ApprovePageView(_ context.Context, requestID string) (*Appr
 func (c *memoryCore) approvePageView(requestID string, allowed func([]pairWithSpec) bool) (*ApprovePageView, error) {
 	reqHash := sha256.Sum256([]byte(requestID))
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
 	if c.closed {
 		return nil, ErrClosed
 	}
@@ -225,7 +225,10 @@ func (c *memoryCore) resolveActor(ctx context.Context, actorUsername string, fal
 func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsername string, actorGroups []string) (*ApproveRequestResult, error) {
 	reqHash := sha256.Sum256([]byte(requestID))
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
+	if c.isClosedLocked() {
+		return nil, ErrClosed
+	}
 	now := c.now().UTC()
 	actorIssuer, actorSub, effectiveUsername, effectiveGroups := c.resolveActor(ctx, actorUsername, actorGroups)
 
@@ -247,7 +250,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		return nil, ErrInvalidSession
 	}
 	if !c.canApproveAllPairs(effectiveUsername, effectiveGroups, pr.pairSpecs) {
-		c.log.Warn("approval_denied", "session", pr.sessionID, "request", requestID, "actor", effectiveUsername)
+		c.queueWarnLocked("approval_denied", "session", pr.sessionID, "request", requestID, "actor", effectiveUsername)
 		return &ApproveRequestResult{
 			RequestID: pr.id,
 			Status:    pr.state,
@@ -262,7 +265,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 	})
 	if len(pr.repoBindings) > 0 || hasCloudflare {
 		resolver, cf, specs := c.repoResolver, c.cf, pr.pairSpecs
-		c.mu.Unlock()
+		c.unlock()
 		err := c.approveRepoBindings(ctx, pr.repoBindings, resolver)
 		if err == nil && hasCloudflare {
 			for _, ps := range specs {
@@ -277,7 +280,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		}
 		c.mu.Lock()
 		now = c.now().UTC()
-		if c.closed {
+		if c.isClosedLocked() {
 			return nil, ErrClosed
 		}
 		c.expirePendingIfDueLocked(pr, now)
@@ -376,7 +379,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		}
 
 		earliestExp = earliestDeadline(earliestExp, expiresAt)
-		c.log.Info("grant_approved",
+		c.queueInfoLocked("grant_approved",
 			"session", pr.sessionID,
 			"grant", grantID,
 			"request", pr.id,
@@ -414,7 +417,10 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 func (c *memoryCore) DeclineRequest(ctx context.Context, requestID, actorUsername string, actorGroups []string) error {
 	reqHash := sha256.Sum256([]byte(requestID))
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
+	if c.isClosedLocked() {
+		return ErrClosed
+	}
 	now := c.now().UTC()
 	_, _, actorUsername, effectiveGroups := c.resolveActor(ctx, actorUsername, actorGroups)
 
@@ -426,7 +432,7 @@ func (c *memoryCore) DeclineRequest(ctx context.Context, requestID, actorUsernam
 		return ErrRequestNotPending
 	}
 	if !c.canApproveAllPairs(actorUsername, effectiveGroups, pr.pairSpecs) {
-		c.log.Warn("approval_decline_denied", "request", requestID, "actor", actorUsername)
+		c.queueWarnLocked("approval_decline_denied", "request", requestID, "actor", actorUsername)
 		return ErrNotAuthorized
 	}
 	c.markPendingTerminalLocked(pr, RequestDeclined, "request_declined", now)
@@ -434,6 +440,6 @@ func (c *memoryCore) DeclineRequest(ctx context.Context, requestID, actorUsernam
 		c.pruneSessionLocked(s, now)
 	}
 
-	c.log.Info("request_declined", "session", pr.sessionID, "request", pr.id, "actor", actorUsername)
+	c.queueInfoLocked("request_declined", "session", pr.sessionID, "request", pr.id, "actor", actorUsername)
 	return nil
 }

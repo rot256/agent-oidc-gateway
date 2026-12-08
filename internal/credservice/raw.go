@@ -115,7 +115,7 @@ func (c *memoryCore) serveRawRedeem(w http.ResponseWriter, r *http.Request, iden
 // failed write does not return uses or allow an implicit retry.
 func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRedeemInput, pairs []grants.Pair) ([]byte, apiProblem, int, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
 
 	now := c.now().UTC()
 	if err := c.checkIdentityLocked(identity, now); err != nil {
@@ -274,7 +274,7 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 		} else {
 			g.use(s, now)
 		}
-		c.log.Info("raw_redeemed", "principal_id", identity.ID(), "grant", g.id)
+		c.queueInfoLocked("raw_redeemed", "principal_id", identity.ID(), "grant", g.id)
 	}
 	if usedOwn {
 		ownBucket.lastUsedAt = now

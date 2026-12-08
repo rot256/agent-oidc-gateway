@@ -51,25 +51,30 @@ func (c *memoryCore) SignCommit(ctx context.Context, sessionID string, payload [
 	// Signing runs outside the service lock. Do not release the result if its
 	// grant was revoked, expired, or replaced while signing.
 	c.mu.Lock()
+	if c.isClosedLocked() {
+		c.mu.Unlock()
+		return nil, ErrClosed
+	}
 	if cfg != c.cfg {
 		c.mu.Unlock()
 		return nil, ErrConfigChanged
 	}
 	_, err = c.signingGrantLocked(ctx, auth)
-	c.mu.Unlock()
+	if err == nil {
+		c.queueInfoLocked("commit_signed",
+			"session", auth.SessionID,
+			"grant", auth.GrantID,
+			"payload_bytes", len(payload),
+			"payload_sha256", signed.PayloadSHA256,
+			"tree", signed.Tree,
+			"parents", signed.Parents,
+			"parent_count", signed.ParentCount,
+		)
+	}
+	c.unlock()
 	if err != nil {
 		return nil, err
 	}
-
-	c.log.Info("commit_signed",
-		"session", auth.SessionID,
-		"grant", auth.GrantID,
-		"payload_bytes", len(payload),
-		"payload_sha256", signed.PayloadSHA256,
-		"tree", signed.Tree,
-		"parents", signed.Parents,
-		"parent_count", signed.ParentCount,
-	)
 	return &SignCommitResult{Signature: signed.Signature, GrantID: auth.GrantID, core: c, auth: auth}, nil
 }
 
@@ -98,7 +103,7 @@ func (c *memoryCore) signingGrantLocked(ctx context.Context, auth *Authorization
 func (r *SignCommitResult) GuardDelivery(ctx context.Context, transport io.Closer) (func(), error) {
 	c := r.core
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
 	g, err := c.signingGrantLocked(ctx, r.auth)
 	if err != nil {
 		return nil, err

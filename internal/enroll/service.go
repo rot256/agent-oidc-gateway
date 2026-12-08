@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -108,6 +109,18 @@ func WithLogger(log *auditlog.Logger) Option {
 	}
 }
 
+type publishedAuthority struct {
+	pool   *x509.CertPool
+	live   bool
+	closed bool
+}
+
+var closedAuthority = &publishedAuthority{
+	pool:   x509.NewCertPool(),
+	live:   false,
+	closed: true,
+}
+
 // Service coordinates client PKI issuance, durable name and enrollment-record
 // storage, cutoff and removal commits, runtime publication fencing, and
 // per-request mTLS authorization.
@@ -115,18 +128,21 @@ func WithLogger(log *auditlog.Logger) Option {
 // All identity state transitions (Lock, Unlock, UnlockRecovered, Reload, Close,
 // AuthenticateRequest, ServeEnroll, ServeEnrollCheck, ServeRenew) serialize on
 // a single mutex (mu) with strict lock ordering mu -> store.mu, eliminating
-// cross-lock deadlocks and post-persistence publication races. ClientCAPool is
-// read lock-free via an atomic pointer for TLS handshakes.
+// cross-lock deadlocks and post-persistence publication races. Published
+// authority (ClientCAPool, liveness, and terminal closed state) is read
+// lock-free via a single atomic pointer.
 type Service struct {
-	renewalGate func(agentpki.SealedPrincipal, *x509.Certificate, func() (time.Time, *APIError)) *APIError
-	onLock      func()
-	now         func() time.Time
-	log         *auditlog.Logger
+	renewalGate  func(agentpki.SealedPrincipal, *x509.Certificate, func() (time.Time, *APIError)) (*APIError, func())
+	onLock       func() func()
+	auditEnqueue func(level slog.Level, msg string, args ...any)
+	auditDrain   func()
+	now          func() time.Time
+	log          *auditlog.Logger
 
-	caPool        atomic.Pointer[x509.CertPool]
-	authorityLive atomic.Bool
+	published atomic.Pointer[publishedAuthority]
 
 	mu              sync.Mutex
+	postUnlock      []func()
 	store           *namestore.Store
 	state           runtimeState
 	lastIssuerCert  *x509.Certificate
@@ -140,19 +156,31 @@ type Service struct {
 	afterPersistHook      func(ctx context.Context)
 	afterSignHook         func(ctx context.Context)
 	beforeCommitHook      func()
+	beforePublishHook     func()
 }
 
 // WithRenewalGate lets the authority consumer hold its state lock while commit
 // checks freshness and publishes the renewal. The gate runs under the enrollment
 // lock and must invoke commit synchronously, before observing the replacement.
-func WithRenewalGate(gate func(agentpki.SealedPrincipal, *x509.Certificate, func() (time.Time, *APIError)) *APIError) Option {
+// Any returned callback runs immediately after the enrollment lock is released.
+func WithRenewalGate(gate func(agentpki.SealedPrincipal, *x509.Certificate, func() (time.Time, *APIError)) (*APIError, func())) Option {
 	return func(s *Service) { s.renewalGate = gate }
 }
 
 // WithLockObserver retires consumer authority synchronously under the publication
-// lock, including when a namespace write fences the enrollment service.
-func WithLockObserver(observe func()) Option {
+// lock, including when a namespace write fences the enrollment service. Any
+// returned callback runs immediately after the enrollment lock is released.
+func WithLockObserver(observe func() func()) Option {
 	return func(s *Service) { s.onLock = observe }
+}
+
+// WithAuditSink routes enrollment outcomes through a non-blocking queue under
+// the enrollment publication lock, invoking drain only after locks release.
+func WithAuditSink(enqueue func(level slog.Level, msg string, args ...any), drain func()) Option {
+	return func(s *Service) {
+		s.auditEnqueue = enqueue
+		s.auditDrain = drain
+	}
 }
 
 // NewService constructs a Service starting in the locked state with an empty
@@ -169,7 +197,7 @@ func NewService(opts ...Option) *Service {
 			locked: true,
 		},
 	}
-	s.caPool.Store(x509.NewCertPool())
+	s.published.Store(&publishedAuthority{pool: x509.NewCertPool()})
 	for _, opt := range opts {
 		if opt != nil {
 			opt(s)
@@ -178,11 +206,23 @@ func NewService(opts ...Option) *Service {
 	return s
 }
 
+func (s *Service) unlock() {
+	var fns []func()
+	if len(s.postUnlock) != 0 {
+		fns = s.postUnlock
+		s.postUnlock = nil
+	}
+	s.mu.Unlock()
+	for _, fn := range fns {
+		fn()
+	}
+}
+
 // Close releases the underlying namespace store and transitions the service to
 // locked.
 func (s *Service) Close() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlock()
 	s.lockLocked()
 	if s.store != nil {
 		err := s.store.Close()
@@ -192,6 +232,33 @@ func (s *Service) Close() error {
 	return nil
 }
 
+func (s *Service) isClosing() bool {
+	pub := s.published.Load()
+	return pub != nil && pub.closed
+}
+
+// publishLocked atomically replaces s.published unless terminal withdrawal
+// (closedAuthority) has already occurred.
+func (s *Service) publishLocked(next *publishedAuthority) bool {
+	for {
+		cur := s.published.Load()
+		if cur == closedAuthority || (cur != nil && cur.closed) {
+			return false
+		}
+		if s.published.CompareAndSwap(cur, next) {
+			return true
+		}
+	}
+}
+
+// WithdrawAuthority permanently transitions published authority to the terminal
+// closed sentinel (empty CA pool, live=false, closed=true) in a single atomic
+// store so shutdown can fence in-flight peers and prevent any concurrent
+// Activate from restoring authority.
+func (s *Service) WithdrawAuthority() {
+	s.published.Store(closedAuthority)
+}
+
 // Lock transitions the enrollment service into the locked state, immediately
 // emptying the ClientCAs pool (remaining non-nil), releasing the private client
 // CA signing key while retaining only its public certificate for subsequent
@@ -199,12 +266,12 @@ func (s *Service) Close() error {
 // cannot undo the lock.
 func (s *Service) Lock() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlock()
 	s.lockLocked()
 }
 
 func (s *Service) lockLocked() {
-	s.authorityLive.Store(false)
+	s.publishLocked(&publishedAuthority{pool: x509.NewCertPool()})
 	if s.state.ca != nil && s.state.ca.Cert != nil {
 		s.lastIssuerCert = s.state.ca.Cert
 	}
@@ -213,9 +280,10 @@ func (s *Service) lockLocked() {
 		lockSeq: s.state.lockSeq + 1,
 		locked:  true,
 	}
-	s.caPool.Store(x509.NewCertPool())
 	if s.onLock != nil {
-		s.onLock()
+		if after := s.onLock(); after != nil {
+			s.postUnlock = append(s.postUnlock, after)
+		}
 	}
 }
 
@@ -248,8 +316,8 @@ func (s *Service) IsLocked() bool {
 // ClientCAPool returns a non-nil *x509.CertPool containing solely the current
 // client CA (or empty when locked). Suitable for tlsutil.AgentTLSOptions.ClientCAs.
 func (s *Service) ClientCAPool() *x509.CertPool {
-	if pool := s.caPool.Load(); pool != nil {
-		return pool
+	if pub := s.published.Load(); pub != nil && pub.pool != nil {
+		return pub.pool
 	}
 	return x509.NewCertPool()
 }
@@ -365,8 +433,11 @@ func (s *Service) activate(rc RuntimeConfig, isReload bool, recoveryCP *namestor
 	// and runtime publication under s.mu so a rejected reload never writes
 	// durable state and a successful durable write always publishes atomically.
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlock()
 
+	if s.isClosing() {
+		return ErrLocked
+	}
 	if isReload {
 		if s.state.locked {
 			return ErrLocked
@@ -431,6 +502,9 @@ func (s *Service) activate(rc RuntimeConfig, isReload bool, recoveryCP *namestor
 	}
 
 	if s.store != nil {
+		if s.isClosing() {
+			return ErrLocked
+		}
 		specs := make(map[string]namestore.ClientCutoffSpec, len(clientsCopy))
 		for name, c := range clientsCopy {
 			var spec namestore.ClientCutoffSpec
@@ -446,6 +520,9 @@ func (s *Service) activate(rc RuntimeConfig, isReload bool, recoveryCP *namestor
 		}
 	}
 
+	if s.isClosing() {
+		return ErrLocked
+	}
 	s.state = runtimeState{
 		nameStateDir:     stateDir,
 		namespaceID:      nsID,
@@ -469,8 +546,14 @@ func (s *Service) activate(rc RuntimeConfig, isReload bool, recoveryCP *namestor
 		}
 		onPublish(issuer)
 	}
-	s.authorityLive.Store(true)
-	s.caPool.Store(pool)
+	if s.beforePublishHook != nil {
+		s.beforePublishHook()
+	}
+	if !s.publishLocked(&publishedAuthority{pool: pool, live: true}) {
+		// Terminal withdrawal won the atomic publication CAS; never restore authority or CA pool.
+		s.lockLocked()
+		return ErrLocked
+	}
 	return nil
 }
 
@@ -481,7 +564,7 @@ func (s *Service) activate(rc RuntimeConfig, isReload bool, recoveryCP *namestor
 // active runtime (including on keep-alive connections).
 func (s *Service) AuthenticateRequest(r *http.Request) (agentpki.SealedPrincipal, *APIError) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlock()
 	return s.authenticateLocked(r, s.now().UTC())
 }
 
@@ -490,7 +573,7 @@ func (s *Service) AuthenticateRequest(r *http.Request) (agentpki.SealedPrincipal
 type Peer struct {
 	principal agentpki.SealedPrincipal
 	store     *namestore.Store
-	live      *atomic.Bool
+	published *atomic.Pointer[publishedAuthority]
 }
 
 func (p Peer) Principal() agentpki.SealedPrincipal { return p.principal }
@@ -498,7 +581,11 @@ func (p Peer) Principal() agentpki.SealedPrincipal { return p.principal }
 // AuthorityAvailable reports whether the peer's enrollment authority is
 // unlocked and its durable namespace is usable, without taking the service lock.
 func (p Peer) AuthorityAvailable() bool {
-	return p.store != nil && p.live.Load() && !p.store.IsFenced()
+	if p.store == nil || p.published == nil {
+		return false
+	}
+	pub := p.published.Load()
+	return pub != nil && pub.live && !pub.closed && !p.store.IsFenced()
 }
 
 // CurrentEnrollment checks the durable identity binding again at authority
@@ -519,12 +606,12 @@ func (p Peer) CurrentEnrollment() bool {
 // peer. The callback runs under the publication gate and must do no I/O.
 func (s *Service) Admit(r *http.Request, capture func(Peer) error) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.unlock()
 	principal, apiErr := s.authenticateLocked(r, s.now().UTC())
 	if apiErr != nil {
 		return apiErr
 	}
-	return capture(Peer{principal: principal, store: s.store, live: &s.authorityLive})
+	return capture(Peer{principal: principal, store: s.store, published: &s.published})
 }
 
 // authenticateLocked verifies a peer leaf certificate ONCE against the active

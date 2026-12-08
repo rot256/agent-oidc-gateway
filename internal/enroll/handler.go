@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -138,14 +139,45 @@ func extractBearerToken(r *http.Request) (string, bool) {
 }
 
 func (s *Service) logOutcome(method, route, client, principalID, outcome string, start time.Time) {
-	s.log.Info("gw_control_request",
+	args := []any{
 		"method", method,
 		"route", route,
 		"client", client,
 		"principal_id", principalID,
 		"outcome", outcome,
 		"duration_ms", time.Since(start).Milliseconds(),
-	)
+	}
+	if s.auditEnqueue != nil {
+		s.auditEnqueue(slog.LevelInfo, "gw_control_request", args...)
+		if s.auditDrain != nil {
+			s.auditDrain()
+		}
+		return
+	}
+	s.log.Info("gw_control_request", args...)
+}
+
+// logOutcomeLocked enqueues a state-changing outcome at publication while s.mu
+// is held and defers any sink drain until after s.mu is released.
+func (s *Service) logOutcomeLocked(method, route, client, principalID, outcome string, start time.Time) {
+	args := []any{
+		"method", method,
+		"route", route,
+		"client", client,
+		"principal_id", principalID,
+		"outcome", outcome,
+		"duration_ms", time.Since(start).Milliseconds(),
+	}
+	if s.auditEnqueue != nil {
+		s.auditEnqueue(slog.LevelInfo, "gw_control_request", args...)
+		if s.auditDrain != nil {
+			s.postUnlock = append(s.postUnlock, s.auditDrain)
+		}
+		return
+	}
+	s.postUnlock = append(s.postUnlock, func() {
+		s.log.Info("gw_control_request", args...)
+	})
 }
 
 // ServeEnroll handles POST /gw/v1/enroll.
@@ -201,7 +233,7 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	s.mu.Unlock()
+	s.unlock()
 	if admitErr != nil {
 		s.logOutcome(r.Method, RouteEnroll, client, "", admitErr.Code, start)
 		writeAPIError(w, admitErr)
@@ -274,9 +306,9 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 	)
 	func() {
 		s.mu.Lock()
-		defer s.mu.Unlock()
+		defer s.unlock()
 
-		if s.state.locked {
+		if s.state.locked || s.isClosing() {
 			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway locked before enrollment completed"}
 			return
 		}
@@ -317,6 +349,10 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 		nb, na, enrollmentExpiresAt, err := agentpki.ComputeLeafValidity(now, now.UnixNano(), s.state.certLifetime, s.state.maxIdentityAge, s.state.ca.Cert.NotAfter)
 		if err != nil {
 			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "issuer_unavailable", Message: "cannot construct valid leaf lifetime"}
+			return
+		}
+		if s.isClosing() {
+			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is shutting down"}
 			return
 		}
 
@@ -367,6 +403,9 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 		// Final post-persistence validity checks at fresh publication time.
 		pubNow := s.now().UTC()
 		switch {
+		case s.isClosing():
+			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is shutting down"}
+			return
 		case s.fencedLocked():
 			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "store_fenced", Message: "namespace store is fenced"}
 			return
@@ -392,6 +431,7 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 			NotAfter:            principal.NotAfter().Format(time.RFC3339Nano),
 			EnrollmentExpiresAt: enrollmentExpiresAt.Format(time.RFC3339Nano),
 		}
+		s.logOutcomeLocked(r.Method, RouteEnroll, client, principalID, "ok", start)
 	}()
 
 	if apiErr != nil {
@@ -399,7 +439,6 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, apiErr)
 		return
 	}
-	s.logOutcome(r.Method, RouteEnroll, client, principalID, "ok", start)
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -482,7 +521,7 @@ func (s *Service) ServeEnrollCheck(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	s.mu.Unlock()
+	s.unlock()
 	if admitErr != nil {
 		s.logOutcome(r.Method, RouteEnrollCheck, client, "", admitErr.Code, start)
 		writeAPIError(w, admitErr)
@@ -527,7 +566,7 @@ func (s *Service) ServeEnrollCheck(w http.ResponseWriter, r *http.Request) {
 	default:
 		issuerSPKI = s.state.ca.SPKIDigest
 	}
-	s.mu.Unlock()
+	s.unlock()
 
 	if pubErr != nil {
 		s.logOutcome(r.Method, RouteEnrollCheck, client, "", pubErr.Code, start)
@@ -577,7 +616,7 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 
 	func() {
 		s.mu.Lock()
-		defer s.mu.Unlock()
+		defer s.unlock()
 
 		now := s.now().UTC()
 		principal, authErr := s.authenticateLocked(r, now)
@@ -604,6 +643,9 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 			}
 			pubNow := s.now().UTC()
 			switch {
+			case s.isClosing():
+				apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is shutting down"}
+				return
 			case pubNow.Before(origLeaf.NotBefore) || !pubNow.Before(origLeaf.NotAfter):
 				apiErr = &APIError{Status: http.StatusUnauthorized, Code: "certificate_expired", Message: "client certificate expired before renewal completed"}
 				return
@@ -629,6 +671,7 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 				NotAfter:            principal.NotAfter().Format(time.RFC3339Nano),
 				EnrollmentExpiresAt: enrollmentExpiresAt.Format(time.RFC3339Nano),
 			}
+			s.logOutcomeLocked(r.Method, RouteRenew, client, principalID, outcome, start)
 			return
 		}
 
@@ -679,6 +722,8 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 		commit := func() (time.Time, *APIError) {
 			pubNow := s.now().UTC()
 			switch {
+			case s.isClosing():
+				return pubNow, &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is shutting down"}
 			case pubNow.Before(origLeaf.NotBefore) || !pubNow.Before(origLeaf.NotAfter):
 				return pubNow, &APIError{Status: http.StatusUnauthorized, Code: "certificate_expired", Message: "presented client certificate expired before renewal completed"}
 			case agentpki.ValidateCAForIssuance(s.state.ca, pubNow) != nil:
@@ -703,10 +748,15 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 				NotAfter:            newLeafCert.NotAfter.UTC().Format(time.RFC3339Nano),
 				EnrollmentExpiresAt: enrollmentExpiresAt.Format(time.RFC3339Nano),
 			}
+			s.logOutcomeLocked(r.Method, RouteRenew, client, principalID, outcome, start)
 			return pubNow, nil
 		}
 		if s.renewalGate != nil {
-			apiErr = s.renewalGate(principal, newLeafCert, commit)
+			var after func()
+			apiErr, after = s.renewalGate(principal, newLeafCert, commit)
+			if after != nil {
+				s.postUnlock = append(s.postUnlock, after)
+			}
 		} else {
 			_, apiErr = commit()
 		}
@@ -717,6 +767,5 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, apiErr)
 		return
 	}
-	s.logOutcome(r.Method, RouteRenew, client, principalID, outcome, start)
 	writeJSON(w, http.StatusOK, resp)
 }

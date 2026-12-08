@@ -266,10 +266,22 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 	}
 	c.mu.Lock()
 	b, retry, err := c.issueBearerLocked(ctx, identity, aud, input.GrantID, id, token)
-	c.mu.Unlock()
 	switch {
 	case errors.Is(err, ErrAccessDenied):
-		c.log.Warn("bearer_issue_denied", "reason", "grant_missing", "principal_id", identity.ID())
+		c.queueWarnLocked("bearer_issue_denied", "reason", "grant_missing", "principal_id", identity.ID())
+	case err == nil && retry == 0:
+		fields := []any{"bearer_id", id, "principal_id", identity.ID()}
+		if b.grant != nil {
+			fields = append(fields, "grant", b.grant.id)
+		}
+		if aud.project != "" {
+			fields = append(fields, "project", aud.project)
+		}
+		c.queueInfoLocked("bearer_issued", fields...)
+	}
+	c.unlock()
+	switch {
+	case errors.Is(err, ErrAccessDenied):
 		return writeControlProblem(w, http.StatusForbidden, c.bearerGrantMissing(aud, input.GrantID))
 	case err != nil:
 		return writeOperationError(w, err)
@@ -281,14 +293,6 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 	// commit cancels the credential even if its response is still in flight.
 	status := jsonResponse(w, http.StatusOK, bearerOutput{ID: id, Token: token, ExpiresAt: b.expiresAt})
 	_ = http.NewResponseController(w).Flush()
-	fields := []any{"bearer_id", id, "principal_id", identity.ID()}
-	if b.grant != nil {
-		fields = append(fields, "grant", b.grant.id)
-	}
-	if aud.project != "" {
-		fields = append(fields, "project", aud.project)
-	}
-	c.log.Info("bearer_issued", fields...)
 	return status
 }
 
@@ -327,7 +331,7 @@ func validGrantID(id string) bool {
 
 func (c *memoryCore) getBearerStatus(ctx context.Context, identity Identity, id string, aud bearerAudience, includeValue bool) (bearerStatus, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
 	now := c.now().UTC()
 	if err := c.checkIdentityLocked(identity, now); err != nil {
 		return bearerStatus{}, err
@@ -371,7 +375,7 @@ func (c *memoryCore) serveBearerStatus(w http.ResponseWriter, r *http.Request, i
 
 func (c *memoryCore) deleteBearer(ctx context.Context, identity Identity, id string) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
 	now := c.now().UTC()
 	if err := c.checkIdentityLocked(identity, now); err != nil {
 		return err
@@ -388,6 +392,7 @@ func (c *memoryCore) deleteBearer(ctx context.Context, identity Identity, id str
 		return err
 	}
 	c.removeBearerLocked(b)
+	c.queueInfoLocked("bearer_deleted", "bearer_id", id, "principal_id", identity.ID())
 	return nil
 }
 
@@ -403,7 +408,6 @@ func (c *memoryCore) serveDeleteBearer(w http.ResponseWriter, r *http.Request, i
 		return writeOperationError(w, err)
 	}
 	w.WriteHeader(http.StatusNoContent)
-	c.log.Info("bearer_deleted", "bearer_id", id, "principal_id", identity.ID())
 	return http.StatusNoContent
 }
 
@@ -426,7 +430,7 @@ func (c *memoryCore) bearerLiveLocked(b *derivedBearer, now time.Time) bool {
 }
 
 func (c *memoryCore) lookupBearerLocked(ctx context.Context, raw string) (*derivedBearer, error) {
-	if c.closed {
+	if c.isClosedLocked() {
 		return nil, ErrClosed
 	}
 	b := c.bearers[sha256.Sum256([]byte(raw))]
@@ -434,17 +438,17 @@ func (c *memoryCore) lookupBearerLocked(ctx context.Context, raw string) (*deriv
 		return nil, ErrInvalidToken
 	}
 	if b.peer != bearer.PeerIP(ctx) {
-		c.log.Warn("bearer_peer_mismatch", "bearer_id", b.id, "principal_id", b.slot.principal.ID())
+		c.queueWarnLocked("bearer_peer_mismatch", "bearer_id", b.id, "principal_id", b.slot.principal.ID())
 		return nil, ErrInvalidToken
 	}
 	return b, nil
 }
 
 func (c *memoryCore) canUseBearerLocked(ctx context.Context, b *derivedBearer, now time.Time) bool {
-	return ctx.Err() == nil && !c.closed && b.peer == bearer.PeerIP(ctx) && c.bearerLiveLocked(b, now)
+	return ctx.Err() == nil && !c.isClosedLocked() && b.peer == bearer.PeerIP(ctx) && c.bearerLiveLocked(b, now)
 }
 
 func (c *memoryCore) recordBearerUseLocked(b *derivedBearer, g *grantState, now time.Time) {
 	g.use(b.slot, now)
-	c.log.Info("bearer_used", "bearer_id", b.id, "grant", g.id, "principal_id", b.slot.principal.ID())
+	c.queueInfoLocked("bearer_used", "bearer_id", b.id, "grant", g.id, "principal_id", b.slot.principal.ID())
 }

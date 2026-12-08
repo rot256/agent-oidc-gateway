@@ -290,11 +290,15 @@ func TestReloadUnchangedConfigAfterNamespaceWriteFailure(t *testing.T) {
 				t.Fatalf("owner reload status = %+v, error %v", snapshot, snapErr)
 			}
 			var events []string
-			for _, entry := range f.log.Tail() {
-				if entry.Message == "config_reload_failed" || entry.Message == "config_reloaded" {
-					events = append(events, entry.Message)
+			waitForReload(t, func() bool {
+				events = events[:0]
+				for _, entry := range f.log.Tail() {
+					if entry.Message == "config_reload_failed" || entry.Message == "config_reloaded" {
+						events = append(events, entry.Message)
+					}
 				}
-			}
+				return len(events) >= 2
+			})
 			if !slices.Equal(events, []string{"config_reload_failed", "config_reload_failed"}) {
 				t.Fatalf("reload audit events = %v", events)
 			}

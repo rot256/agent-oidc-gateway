@@ -112,7 +112,7 @@ func releaseMatchesRequest(pr *pendingRequest, selectors []pairSelector) bool {
 
 func (c *memoryCore) release(ctx context.Context, identity Identity, in releaseInput) (releaseResult, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
 	now := c.now().UTC()
 	if err := c.checkIdentityLocked(identity, now); err != nil {
 		return releaseResult{}, err
@@ -175,7 +175,7 @@ func (c *memoryCore) release(ctx context.Context, identity Identity, in releaseI
 			}
 			c.revokeGrantLocked(g)
 			res.ReleasedGrantIDs = append(res.ReleasedGrantIDs, gid)
-			c.log.Info("grant_released", "principal_id", owner, "grant", gid)
+			c.queueInfoLocked("grant_released", "principal_id", owner, "grant", gid)
 		}
 	}
 	if in.All {

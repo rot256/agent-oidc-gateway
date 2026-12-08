@@ -86,6 +86,11 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 		route, method := "", http.MethodGet
 		switch {
 		case path == enroll.RouteEnroll || path == enroll.RouteEnrollCheck || path == enroll.RouteRenew:
+			if !m.httpProducers.begin() {
+				writeControlError(w, http.StatusServiceUnavailable, "locked", "gateway is locked", nil)
+				return
+			}
+			defer m.httpProducers.end()
 			enrollment.ServeHTTP(w, r)
 			return
 		case path == routeCapabilities:
@@ -142,6 +147,16 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 			writeControlError(w, http.StatusMethodNotAllowed, "method_not_allowed", "Use a method listed in the Allow header.", nil)
 			return
 		}
+		if !m.httpProducers.begin() {
+			writeOperationError(w, ErrClosed)
+			return
+		}
+		producerDone := false
+		defer func() {
+			if !producerDone {
+				m.httpProducers.end()
+			}
+		}()
 		start := time.Now()
 		wantFence := (route == routeRequests || route == routeSSHCert || route == routeTokenize) && r.Method == http.MethodPost
 		countSubmission := route == routeRequests && r.Method == http.MethodPost
@@ -161,8 +176,17 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 				status = m.serveControl(w, r, identity, route, fence)
 			}
 		}
-		m.log.Info("agent_control", "method", r.Method, "route", route, "principal_id", identity.ID(),
-			"status", status, "duration_ms", time.Since(start).Milliseconds())
+		hasAudit := m.audit.enqueue(deferredAudit{
+			level: auditInfo,
+			event: "agent_control",
+			args: []any{"method", r.Method, "route", route, "principal_id", identity.ID(),
+				"status", status, "duration_ms", time.Since(start).Milliseconds()},
+		})
+		producerDone = true
+		m.httpProducers.end()
+		if hasAudit {
+			m.audit.drain()
+		}
 	})
 }
 

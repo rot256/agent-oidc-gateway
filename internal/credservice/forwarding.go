@@ -22,7 +22,7 @@ func (m *Manager) AuthorizeForwardingGrant(ctx context.Context, identity Identit
 		return nil, err
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
 	now := c.now().UTC()
 	s, err := c.slotForIdentityLocked(identity, now)
 	if err != nil {
@@ -98,7 +98,7 @@ func (m *Manager) AuthorizeToken(ctx context.Context, rawToken, origin string, s
 		return nil, err
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
 	b, err := c.lookupBearerLocked(ctx, rawToken)
 	if err != nil {
 		return nil, err
@@ -116,7 +116,7 @@ func (m *Manager) AuthorizeToken(ctx context.Context, rawToken, origin string, s
 	current := func() bool { return cfg == c.cfg }
 	res.ConfirmUse = func(ctx context.Context) (time.Time, error) {
 		c.mu.Lock()
-		defer c.mu.Unlock()
+		defer c.unlock()
 		if !current() || !c.canUseBearerLocked(ctx, b, c.now().UTC()) {
 			return time.Time{}, ErrInvalidToken
 		}
@@ -124,7 +124,7 @@ func (m *Manager) AuthorizeToken(ctx context.Context, rawToken, origin string, s
 	}
 	res.RecordUse = func(ctx context.Context) error {
 		c.mu.Lock()
-		defer c.mu.Unlock()
+		defer c.unlock()
 		now := c.now().UTC()
 		if !current() || !c.canUseBearerLocked(ctx, b, now) {
 			return ErrInvalidToken
@@ -155,7 +155,7 @@ func (m *Manager) AuthorizeToken(ctx context.Context, rawToken, origin string, s
 		res.LoadSecret = func(ctx context.Context) (string, func(int), error) {
 			c.mu.Lock()
 			live := current() && c.canUseBearerLocked(ctx, b, c.now().UTC())
-			c.mu.Unlock()
+			c.unlock()
 			if !live {
 				return "", nil, ErrAccessDenied
 			}
@@ -166,17 +166,17 @@ func (m *Manager) AuthorizeToken(ctx context.Context, rawToken, origin string, s
 			c.mu.Lock()
 			now := c.now().UTC()
 			if !current() || !c.canUseBearerLocked(ctx, b, now) {
-				c.mu.Unlock()
+				c.unlock()
 				return "", nil, ErrAccessDenied
 			}
 			if resource != b.grant.cloudflareResource {
-				c.mu.Unlock()
-				c.log.Warn("cloudflare_resource_mismatch", "alert", true, "grant", b.grant.id,
+				c.queueWarnLocked("cloudflare_resource_mismatch", "alert", true, "grant", b.grant.id,
 					"bearer_id", b.id, "principal_id", b.slot.principal.ID(), "session", b.slot.id)
+				c.unlock()
 				return "", nil, ErrAccessDenied
 			}
 			lease, end := c.useCloudflareLocked(b, now)
-			c.mu.Unlock()
+			c.unlock()
 			value, err := cf.TokenForPair(ctx, lease.ctx, b.grant.id, lease.id, pair, resource, end)
 			if err != nil {
 				return "", nil, ErrBearerUpstream

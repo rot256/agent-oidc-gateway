@@ -37,26 +37,33 @@ func (m *Manager) Reload(raw []byte) error {
 
 func (m *Manager) reload(read func() ([]byte, error)) error {
 	m.reloadMu.Lock()
-	defer m.reloadMu.Unlock()
 	c, err := m.getCore()
 	if err != nil {
+		m.reloadMu.Unlock()
 		return err
 	}
 	if m.loadOpts.Policy.AllowedKeyTypes == nil {
+		m.reloadMu.Unlock()
 		return errors.New("no SOPS configuration source")
 	}
 	err = m.applyReload(c, read)
 	c.mu.Lock()
+	if c.isClosedLocked() {
+		c.mu.Unlock()
+		m.reloadMu.Unlock()
+		return ErrClosed
+	}
 	c.reloadStatus = ReloadStatus{At: m.opts.now().UTC()}
 	if err != nil {
 		c.reloadStatus.Error = err.Error()
-	}
-	c.mu.Unlock()
-	if err != nil {
-		m.log.Warn("config_reload_failed", "reason", err.Error())
+		c.queueWarnLocked("config_reload_failed", "reason", err.Error())
 	} else {
-		m.log.Info("config_reloaded")
+		c.queueInfoLocked("config_reloaded")
 	}
+	c.enqueuePendingAuditLocked()
+	c.mu.Unlock()
+	m.reloadMu.Unlock()
+	c.audit.drainAsync()
 	return err
 }
 
@@ -69,7 +76,7 @@ func (m *Manager) applyReload(c *memoryCore, read func() ([]byte, error)) error 
 	if err != nil {
 		return err
 	}
-	return m.applyConfig(c, cfg, func() error {
+	return m.applyConfigQueued(c, cfg, func() error {
 		if validate := m.opts.validateReload; validate != nil {
 			return validate(raw, cfg, !unattended)
 		}
@@ -78,6 +85,12 @@ func (m *Manager) applyReload(c *memoryCore, read func() ([]byte, error)) error 
 }
 
 func (m *Manager) applyConfig(c *memoryCore, cfg *config.Config, checkBootstrap func() error) error {
+	err := m.applyConfigQueued(c, cfg, checkBootstrap)
+	c.audit.drain()
+	return err
+}
+
+func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBootstrap func() error) error {
 	c.mu.Lock()
 	old, oldCF, resolver, vendor := c.cfg, c.cf, c.repoResolver, c.awsVendor
 	c.mu.Unlock()
@@ -104,6 +117,7 @@ func (m *Manager) applyConfig(c *memoryCore, cfg *config.Config, checkBootstrap 
 	if m.opts.repoResolver == nil && old.GitHub.Token != cfg.GitHub.Token {
 		resolver = githubpolicy.NewRepoResolver(cfg.GitHub)
 	}
+	providerLog := c.audit.asyncLogger()
 	cfChanged := !reflect.DeepEqual(old.Cloudflare, cfg.Cloudflare)
 	nextCF := oldCF
 	if cfChanged {
@@ -111,19 +125,26 @@ func (m *Manager) applyConfig(c *memoryCore, cfg *config.Config, checkBootstrap 
 		if cfg.Cloudflare != nil {
 			opts := append([]cloudflare.Option{cloudflare.WithInstance(cfg.Instance)}, m.opts.cloudflareOpts...)
 			var err error
-			nextCF, err = cloudflare.New(cfg.Cloudflare, m.log, opts...)
+			nextCF, err = cloudflare.New(cfg.Cloudflare, providerLog, opts...)
 			if err != nil {
 				return errors.New("could not initialize Cloudflare credentials")
 			}
 		}
 	}
 	if !reflect.DeepEqual(old.AWS, cfg.AWS) {
-		vendor = aws.NewVendor(cfg.AWS, c.log, c.now)
+		vendor = aws.NewVendor(cfg.AWS, providerLog, c.now)
 	}
 	signer, signingPubKey := sshpolicy.ParseSigningKey(cfg.Signing.Key)
+	published := false
 	err := m.enrollment.Activate(enroll.RuntimeConfigFromConfig(cfg), true, func(issuer enroll.Issuer) {
 		c.mu.Lock()
-		defer c.mu.Unlock()
+		defer func() {
+			c.enqueuePendingAuditLocked()
+			c.mu.Unlock()
+		}()
+		if c.isClosedLocked() {
+			return
+		}
 		now := m.opts.now().UTC()
 		c.pruneAllLocked(now)
 		c.cfg, c.catalog, c.repoResolver = cfg, catalog, resolver
@@ -136,12 +157,16 @@ func (m *Manager) applyConfig(c *memoryCore, cfg *config.Config, checkBootstrap 
 			c.cfHandoff.Replace(oldCF, nextCF)
 			c.cf = nextCF
 		}
+		published = true
 	})
-	if err != nil {
+	if err != nil || !published {
 		if cfChanged && nextCF != nil {
 			nextCF.Close()
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		return ErrClosed
 	}
 	if cfChanged && nextCF != nil && cfg.AgentIdentity != nil {
 		nextCF.Start()
@@ -252,7 +277,7 @@ func (c *memoryCore) reconcileLocked(old, next *config.Config, now time.Time) {
 		for _, g := range s.grants {
 			if !c.approvalStillAllowed(next, g.approval()) || pairBackingChanged(g.pairs[0], old, next) {
 				c.revokeGrantLocked(g)
-				c.log.Warn("grant_revoked_policy_change", "session", s.id, "grant", g.id, "reason", "config_reload")
+				c.queueWarnLocked("grant_revoked_policy_change", "session", s.id, "grant", g.id, "reason", "config_reload")
 			}
 		}
 		for _, pr := range s.pending {
@@ -267,7 +292,7 @@ func (c *memoryCore) reconcileLocked(old, next *config.Config, now time.Time) {
 				return pairBackingChanged(p, old, next)
 			}) {
 				c.markPendingTerminalLocked(pr, RequestExpired, "config_changed", now)
-				c.log.Info("request_cancelled", "session", s.id, "request", pr.id, "reason", "config_reload")
+				c.queueInfoLocked("request_cancelled", "session", s.id, "request", pr.id, "reason", "config_reload")
 			}
 		}
 		if c.pruneSessionLocked(s, now) {

@@ -475,7 +475,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			manual = append(manual, item)
 		}
 		checkBatchApprover(cfg, manual, bad)
-		c.mu.Unlock()
+		c.unlock()
 	}
 	var bindings map[string]repoBinding
 	if len(bad.issues) == 0 {
@@ -483,7 +483,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	}
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
 	now := c.now().UTC()
 	if err := c.checkIdentityLocked(req.Identity, now); err != nil {
 		return nil, err
@@ -654,7 +654,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		res.Refresh = res.Refresh && g.refreshable
 		res.ExpiresAt = earliestDeadline(res.ExpiresAt, g.expiry())
 		res.AutoGrantedPairs = append(res.AutoGrantedPairs, item.pair)
-		c.log.Info("grant_auto_approved", "session", s.id, "grant", gid)
+		c.queueInfoLocked("grant_auto_approved", "session", s.id, "grant", gid)
 	}
 	if len(manual) == 0 {
 		res.GrantedImmediately = true
@@ -684,7 +684,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	s.pending[pr.hash], c.pendingByHash[pr.hash] = pr, pr
 	s.nextPendingExpiry = earliestDeadline(s.nextPendingExpiry, pr.expiresAt)
 
-	c.log.Info("request_created", "session", s.id, "request", reqID)
+	c.queueInfoLocked("request_created", "session", s.id, "request", reqID)
 	res.Status, res.RequestID = RequestPending, reqID
 	res.ApproveURL = c.approvalURLLocked(reqID)
 	res.Pairs, res.Lifetime, res.Refresh, res.ExpiresAt = pr.pairs, pr.lifetime, pr.refresh, pr.expiresAt
@@ -694,7 +694,10 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 func (c *memoryCore) scheduleRequestExpiryLocked(s *sessionState, pr *pendingRequest, now time.Time) {
 	pr.expiryTimer = time.AfterFunc(max(0, pr.expiresAt.Sub(now)), func() {
 		c.mu.Lock()
-		defer c.mu.Unlock()
+		defer c.unlock()
+		if c.closed {
+			return
+		}
 		now := c.now().UTC()
 		if pr.state == RequestPending && now.Before(pr.expiresAt) {
 			c.scheduleRequestExpiryLocked(s, pr, now)

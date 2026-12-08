@@ -8,7 +8,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -110,6 +112,7 @@ type memoryCore struct {
 
 	catalog         *grants.Catalog
 	log             *auditlog.Logger
+	audit           *auditEmitter
 	now             func() time.Time
 	sweeperInterval time.Duration
 	terminalGrace   time.Duration
@@ -126,8 +129,10 @@ type memoryCore struct {
 	cancelBase context.CancelFunc
 	wg         sync.WaitGroup
 
-	mu     sync.RWMutex
-	closed bool
+	mu           sync.RWMutex
+	closed       bool
+	closing      *atomic.Bool
+	pendingAudit []deferredAudit
 
 	bearers               map[[32]byte]*derivedBearer
 	sessionsByID          map[string]*sessionState
@@ -289,7 +294,7 @@ type pendingRequest struct {
 	expiryTimer  *time.Timer
 }
 
-func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.Time, sweeperInterval, terminalGrace time.Duration, userIdentities *userIdentityStore, cfOpts []cloudflare.Option, repoResolver githubpolicy.RepoResolver) *memoryCore {
+func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter, nowFn func() time.Time, sweeperInterval, terminalGrace time.Duration, userIdentities *userIdentityStore, cfOpts []cloudflare.Option, repoResolver githubpolicy.RepoResolver) *memoryCore {
 	if userIdentities == nil {
 		userIdentities = newUserIdentityStore()
 	}
@@ -298,6 +303,9 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.T
 	}
 	if log == nil {
 		log = auditlog.New(nil, 200)
+	}
+	if audit == nil {
+		audit = newAuditEmitter(log)
 	}
 	if sweeperInterval <= 0 {
 		sweeperInterval = defaultSweeperInterval
@@ -311,13 +319,14 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.T
 	if repoResolver == nil {
 		repoResolver = githubpolicy.NewRepoResolver(cfg.GitHub)
 	}
+	providerLog := audit.asyncLogger()
 	var cf *cloudflare.Manager
 	if cfg.Cloudflare != nil {
 		opts := append([]cloudflare.Option{cloudflare.WithInstance(cfg.Instance)}, cfOpts...)
 		var err error
-		cf, err = cloudflare.New(cfg.Cloudflare, log, opts...)
+		cf, err = cloudflare.New(cfg.Cloudflare, providerLog, opts...)
 		if err != nil {
-			log.Error("cloudflare_disabled", "error", err.Error())
+			providerLog.Error("cloudflare_disabled", "error", err.Error())
 		}
 	}
 	c := &memoryCore{
@@ -325,6 +334,7 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.T
 		cfg:             cfg,
 		catalog:         buildCatalog(cfg),
 		log:             log,
+		audit:           audit,
 		now:             nowFn,
 		sweeperInterval: sweeperInterval,
 		terminalGrace:   terminalGrace,
@@ -333,7 +343,7 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.T
 		signingPubKey:   signingPubKey,
 		userIdentities:  userIdentities,
 		cf:              cf,
-		awsVendor:       aws.NewVendor(cfg.AWS, log, nowFn),
+		awsVendor:       aws.NewVendor(cfg.AWS, providerLog, nowFn),
 		baseCtx:         baseCtx,
 		cancelBase:      cancel,
 
@@ -359,6 +369,452 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.T
 	return c
 }
 
+type auditLevel uint8
+
+const (
+	auditInfo auditLevel = iota
+	auditWarn
+	auditError
+
+	defaultAuditQueueCap     = 65536
+	defaultAuditDrainBatch   = 64
+	defaultAuditCloseTimeout = 5 * time.Second
+)
+
+func auditLevelFromSlog(level slog.Level) auditLevel {
+	switch {
+	case level >= slog.LevelError:
+		return auditError
+	case level >= slog.LevelWarn:
+		return auditWarn
+	default:
+		return auditInfo
+	}
+}
+
+func (l auditLevel) slogLevel() slog.Level {
+	switch l {
+	case auditError:
+		return slog.LevelError
+	case auditWarn:
+		return slog.LevelWarn
+	default:
+		return slog.LevelInfo
+	}
+}
+
+type deferredAudit struct {
+	level auditLevel
+	event string
+	args  []any
+}
+
+// producerTracker tracks admitted HTTP handlers until they have enqueued their
+// final audit outcome so shutdown can fence and wait for them within its deadline.
+type producerTracker struct {
+	mu     sync.Mutex
+	closed bool
+	active int
+	zeroCh chan struct{}
+}
+
+func (p *producerTracker) begin() bool {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return false
+	}
+	p.active++
+	p.mu.Unlock()
+	return true
+}
+
+func (p *producerTracker) end() {
+	p.mu.Lock()
+	p.active--
+	var ch chan struct{}
+	if p.closed && p.active == 0 && p.zeroCh != nil {
+		ch = p.zeroCh
+		p.zeroCh = nil
+	}
+	p.mu.Unlock()
+	if ch != nil {
+		close(ch)
+	}
+}
+
+func (p *producerTracker) stop() {
+	p.mu.Lock()
+	p.closed = true
+	p.mu.Unlock()
+}
+
+func (p *producerTracker) wait(deadline time.Time) int {
+	p.mu.Lock()
+	p.closed = true
+	if p.active == 0 {
+		p.mu.Unlock()
+		return 0
+	}
+	if p.zeroCh == nil {
+		p.zeroCh = make(chan struct{})
+	}
+	ch := p.zeroCh
+	p.mu.Unlock()
+
+	rem := time.Until(deadline)
+	if rem <= 0 {
+		p.mu.Lock()
+		n := p.active
+		p.mu.Unlock()
+		return n
+	}
+	timer := time.NewTimer(rem)
+	select {
+	case <-ch:
+		timer.Stop()
+		return 0
+	case <-timer.C:
+		p.mu.Lock()
+		n := p.active
+		p.mu.Unlock()
+		return n
+	}
+}
+
+// auditEmitter serializes audit sink writes in strict FIFO enqueue order via a
+// single drainer without holding any authority mutex across sink I/O.
+// Producers enqueue non-blockingly under a tiny leaf mutex while holding the
+// authority lock for their state change; draining runs only outside all
+// authority locks. Control-plane paths (revocation, reload, unlock, sweeper,
+// shutdown) trigger drainAsync so they never wait on a stalled sink.
+type auditEmitter struct {
+	log          *auditlog.Logger
+	cap          int
+	closeTimeout time.Duration
+
+	mu             sync.Mutex // leaf lock: protects all fields below; never held across I/O
+	ring           []deferredAudit
+	head           int
+	count          int
+	draining       bool
+	inFlight       int
+	doneCh         chan struct{} // non-nil while draining == true; closed when drainer exits
+	closed         bool
+	pendingDropped uint64
+	droppedTotal   uint64
+	writeErrors    uint64
+	lastWriteErr   error
+}
+
+func newAuditEmitter(log *auditlog.Logger) *auditEmitter {
+	if log == nil {
+		log = auditlog.New(nil, 200)
+	}
+	return &auditEmitter{
+		log:          log,
+		cap:          defaultAuditQueueCap,
+		closeTimeout: defaultAuditCloseTimeout,
+	}
+}
+
+func (e *auditEmitter) timeout() time.Duration {
+	e.mu.Lock()
+	t := e.closeTimeout
+	e.mu.Unlock()
+	if t <= 0 {
+		return defaultAuditCloseTimeout
+	}
+	return t
+}
+
+func (e *auditEmitter) setCap(cap int) {
+	e.mu.Lock()
+	e.cap = cap
+	if e.count == 0 {
+		e.ring = nil
+		e.head = 0
+	}
+	e.mu.Unlock()
+}
+
+func (e *auditEmitter) asyncLogger() *auditlog.Logger {
+	return e.log.NewQueued(func(level slog.Level, msg string, args ...any) {
+		if e.enqueueLevel(level, msg, args...) {
+			e.drainAsync()
+		}
+	})
+}
+
+func (e *auditEmitter) pushRingLocked(ev deferredAudit) {
+	if len(e.ring) == 0 {
+		// Allocate the full bounded ring once on first use so every subsequent
+		// enqueue is strictly worst-case O(1) with zero resizing or copying.
+		e.ring = make([]deferredAudit, e.cap)
+		e.head = 0
+	}
+	e.ring[(e.head+e.count)%len(e.ring)] = ev
+	e.count++
+}
+
+func (e *auditEmitter) enqueueLevel(level slog.Level, event string, args ...any) bool {
+	return e.enqueue(deferredAudit{level: auditLevelFromSlog(level), event: event, args: args})
+}
+
+func (e *auditEmitter) enqueue(events ...deferredAudit) bool {
+	if len(events) == 0 {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return false
+	}
+	if e.cap <= 0 {
+		e.cap = defaultAuditQueueCap
+	}
+	for _, ev := range events {
+		if e.pendingDropped > 0 && e.count < e.cap {
+			e.pushRingLocked(deferredAudit{
+				level: auditWarn,
+				event: "audit_events_dropped",
+				args:  []any{"alert", true, "dropped", e.pendingDropped, "total_dropped", e.droppedTotal},
+			})
+			e.pendingDropped = 0
+		}
+		if e.count < e.cap {
+			e.pushRingLocked(ev)
+		} else {
+			e.pendingDropped++
+			e.droppedTotal++
+		}
+	}
+	return true
+}
+
+func (e *auditEmitter) emit(level auditLevel, event string, args ...any) {
+	if e.enqueue(deferredAudit{level: level, event: event, args: args}) {
+		e.drain()
+	}
+}
+
+func (e *auditEmitter) startDrainLocked() bool {
+	if e.draining || (e.count == 0 && e.pendingDropped == 0) {
+		return false
+	}
+	e.draining = true
+	e.doneCh = make(chan struct{})
+	return true
+}
+
+func (e *auditEmitter) drain() {
+	e.mu.Lock()
+	if e.closed || !e.startDrainLocked() {
+		e.mu.Unlock()
+		return
+	}
+	e.mu.Unlock()
+	e.drainLoop()
+}
+
+func (e *auditEmitter) drainAsync() {
+	e.mu.Lock()
+	if e.closed || !e.startDrainLocked() {
+		e.mu.Unlock()
+		return
+	}
+	e.mu.Unlock()
+	go e.drainLoop()
+}
+
+func (e *auditEmitter) drainLoop() {
+	var batch [defaultAuditDrainBatch]deferredAudit
+	for {
+		e.mu.Lock()
+		n := 0
+		for n < len(batch) && e.count > 0 {
+			batch[n] = e.ring[e.head]
+			e.ring[e.head] = deferredAudit{}
+			e.head = (e.head + 1) % len(e.ring)
+			e.count--
+			n++
+		}
+		var droppedAlert uint64
+		var droppedTotal uint64
+		if n == 0 && e.pendingDropped > 0 {
+			droppedAlert = e.pendingDropped
+			e.pendingDropped = 0
+			droppedTotal = e.droppedTotal
+		}
+		if n == 0 && droppedAlert == 0 {
+			ch := e.doneCh
+			e.doneCh = nil
+			e.draining = false
+			e.mu.Unlock()
+			close(ch)
+			return
+		}
+		if droppedAlert > 0 {
+			e.inFlight = 1
+		} else {
+			e.inFlight = n
+		}
+		log := e.log
+		e.mu.Unlock()
+
+		if droppedAlert > 0 {
+			err := log.Emit(slog.LevelWarn, "audit_events_dropped",
+				"alert", true,
+				"dropped", droppedAlert,
+				"total_dropped", droppedTotal,
+			)
+			e.recordWriteResult(1, err)
+			continue
+		}
+		for i := range n {
+			ev := batch[i]
+			batch[i] = deferredAudit{}
+			err := log.Emit(ev.level.slogLevel(), ev.event, ev.args...)
+			e.recordWriteResult(1, err)
+		}
+	}
+}
+
+func (e *auditEmitter) recordWriteResult(done int, err error) {
+	e.mu.Lock()
+	e.inFlight -= done
+	if err != nil {
+		e.writeErrors++
+		e.lastWriteErr = err
+	}
+	e.mu.Unlock()
+}
+
+func (e *auditEmitter) stats() (droppedTotal, writeErrors uint64) {
+	e.mu.Lock()
+	droppedTotal, writeErrors = e.droppedTotal, e.writeErrors
+	e.mu.Unlock()
+	return droppedTotal, writeErrors
+}
+
+func (e *auditEmitter) wait() {
+	for {
+		e.mu.Lock()
+		done := e.doneCh
+		e.mu.Unlock()
+		if done == nil {
+			return
+		}
+		<-done
+	}
+}
+
+// close stops further audit intake, drains queued events up to deadline, and
+// reports any dropped events, undelivered events, unfinished producers, or sink
+// write failures so loss is never reported as success.
+func (e *auditEmitter) close(deadline time.Time, unfinishedProducers int) error {
+	e.mu.Lock()
+	e.closed = true
+	if e.startDrainLocked() {
+		go e.drainLoop()
+	}
+	done := e.doneCh
+	e.mu.Unlock()
+
+	var timedOut bool
+	if done != nil {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			select {
+			case <-done:
+			default:
+				timedOut = true
+			}
+		} else {
+			timer := time.NewTimer(rem)
+			select {
+			case <-done:
+				timer.Stop()
+			case <-timer.C:
+				timedOut = true
+			}
+		}
+	}
+
+	e.mu.Lock()
+	undelivered := uint64(e.count + e.inFlight)
+	pendingDropped := e.pendingDropped
+	droppedTotal := e.droppedTotal
+	writeErrors := e.writeErrors
+	lastWriteErr := e.lastWriteErr
+	e.mu.Unlock()
+
+	if !timedOut && undelivered == 0 && droppedTotal == 0 && writeErrors == 0 && unfinishedProducers == 0 {
+		return nil
+	}
+	var parts []string
+	if unfinishedProducers > 0 {
+		parts = append(parts, fmt.Sprintf("%d in-flight producers did not finish", unfinishedProducers))
+	}
+	if undelivered > 0 {
+		parts = append(parts, fmt.Sprintf("%d undelivered", undelivered))
+	}
+	if droppedTotal > 0 {
+		if pendingDropped > 0 {
+			parts = append(parts, fmt.Sprintf("%d dropped (%d unreported)", droppedTotal, pendingDropped))
+		} else {
+			parts = append(parts, fmt.Sprintf("%d dropped", droppedTotal))
+		}
+	}
+	if writeErrors > 0 {
+		parts = append(parts, fmt.Sprintf("%d sink write errors (last: %v)", writeErrors, lastWriteErr))
+	}
+	if timedOut && len(parts) == 0 {
+		parts = append(parts, "drain timed out")
+	}
+	return fmt.Errorf("audit delivery incomplete: %s", strings.Join(parts, ", "))
+}
+
+func (c *memoryCore) queueInfoLocked(event string, args ...any) {
+	c.pendingAudit = append(c.pendingAudit, deferredAudit{level: auditInfo, event: event, args: args})
+}
+
+func (c *memoryCore) queueWarnLocked(event string, args ...any) {
+	c.pendingAudit = append(c.pendingAudit, deferredAudit{level: auditWarn, event: event, args: args})
+}
+
+// enqueuePendingAuditLocked transfers events queued under c.mu into the ordered
+// emitter queue before c.mu is released so causal order matches c.mu order.
+func (c *memoryCore) enqueuePendingAuditLocked() bool {
+	if len(c.pendingAudit) == 0 {
+		return false
+	}
+	c.audit.enqueue(c.pendingAudit...)
+	c.pendingAudit = nil
+	return true
+}
+
+// unlock transfers queued audit events in c.mu order, releases c.mu, and drains
+// the emitter if no other goroutine is already draining it.
+func (c *memoryCore) unlock() {
+	hasAudit := c.enqueuePendingAuditLocked()
+	c.mu.Unlock()
+	if hasAudit {
+		c.audit.drain()
+	}
+}
+
+// unlockAsync transfers queued audit events in c.mu order, releases c.mu, and
+// triggers an asynchronous drain so critical control-plane paths (revocation,
+// sweeper, shutdown) never wait on emitMu or a stalled audit sink.
+func (c *memoryCore) unlockAsync() {
+	hasAudit := c.enqueuePendingAuditLocked()
+	c.mu.Unlock()
+	if hasAudit {
+		c.audit.drainAsync()
+	}
+}
+
 func (c *memoryCore) sweeperLoop() {
 	defer c.wg.Done()
 	ticker := time.NewTicker(c.sweeperInterval)
@@ -373,7 +829,7 @@ func (c *memoryCore) sweeperLoop() {
 				c.recheckGrantPoliciesLocked(nil)
 				c.pruneAllLocked(c.now().UTC())
 			}
-			c.mu.Unlock()
+			c.unlockAsync()
 		}
 	}
 }
@@ -401,7 +857,7 @@ func buildCatalog(cfg *config.Config) *grants.Catalog {
 // Resource cleanup is separate so it can wait for any active reload.
 func (c *memoryCore) stop() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlockAsync()
 	if c.closed {
 		return
 	}
@@ -545,7 +1001,7 @@ func (c *memoryCore) expireGrantContext(g *grantState) {
 		return
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
 	if c.closed || g.revoked {
 		return
 	}
@@ -575,7 +1031,7 @@ func (c *memoryCore) recheckGrantPoliciesLocked(actor *actorIdentity) {
 			}
 			if !c.approvalStillAllowed(c.cfg, g.approval()) {
 				c.revokeGrantLocked(g)
-				c.log.Warn("grant_revoked_policy_change", "session", s.id, "grant", g.id)
+				c.queueWarnLocked("grant_revoked_policy_change", "session", s.id, "grant", g.id)
 			}
 		}
 	}
@@ -633,7 +1089,7 @@ func (c *memoryCore) markPendingTerminalLocked(pr *pendingRequest, state Request
 func (c *memoryCore) expirePendingIfDueLocked(pr *pendingRequest, now time.Time) {
 	if pr.state == RequestPending && !now.Before(pr.expiresAt) {
 		c.markPendingTerminalLocked(pr, RequestExpired, "request_expired", now)
-		c.log.Info("request_expired", "session", pr.sessionID, "request", pr.id)
+		c.queueInfoLocked("request_expired", "session", pr.sessionID, "request", pr.id)
 	}
 }
 
@@ -716,7 +1172,7 @@ func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
 		g.cancelLocked()
 		c.removeGrantBearersLocked(s, g)
 		delete(s.grants, gid)
-		c.log.Info("grant_expired", "session", s.id, "grant", g.id)
+		c.queueInfoLocked("grant_expired", "session", s.id, "grant", g.id)
 	}
 	s.grantOrder = keptGrants
 
@@ -828,7 +1284,7 @@ func (c *memoryCore) cancelSessionPendingLocked(s *sessionState, reason string, 
 
 func (c *memoryCore) Capabilities(ctx context.Context, identity Identity) (*CapabilitiesResult, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
 	now := c.now().UTC()
 	if err := c.checkIdentityLocked(identity, now); err != nil {
 		return nil, err
@@ -962,7 +1418,7 @@ func (c *memoryCore) SessionLive(sessionID string) (<-chan struct{}, bool) {
 		return nil, false
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
 	now := c.now().UTC()
 	s, ok := c.sessionsByID[sessionID]
 	if !ok || !c.pruneSessionLocked(s, now) {
@@ -975,8 +1431,16 @@ func (g *grantState) ownedBy(issuer, subject string) bool {
 	return !g.autoApproved && subject != "" && g.approverIssuer == issuer && g.approverSub == subject
 }
 
+func (c *memoryCore) isClosedLocked() bool {
+	return c.closed || (c.closing != nil && c.closing.Load())
+}
+
 func (c *memoryCore) RevokeGrant(ctx context.Context, sessionID, grantID, actorUsername string, actorGroups []string) error {
 	c.mu.Lock()
+	if c.isClosedLocked() {
+		c.mu.Unlock()
+		return ErrClosed
+	}
 	issuer, subject, actorUsername, effectiveGroups := c.resolveActor(ctx, actorUsername, actorGroups)
 	s, ok := c.sessionsByID[sessionID]
 	if !ok {
@@ -990,25 +1454,28 @@ func (c *memoryCore) RevokeGrant(ctx context.Context, sessionID, grantID, actorU
 	}
 	allowed := c.canRevokeAll(actorUsername, effectiveGroups) || g.ownedBy(issuer, subject)
 	if !allowed {
-		c.mu.Unlock()
-		c.log.Warn("grant_revoke_denied", "session", sessionID, "grant", grantID, "actor", actorUsername)
+		c.queueWarnLocked("grant_revoke_denied", "session", sessionID, "grant", grantID, "actor", actorUsername)
+		c.unlockAsync()
 		return ErrNotAuthorized
 	}
 	c.fenceRequestsLocked(s.principal.ID())
 	c.revokeGrantLocked(g)
 	c.pruneSessionLocked(s, c.now().UTC())
-	c.mu.Unlock()
-
-	c.log.Info("grant_revoked", "session", sessionID, "grant", grantID, "actor", actorUsername)
+	c.queueInfoLocked("grant_revoked", "session", sessionID, "grant", grantID, "actor", actorUsername)
+	c.unlockAsync()
 	return nil
 }
 
 func (c *memoryCore) RevokeSession(ctx context.Context, sessionID, actorUsername string, actorGroups []string) error {
 	c.mu.Lock()
+	if c.isClosedLocked() {
+		c.mu.Unlock()
+		return ErrClosed
+	}
 	_, _, actorUsername, effectiveGroups := c.resolveActor(ctx, actorUsername, actorGroups)
 	if !c.canRevokeAll(actorUsername, effectiveGroups) {
-		c.mu.Unlock()
-		c.log.Warn("session_revoke_denied", "session", sessionID, "actor", actorUsername)
+		c.queueWarnLocked("session_revoke_denied", "session", sessionID, "actor", actorUsername)
+		c.unlockAsync()
 		return ErrNotAuthorized
 	}
 	s, ok := c.sessionsByID[sessionID]
@@ -1017,18 +1484,21 @@ func (c *memoryCore) RevokeSession(ctx context.Context, sessionID, actorUsername
 		return ErrGrantNotFound
 	}
 	c.revokePrincipalLocked(s.principal.ID(), s.peer, "revoked_by_owner", c.now().UTC())
-	c.mu.Unlock()
-
-	c.log.Info("session_revoked", "session", sessionID, "actor", actorUsername)
+	c.queueInfoLocked("session_revoked", "session", sessionID, "actor", actorUsername)
+	c.unlockAsync()
 	return nil
 }
 
 func (c *memoryCore) RevokeIdentity(ctx context.Context, principalID, actorUsername string, actorGroups []string) error {
 	c.mu.Lock()
+	if c.isClosedLocked() {
+		c.mu.Unlock()
+		return ErrClosed
+	}
 	_, _, actorUsername, effectiveGroups := c.resolveActor(ctx, actorUsername, actorGroups)
 	if !c.canRevokeAll(actorUsername, effectiveGroups) {
-		c.mu.Unlock()
-		c.log.Warn("session_revoke_denied", "principal_id", principalID, "actor", actorUsername)
+		c.queueWarnLocked("session_revoke_denied", "principal_id", principalID, "actor", actorUsername)
+		c.unlockAsync()
 		return ErrNotAuthorized
 	}
 	peer, ok := c.principalPeerLocked(principalID)
@@ -1037,18 +1507,21 @@ func (c *memoryCore) RevokeIdentity(ctx context.Context, principalID, actorUsern
 		return ErrGrantNotFound
 	}
 	c.revokePrincipalLocked(principalID, peer, "revoked_by_owner", c.now().UTC())
-	c.mu.Unlock()
-
-	c.log.Info("session_revoked", "principal_id", principalID, "actor", actorUsername)
+	c.queueInfoLocked("session_revoked", "principal_id", principalID, "actor", actorUsername)
+	c.unlockAsync()
 	return nil
 }
 
 func (c *memoryCore) RevokeAll(ctx context.Context, actorUsername string, actorGroups []string) (int, error) {
 	c.mu.Lock()
+	if c.isClosedLocked() {
+		c.mu.Unlock()
+		return 0, ErrClosed
+	}
 	_, _, actorUsername, effectiveGroups := c.resolveActor(ctx, actorUsername, actorGroups)
 	if !c.canRevokeAll(actorUsername, effectiveGroups) {
-		c.mu.Unlock()
-		c.log.Warn("all_revoke_denied", "actor", actorUsername)
+		c.queueWarnLocked("all_revoke_denied", "actor", actorUsername)
+		c.unlockAsync()
 		return 0, ErrNotAuthorized
 	}
 	count := len(c.sessionsByID)
@@ -1058,15 +1531,18 @@ func (c *memoryCore) RevokeAll(ctx context.Context, actorUsername string, actorG
 		}
 	}
 	c.retireAllLocked("revoked_by_owner", c.now().UTC())
-	c.mu.Unlock()
-
-	c.log.Info("all_revoked", "sessions_revoked", count, "actor", actorUsername)
+	c.queueInfoLocked("all_revoked", "sessions_revoked", count, "actor", actorUsername)
+	c.unlockAsync()
 	return count, nil
 }
 
 func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error) {
 	actor, _ := actorIdentityFromContext(ctx)
 	c.mu.Lock()
+	if c.isClosedLocked() {
+		c.mu.Unlock()
+		return nil, ErrClosed
+	}
 	now := c.now().UTC()
 	c.pruneAllLocked(now)
 
@@ -1131,7 +1607,8 @@ func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error
 		})
 	}
 	cfg, reload := c.cfg, c.reloadStatus
-	c.mu.Unlock()
+	auditDropped, auditWriteErrors := c.audit.stats()
+	c.unlock()
 
 	slices.SortFunc(sessions, func(a, b SessionView) int {
 		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
@@ -1144,13 +1621,15 @@ func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error
 	})
 
 	return &StatusSnapshot{
-		Instance:    cfg.Instance,
-		GeneratedAt: now,
-		Reload:      reload,
-		Sessions:    sessions,
-		Credentials: cfg.CredentialSummaries(),
-		Secrets:     secretpolicy.SecretSummaries(cfg.Secrets),
-		Boxes:       sshpolicy.BoxSummaries(cfg.Boxes),
+		Instance:         cfg.Instance,
+		GeneratedAt:      now,
+		Reload:           reload,
+		AuditDropped:     auditDropped,
+		AuditWriteErrors: auditWriteErrors,
+		Sessions:         sessions,
+		Credentials:      cfg.CredentialSummaries(),
+		Secrets:          secretpolicy.SecretSummaries(cfg.Secrets),
+		Boxes:            sshpolicy.BoxSummaries(cfg.Boxes),
 	}, nil
 }
 

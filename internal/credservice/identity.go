@@ -69,9 +69,13 @@ func (m *Manager) admit(r *http.Request, fenced, countSubmission bool) (Identity
 	}
 	var identity Identity
 	var fence *requestFence
+	var hasAudit bool
 	err = m.enrollment.Admit(r, func(peer enroll.Peer) error {
 		c.mu.Lock()
-		defer c.mu.Unlock()
+		defer func() {
+			hasAudit = c.enqueuePendingAuditLocked()
+			c.mu.Unlock()
+		}()
 		p := peer.Principal()
 		i := Identity{
 			core: c, peer: peer, coreVersion: c.resetVersion,
@@ -91,6 +95,9 @@ func (m *Manager) admit(r *http.Request, fenced, countSubmission bool) (Identity
 		}
 		return nil
 	})
+	if hasAudit {
+		c.audit.drain()
+	}
 	return identity, fence, err
 }
 
@@ -112,7 +119,7 @@ func (c *memoryCore) identityDeadlineLocked(p agentpki.SealedPrincipal, now time
 }
 
 func (c *memoryCore) checkIdentityLocked(i Identity, now time.Time) error {
-	if c.closed {
+	if c.isClosedLocked() {
 		return ErrClosed
 	}
 	if i.core != c {
@@ -306,7 +313,7 @@ func (c *memoryCore) startSlotLocked(i Identity, now time.Time, purpose slotPurp
 	s.lastUsedAt.record(now)
 	c.active[p.ID()] = s
 	c.sessionsByID[generation] = s
-	c.log.Info("identity_authority_started", "session", s.id, "principal_id", p.ID(), "client", s.client)
+	c.queueInfoLocked("identity_authority_started", "session", s.id, "principal_id", p.ID(), "client", s.client)
 	c.scheduleSlotExpiryLocked(s, now)
 	return s, nil
 }
@@ -321,7 +328,10 @@ func (c *memoryCore) scheduleSlotExpiryLocked(s *sessionState, now time.Time) {
 	}
 	s.expiryTimer = time.AfterFunc(max(0, deadline.Sub(now)), func() {
 		c.mu.Lock()
-		defer c.mu.Unlock()
+		defer c.unlock()
+		if c.closed {
+			return
+		}
 		now := c.now().UTC()
 		if c.active[s.principal.ID()] == s && c.pruneSessionLocked(s, now) {
 			c.scheduleSlotExpiryLocked(s, now)
@@ -340,7 +350,7 @@ func (c *memoryCore) endSlotLocked(s *sessionState, reason string, now time.Time
 	s.cancel()
 	delete(c.sessionsByID, s.id)
 	delete(c.active, s.principal.ID())
-	c.log.Info("identity_authority_ended", "session", s.id, "principal_id", s.principal.ID(), "client", s.client, "reason", reason)
+	c.queueInfoLocked("identity_authority_ended", "session", s.id, "principal_id", s.principal.ID(), "client", s.client, "reason", reason)
 }
 
 func (c *memoryCore) resetPrincipalAdmissionsLocked(id string, peer enroll.Peer) {
@@ -484,7 +494,7 @@ func (c *memoryCore) Authorize(ctx context.Context, identity Identity, pair gran
 
 func (c *memoryCore) ReleaseAccess(_ context.Context, identity Identity) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
 	now := c.now().UTC()
 	s, err := c.slotForIdentityLocked(identity, now)
 	if err != nil {

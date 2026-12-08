@@ -79,7 +79,7 @@ func (c *memoryCore) requestStatus(ctx context.Context, identity Identity, id st
 	hash := sha256.Sum256([]byte(id))
 	owner := identity.ID()
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
 	now := c.now().UTC()
 	if err := c.checkIdentityLocked(identity, now); err != nil {
 		return requestView{}, err
@@ -121,7 +121,7 @@ func (c *memoryCore) requestStatus(ctx context.Context, identity Identity, id st
 	if s := c.active[owner]; s != nil {
 		slotEnded = s.ctx.Done()
 	}
-	c.mu.Unlock()
+	c.unlock()
 	select {
 	case <-done:
 	case <-changed:
@@ -177,7 +177,7 @@ func (c *memoryCore) listRequests(ctx context.Context, identity Identity, limit 
 		}
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
 	now := c.now().UTC()
 	if err := c.checkIdentityLocked(identity, now); err != nil {
 		return requestPage{}, err

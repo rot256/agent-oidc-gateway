@@ -75,7 +75,7 @@ func (c *memoryCore) serveAWSCredentials(w http.ResponseWriter, r *http.Request,
 			members = []*grantState{g}
 		}
 	}
-	c.mu.Unlock()
+	c.unlock()
 	if err != nil {
 		return writeAWSError(w, in.Target, ip, members, err)
 	}

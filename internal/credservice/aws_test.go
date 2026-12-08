@@ -308,6 +308,7 @@ func TestAgentAWSVendUnionDeadlineIPAndCache(t *testing.T) {
 		calls[0].Form.Get("RoleSessionName") != "grant-"+id[:58] {
 		t.Fatalf("unexpected union identity: %q, name=%q", source, calls[0].Form.Get("RoleSessionName"))
 	}
+	f.m.audit.wait()
 	assertAWSUnionAudit(t, log.String(), aws.AuditCredentialsIssued, source, short.GrantID, long.GrantID)
 	policy := calls[2].Form.Get("Policy")
 	for _, restriction := range []string{
@@ -436,6 +437,7 @@ func TestAgentAWSVendUnionPackedPolicyLimit(t *testing.T) {
 			t.Fatalf("vend %d: unexpected packed size result, or backoff retried STS: %s", i, rec.Body.String())
 		}
 	}
+	f.m.audit.wait()
 	assertAWSUnionAudit(t, log.String(), aws.AuditCredentialsUnavailable, <-attempts, a.GrantID, b.GrantID)
 }
 
@@ -788,6 +790,7 @@ func TestAgentAWSVendReportsExpiringGrantWithoutCallingSTS(t *testing.T) {
 	if f.callCount() != 0 {
 		t.Fatal("expiring grant called STS")
 	}
+	f.m.audit.wait()
 	for _, event := range f.m.log.Tail() {
 		if event.Message == aws.AuditCredentialsUnavailable {
 			t.Fatal("local lifetime rejection logged an upstream failure")

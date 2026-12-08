@@ -19,7 +19,7 @@ func (c *memoryCore) issueSSHCertificate(ctx context.Context, identity Identity,
 	}
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
 	now := c.now().UTC()
 	if err := c.checkIdentityLocked(identity, now); err != nil {
 		return nil, err
@@ -65,7 +65,7 @@ func (c *memoryCore) issueSSHCertificate(ctx context.Context, identity Identity,
 	}
 	s.lastUsedAt.record(now)
 	c.scheduleSlotExpiryLocked(s, now)
-	c.log.Info("ssh_certificate_issued",
+	c.queueInfoLocked("ssh_certificate_issued",
 		"session", s.id,
 		"serial", serial,
 		"valid_before", res.ValidBefore.Format(time.RFC3339),
@@ -75,6 +75,6 @@ func (c *memoryCore) issueSSHCertificate(ctx context.Context, identity Identity,
 
 func (c *memoryCore) BoxCredentials(box, account string) (*sshpolicy.BoxCredentials, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
 	return sshpolicy.LookupBoxCredentials(c.cfg.Boxes, box, account)
 }

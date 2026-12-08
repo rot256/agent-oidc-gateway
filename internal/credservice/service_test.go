@@ -138,9 +138,12 @@ func (s *testSymEncryptKS) Encrypt(ctx context.Context, req *keyservice.EncryptR
 // passphrase, so a manager loaded with a passphrase provider starts locked.
 type lockedTestFixture struct {
 	identityConfig *config.AgentIdentityConfig
+	plainYAML      []byte
 	encYAML        []byte
 	policy         config.LoadPolicy
 	fileIDPath     string
+	fileRecipient  string
+	symRecipient   string
 	passphrase     string
 }
 
@@ -243,6 +246,7 @@ signing:
 
 	return lockedTestFixture{
 		identityConfig: identityConfig,
+		plainYAML:      plainYAML,
 		encYAML:        encYAML,
 		policy: config.LoadPolicy{
 			AllowedKeyTypes:    []string{"age"},
@@ -250,9 +254,50 @@ signing:
 			MinKeyGroups:       2,
 			MinShamirThreshold: 2,
 		},
-		fileIDPath: fileIDPath,
-		passphrase: passphrase,
+		fileIDPath:    fileIDPath,
+		fileRecipient: fileKey.Recipient().String(),
+		symRecipient:  symRecipient,
+		passphrase:    passphrase,
 	}
+}
+
+func (f lockedTestFixture) encryptYAML(t *testing.T, plainYAML []byte) []byte {
+	t.Helper()
+	store := sopsyaml.NewStore(&sopsconfig.YAMLStoreConfig{})
+	branches, err := store.LoadPlainFile(plainYAML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk1, _ := sopsage.MasterKeyFromRecipient(f.fileRecipient)
+	mk2 := &sopsage.MasterKey{Recipient: f.symRecipient}
+	tree := sops.Tree{
+		Branches: branches,
+		Metadata: sops.Metadata{
+			KeyGroups:       []sops.KeyGroup{{mk1}, {mk2}},
+			ShamirThreshold: 2,
+			LastModified:    time.Now().UTC(),
+			Version:         "3.13.3",
+		},
+	}
+	ks := keyservice.NewCustomLocalClient(&testSymEncryptKS{symRecipient: f.symRecipient, passphrase: f.passphrase})
+	dk, errs := tree.GenerateDataKeyWithKeyServices([]keyservice.KeyServiceClient{ks})
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	cipher := aes.NewCipher()
+	mac, err := tree.Encrypt(dk, cipher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree.Metadata.MessageAuthenticationCode, err = cipher.Encrypt(mac, dk, tree.Metadata.LastModified.Format(time.RFC3339))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encYAML, err := store.EmitEncryptedFile(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encYAML
 }
 
 // loadOptions returns load options with the file key, plus the passphrase

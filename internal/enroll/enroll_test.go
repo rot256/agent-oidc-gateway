@@ -1702,11 +1702,11 @@ func TestRenewalPublicationWaitRejectsExpiredPresentedLeaf(t *testing.T) {
 	unblock := sync.OnceFunc(func() { close(unlock) })
 	defer unblock()
 	h.svc.mu.Lock()
-	h.svc.renewalGate = func(_ agentpki.SealedPrincipal, _ *x509.Certificate, commit func() (time.Time, *APIError)) *APIError {
+	h.svc.renewalGate = func(_ agentpki.SealedPrincipal, _ *x509.Certificate, commit func() (time.Time, *APIError)) (*APIError, func()) {
 		close(entered)
 		<-unlock
 		_, err := commit()
-		return err
+		return err, nil
 	}
 	h.svc.mu.Unlock()
 
@@ -1875,5 +1875,120 @@ func TestEnrollCompactsRetiredRecordsAndMapsClientCap(t *testing.T) {
 	rep := h.svc.store.Inspect()
 	if rep.CompactedEnrollments != 2 || rep.EnrollmentCount != 1 {
 		t.Fatalf("Inspect after cutoff compaction = (active=%d, compacted=%d), want (1, 2)", rep.EnrollmentCount, rep.CompactedEnrollments)
+	}
+}
+
+func TestWithdrawAuthorityInterleavedWithActivateCannotRestoreAuthority(t *testing.T) {
+	h := newEnrollHarness(t, time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+	defer h.close()
+
+	tok := "gwc_withdraw_race_alpha_0000000000000000000000A"
+	clients := map[string]config.ClientConfig{
+		"alpha": {TokenHash: config.HashClientToken(tok)},
+	}
+	ai := &config.AgentIdentityConfig{
+		CACert:       string(h.ca.CertPEM),
+		CAKey:        string(h.ca.KeyPEM),
+		NameStateDir: h.dir,
+		NamespaceID:  h.nsID,
+	}
+	if err := h.svc.Unlock(RuntimeConfig{Clients: clients, AgentIdentity: ai}); err != nil {
+		t.Fatalf("Unlock: %v", err)
+	}
+
+	// Enroll a peer and capture an existing Peer handle before withdrawal.
+	h.clk.Advance(time.Second)
+	priv, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+	csrPEM, err := agentpki.CreateCSR(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(EnrollRequest{Origin: h.origin.Canonical, Slug: "alpha", CSR: string(csrPEM)})
+	rec := &responseRecorder{header: make(http.Header)}
+	req, _ := http.NewRequest(http.MethodPost, RouteEnroll, bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	h.svc.ServeEnroll(rec, req)
+	if rec.code != http.StatusOK {
+		t.Fatalf("ServeEnroll = %d %s", rec.code, rec.body.String())
+	}
+	var enr EnrollResponse
+	if err := json.Unmarshal(rec.body.Bytes(), &enr); err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode([]byte(enr.Certificate))
+	if block == nil {
+		t.Fatal("failed to decode leaf certificate PEM")
+	}
+	leafCert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatalf("ParseCertificate: %v", err)
+	}
+	admitReq := &http.Request{TLS: &tls.ConnectionState{
+		PeerCertificates: []*x509.Certificate{leafCert},
+		VerifiedChains:   [][]*x509.Certificate{{leafCert, h.ca.Cert}},
+	}}
+	var peer Peer
+	if err := h.svc.Admit(admitReq, func(p Peer) error {
+		peer = p
+		return nil
+	}); err != nil {
+		t.Fatalf("Admit: %v", err)
+	}
+	if !peer.AuthorityAvailable() {
+		t.Fatal("peer.AuthorityAvailable() = false before WithdrawAuthority, want true")
+	}
+	emptyPool := x509.NewCertPool()
+	if h.svc.ClientCAPool().Equal(emptyPool) {
+		t.Fatal("ClientCAPool() unexpectedly empty while unlocked")
+	}
+
+	// Deterministically pause Activate right before atomic authority publication.
+	entered := make(chan struct{})
+	resume := make(chan struct{})
+	h.svc.mu.Lock()
+	h.svc.beforePublishHook = func() {
+		close(entered)
+		<-resume
+	}
+	h.svc.mu.Unlock()
+
+	reloadErrCh := make(chan error, 1)
+	go func() {
+		reloadErrCh <- h.svc.Reload(RuntimeConfig{Clients: clients, AgentIdentity: ai})
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Reload did not reach beforePublishHook")
+	}
+
+	// Withdraw authority while Reload is paused immediately before publication.
+	h.svc.WithdrawAuthority()
+	if peer.AuthorityAvailable() {
+		t.Fatal("peer.AuthorityAvailable() = true immediately after WithdrawAuthority, want false")
+	}
+	if !h.svc.ClientCAPool().Equal(emptyPool) {
+		t.Fatal("ClientCAPool() not empty immediately after WithdrawAuthority")
+	}
+
+	// Let Reload attempt to publish: the atomic CAS must reject replacing
+	// closedAuthority, leaving both peer liveness and ClientCAPool withdrawn.
+	close(resume)
+	reloadErr := <-reloadErrCh
+	if !errors.Is(reloadErr, ErrLocked) {
+		t.Fatalf("Reload interleaved with WithdrawAuthority = %v, want ErrLocked", reloadErr)
+	}
+	if peer.AuthorityAvailable() {
+		t.Fatal("Reload restored peer.AuthorityAvailable() = true after WithdrawAuthority")
+	}
+	if !h.svc.ClientCAPool().Equal(emptyPool) {
+		t.Fatal("Reload restored non-empty ClientCAPool() after WithdrawAuthority")
+	}
+	if !h.svc.IsLocked() {
+		t.Fatal("service not locked after failed post-withdrawal Reload")
 	}
 }

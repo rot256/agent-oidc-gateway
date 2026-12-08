@@ -201,26 +201,26 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 	now := c.now().UTC()
 	s, err := session(now)
 	if err != nil {
-		c.mu.Unlock()
+		c.unlock()
 		return nil, err
 	}
 	for _, pair := range pairs {
 		candidate := findGrant(s, pair, now, 0)
 		if !checkRepo || candidate == nil {
 			res, err := c.authorizeSessionLocked(ctx, s, pair, now, 0, candidate)
-			c.mu.Unlock()
+			c.unlock()
 			return res, err
 		}
 	}
 	cfg, resolver := c.cfg, c.repoResolver
-	c.mu.Unlock()
+	c.unlock()
 
 	id, err := c.resolveRepo(ctx, slug, resolver)
 	if err != nil {
 		return nil, err
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
 	if cfg != c.cfg {
 		return nil, ErrConfigChanged
 	}
@@ -233,7 +233,7 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 	for _, pair := range pairs {
 		matched := findGrant(s, pair, now, id)
 		if matched == nil && findGrant(s, pair, now, 0) != nil {
-			c.log.Warn("github_repo_identity_mismatch", "session", s.id)
+			c.queueWarnLocked("github_repo_identity_mismatch", "session", s.id)
 			return nil, fmt.Errorf("%w: %s no longer matches the grant", ErrRepositoryIdentity, slug)
 		}
 		res, err := c.authorizeSessionLocked(WithoutGrantActivity(ctx), s, pair, now, id, matched)
@@ -299,12 +299,12 @@ func (c *memoryCore) captureGitHubGrants(ctx context.Context, identity Identity,
 	now := c.now().UTC()
 	s, err := c.slotForIdentityLocked(identity, now)
 	if err != nil {
-		c.mu.Unlock()
+		c.unlock()
 		return nil, err
 	}
 	prefix := s.principal.BranchPrefix()
 	if prefix.IsZero() {
-		c.mu.Unlock()
+		c.unlock()
 		return nil, ErrAccessDenied
 	}
 	candidateIDs := make(map[string]bool)
@@ -315,11 +315,11 @@ func (c *memoryCore) captureGitHubGrants(ctx context.Context, identity Identity,
 		}
 	}
 	if len(candidateIDs) == 0 {
-		c.mu.Unlock()
+		c.unlock()
 		return nil, ErrAccessDenied
 	}
 	cfg, resolver, sessionID := c.cfg, c.repoResolver, s.id
-	c.mu.Unlock()
+	c.unlock()
 
 	id, err := c.resolveRepo(ctx, slug, resolver)
 	if err != nil {
@@ -327,7 +327,7 @@ func (c *memoryCore) captureGitHubGrants(ctx context.Context, identity Identity,
 	}
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
 	if cfg != c.cfg {
 		return nil, ErrConfigChanged
 	}
@@ -363,7 +363,7 @@ func (c *memoryCore) captureGitHubGrants(ctx context.Context, identity Identity,
 	}
 	if len(matchedIDs) == 0 {
 		if anyUnbound {
-			c.log.Warn("github_repo_identity_mismatch", "session", s.id)
+			c.queueWarnLocked("github_repo_identity_mismatch", "session", s.id)
 			return nil, fmt.Errorf("%w: %s no longer matches the grant", ErrRepositoryIdentity, slug)
 		}
 		return nil, ErrAccessDenied
@@ -425,7 +425,7 @@ func (c *memoryCore) verifyGitHubCandidate(ctx context.Context, identity Identit
 	}
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
 	if cand.cfg != nil && cand.cfg != c.cfg {
 		return nil, ErrConfigChanged
 	}

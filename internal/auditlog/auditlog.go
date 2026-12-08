@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -78,6 +79,68 @@ func (l *Logger) Warn(msg string, args ...any) {
 // Error logs a structured error audit event.
 func (l *Logger) Error(msg string, args ...any) {
 	l.slog.Error(msg, args...)
+}
+
+// Emit logs a structured audit event at level and returns any sink write error.
+func (l *Logger) Emit(level slog.Level, msg string, args ...any) error {
+	var pcs [1]uintptr
+	runtime.Callers(2, pcs[:])
+	r := slog.NewRecord(time.Now(), level, msg, pcs[0])
+	r.Add(args...)
+	return l.slog.Handler().Handle(context.Background(), r)
+}
+
+// NewQueued returns a Logger that shares l's rolling tail and routes every log
+// record to enqueue without performing synchronous sink I/O.
+func (l *Logger) NewQueued(enqueue func(level slog.Level, msg string, args ...any)) *Logger {
+	return &Logger{
+		slog: slog.New(&queuedHandler{enqueue: enqueue}),
+		tail: l.tail,
+	}
+}
+
+type queuedHandler struct {
+	enqueue func(level slog.Level, msg string, args ...any)
+	attrs   []slog.Attr
+	group   string
+}
+
+func (h *queuedHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *queuedHandler) Handle(_ context.Context, r slog.Record) error {
+	args := make([]any, 0, (len(h.attrs)+r.NumAttrs())*2)
+	prefix := ""
+	if h.group != "" {
+		prefix = h.group + "."
+	}
+	for _, a := range h.attrs {
+		args = append(args, prefix+a.Key, a.Value.Any())
+	}
+	r.Attrs(func(a slog.Attr) bool {
+		args = append(args, prefix+a.Key, a.Value.Any())
+		return true
+	})
+	h.enqueue(r.Level, r.Message, args...)
+	return nil
+}
+
+func (h *queuedHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	out := *h
+	out.attrs = append(slices.Clone(h.attrs), attrs...)
+	return &out
+}
+
+func (h *queuedHandler) WithGroup(name string) slog.Handler {
+	if name == "" {
+		return h
+	}
+	out := *h
+	if out.group == "" {
+		out.group = name
+	} else {
+		out.group += "." + name
+	}
+	return &out
 }
 
 // Tail returns a copy of the most recent audit log entries, oldest first.

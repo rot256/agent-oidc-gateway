@@ -63,7 +63,7 @@ func (m *Manager) AuthorizeHetzner(identity Identity, project string) (*hetznerp
 		return nil, err
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
 	now := c.now().UTC()
 	s, err := c.slotForIdentityLocked(identity, now)
 	if err != nil {
@@ -133,7 +133,7 @@ func (c *memoryCore) projectHetznerLocked(s *sessionState, project string, b *de
 	}
 	meta.ConfirmUse = func(ctx context.Context, used []grants.Pair) ([]context.Context, time.Time, bool) {
 		c.mu.Lock()
-		defer c.mu.Unlock()
+		defer c.unlock()
 		now := c.now().UTC()
 		selected = nil
 		if len(used) == 0 || ctx.Err() != nil || !current(ctx, now) {
@@ -167,7 +167,7 @@ func (c *memoryCore) projectHetznerLocked(s *sessionState, project string, b *de
 	if b != nil {
 		meta.FinishUse = func(ctx context.Context, accepted bool) (time.Time, bool) {
 			c.mu.Lock()
-			defer c.mu.Unlock()
+			defer c.unlock()
 			now := c.now().UTC()
 			if len(selected) == 0 || !current(ctx, now) ||
 				slices.ContainsFunc(selected, func(g *grantState) bool { return !live(g, now) }) {
@@ -192,7 +192,7 @@ func (m *Manager) AuthorizeHetznerToken(ctx context.Context, raw, project string
 		return nil, err
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.unlock()
 	b, err := c.lookupBearerLocked(ctx, raw)
 	if err != nil {
 		return nil, err

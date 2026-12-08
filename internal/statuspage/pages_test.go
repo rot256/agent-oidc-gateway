@@ -248,6 +248,8 @@ func TestAgentListAndLogRenderOnlyRelevantState(t *testing.T) {
 		[]string{"/revoke/grant"})
 
 	svc.snapshot.Reload.Error = "<configuration error>"
+	svc.snapshot.AuditDropped = 7
+	svc.snapshot.AuditWriteErrors = 2
 	svc.snapshot.Sessions = append(svc.snapshot.Sessions, credservice.SessionView{
 		Identity: identity, PrincipalID: "sha256:principal-1", ID: "current-authority", ShortID: "short-hash", AuthorityExpires: stamp.Add(24 * time.Hour),
 		Grants: []credservice.GrantView{
@@ -260,6 +262,7 @@ func TestAgentListAndLogRenderOnlyRelevantState(t *testing.T) {
 	page := request(http.MethodGet, "/", nil)
 	expectPage(t, page, http.StatusOK, []string{
 		"Config reload failed at 2026-12-06 09:12 UTC.", "&lt;configuration error&gt;", "The previous configuration is still in use.",
+		"Audit log delivery degraded: 7 dropped, 2 write errors.",
 		identity.Name, identity.Fingerprint, identity.Client, "Current access ends by 2026-12-07 09:12 UTC",
 		"Approved by <bdi>alice</bdi>", "Auto-approved", "Last used 2026-12-06 10:12 UTC", "Unused", "AWS role",
 		"Agent-reported IP <code>203.0.113.1</code> (unverified)", "Allowed IPs <code>192.0.2.0/24</code>",

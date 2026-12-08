@@ -909,3 +909,45 @@ func TestGatewayListenerConnectionCaps(t *testing.T) {
 		})
 	}
 }
+
+type failingWriter struct {
+	err error
+}
+
+func (w failingWriter) Write([]byte) (int, error) {
+	return 0, w.err
+}
+
+func TestGatewayShutdownReturnsAuditDeliveryError(t *testing.T) {
+	ageID := agekey.NewX25519(t)
+	keyFile := filepath.Join(t.TempDir(), "instance.age")
+	if err := os.WriteFile(keyFile, []byte(ageID.String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	idpSrv := newTestOIDCDiscoveryServer(t, []string{"S256"})
+	encYAML, _ := makeGatewayFixture(t, idpSrv.URL, [][]string{{ageID.Recipient().String()}}, 0, nil)
+
+	gw, err := startGateway(gatewayOptions{
+		rawYAML:           encYAML,
+		allowedTypes:      []string{"age"},
+		allowedRecipients: []string{ageID.Recipient().String()},
+		ageKeyFiles:       []string{keyFile},
+		oidcHTTPClient:    idpSrv.Client(),
+		log:               auditlog.New(failingWriter{err: errors.New("stderr broken")}, 20),
+	})
+	if err != nil {
+		t.Fatalf("startGateway: %v", err)
+	}
+	// Trigger an audited manager action so the failing sink records a write error.
+	_, _ = gw.svc.RevokeAll(t.Context(), "unauthorized", nil)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	shutdownErr := gw.shutdown(ctx)
+	if shutdownErr == nil {
+		t.Fatal("gw.shutdown on failing audit sink = nil, want delivery error")
+	}
+	if !strings.Contains(shutdownErr.Error(), "stderr broken") {
+		t.Fatalf("gw.shutdown error = %q, want stderr broken", shutdownErr.Error())
+	}
+}

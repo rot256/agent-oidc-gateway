@@ -176,7 +176,7 @@ func (g *runningGateway) reloadCerts(log *auditlog.Logger) {
 	}
 }
 
-func (g *runningGateway) shutdown(ctx context.Context) {
+func (g *runningGateway) shutdown(ctx context.Context) error {
 	g.stopOnce.Do(func() { close(g.doneCh) })
 	g.sshMu.Lock()
 	g.sshClosed = true
@@ -189,8 +189,9 @@ func (g *runningGateway) shutdown(ctx context.Context) {
 		_ = sshSrv.Close()
 	}
 	closeGitHandler(gitHandler)
+	var closeErr error
 	if g.svc != nil {
-		_ = g.svc.Close()
+		closeErr = g.svc.Close()
 	}
 	if g.statusServer != nil {
 		_ = g.statusServer.Shutdown(ctx)
@@ -201,6 +202,7 @@ func (g *runningGateway) shutdown(ctx context.Context) {
 	if g.agentHandler != nil {
 		g.agentHandler.CloseIdleConnections()
 	}
+	return closeErr
 }
 
 func main() {
@@ -323,9 +325,14 @@ func main() {
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	gw.shutdown(shutdownCtx)
-	if runErr != nil {
-		fmt.Fprintf(os.Stderr, "gateway: %v\n", runErr)
+	shutdownErr := gw.shutdown(shutdownCtx)
+	if runErr != nil || shutdownErr != nil {
+		if runErr != nil {
+			fmt.Fprintf(os.Stderr, "gateway: %v\n", runErr)
+		}
+		if shutdownErr != nil {
+			fmt.Fprintf(os.Stderr, "gateway: shutdown: %v\n", shutdownErr)
+		}
 		os.Exit(1)
 	}
 }
