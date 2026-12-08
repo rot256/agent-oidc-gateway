@@ -3089,6 +3089,26 @@ exit 23
 			wantHost: "ghe.example.com",
 		},
 		{
+			// gh treats a github.com URL that is not a pull request URL as a
+			// branch name, so GH_HOST still selects the host.
+			name:     "gh_host_pr_view_github_issue_url",
+			extraEnv: []string{"GH_HOST=ghe.example.com"},
+			args:     []string{"pr", "view", "https://github.com/Acme/widgets/issues/5"},
+			wantHost: "ghe.example.com",
+		},
+		{
+			name:     "gh_host_pr_diff_github_root_url",
+			extraEnv: []string{"GH_HOST=ghe.example.com"},
+			args:     []string{"pr", "diff", "https://github.com/x"},
+			wantHost: "ghe.example.com",
+		},
+		{
+			name:     "non_github_only_git_remote_pr_view_github_issue_url",
+			dir:      gheRepoDir,
+			args:     []string{"pr", "view", "https://github.com/Acme/widgets/issues/5"},
+			wantHost: "ghe.example.com",
+		},
+		{
 			name:     "gh_host_trailing_dot_github_com",
 			extraEnv: []string{"GH_HOST=github.com."},
 			args:     []string{"pr", "list"},

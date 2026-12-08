@@ -49,8 +49,10 @@ remotes on `ssh.github.com` to `github.com`):
   `gh` directly for that host.
 - For subcommands or flag combinations `gw` cannot parse generically (such as
   `gw gh pr checkout 1 -R HOST/OWNER/REPO` or unknown flags when `GH_HOST` is
-  unset), `gw` does not inspect subcommand-specific `-R`/`--repo` flags before
-  executing native `gh`.
+  unset), `gw` does not inspect subcommand-specific `-R`/`--repo` or
+  `--hostname` (`gw gh api`, `gw gh auth`) flags before executing native `gh`.
+  When `GH_HOST` names another host, such commands exit with status `3` even if
+  a flag selects `github.com`.
 
 Whenever an invocation targeting `github.com` uses a command, flag, value,
 interactive prompt, or terminal rendering mode outside the gateway subset below

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1289,7 +1290,18 @@ func withoutGHRepoEnv(getenv gwclient.GetenvFunc) gwclient.GetenvFunc {
 	}
 }
 
-func parseItemURLHost(raw string) (string, bool) {
+// Item URL paths gh 2.46.0 accepts as selectors (pkg/cmd/pr/shared/finder.go
+// pullURLRE and pkg/cmd/issue/shared/lookup.go issueURLRE). Any other URL is
+// treated by gh as a branch name or rejected, so it does not select a host.
+var (
+	ghPullURLPath  = regexp.MustCompile(`^/[^/]+/[^/]+/pull/\d+`)
+	ghIssueURLPath = regexp.MustCompile(`^/[^/]+/[^/]+/(?:issues|pull)/\d+`)
+)
+
+// parseItemURLHost returns the host of raw when gh would take the host and
+// repository from it: an http(s) URL whose path is a pull request URL for
+// pr commands or an issue or pull request URL for issue commands.
+func parseItemURLHost(group, raw string) (string, bool) {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return "", false
@@ -1299,6 +1311,13 @@ func parseItemURLHost(raw string) (string, bool) {
 	}
 	host := u.Hostname()
 	if host == "" {
+		return "", false
+	}
+	pathRE := ghPullURLPath
+	if group == "issue" {
+		pathRE = ghIssueURLPath
+	}
+	if !pathRE.MatchString(u.Path) {
 		return "", false
 	}
 	return host, true
@@ -1352,7 +1371,7 @@ func probeGHTarget(ctx context.Context, group, canonSub string, pf *ghCommandFla
 		}
 	}
 	if ghSubcommandAcceptsItemURL(group, canonSub) && len(pf.positional) == 1 {
-		if host, ok := parseItemURLHost(pf.positional[0]); ok {
+		if host, ok := parseItemURLHost(group, pf.positional[0]); ok {
 			if !gwclient.IsGitHubHost(host) {
 				return ghTargetProbe{
 					probed: true,
