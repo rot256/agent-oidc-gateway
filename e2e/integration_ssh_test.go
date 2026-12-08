@@ -360,8 +360,11 @@ func runIntegrationSSHGitSignBox(t *testing.T, bin string, pki *e2ePKI, issuer s
 	allowedSigners := filepath.Join(t.TempDir(), "allowed_signers")
 	enrolled.WritePrivateFile(t, allowedSigners, []byte("owner@example.com "+signKey.pubAuth+"\n"))
 
-	plainYAML := fmt.Sprintf(`instance: ssh-git-e2e
+	plainYAML := fmt.Sprintf(`# gateway-bootstrap
+instance: ssh-git-e2e
+# gateway-bootstrap
 listen: {addr: %q, cert: %q, key: %q}
+# gateway-bootstrap
 status_page: {addr: %q, cert: %q, key: %q, base_url: %q}
 agent:
   https_origin: %q
@@ -389,6 +392,7 @@ boxes:
     accounts:
       %s:
         key: %q
+# gateway-bootstrap
 idp:
   issuer: %q
   client_id: gateway-enrollment
@@ -406,6 +410,7 @@ access:
   "gateway:sessions": ["idp:ops"]
   "gateway:revoke": ["idp:ops"]
   ssh-all: none
+# gateway-bootstrap
 unlock: ["idp:ops"]
 clients:
   test-agent:
@@ -425,9 +430,8 @@ clients:
 		t.Fatalf("ParseStrict integration SSH config: %v", err)
 	}
 	cfgPath := filepath.Join(t.TempDir(), "gateway.sops.yaml")
-	encrypted := encryptSOPSFields(t, []byte(plainYAML), []string{testSymRecipient},
-		map[string]string{testSymRecipient: lifecyclePassphrase},
-		"^(clients|ssh|github|signing|boxes|agent_identity)$")
+	encrypted := encryptSOPSConfig(t, []byte(plainYAML), []string{testSymRecipient},
+		map[string]string{testSymRecipient: lifecyclePassphrase})
 	enrolled.WritePrivateFile(t, cfgPath, encrypted)
 
 	secrets := []string{

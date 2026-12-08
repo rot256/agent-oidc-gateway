@@ -65,8 +65,14 @@ func (f lifecycle) yaml(issuer, clientID, groupsScope, acl, unlock string, ca *c
 	if f.stsOrigin != "" {
 		stsLine = fmt.Sprintf("  sts_endpoint_url: %q\n", f.stsOrigin)
 	}
-	return fmt.Sprintf(`instance: enroll-e2e
+	if unlock != "" {
+		unlock = "# gateway-bootstrap\n" + unlock
+	}
+	return fmt.Sprintf(`# gateway-bootstrap
+instance: enroll-e2e
+# gateway-bootstrap
 listen: {addr: %q, cert: %q, key: %q}
+# gateway-bootstrap
 status_page: {addr: %q, cert: %q, key: %q, base_url: %q}
 agent: {https_origin: %q}
 lifetimes: {access: 1h}
@@ -74,6 +80,7 @@ github:
   token: ghp_enrollment_fixture
   ssh_key: enrollment-fixture
   identity: {name: Fixture Owner, email: owner@example.com}
+# gateway-bootstrap
 idp:
   issuer: %q
   client_id: %q

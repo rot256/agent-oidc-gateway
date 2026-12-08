@@ -215,23 +215,29 @@ func makeGatewayFixture(t *testing.T, issuerURL string, groups [][]string, thres
 	}
 	sshIndent := strings.ReplaceAll(strings.TrimRight(string(pem.EncodeToMemory(sshBlock)), "\n"), "\n", "\n    ")
 
-	plainYAML := []byte(fmt.Sprintf(`instance: gw1
+	plainYAML := []byte(fmt.Sprintf(`# gateway-bootstrap
+instance: gw1
+# gateway-bootstrap
 listen:
   addr: 127.0.0.1:0
   cert: %s
   key: %s
+# gateway-bootstrap
 status_page:
   addr: 127.0.0.1:0
   cert: %s
   key: %s
   base_url: https://status.internal
 idp:
+  # gateway-bootstrap
   issuer: %s
+  # gateway-bootstrap
   client_id: gateway-gw1
   client_secret: test-client-secret
 clients:
   test-agent:
     token_hash: %s
+# gateway-bootstrap
 unlock:
   - "user:approver-1"
 credential_groups:
@@ -262,9 +268,11 @@ signing:
 	return encryptGatewayFixture(t, plainYAML, groups, threshold, symPass), ca.certPEM
 }
 
+const testBootstrapCommentRegex = `^\s*gateway-bootstrap\s*$`
+
 func encryptGatewayFixture(t *testing.T, plainYAML []byte, groups [][]string, threshold int, symPass map[string]string, encryptedFields ...string) []byte {
 	t.Helper()
-	fields := "^(client_secret|token|ssh_key|value|ca_key)$"
+	fields := ""
 	if len(encryptedFields) > 0 {
 		fields = encryptedFields[0]
 	}
@@ -294,15 +302,20 @@ func encryptGatewayFixtureWithKeys(t *testing.T, plainYAML []byte, keyGroups []s
 	if err != nil {
 		t.Fatal(err)
 	}
+	meta := sops.Metadata{
+		KeyGroups:       keyGroups,
+		ShamirThreshold: threshold,
+		LastModified:    time.Now().UTC(),
+		Version:         "3.13.3",
+	}
+	if fields != "" {
+		meta.EncryptedRegex = fields
+	} else {
+		meta.UnencryptedCommentRegex = testBootstrapCommentRegex
+	}
 	tree := sops.Tree{
 		Branches: branches,
-		Metadata: sops.Metadata{
-			KeyGroups:       keyGroups,
-			ShamirThreshold: threshold,
-			EncryptedRegex:  fields,
-			LastModified:    time.Now().UTC(),
-			Version:         "3.13.3",
-		},
+		Metadata: meta,
 	}
 	ks := keyservice.NewCustomLocalClient(&testSymEncryptKS{symPass: symPass})
 	dk, errs := tree.GenerateDataKeyWithKeyServices([]keyservice.KeyServiceClient{ks})
@@ -499,19 +512,27 @@ func TestGatewayStartup_InlineEncryptedListenKeyAndNoKeyLeak(t *testing.T) {
 	agentKeyIndent := strings.ReplaceAll(strings.TrimRight(string(agentKey), "\n"), "\n", "\n    ")
 
 	idpSrv := newTestOIDCDiscoveryServer(t, []string{"S256"})
-	plainYAML := []byte(fmt.Sprintf(`instance: gw1
+	plainYAML := []byte(fmt.Sprintf(`# gateway-bootstrap
+instance: gw1
 listen:
+  # gateway-bootstrap
   addr: 127.0.0.1:0
+  # gateway-bootstrap
   cert: %s
   key: |
     %s
 status_page:
+  # gateway-bootstrap
   addr: 127.0.0.1:0
+  # gateway-bootstrap
   cert: %s
   key: %s
+  # gateway-bootstrap
   base_url: https://status.internal
 idp:
+  # gateway-bootstrap
   issuer: %s
+  # gateway-bootstrap
   client_id: gateway-gw1
   client_secret: test-client-secret
 clients:
@@ -553,10 +574,10 @@ signing:
 	tree := sops.Tree{
 		Branches: branches,
 		Metadata: sops.Metadata{
-			KeyGroups:      []sops.KeyGroup{{mk}},
-			EncryptedRegex: "^(client_secret|token|ssh_key|key|ca_key|ca_cert)$",
-			LastModified:   time.Now().UTC(),
-			Version:        "3.13.3",
+			KeyGroups:               []sops.KeyGroup{{mk}},
+			UnencryptedCommentRegex: testBootstrapCommentRegex,
+			LastModified:            time.Now().UTC(),
+			Version:                 "3.13.3",
 		},
 	}
 	ks := keyservice.NewLocalClient()
@@ -969,7 +990,11 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 
 	// 1. Locked startup MUST fail clearly when agent_identity.ca_cert is encrypted or missing,
 	// or when agent_identity.ca_key is left in cleartext.
-	encWithCleartextCAKey := encryptGatewayFixture(t, plainCopy, [][]string{{testSymRecipient}}, 0, symPass, "^(client_secret|token|ssh_key|value)$")
+	misplacedAI := strings.Replace(string(plainCopy), "\nagent_identity:\n", "\n# gateway-bootstrap\nagent_identity:\n", 1)
+	if misplacedAI == string(plainCopy) {
+		t.Fatal("fixture missing agent_identity section")
+	}
+	encWithCleartextCAKey := encryptGatewayFixture(t, []byte(misplacedAI), [][]string{{testSymRecipient}}, 0, symPass)
 	if gw, err := startGateway(gatewayOptions{
 		rawYAML:           encWithCleartextCAKey,
 		allowedTypes:      []string{"age"},
@@ -979,11 +1004,15 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 	}); err == nil {
 		_ = gw.shutdown(context.Background())
 		t.Fatal("locked startup succeeded with cleartext agent_identity.ca_key")
-	} else if !errors.Is(err, config.ErrBootstrapCAKeyCleartext) || strings.Contains(err.Error(), "BEGIN PRIVATE KEY") {
-		t.Fatalf("locked startup with cleartext ca_key = %v, want ErrBootstrapCAKeyCleartext without key leak", err)
+	} else if !errors.Is(err, config.ErrCleartextValue) || !errors.Is(err, config.ErrBootstrapCAKeyCleartext) || strings.Contains(err.Error(), "BEGIN PRIVATE KEY") {
+		t.Fatalf("locked startup with cleartext agent_identity = %v, want ErrCleartextValue/ErrBootstrapCAKeyCleartext without key leak", err)
 	}
 
-	encWithEncryptedCA := encryptGatewayFixture(t, plainCopy, [][]string{{testSymRecipient}}, 0, symPass, "^(client_secret|token|ssh_key|value|ca_key|ca_cert)$")
+	withoutCAMarker := strings.Replace(string(plainCopy), "  # gateway-bootstrap\n  ca_cert:", "  ca_cert:", 1)
+	if withoutCAMarker == string(plainCopy) {
+		t.Fatal("fixture missing # gateway-bootstrap above ca_cert")
+	}
+	encWithEncryptedCA := encryptGatewayFixture(t, []byte(withoutCAMarker), [][]string{{testSymRecipient}}, 0, symPass)
 	if gw, err := startGateway(gatewayOptions{
 		rawYAML:           encWithEncryptedCA,
 		allowedTypes:      []string{"age"},
@@ -1315,7 +1344,7 @@ func TestLockedStartupWithoutAgentIdentityUsesEmptyPool(t *testing.T) {
 		// Clients require agent_identity on unlock; remove clients so the config
 		// models a gateway with no agent identity configured.
 		start := strings.Index(s, "\nclients:\n")
-		end := strings.Index(s, "\nunlock:\n")
+		end := strings.Index(s, "\n# gateway-bootstrap\nunlock:\n")
 		if start < 0 || end < 0 || end <= start {
 			t.Fatal("fixture missing clients/unlock markers")
 		}

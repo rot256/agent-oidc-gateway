@@ -144,7 +144,7 @@ func TestReloadAfterHybridPassphraseUnlock(t *testing.T) {
 	blob := agekey.ArmorWithPassphrase(t, id.String(), pass)
 	var plain string
 	raw, _ := makeGatewayFixture(t, "https://idp.example.com", groups, 0, nil, func(input []byte) []byte {
-		plain = string(input) + "age_identity: |\n  " + strings.ReplaceAll(strings.TrimSuffix(blob, "\n"), "\n", "\n  ") + "\n"
+		plain = string(input) + "# gateway-bootstrap\nage_identity: |\n  " + strings.ReplaceAll(strings.TrimSuffix(blob, "\n"), "\n", "\n  ") + "\n"
 		return []byte(plain)
 	})
 	dir := t.TempDir()
@@ -174,7 +174,11 @@ func TestReloadAfterHybridPassphraseUnlock(t *testing.T) {
 	}
 	waitForReload(t, func() bool { return gw.svc.Config().GitHub.Token == "rotated-test-value" })
 	// Reloading an interactive-unlock config that accidentally encrypted agent_identity.ca_cert must fail.
-	encryptedCA := encryptGatewayFixture(t, []byte(next), groups, 0, nil, "^(client_secret|token|ssh_key|value|ca_key|ca_cert)$")
+	noCAMarker := strings.Replace(next, "  # gateway-bootstrap\n  ca_cert:", "  ca_cert:", 1)
+	if noCAMarker == next {
+		t.Fatal("fixture missing # gateway-bootstrap above ca_cert")
+	}
+	encryptedCA := encryptGatewayFixture(t, []byte(noCAMarker), groups, 0, nil)
 	expectReloadError(t, gw, encryptedCA, "agent_identity.ca_cert must be unencrypted")
 	changed := strings.Replace(next, strings.Split(blob, "\n")[1], "replaced-armor", 1)
 	expectReloadError(t, gw, encryptGatewayFixture(t, []byte(changed), groups, 0, nil), "age_identity change requires restart")
@@ -194,11 +198,19 @@ func expectReloadError(t *testing.T, gw *runningGateway, raw []byte, diagnostic 
 
 func TestReloadChecksBootstrapAndReportsSafeDiagnostics(t *testing.T) {
 	f := startReloadFixture(t, false)
-	raw := encryptGatewayFixture(t, []byte(f.plaintext), f.groups, 0, nil, "^(status_page|client_secret|token|ssh_key|value|ca_key)$")
+	noStatusMarker := strings.Replace(f.plaintext, "# gateway-bootstrap\nstatus_page:", "status_page:", 1)
+	if noStatusMarker == f.plaintext {
+		t.Fatal("fixture missing # gateway-bootstrap above status_page")
+	}
+	raw := encryptGatewayFixture(t, []byte(noStatusMarker), f.groups, 0, nil)
 	expectReloadError(t, f.gateway, raw, "status_page.addr must be unencrypted")
-	cleartextCAKey := encryptGatewayFixture(t, []byte(f.plaintext), f.groups, 0, nil, "^(client_secret|token|ssh_key|value)$")
-	if err := f.gateway.svc.Reload(cleartextCAKey); !errors.Is(err, config.ErrBootstrapCAKeyCleartext) || strings.Contains(err.Error(), "BEGIN PRIVATE KEY") {
-		t.Fatalf("reload with cleartext agent_identity.ca_key = %v, want ErrBootstrapCAKeyCleartext without key leak", err)
+	misplacedAI := strings.Replace(f.plaintext, "\nagent_identity:\n", "\n# gateway-bootstrap\nagent_identity:\n", 1)
+	if misplacedAI == f.plaintext {
+		t.Fatal("fixture missing agent_identity section")
+	}
+	cleartextCAKey := encryptGatewayFixture(t, []byte(misplacedAI), f.groups, 0, nil)
+	if err := f.gateway.svc.Reload(cleartextCAKey); !errors.Is(err, config.ErrCleartextValue) || !errors.Is(err, config.ErrBootstrapCAKeyCleartext) || strings.Contains(err.Error(), "BEGIN PRIVATE KEY") {
+		t.Fatalf("reload with cleartext agent_identity = %v, want ErrCleartextValue/ErrBootstrapCAKeyCleartext without key leak", err)
 	}
 	missing := strings.Replace(f.plaintext, ", email: owner@example.com", "", 1)
 	expectReloadError(t, f.gateway, f.encrypted(t, missing), "github.identity.email is required")
@@ -405,12 +417,11 @@ func TestReloadRequiresUnlockPrincipalsWithVaultAndNoUnattendedAgeIdentity(t *te
 	recipient := agekey.NewX25519(t).Recipient().String()
 	var plaintext string
 	_, _ = makeGatewayFixture(t, "https://idp.example.com", [][]string{{recipient}}, 0, nil, func(plain []byte) []byte {
-		plaintext = strings.Replace(string(plain), "unlock:\n  - \"user:approver-1\"\n", "", 1)
+		plaintext = strings.Replace(string(plain), "# gateway-bootstrap\nunlock:\n  - \"user:approver-1\"\n", "", 1)
 		return []byte(plaintext)
 	})
-	fields := "^(client_secret|token|ssh_key|value|ca_key)$"
 	opts := gatewayOptions{
-		rawYAML:           encryptGatewayFixtureWithKeys(t, []byte(plaintext), []sops.KeyGroup{{masterKey}}, 0, nil, fields),
+		rawYAML:           encryptGatewayFixtureWithKeys(t, []byte(plaintext), []sops.KeyGroup{{masterKey}}, 0, nil, ""),
 		allowedTypes:      []string{"age", hcvault.KeyTypeIdentifier},
 		allowedRecipients: []string{testSymRecipient, masterKey.ToString()},
 		uiAuthOverride:    &e2eUIAuth{},
@@ -421,7 +432,7 @@ func TestReloadRequiresUnlockPrincipalsWithVaultAndNoUnattendedAgeIdentity(t *te
 		t.Fatal("Vault alone should allow unattended startup")
 	}
 	candidate := []byte(strings.Replace(plaintext, "ghp_test", "ghp_reloaded", 1))
-	opts.rawYAML = encryptGatewayFixtureWithKeys(t, candidate, []sops.KeyGroup{{masterKey, &sopsage.MasterKey{Recipient: testSymRecipient}}}, 0, map[string]string{testSymRecipient: "test-passphrase"}, fields)
+	opts.rawYAML = encryptGatewayFixtureWithKeys(t, candidate, []sops.KeyGroup{{masterKey, &sopsage.MasterKey{Recipient: testSymRecipient}}}, 0, map[string]string{testSymRecipient: "test-passphrase"}, "")
 	if _, err := config.DecryptAndLoad(opts.rawYAML, config.LoadOptions{
 		Policy: config.LoadPolicy{AllowedKeyTypes: opts.allowedTypes, AllowedRecipients: opts.allowedRecipients},
 	}); err != nil {

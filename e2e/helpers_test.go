@@ -278,9 +278,11 @@ func (s *symEncryptKS) Encrypt(ctx context.Context, req *keyservice.EncryptReque
 	return s.Server.Encrypt(ctx, req)
 }
 
+const e2eBootstrapCommentRegex = `^\s*gateway-bootstrap\s*$`
+
 func encryptSOPSConfig(t *testing.T, plainYAML []byte, recipients []string, symPass map[string]string) []byte {
 	t.Helper()
-	return encryptSOPSFields(t, plainYAML, recipients, symPass, "^(client_secret|token|ssh_key|value|ca_key)$")
+	return encryptSOPSFields(t, plainYAML, recipients, symPass, "")
 }
 
 func encryptSOPSFields(t *testing.T, plainYAML []byte, recipients []string, symPass map[string]string, fields string) []byte {
@@ -302,14 +304,19 @@ func encryptSOPSFields(t *testing.T, plainYAML []byte, recipients []string, symP
 		}
 		kg = append(kg, mk)
 	}
+	meta := sops.Metadata{
+		KeyGroups:    []sops.KeyGroup{kg},
+		LastModified: time.Now().UTC(),
+		Version:      "3.13.3",
+	}
+	if fields != "" {
+		meta.EncryptedRegex = fields
+	} else {
+		meta.UnencryptedCommentRegex = e2eBootstrapCommentRegex
+	}
 	tree := sops.Tree{
 		Branches: branches,
-		Metadata: sops.Metadata{
-			KeyGroups:      []sops.KeyGroup{kg},
-			EncryptedRegex: fields,
-			LastModified:   time.Now().UTC(),
-			Version:        "3.13.3",
-		},
+		Metadata: meta,
 	}
 	ks := keyservice.NewCustomLocalClient(&symEncryptKS{symPass: symPass})
 	dk, errs := tree.GenerateDataKeyWithKeyServices([]keyservice.KeyServiceClient{ks})
