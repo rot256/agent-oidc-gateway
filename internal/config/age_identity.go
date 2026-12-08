@@ -11,7 +11,6 @@ import (
 	"filippo.io/age/armor"
 	sopsconfig "github.com/getsops/sops/v3/config"
 	sopsyaml "github.com/getsops/sops/v3/stores/yaml"
-	"go.yaml.in/yaml/v3"
 )
 
 // ErrEmbeddedIdentityRecipient means the decrypted bootstrap identity does not
@@ -33,8 +32,7 @@ func readEncryptedAgeIdentity(raw []byte) (string, error) {
 	if n == nil {
 		return "", nil
 	}
-	if n.Kind != yaml.ScalarNode || n.Tag != "!!str" ||
-		!strings.HasPrefix(strings.TrimSpace(n.Value), "-----BEGIN AGE ENCRYPTED FILE-----") {
+	if !isCleartextArmoredAge(n) {
 		return "", errors.New("age_identity must contain an unencrypted armored age file")
 	}
 	return strings.TrimSpace(n.Value), nil

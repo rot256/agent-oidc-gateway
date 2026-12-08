@@ -591,7 +591,7 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 			err := fmt.Errorf("bootstrap yaml: %s%s is required", prefix, key)
 			return "", cfgval.Check(err.Error(), err)
 		}
-		if strings.HasPrefix(v, "ENC[") {
+		if isSOPSEncryptedScalar(n) {
 			err := fmt.Errorf("bootstrap yaml: %s%s must be unencrypted", prefix, key)
 			return "", cfgval.Check(err.Error(), err)
 		}
@@ -619,7 +619,7 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 		// decrypted inline key after SOPS decryption.
 		if keyNode := findMappingValue(listenNode, "key"); keyNode != nil && keyNode.Kind == yaml.ScalarNode {
 			v := strings.TrimSpace(keyNode.Value)
-			if v != "" && !strings.HasPrefix(v, "ENC[") {
+			if v != "" && !isSOPSEncryptedScalar(keyNode) {
 				listenKey = v
 			}
 		}
@@ -683,11 +683,11 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 			return BootstrapStatusPage{}, cfgval.Check(err.Error(), err)
 		}
 		for _, item := range unlockNode.Content {
-			v := strings.TrimSpace(item.Value)
-			if strings.HasPrefix(v, "ENC[") {
+			if isSOPSEncryptedScalar(item) {
 				err := errors.New("bootstrap yaml: unlock must be unencrypted")
 				return BootstrapStatusPage{}, cfgval.Check(err.Error(), err)
 			}
+			v := strings.TrimSpace(item.Value)
 			if err := ValidatePrincipal(v); err != nil {
 				return BootstrapStatusPage{}, cfgval.Check("bootstrap yaml: unlock contains an invalid principal", fmt.Errorf("bootstrap yaml: unlock: %w", err))
 			}
@@ -765,7 +765,7 @@ func ParseBootstrapClientCACert(encryptedYAML []byte) (*x509.Certificate, error)
 	if rawPEM == "" {
 		return nil, cfgval.Check(missingMsg, fmt.Errorf("%w: %s", ErrBootstrapCACertMissing, missingMsg))
 	}
-	if strings.HasPrefix(rawPEM, "ENC[") {
+	if isSOPSEncryptedScalar(certNode) {
 		return nil, cfgval.Check(encryptedMsg, fmt.Errorf("%w: %s", ErrBootstrapCACertEncrypted, encryptedMsg))
 	}
 

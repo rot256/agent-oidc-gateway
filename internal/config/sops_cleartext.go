@@ -11,6 +11,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
+	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
 var (
@@ -83,6 +84,7 @@ const (
 	cleartextScalar                   // cleartext scalar at this exact path
 	cleartextFilePath                 // single-line file path only (inline PEM must be encrypted)
 	cleartextScalarList               // direct cleartext scalar elements of a sequence at this path
+	cleartextArmoredAge               // passphrase-encrypted armored age identity only
 )
 
 type cleartextAllowlistEntry struct {
@@ -104,17 +106,19 @@ type cleartextAllowlistEntry struct {
 //
 // Deliberate exclusions inside bootstrap sections:
 //   - idp.client_secret holds a credential and must be encrypted if set.
-//   - listen.key and status_page.key allow cleartext file paths only; inline
-//     private key PEMs must be SOPS-encrypted.
+//   - listen.cert, listen.key, status_page.cert, and status_page.key allow
+//     cleartext file paths only; inline PEM material must be SOPS-encrypted.
+//   - age_identity allows only a passphrase-encrypted armored age file
+//     ("-----BEGIN AGE ENCRYPTED FILE-----") containing no plaintext secret key.
 //   - agent_identity.* other than ca_cert (including ca_key, name_state_dir,
 //     namespace_id, max_identity_age, enroll_rate_limit) must be encrypted.
 var sopsCleartextAllowlist = []cleartextAllowlistEntry{
 	{path: []string{"instance"}, kind: cleartextScalar},
 	{path: []string{"listen", "addr"}, kind: cleartextScalar},
-	{path: []string{"listen", "cert"}, kind: cleartextScalar},
+	{path: []string{"listen", "cert"}, kind: cleartextFilePath},
 	{path: []string{"listen", "key"}, kind: cleartextFilePath},
 	{path: []string{"status_page", "addr"}, kind: cleartextScalar},
-	{path: []string{"status_page", "cert"}, kind: cleartextScalar},
+	{path: []string{"status_page", "cert"}, kind: cleartextFilePath},
 	{path: []string{"status_page", "key"}, kind: cleartextFilePath},
 	{path: []string{"status_page", "base_url"}, kind: cleartextScalar},
 	{path: []string{"status_page", "ui_client_id"}, kind: cleartextScalar},
@@ -125,7 +129,7 @@ var sopsCleartextAllowlist = []cleartextAllowlistEntry{
 	{path: []string{"idp", "username_claim"}, kind: cleartextScalar},
 	{path: []string{"idp", "username_claim_unique"}, kind: cleartextScalar},
 	{path: []string{"unlock"}, kind: cleartextScalarList},
-	{path: []string{"age_identity"}, kind: cleartextScalar},
+	{path: []string{"age_identity"}, kind: cleartextArmoredAge},
 	{path: []string{"agent_identity", "ca_cert"}, kind: cleartextScalar},
 }
 
@@ -158,7 +162,7 @@ func formatYAMLKeySegment(k string) string {
 	}
 	for i := 0; i < len(k); i++ {
 		c := k[i]
-		if c < 0x20 || c == 0x7f || c == ' ' || c == '\t' {
+		if c < 0x20 || c == 0x7f || c == ' ' || c == '\t' || c == '.' || c == '[' || c == ']' || c == '"' {
 			return strconv.Quote(k)
 		}
 	}
@@ -338,10 +342,23 @@ func isCleartextScalarAllowed(path []yamlPathSegment, node *yaml.Node) bool {
 	case cleartextScalar, cleartextScalarList:
 		return true
 	case cleartextFilePath:
-		return !looksLikeInlinePEM(node.Value)
+		return !tlsutil.IsInlinePEM(node.Value)
+	case cleartextArmoredAge:
+		return isCleartextArmoredAge(node)
 	default:
 		return false
 	}
+}
+
+func isCleartextArmoredAge(node *yaml.Node) bool {
+	if node.Kind != yaml.ScalarNode || node.Tag != "!!str" {
+		return false
+	}
+	v := strings.TrimSpace(node.Value)
+	if !strings.HasPrefix(v, "-----BEGIN AGE ENCRYPTED FILE-----") {
+		return false
+	}
+	return !strings.Contains(strings.ToUpper(v), "AGE-SECRET-KEY-")
 }
 
 func lookupCleartextAllowlist(path []yamlPathSegment) cleartextKind {
@@ -377,8 +394,4 @@ func lookupCleartextAllowlist(path []yamlPathSegment) cleartextKind {
 		}
 	}
 	return cleartextDisallowed
-}
-
-func looksLikeInlinePEM(s string) bool {
-	return strings.Contains(s, "-----BEGIN") || strings.ContainsAny(s, "\r\n")
 }

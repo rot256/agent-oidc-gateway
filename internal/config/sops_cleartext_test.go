@@ -294,7 +294,7 @@ func TestSOPSCleartextAllowlist_EdgeCases(t *testing.T) {
 		}
 	})
 
-	t.Run("inline PEM in cleartext listen.key and status_page.key rejected", func(t *testing.T) {
+	t.Run("inline PEM in cleartext listen and status_page cert and key rejected", func(t *testing.T) {
 		const secretMarker = "INLINE-TLS-KEY-MATERIAL-DO-NOT-LEAK"
 		inlinePEM := "|\n    -----BEGIN EC PRIVATE KEY-----\n    " + secretMarker + "\n    -----END EC PRIVATE KEY-----\n"
 
@@ -304,7 +304,9 @@ func TestSOPSCleartextAllowlist_EdgeCases(t *testing.T) {
 			newLine  string
 			wantPath string
 		}{
+			{"listen.cert", "  cert: /etc/gateway/tls/gateway.crt\n", "  cert: " + inlinePEM, "listen.cert"},
 			{"listen.key", "  key: /etc/gateway/tls/gateway.key\n", "  key: " + inlinePEM, "listen.key"},
+			{"status_page.cert", "  cert: /etc/gateway/tls/ui.crt\n", "  cert: " + inlinePEM, "status_page.cert"},
 			{"status_page.key", "  key: /etc/gateway/tls/ui.key\n", "  key: " + inlinePEM, "status_page.key"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -313,13 +315,91 @@ func TestSOPSCleartextAllowlist_EdgeCases(t *testing.T) {
 					t.Fatalf("placeholder %q not found", tc.oldLine)
 				}
 				enc := encryptWithMetadata(t, []byte(modified), k.recipient, baseMeta)
-				err := ValidateSOPSMetadata(enc, policy)
-				var ce *CleartextValueError
-				if !errors.Is(err, ErrCleartextValue) || !errors.As(err, &ce) || ce.Path != tc.wantPath {
-					t.Fatalf("got %v, want CleartextValueError{Path: %s}", err, tc.wantPath)
+				for _, caller := range []struct {
+					name string
+					err  error
+				}{
+					{"ValidateSOPSMetadata", ValidateSOPSMetadata(enc, policy)},
+					{"ParseBootstrapStatusPage", func() error { _, e := ParseBootstrapStatusPage(enc); return e }()},
+				} {
+					var ce *CleartextValueError
+					if !errors.Is(caller.err, ErrCleartextValue) || !errors.As(caller.err, &ce) || ce.Path != tc.wantPath {
+						t.Fatalf("%s got %v, want CleartextValueError{Path: %s}", caller.name, caller.err, tc.wantPath)
+					}
+					if strings.Contains(caller.err.Error(), secretMarker) || strings.Contains(caller.err.Error(), "BEGIN EC PRIVATE KEY") {
+						t.Fatalf("%s error leaked inline PEM: %v", caller.name, caller.err)
+					}
 				}
-				if strings.Contains(err.Error(), secretMarker) || strings.Contains(err.Error(), "BEGIN EC PRIVATE KEY") {
-					t.Fatalf("error leaked inline PEM: %v", err)
+			})
+		}
+	})
+
+	t.Run("age_identity requires armored age header and rejects plaintext secret keys", func(t *testing.T) {
+		const (
+			rawAgeKey   = "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ"
+			rawPQAgeKey = "AGE-SECRET-KEY-PQ-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ"
+			plainCanary = "ARBITRARY-AGE-IDENTITY-SECRET-CANARY"
+			armorHeader = "-----BEGIN AGE ENCRYPTED FILE-----"
+			armorFooter = "-----END AGE ENCRYPTED FILE-----"
+		)
+		cases := []struct {
+			name   string
+			val    string
+			canary string
+		}{
+			{
+				name:   "plaintext X25519 age secret key",
+				val:    rawAgeKey + "\n",
+				canary: rawAgeKey,
+			},
+			{
+				name:   "plaintext hybrid PQ age secret key",
+				val:    rawPQAgeKey + "\n",
+				canary: rawPQAgeKey,
+			},
+			{
+				name:   "armored header smuggling AGE-SECRET-KEY",
+				val:    "|\n  " + armorHeader + "\n  " + rawAgeKey + "\n  " + armorFooter + "\n",
+				canary: rawAgeKey,
+			},
+			{
+				name:   "arbitrary cleartext scalar without armor header",
+				val:    plainCanary + "\n",
+				canary: plainCanary,
+			},
+			{
+				name:   "non-string scalar",
+				val:    "12345\n",
+				canary: "12345",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				// Replace the armored age_identity block in basePlain with the bad value.
+				idx := strings.Index(string(basePlain), "\nage_identity:")
+				if idx < 0 {
+					t.Fatal("basePlain missing age_identity")
+				}
+				nextSection := strings.Index(string(basePlain)[idx+1:], "\n# Named sets")
+				if nextSection < 0 {
+					t.Fatal("basePlain missing section after age_identity")
+				}
+				modified := string(basePlain)[:idx] + "\nage_identity: " + tc.val + string(basePlain)[idx+1+nextSection:]
+				enc := encryptWithMetadata(t, []byte(modified), k.recipient, baseMeta)
+				for _, caller := range []struct {
+					name string
+					err  error
+				}{
+					{"ValidateSOPSMetadata", ValidateSOPSMetadata(enc, policy)},
+					{"ParseBootstrapStatusPage", func() error { _, e := ParseBootstrapStatusPage(enc); return e }()},
+				} {
+					var ce *CleartextValueError
+					if !errors.Is(caller.err, ErrCleartextValue) || !errors.As(caller.err, &ce) || ce.Path != "age_identity" {
+						t.Fatalf("%s got %v, want CleartextValueError{Path: age_identity}", caller.name, caller.err)
+					}
+					if strings.Contains(caller.err.Error(), tc.canary) {
+						t.Fatalf("%s leaked %q: %v", caller.name, tc.canary, caller.err)
+					}
 				}
 			})
 		}
@@ -345,7 +425,17 @@ func TestSOPSCleartextAllowlist_EdgeCases(t *testing.T) {
 			{
 				name:     "dot-in-key spoofing agent_identity.ca_cert",
 				yaml:     "\"agent_identity.ca_cert\": " + leaked + "\n",
-				wantPath: "agent_identity.ca_cert",
+				wantPath: `"agent_identity.ca_cert"`,
+			},
+			{
+				name:     "bracket-in-key spoofing unlock[0]",
+				yaml:     "\"unlock[0]\": " + leaked + "\n",
+				wantPath: `"unlock[0]"`,
+			},
+			{
+				name:     "nested keys containing dot and bracket are quoted",
+				yaml:     "secrets:\n  \"api.example.com\":\n    - \"token[0]\": " + leaked + "\n",
+				wantPath: `secrets."api.example.com"[0]."token[0]"`,
 			},
 			{
 				name:     "nested mapping inside unlock list",
