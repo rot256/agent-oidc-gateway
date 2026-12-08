@@ -16,8 +16,8 @@ gw request aws:assume=readonly --source-ip auto --wait
 gw request token:raw=deploy-key --max-redemptions 2 --wait
 ```
 
-Check gateway lock state, live grants, and pending or recent requests with
-`gw status`, and release grants or cancel pending requests with `gw release`:
+Check live grants and pending or recent requests with `gw status`, and release
+grants or cancel pending requests with `gw release`:
 
 ```sh
 gw status
@@ -27,10 +27,8 @@ gw release --grant <grant_id>
 gw release --all
 ```
 
-`gw status` prints `gateway: unlocked` as the first line of the summary when
-the gateway is ready. If the gateway is locked, `gw status` (with or without a
-`request_id`) prints `gateway: locked` and exits 1 until an operator unlocks
-it.
+While the gateway is locked, every `gw` command that contacts it fails with
+"the gateway is locked; an operator must unlock it before agents can use it".
 
 Use the exact GitHub owner and repository spelling. A request can set
 `--lifetime` (`default`, `never`, or a positive duration such as `30m` or `2d`

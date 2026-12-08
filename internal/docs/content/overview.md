@@ -16,7 +16,7 @@ gw release --all
 Run `gw docs <topic>` to read any topic below:
 
 - `enrollment` ([/gw/v1/docs/enrollment](/gw/v1/docs/enrollment)) — enroll a workspace identity with `gw init` (authenticated `gw` commands renew the leaf certificate automatically on demand up to the enrollment deadline).
-- `requests` ([/gw/v1/docs/requests](/gw/v1/docs/requests)) — check gateway lock state, inspect, request, wait on, and release access with `gw caps`, `gw request`, `gw status`, and `gw release`.
+- `requests` ([/gw/v1/docs/requests](/gw/v1/docs/requests)) — inspect, request, wait on, and release access with `gw caps`, `gw request`, `gw status`, and `gw release`.
 - `run` ([/gw/v1/docs/run](/gw/v1/docs/run)) — run programs with provider access, forwarding bearers, raw secrets, or tokenized secrets via `gw run`.
 - `github` ([/gw/v1/docs/github](/gw/v1/docs/github)) — run pull request, issue, repository, and workflow operations with `gw gh`.
 - `ssh` ([/gw/v1/docs/ssh](/gw/v1/docs/ssh)) — use `gw git` (including commit signing) and `gw ssh`.

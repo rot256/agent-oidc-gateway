@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
-	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -175,9 +174,8 @@ func printRequestUsage(w io.Writer) {
 func printStatusUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: gw status [<request_id>] [--wait]")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Show gateway lock state, live grants, and pending or recent requests for this")
-	fmt.Fprintln(w, "workspace identity, or inspect one request by ID. If the gateway is locked,")
-	fmt.Fprintln(w, "prints \"gateway: locked\" and exits 1.")
+	fmt.Fprintln(w, "Show live grants and pending or recent requests for this workspace identity,")
+	fmt.Fprintln(w, "or inspect one request by ID.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "With <request_id>, exits 0 when approved, 10 when pending, 11 when declined,")
 	fmt.Fprintln(w, "12 when expired, and 1 when canceled or on operational error. Without")
@@ -546,7 +544,8 @@ func runStatus(ctx context.Context, args []string, opts cliOptions) int {
 
 	sess, err := openControlSession(ctx, opts)
 	if err != nil {
-		return reportStatusError(ctx, opts, err)
+		printControlAPIError(opts.stderr, "gw status", err, false)
+		return exitError
 	}
 	defer sess.Close()
 
@@ -560,7 +559,8 @@ func runStatus(ctx context.Context, args []string, opts cliOptions) int {
 			view, err = sess.GetRequestStatus(ctx, reqID, 0)
 		}
 		if err != nil {
-			return reportStatusError(ctx, opts, err)
+			printControlAPIError(opts.stderr, "gw status", err, false)
+			return exitError
 		}
 		var outBuf bytes.Buffer
 		printRequestView(&outBuf, view, true)
@@ -573,7 +573,8 @@ func runStatus(ctx context.Context, args []string, opts cliOptions) int {
 	// No request_id supplied.
 	reqs, err := sess.ListAllRequests(ctx)
 	if err != nil {
-		return reportStatusError(ctx, opts, err)
+		printControlAPIError(opts.stderr, "gw status", err, false)
+		return exitError
 	}
 
 	if wait {
@@ -590,7 +591,8 @@ func runStatus(ctx context.Context, args []string, opts cliOptions) int {
 		if len(pendingIDs) == 1 {
 			view, waitErr := sess.WaitRequestStatus(ctx, pendingIDs[0], gwclient.MaxWaitPollSeconds)
 			if waitErr != nil {
-				return reportStatusError(ctx, opts, waitErr)
+				printControlAPIError(opts.stderr, "gw status", waitErr, false)
+				return exitError
 			}
 			var outBuf bytes.Buffer
 			printRequestView(&outBuf, view, true)
@@ -603,7 +605,8 @@ func runStatus(ctx context.Context, args []string, opts cliOptions) int {
 
 	caps, err := sess.GetCapabilities(ctx)
 	if err != nil {
-		return reportStatusError(ctx, opts, err)
+		printControlAPIError(opts.stderr, "gw status", err, false)
+		return exitError
 	}
 	var outBuf bytes.Buffer
 	printOverallStatus(&outBuf, caps, reqs)
@@ -611,24 +614,6 @@ func runStatus(ctx context.Context, args []string, opts cliOptions) int {
 		return exitError
 	}
 	return exitOK
-}
-
-func reportStatusError(ctx context.Context, opts cliOptions, err error) int {
-	if !errors.Is(err, context.Canceled) && ctx.Err() == nil {
-		locked := errors.Is(err, gwclient.ErrGatewayLocked)
-		if !locked {
-			if state, probeErr := gwclient.ProbeGatewayState(ctx, opts.getenv, opts.nowFn); probeErr == nil && state == gwclient.GatewayStateLocked {
-				locked = true
-			}
-		}
-		if locked {
-			_ = writeCheckedOutput(opts.stdout, opts.stderr, "gw status", []byte("gateway: locked\n"), "")
-			fmt.Fprintln(opts.stderr, "gw status: "+gwclient.ErrGatewayLocked.Error())
-			return exitError
-		}
-	}
-	printControlAPIError(opts.stderr, "gw status", err, false)
-	return exitError
 }
 
 func runRelease(ctx context.Context, args []string, opts cliOptions) int {

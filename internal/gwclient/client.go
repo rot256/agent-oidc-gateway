@@ -924,9 +924,8 @@ func probeGatewayState(ctx context.Context, endpoint EndpointConfig, nowFn func(
 }
 
 type lockedStateRoundTripper struct {
-	base     http.RoundTripper
-	endpoint EndpointConfig
-	nowFn    func() time.Time
+	base  http.RoundTripper
+	probe func(context.Context) (GatewayState, error)
 }
 
 func (rt *lockedStateRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -934,8 +933,13 @@ func (rt *lockedStateRoundTripper) RoundTrip(req *http.Request) (*http.Response,
 	if err == nil {
 		return resp, nil
 	}
-	if req.Context().Err() == nil && (isClientCertAlert(err) || isRetryableReset(err)) {
-		if state, probeErr := probeGatewayState(req.Context(), rt.endpoint, rt.nowFn); probeErr == nil && state == GatewayStateLocked {
+	// A client-certificate alert means the handshake was refused, so the
+	// request was never processed. A reset can arrive after the gateway
+	// processed a request, so only idempotent requests may be relabelled;
+	// a failed POST keeps its own error (e.g. a possibly spent redemption).
+	idempotent := req.Method == http.MethodGet || req.Method == http.MethodHead
+	if req.Context().Err() == nil && (isClientCertAlert(err) || (idempotent && isRetryableReset(err))) {
+		if state, probeErr := rt.probe(req.Context()); probeErr == nil && state == GatewayStateLocked {
 			return nil, &RemoteAPIError{
 				Status:          http.StatusServiceUnavailable,
 				Code:            "locked",
@@ -973,9 +977,10 @@ func newSessionMTLSClient(
 		return nil, err
 	}
 	client.Transport = &lockedStateRoundTripper{
-		base:     client.Transport,
-		endpoint: endpoint,
-		nowFn:    nowFn,
+		base: client.Transport,
+		probe: func(ctx context.Context) (GatewayState, error) {
+			return probeGatewayState(ctx, endpoint, nowFn)
+		},
 	}
 	return client, nil
 }

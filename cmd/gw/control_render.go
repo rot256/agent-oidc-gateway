@@ -168,7 +168,6 @@ func appendGrantTerms(parts []string, grant gwclient.RequestPairResult) []string
 }
 
 func printOverallStatus(w io.Writer, caps gwclient.CapabilitiesResponse, reqs []gwclient.RequestView) {
-	fmt.Fprintln(w, "gateway: unlocked")
 	fmt.Fprintf(w, "name: %s\n", gwclient.SanitizeDisplayText(caps.Name))
 	fmt.Fprintf(w, "client: %s\n", gwclient.SanitizeDisplayText(caps.Client))
 	fmt.Fprintf(w, "principal_id: %s\n", gwclient.SanitizeDisplayText(caps.PrincipalID))

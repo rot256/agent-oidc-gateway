@@ -167,7 +167,7 @@ func confirmLockedAPIError(ctx context.Context, client *http.Client, apiErr *Rem
 	if !ok {
 		return apiErr
 	}
-	if state, err := probeGatewayState(ctx, rt.endpoint, rt.nowFn); err == nil && state == GatewayStateLocked {
+	if state, err := rt.probe(ctx); err == nil && state == GatewayStateLocked {
 		apiErr.confirmedLocked = true
 	}
 	return apiErr
