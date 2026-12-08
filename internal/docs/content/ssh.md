@@ -44,10 +44,16 @@ gw git -C REPO push -u origin HEAD
   non-GitHub URLs via your SSH launcher) and fetch from the first URL as
   native Git does.
 - Gateway access errors are reported at connection time.
-- `gw git` appends command-level routing settings (visible to local commands
-  such as `git config --list --show-origin` and inherited by hooks) and uses
-  OpenSSH-style SSH arguments. Use plain `git` for non-OpenSSH SSH variants
-  such as `plink` or `simple`, or when inspecting unmodified Git configuration.
+- When `GW_DIR` is unset, `gw git` finds `.gw` starting from the current
+  directory rather than `<dir>` in `git -C <dir>`. Run `gw git` from inside the
+  enrolled workspace (or a parent directory that holds `.gw`) or set `GW_DIR`.
+- While `gw git` routing is active, GitHub remote URLs show the routed
+  `ssh://git@gw.invalid/` alias in commands such as `git remote -v` and
+  `git remote get-url` (and command-level routing settings appear in
+  `git config --list --show-origin` and hook environments). Read
+  `git config --get remote.<name>.url` or call the native `git` binary path
+  for the unexpanded URL, and use plain `git` for non-OpenSSH SSH variants
+  such as `plink` or `simple` or when inspecting unmodified Git configuration.
 
 ### Commit signing under `gw git`
 

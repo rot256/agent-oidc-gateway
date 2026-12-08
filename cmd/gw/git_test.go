@@ -1808,3 +1808,23 @@ func serveUpstreamBareGit(ctx context.Context, gitBin, barePath, wantRepoArg str
 		}
 	}
 }
+
+func TestGitHelpDocumentsDashCDiscoveryAndGWInvalidRemotes(t *testing.T) {
+	var out, errOut bytes.Buffer
+	code := run(t.Context(), []string{"help", "git"}, "", func(string) string { return "" }, &out, &errOut, time.Now)
+	if code != exitOK || errOut.Len() != 0 {
+		t.Fatalf("gw help git: code=%d err=%q", code, errOut.String())
+	}
+	helpText := out.String()
+	for _, want := range []string{
+		"git -C <dir>",
+		"current\ndirectory",
+		"ssh://git@gw.invalid/",
+		"git remote -v",
+		"git remote get-url",
+	} {
+		if !strings.Contains(helpText, want) {
+			t.Errorf("gw help git missing %q:\n%s", want, helpText)
+		}
+	}
+}
