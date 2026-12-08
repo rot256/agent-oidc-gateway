@@ -65,9 +65,6 @@ origin selects a single configured secret.
 
 ## HTTP API
 
-`GET /gw/v1/state` returns `{"state":"locked"}` or `{"state":"unlocked"}`
-without a client certificate or bearer token.
-
 `POST /gw/v1/requests` accepts a JSON batch:
 
 ```json

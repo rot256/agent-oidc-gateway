@@ -41,14 +41,14 @@ executable and caps wrapper nesting depth via `GW_WRAP_DEPTH`.
 ## HTTP API and version compatibility
 
 `gw` communicates with the gateway's agent HTTPS listener (`/gw/v1/*`); the
-owner UI runs on a separate listener. `GET /gw/v1/state` reports whether the
-gateway is locked or unlocked (`{"state":"locked"}` or `{"state":"unlocked"}`)
-without a client certificate or bearer token and is not subject to the `gw`
-version check. Only enrollment accepts a bootstrap token. All other routes,
-including `/gw/v1/docs/{topic}` and [capabilities](/gw/v1/capabilities),
-require the workspace's client certificate. The permission catalog in `gw caps`
-describes what can be requested; check enabled services (`gw --help` or
-`gw caps`) to see which provider integrations are configured on this gateway.
+owner UI runs on a separate listener. Only enrollment accepts a bootstrap token.
+All other routes, including `/gw/v1/docs/{topic}` and
+[capabilities](/gw/v1/capabilities), require the workspace's client certificate.
+While the gateway is locked, valid workspace certificates still complete the
+mTLS handshake and every route returns HTTP 503 `locked`. The permission
+catalog in `gw caps` describes what can be requested; check enabled services
+(`gw --help` or `gw caps`) to see which provider integrations are configured on
+this gateway.
 
 Use `gw --version` to check your installed version. Capabilities reports
 `gateway_version` and `min_gw_version`. If the gateway returns HTTP 426,
