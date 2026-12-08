@@ -370,11 +370,14 @@ aws:
       # external_id: REPLACE_ME_EXTERNAL_ID
       max_duration_seconds: 900
       allowed_regions: [us-east-1]
-      # Optional source-IP lock on vended credentials (strict globally routable public
-      # unicast CIDRs; replace these placeholder documentation ranges with real egress CIDRs).
+      # Source-IP binding on vended credentials is enabled by default via an
+      # agent-reported source_ip per aws:assume pair (set source_ip_from_agent: false
+      # explicitly to disable). Optionally set source_ips to strict globally routable
+      # public unicast CIDRs to bound what agents may claim (or enforce fixed CIDRs
+      # when source_ip_from_agent is false); replace these placeholder documentation
+      # ranges with real egress CIDRs.
       # source_ips: ["203.0.113.0/24", "2001:db8::/48"]
-      # Require a single agent-reported source_ip per aws:assume pair (bounded by source_ips if set).
-      # source_ip_from_agent: true
+      # source_ip_from_agent: false
       # Non-secret description of allowed actions and resource ARN patterns.
       description: >-
         Read-only: s3:GetObject on arn:aws:s3:::example-bucket/* (no listing, no writes, no other services).

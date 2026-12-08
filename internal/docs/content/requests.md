@@ -13,7 +13,7 @@ Request one or more `permission[=target]` pairs with `gw request`:
 gw request github:read=OWNER/REPO --lifetime 30m --refresh=false
 gw request github:write=OWNER/REPO github:pr=OWNER/REPO --reason "push fix and open PR" --wait
 gw request github:write=OWNER/REPO@BRANCH --reason "push fast-forward update to branch" --wait
-gw request aws:assume=readonly --source-ip auto --wait
+gw request aws:assume=readonly --wait
 gw request token:raw=deploy-key --max-redemptions 2 --wait
 ```
 
@@ -39,8 +39,10 @@ While the gateway is locked, every `gw` command that contacts it fails with
 Use the exact GitHub owner and repository spelling. A request can set
 `--lifetime` (`default`, `never`, or a positive duration such as `30m` or `2d`
 up to 365 days), `--refresh[=bool]` (finite grants refresh on admitted use
-unless set to `false`), `--source-ip <ip|auto>` (for AWS templates that accept
-an agent source IP), `--max-redemptions <n>` (for [raw grants](/gw/v1/docs/raw)),
+unless set to `false`), `--source-ip <ip|auto>` (AWS source IP binding;
+defaults to `auto` via `checkip.amazonaws.com` for bound templates, which is
+the default unless an operator sets `source_ip_from_agent: false`),
+`--max-redemptions <n>` (for [raw grants](/gw/v1/docs/raw)),
 and `--reason <text>` (at most 500 UTF-8 bytes for human review; never include
 credentials). For per-pair options in one batch, pass `--json <file|->`.
 

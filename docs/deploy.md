@@ -145,6 +145,12 @@ access:
 
 Repo names fold case (`acme/widgets`), while branch names match byte-exactly (case-sensitive) unless a `*` wildcard appears after `@` (`acme/widgets@*` matches non-agent branches and the requesting agent's own prefix on `acme/widgets`, and `acme/*@main` matches `main` on any `acme` repository). Branches under `agent/` outside the requesting agent's own `agent/<name>/` prefix are always rejected for `github:write`. Agents must request the exact branch (`gw request github:write=OWNER/REPO@BRANCH`); the approval page marks requests outside the agent prefix as Dangerous (and notes when the branch is the repository's default branch), and non-fast-forward updates, deletions, tags, and protected-path edits remain rejected.
 
+**AWS source-IP binding (default on).** Every AWS template binds vended STS credentials to an agent-reported `source_ip` by default unless the operator explicitly sets `source_ip_from_agent: false`. When upgrading existing configs:
+
+- Templates that omit `source_ip_from_agent` become agent-IP-bound. Configure `source_ips` as an operator ceiling if you want automatic (`access: none`) approval, require human approval, or set `source_ip_from_agent: false`.
+- Agents running `gw request` for a bound template automatically query `https://checkip.amazonaws.com/` (honoring `HTTPS_PROXY`, `NO_PROXY`, and `GW_PROXY_CA_FILE`). Ensure agents can reach `checkip.amazonaws.com` or pass `--source-ip <ip>` explicitly.
+- Templates whose `session_policy` or worst-case grant policy (including the source-IP deny statements) exceeds AWS STS's 2,048-character inline policy limit fail config load and reload with an error naming the template. Shorten the policy or set `source_ip_from_agent: false`.
+
 Keep the standalone `# gateway-bootstrap` comment immediately above each top-level bootstrap section (`instance`, `listen`, `status_page`, `idp`, `unlock`, and `age_identity`). The example SOPS rule leaves those fields readable while locked and encrypts the other settings.
 
 ```sh
@@ -209,6 +215,7 @@ journalctl -u gateway.service -f
 |---|---|---|---|
 | Agents | Gateway `listen.addr` | TCP `8443` (example; HTTPS, TLS 1.3) | Enrollment, grant control plane, GitHub/AWS/Cloudflare/Hetzner/secret APIs |
 | Agents | Gateway `ssh.addr` | TCP `2222` (example; SSH, ML-KEM-768; disabled when `ssh.addr` is empty) | Git transport (`git@`), SSH bastion exec (`<box>+<account>@`), and commit signing (`sign@`) |
+| Agents | `checkip.amazonaws.com` | TCP `443` (HTTPS, optional if `--source-ip <ip>` is passed) | Automatic public IPv4 lookup for default source-IP-bound AWS requests |
 | Approvers / Operators | Gateway `status_page.addr` | TCP `8444` (example; HTTPS, TLS 1.3) | Web UI (`/`, `/unlock`, `/approve/<id>`, `/log`) |
 | Approvers / Operators | IdP `idp.issuer` | TCP `443` (HTTPS) | Browser OIDC sign-in |
 | Gateway | IdP `idp.issuer` | TCP `443` (HTTPS) | OIDC discovery, JWKS, and code exchange |

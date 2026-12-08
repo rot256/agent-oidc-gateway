@@ -111,57 +111,81 @@ Releasing a grant stops future vending but does not recall credentials issued
 before the release.
 
 Each inline policy must fit within 2,048 characters, and AWS applies a
-separate packed-size limit. For templates using `source_ips` or
-`source_ip_from_agent`, template validation enforces the 2,048-character limit
-(counting Unicode characters) on both `session_policy` and the worst-case
-generated grant policy (including a max-length resource ARN and the source-IP
-lock) at startup and on config reload. Unlocked templates that exceed 2,048
-characters log a startup/reload warning instead of failing config load so
-existing deployments do not regress. Issuance and upstream failure events log
+separate packed-size limit. For every IP-locked template (which is the default
+because `source_ip_from_agent` defaults to `true`), template validation enforces
+the 2,048-character limit (counting Unicode characters) on both `session_policy`
+and the worst-case generated grant policy (including a max-length resource ARN
+and the source-IP lock) at startup and on config reload. Oversized policies fail
+load/reload with an error naming the template and the fix (shorten the policy or
+set `source_ip_from_agent: false`). Only templates that explicitly set
+`source_ip_from_agent: false` without `source_ips` log a startup/reload warning
+instead of failing config load. Issuance and upstream failure events log
 the session's `grant` ID, every member ID under `grants`, and the full
 `source_identity`. Successful issuance also logs the expiration.
 
 ## Source-IP locking
 
-Templates can restrict where vended STS credentials work using two optional
-fields:
+Templates restrict vended STS credentials by `aws:SourceIp` by default through
+two fields:
 
-- `source_ips`: a list of strict globally routable public unicast CIDR ranges
-  (IPv4 and/or IPv6, e.g. `["198.51.100.0/24"]` replaced with your real public
-  egress ranges). Entries are strictly parsed, canonicalised, and sorted
-  deterministically at load and reload; empty entries, bare IPs without a mask,
-  `/0`, non-zero host bits, IPv4-mapped IPv6 addresses, non-public ranges
+- `source_ip_from_agent` (defaults to `true`; set `source_ip_from_agent: false`
+  explicitly to disable): each requested `aws:assume` pair must include a single
+  globally routable public unicast IPv4 or IPv6 address in `source_ip` (no CIDR
+  ranges; non-public ranges are rejected). The HTTP API stays explicit and
+  rejects requests to a bound template without `source_ip` with error code
+  `source_ip_required`. When an agent uses `gw request` without `--source-ip`,
+  the CLI automatically queries `checkip.amazonaws.com` (honoring `HTTPS_PROXY`,
+  `NO_PROXY`, and `GW_PROXY_CA_FILE`), and `--source-ip <ip>` overrides it.
+  When `source_ips` is also configured on the template, `source_ips` acts as a
+  hard operator ceiling and any reported IP outside it is rejected. The locked
+  policy enforces the exact reported IP (`/32` or `/128`), not the wider
+  ceiling. The reported IP is shown to authorized approvers on the approval
+  page (`Agent-reported IP <addr> (unverified)`), hashed into the approval-terms
+  digest, and stored with the grant. Changing the IP requires a new request.
+- `source_ips` (optional): a list of strict globally routable public unicast
+  CIDR ranges (IPv4 and/or IPv6, e.g. `["198.51.100.0/24"]` replaced with your
+  real public egress ranges). Entries are strictly parsed, canonicalised, and
+  sorted deterministically at load and reload; empty entries, bare IPs without a
+  mask, `/0`, non-zero host bits, IPv4-mapped IPv6 addresses, non-public ranges
   (private, loopback, link-local, ULA, multicast, unspecified, CGNAT,
   documentation, and benchmarking), and duplicates (after canonicalisation) are
   rejected. The gateway never widens CIDRs and never reads HTTP forwarding
   headers (`X-Forwarded-For`, `Forwarded`, etc.). Fixed CIDRs are displayed to
   authorized approvers on the approval page and bound into the approval-terms
-  digest; viewers who cannot approve a row see only a bare `ip-locked` badge
+  digest; viewers who cannot approve a row see only a general IP-restricted note
   with no addresses and no approval-terms digest.
-- `source_ip_from_agent: true`: each requested `aws:assume` pair must
-  include a single globally routable public unicast IPv4 or IPv6 address in
-  `source_ip` (no CIDR ranges; non-public ranges are rejected).
-  When `source_ips` is also configured on the template, `source_ips` acts as a
-  hard operator ceiling and any reported IP outside it is rejected. The locked
-  policy enforces the exact reported IP (`/32` or `/128`), not the wider
-  ceiling. The reported IP is shown to authorized approvers on the approval
-  page (`ip <addr> (agent-reported)`), hashed into the approval-terms digest,
-  and stored with the grant. Changing the IP requires a new request.
-- For a `source_ip_from_agent: true` template **without** an operator
-  `source_ips` ceiling, the ceiling-less automatic (`access: none`) policy path
-  is excluded per matching policy path: it never auto-approves requests, never
-  satisfies approval eligibility or pending-request viability on reload, and
-  never keeps grants alive during reload or periodic policy
+- For a bound template (`source_ip_from_agent: true`, the default) **without**
+  an operator `source_ips` ceiling, the ceiling-less automatic (`access: none`)
+  policy path is excluded per matching policy path: it never auto-approves
+  requests, never satisfies approval eligibility or pending-request viability on
+  reload, and never keeps grants alive during reload or periodic policy
   revalidation. Already-covered pairs and unrelated pairs in a request are
   unaffected, separate human paths still authorize their named reviewers, and
   an affected pair with no human approver is rejected rather than letting an
   agent pick its own lock unseen. Either configure `source_ips` as an operator
-  ceiling or require human approval.
+  ceiling, require human approval, or set `source_ip_from_agent: false`.
+
+### Upgrading existing templates
+
+Because `source_ip_from_agent` is now enabled by default:
+
+- Existing templates that omit `source_ip_from_agent` become agent-IP-bound.
+  Templates with `access: none` and no `source_ips` ceiling require either an
+  operator `source_ips` ceiling, human approval, or `source_ip_from_agent: false`.
+- Agents running `gw request` need HTTPS reachability to `checkip.amazonaws.com`
+  (directly or through `HTTPS_PROXY`) or must pass `--source-ip <ip>` explicitly.
+  Direct HTTP API callers (`POST /gw/v1/requests`, `POST /gw/v1/aws/credentials`,
+  and `gw request --json`) must include `source_ip` or receive
+  `source_ip_required`.
+- Templates whose `session_policy` or worst-case grant policy (including the IP
+  deny statements) exceeds 2,048 characters fail config load/reload with an
+  error naming the template; shorten the policy or set
+  `source_ip_from_agent: false`.
 
 Changing `source_ips` (other than purely reordering the same canonical CIDR
-set) or `source_ip_from_agent` on a template counts as a template change on
-reload. It revokes grants for the changed template and expires pending requests
-that include it.
+set) or toggling `source_ip_from_agent` between enabled and disabled on a
+template counts as a template change on reload. It revokes grants for the
+changed template and expires pending requests that include it.
 
 ### Policy semantics and VPC endpoints
 
@@ -197,9 +221,10 @@ Why both statements and these exact operators:
   credentials can call AWS APIs that require IAM authorization. It is not a
   revocation mechanism, and it does not stop `sts:GetCallerIdentity` (which
   requires no IAM permissions).
-- **Agent-reported IPs (`source_ip_from_agent: true`):** Because the IP is
-  reported by the agent, this mode protects against credentials leaking from an
-  honest agent's machine (for example via logs, crash dumps, or child
+- **Agent-reported IPs (`source_ip_from_agent: true`, the default):** Because
+  the IP is reported by the agent (based on the address AWS sees rather than the
+  peer IP the gateway sees), this mode protects against credentials leaking from
+  an honest agent's machine (for example via logs, crash dumps, or child
   processes), **not** against a malicious or compromised agent, which could
   report an attacker's IP. That is no worse than an unlocked template, the
   approver sees the exact reported IP on the approval page (and binds it in the

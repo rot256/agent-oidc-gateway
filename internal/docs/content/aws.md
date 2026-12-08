@@ -29,18 +29,23 @@ policy exceeds STS's 2,048-character or packed size limit, the gateway lists
 targets and IPs you can select with `GW_AWS_TARGET` (and `GW_AWS_SOURCE_IP`).
 Run `gw caps` for the full list of configured `aws_templates` and `live_grants`.
 
-When a template has `source_ip_from_agent` enabled, pass `--source-ip <ip>` or
-`--source-ip auto` on `gw request`:
+By default, AWS templates bind vended credentials to an agent-reported source IP
+unless the operator explicitly disables it (`source_ip_from_agent=false` in
+`gw caps`). When `--source-ip` is omitted on `gw request` for a bound template,
+`gw` automatically looks up the public IPv4 address seen by
+`checkip.amazonaws.com` (the same as `--source-ip auto`), honoring `HTTPS_PROXY`
+(`http://` or `https://`), `NO_PROXY`, and `GW_PROXY_CA_FILE`, and requires a
+public IPv4 response. Pass `--source-ip <ip>` to override when AWS traffic takes
+a different route, uses IPv6, or cannot reach `checkip.amazonaws.com`:
 
 ```sh
-gw request aws:assume=readonly --source-ip auto --wait
+gw request aws:assume=readonly --wait
+gw request aws:assume=readonly --source-ip 203.0.113.10 --wait
 ```
 
-`--source-ip auto` looks up the public IPv4 address seen by
-`checkip.amazonaws.com`, honoring `HTTPS_PROXY` (`http://` or `https://`),
-`NO_PROXY`, and `GW_PROXY_CA_FILE`, and requires a public IPv4 response. If
-AWS traffic takes a different route, or connects over IPv6, supply the
-source IP explicitly.
+The HTTP API (`POST /gw/v1/requests`, `POST /gw/v1/aws/credentials`, and
+`gw request --json`) does not perform an automatic lookup and rejects requests
+to a bound template without `source_ip` using error code `source_ip_required`.
 
 `gw run PROG [ARGS...]` always strips ambient AWS credentials and overrides
 shared AWS credential files (`AWS_SHARED_CREDENTIALS_FILE`,
@@ -91,19 +96,21 @@ arguments or logs.
 ## HTTP API
 
 Inspect `aws_templates` and `live_grants` via `GET /gw/v1/capabilities` and
-request access via `POST /gw/v1/requests`:
+request access via `POST /gw/v1/requests` (include `"source_ip"` whenever the
+template has `"source_ip_from_agent": true`, which is the default):
 
 ```json
-{"pairs":[{"permission":"aws:assume","target":"read@arn:aws:s3:::example-bucket/object"}]}
+{"pairs":[{"permission":"aws:assume","target":"read@arn:aws:s3:::example-bucket/object","source_ip":"198.51.100.10"}]}
 ```
 
 With live grants, send `{}` to `POST /gw/v1/aws/credentials` using your
 workspace's client certificate to combine compatible grants (HTTP 409 lists
 candidate targets when explicit selection is required), or send an exact target
-(plus `"source_ip"` when bound):
+(plus `"source_ip"` when the template has `"source_ip_from_agent": true`;
+omitting it returns HTTP 400 with code `source_ip_required`):
 
 ```json
-{"target":"read@arn:aws:s3:::example-bucket/object"}
+{"target":"read@arn:aws:s3:::example-bucket/object","source_ip":"198.51.100.10"}
 ```
 
 The response contains `AccessKeyId`, `SecretAccessKey`, `Token`, and
