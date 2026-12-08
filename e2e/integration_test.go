@@ -257,7 +257,9 @@ func TestIntegration(t *testing.T) {
 	bootstrap := f.agent(t, nil)
 	check := enroll.CheckRequest{Origin: f.agentOrigin}
 	f.expect(t, bootstrap, enroll.RouteEnrollCheck, token, check, http.StatusServiceUnavailable, nil)
-	f.expect(t, bootstrap, enroll.RouteRenew, "", enroll.RenewRequest{}, http.StatusServiceUnavailable, nil)
+	// Renewal needs a client certificate; without one the locked gateway
+	// answers 401, and 503 locked only to authenticated agents.
+	f.expect(t, bootstrap, enroll.RouteRenew, "", enroll.RenewRequest{}, http.StatusUnauthorized, nil)
 
 	ui := pki.httpClient(t, "localhost")
 	ui.Jar, _ = cookiejar.New(nil)
