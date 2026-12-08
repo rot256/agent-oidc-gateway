@@ -66,8 +66,7 @@ func newAWSTestEnv(t *testing.T, templates map[string]aws.Template, target strin
 			action, key, clock().Add(time.Duration(d)*time.Second).Format(time.RFC3339), e.scope.Load())
 	}))
 	t.Cleanup(fake.Close)
-	t.Setenv("AWS_ENDPOINT_URL_STS", fake.URL)
-	cfg := aws.Config{Region: "us-east-1", AccessKeyID: "gw-key", SecretAccessKey: "gw-secret", Templates: templates}
+	cfg := aws.Config{Region: "us-east-1", STSEndpointURL: fake.URL, AccessKeyID: "gw-key", SecretAccessKey: "gw-secret", Templates: templates}
 	e.lease = aws.NewLease(aws.Target{Template: target}, "")
 	e.vendor = aws.NewVendor(cfg, auditlog.New(e.audit, 100), clock)
 	return e

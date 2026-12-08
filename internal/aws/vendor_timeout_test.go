@@ -34,9 +34,8 @@ func TestAWSVendTimeoutBackoffAndCancellation(t *testing.T) {
 				<-r.Context().Done()
 				return false
 			})
-			t.Setenv("AWS_ENDPOINT_URL_STS", server.URL)
 			var audit bytes.Buffer
-			v := NewVendor(Config{Region: "us-east-1", AccessKeyID: "test-issuer", SecretAccessKey: "test-secret",
+			v := NewVendor(Config{Region: "us-east-1", STSEndpointURL: server.URL, AccessKeyID: "test-issuer", SecretAccessKey: "test-secret",
 				Templates: map[string]Template{"test": {RoleARN: "arn:aws:iam::123456789012:role/test", SessionPolicy: "{}"}},
 			}, auditlog.New(&audit, 50), clock)
 			v.attemptTimeout = time.Second

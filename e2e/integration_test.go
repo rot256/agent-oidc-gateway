@@ -44,6 +44,7 @@ const lifecyclePassphrase = "e2e-sym-enrollment-passphrase"
 type lifecycle struct {
 	pki                   *e2ePKI
 	uiOrigin, agentOrigin string
+	stsOrigin             string
 }
 
 func newLifecycle(t *testing.T, pki *e2ePKI) lifecycle {
@@ -59,6 +60,10 @@ func (f lifecycle) yaml(issuer, clientID, groupsScope, acl, unlock string, ca *c
 	extra := ""
 	if cutoff != "" {
 		extra = fmt.Sprintf("    identities_not_before: %q\n", cutoff)
+	}
+	stsLine := ""
+	if f.stsOrigin != "" {
+		stsLine = fmt.Sprintf("  sts_endpoint_url: %q\n", f.stsOrigin)
 	}
 	return fmt.Sprintf(`instance: enroll-e2e
 listen: {addr: %q, cert: %q, key: %q}
@@ -83,7 +88,7 @@ credential_groups:
   fixture-raw: ["token:raw raw-fixture"]
 aws:
   region: us-east-1
-  access_key_id: integration-sts-key
+%s  access_key_id: integration-sts-key
   secret_access_key: integration-sts-secret
   templates:
     fixture:
@@ -114,7 +119,7 @@ clients:
     token_hash: %q
 %s`, strings.TrimPrefix(f.agentOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn,
 		strings.TrimPrefix(f.uiOrigin, "https://"), f.pki.leafCertFn, f.pki.leafKeyFn, f.uiOrigin, f.agentOrigin,
-		issuer, clientID, groupsScope, acl, acl, acl, acl, config.HashClientToken(bearer), extra) + unlock + enrolled.YAML(ca)
+		issuer, clientID, groupsScope, stsLine, acl, acl, acl, acl, config.HashClientToken(bearer), extra) + unlock + enrolled.YAML(ca)
 }
 
 func (f lifecycle) wait(t *testing.T) {
@@ -202,8 +207,9 @@ func (f lifecycle) enroll(t *testing.T, bootstrap *http.Client, bearer string) (
 }
 
 func TestIntegration(t *testing.T) {
+	pki := newE2EPKI(t, t.TempDir())
 	stsCalls := make(chan stsfake.Call, 16)
-	sts := stsfake.NewServer(t, time.Now, func(_ *http.Request, call stsfake.Call) bool {
+	sts := stsfake.NewTLSServer(t, pki.leafCert, time.Now, func(_ *http.Request, call stsfake.Call) bool {
 		select {
 		case stsCalls <- call:
 			return true
@@ -212,9 +218,8 @@ func TestIntegration(t *testing.T) {
 			return false
 		}
 	})
-	t.Setenv("AWS_ENDPOINT_URL_STS", sts.URL)
-	pki := newE2EPKI(t, t.TempDir())
 	f := newLifecycle(t, pki)
+	f.stsOrigin = sts.URL
 	issuer := integrationIssuer(t, pki)
 	bin := buildGatewayBinary(t, "-race")
 	ca := enrolled.Namespace(t, time.Now())

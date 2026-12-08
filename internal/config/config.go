@@ -366,6 +366,7 @@ func (c *Config) CredentialSummaries() []cfgval.CredentialSummary {
 	}
 	out = append(out, githubpolicy.CredentialSummaries(c.GitHub, c.LoadedAt)...)
 	out = append(out, sshpolicy.CredentialSummaries(c.Signing, c.SSH, c.Boxes, c.LoadedAt)...)
+	out = append(out, aws.CredentialSummaries(c.AWS, c.LoadedAt)...)
 	out = append(out, cloudflare.CredentialSummaries(c.Cloudflare, c.LoadedAt)...)
 	out = append(out, secretpolicy.CredentialSummaries(c.Secrets, c.LoadedAt)...)
 	out = append(out, hetznerpolicy.CredentialSummaries(c.Hetzner, c.LoadedAt)...)

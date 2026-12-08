@@ -68,7 +68,6 @@ func newAuditedAWSFixture(t *testing.T, before func(*http.Request, stsfake.Call)
 		f.mu.Unlock()
 		return before == nil || before(r, call)
 	})
-	t.Setenv("AWS_ENDPOINT_URL_STS", sts.URL)
 	cfg := enrolled.Config(t, concConfig(t), f.now())
 	cfg.AgentIdentity.CertLifetime = config.Duration(48 * time.Hour)
 	cfg.CredentialGroups["aws-auto"] = []string{"aws:assume " + awsFixed, "aws:assume " + awsBound, "aws:assume " + awsOtherRole, "aws:assume " + awsSameRole}
@@ -78,7 +77,7 @@ func newAuditedAWSFixture(t *testing.T, before func(*http.Request, stsfake.Call)
 		SourceIPs: []string{"93.184.216.0/24", "2606:2800:220::/48"}, AllowedRegions: []string{"us-east-1"},
 	}
 	cfg.AWS = aws.Config{
-		Region: "us-east-1", AccessKeyID: "fixture-issuer-key", SecretAccessKey: "fixture-issuer-secret",
+		Region: "us-east-1", STSEndpointURL: sts.URL, AccessKeyID: "fixture-issuer-key", SecretAccessKey: "fixture-issuer-secret",
 		Templates: map[string]aws.Template{awsFixed: template},
 	}
 	other := template
@@ -422,7 +421,11 @@ func TestAgentAWSVendUnionPackedPolicyLimit(t *testing.T) {
 		_, _ = io.WriteString(w, `<ErrorResponse><Error><Code>PackedPolicyTooLarge</Code><Message>private STS error</Message></Error></ErrorResponse>`)
 	}))
 	defer sts.Close()
-	t.Setenv("AWS_ENDPOINT_URL_STS", sts.URL)
+	f.m.core.mu.Lock()
+	cfg := f.m.core.cfg.AWS
+	cfg.STSEndpointURL = sts.URL
+	f.m.core.awsVendor = aws.NewVendor(cfg, f.m.core.log, f.now)
+	f.m.core.mu.Unlock()
 	a := f.grant(t, f.peer, awsFixed+"@"+awsResource, "", "5m")
 	b := f.grant(t, f.peer, awsFixed+"@"+awsResource+"-second", "", "5m")
 	for i := range 2 {

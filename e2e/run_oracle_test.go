@@ -62,12 +62,11 @@ func TestRunProviderOracle(t *testing.T) {
 		}
 		return true
 	})
-	t.Setenv("AWS_ENDPOINT_URL_STS", vendor.URL)
 	f := newHCloudOracleGateway(t, func(cfg *config.Config) {
 		cfg.CredentialGroups["aws"] = []string{"aws:assume fixture"}
 		cfg.Access["aws"] = &config.AccessEntry{None: true}
 		cfg.AWS = aws.Config{
-			Region: "us-east-1", AccessKeyID: "gateway-issuer", SecretAccessKey: "gateway-issuer-secret",
+			Region: "us-east-1", STSEndpointURL: vendor.URL, AccessKeyID: "gateway-issuer", SecretAccessKey: "gateway-issuer-secret",
 			Templates: map[string]aws.Template{"fixture": {
 				RoleARN:       "arn:aws:iam::" + runOracleAccount + ":role/fixture",
 				SessionPolicy: `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["sts:GetCallerIdentity","sts:GetScopedCredentials","s3:GetObject","s3:ListBucket"],"Resource":"*"}]}`,

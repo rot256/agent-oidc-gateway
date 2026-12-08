@@ -77,9 +77,8 @@ func TestUnionReportsSTSPackedPolicyLimitAfterCachedExpiry(t *testing.T) {
 		_, _ = w.Write([]byte(`<ErrorResponse><Error><Code>PackedPolicyTooLarge</Code><Message>private STS error</Message></Error></ErrorResponse>`))
 	}))
 	defer sts.Close()
-	t.Setenv("AWS_ENDPOINT_URL_STS", sts.URL)
 	cfg, members := unionFixture()
-	cfg.Region, cfg.AccessKeyID, cfg.SecretAccessKey = "us-east-1", "test-issuer", "test-secret"
+	cfg.Region, cfg.STSEndpointURL, cfg.AccessKeyID, cfg.SecretAccessKey = "us-east-1", sts.URL, "test-issuer", "test-secret"
 	now := time.Now().UTC().Truncate(time.Second)
 	vendor := NewVendor(cfg, nil, func() time.Time { return now })
 	lease, err := vendor.NewUnionLease(members, unionTestIDs)

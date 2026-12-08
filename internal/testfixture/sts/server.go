@@ -2,6 +2,7 @@
 package sts
 
 import (
+	"crypto/tls"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -42,6 +43,23 @@ func VendCredentials(vend int, stage string) Credentials {
 // vend a credential. beforeResponse may return false to stop an in-flight call.
 func NewServer(t *testing.T, clock func() time.Time, beforeResponse func(*http.Request, Call) bool) *httptest.Server {
 	t.Helper()
+	server := httptest.NewServer(newHandler(t, clock, beforeResponse))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// NewTLSServer starts an HTTPS STS fixture using cert.
+func NewTLSServer(t *testing.T, cert tls.Certificate, clock func() time.Time, beforeResponse func(*http.Request, Call) bool) *httptest.Server {
+	t.Helper()
+	server := httptest.NewUnstartedServer(newHandler(t, clock, beforeResponse))
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	return server
+}
+
+func newHandler(t *testing.T, clock func() time.Time, beforeResponse func(*http.Request, Call) bool) http.Handler {
+	t.Helper()
 	type session struct {
 		vend       int
 		creds      Credentials
@@ -51,7 +69,7 @@ func NewServer(t *testing.T, clock func() time.Time, beforeResponse func(*http.R
 	var mu sync.Mutex
 	var vends int
 	inputs := make(map[string]session)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
 			t.Error("parse STS request:", err)
 			http.Error(w, "bad request", http.StatusBadRequest)
@@ -112,7 +130,5 @@ func NewServer(t *testing.T, clock func() time.Time, beforeResponse func(*http.R
 		w.Header().Set("Content-Type", "text/xml")
 		fmt.Fprintf(w, `<%[1]sResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><%[1]sResult><Credentials><AccessKeyId>%s</AccessKeyId><SecretAccessKey>%s</SecretAccessKey><SessionToken>%s</SessionToken><Expiration>%s</Expiration></Credentials><SessionTokenUtilization>5</SessionTokenUtilization></%[1]sResult></%[1]sResponse>`,
 			action, creds.AccessKeyID, creds.SecretAccessKey, creds.SessionToken, expiration.Format(time.RFC3339))
-	}))
-	t.Cleanup(server.Close)
-	return server
+	})
 }

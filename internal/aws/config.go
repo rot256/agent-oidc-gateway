@@ -32,6 +32,7 @@ func IsPermission(p string) bool {
 
 type Config struct {
 	Region          string              `yaml:"region,omitempty"`
+	STSEndpointURL  string              `yaml:"sts_endpoint_url,omitempty"`
 	AccessKeyID     string              `yaml:"access_key_id,omitempty"`
 	SecretAccessKey string              `yaml:"secret_access_key,omitempty"`
 	Templates       map[string]Template `yaml:"templates,omitempty"`
@@ -59,6 +60,11 @@ var roleARN = regexp.MustCompile(`^arn:[a-z0-9-]+:iam::[0-9]{12}:role/[A-Za-z0-9
 // source_ip_from_agent so existing unlocked configs keep loading; NewVendor
 // logs a warning for oversized unlocked templates.
 func (c Config) Validate() error {
+	if strings.TrimSpace(c.STSEndpointURL) != "" {
+		if err := cfgval.ValidateHTTPSOrigin("aws.sts_endpoint_url", c.STSEndpointURL); err != nil {
+			return err
+		}
+	}
 	if (c.AccessKeyID == "") != (c.SecretAccessKey == "") {
 		return cfgval.Check("aws.access_key_id and aws.secret_access_key must be configured together", fmt.Errorf("aws: set both access_key_id and secret_access_key or leave both unset"))
 	}
@@ -350,4 +356,16 @@ func (c Config) DescribeTemplates() []TemplateDescription {
 		})
 	}
 	return out
+}
+
+// CredentialSummaries returns the status page credential row for AWS STS
+// configuration when static keys or role templates are configured.
+func CredentialSummaries(c Config, loadedAt time.Time) []cfgval.CredentialSummary {
+	if strings.TrimSpace(c.AccessKeyID) != "" {
+		return []cfgval.CredentialSummary{{Name: "aws_access_key", Type: "aws-access-key", LoadedAt: loadedAt}}
+	}
+	if len(c.Templates) > 0 {
+		return []cfgval.CredentialSummary{{Name: "aws_sts", Type: "aws-credential-chain", LoadedAt: loadedAt}}
+	}
+	return nil
 }

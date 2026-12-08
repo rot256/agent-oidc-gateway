@@ -1194,3 +1194,31 @@ func TestDenyGitHubDirDefault(t *testing.T) {
 		})
 	}
 }
+
+func TestConfigCredentialSummariesIncludesAWS(t *testing.T) {
+	ghKey, _ := testSSHPrivateKeyPEM(t)
+	signKey, _ := testSSHPrivateKeyPEM(t)
+	raw := append(sampleConfigYAML(t, ghKey, signKey), []byte(`aws:
+  region: us-east-1
+  access_key_id: AKIAEXAMPLE
+  secret_access_key: test-secret
+  templates:
+    read:
+      role_arn: arn:aws:iam::123456789012:role/read
+      session_policy: '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}'
+`)...)
+	cfg, err := ParseStrict(raw)
+	if err != nil {
+		t.Fatalf("ParseStrict: %v", err)
+	}
+	found := false
+	for _, s := range cfg.CredentialSummaries() {
+		if s.Name == "aws_access_key" && s.Type == "aws-access-key" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("CredentialSummaries() missing aws_access_key: %+v", cfg.CredentialSummaries())
+	}
+}

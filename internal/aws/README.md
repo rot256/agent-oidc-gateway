@@ -32,7 +32,14 @@ duration in seconds, and a public description.
 1. Give the gateway a principal that can call `sts:AssumeRole` and
    `sts:SetSourceIdentity` on the configured role ARNs. Set `aws.access_key_id`
    and `aws.secret_access_key` in the SOPS-encrypted config for an assume-only
-   IAM user, or leave both unset for the standard AWS credential chain.
+   IAM user (ignoring ambient host AWS environment variables and `~/.aws`
+   files), or leave both unset to resolve the gateway's own base credentials
+   from the standard AWS SDK default credential chain (environment variables,
+   shared config/credentials files, web identity / IRSA, ECS container
+   credentials, and EC2 IMDS). In both modes, outbound STS calls use the
+   gateway's hardened TLS transport (`Proxy: nil`, redirects disabled) and
+   ignore ambient `AWS_ENDPOINT_URL*` or profile `endpoint_url` overrides; set
+   `aws.sts_endpoint_url` explicitly for a custom HTTPS STS endpoint.
    An assumed gateway identity must allow the gateway to set a fresh source
    identity for each grant or combined set of grants. AWS preserves an
    existing source identity across role chaining.
