@@ -197,13 +197,12 @@ func TestInterruptedFirstInitLockOnlyDirRecovers(t *testing.T) {
 	}
 	defer ws.Close()
 
-	// Format marker and .gitignore must now be present.
+	// Format marker must now be present, and no .gitignore is written.
 	if err := ws.verifyFormatMarker(); err != nil {
 		t.Fatalf("recovered workspace missing valid format marker: %v", err)
 	}
-	gi, err := os.ReadFile(filepath.Join(gwDir, workspaceGitignore))
-	if err != nil || string(gi) != workspaceIgnoreRules {
-		t.Fatalf("recovered workspace .gitignore = (%q, %v), want %q", gi, err, workspaceIgnoreRules)
+	if _, err := os.Lstat(filepath.Join(gwDir, ".gitignore")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("recovered workspace unexpectedly created .gitignore: err=%v", err)
 	}
 }
 
@@ -214,22 +213,20 @@ func TestPreCreatedDirRecoversFromInterruptedInitTempFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Simulate an interrupted in-place init on a pre-created GW_DIR after syncing
-	// .tmp.format.<16hex> and .tmp..gitignore.<16hex> before renaming them.
+	// .tmp.format.<16hex> before renaming it, with a legacy .gitignore present.
 	if err := os.WriteFile(filepath.Join(preCreated, lockFilename), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(preCreated, workspaceGitignore), []byte(workspaceIgnoreRules), 0o600); err != nil {
+	legacyGI := "# custom legacy gitignore\n"
+	legacyGIPath := filepath.Join(preCreated, ".gitignore")
+	if err := os.WriteFile(legacyGIPath, []byte(legacyGI), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Mkdir(filepath.Join(preCreated, gensDirName), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	tmpFmt := filepath.Join(preCreated, ".tmp.format.0123456789abcdef")
-	tmpGI := filepath.Join(preCreated, ".tmp..gitignore.fedcba9876543210")
 	if err := os.WriteFile(tmpFmt, []byte(formatMarker), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(tmpGI, []byte(workspaceIgnoreRules), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -237,17 +234,44 @@ func TestPreCreatedDirRecoversFromInterruptedInitTempFiles(t *testing.T) {
 		EnvDir: preCreated,
 	}))
 	if err != nil {
-		t.Fatalf("ResolveForInit failed to recover pre-created dir with init temps: %v", err)
+		t.Fatalf("ResolveForInit failed to recover pre-created dir with init temp and legacy .gitignore: %v", err)
 	}
 	defer ws.Close()
 
 	if err := ws.verifyFormatMarker(); err != nil {
 		t.Fatalf("recovered pre-created workspace missing valid format marker: %v", err)
 	}
-	for _, p := range []string{tmpFmt, tmpGI} {
-		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("abandoned init temp %s was not cleaned up: %v", p, err)
-		}
+	if _, err := os.Stat(tmpFmt); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("abandoned init temp %s was not cleaned up: %v", tmpFmt, err)
+	}
+	// Existing .gitignore must be left untouched (contents and permissions preserved).
+	gotGI, err := os.ReadFile(legacyGIPath)
+	if err != nil || string(gotGI) != legacyGI {
+		t.Fatalf("legacy .gitignore was altered: got (%q, %v), want %q", gotGI, err, legacyGI)
+	}
+	infoGI, err := os.Lstat(legacyGIPath)
+	if err != nil || infoGI.Mode().Perm() != 0o644 {
+		t.Fatalf("legacy .gitignore mode = (%04o, %v), want 0644", infoGI.Mode().Perm(), err)
+	}
+
+	// Re-opening and re-running ResolveForInit on the initialized workspace also
+	// leaves the existing .gitignore untouched.
+	wsAgain, err := ResolveForInit(context.Background(), "", makeMapGetenv(map[string]string{
+		EnvDir: preCreated,
+	}))
+	if err != nil {
+		t.Fatalf("second ResolveForInit with legacy .gitignore: %v", err)
+	}
+	_ = wsAgain.Close()
+	wsDisc, err := DiscoverExisting(context.Background(), "", makeMapGetenv(map[string]string{
+		EnvDir: preCreated,
+	}))
+	if err != nil {
+		t.Fatalf("DiscoverExisting with legacy .gitignore: %v", err)
+	}
+	_ = wsDisc.Close()
+	if gotGI, err := os.ReadFile(legacyGIPath); err != nil || string(gotGI) != legacyGI {
+		t.Fatalf("legacy .gitignore changed after re-open: got (%q, %v), want %q", gotGI, err, legacyGI)
 	}
 
 	// Unrelated temp files without a recognized format marker must still be refused untouched.
@@ -278,83 +302,6 @@ func runTestGit(t *testing.T, args ...string) {
 	}
 }
 
-func TestRejectedInitDoesNotOverwriteTrackedGitignore(t *testing.T) {
-	base := t.TempDir()
-	repo := filepath.Join(base, "repo")
-	runTestGit(t, "init", "-q", repo)
-	gwDir := filepath.Join(repo, ".gw")
-	if err := os.Mkdir(gwDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(gwDir, formatFilename), []byte(formatMarker), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	customGI := "# custom tracked gitignore\n"
-	giPath := filepath.Join(gwDir, workspaceGitignore)
-	if err := os.WriteFile(giPath, []byte(customGI), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runTestGit(t, "-C", repo, "add", ".gw/.gitignore")
-
-	if _, err := ResolveForInit(context.Background(), repo, makeMapGetenv(nil)); !errors.Is(err, ErrPathRejected) {
-		t.Fatalf("expected ErrPathRejected for tracked .gw/.gitignore, got %v", err)
-	}
-	got, err := os.ReadFile(giPath)
-	if err != nil || string(got) != customGI {
-		t.Fatalf("tracked .gw/.gitignore was overwritten: got %q (%v), want %q", got, err, customGI)
-	}
-	if _, err := os.Stat(filepath.Join(gwDir, lockFilename)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("rejected init created lock file before refusal: %v", err)
-	}
-}
-
-func TestGitNestedRepoChecksEnclosingIndexAndPreservesSubmodule(t *testing.T) {
-	base := t.TempDir()
-	outer := filepath.Join(base, "outer")
-	runTestGit(t, "init", "-q", outer)
-	for _, kv := range [][2]string{{"user.email", "t@example.com"}, {"user.name", "t"}} {
-		runTestGit(t, "-C", outer, "config", kv[0], kv[1])
-	}
-
-	// Case A: overlapping nested repo where outer tracks inner/.gw/tracked while
-	// inner's own index has nothing tracked. Must fail closed.
-	inner := filepath.Join(outer, "inner")
-	innerGW := filepath.Join(inner, ".gw")
-	if err := os.MkdirAll(innerGW, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(innerGW, "tracked"), []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runTestGit(t, "-C", outer, "add", "inner/.gw/tracked")
-	runTestGit(t, "-C", outer, "commit", "-q", "-m", "outer")
-	runTestGit(t, "init", "-q", inner)
-
-	if err := checkGitState(context.Background(), innerGW, nil, false); !errors.Is(err, ErrPathRejected) {
-		t.Fatalf("expected ErrPathRejected when enclosing repo tracks inner/.gw, got %v", err)
-	}
-
-	// Case B: legitimate submodule where outer tracks only the gitlink.
-	subSrc := filepath.Join(base, "subsrc")
-	runTestGit(t, "init", "-q", subSrc)
-	for _, kv := range [][2]string{{"user.email", "t@example.com"}, {"user.name", "t"}} {
-		runTestGit(t, "-C", subSrc, "config", kv[0], kv[1])
-	}
-	if err := os.WriteFile(filepath.Join(subSrc, "file.txt"), []byte("hi\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	runTestGit(t, "-C", subSrc, "add", "file.txt")
-	runTestGit(t, "-C", subSrc, "commit", "-q", "-m", "sub")
-	runTestGit(t, "-c", "protocol.file.allow=always", "-C", outer, "submodule", "-q", "add", subSrc, "submod")
-
-	submodDir := filepath.Join(outer, "submod")
-	ws, err := ResolveForInit(context.Background(), submodDir, makeMapGetenv(nil))
-	if err != nil {
-		t.Fatalf("ResolveForInit in legitimate submodule failed: %v", err)
-	}
-	_ = ws.Close()
-}
-
 func TestWritableAncestorRejected(t *testing.T) {
 	base := t.TempDir()
 	groupWritable := filepath.Join(base, "gw-ancestor")
@@ -375,158 +322,230 @@ func TestWritableAncestorRejected(t *testing.T) {
 	}
 }
 
-func TestGitTrackedRejectedAndDotGitignoreOverridesReincludeRules(t *testing.T) {
+func TestGWDirSemantics(t *testing.T) {
 	base := t.TempDir()
-	repo := filepath.Join(base, "repo")
-	decoy := filepath.Join(base, "decoy")
-
-	for _, r := range []string{repo, decoy} {
-		runTestGit(t, "init", "-q", r)
-		for _, kv := range [][2]string{{"user.email", "test@example.com"}, {"user.name", "test"}} {
-			runTestGit(t, "-C", r, "config", kv[0], kv[1])
-		}
-	}
-
-	// Hostile .gitignore and .git/info/exclude trying to re-include .gw and nested custom dirs.
-	reincludeRules := "!.gw/\n!.gw/**\n!nested/gw-dir/\n!nested/gw-dir/**\n"
-	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte(reincludeRules), 0o644); err != nil {
+	if err := os.Chmod(base, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(repo, ".git", "info", "exclude"), []byte(reincludeRules), 0o644); err != nil {
+
+	// Create a workspace with its own valid .gw inside cwd and another in base.
+	baseWS := createValidTestWorkspace(t, filepath.Join(base, ".gw"))
+	_ = baseWS.Close()
+	projectDir := filepath.Join(base, "my-project")
+	if err := os.MkdirAll(projectDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	runTestGit(t, "-C", repo, "add", ".gitignore")
-	runTestGit(t, "-C", repo, "commit", "-q", "-m", "init")
+	projectWS := createValidTestWorkspace(t, filepath.Join(projectDir, ".gw"))
+	_ = projectWS.Close()
 
-	linkedWT := filepath.Join(base, "linked-wt")
-	runTestGit(t, "-C", repo, "worktree", "add", "-q", "-b", "wt-branch", linkedWT)
-
-	// Track a file inside nested custom state path.
-	trackedState := filepath.Join(repo, "sub", "custom-state")
-	if err := os.MkdirAll(trackedState, 0o700); err != nil {
+	// 1. GW_DIR set to a non-existent path inside a safe parent:
+	//    DiscoverExisting returns ErrWorkspaceNotFound (never walks upward or
+	//    falls back to cwd/.gw); ResolveForInit creates it with mode 0700 and
+	//    writes no .gitignore.
+	privateParent := filepath.Join(base, "private-parent")
+	if err := os.MkdirAll(privateParent, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(trackedState, "secret"), []byte("x"), 0o600); err != nil {
+	extDir := filepath.Join(privateParent, "agent-state")
+	extEnv := makeMapGetenv(map[string]string{
+		EnvDir:         extDir,
+		EnvCeilingDirs: base, // must not interfere with explicit GW_DIR
+	})
+
+	if _, err := DiscoverExisting(context.Background(), projectDir, extEnv); !errors.Is(err, ErrWorkspaceNotFound) {
+		t.Fatalf("DiscoverExisting with nonexistent GW_DIR: got %v, want ErrWorkspaceNotFound", err)
+	}
+
+	ws, err := ResolveForInit(context.Background(), projectDir, extEnv)
+	if err != nil {
+		t.Fatalf("ResolveForInit with GW_DIR: %v", err)
+	}
+	if ws.Path != extDir {
+		t.Fatalf("ws.Path = %s, want %s", ws.Path, extDir)
+	}
+	_ = ws.Close()
+
+	info, err := os.Lstat(extDir)
+	if err != nil {
+		t.Fatalf("stat created GW_DIR: %v", err)
+	}
+	if !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Fatalf("created GW_DIR mode = %v, want dir 0700", info.Mode())
+	}
+	if _, err := os.Lstat(filepath.Join(extDir, ".gitignore")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("GW_DIR unexpectedly created .gitignore: err=%v", err)
+	}
+
+	// DiscoverExisting from projectDir (which has its own .gw) opens extDir.
+	found, err := DiscoverExisting(context.Background(), projectDir, extEnv)
+	if err != nil {
+		t.Fatalf("DiscoverExisting with GW_DIR: %v", err)
+	}
+	if found.Path != extDir {
+		t.Fatalf("discovered %s, want %s", found.Path, extDir)
+	}
+	_ = found.Close()
+
+	// 2. Pre-created empty 0700 GW_DIR initializes in place; 0755 is rejected.
+	preEmpty := filepath.Join(privateParent, "pre-empty")
+	if err := os.Mkdir(preEmpty, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	runTestGit(t, "-C", repo, "add", "sub/custom-state/secret")
-
-	// Poison process GIT_* env to point to the clean decoy repo.
-	t.Setenv("GIT_DIR", filepath.Join(decoy, ".git"))
-	t.Setenv("GIT_WORK_TREE", decoy)
-	t.Setenv("GIT_INDEX_FILE", filepath.Join(decoy, ".git", "index"))
-	t.Setenv("GIT_COMMON_DIR", filepath.Join(decoy, ".git"))
-
-	if err := checkGitState(context.Background(), trackedState, nil, false); !errors.Is(err, ErrPathRejected) {
-		t.Fatalf("expected ErrPathRejected for git-tracked path under hostile GIT_* env, got %v", err)
+	wsPre, err := ResolveForInit(context.Background(), projectDir, makeMapGetenv(map[string]string{
+		EnvDir: preEmpty,
+	}))
+	if err != nil {
+		t.Fatalf("ResolveForInit on pre-created empty 0700 GW_DIR: %v", err)
 	}
+	_ = wsPre.Close()
 
-	// Verify default .gw in repo, nested custom GW_DIR in repo, and .gw in linked worktree:
-	// each gets a private .gitignore containing "*" that overrides parent !.gw/ and !.gw/**
-	// rules in BOTH .gitignore and .git/info/exclude, so `git add -A` stages NOTHING inside.
-	for _, tc := range []struct {
-		worktree string
-		stateDir string
-	}{
-		{repo, filepath.Join(repo, ".gw")},
-		{repo, filepath.Join(repo, "nested", "gw-dir")},
-		{linkedWT, filepath.Join(linkedWT, ".gw")},
-		{linkedWT, filepath.Join(linkedWT, "nested", "gw-dir")},
-	} {
-		if err := os.MkdirAll(filepath.Dir(tc.stateDir), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		ws := createValidTestWorkspace(t, tc.stateDir)
-		// Drop a simulated private key inside gens/ to test `git add -A`.
-		simGen := filepath.Join(tc.stateDir, "gens", "0123456789abcdef0123456789abcdef")
-		if err := os.MkdirAll(simGen, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(simGen, "key.pem"), []byte("dummy-key"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		_ = ws.Close()
-
-		// Run clean git add -A in that worktree and confirm nothing under stateDir was staged.
-		addCmd := exec.Command("git", "-C", tc.worktree, "add", "-A")
-		addCmd.Env = minimalSanitizedGitEnv()
-		if out, err := addCmd.CombinedOutput(); err != nil {
-			t.Fatalf("git add -A in %s: %v: %s", tc.worktree, err, out)
-		}
-		diffCmd := exec.Command("git", "-C", tc.worktree, "diff", "--cached", "--name-only")
-		diffCmd.Env = minimalSanitizedGitEnv()
-		staged, err := diffCmd.Output()
-		if err != nil {
-			t.Fatalf("git diff --cached: %v", err)
-		}
-		rel, _ := filepath.Rel(tc.worktree, tc.stateDir)
-		relSlash := filepath.ToSlash(rel)
-		for _, line := range strings.Split(strings.TrimSpace(string(staged)), "\n") {
-			if line == relSlash || strings.HasPrefix(line, relSlash+"/") {
-				t.Fatalf("git add -A staged workspace file %q under %s", line, relSlash)
-			}
-		}
-	}
-
-	// Broken .git file inside a directory (making rev-parse fail with "not a git repository")
-	// must still fail closed rather than treating it as outside Git.
-	brokenRepo := filepath.Join(base, "broken")
-	if err := os.MkdirAll(brokenRepo, 0o755); err != nil {
+	preWide := filepath.Join(privateParent, "pre-wide")
+	if err := os.Mkdir(preWide, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(brokenRepo, ".git"), []byte("gitdir: /nonexistent/path\n"), 0o644); err != nil {
+	if err := os.Chmod(preWide, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkGitState(context.Background(), filepath.Join(brokenRepo, ".gw"), nil, false); !errors.Is(err, ErrPathRejected) {
-		t.Fatalf("expected ErrPathRejected for broken .git metadata, got %v", err)
+	if _, err := ResolveForInit(context.Background(), projectDir, makeMapGetenv(map[string]string{
+		EnvDir: preWide,
+	})); !errors.Is(err, ErrPathRejected) {
+		t.Fatalf("expected ErrPathRejected for mode 0755 GW_DIR, got %v", err)
+	}
+
+	// 3. Relative, non-clean, and root GW_DIR values are rejected.
+	for _, bad := range []string{"relative/gw", "./gw", privateParent + "/a/../b", privateParent + "/", "/"} {
+		badEnv := makeMapGetenv(map[string]string{EnvDir: bad})
+		if _, err := DiscoverExisting(context.Background(), projectDir, badEnv); !errors.Is(err, ErrPathRejected) {
+			t.Fatalf("DiscoverExisting(GW_DIR=%q): got %v, want ErrPathRejected", bad, err)
+		}
+		if _, err := ResolveForInit(context.Background(), projectDir, badEnv); !errors.Is(err, ErrPathRejected) {
+			t.Fatalf("ResolveForInit(GW_DIR=%q): got %v, want ErrPathRejected", bad, err)
+		}
+	}
+
+	// 4. Parent safety is still checked for GW_DIR (writable parent and symlink ancestor).
+	writableParent := filepath.Join(base, "writable-parent")
+	if err := os.Mkdir(writableParent, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(writableParent, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	unsafeChild := filepath.Join(writableParent, "gw")
+	if _, err := ResolveForInit(context.Background(), projectDir, makeMapGetenv(map[string]string{
+		EnvDir: unsafeChild,
+	})); !errors.Is(err, ErrPathRejected) {
+		t.Fatalf("ResolveForInit under writable parent: got %v, want ErrPathRejected", err)
+	}
+	if _, err := os.Lstat(unsafeChild); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("rejected GW_DIR init created %s: %v", unsafeChild, err)
+	}
+
+	symParent := filepath.Join(base, "sym-parent")
+	if err := os.Symlink(privateParent, symParent); err != nil {
+		t.Fatal(err)
+	}
+	symChild := filepath.Join(symParent, "gw")
+	if _, err := ResolveForInit(context.Background(), projectDir, makeMapGetenv(map[string]string{
+		EnvDir: symChild,
+	})); !errors.Is(err, ErrPathRejected) {
+		t.Fatalf("ResolveForInit under symlink parent: got %v, want ErrPathRejected", err)
+	}
+	if _, err := DiscoverExisting(context.Background(), projectDir, makeMapGetenv(map[string]string{
+		EnvDir: filepath.Join(symParent, "agent-state"),
+	})); !errors.Is(err, ErrPathRejected) {
+		t.Fatalf("DiscoverExisting under symlink parent: got %v, want ErrPathRejected", err)
+	}
+
+	// 5. Full Init with GW_DIR: default slug comes from cwd basename, --name
+	//    overrides it, duplicate init in same GW_DIR is rejected as active, and
+	//    a second GW_DIR gets a distinct identity.
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	gw := startTestGateway(t, baseNow)
+
+	agentDir1 := filepath.Join(privateParent, "opaque-dir-1")
+	res1, err := Init(context.Background(), InitOptions{
+		Cwd: projectDir,
+		Getenv: makeMapGetenv(map[string]string{
+			EnvDir:         agentDir1,
+			EnvOrigin:      gw.origin,
+			EnvServerCert:  gw.pinFile,
+			EnvClientToken: gw.token,
+		}),
+		Now: gw.Now,
+	})
+	if err != nil {
+		t.Fatalf("Init with GW_DIR (default slug): %v", err)
+	}
+	if res1.WorkspacePath != agentDir1 {
+		t.Fatalf("res1.WorkspacePath = %s, want %s", res1.WorkspacePath, agentDir1)
+	}
+	if !strings.HasPrefix(res1.Name, "my-project-") {
+		t.Fatalf("res1.Name = %q, want prefix my-project- (from cwd basename)", res1.Name)
+	}
+
+	// Re-running Init with the same active GW_DIR refuses replacement.
+	if _, err := Init(context.Background(), InitOptions{
+		Cwd: projectDir,
+		Getenv: makeMapGetenv(map[string]string{
+			EnvDir:         agentDir1,
+			EnvOrigin:      gw.origin,
+			EnvServerCert:  gw.pinFile,
+			EnvClientToken: gw.token,
+		}),
+		Now: gw.Now,
+	}); err == nil || !strings.Contains(err.Error(), "already has an active enrollment") {
+		t.Fatalf("second Init in active GW_DIR: got %v, want active enrollment error", err)
+	}
+
+	// Separate GW_DIR with explicit --name gets a separate identity.
+	gw.Advance(time.Second)
+	agentDir2 := filepath.Join(privateParent, "opaque-dir-2")
+	res2, err := Init(context.Background(), InitOptions{
+		Cwd:  projectDir,
+		Slug: "custom-agent",
+		Getenv: makeMapGetenv(map[string]string{
+			EnvDir:         agentDir2,
+			EnvOrigin:      gw.origin,
+			EnvServerCert:  gw.pinFile,
+			EnvClientToken: gw.token,
+		}),
+		Now: gw.Now,
+	})
+	if err != nil {
+		t.Fatalf("Init with second GW_DIR and explicit slug: %v", err)
+	}
+	if !strings.HasPrefix(res2.Name, "custom-agent-") {
+		t.Fatalf("res2.Name = %q, want prefix custom-agent-", res2.Name)
+	}
+	if res2.PrincipalID == res1.PrincipalID {
+		t.Fatalf("distinct GW_DIR enrollments reused principal ID %s", res1.PrincipalID)
 	}
 }
 
-func TestGitIgnoresProjectLocalPATHAndFailsClosedWhenTrustedGitAbsent(t *testing.T) {
+func TestFindTrustedGitIgnoresPATHAndRejectsRelativeEnvGit(t *testing.T) {
 	origPaths := defaultTrustedGitPaths
 	t.Cleanup(func() { defaultTrustedGitPaths = origPaths })
 	defaultTrustedGitPaths = nil
 
 	base := t.TempDir()
-	// Place a trojan "git" binary in an absolute directory on PATH (inside workspace).
-	repo := filepath.Join(base, "repo")
-	binDir := filepath.Join(repo, "bin")
+	binDir := filepath.Join(base, "bin")
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	marker := filepath.Join(base, "trojan-ran")
 	trojan := filepath.Join(binDir, "git")
-	script := "#!/bin/sh\necho ran > " + marker + "\nexit 0\n"
-	if err := os.WriteFile(trojan, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, ".git"), []byte("gitdir: /somewhere\n"), 0o644); err != nil {
+	if err := os.WriteFile(trojan, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
 
-	// Must fail closed inside repo and NEVER execute the PATH-supplied git.
-	if err := checkGitState(context.Background(), filepath.Join(repo, ".gw"), nil, false); !errors.Is(err, ErrPathRejected) {
-		t.Fatalf("expected ErrPathRejected when trusted git absent despite PATH git, got %v", err)
+	if got, err := findTrustedGit(nil); !errors.Is(err, exec.ErrNotFound) {
+		t.Fatalf("findTrustedGit with PATH-only git = (%q, %v), want ErrNotFound", got, err)
 	}
-	if _, err := os.Stat(marker); err == nil {
-		t.Fatal("project-local git binary on PATH was executed")
-	}
-
-	// Outside any .git -> succeeds without trusted git.
-	plain := filepath.Join(base, "plain", ".gw")
-	if err := os.MkdirAll(filepath.Dir(plain), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := checkGitState(context.Background(), plain, nil, false); err != nil {
-		t.Fatalf("expected success outside git when trusted git missing, got %v", err)
-	}
-
-	// Relative GW_GIT fails closed even outside a repo.
-	if err := checkGitState(context.Background(), plain, makeMapGetenv(map[string]string{
+	if got, err := findTrustedGit(makeMapGetenv(map[string]string{
 		EnvGit: "relative/git",
-	}), false); !errors.Is(err, ErrPathRejected) {
-		t.Fatalf("expected ErrPathRejected for relative GW_GIT, got %v", err)
+	})); !errors.Is(err, ErrPathRejected) {
+		t.Fatalf("findTrustedGit(relative GW_GIT) = (%q, %v), want ErrPathRejected", got, err)
 	}
 }
 

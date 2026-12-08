@@ -112,39 +112,35 @@ func TestBubblewrapSandboxHiddenParentAndPlaceholderDotGit(t *testing.T) {
 		t.Fatal(err)
 	}
 	gwBin := buildAWSFixtureGW(t, root)
-	cg := startCLIRealGateway(t, time.Now().UTC(), 30*24*time.Hour)
+	cg := startCLIRealGateway(t, time.Now().UTC().Add(-10*time.Second), 30*24*time.Hour)
 
 	// Host directories bound into the sandbox.
 	hiddenMount := filepath.Join(root, "hidden-home")
 	hostWork := filepath.Join(root, "host-work")
 	hostWorkSub := filepath.Join(hostWork, "sub")
-	hostBadWork := filepath.Join(root, "host-bad-work")
+	hostPlainWork := filepath.Join(root, "host-plain-work")
+	hostStateParent := filepath.Join(root, "host-state-parent")
 	emptyDotGit := filepath.Join(root, "empty-dotgit")
-	corruptDotGit := filepath.Join(root, "corrupt-dotgit")
 	for _, d := range []string{
 		hiddenMount,
 		hostWorkSub,
 		filepath.Join(hostWork, ".git"),
-		hostBadWork,
-		filepath.Join(hostBadWork, ".git"),
+		hostPlainWork,
 		emptyDotGit,
-		filepath.Join(corruptDotGit, "objects"),
-		filepath.Join(corruptDotGit, "refs"),
 	} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// A git directory with HEAD, objects/, and refs/ where HEAD is corrupted
-	// causes git rev-parse to fail while matching is_git_directory's layout,
-	// so gw must fail closed.
-	if err := os.WriteFile(filepath.Join(corruptDotGit, "HEAD"), []byte("corrupt\n"), 0o644); err != nil {
+	if err := os.MkdirAll(hostStateParent, 0o700); err != nil {
 		t.Fatal(err)
 	}
 
 	sandboxWork := filepath.Join(hiddenMount, "work")
 	sandboxSub := filepath.Join(sandboxWork, "sub")
-	sandboxBadWork := filepath.Join(hiddenMount, "bad-work")
+	sandboxPlainWork := filepath.Join(hiddenMount, "plain-work")
+	sandboxStateParent := filepath.Join(hiddenMount, "private-state")
+	sandboxGWDir := filepath.Join(sandboxStateParent, "agent-gw")
 
 	runInSandbox := func(chdir string, extraEnv []string, gwArgs ...string) (int, string, string) {
 		t.Helper()
@@ -156,16 +152,14 @@ func TestBubblewrapSandboxHiddenParentAndPlaceholderDotGit(t *testing.T) {
 			"--proc", "/proc",
 			// Hide the parent directory with search-only permissions (0111).
 			"--perms", "0111", "--tmpfs", hiddenMount,
-			// Expose the non-repo workspace under the hidden parent, with a
-			// read-only empty placeholder .git bind-mounted inside it and in
-			// the hidden parent itself.
+			// Expose a workspace under the hidden parent with read-only empty
+			// placeholder .git directories, a plain non-repo directory, and a
+			// private per-agent state parent outside the workspaces.
 			"--ro-bind", emptyDotGit, filepath.Join(hiddenMount, ".git"),
 			"--bind", hostWork, sandboxWork,
 			"--ro-bind", emptyDotGit, filepath.Join(sandboxWork, ".git"),
-			// Also expose a second workspace whose read-only .git has HEAD,
-			// objects/, and refs/ with a corrupted HEAD.
-			"--bind", hostBadWork, sandboxBadWork,
-			"--ro-bind", corruptDotGit, filepath.Join(sandboxBadWork, ".git"),
+			"--bind", hostPlainWork, sandboxPlainWork,
+			"--bind", hostStateParent, sandboxStateParent,
 			"--chdir", chdir,
 			gwBin,
 		}
@@ -188,7 +182,7 @@ func TestBubblewrapSandboxHiddenParentAndPlaceholderDotGit(t *testing.T) {
 	}
 
 	// 1. gw init must succeed inside the bubblewrap sandbox with hidden parent
-	//    and read-only empty .git placeholder.
+	//    and read-only empty .git placeholder, without creating .gw/.gitignore.
 	code, out, errOut := runInSandbox(sandboxWork, []string{
 		gwclient.EnvClientToken + "=" + cg.token,
 	}, "init", "--name", "bwrap-test")
@@ -200,6 +194,9 @@ func TestBubblewrapSandboxHiddenParentAndPlaceholderDotGit(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(hostWork, ".gw", "format")); err != nil {
 		t.Fatalf("expected .gw/format to be created in hostWork: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(hostWork, ".gw", ".gitignore")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no .gw/.gitignore in hostWork, got err=%v", err)
 	}
 
 	// 2. Subsequent gw status from a nested subdirectory must discover .gw
@@ -219,15 +216,71 @@ func TestBubblewrapSandboxHiddenParentAndPlaceholderDotGit(t *testing.T) {
 		t.Fatalf("unexpected gw git --version output: %q", out)
 	}
 
-	// 4. Fail-closed check: a read-only .git mount with gitdir layout
-	//    (HEAD + objects/ + refs/) must still be rejected by gw init.
-	code, _, errOut = runInSandbox(sandboxBadWork, []string{
+	// 4. Plain non-repo directory without .git works as well.
+	cg.Advance(time.Second)
+	code, out, errOut = runInSandbox(sandboxPlainWork, []string{
 		gwclient.EnvClientToken + "=" + cg.token,
-	}, "init", "--name", "bwrap-fail")
-	if code == exitOK {
-		t.Fatalf("expected bwrap gw init to fail closed on gitdir .git mount")
+	}, "init", "--name", "bwrap-plain")
+	if code != exitOK {
+		t.Fatalf("bwrap plain gw init exit=%d, want 0\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
 	}
-	if !strings.Contains(errOut, "workspace path rejected") {
-		t.Fatalf("expected workspace path rejected diagnostic, got stderr:\n%s", errOut)
+	if !strings.Contains(out, "name: bwrap-plain-00000000") {
+		t.Fatalf("bwrap plain gw init unexpected stdout:\n%s", out)
+	}
+
+	// 5. GW_DIR pointing at a private directory outside the workspace:
+	//    before init, gw status does NOT fall back to sandboxWork/.gw;
+	//    gw init creates it 0700 and enrolls a separate identity.
+	code, _, errOut = runInSandbox(sandboxWork, []string{
+		gwclient.EnvDir + "=" + sandboxGWDir,
+	}, "status")
+	if code == exitOK {
+		t.Fatalf("expected bwrap gw status with nonexistent GW_DIR to fail instead of falling back to .gw")
+	}
+	if !strings.Contains(errOut, "workspace not found") {
+		t.Fatalf("expected workspace not found diagnostic for nonexistent GW_DIR, got stderr:\n%s", errOut)
+	}
+
+	cg.Advance(time.Second)
+	code, out, errOut = runInSandbox(sandboxWork, []string{
+		gwclient.EnvDir + "=" + sandboxGWDir,
+		gwclient.EnvClientToken + "=" + cg.token,
+	}, "init")
+	if code != exitOK {
+		t.Fatalf("bwrap GW_DIR gw init exit=%d, want 0\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+	}
+	if !strings.Contains(out, "name: work-00000000") {
+		t.Fatalf("bwrap GW_DIR gw init expected default slug from cwd (work-00000000), got:\n%s", out)
+	}
+	hostGWDir := filepath.Join(hostStateParent, "agent-gw")
+	info, err := os.Lstat(hostGWDir)
+	if err != nil {
+		t.Fatalf("stat host GW_DIR: %v", err)
+	}
+	if !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Fatalf("host GW_DIR mode = %v, want dir 0700", info.Mode())
+	}
+	if _, err := os.Lstat(filepath.Join(hostGWDir, ".gitignore")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no .gitignore in host GW_DIR, got err=%v", err)
+	}
+
+	// gw status and gw git --version work from another dir with GW_DIR set.
+	code, out, errOut = runInSandbox(sandboxPlainWork, []string{
+		gwclient.EnvDir + "=" + sandboxGWDir,
+	}, "status")
+	if code != exitOK {
+		t.Fatalf("bwrap GW_DIR gw status exit=%d, want 0\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+	}
+	if !strings.Contains(out, "work-00000000") {
+		t.Fatalf("bwrap GW_DIR gw status expected work-00000000, got:\n%s", out)
+	}
+	code, out, errOut = runInSandbox(sandboxPlainWork, []string{
+		gwclient.EnvDir + "=" + sandboxGWDir,
+	}, "git", "--version")
+	if code != exitOK {
+		t.Fatalf("bwrap GW_DIR gw git --version exit=%d, want 0\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+	}
+	if !strings.Contains(out, "git version") {
+		t.Fatalf("unexpected GW_DIR gw git --version output: %q", out)
 	}
 }

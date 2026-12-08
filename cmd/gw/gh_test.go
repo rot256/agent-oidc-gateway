@@ -3023,6 +3023,9 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 	if out, err := exec.Command("git", "-C", wsDir, "config", "url.ssh://git@gw.invalid/.insteadOf", "https://github.com/").CombinedOutput(); err != nil {
 		t.Fatalf("git config insteadOf: %v (%s)", err, out)
 	}
+	if err := os.WriteFile(filepath.Join(wsDir, ".git", "info", "exclude"), []byte(".gw/\n"), 0o644); err != nil {
+		t.Fatalf("write .git/info/exclude: %v", err)
+	}
 
 	runCLI := func(ctx context.Context, stdin string, extraEnv map[string]string, args ...string) (int, string, string) {
 		var out, errOut bytes.Buffer

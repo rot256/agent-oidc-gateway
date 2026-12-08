@@ -99,15 +99,20 @@ var afterDiscoverCandidateHook func(cand string)
 //  2. Nearest .gw walking upward from cwd, never searching directories in
 //     GW_CEILING_DIRECTORIES or above them.
 //
-// If a candidate exists and fails any security, format, or Git check,
-// discovery fails immediately without continuing upward.
+// If a candidate exists and fails any security or format check, discovery fails
+// immediately without continuing upward.
 func DiscoverExisting(ctx context.Context, cwd string, getenv GetenvFunc) (*Workspace, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 	getenv = defaultGetenv(getenv)
 	if envDir := getenv(EnvDir); envDir != "" {
 		if err := validateCleanAbsPath(envDir); err != nil {
 			return nil, fmt.Errorf("%s: %w", EnvDir, err)
 		}
-		return openValidatedExistingWorkspace(ctx, envDir, getenv)
+		return openValidatedExistingWorkspace(envDir)
 	}
 
 	ceilings, err := ParseCeilingDirs(getenv(EnvCeilingDirs))
@@ -129,7 +134,7 @@ func DiscoverExisting(ctx context.Context, cwd string, getenv GetenvFunc) (*Work
 	if afterDiscoverCandidateHook != nil {
 		afterDiscoverCandidateHook(cand)
 	}
-	ws, err := openValidatedExistingWorkspace(ctx, cand, getenv)
+	ws, err := openValidatedExistingWorkspace(cand)
 	if err != nil {
 		if errors.Is(err, ErrWorkspaceNotFound) {
 			return nil, fmt.Errorf("discovered workspace %s disappeared before it could be opened; retry or run \"gw init\" to repair the workspace", cand)
@@ -150,7 +155,7 @@ func ResolveForInit(ctx context.Context, cwd string, getenv GetenvFunc) (*Worksp
 		if err := validateCleanAbsPath(envDir); err != nil {
 			return nil, fmt.Errorf("%s: %w", EnvDir, err)
 		}
-		return openOrInitWorkspace(ctx, envDir, getenv)
+		return openOrInitWorkspace(ctx, envDir)
 	}
 
 	ceilings, err := ParseCeilingDirs(getenv(EnvCeilingDirs))
@@ -167,12 +172,12 @@ func ResolveForInit(ctx context.Context, cwd string, getenv GetenvFunc) (*Worksp
 		return nil, err
 	}
 	if found {
-		return openOrInitWorkspace(ctx, cand, getenv)
+		return openOrInitWorkspace(ctx, cand)
 	}
-	return openOrInitWorkspace(ctx, filepath.Join(startDir, DefaultStateDirName), getenv)
+	return openOrInitWorkspace(ctx, filepath.Join(startDir, DefaultStateDirName))
 }
 
-func openValidatedExistingWorkspace(ctx context.Context, stateDir string, getenv GetenvFunc) (*Workspace, error) {
+func openValidatedExistingWorkspace(stateDir string) (*Workspace, error) {
 	dirFD, _, err := openDirNoFollow(stateDir, true)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -188,25 +193,21 @@ func openValidatedExistingWorkspace(ctx context.Context, stateDir string, getenv
 		_ = ws.Close()
 		return nil, err
 	}
-	if err := checkGitState(ctx, stateDir, getenv, true); err != nil {
-		_ = ws.Close()
-		return nil, err
-	}
 	return ws, nil
 }
 
-func openOrInitWorkspace(ctx context.Context, stateDir string, getenv GetenvFunc) (*Workspace, error) {
+func openOrInitWorkspace(ctx context.Context, stateDir string) (*Workspace, error) {
 	dirFD, _, err := openDirNoFollow(stateDir, true)
 	if err == nil {
-		return finishExistingOrPartialWorkspace(ctx, stateDir, dirFD, getenv)
+		return finishExistingOrPartialWorkspace(ctx, stateDir, dirFD)
 	}
 	if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 
-	// State directory does not exist yet: validate ancestors and parent, run
-	// pre-creation Git untracked check, stage the full initial layout in a
-	// private sibling temp dir, and atomically publish it with RENAME_NOREPLACE.
+	// State directory does not exist yet: validate ancestors and parent, stage
+	// the full initial layout in a private sibling temp dir, and atomically
+	// publish it with RENAME_NOREPLACE.
 	parentDir := filepath.Dir(stateDir)
 	baseName := filepath.Base(stateDir)
 	if err := validateSingleName(baseName); err != nil {
@@ -217,10 +218,6 @@ func openOrInitWorkspace(ctx context.Context, stateDir string, getenv GetenvFunc
 		return nil, err
 	}
 	defer syscall.Close(parentFD)
-
-	if err := checkGitState(ctx, stateDir, getenv, false); err != nil {
-		return nil, err
-	}
 
 	var rnd [8]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
@@ -243,7 +240,7 @@ func openOrInitWorkspace(ctx context.Context, stateDir string, getenv GetenvFunc
 			if openErr != nil {
 				return nil, openErr
 			}
-			return finishExistingOrPartialWorkspace(ctx, stateDir, existingFD, getenv)
+			return finishExistingOrPartialWorkspace(ctx, stateDir, existingFD)
 		}
 		return nil, fmt.Errorf("publish workspace directory %s: %w", stateDir, pubErr)
 	}
@@ -255,15 +252,10 @@ func openOrInitWorkspace(ctx context.Context, stateDir string, getenv GetenvFunc
 	if err != nil {
 		return nil, err
 	}
-	ws := &Workspace{
+	return &Workspace{
 		Path:  stateDir,
 		dirFD: newFD,
-	}
-	if err := checkGitState(ctx, stateDir, getenv, true); err != nil {
-		_ = ws.Close()
-		return nil, err
-	}
-	return ws, nil
+	}, nil
 }
 
 func stageInitialWorkspaceDir(parentFD int, stageName string) error {
@@ -278,9 +270,6 @@ func stageInitialWorkspaceDir(parentFD int, stageName string) error {
 
 	if err := writeFileExclusiveAt(stageFD, lockFilename, nil); err != nil {
 		return fmt.Errorf("create workspace lock: %w", err)
-	}
-	if err := writeFileExclusiveAt(stageFD, workspaceGitignore, []byte(workspaceIgnoreRules)); err != nil {
-		return fmt.Errorf("create workspace .gitignore: %w", err)
 	}
 	gensFD, err := ensurePrivateSubdir(stageFD, gensDirName)
 	if err != nil {
@@ -300,32 +289,20 @@ func stageInitialWorkspaceDir(parentFD int, stageName string) error {
 }
 
 // finishExistingOrPartialWorkspace handles an existing 0700 uid-owned directory:
-//   - If it has our valid format marker: ensures lock, .gitignore, and gens/,
-//     then verifies Git untracked + effective ignore.
+//   - If it has our valid format marker: ensures lock and gens/.
 //   - If it lacks a format marker: accepts ONLY a completely empty directory or
 //     a strictly validated interrupted-init partial layout (containing only
-//     valid private lock, gens, and/or .gitignore with "*\n"), completing
-//     initialization under the lock. Any unrecognized file causes immediate
-//     refusal without deleting or modifying anything.
-func finishExistingOrPartialWorkspace(ctx context.Context, stateDir string, dirFD int, getenv GetenvFunc) (*Workspace, error) {
+//     valid private lock, gens, and/or an existing .gitignore left untouched),
+//     completing initialization under the lock. Any unrecognized file causes
+//     immediate refusal without deleting or modifying anything.
+func finishExistingOrPartialWorkspace(ctx context.Context, stateDir string, dirFD int) (*Workspace, error) {
 	ws := &Workspace{
 		Path:  stateDir,
 		dirFD: dirFD,
 	}
 
-	fmtErr := ws.verifyFormatMarker()
-	if fmtErr == nil {
-		// Run read-only Git tracked-index check BEFORE any lock creation or
-		// layout repair so a rejected tracked .gitignore is never overwritten.
-		if err := checkGitState(ctx, stateDir, getenv, false); err != nil {
-			_ = ws.Close()
-			return nil, err
-		}
+	if ws.verifyFormatMarker() == nil {
 		if err := ws.ensureLayoutLockedOrExisting(ctx); err != nil {
-			_ = ws.Close()
-			return nil, err
-		}
-		if err := checkGitState(ctx, stateDir, getenv, true); err != nil {
 			_ = ws.Close()
 			return nil, err
 		}
@@ -336,15 +313,7 @@ func finishExistingOrPartialWorkspace(ctx context.Context, stateDir string, dirF
 		_ = ws.Close()
 		return nil, rejectPath("%s is an unrecognized directory; refusing to modify it (choose a different %s)", stateDir, EnvDir)
 	}
-	if err := checkGitState(ctx, stateDir, getenv, false); err != nil {
-		_ = ws.Close()
-		return nil, err
-	}
 	if err := ws.initLayout(ctx); err != nil {
-		_ = ws.Close()
-		return nil, err
-	}
-	if err := checkGitState(ctx, stateDir, getenv, true); err != nil {
 		_ = ws.Close()
 		return nil, err
 	}

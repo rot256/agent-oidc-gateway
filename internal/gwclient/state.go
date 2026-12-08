@@ -186,37 +186,31 @@ func (w *Workspace) verifyFormatMarker() error {
 }
 
 // isInitTempName reports whether name matches a staging temp created by
-// writeFileAtomicAt during workspace initialization (.tmp.format.<16hex> or
-// .tmp..gitignore.<16hex>).
+// writeFileAtomicAt during workspace initialization (.tmp.format.<16hex>).
 func isInitTempName(name string) bool {
-	for _, prefix := range []string{
-		".tmp." + formatFilename + ".",
-		".tmp." + workspaceGitignore + ".",
-	} {
-		if !strings.HasPrefix(name, prefix) {
-			continue
-		}
-		suffix := strings.TrimPrefix(name, prefix)
-		if len(suffix) != 16 {
+	prefix := ".tmp." + formatFilename + "."
+	if !strings.HasPrefix(name, prefix) {
+		return false
+	}
+	suffix := strings.TrimPrefix(name, prefix)
+	if len(suffix) != 16 {
+		return false
+	}
+	for i := 0; i < len(suffix); i++ {
+		c := suffix[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
 			return false
 		}
-		for i := 0; i < len(suffix); i++ {
-			c := suffix[i]
-			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-				return false
-			}
-		}
-		return true
 	}
-	return false
+	return true
 }
 
 // validateRecoverablePartialLayout returns nil only if w contains solely a
 // subset of an empty or interrupted initial gw layout: valid 0600 lock, valid
-// 0600 .gitignore with "*\n", valid empty 0700 gens directory, and/or strictly
-// validated 0600 initialization temp files (.tmp.format.<16hex> or
-// .tmp..gitignore.<16hex>). Any other entry causes refusal without modifying
-// the directory.
+// empty 0700 gens directory, strictly validated 0600 initialization temp files
+// (.tmp.format.<16hex>), and/or an existing .gitignore from older versions
+// (left untouched without validation or modification). Any other entry causes
+// refusal without modifying the directory.
 func (w *Workspace) validateRecoverablePartialLayout() error {
 	entries, err := listDirNamesAt(w.dirFD)
 	if err != nil {
@@ -229,11 +223,9 @@ func (w *Workspace) validateRecoverablePartialLayout() error {
 			if rerr != nil || len(raw) != 0 {
 				return errors.New("unexpected lock file in partial layout")
 			}
-		case name == workspaceGitignore:
-			raw, rerr := readPrivateFileAt(w.dirFD, workspaceGitignore, 64)
-			if rerr != nil || string(raw) != workspaceIgnoreRules {
-				return errors.New("unexpected .gitignore in partial layout")
-			}
+		case name == ".gitignore":
+			// Leave any existing .gitignore from older versions alone without
+			// validating, modifying, or deleting it.
 		case name == gensDirName:
 			gensFD, oerr := openPrivateSubdir(w.dirFD, gensDirName)
 			if oerr != nil {
@@ -300,9 +292,6 @@ func (w *Workspace) initLayout(ctx context.Context) error {
 		}
 	}
 
-	if err := w.ensureGitignoreLocked(); err != nil {
-		return err
-	}
 	gensFD, err := ensurePrivateSubdir(w.dirFD, gensDirName)
 	if err != nil {
 		return err
@@ -326,25 +315,11 @@ func (w *Workspace) ensureLayoutLockedOrExisting(ctx context.Context) error {
 	}
 	defer lock.Unlock()
 
-	if err := w.ensureGitignoreLocked(); err != nil {
-		return err
-	}
 	gensFD, err := ensurePrivateSubdir(w.dirFD, gensDirName)
 	if err != nil {
 		return err
 	}
 	return syscall.Close(gensFD)
-}
-
-func (w *Workspace) ensureGitignoreLocked() error {
-	raw, err := readPrivateFileAt(w.dirFD, workspaceGitignore, 64)
-	if err == nil && string(raw) == workspaceIgnoreRules {
-		return nil
-	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return writeFileAtomicAt(w.dirFD, workspaceGitignore, []byte(workspaceIgnoreRules))
 }
 
 func (w *Workspace) ensureLockFile() error {

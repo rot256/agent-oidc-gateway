@@ -23,9 +23,9 @@ const (
 
 var (
 	// ErrPathRejected indicates a candidate workspace path failed security
-	// validation (symlink, wrong owner/mode, writable ancestor, unrecognized
-	// directory, or tracked by Git). Discovery must stop and refuse rather than
-	// walking upward past it.
+	// validation (symlink, wrong owner/mode, writable ancestor, or unrecognized
+	// directory). Discovery must stop and refuse rather than walking upward past
+	// it.
 	ErrPathRejected = errors.New("workspace path rejected")
 )
 
