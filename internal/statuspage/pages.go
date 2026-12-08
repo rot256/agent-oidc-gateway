@@ -73,19 +73,24 @@ func (s *uiSession) actorLabel() string {
 	return s.sub
 }
 
+func (h *Handler) renderFormExpired(w http.ResponseWriter, r *http.Request, sess *uiSession) {
+	h.renderErrorWithTitle(w, r, sess, http.StatusForbidden, "Form expired", messageFormExpired)
+}
+
 func (h *Handler) renderError(w http.ResponseWriter, r *http.Request, sess *uiSession, status int, message string) {
 	title := "Action unavailable"
 	switch status {
 	case http.StatusForbidden:
 		title = "Access denied"
-		if message == messageFormExpired {
-			title = "Form expired"
-		}
 	case http.StatusUnauthorized:
 		title = "Sign in required"
 	case http.StatusNotFound:
 		title = "Page not found"
 	}
+	h.renderErrorWithTitle(w, r, sess, status, title, message)
+}
+
+func (h *Handler) renderErrorWithTitle(w http.ResponseWriter, r *http.Request, sess *uiSession, status int, title, message string) {
 	page := pageData{Title: title}
 	if sess != nil {
 		tok, err := h.issueSessionCSRFToken(sess, true)
@@ -115,7 +120,7 @@ func renderPage(w http.ResponseWriter, status int, tmpl *template.Template, data
 
 func (h *Handler) readActionForm(w http.ResponseWriter, r *http.Request, sess *uiSession, limit int64) bool {
 	if !h.verifyOrigin(r) {
-		h.renderError(w, r, sess, http.StatusForbidden, messageFormExpired)
+		h.renderFormExpired(w, r, sess)
 		return false
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
@@ -124,7 +129,7 @@ func (h *Handler) readActionForm(w http.ResponseWriter, r *http.Request, sess *u
 		return false
 	}
 	if !h.verifySessionCSRFToken(sess, r.PostForm.Get("csrf_token")) {
-		h.renderError(w, r, sess, http.StatusForbidden, messageFormExpired)
+		h.renderFormExpired(w, r, sess)
 		return false
 	}
 	return true

@@ -884,7 +884,7 @@ func (h *Handler) handleStartLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.verifyOrigin(r) {
-		h.renderError(w, r, nil, http.StatusForbidden, messageFormExpired)
+		h.renderFormExpired(w, r, nil)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
@@ -893,7 +893,7 @@ func (h *Handler) handleStartLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.verifyLoginCSRFToken(w, r, r.PostForm.Get("csrf_token")) {
-		h.renderError(w, r, nil, http.StatusForbidden, messageFormExpired)
+		h.renderFormExpired(w, r, nil)
 		return
 	}
 
@@ -915,7 +915,7 @@ func (h *Handler) handleStartLogin(w http.ResponseWriter, r *http.Request) {
 
 	redirectURI, ok := h.callbackURL(r)
 	if !ok {
-		h.renderError(w, r, nil, http.StatusForbidden, messageFormExpired)
+		h.renderFormExpired(w, r, nil)
 		return
 	}
 	nextPath := h.sanitizeNextPath(r.PostForm.Get("next"))
