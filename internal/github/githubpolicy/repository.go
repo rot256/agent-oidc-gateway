@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
@@ -36,7 +37,7 @@ type RepoIdentityResolver func(context.Context, string) (RepoIdentity, error)
 // NewRepoResolver uses the gateway's GitHub REST credentials and never follows
 // redirects. A moved or mis-cased repository is not the requested resource.
 func NewRepoResolver(cfg GitHubConfig) RepoResolver {
-	resolve := NewRepoIdentityResolver(cfg)
+	resolve := NewRepoIdentityResolver(cfg, nil)
 	return func(ctx context.Context, slug string) (int64, error) {
 		id, err := resolve(ctx, slug)
 		return id.ID, err
@@ -45,21 +46,21 @@ func NewRepoResolver(cfg GitHubConfig) RepoResolver {
 
 // NewRepoIdentityResolver resolves a repository's immutable ID and default
 // branch in a single GET /repos/{owner}/{repo} call.
-func NewRepoIdentityResolver(cfg GitHubConfig) RepoIdentityResolver {
+func NewRepoIdentityResolver(cfg GitHubConfig, log *auditlog.Logger) RepoIdentityResolver {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = tlsutil.OutboundClientConfig()
-	return newRepoIdentityResolver(cfg, transport)
+	return newRepoIdentityResolver(cfg, transport, log)
 }
 
 func newRepoResolver(cfg GitHubConfig, transport http.RoundTripper) RepoResolver {
-	resolve := newRepoIdentityResolver(cfg, transport)
+	resolve := newRepoIdentityResolver(cfg, transport, nil)
 	return func(ctx context.Context, slug string) (int64, error) {
 		id, err := resolve(ctx, slug)
 		return id.ID, err
 	}
 }
 
-func newRepoIdentityResolver(cfg GitHubConfig, transport http.RoundTripper) RepoIdentityResolver {
+func newRepoIdentityResolver(cfg GitHubConfig, transport http.RoundTripper, log *auditlog.Logger) RepoIdentityResolver {
 	client := &http.Client{
 		Transport: transport,
 		Timeout:   15 * time.Second,
@@ -119,6 +120,9 @@ func newRepoIdentityResolver(cfg GitHubConfig, transport http.RoundTripper) Repo
 		}
 		defaultBranch := result.DefaultBranch
 		if defaultBranch != "" && validateBranch(defaultBranch) != nil {
+			if log != nil {
+				log.Warn("github_invalid_default_branch", "repo", slug, "repo_id", result.ID)
+			}
 			defaultBranch = ""
 		}
 		return RepoIdentity{ID: result.ID, DefaultBranch: defaultBranch}, nil

@@ -3,6 +3,7 @@ package credservice
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -55,6 +56,20 @@ var (
 	ErrConfigChanged = errors.New("configuration changed during request; retry")
 	ErrClosed        = errors.New("credential service closed")
 )
+
+// MissingGrantError reports that a session lacks a live grant covering Pair.
+// It unwraps to ErrAccessDenied.
+type MissingGrantError struct {
+	Pair grants.Pair
+}
+
+func (e *MissingGrantError) Error() string {
+	return fmt.Sprintf("%s: missing %s", ErrAccessDenied, e.Pair.String())
+}
+
+func (e *MissingGrantError) Unwrap() error {
+	return ErrAccessDenied
+}
 
 // Service is the in-process credential-service boundary consumed by the owner
 // status and approval UI. Agent-facing HTTP, Git, and SSH handlers depend on

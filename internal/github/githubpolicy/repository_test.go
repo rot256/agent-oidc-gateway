@@ -1,11 +1,15 @@
 package githubpolicy
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 )
 
 func TestRepoResolver(t *testing.T) {
@@ -51,23 +55,29 @@ func TestRepoIdentityResolverDefaultBranch(t *testing.T) {
 		body       string
 		wantID     int64
 		wantBranch string
+		wantWarn   bool
 	}{
 		{name: "with default branch", body: `{"id":123,"full_name":"Acme/Widgets","default_branch":"main"}`, wantID: 123, wantBranch: "main"},
 		{name: "omitted default branch", body: `{"id":123,"full_name":"Acme/Widgets"}`, wantID: 123, wantBranch: ""},
-		{name: "invalid default branch ignored", body: `{"id":123,"full_name":"Acme/Widgets","default_branch":"../bad"}`, wantID: 123, wantBranch: ""},
+		{name: "invalid default branch ignored", body: `{"id":123,"full_name":"Acme/Widgets","default_branch":"../bad"}`, wantID: 123, wantBranch: "", wantWarn: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				fmt.Fprint(w, tc.body)
 			}))
 			defer fake.Close()
-			resolve := newRepoIdentityResolver(GitHubConfig{Token: token, APIBaseURL: fake.URL}, fake.Client().Transport)
+			var logBuf bytes.Buffer
+			resolve := newRepoIdentityResolver(GitHubConfig{Token: token, APIBaseURL: fake.URL}, fake.Client().Transport, auditlog.New(&logBuf, 10))
 			got, err := resolve(t.Context(), "Acme/Widgets")
 			if err != nil {
 				t.Fatalf("resolve: %v", err)
 			}
 			if got.ID != tc.wantID || got.DefaultBranch != tc.wantBranch {
 				t.Fatalf("resolve = %+v, want {ID:%d DefaultBranch:%q}", got, tc.wantID, tc.wantBranch)
+			}
+			logged := strings.Contains(logBuf.String(), "github_invalid_default_branch")
+			if logged != tc.wantWarn {
+				t.Fatalf("github_invalid_default_branch logged = %v, want %v (%s)", logged, tc.wantWarn, logBuf.String())
 			}
 		})
 	}

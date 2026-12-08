@@ -318,10 +318,10 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter
 	baseCtx, cancel := context.WithCancel(context.Background())
 	sshCASigner := sshpolicy.ParseCASigner(cfg.SSH.CAKey)
 	signingSigner, signingPubKey := sshpolicy.ParseSigningKey(cfg.Signing.Key)
-	if repoResolver == nil {
-		repoResolver = githubpolicy.NewRepoIdentityResolver(cfg.GitHub)
-	}
 	providerLog := audit.asyncLogger()
+	if repoResolver == nil {
+		repoResolver = githubpolicy.NewRepoIdentityResolver(cfg.GitHub, providerLog)
+	}
 	var cf *cloudflare.Manager
 	if cfg.Cloudflare != nil {
 		opts := append([]cloudflare.Option{cloudflare.WithInstance(cfg.Instance)}, cfOpts...)
@@ -1423,7 +1423,7 @@ func (c *memoryCore) authorizeSession(ctx context.Context, sessionID string, pai
 
 func (c *memoryCore) authorizeSessionLocked(ctx context.Context, s *sessionState, pair grants.Pair, now time.Time, repoID int64, matched *grantState) (*AuthorizationResult, error) {
 	if matched == nil {
-		return nil, fmt.Errorf("%w: missing %s", ErrAccessDenied, pair.String())
+		return nil, &MissingGrantError{Pair: pair}
 	}
 
 	if !c.isGrantLiveLocked(matched, now) {

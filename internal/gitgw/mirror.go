@@ -17,6 +17,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
 )
 
 var errDataDirLocked = errors.New("gitgw: data directory is already in use by another gateway instance")
@@ -1414,12 +1415,18 @@ func gitPushAuthFailure(
 	}
 	if err != nil {
 		msg := "gateway: " + err.Error()
-		if _, target, ok := strings.Cut(err.Error(), "missing github:write "); ok && target != "" {
-			hint := target
-			if _, branch, hasBranch := strings.Cut(target, "@"); hasBranch {
-				hint = owner + "/" + repo + "@" + branch
+		var missing *credservice.MissingGrantError
+		if errors.As(err, &missing) && missing.Pair.Permission == "github:write" {
+			pair := missing.Pair
+			if pair.Target.Kind == grants.TargetRepoBranch && !branchPrefix.IsForeignAgentBranch(pair.Target.Branch) {
+				pair.Target.Owner = owner
+				pair.Target.Repo = repo
+				msg += "; run: " + pair.RequestHint()
+			} else if pair.Target.Kind == grants.TargetRepo {
+				pair.Target.Owner = owner
+				pair.Target.Repo = repo
+				msg += "; run: " + pair.RequestHint()
 			}
-			msg += "; run: gw request github:write=" + hint
 		}
 		return hookResponse{
 			Message: msg,
