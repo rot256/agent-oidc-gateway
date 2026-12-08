@@ -83,6 +83,8 @@ agent_identity:
   # Optional max_identity_age (default 30d, max 365d). Lowering this value
   # permanently retires identities older than the new limit once compaction
   # runs; raising it later does not restore compacted identities.
+  # Client CA certificate PEM (public; kept plaintext so agents complete mTLS and receive 503 locked).
+  # gateway-bootstrap
   ca_cert: |
     REPLACE_ME_CLIENT_CA_CERT_PEM
   ca_key: |

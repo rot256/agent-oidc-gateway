@@ -2,6 +2,7 @@ package config
 
 import (
 	"crypto/mldsa"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -227,6 +228,99 @@ unlock:
 		if _, err := ParseBootstrapStatusPage([]byte(bad)); err == nil {
 			t.Fatalf("expected error for %s", name)
 		}
+	}
+}
+
+func TestParseBootstrapClientCACert(t *testing.T) {
+	ca, err := agentpki.GenerateCA("bootstrap test CA", time.Now().UTC(), agentpki.DefaultCAValidity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	indent := func(s string) string {
+		return "    " + strings.ReplaceAll(strings.TrimRight(s, "\n"), "\n", "\n    ")
+	}
+
+	valid := "agent_identity:\n  name_state_dir: ENC[AES256_GCM,data:abc]\n  namespace_id: ENC[AES256_GCM,data:def]\n  # gateway-bootstrap\n  ca_cert: |\n" +
+		indent(string(ca.CertPEM)) + "\n  ca_key: ENC[AES256_GCM,data:secret]\n"
+	cert, err := ParseBootstrapClientCACert([]byte(valid))
+	if err != nil {
+		t.Fatalf("ParseBootstrapClientCACert valid: %v", err)
+	}
+	if agentpki.SPKIDigest(cert.RawSubjectPublicKeyInfo) != ca.SPKIDigest {
+		t.Fatalf("parsed cert SPKI = %q, want %q", agentpki.SPKIDigest(cert.RawSubjectPublicKeyInfo), ca.SPKIDigest)
+	}
+
+	cases := []struct {
+		name      string
+		raw       string
+		wantErr   error
+		wantSub   string
+		forbidSub string
+	}{
+		{
+			name:    "missing agent_identity",
+			raw:     "instance: gw1\n",
+			wantErr: ErrBootstrapCACertMissing,
+			wantSub: "# gateway-bootstrap",
+		},
+		{
+			name:    "missing ca_cert",
+			raw:     "agent_identity:\n  ca_key: ENC[AES256_GCM,data:secret]\n",
+			wantErr: ErrBootstrapCACertMissing,
+			wantSub: "# gateway-bootstrap",
+		},
+		{
+			name:    "empty ca_cert",
+			raw:     "agent_identity:\n  ca_cert: \"\"\n",
+			wantErr: ErrBootstrapCACertMissing,
+		},
+		{
+			name:    "null ca_cert",
+			raw:     "agent_identity:\n  ca_cert: null\n",
+			wantErr: ErrBootstrapCACertMissing,
+		},
+		{
+			name:    "encrypted ca_cert",
+			raw:     "agent_identity:\n  ca_cert: ENC[AES256_GCM,data:xyz,iv:def,tag:ghi,type:str]\n  ca_key: ENC[AES256_GCM,data:secret]\n",
+			wantErr: ErrBootstrapCACertEncrypted,
+			wantSub: "# gateway-bootstrap",
+		},
+		{
+			name:    "encrypted agent_identity scalar",
+			raw:     "agent_identity: ENC[AES256_GCM,data:xyz]\n",
+			wantErr: ErrBootstrapCACertEncrypted,
+			wantSub: "# gateway-bootstrap",
+		},
+		{
+			name:      "private key pasted into ca_cert",
+			raw:       "agent_identity:\n  ca_cert: |\n" + indent(string(ca.KeyPEM)) + "\n",
+			wantErr:   ErrBootstrapCACertInvalid,
+			forbidSub: "BEGIN PRIVATE KEY",
+		},
+		{
+			name:    "non-PEM ca_cert",
+			raw:     "agent_identity:\n  ca_cert: not-a-pem\n",
+			wantErr: ErrBootstrapCACertInvalid,
+		},
+		{
+			name:    "non-mapping agent_identity",
+			raw:     "agent_identity:\n  - list-entry\n",
+			wantErr: ErrBootstrapCACertInvalid,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseBootstrapClientCACert([]byte(tc.raw))
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("ParseBootstrapClientCACert err = %v, want %v", err, tc.wantErr)
+			}
+			if tc.wantSub != "" && !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("err %q missing %q", err.Error(), tc.wantSub)
+			}
+			if tc.forbidSub != "" && strings.Contains(err.Error(), tc.forbidSub) {
+				t.Fatalf("err %q leaked %q", err.Error(), tc.forbidSub)
+			}
+		})
 	}
 }
 

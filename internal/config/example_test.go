@@ -324,13 +324,17 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 	if len(bs.UnlockPrincipals) == 0 {
 		t.Errorf("bootstrap unlock principals empty")
 	}
+	bootstrapCA, err := ParseBootstrapClientCACert(encryptedYAML)
+	if err != nil {
+		t.Fatalf("ParseBootstrapClientCACert failed on SOPS-encrypted example: %v", err)
+	}
 
 	gotBlob, err := readEncryptedAgeIdentity(encryptedYAML)
 	if err != nil || gotBlob != strings.TrimSpace(blob) {
 		t.Fatalf("armored identity did not survive the example's SOPS rule: %v", err)
 	}
 
-	// 2. Secrets, private keys, client hashes, and ACLs must be encrypted.
+	// 2. Secrets, private keys, client hashes, namespace metadata, and ACLs must be encrypted.
 	encText := string(encryptedYAML)
 	mustBeEncrypted := []string{
 		"ghp_REPLACE_ME_GITHUB_TOKEN",
@@ -344,13 +348,19 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 		"REPLACE_ME_CF_WORKERS_TOKEN",
 		"sha256:0000000000000000000000000000000000000000000000000000000000000001",
 		"BEGIN OPENSSH PRIVATE KEY",
-		"BEGIN CERTIFICATE",
+		"BEGIN PRIVATE KEY",
+		"/var/lib/gateway/names",
+		"ns_0123456789abcdef0123456789abcdef",
 		"github:write acme/*",
 	}
 	for _, secret := range mustBeEncrypted {
 		if strings.Contains(encText, secret) {
 			t.Errorf("encrypted example unexpectedly contains plaintext %q", secret)
 		}
+	}
+	// Only agent_identity.ca_cert (1 certificate) may appear in plaintext; upstream CAs stay encrypted.
+	if got := strings.Count(encText, "BEGIN CERTIFICATE"); got != 1 {
+		t.Errorf("encrypted example has %d plaintext certificates, want exactly 1 (agent_identity.ca_cert)", got)
 	}
 
 	opts := LoadOptions{
@@ -363,6 +373,9 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 	}
 	if cfg.Instance != "main" {
 		t.Errorf("decrypted instance = %q, want main", cfg.Instance)
+	}
+	if got := agentpki.SPKIDigest(bootstrapCA.RawSubjectPublicKeyInfo); got != cfg.AgentIdentity.SPKIDigest() {
+		t.Errorf("bootstrap CA SPKI = %q, want decrypted %q", got, cfg.AgentIdentity.SPKIDigest())
 	}
 	if got := cfg.Secrets["idp"].Value; got != "sk-REPLACE_ME_EXAMPLE_API_KEY" {
 		t.Errorf("decrypted secret named idp = %q, want example API key", got)

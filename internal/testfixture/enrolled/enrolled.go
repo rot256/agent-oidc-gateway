@@ -57,7 +57,7 @@ func YAML(cfg *config.AgentIdentityConfig) string {
 	indent := func(value string) string {
 		return "    " + strings.ReplaceAll(strings.TrimSuffix(value, "\n"), "\n", "\n    ")
 	}
-	yaml := fmt.Sprintf("\nagent_identity:\n  name_state_dir: %q\n  namespace_id: %q\n  ca_cert: |\n%s\n  ca_key: |\n%s\n",
+	yaml := fmt.Sprintf("\nagent_identity:\n  name_state_dir: %q\n  namespace_id: %q\n  # gateway-bootstrap\n  ca_cert: |\n%s\n  ca_key: |\n%s\n",
 		cfg.NameStateDir, cfg.NamespaceID, indent(cfg.CACert), indent(cfg.CAKey))
 	if cfg.MaxIdentityAge != 0 {
 		yaml += fmt.Sprintf("  max_identity_age: %s\n", cfg.MaxIdentityAge.Std())

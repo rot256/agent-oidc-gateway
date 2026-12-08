@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +22,7 @@ import (
 	"github.com/rot256/age-plugin-sym/sym"
 	"go.yaml.in/yaml/v3"
 
+	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 )
 
@@ -28,6 +30,18 @@ import (
 // require interactive unlock input (a passphrase or a pasted age secret key)
 // before the config can be decrypted.
 var ErrPassphraseRequired = errors.New("unlock key required to open age identity")
+
+var (
+	// ErrBootstrapCACertMissing is returned when locked startup cannot find
+	// a cleartext agent_identity.ca_cert value.
+	ErrBootstrapCACertMissing = errors.New("bootstrap yaml: agent_identity.ca_cert is missing")
+	// ErrBootstrapCACertEncrypted is returned when agent_identity.ca_cert is
+	// still SOPS-encrypted during locked startup.
+	ErrBootstrapCACertEncrypted = errors.New("bootstrap yaml: agent_identity.ca_cert is encrypted")
+	// ErrBootstrapCACertInvalid is returned when cleartext agent_identity.ca_cert
+	// is not a valid ML-DSA-65 client CA certificate.
+	ErrBootstrapCACertInvalid = errors.New("bootstrap yaml: agent_identity.ca_cert is invalid")
+)
 
 // sopsEnvMu serializes in-process environment sanitization around sops/v3/decrypt.
 var sopsEnvMu sync.Mutex
@@ -691,6 +705,72 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 		UsernameClaimUnique: usernameClaimUnique,
 		UnlockPrincipals:    unlockPrincipals,
 	}, nil
+}
+
+// ParseBootstrapClientCACert extracts and strictly validates the cleartext
+// agent_identity.ca_cert ML-DSA-65 client CA certificate from a SOPS-encrypted
+// YAML file without decrypting it. Locked startup requires this public
+// certificate so the agent listener can complete mTLS handshakes and answer
+// HTTP 503 locked while the private CA key and encrypted state remain sealed.
+func ParseBootstrapClientCACert(encryptedYAML []byte) (*x509.Certificate, error) {
+	var doc yaml.Node
+	dec := yaml.NewDecoder(bytes.NewReader(encryptedYAML))
+	if err := dec.Decode(&doc); err != nil {
+		return nil, fmt.Errorf("parse bootstrap yaml: %w", err)
+	}
+	var extra yaml.Node
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return nil, errors.New("bootstrap yaml must contain a single document")
+		}
+		return nil, fmt.Errorf("parse bootstrap yaml trailing content: %w", err)
+	}
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+		return nil, errors.New("bootstrap yaml root must be a mapping")
+	}
+	if err := checkNoDuplicateKeys(&doc, ""); err != nil {
+		return nil, cfgval.Check("bootstrap yaml: duplicate YAML keys", fmt.Errorf("bootstrap yaml: %w", err))
+	}
+
+	const (
+		missingMsg   = `bootstrap yaml: agent_identity.ca_cert is required in cleartext for locked startup (place "# gateway-bootstrap" directly above ca_cert under agent_identity and re-encrypt with SOPS)`
+		encryptedMsg = `bootstrap yaml: agent_identity.ca_cert must be unencrypted for locked startup (place "# gateway-bootstrap" directly above ca_cert under agent_identity and re-encrypt with SOPS)`
+	)
+
+	root := doc.Content[0]
+	aiNode := findMappingValue(root, "agent_identity")
+	if aiNode == nil || aiNode.Tag == "!!null" {
+		return nil, cfgval.Check(missingMsg, fmt.Errorf("%w: %s", ErrBootstrapCACertMissing, missingMsg))
+	}
+	if aiNode.Kind == yaml.ScalarNode && strings.HasPrefix(strings.TrimSpace(aiNode.Value), "ENC[") {
+		return nil, cfgval.Check(encryptedMsg, fmt.Errorf("%w: %s", ErrBootstrapCACertEncrypted, encryptedMsg))
+	}
+	if aiNode.Kind != yaml.MappingNode {
+		const msg = "bootstrap yaml: agent_identity must be a mapping"
+		return nil, cfgval.Check(msg, fmt.Errorf("%w: %s", ErrBootstrapCACertInvalid, msg))
+	}
+
+	certNode := findMappingValue(aiNode, "ca_cert")
+	if certNode == nil || certNode.Tag == "!!null" {
+		return nil, cfgval.Check(missingMsg, fmt.Errorf("%w: %s", ErrBootstrapCACertMissing, missingMsg))
+	}
+	if certNode.Kind != yaml.ScalarNode {
+		const msg = "bootstrap yaml: agent_identity.ca_cert must be a PEM string"
+		return nil, cfgval.Check(msg, fmt.Errorf("%w: %s", ErrBootstrapCACertInvalid, msg))
+	}
+	rawPEM := strings.TrimSpace(certNode.Value)
+	if rawPEM == "" {
+		return nil, cfgval.Check(missingMsg, fmt.Errorf("%w: %s", ErrBootstrapCACertMissing, missingMsg))
+	}
+	if strings.HasPrefix(rawPEM, "ENC[") {
+		return nil, cfgval.Check(encryptedMsg, fmt.Errorf("%w: %s", ErrBootstrapCACertEncrypted, encryptedMsg))
+	}
+
+	cert, err := agentpki.ParseAndValidateCACert([]byte(rawPEM))
+	if err != nil {
+		return nil, cfgval.Check("bootstrap yaml: agent_identity.ca_cert is invalid", fmt.Errorf("%w: %w", ErrBootstrapCACertInvalid, err))
+	}
+	return cert, nil
 }
 
 func effectiveShamirThreshold(threshold, groupCount int) int {

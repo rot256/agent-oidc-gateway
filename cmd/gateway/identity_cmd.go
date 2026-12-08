@@ -120,6 +120,7 @@ func runInitCA(args []string, stdout, stderr io.Writer) error {
 	fmt.Fprintf(stdout, "# issuer_spki: %s\n", ca.SPKIDigest)
 	fmt.Fprintf(stdout, "# not_before: %s\n", ca.Cert.NotBefore.UTC().Format(time.RFC3339))
 	fmt.Fprintf(stdout, "# not_after: %s\n", ca.Cert.NotAfter.UTC().Format(time.RFC3339))
+	fmt.Fprintln(stdout, "# gateway-bootstrap")
 	fmt.Fprintln(stdout, "ca_cert: |")
 	for line := range strings.SplitSeq(strings.TrimRight(string(ca.CertPEM), "\n"), "\n") {
 		fmt.Fprintf(stdout, "  %s\n", line)
