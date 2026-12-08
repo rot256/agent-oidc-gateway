@@ -16,8 +16,8 @@ gw request aws:assume=readonly --source-ip auto --wait
 gw request token:raw=deploy-key --max-redemptions 2 --wait
 ```
 
-Check live grants and pending or recent requests with `gw status`, and release
-grants or cancel pending requests with `gw release`:
+Check gateway lock state, live grants, and pending or recent requests with
+`gw status`, and release grants or cancel pending requests with `gw release`:
 
 ```sh
 gw status
@@ -26,6 +26,11 @@ gw release github:read=OWNER/REPO
 gw release --grant <grant_id>
 gw release --all
 ```
+
+`gw status` prints `gateway: unlocked` as the first line of the summary when
+the gateway is ready. If the gateway is locked, `gw status` (with or without a
+`request_id`) prints `gateway: locked` and exits 1 until an operator unlocks
+it.
 
 Use the exact GitHub owner and repository spelling. A request can set
 `--lifetime` (`default`, `never`, or a positive duration such as `30m` or `2d`
@@ -53,6 +58,9 @@ certificate. For token forwarding targets, pass `NAME@https://HOST` unless the
 origin selects a single configured secret.
 
 ## HTTP API
+
+`GET /gw/v1/state` returns `{"state":"locked"}` or `{"state":"unlocked"}`
+without a client certificate or bearer token.
 
 `POST /gw/v1/requests` accepts a JSON batch:
 

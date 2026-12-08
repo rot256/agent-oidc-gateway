@@ -207,6 +207,7 @@ Block agents from reaching `status_page.addr` and the IdP directly.
 When `age_identity`, an `age1sym1...` recipient, or `-ui-age-recipients` enables interactive unlock and the supplied file identities cannot decrypt the config, the gateway starts locked:
 
 - Enrollment and issuer check return HTTP 503 while the gateway is locked.
+- `GET /gw/v1/state` returns `{"state":"locked"}` without a client certificate or bearer token (`gw status` prints `gateway: locked` and exits 1).
 - The UI serves `/login` and `/login/callback`. Signed-in principals listed in `unlock:` (or `-unlock`) can open the unlock form at `/` or `/unlock`.
 
 To unlock:

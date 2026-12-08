@@ -2,7 +2,7 @@
 
 The gateway runs up to three listeners with separate trust settings:
 
-- **Agent HTTPS listener (`listen.addr`, example port `8443`).** Serves TLS 1.3 (`X25519MLKEM768`) with a pinned server certificate and the configured ML-DSA-65 client CA. Handles bootstrap enrollment, issuer check, certificate renewal, grant requests and capabilities, GitHub REST operations, AWS STS credential vending, Cloudflare token minting, Hetzner Cloud/Storage proxying, and forwarded or raw secret access.
+- **Agent HTTPS listener (`listen.addr`, example port `8443`).** Serves TLS 1.3 (`X25519MLKEM768`) with a pinned server certificate and the configured ML-DSA-65 client CA. Handles lock-state checks (`/gw/v1/state`), bootstrap enrollment, issuer check, certificate renewal, grant requests and capabilities, GitHub REST operations, AWS STS credential vending, Cloudflare token minting, Hetzner Cloud/Storage proxying, and forwarded or raw secret access.
 - **Direct SSH listener (`ssh.addr`, example port `2222`; disabled when `ssh.addr` is empty).** Serves `mlkem768x25519-sha256` with short-lived OpenSSH user certificates signed by the gateway SSH CA for Git transport (`git@`), SSH bastion `exec` (`<box>+<account>@`), and commit signing (`sign@`).
 - **Owner UI HTTPS listener (`status_page.addr`, example port `8444`).** Uses a server certificate trusted by the operator's browser and signs users in through the configured OIDC provider for unlock, request approval, active sessions/grants, and the audit log.
 

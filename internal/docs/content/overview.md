@@ -16,7 +16,7 @@ gw release --all
 Run `gw docs <topic>` to read any topic below:
 
 - `enrollment` ([/gw/v1/docs/enrollment](/gw/v1/docs/enrollment)) — enroll a workspace identity with `gw init` (authenticated `gw` commands renew the leaf certificate automatically on demand up to the enrollment deadline).
-- `requests` ([/gw/v1/docs/requests](/gw/v1/docs/requests)) — inspect, request, wait on, and release access with `gw caps`, `gw request`, `gw status`, and `gw release`.
+- `requests` ([/gw/v1/docs/requests](/gw/v1/docs/requests)) — check gateway lock state, inspect, request, wait on, and release access with `gw caps`, `gw request`, `gw status`, and `gw release`.
 - `run` ([/gw/v1/docs/run](/gw/v1/docs/run)) — run programs with provider access, forwarding bearers, raw secrets, or tokenized secrets via `gw run`.
 - `github` ([/gw/v1/docs/github](/gw/v1/docs/github)) — run pull request, issue, repository, and workflow operations with `gw gh`.
 - `ssh` ([/gw/v1/docs/ssh](/gw/v1/docs/ssh)) — use `gw git` (including commit signing) and `gw ssh`.
@@ -41,12 +41,14 @@ executable and caps wrapper nesting depth via `GW_WRAP_DEPTH`.
 ## HTTP API and version compatibility
 
 `gw` communicates with the gateway's agent HTTPS listener (`/gw/v1/*`); the
-owner UI runs on a separate listener. Only enrollment accepts a bootstrap
-token. All other routes, including `/gw/v1/docs/{topic}` and
-[capabilities](/gw/v1/capabilities), require the workspace's client
-certificate. The permission catalog in `gw caps` describes what can be
-requested; check enabled services (`gw --help` or `gw caps`) to see which
-provider integrations are configured on this gateway.
+owner UI runs on a separate listener. `GET /gw/v1/state` reports whether the
+gateway is locked or unlocked (`{"state":"locked"}` or `{"state":"unlocked"}`)
+without a client certificate or bearer token and is not subject to the `gw`
+version check. Only enrollment accepts a bootstrap token. All other routes,
+including `/gw/v1/docs/{topic}` and [capabilities](/gw/v1/capabilities),
+require the workspace's client certificate. The permission catalog in `gw caps`
+describes what can be requested; check enabled services (`gw --help` or
+`gw caps`) to see which provider integrations are configured on this gateway.
 
 Use `gw --version` to check your installed version. Capabilities reports
 `gateway_version` and `min_gw_version`. If the gateway returns HTTP 426,
