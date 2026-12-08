@@ -51,6 +51,16 @@ func validateCleanAbsPath(p string) error {
 	return nil
 }
 
+// dirOpenFlags returns open flags for a directory on the walk: O_PATH when
+// only fstat and *at lookups are needed (ancestors, or search-only callers)
+// and O_RDONLY when the caller will read entries or fsync the directory.
+func dirOpenFlags(read bool) int {
+	if read {
+		return syscall.O_RDONLY | syscall.O_DIRECTORY | syscall.O_CLOEXEC
+	}
+	return unix.O_PATH | syscall.O_DIRECTORY | syscall.O_CLOEXEC
+}
+
 // splitAbsComponents splits a clean absolute path ("/a/b/c") into ["a","b","c"].
 // For "/", it returns nil.
 func splitAbsComponents(cleanAbs string) []string {
@@ -89,7 +99,10 @@ func checkAncestorSafe(ancestorPath string, st syscall.Stat_t, euid uint32, chil
 
 // openDirNoFollow walks from "/" to cleanAbs using fd-relative openat with
 // O_NOFOLLOW|O_DIRECTORY|O_CLOEXEC on every component, checking ancestor
-// ownership and writability at every step.
+// ownership and writability at every step. Ancestors are opened with O_PATH,
+// which needs only search permission, so a parent the caller may traverse but
+// not list (for example a sandbox hiding a home directory) is still checked.
+// Only the final directory is opened for reading.
 //
 // If requireLeafPrivate is true, the final directory must be owned by euid with
 // exact mode 0700. If requireLeafPrivate is false, the final directory is
@@ -99,12 +112,24 @@ func checkAncestorSafe(ancestorPath string, st syscall.Stat_t, euid uint32, chil
 // Returns os.ErrNotExist if the final component does not exist (and all
 // preceding ancestors are valid).
 func openDirNoFollow(cleanAbs string, requireLeafPrivate bool) (int, syscall.Stat_t, error) {
+	return openDirNoFollowMode(cleanAbs, requireLeafPrivate, true)
+}
+
+// openDirPathNoFollow is like openDirNoFollow(cleanAbs, false), except the
+// final directory is also opened with O_PATH. Callers may only use the
+// returned fd with fstat, *at syscalls, and close (not readdir or fsync).
+func openDirPathNoFollow(cleanAbs string) (int, syscall.Stat_t, error) {
+	return openDirNoFollowMode(cleanAbs, false, false)
+}
+
+func openDirNoFollowMode(cleanAbs string, requireLeafPrivate, readLeaf bool) (int, syscall.Stat_t, error) {
 	if err := validateCleanAbsPath(cleanAbs); err != nil {
 		return -1, syscall.Stat_t{}, err
 	}
 	euid := uint32(os.Geteuid())
 
-	curFD, err := syscall.Open("/", syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
+	parts := splitAbsComponents(cleanAbs)
+	curFD, err := syscall.Open("/", dirOpenFlags(readLeaf && len(parts) == 0), 0)
 	if err != nil {
 		return -1, syscall.Stat_t{}, fmt.Errorf("open root directory: %w", err)
 	}
@@ -115,7 +140,6 @@ func openDirNoFollow(cleanAbs string, requireLeafPrivate bool) (int, syscall.Sta
 	}
 	curPath := "/"
 
-	parts := splitAbsComponents(cleanAbs)
 	if len(parts) == 0 {
 		if requireLeafPrivate {
 			_ = syscall.Close(curFD)
@@ -132,8 +156,20 @@ func openDirNoFollow(cleanAbs string, requireLeafPrivate bool) (int, syscall.Sta
 		nextPath := filepath.Join(curPath, part)
 		isLast := i == len(parts)-1
 
-		nextFD, openErr := syscall.Openat(curFD, part, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+		nextFD, openErr := syscall.Openat(curFD, part, dirOpenFlags(readLeaf && isLast)|syscall.O_NOFOLLOW, 0)
 		if openErr != nil {
+			if errors.Is(openErr, syscall.ENOTDIR) {
+				// Distinguish symlink from non-directory for clearer diagnostics.
+				// O_PATH|O_DIRECTORY|O_NOFOLLOW returns ENOTDIR (not ELOOP) for a symlink.
+				var lst unix.Stat_t
+				isSymlink := unix.Fstatat(curFD, part, &lst, unix.AT_SYMLINK_NOFOLLOW) == nil &&
+					lst.Mode&syscall.S_IFMT == syscall.S_IFLNK
+				_ = syscall.Close(curFD)
+				if isSymlink {
+					return -1, syscall.Stat_t{}, rejectPath("%s must not be a symlink", nextPath)
+				}
+				return -1, syscall.Stat_t{}, rejectPath("%s is not a directory", nextPath)
+			}
 			_ = syscall.Close(curFD)
 			if errors.Is(openErr, syscall.ENOENT) {
 				if isLast {
@@ -143,13 +179,6 @@ func openDirNoFollow(cleanAbs string, requireLeafPrivate bool) (int, syscall.Sta
 			}
 			if errors.Is(openErr, syscall.ELOOP) {
 				return -1, syscall.Stat_t{}, rejectPath("%s must not be a symlink", nextPath)
-			}
-			if errors.Is(openErr, syscall.ENOTDIR) {
-				// Distinguish symlink from non-directory for clearer diagnostics.
-				if info, lerr := os.Lstat(nextPath); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
-					return -1, syscall.Stat_t{}, rejectPath("%s must not be a symlink", nextPath)
-				}
-				return -1, syscall.Stat_t{}, rejectPath("%s is not a directory", nextPath)
 			}
 			return -1, syscall.Stat_t{}, rejectPath("open %s: %v", nextPath, openErr)
 		}

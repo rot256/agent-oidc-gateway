@@ -105,7 +105,7 @@ func installedExecutable() (string, error) {
 		st.Mode&0o111 == 0 || st.Mode&0o022 != 0 || (!rootOwned(st.Uid) && st.Uid != uint32(os.Geteuid())) {
 		return "", fmt.Errorf("installed gw executable is not a trusted file")
 	}
-	dirFD, _, err := openDirNoFollow(filepath.Dir(path), false)
+	dirFD, _, err := openDirPathNoFollow(filepath.Dir(path))
 	if err != nil {
 		return "", fmt.Errorf("installed gw executable is not in a trusted directory")
 	}

@@ -62,6 +62,8 @@ export PATH="/usr/local/lib/gw/bin:$PATH"
 
 `gw` accepts files and directories on its trust paths (workspace ancestors, `git`, its own executable) only when root or the calling user owns them. Inside sandboxes that run commands in a user namespace mapping only the caller, such as bubblewrap-based agent sandboxes, root-owned files appear owned by the overflow uid (usually 65534); `gw` treats that uid like root when it is not mapped in the namespace. Files of other host users look the same from inside such a sandbox, so run sandboxed agents on hosts without untrusted local users.
 
+During ancestor validation, `gw` opens parent directories with `O_PATH` so sandboxes that hide a parent directory (for example a search-only `$HOME` with only allowed subpaths mounted beneath it) still pass ownership and writability checks. When checking for enclosing Git repositories, `gw` skips an empty, readable `.git` directory (such as a read-only placeholder mount in a non-repository working directory or `/tmp`); non-empty `.git` directories, `.git` files, symlinks, and unreadable `.git` directories still fail closed.
+
 ## 2. Generate keys and client tokens
 
 Install OpenSSL, OpenSSH client tools, [age](https://github.com/FiloSottile/age) (for `age-keygen` and `age`), and [SOPS](https://github.com/getsops/sops/releases) (tested with 3.13.3).

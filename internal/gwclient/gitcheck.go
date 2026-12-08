@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,7 +54,7 @@ func findTrustedGit(getenv GetenvFunc) (string, error) {
 func verifyTrustedExecutable(absPath string, checkNoFollowAncestors bool) error {
 	euid := uint32(os.Geteuid())
 	if checkNoFollowAncestors {
-		parentFD, _, err := openDirNoFollow(filepath.Dir(absPath), false)
+		parentFD, _, err := openDirPathNoFollow(filepath.Dir(absPath))
 		if err != nil {
 			return err
 		}
@@ -151,16 +152,24 @@ func runSanitizedGit(ctx context.Context, gitBin, dir string, args ...string) (s
 	return outBuf.Bytes(), errBuf.Bytes(), err
 }
 
-// hasEnclosingDotGit checks whether any directory from startDir up to "/"
-// contains a ".git" file or directory.
+// hasEnclosingDotGit checks whether startDir is inside a ".git" directory or
+// whether any directory from startDir up to "/" contains a ".git" file or a
+// non-empty or unreadable ".git" directory. An empty, readable ".git" directory
+// is skipped: it holds no index or objects, so nothing can be tracked through
+// it, and sandboxes mount such directories as read-only placeholders.
 func hasEnclosingDotGit(startDir string) (bool, error) {
 	dir := filepath.Clean(startDir)
 	for {
-		_, err := os.Lstat(filepath.Join(dir, ".git"))
-		if err == nil {
+		if filepath.Base(dir) == ".git" {
 			return true, nil
 		}
-		if !errors.Is(err, os.ErrNotExist) {
+		marker := filepath.Join(dir, ".git")
+		info, err := os.Lstat(marker)
+		if err == nil {
+			if !info.IsDir() || !isEmptyDir(marker) {
+				return true, nil
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
 			return false, err
 		}
 		parent := filepath.Dir(dir)
@@ -169,6 +178,20 @@ func hasEnclosingDotGit(startDir string) (bool, error) {
 		}
 		dir = parent
 	}
+}
+
+// isEmptyDir reports whether path is a real (non-symlink) directory that can
+// be read and has no entries. Any error counts as not empty, so callers fail
+// closed.
+func isEmptyDir(path string) bool {
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	names, err := f.Readdirnames(1)
+	return len(names) == 0 && errors.Is(err, io.EOF)
 }
 
 // checkGitState verifies that stateDir is not inside a .git directory, is not
@@ -180,16 +203,22 @@ func hasEnclosingDotGit(startDir string) (bool, error) {
 //
 // Whenever trusted git is unavailable or rev-parse reports an inconclusive
 // outside-worktree/not-a-repo outcome, it reconciles against enclosing .git
-// markers and fails closed if any enclosing .git exists.
+// markers and fails closed if any enclosing .git exists (skipping empty,
+// readable .git placeholder directories).
 func checkGitState(ctx context.Context, stateDir string, getenv GetenvFunc, verifyIgnored bool) error {
 	if err := validateCleanAbsPath(stateDir); err != nil {
 		return err
 	}
 	probeDir := filepath.Dir(stateDir)
 
-	// Reject stateDir itself containing a .git entry (it would be a repo root).
+	// Reject stateDir itself being named .git or containing a .git entry.
+	if filepath.Base(stateDir) == ".git" {
+		return rejectPath("%s cannot be a .git directory", stateDir)
+	}
 	if _, err := os.Lstat(filepath.Join(stateDir, ".git")); err == nil {
 		return rejectPath("%s contains a .git entry", stateDir)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return rejectPath("inspect %s/.git: %v", stateDir, err)
 	}
 
 	gitBin, err := findTrustedGit(getenv)
