@@ -234,6 +234,10 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 		before, after := old.AWS, next.AWS
 		oldTemplate := before.Templates[pair.Target.AWS.Template]
 		newTemplate := after.Templates[pair.Target.AWS.Template]
+		if oldTemplate.EffectiveSourceIPFromAgent() != newTemplate.EffectiveSourceIPFromAgent() {
+			return true
+		}
+		oldTemplate.SourceIPFromAgent, newTemplate.SourceIPFromAgent = nil, nil
 		oldTemplate.Description, newTemplate.Description = "", ""
 		oldTemplate.SourceIPs = oldTemplate.CanonicalSourceIPs()
 		newTemplate.SourceIPs = newTemplate.CanonicalSourceIPs()

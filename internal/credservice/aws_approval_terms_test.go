@@ -150,9 +150,9 @@ func TestApprovalRequiresTermsInCore(t *testing.T) {
 		"all": {Principals: []string{"user:alice"}},
 	}
 	cfg.AWS.Templates = map[string]aws.Template{
-		"unlocked": {RoleARN: "arn:aws:iam::123456789012:role/unlocked", SessionPolicy: "{}"},
-		"static":   {RoleARN: "arn:aws:iam::123456789012:role/static", SessionPolicy: "{}", SourceIPs: []string{"93.184.216.0/24"}},
-		"agent":    {RoleARN: "arn:aws:iam::123456789012:role/agent", SessionPolicy: "{}", SourceIPFromAgent: true},
+		"unlocked": {RoleARN: "arn:aws:iam::123456789012:role/unlocked", SessionPolicy: "{}", SourceIPFromAgent: new(false)},
+		"static":   {RoleARN: "arn:aws:iam::123456789012:role/static", SessionPolicy: "{}", SourceIPs: []string{"93.184.216.0/24"}, SourceIPFromAgent: new(false)},
+		"agent":    {RoleARN: "arn:aws:iam::123456789012:role/agent", SessionPolicy: "{}"},
 	}
 	mgr, _ := reloadTestCore(t, cfg)
 	ctx := context.Background()
@@ -214,9 +214,8 @@ func TestAWSAgentSourceIPNoCeilingPerPathACLReload(t *testing.T) {
 		}
 		cfg.AWS.Templates = map[string]aws.Template{
 			"agent-role": {
-				RoleARN:           "arn:aws:iam::123456789012:role/agent-role",
-				SessionPolicy:     "{}",
-				SourceIPFromAgent: true,
+				RoleARN:       "arn:aws:iam::123456789012:role/agent-role",
+				SessionPolicy: "{}",
 			},
 		}
 		return cfg
@@ -403,10 +402,10 @@ func TestAWSMixedAlreadyCoveredAndRejectedCeilinglessPair(t *testing.T) {
 			"sign":       signAccess,
 		}
 		cfg.AWS.Templates = map[string]aws.Template{
-			"fixed":      {RoleARN: "arn:aws:iam::123456789012:role/fixed", SessionPolicy: "{}", SourceIPs: []string{"93.184.216.0/24"}},
-			"fixed2":     {RoleARN: "arn:aws:iam::123456789012:role/fixed2", SessionPolicy: "{}", SourceIPs: []string{"1.1.1.0/24"}},
-			"agent-only": {RoleARN: "arn:aws:iam::123456789012:role/agent-only", SessionPolicy: "{}", SourceIPFromAgent: true},
-			"human-role": {RoleARN: "arn:aws:iam::123456789012:role/human-role", SessionPolicy: "{}", SourceIPs: []string{"8.8.8.0/24"}},
+			"fixed":      {RoleARN: "arn:aws:iam::123456789012:role/fixed", SessionPolicy: "{}", SourceIPs: []string{"93.184.216.0/24"}, SourceIPFromAgent: new(false)},
+			"fixed2":     {RoleARN: "arn:aws:iam::123456789012:role/fixed2", SessionPolicy: "{}", SourceIPs: []string{"1.1.1.0/24"}, SourceIPFromAgent: new(false)},
+			"agent-only": {RoleARN: "arn:aws:iam::123456789012:role/agent-only", SessionPolicy: "{}"},
+			"human-role": {RoleARN: "arn:aws:iam::123456789012:role/human-role", SessionPolicy: "{}", SourceIPs: []string{"8.8.8.0/24"}, SourceIPFromAgent: new(false)},
 		}
 		var auditBuf bytes.Buffer
 		mgr, err := newTestManager(t, cfg, auditlog.New(&auditBuf, 50))

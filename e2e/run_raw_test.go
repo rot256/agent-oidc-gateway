@@ -73,8 +73,9 @@ func TestIntegrationRunRaw(t *testing.T) {
 		cfg.AWS = aws.Config{
 			Region: "us-east-1", AccessKeyID: "gateway-issuer", SecretAccessKey: "gateway-issuer-secret",
 			Templates: map[string]aws.Template{"fixture": {
-				RoleARN:       "arn:aws:iam::123456789012:role/fixture",
-				SessionPolicy: `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}`,
+				RoleARN:           "arn:aws:iam::123456789012:role/fixture",
+				SourceIPFromAgent: new(false),
+				SessionPolicy:     `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}`,
 			}},
 		}
 	}, func(s *http.Server) {

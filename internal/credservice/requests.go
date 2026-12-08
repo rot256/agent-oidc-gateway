@@ -267,7 +267,11 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 			tmpl := cfg.AWS.Templates[pair.Target.AWS.Template]
 			item.awsSourceIP, err = tmpl.ValidateAgentSourceIP(sourceIP)
 			if err != nil {
-				bad.add(i, pair.Permission, "invalid_source_ip", "This source_ip does not match the AWS template's requirements.", "Check the template's source_ip_from_agent and source_ips fields in capabilities.")
+				if errors.Is(err, aws.ErrSourceIPRequired) {
+					bad.add(i, pair.Permission, "source_ip_required", "This AWS template requires source_ip.", "Pass --source-ip <ip> or supply source_ip in the request.")
+				} else {
+					bad.add(i, pair.Permission, "invalid_source_ip", "This source_ip does not match the AWS template's requirements.", "Check the template's source_ip_from_agent and source_ips fields in capabilities.")
+				}
 				continue
 			}
 			item.awsSourceIPs = tmpl.CanonicalSourceIPs()

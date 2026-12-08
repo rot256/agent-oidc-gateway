@@ -94,6 +94,7 @@ aws:
     fixture:
       role_arn: arn:aws:iam::123456789012:role/fixture
       source_ips: ["93.184.216.0/24", "2606:2800:220::/48"]
+      source_ip_from_agent: false
       session_policy: '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject","sts:GetScopedCredentials"],"Resource":"*"}]}'
 secrets:
   raw-fixture:

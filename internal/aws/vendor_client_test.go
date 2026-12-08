@@ -145,7 +145,7 @@ func TestSTSClientDefaultChainContainerCredentialsAndEndpointIsolation(t *testin
 		Region:         "us-east-1",
 		STSEndpointURL: stsSrv.URL,
 		Templates: map[string]Template{
-			"read": {RoleARN: "arn:aws:iam::123456789012:role/read", SessionPolicy: "{}"},
+			"read": {RoleARN: "arn:aws:iam::123456789012:role/read", SessionPolicy: "{}", SourceIPFromAgent: new(false)},
 		},
 	}, nil, clock)
 	lease := NewLease(Target{Template: "read"}, "")

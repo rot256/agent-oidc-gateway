@@ -68,8 +68,9 @@ func TestRunProviderOracle(t *testing.T) {
 		cfg.AWS = aws.Config{
 			Region: "us-east-1", STSEndpointURL: vendor.URL, AccessKeyID: "gateway-issuer", SecretAccessKey: "gateway-issuer-secret",
 			Templates: map[string]aws.Template{"fixture": {
-				RoleARN:       "arn:aws:iam::" + runOracleAccount + ":role/fixture",
-				SessionPolicy: `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["sts:GetCallerIdentity","sts:GetScopedCredentials","s3:GetObject","s3:ListBucket"],"Resource":"*"}]}`,
+				RoleARN:           "arn:aws:iam::" + runOracleAccount + ":role/fixture",
+				SourceIPFromAgent: new(false),
+				SessionPolicy:     `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["sts:GetCallerIdentity","sts:GetScopedCredentials","s3:GetObject","s3:ListBucket"],"Resource":"*"}]}`,
 			}},
 		}
 	})

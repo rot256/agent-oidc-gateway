@@ -363,7 +363,7 @@ func TestAgentReleaseAWSIPAndID(t *testing.T) {
 	cfg := concConfig(t)
 	cfg.CredentialGroups["aws-auto"] = []string{"aws:assume test-role"}
 	cfg.Access["aws-auto"] = &config.AccessEntry{None: true}
-	cfg.AWS.Templates = map[string]aws.Template{"test-role": {SourceIPFromAgent: true, SourceIPs: []string{"93.184.216.0/24"}}}
+	cfg.AWS.Templates = map[string]aws.Template{"test-role": {SourceIPs: []string{"93.184.216.0/24"}}}
 	m := newConcManager(t, cfg)
 	peer, _ := enrollTestPeer(t, m)
 	ctx := t.Context()

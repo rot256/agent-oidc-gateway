@@ -1859,10 +1859,11 @@ func TestUILogDeniedLoginsAndAWSUnionsIsolatedAcrossRealEmitters(t *testing.T) {
 		Region: "us-east-1", STSEndpointURL: stsSrv.URL, AccessKeyID: "fixture-key", SecretAccessKey: "fixture-secret",
 		Templates: map[string]aws.Template{
 			awsTmpl: {
-				RoleARN:        awsRoleARN,
-				SessionPolicy:  awsSessPol,
-				ExternalID:     "ext-fixture",
-				AllowedRegions: []string{"us-east-1"},
+				RoleARN:           awsRoleARN,
+				SessionPolicy:     awsSessPol,
+				ExternalID:        "ext-fixture",
+				SourceIPFromAgent: new(false),
+				AllowedRegions:    []string{"us-east-1"},
 			},
 		},
 	}

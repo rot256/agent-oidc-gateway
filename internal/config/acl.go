@@ -450,13 +450,13 @@ func (c *Config) CanAccessUI(username string, groups []string) bool {
 
 // ForbidsAutoApproval reports whether pair must not use an automatic
 // (access: none) authorization path — specifically, an aws:assume template
-// with source_ip_from_agent enabled and no operator source_ips ceiling.
+// with source_ip_from_agent enabled (the default) and no operator source_ips ceiling.
 func (c *Config) ForbidsAutoApproval(pair grants.Pair) bool {
 	if !aws.IsPermission(pair.Permission) || pair.Target.Kind != grants.TargetAWS {
 		return false
 	}
 	tmpl, ok := c.AWS.Templates[pair.Target.AWS.Template]
-	return ok && tmpl.SourceIPFromAgent && len(tmpl.SourceIPs) == 0
+	return ok && tmpl.EffectiveSourceIPFromAgent() && len(tmpl.SourceIPs) == 0
 }
 
 // ApprovalPair holds the request-specific terms used by access paths.

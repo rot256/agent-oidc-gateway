@@ -92,8 +92,8 @@ const testAWSPolicy = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","A
 func testTemplates() map[string]aws.Template {
 	role := "arn:aws:iam::123456789012:role/"
 	return map[string]aws.Template{
-		"a": {RoleARN: role + "a", SessionPolicy: testAWSPolicy},
-		"b": {RoleARN: role + "b", SessionPolicy: testAWSPolicy},
+		"a": {RoleARN: role + "a", SessionPolicy: testAWSPolicy, SourceIPFromAgent: new(false)},
+		"b": {RoleARN: role + "b", SessionPolicy: testAWSPolicy, SourceIPFromAgent: new(false)},
 	}
 }
 
@@ -107,7 +107,7 @@ func TestAWSTemplatePolicyReachesSTSUnchanged(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			templates := testTemplates()
-			templates["a"] = aws.Template{RoleARN: testAWSRole, SessionPolicy: raw}
+			templates["a"] = aws.Template{RoleARN: testAWSRole, SessionPolicy: raw, SourceIPFromAgent: new(false)}
 			e := newAWSTestEnv(t, templates, "a")
 			e.failAssume.Store(true)
 
@@ -164,9 +164,10 @@ func TestAWSIssuanceFailureBackoff(t *testing.T) {
 func TestAWSFixedSourceIPLockVending(t *testing.T) {
 	templates := map[string]aws.Template{
 		"locked": {
-			RoleARN:       testAWSRole,
-			SessionPolicy: testAWSPolicy,
-			SourceIPs:     []string{"93.184.216.0/24", "2606:2800:220::/48"},
+			RoleARN:           testAWSRole,
+			SessionPolicy:     testAWSPolicy,
+			SourceIPs:         []string{"93.184.216.0/24", "2606:2800:220::/48"},
+			SourceIPFromAgent: new(false),
 		},
 	}
 	e := newAWSTestEnv(t, templates, "locked")

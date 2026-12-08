@@ -3,6 +3,7 @@ package aws
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"regexp"
@@ -12,6 +13,15 @@ import (
 	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
+)
+
+var (
+	// ErrSourceIPRequired reports that an AWS template requires an agent-reported source_ip.
+	ErrSourceIPRequired = errors.New("aws: template requires source_ip")
+	// ErrSourceIPUnexpected reports that an AWS template does not accept an agent-reported source_ip.
+	ErrSourceIPUnexpected = errors.New("aws: template does not accept agent-reported source_ip")
+	// ErrInlinePolicySize reports that a template's inline policy exceeds AWS STS limits.
+	ErrInlinePolicySize = errors.New("aws: inline policy exceeds 2048-character STS limit")
 )
 
 const (
@@ -44,7 +54,7 @@ type Template struct {
 	SessionPolicy      string   `yaml:"session_policy"`
 	AllowedRegions     []string `yaml:"allowed_regions,omitempty"`
 	SourceIPs          []string `yaml:"source_ips,omitempty"`
-	SourceIPFromAgent  bool     `yaml:"source_ip_from_agent,omitempty"`
+	SourceIPFromAgent  *bool    `yaml:"source_ip_from_agent,omitempty"`
 	MaxDurationSeconds int      `yaml:"max_duration_seconds,omitempty"`
 	Description        string   `yaml:"description,omitempty"`
 }
@@ -56,9 +66,10 @@ var roleARN = regexp.MustCompile(`^arn:[a-z0-9-]+:iam::[0-9]{12}:role/[A-Za-z0-9
 // deduplication, and deterministic sorting).
 //
 // Inline policy size checks (2,048 Unicode characters per STS limits) hard-fail
-// at load/reload only for templates that opt into source_ips or
-// source_ip_from_agent so existing unlocked configs keep loading; NewVendor
-// logs a warning for oversized unlocked templates.
+// at load/reload for every IP-locked template (including the default
+// source_ip_from_agent: true mode). Templates explicitly setting
+// source_ip_from_agent: false without source_ips keep loading and log a warning
+// in NewVendor if oversized.
 func (c Config) Validate() error {
 	if strings.TrimSpace(c.STSEndpointURL) != "" {
 		if err := cfgval.ValidateHTTPSOrigin("aws.sts_endpoint_url", c.STSEndpointURL); err != nil {
@@ -89,12 +100,18 @@ func (c Config) Validate() error {
 		}
 		template.SourceIPs = sourceIPs
 		if template.IsIPLocked() {
+			fixHint := "shorten the policy or set source_ip_from_agent: false"
+			if !template.EffectiveSourceIPFromAgent() {
+				fixHint = "shorten the policy or reduce source_ips"
+			}
 			if n := utf8.RuneCountInString(template.SessionPolicy); n > maxInlinePolicyLength {
-				return cfgval.Check("aws.templates.*.session_policy exceeds AWS 2048-character inline policy limit", fmt.Errorf("aws: template %q session_policy length %d exceeds AWS limit of %d characters", name, n, maxInlinePolicyLength))
+				msg := fmt.Sprintf("aws.templates.%s.session_policy exceeds AWS %d-character inline policy limit; %s", name, maxInlinePolicyLength, fixHint)
+				return cfgval.Check(msg, fmt.Errorf("aws: template %q session_policy length %d exceeds AWS limit of %d characters (%s): %w", name, n, maxInlinePolicyLength, fixHint, ErrInlinePolicySize))
 			}
 			worstTarget := Target{Template: name, Resource: maxResourcePlaceholder(name)}
 			if n := utf8.RuneCountInString(grantPolicy(template, worstTarget, sampleExpiry, worstCaseIPLock(template))); n > maxInlinePolicyLength {
-				return cfgval.Check("aws.templates.* inline grant policy exceeds AWS 2048-character limit", fmt.Errorf("aws: template %q inline grant policy worst-case length %d exceeds AWS limit of %d characters", name, n, maxInlinePolicyLength))
+				msg := fmt.Sprintf("aws.templates.%s inline grant policy exceeds AWS %d-character limit; %s", name, maxInlinePolicyLength, fixHint)
+				return cfgval.Check(msg, fmt.Errorf("aws: template %q inline grant policy worst-case length %d exceeds AWS limit of %d characters (%s): %w", name, n, maxInlinePolicyLength, fixHint, ErrInlinePolicySize))
 			}
 		}
 		c.Templates[name] = template
@@ -212,10 +229,17 @@ func ParseAgentSourceIP(raw string) (netip.Addr, error) {
 	return addr, nil
 }
 
+// EffectiveSourceIPFromAgent reports whether requests for this template must
+// supply an agent-reported source IP. It defaults to true unless explicitly
+// set to false.
+func (t Template) EffectiveSourceIPFromAgent() bool {
+	return t.SourceIPFromAgent == nil || *t.SourceIPFromAgent
+}
+
 // IsIPLocked reports whether vended credentials for this template are restricted
 // by aws:SourceIp (via operator source_ips, source_ip_from_agent, or both).
 func (t Template) IsIPLocked() bool {
-	return len(t.SourceIPs) > 0 || t.SourceIPFromAgent
+	return len(t.SourceIPs) > 0 || t.EffectiveSourceIPFromAgent()
 }
 
 // ContainsSourceIP reports whether addr falls within any CIDR in t.SourceIPs.
@@ -236,14 +260,14 @@ func (t Template) ContainsSourceIP(addr netip.Addr) bool {
 // this template's configuration and returns its canonical IP string (or "" when
 // source_ip_from_agent is disabled).
 func (t Template) ValidateAgentSourceIP(raw string) (string, error) {
-	if !t.SourceIPFromAgent {
+	if !t.EffectiveSourceIPFromAgent() {
 		if raw != "" {
-			return "", fmt.Errorf("aws: template does not accept agent-reported source_ip")
+			return "", ErrSourceIPUnexpected
 		}
 		return "", nil
 	}
 	if raw == "" {
-		return "", fmt.Errorf("aws: template requires source_ip")
+		return "", ErrSourceIPRequired
 	}
 	addr, err := ParseAgentSourceIP(raw)
 	if err != nil {
@@ -258,7 +282,7 @@ func (t Template) ValidateAgentSourceIP(raw string) (string, error) {
 // EffectiveSourceCIDRs resolves the canonical CIDRs to enforce for a vended
 // credential under this template and optional grant-bound agent source IP.
 func (t Template) EffectiveSourceCIDRs(agentSourceIP string) ([]string, error) {
-	if t.SourceIPFromAgent {
+	if t.EffectiveSourceIPFromAgent() {
 		canon, err := t.ValidateAgentSourceIP(agentSourceIP)
 		if err != nil {
 			return nil, err
@@ -267,7 +291,7 @@ func (t Template) EffectiveSourceCIDRs(agentSourceIP string) ([]string, error) {
 		return []string{netip.PrefixFrom(addr, addr.BitLen()).String()}, nil
 	}
 	if agentSourceIP != "" {
-		return nil, fmt.Errorf("aws: unexpected agent source_ip")
+		return nil, ErrSourceIPUnexpected
 	}
 	return CanonicalizeSourceIPs(t.SourceIPs)
 }
@@ -296,7 +320,7 @@ func maxResourcePlaceholder(name string) string {
 }
 
 func worstCaseIPLock(t Template) []string {
-	if t.SourceIPFromAgent {
+	if t.EffectiveSourceIPFromAgent() {
 		if len(t.SourceIPs) == 0 {
 			return []string{"ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff/128"}
 		}
@@ -333,7 +357,7 @@ type TemplateDescription struct {
 	Name              string   `json:"name"`
 	Description       string   `json:"description,omitempty"`
 	SourceIPs         []string `json:"source_ips,omitempty"`
-	SourceIPFromAgent bool     `json:"source_ip_from_agent,omitempty"`
+	SourceIPFromAgent bool     `json:"source_ip_from_agent"`
 	// AllowedRegions lists the AWS Regions the template permits (all when empty).
 	AllowedRegions []string `json:"allowed_regions,omitempty"`
 }
@@ -351,7 +375,7 @@ func (c Config) DescribeTemplates() []TemplateDescription {
 			Name:              name,
 			Description:       tmpl.Description,
 			SourceIPs:         slices.Clone(tmpl.SourceIPs),
-			SourceIPFromAgent: tmpl.SourceIPFromAgent,
+			SourceIPFromAgent: tmpl.EffectiveSourceIPFromAgent(),
 			AllowedRegions:    slices.Clone(tmpl.AllowedRegions),
 		})
 	}

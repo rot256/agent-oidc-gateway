@@ -1794,7 +1794,7 @@ func TestReloadProviderWarningDoesNotBlockCloseOnStalledSink(t *testing.T) {
 	// session_policy (> 2048 chars), causing aws.NewVendor to emit
 	// aws_template_policy_size_warning during applyReload while reloadMu is held.
 	oversizedPolicy := `{"Version":"2012-10-17","Statement":[{"Sid":"` + strings.Repeat("a", 2100) + `","Effect":"Allow","Action":"sts:GetCallerIdentity","Resource":"*"}]}`
-	awsBlock := "\naws:\n  region: us-east-1\n  access_key_id: AKIAIOSFODNN7EXAMPLE\n  secret_access_key: test-aws-secret\n  templates:\n    oversized:\n      role_arn: arn:aws:iam::123456789012:role/test\n      session_policy: '" + oversizedPolicy + "'\n"
+	awsBlock := "\naws:\n  region: us-east-1\n  access_key_id: AKIAIOSFODNN7EXAMPLE\n  secret_access_key: test-aws-secret\n  templates:\n    oversized:\n      role_arn: arn:aws:iam::123456789012:role/test\n      source_ip_from_agent: false\n      session_policy: '" + oversizedPolicy + "'\n"
 	rawWithAWS := fx.encryptYAML(t, append(append([]byte(nil), fx.plainYAML...), []byte(awsBlock)...))
 
 	// Stall the audit sink before reloading with the warning-emitting AWS config.

@@ -956,9 +956,8 @@ func startRealAPITestServer(t *testing.T, baseNow time.Time) *realAPITestServer 
 		AWS: aws.Config{
 			Templates: map[string]aws.Template{
 				"ip-role": {
-					SourceIPFromAgent: true,
-					SourceIPs:         []string{"93.184.216.0/24"},
-					AllowedRegions:    []string{"us-east-1"},
+					SourceIPs:      []string{"93.184.216.0/24"},
+					AllowedRegions: []string{"us-east-1"},
 				},
 			},
 		},

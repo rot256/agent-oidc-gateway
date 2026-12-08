@@ -25,6 +25,7 @@ const routeAWSCredentials = "/gw/v1/aws/credentials"
 
 var (
 	errAWSUnknownTemplate    = errors.New("unknown AWS template")
+	errAWSSourceIPRequired   = errors.New("AWS source IP required")
 	errAWSInvalidSourceIP    = errors.New("invalid AWS source IP")
 	errAWSUnexpectedSourceIP = errors.New("unexpected AWS source IP")
 )
@@ -181,6 +182,8 @@ func writeAWSError(w http.ResponseWriter, target, ip string, members []*grantSta
 	switch {
 	case errors.Is(err, errAWSUnknownTemplate):
 		return writeControlError(w, http.StatusBadRequest, "invalid_target", "Unknown AWS template. Check capabilities for configured templates.", nil)
+	case errors.Is(err, errAWSSourceIPRequired):
+		return writeControlError(w, http.StatusBadRequest, "source_ip_required", "This AWS template requires source_ip. Supply the live grant's source_ip.", nil)
 	case errors.Is(err, errAWSUnexpectedSourceIP):
 		return writeControlError(w, http.StatusBadRequest, "invalid_source_ip", "Omit source_ip for this AWS template.", nil)
 	case errors.Is(err, errAWSInvalidSourceIP):
@@ -311,12 +314,16 @@ func (c *memoryCore) awsGrantLocked(identity Identity, pair grants.Pair, sourceI
 	if !ok {
 		return nil, "", errAWSUnknownTemplate
 	}
-	if !template.SourceIPFromAgent && sourceIP != "" {
-		return nil, "", errAWSUnexpectedSourceIP
-	}
 	ip, err := template.ValidateAgentSourceIP(sourceIP)
 	if err != nil {
-		return nil, "", errAWSInvalidSourceIP
+		switch {
+		case errors.Is(err, aws.ErrSourceIPUnexpected):
+			return nil, "", errAWSUnexpectedSourceIP
+		case errors.Is(err, aws.ErrSourceIPRequired):
+			return nil, "", errAWSSourceIPRequired
+		default:
+			return nil, "", errAWSInvalidSourceIP
+		}
 	}
 	var best *grantState
 	if s := c.active[identity.ID()]; s != nil && c.pruneSessionLocked(s, now) {

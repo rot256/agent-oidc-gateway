@@ -186,7 +186,7 @@ type AWSTemplateCapability struct {
 	Name              string   `json:"name"`
 	Description       string   `json:"description,omitempty"`
 	SourceIPs         []string `json:"source_ips,omitempty"`
-	SourceIPFromAgent bool     `json:"source_ip_from_agent,omitempty"`
+	SourceIPFromAgent bool     `json:"source_ip_from_agent"`
 	AllowedRegions    []string `json:"allowed_regions,omitempty"`
 }
 

@@ -74,7 +74,7 @@ func newAuditedAWSFixture(t *testing.T, before func(*http.Request, stsfake.Call)
 	cfg.Access["aws-auto"] = &config.AccessEntry{None: true}
 	template := aws.Template{
 		RoleARN: awsTestRoleARN, SessionPolicy: awsTestPolicy, ExternalID: "external-fixture",
-		SourceIPs: []string{"93.184.216.0/24", "2606:2800:220::/48"}, AllowedRegions: []string{"us-east-1"},
+		SourceIPs: []string{"93.184.216.0/24", "2606:2800:220::/48"}, SourceIPFromAgent: new(false), AllowedRegions: []string{"us-east-1"},
 	}
 	cfg.AWS = aws.Config{
 		Region: "us-east-1", STSEndpointURL: sts.URL, AccessKeyID: "fixture-issuer-key", SecretAccessKey: "fixture-issuer-secret",
@@ -84,7 +84,7 @@ func newAuditedAWSFixture(t *testing.T, before func(*http.Request, stsfake.Call)
 	other.RoleARN = "arn:aws:iam::123456789012:role/other"
 	cfg.AWS.Templates[awsOtherRole] = other
 	cfg.AWS.Templates[awsSameRole] = template
-	template.SourceIPFromAgent = true
+	template.SourceIPFromAgent = nil // unset defaults to true
 	cfg.AWS.Templates[awsBound] = template
 	var err error
 	f.m, err = NewUnlocked(cfg, auditlog.New(audit, 50), WithClock(f.now))
@@ -234,8 +234,20 @@ func TestAgentAWSVendExactTargetAndIP(t *testing.T) {
 		len(p.Need) != 1 || p.Need[0].SourceIP != "93.184.216.11" {
 		t.Fatalf("unexpected different IP result: %+v", p)
 	}
-	for _, ip := range []string{"", "1.1.1.1", "2606:2800:220::/48", "::ffff:93.184.216.10"} {
-		controlProblem(t, f.vend(f.peer, awsBound, ip), http.StatusBadRequest)
+	missingReq := controlProblem(t, control(f.m, ctx, f.peer, http.MethodPost, routeRequests,
+		fmt.Sprintf(`{"pairs":[{"permission":"aws:assume","target":%q}]}`, awsBound)), http.StatusBadRequest)
+	if len(missingReq.Pairs) != 1 || missingReq.Pairs[0].Code != "source_ip_required" {
+		t.Fatalf("missing source_ip on POST /gw/v1/requests = %+v, want pair code source_ip_required", missingReq)
+	}
+	missingVend := controlProblem(t, f.vend(f.peer, awsBound, ""), http.StatusBadRequest)
+	if missingVend.Code != "source_ip_required" {
+		t.Fatalf("missing source_ip on POST /gw/v1/aws/credentials = %+v, want code source_ip_required", missingVend)
+	}
+	for _, ip := range []string{"1.1.1.1", "2606:2800:220::/48", "::ffff:93.184.216.10"} {
+		badIP := controlProblem(t, f.vend(f.peer, awsBound, ip), http.StatusBadRequest)
+		if badIP.Code != "invalid_source_ip" {
+			t.Fatalf("invalid source_ip %q = %+v, want code invalid_source_ip", ip, badIP)
+		}
 	}
 	if f.callCount() != 0 {
 		t.Fatal("a denied vend called STS")

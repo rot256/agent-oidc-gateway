@@ -21,7 +21,7 @@ var unionTestIDs = []string{"gr_read", "gr_write"}
 func unionFixture() (Config, []*Lease) {
 	template := Template{
 		RoleARN: "arn:aws:iam::123456789012:role/fixture", ExternalID: "fixture",
-		SourceIPFromAgent: true, AllowedRegions: []string{"us-east-1"},
+		SourceIPFromAgent: new(true), AllowedRegions: []string{"us-east-1"},
 		SessionPolicy: `{"Version":"2012-10-17","Statement":[
 			{"Effect":"Allow","Action":["s3:GetObject","s3:DeleteObject"],"Resource":"arn:aws:s3:::example-bucket/report.*"},
 			{"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::example-bucket/upload.*"},

@@ -394,7 +394,7 @@ func TestApprovePageAWSAgentSourceIPDigestEnforcement(t *testing.T) {
 					RoleARN:           "arn:aws:iam::123456789012:role/role",
 					SessionPolicy:     "{}",
 					SourceIPs:         []string{"93.184.216.0/24"},
-					SourceIPFromAgent: true,
+					SourceIPFromAgent: new(true),
 				},
 			},
 		},

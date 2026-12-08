@@ -103,7 +103,7 @@ func checkGrantPolicy(t *testing.T, lock lockCase, regions []string, rawTarget s
 	cfg := Config{Templates: map[string]Template{target.Template: {
 		RoleARN:        "arn:aws:iam::123456789012:role/report",
 		SessionPolicy:  `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}]}`,
-		AllowedRegions: regions, SourceIPs: lock.fixed, SourceIPFromAgent: lock.agent != "",
+		AllowedRegions: regions, SourceIPs: lock.fixed, SourceIPFromAgent: new(lock.agent != ""),
 	}}}
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)

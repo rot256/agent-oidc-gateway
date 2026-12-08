@@ -3,6 +3,7 @@ package aws
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -178,12 +179,31 @@ func TestConfigValidateSourceIPsAndSizeLimits(t *testing.T) {
 		t.Fatalf("empty source_ips slice was not normalized to nil: %#v", emptyCfg.Templates["example-role"].SourceIPs)
 	}
 
-	agentOnly := base(Template{SourceIPFromAgent: true})
+	agentOnly := base(Template{})
 	if err := agentOnly.Validate(); err != nil {
-		t.Fatalf("source_ip_from_agent alone rejected: %v", err)
+		t.Fatalf("default source_ip_from_agent rejected: %v", err)
+	}
+	if !agentOnly.Templates["example-role"].EffectiveSourceIPFromAgent() || !agentOnly.Templates["example-role"].IsIPLocked() {
+		t.Fatal("unset source_ip_from_agent must default to bound")
+	}
+	desc := agentOnly.DescribeTemplates()
+	if len(desc) != 1 || !desc[0].SourceIPFromAgent {
+		t.Fatalf("DescribeTemplates default = %+v, want SourceIPFromAgent=true", desc)
 	}
 
-	agentCeiling := base(Template{SourceIPs: []string{"93.184.216.0/24"}, SourceIPFromAgent: true})
+	explicitFalse := base(Template{SourceIPFromAgent: new(false)})
+	if err := explicitFalse.Validate(); err != nil {
+		t.Fatalf("explicit source_ip_from_agent=false rejected: %v", err)
+	}
+	if explicitFalse.Templates["example-role"].EffectiveSourceIPFromAgent() || explicitFalse.Templates["example-role"].IsIPLocked() {
+		t.Fatal("explicit source_ip_from_agent=false without source_ips must be unbound")
+	}
+	descFalse := explicitFalse.DescribeTemplates()
+	if len(descFalse) != 1 || descFalse[0].SourceIPFromAgent {
+		t.Fatalf("DescribeTemplates explicit false = %+v, want SourceIPFromAgent=false", descFalse)
+	}
+
+	agentCeiling := base(Template{SourceIPs: []string{"93.184.216.0/24"}, SourceIPFromAgent: new(true)})
 	if err := agentCeiling.Validate(); err != nil {
 		t.Fatalf("source_ip_from_agent with ceiling rejected: %v", err)
 	}
@@ -242,12 +262,12 @@ func TestConfigValidateSourceIPsAndSizeLimits(t *testing.T) {
 		})
 	}
 
-	// Unlocked legacy template exceeding 2,048 characters must NOT fail Validate(),
+	// Explicitly unlocked template exceeding 2,048 characters must NOT fail Validate(),
 	// and must emit a warning when constructing the vendor.
 	bigSession := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::b/` + strings.Repeat("a", 2000) + `"}]}`
-	unlockedBig := base(Template{SessionPolicy: bigSession})
+	unlockedBig := base(Template{SessionPolicy: bigSession, SourceIPFromAgent: new(false)})
 	if err := unlockedBig.Validate(); err != nil {
-		t.Fatalf("unlocked legacy template > 2048 chars should not fail Validate: %v", err)
+		t.Fatalf("explicitly unlocked template > 2048 chars should not fail Validate: %v", err)
 	}
 	var auditBuf bytes.Buffer
 	NewVendor(unlockedBig, auditlog.New(&auditBuf, 10), nil)
@@ -255,12 +275,34 @@ func TestConfigValidateSourceIPsAndSizeLimits(t *testing.T) {
 		t.Fatalf("unlocked oversized template did not log aws_template_policy_size_warning: %s", auditBuf.String())
 	}
 
-	// IP-locked template exceeding 2,048 characters MUST fail Validate().
-	if err := base(Template{SessionPolicy: bigSession, SourceIPs: []string{"93.184.216.0/24"}}).Validate(); err == nil {
-		t.Fatal("Validate accepted IP-locked SessionPolicy > 2048 characters")
+	// Default (bound) and IP-locked templates exceeding 2,048 characters MUST fail Validate()
+	// with a typed error naming the template and the fix.
+	for name, tmpl := range map[string]Template{
+		"default bound":    {SessionPolicy: bigSession},
+		"explicit true":    {SessionPolicy: bigSession, SourceIPFromAgent: new(true)},
+		"fixed source_ips": {SessionPolicy: bigSession, SourceIPs: []string{"93.184.216.0/24"}, SourceIPFromAgent: new(false)},
+	} {
+		err := base(tmpl).Validate()
+		if !errors.Is(err, ErrInlinePolicySize) {
+			t.Fatalf("%s: err = %v, want ErrInlinePolicySize", name, err)
+		}
+		if !strings.Contains(err.Error(), "example-role") {
+			t.Fatalf("%s: error %q missing template name", name, err.Error())
+		}
+		if tmpl.EffectiveSourceIPFromAgent() && !strings.Contains(err.Error(), "source_ip_from_agent: false") {
+			t.Fatalf("%s: error %q missing source_ip_from_agent: false fix hint", name, err.Error())
+		}
 	}
-	if err := base(Template{SessionPolicy: bigSession, SourceIPFromAgent: true}).Validate(); err == nil {
-		t.Fatal("Validate accepted agent IP-locked SessionPolicy > 2048 characters")
+
+	// Default (bound) template whose grant policy + IP condition exceeds 2,048 characters
+	// (for example due to many allowed_regions) MUST fail Validate() naming template and fix.
+	manyRegions := make([]string, 0, 120)
+	for i := range 120 {
+		manyRegions = append(manyRegions, "region-long-"+strconv.Itoa(i))
+	}
+	if err := base(Template{AllowedRegions: manyRegions}).Validate(); !errors.Is(err, ErrInlinePolicySize) ||
+		!strings.Contains(err.Error(), "example-role") || !strings.Contains(err.Error(), "source_ip_from_agent: false") {
+		t.Fatalf("default bound oversized grant policy err = %v, want ErrInlinePolicySize naming template and fix", err)
 	}
 
 	// Character counting uses Unicode runes (AWS counts characters, not UTF-8 bytes):
@@ -272,21 +314,21 @@ func TestConfigValidateSourceIPsAndSizeLimits(t *testing.T) {
 	if len(utf8OK) <= maxInlinePolicyLength || utf8.RuneCountInString(utf8OK) != maxInlinePolicyLength {
 		t.Fatalf("test setup error: bytes=%d runes=%d", len(utf8OK), utf8.RuneCountInString(utf8OK))
 	}
-	if err := base(Template{SessionPolicy: utf8OK, SourceIPFromAgent: true}).Validate(); err != nil {
+	if err := base(Template{SessionPolicy: utf8OK}).Validate(); err != nil {
 		t.Fatalf("Validate rejected 2048-rune multi-byte UTF-8 policy: %v", err)
 	}
 	utf8TooLong := prefix + strings.Repeat("é", padLen+1) + suffix
-	if err := base(Template{SessionPolicy: utf8TooLong, SourceIPFromAgent: true}).Validate(); err == nil {
-		t.Fatal("Validate accepted 2049-rune multi-byte UTF-8 policy")
+	if err := base(Template{SessionPolicy: utf8TooLong}).Validate(); !errors.Is(err, ErrInlinePolicySize) {
+		t.Fatalf("Validate accepted 2049-rune multi-byte UTF-8 policy: %v", err)
 	}
 
-	// Too many CIDRs pushing worst-case grantPolicy past 2,048 characters.
+	// Too many fixed CIDRs pushing worst-case grantPolicy past 2,048 characters.
 	manyCIDRs := make([]string, 0, 80)
 	for i := range 80 {
 		manyCIDRs = append(manyCIDRs, "93.184.216."+strconv.Itoa(i)+"/32")
 	}
-	if err := base(Template{SourceIPs: manyCIDRs}).Validate(); err == nil {
-		t.Fatal("Validate accepted template whose source_ips pushes inline grant policy past 2048 characters")
+	if err := base(Template{SourceIPs: manyCIDRs, SourceIPFromAgent: new(false)}).Validate(); !errors.Is(err, ErrInlinePolicySize) {
+		t.Fatalf("Validate accepted template whose source_ips pushes inline grant policy past 2048 characters: %v", err)
 	}
 }
 
@@ -318,17 +360,25 @@ func TestAgentSourceIPValidation(t *testing.T) {
 	})
 
 	t.Run("ValidateAgentSourceIP and EffectiveSourceCIDRs", func(t *testing.T) {
-		unlocked := Template{}
+		defaultBound := Template{}
+		if _, err := defaultBound.ValidateAgentSourceIP(""); !errors.Is(err, ErrSourceIPRequired) {
+			t.Fatalf("default template empty source_ip err = %v, want ErrSourceIPRequired", err)
+		}
+		if got, err := defaultBound.ValidateAgentSourceIP("93.184.216.34"); err != nil || got != "93.184.216.34" {
+			t.Fatalf("default template valid ip = %q, %v", got, err)
+		}
+
+		unlocked := Template{SourceIPFromAgent: new(false)}
 		if got, err := unlocked.ValidateAgentSourceIP(""); err != nil || got != "" {
 			t.Fatalf("unlocked empty: %q, %v", got, err)
 		}
-		if _, err := unlocked.ValidateAgentSourceIP("93.184.216.34"); err == nil {
-			t.Fatal("unlocked accepted agent source_ip")
+		if _, err := unlocked.ValidateAgentSourceIP("93.184.216.34"); !errors.Is(err, ErrSourceIPUnexpected) {
+			t.Fatalf("unlocked accepted agent source_ip: err = %v, want ErrSourceIPUnexpected", err)
 		}
 
-		staticOnly := Template{SourceIPs: []string{"93.184.216.0/24"}}
-		if _, err := staticOnly.ValidateAgentSourceIP("93.184.216.34"); err == nil {
-			t.Fatal("static-only template accepted agent source_ip")
+		staticOnly := Template{SourceIPs: []string{"93.184.216.0/24"}, SourceIPFromAgent: new(false)}
+		if _, err := staticOnly.ValidateAgentSourceIP("93.184.216.34"); !errors.Is(err, ErrSourceIPUnexpected) {
+			t.Fatalf("static-only template accepted agent source_ip: err = %v, want ErrSourceIPUnexpected", err)
 		}
 		cidrs, err := staticOnly.EffectiveSourceCIDRs("")
 		if err != nil || strings.Join(cidrs, ",") != "93.184.216.0/24" {
@@ -337,10 +387,10 @@ func TestAgentSourceIPValidation(t *testing.T) {
 
 		agentWithCeiling := Template{
 			SourceIPs:         []string{"93.184.216.0/24", "2606:2800:220::/48"},
-			SourceIPFromAgent: true,
+			SourceIPFromAgent: new(true),
 		}
-		if _, err := agentWithCeiling.ValidateAgentSourceIP(""); err == nil {
-			t.Fatal("agent-mode template accepted missing source_ip")
+		if _, err := agentWithCeiling.ValidateAgentSourceIP(""); !errors.Is(err, ErrSourceIPRequired) {
+			t.Fatalf("agent-mode template missing source_ip err = %v, want ErrSourceIPRequired", err)
 		}
 		if _, err := agentWithCeiling.ValidateAgentSourceIP("1.1.1.7"); err == nil {
 			t.Fatal("agent-mode template accepted IP outside ceiling")

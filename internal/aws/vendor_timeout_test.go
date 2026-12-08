@@ -36,7 +36,7 @@ func TestAWSVendTimeoutBackoffAndCancellation(t *testing.T) {
 			})
 			var audit bytes.Buffer
 			v := NewVendor(Config{Region: "us-east-1", STSEndpointURL: server.URL, AccessKeyID: "test-issuer", SecretAccessKey: "test-secret",
-				Templates: map[string]Template{"test": {RoleARN: "arn:aws:iam::123456789012:role/test", SessionPolicy: "{}"}},
+				Templates: map[string]Template{"test": {RoleARN: "arn:aws:iam::123456789012:role/test", SessionPolicy: "{}", SourceIPFromAgent: new(false)}},
 			}, auditlog.New(&audit, 50), clock)
 			v.attemptTimeout = time.Second
 			lease := NewLease(Target{Template: "test"}, "")

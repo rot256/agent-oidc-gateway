@@ -27,7 +27,7 @@ func policyProbes(t *testing.T) []policyProbe {
 	const allow, deny, implicit = "allowed", "explicitDeny", "implicitDeny"
 	var probes []policyProbe
 	add := func(name string, lock lockCase, target, ip, via, region, action, resource string, now time.Time, want string) {
-		tmpl := Template{AllowedRegions: []string{"us-east-1", "eu-west-1"}, SourceIPs: lock.fixed, SourceIPFromAgent: lock.agent != ""}
+		tmpl := Template{AllowedRegions: []string{"us-east-1", "eu-west-1"}, SourceIPs: lock.fixed, SourceIPFromAgent: new(lock.agent != "")}
 		cidrs, err := tmpl.EffectiveSourceCIDRs(lock.agent)
 		if err != nil {
 			t.Fatal(err)

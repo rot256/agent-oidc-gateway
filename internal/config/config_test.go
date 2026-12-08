@@ -1136,7 +1136,7 @@ func TestAWSSourceIPsStrictYAMLAndReloadValidation(t *testing.T) {
 		t.Fatalf("ParseStrict valid aws source_ips: %v", err)
 	}
 	tmpl := cfg.AWS.Templates["read"]
-	if !tmpl.SourceIPFromAgent || strings.Join(tmpl.SourceIPs, ",") != "93.184.216.0/24,2606:2800:220::/48" {
+	if !tmpl.EffectiveSourceIPFromAgent() || strings.Join(tmpl.SourceIPs, ",") != "93.184.216.0/24,2606:2800:220::/48" {
 		t.Fatalf("parsed template = %+v", tmpl)
 	}
 
@@ -1171,6 +1171,52 @@ func TestAWSSourceIPsStrictYAMLAndReloadValidation(t *testing.T) {
 				t.Fatalf("Reload accepted %s", name)
 			}
 		})
+	}
+
+	// Default source_ip_from_agent tri-state: omitted -> true, explicit true -> true, explicit false -> false.
+	for _, tc := range []struct {
+		name      string
+		extra     string
+		wantAgent bool
+		wantLock  bool
+	}{
+		{name: "unset defaults to bound", extra: "", wantAgent: true, wantLock: true},
+		{name: "explicit true", extra: "      source_ip_from_agent: true\n", wantAgent: true, wantLock: true},
+		{name: "explicit false without source_ips is unbound", extra: "      source_ip_from_agent: false\n", wantAgent: false, wantLock: false},
+		{name: "explicit false with source_ips is fixed locked", extra: "      source_ip_from_agent: false\n      source_ips: [\"93.184.216.0/24\"]\n", wantAgent: false, wantLock: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := ParseStrict(withAWS(tc.extra))
+			if err != nil {
+				t.Fatalf("ParseStrict: %v", err)
+			}
+			tmpl := cfg.AWS.Templates["read"]
+			if tmpl.EffectiveSourceIPFromAgent() != tc.wantAgent || tmpl.IsIPLocked() != tc.wantLock {
+				t.Fatalf("template = %+v: effective=%v locked=%v, want %v %v", tmpl, tmpl.EffectiveSourceIPFromAgent(), tmpl.IsIPLocked(), tc.wantAgent, tc.wantLock)
+			}
+		})
+	}
+
+	// Oversized policy on a default (bound) template must fail both load and reload
+	// with a diagnostic naming the template and the fix.
+	bigPolicy := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::b/` + strings.Repeat("a", 2000) + `"}]}`
+	bigYAML := []byte(base + "\naws:\n  region: us-east-1\n  templates:\n    oversized-role:\n      role_arn: arn:aws:iam::123456789012:role/oversized\n      session_policy: '" + bigPolicy + "'\n")
+	if _, err := ParseStrict(bigYAML); err == nil {
+		t.Fatal("ParseStrict accepted oversized default-bound AWS template")
+	} else if !strings.Contains(err.Error(), "oversized-role") || !strings.Contains(err.Error(), "source_ip_from_agent: false") {
+		t.Fatalf("ParseStrict oversized error = %q, want template name and fix", err.Error())
+	}
+	encBig := encryptSOPSFixture(t, bigYAML, [][]string{{recipient.recipient}}, 0)
+	if _, _, err := retained.Reload(encBig, opts); err == nil {
+		t.Fatal("Reload accepted oversized default-bound AWS template")
+	} else if !strings.Contains(err.Error(), "oversized-role") || !strings.Contains(err.Error(), "source_ip_from_agent: false") {
+		t.Fatalf("Reload oversized error = %q, want template name and fix", err.Error())
+	}
+
+	// Setting source_ip_from_agent: false allows the oversized unlocked template to load.
+	bigUnbound := append(append([]byte(nil), bigYAML...), []byte("      source_ip_from_agent: false\n")...)
+	if _, err := ParseStrict(bigUnbound); err != nil {
+		t.Fatalf("ParseStrict rejected oversized explicitly unbound template: %v", err)
 	}
 }
 
