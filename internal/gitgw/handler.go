@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1019,7 +1020,7 @@ func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, par
 	if req.GitProtocol != "" {
 		extraEnv = append(extraEnv, "GIT_PROTOCOL="+req.GitProtocol)
 	}
-	exitCode, _ := h.runGitOverChannel(ctx, req.Channel, args, extraEnv, 0, func(int) {
+	exitCode, _ := h.runGitOverChannel(ctx, req.Channel, args, extraEnv, pushInputLimits{}, func(int) {
 		entry.mu.RUnlock()
 	})
 
@@ -1188,8 +1189,11 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	if req.GitProtocol != "" {
 		extraEnv = append(extraEnv, "GIT_PROTOCOL="+req.GitProtocol)
 	}
-	maxPushStdin := maxPackSize + maxPreReceiveBytes
-	exitCode, budgetRejected := h.runGitOverChannel(ctx, req.Channel, args, extraEnv, maxPushStdin, func(code int) {
+	limits := pushInputLimits{
+		maxHeaderBytes: maxPreReceiveBytes,
+		maxPackBytes:   maxPackSize,
+	}
+	exitCode, budgetRejected := h.runGitOverChannel(ctx, req.Channel, args, extraEnv, limits, func(code int) {
 		// Once receive-pack has exited and the hook server is done, finish
 		// post-push cleanup before clearing `.needs-prune` and releasing the
 		// exclusive lock. Force-pushes lose reachability on existing refs and run
@@ -1267,11 +1271,151 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	}
 }
 
+type pushInputLimits struct {
+	maxHeaderBytes int64
+	maxPackBytes   int64
+}
+
+const maxPktLineLen = 65520
+
+func parsePktLineLen(b []byte) (int, bool) {
+	if len(b) != 4 {
+		return 0, false
+	}
+	n := 0
+	for _, c := range b {
+		n <<= 4
+		switch {
+		case '0' <= c && c <= '9':
+			n |= int(c - '0')
+		case 'a' <= c && c <= 'f':
+			n |= int(c-'a') + 10
+		case 'A' <= c && c <= 'F':
+			n |= int(c-'A') + 10
+		default:
+			return 0, false
+		}
+	}
+	return n, true
+}
+
+func addSaturatingInt64(a, b int64) int64 {
+	if a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
+}
+
+// copyLimitedReceivePackInput streams git-receive-pack client input from src to
+// dst while enforcing limits.maxPackBytes directly on the pack stream following
+// the pkt-line command (and optional push-options) framing, plus an outer total
+// bound of maxHeaderBytes + maxPackBytes. It returns true when the incoming
+// pack or total input exceeds the configured limit.
+func copyLimitedReceivePackInput(dst io.Writer, src io.Reader, limits pushInputLimits) (budgetExceeded bool) {
+	totalLimit := addSaturatingInt64(limits.maxHeaderBytes, limits.maxPackBytes)
+	br := bufio.NewReader(src)
+	var (
+		totalBytes      int64
+		firstCommand    = true
+		wantPushOptions = false
+		inPushOptions   = false
+	)
+
+	copyRawRemaining := func() bool {
+		rem := totalLimit - totalBytes
+		if rem < 0 {
+			return true
+		}
+		n, _ := io.Copy(dst, io.LimitReader(br, rem+1))
+		return n > rem
+	}
+
+	var lenBuf [4]byte
+	for {
+		n, err := io.ReadFull(br, lenBuf[:])
+		if n > 0 && int64(n) > totalLimit-totalBytes {
+			return true
+		}
+		if err != nil {
+			if n > 0 {
+				_, _ = dst.Write(lenBuf[:n])
+			}
+			return false
+		}
+
+		pktLen, ok := parsePktLineLen(lenBuf[:])
+		if !ok || (pktLen > 0 && pktLen < 4) || pktLen > maxPktLineLen {
+			if _, werr := dst.Write(lenBuf[:]); werr != nil {
+				return false
+			}
+			totalBytes += 4
+			return copyRawRemaining()
+		}
+
+		if _, werr := dst.Write(lenBuf[:]); werr != nil {
+			return false
+		}
+		totalBytes += 4
+
+		if pktLen == 0 {
+			if !inPushOptions && wantPushOptions {
+				inPushOptions = true
+				continue
+			}
+			break
+		}
+
+		payloadLen := pktLen - 4
+		if int64(payloadLen) > totalLimit-totalBytes {
+			return true
+		}
+		payload := make([]byte, payloadLen)
+		pn, perr := io.ReadFull(br, payload)
+		if pn > 0 {
+			if _, werr := dst.Write(payload[:pn]); werr != nil {
+				return false
+			}
+			totalBytes += int64(pn)
+		}
+		if perr != nil {
+			return false
+		}
+		if !inPushOptions && firstCommand {
+			firstCommand = false
+			if _, capsRaw, hasNUL := bytes.Cut(payload, []byte{0}); hasNUL {
+				if slices.Contains(strings.Fields(string(capsRaw)), "push-options") {
+					wantPushOptions = true
+				}
+			}
+		}
+	}
+
+	var (
+		packBytes int64
+		buf       = make([]byte, 32<<10)
+	)
+	for {
+		n, err := br.Read(buf)
+		if n > 0 {
+			if int64(n) > limits.maxPackBytes-packBytes {
+				return true
+			}
+			packBytes += int64(n)
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				return false
+			}
+		}
+		if err != nil {
+			return false
+		}
+	}
+}
+
 func (h *Handler) runGitOverChannel(
 	ctx context.Context,
 	ch ssh.Channel,
 	args, extraEnv []string,
-	maxStdinBytes int64,
+	limits pushInputLimits,
 	onExit func(exitCode int),
 ) (exitCode int, budgetRejected bool) {
 	cmdCtx, cancelCmd := context.WithCancel(ctx)
@@ -1330,12 +1474,11 @@ func (h *Handler) runGitOverChannel(
 	go func() {
 		defer stdinWG.Done()
 		defer stdinPipe.Close()
-		if maxStdinBytes <= 0 {
+		if limits.maxPackBytes <= 0 {
 			_, _ = io.Copy(stdinPipe, ch)
 			return
 		}
-		n, _ := io.Copy(stdinPipe, io.LimitReader(ch, maxStdinBytes+1))
-		if n > maxStdinBytes {
+		if copyLimitedReceivePackInput(stdinPipe, ch, limits) {
 			stdinOverMu.Lock()
 			stdinOverflow = true
 			stdinOverMu.Unlock()
@@ -1344,26 +1487,17 @@ func (h *Handler) runGitOverChannel(
 		}
 	}()
 
-	var outTail *tailBuffer
-	if maxStdinBytes > 0 {
-		outTail = newTailBuffer(2048)
-	}
-	diagTail := newTailBuffer(1024)
 	var outWG sync.WaitGroup
 	outWG.Add(2)
 	go func() {
 		defer outWG.Done()
 		defer stdoutPipe.Close()
-		var src io.Reader = stdoutPipe
-		if outTail != nil {
-			src = io.TeeReader(stdoutPipe, outTail)
-		}
-		_, _ = io.Copy(ch, src)
+		_, _ = io.Copy(ch, stdoutPipe)
 	}()
 	go func() {
 		defer outWG.Done()
 		defer stderrPipe.Close()
-		_, _ = io.Copy(ch.Stderr(), io.TeeReader(stderrPipe, diagTail))
+		_, _ = io.Copy(ch.Stderr(), stderrPipe)
 	}()
 
 	waitErr := proc.Wait()
@@ -1388,10 +1522,8 @@ func (h *Handler) runGitOverChannel(
 	finishProcess(exitCode)
 	outWG.Wait()
 
-	if maxStdinBytes > 0 {
-		budgetRejected = stdinExceeded ||
-			strings.Contains(diagTail.String(), "pack exceeds maximum allowed size") ||
-			(outTail != nil && strings.Contains(outTail.String(), "pack exceeds maximum allowed size"))
+	if limits.maxPackBytes > 0 {
+		budgetRejected = stdinExceeded
 		if budgetRejected {
 			writeChannelStderr(ch, "gateway: push exceeds git mirror disk budget; raise limits.max_pack_size, limits.mirror_repo_disk, or limits.mirror_disk\n")
 		}
