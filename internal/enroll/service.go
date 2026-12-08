@@ -4,6 +4,7 @@
 package enroll
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"errors"
@@ -31,10 +32,11 @@ const (
 )
 
 var (
-	ErrRestartRequired = errors.New("enroll: agent_identity name_state_dir and namespace_id changes require restart")
-	ErrLocked          = errors.New("enrollment is locked")
-	ErrConfigRetired   = errors.New("enroll: activation retired while reload was in flight")
-	ErrAlreadyUnlocked = errors.New("enroll: gateway is already unlocked")
+	ErrRestartRequired     = errors.New("enroll: agent_identity name_state_dir and namespace_id changes require restart")
+	ErrLocked              = errors.New("enrollment is locked")
+	ErrConfigRetired       = errors.New("enroll: activation retired while reload was in flight")
+	ErrAlreadyUnlocked     = errors.New("enroll: gateway is already unlocked")
+	ErrBootstrapCAMismatch = errors.New("enroll: decrypted client CA does not match bootstrap client CA")
 )
 
 // RuntimeConfig holds the validated configuration inputs needed to activate or
@@ -112,6 +114,7 @@ func WithLogger(log *auditlog.Logger) Option {
 type publishedAuthority struct {
 	pool   *x509.CertPool
 	live   bool
+	fenced bool
 	closed bool
 }
 
@@ -147,6 +150,7 @@ type Service struct {
 	state           runtimeState
 	lastIssuerCert  *x509.Certificate
 	lockedCACert    *x509.Certificate
+	bootstrapCACert *x509.Certificate
 	enrollWindows   map[string][]time.Time
 	renewLast       map[string]time.Time
 	maxTrackedRenew int
@@ -191,6 +195,8 @@ func WithAuditSink(enqueue func(level slog.Level, msg string, args ...any), drai
 func WithBootstrapCACert(cert *x509.Certificate) Option {
 	return func(s *Service) {
 		s.lockedCACert = cert
+		s.lastIssuerCert = cert
+		s.bootstrapCACert = cert
 	}
 }
 
@@ -298,7 +304,8 @@ func (s *Service) lockLocked() {
 		s.lastIssuerCert = s.state.ca.Cert
 		s.lockedCACert = s.state.ca.Cert
 	}
-	s.publishLocked(&publishedAuthority{pool: s.lockedPool()})
+	fenced := s.store != nil && s.store.IsFenced()
+	s.publishLocked(&publishedAuthority{pool: s.lockedPool(), fenced: fenced})
 	s.state = runtimeState{
 		epoch:   s.state.epoch + 1,
 		lockSeq: s.state.lockSeq + 1,
@@ -335,6 +342,37 @@ func (s *Service) IsLocked() bool {
 	locked := s.state.locked
 	s.mu.Unlock()
 	return locked
+}
+
+// PublishedLocked reports whether the published enrollment authority is
+// currently locked (neither live, fenced, nor terminally closed), without acquiring s.mu.
+func (s *Service) PublishedLocked() bool {
+	pub := s.published.Load()
+	return pub == nil || (!pub.live && !pub.fenced && !pub.closed)
+}
+
+// PublishedFenced reports whether the published enrollment authority is
+// currently fenced (and not terminally closed), without acquiring s.mu.
+func (s *Service) PublishedFenced() bool {
+	pub := s.published.Load()
+	return pub != nil && pub.fenced && !pub.closed
+}
+
+func (s *Service) availabilityError() *APIError {
+	pub := s.published.Load()
+	if pub == nil {
+		return &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is locked"}
+	}
+	switch {
+	case pub.closed:
+		return &APIError{Status: http.StatusServiceUnavailable, Code: "shutting_down", Message: "gateway is shutting down"}
+	case pub.fenced:
+		return &APIError{Status: http.StatusServiceUnavailable, Code: "store_fenced", Message: "namespace store is fenced pending operator verification"}
+	case !pub.live:
+		return &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is locked"}
+	default:
+		return nil
+	}
 }
 
 // ClientCAPool returns a non-nil *x509.CertPool containing solely the current
@@ -484,6 +522,17 @@ func (s *Service) activate(rc RuntimeConfig, isReload bool, recoveryCP *namestor
 	}
 
 	now := s.now().UTC()
+	if !isReload && s.bootstrapCACert != nil {
+		if rc.AgentIdentity == nil {
+			return ErrBootstrapCAMismatch
+		}
+		if err := agentpki.ValidateSameKeyCARenewalCert(s.bootstrapCACert, ca.Cert); err != nil {
+			return fmt.Errorf("%w: %w", ErrBootstrapCAMismatch, err)
+		}
+		if !bytes.Equal(s.bootstrapCACert.Raw, ca.Cert.Raw) {
+			return ErrBootstrapCAMismatch
+		}
+	}
 	if rc.AgentIdentity != nil {
 		if err := agentpki.ValidateCAForIssuance(ca, now); err != nil {
 			return err
@@ -567,6 +616,7 @@ func (s *Service) activate(rc RuntimeConfig, isReload bool, recoveryCP *namestor
 	} else {
 		s.lockedCACert = nil
 	}
+	s.bootstrapCACert = nil
 	if onPublish != nil {
 		var issuer Issuer
 		if ca != nil {
@@ -616,6 +666,22 @@ func (p Peer) AuthorityAvailable() bool {
 	return pub != nil && pub.live && !pub.closed && !p.store.IsFenced()
 }
 
+// AuthorityFenced reports whether the peer's enrollment authority is fenced
+// (and not terminally closed), without taking the service lock.
+func (p Peer) AuthorityFenced() bool {
+	if p.published != nil {
+		if pub := p.published.Load(); pub != nil {
+			if pub.closed {
+				return false
+			}
+			if pub.fenced {
+				return true
+			}
+		}
+	}
+	return p.store != nil && p.store.IsFenced()
+}
+
 // CurrentEnrollment checks the durable identity binding again at authority
 // commit. Renewal preserves this binding for all the enrollment's leaves.
 func (p Peer) CurrentEnrollment() bool {
@@ -651,6 +717,20 @@ func (s *Service) authenticateLocked(r *http.Request, now time.Time) (agentpki.S
 			Status:  http.StatusUnauthorized,
 			Code:    "unauthorized",
 			Message: "verified client certificate is required",
+		}
+	}
+	if s.isClosing() {
+		return agentpki.SealedPrincipal{}, &APIError{
+			Status:  http.StatusServiceUnavailable,
+			Code:    "shutting_down",
+			Message: "gateway is shutting down",
+		}
+	}
+	if s.fencedLocked() {
+		return agentpki.SealedPrincipal{}, &APIError{
+			Status:  http.StatusServiceUnavailable,
+			Code:    "store_fenced",
+			Message: "namespace store is fenced pending operator verification",
 		}
 	}
 	if s.state.locked {

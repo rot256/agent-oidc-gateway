@@ -2255,3 +2255,240 @@ func TestBootstrapCACertLockedHandshakeUnlockAndRelock(t *testing.T) {
 		t.Fatal("ClientCAPool() not empty after Close()")
 	}
 }
+
+func TestPublishedLockedDoesNotAcquireMutex(t *testing.T) {
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	clk := newTestClock(base)
+	ca, err := agentpki.GenerateCA("lock-free test CA", base.Add(-time.Hour), 48*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "ns")
+	rep, err := namestore.Init(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(WithClock(clk.Now), WithBootstrapCACert(ca.Cert))
+	defer svc.Close()
+
+	checkWhileHoldingMu := func(stage string, want bool) {
+		t.Helper()
+		svc.mu.Lock()
+		got := svc.PublishedLocked()
+		svc.mu.Unlock()
+		if got != want {
+			t.Fatalf("%s: PublishedLocked() = %v, want %v", stage, got, want)
+		}
+	}
+
+	checkWhileHoldingMu("initial-locked", true)
+
+	rc := RuntimeConfig{
+		Clients: map[string]config.ClientConfig{
+			"client-a": {TokenHash: config.HashClientToken("gwc_lockfree_test_token_0123456789____________A")},
+		},
+		AgentIdentity: &config.AgentIdentityConfig{
+			CACert: string(ca.CertPEM), CAKey: string(ca.KeyPEM),
+			NameStateDir: dir, NamespaceID: rep.NamespaceID,
+		},
+	}
+	if err := svc.Unlock(rc); err != nil {
+		t.Fatalf("Unlock: %v", err)
+	}
+	checkWhileHoldingMu("unlocked", false)
+
+	svc.Lock()
+	checkWhileHoldingMu("relocked", true)
+
+	svc.WithdrawAuthority()
+	checkWhileHoldingMu("closed", false)
+}
+
+func TestUnlockRefusesMismatchingDecryptedCA(t *testing.T) {
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	clk := newTestClock(base)
+	ca, err := agentpki.GenerateCA("bootstrap CA", base.Add(-time.Hour), 48*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherCA, err := agentpki.GenerateCA("different-key CA", base.Add(-time.Hour), 48*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a second CA cert using the SAME key as ca, but a different Subject
+	// to verify the same-key renewal check from seeded lastIssuerCert.
+	sameKeyTmpl := *ca.Cert
+	sameKeyTmpl.SerialNumber = big.NewInt(999)
+	sameKeyTmpl.Subject = pkix.Name{CommonName: "renamed same-key CA"}
+	sameKeyTmpl.Raw = nil
+	sameKeyTmpl.RawSubject = nil
+	sameKeyTmpl.RawIssuer = nil
+	sameKeyDER, err := x509.CreateCertificate(rand.Reader, &sameKeyTmpl, &sameKeyTmpl, ca.Key.PublicKey(), ca.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameKeyPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: sameKeyDER})
+
+	dir := filepath.Join(t.TempDir(), "ns")
+	rep, err := namestore.Init(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const tok = "gwc_mismatch_ca_test_token_0123456789_________A"
+	clients := map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken(tok)}}
+
+	svc := NewService(WithClock(clk.Now), WithBootstrapCACert(ca.Cert))
+	defer svc.Close()
+
+	// 1. Different-key decrypted CA must be refused.
+	if err := svc.Unlock(RuntimeConfig{
+		Clients: clients,
+		AgentIdentity: &config.AgentIdentityConfig{
+			CACert: string(otherCA.CertPEM), CAKey: string(otherCA.KeyPEM),
+			NameStateDir: dir, NamespaceID: rep.NamespaceID,
+		},
+	}); !errors.Is(err, ErrBootstrapCAMismatch) {
+		t.Fatalf("Unlock with different-key CA = %v, want ErrBootstrapCAMismatch", err)
+	}
+	if !svc.IsLocked() {
+		t.Fatal("service unlocked after different-key CA mismatch")
+	}
+
+	// 2. Same-key CA with changed Subject must be refused.
+	if err := svc.Unlock(RuntimeConfig{
+		Clients: clients,
+		AgentIdentity: &config.AgentIdentityConfig{
+			CACert: string(sameKeyPEM), CAKey: string(ca.KeyPEM),
+			NameStateDir: dir, NamespaceID: rep.NamespaceID,
+		},
+	}); !errors.Is(err, ErrBootstrapCAMismatch) {
+		t.Fatalf("Unlock with renamed same-key CA = %v, want ErrBootstrapCAMismatch", err)
+	}
+	if !svc.IsLocked() {
+		t.Fatal("service unlocked after same-key subject mismatch")
+	}
+
+	// 3. Missing AgentIdentity when bootstrap CA was loaded must be refused.
+	if err := svc.Unlock(RuntimeConfig{}); !errors.Is(err, ErrBootstrapCAMismatch) {
+		t.Fatalf("Unlock with nil AgentIdentity = %v, want ErrBootstrapCAMismatch", err)
+	}
+	if !svc.IsLocked() {
+		t.Fatal("service unlocked after nil AgentIdentity mismatch")
+	}
+
+	// 4. Exact matching decrypted CA succeeds.
+	if err := svc.Unlock(RuntimeConfig{
+		Clients: clients,
+		AgentIdentity: &config.AgentIdentityConfig{
+			CACert: string(ca.CertPEM), CAKey: string(ca.KeyPEM),
+			NameStateDir: dir, NamespaceID: rep.NamespaceID,
+		},
+	}); err != nil {
+		t.Fatalf("Unlock with matching CA failed: %v", err)
+	}
+}
+
+func TestShuttingDownAndStoreFencedReturnDistinctCodes(t *testing.T) {
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	h := newEnrollHarness(t, base)
+	defer h.close()
+
+	const tok = "gwc_distinct_codes_token_0123456789___________A"
+	clients := map[string]config.ClientConfig{"alpha": {TokenHash: config.HashClientToken(tok)}}
+	ai := &config.AgentIdentityConfig{
+		CACert: string(h.ca.CertPEM), CAKey: string(h.ca.KeyPEM),
+		NameStateDir: h.dir, NamespaceID: h.nsID,
+	}
+	if err := h.svc.Unlock(RuntimeConfig{AdvertisedOrigin: h.origin.Canonical, Clients: clients, AgentIdentity: ai}); err != nil {
+		t.Fatalf("Unlock: %v", err)
+	}
+
+	// Enroll a leaf so we can test /gw/v1/renew and AuthenticateRequest too.
+	h.clk.Advance(time.Second)
+	key, _ := mldsa.GenerateKey(mldsa.MLDSA65())
+	csr, _ := agentpki.CreateCSR(key)
+	enrollBody, _ := json.Marshal(EnrollRequest{Origin: h.origin.Canonical, Slug: "distinct", CSR: string(csr)})
+	enrollRec := httptest.NewRecorder()
+	enrollReq := httptest.NewRequest(http.MethodPost, h.origin.Canonical+RouteEnroll, bytes.NewReader(enrollBody))
+	enrollReq.Header.Set("Authorization", "Bearer "+tok)
+	h.svc.ServeEnroll(enrollRec, enrollReq)
+	if enrollRec.Code != http.StatusOK {
+		t.Fatalf("enroll = %d %s", enrollRec.Code, enrollRec.Body.String())
+	}
+	var er EnrollResponse
+	if err := json.Unmarshal(enrollRec.Body.Bytes(), &er); err != nil {
+		t.Fatal(err)
+	}
+	blk, _ := pem.Decode([]byte(er.Certificate))
+	if blk == nil {
+		t.Fatal("failed to decode leaf certificate PEM")
+	}
+	leafCert, err := x509.ParseCertificate(blk.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chains, err := leafCert.Verify(x509.VerifyOptions{
+		Roots:       h.ca.CertPool(),
+		CurrentTime: h.clk.Now(),
+		KeyUsages:   []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertCode := func(stage, wantCode string) {
+		t.Helper()
+		for _, tc := range []struct {
+			route string
+			mtls  bool
+		}{
+			{RouteEnroll, false},
+			{RouteEnrollCheck, false},
+			{RouteRenew, true},
+		} {
+			req := httptest.NewRequest(http.MethodPost, h.origin.Canonical+tc.route, strings.NewReader(`{}`))
+			if tc.mtls {
+				req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leafCert}, VerifiedChains: chains}
+			}
+			rec := httptest.NewRecorder()
+			h.svc.Handler().ServeHTTP(rec, req)
+			var env struct {
+				Error struct {
+					Code string `json:"code"`
+				} `json:"error"`
+			}
+			if rec.Code != http.StatusServiceUnavailable || json.Unmarshal(rec.Body.Bytes(), &env) != nil || env.Error.Code != wantCode {
+				t.Fatalf("%s %s = %d %s, want 503 %q", stage, tc.route, rec.Code, rec.Body.String(), wantCode)
+			}
+		}
+		authReq := httptest.NewRequest(http.MethodGet, h.origin.Canonical+"/gw/v1/capabilities", nil)
+		authReq.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leafCert}, VerifiedChains: chains}
+		if _, apiErr := h.svc.AuthenticateRequest(authReq); apiErr == nil || apiErr.Status != http.StatusServiceUnavailable || apiErr.Code != wantCode {
+			t.Fatalf("%s AuthenticateRequest = %+v, want 503 %q", stage, apiErr, wantCode)
+		}
+	}
+
+	// Fence the store via a dirty marker + reload write failure.
+	if err := os.WriteFile(filepath.Join(h.dir, namestore.FencedFilename), []byte("dirty\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cutoff := config.NewUTCTimestamp(h.clk.Now().Add(time.Second))
+	fencedClients := map[string]config.ClientConfig{
+		"alpha": {TokenHash: config.HashClientToken(tok), IdentitiesNotBefore: cutoff},
+	}
+	if err := h.svc.Reload(RuntimeConfig{AdvertisedOrigin: h.origin.Canonical, Clients: fencedClients, AgentIdentity: ai}); !errors.Is(err, namestore.ErrFenced) {
+		t.Fatalf("fenced reload = %v, want ErrFenced", err)
+	}
+	if h.svc.PublishedLocked() || !h.svc.PublishedFenced() {
+		t.Fatalf("after fence: PublishedLocked=%v PublishedFenced=%v, want false/true", h.svc.PublishedLocked(), h.svc.PublishedFenced())
+	}
+	assertCode("fenced", "store_fenced")
+
+	// Terminal shutdown must report shutting_down (not locked or store_fenced).
+	h.svc.WithdrawAuthority()
+	if h.svc.PublishedLocked() || h.svc.PublishedFenced() {
+		t.Fatalf("after WithdrawAuthority: PublishedLocked=%v PublishedFenced=%v, want false/false", h.svc.PublishedLocked(), h.svc.PublishedFenced())
+	}
+	assertCode("shutting_down", "shutting_down")
+}

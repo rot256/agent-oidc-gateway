@@ -187,9 +187,9 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, &APIError{Status: http.StatusMethodNotAllowed, Code: "method_not_allowed", Message: "POST is required"})
 		return
 	}
-	if s.IsLocked() {
-		s.logOutcome(r.Method, RouteEnroll, "", "", "locked", start)
-		writeAPIError(w, &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is locked"})
+	if apiErr := s.availabilityError(); apiErr != nil {
+		s.logOutcome(r.Method, RouteEnroll, "", "", apiErr.Code, start)
+		writeAPIError(w, apiErr)
 		return
 	}
 	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
@@ -199,10 +199,9 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 	token, ok := extractBearerToken(r)
 	if !ok {
-		// Still report locked when the gateway is locked without bearer credentials.
-		if s.IsLocked() {
-			s.logOutcome(r.Method, RouteEnroll, "", "", "locked", start)
-			writeAPIError(w, &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is locked"})
+		if apiErr := s.availabilityError(); apiErr != nil {
+			s.logOutcome(r.Method, RouteEnroll, "", "", apiErr.Code, start)
+			writeAPIError(w, apiErr)
 			return
 		}
 		s.logOutcome(r.Method, RouteEnroll, "", "", "unauthorized", start)
@@ -219,10 +218,12 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 	)
 	s.mu.Lock()
 	switch {
-	case s.state.locked:
-		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is locked"}
+	case s.isClosing():
+		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: "shutting_down", Message: "gateway is shutting down"}
 	case s.fencedLocked():
 		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: "store_fenced", Message: "namespace store is fenced pending operator verification"}
+	case s.state.locked:
+		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is locked"}
 	default:
 		var authOK bool
 		client, authOK = config.AuthenticateClientMap(s.state.clients, token)
@@ -313,7 +314,15 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.unlock()
 
-		if s.state.locked || s.isClosing() {
+		if s.isClosing() {
+			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "shutting_down", Message: "gateway is shutting down"}
+			return
+		}
+		if s.fencedLocked() {
+			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "store_fenced", Message: "namespace store is fenced pending operator verification"}
+			return
+		}
+		if s.state.locked {
 			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway locked before enrollment completed"}
 			return
 		}
@@ -357,7 +366,7 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if s.isClosing() {
-			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is shutting down"}
+			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "shutting_down", Message: "gateway is shutting down"}
 			return
 		}
 
@@ -409,7 +418,7 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 		pubNow := s.now().UTC()
 		switch {
 		case s.isClosing():
-			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is shutting down"}
+			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "shutting_down", Message: "gateway is shutting down"}
 			return
 		case s.fencedLocked():
 			apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "store_fenced", Message: "namespace store is fenced"}
@@ -483,9 +492,9 @@ func (s *Service) ServeEnrollCheck(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, &APIError{Status: http.StatusMethodNotAllowed, Code: "method_not_allowed", Message: "POST is required"})
 		return
 	}
-	if s.IsLocked() {
-		s.logOutcome(r.Method, RouteEnrollCheck, "", "", "locked", start)
-		writeAPIError(w, &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is locked"})
+	if apiErr := s.availabilityError(); apiErr != nil {
+		s.logOutcome(r.Method, RouteEnrollCheck, "", "", apiErr.Code, start)
+		writeAPIError(w, apiErr)
 		return
 	}
 	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
@@ -495,9 +504,9 @@ func (s *Service) ServeEnrollCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	token, ok := extractBearerToken(r)
 	if !ok {
-		if s.IsLocked() {
-			s.logOutcome(r.Method, RouteEnrollCheck, "", "", "locked", start)
-			writeAPIError(w, &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is locked"})
+		if apiErr := s.availabilityError(); apiErr != nil {
+			s.logOutcome(r.Method, RouteEnrollCheck, "", "", apiErr.Code, start)
+			writeAPIError(w, apiErr)
 			return
 		}
 		s.logOutcome(r.Method, RouteEnrollCheck, "", "", "unauthorized", start)
@@ -512,10 +521,12 @@ func (s *Service) ServeEnrollCheck(w http.ResponseWriter, r *http.Request) {
 	)
 	s.mu.Lock()
 	switch {
-	case s.state.locked:
-		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is locked"}
+	case s.isClosing():
+		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: "shutting_down", Message: "gateway is shutting down"}
 	case s.fencedLocked():
 		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: "store_fenced", Message: "namespace store is fenced pending operator verification"}
+	case s.state.locked:
+		admitErr = &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is locked"}
 	default:
 		var authOK bool
 		client, authOK = config.AuthenticateClientMap(s.state.clients, token)
@@ -561,10 +572,12 @@ func (s *Service) ServeEnrollCheck(w http.ResponseWriter, r *http.Request) {
 	)
 	s.mu.Lock()
 	switch {
-	case s.state.locked:
-		pubErr = &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is locked"}
+	case s.isClosing():
+		pubErr = &APIError{Status: http.StatusServiceUnavailable, Code: "shutting_down", Message: "gateway is shutting down"}
 	case s.fencedLocked():
 		pubErr = &APIError{Status: http.StatusServiceUnavailable, Code: "store_fenced", Message: "namespace store is fenced pending operator verification"}
+	case s.state.locked:
+		pubErr = &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is locked"}
 	case s.state.epoch != startEpoch:
 		pubErr = &APIError{Status: http.StatusConflict, Code: "config_changed", Message: "gateway configuration changed during bootstrap check"}
 	case s.state.advertisedOrigin != "" && canonOrigin.Canonical != s.state.advertisedOrigin:
@@ -612,9 +625,9 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, &APIError{Status: http.StatusUnauthorized, Code: "unauthorized", Message: "verified client certificate is required"})
 		return
 	}
-	if s.IsLocked() {
-		s.logOutcome(r.Method, RouteRenew, "", "", "locked", start)
-		writeAPIError(w, &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is locked"})
+	if apiErr := s.availabilityError(); apiErr != nil {
+		s.logOutcome(r.Method, RouteRenew, "", "", apiErr.Code, start)
+		writeAPIError(w, apiErr)
 		return
 	}
 
@@ -664,7 +677,7 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 			pubNow := s.now().UTC()
 			switch {
 			case s.isClosing():
-				apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is shutting down"}
+				apiErr = &APIError{Status: http.StatusServiceUnavailable, Code: "shutting_down", Message: "gateway is shutting down"}
 				return
 			case pubNow.Before(origLeaf.NotBefore) || !pubNow.Before(origLeaf.NotAfter):
 				apiErr = &APIError{Status: http.StatusUnauthorized, Code: "certificate_expired", Message: "client certificate expired before renewal completed"}
@@ -743,7 +756,7 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 			pubNow := s.now().UTC()
 			switch {
 			case s.isClosing():
-				return pubNow, &APIError{Status: http.StatusServiceUnavailable, Code: "locked", Message: "gateway is shutting down"}
+				return pubNow, &APIError{Status: http.StatusServiceUnavailable, Code: "shutting_down", Message: "gateway is shutting down"}
 			case pubNow.Before(origLeaf.NotBefore) || !pubNow.Before(origLeaf.NotAfter):
 				return pubNow, &APIError{Status: http.StatusUnauthorized, Code: "certificate_expired", Message: "presented client certificate expired before renewal completed"}
 			case agentpki.ValidateCAForIssuance(s.state.ca, pubNow) != nil:
