@@ -13,6 +13,9 @@ type userNamespace struct {
 	overflowUID  uint32
 }
 
+// userNamespaceOf is replaced in tests.
+var userNamespaceOf = func() userNamespace { return currentUserNamespace() }
+
 // currentUserNamespace is read once from /proc. Any read or parse failure
 // leaves rootUnmapped false, so ownership checks fail closed.
 var currentUserNamespace = sync.OnceValue(func() userNamespace {
@@ -36,7 +39,10 @@ var currentUserNamespace = sync.OnceValue(func() userNamespace {
 // parent may itself be a nested namespace, so a range mapping parent uid 0 to
 // another uid (for example "1000 0 1") does not show that the real root is
 // visible. When neither holds, a file shown as owned by the overflow uid can
-// only be owned by a uid that is unmapped here.
+// only be owned by a uid that is unmapped here. A map such as "1000 0 1"
+// whose parent is the initial namespace does map the real root, so trusting
+// the overflow uid gains nothing there; it is accepted knowingly because a
+// nested parent cannot be told apart from inside.
 func parseUserNamespace(uidMap string, overflowUID uint32) userNamespace {
 	lines := strings.Split(strings.TrimSpace(uidMap), "\n")
 	if len(lines) == 0 || lines[0] == "" {
@@ -76,6 +82,6 @@ func rootOwned(uid uint32) bool {
 	if uid == 0 {
 		return true
 	}
-	ns := currentUserNamespace()
+	ns := userNamespaceOf()
 	return ns.rootUnmapped && uid == ns.overflowUID
 }
