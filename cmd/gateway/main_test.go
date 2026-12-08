@@ -1004,8 +1004,11 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 	}); err == nil {
 		_ = gw.shutdown(context.Background())
 		t.Fatal("locked startup succeeded with cleartext agent_identity.ca_key")
-	} else if !errors.Is(err, config.ErrCleartextValue) || !errors.Is(err, config.ErrBootstrapCAKeyCleartext) || strings.Contains(err.Error(), "BEGIN PRIVATE KEY") {
-		t.Fatalf("locked startup with cleartext agent_identity = %v, want ErrCleartextValue/ErrBootstrapCAKeyCleartext without key leak", err)
+	} else {
+		var ce *config.CleartextValueError
+		if !errors.Is(err, config.ErrCleartextValue) || !errors.As(err, &ce) || !strings.HasPrefix(ce.Path, "agent_identity.") || strings.Contains(err.Error(), "BEGIN PRIVATE KEY") {
+			t.Fatalf("locked startup with cleartext agent_identity = %v, want CleartextValueError under agent_identity without key leak", err)
+		}
 	}
 
 	withoutCAMarker := strings.Replace(string(plainCopy), "  # gateway-bootstrap\n  ca_cert:", "  ca_cert:", 1)

@@ -384,7 +384,7 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 
 	// Misplacing # gateway-bootstrap above agent_identity: causes SOPS to leave
 	// ca_key, name_state_dir, and namespace_id in cleartext. Every load/reload
-	// and bootstrap path must reject it with ErrBootstrapCAKeyCleartext.
+	// and bootstrap path must reject it with ErrCleartextValue.
 	misplaced := strings.Replace(string(filled), "agent_identity:\n", "# gateway-bootstrap\nagent_identity:\n", 1)
 	if misplaced == string(filled) {
 		t.Fatal("failed to inject misplaced # gateway-bootstrap above agent_identity")
@@ -428,15 +428,18 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 	if !strings.Contains(string(misplacedEnc), "BEGIN PRIVATE KEY") {
 		t.Fatal("expected SOPS with # gateway-bootstrap above agent_identity to leave ca_key in cleartext")
 	}
-	if _, err := ParseBootstrapClientCACert(misplacedEnc); !errors.Is(err, ErrBootstrapCAKeyCleartext) || strings.Contains(err.Error(), "BEGIN PRIVATE KEY") {
-		t.Fatalf("ParseBootstrapClientCACert(misplaced) = %v, want ErrBootstrapCAKeyCleartext without key leak", err)
+	checkCleartextAgentIdentity := func(caller string, err error) {
+		t.Helper()
+		var ce *CleartextValueError
+		if !errors.Is(err, ErrCleartextValue) || !errors.As(err, &ce) || !strings.HasPrefix(ce.Path, "agent_identity.") || strings.Contains(err.Error(), "BEGIN PRIVATE KEY") {
+			t.Fatalf("%s(misplaced) = %v, want CleartextValueError under agent_identity without key leak", caller, err)
+		}
 	}
-	if err := ValidateSOPSMetadata(misplacedEnc, opts.Policy); !errors.Is(err, ErrBootstrapCAKeyCleartext) {
-		t.Fatalf("ValidateSOPSMetadata(misplaced) = %v, want ErrBootstrapCAKeyCleartext", err)
-	}
-	if _, err := DecryptAndLoad(misplacedEnc, opts); !errors.Is(err, ErrBootstrapCAKeyCleartext) {
-		t.Fatalf("DecryptAndLoad(misplaced) = %v, want ErrBootstrapCAKeyCleartext", err)
-	}
+	_, err = ParseBootstrapClientCACert(misplacedEnc)
+	checkCleartextAgentIdentity("ParseBootstrapClientCACert", err)
+	checkCleartextAgentIdentity("ValidateSOPSMetadata", ValidateSOPSMetadata(misplacedEnc, opts.Policy))
+	_, err = DecryptAndLoad(misplacedEnc, opts)
+	checkCleartextAgentIdentity("DecryptAndLoad", err)
 	startupOpts, err := StartupLoadOptions(encryptedYAML, opts)
 	if err != nil {
 		t.Fatalf("StartupLoadOptions valid: %v", err)
@@ -446,9 +449,8 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 		t.Fatalf("DecryptForReload valid: %v", err)
 	}
 	defer retained.Close()
-	if _, _, err := retained.Reload(misplacedEnc, opts); !errors.Is(err, ErrBootstrapCAKeyCleartext) {
-		t.Fatalf("Reload(misplaced) = %v, want ErrBootstrapCAKeyCleartext", err)
-	}
+	_, _, err = retained.Reload(misplacedEnc, opts)
+	checkCleartextAgentIdentity("Reload", err)
 }
 
 // Every pair that the in-binary recipes tell an agent to request must be

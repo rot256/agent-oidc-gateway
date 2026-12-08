@@ -216,9 +216,6 @@ func TestSOPSCleartextAllowlist_MisplacedBootstrapMarkersRejected(t *testing.T) 
 				if !errors.Is(err, ErrCleartextValue) {
 					t.Fatalf("%s = %v, want ErrCleartextValue", caller, err)
 				}
-				if !errors.Is(err, ErrBootstrapCAKeyCleartext) {
-					t.Fatalf("%s = %v, want ErrBootstrapCAKeyCleartext compatibility", caller, err)
-				}
 				var ce *CleartextValueError
 				if !errors.As(err, &ce) {
 					t.Fatalf("%s error %T does not unwrap to *CleartextValueError", caller, err)

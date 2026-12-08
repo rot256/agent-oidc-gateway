@@ -19,10 +19,6 @@ var (
 	// cleartext scalar value at a path outside the bootstrap allowlist.
 	ErrCleartextValue = errors.New("sops config: value must be SOPS-encrypted")
 
-	// ErrBootstrapCAKeyCleartext is an alias for ErrCleartextValue kept for
-	// errors.Is compatibility with callers checking the narrower error.
-	ErrBootstrapCAKeyCleartext = ErrCleartextValue
-
 	// ErrYAMLReference is returned when a config YAML uses anchors, aliases,
 	// or merge keys, which SOPS never emits and which could bypass path checks.
 	ErrYAMLReference = errors.New("sops config: YAML anchors, aliases, and merge keys are not allowed")

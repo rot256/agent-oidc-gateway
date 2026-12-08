@@ -266,6 +266,7 @@ func TestParseBootstrapClientCACert(t *testing.T) {
 		name      string
 		raw       string
 		wantErr   error
+		wantPath  string
 		wantSub   string
 		forbidSub string
 	}{
@@ -311,15 +312,17 @@ func TestParseBootstrapClientCACert(t *testing.T) {
 		{
 			name:      "cleartext ca_key",
 			raw:       "agent_identity:\n  ca_cert: |\n" + indent(string(ca.CertPEM)) + "\n  ca_key: |\n" + indent(string(ca.KeyPEM)) + "\n",
-			wantErr:   ErrBootstrapCAKeyCleartext,
+			wantErr:   ErrCleartextValue,
+			wantPath:  "agent_identity.ca_key",
 			wantSub:   "agent_identity.ca_key must be SOPS-encrypted",
 			forbidSub: "BEGIN PRIVATE KEY",
 		},
 		{
-			name:    "non-scalar ca_key",
-			raw:     "agent_identity:\n  ca_cert: |\n" + indent(string(ca.CertPEM)) + "\n  ca_key:\n    - secret\n",
-			wantErr: ErrBootstrapCAKeyCleartext,
-			wantSub: "agent_identity.ca_key[0] must be SOPS-encrypted",
+			name:     "non-scalar ca_key",
+			raw:      "agent_identity:\n  ca_cert: |\n" + indent(string(ca.CertPEM)) + "\n  ca_key:\n    - secret\n",
+			wantErr:  ErrCleartextValue,
+			wantPath: "agent_identity.ca_key[0]",
+			wantSub:  "agent_identity.ca_key[0] must be SOPS-encrypted",
 		},
 		{
 			name:    "non-mapping agent_identity",
@@ -332,6 +335,12 @@ func TestParseBootstrapClientCACert(t *testing.T) {
 			_, err := ParseBootstrapClientCACert([]byte(tc.raw))
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("ParseBootstrapClientCACert err = %v, want %v", err, tc.wantErr)
+			}
+			if tc.wantPath != "" {
+				var ce *CleartextValueError
+				if !errors.As(err, &ce) || ce.Path != tc.wantPath {
+					t.Fatalf("ParseBootstrapClientCACert err = %v, want CleartextValueError{Path: %q}", err, tc.wantPath)
+				}
 			}
 			if tc.wantSub != "" && !strings.Contains(err.Error(), tc.wantSub) {
 				t.Fatalf("err %q missing %q", err.Error(), tc.wantSub)
