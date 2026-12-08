@@ -76,17 +76,19 @@ const ghSupportedCommandsSummary = `Gateway-routed "gw gh" commands:
   run watch <run-id>       [--exit-status] [--interval <sec>] [-R <owner/repo>]
   repo view [<owner/repo>] [--branch <b>] [--json <fields>]
 
-Gateway-routed commands support github.com only. Unqualified repository
-selectors always target github.com; non-github.com hosts (via GH_HOST,
--R HOST/OWNER/REPO, URLs, or non-github.com remotes) exit with status 3.
-Any other gh command or flag combination runs native gh unchanged.`
+gw gh supports github.com only. Unqualified repository selectors always
+target github.com. A non-github.com GH_HOST exits with status 3 on every
+command (unless overridden by an explicit github.com selector on a command
+listed above); on the commands listed above, non-github.com -R/GH_REPO
+selectors, item or repo URLs, and non-github.com-only git remotes also exit
+with status 3. Any other gh command or flag combination runs native gh
+unchanged (without parsing subcommand-specific -R flags).`
 
 type ghTargetProbe struct {
-	probed          bool
-	fallback        bool
-	unsupportedHost *gwclient.NonGitHubHostError
-	repo            string
-	err             error
+	probed   bool
+	fallback bool
+	repo     string
+	err      error
 }
 
 // ghNilBoolValue and ghNilBoolFlag are ported verbatim from cli/cli v2.46.0
@@ -742,6 +744,18 @@ func ghNow(opts cliOptions) time.Time {
 	return time.Now().UTC()
 }
 
+func reportUnsupportedGHHost(stderr io.Writer, hostErr *gwclient.NonGitHubHostError) int {
+	fmt.Fprintf(stderr, "gw gh: %s\n", hostErr.Error())
+	return exitGHUnsupportedHost
+}
+
+func execNativeGHOrRejectHost(args []string, opts cliOptions, nonGHHost string) int {
+	if nonGHHost != "" {
+		return reportUnsupportedGHHost(opts.stderr, &gwclient.NonGitHubHostError{Host: nonGHHost})
+	}
+	return execNativeGH(args, opts)
+}
+
 func runGH(ctx context.Context, args []string, opts cliOptions) int {
 	if len(args) == 0 {
 		if opts.invokedAs == "gh" {
@@ -749,6 +763,8 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 		}
 		return emitGHHelp(opts, printGHRootHelp)
 	}
+
+	nonGHHost := gwclient.NonGitHubHostFromEnv(opts.getenv)
 
 	// Root command flags from cli/cli v2.46.0 pkg/cmd/root/root.go#L91, L99
 	// (no `-h` shorthand registered; pflag handles `-h` via pflag.ErrHelp).
@@ -759,14 +775,19 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 
 	rootCmds := stripGHFlags(args, rootFS)
 	if len(rootCmds) == 0 {
-		if opts.invokedAs == "gh" {
-			return execNativeGH(args, opts)
-		}
 		err := rootFS.Parse(args)
-		if errors.Is(err, pflag.ErrHelp) || (err == nil && rootHelp && !rootVersion && len(rootFS.Args()) == 0) {
+		isHelp := errors.Is(err, pflag.ErrHelp) || (err == nil && rootHelp && !rootVersion && len(rootFS.Args()) == 0)
+		isVersion := err == nil && rootVersion && len(rootFS.Args()) == 0
+		if isHelp {
+			if opts.invokedAs == "gh" {
+				return execNativeGH(args, opts)
+			}
 			return emitGHHelp(opts, printGHRootHelp)
 		}
-		return execNativeGH(args, opts)
+		if isVersion {
+			return execNativeGH(args, opts)
+		}
+		return execNativeGHOrRejectHost(args, opts, nonGHHost)
 	}
 
 	firstWord := rootCmds[0]
@@ -816,7 +837,7 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 
 	group := firstWord
 	if group != "pr" && group != "issue" && group != "run" && group != "repo" {
-		return execNativeGH(args, opts)
+		return execNativeGHOrRejectHost(args, opts, nonGHHost)
 	}
 
 	// Group persistent flags from cli/cli v2.46.0 pkg/cmd/root/root.go#L91 and
@@ -831,20 +852,20 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 
 	groupCmds := stripGHFlags(afterFirst, groupFS)
 	if len(groupCmds) == 0 {
-		if opts.invokedAs == "gh" {
-			return execNativeGH(args, opts)
-		}
 		err := groupFS.Parse(afterFirst)
 		if errors.Is(err, pflag.ErrHelp) || (err == nil && len(groupFS.Args()) == 0) {
+			if opts.invokedAs == "gh" {
+				return execNativeGH(args, opts)
+			}
 			return emitGHHelp(opts, func(w io.Writer) { printGHGroupHelp(w, group) })
 		}
-		return execNativeGH(args, opts)
+		return execNativeGHOrRejectHost(args, opts, nonGHHost)
 	}
 
 	rawSub := groupCmds[0]
 	canonSub, supported := normalizeGHSubcommand(group, rawSub)
 	if !supported {
-		return execNativeGH(args, opts)
+		return execNativeGHOrRejectHost(args, opts, nonGHHost)
 	}
 
 	subArgs := ghArgsMinusFirstX(afterFirst, rawSub)
@@ -856,7 +877,7 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 			}
 			return emitGHHelp(opts, func(w io.Writer) { printGHSubcommandHelp(w, group, canonSub) })
 		}
-		return execNativeGH(args, opts)
+		return execNativeGHOrRejectHost(args, opts, nonGHHost)
 	}
 	pf.positional = pf.fs.Args()
 	if pf.help {
@@ -870,10 +891,10 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 	// read-only git remote checks before reading stdin/--body-file or running
 	// gateway-only validation. Capture the target resolution once so handlers
 	// reuse the same decision without TOCTOU re-probing.
-	pf.target = probeGHTarget(ctx, group, pf, opts)
-	if pf.target.unsupportedHost != nil {
-		fmt.Fprintf(opts.stderr, "gw gh: %s\n", pf.target.unsupportedHost.Error())
-		return exitGHUnsupportedHost
+	pf.target = probeGHTarget(ctx, group, canonSub, pf, opts)
+	var hostErr *gwclient.NonGitHubHostError
+	if errors.As(pf.target.err, &hostErr) {
+		return reportUnsupportedGHHost(opts.stderr, hostErr)
 	}
 
 	if pf.changed("json") {
@@ -1268,35 +1289,53 @@ func withoutGHRepoEnv(getenv gwclient.GetenvFunc) gwclient.GetenvFunc {
 	}
 }
 
-func nonGitHubItemURLHost(raw string) (string, bool) {
-	if !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
-		return "", false
-	}
+func parseItemURLHost(raw string) (string, bool) {
 	u, err := url.Parse(raw)
-	if err != nil || u.Hostname() == "" || strings.EqualFold(u.Hostname(), "github.com") {
+	if err != nil {
 		return "", false
 	}
-	return u.Hostname(), true
+	if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+		return "", false
+	}
+	host := u.Hostname()
+	if host == "" {
+		return "", false
+	}
+	return host, true
 }
 
-func probeGHTarget(ctx context.Context, group string, pf *ghCommandFlags, opts cliOptions) ghTargetProbe {
+func ghSubcommandAcceptsItemURL(group, canonSub string) bool {
+	switch group {
+	case "pr", "issue":
+		return canonSub != "list" && canonSub != "create"
+	default:
+		return false
+	}
+}
+
+func probeGHTarget(ctx context.Context, group, canonSub string, pf *ghCommandFlags, opts cliOptions) ghTargetProbe {
+	nonGHHost := gwclient.NonGitHubHostFromEnv(opts.getenv)
 	if group == "repo" {
 		if len(pf.positional) > 1 {
+			if nonGHHost != "" {
+				return ghTargetProbe{probed: true, err: &gwclient.NonGitHubHostError{Host: nonGHHost}}
+			}
 			return ghTargetProbe{probed: true}
 		}
 		if len(pf.positional) == 1 {
 			rawArg := pf.positional[0]
 			if rawArg == "" || !strings.Contains(rawArg, "/") {
-				if ghHost := gwclient.NonGitHubHostFromEnv(opts.getenv); ghHost != "" {
-					hostErr := &gwclient.NonGitHubHostError{Host: ghHost}
-					return ghTargetProbe{probed: true, unsupportedHost: hostErr, err: hostErr}
+				if nonGHHost != "" {
+					return ghTargetProbe{probed: true, err: &gwclient.NonGitHubHostError{Host: nonGHHost}}
 				}
 				return ghTargetProbe{probed: true, fallback: true}
 			}
 			repo, err := gwclient.ResolveGitHubRepoSpec(rawArg, opts.getenv)
-			var hostErr *gwclient.NonGitHubHostError
-			if errors.As(err, &hostErr) {
-				return ghTargetProbe{probed: true, unsupportedHost: hostErr, err: err}
+			if err != nil && nonGHHost != "" {
+				var hostErr *gwclient.NonGitHubHostError
+				if !errors.As(err, &hostErr) {
+					return ghTargetProbe{probed: true, err: &gwclient.NonGitHubHostError{Host: nonGHHost}}
+				}
 			}
 			return ghTargetProbe{
 				probed:   true,
@@ -1306,28 +1345,37 @@ func probeGHTarget(ctx context.Context, group string, pf *ghCommandFlags, opts c
 			}
 		}
 		repo, err := gwclient.ResolveGitHubRepo(ctx, opts.cwd, "", false, withoutGHRepoEnv(opts.getenv))
-		var hostErr *gwclient.NonGitHubHostError
-		if errors.As(err, &hostErr) {
-			return ghTargetProbe{probed: true, unsupportedHost: hostErr, err: err}
-		}
 		return ghTargetProbe{
 			probed: true,
 			repo:   repo,
 			err:    err,
 		}
 	}
-	if len(pf.positional) == 1 {
-		if host, ok := nonGitHubItemURLHost(pf.positional[0]); ok {
-			hostErr := &gwclient.NonGitHubHostError{Host: host}
-			return ghTargetProbe{probed: true, unsupportedHost: hostErr, err: hostErr}
+	if ghSubcommandAcceptsItemURL(group, canonSub) && len(pf.positional) == 1 {
+		if host, ok := parseItemURLHost(pf.positional[0]); ok {
+			if !gwclient.IsGitHubHost(host) {
+				return ghTargetProbe{
+					probed: true,
+					err:    &gwclient.NonGitHubHostError{Host: host},
+				}
+			}
+			// Native gh derives host and repo from an http(s) item URL,
+			// overriding GH_HOST and local git remotes; keep native fallback
+			// for github.com URL selectors.
+			return ghTargetProbe{
+				probed:   true,
+				fallback: true,
+			}
 		}
 	}
 	hasRepoFlag := pf.changed("repo")
 	hasExplicitSelector := hasRepoFlag || (opts.getenv != nil && opts.getenv("GH_REPO") != "")
 	repo, err := gwclient.ResolveGitHubRepo(ctx, opts.cwd, pf.repo, hasRepoFlag, opts.getenv)
-	var hostErr *gwclient.NonGitHubHostError
-	if errors.As(err, &hostErr) {
-		return ghTargetProbe{probed: true, unsupportedHost: hostErr, err: err}
+	if err != nil && nonGHHost != "" && !errors.Is(err, context.Canceled) {
+		var hostErr *gwclient.NonGitHubHostError
+		if !errors.As(err, &hostErr) {
+			return ghTargetProbe{probed: true, err: &gwclient.NonGitHubHostError{Host: nonGHHost}}
+		}
 	}
 	fallback := hasExplicitSelector && err != nil && !errors.Is(err, context.Canceled)
 	return ghTargetProbe{
@@ -1357,11 +1405,6 @@ func resolveGHRepoOrFail(ctx context.Context, pf *ghCommandFlags, opts cliOption
 		repo, err = gwclient.ResolveGitHubRepo(ctx, opts.cwd, pf.repo, pf.changed("repo"), opts.getenv)
 	}
 	if err != nil {
-		var hostErr *gwclient.NonGitHubHostError
-		if errors.As(err, &hostErr) {
-			fmt.Fprintf(opts.stderr, "gw gh: %s\n", hostErr.Error())
-			return "", exitGHUnsupportedHost
-		}
 		if errors.Is(err, context.Canceled) {
 			fmt.Fprintln(opts.stderr, "gw gh: canceled")
 			return "", exitGHCancel
@@ -1443,9 +1486,6 @@ func execGHPRCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 				if !strings.EqualFold(ownerPrefix, repoOwner) {
 					return ghFallbackNative
 				}
-			} else if hostErr := (*gwclient.NonGitHubHostError)(nil); errors.As(err, &hostErr) {
-				fmt.Fprintf(opts.stderr, "gw gh: %s\n", hostErr.Error())
-				return exitGHUnsupportedHost
 			}
 		}
 	}
@@ -2713,11 +2753,6 @@ func execGHRepoView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 			parsed, err = gwclient.ResolveGitHubRepoSpec(rawArg, opts.getenv)
 		}
 		if err != nil {
-			var hostErr *gwclient.NonGitHubHostError
-			if errors.As(err, &hostErr) {
-				fmt.Fprintf(opts.stderr, "gw gh: %s\n", hostErr.Error())
-				return exitGHUnsupportedHost
-			}
 			return ghFallbackNative
 		}
 		repo = parsed

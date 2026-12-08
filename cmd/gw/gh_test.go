@@ -2656,6 +2656,26 @@ exit 23
 			args: []string{"-R", "Acme/widgets", "pr", "view", "https://github.com/Acme/widgets/pull/42"},
 		},
 		{
+			name:     "pr_view_github_item_url_overrides_foreign_gh_host",
+			extraEnv: []string{"GH_HOST=ghe.example.com"},
+			args:     []string{"pr", "view", "https://github.com/Acme/widgets/pull/42"},
+		},
+		{
+			name: "pr_view_github_item_url_in_foreign_remote_repo",
+			dir:  gheRepoDir,
+			args: []string{"pr", "view", "https://github.com/Acme/widgets/pull/42"},
+		},
+		{
+			name:     "pr_view_www_github_item_url_overrides_foreign_gh_host",
+			extraEnv: []string{"GH_HOST=ghe.example.com"},
+			args:     []string{"pr", "view", "https://www.github.com/Acme/widgets/pull/42"},
+		},
+		{
+			name:     "issue_view_upper_https_github_item_url_overrides_foreign_gh_host",
+			extraEnv: []string{"GH_HOST=ghe.example.com"},
+			args:     []string{"issue", "view", "HTTPS://github.com/Acme/widgets/issues/7"},
+		},
+		{
 			name: "pr_view_branch_selector",
 			args: []string{"-R", "Acme/widgets", "pr", "view", "feat/widget"},
 		},
@@ -2933,6 +2953,16 @@ exit 23
 			wantHost: "ghe.example.com",
 		},
 		{
+			name:     "pr_view_upper_https_ghe_item_url",
+			args:     []string{"pr", "view", "HTTPS://ghe.example.com/Acme/widgets/pull/42"},
+			wantHost: "ghe.example.com",
+		},
+		{
+			name:     "issue_view_mixed_http_ghe_item_url",
+			args:     []string{"issue", "view", "Http://ghe.example.com/Acme/widgets/issues/7"},
+			wantHost: "ghe.example.com",
+		},
+		{
 			name:     "repo_view_ghe_https_url",
 			args:     []string{"repo", "view", "https://ghe.example.com/Acme/widgets"},
 			wantHost: "ghe.example.com",
@@ -3022,6 +3052,48 @@ exit 23
 			args:     []string{"issue", "view", "7"},
 			wantHost: "ghe.example.com",
 		},
+		{
+			name:     "gh_host_api_subcommand",
+			extraEnv: []string{"GH_HOST=ghe.example.com"},
+			args:     []string{"api", "/user"},
+			wantHost: "ghe.example.com",
+		},
+		{
+			name:     "gh_host_pr_checkout_subcommand",
+			extraEnv: []string{"GH_HOST=ghe.example.com"},
+			args:     []string{"pr", "checkout", "1"},
+			wantHost: "ghe.example.com",
+		},
+		{
+			name:     "gh_host_unknown_flag",
+			extraEnv: []string{"GH_HOST=ghe.example.com"},
+			args:     []string{"pr", "view", "42", "--unknown-flag"},
+			wantHost: "ghe.example.com",
+		},
+		{
+			name:     "gh_host_web_flag",
+			extraEnv: []string{"GH_HOST=ghe.example.com"},
+			args:     []string{"pr", "view", "42", "--web"},
+			wantHost: "ghe.example.com",
+		},
+		{
+			name:     "gh_host_unknown_root_flag",
+			extraEnv: []string{"GH_HOST=ghe.example.com"},
+			args:     []string{"--unknown-flag"},
+			wantHost: "ghe.example.com",
+		},
+		{
+			name:     "gh_host_repo_view_extra_args",
+			extraEnv: []string{"GH_HOST=ghe.example.com"},
+			args:     []string{"repo", "view", "foo", "bar"},
+			wantHost: "ghe.example.com",
+		},
+		{
+			name:     "gh_host_trailing_dot_github_com",
+			extraEnv: []string{"GH_HOST=github.com."},
+			args:     []string{"pr", "list"},
+			wantHost: "github.com.",
+		},
 	}
 	for _, tc := range nonGitHubHostCases {
 		t.Run("non_github_"+tc.name, func(t *testing.T) {
@@ -3084,17 +3156,29 @@ exit 23
 		}
 	}
 
-	// Explicit `github.com/OWNER/REPO` overrides `GH_HOST=ghe.example.com` and
-	// routes through the gateway (never executing native `gh`).
+	// Explicit `github.com/OWNER/REPO` (and normalized `www.github.com`) overrides
+	// `GH_HOST=ghe.example.com` and routes through the gateway (never executing native `gh`).
 	ghHostOverrideEnv := slices.Concat(env, []string{"GH_HOST=ghe.example.com"})
 	for _, gwArgv := range [][]string{
 		{"gh", "-R", "github.com/Acme/widgets", "pr", "view", "42"},
+		{"gh", "-R", "www.github.com/Acme/widgets", "pr", "view", "42"},
+		{"gh", "-R", "https://www.github.com/Acme/widgets", "pr", "view", "42"},
 		{"gh", "repo", "view", "github.com/Acme/widgets"},
+		{"gh", "repo", "view", "www.github.com/Acme/widgets"},
 	} {
 		code, out, errOut := runSubprocess(t, wsDir, ghHostOverrideEnv, nil, gwBin, gwArgv...)
 		if code != 0 || len(out) == 0 || len(errOut) != 0 {
 			t.Fatalf("explicit github.com override %v with GH_HOST: code=%d out=%q err=%q", gwArgv, code, out, errOut)
 		}
+	}
+	// Normalized GH_HOST=www.github.com routes through the gateway as github.com.
+	wwwGHHostEnv := slices.Concat(env, []string{"GH_HOST=www.github.com"})
+	if code, out, errOut := runSubprocess(t, wsDir, wwwGHHostEnv, nil, gwBin, "gh", "pr", "view", "42", "-R", "Acme/widgets"); code != 0 || len(out) == 0 || len(errOut) != 0 {
+		t.Fatalf("GH_HOST=www.github.com: code=%d out=%q err=%q", code, out, errOut)
+	}
+	// Help invocations do not contact any host and still succeed when GH_HOST is non-github.com.
+	if code, out, errOut := runSubprocess(t, wsDir, ghHostOverrideEnv, nil, gwBin, "gh", "--help"); code != 0 || len(out) == 0 || len(errOut) != 0 {
+		t.Fatalf("gw gh --help with GH_HOST: code=%d out=%q err=%q", code, out, errOut)
 	}
 
 	// Only `gh -> gwBin` symlink in PATH (no real native `gh`) exits 127 without infinite recursion.
@@ -3844,7 +3928,30 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		{name: "pr_view_json_all_39_empty_nulls", prMode: "empty", args: []string{"pr", "view", "42", "--json", allPRJSON}, wantCode: 0, compareErrs: true},
 		{name: "pr_view_json_repeatable_flags", prMode: "populated", args: []string{"pr", "view", "42", "--json", "title", "--json", "number,state,reviews"}, wantCode: 0, compareErrs: true},
 
-		// Repository resolution parity against gh 2.46.0 (orphan gh-resolved, non-GitHub gh-resolved, fork named gh-resolved, worktree config, pushurl).
+		// Repository resolution parity against gh 2.46.0 (www.github.com, ssh.github.com:443, orphan gh-resolved, non-GitHub gh-resolved, fork named gh-resolved, worktree config, pushurl).
+		{
+			name: "sel_www_github_com", prMode: "populated",
+			args: []string{"pr", "view", "42", "-R", "www.github.com/Acme/widgets"}, wantCode: 0, compareErrs: true,
+		},
+		{
+			name: "sel_https_www_github_com", prMode: "populated",
+			args: []string{"pr", "view", "42", "-R", "https://www.github.com/Acme/widgets"}, wantCode: 0, compareErrs: true,
+		},
+		{
+			name: "remote_ssh_github_com_443", prMode: "populated",
+			remoteName: "origin", remoteURL: "ssh://git@ssh.github.com:443/Acme/widgets.git",
+			args: []string{"pr", "view", "42"}, wantCode: 0, compareErrs: true,
+		},
+		{
+			name: "remote_www_github_com", prMode: "populated",
+			remoteName: "origin", remoteURL: "https://www.github.com/Acme/widgets.git",
+			args: []string{"pr", "view", "42"}, wantCode: 0, compareErrs: true,
+		},
+		{
+			name: "gh_host_www_github_com", prMode: "populated",
+			extraEnv: []string{"GH_HOST=www.github.com"},
+			args:     []string{"pr", "view", "42", "-R", "Acme/widgets"}, wantCode: 0, compareErrs: true,
+		},
 		{
 			name: "repo_orphan_gh_resolved_ignored", issueMode: "populated",
 			gitSetup: [][]string{{"config", "remote.ghost.gh-resolved", "Other/victim"}},
@@ -4669,10 +4776,12 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				args      []string
 				wantHost  string
 			}{
-				{name: "reject_www_github_com", args: []string{"pr", "view", "42", "-R", "www.github.com/Acme/widgets"}, wantHost: "www.github.com"},
-				{name: "reject_https_www_github_com", args: []string{"pr", "view", "42", "-R", "https://www.github.com/Acme/widgets"}, wantHost: "www.github.com"},
 				{name: "reject_ghe_repo_flag", args: []string{"issue", "close", "7", "-R", "ghe.example.com/Acme/widgets"}, wantHost: "ghe.example.com"},
+				{name: "reject_trailing_dot_github_com", args: []string{"pr", "view", "42", "-R", "github.com./Acme/widgets"}, wantHost: "github.com."},
+				{name: "reject_upper_https_ghe_item_url", args: []string{"pr", "view", "HTTPS://ghe.example.com/Acme/widgets/pull/42"}, wantHost: "ghe.example.com"},
 				{name: "reject_gh_host_env", extraEnv: []string{"GH_HOST=ghe.example.com"}, args: []string{"issue", "close", "7", "-R", "Acme/widgets"}, wantHost: "ghe.example.com"},
+				{name: "reject_gh_host_api", extraEnv: []string{"GH_HOST=ghe.example.com"}, args: []string{"api", "/user"}, wantHost: "ghe.example.com"},
+				{name: "reject_gh_host_pr_checkout", extraEnv: []string{"GH_HOST=ghe.example.com"}, args: []string{"pr", "checkout", "42"}, wantHost: "ghe.example.com"},
 				{name: "reject_enterprise_only_remote", remoteURL: "https://enterprise.example/Acme/widgets.git", args: []string{"pr", "list"}, wantHost: "enterprise.example"},
 			} {
 				t.Run(tc.name, func(t *testing.T) {

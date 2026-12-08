@@ -25,12 +25,17 @@ func TestParseGitHubRepoSpec(t *testing.T) {
 		{"Acme/widgets", "Acme/widgets"},
 		{"github.com/Acme/widgets", "Acme/widgets"},
 		{"GITHUB.COM/Acme/Widgets-2.0", "Acme/Widgets-2.0"},
+		{"www.github.com/Acme/widgets", "Acme/widgets"},
+		{"WWW.GITHUB.COM/Acme/widgets", "Acme/widgets"},
 		{"https://github.com/Acme/widgets", "Acme/widgets"},
 		{"https://GITHUB.COM/Acme/widgets", "Acme/widgets"},
+		{"https://www.github.com/Acme/widgets", "Acme/widgets"},
+		{"https://WWW.GITHUB.COM/Acme/widgets", "Acme/widgets"},
 		{"http://github.com/Acme/widgets", "Acme/widgets"},
 		{"git://github.com/Acme/widgets.git", "Acme/widgets"},
 		{"git+https://github.com/Acme/widgets.git", "Acme/widgets"},
 		{"git+ssh://git@github.com/Acme/widgets.git", "Acme/widgets"},
+		{"git+ssh://git@ssh.github.com:443/Acme/widgets.git", "Acme/widgets"},
 		{"https://github.com/Acme/widgets.git", "Acme/widgets"},
 		{"https://github.com/Acme/widgets.git/", "Acme/widgets"},
 		{"https://github.com/Acme/widgets/", "Acme/widgets"},
@@ -38,8 +43,12 @@ func TestParseGitHubRepoSpec(t *testing.T) {
 		{"git@github.com:Acme/widgets.git", "Acme/widgets"},
 		{"git@github.com:Acme/widgets", "Acme/widgets"},
 		{"git@GITHUB.COM:Acme/widgets.git", "Acme/widgets"},
+		{"git@www.github.com:Acme/widgets.git", "Acme/widgets"},
+		{"git@ssh.github.com:Acme/widgets.git", "Acme/widgets"},
 		{"ssh://git@github.com/Acme/widgets.git", "Acme/widgets"},
 		{"ssh://git@github.com:22/Acme/widgets.git", "Acme/widgets"},
+		{"ssh://git@ssh.github.com:443/Acme/widgets.git", "Acme/widgets"},
+		{"ssh://git@SSH.GITHUB.COM:443/Acme/widgets", "Acme/widgets"},
 	}
 	for _, tc := range valid {
 		got, err := ParseGitHubRepoSpec(tc.in)
@@ -54,9 +63,11 @@ func TestParseGitHubRepoSpec(t *testing.T) {
 	}{
 		{"gitlab.com/Acme/widgets", "gitlab.com"},
 		{"ghe.corp.internal/Acme/widgets", "ghe.corp.internal"},
-		{"www.github.com/Acme/widgets", "www.github.com"},
-		{"WWW.GITHUB.COM/Acme/widgets", "WWW.GITHUB.COM"},
-		{"https://www.github.com/Acme/widgets", "www.github.com"},
+		{"github.com./Acme/widgets", "github.com."},
+		{"www.github.com./Acme/widgets", "www.github.com."},
+		{"www.www.github.com/Acme/widgets", "www.www.github.com"},
+		{"foo.github.com/Acme/widgets", "foo.github.com"},
+		{"https://ssh.github.com/Acme/widgets", "ssh.github.com"},
 		{"https://gitlab.com/Acme/widgets.git", "gitlab.com"},
 		{"git@gitlab.com:Acme/widgets.git", "gitlab.com"},
 		{"ssh://git@gw.invalid/Acme/widgets.git", "gw.invalid"},
@@ -66,7 +77,7 @@ func TestParseGitHubRepoSpec(t *testing.T) {
 	for _, tc := range nonGitHub {
 		_, err := ParseGitHubRepoSpec(tc.in)
 		var hostErr *NonGitHubHostError
-		if !errors.Is(err, ErrNonGitHubHost) || !errors.As(err, &hostErr) || hostErr.Host != tc.host {
+		if !errors.As(err, &hostErr) || hostErr.Host != tc.host {
 			t.Fatalf("ParseGitHubRepoSpec(%q) err = %v, want NonGitHubHostError{Host: %q}", tc.in, err, tc.host)
 		}
 	}
@@ -240,7 +251,7 @@ func TestResolveGitHubRepoAndBranch(t *testing.T) {
 
 	// 5. Foreign-only remote with gh-resolved pointing to GitHub must fail closed
 	// with NonGitHubHostError carrying the foreign host, while local-path-only
-	// remotes fail closed without ErrNonGitHubHost.
+	// remotes fail closed without NonGitHubHostError.
 	foreignOnly := filepath.Join(root, "foreign-only")
 	if err := os.Mkdir(foreignOnly, 0o755); err != nil {
 		t.Fatal(err)
@@ -252,8 +263,41 @@ func TestResolveGitHubRepoAndBranch(t *testing.T) {
 		t.Fatal("expected error when only non-GitHub remote exists")
 	} else {
 		var hostErr *NonGitHubHostError
-		if !errors.Is(err, ErrRepoSelection) || !errors.Is(err, ErrNonGitHubHost) || !errors.As(err, &hostErr) || hostErr.Host != "gitlab.com" {
+		if !errors.Is(err, ErrRepoSelection) || !errors.As(err, &hostErr) || hostErr.Host != "gitlab.com" {
 			t.Fatalf("expected ErrRepoSelection+NonGitHubHostError(gitlab.com) when only non-GitHub remote exists, got %v", err)
+		}
+	}
+
+	// ssh.github.com SSH remotes (port 443 / SCP) and www.github.com remotes are
+	// GitHub, while https://ssh.github.com is not.
+	for _, tc := range []struct {
+		name      string
+		remoteURL string
+		wantRepo  string
+		wantHost  string
+	}{
+		{name: "ssh-443", remoteURL: "ssh://git@ssh.github.com:443/Acme/widgets.git", wantRepo: "Acme/widgets"},
+		{name: "ssh-scp", remoteURL: "git@ssh.github.com:Acme/widgets.git", wantRepo: "Acme/widgets"},
+		{name: "www-https", remoteURL: "https://www.github.com/Acme/widgets.git", wantRepo: "Acme/widgets"},
+		{name: "https-ssh-host", remoteURL: "https://ssh.github.com/Acme/widgets.git", wantHost: "ssh.github.com"},
+		{name: "trailing-dot", remoteURL: "https://github.com./Acme/widgets.git", wantHost: "github.com."},
+	} {
+		dir := filepath.Join(root, "remote-"+tc.name)
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		runGit(dir, "init", "-b", "main")
+		runGit(dir, "remote", "add", "origin", tc.remoteURL)
+		gotRepo, err := ResolveGitHubRepo(t.Context(), dir, "", false, func(string) string { return "" })
+		if tc.wantHost != "" {
+			var hostErr *NonGitHubHostError
+			if !errors.As(err, &hostErr) || hostErr.Host != tc.wantHost {
+				t.Fatalf("remote %s (%q) err = %v, want NonGitHubHostError{Host: %q}", tc.name, tc.remoteURL, err, tc.wantHost)
+			}
+			continue
+		}
+		if err != nil || gotRepo != tc.wantRepo {
+			t.Fatalf("remote %s (%q) = (%q, %v), want (%q, nil)", tc.name, tc.remoteURL, gotRepo, err, tc.wantRepo)
 		}
 	}
 
@@ -263,8 +307,13 @@ func TestResolveGitHubRepoAndBranch(t *testing.T) {
 	}
 	runGit(localOnly, "init", "-b", "main")
 	runGit(localOnly, "remote", "add", "origin", "../backup")
-	if _, err := ResolveGitHubRepo(t.Context(), localOnly, "", false, func(string) string { return "" }); !errors.Is(err, ErrRepoSelection) || errors.Is(err, ErrNonGitHubHost) {
-		t.Fatalf("expected ErrRepoSelection without ErrNonGitHubHost for local-path-only remote, got %v", err)
+	if _, err := ResolveGitHubRepo(t.Context(), localOnly, "", false, func(string) string { return "" }); err == nil {
+		t.Fatal("expected error for local-path-only remote")
+	} else {
+		var hostErr *NonGitHubHostError
+		if !errors.Is(err, ErrRepoSelection) || errors.As(err, &hostErr) {
+			t.Fatalf("expected ErrRepoSelection without NonGitHubHostError for local-path-only remote, got %v", err)
+		}
 	}
 
 	// 5b. GH_HOST environment variable: non-github.com GH_HOST fails unqualified
@@ -284,7 +333,7 @@ func TestResolveGitHubRepoAndBranch(t *testing.T) {
 	assertNonGHHost := func(desc string, err error, wantHost string) {
 		t.Helper()
 		var hostErr *NonGitHubHostError
-		if !errors.Is(err, ErrNonGitHubHost) || !errors.As(err, &hostErr) || hostErr.Host != wantHost {
+		if !errors.As(err, &hostErr) || hostErr.Host != wantHost {
 			t.Fatalf("%s err = %v, want NonGitHubHostError{Host: %q}", desc, err, wantHost)
 		}
 	}
@@ -297,14 +346,26 @@ func TestResolveGitHubRepoAndBranch(t *testing.T) {
 	if got, err := ResolveGitHubRepo(t.Context(), steerDir, "github.com/Acme/widgets", true, gheEnv(nil)); err != nil || got != "Acme/widgets" {
 		t.Fatalf("GH_HOST overridden by explicit github.com -R = (%q, %v), want Acme/widgets", got, err)
 	}
-	if got, err := ResolveGitHubRepo(t.Context(), steerDir, "Acme/widgets", true, func(k string) string {
+	if got, err := ResolveGitHubRepo(t.Context(), steerDir, "www.github.com/Acme/widgets", true, gheEnv(nil)); err != nil || got != "Acme/widgets" {
+		t.Fatalf("GH_HOST overridden by explicit www.github.com -R = (%q, %v), want Acme/widgets", got, err)
+	}
+	for _, ghHostVal := range []string{"GITHUB.COM", "www.github.com", "WWW.GITHUB.COM"} {
+		if got, err := ResolveGitHubRepo(t.Context(), steerDir, "Acme/widgets", true, func(k string) string {
+			if k == "GH_HOST" {
+				return ghHostVal
+			}
+			return ""
+		}); err != nil || got != "Acme/widgets" {
+			t.Fatalf("GH_HOST=%s with -R Acme/widgets = (%q, %v), want Acme/widgets", ghHostVal, got, err)
+		}
+	}
+	_, err = ResolveGitHubRepo(t.Context(), steerDir, "Acme/widgets", true, func(k string) string {
 		if k == "GH_HOST" {
-			return "GITHUB.COM"
+			return "github.com."
 		}
 		return ""
-	}); err != nil || got != "Acme/widgets" {
-		t.Fatalf("GH_HOST=GITHUB.COM with -R Acme/widgets = (%q, %v), want Acme/widgets", got, err)
-	}
+	})
+	assertNonGHHost("GH_HOST=github.com. with unqualified -R", err, "github.com.")
 
 	// 5c. Local gh configuration files (`GH_CONFIG_DIR`, `XDG_CONFIG_HOME/gh`,
 	// `HOME/.config/gh`) are never inspected and never change routing: unqualified

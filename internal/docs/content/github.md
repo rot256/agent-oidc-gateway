@@ -32,15 +32,31 @@ Before reading `stdin` or `--body-file`, validating gateway-only constraints, or
 opening a gateway session, `gw gh` parses `argv` with `pflag` using `gh 2.46.0`'s
 flag definitions and decides from `argv`, environment (`GH_HOST`, `GH_REPO`,
 `NO_COLOR`, `GH_PROMPT_DISABLED`), terminal state, and git remotes whether the
-gateway can handle the invocation identically to `gh`. The gateway supports
-`github.com` only: any gateway-routed command targeting another host (via
-`GH_HOST`, `-R HOST/OWNER/REPO`, `GH_REPO`, a URL, or a git repository whose
-only remotes use non-`github.com` hosts) fails with exit status `3` and tells
-you to run `gh` directly for that host. Whenever an invocation targeting
-`github.com` uses a command, flag, value, interactive prompt, or terminal
-rendering mode outside the gateway subset below (including any flag or argument
-syntax that `pflag` or `gh` rejects), `gw gh` executes native `gh` unchanged
-with `gw`'s bootstrap environment variables removed.
+gateway can handle the invocation identically to `gh`.
+
+`gw gh` supports `github.com` only (normalizing hostnames the same way as
+`gh 2.46.0`: case-insensitive, stripping a leading `www.`, and mapping SSH
+remotes on `ssh.github.com` to `github.com`):
+
+- Setting `GH_HOST` to any other host fails with exit status `3` across every
+  `gw gh` subcommand (including subcommands not routed through the gateway and
+  invocations with unparsed flags), unless a parsed gateway-routed command below
+  explicitly overrides the host with a `github.com` selector or item URL.
+- On the gateway-routed commands below, any non-`github.com` target via
+  `-R HOST/OWNER/REPO`, `GH_REPO=HOST/OWNER/REPO`, a positional repository or
+  `http(s)` item URL, or a git repository whose only remotes use
+  non-`github.com` hosts also fails with exit status `3` and tells you to run
+  `gh` directly for that host.
+- For subcommands or flag combinations `gw` cannot parse generically (such as
+  `gw gh pr checkout 1 -R HOST/OWNER/REPO` or unknown flags when `GH_HOST` is
+  unset), `gw` does not inspect subcommand-specific `-R`/`--repo` flags before
+  executing native `gh`.
+
+Whenever an invocation targeting `github.com` uses a command, flag, value,
+interactive prompt, or terminal rendering mode outside the gateway subset below
+(including any flag or argument syntax that `pflag` or `gh` rejects), `gw gh`
+executes native `gh` unchanged with `gw`'s bootstrap environment variables
+removed.
 
 ## Gateway-routed `gw gh` commands
 

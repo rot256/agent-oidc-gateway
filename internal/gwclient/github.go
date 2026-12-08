@@ -25,8 +25,6 @@ var (
 	// ErrGitHubRequestTooLarge indicates the JSON-encoded request body exceeds
 	// the gateway's 256 KiB limit (including JSON escaping).
 	ErrGitHubRequestTooLarge = errors.New("encoded request exceeds 256 KiB limit")
-	// ErrNonGitHubHost indicates a repository selector targeted a host other than github.com.
-	ErrNonGitHubHost = errors.New("only github.com repositories are supported")
 	// ErrRepoSelection indicates invalid or ambiguous repository selection input
 	// (distinct from operational working-directory or git execution errors).
 	ErrRepoSelection = errors.New("repository selection failed")
@@ -48,10 +46,6 @@ func (e *NonGitHubHostError) Error() string {
 		}
 	}
 	return "the gateway supports github.com only; run gh directly for other hosts"
-}
-
-func (e *NonGitHubHostError) Unwrap() error {
-	return ErrNonGitHubHost
 }
 
 func sanitizeGrantNeeds(in []GrantNeed) []GrantNeed {
@@ -224,11 +218,31 @@ func validateOwnerRepo(owner, repo string) (string, error) {
 	return owner + "/" + repo, nil
 }
 
+// NormalizeGitHubHost normalizes a GitHub host name for comparison, mirroring
+// gh 2.46.0's ghrepo/ghinstance normalization: lowercase and strip a single
+// leading "www." prefix. Trailing dots are preserved (matching gh 2.46.0,
+// which treats "github.com." as a separate host).
+func NormalizeGitHubHost(host string) string {
+	return strings.TrimPrefix(strings.ToLower(host), "www.")
+}
+
+// IsGitHubHost reports whether host refers to github.com after normalization.
+func IsGitHubHost(host string) bool {
+	return NormalizeGitHubHost(host) == "github.com"
+}
+
+// isGitHubSSHHost reports whether host refers to github.com over SSH,
+// mirroring gh 2.46.0's SSH translator which maps ssh.github.com (used for
+// SSH over port 443) to github.com.
+func isGitHubSSHHost(host string) bool {
+	return IsGitHubHost(host) || strings.EqualFold(host, "ssh.github.com")
+}
+
 // NonGitHubHostFromEnv returns GH_HOST when it targets a host other than
-// github.com (case-insensitively), or "" otherwise.
+// github.com (after gh-style host normalization), or "" otherwise.
 func NonGitHubHostFromEnv(getenv GetenvFunc) string {
 	ghHost := defaultGetenv(getenv)("GH_HOST")
-	if ghHost == "" || strings.EqualFold(ghHost, "github.com") {
+	if ghHost == "" || IsGitHubHost(ghHost) {
 		return ""
 	}
 	return ghHost
@@ -325,7 +339,11 @@ func parseGitHubRepoSpec(raw string, nonGitHubHost string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("%w: expected the \"[HOST/]OWNER/REPO\" format", ErrRepoSelection)
 		}
-		if host := u.Hostname(); host != "" && !strings.EqualFold(host, "github.com") {
+		isGHHost := IsGitHubHost
+		if u.Scheme == "ssh" {
+			isGHHost = isGitHubSSHHost
+		}
+		if host := u.Hostname(); host != "" && !isGHHost(host) {
 			return "", fmt.Errorf("%w: %w", ErrRepoSelection, &NonGitHubHostError{Host: host})
 		}
 		if u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "ssh" && (u.User != nil || u.Port() != "")) {
@@ -335,7 +353,7 @@ func parseGitHubRepoSpec(raw string, nonGitHubHost string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("%w: expected the \"[HOST/]OWNER/REPO\" format", ErrRepoSelection)
 		}
-		if !strings.EqualFold(host, "github.com") {
+		if !isGHHost(host) {
 			return "", fmt.Errorf("%w: %w", ErrRepoSelection, &NonGitHubHostError{Host: host})
 		}
 		return validateOwnerRepo(owner, name)
@@ -349,7 +367,7 @@ func parseGitHubRepoSpec(raw string, nonGitHubHost string) (string, error) {
 	}
 	switch len(parts) {
 	case 3:
-		if !strings.EqualFold(parts[0], "github.com") {
+		if !IsGitHubHost(parts[0]) {
 			return "", fmt.Errorf("%w: %w", ErrRepoSelection, &NonGitHubHostError{Host: parts[0]})
 		}
 		return validateOwnerRepo(parts[1], parts[2])
@@ -385,6 +403,7 @@ func parseRemoteURLToRepo(raw string) (ownerRepo string, host string, isGitHub b
 		return "", "", false, errors.New("invalid remote URL")
 	}
 	var path string
+	var isSSH bool
 	switch {
 	case strings.Contains(raw, "://"):
 		u, parseErr := url.Parse(raw)
@@ -392,7 +411,9 @@ func parseRemoteURLToRepo(raw string) (ownerRepo string, host string, isGitHub b
 			return "", "", false, errors.New("invalid remote URL")
 		}
 		switch strings.ToLower(u.Scheme) {
-		case "https", "http", "ssh", "git", "git+ssh":
+		case "https", "http", "git":
+		case "ssh", "git+ssh":
+			isSSH = true
 		default:
 			return "", "", false, errors.New("unsupported remote URL scheme")
 		}
@@ -409,11 +430,16 @@ func parseRemoteURLToRepo(raw string) (ownerRepo string, host string, isGitHub b
 		}
 		host = hostPart
 		path = raw[colon+1:]
+		isSSH = true
 	default:
 		return "", "", false, errors.New("not a remote URL with host")
 	}
 
-	if !strings.EqualFold(host, "github.com") {
+	if isSSH {
+		if !isGitHubSSHHost(host) {
+			return "", host, false, nil
+		}
+	} else if !IsGitHubHost(host) {
 		return "", host, false, nil
 	}
 
