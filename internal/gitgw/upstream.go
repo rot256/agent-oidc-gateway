@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -102,12 +103,113 @@ func (h *Handler) verifyUpstreamHostKey(_ string, _ net.Addr, key ssh.PublicKey)
 	return errors.New("upstream ssh host key mismatch")
 }
 
-func (h *Handler) dialUpstreamSSH(ctx context.Context) (*ssh.Client, error) {
+const rawTCPEOFHold = 100 * time.Millisecond
+
+type trackedSSHConn struct {
+	net.Conn
+	ctxDone     <-chan struct{}
+	releaseOnce sync.Once
+	releaseEOF  chan struct{}
+
+	mu           sync.Mutex
+	closing      bool
+	eofDelivered bool
+	transportErr error
+}
+
+func newTrackedSSHConn(ctx context.Context, conn net.Conn) *trackedSSHConn {
+	return &trackedSSHConn{
+		Conn:       conn,
+		ctxDone:    ctx.Done(),
+		releaseEOF: make(chan struct{}),
+	}
+}
+
+func (c *trackedSSHConn) releaseHeldEOF() {
+	c.releaseOnce.Do(func() {
+		close(c.releaseEOF)
+	})
+}
+
+func (c *trackedSSHConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if err == nil {
+		return n, nil
+	}
+	if errors.Is(err, io.EOF) {
+		if n > 0 {
+			return n, nil
+		}
+		c.mu.Lock()
+		closing := c.closing
+		c.mu.Unlock()
+		if !closing {
+			// Hold raw TCP EOF briefly (until the channel request stream closes
+			// via an already-queued SSH_MSG_CHANNEL_CLOSE or shutdown begins) so
+			// x/crypto/ssh's mux loop processes any buffered channel close
+			// packet before handshakeTransport closes incoming packets and
+			// dropAll synthesizes channel EOF on active channels.
+			timer := time.NewTimer(rawTCPEOFHold)
+			select {
+			case <-c.releaseEOF:
+			case <-c.ctxDone:
+			case <-timer.C:
+			}
+			timer.Stop()
+			c.mu.Lock()
+			if !c.closing {
+				c.eofDelivered = true
+			}
+			c.mu.Unlock()
+		}
+		return 0, io.EOF
+	}
+	c.mu.Lock()
+	if !c.closing && c.transportErr == nil {
+		c.transportErr = err
+	}
+	c.mu.Unlock()
+	return n, err
+}
+
+func (c *trackedSSHConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	if err != nil {
+		c.mu.Lock()
+		if !c.closing && c.transportErr == nil {
+			c.transportErr = err
+		}
+		c.mu.Unlock()
+	}
+	return n, err
+}
+
+func (c *trackedSSHConn) markClosing() {
+	c.mu.Lock()
+	c.closing = true
+	c.mu.Unlock()
+	c.releaseHeldEOF()
+}
+
+func (c *trackedSSHConn) abortedBeforeChannelClose() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.transportErr != nil || c.eofDelivered
+}
+
+func (c *trackedSSHConn) hasTransportErr() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.transportErr != nil
+}
+
+func (h *Handler) dialUpstreamSSH(ctx context.Context) (*ssh.Client, *trackedSSHConn, error) {
 	dialer := &net.Dialer{Timeout: h.dialTimeout}
 	tcpConn, err := dialer.DialContext(ctx, "tcp", h.upstreamAddr)
 	if err != nil {
-		return nil, fmt.Errorf("dial upstream ssh: %w", err)
+		return nil, nil, fmt.Errorf("dial upstream ssh: %w", err)
 	}
+	tracked := newTrackedSSHConn(ctx, tcpConn)
 
 	// Prefer hybrid post-quantum key exchange when offered, without requiring it
 	// (GitHub and some stand-in servers may only offer classical KEX, §3).
@@ -119,17 +221,21 @@ func (h *Handler) dialUpstreamSSH(ctx context.Context) (*ssh.Client, error) {
 		Timeout:           h.dialTimeout,
 	}
 
-	stopCancel := context.AfterFunc(ctx, func() { _ = tcpConn.Close() })
-	_ = tcpConn.SetDeadline(time.Now().Add(h.dialTimeout))
-	c, chans, reqs, err := ssh.NewClientConn(tcpConn, h.upstreamAddr, clientCfg)
+	stopCancel := context.AfterFunc(ctx, func() {
+		tracked.markClosing()
+		_ = tracked.Close()
+	})
+	_ = tracked.SetDeadline(time.Now().Add(h.dialTimeout))
+	c, chans, reqs, err := ssh.NewClientConn(tracked, h.upstreamAddr, clientCfg)
 	stopCancel()
 	if err != nil {
-		_ = tcpConn.Close()
-		return nil, fmt.Errorf("upstream ssh handshake: %w", err)
+		tracked.markClosing()
+		_ = tracked.Close()
+		return nil, nil, fmt.Errorf("upstream ssh handshake: %w", err)
 	}
-	_ = tcpConn.SetDeadline(time.Time{})
+	_ = tracked.SetDeadline(time.Time{})
 
-	return ssh.NewClient(c, chans, reqs), nil
+	return ssh.NewClient(c, chans, reqs), tracked, nil
 }
 
 func randomHex(nBytes int) (string, error) {
@@ -243,15 +349,30 @@ func (h *Handler) serveUpstreamShimConn(ctx context.Context, conn net.Conn, expe
 	}
 
 	auditClient := gitAuditClientFromContext(ctx)
-	client, err := h.dialUpstreamSSH(ctx)
+	client, rawConn, err := h.dialUpstreamSSH(ctx)
 	if err != nil {
 		h.logWarn(auditClient, "git_upstream_dial_failed", "error", err.Error())
 		sendExit(255, "gateway: upstream ssh connection failed\n")
 		return
 	}
-	defer client.Close()
+	var (
+		muxWaitDone = make(chan struct{})
+		muxWaitErr  error
+	)
+	go func() {
+		muxWaitErr = client.Wait()
+		close(muxWaitDone)
+	}()
+	defer func() {
+		rawConn.markClosing()
+		_ = client.Close()
+		<-muxWaitDone
+	}()
 
-	stopClient := context.AfterFunc(ctx, func() { _ = client.Close() })
+	stopClient := context.AfterFunc(ctx, func() {
+		rawConn.markClosing()
+		_ = client.Close()
+	})
 	defer stopClient()
 
 	upCh, upReqs, err := client.OpenChannel("session", nil)
@@ -278,6 +399,22 @@ func (h *Handler) serveUpstreamShimConn(ctx context.Context, conn net.Conn, expe
 		return
 	}
 
+	// Only propagate upstream's exit-status when it was validly received, both
+	// upstream output streams reached clean EOF and were fully forwarded to the
+	// shim, and no stream or underlying transport error occurred before shutdown.
+	var (
+		streamMu       sync.Mutex
+		streamFail     bool
+		stdoutCleanEOF bool
+		stderrCleanEOF bool
+		stoppingStdin  atomic.Bool
+	)
+	noteStreamFailure := func() {
+		streamMu.Lock()
+		streamFail = true
+		streamMu.Unlock()
+	}
+
 	// Pump stdin frames from shim -> upstream channel.
 	var stdinWG sync.WaitGroup
 	stdinWG.Add(1)
@@ -286,20 +423,34 @@ func (h *Handler) serveUpstreamShimConn(ctx context.Context, conn net.Conn, expe
 		for {
 			ft, fp, err := readFrame(conn)
 			if err != nil {
-				_ = upCh.CloseWrite()
+				if stoppingStdin.Load() {
+					return
+				}
+				if !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
+					noteStreamFailure()
+				}
+				if cerr := upCh.CloseWrite(); cerr != nil && !errors.Is(cerr, io.EOF) {
+					noteStreamFailure()
+				}
 				return
 			}
 			switch ft {
 			case frameStdin:
 				if len(fp) > 0 {
 					if _, err := upCh.Write(fp); err != nil {
+						if !errors.Is(err, io.EOF) {
+							noteStreamFailure()
+						}
 						return
 					}
 				}
 			case frameStdinEOF:
-				_ = upCh.CloseWrite()
+				if cerr := upCh.CloseWrite(); cerr != nil && !errors.Is(cerr, io.EOF) {
+					noteStreamFailure()
+				}
 				return
 			default:
+				noteStreamFailure()
 				_ = upCh.CloseWrite()
 				return
 			}
@@ -317,10 +468,18 @@ func (h *Handler) serveUpstreamShimConn(ctx context.Context, conn net.Conn, expe
 			n, err := upCh.Read(buf)
 			if n > 0 {
 				if werr := sendFrame(frameStdout, buf[:n]); werr != nil {
+					noteStreamFailure()
 					return
 				}
 			}
 			if err != nil {
+				if errors.Is(err, io.EOF) {
+					streamMu.Lock()
+					stdoutCleanEOF = true
+					streamMu.Unlock()
+				} else {
+					noteStreamFailure()
+				}
 				return
 			}
 		}
@@ -333,31 +492,59 @@ func (h *Handler) serveUpstreamShimConn(ctx context.Context, conn net.Conn, expe
 			n, err := upCh.Stderr().Read(buf)
 			if n > 0 {
 				if werr := sendFrame(frameStderr, buf[:n]); werr != nil {
+					noteStreamFailure()
 					return
 				}
 			}
 			if err != nil {
+				if errors.Is(err, io.EOF) {
+					streamMu.Lock()
+					stderrCleanEOF = true
+					streamMu.Unlock()
+				} else {
+					noteStreamFailure()
+				}
 				return
 			}
 		}
 	}()
 
 	var (
-		exitMu     sync.Mutex
-		exitStatus uint32 = 255
-		gotExit    bool
+		exitMu               sync.Mutex
+		exitStatus           uint32 = 255
+		gotExitStatus        bool
+		gotExitSignal        bool
+		badExitReq           bool
+		channelClosedCleanly bool
 	)
 	go func() {
-		defer outWG.Done()
+		defer func() {
+			rawConn.releaseHeldEOF()
+			outWG.Done()
+		}()
 		for r := range upReqs {
 			switch r.Type {
 			case "exit-status":
-				if len(r.Payload) >= 4 {
-					exitMu.Lock()
-					exitStatus = binary.BigEndian.Uint32(r.Payload[:4])
-					gotExit = true
-					exitMu.Unlock()
+				exitMu.Lock()
+				if len(r.Payload) == 4 && !gotExitStatus && !gotExitSignal {
+					rawCode := binary.BigEndian.Uint32(r.Payload)
+					if rawCode > 255 {
+						rawCode = 255
+					}
+					exitStatus = rawCode
+					gotExitStatus = true
+				} else {
+					badExitReq = true
 				}
+				exitMu.Unlock()
+				if r.WantReply {
+					_ = r.Reply(true, nil)
+				}
+			case "exit-signal":
+				exitMu.Lock()
+				gotExitSignal = true
+				exitStatus = 255
+				exitMu.Unlock()
 				if r.WantReply {
 					_ = r.Reply(true, nil)
 				}
@@ -367,20 +554,49 @@ func (h *Handler) serveUpstreamShimConn(ctx context.Context, conn net.Conn, expe
 				}
 			}
 		}
+		if !rawConn.abortedBeforeChannelClose() {
+			exitMu.Lock()
+			channelClosedCleanly = true
+			exitMu.Unlock()
+			rawConn.markClosing()
+		}
 	}()
 
 	outWG.Wait()
+
+	// Unblock and join the stdin pump before inspecting transport/stream state
+	// (using SetReadDeadline so conn's write side remains open for sendExit).
+	stoppingStdin.Store(true)
+	_ = conn.SetReadDeadline(time.Now())
+	stdinWG.Wait()
+
+	select {
+	case <-muxWaitDone:
+		if muxWaitErr != nil && !errors.Is(muxWaitErr, io.EOF) {
+			noteStreamFailure()
+		}
+	default:
+	}
+	if rawConn.hasTransportErr() {
+		noteStreamFailure()
+	}
+
+	streamMu.Lock()
+	cleanOutputs := stdoutCleanEOF && stderrCleanEOF
+	failed := streamFail
+	streamMu.Unlock()
 	exitMu.Lock()
 	code := exitStatus
-	if !gotExit && ctx.Err() == nil {
-		code = 0
+	if !gotExitStatus || gotExitSignal || badExitReq || !cleanOutputs || !channelClosedCleanly || failed || ctx.Err() != nil {
+		code = 255
 	}
 	exitMu.Unlock()
 
 	sendExit(code, "")
+	rawConn.markClosing()
 	_ = upCh.Close()
+	_ = client.Close()
 	_ = conn.Close()
-	stdinWG.Wait()
 }
 
 func writeFrame(w io.Writer, typ byte, payload []byte) error {
@@ -494,8 +710,11 @@ func runSSHShim(args []string) int {
 				_, _ = os.Stderr.Write(payload)
 			}
 		case frameExit:
-			if len(payload) >= 4 {
-				return int(binary.BigEndian.Uint32(payload[:4]))
+			if len(payload) == 4 {
+				code := binary.BigEndian.Uint32(payload)
+				if code <= 255 {
+					return int(code)
+				}
 			}
 			return 255
 		default:
