@@ -379,7 +379,6 @@ func TestExampleRecipePairsAreApprovable(t *testing.T) {
 		// run a command on a box, AWS, API through the proxy
 		{"ssh:box1:agent", "box1", false, true},
 		{"ssh:box1:agent:exec", "box1", false, true},
-		{"ssh:box1:agent:sftp", "box1", false, true},
 		{"aws:assume", "example-role", false, true},
 		{"aws:assume", "example-role@arn:aws:s3:::example-bucket/config/widgets.json", false, true},
 		{"token:use", "example-api@https://api.example.com", false, true},

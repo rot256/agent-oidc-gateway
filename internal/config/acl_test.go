@@ -74,7 +74,7 @@ func TestACLPrefixSeparationAndMatching(t *testing.T) {
 		t.Errorf("acme/* must not match other/repo")
 	}
 
-	// SSH 3-part rule covers :exec/:sftp variants.
+	// SSH 3-part rule covers :exec variant.
 	if !cfg.CanApprovePair("carol", []string{"gateway-ops"}, boxExecPair) {
 		t.Errorf("ssh:box1:agent rule should cover ssh:box1:agent:exec")
 	}
@@ -142,6 +142,12 @@ func TestACLValidationErrors(t *testing.T) {
 			replace: `  all-github: ["github:* acme/*"]`,
 			with:    `  "gateway:sessions": ["github:read acme/*"]`,
 			wantErr: `cannot redefine built-in`,
+		},
+		{
+			name:    "removed ssh sftp rule",
+			replace: `  boxes: ["ssh:box1:agent"]`,
+			with:    `  boxes: ["ssh:box1:agent:sftp"]`,
+			wantErr: `sftp mode is no longer supported`,
 		},
 		{
 			name:    "forbidden OIDC scope in credential_groups",
@@ -440,19 +446,14 @@ var matchesPairTable = []matchesPairCase{
 
 	// --- ssh ---
 	{"ssh:* covers exec", "ssh:*", sshPair("ssh:box1:agent:exec", "box1"), true},
-	{"ssh:* covers sftp", "ssh:*", sshPair("ssh:box1:agent:sftp", "box1"), true},
 	{"ssh:* rejects github", "ssh:*", ghRepoPair("github:read", "acme", "app"), false},
 	{"ssh 3-part covers exec", "ssh:box1:agent", sshPair("ssh:box1:agent:exec", "box1"), true},
-	{"ssh 3-part covers sftp", "ssh:box1:agent", sshPair("ssh:box1:agent:sftp", "box1"), true},
 	{"ssh 3-part covers 3-part", "ssh:box1:agent", sshPair("ssh:box1:agent", "box1"), true},
 	{"ssh 3-part rejects other box", "ssh:box1:agent", sshPair("ssh:box2:agent:exec", "box2"), false},
 	{"ssh 3-part rejects near-miss box", "ssh:box1:agent", sshPair("ssh:box10:agent:exec", "box10"), false},
 	{"ssh 3-part rejects other account", "ssh:box1:agent", sshPair("ssh:box1:root:exec", "box1"), false},
 	{"ssh 4-part exec matches exec", "ssh:box1:agent:exec", sshPair("ssh:box1:agent:exec", "box1"), true},
-	{"ssh 4-part exec rejects sftp", "ssh:box1:agent:exec", sshPair("ssh:box1:agent:sftp", "box1"), false},
-	{"ssh 4-part sftp matches sftp", "ssh:box1:agent:sftp", sshPair("ssh:box1:agent:sftp", "box1"), true},
-	{"ssh 4-part sftp rejects exec", "ssh:box1:agent:sftp", sshPair("ssh:box1:agent:exec", "box1"), false},
-	{"ssh 4-part * matches both", "ssh:box1:agent:*", sshPair("ssh:box1:agent:sftp", "box1"), true},
+	{"ssh 4-part * matches exec", "ssh:box1:agent:*", sshPair("ssh:box1:agent:exec", "box1"), true},
 	{"ssh empty box rejected", "ssh:*", sshPair("ssh:box1:agent:exec", ""), false},
 	{"ssh empty perm parts rejected", "ssh:*", sshPair("ssh::agent:exec", "box1"), false},
 	{"ssh empty mode rejected", "ssh:box1:agent", sshPair("ssh:box1:agent:", "box1"), false},
@@ -532,7 +533,7 @@ func FuzzMatchesPair(f *testing.F) {
 		matched := rule.MatchesPair(pair)
 
 		// Invariant 1: a rule never matches a pair whose permission differs
-		// (accounting for wildcard permissions and 3-part ssh:box:account covering :exec/:sftp).
+		// (accounting for wildcard permissions and 3-part ssh:box:account covering :exec).
 		if matched {
 			switch {
 			case rule.Permission == sshpolicy.PermSignCommit:

@@ -30,7 +30,6 @@ func TestParsePair_ValidAndCanonical(t *testing.T) {
 		{"sign:commit", "", "sign:commit"},
 		{"ssh:box1:agent", "box1", "ssh:box1:agent box1"},
 		{"ssh:box1:agent:exec", "box1", "ssh:box1:agent:exec box1"},
-		{"ssh:box1:agent:sftp", "box1", "ssh:box1:agent:sftp box1"},
 		{"token:use", "https://API.OpenAI.com:443", "token:use openai@https://api.openai.com"},
 		{"token:use", "openai@https://api.openai.com/", "token:use openai@https://api.openai.com"},
 	}
@@ -154,25 +153,15 @@ func TestSSHPairDefaultTargetAndCovers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParsePair exec: %v", err)
 	}
-	sftpPair, err := ParsePair("ssh:box1:agent:sftp", "box1", cat)
-	if err != nil {
-		t.Fatalf("ParsePair sftp: %v", err)
+	if _, err := ParsePair("ssh:box1:agent:sftp", "box1", cat); err == nil {
+		t.Fatal("ParsePair accepted removed :sftp permission")
 	}
 
 	if !Covers(full, execPair) {
 		t.Errorf("expected ssh:box1:agent to cover ssh:box1:agent:exec")
 	}
-	if !Covers(full, sftpPair) {
-		t.Errorf("expected ssh:box1:agent to cover ssh:box1:agent:sftp")
-	}
 	if Covers(execPair, full) {
 		t.Errorf("exec-only permission must not cover full ssh permission")
-	}
-	if Covers(execPair, sftpPair) {
-		t.Errorf("exec-only permission must not cover sftp permission")
-	}
-	if Covers(sftpPair, execPair) {
-		t.Errorf("sftp-only permission must not cover exec permission")
 	}
 }
 

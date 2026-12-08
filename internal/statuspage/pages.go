@@ -212,8 +212,6 @@ func permissionAction(permission string) string {
 			switch mode {
 			case "exec":
 				return "SSH exec as " + account
-			case "sftp":
-				return "SSH SFTP as " + account
 			default:
 				return "SSH as " + account
 			}

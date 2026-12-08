@@ -13,7 +13,7 @@ import (
 const PermSignCommit = "sign:commit"
 
 // PermissionPrefix starts every SSH box permission name
-// (`ssh:<box>:<account>[:exec|sftp]`), including the credential group rule
+// (`ssh:<box>:<account>[:exec]`), including the credential group rule
 // wildcard ssh:*.
 const PermissionPrefix = "ssh:"
 
@@ -32,7 +32,7 @@ func ValidAccountName(s string) bool {
 	return reAccount.MatchString(s)
 }
 
-// ParsePermission parses an `ssh:<box>:<account>[:exec|sftp]` permission.
+// ParsePermission parses an `ssh:<box>:<account>[:exec]` permission.
 // With a non-nil catalog the box and account must be configured.
 func ParsePermission(perm string, cat *grantval.Catalog) (box, account, mode string, err error) {
 	parts := strings.Split(perm, ":")
@@ -48,7 +48,10 @@ func ParsePermission(perm string, cat *grantval.Catalog) (box, account, mode str
 	}
 	if len(parts) == 4 {
 		mode = parts[3]
-		if mode != "exec" && mode != "sftp" {
+		if mode == "sftp" {
+			return "", "", "", fmt.Errorf("sftp mode is no longer supported; use :exec or whole-account ssh:<box>:<account>")
+		}
+		if mode != "exec" {
 			return "", "", "", fmt.Errorf("invalid ssh permission suffix %q in %q", mode, perm)
 		}
 	}
@@ -73,7 +76,7 @@ func ParseSignCommitPair(permission, rawTarget string) (grantval.Pair, error) {
 	return grantval.Pair{Permission: permission, Target: grantval.Target{Kind: grantval.TargetNone}}, nil
 }
 
-// ParsePair parses an `ssh:<box>:<account>[:exec|sftp]` permission and its
+// ParsePair parses an `ssh:<box>:<account>[:exec]` permission and its
 // box target, which defaults to the permission's box and must equal it.
 func ParsePair(permission, rawTarget string, cat *grantval.Catalog) (grantval.Pair, error) {
 	box, _, _, err := ParsePermission(permission, cat)
@@ -107,23 +110,19 @@ func ParseBoxTarget(raw string, cat *grantval.Catalog) (grantval.Target, error) 
 }
 
 // CoversMode reports whether the held `ssh:<box>:<account>` pair covers its
-// narrowed `:exec` or `:sftp` variant on the same box.
+// narrowed `:exec` variant on the same box.
 func CoversMode(held, req grantval.Pair) bool {
 	return held.Target == req.Target && held.Target.Kind == grantval.TargetBox &&
 		strings.HasPrefix(held.Permission, "ssh:") && strings.Count(held.Permission, ":") == 2 &&
-		(req.Permission == held.Permission+":exec" || req.Permission == held.Permission+":sftp")
+		req.Permission == held.Permission+":exec"
 }
 
-// WidePair returns the base box pair that can cover an exec or sftp pair.
+// WidePair returns the base box pair that can cover an exec pair.
 func WidePair(p grantval.Pair) (grantval.Pair, bool) {
 	if p.Target.Kind != grantval.TargetBox || !strings.HasPrefix(p.Permission, "ssh:") {
 		return grantval.Pair{}, false
 	}
 	if base, ok := strings.CutSuffix(p.Permission, ":exec"); ok && strings.Count(base, ":") == 2 {
-		p.Permission = base
-		return p, true
-	}
-	if base, ok := strings.CutSuffix(p.Permission, ":sftp"); ok && strings.Count(base, ":") == 2 {
 		p.Permission = base
 		return p, true
 	}

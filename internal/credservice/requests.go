@@ -222,10 +222,6 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 			bad.add(i, input.Permission, "invalid_pair", "The permission or target does not match the catalog.", "Use the permission and target format shown in capabilities.")
 			continue
 		}
-		if req.public && pair.Target.Kind == grants.TargetBox && strings.Count(pair.Permission, ":") == 3 && strings.HasSuffix(pair.Permission, ":sftp") {
-			bad.add(i, pair.Permission, "invalid_pair", "SFTP is not available on the agent API.", "Use the SSH command permission if you need to run a command.")
-			continue
-		}
 		if req.public && pair.Permission == sshpolicy.PermSignCommit && !signingConfigured {
 			bad.add(i, pair.Permission, "permission_denied", "Commit signing is not configured.", "Ask the gateway owner to configure commit signing.")
 			continue

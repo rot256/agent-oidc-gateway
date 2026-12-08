@@ -773,15 +773,11 @@ func TestSSHCertificateAndSessionAuthorizationLifecycle(t *testing.T) {
 		t.Fatalf("expected ErrInvalidPublicKey for nested cert, got %v", err)
 	}
 
-	// AuthorizeSession covers :exec and :sftp from ssh:box1:agent and closes Done on revoke.
+	// AuthorizeSession covers :exec from ssh:box1:agent and closes Done on revoke.
 	execPair, _ := grants.ParsePair("ssh:box1:agent:exec", "box1", nil)
 	authExec, err := mgr.AuthorizeSession(context.Background(), req.SessionID, execPair)
 	if err != nil {
 		t.Fatalf("AuthorizeSession exec: %v", err)
-	}
-	sftpPair, _ := grants.ParsePair("ssh:box1:agent:sftp", "box1", nil)
-	if _, err := mgr.AuthorizeSession(context.Background(), req.SessionID, sftpPair); err != nil {
-		t.Fatalf("AuthorizeSession sftp: %v", err)
 	}
 
 	if err := mgr.RevokeGrant(context.Background(), req.SessionID, authExec.GrantID, "approver-1", nil); err != nil {
