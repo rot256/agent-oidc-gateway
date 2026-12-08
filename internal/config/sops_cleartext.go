@@ -306,6 +306,77 @@ func walkSOPSCleartext(node *yaml.Node, path []yamlPathSegment) error {
 	return nil
 }
 
+// validateSOPSDecryptedScalars verifies after SOPS decryption that every
+// non-null, non-empty scalar outside sopsCleartextAllowlist was actually
+// decrypted by SOPS rather than left in cleartext with a forged ENC[...] shape.
+func validateSOPSDecryptedScalars(rawYAML, decryptedYAML []byte) error {
+	rawRoot, err := decodeSingleMappingYAML(rawYAML, "sops metadata")
+	if err != nil {
+		return err
+	}
+	plainRoot, err := decodeSingleMappingYAML(decryptedYAML, "sops decrypted yaml")
+	if err != nil {
+		return err
+	}
+	return walkSOPSDecrypted(rawRoot, plainRoot, nil)
+}
+
+func walkSOPSDecrypted(rawNode, plainNode *yaml.Node, path []yamlPathSegment) error {
+	if plainNode == nil {
+		return nil
+	}
+	switch plainNode.Kind {
+	case yaml.MappingNode:
+		var rawMapping *yaml.Node
+		if rawNode != nil && rawNode.Kind == yaml.MappingNode {
+			rawMapping = rawNode
+		}
+		for i := 0; i+1 < len(plainNode.Content); i += 2 {
+			k := plainNode.Content[i]
+			v := plainNode.Content[i+1]
+			var rawVal *yaml.Node
+			if rawMapping != nil {
+				rawVal = findMappingValue(rawMapping, k.Value)
+			}
+			childPath := append(path, yamlPathSegment{key: k.Value})
+			if err := walkSOPSDecrypted(rawVal, v, childPath); err != nil {
+				return err
+			}
+		}
+	case yaml.SequenceNode:
+		var rawSeq []*yaml.Node
+		if rawNode != nil && rawNode.Kind == yaml.SequenceNode {
+			rawSeq = rawNode.Content
+		}
+		for i, child := range plainNode.Content {
+			var rawChild *yaml.Node
+			if i < len(rawSeq) {
+				rawChild = rawSeq[i]
+			}
+			childPath := append(path, yamlPathSegment{index: i, isIdx: true})
+			if err := walkSOPSDecrypted(rawChild, child, childPath); err != nil {
+				return err
+			}
+		}
+	case yaml.ScalarNode:
+		if isEmptyOrNullScalar(plainNode) {
+			return nil
+		}
+		if strings.HasPrefix(strings.TrimSpace(plainNode.Value), "ENC[") {
+			err := &CleartextValueError{Path: formatYAMLPath(path)}
+			return cfgval.Check(err.Error(), err)
+		}
+		if isCleartextScalarAllowed(path, plainNode) {
+			return nil
+		}
+		if rawNode == nil || rawNode.Kind != yaml.ScalarNode || !isSOPSEncryptedScalar(rawNode) || plainNode.Value == rawNode.Value {
+			err := &CleartextValueError{Path: formatYAMLPath(path)}
+			return cfgval.Check(err.Error(), err)
+		}
+	}
+	return nil
+}
+
 // isEmptyOrNullScalar reports whether node is a standard YAML null or an empty
 // string, neither of which SOPS encrypts and neither of which carries secrets.
 func isEmptyOrNullScalar(node *yaml.Node) bool {

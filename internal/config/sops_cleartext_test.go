@@ -784,3 +784,98 @@ func TestSOPSCleartextAllowlist_MatchesBootstrapStructs(t *testing.T) {
 	checkStruct("status_page", reflect.TypeFor[StatusPageConfig](), nil)
 	checkStruct("idp", reflect.TypeFor[IDPConfig](), map[string]bool{"client_secret": true})
 }
+
+func TestSOPSCleartextAllowlist_ForgedENCScalarRejectedAfterDecrypt(t *testing.T) {
+	k := generateTestAgeKey(t)
+	basePlain := loadFilledExampleWithArmoredAgeIdentity(t, k, "forged-enc-pass")
+	baseMeta := loadExampleBootstrapRule(t, k.recipient)
+	opts := LoadOptions{
+		Policy:        LoadPolicy{AllowedKeyTypes: []string{"age"}, AllowedRecipients: []string{k.recipient}},
+		AgeIdentities: []string{k.identity},
+	}
+
+	validEnc := encryptWithMetadata(t, basePlain, k.recipient, baseMeta)
+	_, retained, err := DecryptForReload(validEnc, opts)
+	if err != nil {
+		t.Fatalf("DecryptForReload valid example: %v", err)
+	}
+	defer retained.Close()
+
+	const forgedSecret = "ghp_REALTOKEN"
+	const forgedValue = "ENC[AES256_GCM,data:" + forgedSecret + ",iv:a,tag:b,type:str]"
+
+	// A misplaced # gateway-bootstrap marker above github.token with a value shaped
+	// like SOPS ENC[...] passes pre-decryption shape checks, but post-decryption
+	// verification must reject it on every decrypt/reload path without leaking it.
+	forgedPlain := strings.Replace(
+		string(basePlain),
+		"  token: ghp_REPLACE_ME_GITHUB_TOKEN\n",
+		"  # gateway-bootstrap\n  token: \""+forgedValue+"\"\n",
+		1,
+	)
+	if forgedPlain == string(basePlain) {
+		t.Fatal("failed to inject forged ENC github.token")
+	}
+	forgedEnc := encryptWithMetadata(t, []byte(forgedPlain), k.recipient, baseMeta)
+	if !strings.Contains(string(forgedEnc), forgedSecret) {
+		t.Fatal("expected SOPS to leave forged ENC value unencrypted in fixture")
+	}
+
+	checkRejected := func(caller string, err error) {
+		t.Helper()
+		var ce *CleartextValueError
+		if !errors.Is(err, ErrCleartextValue) || !errors.As(err, &ce) || ce.Path != "github.token" {
+			t.Fatalf("%s = %v, want CleartextValueError{Path: github.token}", caller, err)
+		}
+		if strings.Contains(err.Error(), forgedSecret) || strings.Contains(err.Error(), forgedValue) {
+			t.Fatalf("%s leaked forged secret: %v", caller, err)
+		}
+	}
+
+	_, err = DecryptAndLoad(forgedEnc, opts)
+	checkRejected("DecryptAndLoad", err)
+
+	_, r2, err := DecryptForReload(forgedEnc, opts)
+	r2.Close()
+	checkRejected("DecryptForReload", err)
+
+	_, _, err = retained.Reload(forgedEnc, opts)
+	checkRejected("Reload", err)
+
+	// Even when genuinely encrypted by SOPS, a non-allowlisted scalar whose
+	// decrypted plaintext still starts with ENC[ must also be rejected.
+	encryptedENCPlain := strings.Replace(
+		string(basePlain),
+		"  token: ghp_REPLACE_ME_GITHUB_TOKEN\n",
+		"  token: \""+forgedValue+"\"\n",
+		1,
+	)
+	encryptedENCEnc := encryptWithMetadata(t, []byte(encryptedENCPlain), k.recipient, baseMeta)
+	if strings.Contains(string(encryptedENCEnc), forgedSecret) {
+		t.Fatal("expected SOPS to encrypt github.token without bootstrap marker")
+	}
+	_, err = DecryptAndLoad(encryptedENCEnc, opts)
+	checkRejected("DecryptAndLoad(encrypted ENC plaintext)", err)
+	_, _, err = retained.Reload(encryptedENCEnc, opts)
+	checkRejected("Reload(encrypted ENC plaintext)", err)
+
+	// An encrypted inline PEM in listen.key is not allowed in cleartext, but must
+	// still succeed after SOPS actually decrypts it.
+	inlineKey := "|\n    -----BEGIN EC PRIVATE KEY-----\n    MHcCAQEEIExampleEncryptedListenKeyMaterial\n    -----END EC PRIVATE KEY-----\n"
+	withEncryptedInlineKey := strings.Replace(
+		string(basePlain),
+		"# gateway-bootstrap\nlisten:\n",
+		"listen:\n",
+		1,
+	)
+	withEncryptedInlineKey = strings.Replace(
+		withEncryptedInlineKey,
+		"  key: /etc/gateway/tls/gateway.key\n",
+		"  key: "+inlineKey,
+		1,
+	)
+	encInlineKey := encryptWithMetadata(t, []byte(withEncryptedInlineKey), k.recipient, baseMeta)
+	if _, err := DecryptAndLoad(encInlineKey, opts); err != nil {
+		t.Fatalf("DecryptAndLoad with encrypted inline listen.key: %v", err)
+	}
+}
