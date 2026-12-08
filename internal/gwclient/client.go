@@ -410,7 +410,9 @@ func (s *GatewaySession) UpdateEnrollmentExpiresAt(newExp time.Time) error {
 
 // UpdateEnrollmentExpiresAtContext persists an updated advisory
 // enrollment_expires_at timestamp under the workspace lock, aborting if ctx is
-// canceled while waiting for the lock.
+// canceled while waiting for the lock. When the on-disk active generation
+// already records newExp (or has been replaced), it returns under a shared
+// read lock without acquiring an exclusive lock.
 func (s *GatewaySession) UpdateEnrollmentExpiresAtContext(ctx context.Context, newExp time.Time) error {
 	gen := s.generation()
 	if s == nil || s.Workspace == nil || gen == nil {
@@ -420,19 +422,43 @@ func (s *GatewaySession) UpdateEnrollmentExpiresAtContext(ctx context.Context, n
 	if newExp.IsZero() {
 		return errors.New("enrollment_expires_at is zero")
 	}
+
+	shLock, err := s.Workspace.LockSharedContext(ctx)
+	if err != nil {
+		return err
+	}
+	curID, curErr := s.Workspace.CurrentGenerationID()
+	unchanged := false
+	if curErr == nil && curID == gen.ID {
+		if fresh, lErr := s.Workspace.loadGenerationFilesLocked(curID); lErr == nil && fresh.EnrollmentExpiresAt.Equal(newExp) {
+			unchanged = true
+		}
+	}
+	_ = shLock.Unlock()
+	if curErr != nil {
+		return curErr
+	}
+	if curID != gen.ID || unchanged {
+		return nil
+	}
+
 	lock, err := s.Workspace.LockExclusiveContext(ctx)
 	if err != nil {
 		return err
 	}
 	defer lock.Unlock()
 
-	curID, err := s.Workspace.CurrentGenerationID()
+	curID, err = s.Workspace.CurrentGenerationID()
 	if err != nil {
 		return err
 	}
 	if curID != gen.ID {
 		return nil // never overwrite a replaced generation
 	}
+	return s.updateEnrollmentExpiresAtLocked(curID, newExp)
+}
+
+func (s *GatewaySession) updateEnrollmentExpiresAtLocked(curID string, newExp time.Time) error {
 	fresh, err := s.Workspace.loadGenerationFilesLocked(curID)
 	if err != nil {
 		return err

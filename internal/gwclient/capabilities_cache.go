@@ -78,7 +78,33 @@ func ServicesFromCapabilities(caps CapabilitiesResponse) EnabledServices {
 	}
 }
 
-func (w *Workspace) saveCapabilitiesCacheLocked(genID string, services EnabledServices) error {
+func marshalCapabilitiesCache(services EnabledServices) ([]byte, error) {
+	rec := capabilitiesCacheRecord{
+		Version:  capabilitiesCacheSchemaVersion,
+		Services: services,
+	}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return nil, err
+	}
+	return append(raw, '\n'), nil
+}
+
+func (w *Workspace) capabilitiesCacheMatchesLocked(genID string, wantRaw []byte) bool {
+	if err := validateGenerationID(genID); err != nil {
+		return false
+	}
+	genFD, err := w.openGenerationDir(genID)
+	if err != nil {
+		return false
+	}
+	defer syscall.Close(genFD)
+
+	existing, err := readPrivateFileAt(genFD, capabilitiesCacheFilename, maxCapabilitiesCacheBytes)
+	return err == nil && bytes.Equal(existing, wantRaw)
+}
+
+func (w *Workspace) saveCapabilitiesCacheRawLocked(genID string, raw []byte) error {
 	if err := validateGenerationID(genID); err != nil {
 		return err
 	}
@@ -88,38 +114,71 @@ func (w *Workspace) saveCapabilitiesCacheLocked(genID string, services EnabledSe
 	}
 	defer syscall.Close(genFD)
 
-	rec := capabilitiesCacheRecord{
-		Version:  capabilitiesCacheSchemaVersion,
-		Services: services,
-	}
-	raw, err := json.Marshal(rec)
-	if err != nil {
-		return err
-	}
-	raw = append(raw, '\n')
-
 	if existing, rerr := readPrivateFileAt(genFD, capabilitiesCacheFilename, maxCapabilitiesCacheBytes); rerr == nil && bytes.Equal(existing, raw) {
 		return nil
 	}
 	return writeFileAtomicAt(genFD, capabilitiesCacheFilename, raw)
 }
 
-func (s *GatewaySession) saveCapabilitiesCacheContext(ctx context.Context, caps CapabilitiesResponse) error {
-	gen := s.generation()
-	if s == nil || s.Workspace == nil || gen == nil {
-		return nil
-	}
-	lock, err := s.Workspace.LockExclusiveContext(ctx)
+func (w *Workspace) saveCapabilitiesCacheLocked(genID string, services EnabledServices) error {
+	raw, err := marshalCapabilitiesCache(services)
 	if err != nil {
 		return err
 	}
-	defer lock.Unlock()
+	return w.saveCapabilitiesCacheRawLocked(genID, raw)
+}
 
-	curID, err := s.Workspace.CurrentGenerationID()
-	if err != nil || curID != gen.ID {
-		return err
+// syncCapabilitiesWorkspaceState checks under a single shared workspace lock
+// whether either enrollment_expires_at or capabilities.json needs updating,
+// acquiring a single exclusive workspace lock only when a write is required.
+func (s *GatewaySession) syncCapabilitiesWorkspaceState(ctx context.Context, caps CapabilitiesResponse) {
+	gen := s.generation()
+	if s == nil || s.Workspace == nil || gen == nil {
+		return
 	}
-	return s.Workspace.saveCapabilitiesCacheLocked(curID, ServicesFromCapabilities(caps))
+	wantExp := caps.EnrollmentExpiresAt.UTC()
+	hasExp := !wantExp.IsZero()
+	wantCacheRaw, cacheMarshalErr := marshalCapabilitiesCache(ServicesFromCapabilities(caps))
+
+	shLock, err := s.Workspace.LockSharedContext(ctx)
+	if err != nil {
+		return
+	}
+	curID, curErr := s.Workspace.CurrentGenerationID()
+	needExpWrite := false
+	needCacheWrite := false
+	if curErr == nil && curID == gen.ID {
+		if hasExp {
+			fresh, lErr := s.Workspace.loadGenerationFilesLocked(curID)
+			if lErr != nil || !fresh.EnrollmentExpiresAt.Equal(wantExp) {
+				needExpWrite = true
+			}
+		}
+		if cacheMarshalErr == nil && !s.Workspace.capabilitiesCacheMatchesLocked(curID, wantCacheRaw) {
+			needCacheWrite = true
+		}
+	}
+	_ = shLock.Unlock()
+	if curErr != nil || curID != gen.ID || (!needExpWrite && !needCacheWrite) {
+		return
+	}
+
+	exLock, err := s.Workspace.LockExclusiveContext(ctx)
+	if err != nil {
+		return
+	}
+	defer exLock.Unlock()
+
+	curID, err = s.Workspace.CurrentGenerationID()
+	if err != nil || curID != gen.ID {
+		return
+	}
+	if needExpWrite && hasExp {
+		_ = s.updateEnrollmentExpiresAtLocked(curID, wantExp)
+	}
+	if needCacheWrite && cacheMarshalErr == nil {
+		_ = s.Workspace.saveCapabilitiesCacheRawLocked(curID, wantCacheRaw)
+	}
 }
 
 // CacheCapabilitiesBestEffort fetches GET /gw/v1/capabilities for an enrolled

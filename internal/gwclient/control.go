@@ -288,11 +288,10 @@ func (s *GatewaySession) GetCapabilities(ctx context.Context) (CapabilitiesRespo
 	if err != nil {
 		return CapabilitiesResponse{}, err
 	}
+	s.syncCapabilitiesWorkspaceState(ctx, caps)
 	if !caps.EnrollmentExpiresAt.IsZero() {
-		_ = s.UpdateEnrollmentExpiresAtContext(ctx, caps.EnrollmentExpiresAt)
 		s.maybeEmitExpiryWarning(caps.EnrollmentExpiresAt)
 	}
-	_ = s.saveCapabilitiesCacheContext(ctx, caps)
 	return caps, nil
 }
 

@@ -422,3 +422,110 @@ func TestResolveTransientSigningConfigTimeoutRemedy(t *testing.T) {
 		t.Fatalf("lock timeout error = %q, want DeadlineExceeded and concurrent gw command remedy", err.Error())
 	}
 }
+
+func TestGitPreflightAndGetCapabilitiesUseSharedLockWhenUnchanged(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	gw := startTestGateway(t, baseNow)
+	gw.mu.Lock()
+	gw.liveGrants = []RequestPairResult{{Permission: "github:read", Target: "acme/widgets"}}
+	gw.mu.Unlock()
+
+	workDir := t.TempDir()
+	gwDir := filepath.Join(workDir, ".gw")
+
+	initRes, err := Init(context.Background(), InitOptions{
+		Cwd:    workDir,
+		Slug:   "git-lock",
+		Getenv: gw.env(gwDir),
+		Now:    gw.Now,
+	})
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	CacheCapabilitiesBestEffort(context.Background(), workDir, gw.envNoToken(gwDir), gw.Now)
+
+	// Hold a shared workspace lock (matching concurrent gw aws / bearer / gw git readers).
+	readerWS, err := DiscoverExisting(context.Background(), workDir, gw.envNoToken(gwDir))
+	if err != nil {
+		t.Fatalf("DiscoverExisting: %v", err)
+	}
+	defer readerWS.Close()
+
+	shLock, err := readerWS.LockShared()
+	if err != nil {
+		t.Fatalf("LockShared: %v", err)
+	}
+	locked := true
+	defer func() {
+		if locked {
+			_ = shLock.Unlock()
+		}
+	}()
+
+	env := []string{
+		"PATH=/usr/bin:/bin",
+		EnvDir + "=" + gwDir,
+		EnvOrigin + "=" + gw.origin,
+		EnvServerCert + "=" + gw.pinFile,
+	}
+	getenv := func(k string) string {
+		v, _ := lookupEnvSlice(env, k)
+		return v
+	}
+
+	// PrepareGitExec (gw git preflight) must succeed under LOCK_SH without
+	// attempting LOCK_EX when expiry and capabilities cache are unchanged.
+	preflightCtx, cancelPreflight := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancelPreflight()
+	if _, err := PrepareGitExec(preflightCtx, []string{"status"}, GitExecOptions{
+		Cwd:     workDir,
+		Getenv:  getenv,
+		Environ: env,
+		Now:     gw.Now,
+	}); err != nil {
+		t.Fatalf("PrepareGitExec blocked or failed under concurrent shared lock: %v", err)
+	}
+
+	sess, err := OpenGatewaySession(preflightCtx, SessionOptions{
+		Cwd:    workDir,
+		Getenv: getenv,
+		Now:    gw.Now,
+		Mode:   CallModeWrapper,
+	})
+	if err != nil {
+		t.Fatalf("OpenGatewaySession under shared lock: %v", err)
+	}
+	defer sess.Close()
+
+	if _, err := sess.GetCapabilities(preflightCtx); err != nil {
+		t.Fatalf("GetCapabilities blocked or failed under concurrent shared lock: %v", err)
+	}
+	if err := sess.UpdateEnrollmentExpiresAtContext(preflightCtx, initRes.EnrollmentExpiresAt); err != nil {
+		t.Fatalf("UpdateEnrollmentExpiresAtContext(unchanged) blocked under concurrent shared lock: %v", err)
+	}
+
+	// Change enrollment_expires_at on the gateway, release LOCK_SH, and verify
+	// GetCapabilities upgrades to LOCK_EX and persists the new deadline.
+	gw.mu.Lock()
+	gw.maxAge = 20 * 24 * time.Hour
+	gw.mu.Unlock()
+	wantNewExp := baseNow.Add(20 * 24 * time.Hour)
+
+	_ = shLock.Unlock()
+	locked = false
+
+	caps, err := sess.GetCapabilities(context.Background())
+	if err != nil {
+		t.Fatalf("GetCapabilities after maxAge change: %v", err)
+	}
+	if !caps.EnrollmentExpiresAt.Equal(wantNewExp) {
+		t.Fatalf("caps.EnrollmentExpiresAt = %s, want %s", caps.EnrollmentExpiresAt, wantNewExp)
+	}
+	reloaded, err := readerWS.LoadCurrentGeneration()
+	if err != nil {
+		t.Fatalf("LoadCurrentGeneration: %v", err)
+	}
+	if !reloaded.EnrollmentExpiresAt.Equal(wantNewExp) {
+		t.Fatalf("persisted EnrollmentExpiresAt = %s, want %s", reloaded.EnrollmentExpiresAt, wantNewExp)
+	}
+}
