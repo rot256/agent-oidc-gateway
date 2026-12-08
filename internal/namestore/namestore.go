@@ -26,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -55,26 +56,35 @@ const (
 	DefaultMaxClientIntroducedSlugs = 256
 	// DefaultMaxSnapshotBytes bounds snapshot.json reads and writes (16 MiB).
 	DefaultMaxSnapshotBytes = 16 << 20
+	// DefaultCompactThreshold is the enrollment count above which Reserve
+	// proactively compacts records past MaxIdentityAge to keep snapshot size
+	// and write latency bounded during steady-state operation.
+	DefaultCompactThreshold = 1024
+	// maxPossibleIdentityAge matches config.MaxGrantDuration (365d), the hard
+	// upper bound on agent_identity.max_identity_age. Records older than this
+	// can never authenticate again under any valid configuration.
+	maxPossibleIdentityAge = 365 * 24 * time.Hour
 )
 
 var (
-	ErrFenced             = errors.New("namestore: writer is fenced after uncertain I/O; operator checkpoint verification required")
-	ErrWriteRefused       = errors.New("namestore: write refused before snapshot mutation")
-	ErrClosed             = errors.New("namestore: store is closed")
-	ErrLockedByOther      = errors.New("namestore: state directory is locked by another writer")
-	ErrNamespaceMismatch  = errors.New("namestore: namespace_id does not match snapshot")
-	ErrCheckpointMismatch = errors.New("namestore: snapshot does not match expected checkpoint")
-	ErrClockOutOfRange    = errors.New("namestore: clock sample is outside representable UTC nanosecond range")
-	ErrClockNotAdvanced   = errors.New("namestore: clock has not advanced past durable watermark")
-	ErrCutoffActive       = errors.New("namestore: clock has not advanced past client cutoff")
-	ErrClientRemoved      = errors.New("namestore: client is marked removed")
-	ErrCutoffDecrease     = errors.New("namestore: client cutoff cannot decrease or be cleared")
-	ErrStaleCutoff        = errors.New("namestore: cutoff must be at least the client durable watermark")
-	ErrReaddCutoff        = errors.New("namestore: re-adding a removed client requires a fresh cutoff beyond prior cutoff and watermark")
-	ErrNamespaceSlugCap   = errors.New("namestore: namespace distinct slug limit reached")
-	ErrClientSlugCap      = errors.New("namestore: client newly introduced slug limit reached")
-	ErrSlugExhausted      = errors.New("namestore: slug counter exhausted")
-	ErrSnapshotTooLarge   = errors.New("namestore: encoded snapshot exceeds maximum size")
+	ErrFenced              = errors.New("namestore: writer is fenced after uncertain I/O; operator checkpoint verification required")
+	ErrWriteRefused        = errors.New("namestore: write refused before snapshot mutation")
+	ErrClosed              = errors.New("namestore: store is closed")
+	ErrLockedByOther       = errors.New("namestore: state directory is locked by another writer")
+	ErrNamespaceMismatch   = errors.New("namestore: namespace_id does not match snapshot")
+	ErrCheckpointMismatch  = errors.New("namestore: snapshot does not match expected checkpoint")
+	ErrClockOutOfRange     = errors.New("namestore: clock sample is outside representable UTC nanosecond range")
+	ErrClockNotAdvanced    = errors.New("namestore: clock has not advanced past durable watermark")
+	ErrCutoffActive        = errors.New("namestore: clock has not advanced past client cutoff")
+	ErrClientRemoved       = errors.New("namestore: client is marked removed")
+	ErrCutoffDecrease      = errors.New("namestore: client cutoff cannot decrease or be cleared")
+	ErrStaleCutoff         = errors.New("namestore: cutoff must be at least the client durable watermark")
+	ErrReaddCutoff         = errors.New("namestore: re-adding a removed client requires a fresh cutoff beyond prior cutoff and watermark")
+	ErrNamespaceSlugCap    = errors.New("namestore: namespace distinct slug limit reached")
+	ErrClientSlugCap       = errors.New("namestore: client newly introduced slug limit reached")
+	ErrClientEnrollmentCap = errors.New("namestore: client active enrollment quota exceeded")
+	ErrSlugExhausted       = errors.New("namestore: slug counter exhausted")
+	ErrSnapshotTooLarge    = errors.New("namestore: encoded snapshot exceeds maximum size")
 )
 
 // ClientRecord holds the durable per-client quota, watermark, cutoff, and
@@ -104,22 +114,24 @@ type EnrollmentRecord struct {
 
 // Snapshot is the on-disk versioned namespace state.
 type Snapshot struct {
-	Version     int                         `json:"version"`
-	NamespaceID string                      `json:"namespace_id"`
-	Revision    uint64                      `json:"revision"`
-	Slugs       map[string]uint32           `json:"slugs"`
-	Clients     map[string]ClientRecord     `json:"clients"`
-	Enrollments map[string]EnrollmentRecord `json:"enrollments"`
+	Version              int                         `json:"version"`
+	NamespaceID          string                      `json:"namespace_id"`
+	Revision             uint64                      `json:"revision"`
+	CompactedEnrollments uint64                      `json:"compacted_enrollments,omitempty"`
+	Slugs                map[string]uint32           `json:"slugs"`
+	Clients              map[string]ClientRecord     `json:"clients"`
+	Enrollments          map[string]EnrollmentRecord `json:"enrollments"`
 }
 
 func (s *Snapshot) clone() *Snapshot {
 	out := &Snapshot{
-		Version:     s.Version,
-		NamespaceID: s.NamespaceID,
-		Revision:    s.Revision,
-		Slugs:       make(map[string]uint32, len(s.Slugs)),
-		Clients:     make(map[string]ClientRecord, len(s.Clients)),
-		Enrollments: make(map[string]EnrollmentRecord, len(s.Enrollments)),
+		Version:              s.Version,
+		NamespaceID:          s.NamespaceID,
+		Revision:             s.Revision,
+		CompactedEnrollments: s.CompactedEnrollments,
+		Slugs:                make(map[string]uint32, len(s.Slugs)),
+		Clients:              make(map[string]ClientRecord, len(s.Clients)),
+		Enrollments:          make(map[string]EnrollmentRecord, len(s.Enrollments)),
 	}
 	maps.Copy(out.Slugs, s.Slugs)
 	maps.Copy(out.Clients, s.Clients)
@@ -138,22 +150,27 @@ type Checkpoint struct {
 
 // VerificationReport describes a strictly validated snapshot on disk.
 type VerificationReport struct {
-	NamespaceID string
-	Revision    uint64
-	SHA256      string
-	SlugCount   int
-	Fenced      bool
-	Clients     map[string]ClientRecord
+	NamespaceID          string
+	Revision             uint64
+	SHA256               string
+	SlugCount            int
+	EnrollmentCount      int
+	CompactedEnrollments uint64
+	SnapshotBytes        int
+	MaxSnapshotBytes     int
+	Fenced               bool
+	Clients              map[string]ClientRecord
 }
 
 // ReserveParams specifies the identity metadata committed atomically with a
 // name and timestamp reservation before signing.
 type ReserveParams struct {
-	Client     string
-	Slug       string
-	LeafSPKI   string
-	IssuerSPKI string
-	Nonce      [16]byte
+	Client         string
+	Slug           string
+	LeafSPKI       string
+	IssuerSPKI     string
+	Nonce          [16]byte
+	MaxIdentityAge time.Duration // optional; when > 0, expired/cut-off/removed records are compacted
 }
 
 // Reservation is the result of a durable atomic name and identity reservation.
@@ -288,11 +305,12 @@ type Store struct {
 	readSnapshot atomic.Pointer[Snapshot]
 	fenced       atomic.Bool // wait-free latch
 
-	mu       sync.Mutex
-	snap     *Snapshot
-	sha256   string
-	fenceErr error
-	closed   bool
+	mu            sync.Mutex
+	snap          *Snapshot
+	sha256        string
+	snapshotBytes int
+	fenceErr      error
+	closed        bool
 }
 
 func validateStateDir(dir string) error {
@@ -427,12 +445,13 @@ func clearFencedMarker(dir string) error {
 // registration can never consume the space needed for an emergency cutoff.
 func worstCaseCutoffSnapshotBytes(snap *Snapshot) (int, error) {
 	worst := &Snapshot{
-		Version:     snap.Version,
-		NamespaceID: snap.NamespaceID,
-		Revision:    math.MaxUint64,
-		Slugs:       snap.Slugs,
-		Clients:     make(map[string]ClientRecord, len(snap.Clients)),
-		Enrollments: snap.Enrollments,
+		Version:              snap.Version,
+		NamespaceID:          snap.NamespaceID,
+		Revision:             math.MaxUint64,
+		CompactedEnrollments: math.MaxUint64,
+		Slugs:                snap.Slugs,
+		Clients:              make(map[string]ClientRecord, len(snap.Clients)),
+		Enrollments:          snap.Enrollments,
 	}
 	for name := range snap.Clients {
 		// "false" (5 bytes) is strictly longer than "true" (4 bytes), and
@@ -510,7 +529,7 @@ func parseAndValidateSnapshot(raw []byte, maxGlobalSlugs, maxClientSlugs, maxSna
 	if err := ValidateNamespaceID(snap.NamespaceID); err != nil {
 		return nil, "", err
 	}
-	if snap.Revision == 0 && (len(snap.Slugs) != 0 || len(snap.Clients) != 0 || len(snap.Enrollments) != 0) {
+	if snap.Revision == 0 && (snap.CompactedEnrollments != 0 || len(snap.Slugs) != 0 || len(snap.Clients) != 0 || len(snap.Enrollments) != 0) {
 		return nil, "", errors.New("namestore: revision 0 snapshot must be empty")
 	}
 	if snap.Revision > 0 && len(snap.Clients) == 0 {
@@ -559,8 +578,9 @@ func parseAndValidateSnapshot(raw []byte, maxGlobalSlugs, maxClientSlugs, maxSna
 		return nil, "", fmt.Errorf("namestore: sum of client introduced_slugs (%d) does not equal slug count (%d)", introducedTotal, len(snap.Slugs))
 	}
 
-	if uint64(len(snap.Enrollments)) != allocatedTotal {
-		return nil, "", fmt.Errorf("namestore: enrollment record count (%d) does not equal total allocated names (%d)", len(snap.Enrollments), allocatedTotal)
+	activeEnrollments := uint64(len(snap.Enrollments))
+	if snap.CompactedEnrollments > math.MaxUint64-activeEnrollments || activeEnrollments+snap.CompactedEnrollments != allocatedTotal {
+		return nil, "", fmt.Errorf("namestore: enrollment record count (%d active + %d compacted) does not equal total allocated names (%d)", len(snap.Enrollments), snap.CompactedEnrollments, allocatedTotal)
 	}
 
 	for name, enr := range snap.Enrollments {
@@ -720,12 +740,16 @@ func Init(dir string) (VerificationReport, error) {
 		}
 	}
 	return VerificationReport{
-		NamespaceID: nsID,
-		Revision:    0,
-		SHA256:      digest,
-		SlugCount:   0,
-		Fenced:      false,
-		Clients:     map[string]ClientRecord{},
+		NamespaceID:          nsID,
+		Revision:             0,
+		SHA256:               digest,
+		SlugCount:            0,
+		EnrollmentCount:      0,
+		CompactedEnrollments: 0,
+		SnapshotBytes:        len(data),
+		MaxSnapshotBytes:     DefaultMaxSnapshotBytes,
+		Fenced:               false,
+		Clients:              map[string]ClientRecord{},
 	}, nil
 }
 
@@ -760,12 +784,16 @@ func Verify(dir string) (VerificationReport, error) {
 	clientsCopy := make(map[string]ClientRecord, len(snap.Clients))
 	maps.Copy(clientsCopy, snap.Clients)
 	return VerificationReport{
-		NamespaceID: snap.NamespaceID,
-		Revision:    snap.Revision,
-		SHA256:      digest,
-		SlugCount:   len(snap.Slugs),
-		Fenced:      fenced,
-		Clients:     clientsCopy,
+		NamespaceID:          snap.NamespaceID,
+		Revision:             snap.Revision,
+		SHA256:               digest,
+		SlugCount:            len(snap.Slugs),
+		EnrollmentCount:      len(snap.Enrollments),
+		CompactedEnrollments: snap.CompactedEnrollments,
+		SnapshotBytes:        len(raw),
+		MaxSnapshotBytes:     DefaultMaxSnapshotBytes,
+		Fenced:               fenced,
+		Clients:              clientsCopy,
 	}, nil
 }
 
@@ -898,6 +926,7 @@ func openStore(dir, expectedNamespaceID string, recoveryCP *Checkpoint, opts ...
 	s.snap = snap
 	s.readSnapshot.Store(snap)
 	s.sha256 = digest
+	s.snapshotBytes = len(raw)
 	return s, nil
 }
 
@@ -934,6 +963,7 @@ func (s *Store) RecoverWithCheckpoint(checkpoint Checkpoint) error {
 	s.snap = snap
 	s.readSnapshot.Store(snap)
 	s.sha256 = digest
+	s.snapshotBytes = len(raw)
 	s.fenced.Store(false)
 	s.fenceErr = nil
 	return nil
@@ -982,12 +1012,16 @@ func (s *Store) Inspect() VerificationReport {
 	clientsCopy := make(map[string]ClientRecord, len(s.snap.Clients))
 	maps.Copy(clientsCopy, s.snap.Clients)
 	return VerificationReport{
-		NamespaceID: s.snap.NamespaceID,
-		Revision:    s.snap.Revision,
-		SHA256:      s.sha256,
-		SlugCount:   len(s.snap.Slugs),
-		Fenced:      s.fenced.Load(),
-		Clients:     clientsCopy,
+		NamespaceID:          s.snap.NamespaceID,
+		Revision:             s.snap.Revision,
+		SHA256:               s.sha256,
+		SlugCount:            len(s.snap.Slugs),
+		EnrollmentCount:      len(s.snap.Enrollments),
+		CompactedEnrollments: s.snap.CompactedEnrollments,
+		SnapshotBytes:        s.snapshotBytes,
+		MaxSnapshotBytes:     s.maxSnapshotBytes,
+		Fenced:               s.fenced.Load(),
+		Clients:              clientsCopy,
 	}
 }
 
@@ -1062,6 +1096,7 @@ func (s *Store) persistNextLocked(nextSnap *Snapshot, sizeLimit int) error {
 	//    and disk match before removing the dirty marker.
 	s.snap = nextSnap
 	s.sha256 = digest
+	s.snapshotBytes = len(data)
 
 	// 5. Remove the dirty fence marker. If unlink itself fails, the marker
 	//    remains on disk, so fence the running store to match restart policy.
@@ -1079,8 +1114,109 @@ func (s *Store) persistNextLocked(nextSnap *Snapshot, sizeLimit int) error {
 	return nil
 }
 
-// Reserve atomically samples trusted UTC time, enforces watermark, cutoff,
-// slug/client quotas, and reserved revocation headroom, records the immutable
+// enrollmentEntryBytes returns the canonical indented JSON byte size of one
+// entry in Snapshot.Enrollments (including its trailing comma/newline).
+func enrollmentEntryBytes(name string, rec EnrollmentRecord) int {
+	digits := len(strconv.FormatInt(rec.EnrolledAtUnixNano, 10))
+	return 140 + len(name) + len(rec.Client) + digits + len(rec.NonceHex) + len(rec.LeafSPKI) + len(rec.IssuerSPKI)
+}
+
+func activeClientCount(clients map[string]ClientRecord) int {
+	n := 0
+	for _, c := range clients {
+		if !c.Removed {
+			n++
+		}
+	}
+	return max(1, n)
+}
+
+// compactRetiredEnrollments drops enrollment records that are irreversibly
+// unable to authenticate under any future configuration (removed clients,
+// records at or before a durable client cutoff, or records past the 365-day
+// hard ceiling on max_identity_age), while leaving slug sequence counters
+// intact so historical names are never reissued.
+func compactRetiredEnrollments(snap *Snapshot, now time.Time) {
+	for enrName, enr := range snap.Enrollments {
+		cRec := snap.Clients[enr.Client]
+		cutOff := cRec.Removed || (cRec.HasCutoff && enr.EnrolledAtUnixNano <= cRec.CutoffUnixNano)
+		beyondMax := !now.Before(time.Unix(0, enr.EnrolledAtUnixNano).UTC().Add(maxPossibleIdentityAge))
+		if cutOff || beyondMax {
+			delete(snap.Enrollments, enrName)
+			snap.CompactedEnrollments++
+		}
+	}
+}
+
+// compactExpiredEnrollments drops enrollment records past the active
+// maxIdentityAge while leaving slug sequence counters intact so historical
+// names are never reissued.
+func compactExpiredEnrollments(snap *Snapshot, now time.Time, maxIdentityAge time.Duration) int {
+	if maxIdentityAge <= 0 {
+		return 0
+	}
+	compacted := 0
+	for enrName, enr := range snap.Enrollments {
+		if !now.Before(time.Unix(0, enr.EnrolledAtUnixNano).UTC().Add(maxIdentityAge)) {
+			delete(snap.Enrollments, enrName)
+			snap.CompactedEnrollments++
+			compacted++
+		}
+	}
+	return compacted
+}
+
+func (s *Store) checkEnrollmentCapacityLocked(nextSnap *Snapshot, client string) error {
+	// When multiple active clients share the namespace, reserve an equal share
+	// of the enrollment byte budget per active client so one bootstrap token
+	// cannot exhaust capacity for others.
+	if activeClients := activeClientCount(nextSnap.Clients); activeClients > 1 {
+		baseSnap := &Snapshot{
+			Version:              nextSnap.Version,
+			NamespaceID:          nextSnap.NamespaceID,
+			Revision:             nextSnap.Revision,
+			CompactedEnrollments: nextSnap.CompactedEnrollments,
+			Slugs:                nextSnap.Slugs,
+			Clients:              nextSnap.Clients,
+			Enrollments:          map[string]EnrollmentRecord{},
+		}
+		baseData, _, err := encodeSnapshot(baseSnap, s.maxEnrollBytes())
+		if err != nil {
+			return err
+		}
+		availEnrollBytes := max(0, s.maxEnrollBytes()-len(baseData)-3)
+		clientShare := availEnrollBytes / activeClients
+		clientEnrollBytes := 0
+		for enrName, enr := range nextSnap.Enrollments {
+			if enr.Client == client {
+				clientEnrollBytes += enrollmentEntryBytes(enrName, enr)
+			}
+		}
+		if clientEnrollBytes > clientShare {
+			return fmt.Errorf("%w: client %q live enrollments (%d bytes) exceed fair share (%d bytes across %d active clients)",
+				ErrClientEnrollmentCap, client, clientEnrollBytes, clientShare, activeClients)
+		}
+	}
+
+	// Enforce both the 7/8 enrollment cap and worst-case cutoff headroom for all
+	// registered clients before touching disk.
+	worstBytes, err := worstCaseCutoffSnapshotBytes(nextSnap)
+	if err != nil {
+		return err
+	}
+	if worstBytes > s.maxSnapshotBytes {
+		return fmt.Errorf("%w: worst-case cutoff size %d > %d bytes", ErrSnapshotTooLarge, worstBytes, s.maxSnapshotBytes)
+	}
+	if _, _, err := encodeSnapshot(nextSnap, s.maxEnrollBytes()); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Reserve atomically samples trusted UTC time, compacts expired or retired
+// enrollment records (keeping monotonic slug counters so names are never
+// reused), enforces watermark, cutoff, slug/client quotas, per-client fair
+// enrollment shares, and reserved revocation headroom, records the immutable
 // durable enrollment entry, and persists the snapshot before signing.
 func (s *Store) Reserve(params ReserveParams, nowFn func() time.Time) (Reservation, error) {
 	if err := validateClientName(params.Client); err != nil {
@@ -1094,6 +1230,9 @@ func (s *Store) Reserve(params ReserveParams, nowFn func() time.Time) (Reservati
 	}
 	if _, err := agentpki.ValidateSPKIDigest(params.IssuerSPKI); err != nil {
 		return Reservation{}, err
+	}
+	if params.MaxIdentityAge < 0 {
+		return Reservation{}, errors.New("namestore: max_identity_age must not be negative")
 	}
 	if nowFn == nil {
 		nowFn = time.Now
@@ -1127,6 +1266,12 @@ func (s *Store) Reserve(params ReserveParams, nowFn func() time.Time) (Reservati
 	}
 
 	nextSnap := s.snap.clone()
+	if params.MaxIdentityAge > 0 {
+		compactRetiredEnrollments(nextSnap, now)
+		if len(nextSnap.Enrollments) >= DefaultCompactThreshold {
+			compactExpiredEnrollments(nextSnap, now, params.MaxIdentityAge)
+		}
+	}
 
 	nextCounter, exists := nextSnap.Slugs[params.Slug]
 	var allocatedSeq uint32
@@ -1168,14 +1313,13 @@ func (s *Store) Reserve(params ReserveParams, nowFn func() time.Time) (Reservati
 	}
 	nextSnap.Revision++
 
-	// Enforce both the 7/8 enrollment cap and worst-case cutoff headroom for all
-	// registered clients before touching disk.
-	worstBytes, err := worstCaseCutoffSnapshotBytes(nextSnap)
-	if err != nil {
-		return Reservation{}, err
-	}
-	if worstBytes > s.maxSnapshotBytes {
-		return Reservation{}, fmt.Errorf("%w: worst-case cutoff size %d > %d bytes", ErrSnapshotTooLarge, worstBytes, s.maxSnapshotBytes)
+	if err := s.checkEnrollmentCapacityLocked(nextSnap, params.Client); err != nil {
+		if params.MaxIdentityAge > 0 && compactExpiredEnrollments(nextSnap, now, params.MaxIdentityAge) > 0 {
+			err = s.checkEnrollmentCapacityLocked(nextSnap, params.Client)
+		}
+		if err != nil {
+			return Reservation{}, err
+		}
 	}
 	if err := s.persistNextLocked(nextSnap, s.maxEnrollBytes()); err != nil {
 		return Reservation{}, err

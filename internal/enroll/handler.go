@@ -321,11 +321,12 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 		}
 
 		res, err := s.store.Reserve(namestore.ReserveParams{
-			Client:     client,
-			Slug:       req.Slug,
-			LeafSPKI:   leafSPKIDigest,
-			IssuerSPKI: s.state.ca.SPKIDigest,
-			Nonce:      nonce,
+			Client:         client,
+			Slug:           req.Slug,
+			LeafSPKI:       leafSPKIDigest,
+			IssuerSPKI:     s.state.ca.SPKIDigest,
+			Nonce:          nonce,
+			MaxIdentityAge: s.state.maxIdentityAge,
 		}, func() time.Time { return now })
 		if err != nil {
 			s.handleWriteFailureLocked(err)
@@ -414,7 +415,11 @@ func mapReserveError(err error) *APIError {
 		return &APIError{Status: http.StatusForbidden, Code: "cutoff_active", Message: "gateway clock has not passed client cutoff"}
 	case errors.Is(err, namestore.ErrClockNotAdvanced), errors.Is(err, namestore.ErrClockOutOfRange):
 		return &APIError{Status: http.StatusServiceUnavailable, Code: "clock_not_advanced", Message: "gateway clock is not valid for enrollment"}
-	case errors.Is(err, namestore.ErrClientSlugCap), errors.Is(err, namestore.ErrNamespaceSlugCap), errors.Is(err, namestore.ErrSlugExhausted), errors.Is(err, namestore.ErrSnapshotTooLarge):
+	case errors.Is(err, namestore.ErrClientEnrollmentCap):
+		return &APIError{Status: http.StatusConflict, Code: "quota_exceeded", Message: "client active enrollment cap reached; wait for old enrollments to expire or ask the gateway owner to advance a client cutoff"}
+	case errors.Is(err, namestore.ErrSnapshotTooLarge):
+		return &APIError{Status: http.StatusConflict, Code: "quota_exceeded", Message: "namespace enrollment capacity reached; wait for old enrollments to expire or ask the gateway owner to advance a client cutoff"}
+	case errors.Is(err, namestore.ErrClientSlugCap), errors.Is(err, namestore.ErrNamespaceSlugCap), errors.Is(err, namestore.ErrSlugExhausted):
 		return &APIError{Status: http.StatusConflict, Code: "quota_exceeded", Message: "name allocation quota exceeded"}
 	default:
 		return &APIError{Status: http.StatusInternalServerError, Code: "reservation_failed", Message: "name reservation failed"}

@@ -1572,8 +1572,9 @@ func TestMaxIdentityAgeRaiseThenPruneLowerThenRenewAndIssuerTimeChecks(t *testin
 		t.Fatalf("ServeRenew after lowering max_identity_age = %d %s, want 403 enrollment_expired", rec.code, rec.body.String())
 	}
 
-	// 6. Lower-then-restore round trip WITH an unrelated enrollment while the lower limit is active:
-	//    restoring max_identity_age to 30d MUST give the same HTTP 200 result regardless of the unrelated enrollment!
+	// 6. Lower-then-restore round trip WITH an unrelated enrollment while the lower limit is active
+	//    (below the compaction threshold so enrA survives compaction): restoring max_identity_age
+	//    to 30d restores authentication for that surviving binding.
 	h.clk.Advance(time.Second)
 	privC, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 	csrC, _ := agentpki.CreateCSR(privC)
@@ -1798,5 +1799,78 @@ func TestDecodeStrictJSONInputs(t *testing.T) {
 				t.Fatalf("got %+v, want (%d, %q, %q)", apiErr, tc.wantStatus, tc.wantCode, tc.wantMsg)
 			}
 		})
+	}
+}
+
+func TestEnrollCompactsRetiredRecordsAndMapsClientCap(t *testing.T) {
+	if apiErr := mapReserveError(namestore.ErrClientEnrollmentCap); apiErr.Status != http.StatusConflict || apiErr.Code != "quota_exceeded" {
+		t.Fatalf("mapReserveError(ErrClientEnrollmentCap) = %+v, want 409 quota_exceeded", apiErr)
+	}
+
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	h := newEnrollHarness(t, base)
+	defer h.close()
+
+	tokA := "gwc_compact_test_alpha_00000000000000000000000A"
+	tokB := "gwc_compact_test_beta_000000000000000000000000B"
+	ai := &config.AgentIdentityConfig{
+		CACert:         string(h.ca.CertPEM),
+		CAKey:          string(h.ca.KeyPEM),
+		NameStateDir:   h.dir,
+		NamespaceID:    h.nsID,
+		MaxIdentityAge: config.Duration(30 * 24 * time.Hour),
+	}
+	clients := map[string]config.ClientConfig{
+		"alpha": {TokenHash: config.HashClientToken(tokA)},
+		"beta":  {TokenHash: config.HashClientToken(tokB)},
+	}
+	if err := h.svc.Unlock(RuntimeConfig{Clients: clients, AgentIdentity: ai}); err != nil {
+		t.Fatal(err)
+	}
+
+	cli := h.httpClient(nil)
+	defer cli.CloseIdleConnections()
+	enrollOnce := func(tok, slug string) EnrollResponse {
+		t.Helper()
+		h.clk.Advance(time.Second)
+		priv, err := mldsa.GenerateKey(mldsa.MLDSA65())
+		if err != nil {
+			t.Fatal(err)
+		}
+		csr, err := agentpki.CreateCSR(priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, body := h.postJSON(cli, RouteEnroll, tok, EnrollRequest{Origin: h.origin.Canonical, Slug: slug, CSR: string(csr)})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("enroll %s = %d %s", slug, resp.StatusCode, string(body))
+		}
+		var out EnrollResponse
+		if err := json.Unmarshal(body, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	e0 := enrollOnce(tokA, "work")
+	e1 := enrollOnce(tokA, "work")
+	if e0.Name != "work-00000000" || e1.Name != "work-00000001" {
+		t.Fatalf("unexpected initial names: %s, %s", e0.Name, e1.Name)
+	}
+	cutoffAt := h.clk.Now()
+	clientsReload := map[string]config.ClientConfig{
+		"alpha": {TokenHash: config.HashClientToken(tokA), IdentitiesNotBefore: config.NewUTCTimestamp(cutoffAt)},
+		"beta":  {TokenHash: config.HashClientToken(tokB)},
+	}
+	if err := h.svc.Reload(RuntimeConfig{Clients: clientsReload, AgentIdentity: ai}); err != nil {
+		t.Fatal(err)
+	}
+	e2 := enrollOnce(tokA, "work")
+	if e2.Name != "work-00000002" {
+		t.Fatalf("post-cutoff name = %q, want work-00000002 (no reuse)", e2.Name)
+	}
+	rep := h.svc.store.Inspect()
+	if rep.CompactedEnrollments != 2 || rep.EnrollmentCount != 1 {
+		t.Fatalf("Inspect after cutoff compaction = (active=%d, compacted=%d), want (1, 2)", rep.EnrollmentCount, rep.CompactedEnrollments)
 	}
 }

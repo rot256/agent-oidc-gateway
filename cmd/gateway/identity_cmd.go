@@ -223,8 +223,8 @@ func runNamespaceCheck(command string, args []string, stdout, stderr io.Writer) 
 		return err
 	}
 
-	fmt.Fprintf(stdout, "namespace_id: %s\nrevision: %d\nsha256: %s\nfenced: %t\n",
-		rep.NamespaceID, rep.Revision, rep.SHA256, rep.Fenced)
+	fmt.Fprintf(stdout, "namespace_id: %s\nrevision: %d\nsha256: %s\nfenced: %t\nenrollments: %d\ncompacted_enrollments: %d\nsnapshot_bytes: %d/%d\n",
+		rep.NamespaceID, rep.Revision, rep.SHA256, rep.Fenced, rep.EnrollmentCount, rep.CompactedEnrollments, rep.SnapshotBytes, rep.MaxSnapshotBytes)
 
 	if name := strings.TrimSpace(client); name != "" {
 		rec, exists := rep.Clients[name]

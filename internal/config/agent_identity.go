@@ -28,11 +28,15 @@ const (
 // and enrollment/renewal lifetime policy. All methods are read-only and safe
 // for concurrent use without mutating the config struct.
 type AgentIdentityConfig struct {
-	CACert          string   `yaml:"ca_cert"`
-	CAKey           string   `yaml:"ca_key"`
-	NameStateDir    string   `yaml:"name_state_dir"`
-	NamespaceID     string   `yaml:"namespace_id"`
-	CertLifetime    Duration `yaml:"cert_lifetime,omitempty"`
+	CACert       string   `yaml:"ca_cert"`
+	CAKey        string   `yaml:"ca_key"`
+	NameStateDir string   `yaml:"name_state_dir"`
+	NamespaceID  string   `yaml:"namespace_id"`
+	CertLifetime Duration `yaml:"cert_lifetime,omitempty"`
+	// MaxIdentityAge bounds how long an enrolled identity remains valid
+	// (default 30d, maximum 365d). Lowering MaxIdentityAge permanently retires
+	// identities older than the new limit once namestore compaction runs;
+	// raising it later does not restore compacted identities.
 	MaxIdentityAge  Duration `yaml:"max_identity_age,omitempty"`
 	EnrollRateLimit int      `yaml:"enroll_rate_limit,omitempty"`
 }

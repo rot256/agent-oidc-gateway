@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "namespace_id": "ns_fb6a4851e502fe50bc8690c060b38f8a",
+  "revision": 2,
+  "slugs": {
+    "workspace": 1
+  },
+  "clients": {
+    "client-a": {
+      "introduced_slugs": 1,
+      "has_watermark": true,
+      "watermark_unix_nano": 1780315200123456789,
+      "has_cutoff": true,
+      "cutoff_unix_nano": 1780315200123456789,
+      "removed": false
+    }
+  },
+  "enrollments": {
+    "workspace-00000000": {
+      "client": "client-a",
+      "enrolled_at_unix_nano": 1780315200123456789,
+      "nonce_hex": "0102030405060708090a0b0c0d0e0f10",
+      "leaf_spki": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "issuer_spki": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  }
+}

@@ -212,6 +212,18 @@ func TestRejectsMissingLockCorruptSchemaAndBadPermissions(t *testing.T) {
 			"{\n  \"version\": 1,\n  \"namespace_id\": %q,\n  \"revision\": 2,\n  \"slugs\": {\n    \"app\": 2\n  },\n  \"clients\": {\n    \"client-a\": {\n      \"introduced_slugs\": 1,\n      \"has_watermark\": true,\n      \"watermark_unix_nano\": 100,\n      \"has_cutoff\": false,\n      \"cutoff_unix_nano\": 0,\n      \"removed\": false\n    }\n  },\n  \"enrollments\": {\n    \"app-00000000\": {\n      \"client\": \"client-a\",\n      \"enrolled_at_unix_nano\": 100,\n      \"nonce_hex\": \"%s\",\n      \"leaf_spki\": \"sha256:%s\",\n      \"issuer_spki\": \"sha256:%s\"\n    }\n  }\n}\n",
 			rep2.NamespaceID, strings.Repeat("a", 32), strings.Repeat("b", 64), strings.Repeat("c", 64),
 		),
+		"explicit_zero_compacted": fmt.Sprintf(
+			"{\n  \"version\": 1,\n  \"namespace_id\": %q,\n  \"revision\": 0,\n  \"compacted_enrollments\": 0,\n  \"slugs\": {},\n  \"clients\": {},\n  \"enrollments\": {}\n}\n",
+			rep2.NamespaceID,
+		),
+		"rev0_nonzero_compacted": fmt.Sprintf(
+			"{\n  \"version\": 1,\n  \"namespace_id\": %q,\n  \"revision\": 0,\n  \"compacted_enrollments\": 1,\n  \"slugs\": {},\n  \"clients\": {},\n  \"enrollments\": {}\n}\n",
+			rep2.NamespaceID,
+		),
+		"compacted_exceeds_allocated": fmt.Sprintf(
+			"{\n  \"version\": 1,\n  \"namespace_id\": %q,\n  \"revision\": 2,\n  \"compacted_enrollments\": 2,\n  \"slugs\": {\n    \"app\": 2\n  },\n  \"clients\": {\n    \"client-a\": {\n      \"introduced_slugs\": 1,\n      \"has_watermark\": true,\n      \"watermark_unix_nano\": 100,\n      \"has_cutoff\": false,\n      \"cutoff_unix_nano\": 0,\n      \"removed\": false\n    }\n  },\n  \"enrollments\": {\n    \"app-00000000\": {\n      \"client\": \"client-a\",\n      \"enrolled_at_unix_nano\": 100,\n      \"nonce_hex\": \"%s\",\n      \"leaf_spki\": \"sha256:%s\",\n      \"issuer_spki\": \"sha256:%s\"\n    }\n  }\n}\n",
+			rep2.NamespaceID, strings.Repeat("a", 32), strings.Repeat("b", 64), strings.Repeat("c", 64),
+		),
 		"introduced_without_watermark": fmt.Sprintf(
 			"{\n  \"version\": 1,\n  \"namespace_id\": %q,\n  \"revision\": 1,\n  \"slugs\": {\n    \"app\": 1\n  },\n  \"clients\": {\n    \"client-a\": {\n      \"introduced_slugs\": 1,\n      \"has_watermark\": false,\n      \"watermark_unix_nano\": 0,\n      \"has_cutoff\": false,\n      \"cutoff_unix_nano\": 0,\n      \"removed\": false\n    }\n  },\n  \"enrollments\": {}\n}\n",
 			rep2.NamespaceID,
@@ -934,5 +946,431 @@ func TestEnrollmentCapacityPreservesCutoffHeadroomWithoutPruning(t *testing.T) {
 	}
 	if _, err := Verify(dir); err != nil {
 		t.Fatalf("Verify after cutoff/removal with preserved enrollment records failed: %v", err)
+	}
+}
+
+func TestEnrollmentEntryBytesAccuracy(t *testing.T) {
+	base := &Snapshot{
+		Version:              SnapshotVersion,
+		NamespaceID:          "ns_0123456789abcdef0123456789abcdef",
+		Revision:             2,
+		CompactedEnrollments: 0,
+		Slugs:                map[string]uint32{"app": 2},
+		Clients: map[string]ClientRecord{
+			"client-a": {IntroducedSlugs: 1, HasWatermark: true, WatermarkUnixNano: 1780315201000000000},
+		},
+		Enrollments: map[string]EnrollmentRecord{},
+	}
+	baseRaw, _, err := encodeSnapshot(base, DefaultMaxSnapshotBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withEnr := base.clone()
+	withEnr.Enrollments["app-00000000"] = EnrollmentRecord{
+		Client:             "client-a",
+		EnrolledAtUnixNano: 1780315201000000000,
+		NonceHex:           strings.Repeat("a", 32),
+		LeafSPKI:           "sha256:" + strings.Repeat("b", 64),
+		IssuerSPKI:         "sha256:" + strings.Repeat("c", 64),
+	}
+	withEnr.Enrollments["app-00000001"] = EnrollmentRecord{
+		Client:             "client-a",
+		EnrolledAtUnixNano: -123456789,
+		NonceHex:           strings.Repeat("d", 32),
+		LeafSPKI:           "sha256:" + strings.Repeat("e", 64),
+		IssuerSPKI:         "sha256:" + strings.Repeat("f", 64),
+	}
+	fullRaw, _, err := encodeSnapshot(withEnr, DefaultMaxSnapshotBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	est := len(baseRaw) + 3
+	for name, rec := range withEnr.Enrollments {
+		est += enrollmentEntryBytes(name, rec)
+	}
+	// Last entry omits trailing comma (1 byte), so est is exact + 1 byte.
+	if est != len(fullRaw)+1 {
+		t.Fatalf("enrollmentEntryBytes estimate = %d, actual+1 = %d", est, len(fullRaw)+1)
+	}
+}
+
+func TestEnrollmentFairShareAndCompactionWithoutNameReuse(t *testing.T) {
+	dir, rep := initTestDir(t)
+	// Tight snapshot budget shared by two active clients (4800 bytes -> 4200 enroll budget,
+	// ~1700 bytes per client after base header/clients/slugs -> ~4 enrollments per client).
+	s, err := Open(dir, rep.NamespaceID, WithMaxSnapshotBytes(4800))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CommitConfigState(map[string]ClientCutoffSpec{
+		"client-a": {},
+		"client-b": {},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	const maxAge = 30 * 24 * time.Hour
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time {
+		now = now.Add(time.Second)
+		return now
+	}
+	seenNames := make(map[string]struct{})
+	reserve := func(client, slug string) (Reservation, error) {
+		p := testReserveParams(client, slug)
+		p.MaxIdentityAge = maxAge
+		return s.Reserve(p, clock)
+	}
+
+	// Exhaustion scenario: client-a loops enrollments until hitting its fair share.
+	hitClientCap := false
+	clientACount := 0
+	var firstA string
+	for range 30 {
+		res, err := reserve("client-a", "shared")
+		if err != nil {
+			if errors.Is(err, ErrClientEnrollmentCap) {
+				hitClientCap = true
+				break
+			}
+			t.Fatalf("unexpected client-a Reserve error: %v", err)
+		}
+		if _, dup := seenNames[res.Name]; dup {
+			t.Fatalf("reused name %q", res.Name)
+		}
+		seenNames[res.Name] = struct{}{}
+		if clientACount == 0 {
+			firstA = res.Name
+		}
+		clientACount++
+	}
+	if !hitClientCap || clientACount == 0 {
+		t.Fatalf("expected ErrClientEnrollmentCap for client-a, hit=%v count=%d", hitClientCap, clientACount)
+	}
+	if s.IsFenced() {
+		t.Fatal("deterministic ErrClientEnrollmentCap must not fence the store")
+	}
+
+	// client-b must still be able to enroll its full fair share unimpeded!
+	clientBCount := 0
+	for range clientACount {
+		res, err := reserve("client-b", "shared")
+		if err != nil {
+			t.Fatalf("client-b Reserve #%d blocked by client-a exhaustion: %v", clientBCount, err)
+		}
+		if _, dup := seenNames[res.Name]; dup {
+			t.Fatalf("reused name %q", res.Name)
+		}
+		seenNames[res.Name] = struct{}{}
+		clientBCount++
+	}
+	if clientBCount != clientACount {
+		t.Fatalf("client-b allocated %d, want %d", clientBCount, clientACount)
+	}
+
+	// Advance past max_identity_age: client-a's next Reserve compacts expired records
+	// into CompactedEnrollments, reclaims capacity, and NEVER reuses an old name.
+	now = now.Add(maxAge + time.Minute)
+	afterExpiry, err := reserve("client-a", "shared")
+	if err != nil {
+		t.Fatalf("client-a Reserve after max_identity_age failed: %v", err)
+	}
+	if _, dup := seenNames[afterExpiry.Name]; dup {
+		t.Fatalf("reused historical name %q after compaction", afterExpiry.Name)
+	}
+	wantSeq := uint32(clientACount + clientBCount)
+	if afterExpiry.Seq != wantSeq {
+		t.Fatalf("post-compaction seq = %d, want %d", afterExpiry.Seq, wantSeq)
+	}
+	seenNames[afterExpiry.Name] = struct{}{}
+	if _, ok := s.LookupEnrollment(firstA); ok {
+		t.Fatalf("expired enrollment %q still present after compaction", firstA)
+	}
+	insp := s.Inspect()
+	if insp.EnrollmentCount != 1 || insp.CompactedEnrollments != uint64(clientACount+clientBCount) {
+		t.Fatalf("Inspect after age compaction = (active=%d, compacted=%d), want (1, %d)",
+			insp.EnrollmentCount, insp.CompactedEnrollments, clientACount+clientBCount)
+	}
+	if insp.SnapshotBytes <= 0 || insp.MaxSnapshotBytes != 4800 {
+		t.Fatalf("Inspect snapshot bytes = %d/%d", insp.SnapshotBytes, insp.MaxSnapshotBytes)
+	}
+
+	// Fill client-a again, then advance client-a's cutoff: the very next Reserve
+	// (1s later, well before max_identity_age) must compact pre-cutoff records
+	// immediately and still never reuse names.
+	for range 30 {
+		res, err := reserve("client-a", "shared")
+		if errors.Is(err, ErrClientEnrollmentCap) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("second fill Reserve: %v", err)
+		}
+		seenNames[res.Name] = struct{}{}
+	}
+	cutoffNs := now.UnixNano()
+	if err := s.CommitConfigState(map[string]ClientCutoffSpec{
+		"client-a": {HasCutoff: true, CutoffUnixNano: cutoffNs},
+		"client-b": {},
+	}); err != nil {
+		t.Fatalf("CommitConfigState cutoff: %v", err)
+	}
+	afterCutoff, err := reserve("client-a", "shared")
+	if err != nil {
+		t.Fatalf("client-a Reserve after cutoff compaction failed: %v", err)
+	}
+	if _, dup := seenNames[afterCutoff.Name]; dup {
+		t.Fatalf("reused historical name %q after cutoff compaction", afterCutoff.Name)
+	}
+	if _, ok := s.LookupEnrollment(afterExpiry.Name); ok {
+		t.Fatalf("pre-cutoff enrollment %q still present after cutoff compaction", afterExpiry.Name)
+	}
+
+	// Close, verify on disk, reopen, and ensure counters and non-reuse persist.
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ver, err := Verify(dir)
+	if err != nil {
+		t.Fatalf("Verify after compaction: %v", err)
+	}
+	if ver.EnrollmentCount != 1 || ver.CompactedEnrollments == 0 || ver.SnapshotBytes <= 0 {
+		t.Fatalf("unexpected Verify report after compaction: %+v", ver)
+	}
+	s2, err := Open(dir, rep.NamespaceID, WithMaxSnapshotBytes(4800))
+	if err != nil {
+		t.Fatalf("Open after compaction: %v", err)
+	}
+	defer s2.Close()
+	p := testReserveParams("client-a", "shared")
+	p.MaxIdentityAge = maxAge
+	afterRestart, err := s2.Reserve(p, clock)
+	if err != nil {
+		t.Fatalf("Reserve after restart: %v", err)
+	}
+	if afterRestart.Seq != afterCutoff.Seq+1 {
+		t.Fatalf("seq after restart = %d, want %d", afterRestart.Seq, afterCutoff.Seq+1)
+	}
+}
+
+func TestCompactionCrashRecoveryAndFencing(t *testing.T) {
+	stages := []string{"write", "syncFile", "rename", "syncDir", "removeFence"}
+	for _, stage := range stages {
+		t.Run(stage, func(t *testing.T) {
+			dir, rep := initTestDir(t)
+			// Tight size so the 3rd enrollment must compact the expired ones before persisting.
+			s, err := Open(dir, rep.NamespaceID, WithMaxSnapshotBytes(2400))
+			if err != nil {
+				t.Fatal(err)
+			}
+			const maxAge = 24 * time.Hour
+			now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+			clock := func() time.Time {
+				now = now.Add(time.Second)
+				return now
+			}
+			var allocated []string
+			for range 20 {
+				p := testReserveParams("client-a", "work")
+				p.MaxIdentityAge = maxAge
+				res, err := s.Reserve(p, clock)
+				if errors.Is(err, ErrSnapshotTooLarge) {
+					break
+				}
+				if err != nil {
+					t.Fatalf("seed Reserve: %v", err)
+				}
+				allocated = append(allocated, res.Name)
+			}
+			if len(allocated) == 0 {
+				t.Fatal("expected at least one seed allocation")
+			}
+
+			// Advance past maxAge so the next Reserve triggers compaction + write.
+			now = now.Add(maxAge + time.Hour)
+			injectedErr := fmt.Errorf("injected %s failure during compaction", stage)
+			switch stage {
+			case "write":
+				s.ops.writeAll = func(*os.File, []byte) error { return injectedErr }
+			case "syncFile":
+				s.ops.syncFile = func(*os.File) error { return injectedErr }
+			case "rename":
+				s.ops.rename = func(string, string) error { return injectedErr }
+			case "syncDir":
+				s.ops.syncDir = func(string) error { return injectedErr }
+			case "removeFence":
+				s.ops.removeFence = func(string) error { return injectedErr }
+			}
+
+			p := testReserveParams("client-a", "work")
+			p.MaxIdentityAge = maxAge
+			if _, err := s.Reserve(p, clock); !errors.Is(err, ErrFenced) {
+				t.Fatalf("compacting Reserve on %s failure = %v, want ErrFenced", stage, err)
+			}
+			if !s.IsFenced() {
+				t.Fatalf("store not fenced after %s failure", stage)
+			}
+			if _, ok := s.LookupEnrollment(allocated[0]); ok {
+				t.Fatal("LookupEnrollment returned claims while fenced")
+			}
+			_ = s.Close()
+
+			// Ordinary Open must refuse while fenced.
+			if _, err := Open(dir, rep.NamespaceID, WithMaxSnapshotBytes(2400)); !errors.Is(err, ErrFenced) {
+				t.Fatalf("Open after crash during compaction = %v, want ErrFenced", err)
+			}
+
+			// Verify validates canonical format & accounting invariant on disk.
+			ver, err := Verify(dir)
+			if err != nil {
+				t.Fatalf("Verify after crash during compaction: %v", err)
+			}
+			if !ver.Fenced {
+				t.Fatal("Verify did not report Fenced=true")
+			}
+
+			// Recover via checkpoint and verify subsequent allocation succeeds without reusing names.
+			sRec, err := OpenRecovered(dir, Checkpoint{
+				NamespaceID: ver.NamespaceID,
+				Revision:    ver.Revision,
+				HasRevision: true,
+				SHA256:      ver.SHA256,
+			}, WithMaxSnapshotBytes(2400))
+			if err != nil {
+				t.Fatalf("OpenRecovered after compaction crash: %v", err)
+			}
+			defer sRec.Close()
+
+			pAfter := testReserveParams("client-a", "work")
+			pAfter.MaxIdentityAge = maxAge
+			resAfter, err := sRec.Reserve(pAfter, clock)
+			if err != nil {
+				t.Fatalf("Reserve after recovery: %v", err)
+			}
+			for _, old := range allocated {
+				if resAfter.Name == old {
+					t.Fatalf("reused pre-crash name %q after recovery", old)
+				}
+			}
+		})
+	}
+}
+func parseFixtureCheckpoint(t *testing.T, path string) Checkpoint {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read checkpoint fixture %s: %v", path, err)
+	}
+	var cp Checkpoint
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		switch strings.TrimSpace(k) {
+		case "namespace_id":
+			cp.NamespaceID = v
+		case "revision":
+			var rev uint64
+			if _, err := fmt.Sscanf(v, "%d", &rev); err != nil {
+				t.Fatalf("parse revision %q: %v", v, err)
+			}
+			cp.Revision = rev
+			cp.HasRevision = true
+		case "sha256":
+			cp.SHA256 = v
+		}
+	}
+	if cp.NamespaceID == "" || !cp.HasRevision || cp.SHA256 == "" {
+		t.Fatalf("incomplete checkpoint fixture %s: %+v", path, cp)
+	}
+	return cp
+}
+
+func TestOpensAndVerifiesBase01ab1deFixtures(t *testing.T) {
+	fixtures := []struct {
+		name           string
+		snapFile       string
+		checkpointFile string
+		wantEnr        string
+	}{
+		{
+			name:           "rev0_init",
+			snapFile:       "testdata/base-01ab1de/init-snapshot.json",
+			checkpointFile: "testdata/base-01ab1de/init-checkpoint.txt",
+		},
+		{
+			name:           "rev2_active",
+			snapFile:       "testdata/base-01ab1de/active-snapshot.json",
+			checkpointFile: "testdata/base-01ab1de/active-checkpoint.txt",
+			wantEnr:        "workspace-00000000",
+		},
+	}
+
+	for _, fx := range fixtures {
+		t.Run(fx.name, func(t *testing.T) {
+			cp := parseFixtureCheckpoint(t, fx.checkpointFile)
+			rawSnap, err := os.ReadFile(fx.snapFile)
+			if err != nil {
+				t.Fatalf("read snapshot fixture: %v", err)
+			}
+			dir := filepath.Join(t.TempDir(), "ns")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, LockFilename), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, SnapshotFilename), rawSnap, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			// Verify and VerifyCheckpoint must accept the unmodified 01ab1de snapshot
+			// and match the exact checkpoint SHA-256 recorded by 01ab1de.
+			rep, err := VerifyCheckpoint(dir, cp)
+			if err != nil {
+				t.Fatalf("VerifyCheckpoint on base 01ab1de fixture: %v", err)
+			}
+			if rep.CompactedEnrollments != 0 {
+				t.Fatalf("CompactedEnrollments = %d, want 0", rep.CompactedEnrollments)
+			}
+
+			// Open must accept the unmodified 01ab1de snapshot cleanly.
+			s, err := Open(dir, cp.NamespaceID)
+			if err != nil {
+				t.Fatalf("Open on base 01ab1de fixture: %v", err)
+			}
+			if fx.wantEnr != "" {
+				if claims, ok := s.LookupEnrollment(fx.wantEnr); !ok || claims.Client != "client-a" {
+					t.Fatalf("LookupEnrollment(%q) = (%+v, %v)", fx.wantEnr, claims, ok)
+				}
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			// OpenRecovered with the 01ab1de checkpoint must also succeed if fenced.
+			if err := os.WriteFile(filepath.Join(dir, FencedFilename), []byte("dirty\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			sRec, err := OpenRecovered(dir, cp)
+			if err != nil {
+				t.Fatalf("OpenRecovered on base 01ab1de fixture: %v", err)
+			}
+			defer sRec.Close()
+
+			// Subsequent Reserve on the upgraded store continues monotonically without reuse.
+			nextTime := time.Date(2026, 6, 2, 12, 0, 0, 0, time.UTC)
+			p := testReserveParams("client-a", "workspace")
+			p.MaxIdentityAge = 30 * 24 * time.Hour
+			res, err := sRec.Reserve(p, func() time.Time { return nextTime })
+			if err != nil {
+				t.Fatalf("Reserve after opening 01ab1de fixture: %v", err)
+			}
+			if fx.wantEnr != "" && res.Name != "workspace-00000001" {
+				t.Fatalf("post-upgrade Reserve name = %q, want workspace-00000001", res.Name)
+			}
+		})
 	}
 }

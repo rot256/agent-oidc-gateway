@@ -1,0 +1,4 @@
+namespace_id: ns_3dd228dc9fae41bac4dad6deeaab5655
+revision: 0
+sha256: sha256:b0c0469e6e428cf31c577edb9b5039e4d3dd9aceb38d1b5bc00c0f6d4cfd2686
+fenced: false
