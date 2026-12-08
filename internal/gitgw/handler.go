@@ -1307,33 +1307,46 @@ func addSaturatingInt64(a, b int64) int64 {
 }
 
 // copyLimitedReceivePackInput streams git-receive-pack client input from src to
-// dst while enforcing limits.maxPackBytes directly on the pack stream following
-// the pkt-line command (and optional push-options) framing, plus an outer total
-// bound of maxHeaderBytes + maxPackBytes. It returns true when the incoming
-// pack or total input exceeds the configured limit.
+// dst while enforcing limits.maxHeaderBytes on the pkt-line command section and
+// limits.maxPackBytes on the pack stream following it. Because the mirror runs
+// with receive.advertisePushOptions=false, git-receive-pack reads the pack
+// immediately after the first flush (0000), delim (0001), or response-end
+// (0002) packet, so no push-options section is parsed. Malformed pkt-line
+// framing falls back to streaming the remaining input under the combined
+// maxHeaderBytes + maxPackBytes bound so git can report its protocol error
+// within the outer ceiling. It returns true when any phase exceeds its limit.
 func copyLimitedReceivePackInput(dst io.Writer, src io.Reader, limits pushInputLimits) (budgetExceeded bool) {
 	totalLimit := addSaturatingInt64(limits.maxHeaderBytes, limits.maxPackBytes)
 	br := bufio.NewReader(src)
-	var (
-		totalBytes      int64
-		firstCommand    = true
-		wantPushOptions = false
-		inPushOptions   = false
-	)
+	buf := make([]byte, 32<<10)
+	var headerBytes int64
 
-	copyRawRemaining := func() bool {
-		rem := totalLimit - totalBytes
-		if rem < 0 {
+	copyBounded := func(limit int64) bool {
+		if limit < 0 {
 			return true
 		}
-		n, _ := io.Copy(dst, io.LimitReader(br, rem+1))
-		return n > rem
+		var copied int64
+		for {
+			n, err := br.Read(buf)
+			if n > 0 {
+				if int64(n) > limit-copied {
+					return true
+				}
+				copied += int64(n)
+				if _, werr := dst.Write(buf[:n]); werr != nil {
+					return false
+				}
+			}
+			if err != nil {
+				return false
+			}
+		}
 	}
 
 	var lenBuf [4]byte
 	for {
 		n, err := io.ReadFull(br, lenBuf[:])
-		if n > 0 && int64(n) > totalLimit-totalBytes {
+		if n > 0 && int64(n) > limits.maxHeaderBytes-headerBytes {
 			return true
 		}
 		if err != nil {
@@ -1344,71 +1357,50 @@ func copyLimitedReceivePackInput(dst io.Writer, src io.Reader, limits pushInputL
 		}
 
 		pktLen, ok := parsePktLineLen(lenBuf[:])
-		if !ok || (pktLen > 0 && pktLen < 4) || pktLen > maxPktLineLen {
+		if !ok || pktLen == 3 || pktLen > maxPktLineLen {
 			if _, werr := dst.Write(lenBuf[:]); werr != nil {
 				return false
 			}
-			totalBytes += 4
-			return copyRawRemaining()
+			headerBytes += 4
+			return copyBounded(totalLimit - headerBytes)
+		}
+
+		if pktLen >= 4 && int64(pktLen) > limits.maxHeaderBytes-headerBytes {
+			return true
 		}
 
 		if _, werr := dst.Write(lenBuf[:]); werr != nil {
 			return false
 		}
-		totalBytes += 4
+		headerBytes += 4
 
-		if pktLen == 0 {
-			if !inPushOptions && wantPushOptions {
-				inPushOptions = true
-				continue
-			}
+		// git-receive-pack treats flush (0000), delim (0001), and response-end
+		// (0002) packets identically as end-of-commands.
+		if pktLen <= 2 {
 			break
 		}
 
-		payloadLen := pktLen - 4
-		if int64(payloadLen) > totalLimit-totalBytes {
-			return true
-		}
-		payload := make([]byte, payloadLen)
-		pn, perr := io.ReadFull(br, payload)
-		if pn > 0 {
-			if _, werr := dst.Write(payload[:pn]); werr != nil {
-				return false
+		rem := int64(pktLen - 4)
+		for rem > 0 {
+			chunk := buf
+			if rem < int64(len(chunk)) {
+				chunk = buf[:rem]
 			}
-			totalBytes += int64(pn)
-		}
-		if perr != nil {
-			return false
-		}
-		if !inPushOptions && firstCommand {
-			firstCommand = false
-			if _, capsRaw, hasNUL := bytes.Cut(payload, []byte{0}); hasNUL {
-				if slices.Contains(strings.Fields(string(capsRaw)), "push-options") {
-					wantPushOptions = true
+			pn, perr := br.Read(chunk)
+			if pn > 0 {
+				if _, werr := dst.Write(chunk[:pn]); werr != nil {
+					return false
 				}
+				headerBytes += int64(pn)
+				rem -= int64(pn)
+			}
+			if perr != nil {
+				return false
 			}
 		}
 	}
 
-	var (
-		packBytes int64
-		buf       = make([]byte, 32<<10)
-	)
-	for {
-		n, err := br.Read(buf)
-		if n > 0 {
-			if int64(n) > limits.maxPackBytes-packBytes {
-				return true
-			}
-			packBytes += int64(n)
-			if _, werr := dst.Write(buf[:n]); werr != nil {
-				return false
-			}
-		}
-		if err != nil {
-			return false
-		}
-	}
+	return copyBounded(limits.maxPackBytes)
 }
 
 func (h *Handler) runGitOverChannel(

@@ -2,6 +2,7 @@ package gitgw
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
@@ -23,6 +24,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"github.com/rot256/agent-oidc-gateway/internal/gitgw/gitpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
@@ -875,6 +877,60 @@ func commitBlobInRepo(t *testing.T, bareRepo, parentOID string, data []byte, msg
 	return strings.TrimSpace(concGitMust(t, bareRepo, "commit-tree", treeOID, "-p", parentOID, "-m", msg))
 }
 
+func runChunkedRawReceivePack(t *testing.T, h *Handler, sessionID string, stdinPayload []byte) (stdout, stderr []byte) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	server, client := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.HandleExec(ctx, sshgw.GitExecRequest{
+			SessionID: sessionID,
+			Command:   "git-receive-pack '" + concOwner + "/" + concRepo + ".git'",
+			Channel:   &frameChannel{conn: server},
+		})
+	}()
+
+	var outBuf, errBuf bytes.Buffer
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		for {
+			typ, payload, err := readFrame(client)
+			if err != nil {
+				return
+			}
+			switch typ {
+			case frameStdout:
+				outBuf.Write(payload)
+			case frameStderr:
+				errBuf.Write(payload)
+			}
+		}
+	}()
+
+	writeDone := make(chan struct{})
+	go func() {
+		defer close(writeDone)
+		const chunkSize = 32 << 10
+		for off := 0; off < len(stdinPayload); off += chunkSize {
+			end := min(off+chunkSize, len(stdinPayload))
+			if err := writeFrame(client, frameStdin, stdinPayload[off:end]); err != nil {
+				return
+			}
+		}
+		_ = writeFrame(client, frameStdinEOF, nil)
+	}()
+
+	<-done
+	_ = client.Close()
+	<-writeDone
+	<-readDone
+	return outBuf.Bytes(), errBuf.Bytes()
+}
+
 func TestMirrorDiskAndPackBudgetsEnforced(t *testing.T) {
 	t.Run("startup_cleans_orphaned_init_dirs", func(t *testing.T) {
 		dataDir := t.TempDir()
@@ -929,7 +985,7 @@ func TestMirrorDiskAndPackBudgetsEnforced(t *testing.T) {
 		if err == nil {
 			t.Fatalf("oversized push unexpectedly succeeded:\n%s", out)
 		}
-		if !strings.Contains(out, "git mirror disk budget") && !strings.Contains(out, "pack exceeds maximum allowed size") {
+		if !strings.Contains(out, "git mirror disk budget") {
 			t.Fatalf("missing clear budget error in push output:\n%s", out)
 		}
 		if refsOf(t, e.upRepo)[branch] != "" {
@@ -946,6 +1002,57 @@ func TestMirrorDiskAndPackBudgetsEnforced(t *testing.T) {
 		smallCommit := e.commit(e.mainOID, "fits within pack budget")
 		if out, err := e.push("alice", smallCommit, concRef("alice", "small-ok")); err != nil {
 			t.Fatalf("small push after rejected oversized push failed: %v\n%s", err, out)
+		}
+
+		// Crafted receive-pack framing (0001 delim, 0002 response-end, or
+		// unadvertised push-options capability) with an oversized pack between
+		// MaxPackSize (64 KiB) and maxPreReceiveBytes (1 MiB) must still hit
+		// mirror_budget_exceeded rather than falling back to receive_pack_rejected.
+		objs := concGitMust(t, e.local, "rev-list", "--objects", bigCommit, "^"+e.mainOID)
+		packCmd := exec.CommandContext(t.Context(), "git", "-C", e.local, "pack-objects", "--quiet", "--stdout")
+		packCmd.Stdin = strings.NewReader(objs)
+		bigPack, err := packCmd.Output()
+		if err != nil {
+			t.Fatalf("pack-objects: %v", err)
+		}
+		if len(bigPack) <= 64<<10 || len(bigPack) >= maxPreReceiveBytes {
+			t.Fatalf("test pack size %d not in (64KiB, 1MiB)", len(bigPack))
+		}
+		zeroOID := strings.Repeat("0", 40)
+		for _, tc := range []struct {
+			name   string
+			header string
+		}{
+			{
+				name:   "delim_0001",
+				header: pktLine(zeroOID+" "+bigCommit+" "+concRef("alice", "crafted-0001")+"\x00report-status\n") + "0001",
+			},
+			{
+				name:   "response_end_0002",
+				header: pktLine(zeroOID+" "+bigCommit+" "+concRef("alice", "crafted-0002")+"\x00report-status\n") + "0002",
+			},
+			{
+				name:   "unadvertised_push_options",
+				header: pktLine(zeroOID+" "+bigCommit+" "+concRef("alice", "crafted-pushopts")+"\x00report-status push-options\n") + "0000",
+			},
+		} {
+			t.Run("crafted_"+tc.name, func(t *testing.T) {
+				logMu.Lock()
+				logBuf.Reset()
+				logMu.Unlock()
+
+				payload := append([]byte(tc.header), bigPack...)
+				_, stderrOut := runChunkedRawReceivePack(t, e.h, "alice", payload)
+				if !strings.Contains(string(stderrOut), "git mirror disk budget") {
+					t.Fatalf("crafted %s missing gateway budget stderr, got:\n%s", tc.name, string(stderrOut))
+				}
+				logMu.Lock()
+				entry := logBuf.String()
+				logMu.Unlock()
+				if !strings.Contains(entry, `"reason":"mirror_budget_exceeded"`) {
+					t.Fatalf("crafted %s expected mirror_budget_exceeded audit reason, got:\n%s", tc.name, entry)
+				}
+			})
 		}
 	})
 
