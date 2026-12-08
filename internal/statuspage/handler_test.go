@@ -264,9 +264,10 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 	defer svc.Close()
 
 	identity := newUIIdentity(t, svc)
+	ownBranch := identity.BranchPrefix().String() + "work"
 	res, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{Identity: identity,
 		Pairs: []credservice.PairInput{
-			{Permission: "github:write", Target: "acme/infra@agent/abc/work"},
+			{Permission: "github:write", Target: "acme/infra@" + ownBranch},
 			{Permission: "github:read", Target: "acme/private-notes"},
 			{Permission: "token:use", Target: "https://api.openai.com"},
 		},
@@ -352,7 +353,7 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 	if strings.Contains(apHTML, "style=") || strings.Contains(apHTML, "<script") {
 		t.Errorf("approve page must not contain inline styles or scripts")
 	}
-	for _, want := range []string{"<h1>Approve access</h1>", "acme/infra", "agent/abc/work", "Repository ID", "api.openai.com", ">Approve 3 permissions</button>", ">Decline</button>"} {
+	for _, want := range []string{"<h1>Approve access</h1>", "acme/infra", ownBranch, "Repository ID", "api.openai.com", ">Approve 3 permissions</button>", ">Decline</button>"} {
 		if !strings.Contains(apHTML, want) {
 			t.Errorf("approve page missing %q", want)
 		}

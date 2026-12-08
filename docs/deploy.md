@@ -139,7 +139,7 @@ access:
   github-push-protected: ["user:alice"]
 ```
 
-Repo names fold case (`acme/widgets`), while branch names match byte-exactly (case-sensitive) unless a `*` wildcard appears after `@` (`acme/widgets@*` matches any branch on `acme/widgets`, and `acme/*@main` matches `main` on any `acme` repository). Agents must request the exact branch (`gw request github:write=OWNER/REPO@BRANCH`); the approval page marks requests outside the agent prefix as Dangerous (and notes when the branch is the repository's default branch), and non-fast-forward updates, deletions, tags, and protected-path edits remain rejected.
+Repo names fold case (`acme/widgets`), while branch names match byte-exactly (case-sensitive) unless a `*` wildcard appears after `@` (`acme/widgets@*` matches non-agent branches and the requesting agent's own prefix on `acme/widgets`, and `acme/*@main` matches `main` on any `acme` repository). Branches under `agent/` outside the requesting agent's own `agent/<name>/` prefix are always rejected for `github:write`. Agents must request the exact branch (`gw request github:write=OWNER/REPO@BRANCH`); the approval page marks requests outside the agent prefix as Dangerous (and notes when the branch is the repository's default branch), and non-fast-forward updates, deletions, tags, and protected-path edits remain rejected.
 
 Keep the standalone `# gateway-bootstrap` comment immediately above each top-level bootstrap section (`instance`, `listen`, `status_page`, `idp`, `unlock`, and `age_identity`). The example SOPS rule leaves those fields readable while locked and encrypts the other settings.
 

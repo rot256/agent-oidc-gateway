@@ -1178,6 +1178,12 @@ func (h *Handler) validateAndPushUpstreamLocked(
 				Message: "gateway: " + err.Error(),
 			}
 		}
+		if branchPrefix.IsForeignAgentBranch(branch) {
+			return updates, "rejected", "disallowed_ref", false, hookResponse{
+				Allow:   false,
+				Message: fmt.Sprintf("gateway: ref %q is outside allowed prefix %q", u.Ref, branchPrefix.RefsPrefix()),
+			}
+		}
 		branches[i] = branch
 	}
 

@@ -266,16 +266,16 @@ func TestACLIsAutoApprovedPair_BranchAndTokenUse(t *testing.T) {
 			deny:  []string{"acme/app", "acme/app@MAIN", "acme/app@evil@main", "acme/app@release/prod@main"},
 		},
 		{
-			rule:  "github:write acme/app@agent/*",
+			rule:  "github:write acme/app@release/*",
 			perm:  "github:write",
-			allow: []string{"acme/app@agent/work", "ACME/App@agent/123/fix", "acme/app@agent/x@y"},
-			deny:  []string{"acme/app", "acme/app@Agent/work", "acme/app@main", "acme/other@agent/work"},
+			allow: []string{"acme/app@release/v1", "ACME/App@release/123/fix", "acme/app@release/x@y"},
+			deny:  []string{"acme/app", "acme/app@Release/v1", "acme/app@main", "acme/other@release/v1"},
 		},
 		{
 			rule:  "github:write acme/app@*",
 			perm:  "github:write",
 			allow: []string{"acme/app@main", "acme/app@Release/v1", "acme/app@evil@main"},
-			deny:  []string{"acme/app", "acme/app#42", "acme/other@main"},
+			deny:  []string{"acme/app", "acme/app#42", "acme/other@main", "acme/app@agent/other-00000001/work", "acme/app@agent"},
 		},
 		{
 			rule:  "token:use https://api.example.com",
@@ -409,21 +409,23 @@ var matchesPairTable = []matchesPairCase{
 	{"owner/repo@branch rejects branch with #", "github:write acme/app@main", ghBranchPair("github:write", "acme", "app", "main#1"), false},
 	{"owner/repo@branch rejects branch with *", "github:write acme/app@main", ghBranchPair("github:write", "acme", "app", "ma*n"), false},
 	{"owner/repo@branch exact with @ in branch", "github:write acme/app@a@b", ghBranchPair("github:write", "acme", "app", "a@b"), true},
-	{"owner/repo@branch exact with / in branch", "github:write acme/app@agent/work", ghBranchPair("github:write", "acme", "app", "agent/work"), true},
-	{"owner/repo@branch rejects near-miss prefix", "github:write acme/app@agent/work", ghBranchPair("github:write", "acme", "app", "agentx/work"), false},
+	{"owner/repo@branch exact with / in branch", "github:write acme/app@release/work", ghBranchPair("github:write", "acme", "app", "release/work"), true},
+	{"owner/repo@branch rejects near-miss prefix", "github:write acme/app@release/work", ghBranchPair("github:write", "acme", "app", "releasex/work"), false},
 
 	// --- github: owner/repo@prefix/* ---
-	{"owner/repo@prefix/* matches nested", "github:write acme/app@agent/*", ghBranchPair("github:write", "acme", "app", "agent/123/fix"), true},
-	{"owner/repo@prefix/* matches branch with @,#,*", "github:write acme/app@agent/*", ghBranchPair("github:write", "ACME", "APP", "agent/x@y#1*2"), true},
-	{"owner/repo@prefix/* rejects case mismatch", "github:write acme/app@agent/*", ghBranchPair("github:write", "acme", "app", "Agent/work"), false},
-	{"owner/repo@prefix/* rejects near-miss prefix", "github:write acme/app@agent/*", ghBranchPair("github:write", "acme", "app", "agentx/work"), false},
-	{"owner/repo@prefix/* rejects bare prefix without slash", "github:write acme/app@agent/*", ghBranchPair("github:write", "acme", "app", "agent"), false},
-	{"owner/repo@prefix/* rejects repo-wide", "github:write acme/app@agent/*", ghRepoPair("github:write", "acme", "app"), false},
-	{"owner/repo@prefix/* rejects PR", "github:write acme/app@agent/*", ghPRPair("github:write", "acme", "app", 7), false},
+	{"owner/repo@prefix/* matches nested", "github:write acme/app@release/*", ghBranchPair("github:write", "acme", "app", "release/123/fix"), true},
+	{"owner/repo@prefix/* matches branch with @,#,*", "github:write acme/app@release/*", ghBranchPair("github:write", "ACME", "APP", "release/x@y#1*2"), true},
+	{"owner/repo@prefix/* rejects case mismatch", "github:write acme/app@release/*", ghBranchPair("github:write", "acme", "app", "Release/work"), false},
+	{"owner/repo@prefix/* rejects near-miss prefix", "github:write acme/app@release/*", ghBranchPair("github:write", "acme", "app", "releasex/work"), false},
+	{"owner/repo@prefix/* rejects bare prefix without slash", "github:write acme/app@release/*", ghBranchPair("github:write", "acme", "app", "release"), false},
+	{"owner/repo@prefix/* rejects repo-wide", "github:write acme/app@release/*", ghRepoPair("github:write", "acme", "app"), false},
+	{"owner/repo@prefix/* rejects PR", "github:write acme/app@release/*", ghPRPair("github:write", "acme", "app", 7), false},
 
 	// --- github: owner/repo@* ---
 	{"owner/repo@* matches any branch", "github:write acme/app@*", ghBranchPair("github:write", "acme", "app", "Release/v1"), true},
 	{"owner/repo@* matches branch with @,#,/,*", "github:write acme/app@*", ghBranchPair("github:write", "acme", "app", "x@y#1/z*"), true},
+	{"owner/repo@* rejects foreign agent branch without prefix", "github:write acme/app@*", ghBranchPair("github:write", "acme", "app", "agent/other/work"), false},
+	{"owner/repo@* rejects bare agent branch without prefix", "github:write acme/app@*", ghBranchPair("github:write", "acme", "app", "agent"), false},
 	{"owner/repo@* rejects repo-wide", "github:write acme/app@*", ghRepoPair("github:write", "acme", "app"), false},
 	{"owner/repo@* rejects PR", "github:write acme/app@*", ghPRPair("github:write", "acme", "app", 42), false},
 	{"owner/repo@* rejects other repo", "github:write acme/app@*", ghBranchPair("github:write", "acme", "other", "main"), false},
@@ -789,5 +791,33 @@ func TestACLGitHubWriteNonAgentBranches(t *testing.T) {
 	}
 	if !cfgExplicit.CanApprove("carol", nil, ApprovalPair{Pair: mustPair("github:write", "acme/other@main"), BranchPrefix: ownPrefix}) {
 		t.Error("carol should approve acme/other@main via @* rule")
+	}
+
+	// Even explicit @* or @agent/* rules with access: none must NEVER cover
+	// branches under agent/ outside the requesting agent's own prefix.
+	cfgAgentGlob := &Config{
+		CredentialGroups: map[string][]string{
+			"agent-glob": {"github:write acme/*@agent/*", "github:write acme/*@*"},
+		},
+		Access: map[string]*AccessEntry{
+			"agent-glob": {None: true},
+		},
+	}
+	if err := cfgAgentGlob.validateACL(); err != nil {
+		t.Fatal(err)
+	}
+	if !cfgAgentGlob.IsAutoApproved(ApprovalPair{Pair: mustPair("github:write", "acme/app@"+ownBranch), BranchPrefix: ownPrefix}) {
+		t.Error("own prefix branch should match explicit branch glob")
+	}
+	for _, bad := range []string{
+		otherAgentBranch,
+		"agent/work",
+		"agent",
+		strings.TrimSuffix(ownPrefix.String(), "/"),
+	} {
+		ap := ApprovalPair{Pair: mustPair("github:write", "acme/app@"+bad), BranchPrefix: ownPrefix}
+		if cfgAgentGlob.IsAutoApproved(ap) || cfgAgentGlob.CanApprove("alice", nil, ap) || cfgAgentGlob.HasApprover([]ApprovalPair{ap}) {
+			t.Errorf("agent/* / @* rule must NEVER allow foreign agent branch %q", bad)
+		}
 	}
 }

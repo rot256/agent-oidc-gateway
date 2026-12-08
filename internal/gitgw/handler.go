@@ -723,7 +723,7 @@ func (h *Handler) existingGrantedBranchRefsLocked(
 	}
 	var refs []string
 	for _, branch := range branches {
-		if prefix.OwnsBranch(branch) {
+		if prefix.OwnsBranch(branch) || prefix.IsForeignAgentBranch(branch) {
 			continue
 		}
 		ref := "refs/heads/" + branch

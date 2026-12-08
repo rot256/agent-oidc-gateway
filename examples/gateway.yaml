@@ -119,20 +119,20 @@ credential_groups:
   # Blanket repo-wide read access. SSH fetch serves the whole mirror.
   github-read-all:
     - "github:read *"
-  # SSH pushes can use branch-scoped writes. Request the exact branch target,
-  # such as "github:write acme/widgets@agent/<name>/work". A repo-wide rule
-  # like "github:write acme/*" covers only the requesting agent's own
-  # agent/<name>/ prefix and never authorizes branches outside it.
+  # A repo-wide rule like "github:write acme/*" covers only the repo target and
+  # branches inside the requesting agent's own agent/<name>/ prefix; it never
+  # authorizes other agents' prefixes or branches outside agent/<name>/.
   github-agent:
-    - "github:write acme/*@agent/*"
+    - "github:write acme/*"
     - "github:pr acme/*"
     - "github:comment acme/*"
     - "github:issue acme/*"
     - "github:ci-rerun acme/*"
     - "sign:commit"
-  # Optional separate group for pushing to branches outside agent/<name>/.
+  # Optional separate group for pushing to non-agent branches.
   # Branch patterns after "@" are case-sensitive (exact name or "*" wildcard).
-  # Agents must still request the exact branch (github:write=OWNER/REPO@BRANCH).
+  # Agents must still request the exact branch (github:write=OWNER/REPO@BRANCH),
+  # and branches under agent/ outside an agent's own prefix are always refused.
   # github-branches:
   #   - "github:write acme/widgets@main"
   #   - "github:write acme/*@release/*"

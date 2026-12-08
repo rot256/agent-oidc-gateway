@@ -18,8 +18,9 @@ gw request token:raw=deploy-key --max-redemptions 2 --wait
 ```
 
 A repo-wide `github:write=OWNER/REPO` grant covers only branches inside your
-`branch_prefix` (`agent/<name>/`). Pushing to any branch outside your prefix
-requires an exact `github:write=OWNER/REPO@BRANCH` grant.
+`branch_prefix` (`agent/<name>/`). Pushing to a non-agent branch requires an
+exact `github:write=OWNER/REPO@BRANCH` grant; branches under `agent/` outside
+your `branch_prefix` cannot be requested or pushed.
 
 Check live grants and pending or recent requests with `gw status`, and release
 grants or cancel pending requests with `gw release`:

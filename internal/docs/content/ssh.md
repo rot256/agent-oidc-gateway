@@ -17,9 +17,9 @@ gw git -C REPO push -u origin HEAD
 - `gw git` adds transient gateway routing for GitHub URLs in the child process
   environment and never writes routing config or credentials into a repository.
   A repo-wide `github:write=OWNER/REPO` grant allows pushes only within your
-  `branch_prefix` (`agent/<name>/`). Pushing to any branch outside your
-  `branch_prefix` requires an exact branch grant
-  (`gw request github:write=OWNER/REPO@BRANCH`). Every push rejects branch
+  `branch_prefix` (`agent/<name>/`). Pushing to a non-agent branch requires an
+  exact branch grant (`gw request github:write=OWNER/REPO@BRANCH`); branches
+  under `agent/` outside your `branch_prefix` are always refused. Every push rejects branch
   deletions, tags, non-`refs/heads/` refs, protected paths, and new branches
   that do not descend from the default branch; non-fast-forward pushes outside
   your `branch_prefix` are always rejected.

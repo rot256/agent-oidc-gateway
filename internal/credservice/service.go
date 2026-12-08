@@ -1127,10 +1127,14 @@ func wideIndexKeyForSession(branchPrefix agentpki.BranchPrefix, p grants.Pair) (
 }
 
 func pairCoversForSession(branchPrefix agentpki.BranchPrefix, held, req grants.Pair) bool {
-	if req.Permission == "github:write" && req.Target.Kind == grants.TargetRepoBranch &&
-		held.Permission == "github:write" && held.Target.Kind == grants.TargetRepo &&
-		!branchPrefix.OwnsBranch(req.Target.Branch) {
-		return false
+	if req.Permission == "github:write" && req.Target.Kind == grants.TargetRepoBranch {
+		if branchPrefix.IsForeignAgentBranch(req.Target.Branch) {
+			return false
+		}
+		if held.Permission == "github:write" && held.Target.Kind == grants.TargetRepo &&
+			!branchPrefix.OwnsBranch(req.Target.Branch) {
+			return false
+		}
 	}
 	return grants.Covers(held, req)
 }
@@ -1277,6 +1281,10 @@ func (c *memoryCore) usePairLocked(s *sessionState, pair grants.Pair, now time.T
 }
 
 func (c *memoryCore) findLiveGrantForPairLocked(s *sessionState, pair grants.Pair, now time.Time, repoID int64) *grantState {
+	if pair.Permission == "github:write" && pair.Target.Kind == grants.TargetRepoBranch &&
+		s.principal.BranchPrefix().IsForeignAgentBranch(pair.Target.Branch) {
+		return nil
+	}
 	longest := func(candidates []*grantState) *grantState {
 		var best *grantState
 		for _, g := range candidates {

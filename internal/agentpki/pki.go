@@ -113,6 +113,18 @@ func (p BranchPrefix) OwnsBranch(branch string) bool {
 	return ok
 }
 
+// IsAgentBranch reports whether branch falls inside the reserved "agent/"
+// branch namespace ("agent" or "agent/...").
+func IsAgentBranch(branch string) bool {
+	return branch == "agent" || strings.HasPrefix(branch, "agent/")
+}
+
+// IsForeignAgentBranch reports whether branch falls inside the reserved
+// "agent/" branch namespace without being owned by this prefix.
+func (p BranchPrefix) IsForeignAgentBranch(branch string) bool {
+	return IsAgentBranch(branch) && !p.OwnsBranch(branch)
+}
+
 // SealedPrincipal is the immutable authenticated identity derived strictly from
 // a verified client certificate chain and matching durable enrollment record.
 // Its fields are unexported so authority cannot be forged from headers, IDs, or

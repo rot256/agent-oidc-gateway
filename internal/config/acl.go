@@ -268,6 +268,7 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 }
 
 // MatchesApprovalPair reports whether terms fall inside this credential group rule (§5.7).
+// A github:write rule never covers branches under agent/ outside terms.BranchPrefix.
 // A repo-wide github:write rule (without an explicit @branch pattern) covers
 // repo-wide targets and branches inside terms.BranchPrefix, never branches
 // outside the requesting agent's prefix.
@@ -282,9 +283,13 @@ func (r CredentialRule) MatchesApprovalPair(terms ApprovalPair) bool {
 		return pair.Permission == sshpolicy.PermSignCommit
 
 	case strings.HasPrefix(r.Permission, githubpolicy.PermissionPrefix):
-		if pair.Permission == "github:write" && pair.Target.Kind == grants.TargetRepoBranch &&
-			!r.RepoRule.HasBranch && !terms.BranchPrefix.OwnsBranch(pair.Target.Branch) {
-			return false
+		if pair.Permission == "github:write" && pair.Target.Kind == grants.TargetRepoBranch {
+			if terms.BranchPrefix.IsForeignAgentBranch(pair.Target.Branch) {
+				return false
+			}
+			if !r.RepoRule.HasBranch && !terms.BranchPrefix.OwnsBranch(pair.Target.Branch) {
+				return false
+			}
 		}
 		return r.RepoRule.MatchesRepo(r.Permission, r.Target, pair)
 

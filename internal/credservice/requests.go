@@ -227,6 +227,11 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 			continue
 		}
 		item := requestPair{pairWithSpec: pairWithSpec{pair: pair, branchPrefix: req.Identity.principal().BranchPrefix()}, index: i}
+		if pair.Permission == "github:write" && pair.Target.Kind == grants.TargetRepoBranch &&
+			item.branchPrefix.IsForeignAgentBranch(pair.Target.Branch) {
+			bad.add(i, pair.Permission, "permission_denied", "Cannot request github:write for another agent's branch prefix.", "Use a branch under your own branch_prefix or a non-agent branch.")
+			continue
+		}
 		budget := input.MaxRedemptions
 		if budget == nil {
 			budget = req.MaxRedemptions

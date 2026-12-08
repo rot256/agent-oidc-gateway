@@ -1655,21 +1655,19 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 		t.Fatalf("upstream %s = %q, want %q", ownBranch, got, featOID)
 	}
 
-	// Push outside agent/<name>/ with only a repo-wide grant MUST be refused
+	// Push to a non-agent branch with only a repo-wide grant MUST be refused
 	// with a hint to request the exact branch grant.
-	for _, disallowed := range []string{
-		"refs/heads/main",
-		"refs/heads/agent/other-00000000/feature",
-	} {
-		code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:"+disallowed)
-		if code == 0 {
-			t.Fatalf("disallowed push to %s unexpectedly succeeded", disallowed)
-		}
-		branch := strings.TrimPrefix(disallowed, "refs/heads/")
-		wantHint := "gw request github:write=octo/widgets@" + branch
-		if !strings.Contains(string(errOut), wantHint) {
-			t.Fatalf("refused push to %s missing exact-branch request hint %q:\n%s", disallowed, wantHint, errOut)
-		}
+	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/heads/main"); code == 0 {
+		t.Fatalf("disallowed push to refs/heads/main unexpectedly succeeded")
+	} else if wantHint := "gw request github:write=octo/widgets@main"; !strings.Contains(string(errOut), wantHint) {
+		t.Fatalf("refused push to refs/heads/main missing exact-branch request hint %q:\n%s", wantHint, errOut)
+	}
+
+	// Push to another agent's prefix MUST be refused without suggesting a grant request.
+	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/heads/agent/other-00000000/feature"); code == 0 {
+		t.Fatalf("disallowed push to foreign agent prefix unexpectedly succeeded")
+	} else if strings.Contains(string(errOut), "gw request github:write=octo/widgets@agent/other-00000000/feature") {
+		t.Fatalf("refused push to foreign agent prefix should not suggest requesting it:\n%s", errOut)
 	}
 
 	// Existing repo with explicit HTTPS pushurl works under `gw git` without writing config.

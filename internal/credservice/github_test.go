@@ -303,3 +303,104 @@ func TestApprovePageViewNonAgentBranchAndDefaultBranch(t *testing.T) {
 		t.Fatalf("ApproveRequest with refreshed terms: %v", err)
 	}
 }
+
+func TestForeignAgentPrefixWriteRejectedAndDenied(t *testing.T) {
+	cfg := testConfig()
+	cfg.CredentialGroups["auto-any-branch"] = []string{"github:write acme/*@*", "github:write acme/*@agent/*"}
+	cfg.Access["auto-any-branch"] = &config.AccessEntry{None: true}
+
+	mgr, err := newTestManager(t, cfg, nil, WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	ctx := t.Context()
+	identity := newTestIdentity(t, mgr)
+	ownPrefix := identity.BranchPrefix()
+	ownBranch := ownPrefix.String() + "work"
+	otherAgentBranch := "agent/other-00000002/work"
+
+	// 1. Request validation rejects every branch under agent/ outside ownPrefix,
+	//    even when @* and @agent/* are configured with access: none.
+	for _, badBranch := range []string{
+		otherAgentBranch,
+		"agent/work",
+		"agent",
+		strings.TrimSuffix(ownPrefix.String(), "/"),
+	} {
+		req, err := mgr.RequestAccess(ctx, RequestAccessInput{
+			Identity: identity,
+			Pairs:    []PairInput{{Permission: "github:write", Target: "acme/widgets@" + badBranch}},
+		})
+		var bad *batchError
+		if req != nil || !errors.As(err, &bad) || len(bad.issues) != 1 || bad.issues[0].Code != "permission_denied" {
+			t.Fatalf("RequestAccess(%q) = (%+v, %v), want permission_denied batchError", badBranch, req, err)
+		}
+	}
+
+	// Own-prefix branch and non-agent branch still succeed under the rule.
+	okReq, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Identity: identity,
+		Pairs: []PairInput{
+			{Permission: "github:write", Target: "acme/widgets@" + ownBranch},
+			{Permission: "github:write", Target: "acme/widgets@release/v1"},
+		},
+	})
+	if err != nil || !okReq.GrantedImmediately {
+		t.Fatalf("own + non-agent branch request: %+v, %v", okReq, err)
+	}
+	sid := okReq.SessionID
+
+	// 2. Defence in depth: pairCoversForSession denies foreign agent/ targets even
+	//    when the held pair matches identically.
+	foreignPair := grants.Pair{
+		Permission: "github:write",
+		Target:     grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "widgets", Branch: otherAgentBranch},
+	}
+	if pairCoversForSession(ownPrefix, foreignPair, foreignPair) {
+		t.Fatal("pairCoversForSession unexpectedly allowed foreign agent branch")
+	}
+	bareAgentPair := grants.Pair{
+		Permission: "github:write",
+		Target:     grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "widgets", Branch: "agent"},
+	}
+	if pairCoversForSession(ownPrefix, bareAgentPair, bareAgentPair) {
+		t.Fatal("pairCoversForSession unexpectedly allowed bare agent branch")
+	}
+
+	// 3. Defence in depth: even if a synthetic foreign-prefix grant were present
+	//    in session state, AuthorizeGitPush, AuthorizeSession, Authorize, and
+	//    GitPushBranches must all refuse it.
+	repoID := githubrepo.ID("acme/widgets")
+	mgr.core.mu.Lock()
+	s := mgr.core.sessionsByID[sid]
+	gCtx, gCancel := context.WithCancel(s.ctx)
+	g := &grantState{
+		id:           "gr_synthetic_foreign",
+		repoBindings: map[string]repoBinding{"acme/widgets": {slug: "acme/widgets", id: repoID}},
+		branchPrefix: ownPrefix,
+		sessionID:    sid,
+		pairs:        []grants.Pair{foreignPair},
+		approvedAt:   mgr.core.now().UTC(),
+		ctx:          gCtx,
+		cancel:       gCancel,
+	}
+	s.grants[g.id] = g
+	s.grantOrder = append(s.grantOrder, g.id)
+	mgr.core.indexGrantLocked(s, g)
+	mgr.core.mu.Unlock()
+
+	if _, err := mgr.AuthorizeGitPush(ctx, sid, "acme", "widgets", otherAgentBranch); !errors.Is(err, ErrAccessDenied) {
+		t.Fatalf("AuthorizeGitPush(foreign) = %v, want ErrAccessDenied", err)
+	}
+	if _, err := mgr.AuthorizeSession(ctx, sid, foreignPair); !errors.Is(err, ErrAccessDenied) {
+		t.Fatalf("AuthorizeSession(foreign) = %v, want ErrAccessDenied", err)
+	}
+	if _, err := mgr.Authorize(ctx, identity, foreignPair); !errors.Is(err, ErrAccessDenied) {
+		t.Fatalf("Authorize(foreign) = %v, want ErrAccessDenied", err)
+	}
+	if got := mgr.GitPushBranches(sid, "acme", "widgets", repoID); slices.Contains(got, otherAgentBranch) {
+		t.Fatalf("GitPushBranches leaked foreign branch: %v", got)
+	}
+}

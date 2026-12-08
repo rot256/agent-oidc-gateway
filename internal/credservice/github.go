@@ -201,6 +201,7 @@ func (c *memoryCore) gitPushBranches(sessionID, owner, repo string, repoID int64
 	if !ok || now.Before(s.minLeafStart) || now.Before(c.issuer.NotBefore) || !now.Before(s.deadline) || !s.peer.CurrentEnrollment() {
 		return nil
 	}
+	branchPrefix := s.principal.BranchPrefix()
 	var branches []string
 	for _, gid := range s.grantOrder {
 		g := s.grants[gid]
@@ -209,7 +210,8 @@ func (c *memoryCore) gitPushBranches(sessionID, owner, repo string, repoID int64
 		}
 		for _, p := range g.pairs {
 			if p.Permission == "github:write" && p.Target.Kind == grants.TargetRepoBranch &&
-				p.Target.Owner == lowerOwner && p.Target.Repo == lowerRepo && p.Target.Branch != "" {
+				p.Target.Owner == lowerOwner && p.Target.Repo == lowerRepo && p.Target.Branch != "" &&
+				!branchPrefix.IsForeignAgentBranch(p.Target.Branch) {
 				branches = append(branches, p.Target.Branch)
 			}
 		}
@@ -227,6 +229,7 @@ func (c *memoryCore) findGitPushGrantLocked(s *sessionState, pair grants.Pair, n
 	if g := c.findLiveGrantForPairLocked(s, pair, now, repoID); g != nil {
 		return g
 	}
+	branchPrefix := s.principal.BranchPrefix()
 	for _, id := range s.grantOrder {
 		g := s.grants[id]
 		if g == nil || !c.isGrantLiveLocked(g, now) || !matchesRepoBinding(g, pair, repoID) {
@@ -234,7 +237,8 @@ func (c *memoryCore) findGitPushGrantLocked(s *sessionState, pair grants.Pair, n
 		}
 		for _, held := range g.pairs {
 			if held.Permission == pair.Permission && held.Target.Kind == grants.TargetRepoBranch &&
-				held.Target.Owner == pair.Target.Owner && held.Target.Repo == pair.Target.Repo {
+				held.Target.Owner == pair.Target.Owner && held.Target.Repo == pair.Target.Repo &&
+				!branchPrefix.IsForeignAgentBranch(held.Target.Branch) {
 				return g
 			}
 		}
