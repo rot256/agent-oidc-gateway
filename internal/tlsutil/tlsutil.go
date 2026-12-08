@@ -11,7 +11,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/net/netutil"
 )
+
+// DefaultMaxConnections is the default concurrent connection cap applied to
+// TLS listeners when no explicit cap is provided.
+const DefaultMaxConnections = 256
 
 // IsInlinePEM reports whether s looks like inline PEM material (or multi-line
 // secret text) rather than a filesystem path.
@@ -44,13 +50,33 @@ func requireECDSAKey(cert tls.Certificate) error {
 	return nil
 }
 
-// Listen opens a TCP listener wrapped with TLS 1.3 and X25519MLKEM768 only.
+func listenLimitedTLS(addr string, cfg *tls.Config, maxConns int) (net.Listener, error) {
+	if maxConns <= 0 {
+		maxConns = DefaultMaxConnections
+	}
+	rawLn, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	// Wrap the raw TCP listener before tls.NewListener so Accept returns
+	// *tls.Conn directly and net/http preserves r.TLS and mTLS verification.
+	return tls.NewListener(netutil.LimitListener(rawLn, maxConns), cfg), nil
+}
+
+// Listen opens a TCP listener wrapped with TLS 1.3 and X25519MLKEM768 only,
+// capped at DefaultMaxConnections simultaneous connections.
 func Listen(addr string, cert tls.Certificate) (net.Listener, error) {
+	return ListenLimit(addr, cert, DefaultMaxConnections)
+}
+
+// ListenLimit opens a TLS 1.3 + X25519MLKEM768 listener capped at maxConns
+// simultaneous connections (defaulting to DefaultMaxConnections when <= 0).
+func ListenLimit(addr string, cert tls.Certificate, maxConns int) (net.Listener, error) {
 	cfg, err := ServerConfig(cert)
 	if err != nil {
 		return nil, err
 	}
-	return tls.Listen("tcp", addr, cfg)
+	return listenLimitedTLS(addr, cfg, maxConns)
 }
 
 // LoadKeyPairFromFiles loads a TLS certificate and ECDSA private key from PEM files.
@@ -179,13 +205,21 @@ func ServerConfigWithReloader(reloader *CertReloader) (*tls.Config, error) {
 	}, nil
 }
 
-// ListenWithReloader opens a TLS 1.3 + X25519MLKEM768 listener using reloader.
+// ListenWithReloader opens a TLS 1.3 + X25519MLKEM768 listener using reloader,
+// capped at DefaultMaxConnections simultaneous connections.
 func ListenWithReloader(addr string, reloader *CertReloader) (net.Listener, error) {
+	return ListenWithReloaderLimit(addr, reloader, DefaultMaxConnections)
+}
+
+// ListenWithReloaderLimit opens a TLS 1.3 + X25519MLKEM768 listener using
+// reloader, capped at maxConns simultaneous connections (defaulting to
+// DefaultMaxConnections when <= 0).
+func ListenWithReloaderLimit(addr string, reloader *CertReloader, maxConns int) (net.Listener, error) {
 	cfg, err := ServerConfigWithReloader(reloader)
 	if err != nil {
 		return nil, err
 	}
-	return tls.Listen("tcp", addr, cfg)
+	return listenLimitedTLS(addr, cfg, maxConns)
 }
 
 // LoadCertFileWithKeyPEM loads a certificate PEM from certPath and pairs it

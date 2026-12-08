@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -834,5 +836,76 @@ func TestStartGatewayDisablesCoreDumps(t *testing.T) {
 	disableCoreDumps = func() error { return wantErr }
 	if _, err := startGateway(gatewayOptions{}); !errors.Is(err, wantErr) {
 		t.Fatalf("startGateway error = %v, want %v", err, wantErr)
+	}
+}
+
+func TestGatewayListenerConnectionCaps(t *testing.T) {
+	ageID := agekey.NewX25519(t)
+	keyFile := filepath.Join(t.TempDir(), "instance.age")
+	if err := os.WriteFile(keyFile, []byte(ageID.String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	idpSrv := newTestOIDCDiscoveryServer(t, []string{"S256"})
+	encYAML, caPEM := makeGatewayFixture(t, idpSrv.URL, [][]string{{ageID.Recipient().String()}}, 0, nil)
+
+	gw, err := startGateway(gatewayOptions{
+		rawYAML:           encYAML,
+		allowedTypes:      []string{"age"},
+		allowedRecipients: []string{ageID.Recipient().String()},
+		ageKeyFiles:       []string{keyFile},
+		maxStatusConns:    2,
+		maxAgentConns:     2,
+		oidcHTTPClient:    idpSrv.Client(),
+		log:               auditlog.New(&bytes.Buffer{}, 20),
+	})
+	if err != nil {
+		t.Fatalf("startGateway: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		gw.shutdown(ctx)
+	}()
+
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(caPEM) {
+		t.Fatal("append CA")
+	}
+
+	for _, tc := range []struct {
+		name       string
+		addr       string
+		serverName string
+	}{
+		{name: "status", addr: gw.statusAddr, serverName: "status.internal"},
+		{name: "agent", addr: gw.agentAddr, serverName: "gateway.internal"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dial := func(timeout time.Duration) (*tls.Conn, error) {
+				d := &net.Dialer{Timeout: timeout}
+				return tls.DialWithDialer(d, "tcp", tc.addr, tlsutil.GatewayClientConfig(tc.serverName, roots))
+			}
+			c1, err := dial(2 * time.Second)
+			if err != nil {
+				t.Fatalf("dial c1: %v", err)
+			}
+			defer c1.Close()
+			c2, err := dial(2 * time.Second)
+			if err != nil {
+				t.Fatalf("dial c2: %v", err)
+			}
+			defer c2.Close()
+
+			if c3, err := dial(250 * time.Millisecond); err == nil {
+				_ = c3.Close()
+				t.Fatalf("%s listener accepted 3rd connection past cap=2", tc.name)
+			}
+			_ = c1.Close()
+			c3, err := dial(2 * time.Second)
+			if err != nil {
+				t.Fatalf("%s listener did not accept after slot released: %v", tc.name, err)
+			}
+			_ = c3.Close()
+		})
 	}
 }

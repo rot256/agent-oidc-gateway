@@ -10,6 +10,10 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 )
 
+// DefaultMaxAgentConnections is the default concurrent connection cap applied
+// to agent mTLS listeners when AgentTLSOptions.MaxConnections is <= 0.
+const DefaultMaxAgentConnections = 512
+
 // AgentTLSOptions configures the agent-facing mTLS HTTPS listener.
 type AgentTLSOptions struct {
 	// ClientCAs returns the current client CA pool. A nil callback or nil
@@ -18,6 +22,9 @@ type AgentTLSOptions struct {
 	ClientCAs func() *x509.CertPool
 	// Time optionally overrides the handshake verification clock (tests).
 	Time func() time.Time
+	// MaxConnections caps simultaneous TCP connections on the listener
+	// (defaults to DefaultMaxAgentConnections when <= 0).
+	MaxConnections int
 }
 
 func nonNilClientCAs(fn func() *x509.CertPool) *x509.CertPool {
@@ -107,13 +114,20 @@ func AgentServerConfigWithReloader(reloader *CertReloader, opts AgentTLSOptions)
 	return buildAgentServerConfig(nil, reloader, opts)
 }
 
+func effectiveAgentMaxConnections(n int) int {
+	if n > 0 {
+		return n
+	}
+	return DefaultMaxAgentConnections
+}
+
 // ListenAgent opens an agent mTLS TCP listener using a static server cert.
 func ListenAgent(addr string, cert tls.Certificate, opts AgentTLSOptions) (net.Listener, error) {
 	cfg, err := AgentServerConfig(cert, opts)
 	if err != nil {
 		return nil, err
 	}
-	return tls.Listen("tcp", addr, cfg)
+	return listenLimitedTLS(addr, cfg, effectiveAgentMaxConnections(opts.MaxConnections))
 }
 
 // ListenAgentWithReloader opens an agent mTLS TCP listener using a reloader.
@@ -122,5 +136,5 @@ func ListenAgentWithReloader(addr string, reloader *CertReloader, opts AgentTLSO
 	if err != nil {
 		return nil, err
 	}
-	return tls.Listen("tcp", addr, cfg)
+	return listenLimitedTLS(addr, cfg, effectiveAgentMaxConnections(opts.MaxConnections))
 }

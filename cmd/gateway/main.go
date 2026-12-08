@@ -33,7 +33,12 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
-const defaultDataDir = "/var/lib/gateway"
+const (
+	defaultDataDir              = "/var/lib/gateway"
+	defaultMaxStatusConnections = 128
+	defaultMaxAgentConnections  = tlsutil.DefaultMaxAgentConnections
+	defaultMaxSSHConnections    = 256
+)
 
 var disableCoreDumps = procutil.DisableCoreDumps
 
@@ -67,6 +72,9 @@ type gatewayOptions struct {
 	issuerOverride           string
 	unlockPrincipalsOverride []string
 	dataDir                  string
+	maxStatusConns           int
+	maxAgentConns            int
+	maxSSHConns              int
 	log                      *auditlog.Logger
 	oidcHTTPClient           *http.Client
 	managerOpts              []credservice.ManagerOption
@@ -87,6 +95,7 @@ type runningGateway struct {
 	sshServer      *sshgw.Server
 	gitHandler     *gitgw.Handler
 	dataDir        string
+	maxSSHConns    int
 	doneCh         chan struct{}
 	stopOnce       sync.Once
 	reloadCh       chan struct{}
@@ -103,9 +112,14 @@ func (g *runningGateway) startSSH(cfg *config.Config, log *auditlog.Logger) erro
 		return err
 	}
 
+	sshMaxConns := g.maxSSHConns
+	if sshMaxConns <= 0 {
+		sshMaxConns = defaultMaxSSHConnections
+	}
 	sshCfg := sshgw.Config{
-		HostKeyPEM: cfg.SSH.HostKey,
-		CAKeyPEM:   cfg.SSH.CAKey,
+		HostKeyPEM:     cfg.SSH.HostKey,
+		CAKeyPEM:       cfg.SSH.CAKey,
+		MaxConnections: sshMaxConns,
 	}
 	if gitHandler != nil {
 		sshCfg.GitHandler = gitHandler
@@ -423,7 +437,11 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		_ = svc.Close()
 		return nil, fmt.Errorf("load status page TLS certificate: %w", err)
 	}
-	statusLn, err := tlsutil.ListenWithReloader(statusBS.Addr, statusReloader)
+	maxStatusConns := opts.maxStatusConns
+	if maxStatusConns <= 0 {
+		maxStatusConns = defaultMaxStatusConnections
+	}
+	statusLn, err := tlsutil.ListenWithReloaderLimit(statusBS.Addr, statusReloader, maxStatusConns)
 	if err != nil {
 		_ = svc.Close()
 		return nil, fmt.Errorf("listen status page on %s: %w", statusBS.Addr, err)
@@ -438,6 +456,11 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		agentReloader *tlsutil.CertReloader
 		agentLn       net.Listener
 	)
+	agentTLSOpts := svc.AgentTLSOptions()
+	agentTLSOpts.MaxConnections = opts.maxAgentConns
+	if agentTLSOpts.MaxConnections <= 0 {
+		agentTLSOpts.MaxConnections = defaultMaxAgentConnections
+	}
 	if tlsutil.IsInlinePEM(statusBS.ListenKey) {
 		keyBytes := []byte(statusBS.ListenKey)
 		cert, err := tlsutil.LoadCertFileWithKeyPEM(statusBS.ListenCert, keyBytes)
@@ -447,7 +470,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 			_ = svc.Close()
 			return nil, fmt.Errorf("load agent listener inline TLS key pair: %w", err)
 		}
-		agentLn, err = tlsutil.ListenAgent(statusBS.ListenAddr, cert, svc.AgentTLSOptions())
+		agentLn, err = tlsutil.ListenAgent(statusBS.ListenAddr, cert, agentTLSOpts)
 		if err != nil {
 			_ = statusLn.Close()
 			_ = svc.Close()
@@ -461,7 +484,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 			_ = svc.Close()
 			return nil, fmt.Errorf("load agent listener TLS certificate: %w", err)
 		}
-		agentLn, err = tlsutil.ListenAgentWithReloader(statusBS.ListenAddr, agentReloader, svc.AgentTLSOptions())
+		agentLn, err = tlsutil.ListenAgentWithReloader(statusBS.ListenAddr, agentReloader, agentTLSOpts)
 		if err != nil {
 			_ = statusLn.Close()
 			_ = svc.Close()
@@ -504,6 +527,7 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		statusAddr:     addrString(statusLn),
 		agentAddr:      addrString(agentLn),
 		dataDir:        opts.dataDir,
+		maxSSHConns:    opts.maxSSHConns,
 		doneCh:         make(chan struct{}),
 		reloadCh:       make(chan struct{}, 1),
 		errCh:          errCh,
