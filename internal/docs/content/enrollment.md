@@ -12,14 +12,24 @@ GW_CLIENT_TOKEN_FILE=/run/secrets/gw_token gw init
 ```
 
 Pass `--name <slug>` to choose the workspace name prefix (1–40 lowercase ASCII
-letters, digits, and hyphens); the gateway appends an eight-digit suffix. Keep
-the bootstrap token and `.gw/` private key out of command arguments, logs, and
-version control. `gw` strips bootstrap token variables from every child process
-it launches.
+letters, digits, and hyphens); the gateway appends an eight-digit suffix. By
+default, the prefix comes from the current working directory's name when
+`GW_DIR` is set, or the directory holding `.gw` otherwise. Keep the bootstrap
+token and workspace private key out of command arguments, logs, and version
+control. `gw` strips bootstrap token variables from every child process it
+launches.
 
-`gw` stores workspace state in `GW_DIR` when set, or otherwise walks upward from
-the working directory to find `.gw` (stopping at `GW_CEILING_DIRECTORIES`). On
-subsequent commands, `gw` authenticates with mutual TLS and renews the leaf
+When `GW_DIR` is set (to a clean absolute path), `gw` stores state at that exact
+path—creating it with mode `0700` on `gw init` if its parent passes ownership
+and mode checks—never walks upward, and never falls back to a workspace `.gw`.
+When `GW_DIR` is unset, `gw` walks upward from the working directory to find
+`.gw` (stopping at `GW_CEILING_DIRECTORIES`) and creates `.gw` in the current
+directory on `gw init`. `gw` does not write `.gitignore` files or check Git
+tracking, so state stored in a workspace `.gw` is not protected from being
+committed; sandboxed or shared setups should set `GW_DIR` to a private directory
+outside the workspace.
+
+On subsequent commands, `gw` authenticates with mutual TLS and renews the leaf
 certificate automatically on demand up to `enrollment_expires_at` (shown by
 `gw caps` and `gw status`). Renewal keeps the same name, key, and active grants.
 

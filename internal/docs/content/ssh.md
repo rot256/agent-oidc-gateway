@@ -50,9 +50,11 @@ gw git -C REPO push -u origin HEAD
   non-GitHub URLs via your SSH launcher) and fetch from the first URL as
   native Git does.
 - Gateway access errors are reported at connection time.
-- When `GW_DIR` is unset, `gw git` finds `.gw` starting from the current
-  directory rather than `<dir>` in `git -C <dir>`. Run `gw git` from inside the
-  enrolled workspace (or a parent directory that holds `.gw`) or set `GW_DIR`.
+- When `GW_DIR` is set, `gw git` and its SSH and signing helpers always use
+  `GW_DIR`. When `GW_DIR` is unset, `gw git` finds `.gw` starting from the
+  current directory rather than `<dir>` in `git -C <dir>`; run `gw git` from
+  inside the enrolled workspace (or a parent directory that holds `.gw`) or set
+  `GW_DIR`.
 - While `gw git` routing is active, GitHub remote URLs show the routed
   `ssh://git@gw.invalid/` alias in commands such as `git remote -v` and
   `git remote get-url` (and command-level routing settings appear in
@@ -70,7 +72,7 @@ environment and lets Git decide when to sign (including Git aliases; commands
 such as `stash`, `notes`, and `tag -a` use `commit_identity` without signing):
 
 - `gpg.format=ssh`, `gpg.ssh.program` set to the absolute path of the `gw`
-  executable itself (no helper symlink is written under `.gw/`),
+  executable itself (no helper symlink is written into the state directory),
   `user.signingKey=key::<signing_public_key>`, `user.name` and `user.email`
   from `commit_identity`, `commit.gpgSign=true`, and `tag.gpgSign=false` /
   `push.gpgSign=false`.
