@@ -312,14 +312,14 @@ func TestParseBootstrapClientCACert(t *testing.T) {
 			name:      "cleartext ca_key",
 			raw:       "agent_identity:\n  ca_cert: |\n" + indent(string(ca.CertPEM)) + "\n  ca_key: |\n" + indent(string(ca.KeyPEM)) + "\n",
 			wantErr:   ErrBootstrapCAKeyCleartext,
-			wantSub:   "never above agent_identity",
+			wantSub:   "agent_identity.ca_key must be SOPS-encrypted",
 			forbidSub: "BEGIN PRIVATE KEY",
 		},
 		{
 			name:    "non-scalar ca_key",
 			raw:     "agent_identity:\n  ca_cert: |\n" + indent(string(ca.CertPEM)) + "\n  ca_key:\n    - secret\n",
 			wantErr: ErrBootstrapCAKeyCleartext,
-			wantSub: "never above agent_identity",
+			wantSub: "agent_identity.ca_key[0] must be SOPS-encrypted",
 		},
 		{
 			name:    "non-mapping agent_identity",

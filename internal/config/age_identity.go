@@ -22,14 +22,14 @@ const ageIdentityField = "age_identity"
 const maxIdentityWorkFactor = 18
 
 func readEncryptedAgeIdentity(raw []byte) (string, error) {
-	var doc yaml.Node
-	if err := yaml.Unmarshal(raw, &doc); err != nil {
+	root, err := decodeSingleMappingYAML(raw, "age_identity")
+	if err != nil {
+		if errors.Is(err, ErrYAMLReference) || errors.Is(err, ErrNonScalarYAMLKey) {
+			return "", err
+		}
 		return "", errors.New("invalid encrypted configuration YAML")
 	}
-	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
-		return "", errors.New("configuration must be a YAML mapping")
-	}
-	n := findMappingValue(doc.Content[0], ageIdentityField)
+	n := findMappingValue(root, ageIdentityField)
 	if n == nil {
 		return "", nil
 	}

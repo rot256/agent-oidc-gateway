@@ -1,12 +1,10 @@
 package config
 
 import (
-	"bytes"
 	"context"
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"slices"
 	"strings"
@@ -41,9 +39,6 @@ var (
 	// ErrBootstrapCACertInvalid is returned when cleartext agent_identity.ca_cert
 	// is not a valid ML-DSA-65 client CA certificate.
 	ErrBootstrapCACertInvalid = errors.New("bootstrap yaml: agent_identity.ca_cert is invalid")
-	// ErrBootstrapCAKeyCleartext is returned when agent_identity.ca_key is
-	// present in cleartext instead of SOPS-encrypted.
-	ErrBootstrapCAKeyCleartext = errors.New("bootstrap yaml: agent_identity.ca_key must be SOPS-encrypted")
 )
 
 // sopsEnvMu serializes in-process environment sanitization around sops/v3/decrypt.
@@ -368,11 +363,14 @@ func loadNonInteractiveIdentities(opts LoadOptions) (ids []age.Identity, skipped
 // non-interactive identity file contributes zero identities so the gateway can
 // start locked and fall back to passphrase/UI unlock (§12a).
 func DecryptAndLoad(encryptedYAML []byte, opts LoadOptions) (*Config, error) {
+	if err := ValidateSOPSMetadata(encryptedYAML, opts.Policy); err != nil {
+		return nil, err
+	}
 	opts, err := StartupLoadOptions(encryptedYAML, opts)
 	if err != nil {
 		return nil, err
 	}
-	cfg, ids, err := DecryptForReload(encryptedYAML, opts)
+	cfg, ids, err := decryptForReloadValidated(encryptedYAML, opts)
 	ids.Close()
 	return cfg, err
 }
@@ -409,6 +407,10 @@ func DecryptForReload(encryptedYAML []byte, opts LoadOptions) (cfg *Config, reta
 	if err := ValidateSOPSMetadata(encryptedYAML, opts.Policy); err != nil {
 		return nil, retained, err
 	}
+	return decryptForReloadValidated(encryptedYAML, opts)
+}
+
+func decryptForReloadValidated(encryptedYAML []byte, opts LoadOptions) (cfg *Config, retained ReloadIdentities, err error) {
 
 	unlock := opts.effectiveUnlock()
 	hasInteractiveInput := unlock.HasPassphrase || strings.TrimSpace(unlock.AgeSecretKey) != ""
@@ -479,7 +481,7 @@ func decryptForStartup(encryptedYAML []byte, identities []age.Identity, deferred
 // safe to show in the UI and audit log, even when YAML errors quote input.
 func (r *ReloadIdentities) Reload(encryptedYAML []byte, opts LoadOptions) (*Config, bool, error) {
 	if err := ValidateSOPSMetadata(encryptedYAML, opts.Policy); err != nil {
-		if errors.Is(err, ErrBootstrapCAKeyCleartext) {
+		if errors.Is(err, ErrCleartextValue) || errors.Is(err, ErrYAMLReference) || errors.Is(err, ErrNonScalarYAMLKey) {
 			return nil, false, err
 		}
 		return nil, false, cfgval.Diagnostic(err, "SOPS metadata failed YAML or key policy validation")
@@ -553,15 +555,13 @@ func (b BootstrapStatusPage) EffectiveBaseURL() string {
 // ID UI-login fields from a SOPS-encrypted YAML file without decrypting it.
 // Any encrypted ("ENC[...]") value at these paths is rejected.
 func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error) {
-	var doc yaml.Node
-	dec := yaml.NewDecoder(bytes.NewReader(encryptedYAML))
-	if err := dec.Decode(&doc); err != nil {
-		return BootstrapStatusPage{}, fmt.Errorf("parse bootstrap yaml: %w", err)
+	root, err := decodeSingleMappingYAML(encryptedYAML, "bootstrap yaml")
+	if err != nil {
+		return BootstrapStatusPage{}, err
 	}
-	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
-		return BootstrapStatusPage{}, errors.New("bootstrap yaml root must be a mapping")
+	if err := validateSOPSCleartextAllowlist(root); err != nil {
+		return BootstrapStatusPage{}, err
 	}
-	root := doc.Content[0]
 	spNode := findMappingValue(root, "status_page")
 	if spNode == nil || spNode.Kind != yaml.MappingNode {
 		err := errors.New("bootstrap yaml: missing status_page mapping")
@@ -653,12 +653,14 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 	if err != nil {
 		return BootstrapStatusPage{}, err
 	}
-	var issuer, idpClientID, clientSecret, groupsClaim, groupsScope, usernameClaim string
+	var issuer, idpClientID, groupsClaim, groupsScope, usernameClaim string
 	var usernameClaimUnique bool
 	if idpNode := findMappingValue(root, "idp"); idpNode != nil && idpNode.Kind == yaml.MappingNode {
 		issuer, _ = getPlainFrom(idpNode, "idp.", "issuer", false)
 		idpClientID, _ = getPlainFrom(idpNode, "idp.", "client_id", false)
-		clientSecret, _ = getPlainFrom(idpNode, "idp.", "client_secret", false)
+		// idp.client_secret is never read from cleartext bootstrap YAML; when
+		// configured for unattended startup it stays encrypted and is populated
+		// after SOPS decryption.
 		groupsClaim, _ = getPlainFrom(idpNode, "idp.", "groups_claim", false)
 		groupsScope, _ = getPlainFrom(idpNode, "idp.", "groups_scope", false)
 		usernameClaim, _ = getPlainFrom(idpNode, "idp.", "username_claim", false)
@@ -704,7 +706,6 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 		BaseURL:             baseURL,
 		UIClientID:          uiClientID,
 		Issuer:              issuer,
-		ClientSecret:        clientSecret,
 		GroupsClaim:         groupsClaim,
 		GroupsScope:         groupsScope,
 		UsernameClaim:       usernameClaim,
@@ -722,23 +723,9 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 // handshakes and answer HTTP 503 locked while ca_key and encrypted state remain
 // sealed.
 func ParseBootstrapClientCACert(encryptedYAML []byte) (*x509.Certificate, error) {
-	var doc yaml.Node
-	dec := yaml.NewDecoder(bytes.NewReader(encryptedYAML))
-	if err := dec.Decode(&doc); err != nil {
-		return nil, fmt.Errorf("parse bootstrap yaml: %w", err)
-	}
-	var extra yaml.Node
-	if err := dec.Decode(&extra); err != io.EOF {
-		if err == nil {
-			return nil, errors.New("bootstrap yaml must contain a single document")
-		}
-		return nil, fmt.Errorf("parse bootstrap yaml trailing content: %w", err)
-	}
-	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
-		return nil, errors.New("bootstrap yaml root must be a mapping")
-	}
-	if err := checkNoDuplicateKeys(&doc, ""); err != nil {
-		return nil, cfgval.Check("bootstrap yaml: duplicate YAML keys", fmt.Errorf("bootstrap yaml: %w", err))
+	root, err := decodeSingleMappingYAML(encryptedYAML, "bootstrap yaml")
+	if err != nil {
+		return nil, err
 	}
 
 	const (
@@ -746,20 +733,24 @@ func ParseBootstrapClientCACert(encryptedYAML []byte) (*x509.Certificate, error)
 		encryptedMsg = `bootstrap yaml: agent_identity.ca_cert must be unencrypted for locked startup (place "# gateway-bootstrap" directly above ca_cert under agent_identity and re-encrypt with SOPS)`
 	)
 
-	root := doc.Content[0]
 	aiNode := findMappingValue(root, "agent_identity")
+	if aiNode != nil && aiNode.Tag != "!!null" {
+		if aiNode.Kind == yaml.ScalarNode && isSOPSEncryptedScalar(aiNode) {
+			if err := validateSOPSCleartextAllowlist(root); err != nil {
+				return nil, err
+			}
+			return nil, cfgval.Check(encryptedMsg, fmt.Errorf("%w: %s", ErrBootstrapCACertEncrypted, encryptedMsg))
+		}
+		if aiNode.Kind != yaml.MappingNode {
+			const msg = "bootstrap yaml: agent_identity must be a mapping"
+			return nil, cfgval.Check(msg, fmt.Errorf("%w: %s", ErrBootstrapCACertInvalid, msg))
+		}
+	}
+	if err := validateSOPSCleartextAllowlist(root); err != nil {
+		return nil, err
+	}
 	if aiNode == nil || aiNode.Tag == "!!null" {
 		return nil, nil
-	}
-	if aiNode.Kind == yaml.ScalarNode && strings.HasPrefix(strings.TrimSpace(aiNode.Value), "ENC[") {
-		return nil, cfgval.Check(encryptedMsg, fmt.Errorf("%w: %s", ErrBootstrapCACertEncrypted, encryptedMsg))
-	}
-	if aiNode.Kind != yaml.MappingNode {
-		const msg = "bootstrap yaml: agent_identity must be a mapping"
-		return nil, cfgval.Check(msg, fmt.Errorf("%w: %s", ErrBootstrapCACertInvalid, msg))
-	}
-	if err := validateAgentIdentityEncryptedSecrets(root); err != nil {
-		return nil, err
 	}
 
 	certNode := findMappingValue(aiNode, "ca_cert")
@@ -820,26 +811,12 @@ func ValidateSOPSMetadata(encryptedYAML []byte, policy LoadPolicy) error {
 		allowedRecipients[r] = struct{}{}
 	}
 
-	var doc yaml.Node
-	dec := yaml.NewDecoder(bytes.NewReader(encryptedYAML))
-	if err := dec.Decode(&doc); err != nil {
-		return fmt.Errorf("sops metadata: parse yaml: %w", err)
-	}
-	var extra yaml.Node
-	if err := dec.Decode(&extra); err != io.EOF {
-		if err == nil {
-			return errors.New("sops metadata: yaml must contain a single document")
-		}
-		return fmt.Errorf("sops metadata: trailing yaml content: %w", err)
-	}
-	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
-		return errors.New("sops metadata: yaml root must be a mapping")
-	}
-	if err := checkNoDuplicateKeys(&doc, ""); err != nil {
-		return cfgval.Check("SOPS metadata: duplicate YAML keys", fmt.Errorf("sops metadata: %w", err))
+	root, err := decodeSingleMappingYAML(encryptedYAML, "sops metadata")
+	if err != nil {
+		return err
 	}
 
-	sopsNode := findMappingValue(doc.Content[0], "sops")
+	sopsNode := findMappingValue(root, "sops")
 	if sopsNode == nil || sopsNode.Kind != yaml.MappingNode {
 		return errors.New("sops metadata: missing top-level sops block")
 	}
@@ -911,31 +888,11 @@ func ValidateSOPSMetadata(encryptedYAML []byte, policy LoadPolicy) error {
 		}
 	}
 
-	if err := validateAgentIdentityEncryptedSecrets(doc.Content[0]); err != nil {
+	if err := validateSOPSCleartextAllowlist(root); err != nil {
 		return err
 	}
 
 	return nil
-}
-
-func validateAgentIdentityEncryptedSecrets(root *yaml.Node) error {
-	aiNode := findMappingValue(root, "agent_identity")
-	if aiNode == nil || aiNode.Kind != yaml.MappingNode {
-		return nil
-	}
-	keyNode := findMappingValue(aiNode, "ca_key")
-	if keyNode == nil || keyNode.Tag == "!!null" {
-		return nil
-	}
-	if keyNode.Kind == yaml.ScalarNode {
-		v := strings.TrimSpace(keyNode.Value)
-		if v == "" || (strings.HasPrefix(v, "ENC[") && strings.HasSuffix(v, "]") && !strings.ContainsAny(v, "\r\n")) {
-			return nil
-		}
-	}
-	const guidance = `place "# gateway-bootstrap" directly above ca_cert, never above agent_identity, and re-encrypt with SOPS`
-	err := fmt.Errorf("%w (%s)", ErrBootstrapCAKeyCleartext, guidance)
-	return cfgval.Check(err.Error(), err)
 }
 
 func findMappingValue(mapping *yaml.Node, key string) *yaml.Node {

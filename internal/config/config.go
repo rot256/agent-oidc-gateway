@@ -159,6 +159,9 @@ func ParseStrict(plaintext []byte) (*Config, error) {
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
 		return nil, errors.New("config yaml root must be a mapping")
 	}
+	if err := validateNoYAMLReferences(&doc); err != nil {
+		return nil, err
+	}
 	if err := checkNoDuplicateKeys(&doc, ""); err != nil {
 		return nil, err
 	}

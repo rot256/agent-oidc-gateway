@@ -612,7 +612,7 @@ type bootstrapOptions struct {
 
 func (opts bootstrapOptions) parse(raw []byte) (config.BootstrapStatusPage, error) {
 	statusBS, err := config.ParseBootstrapStatusPage(raw)
-	if err != nil && (opts.statusAddr == "" || opts.statusCert == "" || opts.statusKey == "") {
+	if err != nil && (errors.Is(err, config.ErrCleartextValue) || errors.Is(err, config.ErrYAMLReference) || errors.Is(err, config.ErrNonScalarYAMLKey) || opts.statusAddr == "" || opts.statusCert == "" || opts.statusKey == "") {
 		return config.BootstrapStatusPage{}, fmt.Errorf("bootstrap status_page config: %w", err)
 	}
 	if opts.statusAddr != "" {
