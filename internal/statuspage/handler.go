@@ -107,6 +107,7 @@ type Handler struct {
 	svc        credservice.Service
 	auth       UIAuthClient
 	log        *auditlog.Logger
+	uiLog      *uiLogTail
 	instance   string
 	baseOrigin string
 	baseHost   string
@@ -149,6 +150,7 @@ func NewHandler(svc credservice.Service, auth UIAuthClient, log *auditlog.Logger
 		svc:                   svc,
 		auth:                  auth,
 		log:                   log,
+		uiLog:                 attachUILogTail(log),
 		instance:              instance,
 		now:                   time.Now,
 		loginTmpl:             loginTemplate,

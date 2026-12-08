@@ -277,7 +277,7 @@ func (c *memoryCore) reconcileLocked(old, next *config.Config, now time.Time) {
 		for _, g := range s.grants {
 			if !c.approvalStillAllowed(next, g.approval()) || pairBackingChanged(g.pairs[0], old, next) {
 				c.revokeGrantLocked(g)
-				c.queueWarnLocked("grant_revoked_policy_change", "session", s.id, "grant", g.id, "reason", "config_reload")
+				c.queueWarnLocked("grant_revoked_policy_change", "session", s.id, "grant", g.id, "client", s.client, "reason", "config_reload")
 			}
 		}
 		for _, pr := range s.pending {

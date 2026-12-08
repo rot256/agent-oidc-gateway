@@ -64,6 +64,7 @@ func (c *memoryCore) SignCommit(ctx context.Context, sessionID string, payload [
 		c.queueInfoLocked("commit_signed",
 			"session", auth.SessionID,
 			"grant", auth.GrantID,
+			"client", auth.Client,
 			"payload_bytes", len(payload),
 			"payload_sha256", signed.PayloadSHA256,
 			"tree", signed.Tree,

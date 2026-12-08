@@ -44,6 +44,7 @@ const (
 
 const (
 	extSessionID  = "gw_session_id"
+	extClient     = "gw_client"
 	extCertExpiry = "gw_cert_expiry"
 	extMode       = "gw_mode"
 	extBox        = "gw_box"
@@ -57,6 +58,7 @@ const (
 // GitExecRequest carries an authenticated git@ SSH exec request (§3a, §6.2).
 type GitExecRequest struct {
 	SessionID   string
+	Client      string
 	Command     string
 	GitProtocol string
 	Channel     ssh.Channel
@@ -391,6 +393,25 @@ func (s *Server) authenticatePublicKey(conn ssh.ConnMetadata, pubKey ssh.PublicK
 	return perms, nil
 }
 
+func appendClientAttr(client string, args []any) []any {
+	if client == "" {
+		return args
+	}
+	out := make([]any, 0, len(args)+2)
+	out = append(out, args...)
+	return append(out, "client", client)
+}
+
+func (s *Server) sessionClient(sessionID string) string {
+	if sessionID == "" {
+		return ""
+	}
+	if sc, ok := s.svc.(interface{ SessionClient(string) string }); ok {
+		return sc.SessionClient(sessionID)
+	}
+	return ""
+}
+
 func (s *Server) authenticateUser(user string, pubKey ssh.PublicKey) (*ssh.Permissions, error) {
 	if user == "sign" {
 		return s.authenticateSignUser(pubKey)
@@ -408,6 +429,7 @@ func (s *Server) authenticateUser(user string, pubKey ssh.PublicKey) (*ssh.Permi
 		return &ssh.Permissions{
 			Extensions: map[string]string{
 				extSessionID: sessionID,
+				extClient:    s.sessionClient(sessionID),
 				extMode:      connModeGit,
 			},
 		}, nil
@@ -438,6 +460,7 @@ func (s *Server) authenticateUser(user string, pubKey ssh.PublicKey) (*ssh.Permi
 	return &ssh.Permissions{
 		Extensions: map[string]string{
 			extSessionID: sessionID,
+			extClient:    s.sessionClient(sessionID),
 			extMode:      connModeBox,
 			extBox:       box,
 			extAccount:   account,
@@ -464,6 +487,7 @@ type bastionConn struct {
 	srv       *Server
 	sconn     *ssh.ServerConn
 	sessionID string
+	client    string
 	mode      string
 	box       string
 	account   string
@@ -683,13 +707,16 @@ func (s *Server) handleConn(rawConn net.Conn) {
 	certTimer := time.AfterFunc(remaining, func() { _ = sconn.Close() })
 	defer certTimer.Stop()
 
-	sessionID, mode, box, account := ext[extSessionID], ext[extMode], ext[extBox], ext[extAccount]
+	sessionID, client, mode, box, account := ext[extSessionID], ext[extClient], ext[extMode], ext[extBox], ext[extAccount]
+	if client == "" {
+		client = s.sessionClient(sessionID)
+	}
 	if mode == connModeGit && s.gitHandler != nil {
 		if sessionID == "" {
 			_ = sconn.Close()
 			return
 		}
-		s.handleGitConn(sconn, chans, reqs, sessionID)
+		s.handleGitConn(sconn, chans, reqs, sessionID, client)
 		return
 	}
 	valid := sessionID != "" && (mode == connModeSign || (mode == connModeBox && box != "" && account != ""))
@@ -709,6 +736,7 @@ func (s *Server) handleConn(rawConn net.Conn) {
 		srv:       s,
 		sconn:     sconn,
 		sessionID: sessionID,
+		client:    client,
 		mode:      mode,
 		box:       box,
 		account:   account,
@@ -865,7 +893,7 @@ func (bc *bastionConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.R
 
 		default:
 			// Refuse shell, pty-req, subsystem (including sftp), env, agent forwarding, X11, window-change, etc.
-			bc.srv.log.Warn("ssh_request_refused",
+			bc.logWarn("ssh_request_refused",
 				"session", bc.sessionID,
 				"box", bc.box,
 				"account", bc.account,
@@ -885,7 +913,7 @@ func handleExecChannelRequests(inReqs <-chan *ssh.Request, bc *bastionConn, upCh
 			replyRequest(req, true)
 			continue
 		}
-		bc.srv.log.Warn("ssh_request_refused",
+		bc.logWarn("ssh_request_refused",
 			"session", bc.sessionID,
 			"box", bc.box,
 			"account", bc.account,
@@ -1041,7 +1069,7 @@ func (bc *bastionConn) channelAuditFields(grantID, mode, command string) []any {
 	if mode == "exec" {
 		fields = append(fields, "command_bytes", len(command))
 	}
-	return fields
+	return appendClientAttr(bc.client, fields)
 }
 
 func (bc *bastionConn) proxyToUpstream(ch ssh.Channel, req *ssh.Request, inReqs <-chan *ssh.Request, grantID, mode, command string) {

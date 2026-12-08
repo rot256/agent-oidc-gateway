@@ -233,7 +233,7 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 	for _, pair := range pairs {
 		matched := findGrant(s, pair, now, id)
 		if matched == nil && findGrant(s, pair, now, 0) != nil {
-			c.queueWarnLocked("github_repo_identity_mismatch", "session", s.id)
+			c.queueWarnLocked("github_repo_identity_mismatch", "session", s.id, "client", s.client)
 			return nil, fmt.Errorf("%w: %s no longer matches the grant", ErrRepositoryIdentity, slug)
 		}
 		res, err := c.authorizeSessionLocked(WithoutGrantActivity(ctx), s, pair, now, id, matched)
@@ -363,7 +363,7 @@ func (c *memoryCore) captureGitHubGrants(ctx context.Context, identity Identity,
 	}
 	if len(matchedIDs) == 0 {
 		if anyUnbound {
-			c.queueWarnLocked("github_repo_identity_mismatch", "session", s.id)
+			c.queueWarnLocked("github_repo_identity_mismatch", "session", s.id, "client", s.client)
 			return nil, fmt.Errorf("%w: %s no longer matches the grant", ErrRepositoryIdentity, slug)
 		}
 		return nil, ErrAccessDenied
@@ -371,6 +371,7 @@ func (c *memoryCore) captureGitHubGrants(ctx context.Context, identity Identity,
 	makeFetchAuth := func(g *grantState) *AuthorizationResult {
 		return &AuthorizationResult{
 			BranchPrefix: prefix,
+			Client:       s.client,
 			SessionID:    s.id,
 			GrantID:      g.id,
 			RepoID:       id,
@@ -478,6 +479,7 @@ func (c *memoryCore) verifyGitHubCandidate(ctx context.Context, identity Identit
 	return &AuthorizationResult{
 		core:         c,
 		BranchPrefix: s.principal.BranchPrefix(),
+		Client:       s.client,
 		SessionID:    best.sessionID,
 		GrantID:      best.id,
 		RepoID:       cand.RepoID,

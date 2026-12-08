@@ -268,9 +268,9 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 	b, retry, err := c.issueBearerLocked(ctx, identity, aud, input.GrantID, id, token)
 	switch {
 	case errors.Is(err, ErrAccessDenied):
-		c.queueWarnLocked("bearer_issue_denied", "reason", "grant_missing", "principal_id", identity.ID())
+		c.queueWarnLocked("bearer_issue_denied", "reason", "grant_missing", "principal_id", identity.ID(), "client", identity.principal().Client())
 	case err == nil && retry == 0:
-		fields := []any{"bearer_id", id, "principal_id", identity.ID()}
+		fields := []any{"bearer_id", id, "principal_id", identity.ID(), "client", identity.principal().Client()}
 		if b.grant != nil {
 			fields = append(fields, "grant", b.grant.id)
 		}
@@ -392,7 +392,7 @@ func (c *memoryCore) deleteBearer(ctx context.Context, identity Identity, id str
 		return err
 	}
 	c.removeBearerLocked(b)
-	c.queueInfoLocked("bearer_deleted", "bearer_id", id, "principal_id", identity.ID())
+	c.queueInfoLocked("bearer_deleted", "bearer_id", id, "principal_id", identity.ID(), "client", identity.principal().Client())
 	return nil
 }
 
@@ -438,7 +438,7 @@ func (c *memoryCore) lookupBearerLocked(ctx context.Context, raw string) (*deriv
 		return nil, ErrInvalidToken
 	}
 	if b.peer != bearer.PeerIP(ctx) {
-		c.queueWarnLocked("bearer_peer_mismatch", "bearer_id", b.id, "principal_id", b.slot.principal.ID())
+		c.queueWarnLocked("bearer_peer_mismatch", "bearer_id", b.id, "principal_id", b.slot.principal.ID(), "client", b.slot.client)
 		return nil, ErrInvalidToken
 	}
 	return b, nil
@@ -450,5 +450,5 @@ func (c *memoryCore) canUseBearerLocked(ctx context.Context, b *derivedBearer, n
 
 func (c *memoryCore) recordBearerUseLocked(b *derivedBearer, g *grantState, now time.Time) {
 	g.use(b.slot, now)
-	c.queueInfoLocked("bearer_used", "bearer_id", b.id, "grant", g.id, "principal_id", b.slot.principal.ID())
+	c.queueInfoLocked("bearer_used", "bearer_id", b.id, "grant", g.id, "principal_id", b.slot.principal.ID(), "client", b.slot.client)
 }

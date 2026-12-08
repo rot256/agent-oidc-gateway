@@ -189,15 +189,24 @@ func (s *Service) CloseIdleConnections() {
 	s.apiClient.CloseIdleConnections() // both clients share the transport
 }
 
-func (s *Service) logInfo(msg string, args ...any) {
+func appendClientAttr(client string, args []any) []any {
+	if client == "" {
+		return args
+	}
+	out := make([]any, 0, len(args)+2)
+	out = append(out, args...)
+	return append(out, "client", client)
+}
+
+func (s *Service) logInfo(client, msg string, args ...any) {
 	if s.log != nil {
-		s.log.Info(msg, args...)
+		s.log.Info(msg, appendClientAttr(client, args)...)
 	}
 }
 
-func (s *Service) logWarn(msg string, args ...any) {
+func (s *Service) logWarn(client, msg string, args ...any) {
 	if s.log != nil {
-		s.log.Warn(msg, args...)
+		s.log.Warn(msg, appendClientAttr(client, args)...)
 	}
 }
 
@@ -440,7 +449,7 @@ func (s *Service) doAPI(
 	resp, err := s.apiClient.Do(req)
 	if err != nil {
 		if isAuthEnded(auth) {
-			s.logWarn("github_tool_denied",
+			s.logWarn(auth.Client, "github_tool_denied",
 				"session", auth.SessionID,
 				"grant", auth.GrantID,
 				"tool", tool,
@@ -448,7 +457,7 @@ func (s *Service) doAPI(
 			)
 			return 0, credservice.ErrAccessDenied
 		}
-		s.logWarn("github_tool_call",
+		s.logWarn(auth.Client, "github_tool_call",
 			"session", auth.SessionID,
 			"grant", auth.GrantID,
 			"tool", tool,
@@ -465,7 +474,7 @@ func (s *Service) doAPI(
 	rawBody, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if readErr != nil {
 		if isAuthEnded(auth) {
-			s.logWarn("github_tool_denied",
+			s.logWarn(auth.Client, "github_tool_denied",
 				"session", auth.SessionID,
 				"grant", auth.GrantID,
 				"tool", tool,
@@ -473,7 +482,7 @@ func (s *Service) doAPI(
 			)
 			return 0, credservice.ErrAccessDenied
 		}
-		s.logWarn("github_tool_call",
+		s.logWarn(auth.Client, "github_tool_call",
 			"session", auth.SessionID,
 			"grant", auth.GrantID,
 			"tool", tool,
@@ -488,7 +497,7 @@ func (s *Service) doAPI(
 	// status is dropped as well so no caller acts on what a revoked request
 	// returned.
 	if isAuthEnded(auth) {
-		s.logWarn("github_tool_denied",
+		s.logWarn(auth.Client, "github_tool_denied",
 			"session", auth.SessionID,
 			"grant", auth.GrantID,
 			"tool", tool,
@@ -497,7 +506,7 @@ func (s *Service) doAPI(
 		return 0, credservice.ErrAccessDenied
 	}
 	if int64(len(rawBody)) > limit {
-		s.logWarn("github_tool_call",
+		s.logWarn(auth.Client, "github_tool_call",
 			"session", auth.SessionID,
 			"grant", auth.GrantID,
 			"tool", tool,
@@ -508,7 +517,7 @@ func (s *Service) doAPI(
 	}
 
 	if resp.StatusCode >= 400 {
-		s.logWarn("github_tool_call",
+		s.logWarn(auth.Client, "github_tool_call",
 			"session", auth.SessionID,
 			"grant", auth.GrantID,
 			"tool", tool,
@@ -517,7 +526,7 @@ func (s *Service) doAPI(
 		return resp.StatusCode, parseGitHubAPIError(resp.StatusCode, rawBody, ghCfg.Token)
 	}
 
-	s.logInfo("github_tool_call",
+	s.logInfo(auth.Client, "github_tool_call",
 		"session", auth.SessionID,
 		"grant", auth.GrantID,
 		"tool", tool,
@@ -602,7 +611,7 @@ func (s *Service) fetchLogBytes(
 	resp, err := s.logRedirectClient.Do(req)
 	if err != nil {
 		if isAuthEnded(auth) {
-			s.logWarn("github_tool_denied",
+			s.logWarn(auth.Client, "github_tool_denied",
 				"session", auth.SessionID,
 				"grant", auth.GrantID,
 				"tool", tool,
@@ -610,7 +619,7 @@ func (s *Service) fetchLogBytes(
 			)
 			return nil, credservice.ErrAccessDenied
 		}
-		s.logWarn("github_tool_call",
+		s.logWarn(auth.Client, "github_tool_call",
 			"session", auth.SessionID,
 			"grant", auth.GrantID,
 			"tool", tool,
@@ -629,7 +638,7 @@ func (s *Service) fetchLogBytes(
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		loc := strings.TrimSpace(resp.Header.Get("Location"))
 		_ = resp.Body.Close()
-		s.logInfo("github_tool_call",
+		s.logInfo(auth.Client, "github_tool_call",
 			"session", auth.SessionID,
 			"grant", auth.GrantID,
 			"tool", tool,
@@ -676,7 +685,7 @@ func (s *Service) fetchLogBytes(
 		redirResp, err := s.apiClient.Do(redirReq)
 		if err != nil {
 			if isAuthEnded(auth) {
-				s.logWarn("github_tool_denied",
+				s.logWarn(auth.Client, "github_tool_denied",
 					"session", auth.SessionID,
 					"grant", auth.GrantID,
 					"tool", tool,
@@ -707,7 +716,7 @@ func (s *Service) fetchLogBytes(
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		s.logWarn("github_tool_call",
+		s.logWarn(auth.Client, "github_tool_call",
 			"session", auth.SessionID,
 			"grant", auth.GrantID,
 			"tool", tool,
@@ -716,7 +725,7 @@ func (s *Service) fetchLogBytes(
 		return nil, parseGitHubAPIError(resp.StatusCode, body, ghCfg.Token)
 	}
 
-	s.logInfo("github_tool_call",
+	s.logInfo(auth.Client, "github_tool_call",
 		"session", auth.SessionID,
 		"grant", auth.GrantID,
 		"tool", tool,

@@ -293,7 +293,7 @@ func (s *Service) authorizeForTool(ctx context.Context, identity credservice.Ide
 func (s *Service) authorizePair(ctx context.Context, identity credservice.Identity, tool string, pair grants.Pair) (*credservice.AuthorizationResult, error) {
 	auth, err := s.authorizeForTool(ctx, identity, pair)
 	if err != nil {
-		s.logWarn("github_tool_denied", "tool", tool, "reason", "access_denied")
+		s.logWarn(identity.Client(), "github_tool_denied", "tool", tool, "reason", "access_denied")
 		return nil, err
 	}
 	return auth, nil
@@ -335,7 +335,7 @@ func (s *Service) IssueComment(ctx context.Context, in IssueCommentInput) (*Comm
 		return nil, ErrUpstream
 	}
 	if existing.isPullRequest() {
-		s.logWarn("github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", "issue_comment", "reason", "target_is_pull_request")
+		s.logWarn(auth.Client, "github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", "issue_comment", "reason", "target_is_pull_request")
 		return nil, fmt.Errorf("%w: #%d is a pull request, not an issue", ErrPolicyDenied, in.Number)
 	}
 
@@ -450,7 +450,7 @@ func (s *Service) IssueSetState(ctx context.Context, in IssueSetStateInput) (*Is
 		return nil, ErrUpstream
 	}
 	if existing.isPullRequest() {
-		s.logWarn("github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", "issue_set_state", "reason", "target_is_pull_request")
+		s.logWarn(auth.Client, "github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", "issue_set_state", "reason", "target_is_pull_request")
 		return nil, fmt.Errorf("%w: #%d is a pull request, not an issue", ErrPolicyDenied, in.Number)
 	}
 	if existing.State != in.State {
@@ -525,7 +525,7 @@ func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*PRMutationRe
 	}
 
 	if !auth.BranchPrefix.OwnsBranch(in.Head) {
-		s.logWarn("github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", "pr_create", "reason", "head_prefix_mismatch")
+		s.logWarn(auth.Client, "github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", "pr_create", "reason", "head_prefix_mismatch")
 		return nil, fmt.Errorf("%w: head branch must be under %s", ErrPolicyDenied, auth.BranchPrefix.String())
 	}
 
@@ -595,7 +595,7 @@ func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*PRMutationRe
 
 func (s *Service) checkPRBaseAllowed(auth *credservice.AuthorizationResult, tool, canonRepo, base, defaultBranch string) error {
 	if base != defaultBranch {
-		s.logWarn("github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", tool, "reason", "non_default_base")
+		s.logWarn(auth.Client, "github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", tool, "reason", "non_default_base")
 		return fmt.Errorf("%w: base branch must be the repository default branch %q", ErrPolicyDenied, defaultBranch)
 	}
 	ghCfg, _, cfgErr := s.githubConfig()
@@ -603,7 +603,7 @@ func (s *Service) checkPRBaseAllowed(auth *credservice.AuthorizationResult, tool
 		return cfgErr
 	}
 	if rp, ok := ghCfg.Repos[canonRepo]; ok && len(rp.AllowedBases) > 0 && !slices.Contains(rp.AllowedBases, base) {
-		s.logWarn("github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", tool, "reason", "base_not_allowed")
+		s.logWarn(auth.Client, "github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", tool, "reason", "base_not_allowed")
 		return fmt.Errorf("%w: base branch %q is not allowed for %s", ErrPolicyDenied, base, canonRepo)
 	}
 	return nil
@@ -648,9 +648,10 @@ type ownedPR struct {
 
 func (s *Service) authorizeOwnedPR(ctx context.Context, identity credservice.Identity, tool, owner, repo string, number int) (*credservice.AuthorizationResult, ownedPR, error) {
 	canonRepo := strings.ToLower(owner + "/" + repo)
+	client := identity.Client()
 	cand, err := s.auth.CapturePROwnership(ctx, identity, owner, repo, number)
 	if err != nil {
-		s.logWarn("github_tool_denied", "tool", tool, "reason", "access_denied")
+		s.logWarn(client, "github_tool_denied", "tool", tool, "reason", "access_denied")
 		return nil, ownedPR{}, err
 	}
 	if id, ok := ctx.Value(toolRepositoryKey{}).(*int64); ok {
@@ -684,27 +685,27 @@ func (s *Service) authorizeOwnedPR(ctx context.Context, identity credservice.Ide
 	if err != nil {
 		var apiErr *APIError
 		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
-			s.logWarn("github_tool_denied", "session", cand.SessionID, "tool", tool, "reason", "pr_not_accessible")
+			s.logWarn(client, "github_tool_denied", "session", cand.SessionID, "tool", tool, "reason", "pr_not_accessible")
 			return nil, ownedPR{}, ownedPRDenied(number)
 		}
 		return nil, ownedPR{}, err
 	}
 	if pr.Number != number || pr.Head.Repo == nil || pr.Head.Repo.ID != cand.RepoID ||
 		!strings.EqualFold(strings.TrimSpace(pr.Head.Repo.FullName), canonRepo) {
-		s.logWarn("github_tool_denied", "session", cand.SessionID, "tool", tool, "reason", "head_repo_mismatch")
+		s.logWarn(client, "github_tool_denied", "session", cand.SessionID, "tool", tool, "reason", "head_repo_mismatch")
 		return nil, ownedPR{}, ownedPRDenied(number)
 	}
 	if pr.Base.Repo == nil || pr.Base.Repo.ID != cand.RepoID ||
 		!strings.EqualFold(strings.TrimSpace(pr.Base.Repo.FullName), canonRepo) {
-		s.logWarn("github_tool_denied", "session", cand.SessionID, "tool", tool, "reason", "base_repo_mismatch")
+		s.logWarn(client, "github_tool_denied", "session", cand.SessionID, "tool", tool, "reason", "base_repo_mismatch")
 		return nil, ownedPR{}, ownedPRDenied(number)
 	}
 	if ValidateBranch(owner, repo, pr.Head.Ref) != nil || !cand.BranchPrefix.OwnsBranch(pr.Head.Ref) {
-		s.logWarn("github_tool_denied", "session", cand.SessionID, "tool", tool, "reason", "head_prefix_mismatch")
+		s.logWarn(client, "github_tool_denied", "session", cand.SessionID, "tool", tool, "reason", "head_prefix_mismatch")
 		return nil, ownedPR{}, ownedPRDenied(number)
 	}
 	if ValidateBranch(owner, repo, pr.Base.Ref) != nil {
-		s.logWarn("github_tool_denied", "session", cand.SessionID, "tool", tool, "reason", "invalid_base_branch")
+		s.logWarn(client, "github_tool_denied", "session", cand.SessionID, "tool", tool, "reason", "invalid_base_branch")
 		return nil, ownedPR{}, ownedPRDenied(number)
 	}
 
@@ -719,7 +720,7 @@ func (s *Service) authorizeOwnedPR(ctx context.Context, identity credservice.Ide
 	// VerifyOwnedPR runs locally with zero network round trips.
 	auth, err := s.auth.VerifyOwnedPR(credservice.WithoutGrantActivity(ctx), identity, cand, meta)
 	if err != nil {
-		s.logWarn("github_tool_denied", "session", cand.SessionID, "tool", tool, "reason", "access_denied")
+		s.logWarn(client, "github_tool_denied", "session", cand.SessionID, "tool", tool, "reason", "access_denied")
 		if errors.Is(err, credservice.ErrPRNotOwned) {
 			return nil, ownedPR{}, ownedPRDenied(number)
 		}
@@ -730,7 +731,7 @@ func (s *Service) authorizeOwnedPR(ctx context.Context, identity credservice.Ide
 	}
 	auth, err = s.auth.VerifyOwnedPR(ctx, identity, cand, meta)
 	if err != nil {
-		s.logWarn("github_tool_denied", "session", cand.SessionID, "tool", tool, "reason", "access_denied")
+		s.logWarn(client, "github_tool_denied", "session", cand.SessionID, "tool", tool, "reason", "access_denied")
 		if errors.Is(err, credservice.ErrPRNotOwned) {
 			return nil, ownedPR{}, ownedPRDenied(number)
 		}

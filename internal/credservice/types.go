@@ -184,6 +184,7 @@ const (
 // Ctx is cancelled when this token is invalidated. Done closes when the
 // authorizing grant ends.
 type TokenAuthResult struct {
+	Client      string
 	SessionID   string
 	GrantID     string
 	SecretName  string
@@ -300,6 +301,7 @@ type ApproveRequestResult struct {
 type AuthorizationResult struct {
 	core         *memoryCore
 	BranchPrefix agentpki.BranchPrefix
+	Client       string
 	SessionID    string
 	GrantID      string
 	RepoID       int64 // immutable repository ID for GitHub pairs, otherwise zero

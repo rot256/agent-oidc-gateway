@@ -62,6 +62,11 @@ func (c *memoryCore) serveAWSCredentials(w http.ResponseWriter, r *http.Request,
 	defer cancel()
 	c.mu.Lock()
 	vendor := c.awsVendor
+	var sessionID, clientName string
+	if s := c.active[identity.ID()]; s != nil {
+		sessionID = s.id
+		clientName = s.client
+	}
 	var members []*grantState
 	var union *awsUnionVend
 	var ip string
@@ -94,7 +99,8 @@ func (c *memoryCore) serveAWSCredentials(w http.ResponseWriter, r *http.Request,
 	}
 	w.Header().Set("Content-Type", "application/json")
 	var body []byte
-	audit, err := vendor.Vend(ctx, lease, vendID, func(result *aws.Credentials, policyEnd time.Time) (time.Time, error) {
+	vendCtx := aws.WithAuditCaller(ctx, sessionID, clientName)
+	audit, err := vendor.Vend(vendCtx, lease, vendID, func(result *aws.Credentials, policyEnd time.Time) (time.Time, error) {
 		var prepared []byte
 		if result != nil {
 			// Prepare the response before the final clock and authority check.

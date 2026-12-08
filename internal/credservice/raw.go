@@ -274,7 +274,7 @@ func (c *memoryCore) redeemRaw(ctx context.Context, identity Identity, in rawRed
 		} else {
 			g.use(s, now)
 		}
-		c.queueInfoLocked("raw_redeemed", "principal_id", identity.ID(), "grant", g.id)
+		c.queueInfoLocked("raw_redeemed", "principal_id", identity.ID(), "grant", g.id, "client", identity.principal().Client())
 	}
 	if usedOwn {
 		ownBucket.lastUsedAt = now

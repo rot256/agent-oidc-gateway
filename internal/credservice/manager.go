@@ -575,6 +575,14 @@ func (m *Manager) SessionLive(sessionID string) (<-chan struct{}, bool) {
 	return c.SessionLive(sessionID)
 }
 
+func (m *Manager) SessionClient(sessionID string) string {
+	c, err := m.getCore()
+	if err != nil {
+		return ""
+	}
+	return c.SessionClient(sessionID)
+}
+
 func (m *Manager) AuthorizeSession(ctx context.Context, sessionID string, pair grants.Pair) (*AuthorizationResult, error) {
 	c, err := m.getCore()
 	if err != nil {

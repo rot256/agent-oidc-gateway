@@ -3,6 +3,8 @@ package auditlog
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -12,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/logscrub"
 )
@@ -19,10 +23,41 @@ import (
 // Entry is a single sanitized audit log record kept in the rolling in-memory tail
 // for the owner status page (§10b, §11).
 type Entry struct {
-	Time    time.Time
-	Level   string
-	Message string
-	Attrs   []Attr
+	Time      time.Time
+	Level     string
+	Message   string
+	Attrs     []Attr
+	ClientKey string
+}
+
+// ClientRingKey returns an opaque ring identifier derived from a validated
+// configured client name (matching agentpki.ValidClientName), or "" if client
+// is empty or invalid. Derive it before display scrubbing so distinct valid
+// client names that redact identically (e.g. "boroughs_east" and
+// "boroughs_west") do not share a UI ring while display redaction remains intact.
+func ClientRingKey(client string) string {
+	if !validClientName(client) {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(client))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func validClientName(name string) bool {
+	if name == "" || !utf8.ValidString(name) {
+		return false
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// Sink receives sanitized audit entries as they are recorded.
+type Sink interface {
+	Record(Entry)
 }
 
 // Attr is a key/value pair attached to an audit Entry.
@@ -148,6 +183,18 @@ func (l *Logger) Tail() []Entry {
 	return l.tail.snapshot()
 }
 
+// Capacity returns the rolling tail size configured on l.
+func (l *Logger) Capacity() int {
+	return l.tail.capacity()
+}
+
+// AttachSink atomically registers or retrieves a keyed Sink on l. On first
+// registration for key, init is called with the current rolling tail snapshot
+// and tail capacity before any subsequent entries are delivered to Record.
+func (l *Logger) AttachSink(key any, init func(initial []Entry, capacity int) Sink) Sink {
+	return l.tail.attachSink(key, init)
+}
+
 const redacted = "[REDACTED]"
 
 func sensitiveKey(key string) bool {
@@ -265,8 +312,20 @@ type teeHandler struct {
 	next           slog.Handler
 	tail           *ringBuffer
 	attrs          []Attr
+	clientKey      string
 	group          string
 	groupRedaction *slog.Attr
+}
+
+func extractClientKey(group string, a slog.Attr) (string, bool) {
+	if group != "" || a.Key != "client" {
+		return "", false
+	}
+	v := a.Value.Resolve()
+	if v.Kind() != slog.KindString {
+		return "", true
+	}
+	return ClientRingKey(v.String()), true
 }
 
 func (h *teeHandler) Enabled(ctx context.Context, level slog.Level) bool {
@@ -286,6 +345,7 @@ func (h *teeHandler) tailAttr(a slog.Attr) Attr {
 
 func (h *teeHandler) Handle(ctx context.Context, r slog.Record) error {
 	collected := slices.Clone(h.attrs)
+	clientKey := h.clientKey
 	safe := slog.NewRecord(r.Time, r.Level, scrubString(r.Message), r.PC)
 	appendAttr := func(a slog.Attr) {
 		if !a.Equal(slog.Attr{}) {
@@ -297,6 +357,9 @@ func (h *teeHandler) Handle(ctx context.Context, r slog.Record) error {
 		appendAttr(*h.groupRedaction)
 	} else {
 		r.Attrs(func(a slog.Attr) bool {
+			if ck, ok := extractClientKey(h.group, a); ok {
+				clientKey = ck
+			}
 			appendAttr(scrubAttr(a))
 			return true
 		})
@@ -307,10 +370,11 @@ func (h *teeHandler) Handle(ctx context.Context, r slog.Record) error {
 		ts = time.Now().UTC()
 	}
 	h.tail.push(Entry{
-		Time:    ts.UTC(),
-		Level:   r.Level.String(),
-		Message: safe.Message,
-		Attrs:   collected,
+		Time:      ts.UTC(),
+		Level:     r.Level.String(),
+		Message:   safe.Message,
+		Attrs:     collected,
+		ClientKey: clientKey,
 	})
 	return h.next.Handle(ctx, safe)
 }
@@ -323,6 +387,9 @@ func (h *teeHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	out.attrs = slices.Clone(h.attrs)
 	safe := make([]slog.Attr, 0, len(attrs))
 	for _, a := range attrs {
+		if ck, ok := extractClientKey(h.group, a); ok {
+			out.clientKey = ck
+		}
 		a = scrubAttr(a)
 		if !a.Equal(slog.Attr{}) {
 			safe = append(safe, a)
@@ -359,10 +426,15 @@ type ringBuffer struct {
 	entries []Entry
 	next    int
 	full    bool
+	sinks   map[any]Sink
 }
 
 func newRingBuffer(size int) *ringBuffer {
 	return &ringBuffer{entries: make([]Entry, size)}
+}
+
+func (r *ringBuffer) capacity() int {
+	return len(r.entries)
 }
 
 func (r *ringBuffer) push(e Entry) {
@@ -373,11 +445,34 @@ func (r *ringBuffer) push(e Entry) {
 	if r.next == 0 {
 		r.full = true
 	}
+	for _, sink := range r.sinks {
+		sink.Record(e)
+	}
+}
+
+func (r *ringBuffer) attachSink(key any, init func(initial []Entry, capacity int) Sink) Sink {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if existing, ok := r.sinks[key]; ok {
+		return existing
+	}
+	sink := init(r.snapshotLocked(), len(r.entries))
+	if sink != nil {
+		if r.sinks == nil {
+			r.sinks = make(map[any]Sink)
+		}
+		r.sinks[key] = sink
+	}
+	return sink
 }
 
 func (r *ringBuffer) snapshot() []Entry {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.snapshotLocked()
+}
+
+func (r *ringBuffer) snapshotLocked() []Entry {
 	if !r.full {
 		out := make([]Entry, r.next)
 		copy(out, r.entries[:r.next])

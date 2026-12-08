@@ -489,7 +489,10 @@ func (h *Handler) renderLog(w http.ResponseWriter, r *http.Request, sess *uiSess
 	}
 	page.Navigation = "log"
 	var logs []auditlog.Entry
-	if h.log != nil {
+	if h.uiLog != nil {
+		logs = h.uiLog.Snapshot()
+		slices.Reverse(logs)
+	} else if h.log != nil {
 		logs = filterLogForUI(h.log.Tail())
 		slices.Reverse(logs)
 	}

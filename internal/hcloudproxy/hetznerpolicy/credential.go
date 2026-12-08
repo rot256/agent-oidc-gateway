@@ -68,6 +68,7 @@ func WidePair(p grantval.Pair) (grantval.Pair, bool) {
 // Ctx is cancelled when this token is invalidated. Done tracks the backing
 // of a single-grant bearer.
 type HetznerAuthResult struct {
+	Client         string
 	SessionID      string
 	GrantID        string
 	Project        string

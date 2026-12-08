@@ -654,7 +654,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		res.Refresh = res.Refresh && g.refreshable
 		res.ExpiresAt = earliestDeadline(res.ExpiresAt, g.expiry())
 		res.AutoGrantedPairs = append(res.AutoGrantedPairs, item.pair)
-		c.queueInfoLocked("grant_auto_approved", "session", s.id, "grant", gid)
+		c.queueInfoLocked("grant_auto_approved", "session", s.id, "grant", gid, "client", s.client)
 	}
 	if len(manual) == 0 {
 		res.GrantedImmediately = true

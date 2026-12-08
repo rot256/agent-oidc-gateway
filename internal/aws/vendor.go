@@ -114,6 +114,24 @@ func (u *Unavailable) Unwrap() error { return u.cause }
 // issue new STS credentials, and there is no usable cached credential.
 var ErrGrantExpiring = errors.New("AWS credential authority expires too soon")
 
+type auditCallerKey struct{}
+
+type auditCaller struct {
+	sessionID string
+	client    string
+}
+
+// WithAuditCaller attaches trusted authority and client identifiers from the
+// authenticated control-plane caller to Vend audit records.
+func WithAuditCaller(ctx context.Context, sessionID, client string) context.Context {
+	return context.WithValue(ctx, auditCallerKey{}, auditCaller{sessionID: sessionID, client: client})
+}
+
+func auditCallerFromContext(ctx context.Context) auditCaller {
+	caller, _ := ctx.Value(auditCallerKey{}).(auditCaller)
+	return caller
+}
+
 // Vend prepares a credential for publication. authorize checks the backing grants
 // and returns its prospective deadline, without recording use for a nil result.
 // With a result, authorize must check its policy cutoff and actual expiry and
@@ -176,6 +194,17 @@ func (v *Vendor) Vend(ctx context.Context, lease *Lease, grantID string, authori
 	if lease.union != nil {
 		memberIDs = lease.union.memberIDs
 	}
+	caller := auditCallerFromContext(ctx)
+	auditPrefix := func() []any {
+		args := make([]any, 0, 12)
+		if caller.sessionID != "" {
+			args = append(args, "session", caller.sessionID)
+		}
+		if caller.client != "" {
+			args = append(args, "client", caller.client)
+		}
+		return args
+	}
 	if issued && valid {
 		lease.cached, lease.policyEnd = result, policyEnd
 		lease.retryAfter, lease.backoff = time.Time{}, 0
@@ -183,7 +212,8 @@ func (v *Vendor) Vend(ctx context.Context, lease *Lease, grantID string, authori
 		if v.log != nil {
 			expiry := result.Expiration.Format(time.RFC3339)
 			audit = func() {
-				v.log.Info(AuditCredentialsIssued, "grant", grantID, "grants", memberIDs, "source_identity", sourceIdentity(grantID), "expires_at", expiry)
+				args := append(auditPrefix(), "grant", grantID, "grants", memberIDs, "source_identity", sourceIdentity(grantID), "expires_at", expiry)
+				v.log.Info(AuditCredentialsIssued, args...)
 			}
 		}
 	} else if failedStage != "" {
@@ -193,7 +223,8 @@ func (v *Vendor) Vend(ctx context.Context, lease *Lease, grantID string, authori
 		lease.failedStage = failedStage
 		if v.log != nil {
 			audit = func() {
-				v.log.Warn(AuditCredentialsUnavailable, "grant", grantID, "grants", memberIDs, "source_identity", sourceIdentity(grantID), "stage", failedStage)
+				args := append(auditPrefix(), "grant", grantID, "grants", memberIDs, "source_identity", sourceIdentity(grantID), "stage", failedStage)
+				v.log.Warn(AuditCredentialsUnavailable, args...)
 			}
 		}
 	}

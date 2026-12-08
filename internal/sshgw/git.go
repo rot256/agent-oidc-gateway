@@ -13,6 +13,7 @@ type gitConn struct {
 	srv       *Server
 	sconn     *ssh.ServerConn
 	sessionID string
+	client    string
 	sessDone  <-chan struct{}
 
 	ctx    context.Context
@@ -36,7 +37,11 @@ func (gc *gitConn) closeAll() {
 	_ = gc.sconn.Close()
 }
 
-func (s *Server) handleGitConn(sconn *ssh.ServerConn, chans <-chan ssh.NewChannel, reqs <-chan *ssh.Request, sessionID string) {
+func (gc *gitConn) logWarn(event string, args ...any) {
+	gc.srv.log.Warn(event, appendClientAttr(gc.client, args)...)
+}
+
+func (s *Server) handleGitConn(sconn *ssh.ServerConn, chans <-chan ssh.NewChannel, reqs <-chan *ssh.Request, sessionID, client string) {
 	sessDone, live := s.svc.SessionLive(sessionID)
 	if !live {
 		_ = sconn.Close()
@@ -48,6 +53,7 @@ func (s *Server) handleGitConn(sconn *ssh.ServerConn, chans <-chan ssh.NewChanne
 		srv:       s,
 		sconn:     sconn,
 		sessionID: sessionID,
+		client:    client,
 		sessDone:  sessDone,
 		ctx:       connCtx,
 		cancel:    cancelConn,
@@ -89,7 +95,7 @@ func (s *Server) handleGitConn(sconn *ssh.ServerConn, chans <-chan ssh.NewChanne
 	go func() {
 		defer gc.wg.Done()
 		for req := range reqs {
-			s.log.Warn("ssh_global_request_refused",
+			gc.logWarn("ssh_global_request_refused",
 				"session", gc.sessionID,
 				"user", "git",
 				"type", req.Type,
@@ -100,7 +106,7 @@ func (s *Server) handleGitConn(sconn *ssh.ServerConn, chans <-chan ssh.NewChanne
 
 	for newChannel := range chans {
 		if newChannel.ChannelType() != "session" {
-			s.log.Warn("ssh_channel_refused",
+			gc.logWarn("ssh_channel_refused",
 				"session", gc.sessionID,
 				"user", "git",
 				"type", newChannel.ChannelType(),
@@ -117,7 +123,7 @@ func (s *Server) handleGitConn(sconn *ssh.ServerConn, chans <-chan ssh.NewChanne
 		}
 
 		if !s.tryAcquireChannel(gc, gc.sessionID) {
-			s.log.Warn("ssh_channel_limit_reached",
+			gc.logWarn("ssh_channel_limit_reached",
 				"session", gc.sessionID,
 				"user", "git",
 				"type", newChannel.ChannelType(),
@@ -173,7 +179,7 @@ func (gc *gitConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.Reque
 				Value string
 			}
 			if err := ssh.Unmarshal(req.Payload, &payload); err != nil || payload.Name != "GIT_PROTOCOL" || !validGitProtocol(payload.Value) {
-				gc.srv.log.Warn("ssh_request_refused",
+				gc.logWarn("ssh_request_refused",
 					"session", gc.sessionID,
 					"user", "git",
 					"type", req.Type,
@@ -199,7 +205,7 @@ func (gc *gitConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.Reque
 			go func() {
 				defer gc.wg.Done()
 				for extra := range inReqs {
-					gc.srv.log.Warn("ssh_request_refused",
+					gc.logWarn("ssh_request_refused",
 						"session", gc.sessionID,
 						"user", "git",
 						"type", extra.Type,
@@ -210,6 +216,7 @@ func (gc *gitConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.Reque
 
 			gc.srv.gitHandler.HandleExec(gc.ctx, GitExecRequest{
 				SessionID:   gc.sessionID,
+				Client:      gc.client,
 				Command:     payload.Command,
 				GitProtocol: gitProtocol,
 				Channel:     ch,
@@ -220,7 +227,7 @@ func (gc *gitConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.Reque
 
 		default:
 			// Refuse shell, pty-req, subsystem (including sftp), agent/X11 forwarding, etc.
-			gc.srv.log.Warn("ssh_request_refused",
+			gc.logWarn("ssh_request_refused",
 				"session", gc.sessionID,
 				"user", "git",
 				"type", req.Type,

@@ -89,12 +89,33 @@ type key struct {
 type token struct {
 	id         string
 	value      string
+	client     string
 	expiresOn  time.Time
 	req        tokenRequest
 	released   bool
 	lastVerify time.Time
 	renewAfter time.Time
 	renewing   bool
+}
+
+type auditClientKey struct{}
+
+// WithAuditClient attaches the authenticated enrolled client name for token
+// lifecycle audit records.
+func WithAuditClient(ctx context.Context, client string) context.Context {
+	return context.WithValue(ctx, auditClientKey{}, client)
+}
+
+func auditClientFromContext(ctx context.Context) string {
+	client, _ := ctx.Value(auditClientKey{}).(string)
+	return client
+}
+
+func appendClientAttr(client string, args ...any) []any {
+	if client == "" {
+		return args
+	}
+	return append(args, "client", client)
 }
 
 // scopeInfo is a scope's resolved permission groups and resource level, or
@@ -547,8 +568,8 @@ func (m *Manager) extend(ctx context.Context, k key, t *token, need time.Time) e
 	t.expiresOn = need
 	m.mu.Unlock()
 	m.log.Info("cloudflare_token_extended",
-		"grant", k.grant, "scope", k.scope, "target", k.target,
-		"cloudflare_id", t.id, "expires_on", req.ExpiresOn)
+		appendClientAttr(t.client, "grant", k.grant, "scope", k.scope, "target", k.target,
+			"cloudflare_id", t.id, "expires_on", req.ExpiresOn)...)
 	return nil
 }
 
@@ -626,10 +647,11 @@ func (m *Manager) retry(ctx context.Context, op string, k key, fn func() error) 
 }
 
 func (m *Manager) mint(ctx, grantCtx context.Context, k key, resource string, need time.Time) (string, error) {
+	auditClient := auditClientFromContext(ctx)
 	req, err := m.buildRequest(ctx, k, resource, need)
 	if err != nil {
 		m.log.Warn("cloudflare_token_mint_failed",
-			"grant", k.grant, "scope", k.scope, "target", k.target, "error", m.errText(err))
+			appendClientAttr(auditClient, "grant", k.grant, "scope", k.scope, "target", k.target, "error", m.errText(err))...)
 		return "", err
 	}
 
@@ -655,18 +677,18 @@ func (m *Manager) mint(ctx, grantCtx context.Context, k key, resource string, ne
 	if err != nil {
 		m.mu.Unlock()
 		m.log.Warn("cloudflare_token_mint_failed",
-			"grant", k.grant, "scope", k.scope, "target", k.target, "error", m.errText(err))
+			appendClientAttr(auditClient, "grant", k.grant, "scope", k.scope, "target", k.target, "error", m.errText(err))...)
 		return "", apiFailure("create the token", err)
 	}
 	m.values[info.Value]++
-	t := &token{id: info.ID, value: info.Value, expiresOn: need, req: req}
+	t := &token{id: info.ID, value: info.Value, client: auditClient, expiresOn: need, req: req}
 	if !sameCondition(info.Condition, req.Condition) {
 		// Never use a token whose IP condition Cloudflare did not confirm.
 		t.released = true
 		m.wg.Add(1)
 		m.mu.Unlock()
 		m.log.Warn("cloudflare_token_condition_unconfirmed",
-			"grant", k.grant, "scope", k.scope, "target", k.target, "cloudflare_id", info.ID)
+			appendClientAttr(auditClient, "grant", k.grant, "scope", k.scope, "target", k.target, "cloudflare_id", info.ID)...)
 		go m.deleteWithRetry(k, t, "ip_condition_unconfirmed")
 		return "", mintError("Cloudflare did not confirm the IP condition on the new token", nil)
 	}
@@ -676,8 +698,8 @@ func (m *Manager) mint(ctx, grantCtx context.Context, k key, resource string, ne
 		m.wg.Add(1)
 		m.mu.Unlock()
 		m.log.Info("cloudflare_token_minted",
-			"grant", k.grant, "scope", k.scope, "target", k.target,
-			"cloudflare_id", info.ID, "expires_on", req.ExpiresOn)
+			appendClientAttr(auditClient, "grant", k.grant, "scope", k.scope, "target", k.target,
+				"cloudflare_id", info.ID, "expires_on", req.ExpiresOn)...)
 		go m.deleteWithRetry(k, t, "grant_ended_during_mint")
 		return "", ErrGrantEnded
 	}
@@ -687,8 +709,8 @@ func (m *Manager) mint(ctx, grantCtx context.Context, k key, resource string, ne
 	m.mu.Unlock()
 
 	m.log.Info("cloudflare_token_minted",
-		"grant", k.grant, "scope", k.scope, "target", k.target,
-		"cloudflare_id", info.ID, "not_before", req.NotBefore, "expires_on", req.ExpiresOn)
+		appendClientAttr(auditClient, "grant", k.grant, "scope", k.scope, "target", k.target,
+			"cloudflare_id", info.ID, "not_before", req.NotBefore, "expires_on", req.ExpiresOn)...)
 
 	if old != nil {
 		m.release(k, old, "replaced")
@@ -828,9 +850,9 @@ func (m *Manager) deleteWithRetry(k key, t *token, reason string) {
 		if err == nil || isNotFound(err) {
 			forget()
 			m.log.Info("cloudflare_token_deleted",
-				"grant", k.grant, "scope", k.scope, "target", k.target,
-				"cloudflare_id", t.id, "reason", reason, "attempt", attempt,
-				"already_gone", err != nil)
+				appendClientAttr(t.client, "grant", k.grant, "scope", k.scope, "target", k.target,
+					"cloudflare_id", t.id, "reason", reason, "attempt", attempt,
+					"already_gone", err != nil)...)
 			return
 		}
 		m.log.Warn("cloudflare_token_delete_failed",
@@ -842,14 +864,14 @@ func (m *Manager) deleteWithRetry(k key, t *token, reason string) {
 		select {
 		case <-m.ctx.Done():
 			m.log.Warn("cloudflare_token_delete_abandoned",
-				"grant", k.grant, "cloudflare_id", t.id, "reason", "gateway_shutdown")
+				appendClientAttr(t.client, "grant", k.grant, "cloudflare_id", t.id, "reason", "gateway_shutdown")...)
 			return
 		case <-time.After(delay):
 		}
 		delay = min(delay*2, maxRetryDelay)
 	}
 	m.log.Warn("cloudflare_token_delete_abandoned",
-		"grant", k.grant, "cloudflare_id", t.id, "reason", "retries_exhausted")
+		appendClientAttr(t.client, "grant", k.grant, "cloudflare_id", t.id, "reason", "retries_exhausted")...)
 }
 
 // sweep deletes this instance's tokens that this process does not hold.

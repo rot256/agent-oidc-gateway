@@ -279,3 +279,97 @@ func TestAuditLog_RedactsEverySharedSecretPrefix(t *testing.T) {
 		})
 	}
 }
+
+type recordingSink struct {
+	entries []Entry
+}
+
+func (s *recordingSink) Record(e Entry) {
+	s.entries = append(s.entries, e)
+}
+
+func TestAuditLog_AttachSinkReplaysInitialAndDeduplicatesKey(t *testing.T) {
+	var buf bytes.Buffer
+	log := New(&buf, 4)
+	if log.Capacity() != 4 {
+		t.Fatalf("Capacity() = %d, want 4", log.Capacity())
+	}
+	log.Info("early_1", "k", "v1")
+	log.Info("early_2", "k", "v2")
+
+	type sinkKey struct{}
+	calls := 0
+	initFn := func(initial []Entry, capacity int) Sink {
+		calls++
+		if capacity != 4 {
+			t.Errorf("init capacity = %d, want 4", capacity)
+		}
+		s := &recordingSink{entries: append([]Entry(nil), initial...)}
+		return s
+	}
+
+	s1 := log.AttachSink(sinkKey{}, initFn).(*recordingSink)
+	s2 := log.AttachSink(sinkKey{}, initFn).(*recordingSink)
+	if s1 != s2 || calls != 1 {
+		t.Fatalf("AttachSink did not deduplicate key: calls=%d s1=%p s2=%p", calls, s1, s2)
+	}
+
+	for i := range 6 {
+		log.Info("live", "idx", i)
+	}
+	if len(s1.entries) != 8 {
+		t.Fatalf("sink recorded %d entries, want 8", len(s1.entries))
+	}
+	if s1.entries[0].Message != "early_1" || s1.entries[1].Message != "early_2" || s1.entries[7].Message != "live" {
+		t.Fatalf("unexpected sink sequence: %+v", s1.entries)
+	}
+}
+
+func TestAuditLog_ClientRingKeyPreservesDistinctPreScrubClients(t *testing.T) {
+	var buf bytes.Buffer
+	log := New(&buf, 10)
+
+	// Both client names are valid per agentpki.ValidClientName and both contain
+	// the "ghs_" secret prefix, so display scrubbing replaces both with [REDACTED].
+	log.Info("identity_authority_started", "session", "s1", "client", "boroughs_east")
+	log.Info("identity_authority_started", "session", "s2", "client", "boroughs_west")
+	log.Slog().With("client", "boroughs_east").Info("with_attr_event")
+	log.Info("empty_client", "client", "")
+	log.Info("invalid_whitespace_client", "client", "bad client")
+
+	out := buf.String()
+	if strings.Contains(out, "boroughs_east") || strings.Contains(out, "boroughs_west") {
+		t.Fatalf("secret-matching client name leaked to JSON output: %s", out)
+	}
+
+	tail := log.Tail()
+	if len(tail) != 5 {
+		t.Fatalf("tail len = %d, want 5", len(tail))
+	}
+	for _, idx := range []int{0, 1, 2} {
+		if tail[idx].ClientKey == "" {
+			t.Fatalf("entry %d ClientKey is empty", idx)
+		}
+		if strings.Contains(tail[idx].ClientKey, "boroughs") {
+			t.Fatalf("entry %d ClientKey %q retained raw name", idx, tail[idx].ClientKey)
+		}
+		foundRedacted := false
+		for _, a := range tail[idx].Attrs {
+			if a.Key == "client" && a.Value == redacted {
+				foundRedacted = true
+			}
+		}
+		if !foundRedacted {
+			t.Fatalf("entry %d client attr was not display-redacted: %+v", idx, tail[idx].Attrs)
+		}
+	}
+	if tail[0].ClientKey == tail[1].ClientKey {
+		t.Fatalf("distinct clients collided on ClientKey %q", tail[0].ClientKey)
+	}
+	if tail[0].ClientKey != tail[2].ClientKey {
+		t.Fatalf("WithAttrs ClientKey %q != direct ClientKey %q", tail[2].ClientKey, tail[0].ClientKey)
+	}
+	if tail[3].ClientKey != "" || tail[4].ClientKey != "" {
+		t.Fatalf("invalid client names produced non-empty ClientKey: %q, %q", tail[3].ClientKey, tail[4].ClientKey)
+	}
+}

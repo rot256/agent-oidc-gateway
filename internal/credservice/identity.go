@@ -47,6 +47,8 @@ func (i Identity) principal() agentpki.SealedPrincipal {
 
 func (i Identity) ID() string { return i.principal().ID() }
 
+func (i Identity) Client() string { return i.principal().Client() }
+
 func (i Identity) BranchPrefix() agentpki.BranchPrefix { return i.principal().BranchPrefix() }
 
 // AgentTLSOptions supplies the live client CA pool to both TLS listener paths.

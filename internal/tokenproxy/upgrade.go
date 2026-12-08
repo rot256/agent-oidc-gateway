@@ -108,7 +108,7 @@ func (h *Handler) handleUpgradeResponse(
 	setOnRevoke func(func(string)),
 ) {
 	if !isWebSocketUpgrade(resp.Header) || len(resp.Header.Values(webSocketExtensions)) != 0 {
-		h.logWarn("token_proxy_denied",
+		h.logWarn(authRes.Client, "token_proxy_denied",
 			"reason", "invalid_upstream_upgrade",
 			"session", authRes.SessionID,
 			"grant", authRes.GrantID,
@@ -123,7 +123,7 @@ func (h *Handler) handleUpgradeResponse(
 
 	backConn, ok := resp.Body.(io.ReadWriteCloser)
 	if !ok {
-		h.logWarn("token_proxy_denied",
+		h.logWarn(authRes.Client, "token_proxy_denied",
 			"reason", "invalid_upstream_upgrade",
 			"session", authRes.SessionID,
 			"grant", authRes.GrantID,
@@ -139,7 +139,7 @@ func (h *Handler) handleUpgradeResponse(
 
 	ended := func() bool { return revoked() || h.useEnded(authRes) }
 	if ended() {
-		h.logWarn("token_proxy_denied",
+		h.logWarn(authRes.Client, "token_proxy_denied",
 			"reason", "grant_ended",
 			"session", authRes.SessionID,
 			"grant", authRes.GrantID,
@@ -156,7 +156,7 @@ func (h *Handler) handleUpgradeResponse(
 	rc := http.NewResponseController(w)
 	clientConn, brw, err := rc.Hijack()
 	if err != nil {
-		h.logWarn("token_proxy_denied",
+		h.logWarn(authRes.Client, "token_proxy_denied",
 			"reason", "hijack_failed",
 			"session", authRes.SessionID,
 			"grant", authRes.GrantID,
@@ -213,7 +213,7 @@ func (h *Handler) handleUpgradeResponse(
 	outHdr := make(http.Header, len(resp.Header)+2)
 	copySanitizedResponseHeaders(outHdr, resp.Header)
 	if redactor != nil && redactor.RedactHeader(outHdr) {
-		h.logAlert("token_response_secret_redacted",
+		h.logAlert(authRes.Client, "token_response_secret_redacted",
 			"alert", true,
 			"session", authRes.SessionID,
 			"grant", authRes.GrantID,
@@ -234,7 +234,7 @@ func (h *Handler) handleUpgradeResponse(
 		Header:     outHdr,
 	}
 	if authRes.RecordUse != nil && authRes.RecordUse(r.Context()) != nil {
-		h.logWarn("token_proxy_denied", "reason", "grant_ended", "session", authRes.SessionID, "grant", authRes.GrantID,
+		h.logWarn(authRes.Client, "token_proxy_denied", "reason", "grant_ended", "session", authRes.SessionID, "grant", authRes.GrantID,
 			"secret_name", authRes.SecretName, "destination", destOrigin, "method", r.Method, "protocol", webSocketProtocol)
 		return
 	}
@@ -252,7 +252,7 @@ func (h *Handler) handleUpgradeResponse(
 	}
 
 	start := h.now()
-	h.logInfo("token_proxy_upgrade",
+	h.logInfo(authRes.Client, "token_proxy_upgrade",
 		"session", authRes.SessionID,
 		"grant", authRes.GrantID,
 		"secret_name", authRes.SecretName,
@@ -286,7 +286,7 @@ func (h *Handler) handleUpgradeResponse(
 
 	go func() {
 		alertOnce := sync.OnceFunc(func() {
-			h.logAlert("token_response_secret_redacted",
+			h.logAlert(authRes.Client, "token_response_secret_redacted",
 				"alert", true,
 				"session", authRes.SessionID,
 				"grant", authRes.GrantID,
@@ -332,7 +332,7 @@ func (h *Handler) handleUpgradeResponse(
 	}
 
 	dur := max(0, h.now().Sub(start))
-	h.logInfo("token_proxy_upgrade_closed",
+	h.logInfo(authRes.Client, "token_proxy_upgrade_closed",
 		"session", authRes.SessionID,
 		"grant", authRes.GrantID,
 		"secret_name", authRes.SecretName,

@@ -380,10 +380,54 @@ func (h *Handler) beginOp() bool {
 	return true
 }
 
+type gitAuditClientKey struct{}
+
+func withGitAuditClient(ctx context.Context, client string) context.Context {
+	if client == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, gitAuditClientKey{}, client)
+}
+
+func gitAuditClientFromContext(ctx context.Context) string {
+	client, _ := ctx.Value(gitAuditClientKey{}).(string)
+	return client
+}
+
+func appendClientAttr(client string, args []any) []any {
+	if client == "" {
+		return args
+	}
+	out := make([]any, 0, len(args)+2)
+	out = append(out, args...)
+	return append(out, "client", client)
+}
+
+func (h *Handler) resolveClient(req sshgw.GitExecRequest) string {
+	if req.Client != "" {
+		return req.Client
+	}
+	if req.SessionID != "" {
+		if sc, ok := h.auth.(interface{ SessionClient(string) string }); ok {
+			return sc.SessionClient(req.SessionID)
+		}
+	}
+	return ""
+}
+
+func (h *Handler) logInfo(client, msg string, args ...any) {
+	h.log.Info(msg, appendClientAttr(client, args)...)
+}
+
+func (h *Handler) logWarn(client, msg string, args ...any) {
+	h.log.Warn(msg, appendClientAttr(client, args)...)
+}
+
 // HandleExec implements sshgw.GitHandler.
 func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
+	req.Client = h.resolveClient(req)
 	if !h.beginOp() {
-		h.log.Warn("git_op",
+		h.logWarn(req.Client, "git_op",
 			"session", req.SessionID,
 			"result", "rejected",
 			"reason", "shutting_down",
@@ -417,7 +461,7 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 
 	parsed, err := ParseExecCommand(req.Command)
 	if err != nil {
-		h.log.Warn("git_op",
+		h.logWarn(req.Client, "git_op",
 			"session", req.SessionID,
 			"result", "rejected",
 			"reason", "invalid_command",
@@ -428,7 +472,7 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 	}
 
 	if req.GitProtocol != "" && !ValidGitProtocol(req.GitProtocol) {
-		h.log.Warn("git_op",
+		h.logWarn(req.Client, "git_op",
 			"session", req.SessionID,
 			"repo", parsed.RepoSlug(),
 			"direction", parsed.Direction,
@@ -455,7 +499,7 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 
 	sessDone, live := h.auth.SessionLive(req.SessionID)
 	if !live {
-		h.log.Warn("git_op",
+		h.logWarn(req.Client, "git_op",
 			"session", req.SessionID,
 			"repo", parsed.RepoSlug(),
 			"direction", parsed.Direction,
@@ -470,6 +514,9 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 	}
 
 	authRes, err := h.authorizeExec(opCtx, req.SessionID, pair)
+	if authRes != nil && authRes.Client != "" {
+		req.Client = authRes.Client
+	}
 	if err != nil || authRes.RepoID <= 0 {
 		reason := "access_denied"
 		message := "gateway: access denied: missing " + pair.String() + "; run: " + pair.RequestHint()
@@ -477,7 +524,7 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 			reason = "repo_identity_unverified"
 			message = "gateway: GitHub repository identity does not match the grant"
 		}
-		h.log.Warn("git_op",
+		h.logWarn(req.Client, "git_op",
 			"session", req.SessionID,
 			"repo", parsed.RepoSlug(),
 			"direction", parsed.Direction,
@@ -490,6 +537,7 @@ func (h *Handler) HandleExec(ctx context.Context, req sshgw.GitExecRequest) {
 		sendExitStatus(req.Channel, 1)
 		return
 	}
+	opCtx = withGitAuditClient(opCtx, req.Client)
 
 	// Take a config snapshot after authorization. Reload revokes the grant
 	// if any GitHub settings changed, including during snapshot selection.
@@ -628,7 +676,7 @@ func (h *Handler) verifyRepoIdentity(ctx context.Context, req sshgw.GitExecReque
 	if err == nil && current.RepoID == auth.RepoID {
 		return true
 	}
-	h.log.Warn("git_op", "session", req.SessionID, "grant", auth.GrantID,
+	h.logWarn(req.Client, "git_op", "session", req.SessionID, "grant", auth.GrantID,
 		"repo", parsed.RepoSlug(), "direction", parsed.Direction, "result", "denied", "reason", "repo_identity_unverified")
 	replySSHRequest(req.Request, true)
 	writeChannelStderr(req.Channel, "gateway: GitHub repository identity does not match the grant\n")
@@ -662,7 +710,7 @@ func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, par
 	mp, _, err := h.ensureAndRefreshMirrorLocked(ctx, auth.RepoID, parsed.Owner, parsed.Repo)
 	entry.mu.Unlock()
 	if err != nil {
-		h.log.Warn("git_op",
+		h.logWarn(req.Client, "git_op",
 			"session", req.SessionID,
 			"grant", auth.GrantID,
 			"repo", repoSlug,
@@ -677,7 +725,7 @@ func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, par
 	entry.mu.RLock()
 	if h.mirrorDirtyLocked(auth.RepoID, entry) {
 		entry.mu.RUnlock()
-		h.log.Warn("git_op",
+		h.logWarn(req.Client, "git_op",
 			"session", req.SessionID,
 			"grant", auth.GrantID,
 			"repo", repoSlug,
@@ -715,7 +763,7 @@ func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, par
 	if exitCode != 0 {
 		result = "error"
 	}
-	h.log.Info("git_op",
+	h.logInfo(req.Client, "git_op",
 		"session", req.SessionID,
 		"grant", auth.GrantID,
 		"repo", repoSlug,
@@ -740,7 +788,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	mp, head, err := h.ensureAndRefreshMirrorLocked(ctx, auth.RepoID, parsed.Owner, parsed.Repo)
 	if err != nil {
 		entry.mu.Unlock()
-		h.log.Warn("git_op",
+		h.logWarn(req.Client, "git_op",
 			"session", req.SessionID,
 			"grant", auth.GrantID,
 			"repo", repoSlug,
@@ -774,7 +822,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	})
 	if err != nil {
 		entry.mu.Unlock()
-		h.log.Warn("git_op",
+		h.logWarn(req.Client, "git_op",
 			"session", req.SessionID,
 			"grant", auth.GrantID,
 			"repo", repoSlug,
@@ -789,7 +837,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	if err := h.markMirrorDirtyLocked(auth.RepoID, entry); err != nil {
 		cleanupHook()
 		entry.mu.Unlock()
-		h.log.Warn("git_op",
+		h.logWarn(req.Client, "git_op",
 			"session", req.SessionID,
 			"grant", auth.GrantID,
 			"repo", repoSlug,
@@ -872,9 +920,9 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		fields = append(fields, "reason", reason)
 	}
 	if result == "ok" {
-		h.log.Info("git_op", fields...)
+		h.logInfo(req.Client, "git_op", fields...)
 	} else {
-		h.log.Warn("git_op", fields...)
+		h.logWarn(req.Client, "git_op", fields...)
 	}
 }
 

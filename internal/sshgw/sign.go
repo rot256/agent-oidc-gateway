@@ -50,6 +50,7 @@ func (s *Server) authenticateSignUser(pubKey ssh.PublicKey) (*ssh.Permissions, e
 	return &ssh.Permissions{
 		Extensions: map[string]string{
 			extSessionID: sessionID,
+			extClient:    s.sessionClient(sessionID),
 			extMode:      connModeSign,
 		},
 	}, nil
@@ -80,7 +81,7 @@ func (bc *bastionConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Requ
 		}
 
 		if req.Type != "exec" {
-			bc.srv.log.Warn("ssh_request_refused",
+			bc.logWarn("ssh_request_refused",
 				"session", bc.sessionID,
 				"mode", connModeSign,
 				"type", req.Type,
@@ -93,7 +94,7 @@ func (bc *bastionConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Requ
 			Command string
 		}
 		if err := ssh.Unmarshal(req.Payload, &payload); err != nil || payload.Command != signExecCommand {
-			bc.srv.log.Warn("ssh_sign_command_refused",
+			bc.logWarn("ssh_sign_command_refused",
 				"session", bc.sessionID,
 				"reason", "invalid_command",
 			)
@@ -104,7 +105,7 @@ func (bc *bastionConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Requ
 
 		authRes, err := bc.checkGrant("", true)
 		if err != nil {
-			bc.srv.log.Warn("ssh_sign_denied",
+			bc.logWarn("ssh_sign_denied",
 				"session", bc.sessionID,
 				"reason", signErrorReason(err),
 			)
@@ -129,7 +130,7 @@ func (bc *bastionConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Requ
 		go func() {
 			defer bc.wg.Done()
 			for extra := range inReqs {
-				bc.srv.log.Warn("ssh_request_refused",
+				bc.logWarn("ssh_request_refused",
 					"session", bc.sessionID,
 					"mode", connModeSign,
 					"type", extra.Type,
@@ -152,7 +153,7 @@ func (bc *bastionConn) executeSign(ch ssh.Channel) {
 		return
 	}
 	if len(data) > sshpolicy.MaxSignPayloadBytes {
-		bc.srv.log.Warn("ssh_sign_rejected",
+		bc.logWarn("ssh_sign_rejected",
 			"session", bc.sessionID,
 			"reason", "payload_too_large",
 			"max_bytes", sshpolicy.MaxSignPayloadBytes,
@@ -180,7 +181,7 @@ func (bc *bastionConn) executeSign(ch ssh.Channel) {
 		}
 	}
 	if err != nil {
-		bc.srv.log.Warn("ssh_sign_failed",
+		bc.logWarn("ssh_sign_failed",
 			"session", bc.sessionID,
 			"reason", signErrorReason(err),
 		)
@@ -215,16 +216,20 @@ func (bc *bastionConn) executeSign(ch ssh.Channel) {
 	_, _ = ch.SendRequest("exit-status", false, exitStatusPayload(0))
 }
 
+func (bc *bastionConn) logWarn(event string, args ...any) {
+	bc.srv.log.Warn(event, appendClientAttr(bc.client, args)...)
+}
+
 func (bc *bastionConn) logRefused(event, reqType string) {
 	if bc.mode == connModeSign {
-		bc.srv.log.Warn(event,
+		bc.logWarn(event,
 			"session", bc.sessionID,
 			"mode", connModeSign,
 			"type", reqType,
 		)
 		return
 	}
-	bc.srv.log.Warn(event,
+	bc.logWarn(event,
 		"session", bc.sessionID,
 		"box", bc.box,
 		"account", bc.account,

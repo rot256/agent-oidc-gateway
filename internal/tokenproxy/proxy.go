@@ -116,7 +116,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if rec == http.ErrAbortHandler {
 				panic(rec)
 			}
-			h.logWarn("token_proxy_panic", "method", r.Method)
+			h.logWarn("", "token_proxy_panic", "method", r.Method)
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 		}
 	}()
@@ -127,7 +127,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if strings.EqualFold(r.Method, http.MethodTrace) || strings.EqualFold(r.Method, http.MethodConnect) {
-		h.logWarn("token_proxy_denied",
+		h.logWarn("", "token_proxy_denied",
 			"reason", "method_not_allowed",
 			"method", r.Method,
 			"status", http.StatusMethodNotAllowed,
@@ -138,7 +138,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	destOrigin, destHost, upstreamPath, rawUpstreamPath, err := parseForwardPath(r.URL)
 	if err != nil {
-		h.logWarn("token_proxy_denied",
+		h.logWarn("", "token_proxy_denied",
 			"reason", "invalid_path",
 			"method", r.Method,
 			"status", http.StatusBadRequest,
@@ -148,7 +148,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if strings.ContainsRune(r.URL.RawQuery, ';') {
-		h.logWarn("token_proxy_denied",
+		h.logWarn("", "token_proxy_denied",
 			"reason", "invalid_query",
 			"destination", destOrigin,
 			"method", r.Method,
@@ -159,7 +159,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	parsedQuery, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
-		h.logWarn("token_proxy_denied",
+		h.logWarn("", "token_proxy_denied",
 			"reason", "invalid_query",
 			"destination", destOrigin,
 			"method", r.Method,
@@ -171,7 +171,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	r = r.WithContext(bearer.RequestContext(r))
 	if !bearer.PeerIP(r.Context()).IsValid() {
-		h.logWarn("token_proxy_denied", "reason", "tls_peer_required", "method", r.Method, "status", http.StatusUnauthorized)
+		h.logWarn("", "token_proxy_denied", "reason", "tls_peer_required", "method", r.Method, "status", http.StatusUnauthorized)
 		http.Error(w, "TLS peer required", http.StatusUnauthorized)
 		return
 	}
@@ -181,7 +181,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if reason == "missing_token" {
 			status = http.StatusUnauthorized
 		}
-		h.logWarn("token_proxy_denied", "reason", reason, "destination", destOrigin, "method", r.Method, "status", status)
+		h.logWarn("", "token_proxy_denied", "reason", reason, "destination", destOrigin, "method", r.Method, "status", status)
 		http.Error(w, "token placement rejected", status)
 		return
 	}
@@ -191,7 +191,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, credservice.ErrLocked):
 			http.Error(w, "locked", http.StatusServiceUnavailable)
 		case errors.Is(err, credservice.ErrDestinationMismatch):
-			h.logAlert("token_destination_mismatch",
+			h.logAlert(authRes.Client, "token_destination_mismatch",
 				"alert", true,
 				"session", authRes.SessionID,
 				"grant", authRes.GrantID,
@@ -203,7 +203,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			)
 			http.Error(w, "destination mismatch", http.StatusForbidden)
 		case errors.Is(err, credservice.ErrInvalidToken):
-			h.logWarn("token_proxy_denied",
+			h.logWarn("", "token_proxy_denied",
 				"reason", "invalid_token",
 				"destination", destOrigin,
 				"method", r.Method,
@@ -211,6 +211,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			)
 			http.Error(w, "invalid token", http.StatusUnauthorized)
 		default:
+			client := ""
 			args := []any{
 				"reason", "access_denied",
 				"destination", destOrigin,
@@ -218,20 +219,21 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"status", http.StatusForbidden,
 			}
 			if authRes != nil {
+				client = authRes.Client
 				args = append(args,
 					"session", authRes.SessionID,
 					"grant", authRes.GrantID,
 					"secret_name", authRes.SecretName,
 				)
 			}
-			h.logWarn("token_proxy_denied", args...)
+			h.logWarn(client, "token_proxy_denied", args...)
 			http.Error(w, "access denied", http.StatusForbidden)
 		}
 		return
 	}
 
 	deny := func(reason string, status int, message string) {
-		h.logWarn("token_proxy_denied", "reason", reason, "session", authRes.SessionID, "grant", authRes.GrantID,
+		h.logWarn(authRes.Client, "token_proxy_denied", "reason", reason, "session", authRes.SessionID, "grant", authRes.GrantID,
 			"secret_name", authRes.SecretName, "destination", destOrigin, "method", r.Method, "status", status)
 		http.Error(w, message, status)
 	}
@@ -364,7 +366,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if isUpgrade && !recheckRes.Upgrade {
-		h.logWarn("token_proxy_denied",
+		h.logWarn(authRes.Client, "token_proxy_denied",
 			"reason", "upgrade_not_allowed",
 			"session", authRes.SessionID,
 			"grant", authRes.GrantID,
@@ -562,7 +564,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.logInfo("token_proxy_request",
+	h.logInfo(authRes.Client, "token_proxy_request",
 		"session", authRes.SessionID,
 		"grant", authRes.GrantID,
 		"secret_name", authRes.SecretName,
@@ -579,7 +581,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Del("Content-Length")
 	}
 	if redactor.RedactHeader(w.Header()) {
-		h.logAlert("token_response_secret_redacted",
+		h.logAlert(authRes.Client, "token_response_secret_redacted",
 			"alert", true,
 			"session", authRes.SessionID,
 			"grant", authRes.GrantID,
@@ -648,7 +650,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	cleanEOF := false
 	for {
 		if grantRevoked.Load() || h.useEnded(authRes) {
-			h.logWarn("token_proxy_stream_aborted",
+			h.logWarn(authRes.Client, "token_proxy_stream_aborted",
 				"reason", "grant_ended",
 				"session", authRes.SessionID,
 				"grant", authRes.GrantID,
@@ -661,7 +663,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		n, readErr := body.Read(buf)
 		if n > 0 {
 			if grantRevoked.Load() || h.useEnded(authRes) {
-				h.logWarn("token_proxy_stream_aborted",
+				h.logWarn(authRes.Client, "token_proxy_stream_aborted",
 					"reason", "grant_ended",
 					"session", authRes.SessionID,
 					"grant", authRes.GrantID,
@@ -674,7 +676,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			out, hit := stream.Process(buf[:n])
 			if hit && !bodyAlerted {
 				bodyAlerted = true
-				h.logAlert("token_response_secret_redacted",
+				h.logAlert(authRes.Client, "token_response_secret_redacted",
 					"alert", true,
 					"session", authRes.SessionID,
 					"grant", authRes.GrantID,
@@ -699,7 +701,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if readErr != nil {
 			if grantRevoked.Load() || h.useEnded(authRes) {
-				h.logWarn("token_proxy_stream_aborted",
+				h.logWarn(authRes.Client, "token_proxy_stream_aborted",
 					"reason", "grant_ended",
 					"session", authRes.SessionID,
 					"grant", authRes.GrantID,
@@ -719,7 +721,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		tail, hit := stream.Flush()
 		if hit && !bodyAlerted {
 			bodyAlerted = true
-			h.logAlert("token_response_secret_redacted",
+			h.logAlert(authRes.Client, "token_response_secret_redacted",
 				"alert", true,
 				"session", authRes.SessionID,
 				"grant", authRes.GrantID,
@@ -1000,20 +1002,29 @@ func copySanitizedResponseHeaders(dst, src http.Header) {
 	}
 }
 
-func (h *Handler) logInfo(msg string, args ...any) {
+func appendClientAttr(client string, args []any) []any {
+	if client == "" {
+		return args
+	}
+	out := make([]any, 0, len(args)+2)
+	out = append(out, args...)
+	return append(out, "client", client)
+}
+
+func (h *Handler) logInfo(client, msg string, args ...any) {
 	if h.log != nil {
-		h.log.Info(msg, args...)
+		h.log.Info(msg, appendClientAttr(client, args)...)
 	}
 }
 
-func (h *Handler) logWarn(msg string, args ...any) {
+func (h *Handler) logWarn(client, msg string, args ...any) {
 	if h.log != nil {
-		h.log.Warn(msg, args...)
+		h.log.Warn(msg, appendClientAttr(client, args)...)
 	}
 }
 
-func (h *Handler) logAlert(msg string, args ...any) {
+func (h *Handler) logAlert(client, msg string, args ...any) {
 	if h.log != nil {
-		h.log.Error(msg, args...)
+		h.log.Error(msg, appendClientAttr(client, args)...)
 	}
 }

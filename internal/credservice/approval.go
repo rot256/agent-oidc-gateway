@@ -383,6 +383,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 			"session", pr.sessionID,
 			"grant", grantID,
 			"request", pr.id,
+			"client", s.client,
 		)
 	}
 

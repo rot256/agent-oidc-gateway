@@ -785,7 +785,11 @@ func (h *Handler) validateAndPushUpstreamLocked(
 		return nil
 	})
 	if err != nil {
-		h.log.Warn("git_upstream_push_failed",
+		client := auth.Client
+		if client == "" {
+			client = gitAuditClientFromContext(ctx)
+		}
+		h.logWarn(client, "git_upstream_push_failed",
 			"session", sessionID,
 			"repo", repoSlug,
 			"refs", formatRefUpdates(updates),

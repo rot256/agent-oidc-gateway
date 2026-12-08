@@ -167,7 +167,7 @@ func (s *Service) readList(ctx context.Context, identity credservice.Identity, s
 	}
 	if err != nil {
 		if scopeHead == "" {
-			s.logWarn("github_tool_denied", "tool", tool, "reason", "access_denied")
+			s.logWarn(identity.Client(), "github_tool_denied", "tool", tool, "reason", "access_denied")
 		}
 		return nil, 0, err
 	}

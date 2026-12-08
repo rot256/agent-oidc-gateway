@@ -242,9 +242,10 @@ func (h *Handler) serveUpstreamShimConn(ctx context.Context, conn net.Conn, expe
 		return
 	}
 
+	auditClient := gitAuditClientFromContext(ctx)
 	client, err := h.dialUpstreamSSH(ctx)
 	if err != nil {
-		h.log.Warn("git_upstream_dial_failed", "error", err.Error())
+		h.logWarn(auditClient, "git_upstream_dial_failed", "error", err.Error())
 		sendExit(255, "gateway: upstream ssh connection failed\n")
 		return
 	}
@@ -255,7 +256,7 @@ func (h *Handler) serveUpstreamShimConn(ctx context.Context, conn net.Conn, expe
 
 	upCh, upReqs, err := client.OpenChannel("session", nil)
 	if err != nil {
-		h.log.Warn("git_upstream_channel_failed", "error", err.Error())
+		h.logWarn(auditClient, "git_upstream_channel_failed", "error", err.Error())
 		sendExit(255, "gateway: upstream ssh session failed\n")
 		return
 	}
@@ -272,7 +273,7 @@ func (h *Handler) serveUpstreamShimConn(ctx context.Context, conn net.Conn, expe
 	ok, err := upCh.SendRequest("exec", true, ssh.Marshal(struct{ Command string }{Command: expectedCmd}))
 	if err != nil || !ok {
 		go ssh.DiscardRequests(upReqs)
-		h.log.Warn("git_upstream_exec_rejected")
+		h.logWarn(auditClient, "git_upstream_exec_rejected")
 		sendExit(255, "gateway: upstream git command rejected\n")
 		return
 	}

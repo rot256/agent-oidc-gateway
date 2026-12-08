@@ -67,6 +67,7 @@ func (c *memoryCore) issueSSHCertificate(ctx context.Context, identity Identity,
 	c.scheduleSlotExpiryLocked(s, now)
 	c.queueInfoLocked("ssh_certificate_issued",
 		"session", s.id,
+		"client", s.client,
 		"serial", serial,
 		"valid_before", res.ValidBefore.Format(time.RFC3339),
 	)

@@ -1012,9 +1012,11 @@ func (c *memoryCore) expireGrantContext(g *grantState) {
 		c.scheduleGrantExpiryLocked(g, now)
 		return
 	}
-	c.revokeGrantLocked(g)
 	if s := c.sessionsByID[g.sessionID]; s != nil {
 		c.pruneSessionLocked(s, now)
+	}
+	if !g.revoked {
+		c.revokeGrantLocked(g)
 	}
 }
 
@@ -1031,7 +1033,7 @@ func (c *memoryCore) recheckGrantPoliciesLocked(actor *actorIdentity) {
 			}
 			if !c.approvalStillAllowed(c.cfg, g.approval()) {
 				c.revokeGrantLocked(g)
-				c.queueWarnLocked("grant_revoked_policy_change", "session", s.id, "grant", g.id)
+				c.queueWarnLocked("grant_revoked_policy_change", "session", s.id, "grant", g.id, "client", s.client)
 			}
 		}
 	}
@@ -1172,7 +1174,7 @@ func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
 		g.cancelLocked()
 		c.removeGrantBearersLocked(s, g)
 		delete(s.grants, gid)
-		c.queueInfoLocked("grant_expired", "session", s.id, "grant", g.id)
+		c.queueInfoLocked("grant_expired", "session", s.id, "grant", g.id, "client", s.client)
 	}
 	s.grantOrder = keptGrants
 
@@ -1404,6 +1406,7 @@ func (c *memoryCore) authorizeSessionLocked(ctx context.Context, s *sessionState
 	}
 	return &AuthorizationResult{
 		BranchPrefix: s.principal.BranchPrefix(),
+		Client:       s.client,
 		RepoID:       repoID,
 		SessionID:    matched.sessionID,
 		GrantID:      matched.id,
@@ -1411,6 +1414,21 @@ func (c *memoryCore) authorizeSessionLocked(ctx context.Context, s *sessionState
 		Ctx:          matched.ctx,
 		Done:         matched.ctx.Done(),
 	}, nil
+}
+
+func (c *memoryCore) SessionClient(sessionID string) string {
+	if sessionID == "" {
+		return ""
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.isClosedLocked() {
+		return ""
+	}
+	if s := c.sessionsByID[sessionID]; s != nil {
+		return s.client
+	}
+	return ""
 }
 
 func (c *memoryCore) SessionLive(sessionID string) (<-chan struct{}, bool) {

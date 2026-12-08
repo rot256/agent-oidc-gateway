@@ -21,7 +21,7 @@ func (h *Handler) verifyAfterDispatch(
 	parent context.Context,
 	client upstreamClient,
 	pairs []grants.Pair,
-	sessionID, grantID, project string,
+	clientID, sessionID, grantID, project string,
 	matched *MatchedRoute,
 	forwardBody []byte,
 ) {
@@ -31,7 +31,7 @@ func (h *Handler) verifyAfterDispatch(
 	if len(problems) == 0 {
 		return
 	}
-	h.logAlert("hcloud_post_dispatch_scope_mismatch",
+	h.logAlert(clientID, "hcloud_post_dispatch_scope_mismatch",
 		"alert", true,
 		"session", sessionID,
 		"grant", grantID,
