@@ -1295,12 +1295,12 @@ func withoutGHRepoEnv(getenv gwclient.GetenvFunc) gwclient.GetenvFunc {
 // treated by gh as a branch name or rejected, so it does not select a host.
 var (
 	ghPullURLPath  = regexp.MustCompile(`^/[^/]+/[^/]+/pull/\d+`)
-	ghIssueURLPath = regexp.MustCompile(`^/[^/]+/[^/]+/(?:issues|pull)/\d+`)
+	ghIssueURLPath = regexp.MustCompile(`^/[^/]+/[^/]+/issues/\d+`)
 )
 
 // parseItemURLHost returns the host of raw when gh would take the host and
 // repository from it: an http(s) URL whose path is a pull request URL for
-// pr commands or an issue or pull request URL for issue commands.
+// pr commands or an issue URL for issue commands.
 func parseItemURLHost(group, raw string) (string, bool) {
 	u, err := url.Parse(raw)
 	if err != nil {
