@@ -180,7 +180,7 @@ func TestReloadAfterHybridPassphraseUnlock(t *testing.T) {
 	}
 	encryptedCA := encryptGatewayFixture(t, []byte(noCAMarker), groups, 0, nil)
 	expectReloadError(t, gw, encryptedCA, "agent_identity.ca_cert must be unencrypted")
-	changed := strings.Replace(next, strings.Split(blob, "\n")[1], "replaced-armor", 1)
+	changed := strings.Replace(next, strings.Split(blob, "\n")[1], "cmVwbGFjZWQtYXJtb3I=", 1) // still valid base64 armor
 	expectReloadError(t, gw, encryptGatewayFixture(t, []byte(changed), groups, 0, nil), "age_identity change requires restart")
 }
 

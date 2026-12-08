@@ -2,9 +2,11 @@ package config
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -302,70 +304,40 @@ func walkSOPSCleartext(node *yaml.Node, path []yamlPathSegment) error {
 	return nil
 }
 
-// validateSOPSDecryptedScalars verifies after SOPS decryption that every
-// non-null, non-empty scalar outside sopsCleartextAllowlist was actually
-// decrypted by SOPS rather than left in cleartext with a forged ENC[...] shape.
-func validateSOPSDecryptedScalars(rawYAML, decryptedYAML []byte) error {
-	rawRoot, err := decodeSingleMappingYAML(rawYAML, "sops metadata")
-	if err != nil {
-		return err
-	}
+// validateSOPSDecryptedScalars verifies after SOPS decryption that no scalar
+// still looks encrypted. Before decryption, ValidateSOPSMetadata requires every
+// scalar outside sopsCleartextAllowlist to be ENC[...]-shaped; SOPS decrypts
+// all of those it encrypted, so a value that is still ENC[...]-shaped was
+// never real ciphertext (for example a forged value under a misplaced
+// bootstrap marker) and is refused. The check walks only the decrypted tree,
+// so encrypted comments that SOPS stores as extra sequence items cannot
+// misalign it.
+func validateSOPSDecryptedScalars(decryptedYAML []byte) error {
 	plainRoot, err := decodeSingleMappingYAML(decryptedYAML, "sops decrypted yaml")
 	if err != nil {
-		return err
+		return cfgval.Check("decrypted configuration is not a valid YAML mapping", err)
 	}
-	return walkSOPSDecrypted(rawRoot, plainRoot, nil)
+	return walkSOPSDecrypted(plainRoot, nil)
 }
 
-func walkSOPSDecrypted(rawNode, plainNode *yaml.Node, path []yamlPathSegment) error {
-	if plainNode == nil {
-		return nil
-	}
-	switch plainNode.Kind {
+func walkSOPSDecrypted(node *yaml.Node, path []yamlPathSegment) error {
+	switch node.Kind {
 	case yaml.MappingNode:
-		var rawMapping *yaml.Node
-		if rawNode != nil && rawNode.Kind == yaml.MappingNode {
-			rawMapping = rawNode
-		}
-		for i := 0; i+1 < len(plainNode.Content); i += 2 {
-			k := plainNode.Content[i]
-			v := plainNode.Content[i+1]
-			var rawVal *yaml.Node
-			if rawMapping != nil {
-				rawVal = findMappingValue(rawMapping, k.Value)
-			}
-			childPath := append(path, yamlPathSegment{key: k.Value})
-			if err := walkSOPSDecrypted(rawVal, v, childPath); err != nil {
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			childPath := append(slices.Clone(path), yamlPathSegment{key: node.Content[i].Value})
+			if err := walkSOPSDecrypted(node.Content[i+1], childPath); err != nil {
 				return err
 			}
 		}
 	case yaml.SequenceNode:
-		var rawSeq []*yaml.Node
-		if rawNode != nil && rawNode.Kind == yaml.SequenceNode {
-			rawSeq = rawNode.Content
-		}
-		for i, child := range plainNode.Content {
-			var rawChild *yaml.Node
-			if i < len(rawSeq) {
-				rawChild = rawSeq[i]
-			}
-			childPath := append(path, yamlPathSegment{index: i, isIdx: true})
-			if err := walkSOPSDecrypted(rawChild, child, childPath); err != nil {
+		for i, child := range node.Content {
+			childPath := append(slices.Clone(path), yamlPathSegment{index: i, isIdx: true})
+			if err := walkSOPSDecrypted(child, childPath); err != nil {
 				return err
 			}
 		}
 	case yaml.ScalarNode:
-		if isEmptyOrNullScalar(plainNode) {
-			return nil
-		}
-		if strings.HasPrefix(strings.TrimSpace(plainNode.Value), "ENC[") {
-			err := &CleartextValueError{Path: formatYAMLPath(path)}
-			return cfgval.Check(err.Error(), err)
-		}
-		if isCleartextScalarAllowed(path, plainNode) {
-			return nil
-		}
-		if rawNode == nil || rawNode.Kind != yaml.ScalarNode || !isSOPSEncryptedScalar(rawNode) || plainNode.Value == rawNode.Value {
+		if !isEmptyOrNullScalar(node) && strings.HasPrefix(strings.TrimSpace(node.Value), "ENC[") {
 			err := &CleartextValueError{Path: formatYAMLPath(path)}
 			return cfgval.Check(err.Error(), err)
 		}
@@ -421,11 +393,23 @@ func isCleartextArmoredAge(node *yaml.Node) bool {
 	if node.Kind != yaml.ScalarNode || node.Tag != "!!str" {
 		return false
 	}
-	v := strings.TrimSpace(node.Value)
-	if !strings.HasPrefix(v, "-----BEGIN AGE ENCRYPTED FILE-----") {
+	// Require complete age armor: header, base64 body lines, footer. Any
+	// other text (such as a raw AGE-SECRET-KEY) is not an encrypted identity.
+	lines := strings.Split(strings.TrimSpace(node.Value), "\n")
+	if len(lines) < 3 || strings.TrimSpace(lines[0]) != "-----BEGIN AGE ENCRYPTED FILE-----" ||
+		strings.TrimSpace(lines[len(lines)-1]) != "-----END AGE ENCRYPTED FILE-----" {
 		return false
 	}
-	return !strings.Contains(strings.ToUpper(v), "AGE-SECRET-KEY-")
+	for _, line := range lines[1 : len(lines)-1] {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if _, err := base64.StdEncoding.DecodeString(line); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 func lookupCleartextAllowlist(path []yamlPathSegment) cleartextKind {

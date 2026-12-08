@@ -457,7 +457,7 @@ func decryptForReloadValidated(encryptedYAML []byte, opts LoadOptions) (cfg *Con
 	}
 	defer clear(plaintext)
 
-	if err := validateSOPSDecryptedScalars(encryptedYAML, plaintext); err != nil {
+	if err := validateSOPSDecryptedScalars(plaintext); err != nil {
 		return nil, retained, err
 	}
 
@@ -516,7 +516,7 @@ func (r *ReloadIdentities) Reload(encryptedYAML []byte, opts LoadOptions) (*Conf
 		return nil, false, errors.New("SOPS decryption or integrity verification failed")
 	}
 	defer clear(plaintext)
-	if err := validateSOPSDecryptedScalars(encryptedYAML, plaintext); err != nil {
+	if err := validateSOPSDecryptedScalars(plaintext); err != nil {
 		if errors.Is(err, ErrCleartextValue) || errors.Is(err, ErrYAMLReference) || errors.Is(err, ErrNonScalarYAMLKey) {
 			return nil, false, err
 		}

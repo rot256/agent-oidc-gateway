@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -874,5 +875,26 @@ func TestSOPSCleartextAllowlist_ForgedENCScalarRejectedAfterDecrypt(t *testing.T
 	encInlineKey := encryptWithMetadata(t, []byte(withEncryptedInlineKey), k.recipient, baseMeta)
 	if _, err := DecryptAndLoad(encInlineKey, opts); err != nil {
 		t.Fatalf("DecryptAndLoad with encrypted inline listen.key: %v", err)
+	}
+}
+
+// SOPS stores an encrypted comment inside a sequence as an extra item and
+// restores it on decrypt; a comment above a list-of-mappings item must not make
+// a valid config look like it holds cleartext.
+func TestSOPSCleartextAllowlist_CommentInEncryptedSequenceLoads(t *testing.T) {
+	k := generateTestAgeKey(t)
+	plain := loadFilledExampleWithArmoredAgeIdentity(t, k, "comment-seq-pass")
+	marker := "    destinations:\n      - origin: https://k8s.example.internal:6443"
+	if !bytes.Contains(plain, []byte(marker)) {
+		t.Fatal("example no longer has the internal-k8s destinations list")
+	}
+	plain = bytes.Replace(plain, []byte(marker), []byte("    destinations:\n      # cluster API\n      - origin: https://k8s.example.internal:6443"), 1)
+	enc := encryptWithMetadata(t, plain, k.recipient, loadExampleBootstrapRule(t, k.recipient))
+	opts := LoadOptions{
+		Policy:        LoadPolicy{AllowedKeyTypes: []string{"age"}, AllowedRecipients: []string{k.recipient}},
+		AgeIdentities: []string{k.identity},
+	}
+	if _, err := DecryptAndLoad(enc, opts); err != nil {
+		t.Fatalf("DecryptAndLoad with a comment in an encrypted list of mappings: %v", err)
 	}
 }
