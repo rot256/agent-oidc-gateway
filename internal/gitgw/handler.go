@@ -1,6 +1,8 @@
 package gitgw
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -665,17 +667,16 @@ func (h *Handler) hasRepoRead(ctx context.Context, sessionID, owner, repo string
 
 // receiveHideRefsArgs restricts git-receive-pack ref and .have advertisement to
 // the verified default branch, the caller's own agent/<name>/ prefix, and any
-// existing branches in extraRefs (exact github:write grants outside the prefix)
+// safe branches in extraRefs (exact github:write grants outside the prefix)
 // when the session lacks repo-wide github:read. Referencing an object from a
 // hidden ref in a push pack or thin delta requires already knowing its object
 // ID (and, for thin-pack delta bases, its exact uncompressed size), which
 // hiding those refs prevents.
 //
-// Callers must pass only refs that already exist in the mirror for extraRefs:
-// Git matches receive.hideRefs entries as both exact refs and directory
-// prefixes, so unhiding a nonexistent `refs/heads/foo` would also unhide any
-// `refs/heads/foo/*` branches; when `refs/heads/foo` exists, Git's D/F
-// exclusivity guarantees no `refs/heads/foo/*` children exist.
+// Callers must pass only refs with no refs/heads/<b>/* descendants in the
+// mirror for extraRefs: Git matches receive.hideRefs entries as both exact
+// refs and directory prefixes, so unhiding `refs/heads/foo` when
+// `refs/heads/foo/*` exists would leak those child branches.
 func receiveHideRefsArgs(head defaultHead, prefix agentpki.BranchPrefix, extraRefs ...string) []string {
 	args := []string{"-c", "receive.hideRefs=refs/"}
 	seen := make(map[string]struct{}, 1+len(extraRefs))
@@ -703,7 +704,47 @@ func receiveHideRefsArgs(head defaultHead, prefix agentpki.BranchPrefix, extraRe
 	return args
 }
 
-func (h *Handler) existingGrantedBranchRefsLocked(
+// admittedReceiveRefs captures the refs unhidden from git-receive-pack when a
+// push session lacks repo-wide github:read. A nil value means all refs were
+// advertised (the session held repo-wide read at admission).
+type admittedReceiveRefs struct {
+	ownPrefix string
+	exact     map[string]struct{}
+}
+
+func newAdmittedReceiveRefs(head defaultHead, prefix agentpki.BranchPrefix, extraRefs []string) *admittedReceiveRefs {
+	a := &admittedReceiveRefs{
+		ownPrefix: prefix.RefsPrefix(),
+		exact:     make(map[string]struct{}, 1+len(extraRefs)),
+	}
+	if head.ref != "" && ValidHeadsRef(head.ref) {
+		a.exact[head.ref] = struct{}{}
+	}
+	for _, ref := range extraRefs {
+		if ref != "" && ValidHeadsRef(ref) {
+			a.exact[ref] = struct{}{}
+		}
+	}
+	return a
+}
+
+func (a *admittedReceiveRefs) allows(ref string) bool {
+	if a == nil {
+		return true
+	}
+	if a.ownPrefix != "" && strings.HasPrefix(ref, a.ownPrefix) {
+		return true
+	}
+	_, ok := a.exact[ref]
+	return ok
+}
+
+// unhiddenGrantedBranchRefsLocked returns exact refs/heads/<b> names for live
+// exact github:write grants outside the caller's own prefix that are safe to
+// unhide in git-receive-pack. A branch <b> is safe to unhide (whether it
+// already exists or is being created) iff no refs exist under refs/heads/<b>/.
+// Caller must hold repoEntry(repoID).mu.Lock().
+func (h *Handler) unhiddenGrantedBranchRefsLocked(
 	ctx context.Context,
 	sessionID, owner, repo string,
 	repoID int64,
@@ -721,7 +762,8 @@ func (h *Handler) existingGrantedBranchRefsLocked(
 	if len(branches) == 0 {
 		return nil
 	}
-	var refs []string
+	candidates := make([]string, 0, len(branches))
+	candidateSet := make(map[string]struct{}, len(branches))
 	for _, branch := range branches {
 		if prefix.OwnsBranch(branch) || prefix.IsForeignAgentBranch(branch) {
 			continue
@@ -730,8 +772,61 @@ func (h *Handler) existingGrantedBranchRefsLocked(
 		if ref == head.ref || !ValidHeadsRef(ref) {
 			continue
 		}
-		checkArgs := append(h.baseGitArgs(false), "-C", mirrorPath, "show-ref", "--verify", "--quiet", "--", ref)
-		if _, err := h.runGitCombined(ctx, checkArgs, nil); err == nil {
+		if _, dup := candidateSet[ref]; dup {
+			continue
+		}
+		candidateSet[ref] = struct{}{}
+		candidates = append(candidates, ref)
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+
+	args := append(h.baseGitArgs(false), "-C", mirrorPath, "for-each-ref", "--format=%(refname)")
+	if len(candidates) == 1 {
+		args = append(args, "--count=1")
+	}
+	args = append(args, "--")
+	for _, ref := range candidates {
+		args = append(args, ref+"/")
+	}
+	out, err := h.runGitStdoutLimited(ctx, h.refSnapshotByteLimit(), args, nil)
+	if err != nil {
+		if !errors.Is(err, errOutputLimitExceeded) {
+			return nil
+		}
+		var refs []string
+		for _, ref := range candidates {
+			checkArgs := append(h.baseGitArgs(false), "-C", mirrorPath, "for-each-ref", "--count=1", "--format=%(refname)", "--", ref+"/")
+			singleOut, singleErr := h.runGitStdout(ctx, checkArgs, nil)
+			if singleErr == nil && len(bytes.TrimSpace(singleOut)) == 0 {
+				refs = append(refs, ref)
+			}
+		}
+		return refs
+	}
+
+	blocked := make(map[string]bool)
+	sc := bufio.NewScanner(bytes.NewReader(out))
+	sc.Buffer(make([]byte, 0, 4096), maxRefSnapshotLineBytes)
+	for sc.Scan() {
+		gotRef := sc.Text()
+		for i := len("refs/heads/"); i < len(gotRef); i++ {
+			if gotRef[i] == '/' {
+				parent := gotRef[:i]
+				if _, ok := candidateSet[parent]; ok {
+					blocked[parent] = true
+				}
+			}
+		}
+	}
+	if sc.Err() != nil {
+		return nil
+	}
+
+	refs := make([]string, 0, len(candidates))
+	for _, ref := range candidates {
+		if !blocked[ref] {
 			refs = append(refs, ref)
 		}
 	}
@@ -1024,6 +1119,14 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	}
 	maxPackSize := h.limits.EffectiveMaxPackSize()
 
+	var hideArgs []string
+	var admittedRefs *admittedReceiveRefs
+	if !h.hasRepoRead(ctx, req.SessionID, parsed.Owner, parsed.Repo, auth.RepoID) {
+		extraRefs := h.unhiddenGrantedBranchRefsLocked(ctx, req.SessionID, parsed.Owner, parsed.Repo, auth.RepoID, mp, head, auth.BranchPrefix)
+		hideArgs = receiveHideRefsArgs(head, auth.BranchPrefix, extraRefs...)
+		admittedRefs = newAdmittedReceiveRefs(head, auth.BranchPrefix, extraRefs)
+	}
+
 	var (
 		hookCalled  bool
 		hookForced  bool
@@ -1032,7 +1135,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		hookReason  string
 	)
 	sockPath, token, cleanupHook, err := h.startHookServer(ctx, mp, func(hctx context.Context, hreq hookRequest) hookResponse {
-		updates, outcome, reason, forced, resp := h.validateAndPushUpstreamLocked(hctx, req.SessionID, auth.BranchPrefix, parsed.Owner, parsed.Repo, mp, head, auth.RepoID, hreq)
+		updates, outcome, reason, forced, resp := h.validateAndPushUpstreamLocked(hctx, req.SessionID, auth.BranchPrefix, parsed.Owner, parsed.Repo, mp, head, auth.RepoID, admittedRefs, hreq)
 		hookCalled = true
 		hookForced = forced
 		hookUpdates = updates
@@ -1075,10 +1178,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	args := append(h.baseGitArgs(true),
 		"-c", fmt.Sprintf("receive.maxInputSize=%d", maxPackSize),
 	)
-	if !h.hasRepoRead(ctx, req.SessionID, parsed.Owner, parsed.Repo, auth.RepoID) {
-		extraRefs := h.existingGrantedBranchRefsLocked(ctx, req.SessionID, parsed.Owner, parsed.Repo, auth.RepoID, mp, head, auth.BranchPrefix)
-		args = append(args, receiveHideRefsArgs(head, auth.BranchPrefix, extraRefs...)...)
-	}
+	args = append(args, hideArgs...)
 	args = append(args, "receive-pack", mp)
 	extraEnv := []string{
 		envGitHelper + "=" + helperPreReceive,

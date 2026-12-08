@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -539,5 +540,207 @@ func TestReceivePackUnhidesExactGrantedBranches(t *testing.T) {
 		strings.Contains(out, "ref already exists") ||
 		!strings.Contains(out, "missing github:write "+repo+"@secret-feature") {
 		t.Fatalf("hidden branch probe leaked existence or wrong error: %v\n%s", err, out)
+	}
+}
+
+func TestCreateNewGrantedBranchWithoutRepoRead(t *testing.T) {
+	cfg := &config.Config{
+		Instance: "git-create-new-no-read-test",
+		Lifetimes: config.LifetimesConfig{
+			Access: config.Duration(time.Hour),
+		},
+		CredentialGroups: map[string][]string{
+			"github": {"github:* *", "github:write " + concOwner + "/*@*"},
+		},
+		Access: map[string]*config.AccessEntry{
+			"github": {Principals: []string{"user:approver"}},
+		},
+	}
+	mgr, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), auditlog.New(io.Discard, 50), credservice.WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	e := newConcEnvWithAuthorizer(t, githubpolicy.PushPolicy{}, mgr)
+	ctx := t.Context()
+	repo := concOwner + "/" + concRepo
+
+	secretOID := e.commit(e.mainOID, "hidden branch")
+	concGitMust(t, e.local, "push", "--quiet", e.upRepo, secretOID+":refs/heads/secret-feature")
+	concGitMust(t, e.upRepo, "update-ref", "refs/tags/v1.0.0", e.mainOID)
+
+	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "writer")
+	identity, err := mgr.Admit(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := mgr.RequestAccess(ctx, credservice.RequestAccessInput{
+		Identity: identity,
+		Pairs:    []credservice.PairInput{{Permission: "github:write", Target: repo + "@brand-new"}},
+	})
+	if err != nil || req.RequestID == "" {
+		t.Fatalf("request access: %+v, %v", req, err)
+	}
+	view, err := mgr.ApprovePageView(ctx, req.RequestID)
+	if err != nil {
+		t.Fatalf("approve view: %v", err)
+	}
+	if _, err := mgr.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), req.RequestID, "approver", nil); err != nil {
+		t.Fatalf("approve access: %v", err)
+	}
+
+	// Creating the granted nonexistent branch without repo-wide read succeeds end-to-end
+	// and client, mirror, and upstream all agree on the new ref.
+	newOID := e.commit(e.mainOID, "create brand-new branch")
+	if out, err := e.push(req.SessionID, newOID, "refs/heads/brand-new"); err != nil {
+		t.Fatalf("creating new granted branch without repo read failed: %v\n%s", err, out)
+	}
+	if got := refsOf(t, e.upRepo)["refs/heads/brand-new"]; got != newOID {
+		t.Fatalf("upstream refs/heads/brand-new = %q, want %s", got, newOID)
+	}
+	mirrorRefs := refsOf(t, e.h.mirrorPath(githubrepo.ID(repo)))
+	if got := mirrorRefs["refs/heads/brand-new"]; got != newOID {
+		t.Fatalf("mirror refs/heads/brand-new = %q, want %s", got, newOID)
+	}
+
+	// Subsequent banner advertises brand-new while still hiding unrelated refs.
+	bannerBytes, _ := runRawReceivePack(t, e.h, req.SessionID, []byte("0000"))
+	banner := string(bannerBytes)
+	if !strings.Contains(banner, "refs/heads/brand-new") || !strings.Contains(banner, newOID) {
+		t.Fatalf("receive-pack banner missing newly created branch:\n%s", banner)
+	}
+	for _, hidden := range []string{"refs/heads/secret-feature", "refs/tags/v1.0.0", secretOID} {
+		if strings.Contains(banner, hidden) {
+			t.Fatalf("receive-pack banner leaked hidden ref %q:\n%s", hidden, banner)
+		}
+	}
+
+	// Fast-forward update on brand-new also succeeds without repo-wide read.
+	nextOID := e.commit(newOID, "advance brand-new")
+	if out, err := e.push(req.SessionID, nextOID, "refs/heads/brand-new"); err != nil {
+		t.Fatalf("fast-forward push to brand-new failed: %v\n%s", err, out)
+	}
+	if got := refsOf(t, e.upRepo)["refs/heads/brand-new"]; got != nextOID {
+		t.Fatalf("upstream refs/heads/brand-new = %q, want %s", got, nextOID)
+	}
+	if got := refsOf(t, e.h.mirrorPath(githubrepo.ID(repo)))["refs/heads/brand-new"]; got != nextOID {
+		t.Fatalf("mirror refs/heads/brand-new = %q, want %s", got, nextOID)
+	}
+}
+
+type afterListBranchesAuth struct {
+	*credservice.Manager
+	once      sync.Once
+	afterList func()
+}
+
+func (a *afterListBranchesAuth) GitPushBranches(sessionID, owner, repo string, repoID int64) []string {
+	branches := a.Manager.GitPushBranches(sessionID, owner, repo, repoID)
+	a.once.Do(func() {
+		if a.afterList != nil {
+			a.afterList()
+		}
+	})
+	return branches
+}
+
+func TestPushOutsideAdmissionHiddenSetRejectedBeforeUpstream(t *testing.T) {
+	cfg := &config.Config{
+		Instance: "git-outside-admission-set-test",
+		Lifetimes: config.LifetimesConfig{
+			Access: config.Duration(time.Hour),
+		},
+		CredentialGroups: map[string][]string{
+			"github": {"github:* *", "github:write " + concOwner + "/*@*"},
+		},
+		Access: map[string]*config.AccessEntry{
+			"github": {Principals: []string{"user:approver"}},
+		},
+	}
+	mgr, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), auditlog.New(io.Discard, 50), credservice.WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	ctx := t.Context()
+	repo := concOwner + "/" + concRepo
+	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "writer")
+	identity, err := mgr.Admit(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant := func(pairs ...credservice.PairInput) *credservice.RequestAccessResult {
+		t.Helper()
+		req, err := mgr.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: pairs})
+		if err != nil || req.RequestID == "" {
+			t.Fatalf("request access: %+v, %v", req, err)
+		}
+		view, err := mgr.ApprovePageView(ctx, req.RequestID)
+		if err != nil {
+			t.Fatalf("approve view: %v", err)
+		}
+		if _, err := mgr.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), req.RequestID, "approver", nil); err != nil {
+			t.Fatalf("approve access: %v", err)
+		}
+		return req
+	}
+
+	wrappedAuth := &afterListBranchesAuth{
+		Manager: mgr,
+		afterList: func() {
+			// Approve late-branch AFTER receive.hideRefs admission snapshot has
+			// been computed, before pre-receive runs.
+			grant(credservice.PairInput{Permission: "github:write", Target: repo + "@late-branch"})
+		},
+	}
+	e := newConcEnvWithAuthorizer(t, githubpolicy.PushPolicy{}, wrappedAuth)
+
+	nestedOID := e.commit(e.mainOID, "nested hidden branch")
+	concGitMust(t, e.local, "push", "--quiet", e.upRepo, nestedOID+":refs/heads/secret-dir/private")
+
+	// Session holds exact grants on release and secret-dir (no github:read).
+	session := grant(
+		credservice.PairInput{Permission: "github:write", Target: repo + "@release"},
+		credservice.PairInput{Permission: "github:write", Target: repo + "@secret-dir"},
+	)
+
+	// 1. Grant approved between hideRefs computation and pre-receive hook:
+	//    must be rejected BEFORE any upstream push, with a retry message.
+	lateOID := e.commit(e.mainOID, "late granted branch")
+	if out, err := e.push(session.SessionID, lateOID, "refs/heads/late-branch"); err == nil ||
+		!strings.Contains(out, "retry") {
+		t.Fatalf("push to branch granted after admission = (%v, %s), want retry error", err, out)
+	}
+	if got := e.upstreamPushLog(); len(got) != 0 {
+		t.Fatalf("rejected mid-push grant still pushed upstream: %+v", got)
+	}
+	if got := refsOf(t, e.upRepo)["refs/heads/late-branch"]; got != "" {
+		t.Fatalf("upstream unexpectedly created refs/heads/late-branch = %q", got)
+	}
+
+	// Retrying now sees late-branch in the admission set and succeeds cleanly.
+	if out, err := e.push(session.SessionID, lateOID, "refs/heads/late-branch"); err != nil {
+		t.Fatalf("retry push to late-branch failed: %v\n%s", err, out)
+	}
+	if got := refsOf(t, e.upRepo)["refs/heads/late-branch"]; got != lateOID {
+		t.Fatalf("upstream refs/heads/late-branch = %q, want %s", got, lateOID)
+	}
+	if got := refsOf(t, e.h.mirrorPath(githubrepo.ID(repo)))["refs/heads/late-branch"]; got != lateOID {
+		t.Fatalf("mirror refs/heads/late-branch = %q, want %s", got, lateOID)
+	}
+
+	// 2. Branch shadowed by refs/heads/secret-dir/private stayed hidden at admission:
+	//    push must be rejected with generic retry BEFORE any upstream push.
+	beforePushCount := len(e.upstreamPushLog())
+	shadowOID := e.commit(e.mainOID, "shadowed dir branch")
+	if out, err := e.push(session.SessionID, shadowOID, "refs/heads/secret-dir"); err == nil ||
+		!strings.Contains(out, "retry") ||
+		strings.Contains(out, "secret-dir/private") {
+		t.Fatalf("push to shadowed hidden branch = (%v, %s), want generic retry error", err, out)
+	}
+	if got := len(e.upstreamPushLog()); got != beforePushCount {
+		t.Fatalf("rejected shadowed branch push reached upstream (before=%d after=%d)", beforePushCount, got)
 	}
 }

@@ -1125,6 +1125,7 @@ func (h *Handler) validateAndPushUpstreamLocked(
 	owner, repo, mirrorPath string,
 	head defaultHead,
 	repoID int64,
+	admittedRefs *admittedReceiveRefs,
 	req hookRequest,
 ) (updates []RefUpdate, outcome string, reason string, forced bool, resp hookResponse) {
 	repoSlug := strings.ToLower(owner + "/" + repo)
@@ -1199,6 +1200,19 @@ func (h *Handler) validateAndPushUpstreamLocked(
 	preAuth, err := h.auth.AuthorizeGitPush(credservice.WithoutGrantActivity(ctx), sessionID, owner, repo, branches...)
 	if resp, outcome, reason, ok := gitPushAuthFailure(preAuth, err, owner, repo, repoID, branchPrefix); !ok {
 		return updates, outcome, reason, false, resp
+	}
+
+	// Reject any update whose ref was hidden from git-receive-pack at admission
+	// (e.g. a grant approved mid-push or a branch shadowed by refs/heads/<b>/*)
+	// before inspecting mirror refs or pushing upstream; receive-pack runs
+	// pre-receive before rejecting updates to hidden refs.
+	for _, u := range updates {
+		if !admittedRefs.allows(u.Ref) {
+			return updates, "rejected", "ref_not_advertised", false, hookResponse{
+				Allow:   false,
+				Message: "gateway: branch was not available at push start; retry",
+			}
+		}
 	}
 
 	anyForced := false
