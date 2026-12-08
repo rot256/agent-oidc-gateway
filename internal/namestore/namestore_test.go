@@ -372,7 +372,8 @@ func TestConcurrentReservationRacesAndEnrollmentLookup(t *testing.T) {
 
 func TestDurableClientSlugQuotaSurvivesRestartAndIncludesBurned(t *testing.T) {
 	dir, rep := initTestDir(t)
-	s, err := Open(dir, rep.NamespaceID)
+	const limit = 64
+	s, err := Open(dir, rep.NamespaceID, WithLimits(DefaultMaxGlobalSlugs, limit))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -383,7 +384,7 @@ func TestDurableClientSlugQuotaSurvivesRestartAndIncludesBurned(t *testing.T) {
 		return time.Unix(0, nowNs).UTC()
 	}
 
-	for i := range DefaultMaxClientIntroducedSlugs {
+	for i := range limit {
 		res, err := s.Reserve(testReserveParams("client-a", fmt.Sprintf("slug-%d", i)), clock)
 		if err != nil {
 			t.Fatalf("Reserve slug-%d: %v", i, err)
@@ -393,7 +394,7 @@ func TestDurableClientSlugQuotaSurvivesRestartAndIncludesBurned(t *testing.T) {
 		}
 	}
 	if _, err := s.Reserve(testReserveParams("client-a", "slug-new"), clock); !errors.Is(err, ErrClientSlugCap) {
-		t.Fatalf("257th new slug = %v, want ErrClientSlugCap", err)
+		t.Fatalf("65th new slug = %v, want ErrClientSlugCap", err)
 	}
 	if res, err := s.Reserve(testReserveParams("client-a", "slug-0"), clock); err != nil || res.Name != "slug-0-00000001" {
 		t.Fatalf("reuse existing slug at cap = (%+v, %v)", res, err)
@@ -402,7 +403,7 @@ func TestDurableClientSlugQuotaSurvivesRestartAndIncludesBurned(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s2, err := Open(dir, rep.NamespaceID)
+	s2, err := Open(dir, rep.NamespaceID, WithLimits(DefaultMaxGlobalSlugs, limit))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,7 +412,7 @@ func TestDurableClientSlugQuotaSurvivesRestartAndIncludesBurned(t *testing.T) {
 	if _, err := s2.Reserve(testReserveParams("client-a", "slug-after-restart"), clock); !errors.Is(err, ErrClientSlugCap) {
 		t.Fatalf("new slug after restart = %v, want ErrClientSlugCap", err)
 	}
-	lastSlug := fmt.Sprintf("slug-%d", DefaultMaxClientIntroducedSlugs-1)
+	lastSlug := fmt.Sprintf("slug-%d", limit-1)
 	if res, err := s2.Reserve(testReserveParams("client-a", lastSlug), clock); err != nil || res.Name != lastSlug+"-00000001" {
 		t.Fatalf("reuse burned slug after restart = (%+v, %v)", res, err)
 	}
@@ -792,7 +793,7 @@ func TestWriteAheadFenceAndRetainedHandleRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	diskSnap, diskDigest, err := parseAndValidateSnapshot(raw, DefaultMaxGlobalSlugs, DefaultMaxClientIntroducedSlugs, DefaultMaxSnapshotBytes)
+	diskSnap, diskDigest, err := parseAndValidateSnapshot(raw, DefaultMaxGlobalSlugs, DefaultMaxSnapshotBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1372,5 +1373,104 @@ func TestOpensAndVerifiesBase01ab1deFixtures(t *testing.T) {
 				t.Fatalf("post-upgrade Reserve name = %q, want workspace-00000001", res.Name)
 			}
 		})
+	}
+}
+
+func TestLiveSlugQuotaReclaimsExpiredSlugsAndProtectsGlobalCap(t *testing.T) {
+	if DefaultMaxClientLiveSlugs < 1024 {
+		t.Fatalf("DefaultMaxClientLiveSlugs = %d, want >= 1024 for per-task workspaces", DefaultMaxClientLiveSlugs)
+	}
+
+	dir, rep := initTestDir(t)
+	// Global cap 10 across 2 active clients (5 global slugs each), live-slug cap 3 per client.
+	s, err := Open(dir, rep.NamespaceID, WithLimits(10, 3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.CommitConfigState(map[string]ClientCutoffSpec{
+		"client-a": {},
+		"client-b": {},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	const maxAge = 30 * 24 * time.Hour
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time {
+		now = now.Add(time.Second)
+		return now
+	}
+	reserve := func(client, slug string) (Reservation, error) {
+		p := testReserveParams(client, slug)
+		p.MaxIdentityAge = maxAge
+		return s.Reserve(p, clock)
+	}
+
+	// Fill client-a's 3 live slugs; 4th new slug fails with ErrClientSlugCap.
+	for i := range 3 {
+		if _, err := reserve("client-a", fmt.Sprintf("task-a-%d", i)); err != nil {
+			t.Fatalf("reserve task-a-%d: %v", i, err)
+		}
+	}
+	if _, err := reserve("client-a", "task-a-overflow"); !errors.Is(err, ErrClientSlugCap) {
+		t.Fatalf("4th live slug = %v, want ErrClientSlugCap", err)
+	}
+	// Existing live slug for client-a still allocates cleanly at the live-slug cap.
+	if res, err := reserve("client-a", "task-a-0"); err != nil || res.Name != "task-a-0-00000001" {
+		t.Fatalf("existing live slug at live cap = (%+v, %v)", res, err)
+	}
+	// Another client's existing global slug must NOT bypass client-a's live-slug cap.
+	if _, err := reserve("client-b", "task-b-0"); err != nil {
+		t.Fatalf("reserve client-b task-b-0: %v", err)
+	}
+	if _, err := reserve("client-a", "task-b-0"); !errors.Is(err, ErrClientSlugCap) {
+		t.Fatalf("client-a reusing client-b global slug at live cap = %v, want ErrClientSlugCap", err)
+	}
+
+	// Advance past maxAge: expired slugs compact out of live count, letting client-a
+	// introduce fresh per-task slugs up to its global fair share (5 of 10).
+	now = now.Add(maxAge + time.Minute)
+	if res, err := reserve("client-a", "task-a-3"); err != nil || res.Name != "task-a-3-00000000" {
+		t.Fatalf("new slug after expiry = (%+v, %v)", res, err)
+	}
+	if res, err := reserve("client-a", "task-a-4"); err != nil || res.Name != "task-a-4-00000000" {
+		t.Fatalf("5th lifetime slug = (%+v, %v)", res, err)
+	}
+	// Historical expired slug MUST keep its monotonic counter and never reissue -00000000 or -00000001.
+	if res, err := reserve("client-a", "task-a-0"); err != nil || res.Name != "task-a-0-00000002" {
+		t.Fatalf("reused historical slug after compaction = (%+v, %v), want task-a-0-00000002", res, err)
+	}
+	// Now client-a has 3 live slugs again (task-a-3, task-a-4, task-a-0).
+	// Re-enrolling under an expired historical slug (task-a-1) must NOT bypass the live-slug cap.
+	if _, err := reserve("client-a", "task-a-1"); !errors.Is(err, ErrClientSlugCap) {
+		t.Fatalf("client-a reusing expired historical slug at live cap = %v, want ErrClientSlugCap", err)
+	}
+	// Same-client reuse of an already-live slug still succeeds at the live-slug cap.
+	if res, err := reserve("client-a", "task-a-0"); err != nil || res.Name != "task-a-0-00000003" {
+		t.Fatalf("same-client reuse of live slug = (%+v, %v), want task-a-0-00000003", res, err)
+	}
+
+	// Even after another maxAge expiry, client-a cannot exceed its fair share (5) of maxGlobalSlugs (10).
+	now = now.Add(maxAge + time.Minute)
+	if _, err := reserve("client-a", "task-a-5"); !errors.Is(err, ErrClientLifetimeSlugCap) {
+		t.Fatalf("6th lifetime slug beyond global fair share = %v, want ErrClientLifetimeSlugCap", err)
+	}
+
+	// client-b still gets all 5 of its global slugs (task-b-0 already introduced above).
+	for i := 1; i < 4; i++ {
+		if _, err := reserve("client-b", fmt.Sprintf("task-b-%d", i)); err != nil {
+			t.Fatalf("client-b slug %d: %v", i, err)
+		}
+	}
+	now = now.Add(maxAge + time.Minute)
+	if _, err := reserve("client-b", "task-b-4"); err != nil {
+		t.Fatalf("client-b slug 4 after expiry: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Verify(dir); err != nil {
+		t.Fatalf("Verify after live-slug reclamation: %v", err)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -223,8 +224,16 @@ func runNamespaceCheck(command string, args []string, stdout, stderr io.Writer) 
 		return err
 	}
 
-	fmt.Fprintf(stdout, "namespace_id: %s\nrevision: %d\nsha256: %s\nfenced: %t\nenrollments: %d\ncompacted_enrollments: %d\nsnapshot_bytes: %d/%d\n",
-		rep.NamespaceID, rep.Revision, rep.SHA256, rep.Fenced, rep.EnrollmentCount, rep.CompactedEnrollments, rep.SnapshotBytes, rep.MaxSnapshotBytes)
+	fmt.Fprintf(stdout, "namespace_id: %s\nrevision: %d\nsha256: %s\nfenced: %t\nslugs: %d\nenrollments: %d\ncompacted_enrollments: %d\nsnapshot_bytes: %d/%d\n",
+		rep.NamespaceID, rep.Revision, rep.SHA256, rep.Fenced, rep.SlugCount, rep.EnrollmentCount, rep.CompactedEnrollments, rep.SnapshotBytes, rep.MaxSnapshotBytes)
+	clientNames := make([]string, 0, len(rep.Clients))
+	for name := range rep.Clients {
+		clientNames = append(clientNames, name)
+	}
+	slices.Sort(clientNames)
+	for _, name := range clientNames {
+		fmt.Fprintf(stdout, "client_introduced_slugs.%s: %d\n", name, rep.Clients[name].IntroducedSlugs)
+	}
 
 	if name := strings.TrimSpace(client); name != "" {
 		rec, exists := rep.Clients[name]

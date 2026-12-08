@@ -163,7 +163,9 @@ func safeRemoteErrorDescription(status int, code string) (string, bool) {
 	case status == http.StatusConflict && code == "access_changed":
 		return "access changed during the request; retry", true
 	case status == http.StatusConflict && code == "quota_exceeded":
-		return "gateway name allocation quota exceeded", true
+		return "gateway name allocation quota exceeded; reuse a stable slug with \"gw init --name <slug>\" or wait for old enrollments to expire", true
+	case status == http.StatusConflict && code == "lifetime_slug_quota_exceeded":
+		return "client lifetime workspace slug cap reached; reuse an existing slug with \"gw init --name <slug>\"", true
 	case status == http.StatusConflict && code == "head_changed":
 		return "pull request head changed; review the current tip before merging", true
 	case status == http.StatusConflict && code == "merge_queue":

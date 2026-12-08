@@ -142,9 +142,11 @@ func TestIdentityCLI_InitAndVerifyNamespace(t *testing.T) {
 		"revision: 2",
 		"sha256: " + finalRep.SHA256,
 		"fenced: false",
+		"slugs: 1",
 		"enrollments: 1",
 		"compacted_enrollments: 0",
 		"snapshot_bytes: ",
+		"client_introduced_slugs.client-a: 1",
 		"client: client-a",
 		"introduced_slugs: 1",
 		"watermark: 2026-06-01T12:00:00.123456789Z",
@@ -249,6 +251,9 @@ func TestVerifyNamespaceBase01ab1deFixtures(t *testing.T) {
 			}
 			if !strings.Contains(out.String(), "sha256: "+sha) {
 				t.Fatalf("verify-namespace output missing sha256 %s:\n%s", sha, out.String())
+			}
+			if fx.client != "" && !strings.Contains(out.String(), "client_introduced_slugs."+fx.client+": 1") {
+				t.Fatalf("verify-namespace output missing per-client introduced_slugs:\n%s", out.String())
 			}
 		})
 	}

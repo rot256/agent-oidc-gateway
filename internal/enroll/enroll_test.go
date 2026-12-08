@@ -1806,6 +1806,9 @@ func TestEnrollCompactsRetiredRecordsAndMapsClientCap(t *testing.T) {
 	if apiErr := mapReserveError(namestore.ErrClientEnrollmentCap); apiErr.Status != http.StatusConflict || apiErr.Code != "quota_exceeded" {
 		t.Fatalf("mapReserveError(ErrClientEnrollmentCap) = %+v, want 409 quota_exceeded", apiErr)
 	}
+	if apiErr := mapReserveError(namestore.ErrClientLifetimeSlugCap); apiErr.Status != http.StatusConflict || apiErr.Code != "lifetime_slug_quota_exceeded" || strings.Contains(strings.ToLower(apiErr.Message), "wait") || strings.Contains(strings.ToLower(apiErr.Message), "expire") {
+		t.Fatalf("mapReserveError(ErrClientLifetimeSlugCap) = %+v, want 409 lifetime_slug_quota_exceeded without wait/expire advice", apiErr)
+	}
 
 	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	h := newEnrollHarness(t, base)

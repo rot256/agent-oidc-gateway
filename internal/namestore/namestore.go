@@ -52,8 +52,9 @@ const (
 
 	// DefaultMaxGlobalSlugs caps distinct slugs across a namespace.
 	DefaultMaxGlobalSlugs = 65536
-	// DefaultMaxClientIntroducedSlugs caps newly introduced slugs per client.
-	DefaultMaxClientIntroducedSlugs = 256
+	// DefaultMaxClientLiveSlugs caps distinct slugs with live (uncompacted)
+	// enrollments per client.
+	DefaultMaxClientLiveSlugs = 2048
 	// DefaultMaxSnapshotBytes bounds snapshot.json reads and writes (16 MiB).
 	DefaultMaxSnapshotBytes = 16 << 20
 	// DefaultCompactThreshold is the enrollment count above which Reserve
@@ -67,24 +68,25 @@ const (
 )
 
 var (
-	ErrFenced              = errors.New("namestore: writer is fenced after uncertain I/O; operator checkpoint verification required")
-	ErrWriteRefused        = errors.New("namestore: write refused before snapshot mutation")
-	ErrClosed              = errors.New("namestore: store is closed")
-	ErrLockedByOther       = errors.New("namestore: state directory is locked by another writer")
-	ErrNamespaceMismatch   = errors.New("namestore: namespace_id does not match snapshot")
-	ErrCheckpointMismatch  = errors.New("namestore: snapshot does not match expected checkpoint")
-	ErrClockOutOfRange     = errors.New("namestore: clock sample is outside representable UTC nanosecond range")
-	ErrClockNotAdvanced    = errors.New("namestore: clock has not advanced past durable watermark")
-	ErrCutoffActive        = errors.New("namestore: clock has not advanced past client cutoff")
-	ErrClientRemoved       = errors.New("namestore: client is marked removed")
-	ErrCutoffDecrease      = errors.New("namestore: client cutoff cannot decrease or be cleared")
-	ErrStaleCutoff         = errors.New("namestore: cutoff must be at least the client durable watermark")
-	ErrReaddCutoff         = errors.New("namestore: re-adding a removed client requires a fresh cutoff beyond prior cutoff and watermark")
-	ErrNamespaceSlugCap    = errors.New("namestore: namespace distinct slug limit reached")
-	ErrClientSlugCap       = errors.New("namestore: client newly introduced slug limit reached")
-	ErrClientEnrollmentCap = errors.New("namestore: client active enrollment quota exceeded")
-	ErrSlugExhausted       = errors.New("namestore: slug counter exhausted")
-	ErrSnapshotTooLarge    = errors.New("namestore: encoded snapshot exceeds maximum size")
+	ErrFenced                = errors.New("namestore: writer is fenced after uncertain I/O; operator checkpoint verification required")
+	ErrWriteRefused          = errors.New("namestore: write refused before snapshot mutation")
+	ErrClosed                = errors.New("namestore: store is closed")
+	ErrLockedByOther         = errors.New("namestore: state directory is locked by another writer")
+	ErrNamespaceMismatch     = errors.New("namestore: namespace_id does not match snapshot")
+	ErrCheckpointMismatch    = errors.New("namestore: snapshot does not match expected checkpoint")
+	ErrClockOutOfRange       = errors.New("namestore: clock sample is outside representable UTC nanosecond range")
+	ErrClockNotAdvanced      = errors.New("namestore: clock has not advanced past durable watermark")
+	ErrCutoffActive          = errors.New("namestore: clock has not advanced past client cutoff")
+	ErrClientRemoved         = errors.New("namestore: client is marked removed")
+	ErrCutoffDecrease        = errors.New("namestore: client cutoff cannot decrease or be cleared")
+	ErrStaleCutoff           = errors.New("namestore: cutoff must be at least the client durable watermark")
+	ErrReaddCutoff           = errors.New("namestore: re-adding a removed client requires a fresh cutoff beyond prior cutoff and watermark")
+	ErrNamespaceSlugCap      = errors.New("namestore: namespace distinct slug limit reached")
+	ErrClientSlugCap         = errors.New("namestore: client live slug limit reached")
+	ErrClientLifetimeSlugCap = errors.New("namestore: client lifetime introduced slug cap reached")
+	ErrClientEnrollmentCap   = errors.New("namestore: client active enrollment quota exceeded")
+	ErrSlugExhausted         = errors.New("namestore: slug counter exhausted")
+	ErrSnapshotTooLarge      = errors.New("namestore: encoded snapshot exceeds maximum size")
 )
 
 // ClientRecord holds the durable per-client quota, watermark, cutoff, and
@@ -491,7 +493,7 @@ func encodeSnapshot(snap *Snapshot, maxBytes int) ([]byte, string, error) {
 // and enforces all semantic invariants. Byte-for-byte round-trip automatically
 // rejects duplicate keys, case-insensitive field matches, missing/null nested
 // numeric or map fields, and trailing data while preserving Unix epoch zero.
-func parseAndValidateSnapshot(raw []byte, maxGlobalSlugs, maxClientSlugs, maxSnapshotBytes int) (*Snapshot, string, error) {
+func parseAndValidateSnapshot(raw []byte, maxGlobalSlugs, maxSnapshotBytes int) (*Snapshot, string, error) {
 	if len(raw) == 0 {
 		return nil, "", errors.New("namestore: snapshot is empty")
 	}
@@ -560,7 +562,7 @@ func parseAndValidateSnapshot(raw []byte, maxGlobalSlugs, maxClientSlugs, maxSna
 		if err := validateClientName(client); err != nil {
 			return nil, "", err
 		}
-		if rec.IntroducedSlugs < 0 || rec.IntroducedSlugs > maxClientSlugs {
+		if rec.IntroducedSlugs < 0 || rec.IntroducedSlugs > maxGlobalSlugs {
 			return nil, "", fmt.Errorf("namestore: client %q introduced_slugs %d out of range", client, rec.IntroducedSlugs)
 		}
 		if rec.IntroducedSlugs > 0 && !rec.HasWatermark {
@@ -777,7 +779,7 @@ func Verify(dir string) (VerificationReport, error) {
 	if err != nil {
 		return VerificationReport{}, err
 	}
-	snap, digest, err := parseAndValidateSnapshot(raw, DefaultMaxGlobalSlugs, DefaultMaxClientIntroducedSlugs, DefaultMaxSnapshotBytes)
+	snap, digest, err := parseAndValidateSnapshot(raw, DefaultMaxGlobalSlugs, DefaultMaxSnapshotBytes)
 	if err != nil {
 		return VerificationReport{}, err
 	}
@@ -872,7 +874,7 @@ func openStore(dir, expectedNamespaceID string, recoveryCP *Checkpoint, opts ...
 	s := &Store{
 		dir:              dir,
 		maxGlobalSlugs:   DefaultMaxGlobalSlugs,
-		maxClientSlugs:   DefaultMaxClientIntroducedSlugs,
+		maxClientSlugs:   DefaultMaxClientLiveSlugs,
 		maxSnapshotBytes: DefaultMaxSnapshotBytes,
 		ops:              defaultFSOps(),
 	}
@@ -904,7 +906,7 @@ func openStore(dir, expectedNamespaceID string, recoveryCP *Checkpoint, opts ...
 	if err != nil {
 		return fail(err)
 	}
-	snap, digest, err := parseAndValidateSnapshot(raw, s.maxGlobalSlugs, s.maxClientSlugs, s.maxSnapshotBytes)
+	snap, digest, err := parseAndValidateSnapshot(raw, s.maxGlobalSlugs, s.maxSnapshotBytes)
 	if err != nil {
 		return fail(err)
 	}
@@ -947,7 +949,7 @@ func (s *Store) RecoverWithCheckpoint(checkpoint Checkpoint) error {
 	if err != nil {
 		return err
 	}
-	snap, digest, err := parseAndValidateSnapshot(raw, s.maxGlobalSlugs, s.maxClientSlugs, s.maxSnapshotBytes)
+	snap, digest, err := parseAndValidateSnapshot(raw, s.maxGlobalSlugs, s.maxSnapshotBytes)
 	if err != nil {
 		return err
 	}
@@ -1121,14 +1123,33 @@ func enrollmentEntryBytes(name string, rec EnrollmentRecord) int {
 	return 140 + len(name) + len(rec.Client) + digits + len(rec.NonceHex) + len(rec.LeafSPKI) + len(rec.IssuerSPKI)
 }
 
-func activeClientCount(clients map[string]ClientRecord) int {
+func activeClientCountWith(clients map[string]ClientRecord, include string) int {
 	n := 0
-	for _, c := range clients {
-		if !c.Removed {
+	for name, c := range clients {
+		if !c.Removed && name != include {
 			n++
 		}
 	}
+	if include != "" {
+		n++
+	}
 	return max(1, n)
+}
+
+func clientLiveSlugStats(enrollments map[string]EnrollmentRecord, client, candidateSlug string) (count int, hasCandidate bool) {
+	live := make(map[string]struct{})
+	for enrName, enr := range enrollments {
+		if enr.Client != client {
+			continue
+		}
+		if slug, _, err := agentpki.ValidateName(enrName); err == nil {
+			if slug == candidateSlug {
+				hasCandidate = true
+			}
+			live[slug] = struct{}{}
+		}
+	}
+	return len(live), hasCandidate
 }
 
 // compactRetiredEnrollments drops enrollment records that are irreversibly
@@ -1170,7 +1191,7 @@ func (s *Store) checkEnrollmentCapacityLocked(nextSnap *Snapshot, client string)
 	// When multiple active clients share the namespace, reserve an equal share
 	// of the enrollment byte budget per active client so one bootstrap token
 	// cannot exhaust capacity for others.
-	if activeClients := activeClientCount(nextSnap.Clients); activeClients > 1 {
+	if activeClients := activeClientCountWith(nextSnap.Clients, ""); activeClients > 1 {
 		baseSnap := &Snapshot{
 			Version:              nextSnap.Version,
 			NamespaceID:          nextSnap.NamespaceID,
@@ -1280,15 +1301,33 @@ func (s *Store) Reserve(params ReserveParams, nowFn func() time.Time) (Reservati
 			return Reservation{}, ErrSlugExhausted
 		}
 		allocatedSeq = nextCounter
-		nextSnap.Slugs[params.Slug] = nextCounter + 1
 	} else {
 		if len(nextSnap.Slugs) >= s.maxGlobalSlugs {
 			return Reservation{}, ErrNamespaceSlugCap
 		}
-		if rec.IntroducedSlugs >= s.maxClientSlugs {
-			return Reservation{}, ErrClientSlugCap
+		globalSlugShare := max(1, s.maxGlobalSlugs/activeClientCountWith(nextSnap.Clients, params.Client))
+		if rec.IntroducedSlugs >= globalSlugShare {
+			return Reservation{}, ErrClientLifetimeSlugCap
 		}
 		allocatedSeq = 0
+	}
+
+	// Enforce the per-client live-slug cap independently of whether params.Slug
+	// already has a global counter (e.g. introduced by another client or expired
+	// from an earlier window), while allowing same-client reuse of a slug that
+	// already has a live enrollment for params.Client.
+	if liveCount, hasCandidate := clientLiveSlugStats(nextSnap.Enrollments, params.Client, params.Slug); !hasCandidate && liveCount >= s.maxClientSlugs {
+		if params.MaxIdentityAge > 0 {
+			compactExpiredEnrollments(nextSnap, now, params.MaxIdentityAge)
+		}
+		if liveCount, hasCandidate := clientLiveSlugStats(nextSnap.Enrollments, params.Client, params.Slug); !hasCandidate && liveCount >= s.maxClientSlugs {
+			return Reservation{}, ErrClientSlugCap
+		}
+	}
+
+	if exists {
+		nextSnap.Slugs[params.Slug] = nextCounter + 1
+	} else {
 		nextSnap.Slugs[params.Slug] = 1
 		rec.IntroducedSlugs++
 	}
