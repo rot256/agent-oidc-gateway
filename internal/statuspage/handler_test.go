@@ -1708,7 +1708,7 @@ func TestApprovePageShowsPerPairRealLifetimes(t *testing.T) {
 	page := string(bodyBytes)
 
 	for _, want := range []string{
-		`class="pill warning">2d idle</span>`,
+		`class="pill">2d idle</span>`,
 		"Extends on use.",
 		`class="pill">30d fixed</span>`,
 		`class="pill danger">No expiry</span>`,
@@ -1716,6 +1716,9 @@ func TestApprovePageShowsPerPairRealLifetimes(t *testing.T) {
 		if !strings.Contains(page, want) {
 			t.Errorf("approve page missing %s", want)
 		}
+	}
+	if strings.Contains(page, `class="pill warning">2d idle</span>`) {
+		t.Error("normal idle-refresh lifetime must not render with warning pill")
 	}
 	if strings.Count(page, "Extends on use.") != 1 {
 		t.Error("expected exactly one explanation of idle renewal")

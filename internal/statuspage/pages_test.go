@@ -418,6 +418,9 @@ func TestFiniteLifetimeUsesEffectiveDuration(t *testing.T) {
 			t.Errorf("label %q rendered as %q", label, got)
 		}
 	}
+	if got := grantLifetime("1h", time.Hour, true); got.Label != "1h idle" || got.Class != "" || got.Note != "Extends on use." {
+		t.Errorf("idle lifetime rendered as %+v, want neutral pill", got)
+	}
 	if got := grantLifetime("", 0, false).Label; got != "Lifetime unavailable" {
 		t.Errorf("missing terms rendered as %q", got)
 	}

@@ -151,7 +151,7 @@ func grantLifetime(label string, duration time.Duration, refresh bool) lifetimeV
 		label = duration.String()
 	}
 	if refresh {
-		return lifetimeView{label + " idle", "warning", "Extends on use."}
+		return lifetimeView{Label: label + " idle", Note: "Extends on use."}
 	}
 	return lifetimeView{Label: label + " fixed"}
 }
