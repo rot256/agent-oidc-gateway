@@ -5,6 +5,8 @@ import (
 	"context"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -266,5 +268,276 @@ func TestReceivePackHidesRefsWithoutRepoRead(t *testing.T) {
 		if !strings.Contains(fullBanner, visible) {
 			t.Fatalf("receive-pack with repo-wide read omitted %q:\n%s", visible, fullBanner)
 		}
+	}
+}
+
+func commitPathInRepo(t *testing.T, repoDir, parent, relPath, content, msg string) string {
+	t.Helper()
+	work := t.TempDir()
+	concGitMust(t, "", "init", "-b", "tmp", work)
+	concGitMust(t, work, "config", "user.name", "Test")
+	concGitMust(t, work, "config", "user.email", "test@example.com")
+	if parent != "" {
+		concGitMust(t, work, "fetch", "--quiet", repoDir, parent)
+		concGitMust(t, work, "checkout", "--quiet", "FETCH_HEAD")
+	}
+	fullPath := filepath.Join(work, relPath)
+	if err := os.MkdirAll(filepath.Dir(fullPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fullPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	concGitMust(t, work, "add", relPath)
+	concGitMust(t, work, "commit", "-m", msg)
+	oid := strings.TrimSpace(concGitMust(t, work, "rev-parse", "HEAD"))
+	concGitMust(t, work, "push", "--quiet", repoDir, oid+":refs/heads/tmp-push-"+oid[:12])
+	concGitMust(t, repoDir, "update-ref", "-d", "refs/heads/tmp-push-"+oid[:12])
+	return oid
+}
+
+func TestNonAgentBranchPushPolicy(t *testing.T) {
+	cfg := &config.Config{
+		Instance: "git-nonagent-policy-test",
+		Lifetimes: config.LifetimesConfig{
+			Access: config.Duration(time.Hour),
+		},
+		CredentialGroups: map[string][]string{
+			"github": {"github:* *", "github:write " + concOwner + "/*@*"},
+		},
+		Access: map[string]*config.AccessEntry{
+			"github": {Principals: []string{"user:approver"}},
+		},
+	}
+	mgr, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), auditlog.New(io.Discard, 50), credservice.WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	repo := concOwner + "/" + concRepo
+	e := newConcEnvWithAuthorizer(t, githubpolicy.PushPolicy{ForceOwnPrefix: true}, mgr, func(c *Config) {
+		c.Repos = map[string]githubpolicy.RepoPolicy{
+			repo: {ProtectedPaths: []string{"protected/"}},
+		}
+	})
+	ctx := t.Context()
+
+	// Seed an existing non-agent branch (release) in upstream.
+	releaseBase := e.commit(e.mainOID, "release base")
+	concGitMust(t, e.local, "push", "--quiet", e.upRepo, releaseBase+":refs/heads/release")
+
+	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "writer")
+	identity, err := mgr.Admit(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant := func(pairs ...credservice.PairInput) *credservice.RequestAccessResult {
+		t.Helper()
+		req, err := mgr.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: pairs})
+		if err != nil || req.RequestID == "" {
+			t.Fatalf("request access: %+v, %v", req, err)
+		}
+		view, err := mgr.ApprovePageView(ctx, req.RequestID)
+		if err != nil {
+			t.Fatalf("approve view: %v", err)
+		}
+		if _, err := mgr.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), req.RequestID, "approver", nil); err != nil {
+			t.Fatalf("approve access: %v", err)
+		}
+		return req
+	}
+
+	// Start with repo-wide read and repo-wide write only.
+	session := grant(
+		credservice.PairInput{Permission: "github:read", Target: repo},
+		credservice.PairInput{Permission: "github:write", Target: repo},
+	)
+	sid := session.SessionID
+
+	// 1. Repo-wide write does NOT allow pushing to main or release; denial suggests exact grant.
+	mainNext := e.commit(e.mainOID, "fast-forward main")
+	if out, err := e.push(sid, mainNext, "refs/heads/main"); err == nil ||
+		!strings.Contains(out, "missing github:write "+repo+"@main") ||
+		!strings.Contains(out, "gw request github:write="+repo+"@main") {
+		t.Fatalf("repo-wide write unexpectedly allowed main or lacked hint: %v\n%s", err, out)
+	}
+	releaseNext := e.commit(releaseBase, "fast-forward release")
+	if out, err := e.push(sid, releaseNext, "refs/heads/release"); err == nil ||
+		!strings.Contains(out, "missing github:write "+repo+"@release") ||
+		!strings.Contains(out, "gw request github:write="+repo+"@release") {
+		t.Fatalf("repo-wide write unexpectedly allowed release or lacked hint: %v\n%s", err, out)
+	}
+
+	// Own-prefix push and force-push still work under ForceOwnPrefix: true.
+	ownRef := "refs/heads/" + identity.BranchPrefix().String() + "work"
+	ownC1 := e.commit(e.mainOID, "own c1")
+	ownC2 := e.commit(e.mainOID, "own c2 (rewritten)")
+	if out, err := e.push(sid, ownC1, ownRef); err != nil {
+		t.Fatalf("own-prefix push: %v\n%s", err, out)
+	}
+	if out, err := concGit(e.local, e.clientEnv(sid), "push", "--quiet", "--force", e.url(), ownC2+":"+ownRef); err != nil {
+		t.Fatalf("own-prefix force push with ForceOwnPrefix=true: %v\n%s", err, out)
+	}
+
+	// 2. Grant exact branches: main, release, new-branch.
+	grant(
+		credservice.PairInput{Permission: "github:write", Target: repo + "@main"},
+		credservice.PairInput{Permission: "github:write", Target: repo + "@release"},
+		credservice.PairInput{Permission: "github:write", Target: repo + "@new-branch"},
+	)
+
+	// Fast-forward push to main succeeds.
+	if out, err := e.push(sid, mainNext, "refs/heads/main"); err != nil {
+		t.Fatalf("exact-grant fast-forward push to main failed: %v\n%s", err, out)
+	}
+	if got := refsOf(t, e.upRepo)["refs/heads/main"]; got != mainNext {
+		t.Fatalf("upstream main = %q, want %s", got, mainNext)
+	}
+
+	// Non-fast-forward push to main is REJECTED even with ForceOwnPrefix: true.
+	mainDiverged := e.commit(e.mainOID, "diverged main")
+	if out, err := concGit(e.local, e.clientEnv(sid), "push", "--quiet", "--force", e.url(), mainDiverged+":refs/heads/main"); err == nil ||
+		!strings.Contains(out, "non-fast-forward update is not allowed") {
+		t.Fatalf("non-ff push to main unexpectedly succeeded: %v\n%s", err, out)
+	}
+
+	// Delete of granted non-agent branch is REJECTED.
+	if out, err := concGit(e.local, e.clientEnv(sid), "push", "--quiet", e.url(), ":refs/heads/release"); err == nil ||
+		!strings.Contains(out, "branch deletion is not allowed") {
+		t.Fatalf("delete of release unexpectedly succeeded: %v\n%s", err, out)
+	}
+
+	// Tag and notes pushes stay REJECTED.
+	if out, err := concGit(e.local, e.clientEnv(sid), "push", "--quiet", e.url(), mainNext+":refs/tags/v2.0.0"); err == nil {
+		t.Fatalf("tag push unexpectedly succeeded:\n%s", out)
+	}
+	if out, err := concGit(e.local, e.clientEnv(sid), "push", "--quiet", e.url(), mainNext+":refs/notes/commits"); err == nil {
+		t.Fatalf("notes push unexpectedly succeeded:\n%s", out)
+	}
+
+	// New non-agent branch must descend from the current default branch (mainNext).
+	orphanOID := commitPathInRepo(t, e.local, "", "orphan.txt", "orphan\n", "orphan commit")
+	if out, err := e.push(sid, orphanOID, "refs/heads/new-branch"); err == nil ||
+		!strings.Contains(out, "new branch must descend from the current default branch") {
+		t.Fatalf("orphan new non-agent branch unexpectedly succeeded: %v\n%s", err, out)
+	}
+	validNewBranch := e.commit(mainNext, "new non-agent branch from default")
+	if out, err := e.push(sid, validNewBranch, "refs/heads/new-branch"); err != nil {
+		t.Fatalf("valid new non-agent branch failed: %v\n%s", err, out)
+	}
+
+	// Protected paths (.github/ and configured protected/) remain enforced on non-agent branches.
+	ghDirOID := commitPathInRepo(t, e.local, mainNext, ".github/workflows/ci.yml", "name: ci\n", "touch workflow")
+	if out, err := e.push(sid, ghDirOID, "refs/heads/main"); err == nil ||
+		!strings.Contains(out, `touches protected path ".github/workflows/ci.yml"`) {
+		t.Fatalf(".github/ push to main unexpectedly succeeded: %v\n%s", err, out)
+	}
+	protOID := commitPathInRepo(t, e.local, mainNext, "protected/secret.txt", "secret\n", "touch protected")
+	if out, err := e.push(sid, protOID, "refs/heads/main"); err == nil ||
+		!strings.Contains(out, `touches protected path "protected/secret.txt"`) {
+		t.Fatalf("protected/ push to main unexpectedly succeeded: %v\n%s", err, out)
+	}
+	if got := refsOf(t, e.upRepo)["refs/heads/main"]; got != mainNext {
+		t.Fatalf("upstream main changed after rejected pushes: %q, want %s", got, mainNext)
+	}
+}
+
+func TestReceivePackUnhidesExactGrantedBranches(t *testing.T) {
+	cfg := &config.Config{
+		Instance: "git-unhide-granted-test",
+		Lifetimes: config.LifetimesConfig{
+			Access: config.Duration(time.Hour),
+		},
+		CredentialGroups: map[string][]string{
+			"github": {"github:* *", "github:write " + concOwner + "/*@*"},
+		},
+		Access: map[string]*config.AccessEntry{
+			"github": {Principals: []string{"user:approver"}},
+		},
+	}
+	mgr, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), auditlog.New(io.Discard, 50), credservice.WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	e := newConcEnvWithAuthorizer(t, githubpolicy.PushPolicy{}, mgr)
+	ctx := t.Context()
+	repo := concOwner + "/" + concRepo
+
+	releaseOID := e.commit(e.mainOID, "existing release branch")
+	secretOID := e.commit(e.mainOID, "hidden secret branch")
+	secretNestedOID := e.commit(e.mainOID, "hidden nested branch")
+	concGitMust(t, e.local, "push", "--quiet", e.upRepo,
+		releaseOID+":refs/heads/release",
+		secretOID+":refs/heads/secret-feature",
+		secretNestedOID+":refs/heads/secret-dir/private",
+	)
+	concGitMust(t, e.upRepo, "update-ref", "refs/tags/v1.0.0", e.mainOID)
+
+	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "writer")
+	identity, err := mgr.Admit(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant := func(pairs ...credservice.PairInput) *credservice.RequestAccessResult {
+		t.Helper()
+		req, err := mgr.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: pairs})
+		if err != nil || req.RequestID == "" {
+			t.Fatalf("request access: %+v, %v", req, err)
+		}
+		view, err := mgr.ApprovePageView(ctx, req.RequestID)
+		if err != nil {
+			t.Fatalf("approve view: %v", err)
+		}
+		if _, err := mgr.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), req.RequestID, "approver", nil); err != nil {
+			t.Fatalf("approve access: %v", err)
+		}
+		return req
+	}
+
+	// Grant exact writes on existing `release` and nonexistent `secret-dir` (no github:read).
+	session := grant(
+		credservice.PairInput{Permission: "github:write", Target: repo + "@release"},
+		credservice.PairInput{Permission: "github:write", Target: repo + "@secret-dir"},
+	)
+
+	// Receive-pack advertises main and existing granted `release`, while keeping
+	// unrelated branches, tags, AND `secret-dir/private` hidden (no prefix leak).
+	bannerBytes, _ := runRawReceivePack(t, e.h, session.SessionID, []byte("0000"))
+	banner := string(bannerBytes)
+	for _, want := range []string{"refs/heads/main", "refs/heads/release", releaseOID} {
+		if !strings.Contains(banner, want) {
+			t.Fatalf("receive-pack banner missing %q:\n%s", want, banner)
+		}
+	}
+	for _, hidden := range []string{
+		"refs/heads/secret-feature",
+		"refs/heads/secret-dir/private",
+		"refs/tags/v1.0.0",
+		secretOID,
+		secretNestedOID,
+	} {
+		if strings.Contains(banner, hidden) {
+			t.Fatalf("receive-pack banner leaked hidden ref or OID %q:\n%s", hidden, banner)
+		}
+	}
+
+	// Fast-forward push to existing `release` succeeds without repo-wide github:read.
+	releaseNext := e.commit(releaseOID, "advance release")
+	if out, err := e.push(session.SessionID, releaseNext, "refs/heads/release"); err != nil {
+		t.Fatalf("fast-forward push to existing granted branch without repo read failed: %v\n%s", err, out)
+	}
+	if got := refsOf(t, e.upRepo)["refs/heads/release"]; got != releaseNext {
+		t.Fatalf("upstream release = %q, want %s", got, releaseNext)
+	}
+
+	// Probing an ungranted hidden branch must fail with access denied, not "ref already exists".
+	probeOID := e.commit(e.mainOID, "probe hidden branch")
+	if out, err := e.push(session.SessionID, probeOID, "refs/heads/secret-feature"); err == nil ||
+		strings.Contains(out, "ref already exists") ||
+		!strings.Contains(out, "missing github:write "+repo+"@secret-feature") {
+		t.Fatalf("hidden branch probe leaked existence or wrong error: %v\n%s", err, out)
 	}
 }

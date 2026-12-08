@@ -224,8 +224,8 @@ func TestForcePushPolicy(t *testing.T) {
 			if (err == nil) != tc.enabled {
 				t.Fatalf("own rewrite with force enabled=%v: %v\n%s", tc.enabled, err, out)
 			}
-			if out, err := rewrite(otherRef); err == nil || !strings.Contains(out, "outside allowed prefix") {
-				t.Fatalf("other session's branch must be refused: %v\n%s", err, out)
+			if out, err := rewrite(otherRef); err == nil || !strings.Contains(out, "non-fast-forward update is not allowed") {
+				t.Fatalf("other session's branch force-push must be refused: %v\n%s", err, out)
 			}
 			want := old
 			if tc.enabled {

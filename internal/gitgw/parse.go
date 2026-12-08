@@ -249,14 +249,25 @@ func ValidateAgentBranchRef(branchPrefix agentpki.BranchPrefix, ref string) erro
 	return nil
 }
 
+// ValidateBranchRef enforces that ref is a valid `refs/heads/<branch>` ref name
+// and returns the branch name without the `refs/heads/` prefix. It rejects
+// tags, notes, HEAD, and malformed branch names.
+func ValidateBranchRef(ref string) (string, error) {
+	branch, ok := strings.CutPrefix(ref, "refs/heads/")
+	if !ok {
+		return "", fmt.Errorf("ref %q is not a branch under refs/heads/", ref)
+	}
+	if err := validateBranchSuffix(branch); err != nil {
+		return "", fmt.Errorf("invalid branch name in %q: %w", ref, err)
+	}
+	return branch, nil
+}
+
 // ValidHeadsRef reports whether ref is a safe `refs/heads/<branch>` ref name
 // (used to validate upstream HEAD symrefs before updating the mirror's HEAD).
 func ValidHeadsRef(ref string) bool {
-	branch, ok := strings.CutPrefix(ref, "refs/heads/")
-	if !ok {
-		return false
-	}
-	return validateBranchSuffix(branch) == nil
+	_, err := ValidateBranchRef(ref)
+	return err == nil
 }
 
 func validateBranchSuffix(b string) error {

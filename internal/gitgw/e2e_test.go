@@ -283,7 +283,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 			"test": {TokenHash: config.HashClientToken(testClientToken)},
 		},
 		CredentialGroups: map[string][]string{
-			"github": {"github:read acme/*", "github:write acme/*", "github:issue acme/*"},
+			"github": {"github:read acme/*", "github:write acme/*", "github:write acme/widgets@main", "github:issue acme/*"},
 		},
 		Access: map[string]*config.AccessEntry{
 			config.BuiltinPermSessions: {Principals: []string{"user:approver-1"}},
@@ -587,9 +587,10 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		beforeWidgets := snapshotRefs(t, widgetsBare)
 		beforeOther := snapshotRefs(t, otherBare)
 
-		// Push to main.
-		if out, err := runGit(cloneDir, gitSSHEnv, "push", "origin", "HEAD:refs/heads/main"); err == nil {
-			t.Fatalf("expected push to main to fail, got:\n%s", out)
+		// Push to main under repo-wide write only is refused with exact-branch request hint.
+		if out, err := runGit(cloneDir, gitSSHEnv, "push", "origin", "HEAD:refs/heads/main"); err == nil ||
+			!strings.Contains(out, "gw request github:write=acme/widgets@main") {
+			t.Fatalf("expected push to main without exact grant to fail with hint, got err=%v:\n%s", err, out)
 		}
 
 		// Tag push.
@@ -649,6 +650,24 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		}
 		if afterOther := snapshotRefs(t, otherBare); afterOther != beforeOther {
 			t.Fatalf("upstream acme/other changed after refused push:\nbefore:\n%s\nafter:\n%s", beforeOther, afterOther)
+		}
+	})
+
+	// 6b. Push to default branch (main) succeeds under an exact github:write=acme/widgets@main grant,
+	//     while non-fast-forward to main stays rejected.
+	t.Run("push_default_branch_with_exact_grant", func(t *testing.T) {
+		requestAndApprove(t, []credservice.PairInput{
+			{Permission: "github:write", Target: "acme/widgets@main"},
+		})
+
+		runGitMust(t, cloneDir, nil, "checkout", agentBranch)
+		runGitMust(t, cloneDir, nil, "reset", "--hard", commit2OID)
+		if out, err := runGit(cloneDir, gitSSHEnv, "push", "origin", "HEAD:refs/heads/main"); err != nil {
+			t.Fatalf("push to main with exact branch grant failed: %v\n%s", err, out)
+		}
+		gotUpstream := strings.TrimSpace(runGitMust(t, widgetsBare, nil, "rev-parse", "refs/heads/main"))
+		if gotUpstream != commit2OID {
+			t.Fatalf("upstream main = %s, want %s", gotUpstream, commit2OID)
 		}
 	})
 

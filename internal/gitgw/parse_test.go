@@ -149,6 +149,41 @@ func TestValidateAgentBranchRef(t *testing.T) {
 	}
 }
 
+func TestValidateBranchRef(t *testing.T) {
+	for _, tc := range []struct {
+		ref        string
+		wantBranch string
+	}{
+		{"refs/heads/main", "main"},
+		{"refs/heads/release/v1.0", "release/v1.0"},
+		{"refs/heads/agent/workspace-00000000/work", "agent/workspace-00000000/work"},
+	} {
+		got, err := ValidateBranchRef(tc.ref)
+		if err != nil || got != tc.wantBranch {
+			t.Errorf("ValidateBranchRef(%q) = (%q, %v), want (%q, nil)", tc.ref, got, err, tc.wantBranch)
+		}
+	}
+
+	for _, bad := range []string{
+		"refs/tags/v1.0.0",
+		"refs/notes/commits",
+		"refs/pull/1/head",
+		"HEAD",
+		"refs/heads/",
+		"refs/heads/HEAD",
+		"refs/heads/a..b",
+		"refs/heads/a//b",
+		"refs/heads/.hidden",
+		"refs/heads/foo.lock",
+		"refs/heads/bad ref",
+		"refs/heads/@{0}",
+	} {
+		if got, err := ValidateBranchRef(bad); err == nil {
+			t.Errorf("ValidateBranchRef(%q) = %q, want error", bad, got)
+		}
+	}
+}
+
 func TestParsePreReceiveInput(t *testing.T) {
 	zero := strings.Repeat("0", 40)
 	oid1 := strings.Repeat("a", 40)

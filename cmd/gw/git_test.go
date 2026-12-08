@@ -1655,7 +1655,8 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 		t.Fatalf("upstream %s = %q, want %q", ownBranch, got, featOID)
 	}
 
-	// Push outside agent/<name>/ MUST be refused with a clear prefix message.
+	// Push outside agent/<name>/ with only a repo-wide grant MUST be refused
+	// with a hint to request the exact branch grant.
 	for _, disallowed := range []string{
 		"refs/heads/main",
 		"refs/heads/agent/other-00000000/feature",
@@ -1664,8 +1665,10 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 		if code == 0 {
 			t.Fatalf("disallowed push to %s unexpectedly succeeded", disallowed)
 		}
-		if !strings.Contains(string(errOut), "agent/"+agentName+"/") && !strings.Contains(string(errOut), "outside allowed prefix") {
-			t.Fatalf("refused push to %s missing clear prefix message:\n%s", disallowed, errOut)
+		branch := strings.TrimPrefix(disallowed, "refs/heads/")
+		wantHint := "gw request github:write=octo/widgets@" + branch
+		if !strings.Contains(string(errOut), wantHint) {
+			t.Fatalf("refused push to %s missing exact-branch request hint %q:\n%s", disallowed, wantHint, errOut)
 		}
 	}
 

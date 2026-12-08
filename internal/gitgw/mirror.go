@@ -1168,15 +1168,36 @@ func (h *Handler) validateAndPushUpstreamLocked(
 		}
 	}
 
-	anyForced := false
-	for _, u := range updates {
-		// 1. Only refs/heads/agent/<name>/... allowed (no main, tags, notes, or other identities).
-		if err := ValidateAgentBranchRef(branchPrefix, u.Ref); err != nil {
+	// 1. Only valid refs/heads/<branch> refs are allowed (no tags, notes, HEAD, or malformed names).
+	branches := make([]string, len(updates))
+	for i, u := range updates {
+		branch, err := ValidateBranchRef(u.Ref)
+		if err != nil {
 			return updates, "rejected", "disallowed_ref", false, hookResponse{
 				Allow:   false,
 				Message: "gateway: " + err.Error(),
 			}
 		}
+		branches[i] = branch
+	}
+
+	// Pre-check session liveness and per-branch push authorization before
+	// inspecting mirror refs so ungranted branches cannot probe hidden refs.
+	// The authoritative re-check right before pushing upstream records grant activity.
+	if _, live := h.auth.SessionLive(sessionID); !live {
+		return updates, "denied", "session_not_live", false, hookResponse{
+			Allow:   false,
+			Message: "gateway: session ended",
+		}
+	}
+	preAuth, err := h.auth.AuthorizeGitPush(credservice.WithoutGrantActivity(ctx), sessionID, owner, repo, branches...)
+	if resp, outcome, reason, ok := gitPushAuthFailure(preAuth, err, owner, repo, repoID, branchPrefix); !ok {
+		return updates, outcome, reason, false, resp
+	}
+
+	anyForced := false
+	for _, u := range updates {
+		ownPrefix := ValidateAgentBranchRef(branchPrefix, u.Ref) == nil
 
 		// 2. No deletes.
 		if IsZeroOID(u.NewOID) {
@@ -1241,7 +1262,7 @@ func (h *Handler) validateAndPushUpstreamLocked(
 						Message: "gateway: could not verify branch ancestry",
 					}
 				}
-				if !h.push.ForceOwnPrefix {
+				if !h.push.ForceOwnPrefix || !ownPrefix {
 					return updates, "rejected", "non_fast_forward", false, hookResponse{
 						Message: "gateway: non-fast-forward update is not allowed",
 					}
@@ -1291,29 +1312,9 @@ func (h *Handler) validateAndPushUpstreamLocked(
 			Message: "gateway: session ended",
 		}
 	}
-	branches := make([]string, len(updates))
-	for i, u := range updates {
-		branches[i] = strings.TrimPrefix(u.Ref, "refs/heads/")
-	}
 	auth, err := h.auth.AuthorizeGitPush(ctx, sessionID, owner, repo, branches...)
-	if errors.Is(err, credservice.ErrRepositoryIdentity) || (err == nil && auth.RepoID != repoID) {
-		return updates, "denied", "repo_identity_unverified", false, hookResponse{
-			Message: "gateway: GitHub repository identity does not match the grant",
-		}
-	}
-	if err != nil {
-		msg := "gateway: " + err.Error()
-		if _, target, ok := strings.Cut(err.Error(), "missing github:write "); ok && target != "" {
-			msg += "; run: gw request github:write=" + target
-		}
-		return updates, "denied", "access_denied", false, hookResponse{
-			Message: msg,
-		}
-	}
-	if auth.BranchPrefix != branchPrefix {
-		return updates, "denied", "branch_prefix_mismatch", false, hookResponse{
-			Message: "gateway: identity branch prefix changed; retry",
-		}
+	if resp, outcome, reason, ok := gitPushAuthFailure(auth, err, owner, repo, repoID, branchPrefix); !ok {
+		return updates, outcome, reason, false, resp
 	}
 
 	if !h.configStillCurrent(repoSlug, true) {
@@ -1347,6 +1348,39 @@ func (h *Handler) validateAndPushUpstreamLocked(
 	}
 
 	return updates, "ok", "", anyForced, hookResponse{Allow: true}
+}
+
+func gitPushAuthFailure(
+	auth *credservice.AuthorizationResult,
+	err error,
+	owner, repo string,
+	repoID int64,
+	branchPrefix agentpki.BranchPrefix,
+) (hookResponse, string, string, bool) {
+	if errors.Is(err, credservice.ErrRepositoryIdentity) || (err == nil && auth.RepoID != repoID) {
+		return hookResponse{
+			Message: "gateway: GitHub repository identity does not match the grant",
+		}, "denied", "repo_identity_unverified", false
+	}
+	if err != nil {
+		msg := "gateway: " + err.Error()
+		if _, target, ok := strings.Cut(err.Error(), "missing github:write "); ok && target != "" {
+			hint := target
+			if _, branch, hasBranch := strings.Cut(target, "@"); hasBranch {
+				hint = owner + "/" + repo + "@" + branch
+			}
+			msg += "; run: gw request github:write=" + hint
+		}
+		return hookResponse{
+			Message: msg,
+		}, "denied", "access_denied", false
+	}
+	if auth.BranchPrefix != branchPrefix {
+		return hookResponse{
+			Message: "gateway: identity branch prefix changed; retry",
+		}, "denied", "branch_prefix_mismatch", false
+	}
+	return hookResponse{}, "", "", true
 }
 
 func formatRefUpdates(updates []RefUpdate) []string {

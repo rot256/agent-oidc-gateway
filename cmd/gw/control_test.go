@@ -450,7 +450,7 @@ func startCLIRealGateway(t *testing.T, baseNow time.Time, maxIdentityAge time.Du
 			"auto-aws":    {"aws:assume deploy-role"},
 			"auto-hcloud": {"hcloud:write staging*"},
 			"auto-ssh":    {"ssh:prod-box:ops"},
-			"manual-ops":  {"github:write example/*", "sign:commit"},
+			"manual-ops":  {"github:write example/*", "github:write example/*@*", "sign:commit"},
 		},
 		Access: map[string]*config.AccessEntry{
 			config.BuiltinPermSessions: {Principals: []string{"user:" + approver}},

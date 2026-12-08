@@ -664,20 +664,78 @@ func (h *Handler) hasRepoRead(ctx context.Context, sessionID, owner, repo string
 }
 
 // receiveHideRefsArgs restricts git-receive-pack ref and .have advertisement to
-// the verified default branch and the caller's own agent/<name>/ prefix when
-// the session lacks repo-wide github:read. Referencing an object from a hidden
-// ref in a push pack or thin delta requires already knowing its object ID (and,
-// for thin-pack delta bases, its exact uncompressed size), which hiding those
-// refs prevents.
-func receiveHideRefsArgs(head defaultHead, prefix agentpki.BranchPrefix) []string {
+// the verified default branch, the caller's own agent/<name>/ prefix, and any
+// existing branches in extraRefs (exact github:write grants outside the prefix)
+// when the session lacks repo-wide github:read. Referencing an object from a
+// hidden ref in a push pack or thin delta requires already knowing its object
+// ID (and, for thin-pack delta bases, its exact uncompressed size), which
+// hiding those refs prevents.
+//
+// Callers must pass only refs that already exist in the mirror for extraRefs:
+// Git matches receive.hideRefs entries as both exact refs and directory
+// prefixes, so unhiding a nonexistent `refs/heads/foo` would also unhide any
+// `refs/heads/foo/*` branches; when `refs/heads/foo` exists, Git's D/F
+// exclusivity guarantees no `refs/heads/foo/*` children exist.
+func receiveHideRefsArgs(head defaultHead, prefix agentpki.BranchPrefix, extraRefs ...string) []string {
 	args := []string{"-c", "receive.hideRefs=refs/"}
+	seen := make(map[string]struct{}, 1+len(extraRefs))
 	if head.ref != "" && ValidHeadsRef(head.ref) {
 		args = append(args, "-c", "receive.hideRefs=!"+head.ref)
+		seen[head.ref] = struct{}{}
 	}
-	if p := prefix.RefsPrefix(); p != "" {
-		args = append(args, "-c", "receive.hideRefs=!"+p)
+	refsPrefix := prefix.RefsPrefix()
+	if refsPrefix != "" {
+		args = append(args, "-c", "receive.hideRefs=!"+refsPrefix)
+	}
+	for _, ref := range extraRefs {
+		if ref == "" || !ValidHeadsRef(ref) {
+			continue
+		}
+		if refsPrefix != "" && strings.HasPrefix(ref, refsPrefix) {
+			continue
+		}
+		if _, dup := seen[ref]; dup {
+			continue
+		}
+		seen[ref] = struct{}{}
+		args = append(args, "-c", "receive.hideRefs=!"+ref)
 	}
 	return args
+}
+
+func (h *Handler) existingGrantedBranchRefsLocked(
+	ctx context.Context,
+	sessionID, owner, repo string,
+	repoID int64,
+	mirrorPath string,
+	head defaultHead,
+	prefix agentpki.BranchPrefix,
+) []string {
+	lister, ok := h.auth.(interface {
+		GitPushBranches(sessionID, owner, repo string, repoID int64) []string
+	})
+	if !ok {
+		return nil
+	}
+	branches := lister.GitPushBranches(sessionID, owner, repo, repoID)
+	if len(branches) == 0 {
+		return nil
+	}
+	var refs []string
+	for _, branch := range branches {
+		if prefix.OwnsBranch(branch) {
+			continue
+		}
+		ref := "refs/heads/" + branch
+		if ref == head.ref || !ValidHeadsRef(ref) {
+			continue
+		}
+		checkArgs := append(h.baseGitArgs(false), "-C", mirrorPath, "show-ref", "--verify", "--quiet", "--", ref)
+		if _, err := h.runGitCombined(ctx, checkArgs, nil); err == nil {
+			refs = append(refs, ref)
+		}
+	}
+	return refs
 }
 
 func (h *Handler) watchAuthorization(
@@ -1018,7 +1076,8 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		"-c", fmt.Sprintf("receive.maxInputSize=%d", maxPackSize),
 	)
 	if !h.hasRepoRead(ctx, req.SessionID, parsed.Owner, parsed.Repo, auth.RepoID) {
-		args = append(args, receiveHideRefsArgs(head, auth.BranchPrefix)...)
+		extraRefs := h.existingGrantedBranchRefsLocked(ctx, req.SessionID, parsed.Owner, parsed.Repo, auth.RepoID, mp, head, auth.BranchPrefix)
+		args = append(args, receiveHideRefsArgs(head, auth.BranchPrefix, extraRefs...)...)
 	}
 	args = append(args, "receive-pack", mp)
 	extraEnv := []string{
