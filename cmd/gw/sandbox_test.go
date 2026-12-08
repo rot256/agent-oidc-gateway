@@ -1,7 +1,7 @@
 package main
 
 import (
-	"bytes"
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -13,6 +13,58 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 )
+
+const (
+	bwrapProbeTimeout = 10 * time.Second
+	bwrapRunTimeout   = 60 * time.Second
+	bwrapWaitDelay    = 2 * time.Second
+)
+
+// runBoundedExec executes bin with a hard context timeout and WaitDelay,
+// redirecting stdout/stderr to regular temp files instead of pipes so an
+// orphaned grandchild holding stdio open cannot hang cmd.Wait().
+func runBoundedExec(t *testing.T, timeout time.Duration, bin string, args, env []string) (int, string, string, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	outDir := t.TempDir()
+	stdoutPath := filepath.Join(outDir, "stdout")
+	stderrPath := filepath.Join(outDir, "stderr")
+	stdoutFile, err := os.Create(stdoutPath)
+	if err != nil {
+		t.Fatalf("create stdout file: %v", err)
+	}
+	stderrFile, err := os.Create(stderrPath)
+	if err != nil {
+		_ = stdoutFile.Close()
+		t.Fatalf("create stderr file: %v", err)
+	}
+
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.WaitDelay = bwrapWaitDelay
+	cmd.Stdout = stdoutFile
+	cmd.Stderr = stderrFile
+	if env != nil {
+		cmd.Env = env
+	}
+
+	runErr := cmd.Run()
+	_ = stdoutFile.Close()
+	_ = stderrFile.Close()
+
+	outBytes, _ := os.ReadFile(stdoutPath)
+	errBytes, _ := os.ReadFile(stderrPath)
+
+	code := 0
+	if runErr != nil {
+		var ee *exec.ExitError
+		if errors.As(runErr, &ee) && ctx.Err() == nil {
+			code = ee.ExitCode()
+		}
+	}
+	return code, string(outBytes), string(errBytes), runErr
+}
 
 func TestBubblewrapSandboxHiddenParentAndPlaceholderDotGit(t *testing.T) {
 	if os.Geteuid() == 0 {
@@ -26,19 +78,39 @@ func TestBubblewrapSandboxHiddenParentAndPlaceholderDotGit(t *testing.T) {
 	uid := strconv.Itoa(os.Getuid())
 	gid := strconv.Itoa(os.Getgid())
 
-	// Probe whether unprivileged user namespaces work with bwrap in this environment.
-	probe := exec.Command(bwrapBin,
+	// Probe whether unprivileged user namespaces and the exact bwrap features
+	// used below (--perms 0111 --tmpfs, --ro-bind of an empty dir, --bind,
+	// --chdir, --die-with-parent, --new-session) work in this environment.
+	probeRoot := t.TempDir()
+	probeHidden := filepath.Join(probeRoot, "hidden")
+	probeWork := filepath.Join(probeRoot, "work")
+	probeEmpty := filepath.Join(probeRoot, "empty")
+	for _, d := range []string{probeHidden, probeWork, probeEmpty} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	probeSandboxWork := filepath.Join(probeHidden, "work")
+	probeArgs := []string{
+		"--die-with-parent", "--new-session",
 		"--unshare-user", "--uid", uid, "--gid", gid,
 		"--ro-bind", "/", "/",
 		"--dev", "/dev",
 		"--proc", "/proc",
+		"--perms", "0111", "--tmpfs", probeHidden,
+		"--ro-bind", probeEmpty, filepath.Join(probeHidden, ".git"),
+		"--bind", probeWork, probeSandboxWork,
+		"--chdir", probeSandboxWork,
 		"/bin/true",
-	)
-	if out, err := probe.CombinedOutput(); err != nil {
-		t.Skipf("bwrap user namespace unavailable: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+	if _, out, errOut, err := runBoundedExec(t, bwrapProbeTimeout, bwrapBin, probeArgs, nil); err != nil {
+		t.Skipf("bwrap sandbox unavailable: %v (stdout=%q stderr=%q)", err, strings.TrimSpace(out), strings.TrimSpace(errOut))
 	}
 
 	root := t.TempDir()
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	gwBin := buildAWSFixtureGW(t, root)
 	cg := startCLIRealGateway(t, time.Now().UTC(), 30*24*time.Hour)
 
@@ -48,7 +120,7 @@ func TestBubblewrapSandboxHiddenParentAndPlaceholderDotGit(t *testing.T) {
 	hostWorkSub := filepath.Join(hostWork, "sub")
 	hostBadWork := filepath.Join(root, "host-bad-work")
 	emptyDotGit := filepath.Join(root, "empty-dotgit")
-	nonEmptyDotGit := filepath.Join(root, "nonempty-dotgit")
+	corruptDotGit := filepath.Join(root, "corrupt-dotgit")
 	for _, d := range []string{
 		hiddenMount,
 		hostWorkSub,
@@ -56,13 +128,17 @@ func TestBubblewrapSandboxHiddenParentAndPlaceholderDotGit(t *testing.T) {
 		hostBadWork,
 		filepath.Join(hostBadWork, ".git"),
 		emptyDotGit,
-		nonEmptyDotGit,
+		filepath.Join(corruptDotGit, "objects"),
+		filepath.Join(corruptDotGit, "refs"),
 	} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(nonEmptyDotGit, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+	// A git directory with HEAD, objects/, and refs/ where HEAD is corrupted
+	// causes git rev-parse to fail while matching is_git_directory's layout,
+	// so gw must fail closed.
+	if err := os.WriteFile(filepath.Join(corruptDotGit, "HEAD"), []byte("corrupt\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -73,6 +149,7 @@ func TestBubblewrapSandboxHiddenParentAndPlaceholderDotGit(t *testing.T) {
 	runInSandbox := func(chdir string, extraEnv []string, gwArgs ...string) (int, string, string) {
 		t.Helper()
 		bwrapArgs := []string{
+			"--die-with-parent", "--new-session",
 			"--unshare-user", "--uid", uid, "--gid", gid,
 			"--ro-bind", "/", "/",
 			"--dev", "/dev",
@@ -85,35 +162,29 @@ func TestBubblewrapSandboxHiddenParentAndPlaceholderDotGit(t *testing.T) {
 			"--ro-bind", emptyDotGit, filepath.Join(hiddenMount, ".git"),
 			"--bind", hostWork, sandboxWork,
 			"--ro-bind", emptyDotGit, filepath.Join(sandboxWork, ".git"),
-			// Also expose a second workspace whose read-only .git is non-empty.
+			// Also expose a second workspace whose read-only .git has HEAD,
+			// objects/, and refs/ with a corrupted HEAD.
 			"--bind", hostBadWork, sandboxBadWork,
-			"--ro-bind", nonEmptyDotGit, filepath.Join(sandboxBadWork, ".git"),
+			"--ro-bind", corruptDotGit, filepath.Join(sandboxBadWork, ".git"),
 			"--chdir", chdir,
 			gwBin,
 		}
 		bwrapArgs = append(bwrapArgs, gwArgs...)
 
-		cmd := exec.Command(bwrapBin, bwrapArgs...)
 		env := append([]string{
 			"PATH=/usr/bin:/bin",
 			"HOME=" + hiddenMount,
 			gwclient.EnvOrigin + "=" + cg.origin,
 			gwclient.EnvServerCert + "=" + cg.pinFile,
 		}, extraEnv...)
-		cmd.Env = appendTestExecEnv(env)
-		var outBuf, errBuf bytes.Buffer
-		cmd.Stdout = &outBuf
-		cmd.Stderr = &errBuf
-		err := cmd.Run()
-		code := 0
+		code, out, errOut, err := runBoundedExec(t, bwrapRunTimeout, bwrapBin, bwrapArgs, appendTestExecEnv(env))
 		if err != nil {
 			var ee *exec.ExitError
-			if !errors.As(err, &ee) {
-				t.Fatalf("run bwrap %v: %v", gwArgs, err)
+			if !errors.As(err, &ee) || code == 0 {
+				t.Fatalf("run bwrap %v: %v\nstdout:\n%s\nstderr:\n%s", gwArgs, err, out, errOut)
 			}
-			code = ee.ExitCode()
 		}
-		return code, outBuf.String(), errBuf.String()
+		return code, out, errOut
 	}
 
 	// 1. gw init must succeed inside the bubblewrap sandbox with hidden parent
@@ -148,13 +219,13 @@ func TestBubblewrapSandboxHiddenParentAndPlaceholderDotGit(t *testing.T) {
 		t.Fatalf("unexpected gw git --version output: %q", out)
 	}
 
-	// 4. Fail-closed check: a read-only NON-EMPTY .git bind mount must still be
-	//    rejected by gw init.
+	// 4. Fail-closed check: a read-only .git mount with gitdir layout
+	//    (HEAD + objects/ + refs/) must still be rejected by gw init.
 	code, _, errOut = runInSandbox(sandboxBadWork, []string{
 		gwclient.EnvClientToken + "=" + cg.token,
 	}, "init", "--name", "bwrap-fail")
 	if code == exitOK {
-		t.Fatalf("expected bwrap gw init to fail closed on non-empty .git mount")
+		t.Fatalf("expected bwrap gw init to fail closed on gitdir .git mount")
 	}
 	if !strings.Contains(errOut, "workspace path rejected") {
 		t.Fatalf("expected workspace path rejected diagnostic, got stderr:\n%s", errOut)
