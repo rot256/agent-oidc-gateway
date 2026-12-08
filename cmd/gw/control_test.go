@@ -1427,6 +1427,29 @@ func TestCLIAWSSourceIPDefaultAutoOverrideAndErrors(t *testing.T) {
 		t.Fatalf("unbound template skipped auto lookup: code=%d calls=%d out=%q err=%q", code, autoCalls.Load(), out, errOut)
 	}
 
+	// 4b. Explicit --source-ip auto behaves like an omitted flag: one lookup,
+	// bound only to the bound template in a mixed batch.
+	autoCalls.Store(0)
+	code, out, errOut = cg.execCLIWithAutoIP(t, context.Background(), workDir, false, "", fakeAuto,
+		"request", "aws:assume=deploy-role@arn:aws:s3:::example-bucket/explicit-auto",
+		"aws:assume=unbound-role@arn:aws:s3:::example-bucket/explicit-auto",
+		"github:read=example/auto-repo", "--source-ip", "auto",
+	)
+	if code != exitOK || errOut != "" || autoCalls.Load() != 1 {
+		t.Fatalf("explicit --source-ip auto mixed batch: code=%d calls=%d out=%q err=%q", code, autoCalls.Load(), out, errOut)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		switch {
+		case strings.Contains(line, "aws:assume deploy-role@") && !strings.Contains(line, "source_ip=93.184.216.77"):
+			t.Fatalf("explicit auto: bound template line lacks source IP: %q", line)
+		case strings.Contains(line, "aws:assume unbound-role@") && strings.Contains(line, "source_ip="):
+			t.Fatalf("explicit auto: unbound template line has a source IP: %q", line)
+		}
+	}
+	if !strings.Contains(out, "aws:assume deploy-role@") || !strings.Contains(out, "aws:assume unbound-role@") {
+		t.Fatalf("explicit auto: missing AWS pairs in output %q", out)
+	}
+
 	// 5. Lookup failure fails clearly and tells the agent to pass --source-ip <ip>.
 	failAuto := func(context.Context, gwclient.GetenvFunc) (string, error) {
 		return "", errors.New("checkip unreachable")
