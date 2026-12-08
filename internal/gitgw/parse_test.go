@@ -138,6 +138,10 @@ func TestValidateAgentBranchRef(t *testing.T) {
 		"refs/heads/agent/" + name + "/foo.lock",
 		"refs/heads/agent/" + name + "/bad ref",
 		"refs/heads/agent/" + name + "/@{0}",
+		"refs/heads/agent/" + name + "/HEAD",
+		"refs/heads/agent/" + name + "/-foo",
+		"refs/heads/agent/" + name + "/refs/heads/main",
+		"refs/heads/agent/" + name + "/@",
 	}
 	for _, ref := range invalid {
 		if err := ValidateAgentBranchRef(prefix, ref); err == nil {

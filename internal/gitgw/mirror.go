@@ -1169,7 +1169,9 @@ func (h *Handler) validateAndPushUpstreamLocked(
 		}
 	}
 
-	// 1. Only valid refs/heads/<branch> refs are allowed (no tags, notes, HEAD, or malformed names).
+	// 1. Only valid refs/heads/<branch> refs are allowed (no tags, notes, HEAD,
+	// foreign agent/ prefixes, or malformed names). Own-prefix branches must
+	// also satisfy ValidateAgentBranchRef on their suffix.
 	branches := make([]string, len(updates))
 	for i, u := range updates {
 		branch, err := ValidateBranchRef(u.Ref)
@@ -1179,7 +1181,14 @@ func (h *Handler) validateAndPushUpstreamLocked(
 				Message: "gateway: " + err.Error(),
 			}
 		}
-		if branchPrefix.IsForeignAgentBranch(branch) {
+		if branchPrefix.OwnsBranch(branch) {
+			if err := ValidateAgentBranchRef(branchPrefix, u.Ref); err != nil {
+				return updates, "rejected", "disallowed_ref", false, hookResponse{
+					Allow:   false,
+					Message: "gateway: " + err.Error(),
+				}
+			}
+		} else if branchPrefix.IsForeignAgentBranch(branch) {
 			return updates, "rejected", "disallowed_ref", false, hookResponse{
 				Allow:   false,
 				Message: fmt.Sprintf("gateway: ref %q is outside allowed prefix %q", u.Ref, branchPrefix.RefsPrefix()),
@@ -1216,8 +1225,8 @@ func (h *Handler) validateAndPushUpstreamLocked(
 	}
 
 	anyForced := false
-	for _, u := range updates {
-		ownPrefix := ValidateAgentBranchRef(branchPrefix, u.Ref) == nil
+	for i, u := range updates {
+		ownPrefix := branchPrefix.OwnsBranch(branches[i])
 
 		// 2. No deletes.
 		if IsZeroOID(u.NewOID) {

@@ -744,3 +744,83 @@ func TestPushOutsideAdmissionHiddenSetRejectedBeforeUpstream(t *testing.T) {
 		t.Fatalf("rejected shadowed branch push reached upstream (before=%d after=%d)", beforePushCount, got)
 	}
 }
+
+func TestOwnPrefixReservedSuffixesRejected(t *testing.T) {
+	cfg := &config.Config{
+		Instance: "git-own-prefix-suffix-test",
+		Lifetimes: config.LifetimesConfig{
+			Access: config.Duration(time.Hour),
+		},
+		CredentialGroups: map[string][]string{
+			"github": {"github:* *"},
+		},
+		Access: map[string]*config.AccessEntry{
+			"github": {Principals: []string{"user:approver"}},
+		},
+	}
+	mgr, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), auditlog.New(io.Discard, 50), credservice.WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	e := newConcEnvWithAuthorizer(t, githubpolicy.PushPolicy{}, mgr)
+	ctx := t.Context()
+	repo := concOwner + "/" + concRepo
+
+	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "writer")
+	identity, err := mgr.Admit(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := mgr.RequestAccess(ctx, credservice.RequestAccessInput{
+		Identity: identity,
+		Pairs: []credservice.PairInput{
+			{Permission: "github:read", Target: repo},
+			{Permission: "github:write", Target: repo},
+		},
+	})
+	if err != nil || req.RequestID == "" {
+		t.Fatalf("request access: %+v, %v", req, err)
+	}
+	view, err := mgr.ApprovePageView(ctx, req.RequestID)
+	if err != nil {
+		t.Fatalf("approve view: %v", err)
+	}
+	if _, err := mgr.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), req.RequestID, "approver", nil); err != nil {
+		t.Fatalf("approve access: %v", err)
+	}
+
+	// Ensure mirror is initialized before testing hook policy directly and via git push.
+	oid := e.commit(e.mainOID, "reserved suffix commit")
+	goodRef := "refs/heads/" + identity.BranchPrefix().String() + "ok"
+	if out, err := e.push(req.SessionID, oid, goodRef); err != nil {
+		t.Fatalf("seed own-prefix push: %v\n%s", err, out)
+	}
+	beforeLog := len(e.upstreamPushLog())
+	repoID := githubrepo.ID(repo)
+	mp := e.h.mirrorPath(repoID)
+	head := defaultHead{ref: "refs/heads/main", oid: e.mainOID}
+
+	badSuffixes := []string{"HEAD", "-foo", "refs/heads/main", "@"}
+	for _, suffix := range badSuffixes {
+		badRef := "refs/heads/" + identity.BranchPrefix().String() + suffix
+		// End-to-end push rejection.
+		if out, err := e.push(req.SessionID, oid, badRef); err == nil {
+			t.Fatalf("push to %q under repo-wide write unexpectedly succeeded:\n%s", badRef, out)
+		}
+		// Direct pre-receive check verifies exact reason == disallowed_ref.
+		stdin := zeroOID + " " + oid + " " + badRef + "\n"
+		_, outcome, reason, _, resp := e.h.validateAndPushUpstreamLocked(
+			ctx, req.SessionID, identity.BranchPrefix(), concOwner, concRepo, mp, head, repoID, nil,
+			hookRequest{Stdin: stdin},
+		)
+		if resp.Allow || outcome != "rejected" || reason != "disallowed_ref" {
+			t.Fatalf("validateAndPushUpstreamLocked(%q) = (allow=%v, outcome=%q, reason=%q, msg=%q), want rejected/disallowed_ref",
+				badRef, resp.Allow, outcome, reason, resp.Message)
+		}
+	}
+	if got := len(e.upstreamPushLog()); got != beforeLog {
+		t.Fatalf("rejected own-prefix reserved suffix push reached upstream (before=%d after=%d)", beforeLog, got)
+	}
+}
