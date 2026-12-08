@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/net/netutil"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
@@ -29,10 +30,16 @@ import (
 )
 
 const (
-	defaultHandshakeTimeout = 15 * time.Second
-	defaultDialTimeout      = 15 * time.Second
-	defaultRecheckInterval  = 60 * time.Second
-	defaultSignTimeout      = 30 * time.Second
+	defaultHandshakeTimeout      = 15 * time.Second
+	defaultDialTimeout           = 15 * time.Second
+	defaultRecheckInterval       = 60 * time.Second
+	defaultSignTimeout           = 30 * time.Second
+	defaultIdleChannelTimeout    = 15 * time.Second
+	defaultMaxConnections        = 256
+	defaultMaxConnsPerSession    = 16
+	defaultMaxChannelsPerConn    = 16
+	defaultMaxChannelsPerSession = 64
+	defaultMaxChannels           = 512
 )
 
 const (
@@ -69,14 +76,20 @@ type closableConn interface {
 
 // Config configures the direct SSH listener, bastion, git, and signing server (§3a, §6.2, §7, §8).
 type Config struct {
-	HostKeyPEM       string
-	CAKeyPEM         string
-	GitHandler       GitHandler
-	Now              func() time.Time
-	HandshakeTimeout time.Duration
-	DialTimeout      time.Duration
-	RecheckInterval  time.Duration
-	SignTimeout      time.Duration
+	HostKeyPEM            string
+	CAKeyPEM              string
+	GitHandler            GitHandler
+	Now                   func() time.Time
+	HandshakeTimeout      time.Duration
+	DialTimeout           time.Duration
+	RecheckInterval       time.Duration
+	SignTimeout           time.Duration
+	IdleChannelTimeout    time.Duration
+	MaxConnections        int
+	MaxConnsPerSession    int
+	MaxChannelsPerConn    int
+	MaxChannelsPerSession int
+	MaxChannels           int
 }
 
 // Server serves direct SSH connections for authorized box bastion channels
@@ -92,15 +105,21 @@ type Authority interface {
 }
 
 type Server struct {
-	svc              Authority
-	gitHandler       GitHandler
-	log              *auditlog.Logger
-	now              func() time.Time
-	handshakeTimeout time.Duration
-	dialTimeout      time.Duration
-	recheckInterval  time.Duration
-	signTimeout      time.Duration
-	dialContext      func(ctx context.Context, network, addr string) (net.Conn, error)
+	svc                   Authority
+	gitHandler            GitHandler
+	log                   *auditlog.Logger
+	now                   func() time.Time
+	handshakeTimeout      time.Duration
+	dialTimeout           time.Duration
+	recheckInterval       time.Duration
+	signTimeout           time.Duration
+	idleChannelTimeout    time.Duration
+	maxConnections        int
+	maxConnsPerSession    int
+	maxChannelsPerConn    int
+	maxChannelsPerSession int
+	maxChannels           int
+	dialContext           func(ctx context.Context, network, addr string) (net.Conn, error)
 
 	caPubKeyBytes []byte
 	hostPublicKey ssh.PublicKey
@@ -109,11 +128,15 @@ type Server struct {
 	baseCtx    context.Context
 	cancelBase context.CancelFunc
 
-	mu     sync.Mutex
-	closed bool
-	ln     net.Listener
-	conns  map[closableConn]struct{}
-	wg     sync.WaitGroup
+	mu                sync.Mutex
+	closed            bool
+	ln                net.Listener
+	conns             map[closableConn]struct{}
+	connsBySession    map[string]int
+	activeChannels    int
+	channelsBySession map[string]int
+	channelsByConn    map[closableConn]int
+	wg                sync.WaitGroup
 }
 
 // NewServer constructs a direct SSH server backed by svc.
@@ -163,22 +186,55 @@ func NewServer(cfg Config, svc Authority, log *auditlog.Logger) (*Server, error)
 	if signTimeout <= 0 {
 		signTimeout = defaultSignTimeout
 	}
+	idleChannelTimeout := cfg.IdleChannelTimeout
+	if idleChannelTimeout <= 0 {
+		idleChannelTimeout = defaultIdleChannelTimeout
+	}
+	maxConnections := cfg.MaxConnections
+	if maxConnections <= 0 {
+		maxConnections = defaultMaxConnections
+	}
+	maxConnsPerSession := cfg.MaxConnsPerSession
+	if maxConnsPerSession <= 0 {
+		maxConnsPerSession = defaultMaxConnsPerSession
+	}
+	maxChannelsPerConn := cfg.MaxChannelsPerConn
+	if maxChannelsPerConn <= 0 {
+		maxChannelsPerConn = defaultMaxChannelsPerConn
+	}
+	maxChannelsPerSession := cfg.MaxChannelsPerSession
+	if maxChannelsPerSession <= 0 {
+		maxChannelsPerSession = defaultMaxChannelsPerSession
+	}
+	maxChannels := cfg.MaxChannels
+	if maxChannels <= 0 {
+		maxChannels = defaultMaxChannels
+	}
 
 	baseCtx, cancel := context.WithCancel(context.Background())
 	s := &Server{
-		svc:              svc,
-		gitHandler:       cfg.GitHandler,
-		log:              log,
-		now:              nowFn,
-		handshakeTimeout: handshakeTimeout,
-		dialTimeout:      dialTimeout,
-		recheckInterval:  recheckInterval,
-		signTimeout:      signTimeout,
-		caPubKeyBytes:    caSigner.PublicKey().Marshal(),
-		hostPublicKey:    hostSigner.PublicKey(),
-		baseCtx:          baseCtx,
-		cancelBase:       cancel,
-		conns:            make(map[closableConn]struct{}),
+		svc:                   svc,
+		gitHandler:            cfg.GitHandler,
+		log:                   log,
+		now:                   nowFn,
+		handshakeTimeout:      handshakeTimeout,
+		dialTimeout:           dialTimeout,
+		recheckInterval:       recheckInterval,
+		signTimeout:           signTimeout,
+		idleChannelTimeout:    idleChannelTimeout,
+		maxConnections:        maxConnections,
+		maxConnsPerSession:    maxConnsPerSession,
+		maxChannelsPerConn:    maxChannelsPerConn,
+		maxChannelsPerSession: maxChannelsPerSession,
+		maxChannels:           maxChannels,
+		caPubKeyBytes:         caSigner.PublicKey().Marshal(),
+		hostPublicKey:         hostSigner.PublicKey(),
+		baseCtx:               baseCtx,
+		cancelBase:            cancel,
+		conns:                 make(map[closableConn]struct{}),
+		connsBySession:        make(map[string]int),
+		channelsBySession:     make(map[string]int),
+		channelsByConn:        make(map[closableConn]int),
 	}
 
 	srvCfg := &ssh.ServerConfig{
@@ -207,6 +263,9 @@ func (s *Server) Serve(ln net.Listener) error {
 	if s.closed {
 		s.mu.Unlock()
 		return net.ErrClosed
+	}
+	if s.maxConnections > 0 {
+		ln = netutil.LimitListener(ln, s.maxConnections)
 	}
 	s.ln = ln
 	s.mu.Unlock()
@@ -425,19 +484,63 @@ type bastionConn struct {
 	wg sync.WaitGroup
 }
 
-func (s *Server) registerConn(c closableConn) bool {
+func (s *Server) registerConn(c closableConn, sessionID string) (bool, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false, false
+	}
+	if s.connsBySession[sessionID] >= s.maxConnsPerSession {
+		return false, true
+	}
+	s.conns[c] = struct{}{}
+	s.connsBySession[sessionID]++
+	return true, false
+}
+
+func (s *Server) unregisterConn(c closableConn, sessionID string) {
+	s.mu.Lock()
+	if _, ok := s.conns[c]; ok {
+		delete(s.conns, c)
+		if s.connsBySession[sessionID] <= 1 {
+			delete(s.connsBySession, sessionID)
+		} else {
+			s.connsBySession[sessionID]--
+		}
+	}
+	s.mu.Unlock()
+}
+
+func (s *Server) tryAcquireChannel(c closableConn, sessionID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return false
 	}
-	s.conns[c] = struct{}{}
+	if s.activeChannels >= s.maxChannels ||
+		s.channelsBySession[sessionID] >= s.maxChannelsPerSession ||
+		s.channelsByConn[c] >= s.maxChannelsPerConn {
+		return false
+	}
+	s.activeChannels++
+	s.channelsBySession[sessionID]++
+	s.channelsByConn[c]++
 	return true
 }
 
-func (s *Server) unregisterConn(c closableConn) {
+func (s *Server) releaseChannel(c closableConn, sessionID string) {
 	s.mu.Lock()
-	delete(s.conns, c)
+	s.activeChannels--
+	if s.channelsBySession[sessionID] <= 1 {
+		delete(s.channelsBySession, sessionID)
+	} else {
+		s.channelsBySession[sessionID]--
+	}
+	if s.channelsByConn[c] <= 1 {
+		delete(s.channelsByConn, c)
+	} else {
+		s.channelsByConn[c]--
+	}
 	s.mu.Unlock()
 }
 
@@ -614,7 +717,10 @@ func (s *Server) handleConn(rawConn net.Conn) {
 		cancel:    cancelConn,
 		watched:   make(map[string]struct{}),
 	}
-	if !s.registerConn(bc) {
+	if ok, limited := s.registerConn(bc, sessionID); !ok {
+		if limited {
+			s.log.Warn("ssh_conn_limit_reached", "session", sessionID, "mode", mode, "limit", s.maxConnsPerSession)
+		}
 		bc.closeAll()
 		return
 	}
@@ -626,7 +732,7 @@ func (s *Server) handleConn(rawConn net.Conn) {
 		for _, unguard := range bc.signGuards {
 			unguard()
 		}
-		s.unregisterConn(bc)
+		s.unregisterConn(bc, sessionID)
 	}()
 
 	// Close the SSH connection immediately when the authority generation ends
@@ -681,13 +787,21 @@ func (s *Server) handleConn(rawConn net.Conn) {
 			return
 		}
 
+		if !s.tryAcquireChannel(bc, bc.sessionID) {
+			bc.logRefused("ssh_channel_limit_reached", newChannel.ChannelType())
+			_ = newChannel.Reject(ssh.ResourceShortage, "channel limit reached")
+			continue
+		}
+
 		ch, inReqs, err := newChannel.Accept()
 		if err != nil {
+			s.releaseChannel(bc, bc.sessionID)
 			continue
 		}
 		bc.wg.Add(1)
 		go func(c ssh.Channel, r <-chan *ssh.Request) {
 			defer bc.wg.Done()
+			defer s.releaseChannel(bc, bc.sessionID)
 			if bc.mode == connModeSign {
 				bc.handleSignChannel(c, r)
 				return
@@ -700,7 +814,28 @@ func (s *Server) handleConn(rawConn net.Conn) {
 func (bc *bastionConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.Request) {
 	defer ch.Close()
 
-	for req := range inReqs {
+	idleTimer := time.NewTimer(bc.srv.idleChannelTimeout)
+	defer idleTimer.Stop()
+
+	for {
+		var req *ssh.Request
+		var ok bool
+		select {
+		case <-idleTimer.C:
+			bc.srv.log.Warn("ssh_channel_idle_timeout",
+				"session", bc.sessionID,
+				"box", bc.box,
+				"account", bc.account,
+			)
+			return
+		case <-bc.ctx.Done():
+			return
+		case req, ok = <-inReqs:
+			if !ok {
+				return
+			}
+		}
+
 		switch req.Type {
 		case "exec":
 			var payload struct {
@@ -710,6 +845,7 @@ func (bc *bastionConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.R
 				replyRequest(req, false)
 				continue
 			}
+			idleTimer.Stop()
 			authRes, err := bc.checkGrant("exec", true)
 			if err != nil {
 				bc.srv.log.Warn("ssh_exec_denied", bc.channelAuditFields("", "exec", payload.Command)...)

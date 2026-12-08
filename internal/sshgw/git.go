@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -51,14 +52,17 @@ func (s *Server) handleGitConn(sconn *ssh.ServerConn, chans <-chan ssh.NewChanne
 		ctx:       connCtx,
 		cancel:    cancelConn,
 	}
-	if !s.registerConn(gc) {
+	if ok, limited := s.registerConn(gc, sessionID); !ok {
+		if limited {
+			s.log.Warn("ssh_conn_limit_reached", "session", sessionID, "mode", connModeGit, "limit", s.maxConnsPerSession)
+		}
 		gc.closeAll()
 		return
 	}
 	defer func() {
 		gc.closeAll()
 		gc.wg.Wait()
-		s.unregisterConn(gc)
+		s.unregisterConn(gc, sessionID)
 	}()
 
 	// Close the SSH connection immediately when the session ends or is revoked.
@@ -112,13 +116,25 @@ func (s *Server) handleGitConn(sconn *ssh.ServerConn, chans <-chan ssh.NewChanne
 			return
 		}
 
+		if !s.tryAcquireChannel(gc, gc.sessionID) {
+			s.log.Warn("ssh_channel_limit_reached",
+				"session", gc.sessionID,
+				"user", "git",
+				"type", newChannel.ChannelType(),
+			)
+			_ = newChannel.Reject(ssh.ResourceShortage, "channel limit reached")
+			continue
+		}
+
 		ch, inReqs, err := newChannel.Accept()
 		if err != nil {
+			s.releaseChannel(gc, gc.sessionID)
 			continue
 		}
 		gc.wg.Add(1)
 		go func(c ssh.Channel, r <-chan *ssh.Request) {
 			defer gc.wg.Done()
+			defer s.releaseChannel(gc, gc.sessionID)
 			gc.handleSessionChannel(c, r)
 		}(ch, inReqs)
 	}
@@ -127,9 +143,29 @@ func (s *Server) handleGitConn(sconn *ssh.ServerConn, chans <-chan ssh.NewChanne
 func (gc *gitConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.Request) {
 	defer ch.Close()
 
+	idleTimer := time.NewTimer(gc.srv.idleChannelTimeout)
+	defer idleTimer.Stop()
+
 	var gitProtocol string
 
-	for req := range inReqs {
+	for {
+		var req *ssh.Request
+		var ok bool
+		select {
+		case <-idleTimer.C:
+			gc.srv.log.Warn("ssh_channel_idle_timeout",
+				"session", gc.sessionID,
+				"user", "git",
+			)
+			return
+		case <-gc.ctx.Done():
+			return
+		case req, ok = <-inReqs:
+			if !ok {
+				return
+			}
+		}
+
 		switch req.Type {
 		case "env":
 			var payload struct {
@@ -156,6 +192,7 @@ func (gc *gitConn) handleSessionChannel(ch ssh.Channel, inReqs <-chan *ssh.Reque
 				replyRequest(req, false)
 				return
 			}
+			idleTimer.Stop()
 
 			// Refuse any further requests on this session channel while exec runs.
 			gc.wg.Add(1)

@@ -58,7 +58,27 @@ func (s *Server) authenticateSignUser(pubKey ssh.PublicKey) (*ssh.Permissions, e
 func (bc *bastionConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Request) {
 	defer ch.Close()
 
-	for req := range inReqs {
+	idleTimer := time.NewTimer(bc.srv.idleChannelTimeout)
+	defer idleTimer.Stop()
+
+	for {
+		var req *ssh.Request
+		var ok bool
+		select {
+		case <-idleTimer.C:
+			bc.srv.log.Warn("ssh_channel_idle_timeout",
+				"session", bc.sessionID,
+				"mode", connModeSign,
+			)
+			return
+		case <-bc.ctx.Done():
+			return
+		case req, ok = <-inReqs:
+			if !ok {
+				return
+			}
+		}
+
 		if req.Type != "exec" {
 			bc.srv.log.Warn("ssh_request_refused",
 				"session", bc.sessionID,
@@ -80,6 +100,7 @@ func (bc *bastionConn) handleSignChannel(ch ssh.Channel, inReqs <-chan *ssh.Requ
 			replyRequest(req, false)
 			return
 		}
+		idleTimer.Stop()
 
 		authRes, err := bc.checkGrant("", true)
 		if err != nil {
