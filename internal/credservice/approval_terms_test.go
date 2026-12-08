@@ -214,7 +214,9 @@ func TestApprovalTermsDistinguishesTerms(t *testing.T) {
 // (permission, then target) order. The expected preimage is written out
 // literally, independent of approvalTerms.
 func TestApprovalTermsThroughRequestAccess(t *testing.T) {
-	mgr, _ := reloadTestCore(t, testConfig(), WithGitHubRepoResolver(githubrepo.Resolve))
+	cfg := testConfig()
+	cfg.CredentialGroups["all-github"] = append(cfg.CredentialGroups["all-github"], "github:write acme/*@*")
+	mgr, _ := reloadTestCore(t, cfg, WithGitHubRepoResolver(githubrepo.Resolve))
 	ctx := t.Context()
 	noRefresh := false
 	identity := newTestIdentity(t, mgr)
@@ -248,12 +250,16 @@ func TestApprovalTermsThroughRequestAccess(t *testing.T) {
 	pairSum := sha256.Sum256([]byte(preimage))
 	preimage = fmt.Sprintf("%q %q %q %q %d\n", hex.EncodeToString(pairSum[:]), identity.ID(),
 		view.Identity.Client, view.Identity.Name, view.Identity.EnrollmentExpires.UnixNano())
-	for _, slug := range []string{"acme/alpha", "acme/zeta", "acme/alpha", "acme/zeta"} {
+	for i, slug := range []string{"acme/alpha", "acme/zeta", "acme/alpha", "acme/zeta"} {
 		id, err := githubrepo.Resolve(ctx, slug)
 		if err != nil {
 			t.Fatal(err)
 		}
-		preimage += fmt.Sprintf("%q %d [\"user:approver-1\"] false false\n", slug, id)
+		if i == 2 {
+			preimage += fmt.Sprintf("%q %d [\"user:approver-1\"] false false true false\n", slug, id)
+		} else {
+			preimage += fmt.Sprintf("%q %d [\"user:approver-1\"] false false\n", slug, id)
+		}
 	}
 	sum := sha256.Sum256([]byte(preimage))
 	if want := hex.EncodeToString(sum[:]); view.Terms != want {

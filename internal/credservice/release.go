@@ -191,7 +191,7 @@ func (c *memoryCore) release(ctx context.Context, identity Identity, in releaseI
 					}
 				}
 				return sel.ipMatches(g.awsSourceIP()) && slices.ContainsFunc(g.projectPairs(), func(p grants.Pair) bool {
-					return grants.Covers(p, sel.pair)
+					return pairCoversForSession(s.principal.BranchPrefix(), p, sel.pair)
 				})
 			}) {
 				res.Remaining = append(res.Remaining, liveGrantResult(s, g, g.pairs[0]))

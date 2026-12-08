@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -103,8 +104,19 @@ type OwnedPRMetadata struct {
 }
 
 type repoBinding struct {
-	slug string // exact GitHub full_name
-	id   int64
+	slug          string // exact GitHub full_name
+	id            int64
+	defaultBranch string
+}
+
+func gitHubWriteBranchFlags(pair grants.Pair, branchPrefix agentpki.BranchPrefix, binding repoBinding) (outsideAgentPrefix, defaultBranch bool) {
+	if pair.Permission != "github:write" || pair.Target.Kind != grants.TargetRepoBranch {
+		return false, false
+	}
+	if branchPrefix.OwnsBranch(pair.Target.Branch) {
+		return false, false
+	}
+	return true, binding.defaultBranch != "" && pair.Target.Branch == binding.defaultBranch
 }
 
 func repoSlug(pair grants.Pair) string {
@@ -115,22 +127,22 @@ func matchesRepoBinding(g *grantState, pair grants.Pair, repoID int64) bool {
 	return repoID == 0 || g.repoBindings[repoSlug(pair)].id == repoID
 }
 
-func (c *memoryCore) resolveRepo(ctx context.Context, slug string, resolver githubpolicy.RepoResolver) (int64, error) {
+func (c *memoryCore) resolveRepo(ctx context.Context, slug string, resolver githubpolicy.RepoIdentityResolver) (githubpolicy.RepoIdentity, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(c.baseCtx, cancel)
 	defer stop()
 	defer cancel()
-	id, err := resolver(ctx, slug)
+	resolved, err := resolver(ctx, slug)
 	if err != nil {
 		if errors.Is(err, githubpolicy.ErrRepoNotFound) {
-			return 0, fmt.Errorf("%w: %w", ErrRepositoryIdentity, err)
+			return githubpolicy.RepoIdentity{}, fmt.Errorf("%w: %w", ErrRepositoryIdentity, err)
 		}
-		return 0, fmt.Errorf("%w: %w: %w", ErrRepositoryIdentity, ErrRepositoryLookup, err)
+		return githubpolicy.RepoIdentity{}, fmt.Errorf("%w: %w: %w", ErrRepositoryIdentity, ErrRepositoryLookup, err)
 	}
-	if id <= 0 {
-		return 0, fmt.Errorf("%w: %w: missing repository ID", ErrRepositoryIdentity, ErrRepositoryLookup)
+	if resolved.ID <= 0 {
+		return githubpolicy.RepoIdentity{}, fmt.Errorf("%w: %w: missing repository ID", ErrRepositoryIdentity, ErrRepositoryLookup)
 	}
-	return id, nil
+	return resolved, nil
 }
 
 func bindingsForPairs(bindings map[string]repoBinding, pairs []grants.Pair) map[string]repoBinding {
@@ -146,17 +158,67 @@ func bindingsForPairs(bindings map[string]repoBinding, pairs []grants.Pair) map[
 	return subset
 }
 
-func (c *memoryCore) approveRepoBindings(ctx context.Context, bindings map[string]repoBinding, resolver githubpolicy.RepoResolver) error {
+func (c *memoryCore) approveRepoBindings(ctx context.Context, bindings map[string]repoBinding, resolver githubpolicy.RepoIdentityResolver) (map[string]string, error) {
+	var updatedDefaults map[string]string
 	for key, b := range bindings {
 		if b.id <= 0 {
-			return &ApprovalEvidenceError{Repository: key, Cause: ErrRepositoryIdentity}
+			return nil, &ApprovalEvidenceError{Repository: key, Cause: ErrRepositoryIdentity}
 		}
-		id, err := c.resolveRepo(ctx, b.slug, resolver)
-		if err != nil || id != b.id {
-			return &ApprovalEvidenceError{Repository: key, Cause: ErrRepositoryIdentity}
+		resolved, err := c.resolveRepo(ctx, b.slug, resolver)
+		if err != nil || resolved.ID != b.id {
+			return nil, &ApprovalEvidenceError{Repository: key, Cause: ErrRepositoryIdentity}
+		}
+		if resolved.DefaultBranch != b.defaultBranch {
+			if updatedDefaults == nil {
+				updatedDefaults = make(map[string]string)
+			}
+			updatedDefaults[key] = resolved.DefaultBranch
 		}
 	}
-	return nil
+	return updatedDefaults, nil
+}
+
+// gitPushBranches returns the sorted, deduplicated branch names for which
+// sessionID currently holds a live exact github:write grant bound to repoID
+// on owner/repo.
+func (c *memoryCore) gitPushBranches(sessionID, owner, repo string, repoID int64) []string {
+	if sessionID == "" {
+		return nil
+	}
+	lowerOwner, lowerRepo := strings.ToLower(owner), strings.ToLower(repo)
+	repoPair := grants.Pair{
+		Permission: "github:write",
+		Target:     grants.Target{Kind: grants.TargetRepo, Owner: lowerOwner, Repo: lowerRepo},
+	}
+
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.isClosedLocked() {
+		return nil
+	}
+	now := c.now().UTC()
+	s, ok := c.sessionsByID[sessionID]
+	if !ok || now.Before(s.minLeafStart) || now.Before(c.issuer.NotBefore) || !now.Before(s.deadline) || !s.peer.CurrentEnrollment() {
+		return nil
+	}
+	var branches []string
+	for _, gid := range s.grantOrder {
+		g := s.grants[gid]
+		if g == nil || !c.isGrantLiveLocked(g, now) || !matchesRepoBinding(g, repoPair, repoID) {
+			continue
+		}
+		for _, p := range g.pairs {
+			if p.Permission == "github:write" && p.Target.Kind == grants.TargetRepoBranch &&
+				p.Target.Owner == lowerOwner && p.Target.Repo == lowerRepo && p.Target.Branch != "" {
+				branches = append(branches, p.Target.Branch)
+			}
+		}
+	}
+	if len(branches) == 0 {
+		return nil
+	}
+	slices.Sort(branches)
+	return slices.Compact(branches)
 }
 
 // findGitPushGrantLocked is only for SSH receive-pack admission, before
@@ -215,10 +277,11 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 	cfg, resolver := c.cfg, c.repoResolver
 	c.unlock()
 
-	id, err := c.resolveRepo(ctx, slug, resolver)
+	resolved, err := c.resolveRepo(ctx, slug, resolver)
 	if err != nil {
 		return nil, err
 	}
+	id := resolved.ID
 	c.mu.Lock()
 	defer c.unlock()
 	if cfg != c.cfg {
@@ -321,10 +384,11 @@ func (c *memoryCore) captureGitHubGrants(ctx context.Context, identity Identity,
 	cfg, resolver, sessionID := c.cfg, c.repoResolver, s.id
 	c.unlock()
 
-	id, err := c.resolveRepo(ctx, slug, resolver)
+	resolved, err := c.resolveRepo(ctx, slug, resolver)
 	if err != nil {
 		return nil, err
 	}
+	id := resolved.ID
 
 	c.mu.Lock()
 	defer c.unlock()

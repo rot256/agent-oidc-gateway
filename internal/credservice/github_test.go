@@ -3,7 +3,15 @@ package credservice
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/grants"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
 
 func TestPendingGitHubRequestPinsIdentity(t *testing.T) {
@@ -100,5 +108,198 @@ func TestGitHubApprovalRechecksIdentityAfterRepositoryLookup(t *testing.T) {
 				t.Fatalf("denied approval installed %d grants", len(got))
 			}
 		})
+	}
+}
+
+func TestAuthorizeGitPushNonAgentBranches(t *testing.T) {
+	cfg := testConfig()
+	cfg.CredentialGroups["auto-write"] = []string{"github:write acme/*"}
+	cfg.CredentialGroups["main-branch"] = []string{"github:write acme/widgets@main"}
+	cfg.Access["auto-write"] = &config.AccessEntry{None: true}
+	cfg.Access["main-branch"] = &config.AccessEntry{Principals: []string{"user:approver-1"}}
+
+	mgr, err := newTestManager(t, cfg, nil, WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	ctx := t.Context()
+	identity := newTestIdentity(t, mgr)
+	ownBranch := identity.BranchPrefix().String() + "work"
+	otherAgentBranch := "agent/other-00000000/work"
+
+	// Repo-wide github:write is auto-approved under auto-write (access: none).
+	repoGrant, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Identity: identity,
+		Pairs:    []PairInput{{Permission: "github:write", Target: "acme/widgets"}},
+	})
+	if err != nil || !repoGrant.GrantedImmediately {
+		t.Fatalf("repo-wide write grant: %+v, %v", repoGrant, err)
+	}
+	sid := repoGrant.SessionID
+
+	// Own-prefix branch is covered by the repo-wide grant.
+	if _, err := mgr.AuthorizeGitPush(ctx, sid, "acme", "widgets", ownBranch); err != nil {
+		t.Fatalf("AuthorizeGitPush own prefix with repo-wide grant: %v", err)
+	}
+
+	// Non-agent branches (including main and another agent's prefix) are NOT covered by repo-wide grant.
+	for _, branch := range []string{"main", "release/v1", otherAgentBranch} {
+		if _, err := mgr.AuthorizeGitPush(ctx, sid, "acme", "widgets", branch); !errors.Is(err, ErrAccessDenied) ||
+			!strings.Contains(err.Error(), "missing github:write acme/widgets@"+branch) {
+			t.Fatalf("AuthorizeGitPush(%q) with repo-wide grant = %v, want missing github:write acme/widgets@%s", branch, err, branch)
+		}
+		branchPair := grants.Pair{
+			Permission: "github:write",
+			Target:     grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "widgets", Branch: branch},
+		}
+		if _, err := mgr.AuthorizeSession(ctx, sid, branchPair); !errors.Is(err, ErrAccessDenied) {
+			t.Fatalf("AuthorizeSession(%q) with repo-wide grant = %v, want ErrAccessDenied", branch, err)
+		}
+		if _, err := mgr.Authorize(ctx, identity, branchPair); !errors.Is(err, ErrAccessDenied) {
+			t.Fatalf("Authorize(%q) with repo-wide grant = %v, want ErrAccessDenied", branch, err)
+		}
+	}
+
+	// A non-agent branch without an explicit branch rule is rejected even though github:write acme/* is access: none.
+	if req, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Identity: identity,
+		Pairs:    []PairInput{{Permission: "github:write", Target: "acme/widgets@release/v1"}},
+	}); err == nil || req != nil {
+		t.Fatalf("unruled non-agent branch request unexpectedly succeeded: %+v, %v", req, err)
+	}
+
+	// Requesting acme/widgets@main requires human approval (NOT AlreadyGranted via repo-wide grant, NOT auto-approved).
+	mainReq, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Identity: identity,
+		Pairs:    []PairInput{{Permission: "github:write", Target: "acme/widgets@main"}},
+	})
+	if err != nil || mainReq.Status != RequestPending || mainReq.AlreadyGranted || mainReq.GrantedImmediately {
+		t.Fatalf("main branch request = %+v, %v; want pending manual request", mainReq, err)
+	}
+	if len(mainReq.Outcomes) != 1 || mainReq.Outcomes[0].Outcome != "new" {
+		t.Fatalf("main branch outcome = %+v, want new (not extension/held)", mainReq.Outcomes)
+	}
+	view, err := mgr.ApprovePageView(ctx, mainReq.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.ApproveRequest(WithApprovalTerms(ctx, view.Terms), mainReq.RequestID, "approver-1", nil); err != nil {
+		t.Fatalf("approve main branch grant: %v", err)
+	}
+
+	// Exact branch grant authorizes main (alone or combined with own-prefix branch), still rejects other branches.
+	if _, err := mgr.AuthorizeGitPush(ctx, sid, "acme", "widgets", "main"); err != nil {
+		t.Fatalf("AuthorizeGitPush(main) with exact grant: %v", err)
+	}
+	if _, err := mgr.AuthorizeGitPush(ctx, sid, "acme", "widgets", "main", ownBranch); err != nil {
+		t.Fatalf("AuthorizeGitPush(main, own) with exact + repo grants: %v", err)
+	}
+	if _, err := mgr.AuthorizeGitPush(ctx, sid, "acme", "widgets", "main", "release/v1"); !errors.Is(err, ErrAccessDenied) {
+		t.Fatalf("AuthorizeGitPush(main, release/v1) = %v, want ErrAccessDenied", err)
+	}
+
+	repoID := githubrepo.ID("acme/widgets")
+	if got := mgr.GitPushBranches(sid, "acme", "widgets", repoID); !slices.Equal(got, []string{"main"}) {
+		t.Fatalf("GitPushBranches = %v, want [main]", got)
+	}
+	if got := mgr.GitPushBranches(sid, "acme", "widgets", repoID+1); len(got) != 0 {
+		t.Fatalf("GitPushBranches with wrong repoID = %v, want empty", got)
+	}
+
+	// Releasing acme/widgets@main must not report repo-wide acme/widgets as remaining coverage.
+	rel, err := mgr.core.release(ctx, identity, releaseInput{
+		Pairs: []releasePair{{Permission: "github:write", Target: "acme/widgets@main"}},
+	})
+	if err != nil {
+		t.Fatalf("release main grant: %v", err)
+	}
+	if len(rel.ReleasedGrantIDs) != 1 || len(rel.Remaining) != 0 {
+		t.Fatalf("release main = %+v, want 1 released and 0 remaining coverage", rel)
+	}
+	if _, err := mgr.AuthorizeGitPush(ctx, sid, "acme", "widgets", "main"); !errors.Is(err, ErrAccessDenied) {
+		t.Fatalf("AuthorizeGitPush(main) after release = %v, want ErrAccessDenied", err)
+	}
+}
+
+func TestApprovePageViewNonAgentBranchAndDefaultBranch(t *testing.T) {
+	cfg := testConfig()
+	cfg.CredentialGroups["all-github"] = append(cfg.CredentialGroups["all-github"], "github:write acme/*@*")
+
+	var defaultBranch atomic.Value
+	defaultBranch.Store("master")
+	mgr, err := newTestManager(t, cfg, nil, WithGitHubRepoIdentityResolver(func(_ context.Context, slug string) (githubpolicy.RepoIdentity, error) {
+		return githubpolicy.RepoIdentity{
+			ID:            githubrepo.ID(slug),
+			DefaultBranch: defaultBranch.Load().(string),
+		}, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	ctx := t.Context()
+	identity := newTestIdentity(t, mgr)
+	ownBranch := identity.BranchPrefix().String() + "work"
+
+	// Request repo-wide, own-prefix, non-default branch, and default branch.
+	req, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Identity: identity,
+		Pairs: []PairInput{
+			{Permission: "github:write", Target: "acme/widgets"},
+			{Permission: "github:write", Target: "acme/widgets@" + ownBranch},
+			{Permission: "github:write", Target: "acme/widgets@release/v1"},
+			{Permission: "github:write", Target: "acme/widgets@master"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RequestAccess: %v", err)
+	}
+	view, err := mgr.ApprovePageView(ctx, req.RequestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flagsByTarget := make(map[string][2]bool, len(view.PairViews))
+	for _, pv := range view.PairViews {
+		flagsByTarget[pv.Pair.Target.String()] = [2]bool{pv.OutsideAgentPrefix, pv.DefaultBranch}
+	}
+	want := map[string][2]bool{
+		"acme/widgets":              {false, false},
+		"acme/widgets@" + ownBranch: {false, false},
+		"acme/widgets@release/v1":   {true, false},
+		"acme/widgets@master":       {true, true},
+	}
+	for target, w := range want {
+		if got := flagsByTarget[target]; got != w {
+			t.Errorf("target %s flags (outside, default) = %v, want %v", target, got, w)
+		}
+	}
+
+	// If the repo's default branch changes to main while a request for main is pending,
+	// approving with stale terms fails with ErrApprovalTermsChanged and the refreshed view marks DefaultBranch.
+	mainReq, err := mgr.RequestAccess(ctx, RequestAccessInput{
+		Identity: identity,
+		Pairs:    []PairInput{{Permission: "github:write", Target: "acme/widgets@main"}},
+	})
+	if err != nil {
+		t.Fatalf("RequestAccess(main): %v", err)
+	}
+	before, err := mgr.ApprovePageView(ctx, mainReq.RequestID)
+	if err != nil || len(before.PairViews) != 1 || !before.PairViews[0].OutsideAgentPrefix || before.PairViews[0].DefaultBranch {
+		t.Fatalf("before view = %+v, %v; want OutsideAgentPrefix=true, DefaultBranch=false", before, err)
+	}
+
+	defaultBranch.Store("main")
+	if _, err := mgr.ApproveRequest(WithApprovalTerms(ctx, before.Terms), mainReq.RequestID, "approver-1", nil); !errors.Is(err, ErrApprovalTermsChanged) {
+		t.Fatalf("ApproveRequest after default_branch flip = %v, want ErrApprovalTermsChanged", err)
+	}
+	after, err := mgr.ApprovePageView(ctx, mainReq.RequestID)
+	if err != nil || len(after.PairViews) != 1 || !after.PairViews[0].OutsideAgentPrefix || !after.PairViews[0].DefaultBranch {
+		t.Fatalf("after view = %+v, %v; want OutsideAgentPrefix=true, DefaultBranch=true", after, err)
+	}
+	if _, err := mgr.ApproveRequest(WithApprovalTerms(ctx, after.Terms), mainReq.RequestID, "approver-1", nil); err != nil {
+		t.Fatalf("ApproveRequest with refreshed terms: %v", err)
 	}
 }

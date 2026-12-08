@@ -30,7 +30,7 @@ type managerOpts struct {
 	terminalGrace    time.Duration
 	unlockPrincipals []string
 	cloudflareOpts   []cloudflare.Option
-	repoResolver     githubpolicy.RepoResolver
+	repoResolver     githubpolicy.RepoIdentityResolver
 	validateReload   func([]byte, *config.Config, bool) error
 }
 
@@ -42,6 +42,20 @@ func WithCloudflareOptions(opts ...cloudflare.Option) ManagerOption {
 
 // WithGitHubRepoResolver overrides repository identity lookup for tests.
 func WithGitHubRepoResolver(resolver githubpolicy.RepoResolver) ManagerOption {
+	return func(o *managerOpts) {
+		if resolver == nil {
+			o.repoResolver = nil
+			return
+		}
+		o.repoResolver = func(ctx context.Context, slug string) (githubpolicy.RepoIdentity, error) {
+			id, err := resolver(ctx, slug)
+			return githubpolicy.RepoIdentity{ID: id}, err
+		}
+	}
+}
+
+// WithGitHubRepoIdentityResolver overrides repository ID and default-branch lookup for tests.
+func WithGitHubRepoIdentityResolver(resolver githubpolicy.RepoIdentityResolver) ManagerOption {
 	return func(o *managerOpts) { o.repoResolver = resolver }
 }
 
@@ -613,6 +627,17 @@ func (m *Manager) AuthorizeGitPush(ctx context.Context, sessionID, owner, repo s
 		pairs[i].Target.Branch = branch
 	}
 	return c.authorizeSession(ctx, sessionID, pairs, false)
+}
+
+// GitPushBranches returns the sorted, deduplicated branch names for which
+// sessionID currently holds a live exact github:write grant bound to repoID
+// on owner/repo. It does not record grant activity or contact GitHub.
+func (m *Manager) GitPushBranches(sessionID, owner, repo string, repoID int64) []string {
+	c, err := m.getCore()
+	if err != nil {
+		return nil
+	}
+	return c.gitPushBranches(sessionID, owner, repo, repoID)
 }
 
 func (m *Manager) BoxCredentials(box, account string) (*sshpolicy.BoxCredentials, error) {

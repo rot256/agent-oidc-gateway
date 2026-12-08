@@ -226,7 +226,7 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 			bad.add(i, pair.Permission, "permission_denied", "Commit signing is not configured.", "Ask the gateway owner to configure commit signing.")
 			continue
 		}
-		item := requestPair{pairWithSpec: pairWithSpec{pair: pair}, index: i}
+		item := requestPair{pairWithSpec: pairWithSpec{pair: pair, branchPrefix: req.Identity.principal().BranchPrefix()}, index: i}
 		budget := input.MaxRedemptions
 		if budget == nil {
 			budget = req.MaxRedemptions
@@ -324,7 +324,7 @@ func validatePairs(req RequestAccessInput, cfg *config.Config, catalog *grants.C
 	return specs, bad
 }
 
-func (c *memoryCore) requestEvidence(ctx context.Context, specs []requestPair, cf *cloudflare.Manager, resolver githubpolicy.RepoResolver, bad *batchError) map[string]repoBinding {
+func (c *memoryCore) requestEvidence(ctx context.Context, specs []requestPair, cf *cloudflare.Manager, resolver githubpolicy.RepoIdentityResolver, bad *batchError) map[string]repoBinding {
 	bindings := make(map[string]repoBinding)
 	failures := make(map[string]error)
 	for i, item := range specs {
@@ -337,7 +337,10 @@ func (c *memoryCore) requestEvidence(ctx context.Context, specs []requestPair, c
 			b, ok := bindings[key]
 			if !ok {
 				b.slug = item.slug
-				b.id, failures[key] = c.resolveRepo(ctx, b.slug, resolver)
+				var resolved githubpolicy.RepoIdentity
+				resolved, failures[key] = c.resolveRepo(ctx, b.slug, resolver)
+				b.id = resolved.ID
+				b.defaultBranch = resolved.DefaultBranch
 				bindings[key] = b
 			}
 			if b.id <= 0 {
@@ -629,7 +632,8 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		gCtx, gCancel := context.WithCancel(s.ctx)
 		g := &grantState{
 			id: gid, repoBindings: bindingsForPairs(bindings, []grants.Pair{item.pair}),
-			sessionID: s.id, pairs: []grants.Pair{item.pair}, approvedBy: "policy:none",
+			branchPrefix: s.principal.BranchPrefix(),
+			sessionID:    s.id, pairs: []grants.Pair{item.pair}, approvedBy: "policy:none",
 			hetznerScope: item.scope, cloudflareResource: item.cloudflareResource,
 			lifetime: item.spec.lifetimeLabel, accessDuration: item.spec.accessDur,
 			maxRedemptions: item.maxRedemptions, rawRemaining: item.maxRedemptions,

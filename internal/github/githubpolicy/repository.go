@@ -22,15 +22,44 @@ var ErrRepoNotFound = errors.New("repository does not match the requested name")
 // RepoResolver resolves an exact, case-preserving owner/name to its immutable ID.
 type RepoResolver func(context.Context, string) (int64, error)
 
+// RepoIdentity holds the immutable repository ID and (when available) default
+// branch name returned by GitHub's GET /repos/{owner}/{repo} endpoint.
+type RepoIdentity struct {
+	ID            int64
+	DefaultBranch string
+}
+
+// RepoIdentityResolver resolves an exact, case-preserving owner/name to its
+// immutable ID and optional default branch name.
+type RepoIdentityResolver func(context.Context, string) (RepoIdentity, error)
+
 // NewRepoResolver uses the gateway's GitHub REST credentials and never follows
 // redirects. A moved or mis-cased repository is not the requested resource.
 func NewRepoResolver(cfg GitHubConfig) RepoResolver {
+	resolve := NewRepoIdentityResolver(cfg)
+	return func(ctx context.Context, slug string) (int64, error) {
+		id, err := resolve(ctx, slug)
+		return id.ID, err
+	}
+}
+
+// NewRepoIdentityResolver resolves a repository's immutable ID and default
+// branch in a single GET /repos/{owner}/{repo} call.
+func NewRepoIdentityResolver(cfg GitHubConfig) RepoIdentityResolver {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = tlsutil.OutboundClientConfig()
-	return newRepoResolver(cfg, transport)
+	return newRepoIdentityResolver(cfg, transport)
 }
 
 func newRepoResolver(cfg GitHubConfig, transport http.RoundTripper) RepoResolver {
+	resolve := newRepoIdentityResolver(cfg, transport)
+	return func(ctx context.Context, slug string) (int64, error) {
+		id, err := resolve(ctx, slug)
+		return id.ID, err
+	}
+}
+
+func newRepoIdentityResolver(cfg GitHubConfig, transport http.RoundTripper) RepoIdentityResolver {
 	client := &http.Client{
 		Transport: transport,
 		Timeout:   15 * time.Second,
@@ -40,19 +69,19 @@ func newRepoResolver(cfg GitHubConfig, transport http.RoundTripper) RepoResolver
 	}
 	baseURL := cfg.EffectiveAPIBaseURL()
 	token := strings.TrimSpace(cfg.Token)
-	return func(ctx context.Context, slug string) (int64, error) {
+	return func(ctx context.Context, slug string) (RepoIdentity, error) {
 		target, err := ParseRepoTarget(slug)
 		if err != nil || target.Kind != grantval.TargetRepo {
-			return 0, errors.New("invalid GitHub repository name")
+			return RepoIdentity{}, errors.New("invalid GitHub repository name")
 		}
 		if token == "" || cfgval.ValidateHTTPSOrigin("github.api_base_url", baseURL) != nil {
-			return 0, errors.New("GitHub repository lookup is not configured")
+			return RepoIdentity{}, errors.New("GitHub repository lookup is not configured")
 		}
 		owner, repo, _ := strings.Cut(slug, "/")
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 			baseURL+"/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(repo), nil)
 		if err != nil {
-			return 0, err
+			return RepoIdentity{}, err
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Accept", "application/vnd.github+json")
@@ -60,33 +89,38 @@ func newRepoResolver(cfg GitHubConfig, transport http.RoundTripper) RepoResolver
 		req.Header.Set("User-Agent", "agent-oidc-gateway")
 		resp, err := client.Do(req)
 		if err != nil {
-			return 0, errors.New("GitHub repository lookup failed")
+			return RepoIdentity{}, errors.New("GitHub repository lookup failed")
 		}
 		defer resp.Body.Close()
 		switch resp.StatusCode {
 		case http.StatusNotFound, http.StatusGone, http.StatusMovedPermanently, http.StatusFound,
 			http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
-			return 0, ErrRepoNotFound
+			return RepoIdentity{}, ErrRepoNotFound
 		}
 		if resp.StatusCode != http.StatusOK {
-			return 0, fmt.Errorf("GitHub repository lookup returned HTTP %d", resp.StatusCode)
+			return RepoIdentity{}, fmt.Errorf("GitHub repository lookup returned HTTP %d", resp.StatusCode)
 		}
 
 		const maxResponse = 1 << 20
 		raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 		if err != nil || len(raw) > maxResponse {
-			return 0, errors.New("could not read GitHub repository identity")
+			return RepoIdentity{}, errors.New("could not read GitHub repository identity")
 		}
 		var result struct {
-			ID       int64  `json:"id"`
-			FullName string `json:"full_name"`
+			ID            int64  `json:"id"`
+			FullName      string `json:"full_name"`
+			DefaultBranch string `json:"default_branch"`
 		}
 		if err := json.Unmarshal(raw, &result); err != nil || result.ID <= 0 {
-			return 0, errors.New("GitHub response lacks a repository ID")
+			return RepoIdentity{}, errors.New("GitHub response lacks a repository ID")
 		}
 		if result.FullName != slug {
-			return 0, ErrRepoNotFound
+			return RepoIdentity{}, ErrRepoNotFound
 		}
-		return result.ID, nil
+		defaultBranch := result.DefaultBranch
+		if defaultBranch != "" && validateBranch(defaultBranch) != nil {
+			defaultBranch = ""
+		}
+		return RepoIdentity{ID: result.ID, DefaultBranch: defaultBranch}, nil
 	}
 }

@@ -43,3 +43,32 @@ func TestRepoResolver(t *testing.T) {
 		})
 	}
 }
+
+func TestRepoIdentityResolverDefaultBranch(t *testing.T) {
+	const token = "fixture-token"
+	for _, tc := range []struct {
+		name       string
+		body       string
+		wantID     int64
+		wantBranch string
+	}{
+		{name: "with default branch", body: `{"id":123,"full_name":"Acme/Widgets","default_branch":"main"}`, wantID: 123, wantBranch: "main"},
+		{name: "omitted default branch", body: `{"id":123,"full_name":"Acme/Widgets"}`, wantID: 123, wantBranch: ""},
+		{name: "invalid default branch ignored", body: `{"id":123,"full_name":"Acme/Widgets","default_branch":"../bad"}`, wantID: 123, wantBranch: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprint(w, tc.body)
+			}))
+			defer fake.Close()
+			resolve := newRepoIdentityResolver(GitHubConfig{Token: token, APIBaseURL: fake.URL}, fake.Client().Transport)
+			got, err := resolve(t.Context(), "Acme/Widgets")
+			if err != nil {
+				t.Fatalf("resolve: %v", err)
+			}
+			if got.ID != tc.wantID || got.DefaultBranch != tc.wantBranch {
+				t.Fatalf("resolve = %+v, want {ID:%d DefaultBranch:%q}", got, tc.wantID, tc.wantBranch)
+			}
+		})
+	}
+}

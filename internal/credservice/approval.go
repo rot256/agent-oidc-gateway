@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -73,7 +74,11 @@ func (c *memoryCore) reviewTermsLocked(pr *pendingRequest, specs []pairWithSpec,
 	fmt.Fprintf(digest, "%q %q %q %q %d\n", approvalTerms(pr.id, specs), pr.principalID, pr.identity.Client, pr.identity.Name, enrollmentExpires.UnixNano())
 	for i, ps := range specs {
 		binding := pr.repoBindings[repoSlug(ps.pair)]
+		outsideAgentPrefix, defaultBranch := gitHubWriteBranchFlags(ps.pair, ps.branchPrefix, binding)
 		fmt.Fprintf(digest, "%q %d %q %t %t", binding.slug, binding.id, c.cfg.ApprovalPaths(ps.approvalPair()), ps.scope != nil, extensions[i])
+		if outsideAgentPrefix || defaultBranch {
+			fmt.Fprintf(digest, " %t %t", outsideAgentPrefix, defaultBranch)
+		}
 		for _, scope := range ps.scope {
 			fmt.Fprintf(digest, " %q", scope.Target.String())
 		}
@@ -177,9 +182,11 @@ func (c *memoryCore) approvePageView(requestID string, allowed func([]pairWithSp
 	}
 
 	for i := range pairViews {
-		if b, ok := pr.repoBindings[repoSlug(pairViews[i].Pair)]; ok {
+		b := pr.repoBindings[repoSlug(pairViews[i].Pair)]
+		if b.id > 0 || b.slug != "" {
 			pairViews[i].RepoFullName, pairViews[i].RepoID = b.slug, b.id
 		}
+		pairViews[i].OutsideAgentPrefix, pairViews[i].DefaultBranch = gitHubWriteBranchFlags(pairViews[i].Pair, specs[i].branchPrefix, b)
 	}
 
 	return &ApprovePageView{
@@ -264,9 +271,9 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		return ps.cloudflareResource != ""
 	})
 	if len(pr.repoBindings) > 0 || hasCloudflare {
-		resolver, cf, specs := c.repoResolver, c.cf, pr.pairSpecs
+		resolver, cf, specs, bindings := c.repoResolver, c.cf, pr.pairSpecs, pr.repoBindings
 		c.unlock()
-		err := c.approveRepoBindings(ctx, pr.repoBindings, resolver)
+		updatedDefaults, err := c.approveRepoBindings(ctx, bindings, resolver)
 		if err == nil && hasCloudflare {
 			for _, ps := range specs {
 				if ps.cloudflareResource != "" {
@@ -291,6 +298,16 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		}
 		if err != nil {
 			return nil, err
+		}
+		if len(updatedDefaults) > 0 {
+			nextBindings := maps.Clone(pr.repoBindings)
+			for key, defBranch := range updatedDefaults {
+				if b, ok := nextBindings[key]; ok {
+					b.defaultBranch = defBranch
+					nextBindings[key] = b
+				}
+			}
+			pr.repoBindings = nextBindings
 		}
 		if hasCloudflare && cf != c.cf {
 			return nil, ErrApprovalTermsChanged
@@ -355,6 +372,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		g := &grantState{
 			id:                 grantID,
 			repoBindings:       pr.repoBindings,
+			branchPrefix:       s.principal.BranchPrefix(),
 			sessionID:          pr.sessionID,
 			approvedBy:         effectiveUsername,
 			approverIssuer:     actorIssuer,

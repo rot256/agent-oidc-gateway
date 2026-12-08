@@ -272,7 +272,7 @@ func TestAgentRequestAtomicValidationAndManualApproval(t *testing.T) {
 	// permanent and transient lookup failures.
 	next := *m.Config()
 	// Reload via a distinct valid config.
-	next.CredentialGroups = map[string][]string{"auto-read": {"github:read example/*"}, "all-github": {"github:* example/*"}}
+	next.CredentialGroups = map[string][]string{"auto-read": {"github:read example/*"}, "all-github": {"github:* example/*", "github:write example/*@*"}}
 	if err := m.applyConfig(m.core, &next, nil); err != nil {
 		t.Fatal(err)
 	}

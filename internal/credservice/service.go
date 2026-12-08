@@ -120,7 +120,7 @@ type memoryCore struct {
 	signingSigner   ssh.Signer
 	signingPubKey   string
 	userIdentities  *userIdentityStore
-	repoResolver    githubpolicy.RepoResolver
+	repoResolver    githubpolicy.RepoIdentityResolver
 	cf              *cloudflare.Manager // nil unless cloudflare: is configured
 	cfHandoff       cloudflare.Handoff
 	awsVendor       *aws.Vendor
@@ -164,7 +164,7 @@ type grantApproval struct {
 
 func (g *grantState) approval() grantApproval {
 	return grantApproval{
-		terms:  config.ApprovalPair{Pair: g.pairs[0], MaxRedemptions: g.maxRedemptions},
+		terms:  config.ApprovalPair{Pair: g.pairs[0], MaxRedemptions: g.maxRedemptions, BranchPrefix: g.branchPrefix},
 		issuer: g.approverIssuer, subject: g.approverSub, auto: g.autoApproved,
 	}
 }
@@ -214,6 +214,7 @@ type pairWithSpec struct {
 	pair               grants.Pair
 	spec               pairGrantSpec
 	scope              []grants.Pair
+	branchPrefix       agentpki.BranchPrefix
 	awsSourceIP        string
 	awsSourceIPs       []string
 	cloudflareResource string
@@ -222,7 +223,7 @@ type pairWithSpec struct {
 }
 
 func (ps pairWithSpec) approvalPair() config.ApprovalPair {
-	return config.ApprovalPair{Pair: ps.pair, MaxRedemptions: ps.maxRedemptions}
+	return config.ApprovalPair{Pair: ps.pair, MaxRedemptions: ps.maxRedemptions, BranchPrefix: ps.branchPrefix}
 }
 
 func (g *grantState) awsSourceIP() string {
@@ -234,6 +235,7 @@ func (g *grantState) awsSourceIP() string {
 
 type grantState struct {
 	repoBindings   map[string]repoBinding
+	branchPrefix   agentpki.BranchPrefix
 	id             string
 	sessionID      string
 	approvedBy     string
@@ -294,7 +296,7 @@ type pendingRequest struct {
 	expiryTimer  *time.Timer
 }
 
-func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter, nowFn func() time.Time, sweeperInterval, terminalGrace time.Duration, userIdentities *userIdentityStore, cfOpts []cloudflare.Option, repoResolver githubpolicy.RepoResolver) *memoryCore {
+func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter, nowFn func() time.Time, sweeperInterval, terminalGrace time.Duration, userIdentities *userIdentityStore, cfOpts []cloudflare.Option, repoResolver githubpolicy.RepoIdentityResolver) *memoryCore {
 	if userIdentities == nil {
 		userIdentities = newUserIdentityStore()
 	}
@@ -317,7 +319,7 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter
 	sshCASigner := sshpolicy.ParseCASigner(cfg.SSH.CAKey)
 	signingSigner, signingPubKey := sshpolicy.ParseSigningKey(cfg.Signing.Key)
 	if repoResolver == nil {
-		repoResolver = githubpolicy.NewRepoResolver(cfg.GitHub)
+		repoResolver = githubpolicy.NewRepoIdentityResolver(cfg.GitHub)
 	}
 	providerLog := audit.asyncLogger()
 	var cf *cloudflare.Manager
@@ -1116,6 +1118,23 @@ func wideIndexKey(p grants.Pair) (string, bool) {
 	return pairIndexKey(wide), true
 }
 
+func wideIndexKeyForSession(branchPrefix agentpki.BranchPrefix, p grants.Pair) (string, bool) {
+	if p.Permission == "github:write" && p.Target.Kind == grants.TargetRepoBranch &&
+		!branchPrefix.OwnsBranch(p.Target.Branch) {
+		return "", false
+	}
+	return wideIndexKey(p)
+}
+
+func pairCoversForSession(branchPrefix agentpki.BranchPrefix, held, req grants.Pair) bool {
+	if req.Permission == "github:write" && req.Target.Kind == grants.TargetRepoBranch &&
+		held.Permission == "github:write" && held.Target.Kind == grants.TargetRepo &&
+		!branchPrefix.OwnsBranch(req.Target.Branch) {
+		return false
+	}
+	return grants.Covers(held, req)
+}
+
 func (c *memoryCore) indexGrantLocked(s *sessionState, g *grantState) {
 	if s.grantIndex == nil {
 		s.grantIndex = make(map[string][]*grantState)
@@ -1189,10 +1208,11 @@ func (c *memoryCore) pruneSessionLocked(s *sessionState, now time.Time) bool {
 // Find one live grant with matching evidence and scope. Coverage alone
 // identifies extensions; held also requires that grant to meet all terms.
 func (c *memoryCore) requestCoverageLocked(s *sessionState, ps pairWithSpec, now time.Time, repoID int64) (held, shortfall *grantState) {
+	branchPrefix := s.principal.BranchPrefix()
 	check := func(candidates []*grantState) {
 		for _, g := range candidates {
 			if !c.isGrantLiveLocked(g, now) || !matchesRepoBinding(g, ps.pair, repoID) ||
-				g.awsSourceIP() != ps.awsSourceIP || !scopeCovers(g, ps) ||
+				g.awsSourceIP() != ps.awsSourceIP || !scopeCovers(branchPrefix, g, ps) ||
 				(ps.cloudflareResource != "" && g.cloudflareResource != ps.cloudflareResource) {
 				continue
 			}
@@ -1212,19 +1232,19 @@ func (c *memoryCore) requestCoverageLocked(s *sessionState, ps pairWithSpec, now
 		lookup = ps.scope[0]
 	}
 	check(s.grantIndex[pairIndexKey(lookup)])
-	if key, ok := wideIndexKey(lookup); ok {
+	if key, ok := wideIndexKeyForSession(branchPrefix, lookup); ok {
 		check(s.grantIndex[key])
 	}
 	return held, shortfall
 }
 
-func scopeCovers(g *grantState, ps pairWithSpec) bool {
+func scopeCovers(branchPrefix agentpki.BranchPrefix, g *grantState, ps pairWithSpec) bool {
 	if ps.scope == nil {
-		return slices.ContainsFunc(g.projectPairs(), func(p grants.Pair) bool { return grants.Covers(p, ps.pair) })
+		return slices.ContainsFunc(g.projectPairs(), func(p grants.Pair) bool { return pairCoversForSession(branchPrefix, p, ps.pair) })
 	}
 	// A dangerous grant with no usable scope must never satisfy a request.
 	return len(ps.scope) != 0 && !slices.ContainsFunc(ps.scope, func(need grants.Pair) bool {
-		return !slices.ContainsFunc(g.projectPairs(), func(p grants.Pair) bool { return grants.Covers(p, need) })
+		return !slices.ContainsFunc(g.projectPairs(), func(p grants.Pair) bool { return pairCoversForSession(branchPrefix, p, need) })
 	})
 }
 
@@ -1251,7 +1271,7 @@ func (c *memoryCore) usePairLocked(s *sessionState, pair grants.Pair, now time.T
 		}
 	}
 	use(s.grantIndex[pairIndexKey(pair)])
-	if wide, ok := wideIndexKey(pair); ok {
+	if wide, ok := wideIndexKeyForSession(s.principal.BranchPrefix(), pair); ok {
 		use(s.grantIndex[wide])
 	}
 }
@@ -1272,7 +1292,7 @@ func (c *memoryCore) findLiveGrantForPairLocked(s *sessionState, pair grants.Pai
 	if exact := longest(s.grantIndex[pairIndexKey(pair)]); exact != nil {
 		return exact
 	}
-	if wideKey, ok := wideIndexKey(pair); ok {
+	if wideKey, ok := wideIndexKeyForSession(s.principal.BranchPrefix(), pair); ok {
 		return longest(s.grantIndex[wideKey])
 	}
 	return nil
@@ -1600,12 +1620,15 @@ func (c *memoryCore) StatusSnapshot(ctx context.Context) (*StatusSnapshot, error
 				view.OwnedByActor = g.ownedBy(actor.issuer, actor.subject)
 				for _, pair := range g.pairs {
 					binding := g.repoBindings[repoSlug(pair)]
+					outsideAgentPrefix, defaultBranch := gitHubWriteBranchFlags(pair, s.principal.BranchPrefix(), binding)
 					details := ApprovePairView{
 						Pair: pair, RepoFullName: binding.slug, RepoID: binding.id,
 						CloudflareResource: g.cloudflareResource, Scope: view.Scope,
 						AWSSourceIP:    view.SourceIP,
 						RawDeliverable: (pair.Permission == secretpolicy.PermTokenRaw || pair.Permission == secretpolicy.PermTokenUse) && c.cfg.Secrets[pair.Target.Secret].Raw,
 						MaxRedemptions: g.maxRedemptions, RemainingRedemptions: g.remainingRawBudget(),
+						OutsideAgentPrefix: outsideAgentPrefix,
+						DefaultBranch:      defaultBranch,
 					}
 					if aws.IsPermission(pair.Permission) {
 						details.AWSSourceIPs = c.cfg.AWS.Templates[pair.Target.AWS.Template].CanonicalSourceIPs()

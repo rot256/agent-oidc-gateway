@@ -256,6 +256,8 @@ type ApprovePairView struct {
 	RawDeliverable       bool
 	MaxRedemptions       int // Zero is unlimited for token:raw.
 	RemainingRedemptions *int
+	OutsideAgentPrefix   bool
+	DefaultBranch        bool
 }
 
 // ApprovePageView holds all non-secret details rendered on `/approve/<request_id>` (§5.2 step 4).

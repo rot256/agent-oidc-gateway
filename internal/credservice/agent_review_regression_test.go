@@ -260,6 +260,7 @@ func TestAgentLiveGrantAndPendingCaps(t *testing.T) {
 func TestAgentPrivatePairsAbsentFromAudit(t *testing.T) {
 	cfg := concConfig(t)
 	cfg.CredentialGroups["auto-read"] = []string{"github:read private/*"}
+	cfg.CredentialGroups["all-github"] = append(cfg.CredentialGroups["all-github"], "github:write private/*@*")
 	var output bytes.Buffer
 	log := auditlog.New(&output, 64)
 	m, err := newTestManager(t, cfg, log, WithGitHubRepoResolver(githubrepo.Resolve))

@@ -115,7 +115,7 @@ func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBoot
 
 	catalog := buildCatalog(cfg)
 	if m.opts.repoResolver == nil && old.GitHub.Token != cfg.GitHub.Token {
-		resolver = githubpolicy.NewRepoResolver(cfg.GitHub)
+		resolver = githubpolicy.NewRepoIdentityResolver(cfg.GitHub)
 	}
 	providerLog := c.audit.asyncLogger()
 	cfChanged := !reflect.DeepEqual(old.Cloudflare, cfg.Cloudflare)
