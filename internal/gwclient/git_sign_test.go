@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 )
 
 func TestPrependGitConfigEnvPreservesCallerPrecedence(t *testing.T) {
@@ -557,7 +559,8 @@ func TestHasRemediationHintTyped(t *testing.T) {
 		{name: "bare ErrCertificateExpired without hint", err: ErrCertificateExpired, want: false},
 		{name: "wrapped ErrCertificateExpired with hint", err: withHint(fmt.Errorf("%w at now; run gw init", ErrCertificateExpired)), want: true},
 		{name: "RemoteAPIError locked", err: &RemoteAPIError{Status: http.StatusServiceUnavailable, Code: "locked"}, want: true},
-		{name: "RemoteAPIError upgrade required", err: &RemoteAPIError{Status: http.StatusUpgradeRequired, minGWVersion: "v1.2.3"}, want: true},
+		{name: "RemoteAPIError upgrade required with version", err: &RemoteAPIError{Status: http.StatusUpgradeRequired, minGWVersion: "v1.2.3"}, want: true},
+		{name: "RemoteAPIError upgrade required without version", err: &RemoteAPIError{Status: http.StatusUpgradeRequired}, want: true},
 		{name: "RemoteAPIError certificate_expired", err: &RemoteAPIError{Status: http.StatusUnauthorized, Code: "certificate_expired"}, want: true},
 		{name: "RemoteAPIError unauthorized", err: &RemoteAPIError{Status: http.StatusUnauthorized, Code: "unauthorized"}, want: false},
 		{name: "RemoteAPIError unknown", err: &RemoteAPIError{Status: http.StatusInternalServerError, Code: "unknown"}, want: false},
@@ -593,5 +596,72 @@ func TestResolveTransientSigningConfigIgnoresSemicolonInPath(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "fix or unset "+EnvDir) {
 		t.Fatalf("err = %q, want fallback hint %q", err.Error(), "fix or unset "+EnvDir)
+	}
+}
+
+func TestResolveTransientSigningConfigUpgradeRequiredNoGenericSuffix(t *testing.T) {
+	// HTTP 426 carries its own "Upgrade gw..." remediation without a semicolon;
+	// RemoteAPIError.hasRemediationHint treats 426 as hinted so
+	// resolveTransientSigningConfig must not append the generic origin/status suffix.
+	for _, tc := range []struct {
+		name       string
+		minVersion string
+		wantSubstr string
+	}{
+		{name: "without_min_version", minVersion: "", wantSubstr: "Upgrade gw."},
+		{name: "with_min_version", minVersion: "v9.9.9", wantSubstr: "Upgrade gw to v9.9.9 or later."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+			gw := startTestGateway(t, baseNow)
+
+			workDir := t.TempDir()
+			gwDir := filepath.Join(workDir, ".gw")
+			if _, err := Init(context.Background(), InitOptions{
+				Cwd:    workDir,
+				Slug:   "git-upgrade",
+				Getenv: gw.env(gwDir),
+				Now:    gw.Now,
+			}); err != nil {
+				t.Fatalf("Init: %v", err)
+			}
+
+			// Advance past renewAgeThreshold so openGatewaySession calls /gw/v1/renew.
+			gw.Advance(25 * time.Hour)
+			gw.mu.Lock()
+			gw.renewHandler = func(w http.ResponseWriter, r *http.Request) {
+				if tc.minVersion != "" {
+					w.Header().Set(gwcompat.MinimumHeader, tc.minVersion)
+				}
+				w.WriteHeader(http.StatusUpgradeRequired)
+			}
+			gw.mu.Unlock()
+
+			env := []string{
+				"PATH=/usr/bin:/bin",
+				EnvDir + "=" + gwDir,
+				EnvOrigin + "=" + gw.origin,
+				EnvServerCert + "=" + gw.pinFile,
+			}
+			_, _, err := resolveTransientSigningConfig(context.Background(), GitExecOptions{
+				Cwd:     workDir,
+				Getenv:  func(k string) string { v, _ := lookupEnvSlice(env, k); return v },
+				Environ: env,
+				Now:     gw.Now,
+			})
+			if err == nil {
+				t.Fatal("resolveTransientSigningConfig unexpectedly succeeded on HTTP 426")
+			}
+			var apiErr *RemoteAPIError
+			if !errors.As(err, &apiErr) || apiErr.Status != http.StatusUpgradeRequired {
+				t.Fatalf("err = %v, want *RemoteAPIError with status 426", err)
+			}
+			if !strings.Contains(err.Error(), tc.wantSubstr) {
+				t.Fatalf("err = %q, want %q", err.Error(), tc.wantSubstr)
+			}
+			if strings.Contains(err.Error(), "gw status") || strings.Contains(err.Error(), EnvOrigin) {
+				t.Fatalf("err = %q, unexpectedly appended generic fallback suffix", err.Error())
+			}
+		})
 	}
 }
