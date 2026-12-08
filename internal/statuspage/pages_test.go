@@ -528,3 +528,44 @@ func TestBarShowsDisplayNameAndIcon(t *testing.T) {
 		}
 	}
 }
+
+func TestPersonNameAmbiguity(t *testing.T) {
+	h := NewHandler(&reviewRenderService{}, &stubUIAuth{}, nil, "", WithBaseURL("https://ui.example"))
+	h.rememberName("p-alice", "Alice")
+	if got := h.personName("p-alice"); got != "Alice" {
+		t.Fatalf("unique name = %q, want Alice", got)
+	}
+	h.rememberName("p-mallory", "Alice")
+	if got, other := h.personName("p-alice"), h.personName("p-mallory"); got != "" || other != "" {
+		t.Fatalf("shared name shown as %q and %q, want both hidden", got, other)
+	}
+	h.rememberName("p-mallory", "p-alice")
+	if got := h.personName("p-mallory"); got != "" {
+		t.Fatalf("name equal to another principal shown as %q", got)
+	}
+	if got := h.personName("p-alice"); got != "Alice" {
+		t.Fatalf("name after collision cleared = %q, want Alice", got)
+	}
+	h.rememberName("p-alice", "")
+	if got := h.personName("p-alice"); got != "" {
+		t.Fatalf("removed name still shown as %q", got)
+	}
+}
+
+func TestApprovedByShowsName(t *testing.T) {
+	identity := testReviewIdentity()
+	svc := &reviewRenderService{snapshot: credservice.StatusSnapshot{Sessions: []credservice.SessionView{{
+		ID: "a1", PrincipalID: "pid", Identity: credservice.IdentityView{Name: identity.Name},
+		Grants: []credservice.GrantView{{ID: "g1", ApprovedBy: "approver-1"}},
+	}}}}
+	h := NewHandler(svc, &stubUIAuth{}, nil, "", WithBaseURL("https://ui.example"))
+	w := httptest.NewRecorder()
+	if err := h.createSession(w, "https://idp.example", idp.User{Sub: "s1", Username: "approver-1", DisplayName: "Alice"}); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodGet, "https://ui.example/", nil)
+	r.AddCookie(w.Result().Cookies()[0])
+	page := httptest.NewRecorder()
+	h.ServeHTTP(page, r)
+	expectPage(t, page, http.StatusOK, []string{`Approved by <bdi title="approver-1">Alice</bdi>`}, nil)
+}

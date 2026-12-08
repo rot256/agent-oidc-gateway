@@ -540,11 +540,25 @@ func (h *Handler) rememberName(principal, name string) {
 }
 
 // personName returns the remembered display name for principal, or "" when
-// none is known.
+// none is known or the name is ambiguous: shared with another remembered
+// user, or equal to another user's principal. Ambiguous names fall back to
+// the principal so one user cannot appear as another.
 func (h *Handler) personName(principal string) string {
 	h.namesMu.Lock()
 	defer h.namesMu.Unlock()
-	return h.names[principal]
+	name := h.names[principal]
+	if name == "" {
+		return ""
+	}
+	if _, isPrincipal := h.names[name]; isPrincipal {
+		return ""
+	}
+	for other, otherName := range h.names {
+		if other != principal && otherName == name {
+			return ""
+		}
+	}
+	return name
 }
 
 func (h *Handler) clearSession(w http.ResponseWriter, r *http.Request) {
