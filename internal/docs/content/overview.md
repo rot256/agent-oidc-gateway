@@ -45,7 +45,11 @@ owner UI runs on a separate listener. Only enrollment accepts a bootstrap token.
 All other routes, including `/gw/v1/docs/{topic}` and
 [capabilities](/gw/v1/capabilities), require the workspace's client certificate.
 While the gateway is locked, valid workspace certificates still complete the
-mTLS handshake and every route returns HTTP 503 `locked`. The permission
+mTLS handshake and receive HTTP 503 `locked` on control and renewal routes
+(unknown routes return 404, wrong methods return 405, control and renewal
+routes without a certificate return 401, and `/gw/v1/enroll`,
+`/gw/v1/enroll/check`, and proxy routes return 503 `locked` even without a
+certificate). The permission
 catalog in `gw caps` describes what can be requested; check enabled services
 (`gw --help` or `gw caps`) to see which provider integrations are configured on
 this gateway.

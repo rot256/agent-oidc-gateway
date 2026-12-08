@@ -80,15 +80,17 @@ idp:
 agent_identity:
   name_state_dir: /var/lib/gateway/names
   namespace_id: "ns_0123456789abcdef0123456789abcdef"
-  # Optional max_identity_age (default 30d, max 365d). Lowering this value
-  # permanently retires identities older than the new limit once compaction
-  # runs; raising it later does not restore compacted identities.
   # Client CA certificate PEM (public; kept plaintext so agents complete mTLS and receive 503 locked).
+  # Keep "# gateway-bootstrap" directly above ca_cert, never above agent_identity.
   # gateway-bootstrap
   ca_cert: |
     REPLACE_ME_CLIENT_CA_CERT_PEM
   ca_key: |
     REPLACE_ME_CLIENT_CA_KEY_PEM
+  # Optional max_identity_age (default 30d, max 365d). Lowering this value
+  # permanently retires identities older than the new limit once compaction
+  # runs; raising it later does not restore compacted identities.
+  # max_identity_age: 30d
 
 # Bootstrap bearers authenticate enrollment and issuer check.
 clients:
