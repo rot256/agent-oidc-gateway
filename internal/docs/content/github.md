@@ -14,7 +14,9 @@ Select the `github.com` repository with `-R [github.com/]OWNER/REPO` (on `pr`,
 `issue`, and `run`), a positional `[github.com/]OWNER/REPO` argument (on
 `repo view`), `GH_REPO`, or an unambiguous local `github.com` remote
 (`remote.<name>.gh-resolved` on a `github.com` remote, or the repository's raw
-`github.com` remote URL).
+`github.com` remote URL). Unqualified selectors (`-R OWNER/REPO`, `GH_REPO`,
+positional `OWNER/REPO`, or remote inference) always mean `github.com`
+regardless of local `gh` configuration files (`config.yml` or `hosts.yml`).
 
 In `gw request` targets, use `owner/name` for a repository, `owner/name@branch`
 for a branch, and `owner/name#123` for a pull request or issue number. For
@@ -30,11 +32,15 @@ Before reading `stdin` or `--body-file`, validating gateway-only constraints, or
 opening a gateway session, `gw gh` parses `argv` with `pflag` using `gh 2.46.0`'s
 flag definitions and decides from `argv`, environment (`GH_HOST`, `GH_REPO`,
 `NO_COLOR`, `GH_PROMPT_DISABLED`), terminal state, and git remotes whether the
-gateway can handle the invocation identically to `gh`. Whenever an invocation
-uses a command, flag, value, host, interactive prompt, or terminal rendering
-mode outside the gateway subset below (including any flag or argument syntax that
-`pflag` or `gh` rejects), `gw gh` executes native `gh` unchanged with `gw`'s
-bootstrap environment variables removed.
+gateway can handle the invocation identically to `gh`. The gateway supports
+`github.com` only: any gateway-routed command targeting another host (via
+`GH_HOST`, `-R HOST/OWNER/REPO`, `GH_REPO`, a URL, or a git repository whose
+only remotes use non-`github.com` hosts) fails with exit status `3` and tells
+you to run `gh` directly for that host. Whenever an invocation targeting
+`github.com` uses a command, flag, value, interactive prompt, or terminal
+rendering mode outside the gateway subset below (including any flag or argument
+syntax that `pflag` or `gh` rejects), `gw gh` executes native `gh` unchanged
+with `gw`'s bootstrap environment variables removed.
 
 ## Gateway-routed `gw gh` commands
 
@@ -73,7 +79,7 @@ exit status `0`.
 
 Invocations delegated unchanged to native `gh`:
 
-- Non-`github.com` targets, malformed or non-exact repository selectors, and personal `gh` configurations: explicit `-R`/`GH_REPO`/`repo view` selectors targeting another host or outside `gh 2.46.0`'s accepted `github.com` syntax (such as uppercase URL schemes, trailing slashes on `[HOST/]OWNER/REPO`, unstripped `.git` suffixes, or extra path segments), git repositories whose only remotes use non-`github.com` hosts, or any unqualified selector (`-R OWNER/REPO`, `GH_REPO=OWNER/REPO`, bare `OWNER/REPO` on `repo view`, or git remote inference) when `GH_HOST` is set to another host or `gh`'s configuration directory (`GH_CONFIG_DIR`, `$XDG_CONFIG_HOME/gh`, or `~/.config/gh`) has either `config.yml` or `hosts.yml` present (checked with `Lstat` only, never opened or parsed). If you have your own `gh` configuration, unqualified commands use your native `gh`; pass `github.com/OWNER/REPO` (or `https://github.com/OWNER/REPO`) to route via the gateway
+- Malformed or non-exact `github.com` repository selectors outside `gh 2.46.0`'s accepted syntax (such as uppercase URL schemes, trailing slashes on `[HOST/]OWNER/REPO`, unstripped `.git` suffixes, or extra path segments)
 - Selector forms requiring viewer or branch discovery (URLs, branch names on `pr`, bare `<repo>` without `OWNER/` on `repo view`, or 0-arg current-branch PR commands) and cross-owner `--head <owner>:<branch>` on `pr create`
 - Output- and diagnostic-affecting environment variables in the active output mode: `GH_FORCE_TTY`, `CLICOLOR_FORCE`, `GH_DEBUG`, and `DEBUG` always delegate to native `gh` (even when stdout is piped); TTY-only paging, color, and styling variables (`PAGER`, `GH_PAGER`, `NO_COLOR`, `CLICOLOR`, `COLORTERM`, `GLAMOUR_STYLE`, `GH_SPINNER_DISABLED`, `GH_ACCESSIBLE_PROMPTS`, `ACCESSIBLE_PROMPTS`, and `TERM=dumb` or 24-bit/truecolor `TERM`) delegate to native `gh` only when stdout is a terminal and are ignored when stdout is piped; and interactive TTY invocations (when stdin and stdout are terminals, including when `GH_PROMPT_DISABLED` suppresses the prompt) that omit required non-interactive arguments or flags (`run view`, `run rerun`, `run watch`, `pr create`, `pr edit`, `pr comment`, `pr merge`, `issue create`, `issue comment`) delegate to native `gh`
 - Terminal rendering modes that use `gh`'s Markdown or colorized JSON formatters: TTY `pr view`, `issue view`, and `repo view` without `--json`, and `--json` when terminal color is enabled (piped `--json` without override variables uses the gateway)

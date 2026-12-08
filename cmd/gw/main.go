@@ -375,6 +375,7 @@ func printUsage(ctx context.Context, w io.Writer, opts cliOptions) {
 	fmt.Fprintln(w, "  0   Approved or command completed")
 	fmt.Fprintln(w, "  1   Operational, policy, or canceled-request error")
 	fmt.Fprintln(w, "  2   Invalid command or flag usage")
+	fmt.Fprintln(w, "  3   Unsupported host for gw gh (github.com only)")
 	fmt.Fprintln(w, "  4   No matching provider grant (or authentication required for gw gh)")
 	fmt.Fprintln(w, "  10  Request is pending human approval")
 	fmt.Fprintln(w, "  11  Request was declined")

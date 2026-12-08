@@ -2529,9 +2529,10 @@ func TestGHOfflineAndDispatchGroup1(t *testing.T) {
 }
 
 // TestGHNativePassthrough verifies that any `gw gh` command, subcommand,
-// selector, host, or flag combination not implemented by `gw` execs native `gh`
+// selector, or flag combination not implemented by `gw` execs native `gh`
 // unchanged with bootstrap credentials stripped, skipping any `gh -> gw`
-// symlink earlier in `PATH` via `os.SameFile`.
+// symlink earlier in `PATH` via `os.SameFile`, while non-github.com hosts fail
+// with exitGHUnsupportedHost and local gh config files never alter routing.
 func TestGHNativePassthrough(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	h := startGHGatewayHarness(t, now, 7*24*time.Hour, 30*24*time.Hour)
@@ -2674,82 +2675,11 @@ exit 23
 			name: "repo_view_bare_name",
 			args: []string{"repo", "view", "widgets"},
 		},
-		{
-			name: "non_github_host",
-			args: []string{"-R", "ghe.example.com/Acme/widgets", "pr", "view", "42"},
-		},
-		// Stdin preservation before fallback across all body-consuming mutations.
+		// Stdin preservation before fallback for cross-owner head.
 		{
 			name:  "pr_create_cross_owner_head_preserves_stdin",
 			args:  []string{"pr", "create", "--head", "forkowner:feat", "-t", "Fork PR", "-F", "-"},
 			stdin: pipedBody,
-		},
-		{
-			name:  "pr_create_ghe_repo_preserves_stdin",
-			args:  []string{"pr", "create", "-R", "ghe.example.com/Acme/widgets", "-t", "GHE PR", "-F", "-"},
-			stdin: pipedBody,
-		},
-		{
-			name:     "pr_create_gh_host_env_preserves_stdin",
-			extraEnv: []string{"GH_HOST=ghe.example.com"},
-			args:     []string{"pr", "create", "-R", "Acme/widgets", "-t", "GHE Host PR", "-F", "-"},
-			stdin:    pipedBody,
-		},
-		{
-			name:  "pr_edit_ghe_repo_preserves_stdin",
-			args:  []string{"pr", "edit", "42", "-R", "ghe.example.com/Acme/widgets", "-F", "-"},
-			stdin: pipedBody,
-		},
-		{
-			name:  "pr_comment_ghe_repo_preserves_stdin",
-			args:  []string{"pr", "comment", "42", "-R", "ghe.example.com/Acme/widgets", "-F", "-"},
-			stdin: pipedBody,
-		},
-		{
-			name:  "issue_create_ghe_repo_preserves_stdin",
-			args:  []string{"issue", "create", "-R", "ghe.example.com/Acme/widgets", "-t", "GHE Issue", "-F", "-"},
-			stdin: pipedBody,
-		},
-		{
-			name:  "issue_comment_ghe_repo_preserves_stdin",
-			args:  []string{"issue", "comment", "7", "-R", "ghe.example.com/Acme/widgets", "-F", "-"},
-			stdin: pipedBody,
-		},
-		{
-			name:  "ghe_only_git_remote_mutation_preserves_stdin",
-			dir:   gheRepoDir,
-			args:  []string{"pr", "create", "-t", "GHE Remote PR", "-F", "-"},
-			stdin: pipedBody,
-		},
-		// GH_HOST, non-github.com git remotes, and pr merge without --match-head-commit on GHE.
-		{
-			name: "pr_merge_ghe_without_match_head_commit",
-			args: []string{"pr", "merge", "42", "--squash", "-R", "ghe.example.com/Acme/widgets"},
-		},
-		{
-			name:     "gh_host_unqualified_repo_flag",
-			extraEnv: []string{"GH_HOST=ghe.example.com"},
-			args:     []string{"pr", "list", "-R", "Acme/widgets"},
-		},
-		{
-			name:     "gh_host_unqualified_gh_repo_env",
-			extraEnv: []string{"GH_HOST=ghe.example.com", "GH_REPO=Acme/widgets"},
-			args:     []string{"issue", "list"},
-		},
-		{
-			name:     "gh_host_positional_repo_view",
-			extraEnv: []string{"GH_HOST=ghe.example.com"},
-			args:     []string{"repo", "view", "Acme/widgets"},
-		},
-		{
-			name:     "gh_host_local_remote",
-			extraEnv: []string{"GH_HOST=ghe.example.com"},
-			args:     []string{"pr", "list"},
-		},
-		{
-			name: "non_github_only_git_remote_issue_view",
-			dir:  gheRepoDir,
-			args: []string{"issue", "view", "7"},
 		},
 		// Non-exact or gh-rejected explicit selectors delegate before mutating or reading stdin.
 		{
@@ -2970,9 +2900,192 @@ exit 23
 		t.Fatalf("PTY native passthrough contacted gateway: %d -> %d", gwHitsBefore, h.gatewayHits.Load())
 	}
 
+	// Any gateway-routed command targeting a host other than github.com (via
+	// GH_HOST, -R host/owner/repo, URLs, or non-github.com-only git remotes)
+	// fails with exitGHUnsupportedHost without executing native gh or contacting
+	// the gateway.
+	nonGitHubHostCases := []struct {
+		name     string
+		dir      string
+		extraEnv []string
+		stdin    []byte
+		args     []string
+		wantHost string
+	}{
+		{
+			name:     "explicit_repo_flag_ghe",
+			args:     []string{"-R", "ghe.example.com/Acme/widgets", "pr", "view", "42"},
+			wantHost: "ghe.example.com",
+		},
+		{
+			name:     "explicit_https_url_repo_flag",
+			args:     []string{"-R", "https://ghe.example.com/Acme/widgets", "pr", "view", "42"},
+			wantHost: "ghe.example.com",
+		},
+		{
+			name:     "explicit_scp_url_repo_flag",
+			args:     []string{"-R", "git@ghe.example.com:Acme/widgets.git", "pr", "view", "42"},
+			wantHost: "ghe.example.com",
+		},
+		{
+			name:     "pr_view_ghe_item_url",
+			args:     []string{"pr", "view", "https://ghe.example.com/Acme/widgets/pull/42"},
+			wantHost: "ghe.example.com",
+		},
+		{
+			name:     "repo_view_ghe_https_url",
+			args:     []string{"repo", "view", "https://ghe.example.com/Acme/widgets"},
+			wantHost: "ghe.example.com",
+		},
+		{
+			name:     "pr_create_ghe_repo",
+			args:     []string{"pr", "create", "-R", "ghe.example.com/Acme/widgets", "-t", "GHE PR", "-F", "-"},
+			stdin:    pipedBody,
+			wantHost: "ghe.example.com",
+		},
+		{
+			name:     "pr_create_gh_host_env",
+			extraEnv: []string{"GH_HOST=ghe.example.com"},
+			args:     []string{"pr", "create", "-R", "Acme/widgets", "-t", "GHE Host PR", "-F", "-"},
+			stdin:    pipedBody,
+			wantHost: "ghe.example.com",
+		},
+		{
+			name:     "pr_edit_ghe_repo",
+			args:     []string{"pr", "edit", "42", "-R", "ghe.example.com/Acme/widgets", "-F", "-"},
+			stdin:    pipedBody,
+			wantHost: "ghe.example.com",
+		},
+		{
+			name:     "pr_comment_ghe_repo",
+			args:     []string{"pr", "comment", "42", "-R", "ghe.example.com/Acme/widgets", "-F", "-"},
+			stdin:    pipedBody,
+			wantHost: "ghe.example.com",
+		},
+		{
+			name:     "issue_create_ghe_repo",
+			args:     []string{"issue", "create", "-R", "ghe.example.com/Acme/widgets", "-t", "GHE Issue", "-F", "-"},
+			stdin:    pipedBody,
+			wantHost: "ghe.example.com",
+		},
+		{
+			name:     "issue_comment_ghe_repo",
+			args:     []string{"issue", "comment", "7", "-R", "ghe.example.com/Acme/widgets", "-F", "-"},
+			stdin:    pipedBody,
+			wantHost: "ghe.example.com",
+		},
+		{
+			name:     "ghe_only_git_remote_mutation",
+			dir:      gheRepoDir,
+			args:     []string{"pr", "create", "-t", "GHE Remote PR", "-F", "-"},
+			stdin:    pipedBody,
+			wantHost: "ghe.example.com",
+		},
+		{
+			name:     "pr_merge_ghe_without_match_head_commit",
+			args:     []string{"pr", "merge", "42", "--squash", "-R", "ghe.example.com/Acme/widgets"},
+			wantHost: "ghe.example.com",
+		},
+		{
+			name:     "gh_host_unqualified_repo_flag",
+			extraEnv: []string{"GH_HOST=ghe.example.com"},
+			args:     []string{"pr", "list", "-R", "Acme/widgets"},
+			wantHost: "ghe.example.com",
+		},
+		{
+			name:     "gh_host_unqualified_gh_repo_env",
+			extraEnv: []string{"GH_HOST=ghe.example.com", "GH_REPO=Acme/widgets"},
+			args:     []string{"issue", "list"},
+			wantHost: "ghe.example.com",
+		},
+		{
+			name:     "gh_host_positional_repo_view",
+			extraEnv: []string{"GH_HOST=ghe.example.com"},
+			args:     []string{"repo", "view", "Acme/widgets"},
+			wantHost: "ghe.example.com",
+		},
+		{
+			name:     "gh_host_bare_repo_view",
+			extraEnv: []string{"GH_HOST=ghe.example.com"},
+			args:     []string{"repo", "view", "widgets"},
+			wantHost: "ghe.example.com",
+		},
+		{
+			name:     "gh_host_local_remote",
+			extraEnv: []string{"GH_HOST=ghe.example.com"},
+			args:     []string{"pr", "list"},
+			wantHost: "ghe.example.com",
+		},
+		{
+			name:     "non_github_only_git_remote_issue_view",
+			dir:      gheRepoDir,
+			args:     []string{"issue", "view", "7"},
+			wantHost: "ghe.example.com",
+		},
+	}
+	for _, tc := range nonGitHubHostCases {
+		t.Run("non_github_"+tc.name, func(t *testing.T) {
+			_ = os.Remove(filepath.Join(captureDir, "args"))
+			runDir := wsDir
+			if tc.dir != "" {
+				runDir = tc.dir
+			}
+			caseEnv := slices.Concat(env, tc.extraEnv)
+			cap := runCapturedSubprocess(t, runDir, caseEnv, tc.stdin, gwBin, append([]string{"gh"}, tc.args...)...)
+			wantErr := fmt.Sprintf("gw gh: the gateway supports github.com only; run gh directly for %s\n", tc.wantHost)
+			if cap.code != exitGHUnsupportedHost || len(cap.stdout) != 0 || string(cap.stderr) != wantErr {
+				t.Fatalf("code=%d out=%q err=%q, want code=%d out=\"\" err=%q",
+					cap.code, cap.stdout, cap.stderr, exitGHUnsupportedHost, wantErr)
+			}
+			if _, statErr := os.Stat(filepath.Join(captureDir, "args")); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("non-github.com command unexpectedly executed native gh")
+			}
+		})
+	}
+	if h.gatewayHits.Load() != gwHitsBefore {
+		t.Fatalf("non-github.com host rejection contacted gateway: %d -> %d", gwHitsBefore, h.gatewayHits.Load())
+	}
+
+	// Existing ~/.config/gh/hosts.yml and config.yml never change routing:
+	// unqualified github.com targets still go through the gateway.
+	h.grantPairs(t, wsDir, "github:read=Acme/widgets")
+	homeWithGHConfig := filepath.Join(root, "home-with-gh-config")
+	if err := os.MkdirAll(filepath.Join(homeWithGHConfig, ".config", "gh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(homeWithGHConfig, ".config", "gh", "hosts.yml"), []byte("ghe.example.com:\n    user: octocat\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(homeWithGHConfig, ".config", "gh", "config.yml"), []byte("version: \"1\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	envWithHomeGHConfig := make([]string, 0, len(env))
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "HOME=") {
+			envWithHomeGHConfig = append(envWithHomeGHConfig, "HOME="+homeWithGHConfig)
+			continue
+		}
+		envWithHomeGHConfig = append(envWithHomeGHConfig, kv)
+	}
+	for _, gwArgv := range [][]string{
+		{"gh", "pr", "view", "42"},
+		{"gh", "-R", "Acme/widgets", "pr", "view", "42"},
+		{"gh", "repo", "view", "Acme/widgets"},
+	} {
+		_ = os.Remove(filepath.Join(captureDir, "args"))
+		hitsBefore := h.gatewayHits.Load()
+		code, out, errOut := runSubprocess(t, wsDir, envWithHomeGHConfig, nil, gwBin, gwArgv...)
+		if code != 0 || len(out) == 0 || len(errOut) != 0 || h.gatewayHits.Load() <= hitsBefore {
+			t.Fatalf("existing ~/.config/gh/hosts.yml altered routing for %v: code=%d out=%q err=%q hitsDelta=%d",
+				gwArgv, code, out, errOut, h.gatewayHits.Load()-hitsBefore)
+		}
+		if _, statErr := os.Stat(filepath.Join(captureDir, "args")); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("existing ~/.config/gh/hosts.yml fell back to native gh for %v", gwArgv)
+		}
+	}
+
 	// Explicit `github.com/OWNER/REPO` overrides `GH_HOST=ghe.example.com` and
 	// routes through the gateway (never executing native `gh`).
-	h.grantPairs(t, wsDir, "github:read=Acme/widgets")
 	ghHostOverrideEnv := slices.Concat(env, []string{"GH_HOST=ghe.example.com"})
 	for _, gwArgv := range [][]string{
 		{"gh", "-R", "github.com/Acme/widgets", "pr", "view", "42"},
@@ -4386,10 +4499,11 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			})
 		}
 
-		// Paired oracle checks for enterprise `hosts.yml` defaults (including mixed
-		// checkouts and explicit github.com overrides), shared list/branch/milestone
-		// filter fallbacks, terminal-override env combinations, and independently
-		// attached TTY/pipe descriptors.
+		// Paired oracle checks verifying local gh config files (`hosts.yml` /
+		// `config.yml`, including `null` YAML and unopened FIFOs) do not alter
+		// gateway routing, non-github.com hosts fail with exitGHUnsupportedHost,
+		// shared list/branch/milestone filter fallbacks, terminal-override env
+		// combinations, and independently attached TTY/pipe descriptors.
 		t.Run("paired_enterprise_hosts_filters_and_tty_overrides", func(t *testing.T) {
 			entHostsDir := filepath.Join(root, "ent-hosts-ghcfg")
 			entConfigOnlyDir := filepath.Join(root, "ent-config-only-ghcfg")
@@ -4435,7 +4549,10 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				return append(out, "GH_CONFIG_DIR="+cfgDir)
 			}
 
-			entCases := []struct {
+			// Local gh config files (enterprise hosts.yml, config.yml, null hosts.yml,
+			// or unopened FIFO hosts.yml) never alter routing or get opened: both
+			// unqualified and explicit github.com commands route through the gateway.
+			for _, tc := range []struct {
 				name       string
 				cfgDir     string
 				remoteName string
@@ -4448,49 +4565,61 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				{
 					name:   "ent_hosts_yml_pr_list_unqualified_flag",
 					cfgDir: entHostsDir,
-					args:   []string{"pr", "list", "-R", "Acme/widgets"},
+					args:   []string{"gh", "pr", "list", "-R", "Acme/widgets"},
 				},
 				{
 					name:       "ent_hosts_yml_issue_close_unqualified_flag",
 					cfgDir:     entHostsDir,
-					args:       []string{"issue", "close", "7", "-R", "Acme/widgets"},
+					args:       []string{"gh", "issue", "close", "7", "-R", "Acme/widgets"},
 					wantWrites: 1,
 				},
 				{
 					name:   "ent_config_yml_no_hosts_yml_pr_list_unqualified_flag",
 					cfgDir: entConfigOnlyDir,
-					args:   []string{"pr", "list", "-R", "Acme/widgets"},
-				},
-				{
-					name:       "ent_config_yml_no_hosts_yml_issue_close_unqualified_flag",
-					cfgDir:     entConfigOnlyDir,
-					args:       []string{"issue", "close", "7", "-R", "Acme/widgets"},
-					wantWrites: 1,
+					args:   []string{"gh", "pr", "list", "-R", "Acme/widgets"},
 				},
 				{
 					name:   "ent_hosts_yml_repo_view_unqualified_positional",
 					cfgDir: entHostsDir,
-					args:   []string{"repo", "view", "Acme/widgets"},
+					args:   []string{"gh", "repo", "view", "Acme/widgets"},
 				},
 				{
 					name:     "ent_hosts_yml_gh_repo_env_unqualified",
 					cfgDir:   entHostsDir,
 					extraEnv: []string{"GH_REPO=Acme/widgets"},
-					args:     []string{"issue", "list"},
+					args:     []string{"gh", "issue", "list"},
 				},
 				{
-					name:       "ent_hosts_yml_mixed_checkout_inferred",
-					cfgDir:     entHostsDir,
-					remoteName: "origin",
-					remoteURL:  "https://enterprise.example/Acme/widgets.git",
+					name:   "null_hosts_yml_pr_list_unqualified_flag",
+					cfgDir: nullHostsDir,
+					args:   []string{"gh", "pr", "list", "-R", "Acme/widgets"},
+				},
+				{
+					name:   "fifo_hosts_yml_pr_list_unqualified_flag",
+					cfgDir: fifoCfgDir,
+					args:   []string{"gh", "pr", "list", "-R", "Acme/widgets"},
+				},
+				{
+					name:   "fifo_hosts_yml_explicit_github_com_flag",
+					cfgDir: fifoCfgDir,
+					args:   []string{"gh", "-R", "github.com/Acme/widgets", "pr", "view", "42"},
+				},
+				{
+					name:   "fifo_hosts_yml_explicit_https_repo_view",
+					cfgDir: fifoCfgDir,
+					args:   []string{"gh", "repo", "view", "https://github.com/Acme/widgets"},
+				},
+				{
+					name:      "ent_hosts_yml_mixed_checkout_inferred_github_remote",
+					cfgDir:    entHostsDir,
+					remoteURL: "https://enterprise.example/Team/one.git",
 					gitSetup: [][]string{
 						{"config", "remote.origin.gh-resolved", "base"},
-						{"remote", "add", "upstream", "https://github.com/Other/two.git"},
+						{"remote", "add", "upstream", "https://github.com/Acme/widgets.git"},
 					},
-					args: []string{"pr", "list"},
+					args: []string{"gh", "pr", "list"},
 				},
-			}
-			for _, tc := range entCases {
+			} {
 				t.Run(tc.name, func(t *testing.T) {
 					remName := "origin"
 					if tc.remoteName != "" {
@@ -4500,81 +4629,11 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 					if tc.remoteURL != "" {
 						remURL = tc.remoteURL
 					}
-					resetState := func() {
-						st.mu.Lock()
-						st.prMode = "populated"
-						st.issueMode = "populated"
-						st.runsMode = "populated"
-						st.repoMode = "populated"
-						st.lastHost = ""
-						st.mu.Unlock()
-						st.resetCounters()
-					}
-
 					resetTwinWorkspace(remName, remURL, true, false, tc.gitSetup)
-					resetState()
-					oRes := runCapturedSubprocess(t, twinPath, withCustomCfgDir(tc.cfgDir, oracleEnv(tc.extraEnv...)), nil, ghOracle, tc.args...)
-					st.mu.Lock()
-					oracleHost := st.lastHost
-					st.mu.Unlock()
-
-					resetTwinWorkspace(remName, remURL, true, false, tc.gitSetup)
-					resetState()
-					hitsBefore := h.gatewayHits.Load()
-					gRes := runCapturedSubprocess(t, twinPath, withCustomCfgDir(tc.cfgDir, gwWithOracleEnv(tc.extraEnv...)), nil, gwBin, append([]string{"gh"}, tc.args...)...)
-					hitsDelta := h.gatewayHits.Load() - hitsBefore
-					st.mu.Lock()
-					gwHost := st.lastHost
-					st.mu.Unlock()
-
-					if hitsDelta != 0 {
-						t.Fatalf("expected 0 gateway hits, got %d (oracleHost=%q gwHost=%q)", hitsDelta, oracleHost, gwHost)
-					}
-					if oracleHost != "enterprise.example" || gwHost != "enterprise.example" {
-						t.Fatalf("expected upstream host enterprise.example, got oracle=%q gw=%q", oracleHost, gwHost)
-					}
-					if oRes.code != 0 || gRes.code != oRes.code || !bytes.Equal(gRes.stdout, oRes.stdout) || !bytes.Equal(gRes.stderr, oRes.stderr) {
-						t.Fatalf("enterprise config mismatch:\n  gw=(%d, out=%q, err=%q)\n  oracle=(%d, out=%q, err=%q)",
-							gRes.code, gRes.stdout, gRes.stderr, oRes.code, oRes.stdout, oRes.stderr)
-					}
-					if st.writes.Load() != tc.wantWrites {
-						t.Fatalf("writes = %d, want %d", st.writes.Load(), tc.wantWrites)
-					}
-				})
-			}
-
-			// Malformed `null` hosts.yml delegates to native gh (0 gateway hits, identical failure).
-			t.Run("null_hosts_yml_delegates_to_native", func(t *testing.T) {
-				resetTwinWorkspace("origin", "https://github.com/Acme/widgets.git", true, false, nil)
-				oRes := runCapturedSubprocess(t, twinPath, withCustomCfgDir(nullHostsDir, oracleEnv()), nil, ghOracle, "pr", "list", "-R", "Acme/widgets")
-				hitsBefore := h.gatewayHits.Load()
-				gRes := runCapturedSubprocess(t, twinPath, withCustomCfgDir(nullHostsDir, gwWithOracleEnv()), nil, gwBin, "gh", "pr", "list", "-R", "Acme/widgets")
-				if h.gatewayHits.Load() != hitsBefore {
-					t.Fatalf("null hosts.yml unexpectedly contacted gateway")
-				}
-				if oRes.code == 0 || gRes.code != oRes.code || !bytes.Equal(gRes.stdout, oRes.stdout) || !bytes.Equal(gRes.stderr, oRes.stderr) {
-					t.Fatalf("null hosts.yml mismatch:\n  gw=(%d, out=%q, err=%q)\n  oracle=(%d, out=%q, err=%q)",
-						gRes.code, gRes.stdout, gRes.stderr, oRes.code, oRes.stdout, oRes.stderr)
-				}
-			})
-
-			// Explicit `github.com/Acme/widgets` and `https://github.com/Acme/widgets`
-			// route through the gateway without opening or blocking on a FIFO `hosts.yml`
-			// or an enterprise `config.yml` / `hosts.yml`.
-			for _, tc := range []struct {
-				name   string
-				cfgDir string
-				args   []string
-			}{
-				{name: "fifo_hosts_yml_explicit_github_com_flag", cfgDir: fifoCfgDir, args: []string{"gh", "-R", "github.com/Acme/widgets", "pr", "view", "42"}},
-				{name: "fifo_hosts_yml_explicit_https_repo_view", cfgDir: fifoCfgDir, args: []string{"gh", "repo", "view", "https://github.com/Acme/widgets"}},
-				{name: "ent_config_yml_explicit_github_com_flag", cfgDir: entConfigOnlyDir, args: []string{"gh", "-R", "github.com/Acme/widgets", "pr", "view", "42"}},
-				{name: "ent_hosts_yml_explicit_github_com_flag", cfgDir: entHostsDir, args: []string{"gh", "-R", "github.com/Acme/widgets", "pr", "view", "42"}},
-			} {
-				t.Run(tc.name, func(t *testing.T) {
-					resetTwinWorkspace("origin", "https://enterprise.example/Acme/widgets.git", true, false, nil)
 					st.mu.Lock()
 					st.prMode = "populated"
+					st.issueMode = "populated"
+					st.runsMode = "populated"
 					st.repoMode = "populated"
 					st.lastHost = ""
 					st.mu.Unlock()
@@ -4584,7 +4643,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 					defer cancel()
 					cmd := exec.CommandContext(ctx, gwBin, tc.args...)
 					cmd.Dir = twinPath
-					cmd.Env = withCustomCfgDir(tc.cfgDir, gwEnv())
+					cmd.Env = withCustomCfgDir(tc.cfgDir, gwEnv(tc.extraEnv...))
 					var outBuf, errBuf bytes.Buffer
 					cmd.Stdout = &outBuf
 					cmd.Stderr = &errBuf
@@ -4592,9 +4651,47 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 					if err := cmd.Run(); err != nil {
 						t.Fatalf("%s failed or blocked: %v (err=%q)", tc.name, err, errBuf.String())
 					}
-					if h.gatewayHits.Load() <= hitsBefore || outBuf.Len() == 0 {
-						t.Fatalf("%s did not route through gateway: hitsDelta=%d out=%q",
-							tc.name, h.gatewayHits.Load()-hitsBefore, outBuf.String())
+					if h.gatewayHits.Load() <= hitsBefore {
+						t.Fatalf("%s did not route through gateway: hitsDelta=%d out=%q err=%q",
+							tc.name, h.gatewayHits.Load()-hitsBefore, outBuf.String(), errBuf.String())
+					}
+					if st.writes.Load() != tc.wantWrites {
+						t.Fatalf("%s writes = %d, want %d", tc.name, st.writes.Load(), tc.wantWrites)
+					}
+				})
+			}
+
+			// Non-github.com hosts fail with exitGHUnsupportedHost (0 gateway hits, 0 writes, never invoking native gh).
+			for _, tc := range []struct {
+				name      string
+				remoteURL string
+				extraEnv  []string
+				args      []string
+				wantHost  string
+			}{
+				{name: "reject_www_github_com", args: []string{"pr", "view", "42", "-R", "www.github.com/Acme/widgets"}, wantHost: "www.github.com"},
+				{name: "reject_https_www_github_com", args: []string{"pr", "view", "42", "-R", "https://www.github.com/Acme/widgets"}, wantHost: "www.github.com"},
+				{name: "reject_ghe_repo_flag", args: []string{"issue", "close", "7", "-R", "ghe.example.com/Acme/widgets"}, wantHost: "ghe.example.com"},
+				{name: "reject_gh_host_env", extraEnv: []string{"GH_HOST=ghe.example.com"}, args: []string{"issue", "close", "7", "-R", "Acme/widgets"}, wantHost: "ghe.example.com"},
+				{name: "reject_enterprise_only_remote", remoteURL: "https://enterprise.example/Acme/widgets.git", args: []string{"pr", "list"}, wantHost: "enterprise.example"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					remURL := "https://github.com/Acme/widgets.git"
+					if tc.remoteURL != "" {
+						remURL = tc.remoteURL
+					}
+					resetTwinWorkspace("origin", remURL, true, false, nil)
+					st.resetCounters()
+					hitsBefore := h.gatewayHits.Load()
+					gRes := runCapturedSubprocess(t, twinPath, gwWithOracleEnv(tc.extraEnv...), nil, gwBin, append([]string{"gh"}, tc.args...)...)
+					wantErr := fmt.Sprintf("gw gh: the gateway supports github.com only; run gh directly for %s\n", tc.wantHost)
+					if gRes.code != exitGHUnsupportedHost || len(gRes.stdout) != 0 || string(gRes.stderr) != wantErr {
+						t.Fatalf("%s: got (%d, out=%q, err=%q), want (%d, \"\", %q)",
+							tc.name, gRes.code, gRes.stdout, gRes.stderr, exitGHUnsupportedHost, wantErr)
+					}
+					if h.gatewayHits.Load() != hitsBefore || st.writes.Load() != 0 {
+						t.Fatalf("%s unexpectedly contacted gateway/upstream: hitsDelta=%d writes=%d",
+							tc.name, h.gatewayHits.Load()-hitsBefore, st.writes.Load())
 					}
 				})
 			}
@@ -4621,8 +4718,6 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				{name: "gh_force_tty_80", extraEnv: []string{"GH_FORCE_TTY=80", "TERM=xterm-256color"}, args: []string{"pr", "list"}},
 				{name: "no_color_with_clicolor_force", extraEnv: []string{"NO_COLOR=1", "CLICOLOR_FORCE=1", "TERM=xterm"}, args: []string{"pr", "list", "--json", "title"}},
 				{name: "clicolor_force_pipe", extraEnv: []string{"CLICOLOR_FORCE=1", "TERM=xterm-256color"}, args: []string{"pr", "list"}},
-				{name: "sel_native_www_github_com", args: []string{"pr", "view", "42", "-R", "www.github.com/Acme/widgets"}},
-				{name: "sel_native_https_www_github_com", args: []string{"pr", "view", "42", "-R", "https://www.github.com/Acme/widgets"}},
 				{name: "sel_reject_upper_https_issue_close", args: []string{"issue", "close", "7", "-R", "HTTPS://github.com/Acme/widgets"}, wantFail: true},
 				{name: "sel_reject_mixed_http_pr_close", args: []string{"pr", "close", "42", "-R", "Http://github.com/Acme/widgets"}, wantFail: true},
 				{name: "sel_reject_upper_git_at_issue_close", args: []string{"issue", "close", "7", "-R", "GIT@github.com:Acme/widgets.git"}, wantFail: true},
