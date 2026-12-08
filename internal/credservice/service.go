@@ -1433,6 +1433,7 @@ func (c *memoryCore) authorizeSessionLocked(ctx context.Context, s *sessionState
 		c.usePairLocked(s, pair, now, repoID)
 	}
 	return &AuthorizationResult{
+		core:         c,
 		BranchPrefix: s.principal.BranchPrefix(),
 		Client:       s.client,
 		RepoID:       repoID,
@@ -1441,6 +1442,9 @@ func (c *memoryCore) authorizeSessionLocked(ctx context.Context, s *sessionState
 		ExpiresAt:    earliestDeadline(matched.expiry(), s.deadline),
 		Ctx:          matched.ctx,
 		Done:         matched.ctx.Done(),
+		GrantDone:    []<-chan struct{}{matched.ctx.Done()},
+		grantIDs:     []string{matched.id},
+		grantCtxs:    []context.Context{matched.ctx},
 	}, nil
 }
 

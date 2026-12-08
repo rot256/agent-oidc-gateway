@@ -404,3 +404,64 @@ func TestForeignAgentPrefixWriteRejectedAndDenied(t *testing.T) {
 		t.Fatalf("GitPushBranches leaked foreign branch: %v", got)
 	}
 }
+
+func TestAuthorizeGitPushBindsAllMatchedGrants(t *testing.T) {
+	cfg := testConfig()
+	cfg.CredentialGroups["branches"] = []string{"github:write acme/widgets@*"}
+	cfg.Access["branches"] = &config.AccessEntry{Principals: []string{"user:approver-1"}}
+
+	mgr, err := newTestManager(t, cfg, nil, WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	ctx := t.Context()
+	identity := newTestIdentity(t, mgr)
+	grantBranch := func(branch string) (sid, grantID string) {
+		t.Helper()
+		req, err := mgr.RequestAccess(ctx, RequestAccessInput{
+			Identity: identity,
+			Pairs:    []PairInput{{Permission: "github:write", Target: "acme/widgets@" + branch}},
+		})
+		if err != nil {
+			t.Fatalf("RequestAccess(%s): %v", branch, err)
+		}
+		view, err := mgr.ApprovePageView(ctx, req.RequestID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		approved, err := mgr.ApproveRequest(WithApprovalTerms(ctx, view.Terms), req.RequestID, "approver-1", nil)
+		if err != nil {
+			t.Fatalf("ApproveRequest(%s): %v", branch, err)
+		}
+		return req.SessionID, approved.GrantID
+	}
+
+	sid, _ := grantBranch("branch-a")
+	_, grantB := grantBranch("branch-b")
+
+	auth, err := mgr.AuthorizeGitPush(ctx, sid, "acme", "widgets", "branch-a", "branch-b")
+	if err != nil {
+		t.Fatalf("AuthorizeGitPush: %v", err)
+	}
+	if len(auth.GrantDone) != 2 {
+		t.Fatalf("len(GrantDone) = %d, want 2", len(auth.GrantDone))
+	}
+
+	boundCtx, cancelBound := auth.BindContext(ctx)
+	defer cancelBound()
+	if boundCtx.Err() != nil {
+		t.Fatalf("boundCtx cancelled prematurely: %v", boundCtx.Err())
+	}
+
+	// Revoke ONLY the second branch grant while the first stays live.
+	if err := mgr.RevokeGrant(ctx, sid, grantB, "approver-1", nil); err != nil {
+		t.Fatalf("RevokeGrant(branch-b): %v", err)
+	}
+	select {
+	case <-boundCtx.Done():
+	default:
+		t.Fatal("boundCtx was not cancelled when the second branch grant was revoked")
+	}
+}

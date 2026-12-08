@@ -1352,9 +1352,18 @@ func (h *Handler) validateAndPushUpstreamLocked(
 		}
 	}
 
-	err = h.withUpstreamSSH(ctx, expectedCmd, func(sockPath, token string) error {
+	pushCtx, cancelPush := auth.BindContext(ctx)
+	defer cancelPush()
+	if pushCtx.Err() != nil {
+		return updates, "denied", "grant_ended", false, hookResponse{
+			Allow:   false,
+			Message: "gateway: Git grant ended; retry",
+		}
+	}
+
+	err = h.withUpstreamSSH(pushCtx, expectedCmd, func(sockPath, token string) error {
 		env := h.upstreamSSHEnv(sockPath, token, quarantineEnv...)
-		out, err := h.runGitCombined(ctx, pushArgs, env)
+		out, err := h.runGitCombined(pushCtx, pushArgs, env)
 		if err != nil {
 			return fmt.Errorf("%w (%s)", err, strings.TrimSpace(string(out)))
 		}
@@ -1364,6 +1373,18 @@ func (h *Handler) validateAndPushUpstreamLocked(
 		client := auth.Client
 		if client == "" {
 			client = gitAuditClientFromContext(ctx)
+		}
+		if pushCtx.Err() != nil && ctx.Err() == nil {
+			h.logWarn(client, "git_upstream_push_canceled",
+				"session", sessionID,
+				"repo", repoSlug,
+				"refs", formatRefUpdates(updates),
+				"reason", "grant_ended",
+			)
+			return updates, "denied", "grant_ended", false, hookResponse{
+				Allow:   false,
+				Message: "gateway: Git grant ended; retry",
+			}
 		}
 		h.logWarn(client, "git_upstream_push_failed",
 			"session", sessionID,

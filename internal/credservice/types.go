@@ -3,6 +3,7 @@ package credservice
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
@@ -310,6 +311,130 @@ type AuthorizationResult struct {
 	ExpiresAt    time.Time
 	Ctx          context.Context
 	Done         <-chan struct{}
+	// GrantDone holds the Done channels of every distinct grant matched by
+	// a multi-target authorization (such as a multi-branch Git push).
+	GrantDone []<-chan struct{}
+	grantIDs  []string
+	grantCtxs []context.Context
+}
+
+// BindContext derives a child of parent that is cancelled immediately when any
+// grant backing r ends or is revoked. When r was produced by the credential
+// service, cancellation runs synchronously before the revoking call returns.
+// The returned cancel function releases all watchers and waits for any
+// channel-based fallback watchers to exit.
+func (r *AuthorizationResult) BindContext(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	if r == nil {
+		return ctx, cancel
+	}
+	if r.core != nil {
+		c := r.core
+		c.mu.Lock()
+		s := c.sessionsByID[r.SessionID]
+		now := c.now().UTC()
+		ids := r.grantIDs
+		ctxs := r.grantCtxs
+		if len(ids) == 0 && r.GrantID != "" {
+			ids = []string{r.GrantID}
+			ctxs = []context.Context{r.Ctx}
+		}
+		live := len(ids) > 0 && s != nil && !now.Before(s.minLeafStart) && !now.Before(c.issuer.NotBefore) && now.Before(s.deadline) && s.peer.CurrentEnrollment()
+		var registered []*grantState
+		if live {
+			for i, gid := range ids {
+				g := s.grants[gid]
+				if g == nil || (i < len(ctxs) && ctxs[i] != nil && g.ctx != ctxs[i]) || !c.isGrantLiveLocked(g, now) {
+					live = false
+					break
+				}
+				if g.requestCancels == nil {
+					g.requestCancels = make(map[*context.CancelFunc]struct{})
+				}
+				g.requestCancels[&cancel] = struct{}{}
+				registered = append(registered, g)
+			}
+		}
+		if !live {
+			for _, g := range registered {
+				delete(g.requestCancels, &cancel)
+			}
+			c.mu.Unlock()
+			cancel()
+			return ctx, cancel
+		}
+		c.mu.Unlock()
+		return ctx, func() {
+			cancel()
+			c.mu.Lock()
+			for _, g := range registered {
+				delete(g.requestCancels, &cancel)
+			}
+			c.mu.Unlock()
+		}
+	}
+	var stops []func() bool
+	bound := make(map[<-chan struct{}]struct{})
+	bindCtx := func(gc context.Context) {
+		if gc == nil {
+			return
+		}
+		if gc.Err() != nil {
+			cancel()
+			return
+		}
+		if ch := gc.Done(); ch != nil {
+			if _, dup := bound[ch]; dup {
+				return
+			}
+			bound[ch] = struct{}{}
+		}
+		stops = append(stops, context.AfterFunc(gc, cancel))
+	}
+	bindCtx(r.Ctx)
+	for _, gc := range r.grantCtxs {
+		bindCtx(gc)
+	}
+	var chans []<-chan struct{}
+	addChan := func(ch <-chan struct{}) {
+		if ch == nil {
+			return
+		}
+		if _, dup := bound[ch]; dup {
+			return
+		}
+		bound[ch] = struct{}{}
+		select {
+		case <-ch:
+			cancel()
+			return
+		default:
+		}
+		chans = append(chans, ch)
+	}
+	addChan(r.Done)
+	for _, ch := range r.GrantDone {
+		addChan(ch)
+	}
+	var wg sync.WaitGroup
+	for _, ch := range chans {
+		wg.Add(1)
+		go func(done <-chan struct{}) {
+			defer wg.Done()
+			select {
+			case <-done:
+				cancel()
+			case <-ctx.Done():
+			}
+		}(ch)
+	}
+	return ctx, func() {
+		cancel()
+		for _, stop := range stops {
+			stop()
+		}
+		wg.Wait()
+	}
 }
 
 // StatusSnapshot is the non-secret read-only view displayed on the owner status page (§10b).

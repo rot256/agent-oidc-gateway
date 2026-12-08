@@ -296,7 +296,11 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 	if err != nil {
 		return nil, err
 	}
-	var first *AuthorizationResult
+	var (
+		first         *AuthorizationResult
+		matchedGrants []*grantState
+		seenGrants    = make(map[string]struct{}, len(pairs))
+	)
 	for _, pair := range pairs {
 		matched := findGrant(s, pair, now, id)
 		if matched == nil && findGrant(s, pair, now, 0) != nil {
@@ -310,12 +314,25 @@ func (c *memoryCore) authorizeWithRepo(ctx context.Context, pairs []grants.Pair,
 		if first == nil {
 			first = res
 		}
+		if _, dup := seenGrants[matched.id]; !dup {
+			seenGrants[matched.id] = struct{}{}
+			matchedGrants = append(matchedGrants, matched)
+		}
 	}
 	if countsAsUse(ctx) {
 		for _, pair := range pairs {
 			c.usePairLocked(s, pair, now, id)
 		}
-		first.ExpiresAt = earliestDeadline(s.grants[first.GrantID].expiry(), s.deadline)
+	}
+	first.ExpiresAt = s.deadline
+	first.GrantDone = make([]<-chan struct{}, 0, len(matchedGrants))
+	first.grantIDs = make([]string, 0, len(matchedGrants))
+	first.grantCtxs = make([]context.Context, 0, len(matchedGrants))
+	for _, g := range matchedGrants {
+		first.ExpiresAt = earliestDeadline(first.ExpiresAt, g.expiry())
+		first.GrantDone = append(first.GrantDone, g.ctx.Done())
+		first.grantIDs = append(first.grantIDs, g.id)
+		first.grantCtxs = append(first.grantCtxs, g.ctx)
 	}
 	return first, nil
 }

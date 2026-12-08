@@ -824,3 +824,101 @@ func TestOwnPrefixReservedSuffixesRejected(t *testing.T) {
 		t.Fatalf("rejected own-prefix reserved suffix push reached upstream (before=%d after=%d)", beforeLog, got)
 	}
 }
+
+func TestRevokingBranchGrantMidPushCancelsUpstreamPush(t *testing.T) {
+	cfg := &config.Config{
+		Instance: "git-revoke-midpush-branch-test",
+		Lifetimes: config.LifetimesConfig{
+			Access: config.Duration(time.Hour),
+		},
+		CredentialGroups: map[string][]string{
+			"github": {"github:* *", "github:write " + concOwner + "/*@*"},
+		},
+		Access: map[string]*config.AccessEntry{
+			"github": {Principals: []string{"user:approver"}},
+		},
+	}
+	mgr, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), auditlog.New(io.Discard, 50), credservice.WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	e := newConcEnvWithAuthorizer(t, githubpolicy.PushPolicy{}, mgr)
+	ctx := t.Context()
+	repo := concOwner + "/" + concRepo
+
+	request, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "writer")
+	identity, err := mgr.Admit(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant := func(pairs ...credservice.PairInput) (sessionID, grantID string) {
+		t.Helper()
+		req, err := mgr.RequestAccess(ctx, credservice.RequestAccessInput{Identity: identity, Pairs: pairs})
+		if err != nil || req.RequestID == "" {
+			t.Fatalf("request access: %+v, %v", req, err)
+		}
+		view, err := mgr.ApprovePageView(ctx, req.RequestID)
+		if err != nil {
+			t.Fatalf("approve view: %v", err)
+		}
+		approved, err := mgr.ApproveRequest(credservice.WithApprovalTerms(ctx, view.Terms), req.RequestID, "approver", nil)
+		if err != nil {
+			t.Fatalf("approve access: %v", err)
+		}
+		return req.SessionID, approved.GrantID
+	}
+
+	sid, _ := grant(credservice.PairInput{Permission: "github:read", Target: repo})
+	_, _ = grant(credservice.PairInput{Permission: "github:write", Target: repo + "@branch-a"})
+	_, grantB := grant(credservice.PairInput{Permission: "github:write", Target: repo + "@branch-b"})
+
+	oidA := e.commit(e.mainOID, "branch-a commit")
+	oidB := e.commit(e.mainOID, "branch-b commit")
+
+	// Gate the upstream git-receive-pack exec so we can revoke branch-b's grant
+	// while the upstream push for both branch-a and branch-b is in flight.
+	// branch-a's grant (the admission grant and first branch grant) stays live.
+	gate := e.up.setGate("git-receive-pack")
+	defer gate.open()
+
+	type pushRes struct {
+		out string
+		err error
+	}
+	done := make(chan pushRes, 1)
+	go func() {
+		out, err := concGit(e.local, e.clientEnv(sid), "push", "--quiet", e.url(),
+			oidA+":refs/heads/branch-a",
+			oidB+":refs/heads/branch-b",
+		)
+		done <- pushRes{out: out, err: err}
+	}()
+
+	waitOrFatal(t, gate.arrived, "upstream receive-pack arrival")
+
+	// Revoke ONLY the second branch's grant while upstream push is blocked.
+	if err := mgr.RevokeGrant(ctx, sid, grantB, "approver", nil); err != nil {
+		t.Fatalf("RevokeGrant(branch-b): %v", err)
+	}
+
+	// The push must abort promptly WITHOUT opening the upstream gate.
+	select {
+	case res := <-done:
+		if res.err == nil {
+			t.Fatalf("push unexpectedly succeeded after branch-b grant revocation:\n%s", res.out)
+		}
+	case <-time.After(10 * time.Second):
+		gate.open()
+		t.Fatal("upstream push was not cancelled when second branch grant was revoked")
+	}
+
+	gate.open()
+	upRefs := refsOf(t, e.upRepo)
+	for _, ref := range []string{"refs/heads/branch-a", "refs/heads/branch-b"} {
+		if got := upRefs[ref]; got != "" {
+			t.Fatalf("upstream %s unexpectedly created (%q) after mid-push revocation", ref, got)
+		}
+	}
+}
