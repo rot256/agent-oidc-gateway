@@ -66,7 +66,7 @@ func splitAbsComponents(cleanAbs string) []string {
 //
 // Rejects:
 //   - non-directories
-//   - ancestors owned by any uid other than root (0) or euid
+//   - ancestors owned by any uid other than root (see rootOwned) or euid
 //   - group- or world-writable ancestors, EXCEPT root-owned sticky system
 //     parents (mode & S_ISVTX != 0, uid == 0) whose immediate child is owned by
 //     euid (or is about to be created by euid).
@@ -74,11 +74,11 @@ func checkAncestorSafe(ancestorPath string, st syscall.Stat_t, euid uint32, chil
 	if st.Mode&syscall.S_IFMT != syscall.S_IFDIR {
 		return rejectPath("ancestor %s is not a directory", ancestorPath)
 	}
-	if st.Uid != 0 && st.Uid != euid {
+	if !rootOwned(st.Uid) && st.Uid != euid {
 		return rejectPath("ancestor %s is owned by uid %d (expected %d or root)", ancestorPath, st.Uid, euid)
 	}
 	if st.Mode&0o022 != 0 {
-		isRootSticky := st.Uid == 0 && (st.Mode&syscall.S_ISVTX) != 0
+		isRootSticky := rootOwned(st.Uid) && (st.Mode&syscall.S_ISVTX) != 0
 		childOwnedByUser := creatingLeaf || childUID == euid
 		if !(isRootSticky && childOwnedByUser) {
 			return rejectPath("ancestor %s is writable by group or others (mode %04o)", ancestorPath, st.Mode&modePermMask)

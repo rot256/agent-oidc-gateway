@@ -90,7 +90,7 @@ func validateExecutableStat(path string, st syscall.Stat_t, euid uint32) error {
 	if st.Mode&syscall.S_IFMT != syscall.S_IFREG {
 		return rejectPath("%s is not a regular file", path)
 	}
-	if st.Uid != 0 && st.Uid != euid {
+	if !rootOwned(st.Uid) && st.Uid != euid {
 		return rejectPath("%s is owned by uid %d (expected root or %d)", path, st.Uid, euid)
 	}
 	if st.Mode&0o022 != 0 {
