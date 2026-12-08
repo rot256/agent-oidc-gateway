@@ -1,8 +1,9 @@
 package githubpolicy
 
-// UILogEvents are the GitHub tool audit event names allowlisted on the
-// status page's /log.
-var UILogEvents = []string{
-	"github_tool_call",
-	"github_tool_denied",
+// UILogFields maps GitHub audit event names allowlisted on the status page's
+// /log to their safe, non-target UI attributes.
+var UILogFields = map[string][]string{
+	"github_repo_identity_mismatch": {"session"},
+	"github_tool_call":              {"session", "grant", "tool", "status", "code"},
+	"github_tool_denied":            {"session", "grant", "tool", "reason"},
 }

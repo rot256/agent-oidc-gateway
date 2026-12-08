@@ -6,11 +6,11 @@ const (
 	AuditCredentialsUnavailable = "aws_credentials_unavailable"
 )
 
-// UILogEvents are the AWS audit event names allowlisted on the status
-// page's /log.
-var UILogEvents = []string{
-	AuditCredentialsIssued,
-	AuditCredentialsUnavailable,
+// UILogFields maps AWS audit event names allowlisted on the status page's /log
+// to their safe, non-target UI attributes.
+var UILogFields = map[string][]string{
+	AuditCredentialsIssued:      {"session", "grant", "expires_at"},
+	AuditCredentialsUnavailable: {"session", "grant", "stage"},
 }
 
 // ApproveRow returns the canonical role template and optional resource scope.

@@ -1,21 +1,21 @@
 package sshpolicy
 
-// UILogEvents are the SSH listener, bastion, certificate and commit signing
-// audit event names allowlisted on the status page's /log. The refusal
-// events the git transport shares (ssh_channel_refused,
-// ssh_global_request_refused, ssh_request_refused) stay in the core list.
-var UILogEvents = []string{
-	"commit_signed",
-	"ssh_auth_rejected",
-	"ssh_bastion_channel",
-	"ssh_certificate_issued",
-	"ssh_exec_denied",
-	"ssh_listener_started",
-	"ssh_sftp_denied",
-	"ssh_sign_command_refused",
-	"ssh_sign_denied",
-	"ssh_sign_failed",
-	"ssh_sign_rejected",
-	"ssh_upstream_failed",
-	"ssh_upstream_request_rejected",
+// UILogFields maps SSH listener, bastion, certificate, and commit-signing
+// audit event names allowlisted on the status page's /log to their safe,
+// non-target UI attributes. The refusal events shared with the git transport
+// (ssh_channel_refused, ssh_global_request_refused, ssh_request_refused) stay
+// in the core list.
+var UILogFields = map[string][]string{
+	"commit_signed":                 {"session", "grant"},
+	"ssh_auth_rejected":             {"session", "reason"},
+	"ssh_bastion_channel":           {"session", "grant", "operation", "exit_status"},
+	"ssh_certificate_issued":        {"session", "valid_before"},
+	"ssh_exec_denied":               {"session", "operation"},
+	"ssh_listener_started":          {},
+	"ssh_sign_command_refused":      {"session", "reason"},
+	"ssh_sign_denied":               {"session", "reason"},
+	"ssh_sign_failed":               {"session", "reason"},
+	"ssh_sign_rejected":             {"session", "reason"},
+	"ssh_upstream_failed":           {"session", "grant", "operation"},
+	"ssh_upstream_request_rejected": {"session", "grant", "operation"},
 }

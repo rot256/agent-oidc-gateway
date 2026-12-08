@@ -1474,7 +1474,11 @@ func (c *memoryCore) RevokeSession(ctx context.Context, sessionID, actorUsername
 	}
 	_, _, actorUsername, effectiveGroups := c.resolveActor(ctx, actorUsername, actorGroups)
 	if !c.canRevokeAll(actorUsername, effectiveGroups) {
-		c.queueWarnLocked("session_revoke_denied", "session", sessionID, "actor", actorUsername)
+		if _, known := c.sessionsByID[sessionID]; known {
+			c.queueWarnLocked("session_revoke_denied", "session", sessionID, "actor", actorUsername)
+		} else {
+			c.queueWarnLocked("session_revoke_denied", "actor", actorUsername)
+		}
 		c.unlockAsync()
 		return ErrNotAuthorized
 	}
@@ -1497,7 +1501,11 @@ func (c *memoryCore) RevokeIdentity(ctx context.Context, principalID, actorUsern
 	}
 	_, _, actorUsername, effectiveGroups := c.resolveActor(ctx, actorUsername, actorGroups)
 	if !c.canRevokeAll(actorUsername, effectiveGroups) {
-		c.queueWarnLocked("session_revoke_denied", "principal_id", principalID, "actor", actorUsername)
+		if _, known := c.principalPeerLocked(principalID); known {
+			c.queueWarnLocked("session_revoke_denied", "principal_id", principalID, "actor", actorUsername)
+		} else {
+			c.queueWarnLocked("session_revoke_denied", "actor", actorUsername)
+		}
 		c.unlockAsync()
 		return ErrNotAuthorized
 	}

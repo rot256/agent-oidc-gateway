@@ -1,0 +1,31 @@
+package credservice
+
+// UILogFields maps authority, grant lifecycle, revocation, derived-bearer, and
+// reload/unlock audit event names allowlisted on the status page's /log to
+// their safe, non-target UI attributes. Pending-request events are excluded so
+// /log never acts as a pending-request discovery channel (§5.2, §10b).
+var UILogFields = map[string][]string{
+	"all_revoke_denied":           {"actor"},
+	"all_revoked":                 {"actor", "sessions_revoked"},
+	"bearer_deleted":              {"principal_id", "bearer_id"},
+	"bearer_issue_denied":         {"principal_id", "reason"},
+	"bearer_issued":               {"principal_id", "grant", "bearer_id"},
+	"bearer_peer_mismatch":        {"principal_id", "bearer_id"},
+	"bearer_used":                 {"principal_id", "grant", "bearer_id"},
+	"config_reload_failed":        {},
+	"config_reloaded":             {},
+	"gateway_locked":              {},
+	"gateway_unlocked":            {"instance"},
+	"grant_approved":              {"session", "grant"},
+	"grant_auto_approved":         {"session", "grant"},
+	"grant_expired":               {"session", "grant"},
+	"grant_released":              {"principal_id", "grant"},
+	"grant_revoke_denied":         {"session", "grant", "actor"},
+	"grant_revoked":               {"session", "grant", "actor"},
+	"grant_revoked_policy_change": {"session", "grant", "reason"},
+	"identity_authority_ended":    {"session", "principal_id", "client", "reason"},
+	"identity_authority_started":  {"session", "principal_id", "client"},
+	"session_revoke_denied":       {"actor"},
+	"session_revoked":             {"session", "principal_id", "actor"},
+	"unlock_failed":               {},
+}

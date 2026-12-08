@@ -68,10 +68,14 @@ func displayDate(t time.Time) string {
 var auditAcronyms = map[string]string{
 	"ui": "UI", "ssh": "SSH", "github": "GitHub", "aws": "AWS",
 	"sts": "STS", "id": "ID", "api": "API", "tls": "TLS",
+	"ip": "IP", "ca": "CA", "oidc": "OIDC", "pr": "PR",
+	"ci": "CI", "spki": "SPKI", "hcloud": "Hetzner", "cloudflare": "Cloudflare",
 }
 
 func eventLabel(event string) string {
 	switch event {
+	case "git_op":
+		return "Git operation"
 	case "ui_login_succeeded":
 		return "UI sign-in succeeded"
 	case "ui_login_failed":

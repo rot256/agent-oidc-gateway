@@ -22,11 +22,13 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
+	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/gitgw/gitpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -1153,102 +1155,114 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request, sess *uiS
 	}
 }
 
-// uiAllowedLogEvents is the core part of the explicit allowlist of audit
-// event names shown on `/log`; backend events come from each backend's
-// UILogEvents (see uiLogEventAllowed, the full allowlist). Pending-request
-// events (such as request_created, request_declined, request_expired,
-// approval_denied, approval_decline_denied) and any unlisted events are
-// dropped so `/log` never acts as a pending-request discovery channel (§5.2,
-// §10b).
-var uiAllowedLogEvents = map[string]struct{}{
-	"config_reload_failed":        {},
-	"config_reloaded":             {},
-	"agent_cert_reload_failed":    {},
-	"agent_cert_reloaded":         {},
-	"agent_listener_started":      {},
-	"all_revoke_denied":           {},
-	"all_revoked":                 {},
-	"gateway_locked":              {},
-	"gateway_shutting_down":       {},
-	"gateway_unlocked":            {},
-	"grant_approved":              {},
-	"grant_auto_approved":         {},
-	"grant_expired":               {},
-	"grant_refreshed":             {},
-	"grant_revoke_denied":         {},
-	"grant_revoked":               {},
-	"grant_revoked_policy_change": {},
-	"identity_authority_started":  {},
-	"identity_authority_ended":    {},
-	"session_revoke_denied":       {},
-	"session_revoked":             {},
-	"ssh_channel_refused":         {},
-	"ssh_global_request_refused":  {},
-	"ssh_request_refused":         {},
-	"status_cert_reload_failed":   {},
-	"status_cert_reloaded":        {},
-	"status_listener_started":     {},
-	"ui_login_failed":             {},
-	"ui_login_not_authorized":     {},
-	"ui_login_start_failed":       {},
-	"ui_login_succeeded":          {},
-	"ui_logout":                   {},
-	"unlock_failed":               {},
+// coreUILogFields maps listener, UI authentication, and shared SSH refusal
+// audit events shown on `/log` to their safe UI attributes; backend and
+// authority events are co-located in each package's UILogFields map.
+var coreUILogFields = map[string][]string{
+	"agent_cert_reload_failed":   {},
+	"agent_cert_reloaded":        {},
+	"agent_listener_started":     {},
+	"gateway_shutting_down":      {},
+	"ssh_channel_refused":        {"session"},
+	"ssh_global_request_refused": {"session"},
+	"ssh_request_refused":        {"session"},
+	"status_cert_reload_failed":  {},
+	"status_cert_reloaded":       {},
+	"status_listener_started":    {},
+	"ui_login_failed":            {"code"},
+	"ui_login_not_authorized":    {"sub"},
+	"ui_login_start_failed":      {"code"},
+	"ui_login_succeeded":         {"sub"},
+	"ui_logout":                  {"sub"},
 }
 
-// uiLogEventAllowed reports whether the audit event name is on the /log
-// allowlist: the core events above or a backend's UILogEvents.
-func uiLogEventAllowed(name string) bool {
-	if _, ok := uiAllowedLogEvents[name]; ok {
-		return true
+// uiExcludedLogEvents documents audit events intentionally omitted from `/log`
+// so `/log` never acts as a pending-request discovery channel (§5.2, §10b) or
+// fills with per-request control logs and background provider retries.
+var uiExcludedLogEvents = map[string]string{
+	"agent_control":                         "per-request control API access log",
+	"approval_decline_denied":               "pending-request discovery channel (§5.2)",
+	"approval_denied":                       "pending-request discovery channel (§5.2)",
+	"audit_events_dropped":                  "audit queue overflow diagnostic surfaced via status banner",
+	"aws_template_policy_size_warning":      "startup policy sizing diagnostic",
+	"cloudflare_api_retry":                  "background upstream retry diagnostic",
+	"cloudflare_orphan_delete_failed":       "background orphan sweep diagnostic",
+	"cloudflare_orphan_deleted":             "background orphan sweep diagnostic",
+	"cloudflare_orphan_sweep_failed":        "background orphan sweep diagnostic",
+	"cloudflare_permission_groups_failed":   "startup permission-group resolution diagnostic",
+	"cloudflare_permission_groups_resolved": "startup permission-group resolution diagnostic",
+	"cloudflare_retirement_waiting":         "shutdown drain diagnostic",
+	"cloudflare_scope_refused":              "startup scope validation diagnostic",
+	"cloudflare_token_check_failed":         "background token liveness check diagnostic",
+	"cloudflare_token_delete_failed":        "per-attempt deletion retry diagnostic",
+	"cloudflare_token_extend_failed":        "background token extension diagnostic",
+	"cloudflare_token_gone":                 "background token liveness check diagnostic",
+	"git_mirror_prune_failed":               "background mirror maintenance diagnostic",
+	"gw_control_request":                    "per-request enrollment/check access log",
+	"request_cancelled":                     "pending-request discovery channel (§5.2)",
+	"request_created":                       "pending-request discovery channel (§5.2)",
+	"request_declined":                      "pending-request discovery channel (§5.2)",
+	"request_expired":                       "pending-request discovery channel (§5.2)",
+	"ssh_channel_idle_timeout":              "per-channel pre-exec idle timeout diagnostic",
+	"ssh_channel_limit_reached":             "per-connection/session SSH channel cap diagnostic",
+	"ssh_conn_limit_reached":                "per-session SSH connection cap diagnostic",
+	"token_proxy_stream_aborted":            "low-level proxy stream lifecycle diagnostic",
+	"token_proxy_upgrade":                   "low-level proxy upgrade lifecycle diagnostic",
+	"token_proxy_upgrade_closed":            "low-level proxy upgrade lifecycle diagnostic",
+}
+
+// Show only the attributes used to identify each allowlisted event. Provider
+// payloads and private request terms belong outside the browser audit log.
+var uiLogFields = mergeUILogFields(
+	coreUILogFields,
+	credservice.UILogFields,
+	githubpolicy.UILogFields,
+	sshpolicy.UILogFields,
+	gitpolicy.UILogFields,
+	secretpolicy.UILogFields,
+	aws.UILogFields,
+	hetznerpolicy.UILogFields,
+	cloudflare.UILogFields,
+)
+
+func mergeUILogFields(sources ...map[string][]string) map[string][]string {
+	total := 0
+	for _, src := range sources {
+		total += len(src)
 	}
-	return slices.Contains(githubpolicy.UILogEvents, name) ||
-		slices.Contains(sshpolicy.UILogEvents, name) ||
-		slices.Contains(gitpolicy.UILogEvents, name) ||
-		slices.Contains(secretpolicy.UILogEvents, name) ||
-		slices.Contains(aws.UILogEvents, name)
+	merged := make(map[string][]string, total)
+	for _, src := range sources {
+		for name, fields := range src {
+			if _, dup := merged[name]; dup {
+				panic("statuspage: duplicate UILogFields entry: " + name)
+			}
+			merged[name] = slices.Clone(fields)
+		}
+	}
+	return merged
 }
 
-// Show only the attributes used to identify these events. Provider payloads
-// and private request terms belong outside the browser audit log.
-var uiLogFields = map[string][]string{
-	"all_revoked":                 {"actor", "sessions_revoked"},
-	"all_revoke_denied":           {"actor"},
-	"config_reload_failed":        {"reason"},
-	"gateway_unlocked":            {"instance"},
-	"grant_approved":              {"session", "grant"},
-	"grant_auto_approved":         {"session", "grant"},
-	"grant_expired":               {"session", "grant"},
-	"grant_refreshed":             {"session", "grant"},
-	"grant_revoke_denied":         {"session", "grant", "actor"},
-	"grant_revoked":               {"session", "grant", "actor"},
-	"grant_revoked_policy_change": {"session", "grant"},
-	"identity_authority_started":  {"session", "principal_id", "client"},
-	"identity_authority_ended":    {"session", "principal_id", "client"},
-	"raw_redeemed":                {"principal_id", "grant"},
-	"session_revoke_denied":       {"session", "principal_id", "actor"},
-	"session_revoked":             {"session", "principal_id", "actor"},
-	"ssh_certificate_issued":      {"session", "valid_before"},
-	"ui_login_succeeded":          {"sub"},
-	"ui_login_not_authorized":     {"sub"},
-	"ui_logout":                   {"sub"},
+func filterLogEntryForUI(e auditlog.Entry) (auditlog.Entry, bool) {
+	fields, ok := uiLogFields[e.Message]
+	if !ok {
+		return auditlog.Entry{}, false
+	}
+	var attrs []auditlog.Attr
+	for _, attr := range e.Attrs {
+		if slices.Contains(fields, attr.Key) {
+			attrs = append(attrs, attr)
+		}
+	}
+	e.Attrs = attrs
+	return e, true
 }
 
 func filterLogForUI(entries []auditlog.Entry) []auditlog.Entry {
 	out := make([]auditlog.Entry, 0, len(entries))
 	for _, e := range entries {
-		if !uiLogEventAllowed(e.Message) {
-			continue
+		if filtered, ok := filterLogEntryForUI(e); ok {
+			out = append(out, filtered)
 		}
-		fields := uiLogFields[e.Message]
-		var attrs []auditlog.Attr
-		for _, attr := range e.Attrs {
-			if slices.Contains(fields, attr.Key) {
-				attrs = append(attrs, attr)
-			}
-		}
-		e.Attrs = attrs
-		out = append(out, e)
 	}
 	return out
 }
