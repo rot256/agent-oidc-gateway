@@ -1257,6 +1257,7 @@ var uiExcludedLogEvents = map[string]string{
 	"git_mirror_over_budget":                "mirror disk budget sizing diagnostic",
 	"git_mirror_prune_failed":               "background mirror maintenance diagnostic",
 	"git_mirror_shared_filesystem":          "startup mirror filesystem layout diagnostic",
+	"github_invalid_default_branch":         "upstream repository metadata validation diagnostic",
 	"gw_control_request":                    "per-request enrollment/check access log",
 	"request_cancelled":                     "pending-request discovery channel (§5.2)",
 	"request_created":                       "pending-request discovery channel (§5.2)",

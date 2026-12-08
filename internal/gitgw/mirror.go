@@ -1375,23 +1375,17 @@ func (h *Handler) validateAndPushUpstreamLocked(
 		if client == "" {
 			client = gitAuditClientFromContext(ctx)
 		}
-		if pushCtx.Err() != nil && ctx.Err() == nil {
-			h.logWarn(client, "git_upstream_push_canceled",
-				"session", sessionID,
-				"repo", repoSlug,
-				"refs", formatRefUpdates(updates),
-				"reason", "grant_ended",
-			)
-			return updates, "denied", "grant_ended", false, hookResponse{
-				Allow:   false,
-				Message: "gateway: Git grant ended; retry",
-			}
-		}
 		h.logWarn(client, "git_upstream_push_failed",
 			"session", sessionID,
 			"repo", repoSlug,
 			"refs", formatRefUpdates(updates),
 		)
+		if pushCtx.Err() != nil && ctx.Err() == nil {
+			return updates, "denied", "grant_ended", false, hookResponse{
+				Allow:   false,
+				Message: "gateway: Git grant ended; retry",
+			}
+		}
 		return updates, "upstream_error", "upstream_push_failed", false, hookResponse{
 			Allow:   false,
 			Message: "gateway: upstream rejected push",
