@@ -222,6 +222,7 @@ func TestControlVerbsOfflineHelpAndUsage(t *testing.T) {
 	var statusHelp bytes.Buffer
 	_ = run(context.Background(), []string{"status", "--help"}, "", emptyEnv, &statusHelp, io.Discard, time.Now)
 	for _, want := range []string{
+		"gateway: locked",
 		"exits 0 when approved, 10 when pending, 11 when declined",
 		"12 when expired, and 1 when canceled or on operational error",
 		"or 2 when several are pending",
@@ -303,6 +304,7 @@ type cliRealGateway struct {
 	overrideCapsRaw []byte
 	renewalOffline  atomic.Bool
 	offlineRenewals atomic.Int32
+	locked          atomic.Bool
 }
 
 func cliTestEd25519PEM(t *testing.T) string {
@@ -500,6 +502,16 @@ func startCLIRealGateway(t *testing.T, baseNow time.Time, maxIdentityAge time.Du
 	cg.mgr = mgr
 
 	agentOpts := mgr.AgentTLSOptions()
+	baseClientCAs := agentOpts.ClientCAs
+	agentOpts.ClientCAs = func() *x509.CertPool {
+		if cg.locked.Load() {
+			return x509.NewCertPool()
+		}
+		if baseClientCAs != nil {
+			return baseClientCAs()
+		}
+		return x509.NewCertPool()
+	}
 	agentOpts.Time = cg.Now
 	tlsCfg, err := tlsutil.AgentServerConfig(srvTLSCert, agentOpts)
 	if err != nil {
@@ -514,6 +526,20 @@ func startCLIRealGateway(t *testing.T, baseNow time.Time, maxIdentityAge time.Du
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if version, ok := strings.CutPrefix(r.UserAgent(), "gw/"); !ok || version == "" {
 				t.Errorf("%s %s: unexpected User-Agent %q", r.Method, r.URL.Path, r.UserAgent())
+			}
+			if cg.locked.Load() {
+				if r.URL.Path == gwclient.RouteState && r.Method == http.MethodGet {
+					w.Header().Set("Cache-Control", "no-store")
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_, _ = io.WriteString(w, `{"state":"locked"}`+"\n")
+					return
+				}
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = io.WriteString(w, `{"error":{"code":"locked","message":"The gateway is locked."}}`+"\n")
+				return
 			}
 			if r.URL.Path == enroll.RouteRenew && cg.renewalOffline.Load() {
 				cg.offlineRenewals.Add(1)
@@ -1613,18 +1639,18 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 		t.Fatalf("unexpected mixed pending output:\n%s", out)
 	}
 
-	// 2. gw status (without ID) shows 1 live grant and 1 pending request with approval_url, exits 0.
+	// 2. gw status (without ID) shows gateway: unlocked first, 1 live grant and 1 pending request with approval_url, exits 0.
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "status")
 	if code != exitOK || errOut != "" {
 		t.Fatalf("gw status list: code=%d err=%q", code, errOut)
 	}
-	if !strings.Contains(out, "live_grants: 1") || !strings.Contains(out, "requests: 1") || !strings.Contains(out, "approval_url="+approvalURL) {
+	if !strings.HasPrefix(out, "gateway: unlocked\n") || !strings.Contains(out, "live_grants: 1") || !strings.Contains(out, "requests: 1") || !strings.Contains(out, "approval_url="+approvalURL) {
 		t.Fatalf("unexpected gw status output:\n%s", out)
 	}
 
 	// 3. gw status <id> (without --wait) while pending exits 10 and includes approval_url.
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "status", reqID)
-	if code != exitPending || !strings.Contains(out, "status: pending") || !strings.Contains(out, "approval_url: "+approvalURL) {
+	if code != exitPending || strings.Contains(out, "gateway: unlocked") || !strings.Contains(out, "status: pending") || !strings.Contains(out, "approval_url: "+approvalURL) {
 		t.Fatalf("gw status <id> pending: code=%d out=%q err=%q", code, out, errOut)
 	}
 
@@ -1771,6 +1797,122 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 	}
 	if !strings.Contains(errOut, "gw: warning: enrollment expires in") {
 		t.Fatalf("expected <=3d enrollment expiry warning on control verb stderr, got %q", errOut)
+	}
+}
+
+func TestCLIStatusLockedAndUnlocked(t *testing.T) {
+	baseNow := time.Date(2026, 7, 10, 9, 0, 0, 0, time.UTC)
+	cg := startCLIRealGateway(t, baseNow, 30*24*time.Hour)
+
+	workDir := filepath.Join(t.TempDir(), "enrolled")
+	if err := os.Mkdir(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	unenrolledDir := filepath.Join(t.TempDir(), "unenrolled")
+	if err := os.Mkdir(unenrolledDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Enroll a workspace and create a pending request so we can test both forms of gw status.
+	if code, _, errOut := cg.execCLI(t, t.Context(), workDir, true, "", "init", "--name", "lockcli"); code != exitOK || errOut != "" {
+		t.Fatalf("gw init: code=%d err=%q", code, errOut)
+	}
+	code, reqOut, errOut := cg.execCLI(t, t.Context(), workDir, false, "", "request", "sign:commit")
+	if code != exitPending || errOut != "" {
+		t.Fatalf("gw request sign:commit: code=%d out=%q err=%q", code, reqOut, errOut)
+	}
+	reqID := extractField(t, reqOut, "request_id: ")
+
+	// 1. Unlocked: gw status prints "gateway: unlocked" as its first line.
+	code, out, errOut := cg.execCLI(t, t.Context(), workDir, false, "", "status")
+	if code != exitOK || errOut != "" || !strings.HasPrefix(out, "gateway: unlocked\n") {
+		t.Fatalf("gw status unlocked: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Unlocked + unenrolled: probe reports unlocked, so original workspace error is printed.
+	code, out, errOut = cg.execCLI(t, t.Context(), unenrolledDir, false, "", "status")
+	if code != exitError || out != "" || strings.Contains(errOut, "locked") {
+		t.Fatalf("gw status unlocked+unenrolled: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// 2. Lock the gateway (empty client-CA pool + /gw/v1/state -> locked).
+	cg.locked.Store(true)
+	wantLockedOut := "gateway: locked\n"
+	wantLockedErr := "gw status: the gateway is locked; an operator must unlock it before agents can use it\n"
+
+	// Without request_id (enrolled).
+	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "", "status")
+	if code != exitError || out != wantLockedOut || errOut != wantLockedErr {
+		t.Fatalf("gw status locked: code=%d out=%q err=%q, want code=1 out=%q err=%q", code, out, errOut, wantLockedOut, wantLockedErr)
+	}
+
+	// With request_id (enrolled).
+	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "", "status", reqID)
+	if code != exitError || out != wantLockedOut || errOut != wantLockedErr {
+		t.Fatalf("gw status <id> locked: code=%d out=%q err=%q, want code=1 out=%q err=%q", code, out, errOut, wantLockedOut, wantLockedErr)
+	}
+
+	// Unenrolled workspace while gateway is locked: openControlSession fails, probe confirms locked.
+	code, out, errOut = cg.execCLI(t, t.Context(), unenrolledDir, false, "", "status")
+	if code != exitError || out != wantLockedOut || errOut != wantLockedErr {
+		t.Fatalf("gw status locked+unenrolled: code=%d out=%q err=%q, want code=1 out=%q err=%q", code, out, errOut, wantLockedOut, wantLockedErr)
+	}
+
+	// Other control commands (gw caps, gw release) also report that the gateway is locked.
+	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "", "caps")
+	wantCapsErr := "gw caps: the gateway is locked; an operator must unlock it before agents can use it\n"
+	if code != exitError || out != "" || errOut != wantCapsErr {
+		t.Fatalf("gw caps locked: code=%d out=%q err=%q, want code=1 out=\"\" err=%q", code, out, errOut, wantCapsErr)
+	}
+	code, out, errOut = cg.execCLI(t, t.Context(), workDir, false, "", "release", "--all")
+	wantRelErr := "gw release: the gateway is locked; an operator must unlock it before agents can use it\n"
+	if code != exitError || out != "" || errOut != wantRelErr {
+		t.Fatalf("gw release locked: code=%d out=%q err=%q, want code=1 out=\"\" err=%q", code, out, errOut, wantRelErr)
+	}
+
+	// 3. Probe failure (wrong server pin): prints original error, does not print gateway: locked.
+	badKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(99),
+		Subject:               pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore:             baseNow.Add(-time.Hour),
+		NotAfter:              baseNow.Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	badDER, err := x509.CreateCertificate(rand.Reader, badTmpl, badTmpl, badKey.Public(), badKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badPin := filepath.Join(t.TempDir(), "wrong-pin.pem")
+	if err := os.WriteFile(badPin, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: badDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var badOut, badErr bytes.Buffer
+	code = runWithOptions(t.Context(), []string{"status"}, cliOptions{
+		cwd: workDir,
+		getenv: func(k string) string {
+			switch k {
+			case gwclient.EnvOrigin:
+				return cg.origin
+			case gwclient.EnvServerCert:
+				return badPin
+			default:
+				return ""
+			}
+		},
+		stdin:  strings.NewReader(""),
+		stdout: &badOut,
+		stderr: &badErr,
+		nowFn:  cg.Now,
+	})
+	if code != exitError || badOut.Len() != 0 || strings.Contains(badErr.String(), "gateway is locked") {
+		t.Fatalf("gw status wrong pin: code=%d out=%q err=%q", code, badOut.String(), badErr.String())
 	}
 }
 
