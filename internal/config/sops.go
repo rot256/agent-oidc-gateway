@@ -41,6 +41,9 @@ var (
 	// ErrBootstrapCACertInvalid is returned when cleartext agent_identity.ca_cert
 	// is not a valid ML-DSA-65 client CA certificate.
 	ErrBootstrapCACertInvalid = errors.New("bootstrap yaml: agent_identity.ca_cert is invalid")
+	// ErrBootstrapCAKeyCleartext is returned when agent_identity.ca_key is
+	// present in cleartext instead of SOPS-encrypted.
+	ErrBootstrapCAKeyCleartext = errors.New("bootstrap yaml: agent_identity.ca_key must be SOPS-encrypted")
 )
 
 // sopsEnvMu serializes in-process environment sanitization around sops/v3/decrypt.
@@ -476,6 +479,9 @@ func decryptForStartup(encryptedYAML []byte, identities []age.Identity, deferred
 // safe to show in the UI and audit log, even when YAML errors quote input.
 func (r *ReloadIdentities) Reload(encryptedYAML []byte, opts LoadOptions) (*Config, bool, error) {
 	if err := ValidateSOPSMetadata(encryptedYAML, opts.Policy); err != nil {
+		if errors.Is(err, ErrBootstrapCAKeyCleartext) {
+			return nil, false, err
+		}
 		return nil, false, cfgval.Diagnostic(err, "SOPS metadata failed YAML or key policy validation")
 	}
 	opts, err := StartupLoadOptions(encryptedYAML, opts)
@@ -709,9 +715,12 @@ func ParseBootstrapStatusPage(encryptedYAML []byte) (BootstrapStatusPage, error)
 
 // ParseBootstrapClientCACert extracts and strictly validates the cleartext
 // agent_identity.ca_cert ML-DSA-65 client CA certificate from a SOPS-encrypted
-// YAML file without decrypting it. Locked startup requires this public
-// certificate so the agent listener can complete mTLS handshakes and answer
-// HTTP 503 locked while the private CA key and encrypted state remain sealed.
+// YAML file without decrypting it. When agent_identity is omitted or null, it
+// returns (nil, nil) so gateways without agent identity can start locked with
+// an empty client CA pool. When agent_identity is present, locked startup
+// requires ca_cert in cleartext so the agent listener can complete mTLS
+// handshakes and answer HTTP 503 locked while ca_key and encrypted state remain
+// sealed.
 func ParseBootstrapClientCACert(encryptedYAML []byte) (*x509.Certificate, error) {
 	var doc yaml.Node
 	dec := yaml.NewDecoder(bytes.NewReader(encryptedYAML))
@@ -740,7 +749,7 @@ func ParseBootstrapClientCACert(encryptedYAML []byte) (*x509.Certificate, error)
 	root := doc.Content[0]
 	aiNode := findMappingValue(root, "agent_identity")
 	if aiNode == nil || aiNode.Tag == "!!null" {
-		return nil, cfgval.Check(missingMsg, fmt.Errorf("%w: %s", ErrBootstrapCACertMissing, missingMsg))
+		return nil, nil
 	}
 	if aiNode.Kind == yaml.ScalarNode && strings.HasPrefix(strings.TrimSpace(aiNode.Value), "ENC[") {
 		return nil, cfgval.Check(encryptedMsg, fmt.Errorf("%w: %s", ErrBootstrapCACertEncrypted, encryptedMsg))
@@ -748,6 +757,9 @@ func ParseBootstrapClientCACert(encryptedYAML []byte) (*x509.Certificate, error)
 	if aiNode.Kind != yaml.MappingNode {
 		const msg = "bootstrap yaml: agent_identity must be a mapping"
 		return nil, cfgval.Check(msg, fmt.Errorf("%w: %s", ErrBootstrapCACertInvalid, msg))
+	}
+	if err := validateAgentIdentityEncryptedSecrets(root); err != nil {
+		return nil, err
 	}
 
 	certNode := findMappingValue(aiNode, "ca_cert")
@@ -899,7 +911,31 @@ func ValidateSOPSMetadata(encryptedYAML []byte, policy LoadPolicy) error {
 		}
 	}
 
+	if err := validateAgentIdentityEncryptedSecrets(doc.Content[0]); err != nil {
+		return err
+	}
+
 	return nil
+}
+
+func validateAgentIdentityEncryptedSecrets(root *yaml.Node) error {
+	aiNode := findMappingValue(root, "agent_identity")
+	if aiNode == nil || aiNode.Kind != yaml.MappingNode {
+		return nil
+	}
+	keyNode := findMappingValue(aiNode, "ca_key")
+	if keyNode == nil || keyNode.Tag == "!!null" {
+		return nil
+	}
+	if keyNode.Kind == yaml.ScalarNode {
+		v := strings.TrimSpace(keyNode.Value)
+		if v == "" || (strings.HasPrefix(v, "ENC[") && strings.HasSuffix(v, "]") && !strings.ContainsAny(v, "\r\n")) {
+			return nil
+		}
+	}
+	const guidance = `place "# gateway-bootstrap" directly above ca_cert, never above agent_identity, and re-encrypt with SOPS`
+	err := fmt.Errorf("%w (%s)", ErrBootstrapCAKeyCleartext, guidance)
+	return cfgval.Check(err.Error(), err)
 }
 
 func findMappingValue(mapping *yaml.Node, key string) *yaml.Node {

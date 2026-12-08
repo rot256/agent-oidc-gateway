@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -379,6 +380,74 @@ func TestExampleSOPSRulesBootstrapAndDecrypt(t *testing.T) {
 	}
 	if got := cfg.Secrets["idp"].Value; got != "sk-REPLACE_ME_EXAMPLE_API_KEY" {
 		t.Errorf("decrypted secret named idp = %q, want example API key", got)
+	}
+
+	// Misplacing # gateway-bootstrap above agent_identity: causes SOPS to leave
+	// ca_key, name_state_dir, and namespace_id in cleartext. Every load/reload
+	// and bootstrap path must reject it with ErrBootstrapCAKeyCleartext.
+	misplaced := strings.Replace(string(filled), "agent_identity:\n", "# gateway-bootstrap\nagent_identity:\n", 1)
+	if misplaced == string(filled) {
+		t.Fatal("failed to inject misplaced # gateway-bootstrap above agent_identity")
+	}
+	misplacedBranches, err := store.LoadPlainFile([]byte(misplaced))
+	if err != nil {
+		t.Fatalf("LoadPlainFile misplaced: %v", err)
+	}
+	misplacedTree := sops.Tree{
+		Branches: misplacedBranches,
+		Metadata: sops.Metadata{
+			KeyGroups:               rule.KeyGroups,
+			ShamirThreshold:         rule.ShamirThreshold,
+			UnencryptedRegex:        rule.UnencryptedRegex,
+			UnencryptedCommentRegex: rule.UnencryptedCommentRegex,
+			EncryptedRegex:          rule.EncryptedRegex,
+			LastModified:            time.Now().UTC(),
+			Version:                 "3.13.3",
+		},
+	}
+	misplacedKey, errs := misplacedTree.GenerateDataKeyWithKeyServices([]keyservice.KeyServiceClient{keyservice.NewLocalClient()})
+	if len(errs) > 0 {
+		t.Fatalf("GenerateDataKeyWithKeyServices misplaced: %v", errs)
+	}
+	misplacedMAC, err := misplacedTree.Encrypt(misplacedKey, cipher)
+	if err != nil {
+		t.Fatalf("tree.Encrypt misplaced: %v", err)
+	}
+	misplacedTree.Metadata.MessageAuthenticationCode, err = cipher.Encrypt(
+		misplacedMAC,
+		misplacedKey,
+		misplacedTree.Metadata.LastModified.Format(time.RFC3339),
+	)
+	if err != nil {
+		t.Fatalf("encrypt MAC misplaced: %v", err)
+	}
+	misplacedEnc, err := store.EmitEncryptedFile(misplacedTree)
+	if err != nil {
+		t.Fatalf("EmitEncryptedFile misplaced: %v", err)
+	}
+	if !strings.Contains(string(misplacedEnc), "BEGIN PRIVATE KEY") {
+		t.Fatal("expected SOPS with # gateway-bootstrap above agent_identity to leave ca_key in cleartext")
+	}
+	if _, err := ParseBootstrapClientCACert(misplacedEnc); !errors.Is(err, ErrBootstrapCAKeyCleartext) || strings.Contains(err.Error(), "BEGIN PRIVATE KEY") {
+		t.Fatalf("ParseBootstrapClientCACert(misplaced) = %v, want ErrBootstrapCAKeyCleartext without key leak", err)
+	}
+	if err := ValidateSOPSMetadata(misplacedEnc, opts.Policy); !errors.Is(err, ErrBootstrapCAKeyCleartext) {
+		t.Fatalf("ValidateSOPSMetadata(misplaced) = %v, want ErrBootstrapCAKeyCleartext", err)
+	}
+	if _, err := DecryptAndLoad(misplacedEnc, opts); !errors.Is(err, ErrBootstrapCAKeyCleartext) {
+		t.Fatalf("DecryptAndLoad(misplaced) = %v, want ErrBootstrapCAKeyCleartext", err)
+	}
+	startupOpts, err := StartupLoadOptions(encryptedYAML, opts)
+	if err != nil {
+		t.Fatalf("StartupLoadOptions valid: %v", err)
+	}
+	_, retained, err := DecryptForReload(encryptedYAML, startupOpts)
+	if err != nil {
+		t.Fatalf("DecryptForReload valid: %v", err)
+	}
+	defer retained.Close()
+	if _, _, err := retained.Reload(misplacedEnc, opts); !errors.Is(err, ErrBootstrapCAKeyCleartext) {
+		t.Fatalf("Reload(misplaced) = %v, want ErrBootstrapCAKeyCleartext", err)
 	}
 }
 

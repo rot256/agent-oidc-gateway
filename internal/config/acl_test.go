@@ -250,6 +250,18 @@ func TestParseBootstrapClientCACert(t *testing.T) {
 		t.Fatalf("parsed cert SPKI = %q, want %q", agentpki.SPKIDigest(cert.RawSubjectPublicKeyInfo), ca.SPKIDigest)
 	}
 
+	for name, raw := range map[string]string{
+		"omitted agent_identity": "instance: gw1\n",
+		"null agent_identity":    "instance: gw1\nagent_identity: null\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := ParseBootstrapClientCACert([]byte(raw))
+			if err != nil || got != nil {
+				t.Fatalf("ParseBootstrapClientCACert(%s) = (%v, %v), want (nil, nil)", name, got, err)
+			}
+		})
+	}
+
 	cases := []struct {
 		name      string
 		raw       string
@@ -257,12 +269,6 @@ func TestParseBootstrapClientCACert(t *testing.T) {
 		wantSub   string
 		forbidSub string
 	}{
-		{
-			name:    "missing agent_identity",
-			raw:     "instance: gw1\n",
-			wantErr: ErrBootstrapCACertMissing,
-			wantSub: "# gateway-bootstrap",
-		},
 		{
 			name:    "missing ca_cert",
 			raw:     "agent_identity:\n  ca_key: ENC[AES256_GCM,data:secret]\n",
@@ -301,6 +307,19 @@ func TestParseBootstrapClientCACert(t *testing.T) {
 			name:    "non-PEM ca_cert",
 			raw:     "agent_identity:\n  ca_cert: not-a-pem\n",
 			wantErr: ErrBootstrapCACertInvalid,
+		},
+		{
+			name:      "cleartext ca_key",
+			raw:       "agent_identity:\n  ca_cert: |\n" + indent(string(ca.CertPEM)) + "\n  ca_key: |\n" + indent(string(ca.KeyPEM)) + "\n",
+			wantErr:   ErrBootstrapCAKeyCleartext,
+			wantSub:   "never above agent_identity",
+			forbidSub: "BEGIN PRIVATE KEY",
+		},
+		{
+			name:    "non-scalar ca_key",
+			raw:     "agent_identity:\n  ca_cert: |\n" + indent(string(ca.CertPEM)) + "\n  ca_key:\n    - secret\n",
+			wantErr: ErrBootstrapCAKeyCleartext,
+			wantSub: "never above agent_identity",
 		},
 		{
 			name:    "non-mapping agent_identity",

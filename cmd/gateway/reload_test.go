@@ -194,8 +194,12 @@ func expectReloadError(t *testing.T, gw *runningGateway, raw []byte, diagnostic 
 
 func TestReloadChecksBootstrapAndReportsSafeDiagnostics(t *testing.T) {
 	f := startReloadFixture(t, false)
-	raw := encryptGatewayFixture(t, []byte(f.plaintext), f.groups, 0, nil, "^(status_page|client_secret|token|ssh_key|value)$")
+	raw := encryptGatewayFixture(t, []byte(f.plaintext), f.groups, 0, nil, "^(status_page|client_secret|token|ssh_key|value|ca_key)$")
 	expectReloadError(t, f.gateway, raw, "status_page.addr must be unencrypted")
+	cleartextCAKey := encryptGatewayFixture(t, []byte(f.plaintext), f.groups, 0, nil, "^(client_secret|token|ssh_key|value)$")
+	if err := f.gateway.svc.Reload(cleartextCAKey); !errors.Is(err, config.ErrBootstrapCAKeyCleartext) || strings.Contains(err.Error(), "BEGIN PRIVATE KEY") {
+		t.Fatalf("reload with cleartext agent_identity.ca_key = %v, want ErrBootstrapCAKeyCleartext without key leak", err)
+	}
 	missing := strings.Replace(f.plaintext, ", email: owner@example.com", "", 1)
 	expectReloadError(t, f.gateway, f.encrypted(t, missing), "github.identity.email is required")
 	const value = "sensitive-value-must-not-be-in-reload-error"
@@ -404,7 +408,7 @@ func TestReloadRequiresUnlockPrincipalsWithVaultAndNoUnattendedAgeIdentity(t *te
 		plaintext = strings.Replace(string(plain), "unlock:\n  - \"user:approver-1\"\n", "", 1)
 		return []byte(plaintext)
 	})
-	fields := "^(client_secret|token|ssh_key|value)$"
+	fields := "^(client_secret|token|ssh_key|value|ca_key)$"
 	opts := gatewayOptions{
 		rawYAML:           encryptGatewayFixtureWithKeys(t, []byte(plaintext), []sops.KeyGroup{{masterKey}}, 0, nil, fields),
 		allowedTypes:      []string{"age", hcvault.KeyTypeIdentifier},
