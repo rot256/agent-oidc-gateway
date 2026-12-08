@@ -74,8 +74,8 @@ origin selects a single configured secret.
 GitHub pair results include `repo_full_name` and verified `repo_id` alongside
 the normalized target. Automatic grants appear immediately in `live_grants`
 from `GET /gw/v1/capabilities` without creating a request record; batches
-needing human review return `status: "pending"`, `request_id`, and
-`approval_url`.
+needing human review return `status: "pending"`, an 8-character lowercase
+base32 `request_id` (`[a-z2-7]`), and `approval_url`.
 
 `GET /gw/v1/requests` lists pending and recent terminal requests newest first
 (pass `limit` 1–100 and `cursor` from `next_cursor`).

@@ -3,7 +3,6 @@ package credservice
 import (
 	"context"
 	"crypto/mldsa"
-	"crypto/sha256"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -569,9 +568,8 @@ func TestTerminalSummariesEvictOldest(t *testing.T) {
 	add := func(principal string) *pendingRequest {
 		n++
 		id := fmt.Sprint(n)
-		hash := sha256.Sum256([]byte(id))
-		req := &pendingRequest{id: id, hash: hash, principalID: principal, state: RequestPending}
-		core.pendingByHash[hash] = req
+		req := &pendingRequest{id: id, principalID: principal, state: RequestPending}
+		core.pendingByID[id] = req
 		core.markPendingTerminalLocked(req, RequestDeclined, "request_declined", core.now().UTC())
 		return req
 	}
@@ -581,13 +579,13 @@ func TestTerminalSummariesEvictOldest(t *testing.T) {
 	for range maxTerminalPerIdentity - 1 {
 		add("first")
 	}
-	if core.terminalByID["first"].Len() != maxTerminalPerIdentity || core.pendingByHash[oldest.hash] != nil || core.pendingByHash[next.hash] == nil || core.pendingByHash[sentinel.hash] == nil {
+	if core.terminalByID["first"].Len() != maxTerminalPerIdentity || core.pendingByID[oldest.id] != nil || core.pendingByID[next.id] == nil || core.pendingByID[sentinel.id] == nil {
 		t.Fatal("per-identity cap did not evict only that identity's oldest summary")
 	}
 	for i := core.terminal.Len(); i <= maxTerminalRequests; i++ {
 		add(fmt.Sprintf("distinct-%d", i))
 	}
-	if core.terminal.Len() != maxTerminalRequests || len(core.pendingByHash) != maxTerminalRequests || core.pendingByHash[sentinel.hash] != nil || core.pendingByHash[next.hash] == nil {
+	if core.terminal.Len() != maxTerminalRequests || len(core.pendingByID) != maxTerminalRequests || core.pendingByID[sentinel.id] != nil || core.pendingByID[next.id] == nil {
 		t.Fatal("global cap did not evict the globally oldest summary")
 	}
 }
@@ -869,15 +867,13 @@ func TestTerminalSummariesFairPerClient(t *testing.T) {
 	add := func(client, principal string) *pendingRequest {
 		n++
 		id := fmt.Sprint(n)
-		hash := sha256.Sum256([]byte(id))
 		req := &pendingRequest{
 			id:          id,
-			hash:        hash,
 			principalID: principal,
 			identity:    IdentityView{Client: client},
 			state:       RequestPending,
 		}
-		core.pendingByHash[hash] = req
+		core.pendingByID[id] = req
 		core.markPendingTerminalLocked(req, RequestDeclined, "request_declined", core.now().UTC())
 		return req
 	}
@@ -887,7 +883,7 @@ func TestTerminalSummariesFairPerClient(t *testing.T) {
 	for i := range clientShare + 200 {
 		add(enrolled.Client, fmt.Sprintf("flood-%d", i%256))
 	}
-	if core.pendingByHash[sentinelB.hash] == nil {
+	if core.pendingByID[sentinelB.id] == nil {
 		t.Fatal("one client's terminal request flood evicted another client's summary")
 	}
 	if got := core.terminalByClient[enrolled.Client].Len(); got != clientShare {

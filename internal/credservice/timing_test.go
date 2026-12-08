@@ -2,7 +2,6 @@ package credservice
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"io"
 	"sync"
@@ -109,7 +108,7 @@ func pendingState(t *testing.T, mgr *Manager, requestID string) (RequestState, b
 	c := timingCore(t, mgr)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	pr, ok := c.pendingByHash[sha256.Sum256([]byte(requestID))]
+	pr, ok := c.pendingByID[requestID]
 	if !ok {
 		return "", false
 	}

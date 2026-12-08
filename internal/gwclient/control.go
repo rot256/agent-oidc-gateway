@@ -10,6 +10,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/rot256/agent-oidc-gateway/internal/requestid"
 )
 
 const (
@@ -404,7 +406,7 @@ func (s *GatewaySession) GetRequestStatus(ctx context.Context, requestID string,
 	if err := s.requireInitialized(); err != nil {
 		return RequestView{}, err
 	}
-	if !isSafeSinglePathSegment(requestID) {
+	if !requestid.Valid(requestID) {
 		return RequestView{}, &RemoteAPIError{Status: http.StatusNotFound, Code: "request_not_found"}
 	}
 	if waitSeconds < 0 {

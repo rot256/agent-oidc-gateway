@@ -169,7 +169,7 @@ func TestAgentCapabilitiesAndDocs(t *testing.T) {
 	m := newConcManager(t, concConfig(t))
 	peer, enrollment := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token, "wire")
 	ctx := t.Context()
-	for _, path := range []string{routeCapabilities, routeRequests, routeDocs + "overview", routeRequests + "/" + strings.Repeat("a", 64)} {
+	for _, path := range []string{routeCapabilities, routeRequests, routeDocs + "overview", routeRequests + "/aaaaaaaa"} {
 		p := controlProblem(t, control(m, ctx, nil, http.MethodGet, path, ""), http.StatusUnauthorized)
 		if p.Code != "unauthorized" {
 			t.Fatalf("bootstrap-only %s: %+v", path, p)

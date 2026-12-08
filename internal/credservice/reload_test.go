@@ -2,7 +2,6 @@ package credservice
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
@@ -198,8 +197,8 @@ func TestAWSAgentSourceIPApprovalTermsDigest(t *testing.T) {
 
 	// Same request ID with a different source_ip must produce a different digest.
 	core.mu.RLock()
-	specsA := core.approvalSpecsLocked(core.pendingByHash[sha256.Sum256([]byte(reqA.RequestID))])
-	specsB := core.approvalSpecsLocked(core.pendingByHash[sha256.Sum256([]byte(reqB.RequestID))])
+	specsA := core.approvalSpecsLocked(core.pendingByID[reqA.RequestID])
+	specsB := core.approvalSpecsLocked(core.pendingByID[reqB.RequestID])
 	core.mu.RUnlock()
 	if approvalTerms(reqA.RequestID, specsA) == approvalTerms(reqA.RequestID, specsB) {
 		t.Fatal("approvalTerms digest did not change when source_ip changed")

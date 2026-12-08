@@ -18,6 +18,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
+	"github.com/rot256/agent-oidc-gateway/internal/requestid"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -335,7 +336,7 @@ func reviewPermission(pv credservice.ApprovePairView) (permissionRow, bool) {
 func (h *Handler) routeApprove(w http.ResponseWriter, r *http.Request, sess *uiSession) {
 	path := strings.TrimPrefix(r.URL.Path, "/approve/")
 	id, action, hasAction := strings.Cut(path, "/")
-	if id == "" || (hasAction && action != "continue" && action != "decline") {
+	if !requestid.Valid(id) || (hasAction && action != "continue" && action != "decline") {
 		h.renderError(w, r, sess, http.StatusNotFound, messageNotFound)
 		return
 	}

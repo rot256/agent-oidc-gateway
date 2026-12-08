@@ -1,8 +1,8 @@
 package credservice
 
 import (
-	"encoding/binary"
 	"io"
+	"strconv"
 	"testing"
 	"time"
 
@@ -31,9 +31,7 @@ func BenchmarkIdentityLookupWithPending10K(b *testing.B) {
 	s := c.active[identity.ID()]
 	s.nextPendingExpiry = now.Add(time.Minute)
 	for i := range pendingCount {
-		var hash [32]byte
-		binary.LittleEndian.PutUint64(hash[:], uint64(i))
-		s.pending[hash] = &pendingRequest{state: RequestPending, expiresAt: s.nextPendingExpiry}
+		s.pending[strconv.Itoa(i)] = &pendingRequest{state: RequestPending, expiresAt: s.nextPendingExpiry}
 	}
 	b.ReportAllocs()
 	for b.Loop() {

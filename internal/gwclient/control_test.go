@@ -403,11 +403,54 @@ func TestSafeSinglePathSegmentAndURLConstruction(t *testing.T) {
 	}
 }
 
+func TestGetRequestStatusRejectsOldAndMalformedIDs(t *testing.T) {
+	called := false
+	s := &GatewaySession{
+		HTTPClient: &http.Client{
+			Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				called = true
+				return nil, errors.New("unexpected network call")
+			}),
+		},
+		Endpoint: EndpointConfig{
+			Origin: tlsutil.CanonicalOrigin{Canonical: "https://127.0.0.1:8443"},
+		},
+	}
+	badIDs := []string{
+		"",
+		strings.Repeat("a", 64),
+		"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		"ABCDEFGH",
+		"abc0defg",
+		"abc1defg",
+		"abc8defg",
+		"abc9defg",
+		"abcdefg",
+		"abcdefghi",
+		"../capabilities",
+		"ab23/456",
+	}
+	for _, id := range badIDs {
+		_, err := s.GetRequestStatus(context.Background(), id, 0)
+		var apiErr *RemoteAPIError
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound || apiErr.Code != "request_not_found" {
+			t.Errorf("GetRequestStatus(%q) err = %v, want 404 request_not_found", id, err)
+		}
+		_, err = s.WaitRequestStatus(context.Background(), id, 60)
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound || apiErr.Code != "request_not_found" {
+			t.Errorf("WaitRequestStatus(%q) err = %v, want 404 request_not_found", id, err)
+		}
+	}
+	if called {
+		t.Fatal("invalid request ID triggered an HTTP request")
+	}
+}
+
 func TestForwardCompatibleServerJSONDecoding(t *testing.T) {
 	baseNow := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
 	gw := startTestGateway(t, baseNow)
 
-	reqID := strings.Repeat("c", 64)
+	reqID := "cccccccc"
 	origHandler := gw.server.Handler
 	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -515,21 +558,21 @@ func TestListAllRequestsPaginationCycleAndMaxPages(t *testing.T) {
 
 	items := []RequestView{
 		{
-			RequestID: strings.Repeat("1", 64),
+			RequestID: "aaaaaaaa",
 			Status:    RequestStatePending,
 			CreatedAt: baseNow,
 			ExpiresAt: baseNow.Add(time.Hour),
 			Reason:    strings.Repeat("x", 300),
 		},
 		{
-			RequestID: strings.Repeat("2", 64),
+			RequestID: "bbbbbbbb",
 			Status:    RequestStateApproved,
 			CreatedAt: baseNow,
 			ExpiresAt: baseNow.Add(time.Hour),
 			Reason:    strings.Repeat("y", 300),
 		},
 		{
-			RequestID: strings.Repeat("3", 64),
+			RequestID: "cccccccc",
 			Status:    RequestStateDeclined,
 			CreatedAt: baseNow,
 			ExpiresAt: baseNow.Add(time.Hour),
@@ -641,7 +684,7 @@ func TestWaitRequestStatusRapidPendingBackoff409AndRetryAfter(t *testing.T) {
 	baseNow := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
 	gw := startTestGateway(t, baseNow)
 
-	reqID := strings.Repeat("a", 64)
+	reqID := "aaaaaaaa"
 	var mode atomic.Value
 	mode.Store("sequence")
 	var pollCalls atomic.Int32
@@ -683,7 +726,7 @@ func TestWaitRequestStatusRapidPendingBackoff409AndRetryAfter(t *testing.T) {
 						CreatedAt:  baseNow,
 						ExpiresAt:  baseNow.Add(10 * time.Minute),
 						TerminalAt: &term,
-						Pairs:      []RequestPairResult{{Permission: "sign:commit", Lifetime: "default", Outcome: "new", GrantID: "gr_" + reqID}},
+						Pairs:      []RequestPairResult{{Permission: "sign:commit", Lifetime: "default", Outcome: "new", GrantID: "gr_" + strings.Repeat("a", 64)}},
 					})
 				}
 			case "rapid_spin":
@@ -788,7 +831,7 @@ func TestWaitRequestStatusRapidPendingBackoff409AndRetryAfter(t *testing.T) {
 	}
 
 	// 5. Context cancellation interrupts an active long-poll immediately.
-	blockID := strings.Repeat("b", 64)
+	blockID := "bbbbbbbb"
 	entered := make(chan struct{})
 	prevHandler := gw.server.Handler
 	gw.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

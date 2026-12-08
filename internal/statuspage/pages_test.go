@@ -661,3 +661,38 @@ func TestReviewNonAgentWriteDangerousPill(t *testing.T) {
 		)
 	})
 }
+
+func TestApproveRoutesRejectOldAndMalformedIDs(t *testing.T) {
+	svc := &reviewRenderService{view: credservice.ApprovePageView{
+		RequestID: "deadbeef", State: credservice.RequestPending,
+		Identity: testReviewIdentity(), Terms: "abcd",
+		Pairs: []grants.Pair{{Permission: "sign:commit"}},
+		PairViews: []credservice.ApprovePairView{{
+			Pair: grants.Pair{Permission: "sign:commit"}, AccessDuration: time.Hour, Lifetime: "1h",
+		}},
+	}}
+	request := renderTestUI(t, svc, nil)
+	badIDs := []string{
+		strings.Repeat("a", 64),
+		"ABCDEFGH",
+		"abc0defg",
+		"abc1defg",
+		"abc8defg",
+		"abc9defg",
+		"abcdefg",
+		"abcdefghi",
+		"not-base32!",
+	}
+	for _, id := range badIDs {
+		for _, path := range []string{"/approve/" + id, "/approve/" + id + "/continue", "/approve/" + id + "/decline"} {
+			method := http.MethodGet
+			if strings.HasSuffix(path, "/continue") || strings.HasSuffix(path, "/decline") {
+				method = http.MethodPost
+			}
+			w := request(method, path, nil)
+			if w.Code != http.StatusNotFound {
+				t.Errorf("%s %s = %d, want 404", method, path, w.Code)
+			}
+		}
+	}
+}

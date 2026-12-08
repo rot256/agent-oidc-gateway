@@ -87,8 +87,8 @@ func (c *memoryCore) reviewTermsLocked(pr *pendingRequest, specs []pairWithSpec,
 	return hex.EncodeToString(digest.Sum(nil))
 }
 
-func (c *memoryCore) findRequestLocked(hash [32]byte, now time.Time) *pendingRequest {
-	pr := c.pendingByHash[hash]
+func (c *memoryCore) findRequestLocked(id string, now time.Time) *pendingRequest {
+	pr := c.pendingByID[id]
 	if pr == nil {
 		return nil
 	}
@@ -121,7 +121,6 @@ func (c *memoryCore) ApprovePageView(_ context.Context, requestID string) (*Appr
 }
 
 func (c *memoryCore) approvePageView(requestID string, allowed func([]pairWithSpec) bool) (*ApprovePageView, error) {
-	reqHash := sha256.Sum256([]byte(requestID))
 	c.mu.Lock()
 	defer c.unlock()
 	if c.closed {
@@ -129,7 +128,7 @@ func (c *memoryCore) approvePageView(requestID string, allowed func([]pairWithSp
 	}
 	now := c.now().UTC()
 
-	pr := c.findRequestLocked(reqHash, now)
+	pr := c.findRequestLocked(requestID, now)
 	if pr == nil {
 		return nil, ErrRequestNotFound
 	}
@@ -230,7 +229,6 @@ func (c *memoryCore) resolveActor(ctx context.Context, actorUsername string, fal
 // UI user after verifying they are permitted to approve every pair in the
 // request (§5.2, §5.6). Grants are held in gateway memory with no provider token.
 func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsername string, actorGroups []string) (*ApproveRequestResult, error) {
-	reqHash := sha256.Sum256([]byte(requestID))
 	c.mu.Lock()
 	defer c.unlock()
 	if c.isClosedLocked() {
@@ -239,7 +237,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 	now := c.now().UTC()
 	actorIssuer, actorSub, effectiveUsername, effectiveGroups := c.resolveActor(ctx, actorUsername, actorGroups)
 
-	pr := c.findRequestLocked(reqHash, now)
+	pr := c.findRequestLocked(requestID, now)
 	if pr == nil {
 		return nil, ErrRequestNotFound
 	}
@@ -257,7 +255,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		return nil, ErrInvalidSession
 	}
 	if !c.canApproveAllPairs(effectiveUsername, effectiveGroups, pr.pairSpecs) {
-		c.queueWarnLocked("approval_denied", "session", pr.sessionID, "request", requestID, "actor", effectiveUsername)
+		c.queueWarnLocked("approval_denied", "session", pr.sessionID, "request", pr.id, "actor", effectiveUsername)
 		return &ApproveRequestResult{
 			RequestID: pr.id,
 			Status:    pr.state,
@@ -434,7 +432,6 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 // DeclineRequest ends a pending request immediately and requires the actor to be
 // authorized for every pair in the request (§5.2 step 4, §6a).
 func (c *memoryCore) DeclineRequest(ctx context.Context, requestID, actorUsername string, actorGroups []string) error {
-	reqHash := sha256.Sum256([]byte(requestID))
 	c.mu.Lock()
 	defer c.unlock()
 	if c.isClosedLocked() {
@@ -443,7 +440,7 @@ func (c *memoryCore) DeclineRequest(ctx context.Context, requestID, actorUsernam
 	now := c.now().UTC()
 	_, _, actorUsername, effectiveGroups := c.resolveActor(ctx, actorUsername, actorGroups)
 
-	pr := c.findRequestLocked(reqHash, now)
+	pr := c.findRequestLocked(requestID, now)
 	if pr == nil {
 		return ErrRequestNotFound
 	}
@@ -451,7 +448,7 @@ func (c *memoryCore) DeclineRequest(ctx context.Context, requestID, actorUsernam
 		return ErrRequestNotPending
 	}
 	if !c.canApproveAllPairs(actorUsername, effectiveGroups, pr.pairSpecs) {
-		c.queueWarnLocked("approval_decline_denied", "request", requestID, "actor", actorUsername)
+		c.queueWarnLocked("approval_decline_denied", "request", pr.id, "actor", actorUsername)
 		return ErrNotAuthorized
 	}
 	c.markPendingTerminalLocked(pr, RequestDeclined, "request_declined", now)

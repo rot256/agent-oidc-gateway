@@ -470,8 +470,13 @@ func TestAgentInvalidDefaultsSelectorsAndCursor(t *testing.T) {
 			t.Fatalf("default error: %+v", p)
 		}
 	}
-	cursor := base64.RawURLEncoding.EncodeToString([]byte("0001-01-01T00:00:00Z/" + strings.Repeat("a", 64)))
-	controlProblem(t, control(m, ctx, peer, http.MethodGet, routeRequests+"?cursor="+cursor, ""), http.StatusBadRequest)
+	for _, rawCursor := range []string{
+		"0001-01-01T00:00:00Z/aaaaaaaa",
+		"2026-12-08T12:00:00Z/" + strings.Repeat("a", 64),
+	} {
+		cursor := base64.RawURLEncoding.EncodeToString([]byte(rawCursor))
+		controlProblem(t, control(m, ctx, peer, http.MethodGet, routeRequests+"?cursor="+cursor, ""), http.StatusBadRequest)
+	}
 	p := controlProblem(t, control(m, ctx, peer, http.MethodPost, routeRequests, `{"pairs":[{"permission":"ssh:box1:agent:sftp"}]}`), http.StatusBadRequest)
 	if len(p.Pairs) != 1 || strings.Contains(p.Pairs[0].Usage, "sftp") {
 		t.Fatalf("SSH usage: %+v", p)

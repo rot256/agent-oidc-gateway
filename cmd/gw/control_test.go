@@ -42,6 +42,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
+	"github.com/rot256/agent-oidc-gateway/internal/requestid"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -1043,7 +1044,7 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 	var committedPendingID string
 	for _, line := range strings.Split(listAfterBroken, "\n") {
 		fields := strings.Fields(strings.TrimSpace(line))
-		if len(fields) >= 2 && len(fields[0]) == 64 && fields[1] == "pending" {
+		if len(fields) >= 2 && requestid.Valid(fields[0]) && fields[1] == "pending" {
 			committedPendingID = fields[0]
 			break
 		}
@@ -1723,6 +1724,9 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 		t.Fatalf("expected exit 10 (pending) and empty stderr, got code=%d err=%q out=%q", code, errOut, out)
 	}
 	reqID := extractField(t, out, "request_id: ")
+	if !requestid.Valid(reqID) {
+		t.Fatalf("unexpected non-base32 reqID=%q", reqID)
+	}
 	approvalURL := extractField(t, out, "approval_url: ")
 	if approvalURL != "https://approve.example.internal/approve/"+reqID {
 		t.Fatalf("unexpected approval_url=%q for reqID=%q", approvalURL, reqID)

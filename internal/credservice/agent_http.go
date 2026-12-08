@@ -19,6 +19,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/docs"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
+	"github.com/rot256/agent-oidc-gateway/internal/requestid"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 )
 
@@ -287,7 +288,7 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 		return jsonResponse(w, http.StatusOK, res)
 	case routeRequests + "/{id}":
 		id := strings.TrimPrefix(r.URL.Path, routeRequests+"/")
-		if !validHandle(id) {
+		if !requestid.Valid(id) {
 			return writeOperationError(w, ErrRequestNotFound)
 		}
 		var wait time.Duration

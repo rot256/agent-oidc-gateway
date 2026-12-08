@@ -3,7 +3,6 @@ package credservice
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
+	"github.com/rot256/agent-oidc-gateway/internal/requestid"
 )
 
 const maxRequestPage = 100
@@ -76,7 +76,6 @@ func validHandle(s string) bool {
 }
 
 func (c *memoryCore) requestStatus(ctx context.Context, identity Identity, id string, wait time.Duration) (requestView, error) {
-	hash := sha256.Sum256([]byte(id))
 	owner := identity.ID()
 	c.mu.Lock()
 	defer c.unlock()
@@ -84,11 +83,11 @@ func (c *memoryCore) requestStatus(ctx context.Context, identity Identity, id st
 	if err := c.checkIdentityLocked(identity, now); err != nil {
 		return requestView{}, err
 	}
-	pr := c.pendingByHash[hash]
+	pr := c.pendingByID[id]
 	if pr == nil || pr.principalID != owner {
 		return requestView{}, ErrRequestNotFound
 	}
-	pr = c.findRequestLocked(hash, now)
+	pr = c.findRequestLocked(id, now)
 	if pr == nil {
 		return requestView{}, ErrRequestNotFound
 	}
@@ -116,6 +115,7 @@ func (c *memoryCore) requestStatus(ctx context.Context, identity Identity, id st
 	wait = min(wait, p.NotAfter().Sub(now), c.identityDeadlineLocked(p, now).Sub(now), pr.expiresAt.Sub(now))
 	timer := time.NewTimer(max(0, wait))
 	defer timer.Stop()
+	orig := pr
 	changed, done := c.admissionsChanged, pr.done
 	var slotEnded <-chan struct{}
 	if s := c.active[owner]; s != nil {
@@ -137,7 +137,7 @@ func (c *memoryCore) requestStatus(ctx context.Context, identity Identity, id st
 	if err := c.checkIdentityLocked(identity, now); err != nil {
 		return requestView{}, err
 	}
-	if pr = c.findRequestLocked(hash, now); pr == nil {
+	if pr = c.findRequestLocked(id, now); pr == nil || pr != orig {
 		return requestView{}, ErrRequestNotFound
 	}
 	if s := c.active[owner]; s != nil && pr.state == RequestPending {
@@ -156,7 +156,7 @@ func decodeCursor(cursor string) (time.Time, string, error) {
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(cursor)
 	date, id, ok := strings.Cut(string(raw), "/")
-	if err != nil || !ok || !validHandle(id) {
+	if err != nil || !ok || !requestid.Valid(id) {
 		return time.Time{}, "", errCursor
 	}
 	created, err := time.Parse(time.RFC3339Nano, date)

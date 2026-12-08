@@ -338,7 +338,7 @@ func TestUILoginApproveSessionsLogRevokeAndLogout(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET / = %d, want 200", resp.StatusCode)
 	}
-	if strings.Contains(sessHTML, res.RequestID[:8]) || strings.Contains(sessHTML, "Pending") {
+	if strings.Contains(sessHTML, res.RequestID) || strings.Contains(sessHTML, "Pending") {
 		t.Errorf("sessions page must never list pending requests")
 	}
 
@@ -602,14 +602,24 @@ func TestSanitizeNextPath_RejectsOpenRedirects(t *testing.T) {
 		{"/log", false, "/log"},
 		{"/unlock", false, "/"},
 		{"/unlock", true, "/unlock"},
-		{"/approve/deadbeef0123", false, "/approve/deadbeef0123"},
+		{"/approve/ab234567", false, "/approve/ab234567"},
+		{"/approve/deadbeef", false, "/approve/deadbeef"},
+		{"/approve/" + strings.Repeat("a", 64), true, "/"},
+		{"/approve/deadbeef0123", false, "/"},
+		{"/approve/ABCDEFGH", true, "/"},
+		{"/approve/abc0defg", true, "/"},
+		{"/approve/abc1defg", true, "/"},
+		{"/approve/abc8defg", true, "/"},
+		{"/approve/abc9defg", true, "/"},
+		{"/approve/abcdefg", true, "/"},
+		{"/approve/abcdefghi", true, "/"},
 		{"//evil.example", true, "/"},
 		{`/\evil.example`, true, "/"},
 		{"/\t/evil.example", true, "/"},
-		{"/approve/abc?next=https://evil.example", true, "/"},
-		{"/approve/abc#frag", true, "/"},
+		{"/approve/ab234567?next=https://evil.example", true, "/"},
+		{"/approve/ab234567#frag", true, "/"},
 		{"/approve/not-hex!", true, "/"},
-		{"/approve/abc/continue", true, "/"},
+		{"/approve/ab234567/continue", true, "/"},
 		{"https://evil.example/log", true, "/"},
 		{"/login", true, "/"},
 		{"/logout", true, "/"},
@@ -1024,7 +1034,7 @@ func TestUnlockEmptyPassphrase_InvalidCallbackNoSnapshot_LogHidesPending(t *test
 	if respLog.StatusCode != http.StatusOK {
 		t.Fatalf("GET /log = %d, want 200", respLog.StatusCode)
 	}
-	for _, forbidden := range []string{"request_created", pendReq.RequestID, pendReq.RequestID[:12], "acme/secret-pending-repo"} {
+	for _, forbidden := range []string{"request_created", pendReq.RequestID, "acme/secret-pending-repo"} {
 		if strings.Contains(logHTML, forbidden) {
 			t.Errorf("browser /log leaked pending request detail %q:\n%s", forbidden, logHTML)
 		}
@@ -1435,7 +1445,15 @@ func TestLoginCSRFFaviconAndReuseHardening(t *testing.T) {
 
 	// 1. Unknown unauthenticated GET paths (such as browser /favicon.ico fetches)
 	// return 404 without redirecting to /login or mutating login cookies.
-	for _, p := range []string{"/robots.txt", "/static/missing.css", "/approve/not-hex"} {
+	for _, p := range []string{
+		"/robots.txt",
+		"/static/missing.css",
+		"/approve/not-hex",
+		"/approve/" + strings.Repeat("a", 64),
+		"/approve/ABCDEFGH",
+		"/approve/abc0defg",
+		"/approve/abcdefg",
+	} {
 		resp, err := client.Get(ts.URL + p)
 		if err != nil {
 			t.Fatalf("GET %s: %v", p, err)

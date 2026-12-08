@@ -30,6 +30,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
+	"github.com/rot256/agent-oidc-gateway/internal/requestid"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -612,7 +613,7 @@ func sanitizeNextPath(raw string, allowUnlock bool) string {
 		}
 		return "/"
 	}
-	if rest, ok := strings.CutPrefix(raw, "/approve/"); ok && isHexID(rest) {
+	if rest, ok := strings.CutPrefix(raw, "/approve/"); ok && requestid.Valid(rest) {
 		return "/approve/" + rest
 	}
 	return "/"
@@ -623,23 +624,10 @@ func isUIGETRoute(path string) bool {
 	case "/", "/log", "/unlock":
 		return true
 	}
-	if rest, ok := strings.CutPrefix(path, "/approve/"); ok && isHexID(rest) {
+	if rest, ok := strings.CutPrefix(path, "/approve/"); ok && requestid.Valid(rest) {
 		return true
 	}
 	return false
-}
-
-func isHexID(s string) bool {
-	if len(s) == 0 || len(s) > 128 {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
-			return false
-		}
-	}
-	return true
 }
 
 // errSessionGone means the UI session was removed (logout, or a sweep of the

@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
+	"github.com/rot256/agent-oidc-gateway/internal/requestid"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/statusform"
 )
 
@@ -148,6 +149,9 @@ func SignIn(t testing.TB, client *http.Client, baseURL string, auth *Auth, user 
 // Approve loads GET /approve/<requestID> and submits POST /approve/<requestID>/continue.
 func Approve(t testing.TB, client *http.Client, baseURL string, sessCookie *http.Cookie, requestID string) {
 	t.Helper()
+	if !requestid.Valid(requestID) {
+		t.Fatalf("statusui.Approve: invalid request ID %q", requestID)
+	}
 	reqGet, err := http.NewRequest(http.MethodGet, baseURL+"/approve/"+requestID, nil)
 	if err != nil {
 		t.Fatal(err)

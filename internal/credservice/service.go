@@ -149,7 +149,8 @@ type memoryCore struct {
 	identityResets        map[string]identityReset
 	issuer                enroll.Issuer
 
-	pendingByHash     map[[32]byte]*pendingRequest
+	pendingByID       map[string]*pendingRequest
+	newRequestID      func() (string, error)
 	operations        map[string]*requestFence
 	submissions       map[string]int
 	polls             map[string]int
@@ -193,7 +194,7 @@ type sessionState struct {
 	awsUnion   *awsUnionVend
 
 	grantIndex        map[string][]*grantState // O(1) lookup by pairIndexKey
-	pending           map[[32]byte]*pendingRequest
+	pending           map[string]*pendingRequest
 	nextPendingExpiry time.Time
 }
 
@@ -271,7 +272,6 @@ type grantState struct {
 
 type pendingRequest struct {
 	identity      IdentityView
-	hash          [32]byte
 	principalID   string
 	terminalEntry *list.Element
 	identityEntry *list.Element
@@ -359,7 +359,7 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, audit *auditEmitter
 		terminalByID:          make(map[string]*list.List),
 		terminalByClient:      make(map[string]*list.List),
 		identityResets:        make(map[string]identityReset),
-		pendingByHash:         make(map[[32]byte]*pendingRequest),
+		pendingByID:           make(map[string]*pendingRequest),
 		operations:            make(map[string]*requestFence),
 		submissions:           make(map[string]int),
 		polls:                 make(map[string]int),
@@ -866,7 +866,7 @@ func (c *memoryCore) stop() {
 	c.closed = true
 	c.cancelBase()
 	c.retireAllLocked("gateway_shutdown", c.now().UTC())
-	clear(c.pendingByHash)
+	clear(c.pendingByID)
 	c.terminal.Init()
 	clear(c.terminalByID)
 	clear(c.terminalByClient)
@@ -1081,7 +1081,7 @@ func (c *memoryCore) markPendingTerminalLocked(pr *pendingRequest, state Request
 			close(pr.done)
 		}
 		if s := c.sessionsByID[pr.sessionID]; s != nil {
-			delete(s.pending, pr.hash)
+			delete(s.pending, pr.id)
 			if len(s.pending) == 0 {
 				s.nextPendingExpiry = time.Time{}
 			}

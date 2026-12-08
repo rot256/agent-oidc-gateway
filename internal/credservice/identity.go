@@ -320,7 +320,7 @@ func (c *memoryCore) startSlotLocked(i Identity, now time.Time, purpose slotPurp
 		minLeafStart: minLeafStart, maxLeafExpiry: maxLeafExpiry,
 		deadline: earliestDeadline(maxLeafExpiry, c.identityDeadlineLocked(p, now)),
 		ctx:      ctx, cancel: cancel, grants: make(map[string]*grantState),
-		pending: make(map[[32]byte]*pendingRequest),
+		pending: make(map[string]*pendingRequest),
 	}
 	s.lastUsedAt.record(now)
 	c.active[p.ID()] = s
@@ -495,7 +495,7 @@ func (c *memoryCore) removeTerminalLocked(pr *pendingRequest) {
 		}
 	}
 	c.terminal.Remove(pr.terminalEntry)
-	delete(c.pendingByHash, pr.hash)
+	delete(c.pendingByID, pr.id)
 }
 
 func (c *memoryCore) Authorize(ctx context.Context, identity Identity, pair grants.Pair) (*AuthorizationResult, error) {

@@ -38,7 +38,7 @@ func (s *approvalTargetService) ReviewRequest(context.Context, string, string, [
 	view := &credservice.ApprovePageView{
 		Identity:  testReviewIdentity(),
 		Terms:     "ab12",
-		RequestID: "req",
+		RequestID: "ab234567",
 		State:     credservice.RequestPending,
 		Pairs:     pairs,
 	}
@@ -128,7 +128,7 @@ func TestApprovePageRejectsInvisibleTarget(t *testing.T) {
 				strings.Contains(got.Body.String(), "approval_terms") || strings.Contains(got.Body.String(), "/decline") {
 				t.Fatalf("approval page did not fail closed: %d %s", got.Code, got.Body)
 			}
-			post := httptest.NewRequest(http.MethodPost, "https://ui.example.internal/approve/req/continue",
+			post := httptest.NewRequest(http.MethodPost, "https://ui.example.internal/approve/ab234567/continue",
 				strings.NewReader(url.Values{"csrf_token": {csrf}}.Encode()))
 			post.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			post.Header.Set("Origin", "https://ui.example.internal")
@@ -153,7 +153,7 @@ func newApprovalTargetHandler(t *testing.T, svc *approvalTargetService) (*Handle
 }
 
 func getApprovalTargetPage(h *Handler, cookie *http.Cookie) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(http.MethodGet, "https://ui.example.internal/approve/req", nil)
+	r := httptest.NewRequest(http.MethodGet, "https://ui.example.internal/approve/ab234567", nil)
 	r.AddCookie(cookie)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
@@ -222,7 +222,7 @@ func (s *awsIPLockApprovalService) ReviewRequest(context.Context, string, string
 	return &credservice.ApprovePageView{
 		Identity:  testReviewIdentity(),
 		Terms:     terms,
-		RequestID: "req",
+		RequestID: "ab234567",
 		State:     credservice.RequestPending,
 		Pairs:     []grants.Pair{pair},
 		PairViews: []credservice.ApprovePairView{{

@@ -3,7 +3,6 @@ package credservice
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"math"
 	"slices"
@@ -21,6 +20,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/requestid"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -29,6 +29,7 @@ const (
 	maxLiveGrantsPerIdentity  = 512
 	maxPendingPerIdentity     = 64
 	maxSubmissionsPerIdentity = 4
+	maxRequestIDAttempts      = 64
 )
 
 var (
@@ -42,6 +43,7 @@ var (
 	errInvalidReason             = errors.New("invalid request reason")
 	errActiveLimit               = errors.New("client active identity limit reached")
 	errOperationFenced           = errors.New("access changed during the request")
+	errRequestIDCollision        = errors.New("request ID collision retry limit exceeded")
 )
 
 var awsPermission = grantval.PermissionCapability{
@@ -600,7 +602,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	var reqID string
 	if len(manual) != 0 {
 		var err error
-		reqID, err = generateRandomID("")
+		reqID, err = c.allocateRequestIDLocked()
 		if err != nil {
 			return nil, err
 		}
@@ -677,8 +679,10 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 
 	principal := req.Identity.principal()
 	pr := &pendingRequest{
-		identity: enrollmentView(principal, principal.NotAfter(), c.identityDeadlineLocked(principal, now)),
-		id:       reqID, hash: sha256.Sum256([]byte(reqID)), principalID: id, sessionID: s.id,
+		identity:     enrollmentView(principal, principal.NotAfter(), c.identityDeadlineLocked(principal, now)),
+		id:           reqID,
+		principalID:  id,
+		sessionID:    s.id,
 		repoBindings: bindingsForPairs(bindings, approvalPairs), pairs: approvalPairs,
 		lifetime: specs[manual[0]].spec.lifetimeLabel, state: RequestPending, agentReason: req.Reason,
 		createdAt: now, expiresAt: now.Add(requestExpiryDuration), done: make(chan struct{}),
@@ -694,7 +698,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		}
 	}
 	c.scheduleRequestExpiryLocked(s, pr, now)
-	s.pending[pr.hash], c.pendingByHash[pr.hash] = pr, pr
+	s.pending[reqID], c.pendingByID[reqID] = pr, pr
 	s.nextPendingExpiry = earliestDeadline(s.nextPendingExpiry, pr.expiresAt)
 
 	c.queueInfoLocked("request_created", "session", s.id, "request", reqID)
@@ -721,6 +725,23 @@ func (c *memoryCore) scheduleRequestExpiryLocked(s *sessionState, pr *pendingReq
 			c.pruneSessionLocked(s, now)
 		}
 	})
+}
+
+func (c *memoryCore) allocateRequestIDLocked() (string, error) {
+	gen := c.newRequestID
+	if gen == nil {
+		gen = requestid.Generate
+	}
+	for range maxRequestIDAttempts {
+		id, err := gen()
+		if err != nil {
+			return "", err
+		}
+		if _, exists := c.pendingByID[id]; !exists {
+			return id, nil
+		}
+	}
+	return "", errRequestIDCollision
 }
 
 func (c *memoryCore) approvalURLLocked(id string) string {

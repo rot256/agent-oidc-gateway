@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/pem"
 	"errors"
 	"io"
@@ -595,7 +594,7 @@ func TestConcurrencyApproveVersusExpiry(t *testing.T) {
 			core := mgr.core
 			core.mu.Lock()
 			defer core.mu.Unlock()
-			pr := core.pendingByHash[sha256.Sum256([]byte(req.RequestID))]
+			pr := core.pendingByID[req.RequestID]
 			core.expirePendingIfDueLocked(pr, pr.expiresAt)
 		})
 		close(start)
