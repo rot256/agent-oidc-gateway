@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -822,5 +823,16 @@ func checkEnrollment(t *testing.T, gw *runningGateway, caPEM []byte, want int) {
 	defer response.Body.Close()
 	if response.StatusCode != want || response.Header.Get("Cache-Control") != "no-store" {
 		t.Fatalf("enrollment check status=%d, cache policy=%q", response.StatusCode, response.Header.Get("Cache-Control"))
+	}
+}
+
+func TestStartGatewayDisablesCoreDumps(t *testing.T) {
+	orig := disableCoreDumps
+	t.Cleanup(func() { disableCoreDumps = orig })
+
+	wantErr := errors.New("prctl denied")
+	disableCoreDumps = func() error { return wantErr }
+	if _, err := startGateway(gatewayOptions{}); !errors.Is(err, wantErr) {
+		t.Fatalf("startGateway error = %v, want %v", err, wantErr)
 	}
 }

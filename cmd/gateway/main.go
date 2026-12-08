@@ -27,12 +27,15 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/gitgw"
 	"github.com/rot256/agent-oidc-gateway/internal/idp"
+	"github.com/rot256/agent-oidc-gateway/internal/procutil"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/statuspage"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
 const defaultDataDir = "/var/lib/gateway"
+
+var disableCoreDumps = procutil.DisableCoreDumps
 
 type stringSliceFlag []string
 
@@ -197,6 +200,10 @@ func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "init-ca", "init-namespace", "verify-namespace", "recover-namespace":
+			if err := disableCoreDumps(); err != nil {
+				fmt.Fprintf(os.Stderr, "gateway: %v\n", err)
+				os.Exit(1)
+			}
 			os.Exit(runIdentitySubcommand(os.Args[1], os.Args[2:], os.Stdout, os.Stderr))
 		}
 	}
@@ -234,13 +241,17 @@ func main() {
 		os.Exit(1)
 	}
 
+	if err := disableCoreDumps(); err != nil {
+		fmt.Fprintf(os.Stderr, "gateway: %v\n", err)
+		os.Exit(1)
+	}
+
 	rawYAML, err := os.ReadFile(*configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gateway: read config %q: %v\n", *configPath, err)
 		os.Exit(1)
 	}
 
-	// TODO: set PR_SET_DUMPABLE=0 on Linux.
 	log := auditlog.New(os.Stderr, 200)
 
 	gw, err := startGateway(gatewayOptions{
@@ -306,6 +317,9 @@ func main() {
 }
 
 func startGateway(opts gatewayOptions) (*runningGateway, error) {
+	if err := disableCoreDumps(); err != nil {
+		return nil, err
+	}
 	log := opts.log
 	if log == nil {
 		log = auditlog.New(os.Stderr, 200)

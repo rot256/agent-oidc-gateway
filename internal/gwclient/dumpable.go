@@ -3,12 +3,10 @@ package gwclient
 import (
 	"fmt"
 
-	"golang.org/x/sys/unix"
+	"github.com/rot256/agent-oidc-gateway/internal/procutil"
 )
 
-var setDumpable = func() error {
-	return unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0)
-}
+var setDumpable = procutil.DisableCoreDumps
 
 // DisableCoreDumps marks the current process non-dumpable on Linux so core
 // dumps cannot persist plaintext secrets to disk. execve resets dumpable for
@@ -22,9 +20,5 @@ func DisableCoreDumps() error {
 
 // CoreDumpsDisabled reports whether the current process has PR_GET_DUMPABLE == 0.
 func CoreDumpsDisabled() (bool, error) {
-	v, err := unix.PrctlRetInt(unix.PR_GET_DUMPABLE, 0, 0, 0, 0)
-	if err != nil {
-		return false, err
-	}
-	return v == 0, nil
+	return procutil.CoreDumpsDisabled()
 }
