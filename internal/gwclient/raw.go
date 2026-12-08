@@ -145,11 +145,11 @@ func (in *rawRedeemRequest) encode() error {
 func (s *GatewaySession) redeemRawForRun(ctx context.Context, in rawRedeemRequest, refs []rawReference) ([]*string, error) {
 	// Use a fresh pinned HTTP/1.1 client. The POST has no replay body and
 	// the pinned client rejects redirects.
-	client, err := tlsutil.NewPinnedGatewayHTTPClient(
-		s.Endpoint.Origin, s.Endpoint.ServerPins, s.Endpoint.ProxyDialer,
+	client, err := newSessionMTLSClient(
+		s.Endpoint,
+		&s.generation().ClientTLSCert,
+		s.nowFn,
 		tlsutil.PinnedHTTPClientOptions{
-			ClientCert:     &s.generation().ClientTLSCert,
-			Now:            s.nowFn,
 			RequestTimeout: defaultControlTimeout,
 		},
 	)
@@ -172,6 +172,9 @@ func (s *GatewaySession) redeemRawForRun(ctx context.Context, in rawRedeemReques
 	}
 	resp, err := doGatewayRequest(client, req)
 	if err != nil {
+		if errors.Is(err, ErrGatewayLocked) {
+			return nil, err
+		}
 		return nil, replyErr
 	}
 	defer resp.Body.Close()
@@ -181,7 +184,7 @@ func (s *GatewaySession) redeemRawForRun(ctx context.Context, in rawRedeemReques
 		return nil, replyErr
 	}
 	if resp.StatusCode != http.StatusOK {
-		remote := parseRemoteAPIError(resp, body)
+		remote := confirmLockedAPIError(ctx, client, parseRemoteAPIError(resp, body))
 		switch {
 		case remote.Status == http.StatusForbidden && remote.Code == "grant_missing":
 			if len(remote.Pairs) == 1 {

@@ -61,6 +61,20 @@ var ErrCertificateExpired = errors.New("client certificate expired")
 // NotBefore is in the future.
 var ErrCertificateNotYetValid = errors.New("client certificate is not valid")
 
+// GatewayState reports whether the gateway is locked or unlocked.
+type GatewayState string
+
+const (
+	// GatewayStateLocked indicates the gateway is waiting for an operator unlock.
+	GatewayStateLocked GatewayState = "locked"
+	// GatewayStateUnlocked indicates the gateway is unlocked and serving requests.
+	GatewayStateUnlocked GatewayState = "unlocked"
+)
+
+// ErrGatewayLocked is matched by errors.Is when a failed gateway request is
+// confirmed locked via GET /gw/v1/state.
+var ErrGatewayLocked = errors.New("the gateway is locked; an operator must unlock it before agents can use it")
+
 // RemoteAPIError represents a structured JSON error returned by the gateway
 // over a verified pinned HTTPS connection.
 type RemoteAPIError struct {
@@ -72,6 +86,7 @@ type RemoteAPIError struct {
 	Need                 []GrantNeed
 	awsCandidates        []AWSSelection
 	awsOmittedCandidates int
+	confirmedLocked      bool
 }
 
 // Error formats a fixed local safe diagnostic mapped from Status and Code
@@ -79,6 +94,9 @@ type RemoteAPIError struct {
 func (e *RemoteAPIError) Error() string {
 	if e == nil {
 		return ""
+	}
+	if e.confirmedLocked {
+		return ErrGatewayLocked.Error()
 	}
 	if e.Status == http.StatusUpgradeRequired {
 		if e.minGWVersion != "" {
@@ -90,6 +108,15 @@ func (e *RemoteAPIError) Error() string {
 		return fmt.Sprintf("gateway error (%d %s): %s", e.Status, e.Code, desc)
 	}
 	return fmt.Sprintf("gateway error (HTTP %d)", e.Status)
+}
+
+// Unwrap exposes ErrGatewayLocked when a failure was confirmed locked via
+// /gw/v1/state.
+func (e *RemoteAPIError) Unwrap() error {
+	if e != nil && e.confirmedLocked {
+		return ErrGatewayLocked
+	}
+	return nil
 }
 
 func safeRemoteErrorDescription(status int, code string) (string, bool) {
@@ -338,13 +365,11 @@ func (s *GatewaySession) longPollHTTPClient(waitDur time.Duration) (*http.Client
 		return c, nil
 	}
 	certCopy := gen.ClientTLSCert
-	c, err := tlsutil.NewPinnedGatewayHTTPClient(
-		s.Endpoint.Origin,
-		s.Endpoint.ServerPins,
-		s.Endpoint.ProxyDialer,
+	c, err := newSessionMTLSClient(
+		s.Endpoint,
+		&certCopy,
+		s.nowFn,
 		tlsutil.PinnedHTTPClientOptions{
-			ClientCert:            &certCopy,
-			Now:                   s.nowFn,
 			ResponseHeaderTimeout: waitDur + 15*time.Second,
 			RequestTimeout:        waitDur + 20*time.Second,
 		},
@@ -855,6 +880,106 @@ func runIssuerRotationBootstrapCheck(
 	return checkResp.IssuerSPKI, nil
 }
 
+// ProbeGatewayState queries GET /gw/v1/state over a server-only pinned HTTPS
+// connection (without a client certificate) using endpoint settings loaded from
+// the environment. It does not require an enrolled workspace or mTLS session.
+func ProbeGatewayState(ctx context.Context, getenv GetenvFunc, nowFn func() time.Time) (GatewayState, error) {
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	endpoint, err := LoadEndpointConfig(getenv)
+	if err != nil {
+		return "", err
+	}
+	return probeGatewayState(ctx, endpoint, nowFn)
+}
+
+func probeGatewayState(ctx context.Context, endpoint EndpointConfig, nowFn func() time.Time) (GatewayState, error) {
+	client, err := tlsutil.NewPinnedGatewayHTTPClient(
+		endpoint.Origin,
+		endpoint.ServerPins,
+		endpoint.ProxyDialer,
+		tlsutil.PinnedHTTPClientOptions{
+			Now:            nowFn,
+			RequestTimeout: defaultControlTimeout,
+		},
+	)
+	if err != nil {
+		return "", fmt.Errorf("create pinned gateway state client: %w", err)
+	}
+	defer client.CloseIdleConnections()
+
+	var resp struct {
+		State GatewayState `json:"state"`
+	}
+	if err := doJSONRequest(ctx, client, http.MethodGet, endpoint.Origin.Canonical+RouteState, "", nil, maxControlResponseBytes, &resp); err != nil {
+		return "", err
+	}
+	switch resp.State {
+	case GatewayStateLocked, GatewayStateUnlocked:
+		return resp.State, nil
+	default:
+		return "", errors.New("malformed gateway state response")
+	}
+}
+
+type lockedStateRoundTripper struct {
+	base     http.RoundTripper
+	endpoint EndpointConfig
+	nowFn    func() time.Time
+}
+
+func (rt *lockedStateRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := rt.base.RoundTrip(req)
+	if err == nil {
+		return resp, nil
+	}
+	if req.Context().Err() == nil && (isClientCertAlert(err) || isRetryableReset(err)) {
+		if state, probeErr := probeGatewayState(req.Context(), rt.endpoint, rt.nowFn); probeErr == nil && state == GatewayStateLocked {
+			return nil, &RemoteAPIError{
+				Status:          http.StatusServiceUnavailable,
+				Code:            "locked",
+				confirmedLocked: true,
+			}
+		}
+	}
+	return nil, err
+}
+
+func (rt *lockedStateRoundTripper) CloseIdleConnections() {
+	type closeIdler interface {
+		CloseIdleConnections()
+	}
+	if tr, ok := rt.base.(closeIdler); ok {
+		tr.CloseIdleConnections()
+	}
+}
+
+func newSessionMTLSClient(
+	endpoint EndpointConfig,
+	cert *tls.Certificate,
+	nowFn func() time.Time,
+	opts tlsutil.PinnedHTTPClientOptions,
+) (*http.Client, error) {
+	opts.ClientCert = cert
+	opts.Now = nowFn
+	client, err := tlsutil.NewPinnedGatewayHTTPClient(
+		endpoint.Origin,
+		endpoint.ServerPins,
+		endpoint.ProxyDialer,
+		opts,
+	)
+	if err != nil {
+		return nil, err
+	}
+	client.Transport = &lockedStateRoundTripper{
+		base:     client.Transport,
+		endpoint: endpoint,
+		nowFn:    nowFn,
+	}
+	return client, nil
+}
+
 // isClientCertAlert reports whether err wraps a remote TLS alert specifically
 // associated with client-certificate rejection by the peer.
 func isClientCertAlert(err error) bool {
@@ -959,13 +1084,11 @@ func openGatewaySession(ctx context.Context, opts SessionOptions, ws *Workspace)
 		return nil, fmt.Errorf("%w until %s", ErrCertificateNotYetValid, gen.NotBefore.Format(time.RFC3339))
 	}
 
-	httpClient, err := tlsutil.NewPinnedGatewayHTTPClient(
-		endpoint.Origin,
-		endpoint.ServerPins,
-		endpoint.ProxyDialer,
+	httpClient, err := newSessionMTLSClient(
+		endpoint,
+		&gen.ClientTLSCert,
+		nowFn,
 		tlsutil.PinnedHTTPClientOptions{
-			ClientCert:     &gen.ClientTLSCert,
-			Now:            nowFn,
 			RequestTimeout: defaultControlTimeout,
 		},
 	)
@@ -1068,13 +1191,11 @@ func performRenewal(
 	// Same generation, leaf refreshed concurrently by another invocation: adopt
 	// the refreshed leaf on a fresh client transport.
 	if !bytes.Equal(fresh.LeafCert.Raw, gen.LeafCert.Raw) {
-		newClient, err := tlsutil.NewPinnedGatewayHTTPClient(
-			endpoint.Origin,
-			endpoint.ServerPins,
-			endpoint.ProxyDialer,
+		newClient, err := newSessionMTLSClient(
+			endpoint,
+			&fresh.ClientTLSCert,
+			nowFn,
 			tlsutil.PinnedHTTPClientOptions{
-				ClientCert:     &fresh.ClientTLSCert,
-				Now:            nowFn,
 				RequestTimeout: defaultControlTimeout,
 			},
 		)
@@ -1115,13 +1236,11 @@ func performRenewal(
 
 	// Switch to a fresh client transport using the newly installed leaf and
 	// close old pooled connections.
-	freshClient, err := tlsutil.NewPinnedGatewayHTTPClient(
-		endpoint.Origin,
-		endpoint.ServerPins,
-		endpoint.ProxyDialer,
+	freshClient, err := newSessionMTLSClient(
+		endpoint,
+		&updatedGen.ClientTLSCert,
+		nowFn,
 		tlsutil.PinnedHTTPClientOptions{
-			ClientCert:     &updatedGen.ClientTLSCert,
-			Now:            nowFn,
 			RequestTimeout: defaultControlTimeout,
 		},
 	)

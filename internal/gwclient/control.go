@@ -13,6 +13,8 @@ import (
 )
 
 const (
+	// RouteState is the unauthenticated gateway lock-state route.
+	RouteState = "/gw/v1/state"
 	// RouteCapabilities is the mTLS-authenticated capabilities inventory route.
 	RouteCapabilities = "/gw/v1/capabilities"
 	// RouteDocsPrefix is the prefix for mTLS-authenticated embedded docs topics.

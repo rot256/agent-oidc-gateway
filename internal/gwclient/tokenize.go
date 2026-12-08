@@ -67,11 +67,11 @@ func (s *GatewaySession) Tokenize(ctx context.Context, value string) (TokenizeRe
 		return TokenizeResult{}, errors.New("could not encode secret request")
 	}
 
-	client, err := tlsutil.NewPinnedGatewayHTTPClient(
-		s.Endpoint.Origin, s.Endpoint.ServerPins, s.Endpoint.ProxyDialer,
+	client, err := newSessionMTLSClient(
+		s.Endpoint,
+		&s.generation().ClientTLSCert,
+		s.nowFn,
 		tlsutil.PinnedHTTPClientOptions{
-			ClientCert:     &s.generation().ClientTLSCert,
-			Now:            s.nowFn,
 			RequestTimeout: defaultControlTimeout,
 		},
 	)
@@ -103,7 +103,7 @@ func (s *GatewaySession) Tokenize(ctx context.Context, value string) (TokenizeRe
 		return TokenizeResult{}, errResponseTooLarge
 	}
 	if resp.StatusCode != http.StatusOK {
-		return TokenizeResult{}, parseRemoteAPIError(resp, body)
+		return TokenizeResult{}, confirmLockedAPIError(ctx, client, parseRemoteAPIError(resp, body))
 	}
 
 	var out TokenizeResult
@@ -163,5 +163,5 @@ func (s *GatewaySession) deleteTokenizedURL(ctx context.Context, targetURL strin
 	if resp.StatusCode == http.StatusNoContent {
 		return nil
 	}
-	return parseRemoteAPIError(resp, body)
+	return confirmLockedAPIError(ctx, s.HTTPClient, parseRemoteAPIError(resp, body))
 }
