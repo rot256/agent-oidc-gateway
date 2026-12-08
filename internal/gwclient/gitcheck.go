@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,7 +19,6 @@ const (
 	gitCheckTimeout      = 10 * time.Second
 	workspaceGitignore   = ".gitignore"
 	workspaceIgnoreRules = "*\n"
-	maxCommonDirBytes    = 4096
 )
 
 // defaultTrustedGitPaths are the only fixed system locations consulted when
@@ -160,12 +158,12 @@ func runSanitizedGit(ctx context.Context, gitBin, dir string, args ...string) (s
 //
 // Git's repository discovery (setup.c:is_git_directory) treats a ".git"
 // directory as a repository only when it has a HEAD entry together with
-// objects and refs directories (resolving commondir for linked worktrees),
-// and otherwise ignores it and continues walking upward. Mirroring that rule
-// lets sandbox placeholder ".git" directories pass without weakening Git
-// detection: valid git directories, ".git" files (gitdir pointers, which make
-// Git fail even when empty or invalid), symlinks, and unreadable ".git"
-// directories all fail closed.
+// objects and refs (resolving commondir for linked worktrees), and otherwise
+// ignores it and continues walking upward. gw skips only ".git" directories
+// that Git certainly ignores (see isGitDirFD), so sandbox placeholder ".git"
+// directories pass while git directories, ".git" files (gitdir pointers,
+// which make Git fail even when empty or invalid), symlinks, and unreadable
+// ".git" directories all fail closed.
 func hasEnclosingDotGit(startDir string) (bool, error) {
 	dir := filepath.Clean(startDir)
 	for {
@@ -197,22 +195,28 @@ func inspectDotGitMarker(marker string) (bool, error) {
 		if errors.Is(err, syscall.ENOENT) {
 			return false, nil
 		}
-		// On Linux, O_DIRECTORY|O_NOFOLLOW returns ENOTDIR (or ELOOP) for
-		// regular files (.git gitdir pointers), symlinks, and special files.
-		if errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) {
+		// On Linux, O_DIRECTORY|O_NOFOLLOW returns ENOTDIR for regular files
+		// (.git gitdir pointers), symlinks, and special files.
+		if errors.Is(err, syscall.ENOTDIR) {
 			return true, nil
 		}
 		return false, err
 	}
 	defer syscall.Close(fd)
-	return isGitDirFD(fd, marker)
+	return isGitDirFD(fd)
 }
 
-// isGitDirFD mirrors Git's setup.c:is_git_directory on an already-opened
-// directory fd: a directory is a git directory if it has HEAD and (in itself
-// or in the directory named by commondir) both objects and refs directories.
-// Symlinks, unreadable entries, and invalid commondir files fail closed.
-func isGitDirFD(dirFD int, dirPath string) (bool, error) {
+// isGitDirFD reports whether Git could treat the already-opened directory as
+// a git directory (setup.c:is_git_directory). gw only skips a ".git" directory
+// that Git certainly would not use, so every ambiguous case counts as a git
+// directory or returns an error:
+//   - no HEAD entry, or HEAD is a directory: Git rejects it, so it is skipped;
+//   - HEAD that is a symlink or special file: treated as a git directory;
+//   - a commondir entry of any kind: Git resolves it (possibly through
+//     symlinks), so it is treated as a git directory without resolving it;
+//   - objects and refs: any existing entry counts as present, because Git only
+//     tests that the path is accessible; a symlink is an error.
+func isGitDirFD(dirFD int) (bool, error) {
 	var headSt unix.Stat_t
 	if err := unix.Fstatat(dirFD, "HEAD", &headSt, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		if errors.Is(err, syscall.ENOENT) {
@@ -221,77 +225,29 @@ func isGitDirFD(dirFD int, dirPath string) (bool, error) {
 		return false, err
 	}
 	switch headSt.Mode & syscall.S_IFMT {
-	case syscall.S_IFREG:
-		// Regular HEAD file; continue checking objects and refs.
 	case syscall.S_IFDIR:
-		// Git's validate_headref rejects a directory named HEAD.
 		return false, nil
+	case syscall.S_IFREG:
 	default:
-		// Symlink (legacy symref) or special file: fail closed.
+		// Symlink (legacy symref) or special file: ambiguous.
 		return true, nil
 	}
-
-	commonFD := dirFD
-	commonPath, hasCommonDir, err := readCommonDirAt(dirFD, dirPath)
-	if err != nil {
-		return false, err
+	hasCommonDir, err := hasGitEntryAt(dirFD, "commondir", true)
+	if err != nil || hasCommonDir {
+		return hasCommonDir, err
 	}
-	if hasCommonDir {
-		fd, err := syscall.Open(commonPath, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
-		if err != nil {
+	for _, name := range []string{"objects", "refs"} {
+		present, err := hasGitEntryAt(dirFD, name, false)
+		if err != nil || !present {
 			return false, err
 		}
-		defer syscall.Close(fd)
-		commonFD = fd
-	}
-
-	hasObjects, err := hasGitSubdirAt(commonFD, "objects")
-	if err != nil || !hasObjects {
-		return false, err
-	}
-	hasRefs, err := hasGitSubdirAt(commonFD, "refs")
-	if err != nil || !hasRefs {
-		return false, err
 	}
 	return true, nil
 }
 
-func readCommonDirAt(dirFD int, dirPath string) (string, bool, error) {
-	fd, err := syscall.Openat(dirFD, "commondir", syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		if errors.Is(err, syscall.ENOENT) {
-			return "", false, nil
-		}
-		return "", false, err
-	}
-	f := os.NewFile(uintptr(fd), "commondir")
-	defer f.Close()
-
-	var st syscall.Stat_t
-	if err := syscall.Fstat(fd, &st); err != nil {
-		return "", false, err
-	}
-	if st.Mode&syscall.S_IFMT != syscall.S_IFREG {
-		return "", false, fmt.Errorf("commondir is not a regular file")
-	}
-	data, err := io.ReadAll(io.LimitReader(f, maxCommonDirBytes+1))
-	if err != nil {
-		return "", false, err
-	}
-	if len(data) > maxCommonDirBytes {
-		return "", false, fmt.Errorf("commondir exceeds %d bytes", maxCommonDirBytes)
-	}
-	target := strings.TrimRight(string(data), "\r\n")
-	if target == "" || strings.ContainsRune(target, 0) {
-		return "", false, fmt.Errorf("commondir is empty or invalid")
-	}
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(dirPath, target)
-	}
-	return filepath.Clean(target), true, nil
-}
-
-func hasGitSubdirAt(dirFD int, name string) (bool, error) {
+// hasGitEntryAt reports whether name exists in dirFD. A symlink counts as
+// present when allowSymlink is true and is an error otherwise.
+func hasGitEntryAt(dirFD int, name string, allowSymlink bool) (bool, error) {
 	var st unix.Stat_t
 	if err := unix.Fstatat(dirFD, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		if errors.Is(err, syscall.ENOENT) {
@@ -299,14 +255,10 @@ func hasGitSubdirAt(dirFD int, name string) (bool, error) {
 		}
 		return false, err
 	}
-	switch st.Mode & syscall.S_IFMT {
-	case syscall.S_IFDIR:
-		return true, nil
-	case syscall.S_IFLNK:
+	if st.Mode&syscall.S_IFMT == syscall.S_IFLNK && !allowSymlink {
 		return false, fmt.Errorf("%s is a symlink", name)
-	default:
-		return false, nil
 	}
+	return true, nil
 }
 
 // checkGitState verifies that stateDir is not inside a .git directory, is not

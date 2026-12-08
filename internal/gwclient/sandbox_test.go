@@ -327,20 +327,6 @@ func TestPlaceholderEmptyDotGitAllowedAndFailClosedCases(t *testing.T) {
 					}
 				},
 			},
-			{
-				name: "objects_is_file",
-				setup: func(t *testing.T, dotGit string) {
-					if err := os.WriteFile(filepath.Join(dotGit, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.WriteFile(filepath.Join(dotGit, "objects"), []byte("x"), 0o644); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.Mkdir(filepath.Join(dotGit, "refs"), 0o755); err != nil {
-						t.Fatal(err)
-					}
-				},
-			},
 		}
 
 		for _, tc := range cases {
@@ -470,6 +456,55 @@ func TestPlaceholderEmptyDotGitAllowedAndFailClosedCases(t *testing.T) {
 		}
 		if err := checkGitState(context.Background(), filepath.Join(dir, DefaultStateDirName), nil, false); !errors.Is(err, ErrPathRejected) {
 			t.Fatalf("expected ErrPathRejected for corrupted HEAD with objects and refs, got %v", err)
+		}
+	})
+
+	t.Run("ambiguous_layouts_fail_closed_without_git", func(t *testing.T) {
+		// gw skips only .git directories Git certainly ignores. Git accepts
+		// objects/refs entries that are merely accessible (such as an
+		// executable file) and resolves commondir through symlinks, so these
+		// count as git directories without trusted git.
+		origPaths := defaultTrustedGitPaths
+		defaultTrustedGitPaths = nil
+		t.Cleanup(func() { defaultTrustedGitPaths = origPaths })
+		for name, setup := range map[string]func(dotGit string) error{
+			"objects_is_executable_file": func(dotGit string) error {
+				if err := os.Mkdir(filepath.Join(dotGit, "refs"), 0o755); err != nil {
+					return err
+				}
+				return os.WriteFile(filepath.Join(dotGit, "objects"), []byte("x"), 0o755)
+			},
+			"objects_is_plain_file": func(dotGit string) error {
+				if err := os.Mkdir(filepath.Join(dotGit, "refs"), 0o755); err != nil {
+					return err
+				}
+				return os.WriteFile(filepath.Join(dotGit, "objects"), []byte("x"), 0o644)
+			},
+			"commondir_through_symlink": func(dotGit string) error {
+				// Decoy c/ is empty; Git would resolve sym/../c elsewhere.
+				if err := os.Mkdir(filepath.Join(dotGit, "c"), 0o755); err != nil {
+					return err
+				}
+				if err := os.Symlink("../far/deep", filepath.Join(dotGit, "sym")); err != nil {
+					return err
+				}
+				return os.WriteFile(filepath.Join(dotGit, "commondir"), []byte("sym/../c\n"), 0o644)
+			},
+		} {
+			dir := filepath.Join(base, "ambiguous-"+name)
+			dotGit := filepath.Join(dir, ".git")
+			if err := os.MkdirAll(dotGit, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dotGit, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := setup(dotGit); err != nil {
+				t.Fatal(err)
+			}
+			if err := checkGitState(context.Background(), filepath.Join(dir, DefaultStateDirName), nil, false); !errors.Is(err, ErrPathRejected) {
+				t.Fatalf("%s: expected ErrPathRejected without git, got %v", name, err)
+			}
 		}
 	})
 
