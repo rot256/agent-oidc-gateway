@@ -1276,7 +1276,10 @@ type pushInputLimits struct {
 	maxPackBytes   int64
 }
 
-const maxPktLineLen = 65520
+// maxPktLineLen is the longest pkt-line git accepts: git rejects a packet whose
+// payload reaches LARGE_PACKET_MAX (65520 bytes), so with the 4-byte length
+// prefix the longest valid packet is 65523 bytes.
+const maxPktLineLen = 65523
 
 func parsePktLineLen(b []byte) (int, bool) {
 	if len(b) != 4 {

@@ -2,6 +2,7 @@ package gitgw
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -364,4 +365,24 @@ func TestCopyLimitedReceivePackInputMatchesGitReceivePack(t *testing.T) {
 			t.Fatalf("real git receive-pack unexpectedly accepted push-options section when advertisePushOptions=false:\n%s", string(out))
 		}
 	})
+}
+
+// Packets of 65521-65523 bytes are valid for git (payload below 65520) and
+// must count against maxHeaderBytes; 65524 bytes is malformed and goes to the
+// combined-bound fallback.
+func TestCopyLimitedReceivePackInputLongestPacket(t *testing.T) {
+	packet := func(total int) []byte {
+		return append([]byte(fmt.Sprintf("%04x", total)), bytes.Repeat([]byte{'a'}, total-4)...)
+	}
+	limits := pushInputLimits{maxHeaderBytes: 65000, maxPackBytes: 1 << 20}
+	for _, total := range []int{65521, 65522, 65523} {
+		var dst bytes.Buffer
+		if !copyLimitedReceivePackInput(&dst, bytes.NewReader(packet(total)), limits) {
+			t.Errorf("%d-byte packet over maxHeaderBytes was not rejected", total)
+		}
+	}
+	var dst bytes.Buffer
+	if copyLimitedReceivePackInput(&dst, bytes.NewReader(packet(65524)), limits) {
+		t.Error("65524-byte packet should go to the combined-bound fallback, not the header limit")
+	}
 }
