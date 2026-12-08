@@ -18,6 +18,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	"github.com/rot256/agent-oidc-gateway/internal/gitgw/gitpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
@@ -58,8 +59,11 @@ type Config struct {
 	GitBin string
 	Repos  map[string]githubpolicy.RepoPolicy
 	Push   githubpolicy.PushPolicy
+	Limits gitpolicy.LimitsConfig
 	// LiveConfig supplies the immutable GitHub settings for each newly authorized operation.
 	LiveConfig func() *githubpolicy.GitHubConfig
+	// LiveLimits optionally supplies the current mirror disk/pack budgets for each operation.
+	LiveLimits func() gitpolicy.LimitsConfig
 
 	Now              func() time.Time
 	DialTimeout      time.Duration
@@ -69,14 +73,20 @@ type Config struct {
 	GCTimeout        time.Duration
 	FullGCPackLimit  int
 	FullGCLooseLimit int
+	// FSFreeReserve overrides the minimum free filesystem bytes preserved on
+	// the mirror volume (default 64 MiB; negative disables the floor).
+	FSFreeReserve int64
+	statfsAvail   func(string) (int64, bool)
 }
 
 // Handler implements sshgw.GitHandler for git@ SSH sessions.
 type Handler struct {
 	repos            map[string]githubpolicy.RepoPolicy
 	push             githubpolicy.PushPolicy
+	limits           gitpolicy.LimitsConfig
 	auth             Authorizer
 	liveConfig       func() *githubpolicy.GitHubConfig
+	liveLimits       func() gitpolicy.LimitsConfig
 	operationConfig  *githubpolicy.GitHubConfig
 	log              *auditlog.Logger
 	now              func() time.Time
@@ -92,6 +102,8 @@ type Handler struct {
 	maxLSRemoteBytes      int
 	maxRefSnapshotBytes   int
 	maxRefSnapshotRecords int
+	fsFreeReserve         int64
+	statfsAvail           func(string) (int64, bool)
 
 	ownerSigner  ssh.Signer
 	upstreamAddr string
@@ -206,6 +218,12 @@ func New(cfg Config, auth Authorizer, log *auditlog.Logger) (*Handler, error) {
 			releaseDataDirLock()
 		}
 	}()
+	if err := cleanupStaleInitDirs(mirrorsDir); err != nil {
+		return nil, fmt.Errorf("gitgw: %w", err)
+	}
+	if err := gitpolicy.ValidateLimits(cfg.Limits); err != nil {
+		return nil, fmt.Errorf("gitgw: %w", err)
+	}
 
 	// Install gateway-controlled symlinks for pre-receive hook and upstream SSH shim.
 	preReceivePath := filepath.Join(hooksDir, "pre-receive")
@@ -281,8 +299,10 @@ func New(cfg Config, auth Authorizer, log *auditlog.Logger) (*Handler, error) {
 	return &Handler{
 		repos:            cfg.Repos,
 		push:             cfg.Push,
+		limits:           cfg.Limits,
 		auth:             auth,
 		liveConfig:       cfg.LiveConfig,
+		liveLimits:       cfg.LiveLimits,
 		log:              log,
 		now:              nowFn,
 		dialTimeout:      dialTimeout,
@@ -292,6 +312,8 @@ func New(cfg Config, auth Authorizer, log *auditlog.Logger) (*Handler, error) {
 		gcTimeout:        gcTimeout,
 		fullGCPackLimit:  fullGCPackLimit,
 		fullGCLooseLimit: fullGCLooseLimit,
+		fsFreeReserve:    cfg.FSFreeReserve,
+		statfsAvail:      cfg.statfsAvail,
 		ownerSigner:      ownerSigner,
 		upstreamAddr:     upstreamAddr,
 		upstreamUser:     upstreamUser,
@@ -340,14 +362,20 @@ func parseUpstream(key, addr string, pins []string) (ssh.Signer, []ssh.PublicKey
 }
 
 func (h *Handler) forOperation() (*Handler, error) {
-	if h.liveConfig == nil {
+	if h.liveConfig == nil && h.liveLimits == nil {
 		return h, nil
+	}
+	op := *h
+	if h.liveLimits != nil {
+		op.limits = h.liveLimits()
+	}
+	if h.liveConfig == nil {
+		return &op, nil
 	}
 	cfg := h.liveConfig()
 	if cfg == nil {
 		return nil, errors.New("gitgw: live configuration unavailable")
 	}
-	op := *h
 	op.operationConfig = cfg
 	var err error
 	op.ownerSigner, op.hostKeys, op.hostKeyAlgos, op.upstreamAddr, err = parseUpstream(cfg.SSHKey, cfg.SSHUpstreamAddr, cfg.HostKeys)
@@ -747,6 +775,21 @@ func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, par
 	mp, _, err := h.ensureAndRefreshMirrorLocked(ctx, auth.RepoID, parsed.Owner, parsed.Repo)
 	entry.mu.Unlock()
 	if err != nil {
+		if isMirrorBudgetError(err) {
+			h.logWarn(req.Client, "git_op",
+				"session", req.SessionID,
+				"grant", auth.GrantID,
+				"repo", repoSlug,
+				"direction", DirectionFetch,
+				"result", "rejected",
+				"reason", "mirror_budget_exceeded",
+			)
+			replySSHRequest(req.Request, true)
+			writeChannelStderr(req.Channel, mirrorBudgetUserMessage(err)+"\n")
+			_ = req.Channel.CloseWrite()
+			sendExitStatus(req.Channel, 1)
+			return
+		}
 		h.logWarn(req.Client, "git_op",
 			"session", req.SessionID,
 			"grant", auth.GrantID,
@@ -792,7 +835,7 @@ func (h *Handler) handleFetch(ctx context.Context, req sshgw.GitExecRequest, par
 	if req.GitProtocol != "" {
 		extraEnv = append(extraEnv, "GIT_PROTOCOL="+req.GitProtocol)
 	}
-	exitCode := h.runGitOverChannel(ctx, req.Channel, args, extraEnv, func(int) {
+	exitCode, _ := h.runGitOverChannel(ctx, req.Channel, args, extraEnv, 0, func(int) {
 		entry.mu.RUnlock()
 	})
 
@@ -825,6 +868,21 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	mp, head, err := h.ensureAndRefreshMirrorLocked(ctx, auth.RepoID, parsed.Owner, parsed.Repo)
 	if err != nil {
 		entry.mu.Unlock()
+		if isMirrorBudgetError(err) {
+			h.logWarn(req.Client, "git_op",
+				"session", req.SessionID,
+				"grant", auth.GrantID,
+				"repo", repoSlug,
+				"direction", DirectionPush,
+				"result", "rejected",
+				"reason", "mirror_budget_exceeded",
+			)
+			replySSHRequest(req.Request, true)
+			writeChannelStderr(req.Channel, mirrorBudgetUserMessage(err)+"\n")
+			_ = req.Channel.CloseWrite()
+			sendExitStatus(req.Channel, 1)
+			return
+		}
 		h.logWarn(req.Client, "git_op",
 			"session", req.SessionID,
 			"grant", auth.GrantID,
@@ -840,6 +898,42 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		entry.mu.Unlock()
 		return
 	}
+
+	// Refuse further pushes when the mirror (or aggregate mirror store) is over
+	// its soft disk budget or when filesystem free-space headroom is exhausted.
+	if entry.overBudget {
+		entry.mu.Unlock()
+		h.logWarn(req.Client, "git_op",
+			"session", req.SessionID,
+			"grant", auth.GrantID,
+			"repo", repoSlug,
+			"direction", DirectionPush,
+			"result", "rejected",
+			"reason", "mirror_budget_exceeded",
+		)
+		replySSHRequest(req.Request, true)
+		writeChannelStderr(req.Channel, mirrorBudgetUserMessage(errMirrorBudgetExceeded)+"\n")
+		_ = req.Channel.CloseWrite()
+		sendExitStatus(req.Channel, 1)
+		return
+	}
+	if headroomErr := h.checkFilesystemHeadroom(0); headroomErr != nil {
+		entry.mu.Unlock()
+		h.logWarn(req.Client, "git_op",
+			"session", req.SessionID,
+			"grant", auth.GrantID,
+			"repo", repoSlug,
+			"direction", DirectionPush,
+			"result", "rejected",
+			"reason", "mirror_budget_exceeded",
+		)
+		replySSHRequest(req.Request, true)
+		writeChannelStderr(req.Channel, mirrorBudgetUserMessage(headroomErr)+"\n")
+		_ = req.Channel.CloseWrite()
+		sendExitStatus(req.Channel, 1)
+		return
+	}
+	maxPackSize := h.limits.EffectiveMaxPackSize()
 
 	var (
 		hookCalled  bool
@@ -889,7 +983,10 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 
 	replySSHRequest(req.Request, true)
 
-	args := append(h.baseGitArgs(true), "receive-pack", mp)
+	args := append(h.baseGitArgs(true),
+		"-c", fmt.Sprintf("receive.maxInputSize=%d", maxPackSize),
+		"receive-pack", mp,
+	)
 	extraEnv := []string{
 		envGitHelper + "=" + helperPreReceive,
 		envHookSock + "=" + sockPath,
@@ -898,7 +995,8 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	if req.GitProtocol != "" {
 		extraEnv = append(extraEnv, "GIT_PROTOCOL="+req.GitProtocol)
 	}
-	exitCode := h.runGitOverChannel(ctx, req.Channel, args, extraEnv, func(code int) {
+	maxPushStdin := maxPackSize + maxPreReceiveBytes
+	exitCode, budgetRejected := h.runGitOverChannel(ctx, req.Channel, args, extraEnv, maxPushStdin, func(code int) {
 		// Once receive-pack has exited and the hook server is done, finish
 		// post-push cleanup before clearing `.needs-prune` and releasing the
 		// exclusive lock. Force-pushes lose reachability on existing refs and run
@@ -907,8 +1005,12 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 		// the periodic GC threshold). Routine non-forced pushes run cheap
 		// `git prune --expire=now` for quarantine and loose artifacts; any
 		// unreferenced extra objects embedded inside an accepted push packfile
-		// are reclaimed lazily by periodic GC.
+		// are reclaimed lazily by periodic or post-refresh GC.
 		cleanupHook()
+		if hookOutcome == "ok" && code == 0 {
+			entry.overBudgetGCed = false
+			entry.overBudgetGCBytes = 0
+		}
 		var pruneErr error
 		if hookForced || ((hookCalled || code != 0) && h.mirrorNeedsFullGCLocked(mp)) {
 			gcCtx, cancelGC := context.WithTimeout(h.baseCtx, h.gcTimeout)
@@ -940,7 +1042,10 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 	result := hookOutcome
 	reason := hookReason
 	if !hookCalled {
-		if exitCode == 0 {
+		if budgetRejected {
+			result = "rejected"
+			reason = "mirror_budget_exceeded"
+		} else if exitCode == 0 {
 			result = "ok"
 		} else {
 			result = "rejected"
@@ -973,8 +1078,9 @@ func (h *Handler) runGitOverChannel(
 	ctx context.Context,
 	ch ssh.Channel,
 	args, extraEnv []string,
+	maxStdinBytes int64,
 	onExit func(exitCode int),
-) int {
+) (exitCode int, budgetRejected bool) {
 	cmdCtx, cancelCmd := context.WithCancel(ctx)
 	defer cancelCmd()
 
@@ -987,12 +1093,12 @@ func (h *Handler) runGitOverChannel(
 			onExit(code)
 		}
 	}
-	fail := func(message string, code int) int {
+	fail := func(message string, code int) (int, bool) {
 		finishProcess(code)
 		writeChannelStderr(ch, message)
 		_ = ch.CloseWrite()
 		sendExitStatus(ch, uint32(code))
-		return code
+		return code, false
 	}
 
 	stdinPipe, err := cmd.StdinPipe()
@@ -1022,29 +1128,53 @@ func (h *Handler) runGitOverChannel(
 	_ = stdoutWriter.Close()
 	_ = stderrWriter.Close()
 
-	var stdinWG sync.WaitGroup
+	var (
+		stdinWG       sync.WaitGroup
+		stdinOverMu   sync.Mutex
+		stdinOverflow bool
+	)
 	stdinWG.Add(1)
 	go func() {
 		defer stdinWG.Done()
 		defer stdinPipe.Close()
-		_, _ = io.Copy(stdinPipe, ch)
+		if maxStdinBytes <= 0 {
+			_, _ = io.Copy(stdinPipe, ch)
+			return
+		}
+		n, _ := io.Copy(stdinPipe, io.LimitReader(ch, maxStdinBytes+1))
+		if n > maxStdinBytes {
+			stdinOverMu.Lock()
+			stdinOverflow = true
+			stdinOverMu.Unlock()
+			_ = stdinPipe.Close()
+			cancelCmd()
+		}
 	}()
 
+	var outTail *tailBuffer
+	if maxStdinBytes > 0 {
+		outTail = newTailBuffer(2048)
+	}
+	diagTail := newTailBuffer(1024)
 	var outWG sync.WaitGroup
 	outWG.Add(2)
 	go func() {
 		defer outWG.Done()
 		defer stdoutPipe.Close()
-		_, _ = io.Copy(ch, stdoutPipe)
+		var src io.Reader = stdoutPipe
+		if outTail != nil {
+			src = io.TeeReader(stdoutPipe, outTail)
+		}
+		_, _ = io.Copy(ch, src)
 	}()
 	go func() {
 		defer outWG.Done()
 		defer stderrPipe.Close()
-		_, _ = io.Copy(ch.Stderr(), stderrPipe)
+		_, _ = io.Copy(ch.Stderr(), io.TeeReader(stderrPipe, diagTail))
 	}()
 
 	waitErr := proc.Wait()
-	exitCode := 0
+	exitCode = 0
 	if waitErr != nil {
 		var exitErr *exec.ExitError
 		if errors.As(waitErr, &exitErr) {
@@ -1056,14 +1186,29 @@ func (h *Handler) runGitOverChannel(
 			exitCode = 128
 		}
 	}
+	stdinOverMu.Lock()
+	stdinExceeded := stdinOverflow
+	stdinOverMu.Unlock()
+	if stdinExceeded && exitCode == 0 {
+		exitCode = 1
+	}
 	finishProcess(exitCode)
 	outWG.Wait()
+
+	if maxStdinBytes > 0 {
+		budgetRejected = stdinExceeded ||
+			strings.Contains(diagTail.String(), "pack exceeds maximum allowed size") ||
+			(outTail != nil && strings.Contains(outTail.String(), "pack exceeds maximum allowed size"))
+		if budgetRejected {
+			writeChannelStderr(ch, "gateway: push exceeds git mirror disk budget; raise limits.max_pack_size, limits.mirror_repo_disk, or limits.mirror_disk\n")
+		}
+	}
 
 	_ = ch.CloseWrite()
 	sendExitStatus(ch, uint32(exitCode))
 	_ = ch.Close()
 	stdinWG.Wait()
-	return exitCode
+	return exitCode, budgetRejected
 }
 
 func replySSHRequest(req *ssh.Request, ok bool) {

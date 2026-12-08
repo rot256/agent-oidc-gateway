@@ -8,6 +8,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/gitgw"
+	"github.com/rot256/agent-oidc-gateway/internal/gitgw/gitpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 )
 
@@ -26,6 +27,13 @@ func (g *runningGateway) newGitHandler(cfg *config.Config, log *auditlog.Logger)
 	if dataDir == "" {
 		return nil, errors.New("git SSH requires -data-dir")
 	}
+	if log != nil && cfg.AgentIdentity != nil && strings.TrimSpace(cfg.AgentIdentity.NameStateDir) != "" &&
+		gitgw.SameFilesystem(dataDir, cfg.AgentIdentity.NameStateDir) {
+		log.Warn("git_mirror_shared_filesystem",
+			"data_dir", dataDir,
+			"name_state_dir", cfg.AgentIdentity.NameStateDir,
+		)
+	}
 	gitHandler, err := gitgw.New(gitgw.Config{
 		DataDir:      dataDir,
 		SSHKeyPEM:    cfg.GitHub.SSHKey,
@@ -33,12 +41,20 @@ func (g *runningGateway) newGitHandler(cfg *config.Config, log *auditlog.Logger)
 		HostKeys:     cfg.GitHub.HostKeys,
 		Repos:        cfg.GitHub.Repos,
 		Push:         cfg.GitHub.Push,
+		Limits:       cfg.Limits,
 		LiveConfig: func() *githubpolicy.GitHubConfig {
 			current := g.svc.Config()
 			if current == nil {
 				return nil
 			}
 			return &current.GitHub
+		},
+		LiveLimits: func() gitpolicy.LimitsConfig {
+			current := g.svc.Config()
+			if current == nil {
+				return cfg.Limits
+			}
+			return current.Limits
 		},
 	}, g.svc, log)
 	if err != nil {

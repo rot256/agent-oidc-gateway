@@ -16,6 +16,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
+	"github.com/rot256/agent-oidc-gateway/internal/gitgw/gitpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
@@ -44,6 +45,7 @@ type Config struct {
 	Secrets          map[string]secretpolicy.SecretConfig `yaml:"secrets"`
 	Cloudflare       *cloudflare.Config                   `yaml:"cloudflare,omitempty"`
 	Hetzner          hetznerpolicy.HetznerConfig          `yaml:"hetzner,omitempty"`
+	Limits           gitpolicy.LimitsConfig               `yaml:"limits,omitempty"`
 	LoadedAt         time.Time                            `yaml:"-"`
 	compiledGroups   map[string][]CredentialRule          `yaml:"-"`
 }
@@ -200,6 +202,9 @@ func checkNoDuplicateKeys(node *yaml.Node, path string) error {
 			if path != "" {
 				childPath = path + "." + keyName
 			}
+			if (childPath == "limits" || strings.HasPrefix(childPath, "limits.")) && v.Tag == "!!null" {
+				return fmt.Errorf("config: %s must not be null or empty; omit the key to leave it unset", childPath)
+			}
 			if strings.HasPrefix(childPath, "agent.") && v.Kind == yaml.ScalarNode && v.Tag == "!!null" {
 				return fmt.Errorf("config: %s must not be null or empty; omit the key to leave it unset", childPath)
 			}
@@ -331,6 +336,10 @@ func (c *Config) Validate() error {
 
 	if err := hetznerpolicy.ValidateHetzner(c.Hetzner); err != nil {
 		return cfgval.Check("invalid hetzner configuration", err)
+	}
+
+	if err := gitpolicy.ValidateLimits(c.Limits); err != nil {
+		return cfgval.Check(err.Error(), err)
 	}
 
 	return nil

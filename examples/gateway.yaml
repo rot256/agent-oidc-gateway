@@ -197,6 +197,15 @@ lifetimes:
   # Required positive default duration of an approved grant.
   access: 12h
 
+# Git mirror disk and incoming push pack-size budgets (soft bounds enforced with rollback).
+limits:
+  # Aggregate byte budget across all bare Git mirrors under -data-dir (default 10GiB).
+  mirror_disk: 10GiB
+  # Per-repository bare Git mirror byte budget, at most mirror_disk (default 2GiB).
+  mirror_repo_disk: 2GiB
+  # Maximum incoming push pack size, at most mirror_repo_disk (default 256MiB).
+  max_pack_size: 256MiB
+
 # GitHub credentials, commit identity, and repository push policy.
 github:
   # GitHub personal access token used for the GitHub operations below.

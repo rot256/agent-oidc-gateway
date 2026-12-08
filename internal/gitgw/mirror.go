@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -57,9 +58,12 @@ func acquireDataDirLock(canonDataDir string) (*os.File, func(), error) {
 }
 
 type repoEntry struct {
-	mu          sync.RWMutex
-	initialized bool        // guarded by mu (written under Lock, read under Lock/RLock)
-	needsPrune  atomic.Bool // true when reachability-loss scrubbing must finish before serving
+	mu                sync.RWMutex
+	initialized       bool        // guarded by mu (written under Lock, read under Lock/RLock)
+	overBudget        bool        // guarded by mu; true when mirror or aggregate store is over soft budget
+	overBudgetGCed    bool        // guarded by mu; true once full GC ran on the current mirror disk state
+	overBudgetGCBytes int64       // guarded by mu; repo on-disk byte size after last full GC
+	needsPrune        atomic.Bool // true when reachability-loss scrubbing must finish before serving
 }
 
 func (h *Handler) repoEntry(repoID int64) *repoEntry {
@@ -144,6 +148,7 @@ func (h *Handler) writeFixedMirrorConfig(mirrorPath string) error {
 	denyNonFastForwards = %t
 	advertisePushOptions = false
 	fsckObjects = true
+	maxInputSize = %d
 [uploadpack]
 	allowFilter = false
 	allowAnySHA1InWant = false
@@ -177,7 +182,7 @@ func (h *Handler) writeFixedMirrorConfig(mirrorPath string) error {
 [gc]
 	auto = 0
 	cruftPacks = false
-`, escapeGitConfigString(h.hooksDir), !h.push.ForceOwnPrefix)
+`, escapeGitConfigString(h.hooksDir), !h.push.ForceOwnPrefix, h.limits.EffectiveMaxPackSize())
 
 	tmp, err := os.CreateTemp(mirrorPath, ".config-*")
 	if err != nil {
@@ -226,11 +231,13 @@ func (h *Handler) mirrorDirtyLocked(repoID int64, entry *repoEntry) bool {
 
 // markMirrorDirtyLocked persists `.needs-prune` on disk and in memory before any
 // mutating mirror operation. Clearing `.needs-prune` guarantees reachability-loss
-// scrubbing: objects made unreachable by upstream ref deletions or rewrites,
-// force-pushes, or interrupted operations have been removed by full GC, and
-// routine push quarantine/loose artifacts have been pruned. Unreferenced extra
-// objects embedded inside an accepted non-forced push packfile are reclaimed
-// lazily by periodic GC rather than eager repack.
+// scrubbing: objects made unreachable by upstream ref deletions or rewrites
+// (including over-budget refs deleted locally when upstream moves them to an
+// object the mirror lacks), force-pushes, or interrupted operations have been
+// removed by full GC, and routine push quarantine/loose artifacts have been
+// pruned. Unreferenced extra objects embedded inside an accepted non-forced push
+// packfile are reclaimed lazily by periodic threshold or budget-triggered GC
+// rather than eager repack.
 func (h *Handler) markMirrorDirtyLocked(repoID int64, entry *repoEntry) error {
 	entry.needsPrune.Store(true)
 	if err := os.MkdirAll(h.mirrorsDir, 0o700); err != nil {
@@ -262,51 +269,279 @@ func (h *Handler) clearMirrorDirtyLocked(repoID int64, entry *repoEntry) error {
 type defaultHead struct{ ref, oid string }
 
 // ensureAndRefreshMirrorLocked initializes (if needed) and refreshes the bare
-// mirror for owner/repo from upstream. It persists a dirty marker before any
-// mutating refresh command and clears it only after verifying that no objects
-// became unreachable or after pruning unreachable objects under the exclusive
-// per-repo lock. Caller must hold repoEntry(repoID).mu.Lock().
+// mirror for owner/repo from upstream. It persists `.needs-prune` before any
+// mutating refresh command and clears it only after reachability-loss scrubbing
+// is complete under the exclusive per-repo lock. Mirror disk budgets act as a
+// soft bound: when a mirror exceeds budget, pending recovery/compaction GC runs
+// first and usage is recomputed before deciding; if still over budget, checked
+// upstream deletions and refs moved to missing objects are deleted locally and
+// scrubbed while locally-satisfied ref updates are applied atomically without
+// downloading new objects, remaining mirror refs stay readable for
+// fetches/clones, and pushes remain blocked until usage drops back within
+// budget or limits are raised. Caller must hold repoEntry(repoID).mu.Lock().
 func (h *Handler) ensureAndRefreshMirrorLocked(ctx context.Context, repoID int64, owner, repo string) (string, defaultHead, error) {
 	entry := h.repoEntry(repoID)
 	mp := h.mirrorPath(repoID)
+	repoSlug := strings.ToLower(owner + "/" + repo)
+	totalBudget := h.limits.EffectiveMirrorDisk()
+	repoBudget := h.limits.EffectiveMirrorRepoDisk()
+
 	if _, err := os.Stat(filepath.Join(mp, "HEAD")); err == nil {
+		if err := h.checkFilesystemHeadroom(0); err != nil {
+			return "", defaultHead{}, err
+		}
+
 		wasDirty := h.mirrorDirtyLocked(repoID, entry)
+		beforeRepoBytes, beforeOtherBytes, err := measureMirrorsUsage(h.mirrorsDir, mp)
+		if err != nil {
+			return "", defaultHead{}, err
+		}
+		alreadyOverBudget := beforeRepoBytes > repoBudget || beforeRepoBytes+beforeOtherBytes > totalBudget
+
+		// If the mirror has pending dirty recovery or is over budget with
+		// potentially reclaimable objects, run full GC and recompute usage
+		// before deciding whether growth must be withheld.
+		if wasDirty || (alreadyOverBudget && (!entry.overBudgetGCed || beforeRepoBytes != entry.overBudgetGCBytes || h.mirrorNeedsFullGCLocked(mp))) {
+			if err := h.markMirrorDirtyLocked(repoID, entry); err != nil {
+				return "", defaultHead{}, err
+			}
+			gcCtx, cancelGC := context.WithTimeout(ctx, h.gcTimeout)
+			pruneErr := h.fullGCMirrorLocked(gcCtx, mp)
+			cancelGC()
+			if pruneErr != nil {
+				h.log.Warn("git_mirror_prune_failed",
+					"repo", repoSlug,
+					"repo_id", repoID,
+					"error", pruneErr.Error(),
+				)
+				return "", defaultHead{}, pruneErr
+			}
+			wasDirty = false
+			beforeRepoBytes, beforeOtherBytes, err = measureMirrorsUsage(h.mirrorsDir, mp)
+			if err != nil {
+				return "", defaultHead{}, err
+			}
+			alreadyOverBudget = beforeRepoBytes > repoBudget || beforeRepoBytes+beforeOtherBytes > totalBudget
+			if alreadyOverBudget {
+				entry.overBudgetGCed = true
+				entry.overBudgetGCBytes = beforeRepoBytes
+			} else {
+				entry.overBudget = false
+				entry.overBudgetGCed = false
+				entry.overBudgetGCBytes = 0
+			}
+		}
+		if alreadyOverBudget && beforeRepoBytes <= repoBudget {
+			h.reclaimIdleMirrorsUsage(ctx, repoID)
+			beforeRepoBytes, beforeOtherBytes, err = measureMirrorsUsage(h.mirrorsDir, mp)
+			if err != nil {
+				return "", defaultHead{}, err
+			}
+			alreadyOverBudget = beforeRepoBytes > repoBudget || beforeRepoBytes+beforeOtherBytes > totalBudget
+			if !alreadyOverBudget {
+				entry.overBudget = false
+				entry.overBudgetGCed = false
+				entry.overBudgetGCBytes = 0
+			}
+		}
+
+		beforeRefs, err := h.snapshotMirrorRefs(ctx, mp)
+		if err != nil {
+			return "", defaultHead{}, err
+		}
+
+		if alreadyOverBudget {
+			head, upstreamRefs, err := h.discoverUpstreamRefs(ctx, owner, repo, true)
+			if err != nil {
+				return "", defaultHead{}, err
+			}
+			present, allPresent, err := h.findPresentOIDsInMirrorLocked(ctx, mp, beforeRefs, upstreamRefs)
+			if err != nil {
+				return "", defaultHead{}, err
+			}
+			if err := h.markMirrorDirtyLocked(repoID, entry); err != nil {
+				return "", defaultHead{}, err
+			}
+			if err := h.writeFixedMirrorConfig(mp); err != nil {
+				return "", defaultHead{}, err
+			}
+
+			targetRefs := buildOverBudgetTargetRefs(beforeRefs, upstreamRefs, present)
+			changed, err := h.applyMirrorRefsAtomicallyLocked(ctx, mp, beforeRefs, targetRefs)
+			if err != nil {
+				return "", defaultHead{}, err
+			}
+			if (changed && h.refsLostReachability(ctx, mp, beforeRefs, targetRefs)) || h.mirrorNeedsFullGCLocked(mp) {
+				gcCtx, cancelGC := context.WithTimeout(ctx, h.gcTimeout)
+				pruneErr := h.fullGCMirrorLocked(gcCtx, mp)
+				cancelGC()
+				if pruneErr != nil {
+					h.log.Warn("git_mirror_prune_failed",
+						"repo", repoSlug,
+						"repo_id", repoID,
+						"error", pruneErr.Error(),
+					)
+					return "", defaultHead{}, pruneErr
+				}
+			}
+
+			repoBytes, otherBytes, err := measureMirrorsUsage(h.mirrorsDir, mp)
+			if err != nil {
+				return "", defaultHead{}, err
+			}
+			stillOverBudget := repoBytes > repoBudget || repoBytes+otherBytes > totalBudget
+			if stillOverBudget && repoBytes <= repoBudget {
+				h.reclaimIdleMirrorsUsage(ctx, repoID)
+				repoBytes, otherBytes, err = measureMirrorsUsage(h.mirrorsDir, mp)
+				if err != nil {
+					return "", defaultHead{}, err
+				}
+				stillOverBudget = repoBytes > repoBudget || repoBytes+otherBytes > totalBudget
+			}
+			if !stillOverBudget {
+				entry.overBudget = false
+				entry.overBudgetGCed = false
+				entry.overBudgetGCBytes = 0
+				if allPresent {
+					head, err = h.applyMirrorDefaultHead(ctx, mp, head)
+					if err != nil {
+						return "", defaultHead{}, err
+					}
+					if err := h.clearMirrorDirtyLocked(repoID, entry); err != nil {
+						return "", defaultHead{}, err
+					}
+					entry.initialized = true
+					return mp, head, nil
+				}
+				// Shrinking brought the mirror back under budget while upstream
+				// also has newer objects: fall through to a full refresh below.
+				beforeRefs = targetRefs
+			} else {
+				entry.overBudget = true
+				entry.overBudgetGCed = true
+				entry.overBudgetGCBytes = repoBytes
+				head, err = h.syncOverBudgetDefaultHeadLocked(ctx, mp, targetRefs, head)
+				if err != nil {
+					return "", defaultHead{}, err
+				}
+				if err := h.clearMirrorDirtyLocked(repoID, entry); err != nil {
+					return "", defaultHead{}, err
+				}
+				entry.initialized = true
+				h.log.Warn("git_mirror_over_budget",
+					"repo", repoSlug,
+					"repo_id", repoID,
+					"repo_bytes", repoBytes,
+					"total_bytes", repoBytes+otherBytes,
+					"repo_limit", repoBudget,
+					"total_limit", totalBudget,
+				)
+				return mp, head, nil
+			}
+		}
+
 		if err := h.markMirrorDirtyLocked(repoID, entry); err != nil {
 			return "", defaultHead{}, err
 		}
 		if err := h.writeFixedMirrorConfig(mp); err != nil {
 			return "", defaultHead{}, err
 		}
-		beforeRefs, err := h.snapshotMirrorRefs(ctx, mp)
-		if err != nil {
-			return "", defaultHead{}, err
-		}
 		head, err := h.refreshDirFromUpstream(ctx, mp, owner, repo)
 		if err != nil {
 			return "", defaultHead{}, err
 		}
+		entry.overBudgetGCed = false
+		entry.overBudgetGCBytes = 0
+
 		afterRefs, err := h.snapshotMirrorRefs(ctx, mp)
 		if err != nil {
 			return "", defaultHead{}, err
 		}
+		ranFullGC := false
 		if wasDirty || h.refsLostReachability(ctx, mp, beforeRefs, afterRefs) || h.mirrorNeedsFullGCLocked(mp) {
 			gcCtx, cancelGC := context.WithTimeout(ctx, h.gcTimeout)
 			pruneErr := h.fullGCMirrorLocked(gcCtx, mp)
 			cancelGC()
 			if pruneErr != nil {
 				h.log.Warn("git_mirror_prune_failed",
-					"repo", strings.ToLower(owner+"/"+repo),
+					"repo", repoSlug,
 					"repo_id", repoID,
 					"error", pruneErr.Error(),
 				)
 				return "", defaultHead{}, pruneErr
 			}
+			ranFullGC = true
 		}
+
+		repoBytes, otherBytes, err := measureMirrorsUsage(h.mirrorsDir, mp)
+		if err != nil {
+			return "", defaultHead{}, err
+		}
+		overBudget := repoBytes > repoBudget || repoBytes+otherBytes > totalBudget
+		if overBudget && !ranFullGC {
+			gcCtx, cancelGC := context.WithTimeout(ctx, h.gcTimeout)
+			pruneErr := h.fullGCMirrorLocked(gcCtx, mp)
+			cancelGC()
+			if pruneErr == nil {
+				ranFullGC = true
+				repoBytes, otherBytes, err = measureMirrorsUsage(h.mirrorsDir, mp)
+				if err != nil {
+					return "", defaultHead{}, err
+				}
+				overBudget = repoBytes > repoBudget || repoBytes+otherBytes > totalBudget
+			}
+		}
+		if overBudget && repoBytes <= repoBudget {
+			h.reclaimIdleMirrorsUsage(ctx, repoID)
+			repoBytes, otherBytes, err = measureMirrorsUsage(h.mirrorsDir, mp)
+			if err != nil {
+				return "", defaultHead{}, err
+			}
+			overBudget = repoBytes > repoBudget || repoBytes+otherBytes > totalBudget
+		}
+		entry.overBudget = overBudget
+		if overBudget && ranFullGC {
+			entry.overBudgetGCed = true
+			entry.overBudgetGCBytes = repoBytes
+		} else if !overBudget {
+			entry.overBudgetGCed = false
+			entry.overBudgetGCBytes = 0
+		}
+
 		if err := h.clearMirrorDirtyLocked(repoID, entry); err != nil {
 			return "", defaultHead{}, err
 		}
 		entry.initialized = true
+		if overBudget {
+			h.log.Warn("git_mirror_over_budget",
+				"repo", repoSlug,
+				"repo_id", repoID,
+				"repo_bytes", repoBytes,
+				"total_bytes", repoBytes+otherBytes,
+				"repo_limit", repoBudget,
+				"total_limit", totalBudget,
+			)
+		}
 		return mp, head, nil
+	}
+
+	if err := h.checkFilesystemHeadroom(0); err != nil {
+		return "", defaultHead{}, err
+	}
+	_, otherBytes, err := measureMirrorsUsage(h.mirrorsDir, "")
+	if err != nil {
+		return "", defaultHead{}, err
+	}
+	if otherBytes >= totalBudget {
+		h.reclaimIdleMirrorsUsage(ctx, repoID)
+		_, otherBytes, err = measureMirrorsUsage(h.mirrorsDir, "")
+		if err != nil {
+			return "", defaultHead{}, err
+		}
+	}
+	if otherBytes >= totalBudget {
+		entry.overBudget = true
+		return "", defaultHead{}, errMirrorBudgetExceeded
 	}
 
 	mirrorRoot := filepath.Dir(mp)
@@ -335,6 +570,25 @@ func (h *Handler) ensureAndRefreshMirrorLocked(ctx context.Context, repoID int64
 	if err != nil {
 		return "", defaultHead{}, err
 	}
+	initBytes, otherNow, err := measureMirrorsUsage(h.mirrorsDir, tmpDir)
+	if err != nil {
+		return "", defaultHead{}, err
+	}
+	overBudget := initBytes > repoBudget || initBytes+otherNow > totalBudget
+	ranInitGC := false
+	if overBudget {
+		gcCtx, cancelGC := context.WithTimeout(ctx, h.gcTimeout)
+		gcErr := h.fullGCMirrorLocked(gcCtx, tmpDir)
+		cancelGC()
+		if gcErr == nil {
+			ranInitGC = true
+			initBytes, otherNow, err = measureMirrorsUsage(h.mirrorsDir, tmpDir)
+			if err != nil {
+				return "", defaultHead{}, err
+			}
+			overBudget = initBytes > repoBudget || initBytes+otherNow > totalBudget
+		}
+	}
 	if err := os.Rename(tmpDir, mp); err != nil {
 		return "", defaultHead{}, fmt.Errorf("install bare mirror: %w", err)
 	}
@@ -343,6 +597,26 @@ func (h *Handler) ensureAndRefreshMirrorLocked(ctx context.Context, repoID int64
 		return "", defaultHead{}, err
 	}
 	entry.initialized = true
+	entry.overBudget = overBudget
+	if overBudget && ranInitGC {
+		if mpBytes, sErr := treeSizeBytes(mp); sErr == nil {
+			entry.overBudgetGCed = true
+			entry.overBudgetGCBytes = mpBytes
+		}
+	} else if !overBudget {
+		entry.overBudgetGCed = false
+		entry.overBudgetGCBytes = 0
+	}
+	if overBudget {
+		h.log.Warn("git_mirror_over_budget",
+			"repo", repoSlug,
+			"repo_id", repoID,
+			"repo_bytes", initBytes,
+			"total_bytes", initBytes+otherNow,
+			"repo_limit", repoBudget,
+			"total_limit", totalBudget,
+		)
+	}
 	return mp, head, nil
 }
 
@@ -587,7 +861,8 @@ func (h *Handler) pruneLooseObjectsLocked(ctx context.Context, mirrorPath string
 // fullGCMirrorLocked repacks reachable objects and prunes all unreachable
 // packed and loose objects (`git gc --prune=now`). Used when refs lose
 // reachability (force-push, upstream branch/tag deletion or rewrite), after
-// an interrupted/dirty mirror state, or when packfile count reaches the limit.
+// an interrupted/dirty mirror state, when pack/loose count reaches the periodic
+// threshold, or once after a fetch leaves a mirror over budget.
 func (h *Handler) fullGCMirrorLocked(ctx context.Context, mirrorPath string) error {
 	if err := h.cleanupMirrorTempStateLocked(mirrorPath); err != nil {
 		return err
@@ -602,28 +877,47 @@ func (h *Handler) fullGCMirrorLocked(ctx context.Context, mirrorPath string) err
 	return verifyNoMirrorKeepFilesLocked(filepath.Join(mirrorPath, "objects", "pack"))
 }
 
-func (h *Handler) refreshDirFromUpstream(ctx context.Context, mirrorPath, owner, repo string) (defaultHead, error) {
+func (h *Handler) discoverUpstreamRefs(ctx context.Context, owner, repo string, includeAllRefs bool) (defaultHead, map[string]string, error) {
 	upstreamURL := "git@upstream.invalid:" + owner + "/" + repo + ".git"
 	expectedCmd := "git-upload-pack '" + owner + "/" + repo + ".git'"
+	stdoutLimit := h.lsRemoteStdoutLimit()
+	if includeAllRefs {
+		stdoutLimit = h.refSnapshotByteLimit()
+	}
 
-	// 1. Discover upstream default branch symref (HEAD).
-	var head defaultHead
+	var (
+		head         defaultHead
+		upstreamRefs map[string]string
+	)
 	err := h.withUpstreamSSHLimited(ctx, expectedCmd, int64(h.refSnapshotByteLimit()), func(sockPath, token string) error {
 		args := append(h.baseGitArgs(false), "ls-remote", "--symref", upstreamURL, "HEAD")
+		if includeAllRefs {
+			args = append(args, "refs/heads/*", "refs/tags/*")
+		}
 		env := h.upstreamSSHEnv(sockPath, token)
-		out, err := h.runGitStdoutLimited(ctx, h.lsRemoteStdoutLimit(), args, env)
+		out, err := h.runGitStdoutLimited(ctx, stdoutLimit, args, env)
 		if err != nil {
 			return err
 		}
 		head = parseLSRemoteDefaultHead(out)
+		if includeAllRefs {
+			upstreamRefs, err = parseLSRemoteBranchesAndTags(out, h.refSnapshotRecordLimit())
+			if err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	if err != nil {
-		return defaultHead{}, fmt.Errorf("upstream ls-remote: %w", err)
+		return defaultHead{}, nil, fmt.Errorf("upstream ls-remote: %w", err)
 	}
+	return head, upstreamRefs, nil
+}
 
-	// 2. Fetch all branches and tags into the bare mirror.
-	err = h.withUpstreamSSH(ctx, expectedCmd, func(sockPath, token string) error {
+func (h *Handler) fetchBranchesAndTagsFromUpstream(ctx context.Context, mirrorPath, owner, repo string) error {
+	upstreamURL := "git@upstream.invalid:" + owner + "/" + repo + ".git"
+	expectedCmd := "git-upload-pack '" + owner + "/" + repo + ".git'"
+	err := h.withUpstreamSSH(ctx, expectedCmd, func(sockPath, token string) error {
 		args := append(h.baseGitArgs(false),
 			"-C", mirrorPath,
 			"fetch", "--atomic", "--prune", "--no-auto-gc", "--quiet",
@@ -638,10 +932,12 @@ func (h *Handler) refreshDirFromUpstream(ctx context.Context, mirrorPath, owner,
 		return nil
 	})
 	if err != nil {
-		return defaultHead{}, fmt.Errorf("upstream fetch: %w", err)
+		return fmt.Errorf("upstream fetch: %w", err)
 	}
+	return nil
+}
 
-	// 3. Point mirror HEAD at upstream's current default branch.
+func (h *Handler) applyMirrorDefaultHead(ctx context.Context, mirrorPath string, head defaultHead) (defaultHead, error) {
 	if head.ref != "" && head.oid != "" {
 		// The separate fetch must agree with the advertised default tip.
 		args := append(h.baseGitArgs(false), "-C", mirrorPath, "rev-parse", "--verify", "--quiet", head.ref+"^{commit}")
@@ -654,8 +950,86 @@ func (h *Handler) refreshDirFromUpstream(ctx context.Context, mirrorPath, owner,
 			return defaultHead{}, fmt.Errorf("update mirror HEAD: %w (%s)", err, strings.TrimSpace(string(out)))
 		}
 	}
-
 	return head, nil
+}
+
+func (h *Handler) syncOverBudgetDefaultHeadLocked(
+	ctx context.Context,
+	mirrorPath string,
+	targetRefs map[string]string,
+	head defaultHead,
+) (defaultHead, error) {
+	if head.ref != "" && head.oid != "" && targetRefs[head.ref] == head.oid {
+		return h.applyMirrorDefaultHead(ctx, mirrorPath, head)
+	}
+	symTarget := ""
+	if head.ref != "" && ValidHeadsRef(head.ref) && targetRefs[head.ref] != "" {
+		symTarget = head.ref
+	} else {
+		curOut, err := h.runGitStdout(ctx, append(h.baseGitArgs(false), "-C", mirrorPath, "symbolic-ref", "--quiet", "HEAD"), nil)
+		curRef := strings.TrimSpace(string(curOut))
+		if err != nil || targetRefs[curRef] == "" {
+			for _, preferred := range []string{"refs/heads/main", "refs/heads/master"} {
+				if targetRefs[preferred] != "" {
+					symTarget = preferred
+					break
+				}
+			}
+			if symTarget == "" {
+				var heads []string
+				for ref := range targetRefs {
+					if strings.HasPrefix(ref, "refs/heads/") {
+						heads = append(heads, ref)
+					}
+				}
+				slices.Sort(heads)
+				if len(heads) > 0 {
+					symTarget = heads[0]
+				}
+			}
+		}
+	}
+	if symTarget != "" {
+		args := append(h.baseGitArgs(false), "-C", mirrorPath, "symbolic-ref", "HEAD", symTarget)
+		if out, err := h.runGitCombined(ctx, args, nil); err != nil {
+			return defaultHead{}, fmt.Errorf("update mirror HEAD: %w (%s)", err, strings.TrimSpace(string(out)))
+		}
+	}
+	return defaultHead{}, nil
+}
+
+func (h *Handler) refreshDirFromUpstream(ctx context.Context, mirrorPath, owner, repo string) (defaultHead, error) {
+	head, _, err := h.discoverUpstreamRefs(ctx, owner, repo, false)
+	if err != nil {
+		return defaultHead{}, err
+	}
+	if err := h.fetchBranchesAndTagsFromUpstream(ctx, mirrorPath, owner, repo); err != nil {
+		return defaultHead{}, err
+	}
+	return h.applyMirrorDefaultHead(ctx, mirrorPath, head)
+}
+
+func parseLSRemoteBranchesAndTags(out []byte, recordLimit int) (map[string]string, error) {
+	refs := make(map[string]string)
+	sc := bufio.NewScanner(bytes.NewReader(out))
+	sc.Buffer(make([]byte, 0, 4096), maxRefSnapshotLineBytes)
+	for sc.Scan() {
+		value, target, ok := strings.Cut(sc.Text(), "\t")
+		if !ok || strings.HasSuffix(target, "^{}") || !isHexOID(value) || IsZeroOID(value) {
+			continue
+		}
+		if !strings.HasPrefix(target, "refs/heads/") && !strings.HasPrefix(target, "refs/tags/") {
+			continue
+		}
+		if _, exists := refs[target]; !exists && recordLimit > 0 && len(refs) >= recordLimit {
+			return nil, fmt.Errorf("upstream ls-remote: exceeded %d ref limit", recordLimit)
+		}
+		refs[target] = value
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	return refs, nil
 }
 
 func parseLSRemoteDefaultHead(out []byte) defaultHead {
@@ -769,6 +1143,29 @@ func (h *Handler) validateAndPushUpstreamLocked(
 	}
 	if req.AlternateObjectDir != "" {
 		quarantineEnv = append(quarantineEnv, "GIT_ALTERNATE_OBJECT_DIRECTORIES="+req.AlternateObjectDir)
+	}
+
+	// Enforce soft per-repo, aggregate mirror, and filesystem headroom budgets
+	// after incoming objects sit in quarantine and before inspecting history or
+	// forwarding anything upstream. No compaction runs inside the hook.
+	if err := h.checkFilesystemHeadroom(0); err != nil {
+		return updates, "rejected", "mirror_budget_exceeded", false, hookResponse{
+			Allow:   false,
+			Message: mirrorBudgetUserMessage(err),
+		}
+	}
+	repoBytes, otherBytes, usageErr := measureMirrorsUsage(h.mirrorsDir, mirrorPath)
+	if usageErr != nil {
+		return updates, "rejected", "mirror_usage_check_failed", false, hookResponse{
+			Allow:   false,
+			Message: "gateway: could not verify git mirror disk usage",
+		}
+	}
+	if repoBytes > h.limits.EffectiveMirrorRepoDisk() || repoBytes+otherBytes > h.limits.EffectiveMirrorDisk() {
+		return updates, "rejected", "mirror_budget_exceeded", false, hookResponse{
+			Allow:   false,
+			Message: "gateway: push exceeds git mirror disk budget; raise limits.mirror_repo_disk or limits.mirror_disk",
+		}
 	}
 
 	anyForced := false

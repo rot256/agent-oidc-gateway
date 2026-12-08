@@ -414,9 +414,6 @@ func (f *fakeUpstream) runGit(sc *ssh.ServerConn, ch ssh.Channel, sub, repoPath 
 	binary.BigEndian.PutUint32(buf[:], code)
 	_, _ = ch.SendRequest("exit-status", false, buf[:])
 	_ = ch.Close()
-	// The stdin copier is unblocked by the connection closing; the gateway
-	// uses one connection per upstream operation.
-	_ = sc.Close()
 }
 
 func (f *fakeUpstream) Close() {

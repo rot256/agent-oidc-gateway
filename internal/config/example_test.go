@@ -117,6 +117,9 @@ func TestExampleGatewayConfigValid(t *testing.T) {
 	if len(cfg.Secrets) < 3 {
 		t.Errorf("expected at least 3 example secrets, got %d", len(cfg.Secrets))
 	}
+	if cfg.Limits.EffectiveMirrorDisk() != 10<<30 || cfg.Limits.EffectiveMirrorRepoDisk() != 2<<30 || cfg.Limits.EffectiveMaxPackSize() != 256<<20 {
+		t.Errorf("unexpected example limits: %+v", cfg.Limits)
+	}
 
 	// Verify example ACL rules: auto-approved blanket read and scoped agent branch write.
 	readPair, err := grants.ParsePair("github:read", "other/repo", nil)

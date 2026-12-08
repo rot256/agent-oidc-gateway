@@ -461,10 +461,22 @@ func TestParseStrict_RejectsUnknownDuplicateAndMissingFields(t *testing.T) {
 		t.Fatalf("unknown field unexpectedly passed ParseStrict")
 	}
 
-	// The removed mirror limit was never enforced. Strict decoding rejects
-	// the entire obsolete limits section, as it does other unknown keys.
-	if _, err := ParseStrict([]byte(valid + "\nlimits:\n  mirror_disk: 50GiB\n")); err == nil || !strings.Contains(err.Error(), "field limits not found") {
-		t.Fatalf("expected unknown limits field error, got: %v", err)
+	// Valid mirror disk and pack limits parse strictly; unknown or inverted fields fail.
+	cfgLimits, err := ParseStrict([]byte(valid + "\nlimits:\n  mirror_disk: 50GiB\n  mirror_repo_disk: 4GiB\n  max_pack_size: 128MiB\n"))
+	if err != nil {
+		t.Fatalf("valid limits config failed ParseStrict: %v", err)
+	}
+	if cfgLimits.Limits.EffectiveMirrorDisk() != 50<<30 || cfgLimits.Limits.EffectiveMirrorRepoDisk() != 4<<30 || cfgLimits.Limits.EffectiveMaxPackSize() != 128<<20 {
+		t.Fatalf("unexpected parsed limits: %+v", cfgLimits.Limits)
+	}
+	if _, err := ParseStrict([]byte(valid + "\nlimits:\n  mirror_disk: 100MiB\n  mirror_repo_disk: 200MiB\n")); err == nil || !strings.Contains(err.Error(), "limits.mirror_repo_disk must not exceed limits.mirror_disk") {
+		t.Fatalf("expected inverted mirror_repo_disk error, got: %v", err)
+	}
+	if _, err := ParseStrict([]byte(valid + "\nlimits:\n  mirror_disk: null\n")); err == nil || !strings.Contains(err.Error(), "limits.mirror_disk must not be null") {
+		t.Fatalf("expected null limits.mirror_disk error, got: %v", err)
+	}
+	if _, err := ParseStrict([]byte(valid + "\nlimits:\n  unknown_limit: 10MiB\n")); err == nil {
+		t.Fatalf("expected unknown limits field error")
 	}
 
 	removed := strings.Replace(valid, "lifetimes:\n", "lifetimes:\n  refresh_window: 24h\n", 1)

@@ -2,6 +2,7 @@ package gitgw
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -12,12 +13,15 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
+	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
+	"github.com/rot256/agent-oidc-gateway/internal/gitgw/gitpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 )
@@ -841,3 +845,580 @@ func TestPostPushPruneDecoupledFromDialTimeoutAndSlowGC(t *testing.T) {
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+func randomIncompressibleBlob(t *testing.T, n int) []byte {
+	t.Helper()
+	buf := make([]byte, n)
+	if _, err := rand.Read(buf); err != nil {
+		t.Fatal(err)
+	}
+	return buf
+}
+
+func commitBlobInRepo(t *testing.T, bareRepo, parentOID string, data []byte, msg string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", "-C", bareRepo, "hash-object", "-w", "--stdin")
+	cmd.Stdin = bytes.NewReader(data)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("hash-object: %v\n%s", err, string(out))
+	}
+	blobOID := strings.TrimSpace(string(out))
+
+	treeCmd := exec.CommandContext(t.Context(), "git", "-C", bareRepo, "mktree")
+	treeCmd.Stdin = strings.NewReader(fmt.Sprintf("100644 blob %s\tpayload.bin\n", blobOID))
+	treeOut, err := treeCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("mktree: %v\n%s", err, string(treeOut))
+	}
+	treeOID := strings.TrimSpace(string(treeOut))
+	return strings.TrimSpace(concGitMust(t, bareRepo, "commit-tree", treeOID, "-p", parentOID, "-m", msg))
+}
+
+func TestMirrorDiskAndPackBudgetsEnforced(t *testing.T) {
+	t.Run("startup_cleans_orphaned_init_dirs", func(t *testing.T) {
+		dataDir := t.TempDir()
+		staleInit := filepath.Join(dataDir, "mirrors-id", ".init-crashed")
+		if err := os.MkdirAll(staleInit, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(staleInit, "orphan.pack"), make([]byte, 4096), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		up := startFakeUpstream(t)
+		t.Cleanup(up.Close)
+		h, err := New(Config{
+			DataDir:      dataDir,
+			SSHKeyPEM:    up.ownerPEM,
+			UpstreamAddr: up.addr,
+			HostKeys:     []string{up.hostKey},
+			BinaryPath:   testHelperBinary(t),
+		}, newConcAuth(t, "alice"), auditlog.New(io.Discard, 50))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		t.Cleanup(func() { _ = h.Close() })
+		if _, err := os.Stat(staleInit); !os.IsNotExist(err) {
+			t.Fatalf("stale .init-crashed survived Handler startup: %v", err)
+		}
+	})
+
+	t.Run("push_exceeding_max_pack_size_rejected_with_clear_error", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		var logMu sync.Mutex
+		auth := newConcAuth(t, "alice")
+		e := newConcEnvWithAuthorizer(t, githubpolicy.PushPolicy{}, auth, func(cfg *Config) {
+			cfg.Limits = gitpolicy.LimitsConfig{
+				MirrorDisk:     10 << 20,
+				MirrorRepoDisk: 5 << 20,
+				MaxPackSize:    64 << 10, // 64 KiB pack limit
+			}
+		})
+		setConcHandler(e, func(h *Handler) {
+			h.log = auditlog.New(writerFunc(func(p []byte) (int, error) {
+				logMu.Lock()
+				defer logMu.Unlock()
+				return logBuf.Write(p)
+			}), 200)
+		})
+
+		bigCommit := commitBlobInRepo(t, e.local, e.mainOID, randomIncompressibleBlob(t, 160<<10), "oversized push")
+		branch := concRef("alice", "too-big")
+		out, err := e.push("alice", bigCommit, branch)
+		if err == nil {
+			t.Fatalf("oversized push unexpectedly succeeded:\n%s", out)
+		}
+		if !strings.Contains(out, "git mirror disk budget") && !strings.Contains(out, "pack exceeds maximum allowed size") {
+			t.Fatalf("missing clear budget error in push output:\n%s", out)
+		}
+		if refsOf(t, e.upRepo)[branch] != "" {
+			t.Fatal("oversized push modified upstream")
+		}
+		logMu.Lock()
+		logged := logBuf.String()
+		logMu.Unlock()
+		if !strings.Contains(logged, `"reason":"mirror_budget_exceeded"`) {
+			t.Fatalf("expected mirror_budget_exceeded audit reason, got:\n%s", logged)
+		}
+
+		// Subsequent small push within budget still succeeds cleanly.
+		smallCommit := e.commit(e.mainOID, "fits within pack budget")
+		if out, err := e.push("alice", smallCommit, concRef("alice", "small-ok")); err != nil {
+			t.Fatalf("small push after rejected oversized push failed: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("per_repo_and_aggregate_mirror_disk_budgets_refuse_further_growth", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		var logMu sync.Mutex
+		var liveLimitsMu sync.Mutex
+		liveLimits := gitpolicy.LimitsConfig{
+			MirrorDisk:     cfgval.ByteSize(500 << 10),
+			MirrorRepoDisk: cfgval.ByteSize(350 << 10),
+			MaxPackSize:    cfgval.ByteSize(350 << 10),
+		}
+		auth := newConcAuth(t, "alice")
+		repoID := githubrepo.ID(concOwner + "/" + concRepo)
+		e := newConcEnvWithAuthorizer(t, githubpolicy.PushPolicy{}, auth, func(cfg *Config) {
+			cfg.Limits = liveLimits
+			cfg.LiveLimits = func() gitpolicy.LimitsConfig {
+				liveLimitsMu.Lock()
+				defer liveLimitsMu.Unlock()
+				return liveLimits
+			}
+		})
+		setConcHandler(e, func(h *Handler) {
+			h.log = auditlog.New(writerFunc(func(p []byte) (int, error) {
+				logMu.Lock()
+				defer logMu.Unlock()
+				return logBuf.Write(p)
+			}), 200)
+		})
+
+		// 1. Seed ~220 KiB incompressible commit on primary repo; initial fetch succeeds.
+		seedCommit := commitBlobInRepo(t, e.local, e.mainOID, randomIncompressibleBlob(t, 220<<10), "repo1 base")
+		concGitMust(t, e.local, "push", "--quiet", e.upRepo, seedCommit+":refs/heads/main")
+		if out, err := e.lsRemote("alice"); err != nil {
+			t.Fatalf("initial fetch within budget failed: %v\n%s", err, out)
+		}
+
+		// 2. Push another ~200 KiB to primary repo (would exceed 350 KiB per-repo budget):
+		//    pre-receive hook measures usage and refuses without running compaction.
+		overRepoCommit := commitBlobInRepo(t, e.local, seedCommit, randomIncompressibleBlob(t, 200<<10), "exceeds repo budget")
+		out, err := e.push("alice", overRepoCommit, concRef("alice", "over-repo"))
+		if err == nil || !strings.Contains(out, "git mirror disk budget") {
+			t.Fatalf("push exceeding per-repo budget: err=%v\n%s", err, out)
+		}
+		if refsOf(t, e.upRepo)[concRef("alice", "over-repo")] != "" {
+			t.Fatal("rejected over-budget push reached upstream")
+		}
+
+		// 3. Upstream grows primary repo past 350 KiB directly: the fetch that leaves
+		//    the mirror over budget keeps the fetched state (no rollback), runs GC once,
+		//    emits git_mirror_over_budget, and blocks further pushes and growth fetches.
+		concGitMust(t, e.local, "push", "--quiet", e.upRepo, overRepoCommit+":refs/heads/upstream-huge")
+		out, err = e.lsRemote("alice")
+		if err != nil || !strings.Contains(out, overRepoCommit) {
+			t.Fatalf("fetch crossing soft budget failed or dropped upstream state: err=%v\n%s", err, out)
+		}
+		mp := e.h.mirrorPath(repoID)
+		if got := strings.TrimSpace(concGitMust(t, mp, "rev-parse", "refs/heads/upstream-huge")); got != overRepoCommit {
+			t.Fatalf("mirror did not keep fetched upstream-huge tip: got %s, want %s", got, overRepoCommit)
+		}
+		logMu.Lock()
+		logged := logBuf.String()
+		logMu.Unlock()
+		if !strings.Contains(logged, `"msg":"git_mirror_over_budget"`) {
+			t.Fatalf("expected git_mirror_over_budget alert in audit log, got:\n%s", logged)
+		}
+
+		// Further pushes to the over-budget repo are refused immediately with a
+		// remedy pointing to limits.mirror_repo_disk and limits.mirror_disk.
+		tinyPushCommit := e.commit(seedCommit, "tiny push while over budget")
+		out, err = e.push("alice", tinyPushCommit, concRef("alice", "blocked-while-over"))
+		if err == nil || !strings.Contains(out, "git mirror disk budget exceeded") || !strings.Contains(out, "limits.mirror_repo_disk") || !strings.Contains(out, "limits.mirror_disk") {
+			t.Fatalf("push to over-budget repo missing remedy: err=%v\n%s", err, out)
+		}
+
+		// Non-growing fetches still succeed while upstream has no new objects.
+		if out, err := e.lsRemote("alice"); err != nil || !strings.Contains(out, overRepoCommit) {
+			t.Fatalf("non-growing fetch on over-budget mirror failed: %v\n%s", err, out)
+		}
+
+		// When upstream adds new refs with missing objects while the mirror is
+		// over budget, reads (ls-remote, clone, fetch) of upstream refs whose
+		// tips already exist in the mirror continue to succeed without
+		// downloading the new upstream objects, while locally satisfiable ref
+		// aliases/deletions still apply.
+		moreUpstream := e.commit(overRepoCommit, "more upstream growth while over budget")
+		concGitMust(t, e.local, "push", "--quiet", e.upRepo, moreUpstream+":refs/heads/upstream-more")
+		concGitMust(t, e.upRepo, "update-ref", "refs/heads/local-alias", seedCommit)
+
+		out, err = e.lsRemote("alice")
+		if err != nil {
+			t.Fatalf("ls-remote on over-budget mirror after upstream growth failed: %v\n%s", err, out)
+		}
+		if !strings.Contains(out, seedCommit+"\trefs/heads/main") || !strings.Contains(out, seedCommit+"\trefs/heads/local-alias") {
+			t.Fatalf("ls-remote did not serve existing main and local-alias tips:\n%s", out)
+		}
+		if strings.Contains(out, moreUpstream) {
+			t.Fatalf("over-budget mirror unexpectedly advertised new upstream objects:\n%s", out)
+		}
+		if _, err := concGit(mp, nil, "cat-file", "-e", moreUpstream); err == nil {
+			t.Fatalf("over-budget read downloaded new object %s", moreUpstream)
+		}
+
+		agentClone := filepath.Join(t.TempDir(), "alice-clone")
+		if out, err := concGit("", e.clientEnv("alice"), "clone", "--quiet", e.url(), agentClone); err != nil {
+			t.Fatalf("agent clone of over-budget mirror failed: %v\n%s", err, out)
+		}
+		if got := strings.TrimSpace(concGitMust(t, agentClone, "rev-parse", "HEAD")); got != seedCommit {
+			t.Fatalf("agent clone HEAD = %s, want existing mirror tip %s", got, seedCommit)
+		}
+		if out, err := concGit(agentClone, e.clientEnv("alice"), "fetch", "--quiet", "origin"); err != nil {
+			t.Fatalf("agent fetch of over-budget mirror failed: %v\n%s", err, out)
+		}
+
+		// Raising limits via live reload unblocks growth fetches and pushes.
+		liveLimitsMu.Lock()
+		liveLimits.MirrorDisk = cfgval.ByteSize(700 << 10)
+		liveLimits.MirrorRepoDisk = cfgval.ByteSize(550 << 10)
+		liveLimitsMu.Unlock()
+		if out, err := e.lsRemote("alice"); err != nil || !strings.Contains(out, moreUpstream) {
+			t.Fatalf("fetch after raising limits failed: %v\n%s", err, out)
+		}
+
+		// Lower limits back to 350 KiB / 500 KiB, then delete oversized upstream
+		// branches while advancing main by another commit: the next read prunes
+		// and GCs the mirror back under budget, clears overBudget automatically,
+		// fetches the new main commit, and restores push capability without
+		// manual operator action.
+		liveLimitsMu.Lock()
+		liveLimits.MirrorDisk = cfgval.ByteSize(500 << 10)
+		liveLimits.MirrorRepoDisk = cfgval.ByteSize(350 << 10)
+		liveLimitsMu.Unlock()
+		concGitMust(t, e.upRepo, "update-ref", "-d", "refs/heads/upstream-more")
+		concGitMust(t, e.upRepo, "update-ref", "-d", "refs/heads/upstream-huge")
+		afterShrinkMain := e.commit(seedCommit, "main commit after upstream shrank")
+		concGitMust(t, e.local, "push", "--quiet", e.upRepo, afterShrinkMain+":refs/heads/main")
+		if out, err := concGit(agentClone, e.clientEnv("alice"), "fetch", "--quiet", "origin"); err != nil {
+			t.Fatalf("agent fetch after upstream shrank failed: %v\n%s", err, out)
+		}
+		if got := strings.TrimSpace(concGitMust(t, agentClone, "rev-parse", "origin/main")); got != afterShrinkMain {
+			t.Fatalf("origin/main after shrink recovery = %s, want %s", got, afterShrinkMain)
+		}
+		recoveredPushCommit := e.commit(afterShrinkMain, "push after mirror shrank")
+		if out, err := e.push("alice", recoveredPushCommit, concRef("alice", "recovered-push")); err != nil {
+			t.Fatalf("push after mirror shrank back under budget failed: %v\n%s", err, out)
+		}
+
+		// 4. Second repository with ~310 KiB fits per-repo (< 350 KiB) and pushes
+		//    aggregate usage (~220 + 310 = 530 KiB) past MirrorDisk (500 KiB):
+		//    its initial fetch keeps the mirror and alerts, after which new repo
+		//    mirrors (repo3) and further pushes across repos are refused.
+		repo2Name := concRepo + "-second"
+		upRepo2 := filepath.Join(e.up.reposDir, concOwner, repo2Name+".git")
+		concGitMust(t, "", "init", "--quiet", "--bare", "-b", "main", upRepo2)
+		repo2Commit := commitBlobInRepo(t, e.local, e.mainOID, randomIncompressibleBlob(t, 310<<10), "repo2 base")
+		concGitMust(t, e.local, "push", "--quiet", upRepo2, repo2Commit+":refs/heads/main")
+
+		repo2URL := "git@gateway.invalid:" + concOwner + "/" + repo2Name + ".git"
+		if out, err := concGit("", e.clientEnv("alice"), "ls-remote", repo2URL); err != nil || !strings.Contains(out, repo2Commit) {
+			t.Fatalf("repo2 initial fetch crossing aggregate soft bound failed: %v\n%s", err, out)
+		}
+
+		// Third repository initial fetch is refused because aggregate usage is now >= MirrorDisk.
+		repo3Name := concRepo + "-third"
+		upRepo3 := filepath.Join(e.up.reposDir, concOwner, repo3Name+".git")
+		concGitMust(t, "", "init", "--quiet", "--bare", "-b", "main", upRepo3)
+		concGitMust(t, e.local, "push", "--quiet", upRepo3, e.mainOID+":refs/heads/main")
+		repo3URL := "git@gateway.invalid:" + concOwner + "/" + repo3Name + ".git"
+		out, err = concGit("", e.clientEnv("alice"), "ls-remote", repo3URL)
+		if err == nil || !strings.Contains(out, "git mirror disk budget exceeded") {
+			t.Fatalf("repo3 initial fetch above aggregate budget was not refused: err=%v\n%s", err, out)
+		}
+		leftovers, err := readDirMatching(e.h.mirrorsDir, func(name string) bool {
+			return strings.HasPrefix(name, ".init-")
+		})
+		if err != nil || len(leftovers) != 0 {
+			t.Fatalf("refused initial clone left .init-* dirs: %v (err=%v)", leftovers, err)
+		}
+
+		// Pushes to primary repo are also refused while aggregate usage exceeds MirrorDisk.
+		cBlockedTotal := e.commit(recoveredPushCommit, "blocked by aggregate budget")
+		out, err = e.push("alice", cBlockedTotal, concRef("alice", "recovered-push"))
+		if err == nil || !strings.Contains(out, "git mirror disk budget exceeded") {
+			t.Fatalf("push above aggregate MirrorDisk was not refused: err=%v\n%s", err, out)
+		}
+	})
+
+	t.Run("filesystem_headroom_floor_preserves_space_for_state_commits", func(t *testing.T) {
+		var fakeAvail atomic.Int64
+		fakeAvail.Store(512 << 20) // 512 MiB available initially
+		auth := newConcAuth(t, "alice")
+		e := newConcEnvWithAuthorizer(t, githubpolicy.PushPolicy{}, auth, func(cfg *Config) {
+			cfg.statfsAvail = func(string) (int64, bool) {
+				return fakeAvail.Load(), true
+			}
+		})
+		if out, err := e.lsRemote("alice"); err != nil {
+			t.Fatalf("initial fetch: %v\n%s", err, out)
+		}
+		// Inject low free filesystem space below the 64 MiB reserve floor.
+		fakeAvail.Store(16 << 20) // 16 MiB < 64 MiB reserve
+		out, err := e.lsRemote("alice")
+		if err == nil || !strings.Contains(out, "insufficient free disk space in git mirror volume") {
+			t.Fatalf("fetch under low disk headroom: err=%v\n%s", err, out)
+		}
+		c := e.commit(e.mainOID, "blocked by low fs headroom")
+		out, err = e.push("alice", c, concRef("alice", "low-disk"))
+		if err == nil || !strings.Contains(out, "insufficient free disk space in git mirror volume") {
+			t.Fatalf("push under low disk headroom: err=%v\n%s", err, out)
+		}
+		if !SameFilesystem(e.h.mirrorsDir, filepath.Dir(e.h.mirrorsDir)) {
+			t.Fatal("expected SameFilesystem to report true for parent and child directory on Linux")
+		}
+	})
+
+	t.Run("recoverable_dirty_or_uncompacted_over_budget_mirror_runs_gc_before_deciding", func(t *testing.T) {
+		auth := newConcAuth(t, "alice")
+		repoID := githubrepo.ID(concOwner + "/" + concRepo)
+		e := newConcEnvWithAuthorizer(t, githubpolicy.PushPolicy{}, auth, func(cfg *Config) {
+			cfg.Limits = gitpolicy.LimitsConfig{
+				MirrorDisk:     cfgval.ByteSize(600 << 10),
+				MirrorRepoDisk: cfgval.ByteSize(350 << 10),
+				MaxPackSize:    cfgval.ByteSize(350 << 10),
+			}
+		})
+
+		// Populate an over-budget mirror (~220 KiB main + ~200 KiB large branch > 350 KiB).
+		seedCommit := commitBlobInRepo(t, e.local, e.mainOID, randomIncompressibleBlob(t, 220<<10), "base within budget")
+		hugeCommit := commitBlobInRepo(t, e.local, seedCommit, randomIncompressibleBlob(t, 200<<10), "oversized branch")
+		concGitMust(t, e.local, "push", "--quiet", e.upRepo, seedCommit+":refs/heads/main")
+		concGitMust(t, e.local, "push", "--quiet", e.upRepo, hugeCommit+":refs/heads/large")
+		if out, err := e.lsRemote("alice"); err != nil || !strings.Contains(out, hugeCommit) {
+			t.Fatalf("populate over-budget mirror: err=%v\n%s", err, out)
+		}
+
+		// Simulate interruption after completing the deletion fetch of `large`
+		// with `.needs-prune` persisted on disk before full GC could run, and
+		// then advance upstream `main` by a new commit.
+		e.assertHandlersReturned()
+		concGitMust(t, e.upRepo, "update-ref", "-d", "refs/heads/large")
+		mp := e.h.mirrorPath(repoID)
+		entry := e.h.repoEntry(repoID)
+		entry.mu.Lock()
+		if err := e.h.markMirrorDirtyLocked(repoID, entry); err != nil {
+			entry.mu.Unlock()
+			t.Fatal(err)
+		}
+		concGitMust(t, mp, "update-ref", "-d", "refs/heads/large")
+		entry.mu.Unlock()
+
+		nextMain := e.commit(seedCommit, "small commit after interrupted deletion")
+		concGitMust(t, e.local, "push", "--quiet", e.upRepo, nextMain+":refs/heads/main")
+
+		// First ordinary read must run pending recovery GC, recompute usage back
+		// under 350 KiB, clear overBudget, and fetch/serve nextMain immediately.
+		cloneDir := filepath.Join(t.TempDir(), "recovered-clone")
+		if out, err := concGit("", e.clientEnv("alice"), "clone", "--quiet", e.url(), cloneDir); err != nil {
+			t.Fatalf("clone after interrupted deletion failed: %v\n%s", err, out)
+		}
+		if got := strings.TrimSpace(concGitMust(t, cloneDir, "rev-parse", "HEAD")); got != nextMain {
+			t.Fatalf("clone HEAD = %s, want %s", got, nextMain)
+		}
+		if _, err := os.Stat(e.h.dirtyMarkerPath(repoID)); !os.IsNotExist(err) {
+			t.Fatalf("dirty marker survived recovery: %v", err)
+		}
+
+		// Even without `.needs-prune`, uncompacted unreachable objects pushing
+		// the mirror over budget are GCed first before deciding over-budget.
+		e.assertHandlersReturned()
+		junkCmd := exec.CommandContext(t.Context(), "git", "-C", mp, "hash-object", "-w", "--stdin")
+		junkCmd.Stdin = bytes.NewReader(randomIncompressibleBlob(t, 180<<10))
+		if out, err := junkCmd.CombinedOutput(); err != nil {
+			t.Fatalf("write unreachable blob: %v\n%s", err, string(out))
+		}
+		afterJunkMain := e.commit(nextMain, "main commit while uncompacted junk sits in mirror")
+		concGitMust(t, e.local, "push", "--quiet", e.upRepo, afterJunkMain+":refs/heads/main")
+
+		if out, err := concGit(cloneDir, e.clientEnv("alice"), "fetch", "--quiet", "origin"); err != nil {
+			t.Fatalf("fetch with reclaimable uncompacted objects failed: %v\n%s", err, out)
+		}
+		if got := strings.TrimSpace(concGitMust(t, cloneDir, "rev-parse", "origin/main")); got != afterJunkMain {
+			t.Fatalf("origin/main = %s, want %s", got, afterJunkMain)
+		}
+		pushCommit := e.commit(afterJunkMain, "push after gc reclaimed budget")
+		if out, err := e.push("alice", pushCommit, concRef("alice", "post-gc-push")); err != nil {
+			t.Fatalf("push after gc reclaimed budget failed: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("over_budget_refresh_applies_checked_ls_remote_tips_without_refetch_toctou", func(t *testing.T) {
+		realGit, err := exec.LookPath("git")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctrlDir := t.TempDir()
+		logPath := filepath.Join(ctrlDir, "git-ops.log")
+		hookScript := filepath.Join(ctrlDir, "on-ls-remote.sh")
+		wrapPath := filepath.Join(ctrlDir, "git-wrap")
+		wrapper := fmt.Sprintf(`#!/bin/sh
+REAL_GIT='%s'
+LOG_FILE='%s'
+HOOK='%s'
+sub=""
+prev_c=0
+for arg in "$@"; do
+  if [ "$prev_c" = "1" ]; then
+    prev_c=0
+    continue
+  fi
+  case "$arg" in
+    -c|-C) prev_c=1 ;;
+    -*) ;;
+    *) sub="$arg"; break ;;
+  esac
+done
+printf '%%s\n' "$sub" >> "$LOG_FILE"
+"$REAL_GIT" "$@"
+rc=$?
+if [ "$rc" -eq 0 ] && [ "$sub" = "ls-remote" ] && [ -x "$HOOK" ]; then
+  "$HOOK"
+fi
+exit "$rc"
+`, strings.ReplaceAll(realGit, "'", `'\''`),
+			strings.ReplaceAll(logPath, "'", `'\''`),
+			strings.ReplaceAll(hookScript, "'", `'\''`))
+		if err := os.WriteFile(wrapPath, []byte(wrapper), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		auth := newConcAuth(t, "alice")
+		repoID := githubrepo.ID(concOwner + "/" + concRepo)
+		e := newConcEnvWithAuthorizer(t, githubpolicy.PushPolicy{}, auth, func(cfg *Config) {
+			cfg.GitBin = wrapPath
+			cfg.Limits = gitpolicy.LimitsConfig{
+				MirrorDisk:     cfgval.ByteSize(600 << 10),
+				MirrorRepoDisk: cfgval.ByteSize(350 << 10),
+				MaxPackSize:    cfgval.ByteSize(350 << 10),
+			}
+		})
+
+		// Seed mirror over 350 KiB budget (~420 KiB reachable), including a branch
+		// `refs/heads/topic` that will be swapped for `refs/heads/topic/sub` (D/F swap).
+		seedCommit := commitBlobInRepo(t, e.local, e.mainOID, randomIncompressibleBlob(t, 220<<10), "base")
+		hugeCommit := commitBlobInRepo(t, e.local, seedCommit, randomIncompressibleBlob(t, 200<<10), "huge")
+		concGitMust(t, e.local, "push", "--quiet", e.upRepo, seedCommit+":refs/heads/main")
+		concGitMust(t, e.local, "push", "--quiet", e.upRepo, seedCommit+":refs/heads/topic")
+		concGitMust(t, e.local, "push", "--quiet", e.upRepo, hugeCommit+":refs/heads/huge")
+		if out, err := e.lsRemote("alice"); err != nil || !strings.Contains(out, hugeCommit) {
+			t.Fatalf("seed over-budget mirror: err=%v\n%s", err, out)
+		}
+
+		// Replace `refs/heads/topic` with `refs/heads/topic/sub` and advertise
+		// `refs/heads/checked-alias` to an already-local commit (so all OIDs in
+		// ls-remote exist locally AND refs differ from beforeRefs), and stage a
+		// concurrent upstream push that fires the instant ls-remote finishes.
+		concGitMust(t, e.upRepo, "update-ref", "-d", "refs/heads/topic")
+		concGitMust(t, e.upRepo, "update-ref", "refs/heads/topic/sub", seedCommit)
+		concGitMust(t, e.upRepo, "update-ref", "refs/heads/checked-alias", seedCommit)
+		racedCommit := commitBlobInRepo(t, e.local, seedCommit, randomIncompressibleBlob(t, 120<<10), "raced post-ls-remote growth")
+		// Push racedCommit into upstream under a hidden non-heads/non-tags ref first
+		// so the hook can flip refs/heads/main and refs/heads/raced-new atomically
+		// right after ls-remote exits.
+		concGitMust(t, e.local, "push", "--quiet", e.upRepo, racedCommit+":refs/staging/raced")
+
+		hookBody := fmt.Sprintf(`#!/bin/sh
+rm -f '%s'
+'%s' -C '%s' update-ref refs/heads/main '%s'
+'%s' -C '%s' update-ref refs/heads/raced-new '%s'
+`,
+			strings.ReplaceAll(hookScript, "'", `'\''`),
+			strings.ReplaceAll(realGit, "'", `'\''`),
+			strings.ReplaceAll(e.upRepo, "'", `'\''`),
+			racedCommit,
+			strings.ReplaceAll(realGit, "'", `'\''`),
+			strings.ReplaceAll(e.upRepo, "'", `'\''`),
+			racedCommit,
+		)
+		if err := os.WriteFile(hookScript, []byte(hookBody), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(logPath)
+
+		out, err := e.lsRemote("alice")
+		if err != nil {
+			t.Fatalf("over-budget read during concurrent upstream update failed: %v\n%s", err, out)
+		}
+		if !strings.Contains(out, seedCommit+"\trefs/heads/checked-alias") || !strings.Contains(out, seedCommit+"\trefs/heads/topic/sub") || strings.Contains(out, "\trefs/heads/topic\n") {
+			t.Fatalf("checked-alias or topic/sub D/F swap from ls-remote snapshot was not applied:\n%s", out)
+		}
+		if !strings.Contains(out, seedCommit+"\trefs/heads/main") || strings.Contains(out, racedCommit) {
+			t.Fatalf("over-budget refresh leaked or downloaded post-ls-remote raced commit:\n%s", out)
+		}
+
+		mp := e.h.mirrorPath(repoID)
+		if _, err := concGit(mp, nil, "cat-file", "-e", racedCommit); err == nil {
+			t.Fatalf("over-budget refresh downloaded uninspected raced object %s", racedCommit)
+		}
+		opsRaw, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for op := range strings.SplitSeq(string(opsRaw), "\n") {
+			if strings.TrimSpace(op) == "fetch" {
+				t.Fatalf("over-budget refresh spawned a second upstream git fetch:\n%s", string(opsRaw))
+			}
+		}
+	})
+
+	t.Run("over_budget_force_push_to_missing_object_deletes_ref_and_scrubs_old_commits", func(t *testing.T) {
+		auth := newConcAuth(t, "alice")
+		repoID := githubrepo.ID(concOwner + "/" + concRepo)
+		e := newConcEnvWithAuthorizer(t, githubpolicy.PushPolicy{}, auth, func(cfg *Config) {
+			cfg.Limits = gitpolicy.LimitsConfig{
+				MirrorDisk:     cfgval.ByteSize(600 << 10),
+				MirrorRepoDisk: cfgval.ByteSize(350 << 10),
+				MaxPackSize:    cfgval.ByteSize(350 << 10),
+			}
+		})
+
+		// Seed mirror over 350 KiB budget via `keep` (~200 KiB) + `huge` (~200 KiB)
+		// plus `main` pointing to a distinct commit `purgedMain` that will be
+		// force-pushed out of upstream history.
+		baseCommit := commitBlobInRepo(t, e.local, e.mainOID, randomIncompressibleBlob(t, 200<<10), "shared base")
+		hugeCommit := commitBlobInRepo(t, e.local, baseCommit, randomIncompressibleBlob(t, 200<<10), "huge branch keeping mirror over budget")
+		purgedMain := commitBlobInRepo(t, e.local, baseCommit, []byte("purged history payload\n"), "old main to be purged")
+		concGitMust(t, e.local, "push", "--quiet", e.upRepo, baseCommit+":refs/heads/keep")
+		concGitMust(t, e.local, "push", "--quiet", e.upRepo, hugeCommit+":refs/heads/huge")
+		concGitMust(t, e.local, "push", "--quiet", e.upRepo, purgedMain+":refs/heads/main")
+		if out, err := e.lsRemote("alice"); err != nil || !strings.Contains(out, purgedMain+"\trefs/heads/main") {
+			t.Fatalf("initial over-budget mirror seed failed: err=%v\n%s", err, out)
+		}
+
+		mp := e.h.mirrorPath(repoID)
+		if _, err := concGit(mp, nil, "cat-file", "-e", purgedMain); err != nil {
+			t.Fatalf("expected purgedMain in mirror before rewrite: %v", err)
+		}
+
+		// Upstream force-pushes `main` to a new commit not present in the mirror.
+		rewrittenMain := e.commit(baseCommit, "rewritten main without purged commit")
+		concGitMust(t, e.local, "push", "--quiet", "--force", e.upRepo, rewrittenMain+":refs/heads/main")
+
+		// Next read must delete `refs/heads/main` from the mirror and scrub
+		// `purgedMain` via full GC so old commits are unreachable via clone/fetch,
+		// while `keep` and `huge` continue serving normally.
+		lsOut, err := e.lsRemote("alice")
+		if err != nil {
+			t.Fatalf("ls-remote after upstream force-push while over budget failed: %v\n%s", err, lsOut)
+		}
+		if strings.Contains(lsOut, "refs/heads/main") || strings.Contains(lsOut, purgedMain) || strings.Contains(lsOut, rewrittenMain) {
+			t.Fatalf("over-budget mirror still advertised stale or missing main tip:\n%s", lsOut)
+		}
+		if !strings.Contains(lsOut, baseCommit+"\trefs/heads/keep") || !strings.Contains(lsOut, hugeCommit+"\trefs/heads/huge") {
+			t.Fatalf("other unchanged refs did not keep serving:\n%s", lsOut)
+		}
+		if _, err := concGit(mp, nil, "cat-file", "-e", purgedMain); err == nil {
+			t.Fatalf("purged commit %s remained in mirror object store after scrub", purgedMain)
+		}
+
+		cloneDir := filepath.Join(t.TempDir(), "clone-after-purge")
+		if out, err := concGit("", e.clientEnv("alice"), "clone", "--quiet", e.url(), cloneDir); err != nil {
+			t.Fatalf("clone of remaining refs after main purge failed: %v\n%s", err, out)
+		}
+		if _, err := concGit(cloneDir, nil, "cat-file", "-e", purgedMain); err == nil {
+			t.Fatalf("purged commit %s was transferred by clone", purgedMain)
+		}
+		if out, err := concGit(cloneDir, e.clientEnv("alice"), "fetch", "origin", purgedMain); err == nil {
+			t.Fatalf("direct fetch of purged OID %s unexpectedly succeeded:\n%s", purgedMain, out)
+		}
+		if got := strings.TrimSpace(concGitMust(t, cloneDir, "rev-parse", "origin/keep")); got != baseCommit {
+			t.Fatalf("origin/keep = %s, want %s", got, baseCommit)
+		}
+		if got := strings.TrimSpace(concGitMust(t, cloneDir, "rev-parse", "origin/huge")); got != hugeCommit {
+			t.Fatalf("origin/huge = %s, want %s", got, hugeCommit)
+		}
+	})
+}

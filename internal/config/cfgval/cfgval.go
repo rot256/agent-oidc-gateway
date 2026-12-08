@@ -11,8 +11,10 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -56,6 +58,65 @@ func (d *Duration) UnmarshalYAML(value *yaml.Node) error {
 
 func (d Duration) Std() time.Duration {
 	return time.Duration(d)
+}
+
+// ByteSize is a positive byte count parsed from YAML scalars like "50GiB" or "256MiB".
+type ByteSize uint64
+
+func (b *ByteSize) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind != yaml.ScalarNode || value.Tag == "!!null" {
+		return errors.New("byte size must be a scalar")
+	}
+	parsed, err := parseByteSize(strings.TrimSpace(value.Value))
+	if err != nil {
+		return err
+	}
+	if parsed == 0 {
+		return errors.New("byte size must be positive")
+	}
+	if parsed > math.MaxInt64 {
+		return fmt.Errorf("byte size overflow: %q", value.Value)
+	}
+	*b = ByteSize(parsed)
+	return nil
+}
+
+func parseByteSize(s string) (uint64, error) {
+	if s == "" {
+		return 0, errors.New("empty byte size")
+	}
+	suffixes := []struct {
+		suffix string
+		mult   uint64
+	}{
+		{"TiB", 1 << 40},
+		{"GiB", 1 << 30},
+		{"MiB", 1 << 20},
+		{"KiB", 1 << 10},
+		{"TB", 1000 * 1000 * 1000 * 1000},
+		{"GB", 1000 * 1000 * 1000},
+		{"MB", 1000 * 1000},
+		{"KB", 1000},
+		{"B", 1},
+	}
+	for _, entry := range suffixes {
+		if strings.HasSuffix(s, entry.suffix) {
+			numStr := strings.TrimSpace(strings.TrimSuffix(s, entry.suffix))
+			n, err := strconv.ParseUint(numStr, 10, 64)
+			if err != nil {
+				return 0, fmt.Errorf("invalid byte size %q: %w", s, err)
+			}
+			if n > ^uint64(0)/entry.mult {
+				return 0, fmt.Errorf("byte size overflow: %q", s)
+			}
+			return n * entry.mult, nil
+		}
+	}
+	n, err := strconv.ParseUint(s, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("invalid byte size %q: %w", s, err)
+	}
+	return n, nil
 }
 
 // ValidateCAPEM checks that raw is a non-empty PEM bundle of X.509 certificates.
