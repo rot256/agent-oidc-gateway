@@ -265,7 +265,7 @@ func TestAgentListAndLogRenderOnlyRelevantState(t *testing.T) {
 		"Config reload failed at 2026-12-06 09:12 UTC.", "&lt;configuration error&gt;", "The previous configuration is still in use.",
 		"Audit log delivery degraded: 7 dropped, 2 write errors.",
 		identity.Name, identity.Fingerprint, identity.Client, "Current access ends by 2026-12-07 09:12 UTC",
-		"Approved by <bdi>alice</bdi>", "Auto-approved", "Last used 2026-12-06 10:12 UTC", "Unused", "AWS role",
+		"Approved by <code><bdi>alice</bdi></code>", "Auto-approved", "Last used 2026-12-06 10:12 UTC", "Unused", "AWS role",
 		"Agent-reported IP <code>203.0.113.1</code> (unverified)", "Allowed IPs <code>192.0.2.0/24</code>",
 		"Configured IP ceiling <code>203.0.113.0/24</code>", "Agent-reported IP <code>203.0.113.19</code> (unverified). Credentials are restricted to this address.",
 		"Revoke grant 1 for " + identity.Name + ". AWS role deploy.", "Revoke grant 2 for " + identity.Name + ". AWS role deploy.",
@@ -284,7 +284,7 @@ func TestAgentListAndLogRenderOnlyRelevantState(t *testing.T) {
 	log.Warn("config_reload_failed", "reason", "could not read configuration")
 	expectPage(t, request(http.MethodGet, "/log", nil), http.StatusOK,
 		[]string{"Config reloaded", `<strong>Agent access revoked</strong>`, `class="warning-text">Config reload failed`,
-			"UI logout", "<dt>User</dt><dd><bdi>&lt;reviewer&gt;</bdi>", "SSH certificate issued", "GitHub tool call", "<dt>Authority</dt>"},
+			"UI logout", "<dt>User</dt><dd><code><bdi>&lt;reviewer&gt;</bdi></code>", "SSH certificate issued", "GitHub tool call", "<dt>Authority</dt>"},
 		[]string{"private-reason", "private-repository", `class="">`, "<dt>Sub</dt>", "<dt>Session</dt>"})
 }
 
@@ -529,27 +529,44 @@ func TestBarShowsDisplayNameAndIcon(t *testing.T) {
 	}
 }
 
-func TestPersonNameAmbiguity(t *testing.T) {
+func TestNameDirectoryAmbiguity(t *testing.T) {
 	h := NewHandler(&reviewRenderService{}, &stubUIAuth{}, nil, "", WithBaseURL("https://ui.example"))
+	name := func(p string) string { return h.nameDirectory()[p] }
 	h.rememberName("p-alice", "Alice")
-	if got := h.personName("p-alice"); got != "Alice" {
+	if got := name("p-alice"); got != "Alice" {
 		t.Fatalf("unique name = %q, want Alice", got)
 	}
-	h.rememberName("p-mallory", "Alice")
-	if got, other := h.personName("p-alice"), h.personName("p-mallory"); got != "" || other != "" {
-		t.Fatalf("shared name shown as %q and %q, want both hidden", got, other)
+	h.rememberName("p-mallory", "a LICE")
+	if a, m := name("p-alice"), name("p-mallory"); a != "" || m != "" {
+		t.Fatalf("names differing only in case and spacing shown as %q and %q", a, m)
 	}
-	h.rememberName("p-mallory", "p-alice")
-	if got := h.personName("p-mallory"); got != "" {
-		t.Fatalf("name equal to another principal shown as %q", got)
+	h.rememberName("p-mallory", "P-Alice")
+	if got := name("p-mallory"); got != "" {
+		t.Fatalf("name reading like another principal shown as %q", got)
 	}
-	if got := h.personName("p-alice"); got != "Alice" {
+	if got := name("p-alice"); got != "Alice" {
 		t.Fatalf("name after collision cleared = %q, want Alice", got)
 	}
 	h.rememberName("p-alice", "")
-	if got := h.personName("p-alice"); got != "" {
+	if got := name("p-alice"); got != "" {
 		t.Fatalf("removed name still shown as %q", got)
 	}
+}
+
+func TestLogShowsAmbiguousNamesAsPrincipals(t *testing.T) {
+	log := auditlog.New(&bytes.Buffer{}, 50)
+	h := NewHandler(&reviewRenderService{}, &stubUIAuth{}, log, "", WithBaseURL("https://ui.example"))
+	log.Info("ui_login_succeeded", "sub", "approver-1")
+	w := httptest.NewRecorder()
+	if err := h.createSession(w, "https://idp.example", idp.User{Sub: "s1", Username: "approver-1", DisplayName: "Alice"}); err != nil {
+		t.Fatal(err)
+	}
+	h.rememberName("other", "alice")
+	r := httptest.NewRequest(http.MethodGet, "https://ui.example/log", nil)
+	r.AddCookie(w.Result().Cookies()[0])
+	page := httptest.NewRecorder()
+	h.ServeHTTP(page, r)
+	expectPage(t, page, http.StatusOK, []string{`<dd><code><bdi>approver-1</bdi></code></dd>`}, []string{`<dd><bdi title="approver-1">Alice`})
 }
 
 func TestApprovedByShowsName(t *testing.T) {

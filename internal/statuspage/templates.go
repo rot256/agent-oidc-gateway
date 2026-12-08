@@ -408,7 +408,7 @@ const sessionsPageHTML = `
     <div class="grant panel">
       <div class="grant-heading">
         <div>
-          <strong>{{if .AutoApproved}}Auto-approved{{else}}Approved by {{if .ApproverName}}<bdi title="{{.ApprovedBy}}">{{.ApproverName}}</bdi>{{else}}<bdi>{{.ApprovedBy}}</bdi>{{end}}{{end}}</strong>
+          <strong>{{if .AutoApproved}}Auto-approved{{else}}Approved by {{if .ApproverName}}<bdi title="{{.ApprovedBy}}">{{.ApproverName}}</bdi>{{else}}<code><bdi>{{.ApprovedBy}}</bdi></code>{{end}}{{end}}</strong>
           <p class="term">{{date .ApprovedAt}} · {{if .LastUsedAt.IsZero}}Unused{{else}}Last used {{date .LastUsedAt}}{{end}}</p>
         </div>
         {{if or $.CanRevokeAll .OwnedByActor}}
@@ -484,7 +484,7 @@ const logPageHTML = `
       <time>{{date .Time}}</time>
       <div>
         <strong{{with levelClass .Level}} class="{{.}}"{{end}}>{{eventLabel .Message}}</strong>
-        {{with .Attrs}}<dl class="log-attributes">{{range .}}<div><dt>{{eventLabel .Key}}</dt><dd>{{if .Name}}<bdi title="{{.Value}}">{{.Name}}</bdi>{{else}}<bdi>{{logValue .Attr}}</bdi>{{end}}</dd></div>{{end}}</dl>{{end}}
+        {{with .Attrs}}<dl class="log-attributes">{{range .}}<div><dt>{{eventLabel .Key}}</dt><dd>{{if .Name}}<bdi title="{{.Value}}">{{.Name}}</bdi>{{else if .Person}}<code><bdi>{{.Value}}</bdi></code>{{else}}<bdi>{{logValue .Attr}}</bdi>{{end}}</dd></div>{{end}}</dl>{{end}}
       </div>
     </li>
     {{end}}

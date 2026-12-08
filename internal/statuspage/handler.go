@@ -539,26 +539,34 @@ func (h *Handler) rememberName(principal, name string) {
 	h.names[principal] = name
 }
 
-// personName returns the remembered display name for principal, or "" when
-// none is known or the name is ambiguous: shared with another remembered
-// user, or equal to another user's principal. Ambiguous names fall back to
-// the principal so one user cannot appear as another.
-func (h *Handler) personName(principal string) string {
+// nameKey folds case and spacing so names that read alike collide.
+func nameKey(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(s), ""))
+}
+
+// nameDirectory returns the display names that are safe to show in place of
+// principals, resolved once per page so every row agrees. A name is left out
+// when it is shared with another remembered user or reads like a remembered
+// principal, so one user cannot appear as another. Pages render principals in
+// a distinct style, so a name also cannot pass for a principal that is not
+// remembered.
+func (h *Handler) nameDirectory() map[string]string {
 	h.namesMu.Lock()
 	defer h.namesMu.Unlock()
-	name := h.names[principal]
-	if name == "" {
-		return ""
-	}
-	if _, isPrincipal := h.names[name]; isPrincipal {
-		return ""
-	}
-	for other, otherName := range h.names {
-		if other != principal && otherName == name {
-			return ""
+	uses := make(map[string]int, 2*len(h.names))
+	for principal, name := range h.names {
+		uses[nameKey(name)]++
+		if k := nameKey(principal); k != nameKey(name) {
+			uses[k]++
 		}
 	}
-	return name
+	dir := make(map[string]string, len(h.names))
+	for principal, name := range h.names {
+		if uses[nameKey(name)] == 1 {
+			dir[principal] = name
+		}
+	}
+	return dir
 }
 
 func (h *Handler) clearSession(w http.ResponseWriter, r *http.Request) {

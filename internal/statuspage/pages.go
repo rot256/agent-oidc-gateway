@@ -459,10 +459,11 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 	}
 	page.Navigation = "agents"
 	data := sessionsViewData{pageData: page, Snapshot: snap, CanRevokeAll: h.svc.CanRevokeAll(sess.sub, sess.groups)}
+	names := h.nameDirectory()
 	for _, identity := range snap.Sessions {
 		agent := activeAgent{SessionView: identity}
 		for i, grant := range identity.Grants {
-			entry := sessionGrant{Ordinal: i + 1, GrantView: grant, ApproverName: h.personName(grant.ApprovedBy), Duration: grantLifetime(grant.Lifetime, grant.AccessDuration, grant.Refreshable)}
+			entry := sessionGrant{Ordinal: i + 1, GrantView: grant, ApproverName: names[grant.ApprovedBy], Duration: grantLifetime(grant.Lifetime, grant.AccessDuration, grant.Refreshable)}
 			for _, pair := range grant.ReviewPairs {
 				row, ok := reviewPermission(pair)
 				if !ok {
@@ -487,24 +488,28 @@ type logEntryView struct {
 	Attrs []logAttrView
 }
 
-// logAttrView is one /log attribute. For attributes naming a signed-in user,
-// Name holds their display name when known and Value stays the principal.
+// logAttrView is one /log attribute. Person marks attributes naming a UI
+// user; Name then holds their display name when known and Value stays the
+// principal.
 type logAttrView struct {
 	auditlog.Attr
-	Name string
+	Person bool
+	Name   string
 }
 
 // personLogAttrs are /log attributes whose value is a UI user's principal.
 var personLogAttrs = map[string]bool{"sub": true, "actor": true}
 
 func (h *Handler) logViews(entries []auditlog.Entry) []logEntryView {
+	names := h.nameDirectory()
 	views := make([]logEntryView, 0, len(entries))
 	for _, e := range entries {
 		v := logEntryView{Entry: e, Attrs: make([]logAttrView, 0, len(e.Attrs))}
 		for _, a := range e.Attrs {
 			av := logAttrView{Attr: a}
 			if personLogAttrs[a.Key] {
-				av.Name = h.personName(a.Value)
+				av.Person = true
+				av.Name = names[a.Value]
 			}
 			v.Attrs = append(v.Attrs, av)
 		}
