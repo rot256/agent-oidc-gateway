@@ -129,18 +129,19 @@ type memoryCore struct {
 	mu     sync.RWMutex
 	closed bool
 
-	bearers          map[[32]byte]*derivedBearer
-	sessionsByID     map[string]*sessionState
-	active           map[string]*sessionState
-	ownTokens        map[string]*ownTokenBucket
-	ownTokenBytes    int
-	maxOwnTokenBytes int
-	observedLeaves   map[string]observedLeaf
-	terminal         list.List
-	terminalByID     map[string]*list.List
-	resetVersion     uint64
-	identityResets   map[string]identityReset
-	issuer           enroll.Issuer
+	bearers               map[[32]byte]*derivedBearer
+	sessionsByID          map[string]*sessionState
+	active                map[string]*sessionState
+	ownTokens             map[string]*ownTokenBucket
+	ownTokenBytes         int
+	ownTokenBytesByClient map[string]int
+	maxOwnTokenBytes      int
+	observedLeaves        map[string]observedLeaf
+	terminal              list.List
+	terminalByID          map[string]*list.List
+	resetVersion          uint64
+	identityResets        map[string]identityReset
+	issuer                enroll.Issuer
 
 	pendingByHash     map[[32]byte]*pendingRequest
 	operations        map[string]*requestFence
@@ -333,19 +334,20 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.T
 		baseCtx:         baseCtx,
 		cancelBase:      cancel,
 
-		bearers:           make(map[[32]byte]*derivedBearer),
-		sessionsByID:      make(map[string]*sessionState),
-		active:            make(map[string]*sessionState),
-		ownTokens:         make(map[string]*ownTokenBucket),
-		maxOwnTokenBytes:  maxOwnTokenTotalBytes,
-		observedLeaves:    make(map[string]observedLeaf),
-		terminalByID:      make(map[string]*list.List),
-		identityResets:    make(map[string]identityReset),
-		pendingByHash:     make(map[[32]byte]*pendingRequest),
-		operations:        make(map[string]*requestFence),
-		submissions:       make(map[string]int),
-		polls:             make(map[string]int),
-		admissionsChanged: make(chan struct{}),
+		bearers:               make(map[[32]byte]*derivedBearer),
+		sessionsByID:          make(map[string]*sessionState),
+		active:                make(map[string]*sessionState),
+		ownTokens:             make(map[string]*ownTokenBucket),
+		ownTokenBytesByClient: make(map[string]int),
+		maxOwnTokenBytes:      maxOwnTokenTotalBytes,
+		observedLeaves:        make(map[string]observedLeaf),
+		terminalByID:          make(map[string]*list.List),
+		identityResets:        make(map[string]identityReset),
+		pendingByHash:         make(map[[32]byte]*pendingRequest),
+		operations:            make(map[string]*requestFence),
+		submissions:           make(map[string]int),
+		polls:                 make(map[string]int),
+		admissionsChanged:     make(chan struct{}),
 	}
 
 	c.wg.Add(1)

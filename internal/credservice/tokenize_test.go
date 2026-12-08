@@ -998,3 +998,89 @@ func TestTokenizeGWVersionCheck(t *testing.T) {
 		t.Fatalf("token damaged by rejected outdated client: %+v", res)
 	}
 }
+
+func TestTokenizePerClientShareAndPerIdentityByteCap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := enrolled.Config(t, rawConfig(), time.Now())
+		tokB := "gwc_tokenize_client_b_000000000000000000000000A"
+		cfg.Clients["client-b"] = config.ClientConfig{TokenHash: config.HashClientToken(tokB)}
+		cfg.AgentIdentity.EnrollRateLimit = 100
+		m, err := NewUnlocked(cfg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = m.Close() })
+		c := m.core
+		// 4 MiB global across 2 clients -> 2 MiB fair share per client, 1 MiB max per identity.
+		c.mu.Lock()
+		c.maxOwnTokenBytes = 4 << 20
+		c.mu.Unlock()
+
+		enrollFor := func(tok, slug string) (*http.Request, Identity) {
+			t.Helper()
+			time.Sleep(time.Second)
+			req, _ := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, tok, slug)
+			id, err := m.Admit(req)
+			if err != nil {
+				t.Fatalf("Admit(%s): %v", slug, err)
+			}
+			return req, id
+		}
+
+		maxChunk := fmt.Sprintf(`{"value":%q}`, strings.Repeat("s", secretpolicy.MaxOwnTokenValueBytes))
+
+		// Identity A1 fills its 1 MiB per-identity byte cap (16 x 64 KiB); 17th fails with tokenize_capacity.
+		pA1, idA1 := enrollFor(enrolled.Token, "a1")
+		for range maxOwnTokenBytesPerIdentity / secretpolicy.MaxOwnTokenValueBytes {
+			tokenizePost(t, m, pA1, maxChunk, http.StatusOK)
+		}
+		rOverID := control(m, t.Context(), pA1, http.MethodPost, routeTokenize, `{"value":"x"}`)
+		if prob := controlProblem(t, rOverID, http.StatusTooManyRequests); prob.Code != "tokenize_capacity" {
+			t.Fatalf("per-identity byte cap problem = %+v, want tokenize_capacity", prob)
+		}
+
+		// Identity A2 fills the second 1 MiB of client-a's 2 MiB share.
+		pA2, idA2 := enrollFor(enrolled.Token, "a2")
+		for range maxOwnTokenBytesPerIdentity / secretpolicy.MaxOwnTokenValueBytes {
+			tokenizePost(t, m, pA2, maxChunk, http.StatusOK)
+		}
+
+		// Identity A3 (same compromised bootstrap token) is now capped at client-a's 2 MiB share.
+		pA3, _ := enrollFor(enrolled.Token, "a3")
+		rOverClient := control(m, t.Context(), pA3, http.MethodPost, routeTokenize, `{"value":"x"}`)
+		if prob := controlProblem(t, rOverClient, http.StatusTooManyRequests); prob.Code != "tokenize_capacity" {
+			t.Fatalf("per-client share problem = %+v, want tokenize_capacity", prob)
+		}
+
+		// Honest client-b still has its full 2 MiB fair share untouched.
+		pB1, _ := enrollFor(tokB, "b1")
+		var lastBRef string
+		for range maxOwnTokenBytesPerIdentity / secretpolicy.MaxOwnTokenValueBytes {
+			out := tokenizePost(t, m, pB1, maxChunk, http.StatusOK)
+			lastBRef = strings.TrimPrefix(out.Ref, "gwref:own/")
+		}
+		pB2, _ := enrollFor(tokB, "b2")
+		for range maxOwnTokenBytesPerIdentity / secretpolicy.MaxOwnTokenValueBytes {
+			tokenizePost(t, m, pB2, maxChunk, http.StatusOK)
+		}
+		resB := redeemItems(t, m, pB1, fmt.Sprintf(`{"own":%q,"max_value_bytes":%d}`, lastBRef, secretpolicy.MaxOwnTokenValueBytes), false, secretpolicy.MaxOwnTokenValueBytes, http.StatusOK)
+		if len(resB) != 1 || resB[0].Value == nil || len(*resB[0].Value) != secretpolicy.MaxOwnTokenValueBytes {
+			t.Fatalf("client-b redeem failed under client-a exhaustion: %+v", resB)
+		}
+
+		// Revoking A1 and A2 releases client-a's tracked bytes back to 0 so A3 can store.
+		if err := m.RevokeIdentity(t.Context(), idA1.ID(), concApprover, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.RevokeIdentity(t.Context(), idA2.ID(), concApprover, nil); err != nil {
+			t.Fatal(err)
+		}
+		c.mu.Lock()
+		aBytes := c.ownTokenBytesByClient[enrolled.Client]
+		c.mu.Unlock()
+		if aBytes != 0 {
+			t.Fatalf("client-a tracked bytes after revoke = %d, want 0", aBytes)
+		}
+		tokenizePost(t, m, pA3, `{"value":"recovered"}`, http.StatusOK)
+	})
+}
