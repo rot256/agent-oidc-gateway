@@ -47,7 +47,22 @@ var (
 	// ErrGenerationRetired indicates a requested generation is no longer the
 	// workspace's published current generation.
 	ErrGenerationRetired = errors.New("generation is no longer current; rewire or run \"gw init\"")
+	// ErrWorkspaceRelocated indicates the workspace state record was created at
+	// a different directory path than where it is being opened.
+	ErrWorkspaceRelocated = errors.New("workspace state path mismatch")
 )
+
+type workspaceRelocatedError struct {
+	createdAt string
+	openedAt  string
+}
+
+func (e *workspaceRelocatedError) Error() string {
+	return fmt.Sprintf("workspace state was created at %s, not %s; run gw init or set %s", e.createdAt, e.openedAt, EnvDir)
+}
+
+func (e *workspaceRelocatedError) Unwrap() error            { return ErrWorkspaceRelocated }
+func (e *workspaceRelocatedError) hasRemediationHint() bool { return true }
 
 // Workspace represents an open, security-validated .gw state directory held by
 // an O_DIRECTORY file descriptor.
@@ -568,7 +583,7 @@ func validateLoadedGeneration(wsPath, genID string, privKey *mldsa.PrivateKey, r
 		return nil, fmt.Errorf("generation record ID %q does not match directory %q", rec.Generation, genID)
 	}
 	if rec.WorkspacePath != wsPath {
-		return nil, fmt.Errorf("workspace state was created at %s, not %s; run gw init or set %s", rec.WorkspacePath, wsPath, EnvDir)
+		return nil, &workspaceRelocatedError{createdAt: rec.WorkspacePath, openedAt: wsPath}
 	}
 	canonOrigin, err := tlsutil.CanonicalizeOrigin(rec.Origin)
 	if err != nil || canonOrigin.Canonical != rec.Origin {

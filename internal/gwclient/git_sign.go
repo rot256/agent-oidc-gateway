@@ -255,7 +255,7 @@ func resolveTransientSigningConfig(
 		if errors.Is(err, context.Canceled) {
 			return nil, "", err
 		}
-		if !strings.Contains(err.Error(), "; ") {
+		if !hasRemediationHint(err) {
 			if dirPresent {
 				return nil, "", fmt.Errorf("%w; fix or unset %s", err, EnvDir)
 			}
@@ -302,7 +302,7 @@ func resolveTransientSigningConfig(
 		if errors.Is(err, context.DeadlineExceeded) {
 			return nil, "", fmt.Errorf("timed out opening gateway session (%w); wait for any concurrent gw command to finish or check gateway connectivity", err)
 		}
-		if !errors.Is(err, context.Canceled) && !strings.Contains(err.Error(), "; ") {
+		if !errors.Is(err, context.Canceled) && !hasRemediationHint(err) {
 			return nil, "", fmt.Errorf("%w; check %s, %s, or run \"gw status\"", err, EnvOrigin, EnvServerCert)
 		}
 		return nil, "", err

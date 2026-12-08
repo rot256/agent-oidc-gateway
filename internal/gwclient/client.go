@@ -73,6 +73,54 @@ var ErrGatewayLocked = errors.New("the gateway is locked; an operator must unloc
 // HTTP 503 and error code "shutting_down".
 var ErrGatewayShuttingDown = errors.New("the gateway is shutting down")
 
+// ErrOriginMismatch indicates the workspace is enrolled for a different gateway
+// origin than GW_ORIGIN.
+var ErrOriginMismatch = errors.New("workspace origin mismatch")
+
+type originMismatchError struct {
+	enrolled   string
+	configured string
+}
+
+func (e *originMismatchError) Error() string {
+	return fmt.Sprintf("workspace is enrolled for %s, not %s; run \"gw init\" to re-enroll or set %s", e.enrolled, e.configured, EnvDir)
+}
+
+func (e *originMismatchError) Unwrap() error            { return ErrOriginMismatch }
+func (e *originMismatchError) hasRemediationHint() bool { return true }
+
+// remediationHinted is implemented by errors that declare structurally whether
+// their message already carries an actionable remediation hint.
+type remediationHinted interface {
+	hasRemediationHint() bool
+}
+
+type hintedError struct {
+	err error
+}
+
+func (e *hintedError) Error() string            { return e.err.Error() }
+func (e *hintedError) Unwrap() error            { return e.err }
+func (e *hintedError) hasRemediationHint() bool { return true }
+
+func withHint(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &hintedError{err: err}
+}
+
+func hasRemediationHint(err error) bool {
+	var h remediationHinted
+	if errors.As(err, &h) && h.hasRemediationHint() {
+		return true
+	}
+	return errors.Is(err, ErrWorkspaceNotFound) ||
+		errors.Is(err, ErrNotEnrolled) ||
+		errors.Is(err, ErrGenerationRetired) ||
+		errors.Is(err, ErrGatewayLocked)
+}
+
 // RemoteAPIError represents a structured JSON error returned by the gateway
 // over a verified pinned HTTPS connection.
 type RemoteAPIError struct {
@@ -109,10 +157,21 @@ func (e *RemoteAPIError) Error() string {
 		}
 		return fmt.Sprintf("gateway rejected gw %s. Upgrade gw.", buildinfo.Version)
 	}
-	if desc, ok := safeRemoteErrorDescription(e.Status, e.Code); ok {
+	if desc, _, ok := safeRemoteErrorInfo(e.Status, e.Code); ok {
 		return fmt.Sprintf("gateway error (%d %s): %s", e.Status, e.Code, desc)
 	}
 	return fmt.Sprintf("gateway error (HTTP %d)", e.Status)
+}
+
+func (e *RemoteAPIError) hasRemediationHint() bool {
+	if e == nil {
+		return false
+	}
+	if e.isLocked() || e.Status == http.StatusUpgradeRequired {
+		return true
+	}
+	_, hasHint, ok := safeRemoteErrorInfo(e.Status, e.Code)
+	return ok && hasHint
 }
 
 // Unwrap exposes ErrGatewayLocked for HTTP 503 "locked" responses and
@@ -127,140 +186,140 @@ func (e *RemoteAPIError) Unwrap() error {
 	return nil
 }
 
-func safeRemoteErrorDescription(status int, code string) (string, bool) {
+func safeRemoteErrorInfo(status int, code string) (desc string, hasHint bool, ok bool) {
 	switch {
 	case status == http.StatusUnauthorized && code == "unauthorized":
-		return "authentication required or bootstrap token rejected", true
+		return "authentication required or bootstrap token rejected", false, true
 	case status == http.StatusUnauthorized && code == "certificate_expired":
-		return "client certificate expired; run \"gw init\" to enroll a new identity", true
+		return "client certificate expired; run \"gw init\" to enroll a new identity", true, true
 	case status == http.StatusUnauthorized && code == "issuer_changed":
-		return "client certificate issuer changed; run \"gw init\" to re-enroll", true
+		return "client certificate issuer changed; run \"gw init\" to re-enroll", true, true
 	case status == http.StatusUnauthorized && code == "certificate_invalid":
-		return "client certificate does not match active enrollment", true
+		return "client certificate does not match active enrollment", false, true
 	case status == http.StatusForbidden && code == "client_disabled":
-		return "enrollment is disabled; run \"gw init\" to enroll a new identity", true
+		return "enrollment is disabled; run \"gw init\" to enroll a new identity", true, true
 	case status == http.StatusForbidden && code == "enrollment_expired":
-		return "enrollment has expired; run \"gw init\" to enroll a new identity", true
+		return "enrollment has expired; run \"gw init\" to enroll a new identity", true, true
 	case status == http.StatusForbidden && code == "identity_inactive":
-		return "this identity no longer has active access", true
+		return "this identity no longer has active access", false, true
 	case status == http.StatusForbidden && code == "permission_denied":
-		return "request denied by gateway policy", true
+		return "request denied by gateway policy", false, true
 	case status == http.StatusForbidden && code == "grant_missing":
-		return "a matching grant is required", true
+		return "a matching grant is required", false, true
 	case status == http.StatusForbidden && code == "cutoff_active":
-		return "gateway clock has not passed client cutoff", true
+		return "gateway clock has not passed client cutoff", false, true
 	case status == http.StatusBadRequest && code == "invalid_input":
-		return "invalid operation input", true
+		return "invalid operation input", false, true
 	case status == http.StatusBadRequest && code == "label_not_found":
-		return "a supplied label does not exist in this repository", true
+		return "a supplied label does not exist in this repository", false, true
 	case status == http.StatusBadRequest && code == "upstream_rejected":
-		return "GitHub rejected the request; check the target and supplied fields", true
+		return "GitHub rejected the request; check the target and supplied fields", true, true
 	case status == http.StatusBadRequest && code == "origin_mismatch":
-		return "request origin does not match gateway origin", true
+		return "request origin does not match gateway origin", false, true
 	case status == http.StatusBadRequest && code == "invalid_slug":
-		return "invalid workspace slug", true
+		return "invalid workspace slug", false, true
 	case status == http.StatusBadRequest && code == "invalid_csr":
-		return "invalid enrollment CSR", true
+		return "invalid enrollment CSR", false, true
 	case status == http.StatusBadRequest && code == "invalid_json":
-		return "invalid JSON request body", true
+		return "invalid JSON request body", false, true
 	case status == http.StatusBadRequest && code == "invalid_query":
-		return "invalid request query parameters", true
+		return "invalid request query parameters", false, true
 	case status == http.StatusBadRequest && code == "invalid_request":
-		return "invalid request parameters", true
+		return "invalid request parameters", false, true
 	case status == http.StatusBadRequest && code == "invalid_pairs":
-		return "one or more pairs in the request are invalid", true
+		return "one or more pairs in the request are invalid", false, true
 	case status == http.StatusBadRequest && code == "too_many_pairs":
-		return "too many pairs in batch (maximum 128)", true
+		return "too many pairs in batch (maximum 128)", false, true
 	case status == http.StatusBadRequest && code == "invalid_public_key":
-		return "gateway rejected the SSH public key", true
+		return "gateway rejected the SSH public key", false, true
 	case status == http.StatusNotFound && code == "not_found":
-		return "gateway route not found", true
+		return "gateway route not found", false, true
 	case status == http.StatusNotFound && code == "ssh_not_configured":
-		return "SSH is not configured on this gateway", true
+		return "SSH is not configured on this gateway", false, true
 	case status == http.StatusNotFound && code == "github_not_configured":
-		return "GitHub is not configured on this gateway", true
+		return "GitHub is not configured on this gateway", false, true
 	case status == http.StatusNotFound && code == "topic_not_found":
-		return "documentation topic not found; run \"gw docs\" for overview", true
+		return "documentation topic not found; run \"gw docs\" for overview", true, true
 	case status == http.StatusNotFound && code == "request_not_found":
-		return "request not found", true
+		return "request not found", false, true
 	case status == http.StatusNotFound && code == "grant_not_found":
-		return "no live grant matches the specified ID", true
+		return "no live grant matches the specified ID", false, true
 	case status == http.StatusNotFound && code == "tokenize_not_found":
-		return "stored secret not found", true
+		return "stored secret not found", false, true
 	case status == http.StatusNotFound && code == "own_missing":
-		return "stored secret is missing or expired", true
+		return "stored secret is missing or expired", false, true
 	case status == http.StatusMethodNotAllowed && code == "method_not_allowed":
-		return "HTTP method not allowed", true
+		return "HTTP method not allowed", false, true
 	case status == http.StatusConflict && code == "issuer_mismatch":
-		return "gateway client issuer changed during enrollment; retry \"gw init\"", true
+		return "gateway client issuer changed during enrollment; retry \"gw init\"", true, true
 	case status == http.StatusConflict && code == "config_changed":
-		return "gateway configuration changed during request; retry", true
+		return "gateway configuration changed during request; retry", true, true
 	case status == http.StatusConflict && code == "access_changed":
-		return "access changed during the request; retry", true
+		return "access changed during the request; retry", true, true
 	case status == http.StatusConflict && code == "quota_exceeded":
-		return "gateway name allocation quota exceeded; reuse a stable slug with \"gw init --name <slug>\" or wait for old enrollments to expire", true
+		return "gateway name allocation quota exceeded; reuse a stable slug with \"gw init --name <slug>\" or wait for old enrollments to expire", true, true
 	case status == http.StatusConflict && code == "lifetime_slug_quota_exceeded":
-		return "client lifetime workspace slug cap reached; reuse an existing slug with \"gw init --name <slug>\"", true
+		return "client lifetime workspace slug cap reached; reuse an existing slug with \"gw init --name <slug>\"", true, true
 	case status == http.StatusConflict && code == "head_changed":
-		return "pull request head changed; review the current tip before merging", true
+		return "pull request head changed; review the current tip before merging", true, true
 	case status == http.StatusConflict && code == "merge_queue":
-		return "pull request uses a merge queue; merge it on GitHub", true
+		return "pull request uses a merge queue; merge it on GitHub", true, true
 	case status == http.StatusConflict && code == "merge_refused":
-		return "GitHub refused to merge this pull request", true
+		return "GitHub refused to merge this pull request", false, true
 	case status == http.StatusConflict && code == "workflow_ambiguous":
-		return "more than one workflow matches; use its ID or file name", true
+		return "more than one workflow matches; use its ID or file name", true, true
 	case status == http.StatusConflict && code == "pr_closed":
-		return "the pull request is closed", true
+		return "the pull request is closed", false, true
 	case status == http.StatusConflict && code == "pr_revision_changed":
-		return "the pull request changed while loading the result; retry the request", true
+		return "the pull request changed while loading the result; retry the request", true, true
 	case status == http.StatusConflict && code == "issues_disabled":
-		return "issues are disabled for this repository", true
+		return "issues are disabled for this repository", false, true
 	case status == http.StatusConflict && code == "run_in_progress":
-		return "workflow run is still in progress; logs will be available when it is complete", true
+		return "workflow run is still in progress; logs will be available when it is complete", true, true
 	case status == http.StatusConflict && code == "job_in_progress":
-		return "workflow job is still in progress; logs will be available when it is complete", true
+		return "workflow job is still in progress; logs will be available when it is complete", true, true
 	case status == http.StatusUnprocessableEntity && code == "diff_contains_credentials":
-		return "pull request diff contains credentials and cannot be returned", true
+		return "pull request diff contains credentials and cannot be returned", false, true
 	case status == http.StatusRequestEntityTooLarge && code == "body_too_large":
-		return "request body exceeds size limit", true
+		return "request body exceeds size limit", false, true
 	case status == http.StatusRequestEntityTooLarge && code == "value_too_large":
-		return "secret exceeds 64 KiB limit", true
+		return "secret exceeds 64 KiB limit", false, true
 	case status == http.StatusTooManyRequests && code == "tokenize_limit":
-		return "this identity already has 64 stored secrets; delete unused secrets with \"gw tokenize --delete\" and try again", true
+		return "this identity already has 64 stored secrets; delete unused secrets with \"gw tokenize --delete\" and try again", true, true
 	case status == http.StatusTooManyRequests && code == "tokenize_capacity":
-		return "gateway stored secret memory limit reached; delete unused secrets with \"gw tokenize --delete\" and try again", true
+		return "gateway stored secret memory limit reached; delete unused secrets with \"gw tokenize --delete\" and try again", true, true
 	case status == http.StatusTooManyRequests && code == "rate_limited":
-		return "rate limit exceeded; retry later", true
+		return "rate limit exceeded; retry later", true, true
 	case status == http.StatusTooManyRequests && code == "limit_reached":
-		return "gateway limit reached for this identity or client; retry or release unused access", true
+		return "gateway limit reached for this identity or client; retry or release unused access", true, true
 	case status == http.StatusBadGateway && code == "upstream_unavailable":
-		return "gateway could not verify target with upstream service; retry", true
+		return "gateway could not verify target with upstream service; retry", true, true
 	case status == http.StatusBadGateway && code == "request_interrupted":
-		return "gateway could not finish checking this request; retry", true
+		return "gateway could not finish checking this request; retry", true, true
 	case status == http.StatusBadGateway && code == "labels_refused":
-		return "GitHub did not accept the requested issue labels", true
+		return "GitHub did not accept the requested issue labels", false, true
 	case status == http.StatusBadGateway && code == "result_too_large":
-		return "complete GitHub result exceeds the gateway limit", true
+		return "complete GitHub result exceeds the gateway limit", false, true
 	case status == http.StatusServiceUnavailable && code == "unavailable":
-		return "gateway is unavailable", true
+		return "gateway is unavailable", false, true
 	case status == http.StatusServiceUnavailable && code == "shutting_down":
-		return "gateway is shutting down", true
+		return "gateway is shutting down", false, true
 	case status == http.StatusServiceUnavailable && code == "store_fenced":
-		return "gateway namespace store is fenced pending operator verification", true
+		return "gateway namespace store is fenced pending operator verification", false, true
 	case status == http.StatusServiceUnavailable && code == "store_unavailable":
-		return "gateway namespace store is unavailable", true
+		return "gateway namespace store is unavailable", false, true
 	case status == http.StatusServiceUnavailable && code == "issuer_unavailable":
-		return "gateway client issuer is unavailable", true
+		return "gateway client issuer is unavailable", false, true
 	case status == http.StatusServiceUnavailable && code == "clock_not_advanced":
-		return "gateway clock is not ready for enrollment", true
+		return "gateway clock is not ready for enrollment", false, true
 	case status == http.StatusServiceUnavailable && code == "certificate_expired":
-		return "gateway could not publish a valid certificate; retry", true
+		return "gateway could not publish a valid certificate; retry", true, true
 	case status == http.StatusInternalServerError && code == "internal_error":
-		return "gateway could not complete the request", true
+		return "gateway could not complete the request", false, true
 	case status == http.StatusInternalServerError && code == "invalid_raw_value":
-		return "the raw secret cannot be delivered as an environment value", true
+		return "the raw secret cannot be delivered as an environment value", false, true
 	default:
-		return "", false
+		return "", false, false
 	}
 }
 
@@ -995,14 +1054,14 @@ func openGatewaySession(ctx context.Context, opts SessionOptions, ws *Workspace)
 	}
 
 	if gen.Record.Origin != endpoint.Origin.Canonical {
-		return nil, fmt.Errorf("workspace is enrolled for %s, not %s; run \"gw init\" to re-enroll or set %s", gen.Record.Origin, endpoint.Origin.Canonical, EnvDir)
+		return nil, &originMismatchError{enrolled: gen.Record.Origin, configured: endpoint.Origin.Canonical}
 	}
 
 	// Gate local refusal strictly on the signed leaf certificate's validity.
 	// Cached advisory enrollment_expires_at never locally blocks a valid leaf.
 	now := nowFn().UTC()
 	if !now.Before(gen.NotAfter) {
-		return nil, fmt.Errorf("%w at %s; run \"gw init\" to enroll a new identity", ErrCertificateExpired, gen.NotAfter.Format(time.RFC3339))
+		return nil, withHint(fmt.Errorf("%w at %s; run \"gw init\" to enroll a new identity", ErrCertificateExpired, gen.NotAfter.Format(time.RFC3339)))
 	}
 	if now.Before(gen.NotBefore) {
 		return nil, fmt.Errorf("%w until %s", ErrCertificateNotYetValid, gen.NotBefore.Format(time.RFC3339))
@@ -1041,7 +1100,7 @@ func openGatewaySession(ctx context.Context, opts SessionOptions, ws *Workspace)
 			freshNow := nowFn().UTC()
 			if !freshNow.Before(gen.NotAfter) || freshNow.Before(gen.NotBefore) {
 				httpClient.CloseIdleConnections()
-				return nil, fmt.Errorf("%w at %s; run \"gw init\" to enroll a new identity", ErrCertificateExpired, gen.NotAfter.Format(time.RFC3339))
+				return nil, withHint(fmt.Errorf("%w at %s; run \"gw init\" to enroll a new identity", ErrCertificateExpired, gen.NotAfter.Format(time.RFC3339)))
 			}
 			if opts.Mode == CallModeControl && opts.Warnings != nil {
 				msg := fmt.Sprintf("gw: warning: certificate renewal failed (%s); continuing with current certificate", advisoryErr.Error())
@@ -1098,7 +1157,7 @@ func performRenewal(
 		return gen, curClient, false, false, err, nil
 	}
 	if fresh.ID != gen.ID {
-		return gen, curClient, false, false, fmt.Errorf("%w: workspace identity changed during renewal; retry the command", ErrGenerationRetired), nil
+		return gen, curClient, false, false, withHint(fmt.Errorf("%w: workspace identity changed during renewal; retry the command", ErrGenerationRetired)), nil
 	}
 	if fresh.Record.Origin != endpoint.Origin.Canonical {
 		return gen, curClient, false, false, fmt.Errorf("workspace origin changed to %s", fresh.Record.Origin), nil
@@ -1106,7 +1165,7 @@ func performRenewal(
 
 	now := nowFn().UTC()
 	if !now.Before(fresh.NotAfter) {
-		return gen, curClient, false, false, fmt.Errorf("%w at %s; run \"gw init\" to enroll a new identity", ErrCertificateExpired, fresh.NotAfter.Format(time.RFC3339)), nil
+		return gen, curClient, false, false, withHint(fmt.Errorf("%w at %s; run \"gw init\" to enroll a new identity", ErrCertificateExpired, fresh.NotAfter.Format(time.RFC3339))), nil
 	}
 	if now.Before(fresh.NotBefore) {
 		return gen, curClient, false, false, fmt.Errorf("%w until %s", ErrCertificateNotYetValid, fresh.NotBefore.Format(time.RFC3339)), nil

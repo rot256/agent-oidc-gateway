@@ -400,8 +400,8 @@ func TestE2EEnrollRenewWarningsAndTransportSwitch(t *testing.T) {
 		}),
 		Now: gw.Now,
 	})
-	if err == nil || !strings.Contains(err.Error(), "enrolled for") {
-		t.Fatalf("expected origin mismatch error, got %v", err)
+	if !errors.Is(err, ErrOriginMismatch) {
+		t.Fatalf("expected ErrOriginMismatch, got %v", err)
 	}
 
 	// 3. Fresh cert (<24h old): OpenGatewaySession does NOT renew and emits no warning.
@@ -1021,8 +1021,8 @@ func TestE2ECopiedWorkspaceRejected(t *testing.T) {
 		Getenv: gw.envNoToken(copyDir),
 		Now:    gw.Now,
 	})
-	if err == nil || !strings.Contains(err.Error(), "created at") {
-		t.Fatalf("expected creation path mismatch error for copied workspace, got %v", err)
+	if !errors.Is(err, ErrWorkspaceRelocated) {
+		t.Fatalf("expected ErrWorkspaceRelocated for copied workspace, got %v", err)
 	}
 }
 

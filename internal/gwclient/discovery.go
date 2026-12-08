@@ -23,7 +23,21 @@ var (
 	// the filesystem root or configured GW_CEILING_DIRECTORIES (or GW_DIR does
 	// not exist yet).
 	ErrWorkspaceNotFound = errors.New("workspace not found; run \"gw init\" to enroll")
+	// ErrWorkspaceDisappeared indicates a discovered .gw candidate vanished
+	// before it could be opened.
+	ErrWorkspaceDisappeared = errors.New("discovered workspace disappeared")
 )
+
+type workspaceDisappearedError struct {
+	path string
+}
+
+func (e *workspaceDisappearedError) Error() string {
+	return fmt.Sprintf("discovered workspace %s disappeared before it could be opened; retry or run \"gw init\" to repair the workspace", e.path)
+}
+
+func (e *workspaceDisappearedError) Unwrap() error            { return ErrWorkspaceDisappeared }
+func (e *workspaceDisappearedError) hasRemediationHint() bool { return true }
 
 // ParseCeilingDirs parses GW_CEILING_DIRECTORIES (colon-separated absolute
 // directory paths). Empty segments are ignored; any non-absolute or malformed
@@ -135,7 +149,7 @@ func DiscoverExisting(ctx context.Context, cwd string, getenv GetenvFunc) (*Work
 	ws, err := openValidatedExistingWorkspace(cand)
 	if err != nil {
 		if errors.Is(err, ErrWorkspaceNotFound) {
-			return nil, fmt.Errorf("discovered workspace %s disappeared before it could be opened; retry or run \"gw init\" to repair the workspace", cand)
+			return nil, &workspaceDisappearedError{path: cand}
 		}
 		return nil, err
 	}

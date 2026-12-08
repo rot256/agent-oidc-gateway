@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -340,8 +342,11 @@ func TestDiscoverCandidateDisappearedFailsClosed(t *testing.T) {
 	if errors.Is(err, ErrWorkspaceNotFound) {
 		t.Fatalf("DiscoverExisting collapsed disappeared candidate into ErrWorkspaceNotFound: %v", err)
 	}
-	if !strings.Contains(err.Error(), innerGWPath) || !strings.Contains(err.Error(), "retry") {
-		t.Fatalf("disappeared candidate error = %q, want discovered path %q and retry remedy", err.Error(), innerGWPath)
+	if !errors.Is(err, ErrWorkspaceDisappeared) {
+		t.Fatalf("disappeared candidate error = %v, want ErrWorkspaceDisappeared", err)
+	}
+	if !hasRemediationHint(err) {
+		t.Fatalf("disappeared candidate error missing remediation hint marker: %v", err)
 	}
 
 	// Recreate inner .gw and verify PrepareGitExec also fails closed (never falls
@@ -360,8 +365,11 @@ func TestDiscoverCandidateDisappearedFailsClosed(t *testing.T) {
 	if err == nil {
 		t.Fatal("PrepareGitExec unexpectedly fell back to plain git when discovered candidate disappeared")
 	}
-	if !strings.Contains(err.Error(), innerGWPath) || !strings.Contains(err.Error(), "retry") {
-		t.Fatalf("PrepareGitExec disappeared candidate error = %q, want path %q and retry remedy", err.Error(), innerGWPath)
+	if !errors.Is(err, ErrWorkspaceDisappeared) {
+		t.Fatalf("PrepareGitExec disappeared candidate error = %v, want ErrWorkspaceDisappeared", err)
+	}
+	if strings.Contains(err.Error(), "fix workspace permissions") {
+		t.Fatalf("PrepareGitExec appended duplicate fallback hint to already-hinted error: %q", err.Error())
 	}
 }
 
@@ -527,5 +535,63 @@ func TestGitPreflightAndGetCapabilitiesUseSharedLockWhenUnchanged(t *testing.T) 
 	}
 	if !reloaded.EnrollmentExpiresAt.Equal(wantNewExp) {
 		t.Fatalf("persisted EnrollmentExpiresAt = %s, want %s", reloaded.EnrollmentExpiresAt, wantNewExp)
+	}
+}
+
+func TestHasRemediationHintTyped(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "nil", err: nil, want: false},
+		{name: "plain error containing semicolon", err: errors.New("path /tmp/a; b rejected"), want: false},
+		{name: "wrapped plain error with hint", err: withHint(errors.New("custom; retry")), want: true},
+		{name: "ErrWorkspaceNotFound", err: ErrWorkspaceNotFound, want: true},
+		{name: "ErrNotEnrolled", err: ErrNotEnrolled, want: true},
+		{name: "ErrGenerationRetired", err: ErrGenerationRetired, want: true},
+		{name: "ErrGatewayLocked", err: ErrGatewayLocked, want: true},
+		{name: "ErrWorkspaceDisappeared", err: &workspaceDisappearedError{path: "/tmp/.gw"}, want: true},
+		{name: "ErrOriginMismatch", err: &originMismatchError{enrolled: "https://a", configured: "https://b"}, want: true},
+		{name: "ErrWorkspaceRelocated", err: &workspaceRelocatedError{createdAt: "/a", openedAt: "/b"}, want: true},
+		{name: "bare ErrCertificateExpired without hint", err: ErrCertificateExpired, want: false},
+		{name: "wrapped ErrCertificateExpired with hint", err: withHint(fmt.Errorf("%w at now; run gw init", ErrCertificateExpired)), want: true},
+		{name: "RemoteAPIError locked", err: &RemoteAPIError{Status: http.StatusServiceUnavailable, Code: "locked"}, want: true},
+		{name: "RemoteAPIError upgrade required", err: &RemoteAPIError{Status: http.StatusUpgradeRequired, minGWVersion: "v1.2.3"}, want: true},
+		{name: "RemoteAPIError certificate_expired", err: &RemoteAPIError{Status: http.StatusUnauthorized, Code: "certificate_expired"}, want: true},
+		{name: "RemoteAPIError unauthorized", err: &RemoteAPIError{Status: http.StatusUnauthorized, Code: "unauthorized"}, want: false},
+		{name: "RemoteAPIError unknown", err: &RemoteAPIError{Status: http.StatusInternalServerError, Code: "unknown"}, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := hasRemediationHint(tc.err); got != tc.want {
+				t.Fatalf("hasRemediationHint(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestResolveTransientSigningConfigIgnoresSemicolonInPath(t *testing.T) {
+	// A rejected GW_DIR whose path literally contains "; " must still get the
+	// fallback remediation hint because hint detection uses typed errors rather
+	// than matching "; " in error text.
+	badDir := filepath.Join(t.TempDir(), "dir; with semicolon", ".gw")
+	if err := os.MkdirAll(badDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{EnvDir + "=" + badDir}
+	_, _, err := resolveTransientSigningConfig(context.Background(), GitExecOptions{
+		Cwd:     t.TempDir(),
+		Getenv:  func(k string) string { v, _ := lookupEnvSlice(env, k); return v },
+		Environ: env,
+	})
+	if err == nil {
+		t.Fatal("resolveTransientSigningConfig unexpectedly succeeded for non-0700 GW_DIR")
+	}
+	if !errors.Is(err, ErrPathRejected) {
+		t.Fatalf("err = %v, want ErrPathRejected", err)
+	}
+	if !strings.Contains(err.Error(), "fix or unset "+EnvDir) {
+		t.Fatalf("err = %q, want fallback hint %q", err.Error(), "fix or unset "+EnvDir)
 	}
 }
