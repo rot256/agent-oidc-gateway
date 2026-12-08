@@ -671,8 +671,8 @@ func TestNamespaceFenceCancelsCoreAuthority(t *testing.T) {
 	}
 	assertPendingRetired(t, mgr, pending.RequestID)
 	unblock()
-	if err := <-result; !errors.Is(err, ErrLocked) {
-		t.Fatalf("pre-admitted request did not return locked after namespace fence: %v", err)
+	if err := <-result; !errors.Is(err, ErrStoreFenced) {
+		t.Fatalf("pre-admitted request did not return store fenced after namespace fence: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, namestore.FencedFilename)); err != nil {
 		t.Fatalf("persistent fence marker: %v", err)

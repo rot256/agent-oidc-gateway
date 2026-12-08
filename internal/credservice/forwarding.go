@@ -97,7 +97,10 @@ func (m *Manager) AuthorizeToken(ctx context.Context, rawToken, origin string, s
 	if err != nil {
 		return nil, err
 	}
-	if m.enrollment.IsLocked() {
+	if m.enrollment.PublishedFenced() {
+		return nil, ErrStoreFenced
+	}
+	if m.enrollment.PublishedLocked() {
 		return nil, ErrLocked
 	}
 	c.mu.Lock()

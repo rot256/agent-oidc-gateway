@@ -20,6 +20,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -966,7 +967,22 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 		return plain
 	})
 
-	// 1. Locked startup MUST fail clearly when agent_identity.ca_cert is encrypted or missing.
+	// 1. Locked startup MUST fail clearly when agent_identity.ca_cert is encrypted or missing,
+	// or when agent_identity.ca_key is left in cleartext.
+	encWithCleartextCAKey := encryptGatewayFixture(t, plainCopy, [][]string{{testSymRecipient}}, 0, symPass, "^(client_secret|token|ssh_key|value)$")
+	if gw, err := startGateway(gatewayOptions{
+		rawYAML:           encWithCleartextCAKey,
+		allowedTypes:      []string{"age"},
+		allowedRecipients: []string{testSymRecipient},
+		oidcHTTPClient:    idpSrv.Client(),
+		log:               auditlog.New(&bytes.Buffer{}, 50),
+	}); err == nil {
+		_ = gw.shutdown(context.Background())
+		t.Fatal("locked startup succeeded with cleartext agent_identity.ca_key")
+	} else if !errors.Is(err, config.ErrBootstrapCAKeyCleartext) || strings.Contains(err.Error(), "BEGIN PRIVATE KEY") {
+		t.Fatalf("locked startup with cleartext ca_key = %v, want ErrBootstrapCAKeyCleartext without key leak", err)
+	}
+
 	encWithEncryptedCA := encryptGatewayFixture(t, plainCopy, [][]string{{testSymRecipient}}, 0, symPass, "^(client_secret|token|ssh_key|value|ca_key|ca_cert)$")
 	if gw, err := startGateway(gatewayOptions{
 		rawYAML:           encWithEncryptedCA,
@@ -981,8 +997,8 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 		t.Fatalf("locked startup with encrypted ca_cert = %v, want ErrBootstrapCACertEncrypted with # gateway-bootstrap guidance", err)
 	}
 
-	withoutAI := plainCopy[:bytes.Index(plainCopy, []byte("\nagent_identity:"))]
-	encMissingCA := encryptGatewayFixture(t, withoutAI, [][]string{{testSymRecipient}}, 0, symPass)
+	withoutCACert := string(plainCopy[:bytes.Index(plainCopy, []byte("\nagent_identity:"))]) + "\nagent_identity:\n  name_state_dir: /tmp/unused\n  namespace_id: ns_0123456789abcdef0123456789abcdef\n"
+	encMissingCA := encryptGatewayFixture(t, []byte(withoutCACert), [][]string{{testSymRecipient}}, 0, symPass)
 	if gw, err := startGateway(gatewayOptions{
 		rawYAML:           encMissingCA,
 		allowedTypes:      []string{"age"},
@@ -1124,7 +1140,7 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 		{http.MethodGet, "/hetzner/staging/v1/storage_boxes", ""},
 	}
 
-	assertAllLocked := func(stage string, cli *http.Client) {
+	assertAll503Code := func(stage string, cli *http.Client, wantCode string) {
 		t.Helper()
 		for _, tc := range allRoutes {
 			var body io.Reader
@@ -1149,17 +1165,17 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 					Code string `json:"code"`
 				} `json:"error"`
 			}
-			if err := json.Unmarshal(raw, &env); err != nil || env.Error.Code != "locked" {
-				t.Fatalf("%s %s %s body=%q, want JSON error.code=locked (err=%v)", stage, tc.method, tc.path, string(raw), err)
+			if err := json.Unmarshal(raw, &env); err != nil || env.Error.Code != wantCode {
+				t.Fatalf("%s %s %s body=%q, want JSON error.code=%s (err=%v)", stage, tc.method, tc.path, string(raw), wantCode, err)
 			}
 		}
 	}
 
 	validCli := newMTLSClient(validTLSCert, false)
 	defer validCli.CloseIdleConnections()
-	assertAllLocked("locked-startup", validCli)
+	assertAll503Code("locked-startup", validCli, "locked")
 
-	// /gw/v1/state was removed and returns 404.
+	// /gw/v1/state was removed and returns 404; wrong method returns 405.
 	stateResp, err := validCli.Get("https://" + gw.agentAddr + "/gw/v1/state")
 	if err != nil {
 		t.Fatalf("GET /gw/v1/state: %v", err)
@@ -1167,6 +1183,14 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 	_ = stateResp.Body.Close()
 	if stateResp.StatusCode != http.StatusNotFound {
 		t.Fatalf("GET /gw/v1/state = %d, want 404", stateResp.StatusCode)
+	}
+	methodResp, err := validCli.Post("https://"+gw.agentAddr+"/gw/v1/capabilities", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatalf("POST /gw/v1/capabilities: %v", err)
+	}
+	_ = methodResp.Body.Close()
+	if methodResp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /gw/v1/capabilities = %d, want 405", methodResp.StatusCode)
 	}
 
 	// Untrusted CA cert and bad-profile cert are still rejected at the TLS handshake while locked.
@@ -1232,9 +1256,10 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 		t.Fatalf("unlocked capabilities = %d, want 200", capsResp.StatusCode)
 	}
 
-	// 4. Re-lock enrollment via a fenced namespace write on reload: fresh mTLS
-	// handshakes with the enrolled cert still complete and every route answers 503 locked,
-	// while untrusted certs are still rejected in the TLS handshake.
+	// 4. Fence enrollment via a fenced namespace write on reload: fresh mTLS
+	// handshakes with the enrolled cert still complete and every route answers
+	// 503 store_fenced (not "locked"), while untrusted certs are still rejected
+	// in the TLS handshake.
 	nsDir := parsedPlain.AgentIdentity.NameStateDir
 	if err := os.WriteFile(filepath.Join(nsDir, namestore.FencedFilename), []byte("dirty\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -1244,12 +1269,358 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 		t.Fatalf("expected fenced reload to fail with ErrFenced, got: %v", err)
 	}
 	enrolledCli.CloseIdleConnections()
-	assertAllLocked("relocked", enrolledCli)
+	assertAll503Code("fenced", enrolledCli, "store_fenced")
 
 	badCli := newMTLSClient(otherTLSCert, true)
 	defer badCli.CloseIdleConnections()
 	if resp, err := badCli.Get("https://" + gw.agentAddr + "/gw/v1/capabilities"); err == nil {
 		_ = resp.Body.Close()
 		t.Fatal("untrusted cert completed TLS handshake after re-lock")
+	}
+
+	// 5. After manager Close(), direct handler calls return 503 shutting_down (not locked).
+	if err := gw.svc.Close(); err != nil {
+		t.Fatalf("svc.Close: %v", err)
+	}
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodPost, enroll.RouteEnroll},
+		{http.MethodGet, "/gw/v1/capabilities"},
+		{http.MethodGet, "/fwd/https/api.example.com/v1/test"},
+		{http.MethodGet, "/hcloud/staging/v1/servers"},
+	} {
+		req := httptest.NewRequest(tc.method, "https://gateway.internal"+tc.path, strings.NewReader(`{}`))
+		rec := httptest.NewRecorder()
+		gw.agentHandler.ServeHTTP(rec, req)
+		var env struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if rec.Code != http.StatusServiceUnavailable || json.Unmarshal(rec.Body.Bytes(), &env) != nil || env.Error.Code != "shutting_down" {
+			t.Fatalf("closed %s %s = %d %s, want 503 shutting_down", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestLockedStartupWithoutAgentIdentityUsesEmptyPool(t *testing.T) {
+	idpSrv := newTestOIDCDiscoveryServer(t, []string{"S256"})
+	const pass = "locked-no-ai-passphrase"
+	symPass := map[string]string{testSymRecipient: pass}
+
+	encYAML, srvCAPEM := makeGatewayFixture(t, idpSrv.URL, [][]string{{testSymRecipient}}, 0, symPass, func(plain []byte) []byte {
+		s := string(plain)
+		if idx := strings.Index(s, "\nagent_identity:"); idx >= 0 {
+			s = s[:idx] + "\n"
+		}
+		// Clients require agent_identity on unlock; remove clients so the config
+		// models a gateway with no agent identity configured.
+		start := strings.Index(s, "\nclients:\n")
+		end := strings.Index(s, "\nunlock:\n")
+		if start < 0 || end < 0 || end <= start {
+			t.Fatal("fixture missing clients/unlock markers")
+		}
+		s = s[:start] + s[end:]
+		return []byte(s)
+	})
+
+	gw, err := startGateway(gatewayOptions{
+		rawYAML:           encYAML,
+		allowedTypes:      []string{"age"},
+		allowedRecipients: []string{testSymRecipient},
+		oidcHTTPClient:    idpSrv.Client(),
+		log:               auditlog.New(&bytes.Buffer{}, 100),
+	})
+	if err != nil {
+		t.Fatalf("locked startup without agent_identity failed: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = gw.shutdown(ctx)
+	}()
+	if !gw.svc.IsLocked() {
+		t.Fatal("expected gateway to start locked")
+	}
+
+	// Empty client CA pool: any client certificate is rejected during TLS handshake.
+	now := time.Now().UTC()
+	anyCA, err := agentpki.GenerateCA("untrusted CA", now.Add(-time.Hour), 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	anyKey, _ := mldsa.GenerateKey(mldsa.MLDSA65())
+	anyPEM, _, err := agentpki.IssueLeaf(anyCA, agentpki.LeafParams{
+		Name: "any-00000001", PublicKey: anyKey.PublicKey(),
+		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(24 * time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	anyBlock, _ := pem.Decode(anyPEM)
+	anyCert := tls.Certificate{Certificate: [][]byte{anyBlock.Bytes}, PrivateKey: anyKey}
+
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(srvCAPEM) {
+		t.Fatal("append server CA")
+	}
+	mtlsCfg := tlsutil.GatewayClientConfig("gateway.internal", pool)
+	mtlsCfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+		return &anyCert, nil
+	}
+	mtlsCli := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: mtlsCfg}}
+	defer mtlsCli.CloseIdleConnections()
+	if resp, err := mtlsCli.Get("https://" + gw.agentAddr + "/gw/v1/capabilities"); err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("client cert completed TLS handshake against empty locked pool")
+	}
+
+	// Without a client cert: mTLS routes return 401, enroll/proxy routes return 503 locked.
+	anonCli := newAgentHTTPClient(t, srvCAPEM)
+	defer anonCli.CloseIdleConnections()
+	if resp, err := anonCli.Get("https://" + gw.agentAddr + "/gw/v1/capabilities"); err != nil {
+		t.Fatalf("anon GET capabilities: %v", err)
+	} else {
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("anon GET capabilities = %d, want 401", resp.StatusCode)
+		}
+	}
+	checkEnrollment(t, gw, srvCAPEM, http.StatusServiceUnavailable)
+	if resp, err := anonCli.Get("https://" + gw.agentAddr + "/fwd/https/api.example.com/v1/test"); err != nil {
+		t.Fatalf("anon GET /fwd/: %v", err)
+	} else {
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("anon GET /fwd/ = %d, want 503", resp.StatusCode)
+		}
+	}
+
+	if err := gw.svc.Unlock(context.Background(), config.UnlockInput{Passphrase: pass}); err != nil {
+		t.Fatalf("Unlock without agent_identity: %v", err)
+	}
+	if gw.svc.IsLocked() || gw.svc.Config().AgentIdentity != nil {
+		t.Fatalf("unexpected post-unlock state: locked=%v agent_identity=%v", gw.svc.IsLocked(), gw.svc.Config().AgentIdentity)
+	}
+}
+
+func TestKeepAliveConnectionAcrossUnlockRefusesDisabledAndCutoff(t *testing.T) {
+	idpSrv := newTestOIDCDiscoveryServer(t, []string{"S256"})
+	const (
+		pass        = "keepalive-unlock-passphrase"
+		activeTok   = "gwc_keepalive_active_0123456789abcdef012345678A"
+		disabledTok = "gwc_keepalive_disabled_0123456789abcdef0123456A"
+		cutoffTok   = "gwc_keepalive_cutoff_0123456789abcdef012345678A"
+	)
+	symPass := map[string]string{testSymRecipient: pass}
+
+	var plainBase string
+	encInitial, srvCAPEM := makeGatewayFixture(t, idpSrv.URL, [][]string{{testSymRecipient}}, 0, symPass, func(plain []byte) []byte {
+		s := strings.Replace(string(plain),
+			"clients:\n  test-agent:\n    token_hash: "+config.HashClientToken(testBootstrapToken),
+			fmt.Sprintf("clients:\n  active-client:\n    token_hash: %s\n  disabled-client:\n    token_hash: %s\n  cutoff-client:\n    token_hash: %s",
+				config.HashClientToken(activeTok),
+				config.HashClientToken(disabledTok),
+				config.HashClientToken(cutoffTok)),
+			1)
+		if s == string(plain) {
+			t.Fatal("failed to replace clients block")
+		}
+		plainBase = s
+		return []byte(s)
+	})
+
+	// Phase 1: Start first gateway, unlock it, and enroll all three clients.
+	gw1, err := startGateway(gatewayOptions{
+		rawYAML:           encInitial,
+		allowedTypes:      []string{"age"},
+		allowedRecipients: []string{testSymRecipient},
+		oidcHTTPClient:    idpSrv.Client(),
+		log:               auditlog.New(&bytes.Buffer{}, 100),
+	})
+	if err != nil {
+		t.Fatalf("start gw1: %v", err)
+	}
+	if err := gw1.svc.Unlock(context.Background(), config.UnlockInput{Passphrase: pass}); err != nil {
+		_ = gw1.shutdown(context.Background())
+		t.Fatalf("unlock gw1: %v", err)
+	}
+
+	srvPool := x509.NewCertPool()
+	if !srvPool.AppendCertsFromPEM(srvCAPEM) {
+		t.Fatal("append server CA")
+	}
+	enrollClient := func(tok, slug string) (tls.Certificate, string) {
+		t.Helper()
+		anonCli := &http.Client{
+			Timeout:   5 * time.Second,
+			Transport: &http.Transport{TLSClientConfig: tlsutil.GatewayClientConfig("gateway.internal", srvPool)},
+		}
+		defer anonCli.CloseIdleConnections()
+		key, err := mldsa.GenerateKey(mldsa.MLDSA65())
+		if err != nil {
+			t.Fatal(err)
+		}
+		csr, err := agentpki.CreateCSR(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := json.Marshal(enroll.EnrollRequest{Origin: "https://gateway.internal", Slug: slug, CSR: string(csr)})
+		req, _ := http.NewRequest(http.MethodPost, "https://"+gw1.agentAddr+enroll.RouteEnroll, bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := anonCli.Do(req)
+		if err != nil {
+			t.Fatalf("enroll %s: %v", slug, err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("enroll %s = %d %s", slug, resp.StatusCode, string(raw))
+		}
+		var er enroll.EnrollResponse
+		if err := json.Unmarshal(raw, &er); err != nil {
+			t.Fatal(err)
+		}
+		blk, _ := pem.Decode([]byte(er.Certificate))
+		return tls.Certificate{Certificate: [][]byte{blk.Bytes}, PrivateKey: key}, er.EnrolledAt
+	}
+
+	activeCert, _ := enrollClient(activeTok, "active")
+	disabledCert, _ := enrollClient(disabledTok, "disabled")
+	cutoffCert, cutoffEnrolledAt := enrollClient(cutoffTok, "cutoff")
+
+	// Shut down gw1 cleanly so the namespace writer flock is released.
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := gw1.shutdown(shutdownCtx); err != nil {
+		t.Fatalf("shutdown gw1: %v", err)
+	}
+
+	// Phase 2: Build updated config where disabled-client is removed and
+	// cutoff-client has identities_not_before at its enrollment timestamp,
+	// then start gw2 locked against the same namespace.
+	updatedPlain := strings.Replace(plainBase,
+		fmt.Sprintf("  disabled-client:\n    token_hash: %s\n", config.HashClientToken(disabledTok)),
+		"",
+		1)
+	updatedPlain = strings.Replace(updatedPlain,
+		fmt.Sprintf("  cutoff-client:\n    token_hash: %s\n", config.HashClientToken(cutoffTok)),
+		fmt.Sprintf("  cutoff-client:\n    token_hash: %s\n    identities_not_before: %q\n", config.HashClientToken(cutoffTok), cutoffEnrolledAt),
+		1)
+	encUpdated := encryptGatewayFixture(t, []byte(updatedPlain), [][]string{{testSymRecipient}}, 0, symPass)
+
+	gw2, err := startGateway(gatewayOptions{
+		rawYAML:           encUpdated,
+		allowedTypes:      []string{"age"},
+		allowedRecipients: []string{testSymRecipient},
+		oidcHTTPClient:    idpSrv.Client(),
+		log:               auditlog.New(&bytes.Buffer{}, 200),
+	})
+	if err != nil {
+		t.Fatalf("start gw2 locked: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = gw2.shutdown(ctx)
+	}()
+	if !gw2.svc.IsLocked() {
+		t.Fatal("expected gw2 to start locked")
+	}
+
+	newKeepAliveClient := func(cc tls.Certificate) *http.Client {
+		cfg := tlsutil.GatewayClientConfig("gateway.internal", srvPool)
+		cfg.Certificates = []tls.Certificate{cc}
+		return &http.Client{
+			Timeout: 5 * time.Second,
+			Transport: &http.Transport{
+				TLSClientConfig:     cfg,
+				DisableKeepAlives:   false,
+				MaxIdleConns:        1,
+				MaxIdleConnsPerHost: 1,
+			},
+		}
+	}
+
+	activeCli := newKeepAliveClient(activeCert)
+	defer activeCli.CloseIdleConnections()
+	disabledCli := newKeepAliveClient(disabledCert)
+	defer disabledCli.CloseIdleConnections()
+	cutoffCli := newKeepAliveClient(cutoffCert)
+	defer cutoffCli.CloseIdleConnections()
+
+	doReq := func(cli *http.Client, method, path, body string) (int, string, bool) {
+		t.Helper()
+		var reused bool
+		trace := &httptrace.ClientTrace{
+			GotConn: func(info httptrace.GotConnInfo) { reused = info.Reused },
+		}
+		var bodyReader io.Reader
+		if body != "" {
+			bodyReader = strings.NewReader(body)
+		}
+		req, err := http.NewRequestWithContext(httptrace.WithClientTrace(context.Background(), trace), method, "https://"+gw2.agentAddr+path, bodyReader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := cli.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		var env struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		_ = json.Unmarshal(raw, &env)
+		return resp.StatusCode, env.Error.Code, reused
+	}
+
+	// Open keep-alive mTLS connections while gw2 is locked; all three receive 503 locked.
+	for name, cli := range map[string]*http.Client{
+		"active":   activeCli,
+		"disabled": disabledCli,
+		"cutoff":   cutoffCli,
+	} {
+		status, code, _ := doReq(cli, http.MethodGet, "/gw/v1/capabilities", "")
+		if status != http.StatusServiceUnavailable || code != "locked" {
+			t.Fatalf("locked %s capabilities = (%d, %q), want (503, locked)", name, status, code)
+		}
+	}
+
+	// Phase 3: Unlock gw2 without closing the existing TLS connections.
+	if err := gw2.svc.Unlock(context.Background(), config.UnlockInput{Passphrase: pass}); err != nil {
+		t.Fatalf("unlock gw2: %v", err)
+	}
+
+	// On the SAME reused TLS connections: disabled and cut-off identities must
+	// be refused on both control and renew routes, while active succeeds.
+	for name, cli := range map[string]*http.Client{
+		"disabled": disabledCli,
+		"cutoff":   cutoffCli,
+	} {
+		status, code, reused := doReq(cli, http.MethodGet, "/gw/v1/capabilities", "")
+		if !reused {
+			t.Fatalf("post-unlock %s capabilities did not reuse the locked keep-alive connection", name)
+		}
+		if status != http.StatusForbidden || code != "client_disabled" {
+			t.Fatalf("post-unlock %s capabilities = (%d, %q), want (403, client_disabled)", name, status, code)
+		}
+		rStatus, rCode, rReused := doReq(cli, http.MethodPost, enroll.RouteRenew, `{}`)
+		if !rReused {
+			t.Fatalf("post-unlock %s renew did not reuse the keep-alive connection", name)
+		}
+		if rStatus != http.StatusForbidden || rCode != "client_disabled" {
+			t.Fatalf("post-unlock %s renew = (%d, %q), want (403, client_disabled)", name, rStatus, rCode)
+		}
+	}
+
+	status, _, reused := doReq(activeCli, http.MethodGet, "/gw/v1/capabilities", "")
+	if !reused {
+		t.Fatal("post-unlock active capabilities did not reuse the locked keep-alive connection")
+	}
+	if status != http.StatusOK {
+		t.Fatalf("post-unlock active capabilities = %d, want 200", status)
 	}
 }

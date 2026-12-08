@@ -135,6 +135,9 @@ func (c *memoryCore) checkIdentityLocked(i Identity, now time.Time) error {
 		return ErrInvalidSession
 	}
 	if !i.peer.AuthorityAvailable() {
+		if i.peer.AuthorityFenced() {
+			return ErrStoreFenced
+		}
 		return ErrLocked
 	}
 	p := i.principal()

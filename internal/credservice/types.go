@@ -24,6 +24,9 @@ var (
 	// ErrLocked is returned by every operation while the gateway is waiting for
 	// the owner's unlock passphrase (§10b, §12a).
 	ErrLocked = errors.New("locked")
+	// ErrStoreFenced is returned when the namespace store is fenced pending
+	// operator verification and recovery.
+	ErrStoreFenced = errors.New("store fenced")
 	// ErrAlreadyUnlocked is returned if Unlock is called when already ready.
 	ErrAlreadyUnlocked = errors.New("already unlocked")
 	// ErrInvalidSession indicates an inactive authority generation.

@@ -134,10 +134,22 @@ func (h *Handler) CloseIdleConnections() {
 }
 
 func writeLockedError(w http.ResponseWriter) {
+	writeServiceUnavailableJSON(w, `{"error":{"code":"locked","message":"The gateway is locked."}}`)
+}
+
+func writeStoreFencedError(w http.ResponseWriter) {
+	writeServiceUnavailableJSON(w, `{"error":{"code":"store_fenced","message":"The namespace store is fenced pending operator verification."}}`)
+}
+
+func writeShuttingDownError(w http.ResponseWriter) {
+	writeServiceUnavailableJSON(w, `{"error":{"code":"shutting_down","message":"The gateway is shutting down."}}`)
+}
+
+func writeServiceUnavailableJSON(w http.ResponseWriter, payload string) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusServiceUnavailable)
-	_, _ = io.WriteString(w, `{"error":{"code":"locked","message":"The gateway is locked."}}`+"\n")
+	_, _ = io.WriteString(w, payload+"\n")
 }
 
 func (h *Handler) getTransport() (*http.Transport, error) {
@@ -215,6 +227,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, credservice.ErrLocked):
 			writeLockedError(w)
+		case errors.Is(err, credservice.ErrStoreFenced):
+			writeStoreFencedError(w)
+		case errors.Is(err, credservice.ErrClosed):
+			writeShuttingDownError(w)
 		case errors.Is(err, credservice.ErrDestinationMismatch):
 			h.logAlert(authRes.Client, "hcloud_project_mismatch",
 				"alert", true,

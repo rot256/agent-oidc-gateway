@@ -142,6 +142,7 @@ func TestRemoteAPIErrorLockedMapping(t *testing.T) {
 		body   string
 	}{
 		{"503 unavailable", http.StatusServiceUnavailable, `{"error":{"code":"unavailable"}}`},
+		{"503 shutting_down", http.StatusServiceUnavailable, `{"error":{"code":"shutting_down"}}`},
 		{"503 store_fenced", http.StatusServiceUnavailable, `{"error":{"code":"store_fenced"}}`},
 		{"503 empty body", http.StatusServiceUnavailable, ""},
 		{"500 locked code", http.StatusInternalServerError, `{"error":{"code":"locked"}}`},
@@ -153,5 +154,19 @@ func TestRemoteAPIErrorLockedMapping(t *testing.T) {
 				t.Fatalf("%s unexpectedly matched ErrGatewayLocked: %v", tc.name, err)
 			}
 		})
+	}
+
+	shutErr := doJSONRequest(t.Context(), newClient(http.StatusServiceUnavailable, `{"error":{"code":"shutting_down","message":"The gateway is shutting down."}}`), http.MethodGet, "https://gw.example/gw/v1/capabilities", "", nil, 1024, &dst)
+	if !errors.Is(shutErr, ErrGatewayShuttingDown) {
+		t.Fatalf("503 shutting_down err = %v, want ErrGatewayShuttingDown", shutErr)
+	}
+	if errors.Is(shutErr, ErrGatewayLocked) || strings.Contains(shutErr.Error(), "locked") {
+		t.Fatalf("503 shutting_down must not map to locked: %v", shutErr)
+	}
+	if !strings.Contains(shutErr.Error(), "shutting down") {
+		t.Fatalf("503 shutting_down error text = %q, want shutting down description", shutErr.Error())
+	}
+	if IsAuthenticationError(shutErr) {
+		t.Fatalf("503 shutting_down must not be classified as an authentication error: %v", shutErr)
 	}
 }

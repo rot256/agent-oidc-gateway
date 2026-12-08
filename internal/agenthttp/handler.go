@@ -2,6 +2,7 @@
 package agenthttp
 
 import (
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 )
 
 type Handler struct {
+	svc     *credservice.Manager
 	control http.Handler
 	github  *github.Service
 	forward *tokenproxy.Handler
@@ -32,6 +34,7 @@ func New(svc *credservice.Manager, log *auditlog.Logger, hetznerOptions ...hclou
 	gh := github.NewService(svc, log)
 	proxyAuth := agentProxyAuth{Manager: svc}
 	return &Handler{
+		svc:     svc,
 		control: svc.AgentHandler(gh.AgentOperations()),
 		github:  gh,
 		forward: tokenproxy.NewHandler(proxyAuth, log),
@@ -52,14 +55,40 @@ func NewServer(h *Handler) *http.Server {
 	}
 }
 
+func (h *Handler) writeProxyUnavailable(w http.ResponseWriter) bool {
+	if h.svc == nil {
+		return false
+	}
+	switch {
+	case h.svc.IsClosing():
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, `{"error":{"code":"shutting_down","message":"The gateway is shutting down."}}`+"\n")
+		return true
+	case h.svc.IsAgentFenced():
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, `{"error":{"code":"store_fenced","message":"The namespace store is fenced pending operator verification."}}`+"\n")
+		return true
+	default:
+		return false
+	}
+}
+
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Match the prefix without ServeMux's cleaning redirects. The proxies
 	// validate the original escaped URL and reject misplaced credentials.
 	w.Header().Set("Cache-Control", "no-store")
 	switch p := r.URL.Path; {
 	case strings.HasPrefix(p, "/fwd/"):
+		if h.writeProxyUnavailable(w) {
+			return
+		}
 		h.forward.ServeHTTP(w, r)
 	case strings.HasPrefix(p, "/hcloud/"), strings.HasPrefix(p, "/hetzner/"):
+		if h.writeProxyUnavailable(w) {
+			return
+		}
 		h.hetzner.ServeHTTP(w, r)
 	default:
 		h.control.ServeHTTP(w, r)

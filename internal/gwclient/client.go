@@ -69,6 +69,10 @@ var ErrActiveEnrollment = errors.New("workspace already has an active enrollment
 // HTTP 503 and error code "locked".
 var ErrGatewayLocked = errors.New("the gateway is locked; an operator must unlock it before agents can use it")
 
+// ErrGatewayShuttingDown is matched by errors.Is when the gateway responds with
+// HTTP 503 and error code "shutting_down".
+var ErrGatewayShuttingDown = errors.New("the gateway is shutting down")
+
 // RemoteAPIError represents a structured JSON error returned by the gateway
 // over a verified pinned HTTPS connection.
 type RemoteAPIError struct {
@@ -84,6 +88,10 @@ type RemoteAPIError struct {
 
 func (e *RemoteAPIError) isLocked() bool {
 	return e != nil && e.Status == http.StatusServiceUnavailable && e.Code == "locked"
+}
+
+func (e *RemoteAPIError) isShuttingDown() bool {
+	return e != nil && e.Status == http.StatusServiceUnavailable && e.Code == "shutting_down"
 }
 
 // Error formats a fixed local safe diagnostic mapped from Status and Code
@@ -107,10 +115,14 @@ func (e *RemoteAPIError) Error() string {
 	return fmt.Sprintf("gateway error (HTTP %d)", e.Status)
 }
 
-// Unwrap exposes ErrGatewayLocked for HTTP 503 "locked" responses.
+// Unwrap exposes ErrGatewayLocked for HTTP 503 "locked" responses and
+// ErrGatewayShuttingDown for HTTP 503 "shutting_down" responses.
 func (e *RemoteAPIError) Unwrap() error {
 	if e.isLocked() {
 		return ErrGatewayLocked
+	}
+	if e.isShuttingDown() {
+		return ErrGatewayShuttingDown
 	}
 	return nil
 }
@@ -231,6 +243,8 @@ func safeRemoteErrorDescription(status int, code string) (string, bool) {
 		return "complete GitHub result exceeds the gateway limit", true
 	case status == http.StatusServiceUnavailable && code == "unavailable":
 		return "gateway is unavailable", true
+	case status == http.StatusServiceUnavailable && code == "shutting_down":
+		return "gateway is shutting down", true
 	case status == http.StatusServiceUnavailable && code == "store_fenced":
 		return "gateway namespace store is fenced pending operator verification", true
 	case status == http.StatusServiceUnavailable && code == "store_unavailable":

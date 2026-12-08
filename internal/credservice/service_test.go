@@ -30,6 +30,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
@@ -932,4 +933,45 @@ func TestSweeperReclaimsExpiredRequestAndEmptySlot(t *testing.T) {
 			t.Fatal("sweeper retained expired terminal summary")
 		}
 	})
+}
+
+func TestProxyHotPathDoesNotAcquireEnrollmentMutex(t *testing.T) {
+	cfg := testConfig()
+	const tok = "gwc_proxy_lockfree_token_0123456789___________A"
+	cfg.Clients = map[string]config.ClientConfig{
+		"agent": {TokenHash: config.HashClientToken(tok)},
+	}
+	cfg.AgentIdentity = enrolled.Namespace(t, time.Now())
+	mgr, err := NewUnlocked(cfg, auditlog.New(&bytes.Buffer{}, 50))
+	if err != nil {
+		t.Fatalf("NewUnlocked: %v", err)
+	}
+	defer mgr.Close()
+
+	// IsAgentLocked must not take mgr.mu.
+	mgr.mu.Lock()
+	locked := mgr.IsAgentLocked()
+	mgr.mu.Unlock()
+	if locked {
+		t.Fatal("IsAgentLocked() = true on unlocked manager")
+	}
+
+	req, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, tok, "hotpath")
+	// Inside enrollment.Admit's callback, enrollment.mu is held. Calling
+	// IsAgentLocked, AuthorizeToken, and AuthorizeHetznerToken must complete
+	// without trying to acquire enrollment.mu (which would deadlock).
+	if err := mgr.enrollment.Admit(req, func(enroll.Peer) error {
+		if mgr.IsAgentLocked() {
+			t.Fatal("IsAgentLocked() = true while unlocked")
+		}
+		if _, err := mgr.AuthorizeToken(t.Context(), "gwb_nonexistent", "https://api.example.com", nil); !errors.Is(err, ErrInvalidToken) {
+			t.Fatalf("AuthorizeToken err = %v, want ErrInvalidToken", err)
+		}
+		if _, err := mgr.AuthorizeHetznerToken(t.Context(), "gwh_nonexistent", "staging"); !errors.Is(err, ErrInvalidToken) {
+			t.Fatalf("AuthorizeHetznerToken err = %v, want ErrInvalidToken", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("enrollment.Admit: %v", err)
+	}
 }

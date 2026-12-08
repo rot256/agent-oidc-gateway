@@ -87,7 +87,7 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 		switch {
 		case path == enroll.RouteEnroll || path == enroll.RouteEnrollCheck || path == enroll.RouteRenew:
 			if !m.httpProducers.begin() {
-				writeControlError(w, http.StatusServiceUnavailable, "locked", "gateway is locked", nil)
+				writeControlError(w, http.StatusServiceUnavailable, "shutting_down", "The gateway is shutting down.", nil)
 				return
 			}
 			defer m.httpProducers.end()
@@ -421,8 +421,10 @@ func writeOperationError(w http.ResponseWriter, err error) int {
 		return writeControlError(w, status, code, batch.Error(), batch.issues)
 	case errors.Is(err, ErrLocked):
 		return writeControlError(w, http.StatusServiceUnavailable, "locked", "The gateway is locked.", nil)
+	case errors.Is(err, ErrStoreFenced):
+		return writeControlError(w, http.StatusServiceUnavailable, "store_fenced", "The namespace store is fenced pending operator verification.", nil)
 	case errors.Is(err, ErrClosed):
-		return writeControlError(w, http.StatusServiceUnavailable, "unavailable", "The gateway is not available.", nil)
+		return writeControlError(w, http.StatusServiceUnavailable, "shutting_down", "The gateway is shutting down.", nil)
 	case errors.Is(err, errCertificateValidity):
 		return writeControlError(w, http.StatusUnauthorized, "certificate_expired", "The client certificate is outside its validity period.", nil)
 	case errors.Is(err, ErrInvalidSession):

@@ -343,13 +343,27 @@ func (m *Manager) IsLocked() bool {
 
 // IsAgentLocked reports whether agent requests must be rejected as locked,
 // covering both initial locked startup (before SOPS unlock) and post-unlock
-// enrollment locks (such as namespace fencing). It returns false once shutdown
-// has begun so closing reports unavailable rather than locked.
+// unfenced enrollment locks. It reads atomic published state without taking
+// Manager or enrollment mutexes, and returns false when fenced or closing.
 func (m *Manager) IsAgentLocked() bool {
 	if m.closing.Load() {
 		return false
 	}
-	return m.IsLocked() || m.enrollment.IsLocked()
+	return m.enrollment.PublishedLocked()
+}
+
+// IsAgentFenced reports whether the namespace store is fenced pending operator
+// recovery, without taking Manager or enrollment mutexes.
+func (m *Manager) IsAgentFenced() bool {
+	if m.closing.Load() {
+		return false
+	}
+	return m.enrollment.PublishedFenced()
+}
+
+// IsClosing reports whether shutdown has begun, without taking any mutex.
+func (m *Manager) IsClosing() bool {
+	return m.closing.Load()
 }
 
 // HasUnlock reports whether an interactive UI unlock key (passphrase or pasted
