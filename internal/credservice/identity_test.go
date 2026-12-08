@@ -744,3 +744,150 @@ func TestNamespaceLockPrecedesCloudflareWorker(t *testing.T) {
 		t.Fatalf("second writer returned %v and made %d Cloudflare calls", err, calls.Load())
 	}
 }
+
+func TestSessionLimitReservesGrantSlotsAndIsolatesSSHOnly(t *testing.T) {
+	cfg := enrolled.Config(t, concConfig(t), time.Now())
+	client := cfg.Clients[enrolled.Client]
+	client.MaxSessions = 4
+	cfg.Clients[enrolled.Client] = client
+	cfg.AgentIdentity.EnrollRateLimit = 100
+
+	mgr, err := NewUnlocked(cfg, auditlog.New(io.Discard, 20), WithGitHubRepoResolver(githubrepo.Resolve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	pubKey := concUserPubKey(t)
+	newID := func() Identity {
+		t.Helper()
+		time.Sleep(time.Millisecond)
+		return newTestIdentity(t, mgr)
+	}
+
+	// 1. Zero-grant SSH-only flood hits its own bounded cap (4) without consuming max_sessions.
+	sshOnlyIDs := make([]Identity, 4)
+	for i := range sshOnlyIDs {
+		sshOnlyIDs[i] = newID()
+		if _, err := mgr.IssueSSHCertificate(t.Context(), sshOnlyIDs[i], pubKey); err != nil {
+			t.Fatalf("SSH-only cert #%d failed: %v", i, err)
+		}
+	}
+	if _, err := mgr.IssueSSHCertificate(t.Context(), newID(), pubKey); !errors.Is(err, errActiveLimit) {
+		t.Fatalf("5th SSH-only cert = %v, want errActiveLimit", err)
+	}
+
+	// 2. Pending-only identities can use at most half of max_sessions (2 of 4),
+	//    unaffected by the 4 zero-grant SSH-only slots.
+	manualPair := []PairInput{{Permission: "github:read", Target: "acme/widgets"}}
+	for i := range 2 {
+		if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: newID(), Pairs: manualPair}); err != nil {
+			t.Fatalf("pending-only request #%d failed: %v", i, err)
+		}
+	}
+	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: newID(), Pairs: manualPair}); !errors.Is(err, errActiveLimit) {
+		t.Fatalf("3rd pending-only request = %v, want errActiveLimit", err)
+	}
+	// Promoting an existing SSH-only slot to pending-only must also obey pendingCap.
+	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: sshOnlyIDs[0], Pairs: manualPair}); !errors.Is(err, errActiveLimit) {
+		t.Fatalf("SSH-only promotion to pending = %v, want errActiveLimit", err)
+	}
+
+	// 3. The remaining half of max_sessions (2 of 4) is reserved for identities obtaining grants.
+	autoPair := []PairInput{{Permission: "github:read", Target: concAutoRepo}}
+	grantedIDs := make([]Identity, 2)
+	grantedResults := make([]*RequestAccessResult, 2)
+	for i := range 2 {
+		id := newID()
+		res, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: id, Pairs: autoPair})
+		if err != nil || !res.GrantedImmediately {
+			t.Fatalf("reserved grant slot #%d = (%+v, %v)", i, res, err)
+		}
+		// Granted identity can mint an SSH cert on its existing slot even when SSH-only pool is full.
+		if _, err := mgr.IssueSSHCertificate(t.Context(), id, pubKey); err != nil {
+			t.Fatalf("SSH cert on granted slot #%d failed: %v", i, err)
+		}
+		grantedIDs[i] = id
+		grantedResults[i] = res
+	}
+	// Now all 4 max_sessions slots are occupied (2 pending + 2 granted).
+	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: newID(), Pairs: autoPair}); !errors.Is(err, errActiveLimit) {
+		t.Fatalf("grant request at full max_sessions = %v, want errActiveLimit", err)
+	}
+
+	// 4. Revoking the last grant on a granted+SSH slot leaves it alive for its
+	//    SSH cert, but it must remain in max_sessions and never move into the
+	//    full SSH-only pool.
+	if err := mgr.RevokeGrant(t.Context(), grantedResults[0].SessionID, grantedResults[0].GrantID, concApprover, nil); err != nil {
+		t.Fatalf("RevokeGrant on granted+SSH slot: %v", err)
+	}
+	mgr.core.mu.Lock()
+	counted, pendingOnly, sshOnly := mgr.core.clientSlotCountsLocked(enrolled.Client, mgr.core.now().UTC())
+	mgr.core.mu.Unlock()
+	if counted != 4 || pendingOnly != 2 || sshOnly != 4 {
+		t.Fatalf("slot counts after revoking grant on SSH-backed slot = (counted=%d, pendingOnly=%d, sshOnly=%d), want (4, 2, 4)", counted, pendingOnly, sshOnly)
+	}
+	// The draining counted slot still occupies max_sessions, so a new grant identity
+	// is still refused, and the draining slot itself cannot bypass pendingCap.
+	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: newID(), Pairs: autoPair}); !errors.Is(err, errActiveLimit) {
+		t.Fatalf("new grant identity while draining slot holds max_sessions = %v, want errActiveLimit", err)
+	}
+	if _, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: grantedIDs[0], Pairs: manualPair}); !errors.Is(err, errActiveLimit) {
+		t.Fatalf("draining counted slot pending request at pendingCap = %v, want errActiveLimit", err)
+	}
+	// Renewing SSH on the draining slot keeps it in max_sessions without touching sshOnly.
+	if _, err := mgr.IssueSSHCertificate(t.Context(), grantedIDs[0], pubKey); err != nil {
+		t.Fatalf("SSH renewal on draining counted slot: %v", err)
+	}
+	// Releasing the draining slot frees its max_sessions slot while leaving sshOnly intact.
+	if err := mgr.ReleaseAccess(t.Context(), grantedIDs[0]); err != nil {
+		t.Fatalf("ReleaseAccess on draining counted slot: %v", err)
+	}
+	if res, err := mgr.RequestAccess(t.Context(), RequestAccessInput{Identity: newID(), Pairs: autoPair}); err != nil || !res.GrantedImmediately {
+		t.Fatalf("new grant identity after releasing draining slot = (%+v, %v)", res, err)
+	}
+}
+
+func TestTerminalSummariesFairPerClient(t *testing.T) {
+	cfg := enrolled.Config(t, concConfig(t), time.Now())
+	cfg.Clients["client-b"] = config.ClientConfig{
+		TokenHash: config.HashClientToken("gwc_terminal_fair_client_b_0000000000000000000A"),
+	}
+	mgr, err := NewUnlocked(cfg, auditlog.New(io.Discard, 20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	core := mgr.core
+	core.mu.Lock()
+	defer core.mu.Unlock()
+	var n int
+	add := func(client, principal string) *pendingRequest {
+		n++
+		id := fmt.Sprint(n)
+		hash := sha256.Sum256([]byte(id))
+		req := &pendingRequest{
+			id:          id,
+			hash:        hash,
+			principalID: principal,
+			identity:    IdentityView{Client: client},
+			state:       RequestPending,
+		}
+		core.pendingByHash[hash] = req
+		core.markPendingTerminalLocked(req, RequestDeclined, "request_declined", core.now().UTC())
+		return req
+	}
+
+	sentinelB := add("client-b", "honest-b")
+	clientShare := maxTerminalRequests / 2
+	for i := range clientShare + 200 {
+		add(enrolled.Client, fmt.Sprintf("flood-%d", i%256))
+	}
+	if core.pendingByHash[sentinelB.hash] == nil {
+		t.Fatal("one client's terminal request flood evicted another client's summary")
+	}
+	if got := core.terminalByClient[enrolled.Client].Len(); got != clientShare {
+		t.Fatalf("flooding client retained %d terminal summaries, want fair share %d", got, clientShare)
+	}
+}

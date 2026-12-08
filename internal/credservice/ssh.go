@@ -32,7 +32,7 @@ func (c *memoryCore) issueSSHCertificate(ctx context.Context, identity Identity,
 	}
 	s := c.active[identity.ID()]
 	if s == nil || !c.pruneSessionLocked(s, now) {
-		s, err = c.startSlotLocked(identity, now)
+		s, err = c.startSlotLocked(identity, now, slotForSSHOnly)
 		if err != nil {
 			return nil, err
 		}

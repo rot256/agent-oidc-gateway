@@ -218,17 +218,76 @@ func (c *memoryCore) slotForIdentityLocked(i Identity, now time.Time) (*sessionS
 	return s, nil
 }
 
-func (c *memoryCore) startSlotLocked(i Identity, now time.Time) (*sessionState, error) {
-	p := i.principal()
-	client := p.Client()
-	count := 0
+type slotPurpose uint8
+
+const (
+	slotForGrant slotPurpose = iota
+	slotForPending
+	slotForSSHOnly
+)
+
+func (c *memoryCore) clientSlotCountsLocked(client string, now time.Time) (counted, pendingOnly, sshOnly int) {
 	for _, s := range c.active {
-		if s.client == client && c.pruneSessionLocked(s, now) {
-			count++
+		if s.client != client || !c.pruneSessionLocked(s, now) {
+			continue
+		}
+		if !s.countedSlot {
+			sshOnly++
+			continue
+		}
+		counted++
+		if len(s.grants) == 0 && len(s.pending) > 0 {
+			pendingOnly++
 		}
 	}
-	if count >= c.cfg.Clients[client].SessionLimit() {
-		return nil, errActiveLimit
+	return counted, pendingOnly, sshOnly
+}
+
+func pendingSlotCap(limit int) int {
+	if limit >= 2 {
+		return limit / 2
+	}
+	return limit
+}
+
+func (c *memoryCore) checkSlotCapacityLocked(client string, purpose slotPurpose, now time.Time) error {
+	limit := c.cfg.Clients[client].SessionLimit()
+	counted, pendingOnly, sshOnly := c.clientSlotCountsLocked(client, now)
+	switch purpose {
+	case slotForSSHOnly:
+		// Zero-grant SSH-only slots have their own bounded pool so they never
+		// consume max_sessions capacity reserved for grants and pending requests.
+		if sshOnly >= limit {
+			return errActiveLimit
+		}
+	case slotForPending:
+		// Reserve at least half of max_sessions (when limit >= 2) exclusively
+		// for identities with approved grants.
+		if counted >= limit || pendingOnly >= pendingSlotCap(limit) {
+			return errActiveLimit
+		}
+	default:
+		if counted >= limit {
+			return errActiveLimit
+		}
+	}
+	return nil
+}
+
+func (c *memoryCore) checkPendingCapLocked(client string, now time.Time) error {
+	limit := c.cfg.Clients[client].SessionLimit()
+	_, pendingOnly, _ := c.clientSlotCountsLocked(client, now)
+	if pendingOnly >= pendingSlotCap(limit) {
+		return errActiveLimit
+	}
+	return nil
+}
+
+func (c *memoryCore) startSlotLocked(i Identity, now time.Time, purpose slotPurpose) (*sessionState, error) {
+	p := i.principal()
+	client := p.Client()
+	if err := c.checkSlotCapacityLocked(client, purpose, now); err != nil {
+		return nil, err
 	}
 	generation, err := generateRandomID("")
 	if err != nil {
@@ -237,7 +296,8 @@ func (c *memoryCore) startSlotLocked(i Identity, now time.Time) (*sessionState, 
 	minLeafStart, maxLeafExpiry := c.observedLeafWindowLocked(p, now)
 	ctx, cancel := context.WithCancel(c.baseCtx)
 	s := &sessionState{
-		id: generation, principal: p, peer: i.peer, client: client, createdAt: now,
+		id: generation, principal: p, peer: i.peer, client: client,
+		countedSlot: purpose != slotForSSHOnly, createdAt: now,
 		minLeafStart: minLeafStart, maxLeafExpiry: maxLeafExpiry,
 		deadline: earliestDeadline(maxLeafExpiry, c.identityDeadlineLocked(p, now)),
 		ctx:      ctx, cancel: cancel, grants: make(map[string]*grantState),
@@ -377,10 +437,23 @@ func (c *memoryCore) retainTerminalLocked(pr *pendingRequest) {
 		identity = list.New()
 		c.terminalByID[pr.principalID] = identity
 	}
+	client := c.terminalByClient[pr.identity.Client]
+	if client == nil {
+		client = list.New()
+		if c.terminalByClient == nil {
+			c.terminalByClient = make(map[string]*list.List)
+		}
+		c.terminalByClient[pr.identity.Client] = client
+	}
 	pr.terminalEntry = c.terminal.PushBack(pr)
 	pr.identityEntry = identity.PushBack(pr)
+	pr.clientEntry = client.PushBack(pr)
 	if identity.Len() > maxTerminalPerIdentity {
 		c.removeTerminalLocked(identity.Front().Value.(*pendingRequest))
+	}
+	clientCap := max(maxTerminalPerIdentity, maxTerminalRequests/max(1, len(c.cfg.Clients)))
+	if client.Len() > clientCap {
+		c.removeTerminalLocked(client.Front().Value.(*pendingRequest))
 	}
 	if c.terminal.Len() > maxTerminalRequests {
 		c.removeTerminalLocked(c.terminal.Front().Value.(*pendingRequest))
@@ -392,6 +465,12 @@ func (c *memoryCore) removeTerminalLocked(pr *pendingRequest) {
 	identity.Remove(pr.identityEntry)
 	if identity.Len() == 0 {
 		delete(c.terminalByID, pr.principalID)
+	}
+	if client := c.terminalByClient[pr.identity.Client]; client != nil && pr.clientEntry != nil {
+		client.Remove(pr.clientEntry)
+		if client.Len() == 0 {
+			delete(c.terminalByClient, pr.identity.Client)
+		}
 	}
 	c.terminal.Remove(pr.terminalEntry)
 	delete(c.pendingByHash, pr.hash)

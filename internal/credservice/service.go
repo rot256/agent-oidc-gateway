@@ -139,6 +139,7 @@ type memoryCore struct {
 	observedLeaves        map[string]observedLeaf
 	terminal              list.List
 	terminalByID          map[string]*list.List
+	terminalByClient      map[string]*list.List
 	resetVersion          uint64
 	identityResets        map[string]identityReset
 	issuer                enroll.Issuer
@@ -172,8 +173,9 @@ type sessionState struct {
 	sshUntil      time.Time
 	expiryTimer   *time.Timer
 
-	id     string
-	client string
+	id          string
+	client      string
+	countedSlot bool
 
 	createdAt  time.Time
 	lastUsedAt activityTime
@@ -266,6 +268,7 @@ type pendingRequest struct {
 	principalID   string
 	terminalEntry *list.Element
 	identityEntry *list.Element
+	clientEntry   *list.Element
 
 	repoBindings map[string]repoBinding
 	id           string
@@ -342,6 +345,7 @@ func newMemoryCore(cfg *config.Config, log *auditlog.Logger, nowFn func() time.T
 		maxOwnTokenBytes:      maxOwnTokenTotalBytes,
 		observedLeaves:        make(map[string]observedLeaf),
 		terminalByID:          make(map[string]*list.List),
+		terminalByClient:      make(map[string]*list.List),
 		identityResets:        make(map[string]identityReset),
 		pendingByHash:         make(map[[32]byte]*pendingRequest),
 		operations:            make(map[string]*requestFence),
@@ -407,6 +411,7 @@ func (c *memoryCore) stop() {
 	clear(c.pendingByHash)
 	c.terminal.Init()
 	clear(c.terminalByID)
+	clear(c.terminalByClient)
 }
 
 func (c *memoryCore) close() error {

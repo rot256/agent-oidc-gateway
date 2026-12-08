@@ -593,10 +593,30 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			return nil, err
 		}
 	}
+	purpose := slotForPending
+	if len(auto) != 0 {
+		purpose = slotForGrant
+	}
 	if s == nil {
 		var err error
-		s, err = c.startSlotLocked(req.Identity, now)
+		s, err = c.startSlotLocked(req.Identity, now, purpose)
 		if err != nil {
+			return nil, err
+		}
+	} else if !s.countedSlot {
+		// Promoting a zero-grant SSH-only slot into max_sessions must check
+		// the client's grant/pending slot budget. Once promoted, it remains in
+		// max_sessions until the slot ends rather than shifting back into the
+		// SSH-only pool.
+		if err := c.checkSlotCapacityLocked(s.client, purpose, now); err != nil {
+			return nil, err
+		}
+		s.countedSlot = true
+	} else if purpose == slotForPending && len(s.grants) == 0 && len(s.pending) == 0 {
+		// A counted slot whose last grant ended while an SSH cert kept it alive
+		// still holds a max_sessions slot, so adding a pending request checks
+		// only the pending-only cap without double-counting the slot.
+		if err := c.checkPendingCapLocked(s.client, now); err != nil {
 			return nil, err
 		}
 	}
