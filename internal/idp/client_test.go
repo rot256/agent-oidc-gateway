@@ -387,7 +387,7 @@ func TestUsernameClaimSafetyAndExchange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExchangeAndVerifyUser: %v", err)
 	}
-	if user.Sub != "sub-123" || user.Username != "alice" || len(user.Groups) != 1 || user.Groups[0] != "ops" {
+	if user.Sub != "sub-123" || user.Username != "alice" || user.DisplayName != "alice" || len(user.Groups) != 1 || user.Groups[0] != "ops" {
 		t.Fatalf("unexpected user: %+v", user)
 	}
 	f.mu.Lock()
@@ -430,7 +430,7 @@ func TestResolveLoginScopeForUsernameClaim(t *testing.T) {
 			supported:     []string{"openid", "profile", "email", "groups"},
 			groupsScope:   "",
 			usernameClaim: "sub",
-			want:          "openid groups",
+			want:          "openid profile groups",
 		},
 		{
 			name:          "preferred_username requests profile scope",
@@ -444,7 +444,7 @@ func TestResolveLoginScopeForUsernameClaim(t *testing.T) {
 			supported:     []string{"openid", "profile", "email"},
 			groupsScope:   "",
 			usernameClaim: "email",
-			want:          "openid email",
+			want:          "openid email profile",
 		},
 		{
 			name:          "deduplicates profile when already in groups_scope",
@@ -580,5 +580,24 @@ func TestIDTokenProbes_ExactIssuerAndVerbatimClaims(t *testing.T) {
 	})
 	if _, err := cSlash.VerifyIDTokenUser(context.Background(), tokNoSlash, "n1"); err == nil {
 		t.Fatalf("VerifyIDTokenUser accepted issuer without trailing slash when configured with trailing slash")
+	}
+}
+
+func TestDisplayNameClaim(t *testing.T) {
+	cases := []struct {
+		claims map[string]any
+		want   string
+	}{
+		{map[string]any{"preferred_username": "alice", "name": "Alice A"}, "alice"},
+		{map[string]any{"preferred_username": " ", "name": "Alice A"}, "Alice A"},
+		{map[string]any{"preferred_username": 7, "name": "Alice A"}, "Alice A"},
+		{map[string]any{"preferred_username": "al\u202eice", "name": "Alice\nA"}, ""},
+		{map[string]any{"name": strings.Repeat("a", 65)}, ""},
+		{map[string]any{}, ""},
+	}
+	for _, tc := range cases {
+		if got := displayNameClaim(tc.claims); got != tc.want {
+			t.Errorf("displayNameClaim(%v) = %q, want %q", tc.claims, got, tc.want)
+		}
 	}
 }

@@ -176,6 +176,11 @@ func resolveLoginScope(meta DiscoveryMetadata, groupsScope, usernameClaim string
 			add(us)
 		}
 	}
+	// The profile scope supplies a display name for the UI. Request it only
+	// when advertised, since some providers reject unknown scopes.
+	if slices.Contains(meta.ScopesSupported, "profile") {
+		add("profile")
+	}
 	if gs := strings.TrimSpace(groupsScope); gs != "" {
 		add(gs)
 	} else if len(meta.ScopesSupported) == 0 || slices.Contains(meta.ScopesSupported, "groups") {

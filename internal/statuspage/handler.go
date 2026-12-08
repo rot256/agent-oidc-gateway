@@ -62,6 +62,7 @@ type uiSession struct {
 	issuer     string
 	rawSub     string
 	sub        string
+	display    string   // UI label only; never used for authorization.
 	groups     []string // Populated only on the authenticated request copy.
 	createdAt  time.Time
 	expiresAt  time.Time
@@ -179,6 +180,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/static/style.css" && r.Method == http.MethodGet {
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
 		_, _ = w.Write([]byte(statusCSS))
+		return
+	}
+	if r.URL.Path == "/static/icon.svg" && r.Method == http.MethodGet {
+		w.Header().Set("Content-Type", "image/svg+xml")
+		_, _ = w.Write([]byte(iconSVG))
 		return
 	}
 
@@ -493,6 +499,7 @@ func (h *Handler) createSession(w http.ResponseWriter, issuer string, user idp.U
 		issuer:     issuer,
 		rawSub:     rawSub,
 		sub:        principal,
+		display:    user.DisplayName,
 		createdAt:  now,
 		expiresAt:  now.Add(sessionLifetime),
 		csrfTokens: make(map[string]time.Time),

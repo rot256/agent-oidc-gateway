@@ -13,6 +13,9 @@ import (
 //go:embed style.css
 var statusCSS string
 
+//go:embed icon.svg
+var iconSVG string
+
 var (
 	loginTemplate    = parsePage("login", loginPageHTML)
 	unlockTemplate   = parsePage("unlock", unlockPageHTML)
@@ -120,6 +123,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{.Title}} · Gateway</title>
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -127,8 +131,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{- define "csrf" -}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
 {{- define "bar" -}}
 <header class="bar">
-  <div class="brand">{{if .CanViewSessions}}<a href="/">Gateway</a>{{else}}Gateway{{end}}</div>
-  {{if .Instance}}<span class="instance">{{.Instance}}</span>{{end}}
+  <div class="brand"><img src="/static/icon.svg" alt="" width="20" height="20">{{if .CanViewSessions}}<a href="/">Gateway</a>{{else}}Gateway{{end}}</div>
   {{if .Navigation}}
   <nav aria-label="Gateway">
     <a href="/"{{if eq .Navigation "agents"}} aria-current="page"{{end}}>Agents</a>

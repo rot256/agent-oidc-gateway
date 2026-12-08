@@ -141,7 +141,7 @@ func TestReviewRendersIdentityTermsAndDecisionStates(t *testing.T) {
 	request := renderTestUI(t, svc, nil)
 	page := request(http.MethodGet, path, nil)
 	expectPage(t, page, http.StatusOK, []string{
-		"<h1>Approve access</h1>", "Request expires in 1 min", "Signed in as <bdi>approver-1", "test gateway",
+		"<h1>Approve access</h1>", "Request expires in 1 min", "Signed in as <bdi>approver-1",
 		identity.Name, "Agent-chosen prefix", identity.Client, identity.KeyType, identity.Fingerprint,
 		"2026-12-06 09:12 UTC", "2026-12-13 09:12 UTC", "2027-01-05 09:12 UTC", "Active grants <strong>2",
 		"Reason (agent-supplied)", "&lt;img src=x onerror=alert(1)&gt;",
@@ -149,7 +149,7 @@ func TestReviewRendersIdentityTermsAndDecisionStates(t *testing.T) {
 		"12h idle", "Extends on use.", "Extends existing grant", `Hetzner Cloud dangerous actions</strong> <span class="pill danger">Dangerous</span>`, "prod[env=staging]",
 		"No expiry", "Ends on revocation, restart, or loss of enrollment access.", "Dangerous",
 		"Approve 2 permissions", "Decline", "approval_terms",
-	}, []string{reason, "hcloud:dangerous", "github:write", "disabled", "class=\"status\"", "/approve/deadbeef…"})
+	}, []string{reason, "hcloud:dangerous", "github:write", "disabled", "class=\"status\"", "/approve/deadbeef…", "test gateway"})
 
 	t.Run("repository recheck failure allows only decline", func(t *testing.T) {
 		svc.approveErr = &credservice.ApprovalEvidenceError{Repository: "example/changes", Cause: credservice.ErrRepositoryIdentity}
@@ -484,4 +484,25 @@ func TestTokenizedSecretsCountRendered(t *testing.T) {
 		"1 tokenized secret",
 		"3 tokenized secrets",
 	}, nil)
+}
+
+func TestBarShowsDisplayNameAndIcon(t *testing.T) {
+	h := NewHandler(&reviewRenderService{}, &stubUIAuth{}, nil, "test gateway", WithBaseURL("https://ui.example"))
+	w := httptest.NewRecorder()
+	if err := h.createSession(w, "https://idp.example", idp.User{Sub: "7003c520", Username: "approver-1", DisplayName: "Alice"}); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodGet, "https://ui.example/log", nil)
+	r.AddCookie(w.Result().Cookies()[0])
+	page := httptest.NewRecorder()
+	h.ServeHTTP(page, r)
+	expectPage(t, page, http.StatusOK,
+		[]string{"Signed in as <bdi>Alice</bdi>", `<link rel="icon" href="/static/icon.svg"`, `<img src="/static/icon.svg"`},
+		[]string{"7003c520", "test gateway"})
+
+	icon := httptest.NewRecorder()
+	h.ServeHTTP(icon, httptest.NewRequest(http.MethodGet, "https://ui.example/static/icon.svg", nil))
+	if icon.Code != http.StatusOK || icon.Header().Get("Content-Type") != "image/svg+xml" || !strings.HasPrefix(icon.Body.String(), "<svg") {
+		t.Fatalf("icon: status %d, type %q", icon.Code, icon.Header().Get("Content-Type"))
+	}
 }

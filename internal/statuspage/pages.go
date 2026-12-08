@@ -58,16 +58,18 @@ func (h *Handler) authPage(w http.ResponseWriter, r *http.Request, sess *uiSessi
 
 func (h *Handler) signedInPage(r *http.Request, sess *uiSession, title, token string) pageData {
 	return pageData{
-		Title: title, Instance: h.displayInstance(r), Actor: sess.sub, CSRFToken: token,
+		Title: title, Actor: sess.actorLabel(), CSRFToken: token,
 		CanViewSessions: !h.svc.IsLocked() && h.svc.CanViewSessions(sess.sub, sess.groups),
 	}
 }
 
-func (h *Handler) displayInstance(r *http.Request) string {
-	if h.instance != "" {
-		return h.instance
+// actorLabel is the name shown as "Signed in as": the provider's display
+// name when it sent one, otherwise the principal.
+func (s *uiSession) actorLabel() string {
+	if s.display != "" {
+		return s.display
 	}
-	return h.displayHost(r)
+	return s.sub
 }
 
 func (h *Handler) renderError(w http.ResponseWriter, r *http.Request, sess *uiSession, status int, message string) {
@@ -83,7 +85,7 @@ func (h *Handler) renderError(w http.ResponseWriter, r *http.Request, sess *uiSe
 	case http.StatusNotFound:
 		title = "Page not found"
 	}
-	page := pageData{Title: title, Instance: h.displayInstance(r)}
+	page := pageData{Title: title}
 	if sess != nil {
 		tok, err := h.issueSessionCSRFToken(sess, true)
 		if errors.Is(err, errSessionGone) {

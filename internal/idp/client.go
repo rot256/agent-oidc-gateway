@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
@@ -54,7 +56,10 @@ var allowedIDTokenAlgs = []jose.SignatureAlgorithm{
 type User struct {
 	Sub      string
 	Username string
-	Groups   []string
+	// DisplayName is a human-readable name for the UI, from the
+	// preferred_username or name claim. It is never used for authorization.
+	DisplayName string
+	Groups      []string
 }
 
 // Config configures the OIDC login client (§5.6, §10b).
@@ -310,10 +315,27 @@ func (c *Client) VerifyIDTokenUser(ctx context.Context, rawIDToken, expectedNonc
 	}
 
 	return User{
-		Sub:      sub,
-		Username: username,
-		Groups:   extractGroupsClaim(rawClaims, c.groupsClaim),
+		Sub:         sub,
+		Username:    username,
+		DisplayName: displayNameClaim(rawClaims),
+		Groups:      extractGroupsClaim(rawClaims, c.groupsClaim),
 	}, nil
+}
+
+const maxDisplayNameRunes = 64
+
+// displayNameClaim returns the first usable preferred_username or name claim,
+// or "" when neither is a short printable string.
+func displayNameClaim(claims map[string]any) string {
+	for _, key := range []string{"preferred_username", "name"} {
+		s, _ := claims[key].(string)
+		s = strings.TrimSpace(s)
+		if s == "" || utf8.RuneCountInString(s) > maxDisplayNameRunes || strings.IndexFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
+			continue
+		}
+		return s
+	}
+	return ""
 }
 
 func verifyWithKeys(tok *jwt.JSONWebToken, alg string, keys []jose.JSONWebKey) (standardIDTokenClaims, map[string]any, bool) {
