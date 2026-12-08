@@ -23,6 +23,7 @@ State lives in `$GW_DIR` when set, otherwise in a `.gw/` that `gw init` creates.
 gw request github:read=OWNER/REPO github:write=OWNER/REPO github:pr=OWNER/REPO sign:commit --reason "<why>"
 ```
 
+- Before starting, work out every permission the task is likely to need and ask for them in one request, so the human can approve once and leave.
 - Targets are exact; no wildcards.
 - `github:write=OWNER/REPO` covers only your own `agent/<name>/` branches. Use `OWNER/REPO@BRANCH` for another branch; other agents' branches cannot be requested.
 - Pending (exit 10): send the human the `approval_url` right away, with what you asked for and why. Then `gw status <request_id> --wait`.
