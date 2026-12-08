@@ -2012,6 +2012,7 @@ func (st *ghFixtureState) serveGraphQL(w http.ResponseWriter, rawBody []byte) {
 }
 
 type ghGatewayHarness struct {
+	stateDir     string // GW_DIR for enrollment and commands; empty uses a workspace .gw
 	origin       string
 	pinFile      string
 	token        string
@@ -2174,11 +2175,15 @@ func (h *ghGatewayHarness) enrollWorkspace(t *testing.T, wsDir, slug string) gwc
 		Cwd:  wsDir,
 		Slug: slug,
 		Getenv: func(k string) string {
-			return map[string]string{
+			env := map[string]string{
 				gwclient.EnvOrigin:      h.origin,
 				gwclient.EnvServerCert:  h.pinFile,
 				gwclient.EnvClientToken: h.token,
-			}[k]
+			}
+			if h.stateDir != "" {
+				env[gwclient.EnvDir] = h.stateDir
+			}
+			return env[k]
 		},
 		Now: h.Now,
 	})
@@ -2193,6 +2198,9 @@ func (h *ghGatewayHarness) getenvMap(extra map[string]string) gwclient.GetenvFun
 		"PATH":                 "/usr/bin:/bin",
 		gwclient.EnvOrigin:     h.origin,
 		gwclient.EnvServerCert: h.pinFile,
+	}
+	if h.stateDir != "" {
+		base[gwclient.EnvDir] = h.stateDir
 	}
 	for k, v := range extra {
 		base[k] = v
@@ -3023,9 +3031,9 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 	if out, err := exec.Command("git", "-C", wsDir, "config", "url.ssh://git@gw.invalid/.insteadOf", "https://github.com/").CombinedOutput(); err != nil {
 		t.Fatalf("git config insteadOf: %v (%s)", err, out)
 	}
-	if err := os.WriteFile(filepath.Join(wsDir, ".git", "info", "exclude"), []byte(".gw/\n"), 0o644); err != nil {
-		t.Fatalf("write .git/info/exclude: %v", err)
-	}
+	// Keep gw state outside the repository, as recommended, so the
+	// repository stays clean for pr create.
+	h.stateDir = filepath.Join(root, "gw-state")
 
 	runCLI := func(ctx context.Context, stdin string, extraEnv map[string]string, args ...string) (int, string, string) {
 		var out, errOut bytes.Buffer

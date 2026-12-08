@@ -477,7 +477,7 @@ func TestForwardCompatibleServerJSONDecoding(t *testing.T) {
 		Slug:   "fwd",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
-	}); err == nil || !strings.Contains(err.Error(), "already has an active enrollment") {
+	}); !errors.Is(err, ErrActiveEnrollment) {
 		t.Fatalf("duplicate Init failed to decode forward-compatible capabilities: %v", err)
 	}
 
@@ -1116,7 +1116,7 @@ func TestE2ERealRequestAPIAutoPendingRejectReleaseAndWait(t *testing.T) {
 		Slug:   "ctrl",
 		Getenv: rt.env(gwDir),
 		Now:    rt.Now,
-	}); err == nil || !strings.Contains(err.Error(), "already has an active enrollment") {
+	}); !errors.Is(err, ErrActiveEnrollment) {
 		t.Fatalf("expected duplicate Init to refuse via real GET /gw/v1/capabilities, got %v", err)
 	}
 

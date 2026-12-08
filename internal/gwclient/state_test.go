@@ -494,7 +494,7 @@ func TestGWDirSemantics(t *testing.T) {
 			EnvClientToken: gw.token,
 		}),
 		Now: gw.Now,
-	}); err == nil || !strings.Contains(err.Error(), "already has an active enrollment") {
+	}); !errors.Is(err, ErrActiveEnrollment) {
 		t.Fatalf("second Init in active GW_DIR: got %v, want active enrollment error", err)
 	}
 

@@ -19,6 +19,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
@@ -224,8 +226,12 @@ func (w *Workspace) validateRecoverablePartialLayout() error {
 				return errors.New("unexpected lock file in partial layout")
 			}
 		case name == ".gitignore":
-			// Leave any existing .gitignore from older versions alone without
-			// validating, modifying, or deleting it.
+			// Older versions wrote .gitignore here. Accept it only as a
+			// regular file, and never read, modify or delete it.
+			var st unix.Stat_t
+			if serr := unix.Fstatat(w.dirFD, name, &st, unix.AT_SYMLINK_NOFOLLOW); serr != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
+				return errors.New("unexpected .gitignore in partial layout")
+			}
 		case name == gensDirName:
 			gensFD, oerr := openPrivateSubdir(w.dirFD, gensDirName)
 			if oerr != nil {

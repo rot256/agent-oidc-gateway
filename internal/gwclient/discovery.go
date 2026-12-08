@@ -102,10 +102,8 @@ var afterDiscoverCandidateHook func(cand string)
 // If a candidate exists and fails any security or format check, discovery fails
 // immediately without continuing upward.
 func DiscoverExisting(ctx context.Context, cwd string, getenv GetenvFunc) (*Workspace, error) {
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	getenv = defaultGetenv(getenv)
 	if envDir := getenv(EnvDir); envDir != "" {
@@ -150,6 +148,9 @@ func DiscoverExisting(ctx context.Context, cwd string, getenv GetenvFunc) (*Work
 // directories without deleting or modifying anything, and never walks past a
 // rejected candidate.
 func ResolveForInit(ctx context.Context, cwd string, getenv GetenvFunc) (*Workspace, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	getenv = defaultGetenv(getenv)
 	if envDir := getenv(EnvDir); envDir != "" {
 		if err := validateCleanAbsPath(envDir); err != nil {

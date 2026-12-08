@@ -126,6 +126,10 @@ func runMainWithLookup(
 	if len(argv) == 0 {
 		return runArgs(nil, "")
 	}
+	if err := checkGWDirSet(lookupEnv); err != nil {
+		fmt.Fprintf(stderr, "gw: %v\n", err)
+		return exitUsage
+	}
 	base := filepath.Base(argv[0])
 	switch {
 	case isWrappedToolName(base):
@@ -138,6 +142,21 @@ func runMainWithLookup(
 	default:
 		return runArgs(argv[1:], "")
 	}
+}
+
+// errEmptyGWDir reports a GW_DIR that is set but empty. It is refused rather
+// than treated as unset, so a launcher that meant to supply a private state
+// directory never silently falls back to a workspace .gw.
+var errEmptyGWDir = errors.New(gwclient.EnvDir + " is set but empty; unset it or set it to an absolute path")
+
+func checkGWDirSet(lookupEnv func(string) (string, bool)) error {
+	if lookupEnv == nil {
+		return nil
+	}
+	if v, ok := lookupEnv(gwclient.EnvDir); ok && v == "" {
+		return errEmptyGWDir
+	}
+	return nil
 }
 
 func commandGetenv(key string) string {
@@ -366,7 +385,7 @@ func printUsage(ctx context.Context, w io.Writer, opts cliOptions) {
 	fmt.Fprintln(w, "  GW_SERVER_CERT          Absolute path to pinned server leaf certificate PEM")
 	fmt.Fprintln(w, "  GW_CLIENT_TOKEN         Bootstrap token for init (exclusive with GW_CLIENT_TOKEN_FILE)")
 	fmt.Fprintln(w, "  GW_CLIENT_TOKEN_FILE    Path to bootstrap token file for init")
-	fmt.Fprintln(w, "  GW_DIR                  Absolute path override for workspace state directory")
+	fmt.Fprintln(w, "  GW_DIR                  Absolute path of the state directory (used exactly; no .gw search)")
 	fmt.Fprintln(w, "  GW_CEILING_DIRECTORIES  Colon-separated absolute paths that stop upward .gw search")
 	fmt.Fprintln(w, "  GW_AWS_TARGET           Select an AWS template or template@arn")
 	fmt.Fprintln(w, "  GW_AWS_SOURCE_IP        Source IP bound to the AWS grant")

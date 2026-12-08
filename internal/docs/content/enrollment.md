@@ -19,15 +19,17 @@ token and workspace private key out of command arguments, logs, and version
 control. `gw` strips bootstrap token variables from every child process it
 launches.
 
-When `GW_DIR` is set (to a clean absolute path), `gw` stores state at that exact
-path—creating it with mode `0700` on `gw init` if its parent passes ownership
-and mode checks—never walks upward, and never falls back to a workspace `.gw`.
+When `GW_DIR` is set, it must be a clean absolute path. `gw` stores state at
+exactly that path, creating it with mode `0700` on `gw init` when its parent
+passes ownership and mode checks, and never searches for or falls back to a
+workspace `.gw`. A `GW_DIR` that is set but empty is an error.
 When `GW_DIR` is unset, `gw` walks upward from the working directory to find
 `.gw` (stopping at `GW_CEILING_DIRECTORIES`) and creates `.gw` in the current
 directory on `gw init`. `gw` does not write `.gitignore` files or check Git
 tracking, so state stored in a workspace `.gw` is not protected from being
-committed; sandboxed or shared setups should set `GW_DIR` to a private directory
-outside the workspace.
+committed, and it shows up as untracked in `git status` and in the uncommitted
+changes warning of `gw gh pr create`. Sandboxed or shared setups should set
+`GW_DIR` to a private directory outside the workspace.
 
 On subsequent commands, `gw` authenticates with mutual TLS and renews the leaf
 certificate automatically on demand up to `enrollment_expires_at` (shown by

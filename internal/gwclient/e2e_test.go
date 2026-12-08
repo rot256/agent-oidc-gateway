@@ -956,7 +956,7 @@ func TestE2EConcurrentInitAndRenewal(t *testing.T) {
 	for _, err := range errs {
 		if err == nil {
 			succeeded++
-		} else if strings.Contains(err.Error(), "already has an active enrollment") {
+		} else if errors.Is(err, ErrActiveEnrollment) {
 			activeErrs++
 		}
 	}
@@ -1187,7 +1187,7 @@ func TestE2EStaleAdvisoryDeadlineNeverDiscardsLiveIdentity(t *testing.T) {
 		Slug:   "stale-advisory",
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
-	}); err == nil || !strings.Contains(err.Error(), "already has an active enrollment") {
+	}); !errors.Is(err, ErrActiveEnrollment) {
 		t.Fatalf("expected Init to refuse replacing live identity despite stale advisory deadline, got %v", err)
 	}
 
@@ -1409,7 +1409,7 @@ func TestE2EDuplicateInitNearLeafExpiryUsesReadOnlyCapabilitiesProbe(t *testing.
 		Getenv: gw.env(gwDir),
 		Now:    gw.Now,
 	})
-	if err == nil || !strings.Contains(err.Error(), "already has an active enrollment") {
+	if !errors.Is(err, ErrActiveEnrollment) {
 		t.Fatalf("expected active-enrollment refusal, got %v", err)
 	}
 	if gw.capsHits.Load() != 1 {

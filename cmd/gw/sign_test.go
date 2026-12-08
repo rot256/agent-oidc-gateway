@@ -753,13 +753,13 @@ func TestGitCommitSigningConformance(t *testing.T) {
 	)
 	if code, _, errOut := runSubprocess(t, emptyGWDirNoWS, emptyGWDirEnv, nil, gwBin, "git", "--version"); code == 0 {
 		t.Fatal("gw git --version unexpectedly succeeded with explicit empty GW_DIR=")
-	} else if !strings.Contains(string(errOut), "GW_DIR is empty") || !strings.Contains(string(errOut), "unset it") {
+	} else if !strings.Contains(string(errOut), "GW_DIR is set but empty") || !strings.Contains(string(errOut), "unset it") {
 		t.Fatalf("empty GW_DIR= error missing diagnostic/remedy:\n%s", errOut)
 	}
 	emptyGWDirEnrolledEnv := append(slices.Clone(plainAuthorEnv), "GW_DIR=")
 	if code, _, errOut := runSubprocess(t, repo, emptyGWDirEnrolledEnv, nil, gwBin, "git", "commit", "--allow-empty", "-m", "empty GW_DIR"); code == 0 {
 		t.Fatal("gw git commit unexpectedly succeeded with explicit empty GW_DIR= in enrolled workspace")
-	} else if !strings.Contains(string(errOut), "GW_DIR is empty") || !strings.Contains(string(errOut), "unset it") {
+	} else if !strings.Contains(string(errOut), "GW_DIR is set but empty") || !strings.Contains(string(errOut), "unset it") {
 		t.Fatalf("empty GW_DIR= in enrolled workspace missing diagnostic/remedy:\n%s", errOut)
 	}
 	if got := strings.TrimSpace(mustRunGitBin(t, gitBin, repo, baseEnv, "rev-parse", "HEAD")); got != headBefore503 {

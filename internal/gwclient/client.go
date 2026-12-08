@@ -73,6 +73,10 @@ const (
 
 // ErrGatewayLocked is matched by errors.Is when a failed gateway request is
 // confirmed locked via GET /gw/v1/state.
+// ErrActiveEnrollment reports that gw init found a still-valid enrollment in
+// the state directory.
+var ErrActiveEnrollment = errors.New("workspace already has an active enrollment")
+
 var ErrGatewayLocked = errors.New("the gateway is locked; an operator must unlock it before agents can use it")
 
 // RemoteAPIError represents a structured JSON error returned by the gateway
@@ -738,7 +742,7 @@ func checkReplacementEligibleLocked(
 			}
 		}
 		_ = ws.saveCapabilitiesCacheLocked(existing.ID, ServicesFromCapabilities(capsResp))
-		return "", fmt.Errorf("workspace already has an active enrollment (%s) for %s; use a different %s for another identity", existing.Record.Name, existing.Record.Origin, EnvDir)
+		return "", fmt.Errorf("%w (%s) for %s; use a different %s for another identity", ErrActiveEnrollment, existing.Record.Name, existing.Record.Origin, EnvDir)
 	}
 
 	var apiErr *RemoteAPIError
