@@ -307,9 +307,7 @@ func printCapabilities(w io.Writer, caps gwclient.CapabilitiesResponse) {
 		for _, t := range caps.AWSTemplates {
 			var parts []string
 			parts = append(parts, gwclient.SanitizeDisplayText(t.Name))
-			if t.SourceIPFromAgent {
-				parts = append(parts, "source_ip_from_agent=true")
-			}
+			parts = append(parts, fmt.Sprintf("source_ip_from_agent=%t", t.SourceIPFromAgent))
 			if len(t.SourceIPs) > 0 {
 				parts = append(parts, "source_ips="+gwclient.SanitizeDisplayText(strings.Join(t.SourceIPs, ",")))
 			}

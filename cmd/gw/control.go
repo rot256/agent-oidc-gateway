@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -15,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 )
 
@@ -164,7 +166,7 @@ func printRequestUsage(w io.Writer) {
 	fmt.Fprintln(w, "Options:")
 	fmt.Fprintln(w, "  --lifetime <value>        Grant lifetime: default, never, or duration (e.g. 30m, 2h, 7d)")
 	fmt.Fprintln(w, "  --refresh[=<bool>]        Refresh finite grant on admitted use (default: true)")
-	fmt.Fprintln(w, "  --source-ip <ip|auto>     AWS source IP binding (auto looks up public IPv4 via checkip.amazonaws.com)")
+	fmt.Fprintln(w, "  --source-ip <ip|auto>     AWS source IP binding (default: auto via checkip.amazonaws.com for bound templates)")
 	fmt.Fprintln(w, "  --max-redemptions <n>     Requested raw grant redemption budget")
 	fmt.Fprintln(w, "  --reason <text>           Explanation for human review (at most 500 UTF-8 bytes)")
 	fmt.Fprintln(w, "  --wait                    Wait for human decision if request is pending")
@@ -220,6 +222,42 @@ func resolveAutoSourceIP(ctx context.Context, opts cliOptions) (string, error) {
 		return opts.resolveAutoIP(ctx, opts.getenv)
 	}
 	return gwclient.PublicIPv4(ctx, opts.getenv)
+}
+
+func hasAWSPair(pairs []gwclient.PairInput) bool {
+	return slices.ContainsFunc(pairs, func(p gwclient.PairInput) bool {
+		return aws.IsPermission(p.Permission)
+	})
+}
+
+func awsAutoSourceIPIndices(pairs []gwclient.PairInput, templates []gwclient.AWSTemplateCapability) []int {
+	requiresSourceIP := make(map[string]bool, len(templates))
+	for _, tmpl := range templates {
+		requiresSourceIP[tmpl.Name] = tmpl.SourceIPFromAgent
+	}
+	var indices []int
+	for i, p := range pairs {
+		if !aws.IsPermission(p.Permission) {
+			continue
+		}
+		target, err := aws.ParseTarget(p.Target)
+		if err != nil {
+			continue
+		}
+		if requiresSourceIP[target.Template] {
+			indices = append(indices, i)
+		}
+	}
+	return indices
+}
+
+func printAutoSourceIPError(w io.Writer, err error) {
+	if errors.Is(err, context.Canceled) {
+		printControlAPIError(w, "gw request", err, false)
+		return
+	}
+	fmt.Fprintf(w, "gw request: automatic source IP lookup failed: %s; pass --source-ip <ip>\n",
+		gwclient.SanitizeDisplayText(err.Error()))
 }
 
 func openControlSession(ctx context.Context, opts cliOptions) (*gwclient.GatewaySession, error) {
@@ -350,15 +388,31 @@ func runRequest(ctx context.Context, args []string, opts cliOptions) int {
 	defer sess.Close()
 
 	resolvedIP := ""
-	if flagAutoIP {
-		ip, ipErr := resolveAutoSourceIP(ctx, opts)
-		if ipErr != nil {
-			printControlAPIError(opts.stderr, "gw request", ipErr, false)
-			return exitError
+	if !useRawJSON {
+		var autoIPIndices []int
+		if flagAutoIP {
+			autoIPIndices = make([]int, len(subInput.Pairs))
+			for i := range subInput.Pairs {
+				autoIPIndices[i] = i
+			}
+		} else if !pf.stringSet["source-ip"] && hasAWSPair(subInput.Pairs) {
+			caps, capErr := sess.GetCapabilities(ctx)
+			if capErr != nil {
+				printControlAPIError(opts.stderr, "gw request", capErr, false)
+				return exitError
+			}
+			autoIPIndices = awsAutoSourceIPIndices(subInput.Pairs, caps.AWSTemplates)
 		}
-		resolvedIP = ip
-		for i := range subInput.Pairs {
-			subInput.Pairs[i].SourceIP = ip
+		if len(autoIPIndices) > 0 {
+			ip, ipErr := resolveAutoSourceIP(ctx, opts)
+			if ipErr != nil {
+				printAutoSourceIPError(opts.stderr, ipErr)
+				return exitError
+			}
+			resolvedIP = ip
+			for _, idx := range autoIPIndices {
+				subInput.Pairs[idx].SourceIP = ip
+			}
 		}
 	}
 
