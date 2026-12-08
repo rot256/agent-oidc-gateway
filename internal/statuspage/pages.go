@@ -38,6 +38,7 @@ type pageData struct {
 	Title           string
 	Instance        string
 	Actor           string
+	Principal       string
 	CSRFToken       string
 	CanViewSessions bool
 	Navigation      string
@@ -58,7 +59,7 @@ func (h *Handler) authPage(w http.ResponseWriter, r *http.Request, sess *uiSessi
 
 func (h *Handler) signedInPage(r *http.Request, sess *uiSession, title, token string) pageData {
 	return pageData{
-		Title: title, Actor: sess.actorLabel(), CSRFToken: token,
+		Title: title, Actor: sess.actorLabel(), Principal: sess.sub, CSRFToken: token,
 		CanViewSessions: !h.svc.IsLocked() && h.svc.CanViewSessions(sess.sub, sess.groups),
 	}
 }

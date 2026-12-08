@@ -461,6 +461,17 @@ func TestResolveLoginScopeForUsernameClaim(t *testing.T) {
 			want:          "openid groups",
 		},
 		{
+			name:          "sub omits profile when not advertised",
+			supported:     []string{"openid", "groups"},
+			usernameClaim: "sub",
+			want:          "openid groups",
+		},
+		{
+			name:          "sub omits profile when scopes_supported is empty",
+			usernameClaim: "sub",
+			want:          "openid groups",
+		},
+		{
 			name:          "empty scopes_supported includes profile and groups",
 			supported:     nil,
 			groupsScope:   "",

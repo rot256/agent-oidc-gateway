@@ -141,7 +141,7 @@ func TestReviewRendersIdentityTermsAndDecisionStates(t *testing.T) {
 	request := renderTestUI(t, svc, nil)
 	page := request(http.MethodGet, path, nil)
 	expectPage(t, page, http.StatusOK, []string{
-		"<h1>Approve access</h1>", "Request expires in 1 min", "Signed in as <bdi>approver-1",
+		"<h1>Approve access</h1>", "Request expires in 1 min", "Signed in as <bdi title=\"approver-1\">approver-1",
 		identity.Name, "Agent-chosen prefix", identity.Client, identity.KeyType, identity.Fingerprint,
 		"2026-12-06 09:12 UTC", "2026-12-13 09:12 UTC", "2027-01-05 09:12 UTC", "Active grants <strong>2",
 		"Reason (agent-supplied)", "&lt;img src=x onerror=alert(1)&gt;",
@@ -357,7 +357,7 @@ func TestUnlockAndFormErrorsAreHumanReadable(t *testing.T) {
 	expectPage(t, unlock, http.StatusOK, []string{"Locked", "<h1>Unlock</h1>", `<label for="age_key">Age secret key</label>`, "/logout"},
 		[]string{"Key groups", "Group 1", "SOPS", "Passphrase"})
 	expired := request(http.MethodPost, "/unlock", url.Values{"csrf_token": {"expired"}})
-	expectPage(t, expired, http.StatusForbidden, []string{messageFormExpired, "Signed in as <bdi>approver-1", "/logout"},
+	expectPage(t, expired, http.StatusForbidden, []string{messageFormExpired, "Signed in as <bdi title=\"approver-1\">approver-1", "/logout"},
 		[]string{"invalid csrf token", "invalid origin"})
 	if strings.Contains(statusCSS, "ellipsis") || !strings.Contains(statusCSS, "grid-template-columns: 1fr 1fr") {
 		t.Fatal("approval layout must wrap text and give both decisions equal space")
@@ -497,8 +497,18 @@ func TestBarShowsDisplayNameAndIcon(t *testing.T) {
 	page := httptest.NewRecorder()
 	h.ServeHTTP(page, r)
 	expectPage(t, page, http.StatusOK,
-		[]string{"Signed in as <bdi>Alice</bdi>", `<link rel="icon" href="/static/icon.svg"`, `<img src="/static/icon.svg"`},
+		[]string{`Signed in as <bdi title="approver-1">Alice</bdi>`, `<link rel="icon" href="/static/icon.svg"`, `<img src="/static/icon.svg"`},
 		[]string{"7003c520", "test gateway"})
+
+	w = httptest.NewRecorder()
+	if err := h.createSession(w, "https://idp.example", idp.User{Sub: "8113d631", Username: "approver-1"}); err != nil {
+		t.Fatal(err)
+	}
+	r = httptest.NewRequest(http.MethodGet, "https://ui.example/log", nil)
+	r.AddCookie(w.Result().Cookies()[0])
+	page = httptest.NewRecorder()
+	h.ServeHTTP(page, r)
+	expectPage(t, page, http.StatusOK, []string{`Signed in as <bdi title="approver-1">approver-1</bdi>`}, nil)
 
 	icon := httptest.NewRecorder()
 	h.ServeHTTP(icon, httptest.NewRequest(http.MethodGet, "https://ui.example/static/icon.svg", nil))

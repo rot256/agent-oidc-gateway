@@ -140,7 +140,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
   {{end}}
   {{if .Actor}}
   <div class="account">
-    <span>Signed in as <bdi>{{.Actor}}</bdi></span>
+    <span>Signed in as <bdi title="{{.Principal}}">{{.Actor}}</bdi></span>
     <form method="post" action="/logout">
       {{template "csrf" .}}
       <button class="text-button" type="submit">Log out</button>
