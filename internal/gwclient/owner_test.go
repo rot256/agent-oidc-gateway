@@ -1,6 +1,7 @@
 package gwclient
 
 import (
+	"errors"
 	"syscall"
 	"testing"
 )
@@ -67,5 +68,35 @@ func TestOverflowOwnerTrustedOnlyWhenRootUnmapped(t *testing.T) {
 	writable := syscall.Stat_t{Uid: 65534, Mode: syscall.S_IFREG | 0o775}
 	if err := validateExecutableStat("/usr/bin/git", writable, euid); err == nil {
 		t.Error("group-writable overflow-owned executable accepted")
+	}
+}
+
+func TestCallerOwnedStickyAncestor(t *testing.T) {
+	const euid = 1000
+	callerSticky := syscall.Stat_t{Uid: euid, Mode: syscall.S_IFDIR | syscall.S_ISVTX | 0o777}
+	callerStickyGroup := syscall.Stat_t{Uid: euid, Mode: syscall.S_IFDIR | syscall.S_ISVTX | 0o775}
+	callerWorldWritable := syscall.Stat_t{Uid: euid, Mode: syscall.S_IFDIR | 0o777}
+	callerGroupWritable := syscall.Stat_t{Uid: euid, Mode: syscall.S_IFDIR | 0o775}
+
+	if err := checkAncestorSafe("/tmp", callerSticky, euid, euid, false); err != nil {
+		t.Errorf("caller-owned 1777 dir with caller-owned child rejected: %v", err)
+	}
+	if err := checkAncestorSafe("/tmp", callerSticky, euid, 2000, true); err != nil {
+		t.Errorf("caller-owned 1777 dir with creatingLeaf=true rejected: %v", err)
+	}
+	if err := checkAncestorSafe("/tmp", callerStickyGroup, euid, euid, false); err != nil {
+		t.Errorf("caller-owned 1775 dir with caller-owned child rejected: %v", err)
+	}
+	if err := checkAncestorSafe("/tmp", callerWorldWritable, euid, euid, false); !errors.Is(err, ErrPathRejected) {
+		t.Errorf("caller-owned 0777 dir without sticky: got %v, want ErrPathRejected", err)
+	}
+	if err := checkAncestorSafe("/tmp", callerWorldWritable, euid, euid, true); !errors.Is(err, ErrPathRejected) {
+		t.Errorf("caller-owned 0777 dir without sticky (creatingLeaf): got %v, want ErrPathRejected", err)
+	}
+	if err := checkAncestorSafe("/tmp", callerGroupWritable, euid, euid, false); !errors.Is(err, ErrPathRejected) {
+		t.Errorf("caller-owned 0775 dir without sticky: got %v, want ErrPathRejected", err)
+	}
+	if err := checkAncestorSafe("/tmp", callerSticky, euid, 2000, false); !errors.Is(err, ErrPathRejected) {
+		t.Errorf("caller-owned 1777 dir with another user's child: got %v, want ErrPathRejected", err)
 	}
 }

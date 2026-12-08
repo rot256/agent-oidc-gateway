@@ -77,8 +77,8 @@ func splitAbsComponents(cleanAbs string) []string {
 // Rejects:
 //   - non-directories
 //   - ancestors owned by any uid other than root (see rootOwned) or euid
-//   - group- or world-writable ancestors, EXCEPT root-owned sticky system
-//     parents (mode & S_ISVTX != 0, uid == 0) whose immediate child is owned by
+//   - group- or world-writable ancestors, EXCEPT root- or caller-owned sticky
+//     directories (mode & S_ISVTX != 0) whose immediate child is owned by
 //     euid (or is about to be created by euid).
 func checkAncestorSafe(ancestorPath string, st syscall.Stat_t, euid uint32, childUID uint32, creatingLeaf bool) error {
 	if st.Mode&syscall.S_IFMT != syscall.S_IFDIR {
@@ -88,9 +88,9 @@ func checkAncestorSafe(ancestorPath string, st syscall.Stat_t, euid uint32, chil
 		return rejectPath("ancestor %s is owned by uid %d (expected %d or root)", ancestorPath, st.Uid, euid)
 	}
 	if st.Mode&0o022 != 0 {
-		isRootSticky := rootOwned(st.Uid) && (st.Mode&syscall.S_ISVTX) != 0
+		isTrustedSticky := (rootOwned(st.Uid) || st.Uid == euid) && (st.Mode&syscall.S_ISVTX) != 0
 		childOwnedByUser := creatingLeaf || childUID == euid
-		if !(isRootSticky && childOwnedByUser) {
+		if !(isTrustedSticky && childOwnedByUser) {
 			return rejectPath("ancestor %s is writable by group or others (mode %04o)", ancestorPath, st.Mode&modePermMask)
 		}
 	}
@@ -159,8 +159,8 @@ func openDirNoFollowMode(cleanAbs string, requireLeafPrivate, readLeaf bool) (in
 		nextFD, openErr := syscall.Openat(curFD, part, dirOpenFlags(readLeaf && isLast)|syscall.O_NOFOLLOW, 0)
 		if openErr != nil {
 			if errors.Is(openErr, syscall.ENOTDIR) {
-				// Distinguish symlink from non-directory for clearer diagnostics.
-				// O_PATH|O_DIRECTORY|O_NOFOLLOW returns ENOTDIR (not ELOOP) for a symlink.
+				// On Linux, O_DIRECTORY|O_NOFOLLOW returns ENOTDIR (not ELOOP) for
+				// symlinks as well as non-directories; fstatat distinguishes them.
 				var lst unix.Stat_t
 				isSymlink := unix.Fstatat(curFD, part, &lst, unix.AT_SYMLINK_NOFOLLOW) == nil &&
 					lst.Mode&syscall.S_IFMT == syscall.S_IFLNK
@@ -176,9 +176,6 @@ func openDirNoFollowMode(cleanAbs string, requireLeafPrivate, readLeaf bool) (in
 					return -1, syscall.Stat_t{}, os.ErrNotExist
 				}
 				return -1, syscall.Stat_t{}, fmt.Errorf("ancestor %s: %w", nextPath, os.ErrNotExist)
-			}
-			if errors.Is(openErr, syscall.ELOOP) {
-				return -1, syscall.Stat_t{}, rejectPath("%s must not be a symlink", nextPath)
 			}
 			return -1, syscall.Stat_t{}, rejectPath("open %s: %v", nextPath, openErr)
 		}
