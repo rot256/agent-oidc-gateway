@@ -11,6 +11,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
@@ -263,6 +264,15 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 
 // MatchesPair reports whether pair falls inside this credential group rule (§5.7).
 func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
+	return r.MatchesApprovalPair(ApprovalPair{Pair: pair})
+}
+
+// MatchesApprovalPair reports whether terms fall inside this credential group rule (§5.7).
+// A repo-wide github:write rule (without an explicit @branch pattern) covers
+// repo-wide targets and branches inside terms.BranchPrefix, never branches
+// outside the requesting agent's prefix.
+func (r CredentialRule) MatchesApprovalPair(terms ApprovalPair) bool {
+	pair := terms.Pair
 	switch {
 	case aws.IsPermission(r.Permission):
 		return aws.IsPermission(pair.Permission) && pair.Target.Kind == grants.TargetAWS &&
@@ -272,6 +282,10 @@ func (r CredentialRule) MatchesPair(pair grants.Pair) bool {
 		return pair.Permission == sshpolicy.PermSignCommit
 
 	case strings.HasPrefix(r.Permission, githubpolicy.PermissionPrefix):
+		if pair.Permission == "github:write" && pair.Target.Kind == grants.TargetRepoBranch &&
+			!r.RepoRule.HasBranch && !terms.BranchPrefix.OwnsBranch(pair.Target.Branch) {
+			return false
+		}
 		return r.RepoRule.MatchesRepo(r.Permission, r.Target, pair)
 
 	case r.Permission == secretpolicy.PermTokenRaw:
@@ -442,9 +456,11 @@ func (c *Config) ForbidsAutoApproval(pair grants.Pair) bool {
 
 // ApprovalPair holds the request-specific terms used by access paths.
 // MaxRedemptions is zero for an unlimited raw grant, or for non-raw pairs.
+// BranchPrefix is the requesting identity's agent/<name>/ prefix, if known.
 type ApprovalPair struct {
 	Pair           grants.Pair
 	MaxRedemptions int
+	BranchPrefix   agentpki.BranchPrefix
 }
 
 func (c *Config) matchesAccess(group string, entry *AccessEntry, terms ApprovalPair) bool {
@@ -467,7 +483,7 @@ func (c *Config) matchesAccess(group string, entry *AccessEntry, terms ApprovalP
 		return false
 	}
 	return slices.ContainsFunc(c.rulesForGroup(group), func(rule CredentialRule) bool {
-		return rule.MatchesPair(terms.Pair)
+		return rule.MatchesApprovalPair(terms)
 	})
 }
 
