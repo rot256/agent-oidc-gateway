@@ -708,13 +708,14 @@ func TestPushOutsideAdmissionHiddenSetRejectedBeforeUpstream(t *testing.T) {
 
 	// 1. Grant approved between hideRefs computation and pre-receive hook:
 	//    must be rejected BEFORE any upstream push, with a retry message.
+	beforeLateCount := len(e.upstreamPushLog())
 	lateOID := e.commit(e.mainOID, "late granted branch")
 	if out, err := e.push(session.SessionID, lateOID, "refs/heads/late-branch"); err == nil ||
 		!strings.Contains(out, "retry") {
 		t.Fatalf("push to branch granted after admission = (%v, %s), want retry error", err, out)
 	}
-	if got := e.upstreamPushLog(); len(got) != 0 {
-		t.Fatalf("rejected mid-push grant still pushed upstream: %+v", got)
+	if got := e.upstreamPushLog(); len(got) != beforeLateCount {
+		t.Fatalf("rejected mid-push grant still pushed upstream: %+v", got[beforeLateCount:])
 	}
 	if got := refsOf(t, e.upRepo)["refs/heads/late-branch"]; got != "" {
 		t.Fatalf("upstream unexpectedly created refs/heads/late-branch = %q", got)
