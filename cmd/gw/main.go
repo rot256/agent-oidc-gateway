@@ -38,6 +38,7 @@ type cliOptions struct {
 	stderr        io.Writer
 	nowFn         func() time.Time
 	resolveAutoIP func(context.Context, gwclient.GetenvFunc) (string, error)
+	invokedAs     string
 }
 
 func (o cliOptions) envPresent(key string) bool {
@@ -110,7 +111,7 @@ func runMainWithLookup(
 	stdout, stderr io.Writer,
 	nowFn func() time.Time,
 ) int {
-	runArgs := func(args []string) int {
+	runArgs := func(args []string, invokedAs string) int {
 		return runWithOptions(ctx, args, cliOptions{
 			cwd:       cwd,
 			getenv:    getenv,
@@ -119,10 +120,11 @@ func runMainWithLookup(
 			stdout:    stdout,
 			stderr:    stderr,
 			nowFn:     nowFn,
+			invokedAs: invokedAs,
 		})
 	}
 	if len(argv) == 0 {
-		return runArgs(nil)
+		return runArgs(nil, "")
 	}
 	base := filepath.Base(argv[0])
 	switch {
@@ -130,11 +132,11 @@ func runMainWithLookup(
 		args := make([]string, 0, len(argv))
 		args = append(args, base)
 		args = append(args, argv[1:]...)
-		return runArgs(args)
+		return runArgs(args, base)
 	case len(argv) > 1 && argv[1] == "-Y":
 		return runSignHelper(ctx, argv[1:], stderr)
 	default:
-		return runArgs(argv[1:])
+		return runArgs(argv[1:], "")
 	}
 }
 

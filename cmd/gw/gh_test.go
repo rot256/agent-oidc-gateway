@@ -4172,7 +4172,11 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			{name: "pr_list_tty_color", prMode: "populated", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "list"}, wantCode: 0},
 			{name: "pr_list_limit1_of_3_tty_color", prMode: "list_many", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "list", "-L", "1"}, wantCode: 0},
 			{name: "pr_list_filtered_limit1_of_3_tty_color", prMode: "list_many", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "list", "--state", "OPEN", "-L", "1"}, wantCode: 0},
+			{name: "pr_list_draft_tty_color", prMode: "draft", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "list", "--draft"}, wantCode: 0},
+			{name: "pr_list_draft_false_limit1_of_3_tty_color", prMode: "list_many", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "list", "--draft=false", "-L", "1"}, wantCode: 0},
 			{name: "pr_list_empty_tty", prMode: "list_empty", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "list"}, wantCode: 0},
+			{name: "pr_list_draft_empty_tty", prMode: "list_empty", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "list", "--draft"}, wantCode: 0},
+			{name: "pr_list_draft_false_empty_tty", prMode: "list_empty", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"pr", "list", "--draft=false"}, wantCode: 0},
 			{name: "issue_list_tty_color", issueMode: "populated", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"issue", "list"}, wantCode: 0},
 			{name: "issue_list_limit1_of_3_tty_color", issueMode: "list_many", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"issue", "list", "-L", "1"}, wantCode: 0},
 			{name: "issue_list_empty_tty", issueMode: "list_empty", extraEnv: []string{"TERM=xterm-256color"}, args: []string{"issue", "list", "-l", "bug"}, wantCode: 0},
@@ -4306,6 +4310,67 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 				if oCode != 0 || gCode != oCode || !bytes.Equal(gOut, oOut) || !bytes.Equal(gErr, oErr) {
 					t.Fatalf("color PTY passthrough mismatch (%s): gw=(%d, %dB, err=%q) oracle=(%d, %dB, err=%q)",
 						tc.name, gCode, len(gOut), gErr, oCode, len(oOut), oErr)
+				}
+			})
+		}
+
+		// Paired `gh -> gw` symlink help oracle comparisons against native gh 2.46.0
+		// across both pipe and PTY execution.
+		ghLinkDir := filepath.Join(root, "gh-link-bin")
+		if err := os.Mkdir(ghLinkDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		ghLink := filepath.Join(ghLinkDir, "gh")
+		if err := os.Symlink(gwBin, ghLink); err != nil {
+			t.Fatal(err)
+		}
+		ghLinkEnv := func(extra ...string) []string {
+			base := gwWithOracleEnv(extra...)
+			out := make([]string, 0, len(base))
+			for _, kv := range base {
+				if strings.HasPrefix(kv, "PATH=") {
+					out = append(out, "PATH="+ghLinkDir+":"+oracleBinDir+":/usr/bin:/bin")
+					continue
+				}
+				out = append(out, kv)
+			}
+			return out
+		}
+		for _, tc := range []struct {
+			name     string
+			args     []string
+			wantCode int
+		}{
+			{name: "bare_gh", args: nil, wantCode: 0},
+			{name: "root_help_flag", args: []string{"--help"}, wantCode: 0},
+			{name: "root_short_help", args: []string{"-h"}, wantCode: 0},
+			{name: "help_cmd", args: []string{"help"}, wantCode: 0},
+			{name: "help_group_pr", args: []string{"help", "pr"}, wantCode: 0},
+			{name: "help_sub_pr_list", args: []string{"help", "pr", "list"}, wantCode: 0},
+			{name: "help_api", args: []string{"help", "api"}, wantCode: 0},
+			{name: "bare_group_pr", args: []string{"pr"}, wantCode: 0},
+			{name: "group_pr_help", args: []string{"pr", "--help"}, wantCode: 0},
+			{name: "group_pr_short_help", args: []string{"pr", "-h"}, wantCode: 0},
+			{name: "sub_pr_list_help", args: []string{"pr", "list", "--help"}, wantCode: 0},
+			{name: "sub_pr_view_short_help", args: []string{"pr", "view", "-h"}, wantCode: 0},
+			{name: "sub_short_help_with_unknown_flag", args: []string{"pr", "view", "-h", "--bogus"}, wantCode: 0},
+			{name: "sub_long_help_with_unknown_flag", args: []string{"pr", "view", "--help", "--bogus"}, wantCode: 1},
+			{name: "sub_help_with_dangling_repo_flag", args: []string{"pr", "view", "--help", "-R"}, wantCode: 1},
+		} {
+			t.Run("gh_link_"+tc.name, func(t *testing.T) {
+				oCode, oOut, oErr := runSubprocess(t, twinPath, oracleEnv(), nil, ghOracle, tc.args...)
+				gCode, gOut, gErr := runSubprocess(t, twinPath, ghLinkEnv(), nil, ghLink, tc.args...)
+				if oCode != tc.wantCode || gCode != oCode || !bytes.Equal(gOut, oOut) || !bytes.Equal(gErr, oErr) {
+					t.Fatalf("gh symlink pipe help mismatch (%s): link=(%d, %dB, err=%q) oracle=(%d, %dB, err=%q)",
+						tc.name, gCode, len(gOut), gErr, oCode, len(oOut), oErr)
+				}
+
+				ptyExtra := []string{"TERM=xterm-256color"}
+				oPCode, oPOut, oPErr := runOnPTY(twinPath, oracleEnv(ptyExtra...), ghOracle, tc.args...)
+				gPCode, gPOut, gPErr := runOnPTY(twinPath, ghLinkEnv(ptyExtra...), ghLink, tc.args...)
+				if oPCode != tc.wantCode || gPCode != oPCode || !bytes.Equal(gPOut, oPOut) || !bytes.Equal(gPErr, oPErr) {
+					t.Fatalf("gh symlink PTY help mismatch (%s): link=(%d, %dB, err=%q) oracle=(%d, %dB, err=%q)",
+						tc.name, gPCode, len(gPOut), gPErr, oPCode, len(oPOut), oPErr)
 				}
 			})
 		}

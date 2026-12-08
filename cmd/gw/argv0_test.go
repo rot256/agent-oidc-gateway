@@ -44,13 +44,16 @@ func TestArgv0DispatchUnit(t *testing.T) {
 		}
 	}
 
-	// gh symlink dispatches identically to `gw gh` (including --help).
+	// Explicit `gw gh --help` prints gw's offline subset help, whereas a `gh`
+	// symlink delegates `--help` to native gh in PATH.
 	var gwOut, gwErr, linkOut, linkErr bytes.Buffer
 	gwCode := runMain(context.Background(), []string{"gw", "gh", "--help"}, "", emptyEnv, &gwOut, &gwErr, time.Now)
+	if gwCode != exitOK || gwErr.Len() != 0 || !strings.HasPrefix(gwOut.String(), "Usage: gw gh ") {
+		t.Fatalf("gw gh --help: code=%d out=%q err=%q", gwCode, gwOut.String(), gwErr.String())
+	}
 	linkCode := runMain(context.Background(), []string{"/usr/local/bin/gh", "--help"}, "", emptyEnv, &linkOut, &linkErr, time.Now)
-	if linkCode != gwCode || linkOut.String() != gwOut.String() || linkErr.String() != gwErr.String() {
-		t.Fatalf("gh --help mismatch:\n  link: code=%d out=%q err=%q\n  gw:   code=%d out=%q err=%q",
-			linkCode, linkOut.String(), linkErr.String(), gwCode, gwOut.String(), gwErr.String())
+	if linkCode != 127 || linkOut.Len() != 0 || !strings.Contains(linkErr.String(), "gh not found in PATH") {
+		t.Fatalf("gh symlink --help without PATH gh: code=%d out=%q err=%q", linkCode, linkOut.String(), linkErr.String())
 	}
 }
 
@@ -93,7 +96,7 @@ func TestArgv0SymlinkDispatch(t *testing.T) {
 	if err := os.Symlink(filepath.Join(linkDir, "aws"), filepath.Join(chainDir, "aws")); err != nil {
 		t.Fatal(err)
 	}
-	for _, tool := range []string{"aws", "git", "hcloud", "ssh"} {
+	for _, tool := range []string{"aws", "gh", "git", "hcloud", "ssh"} {
 		writeFakeRealTool(t, realDir, tool)
 	}
 
@@ -119,8 +122,8 @@ func TestArgv0SymlinkDispatch(t *testing.T) {
 			{tool: "hcloud", args: []string{"--help"}},
 			{tool: "ssh", args: []string{"-V"}},
 			{tool: "ssh", args: []string{"-Y", "foreign@other.invalid", "echo", "hello world"}},
-			{tool: "gh", args: []string{"--help"}},
-			{tool: "gh", args: []string{"pr", "--help"}},
+			{tool: "gh", args: []string{"--version"}},
+			{tool: "gh", args: []string{"api", "/user"}},
 		}
 
 		for _, tc := range cases {
@@ -131,11 +134,31 @@ func TestArgv0SymlinkDispatch(t *testing.T) {
 				t.Fatalf("%s %v mismatch:\n  link: code=%d out=%q err=%q\n  gw:   code=%d out=%q err=%q",
 					tc.tool, tc.args, gotCode, gotOut, gotErr, wantCode, wantOut, wantErr)
 			}
-			if tc.tool != "gh" {
-				wantHeader := "REAL:" + tc.tool + ":" + strconv.Itoa(len(tc.args)) + "\n"
-				if !strings.HasPrefix(string(gotOut), wantHeader) {
-					t.Fatalf("%s %v did not reach fake real tool: out=%q err=%q", tc.tool, tc.args, gotOut, gotErr)
-				}
+			wantHeader := "REAL:" + tc.tool + ":" + strconv.Itoa(len(tc.args)) + "\n"
+			if !strings.HasPrefix(string(gotOut), wantHeader) {
+				t.Fatalf("%s %v did not reach fake real tool: out=%q err=%q", tc.tool, tc.args, gotOut, gotErr)
+			}
+		}
+
+		// Under a `gh` symlink, all help forms pass through to native `gh`,
+		// whereas explicit `gw gh --help` / `gw help gh` emit gw's subset help.
+		for _, helpArgs := range [][]string{
+			{},
+			{"--help"},
+			{"-h"},
+			{"help"},
+			{"help", "pr"},
+			{"help", "pr", "list"},
+			{"pr"},
+			{"pr", "--help"},
+			{"pr", "-h"},
+			{"pr", "list", "--help"},
+			{"pr", "view", "-h"},
+		} {
+			gotCode, gotOut, gotErr := runSubprocess(t, workDir, baseEnv, nil, filepath.Join(linkDir, "gh"), helpArgs...)
+			wantHeader := "REAL:gh:" + strconv.Itoa(len(helpArgs)) + "\n"
+			if gotCode != 0 || !strings.HasPrefix(string(gotOut), wantHeader) || len(gotErr) != 0 {
+				t.Fatalf("gh symlink %v did not delegate to native gh: code=%d out=%q err=%q", helpArgs, gotCode, gotOut, gotErr)
 			}
 		}
 	})
@@ -163,6 +186,7 @@ func TestArgv0SymlinkDispatch(t *testing.T) {
 			args []string
 		}{
 			{"aws", []string{"--version"}},
+			{"gh", []string{"--help"}},
 			{"git", []string{"--version"}},
 			{"hcloud", []string{"version"}},
 			{"ssh", []string{"-V"}},

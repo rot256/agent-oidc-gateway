@@ -740,6 +740,9 @@ func ghNow(opts cliOptions) time.Time {
 
 func runGH(ctx context.Context, args []string, opts cliOptions) int {
 	if len(args) == 0 {
+		if opts.invokedAs == "gh" {
+			return execNativeGH(args, opts)
+		}
 		return emitGHHelp(opts, printGHRootHelp)
 	}
 
@@ -752,6 +755,9 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 
 	rootCmds := stripGHFlags(args, rootFS)
 	if len(rootCmds) == 0 {
+		if opts.invokedAs == "gh" {
+			return execNativeGH(args, opts)
+		}
 		err := rootFS.Parse(args)
 		if errors.Is(err, pflag.ErrHelp) || (err == nil && rootHelp && !rootVersion && len(rootFS.Args()) == 0) {
 			return emitGHHelp(opts, printGHRootHelp)
@@ -764,6 +770,9 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 
 	// `gw gh help [group [subcommand]]`
 	if firstWord == "help" {
+		if opts.invokedAs == "gh" {
+			return execNativeGH(args, opts)
+		}
 		helpFS := newSilentGHFlagSet("help")
 		var helpFlag bool
 		helpFS.BoolVar(&helpFlag, "help", false, "")
@@ -818,6 +827,9 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 
 	groupCmds := stripGHFlags(afterFirst, groupFS)
 	if len(groupCmds) == 0 {
+		if opts.invokedAs == "gh" {
+			return execNativeGH(args, opts)
+		}
 		err := groupFS.Parse(afterFirst)
 		if errors.Is(err, pflag.ErrHelp) || (err == nil && len(groupFS.Args()) == 0) {
 			return emitGHHelp(opts, func(w io.Writer) { printGHGroupHelp(w, group) })
@@ -835,12 +847,18 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 	pf := newGHSubcommandFlagSet(group, canonSub)
 	if err := pf.fs.Parse(subArgs); err != nil {
 		if errors.Is(err, pflag.ErrHelp) {
+			if opts.invokedAs == "gh" {
+				return execNativeGH(args, opts)
+			}
 			return emitGHHelp(opts, func(w io.Writer) { printGHSubcommandHelp(w, group, canonSub) })
 		}
 		return execNativeGH(args, opts)
 	}
 	pf.positional = pf.fs.Args()
 	if pf.help {
+		if opts.invokedAs == "gh" {
+			return execNativeGH(args, opts)
+		}
 		return emitGHHelp(opts, func(w io.Writer) { printGHSubcommandHelp(w, group, canonSub) })
 	}
 
@@ -1540,6 +1558,8 @@ func execGHPRList(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int 
 	}
 
 	ioState := detectGHIO(opts)
+	// cli/cli v2.46.0 pkg/cmd/pr/shared/params.go FilterOptions.IsDefault()
+	// intentionally omits Draft when choosing the TTY header and empty message.
 	hasFilters := state != "open" || len(pf.labels) > 0 ||
 		pf.assignee != "" || pf.author != "" ||
 		pf.base != "" || pf.head != "" || pf.search != ""
