@@ -17,7 +17,7 @@ listen:
   # Path to the ECDSA TLS private key PEM file (kept outside SOPS for locked startup).
   key: /etc/gateway/tls/gateway.key
 
-# SSH adapter settings. The enrollment-only gateway does not bind this listener.
+# Direct SSH listener (example port 2222; omit ssh.addr to disable) for Git transport, box bastion exec, and commit signing.
 ssh:
   # Bind address (host:port) reachable from agent hosts for direct SSH.
   addr: 100.64.0.10:2222
@@ -129,7 +129,7 @@ credential_groups:
   # Separate approval group for merging pull requests in acme/*.
   github-merge:
     - "github:merge acme/*"
-  # SSH bastion access (both exec and sftp) to box1 as account "agent".
+  # SSH bastion exec access to box1 as account "agent" (SFTP is not supported).
   boxes:
     - "ssh:box1:agent"
   # Tokenized API secret for inference calls.
@@ -228,7 +228,7 @@ github:
   push:
     # Allow non-fast-forward pushes within the enrollment's agent/<name>/ prefix (default false).
     force_own_prefix: false
-    # Reject changes to the root .github path or any descendant, folding case (default false).
+    # Reject changes to the root .github path or any descendant, folding case (default true; set false to allow).
     deny_github_dir: true
 
 # Optional dedicated SSH key for git commit signing via sign@.
@@ -292,6 +292,11 @@ secrets:
     inject:
       # Request header and value template with one {} placeholder for the secret.
       header: "x-api-key: {}"
+  # Optional raw secret (delivered via token:raw <name>; requires raw: true,
+  # and automatic approval via access: none requires a positive max_redemptions).
+  # signing-token:
+  #   raw: true
+  #   value: REPLACE_ME_RAW_SECRET
 
 # Hetzner project credentials and policy.
 hetzner:
@@ -334,7 +339,10 @@ cloudflare:
 # AWS credential vending. See internal/aws/README.md for role setup.
 aws:
   region: us-east-1
-  # Leave both key fields unset to use the standard AWS credential chain.
+  # Optional explicit HTTPS STS endpoint (ambient AWS_ENDPOINT_URL* overrides are ignored).
+  # sts_endpoint_url: https://sts.us-east-1.amazonaws.com
+  # Leave both key fields unset to use the standard AWS SDK default credential chain
+  # (env, shared config/credentials, web identity, ECS, EC2 IMDS) over the hardened TLS transport.
   # access_key_id: REPLACE_ME_AWS_ACCESS_KEY_ID
   # secret_access_key: REPLACE_ME_AWS_SECRET_ACCESS_KEY
   templates:

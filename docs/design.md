@@ -1,10 +1,14 @@
 # Gateway architecture
 
-The gateway runs two HTTPS listeners with separate trust settings. The agent listener uses a pinned server certificate and the configured client CA. It serves bootstrap enrollment, issuer check, and client certificate renewal. The owner UI uses a server certificate trusted by the operator's browser and signs users in through the configured OIDC provider.
+The gateway runs up to three listeners with separate trust settings:
+
+- **Agent HTTPS listener (`listen.addr`, example port `8443`).** Serves TLS 1.3 (`X25519MLKEM768`) with a pinned server certificate and the configured ML-DSA-65 client CA. Handles bootstrap enrollment, issuer check, certificate renewal, grant requests and capabilities, GitHub REST operations, AWS STS credential vending, Cloudflare token minting, Hetzner Cloud/Storage proxying, and forwarded or raw secret access.
+- **Direct SSH listener (`ssh.addr`, example port `2222`; disabled when `ssh.addr` is empty).** Serves `mlkem768x25519-sha256` with short-lived OpenSSH user certificates signed by the gateway SSH CA for Git transport (`git@`), SSH bastion `exec` (`<box>+<account>@`), and commit signing (`sign@`).
+- **Owner UI HTTPS listener (`status_page.addr`, example port `8444`).** Uses a server certificate trusted by the operator's browser and signs users in through the configured OIDC provider for unlock, request approval, active sessions/grants, and the audit log.
 
 Enrollment allocates a durable name, binds it to the client and its public key, and returns a short-lived ML-DSA-65 certificate. Renewal uses the same key and enrollment. The namespace store persists allocations and client cutoffs. The gateway holds the namespace writer lock while it serves enrollment.
 
-Decrypted provider credentials and the client CA private key are held by the gateway process. Keep the agent listener on the private agent network and limit the owner UI and OIDC provider to operator devices. Follow the [deployment guide](deploy.md) for SOPS, client CA provisioning, and namespace recovery.
+Decrypted provider credentials and the client CA private key are held by the gateway process (with `PR_SET_DUMPABLE=0` on Linux). Keep the agent HTTPS and SSH listeners on the private agent network and limit the owner UI and OIDC provider to operator devices. Follow the [deployment guide](deploy.md) for SOPS, client CA provisioning, and namespace recovery.
 
 ## TLS certificates
 
@@ -39,11 +43,9 @@ rm -f gateway.csr ui.csr
 
 Install `gateway.crt` and `gateway.key` for `listen`, and `ui.crt` and `ui.key` for `status_page`. For direct UI access on port 8444, set `status_page.base_url` to `https://ui.example.internal:8444` and register `https://ui.example.internal:8444/login/callback` for the public PKCE client. Omit `idp.client_secret`.
 
-Install `ca.crt` in the approvers' browser trust stores and in each agent's system trust store. Agent runtimes can also load the CA using their environment variable.
+Install `ca.crt` in the approvers' browser trust stores for the owner UI.
 
-- `NODE_EXTRA_CA_CERTS=/path/to/ca.crt` (Node.js / Bun)
-- `SSL_CERT_FILE=/path/to/ca.crt` (OpenSSL / Go / Python / rustls)
-- `CODEX_CA_CERTIFICATE=/path/to/ca.crt` (Codex)
+Agents do not modify their system trust store. Configure `gw` with `GW_ORIGIN` (matching `agent.https_origin`) and `GW_SERVER_CERT` pointing to the pinned agent listener leaf certificate PEM (verified by leaf SPKI pin; set `GW_PROXY_CA_FILE` only if an outer HTTPS proxy sits between `gw` and the gateway). For bearer-using tools launched through `gw hcloud` or `gw run`, set `GW_CA_FILE` to the gateway service CA PEM path (or `system` if those tools already trust the gateway certificate) so `gw` can supply a generated CA bundle via `<NAME>_GW_CA_FILE`. For direct SSH (example port `2222`), provision the gateway's SSH host public key at `agent.known_hosts_path`.
 
 ## Access control
 
@@ -81,11 +83,16 @@ Each entry in `credential_groups:` has the form `<permission>` or `<permission> 
 
 - **GitHub rules** cover `github:*`, `github:read`, `github:write`, `github:pr`, `github:comment`, `github:merge`, `github:ci-rerun`, and `github:issue`.
   Repo and branch/PR parts are parsed and matched separately. Case is folded only for `owner/repo`. Branch names compare byte-exactly (case-sensitive) unless a `*` wildcard is written in the branch part. A `*` in the repo part never crosses `@` or `#`.
-- **SSH rules** include `ssh:*` and `ssh:<box>:<account>`.
-  A 3-part rule `ssh:<box>:<account>` covers both `:exec` and `:sftp` modes. Wildcards `*` may appear in box, account, or mode segments.
-- **Secret forwarding rules** use `token:use`.
-  Matches by secret name (`token:use <secret>`), secret and origin (`token:use <secret>@https://<host[:port]>`), origin only (`token:use https://<host[:port]>`), or all secrets (`token:use *`).
+  `github.push.deny_github_dir` defaults to `true` (set `false` explicitly to allow `.github/` changes). Workflows that already run on `push` will still execute agent-modified code on the pushed branch.
+- **SSH rules** include `ssh:*`, `ssh:<box>:<account>`, and `ssh:<box>:<account>:exec`.
+  Only `exec` channels are permitted on the bastion (subsystems including SFTP, interactive shells, PTYs, and port forwarding are refused; `exec` already implies file transfer). Removed `:sftp` rules are rejected at config validation. Wildcards `*` may appear in box, account, or mode segments.
 - **Commit signing** uses `sign:commit` with no target.
+- **AWS rules** use `aws:assume <template>` (or `aws:assume <template>@<resource-arn>`). The gateway vends short-lived STS credentials scoped with dual-layer IAM policies, optional region/source-IP restrictions, and an `aws:CurrentTime` deadline.
+- **Cloudflare rules** use `cloudflare:<scope> <zone|account>` (`*` covers zones only; `"account"` must be written explicitly). The gateway mints a per-grant API token pinned to `cloudflare.egress_ips` and deletes it when the grant ends.
+- **Hetzner rules** cover `hcloud:*`, `hcloud:read`, `hcloud:write`, `hcloud:dangerous`, `hcloud:dns`, and `hetzner:storage:read|write|dangerous` targeting a configured project (with optional label-scoped filters).
+- **Secret forwarding rules** use `token:use`.
+  Matches by secret name (`token:use <secret>`), secret and origin (`token:use <secret>@https://<host[:port]>`), origin only (`token:use https://<host[:port]>`), or all secrets (`token:use *`). Upstream responses are scrubbed for raw and base64 forms of forwarded secrets; scrubbing cannot stop an upstream that reflects a credential in another encoding. Derived bearers are indexed by hash and bound to the mTLS identity, audience, and peer IP, while retaining the bearer value in gateway memory so clients keep only bearer IDs on disk.
+- **Raw secret rules** use `token:raw <secret>` (for secrets with `raw: true`). Automatic approval (`access: none`) requires a positive `max_redemptions` cap.
 
 | Rule | Covers | Does not cover |
 |---|---|---|
@@ -96,10 +103,14 @@ Each entry in `credential_groups:` has the form `<permission>` or `<permission> 
 | `github:write acme/app@agent/*` | Every branch of `acme/app` starting with `agent/` (case-sensitive) | `acme/app@Agent/work`, `acme/app@agentx/work`, `acme/app` |
 | `github:write acme/app@*` | Every branch of `acme/app` | `acme/app` (repo-wide), `acme/app#12` |
 | `github:comment acme/app#123` | PR `#123` of `acme/app` only | `acme/app#124`, `acme/app@123`, `acme/app` |
-| `ssh:box1:agent` | `ssh:box1:agent:exec` and `ssh:box1:agent:sftp` on `box1` | `ssh:box2:agent:exec`, `ssh:box1:root:exec` |
+| `ssh:box1:agent` | `ssh:box1:agent` and `ssh:box1:agent:exec` on `box1` | `ssh:box2:agent:exec`, `ssh:box1:root:exec` |
+| `aws:assume example-role` | `aws:assume example-role` and resource-scoped `example-role@<arn>` | Other templates |
+| `cloudflare:dns-edit example.com` | `cloudflare:dns-edit` on zone `example.com` | Other zones or `account` |
+| `hcloud:read staging` | Read-only Hetzner Cloud API calls on project `staging` | `hcloud:write staging`, other projects |
 | `token:use openai` | Secret `openai` at any of its configured destinations | Other secrets |
 | `token:use openai@https://api.openai.com` | Secret `openai` at `https://api.openai.com` only | Other secrets or other origins |
 | `token:use https://api.openai.com` | Every secret registered for `https://api.openai.com` | Other origins |
+| `token:raw signing-key` | Direct redemption of raw secret `signing-key` | Other secrets or forwarded `token:use` |
 
 ## Grant lifetime and revocation
 

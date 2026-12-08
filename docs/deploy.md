@@ -146,6 +146,7 @@ For deployments using `age-plugin-sym`, keep the plugin on the operator's SOPS `
 |---|---|---|
 | `-version` | `false` | Print the build version and exit without reading configuration |
 | `-config` | *(required)* | Path to the SOPS-encrypted YAML config file |
+| `-data-dir` | `/var/lib/gateway` | Persistent directory for bare Git mirrors and hooks (must not be empty; mount `-data-dir` or `agent_identity.name_state_dir` on a separate volume when Git mirroring is enabled so mirror growth cannot block namespace writes) |
 | `-allowed-recipients` | *(required)* | Comma-separated SOPS recipients allowed in the file (`age1pq1...`, `age1...`, `age1sym1...`) |
 | `-allowed-key-types` | `age` | Comma-separated SOPS key backend types allowed in the file |
 | `-age-key-file` | | Path to a plain age identity file (repeatable or comma-separated) |
@@ -165,7 +166,7 @@ Create a dedicated system user (`useradd --system --no-create-home --shell /usr/
 
 Install [examples/systemd/gateway.service](../examples/systemd/gateway.service) as `/etc/systemd/system/gateway.service` and replace the `REPLACE_ME_*` recipients in `ExecStart=`. The unit:
 
-- runs as `gateway` with no capabilities, keeps the name store in `/var/lib/gateway` (`StateDirectory=`), and prompts through the owner UI for the passphrase;
+- runs as `gateway` with no capabilities, keeps durable state and Git mirrors in `/var/lib/gateway` (`StateDirectory=gateway` and `-data-dir /var/lib/gateway`), and prompts through the owner UI for the passphrase;
 - makes system paths read-only, hides home directories, gives the gateway a private `/tmp` and minimal `/dev`, and sets `MemorySwapMax=0` and `LimitCORE=0`;
 - limits socket address families to Unix, IPv4, and IPv6, filters system calls to `@system-service` without `@privileged` and `@resources`, and denies writable executable memory.
 
@@ -183,11 +184,17 @@ journalctl -u gateway.service -f
 
 | Source | Destination | Port / Protocol | Purpose |
 |---|---|---|---|
-| Agents | Gateway `listen.addr` | TCP `8443` (HTTPS, TLS 1.3) | Enrollment, issuer check, and renewal |
-| Approvers / Operators | Gateway `status_page.addr` | TCP `8444` (HTTPS, TLS 1.3) | Web UI (`/`, `/unlock`, `/log`) |
+| Agents | Gateway `listen.addr` | TCP `8443` (example; HTTPS, TLS 1.3) | Enrollment, grant control plane, GitHub/AWS/Cloudflare/Hetzner/secret APIs |
+| Agents | Gateway `ssh.addr` | TCP `2222` (example; SSH, ML-KEM-768; disabled when `ssh.addr` is empty) | Git transport (`git@`), SSH bastion exec (`<box>+<account>@`), and commit signing (`sign@`) |
+| Approvers / Operators | Gateway `status_page.addr` | TCP `8444` (example; HTTPS, TLS 1.3) | Web UI (`/`, `/unlock`, `/approve/<id>`, `/log`) |
 | Approvers / Operators | IdP `idp.issuer` | TCP `443` (HTTPS) | Browser OIDC sign-in |
 | Gateway | IdP `idp.issuer` | TCP `443` (HTTPS) | OIDC discovery, JWKS, and code exchange |
-| Gateway | Cloudflare API | TCP `443` (HTTPS) | Cleanup for a configured Cloudflare instance |
+| Gateway | GitHub (`api.github.com`, `github.com`) | TCP `443` (HTTPS), TCP `22` (SSH) | GitHub API operations and upstream Git mirror fetch/push |
+| Gateway | AWS STS | TCP `443` (HTTPS) | `AssumeRole` and `GetScopedCredentials` vending |
+| Gateway | Cloudflare API | TCP `443` (HTTPS) | Per-grant token minting and cleanup |
+| Gateway | Hetzner API | TCP `443` (HTTPS) | Proxied Hetzner Cloud/Storage operations |
+| Gateway | Configured `secrets.*.destinations` | TCP `443` (HTTPS) | Forwarded secret requests (`/fwd/`) |
+| Gateway | Configured `boxes.*.host` | TCP `22` (or configured `port`, SSH) | Bastion `exec` sessions to target hosts |
 
 Block agents from reaching `status_page.addr` and the IdP directly.
 
@@ -208,8 +215,18 @@ After unlock, the gateway validates the client CA, opens the namespace, and acce
 
 ## 8. Verify enrollment
 
-Send `POST /gw/v1/enroll/check` over a connection pinned to the agent listener’s server certificate. Include the bootstrap bearer in the Authorization header and the configured HTTPS origin in the JSON body. The response identifies the configured client and current client CA without allocating a name.
+On an agent host, point `gw` at the gateway origin, the pinned server leaf certificate, and the client bootstrap token (`GW_CLIENT_TOKEN_FILE` or `GW_CLIENT_TOKEN`), then enroll a workspace and verify the identity:
 
-To enroll, send `POST /gw/v1/enroll` with that origin, a workspace slug, and a PEM-encoded ML-DSA-65 CSR. Keep the workspace key private and install the returned client certificate with it. Renew through `POST /gw/v1/renew` on an mTLS connection using that certificate.
+```sh
+export GW_ORIGIN="https://gateway.internal:8443"
+export GW_SERVER_CERT="/etc/gateway/gateway.crt"
+# Supply exactly one of GW_CLIENT_TOKEN_FILE or GW_CLIENT_TOKEN for init:
+GW_CLIENT_TOKEN_FILE=/run/secrets/gw_token gw init
+gw status
+```
+
+`gw` authenticates the gateway HTTPS listener using the leaf SPKI pin in `GW_SERVER_CERT` (set `GW_PROXY_CA_FILE` only for an outer HTTPS proxy). When running bearer-using tools through `gw hcloud` or `gw run`, also set `GW_CA_FILE` to the gateway service CA PEM path (or `system` if those tools already trust the gateway certificate).
+
+`gw init` checks the origin and pinned server certificate (`POST /gw/v1/enroll/check`), generates a local ML-DSA-65 workspace keypair, enrolls via `POST /gw/v1/enroll`, and stores the resulting short-lived client certificate in `.gw/`. Subsequent commands authenticate over mTLS and renew automatically through `POST /gw/v1/renew`.
 
 Rotating the bootstrap bearer affects new enrollment only. To retire existing enrollments for a client, advance `clients.<name>.identities_not_before` to at least its durable enrollment watermark. For a CA compromise, rotate to a fresh client CA key and keep the existing name store.
