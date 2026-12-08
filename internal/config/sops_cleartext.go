@@ -311,7 +311,8 @@ func walkSOPSCleartext(node *yaml.Node, path []yamlPathSegment) error {
 // never real ciphertext (for example a forged value under a misplaced
 // bootstrap marker) and is refused. The check walks only the decrypted tree,
 // so encrypted comments that SOPS stores as extra sequence items cannot
-// misalign it.
+// misalign it. A secret whose real value starts with "ENC[" is therefore
+// refused too; no supported credential format starts that way.
 func validateSOPSDecryptedScalars(decryptedYAML []byte) error {
 	plainRoot, err := decodeSingleMappingYAML(decryptedYAML, "sops decrypted yaml")
 	if err != nil {
@@ -400,6 +401,7 @@ func isCleartextArmoredAge(node *yaml.Node) bool {
 		strings.TrimSpace(lines[len(lines)-1]) != "-----END AGE ENCRYPTED FILE-----" {
 		return false
 	}
+	body := 0
 	for _, line := range lines[1 : len(lines)-1] {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -408,8 +410,9 @@ func isCleartextArmoredAge(node *yaml.Node) bool {
 		if _, err := base64.StdEncoding.DecodeString(line); err != nil {
 			return false
 		}
+		body++
 	}
-	return true
+	return body > 0
 }
 
 func lookupCleartextAllowlist(path []yamlPathSegment) cleartextKind {
