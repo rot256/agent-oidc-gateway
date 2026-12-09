@@ -70,7 +70,7 @@ type prefixScrubRule struct {
 var (
 	// Shorter contiguous fragments and third-party tokens can also be
 	// sensitive, including when embedded directly after letters or digits.
-	prefixRules, secretPrefixPattern = buildPrefixMatchers(SecretPrefixes)
+	prefixRules, redactPrefixPatterns, secretPrefixPattern = buildPrefixMatchers(SecretPrefixes)
 
 	pemAnchorPattern = regexp.MustCompile(flexPEMWord("PRIVATE") + pemWS + flexPEMWord("KEY") + pemWS + flexPEMWord("-----"))
 	pemBeginPattern  = regexp.MustCompile(flexPEMWord("-----") + pemWS + flexPEMWord("BEGIN"))
@@ -78,7 +78,7 @@ var (
 	fixture          = regexp.MustCompile(`e2e-(?:pocketid|kc|sym)-[A-Za-z0-9-]+`)
 )
 
-func buildPrefixMatchers(prefixes []string) ([]prefixScrubRule, *regexp.Regexp) {
+func buildPrefixMatchers(prefixes []string) ([]prefixScrubRule, []*regexp.Regexp, *regexp.Regexp) {
 	var underscoreStems []string
 	var dashPrefixes []string
 	var containsAlts []string
@@ -96,20 +96,25 @@ func buildPrefixMatchers(prefixes []string) ([]prefixScrubRule, *regexp.Regexp) 
 	}
 
 	var rules []prefixScrubRule
+	var redact []*regexp.Regexp
 	if len(underscoreStems) > 0 {
+		stemAlt := strings.Join(underscoreStems, "|")
 		rules = append(rules, prefixScrubRule{
-			re:   regexp.MustCompile(`(` + strings.Join(underscoreStems, "|") + `)(?:_|%5[fF])[A-Za-z0-9_-]{8,}`),
+			re:   regexp.MustCompile(`(` + stemAlt + `)(?:_|%5[fF])[A-Za-z0-9_-]{8,}`),
 			repl: "${1}_[REDACTED]",
 		})
+		redact = append(redact, regexp.MustCompile(`(?:`+stemAlt+`)(?:_|%5[fF])[A-Za-z0-9_-]*`))
 	}
 	if len(dashPrefixes) > 0 {
+		dashAlt := strings.Join(dashPrefixes, "|")
 		rules = append(rules, prefixScrubRule{
-			re:   regexp.MustCompile(`(` + strings.Join(dashPrefixes, "|") + `)[A-Za-z0-9]+`),
+			re:   regexp.MustCompile(`(` + dashAlt + `)[A-Za-z0-9]+`),
 			repl: "${1}[REDACTED]",
 		})
+		redact = append(redact, regexp.MustCompile(`(?:`+dashAlt+`)[A-Za-z0-9]*`))
 	}
 	containsRe := regexp.MustCompile(`(?:` + strings.Join(containsAlts, "|") + `)`)
-	return rules, containsRe
+	return rules, redact, containsRe
 }
 
 // ContainsSecret reports whether s contains a gateway bearer, a token matching
@@ -121,6 +126,28 @@ func ContainsSecret(s string) bool {
 	return bearer.Contains([]byte(s)) ||
 		secretPrefixPattern.MatchString(s) ||
 		FindPrivateKeyStart(s) >= 0
+}
+
+// RedactSubstrings replaces each matching secret substring in s with
+// "[REDACTED]" (and any PEM private-key header through the end of s with
+// "[REDACTED PRIVATE KEY]"), preserving surrounding context such as ref
+// prefixes and OID transitions. If any secret pattern still matches after
+// substring replacement, the entire string falls back to "[REDACTED]".
+func RedactSubstrings(s string) string {
+	if !ContainsSecret(s) {
+		return s
+	}
+	out := RedactPrivateKey(s)
+	for _, f := range gateway {
+		out = f.wrapped.ReplaceAllString(out, "[REDACTED]")
+	}
+	for _, re := range redactPrefixPatterns {
+		out = re.ReplaceAllString(out, "[REDACTED]")
+	}
+	if ContainsSecret(out) {
+		return "[REDACTED]"
+	}
+	return out
 }
 
 func findPrivateKeyStartIn(p string) int {

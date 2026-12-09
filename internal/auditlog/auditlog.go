@@ -217,6 +217,10 @@ func scrubString(value string) string {
 	return value
 }
 
+func scrubSliceElement(value string) string {
+	return logscrub.RedactSubstrings(value)
+}
+
 func scrubAttr(a slog.Attr) slog.Attr {
 	if looksLikeSecret(a.Key) {
 		return slog.Attr{}
@@ -250,7 +254,7 @@ func scrubAny(value any) (sanitized any) {
 		}
 		safe := slices.Clone(values)
 		for i, v := range safe {
-			safe[i] = scrubString(v)
+			safe[i] = scrubSliceElement(v)
 		}
 		return safe
 	}
