@@ -238,3 +238,65 @@ func TestAgentsPageSwipeRevokeMarkupAndScript(t *testing.T) {
 		}
 	}
 }
+
+func TestSwipeRevokeInheritsUpdatedAriaLabels(t *testing.T) {
+	base := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
+	appRepo := grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}
+	svc := &reviewRenderService{snapshot: credservice.StatusSnapshot{
+		Sessions: []credservice.SessionView{{
+			ID: "auth-1", PrincipalID: "pid-1",
+			Identity: credservice.IdentityView{Name: "worker-01", Client: "cli"},
+			Grants: []credservice.GrantView{
+				{
+					ID: "gr-multi", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
+					AccessDuration: time.Hour, OwnedByActor: true,
+					ReviewPairs: []credservice.ApprovePairView{
+						{Pair: grants.Pair{Permission: "github:read", Target: appRepo}, RepoFullName: "acme/app", RepoID: 1, AccessDuration: time.Hour},
+						{Pair: grants.Pair{Permission: "github:pr", Target: appRepo}, RepoFullName: "acme/app", RepoID: 1, AccessDuration: time.Hour},
+					},
+				},
+				{
+					ID: "gr-recreated", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
+					AccessDuration: time.Hour, OwnedByActor: true,
+					ReviewPairs: []credservice.ApprovePairView{{
+						Pair: grants.Pair{Permission: "github:read", Target: appRepo}, RepoFullName: "acme/app", RepoID: 2, AccessDuration: time.Hour,
+					}},
+				},
+				{
+					ID: "gr_deadbeef12345678", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
+					AccessDuration: time.Hour, OwnedByActor: true,
+				},
+			},
+		}},
+	}}
+	request := renderTestUI(t, svc, nil)
+	page := request(http.MethodGet, "/", nil)
+	body := page.Body.String()
+
+	// swipe-revoke.js copies the submit button's aria-label inside form.revoke-form onto .swipe-revoke-btn.
+	jsBody := string(swipeRevokeJS)
+	for _, wantJS := range []string{
+		`row.querySelector("form.revoke-form button[type='submit']")`,
+		`xBtn?.getAttribute("aria-label")`,
+		`btn.setAttribute("aria-label", label)`,
+	} {
+		if !strings.Contains(jsBody, wantJS) {
+			t.Fatalf("swipe-revoke.js missing %q", wantJS)
+		}
+	}
+
+	// Each data-swipe-revoke row carries the updated aria-label on its revoke submit button.
+	wantMulti := `Revoke grant: GitHub Read acme/app (ID 1), GitHub Pull Requests acme/app (ID 1) for worker-01`
+	wantRecreated := `Revoke GitHub Read acme/app (ID 2) for worker-01`
+	wantUnavail := `Revoke Permission Details Unavailable (gr_deadbeef) for worker-01`
+	expectPage(t, page, http.StatusOK, []string{
+		`<li class="repo-right-chip" data-swipe-revoke>`,
+		`<li class="permission-row has-aside" data-swipe-revoke>`,
+		`type="submit" aria-label="` + wantMulti + `"`,
+		`type="submit" aria-label="` + wantRecreated + `"`,
+		`type="submit" aria-label="` + wantUnavail + `"`,
+	}, nil)
+	if got := strings.Count(body, `type="submit" aria-label="`+wantMulti+`"`); got != 2 {
+		t.Fatalf("got %d swipeable chips with multi-pair label, want 2\n%s", got, body)
+	}
+}

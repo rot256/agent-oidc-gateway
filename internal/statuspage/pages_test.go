@@ -1815,3 +1815,70 @@ func TestCollapsedAgentSummaryRiskMarkersAndMixedExpiry(t *testing.T) {
 		}
 	}
 }
+
+func TestMultiPairAndUnavailableGrantRevokeLabels(t *testing.T) {
+	base := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
+	repo := grants.Target{Kind: grants.TargetRepo, Owner: "rot256", Repo: "app"}
+
+	t.Run("multi-pair grant names all pairs on every chip", func(t *testing.T) {
+		svc := &reviewRenderService{snapshot: credservice.StatusSnapshot{
+			Sessions: []credservice.SessionView{{
+				ID: "auth-1", PrincipalID: "pid-1",
+				Identity: credservice.IdentityView{Name: "worker-01", Client: "cli"},
+				Grants: []credservice.GrantView{{
+					ID: "gr-multi", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
+					AccessDuration: time.Hour, OwnedByActor: true,
+					ReviewPairs: []credservice.ApprovePairView{
+						{Pair: grants.Pair{Permission: "github:read", Target: repo}, RepoFullName: "rot256/app", RepoID: 7, AccessDuration: time.Hour},
+						{Pair: grants.Pair{Permission: "github:pr", Target: repo}, RepoFullName: "rot256/app", RepoID: 7, AccessDuration: time.Hour},
+					},
+				}},
+			}},
+		}}
+		request := renderTestUI(t, svc, nil)
+		page := request(http.MethodGet, "/", nil)
+		body := page.Body.String()
+		wantLabel := `Revoke grant: GitHub Read rot256/app, GitHub Pull Requests rot256/app for worker-01`
+		expectPage(t, page, http.StatusOK, []string{
+			`<div class="right-badge right-read has-revoke"><span>Read</span>`,
+			`<div class="right-badge right-pr has-revoke"><span>Pull Requests</span>`,
+			`aria-label="` + wantLabel + `"`,
+			`title="` + wantLabel + `"`,
+		}, []string{
+			`aria-label="Revoke GitHub Read rot256/app for worker-01"`,
+			`aria-label="Revoke GitHub Pull Requests rot256/app for worker-01"`,
+		})
+		if got := strings.Count(body, `aria-label="`+wantLabel+`"`); got != 2 {
+			t.Fatalf("got %d chips with multi-pair revoke label, want 2\n%s", got, body)
+		}
+	})
+
+	t.Run("unavailable permission rows have distinct labels with short grant ID", func(t *testing.T) {
+		svc := &reviewRenderService{snapshot: credservice.StatusSnapshot{
+			Sessions: []credservice.SessionView{{
+				ID: "auth-1", PrincipalID: "pid-1",
+				Identity: credservice.IdentityView{Name: "worker-01", Client: "cli"},
+				Grants: []credservice.GrantView{
+					{
+						ID: "gr_11111111aaaaaaaaaaaaaaaa", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
+						AccessDuration: time.Hour, OwnedByActor: true,
+					},
+					{
+						ID: "gr_22222222bbbbbbbbbbbbbbbb", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
+						AccessDuration: time.Hour, OwnedByActor: true,
+						ReviewPairs: []credservice.ApprovePairView{{
+							Pair: grants.Pair{Permission: "unknown:perm"}, AccessDuration: time.Hour,
+						}},
+					},
+				},
+			}},
+		}}
+		request := renderTestUI(t, svc, nil)
+		expectPage(t, request(http.MethodGet, "/", nil), http.StatusOK, []string{
+			`aria-label="Revoke Permission Details Unavailable (gr_11111111) for worker-01"`,
+			`aria-label="Revoke Permission Details Unavailable (gr_22222222) for worker-01"`,
+		}, []string{
+			`aria-label="Revoke Permission Details Unavailable for worker-01"`,
+		})
+	})
+}

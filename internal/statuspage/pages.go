@@ -968,15 +968,39 @@ func agentSummaryParts(identity credservice.SessionView, entries []permissionEnt
 	return strings.Join(parts, " · "), expiry
 }
 
-func grantRevokeLabel(agentName string, row permissionRow, showRepoID bool) string {
+func shortGrantID(id string) string {
+	const prefix = "gr_"
+	if rest, ok := strings.CutPrefix(id, prefix); ok && len(rest) > 8 {
+		return prefix + rest[:8]
+	}
+	if len(id) > 12 {
+		return id[:12]
+	}
+	return id
+}
+
+func grantItemLabel(row permissionRow, grantID string, unavailable, showRepoID bool) string {
+	if unavailable {
+		if sid := shortGrantID(grantID); sid != "" {
+			return fmt.Sprintf("%s (%s)", row.Action, sid)
+		}
+		return row.Action
+	}
 	target := row.Target
 	if target != "" && showRepoID && row.RepoID > 0 {
 		target += fmt.Sprintf(" (ID %d)", row.RepoID)
 	}
 	if target != "" {
-		return fmt.Sprintf("Revoke %s %s for %s", row.Action, target, agentName)
+		return row.Action + " " + target
 	}
-	return fmt.Sprintf("Revoke %s for %s", row.Action, agentName)
+	return row.Action
+}
+
+func grantRevokeLabel(agentName string, items []string) string {
+	if len(items) == 1 {
+		return fmt.Sprintf("Revoke %s for %s", items[0], agentName)
+	}
+	return fmt.Sprintf("Revoke grant: %s for %s", strings.Join(items, ", "), agentName)
 }
 
 func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *uiSession) {
@@ -1030,12 +1054,16 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 					Action:   "Permission Details Unavailable",
 					Term:     term,
 				}
-				action.RevokeLabel = grantRevokeLabel(identity.Identity.Name, row, false)
+				action.RevokeLabel = grantRevokeLabel(identity.Identity.Name, []string{
+					grantItemLabel(row, grant.ID, true, false),
+				})
 				row.Grant = &action
 				inputs = append(inputs, permissionInput{Row: row})
 				itemIdx++
 				continue
 			}
+			grantInputs := make([]permissionInput, 0, len(grant.ReviewPairs))
+			itemLabels := make([]string, 0, len(grant.ReviewPairs))
 			for _, pv := range grant.ReviewPairs {
 				row, ok := reviewPermission(pv)
 				if !ok {
@@ -1048,14 +1076,19 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 					row.UnsafeTipID = fmt.Sprintf("unsafe-tip-%d-%d", agentIdx, itemIdx)
 				}
 				row.Term = term
-				action := baseAction
 				_, repoName := repoGroupKeyAndName(pv)
 				showRepoID := ok && githubpolicy.IsPermission(pv.Pair.Permission) && pv.RepoID > 0 && colliding[strings.ToLower(repoName)]
-				action.RevokeLabel = grantRevokeLabel(identity.Identity.Name, row, showRepoID)
-				row.Grant = &action
-				inputs = append(inputs, permissionInput{PairView: pv, Row: row})
+				itemLabels = append(itemLabels, grantItemLabel(row, grant.ID, !ok, showRepoID))
+				grantInputs = append(grantInputs, permissionInput{PairView: pv, Row: row})
 				itemIdx++
 			}
+			revokeLabel := grantRevokeLabel(identity.Identity.Name, itemLabels)
+			for i := range grantInputs {
+				action := baseAction
+				action.RevokeLabel = revokeLabel
+				grantInputs[i].Row.Grant = &action
+			}
+			inputs = append(inputs, grantInputs...)
 		}
 		entries, sharedTerm, sharedApprover, ok := buildPermissionEntries(inputs, colliding)
 		if !ok {
