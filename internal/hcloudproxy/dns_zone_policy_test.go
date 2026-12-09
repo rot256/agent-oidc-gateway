@@ -124,41 +124,20 @@ func TestCertificateLongestZone(t *testing.T) {
 	mustForward(t, h, "POST", cl+"/certificates/113/actions/retry", all3, "")
 }
 
-func TestFilterZoneResponse(t *testing.T) {
-	m := &MatchedRoute{Route: Route{Method: "PUT", Template: "/zones/{id_or_name}"}, Params: map[string]string{}}
-	for _, in := range []string{
-		`{"zone":{"primary_nameservers":[{"address":"1.2.3.4","tsig_key":"SECRET"}]}}`,
-		`{"zones":[{"a":[{"b":{"tsig_key":"SECRET"}}]}],"zone":{"tsig_key":{"k":"SECRET"}}}`,
-		`{"action":{"x":[[{"tsig_key":"SECRET"}]]}}`,
-		`{"zone":{"tsig_key":"SECRET"},"zone":{"tsig_key":"SECRET"}}`,
-	} {
-		out, err := filterZoneResponse(m, grantCapabilities{}, 200, []byte(in))
-		if err != nil || strings.Contains(string(out), "SECRET") {
-			t.Errorf("%s -> %s, %v", in, out, err)
-		}
-	}
-	for _, in := range []string{`[{"tsig_key":"SECRET"}]`, `{"a":1} {"tsig_key":"SECRET"}`, `<html>`, `"x"`, `{"a":`} {
-		if out, err := filterZoneResponse(m, grantCapabilities{}, 200, []byte(in)); err == nil {
-			t.Errorf("%s accepted -> %s", in, out)
-		}
-	}
-}
-
 // Record-scoped DNS reads get a fresh, minimal envelope.
 func TestRecordScopedReadsAreProjected(t *testing.T) {
-	caps := grantCapabilities{dnsGrants: []dnsGrant{{zone: "example.com", recordName: "www"}}}
 	zoneRoute := &MatchedRoute{Route: Route{Method: http.MethodGet, Template: "/zones/{id_or_name}"}, Params: map[string]string{"id_or_name": "example.com", resolvedZoneParam: "example.com"}}
 	rrRoute := &MatchedRoute{Route: Route{Method: http.MethodGet, Template: "/zones/{id_or_name}/rrsets/{rr_name}/{rr_type}"}, Params: map[string]string{"id_or_name": "200", "rr_name": "www", "rr_type": "A", resolvedZoneParam: "example.com"}}
 
-	out, err := filterZoneResponse(zoneRoute, caps, 200, []byte(`{"zone":{"id":200,"name":"example.com","mode":"primary","status":"ok","ttl":3600,"labels":{"env":"dev"},"primary_nameservers":[]},"meta":{"x":1},"extra":"leak"}`))
+	out, err := projectZoneResponse(zoneRoute, 200, []byte(`{"zone":{"id":200,"name":"example.com","mode":"primary","status":"ok","ttl":3600,"labels":{"env":"dev"},"primary_nameservers":[]},"meta":{"x":1},"extra":"leak"}`))
 	if err != nil || string(out) != `{"zone":{"id":200,"mode":"primary","name":"example.com","status":"ok","ttl":3600}}` {
 		t.Errorf("zone projection: %s %v", out, err)
 	}
-	out, err = filterZoneResponse(rrRoute, caps, 200, []byte(`{"rrset":{"id":"www/A","name":"www","type":"A","ttl":60,"labels":{"owner":"x"},"protection":{"change":false},"zone":200,"records":[{"value":"1.2.3.4","comment":"c"}]},"other":1}`))
+	out, err = projectZoneResponse(rrRoute, 200, []byte(`{"rrset":{"id":"www/A","name":"www","type":"A","ttl":60,"labels":{"owner":"x"},"protection":{"change":false},"zone":200,"records":[{"value":"1.2.3.4","comment":"c"}]},"other":1}`))
 	if err != nil || string(out) != `{"rrset":{"id":"www/A","name":"www","records":[{"comment":"c","value":"1.2.3.4"}],"ttl":60,"type":"A"}}` {
 		t.Errorf("rrset projection: %s %v", out, err)
 	}
-	out, err = filterZoneResponse(zoneRoute, caps, 404, []byte(`{"error":{"code":"not_found","message":"zone example.com and secret details"},"meta":{}}`))
+	out, err = projectZoneResponse(zoneRoute, 404, []byte(`{"error":{"code":"not_found","message":"zone example.com and secret details"},"meta":{}}`))
 	if err != nil || string(out) != `{"error":{"code":"not_found","message":"upstream request failed"}}` {
 		t.Errorf("error projection: %s %v", out, err)
 	}
@@ -166,6 +145,10 @@ func TestRecordScopedReadsAreProjected(t *testing.T) {
 		m    *MatchedRoute
 		body string
 	}{
+		"non-object array":   {zoneRoute, `[{"zone":{"name":"example.com"}}]`},
+		"trailing json":      {zoneRoute, `{"zone":{"name":"example.com"}} {"extra":1}`},
+		"html":               {zoneRoute, `<html>`},
+		"truncated":          {zoneRoute, `{"zone":`},
 		"zone missing":       {zoneRoute, `{"zones":[]}`},
 		"zone is a string":   {zoneRoute, `{"zone":"example.com"}`},
 		"other zone":         {zoneRoute, `{"zone":{"name":"other.org"}}`},
@@ -177,7 +160,7 @@ func TestRecordScopedReadsAreProjected(t *testing.T) {
 		"record not object":  {rrRoute, `{"rrset":{"name":"www","type":"A","records":["1.2.3.4"]}}`},
 		"record value array": {rrRoute, `{"rrset":{"name":"www","type":"A","records":[{"value":["x"]}]}}`},
 	} {
-		if out, err := filterZoneResponse(tc.m, caps, 200, []byte(tc.body)); err == nil {
+		if out, err := projectZoneResponse(tc.m, 200, []byte(tc.body)); err == nil {
 			t.Errorf("%s accepted: %s", name, out)
 		}
 	}

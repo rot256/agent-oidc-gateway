@@ -441,7 +441,7 @@ func TestCloudPolicyEnforcement(t *testing.T) {
 
 // TestDNSPolicyEnforcement verifies DNS and certificate policy rules, including
 // dangerous zone lifecycle operations, managed certificate domain coverage,
-// record-scoped rrset type restrictions, and TSIG redaction.
+// record-scoped rrset type restrictions, and record-scoped zone projection.
 func TestDNSPolicyEnforcement(t *testing.T) {
 	h := newTestHarness(t)
 	h.api.seed("staging", "/zones", 200, "example.com", map[string]string{"env": "dev"}, map[string]any{
@@ -553,8 +553,8 @@ func TestDNSPolicyEnforcement(t *testing.T) {
 		}
 	})
 
-	// Project-wide actions require hcloud:read; zone GET scrubs TSIG keys and projects minimal metadata for record grants.
-	t.Run("actions_and_zone_tsig_redaction", func(t *testing.T) {
+	// Project-wide actions require hcloud:read; record-scoped zone GET projects minimal metadata while authorized zone readers get the upstream response verbatim.
+	t.Run("actions_and_zone_projection", func(t *testing.T) {
 		// /actions/{id} and /zones/actions/{id} denied for DNS-only grants.
 		h.api.resetRequests()
 		if rec := h.do(http.MethodGet, "/hcloud/staging/v1/actions/123456", recTok, ""); rec.Code != http.StatusForbidden {
@@ -575,32 +575,29 @@ func TestDNSPolicyEnforcement(t *testing.T) {
 			t.Fatalf("hcloud:read GET /actions/123456 was unexpectedly forbidden")
 		}
 
-		// Record-scoped GET /zones/example.com returns minimal projection without primary_nameservers or TSIG key.
+		// Record-scoped GET /zones/example.com returns minimal projection without primary_nameservers.
 		rec := h.do(http.MethodGet, "/hcloud/staging/v1/zones/example.com", recTok, "")
 		if rec.Code != http.StatusOK {
 			t.Fatalf("record DNS grant GET /zones/example.com = %d, want 200", rec.Code)
 		}
-		if strings.Contains(rec.Body.String(), "super-secret-tsig-transfer-key") || strings.Contains(rec.Body.String(), "primary_nameservers") {
-			t.Fatalf("record DNS grant zone GET leaked primary_nameservers/TSIG: %s", rec.Body.String())
+		if strings.Contains(rec.Body.String(), "primary_nameservers") {
+			t.Fatalf("record DNS grant zone GET leaked primary_nameservers: %s", rec.Body.String())
 		}
 
-		// Ordinary hcloud:read and zone-wide DNS GET /zones/example.com scrub tsig_key.
+		// Ordinary hcloud:read and zone-wide DNS GET /zones/example.com receive the upstream zone response verbatim.
 		for name, tok := range map[string]string{"hcloud:read": readTok, "hcloud:dns_zone": zoneTok} {
 			resp := h.do(http.MethodGet, "/hcloud/staging/v1/zones/example.com", tok, "")
 			if resp.Code != http.StatusOK {
 				t.Fatalf("%s GET /zones/example.com = %d, want 200", name, resp.Code)
 			}
-			if strings.Contains(resp.Body.String(), "super-secret-tsig-transfer-key") {
-				t.Fatalf("%s leaked tsig_key in GET /zones/example.com: %s", name, resp.Body.String())
-			}
-			if !strings.Contains(resp.Body.String(), "[REDACTED]") {
-				t.Fatalf("%s expected [REDACTED] tsig_key in GET /zones/example.com: %s", name, resp.Body.String())
+			if !strings.Contains(resp.Body.String(), "super-secret-tsig-transfer-key") {
+				t.Fatalf("%s expected unmodified upstream zone response: %s", name, resp.Body.String())
 			}
 		}
-		// GET /zones list also scrubs tsig_key for hcloud:read.
+		// GET /zones list also returns the upstream response verbatim for hcloud:read.
 		listResp := h.do(http.MethodGet, "/hcloud/staging/v1/zones", readTok, "")
-		if listResp.Code != http.StatusOK || strings.Contains(listResp.Body.String(), "super-secret-tsig-transfer-key") {
-			t.Fatalf("GET /zones leaked tsig_key: %d %s", listResp.Code, listResp.Body.String())
+		if listResp.Code != http.StatusOK || !strings.Contains(listResp.Body.String(), "super-secret-tsig-transfer-key") {
+			t.Fatalf("GET /zones expected unmodified upstream response: %d %s", listResp.Code, listResp.Body.String())
 		}
 	})
 }

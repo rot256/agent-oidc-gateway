@@ -64,40 +64,6 @@ type fakeHetznerAPI struct {
 	listMangle   string                                       // "page_mismatch", "skip", "early_end" or "trailing": corrupt list responses
 	getMangle    string                                       // "wrong_id" or "trailing": corrupt single-resource responses
 	keepOnDelete bool                                         // DELETE succeeds but the resource stays (asynchronous deletion)
-	zoneSecret   string                                       // when set, every zone route response carries this TSIG key
-	zoneGarbage  string                                       // "mutations" or "all": those zone route responses are not JSON
-}
-
-func (f *fakeHetznerAPI) setZoneResponseMode(secret string, garbage string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.zoneSecret = secret
-	f.zoneGarbage = garbage
-}
-
-// rewriteZoneResponse adds a zone carrying secret as a TSIG key to a zone
-// route response, or replaces the body with non-JSON bytes.
-func rewriteZoneResponse(w http.ResponseWriter, rec *httptest.ResponseRecorder, secret string, garbage bool) {
-	for k, v := range rec.Header() {
-		w.Header()[k] = v
-	}
-	w.Header().Del("Content-Length")
-	w.WriteHeader(rec.Code)
-	if garbage {
-		_, _ = w.Write([]byte("<html>not json</html>"))
-		return
-	}
-	var obj map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &obj); err != nil || obj == nil {
-		obj = map[string]any{}
-	}
-	zone, ok := obj["zone"].(map[string]any)
-	if !ok {
-		zone = map[string]any{"id": 202, "name": "sec.org", "mode": "secondary"}
-	}
-	zone["primary_nameservers"] = []any{map[string]any{"address": "198.51.100.1", "port": 53, "tsig_algorithm": "hmac-sha256", "tsig_key": secret}}
-	obj["zone"] = zone
-	_ = json.NewEncoder(w).Encode(obj)
 }
 
 func startFakeHetznerAPI(t testing.TB, projectTokens map[string]string, routes ...[]Route) *fakeHetznerAPI {
@@ -314,17 +280,6 @@ func (f *fakeHetznerAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if hook != nil {
 		hook(r, matched)
-	}
-
-	f.mu.Lock()
-	zoneSecret, zoneGarbage := f.zoneSecret, f.zoneGarbage
-	f.mu.Unlock()
-	garble := zoneGarbage == "all" || (zoneGarbage == "mutations" && r.Method != http.MethodGet)
-	if found && strings.HasPrefix(matched.Route.Template, "/zones") && (zoneSecret != "" || garble) {
-		out := w
-		rec := httptest.NewRecorder()
-		w = rec
-		defer rewriteZoneResponse(out, rec, zoneSecret, garble)
 	}
 
 	w.Header().Set("Content-Type", "application/json")

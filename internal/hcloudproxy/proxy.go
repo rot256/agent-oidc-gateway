@@ -490,11 +490,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", pErr.reason, pErr.status)
-		message := pErr.message
-		if bearer.Contains([]byte(message)) {
-			message = "request rejected"
-		}
-		http.Error(w, message, pErr.status)
+		http.Error(w, pErr.message, pErr.status)
 		return
 	}
 	if containsRequestCredential(forwardBody) {
@@ -530,19 +526,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	outReq.Host = outURL.Host
 	outReq.ContentLength = int64(len(forwardBody))
 	outReq.GetBody = nil
-
-	// Forward only an explicit minimal header allowlist so method-override or
-	// custom proxy headers can never reach upstream. Zone responses must be
-	// parsed as complete JSON for TSIG filtering and record-scoped projection,
-	// so Range/If-Range and non-identity encodings are withheld on zone routes.
-	zoneRoute := isZoneRoute(matched.Route)
-	copyAllowedRequestHeaders(outReq.Header, r.Header, !zoneRoute)
-	if zoneRoute {
-		outReq.Header.Set("Accept-Encoding", "identity")
-	}
-	if len(forwardBody) > 0 {
-		outReq.Header.Set("Content-Type", "application/json")
-	}
 
 	// Re-verify grant liveness right before forwarding upstream so a grant
 	// revoked during pre-flight evaluation never dispatches the upstream call.
@@ -610,6 +593,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
 	}
+	// Forward only an explicit minimal header allowlist so method-override or
+	// custom proxy headers can never reach upstream. Record-scoped zone reads
+	// must be parsed as complete JSON for projection, so Range/If-Range and
+	// non-identity encodings are withheld on those requests.
+	projectZoneRead := zoneReadNeedsProjection(matched, summarizeGrantCapabilities(confirmedPairs, project, matched.Route.API))
+	copyAllowedRequestHeaders(outReq.Header, r.Header, !projectZoneRead)
+	if projectZoneRead {
+		outReq.Header.Set("Accept-Encoding", "identity")
+	}
+	if len(forwardBody) > 0 {
+		outReq.Header.Set("Content-Type", "application/json")
+	}
 	// outReq stays on upstreamCtx rather than a fixed context.WithDeadline so
 	// FinishUse can extend operationDeadline for refreshable grants while
 	// watchGrant still cancels upstreamCtx promptly at the active deadline or
@@ -675,15 +670,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return !ended()
 	}
 
-	// Only DNS zone routes (/zones and /zones/...) buffer and rewrite the full
-	// response before sending headers: TSIG keys must be redacted wherever they
-	// appear and record-scoped grants receive minimal zone metadata, failing
-	// closed if the JSON body cannot be parsed (N3). All other routes stream
-	// directly with revocation cut-off; post-dispatch scope checks re-read
-	// affected resources via fresh GETs and do not inspect the response body.
-	if zoneRoute {
+	// Only record-scoped DNS zone reads buffer and project the full response
+	// before sending headers, failing closed if the JSON body cannot be parsed.
+	// All other routes stream directly with revocation cut-off; post-dispatch
+	// scope checks re-read affected resources via fresh GETs and do not inspect
+	// the response body.
+	if projectZoneRead {
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "allow", "", resp.StatusCode)
-		h.serveZoneResponse(w, resp, resp.Body, matched, authRes, confirmedPairs, project, ended, beginDisclosure)
+		h.serveProjectedZoneResponse(w, resp, resp.Body, matched, authRes, project, ended, beginDisclosure)
 		return
 	}
 
@@ -845,13 +839,12 @@ func isZoneRoute(rt Route) bool {
 	return rt.API == APICloud && (rt.Template == "/zones" || strings.HasPrefix(rt.Template, "/zones/"))
 }
 
-func (h *Handler) serveZoneResponse(
+func (h *Handler) serveProjectedZoneResponse(
 	w http.ResponseWriter,
 	resp *http.Response,
 	body io.Reader,
 	matched *MatchedRoute,
 	authRes *hetznerpolicy.HetznerAuthResult,
-	confirmedPairs []grants.Pair,
 	project string,
 	ended, beginDisclosure func() bool,
 ) {
@@ -861,11 +854,10 @@ func (h *Handler) serveZoneResponse(
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
 	}
-	caps := summarizeGrantCapabilities(confirmedPairs, project, APICloud)
 	var filtered []byte
 	err := readErr
 	if err == nil {
-		filtered, err = filterZoneResponse(matched, caps, resp.StatusCode, rawResp)
+		filtered, err = projectZoneResponse(matched, resp.StatusCode, rawResp)
 	}
 	if err != nil {
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, matched.Route.Method, matched.Route.Template, matched.PrimaryID, "deny", "invalid_zone_response", http.StatusBadGateway)

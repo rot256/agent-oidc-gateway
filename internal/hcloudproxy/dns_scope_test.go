@@ -2,8 +2,6 @@ package hcloudproxy
 
 import (
 	"fmt"
-	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
@@ -98,9 +96,9 @@ func TestDNSZoneAndRecordGrantScope(t *testing.T) {
 	})
 }
 
-// TestDNSZoneLabelsTSIGAndChildZones verifies zone label write rules, TSIG key
-// redaction on mutations, and managed certificate coverage across child zones.
-func TestDNSZoneLabelsTSIGAndChildZones(t *testing.T) {
+// TestDNSZoneLabelsAndChildZones verifies zone label write rules and managed
+// certificate coverage across child zones.
+func TestDNSZoneLabelsAndChildZones(t *testing.T) {
 	// The zone label that bounds label-scoped dangerous DNS operations cannot
 	// be set through a DNS grant, and changing it needs hcloud:write with the
 	// usual label rules.
@@ -156,30 +154,6 @@ func TestDNSZoneLabelsTSIGAndChildZones(t *testing.T) {
 		mustDeny(t, h, "POST", cl+"/zones/example.com/actions/import_zonefile", scoped, `{"zonefile":"x"}`)
 	})
 
-	// TSIG keys are redacted from every zone response.
-	t.Run("tsig_key_redacted_on_mutations", func(t *testing.T) {
-		h := newTestHarness(t)
-		h.api.seed("staging", "/zones", 202, "sec.org", map[string]string{"k": "v"}, map[string]any{
-			"mode":                "secondary",
-			"primary_nameservers": []any{map[string]any{"address": "198.51.100.1", "port": 53, "tsig_algorithm": "hmac-sha256", "tsig_key": "c2VjcmV0LXRzaWcta2V5"}},
-		})
-		tok, _, _ := h.grantToken(
-			credservice.PairInput{Permission: "hcloud:dns", Target: "staging/sec.org"},
-			credservice.PairInput{Permission: "hcloud:write", Target: "staging"},
-			credservice.PairInput{Permission: "hcloud:dangerous", Target: "staging"})
-		get := h.do("GET", cl+"/zones/sec.org", tok, "")
-		if get.Code != http.StatusOK || strings.Contains(get.Body.String(), "c2VjcmV0LXRzaWcta2V5") {
-			t.Fatalf("GET leaks TSIG key: %d %s", get.Code, get.Body.String())
-		}
-		put := h.do("PUT", cl+"/zones/sec.org", tok, `{"labels":{"k":"v"}}`)
-		if put.Code != http.StatusOK || strings.Contains(put.Body.String(), "c2VjcmV0LXRzaWcta2V5") {
-			t.Fatalf("PUT leaks TSIG key: %d %s", put.Code, put.Body.String())
-		}
-		if !strings.Contains(put.Body.String(), "[REDACTED]") {
-			t.Fatalf("PUT response lost the redacted zone: %s", put.Body.String())
-		}
-	})
-
 	// Certificate coverage follows zone cuts inside the project.
 	t.Run("managed_cert_child_zone", func(t *testing.T) {
 		h := newTestHarness(t)
@@ -223,101 +197,4 @@ func TestDNSZoneLabelsTSIGAndChildZones(t *testing.T) {
 		mustDeny(t, h, "POST", cl+"/certificates/112/actions/retry", parent, ``)
 		mustForward(t, h, "POST", cl+"/certificates/112/actions/retry", child, ``)
 	})
-}
-
-// Every zone route, for every method, returns TSIG keys redacted, and a zone
-// response that cannot be parsed is refused instead of passed through.
-func TestZoneResponsesNeverCarryTSIGKeys(t *testing.T) {
-	const secret = "dHNpZy1rZXktdGhhdC1tdXN0LW5vdC1sZWFr"
-	h := newTestHarness(t)
-	secZone := map[string]any{
-		"mode":                "secondary",
-		"primary_nameservers": []any{map[string]any{"address": "198.51.100.1", "port": 53, "tsig_algorithm": "hmac-sha256", "tsig_key": secret}},
-	}
-	tok, _, _ := h.grantToken(
-		credservice.PairInput{Permission: "hcloud:read", Target: "staging"},
-		credservice.PairInput{Permission: "hcloud:write", Target: "staging"},
-		credservice.PairInput{Permission: "hcloud:dangerous", Target: "staging"},
-		credservice.PairInput{Permission: "hcloud:dns", Target: "staging/sec.org"})
-
-	bodies := map[string]string{
-		"POST /zones":                                        `{"name":"sec.org","mode":"primary"}`,
-		"PUT /zones/{id_or_name}":                            `{"labels":{"k":"v"}}`,
-		"POST /zones/{id_or_name}/rrsets":                    `{"name":"www","type":"A","records":[{"value":"198.51.100.7"}]}`,
-		"PUT /zones/{id_or_name}/rrsets/{rr_name}/{rr_type}": `{"labels":{"a":"b"}}`,
-	}
-	actionBodies := map[string]string{
-		"change_primary_nameservers": `{"primary_nameservers":[{"address":"198.51.100.1"}]}`,
-		"change_protection":          `{"delete":true}`,
-		"change_ttl":                 `{"ttl":300}`,
-		"import_zonefile":            `{"zonefile":"x"}`,
-		"add_records":                `{"records":[{"value":"198.51.100.7"}]}`,
-		"remove_records":             `{"records":[{"value":"198.51.100.7"}]}`,
-		"set_records":                `{"records":[{"value":"198.51.100.7"}]}`,
-		"update_records":             `{"records":[{"value":"198.51.100.7"}]}`,
-	}
-	rrBodies := map[string]string{
-		"change_protection": `{"change":true}`,
-		"change_ttl":        `{"ttl":60}`,
-	}
-	repl := strings.NewReplacer("{id_or_name}", "sec.org", "{id}", "1", "{action_id}", "1", "{rr_name}", "www", "{rr_type}", "A")
-
-	for _, mode := range []struct {
-		name    string
-		secret  string
-		garbage string // which upstream responses are not JSON
-		reads   bool   // exercise GET routes (true) or mutations (false)
-	}{
-		{"tsig_in_read_response", secret, "", true},
-		{"tsig_in_mutation_response", secret, "", false},
-		{"unparseable_read_response", "", "all", true},
-		{"unparseable_mutation_response", "", "mutations", false},
-	} {
-		t.Run(mode.name, func(t *testing.T) {
-			h.api.setZoneResponseMode(mode.secret, mode.garbage)
-			defer h.api.setZoneResponseMode("", "")
-			n := 0
-			for _, rt := range CloudRoutes {
-				if !isZoneRoute(rt) || (rt.Method == http.MethodGet) != mode.reads {
-					continue
-				}
-				n++
-				// Earlier routes may delete or change the zone; start each from the seed.
-				h.api.seed("staging", "/zones", 202, "sec.org", map[string]string{"k": "v"}, secZone)
-				key := rt.Method + " " + rt.Template
-				body, ok := bodies[key]
-				if !ok && rt.Action != "" {
-					if strings.Contains(rt.Template, "/rrsets/") {
-						if b, ok := rrBodies[rt.Action]; ok {
-							body = b
-						} else {
-							body = actionBodies[rt.Action]
-						}
-					} else {
-						body = actionBodies[rt.Action]
-					}
-				}
-				rec := h.do(rt.Method, cl+repl.Replace(rt.Template), tok, body)
-				got := rec.Body.String()
-				if strings.Contains(got, secret) {
-					t.Errorf("%s leaks the TSIG key: %d %s", key, rec.Code, got)
-				}
-				if mode.garbage != "" {
-					if rec.Code != http.StatusBadGateway || !strings.Contains(got, "invalid zone response") {
-						t.Errorf("%s passed an unparseable zone response through: %d %s", key, rec.Code, got)
-					}
-					continue
-				}
-				if rec.Code == http.StatusForbidden || rec.Code >= 500 {
-					t.Errorf("%s was not allowed for the test grant: %d %s", key, rec.Code, got)
-				}
-				if rec.Code < 300 && !strings.Contains(got, "[REDACTED]") {
-					t.Errorf("%s response is missing the redacted zone: %d %s", key, rec.Code, got)
-				}
-			}
-			if n < 8 {
-				t.Fatalf("only %d zone routes exercised", n)
-			}
-		})
-	}
 }

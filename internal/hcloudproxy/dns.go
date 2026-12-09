@@ -731,16 +731,11 @@ func zoneReadNeedsProjection(matched *MatchedRoute, caps grantCapabilities) bool
 		!caps.allowsDNSZoneWide(matched.Params[resolvedZoneParam])
 }
 
-// filterZoneResponse rewrites a DNS zone response before it reaches the
-// agent (N3, Astra 6):
-//   - every "tsig_key" value anywhere in the document is redacted, for every
-//     route, method and status, whatever grant the caller holds;
-//   - GET /zones/{id_or_name} returns only minimal zone metadata to callers
-//     holding neither project read nor a zone-wide grant on that zone.
-//
-// An empty body is passed through. A body that is not a JSON object is an
-// error so the caller can refuse it instead of forwarding unfiltered bytes.
-func filterZoneResponse(matched *MatchedRoute, caps grantCapabilities, status int, body []byte) ([]byte, error) {
+// projectZoneResponse parses and projects a DNS zone or RRSet response for a
+// caller whose only authority on the zone is a record-scoped grant. An empty
+// body is passed through. A body that is not a JSON object is an error so the
+// caller fails closed instead of forwarding unprojected bytes.
+func projectZoneResponse(matched *MatchedRoute, status int, body []byte) ([]byte, error) {
 	if isJSONContentEmpty(body) {
 		return body, nil
 	}
@@ -753,15 +748,11 @@ func filterZoneResponse(matched *MatchedRoute, caps grantCapabilities, status in
 	if dec.More() {
 		return nil, errors.New("trailing data after zone response")
 	}
-	if zoneReadNeedsProjection(matched, caps) {
-		projected, err := projectRecordScopedRead(matched, status, root)
-		if err != nil {
-			return nil, err
-		}
-		root = projected
+	projected, err := projectRecordScopedRead(matched, status, root)
+	if err != nil {
+		return nil, err
 	}
-	redactTSIGKeys(root)
-	return json.Marshal(root)
+	return json.Marshal(projected)
 }
 
 // resolvedZoneParam is the MatchedRoute parameter in which DNS policy records
@@ -872,22 +863,4 @@ func projectRecordScopedRead(matched *MatchedRoute, status int, root map[string]
 		return map[string]any{"rrset": projected}, nil
 	}
 	return nil, errors.New("route is not readable with a record-scoped grant")
-}
-
-// redactTSIGKeys replaces every non-null "tsig_key" value in v.
-func redactTSIGKeys(v any) {
-	switch tv := v.(type) {
-	case map[string]any:
-		for k, child := range tv {
-			if k == "tsig_key" && child != nil {
-				tv[k] = "[REDACTED]"
-				continue
-			}
-			redactTSIGKeys(child)
-		}
-	case []any:
-		for _, child := range tv {
-			redactTSIGKeys(child)
-		}
-	}
 }

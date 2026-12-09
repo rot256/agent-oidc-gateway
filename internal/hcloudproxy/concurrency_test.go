@@ -219,17 +219,61 @@ func TestConcurrencyRevokeCutsOffStream(t *testing.T) {
 	}
 }
 
-// TestConcurrencyRevokeDeniesBufferedZoneResponse verifies that DNS zone
-// routes (which must buffer for TSIG redaction) deny with 403 and disclose no
-// upstream headers or bytes when revoked mid-body.
+func startStreamingZoneUpstream(t *testing.T, truncate bool) *streamingUpstream {
+	t.Helper()
+	u := &streamingUpstream{
+		firstSent: make(chan struct{}),
+		release:   make(chan struct{}),
+		truncate:  truncate,
+	}
+	var calls sync.Mutex
+	seen := 0
+	var closeFirst sync.Once
+	u.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Lock()
+		seen++
+		callNum := seen
+		calls.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if callNum == 1 {
+			// Policy preflight zone lookup.
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"zone":{"id":200,"name":"example.com"}}`)
+			return
+		}
+		if u.truncate {
+			w.Header().Set("Content-Length", "4096")
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"zone":{"id":200,"name":"example.com"`)
+		_ = http.NewResponseController(w).Flush()
+		closeFirst.Do(func() { close(u.firstSent) })
+		if u.truncate {
+			panic(http.ErrAbortHandler)
+		}
+		select {
+		case <-u.release:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = io.WriteString(w, `}}`)
+	}))
+	t.Cleanup(u.srv.Close)
+	u.caPEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: u.srv.Certificate().Raw}))
+	return u
+}
+
+// TestConcurrencyRevokeDeniesBufferedZoneResponse verifies that record-scoped
+// DNS zone reads (which must buffer for projection) deny with 403 and disclose
+// no upstream headers or bytes when revoked mid-body.
 func TestConcurrencyRevokeDeniesBufferedZoneResponse(t *testing.T) {
 	h := newTestHarness(t)
-	up := startStreamingUpstream(t, false)
+	up := startStreamingZoneUpstream(t, false)
 	front := newStreamingFront(t, h, up)
-	tok, sessID, grantID := h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "staging"})
+	tok, sessID, grantID := h.grantToken(credservice.PairInput{Permission: "hcloud:dns", Target: "staging/example.com/www"})
 
 	done := make(chan streamResult, 1)
-	go func() { done <- fetchResponsePath(front, "/hcloud/staging/v1/zones", tok) }()
+	go func() { done <- fetchResponsePath(front, "/hcloud/staging/v1/zones/example.com", tok) }()
 	select {
 	case <-up.firstSent:
 	case <-time.After(5 * time.Second):
@@ -270,11 +314,11 @@ func TestConcurrencyTruncatedUpstreamBody(t *testing.T) {
 
 	t.Run("zone_buffered_fails_closed_502", func(t *testing.T) {
 		h := newTestHarness(t)
-		up := startStreamingUpstream(t, true)
+		up := startStreamingZoneUpstream(t, true)
 		front := newStreamingFront(t, h, up)
-		tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "staging"})
+		tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:dns", Target: "staging/example.com/www"})
 
-		res := fetchResponsePath(front, "/hcloud/staging/v1/zones", tok)
+		res := fetchResponsePath(front, "/hcloud/staging/v1/zones/example.com", tok)
 		if res.err != nil || res.status != http.StatusBadGateway || string(res.body) != "upstream returned an invalid zone response\n" {
 			t.Fatalf("truncated zone response = %+v, want 502", res)
 		}

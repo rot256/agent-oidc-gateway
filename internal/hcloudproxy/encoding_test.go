@@ -17,8 +17,7 @@ import (
 )
 
 func TestResponseContentEncoding(t *testing.T) {
-	const tsig = "fixture-tsig-key"
-	const plain = `{"zone":{"name":"example.com","tsig_key":"` + tsig + `"}}`
+	const plain = `{"zone":{"id":200,"name":"example.com","mode":"primary","labels":{"env":"dev"}}}`
 
 	var buf bytes.Buffer
 	zw := gzip.NewWriter(&buf)
@@ -106,7 +105,7 @@ func TestResponseContentEncoding(t *testing.T) {
 		}
 	})
 
-	t.Run("zone_routes_force_identity_and_filter_tsig", func(t *testing.T) {
+	t.Run("projected_zone_reads_force_identity", func(t *testing.T) {
 		for _, tc := range []struct {
 			name    string
 			ce      string
@@ -118,7 +117,15 @@ func TestResponseContentEncoding(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				var gotAE string
+				calls := 0
 				up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls++
+					if calls == 1 {
+						// Policy preflight zone lookup.
+						w.WriteHeader(http.StatusOK)
+						_, _ = w.Write([]byte(plain))
+						return
+					}
 					gotAE = r.Header.Get("Accept-Encoding")
 					if tc.ce != "" {
 						w.Header().Set("Content-Encoding", tc.ce)
@@ -131,23 +138,23 @@ func TestResponseContentEncoding(t *testing.T) {
 				h := newTestHarness(t)
 				h.proxy = NewHandler(h.auth, nil, WithCloudBaseURL(up.URL+"/v1"), WithUpstreamCA(string(ca)))
 				t.Cleanup(h.proxy.CloseIdleConnections)
-				tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "staging"})
+				tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:dns", Target: "staging/example.com/www"})
 
-				req := httptest.NewRequest(http.MethodGet, "https://gateway.internal/hcloud/staging/v1/zones", nil)
+				req := httptest.NewRequest(http.MethodGet, "https://gateway.internal/hcloud/staging/v1/zones/example.com", nil)
 				req.Header.Set("Authorization", "Bearer "+tok)
 				req.Header.Set("Accept-Encoding", "gzip, br")
 				rec := httptest.NewRecorder()
 				enrolled.WithTLSPeer(h.proxy).ServeHTTP(rec, req)
 
 				if gotAE != "identity" {
-					t.Errorf("zone upstream Accept-Encoding = %q, want identity", gotAE)
+					t.Errorf("projected zone upstream Accept-Encoding = %q, want identity", gotAE)
 				}
 				if rec.Code != tc.status {
 					t.Fatalf("status = %d, want %d", rec.Code, tc.status)
 				}
 				if tc.status == http.StatusOK {
-					if strings.Contains(rec.Body.String(), tsig) || !strings.Contains(rec.Body.String(), "[REDACTED]") {
-						t.Fatalf("zone response did not filter tsig_key: %s", rec.Body.String())
+					if strings.Contains(rec.Body.String(), "labels") || !strings.Contains(rec.Body.String(), `"name":"example.com"`) {
+						t.Fatalf("projected zone response unexpected: %s", rec.Body.String())
 					}
 				}
 			})
@@ -235,22 +242,26 @@ func TestRangeHeadersPassthroughAndZoneWithheld(t *testing.T) {
 		}
 	})
 
-	t.Run("zone_route_withholds_range_and_if_range", func(t *testing.T) {
+	t.Run("projected_zone_read_withholds_range_and_if_range", func(t *testing.T) {
 		var gotRange, gotIfRange string
+		calls := 0
 		up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			gotRange = r.Header.Get("Range")
-			gotIfRange = r.Header.Get("If-Range")
+			calls++
+			if calls == 2 {
+				gotRange = r.Header.Get("Range")
+				gotIfRange = r.Header.Get("If-Range")
+			}
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"zone":{"name":"example.com","tsig_key":"secret-tsig"}}`))
+			_, _ = w.Write([]byte(`{"zone":{"id":200,"name":"example.com","labels":{"env":"dev"}}}`))
 		}))
 		defer up.Close()
 		ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: up.Certificate().Raw})
 		h := newTestHarness(t)
 		h.proxy = NewHandler(h.auth, nil, WithCloudBaseURL(up.URL+"/v1"), WithUpstreamCA(string(ca)))
 		t.Cleanup(h.proxy.CloseIdleConnections)
-		tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "staging"})
+		tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:dns", Target: "staging/example.com/www"})
 
-		req := httptest.NewRequest(http.MethodGet, "https://gateway.internal/hcloud/staging/v1/zones", nil)
+		req := httptest.NewRequest(http.MethodGet, "https://gateway.internal/hcloud/staging/v1/zones/example.com", nil)
 		req.Header.Set("Authorization", "Bearer "+tok)
 		req.Header.Set("Range", "bytes=0-10")
 		req.Header.Set("If-Range", `"etag-z"`)
@@ -258,13 +269,13 @@ func TestRangeHeadersPassthroughAndZoneWithheld(t *testing.T) {
 		enrolled.WithTLSPeer(h.proxy).ServeHTTP(rec, req)
 
 		if gotRange != "" || gotIfRange != "" {
-			t.Fatalf("zone route forwarded Range=%q If-Range=%q, want both empty", gotRange, gotIfRange)
+			t.Fatalf("projected zone route forwarded Range=%q If-Range=%q, want both empty", gotRange, gotIfRange)
 		}
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200", rec.Code)
 		}
-		if strings.Contains(rec.Body.String(), "secret-tsig") {
-			t.Fatalf("zone response leaked tsig_key: %s", rec.Body.String())
+		if strings.Contains(rec.Body.String(), "labels") {
+			t.Fatalf("projected zone response included labels: %s", rec.Body.String())
 		}
 	})
 }
@@ -353,8 +364,8 @@ func TestUnboundedParsedBodies(t *testing.T) {
 		}
 	})
 
-	t.Run("zone_response_over_4mib", func(t *testing.T) {
-		zonePayload := []byte(`{"zone":{"name":"example.com","tsig_key":"secret-tsig","comment":"` + pad + `"}}`)
+	t.Run("projected_zone_response_over_4mib", func(t *testing.T) {
+		zonePayload := []byte(`{"zone":{"id":200,"name":"example.com","labels":{"note":"` + pad + `"}}}`)
 		up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(zonePayload)
@@ -364,14 +375,14 @@ func TestUnboundedParsedBodies(t *testing.T) {
 		h := newTestHarness(t)
 		h.proxy = NewHandler(h.auth, nil, WithCloudBaseURL(up.URL+"/v1"), WithUpstreamCA(string(ca)))
 		t.Cleanup(h.proxy.CloseIdleConnections)
-		tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "staging"})
+		tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:dns", Target: "staging/example.com/www"})
 
-		rec := h.do(http.MethodGet, "/hcloud/staging/v1/zones", tok, "")
+		rec := h.do(http.MethodGet, "/hcloud/staging/v1/zones/example.com", tok, "")
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d (%s), want 200", rec.Code, rec.Body.String())
 		}
-		if strings.Contains(rec.Body.String(), "secret-tsig") || !strings.Contains(rec.Body.String(), "[REDACTED]") {
-			t.Fatal("large zone response did not redact tsig_key")
+		if rec.Body.String() != `{"zone":{"id":200,"name":"example.com"}}` {
+			t.Fatalf("large projected zone response = %s", rec.Body.String())
 		}
 	})
 

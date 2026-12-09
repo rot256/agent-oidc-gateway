@@ -194,12 +194,18 @@ func (w *blockedHetznerWriter) SetWriteDeadline(end time.Time) error {
 }
 
 func TestConcurrencyHetznerRevokesBlockedDownstreamWrite(t *testing.T) {
-	for _, path := range []string{"/hcloud/staging/v1/servers", "/hcloud/staging/v1/zones/example.com"} {
+	for _, tc := range []struct {
+		path string
+		pair credservice.PairInput
+	}{
+		{"/hcloud/staging/v1/servers", credservice.PairInput{Permission: "hcloud:read", Target: "staging"}},
+		{"/hcloud/staging/v1/zones/example.com", credservice.PairInput{Permission: "hcloud:dns", Target: "staging/example.com/www"}},
+	} {
 		for _, stage := range []string{"write", "flush"} {
-			t.Run(path+"/"+stage, func(t *testing.T) {
+			t.Run(tc.path+"/"+stage, func(t *testing.T) {
 				h := newTestHarness(t)
-				tok, sess, grant := h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "staging"})
-				r := httptest.NewRequest(http.MethodGet, "https://gateway.example"+path, nil)
+				tok, sess, grant := h.grantToken(tc.pair)
+				r := httptest.NewRequest(http.MethodGet, "https://gateway.example"+tc.path, nil)
 				r.Header.Set("Authorization", "Bearer "+tok)
 				w := &blockedHetznerWriter{
 					ResponseRecorder: httptest.NewRecorder(), blockFlush: stage == "flush",
@@ -424,10 +430,16 @@ func (c *writeCountingConn) Write(data []byte) (int, error) {
 }
 
 func TestHetznerFlushesBufferedTLSResponseBeforeReturning(t *testing.T) {
-	for _, path := range []string{"/hcloud/staging/v1/servers", "/hcloud/staging/v1/zones/example.com"} {
-		t.Run(path, func(t *testing.T) {
+	for _, tc := range []struct {
+		path string
+		pair credservice.PairInput
+	}{
+		{"/hcloud/staging/v1/servers", credservice.PairInput{Permission: "hcloud:read", Target: "staging"}},
+		{"/hcloud/staging/v1/zones/example.com", credservice.PairInput{Permission: "hcloud:dns", Target: "staging/example.com/www"}},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
 			h := newTestHarness(t)
-			tok, _, _ := h.grantToken(credservice.PairInput{Permission: "hcloud:read", Target: "staging"})
+			tok, _, _ := h.grantToken(tc.pair)
 			var written atomic.Int64
 			result := make(chan int64, 1)
 			front := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -438,7 +450,7 @@ func TestHetznerFlushesBufferedTLSResponseBeforeReturning(t *testing.T) {
 			front.Listener = writeCountingListener{Listener: front.Listener, bytes: &written}
 			front.StartTLS()
 			defer front.Close()
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, front.URL+path, nil)
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, front.URL+tc.path, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
