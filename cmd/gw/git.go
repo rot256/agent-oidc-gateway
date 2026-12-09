@@ -89,6 +89,7 @@ func runGit(ctx context.Context, args []string, opts cliOptions) int {
 		Getenv:  opts.getenv,
 		Environ: os.Environ(),
 		Now:     opts.nowFn,
+		GitBin:  gitBin,
 	})
 	if err != nil {
 		return launchFailure(opts.stderr, "gw git", err)

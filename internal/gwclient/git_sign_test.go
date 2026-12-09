@@ -388,12 +388,19 @@ func TestBuildRoutedGitEnvLeavesInvalidGitConfigCountUntouched(t *testing.T) {
 	}
 	for _, badCount := range []string{"bogus", "-1", "2147483647", "2147483644"} {
 		env := []string{"PATH=/usr/bin", "GIT_CONFIG_COUNT=" + badCount}
-		out := buildRoutedGitEnv(env, t.TempDir(), func(string) string { return "" }, "'/usr/bin/gw' --gw-ssh", signEntries, "gen1")
+		out := buildRoutedGitEnv(env, t.TempDir(), func(string) string { return "" }, "'/usr/bin/gw' --gw-ssh", transientSigningConfig{
+			prependEntries: signEntries,
+			genID:          "gen1",
+			origSSHProgram: "/opt/op-ssh-sign",
+		})
 		if got, ok := lookupEnvSlice(out, "GIT_CONFIG_COUNT"); !ok || got != badCount {
 			t.Fatalf("GIT_CONFIG_COUNT=%q changed to (%q, %v)", badCount, got, ok)
 		}
 		if _, ok := lookupEnvSlice(out, envGitSignGen); ok {
 			t.Fatalf("GIT_CONFIG_COUNT=%q unexpectedly set %s", badCount, envGitSignGen)
+		}
+		if _, ok := lookupEnvSlice(out, envGitOrigSSHProgram); ok {
+			t.Fatalf("GIT_CONFIG_COUNT=%q unexpectedly set %s", badCount, envGitOrigSSHProgram)
 		}
 		for _, kv := range out {
 			if strings.HasPrefix(kv, "GIT_CONFIG_KEY_") || strings.HasPrefix(kv, "GIT_CONFIG_VALUE_") {
@@ -403,7 +410,7 @@ func TestBuildRoutedGitEnvLeavesInvalidGitConfigCountUntouched(t *testing.T) {
 	}
 
 	// Without signing entries, invalid GIT_CONFIG_COUNT also passes through untouched.
-	out := buildRoutedGitEnv([]string{"PATH=/usr/bin", "GIT_CONFIG_COUNT=bogus"}, t.TempDir(), func(string) string { return "" }, "'/usr/bin/gw' --gw-ssh", nil, "")
+	out := buildRoutedGitEnv([]string{"PATH=/usr/bin", "GIT_CONFIG_COUNT=bogus"}, t.TempDir(), func(string) string { return "" }, "'/usr/bin/gw' --gw-ssh", transientSigningConfig{})
 	if got, ok := lookupEnvSlice(out, "GIT_CONFIG_COUNT"); !ok || got != "bogus" {
 		t.Fatalf("without signEntries GIT_CONFIG_COUNT = (%q, %v), want bogus", got, ok)
 	}
@@ -432,7 +439,7 @@ func TestResolveTransientSigningConfigTimeoutRemedy(t *testing.T) {
 	defer cancel()
 
 	env := []string{"GW_CEILING_DIRECTORIES=" + root}
-	_, _, err = resolveTransientSigningConfig(ctx, GitExecOptions{
+	_, err = resolveTransientSigningConfig(ctx, nil, GitExecOptions{
 		Cwd:     wsDir,
 		Getenv:  func(k string) string { v, _ := lookupEnvSlice(env, k); return v },
 		Environ: env,
@@ -602,7 +609,7 @@ func TestResolveTransientSigningConfigIgnoresSemicolonInPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := []string{EnvDir + "=" + badDir}
-	_, _, err := resolveTransientSigningConfig(context.Background(), GitExecOptions{
+	_, err := resolveTransientSigningConfig(context.Background(), nil, GitExecOptions{
 		Cwd:     t.TempDir(),
 		Getenv:  func(k string) string { v, _ := lookupEnvSlice(env, k); return v },
 		Environ: env,
@@ -745,6 +752,8 @@ func TestPrepareGitExecOfflineAndNoForcedSigningFlags(t *testing.T) {
 			name: "locked-gateway",
 			env: []string{
 				"PATH=/usr/bin:/bin",
+				"GIT_CONFIG_NOSYSTEM=1",
+				"GIT_CONFIG_GLOBAL=/dev/null",
 				EnvDir + "=" + gwDir,
 				EnvOrigin + "=" + gw.origin,
 				EnvServerCert + "=" + gw.pinFile,
@@ -754,6 +763,8 @@ func TestPrepareGitExecOfflineAndNoForcedSigningFlags(t *testing.T) {
 			name: "unreachable-and-missing-origin",
 			env: []string{
 				"PATH=/usr/bin:/bin",
+				"GIT_CONFIG_NOSYSTEM=1",
+				"GIT_CONFIG_GLOBAL=/dev/null",
 				EnvDir + "=" + gwDir,
 			},
 		},
@@ -1139,5 +1150,304 @@ func TestRunSignHelperSentinelAndPersonalKeyPassthrough(t *testing.T) {
 	var badKeyErr *InvalidGatewaySigningKeyError
 	if !errors.As(err, &badKeyErr) || !errors.Is(err, ErrInvalidGatewaySigningKey) {
 		t.Fatalf("bad gateway key RunSignHelper err = %v, want *InvalidGatewaySigningKeyError", err)
+	}
+}
+
+func TestExtractGitConfigFlags(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{
+			name: "plain-subcmd",
+			args: []string{"commit", "-S", "-m", "hi"},
+			want: nil,
+		},
+		{
+			name: "C-c-config-env-git-dir-bare",
+			args: []string{"-P", "-C", "/repo", "-c", "gpg.format=openpgp", "--config-env=gpg.ssh.program=MY_PROG", "--git-dir=/g", "--work-tree", "/w", "--bare", "commit", "-c", "ignored"},
+			want: []string{"-C", "/repo", "-c", "gpg.format=openpgp", "--config-env=gpg.ssh.program=MY_PROG", "--git-dir=/g", "--work-tree", "/w", "--bare"},
+		},
+		{
+			name: "stops-at-double-dash",
+			args: []string{"-c", "a=b", "--", "-c", "c=d"},
+			want: []string{"-c", "a=b"},
+		},
+		{
+			name: "skips-namespace-and-no-pager",
+			args: []string{"--no-pager", "--namespace", "ns", "-c", "gpg.format=x509", "status"},
+			want: []string{"-c", "gpg.format=x509"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := extractGitConfigFlags(tc.args)
+			if strings.Join(got, "\x00") != strings.Join(tc.want, "\x00") {
+				t.Fatalf("extractGitConfigFlags(%q) = %q, want %q", tc.args, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPrepareGitExecPreservesUserSigningConfig(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	gw := startTestGateway(t, baseNow)
+
+	workDir := t.TempDir()
+	gwDir := filepath.Join(workDir, ".gw")
+	if _, err := Init(context.Background(), InitOptions{
+		Cwd:    workDir,
+		Slug:   "user-cfg",
+		Getenv: gw.env(gwDir),
+		Now:    gw.Now,
+	}); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	gw.svc.Lock()
+	gw.capsHits.Store(0)
+	gw.requestHits.Store(0)
+
+	selfExe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	selfLink := filepath.Join(workDir, "gw-link")
+	if err := os.Symlink(selfExe, selfLink); err != nil {
+		t.Fatal(err)
+	}
+
+	readPlanConfig := func(t *testing.T, plan GitExecPlan) map[string]string {
+		t.Helper()
+		got := map[string]string{}
+		cntStr, _ := lookupEnvSlice(plan.Env, "GIT_CONFIG_COUNT")
+		cnt, err := parseGitConfigCount(cntStr)
+		if err != nil {
+			t.Fatalf("parse GIT_CONFIG_COUNT %q: %v", cntStr, err)
+		}
+		for i := range cnt {
+			k, _ := lookupEnvSlice(plan.Env, fmt.Sprintf("GIT_CONFIG_KEY_%d", i))
+			v, _ := lookupEnvSlice(plan.Env, fmt.Sprintf("GIT_CONFIG_VALUE_%d", i))
+			got[k] = v
+		}
+		return got
+	}
+
+	writeCfg := func(name, body string) string {
+		p := filepath.Join(workDir, name)
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	runCase := func(t *testing.T, cfgPath string, args []string, extraEnv ...string) GitExecPlan {
+		t.Helper()
+		env := append([]string{
+			"PATH=/usr/bin:/bin",
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_CONFIG_GLOBAL=" + cfgPath,
+			EnvDir + "=" + gwDir,
+		}, extraEnv...)
+		plan, err := PrepareGitExec(context.Background(), args, GitExecOptions{
+			Cwd:     workDir,
+			Getenv:  func(k string) string { v, _ := lookupEnvSlice(env, k); return v },
+			Environ: env,
+			Now:     gw.Now,
+		})
+		if err != nil {
+			t.Fatalf("PrepareGitExec: %v", err)
+		}
+		return plan
+	}
+
+	t.Run("default-unset", func(t *testing.T) {
+		plan := runCase(t, "/dev/null", []string{"status"})
+		got := readPlanConfig(t, plan)
+		if got["gpg.format"] != "ssh" || got["gpg.ssh.program"] == "" || got["gpg.ssh.defaultKeyCommand"] == "" {
+			t.Fatalf("default case missing expected signing entries: %+v", got)
+		}
+		if v, ok := lookupEnvSlice(plan.Env, envGitOrigSSHProgram); ok {
+			t.Fatalf("default case unexpectedly set %s=%q", envGitOrigSSHProgram, v)
+		}
+	})
+
+	t.Run("user-defaultKeyCommand-in-global-config", func(t *testing.T) {
+		cfg := writeCfg("dkc.gitconfig", "[gpg \"ssh\"]\n\tdefaultKeyCommand = echo key::ssh-ed25519 AAAA\n")
+		plan := runCase(t, cfg, []string{"commit", "-S"})
+		got := readPlanConfig(t, plan)
+		if _, ok := got["gpg.ssh.defaultKeyCommand"]; ok {
+			t.Fatalf("overrode user gpg.ssh.defaultKeyCommand: %+v", got)
+		}
+		if got["gpg.format"] != "ssh" || got["gpg.ssh.program"] == "" {
+			t.Fatalf("expected gpg.format=ssh and gpg.ssh.program: %+v", got)
+		}
+	})
+
+	t.Run("user-defaultKeyCommand-via-dash-c", func(t *testing.T) {
+		plan := runCase(t, "/dev/null", []string{"-c", "gpg.ssh.defaultKeyCommand=ssh-add -L", "commit", "-S"})
+		got := readPlanConfig(t, plan)
+		if _, ok := got["gpg.ssh.defaultKeyCommand"]; ok {
+			t.Fatalf("overrode -c gpg.ssh.defaultKeyCommand: %+v", got)
+		}
+	})
+
+	t.Run("user-gpg-ssh-program-in-global-config", func(t *testing.T) {
+		cfg := writeCfg("prog.gitconfig", "[gpg]\n\tformat = ssh\n[gpg \"ssh\"]\n\tprogram = /opt/1password/op-ssh-sign\n")
+		plan := runCase(t, cfg, []string{"commit", "-S"})
+		got := readPlanConfig(t, plan)
+		if _, ok := got["gpg.format"]; ok {
+			t.Fatalf("unexpectedly injected gpg.format when already set: %+v", got)
+		}
+		if got["gpg.ssh.program"] == "" || got["gpg.ssh.program"] == "/opt/1password/op-ssh-sign" {
+			t.Fatalf("expected gpg.ssh.program=gw, got %q", got["gpg.ssh.program"])
+		}
+		if orig, ok := lookupEnvSlice(plan.Env, envGitOrigSSHProgram); !ok || orig != "/opt/1password/op-ssh-sign" {
+			t.Fatalf("%s = (%q, %v), want /opt/1password/op-ssh-sign", envGitOrigSSHProgram, orig, ok)
+		}
+	})
+
+	t.Run("user-gpg-ssh-program-in-GIT_CONFIG_COUNT", func(t *testing.T) {
+		plan := runCase(t, "/dev/null", []string{"commit", "-S"},
+			"GIT_CONFIG_COUNT=1",
+			"GIT_CONFIG_KEY_0=gpg.ssh.program",
+			"GIT_CONFIG_VALUE_0=/opt/custom/ssh-sign",
+		)
+		got := readPlanConfig(t, plan)
+		// Last entry wins for gpg.ssh.program so gw intercepts gw:gateway while
+		// forwarding non-sentinel invocations via envGitOrigSSHProgram.
+		if got["gpg.ssh.program"] == "/opt/custom/ssh-sign" || got["gpg.ssh.program"] == "" {
+			t.Fatalf("expected gw to take gpg.ssh.program, got %q", got["gpg.ssh.program"])
+		}
+		if orig, ok := lookupEnvSlice(plan.Env, envGitOrigSSHProgram); !ok || orig != "/opt/custom/ssh-sign" {
+			t.Fatalf("%s = (%q, %v), want /opt/custom/ssh-sign", envGitOrigSSHProgram, orig, ok)
+		}
+	})
+
+	t.Run("user-gpg-ssh-program-resolves-to-self-avoids-recursion", func(t *testing.T) {
+		for _, selfPath := range []string{selfExe, selfLink} {
+			cfg := writeCfg("self-"+filepath.Base(selfPath)+".gitconfig", "[gpg \"ssh\"]\n\tprogram = "+selfPath+"\n")
+			plan := runCase(t, cfg, []string{"commit", "-S"})
+			if orig, ok := lookupEnvSlice(plan.Env, envGitOrigSSHProgram); ok {
+				t.Fatalf("self gpg.ssh.program %q unexpectedly set %s=%q", selfPath, envGitOrigSSHProgram, orig)
+			}
+		}
+	})
+
+	for _, fmtVal := range []string{"openpgp", "x509"} {
+		t.Run("user-gpg-format-"+fmtVal+"-global", func(t *testing.T) {
+			cfg := writeCfg(fmtVal+".gitconfig", "[gpg]\n\tformat = "+fmtVal+"\n")
+			plan := runCase(t, cfg, []string{"commit", "-S"})
+			got := readPlanConfig(t, plan)
+			if _, ok := got["gpg.format"]; ok {
+				t.Fatalf("overrode user gpg.format=%s: %+v", fmtVal, got)
+			}
+		})
+		t.Run("user-gpg-format-"+fmtVal+"-dash-c", func(t *testing.T) {
+			plan := runCase(t, "/dev/null", []string{"-c", "gpg.format=" + fmtVal, "commit", "-S"})
+			got := readPlanConfig(t, plan)
+			if _, ok := got["gpg.format"]; ok {
+				t.Fatalf("overrode -c gpg.format=%s: %+v", fmtVal, got)
+			}
+		})
+	}
+
+	if gw.capsHits.Load() != 0 || gw.requestHits.Load() != 0 {
+		t.Fatalf("PrepareGitExec contacted gateway while reading user config: caps=%d reqs=%d",
+			gw.capsHits.Load(), gw.requestHits.Load())
+	}
+}
+
+func TestRunSignHelperOrigSSHProgramPassthrough(t *testing.T) {
+	dir := t.TempDir()
+	personalKey := filepath.Join(dir, "id_ed25519")
+	if err := os.WriteFile(personalKey, []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n-----END OPENSSH PRIVATE KEY-----\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	buf := filepath.Join(dir, "buf")
+	if err := os.WriteFile(buf, []byte("payload\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	selfExe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	selfLink := filepath.Join(dir, "gw-self-link")
+	if err := os.Symlink(selfExe, selfLink); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name     string
+		args     []string
+		origProg string
+		wantProg string
+	}{
+		{
+			name:     "unset-falls-back-to-default",
+			args:     []string{"-Y", "sign", "-n", "git", "-f", personalKey, buf},
+			origProg: "",
+			wantProg: "",
+		},
+		{
+			name:     "custom-program-personal-sign",
+			args:     []string{"-Y", "sign", "-n", "git", "-f", personalKey, buf},
+			origProg: "/opt/1password/op-ssh-sign",
+			wantProg: "/opt/1password/op-ssh-sign",
+		},
+		{
+			name:     "custom-program-verify",
+			args:     []string{"-Y", "verify", "-n", "git", "-f", "/tmp/allowed", "-I", "a@b", "-s", "/tmp/sig"},
+			origProg: "/opt/1password/op-ssh-sign",
+			wantProg: "/opt/1password/op-ssh-sign",
+		},
+		{
+			name:     "self-path-avoids-recursion",
+			args:     []string{"-Y", "sign", "-n", "git", "-f", personalKey, buf},
+			origProg: selfExe,
+			wantProg: "",
+		},
+		{
+			name:     "self-symlink-avoids-recursion",
+			args:     []string{"-Y", "sign", "-n", "git", "-f", personalKey, buf},
+			origProg: selfLink,
+			wantProg: "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := []string{
+				"PATH=/usr/bin:/bin",
+				"SSH_AUTH_SOCK=/tmp/agent.sock",
+				EnvClientToken + "=should-be-scrubbed",
+			}
+			if tc.origProg != "" {
+				env = append(env, envGitOrigSSHProgram+"="+tc.origProg)
+			}
+			res, err := RunSignHelper(context.Background(), tc.args, SignHelperOptions{
+				Cwd:     dir,
+				Getenv:  func(k string) string { v, _ := lookupEnvSlice(env, k); return v },
+				Environ: env,
+			})
+			if err != nil {
+				t.Fatalf("RunSignHelper: %v", err)
+			}
+			if res.Action != SignHelperActionNative {
+				t.Fatalf("Action = %v, want SignHelperActionNative", res.Action)
+			}
+			if res.NativeProgram != tc.wantProg {
+				t.Fatalf("NativeProgram = %q, want %q", res.NativeProgram, tc.wantProg)
+			}
+			if _, leaked := lookupEnvSlice(res.NativeEnv, envGitOrigSSHProgram); leaked {
+				t.Fatalf("%s leaked into NativeEnv", envGitOrigSSHProgram)
+			}
+			if _, leaked := lookupEnvSlice(res.NativeEnv, EnvClientToken); leaked {
+				t.Fatalf("%s leaked into NativeEnv", EnvClientToken)
+			}
+			if sock, ok := lookupEnvSlice(res.NativeEnv, "SSH_AUTH_SOCK"); !ok || sock != "/tmp/agent.sock" {
+				t.Fatalf("SSH_AUTH_SOCK = (%q, %v), want /tmp/agent.sock", sock, ok)
+			}
+		})
 	}
 }

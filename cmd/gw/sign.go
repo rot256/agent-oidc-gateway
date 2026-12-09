@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"syscall"
 	"time"
 
@@ -38,31 +39,37 @@ func runSignHelper(ctx context.Context, args []string, stderr io.Writer) int {
 		return exitError
 	}
 	if res.Action == gwclient.SignHelperActionNative {
-		return execNativeSSHKeygen(args, commandGetenv, res.NativeEnv, stderr)
+		return execNativeSignProgram(res.NativeProgram, args, commandGetenv, res.NativeEnv, stderr)
 	}
 	return res.ExitCode
 }
 
-func execNativeSSHKeygen(args []string, getenv gwclient.GetenvFunc, env []string, stderr io.Writer) int {
+func execNativeSignProgram(program string, args []string, getenv gwclient.GetenvFunc, env []string, stderr io.Writer) int {
+	prog := program
+	if prog == "" || isSameExecutable(prog, getenv) {
+		prog = "ssh-keygen"
+	}
 	nextEnv, err := withIncrementedWrapDepth(env)
 	if err != nil {
 		fmt.Fprintf(stderr, "gw: %s\n", err)
 		return exitError
 	}
-	paths, status := findNativeExecutablePaths("ssh-keygen", getenv)
+	paths, status := findNativeExecutablePaths(prog, getenv)
 	if len(paths) == 0 {
 		if status == 126 {
-			fmt.Fprintln(stderr, "gw: ssh-keygen is not executable")
+			fmt.Fprintf(stderr, "gw: %s is not executable\n", gwclient.SanitizeDisplayText(prog))
+		} else if strings.ContainsRune(prog, '/') {
+			fmt.Fprintf(stderr, "gw: %s not found\n", gwclient.SanitizeDisplayText(prog))
 		} else {
-			fmt.Fprintln(stderr, "gw: ssh-keygen not found in PATH")
+			fmt.Fprintf(stderr, "gw: %s not found in PATH\n", gwclient.SanitizeDisplayText(prog))
 		}
 		return status
 	}
-	code := execProgramPaths(paths, status, append([]string{"ssh-keygen"}, args...), nextEnv)
+	code := execProgramPaths(paths, status, append([]string{prog}, args...), nextEnv)
 	if code == 127 {
-		fmt.Fprintln(stderr, "gw: ssh-keygen not found")
+		fmt.Fprintf(stderr, "gw: %s not found\n", gwclient.SanitizeDisplayText(prog))
 		return 127
 	}
-	fmt.Fprintln(stderr, "gw: could not execute ssh-keygen")
+	fmt.Fprintf(stderr, "gw: could not execute %s\n", gwclient.SanitizeDisplayText(prog))
 	return 126
 }

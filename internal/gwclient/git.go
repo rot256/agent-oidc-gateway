@@ -59,6 +59,7 @@ type GitExecOptions struct {
 	Getenv  GetenvFunc
 	Environ []string
 	Now     func() time.Time
+	GitBin  string
 }
 
 // GitExecPlan is the resulting argv and environment for execing git.
@@ -139,11 +140,11 @@ func PrepareGitExec(ctx context.Context, args []string, opts GitExecOptions) (Gi
 	if err != nil {
 		return GitExecPlan{}, err
 	}
-	signEntries, signGenID, err := resolveTransientSigningConfig(ctx, opts)
+	signCfg, err := resolveTransientSigningConfig(ctx, args, opts)
 	if err != nil {
 		return GitExecPlan{}, err
 	}
-	env := buildRoutedGitEnv(opts.Environ, opts.Cwd, opts.Getenv, shimCmd, signEntries, signGenID)
+	env := buildRoutedGitEnv(opts.Environ, opts.Cwd, opts.Getenv, shimCmd, signCfg)
 	return GitExecPlan{
 		Args: append([]string(nil), args...),
 		Env:  env,
@@ -155,30 +156,34 @@ func buildRoutedGitEnv(
 	cwd string,
 	getenv GetenvFunc,
 	shimCmd string,
-	signEntries []GitConfigEntry,
-	signGenID string,
+	signCfg transientSigningConfig,
 ) []string {
 	getenv = defaultGetenv(getenv)
 	env := StripBootstrapEnv(environ)
-	env = unsetEnvVars(env, envGitSignGen)
+	env = unsetEnvVars(env, envGitSignGen, envGitOrigSSHProgram)
 
-	// Prepend transient signing config before caller GIT_CONFIG_COUNT entries so
-	// gateway signing settings override file-scope config while caller
-	// GIT_CONFIG_COUNT and -c flags still take precedence, then append host-wide
-	// GitHub rewrites. If the caller supplied an invalid or overflowing
-	// GIT_CONFIG_COUNT, leave it untouched without adding any config entries so
-	// native git reports its own error (or runs commands that ignore config).
+	// Prepend unset default signing entries (gpg.format, gpg.ssh.defaultKeyCommand)
+	// before caller GIT_CONFIG_COUNT entries, then append gpg.ssh.program (so gw
+	// intercepts gw:gateway while forwarding everything else to the user's
+	// configured gpg.ssh.program) and host-wide GitHub rewrites (after caller
+	// insteadOf rules so caller equal-length ties keep precedence). If the caller
+	// supplied an invalid or overflowing GIT_CONFIG_COUNT, leave it untouched
+	// without adding any config entries so native git reports its own error (or
+	// runs commands that ignore config).
 	cfgEnv := env
 	cfgOK := true
-	if len(signEntries) > 0 {
-		if prepended, err := PrependGitConfigEnv(cfgEnv, signEntries); err == nil {
+	if len(signCfg.prependEntries) > 0 {
+		if prepended, err := PrependGitConfigEnv(cfgEnv, signCfg.prependEntries); err == nil {
 			cfgEnv = prepended
 		} else {
 			cfgOK = false
 		}
 	}
 	if cfgOK {
-		if appended, err := AppendGitConfigEnv(cfgEnv, TransientHostConfigEntries()); err == nil {
+		appendEntries := make([]GitConfigEntry, 0, len(signCfg.appendEntries)+len(GitHubHostPrefixes))
+		appendEntries = append(appendEntries, signCfg.appendEntries...)
+		appendEntries = append(appendEntries, TransientHostConfigEntries()...)
+		if appended, err := AppendGitConfigEnv(cfgEnv, appendEntries); err == nil {
 			cfgEnv = appended
 		} else {
 			cfgOK = false
@@ -186,8 +191,12 @@ func buildRoutedGitEnv(
 	}
 	if cfgOK {
 		env = cfgEnv
-		if len(signEntries) > 0 && signGenID != "" {
-			env = setEnvVar(env, envGitSignGen, signGenID)
+		hasSigning := len(signCfg.prependEntries) > 0 || len(signCfg.appendEntries) > 0
+		if hasSigning && signCfg.genID != "" {
+			env = setEnvVar(env, envGitSignGen, signCfg.genID)
+		}
+		if hasSigning && signCfg.origSSHProgram != "" {
+			env = setEnvVar(env, envGitOrigSSHProgram, signCfg.origSSHProgram)
 		}
 	}
 
@@ -235,7 +244,8 @@ func runGitConfigCmd(ctx context.Context, gitBin, dir string, environ []string, 
 	runCtx, cancel := context.WithTimeout(ctx, gitConfigTimeout)
 	defer cancel()
 
-	full := make([]string, 0, len(args)+6)
+	full := make([]string, 0, len(args)+7)
+	full = append(full, "--no-pager")
 	if dir != "" {
 		full = append(full, "-C", dir)
 	}

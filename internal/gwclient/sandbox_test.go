@@ -266,7 +266,7 @@ func TestStateDirWorksWithDotGitAndWithoutGit(t *testing.T) {
 	if err := os.MkdirAll(plainDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := resolveTransientSigningConfig(context.Background(), GitExecOptions{
+	if _, err := resolveTransientSigningConfig(context.Background(), nil, GitExecOptions{
 		Cwd: plainDir,
 		Getenv: makeMapGetenv(map[string]string{
 			EnvCeilingDirs: plainDir,

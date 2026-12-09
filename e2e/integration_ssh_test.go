@@ -1107,6 +1107,65 @@ clients:
 		verifyCommitWithSSHKeygen(t, repoDir, agentAllowed, "agent@example.com")
 	})
 
+	// User's own gpg.ssh.defaultKeyCommand, gpg.ssh.program, and gpg.format=openpgp
+	// are preserved with ZERO gateway calls.
+	t.Run("user-signing-config-preserved", func(t *testing.T) {
+		logsBefore := proc2.logs.String()
+
+		// Custom gpg.ssh.program (e.g. op-ssh-sign) receives personal signing requests.
+		customLog := filepath.Join(t.TempDir(), "custom-prog.log")
+		customProg := filepath.Join(t.TempDir(), "op-ssh-sign")
+		if err := os.WriteFile(customProg, []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '"+customLog+"'\nexec ssh-keygen \"$@\"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		customProgCfg := filepath.Join(homeDir, "custom-prog.gitconfig")
+		if err := os.WriteFile(customProgCfg, []byte(
+			"[user]\n\tname = Local Dev\n\temail = local@example.com\n\tsigningKey = "+personalKeyPath+"\n"+
+				"[gpg]\n\tformat = ssh\n[gpg \"ssh\"]\n\tprogram = "+customProg+"\n[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if r := runCommand(t, repoDir, makeEnv(customProgCfg), gwBin, "git", "commit", "--allow-empty", "-m", "custom gpg.ssh.program"); r.code != 0 {
+			t.Fatalf("custom gpg.ssh.program commit failed: code=%d err=%q", r.code, r.err)
+		}
+		if data, err := os.ReadFile(customLog); err != nil || !strings.Contains(string(data), "-Y sign -n git -f "+personalKeyPath) {
+			t.Fatalf("custom gpg.ssh.program not invoked: err=%v data=%q", err, data)
+		}
+		verifyCommitWithSSHKeygen(t, repoDir, personalAllowed, "local@example.com")
+
+		// User gpg.ssh.defaultKeyCommand is preserved.
+		dkcKey := makeSSHKeyPair(t)
+		dkcSock := startIntegrationSSHAgentWithKey(t, dkcKey.privPEM)
+		dkcAllowed := filepath.Join(t.TempDir(), "dkc_allowed")
+		enrolled.WritePrivateFile(t, dkcAllowed, []byte("dkc@example.com "+dkcKey.pubAuth+"\n"))
+		dkcScript := filepath.Join(t.TempDir(), "dkc.sh")
+		if err := os.WriteFile(dkcScript, []byte("#!/bin/sh\nprintf 'key::%s\\n' '"+dkcKey.pubAuth+"'\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		dkcCfg := filepath.Join(homeDir, "dkc.gitconfig")
+		if err := os.WriteFile(dkcCfg, []byte(
+			"[user]\n\tname = DKC Dev\n\temail = dkc@example.com\n"+
+				"[gpg \"ssh\"]\n\tdefaultKeyCommand = "+dkcScript+"\n[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if r := runCommand(t, repoDir, append(makeEnv(dkcCfg), "SSH_AUTH_SOCK="+dkcSock), gwBin, "git", "commit", "--allow-empty", "-m", "user defaultKeyCommand"); r.code != 0 {
+			t.Fatalf("user defaultKeyCommand commit failed: code=%d err=%q", r.code, r.err)
+		}
+		verifyCommitWithSSHKeygen(t, repoDir, dkcAllowed, "dkc@example.com")
+
+		// User gpg.format=openpgp stays openpgp.
+		openpgpCfg := filepath.Join(homeDir, "openpgp.gitconfig")
+		if err := os.WriteFile(openpgpCfg, []byte("[gpg]\n\tformat = openpgp\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if r := runCommand(t, repoDir, makeEnv(openpgpCfg), gwBin, "git", "config", "--get", "gpg.format"); r.code != 0 || strings.TrimSpace(r.out) != "openpgp" {
+			t.Fatalf("gpg.format=openpgp overridden: code=%d out=%q err=%q", r.code, r.out, r.err)
+		}
+
+		if delta := proc2.logs.String()[len(logsBefore):]; strings.Contains(delta, "/gw/v1/") {
+			t.Fatalf("user signing config paths contacted gateway:\n%s", delta)
+		}
+	})
+
 	// Invalid GIT_CONFIG_COUNT in an enrolled workspace is left untouched so
 	// native git runs (--version) or reports its own error (commit) identically.
 	badCountEnv := append(slices.Clone(baseEnv), "GIT_CONFIG_COUNT=bogus")
