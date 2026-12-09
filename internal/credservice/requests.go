@@ -432,15 +432,28 @@ func (c *memoryCore) checkCombinedScopeLocked(s *sessionState, existing *pending
 	if existing != nil {
 		pending = existing.pairSpecs
 	}
-	scopePairs := c.scopePairsLocked(s, pending, specs, now)
+	var autoSpecs []requestPair
+	for _, item := range specs {
+		if c.cfg.IsAutoApproved(item.approvalPair()) {
+			autoSpecs = append(autoSpecs, item)
+		}
+	}
+	// Immediate auto-grants derive scope only from live grants plus pairs being
+	// granted now — never from unapproved pending or manual pairs.
+	immediateScopePairs := c.scopePairsLocked(s, nil, autoSpecs, now)
+	combinedScopePairs := c.scopePairsLocked(s, pending, specs, now)
 	for i := range specs {
+		scopePairs := combinedScopePairs
+		if c.cfg.IsAutoApproved(specs[i].approvalPair()) {
+			scopePairs = immediateScopePairs
+		}
 		specs[i].scope = hetznerGrantScope(specs[i].pair, scopePairs)
 		if specs[i].scope != nil && len(specs[i].scope) == 0 {
 			bad.add(specs[i].index, specs[i].pair.Permission, "conflicting_scope", "This dangerous permission does not overlap the write scope.", "Use the same project and scope label for the write and dangerous permissions.")
 		}
 	}
 	for _, ps := range pending {
-		if sc := hetznerGrantScope(ps.pair, scopePairs); sc != nil && len(sc) == 0 {
+		if sc := hetznerGrantScope(ps.pair, combinedScopePairs); sc != nil && len(sc) == 0 {
 			for _, item := range specs {
 				bad.add(item.index, item.pair.Permission, "conflicting_scope", "This write scope does not overlap a pending dangerous permission.", "Use the same project and scope label for the write and dangerous permissions.")
 			}

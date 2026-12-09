@@ -520,6 +520,92 @@ func TestSplitAddsMatchSingleAddHetznerScope(t *testing.T) {
 	})
 }
 
+func TestPendingManualWriteDoesNotWidenAutoDangerousScope(t *testing.T) {
+	newCfg := func() *config.Config {
+		cfg := concConfig(t)
+		cfg.Hetzner.Projects = map[string]hetznerpolicy.HetznerProjectConfig{
+			"staging": {Token: "test-key", ScopeLabelKeys: []string{"env"}},
+		}
+		cfg.CredentialGroups["hetzner-auto"] = []string{
+			"hcloud:write staging[env=dev]",
+			"hcloud:dangerous staging*",
+		}
+		cfg.Access["hetzner-auto"] = &config.AccessEntry{None: true}
+		cfg.CredentialGroups["hetzner-wide-write"] = []string{"hcloud:write staging"}
+		cfg.Access["hetzner-wide-write"] = &config.AccessEntry{Principals: []string{"user:" + concApprover}}
+		return cfg
+	}
+
+	assertOnlyLabelScopedLive := func(t *testing.T, m *Manager, identity Identity) {
+		t.Helper()
+		caps, err := m.Capabilities(t.Context(), identity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sawWrite, sawDangerous bool
+		for _, g := range caps.LiveGrantTerms {
+			switch g.Permission {
+			case hetznerpolicy.PermHCloudWrite:
+				if g.Target != "staging[env=dev]" {
+					t.Fatalf("unexpected project-wide write grant: %+v", g)
+				}
+				sawWrite = true
+			case hetznerpolicy.PermHCloudDangerous:
+				if g.Scope == nil || !slices.Equal(*g.Scope, []string{"staging[env=dev]"}) {
+					t.Fatalf("auto dangerous grant scope = %v, want [staging[env=dev]]", g.Scope)
+				}
+				sawDangerous = true
+			}
+		}
+		if !sawWrite || !sawDangerous {
+			t.Fatalf("expected live write + label-scoped dangerous grants, got %+v", caps.LiveGrantTerms)
+		}
+	}
+
+	t.Run("separate pending write then auto dangerous", func(t *testing.T) {
+		m := newConcManager(t, newCfg())
+		peer, identity := enrollTestPeer(t, m)
+		ctx := t.Context()
+
+		controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+			`{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`), http.StatusOK)
+		pend := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+			`{"pairs":[{"permission":"hcloud:write","target":"staging"}]}`), http.StatusOK)
+		if pend.Status != RequestPending || pend.RequestID == "" {
+			t.Fatalf("pending wide write = %+v", pend)
+		}
+
+		controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+			`{"pairs":[{"permission":"hcloud:dangerous","target":"staging"}]}`), http.StatusOK)
+		assertOnlyLabelScopedLive(t, m, identity)
+
+		if err := m.DeclineRequest(requestNonceCtx(ctx, m, pend.RequestID), pend.RequestID, concApprover, nil); err != nil {
+			t.Fatalf("DeclineRequest: %v", err)
+		}
+		assertOnlyLabelScopedLive(t, m, identity)
+	})
+
+	t.Run("mixed batch manual wide write and auto dangerous", func(t *testing.T) {
+		m := newConcManager(t, newCfg())
+		peer, identity := enrollTestPeer(t, m)
+		ctx := t.Context()
+
+		controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+			`{"pairs":[{"permission":"hcloud:write","target":"staging[env=dev]"}]}`), http.StatusOK)
+		mixed := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+			`{"pairs":[{"permission":"hcloud:write","target":"staging"},{"permission":"hcloud:dangerous","target":"staging"}]}`), http.StatusOK)
+		if mixed.Status != RequestPending || mixed.RequestID == "" {
+			t.Fatalf("mixed add = %+v", mixed)
+		}
+		assertOnlyLabelScopedLive(t, m, identity)
+
+		if err := m.DeclineRequest(requestNonceCtx(ctx, m, mixed.RequestID), mixed.RequestID, concApprover, nil); err != nil {
+			t.Fatalf("DeclineRequest: %v", err)
+		}
+		assertOnlyLabelScopedLive(t, m, identity)
+	})
+}
+
 func TestPendingRequestExcludesGrantedPairsAndReportsLiveBudget(t *testing.T) {
 	cfg := concConfig(t)
 	cfg.Secrets["deploy"] = secretpolicy.SecretConfig{Value: "secret-val", Raw: true}
