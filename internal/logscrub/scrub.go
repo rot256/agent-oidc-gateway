@@ -87,7 +87,7 @@ func buildPrefixMatchers(prefixes []string) ([]prefixScrubRule, []*regexp.Regexp
 		if stem, ok := strings.CutSuffix(p, "_"); ok {
 			escaped := regexp.QuoteMeta(stem)
 			underscoreStems = append(underscoreStems, escaped)
-			containsAlts = append(containsAlts, escaped+"(?:_|%5[fF])")
+			containsAlts = append(containsAlts, strings.ReplaceAll(regexp.QuoteMeta(p), "_", "(?:_|%5[fF])"))
 		} else {
 			escaped := regexp.QuoteMeta(p)
 			dashPrefixes = append(dashPrefixes, escaped)
@@ -117,15 +117,38 @@ func buildPrefixMatchers(prefixes []string) ([]prefixScrubRule, []*regexp.Regexp
 	return rules, redact, containsRe
 }
 
-// ContainsSecret reports whether s contains a gateway bearer, a token matching
-// any prefix in SecretPrefixes, or a PEM private-key header.
+func containsSecretDirect(s string) bool {
+	if bearer.Contains([]byte(s)) || secretPrefixPattern.MatchString(s) || findPrivateKeyStartIn(s) >= 0 {
+		return true
+	}
+	for _, f := range gateway {
+		if f.wrapped.MatchString(s) {
+			return true
+		}
+	}
+	return false
+}
+
+// ContainsSecret reports whether s (or its control/format/escape-stripped
+// projections) contains a gateway bearer, a token matching any prefix in
+// SecretPrefixes, or a PEM private-key header.
 func ContainsSecret(s string) bool {
 	if s == "" {
 		return false
 	}
-	return bearer.Contains([]byte(s)) ||
-		secretPrefixPattern.MatchString(s) ||
-		FindPrivateKeyStart(s) >= 0
+	if containsSecretDirect(s) {
+		return true
+	}
+	if !HasObfuscatingRunes(s) {
+		return false
+	}
+	noCtrl, _, _ := StripObfuscatingMapped(s, false, false)
+	if containsSecretDirect(noCtrl) {
+		return true
+	}
+	noFmt, _, _ := StripObfuscatingMapped(s, true, false)
+	noEsc, _, _ := StripObfuscatingMapped(noFmt, false, true)
+	return containsSecretDirect(noEsc)
 }
 
 // RedactSubstrings replaces each matching secret substring in s with

@@ -134,6 +134,26 @@ func TestSecretPrefixesCompleteAndScrubbed(t *testing.T) {
 			t.Errorf("Scrub(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
+
+	// Obfuscated prefixes (zero-width/format, control, ANSI escape, wrapped
+	// gateway bearers, and percent-encoded inner underscores) must also match
+	// ContainsSecret.
+	wrappedGWC := "gw\nc_" + strings.Repeat("a", 41) + "-_"
+	for _, candidate := range []string{
+		"github%5Fpat_" + strings.Repeat("a", 22) + "_" + strings.Repeat("b", 59),
+		"github%5fpat%5f" + strings.Repeat("a", 22) + "%5f" + strings.Repeat("b", 59),
+		"gh\u200bp_ABCDEFGH12345678",
+		"ghp\u200b_ABCDEFGH12345678",
+		"gh\x00p_ABCDEFGH12345678",
+		"gh\x1b[31mp_ABCDEFGH12345678",
+		"AGE-SECRET\u200b-KEY-1ABCDEF",
+		wrappedGWC,
+		"PRIVATE\u200bKEY-----",
+	} {
+		if !ContainsSecret(candidate) {
+			t.Errorf("ContainsSecret(%q) = false, want true", candidate)
+		}
+	}
 }
 
 func TestRedactPrivateKeyFromFirstHeaderAndCancelCSI(t *testing.T) {
