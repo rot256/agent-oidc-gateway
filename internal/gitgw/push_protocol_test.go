@@ -84,6 +84,33 @@ func TestParsePushCommands(t *testing.T) {
 		}
 	})
 
+	t.Run("push_options_value_form_and_known_capabilities", func(t *testing.T) {
+		hdr := testPktLine(zero40+" "+oidA+" refs/heads/agent/a/one\x00  report-status=1 side-band-64k=yes push-options=1 atomic=1 quiet=1 object-format=sha1 session-id=sid-123 ofs-delta delete-refs no-thin no-progress agent=git/2.47  \n") +
+			"0000" +
+			testPktLine("ci.skip\n") +
+			"0000"
+		pack := []byte("PACK-bytes")
+		br := bufio.NewReader(bytes.NewReader(append([]byte(hdr), pack...)))
+
+		got, err := parsePushCommands(br, maxPreReceiveBytes)
+		if err != nil {
+			t.Fatalf("parsePushCommands: %v", err)
+		}
+		if !got.Caps.ReportStatus || !got.Caps.SideBand64k || !got.Caps.PushOptions || !got.Caps.Atomic || !got.Caps.Quiet {
+			t.Fatalf("caps = %+v", got.Caps)
+		}
+		if len(got.PushOptions) != 1 || got.PushOptions[0] != "ci.skip" {
+			t.Fatalf("push options = %v, want [ci.skip]", got.PushOptions)
+		}
+		rem, err := io.ReadAll(br)
+		if err != nil {
+			t.Fatalf("read remaining pack: %v", err)
+		}
+		if !bytes.Equal(rem, pack) {
+			t.Fatalf("remaining pack = %q, want %q", rem, pack)
+		}
+	})
+
 	t.Run("empty_flush_and_initial_eof", func(t *testing.T) {
 		got, err := parsePushCommands(bytes.NewReader([]byte("0000")), maxPreReceiveBytes)
 		if err != nil {
@@ -233,6 +260,42 @@ func TestParsePushCommands(t *testing.T) {
 			maxBytes: 200,
 			wantErr:  ErrPushHeaderTooLarge,
 		},
+		{
+			name:     "unknown_capability_fails_closed",
+			input:    testPktLine(zero40+" "+oidA+" refs/heads/a\x00report-status future-section\n") + "0000",
+			maxBytes: maxPreReceiveBytes,
+			wantErr:  ErrPushUnsupportedSection,
+		},
+		{
+			name:     "push_cert_capability_fails_closed",
+			input:    testPktLine(zero40+" "+oidA+" refs/heads/a\x00report-status push-cert=nonce\n") + "0000",
+			maxBytes: maxPreReceiveBytes,
+			wantErr:  ErrPushUnsupportedSection,
+		},
+		{
+			name:     "tab_in_capabilities_rejected",
+			input:    testPktLine(zero40+" "+oidA+" refs/heads/a\x00report-status\tpush-options\n") + "0000",
+			maxBytes: maxPreReceiveBytes,
+			wantErr:  ErrPushMalformedCommand,
+		},
+		{
+			name:     "cr_in_capabilities_rejected",
+			input:    testPktLine(zero40+" "+oidA+" refs/heads/a\x00report-status\r\n") + "0000",
+			maxBytes: maxPreReceiveBytes,
+			wantErr:  ErrPushMalformedCommand,
+		},
+		{
+			name:     "nbsp_not_treated_as_capability_separator",
+			input:    testPktLine(zero40+" "+oidA+" refs/heads/a\x00\u00a0push-options\n") + "0000",
+			maxBytes: maxPreReceiveBytes,
+			wantErr:  ErrPushUnsupportedSection,
+		},
+		{
+			name:     "empty_capability_name_rejected",
+			input:    testPktLine(zero40+" "+oidA+" refs/heads/a\x00report-status =val\n") + "0000",
+			maxBytes: maxPreReceiveBytes,
+			wantErr:  ErrPushMalformedCommand,
+		},
 	}
 
 	for _, tc := range errCases {
@@ -250,6 +313,9 @@ func FuzzParsePushCommands(f *testing.F) {
 	f.Add([]byte("0000"))
 	f.Add([]byte(testPktLine(zero40+" "+oidA+" refs/heads/main\x00report-status side-band-64k\n") + "0000PACK"))
 	f.Add([]byte(testPktLine("shallow "+oidA+"\n") + testPktLine(zero40+" "+oidA+" refs/heads/a\x00push-options\n") + "0000" + testPktLine("opt=1\n") + "0000"))
+	f.Add([]byte(testPktLine(zero40+" "+oidA+" refs/heads/a\x00push-options=1 report-status-v2\n") + "0000" + testPktLine("opt=1\n") + "0000"))
+	f.Add([]byte(testPktLine(zero40+" "+oidA+" refs/heads/a\x00report-status\tpush-options\n") + "0000"))
+	f.Add([]byte(testPktLine(zero40+" "+oidA+" refs/heads/a\x00unknown-cap\n") + "0000"))
 	f.Add([]byte(testPktLine("push-cert\x00report-status\n") + "0000"))
 	f.Add([]byte("0003"))
 	f.Add([]byte("ffff"))

@@ -185,7 +185,11 @@ func parsePushCommands(r io.Reader, maxBytes int) (*pushCommandList, error) {
 				if bytes.IndexByte(capsPart, 0) >= 0 {
 					return nil, fmt.Errorf("%w: multiple NUL bytes in capabilities", ErrPushMalformedCommand)
 				}
-				caps = parsePushCapabilities(string(capsPart))
+				var capErr error
+				caps, capErr = parsePushCapabilities(string(capsPart))
+				if capErr != nil {
+					return nil, capErr
+				}
 			}
 		} else {
 			if bytes.IndexByte(line, 0) >= 0 {
@@ -251,10 +255,28 @@ func parsePushCommands(r io.Reader, maxBytes int) (*pushCommandList, error) {
 	}, nil
 }
 
-func parsePushCapabilities(raw string) pushCapabilities {
+// parsePushCapabilities parses the space-separated capability list after the
+// NUL byte on the first receive-pack command line using git's token rules:
+// tokens are delimited strictly by ASCII space (' '), and each capability name
+// matches both bare `name` and `name=value` forms (matching git's
+// parse_feature_request). Unrecognized capabilities fail closed so any unknown
+// framing extension is never misframed.
+func parsePushCapabilities(raw string) (pushCapabilities, error) {
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < 0x20 || raw[i] == 0x7f {
+			return pushCapabilities{}, fmt.Errorf("%w: control character in capability list", ErrPushMalformedCommand)
+		}
+	}
 	var caps pushCapabilities
-	for tok := range strings.FieldsSeq(raw) {
-		switch tok {
+	for tok := range strings.SplitSeq(raw, " ") {
+		if tok == "" {
+			continue
+		}
+		name, _, _ := strings.Cut(tok, "=")
+		if name == "" {
+			return pushCapabilities{}, fmt.Errorf("%w: empty capability name", ErrPushMalformedCommand)
+		}
+		switch name {
 		case "report-status":
 			caps.ReportStatus = true
 		case "report-status-v2":
@@ -269,9 +291,13 @@ func parsePushCapabilities(raw string) pushCapabilities {
 			caps.Atomic = true
 		case "quiet":
 			caps.Quiet = true
+		case "agent", "object-format", "session-id", "ofs-delta", "delete-refs", "no-thin", "no-progress":
+			// Known receive-pack capabilities that do not alter command/pack framing.
+		default:
+			return pushCapabilities{}, fmt.Errorf("%w: unsupported capability %q", ErrPushUnsupportedSection, name)
 		}
 	}
-	return caps
+	return caps, nil
 }
 
 // ValidateTagRef enforces that ref is a valid `refs/tags/<tag>` ref name
