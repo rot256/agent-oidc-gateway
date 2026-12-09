@@ -127,7 +127,7 @@ func TestAuthorizeGitPushNonAgentBranches(t *testing.T) {
 	ctx := t.Context()
 	identity := newTestIdentity(t, mgr)
 	ownBranch := identity.BranchPrefix().String() + "work"
-	otherAgentBranch := "agent/other-00000000/work"
+	otherAgentBranch := "agent/other/work"
 
 	// Repo-wide github:write is auto-approved under auto-write (access: none).
 	repoGrant, err := mgr.RequestAccess(ctx, RequestAccessInput{
@@ -319,7 +319,7 @@ func TestForeignAgentPrefixWriteRejectedAndDenied(t *testing.T) {
 	identity := newTestIdentity(t, mgr)
 	ownPrefix := identity.BranchPrefix()
 	ownBranch := ownPrefix.String() + "work"
-	otherAgentBranch := "agent/other-00000002/work"
+	otherAgentBranch := "agent/other-2/work"
 
 	// 1. Request validation rejects every branch under agent/ outside ownPrefix,
 	//    even when @* and @agent/* are configured with access: none.

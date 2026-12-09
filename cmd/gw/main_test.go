@@ -88,6 +88,17 @@ func TestOfflineHelpVersionAndUsage(t *testing.T) {
 			t.Fatalf("gw %v: stderr echoed raw argument: %q", argv, errOut.String())
 		}
 	}
+
+	for _, badSlug := range []string{"api--blue", "-api", "api-", "api-2"} {
+		var out, errOut bytes.Buffer
+		code := run(context.Background(), []string{"init", "--name=" + badSlug}, "", emptyEnv, &out, &errOut, time.Now)
+		if code != exitUsage {
+			t.Fatalf("gw init --name=%s: exit=%d, want %d", badSlug, code, exitUsage)
+		}
+		if !strings.Contains(errOut.String(), agentpki.SlugFormatHint) {
+			t.Fatalf("gw init --name=%s: stderr = %q, want grammar hint %q", badSlug, errOut.String(), agentpki.SlugFormatHint)
+		}
+	}
 }
 
 func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
@@ -129,14 +140,16 @@ func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	curNow := baseNow
+	nowFn := func() time.Time { return curNow }
 	token := "gwc_cli_e2e_super_secret_token_999____________A"
-	svc := enroll.NewService(enroll.WithClock(func() time.Time { return baseNow }))
+	svc := enroll.NewService(enroll.WithClock(nowFn))
 	ln, err := tlsutil.ListenAgent("127.0.0.1:0", tls.Certificate{
 		Certificate: [][]byte{srvDER},
 		PrivateKey:  srvKey,
 	}, tlsutil.AgentTLSOptions{
 		ClientCAs: svc.ClientCAPool,
-		Time:      func() time.Time { return baseNow },
+		Time:      nowFn,
 	})
 	if err != nil {
 		t.Fatalf("ListenAgent: %v", err)
@@ -175,7 +188,15 @@ func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
 	getenv := func(k string) string { return env[k] }
 
 	var stdout, stderr bytes.Buffer
-	code := run(context.Background(), []string{"init", "--name", "demo-app"}, workDir, getenv, &stdout, &stderr, func() time.Time { return baseNow })
+	// Digit-suffixed --name is refused with usage error explaining why.
+	code := run(context.Background(), []string{"init", "--name", "demo-app-2"}, workDir, getenv, &stdout, &stderr, func() time.Time { return baseNow })
+	if code != exitUsage || stdout.Len() != 0 || !strings.Contains(stderr.String(), "-<digits>") {
+		t.Fatalf("gw init --name demo-app-2: code=%d stdout=%q stderr=%q, want exitUsage explaining -<digits>", code, stdout.String(), stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = run(context.Background(), []string{"init", "--name", "demo-app"}, workDir, getenv, &stdout, &stderr, func() time.Time { return baseNow })
 	if code != exitOK {
 		t.Fatalf("gw init exit=%d, want 0 (stderr=%q)", code, stderr.String())
 	}
@@ -183,15 +204,31 @@ func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
 		t.Fatalf("expected empty stderr on init success, got %q", stderr.String())
 	}
 	outStr := stdout.String()
-	for _, want := range []string{"name: demo-app-00000000", "client: dev", "origin: " + origin, "enrollment_expires_at:"} {
+	assertNoSecrets := func(step, out, errOut string) {
+		t.Helper()
+		for _, forbidden := range []string{token, "PRIVATE KEY"} {
+			if strings.Contains(out, forbidden) || strings.Contains(errOut, forbidden) {
+				t.Fatalf("%s: CLI output leaked %q", step, forbidden)
+			}
+		}
+	}
+	assertNoSecrets("first gw init", outStr, stderr.String())
+	for _, want := range []string{"name: demo-app\n", "client: dev", "origin: " + origin, "enrollment_expires_at:"} {
 		if !strings.Contains(outStr, want) {
 			t.Fatalf("stdout missing %q:\n%s", want, outStr)
 		}
 	}
-	// Output hygiene: never leak token or private key.
-	for _, forbidden := range []string{token, "PRIVATE KEY"} {
-		if strings.Contains(outStr, forbidden) || strings.Contains(stderr.String(), forbidden) {
-			t.Fatalf("CLI output leaked %q", forbidden)
-		}
+	// Second workspace enrolling the same slug gets demo-app-2.
+	workDir2 := filepath.Join(dir, "workspace2")
+	if err := os.Mkdir(workDir2, 0o755); err != nil {
+		t.Fatal(err)
 	}
+	stdout.Reset()
+	stderr.Reset()
+	curNow = baseNow.Add(time.Second)
+	code = run(context.Background(), []string{"init", "--name", "demo-app"}, workDir2, getenv, &stdout, &stderr, nowFn)
+	if code != exitOK || !strings.Contains(stdout.String(), "name: demo-app-2\n") {
+		t.Fatalf("second gw init: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	assertNoSecrets("second gw init", stdout.String(), stderr.String())
 }

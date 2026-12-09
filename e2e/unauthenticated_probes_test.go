@@ -128,8 +128,8 @@ func runUnauthenticatedProbes(t *testing.T, f lifecycle, bearer string, secrets 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if resp.StatusCode < 400 || resp.StatusCode >= 500 {
-			t.Errorf("oversized enrollment request returned %d, want a bounded 4xx response", resp.StatusCode)
+		if resp.StatusCode != http.StatusRequestEntityTooLarge || !strings.Contains(string(body), "body_too_large") {
+			t.Errorf("oversized enrollment request returned %d %q, want 413 body_too_large", resp.StatusCode, body)
 		}
 		assertResponseDoesNotLeak(t, resp, body, secrets)
 

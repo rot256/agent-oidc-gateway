@@ -73,7 +73,8 @@ func TestAgentGWVersion(t *testing.T) {
 		rejected bool
 	}{
 		{"gw/v0.1.0", true},
-		{"gw/0.1.1-rc.1", true},
+		{"gw/v0.2.3", true},
+		{"gw/0.2.4-rc.1", true},
 		{"gw/" + gwcompat.Minimum, false},
 		{"gw/1.0.0+build", false},
 		{"", false},
@@ -144,12 +145,21 @@ func TestAgentGWVersionPreservesDenials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Rejected enrollments must not consume the bootstrap rate budget.
+	// Rejected enrollments must not consume the bootstrap rate budget or reserve the slug.
 	for range cfg.AgentIdentity.EffectiveEnrollRateLimit() + 1 {
-		out := send(http.MethodPost, enroll.RouteEnroll, string(enrollment), enrolled.Token, false, "gw/v0.1.0")
+		out := send(http.MethodPost, enroll.RouteEnroll, string(enrollment), enrolled.Token, false, "gw/v0.2.3")
 		if out.Code != http.StatusUpgradeRequired {
 			t.Fatalf("authorized old enrollment: HTTP %d %q", out.Code, out.Body.String())
 		}
+	}
+	// A subsequent current client enrolling the same slug still receives the bare slug.
+	okEnroll := send(http.MethodPost, enroll.RouteEnroll, string(enrollment), enrolled.Token, false, "gw/"+gwcompat.Minimum)
+	if okEnroll.Code != http.StatusOK {
+		t.Fatalf("current enrollment after old rejection: HTTP %d %q", okEnroll.Code, okEnroll.Body.String())
+	}
+	var enrolledResp enroll.EnrollResponse
+	if err := json.Unmarshal(okEnroll.Body.Bytes(), &enrolledResp); err != nil || enrolledResp.Name != "old" {
+		t.Fatalf("current enrollment name = (%q, %v), want \"old\"", enrolledResp.Name, err)
 	}
 	out := send(http.MethodPost, enroll.RouteRenew, "{}", "", true, "gw/v0.1.0")
 	if out.Code != http.StatusUpgradeRequired {

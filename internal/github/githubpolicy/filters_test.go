@@ -32,7 +32,7 @@ func TestValidateListAndRunFilters(t *testing.T) {
 	}
 
 	if err := ValidateCIRunsFilters("Acme", "widgets", githubapi.CIRunsInput{
-		Branch:   "agent/app-12345678/fix",
+		Branch:   "agent/app-2/fix",
 		Event:    "push",
 		Status:   "completed",
 		Workflow: "ci.yml",

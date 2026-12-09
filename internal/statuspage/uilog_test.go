@@ -2076,7 +2076,7 @@ func TestUILogDeniedLoginsAndAWSUnionsIsolatedAcrossRealEmitters(t *testing.T) {
 	// refusals; if client-beta's gr_union-... rows had landed in unattributed or
 	// shared a global ring, this flood would evict them.
 	for i := range 20 {
-		peerAlpha, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokAlpha, fmt.Sprintf("alpha-%d", i))
+		peerAlpha, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokAlpha, fmt.Sprintf("alpha%d", i))
 		for _, resARN := range []string{awsRes1, awsRes2} {
 			rec := agentControl(peerAlpha, "/gw/v1/requests",
 				fmt.Sprintf(`{"pairs":[{"permission":"aws:assume","target":%q,"lifetime":"1h"}]}`, awsTmpl+"@"+resARN))
@@ -2272,10 +2272,10 @@ func TestUILogDistinctClientsWithIdenticalRedactedDisplayDoNotShareRing(t *testi
 	// "boroughs_west" (whose display client value also scrubs to "[REDACTED]").
 	for i := range 25 {
 		// Enrollment-only identity that never starts an authority.
-		_, _ = enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokWest, fmt.Sprintf("west-enroll-only-%d", i))
+		_, _ = enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokWest, fmt.Sprintf("west-enroll-only%d", i))
 
 		// Active identity with 2 grants torn down via RevokeIdentity (no per-grant audit records).
-		peerWest, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokWest, fmt.Sprintf("west-active-%d", i))
+		peerWest, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, tokWest, fmt.Sprintf("west-active%d", i))
 		idWest, err := svc.Admit(peerWest)
 		if err != nil {
 			t.Fatal(err)

@@ -587,8 +587,8 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("gw init failed: %s", errOut)
 	}
-	agentName := "scenario-00000000"
-	if !strings.Contains(string(initOut), "name: "+agentName) {
+	agentName := "scenario"
+	if !strings.Contains(string(initOut), "name: "+agentName+"\n") {
 		t.Fatalf("unexpected gw init output:\n%s", initOut)
 	}
 
@@ -669,7 +669,7 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 
 	// 6. Refused operations:
 	// (a) Push outside prefix
-	for _, disallowed := range []string{"refs/heads/main", "refs/heads/agent/other-00000000/feature"} {
+	for _, disallowed := range []string{"refs/heads/main", "refs/heads/agent/other/feature"} {
 		if code, _, _ := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:"+disallowed); code == 0 {
 			t.Fatalf("disallowed push to %s unexpectedly succeeded", disallowed)
 		}

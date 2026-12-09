@@ -45,6 +45,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
@@ -637,7 +638,7 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 		hRef := headRef
 		hRepo := baseRepo
 		if num == 43 {
-			hRef = "agent/foreign-99999999/fix"
+			hRef = "agent/foreign/fix"
 		} else if num == 44 {
 			hRepo = map[string]any{"id": 999, "full_name": "fork/widgets"}
 		}
@@ -2063,8 +2064,8 @@ func startGHGatewayHarness(t *testing.T, baseNow time.Time, certLifetime, maxAge
 	origin := "https://" + rawLn.Addr().String()
 	token := "gwc_gh_test_bootstrap_secret_token____________A"
 
-	// Enrolled slug "agent" gets name "agent-00000000", so owned branch prefix is "agent/agent-00000000/".
-	state := newGHFixtureState(t, "agent/agent-00000000/fix")
+	// Enrolled slug "agent" gets name "agent", so owned branch prefix is "agent/agent/".
+	state := newGHFixtureState(t, "agent/agent/fix")
 	upstream := startFakeGitHubUpstream(t, state)
 
 	h := &ghGatewayHarness{
@@ -2598,7 +2599,7 @@ exit 23
 	}
 
 	// Set up a github.com git workspace (`wsDir`) and a non-github.com git workspace (`gheRepoDir`).
-	if out, err := exec.Command("git", "-C", wsDir, "init", "-b", "agent/agent-00000000/fix").CombinedOutput(); err != nil {
+	if out, err := exec.Command("git", "-C", wsDir, "init", "-b", "agent/agent/fix").CombinedOutput(); err != nil {
 		t.Fatalf("git init wsDir: %v (%s)", err, out)
 	}
 	if out, err := exec.Command("git", "-C", wsDir, "remote", "add", "origin", "https://github.com/Acme/widgets.git").CombinedOutput(); err != nil {
@@ -3238,8 +3239,8 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Set up a local git repo on branch `agent/agent-00000000/fix` with a wired `insteadOf` rule.
-	if out, err := exec.Command("git", "-C", wsDir, "init", "-b", "agent/agent-00000000/fix").CombinedOutput(); err != nil {
+	// Set up a local git repo on branch `agent/agent/fix` with a wired `insteadOf` rule.
+	if out, err := exec.Command("git", "-C", wsDir, "init", "-b", "agent/agent/fix").CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v (%s)", err, out)
 	}
 	if out, err := exec.Command("git", "-C", wsDir, "remote", "add", "origin", "https://github.com/Acme/widgets.git").CombinedOutput(); err != nil {
@@ -3272,7 +3273,7 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 		t.Fatalf("unenrolled gw gh: code=%d out=%q err=%q (want 4)", code, out, errOut)
 	}
 
-	// Enroll workspace (`agent-00000000`).
+	// Enroll workspace (`agent`).
 	h.enrollWorkspace(t, wsDir, "agent")
 
 	// 2. Enrolled with zero grants: policy/grant refusal -> exit 1 with shell-quoted `gw request` hint (NOT exit 4!).
@@ -3281,8 +3282,8 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 		t.Fatalf("missing grant gw gh: code=%d out=%q err=%q (want exit 1 with shell-quoted hint)", code, out, errOut)
 	}
 	// Branch filter containing shell metacharacters is safely single-quoted in the grant hint.
-	code, out, errOut = runCLI(t.Context(), "", nil, "gh", "run", "list", "-b", "agent/agent-00000000/fix$(id);it's")
-	if code != 1 || out != "" || !strings.Contains(errOut, `run: gw request 'github:read=Acme/widgets@agent/agent-00000000/fix$(id);it'"'"'s'`) {
+	code, out, errOut = runCLI(t.Context(), "", nil, "gh", "run", "list", "-b", "agent/agent/fix$(id);it's")
+	if code != 1 || out != "" || !strings.Contains(errOut, `run: gw request 'github:read=Acme/widgets@agent/agent/fix$(id);it'"'"'s'`) {
 		t.Fatalf("branch grant hint not shell-quoted: code=%d out=%q err=%q", code, out, errOut)
 	}
 
@@ -3358,7 +3359,7 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 	gotTitle, _ := st.lastCreatedPR["title"].(string)
 	gotBody, _ := st.lastCreatedPR["body"].(string)
 	st.mu.Unlock()
-	if gotHead != "agent/agent-00000000/fix" || !gotDraft || gotTitle != "release" || gotBody != "--wait" {
+	if gotHead != "agent/agent/fix" || !gotDraft || gotTitle != "release" || gotBody != "--wait" {
 		t.Fatalf("unexpected pr create payload: head=%q draft=%v title=%q body=%q", gotHead, gotDraft, gotTitle, gotBody)
 	}
 
@@ -3848,7 +3849,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, gitArgs := range append([][]string{
-			{"init", "-b", "agent/agent-00000000/fix"},
+			{"init", "-b", "agent/agent/fix"},
 			{"remote", "add", remoteName, remoteURL},
 		}, extraGit...) {
 			if out, err := exec.Command("git", append([]string{"-C", twinPath}, gitArgs...)...).CombinedOutput(); err != nil {
@@ -4024,8 +4025,8 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 		{name: "issue_view_json_all_17_empty", issueMode: "empty", args: []string{"issue", "view", "7", "--json", allIssueJSON}, wantCode: 0, compareErrs: true},
 
 		// Pull request mutations (`list_empty` so `gh pr create`'s preflight branch query sees no existing open PR).
-		{name: "pr_create_inline_empty_body", prMode: "list_empty", cleanTree: true, args: []string{"pr", "create", "--title", "Fix widget", "--body", "", "--head", "agent/agent-00000000/fix", "--base", "main", "--draft"}, wantCode: 0, wantWrites: 1, compareErrs: true},
-		{name: "pr_new_alias_stdin_body", prMode: "list_empty", cleanTree: true, stdin: []byte("PR stdin body\n"), args: []string{"-RAcme/widgets", "pr", "new", "-t", "From stdin", "-F", "-", "-H", "agent/agent-00000000/fix"}, wantCode: 0, wantWrites: 1, compareErrs: true},
+		{name: "pr_create_inline_empty_body", prMode: "list_empty", cleanTree: true, args: []string{"pr", "create", "--title", "Fix widget", "--body", "", "--head", "agent/agent/fix", "--base", "main", "--draft"}, wantCode: 0, wantWrites: 1, compareErrs: true},
+		{name: "pr_new_alias_stdin_body", prMode: "list_empty", cleanTree: true, stdin: []byte("PR stdin body\n"), args: []string{"-RAcme/widgets", "pr", "new", "-t", "From stdin", "-F", "-", "-H", "agent/agent/fix"}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		{name: "pr_edit_file_body", prMode: "populated", args: []string{"pr", "edit", "42", "-t", "Updated", "-F", "body.md"}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		{name: "pr_edit_clear_body", prMode: "populated", args: []string{"pr", "edit", "42", "--body="}, wantCode: 0, wantWrites: 1, compareErrs: true},
 		{name: "pr_comment_stdin", prMode: "populated", stdin: []byte("Looks good!"), args: []string{"pr", "comment", "42", "-F", "-"}, wantCode: 0, wantWrites: 1, compareErrs: true},
@@ -4068,7 +4069,7 @@ func TestGHOracleDifferentialGroup5And6(t *testing.T) {
 
 		// New coverage commands: pr list, pr checks, pr diff, pr ready, issue list, run view (incl. --log*), run watch, repo view.
 		{name: "pr_list_open_pipe", prMode: "populated", args: []string{"pr", "list"}, wantCode: 0, compareErrs: true},
-		{name: "pr_ls_alias_draft", prMode: "draft", args: []string{"pr", "ls", "-B", "main", "-H", "agent/agent-00000000/fix", "-l", "bug", "-L", "10"}, wantCode: 0, compareErrs: true},
+		{name: "pr_ls_alias_draft", prMode: "draft", args: []string{"pr", "ls", "-B", "main", "-H", "agent/agent/fix", "-l", "bug", "-L", "10"}, wantCode: 0, compareErrs: true},
 		{name: "pr_list_merged_state", prMode: "merged", args: []string{"pr", "list", "--state", "merged"}, wantCode: 0, compareErrs: true},
 		{name: "pr_list_merged_state_uppercase", prMode: "merged", args: []string{"pr", "list", "--state", "MERGED"}, wantCode: 0, compareErrs: true},
 		{name: "pr_list_closed_state", prMode: "closed", args: []string{"pr", "list", "-s", "closed"}, wantCode: 0, compareErrs: true},
@@ -5091,7 +5092,7 @@ func TestGHAndCILogVersionCheck426(t *testing.T) {
 	if err := os.Mkdir(wsDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("git", "-C", wsDir, "init", "-b", "agent/agent-00000000/fix").CombinedOutput(); err != nil {
+	if out, err := exec.Command("git", "-C", wsDir, "init", "-b", "agent/agent/fix").CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v (%s)", err, out)
 	}
 	if out, err := exec.Command("git", "-C", wsDir, "remote", "add", "origin", "https://github.com/Acme/widgets.git").CombinedOutput(); err != nil {
@@ -5140,9 +5141,9 @@ func TestGHAndCILogVersionCheck426(t *testing.T) {
 		argv []string
 		want string
 	}{
-		{[]string{"gh", "pr", "view", "42"}, "gw gh: gw v0.1.0 is too old. Upgrade gw to v0.1.1 or later.\n"},
-		{[]string{"gh", "issue", "create", "-t", "Title", "-b", "Body"}, "gw gh: gw v0.1.0 is too old. Upgrade gw to v0.1.1 or later.\n"},
-		{[]string{"gh", "run", "view", "100", "--log-failed", "-R", "Acme/widgets"}, "gw gh: gw v0.1.0 is too old. Upgrade gw to v0.1.1 or later.\n"},
+		{[]string{"gh", "pr", "view", "42"}, "gw gh: gw v0.1.0 is too old. Upgrade gw to " + gwcompat.Minimum + " or later.\n"},
+		{[]string{"gh", "issue", "create", "-t", "Title", "-b", "Body"}, "gw gh: gw v0.1.0 is too old. Upgrade gw to " + gwcompat.Minimum + " or later.\n"},
+		{[]string{"gh", "run", "view", "100", "--log-failed", "-R", "Acme/widgets"}, "gw gh: gw v0.1.0 is too old. Upgrade gw to " + gwcompat.Minimum + " or later.\n"},
 	} {
 		code, out, errOut := runSubprocess(t, wsDir, env, nil, oldGW, tc.argv...)
 		if code != 1 || len(out) != 0 || string(errOut) != tc.want || st.calls.Load() != 0 || st.writes.Load() != 0 {
@@ -5250,7 +5251,7 @@ func TestRenderTextAndJSONRedactsPrivateKeysFromFirstHeader(t *testing.T) {
 	if err := os.Mkdir(wsDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("git", "-C", wsDir, "init", "-b", "agent/agent-00000000/fix").CombinedOutput(); err != nil {
+	if out, err := exec.Command("git", "-C", wsDir, "init", "-b", "agent/agent/fix").CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v (%s)", err, out)
 	}
 	if out, err := exec.Command("git", "-C", wsDir, "remote", "add", "origin", "https://github.com/Acme/widgets.git").CombinedOutput(); err != nil {
@@ -5347,7 +5348,7 @@ func TestRenderTextAndJSONRedactsPrivateKeysFromFirstHeader(t *testing.T) {
 					State:       "OPEN",
 					Body:        body,
 					BaseRefName: "main",
-					HeadRefName: "agent/app-00000000/fix",
+					HeadRefName: "agent/app/fix",
 					URL:         "https://github.com/Acme/widgets/pull/42",
 					Author:      &githubapi.Actor{Login: "alice"},
 					Comments: []githubapi.ConversationComment{{

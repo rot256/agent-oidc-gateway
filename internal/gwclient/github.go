@@ -692,7 +692,7 @@ func selectRepoFromGitConfigNull(raw []byte) (string, error) {
 }
 
 // CurrentGitBranch returns the current local Git branch name (for example
-// `agent/app-00000000/fix`) in cwd using a sanitized git invocation.
+// `agent/app/fix`) in cwd using a sanitized git invocation.
 func CurrentGitBranch(ctx context.Context, cwd string, getenv GetenvFunc) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err

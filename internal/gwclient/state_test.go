@@ -480,8 +480,8 @@ func TestGWDirSemantics(t *testing.T) {
 	if res1.WorkspacePath != agentDir1 {
 		t.Fatalf("res1.WorkspacePath = %s, want %s", res1.WorkspacePath, agentDir1)
 	}
-	if !strings.HasPrefix(res1.Name, "my-project-") {
-		t.Fatalf("res1.Name = %q, want prefix my-project- (from cwd basename)", res1.Name)
+	if res1.Name != "my-project" {
+		t.Fatalf("res1.Name = %q, want my-project (from cwd basename)", res1.Name)
 	}
 
 	// Re-running Init with the same active GW_DIR refuses replacement.
@@ -515,8 +515,8 @@ func TestGWDirSemantics(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Init with second GW_DIR and explicit slug: %v", err)
 	}
-	if !strings.HasPrefix(res2.Name, "custom-agent-") {
-		t.Fatalf("res2.Name = %q, want prefix custom-agent-", res2.Name)
+	if res2.Name != "custom-agent" {
+		t.Fatalf("res2.Name = %q, want custom-agent", res2.Name)
 	}
 	if res2.PrincipalID == res1.PrincipalID {
 		t.Fatalf("distinct GW_DIR enrollments reused principal ID %s", res1.PrincipalID)

@@ -30,7 +30,7 @@ import (
 func testReviewIdentity() credservice.IdentityView {
 	enrolled := time.Date(2026, 12, 6, 9, 12, 0, 0, time.UTC)
 	return credservice.IdentityView{
-		Name: "workspace-00000042", Client: "test-agent", KeyType: "ML-DSA-65",
+		Name: "workspace-2", Client: "test-agent", KeyType: "ML-DSA-65",
 		Fingerprint: "sha256:" + strings.Repeat("1234567890abcdef", 4),
 		EnrolledAt:  enrolled, CertificateExpires: enrolled.Add(7 * 24 * time.Hour),
 		EnrollmentExpires: enrolled.Add(30 * 24 * time.Hour),
@@ -152,7 +152,7 @@ func expectPage(t *testing.T, w *httptest.ResponseRecorder, status int, want, ab
 func TestReviewRendersIdentityTermsAndDecisionStates(t *testing.T) {
 	const path = "/approve/deadbeef"
 	const reason = "<img src=x onerror=alert(1)>"
-	branch := "agent/workspace-00000042/" + strings.Repeat("long-branch-", 14)
+	branch := "agent/workspace-2/" + strings.Repeat("long-branch-", 14)
 	repo := grants.Pair{Permission: "github:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "example", Repo: "changes", Branch: branch}}
 	danger := grants.Pair{Permission: "hcloud:dangerous", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "prod"}}
 	scope := grants.Pair{Permission: "hcloud:write", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "prod", HasLabel: true, LabelKey: "env", LabelValue: "staging"}}
@@ -1052,12 +1052,12 @@ func TestReviewGroupsRepoPermissionsAndSharedLifetime(t *testing.T) {
 	identity := testReviewIdentity()
 	repo := grants.Target{Kind: grants.TargetRepo, Owner: "rot256", Repo: "gateway"}
 	branches := []string{
-		"agent/workspace-00000042/one",
-		"agent/workspace-00000042/two",
-		"agent/workspace-00000042/three",
-		"agent/workspace-00000042/four",
-		"agent/workspace-00000042/five",
-		"agent/workspace-00000042/six",
+		"agent/workspace-2/one",
+		"agent/workspace-2/two",
+		"agent/workspace-2/three",
+		"agent/workspace-2/four",
+		"agent/workspace-2/five",
+		"agent/workspace-2/six",
 	}
 	pairs := []grants.Pair{
 		{Permission: "github:read", Target: repo},

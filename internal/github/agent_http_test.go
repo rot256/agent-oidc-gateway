@@ -132,7 +132,7 @@ func TestOutdatedGWChecksPROwnershipBeforeRejectingDraftChanges(t *testing.T) {
 		lookups++
 		ref := branch
 		if !owned {
-			ref = "agent/someone-else-00000000/topic"
+			ref = "agent/someone-else/topic"
 		}
 		repoInfo := map[string]any{"id": id, "full_name": repo, "default_branch": "main"}
 		switch r.URL.Path {

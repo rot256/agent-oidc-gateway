@@ -181,7 +181,7 @@ func TestRejectsMissingLockCorruptSchemaAndBadPermissions(t *testing.T) {
 			rep2.NamespaceID,
 		),
 		"orphaned_enrollment": fmt.Sprintf(
-			`{"version":1,"namespace_id":%q,"revision":1,"slugs":{"app":1},"clients":{"client-a":{"introduced_slugs":1,"has_watermark":true,"watermark_unix_nano":100,"has_cutoff":false,"cutoff_unix_nano":0,"removed":false}},"enrollments":{"app-00000001":{"client":"client-a","enrolled_at_unix_nano":100,"nonce_hex":"%s","leaf_spki":"sha256:%s","issuer_spki":"sha256:%s"}}}`,
+			`{"version":1,"namespace_id":%q,"revision":1,"slugs":{"app":1},"clients":{"client-a":{"introduced_slugs":1,"has_watermark":true,"watermark_unix_nano":100,"has_cutoff":false,"cutoff_unix_nano":0,"removed":false}},"enrollments":{"app-2":{"client":"client-a","enrolled_at_unix_nano":100,"nonce_hex":"%s","leaf_spki":"sha256:%s","issuer_spki":"sha256:%s"}}}`,
 			rep2.NamespaceID, strings.Repeat("a", 32), strings.Repeat("b", 64), strings.Repeat("c", 64),
 		),
 		"unknown_field": fmt.Sprintf(
@@ -197,11 +197,11 @@ func TestRejectsMissingLockCorruptSchemaAndBadPermissions(t *testing.T) {
 			rep2.NamespaceID,
 		),
 		"omitted_nested_enrolled_at": fmt.Sprintf(
-			`{"version":1,"namespace_id":%q,"revision":1,"slugs":{"app":1},"clients":{"client-a":{"introduced_slugs":1,"has_watermark":true,"watermark_unix_nano":100,"has_cutoff":false,"cutoff_unix_nano":0,"removed":false}},"enrollments":{"app-00000000":{"client":"client-a","nonce_hex":"%s","leaf_spki":"sha256:%s","issuer_spki":"sha256:%s"}}}`,
+			`{"version":1,"namespace_id":%q,"revision":1,"slugs":{"app":1},"clients":{"client-a":{"introduced_slugs":1,"has_watermark":true,"watermark_unix_nano":100,"has_cutoff":false,"cutoff_unix_nano":0,"removed":false}},"enrollments":{"app":{"client":"client-a","nonce_hex":"%s","leaf_spki":"sha256:%s","issuer_spki":"sha256:%s"}}}`,
 			rep2.NamespaceID, strings.Repeat("a", 32), strings.Repeat("b", 64), strings.Repeat("c", 64),
 		),
 		"null_nested_enrolled_at": fmt.Sprintf(
-			`{"version":1,"namespace_id":%q,"revision":1,"slugs":{"app":1},"clients":{"client-a":{"introduced_slugs":1,"has_watermark":true,"watermark_unix_nano":100,"has_cutoff":false,"cutoff_unix_nano":0,"removed":false}},"enrollments":{"app-00000000":{"client":"client-a","enrolled_at_unix_nano":null,"nonce_hex":"%s","leaf_spki":"sha256:%s","issuer_spki":"sha256:%s"}}}`,
+			`{"version":1,"namespace_id":%q,"revision":1,"slugs":{"app":1},"clients":{"client-a":{"introduced_slugs":1,"has_watermark":true,"watermark_unix_nano":100,"has_cutoff":false,"cutoff_unix_nano":0,"removed":false}},"enrollments":{"app":{"client":"client-a","enrolled_at_unix_nano":null,"nonce_hex":"%s","leaf_spki":"sha256:%s","issuer_spki":"sha256:%s"}}}`,
 			rep2.NamespaceID, strings.Repeat("a", 32), strings.Repeat("b", 64), strings.Repeat("c", 64),
 		),
 		"non_canonical_whitespace": fmt.Sprintf(
@@ -209,7 +209,7 @@ func TestRejectsMissingLockCorruptSchemaAndBadPermissions(t *testing.T) {
 			rep2.NamespaceID,
 		),
 		"dropped_enrollment_record": fmt.Sprintf(
-			"{\n  \"version\": 1,\n  \"namespace_id\": %q,\n  \"revision\": 2,\n  \"slugs\": {\n    \"app\": 2\n  },\n  \"clients\": {\n    \"client-a\": {\n      \"introduced_slugs\": 1,\n      \"has_watermark\": true,\n      \"watermark_unix_nano\": 100,\n      \"has_cutoff\": false,\n      \"cutoff_unix_nano\": 0,\n      \"removed\": false\n    }\n  },\n  \"enrollments\": {\n    \"app-00000000\": {\n      \"client\": \"client-a\",\n      \"enrolled_at_unix_nano\": 100,\n      \"nonce_hex\": \"%s\",\n      \"leaf_spki\": \"sha256:%s\",\n      \"issuer_spki\": \"sha256:%s\"\n    }\n  }\n}\n",
+			"{\n  \"version\": 1,\n  \"namespace_id\": %q,\n  \"revision\": 2,\n  \"slugs\": {\n    \"app\": 2\n  },\n  \"clients\": {\n    \"client-a\": {\n      \"introduced_slugs\": 1,\n      \"has_watermark\": true,\n      \"watermark_unix_nano\": 100,\n      \"has_cutoff\": false,\n      \"cutoff_unix_nano\": 0,\n      \"removed\": false\n    }\n  },\n  \"enrollments\": {\n    \"app\": {\n      \"client\": \"client-a\",\n      \"enrolled_at_unix_nano\": 100,\n      \"nonce_hex\": \"%s\",\n      \"leaf_spki\": \"sha256:%s\",\n      \"issuer_spki\": \"sha256:%s\"\n    }\n  }\n}\n",
 			rep2.NamespaceID, strings.Repeat("a", 32), strings.Repeat("b", 64), strings.Repeat("c", 64),
 		),
 		"explicit_zero_compacted": fmt.Sprintf(
@@ -221,7 +221,7 @@ func TestRejectsMissingLockCorruptSchemaAndBadPermissions(t *testing.T) {
 			rep2.NamespaceID,
 		),
 		"compacted_exceeds_allocated": fmt.Sprintf(
-			"{\n  \"version\": 1,\n  \"namespace_id\": %q,\n  \"revision\": 2,\n  \"compacted_enrollments\": 2,\n  \"slugs\": {\n    \"app\": 2\n  },\n  \"clients\": {\n    \"client-a\": {\n      \"introduced_slugs\": 1,\n      \"has_watermark\": true,\n      \"watermark_unix_nano\": 100,\n      \"has_cutoff\": false,\n      \"cutoff_unix_nano\": 0,\n      \"removed\": false\n    }\n  },\n  \"enrollments\": {\n    \"app-00000000\": {\n      \"client\": \"client-a\",\n      \"enrolled_at_unix_nano\": 100,\n      \"nonce_hex\": \"%s\",\n      \"leaf_spki\": \"sha256:%s\",\n      \"issuer_spki\": \"sha256:%s\"\n    }\n  }\n}\n",
+			"{\n  \"version\": 1,\n  \"namespace_id\": %q,\n  \"revision\": 2,\n  \"compacted_enrollments\": 2,\n  \"slugs\": {\n    \"app\": 2\n  },\n  \"clients\": {\n    \"client-a\": {\n      \"introduced_slugs\": 1,\n      \"has_watermark\": true,\n      \"watermark_unix_nano\": 100,\n      \"has_cutoff\": false,\n      \"cutoff_unix_nano\": 0,\n      \"removed\": false\n    }\n  },\n  \"enrollments\": {\n    \"app\": {\n      \"client\": \"client-a\",\n      \"enrolled_at_unix_nano\": 100,\n      \"nonce_hex\": \"%s\",\n      \"leaf_spki\": \"sha256:%s\",\n      \"issuer_spki\": \"sha256:%s\"\n    }\n  }\n}\n",
 			rep2.NamespaceID, strings.Repeat("a", 32), strings.Repeat("b", 64), strings.Repeat("c", 64),
 		),
 		"introduced_without_watermark": fmt.Sprintf(
@@ -323,7 +323,7 @@ func TestConcurrentReservationRacesAndEnrollmentLookup(t *testing.T) {
 		}()
 		go func(idx int) {
 			defer wg.Done()
-			res, err := s.Reserve(testReserveParams("client-b", fmt.Sprintf("distinct-%d", idx)), clock)
+			res, err := s.Reserve(testReserveParams("client-b", fmt.Sprintf("distinct%d", idx)), clock)
 			if err != nil {
 				errCh <- err
 				return
@@ -348,10 +348,20 @@ func TestConcurrentReservationRacesAndEnrollmentLookup(t *testing.T) {
 	if len(seen) != goroutines*2 {
 		t.Fatalf("got %d unique names, want %d", len(seen), goroutines*2)
 	}
+	// Verify the exact set of allocated names for shared-slug: bare slug, then -2..-N.
+	if _, ok := seen["shared-slug"]; !ok {
+		t.Fatalf("missing bare first enrollment shared-slug in %v", seen)
+	}
+	for i := 2; i <= goroutines; i++ {
+		want := fmt.Sprintf("shared-slug-%d", i)
+		if _, ok := seen[want]; !ok {
+			t.Fatalf("missing concurrent enrollment %q", want)
+		}
+	}
 
 	// Verify enrollment lookup survives restart with identical key/issuer/nonce claims.
-	enr, ok := s.LookupEnrollment("shared-slug-00000000")
-	if !ok || enr.Client != "client-a" || enr.Name != "shared-slug-00000000" {
+	enr, ok := s.LookupEnrollment("shared-slug")
+	if !ok || enr.Client != "client-a" || enr.Name != "shared-slug" {
 		t.Fatalf("LookupEnrollment = (%+v, %v)", enr, ok)
 	}
 
@@ -364,9 +374,15 @@ func TestConcurrentReservationRacesAndEnrollmentLookup(t *testing.T) {
 	}
 	defer s2.Close()
 
-	enr2, ok := s2.LookupEnrollment("shared-slug-00000000")
+	enr2, ok := s2.LookupEnrollment("shared-slug")
 	if !ok || enr2 != enr {
 		t.Fatalf("post-restart LookupEnrollment = (%+v, %v), want %+v", enr2, ok, enr)
+	}
+	// Post-restart reservation continues monotonically without reusing numbers.
+	afterRestart, err := s2.Reserve(testReserveParams("client-a", "shared-slug"), clock)
+	wantNext := fmt.Sprintf("shared-slug-%d", goroutines+1)
+	if err != nil || afterRestart.Name != wantNext {
+		t.Fatalf("post-restart Reserve = (%+v, %v), want %q", afterRestart, err, wantNext)
 	}
 }
 
@@ -385,18 +401,18 @@ func TestDurableClientSlugQuotaSurvivesRestartAndIncludesBurned(t *testing.T) {
 	}
 
 	for i := range limit {
-		res, err := s.Reserve(testReserveParams("client-a", fmt.Sprintf("slug-%d", i)), clock)
+		res, err := s.Reserve(testReserveParams("client-a", fmt.Sprintf("slug%d", i)), clock)
 		if err != nil {
-			t.Fatalf("Reserve slug-%d: %v", i, err)
+			t.Fatalf("Reserve slug%d: %v", i, err)
 		}
 		if res.Seq != 0 {
-			t.Fatalf("slug-%d seq = %d, want 0", i, res.Seq)
+			t.Fatalf("slug%d seq = %d, want 0", i, res.Seq)
 		}
 	}
 	if _, err := s.Reserve(testReserveParams("client-a", "slug-new"), clock); !errors.Is(err, ErrClientSlugCap) {
 		t.Fatalf("65th new slug = %v, want ErrClientSlugCap", err)
 	}
-	if res, err := s.Reserve(testReserveParams("client-a", "slug-0"), clock); err != nil || res.Name != "slug-0-00000001" {
+	if res, err := s.Reserve(testReserveParams("client-a", "slug0"), clock); err != nil || res.Name != "slug0-2" {
 		t.Fatalf("reuse existing slug at cap = (%+v, %v)", res, err)
 	}
 
@@ -412,8 +428,8 @@ func TestDurableClientSlugQuotaSurvivesRestartAndIncludesBurned(t *testing.T) {
 	if _, err := s2.Reserve(testReserveParams("client-a", "slug-after-restart"), clock); !errors.Is(err, ErrClientSlugCap) {
 		t.Fatalf("new slug after restart = %v, want ErrClientSlugCap", err)
 	}
-	lastSlug := fmt.Sprintf("slug-%d", limit-1)
-	if res, err := s2.Reserve(testReserveParams("client-a", lastSlug), clock); err != nil || res.Name != lastSlug+"-00000001" {
+	lastSlug := fmt.Sprintf("slug%d", limit-1)
+	if res, err := s2.Reserve(testReserveParams("client-a", lastSlug), clock); err != nil || res.Name != lastSlug+"-2" {
 		t.Fatalf("reuse burned slug after restart = (%+v, %v)", res, err)
 	}
 	if _, err := s2.Reserve(testReserveParams("client-b", "client-b-slug"), clock); err != nil {
@@ -442,7 +458,7 @@ func TestSnapshotSizeBoundRejectsBeforeWriteWithoutFencing(t *testing.T) {
 	// without fencing the store!
 	hitCap := false
 	for i := range 20 {
-		_, err := s.Reserve(testReserveParams("client-a", fmt.Sprintf("slug-%d", i)), clock)
+		_, err := s.Reserve(testReserveParams("client-a", fmt.Sprintf("slug%d", i)), clock)
 		if errors.Is(err, ErrSnapshotTooLarge) {
 			hitCap = true
 			break
@@ -542,7 +558,7 @@ func TestUncertainIOFenceSurvivesRestartUntilOpenRecovered(t *testing.T) {
 				t.Fatalf("store not fenced after %s failure", stage)
 			}
 			// LookupEnrollment MUST also fail closed while fenced!
-			if _, ok := s.LookupEnrollment("work-00000000"); ok {
+			if _, ok := s.LookupEnrollment("work"); ok {
 				t.Fatal("LookupEnrollment returned claims while fenced")
 			}
 			_ = s.Close()
@@ -666,8 +682,8 @@ func TestGlobalSlugCapAndSlugExhaustion(t *testing.T) {
 	s.mu.Unlock()
 
 	last, err := s.Reserve(testReserveParams("client-a", "s1"), clock)
-	if err != nil || last.Name != "s1-99999999" {
-		t.Fatalf("final seq Reserve = (%+v, %v), want s1-99999999", last, err)
+	if err != nil || last.Name != "s1-100000000" {
+		t.Fatalf("final seq Reserve = (%+v, %v), want s1-100000000", last, err)
 	}
 	if _, err := s.Reserve(testReserveParams("client-a", "s1"), clock); !errors.Is(err, ErrSlugExhausted) {
 		t.Fatalf("exhausted slug Reserve = %v, want ErrSlugExhausted", err)
@@ -967,14 +983,14 @@ func TestEnrollmentEntryBytesAccuracy(t *testing.T) {
 		t.Fatal(err)
 	}
 	withEnr := base.clone()
-	withEnr.Enrollments["app-00000000"] = EnrollmentRecord{
+	withEnr.Enrollments["app"] = EnrollmentRecord{
 		Client:             "client-a",
 		EnrolledAtUnixNano: 1780315201000000000,
 		NonceHex:           strings.Repeat("a", 32),
 		LeafSPKI:           "sha256:" + strings.Repeat("b", 64),
 		IssuerSPKI:         "sha256:" + strings.Repeat("c", 64),
 	}
-	withEnr.Enrollments["app-00000001"] = EnrollmentRecord{
+	withEnr.Enrollments["app-2"] = EnrollmentRecord{
 		Client:             "client-a",
 		EnrolledAtUnixNano: -123456789,
 		NonceHex:           strings.Repeat("d", 32),
@@ -1256,125 +1272,6 @@ func TestCompactionCrashRecoveryAndFencing(t *testing.T) {
 		})
 	}
 }
-func parseFixtureCheckpoint(t *testing.T, path string) Checkpoint {
-	t.Helper()
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read checkpoint fixture %s: %v", path, err)
-	}
-	var cp Checkpoint
-	for line := range strings.SplitSeq(string(raw), "\n") {
-		k, v, ok := strings.Cut(line, ":")
-		if !ok {
-			continue
-		}
-		v = strings.TrimSpace(v)
-		switch strings.TrimSpace(k) {
-		case "namespace_id":
-			cp.NamespaceID = v
-		case "revision":
-			var rev uint64
-			if _, err := fmt.Sscanf(v, "%d", &rev); err != nil {
-				t.Fatalf("parse revision %q: %v", v, err)
-			}
-			cp.Revision = rev
-			cp.HasRevision = true
-		case "sha256":
-			cp.SHA256 = v
-		}
-	}
-	if cp.NamespaceID == "" || !cp.HasRevision || cp.SHA256 == "" {
-		t.Fatalf("incomplete checkpoint fixture %s: %+v", path, cp)
-	}
-	return cp
-}
-
-func TestOpensAndVerifiesBase01ab1deFixtures(t *testing.T) {
-	fixtures := []struct {
-		name           string
-		snapFile       string
-		checkpointFile string
-		wantEnr        string
-	}{
-		{
-			name:           "rev0_init",
-			snapFile:       "testdata/base-01ab1de/init-snapshot.json",
-			checkpointFile: "testdata/base-01ab1de/init-checkpoint.txt",
-		},
-		{
-			name:           "rev2_active",
-			snapFile:       "testdata/base-01ab1de/active-snapshot.json",
-			checkpointFile: "testdata/base-01ab1de/active-checkpoint.txt",
-			wantEnr:        "workspace-00000000",
-		},
-	}
-
-	for _, fx := range fixtures {
-		t.Run(fx.name, func(t *testing.T) {
-			cp := parseFixtureCheckpoint(t, fx.checkpointFile)
-			rawSnap, err := os.ReadFile(fx.snapFile)
-			if err != nil {
-				t.Fatalf("read snapshot fixture: %v", err)
-			}
-			dir := filepath.Join(t.TempDir(), "ns")
-			if err := os.Mkdir(dir, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(dir, LockFilename), nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(dir, SnapshotFilename), rawSnap, 0o600); err != nil {
-				t.Fatal(err)
-			}
-
-			// Verify and VerifyCheckpoint must accept the unmodified 01ab1de snapshot
-			// and match the exact checkpoint SHA-256 recorded by 01ab1de.
-			rep, err := VerifyCheckpoint(dir, cp)
-			if err != nil {
-				t.Fatalf("VerifyCheckpoint on base 01ab1de fixture: %v", err)
-			}
-			if rep.CompactedEnrollments != 0 {
-				t.Fatalf("CompactedEnrollments = %d, want 0", rep.CompactedEnrollments)
-			}
-
-			// Open must accept the unmodified 01ab1de snapshot cleanly.
-			s, err := Open(dir, cp.NamespaceID)
-			if err != nil {
-				t.Fatalf("Open on base 01ab1de fixture: %v", err)
-			}
-			if fx.wantEnr != "" {
-				if claims, ok := s.LookupEnrollment(fx.wantEnr); !ok || claims.Client != "client-a" {
-					t.Fatalf("LookupEnrollment(%q) = (%+v, %v)", fx.wantEnr, claims, ok)
-				}
-			}
-			if err := s.Close(); err != nil {
-				t.Fatal(err)
-			}
-
-			// OpenRecovered with the 01ab1de checkpoint must also succeed if fenced.
-			if err := os.WriteFile(filepath.Join(dir, FencedFilename), []byte("dirty\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			sRec, err := OpenRecovered(dir, cp)
-			if err != nil {
-				t.Fatalf("OpenRecovered on base 01ab1de fixture: %v", err)
-			}
-			defer sRec.Close()
-
-			// Subsequent Reserve on the upgraded store continues monotonically without reuse.
-			nextTime := time.Date(2026, 6, 2, 12, 0, 0, 0, time.UTC)
-			p := testReserveParams("client-a", "workspace")
-			p.MaxIdentityAge = 30 * 24 * time.Hour
-			res, err := sRec.Reserve(p, func() time.Time { return nextTime })
-			if err != nil {
-				t.Fatalf("Reserve after opening 01ab1de fixture: %v", err)
-			}
-			if fx.wantEnr != "" && res.Name != "workspace-00000001" {
-				t.Fatalf("post-upgrade Reserve name = %q, want workspace-00000001", res.Name)
-			}
-		})
-	}
-}
 
 func TestLiveSlugQuotaReclaimsExpiredSlugsAndProtectsGlobalCap(t *testing.T) {
 	if DefaultMaxClientLiveSlugs < 1024 {
@@ -1409,62 +1306,62 @@ func TestLiveSlugQuotaReclaimsExpiredSlugsAndProtectsGlobalCap(t *testing.T) {
 
 	// Fill client-a's 3 live slugs; 4th new slug fails with ErrClientSlugCap.
 	for i := range 3 {
-		if _, err := reserve("client-a", fmt.Sprintf("task-a-%d", i)); err != nil {
-			t.Fatalf("reserve task-a-%d: %v", i, err)
+		if _, err := reserve("client-a", fmt.Sprintf("task-a%d", i)); err != nil {
+			t.Fatalf("reserve task-a%d: %v", i, err)
 		}
 	}
 	if _, err := reserve("client-a", "task-a-overflow"); !errors.Is(err, ErrClientSlugCap) {
 		t.Fatalf("4th live slug = %v, want ErrClientSlugCap", err)
 	}
 	// Existing live slug for client-a still allocates cleanly at the live-slug cap.
-	if res, err := reserve("client-a", "task-a-0"); err != nil || res.Name != "task-a-0-00000001" {
+	if res, err := reserve("client-a", "task-a0"); err != nil || res.Name != "task-a0-2" {
 		t.Fatalf("existing live slug at live cap = (%+v, %v)", res, err)
 	}
 	// Another client's existing global slug must NOT bypass client-a's live-slug cap.
-	if _, err := reserve("client-b", "task-b-0"); err != nil {
-		t.Fatalf("reserve client-b task-b-0: %v", err)
+	if _, err := reserve("client-b", "task-b0"); err != nil {
+		t.Fatalf("reserve client-b task-b0: %v", err)
 	}
-	if _, err := reserve("client-a", "task-b-0"); !errors.Is(err, ErrClientSlugCap) {
+	if _, err := reserve("client-a", "task-b0"); !errors.Is(err, ErrClientSlugCap) {
 		t.Fatalf("client-a reusing client-b global slug at live cap = %v, want ErrClientSlugCap", err)
 	}
 
 	// Advance past maxAge: expired slugs compact out of live count, letting client-a
 	// introduce fresh per-task slugs up to its global fair share (5 of 10).
 	now = now.Add(maxAge + time.Minute)
-	if res, err := reserve("client-a", "task-a-3"); err != nil || res.Name != "task-a-3-00000000" {
+	if res, err := reserve("client-a", "task-a3"); err != nil || res.Name != "task-a3" {
 		t.Fatalf("new slug after expiry = (%+v, %v)", res, err)
 	}
-	if res, err := reserve("client-a", "task-a-4"); err != nil || res.Name != "task-a-4-00000000" {
+	if res, err := reserve("client-a", "task-a4"); err != nil || res.Name != "task-a4" {
 		t.Fatalf("5th lifetime slug = (%+v, %v)", res, err)
 	}
-	// Historical expired slug MUST keep its monotonic counter and never reissue -00000000 or -00000001.
-	if res, err := reserve("client-a", "task-a-0"); err != nil || res.Name != "task-a-0-00000002" {
-		t.Fatalf("reused historical slug after compaction = (%+v, %v), want task-a-0-00000002", res, err)
+	// Historical expired slug MUST keep its monotonic counter and never reissue bare slug or -2.
+	if res, err := reserve("client-a", "task-a0"); err != nil || res.Name != "task-a0-3" {
+		t.Fatalf("reused historical slug after compaction = (%+v, %v), want task-a0-3", res, err)
 	}
-	// Now client-a has 3 live slugs again (task-a-3, task-a-4, task-a-0).
-	// Re-enrolling under an expired historical slug (task-a-1) must NOT bypass the live-slug cap.
-	if _, err := reserve("client-a", "task-a-1"); !errors.Is(err, ErrClientSlugCap) {
+	// Now client-a has 3 live slugs again (task-a3, task-a4, task-a0).
+	// Re-enrolling under an expired historical slug (task-a1) must NOT bypass the live-slug cap.
+	if _, err := reserve("client-a", "task-a1"); !errors.Is(err, ErrClientSlugCap) {
 		t.Fatalf("client-a reusing expired historical slug at live cap = %v, want ErrClientSlugCap", err)
 	}
 	// Same-client reuse of an already-live slug still succeeds at the live-slug cap.
-	if res, err := reserve("client-a", "task-a-0"); err != nil || res.Name != "task-a-0-00000003" {
-		t.Fatalf("same-client reuse of live slug = (%+v, %v), want task-a-0-00000003", res, err)
+	if res, err := reserve("client-a", "task-a0"); err != nil || res.Name != "task-a0-4" {
+		t.Fatalf("same-client reuse of live slug = (%+v, %v), want task-a0-4", res, err)
 	}
 
 	// Even after another maxAge expiry, client-a cannot exceed its fair share (5) of maxGlobalSlugs (10).
 	now = now.Add(maxAge + time.Minute)
-	if _, err := reserve("client-a", "task-a-5"); !errors.Is(err, ErrClientLifetimeSlugCap) {
+	if _, err := reserve("client-a", "task-a5"); !errors.Is(err, ErrClientLifetimeSlugCap) {
 		t.Fatalf("6th lifetime slug beyond global fair share = %v, want ErrClientLifetimeSlugCap", err)
 	}
 
-	// client-b still gets all 5 of its global slugs (task-b-0 already introduced above).
+	// client-b still gets all 5 of its global slugs (task-b0 already introduced above).
 	for i := 1; i < 4; i++ {
-		if _, err := reserve("client-b", fmt.Sprintf("task-b-%d", i)); err != nil {
+		if _, err := reserve("client-b", fmt.Sprintf("task-b%d", i)); err != nil {
 			t.Fatalf("client-b slug %d: %v", i, err)
 		}
 	}
 	now = now.Add(maxAge + time.Minute)
-	if _, err := reserve("client-b", "task-b-4"); err != nil {
+	if _, err := reserve("client-b", "task-b4"); err != nil {
 		t.Fatalf("client-b slug 4 after expiry: %v", err)
 	}
 	if err := s.Close(); err != nil {
@@ -1472,5 +1369,142 @@ func TestLiveSlugQuotaReclaimsExpiredSlugsAndProtectsGlobalCap(t *testing.T) {
 	}
 	if _, err := Verify(dir); err != nil {
 		t.Fatalf("Verify after live-slug reclamation: %v", err)
+	}
+}
+
+func TestReserveRefusesDigitSuffixedSlugAndPreservesCounters(t *testing.T) {
+	dir, rep := initTestDir(t)
+	s, err := Open(dir, rep.NamespaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	nowNs := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC).UnixNano()
+	clock := func() time.Time {
+		nowNs += int64(time.Second)
+		return time.Unix(0, nowNs).UTC()
+	}
+
+	// Digit-suffixed slugs are refused with ErrInvalidSlug without mutating state.
+	for _, bad := range []string{"topic-0", "topic-1", "topic-2", "topic-00000000", "a-b-99"} {
+		if _, err := s.Reserve(testReserveParams("client-a", bad), clock); !errors.Is(err, agentpki.ErrInvalidSlug) {
+			t.Fatalf("Reserve(%q) = %v, want agentpki.ErrInvalidSlug", bad, err)
+		}
+	}
+	if got := s.Inspect(); got.Revision != 0 || got.SlugCount != 0 || got.EnrollmentCount != 0 {
+		t.Fatalf("rejected slugs mutated store: %+v", got)
+	}
+
+	// First enrollment gets bare slug; second gets -2; restart and compaction never reuse numbers.
+	r1, err := s.Reserve(testReserveParams("client-a", "topic"), clock)
+	if err != nil || r1.Name != "topic" {
+		t.Fatalf("1st Reserve = (%+v, %v), want topic", r1, err)
+	}
+	r2, err := s.Reserve(testReserveParams("client-a", "topic"), clock)
+	if err != nil || r2.Name != "topic-2" {
+		t.Fatalf("2nd Reserve = (%+v, %v), want topic-2", r2, err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Restart preserves counter.
+	s2, err := Open(dir, rep.NamespaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Advance past maxPossibleIdentityAge (365d) so earlier enrollments compact away.
+	nowNs += int64(366 * 24 * time.Hour)
+	p3 := testReserveParams("client-a", "topic")
+	p3.MaxIdentityAge = 30 * 24 * time.Hour
+	r3, err := s2.Reserve(p3, clock)
+	if err != nil || r3.Name != "topic-3" {
+		t.Fatalf("3rd Reserve after restart+compaction = (%+v, %v), want topic-3", r3, err)
+	}
+	if _, ok := s2.LookupEnrollment("topic"); ok {
+		t.Fatal("expected expired first enrollment to be compacted")
+	}
+	if _, ok := s2.LookupEnrollment("topic-2"); ok {
+		t.Fatal("expected expired second enrollment to be compacted")
+	}
+	if err := s2.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	ts := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC).UnixNano()
+	mkRec := func(nonceChar, spkiChar string) EnrollmentRecord {
+		return EnrollmentRecord{
+			Client:             "client-a",
+			EnrolledAtUnixNano: ts,
+			NonceHex:           strings.Repeat(nonceChar, 32),
+			LeafSPKI:           "sha256:" + strings.Repeat(spkiChar, 64),
+			IssuerSPKI:         "sha256:" + strings.Repeat("c", 64),
+		}
+	}
+
+	// High-counter foo-10000000 is valid when counter == 10,000,000 (seq 9,999,999).
+	curDir, curRep := initTestDir(t)
+	curSnap := &Snapshot{
+		Version:              SnapshotVersion,
+		NamespaceID:          curRep.NamespaceID,
+		Revision:             10_000_000,
+		CompactedEnrollments: 9_999_999,
+		Slugs:                map[string]uint32{"foo": 10_000_000},
+		Clients: map[string]ClientRecord{
+			"client-a": {IntroducedSlugs: 1, HasWatermark: true, WatermarkUnixNano: ts},
+		},
+		Enrollments: map[string]EnrollmentRecord{"foo-10000000": mkRec("a", "1")},
+	}
+	curRaw, _, err := encodeSnapshot(curSnap, DefaultMaxSnapshotBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(curDir, SnapshotFilename), curRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Verify(curDir); err != nil {
+		t.Fatalf("Verify foo-10000000 at counter 10,000,000: %v", err)
+	}
+
+	// Invalid slugs, invalid names (including leading-zero suffixes), and out-of-bounds
+	// counters are rejected on load.
+	for _, tc := range []struct {
+		name    string
+		slug    string
+		counter uint32
+		enrName string
+	}{
+		{"digit-suffixed slug", "task-a-0", 1, "task-a-0"},
+		{"leading-zero suffix", "workspace", 1, "workspace-00000000"},
+		{"seq equals counter", "foo", 9_999_999, "foo-10000000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			badDir, badRep := initTestDir(t)
+			badSnap := &Snapshot{
+				Version:              SnapshotVersion,
+				NamespaceID:          badRep.NamespaceID,
+				Revision:             uint64(tc.counter),
+				CompactedEnrollments: uint64(tc.counter) - 1,
+				Slugs:                map[string]uint32{tc.slug: tc.counter},
+				Clients: map[string]ClientRecord{
+					"client-a": {IntroducedSlugs: 1, HasWatermark: true, WatermarkUnixNano: ts},
+				},
+				Enrollments: map[string]EnrollmentRecord{tc.enrName: mkRec("a", "1")},
+			}
+			badRaw, _, err := encodeSnapshot(badSnap, DefaultMaxSnapshotBytes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(badDir, SnapshotFilename), badRaw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Verify(badDir); err == nil {
+				t.Fatalf("Verify(%s) succeeded, want rejection", tc.name)
+			}
+			if st, err := Open(badDir, badRep.NamespaceID); err == nil {
+				_ = st.Close()
+				t.Fatalf("Open(%s) succeeded, want rejection", tc.name)
+			}
+		})
 	}
 }

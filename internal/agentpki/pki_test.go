@@ -12,9 +12,11 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +37,12 @@ func TestSlugAndNameGrammar(t *testing.T) {
 		{strings.Repeat("a", 35) + "-" + strings.Repeat("b", 10), strings.Repeat("a", 35)},
 		{strings.Repeat("x", 50), strings.Repeat("x", 40)},
 		{"one-two-three-four-five-six-seven-eight-nine-ten", "one-two-three-four-five-six-seven-eight"},
+		{"my-project-2", "my-project"},
+		{"foo-1-2", "foo"},
+		{"2026-12-04", "2026"},
+		{"repo_123", "repo"},
+		{"001", "001"},
+		{strings.Repeat("a", 30) + "-123-" + strings.Repeat("b", 20), strings.Repeat("a", 30)},
 	}
 	for _, tc := range normCases {
 		got := NormalizeSlug(tc.in)
@@ -46,43 +54,82 @@ func TestSlugAndNameGrammar(t *testing.T) {
 		}
 	}
 
-	for _, s := range []string{"a", "0", "a-b", "foo-bar-123", strings.Repeat("a", 40)} {
+	for _, s := range []string{"a", "0", "a-b", "foo2", "a-1b", "a-2-b", strings.Repeat("a", 40)} {
 		if err := ValidateSlug(s); err != nil {
 			t.Errorf("ValidateSlug(%q) unexpected error: %v", s, err)
 		}
 	}
-	for _, s := range []string{"", "-a", "a-", "a--b", "A", "a_b", "a.b", "a/b", "a b", strings.Repeat("a", 41)} {
-		if err := ValidateSlug(s); err == nil {
-			t.Errorf("ValidateSlug(%q) succeeded, want error", s)
+	for _, s := range []string{"", "-a", "a-", "a--b", "A", "a_b", "a.b", "a/b", "a b", strings.Repeat("a", 41), "foo-0", "foo-1", "foo-2", "foo-bar-123", "foo-00000000", "a-1-2"} {
+		err := ValidateSlug(s)
+		if !errors.Is(err, ErrInvalidSlug) {
+			t.Errorf("ValidateSlug(%q) = %v, want ErrInvalidSlug", s, err)
 		}
 	}
 
-	name, err := FormatName("my-agent", 42)
-	if err != nil || name != "my-agent-00000042" {
-		t.Fatalf("FormatName = (%q, %v), want (my-agent-00000042, nil)", name, err)
+	for _, tc := range []struct {
+		slug string
+		seq  uint32
+		want string
+	}{
+		{"my-agent", 0, "my-agent"},
+		{"my-agent", 1, "my-agent-2"},
+		{"my-agent", 2, "my-agent-3"},
+		{"my-agent", 42, "my-agent-43"},
+		{"my-agent", 9_999_998, "my-agent-9999999"},
+		{"my-agent", 9_999_999, "my-agent-10000000"},
+		{"my-agent", MaxNameSeq, "my-agent-100000000"},
+	} {
+		name, err := FormatName(tc.slug, tc.seq)
+		if err != nil || name != tc.want {
+			t.Fatalf("FormatName(%q, %d) = (%q, %v), want (%q, nil)", tc.slug, tc.seq, name, err, tc.want)
+		}
+		vSlug, vSeq, vErr := ValidateName(name)
+		if vErr != nil || vSlug != tc.slug || vSeq != tc.seq {
+			t.Fatalf("ValidateName(%q) = (%q, %d, %v), want (%q, %d, nil)", name, vSlug, vSeq, vErr, tc.slug, tc.seq)
+		}
 	}
-	slug, seq, err := ValidateName(name)
-	if err != nil || slug != "my-agent" || seq != 42 {
-		t.Fatalf("ValidateName(%q) = (%q, %d, %v)", name, slug, seq, err)
+	if _, err := FormatName("my-agent-2", 0); !errors.Is(err, ErrInvalidSlug) {
+		t.Fatalf("FormatName digit-suffixed slug = %v, want ErrInvalidSlug", err)
+	}
+	if _, err := FormatName("my-agent", MaxNameSeq+1); !errors.Is(err, ErrInvalidName) {
+		t.Fatalf("FormatName overflow = %v, want ErrInvalidName", err)
 	}
 
 	invalidNames := []string{
 		"",
-		"agent",
-		"agent-1234567",
-		"agent-123456789",
-		"agent-1234567a",
+		"agent-0",
+		"agent-1",
+		"agent-02",
+		"workspace-00000000",
+		"my-agent-00000042",
+		"foo-09999999",
+		"agent-0000000",
+		"agent-000000000",
+		"agent-100000001",
+		"task-a-0",
+		"task-a-0-2",
+		"task-a-0-00000000",
+		"task-a-0-10000000",
+		"task-a-0-100000000",
+		"Agent",
 		"Agent-00000000",
 		"-00000000",
+		"a--b",
 		"a--b-00000000",
+		strings.Repeat("a", 41),
+		strings.Repeat("a", 41) + "-2",
 		strings.Repeat("a", 41) + "-00000000",
+		strings.Repeat("a", 39) + "-0-10000000",
 		"agent_00000000",
 		"agent-\u0660\u0660\u0660\u0660\u0660\u0660\u0660\u0660",
 	}
 	for _, bad := range invalidNames {
-		if _, _, err := ValidateName(bad); err == nil {
-			t.Errorf("ValidateName(%q) succeeded, want error", bad)
+		if _, _, err := ValidateName(bad); !errors.Is(err, ErrInvalidName) {
+			t.Errorf("ValidateName(%q) = %v, want ErrInvalidName", bad, err)
 		}
+	}
+	if !strings.Contains(SlugFormatHint, strconv.Itoa(MaxSlugLen)) {
+		t.Errorf("SlugFormatHint %q does not state MaxSlugLen (%d)", SlugFormatHint, MaxSlugLen)
 	}
 }
 
@@ -296,7 +343,7 @@ func TestLeafIssuanceAndX509Probes(t *testing.T) {
 	}
 
 	leafPEM, leafCert, err := IssueLeaf(ca, LeafParams{
-		Name:      "workspace-00000000",
+		Name:      "workspace",
 		PublicKey: leafPriv.PublicKey(),
 		NotBefore: nb,
 		NotAfter:  na,
@@ -306,7 +353,7 @@ func TestLeafIssuanceAndX509Probes(t *testing.T) {
 	}
 
 	claims := IdentityClaims{
-		Name:               "workspace-00000000",
+		Name:               "workspace",
 		Client:             "client-a",
 		EnrolledAtUnixNano: now.UnixNano(),
 		Nonce:              nonce,
@@ -317,8 +364,35 @@ func TestLeafIssuanceAndX509Probes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VerifyLeafIdentity: %v", err)
 	}
-	if principal.BranchPrefix().String() != "agent/workspace-00000000/" {
+	if principal.BranchPrefix().String() != "agent/workspace/" {
 		t.Fatalf("branch prefix = %q", principal.BranchPrefix().String())
+	}
+
+	// VerifyLeafIdentity derives agent/<name>/ for bare and suffixed names.
+	for _, cn := range []string{"workspace", "workspace-2"} {
+		_, cLeaf, err := IssueLeaf(ca, LeafParams{
+			Name:      cn,
+			PublicKey: leafPriv.PublicKey(),
+			NotBefore: nb,
+			NotAfter:  na,
+		})
+		if err != nil {
+			t.Fatalf("IssueLeaf(%q): %v", cn, err)
+		}
+		p, err := VerifyLeafIdentity(cLeaf, ca.Cert, IdentityClaims{
+			Name:               cn,
+			Client:             "client-a",
+			EnrolledAtUnixNano: now.UnixNano(),
+			Nonce:              nonce,
+			LeafSPKIDigest:     SPKIDigest(cLeaf.RawSubjectPublicKeyInfo),
+			IssuerSPKIDigest:   ca.SPKIDigest,
+		}, now)
+		if err != nil {
+			t.Fatalf("VerifyLeafIdentity(%q): %v", cn, err)
+		}
+		if got, want := p.BranchPrefix().String(), "agent/"+cn+"/"; got != want {
+			t.Fatalf("BranchPrefix(%q) = %q, want %q", cn, got, want)
+		}
 	}
 
 	// VerifyEnrolledLeaf succeeds with matching claims; mismatched leaf SPKI fails.
@@ -334,7 +408,7 @@ func TestLeafIssuanceAndX509Probes(t *testing.T) {
 	// Renewed leaf with a distinct random serial for the same key and CN authenticates
 	// to the exact same Principal ID without updating stored claims.
 	_, renewedLeaf, err := IssueLeaf(ca, LeafParams{
-		Name:      "workspace-00000000",
+		Name:      "workspace",
 		PublicKey: leafPriv.PublicKey(),
 		NotBefore: nb.Add(time.Hour),
 		NotAfter:  na.Add(time.Hour),
@@ -350,7 +424,7 @@ func TestLeafIssuanceAndX509Probes(t *testing.T) {
 	// Re-enrolling same key with new nonce produces distinct Principal ID.
 	nonce2, _ := RandomNonce()
 	_, leaf2, err := IssueLeaf(ca, LeafParams{
-		Name:      "workspace-00000001",
+		Name:      "workspace-2",
 		PublicKey: leafPriv.PublicKey(),
 		NotBefore: nb,
 		NotAfter:  na,
@@ -359,7 +433,7 @@ func TestLeafIssuanceAndX509Probes(t *testing.T) {
 		t.Fatal(err)
 	}
 	p2, err := VerifyLeafIdentity(leaf2, ca.Cert, IdentityClaims{
-		Name:               "workspace-00000001",
+		Name:               "workspace-2",
 		Client:             "client-a",
 		EnrolledAtUnixNano: now.UnixNano() + 1,
 		Nonce:              nonce2,
@@ -396,7 +470,7 @@ func TestLeafIssuanceAndX509Probes(t *testing.T) {
 		t.Helper()
 		tmpl := &x509.Certificate{
 			SerialNumber:          big.NewInt(999),
-			Subject:               pkix.Name{CommonName: "workspace-00000000"},
+			Subject:               pkix.Name{CommonName: "workspace"},
 			NotBefore:             nb,
 			NotAfter:              na,
 			KeyUsage:              x509.KeyUsageDigitalSignature,
@@ -522,7 +596,7 @@ func TestLeafIssuanceAndX509Probes(t *testing.T) {
 			MinVersion:       tls.VersionTLS13,
 			MaxVersion:       tls.VersionTLS13,
 			CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
-			ServerName:       "workspace-00000000",
+			ServerName:       "workspace",
 			RootCAs:          ca.CertPool(),
 			Time:             func() time.Time { return now },
 		})
@@ -547,7 +621,8 @@ func TestLeafIssuanceAndX509Probes(t *testing.T) {
 			{"extra_key_usage", func(c *x509.Certificate) { c.KeyUsage = x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment }},
 			{"is_ca", func(c *x509.Certificate) { c.IsCA = true }},
 			{"extra_subject_org", func(c *x509.Certificate) { c.Subject.Organization = []string{"Acme"} }},
-			{"bad_cn_grammar", func(c *x509.Certificate) { c.Subject.CommonName = "not-a-valid-name" }},
+			{"bad_cn_grammar", func(c *x509.Certificate) { c.Subject.CommonName = "Bad_Name" }},
+			{"bad_cn_seq_1", func(c *x509.Certificate) { c.Subject.CommonName = "workspace-1" }},
 		} {
 			forged := forgeLeaf(t, bc.mutate)
 			if err := ValidateLeafProfile(forged); err == nil {
@@ -562,7 +637,7 @@ func TestLeafIssuanceAndX509Probes(t *testing.T) {
 		}{IsCA: false})
 		ecTmpl := &x509.Certificate{
 			SerialNumber:          big.NewInt(777),
-			Subject:               pkix.Name{CommonName: "workspace-00000000"},
+			Subject:               pkix.Name{CommonName: "workspace"},
 			NotBefore:             nb,
 			NotAfter:              na,
 			KeyUsage:              x509.KeyUsageDigitalSignature,

@@ -621,7 +621,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 
 		// Push under another identity's prefix or under the raw generation/session ID.
 		for _, badBranch := range []string{
-			"agent/other-00000000/x",
+			"agent/other/x",
 			"agent/" + sessionID + "/x",
 		} {
 			if out, err := runGit(cloneDir, gitSSHEnv, "push", "origin", "HEAD:refs/heads/"+badBranch); err == nil {

@@ -286,7 +286,7 @@ func TestIntegration(t *testing.T) {
 
 	f.expect(t, bootstrap, "/gw/v1/requests", token, struct{}{}, http.StatusUnauthorized, nil)
 	initial, cert := f.enroll(t, bootstrap, token)
-	if initial.Name != "workspace-00000000" || initial.IssuerSPKI != checked.IssuerSPKI || initial.Client != checked.Client {
+	if initial.Name != "workspace" || initial.IssuerSPKI != checked.IssuerSPKI || initial.Client != checked.Client {
 		t.Fatal("bootstrap check allocated a name or differed from enrollment")
 	}
 	authenticated := f.agent(t, cert)
@@ -420,7 +420,7 @@ func TestIntegration(t *testing.T) {
 		t.Fatal("fresh TLS connection accepted a retired issuer")
 	}
 	replacement, _ := f.enroll(t, bootstrap, finalBearer)
-	if replacement.Name != "workspace-00000001" || replacement.PrincipalID == initial.PrincipalID {
+	if replacement.Name != "workspace-2" || replacement.PrincipalID == initial.PrincipalID {
 		t.Fatal("issuer retirement reused enrollment authority")
 	}
 	for _, secret := range []string{token, replacementBearer, finalBearer, lifecyclePassphrase, "BEGIN PRIVATE KEY", awsCreds.AccessKeyID, awsCreds.SecretAccessKey, awsCreds.Token, "test-only-raw-secret"} {
@@ -441,7 +441,7 @@ func TestIntegration(t *testing.T) {
 	unlock.Fields.Set("passphrase", lifecyclePassphrase)
 	submitForm(t, ui, f.uiOrigin, unlock, http.StatusOK)
 	afterRecovery, _ := f.enroll(t, f.agent(t, nil), finalBearer)
-	if afterRecovery.Name != "workspace-00000002" {
+	if afterRecovery.Name != "workspace-3" {
 		t.Fatal("restart after namespace recovery did not preserve the allocation sequence")
 	}
 	restarted.stop()

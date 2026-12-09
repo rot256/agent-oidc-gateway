@@ -860,7 +860,10 @@ func TestApproverRoleRestrictionsAndDisallowedRows(t *testing.T) {
 	}
 
 	// 2. Mixed request: reviewer-2 can approve github:read, NOT ssh:box1:agent.
-	mixedReqIdentity := newUIIdentity(t, svc)
+	mixedReqIdentity, mixedAgentName := newUIIdentityWithSlug(t, svc, "mixed-private-agent")
+	if mixedAgentName != "mixed-private-agent" {
+		t.Fatalf("mixedAgentName = %q, want mixed-private-agent", mixedAgentName)
+	}
 	mixedReq, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{Identity: mixedReqIdentity,
 		Pairs: []credservice.PairInput{
 			{Permission: "github:read", Target: "acme/infra"},
@@ -880,7 +883,7 @@ func TestApproverRoleRestrictionsAndDisallowedRows(t *testing.T) {
 	if respAp.StatusCode != http.StatusForbidden || !strings.Contains(apHTML, "Your account cannot review this request.") {
 		t.Fatalf("mixed-policy review = %d, want generic 403", respAp.StatusCode)
 	}
-	for _, private := range []string{"owner-1", "acme/infra", "box1", "test-agent", "ui-00000000", "Active grants", "/continue", "/decline"} {
+	for _, private := range []string{"owner-1", "acme/infra", "box1", "test-agent", mixedAgentName, "Active grants", "/continue", "/decline"} {
 		if strings.Contains(apHTML, private) {
 			t.Errorf("mixed-policy denial disclosed %q", private)
 		}
@@ -2353,13 +2356,19 @@ func TestGrantSelfRevokeFollowsOIDCSubject(t *testing.T) {
 	checkRevoke(owner, true, http.StatusSeeOther)
 }
 
-func newUIIdentity(t *testing.T, svc *credservice.Manager) credservice.Identity {
+func newUIIdentityWithSlug(t *testing.T, svc *credservice.Manager, slug string) (credservice.Identity, string) {
 	t.Helper()
-	req, _ := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token, "ui")
+	req, resp := enrolled.Request(t, svc.AgentHandler(), enrolled.Origin, enrolled.Token, slug)
 	identity, err := svc.Admit(req)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return identity, resp.Name
+}
+
+func newUIIdentity(t *testing.T, svc *credservice.Manager) credservice.Identity {
+	t.Helper()
+	identity, _ := newUIIdentityWithSlug(t, svc, "ui")
 	return identity
 }
 

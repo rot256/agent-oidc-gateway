@@ -188,7 +188,7 @@ func TestReceivePackHidesRefsWithoutRepoRead(t *testing.T) {
 	otherAgentOID := e.commit(mainOID, "another agent branch commit")
 	concGitMust(t, e.local, "push", "--quiet", e.upRepo,
 		secretOID+":refs/heads/secret-feature",
-		otherAgentOID+":refs/heads/agent/other-00000000/private",
+		otherAgentOID+":refs/heads/agent/other/private",
 	)
 	concGitMust(t, e.upRepo, "update-ref", "refs/tags/v1.0.0", mainOID)
 
@@ -230,7 +230,7 @@ func TestReceivePackHidesRefsWithoutRepoRead(t *testing.T) {
 	}
 	for _, hidden := range []string{
 		"refs/heads/secret-feature",
-		"refs/heads/agent/other-00000000/private",
+		"refs/heads/agent/other/private",
 		"refs/tags/v1.0.0",
 		secretOID,
 		otherAgentOID,

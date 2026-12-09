@@ -74,7 +74,7 @@ type concAuth struct {
 }
 
 func concIdentityName(id string) string {
-	return strings.ToLower(strings.ReplaceAll(id, "_", "-")) + "-00000000"
+	return strings.NewReplacer("_", "", "-", "").Replace(strings.ToLower(id))
 }
 
 func concRef(id, suffix string) string {

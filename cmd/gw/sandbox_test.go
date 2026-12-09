@@ -189,7 +189,7 @@ func TestBubblewrapSandboxHiddenParentAndPlaceholderDotGit(t *testing.T) {
 	if code != exitOK {
 		t.Fatalf("bwrap gw init exit=%d, want 0\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
 	}
-	if !strings.Contains(out, "name: bwrap-test-00000000") {
+	if !strings.Contains(out, "name: bwrap-test\n") {
 		t.Fatalf("bwrap gw init unexpected stdout:\n%s", out)
 	}
 	if _, err := os.Stat(filepath.Join(hostWork, ".gw", "format")); err != nil {
@@ -224,7 +224,7 @@ func TestBubblewrapSandboxHiddenParentAndPlaceholderDotGit(t *testing.T) {
 	if code != exitOK {
 		t.Fatalf("bwrap plain gw init exit=%d, want 0\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
 	}
-	if !strings.Contains(out, "name: bwrap-plain-00000000") {
+	if !strings.Contains(out, "name: bwrap-plain\n") {
 		t.Fatalf("bwrap plain gw init unexpected stdout:\n%s", out)
 	}
 
@@ -249,8 +249,8 @@ func TestBubblewrapSandboxHiddenParentAndPlaceholderDotGit(t *testing.T) {
 	if code != exitOK {
 		t.Fatalf("bwrap GW_DIR gw init exit=%d, want 0\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
 	}
-	if !strings.Contains(out, "name: work-00000000") {
-		t.Fatalf("bwrap GW_DIR gw init expected default slug from cwd (work-00000000), got:\n%s", out)
+	if !strings.Contains(out, "name: work\n") {
+		t.Fatalf("bwrap GW_DIR gw init expected default slug from cwd (work), got:\n%s", out)
 	}
 	hostGWDir := filepath.Join(hostStateParent, "agent-gw")
 	info, err := os.Lstat(hostGWDir)
@@ -271,8 +271,8 @@ func TestBubblewrapSandboxHiddenParentAndPlaceholderDotGit(t *testing.T) {
 	if code != exitOK {
 		t.Fatalf("bwrap GW_DIR gw status exit=%d, want 0\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
 	}
-	if !strings.Contains(out, "work-00000000") {
-		t.Fatalf("bwrap GW_DIR gw status expected work-00000000, got:\n%s", out)
+	if !strings.Contains(out, "name: work\n") {
+		t.Fatalf("bwrap GW_DIR gw status expected work, got:\n%s", out)
 	}
 	code, out, errOut = runInSandbox(sandboxPlainWork, []string{
 		gwclient.EnvDir + "=" + sandboxGWDir,

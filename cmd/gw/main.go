@@ -406,7 +406,7 @@ func printInitUsage(w io.Writer) {
 	fmt.Fprintln(w, "and either GW_CLIENT_TOKEN or GW_CLIENT_TOKEN_FILE.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Options:")
-	fmt.Fprintln(w, "  --name <slug>   Workspace name prefix (e.g. my-app; default: workspace directory name)")
+	fmt.Fprintln(w, "  --name <slug>   Agent name (e.g. my-app; cannot end in -<digits>; default: workspace directory name)")
 }
 
 func runInit(
@@ -443,7 +443,7 @@ func runInit(
 	})
 	if nameProvided {
 		if err := agentpki.ValidateSlug(*name); err != nil {
-			fmt.Fprintln(stderr, "gw init: invalid --name (use lowercase letters, digits, and hyphens, 1-40 chars)")
+			fmt.Fprintf(stderr, "gw init: invalid --name (%s)\n", agentpki.SlugFormatHint)
 			return exitUsage
 		}
 	}

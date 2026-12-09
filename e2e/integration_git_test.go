@@ -290,7 +290,7 @@ func verifyIntegrationGit(t *testing.T, up *integrationUpstreamGit, gitEnv []str
 	}
 	for _, disallowed := range []string{
 		"refs/heads/main",
-		"refs/heads/agent/other-00000000/feature",
+		"refs/heads/agent/other/feature",
 		"refs/heads/agent/" + certKeyID + "/feature",
 	} {
 		if out, err := runIntegrationGit(cloneDir, gitEnv, "push", "origin", "HEAD:"+disallowed); err == nil {

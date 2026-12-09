@@ -385,8 +385,8 @@ func TestE2EEnrollRenewWarningsAndTransportSwitch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Init: %v", err)
 	}
-	if !strings.HasPrefix(initRes.Name, "my-slug-") {
-		t.Fatalf("unexpected enrolled name: %q", initRes.Name)
+	if initRes.Name != "my-slug" {
+		t.Fatalf("unexpected enrolled name: %q, want my-slug", initRes.Name)
 	}
 	if initRes.Client != "ci-agent" || initRes.Origin != gw.origin {
 		t.Fatalf("unexpected init result: %+v", initRes)
@@ -1381,8 +1381,57 @@ func TestE2EDefaultSlugUsesWorkspaceBasenameFromNestedSubdir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Init from nested subdir: %v", err)
 	}
-	if !strings.HasPrefix(res.Name, "my-workspace-") {
-		t.Fatalf("default slug from nested dir = %q, want prefix my-workspace-", res.Name)
+	if res.Name != "my-workspace" {
+		t.Fatalf("default slug from nested dir = %q, want my-workspace", res.Name)
+	}
+}
+
+func TestE2EInitDigitSuffixedSlugRefusedAndSecondGetsSuffix2(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	gw := startTestGateway(t, baseNow)
+
+	ws1 := t.TempDir()
+	// Digit-suffixed slug is refused with ErrInvalidSlug before touching disk.
+	if _, err := Init(context.Background(), InitOptions{
+		Cwd:    ws1,
+		Slug:   "topic-2",
+		Getenv: gw.env(filepath.Join(ws1, ".gw")),
+		Now:    gw.Now,
+	}); !errors.Is(err, agentpki.ErrInvalidSlug) {
+		t.Fatalf("Init(topic-2) = %v, want agentpki.ErrInvalidSlug", err)
+	}
+	// RemoteAPIError with invalid_slug unwraps to ErrInvalidSlug.
+	remoteErr := &RemoteAPIError{Status: http.StatusBadRequest, Code: "invalid_slug"}
+	if !errors.Is(remoteErr, agentpki.ErrInvalidSlug) {
+		t.Fatalf("RemoteAPIError(invalid_slug) did not match agentpki.ErrInvalidSlug")
+	}
+
+	first, err := Init(context.Background(), InitOptions{
+		Cwd:    ws1,
+		Slug:   "topic",
+		Getenv: gw.env(filepath.Join(ws1, ".gw")),
+		Now:    gw.Now,
+	})
+	if err != nil {
+		t.Fatalf("first Init: %v", err)
+	}
+	if first.Name != "topic" {
+		t.Fatalf("first.Name = %q, want topic", first.Name)
+	}
+
+	gw.Advance(time.Second)
+	ws2 := t.TempDir()
+	second, err := Init(context.Background(), InitOptions{
+		Cwd:    ws2,
+		Slug:   "topic",
+		Getenv: gw.env(filepath.Join(ws2, ".gw")),
+		Now:    gw.Now,
+	})
+	if err != nil {
+		t.Fatalf("second Init: %v", err)
+	}
+	if second.Name != "topic-2" || second.PrincipalID == first.PrincipalID {
+		t.Fatalf("second = (%q, %s), want (topic-2, distinct principal)", second.Name, second.PrincipalID)
 	}
 }
 

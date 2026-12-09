@@ -174,14 +174,21 @@ func (e *RemoteAPIError) hasRemediationHint() bool {
 	return ok && hasHint
 }
 
-// Unwrap exposes ErrGatewayLocked for HTTP 503 "locked" responses and
-// ErrGatewayShuttingDown for HTTP 503 "shutting_down" responses.
+// Unwrap exposes ErrGatewayLocked for HTTP 503 "locked" responses,
+// ErrGatewayShuttingDown for HTTP 503 "shutting_down" responses, and
+// agentpki.ErrInvalidSlug for HTTP 400 "invalid_slug" responses.
 func (e *RemoteAPIError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
 	if e.isLocked() {
 		return ErrGatewayLocked
 	}
 	if e.isShuttingDown() {
 		return ErrGatewayShuttingDown
+	}
+	if e.Status == http.StatusBadRequest && e.Code == "invalid_slug" {
+		return agentpki.ErrInvalidSlug
 	}
 	return nil
 }
@@ -217,7 +224,7 @@ func safeRemoteErrorInfo(status int, code string) (desc string, hasHint bool, ok
 	case status == http.StatusBadRequest && code == "origin_mismatch":
 		return "request origin does not match gateway origin", false, true
 	case status == http.StatusBadRequest && code == "invalid_slug":
-		return "invalid workspace slug", false, true
+		return "invalid workspace slug (" + agentpki.SlugFormatHint + ")", false, true
 	case status == http.StatusBadRequest && code == "invalid_csr":
 		return "invalid enrollment CSR", false, true
 	case status == http.StatusBadRequest && code == "invalid_json":
@@ -627,7 +634,7 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 	var explicitSlug string
 	if opts.Slug != "" {
 		if err := agentpki.ValidateSlug(opts.Slug); err != nil {
-			return InitResult{}, fmt.Errorf("invalid slug: use lowercase letters, digits, and hyphens (1-40 chars)")
+			return InitResult{}, fmt.Errorf("invalid slug (%s): %w", agentpki.SlugFormatHint, err)
 		}
 		explicitSlug = opts.Slug
 	}

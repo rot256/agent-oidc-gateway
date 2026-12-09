@@ -442,7 +442,7 @@ func TestAgentMTLSListenerUnconditionalProfileAndSystemRootsIsolation(t *testing
 	badProfilePriv, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 	badTmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(555),
-		Subject:               pkix.Name{CommonName: "agent-00000009", Organization: []string{"ForbiddenOrg"}},
+		Subject:               pkix.Name{CommonName: "agent-10", Organization: []string{"ForbiddenOrg"}},
 		NotBefore:             now.Add(-time.Minute),
 		NotAfter:              now.Add(24 * time.Hour),
 		KeyUsage:              x509.KeyUsageDigitalSignature,
@@ -457,8 +457,8 @@ func TestAgentMTLSListenerUnconditionalProfileAndSystemRootsIsolation(t *testing
 	badLeaf, _ := x509.ParseCertificate(badDER)
 	badProfileCert := tls.Certificate{Certificate: [][]byte{badDER}, PrivateKey: badProfilePriv, Leaf: badLeaf}
 
-	leafCA1 := issueClientCert(ca1, "agent-00000000")
-	leafCA2 := issueClientCert(ca2, "agent-00000001")
+	leafCA1 := issueClientCert(ca1, "agent")
+	leafCA2 := issueClientCert(ca2, "agent-2")
 
 	srvKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	srvPair, srvPEM := testSignedServerCert(t, nil, nil, srvKey, nil)
@@ -554,7 +554,7 @@ func TestAgentMTLSListenerUnconditionalProfileAndSystemRootsIsolation(t *testing
 
 			// Unlocked with CA1: valid leaf passes, chain-valid BAD-PROFILE leaf rejected unconditionally on the wire!
 			curPool.Store(ca1.CertPool())
-			if body, err := call(&leafCA1); err != nil || body != "mtls:agent-00000000" {
+			if body, err := call(&leafCA1); err != nil || body != "mtls:agent" {
 				t.Fatalf("unlocked ca1 leaf = (%q, %v)", body, err)
 			}
 			if _, err := call(&badProfileCert); err == nil {
@@ -569,7 +569,7 @@ func TestAgentMTLSListenerUnconditionalProfileAndSystemRootsIsolation(t *testing
 			if _, err := call(&leafCA1); err == nil {
 				t.Fatal("listener after CA rotation still accepted old CA1 leaf")
 			}
-			if body, err := call(&leafCA2); err != nil || body != "mtls:agent-00000001" {
+			if body, err := call(&leafCA2); err != nil || body != "mtls:agent-2" {
 				t.Fatalf("reloaded ca2 leaf = (%q, %v)", body, err)
 			}
 		})
@@ -865,7 +865,7 @@ func TestConnectProxyDialerDirectBypassHTTPHTTPSRedactionAndDeadlines(t *testing
 	}
 	leafPriv, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 	_, leafCert, err := agentpki.IssueLeaf(clientCA, agentpki.LeafParams{
-		Name:      "proxy-test-00000000",
+		Name:      "proxy-test",
 		PublicKey: leafPriv.PublicKey(),
 		NotBefore: now.Add(-time.Minute),
 		NotAfter:  now.Add(24 * time.Hour),
@@ -915,7 +915,7 @@ func TestConnectProxyDialerDirectBypassHTTPHTTPSRedactionAndDeadlines(t *testing
 	}
 	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if string(body) != "ok:proxy-test-00000000" || httpProxyHits.Load() == 0 {
+	if string(body) != "ok:proxy-test" || httpProxyHits.Load() == 0 {
 		t.Fatalf("HTTP CONNECT got body=%q hits=%d", string(body), httpProxyHits.Load())
 	}
 
@@ -968,7 +968,7 @@ func TestConnectProxyDialerDirectBypassHTTPHTTPSRedactionAndDeadlines(t *testing
 	}
 	body, _ = io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if string(body) != "ok:proxy-test-00000000" || httpsProxyHits.Load() == 0 {
+	if string(body) != "ok:proxy-test" || httpsProxyHits.Load() == 0 {
 		t.Fatalf("HTTPS CONNECT body=%q hits=%d", string(body), httpsProxyHits.Load())
 	}
 	if outerSawClientCert.Load() {

@@ -5,7 +5,8 @@
 //
 // Enrollment claims (client, enrolled_at, nonce, leaf SPKI, issuer SPKI) are
 // stored durably in namestore keyed by CN rather than in a custom X.509
-// extension, avoiding private OIDs. Because the allocated CN (<slug>-<8 digits>)
+// extension, avoiding private OIDs. Because the allocated CN (<slug> or
+// <slug>-<n>)
 // is syntactically a single DNS label, server-certificate misuse is prevented
 // by requiring no SAN extension, clientAuth-only EKU, and critical CA name
 // constraints excluding all DNS, email, and IP names.

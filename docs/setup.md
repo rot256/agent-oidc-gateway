@@ -128,10 +128,12 @@ gw caps     # identity, permission catalog, live grants
 gw status   # grants and requests
 ```
 
-- `--name` (optional) sets the workspace name prefix (1–40 lowercase letters,
+- `--name` (optional) sets the agent name slug (1–40 lowercase ASCII letters,
   digits, and single internal hyphens; leading, trailing, or consecutive
-  hyphens are rejected); the gateway appends an eight-digit suffix. Default:
-  the current directory's name with `GW_DIR`, or the directory holding `.gw`.
+  hyphens and trailing `-<digits>` are rejected). The first enrollment of a
+  slug gets the bare slug; later enrollments get `<slug>-2`, `<slug>-3`, and so
+  on, never reused. Default: the current directory's name with `GW_DIR`, or the
+  directory holding `.gw` (with trailing `-<digits>` segments stripped).
 - `gw init` generates an ML-DSA-65 key locally, enrolls, and stores the key,
   recorded origin, and a short-lived client certificate in the state directory.
   Later commands use mutual TLS and renew the certificate on demand until

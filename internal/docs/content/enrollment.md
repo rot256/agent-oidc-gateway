@@ -11,10 +11,13 @@ export GW_SERVER_CERT=/etc/gateway/gateway.crt
 GW_CLIENT_TOKEN_FILE=/run/secrets/gw_token gw init
 ```
 
-Pass `--name <slug>` to choose the workspace name prefix (1–40 lowercase ASCII
-letters, digits, and hyphens); the gateway appends an eight-digit suffix. By
-default, the prefix comes from the current working directory's name when
-`GW_DIR` is set, or the directory holding `.gw` otherwise. Keep the bootstrap
+Pass `--name <slug>` to choose the agent name (lowercase ASCII letters and
+digits in nonempty segments separated by single hyphens, max 40 chars; cannot
+end in `-<digits>`). The first enrollment of a slug gets the bare slug; later
+enrollments of the same slug get `<slug>-2`, `<slug>-3`, and so on, never
+reused even after earlier enrollments expire. By default, the slug comes from the current working directory's name when `GW_DIR`
+is set, or the directory holding `.gw` otherwise (with trailing `-<digits>`
+segments stripped). Keep the bootstrap
 token and workspace private key out of command arguments, logs, and version
 control. `gw` strips bootstrap token variables from every child process it
 launches.

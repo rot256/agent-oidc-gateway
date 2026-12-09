@@ -200,7 +200,7 @@ func TestGitHubHelpersSkipSelfSymlink(t *testing.T) {
 			t.Fatalf("git %v: %v (%s)", args, err, out)
 		}
 	}
-	runGit("init", "-b", "agent/demo-00000000/fix")
+	runGit("init", "-b", "agent/demo/fix")
 	runGit("remote", "add", "origin", "https://github.com/Acme/widgets.git")
 
 	// PATH containing only a symlink to gw itself -> fails with "git not found in PATH".
@@ -229,8 +229,8 @@ func TestGitHubHelpersSkipSelfSymlink(t *testing.T) {
 		t.Fatalf("ResolveGitHubRepo(self then real) = (%q, %v), want (%q, nil)", gotRepo, err, "Acme/widgets")
 	}
 	gotBranch, err := CurrentGitBranch(t.Context(), repoDir, mixedEnv)
-	if err != nil || gotBranch != "agent/demo-00000000/fix" {
-		t.Fatalf("CurrentGitBranch(self then real) = (%q, %v), want (%q, nil)", gotBranch, err, "agent/demo-00000000/fix")
+	if err != nil || gotBranch != "agent/demo/fix" {
+		t.Fatalf("CurrentGitBranch(self then real) = (%q, %v), want (%q, nil)", gotBranch, err, "agent/demo/fix")
 	}
 }
 

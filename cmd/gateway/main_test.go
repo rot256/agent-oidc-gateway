@@ -1081,7 +1081,7 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 		t.Fatal(err)
 	}
 	validPEM, validCert, err := agentpki.IssueLeaf(clientCA, agentpki.LeafParams{
-		Name: "locked-agent-00000001", PublicKey: validKey.PublicKey(),
+		Name: "locked-agent-2", PublicKey: validKey.PublicKey(),
 		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(24 * time.Hour),
 	})
 	if err != nil {
@@ -1094,7 +1094,7 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 	sanKey, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 	sanTmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(777),
-		Subject:      pkix.Name{CommonName: "san-agent-00000001"},
+		Subject:      pkix.Name{CommonName: "san-agent-2"},
 		NotBefore:    now.Add(-time.Minute),
 		NotAfter:     now.Add(24 * time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
@@ -1113,7 +1113,7 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 	}
 	otherKey, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 	otherPEM, _, err := agentpki.IssueLeaf(otherCA, agentpki.LeafParams{
-		Name: "other-00000001", PublicKey: otherKey.PublicKey(),
+		Name: "other-2", PublicKey: otherKey.PublicKey(),
 		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(24 * time.Hour),
 	})
 	if err != nil {
@@ -1382,7 +1382,7 @@ func TestLockedStartupWithoutAgentIdentityUsesEmptyPool(t *testing.T) {
 	}
 	anyKey, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 	anyPEM, _, err := agentpki.IssueLeaf(anyCA, agentpki.LeafParams{
-		Name: "any-00000001", PublicKey: anyKey.PublicKey(),
+		Name: "any-2", PublicKey: anyKey.PublicKey(),
 		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(24 * time.Hour),
 	})
 	if err != nil {

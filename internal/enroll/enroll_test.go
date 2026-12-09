@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -30,6 +31,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
@@ -320,7 +322,7 @@ func TestEnrollCheckAndClientVerification(t *testing.T) {
 	}
 	var e1 EnrollResponse
 	_ = json.Unmarshal(raw, &e1)
-	if e1.Name != "repo-00000000" || e1.Client != "client-a" {
+	if e1.Name != "repo" || e1.Client != "client-a" {
 		t.Fatalf("unexpected enroll 1: %+v", e1)
 	}
 	p1, err := agentpki.VerifyEnrolledLeaf(
@@ -339,7 +341,7 @@ func TestEnrollCheckAndClientVerification(t *testing.T) {
 	}
 	var e2 EnrollResponse
 	_ = json.Unmarshal(raw, &e2)
-	if e2.Name != "repo-00000001" || e2.PrincipalID == e1.PrincipalID {
+	if e2.Name != "repo-2" || e2.PrincipalID == e1.PrincipalID {
 		t.Fatalf("same-SPKI re-enroll aliased: e1=(%s,%s) e2=(%s,%s)", e1.Name, e1.PrincipalID, e2.Name, e2.PrincipalID)
 	}
 
@@ -1109,8 +1111,8 @@ func TestDelayedEnrollFencedAcrossIssuerRetirementAndRestartOnly(t *testing.T) {
 		t.Fatalf("delayed enroll across CA rotation = %d %s, want 409 without cert", got.status, got.body)
 	}
 
-	// 2. Enrollment whose issued cert expires during persistence (after Reserve) burns fenced-00000000
-	//    and refuses delivery; next enroll gets fenced-00000001.
+	// 2. Enrollment whose issued cert expires during persistence (after Reserve) burns fenced
+	//    and refuses delivery; next enroll gets fenced-2.
 	expEntered := make(chan struct{})
 	expRelease := make(chan struct{})
 	h.svc.afterPersistHook = func(context.Context) {
@@ -1138,8 +1140,8 @@ func TestDelayedEnrollFencedAcrossIssuerRetirementAndRestartOnly(t *testing.T) {
 	}
 	var e2 EnrollResponse
 	_ = json.Unmarshal(b2, &e2)
-	if e2.Name != "fenced-00000001" {
-		t.Fatalf("expected burned reservation (want fenced-00000001), got %q", e2.Name)
+	if e2.Name != "fenced-2" {
+		t.Fatalf("expected burned reservation (want fenced-2), got %q", e2.Name)
 	}
 
 	// Changing name_state_dir on Reload fails with ErrRestartRequired.
@@ -1857,7 +1859,7 @@ func TestEnrollCompactsRetiredRecordsAndMapsClientCap(t *testing.T) {
 
 	e0 := enrollOnce(tokA, "work")
 	e1 := enrollOnce(tokA, "work")
-	if e0.Name != "work-00000000" || e1.Name != "work-00000001" {
+	if e0.Name != "work" || e1.Name != "work-2" {
 		t.Fatalf("unexpected initial names: %s, %s", e0.Name, e1.Name)
 	}
 	cutoffAt := h.clk.Now()
@@ -1869,8 +1871,8 @@ func TestEnrollCompactsRetiredRecordsAndMapsClientCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	e2 := enrollOnce(tokA, "work")
-	if e2.Name != "work-00000002" {
-		t.Fatalf("post-cutoff name = %q, want work-00000002 (no reuse)", e2.Name)
+	if e2.Name != "work-3" {
+		t.Fatalf("post-cutoff name = %q, want work-3 (no reuse)", e2.Name)
 	}
 	rep := h.svc.store.Inspect()
 	if rep.CompactedEnrollments != 2 || rep.EnrollmentCount != 1 {
@@ -2086,7 +2088,7 @@ func TestBootstrapCACertLockedHandshakeUnlockAndRelock(t *testing.T) {
 	// Issue a valid leaf under the bootstrap CA and an untrusted leaf under otherCA.
 	validKey, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 	validPEM, _, err := agentpki.IssueLeaf(ca, agentpki.LeafParams{
-		Name: "agent-00000001", PublicKey: validKey.PublicKey(),
+		Name: "agent-2", PublicKey: validKey.PublicKey(),
 		NotBefore: base.Add(-time.Minute), NotAfter: base.Add(24 * time.Hour),
 	})
 	if err != nil {
@@ -2096,7 +2098,7 @@ func TestBootstrapCACertLockedHandshakeUnlockAndRelock(t *testing.T) {
 
 	otherKey, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 	otherPEM, _, err := agentpki.IssueLeaf(otherCA, agentpki.LeafParams{
-		Name: "other-00000001", PublicKey: otherKey.PublicKey(),
+		Name: "other-2", PublicKey: otherKey.PublicKey(),
 		NotBefore: base.Add(-time.Minute), NotAfter: base.Add(24 * time.Hour),
 	})
 	if err != nil {
@@ -2491,4 +2493,242 @@ func TestShuttingDownAndStoreFencedReturnDistinctCodes(t *testing.T) {
 		t.Fatalf("after WithdrawAuthority: PublishedLocked=%v PublishedFenced=%v, want false/false", h.svc.PublishedLocked(), h.svc.PublishedFenced())
 	}
 	assertCode("shutting_down", "shutting_down")
+}
+
+func TestEnrollRejectsDigitSuffixAndSerializesConcurrentSameSlug(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	h := newEnrollHarness(t, baseNow)
+	defer h.close()
+
+	const tok = "gwc_concurrent_slug_test_000000000000000000000A"
+	ai := &config.AgentIdentityConfig{
+		CACert:          string(h.ca.CertPEM),
+		CAKey:           string(h.ca.KeyPEM),
+		NameStateDir:    h.dir,
+		NamespaceID:     h.nsID,
+		EnrollRateLimit: 100,
+	}
+	if err := h.svc.Unlock(RuntimeConfig{
+		AdvertisedOrigin: h.origin.Canonical,
+		Clients:          map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken(tok)}},
+		AgentIdentity:    ai,
+	}); err != nil {
+		t.Fatalf("Unlock: %v", err)
+	}
+
+	cli := h.httpClient(nil)
+	defer cli.CloseIdleConnections()
+
+	priv, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+	csrPEM, err := agentpki.CreateCSR(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Digit-suffixed and malformed-hyphen slugs are rejected with 400 invalid_slug
+	// and the shared slug grammar hint.
+	for _, bad := range []string{"topic-0", "topic-1", "topic-2", "topic-00000000", "api--blue", "-api", "api-"} {
+		resp, raw := h.postJSON(cli, RouteEnroll, tok, EnrollRequest{
+			Origin: h.origin.Canonical,
+			Slug:   bad,
+			CSR:    string(csrPEM),
+		})
+		var env errorEnvelope
+		if resp.StatusCode != http.StatusBadRequest || json.Unmarshal(raw, &env) != nil || env.Error.Code != "invalid_slug" || !strings.Contains(env.Error.Message, agentpki.SlugFormatHint) {
+			t.Fatalf("enroll(%q) = %d %s, want 400 invalid_slug mentioning %q", bad, resp.StatusCode, string(raw), agentpki.SlugFormatHint)
+		}
+	}
+
+	// Concurrent enrollments of the same slug get distinct names: topic, topic-2, ..., topic-N.
+	const n = 8
+	var clockTick atomic.Int64
+	clockTick.Store(baseNow.UnixNano())
+	h.svc.now = func() time.Time {
+		return time.Unix(0, clockTick.Add(int64(time.Millisecond))).UTC()
+	}
+
+	var wg sync.WaitGroup
+	names := make(chan string, n)
+	errCh := make(chan error, n)
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			k, err := mldsa.GenerateKey(mldsa.MLDSA65())
+			if err != nil {
+				errCh <- err
+				return
+			}
+			csr, err := agentpki.CreateCSR(k)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			resp, raw := h.postJSON(cli, RouteEnroll, tok, EnrollRequest{
+				Origin: h.origin.Canonical,
+				Slug:   "topic",
+				CSR:    string(csr),
+			})
+			if resp.StatusCode != http.StatusOK {
+				errCh <- fmt.Errorf("enroll status %d: %s", resp.StatusCode, string(raw))
+				return
+			}
+			var out EnrollResponse
+			if err := json.Unmarshal(raw, &out); err != nil {
+				errCh <- err
+				return
+			}
+			names <- out.Name
+		}()
+	}
+	wg.Wait()
+	close(names)
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent enroll error: %v", err)
+	}
+	seen := make(map[string]struct{}, n)
+	for name := range names {
+		if _, dup := seen[name]; dup {
+			t.Fatalf("duplicate concurrent enrollment name %q", name)
+		}
+		seen[name] = struct{}{}
+	}
+	if _, ok := seen["topic"]; !ok {
+		t.Fatalf("missing bare first enrollment \"topic\" in %v", seen)
+	}
+	for i := 2; i <= n; i++ {
+		want := fmt.Sprintf("topic-%d", i)
+		if _, ok := seen[want]; !ok {
+			t.Fatalf("missing %q in concurrent enrollments %v", want, seen)
+		}
+	}
+}
+
+func TestEnrollRejectsOldGWBeforeReservingName(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	h := newEnrollHarness(t, baseNow)
+	defer h.close()
+
+	const tok = "gwc_old_gw_compat_test_00000000000000000000000A"
+	ai := &config.AgentIdentityConfig{
+		CACert:          string(h.ca.CertPEM),
+		CAKey:           string(h.ca.KeyPEM),
+		NameStateDir:    h.dir,
+		NamespaceID:     h.nsID,
+		EnrollRateLimit: 100,
+	}
+	if err := h.svc.Unlock(RuntimeConfig{
+		AdvertisedOrigin: h.origin.Canonical,
+		Clients:          map[string]config.ClientConfig{"client-a": {TokenHash: config.HashClientToken(tok)}},
+		AgentIdentity:    ai,
+	}); err != nil {
+		t.Fatalf("Unlock: %v", err)
+	}
+
+	priv, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+	csrPEM, err := agentpki.CreateCSR(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(EnrollRequest{
+		Origin: h.origin.Canonical,
+		Slug:   "topic",
+		CSR:    string(csrPEM),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cli := h.httpClient(nil)
+	defer cli.CloseIdleConnections()
+
+	// Unauthenticated request with old User-Agent still gets 401 without disclosing 426.
+	unauthReq, err := http.NewRequest(http.MethodPost, h.origin.Canonical+RouteEnroll, bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unauthReq.Header.Set("Authorization", "Bearer gwc_wrong_token_000000000000000000000000000000")
+	unauthReq.Header.Set("User-Agent", "gw/v0.2.3")
+	unauthResp, err := cli.Do(unauthReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unauthRaw, _ := io.ReadAll(unauthResp.Body)
+	unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized || unauthResp.Header.Get(gwcompat.MinimumHeader) != "" {
+		t.Fatalf("unauth old gw enroll = %d hdr=%v body=%q, want 401 without %s", unauthResp.StatusCode, unauthResp.Header, string(unauthRaw), gwcompat.MinimumHeader)
+	}
+
+	// Authenticated gw v0.2.3 is rejected with 426 BEFORE reserving "topic".
+	oldReq, err := http.NewRequest(http.MethodPost, h.origin.Canonical+RouteEnroll, bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldReq.Header.Set("Authorization", "Bearer "+tok)
+	oldReq.Header.Set("User-Agent", "gw/v0.2.3")
+	oldResp, err := cli.Do(oldReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldRaw, _ := io.ReadAll(oldResp.Body)
+	oldResp.Body.Close()
+	wantBody := "Upgrade gw to " + gwcompat.Minimum + " or later.\n"
+	if oldResp.StatusCode != http.StatusUpgradeRequired ||
+		oldResp.Header.Get(gwcompat.MinimumHeader) != gwcompat.Minimum ||
+		string(oldRaw) != wantBody {
+		t.Fatalf("old gw v0.2.3 enroll = %d hdr=%v body=%q, want 426 %s=%s body=%q",
+			oldResp.StatusCode, oldResp.Header, string(oldRaw), gwcompat.MinimumHeader, gwcompat.Minimum, wantBody)
+	}
+
+	// Current gw enrolling "topic" next still receives the bare slug (old client did not burn it).
+	curReq, err := http.NewRequest(http.MethodPost, h.origin.Canonical+RouteEnroll, bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	curReq.Header.Set("Authorization", "Bearer "+tok)
+	curReq.Header.Set("User-Agent", "gw/"+gwcompat.Minimum)
+	curResp, err := cli.Do(curReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	curRaw, _ := io.ReadAll(curResp.Body)
+	curResp.Body.Close()
+	if curResp.StatusCode != http.StatusOK {
+		t.Fatalf("current gw enroll = %d body=%s, want 200", curResp.StatusCode, string(curRaw))
+	}
+	var out EnrollResponse
+	if err := json.Unmarshal(curRaw, &out); err != nil {
+		t.Fatalf("decode current enroll: %v", err)
+	}
+	if out.Name != "topic" {
+		t.Fatalf("current gw enrolled name = %q, want bare \"topic\" (old client must not burn name)", out.Name)
+	}
+
+	// Released gw < minimum also gets 426 on renewal.
+	h.clk.Advance(2 * time.Hour)
+	cc := makeTLSCertFromPEM(t, out.Certificate, priv)
+	mtlsCli := h.httpClient(&cc)
+	defer mtlsCli.CloseIdleConnections()
+
+	oldRenewReq, err := http.NewRequest(http.MethodPost, h.origin.Canonical+RouteRenew, strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldRenewReq.Header.Set("User-Agent", "gw/v0.2.3")
+	oldRenewResp, err := mtlsCli.Do(oldRenewReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldRenewRaw, _ := io.ReadAll(oldRenewResp.Body)
+	oldRenewResp.Body.Close()
+	if oldRenewResp.StatusCode != http.StatusUpgradeRequired || oldRenewResp.Header.Get(gwcompat.MinimumHeader) != gwcompat.Minimum {
+		t.Fatalf("old gw v0.2.3 renew = %d hdr=%v body=%q, want 426", oldRenewResp.StatusCode, oldRenewResp.Header, string(oldRenewRaw))
+	}
 }

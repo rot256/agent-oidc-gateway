@@ -12,8 +12,9 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/buildinfo"
 )
 
-// v0.1.0 predates gw. v0.1.1 is the earliest possible release of gw.
-const Minimum = "v0.1.1"
+// v0.2.4 is the earliest gw release that supports the gateway's enrolled agent
+// name format (bare slugs and -<n> sequence suffixes).
+const Minimum = "v0.2.4"
 
 const MinimumHeader = "X-Min-Gw-Version"
 
@@ -26,6 +27,9 @@ type outdatedKey struct{}
 // This is a compatibility check, not a security control. Clients without a
 // recognizable gw version are treated as compatible.
 func Mark(r *http.Request) *http.Request {
+	if Check(r.Context()) != nil {
+		return r
+	}
 	version, ok := strings.CutPrefix(r.UserAgent(), "gw/")
 	if !ok {
 		return r

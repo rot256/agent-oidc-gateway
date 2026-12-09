@@ -109,7 +109,7 @@ func TestParseExecCommand(t *testing.T) {
 }
 
 func TestValidateAgentBranchRef(t *testing.T) {
-	const name = "workspace-00000000"
+	const name = "workspace"
 	prefix := enrolled.BranchPrefix(t, name)
 
 	valid := []string{
@@ -126,7 +126,7 @@ func TestValidateAgentBranchRef(t *testing.T) {
 		"refs/heads/main",
 		"refs/heads/agent/" + name,
 		"refs/heads/agent/" + name + "/",
-		"refs/heads/agent/other-00000000/x",
+		"refs/heads/agent/other/x",
 		"refs/heads/agent/" + name + "2/x",
 		"refs/tags/v1.0.0",
 		"refs/tags/agent/" + name + "/v1",
@@ -160,7 +160,7 @@ func TestValidateBranchRef(t *testing.T) {
 	}{
 		{"refs/heads/main", "main"},
 		{"refs/heads/release/v1.0", "release/v1.0"},
-		{"refs/heads/agent/workspace-00000000/work", "agent/workspace-00000000/work"},
+		{"refs/heads/agent/workspace/work", "agent/workspace/work"},
 	} {
 		got, err := ValidateBranchRef(tc.ref)
 		if err != nil || got != tc.wantBranch {

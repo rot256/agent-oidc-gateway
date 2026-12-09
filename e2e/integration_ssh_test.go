@@ -459,8 +459,8 @@ clients:
 
 	bootstrap := f.agent(t, nil)
 	issued, cert := f.enroll(t, bootstrap, token)
-	if issued.Name != "workspace-00000000" {
-		t.Fatalf("enrolled name = %q, want workspace-00000000", issued.Name)
+	if issued.Name != "workspace" {
+		t.Fatalf("enrolled name = %q, want workspace", issued.Name)
 	}
 	agentClient := f.agent(t, cert)
 

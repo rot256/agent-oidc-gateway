@@ -131,7 +131,7 @@ func TestExampleGatewayConfigValid(t *testing.T) {
 		t.Errorf("expected github:read * group to auto-approve other/repo")
 	}
 
-	ownPrefix := testBranchPrefix(t, "sess1-00000001")
+	ownPrefix := testBranchPrefix(t, "sess1-2")
 	writePair, err := grants.ParsePair("github:write", "acme/widgets@"+ownPrefix.String()+"fix", nil)
 	if err != nil {
 		t.Fatalf("parse write pair: %v", err)
@@ -143,7 +143,7 @@ func TestExampleGatewayConfigValid(t *testing.T) {
 	if !cfg.CanApprove("alice", nil, writeApproval) {
 		t.Errorf("expected user:alice to be allowed to approve acme/widgets@agent/<own>/...")
 	}
-	foreignWrite, err := grants.ParsePair("github:write", "acme/widgets@agent/other-00000002/fix", nil)
+	foreignWrite, err := grants.ParsePair("github:write", "acme/widgets@agent/other-2/fix", nil)
 	if err != nil {
 		t.Fatalf("parse foreign write pair: %v", err)
 	}
@@ -468,7 +468,7 @@ func TestExampleRecipePairsAreApprovable(t *testing.T) {
 		Boxes:        sshpolicy.CatalogBoxes(cfg.Boxes),
 		Secrets:      secretpolicy.CatalogSecrets(cfg.Secrets),
 	}
-	ownPrefix := testBranchPrefix(t, "sess1-00000001")
+	ownPrefix := testBranchPrefix(t, "sess1-2")
 	type pairCase struct {
 		perm, target string
 		auto         bool
@@ -489,7 +489,7 @@ func TestExampleRecipePairsAreApprovable(t *testing.T) {
 		{"token:use", "example-api@https://api.example.com", false, true},
 		// non-agent branches and foreign agent prefixes are not approvable under the default example policy
 		{"github:write", "acme/widgets@main", false, false},
-		{"github:write", "acme/widgets@agent/other-00000002/fix-typo", false, false},
+		{"github:write", "acme/widgets@agent/other-2/fix-typo", false, false},
 	} {
 		pair, err := grants.ParsePair(tc.perm, tc.target, cat)
 		if err != nil {

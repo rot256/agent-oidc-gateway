@@ -172,7 +172,7 @@ func TestClientNameValidationAcrossBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const enrolledName = "worker-00000000"
+	const enrolledName = "worker"
 	_, leaf, err := agentpki.IssueLeaf(ca, agentpki.LeafParams{
 		Name:      enrolledName,
 		PublicKey: leafKey.PublicKey(),

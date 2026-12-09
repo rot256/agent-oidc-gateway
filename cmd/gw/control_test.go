@@ -40,6 +40,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
+	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"github.com/rot256/agent-oidc-gateway/internal/requestid"
@@ -679,7 +680,7 @@ func TestCLIVersionCheckStopsToolLaunch(t *testing.T) {
 	env := append(awsFixtureEnv(dir, "/usr/bin:/bin"),
 		"GW_ORIGIN="+gateway.origin, "GW_SERVER_CERT="+gateway.pinFile, "GW_HCLOUD_PROJECT=staging")
 	got := runAWSFixture(t, gw, dir, env, []string{"run", "/bin/echo", "tool started"}, "")
-	want := "gw run: gw v0.1.0 is too old. Upgrade gw to v0.1.1 or later.\n"
+	want := "gw run: gw v0.1.0 is too old. Upgrade gw to " + gwcompat.Minimum + " or later.\n"
 	if got.code != exitError || got.stdout != "" || got.stderr != want {
 		t.Fatalf("got %+v, want exit %d, empty stdout and %q", got, exitError, want)
 	}
@@ -860,7 +861,7 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 	// gateway tokens, ANSI/C1 escapes, BiDi overrides, and an unknown future
 	// gateway field (verifying forward-compatible JSON decoding + sanitized output).
 	rawCaps := []byte(`{
-		"name": "clean-00000000\u001b[31m",
+		"name": "clean\u001b[31m",
 		"client": "cli-client",
 		"principal_id": "agent:clean",
 		"future_pr11_field": {"nested": [1, 2, 3]},
@@ -1468,7 +1469,7 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 
 	// 1. gw init
 	code, out, errOut := cg.execCLI(t, context.Background(), workDir, true, "", "init", "--name", "app")
-	if code != exitOK || errOut != "" || !strings.Contains(out, "name: app-00000000") {
+	if code != exitOK || errOut != "" || !strings.Contains(out, "name: app\n") {
 		t.Fatalf("gw init: code=%d out=%q err=%q", code, out, errOut)
 	}
 
@@ -1478,9 +1479,9 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 		t.Fatalf("gw caps: code=%d err=%q", code, errOut)
 	}
 	for _, want := range []string{
-		"name: app-00000000",
+		"name: app\n",
 		"client: cli-client",
-		"branch_prefix: agent/app-00000000/",
+		"branch_prefix: agent/app/",
 		"commit_identity: CLI Signer <cli-signer@example.com>",
 		"permissions:",
 		"aws_templates: 2",
@@ -1501,7 +1502,7 @@ func TestCLIControlVerbsAutoRejectReleaseCapsAndDocs(t *testing.T) {
 		t.Fatalf("gw caps --json: code=%d err=%q", code, errOut)
 	}
 	var parsedCaps gwclient.CapabilitiesResponse
-	if err := json.Unmarshal([]byte(out), &parsedCaps); err != nil || parsedCaps.Name != "app-00000000" {
+	if err := json.Unmarshal([]byte(out), &parsedCaps); err != nil || parsedCaps.Name != "app" {
 		t.Fatalf("gw caps --json invalid: err=%v parsed=%+v", err, parsedCaps)
 	}
 	if !strings.Contains(out, `"source_ip_from_agent": true`) || !strings.Contains(out, `"source_ip_from_agent": false`) {
@@ -1893,7 +1894,7 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 	}
 
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "caps")
-	if code != exitOK || !strings.Contains(out, "name: pending-00000000") {
+	if code != exitOK || !strings.Contains(out, "name: pending\n") {
 		t.Fatalf("gw caps near expiry failed: code=%d out=%q err=%q", code, out, errOut)
 	}
 	if !strings.Contains(errOut, "gw: warning: enrollment expires in") {

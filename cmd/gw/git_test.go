@@ -1581,8 +1581,8 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("gw init failed: %s", errOut)
 	}
-	agentName := "demo-00000000"
-	if !strings.Contains(string(initOut), "name: "+agentName) {
+	agentName := "demo"
+	if !strings.Contains(string(initOut), "name: "+agentName+"\n") {
 		t.Fatalf("unexpected init output:\n%s", initOut)
 	}
 
@@ -1671,9 +1671,9 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 	}
 
 	// Push to another agent's prefix MUST be refused without suggesting a grant request.
-	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/heads/agent/other-00000000/feature"); code == 0 {
+	if code, _, errOut := runGitMirrorSubprocess(t, cloneDir, env, gwBin, "git", "push", "origin", "HEAD:refs/heads/agent/other/feature"); code == 0 {
 		t.Fatalf("disallowed push to foreign agent prefix unexpectedly succeeded")
-	} else if strings.Contains(string(errOut), "gw request github:write=octo/widgets@agent/other-00000000/feature") {
+	} else if strings.Contains(string(errOut), "gw request github:write=octo/widgets@agent/other/feature") {
 		t.Fatalf("refused push to foreign agent prefix should not suggest requesting it:\n%s", errOut)
 	}
 

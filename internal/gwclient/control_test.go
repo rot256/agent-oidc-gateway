@@ -114,7 +114,7 @@ func TestSanitizeDisplayAndMultilineAndCapabilities(t *testing.T) {
 		GatewayVersion: "gwc_embedded_token_abcdef",
 		MinGWVersion:   "v0.1.1\x1b[31m",
 		PrincipalID:    "sha256:abc\x1b[31m",
-		Name:           "app-00000000\u202e",
+		Name:           "app\u202e",
 		Client:         "dev\rclient",
 		Permissions: []PermissionCapability{{
 			Permission:   "token:use",

@@ -175,7 +175,7 @@ func TestResolveGitHubRepoAndBranch(t *testing.T) {
 	if err := os.Mkdir(repoDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	runGit(repoDir, "init", "-b", "agent/demo-00000000/feature")
+	runGit(repoDir, "init", "-b", "agent/demo/feature")
 	runGit(repoDir, "remote", "add", "upstream", "git@github.com:UpstreamOrg/Widgets.git")
 	runGit(repoDir, "remote", "add", "localbackup", "../backup")
 	runGit(repoDir, "config", "url.ssh://git@gw.invalid/.insteadOf", "git@github.com:")
@@ -186,7 +186,7 @@ func TestResolveGitHubRepoAndBranch(t *testing.T) {
 	}
 
 	branch, err := CurrentGitBranch(t.Context(), repoDir, pathOnlyEnv)
-	if err != nil || branch != "agent/demo-00000000/feature" {
+	if err != nil || branch != "agent/demo/feature" {
 		t.Fatalf("CurrentGitBranch = (%q, %v)", branch, err)
 	}
 
@@ -531,7 +531,7 @@ func TestEncodeGitHubRequestEscapedCapAndErrorClassification(t *testing.T) {
 	grantErr := parseRemoteAPIError(&http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header)}, []byte(
 		`{"error":{"code":"grant_missing","message":"missing","need":[`+
 			`{"permission":"github:pr","target":"Acme/widgets#42"},`+
-			`{"permission":"github:pr","target":"Acme/widgets@agent/app-00000000/fix$(id);it's&ok"},`+
+			`{"permission":"github:pr","target":"Acme/widgets@agent/app/fix$(id);it's&ok"},`+
 			`{"permission":"notgithub:read","target":"Acme/widgets"},`+
 			`{"permission":"github:read","target":""},`+
 			`{"permission":"github:read","target":"Acme/widgets@bad..branch"},`+
@@ -544,7 +544,7 @@ func TestEncodeGitHubRequestEscapedCapAndErrorClassification(t *testing.T) {
 	if !IsMissingGrantError(grantErr) {
 		t.Fatal("expected IsMissingGrantError true")
 	}
-	wantHint := `run: gw request 'github:pr=Acme/widgets#42' 'github:pr=Acme/widgets@agent/app-00000000/fix$(id);it'"'"'s&ok'`
+	wantHint := `run: gw request 'github:pr=Acme/widgets#42' 'github:pr=Acme/widgets@agent/app/fix$(id);it'"'"'s&ok'`
 	gotHint := FormatGrantHint(grantErr)
 	if gotHint != wantHint {
 		t.Fatalf("unexpected grant hint:\n got: %s\nwant: %s", gotHint, wantHint)
@@ -555,7 +555,7 @@ func TestEncodeGitHubRequestEscapedCapAndErrorClassification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("/bin/sh parse of hint failed: %v (%s)", err, shOut)
 	}
-	wantSh := "github:pr=Acme/widgets#42\ngithub:pr=Acme/widgets@agent/app-00000000/fix$(id);it's&ok\n"
+	wantSh := "github:pr=Acme/widgets#42\ngithub:pr=Acme/widgets@agent/app/fix$(id);it's&ok\n"
 	if string(shOut) != wantSh {
 		t.Fatalf("/bin/sh evaluated args = %q, want %q", string(shOut), wantSh)
 	}

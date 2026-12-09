@@ -255,7 +255,7 @@ func TestCILog_CompressedAndExpandedSizeLimits(t *testing.T) {
 
 	readPair, _ := grants.ParsePair("github:read", "acme/widgets", nil)
 	auth := &stubAuth{
-		branchPrefix: enrolled.BranchPrefix(t, "workspace-00000000"),
+		branchPrefix: enrolled.BranchPrefix(t, "workspace"),
 		sessionID:    "sess1234",
 		grantID:      "grant5678",
 		pairs:        []grants.Pair{readPair},
@@ -323,9 +323,9 @@ func TestCIRerun_RefusesForbiddenTriggers(t *testing.T) {
 		{"tag ref_type", ghWorkflowRun{ID: 5, Event: "push", RefType: "tag", HeadBranch: "v1.0.0"}},
 		{"refs/tags prefix", ghWorkflowRun{ID: 6, Event: "push", HeadBranch: "refs/tags/v1.0.0"}},
 		{"no branch or pr", ghWorkflowRun{ID: 7, Event: "push"}},
-		{"create on own prefix", ghWorkflowRun{ID: 8, Event: "create", HeadBranch: "agent/workspace-00000000/fix"}},
-		{"workflow_run on own prefix", ghWorkflowRun{ID: 9, Event: "workflow_run", HeadBranch: "agent/workspace-00000000/fix"}},
-		{"tag-marked own prefix", ghWorkflowRun{ID: 10, Event: "push", HeadBranch: "agent/workspace-00000000/fix", RefType: "tag"}},
+		{"create on own prefix", ghWorkflowRun{ID: 8, Event: "create", HeadBranch: "agent/workspace/fix"}},
+		{"workflow_run on own prefix", ghWorkflowRun{ID: 9, Event: "workflow_run", HeadBranch: "agent/workspace/fix"}},
+		{"tag-marked own prefix", ghWorkflowRun{ID: 10, Event: "push", HeadBranch: "agent/workspace/fix", RefType: "tag"}},
 	}
 
 	for _, tc := range cases {
@@ -343,7 +343,7 @@ func TestCIRerun_RefusesForbiddenTriggers(t *testing.T) {
 
 			pair, _ := grants.ParsePair("github:ci-rerun", "acme/widgets", nil)
 			auth := &stubAuth{
-				branchPrefix: enrolled.BranchPrefix(t, "workspace-00000000"),
+				branchPrefix: enrolled.BranchPrefix(t, "workspace"),
 				sessionID:    "sess1234",
 				grantID:      "grant5678",
 				pairs:        []grants.Pair{pair},
@@ -376,7 +376,7 @@ func TestReadTool_BlocksUnexpectedRedirect(t *testing.T) {
 
 	pair, _ := grants.ParsePair("github:read", "acme/widgets", nil)
 	auth := &stubAuth{
-		branchPrefix: enrolled.BranchPrefix(t, "workspace-00000000"),
+		branchPrefix: enrolled.BranchPrefix(t, "workspace"),
 		sessionID:    "sess1234",
 		grantID:      "grant5678",
 		pairs:        []grants.Pair{pair},
@@ -399,7 +399,7 @@ func TestReadTool_BlocksUnexpectedRedirect(t *testing.T) {
 func TestBaseURL_RequiresHTTPSByDefault(t *testing.T) {
 	pair, _ := grants.ParsePair("github:read", "acme/widgets", nil)
 	auth := &stubAuth{
-		branchPrefix: enrolled.BranchPrefix(t, "workspace-00000000"),
+		branchPrefix: enrolled.BranchPrefix(t, "workspace"),
 		sessionID:    "sess1234",
 		grantID:      "grant5678",
 		pairs:        []grants.Pair{pair},
@@ -459,7 +459,7 @@ func newTestService(t *testing.T, srv *httptest.Server, cfg *config.Config, rawP
 		cfg = &config.Config{GitHub: githubpolicy.GitHubConfig{Token: "ghp_secret"}}
 	}
 	auth := &stubAuth{
-		branchPrefix: enrolled.BranchPrefix(t, "workspace-00000000"),
+		branchPrefix: enrolled.BranchPrefix(t, "workspace"),
 		sessionID:    "sess1234",
 		grantID:      "grant5678",
 		done:         make(chan struct{}),
@@ -475,7 +475,7 @@ func newTestService(t *testing.T, srv *httptest.Server, cfg *config.Config, rawP
 
 // GitHub represents both tag and branch pushes with a bare head_branch.
 func TestCIRerun_PushRequiresOwnPrefixAndNoCurrentTag(t *testing.T) {
-	const ownBranch = "agent/workspace-00000000/fix"
+	const ownBranch = "agent/workspace/fix"
 	for _, tc := range []struct {
 		name       string
 		headBranch string
@@ -487,8 +487,8 @@ func TestCIRerun_PushRequiresOwnPrefixAndNoCurrentTag(t *testing.T) {
 		{"tag lookup failure", ownBranch, http.StatusServiceUnavailable, false},
 		{"deleted tag with same-named branch outside prefix", "v2.20.4", 0, false},
 		{"another session's branch", "agent/other/fix", 0, false},
-		{"prefix lookalike", "agent/workspace-000000000/fix", 0, false},
-		{"invalid ref", "agent/workspace-00000000/../fix", 0, false},
+		{"prefix lookalike", "agent/workspace-2/fix", 0, false},
+		{"invalid ref", "agent/workspace/../fix", 0, false},
 		{"qualified ref", "refs/heads/" + ownBranch, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -592,9 +592,9 @@ func TestCIRerun_BranchGrantChecksHeadRepository(t *testing.T) {
 					run := map[string]any{
 						"id":          9,
 						"event":       event,
-						"head_branch": "agent/workspace-00000000/fix",
+						"head_branch": "agent/workspace/fix",
 						"pull_requests": []any{map[string]any{"number": 7,
-							"head": map[string]any{"ref": "agent/workspace-00000000/fix", "repo": map[string]any{"id": 1001}},
+							"head": map[string]any{"ref": "agent/workspace/fix", "repo": map[string]any{"id": 1001}},
 							"base": map[string]any{"ref": "main", "repo": map[string]any{"id": 1001}},
 						}},
 						"repository": map[string]any{"id": 1001, "full_name": "acme/widgets"},
@@ -608,7 +608,7 @@ func TestCIRerun_BranchGrantChecksHeadRepository(t *testing.T) {
 				case r.URL.Path == "/repositories/1001/pulls/7":
 					repo := &ghRunRepo{ID: 1001, FullName: "acme/widgets"}
 					_ = json.NewEncoder(w).Encode(ghPullRequest{Number: 7,
-						Head: ghPRRef{Ref: "agent/workspace-00000000/fix", Repo: repo}, Base: ghPRRef{Ref: "main", Repo: repo}})
+						Head: ghPRRef{Ref: "agent/workspace/fix", Repo: repo}, Base: ghPRRef{Ref: "main", Repo: repo}})
 				case r.Method == http.MethodPost && r.URL.Path == "/repositories/1001/actions/runs/9/rerun":
 					rerunCalled.Store(true)
 					w.WriteHeader(http.StatusCreated)
@@ -618,7 +618,7 @@ func TestCIRerun_BranchGrantChecksHeadRepository(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			svc, _ := newTestService(t, srv, nil, [2]string{"github:ci-rerun", "acme/widgets@agent/workspace-00000000/fix"})
+			svc, _ := newTestService(t, srv, nil, [2]string{"github:ci-rerun", "acme/widgets@agent/workspace/fix"})
 			_, err := svc.CIRerun(context.Background(), CIRerunInput{
 				Identity: credservice.Identity{},
 				Repo:     "acme/widgets",
@@ -841,7 +841,7 @@ func TestOwnedPRTools_UseCurrentBaseFromGitHubAndNeverEditBase(t *testing.T) {
 				"title":  "Initial",
 				"state":  "open",
 				"head": map[string]any{
-					"ref":  "agent/workspace-00000000/fix",
+					"ref":  "agent/workspace/fix",
 					"sha":  "1111111111111111111111111111111111111111",
 					"repo": map[string]any{"id": 1001, "full_name": "acme/widgets"},
 				},
@@ -860,7 +860,7 @@ func TestOwnedPRTools_UseCurrentBaseFromGitHubAndNeverEditBase(t *testing.T) {
 				"title":  "Initial",
 				"state":  "open",
 				"head": map[string]any{
-					"ref":  "agent/workspace-00000000/fix",
+					"ref":  "agent/workspace/fix",
 					"sha":  "1111111111111111111111111111111111111111",
 					"repo": map[string]any{"id": 1001, "full_name": "acme/widgets"},
 				},
@@ -900,7 +900,7 @@ func TestOwnedPRTools_UseCurrentBaseFromGitHubAndNeverEditBase(t *testing.T) {
 		Identity: credservice.Identity{},
 		Repo:     "acme/widgets",
 		Title:    "Initial",
-		Head:     "agent/workspace-00000000/fix",
+		Head:     "agent/workspace/fix",
 	}); err != nil {
 		t.Fatalf("PRCreate: %v", err)
 	}
@@ -977,7 +977,7 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 			Identity: credservice.Identity{},
 			Repo:     "acme/widgets",
 			Title:    "Fix",
-			Head:     "agent/workspace-00000000/fix",
+			Head:     "agent/workspace/fix",
 		})
 		if !errors.Is(err, credservice.ErrAccessDenied) {
 			t.Fatalf("PRCreate err = %v, want ErrAccessDenied", err)
@@ -1137,12 +1137,12 @@ func TestMultiCallTools_StopWhenGrantRevokedMidway(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"id":              55,
 					"event":           "push",
-					"head_branch":     "agent/workspace-00000000/fix",
+					"head_branch":     "agent/workspace/fix",
 					"head_sha":        sha,
 					"head_repository": map[string]any{"id": 1001, "full_name": "acme/widgets"},
 					"repository":      map[string]any{"id": 1001, "full_name": "acme/widgets"},
 				})
-			case r.Method == http.MethodGet && r.URL.Path == "/repositories/1001/git/ref/tags/agent/workspace-00000000/fix":
+			case r.Method == http.MethodGet && r.URL.Path == "/repositories/1001/git/ref/tags/agent/workspace/fix":
 				auth.revoke()
 				w.WriteHeader(http.StatusNotFound)
 			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/rerun"):

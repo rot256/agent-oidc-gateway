@@ -25,7 +25,7 @@ import (
 
 const (
 	githubRepo     = "Acme/widgets"
-	githubHead     = "agent/workspace-00000000/fix"
+	githubHead     = "agent/workspace/fix"
 	githubSHA      = "0123456789012345678901234567890123456789"
 	githubToken    = "ghp_typed_github_integration_fixture"
 	githubRepoPath = "/repos/" + githubRepo

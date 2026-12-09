@@ -397,7 +397,7 @@ func TestACLIsAutoApprovedPair_BranchAndTokenUse(t *testing.T) {
 			rule:  "github:write acme/app@*",
 			perm:  "github:write",
 			allow: []string{"acme/app@main", "acme/app@Release/v1", "acme/app@evil@main"},
-			deny:  []string{"acme/app", "acme/app#42", "acme/other@main", "acme/app@agent/other-00000001/work", "acme/app@agent"},
+			deny:  []string{"acme/app", "acme/app#42", "acme/other@main", "acme/app@agent/other-2/work", "acme/app@agent"},
 		},
 		{
 			rule:  "token:use https://api.example.com",
@@ -817,9 +817,9 @@ func testBranchPrefix(t *testing.T, name string) agentpki.BranchPrefix {
 }
 
 func TestACLGitHubWriteNonAgentBranches(t *testing.T) {
-	ownPrefix := testBranchPrefix(t, "bot-00000001")
+	ownPrefix := testBranchPrefix(t, "bot-2")
 	ownBranch := ownPrefix.String() + "work"
-	otherAgentBranch := "agent/other-00000002/work"
+	otherAgentBranch := "agent/other-2/work"
 
 	mustPair := func(perm, target string) grants.Pair {
 		t.Helper()

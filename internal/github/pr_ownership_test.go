@@ -91,13 +91,13 @@ func TestPROwnership_BranchOnlyGrantAfterRestartAndUniformDenials(t *testing.T) 
 	}
 	fixtures := map[int]prFixture{
 		10: {status: http.StatusOK, headRepoID: repoID, headRepo: repoSlug, baseRepoID: repoID, baseRepo: repoSlug, headRef: ownedBranch, baseRef: "main"},
-		11: {status: http.StatusNotFound},                                                                                                                                 // missing
-		12: {status: http.StatusOK, headRepoID: repoID + 1, headRepo: "fork/widgets", baseRepoID: repoID, baseRepo: repoSlug, headRef: ownedBranch, baseRef: "main"},      // forked
-		13: {status: http.StatusOK, headRepoID: repoID, headRepo: repoSlug, baseRepoID: repoID, baseRepo: repoSlug, headRef: "agent/other-00000000/fix", baseRef: "main"}, // foreign prefix
-		14: {status: http.StatusOK, headRepoID: repoID, headRepo: repoSlug, baseRepoID: repoID, baseRepo: repoSlug, headRef: siblingBranch, baseRef: "main"},              // sibling branch
-		15: {status: http.StatusOK, headRepoID: repoID + 99, headRepo: repoSlug, baseRepoID: repoID, baseRepo: repoSlug, headRef: ownedBranch, baseRef: "main"},           // wrong head repo ID
-		16: {status: http.StatusOK, headRepoID: repoID, headRepo: repoSlug, baseRepoID: repoID + 99, baseRepo: repoSlug, headRef: ownedBranch, baseRef: "main"},           // wrong base repo ID
-		17: {status: http.StatusOK, headRepoID: repoID, headRepo: repoSlug, baseRepoID: repoID, baseRepo: repoSlug, headRef: siblingBranch, baseRef: "release-secret"},    // sibling branch with non-default base
+		11: {status: http.StatusNotFound},                                                                                                                              // missing
+		12: {status: http.StatusOK, headRepoID: repoID + 1, headRepo: "fork/widgets", baseRepoID: repoID, baseRepo: repoSlug, headRef: ownedBranch, baseRef: "main"},   // forked
+		13: {status: http.StatusOK, headRepoID: repoID, headRepo: repoSlug, baseRepoID: repoID, baseRepo: repoSlug, headRef: "agent/other/fix", baseRef: "main"},       // foreign prefix
+		14: {status: http.StatusOK, headRepoID: repoID, headRepo: repoSlug, baseRepoID: repoID, baseRepo: repoSlug, headRef: siblingBranch, baseRef: "main"},           // sibling branch
+		15: {status: http.StatusOK, headRepoID: repoID + 99, headRepo: repoSlug, baseRepoID: repoID, baseRepo: repoSlug, headRef: ownedBranch, baseRef: "main"},        // wrong head repo ID
+		16: {status: http.StatusOK, headRepoID: repoID, headRepo: repoSlug, baseRepoID: repoID + 99, baseRepo: repoSlug, headRef: ownedBranch, baseRef: "main"},        // wrong base repo ID
+		17: {status: http.StatusOK, headRepoID: repoID, headRepo: repoSlug, baseRepoID: repoID, baseRepo: repoSlug, headRef: siblingBranch, baseRef: "release-secret"}, // sibling branch with non-default base
 	}
 
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -301,7 +301,7 @@ func TestPROwnership_RetargetDuringMetadataLookupRejected(t *testing.T) {
 			headRef := ownedBranch
 			baseRef := "main"
 			if retargeted.Load() && retargetMode.Load() == 1 {
-				headRef = "agent/other-00000000/hijacked"
+				headRef = "agent/other/hijacked"
 			}
 			if retargeted.Load() && retargetMode.Load() == 2 {
 				baseRef = "release-secret"
@@ -321,7 +321,7 @@ func TestPROwnership_RetargetDuringMetadataLookupRejected(t *testing.T) {
 				"title":    "secret-foreign-title",
 				"state":    "open",
 				"html_url": "https://github.com/acme/widgets/pull/42",
-				"head":     map[string]any{"ref": "agent/other-00000000/secret", "sha": concHeadSHA, "repo": map[string]any{"id": repoID, "full_name": repoSlug}},
+				"head":     map[string]any{"ref": "agent/other/secret", "sha": concHeadSHA, "repo": map[string]any{"id": repoID, "full_name": repoSlug}},
 				"base":     map[string]any{"ref": "prod-secret", "sha": concHeadSHA, "repo": map[string]any{"id": repoID, "full_name": repoSlug}},
 			})
 		case r.Method == http.MethodPost && r.URL.Path == concRepoPath+"/issues/42/comments":

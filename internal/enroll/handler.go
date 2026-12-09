@@ -183,6 +183,7 @@ func (s *Service) logOutcomeLocked(method, route, client, principalID, outcome s
 // ServeEnroll handles POST /gw/v1/enroll.
 func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
+	r = gwcompat.Mark(r)
 	if r.Method != http.MethodPost {
 		writeAPIError(w, &APIError{Status: http.StatusMethodNotAllowed, Code: "method_not_allowed", Message: "POST is required"})
 		return
@@ -268,7 +269,11 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := agentpki.ValidateSlug(req.Slug); err != nil {
 		s.logOutcome(r.Method, RouteEnroll, client, "", "invalid_slug", start)
-		writeAPIError(w, &APIError{Status: http.StatusBadRequest, Code: "invalid_slug", Message: "invalid workspace slug"})
+		writeAPIError(w, &APIError{
+			Status:  http.StatusBadRequest,
+			Code:    "invalid_slug",
+			Message: "invalid workspace slug (" + agentpki.SlugFormatHint + ")",
+		})
 		return
 	}
 	pubKey, err := agentpki.ParseAndVerifyCSR([]byte(req.CSR))
@@ -488,6 +493,7 @@ func mapReserveError(err error) *APIError {
 // client issuer SPKI digest).
 func (s *Service) ServeEnrollCheck(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
+	r = gwcompat.Mark(r)
 	if r.Method != http.MethodPost {
 		writeAPIError(w, &APIError{Status: http.StatusMethodNotAllowed, Code: "method_not_allowed", Message: "POST is required"})
 		return
@@ -616,6 +622,7 @@ func (s *Service) ServeEnrollCheck(w http.ResponseWriter, r *http.Request) {
 // reply requires no special recovery state.
 func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
+	r = gwcompat.Mark(r)
 	if r.Method != http.MethodPost {
 		writeAPIError(w, &APIError{Status: http.StatusMethodNotAllowed, Code: "method_not_allowed", Message: "POST is required"})
 		return
