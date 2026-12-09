@@ -630,28 +630,28 @@ func isSafeSinglePathSegment(seg string) bool {
 	return true
 }
 
-func sanitizeStringSlice(in []string, knownSecrets ...string) []string {
+func sanitizeStringSlice(in []string) []string {
 	if in == nil {
 		return nil
 	}
 	out := make([]string, len(in))
 	for i, v := range in {
-		out[i] = SanitizeDisplayText(v, knownSecrets...)
+		out[i] = SanitizeDisplayText(v)
 	}
 	return out
 }
 
-func sanitizePairResult(p RequestPairResult, knownSecrets ...string) RequestPairResult {
-	p.Permission = SanitizeDisplayText(p.Permission, knownSecrets...)
-	p.Target = SanitizeDisplayText(p.Target, knownSecrets...)
-	p.RepoFullName = SanitizeDisplayText(p.RepoFullName, knownSecrets...)
-	p.SourceIP = SanitizeDisplayText(p.SourceIP, knownSecrets...)
-	p.Lifetime = SanitizeDisplayText(p.Lifetime, knownSecrets...)
-	p.AccessDuration = SanitizeDisplayText(p.AccessDuration, knownSecrets...)
-	p.Outcome = SanitizeDisplayText(p.Outcome, knownSecrets...)
-	p.GrantID = SanitizeDisplayText(p.GrantID, knownSecrets...)
+func sanitizePairResult(p RequestPairResult) RequestPairResult {
+	p.Permission = SanitizeDisplayText(p.Permission)
+	p.Target = SanitizeDisplayText(p.Target)
+	p.RepoFullName = SanitizeDisplayText(p.RepoFullName)
+	p.SourceIP = SanitizeDisplayText(p.SourceIP)
+	p.Lifetime = SanitizeDisplayText(p.Lifetime)
+	p.AccessDuration = SanitizeDisplayText(p.AccessDuration)
+	p.Outcome = SanitizeDisplayText(p.Outcome)
+	p.GrantID = SanitizeDisplayText(p.GrantID)
 	if p.Scope != nil {
-		sc := sanitizeStringSlice(*p.Scope, knownSecrets...)
+		sc := sanitizeStringSlice(*p.Scope)
 		p.Scope = &sc
 	}
 	return p
@@ -659,43 +659,43 @@ func sanitizePairResult(p RequestPairResult, knownSecrets ...string) RequestPair
 
 // SanitizeCapabilities returns a copy of caps with every string field passed
 // through SanitizeDisplayText so JSON and text serialization never emit
-// gateway tokens, private keys, terminal controls, bare CR, or BiDi overrides.
-func SanitizeCapabilities(caps CapabilitiesResponse, knownSecrets ...string) CapabilitiesResponse {
-	caps.GatewayVersion = SanitizeDisplayText(caps.GatewayVersion, knownSecrets...)
-	caps.MinGWVersion = SanitizeDisplayText(caps.MinGWVersion, knownSecrets...)
-	caps.PrincipalID = SanitizeDisplayText(caps.PrincipalID, knownSecrets...)
-	caps.Name = SanitizeDisplayText(caps.Name, knownSecrets...)
-	caps.Client = SanitizeDisplayText(caps.Client, knownSecrets...)
-	caps.GitHubScope = SanitizeDisplayText(caps.GitHubScope, knownSecrets...)
-	caps.SigningPublicKey = SanitizeDisplayText(caps.SigningPublicKey, knownSecrets...)
-	caps.SSHCertificateLifetime = SanitizeDisplayText(caps.SSHCertificateLifetime, knownSecrets...)
-	caps.BranchPrefix = SanitizeDisplayText(caps.BranchPrefix, knownSecrets...)
-	caps.ApprovalFree = sanitizeStringSlice(caps.ApprovalFree, knownSecrets...)
+// terminal controls, bare CR, or BiDi overrides.
+func SanitizeCapabilities(caps CapabilitiesResponse) CapabilitiesResponse {
+	caps.GatewayVersion = SanitizeDisplayText(caps.GatewayVersion)
+	caps.MinGWVersion = SanitizeDisplayText(caps.MinGWVersion)
+	caps.PrincipalID = SanitizeDisplayText(caps.PrincipalID)
+	caps.Name = SanitizeDisplayText(caps.Name)
+	caps.Client = SanitizeDisplayText(caps.Client)
+	caps.GitHubScope = SanitizeDisplayText(caps.GitHubScope)
+	caps.SigningPublicKey = SanitizeDisplayText(caps.SigningPublicKey)
+	caps.SSHCertificateLifetime = SanitizeDisplayText(caps.SSHCertificateLifetime)
+	caps.BranchPrefix = SanitizeDisplayText(caps.BranchPrefix)
+	caps.ApprovalFree = sanitizeStringSlice(caps.ApprovalFree)
 
-	caps.Lifetimes.Default = SanitizeDisplayText(caps.Lifetimes.Default, knownSecrets...)
-	caps.Lifetimes.Maximum = SanitizeDisplayText(caps.Lifetimes.Maximum, knownSecrets...)
-	caps.Lifetimes.Options = sanitizeStringSlice(caps.Lifetimes.Options, knownSecrets...)
+	caps.Lifetimes.Default = SanitizeDisplayText(caps.Lifetimes.Default)
+	caps.Lifetimes.Maximum = SanitizeDisplayText(caps.Lifetimes.Maximum)
+	caps.Lifetimes.Options = sanitizeStringSlice(caps.Lifetimes.Options)
 
 	if caps.CommitIdentity != nil {
 		ci := *caps.CommitIdentity
-		ci.Name = SanitizeDisplayText(ci.Name, knownSecrets...)
-		ci.Email = SanitizeDisplayText(ci.Email, knownSecrets...)
+		ci.Name = SanitizeDisplayText(ci.Name)
+		ci.Email = SanitizeDisplayText(ci.Email)
 		caps.CommitIdentity = &ci
 	}
 	if caps.Agent != nil {
 		ag := *caps.Agent
-		ag.HTTPSOrigin = SanitizeDisplayText(ag.HTTPSOrigin, knownSecrets...)
-		ag.SSHHost = SanitizeDisplayText(ag.SSHHost, knownSecrets...)
-		ag.KnownHostsPath = SanitizeDisplayText(ag.KnownHostsPath, knownSecrets...)
+		ag.HTTPSOrigin = SanitizeDisplayText(ag.HTTPSOrigin)
+		ag.SSHHost = SanitizeDisplayText(ag.SSHHost)
+		ag.KnownHostsPath = SanitizeDisplayText(ag.KnownHostsPath)
 		caps.Agent = &ag
 	}
 	if caps.Permissions != nil {
 		perms := make([]PermissionCapability, len(caps.Permissions))
 		for i, p := range caps.Permissions {
 			perms[i] = PermissionCapability{
-				Permission:   SanitizeDisplayText(p.Permission, knownSecrets...),
-				Description:  SanitizeDisplayText(p.Description, knownSecrets...),
-				TargetFormat: SanitizeDisplayText(p.TargetFormat, knownSecrets...),
+				Permission:   SanitizeDisplayText(p.Permission),
+				Description:  SanitizeDisplayText(p.Description),
+				TargetFormat: SanitizeDisplayText(p.TargetFormat),
 			}
 		}
 		caps.Permissions = perms
@@ -704,8 +704,8 @@ func SanitizeCapabilities(caps CapabilitiesResponse, knownSecrets ...string) Cap
 		rps := make([]RepoPolicyCapability, len(caps.RepoPolicies))
 		for i, rp := range caps.RepoPolicies {
 			rps[i] = RepoPolicyCapability{
-				Repo:         SanitizeDisplayText(rp.Repo, knownSecrets...),
-				AllowedBases: sanitizeStringSlice(rp.AllowedBases, knownSecrets...),
+				Repo:         SanitizeDisplayText(rp.Repo),
+				AllowedBases: sanitizeStringSlice(rp.AllowedBases),
 			}
 		}
 		caps.RepoPolicies = rps
@@ -714,10 +714,10 @@ func SanitizeCapabilities(caps CapabilitiesResponse, knownSecrets ...string) Cap
 		boxes := make([]BoxCapability, len(caps.Boxes))
 		for i, b := range caps.Boxes {
 			boxes[i] = BoxCapability{
-				Name:        SanitizeDisplayText(b.Name, knownSecrets...),
-				Host:        SanitizeDisplayText(b.Host, knownSecrets...),
-				Accounts:    sanitizeStringSlice(b.Accounts, knownSecrets...),
-				Description: SanitizeDisplayText(b.Description, knownSecrets...),
+				Name:        SanitizeDisplayText(b.Name),
+				Host:        SanitizeDisplayText(b.Host),
+				Accounts:    sanitizeStringSlice(b.Accounts),
+				Description: SanitizeDisplayText(b.Description),
 			}
 		}
 		caps.Boxes = boxes
@@ -726,11 +726,11 @@ func SanitizeCapabilities(caps CapabilitiesResponse, knownSecrets ...string) Cap
 		tmpls := make([]AWSTemplateCapability, len(caps.AWSTemplates))
 		for i, t := range caps.AWSTemplates {
 			tmpls[i] = AWSTemplateCapability{
-				Name:              SanitizeDisplayText(t.Name, knownSecrets...),
-				Description:       SanitizeDisplayText(t.Description, knownSecrets...),
-				SourceIPs:         sanitizeStringSlice(t.SourceIPs, knownSecrets...),
+				Name:              SanitizeDisplayText(t.Name),
+				Description:       SanitizeDisplayText(t.Description),
+				SourceIPs:         sanitizeStringSlice(t.SourceIPs),
 				SourceIPFromAgent: t.SourceIPFromAgent,
-				AllowedRegions:    sanitizeStringSlice(t.AllowedRegions, knownSecrets...),
+				AllowedRegions:    sanitizeStringSlice(t.AllowedRegions),
 			}
 		}
 		caps.AWSTemplates = tmpls
@@ -739,9 +739,9 @@ func SanitizeCapabilities(caps CapabilitiesResponse, knownSecrets ...string) Cap
 		secs := make([]SecretCapability, len(caps.Secrets))
 		for i, sec := range caps.Secrets {
 			secs[i] = SecretCapability{
-				Name:         SanitizeDisplayText(sec.Name, knownSecrets...),
-				Destinations: sanitizeStringSlice(sec.Destinations, knownSecrets...),
-				Description:  SanitizeDisplayText(sec.Description, knownSecrets...),
+				Name:         SanitizeDisplayText(sec.Name),
+				Destinations: sanitizeStringSlice(sec.Destinations),
+				Description:  SanitizeDisplayText(sec.Description),
 				Upgrade:      sec.Upgrade,
 				Raw:          sec.Raw,
 			}
@@ -752,25 +752,25 @@ func SanitizeCapabilities(caps CapabilitiesResponse, knownSecrets ...string) Cap
 		hps := make([]HetznerProjectCapability, len(caps.HetznerProjects))
 		for i, hp := range caps.HetznerProjects {
 			hps[i] = HetznerProjectCapability{
-				Name:           SanitizeDisplayText(hp.Name, knownSecrets...),
-				Description:    SanitizeDisplayText(hp.Description, knownSecrets...),
-				AgentLabelKeys: sanitizeStringSlice(hp.AgentLabelKeys, knownSecrets...),
-				ScopeLabelKeys: sanitizeStringSlice(hp.ScopeLabelKeys, knownSecrets...),
+				Name:           SanitizeDisplayText(hp.Name),
+				Description:    SanitizeDisplayText(hp.Description),
+				AgentLabelKeys: sanitizeStringSlice(hp.AgentLabelKeys),
+				ScopeLabelKeys: sanitizeStringSlice(hp.ScopeLabelKeys),
 			}
 		}
 		caps.HetznerProjects = hps
 	}
 	if caps.Cloudflare != nil {
 		cf := CloudflareCapability{
-			Destination: SanitizeDisplayText(caps.Cloudflare.Destination, knownSecrets...),
-			APIBaseURL:  SanitizeDisplayText(caps.Cloudflare.APIBaseURL, knownSecrets...),
+			Destination: SanitizeDisplayText(caps.Cloudflare.Destination),
+			APIBaseURL:  SanitizeDisplayText(caps.Cloudflare.APIBaseURL),
 		}
 		if caps.Cloudflare.Scopes != nil {
 			cf.Scopes = make([]CloudflareScopeCapability, len(caps.Cloudflare.Scopes))
 			for i, sc := range caps.Cloudflare.Scopes {
 				cf.Scopes[i] = CloudflareScopeCapability{
-					Name:        SanitizeDisplayText(sc.Name, knownSecrets...),
-					Description: SanitizeDisplayText(sc.Description, knownSecrets...),
+					Name:        SanitizeDisplayText(sc.Name),
+					Description: SanitizeDisplayText(sc.Description),
 				}
 			}
 		}
@@ -779,7 +779,7 @@ func SanitizeCapabilities(caps CapabilitiesResponse, knownSecrets ...string) Cap
 	if caps.LiveGrants != nil {
 		lgs := make([]RequestPairResult, len(caps.LiveGrants))
 		for i, g := range caps.LiveGrants {
-			lgs[i] = sanitizePairResult(g, knownSecrets...)
+			lgs[i] = sanitizePairResult(g)
 		}
 		caps.LiveGrants = lgs
 	}

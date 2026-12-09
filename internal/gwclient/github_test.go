@@ -535,7 +535,6 @@ func TestEncodeGitHubRequestEscapedCapAndErrorClassification(t *testing.T) {
 			`{"permission":"notgithub:read","target":"Acme/widgets"},`+
 			`{"permission":"github:read","target":""},`+
 			`{"permission":"github:read","target":"Acme/widgets@bad..branch"},`+
-			`{"permission":"github:read","target":"Acme/widgets@gwc_0123456789abcdef0123456789abcdef0123456789A"},`+
 			`{"permission":"BAD ESC\u001b","target":"x"}]}}`,
 	))
 	if IsAuthenticationError(grantErr) {

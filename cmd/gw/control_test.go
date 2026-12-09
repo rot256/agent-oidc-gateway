@@ -835,10 +835,10 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 	}
 
 	// 1. gw docs receives Markdown containing 7-bit ANSI/OSC escapes, 8-bit C1
-	// CSI/OSC sequences, bare CR, CRLF, U+2028, BiDi override U+202E, and a
-	// gateway bearer token, while preserving Markdown newlines and tab indentation.
+	// CSI/OSC sequences, bare CR, CRLF, U+2028, and BiDi override U+202E, while
+	// preserving Markdown newlines and tab indentation.
 	cg.mu.Lock()
-	cg.overrideDocs = "# Docs Heading\r\n\tindented_code()\nLine with \x1b[31mRED\x1b[0m and \x1b]52;c;Z3djX3NlY3JldA==\x07 and \u009b32mC1CSI and \u009d0;title\u009c and \rcarriage and \u202eBIDI and \u2028LSEP and token gwc_docs_secret_token_99999\n"
+	cg.overrideDocs = "# Docs Heading\r\n\tindented_code()\nLine with \x1b[31mRED\x1b[0m and \x1b]52;c;Z3djX3NlY3JldA==\x07 and \u009b32mC1CSI and \u009d0;title\u009c and \rcarriage and \u202eBIDI and \u2028LSEP\n"
 	cg.mu.Unlock()
 
 	code, docsOut, errOut := cg.execCLI(t, context.Background(), workDir, false, "", "docs")
@@ -848,9 +848,6 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 	if !strings.Contains(docsOut, "# Docs Heading\n\tindented_code()\n") {
 		t.Fatalf("gw docs did not preserve Markdown newlines and tab indentation:\n%q", docsOut)
 	}
-	if !strings.Contains(docsOut, "[REDACTED]") || strings.Contains(docsOut, "gwc_docs_secret_token_99999") {
-		t.Fatalf("gw docs failed to redact token:\n%q", docsOut)
-	}
 	for _, bad := range []string{"\x1b", "[31m", "Z3djX3NlY3JldA==", "\u009b", "32m", "\u009d", "\r", "\u202e", "\u2028"} {
 		if strings.Contains(docsOut, bad) {
 			t.Fatalf("gw docs retained unsafe sequence %q in:\n%q", bad, docsOut)
@@ -858,8 +855,8 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 	}
 
 	// 2. gw caps and gw caps --json receive operator-supplied descriptions with
-	// gateway tokens, ANSI/C1 escapes, BiDi overrides, and an unknown future
-	// gateway field (verifying forward-compatible JSON decoding + sanitized output).
+	// ANSI/C1 escapes, BiDi overrides, and an unknown future gateway field
+	// (verifying forward-compatible JSON decoding + terminal-safe output).
 	rawCaps := []byte(`{
 		"name": "clean\u001b[31m",
 		"client": "cli-client",
@@ -870,14 +867,14 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 			{
 				"permission": "github:read",
 				"target_format": "owner/repo",
-				"description": "Read repo \u001b[31mANSI\u001b[0m \u009b33mC1 \u202eBIDI gwc_operator_desc_secret_12345"
+				"description": "Read repo \u001b[31mANSI\u001b[0m \u009b33mC1 \u202eBIDI"
 			}
 		],
 		"secrets": [
 			{
 				"name": "svc-api",
 				"destinations": ["https://svc.example.com"],
-				"description": "Secret gwd_device_desc_secret_67890",
+				"description": "Secret description",
 				"raw_future_flag": true
 			}
 		],
@@ -891,9 +888,9 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 	if code != exitOK || errOut != "" {
 		t.Fatalf("gw caps text failed: code=%d err=%q", code, errOut)
 	}
-	for _, secret := range []string{"gwc_operator_desc_secret_12345", "gwd_device_desc_secret_67890", "\x1b", "\u009b", "\u202e"} {
-		if strings.Contains(capsText, secret) {
-			t.Fatalf("gw caps text leaked %q:\n%q", secret, capsText)
+	for _, bad := range []string{"\x1b", "\u009b", "\u202e"} {
+		if strings.Contains(capsText, bad) {
+			t.Fatalf("gw caps text leaked %q:\n%q", bad, capsText)
 		}
 	}
 
@@ -905,9 +902,9 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 	if err := json.Unmarshal([]byte(capsJSON), &decodedCaps); err != nil {
 		t.Fatalf("gw caps --json produced invalid JSON: %v\n%s", err, capsJSON)
 	}
-	for _, secret := range []string{"gwc_operator_desc_secret_12345", "gwd_device_desc_secret_67890", "[31m", "33m"} {
-		if strings.Contains(capsJSON, secret) {
-			t.Fatalf("gw caps --json leaked %q:\n%s", secret, capsJSON)
+	for _, bad := range []string{"[31m", "33m"} {
+		if strings.Contains(capsJSON, bad) {
+			t.Fatalf("gw caps --json leaked %q:\n%s", bad, capsJSON)
 		}
 	}
 	for _, r := range capsJSON {
@@ -918,56 +915,17 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 			t.Fatalf("gw caps --json emitted unsafe control/format rune U+%04X in:\n%q", r, capsJSON)
 		}
 	}
-	if !strings.Contains(decodedCaps.Permissions[0].Description, "[REDACTED]") {
-		t.Fatalf("expected [REDACTED] in sanitized JSON description, got %q", decodedCaps.Permissions[0].Description)
-	}
 
-	// 3. Request reason redaction on production status route + pair error code redaction:
-	// Submit a real pending request whose reason includes a punctuation-prefixed
-	// gwc_ bootstrap bearer (accepted by validateBootstrapToken), fixed-length
-	// 47/64-char wire bearers, and upstream tokens; verify gw status <id> redacts all.
+	// 3. Branch targets and URLs remain distinct and unmangled in gw request and gw status <id>.
 	cg.mu.Lock()
 	cg.overrideCapsRaw = nil
 	cg.mu.Unlock()
 
-	punctBootstrap := "gwc_!punct.secret=123+xyz"
-	wireGWC := "gwc_" + strings.Repeat("A", 43)
-	wireGWD := "gwd_" + strings.Repeat("B", 43)
-	wireGWH := "gwh_" + strings.Repeat("C", 60)
-	reasonText := fmt.Sprintf("check %s %s %s %s cfat_tok99 ghs_tok88", punctBootstrap, wireGWC, wireGWD, wireGWH)
-
-	code, subOut, errOut := cg.execCLI(t, context.Background(), workDir, false, "",
-		"request", "sign:commit", "--reason", reasonText,
-	)
-	if code != exitPending || errOut != "" {
-		t.Fatalf("pending request with secret reason: code=%d err=%q out=%q", code, errOut, subOut)
-	}
-	reasonReqID := extractField(t, subOut, "request_id: ")
-	code, statusViewOut, errOut := cg.execCLI(t, context.Background(), workDir, false, "", "status", reasonReqID)
-	if code != exitPending || errOut != "" {
-		t.Fatalf("gw status <id> with secret reason: code=%d err=%q out=%q", code, errOut, statusViewOut)
-	}
-	for _, secret := range []string{punctBootstrap, "!punct.secret=123+xyz", wireGWC, wireGWD, wireGWH, "cfat_tok99", "ghs_tok88"} {
-		if strings.Contains(statusViewOut, secret) {
-			t.Fatalf("gw status <id> leaked %q in:\n%s", secret, statusViewOut)
-		}
-	}
-	if !strings.Contains(statusViewOut, "reason: check [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED]") {
-		t.Fatalf("unexpected redacted reason line in:\n%s", statusViewOut)
-	}
-	if gotCode := sanitizeIssueCode("gwc_secret_code_123"); gotCode != "" {
-		t.Fatalf("sanitizeIssueCode leaked credential-prefixed code %q", gotCode)
-	}
-	_, _, _ = cg.execCLI(t, context.Background(), workDir, false, "", "release", "sign:commit")
-
-	// Branch targets and URLs containing "boroughs_east" / "boroughs_west"
-	// must remain distinct and unmangled in gw request and gw status <id>,
-	// while a token-bounded ghs_ credential in the same reason is redacted.
 	code, boroughSub, errOut := cg.execCLI(t, context.Background(), workDir, false, "",
 		"request",
 		"github:write=example/manual-repo@boroughs_east",
 		"github:write=example/manual-repo@boroughs_west",
-		"--reason", "Sync https://data.example.org/boroughs_east/map.csv with ghs_realSecretToken98765",
+		"--reason", "Sync https://data.example.org/boroughs_east/map.csv",
 	)
 	if code != exitPending || errOut != "" {
 		t.Fatalf("boroughs request failed: code=%d err=%q out=%q", code, errOut, boroughSub)
@@ -980,14 +938,11 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 	for _, want := range []string{
 		"example/manual-repo@boroughs_east",
 		"example/manual-repo@boroughs_west",
-		"reason: Sync https://data.example.org/boroughs_east/map.csv with [REDACTED]",
+		"reason: Sync https://data.example.org/boroughs_east/map.csv",
 	} {
 		if !strings.Contains(boroughView, want) {
 			t.Fatalf("boroughs gw status <id> missing %q:\n%s", want, boroughView)
 		}
-	}
-	if strings.Contains(boroughView, "ghs_realSecretToken98765") {
-		t.Fatalf("boroughs gw status <id> leaked ghs_ token:\n%s", boroughView)
 	}
 	_, _, _ = cg.execCLI(t, context.Background(), workDir, false, "", "release", "--all")
 

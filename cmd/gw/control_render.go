@@ -55,9 +55,6 @@ func sanitizeIssueCode(code string) string {
 	if code == "" || len(code) > 64 {
 		return ""
 	}
-	if gwclient.ScrubSecrets(code) != code {
-		return ""
-	}
 	for _, r := range code {
 		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_') {
 			return ""

@@ -88,6 +88,7 @@ func doJSONRequest(ctx context.Context, client *http.Client, method, urlStr, bea
 	}
 	req.Header.Set("Accept", "application/json")
 	if bearerToken != "" {
+		// Never log request headers or credentials injected here.
 		req.Header.Set("Authorization", "Bearer "+bearerToken)
 	}
 

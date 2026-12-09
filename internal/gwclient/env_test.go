@@ -267,7 +267,7 @@ func TestLoadBootstrapToken(t *testing.T) {
 	}
 }
 
-func TestStripBootstrapEnvAndScrubSecrets(t *testing.T) {
+func TestStripBootstrapEnv(t *testing.T) {
 	in := []string{
 		"PATH=/usr/bin",
 		"GW_ORIGIN=https://gw.example.com",
@@ -291,14 +291,6 @@ func TestStripBootstrapEnvAndScrubSecrets(t *testing.T) {
 	for _, name := range scrubbedBootstrapEnv {
 		if strings.Contains(awsEnv, name+"=") || strings.Contains(hcloudEnv, name+"=") {
 			t.Fatalf("provider child environment retained %s", name)
-		}
-	}
-
-	raw := "failed with gwc_abcdef1234 and gwd_9876543210 and gwh_xyz1234567 and -----BEGIN PRIVATE KEY-----\nSECRETKEY\n-----END PRIVATE KEY-----"
-	scrubbed := ScrubSecrets(raw)
-	for _, leak := range []string{"gwc_abcdef1234", "gwd_9876543210", "gwh_xyz1234567", "SECRETKEY"} {
-		if strings.Contains(scrubbed, leak) {
-			t.Fatalf("ScrubSecrets leaked %q in %q", leak, scrubbed)
 		}
 	}
 }

@@ -844,7 +844,7 @@ func checkReplacementEligibleLocked(
 	// timeout, ambiguous reset, or unclassified TLS failure is NEVER proof of
 	// disable.
 	if !isClientCertAlert(probeErr) {
-		return "", fmt.Errorf("cannot verify existing enrollment: %s; keeping current workspace state", SanitizeDisplayText(probeErr.Error(), bootstrapToken))
+		return "", fmt.Errorf("cannot verify existing enrollment: %s; keeping current workspace state", SanitizeDisplayText(probeErr.Error()))
 	}
 
 	return runIssuerRotationBootstrapCheck(ctx, existing, endpoint, bootstrapToken, nowFn)

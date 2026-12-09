@@ -1883,10 +1883,6 @@ func execGHPRDiff(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int 
 	if len(raw) == 0 {
 		return exitOK
 	}
-	if gwclient.ScrubSecrets(string(raw)) != string(raw) {
-		fmt.Fprintln(opts.stderr, "gw gh pr diff: diff contains credentials and cannot be emitted")
-		return exitGHError
-	}
 
 	ioState := detectGHIO(opts)
 	out := raw

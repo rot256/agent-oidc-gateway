@@ -45,16 +45,13 @@ import (
 func TestSanitizeDisplayAndMultilineAndCapabilities(t *testing.T) {
 	// 1. Single-line SanitizeDisplayText: strips 7-bit & 8-bit CSI/OSC escapes
 	// (including their parameter payloads), C0/C1 controls, bare CR, U+2028/U+2029,
-	// Unicode Cf/BiDi overrides, and split-escape secrets.
-	rawSingle := "err gwc_super_secret_token_12345 split gwc_\x1b[0msecrettok99 " +
+	// and Unicode Cf/BiDi overrides.
+	rawSingle := "prefix " +
 		"\x1b[31mRED\x1b[0m \u009b32mGREEN\u009b0m " +
 		"\x1b]8;;https://evil.example\x07CLICK\x1b]8;;\x07 " +
 		"\u009d0;EVIL_TITLE\u009c\u202eRTL\u2066LRI\r\nok\tline2\rcr\u2028sep"
 	gotSingle := SanitizeDisplayText(rawSingle)
 	for _, forbidden := range []string{
-		"gwc_super_secret_token_12345",
-		"gwc_secrettok99",
-		"secrettok99",
 		"\x1b",
 		"[31m",
 		"32m",
@@ -74,7 +71,7 @@ func TestSanitizeDisplayAndMultilineAndCapabilities(t *testing.T) {
 			t.Fatalf("SanitizeDisplayText leaked %q in %q", forbidden, gotSingle)
 		}
 	}
-	for _, want := range []string{"[REDACTED]", "RED GREEN CLICK", "RTL", "ok line2 cr sep"} {
+	for _, want := range []string{"RED GREEN CLICK", "RTL", "ok line2 cr sep"} {
 		if !strings.Contains(gotSingle, want) {
 			t.Fatalf("SanitizeDisplayText missing %q in %q", want, gotSingle)
 		}
@@ -82,14 +79,13 @@ func TestSanitizeDisplayAndMultilineAndCapabilities(t *testing.T) {
 
 	// 2. Multiline SanitizeMultilineDisplayText: preserves LF and TAB for
 	// Markdown while stripping CRLF->LF, bare CR, U+2028/U+2029, 7-bit/8-bit
-	// escapes, C0/C1 controls, BiDi overrides, and secrets (with unclosed OSC
-	// bounded at line end).
-	rawDoc := "# Heading\r\n\t- item with gwd_secret_bearer_token_abcdef\n" +
+	// escapes, C0/C1 controls, and BiDi overrides (with unclosed OSC bounded
+	// at line end).
+	rawDoc := "# Heading\r\n\t- item\n" +
 		"unclosed \x1b]0;spoofed title\n" +
 		"next \x1b[31mred\x1b[0m \u009b1mbold\u009b0m \u202ebidi\roverwrite\u2029end\n"
 	gotDoc := SanitizeMultilineDisplayText(rawDoc)
 	for _, forbidden := range []string{
-		"gwd_secret_bearer_token_abcdef",
 		"\x1b",
 		"[31m",
 		"spoofed title",
@@ -102,23 +98,23 @@ func TestSanitizeDisplayAndMultilineAndCapabilities(t *testing.T) {
 			t.Fatalf("SanitizeMultilineDisplayText leaked %q in %q", forbidden, gotDoc)
 		}
 	}
-	for _, want := range []string{"# Heading\n\t- item with [REDACTED]\n", "next red bold bidioverwriteend\n"} {
+	for _, want := range []string{"# Heading\n\t- item\n", "next red bold bidioverwriteend\n"} {
 		if !strings.Contains(gotDoc, want) {
 			t.Fatalf("SanitizeMultilineDisplayText missing %q in %q", want, gotDoc)
 		}
 	}
 
-	// 3. SanitizeCapabilities scrubs tokens and strips controls/BiDi across all fields.
+	// 3. SanitizeCapabilities strips controls and BiDi across all fields.
 	scopeSlice := []string{"staging[env=dev]\u202e"}
 	caps := CapabilitiesResponse{
-		GatewayVersion: "gwc_embedded_token_abcdef",
+		GatewayVersion: "v0.1.0",
 		MinGWVersion:   "v0.1.1\x1b[31m",
 		PrincipalID:    "sha256:abc\x1b[31m",
 		Name:           "app\u202e",
 		Client:         "dev\rclient",
 		Permissions: []PermissionCapability{{
 			Permission:   "token:use",
-			Description:  "Forward using gwh_secret_hetzner_token_123456\u009b31m",
+			Description:  "Forward\u009b31m",
 			TargetFormat: "NAME@https://HOST\r",
 		}},
 		CommitIdentity: &CommitIdentityCapability{
@@ -128,7 +124,7 @@ func TestSanitizeDisplayAndMultilineAndCapabilities(t *testing.T) {
 		Secrets: []SecretCapability{{
 			Name:         "api",
 			Destinations: []string{"https://api.example.com"},
-			Description:  "Uses gwc_ leaked gwc_embedded_token_abcdef",
+			Description:  "Forwarding secret\x1b[0m",
 		}},
 		LiveGrants: []RequestPairResult{{
 			Permission: "hcloud:write",
@@ -145,8 +141,6 @@ func TestSanitizeDisplayAndMultilineAndCapabilities(t *testing.T) {
 	}
 	jsonStr := string(encoded)
 	for _, forbidden := range []string{
-		"gwh_secret_hetzner_token_123456",
-		"gwc_embedded_token_abcdef",
 		"\x1b",
 		"[31m",
 		"\u009b",
@@ -158,190 +152,13 @@ func TestSanitizeDisplayAndMultilineAndCapabilities(t *testing.T) {
 			t.Fatalf("SanitizeCapabilities JSON leaked %q:\n%s", forbidden, jsonStr)
 		}
 	}
-	if !strings.Contains(cleanCaps.Secrets[0].Description, "Uses gwc_ leaked [REDACTED]") {
-		t.Fatalf("expected bare prefix in prose to survive while token is redacted, got %q", cleanCaps.Secrets[0].Description)
-	}
-
-	// 4. Synthetic redaction coverage across accepted bootstrap token grammar
-	// (including punctuation immediately after gwc_, 1-char suffixes, non-ASCII
-	// suffixes, fixed-length 47/64-char wire tokens wrapped across lines, %5F
-	// URL-encoded underscores, and upstream credential prefixes).
-	for _, secret := range []string{
-		"gwc_!@#$%^&*().+=~",
-		"gwc_x",
-		"gwc_.leading-dot/slash:colon?query=1&b=2",
-		"gwc_αβγδε",
-		"gwc_" + strings.Repeat("a", 43),
-		"gwc_" + strings.Repeat("b", 43) + "!extra_punct",
-		"gwd_" + strings.Repeat("c", 43),
-		"gwh_" + strings.Repeat("d", 60),
-		"gwc%5F" + strings.Repeat("e", 43),
-		"gwd%5f!punct_token",
-		"cfat_secret_cf_api_token_123",
-		"ghp_secretGitHubPAT123456",
-		"ghs_secretInstallationToken123",
-		"github_pat_11AAABBB_secret",
-		"AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQ",
-		"AKIAIOSFODNN7EXAMPLE",
-		"ASIAIOSFODNN7EXAMPLE",
-	} {
-		in := "before " + secret + " after"
-		got := SanitizeDisplayText(in)
-		if got != "before [REDACTED] after" {
-			t.Fatalf("SanitizeDisplayText(%q) = %q, want %q", in, got, "before [REDACTED] after")
-		}
-		// Also verify non-whitespace token boundaries (start-of-string, ':', '=', '"', '-', '/').
-		for _, pfx := range []string{"", "tok:", "tok=", "\"", "prefix-", "https://example.org/"} {
-			bounded := pfx + secret
-			gotBounded := SanitizeDisplayText(bounded)
-			if gotBounded != pfx+"[REDACTED]" {
-				t.Fatalf("SanitizeDisplayText(%q) = %q, want %q", bounded, gotBounded, pfx+"[REDACTED]")
-			}
-		}
-	}
-
-	// Non-boundary substrings like "boroughs_east" / "boroughs_west" (containing
-	// "ghs_" after an alphanumeric character) must remain completely intact,
-	// while embedded full-length 47/64-char gateway wire bearers are still scrubbed.
-	for _, safe := range []string{
-		"boroughs_east",
-		"boroughs_west",
-		"example/manual-repo@boroughs_east",
-		"example/manual-repo@boroughs_west",
-		"https://data.example.org/boroughs_east/map.csv",
-		"laughs_out_loud",
-		"my_cfat_column",
-		"abc_gwc_short",
-	} {
-		if got := SanitizeDisplayText(safe); got != safe {
-			t.Fatalf("SanitizeDisplayText mangled non-secret %q -> %q", safe, got)
-		}
-	}
-	for _, embedded := range []string{
-		"gluedA" + "gwc_" + strings.Repeat("k", 43),
-		"gluedB" + "gwd_" + strings.Repeat("m", 43),
-		"gluedC" + "gwh_" + strings.Repeat("n", 60),
-	} {
-		got := SanitizeDisplayText(embedded)
-		if !strings.HasSuffix(got, "[REDACTED]") || strings.Contains(got, "kkkk") || strings.Contains(got, "mmmm") || strings.Contains(got, "nnnn") {
-			t.Fatalf("embedded wire bearer was not redacted: in=%q got=%q", embedded, got)
-		}
-	}
-
-	for _, tc := range []struct {
-		prefix string
-		bodyN  int
-	}{
-		{"gwc_", 43},
-		{"gwd_", 43},
-		{"gwh_", 60},
-	} {
-		tok := tc.prefix + strings.Repeat("m", tc.bodyN-2) + "-_"
-		for _, split := range []int{1, 3, 4, 15, len(tok) - 1} {
-			wrapped := "before " + tok[:split] + "\r\n  " + tok[split:] + "\nafter"
-			got := SanitizeMultilineDisplayText(wrapped)
-			if got != "before [REDACTED]\nafter" {
-				t.Fatalf("wrapped %s split=%d: got %q, want %q", tc.prefix, split, got, "before [REDACTED]\nafter")
-			}
-		}
-	}
-
-	// 5. Private-key BEGIN headers (split by \n, \r\n, spaces, invisible Cf
-	// runes, C0/C1 controls, CSI escapes, C0-interrupted CSI, or CAN/SUB-canceled
-	// CSI, with any label length including 64 and >64 chars, fake footers in OSC
-	// escapes, two keys, or missing footers) redact from the first header to the
-	// end of the field while preserving leading prose.
-	long64 := strings.Repeat("A", 64)
-	long80 := "CUSTOM-LONG-KEY-" + strings.Repeat("B", 80)
-	pemCases := []struct {
-		name string
-		raw  string
-	}{
-		{
-			name: "header_split_lf_crlf_spaces",
-			raw:  "header\n- - - - - B E G I N\r\nR S A\nP R I V A T E\tK E Y - - - - -\nMIIEpAIBAAKCAQEAinertpayloadA==\n-----END RSA PRIVATE KEY-----\ntrailing",
-		},
-		{
-			name: "header_split_zwsp_bidi_and_c0_interrupted_csi",
-			raw:  "header\n-----BEGIN \x1b\u200b[3\x071mEC\u202e PRIVATE\u200c KEY-----\nINERT_EC_\u200dLINE_ONE\x07_TAIL==\nINERT_EC_\ufeffLINE_TWO\u009b32m_TAIL==",
-		},
-		{
-			name: "header_split_can_sub_canceled_csi",
-			raw:  "header\n-----BEGIN \x1b[31\x18PRIVATE \u009b32\x1aKEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC",
-		},
-		{
-			name: "fake_footer_inside_osc_escape",
-			raw:  "header\n-----BEGIN PRIVATE KEY-----\n\x1b]0;-----END PRIVATE KEY-----\x07\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC\nBKkwggSlAgEAAoIBAQC9inertline2==",
-		},
-		{
-			name: "two_keys_sequential_and_nested",
-			raw:  "header\n-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----\nmiddle\n-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAinertpayloadB==\n-----END RSA PRIVATE KEY-----",
-		},
-		{
-			name: "long_label_64_chars",
-			raw:  "header\n-----BEGIN " + long64 + " PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC",
-		},
-		{
-			name: "long_label_over_64_chars",
-			raw:  "header\n-----BEGIN " + long80 + " PRIVATE KEY-----\nBKkwggSlAgEAAoIBAQC9inertline2==",
-		},
-		{
-			name: "missing_footer",
-			raw:  "header\n-----BEGIN\u200b OPENSSH PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC\ninline_inert_key_head",
-		},
-		{
-			name: "main_labels_dsa_and_encrypted",
-			raw:  "header\n-----BEGIN DSA PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC\n-----END DSA PRIVATE KEY-----\n-----BEGIN ENCRYPTED PRIVATE KEY-----\nBKkwggSlAgEAAoIBAQC9inertline2==",
-		},
-		{
-			name: "hyphenated_and_mixed_case_labels",
-			raw:  "header\n-----BEGIN -Custom-Mixed----Key- PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC",
-		},
-		{
-			name: "five_hyphen_label_and_cert_before_key",
-			raw:  "header\n-----BEGIN CERTIFICATE-----\nCERT_OK\n-----END CERTIFICATE-----\n-----BEGIN FOO-----BAR PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC",
-		},
-		{
-			name: "anchor_without_begin",
-			raw:  "header\n-----BEGIN CERTIFICATE-----\nCERT_OK\n-----END CERTIFICATE-----\norphan RSA PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC",
-		},
-	}
-	for _, tc := range pemCases {
-		for fnName, fn := range map[string]func(string, ...string) string{
-			"ScrubSecrets":                 ScrubSecrets,
-			"SanitizeDisplayText":          SanitizeDisplayText,
-			"SanitizeMultilineDisplayText": SanitizeMultilineDisplayText,
-		} {
-			got := fn(tc.raw)
-			if !strings.Contains(got, "[REDACTED PRIVATE KEY]") {
-				t.Fatalf("%s(%s): missing [REDACTED PRIVATE KEY] in %q", fnName, tc.name, got)
-			}
-			for _, leak := range []string{
-				"PRIVATE KEY-----",
-				"MIIEvg", "BKkwgg", "inertline2",
-				"MIIEpA", "inertpayloadA", "inertpayloadB",
-				"INERT_EC_", "LINE_ONE", "LINE_TWO", "_TAIL",
-				"inline_inert_key_head", "middle", "trailing",
-			} {
-				if strings.Contains(got, leak) {
-					t.Fatalf("%s(%s): leaked %q in %q", fnName, tc.name, leak, got)
-				}
-			}
-			if !strings.Contains(got, "header") {
-				t.Fatalf("%s(%s): lost leading prose in %q", fnName, tc.name, got)
-			}
-		}
-	}
 
 	certAndProse := "header\n-----BEGIN CERTIFICATE-----\nCERT_OK\n-----END CERTIFICATE-----\nordinary prose after cert"
-	if got := ScrubSecrets(certAndProse); got != certAndProse {
-		t.Fatalf("ScrubSecrets altered public cert + prose: %q", got)
-	}
 	if got := SanitizeMultilineDisplayText(certAndProse); got != certAndProse {
 		t.Fatalf("SanitizeMultilineDisplayText altered public cert + prose: %q", got)
 	}
 
-	// 6. CAN (0x18) and SUB (0x1A) cancel an in-progress CSI sequence without
+	// 4. CAN (0x18) and SUB (0x1A) cancel an in-progress CSI sequence without
 	// consuming the following printable character ("Error" stays intact).
 	for _, canceled := range []string{
 		"prefix \x1b[31\x18Error suffix",
@@ -354,25 +171,6 @@ func TestSanitizeDisplayAndMultilineAndCapabilities(t *testing.T) {
 		}
 		if got := SanitizeMultilineDisplayText(canceled); got != "prefix Error suffix" {
 			t.Fatalf("SanitizeMultilineDisplayText(%q) = %q, want %q", canceled, got, "prefix Error suffix")
-		}
-	}
-
-	for _, splitCred := range []string{
-		"tok=ghp_head123\x07tailSecret456",
-		"tok=ghp_head123\u200btailSecret456",
-		"tok=\x1b[31mghp_head123\x1b[0mtailSecret456",
-		"tok=AGE-SECRET-KEY-1\u200cQQQQQQQQQQtailSecret456",
-		"tok=AKIA\u200dIOSFODNN7EXAMPLEtailSecret456",
-	} {
-		for fnName, fn := range map[string]func(string, ...string) string{
-			"ScrubSecrets":                 ScrubSecrets,
-			"SanitizeDisplayText":          SanitizeDisplayText,
-			"SanitizeMultilineDisplayText": SanitizeMultilineDisplayText,
-		} {
-			got := fn(splitCred)
-			if !strings.Contains(got, "[REDACTED]") || strings.Contains(got, "head123") || strings.Contains(got, "tailSecret456") {
-				t.Fatalf("%s(%q) = %q, leaked split credential", fnName, splitCred, got)
-			}
 		}
 	}
 }

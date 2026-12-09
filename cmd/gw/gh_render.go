@@ -514,44 +514,25 @@ type ghJSONReview struct {
 	Commit              ghJSONCommit          `json:"commit"`
 }
 
-func scrubStr(s string) string {
-	return gwclient.ScrubSecrets(s)
-}
-
-func scrubStrPtr(p *string) *string {
-	if p == nil {
-		return nil
-	}
-	v := scrubStr(*p)
-	return &v
-}
-
-func derefScrub(p *string) string {
-	if p == nil {
-		return ""
-	}
-	return scrubStr(*p)
-}
-
 func derefTimeISO(p *string) string {
 	if p == nil || *p == "" {
 		return zeroTimeISO
 	}
-	return scrubStr(*p)
+	return *p
 }
 
 func exportGHAuthor(a *githubapi.Actor) map[string]any {
 	if a != nil && a.ID != nil && *a.ID != "" {
 		return map[string]any{
-			"id":     scrubStr(*a.ID),
+			"id":     *a.ID,
 			"is_bot": false,
-			"login":  scrubStr(a.Login),
-			"name":   derefScrub(a.Name),
+			"login":  a.Login,
+			"name":   derefStr(a.Name),
 		}
 	}
 	login := ""
 	if a != nil {
-		login = scrubStr(a.Login)
+		login = a.Login
 	}
 	if !strings.HasPrefix(login, "app/") {
 		login = "app/" + login
@@ -566,9 +547,9 @@ func exportAssignees(in []githubapi.Actor) []ghJSONAssignee {
 	out := make([]ghJSONAssignee, len(in))
 	for i, a := range in {
 		out[i] = ghJSONAssignee{
-			ID:    derefScrub(a.ID),
-			Login: scrubStr(a.Login),
-			Name:  derefScrub(a.Name),
+			ID:    derefStr(a.ID),
+			Login: a.Login,
+			Name:  derefStr(a.Name),
 		}
 	}
 	return out
@@ -578,10 +559,10 @@ func exportLabels(in []githubapi.Label) []ghJSONLabel {
 	out := make([]ghJSONLabel, len(in))
 	for i, l := range in {
 		out[i] = ghJSONLabel{
-			ID:          scrubStr(l.ID),
-			Name:        scrubStr(l.Name),
-			Description: derefScrub(l.Description),
-			Color:       scrubStr(l.Color),
+			ID:          l.ID,
+			Name:        l.Name,
+			Description: derefStr(l.Description),
+			Color:       l.Color,
 		}
 	}
 	return out
@@ -593,9 +574,9 @@ func exportMilestone(m *githubapi.Milestone) *ghJSONMilestone {
 	}
 	return &ghJSONMilestone{
 		Number:      m.Number,
-		Title:       scrubStr(m.Title),
-		Description: derefScrub(m.Description),
-		DueOn:       scrubStrPtr(m.DueOn),
+		Title:       m.Title,
+		Description: derefStr(m.Description),
+		DueOn:       m.DueOn,
 	}
 }
 
@@ -605,13 +586,13 @@ func exportProjectItems(in []githubapi.ProjectItem) []ghJSONProjectItem {
 		var st ghJSONProjectItemStatus
 		if p.Status != nil {
 			st = ghJSONProjectItemStatus{
-				OptionID: scrubStr(p.Status.OptionID),
-				Name:     scrubStr(p.Status.Name),
+				OptionID: p.Status.OptionID,
+				Name:     p.Status.Name,
 			}
 		}
 		out[i] = ghJSONProjectItem{
 			Status: st,
-			Title:  scrubStr(p.Project.Title),
+			Title:  p.Project.Title,
 		}
 	}
 	return out
@@ -621,7 +602,7 @@ func exportReactionGroups(in []githubapi.ReactionGroup) []ghJSONReactionGroup {
 	out := make([]ghJSONReactionGroup, len(in))
 	for i, rg := range in {
 		out[i] = ghJSONReactionGroup{
-			Content: scrubStr(rg.Content),
+			Content: rg.Content,
 			Users:   ghJSONReactionUsers{TotalCount: rg.Users.TotalCount},
 		}
 	}
@@ -633,19 +614,19 @@ func exportComments(in []githubapi.ConversationComment) []ghJSONComment {
 	for i, c := range in {
 		login := ""
 		if c.Author != nil {
-			login = scrubStr(c.Author.Login)
+			login = c.Author.Login
 		}
 		out[i] = ghJSONComment{
-			ID:                  scrubStr(c.ID),
+			ID:                  c.ID,
 			Author:              ghJSONCommentAuthor{Login: login},
-			AuthorAssociation:   scrubStr(c.AuthorAssociation),
-			Body:                scrubStr(c.Body),
-			CreatedAt:           scrubStr(c.CreatedAt),
+			AuthorAssociation:   c.AuthorAssociation,
+			Body:                c.Body,
+			CreatedAt:           c.CreatedAt,
 			IncludesCreatedEdit: c.IncludesCreatedEdit,
 			IsMinimized:         c.IsMinimized,
-			MinimizedReason:     derefScrub(c.MinimizedReason),
+			MinimizedReason:     derefStr(c.MinimizedReason),
 			ReactionGroups:      exportReactionGroups(c.ReactionGroups),
-			URL:                 scrubStr(c.URL),
+			URL:                 c.URL,
 			ViewerDidAuthor:     c.ViewerDidAuthor,
 		}
 	}
@@ -659,17 +640,17 @@ func exportItemField(item *githubapi.ItemView, field string) any {
 	case "author":
 		return exportGHAuthor(item.Author)
 	case "body":
-		return scrubStr(item.Body)
+		return item.Body
 	case "closed":
 		return item.Closed
 	case "closedAt":
-		return scrubStrPtr(item.ClosedAt)
+		return item.ClosedAt
 	case "comments":
 		return exportComments(item.Comments)
 	case "createdAt":
-		return scrubStr(item.CreatedAt)
+		return item.CreatedAt
 	case "id":
-		return scrubStr(item.ID)
+		return item.ID
 	case "labels":
 		return exportLabels(item.Labels)
 	case "milestone":
@@ -681,13 +662,13 @@ func exportItemField(item *githubapi.ItemView, field string) any {
 	case "reactionGroups":
 		return exportReactionGroups(item.ReactionGroups)
 	case "state":
-		return scrubStr(item.State)
+		return item.State
 	case "title":
-		return scrubStr(item.Title)
+		return item.Title
 	case "updatedAt":
-		return scrubStr(item.UpdatedAt)
+		return item.UpdatedAt
 	case "url":
-		return scrubStr(item.URL)
+		return item.URL
 	default:
 		return nil
 	}
@@ -704,7 +685,7 @@ func exportReviewRequests(in []githubapi.ReviewRequest) []any {
 		case "User":
 			out = append(out, map[string]any{
 				"__typename": "User",
-				"login":      scrubStr(rev.Login),
+				"login":      rev.Login,
 			})
 		case "Team":
 			slug := rev.Slug
@@ -713,8 +694,8 @@ func exportReviewRequests(in []githubapi.ReviewRequest) []any {
 			}
 			out = append(out, map[string]any{
 				"__typename": "Team",
-				"name":       derefScrub(rev.Name),
-				"slug":       scrubStr(slug),
+				"name":       derefStr(rev.Name),
+				"slug":       slug,
 			})
 		}
 	}
@@ -726,21 +707,21 @@ func exportReviews(in []githubapi.Review) []ghJSONReview {
 	for i, r := range in {
 		login := ""
 		if r.Author != nil {
-			login = scrubStr(r.Author.Login)
+			login = r.Author.Login
 		}
 		oid := ""
 		if r.Commit != nil {
-			oid = scrubStr(r.Commit.OID)
+			oid = r.Commit.OID
 		}
 		out[i] = ghJSONReview{
-			ID:                  scrubStr(r.ID),
+			ID:                  r.ID,
 			Author:              ghJSONCommentAuthor{Login: login},
-			AuthorAssociation:   scrubStr(r.AuthorAssociation),
-			Body:                scrubStr(r.Body),
-			SubmittedAt:         scrubStrPtr(r.SubmittedAt),
+			AuthorAssociation:   r.AuthorAssociation,
+			Body:                r.Body,
+			SubmittedAt:         r.SubmittedAt,
 			IncludesCreatedEdit: false,
 			ReactionGroups:      exportReactionGroups(r.ReactionGroups),
-			State:               scrubStr(r.State),
+			State:               r.State,
 			Commit:              ghJSONCommit{OID: oid},
 		}
 	}
@@ -759,12 +740,12 @@ func exportStatusCheckRollup(in []githubapi.CheckContext) []any {
 			out = append(out, map[string]any{
 				"__typename":   "CheckRun",
 				"completedAt":  derefTimeISO(cr.CompletedAt),
-				"conclusion":   derefScrub(cr.Conclusion),
-				"detailsUrl":   derefScrub(cr.DetailsURL),
-				"name":         derefScrub(cr.Name),
+				"conclusion":   derefStr(cr.Conclusion),
+				"detailsUrl":   derefStr(cr.DetailsURL),
+				"name":         derefStr(cr.Name),
 				"startedAt":    derefTimeISO(cr.StartedAt),
-				"status":       derefScrub(cr.Status),
-				"workflowName": derefScrub(cr.WorkflowName),
+				"status":       derefStr(cr.Status),
+				"workflowName": derefStr(cr.WorkflowName),
 			})
 		case "StatusContext":
 			var sc githubapi.StatusContext
@@ -773,10 +754,10 @@ func exportStatusCheckRollup(in []githubapi.CheckContext) []any {
 			}
 			out = append(out, map[string]any{
 				"__typename": "StatusContext",
-				"context":    derefScrub(sc.Context),
+				"context":    derefStr(sc.Context),
 				"startedAt":  derefTimeISO(sc.CreatedAt),
-				"state":      derefScrub(sc.State),
-				"targetUrl":  derefScrub(sc.TargetURL),
+				"state":      derefStr(sc.State),
+				"targetUrl":  derefStr(sc.TargetURL),
 			})
 		}
 	}
@@ -793,8 +774,7 @@ func marshalCompactJSONLine(v any) ([]byte, error) {
 	line := strings.TrimSuffix(buf.String(), "\n")
 	// Escape DEL, C1 controls (U+0080..U+009F), and Unicode format/BiDi controls
 	// (unicode.Cf) as JSON \uXXXX (or UTF-16 surrogate pairs above U+FFFF) while
-	// keeping JSON \n, \r, and \t escapes intact. String values are scrubbed
-	// before encoding; scrubbing the encoded line could cross JSON delimiters.
+	// keeping JSON \n, \r, and \t escapes intact.
 	var escaped strings.Builder
 	escaped.Grow(len(line) + 1)
 	for _, r := range line {
@@ -831,35 +811,35 @@ func renderRunListJSON(runs []githubapi.CIRunItem, fields []string) ([]byte, err
 		for _, f := range fields {
 			switch f {
 			case "conclusion":
-				m[f] = scrubStr(r.Conclusion)
+				m[f] = r.Conclusion
 			case "createdAt":
-				m[f] = scrubStr(r.CreatedAt)
+				m[f] = r.CreatedAt
 			case "databaseId":
 				m[f] = r.ID
 			case "displayTitle":
-				m[f] = scrubStr(r.DisplayTitle)
+				m[f] = r.DisplayTitle
 			case "event":
-				m[f] = scrubStr(r.Event)
+				m[f] = r.Event
 			case "headBranch":
-				m[f] = scrubStr(r.HeadBranch)
+				m[f] = r.HeadBranch
 			case "headSha":
-				m[f] = scrubStr(r.HeadSHA)
+				m[f] = r.HeadSHA
 			case "name":
-				m[f] = scrubStr(r.Name)
+				m[f] = r.Name
 			case "number":
 				m[f] = r.Number
 			case "startedAt":
 				m[f] = derefTimeISO(r.StartedAt)
 			case "status":
-				m[f] = scrubStr(r.Status)
+				m[f] = r.Status
 			case "updatedAt":
-				m[f] = scrubStr(r.UpdatedAt)
+				m[f] = r.UpdatedAt
 			case "url":
-				m[f] = scrubStr(r.HTMLURL)
+				m[f] = r.HTMLURL
 			case "workflowDatabaseId":
 				m[f] = r.WorkflowID
 			case "workflowName":
-				m[f] = scrubStr(r.WorkflowName)
+				m[f] = r.WorkflowName
 			}
 		}
 		out[i] = m

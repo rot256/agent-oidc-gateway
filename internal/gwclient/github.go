@@ -64,7 +64,7 @@ func isValidGrantNeed(n GrantNeed) bool {
 	if !githubpolicy.IsPermission(n.Permission) {
 		return false
 	}
-	if SanitizeDisplayText(n.Permission) != n.Permission || ScrubSecrets(n.Permission) != n.Permission {
+	if SanitizeDisplayText(n.Permission) != n.Permission {
 		return false
 	}
 	if n.Target == "" || !utf8.ValidString(n.Target) {
@@ -73,7 +73,7 @@ func isValidGrantNeed(n GrantNeed) bool {
 	if _, err := githubpolicy.ParseRepoTarget(n.Target); err != nil {
 		return false
 	}
-	if SanitizeDisplayText(n.Target) != n.Target || ScrubSecrets(n.Target) != n.Target {
+	if SanitizeDisplayText(n.Target) != n.Target {
 		return false
 	}
 	for _, r := range n.Target {

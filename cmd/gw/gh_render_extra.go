@@ -833,23 +833,23 @@ func exportPRCommits(in []githubapi.PRCommit) []ghJSONPRCommit {
 		for j, a := range c.Authors {
 			var uid, ulogin string
 			if a.User != nil {
-				uid = derefScrub(a.User.ID)
-				ulogin = scrubStr(a.User.Login)
+				uid = derefStr(a.User.ID)
+				ulogin = a.User.Login
 			}
 			authors[j] = ghJSONCommitAuthor{
-				Email: scrubStr(a.Email),
+				Email: a.Email,
 				ID:    uid,
 				Login: ulogin,
-				Name:  scrubStr(a.Name),
+				Name:  a.Name,
 			}
 		}
 		out[i] = ghJSONPRCommit{
-			AuthoredDate:    scrubStr(c.AuthoredDate),
+			AuthoredDate:    c.AuthoredDate,
 			Authors:         authors,
-			CommittedDate:   scrubStr(c.CommittedDate),
-			MessageBody:     scrubStr(c.MessageBody),
-			MessageHeadline: scrubStr(c.MessageHeadline),
-			OID:             scrubStr(c.OID),
+			CommittedDate:   c.CommittedDate,
+			MessageBody:     c.MessageBody,
+			MessageHeadline: c.MessageHeadline,
+			OID:             c.OID,
 		}
 	}
 	return out
@@ -859,7 +859,7 @@ func exportPRFiles(in []githubapi.PRFile) []ghJSONPRFile {
 	out := make([]ghJSONPRFile, len(in))
 	for i, f := range in {
 		out[i] = ghJSONPRFile{
-			Path:      scrubStr(f.Path),
+			Path:      f.Path,
 			Additions: f.Additions,
 			Deletions: f.Deletions,
 		}
@@ -878,40 +878,40 @@ func exportPRViewMap(pr *githubapi.PRViewResult, fields []string) map[string]any
 				m[f] = nil
 			} else {
 				m[f] = ghJSONAutoMerge{
-					AuthorEmail:    scrubStr(pr.AutoMergeRequest.AuthorEmail),
-					CommitBody:     scrubStrPtr(pr.AutoMergeRequest.CommitBody),
-					CommitHeadline: scrubStrPtr(pr.AutoMergeRequest.CommitHeadline),
-					MergeMethod:    scrubStr(pr.AutoMergeRequest.MergeMethod),
-					EnabledAt:      scrubStr(pr.AutoMergeRequest.EnabledAt),
+					AuthorEmail:    pr.AutoMergeRequest.AuthorEmail,
+					CommitBody:     pr.AutoMergeRequest.CommitBody,
+					CommitHeadline: pr.AutoMergeRequest.CommitHeadline,
+					MergeMethod:    pr.AutoMergeRequest.MergeMethod,
+					EnabledAt:      pr.AutoMergeRequest.EnabledAt,
 					EnabledBy:      exportGHAuthor(pr.AutoMergeRequest.EnabledBy),
 				}
 			}
 		case "baseRefName":
-			m[f] = scrubStr(pr.BaseRefName)
+			m[f] = pr.BaseRefName
 		case "changedFiles":
 			m[f] = pr.ChangedFiles
 		case "deletions":
 			m[f] = pr.Deletions
 		case "headRefName":
-			m[f] = scrubStr(pr.HeadRefName)
+			m[f] = pr.HeadRefName
 		case "headRefOid":
-			m[f] = scrubStr(pr.HeadRefOID)
+			m[f] = pr.HeadRefOID
 		case "headRepository":
 			if pr.HeadRepository == nil {
 				m[f] = nil
 			} else {
 				m[f] = ghJSONRepository{
-					ID:   scrubStr(pr.HeadRepository.ID),
-					Name: scrubStr(pr.HeadRepository.Name),
+					ID:   pr.HeadRepository.ID,
+					Name: pr.HeadRepository.Name,
 				}
 			}
 		case "headRepositoryOwner":
 			var owner ghJSONRepoOwner
 			if pr.HeadRepositoryOwner != nil {
 				owner = ghJSONRepoOwner{
-					ID:    derefScrub(pr.HeadRepositoryOwner.ID),
-					Name:  derefScrub(pr.HeadRepositoryOwner.Name),
-					Login: scrubStr(pr.HeadRepositoryOwner.Login),
+					ID:    derefStr(pr.HeadRepositoryOwner.ID),
+					Name:  derefStr(pr.HeadRepositoryOwner.Name),
+					Login: pr.HeadRepositoryOwner.Login,
 				}
 			}
 			m[f] = owner
@@ -925,14 +925,14 @@ func exportPRViewMap(pr *githubapi.PRViewResult, fields []string) map[string]any
 			if pr.MergeCommit == nil {
 				m[f] = nil
 			} else {
-				m[f] = ghJSONCommit{OID: scrubStr(pr.MergeCommit.OID)}
+				m[f] = ghJSONCommit{OID: pr.MergeCommit.OID}
 			}
 		case "mergeStateStatus":
-			m[f] = scrubStr(pr.MergeStateStatus)
+			m[f] = pr.MergeStateStatus
 		case "mergeable":
-			m[f] = scrubStr(pr.Mergeable)
+			m[f] = pr.Mergeable
 		case "mergedAt":
-			m[f] = scrubStrPtr(pr.MergedAt)
+			m[f] = pr.MergedAt
 		case "mergedBy":
 			if pr.MergedBy == nil {
 				m[f] = nil
@@ -943,10 +943,10 @@ func exportPRViewMap(pr *githubapi.PRViewResult, fields []string) map[string]any
 			if pr.PotentialMergeCommit == nil {
 				m[f] = nil
 			} else {
-				m[f] = ghJSONCommit{OID: scrubStr(pr.PotentialMergeCommit.OID)}
+				m[f] = ghJSONCommit{OID: pr.PotentialMergeCommit.OID}
 			}
 		case "reviewDecision":
-			m[f] = derefScrub(pr.ReviewDecision)
+			m[f] = derefStr(pr.ReviewDecision)
 		case "reviewRequests":
 			m[f] = exportReviewRequests(pr.ReviewRequests)
 		case "reviews":
@@ -1021,59 +1021,59 @@ func renderRunViewJSON(res *githubapi.CIRunViewResult, fields []string) ([]byte,
 	for _, f := range fields {
 		switch f {
 		case "conclusion":
-			m[f] = scrubStr(r.Conclusion)
+			m[f] = r.Conclusion
 		case "createdAt":
-			m[f] = scrubStr(r.CreatedAt)
+			m[f] = r.CreatedAt
 		case "databaseId":
 			m[f] = r.ID
 		case "displayTitle":
-			m[f] = scrubStr(r.DisplayTitle)
+			m[f] = r.DisplayTitle
 		case "event":
-			m[f] = scrubStr(r.Event)
+			m[f] = r.Event
 		case "headBranch":
-			m[f] = scrubStr(r.HeadBranch)
+			m[f] = r.HeadBranch
 		case "headSha":
-			m[f] = scrubStr(r.HeadSHA)
+			m[f] = r.HeadSHA
 		case "jobs":
 			jobs := make([]ghJSONRunJob, len(res.Jobs))
 			for i, j := range res.Jobs {
 				steps := make([]ghJSONRunStep, len(j.Steps))
 				for k, s := range j.Steps {
 					steps[k] = ghJSONRunStep{
-						Name:       scrubStr(s.Name),
-						Status:     scrubStr(s.Status),
-						Conclusion: derefScrub(s.Conclusion),
+						Name:       s.Name,
+						Status:     s.Status,
+						Conclusion: derefStr(s.Conclusion),
 						Number:     s.Number,
 					}
 				}
 				jobs[i] = ghJSONRunJob{
 					CompletedAt: derefTimeISO(j.CompletedAt),
-					Conclusion:  derefScrub(j.Conclusion),
+					Conclusion:  derefStr(j.Conclusion),
 					DatabaseID:  j.ID,
-					Name:        scrubStr(j.Name),
+					Name:        j.Name,
 					StartedAt:   derefTimeISO(j.StartedAt),
-					Status:      scrubStr(j.Status),
+					Status:      j.Status,
 					Steps:       steps,
-					URL:         scrubStr(j.HTMLURL),
+					URL:         j.HTMLURL,
 				}
 			}
 			m[f] = jobs
 		case "name":
-			m[f] = scrubStr(r.Name)
+			m[f] = r.Name
 		case "number":
 			m[f] = r.Number
 		case "startedAt":
 			m[f] = derefTimeISO(r.StartedAt)
 		case "status":
-			m[f] = scrubStr(r.Status)
+			m[f] = r.Status
 		case "updatedAt":
-			m[f] = scrubStr(r.UpdatedAt)
+			m[f] = r.UpdatedAt
 		case "url":
-			m[f] = scrubStr(r.HTMLURL)
+			m[f] = r.HTMLURL
 		case "workflowDatabaseId":
 			m[f] = r.WorkflowID
 		case "workflowName":
-			m[f] = scrubStr(r.WorkflowName)
+			m[f] = r.WorkflowName
 		}
 	}
 	return marshalCompactJSONLine(m)
@@ -1095,17 +1095,17 @@ func renderRepoViewJSON(repo *githubapi.RepoViewResult, fields []string) ([]byte
 		case "defaultBranchRef":
 			name := ""
 			if repo.DefaultBranchRef != nil {
-				name = scrubStr(repo.DefaultBranchRef.Name)
+				name = repo.DefaultBranchRef.Name
 			}
 			m[f] = ghJSONRef{Name: name}
 		case "description":
-			m[f] = derefScrub(repo.Description)
+			m[f] = derefStr(repo.Description)
 		case "forkCount":
 			m[f] = repo.ForkCount
 		case "homepageUrl":
-			m[f] = derefScrub(repo.HomepageURL)
+			m[f] = derefStr(repo.HomepageURL)
 		case "id":
-			m[f] = scrubStr(repo.ID)
+			m[f] = repo.ID
 		case "isArchived":
 			m[f] = repo.IsArchived
 		case "isEmpty":
@@ -1115,22 +1115,22 @@ func renderRepoViewJSON(repo *githubapi.RepoViewResult, fields []string) ([]byte
 		case "isPrivate":
 			m[f] = repo.IsPrivate
 		case "name":
-			m[f] = scrubStr(repo.Name)
+			m[f] = repo.Name
 		case "nameWithOwner":
-			m[f] = scrubStr(repo.NameWithOwner)
+			m[f] = repo.NameWithOwner
 		case "owner":
 			m[f] = ghJSONRepoViewOwner{
-				ID:    derefScrub(repo.Owner.ID),
-				Login: scrubStr(repo.Owner.Login),
+				ID:    derefStr(repo.Owner.ID),
+				Login: repo.Owner.Login,
 			}
 		case "sshUrl":
-			m[f] = scrubStr(repo.SSHURL)
+			m[f] = repo.SSHURL
 		case "stargazerCount":
 			m[f] = repo.StargazerCount
 		case "url":
-			m[f] = scrubStr(repo.URL)
+			m[f] = repo.URL
 		case "visibility":
-			m[f] = scrubStr(repo.Visibility)
+			m[f] = repo.Visibility
 		}
 	}
 	return marshalCompactJSONLine(m)
@@ -1426,7 +1426,7 @@ func colorizeGHDiff(raw []byte) []byte {
 		}
 		// Strip any untrusted escape introducers before wrapping trusted SGR codes.
 		if bytes.IndexByte(line, 0x1b) >= 0 || bytes.ContainsRune(line, '\u009b') {
-			line = []byte(logscrub.StripTerminalEscapes(string(line)))
+			line = []byte(termtext.StripTerminalEscapes(string(line)))
 		}
 
 		var color []byte
