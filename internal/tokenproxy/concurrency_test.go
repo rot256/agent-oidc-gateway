@@ -1438,19 +1438,18 @@ func (u *stalledUploads) start(tok, pathQuery string) (*http.Response, error) {
 }
 
 // TestConcurrencyRevokeMidResponseUpload revokes a grant while its responses
-// are already streaming to the clients and the clients' uploads are still
-// open but stalled. Every response body must end with an error within
-// promptBound of the revoke, and every upstream request must end, without
-// the client sending another byte.
+// are already streaming to HTTP/2 clients and the clients' uploads are still
+// open but stalled (full-duplex streaming is supported on HTTP/2 fronts;
+// HTTP/1.x fronts are half-duplex). Every response body must end with an error
+// within promptBound of the revoke, and every upstream request must end,
+// without the client sending another byte.
 func TestConcurrencyRevokeMidResponseUpload(t *testing.T) {
 	t.Parallel()
-	for _, h2Front := range []bool{false, true} {
-		for _, h2Upstream := range []bool{false, true} {
-			t.Run(fmt.Sprintf("h2front=%v/h2=%v", h2Front, h2Upstream), func(t *testing.T) {
-				t.Parallel()
-				testRevokeMidResponseUpload(t, h2Upstream, h2Front)
-			})
-		}
+	for _, h2Upstream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("h2front=true/h2=%v", h2Upstream), func(t *testing.T) {
+			t.Parallel()
+			testRevokeMidResponseUpload(t, h2Upstream, true)
+		})
 	}
 }
 
