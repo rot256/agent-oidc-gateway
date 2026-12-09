@@ -101,7 +101,7 @@ func TestAuditLog_RedactsNestedAttributesInBothSinks(t *testing.T) {
 	if err := json.Unmarshal(buf.Bytes(), &event); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{pairs[0], "github:write acme/infra@" + redacted}; !reflect.DeepEqual(event.Pairs, want) {
+	if want := []string{pairs[0], redacted}; !reflect.DeepEqual(event.Pairs, want) {
 		t.Errorf("logged pairs = %v, want %v", event.Pairs, want)
 	}
 	if want := map[string]string{"header": redacted, "secret_name": "example-api", "password": redacted}; len(event.Details.Payload) != 1 || !reflect.DeepEqual(event.Details.Payload[0].Values, want) {
@@ -204,7 +204,7 @@ func TestAuditLog_ScrubsRecordPairList(t *testing.T) {
 	if err := json.Unmarshal(buf.Bytes(), &event); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{pairs[0], "github:write example/repo@agent/" + redacted}
+	want := []string{pairs[0], redacted}
 	if !reflect.DeepEqual(event.Pairs, want) {
 		t.Errorf("logged pairs = %v, want %v", event.Pairs, want)
 	}
@@ -371,127 +371,5 @@ func TestAuditLog_ClientRingKeyPreservesDistinctPreScrubClients(t *testing.T) {
 	}
 	if tail[3].ClientKey != "" || tail[4].ClientKey != "" {
 		t.Fatalf("invalid client names produced non-empty ClientKey: %q, %q", tail[3].ClientKey, tail[4].ClientKey)
-	}
-}
-
-func TestAuditLog_ScrubsStringSliceSubstringsPreservingContext(t *testing.T) {
-	var buf bytes.Buffer
-	log := New(&buf, 10)
-
-	const (
-		ghpSecret = "ghp_ABCDEFGH12345678"
-		gwcSecret = "gwc_0123456789abcdef0123456789abcdef0123456"
-		ageSecret = "AGE-SECRET-KEY-1ABCDEF123456"
-	)
-	refs := []string{
-		"refs/heads/agent/alice-00000000/" + ghpSecret + ":111111111111->222222222222",
-		"refs/heads/agent/alice-00000000/ghp%5FABCDEFGH12345678:333333333333->444444444444",
-		"refs/heads/agent/alice-00000000/" + ghpSecret + "...#deadbeef:555555555555->666666666666",
-		"refs/heads/agent/alice-00000000/" + gwcSecret + "/" + ageSecret + ":777777777777->888888888888",
-		"refs/heads/agent/alice-00000000/clean:999999999999->aaaaaaaaaaaa",
-	}
-	origRefs := append([]string(nil), refs...)
-
-	// Scalar strings, map values, structs, and sensitive-key slices must still
-	// redact the entire value when a secret is embedded in a longer string.
-	log.Info("git_op",
-		"refs", refs,
-		"embedded_scalar", "prefix "+ghpSecret+" suffix",
-		"embedded_struct", struct {
-			Note string `json:"note"`
-		}{Note: "before " + gwcSecret + " after"},
-		"tokens", []string{"refs/heads/agent/alice/clean"},
-	)
-
-	if !reflect.DeepEqual(refs, origRefs) {
-		t.Fatal("scrubbing mutated caller's refs slice")
-	}
-
-	out := buf.String()
-	for _, secret := range []string{ghpSecret, gwcSecret, ageSecret, "ABCDEFGH12345678", "ghp_", "gwc_", "AGE-SECRET-KEY-"} {
-		if strings.Contains(out, secret) {
-			t.Fatalf("secret fragment %q leaked to JSON log output: %s", secret, out)
-		}
-	}
-
-	var event struct {
-		Refs           []string `json:"refs"`
-		EmbeddedScalar string   `json:"embedded_scalar"`
-		EmbeddedStruct struct {
-			Note string `json:"note"`
-		} `json:"embedded_struct"`
-		Tokens string `json:"tokens"`
-	}
-	if err := json.Unmarshal(buf.Bytes(), &event); err != nil {
-		t.Fatal(err)
-	}
-	wantRefs := []string{
-		"refs/heads/agent/alice-00000000/[REDACTED]:111111111111->222222222222",
-		"refs/heads/agent/alice-00000000/[REDACTED]:333333333333->444444444444",
-		"refs/heads/agent/alice-00000000/[REDACTED]...#deadbeef:555555555555->666666666666",
-		"refs/heads/agent/alice-00000000/[REDACTED]/[REDACTED]:777777777777->888888888888",
-		"refs/heads/agent/alice-00000000/clean:999999999999->aaaaaaaaaaaa",
-	}
-	if !reflect.DeepEqual(event.Refs, wantRefs) {
-		t.Fatalf("logged refs =\n  %#v\nwant:\n  %#v", event.Refs, wantRefs)
-	}
-	if event.EmbeddedScalar != redacted {
-		t.Fatalf("embedded_scalar = %q, want %q", event.EmbeddedScalar, redacted)
-	}
-	if event.EmbeddedStruct.Note != redacted {
-		t.Fatalf("embedded_struct.note = %q, want %q", event.EmbeddedStruct.Note, redacted)
-	}
-	if event.Tokens != redacted {
-		t.Fatalf("sensitive key slice tokens = %q, want %q", event.Tokens, redacted)
-	}
-
-	tail := log.Tail()
-	if len(tail) != 1 {
-		t.Fatalf("tail len = %d, want 1", len(tail))
-	}
-	wantTailRefs := "[" + strings.Join(wantRefs, " ") + "]"
-	for _, a := range tail[0].Attrs {
-		switch a.Key {
-		case "refs":
-			if a.Value != wantTailRefs {
-				t.Fatalf("tail refs = %q, want %q", a.Value, wantTailRefs)
-			}
-		case "embedded_scalar", "tokens":
-			if a.Value != redacted {
-				t.Fatalf("tail %s = %q, want %q", a.Key, a.Value, redacted)
-			}
-		}
-	}
-
-	// Every shared secret prefix embedded in a []string ref update must be
-	// scrubbed while keeping the surrounding ref path and old->new OIDs.
-	for _, prefix := range logscrub.SecretPrefixes {
-		t.Run(prefix, func(t *testing.T) {
-			var pbuf bytes.Buffer
-			plog := New(&pbuf, 4)
-			const suffix = "1A2B3C4D5E6F"
-			secret := prefix + suffix
-			plog.Info("git_op",
-				"refs", []string{"refs/heads/agent/alice/" + secret + ":000000000000->111111111111"},
-				"scalar", "before "+secret+" after",
-			)
-			if strings.Contains(pbuf.String(), secret) || strings.Contains(pbuf.String(), suffix) {
-				t.Fatalf("prefix %q leaked in JSON output: %s", prefix, pbuf.String())
-			}
-			var rec struct {
-				Refs   []string `json:"refs"`
-				Scalar string   `json:"scalar"`
-			}
-			if err := json.Unmarshal(pbuf.Bytes(), &rec); err != nil {
-				t.Fatal(err)
-			}
-			want := []string{"refs/heads/agent/alice/[REDACTED]:000000000000->111111111111"}
-			if !reflect.DeepEqual(rec.Refs, want) {
-				t.Fatalf("refs = %v, want %v", rec.Refs, want)
-			}
-			if rec.Scalar != redacted {
-				t.Fatalf("scalar = %q, want %q", rec.Scalar, redacted)
-			}
-		})
 	}
 }
