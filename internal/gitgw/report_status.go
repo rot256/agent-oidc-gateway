@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/rot256/agent-oidc-gateway/internal/logscrub"
 )
 
 const (
@@ -20,6 +22,7 @@ const (
 	maxLoggedRefs      = 20
 	maxLoggedRefLen    = 300
 	maxLoggedReasonLen = 256
+	loggedRefHashBytes = 16 // 128-bit SHA-256 prefix (32 lowercase hex chars)
 )
 
 var fallbackOpSeq atomic.Uint64
@@ -43,8 +46,10 @@ const hexDigits = "0123456789abcdef"
 // unchanged. Literal '\' is escaped as "\\" and ASCII control bytes, DEL,
 // invalid UTF-8 bytes, and non-printable Unicode runes (including C1 controls,
 // U+2028/U+2029, and format/bidi controls) are rendered as \xNN per raw byte so
-// every logged item is single-line, printable, valid UTF-8, and strictly
-// bounded in serialized JSON size.
+// each formatted ref (<= maxLoggedRefLen) and reason (<= maxLoggedReasonLen) is
+// single-line, printable, valid UTF-8, and bounded in serialized JSON size.
+// Secret redaction runs before escaping and composition, so auditlog passes the
+// composed elements through unchanged without expanding them past those bounds.
 func nextEscapedLogUnit(s string, i int) (unit string, jsonLen int, consumed int) {
 	b := s[i]
 	if b < utf8.RuneSelf {
@@ -128,13 +133,12 @@ func truncateEscapedLogString(s string, maxLen int, withHash bool) string {
 	const ellipsis = "..."
 	suffixLen := len(ellipsis)
 	if withHash {
-		suffixLen = len("...#00000000")
+		suffixLen = len(ellipsis) + 1 + loggedRefHashBytes*2
 	}
 	if maxLen <= suffixLen {
 		suffix := ellipsis
 		if withHash {
-			sum := sha256.Sum256([]byte(s))
-			suffix = ellipsis + "#" + hex.EncodeToString(sum[:4])
+			suffix = ellipsis + "#" + loggedRefHash(s)
 		}
 		return suffix[:maxLen]
 	}
@@ -166,10 +170,46 @@ func truncateEscapedLogString(s string, maxLen int, withHash bool) string {
 
 	out := b.String()[:prefixCut]
 	if withHash {
-		sum := sha256.Sum256([]byte(s))
-		return out + ellipsis + "#" + hex.EncodeToString(sum[:4])
+		return out + ellipsis + "#" + loggedRefHash(s)
 	}
 	return out + ellipsis
+}
+
+func loggedRefHash(rawRef string) string {
+	sum := sha256.Sum256([]byte(rawRef))
+	return hex.EncodeToString(sum[:loggedRefHashBytes])
+}
+
+func stripCRLF(s string) string {
+	return strings.NewReplacer("\r", "", "\n", "").Replace(s)
+}
+
+func stripRefLayoutControls(s string) string {
+	return strings.NewReplacer("\r", "", "\n", "", "\t", "").Replace(s)
+}
+
+// refContainsSecret checks rawRef (before escaping) using logscrub's whole-value
+// secret detector and its obfuscation-stripping projections. Because valid git
+// refs never contain CR/LF/TAB, any ref that does is also checked with those
+// controls removed so newline- or tab-split tokens are redacted whole.
+func refContainsSecret(rawRef string) bool {
+	if logscrub.ContainsSecret(rawRef) {
+		return true
+	}
+	if strings.ContainsAny(rawRef, "\r\n\t") {
+		return logscrub.ContainsSecret(stripRefLayoutControls(rawRef))
+	}
+	return false
+}
+
+func reasonContainsSecret(rawReason string) bool {
+	if logscrub.ContainsSecret(rawReason) {
+		return true
+	}
+	if strings.ContainsAny(rawReason, "\r\n") {
+		return logscrub.ContainsSecret(stripCRLF(rawReason))
+	}
+	return false
 }
 
 func truncateLogString(s string, maxLen int) string {
@@ -191,7 +231,25 @@ func capRawReason(s string, maxLen int) string {
 }
 
 func formatLoggedRef(ref string) string {
-	return truncateEscapedLogString(ref, maxLoggedRefLen, true)
+	if refContainsSecret(ref) {
+		return "[REDACTED]#" + loggedRefHash(ref)
+	}
+	out := truncateEscapedLogString(ref, maxLoggedRefLen, true)
+	if logscrub.ContainsSecret(out) {
+		return "[REDACTED]#" + loggedRefHash(ref)
+	}
+	return out
+}
+
+func formatLoggedReason(reason string) string {
+	if reasonContainsSecret(reason) {
+		return "[REDACTED]"
+	}
+	out := truncateLogString(reason, maxLoggedReasonLen)
+	if logscrub.ContainsSecret(out) {
+		return "[REDACTED]"
+	}
+	return out
 }
 
 func formatLoggedRefUpdate(u RefUpdate) string {
@@ -217,7 +275,7 @@ func formatLoggedRefusedRefs(decisions []pushRefDecision) []string {
 		}
 		entry := formatLoggedRef(d.Ref)
 		if d.Reason != "" {
-			entry += ": " + truncateLogString(d.Reason, maxLoggedReasonLen)
+			entry += ": " + formatLoggedReason(d.Reason)
 		}
 		out = append(out, entry)
 	}
@@ -515,7 +573,11 @@ func (s *reportStatusParser) handleLine(raw []byte) {
 			s.unpackOK = true
 		} else {
 			s.unpackOK = false
-			s.unpackReason = capRawReason(strings.TrimSpace(sanitizeStatusMessage(rest)), maxLoggedReasonLen)
+			if reasonContainsSecret(rest) {
+				s.unpackReason = "[REDACTED]"
+			} else {
+				s.unpackReason = capRawReason(strings.TrimSpace(sanitizeStatusMessage(rest)), maxLoggedReasonLen)
+			}
 		}
 		return
 	}
@@ -535,10 +597,16 @@ func (s *reportStatusParser) handleLine(raw []byte) {
 			s.malformed = true
 			return
 		}
+		loggedReason := ""
+		if reasonContainsSecret(reason) {
+			loggedReason = "[REDACTED]"
+		} else {
+			loggedReason = capRawReason(strings.TrimSpace(sanitizeStatusMessage(reason)), maxLoggedReasonLen)
+		}
 		s.refs = append(s.refs, refPushStatus{
 			Ref:    ref,
 			OK:     false,
-			Reason: capRawReason(strings.TrimSpace(sanitizeStatusMessage(reason)), maxLoggedReasonLen),
+			Reason: loggedReason,
 		})
 		return
 	}
@@ -587,7 +655,7 @@ func classifyPushOutcome(
 			if status.UnpackOK {
 				out.Unpack = "ok"
 			} else if status.UnpackReason != "" {
-				out.Unpack = truncateLogString(status.UnpackReason, maxLoggedReasonLen)
+				out.Unpack = formatLoggedReason(status.UnpackReason)
 			} else {
 				out.Unpack = "failed"
 			}
@@ -622,7 +690,11 @@ func classifyPushOutcome(
 				seen[rs.Ref] = false
 				entry := "ng " + loggedRef
 				if rs.Reason != "" {
-					entry += " " + truncateLogString(rs.Reason, maxLoggedReasonLen)
+					candidate := entry + " " + formatLoggedReason(rs.Reason)
+					if logscrub.ContainsSecret(candidate) {
+						candidate = entry + " [REDACTED]"
+					}
+					entry = candidate
 				}
 				nonOKEntries = append(nonOKEntries, entry)
 				if len(inOrder) < maxLoggedRefs {
