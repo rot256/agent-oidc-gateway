@@ -559,14 +559,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	confirmed := false
+	confirmedPairs := authRes.Pairs
 	if authRes.ConfirmUse != nil {
 		used := authRes.Pairs
 		if evidence != nil {
-			used = evidence.authorizedPairs(upstreamCtx, used, authRes.ScopeLabelKeys, project, authRes.AgentLabelKeys, matched, rawBody, forwardBody)
+			live := liveAuthPairs(authRes)
+			used = evidence.authorizedPairs(upstreamCtx, live, authRes.ScopeLabelKeys, project, authRes.AgentLabelKeys, matched, rawBody, forwardBody, len(live) != len(authRes.Pairs))
 		}
 		var end time.Time
 		selected, end, confirmed = authRes.ConfirmUse(upstreamCtx, used)
 		if confirmed && applyOperationDeadline(end) {
+			confirmedPairs = used
 			for _, grantCtx := range selected {
 				if grantCtx.Err() != nil {
 					confirmed = false
@@ -680,7 +683,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// affected resources via fresh GETs and do not inspect the response body.
 	if zoneRoute {
 		h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "allow", "", resp.StatusCode)
-		h.serveZoneResponse(w, resp, resp.Body, matched, authRes, project, ended, beginDisclosure)
+		h.serveZoneResponse(w, resp, resp.Body, matched, authRes, confirmedPairs, project, ended, beginDisclosure)
 		return
 	}
 
@@ -848,6 +851,7 @@ func (h *Handler) serveZoneResponse(
 	body io.Reader,
 	matched *MatchedRoute,
 	authRes *hetznerpolicy.HetznerAuthResult,
+	confirmedPairs []grants.Pair,
 	project string,
 	ended, beginDisclosure func() bool,
 ) {
@@ -857,7 +861,7 @@ func (h *Handler) serveZoneResponse(
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
 	}
-	caps := summarizeGrantCapabilities(authRes.Pairs, project, APICloud)
+	caps := summarizeGrantCapabilities(confirmedPairs, project, APICloud)
 	var filtered []byte
 	err := readErr
 	if err == nil {
@@ -1483,6 +1487,27 @@ func (w *preflightGrantWatch) requireManagedCertDomains(domains []string) {
 	w.update(next)
 }
 
+func liveAuthPairs(authRes *hetznerpolicy.HetznerAuthResult) []grants.Pair {
+	if authRes == nil || len(authRes.PairContexts) == 0 {
+		if authRes == nil {
+			return nil
+		}
+		return authRes.Pairs
+	}
+	live := make([]grants.Pair, 0, len(authRes.Pairs))
+	for _, pair := range authRes.Pairs {
+		ctxs := authRes.PairContexts[pair]
+		if len(ctxs) == 0 {
+			live = append(live, pair)
+			continue
+		}
+		if slices.ContainsFunc(ctxs, func(ctx context.Context) bool { return ctx != nil && ctx.Err() == nil }) {
+			live = append(live, pair)
+		}
+	}
+	return live
+}
+
 func (w *preflightGrantWatch) check() {
 	if w == nil || w.authRes == nil || len(w.authRes.PairContexts) == 0 {
 		return
@@ -1494,17 +1519,7 @@ func (w *preflightGrantWatch) check() {
 	if !canAuthorizePreflight(w.authRes.Pairs, req) {
 		return
 	}
-	live := make([]grants.Pair, 0, len(w.authRes.Pairs))
-	for _, pair := range w.authRes.Pairs {
-		ctxs := w.authRes.PairContexts[pair]
-		if len(ctxs) == 0 {
-			live = append(live, pair)
-			continue
-		}
-		if slices.ContainsFunc(ctxs, func(ctx context.Context) bool { return ctx != nil && ctx.Err() == nil }) {
-			live = append(live, pair)
-		}
-	}
+	live := liveAuthPairs(w.authRes)
 	if !canAuthorizePreflight(live, req) && w.onEnd != nil {
 		w.onEnd()
 	}

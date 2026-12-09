@@ -728,3 +728,139 @@ func TestConcurrencyPreflightRevokeCancelsFetchAndReleasesLock(t *testing.T) {
 		})
 	}
 }
+
+func TestConcurrencyDNSReadConfirmUseOnlyBindsAuthorizingZone(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		pairs          []credservice.PairInput
+		revokeIdx      int
+		wantStatus     int
+		wantFullLabels bool
+	}{
+		{
+			name: "zone_A_and_B_revoke_B_succeeds",
+			pairs: []credservice.PairInput{
+				{Permission: "hcloud:dns", Target: "staging/example.com"},
+				{Permission: "hcloud:dns", Target: "staging/other.org"},
+			},
+			revokeIdx:      1,
+			wantStatus:     http.StatusOK,
+			wantFullLabels: true,
+		},
+		{
+			name: "zone_A_and_B_revoke_A_denies",
+			pairs: []credservice.PairInput{
+				{Permission: "hcloud:dns", Target: "staging/example.com"},
+				{Permission: "hcloud:dns", Target: "staging/other.org"},
+			},
+			revokeIdx:  0,
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name: "record_A_and_zone_B_revoke_B_succeeds",
+			pairs: []credservice.PairInput{
+				{Permission: "hcloud:dns", Target: "staging/example.com/www"},
+				{Permission: "hcloud:dns", Target: "staging/other.org"},
+			},
+			revokeIdx:      1,
+			wantStatus:     http.StatusOK,
+			wantFullLabels: false,
+		},
+		{
+			name: "record_A_and_zone_B_revoke_A_denies",
+			pairs: []credservice.PairInput{
+				{Permission: "hcloud:dns", Target: "staging/example.com/www"},
+				{Permission: "hcloud:dns", Target: "staging/other.org"},
+			},
+			revokeIdx:  0,
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name: "zone_wide_A_and_record_A_revoke_record_succeeds",
+			pairs: []credservice.PairInput{
+				{Permission: "hcloud:dns", Target: "staging/example.com"},
+				{Permission: "hcloud:dns", Target: "staging/example.com/www"},
+			},
+			revokeIdx:      1,
+			wantStatus:     http.StatusOK,
+			wantFullLabels: true,
+		},
+		{
+			name: "zone_wide_A_and_record_A_revoke_zone_wide_denies",
+			pairs: []credservice.PairInput{
+				{Permission: "hcloud:dns", Target: "staging/example.com"},
+				{Permission: "hcloud:dns", Target: "staging/example.com/www"},
+			},
+			revokeIdx:  0,
+			wantStatus: http.StatusForbidden,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestHarness(t)
+			h.api.seed("staging", "/zones", 201, "other.org", map[string]string{}, nil)
+			proxy := NewHandler(h.svc, nil, WithCloudBaseURL(h.api.cloudBaseURL()), WithUpstreamCA(h.api.caPEM))
+			defer proxy.CloseIdleConnections()
+
+			tok, gs := issueRealProjectBearer(t, h.svc, "staging", tc.pairs...)
+
+			// The first GET /v1/zones/example.com is the policy preflight lookup;
+			// the second is the actual forwarded read after ConfirmUse has bound
+			// the selected grants.
+			var getCount atomic.Int32
+			forwardedEntered := make(chan struct{})
+			releaseForwarded := make(chan struct{})
+			var enteredOnce, releaseOnce sync.Once
+			release := func() { releaseOnce.Do(func() { close(releaseForwarded) }) }
+			defer release()
+
+			h.api.mu.Lock()
+			h.api.onRequest = func(r *http.Request, _ *MatchedRoute) {
+				if r.Method == http.MethodGet && r.URL.Path == "/v1/zones/example.com" {
+					if getCount.Add(1) == 2 {
+						enteredOnce.Do(func() { close(forwardedEntered) })
+						select {
+						case <-r.Context().Done():
+						case <-releaseForwarded:
+						}
+					}
+				}
+			}
+			h.api.mu.Unlock()
+
+			rec := httptest.NewRecorder()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				req := httptest.NewRequest(http.MethodGet, enrolled.Origin+"/hcloud/staging/v1/zones/example.com", nil)
+				req.Header.Set("Authorization", "Bearer "+tok)
+				enrolled.WithTLSPeer(proxy).ServeHTTP(rec, req)
+			}()
+
+			awaitHetznerFence(t, forwardedEntered, "forwarded zone read to reach upstream")
+
+			target := gs[tc.revokeIdx]
+			if err := h.svc.RevokeGrant(t.Context(), target.SessionID, target.GrantID, "approver", nil); err != nil {
+				t.Fatalf("RevokeGrant: %v", err)
+			}
+			if tc.wantStatus == http.StatusOK {
+				release()
+			}
+			awaitHetznerFence(t, done, "zone read handler to finish")
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d (body=%q)", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			if tc.wantStatus == http.StatusOK {
+				var body struct {
+					Zone map[string]any `json:"zone"`
+				}
+				if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+					t.Fatalf("decode zone response: %v (body=%q)", err, rec.Body.String())
+				}
+				_, hasLabels := body.Zone["labels"]
+				if hasLabels != tc.wantFullLabels {
+					t.Fatalf("zone labels present = %v, want %v (body=%q)", hasLabels, tc.wantFullLabels, rec.Body.String())
+				}
+			}
+		})
+	}
+}

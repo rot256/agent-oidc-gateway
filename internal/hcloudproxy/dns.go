@@ -722,6 +722,15 @@ func resolveCanonicalZone(
 	return canonZone, zoneObj, nil
 }
 
+// zoneReadNeedsProjection reports whether a DNS zone read must be projected to
+// record-scoped metadata instead of returning the full upstream response.
+func zoneReadNeedsProjection(matched *MatchedRoute, caps grantCapabilities) bool {
+	return matched.Route.Method == http.MethodGet &&
+		isZoneRoute(matched.Route) &&
+		!caps.canRead &&
+		!caps.allowsDNSZoneWide(matched.Params[resolvedZoneParam])
+}
+
 // filterZoneResponse rewrites a DNS zone response before it reaches the
 // agent (N3, Astra 6):
 //   - every "tsig_key" value anywhere in the document is redacted, for every
@@ -744,7 +753,7 @@ func filterZoneResponse(matched *MatchedRoute, caps grantCapabilities, status in
 	if dec.More() {
 		return nil, errors.New("trailing data after zone response")
 	}
-	if matched.Route.Method == http.MethodGet && !caps.canRead && !caps.allowsDNSZoneWide(matched.Params[resolvedZoneParam]) {
+	if zoneReadNeedsProjection(matched, caps) {
 		projected, err := projectRecordScopedRead(matched, status, root)
 		if err != nil {
 			return nil, err
