@@ -221,6 +221,7 @@ var safeClientSentinels = []error{
 	ErrServiceCAUsage,
 	ErrGitHubRequestTooLarge,
 	ErrRepoSelection,
+	ErrNotOnLocalBranch,
 	ErrSSHExecRejected,
 	ErrSignatureFileExists,
 	ErrTagSigningUnsupported,

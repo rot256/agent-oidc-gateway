@@ -28,6 +28,9 @@ var (
 	// ErrRepoSelection indicates invalid or ambiguous repository selection input
 	// (distinct from operational working-directory or git execution errors).
 	ErrRepoSelection = errors.New("repository selection failed")
+	// ErrNotOnLocalBranch indicates HEAD is detached or does not reference a
+	// local branch under refs/heads/.
+	ErrNotOnLocalBranch = errors.New("could not determine current branch (not on a local branch); pass --head <branch>")
 
 	reGitHubOwner = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
 	reGitHubRepo  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
@@ -710,14 +713,18 @@ func CurrentGitBranch(ctx context.Context, cwd string, getenv GetenvFunc) (strin
 	if err != nil {
 		return "", errors.New("could not determine current branch (git not found in PATH); pass --head <branch>")
 	}
-	out, _, err := runSanitizedGit(ctx, gitBin, dir, "symbolic-ref", "--quiet", "--short", "HEAD")
+	out, _, err := runSanitizedGit(ctx, gitBin, dir, "symbolic-ref", "--quiet", "HEAD")
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return "", ctxErr
 		}
-		return "", errors.New("could not determine current branch (not on a local branch); pass --head <branch>")
+		return "", ErrNotOnLocalBranch
 	}
-	branch := strings.TrimRight(string(out), "\r\n")
+	ref := strings.TrimSuffix(strings.TrimSuffix(string(out), "\n"), "\r")
+	branch, ok := strings.CutPrefix(ref, "refs/heads/")
+	if !ok {
+		return "", fmt.Errorf("%w: HEAD references %q", ErrNotOnLocalBranch, ref)
+	}
 	if err := githubpolicy.ValidateUTF8BranchName(branch); err != nil {
 		return "", fmt.Errorf("invalid current branch name; pass --head <branch>: %w", err)
 	}
