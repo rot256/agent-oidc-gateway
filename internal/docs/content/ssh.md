@@ -65,30 +65,29 @@ gw git -C REPO push -u origin HEAD
 
 ### Commit signing under `gw git`
 
-In an enrolled workspace, `gw git` reads locally cached gateway capabilities
-(populated by `gw init`, `gw caps`, `gw status`, or the first `gw git`
-invocation when no valid cache exists yet) and adds only transient routing
-settings per invocation via `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` /
-`GIT_CONFIG_VALUE_n` and `GIT_SSH_COMMAND` without writing any Git config file
-(no one-time setup step):
+In an enrolled workspace, `gw git` prepares routing strictly locally (never
+contacting the gateway) using locally cached gateway capabilities when present
+(populated by `gw init`, `gw caps`, `gw status`, or on the first signing
+attempt) and adds only transient routing settings per invocation via
+`GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n` and
+`GIT_SSH_COMMAND` without writing any Git config file (no one-time setup step):
 
 - The complete set of transient settings `gw git` adds in an enrolled workspace
   is: `url.*.insteadOf` for GitHub, `GIT_SSH_COMMAND`, `gpg.format=ssh`,
   `gpg.ssh.program` set to the absolute path of the `gw` executable itself (no
   helper symlink is written into the state directory), and
   `user.signingKey=key::<signing_public_key>` (or a non-signing placeholder key
-  when the gateway currently has no signing key configured).
+  when no valid local cache exists yet or the gateway has no signing key
+  configured).
 - `gw git` never sets `user.name`, `user.email`, `commit.gpgSign`,
   `tag.gpgSign`, or `push.gpgSign`. Commit identity and whether Git signs are
   controlled solely by your Git configuration and flags (`user.name`,
   `user.email`, `commit.gpgSign`, `tag.gpgSign`, `push.gpgSign`, `-S`,
   `--no-gpg-sign`).
-- Once the local capabilities cache is present, commands that neither sign nor
-  talk to a remote (such as `status`, `diff`, `log`, or unsigned commits) never
-  contact the gateway and work while the gateway is locked or unreachable. If an
-  enrolled workspace has no valid cache yet, `gw git` fetches capabilities once
-  and writes the cache before running Git (failing with an error if the gateway
-  cannot be reached).
+- Commands that neither sign nor talk to a remote (such as `status`, `diff`,
+  `log`, or unsigned commits) never contact the gateway and work while the
+  gateway is locked or unreachable, even when no local capabilities cache exists
+  yet.
 - Nothing is written into `.git/config`. `gw git` omits signing routing only
   when `GW_DIR` is unset (not present in the environment) and no `.gw` workspace
   exists anywhere upward.
@@ -98,7 +97,8 @@ settings per invocation via `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` /
   network calls. Invalid or overflowing `GIT_CONFIG_COUNT` values are left
   untouched without adding config entries so native Git handles or reports them.
 - When Git actually invokes signing (`gpg.ssh.program`), `gw` contacts the
-  gateway to verify live capabilities and sign the commit over `sign@`:
+  gateway to verify live capabilities, update the local cache, and sign the
+  commit over `sign@`:
   - If the gateway has no signing key configured, signing fails with an error
     suggesting `--no-gpg-sign` (never silently falling back to a personal
     signing key). If an operator enables signing later, `gw` picks up the live
