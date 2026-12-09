@@ -565,6 +565,16 @@ func TestEncodeGitHubRequestEscapedCapAndErrorClassification(t *testing.T) {
 		t.Fatal("permission_denied must not be classified as authentication error")
 	}
 
+	selfApproveErr := parseRemoteAPIError(&http.Response{StatusCode: http.StatusUnprocessableEntity, Header: make(http.Header)}, []byte(
+		`{"error":{"code":"self_approval_not_allowed","message":"GitHub does not allow approving a pull request authored by the gateway's GitHub account."}}`,
+	))
+	if !IsSelfApprovalError(selfApproveErr) || IsAuthenticationError(selfApproveErr) || IsMissingGrantError(selfApproveErr) {
+		t.Fatalf("unexpected classification for self_approval_not_allowed: %v", selfApproveErr)
+	}
+	if IsSelfApprovalError(policyErr) {
+		t.Fatal("permission_denied must not be classified as self_approval_not_allowed")
+	}
+
 	upgradeErr := parseRemoteAPIError(&http.Response{
 		StatusCode: http.StatusUpgradeRequired,
 		Header:     http.Header{gwcompat.MinimumHeader: []string{"v0.1.1"}},

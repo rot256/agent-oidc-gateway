@@ -276,6 +276,8 @@ func safeRemoteErrorInfo(status int, code string) (desc string, hasHint bool, ok
 		return "pull request uses a merge queue; merge it on GitHub", true, true
 	case status == http.StatusConflict && code == "merge_refused":
 		return "GitHub refused to merge this pull request", false, true
+	case status == http.StatusUnprocessableEntity && code == "self_approval_not_allowed":
+		return "GitHub does not allow approving a pull request authored by the gateway's GitHub account", false, true
 	case status == http.StatusConflict && code == "workflow_ambiguous":
 		return "more than one workflow matches; use its ID or file name", true, true
 	case status == http.StatusConflict && code == "pr_closed":

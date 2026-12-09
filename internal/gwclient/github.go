@@ -90,6 +90,13 @@ func IsMissingGrantError(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.Status == http.StatusForbidden && apiErr.Code == "grant_missing"
 }
 
+// IsSelfApprovalError reports whether err is a gateway 422 self_approval_not_allowed
+// error returned when GitHub refuses approving the account's own pull request.
+func IsSelfApprovalError(err error) bool {
+	var apiErr *RemoteAPIError
+	return errors.As(err, &apiErr) && apiErr.Status == http.StatusUnprocessableEntity && apiErr.Code == "self_approval_not_allowed"
+}
+
 // IsAuthenticationError reports whether err indicates missing, expired, or
 // rejected workspace enrollment authentication (as opposed to a policy or
 // grant refusal on an authenticated identity).

@@ -323,6 +323,7 @@ type ghFixtureState struct {
 	watchStart       time.Time
 	lastCreatedPR    map[string]any
 	lastEditedPR     map[string]any
+	lastReviewedPR   map[string]any
 	lastMergedPR     map[string]any
 	lastCreatedIss   map[string]any
 	lastIssueState   map[string]any
@@ -844,6 +845,34 @@ func (st *ghFixtureState) serveHTTP(t *testing.T, w http.ResponseWriter, r *http
 		}
 		st.mu.Unlock()
 		write(http.StatusOK, restPR(n))
+
+	case r.Method == http.MethodPost && (strings.EqualFold(subPath, "/pulls/42/reviews") || strings.EqualFold(subPath, "/pulls/43/reviews")):
+		st.writes.Add(1)
+		var in map[string]any
+		_ = json.Unmarshal(rawBody, &in)
+		st.mu.Lock()
+		st.lastReviewedPR = in
+		st.mu.Unlock()
+		ev, _ := in["event"].(string)
+		if strings.EqualFold(subPath, "/pulls/43/reviews") && ev == "APPROVE" {
+			write(http.StatusUnprocessableEntity, map[string]any{
+				"message": "Unprocessable Entity",
+				"errors":  []string{"Can not approve your own pull request"},
+			})
+			return
+		}
+		state := "COMMENTED"
+		switch ev {
+		case "APPROVE":
+			state = "APPROVED"
+		case "REQUEST_CHANGES":
+			state = "CHANGES_REQUESTED"
+		}
+		write(http.StatusOK, map[string]any{
+			"id":       501,
+			"state":    state,
+			"html_url": "https://github.com/Acme/widgets/pull/42#pullrequestreview-501",
+		})
 
 	case r.Method == http.MethodPut && strings.EqualFold(subPath, "/pulls/42/merge"):
 		st.writes.Add(1)
@@ -5128,6 +5157,90 @@ func TestGHAndCILogVersionCheck426(t *testing.T) {
 			t.Fatalf("outdated %v: code=%d out=%q err=%q (want %q) calls=%d writes=%d",
 				tc.argv, code, out, errOut, tc.want, st.calls.Load(), st.writes.Load())
 		}
+	}
+}
+
+func TestGHPRReviewEndToEnd(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	h := startGHGatewayHarness(t, now, 7*24*time.Hour, 30*24*time.Hour)
+	st := h.upstream.state
+	wsDir := t.TempDir()
+	h.enrollWorkspace(t, wsDir, "agent")
+
+	runCLI := func(stdin string, args ...string) (int, string, string) {
+		var out, errOut bytes.Buffer
+		var in io.Reader
+		if stdin != "" {
+			in = strings.NewReader(stdin)
+		}
+		code := runWithOptions(t.Context(), args, cliOptions{
+			cwd:    wsDir,
+			getenv: h.getenvMap(nil),
+			stdin:  in,
+			stdout: &out,
+			stderr: &errOut,
+			nowFn:  h.Now,
+		})
+		return code, out.String(), errOut.String()
+	}
+
+	// 1. Offline help includes pr review.
+	code, out, errOut := runCLI("", "gh", "pr", "review", "--help")
+	if code != 0 || errOut != "" || !strings.Contains(out, "--approve") || !strings.Contains(out, "--request-changes") {
+		t.Fatalf("pr review --help: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// 2. Missing grant -> exit 1 with shell-quoted github:pull-requests:write hint.
+	code, out, errOut = runCLI("", "gh", "pr", "review", "42", "--approve", "-R", "Acme/widgets")
+	if code != 1 || out != "" || !strings.Contains(errOut, `run: gw request 'github:pull-requests:write=Acme/widgets'`) {
+		t.Fatalf("pr review without grant: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Grant github:pull-requests:write on Acme/widgets.
+	h.grantPairs(t, wsDir, "github:pull-requests:write=Acme/widgets")
+
+	// 3. Approve without body.
+	st.resetCounters()
+	code, out, errOut = runCLI("", "gh", "pr", "review", "42", "--approve", "-R", "Acme/widgets")
+	if code != 0 || out != "" || !strings.Contains(errOut, "Approved pull request Acme/widgets#42") || st.writes.Load() != 1 {
+		t.Fatalf("pr review --approve: code=%d out=%q err=%q writes=%d", code, out, errOut, st.writes.Load())
+	}
+	st.mu.Lock()
+	gotEvent, _ := st.lastReviewedPR["event"].(string)
+	gotBody, _ := st.lastReviewedPR["body"].(string)
+	st.mu.Unlock()
+	if gotEvent != "APPROVE" || gotBody != "" {
+		t.Fatalf("unexpected approve payload: event=%q body=%q", gotEvent, gotBody)
+	}
+
+	// 4. Comment with -b and request-changes with -F -.
+	code, out, errOut = runCLI("", "gh", "pr", "review", "42", "--comment", "-b", "Looks good", "-R", "Acme/widgets")
+	if code != 0 || out != "" || !strings.Contains(errOut, "Reviewed pull request Acme/widgets#42") {
+		t.Fatalf("pr review --comment: code=%d out=%q err=%q", code, out, errOut)
+	}
+	code, out, errOut = runCLI("Please fix line 10", "gh", "pr", "review", "42", "--request-changes", "-F", "-", "-R", "Acme/widgets")
+	if code != 0 || out != "" || !strings.Contains(errOut, "Requested changes to pull request Acme/widgets#42") {
+		t.Fatalf("pr review --request-changes: code=%d out=%q err=%q", code, out, errOut)
+	}
+	st.mu.Lock()
+	gotEvent, _ = st.lastReviewedPR["event"].(string)
+	gotBody, _ = st.lastReviewedPR["body"].(string)
+	st.mu.Unlock()
+	if gotEvent != "REQUEST_CHANGES" || gotBody != "Please fix line 10" {
+		t.Fatalf("unexpected request-changes payload: event=%q body=%q", gotEvent, gotBody)
+	}
+
+	// 5. Blank body for --comment fails locally with 0 upstream writes.
+	st.resetCounters()
+	code, out, errOut = runCLI("", "gh", "pr", "review", "42", "--comment", "-b", "   ", "-R", "Acme/widgets")
+	if code != 1 || out != "" || !strings.Contains(errOut, "review body cannot be blank") || st.writes.Load() != 0 {
+		t.Fatalf("blank comment review: code=%d out=%q err=%q writes=%d", code, out, errOut, st.writes.Load())
+	}
+
+	// 6. Self-approval refusal surfaces typed 422 self_approval_not_allowed error.
+	code, out, errOut = runCLI("", "gh", "pr", "review", "43", "--approve", "-R", "Acme/widgets")
+	if code != 1 || out != "" || !strings.Contains(errOut, "422 self_approval_not_allowed") {
+		t.Fatalf("self-approval refusal: code=%d out=%q err=%q", code, out, errOut)
 	}
 }
 

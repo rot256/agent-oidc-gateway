@@ -58,6 +58,14 @@ func (s *Service) AgentOperations() map[string]credservice.AgentOperation {
 				}
 				return commentResponse(s.PRComment(ctx, PRCommentInput{Identity: id, Repo: i.Repo, Number: i.Number, Body: i.Body}))
 			}),
+		api.Prefix + api.PRReview: agentOperation(githubpolicy.PermPullRequestsWrite, "Supply a pull request number, a review action (APPROVE, COMMENT, or REQUEST_CHANGES), and a nonempty body for COMMENT or REQUEST_CHANGES.",
+			func(i api.PRReviewInput) string { return i.Repo },
+			func(ctx context.Context, id credservice.Identity, i api.PRReviewInput) (*api.PRReviewResult, error) {
+				if !validNumber(i.Number) {
+					return nil, ErrInvalidInput
+				}
+				return s.PRReview(ctx, PRReviewInput{Identity: id, Repo: i.Repo, Number: i.Number, Event: i.Event, Body: i.Body})
+			}),
 		api.Prefix + api.PRMerge: agentOperation(githubpolicy.PermPullRequestsWrite, "Supply a pull request number, a merge method, and the reviewed head SHA.",
 			func(i api.PRMergeInput) string { return i.Repo },
 			func(ctx context.Context, id credservice.Identity, i api.PRMergeInput) (*api.PRMergeResult, error) {
@@ -195,6 +203,8 @@ func githubProblem(err error, perm, target, invalid string) credservice.AgentPro
 		return problem(http.StatusConflict, "merge_queue", "This pull request uses a merge queue. Merge it on GitHub.")
 	case errors.Is(err, errMergeRefused):
 		return problem(http.StatusConflict, "merge_refused", "GitHub refused to merge this pull request. Check its current state on GitHub.")
+	case errors.Is(err, ErrSelfApprovalNotAllowed):
+		return problem(http.StatusUnprocessableEntity, "self_approval_not_allowed", "GitHub does not allow approving a pull request authored by the gateway's GitHub account.")
 	case errors.Is(err, errLabelNotFound):
 		return problem(http.StatusBadRequest, "label_not_found", "A supplied label does not exist in this repository.")
 	case errors.Is(err, errIssueLabelsRefused):

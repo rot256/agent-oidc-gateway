@@ -9,6 +9,7 @@ const (
 	PRDiff          = "pr-diff"
 	PREdit          = "pr-edit"
 	PRComment       = "pr-comment"
+	PRReview        = "pr-review"
 	PRMerge         = "pr-merge"
 	IssueView       = "issue-view"
 	IssueList       = "issue-list"
@@ -52,6 +53,26 @@ type CommentInput struct {
 	Repo   string `json:"repo"`
 	Number int    `json:"number"`
 	Body   string `json:"body"`
+}
+
+// Pull request review events accepted by pr-review.
+const (
+	PRReviewEventApprove        = "APPROVE"
+	PRReviewEventComment        = "COMMENT"
+	PRReviewEventRequestChanges = "REQUEST_CHANGES"
+)
+
+type PRReviewInput struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	Event  string `json:"event"`
+	Body   string `json:"body,omitempty"`
+}
+
+type PRReviewResult struct {
+	ID      int64  `json:"id"`
+	State   string `json:"state"`
+	HTMLURL string `json:"html_url"`
 }
 
 type PRMergeInput struct {

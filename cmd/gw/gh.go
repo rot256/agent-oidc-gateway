@@ -64,6 +64,7 @@ const ghSupportedCommandsSummary = `Gateway-routed "gw gh" commands:
   pr close <number>        [-R <owner/repo>]
   pr reopen <number>       [-R <owner/repo>]
   pr comment <number>      (--body <b> | --body-file <f|->) [-R <owner/repo>]
+  pr review <number>       (--approve | --comment | --request-changes) [--body <b> | --body-file <f|->] [-R <owner/repo>]
   pr merge <number>        (--merge | --squash | --rebase) [--match-head-commit <sha>] [-R <owner/repo>]
   issue list (alias: ls)   [--state <s>] [--author <a>] [--assignee <a>] [--label <l>...] [--milestone <m>] [--mention <u>] [--search <q>] [--limit <n>] [--json <fields>] [-R <owner/repo>]
   issue view <number>      [--comments] [--json <fields>] [-R <owner/repo>]
@@ -220,52 +221,55 @@ func ghArgsMinusFirstX(args []string, x string) []string {
 }
 
 type ghCommandFlags struct {
-	fs           *pflag.FlagSet
-	help         bool
-	repo         string
-	title        string
-	body         string
-	bodyFile     string
-	base         string
-	head         string
-	draft        bool
-	draftNil     *bool
-	limit        int
-	state        string
-	labels       []string
-	author       string
-	assignee     string
-	search       string
-	jsonFields   []string
-	resolvedJSON []string
-	comments     bool
-	color        string
-	nameOnly     bool
-	undo         bool
-	merge        bool
-	rebase       bool
-	squash       bool
-	matchHead    string
-	mention      string
-	milestone    string
-	reason       string
-	workflow     string
-	branch       string
-	user         string
-	event        string
-	created      string
-	commit       string
-	status       string
-	verbose      bool
-	exitStatus   bool
-	job          string
-	log          bool
-	logFailed    bool
-	attempt      uint64
-	failed       bool
-	interval     int
-	positional   []string
-	target       ghTargetProbe
+	fs             *pflag.FlagSet
+	help           bool
+	repo           string
+	title          string
+	body           string
+	bodyFile       string
+	base           string
+	head           string
+	draft          bool
+	draftNil       *bool
+	limit          int
+	state          string
+	labels         []string
+	author         string
+	assignee       string
+	search         string
+	jsonFields     []string
+	resolvedJSON   []string
+	comments       bool
+	color          string
+	nameOnly       bool
+	undo           bool
+	approve        bool
+	reviewComment  bool
+	requestChanges bool
+	merge          bool
+	rebase         bool
+	squash         bool
+	matchHead      string
+	mention        string
+	milestone      string
+	reason         string
+	workflow       string
+	branch         string
+	user           string
+	event          string
+	created        string
+	commit         string
+	status         string
+	verbose        bool
+	exitStatus     bool
+	job            string
+	log            bool
+	logFailed      bool
+	attempt        uint64
+	failed         bool
+	interval       int
+	positional     []string
+	target         ghTargetProbe
 }
 
 func (pf *ghCommandFlags) changed(name string) bool {
@@ -317,6 +321,7 @@ func printGHGroupHelp(w io.Writer, group string) bool {
 		fmt.Fprintln(w, "  close:         Close a pull request")
 		fmt.Fprintln(w, "  reopen:        Reopen a pull request")
 		fmt.Fprintln(w, "  comment:       Add a comment to a pull request")
+		fmt.Fprintln(w, "  review:        Add a review to a pull request")
 		fmt.Fprintln(w, "  merge:         Merge a pull request")
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "FLAGS")
@@ -390,7 +395,7 @@ func normalizeGHSubcommand(group, sub string) (string, bool) {
 			return "create", true
 		case "list", "ls":
 			return "list", true
-		case "view", "checks", "diff", "edit", "ready", "close", "reopen", "comment", "merge":
+		case "view", "checks", "diff", "edit", "ready", "close", "reopen", "comment", "review", "merge":
 			return sub, true
 		}
 	case "issue":
@@ -548,6 +553,20 @@ func printGHSubcommandHelp(w io.Writer, group, sub string) bool {
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "FLAGS")
 		fmt.Fprintln(w, "  -b, --body text                The comment body text")
+		fmt.Fprintln(w, "  -F, --body-file file           Read body text from file (use \"-\" for stdin)")
+		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
+		fmt.Fprintln(w, "  -h, --help                     Show help for command")
+	case "pr review":
+		fmt.Fprintln(w, "Add a review to a pull request.")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "USAGE")
+		fmt.Fprintln(w, "  gw gh pr review <number> (--approve | --comment | --request-changes) [flags]")
+		fmt.Fprintln(w, "")
+		fmt.Fprintln(w, "FLAGS")
+		fmt.Fprintln(w, "  -a, --approve                  Approve pull request")
+		fmt.Fprintln(w, "  -c, --comment                  Comment on a pull request")
+		fmt.Fprintln(w, "  -r, --request-changes          Request changes on a pull request")
+		fmt.Fprintln(w, "  -b, --body text                Specify the body of a review")
 		fmt.Fprintln(w, "  -F, --body-file file           Read body text from file (use \"-\" for stdin)")
 		fmt.Fprintln(w, "  -R, --repo [HOST/]OWNER/REPO   Select repository on github.com")
 		fmt.Fprintln(w, "  -h, --help                     Show help for command")
@@ -945,6 +964,8 @@ func runGH(ctx context.Context, args []string, opts cliOptions) int {
 		code = execGHPRSetState(ctx, pf, opts, "open")
 	case "pr comment":
 		code = execGHComment(ctx, pf, opts, true)
+	case "pr review":
+		code = execGHPRReview(ctx, pf, opts)
 	case "pr merge":
 		code = execGHPRMerge(ctx, pf, opts)
 	case "issue list":
@@ -1032,6 +1053,13 @@ func newGHSubcommandFlagSet(group, canonSub string) *ghCommandFlags {
 		fs.BoolVar(&pf.undo, "undo", false, "")
 	case "pr comment", "issue comment":
 		// cli/cli v2.46.0 pkg/cmd/pr/comment/comment.go#L73-L74 & pkg/cmd/issue/comment/comment.go#L67-L68
+		fs.StringVarP(&pf.body, "body", "b", "", "")
+		fs.StringVarP(&pf.bodyFile, "body-file", "F", "", "")
+	case "pr review":
+		// cli/cli v2.46.0 pkg/cmd/pr/review/review.go#L88-L92
+		fs.BoolVarP(&pf.approve, "approve", "a", false, "")
+		fs.BoolVarP(&pf.reviewComment, "comment", "c", false, "")
+		fs.BoolVarP(&pf.requestChanges, "request-changes", "r", false, "")
 		fs.StringVarP(&pf.body, "body", "b", "", "")
 		fs.StringVarP(&pf.bodyFile, "body-file", "F", "", "")
 	case "pr merge":
@@ -2117,6 +2145,85 @@ func execGHComment(ctx context.Context, pf *ghCommandFlags, opts cliOptions, isP
 
 	line := gwclient.SanitizeDisplayText(res.HTMLURL) + "\n"
 	if !writeCheckedGHOutput(opts.stdout, opts.stderr, prefix, []byte(line), "comment was posted on GitHub") {
+		return exitGHError
+	}
+	return exitOK
+}
+
+func execGHPRReview(ctx context.Context, pf *ghCommandFlags, opts cliOptions) int {
+	// cli/cli v2.46.0 pkg/cmd/pr/review/review.go#L60-L120
+	num, ok := parseGHItemNumber(pf.positional)
+	if !ok {
+		return ghFallbackNative
+	}
+
+	actions := 0
+	event := ""
+	if pf.approve {
+		actions++
+		event = githubapi.PRReviewEventApprove
+	}
+	if pf.reviewComment {
+		actions++
+		event = githubapi.PRReviewEventComment
+	}
+	if pf.requestChanges {
+		actions++
+		event = githubapi.PRReviewEventRequestChanges
+	}
+	if actions != 1 {
+		return ghFallbackNative
+	}
+
+	hasBodyFlag := pf.changed("body")
+	hasFileFlag := pf.changed("body-file")
+	if hasBodyFlag && hasFileFlag {
+		return ghFallbackNative
+	}
+	if event != githubapi.PRReviewEventApprove && !hasBodyFlag && !hasFileFlag {
+		return ghFallbackNative
+	}
+
+	repo, rCode := resolveGHRepoOrFail(ctx, pf, opts)
+	if rCode != exitOK {
+		return rCode
+	}
+
+	body := ""
+	if hasBodyFlag || hasFileFlag {
+		var bCode int
+		body, _, bCode = readGHBodyInput(ctx, pf, opts)
+		if bCode != exitOK {
+			return bCode
+		}
+		if event != githubapi.PRReviewEventApprove && strings.TrimSpace(body) == "" {
+			fmt.Fprintln(opts.stderr, "review body cannot be blank")
+			return exitGHError
+		}
+	}
+
+	var res githubapi.PRReviewResult
+	if code := callGHGateway(ctx, opts, githubapi.PRReview, githubapi.PRReviewInput{
+		Repo:   repo,
+		Number: num,
+		Event:  event,
+		Body:   body,
+	}, &res); code != exitOK {
+		return code
+	}
+
+	ioState := detectGHIO(opts)
+	cleanRepo := gwclient.SanitizeDisplayText(repo)
+	var verb string
+	switch event {
+	case githubapi.PRReviewEventApprove:
+		verb = "Approved"
+	case githubapi.PRReviewEventRequestChanges:
+		verb = "Requested changes to"
+	default:
+		verb = "Reviewed"
+	}
+	if _, err := fmt.Fprintf(opts.stderr, "%s %s pull request %s#%d\n", ioState.cs.successIcon(), verb, cleanRepo, num); err != nil {
 		return exitGHError
 	}
 	return exitOK

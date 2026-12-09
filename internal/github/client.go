@@ -60,6 +60,7 @@ var (
 type APIError struct {
 	StatusCode int
 	Message    string
+	Errors     []string
 }
 
 func (e *APIError) Error() string {
@@ -549,16 +550,46 @@ func (s *Service) doAPI(
 
 func parseGitHubAPIError(statusCode int, body []byte) error {
 	var parsed struct {
-		Message string `json:"message"`
+		Message string            `json:"message"`
+		Errors  []json.RawMessage `json:"errors"`
 	}
 	msg := ""
+	var errs []string
 	if err := json.Unmarshal(body, &parsed); err == nil {
 		msg = strings.TrimSpace(parsed.Message)
+		for _, raw := range parsed.Errors {
+			if len(errs) >= 16 {
+				break
+			}
+			var s string
+			if err := json.Unmarshal(raw, &s); err == nil {
+				s = strings.TrimSpace(s)
+				if s != "" {
+					if len(s) > 256 {
+						s = s[:256]
+					}
+					errs = append(errs, s)
+				}
+				continue
+			}
+			var obj struct {
+				Message string `json:"message"`
+			}
+			if err := json.Unmarshal(raw, &obj); err == nil {
+				s = strings.TrimSpace(obj.Message)
+				if s != "" {
+					if len(s) > 256 {
+						s = s[:256]
+					}
+					errs = append(errs, s)
+				}
+			}
+		}
 	}
 	if len(msg) > 256 {
 		msg = msg[:256]
 	}
-	return &APIError{StatusCode: statusCode, Message: msg}
+	return &APIError{StatusCode: statusCode, Message: msg, Errors: errs}
 }
 
 func (s *Service) fetchLogBytes(
