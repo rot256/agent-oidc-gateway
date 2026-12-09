@@ -328,7 +328,7 @@ func TestAgentSlidingHeldRequiresRemainingTime(t *testing.T) {
 	})
 }
 
-func TestAgentMixedPairReleaseOnlyCancelsManualPairs(t *testing.T) {
+func TestAgentReleaseNeverCancelsPendingRequest(t *testing.T) {
 	for _, held := range []bool{false, true} {
 		t.Run(fmt.Sprint("held=", held), func(t *testing.T) {
 			m := newConcManager(t, concConfig(t))
@@ -353,9 +353,22 @@ func TestAgentMixedPairReleaseOnlyCancelsManualPairs(t *testing.T) {
 			if len(x.ReleasedGrantIDs) != 1 || len(x.CanceledRequestIDs) != 0 || v.Status != RequestPending || v.ApprovalURL != res.ApproveURL {
 				t.Fatalf("release of non-manual pair canceled pending review: %+v %+v", x, v)
 			}
+			// Releasing a pair that matches a pending manual pair must leave the pending request untouched.
 			x = release(`{"pairs":[{"permission":"sign:commit"}]}`)
-			if !slices.Equal(x.CanceledRequestIDs, []string{res.RequestID}) {
-				t.Fatalf("manual pair release: %+v", x)
+			v = controlResult[requestView](t, control(m, ctx, peer, http.MethodGet, routeRequests+"/"+res.RequestID, ""), http.StatusOK)
+			if len(x.CanceledRequestIDs) != 0 || v.Status != RequestPending || v.ApprovalURL != res.ApproveURL {
+				t.Fatalf("manual pair release touched pending request: %+v %+v", x, v)
+			}
+			// Releasing --all must also leave the pending request untouched.
+			x = release(`{"all":true}`)
+			v = controlResult[requestView](t, control(m, ctx, peer, http.MethodGet, routeRequests+"/"+res.RequestID, ""), http.StatusOK)
+			if len(x.CanceledRequestIDs) != 0 || v.Status != RequestPending || v.ApprovalURL != res.ApproveURL {
+				t.Fatalf("release --all touched pending request: %+v %+v", x, v)
+			}
+			// Only DELETE /gw/v1/requests (gw clear) cancels the pending request.
+			cleared := controlResult[clearPendingResult](t, control(m, ctx, peer, http.MethodDelete, routeRequests, ""), http.StatusOK)
+			if !slices.Equal(cleared.CanceledRequestIDs, []string{res.RequestID}) {
+				t.Fatalf("clear pending: %+v", cleared)
 			}
 		})
 	}

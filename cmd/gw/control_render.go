@@ -206,9 +206,11 @@ func printReleaseResponse(w io.Writer, res gwclient.ReleaseResponse) {
 	for _, id := range res.ReleasedGrantIDs {
 		fmt.Fprintf(w, "  %s\n", gwclient.SanitizeDisplayText(id))
 	}
-	fmt.Fprintf(w, "canceled_requests: %d\n", len(res.CanceledRequestIDs))
-	for _, id := range res.CanceledRequestIDs {
-		fmt.Fprintf(w, "  %s\n", gwclient.SanitizeDisplayText(id))
+	if len(res.CanceledRequestIDs) > 0 {
+		fmt.Fprintf(w, "canceled_requests: %d\n", len(res.CanceledRequestIDs))
+		for _, id := range res.CanceledRequestIDs {
+			fmt.Fprintf(w, "  %s\n", gwclient.SanitizeDisplayText(id))
+		}
 	}
 	fmt.Fprintf(w, "remaining_grants: %d\n", len(res.Remaining))
 	for _, g := range res.Remaining {

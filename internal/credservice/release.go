@@ -117,17 +117,6 @@ func releaseSelectors(in releaseInput, catalog *grants.Catalog) ([]pairSelector,
 	return selectors, nil
 }
 
-func releaseMatchesRequest(pr *pendingRequest, selectors []pairSelector) bool {
-	for _, ps := range pr.pairSpecs {
-		for _, s := range selectors {
-			if ps.pair == s.pair && s.ipMatches(ps.awsSourceIP) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func (c *memoryCore) release(ctx context.Context, identity Identity, in releaseInput) (releaseResult, error) {
 	c.mu.Lock()
 	defer c.unlock()
@@ -167,13 +156,6 @@ func (c *memoryCore) release(ctx context.Context, identity Identity, in releaseI
 		return releaseResult{}, err
 	}
 	c.fenceRequestsLocked(owner)
-	for _, pr := range s.pending {
-		if in.All || releaseMatchesRequest(pr, selectors) {
-			c.markPendingTerminalLocked(pr, RequestCanceled, "released_by_identity", now)
-			res.CanceledRequestIDs = append(res.CanceledRequestIDs, pr.id)
-		}
-	}
-	slices.Sort(res.CanceledRequestIDs)
 	releasedRepoIDs := make(map[pairSelector]int64)
 	for _, gid := range slices.Clone(s.grantOrder) {
 		g := s.grants[gid]
@@ -196,9 +178,9 @@ func (c *memoryCore) release(ctx context.Context, identity Identity, in releaseI
 			c.queueInfoLocked("grant_released", "principal_id", owner, "grant", gid, "client", s.client)
 		}
 	}
-	if in.All {
+	if in.All && len(s.pending) == 0 {
 		c.resetSlotLocked(s, "released_by_identity", now)
-	} else if c.pruneSessionLocked(s, now) {
+	} else if c.pruneSessionLocked(s, now) && !in.All {
 		for _, gid := range s.grantOrder {
 			g := s.grants[gid]
 			if len(selectors) == 0 || slices.ContainsFunc(selectors, func(sel pairSelector) bool {

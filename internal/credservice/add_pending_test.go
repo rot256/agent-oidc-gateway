@@ -3,6 +3,7 @@ package credservice
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
+	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/githubrepo"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
 )
@@ -731,5 +733,104 @@ func TestAppendRefusesChangedGitHubRepoID(t *testing.T) {
 	}
 	if len(caps.LiveGrantTerms) != 0 {
 		t.Fatalf("refused append installed auto-grant: %+v", caps.LiveGrantTerms)
+	}
+}
+
+func TestReleaseAllRemovesGrantsOnlyAndLeavesPendingApprovable(t *testing.T) {
+	m := newConcManager(t, concConfig(t))
+	peer, identity := enrollTestPeer(t, m)
+	ctx := t.Context()
+
+	auto := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+		`{"pairs":[{"permission":"github:read","target":"`+concAutoRepo+`","lifetime":"never"}]}`), http.StatusOK)
+	if auto.Status != RequestApproved || len(auto.Pairs) != 1 || auto.Pairs[0].GrantID == "" {
+		t.Fatalf("auto grant = %+v", auto)
+	}
+	pend := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+		`{"pairs":[{"permission":"sign:commit"}]}`), http.StatusOK)
+	if pend.Status != RequestPending || pend.RequestID == "" {
+		t.Fatalf("pending request = %+v", pend)
+	}
+
+	rel := controlResult[releaseResult](t, control(m, ctx, peer, http.MethodPost, routeRelease, `{"all":true}`), http.StatusOK)
+	if !slices.Equal(rel.ReleasedGrantIDs, []string{auto.Pairs[0].GrantID}) || len(rel.CanceledRequestIDs) != 0 {
+		t.Fatalf("release --all = %+v, want only grant released and no request canceled", rel)
+	}
+
+	// Auto grant is gone, pending request is still pending and approvable.
+	if _, err := m.Authorize(ctx, identity, grants.Pair{Permission: "github:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "example", Repo: "auto-repo"}}); err == nil {
+		t.Fatal("released grant still authorized")
+	}
+	view, err := m.ApprovePageView(ctx, pend.RequestID)
+	if err != nil || view.State != RequestPending {
+		t.Fatalf("ApprovePageView after release --all = %+v, %v; want pending", view, err)
+	}
+	if _, err := m.ApproveRequest(viewApproveCtx(ctx, view), pend.RequestID, concApprover, nil); err != nil {
+		t.Fatalf("ApproveRequest after release --all failed: %v", err)
+	}
+	if _, err := m.Authorize(ctx, identity, grants.Pair{Permission: "sign:commit"}); err != nil {
+		t.Fatalf("approved sign:commit after release --all not usable: %v", err)
+	}
+}
+
+func TestClearPendingDoesNotFenceSSHCertOrTokenize(t *testing.T) {
+	pubKey := concUserPubKey(t)
+	for _, withPending := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pending=%t", withPending), func(t *testing.T) {
+			m := newConcManager(t, concConfig(t))
+			peer, _ := enrollTestPeer(t, m)
+			ctx := t.Context()
+
+			var pendingID string
+			if withPending {
+				sub := controlResult[submission](t, control(m, ctx, peer, http.MethodPost, routeRequests,
+					`{"pairs":[{"permission":"sign:commit"}]}`), http.StatusOK)
+				pendingID = sub.RequestID
+			}
+
+			startInFlight := func(route, payload string) (*blockingBody, *httptest.ResponseRecorder, <-chan struct{}) {
+				body := &blockingBody{
+					data:    []byte(payload),
+					started: make(chan struct{}),
+					unblock: make(chan struct{}),
+				}
+				req := httptest.NewRequestWithContext(ctx, http.MethodPost, enrolled.Origin+route, body)
+				req.TLS = peer.TLS
+				rec := httptest.NewRecorder()
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					m.AgentHandler().ServeHTTP(rec, req)
+				}()
+				<-body.started
+				return body, rec, done
+			}
+
+			sshBody, sshRec, sshDone := startInFlight(routeSSHCert, fmt.Sprintf(`{"public_key":%q}`, pubKey))
+			tokBody, tokRec, tokDone := startInFlight(routeTokenize, `{"value":"my-secret-value"}`)
+
+			cleared := controlResult[clearPendingResult](t, control(m, ctx, peer, http.MethodDelete, routeRequests, ""), http.StatusOK)
+			if withPending {
+				if !slices.Equal(cleared.CanceledRequestIDs, []string{pendingID}) {
+					t.Fatalf("clear = %+v, want [%s]", cleared, pendingID)
+				}
+			} else if len(cleared.CanceledRequestIDs) != 0 {
+				t.Fatalf("clear = %+v, want empty", cleared)
+			}
+
+			close(sshBody.unblock)
+			close(tokBody.unblock)
+			<-sshDone
+			<-tokDone
+
+			certRes := controlResult[sshCertResponse](t, sshRec, http.StatusOK)
+			if certRes.Certificate == "" {
+				t.Fatalf("in-flight SSH cert failed after clear: %+v", certRes)
+			}
+			tokRes := controlResult[tokenizeOutput](t, tokRec, http.StatusOK)
+			if tokRes.Ref == "" {
+				t.Fatalf("in-flight tokenize failed after clear: %+v", tokRes)
+			}
+		})
 	}
 }

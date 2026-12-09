@@ -476,15 +476,14 @@ func TestAgentRequestStatusOwnerCursorPollAndCancel(t *testing.T) {
 		synctest.Wait()
 		controlProblem(t, get(first.RequestID), http.StatusTooManyRequests)
 
-		r := controlResult[releaseResult](t, control(m, ctx, peer, http.MethodPost, routeRelease,
-			`{"pairs":[{"permission":"github:contents:read","target":"example/first"}]}`), http.StatusOK)
+		r := controlResult[clearPendingResult](t, control(m, ctx, peer, http.MethodDelete, routeRequests, ""), http.StatusOK)
 		if len(r.CanceledRequestIDs) != 1 || r.CanceledRequestIDs[0] != first.RequestID {
-			t.Fatalf("pair release did not cancel its whole pending batch: %+v", r)
+			t.Fatalf("clear pending did not cancel pending batch: %+v", r)
 		}
 		for range 2 {
 			v := controlResult[requestView](t, <-waiters, http.StatusOK)
 			if v.Status != RequestCanceled || v.Reason != "Read a deployment log" || len(v.Pairs) != 2 || v.TerminalAt == nil ||
-				v.TerminalReason != "released_by_identity" || v.ApprovalURL != "" {
+				v.TerminalReason != "cleared_by_identity" || v.ApprovalURL != "" {
 				t.Fatalf("poll did not return the full terminal batch: %+v", v)
 			}
 		}
@@ -557,11 +556,11 @@ func TestAgentApprovalCannotCommitAfterPairRelease(t *testing.T) {
 		finished <- err
 	}()
 	<-entered
-	out := control(m, ctx, peer, http.MethodPost, routeRelease, `{"pairs":[{"permission":"sign:commit"}]}`)
+	out := control(m, ctx, peer, http.MethodDelete, routeRequests, "")
 	close(unblock)
-	r := controlResult[releaseResult](t, out, http.StatusOK)
+	r := controlResult[clearPendingResult](t, out, http.StatusOK)
 	if len(r.CanceledRequestIDs) != 1 || r.CanceledRequestIDs[0] != req.RequestID {
-		t.Fatalf("release: %+v", r)
+		t.Fatalf("clear: %+v", r)
 	}
 	if err := <-finished; !errors.Is(err, ErrRequestNotPending) {
 		t.Fatalf("released batch was not fenced: %v", err)

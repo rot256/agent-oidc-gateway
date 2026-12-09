@@ -75,12 +75,13 @@ grant already satisfies all requested terms without refreshing it), `new`, or
 `gw wait` blocks until the pending request is decided and exits 0 when approved,
 11 when declined, 12 when expired, and 1 when canceled, when no request is
 pending, or on operational error. `gw clear` cancels the pending request while
-leaving active grants untouched. `gw rm <pair>...` releases matching grants (use
-`--source-ip` to narrow an AWS pair release to one IP binding) while leaving
-broader grants intact. `gw rm --grant <id>` removes only the named grant IDs.
-`gw rm --all` releases all active grants and cancels any pending request without
-revoking the workspace client certificate. For token forwarding targets, pass
-`NAME@https://HOST` unless the origin selects a single configured secret.
+leaving active grants untouched. `gw rm` removes grants only and never touches any pending request (use `gw clear`
+for that). `gw rm <pair>...` releases matching grants (use `--source-ip` to
+narrow an AWS pair release to one IP binding) while leaving broader grants
+intact. `gw rm --grant <id>` removes only the named grant IDs. `gw rm --all`
+releases all active grants without revoking the workspace client certificate.
+For token forwarding targets, pass `NAME@https://HOST` unless the origin selects
+a single configured secret.
 
 ## HTTP API
 
@@ -110,6 +111,7 @@ active grants and returns `{"canceled_request_ids":[...]}`.
 - `{"grant_ids":["gr_…"]}`
 - `{"all":true}`
 
-The response returns `released_grant_ids`, `canceled_request_ids`, and
+The response returns `released_grant_ids`, `canceled_request_ids` (always empty;
+use `DELETE /gw/v1/requests` to cancel the pending request), and
 `remaining` coverage for released pair selectors (checked by `repo_id` for
 GitHub pairs; inspect `GET /gw/v1/capabilities` when no `repo_id` was known).

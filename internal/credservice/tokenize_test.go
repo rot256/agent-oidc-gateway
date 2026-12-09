@@ -311,15 +311,19 @@ func TestTokenizePreservedAcrossReleaseAllAndSessionLimitReduction(t *testing.T)
 	rawBuf := c.ownTokens[ownerA.ID()].tokens[ownID]
 	c.mu.Unlock()
 
-	// A runs gw release --all while B still occupies the sole max_sessions slot.
-	// Grants and pending requests end, old session ID dies, and A's tokenized secret survives.
+	// A runs gw rm --all while B still occupies the sole max_sessions slot.
+	// Grants end without touching the pending request; gw clear cancels the pending
+	// request and ends the old session generation while A's tokenized secret survives.
 	rel := controlResult[releaseResult](t, control(m, t.Context(), pA, http.MethodPost, routeRelease, `{"all":true}`), http.StatusOK)
-	if len(rel.ReleasedGrantIDs) != 1 || rel.ReleasedGrantIDs[0] != rawGrantA.GrantID ||
-		len(rel.CanceledRequestIDs) != 1 || rel.CanceledRequestIDs[0] != pendingA.RequestID {
+	if len(rel.ReleasedGrantIDs) != 1 || rel.ReleasedGrantIDs[0] != rawGrantA.GrantID || len(rel.CanceledRequestIDs) != 0 {
 		t.Fatalf("unexpected release --all result: %+v", rel)
 	}
+	cleared := controlResult[clearPendingResult](t, control(m, t.Context(), pA, http.MethodDelete, routeRequests, ""), http.StatusOK)
+	if len(cleared.CanceledRequestIDs) != 1 || cleared.CanceledRequestIDs[0] != pendingA.RequestID {
+		t.Fatalf("unexpected clear result: %+v", cleared)
+	}
 	if _, live := m.SessionLive(oldSID); live {
-		t.Fatal("release --all did not end the old session generation")
+		t.Fatal("release --all + clear did not end the old session generation")
 	}
 	controlProblem(t, control(m, t.Context(), pA, http.MethodPost, routeRawRedeem,
 		fmt.Sprintf(`{"items":[{"secret":"deploy","grant":%q,"max_value_bytes":64}],"available_value_bytes":64}`, rawGrantA.GrantID)), http.StatusForbidden)

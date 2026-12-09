@@ -1125,7 +1125,6 @@ func (c *memoryCore) clearPending(ctx context.Context, identity Identity) (clear
 	}
 	owner := identity.ID()
 	res := clearPendingResult{CanceledRequestIDs: []string{}}
-	c.fenceRequestsLocked(owner)
 	s := c.active[owner]
 	if s == nil || !c.pruneSessionLocked(s, now) {
 		return res, nil

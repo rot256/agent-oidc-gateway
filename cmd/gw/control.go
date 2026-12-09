@@ -214,7 +214,7 @@ func printRmUsage(w io.Writer) {
 	fmt.Fprintln(w, "Release active grants for this identity.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Options:")
-	fmt.Fprintln(w, "  --all               Release all active grants and cancel any pending request")
+	fmt.Fprintln(w, "  --all               Release all active grants")
 	fmt.Fprintln(w, "  --grant <grant_id>  Release specific live grant IDs (repeatable)")
 	fmt.Fprintln(w, "  --source-ip <ip>    Limit AWS pair release to one source IP binding")
 }
