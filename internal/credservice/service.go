@@ -151,6 +151,7 @@ type memoryCore struct {
 	issuer                enroll.Issuer
 
 	pendingByID       map[string]*pendingRequest
+	requestSeq        uint64
 	newRequestID      func() (string, error)
 	operations        map[string]*requestFence
 	submissions       map[string]int
@@ -294,6 +295,7 @@ type pendingRequest struct {
 
 	repoBindings map[string]repoBinding
 	id           string
+	seq          uint64
 	nonce        string
 	sessionID    string
 	pairs        []grants.Pair
@@ -305,9 +307,9 @@ type pendingRequest struct {
 	createdAt    time.Time
 	expiresAt    time.Time
 	terminalAt   time.Time
-	state       RequestState
-	reason      string // terminal reason
-	outcomes    []RequestPairResult
+	state        RequestState
+	reason       string // terminal reason
+	outcomes     []RequestPairResult
 	done         chan struct{}
 	expiryTimer  *time.Timer
 }

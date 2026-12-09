@@ -1022,9 +1022,11 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	}
 
 	principal := req.Identity.principal()
+	c.requestSeq++
 	pr := &pendingRequest{
 		identity:     enrollmentView(principal, principal.NotAfter(), c.identityDeadlineLocked(principal, now)),
 		id:           reqID,
+		seq:          c.requestSeq,
 		nonce:        reqNonce,
 		principalID:  id,
 		sessionID:    s.id,

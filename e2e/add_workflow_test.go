@@ -73,9 +73,10 @@ func TestIntegrationAddWaitClearRmWorkflow(t *testing.T) {
 		t.Fatalf("gw init: %+v", got)
 	}
 
-	// Removed command and flags fail offline with exit 2.
+	// Removed commands and flags fail offline with exit 2.
 	for _, argv := range [][]string{
 		{"request", "token:use=review@https://review.example.com"},
+		{"release", "--all"},
 		{"add", "token:use=review@https://review.example.com", "--wait"},
 		{"add", "token:use=review@https://review.example.com", "--reason", "nope"},
 	} {
@@ -134,14 +135,13 @@ func TestIntegrationAddWaitClearRmWorkflow(t *testing.T) {
 		t.Fatal("refreshed approval_terms digest did not change after gw add")
 	}
 
-	// Start gw wait while approving via the refreshed form -> exits 0 with both grants.
+	// Start gw wait concurrently with approving via the refreshed form (no sleep
+	// head-start: even if approval finishes before gw wait lists requests, gw wait
+	// reports the recent approved request and exits 0 with both grants).
 	waitCh := make(chan commandResult, 1)
 	go func() {
 		waitCh <- runGW(nil, "wait")
 	}()
-	// Brief yield so gw wait enters long-poll (even if approve completes before wait
-	// starts, wait is tested again below, so give gw wait time to connect).
-	time.Sleep(150 * time.Millisecond)
 	approveBody := submitForm(t, ui, f.uiOrigin, freshForm, http.StatusOK)
 	if !strings.Contains(approveBody, "Access approved") {
 		t.Fatalf("approval page did not confirm approval")
@@ -153,6 +153,17 @@ func TestIntegrationAddWaitClearRmWorkflow(t *testing.T) {
 		t.Fatalf("gw wait after approve: %+v", waitRes)
 	}
 
+	// Fast-approve race: running gw wait strictly after approval already completed
+	// still reports approved (exit 0) with both grants.
+	fastApproveWait := runGW(nil, "wait")
+	if fastApproveWait.code != 0 || fastApproveWait.err != "" ||
+		!strings.Contains(fastApproveWait.out, "request_id: "+reqID1) ||
+		!strings.Contains(fastApproveWait.out, "status: approved") ||
+		!strings.Contains(fastApproveWait.out, "token:use review@https://review.example.com grant_id=gr_") ||
+		!strings.Contains(fastApproveWait.out, "token:raw raw-fixture grant_id=gr_") {
+		t.Fatalf("fast-approve gw wait: %+v", fastApproveWait)
+	}
+
 	// 2. Release single grant with gw rm <pair>, leaving the other grant live.
 	if got := runGW(nil, "rm", "token:use=review@https://review.example.com"); got.code != 0 || !strings.Contains(got.out, "released_grants: 1") {
 		t.Fatalf("gw rm single pair: %+v", got)
@@ -161,7 +172,8 @@ func TestIntegrationAddWaitClearRmWorkflow(t *testing.T) {
 		t.Fatalf("status after single gw rm: %+v", st)
 	}
 
-	// 3. Add after decision creates a brand-new request with a new link; decline -> gw wait exits 11.
+	// 3. Add after decision creates a brand-new request with a new link; fast-decline
+	// (human declines strictly before gw wait runs) -> gw wait still exits 11.
 	add3 := runGW(nil, "add", "token:use=review@https://review.example.com")
 	if add3.code != 10 || add3.err != "" {
 		t.Fatalf("gw add after approve: %+v", add3)
@@ -172,21 +184,17 @@ func TestIntegrationAddWaitClearRmWorkflow(t *testing.T) {
 		t.Fatalf("gw add after decision reused link: %q == %q", link2, link1)
 	}
 
-	waitCh = make(chan commandResult, 1)
-	go func() {
-		waitCh <- runGW(nil, "wait")
-	}()
-	time.Sleep(150 * time.Millisecond)
 	declineForm := loadForm(t, ui, link2, "/approve/"+reqID2+"/decline")
 	if body := submitForm(t, ui, f.uiOrigin, declineForm, http.StatusOK); !strings.Contains(body, "Request declined") {
 		t.Fatalf("decline page did not confirm decline")
 	}
-	waitDeclined := <-waitCh
-	if waitDeclined.code != 11 || !strings.Contains(waitDeclined.out, "status: declined") {
-		t.Fatalf("gw wait after decline: %+v", waitDeclined)
+	waitDeclined := runGW(nil, "wait")
+	if waitDeclined.code != 11 || !strings.Contains(waitDeclined.out, "request_id: "+reqID2) || !strings.Contains(waitDeclined.out, "status: declined") {
+		t.Fatalf("gw wait after fast decline: %+v", waitDeclined)
 	}
 
-	// 4. gw clear cancels the pending request and leaves active grants untouched.
+	// 4. gw clear cancels the pending request and leaves active grants untouched;
+	// gw rm never touches the pending request.
 	add4 := runGW(nil, "add", "token:use=review@https://review.example.com")
 	if add4.code != 10 {
 		t.Fatalf("gw add after decline: %+v", add4)
@@ -195,11 +203,16 @@ func TestIntegrationAddWaitClearRmWorkflow(t *testing.T) {
 	if reqID3 == reqID2 {
 		t.Fatalf("gw add after decline reused ID %q", reqID2)
 	}
+	if got := runGW(nil, "rm", "token:use=review@https://review.example.com"); got.code != 0 {
+		t.Fatalf("gw rm matching pending pair: %+v", got)
+	}
+	if st := runGW(nil, "status", reqID3); st.code != 10 || !strings.Contains(st.out, "status: pending") {
+		t.Fatalf("gw rm touched pending request: %+v", st)
+	}
 	waitCh = make(chan commandResult, 1)
 	go func() {
 		waitCh <- runGW(nil, "wait")
 	}()
-	time.Sleep(150 * time.Millisecond)
 	if clr := runGW(nil, "clear"); clr.code != 0 || clr.err != "" || !strings.Contains(clr.out, "canceled: "+reqID3) {
 		t.Fatalf("gw clear: %+v", clr)
 	}

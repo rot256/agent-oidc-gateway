@@ -180,10 +180,11 @@ func printAddUsage(w io.Writer) {
 func printWaitUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: gw wait")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Wait until the pending access request is decided.")
+	fmt.Fprintln(w, "Wait until the pending access request is decided, or report the outcome of")
+	fmt.Fprintln(w, "the most recent request if it was already decided.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Exits 0 when approved, 11 when declined, 12 when expired, and 1 when canceled,")
-	fmt.Fprintln(w, "when no request is pending, or on operational error.")
+	fmt.Fprintln(w, "when no request exists, or on operational error.")
 }
 
 func printClearUsage(w io.Writer) {
@@ -193,7 +194,7 @@ func printClearUsage(w io.Writer) {
 }
 
 func printStatusUsage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: gw status [<request_id>] [--wait]")
+	fmt.Fprintln(w, "Usage: gw status [<request_id>]")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Show live grants and pending or recent requests for this workspace identity,")
 	fmt.Fprintln(w, "or inspect one request by ID.")
@@ -201,9 +202,6 @@ func printStatusUsage(w io.Writer) {
 	fmt.Fprintln(w, "With <request_id>, exits 0 when approved, 10 when pending, 11 when declined,")
 	fmt.Fprintln(w, "12 when expired, and 1 when canceled or on operational error. Use \"gw wait\" to")
 	fmt.Fprintln(w, "wait for the pending request.")
-	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Options:")
-	fmt.Fprintln(w, "  --wait   Wait until the pending request reaches a final decision")
 }
 
 func printRmUsage(w io.Writer) {
@@ -501,14 +499,18 @@ func runWait(ctx context.Context, args []string, opts cliOptions) int {
 			break
 		}
 	}
-	if pendingID == "" {
+	var view gwclient.RequestView
+	if pendingID != "" {
+		var waitErr error
+		view, waitErr = sess.WaitRequestStatus(ctx, pendingID, gwclient.MaxWaitPollSeconds)
+		if waitErr != nil {
+			printControlAPIError(opts.stderr, "gw wait", waitErr, false)
+			return exitError
+		}
+	} else if len(reqs) > 0 {
+		view = reqs[0]
+	} else {
 		fmt.Fprintln(opts.stderr, "gw wait: no pending request")
-		return exitError
-	}
-
-	view, waitErr := sess.WaitRequestStatus(ctx, pendingID, gwclient.MaxWaitPollSeconds)
-	if waitErr != nil {
-		printControlAPIError(opts.stderr, "gw wait", waitErr, false)
 		return exitError
 	}
 	var outBuf bytes.Buffer

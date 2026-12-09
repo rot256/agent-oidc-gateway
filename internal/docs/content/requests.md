@@ -72,10 +72,11 @@ with usage and a suggestion. Accepted pairs report `held` (an existing single
 grant already satisfies all requested terms without refreshing it), `new`, or
 `extension` (adds a grant with the new terms alongside the older grant).
 
-`gw wait` blocks until the pending request is decided and exits 0 when approved,
-11 when declined, 12 when expired, and 1 when canceled, when no request is
-pending, or on operational error. `gw clear` cancels the pending request while
-leaving active grants untouched. `gw rm` removes grants only and never touches any pending request (use `gw clear`
+`gw wait` blocks until the pending request is decided—or, if nothing is pending,
+reports the outcome of the identity's most recent request—and exits 0 when
+approved, 11 when declined, 12 when expired, and 1 when canceled, when no
+request exists, or on operational error. `gw clear` cancels the pending request
+while leaving active grants untouched. `gw rm` removes grants only and never touches any pending request (use `gw clear`
 for that). `gw rm <pair>...` releases matching grants (use `--source-ip` to
 narrow an AWS pair release to one IP binding) while leaving broader grants
 intact. `gw rm --grant <id>` removes only the named grant IDs. `gw rm --all`

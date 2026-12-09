@@ -5,20 +5,11 @@ description: "Ask the credential gateway for access with `gw` whenever you need 
 
 # Using `gw`
 
-You hold no credentials. Ask the gateway for the permissions you need with `gw`, pass the approval link to the human once, wait for approval, do the work, and release the grants when done. Run `gw caps` to see what permissions are configured and what you hold; run `gw docs` for full reference topics.
-
-## Commands
-
-- `gw init [--name <slug>]` — enroll the workspace once (prints your `<name>` and `agent/<name>/` branch prefix). Never print, copy, or commit `.gw/`.
-- `gw add <pair>...` — add permissions to your pending request (or start one) and print the approval link. Automatic grants take effect immediately (exit `0`); manual ones exit `10`.
-- `gw wait` — block until the pending request is decided (`0` approved, `11` declined, `12` expired, `1` canceled or none pending).
-- `gw clear` — cancel the pending request without touching active grants.
-- `gw rm <pair>...` / `gw rm --all` — release specific grants or all grants.
-- `gw status` — show live grants and the pending or recent request.
-
-Work out every permission you need up front and pass them in one `gw add` call. Calling `gw add` again while a request is pending appends to it and prints the same link (the human must refresh an open page before approving). Send the link once. Once a request is approved, declined, expired, or cleared, the next `gw add` starts a new request with a new link.
+You hold no credentials. Ask the gateway for the permissions you need with `gw add`, pass the approval link to the human once, wait with `gw wait`, do the work, and release grants with `gw rm --all`.
 
 ## Git and PR workflow
+
+Work out every permission you need up front and pass them in one `gw add` call:
 
 ```sh
 gw add github:read=OWNER/REPO github:write=OWNER/REPO github:pr=OWNER/REPO sign:commit
@@ -35,11 +26,22 @@ gw gh pr create -R OWNER/REPO --head agent/<name>/<topic> --base main --title ".
 gw rm --all
 ```
 
-Only `gw git` and `gw gh` use gateway access; plain `git` and `gh` do not. A repo-wide `github:write=OWNER/REPO` grant pushes only to branches under `agent/<name>/`.
+A repo-wide `github:write=OWNER/REPO` grant pushes only to branches under `agent/<name>/`.
+
+If `git`, `gh`, `ssh`, `aws`, or `hcloud` are installed as symlinks to `gw` earlier in `PATH`, running them directly (`git`, `gh`, …) routes through the gateway the same as `gw git` or `gw gh`. Without those symlinks, prefix each command with `gw`.
+
+## Commands
+
+- `gw init [--name <slug>]` — enroll the workspace once (prints `<name>` and `agent/<name>/`). Never print, copy, or commit `.gw/`.
+- `gw add <pair>...` — add pairs to the pending request (or start one) and print the approval link. Calling `gw add` again while pending appends to the same request and prints the same link (the human must refresh an open page before approving). Once decided or cleared, the next `gw add` starts a new request with a new link. Exits `0` if approved with nothing pending, `10` when pending.
+- `gw wait` — wait until the pending request is decided, or report the most recent request's outcome if it was already decided (`0` approved, `11` declined, `12` expired, `1` canceled or none).
+- `gw clear` — cancel the pending request without touching active grants.
+- `gw rm <pair>...` / `gw rm --all` — release matching grants or all grants without touching any pending request.
+- `gw status` / `gw caps` / `gw docs` — show live grants and requests, available targets, and reference topics.
 
 ## Signing without `sign:commit`
 
-Without a live `sign:commit` grant, `gw git` does not enable gateway commit signing (and any direct signing attempt fails telling you to run `gw add sign:commit`). Request it before committing—or after an unsigned commit, add it and re-sign:
+Without a live `sign:commit` grant, `gw git` does not enable gateway commit signing (direct signing fails with a `gw add sign:commit` hint). Add it before committing—or after an unsigned commit, add it and re-sign:
 
 ```sh
 gw add sign:commit
@@ -68,10 +70,10 @@ gw wait
 API_KEY=gwref:raw/<secret> gw run <program> [args...]
 ```
 
-`gw run` places the secret into that program's environment only. Never print, log, or copy the value.
+`gw run` passes the secret into that program's environment only. Never print, log, or copy the value.
 
 ## On a refusal
 
-- If `gw add` is rejected (invalid target, disallowed by policy, or conflicting terms), nothing is changed on your pending request. Check `gw caps` for allowed targets and syntax, fix the pair, or ask the human if policy does not allow it.
-- If a tool refuses an action (missing grant, branch outside `agent/<name>/`, or protected path), follow the printed `gw add` hint when a grant is missing, or ask the human when gateway policy forbids the operation.
-- Use `gw clear` if you want to discard a pending request and build a clean one.
+- If `gw add` is rejected (invalid target, policy denial, or conflicting terms), nothing is changed on your pending request. Check `gw caps`, fix the pair, or ask the human if policy forbids it.
+- If a tool refuses an action (missing grant, branch outside `agent/<name>/`, or protected path), run the printed `gw add` hint when a grant is missing, or ask the human when policy forbids it.
+- Run `gw clear` to discard a pending request and start a clean one.

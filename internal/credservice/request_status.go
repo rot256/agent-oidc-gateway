@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -146,31 +147,40 @@ func (c *memoryCore) requestStatus(ctx context.Context, identity Identity, id st
 }
 
 func encodeCursor(pr *pendingRequest) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(pr.createdAt.Format(time.RFC3339Nano) + "/" + pr.id))
+	return base64.RawURLEncoding.EncodeToString([]byte(pr.createdAt.Format(time.RFC3339Nano) + "/" + strconv.FormatUint(pr.seq, 10) + "/" + pr.id))
 }
 
-func decodeCursor(cursor string) (time.Time, string, error) {
+func decodeCursor(cursor string) (time.Time, uint64, string, error) {
 	if len(cursor) > 160 {
-		return time.Time{}, "", errCursor
+		return time.Time{}, 0, "", errCursor
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(cursor)
-	date, id, ok := strings.Cut(string(raw), "/")
-	if err != nil || !ok || !requestid.Valid(id) {
-		return time.Time{}, "", errCursor
+	date, rest, ok := strings.Cut(string(raw), "/")
+	if err != nil || !ok {
+		return time.Time{}, 0, "", errCursor
+	}
+	seqStr, id, ok := strings.Cut(rest, "/")
+	if !ok || !requestid.Valid(id) {
+		return time.Time{}, 0, "", errCursor
+	}
+	seq, err := strconv.ParseUint(seqStr, 10, 64)
+	if err != nil {
+		return time.Time{}, 0, "", errCursor
 	}
 	created, err := time.Parse(time.RFC3339Nano, date)
 	if err != nil || created.IsZero() {
-		return time.Time{}, "", errCursor
+		return time.Time{}, 0, "", errCursor
 	}
-	return created, id, nil
+	return created, seq, id, nil
 }
 
 func (c *memoryCore) listRequests(ctx context.Context, identity Identity, limit int, cursor string) (requestPage, error) {
 	var after time.Time
+	var afterSeq uint64
 	var afterID string
 	if cursor != "" {
 		var err error
-		after, afterID, err = decodeCursor(cursor)
+		after, afterSeq, afterID, err = decodeCursor(cursor)
 		if err != nil {
 			return requestPage{}, err
 		}
@@ -206,14 +216,20 @@ func (c *memoryCore) listRequests(ctx context.Context, identity Identity, limit 
 		if order := b.createdAt.Compare(a.createdAt); order != 0 {
 			return order
 		}
+		if order := cmp.Compare(b.seq, a.seq); order != 0 {
+			return order
+		}
 		return cmp.Compare(b.id, a.id)
 	})
 
 	page := requestPage{Requests: make([]requestView, 0, min(limit, len(records)))}
 	var last *pendingRequest
 	for _, pr := range records {
-		if !after.IsZero() && (pr.createdAt.After(after) || (pr.createdAt.Equal(after) && pr.id >= afterID)) {
-			continue
+		if !after.IsZero() {
+			if pr.createdAt.After(after) ||
+				(pr.createdAt.Equal(after) && (pr.seq > afterSeq || (pr.seq == afterSeq && pr.id >= afterID))) {
+				continue
+			}
 		}
 		if len(page.Requests) == limit {
 			page.NextCursor = encodeCursor(last)

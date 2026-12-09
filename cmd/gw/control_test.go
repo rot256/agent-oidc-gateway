@@ -232,9 +232,9 @@ func TestControlVerbsOfflineHelpAndUsage(t *testing.T) {
 			t.Fatalf("gw --help missing %q:\n%s", want, topHelp.String())
 		}
 	}
-	for _, removed := range []string{"  request ", "  release "} {
+	for _, removed := range []string{"  request ", "  release ", "[--wait]"} {
 		if strings.Contains(topHelp.String(), removed) {
-			t.Fatalf("gw --help still lists removed command %q:\n%s", removed, topHelp.String())
+			t.Fatalf("gw --help still lists removed command or flag %q:\n%s", removed, topHelp.String())
 		}
 	}
 
@@ -249,9 +249,9 @@ func TestControlVerbsOfflineHelpAndUsage(t *testing.T) {
 			t.Fatalf("gw status --help missing %q:\n%s", want, statusHelp.String())
 		}
 	}
-	for _, unwanted := range []string{"Long-poll", "long-poll", "60s"} {
+	for _, unwanted := range []string{"Long-poll", "long-poll", "60s", "--wait"} {
 		if strings.Contains(statusHelp.String(), unwanted) {
-			t.Fatalf("gw status --help leaked internal polling detail %q:\n%s", unwanted, statusHelp.String())
+			t.Fatalf("gw status --help leaked internal or removed detail %q:\n%s", unwanted, statusHelp.String())
 		}
 	}
 
@@ -264,7 +264,9 @@ func TestControlVerbsOfflineHelpAndUsage(t *testing.T) {
 	usageCases := [][]string{
 		{"help", "unknown-RAW_SENTINEL"},
 		{"help", "request"},
+		{"help", "release"},
 		{"request", "github:read=owner/repo"},
+		{"release", "--all"},
 		{"add"},
 		{"add", "--unknown-RAW_SENTINEL"},
 		{"add", "github:read=owner/repo", "--wait"},
@@ -1792,9 +1794,10 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 		t.Fatalf("unexpected approved wait output:\n%s", out)
 	}
 
-	// gw wait when zero requests are pending says so and exits 1; bare gw status --wait prints summary and exits 0.
+	// Fast decision: gw wait when nothing is pending reports the identity's most recent
+	// request with the same exit code (here, the just-approved request -> exit 0).
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "wait")
-	if code != exitError || out != "" || !strings.Contains(errOut, "no pending request") {
+	if code != exitOK || errOut != "" || !strings.Contains(out, "request_id: "+nextReqID) || !strings.Contains(out, "status: approved") {
 		t.Fatalf("gw wait after approval: code=%d out=%q err=%q", code, out, errOut)
 	}
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "status", "--wait")
@@ -1802,7 +1805,7 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 		t.Fatalf("bare gw status --wait with zero pending: code=%d out=%q err=%q", code, out, errOut)
 	}
 
-	// 7. Declined request with gw wait -> exit 11 (exitDeclined).
+	// 7. Declined request with gw wait -> exit 11 (exitDeclined), both during wait and on fast decline.
 	code, out, _ = cg.execCLI(t, context.Background(), workDir, false, "", "add", "sign:commit")
 	if code != exitPending {
 		t.Fatalf("expected pending sign:commit request, got code=%d out=%q", code, out)
@@ -1821,6 +1824,47 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "wait")
 	if code != exitDeclined || !strings.Contains(out, "status: declined") || !strings.Contains(out, "terminal_reason: request_declined") {
 		t.Fatalf("expected exit 11 declined, got code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Fast-decline race: human declines before gw wait runs -> gw wait still reports declined (exit 11).
+	code, out, _ = cg.execCLI(t, context.Background(), workDir, false, "", "add", "sign:commit")
+	if code != exitPending {
+		t.Fatalf("expected pending sign:commit for fast decline, got code=%d out=%q", code, out)
+	}
+	fastDeclineID := extractField(t, out, "request_id: ")
+	{
+		ctx := context.Background()
+		view, err := cg.mgr.ApprovePageView(ctx, fastDeclineID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cg.mgr.DeclineRequest(credservice.WithRequestNonce(ctx, view.RequestNonce), fastDeclineID, cg.approver, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "wait")
+	if code != exitDeclined || errOut != "" || !strings.Contains(out, "request_id: "+fastDeclineID) || !strings.Contains(out, "status: declined") {
+		t.Fatalf("fast-decline gw wait: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Fast-approve race: human approves before gw wait runs -> gw wait still reports approved (exit 0).
+	code, out, _ = cg.execCLI(t, context.Background(), workDir, false, "", "add", "sign:commit")
+	if code != exitPending {
+		t.Fatalf("expected pending sign:commit for fast approve, got code=%d out=%q", code, out)
+	}
+	fastApproveID := extractField(t, out, "request_id: ")
+	if err := cg.approvePendingRequest(fastApproveID); err != nil {
+		t.Fatalf("approve fastApproveID: %v", err)
+	}
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "wait")
+	if code != exitOK || errOut != "" || !strings.Contains(out, "request_id: "+fastApproveID) ||
+		!strings.Contains(out, "status: approved") || !strings.Contains(out, "new sign:commit grant_id=gr_") {
+		t.Fatalf("fast-approve gw wait: code=%d out=%q err=%q", code, out, errOut)
+	}
+	// Release sign:commit so subsequent tests can request it again.
+	code, _, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "rm", "sign:commit")
+	if code != exitOK || errOut != "" {
+		t.Fatalf("rm sign:commit: code=%d err=%q", code, errOut)
 	}
 
 	// 8. Interrupted gw wait -> exits 1 cleanly when context is canceled during ?wait=.
@@ -1850,11 +1894,21 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 	if code != exitExpired || !strings.Contains(out, "status: expired") {
 		t.Fatalf("expected exit 12 expired, got code=%d out=%q err=%q", code, out, errOut)
 	}
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "wait")
+	if code != exitExpired || !strings.Contains(out, "request_id: "+expReqID) || !strings.Contains(out, "status: expired") {
+		t.Fatalf("gw wait on expired recent request: code=%d out=%q err=%q", code, out, errOut)
+	}
 
 	// 10. Advance clock +3 days (now 2 days left of 5-day max_identity_age, >24h since issuance):
 	// Control verbs renew on demand AND emit <=3d enrollment expiry warning on stderr;
 	// offline commands (--help, --version) never emit warnings.
 	cg.Advance(3 * 24 * time.Hour)
+
+	// Once terminal grace expires, gw wait has no pending or recent request and exits 1.
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "wait")
+	if code != exitError || out != "" || !strings.Contains(errOut, "no pending request") {
+		t.Fatalf("gw wait after terminal grace: code=%d out=%q err=%q", code, out, errOut)
+	}
 
 	code, _, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "--version")
 	if code != exitOK || errOut != "" {

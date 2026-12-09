@@ -256,7 +256,7 @@ func runWithOptions(ctx context.Context, args []string, opts cliOptions) int {
 	case "status":
 		return runStatus(ctx, args[1:], opts)
 
-	case "rm", "release":
+	case "rm":
 		return runRm(ctx, args[1:], opts)
 
 	case "caps":
@@ -357,7 +357,7 @@ func printUsage(ctx context.Context, w io.Writer, opts cliOptions) {
 	fmt.Fprintln(w, "  clear                                  Cancel the pending request (grants untouched)")
 	fmt.Fprintln(w, "  rm <permission>[=<target>]... | --grant <id> [--grant <id> ...] | --all")
 	fmt.Fprintln(w, "                                         Release active grants")
-	fmt.Fprintln(w, "  status [<request_id>] [--wait]         List grants and requests, or check one request")
+	fmt.Fprintln(w, "  status [<request_id>]                  List grants and requests, or check one request")
 	fmt.Fprintln(w, "  caps [--json]                          Show workspace identity, catalog, and live grants")
 	fmt.Fprintln(w, "  docs [<topic>]                         Show gateway documentation (default: overview)")
 	fmt.Fprintln(w, "  tokenize                               Store a secret from stdin in gateway memory")
