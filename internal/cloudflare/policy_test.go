@@ -2,7 +2,10 @@ package cloudflare
 
 import (
 	"context"
+	"net/http"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -80,5 +83,60 @@ func TestCapabilityRendering(t *testing.T) {
 	}
 	if got := ApproveRow(grantval.Target{Kind: grantval.TargetCloudflare, Cloudflare: "account"}); got != "account" {
 		t.Fatalf("approve row = %q", got)
+	}
+}
+
+func TestScopesAndZonesResolvedPerRequest(t *testing.T) {
+	var permCalls, zoneCalls atomic.Int32
+	zoneID := "11111111111111111111111111111111"
+	m, err := New(&Config{
+		AccountID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		APIToken:  secret.New("admin-tok"),
+		EgressIPs: []string{"127.0.0.1/32"},
+		Scopes:    map[string]Scope{"dns": {PermissionGroups: []string{"DNS Write"}}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	m.api.http.Transport = handoffTransport(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/tokens/permission_groups"):
+			permCalls.Add(1)
+			return handoffResponse(t, []permissionGroup{{
+				ID:     "22222222222222222222222222222222",
+				Name:   "DNS Write",
+				Scopes: []string{zoneLevel},
+			}})
+		case r.URL.Path == "/client/v4/zones":
+			zoneCalls.Add(1)
+			return handoffResponse(t, []map[string]string{{"id": zoneID, "name": "example.com"}})
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+			return nil, nil
+		}
+	})
+
+	if err := m.CheckTarget(t.Context(), "dns", "example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.CheckTarget(t.Context(), "dns", "example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if got := permCalls.Load(); got != 2 {
+		t.Fatalf("permission_groups calls = %d, want 2 (no cache)", got)
+	}
+
+	got1, err := m.zoneID(t.Context(), key{target: "example.com"})
+	if err != nil || got1 != zoneID {
+		t.Fatalf("zoneID #1 = %q, %v", got1, err)
+	}
+	zoneID = "33333333333333333333333333333333"
+	got2, err := m.zoneID(t.Context(), key{target: "example.com"})
+	if err != nil || got2 != zoneID {
+		t.Fatalf("zoneID #2 = %q, %v; want updated %q", got2, err, zoneID)
+	}
+	if got := zoneCalls.Load(); got != 2 {
+		t.Fatalf("zone lookup calls = %d, want 2 (no cache)", got)
 	}
 }

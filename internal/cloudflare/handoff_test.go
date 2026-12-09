@@ -21,12 +21,24 @@ func (f handoffTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func newHandoffManager(t *testing.T, transport handoffTransport) *Manager {
 	t.Helper()
-	m, err := New(&Config{AccountID: "test-account", EgressIPs: []string{"127.0.0.1/32"}}, nil)
+	m, err := New(&Config{
+		AccountID: "test-account",
+		EgressIPs: []string{"127.0.0.1/32"},
+		Scopes:    map[string]Scope{"workers": {PermissionGroups: []string{"Workers Scripts Write"}}},
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.scopes = map[string]scopeInfo{"workers": {level: accountLevel}}
-	m.api.http.Transport = transport
+	m.api.http.Transport = handoffTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/tokens/permission_groups") {
+			return handoffResponse(t, []permissionGroup{{
+				ID:     "e086da7e2179491d91ee5f35b3ca210a",
+				Name:   "Workers Scripts Write",
+				Scopes: []string{accountLevel},
+			}})
+		}
+		return transport(r)
+	})
 	return m
 }
 

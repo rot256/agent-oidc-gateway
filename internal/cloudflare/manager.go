@@ -28,7 +28,6 @@ const (
 	maxMintAttempts      = 3
 	maxRetryDelay        = time.Minute
 	closeGrace           = 10 * time.Second
-	zoneCacheTTL         = 10 * time.Minute
 	verifyInterval       = 30 * time.Second
 	maxTokenName         = 120
 
@@ -96,8 +95,6 @@ type token struct {
 	req        tokenRequest
 	released   bool
 	lastVerify time.Time
-	renewAfter time.Time
-	renewing   bool
 }
 
 type auditClientKey struct{}
@@ -127,11 +124,6 @@ type scopeInfo struct {
 	level  string // zoneLevel or accountLevel
 	reason string // gateway-defined refusal enum for audit logs
 	err    *Error
-}
-
-type zoneEntry struct {
-	id      string
-	fetched time.Time
 }
 
 type keyLock struct {
@@ -166,13 +158,8 @@ type Manager struct {
 	mintReady   <-chan struct{} // predecessor sweeps have stopped
 	sweepReady  <-chan struct{} // predecessor managers have retired
 
-	// groupsMu serializes permission-group resolution.
-	groupsMu sync.Mutex
-
 	mu      sync.Mutex
 	closed  bool
-	scopes  map[string]scopeInfo // nil until resolved
-	zones   map[string]zoneEntry
 	tokens  map[key]*token
 	locks   map[key]*keyLock
 	pending map[string]int // names of tokens being created
@@ -211,7 +198,6 @@ func New(cfg *Config, log *auditlog.Logger, opts ...Option) (*Manager, error) {
 		sweepEvery:    defaultSweepInterval,
 		retryBase:     defaultRetryBase,
 		retryAttempts: defaultRetryAttempts,
-		zones:         make(map[string]zoneEntry),
 		tokens:        make(map[key]*token),
 		locks:         make(map[key]*keyLock),
 		pending:       make(map[string]int),
@@ -273,10 +259,10 @@ func New(cfg *Config, log *auditlog.Logger, opts ...Option) (*Manager, error) {
 	return m, nil
 }
 
-// Start resolves permission groups and deletes leftover tokens of this
-// instance now and periodically. The gateway keeps no state across restarts,
-// so every token named for this instance that this process did not mint is an
-// orphan. Start runs when the config is decrypted, i.e. after unlock.
+// Start deletes leftover tokens of this instance now and periodically.
+// The gateway keeps no state across restarts, so every token named for this
+// instance that this process did not mint is an orphan. Start runs when the
+// config is decrypted, i.e. after unlock.
 func (m *Manager) Start() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -298,7 +284,6 @@ func (m *Manager) Start() {
 		ticker := time.NewTicker(m.sweepEvery)
 		defer ticker.Stop()
 		for ctx.Err() == nil {
-			m.ensureScopes(ctx)
 			m.sweep(ctx)
 			select {
 			case <-ctx.Done():
@@ -418,13 +403,16 @@ func floorSecond(t time.Time) time.Time {
 }
 
 // CheckTarget refuses a scope that is disabled or does not fit the target:
-// zone-level scopes need a zone, account-level scopes need "account". It may
-// call the permission-groups API once.
+// zone-level scopes need a zone, account-level scopes need "account".
 func (m *Manager) CheckTarget(ctx context.Context, scope, target string) error {
 	info, err := m.scopeInfo(ctx, scope)
 	if err != nil {
 		return err
 	}
+	return checkTargetLevel(scope, target, info)
+}
+
+func checkTargetLevel(scope, target string, info scopeInfo) error {
 	switch {
 	case info.level == zoneLevel && target == AccountTarget:
 		return scopeError("cloudflare scope %q holds zone-level permission groups and needs a zone target, not %q", scope, AccountTarget)
@@ -517,9 +505,8 @@ func (m *Manager) token(ctx, grantCtx context.Context, k key, resource string, e
 	return m.mint(callCtx, grantCtx, k, resource, need)
 }
 
-// cached serves a still-valid token immediately. As its deadline approaches,
-// one background update extends it, using the last grant deadline observed
-// by an authorized request. Slow or failed updates cannot delay cache hits.
+// cached serves a still-valid token until its expiry. Tokens are never
+// renewed in the background; renewal happens only when an agent asks after expiry.
 func (m *Manager) cached(grantCtx context.Context, k key, now, need time.Time) (string, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -527,34 +514,7 @@ func (m *Manager) cached(grantCtx context.Context, k key, now, need time.Time) (
 	if m.closed || t == nil || t.released || !now.Before(t.expiresOn) || !now.Before(need) || grantCtx.Err() != nil {
 		return "", false
 	}
-	margin := min(5*time.Minute, need.Sub(now)/2)
-	if !t.renewing && !now.Before(t.renewAfter) &&
-		need.After(t.expiresOn) && t.expiresOn.Sub(now) <= margin {
-		t.renewing = true
-		m.wg.Add(1)
-		go m.renewCached(grantCtx, k, t, need)
-	}
 	return t.value.Reveal(), true
-}
-
-func (m *Manager) renewCached(grantCtx context.Context, k key, t *token, end time.Time) {
-	defer m.wg.Done()
-	unlock := m.lockKey(k)
-	defer unlock()
-	m.mu.Lock()
-	current := !m.closed && m.tokens[k] == t && !t.released && end.After(t.expiresOn) && m.now().Before(end)
-	m.mu.Unlock()
-	if current && grantCtx.Err() == nil {
-		ctx, cancel := context.WithTimeout(m.ctx, apiTimeout)
-		stop := context.AfterFunc(grantCtx, cancel)
-		_ = m.extend(ctx, k, t, end)
-		stop()
-		cancel()
-	}
-	m.mu.Lock()
-	t.renewing = false
-	t.renewAfter = m.now().Add(time.Second)
-	m.mu.Unlock()
 }
 
 func (m *Manager) extend(ctx context.Context, k key, t *token, need time.Time) error {
@@ -750,11 +710,11 @@ func sameCondition(got, want *tokenCondition) bool {
 }
 
 func (m *Manager) buildRequest(ctx context.Context, k key, approvedResource string, need time.Time) (tokenRequest, error) {
-	if err := m.CheckTarget(ctx, k.scope, k.target); err != nil {
-		return tokenRequest{}, err
-	}
 	info, err := m.scopeInfo(ctx, k.scope)
 	if err != nil {
+		return tokenRequest{}, err
+	}
+	if err := checkTargetLevel(k.scope, k.target, info); err != nil {
 		return tokenRequest{}, err
 	}
 	var resource string
@@ -790,12 +750,6 @@ func (m *Manager) buildRequest(ctx context.Context, k key, approvedResource stri
 
 func (m *Manager) zoneID(ctx context.Context, k key) (string, error) {
 	name := k.target
-	m.mu.Lock()
-	e, ok := m.zones[name]
-	m.mu.Unlock()
-	if ok && m.now().Sub(e.fetched) < zoneCacheTTL {
-		return e.id, nil
-	}
 	var id string
 	err := m.retry(ctx, "lookup_zone", k, func() error {
 		var zerr error
@@ -808,9 +762,6 @@ func (m *Manager) zoneID(ctx context.Context, k key) (string, error) {
 	case err != nil:
 		return "", apiFailure("look up the zone", err)
 	}
-	m.mu.Lock()
-	m.zones[name] = zoneEntry{id: id, fetched: m.now()}
-	m.mu.Unlock()
 	return id, nil
 }
 
@@ -911,63 +862,22 @@ func (m *Manager) sweep(parent context.Context) {
 	}
 }
 
+// scopeInfo fetches Cloudflare's permission groups for this request and checks
+// the requested scope: each entry (ID or name) must exist, must not manage
+// tokens or members, and must apply to zones or to the account without mixing.
 func (m *Manager) scopeInfo(ctx context.Context, scope string) (scopeInfo, error) {
-	m.mu.Lock()
-	scopes := m.scopes
-	m.mu.Unlock()
-	if scopes == nil {
-		if err := m.resolveScopes(ctx); err != nil {
-			return scopeInfo{}, err
-		}
-		m.mu.Lock()
-		scopes = m.scopes
-		m.mu.Unlock()
-	}
-	info, ok := scopes[scope]
-	switch {
-	case !ok:
+	s, ok := m.cfg.Scopes[scope]
+	if !ok {
 		return scopeInfo{}, scopeError("unknown cloudflare scope %q", scope)
-	case info.err != nil:
-		return scopeInfo{}, info.err
-	}
-	return info, nil
-}
-
-func (m *Manager) ensureScopes(parent context.Context) {
-	m.mu.Lock()
-	done := m.scopes != nil
-	m.mu.Unlock()
-	if done {
-		return
-	}
-	ctx, cancel := context.WithTimeout(parent, apiTimeout)
-	defer cancel()
-	if err := m.resolveScopes(ctx); err != nil {
-		m.log.Warn("cloudflare_permission_groups_failed", "error", m.errText(err))
-	}
-}
-
-// resolveScopes fetches the permission groups once and checks every scope:
-// each entry (ID or name) must exist, must not manage tokens or members, and
-// must apply to zones or to the account; a scope must not mix the two levels.
-// A refused scope is disabled and logged; the others keep working.
-func (m *Manager) resolveScopes(ctx context.Context) error {
-	m.groupsMu.Lock()
-	defer m.groupsMu.Unlock()
-	m.mu.Lock()
-	done := m.scopes != nil
-	m.mu.Unlock()
-	if done {
-		return nil
 	}
 	var list []permissionGroup
-	err := m.retry(ctx, "list_permission_groups", key{}, func() error {
+	err := m.retry(ctx, "list_permission_groups", key{scope: scope}, func() error {
 		var lerr error
 		list, lerr = m.api.permissionGroups(ctx)
 		return lerr
 	})
 	if err != nil {
-		return apiFailure("list permission groups", err)
+		return scopeInfo{}, apiFailure("list permission groups", err)
 	}
 	byID := make(map[string]permissionGroup, len(list))
 	byName := make(map[string][]permissionGroup, len(list))
@@ -976,19 +886,12 @@ func (m *Manager) resolveScopes(ctx context.Context) error {
 		n := strings.ToLower(strings.TrimSpace(g.Name))
 		byName[n] = append(byName[n], g)
 	}
-	out := make(map[string]scopeInfo, len(m.cfg.Scopes))
-	for name, s := range m.cfg.Scopes {
-		info := resolveScope(name, s, byID, byName)
-		if info.err != nil {
-			m.log.Error("cloudflare_scope_refused", "scope", name, "reason", info.reason)
-		}
-		out[name] = info
+	info := resolveScope(scope, s, byID, byName)
+	if info.err != nil {
+		m.log.Error("cloudflare_scope_refused", "scope", scope, "reason", info.reason)
+		return scopeInfo{}, info.err
 	}
-	m.mu.Lock()
-	m.scopes = out
-	m.mu.Unlock()
-	m.log.Info("cloudflare_permission_groups_resolved", "scopes", len(out))
-	return nil
+	return info, nil
 }
 
 func resolveScope(name string, s Scope, byID map[string]permissionGroup, byName map[string][]permissionGroup) scopeInfo {

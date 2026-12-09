@@ -164,7 +164,7 @@ func TestGrantEndDeletesToken(t *testing.T) {
 	}
 }
 
-func TestTokenRenewalUsesCacheUntilNearExpiry(t *testing.T) {
+func TestTokenReusedUntilExpiryNoBackgroundRenewal(t *testing.T) {
 	f := newFakeCloudflare(t)
 	start := time.Now().Truncate(time.Second)
 	var offset atomic.Int64
@@ -183,19 +183,26 @@ func TestTokenRenewalUsesCacheUntilNearExpiry(t *testing.T) {
 			t.Fatalf("cached token: %v", err)
 		}
 	}
-	if _, n := f.Counts(); n != 0 {
-		t.Fatalf("early uses made %d updates", n)
-	}
+	// Even near expiry, the token is reused with no background renewal.
 	offset.Store(int64(56 * time.Minute))
 	for range 10 {
 		if got, err := m.Token(t.Context(), grantCtx, "gr_ext", "dns-edit", "example.com", later); err != nil || got != val {
 			t.Fatalf("near-expiry token: %v", err)
 		}
 	}
-	waitFor(t, "expiry update", func() bool {
-		s := f.Snapshot()
-		return len(s) == 1 && s[0].ExpiresOn.Equal(later)
-	})
+	time.Sleep(50 * time.Millisecond)
+	if _, n := f.Counts(); n != 0 {
+		t.Fatalf("unexpected background updates before expiry: %d", n)
+	}
+	// Once expired, an agent request renews synchronously.
+	offset.Store(int64(time.Hour))
+	got, err := m.Token(t.Context(), grantCtx, "gr_ext", "dns-edit", "example.com", later)
+	if err != nil || got != val {
+		t.Fatalf("expired token renewal: %v", err)
+	}
+	if s := f.Snapshot(); len(s) != 1 || !s[0].ExpiresOn.Equal(later) {
+		t.Fatalf("snapshot after renewal = %+v, want expires_on=%v", s, later)
+	}
 	if _, n := f.Counts(); n != 1 {
 		t.Fatalf("updates=%d, want 1", n)
 	}
