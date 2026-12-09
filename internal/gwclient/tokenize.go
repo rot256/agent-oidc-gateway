@@ -88,7 +88,7 @@ func (s *GatewaySession) Tokenize(ctx context.Context, value string) (TokenizeRe
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := doGatewayRequest(client, req)
+	resp, err := s.doRequest(client, req)
 	if err != nil {
 		return TokenizeResult{}, fmt.Errorf("tokenize request failed: %w", err)
 	}
@@ -146,7 +146,7 @@ func (s *GatewaySession) deleteTokenizedURL(ctx context.Context, targetURL strin
 		return errors.New("could not build delete request")
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := doGatewayRequest(s.HTTPClient, req)
+	resp, err := s.doRequest(s.HTTPClient, req)
 	if err != nil {
 		return err
 	}

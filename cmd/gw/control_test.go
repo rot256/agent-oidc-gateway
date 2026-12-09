@@ -320,6 +320,8 @@ type cliRealGateway struct {
 	srv         *http.Server
 	waitPolls   atomic.Int64
 	waitGone    atomic.Bool
+	capsHits    atomic.Int64
+	renewHits   atomic.Int64
 	onFirstWait func(reqID string)
 
 	lastRequestBody        []byte
@@ -550,10 +552,16 @@ func startCLIRealGateway(t *testing.T, baseNow time.Time, maxIdentityAge time.Du
 				_, _ = io.WriteString(w, `{"error":{"code":"locked","message":"The gateway is locked."}}`+"\n")
 				return
 			}
-			if r.URL.Path == enroll.RouteRenew && cg.renewalOffline.Load() {
-				cg.offlineRenewals.Add(1)
-				w.WriteHeader(http.StatusServiceUnavailable)
-				return
+			if r.URL.Path == enroll.RouteRenew {
+				cg.renewHits.Add(1)
+				if cg.renewalOffline.Load() {
+					cg.offlineRenewals.Add(1)
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+			}
+			if r.URL.Path == gwclient.RouteCapabilities && r.Method == http.MethodGet {
+				cg.capsHits.Add(1)
 			}
 			if r.URL.Path == gwclient.RouteRequests && r.Method == http.MethodPost {
 				raw, err := io.ReadAll(r.Body)
@@ -1950,8 +1958,45 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 	if code != exitOK || !strings.Contains(out, "name: pending\n") {
 		t.Fatalf("gw caps near expiry failed: code=%d out=%q err=%q", code, out, errOut)
 	}
-	if !strings.Contains(errOut, "gw: warning: enrollment expires in") {
-		t.Fatalf("expected <=3d enrollment expiry warning on control verb stderr, got %q", errOut)
+	if got := strings.Count(errOut, "gw: warning: enrollment expires in"); got != 1 {
+		t.Fatalf("expected 1 <=3d enrollment expiry warning on gw caps stderr, got %d (%q)", got, errOut)
+	}
+
+	// 11. Leaf was just renewed above, so renewal is NOT due on subsequent verbs.
+	// Non-AWS gw request, gw status <id>, and gw release must each emit the <=3d
+	// enrollment expiry warning from the control response header with zero extra
+	// /capabilities or /renew requests.
+	cg.Advance(10 * time.Minute)
+	capsBefore := cg.capsHits.Load()
+	renewBefore := cg.renewHits.Load()
+
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "request", "sign:commit")
+	if code != exitPending {
+		t.Fatalf("gw request sign:commit near expiry: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if got := strings.Count(errOut, "gw: warning: enrollment expires in"); got != 1 {
+		t.Fatalf("gw request (non-AWS) expected 1 enrollment expiry warning, got %d (%q)", got, errOut)
+	}
+	warnReqID := extractField(t, out, "request_id: ")
+
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "status", warnReqID)
+	if code != exitPending || !strings.Contains(out, "status: pending") {
+		t.Fatalf("gw status <id> near expiry: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if got := strings.Count(errOut, "gw: warning: enrollment expires in"); got != 1 {
+		t.Fatalf("gw status <id> expected 1 enrollment expiry warning, got %d (%q)", got, errOut)
+	}
+
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "release", "--all")
+	if code != exitOK {
+		t.Fatalf("gw release near expiry: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if got := strings.Count(errOut, "gw: warning: enrollment expires in"); got != 1 {
+		t.Fatalf("gw release expected 1 enrollment expiry warning, got %d (%q)", got, errOut)
+	}
+
+	if gotCaps, gotRenew := cg.capsHits.Load()-capsBefore, cg.renewHits.Load()-renewBefore; gotCaps != 0 || gotRenew != 0 {
+		t.Fatalf("expected 0 /capabilities and 0 /renew calls across request/status/release, got caps=%d renew=%d", gotCaps, gotRenew)
 	}
 }
 

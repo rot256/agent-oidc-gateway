@@ -178,7 +178,28 @@ func marshalStrictRequest(in any) ([]byte, error) {
 	return payload, nil
 }
 
+func (s *GatewaySession) doRequest(client *http.Client, req *http.Request) (*http.Response, error) {
+	resp, err := doGatewayRequest(client, req)
+	if err != nil {
+		return nil, err
+	}
+	s.observeResponse(resp)
+	return resp, nil
+}
+
+func (s *GatewaySession) doJSONRequest(ctx context.Context, client *http.Client, method, urlStr string, reqBody any, maxBytes int64, dst any) error {
+	return doJSONRequestWithObserver(ctx, client, method, urlStr, "", reqBody, maxBytes, dst, s.observeResponse)
+}
+
+func (s *GatewaySession) doTextGet(ctx context.Context, client *http.Client, urlStr string, maxBytes int64) (string, error) {
+	return doTextGetWithObserver(ctx, client, urlStr, maxBytes, s.observeResponse)
+}
+
 func doJSONRequest(ctx context.Context, client *http.Client, method, urlStr, bearerToken string, reqBody any, maxBytes int64, dst any) error {
+	return doJSONRequestWithObserver(ctx, client, method, urlStr, bearerToken, reqBody, maxBytes, dst, nil)
+}
+
+func doJSONRequestWithObserver(ctx context.Context, client *http.Client, method, urlStr, bearerToken string, reqBody any, maxBytes int64, dst any, observe func(*http.Response)) error {
 	var bodyReader io.Reader
 	if reqBody != nil {
 		switch v := reqBody.(type) {
@@ -213,6 +234,9 @@ func doJSONRequest(ctx context.Context, client *http.Client, method, urlStr, bea
 		return err
 	}
 	defer resp.Body.Close()
+	if observe != nil {
+		observe(resp)
+	}
 
 	raw, err := readBoundedGatewayResponse(resp, maxBytes)
 	if err != nil {
@@ -233,6 +257,10 @@ func doJSONRequest(ctx context.Context, client *http.Client, method, urlStr, bea
 }
 
 func doTextGet(ctx context.Context, client *http.Client, urlStr string, maxBytes int64) (string, error) {
+	return doTextGetWithObserver(ctx, client, urlStr, maxBytes, nil)
+}
+
+func doTextGetWithObserver(ctx context.Context, client *http.Client, urlStr string, maxBytes int64, observe func(*http.Response)) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, urlStr, nil)
 	if err != nil {
 		return "", wrapTransportError("could not build gateway request", err)
@@ -244,6 +272,9 @@ func doTextGet(ctx context.Context, client *http.Client, urlStr string, maxBytes
 		return "", err
 	}
 	defer resp.Body.Close()
+	if observe != nil {
+		observe(resp)
+	}
 
 	raw, err := readBoundedGatewayResponse(resp, maxBytes)
 	if err != nil {

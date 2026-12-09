@@ -183,12 +183,17 @@ func TestAgentCapabilitiesAndDocs(t *testing.T) {
 	peer, enrollment := enrolled.Request(t, m.AgentHandler(), enrolled.Origin, enrolled.Token, "wire")
 	ctx := t.Context()
 	for _, path := range []string{routeCapabilities, routeRequests, routeDocs + "overview", routeRequests + "/aaaaaaaa"} {
-		p := controlProblem(t, control(m, ctx, nil, http.MethodGet, path, ""), http.StatusUnauthorized)
-		if p.Code != "unauthorized" {
-			t.Fatalf("bootstrap-only %s: %+v", path, p)
+		rec := control(m, ctx, nil, http.MethodGet, path, "")
+		p := controlProblem(t, rec, http.StatusUnauthorized)
+		if p.Code != "unauthorized" || rec.Header().Get(enrollproto.EnrollmentExpiresHeader) != "" {
+			t.Fatalf("bootstrap-only %s: %+v header=%q", path, p, rec.Header().Get(enrollproto.EnrollmentExpiresHeader))
 		}
 	}
-	caps := controlResult[CapabilitiesResult](t, control(m, ctx, peer, http.MethodGet, routeCapabilities, ""), http.StatusOK)
+	capsRec := control(m, ctx, peer, http.MethodGet, routeCapabilities, "")
+	if got := capsRec.Header().Get(enrollproto.EnrollmentExpiresHeader); got != enrollment.EnrollmentExpiresAt {
+		t.Fatalf("capabilities %s = %q, want %q", enrollproto.EnrollmentExpiresHeader, got, enrollment.EnrollmentExpiresAt)
+	}
+	caps := controlResult[CapabilitiesResult](t, capsRec, http.StatusOK)
 	if caps.PrincipalID != enrollment.PrincipalID || caps.Client != enrollment.Client || caps.Name != enrollment.Name ||
 		caps.EnrollmentExpiresAt.Format(time.RFC3339Nano) != enrollment.EnrollmentExpiresAt ||
 		!caps.NotAfter.Equal(peer.TLS.PeerCertificates[0].NotAfter) || !caps.NotBefore.Equal(peer.TLS.PeerCertificates[0].NotBefore) ||
@@ -202,9 +207,23 @@ func TestAgentCapabilitiesAndDocs(t *testing.T) {
 	for _, topic := range []string{"overview", "enrollment", "requests", "github", "aws", "raw"} {
 		doc := control(m, ctx, peer, http.MethodGet, routeDocs+topic, "")
 		if doc.Code != http.StatusOK || doc.Header().Get("Cache-Control") != "no-store" ||
+			doc.Header().Get(enrollproto.EnrollmentExpiresHeader) != enrollment.EnrollmentExpiresAt ||
 			doc.Header().Get("Content-Type") != "text/markdown; charset=utf-8" || !bytes.HasPrefix(doc.Body.Bytes(), []byte("# ")) {
 			t.Fatalf("docs %s: %d %v %s", topic, doc.Code, doc.Header(), doc.Body)
 		}
+	}
+	reqRec := control(m, ctx, peer, http.MethodPost, routeRequests, `{"pairs":[{"permission":"sign:commit","target":""}]}`)
+	sub := controlResult[submission](t, reqRec, http.StatusOK)
+	if got := reqRec.Header().Get(enrollproto.EnrollmentExpiresHeader); got != enrollment.EnrollmentExpiresAt {
+		t.Fatalf("requests POST %s = %q, want %q", enrollproto.EnrollmentExpiresHeader, got, enrollment.EnrollmentExpiresAt)
+	}
+	stRec := control(m, ctx, peer, http.MethodGet, routeRequests+"/"+sub.RequestID, "")
+	if stRec.Code != http.StatusOK || stRec.Header().Get(enrollproto.EnrollmentExpiresHeader) != enrollment.EnrollmentExpiresAt {
+		t.Fatalf("request status %s: code=%d got=%q want=%q", enrollproto.EnrollmentExpiresHeader, stRec.Code, stRec.Header().Get(enrollproto.EnrollmentExpiresHeader), enrollment.EnrollmentExpiresAt)
+	}
+	relRec := control(m, ctx, peer, http.MethodPost, routeRelease, `{"all":true}`)
+	if relRec.Code != http.StatusOK || relRec.Header().Get(enrollproto.EnrollmentExpiresHeader) != enrollment.EnrollmentExpiresAt {
+		t.Fatalf("release %s: code=%d got=%q want=%q", enrollproto.EnrollmentExpiresHeader, relRec.Code, relRec.Header().Get(enrollproto.EnrollmentExpiresHeader), enrollment.EnrollmentExpiresAt)
 	}
 	rawDoc := control(m, ctx, peer, http.MethodGet, routeDocs+"raw", "").Body.String()
 	if strings.Contains(rawDoc, "```yaml") || strings.Contains(rawDoc, "credential_groups:") ||

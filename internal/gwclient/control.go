@@ -298,8 +298,8 @@ func (s *GatewaySession) GetCapabilities(ctx context.Context) (CapabilitiesRespo
 	if err := s.requireInitialized(); err != nil {
 		return CapabilitiesResponse{}, err
 	}
-	caps, err := getCapabilities(ctx, s.HTTPClient, s.Endpoint.Origin.Canonical)
-	if err != nil {
+	var caps CapabilitiesResponse
+	if err := s.doJSONRequest(ctx, s.HTTPClient, http.MethodGet, s.Endpoint.Origin.Canonical+RouteCapabilities, nil, maxAuthenticatedResponseBytes, &caps); err != nil {
 		return CapabilitiesResponse{}, err
 	}
 	if !caps.EnrollmentExpiresAt.IsZero() {
@@ -324,7 +324,7 @@ func (s *GatewaySession) GetDocs(ctx context.Context, topic string) (string, err
 	if err != nil {
 		return "", err
 	}
-	return doTextGet(ctx, s.HTTPClient, targetURL, maxAuthenticatedResponseBytes)
+	return s.doTextGet(ctx, s.HTTPClient, targetURL, maxAuthenticatedResponseBytes)
 }
 
 // SubmitRequest sends POST /gw/v1/requests over pinned mTLS. All pair and
@@ -334,7 +334,7 @@ func (s *GatewaySession) SubmitRequest(ctx context.Context, in RequestSubmission
 		return RequestSubmission{}, err
 	}
 	var out RequestSubmission
-	if err := doJSONRequest(ctx, s.HTTPClient, http.MethodPost, s.Endpoint.Origin.Canonical+RouteRequests, "", in, maxAuthenticatedResponseBytes, &out); err != nil {
+	if err := s.doJSONRequest(ctx, s.HTTPClient, http.MethodPost, s.Endpoint.Origin.Canonical+RouteRequests, in, maxAuthenticatedResponseBytes, &out); err != nil {
 		return RequestSubmission{}, err
 	}
 	return out, nil
@@ -348,7 +348,7 @@ func (s *GatewaySession) SubmitRequestRaw(ctx context.Context, payload []byte) (
 		return RequestSubmission{}, err
 	}
 	var out RequestSubmission
-	if err := doJSONRequest(ctx, s.HTTPClient, http.MethodPost, s.Endpoint.Origin.Canonical+RouteRequests, "", rawJSONBody(payload), maxAuthenticatedResponseBytes, &out); err != nil {
+	if err := s.doJSONRequest(ctx, s.HTTPClient, http.MethodPost, s.Endpoint.Origin.Canonical+RouteRequests, rawJSONBody(payload), maxAuthenticatedResponseBytes, &out); err != nil {
 		return RequestSubmission{}, err
 	}
 	return out, nil
@@ -371,7 +371,7 @@ func (s *GatewaySession) ListRequests(ctx context.Context, limit int, cursor str
 		return RequestPage{}, err
 	}
 	var out RequestPage
-	if err := doJSONRequest(ctx, s.HTTPClient, http.MethodGet, targetURL, "", nil, maxAuthenticatedResponseBytes, &out); err != nil {
+	if err := s.doJSONRequest(ctx, s.HTTPClient, http.MethodGet, targetURL, nil, maxAuthenticatedResponseBytes, &out); err != nil {
 		return RequestPage{}, err
 	}
 	return out, nil
@@ -462,7 +462,7 @@ func (s *GatewaySession) getStatusPath(ctx context.Context, baseRoute, id, gener
 		return RequestView{}, err
 	}
 	var out RequestView
-	if err := doJSONRequest(ctx, client, http.MethodGet, targetURL, "", nil, maxAuthenticatedResponseBytes, &out); err != nil {
+	if err := s.doJSONRequest(ctx, client, http.MethodGet, targetURL, nil, maxAuthenticatedResponseBytes, &out); err != nil {
 		return RequestView{}, err
 	}
 	if baseRoute == RoutePendingRequests && (out.PendingID != id || out.PendingGeneration != generation) {
@@ -653,7 +653,7 @@ func (s *GatewaySession) Release(ctx context.Context, in ReleaseInput) (ReleaseR
 		return ReleaseResponse{}, err
 	}
 	var out ReleaseResponse
-	if err := doJSONRequest(ctx, s.HTTPClient, http.MethodPost, s.Endpoint.Origin.Canonical+RouteRelease, "", in, maxAuthenticatedResponseBytes, &out); err != nil {
+	if err := s.doJSONRequest(ctx, s.HTTPClient, http.MethodPost, s.Endpoint.Origin.Canonical+RouteRelease, in, maxAuthenticatedResponseBytes, &out); err != nil {
 		return ReleaseResponse{}, err
 	}
 	return out, nil

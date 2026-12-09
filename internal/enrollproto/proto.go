@@ -10,6 +10,11 @@ const (
 	RouteEnrollCheck = "/gw/v1/enroll/check"
 	// RouteRenew is the mTLS-only leaf renewal endpoint.
 	RouteRenew = "/gw/v1/renew"
+
+	// EnrollmentExpiresHeader carries the authenticated identity's RFC3339Nano
+	// enrollment deadline on gateway control responses so gw can warn near expiry
+	// without an extra capabilities round trip or a cached copy on disk.
+	EnrollmentExpiresHeader = "X-Gw-Enrollment-Expires"
 )
 
 // EnrollRequest is the JSON body for POST /gw/v1/enroll.

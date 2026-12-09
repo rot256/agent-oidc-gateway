@@ -474,6 +474,19 @@ func (s *GatewaySession) longPollHTTPClient(waitDur time.Duration) (*http.Client
 	return c, nil
 }
 
+func (s *GatewaySession) observeResponse(resp *http.Response) {
+	if s == nil || resp == nil {
+		return
+	}
+	raw := strings.TrimSpace(resp.Header.Get(enrollproto.EnrollmentExpiresHeader))
+	if raw == "" {
+		return
+	}
+	if exp, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		s.maybeEmitExpiryWarning(exp.UTC())
+	}
+}
+
 func (s *GatewaySession) maybeEmitExpiryWarning(exp time.Time) {
 	if s == nil || s.mode != CallModeControl || s.warnings == nil || exp.IsZero() {
 		return
@@ -968,7 +981,7 @@ func openGatewaySession(ctx context.Context, opts SessionOptions, ws *Workspace)
 	}
 
 	// Emit <=3d enrollment age warning ONLY on gw's own control verbs when a
-	// response (renewal here, or a later GetCapabilities call) carries it.
+	// response (renewal here, or the header on any control response) carries it.
 	warnedExpiry := false
 	if opts.Mode == CallModeControl && opts.Warnings != nil && !enrollmentExpiresAt.IsZero() {
 		warnedExpiry = emitEnrollmentExpiryWarning(opts.Warnings, enrollmentExpiresAt, nowFn().UTC())

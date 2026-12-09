@@ -22,10 +22,11 @@ const (
 // Identity binds an authenticated peer to the core and its authority revision.
 // The zero value and identities from other cores carry no authority.
 type Identity struct {
-	core              *memoryCore
-	peer              enroll.Peer
-	coreVersion       uint64
-	enrollmentVersion uint64
+	core                *memoryCore
+	peer                enroll.Peer
+	coreVersion         uint64
+	enrollmentVersion   uint64
+	enrollmentExpiresAt time.Time
 }
 
 var errCertificateValidity = fmt.Errorf("%w: certificate outside its validity period", ErrInvalidSession)
@@ -94,6 +95,7 @@ func (m *Manager) admit(r *http.Request, fenced, countSubmission bool) (Identity
 		if err := c.checkIdentityLocked(i, now); err != nil {
 			return err
 		}
+		i.enrollmentExpiresAt = c.identityDeadlineLocked(p, now)
 		if gwcompat.Check(r.Context()) == nil {
 			c.observeLeafLocked(p, p.NotBefore(), p.NotAfter(), now)
 		}

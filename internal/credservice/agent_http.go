@@ -17,6 +17,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/docs"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
+	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/requestid"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw/sshpolicy"
@@ -175,6 +176,9 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 		if err != nil {
 			status = writeOperationError(w, err)
 		} else {
+			if !identity.enrollmentExpiresAt.IsZero() {
+				w.Header().Set(enrollproto.EnrollmentExpiresHeader, identity.enrollmentExpiresAt.UTC().Format(time.RFC3339Nano))
+			}
 			if op := providers[route]; op != nil && r.URL.RawQuery == "" {
 				status = op(w, r, identity)
 			} else if op != nil {
