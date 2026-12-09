@@ -68,9 +68,8 @@ var (
 )
 
 // Permission groups no scope may hold. A token with one could mint, roll or
-// read API tokens (whose values the gateway cannot scrub), add members or
-// change their roles, or administer users, billing or the organization:
-// authority that escapes the grant. An explicit list will always miss a
+// read API tokens, add members or change their roles, or administer users,
+// billing or the organization: authority that escapes the grant. An explicit list will always miss a
 // group (SCIM Provisioning was missed once), so a group is refused if its
 // name is on the list or matches the pattern. Sources: Cloudflare's API token
 // permissions reference, the account members API (which accepts SCIM

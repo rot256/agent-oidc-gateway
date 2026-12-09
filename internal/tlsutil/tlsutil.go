@@ -88,20 +88,12 @@ func LoadKeyPairFromFiles(certPath, keyPath string) (tls.Certificate, error) {
 	}
 	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
 	if err != nil {
-		return tls.Certificate{}, fmt.Errorf("load tls key pair from files: %w", redactPathError(err))
+		return tls.Certificate{}, fmt.Errorf("load tls key pair from files: %w", err)
 	}
 	if err := requireECDSAKey(cert); err != nil {
 		return tls.Certificate{}, err
 	}
 	return cert, nil
-}
-
-func redactPathError(err error) error {
-	var pe *os.PathError
-	if errors.As(err, &pe) && IsInlinePEM(pe.Path) {
-		return fmt.Errorf("%s <redacted>: %w", pe.Op, pe.Err)
-	}
-	return err
 }
 
 // CertReloader loads a TLS certificate and private key from disk and reloads
@@ -154,11 +146,11 @@ func (r *CertReloader) Reload() error {
 	}
 	certInfo, err := os.Stat(r.certPath)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrCertFileStat, redactPathError(err))
+		return fmt.Errorf("%w: %w", ErrCertFileStat, err)
 	}
 	keyInfo, err := os.Stat(r.keyPath)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrKeyFileStat, redactPathError(err))
+		return fmt.Errorf("%w: %w", ErrKeyFileStat, err)
 	}
 	cert, err := LoadKeyPairFromFiles(r.certPath, r.keyPath)
 	if err != nil {
