@@ -74,6 +74,9 @@ func wrapTransportError(fallback string, err error) error {
 	if isServerCertError(err) {
 		return &TransportError{message: "gateway server certificate verification failed", cause: err}
 	}
+	if msg, ok := proxyConfigErrorMessage(err); ok {
+		return &TransportError{message: msg, cause: err}
+	}
 	return &TransportError{message: fallback, cause: err}
 }
 

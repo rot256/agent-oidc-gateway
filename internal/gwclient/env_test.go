@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"io"
 	"math/big"
 	"net"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
+	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
 func makeMapGetenv(m map[string]string) GetenvFunc {
@@ -103,6 +105,44 @@ func TestLoadEndpointConfig(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "supersecret") {
 		t.Fatalf("error echoed rejected credentials: %v", err)
+	}
+
+	// Reject malformed non-bypassed HTTPS_PROXY eagerly without echoing its value.
+	for _, badProxy := range []string{
+		"http://user:s3cr3t-proxy-pass@bad host:8080",
+		"proxy.example:3128",
+		"socks5://user:s3cr3t-proxy-pass@127.0.0.1:1080",
+	} {
+		_, err := LoadEndpointConfig(makeMapGetenv(map[string]string{
+			EnvOrigin:     "https://gw.example.com",
+			EnvServerCert: leafPath,
+			"HTTPS_PROXY": badProxy,
+		}))
+		if !errors.Is(err, tlsutil.ErrInvalidProxyURL) {
+			t.Fatalf("LoadEndpointConfig(HTTPS_PROXY=%q) err = %v, want ErrInvalidProxyURL", badProxy, err)
+		}
+		formatted := FormatClientError(err)
+		if !strings.Contains(formatted, "HTTPS_PROXY") ||
+			strings.Contains(formatted, "s3cr3t-proxy-pass") ||
+			strings.Contains(formatted, "proxy.example") ||
+			strings.Contains(formatted, "bad host") {
+			t.Fatalf("FormatClientError(%q) = %q", badProxy, formatted)
+		}
+	}
+
+	// Reject unreadable GW_PROXY_CA_FILE for a non-bypassed https:// proxy without leaking the path.
+	missingCA := filepath.Join(dir, "missing-proxy-ca-canary.pem")
+	_, err = LoadEndpointConfig(makeMapGetenv(map[string]string{
+		EnvOrigin:      "https://gw.example.com",
+		EnvServerCert:  leafPath,
+		"HTTPS_PROXY":  "https://proxy.example:8443",
+		EnvProxyCAFile: missingCA,
+	}))
+	if !errors.Is(err, tlsutil.ErrInvalidProxyCAFile) {
+		t.Fatalf("LoadEndpointConfig(missing GW_PROXY_CA_FILE) err = %v, want ErrInvalidProxyCAFile", err)
+	}
+	if formatted := FormatClientError(err); !strings.Contains(formatted, EnvProxyCAFile) || strings.Contains(formatted, "missing-proxy-ca-canary.pem") {
+		t.Fatalf("FormatClientError(missing GW_PROXY_CA_FILE) = %q", formatted)
 	}
 
 	// Per-destination NO_PROXY routing and lazy HTTPS_PROXY validation:

@@ -299,3 +299,104 @@ func TestCLIInitMissingBootstrapTokenGuidance(t *testing.T) {
 		})
 	}
 }
+
+func TestCLIInitInvalidProxyGuidance(t *testing.T) {
+	dir := t.TempDir()
+	srvKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	srvTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(12),
+		Subject:               pkix.Name{CommonName: "gw.example.com"},
+		DNSNames:              []string{"gw.example.com"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+	}
+	srvDER, err := x509.CreateCertificate(rand.Reader, srvTmpl, srvTmpl, srvKey.Public(), srvKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinFile := filepath.Join(dir, "pin.pem")
+	if err := os.WriteFile(pinFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srvDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	workDir := filepath.Join(dir, "workspace")
+	if err := os.Mkdir(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	token := "gwc_cli_proxy_test_token_1234567890____________A"
+
+	for _, tc := range []struct {
+		name   string
+		env    map[string]string
+		want   string
+		forbid []string
+	}{
+		{
+			name: "malformed_url_with_credentials",
+			env: map[string]string{
+				gwclient.EnvOrigin:      "https://gw.example.com",
+				gwclient.EnvServerCert:  pinFile,
+				gwclient.EnvClientToken: token,
+				"HTTPS_PROXY":           "http://user:proxy-secret-canary@bad host:8080",
+			},
+			want:   "gw init: invalid HTTPS_PROXY (use http://host[:port] or https://host[:port])",
+			forbid: []string{"could not reach gateway", "proxy-secret-canary", "bad host"},
+		},
+		{
+			name: "bare_host_port",
+			env: map[string]string{
+				gwclient.EnvOrigin:      "https://gw.example.com",
+				gwclient.EnvServerCert:  pinFile,
+				gwclient.EnvClientToken: token,
+				"HTTPS_PROXY":           "proxy.internal:3128",
+			},
+			want:   "gw init: invalid HTTPS_PROXY (use http://host[:port] or https://host[:port])",
+			forbid: []string{"could not reach gateway", "proxy.internal"},
+		},
+		{
+			name: "unsupported_scheme",
+			env: map[string]string{
+				gwclient.EnvOrigin:      "https://gw.example.com",
+				gwclient.EnvServerCert:  pinFile,
+				gwclient.EnvClientToken: token,
+				"HTTPS_PROXY":           "socks5://user:proxy-secret-canary@127.0.0.1:1080",
+			},
+			want:   "gw init: invalid HTTPS_PROXY (use http://host[:port] or https://host[:port])",
+			forbid: []string{"could not reach gateway", "proxy-secret-canary", "socks5"},
+		},
+		{
+			name: "missing_proxy_ca_file",
+			env: map[string]string{
+				gwclient.EnvOrigin:      "https://gw.example.com",
+				gwclient.EnvServerCert:  pinFile,
+				gwclient.EnvClientToken: token,
+				"HTTPS_PROXY":           "https://proxy.internal:8443",
+				gwclient.EnvProxyCAFile: filepath.Join(dir, "missing-ca-canary.pem"),
+			},
+			want:   "gw init: invalid or unreadable GW_PROXY_CA_FILE",
+			forbid: []string{"could not reach gateway", "missing-ca-canary.pem"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run(context.Background(), []string{"init"}, workDir, func(k string) string { return tc.env[k] }, &stdout, &stderr, time.Now)
+			if code != exitError {
+				t.Fatalf("gw init exit=%d, want %d (stderr=%q)", code, exitError, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), tc.want) {
+				t.Fatalf("stderr = %q, want substring %q", stderr.String(), tc.want)
+			}
+			for _, f := range tc.forbid {
+				if strings.Contains(stderr.String(), f) {
+					t.Fatalf("stderr leaked or misclassified %q: %q", f, stderr.String())
+				}
+			}
+		})
+	}
+}

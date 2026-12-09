@@ -88,6 +88,46 @@ func TestFormatClientErrorDistinguishesServerCertFailures(t *testing.T) {
 	}
 }
 
+func TestFormatClientErrorClassifiesProxyConfigFailures(t *testing.T) {
+	const canary = "proxy-secret-canary-4411"
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{
+			name: "url_wrapped_invalid_proxy",
+			err:  &url.Error{Op: "Post", URL: "https://gw/" + canary, Err: fmt.Errorf("tlsutil: %w (%s)", tlsutil.ErrInvalidProxyURL, canary)},
+			want: tlsutil.ErrInvalidProxyURL.Error(),
+		},
+		{
+			name: "transport_wrapped_invalid_proxy",
+			err:  wrapTransportError("could not reach gateway", &url.Error{Op: "Post", URL: "https://gw/" + canary, Err: tlsutil.ErrInvalidProxyURL}),
+			want: tlsutil.ErrInvalidProxyURL.Error(),
+		},
+		{
+			name: "ssh_dial_wrapped_invalid_proxy",
+			err:  fmt.Errorf("dial gateway SSH: %w", fmt.Errorf("tlsutil: %w", tlsutil.ErrInvalidProxyURL)),
+			want: tlsutil.ErrInvalidProxyURL.Error(),
+		},
+		{
+			name: "transport_wrapped_invalid_proxy_ca",
+			err:  wrapTransportError("could not reach gateway", &url.Error{Op: "Post", URL: "https://gw/" + canary, Err: fmt.Errorf("tlsutil: %w: %s", tlsutil.ErrInvalidProxyCAFile, canary)}),
+			want: tlsutil.ErrInvalidProxyCAFile.Error(),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := FormatClientError(tc.err)
+			if strings.Contains(got, canary) {
+				t.Fatalf("FormatClientError leaked canary: %q", got)
+			}
+			if got != tc.want {
+				t.Fatalf("FormatClientError = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestFormatClientErrorShowsUnknownGatewayCode(t *testing.T) {
 	apiErr := &RemoteAPIError{Status: http.StatusForbidden, Code: "future_gateway_code"}
 	if got := FormatClientError(apiErr); got != "gateway error (403 future_gateway_code)" {

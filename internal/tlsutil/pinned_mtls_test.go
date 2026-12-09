@@ -14,6 +14,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/pem"
+	"errors"
 	"io"
 	"math/big"
 	"net"
@@ -767,12 +768,21 @@ func TestConnectProxyDialerDirectBypassHTTPHTTPSRedactionAndDeadlines(t *testing
 		if dBad.UsesProxy("bypass.example:443") {
 			t.Fatalf("%q: expected bypass.example:443 to bypass proxy", badProxy)
 		}
+		if err := dBad.ValidateTarget("bypass.example:443"); err != nil {
+			t.Fatalf("%q: ValidateTarget on bypassed host failed: %v", badProxy, err)
+		}
 		if !dBad.UsesProxy("bypass.example:2222") {
 			t.Fatalf("%q: expected bypass.example:2222 to require proxy", badProxy)
+		}
+		if err := dBad.ValidateTarget("bypass.example:2222"); !errors.Is(err, ErrInvalidProxyURL) {
+			t.Fatalf("ValidateTarget(%q) = %v, want ErrInvalidProxyURL", badProxy, err)
 		}
 		if _, err := dBad.DialContext(t.Context(), "tcp", "bypass.example:2222"); err == nil {
 			t.Fatalf("DialContext accepted unsupported proxy %q", badProxy)
 		} else {
+			if !errors.Is(err, ErrInvalidProxyURL) {
+				t.Fatalf("proxy error for %q does not match ErrInvalidProxyURL: %v", badProxy, err)
+			}
 			if strings.Contains(err.Error(), "s3cr3tpass") {
 				t.Fatalf("proxy error for %q leaked credentials: %v", badProxy, err)
 			}

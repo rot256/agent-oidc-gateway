@@ -33,6 +33,15 @@ const (
 	proxySupportedForms = "use http://host[:port] or https://host[:port]"
 )
 
+var (
+	// ErrInvalidProxyURL indicates HTTPS_PROXY is malformed, missing a host, or
+	// uses an unsupported scheme. Error messages never include the raw URL.
+	ErrInvalidProxyURL = errors.New("invalid HTTPS_PROXY (" + proxySupportedForms + ")")
+	// ErrInvalidProxyCAFile indicates GW_PROXY_CA_FILE could not be read or
+	// contained no valid PEM certificates.
+	ErrInvalidProxyCAFile = errors.New("invalid or unreadable GW_PROXY_CA_FILE")
+)
+
 // ProxyConfig configures explicit HTTP/HTTPS CONNECT proxying for gateway HTTPS
 // and SSH connections.
 type ProxyConfig struct {
@@ -100,20 +109,20 @@ func NewProxyDialer(cfg ProxyConfig) (*ProxyDialer, error) {
 func parseAndLoadProxy(rawProxy, proxyCAFile string, proxyRootCAs *x509.CertPool) (resolvedProxy, error) {
 	if strings.Index(rawProxy, "://") <= 0 {
 		// Fixed error string avoids echoing credentials or bare host:port values.
-		return resolvedProxy{}, errors.New("tlsutil: invalid HTTPS_PROXY URL (" + proxySupportedForms + ")")
+		return resolvedProxy{}, fmt.Errorf("tlsutil: %w", ErrInvalidProxyURL)
 	}
 	u, err := url.Parse(rawProxy)
 	if err != nil {
 		// Fixed error string avoids echoing credentials embedded in malformed proxy URLs.
-		return resolvedProxy{}, errors.New("tlsutil: invalid HTTPS_PROXY URL (" + proxySupportedForms + ")")
+		return resolvedProxy{}, fmt.Errorf("tlsutil: %w", ErrInvalidProxyURL)
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "http" && scheme != "https" {
-		return resolvedProxy{}, errors.New("tlsutil: unsupported HTTPS_PROXY scheme (" + proxySupportedForms + ")")
+		return resolvedProxy{}, fmt.Errorf("tlsutil: unsupported scheme: %w", ErrInvalidProxyURL)
 	}
 	host := u.Hostname()
 	if host == "" {
-		return resolvedProxy{}, errors.New("tlsutil: HTTPS_PROXY missing host (" + proxySupportedForms + ")")
+		return resolvedProxy{}, fmt.Errorf("tlsutil: missing host: %w", ErrInvalidProxyURL)
 	}
 	port := u.Port()
 	if port == "" {
@@ -139,11 +148,11 @@ func parseAndLoadProxy(rawProxy, proxyCAFile string, proxyRootCAs *x509.CertPool
 		} else if proxyCAFile != "" {
 			pemBytes, err := os.ReadFile(proxyCAFile)
 			if err != nil {
-				return resolvedProxy{}, fmt.Errorf("tlsutil: read GW_PROXY_CA_FILE: %w", err)
+				return resolvedProxy{}, fmt.Errorf("tlsutil: %w: %w", ErrInvalidProxyCAFile, err)
 			}
 			pool := x509.NewCertPool()
 			if !pool.AppendCertsFromPEM(pemBytes) {
-				return resolvedProxy{}, errors.New("tlsutil: GW_PROXY_CA_FILE contains no valid PEM certificates")
+				return resolvedProxy{}, fmt.Errorf("tlsutil: %w: contains no valid PEM certificates", ErrInvalidProxyCAFile)
 			}
 			rp.rootCAs = pool
 		}
@@ -170,6 +179,17 @@ func (d *ProxyDialer) UsesProxy(targetAddr string) bool {
 	}
 	selected, err := d.proxySelect(&url.URL{Scheme: "https", Host: targetAddr})
 	return err == nil && selected != nil
+}
+
+// ValidateTarget validates HTTPS_PROXY and GW_PROXY_CA_FILE eagerly when
+// targetAddr ("host:port") routes through the proxy, and returns nil when
+// targetAddr bypasses the proxy.
+func (d *ProxyDialer) ValidateTarget(targetAddr string) error {
+	if !d.UsesProxy(targetAddr) {
+		return nil
+	}
+	_, err := d.resolveOnce()
+	return err
 }
 
 // DialContext connects to targetAddr ("host:port") either directly (when

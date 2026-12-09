@@ -101,6 +101,12 @@ func LoadEndpointConfig(getenv GetenvFunc) (EndpointConfig, error) {
 	if err != nil {
 		return EndpointConfig{}, safeWrap("invalid proxy configuration", err)
 	}
+	if err := proxyDialer.ValidateTarget(origin.DialAddr()); err != nil {
+		if msg, ok := proxyConfigErrorMessage(err); ok {
+			return EndpointConfig{}, safeWrap(msg, err)
+		}
+		return EndpointConfig{}, safeWrap("invalid proxy configuration", err)
+	}
 	return EndpointConfig{
 		Origin:      origin,
 		ServerPins:  pins,

@@ -104,6 +104,9 @@ func FormatClientError(err error) string {
 	if isServerCertError(err) {
 		return "gateway server certificate verification failed"
 	}
+	if msg, ok := proxyConfigErrorMessage(err); ok {
+		return msg
+	}
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
 		if urlErr.Timeout() {
@@ -169,6 +172,16 @@ func isServerCertError(err error) bool {
 		errors.As(err, &unknownAuth) ||
 		errors.As(err, &certInvalid) ||
 		errors.As(err, &hostErr)
+}
+
+func proxyConfigErrorMessage(err error) (string, bool) {
+	if errors.Is(err, tlsutil.ErrInvalidProxyURL) {
+		return tlsutil.ErrInvalidProxyURL.Error(), true
+	}
+	if errors.Is(err, tlsutil.ErrInvalidProxyCAFile) {
+		return tlsutil.ErrInvalidProxyCAFile.Error(), true
+	}
+	return "", false
 }
 
 var safeClientSentinels = []error{
