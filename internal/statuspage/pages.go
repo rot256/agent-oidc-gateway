@@ -239,6 +239,8 @@ type repoSubtargetRow struct {
 
 type repoPermissionGroup struct {
 	Name               string
+	RepoID             int64
+	ShowRepoID         bool
 	Unverified         bool
 	RepoRights         []repoRightItem
 	DetailedRepoRights bool
@@ -467,7 +469,7 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 		data.AllVerified = data.AllVerified && !row.Unverified
 		inputs = append(inputs, permissionInput{PairView: pv, Row: row})
 	}
-	entries, sharedTerm, _, ok := buildPermissionEntries(inputs)
+	entries, sharedTerm, _, ok := buildPermissionEntries(inputs, collidingRepoNames(view.PairViews))
 	if !ok {
 		return data, approvalTargetError
 	}
@@ -501,7 +503,52 @@ func sameGrantID(a, b *grantAction) bool {
 	return a.GrantID == b.GrantID
 }
 
-func buildPermissionEntries(inputs []permissionInput) ([]permissionEntry, *grantTerm, *grantAction, bool) {
+func repoGroupKeyAndName(pv credservice.ApprovePairView) (string, string) {
+	name := pv.RepoFullName
+	if name == "" {
+		name = pv.Pair.Target.Owner + "/" + pv.Pair.Target.Repo
+	}
+	if pv.RepoID > 0 {
+		return fmt.Sprintf("id:%d", pv.RepoID), name
+	}
+	return "slug:" + strings.ToLower(pv.Pair.Target.Owner+"/"+pv.Pair.Target.Repo), name
+}
+
+func isGitHubRepoTargetKind(kind grants.TargetKind) bool {
+	return kind == grants.TargetRepo || kind == grants.TargetRepoBranch || kind == grants.TargetRepoPR
+}
+
+func collidingRepoNames(pvs []credservice.ApprovePairView) map[string]bool {
+	keysByName := make(map[string]map[string]struct{})
+	for _, pv := range pvs {
+		if !githubpolicy.IsPermission(pv.Pair.Permission) || !isGitHubRepoTargetKind(pv.Pair.Target.Kind) {
+			continue
+		}
+		if _, ok := reviewPermission(pv); !ok {
+			continue
+		}
+		key, name := repoGroupKeyAndName(pv)
+		norm := strings.ToLower(name)
+		keys := keysByName[norm]
+		if keys == nil {
+			keys = make(map[string]struct{})
+			keysByName[norm] = keys
+		}
+		keys[key] = struct{}{}
+	}
+	var colliding map[string]bool
+	for norm, keys := range keysByName {
+		if len(keys) > 1 {
+			if colliding == nil {
+				colliding = make(map[string]bool)
+			}
+			colliding[norm] = true
+		}
+	}
+	return colliding
+}
+
+func buildPermissionEntries(inputs []permissionInput, colliding map[string]bool) ([]permissionEntry, *grantTerm, *grantAction, bool) {
 	var sharedTerm *grantTerm
 	if len(inputs) > 0 {
 		first := inputs[0].Row.Term
@@ -546,19 +593,15 @@ func buildPermissionEntries(inputs []permissionInput) ([]permissionEntry, *grant
 			continue
 		}
 
-		var key string
-		if pv.RepoID > 0 {
-			key = fmt.Sprintf("id:%d", pv.RepoID)
-		} else {
-			key = "slug:" + strings.ToLower(pv.Pair.Target.Owner+"/"+pv.Pair.Target.Repo)
-		}
+		key, name := repoGroupKeyAndName(pv)
 		idx, ok := repoIndex[key]
 		if !ok {
-			name := pv.RepoFullName
-			if name == "" {
-				name = pv.Pair.Target.Owner + "/" + pv.Pair.Target.Repo
+			group := &repoPermissionGroup{
+				Name:       name,
+				RepoID:     pv.RepoID,
+				ShowRepoID: pv.RepoID > 0 && colliding[strings.ToLower(name)],
+				Unverified: row.Unverified,
 			}
-			group := &repoPermissionGroup{Name: name, Unverified: row.Unverified}
 			repoEntries = append(repoEntries, permissionEntry{Repo: group})
 			repoBranches = append(repoBranches, nil)
 			idx = len(repoEntries) - 1
@@ -894,9 +937,13 @@ func agentSummaryParts(identity credservice.SessionView, entries []permissionEnt
 	return strings.Join(parts, " · "), expiry
 }
 
-func grantRevokeLabel(agentName string, row permissionRow) string {
-	if row.Target != "" {
-		return fmt.Sprintf("Revoke %s %s for %s", row.Action, row.Target, agentName)
+func grantRevokeLabel(agentName string, row permissionRow, showRepoID bool) string {
+	target := row.Target
+	if target != "" && showRepoID && row.RepoID > 0 {
+		target += fmt.Sprintf(" (ID %d)", row.RepoID)
+	}
+	if target != "" {
+		return fmt.Sprintf("Revoke %s %s for %s", row.Action, target, agentName)
 	}
 	return fmt.Sprintf("Revoke %s for %s", row.Action, agentName)
 }
@@ -919,6 +966,13 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 	page.Script = swipeRevokeAssetURL
 	data := sessionsViewData{pageData: page, Snapshot: snap, CanRevokeAll: h.svc.CanRevokeAll(sess.sub, sess.groups)}
 	names := h.nameDirectory()
+	var allPairs []credservice.ApprovePairView
+	for _, identity := range snap.Sessions {
+		for _, grant := range identity.Grants {
+			allPairs = append(allPairs, grant.ReviewPairs...)
+		}
+	}
+	colliding := collidingRepoNames(allPairs)
 	for agentIdx, identity := range snap.Sessions {
 		inputs := make([]permissionInput, 0, len(identity.Grants))
 		itemIdx := 0
@@ -945,7 +999,7 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 					Action:   "Permission Details Unavailable",
 					Term:     term,
 				}
-				action.RevokeLabel = grantRevokeLabel(identity.Identity.Name, row)
+				action.RevokeLabel = grantRevokeLabel(identity.Identity.Name, row, false)
 				row.Grant = &action
 				inputs = append(inputs, permissionInput{Row: row})
 				itemIdx++
@@ -964,13 +1018,15 @@ func (h *Handler) renderSessions(w http.ResponseWriter, r *http.Request, sess *u
 				}
 				row.Term = term
 				action := baseAction
-				action.RevokeLabel = grantRevokeLabel(identity.Identity.Name, row)
+				_, repoName := repoGroupKeyAndName(pv)
+				showRepoID := ok && githubpolicy.IsPermission(pv.Pair.Permission) && pv.RepoID > 0 && colliding[strings.ToLower(repoName)]
+				action.RevokeLabel = grantRevokeLabel(identity.Identity.Name, row, showRepoID)
 				row.Grant = &action
 				inputs = append(inputs, permissionInput{PairView: pv, Row: row})
 				itemIdx++
 			}
 		}
-		entries, sharedTerm, sharedApprover, ok := buildPermissionEntries(inputs)
+		entries, sharedTerm, sharedApprover, ok := buildPermissionEntries(inputs, colliding)
 		if !ok {
 			entries = make([]permissionEntry, 0, len(inputs))
 			for _, in := range inputs {

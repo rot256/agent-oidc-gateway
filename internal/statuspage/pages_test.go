@@ -1195,10 +1195,141 @@ func TestBuildPermissionEntriesFailClosedAndRepoIDGrouping(t *testing.T) {
 		request := renderTestUI(t, svc, nil)
 		page := request(http.MethodGet, "/approve/deadbeef", nil)
 		body := page.Body.String()
-		expectPage(t, page, http.StatusOK, []string{"acme/app", "Acme/App", "agent/a/x", "Read", "Pull Requests"}, nil)
+		expectPage(t, page, http.StatusOK, []string{
+			"acme/app", "Acme/App",
+			`<span class="term-inline">(ID 10)</span>`,
+			`<span class="term-inline">(ID 20)</span>`,
+			"agent/a/x", "Read", "Pull Requests",
+		}, nil)
 		if got := strings.Count(body, `class="permission-row permission-group"`); got != 2 {
 			t.Fatalf("rendered %d repo groups for 2 distinct RepoIDs, want 2\n%s", got, body)
 		}
+	})
+}
+
+func TestCollidingRepoNamesShowIDOnlyOnCollision(t *testing.T) {
+	base := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
+	appRepo := grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}
+	appBranch := grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "app", Branch: "agent/worker-01/fix"}
+	otherRepo := grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "other"}
+
+	t.Run("same agent with recreated repo shows IDs only for colliding name", func(t *testing.T) {
+		svc := &reviewRenderService{snapshot: credservice.StatusSnapshot{
+			Sessions: []credservice.SessionView{{
+				ID: "auth-1", PrincipalID: "pid-1",
+				Identity: credservice.IdentityView{Name: "worker-01", Client: "cli"},
+				Grants: []credservice.GrantView{
+					{
+						ID: "gr-1", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
+						AccessDuration: time.Hour, OwnedByActor: true,
+						ReviewPairs: []credservice.ApprovePairView{{
+							Pair: grants.Pair{Permission: "github:read", Target: appRepo}, RepoFullName: "acme/app", RepoID: 1, AccessDuration: time.Hour,
+						}},
+					},
+					{
+						ID: "gr-2", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
+						AccessDuration: time.Hour, OwnedByActor: true,
+						ReviewPairs: []credservice.ApprovePairView{{
+							Pair: grants.Pair{Permission: "github:read", Target: appRepo}, RepoFullName: "acme/app", RepoID: 2, AccessDuration: time.Hour,
+						}},
+					},
+					{
+						ID: "gr-3", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
+						AccessDuration: time.Hour, OwnedByActor: true,
+						ReviewPairs: []credservice.ApprovePairView{{
+							Pair: grants.Pair{Permission: "github:write", Target: appBranch}, RepoFullName: "acme/app", RepoID: 2, AccessDuration: time.Hour,
+						}},
+					},
+					{
+						ID: "gr-4", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
+						AccessDuration: time.Hour, OwnedByActor: true,
+						ReviewPairs: []credservice.ApprovePairView{{
+							Pair: grants.Pair{Permission: "github:read", Target: otherRepo}, RepoFullName: "acme/other", RepoID: 99, AccessDuration: time.Hour,
+						}},
+					},
+				},
+			}},
+		}}
+		request := renderTestUI(t, svc, nil)
+		page := request(http.MethodGet, "/", nil)
+		expectPage(t, page, http.StatusOK, []string{
+			`<span class="term-inline">(ID 1)</span>`,
+			`<span class="term-inline">(ID 2)</span>`,
+			`aria-label="Revoke GitHub Read acme/app (ID 1) for worker-01"`,
+			`aria-label="Revoke GitHub Read acme/app (ID 2) for worker-01"`,
+			`aria-label="Revoke GitHub Write acme/app@agent/worker-01/fix (ID 2) for worker-01"`,
+			`aria-label="Revoke GitHub Read acme/other for worker-01"`,
+		}, []string{"(ID 99)"})
+	})
+
+	t.Run("two agents with different repo IDs for same name show IDs", func(t *testing.T) {
+		svc := &reviewRenderService{snapshot: credservice.StatusSnapshot{
+			Sessions: []credservice.SessionView{
+				{
+					ID: "auth-1", PrincipalID: "pid-1",
+					Identity: credservice.IdentityView{Name: "worker-01", Client: "cli"},
+					Grants: []credservice.GrantView{{
+						ID: "gr-1", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
+						AccessDuration: time.Hour, OwnedByActor: true,
+						ReviewPairs: []credservice.ApprovePairView{{
+							Pair: grants.Pair{Permission: "github:read", Target: appRepo}, RepoFullName: "acme/app", RepoID: 1, AccessDuration: time.Hour,
+						}},
+					}},
+				},
+				{
+					ID: "auth-2", PrincipalID: "pid-2",
+					Identity: credservice.IdentityView{Name: "worker-02", Client: "cli"},
+					Grants: []credservice.GrantView{{
+						ID: "gr-2", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
+						AccessDuration: time.Hour, OwnedByActor: true,
+						ReviewPairs: []credservice.ApprovePairView{{
+							Pair: grants.Pair{Permission: "github:read", Target: appRepo}, RepoFullName: "acme/app", RepoID: 2, AccessDuration: time.Hour,
+						}},
+					}},
+				},
+			},
+		}}
+		request := renderTestUI(t, svc, nil)
+		expectPage(t, request(http.MethodGet, "/", nil), http.StatusOK, []string{
+			`<span class="term-inline">(ID 1)</span>`,
+			`<span class="term-inline">(ID 2)</span>`,
+			`aria-label="Revoke GitHub Read acme/app (ID 1) for worker-01"`,
+			`aria-label="Revoke GitHub Read acme/app (ID 2) for worker-02"`,
+		}, nil)
+	})
+
+	t.Run("two agents sharing the same verified repo ID hide ID", func(t *testing.T) {
+		svc := &reviewRenderService{snapshot: credservice.StatusSnapshot{
+			Sessions: []credservice.SessionView{
+				{
+					ID: "auth-1", PrincipalID: "pid-1",
+					Identity: credservice.IdentityView{Name: "worker-01", Client: "cli"},
+					Grants: []credservice.GrantView{{
+						ID: "gr-1", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
+						AccessDuration: time.Hour, OwnedByActor: true,
+						ReviewPairs: []credservice.ApprovePairView{{
+							Pair: grants.Pair{Permission: "github:read", Target: appRepo}, RepoFullName: "acme/app", RepoID: 42, AccessDuration: time.Hour,
+						}},
+					}},
+				},
+				{
+					ID: "auth-2", PrincipalID: "pid-2",
+					Identity: credservice.IdentityView{Name: "worker-02", Client: "cli"},
+					Grants: []credservice.GrantView{{
+						ID: "gr-2", ApprovedBy: "alice", ApprovedAt: base, ExpiresAt: base.Add(time.Hour),
+						AccessDuration: time.Hour, OwnedByActor: true,
+						ReviewPairs: []credservice.ApprovePairView{{
+							Pair: grants.Pair{Permission: "github:read", Target: appRepo}, RepoFullName: "acme/app", RepoID: 42, AccessDuration: time.Hour,
+						}},
+					}},
+				},
+			},
+		}}
+		request := renderTestUI(t, svc, nil)
+		expectPage(t, request(http.MethodGet, "/", nil), http.StatusOK, []string{
+			`aria-label="Revoke GitHub Read acme/app for worker-01"`,
+			`aria-label="Revoke GitHub Read acme/app for worker-02"`,
+		}, []string{"(ID 42)"})
 	})
 }
 

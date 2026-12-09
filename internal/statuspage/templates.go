@@ -290,7 +290,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
   {{$repo := .Repo}}
   <li class="permission-row permission-group{{if $repo.Unverified}} blocked{{end}}">
     <div class="repo-heading">
-      <div class="repo-title">{{icon "github"}}<strong>GitHub</strong> <code><bdi>{{$repo.Name}}</bdi></code></div>
+      <div class="repo-title">{{icon "github"}}<strong>GitHub</strong> <code><bdi>{{$repo.Name}}</bdi></code>{{if and $repo.ShowRepoID $repo.RepoID}} <span class="term-inline">(ID {{$repo.RepoID}})</span>{{end}}</div>
       {{if $repo.Unverified}}
       <span class="term danger-text">Repository identity could not be verified.</span>
       {{end}}
