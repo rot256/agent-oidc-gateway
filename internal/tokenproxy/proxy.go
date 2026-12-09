@@ -89,8 +89,9 @@ type Handler struct {
 	now             func() time.Time
 	recheckInterval time.Duration
 
-	mu         sync.Mutex
-	transports map[transportKey]*http.Transport
+	mu           sync.Mutex
+	transportGen uint64
+	transports   map[transportKey]*http.Transport
 }
 
 // NewHandler constructs a tokenized-secret forwarding handler backed by auth.
@@ -125,10 +126,18 @@ func (h *Handler) ResetTransports() {
 	h.mu.Lock()
 	old := h.transports
 	h.transports = make(map[transportKey]*http.Transport)
+	h.transportGen++
 	h.mu.Unlock()
 	for _, tr := range old {
 		tr.CloseIdleConnections()
 	}
+}
+
+func (h *Handler) currentTransportGen() uint64 {
+	h.mu.Lock()
+	gen := h.transportGen
+	h.mu.Unlock()
+	return gen
 }
 
 func writeLockedError(w http.ResponseWriter) {
@@ -423,6 +432,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		setOnRevoke(func(string) { upload.stop() })
 	}
 
+	// Sample the transport generation before re-reading UpstreamCA so a config
+	// reload that calls ResetTransports in the window before dialing cannot have
+	// a retired CA transport reinserted into the new map.
+	transportGen := h.currentTransportGen()
 	// Re-verify authorization immediately before dialing upstream so a grant
 	// revoked or expired before dispatch never initiates upstream work.
 	recheckRes, recheckErr := h.auth.AuthorizeToken(credservice.WithoutGrantActivity(upstreamCtx), rawToken, destOrigin, authRes)
@@ -495,7 +508,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		outReq.Header.Set("Upgrade", webSocketProtocol)
 	}
 
-	tr, err := h.transportForCA(authRes.UpstreamCA, isUpgrade)
+	tr, err := h.transportForCAWithGen(authRes.UpstreamCA, isUpgrade, transportGen)
 	if err != nil {
 		deny("invalid_upstream_ca", http.StatusInternalServerError, "upstream configuration error")
 		return
@@ -756,6 +769,10 @@ func substituteCredential(r *http.Request, rawToken string, auth *credservice.To
 }
 
 func (h *Handler) transportForCA(caPEM string, forceHTTP1 bool) (*http.Transport, error) {
+	return h.transportForCAWithGen(caPEM, forceHTTP1, h.currentTransportGen())
+}
+
+func (h *Handler) transportForCAWithGen(caPEM string, forceHTTP1 bool, gen uint64) (*http.Transport, error) {
 	trimmed := strings.TrimSpace(caPEM)
 	key := transportKey{http1: forceHTTP1}
 	if trimmed != "" {
@@ -765,8 +782,10 @@ func (h *Handler) transportForCA(caPEM string, forceHTTP1 bool) (*http.Transport
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if tr, ok := h.transports[key]; ok {
-		return tr, nil
+	if h.transportGen == gen {
+		if tr, ok := h.transports[key]; ok {
+			return tr, nil
+		}
 	}
 
 	tlsCfg := tlsutil.OutboundClientConfig()
@@ -799,7 +818,13 @@ func (h *Handler) transportForCA(caPEM string, forceHTTP1 bool) (*http.Transport
 		tr.TLSNextProto = make(map[string]func(string, *tls.Conn) http.RoundTripper)
 		tr.DisableKeepAlives = true
 	}
-	h.transports[key] = tr
+	if h.transportGen == gen {
+		h.transports[key] = tr
+	} else {
+		// Config reloaded after this request read UpstreamCA; do not populate the
+		// post-reload map with a retired CA transport or leave idle sockets open.
+		tr.DisableKeepAlives = true
+	}
 	return tr, nil
 }
 

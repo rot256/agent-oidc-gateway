@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -974,5 +975,86 @@ func TestResetTransportsPrunesCachedTransports(t *testing.T) {
 	}
 	if tr1Next == tr1 || tr1Next == tr2 {
 		t.Fatal("transportForCA returned a stale transport after ResetTransports")
+	}
+}
+
+type reloadRaceAuthorizer struct {
+	mu      sync.Mutex
+	calls   int
+	res     *credservice.TokenAuthResult
+	onCheck func()
+}
+
+func (a *reloadRaceAuthorizer) IsLocked() bool { return false }
+
+func (a *reloadRaceAuthorizer) InjectionHeaders() []bearer.HeaderTemplate {
+	tmpl, err := secretpolicy.ParseHeaderTemplate(a.res.Inject.Header)
+	if err != nil {
+		return nil
+	}
+	return []bearer.HeaderTemplate{tmpl}
+}
+
+func (a *reloadRaceAuthorizer) AuthorizeToken(_ context.Context, _ string, _ string, _ *credservice.TokenAuthResult) (*credservice.TokenAuthResult, error) {
+	a.mu.Lock()
+	a.calls++
+	n := a.calls
+	fn := a.onCheck
+	a.mu.Unlock()
+	if n == 2 && fn != nil {
+		fn()
+	}
+	cp := *a.res
+	return &cp, nil
+}
+
+func TestPreReloadRequestDoesNotReinsertRetiredCATransport(t *testing.T) {
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer upstream.Close()
+
+	caPEM := string(pem.EncodeToMemory(&pem.Block{
+		Type:  "CERTIFICATE",
+		Bytes: upstream.Certificate().Raw,
+	}))
+	u, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rawToken := tokenPrefix + strings.Repeat("a", 43)
+	auth := &reloadRaceAuthorizer{
+		res: &credservice.TokenAuthResult{
+			SessionID:   "sess-1",
+			GrantID:     "gr-1",
+			Client:      "test-client",
+			SecretName:  "api",
+			SecretValue: secret.New("real-secret-value"),
+			Inject:      secretpolicy.InjectConfig{Header: "Authorization: Bearer {}"},
+			UpstreamCA:  caPEM,
+			ExpiresAt:   time.Now().Add(time.Hour),
+		},
+	}
+	proxy := NewHandler(auth, auditlog.New(io.Discard, 16))
+	defer proxy.CloseIdleConnections()
+	// Simulate a config reload calling ResetTransports immediately after the
+	// request's AuthorizeToken recheck read the pre-reload UpstreamCA.
+	auth.onCheck = proxy.ResetTransports
+
+	req := httptest.NewRequest(http.MethodGet, "https://gateway.internal/fwd/https/"+u.Host+"/hello", nil)
+	req.Header.Set("Authorization", "Bearer "+rawToken)
+	w := httptest.NewRecorder()
+	proxy.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("ServeHTTP status = %d %q, want 200", w.Code, w.Body.String())
+	}
+	proxy.mu.Lock()
+	cached := len(proxy.transports)
+	proxy.mu.Unlock()
+	if cached != 0 {
+		t.Fatalf("post-reset cached transports = %d, want 0 (retired CA transport must not be reinserted)", cached)
 	}
 }
