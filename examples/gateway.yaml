@@ -287,7 +287,7 @@ secrets:
     # Inject token into the Authorization header.
     inject:
       header: "Authorization: Bearer {}"
-    # Optional WebSocket-only upgrades with frame-aware upstream response scrubbing.
+    # Optional WebSocket-only upgrades.
     upgrade: true
   search-api:
     # Upstream API key injected into a custom header (x-api-key: {}).
