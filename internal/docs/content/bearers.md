@@ -41,9 +41,10 @@ workspace client certificate and JSON `audience` set to one of:
 
 The response contains `id`, `token`, and `expires_at`. Pass `"reuse": true` to
 return an existing live bearer owned by the same identity and peer IP for that
-audience, extending its expiry to `now + derived_ttl` (capped by the grant,
-enrollment, and client certificate deadlines), minting a new bearer only if none
-matches. Delete an unused bearer
+audience, extending its expiry up to `now + derived_ttl` (any extension is
+capped by the grant, enrollment, and presenting client certificate deadlines;
+an already-later expiry is kept), minting a new bearer only if none matches.
+Delete an unused bearer
 with `DELETE /gw/v1/bearers/{id}` using the same enrolled identity. Up to 64
 bearers may be live at once per identity; on HTTP 429, honor `Retry-After` or
 delete an unused bearer.
@@ -64,9 +65,10 @@ consuming HTTP client to trust the gateway service TLS CA:
 `derived_ttl` (default and maximum 2 hours) is an idle timeout, not a maximum
 bearer lifetime: a bearer initially expires at the earliest of
 `now + derived_ttl`, the issuing client certificate's expiry, the enrollment
-deadline, and (when restricted to one grant) that grant's current deadline, and
-each `"reuse": true` call slides that expiry forward to `now + derived_ttl`,
-capped by the certificate presenting that call, the enrollment deadline and the
-grant (proxy use does not extend it). Deleting the bearer,
-releasing or revoking its backing grants, or ending the identity's authority
-stops active proxy use immediately.
+deadline, and (when restricted to one grant) that grant's current deadline.
+Each `"reuse": true` call extends that expiry forward up to `now + derived_ttl`,
+with any extension capped by the presenting client certificate's expiry, the
+enrollment deadline, and the grant; reuse never shortens a bearer, so an
+already-later expiry is kept (proxy use does not extend it). Deleting the
+bearer, releasing or revoking its backing grants, or ending the identity's
+authority stops active proxy use immediately.
