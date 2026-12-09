@@ -143,9 +143,6 @@ func ParseContentsWriteTarget(raw string) (grantval.Target, error) {
 	if err != nil {
 		return grantval.Target{}, err
 	}
-	if strings.Contains(targetPart, "#") {
-		return grantval.Target{}, fmt.Errorf("per-item #PR targets are not supported in %q", raw)
-	}
 	repoPart, refPart, hasAt := strings.Cut(targetPart, "@")
 	repoTarget, err := ParseRepoTarget(repoPart)
 	if err != nil {

@@ -12,6 +12,8 @@ func TestValidateRefPattern(t *testing.T) {
 		"v*",
 		"*",
 		"feat-*",
+		"fix#42",
+		"fix#*",
 	}
 	for _, p := range valid {
 		if err := ValidateRefPattern(p); err != nil {

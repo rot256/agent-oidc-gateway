@@ -34,13 +34,13 @@ func ParseRule(perm, target string, opts []string) (string, RepoRule, error) {
 	if perm != ruleWildcard && !IsPermission(perm) {
 		return "", RepoRule{}, fmt.Errorf("unknown github permission %q", perm)
 	}
-	if strings.Contains(target, "#") {
-		return "", RepoRule{}, errors.New("per-item #PR targets are not supported")
-	}
 
 	if perm != PermContentsWrite {
 		if len(opts) > 0 {
 			return "", RepoRule{}, fmt.Errorf("permission %q does not support rule options", perm)
+		}
+		if strings.Contains(target, "#") {
+			return "", RepoRule{}, errors.New("per-item #PR targets are not supported")
 		}
 		if strings.Contains(target, "@") {
 			return "", RepoRule{}, fmt.Errorf("permission %q is repository-scoped and does not accept @branch or @tag patterns", perm)
@@ -74,6 +74,9 @@ func ParseRule(perm, target string, opts []string) (string, RepoRule, error) {
 		repoPat := strings.ToLower(repoRaw)
 		if repoPat == "" || refPart == "" {
 			return "", RepoRule{}, errors.New("empty repo or ref pattern")
+		}
+		if strings.Contains(repoPat, "#") {
+			return "", RepoRule{}, errors.New("per-item #PR targets are not supported")
 		}
 		if strings.ContainsAny(repoPat, "{}") {
 			return "", RepoRule{}, errors.New("{agent} placeholder is only allowed in branch or tag patterns")
@@ -113,6 +116,9 @@ func ParseRule(perm, target string, opts []string) (string, RepoRule, error) {
 
 	// Bare repo pattern on github:contents:write (e.g. "acme/*") covers all
 	// branches (never tags) in matching repos.
+	if strings.Contains(target, "#") {
+		return "", RepoRule{}, errors.New("per-item #PR targets are not supported")
+	}
 	if strings.ContainsAny(target, "{}") {
 		return "", RepoRule{}, errors.New("{agent} placeholder is only allowed in branch or tag patterns")
 	}

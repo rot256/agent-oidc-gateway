@@ -526,6 +526,8 @@ var matchesPairTable = []matchesPairCase{
 	{"owner/repo@branch rejects branch case mismatch", "github:contents:write acme/app@main", ghBranchPair("github:contents:write", "acme", "app", "MAIN"), false},
 	{"owner/repo@branch rejects repo-wide target", "github:contents:write acme/app@main", ghRepoPair("github:contents:write", "acme", "app"), false},
 	{"owner/repo@branch exact with / in branch", "github:contents:write acme/app@release/work", ghBranchPair("github:contents:write", "acme", "app", "release/work"), true},
+	{"owner/repo@branch exact with # in branch", "github:contents:write acme/app@fix#42", ghBranchPair("github:contents:write", "acme", "app", "fix#42"), true},
+	{"owner/repo@tag with # in tag", "github:contents:write acme/app@tag:v1#*", ghTagPair("github:contents:write", "acme", "app", "v1#rc1", false, false), true},
 	{"owner/repo@branch rejects near-miss prefix", "github:contents:write acme/app@release/work", ghBranchPair("github:contents:write", "acme", "app", "releasex/work"), false},
 
 	// --- github: owner/repo@prefix/* ---
