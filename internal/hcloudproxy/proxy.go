@@ -451,6 +451,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		tr:           tr,
 		baseURL:      baseURL,
 		projectToken: authRes.TokenValue.Reveal(),
+		onZonesPage: func(items []map[string]any) {
+			names := make([]string, 0, len(items))
+			for _, item := range items {
+				raw, ok, err := extractOptionalString(item, "name")
+				if err != nil || !ok {
+					continue
+				}
+				if canon, err := hetznerpolicy.CanonicalDNSZoneName(raw); err == nil {
+					names = append(names, canon)
+				}
+			}
+			preflightWatch.addProjectZones(names)
+		},
 	}
 
 	// Mutations hold the project lock from the first pre-flight read until the
@@ -481,7 +494,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		policyClient = evidence
 	}
 	policyResolver := newScopeResolver(policyClient)
+	policyResolver.onZoneResolved = preflightWatch.requireZone
 	policyResolver.onManagedCertDomains = preflightWatch.requireManagedCertDomains
+	policyResolver.onProjectZones = preflightWatch.requireProjectZones
 	forwardBody, pErr := evaluatePolicyWithResolver(upstreamCtx, authRes.Pairs, authRes.ScopeLabelKeys, project, authRes.AgentLabelKeys, matched, rawBody, policyResolver)
 	if pErr != nil {
 		if grantRevoked.Load() || deadlineExpired.Load() || isGrantCanceled(authRes) {
@@ -895,6 +910,7 @@ type handlerUpstreamClient struct {
 	tr           *http.Transport
 	baseURL      string
 	projectToken string
+	onZonesPage  func([]map[string]any)
 }
 
 func (c *handlerUpstreamClient) GetResource(ctx context.Context, collectionPath, id, wrapperKey string) (map[string]any, error) {
@@ -902,7 +918,11 @@ func (c *handlerUpstreamClient) GetResource(ctx context.Context, collectionPath,
 }
 
 func (c *handlerUpstreamClient) ListResources(ctx context.Context, collectionPath, listKey string, query url.Values) ([]map[string]any, error) {
-	return c.h.listResources(ctx, c.tr, c.baseURL, c.projectToken, collectionPath, listKey, query)
+	var onPage func([]map[string]any)
+	if collectionPath == "/zones" && c.onZonesPage != nil {
+		onPage = c.onZonesPage
+	}
+	return c.h.listResources(ctx, c.tr, c.baseURL, c.projectToken, collectionPath, listKey, query, onPage)
 }
 
 func copyAllowedRequestHeaders(dst, src http.Header, allowRange bool) {
@@ -925,6 +945,7 @@ func (h *Handler) listResources(
 	tr *http.Transport,
 	baseURL, projectToken, collectionPath, listKey string,
 	query url.Values,
+	onPage func([]map[string]any),
 ) ([]map[string]any, error) {
 	const perPage = 50
 	var all []map[string]any
@@ -1000,12 +1021,17 @@ func (h *Handler) listResources(
 		if !ok {
 			return nil, errUpstreamFailed
 		}
+		pageItems := make([]map[string]any, 0, len(arr))
 		for _, item := range arr {
 			m, ok := item.(map[string]any)
 			if !ok {
 				return nil, errUpstreamFailed
 			}
-			all = append(all, m)
+			pageItems = append(pageItems, m)
+		}
+		all = append(all, pageItems...)
+		if onPage != nil && len(pageItems) > 0 {
+			onPage(pageItems)
 		}
 
 		nextPage, err := extractNextPage(root, page)
@@ -1245,20 +1271,22 @@ func isGrantCanceled(authRes *hetznerpolicy.HetznerAuthResult) bool {
 }
 
 type preflightRequirements struct {
-	api                 APIGroup
-	project             string
-	class               RouteClass
-	dnsRoute            bool
-	template            string
-	method              string
-	zoneName            string
-	rrName              string
-	rrType              string
-	zoneWideOnly        bool
-	hasZoneLabels       bool
-	needsVSwitch        bool
-	needsManagedCertDNS bool
-	managedCertDomains  []string
+	api                  APIGroup
+	project              string
+	class                RouteClass
+	dnsRoute             bool
+	template             string
+	method               string
+	zoneName             string
+	rrName               string
+	rrType               string
+	zoneWideOnly         bool
+	hasZoneLabels        bool
+	needsVSwitch         bool
+	needsManagedCertDNS  bool
+	managedCertDomains   []string
+	projectZones         []string
+	projectZonesComplete bool
 }
 
 func buildPreflightRequirements(project string, matched *MatchedRoute, rawBody []byte) preflightRequirements {
@@ -1407,7 +1435,11 @@ func canAuthorizePreflight(pairs []grants.Pair, req preflightRequirements) bool 
 				return false
 			}
 			for _, domain := range req.managedCertDomains {
-				if !caps.mayCoverCertificateDomain(domain) {
+				if req.projectZonesComplete {
+					if !caps.coversCertificateDomain(domain, req.projectZones) {
+						return false
+					}
+				} else if !caps.mayCoverCertificateDomain(domain, req.projectZones) {
 					return false
 				}
 			}
@@ -1469,6 +1501,15 @@ func (w *preflightGrantWatch) update(next preflightRequirements) {
 	w.check()
 }
 
+func (w *preflightGrantWatch) requireZone(zoneName string) {
+	if w == nil || zoneName == "" {
+		return
+	}
+	next := *w.req.Load()
+	next.zoneName = zoneName
+	w.update(next)
+}
+
 func (w *preflightGrantWatch) requireManagedCertDomains(domains []string) {
 	if w == nil {
 		return
@@ -1476,6 +1517,31 @@ func (w *preflightGrantWatch) requireManagedCertDomains(domains []string) {
 	next := *w.req.Load()
 	next.needsManagedCertDNS = true
 	next.managedCertDomains = slices.Clone(domains)
+	w.update(next)
+}
+
+func (w *preflightGrantWatch) addProjectZones(zones []string) {
+	if w == nil || len(zones) == 0 {
+		return
+	}
+	next := *w.req.Load()
+	if next.projectZonesComplete {
+		return
+	}
+	merged := make([]string, len(next.projectZones), len(next.projectZones)+len(zones))
+	copy(merged, next.projectZones)
+	merged = append(merged, zones...)
+	next.projectZones = merged
+	w.update(next)
+}
+
+func (w *preflightGrantWatch) requireProjectZones(zones []string) {
+	if w == nil {
+		return
+	}
+	next := *w.req.Load()
+	next.projectZones = slices.Clone(zones)
+	next.projectZonesComplete = true
 	w.update(next)
 }
 

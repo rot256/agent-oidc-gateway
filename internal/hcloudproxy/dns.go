@@ -121,6 +121,9 @@ func (r *scopeResolver) projectZoneNames(ctx context.Context) ([]string, *policy
 		names = append(names, name)
 	}
 	r.zoneNames, r.zoneNamesLoaded = names, true
+	if r.onProjectZones != nil {
+		r.onProjectZones(names)
+	}
 	return names, nil
 }
 
@@ -178,10 +181,25 @@ func (g dnsGrant) coversCertificateName(canonBase string, isWildcard bool) bool 
 	return canonBase == g.recordName+"."+g.zone
 }
 
-// mayCoverCertificateDomain reports whether any DNS grant in c can cover
-// rawDomain under some project zone layout, before the project's zone list
-// has been fetched.
-func (c grantCapabilities) mayCoverCertificateDomain(rawDomain string) bool {
+// authoritativeZone returns the longest zone in zones that equals or contains
+// canonBase, or "" if no zone in zones hosts it.
+func authoritativeZone(canonBase string, zones []string) string {
+	zone := ""
+	for _, z := range zones {
+		if (canonBase == z || strings.HasSuffix(canonBase, "."+z)) && len(z) > len(zone) {
+			zone = z
+		}
+	}
+	return zone
+}
+
+// mayCoverCertificateDomain reports whether any DNS grant in c can still cover
+// rawDomain given knownZones already discovered from the project's zone list
+// (which may be empty or partial while paginated listing is in progress).
+// Once a hosting zone z is known, no grant on a strict parent of z can cover
+// rawDomain, and any known direct child zone of a wildcard base must already
+// have apex coverage.
+func (c grantCapabilities) mayCoverCertificateDomain(rawDomain string, knownZones []string) bool {
 	if !c.hasAnyDNS() {
 		return false
 	}
@@ -189,7 +207,20 @@ func (c grantCapabilities) mayCoverCertificateDomain(rawDomain string) bool {
 	if !ok {
 		return false
 	}
+	if isWildcard {
+		for _, z := range knownZones {
+			if label, ok := strings.CutSuffix(z, "."+canonBase); ok && !strings.Contains(label, ".") {
+				if !c.coversZoneApex(z) {
+					return false
+				}
+			}
+		}
+	}
+	minZone := authoritativeZone(canonBase, knownZones)
 	for _, g := range c.dnsGrants {
+		if minZone != "" && g.zone != minZone && !strings.HasSuffix(g.zone, "."+minZone) {
+			continue
+		}
 		if g.coversCertificateName(canonBase, isWildcard) {
 			return true
 		}
@@ -212,12 +243,7 @@ func (c grantCapabilities) coversCertificateDomain(rawDomain string, zones []str
 		return false
 	}
 
-	zone := ""
-	for _, z := range zones {
-		if (canonBase == z || strings.HasSuffix(canonBase, "."+z)) && len(z) > len(zone) {
-			zone = z
-		}
-	}
+	zone := authoritativeZone(canonBase, zones)
 	if zone == "" {
 		return false
 	}
@@ -718,6 +744,9 @@ func resolveCanonicalZone(
 		if want, err := hetznerpolicy.CanonicalDNSZoneName(idOrName); err != nil || want != canonZone {
 			return "", nil, invalidUpstreamResource("zone", "name")
 		}
+	}
+	if resolver.onZoneResolved != nil {
+		resolver.onZoneResolved(canonZone)
 	}
 	return canonZone, zoneObj, nil
 }

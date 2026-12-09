@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -526,6 +527,8 @@ func TestConcurrencyPreflightRevokeCancelsFetchAndReleasesLock(t *testing.T) {
 		path           string
 		body           string
 		preflightPath  string
+		preflightPage  string
+		seedExtraZones bool
 		pairs          []credservice.PairInput
 		revokeIdx      int
 		revokeKeepOnly bool
@@ -638,6 +641,82 @@ func TestConcurrencyPreflightRevokeCancelsFetchAndReleasesLock(t *testing.T) {
 			wantStatus:     http.StatusCreated,
 		},
 		{
+			name:          "dns_zone_wide_by_id_resolved_revoked_while_other_zone_survives",
+			method:        http.MethodPut,
+			path:          "/hcloud/staging/v1/zones/200/rrsets/www/NS",
+			body:          `{"labels":{"owner":"y"}}`,
+			preflightPath: "/v1/zones/200/rrsets/www/NS",
+			pairs: []credservice.PairInput{
+				{Permission: "hcloud:dns", Target: "staging/example.com"},
+				{Permission: "hcloud:dns", Target: "staging/other.org"},
+			},
+			revokeIdx:  0,
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:          "dns_zone_wide_by_id_resolved_unrelated_zone_revoked_completes",
+			method:        http.MethodPut,
+			path:          "/hcloud/staging/v1/zones/200/rrsets/www/NS",
+			body:          `{"labels":{"owner":"y"}}`,
+			preflightPath: "/v1/zones/200/rrsets/www/NS",
+			pairs: []credservice.PairInput{
+				{Permission: "hcloud:dns", Target: "staging/example.com"},
+				{Permission: "hcloud:dns", Target: "staging/other.org"},
+			},
+			revokeIdx:      1,
+			revokeKeepOnly: true,
+			wantStatus:     http.StatusOK,
+		},
+		{
+			name:           "managed_cert_child_zone_revoked_while_parent_zone_survives",
+			method:         http.MethodPost,
+			path:           "/hcloud/staging/v1/certificates",
+			body:           `{"name":"managed-child","type":"managed","domain_names":["app.prod.example.com"]}`,
+			preflightPath:  "/v1/zones",
+			preflightPage:  "2",
+			seedExtraZones: true,
+			pairs: []credservice.PairInput{
+				{Permission: "hcloud:write", Target: "staging"},
+				{Permission: "hcloud:dns", Target: "staging/prod.example.com"},
+				{Permission: "hcloud:dns", Target: "staging/example.com"},
+			},
+			revokeIdx:  1,
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:           "managed_cert_child_zone_parent_revoked_completes",
+			method:         http.MethodPost,
+			path:           "/hcloud/staging/v1/certificates",
+			body:           `{"name":"managed-child","type":"managed","domain_names":["app.prod.example.com"]}`,
+			preflightPath:  "/v1/zones",
+			preflightPage:  "2",
+			seedExtraZones: true,
+			pairs: []credservice.PairInput{
+				{Permission: "hcloud:write", Target: "staging"},
+				{Permission: "hcloud:dns", Target: "staging/prod.example.com"},
+				{Permission: "hcloud:dns", Target: "staging/example.com"},
+			},
+			revokeIdx:      2,
+			revokeKeepOnly: true,
+			wantStatus:     http.StatusCreated,
+		},
+		{
+			name:           "managed_cert_wildcard_child_apex_revoked_while_parent_zone_survives",
+			method:         http.MethodPost,
+			path:           "/hcloud/staging/v1/certificates",
+			body:           `{"name":"managed-wild-child","type":"managed","domain_names":["*.example.com"]}`,
+			preflightPath:  "/v1/zones",
+			preflightPage:  "2",
+			seedExtraZones: true,
+			pairs: []credservice.PairInput{
+				{Permission: "hcloud:write", Target: "staging"},
+				{Permission: "hcloud:dns", Target: "staging/example.com"},
+				{Permission: "hcloud:dns", Target: "staging/prod.example.com/@"},
+			},
+			revokeIdx:  2,
+			wantStatus: http.StatusForbidden,
+		},
+		{
 			name:          "managed_cert_retry_covering_dns_revoked_while_other_zone_survives",
 			method:        http.MethodPost,
 			path:          "/hcloud/staging/v1/certificates/112/actions/retry",
@@ -654,6 +733,12 @@ func TestConcurrencyPreflightRevokeCancelsFetchAndReleasesLock(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newTestHarness(t)
 			h.api.seed("staging", "/zones", 201, "other.org", map[string]string{}, nil)
+			if tc.seedExtraZones {
+				h.api.seed("staging", "/zones", 202, "prod.example.com", map[string]string{}, nil)
+				for i := range 55 {
+					h.api.seed("staging", "/zones", int64(1000+i), fmt.Sprintf("extra-%02d.invalid", i), map[string]string{}, nil)
+				}
+			}
 			h.api.seed("staging", "/certificates", 112, "managed-cert", map[string]string{"env": "dev"}, map[string]any{
 				"type":         "managed",
 				"domain_names": []any{"app.example.com"},
@@ -671,7 +756,8 @@ func TestConcurrencyPreflightRevokeCancelsFetchAndReleasesLock(t *testing.T) {
 			release := func() { releaseOnce.Do(func() { close(releasePreflight) }) }
 			h.api.mu.Lock()
 			h.api.onRequest = func(r *http.Request, _ *MatchedRoute) {
-				if r.Method == http.MethodGet && r.URL.Path == tc.preflightPath {
+				if r.Method == http.MethodGet && r.URL.Path == tc.preflightPath &&
+					(tc.preflightPage == "" || r.URL.Query().Get("page") == tc.preflightPage) {
 					enteredOnce.Do(func() { close(preflightEntered) })
 					select {
 					case <-r.Context().Done():
@@ -721,7 +807,7 @@ func TestConcurrencyPreflightRevokeCancelsFetchAndReleasesLock(t *testing.T) {
 			if !tc.revokeKeepOnly {
 				// No mutation dispatch may have reached upstream.
 				for _, r := range h.api.requests() {
-					if r.Method == http.MethodPost {
+					if r.Method != http.MethodGet {
 						t.Fatalf("post-revoke mutation dispatched upstream: %+v", r)
 					}
 				}

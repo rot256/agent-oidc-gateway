@@ -54,7 +54,9 @@ type scopeResolver struct {
 	sshKeysByName        map[string][]map[string]any          // name -> ssh keys
 	zoneNames            []string                             // canonical names of every zone in the project
 	zoneNamesLoaded      bool
+	onZoneResolved       func(string)
 	onManagedCertDomains func([]string)
+	onProjectZones       func([]string)
 }
 
 func newScopeResolver(client upstreamClient) *scopeResolver {
