@@ -32,7 +32,6 @@ const (
 )
 
 var (
-
 	// ErrMissingSignCommitGrant indicates Git asked to sign a commit but the
 	// active workspace does not hold a live sign:commit grant.
 	ErrMissingSignCommitGrant = errors.New("missing sign:commit grant")
@@ -485,7 +484,7 @@ func lookupUserSSHSignProgram(ctx context.Context, cwd string, getenv GetenvFunc
 	if err != nil {
 		return "", &SignProgramLookupError{Cause: err}
 	}
-	out, errOut, err := runGitConfigCmd(ctx, gitBin, cwd, env, "config", "--get", "--null", "--type=path", "gpg.ssh.program")
+	out, errOut, err := runGitConfigCmd(ctx, gitBin, cwd, env, "config", "--get", "--null", "gpg.ssh.program")
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 			return "", &SignProgramLookupError{Cause: err}
