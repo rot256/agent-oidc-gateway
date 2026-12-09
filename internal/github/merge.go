@@ -100,11 +100,11 @@ func (s *Service) readMergeGuard(ctx context.Context, auth *credservice.Authoriz
 }
 
 // PRMerge requires github:pull-requests:write on the repository, an allowed
-// base branch (matching the repository default branch and any configured
-// allowed_bases), and github:contents:write covering that base branch.
-// The PR is re-read immediately before merging and refused if the base changed.
-// The caller's SHA is checked against the freshly read tip and sent unchanged
-// as GitHub's CAS.
+// base branch (listed in allowed_bases when configured, otherwise the
+// repository default branch), and github:contents:write covering that base
+// branch. The PR is re-read immediately before merging and refused if the base
+// changed. The caller's SHA is checked against the freshly read tip and sent
+// unchanged as GitHub's CAS.
 func (s *Service) PRMerge(ctx context.Context, in PRMergeInput) (*api.PRMergeResult, error) {
 	if err := s.checkReady(); err != nil {
 		return nil, err

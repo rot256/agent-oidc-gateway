@@ -498,7 +498,7 @@ func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*api.PRMutati
 		return nil, err
 	}
 
-	// Fetch repo metadata to enforce base == default_branch (and allowed_bases).
+	// Fetch repo metadata to resolve the default branch and enforce PR base policy.
 	var repoInfo ghRepo
 	_, err = s.doJSON(ctx, auth, "pr_create", owner, repo, http.MethodGet,
 		repositoryPath(auth.RepoID), nil, nil, &repoInfo)
@@ -563,17 +563,20 @@ func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*api.PRMutati
 }
 
 func (s *Service) checkPRBaseAllowed(auth *credservice.AuthorizationResult, tool, canonRepo, base, defaultBranch string) error {
-	if base != defaultBranch {
-		s.logWarn(auth.Client, "github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", tool, "reason", "non_default_base")
-		return fmt.Errorf("%w: base branch must be the repository default branch %q", ErrPolicyDenied, defaultBranch)
-	}
 	ghCfg, _, cfgErr := s.githubConfig()
 	if cfgErr != nil {
 		return cfgErr
 	}
-	if rp, ok := ghCfg.Repos[canonRepo]; ok && len(rp.AllowedBases) > 0 && !slices.Contains(rp.AllowedBases, base) {
-		s.logWarn(auth.Client, "github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", tool, "reason", "base_not_allowed")
-		return fmt.Errorf("%w: base branch %q is not allowed for %s", ErrPolicyDenied, base, canonRepo)
+	if rp, ok := ghCfg.Repos[canonRepo]; ok && len(rp.AllowedBases) > 0 {
+		if !slices.Contains(rp.AllowedBases, base) {
+			s.logWarn(auth.Client, "github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", tool, "reason", "base_not_allowed")
+			return fmt.Errorf("%w: base branch %q is not allowed for %s", ErrPolicyDenied, base, canonRepo)
+		}
+		return nil
+	}
+	if base != defaultBranch {
+		s.logWarn(auth.Client, "github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", tool, "reason", "non_default_base")
+		return fmt.Errorf("%w: base branch must be the repository default branch %q", ErrPolicyDenied, defaultBranch)
 	}
 	return nil
 }

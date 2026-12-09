@@ -1058,3 +1058,210 @@ func TestBranchWithHash_PRCreateEditAndMerge(t *testing.T) {
 		})
 	}
 }
+
+func TestPRAllowedNonDefaultBases(t *testing.T) {
+	const (
+		sha1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		sha2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+
+	newFixture := func(t *testing.T, allowedBases []string, contentsGrant string, prBase, secondBase string) (*Service, credservice.Identity, *atomic.Int32, *atomic.Int32) {
+		t.Helper()
+		cfg := &config.Config{
+			Instance:  "test-gw",
+			Lifetimes: config.LifetimesConfig{Access: config.Duration(time.Hour)},
+			CredentialGroups: map[string][]string{
+				"all-github": {"github:* *", "github:contents:write *@*"},
+			},
+			Access: map[string]*config.AccessEntry{
+				"all-github": {Principals: []string{"user:alice"}},
+			},
+			GitHub: githubpolicy.GitHubConfig{
+				Token: secret.New(liveGitHubToken),
+			},
+		}
+		if len(allowedBases) > 0 {
+			cfg.GitHub.Repos = map[string]githubpolicy.RepoPolicy{
+				"acme/widgets": {AllowedBases: allowedBases},
+			}
+		}
+		mgr, err := credservice.NewUnlocked(enrolled.Config(t, cfg, time.Now()), nil, credservice.WithGitHubRepoResolver(func(context.Context, string) (int64, error) {
+			return 1001, nil
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = mgr.Close() })
+		id := enrollGitHub(t, mgr)
+		pairs := [][2]string{{"github:pull-requests:write", "acme/widgets"}}
+		if contentsGrant != "" {
+			pairs = append(pairs, [2]string{"github:contents:write", contentsGrant})
+		}
+		grantLive(t, mgr, id, pairs...)
+
+		var creates, merges, graphReads atomic.Int32
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.Method + " " + r.URL.Path {
+			case "GET /repositories/1001":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"id":             1001,
+					"full_name":      "acme/widgets",
+					"default_branch": "main",
+				})
+			case "POST /repositories/1001/pulls":
+				creates.Add(1)
+				var body struct {
+					Head string `json:"head"`
+					Base string `json:"base"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("decode create body: %v", err)
+				}
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"number": 42,
+					"title":  "Release PR",
+					"state":  "open",
+					"head":   map[string]any{"ref": body.Head, "sha": sha1, "repo": map[string]any{"id": 1001, "full_name": "acme/widgets"}},
+					"base":   map[string]any{"ref": body.Base, "sha": sha2, "repo": map[string]any{"id": 1001, "full_name": "acme/widgets"}},
+				})
+			case "POST /graphql":
+				n := graphReads.Add(1)
+				base := prBase
+				if n > 1 && secondBase != "" {
+					base = secondBase
+				}
+				_ = json.NewEncoder(w).Encode(graphMergeResponseWithDefault(42, 1001, "main", "feature/work", base, sha1, false))
+			case "PUT /repositories/1001/pulls/42/merge":
+				merges.Add(1)
+				_ = json.NewEncoder(w).Encode(ghMergeResp{Merged: true, SHA: sha2})
+			default:
+				t.Errorf("unexpected upstream route: %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return NewService(mgr, nil, WithBaseURL(srv.URL), WithHTTPClient(srv.Client())), id, &creates, &merges
+	}
+
+	t.Run("create_and_merge_into_allowed_non_default_base", func(t *testing.T) {
+		svc, id, creates, merges := newFixture(t, []string{"release"}, "acme/widgets@release", "release", "release")
+		created, err := svc.PRCreate(context.Background(), PRCreateInput{
+			Identity: id,
+			Repo:     "acme/widgets",
+			Title:    "Release PR",
+			Head:     "feature/work",
+			Base:     "release",
+		})
+		if err != nil {
+			t.Fatalf("PRCreate(--base release): %v", err)
+		}
+		if created.BaseRef != "release" || creates.Load() != 1 {
+			t.Fatalf("PRCreate = %+v (creates=%d), want base release", created, creates.Load())
+		}
+
+		merged, err := svc.PRMerge(context.Background(), PRMergeInput{
+			Identity:        id,
+			Repo:            "acme/widgets",
+			Number:          42,
+			Method:          "squash",
+			ExpectedHeadSHA: sha1,
+		})
+		if err != nil {
+			t.Fatalf("PRMerge(release): %v", err)
+		}
+		if !merged.Merged || merged.SHA != sha2 || merges.Load() != 1 {
+			t.Fatalf("PRMerge = %+v (merges=%d)", merged, merges.Load())
+		}
+	})
+
+	t.Run("create_omitted_base_uses_default_and_checks_allowed_bases", func(t *testing.T) {
+		svc, id, creates, _ := newFixture(t, []string{"release"}, "acme/widgets@release", "release", "release")
+		_, err := svc.PRCreate(context.Background(), PRCreateInput{
+			Identity: id,
+			Repo:     "acme/widgets",
+			Title:    "Default base PR",
+			Head:     "feature/work",
+		})
+		if !errors.Is(err, ErrPolicyDenied) {
+			t.Fatalf("PRCreate(omitted base with allowed_bases=[release]) = %v, want ErrPolicyDenied", err)
+		}
+		if creates.Load() != 0 {
+			t.Fatalf("expected no upstream PR creation, got %d", creates.Load())
+		}
+	})
+
+	t.Run("create_and_merge_base_not_in_allowed_bases_denied", func(t *testing.T) {
+		svc, id, creates, merges := newFixture(t, []string{"release"}, "acme/widgets@main", "main", "main")
+		if _, err := svc.PRCreate(context.Background(), PRCreateInput{
+			Identity: id,
+			Repo:     "acme/widgets",
+			Title:    "Disallowed base PR",
+			Head:     "feature/work",
+			Base:     "main",
+		}); !errors.Is(err, ErrPolicyDenied) {
+			t.Fatalf("PRCreate(--base main) = %v, want ErrPolicyDenied", err)
+		}
+		if _, err := svc.PRMerge(context.Background(), PRMergeInput{
+			Identity:        id,
+			Repo:            "acme/widgets",
+			Number:          42,
+			Method:          "squash",
+			ExpectedHeadSHA: sha1,
+		}); !errors.Is(err, ErrPolicyDenied) {
+			t.Fatalf("PRMerge(main) = %v, want ErrPolicyDenied", err)
+		}
+		if creates.Load() != 0 || merges.Load() != 0 {
+			t.Fatalf("expected 0 creates and 0 merges, got %d/%d", creates.Load(), merges.Load())
+		}
+	})
+
+	t.Run("merge_into_allowed_base_without_contents_write_denied", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			contentsGrant string
+		}{
+			{name: "no_contents_write", contentsGrant: ""},
+			{name: "contents_write_on_different_branch", contentsGrant: "acme/widgets@main"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				svc, id, _, merges := newFixture(t, []string{"release"}, tc.contentsGrant, "release", "release")
+				_, err := svc.PRMerge(context.Background(), PRMergeInput{
+					Identity:        id,
+					Repo:            "acme/widgets",
+					Number:          42,
+					Method:          "squash",
+					ExpectedHeadSHA: sha1,
+				})
+				if !errors.Is(err, credservice.ErrAccessDenied) {
+					t.Fatalf("PRMerge = %v, want ErrAccessDenied", err)
+				}
+				var grantErr *mergeContentsGrantError
+				if !errors.As(err, &grantErr) || grantErr.Target != "acme/widgets@release" {
+					t.Fatalf("PRMerge err = %v, want *mergeContentsGrantError for acme/widgets@release", err)
+				}
+				if merges.Load() != 0 {
+					t.Fatalf("expected 0 merges, got %d", merges.Load())
+				}
+			})
+		}
+	})
+
+	t.Run("merge_refuses_retarget_between_check_and_merge", func(t *testing.T) {
+		svc, id, _, merges := newFixture(t, []string{"release", "release-2"}, "acme/widgets@*", "release", "release-2")
+		_, err := svc.PRMerge(context.Background(), PRMergeInput{
+			Identity:        id,
+			Repo:            "acme/widgets",
+			Number:          42,
+			Method:          "squash",
+			ExpectedHeadSHA: sha1,
+		})
+		if !errors.Is(err, errBaseChanged) {
+			t.Fatalf("PRMerge(retargeted release -> release-2) = %v, want errBaseChanged", err)
+		}
+		if merges.Load() != 0 {
+			t.Fatalf("expected 0 merges, got %d", merges.Load())
+		}
+	})
+}
