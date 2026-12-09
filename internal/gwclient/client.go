@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/mldsa"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"syscall"
@@ -977,8 +979,34 @@ func newSessionMTLSClient(
 // isClientCertAlert reports whether err wraps a remote TLS alert specifically
 // associated with client-certificate rejection by the peer.
 func isClientCertAlert(err error) bool {
-	clientCertAlerts := []tls.AlertError{
-		42,  // bad_certificate
+	if err == nil || isLocalServerCertError(err) {
+		return false
+	}
+	alert, ok := remoteTLSAlertCode(err)
+	return ok && isClientCertAlertCode(alert)
+}
+
+func isLocalServerCertError(err error) bool {
+	if errors.Is(err, tlsutil.ErrServerCertVerification) {
+		return true
+	}
+	var (
+		certVerifyErr *tls.CertificateVerificationError
+		unknownAuth   x509.UnknownAuthorityError
+		certInvalid   x509.CertificateInvalidError
+		hostErr       x509.HostnameError
+		sysRootsErr   x509.SystemRootsError
+	)
+	return errors.As(err, &certVerifyErr) ||
+		errors.As(err, &unknownAuth) ||
+		errors.As(err, &certInvalid) ||
+		errors.As(err, &hostErr) ||
+		errors.As(err, &sysRootsErr)
+}
+
+func isClientCertAlertCode(code tls.AlertError) bool {
+	switch code {
+	case 42, // bad_certificate
 		43,  // unsupported_certificate
 		44,  // certificate_revoked
 		45,  // certificate_expired
@@ -986,32 +1014,38 @@ func isClientCertAlert(err error) bool {
 		48,  // unknown_ca
 		49,  // access_denied
 		51,  // decrypt_error
-		116, // certificate_required
-	}
-
-	var alert tls.AlertError
-	if errors.As(err, &alert) {
-		for _, want := range clientCertAlerts {
-			if alert == want {
-				return true
-			}
-		}
+		116: // certificate_required
+		return true
+	default:
 		return false
 	}
+}
 
-	// Go's net/tls TCP connections wrap remote alerts as
-	// &net.OpError{Op: "remote error", Err: unexported alert(code)} whose
-	// Error() string matches tls.AlertError(code).Error().
-	var opErr *net.OpError
-	if errors.As(err, &opErr) && opErr.Op == "remote error" && opErr.Err != nil {
-		msg := opErr.Err.Error()
-		for _, want := range clientCertAlerts {
-			if msg == want.Error() {
-				return true
+// remoteTLSAlertCode extracts a TLS alert code by concrete error type without
+// inspecting error message text.
+func remoteTLSAlertCode(err error) (tls.AlertError, bool) {
+	var alert tls.AlertError
+	if errors.As(err, &alert) {
+		return alert, true
+	}
+	// Over TCP, Go's crypto/tls wraps remote peer alerts in
+	// &net.OpError{Op: "remote error", Err: alert(code)} where alert is
+	// crypto/tls's unexported uint8 alert type. Match the concrete type and
+	// read its uint8 code instead of comparing error message strings.
+	for e := err; e != nil; {
+		var opErr *net.OpError
+		if !errors.As(e, &opErr) {
+			break
+		}
+		if opErr.Op == "remote error" && opErr.Err != nil {
+			rv := reflect.ValueOf(opErr.Err)
+			if rv.Kind() == reflect.Uint8 && rv.Type().PkgPath() == "crypto/tls" && rv.Type().Name() == "alert" {
+				return tls.AlertError(rv.Uint()), true
 			}
 		}
+		e = opErr.Err
 	}
-	return false
+	return 0, false
 }
 
 // OpenGatewaySession discovers the workspace, loads per-invocation pinned
