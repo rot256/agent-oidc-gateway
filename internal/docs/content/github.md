@@ -46,10 +46,11 @@ the `delete` option (for example `'github:contents:write=OWNER/REPO@agent/<your-
 To overwrite existing tags, include `update` (for example
 `'github:contents:write=OWNER/REPO@tag:v* update'`). Pull request creation
 defaults to the repository's default branch when `--base` is omitted. When
-`allowed_bases` is configured for the repository, PR creation and merge allow
-any branch listed in `allowed_bases`; otherwise they require the repository's
-default branch. Merging also requires `github:contents:write` covering that
-base branch.
+`allowed_bases` is configured for the repository, PR creation and merge require
+the base branch to appear in `allowed_bases` (the repository's default branch
+is not implicitly added); when `allowed_bases` is unset, any valid base branch
+is allowed. Merging also requires `github:contents:write` covering that base
+branch.
 
 Before reading `stdin` or `--body-file`, validating gateway-only constraints, or
 opening a gateway session, `gw gh` parses `argv` with `pflag` using `gh 2.46.0`'s

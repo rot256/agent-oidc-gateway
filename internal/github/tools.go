@@ -498,31 +498,31 @@ func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*api.PRMutati
 		return nil, err
 	}
 
-	// Fetch repo metadata to resolve the default branch and enforce PR base policy.
-	var repoInfo ghRepo
-	_, err = s.doJSON(ctx, auth, "pr_create", owner, repo, http.MethodGet,
-		repositoryPath(auth.RepoID), nil, nil, &repoInfo)
-	if err != nil {
-		return nil, err
-	}
-	if auth.RepoID != repoInfo.ID {
-		return nil, credservice.ErrRepositoryIdentity
-	}
-	defaultBranch := repoInfo.DefaultBranch
-	if defaultBranch == "" || ValidateBranch(defaultBranch) != nil {
-		return nil, fmt.Errorf("%w: repository default branch unavailable", ErrUpstream)
-	}
-
 	base := in.Base
 	if base == "" {
+		// Fetch repo metadata to resolve the default branch when --base is omitted.
+		var repoInfo ghRepo
+		_, err = s.doJSON(ctx, auth, "pr_create", owner, repo, http.MethodGet,
+			repositoryPath(auth.RepoID), nil, nil, &repoInfo)
+		if err != nil {
+			return nil, err
+		}
+		if auth.RepoID != repoInfo.ID {
+			return nil, credservice.ErrRepositoryIdentity
+		}
+		defaultBranch := repoInfo.DefaultBranch
+		if defaultBranch == "" || ValidateBranch(defaultBranch) != nil {
+			return nil, fmt.Errorf("%w: repository default branch unavailable", ErrUpstream)
+		}
 		base = defaultBranch
-	}
-	if err := s.checkPRBaseAllowed(auth, "pr_create", canonRepo, base, defaultBranch); err != nil {
-		return nil, err
-	}
-
-	auth, err = s.authorizePair(ctx, in.Identity, "pr_create", pair)
-	if err != nil {
+		if err := s.checkPRBaseAllowed(auth, "pr_create", canonRepo, base); err != nil {
+			return nil, err
+		}
+		auth, err = s.authorizePair(ctx, in.Identity, "pr_create", pair)
+		if err != nil {
+			return nil, err
+		}
+	} else if err := s.checkPRBaseAllowed(auth, "pr_create", canonRepo, base); err != nil {
 		return nil, err
 	}
 
@@ -562,7 +562,7 @@ func (s *Service) PRCreate(ctx context.Context, in PRCreateInput) (*api.PRMutati
 	}, nil
 }
 
-func (s *Service) checkPRBaseAllowed(auth *credservice.AuthorizationResult, tool, canonRepo, base, defaultBranch string) error {
+func (s *Service) checkPRBaseAllowed(auth *credservice.AuthorizationResult, tool, canonRepo, base string) error {
 	ghCfg, _, cfgErr := s.githubConfig()
 	if cfgErr != nil {
 		return cfgErr
@@ -572,11 +572,6 @@ func (s *Service) checkPRBaseAllowed(auth *credservice.AuthorizationResult, tool
 			s.logWarn(auth.Client, "github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", tool, "reason", "base_not_allowed")
 			return fmt.Errorf("%w: base branch %q is not allowed for %s", ErrPolicyDenied, base, canonRepo)
 		}
-		return nil
-	}
-	if base != defaultBranch {
-		s.logWarn(auth.Client, "github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", tool, "reason", "non_default_base")
-		return fmt.Errorf("%w: base branch must be the repository default branch %q", ErrPolicyDenied, defaultBranch)
 	}
 	return nil
 }

@@ -482,7 +482,7 @@ func TestPRMergeGuards(t *testing.T) {
 		{name: "missing reviewed SHA", defaultBranch: "main", prWrite: true, contentsWrite: true, wantErr: ErrInvalidInput},
 		{name: "contents write alone is insufficient", defaultBranch: "main", expected: sha1, contentsWrite: true, wantErr: credservice.ErrAccessDenied},
 		{name: "pull-requests write alone is insufficient", defaultBranch: "main", initialBase: "main", secondBase: "main", freshSHA: sha1, expected: sha1, prWrite: true, wantErr: credservice.ErrAccessDenied, wantReads: 1},
-		{name: "non-default base rejected by policy", defaultBranch: "main", initialBase: "release", secondBase: "release", freshSHA: sha1, expected: sha1, prWrite: true, contentsWrite: true, wantErr: ErrPolicyDenied, wantReads: 1},
+		{name: "non-default base outside contents grant", defaultBranch: "main", initialBase: "release", secondBase: "release", freshSHA: sha1, expected: sha1, prWrite: true, contentsWrite: true, wantErr: credservice.ErrAccessDenied, wantReads: 1},
 		{name: "base not in allowed_bases rejected by policy", defaultBranch: "main", initialBase: "main", secondBase: "main", freshSHA: sha1, expected: sha1, prWrite: true, contentsWrite: true, allowedBases: []string{"release"}, wantErr: ErrPolicyDenied, wantReads: 1},
 		{name: "base outside contents grant", defaultBranch: "release", initialBase: "release", secondBase: "release", freshSHA: sha1, expected: sha1, prWrite: true, contentsWrite: true, wantErr: credservice.ErrAccessDenied, wantReads: 1},
 		{name: "base retargeted between check and merge", defaultBranch: "main", initialBase: "main", secondBase: "release", freshSHA: sha1, expected: sha1, prWrite: true, contentsWrite: true, wantErr: errBaseChanged, wantReads: 2},
@@ -1145,6 +1145,68 @@ func TestPRAllowedNonDefaultBases(t *testing.T) {
 		t.Cleanup(srv.Close)
 		return NewService(mgr, nil, WithBaseURL(srv.URL), WithHTTPClient(srv.Client())), id, &creates, &merges
 	}
+
+	t.Run("unset_allowed_bases_create_and_merge_non_default_succeed", func(t *testing.T) {
+		svc, id, creates, merges := newFixture(t, nil, "acme/widgets@release", "release", "release")
+		created, err := svc.PRCreate(context.Background(), PRCreateInput{
+			Identity: id,
+			Repo:     "acme/widgets",
+			Title:    "Release PR",
+			Head:     "feature/work",
+			Base:     "release",
+		})
+		if err != nil {
+			t.Fatalf("PRCreate(--base release, unset allowed_bases): %v", err)
+		}
+		if created.BaseRef != "release" || creates.Load() != 1 {
+			t.Fatalf("PRCreate = %+v (creates=%d), want base release", created, creates.Load())
+		}
+
+		merged, err := svc.PRMerge(context.Background(), PRMergeInput{
+			Identity:        id,
+			Repo:            "acme/widgets",
+			Number:          42,
+			Method:          "squash",
+			ExpectedHeadSHA: sha1,
+		})
+		if err != nil {
+			t.Fatalf("PRMerge(release, unset allowed_bases): %v", err)
+		}
+		if !merged.Merged || merged.SHA != sha2 || merges.Load() != 1 {
+			t.Fatalf("PRMerge = %+v (merges=%d)", merged, merges.Load())
+		}
+	})
+
+	t.Run("unset_allowed_bases_merge_without_contents_write_denied", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			contentsGrant string
+		}{
+			{name: "no_contents_write", contentsGrant: ""},
+			{name: "contents_write_on_default_only", contentsGrant: "acme/widgets@main"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				svc, id, _, merges := newFixture(t, nil, tc.contentsGrant, "release", "release")
+				_, err := svc.PRMerge(context.Background(), PRMergeInput{
+					Identity:        id,
+					Repo:            "acme/widgets",
+					Number:          42,
+					Method:          "squash",
+					ExpectedHeadSHA: sha1,
+				})
+				if !errors.Is(err, credservice.ErrAccessDenied) {
+					t.Fatalf("PRMerge(release, unset allowed_bases) = %v, want ErrAccessDenied", err)
+				}
+				var grantErr *mergeContentsGrantError
+				if !errors.As(err, &grantErr) || grantErr.Target != "acme/widgets@release" {
+					t.Fatalf("PRMerge err = %v, want *mergeContentsGrantError for acme/widgets@release", err)
+				}
+				if merges.Load() != 0 {
+					t.Fatalf("expected 0 merges, got %d", merges.Load())
+				}
+			})
+		}
+	})
 
 	t.Run("create_and_merge_into_allowed_non_default_base", func(t *testing.T) {
 		svc, id, creates, merges := newFixture(t, []string{"release"}, "acme/widgets@release", "release", "release")
