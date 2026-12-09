@@ -528,7 +528,7 @@ func TestReloadResolvesPendingDefaultLifetimeAtApproval(t *testing.T) {
 	}
 	html, err := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if err != nil || resp.StatusCode != 200 || !strings.Contains(string(html), ">10m idle</span>") || strings.Contains(string(html), ">12h idle</span>") {
+	if err != nil || resp.StatusCode != 200 || !strings.Contains(string(html), ">10m Idle</span>") || strings.Contains(string(html), ">12h Idle</span>") {
 		view, viewErr := svc.ApprovePageView(ctx, pending.RequestID)
 		t.Fatalf("approval page did not display the new default (HTTP %d): %v, view=%+v viewErr=%v, allowed=%v", resp.StatusCode, err, view, viewErr, !strings.Contains(string(html), "Not authorized"))
 	}
@@ -596,8 +596,8 @@ func TestReloadRejectsApprovalOfStaleLifetime(t *testing.T) {
 		body, err := io.ReadAll(resp.Body)
 		html := string(body)
 		if err != nil || resp.StatusCode != http.StatusOK ||
-			!strings.Contains(html, `>`+lifetime+` idle</span>`) ||
-			!strings.Contains(html, "No expiry") ||
+			!strings.Contains(html, `>`+lifetime+` Idle</span>`) ||
+			!strings.Contains(html, "No Expiry") ||
 			strings.Count(html, "Extends on use.") != 1 {
 			t.Fatalf("GET approval did not show %q, no expiry and one idle explanation (HTTP %d): %v", lifetime, resp.StatusCode, err)
 		}
@@ -636,7 +636,7 @@ func TestReloadRejectsApprovalOfStaleLifetime(t *testing.T) {
 		t.Fatalf("stale form changed request state: %+v, %v", view, err)
 	}
 
-	submit(open("12h"), http.StatusOK, `<h1>Access approved</h1>`)
+	submit(open("12h"), http.StatusOK, `<h1>Access Approved</h1>`)
 	caps, err := svc.Capabilities(ctx, readmitReloadIdentity(t, svc, peer))
 	if err != nil || len(caps.LiveGrants) != 2 {
 		t.Fatalf("expected two approved grants: %+v, %v", caps, err)
