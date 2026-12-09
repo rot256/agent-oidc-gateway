@@ -83,6 +83,7 @@ func (h *Handler) writeProxyUnavailable(w http.ResponseWriter) bool {
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	origW := w
 	tw := auditlog.NewResponseTracker(w)
 	w = tw
 	defer func() {
@@ -105,6 +106,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(p, "/hcloud/"), strings.HasPrefix(p, "/hetzner/"):
 		if h.writeProxyUnavailable(w) {
 			return
+		}
+		// Apply MaxBytesReader with the server's unwrapped ResponseWriter so
+		// net/http's requestTooLarge hook prevents draining past cap+1 and
+		// closes the connection promptly on HTTP/1.1 chunked uploads.
+		if r.Body != nil && r.Body != http.NoBody {
+			r.Body = http.MaxBytesReader(origW, r.Body, h.hetzner.RequestBodyLimit())
 		}
 		h.hetzner.ServeHTTP(w, r)
 	default:

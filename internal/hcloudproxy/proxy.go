@@ -82,6 +82,15 @@ func WithUpstreamCA(caPEM string) Option {
 	}
 }
 
+// WithMaxRequestBodyBytes overrides the maximum buffered request body size (tests only).
+func WithMaxRequestBodyBytes(limit int64) Option {
+	return func(h *Handler) {
+		if limit > 0 {
+			h.maxBodyBytes = limit
+		}
+	}
+}
+
 // Handler serves policy-enforced reverse-proxy endpoints for the Hetzner APIs:
 // /hcloud/<project>/v1/... and /hetzner/<project>/v1/...
 type Handler struct {
@@ -181,7 +190,9 @@ func safeLogMethod(method string) string {
 	return logtext.EscapeHashed(method, maxLoggedMethodLen)
 }
 
-func (h *Handler) requestBodyLimit() int64 {
+// RequestBodyLimit returns the maximum request body size buffered for policy
+// inspection.
+func (h *Handler) RequestBodyLimit() int64 {
 	if h.maxBodyBytes > 0 {
 		return h.maxBodyBytes
 	}
@@ -425,7 +436,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var rawBody []byte
 	if r.Body != nil && r.Body != http.NoBody {
 		setOnRevoke(func() { _ = rc.SetReadDeadline(time.Now()) })
-		r.Body = http.MaxBytesReader(origW, r.Body, h.requestBodyLimit())
+		r.Body = http.MaxBytesReader(origW, r.Body, h.RequestBodyLimit())
 		bodyBytes, readErr := io.ReadAll(r.Body)
 		setOnRevoke(nil)
 		if readErr != nil {
@@ -436,6 +447,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			var maxBytesErr *http.MaxBytesError
 			if errors.As(readErr, &maxBytesErr) {
+				_ = rc.SetReadDeadline(time.Now())
+				if r.ProtoMajor == 1 {
+					w.Header().Set("Connection", "close")
+				}
 				h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", DecisionReasonBodyTooLarge, http.StatusRequestEntityTooLarge)
 				http.Error(w, ErrRequestBodyTooLarge.Error(), http.StatusRequestEntityTooLarge)
 				return
