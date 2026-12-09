@@ -167,7 +167,29 @@ func grantLifetime(label string, duration time.Duration, refresh bool) lifetimeV
 	return lifetimeView{Label: label + " Fixed"}
 }
 
+type grantTerm struct {
+	Lifetime  lifetimeView
+	ExpiresAt string
+}
+
+type grantAction struct {
+	AuthorityID  string
+	GrantID      string
+	CanRevoke    bool
+	RevokeLabel  string
+	Approver     string
+	ApproverName string
+	AutoApproved bool
+	LastUsedAt   string
+}
+
+type rightBadge struct {
+	Label string
+	Class string
+}
+
 type permissionRow struct {
+	IconKind             string
 	EvidenceKind         string
 	CloudflareResource   string
 	HideVerifiedID       bool
@@ -189,26 +211,29 @@ type permissionRow struct {
 	Scoped               bool
 	Scope                []string
 	Extension            bool
-	Lifetime             lifetimeView
+	Term                 grantTerm
+	Grant                *grantAction
 }
 
 type repoRightItem struct {
-	Action        string
+	Badge         rightBadge
 	EscapedTarget string
 	Dangerous     bool
 	Extension     bool
-	Lifetime      lifetimeView
+	Term          grantTerm
+	Grant         *grantAction
 }
 
 type repoSubtargetRow struct {
 	Target        string
-	Actions       []string
-	ActionsLabel  string
+	HasWrite      bool
+	Rights        []rightBadge
 	EscapedTarget string
 	Dangerous     bool
 	DefaultBranch bool
 	Extension     bool
-	Lifetime      lifetimeView
+	Term          grantTerm
+	Grant         *grantAction
 }
 
 type repoPermissionGroup struct {
@@ -216,7 +241,8 @@ type repoPermissionGroup struct {
 	Unverified         bool
 	RepoRights         []repoRightItem
 	DetailedRepoRights bool
-	Branches           []repoSubtargetRow
+	WriteBranches      []repoSubtargetRow
+	BranchPermissions  []repoSubtargetRow
 	PullRequests       []repoSubtargetRow
 }
 
@@ -225,21 +251,95 @@ type permissionEntry struct {
 	Row  *permissionRow
 }
 
-var repoPermissionActions = map[string]string{
-	"github:read":     "Read",
-	"github:write":    "Write",
-	"github:pr":       "Pull Requests",
-	"github:comment":  "Comments",
-	"github:merge":    "Merge",
-	"github:ci-rerun": "Rerun Workflows",
-	"github:issue":    "Issues",
+type permissionInput struct {
+	PairView credservice.ApprovePairView
+	Row      permissionRow
 }
 
-func repoPermissionAction(permission, fallback string) string {
-	if action := repoPermissionActions[permission]; action != "" {
-		return action
+type asideContext struct {
+	ShowTerm  bool
+	Term      grantTerm
+	Grant     *grantAction
+	CSRFToken string
+}
+
+func (a asideContext) HasContent() bool {
+	return a.ShowTerm || (a.Grant != nil && a.Grant.CanRevoke)
+}
+
+type grantMetaContext struct {
+	ShowApprover bool
+	Grant        *grantAction
+}
+
+type subtargetContext struct {
+	Row      repoSubtargetRow
+	ShowMeta bool
+	Meta     grantMetaContext
+	Aside    asideContext
+}
+
+type revokeContext struct {
+	Grant     *grantAction
+	CSRFToken string
+}
+
+type permissionListView struct {
+	Entries        []permissionEntry
+	SharedTerm     *grantTerm
+	SharedApprover *grantAction
+	CSRFToken      string
+	CardClass      string
+}
+
+func (v permissionListView) RowAside(term grantTerm, grant *grantAction) asideContext {
+	return asideContext{
+		ShowTerm:  v.SharedTerm == nil,
+		Term:      term,
+		Grant:     grant,
+		CSRFToken: v.CSRFToken,
 	}
-	return strings.TrimPrefix(fallback, "GitHub ")
+}
+
+func (v permissionListView) ShowGrantMeta(grant *grantAction) bool {
+	return grant != nil && (v.SharedApprover == nil || grant.LastUsedAt != "")
+}
+
+func (v permissionListView) GrantMeta(grant *grantAction) grantMetaContext {
+	return grantMetaContext{
+		ShowApprover: v.SharedApprover == nil,
+		Grant:        grant,
+	}
+}
+
+func (v permissionListView) Subtarget(row repoSubtargetRow) subtargetContext {
+	return subtargetContext{
+		Row:      row,
+		ShowMeta: v.ShowGrantMeta(row.Grant),
+		Meta:     v.GrantMeta(row.Grant),
+		Aside:    v.RowAside(row.Term, row.Grant),
+	}
+}
+
+func (v permissionListView) Revoke(grant *grantAction) revokeContext {
+	return revokeContext{Grant: grant, CSRFToken: v.CSRFToken}
+}
+
+var repoPermissionBadges = map[string]rightBadge{
+	"github:read":     {Label: "Read", Class: "right-read"},
+	"github:write":    {Label: "Write", Class: "right-write"},
+	"github:pr":       {Label: "Pull Requests", Class: "right-pr"},
+	"github:comment":  {Label: "Comments", Class: "right-comment"},
+	"github:merge":    {Label: "Merge", Class: "right-merge"},
+	"github:ci-rerun": {Label: "Rerun Workflows", Class: "right-ci-rerun"},
+	"github:issue":    {Label: "Issues", Class: "right-issue"},
+}
+
+func repoPermissionBadge(permission, fallback string) rightBadge {
+	if badge, ok := repoPermissionBadges[permission]; ok {
+		return badge
+	}
+	return rightBadge{Label: strings.TrimPrefix(fallback, "GitHub "), Class: "right-default"}
 }
 
 var permissionActions = map[string]string{
@@ -286,7 +386,8 @@ func permissionAction(permission string) string {
 
 func newPermissionRow(pair grants.Pair, repoName string, scope []grants.Pair) (permissionRow, bool) {
 	row := permissionRow{
-		Action: permissionAction(pair.Permission), Target: pair.Target.String(),
+		IconKind: permissionIconKind(pair.Permission),
+		Action:   permissionAction(pair.Permission), Target: pair.Target.String(),
 		Dangerous: pair.Permission == "hcloud:dangerous" || pair.Permission == "hetzner:storage:dangerous",
 		Scoped:    scope != nil,
 	}
@@ -311,9 +412,7 @@ func newPermissionRow(pair grants.Pair, repoName string, scope []grants.Pair) (p
 type approveViewData struct {
 	pageData
 	View             *credservice.ApprovePageView
-	Rows             []permissionRow
-	Entries          []permissionEntry
-	SharedLifetime   *lifetimeView
+	Permissions      permissionListView
 	ExpiresAt        string
 	HasRemaining     bool
 	RemainingSeconds int
@@ -351,6 +450,7 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 		(view.Terms == "" || view.RequestNonce == "" || identity.Name == "" || identity.Client == "")) {
 		return data, approvalDetailsMissing
 	}
+	inputs := make([]permissionInput, 0, len(view.PairViews))
 	for i, pv := range view.PairViews {
 		row, ok := reviewPermission(pv)
 		if !ok {
@@ -360,45 +460,93 @@ func reviewRows(view *credservice.ApprovePageView, failed *credservice.ApprovalE
 		if row.Raw {
 			row.UnsafeTipID = fmt.Sprintf("unsafe-tip-%d", i)
 		}
-		row.Lifetime = grantLifetime(pv.Lifetime, pv.AccessDuration, pv.Refresh)
+		row.Term = grantTerm{Lifetime: grantLifetime(pv.Lifetime, pv.AccessDuration, pv.Refresh)}
 		row.Extension = pv.Extension
 		row.Unverified = row.Unverified || (failed != nil && failed.Matches(pv.Pair))
 		data.AllVerified = data.AllVerified && !row.Unverified
-		data.Rows = append(data.Rows, row)
+		inputs = append(inputs, permissionInput{PairView: pv, Row: row})
 	}
-	data.Entries, data.SharedLifetime = buildPermissionEntries(view.PairViews, data.Rows)
+	entries, sharedTerm, _, ok := buildPermissionEntries(inputs)
+	if !ok {
+		return data, approvalTargetError
+	}
+	data.Permissions = permissionListView{
+		Entries:    entries,
+		SharedTerm: sharedTerm,
+		CardClass:  "card permissions",
+	}
 	data.CanDecide = view.State == credservice.RequestPending
 	return data, ""
 }
 
-func buildPermissionEntries(pairViews []credservice.ApprovePairView, rows []permissionRow) ([]permissionEntry, *lifetimeView) {
-	var sharedLifetime *lifetimeView
-	if len(rows) > 0 {
-		first := rows[0].Lifetime
+func sameGrantApprover(a, b *grantAction) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return a.AutoApproved == b.AutoApproved && a.Approver == b.Approver && a.ApproverName == b.ApproverName
+}
+
+func sameGrantID(a, b *grantAction) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.GrantID == b.GrantID
+}
+
+func buildPermissionEntries(inputs []permissionInput) ([]permissionEntry, *grantTerm, *grantAction, bool) {
+	var sharedTerm *grantTerm
+	if len(inputs) > 0 {
+		first := inputs[0].Row.Term
 		same := true
-		for _, row := range rows[1:] {
-			if row.Lifetime != first {
+		for _, in := range inputs[1:] {
+			if in.Row.Term != first {
 				same = false
 				break
 			}
 		}
 		if same {
-			sharedLifetime = &first
+			sharedTerm = &first
 		}
 	}
 
-	repoEntries := make([]permissionEntry, 0, len(rows))
-	otherEntries := make([]permissionEntry, 0, len(rows))
+	var sharedApprover *grantAction
+	if len(inputs) > 0 && inputs[0].Row.Grant != nil {
+		first := inputs[0].Row.Grant
+		same := true
+		for _, in := range inputs[1:] {
+			if !sameGrantApprover(in.Row.Grant, first) {
+				same = false
+				break
+			}
+		}
+		if same {
+			cp := *first
+			sharedApprover = &cp
+		}
+	}
+
+	repoEntries := make([]permissionEntry, 0, len(inputs))
+	repoBranches := make([][]repoSubtargetRow, 0, len(inputs))
+	otherEntries := make([]permissionEntry, 0, len(inputs))
 	repoIndex := make(map[string]int)
-	for i, pv := range pairViews {
-		row := rows[i]
+	for _, in := range inputs {
+		pv := in.PairView
+		row := in.Row
 		if !githubpolicy.IsPermission(pv.Pair.Permission) {
 			r := row
 			otherEntries = append(otherEntries, permissionEntry{Row: &r})
 			continue
 		}
 
-		key := strings.ToLower(pv.Pair.Target.Owner + "/" + pv.Pair.Target.Repo)
+		var key string
+		if pv.RepoID > 0 {
+			key = fmt.Sprintf("id:%d", pv.RepoID)
+		} else {
+			key = "slug:" + strings.ToLower(pv.Pair.Target.Owner+"/"+pv.Pair.Target.Repo)
+		}
 		idx, ok := repoIndex[key]
 		if !ok {
 			name := pv.RepoFullName
@@ -407,60 +555,83 @@ func buildPermissionEntries(pairViews []credservice.ApprovePairView, rows []perm
 			}
 			group := &repoPermissionGroup{Name: name, Unverified: row.Unverified}
 			repoEntries = append(repoEntries, permissionEntry{Repo: group})
+			repoBranches = append(repoBranches, nil)
 			idx = len(repoEntries) - 1
 			repoIndex[key] = idx
 		}
 		group := repoEntries[idx].Repo
 		group.Unverified = group.Unverified || row.Unverified
 
-		action := repoPermissionAction(pv.Pair.Permission, row.Action)
+		badge := repoPermissionBadge(pv.Pair.Permission, row.Action)
 		switch pv.Pair.Target.Kind {
 		case grants.TargetRepo:
 			item := repoRightItem{
-				Action:        action,
+				Badge:         badge,
 				EscapedTarget: row.EscapedTarget,
 				Dangerous:     row.Dangerous,
 				Extension:     row.Extension,
-				Lifetime:      row.Lifetime,
+				Term:          row.Term,
+				Grant:         row.Grant,
 			}
-			if sharedLifetime == nil || item.EscapedTarget != "" || item.Extension || item.Dangerous {
+			if sharedTerm == nil || item.EscapedTarget != "" || item.Extension || item.Dangerous ||
+				(item.Grant != nil && (sharedApprover == nil || item.Grant.LastUsedAt != "")) {
 				group.DetailedRepoRights = true
 			}
 			group.RepoRights = append(group.RepoRights, item)
 		case grants.TargetRepoBranch:
-			group.Branches = appendRepoSubtarget(group.Branches, pv.Pair.Target.Branch, action, row)
+			isWrite := pv.Pair.Permission == "github:write"
+			repoBranches[idx] = appendRepoSubtarget(repoBranches[idx], pv.Pair.Target.Branch, badge, isWrite, row)
 		case grants.TargetRepoPR:
-			group.PullRequests = appendRepoSubtarget(group.PullRequests, fmt.Sprintf("#%d", pv.Pair.Target.PR), action, row)
+			group.PullRequests = appendRepoSubtarget(group.PullRequests, fmt.Sprintf("#%d", pv.Pair.Target.PR), badge, false, row)
+		default:
+			return nil, nil, nil, false
 		}
 	}
-	return append(repoEntries, otherEntries...), sharedLifetime
+	for i, branches := range repoBranches {
+		group := repoEntries[i].Repo
+		for _, b := range branches {
+			if b.HasWrite {
+				group.WriteBranches = append(group.WriteBranches, b)
+			} else {
+				group.BranchPermissions = append(group.BranchPermissions, b)
+			}
+		}
+	}
+	return append(repoEntries, otherEntries...), sharedTerm, sharedApprover, true
 }
 
-func appendRepoSubtarget(list []repoSubtargetRow, target, action string, row permissionRow) []repoSubtargetRow {
+func appendRepoSubtarget(list []repoSubtargetRow, target string, badge rightBadge, isWrite bool, row permissionRow) []repoSubtargetRow {
 	for i := range list {
 		existing := &list[i]
 		if existing.Target == target &&
-			existing.Lifetime == row.Lifetime &&
+			existing.Term == row.Term &&
 			existing.Extension == row.Extension &&
-			existing.Dangerous == row.Dangerous &&
-			existing.DefaultBranch == row.DefaultBranch &&
-			existing.EscapedTarget == row.EscapedTarget {
-			if !slices.Contains(existing.Actions, action) {
-				existing.Actions = append(existing.Actions, action)
-				existing.ActionsLabel = strings.Join(existing.Actions, " · ")
+			existing.EscapedTarget == row.EscapedTarget &&
+			sameGrantID(existing.Grant, row.Grant) {
+			if isWrite {
+				existing.HasWrite = true
+			} else if !slices.Contains(existing.Rights, badge) {
+				existing.Rights = append(existing.Rights, badge)
 			}
+			existing.Dangerous = existing.Dangerous || row.Dangerous
+			existing.DefaultBranch = existing.DefaultBranch || row.DefaultBranch
 			return list
 		}
 	}
+	var rights []rightBadge
+	if !isWrite {
+		rights = []rightBadge{badge}
+	}
 	return append(list, repoSubtargetRow{
 		Target:        target,
-		Actions:       []string{action},
-		ActionsLabel:  action,
+		HasWrite:      isWrite,
+		Rights:        rights,
 		EscapedTarget: row.EscapedTarget,
 		Dangerous:     row.Dangerous,
 		DefaultBranch: row.DefaultBranch,
 		Extension:     row.Extension,
-		Lifetime:      row.Lifetime,
+		Term:          row.Term,
+		Grant:         row.Grant,
 	})
 }
 

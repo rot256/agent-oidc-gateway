@@ -92,6 +92,7 @@ func parsePage(name, body string) *template.Template {
 		},
 		"eventLabel": eventLabel,
 		"styleURL":   func() string { return styleAssetURL },
+		"icon":       permissionIcon,
 		"count": func(n int, singular, plural string) string {
 			if n == 1 {
 				return "1 " + singular
@@ -206,9 +207,41 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{end}}
 {{- define "lifetime" -}}
 <span class="pill{{if .Class}} {{.Class}}{{end}}">{{.Label}}</span>
-{{end}}
+{{- end -}}
+{{- define "rawSecretWarning" -}}When the agent redeems this grant, its process receives the secret value. It can be copied and used outside the gateway. Revoking access cannot recall copies. Rotate the secret to invalidate them.{{- end -}}
+{{- define "approver" -}}{{if .AutoApproved}}Auto-Approved{{else}}Approved by {{if .ApproverName}}<bdi title="{{.Approver}}">{{.ApproverName}}</bdi>{{else}}<code><bdi>{{.Approver}}</bdi></code>{{end}}{{end}}{{- end -}}
+{{- define "grantRowMeta" -}}{{if .ShowApprover}}{{template "approver" .Grant}}{{if .Grant.LastUsedAt}} · {{end}}{{end}}{{if .Grant.LastUsedAt}}Last used {{.Grant.LastUsedAt}}{{end}}{{- end -}}
+{{- define "revokeButton" -}}
+<form class="revoke-form" method="post" action="/revoke/grant"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="authority_id" value="{{.Grant.AuthorityID}}"><input type="hidden" name="grant_id" value="{{.Grant.GrantID}}"><button class="button-compact decline" type="submit" aria-label="{{.Grant.RevokeLabel}}">Revoke</button></form>
+{{- end -}}
+{{- define "termAside" -}}
+<div class="row-aside">
+  {{if .ShowTerm}}
+  <div class="aside-term">
+    {{template "lifetime" .Term.Lifetime}}
+    {{if .Term.ExpiresAt}}<span class="term">Expires {{.Term.ExpiresAt}}</span>{{else if .Term.Lifetime.Note}}<span class="term">{{.Term.Lifetime.Note}}</span>{{end}}
+  </div>
+  {{end}}
+  {{if and .Grant .Grant.CanRevoke}}{{template "revokeButton" .}}{{end}}
+</div>
+{{- end -}}
+{{- define "repoSubtarget" -}}
+<li class="repo-branch{{if .Aside.HasContent}} has-aside{{end}}">
+  <div class="branch-main">
+    <div class="branch-line">
+      <code class="branch-name"><bdi>{{.Row.Target}}</bdi></code>
+      {{range .Row.Rights}}<span class="right-badge {{.Class}}">{{.Label}}</span>{{end}}
+      {{if .Row.DefaultBranch}}<span class="pill danger">Dangerous: Default Branch</span>{{else if .Row.Dangerous}}<span class="pill danger">Dangerous</span>{{end}}
+    </div>
+    {{if .Row.EscapedTarget}}<span class="term">Escaped Target <code>{{.Row.EscapedTarget}}</code></span>{{end}}
+    {{if .Row.Extension}}<span class="term">Extends existing grant</span>{{end}}
+    {{if .ShowMeta}}<span class="term">{{template "grantRowMeta" .Meta}}</span>{{end}}
+  </div>
+  {{if .Aside.HasContent}}{{template "termAside" .Aside}}{{end}}
+</li>
+{{- end -}}
 {{- define "permission" -}}
-<strong>{{.Action}}</strong>{{if .Raw}}{{if .UnsafeTipID}} <span class="pill-tip"><span class="pill danger" tabindex="0" aria-describedby="{{.UnsafeTipID}}">Unsafe</span><span class="tip-body" role="tooltip" id="{{.UnsafeTipID}}">When the agent redeems this grant, its process receives the secret value. It can be copied and used outside the gateway. Revoking access cannot recall copies. Rotate the secret to invalidate them.</span></span>{{else}} <span class="pill danger">Unsafe</span>{{end}}{{else if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}
+<div class="permission-heading">{{icon .IconKind}}<strong>{{.Action}}</strong>{{if .Raw}}{{if .UnsafeTipID}} <span class="pill-tip"><span class="pill danger" tabindex="0" aria-describedby="{{.UnsafeTipID}}">Unsafe</span><span class="tip-body" role="tooltip" id="{{.UnsafeTipID}}">{{template "rawSecretWarning"}}</span></span>{{else}} <span class="pill danger">Unsafe</span>{{end}}{{else if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}</div>
 {{if .Target}}<code class="target"><bdi>{{.Target}}</bdi></code>{{end}}
 {{if .EscapedTarget}}<span class="term">Escaped Target <code>{{.EscapedTarget}}</code></span>{{end}}
 {{if .DefaultBranch}}<span class="term danger-text">Default branch of this repository.</span>{{end}}
@@ -228,7 +261,7 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 {{end}}
 {{if .ReportedIP}}<span class="term warning-text">Agent-reported IP <code>{{.ReportedIP}}</code> (unverified). Credentials are restricted to this address.</span>{{end}}
 {{if .Raw}}
-{{if not .UnsafeTipID}}<span class="term danger-text">When the agent redeems this grant, its process receives the secret value. It can be copied and used outside the gateway. Revoking access cannot recall copies. Rotate the secret to invalidate them.</span>{{end}}
+{{if not .UnsafeTipID}}<span class="term danger-text">{{template "rawSecretWarning"}}</span>{{end}}
 <span class="term">Redemption Limit {{if .MaxRedemptions}}{{.MaxRedemptions}}{{else}}<strong class="warning-text">Unlimited</strong>{{end}}{{if .RemainingRedemptions}} ({{.RemainingRedemptions}} remaining){{end}}</span>
 {{else if .RawDeliverable}}
 <span class="term warning-text">This secret can also be shared through a separate raw grant. This permission only forwards requests.</span>
@@ -241,7 +274,81 @@ const sharedTemplates = `{{define "head" -}}<!doctype html>
 <span class="term">The requested labels do not match any resources allowed by this grant.</span>
 {{end}}
 {{if .Extension}}<span class="term">Extends existing grant</span>{{end}}
-{{end}}
+{{- end -}}
+{{- define "permissionList" -}}
+{{$list := .}}
+<ul class="{{.CardClass}}">
+  {{range .Entries}}
+  {{if .Repo}}
+  {{$repo := .Repo}}
+  <li class="permission-row permission-group{{if $repo.Unverified}} blocked{{end}}">
+    <div class="repo-heading">
+      <div class="repo-title">{{icon "github"}}<strong>GitHub</strong> <code><bdi>{{$repo.Name}}</bdi></code></div>
+      {{if $repo.Unverified}}
+      <span class="term danger-text">Repository identity could not be verified.</span>
+      {{end}}
+    </div>
+    {{if $repo.RepoRights}}
+    <ul class="repo-rights {{if $repo.DetailedRepoRights}}detailed{{else}}compact{{end}}">
+      {{range $repo.RepoRights}}
+      {{$aside := $list.RowAside .Term .Grant}}
+      {{if $repo.DetailedRepoRights}}
+      <li{{if $aside.HasContent}} class="has-aside"{{end}}>
+        <div>
+          <span class="right-badge {{.Badge.Class}}">{{.Badge.Label}}</span>{{if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}
+          {{if .EscapedTarget}}<span class="term">Escaped Target <code>{{.EscapedTarget}}</code></span>{{end}}
+          {{if .Extension}}<span class="term">Extends existing grant</span>{{end}}
+          {{if $list.ShowGrantMeta .Grant}}<span class="term">{{template "grantRowMeta" ($list.GrantMeta .Grant)}}</span>{{end}}
+        </div>
+        {{if $aside.HasContent}}{{template "termAside" $aside}}{{end}}
+      </li>
+      {{else}}
+      <li class="repo-right-chip">
+        <span class="right-badge {{.Badge.Class}}">{{.Badge.Label}}</span>
+        {{if and .Grant .Grant.CanRevoke}}{{template "revokeButton" ($list.Revoke .Grant)}}{{end}}
+      </li>
+      {{end}}
+      {{end}}
+    </ul>
+    {{end}}
+    {{if $repo.WriteBranches}}
+    <div class="repo-sublist">
+      <h3 class="repo-sublist-heading">Write</h3>
+      <ul class="repo-branches">
+        {{range $repo.WriteBranches}}{{template "repoSubtarget" ($list.Subtarget .)}}{{end}}
+      </ul>
+    </div>
+    {{end}}
+    {{if $repo.BranchPermissions}}
+    <div class="repo-sublist">
+      <h3 class="repo-sublist-heading">Branch Permissions</h3>
+      <ul class="repo-branches">
+        {{range $repo.BranchPermissions}}{{template "repoSubtarget" ($list.Subtarget .)}}{{end}}
+      </ul>
+    </div>
+    {{end}}
+    {{if $repo.PullRequests}}
+    <div class="repo-sublist">
+      <h3 class="repo-sublist-heading">Pull Requests</h3>
+      <ul class="repo-branches">
+        {{range $repo.PullRequests}}{{template "repoSubtarget" ($list.Subtarget .)}}{{end}}
+      </ul>
+    </div>
+    {{end}}
+  </li>
+  {{else}}
+  {{$aside := $list.RowAside .Row.Term .Row.Grant}}
+  <li class="permission-row{{if .Row.Unverified}} blocked{{end}}{{if $aside.HasContent}} has-aside{{end}}">
+    <div>
+      {{template "permission" .Row}}
+      {{if $list.ShowGrantMeta .Row.Grant}}<span class="term">{{template "grantRowMeta" ($list.GrantMeta .Row.Grant)}}</span>{{end}}
+    </div>
+    {{if $aside.HasContent}}{{template "termAside" $aside}}{{end}}
+  </li>
+  {{end}}
+  {{end}}
+</ul>
+{{- end -}}
 `
 
 const loginPageHTML = `
@@ -328,103 +435,14 @@ const approvePageHTML = `
   <section aria-labelledby="requested-permissions">
     <div class="section-heading">
       <h2 id="requested-permissions">Requested Permissions</h2>
-      {{with .SharedLifetime}}
+      {{with .Permissions.SharedTerm}}
       <div class="shared-lifetime">
-        {{template "lifetime" .}}
-        {{if .Note}}<span class="term-inline">{{.Note}}</span>{{end}}
+        {{template "lifetime" .Lifetime}}
+        {{if .Lifetime.Note}}<span class="term-inline">{{.Lifetime.Note}}</span>{{end}}
       </div>
       {{end}}
     </div>
-    <ul class="card permissions">
-      {{range .Entries}}
-      {{if .Repo}}
-      {{$repo := .Repo}}
-      <li class="permission-row permission-group{{if $repo.Unverified}} blocked{{end}}">
-        <div class="repo-heading">
-          <div class="repo-title"><strong>GitHub</strong> <code><bdi>{{$repo.Name}}</bdi></code></div>
-          {{if $repo.Unverified}}
-          <span class="term danger-text">Repository identity could not be verified.</span>
-          {{end}}
-        </div>
-        {{if $repo.RepoRights}}
-        <ul class="repo-rights {{if $repo.DetailedRepoRights}}detailed{{else}}compact{{end}}">
-          {{range $repo.RepoRights}}
-          <li{{if not $.SharedLifetime}} class="has-aside"{{end}}>
-            <div>
-              <span class="right-label">{{.Action}}</span>{{if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}
-              {{if .EscapedTarget}}<span class="term">Escaped Target <code>{{.EscapedTarget}}</code></span>{{end}}
-              {{if .Extension}}<span class="term">Extends existing grant</span>{{end}}
-            </div>
-            {{if not $.SharedLifetime}}
-            <div class="row-aside">
-              {{template "lifetime" .Lifetime}}
-              {{if .Lifetime.Note}}<span class="term">{{.Lifetime.Note}}</span>{{end}}
-            </div>
-            {{end}}
-          </li>
-          {{end}}
-        </ul>
-        {{end}}
-        {{if $repo.Branches}}
-        <div class="repo-sublist">
-          <h3 class="repo-sublist-heading">Branches</h3>
-          <ul class="repo-branches">
-            {{range $repo.Branches}}
-            <li class="repo-branch{{if not $.SharedLifetime}} has-aside{{end}}">
-              <div class="branch-main">
-                <code class="branch-name"><bdi>{{.Target}}</bdi></code>
-                <span class="branch-rights">{{.ActionsLabel}}{{if .DefaultBranch}} <span class="pill danger">Dangerous: Default Branch</span>{{else if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}</span>
-                {{if .EscapedTarget}}<span class="term branch-note">Escaped Target <code>{{.EscapedTarget}}</code></span>{{end}}
-                {{if .Extension}}<span class="term branch-note">Extends existing grant</span>{{end}}
-              </div>
-              {{if not $.SharedLifetime}}
-              <div class="row-aside">
-                {{template "lifetime" .Lifetime}}
-                {{if .Lifetime.Note}}<span class="term">{{.Lifetime.Note}}</span>{{end}}
-              </div>
-              {{end}}
-            </li>
-            {{end}}
-          </ul>
-        </div>
-        {{end}}
-        {{if $repo.PullRequests}}
-        <div class="repo-sublist">
-          <h3 class="repo-sublist-heading">Pull Requests</h3>
-          <ul class="repo-branches">
-            {{range $repo.PullRequests}}
-            <li class="repo-branch{{if not $.SharedLifetime}} has-aside{{end}}">
-              <div class="branch-main">
-                <code class="branch-name"><bdi>{{.Target}}</bdi></code>
-                <span class="branch-rights">{{.ActionsLabel}}{{if .Dangerous}} <span class="pill danger">Dangerous</span>{{end}}</span>
-                {{if .EscapedTarget}}<span class="term branch-note">Escaped Target <code>{{.EscapedTarget}}</code></span>{{end}}
-                {{if .Extension}}<span class="term branch-note">Extends existing grant</span>{{end}}
-              </div>
-              {{if not $.SharedLifetime}}
-              <div class="row-aside">
-                {{template "lifetime" .Lifetime}}
-                {{if .Lifetime.Note}}<span class="term">{{.Lifetime.Note}}</span>{{end}}
-              </div>
-              {{end}}
-            </li>
-            {{end}}
-          </ul>
-        </div>
-        {{end}}
-      </li>
-      {{else}}
-      <li class="permission-row{{if .Row.Unverified}} blocked{{end}}{{if not $.SharedLifetime}} has-aside{{end}}">
-        <div>{{template "permission" .Row}}</div>
-        {{if not $.SharedLifetime}}
-        <div class="row-aside">
-          {{template "lifetime" .Row.Lifetime}}
-          {{if .Row.Lifetime.Note}}<span class="term">{{.Row.Lifetime.Note}}</span>{{end}}
-        </div>
-        {{end}}
-      </li>
-      {{end}}
-      {{end}}
-    </ul>
+    {{template "permissionList" .Permissions}}
   </section>
 
   {{if eq .View.State "pending"}}

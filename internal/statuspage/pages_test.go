@@ -170,9 +170,9 @@ func TestReviewRendersIdentityTermsAndDecisionStates(t *testing.T) {
 	request := renderTestUI(t, svc, nil)
 	page := request(http.MethodGet, path, nil)
 	expectPage(t, page, http.StatusOK, []string{
-		"<h1>Approve Access</h1>", "Request expires in 1 min", "Signed in as <bdi title=\"approver-1\">approver-1",
+		"<h1>Approve Access</h1>", `Request expires in <time class="countdown-clock"`, `>1 min</time>`, `data-remaining-seconds="60"`, "Signed in as <bdi title=\"approver-1\">approver-1",
 		identity.Name, "Client <bdi>" + identity.Client + "</bdi>",
-		"Requested Permissions", "<strong>GitHub</strong> <code><bdi>Example/Changes</bdi></code>", "Branches", branch, `<span class="branch-rights">Write</span>`,
+		"Requested Permissions", "<strong>GitHub</strong> <code><bdi>Example/Changes</bdi></code>", `<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>` + branch + `</bdi></code>`,
 		"12h Idle", "Extends on use.", "Extends existing grant", `Hetzner Cloud Dangerous Actions</strong> <span class="pill danger">Dangerous</span>`, "prod[env=staging]",
 		"No Expiry", "Ends on revocation, restart, or loss of enrollment access.", "Dangerous",
 		`type="submit">Approve</button>`, "Decline", "approval_terms",
@@ -663,35 +663,35 @@ func TestReviewNonAgentWriteDangerousPill(t *testing.T) {
 
 	t.Run("default branch shows Dangerous pill and default branch note", func(t *testing.T) {
 		run(t, withDefaultMain, func(string) string { return "acme/widgets@main" },
-			[]string{`<code class="branch-name"><bdi>main</bdi></code>`, `<span class="branch-rights">Write <span class="pill danger">Dangerous: Default Branch</span></span>`},
+			[]string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>main</bdi></code>`, `<span class="pill danger">Dangerous: Default Branch</span>`},
 			[]string{`<strong>GitHub Write</strong> <span class="pill danger">Dangerous</span>`, `Default branch of this repository.`},
 			nil,
 		)
 	})
 	t.Run("non-default non-agent branch shows Dangerous pill only", func(t *testing.T) {
 		run(t, withDefaultMain, func(string) string { return "acme/widgets@release/v1" },
-			[]string{`<code class="branch-name"><bdi>release/v1</bdi></code>`, `<span class="branch-rights">Write <span class="pill danger">Dangerous</span></span>`},
+			[]string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>release/v1</bdi></code>`, `<span class="pill danger">Dangerous</span>`},
 			[]string{`<strong>GitHub Write</strong> <span class="pill danger">Dangerous</span>`},
 			[]string{`Default branch of this repository.`, `Default Branch`},
 		)
 	})
 	t.Run("unknown default branch shows Dangerous pill only", func(t *testing.T) {
 		run(t, withoutDefault, func(string) string { return "acme/widgets@main" },
-			[]string{`<code class="branch-name"><bdi>main</bdi></code>`, `<span class="branch-rights">Write <span class="pill danger">Dangerous</span></span>`},
+			[]string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>main</bdi></code>`, `<span class="pill danger">Dangerous</span>`},
 			[]string{`<strong>GitHub Write</strong> <span class="pill danger">Dangerous</span>`},
 			[]string{`Default branch of this repository.`, `Default Branch`},
 		)
 	})
 	t.Run("own agent prefix branch shows neither pill nor default note", func(t *testing.T) {
 		run(t, withDefaultMain, func(prefix string) string { return "acme/widgets@" + prefix + "work" },
-			[]string{`<code class="branch-name"><bdi>agent/`, `<span class="branch-rights">Write</span>`},
+			[]string{`<h3 class="repo-sublist-heading">Write</h3>`, `<code class="branch-name"><bdi>agent/`},
 			[]string{`<strong>GitHub Write</strong>`},
-			[]string{`<span class="pill danger">Dangerous`, `Default branch of this repository.`},
+			[]string{`<span class="pill danger">Dangerous`, `Default branch of this repository.`, `class="right-badge right-write"`},
 		)
 	})
 	t.Run("repo-wide write shows neither pill nor default note", func(t *testing.T) {
 		run(t, withDefaultMain, func(string) string { return "acme/widgets" },
-			[]string{`<span class="right-label">Write</span>`},
+			[]string{`<span class="right-badge right-write">Write</span>`},
 			[]string{`<strong>GitHub Write</strong>`},
 			[]string{`<span class="pill danger">Dangerous`, `Default branch of this repository.`},
 		)
@@ -1091,11 +1091,12 @@ func TestReviewGroupsRepoPermissionsAndSharedLifetime(t *testing.T) {
 	page := request(http.MethodGet, "/approve/deadbeef", nil)
 	body := page.Body.String()
 	want := []string{
+		`data-icon="github"`,
 		`<strong>GitHub</strong> <code><bdi>rot256/gateway</bdi></code>`,
 		`<ul class="repo-rights compact">`,
-		`<span class="right-label">Read</span>`, `<span class="right-label">Pull Requests</span>`,
-		`<h3 class="repo-sublist-heading">Branches</h3>`,
-		`<span class="branch-rights">Write</span>`,
+		`<span class="right-badge right-read">Read</span>`, `<span class="right-badge right-pr">Pull Requests</span>`,
+		`<h3 class="repo-sublist-heading">Write</h3>`,
+		`data-icon="sign"`,
 		`<strong>Sign Commits</strong>`,
 		`<div class="shared-lifetime">`, `12h Idle`, `Extends on use.`,
 		`type="submit">Approve</button>`,
@@ -1104,7 +1105,8 @@ func TestReviewGroupsRepoPermissionsAndSharedLifetime(t *testing.T) {
 		want = append(want, `<code class="branch-name"><bdi>`+br+`</bdi></code>`)
 	}
 	expectPage(t, page, http.StatusOK, want, []string{
-		`class="row-aside"`, "Repository ID", "verified when requested",
+		`class="row-aside"`, `class="right-badge right-write"`, "Branch Permissions",
+		"Repository ID", "verified when requested",
 		"Reason", "should not appear", "Active grants", "Agent-chosen prefix",
 		"Key type", "Key Type", identity.Fingerprint, "Approve 9 permissions", "Requested permissions (9)",
 	})
@@ -1117,5 +1119,149 @@ func TestReviewGroupsRepoPermissionsAndSharedLifetime(t *testing.T) {
 	// GitHub repository groups appear before non-GitHub rows.
 	if strings.Index(body, "rot256/gateway") > strings.Index(body, "Sign Commits") {
 		t.Errorf("expected repository group before non-GitHub permissions\n%s", body)
+	}
+}
+
+func TestReviewWriteAndBranchScopedPermissionsLayout(t *testing.T) {
+	identity := testReviewIdentity()
+	// Merge listed BEFORE write on main to prove order independence:
+	// main should appear once in Write with a [Merge] badge and Default Branch pill.
+	// release/* has only merge, so it appears in Branch Permissions with [Merge].
+	// #42 has merge, so it appears in Pull Requests with [Merge].
+	pairs := []grants.Pair{
+		{Permission: "github:merge", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "rot256", Repo: "app", Branch: "main"}},
+		{Permission: "github:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "rot256", Repo: "app", Branch: "main"}},
+		{Permission: "github:merge", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "rot256", Repo: "app", Branch: "release/*"}},
+		{Permission: "github:merge", Target: grants.Target{Kind: grants.TargetRepoPR, Owner: "rot256", Repo: "app", PR: 42}},
+	}
+	pairViews := []credservice.ApprovePairView{
+		{Pair: pairs[0], RepoFullName: "rot256/app", RepoID: 7, AccessDuration: 30 * time.Minute},
+		{Pair: pairs[1], RepoFullName: "rot256/app", RepoID: 7, AccessDuration: 30 * time.Minute, OutsideAgentPrefix: true, DefaultBranch: true},
+		{Pair: pairs[2], RepoFullName: "rot256/app", RepoID: 7, AccessDuration: 30 * time.Minute},
+		{Pair: pairs[3], RepoFullName: "rot256/app", RepoID: 7, AccessDuration: 30 * time.Minute},
+	}
+	svc := &reviewRenderService{view: credservice.ApprovePageView{
+		RequestID: "deadbeef", RequestNonce: "11223344", State: credservice.RequestPending, ExpiresIn: 5 * time.Minute,
+		Identity: identity, Terms: "abcd", Pairs: pairs, PairViews: pairViews,
+	}}
+	request := renderTestUI(t, svc, nil)
+	page := request(http.MethodGet, "/approve/deadbeef", nil)
+	body := page.Body.String()
+	expectPage(t, page, http.StatusOK, []string{
+		`<h3 class="repo-sublist-heading">Write</h3>`,
+		`<code class="branch-name"><bdi>main</bdi></code>`,
+		`<span class="right-badge right-merge">Merge</span>`,
+		`<span class="pill danger">Dangerous: Default Branch</span>`,
+		`<h3 class="repo-sublist-heading">Branch Permissions</h3>`,
+		`<code class="branch-name"><bdi>release/*</bdi></code>`,
+		`<h3 class="repo-sublist-heading">Pull Requests</h3>`,
+		`<code class="branch-name"><bdi>#42</bdi></code>`,
+	}, []string{`class="right-badge right-write"`})
+	if strings.Count(body, `<code class="branch-name"><bdi>main</bdi></code>`) != 1 {
+		t.Errorf("main branch should appear once (merged into Write), got:\n%s", body)
+	}
+	writeIdx := strings.Index(body, `<h3 class="repo-sublist-heading">Write</h3>`)
+	bpIdx := strings.Index(body, `<h3 class="repo-sublist-heading">Branch Permissions</h3>`)
+	mainIdx := strings.Index(body, `<code class="branch-name"><bdi>main</bdi></code>`)
+	relIdx := strings.Index(body, `<code class="branch-name"><bdi>release/*</bdi></code>`)
+	if !(writeIdx < mainIdx && mainIdx < bpIdx && bpIdx < relIdx) {
+		t.Errorf("unexpected section order (write=%d main=%d bp=%d rel=%d)", writeIdx, mainIdx, bpIdx, relIdx)
+	}
+}
+
+func TestBuildPermissionEntriesFailClosedAndRepoIDGrouping(t *testing.T) {
+	t.Run("unexpected github target kind fails closed", func(t *testing.T) {
+		badPair := grants.Pair{Permission: "github:read", Target: grants.Target{Kind: grants.TargetBox, Box: "builder"}}
+		svc := &reviewRenderService{view: credservice.ApprovePageView{
+			RequestID: "deadbeef", RequestNonce: "11223344", State: credservice.RequestPending, ExpiresIn: 5 * time.Minute,
+			Identity: testReviewIdentity(), Terms: "abcd",
+			Pairs:     []grants.Pair{badPair},
+			PairViews: []credservice.ApprovePairView{{Pair: badPair, RepoFullName: "acme/app", RepoID: 1, AccessDuration: time.Hour}},
+		}}
+		request := renderTestUI(t, svc, nil)
+		page := request(http.MethodGet, "/approve/deadbeef", nil)
+		expectPage(t, page, http.StatusServiceUnavailable, []string{approvalTargetError}, []string{"approval_terms", "/continue"})
+	})
+
+	t.Run("distinct verified RepoIDs never share a group heading", func(t *testing.T) {
+		p1 := grants.Pair{Permission: "github:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "app"}}
+		p2 := grants.Pair{Permission: "github:pr", Target: grants.Target{Kind: grants.TargetRepo, Owner: "Acme", Repo: "App"}}
+		p3 := grants.Pair{Permission: "github:write", Target: grants.Target{Kind: grants.TargetRepoBranch, Owner: "acme", Repo: "app", Branch: "agent/a/x"}}
+		svc := &reviewRenderService{view: credservice.ApprovePageView{
+			RequestID: "deadbeef", RequestNonce: "11223344", State: credservice.RequestPending, ExpiresIn: 5 * time.Minute,
+			Identity: testReviewIdentity(), Terms: "abcd",
+			Pairs: []grants.Pair{p1, p2, p3},
+			PairViews: []credservice.ApprovePairView{
+				{Pair: p1, RepoFullName: "acme/app", RepoID: 10, AccessDuration: time.Hour},
+				{Pair: p2, RepoFullName: "Acme/App", RepoID: 20, AccessDuration: time.Hour},
+				{Pair: p3, RepoFullName: "acme/app", RepoID: 10, AccessDuration: time.Hour},
+			},
+		}}
+		request := renderTestUI(t, svc, nil)
+		page := request(http.MethodGet, "/approve/deadbeef", nil)
+		body := page.Body.String()
+		expectPage(t, page, http.StatusOK, []string{"acme/app", "Acme/App", "agent/a/x", "Read", "Pull Requests"}, nil)
+		if got := strings.Count(body, `class="permission-row permission-group"`); got != 2 {
+			t.Fatalf("rendered %d repo groups for 2 distinct RepoIDs, want 2\n%s", got, body)
+		}
+	})
+}
+
+func TestPermissionGroupsRenderIcons(t *testing.T) {
+	pairs := []grants.Pair{
+		{Permission: "github:read", Target: grants.Target{Kind: grants.TargetRepo, Owner: "acme", Repo: "repo"}},
+		{Permission: "aws:assume", Target: grants.Target{Kind: grants.TargetAWS}},
+		{Permission: "hcloud:read", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "prod"}},
+		{Permission: "hetzner:storage:read", Target: grants.Target{Kind: grants.TargetHetznerProject, Project: "backup"}},
+		{Permission: "cloudflare:dns", Target: grants.Target{Kind: grants.TargetCloudflare, Cloudflare: "example.com"}},
+		{Permission: "token:raw", Target: grants.Target{Kind: grants.TargetRawSecret, Secret: "deploy-key"}},
+		{Permission: "token:use", Target: grants.Target{Kind: grants.TargetDestination, Secret: "api-key", Destination: "https://api.example.com"}},
+		{Permission: "sign:commit"},
+		{Permission: "ssh:builder:agent", Target: grants.Target{Kind: grants.TargetBox, Box: "builder"}},
+	}
+	pairs[1].Target.AWS.Template = "deploy"
+	var pvs []credservice.ApprovePairView
+	for _, p := range pairs {
+		pv := credservice.ApprovePairView{Pair: p, AccessDuration: time.Hour}
+		if githubpolicy.IsPermission(p.Permission) {
+			pv.RepoFullName, pv.RepoID = "acme/repo", 1
+		}
+		if p.Target.Kind == grants.TargetCloudflare {
+			pv.CloudflareResource = "zone-1"
+		}
+		pvs = append(pvs, pv)
+	}
+	svc := &reviewRenderService{view: credservice.ApprovePageView{
+		RequestID: "deadbeef", RequestNonce: "11223344", State: credservice.RequestPending, ExpiresIn: 5 * time.Minute,
+		Identity: testReviewIdentity(), Terms: "abcd", Pairs: pairs, PairViews: pvs,
+	}}
+	request := renderTestUI(t, svc, nil)
+	page := request(http.MethodGet, "/approve/deadbeef", nil)
+	body := page.Body.String()
+	wantIcons := []string{
+		`data-icon="github"`,
+		`data-icon="aws"`,
+		`data-icon="hetzner"`,
+		`data-icon="cloudflare"`,
+		`data-icon="secret-raw"`,
+		`data-icon="secret-api"`,
+		`data-icon="sign"`,
+		`data-icon="ssh"`,
+	}
+	wantLabels := []string{
+		"GitHub", "AWS Role", "Hetzner Cloud Read", "Hetzner Storage Read",
+		"Cloudflare (dns)", "Raw Secret", "API Secret", "Sign Commits", "SSH as agent",
+	}
+	expectPage(t, page, http.StatusOK, append(wantIcons, wantLabels...), nil)
+	if got := strings.Count(body, `class="group-icon"`); got != len(pairs) {
+		t.Fatalf("rendered %d group icons for %d permission groups, want %d", got, len(pairs), len(pairs))
+	}
+	if strings.Count(body, `aria-hidden="true"`) < len(pairs) {
+		t.Fatalf("every group icon must be aria-hidden")
+	}
+	// Fallback icon for unknown/unavailable permission is also non-empty and aria-hidden.
+	fallback := string(permissionIcon(permissionIconKind("unknown:perm")))
+	if !strings.Contains(fallback, `data-icon="generic"`) || !strings.Contains(fallback, `currentColor`) || !strings.Contains(fallback, `aria-hidden="true"`) {
+		t.Fatalf("unexpected fallback icon: %s", fallback)
 	}
 }
