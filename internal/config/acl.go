@@ -183,16 +183,18 @@ func ParseCredentialRule(raw string) (CredentialRule, error) {
 	if !utf8.ValidString(raw) {
 		return CredentialRule{}, fmt.Errorf("invalid credential group rule %q: invalid UTF-8", raw)
 	}
-	for _, r := range raw {
-		if unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Cs, r) || unicode.Is(unicode.Co, r) {
-			return CredentialRule{}, fmt.Errorf("invalid credential group rule %q: contains control or format character", raw)
-		}
-	}
-	fields := strings.Fields(raw)
+	fields := strings.FieldsFunc(raw, func(r rune) bool { return r == ' ' })
 	if len(fields) == 0 {
 		return CredentialRule{}, fmt.Errorf("invalid credential group rule %q: expected \"<permission>\" or \"<permission> <target>\"", raw)
 	}
 	perm := fields[0]
+	if perm != githubpolicy.PermContentsWrite {
+		for _, r := range raw {
+			if unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Cs, r) || unicode.Is(unicode.Co, r) || (unicode.IsSpace(r) && r != ' ') {
+				return CredentialRule{}, fmt.Errorf("invalid credential group rule %q: contains control or format character", raw)
+			}
+		}
+	}
 	var target string
 	var opts []string
 	if len(fields) >= 2 {

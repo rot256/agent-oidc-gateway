@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/grants/grantval"
@@ -112,20 +111,13 @@ func ParsePairTarget(perm, raw string) (grantval.Target, error) {
 }
 
 // splitTargetAndOptions splits a contents:write target string into its
-// `owner/repo@ref` part and space-separated option tokens, rejecting control
-// characters, non-ASCII spaces, leading/trailing spaces, and consecutive spaces.
+// `owner/repo[@ref]` part and ASCII-space-separated option tokens, rejecting
+// empty input, leading/trailing spaces, and consecutive spaces. Ref pattern
+// character and UTF-8 rules are enforced by ValidateBranchPattern /
+// ValidateTagPattern so grants match git-compatible ref rules.
 func splitTargetAndOptions(raw string) (string, []string, error) {
-	if raw == "" || len(raw) > grantval.MaxTargetLength || !utf8.ValidString(raw) {
+	if raw == "" {
 		return "", nil, fmt.Errorf("invalid contents:write target %q", raw)
-	}
-	for _, r := range raw {
-		if unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) ||
-			unicode.Is(unicode.Cs, r) || unicode.Is(unicode.Co, r) {
-			return "", nil, fmt.Errorf("target contains disallowed control or format characters")
-		}
-		if unicode.IsSpace(r) && r != ' ' {
-			return "", nil, fmt.Errorf("target contains disallowed whitespace")
-		}
 	}
 	if strings.HasPrefix(raw, " ") || strings.HasSuffix(raw, " ") || strings.Contains(raw, "  ") {
 		return "", nil, fmt.Errorf("invalid spacing in contents:write target %q", raw)

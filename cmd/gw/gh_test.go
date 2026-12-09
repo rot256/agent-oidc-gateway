@@ -2825,8 +2825,16 @@ exit 23
 			args: []string{"run", "list", "--branch", "foo..bar"},
 		},
 		{
-			name: "run_list_branch_257_bytes",
-			args: []string{"run", "list", "--branch", strings.Repeat("x", 257)},
+			name: "run_list_workflow_257_bytes",
+			args: []string{"run", "list", "--workflow", strings.Repeat("w", 257)},
+		},
+		{
+			name: "pr_list_head_invalid_utf8",
+			args: []string{"pr", "list", "--head", "work-\xff"},
+		},
+		{
+			name: "run_list_branch_invalid_utf8",
+			args: []string{"run", "list", "--branch", "work-\xff"},
 		},
 		{
 			name: "issue_list_milestone_zero",

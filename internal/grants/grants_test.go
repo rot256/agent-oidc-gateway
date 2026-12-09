@@ -193,19 +193,13 @@ func TestTargetRejectsBidiControlFormatAndOversized(t *testing.T) {
 		perm   string
 		target string
 	}{
-		{"RLO U+202E in branch", "github:contents:write", "acme/infra@agent/\u202etxet"},
-		{"LRI U+2066 in branch", "github:contents:write", "acme/infra@feat/\u2066abc"},
-		{"ZWSP U+200B in branch", "github:contents:write", "acme/infra@ma\u200bin"},
-		{"BOM U+FEFF in branch", "github:contents:write", "acme/infra@\ufeffmain"},
-		{"soft hyphen U+00AD in branch", "github:contents:write", "acme/infra@ma\u00adin"},
-		{"C1 control U+0085 in branch", "github:contents:write", "acme/infra@ma\u0085in"},
-		{"NBSP U+00A0 in branch", "github:contents:write", "acme/infra@main\u00a0extra"},
 		{"invalid UTF-8 in branch", "github:contents:write", "acme/infra@main\xff"},
+		{"ASCII control in branch", "github:contents:write", "acme/infra@ma\x01in"},
+		{"ASCII space in branch", "github:contents:write", "acme/infra@main extra"},
 		{"ZWSP in destination", "token:use", "https://api.open\u200bai.com"},
 		{"RLO in destination", "token:use", "https://\u202eapi.openai.com"},
 		{"C0 control in box", "ssh:box1:agent", "box1\x00"},
 		{"oversized destination", "token:use", "https://" + strings.Repeat("a", MaxTargetLength) + ".example"},
-		{"oversized branch", "github:contents:write", "acme/infra@" + strings.Repeat("a", MaxTargetLength)},
 	}
 	for _, tc := range badTargets {
 		if p, err := ParsePair(tc.perm, tc.target, nil); err == nil {
@@ -213,9 +207,18 @@ func TestTargetRejectsBidiControlFormatAndOversized(t *testing.T) {
 		}
 	}
 
-	// Normal printable Unicode letters in branch names remain valid.
-	if _, err := ParsePair("github:contents:write", "acme/infra@feat/løsning", nil); err != nil {
-		t.Errorf("valid UTF-8 branch rejected: %v", err)
+	// Git-valid UTF-8 branch names (including NBSP, ZWJ, and nested names >512 bytes)
+	// are accepted by github:contents:write grants using the shared git validator.
+	nested601 := strings.Repeat(strings.Repeat("a", 100)+"/", 5) + strings.Repeat("b", 96)
+	for _, branch := range []string{"feat/løsning", "release\u00a0", "a\u200db", nested601} {
+		p, err := ParsePair("github:contents:write", "acme/infra@"+branch, nil)
+		if err != nil {
+			t.Errorf("valid git branch %q rejected: %v", branch, err)
+			continue
+		}
+		if p.Target.Branch != branch {
+			t.Errorf("ParsePair branch = %q, want %q", p.Target.Branch, branch)
+		}
 	}
 }
 

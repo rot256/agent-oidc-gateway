@@ -80,16 +80,10 @@ func ValidateListFilters(slug string, f ListFilters, pr bool) (states []string, 
 		if err := ValidateUTF8BranchName(f.Head); err != nil {
 			return nil, "", 0, false, err
 		}
-		if len(f.Head) > 256 {
-			return nil, "", 0, false, errors.New("invalid head branch filter")
-		}
 	}
 	if f.Base != "" {
 		if err := ValidateUTF8BranchName(f.Base); err != nil {
 			return nil, "", 0, false, err
-		}
-		if len(f.Base) > 256 {
-			return nil, "", 0, false, errors.New("invalid base branch filter")
 		}
 	}
 	search, err = ScopedListSearch(slug, f, pr)
@@ -140,10 +134,19 @@ func ScopedListSearch(slug string, f ListFilters, pr bool) (string, error) {
 	}
 	for _, term := range []struct{ key, value string }{
 		{"author", f.Author}, {"assignee", f.Assignee}, {"mentions", f.Mention},
-		{"milestone", f.Milestone}, {"head", f.Head}, {"base", f.Base},
+		{"milestone", f.Milestone},
 	} {
 		if term.value != "" && !appendSearchFilter(&query, term.key, term.value) {
 			return "", errors.New("invalid search filter")
+		}
+	}
+	for _, term := range []struct{ key, value string }{
+		{"head", f.Head}, {"base", f.Base},
+	} {
+		if term.value != "" {
+			if err := appendBranchSearchFilter(&query, term.key, term.value); err != nil {
+				return "", err
+			}
 		}
 	}
 	for _, label := range f.Labels {
@@ -176,6 +179,17 @@ func listSearchKeywords(search string) ([]string, error) {
 	return words, nil
 }
 
+func appendBranchSearchFilter(query *strings.Builder, key, value string) error {
+	if err := ValidateUTF8BranchName(value); err != nil {
+		return err
+	}
+	if strings.ContainsRune(value, '"') {
+		return errors.New("invalid branch search filter")
+	}
+	query.WriteString(" " + key + `:"` + value + `"`)
+	return nil
+}
+
 func appendSearchFilter(query *strings.Builder, key, value string) bool {
 	if !utf8.ValidString(value) || strings.TrimSpace(value) == "" || len(value) > 256 ||
 		strings.ContainsAny(value, `"\`) || strings.ContainsFunc(value, unsafeSearchRune) ||
@@ -205,7 +219,7 @@ func ValidateCIRunsFilters(in githubapi.CIRunsInput) error {
 			return err
 		}
 	}
-	for _, v := range []string{in.Branch, in.Actor, in.Status, in.Event, in.Created, in.Commit, in.Workflow} {
+	for _, v := range []string{in.Actor, in.Status, in.Event, in.Created, in.Commit, in.Workflow} {
 		if !utf8.ValidString(v) || len(v) > 256 || strings.IndexFunc(v, unicode.IsControl) >= 0 {
 			return errors.New("invalid run filter value")
 		}

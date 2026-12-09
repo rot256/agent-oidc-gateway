@@ -87,9 +87,6 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 	if permission == "" || len(permission) > grantval.MaxPermissionLength || grantval.ContainsDisallowedRune(permission) {
 		return Pair{}, fmt.Errorf("invalid permission %q", permission)
 	}
-	if len(rawTarget) > MaxTargetLength {
-		return Pair{}, fmt.Errorf("target exceeds maximum length of %d bytes", MaxTargetLength)
-	}
 	if _, bad := forbiddenPermissions[permission]; bad {
 		return Pair{}, fmt.Errorf("permission %q is forbidden", permission)
 	}
@@ -100,6 +97,10 @@ func ParsePair(permission, rawTarget string, cat *Catalog) (Pair, error) {
 			return Pair{}, fmt.Errorf("permission %q: %w", permission, err)
 		}
 		return Pair{Permission: permission, Target: target}, nil
+	}
+
+	if len(rawTarget) > MaxTargetLength {
+		return Pair{}, fmt.Errorf("target exceeds maximum length of %d bytes", MaxTargetLength)
 	}
 
 	if rawTarget != "" && grantval.ContainsDisallowedRune(rawTarget) {

@@ -865,3 +865,34 @@ func TestACLGitHubContentsWritePolicy(t *testing.T) {
 		t.Error("tag delete and unmatched tag prefix must be denied")
 	}
 }
+
+func TestParseCredentialRuleGitValidContentsRefs(t *testing.T) {
+	nested601 := strings.Repeat(strings.Repeat("a", 100)+"/", 5) + strings.Repeat("b", 96)
+	for _, branch := range []string{"release\u00a0", "a\u00a0b", "a\u200db", nested601} {
+		rawRule := "github:contents:write acme/app@" + branch
+		rule, err := ParseCredentialRule(rawRule)
+		if err != nil {
+			t.Fatalf("ParseCredentialRule(%q): %v", rawRule, err)
+		}
+		if rule.BranchPattern != branch {
+			t.Fatalf("BranchPattern = %q, want %q", rule.BranchPattern, branch)
+		}
+		pair, err := grants.ParsePair("github:contents:write", "acme/app@"+branch, nil)
+		if err != nil {
+			t.Fatalf("ParsePair(%q): %v", branch, err)
+		}
+		if !rule.MatchesPair(pair) {
+			t.Fatalf("rule %q did not match exact pair %v", rawRule, pair)
+		}
+		// Exact match must not normalize away trailing NBSP.
+		if trimmed := strings.TrimSpace(branch); trimmed != branch {
+			other, err := grants.ParsePair("github:contents:write", "acme/app@"+trimmed, nil)
+			if err != nil {
+				t.Fatalf("ParsePair(%q): %v", trimmed, err)
+			}
+			if rule.MatchesPair(other) {
+				t.Fatalf("rule %q unexpectedly matched trimmed pair %v", rawRule, other)
+			}
+		}
+	}
+}

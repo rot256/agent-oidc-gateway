@@ -23,13 +23,22 @@ func TestValidateListAndRunFilters(t *testing.T) {
 		t.Fatalf("valid PR list filters failed: q=%q hasM=%v mNum=%d err=%v", q, hasM, mNum, err)
 	}
 
-	for _, branch := range []string{"fix#42", "release/a@b", "100%ok"} {
+	nested601 := strings.Repeat(strings.Repeat("a", 100)+"/", 5) + strings.Repeat("b", 96)
+	for _, branch := range []string{"fix#42", "release/a@b", "100%ok", "release\u00a0", "a\u200db", nested601} {
 		if _, _, _, _, err := ValidateListFilters("Acme/widgets", ListFilters{
 			State: "open",
 			Head:  branch,
 			Base:  branch,
 		}, true); err != nil {
 			t.Fatalf("valid PR list branch %q failed: %v", branch, err)
+		}
+		if _, q, _, _, err := ValidateListFilters("Acme/widgets", ListFilters{
+			State:  "open",
+			Head:   branch,
+			Base:   branch,
+			Author: "octocat",
+		}, true); err != nil || !strings.Contains(q, `head:"`+branch+`"`) || !strings.Contains(q, `base:"`+branch+`"`) {
+			t.Fatalf("valid PR list search branch %q failed: q=%q err=%v", branch, q, err)
 		}
 		if err := ValidateCIRunsFilters(githubapi.CIRunsInput{Branch: branch}); err != nil {
 			t.Fatalf("valid CI runs branch %q failed: %v", branch, err)
@@ -63,7 +72,6 @@ func TestValidateListAndRunFilters(t *testing.T) {
 		{Head: "foo..bar"},
 		{Base: "foo..bar"},
 		{Head: "fork:feat"},
-		{Head: strings.Repeat("a", 257)},
 		{Limit: 101},
 		{Search: "is:open"},
 		{Author: "@me"},
@@ -92,7 +100,6 @@ func TestValidateListAndRunFilters(t *testing.T) {
 
 	badRuns := []githubapi.CIRunsInput{
 		{Branch: "foo..bar"},
-		{Branch: strings.Repeat("x", 257)},
 		{Workflow: strings.Repeat("w", 257)},
 		{Workflow: ".github/workflows/ci.yml"},
 		{Workflow: "0"},

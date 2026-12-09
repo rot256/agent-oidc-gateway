@@ -11,9 +11,9 @@ const AgentPlaceholder = "{agent}"
 
 func validateRefName(kind RefKind, name string) error {
 	if kind == RefKindTag {
-		return ValidateTagName(name)
+		return ValidateUTF8TagName(name)
 	}
-	return ValidateBranchName(name)
+	return ValidateUTF8BranchName(name)
 }
 
 func validateRefPattern(kind RefKind, pattern string) error {

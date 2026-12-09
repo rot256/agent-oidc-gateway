@@ -417,3 +417,56 @@ func TestValidateUTF8RefNames(t *testing.T) {
 		}
 	}
 }
+
+func TestContentsGrantsAndRulesAcceptGitValidRefs(t *testing.T) {
+	nested601 := strings.Repeat(strings.Repeat("a", 100)+"/", 5) + strings.Repeat("b", 96)
+	if len(nested601) != 601 {
+		t.Fatalf("nested601 len = %d, want 601", len(nested601))
+	}
+	for _, tc := range []struct {
+		name string
+		ref  string
+	}{
+		{"trailing_nbsp", "release\u00a0"},
+		{"interior_nbsp", "a\u00a0b"},
+		{"zwj", "a\u200db"},
+		{"nested_601_bytes", nested601},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := ValidateBranchName(tc.ref); err != nil {
+				t.Fatalf("ValidateBranchName(%q): %v", tc.ref, err)
+			}
+			tgt, err := ParseContentsWriteTarget("acme/app@" + tc.ref)
+			if err != nil {
+				t.Fatalf("ParseContentsWriteTarget(branch %q): %v", tc.ref, err)
+			}
+			if tgt.Branch != tc.ref {
+				t.Fatalf("ParseContentsWriteTarget branch = %q, want %q", tgt.Branch, tc.ref)
+			}
+			tgtDel, err := ParseContentsWriteTarget("acme/app@" + tc.ref + " delete")
+			if err != nil || tgtDel.Branch != tc.ref || !tgtDel.AllowDelete {
+				t.Fatalf("ParseContentsWriteTarget(branch %q delete) = (%+v, %v)", tc.ref, tgtDel, err)
+			}
+			tagTgt, err := ParseContentsWriteTarget("acme/app@tag:" + tc.ref)
+			if err != nil || tagTgt.Tag != tc.ref {
+				t.Fatalf("ParseContentsWriteTarget(tag %q) = (%+v, %v)", tc.ref, tagTgt, err)
+			}
+			_, rr, err := ParseRule(PermContentsWrite, "acme/app@"+tc.ref, nil)
+			if err != nil || rr.BranchPattern != tc.ref {
+				t.Fatalf("ParseRule(branch %q) = (%+v, %v)", tc.ref, rr, err)
+			}
+			_, tagRR, err := ParseRule(PermContentsWrite, "acme/app@tag:"+tc.ref, []string{"update"})
+			if err != nil || tagRR.TagPattern != tc.ref || !tagRR.AllowUpdate {
+				t.Fatalf("ParseRule(tag %q) = (%+v, %v)", tc.ref, tagRR, err)
+			}
+		})
+	}
+
+	// Non-UTF-8 branch/tag targets are rejected with a typed invalid_utf8 error.
+	if _, err := ParseContentsWriteTarget("acme/app@work-\xff"); !errors.Is(err, ErrInvalidRefName) {
+		t.Fatalf("ParseContentsWriteTarget(invalid UTF-8) = %v, want ErrInvalidRefName", err)
+	}
+	if _, _, err := ParseRule(PermContentsWrite, "acme/app@work-\xff", nil); !errors.Is(err, ErrInvalidRefName) {
+		t.Fatalf("ParseRule(invalid UTF-8) = %v, want ErrInvalidRefName", err)
+	}
+}
