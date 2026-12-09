@@ -1,14 +1,11 @@
-// Package gitgw implements git fetch and push over the gateway's direct SSH
-// server (`git@`), backed by per-repo bare mirrors, a gateway-controlled
-// pre-receive hook enforcing branch/fast-forward policy, and single-use
-// in-memory SSH upstream operations (§6.1-§6.4).
+// Package gitgw implements a stateless git-over-SSH relay (`git@`) that
+// enforces session and grant authorization, relays fetches verbatim to GitHub,
+// and checks receive-pack command lists before forwarding pushes upstream.
 package gitgw
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
-	"io"
 	"regexp"
 	"strings"
 	"unicode"
@@ -127,7 +124,7 @@ func ValidGitProtocol(v string) bool {
 	return true
 }
 
-// RefUpdate represents one `<old-oid> <new-oid> <refname>` line from pre-receive.
+// RefUpdate represents one `<old-oid> <new-oid> <refname>` ref update command.
 type RefUpdate struct {
 	OldOID string
 	NewOID string
@@ -175,61 +172,6 @@ func isHexOID(s string) bool {
 	return true
 }
 
-// ParsePreReceiveInput parses git pre-receive stdin lines (`<old> <new> <ref>`).
-func ParsePreReceiveInput(r io.Reader) ([]RefUpdate, error) {
-	limited := io.LimitReader(r, maxPreReceiveBytes+1)
-	raw, err := io.ReadAll(limited)
-	if err != nil {
-		return nil, fmt.Errorf("read pre-receive input: %w", err)
-	}
-	if len(raw) > maxPreReceiveBytes {
-		return nil, errors.New("pre-receive input exceeds size limit")
-	}
-
-	var (
-		updates []RefUpdate
-		seen    = make(map[string]struct{})
-	)
-	sc := bufio.NewScanner(strings.NewReader(string(raw)))
-	sc.Buffer(make([]byte, 0, 4096), maxPreReceiveBytes)
-	for sc.Scan() {
-		line := strings.TrimRight(sc.Text(), "\r")
-		if line == "" {
-			continue
-		}
-		if len(updates) >= maxPreReceiveLines {
-			return nil, errors.New("too many ref updates in single push")
-		}
-		fields := strings.Split(line, " ")
-		if len(fields) != 3 {
-			return nil, errors.New("malformed pre-receive ref update line")
-		}
-		oldOID, newOID, ref := fields[0], fields[1], fields[2]
-		if !isHexOID(oldOID) || !isHexOID(newOID) || len(oldOID) != len(newOID) {
-			return nil, errors.New("invalid object ID in ref update")
-		}
-		if ref == "" {
-			return nil, errors.New("empty ref name in ref update")
-		}
-		if _, dup := seen[ref]; dup {
-			return nil, fmt.Errorf("duplicate ref %q in push", ref)
-		}
-		seen[ref] = struct{}{}
-		updates = append(updates, RefUpdate{
-			OldOID: oldOID,
-			NewOID: newOID,
-			Ref:    ref,
-		})
-	}
-	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("scan pre-receive input: %w", err)
-	}
-	if len(updates) == 0 {
-		return nil, errors.New("no ref updates supplied")
-	}
-	return updates, nil
-}
-
 // ValidateAgentBranchRef enforces that ref is strictly inside the identity's
 // typed `refs/heads/agent/<name>/...` namespace and is a valid git branch name.
 // It rejects default branches, tags, notes, other identities' prefixes, and
@@ -261,13 +203,6 @@ func ValidateBranchRef(ref string) (string, error) {
 		return "", fmt.Errorf("invalid branch name in %q: %w", ref, err)
 	}
 	return branch, nil
-}
-
-// ValidHeadsRef reports whether ref is a safe `refs/heads/<branch>` ref name
-// (used to validate upstream HEAD symrefs before updating the mirror's HEAD).
-func ValidHeadsRef(ref string) bool {
-	_, err := ValidateBranchRef(ref)
-	return err == nil
 }
 
 func validateBranchSuffix(b string) error {

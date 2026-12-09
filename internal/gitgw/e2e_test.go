@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -228,25 +227,6 @@ func writeAgentSSHConfig(t *testing.T, sshAddr string, gwHostPub ssh.PublicKey, 
 	return cfgPath
 }
 
-func fastHelperBinary(t testing.TB) string {
-	t.Helper()
-	testBin, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	wrapper := filepath.Join(t.TempDir(), "gitgw-helper")
-	coverLine := ""
-	if coverDir := os.Getenv("GOCOVERDIR"); coverDir != "" {
-		coverLine = fmt.Sprintf("export GOCOVERDIR='%s'\n", strings.ReplaceAll(coverDir, "'", `'\''`))
-	}
-	script := fmt.Sprintf("#!/bin/sh\n%sGORACE=atexit_sleep_ms=0 exec '%s' \"$@\"\n",
-		coverLine, strings.ReplaceAll(testBin, "'", `'\''`))
-	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return wrapper
-}
-
 func TestGitOverSSHEndToEnd(t *testing.T) {
 	upstream := startUpstreamGitSSHD(t)
 	widgetsBare, widgetsMainOID := seedBareRepo(t, upstream.reposDir, "acme", "widgets", "hello widgets\n")
@@ -295,7 +275,6 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		},
 		GitHub: githubpolicy.GitHubConfig{
 			Token:    "ghp_test_secret_token",
-			Repos:    map[string]githubpolicy.RepoPolicy{"acme/widgets": {ProtectedPaths: []string{"protected/"}}},
 			SSHKey:   upstream.privateKey,
 			HostKeys: []string{upstream.hostKey},
 			Identity: githubpolicy.GitIdentity{
@@ -322,16 +301,11 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 	statusTS := httptest.NewTLSServer(statuspage.NewHandler(svc, uiAuth, log, "gw1"))
 	defer statusTS.Close()
 
-	helperBin := fastHelperBinary(t)
-	dataDir := t.TempDir()
 	gitHandler, err := gitgw.New(gitgw.Config{
-		DataDir:      dataDir,
 		SSHKeyPEM:    upstream.privateKey,
 		UpstreamAddr: upstream.addr,
 		UpstreamUser: upstream.user,
 		HostKeys:     []string{upstream.hostKey},
-		BinaryPath:   helperBin,
-		Repos:        cfg.GitHub.Repos,
 	}, svc, log)
 	if err != nil {
 		t.Fatalf("gitgw.New: %v", err)
@@ -419,7 +393,7 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		{Permission: "github:read", Target: "acme/widgets"},
 	})
 
-	// 2. Clone with github:read grant works, and mirror config is hardened.
+	// 2. Clone with github:read grant works directly against upstream.
 	cloneDir := filepath.Join(t.TempDir(), "widgets")
 	t.Run("clone_with_read_grant_succeeds", func(t *testing.T) {
 		runGitMust(t, "", gitSSHEnv, "clone", "git@gateway.internal:acme/widgets.git", cloneDir)
@@ -433,34 +407,6 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		gotHead := strings.TrimSpace(runGitMust(t, cloneDir, nil, "rev-parse", "HEAD"))
 		if gotHead != widgetsMainOID {
 			t.Fatalf("cloned HEAD = %s, want %s", gotHead, widgetsMainOID)
-		}
-
-		// Verify bare mirror fixed config on disk.
-		mirrorCfgBytes, err := os.ReadFile(filepath.Join(dataDir, "mirrors-id", strconv.FormatInt(githubrepo.ID("acme/widgets"), 10)+".git", "config"))
-		if err != nil {
-			t.Fatalf("read mirror config: %v", err)
-		}
-		mirrorCfg := string(mirrorCfgBytes)
-		for _, want := range []string{
-			"logAllRefUpdates = false",
-			"denyDeletes = true",
-			"denyNonFastForwards = true",
-			"advertisePushOptions = false",
-			"allowFilter = false",
-			"allowAnySHA1InWant = false",
-			"allowReachableSHA1InWant = false",
-			"allowTipSHA1InWant = false",
-			"[uploadpackfilter]\n\tallow = false",
-			"[transfer]\n\tfsckObjects = true\n\tadvertiseObjectInfo = false",
-			"cruftPacks = false",
-			"hooksPath =",
-			"helper =",
-			`[protocol "file"]`,
-			`[protocol "ext"]`,
-		} {
-			if !strings.Contains(mirrorCfg, want) {
-				t.Errorf("mirror config missing %q:\n%s", want, mirrorCfg)
-			}
 		}
 	})
 
@@ -504,29 +450,6 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 	// Grant github:write on acme/widgets.
 	requestAndApprove(t, []credservice.PairInput{
 		{Permission: "github:write", Target: "acme/widgets"},
-	})
-
-	t.Run("protected_push_is_audited_and_leaves_upstream_unchanged", func(t *testing.T) {
-		before := snapshotRefs(t, widgetsBare)
-		if err := os.Mkdir(filepath.Join(cloneDir, "protected"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(cloneDir, "protected", "file.txt"), []byte("protected\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		runGitMust(t, cloneDir, nil, "add", "protected/file.txt")
-		runGitMust(t, cloneDir, nil, "commit", "-m", "add a protected file")
-		out, err := runGit(cloneDir, gitSSHEnv, "push", "origin", agentBranch)
-		if err == nil || !strings.Contains(out, `touches protected path "protected/file.txt"`) {
-			t.Fatalf("expected protected path rejection, got %v:\n%s", err, out)
-		}
-		if after := snapshotRefs(t, widgetsBare); after != before {
-			t.Fatalf("upstream changed on denied push:\nbefore:\n%s\nafter:\n%s", before, after)
-		}
-		if !strings.Contains(logBuf.String(), `"reason":"protected_path"`) {
-			t.Fatal("missing protected path audit reason")
-		}
-		runGitMust(t, cloneDir, nil, "reset", "--hard", commit1OID)
 	})
 
 	// 5. Push to agent/<session>/x with github:write lands upstream; fast-forward update also lands.
@@ -581,42 +504,38 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		}
 	})
 
-	// 6. Push to main, tag push, notes push, delete, non-fast-forward, orphan new branch,
-	//    another session's prefix, and ungranted repo are each refused with upstream unchanged.
+	// 6. Push to main, tag push, notes push, delete, another session's prefix,
+	//    and ungranted repo are each refused with native remote rejected output and upstream unchanged.
 	t.Run("push_policy_rejections_leave_upstream_unchanged", func(t *testing.T) {
 		beforeWidgets := snapshotRefs(t, widgetsBare)
 		beforeOther := snapshotRefs(t, otherBare)
 
 		// Push to main under repo-wide write only is refused with exact-branch request hint.
 		if out, err := runGit(cloneDir, gitSSHEnv, "push", "origin", "HEAD:refs/heads/main"); err == nil ||
+			!strings.Contains(out, "[remote rejected]") ||
 			!strings.Contains(out, "gw request github:write=acme/widgets@main") {
 			t.Fatalf("expected push to main without exact grant to fail with hint, got err=%v:\n%s", err, out)
 		}
 
 		// Tag push.
 		runGitMust(t, cloneDir, nil, "tag", "v1.0.0")
-		if out, err := runGit(cloneDir, gitSSHEnv, "push", "origin", "refs/tags/v1.0.0"); err == nil {
-			t.Fatalf("expected tag push to fail, got:\n%s", out)
+		if out, err := runGit(cloneDir, gitSSHEnv, "push", "origin", "refs/tags/v1.0.0"); err == nil ||
+			!strings.Contains(out, "[remote rejected]") ||
+			!strings.Contains(out, "gateway: pushing tags is not allowed") {
+			t.Fatalf("expected tag push to fail, got err=%v:\n%s", err, out)
 		}
 
 		// Notes push.
-		if out, err := runGit(cloneDir, gitSSHEnv, "push", "origin", "HEAD:refs/notes/commits"); err == nil {
-			t.Fatalf("expected notes push to fail, got:\n%s", out)
+		if out, err := runGit(cloneDir, gitSSHEnv, "push", "origin", "HEAD:refs/notes/commits"); err == nil ||
+			!strings.Contains(out, "[remote rejected]") {
+			t.Fatalf("expected notes push to fail, got err=%v:\n%s", err, out)
 		}
 
 		// Delete push.
-		if out, err := runGit(cloneDir, gitSSHEnv, "push", "origin", "--delete", agentBranch); err == nil {
-			t.Fatalf("expected delete push to fail, got:\n%s", out)
-		}
-
-		// Non-fast-forward push (amend commit2 and force push).
-		if err := os.WriteFile(filepath.Join(cloneDir, "feature.txt"), []byte("v2-amended\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		runGitMust(t, cloneDir, nil, "add", "feature.txt")
-		runGitMust(t, cloneDir, nil, "commit", "--amend", "-m", "amended non-ff")
-		if out, err := runGit(cloneDir, gitSSHEnv, "push", "--force", "origin", "HEAD:refs/heads/"+agentBranch); err == nil {
-			t.Fatalf("expected non-fast-forward push to fail, got:\n%s", out)
+		if out, err := runGit(cloneDir, gitSSHEnv, "push", "origin", "--delete", agentBranch); err == nil ||
+			!strings.Contains(out, "[remote rejected]") ||
+			!strings.Contains(out, "gateway: branch deletion is not allowed") {
+			t.Fatalf("expected delete push to fail, got err=%v:\n%s", err, out)
 		}
 
 		// Push under another identity's prefix or under the raw generation/session ID.
@@ -624,20 +543,10 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 			"agent/other/x",
 			"agent/" + sessionID + "/x",
 		} {
-			if out, err := runGit(cloneDir, gitSSHEnv, "push", "origin", "HEAD:refs/heads/"+badBranch); err == nil {
-				t.Fatalf("expected push under %q to fail, got:\n%s", badBranch, out)
+			if out, err := runGit(cloneDir, gitSSHEnv, "push", "origin", "HEAD:refs/heads/"+badBranch); err == nil ||
+				!strings.Contains(out, "[remote rejected]") {
+				t.Fatalf("expected push under %q to fail, got err=%v:\n%s", badBranch, err, out)
 			}
-		}
-
-		// New branch that does not descend from current default branch (orphan commit).
-		runGitMust(t, cloneDir, nil, "checkout", "--orphan", "orphan-local")
-		if err := os.WriteFile(filepath.Join(cloneDir, "orphan.txt"), []byte("orphan\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		runGitMust(t, cloneDir, nil, "add", "orphan.txt")
-		runGitMust(t, cloneDir, nil, "commit", "-m", "orphan commit")
-		if out, err := runGit(cloneDir, gitSSHEnv, "push", "origin", "HEAD:refs/heads/"+identity.BranchPrefix().String()+"orphan"); err == nil {
-			t.Fatalf("expected orphan new branch push to fail, got:\n%s", out)
 		}
 
 		// Push to a repo outside the grant (acme/other).
@@ -781,15 +690,13 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 		}
 	})
 
-	// 9. Pinned upstream host key mismatch is refused.
+	// 9. Pinned upstream host key mismatch is refused with a log correlation id.
 	t.Run("mismatched_upstream_host_key_refused", func(t *testing.T) {
 		badGitHandler, err := gitgw.New(gitgw.Config{
-			DataDir:      t.TempDir(),
 			SSHKeyPEM:    upstream.privateKey,
 			UpstreamAddr: upstream.addr,
 			UpstreamUser: upstream.user,
 			HostKeys:     []string{wrongUpstreamHostPub},
-			BinaryPath:   helperBin,
 		}, svc, log)
 		if err != nil {
 			t.Fatalf("gitgw.New bad host key: %v", err)
@@ -818,8 +725,12 @@ func TestGitOverSSHEndToEnd(t *testing.T) {
 
 		badCfgPath := writeAgentSSHConfig(t, badLn.Addr().String(), badSSHSrv.HostPublicKey(), agentPrivPEM, certOut.Certificate)
 		badEnv := []string{fmt.Sprintf("GIT_SSH_COMMAND=ssh -F %s", badCfgPath)}
-		if out, err := runGit("", badEnv, "clone", "git@gateway.internal:acme/widgets.git", filepath.Join(t.TempDir(), "bad-hostkey")); err == nil {
+		out, err := runGit("", badEnv, "clone", "git@gateway.internal:acme/widgets.git", filepath.Join(t.TempDir(), "bad-hostkey"))
+		if err == nil {
 			t.Fatalf("expected clone with mismatched upstream host key to fail, got:\n%s", out)
+		}
+		if !strings.Contains(out, "gateway: could not connect to GitHub (log ") {
+			t.Fatalf("expected upstream connect error with log id, got:\n%s", out)
 		}
 	})
 

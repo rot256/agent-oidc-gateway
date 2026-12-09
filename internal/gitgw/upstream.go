@@ -6,16 +6,12 @@ import (
 	"crypto/subtle"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -26,22 +22,6 @@ const (
 	DefaultUpstreamAddr = "github.com:22"
 	// DefaultUpstreamUser is the SSH username used when connecting to GitHub.
 	DefaultUpstreamUser = "git"
-
-	envGitHelper = "GW_GIT_HELPER"
-	envSSHSock   = "GW_SSH_SOCK"
-	envSSHToken  = "GW_SSH_TOKEN"
-
-	helperSSHShim    = "ssh-shim"
-	helperPreReceive = "pre-receive"
-
-	frameInit     byte = 1
-	frameStdin    byte = 2
-	frameStdinEOF byte = 3
-	frameStdout   byte = 4
-	frameStderr   byte = 5
-	frameExit     byte = 6
-
-	maxFrameBytes = 4 << 20 // 4 MiB
 )
 
 // DefaultGitHubHostKeys are GitHub's published SSH host keys (api.github.com/meta).
@@ -51,10 +31,28 @@ var DefaultGitHubHostKeys = []string{
 	"ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk=",
 }
 
-type shimInitPayload struct {
-	Token       string `json:"token"`
-	Command     string `json:"command"`
-	GitProtocol string `json:"git_protocol,omitempty"`
+// UpstreamConnectError reports a failure dialing, authenticating to, or
+// starting an exec session on the upstream Git SSH server. LogID correlates
+// the short client-facing message with the gateway audit log entry carrying Err.
+type UpstreamConnectError struct {
+	LogID string
+	Err   error
+}
+
+func (e *UpstreamConnectError) Error() string {
+	return fmt.Sprintf("gateway: could not connect to GitHub (log %s)", e.LogID)
+}
+
+func (e *UpstreamConnectError) Unwrap() error {
+	return e.Err
+}
+
+func newLogID() string {
+	id, err := randomHex(4)
+	if err != nil {
+		return "00000000"
+	}
+	return id
 }
 
 func parsePinnedHostKeys(raw []string) ([]ssh.PublicKey, []string, error) {
@@ -246,336 +244,116 @@ func randomHex(nBytes int) (string, error) {
 	return hex.EncodeToString(buf), nil
 }
 
-// withUpstreamSSH opens a single-use private Unix socket that authorizes
-// exactly one upstream SSH exec of expectedCmd using the gateway's in-memory
-// owner SSH key. The key never leaves the gateway process (§6.4).
-func (h *Handler) withUpstreamSSH(ctx context.Context, expectedCmd string, fn func(sockPath, token string) error) error {
-	return h.withUpstreamSSHLimited(ctx, expectedCmd, 0, fn)
+type upstreamSession struct {
+	client     *ssh.Client
+	tracked    *trackedSSHConn
+	ch         ssh.Channel
+	stopCancel func() bool
+
+	reqsDone             chan struct{}
+	exitMu               sync.Mutex
+	exitStatus           uint32
+	gotExitStatus        bool
+	gotExitSignal        bool
+	badExitReq           bool
+	channelClosedCleanly bool
+
+	closeOnce sync.Once
 }
 
-func (h *Handler) withUpstreamSSHLimited(ctx context.Context, expectedCmd string, maxStdoutBytes int64, fn func(sockPath, token string) error) error {
-	token, err := randomHex(32)
+func (h *Handler) openUpstreamExec(ctx context.Context, cmd, gitProtocol string) (*upstreamSession, error) {
+	client, tracked, err := h.dialUpstreamSSH(ctx)
 	if err != nil {
-		return fmt.Errorf("generate upstream op token: %w", err)
-	}
-	sockID, err := randomHex(8)
-	if err != nil {
-		return fmt.Errorf("generate upstream socket name: %w", err)
-	}
-	sockPath := filepath.Join(h.sockDir, "u-"+sockID+".sock")
-
-	ln, err := net.Listen("unix", sockPath)
-	if err != nil {
-		return fmt.Errorf("listen upstream shim socket: %w", err)
-	}
-	if err := os.Chmod(sockPath, 0o600); err != nil {
-		_ = ln.Close()
-		_ = os.Remove(sockPath)
-		return fmt.Errorf("chmod upstream shim socket: %w", err)
+		return nil, &UpstreamConnectError{LogID: newLogID(), Err: err}
 	}
 
-	opCtx, cancelOp := context.WithCancel(ctx)
-	defer func() {
-		cancelOp()
-		_ = ln.Close()
-		_ = os.Remove(sockPath)
-	}()
-
-	var (
-		wg            sync.WaitGroup
-		exceededMu    sync.Mutex
-		limitExceeded bool
-	)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		stopAccept := context.AfterFunc(opCtx, func() { _ = ln.Close() })
-		conn, err := ln.Accept()
-		stopAccept()
-		// Single-use: close listener immediately after accepting one connection.
-		_ = ln.Close()
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		if h.serveUpstreamShimConn(opCtx, conn, token, expectedCmd, maxStdoutBytes) {
-			exceededMu.Lock()
-			limitExceeded = true
-			exceededMu.Unlock()
-		}
-	}()
-
-	fnErr := fn(sockPath, token)
-	cancelOp()
-	_ = ln.Close()
-	wg.Wait()
-	exceededMu.Lock()
-	exceeded := limitExceeded
-	exceededMu.Unlock()
-	if exceeded {
-		return fmt.Errorf("%w: upstream stream exceeded %d bytes", errOutputLimitExceeded, maxStdoutBytes)
-	}
-	return fnErr
-}
-
-func (h *Handler) serveUpstreamShimConn(ctx context.Context, conn net.Conn, expectedToken, expectedCmd string, maxStdoutBytes int64) (stdoutExceeded bool) {
-	stopConn := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stopConn()
-
-	var writeMu sync.Mutex
-	sendFrame := func(typ byte, payload []byte) error {
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		return writeFrame(conn, typ, payload)
-	}
-	sendExit := func(code uint32, errMsg string) {
-		if errMsg != "" {
-			_ = sendFrame(frameStderr, []byte(errMsg))
-		}
-		var buf [4]byte
-		binary.BigEndian.PutUint32(buf[:], code)
-		_ = sendFrame(frameExit, buf[:])
-	}
-
-	_ = conn.SetReadDeadline(time.Now().Add(h.dialTimeout))
-	typ, payload, err := readFrame(conn)
-	if err != nil || typ != frameInit {
-		sendExit(255, "gateway: invalid upstream shim handshake\n")
-		return
-	}
-	_ = conn.SetReadDeadline(time.Time{})
-
-	var initMsg shimInitPayload
-	if err := json.Unmarshal(payload, &initMsg); err != nil {
-		sendExit(255, "gateway: malformed upstream shim request\n")
-		return
-	}
-	if subtle.ConstantTimeCompare([]byte(initMsg.Token), []byte(expectedToken)) != 1 {
-		h.log.Warn("git_upstream_op_rejected", "reason", "invalid_token")
-		sendExit(255, "gateway: unauthorized upstream operation\n")
-		return
-	}
-	if initMsg.Command != expectedCmd {
-		h.log.Warn("git_upstream_op_rejected", "reason", "command_mismatch")
-		sendExit(255, "gateway: upstream command mismatch\n")
-		return
-	}
-	if initMsg.GitProtocol != "" && !ValidGitProtocol(initMsg.GitProtocol) {
-		h.log.Warn("git_upstream_op_rejected", "reason", "invalid_git_protocol")
-		sendExit(255, "gateway: invalid GIT_PROTOCOL\n")
-		return
-	}
-
-	auditClient := gitAuditClientFromContext(ctx)
-	client, rawConn, err := h.dialUpstreamSSH(ctx)
-	if err != nil {
-		h.logWarn(auditClient, "git_upstream_dial_failed", "error", err.Error())
-		sendExit(255, "gateway: upstream ssh connection failed\n")
-		return
-	}
-	var (
-		muxWaitDone = make(chan struct{})
-		muxWaitErr  error
-	)
-	go func() {
-		muxWaitErr = client.Wait()
-		close(muxWaitDone)
-	}()
-	defer func() {
-		rawConn.markClosing()
-		_ = client.Close()
-		<-muxWaitDone
-	}()
-
-	stopClient := context.AfterFunc(ctx, func() {
-		rawConn.markClosing()
+	stopCancel := context.AfterFunc(ctx, func() {
+		tracked.markClosing()
+		_ = tracked.Close()
 		_ = client.Close()
 	})
-	defer stopClient()
 
-	upCh, upReqs, err := client.OpenChannel("session", nil)
+	ch, upReqs, err := client.OpenChannel("session", nil)
 	if err != nil {
-		h.logWarn(auditClient, "git_upstream_channel_failed", "error", err.Error())
-		sendExit(255, "gateway: upstream ssh session failed\n")
-		return
+		stopCancel()
+		tracked.markClosing()
+		_ = tracked.Close()
+		_ = client.Close()
+		return nil, &UpstreamConnectError{LogID: newLogID(), Err: fmt.Errorf("open upstream ssh session: %w", err)}
 	}
-	defer upCh.Close()
 
-	if initMsg.GitProtocol != "" {
-		// Best effort: some upstream servers ignore/refuse AcceptEnv GIT_PROTOCOL.
-		_, _ = upCh.SendRequest("env", true, ssh.Marshal(struct {
+	if gitProtocol != "" {
+		envPayload := ssh.Marshal(struct {
 			Name  string
 			Value string
-		}{Name: "GIT_PROTOCOL", Value: initMsg.GitProtocol}))
+		}{Name: "GIT_PROTOCOL", Value: gitProtocol})
+		// Match OpenSSH SendEnv: send before exec and continue if declined.
+		if _, err := ch.SendRequest("env", true, envPayload); err != nil {
+			stopCancel()
+			tracked.markClosing()
+			_ = ch.Close()
+			_ = tracked.Close()
+			_ = client.Close()
+			return nil, &UpstreamConnectError{LogID: newLogID(), Err: fmt.Errorf("send upstream GIT_PROTOCOL: %w", err)}
+		}
 	}
 
-	ok, err := upCh.SendRequest("exec", true, ssh.Marshal(struct{ Command string }{Command: expectedCmd}))
-	if err != nil || !ok {
-		go ssh.DiscardRequests(upReqs)
-		h.logWarn(auditClient, "git_upstream_exec_rejected")
-		sendExit(255, "gateway: upstream git command rejected\n")
-		return
+	execPayload := ssh.Marshal(struct{ Command string }{Command: cmd})
+	ok, err := ch.SendRequest("exec", true, execPayload)
+	if err != nil {
+		stopCancel()
+		tracked.markClosing()
+		_ = ch.Close()
+		_ = tracked.Close()
+		_ = client.Close()
+		return nil, &UpstreamConnectError{LogID: newLogID(), Err: fmt.Errorf("upstream ssh exec: %w", err)}
+	}
+	if !ok {
+		stopCancel()
+		tracked.markClosing()
+		_ = ch.Close()
+		_ = tracked.Close()
+		_ = client.Close()
+		return nil, &UpstreamConnectError{LogID: newLogID(), Err: errors.New("upstream ssh server rejected exec request")}
 	}
 
-	// Only propagate upstream's exit-status when it was validly received, both
-	// upstream output streams reached clean EOF and were fully forwarded to the
-	// shim, and no stream or underlying transport error occurred before shutdown.
-	var (
-		streamMu       sync.Mutex
-		streamFail     bool
-		stdoutCleanEOF bool
-		stderrCleanEOF bool
-		limitExceeded  bool
-		stoppingStdin  atomic.Bool
-	)
-	noteStreamFailure := func() {
-		streamMu.Lock()
-		streamFail = true
-		streamMu.Unlock()
+	s := &upstreamSession{
+		client:     client,
+		tracked:    tracked,
+		ch:         ch,
+		stopCancel: stopCancel,
+		reqsDone:   make(chan struct{}),
+		exitStatus: 255,
 	}
 
-	// Pump stdin frames from shim -> upstream channel.
-	var stdinWG sync.WaitGroup
-	stdinWG.Add(1)
-	go func() {
-		defer stdinWG.Done()
-		for {
-			ft, fp, err := readFrame(conn)
-			if err != nil {
-				if stoppingStdin.Load() {
-					return
-				}
-				if !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
-					noteStreamFailure()
-				}
-				if cerr := upCh.CloseWrite(); cerr != nil && !errors.Is(cerr, io.EOF) {
-					noteStreamFailure()
-				}
-				return
-			}
-			switch ft {
-			case frameStdin:
-				if len(fp) > 0 {
-					if _, err := upCh.Write(fp); err != nil {
-						if !errors.Is(err, io.EOF) {
-							noteStreamFailure()
-						}
-						return
-					}
-				}
-			case frameStdinEOF:
-				if cerr := upCh.CloseWrite(); cerr != nil && !errors.Is(cerr, io.EOF) {
-					noteStreamFailure()
-				}
-				return
-			default:
-				noteStreamFailure()
-				_ = upCh.CloseWrite()
-				return
-			}
-		}
-	}()
-
-	// Pump stdout, stderr, and exit-status from upstream -> shim.
-	var outWG sync.WaitGroup
-	outWG.Add(3)
-
-	go func() {
-		defer outWG.Done()
-		buf := make([]byte, 32*1024)
-		var total int64
-		for {
-			n, err := upCh.Read(buf)
-			if n > 0 {
-				total += int64(n)
-				if maxStdoutBytes > 0 && total > maxStdoutBytes {
-					streamMu.Lock()
-					streamFail = true
-					limitExceeded = true
-					streamMu.Unlock()
-					rawConn.markClosing()
-					_ = upCh.Close()
-					_ = client.Close()
-					return
-				}
-				if werr := sendFrame(frameStdout, buf[:n]); werr != nil {
-					noteStreamFailure()
-					return
-				}
-			}
-			if err != nil {
-				if errors.Is(err, io.EOF) {
-					streamMu.Lock()
-					stdoutCleanEOF = true
-					streamMu.Unlock()
-				} else {
-					noteStreamFailure()
-				}
-				return
-			}
-		}
-	}()
-
-	go func() {
-		defer outWG.Done()
-		buf := make([]byte, 32*1024)
-		for {
-			n, err := upCh.Stderr().Read(buf)
-			if n > 0 {
-				if werr := sendFrame(frameStderr, buf[:n]); werr != nil {
-					noteStreamFailure()
-					return
-				}
-			}
-			if err != nil {
-				if errors.Is(err, io.EOF) {
-					streamMu.Lock()
-					stderrCleanEOF = true
-					streamMu.Unlock()
-				} else {
-					noteStreamFailure()
-				}
-				return
-			}
-		}
-	}()
-
-	var (
-		exitMu               sync.Mutex
-		exitStatus           uint32 = 255
-		gotExitStatus        bool
-		gotExitSignal        bool
-		badExitReq           bool
-		channelClosedCleanly bool
-	)
 	go func() {
 		defer func() {
-			rawConn.releaseHeldEOF()
-			outWG.Done()
+			tracked.releaseHeldEOF()
+			close(s.reqsDone)
 		}()
 		for r := range upReqs {
 			switch r.Type {
 			case "exit-status":
-				exitMu.Lock()
-				if len(r.Payload) == 4 && !gotExitStatus && !gotExitSignal {
+				s.exitMu.Lock()
+				if len(r.Payload) == 4 && !s.gotExitStatus && !s.gotExitSignal {
 					rawCode := binary.BigEndian.Uint32(r.Payload)
 					if rawCode > 255 {
 						rawCode = 255
 					}
-					exitStatus = rawCode
-					gotExitStatus = true
+					s.exitStatus = rawCode
+					s.gotExitStatus = true
 				} else {
-					badExitReq = true
+					s.badExitReq = true
 				}
-				exitMu.Unlock()
+				s.exitMu.Unlock()
 				if r.WantReply {
 					_ = r.Reply(true, nil)
 				}
 			case "exit-signal":
-				exitMu.Lock()
-				gotExitSignal = true
-				exitStatus = 255
-				exitMu.Unlock()
+				s.exitMu.Lock()
+				s.gotExitSignal = true
+				s.exitStatus = 255
+				s.exitMu.Unlock()
 				if r.WantReply {
 					_ = r.Reply(true, nil)
 				}
@@ -585,177 +363,42 @@ func (h *Handler) serveUpstreamShimConn(ctx context.Context, conn net.Conn, expe
 				}
 			}
 		}
-		if !rawConn.abortedBeforeChannelClose() {
-			exitMu.Lock()
-			channelClosedCleanly = true
-			exitMu.Unlock()
-			rawConn.markClosing()
+		if !tracked.abortedBeforeChannelClose() {
+			s.exitMu.Lock()
+			s.channelClosedCleanly = true
+			s.exitMu.Unlock()
+			tracked.markClosing()
 		}
 	}()
 
-	outWG.Wait()
-
-	// Unblock and join the stdin pump before inspecting transport/stream state
-	// (using SetReadDeadline so conn's write side remains open for sendExit).
-	stoppingStdin.Store(true)
-	_ = conn.SetReadDeadline(time.Now())
-	stdinWG.Wait()
-
-	select {
-	case <-muxWaitDone:
-		if muxWaitErr != nil && !errors.Is(muxWaitErr, io.EOF) {
-			noteStreamFailure()
-		}
-	default:
-	}
-	if rawConn.hasTransportErr() {
-		noteStreamFailure()
-	}
-
-	streamMu.Lock()
-	cleanOutputs := stdoutCleanEOF && stderrCleanEOF
-	failed := streamFail
-	exceeded := limitExceeded
-	streamMu.Unlock()
-	exitMu.Lock()
-	code := exitStatus
-	if !gotExitStatus || gotExitSignal || badExitReq || !cleanOutputs || !channelClosedCleanly || failed || ctx.Err() != nil {
-		code = 255
-	}
-	exitMu.Unlock()
-
-	errMsg := ""
-	if exceeded {
-		errMsg = "gateway: upstream response exceeded size limit\n"
-	}
-	sendExit(code, errMsg)
-	rawConn.markClosing()
-	_ = upCh.Close()
-	_ = client.Close()
-	_ = conn.Close()
-	return exceeded
+	return s, nil
 }
 
-func writeFrame(w io.Writer, typ byte, payload []byte) error {
-	if len(payload) > maxFrameBytes {
-		return errors.New("frame exceeds maximum size")
+func (s *upstreamSession) WaitExit(ctx context.Context, cleanOutputs bool) uint32 {
+	<-s.reqsDone
+	s.exitMu.Lock()
+	defer s.exitMu.Unlock()
+	if !s.gotExitStatus || s.gotExitSignal || s.badExitReq || !cleanOutputs ||
+		!s.channelClosedCleanly || s.tracked.hasTransportErr() || ctx.Err() != nil {
+		return 255
 	}
-	var hdr [5]byte
-	hdr[0] = typ
-	binary.BigEndian.PutUint32(hdr[1:5], uint32(len(payload)))
-	if _, err := w.Write(hdr[:]); err != nil {
-		return err
-	}
-	if len(payload) > 0 {
-		if _, err := w.Write(payload); err != nil {
-			return err
-		}
-	}
-	return nil
+	return s.exitStatus
 }
 
-func readFrame(r io.Reader) (byte, []byte, error) {
-	var hdr [5]byte
-	if _, err := io.ReadFull(r, hdr[:]); err != nil {
-		return 0, nil, err
-	}
-	n := binary.BigEndian.Uint32(hdr[1:5])
-	if n > maxFrameBytes {
-		return 0, nil, errors.New("frame exceeds maximum size")
-	}
-	if n == 0 {
-		return hdr[0], nil, nil
-	}
-	buf := make([]byte, n)
-	if _, err := io.ReadFull(r, buf); err != nil {
-		return 0, nil, err
-	}
-	return hdr[0], buf, nil
+func (s *upstreamSession) Abort() {
+	s.tracked.markClosing()
+	_ = s.ch.Close()
+	_ = s.tracked.Close()
+	_ = s.client.Close()
 }
 
-func runSSHShim(args []string) int {
-	sockPath := os.Getenv(envSSHSock)
-	token := os.Getenv(envSSHToken)
-	if sockPath == "" || token == "" {
-		fmt.Fprintln(os.Stderr, "gateway-ssh-shim: missing socket or token")
-		return 255
-	}
-	if len(args) < 3 {
-		fmt.Fprintln(os.Stderr, "gateway-ssh-shim: expected host and command arguments")
-		return 255
-	}
-	remoteCmd := args[len(args)-1]
-
-	conn, err := net.DialTimeout("unix", sockPath, 10*time.Second)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "gateway-ssh-shim: connect: %v\n", err)
-		return 255
-	}
-	defer conn.Close()
-
-	initBytes, err := json.Marshal(shimInitPayload{
-		Token:       token,
-		Command:     remoteCmd,
-		GitProtocol: os.Getenv("GIT_PROTOCOL"),
+func (s *upstreamSession) Close() {
+	s.closeOnce.Do(func() {
+		s.stopCancel()
+		s.tracked.markClosing()
+		_ = s.ch.Close()
+		_ = s.tracked.Close()
+		_ = s.client.Close()
+		<-s.reqsDone
 	})
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "gateway-ssh-shim: encode init: %v\n", err)
-		return 255
-	}
-	if err := writeFrame(conn, frameInit, initBytes); err != nil {
-		fmt.Fprintf(os.Stderr, "gateway-ssh-shim: write init: %v\n", err)
-		return 255
-	}
-
-	var writeMu sync.Mutex
-	sendFrame := func(typ byte, payload []byte) error {
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		return writeFrame(conn, typ, payload)
-	}
-
-	go func() {
-		buf := make([]byte, 32*1024)
-		for {
-			n, err := os.Stdin.Read(buf)
-			if n > 0 {
-				if werr := sendFrame(frameStdin, buf[:n]); werr != nil {
-					return
-				}
-			}
-			if err != nil {
-				_ = sendFrame(frameStdinEOF, nil)
-				return
-			}
-		}
-	}()
-
-	for {
-		typ, payload, err := readFrame(conn)
-		if err != nil {
-			return 255
-		}
-		switch typ {
-		case frameStdout:
-			if len(payload) > 0 {
-				if _, err := os.Stdout.Write(payload); err != nil {
-					return 255
-				}
-			}
-		case frameStderr:
-			if len(payload) > 0 {
-				_, _ = os.Stderr.Write(payload)
-			}
-		case frameExit:
-			if len(payload) == 4 {
-				code := binary.BigEndian.Uint32(payload)
-				if code <= 255 {
-					return int(code)
-				}
-			}
-			return 255
-		default:
-			return 255
-		}
-	}
 }

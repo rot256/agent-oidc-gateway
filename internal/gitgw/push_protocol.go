@@ -10,6 +10,32 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 )
 
+// maxPktLineLen is the longest pkt-line git accepts: git rejects a packet whose
+// payload reaches LARGE_PACKET_MAX (65520 bytes), so with the 4-byte length
+// prefix the longest valid packet is 65523 bytes.
+const maxPktLineLen = 65523
+
+func parsePktLineLen(b []byte) (int, bool) {
+	if len(b) != 4 {
+		return 0, false
+	}
+	n := 0
+	for _, c := range b {
+		n <<= 4
+		switch {
+		case '0' <= c && c <= '9':
+			n |= int(c - '0')
+		case 'a' <= c && c <= 'f':
+			n |= int(c-'a') + 10
+		case 'A' <= c && c <= 'F':
+			n |= int(c-'A') + 10
+		default:
+			return 0, false
+		}
+	}
+	return n, true
+}
+
 var (
 	// ErrPushHeaderTooLarge indicates the receive-pack command list and push
 	// options exceeded maxPreReceiveBytes.

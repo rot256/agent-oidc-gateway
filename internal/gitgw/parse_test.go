@@ -2,7 +2,6 @@ package gitgw
 
 import (
 	"os"
-	"strings"
 	"testing"
 
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
@@ -11,7 +10,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	if code, handled := MaybeRunHelper(os.Args); handled {
+	if code, handled := maybeRunTestBridgeClient(os.Args); handled {
 		os.Exit(code)
 	}
 	os.Exit(sockettest.Run(m))
@@ -188,32 +187,29 @@ func TestValidateBranchRef(t *testing.T) {
 	}
 }
 
-func TestParsePreReceiveInput(t *testing.T) {
-	zero := strings.Repeat("0", 40)
-	oid1 := strings.Repeat("a", 40)
-	oid2 := strings.Repeat("b", 40)
-
-	updates, err := ParsePreReceiveInput(strings.NewReader(zero + " " + oid1 + " refs/heads/agent/s1/a\n" + oid1 + " " + oid2 + " refs/heads/agent/s1/b\n"))
-	if err != nil {
-		t.Fatalf("ParsePreReceiveInput valid failed: %v", err)
+func TestValidateTagRef(t *testing.T) {
+	for _, tc := range []struct {
+		ref     string
+		wantTag string
+	}{
+		{"refs/tags/v1.0.0", "v1.0.0"},
+		{"refs/tags/release/2026-12", "release/2026-12"},
+	} {
+		got, err := ValidateTagRef(tc.ref)
+		if err != nil || got != tc.wantTag {
+			t.Errorf("ValidateTagRef(%q) = (%q, %v), want (%q, nil)", tc.ref, got, err, tc.wantTag)
+		}
 	}
-	if len(updates) != 2 {
-		t.Fatalf("got %d updates, want 2", len(updates))
-	}
-	if !IsZeroOID(updates[0].OldOID) || IsZeroOID(updates[0].NewOID) {
-		t.Errorf("unexpected zero OID detection: %+v", updates[0])
-	}
-
-	badInputs := []string{
-		"",
-		"not enough fields\n",
-		"ZZZZ" + strings.Repeat("a", 36) + " " + oid1 + " refs/heads/agent/s1/a\n",
-		zero + " " + oid1 + " refs/heads/agent/s1/a\n" + zero + " " + oid2 + " refs/heads/agent/s1/a\n", // duplicate ref
-		oid1 + " " + strings.Repeat("b", 64) + " refs/heads/agent/s1/a\n",                               // mismatched OID lengths
-	}
-	for _, in := range badInputs {
-		if _, err := ParsePreReceiveInput(strings.NewReader(in)); err == nil {
-			t.Errorf("ParsePreReceiveInput(%q) succeeded, want error", in)
+	for _, bad := range []string{
+		"refs/heads/main",
+		"refs/tags/",
+		"refs/tags/HEAD",
+		"refs/tags/a..b",
+		"refs/tags/.hidden",
+		"refs/tags/v1.lock",
+	} {
+		if got, err := ValidateTagRef(bad); err == nil {
+			t.Errorf("ValidateTagRef(%q) = %q, want error", bad, got)
 		}
 	}
 }

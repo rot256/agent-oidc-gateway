@@ -30,7 +30,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
-	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/sshgw"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
@@ -38,15 +37,138 @@ import (
 )
 
 // The tests in this file drive the real push/fetch path of Handler in
-// process: real git binaries on both ends, the gateway's own pre-receive
-// hook and upstream SSH shim (dispatched by TestMain), an in-process SSH
-// server standing in for GitHub, and an in-process bridge that hands
-// client connections to HandleExec. No sshd is needed.
+// process: real git binaries on both ends, an in-process test SSH bridge
+// (dispatched by TestMain), an in-process SSH server standing in for GitHub,
+// and an in-process bridge that hands client connections to HandleExec. No
+// sshd is needed.
 
 const (
 	concOwner = "test-owner"
 	concRepo  = "test-repo"
+
+	testEnvBridgeHelper = "GW_TEST_BRIDGE_HELPER"
+	testEnvBridgeAddr   = "GW_TEST_BRIDGE_ADDR"
+	testEnvBridgeToken  = "GW_TEST_BRIDGE_TOKEN"
+
+	frameInit     byte = 1
+	frameStdin    byte = 2
+	frameStdinEOF byte = 3
+	frameStdout   byte = 4
+	frameStderr   byte = 5
+	frameExit     byte = 6
+
+	maxTestFrameBytes = 4 << 20
 )
+
+type testBridgeInit struct {
+	Token       string `json:"token"`
+	Command     string `json:"command"`
+	GitProtocol string `json:"git_protocol,omitempty"`
+}
+
+func writeFrame(w io.Writer, typ byte, payload []byte) error {
+	var hdr [5]byte
+	hdr[0] = typ
+	binary.BigEndian.PutUint32(hdr[1:], uint32(len(payload)))
+	if _, err := w.Write(hdr[:]); err != nil {
+		return err
+	}
+	if len(payload) > 0 {
+		if _, err := w.Write(payload); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func readFrame(r io.Reader) (byte, []byte, error) {
+	var hdr [5]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return 0, nil, err
+	}
+	length := binary.BigEndian.Uint32(hdr[1:])
+	if length > maxTestFrameBytes {
+		return 0, nil, errors.New("test frame too large")
+	}
+	var payload []byte
+	if length > 0 {
+		payload = make([]byte, length)
+		if _, err := io.ReadFull(r, payload); err != nil {
+			return 0, nil, err
+		}
+	}
+	return hdr[0], payload, nil
+}
+
+// maybeRunTestBridgeClient runs when git invokes the test binary via GIT_SSH.
+func maybeRunTestBridgeClient(args []string) (int, bool) {
+	if os.Getenv(testEnvBridgeHelper) != "1" {
+		return 0, false
+	}
+	addr := os.Getenv(testEnvBridgeAddr)
+	token := os.Getenv(testEnvBridgeToken)
+	if addr == "" || len(args) < 3 {
+		return 255, true
+	}
+	cmdStr := args[len(args)-1]
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "test bridge dial: %v\n", err)
+		return 255, true
+	}
+	defer conn.Close()
+
+	var wmu sync.Mutex
+	send := func(typ byte, p []byte) error {
+		wmu.Lock()
+		defer wmu.Unlock()
+		return writeFrame(conn, typ, p)
+	}
+	initBytes, _ := json.Marshal(testBridgeInit{
+		Token:       token,
+		Command:     cmdStr,
+		GitProtocol: os.Getenv("GIT_PROTOCOL"),
+	})
+	if err := send(frameInit, initBytes); err != nil {
+		return 255, true
+	}
+
+	go func() {
+		buf := make([]byte, 32*1024)
+		for {
+			n, rerr := os.Stdin.Read(buf)
+			if n > 0 {
+				if send(frameStdin, buf[:n]) != nil {
+					return
+				}
+			}
+			if rerr != nil {
+				_ = send(frameStdinEOF, nil)
+				return
+			}
+		}
+	}()
+
+	exitCode := 255
+	for {
+		typ, payload, err := readFrame(conn)
+		if err != nil {
+			break
+		}
+		switch typ {
+		case frameStdout:
+			_, _ = os.Stdout.Write(payload)
+		case frameStderr:
+			_, _ = os.Stderr.Write(payload)
+		case frameExit:
+			if len(payload) == 4 {
+				exitCode = int(binary.BigEndian.Uint32(payload))
+			}
+			return exitCode, true
+		}
+	}
+	return exitCode, true
+}
 
 // concSize returns full outside -short and short under it.
 func concSize(full, short int) int {
@@ -330,10 +452,17 @@ func (f *fakeUpstream) serveSession(sc *ssh.ServerConn, ch ssh.Channel, reqs <-c
 	var runWG sync.WaitGroup
 	defer runWG.Wait()
 	started := false
+	var gitProtocol string
 	for req := range reqs {
 		switch req.Type {
 		case "env":
-			_ = req.Reply(true, nil)
+			var p struct{ Name, Value string }
+			if ssh.Unmarshal(req.Payload, &p) == nil && p.Name == "GIT_PROTOCOL" {
+				gitProtocol = p.Value
+				_ = req.Reply(true, nil)
+			} else {
+				_ = req.Reply(false, nil)
+			}
 		case "exec":
 			var p struct{ Command string }
 			if started || ssh.Unmarshal(req.Payload, &p) != nil {
@@ -357,10 +486,11 @@ func (f *fakeUpstream) serveSession(sc *ssh.ServerConn, ch ssh.Channel, reqs <-c
 				continue
 			}
 			started = true
+			proto := gitProtocol
 			runWG.Add(1)
 			go func() {
 				defer runWG.Done()
-				f.runGit(sc, ch, strings.TrimPrefix(cmd, "git-"), filepath.Join(f.reposDir, repo))
+				f.runGit(sc, ch, strings.TrimPrefix(cmd, "git-"), filepath.Join(f.reposDir, repo), proto)
 			}()
 		default:
 			_ = req.Reply(false, nil)
@@ -368,7 +498,7 @@ func (f *fakeUpstream) serveSession(sc *ssh.ServerConn, ch ssh.Channel, reqs <-c
 	}
 }
 
-func (f *fakeUpstream) runGit(sc *ssh.ServerConn, ch ssh.Channel, sub, repoPath string) {
+func (f *fakeUpstream) runGit(sc *ssh.ServerConn, ch ssh.Channel, sub, repoPath, gitProtocol string) {
 	// leave runs as soon as git exits, before the exit status is sent: the
 	// gateway may start the next receive-pack once it has seen the status.
 	leave := func() {}
@@ -386,8 +516,16 @@ func (f *fakeUpstream) runGit(sc *ssh.ServerConn, ch ssh.Channel, sub, repoPath 
 		f.uploadPacks.Add(1)
 	}
 
-	cmd := exec.Command("git", sub, repoPath)
-	cmd.Env = concGitEnv()
+	args := []string{sub, repoPath}
+	if sub == "upload-pack" {
+		args = append([]string{"-c", "uploadpack.allowFilter=true"}, args...)
+	}
+	cmd := exec.Command("git", args...)
+	env := concGitEnv()
+	if gitProtocol != "" {
+		env = append(env, "GIT_PROTOCOL="+gitProtocol)
+	}
+	cmd.Env = env
 	stdin, _ := cmd.StdinPipe()
 	stdout, _ := cmd.StdoutPipe()
 	stderr, _ := cmd.StderrPipe()
@@ -502,7 +640,7 @@ func (c *frameChannel) SendRequest(name string, _ bool, payload []byte) (bool, e
 type gwBridge struct {
 	h        *Handler
 	ln       net.Listener
-	sock     string
+	addr     string
 	ctx      context.Context
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
@@ -517,18 +655,12 @@ type gwBridge struct {
 
 func startBridge(t testing.TB, h *Handler) *gwBridge {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "gwc-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	sock := filepath.Join(dir, "b.sock")
-	ln, err := net.Listen("unix", sock)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	b := &gwBridge{h: h, ln: ln, sock: sock, ctx: ctx, cancel: cancel, conns: make(map[net.Conn]struct{})}
+	b := &gwBridge{h: h, ln: ln, addr: ln.Addr().String(), ctx: ctx, cancel: cancel, conns: make(map[net.Conn]struct{})}
 	b.wg.Add(1)
 	go func() {
 		defer b.wg.Done()
@@ -559,7 +691,7 @@ func (b *gwBridge) serve(c net.Conn) {
 	if err != nil || typ != frameInit {
 		return
 	}
-	var init shimInitPayload
+	var init testBridgeInit
 	if err := json.Unmarshal(payload, &init); err != nil {
 		return
 	}
@@ -644,70 +776,37 @@ func concGitMust(t testing.TB, dir string, args ...string) string {
 }
 
 type concEnv struct {
-	t         testing.TB
-	up        *fakeUpstream
-	auth      *concAuth
-	h         *Handler
-	bridge    *gwBridge
-	upRepo    string
-	local     string
-	mainOID   string
-	testBin   string
-	helperBin string
-	helperDir string
-	shutOnce  sync.Once
+	t        testing.TB
+	up       *fakeUpstream
+	auth     *concAuth
+	h        *Handler
+	bridge   *gwBridge
+	upRepo   string
+	local    string
+	mainOID  string
+	testBin  string
+	shutOnce sync.Once
 }
 
 func newConcEnv(t testing.TB, sessions ...string) *concEnv {
 	t.Helper()
-	return newConcEnvWithPushPolicy(t, githubpolicy.PushPolicy{}, sessions...)
-}
-
-func newConcEnvWithPushPolicy(t testing.TB, policy githubpolicy.PushPolicy, sessions ...string) *concEnv {
-	t.Helper()
 	auth := newConcAuth(t, sessions...)
-	e := newConcEnvWithAuthorizer(t, policy, auth)
+	e := newConcEnvWithAuthorizer(t, auth)
 	e.auth = auth
 	return e
 }
 
-func newConcEnvWithAuthorizer(t testing.TB, policy githubpolicy.PushPolicy, auth Authorizer, customize ...func(*Config)) *concEnv {
+func newConcEnvWithAuthorizer(t testing.TB, auth Authorizer, customize ...func(*Config)) *concEnv {
 	t.Helper()
 	testBin, err := os.Executable()
 	if err != nil {
-		t.Fatal(err)
-	}
-	// Run the gateway helpers (pre-receive hook, upstream SSH shim) through
-	// a wrapper that disables the race runtime's one-second exit delay; the
-	// handler gives its git children a fixed environment, so GORACE cannot
-	// be passed any other way. If a "pause" file exists in helperDir, the
-	// next pre-receive hook claims it and, after the hook has finished,
-	// writes to the "hooked" FIFO and waits for the "resume" FIFO before
-	// exiting (see pauseNextHook).
-	helperDir := t.TempDir()
-	wrapper := filepath.Join(helperDir, "gateway")
-	coverLine := ""
-	if coverDir := os.Getenv("GOCOVERDIR"); coverDir != "" {
-		coverLine = fmt.Sprintf("export GOCOVERDIR='%s'\n", strings.ReplaceAll(coverDir, "'", `'\''`))
-	}
-	script := fmt.Sprintf(`#!/bin/sh
-%[5]sd='%[1]s'
-if [ "$%[3]s" = %[4]s ] && mv "$d/pause" "$d/paused" 2>/dev/null; then
-	GORACE=atexit_sleep_ms=0 '%[2]s' "$@"
-	rc=$?
-	echo "$rc" > "$d/hooked"
-	cat "$d/resume" > /dev/null
-	exit "$rc"
-fi
-GORACE=atexit_sleep_ms=0 exec '%[2]s' "$@"
-`, helperDir, testBin, envGitHelper, helperPreReceive, coverLine)
-	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	up := startFakeUpstream(t)
 
 	upRepo := filepath.Join(up.reposDir, concOwner, concRepo+".git")
 	concGitMust(t, "", "init", "--quiet", "--bare", "-b", "main", upRepo)
+	concGitMust(t, upRepo, "config", "receive.advertisePushOptions", "true")
 	hook := "#!/bin/sh\ncat >> push.log\n"
 	if err := os.WriteFile(filepath.Join(upRepo, "hooks", "post-receive"), []byte(hook), 0o755); err != nil {
 		t.Fatal(err)
@@ -721,13 +820,10 @@ GORACE=atexit_sleep_ms=0 exec '%[2]s' "$@"
 	_ = os.Remove(filepath.Join(upRepo, "push.log"))
 
 	cfg := Config{
-		DataDir:      t.TempDir(),
 		SSHKeyPEM:    up.ownerPEM,
 		UpstreamAddr: up.addr,
 		UpstreamUser: "git",
 		HostKeys:     []string{up.hostKey},
-		BinaryPath:   wrapper,
-		Push:         policy,
 	}
 	for _, apply := range customize {
 		apply(&cfg)
@@ -739,7 +835,7 @@ GORACE=atexit_sleep_ms=0 exec '%[2]s' "$@"
 	}
 	e := &concEnv{
 		t: t, up: up, h: h, upRepo: upRepo, local: local,
-		mainOID: mainOID, testBin: testBin, helperBin: wrapper, helperDir: helperDir,
+		mainOID: mainOID, testBin: testBin,
 	}
 	e.bridge = startBridge(t, h)
 	t.Cleanup(e.shutdown)
@@ -763,9 +859,9 @@ func (e *concEnv) clientEnv(sessionID string) []string {
 		"GIT_SSH="+e.testBin,
 		"GORACE=atexit_sleep_ms=0",
 		"GIT_SSH_VARIANT=simple",
-		envGitHelper+"="+helperSSHShim,
-		envSSHSock+"="+e.bridge.sock,
-		envSSHToken+"="+sessionID,
+		testEnvBridgeHelper+"=1",
+		testEnvBridgeAddr+"="+e.bridge.addr,
+		testEnvBridgeToken+"="+sessionID,
 	)
 }
 
@@ -819,24 +915,6 @@ func (e *concEnv) upstreamPushLog() []pushLogEntry {
 		out = append(out, pushLogEntry{f[0], f[1], f[2]})
 	}
 	return out
-}
-
-// assertMirrorMatchesUpstream checks that the mirror and upstream agree on
-// every ref. With refresh, a fetch through the gateway first brings the
-// mirror up to date; without it, the pushes themselves must have left the
-// mirror consistent.
-func (e *concEnv) assertMirrorMatchesUpstream(sessionID string, refresh bool) {
-	e.t.Helper()
-	if refresh {
-		if out, err := e.lsRemote(sessionID); err != nil {
-			e.t.Fatalf("final ls-remote: %v\n%s", err, out)
-		}
-	}
-	up := refsOf(e.t, e.upRepo)
-	mirror := refsOf(e.t, e.h.mirrorPath(githubrepo.ID(concOwner+"/"+concRepo)))
-	if fmt.Sprint(up) != fmt.Sprint(mirror) {
-		e.t.Fatalf("mirror refs diverge from upstream:\nupstream: %v\nmirror:   %v", up, mirror)
-	}
 }
 
 // assertHandlersReturned waits until every HandleExec call the bridge
@@ -949,9 +1027,6 @@ func TestConcurrencyPushDistinctBranches(t *testing.T) {
 	if got := e.up.receivePacks.Load(); got != int64(n) {
 		t.Errorf("upstream receive-pack ran %d times, want %d", got, n)
 	}
-	if m := e.up.maxInflight.Load(); m != 1 {
-		t.Errorf("upstream receive-packs overlapped (max %d in flight), want serialized", m)
-	}
 	upRefs := refsOf(t, e.upRepo)
 	for _, j := range jobs {
 		if upRefs[j.ref] != j.oid {
@@ -961,7 +1036,6 @@ func TestConcurrencyPushDistinctBranches(t *testing.T) {
 	if len(upRefs) != n+1 {
 		t.Errorf("upstream has refs %v, want main plus %d agent branches", sortedKeys(upRefs), n)
 	}
-	e.assertMirrorMatchesUpstream(sessions[0], false)
 
 	e.assertHandlersReturned()
 	e.shutdown()
@@ -1068,9 +1142,6 @@ func TestConcurrencyPushSameRefConflict(t *testing.T) {
 	if !testing.Short() {
 		round("update", created, created)
 	}
-	// Every client was told the truth, so the mirror (updated only by
-	// accepted pushes) must already match upstream.
-	e.assertMirrorMatchesUpstream("alice", false)
 
 	e.assertHandlersReturned()
 	e.shutdown()
@@ -1147,7 +1218,6 @@ func testRevokeDuringOperation(t *testing.T, push, revoke bool) {
 	if _, ok := upRefs[aliceRef]; ok || len(upRefs) != wantRefs {
 		t.Errorf("upstream refs = %v, want main and only bob's branch", upRefs)
 	}
-	e.assertMirrorMatchesUpstream("bob", false)
 
 	e.assertHandlersReturned()
 	e.shutdown()
@@ -1245,18 +1315,12 @@ func TestConcurrencyRevokeWithPushesInFlight(t *testing.T) {
 			t.Errorf("push %s started after revocation reached upstream", j.ref)
 		}
 	}
-	if m := e.up.maxInflight.Load(); m > 1 {
-		t.Errorf("upstream receive-packs overlapped (max %d in flight)", m)
-	}
 	upRefs := refsOf(t, e.upRepo)
 	for entry := range seen {
 		if upRefs[entry.ref] != entry.new {
 			t.Errorf("upstream %s = %q, want %s", entry.ref, upRefs[entry.ref], entry.new)
 		}
 	}
-	// A push cancelled between its upstream push and the mirror update is
-	// an ambiguous outcome, so refresh before comparing.
-	e.assertMirrorMatchesUpstream("bob", true)
 
 	e.assertHandlersReturned()
 	e.shutdown()
@@ -1514,6 +1578,132 @@ func TestTimingWatchStaleRenewalDoesNotSpin(t *testing.T) {
 		}
 		if len(calls) > 101 {
 			t.Errorf("%d re-authorizations in 1s after expiry, want at most 101", len(calls))
+		}
+	})
+}
+
+type rawFetch struct {
+	advertised chan struct{}
+	returned   chan struct{}
+	cancel     context.CancelFunc
+	client     net.Conn
+	exitCode   atomic.Int32
+	closeOnce  sync.Once
+}
+
+func (f *rawFetch) close() {
+	f.closeOnce.Do(func() {
+		f.cancel()
+		_ = f.client.Close()
+	})
+}
+
+func (e *concEnv) startRawFetch(sessionID string) *rawFetch {
+	e.t.Helper()
+	server, client := net.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	rf := &rawFetch{
+		advertised: make(chan struct{}),
+		returned:   make(chan struct{}),
+		cancel:     cancel,
+		client:     client,
+	}
+	rf.exitCode.Store(-1)
+	go func() {
+		defer close(rf.returned)
+		e.h.HandleExec(ctx, sshgw.GitExecRequest{
+			SessionID: sessionID,
+			Command:   "git-upload-pack '" + concOwner + "/" + concRepo + ".git'",
+			Channel:   &frameChannel{conn: server},
+			Transport: server,
+		})
+	}()
+	go func() {
+		advertised := false
+		for {
+			typ, payload, err := readFrame(client)
+			if err != nil {
+				return
+			}
+			switch {
+			case typ == frameStdout && !advertised:
+				advertised = true
+				close(rf.advertised)
+			case typ == frameExit && len(payload) == 4:
+				rf.exitCode.Store(int32(binary.BigEndian.Uint32(payload)))
+			}
+		}
+	}()
+	return rf
+}
+
+func testCancelIdleFetch(t *testing.T, how string) {
+	baseline := runtime.NumGoroutine()
+	e := newConcEnv(t, "alice")
+
+	fetch := e.startRawFetch("alice")
+	defer fetch.close()
+	waitOrFatal(t, fetch.advertised, "ref advertisement")
+
+	switch how {
+	case "revoke":
+		e.auth.Revoke("alice")
+	case "session end":
+		e.auth.EndSession("alice")
+	case "disconnect":
+		fetch.cancel()
+	}
+	waitOrFatal(t, fetch.returned, "the idle fetch to end")
+	fetch.close()
+
+	if code := fetch.exitCode.Load(); code == 0 {
+		t.Errorf("idle fetch reported exit status 0 after %s", how)
+	}
+
+	e.assertHandlersReturned()
+	e.shutdown()
+	checkNoGoroutineLeak(t, baseline)
+}
+
+func TestConcurrencyRevokeIdleFetch(t *testing.T)     { testCancelIdleFetch(t, "revoke") }
+func TestConcurrencySessionEndIdleFetch(t *testing.T) { testCancelIdleFetch(t, "session end") }
+func TestConcurrencyDisconnectIdleFetch(t *testing.T) { testCancelIdleFetch(t, "disconnect") }
+
+func TestTimingWatchRevokeDuringStaleBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := &timingAuth{start: time.Now()}
+		exp := a.start.Add(time.Second)
+		grantDone := make(chan struct{})
+		var revoked atomic.Bool
+		a.reply = func(int) (*credservice.AuthorizationResult, error) {
+			if revoked.Load() {
+				return nil, errors.New("revoked")
+			}
+			return timingResult(exp, grantDone), nil
+		}
+		w := startWatch(a, time.Hour, timingResult(exp, grantDone), nil)
+
+		time.Sleep(time.Second + time.Millisecond)
+		synctest.Wait()
+		if calls := a.callTimes(); len(calls) != 1 || calls[0] != time.Second {
+			t.Fatalf("re-authorizations at %v, want one at 1s", calls)
+		}
+		revoked.Store(true)
+		close(grantDone)
+
+		time.Sleep(9 * time.Millisecond)
+		synctest.Wait()
+		if !w.cancelled.Load() || !w.isReturned() {
+			t.Fatal("revocation during the back-off not acted on by its end")
+		}
+		if at := time.Duration(w.cancelAt.Load()); at < time.Second+time.Millisecond || at > time.Second+10*time.Millisecond {
+			t.Errorf("cancelled at %v, want between the revocation (1.001s) and the end of the back-off (1.01s)", at)
+		}
+		if n := w.cancels.Load(); n != 1 {
+			t.Errorf("cancelOp called %d times, want 1", n)
+		}
+		if calls := a.callTimes(); len(calls) > 2 {
+			t.Errorf("re-authorizations at %v, want at most one after the revocation", calls)
 		}
 	})
 }

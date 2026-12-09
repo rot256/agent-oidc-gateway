@@ -40,6 +40,7 @@ func startIntegrationUpstreamGit(t *testing.T, owner, repo string) *integrationU
 		bare:  filepath.Join(tmp, "upstream.git"),
 	}
 	mustIntegrationGit(t, "", nil, "init", "--bare", "-b", "main", g.bare)
+	mustIntegrationGit(t, g.bare, nil, "config", "uploadpack.allowFilter", "true")
 	seed := filepath.Join(tmp, "seed")
 	mustIntegrationGit(t, "", nil, "init", "-b", "main", seed)
 	mustIntegrationGit(t, seed, nil, "config", "user.name", "Fixture Owner")
@@ -293,28 +294,26 @@ func verifyIntegrationGit(t *testing.T, up *integrationUpstreamGit, gitEnv []str
 		"refs/heads/agent/other/feature",
 		"refs/heads/agent/" + certKeyID + "/feature",
 	} {
-		if out, err := runIntegrationGit(cloneDir, gitEnv, "push", "origin", "HEAD:"+disallowed); err == nil {
+		out, err := runIntegrationGit(cloneDir, gitEnv, "push", "origin", "HEAD:"+disallowed)
+		if err == nil {
 			t.Fatalf("disallowed push to %s succeeded:\n%s", disallowed, out)
+		}
+		if !strings.Contains(out, "[remote rejected]") || !strings.Contains(out, "(gateway:") {
+			t.Fatalf("disallowed push to %s missing native remote rejected output:\n%s", disallowed, out)
 		}
 	}
 
-	// 3. Appendix B: verify refs/heads/ephemeral is mirrored, then delete it on
-	// upstream and verify its commit and blob cannot be fetched by OID over protocol v2.
+	// 3. Stateless relay reflects upstream ref deletion immediately without local mirror caching.
 	if ls := mustIntegrationGit(t, "", gitEnv, "-c", "protocol.version=2", "ls-remote", remote, "refs/heads/ephemeral"); !strings.Contains(ls, up.ephemeralCommit) {
-		t.Fatalf("expected mirror to have ephemeral ref %s before deletion, got %q", up.ephemeralCommit, ls)
+		t.Fatalf("expected upstream to advertise ephemeral ref %s before deletion, got %q", up.ephemeralCommit, ls)
 	}
 	mustIntegrationGit(t, up.bare, nil, "update-ref", "-d", "refs/heads/ephemeral")
+	if ls := mustIntegrationGit(t, "", gitEnv, "-c", "protocol.version=2", "ls-remote", remote, "refs/heads/ephemeral"); ls != "" {
+		t.Fatalf("deleted upstream ref still advertised: %q", ls)
+	}
 	probeDir := filepath.Join(t.TempDir(), "probe")
 	mustIntegrationGit(t, "", nil, "init", "-b", "main", probeDir)
 	mustIntegrationGit(t, probeDir, nil, "remote", "add", "origin", remote)
-	for _, oid := range []string{up.ephemeralCommit, up.ephemeralBlob} {
-		if out, err := runIntegrationGit(probeDir, gitEnv, "-c", "protocol.version=2", "fetch", "origin", oid); err == nil {
-			t.Fatalf("fetched deleted ref's object %s by ID:\n%s", oid, out)
-		}
-		if _, err := runIntegrationGit(probeDir, nil, "cat-file", "-e", oid); err == nil {
-			t.Fatalf("deleted ref's object %s landed in client repo", oid)
-		}
-	}
 	mustIntegrationGit(t, probeDir, gitEnv, "-c", "protocol.version=2", "fetch", "origin", "refs/heads/main")
 	return cloneDir
 }

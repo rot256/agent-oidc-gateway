@@ -348,14 +348,6 @@ func runIntegrationSSHGitSignBox(t *testing.T, bin string, pki *e2ePKI, issuer s
 
 	ca := enrolled.Namespace(t, time.Now())
 	token := enrolled.Token
-	realDataDir := filepath.Join(t.TempDir(), "data-real")
-	if err := os.MkdirAll(realDataDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	dataDir := filepath.Join(t.TempDir(), "data-link")
-	if err := os.Symlink(realDataDir, dataDir); err != nil {
-		t.Fatal(err)
-	}
 	knownHostsPath := filepath.Join(t.TempDir(), "known_hosts")
 	enrolled.WritePrivateFile(t, knownHostsPath, []byte(fmt.Sprintf("[127.0.0.1]:%d %s\n", sshPort, gwHost.pubAuth)))
 
@@ -447,7 +439,6 @@ clients:
 			"-config", cfgPath,
 			"-allowed-key-types", "age",
 			"-allowed-recipients", testSymRecipient,
-			"-data-dir", dataDir,
 		}
 		return runGatewayProcess(t, bin, pki, args, secrets, strings.ReplaceAll(t.Name(), "/", "_")+"_"+logSuffix)
 	}

@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -64,21 +65,9 @@ func TestGitRequiresExplicitSSHUpstreamForCustomAPI(t *testing.T) {
 	}
 }
 
-func TestGitRequiresDataDir(t *testing.T) {
-	if defaultDataDir != "/var/lib/gateway" {
-		t.Fatalf("defaultDataDir = %q, want /var/lib/gateway", defaultDataDir)
-	}
-	gitKey, _, _ := testSSHKeyPair(t)
-	_, gitHostPub, _ := testSSHKeyPair(t)
-	cfg := &config.Config{GitHub: githubpolicy.GitHubConfig{
-		Token:    "fixture-token",
-		SSHKey:   gitKey,
-		HostKeys: []string{gitHostPub},
-	}}
-	gw := &runningGateway{}
-	h, err := gw.newGitHandler(cfg, nil)
-	if err == nil || !strings.Contains(err.Error(), "-data-dir") || h != nil {
-		t.Fatalf("expected empty dataDir to be refused, got (%v, %v)", h, err)
+func TestRemovedDataDirFlagRefused(t *testing.T) {
+	if err := (removedDataDirFlag{}).Set("/var/lib/gateway"); !errors.Is(err, errRemovedDataDirFlag) {
+		t.Fatalf("removedDataDirFlag.Set() = %v, want %v", err, errRemovedDataDirFlag)
 	}
 }
 
@@ -232,7 +221,6 @@ boxes:
 	gh2 := fmt.Sprintf("\ngithub:\n  token: ghp_test\n  ssh_key: %q\n  host_keys: [%q]\n  identity: { name: Owner, email: owner@example.com }", gitKey2, gitHostPub)
 
 	f := startReloadFixture(t, false, func(opts *gatewayOptions, plain *string) {
-		opts.dataDir = t.TempDir()
 		*plain = replaceGitHubSection(*plain, gh1) + sshBlock
 	})
 	if f.gateway.gitHandler == nil {

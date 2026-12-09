@@ -465,7 +465,6 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	origin := "https://" + httpsLn.Addr().String()
 	token := "gwc_scenario_e2e_token_0123456789abcdef_______A"
 
-	gitDataDir := filepath.Join(root, "git-data")
 	cfg := &config.Config{
 		Instance: "scenario-e2e",
 		Agent: config.AgentConfig{
@@ -531,16 +530,10 @@ func TestGitScenarioEndToEnd(t *testing.T) {
 	mgr = unlocked
 	mgrMu.Unlock()
 
-	helperBin := fastGitGWHelperBinary(t)
 	gitHandler, err := gitgw.New(gitgw.Config{
-		DataDir:      gitDataDir,
 		SSHKeyPEM:    upOwnerPEM,
 		UpstreamAddr: upLn.Addr().String(),
 		HostKeys:     []string{upHostPub},
-		BinaryPath:   helperBin,
-		GitBin:       gitBin,
-		Repos:        cfg.GitHub.Repos,
-		Push:         cfg.GitHub.Push,
 		Now:          func() time.Time { return now },
 	}, unlocked, log)
 	if err != nil {

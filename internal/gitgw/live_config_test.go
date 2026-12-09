@@ -22,32 +22,37 @@ func (a *livePushAuthorizer) AuthorizeGitPush(ctx context.Context, id, owner, re
 	return a.concAuth.AuthorizeGitPush(ctx, id, owner, repo, branches...)
 }
 
-func TestLiveConfigRecheckedByPushHook(t *testing.T) {
+func TestLiveConfigRecheckedBeforeForwardingPush(t *testing.T) {
 	var current atomic.Pointer[githubpolicy.GitHubConfig]
 	var candidate atomic.Pointer[githubpolicy.GitHubConfig]
 	auth := &livePushAuthorizer{
 		concAuth:   newConcAuth(t, "alice"),
 		beforePush: func() { current.Store(candidate.Load()) },
 	}
-	e := newConcEnvWithAuthorizer(t, githubpolicy.PushPolicy{}, auth, func(cfg *Config) {
+	e := newConcEnvWithAuthorizer(t, auth, func(cfg *Config) {
 		current.Store(&githubpolicy.GitHubConfig{
-			SSHKey: cfg.SSHKeyPEM, SSHUpstreamAddr: cfg.UpstreamAddr, HostKeys: cfg.HostKeys,
+			Token:           "tok-1",
+			SSHKey:          cfg.SSHKeyPEM,
+			SSHUpstreamAddr: cfg.UpstreamAddr,
+			HostKeys:        cfg.HostKeys,
 		})
 		cfg.LiveConfig = current.Load
 	})
 	initial := *current.Load()
 	unrelated := initial
-	unrelated.Repos = map[string]githubpolicy.RepoPolicy{"acme/different": {ProtectedPaths: []string{"ops"}}}
+	unrelated.Repos = map[string]githubpolicy.RepoPolicy{"acme/different": {AllowedBases: []string{"main"}}}
 	candidate.Store(&unrelated)
 	if out, err := e.push("alice", e.commit(e.mainOID, "unrelated edit"), concRef("alice", "first")); err != nil {
 		t.Fatalf("unrelated repo policy blocked push: %v, %s", err, out)
 	}
+
+	_, rotatedKey := genEd25519(t)
 	changed := initial
-	changed.Repos = map[string]githubpolicy.RepoPolicy{concOwner + "/" + concRepo: {ProtectedPaths: []string{"ops"}}}
+	changed.SSHKey = rotatedKey
 	candidate.Store(&changed)
-	out, err := e.push("alice", e.commit(e.mainOID, "changed policy"), concRef("alice", "second"))
+	out, err := e.push("alice", e.commit(e.mainOID, "rotated key"), concRef("alice", "second"))
 	if err == nil || !strings.Contains(out, "Git configuration changed; retry") {
-		t.Fatalf("push with retired repo policy: %v, %s", err, out)
+		t.Fatalf("push with retired upstream SSH key: %v, %s", err, out)
 	}
 	if n := len(e.upstreamPushLog()); n != 1 {
 		t.Fatalf("upstream accepted %d pushes, want 1", n)

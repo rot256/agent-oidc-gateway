@@ -43,25 +43,6 @@ import (
 
 var gitOracleVersionRe = regexp.MustCompile(`^git version 2\.47\.3$`)
 
-func fastGitGWHelperBinary(t *testing.T) string {
-	t.Helper()
-	testExe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	wrapper := filepath.Join(t.TempDir(), "gitgw-helper")
-	coverLine := ""
-	if coverDir := os.Getenv("GOCOVERDIR"); coverDir != "" {
-		coverLine = fmt.Sprintf("export GOCOVERDIR='%s'\n", strings.ReplaceAll(coverDir, "'", `'\''`))
-	}
-	script := fmt.Sprintf("#!/bin/sh\n%sGORACE=atexit_sleep_ms=0 exec '%s' \"$@\"\n",
-		coverLine, strings.ReplaceAll(testExe, "'", `'\''`))
-	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return wrapper
-}
-
 func requireGitBinary(t *testing.T) (gitBin, gitPATH string) {
 	t.Helper()
 	if oracle := os.Getenv("GW_GIT_ORACLE"); oracle != "" {
@@ -1475,7 +1456,6 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 	origin := "https://" + httpsLn.Addr().String()
 	token := "gwc_git_e2e_mirror_token_0123456789abcdef_____A"
 
-	gitDataDir := filepath.Join(root, "git-data")
 	cfg := &config.Config{
 		Instance: "git-e2e",
 		Agent: config.AgentConfig{
@@ -1532,16 +1512,11 @@ func TestGitEndToEndGatewayMirror(t *testing.T) {
 	mgr = unlocked
 	mgrMu.Unlock()
 
-	helperBin := fastGitGWHelperBinary(t)
 	sockettest.Use(t)
 	gitHandler, err := gitgw.New(gitgw.Config{
-		DataDir:      gitDataDir,
 		SSHKeyPEM:    upOwnerPEM,
 		UpstreamAddr: upLn.Addr().String(),
 		HostKeys:     []string{upHostPub},
-		BinaryPath:   helperBin,
-		GitBin:       gitBin,
-		Repos:        cfg.GitHub.Repos,
 		Now:          func() time.Time { return now },
 	}, unlocked, log)
 	if err != nil {
@@ -1762,7 +1737,11 @@ func serveUpstreamBareGit(ctx context.Context, gitBin, barePath, wantRepoArg str
 				}
 				return
 			}
-			cmd := exec.CommandContext(ctx, gitBin, strings.TrimPrefix(gitCmd, "git-"), barePath)
+			args := []string{strings.TrimPrefix(gitCmd, "git-"), barePath}
+			if gitCmd == "git-upload-pack" {
+				args = append([]string{"-c", "uploadpack.allowFilter=true"}, args...)
+			}
+			cmd := exec.CommandContext(ctx, gitBin, args...)
 			cmd.Env = []string{
 				"PATH=" + filepath.Dir(gitBin) + ":/usr/bin:/bin",
 				"HOME=/nonexistent",

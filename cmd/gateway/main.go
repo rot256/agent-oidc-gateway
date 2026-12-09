@@ -34,11 +34,21 @@ import (
 )
 
 const (
-	defaultDataDir              = "/var/lib/gateway"
 	defaultMaxStatusConnections = 128
 	defaultMaxAgentConnections  = tlsutil.DefaultMaxAgentConnections
 	defaultMaxSSHConnections    = 256
 )
+
+// removedDataDirFlag rejects the removed -data-dir flag with a typed error
+// explaining that the git gateway no longer keeps local repository mirrors.
+type removedDataDirFlag struct{}
+
+var errRemovedDataDirFlag = errors.New("-data-dir was removed; the git gateway no longer keeps local repository mirrors")
+
+func (removedDataDirFlag) String() string { return "" }
+func (removedDataDirFlag) Set(string) error {
+	return errRemovedDataDirFlag
+}
 
 var disableCoreDumps = procutil.DisableCoreDumps
 
@@ -71,7 +81,6 @@ type gatewayOptions struct {
 	uiClientIDOverride       string
 	issuerOverride           string
 	unlockPrincipalsOverride []string
-	dataDir                  string
 	maxStatusConns           int
 	maxAgentConns            int
 	maxSSHConns              int
@@ -94,7 +103,6 @@ type runningGateway struct {
 	sshClosed      bool
 	sshServer      *sshgw.Server
 	gitHandler     *gitgw.Handler
-	dataDir        string
 	maxSSHConns    int
 	doneCh         chan struct{}
 	stopOnce       sync.Once
@@ -210,9 +218,6 @@ func main() {
 	// keys) copies file keys to stderr, and so into the logs
 	os.Unsetenv("AGEDEBUG")
 
-	if code, handled := gitgw.MaybeRunHelper(os.Args); handled {
-		os.Exit(code)
-	}
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "init-ca", "init-namespace", "verify-namespace", "recover-namespace":
@@ -238,9 +243,9 @@ func main() {
 		issuerFlag     = flag.String("idp-issuer", "", "optional override for OIDC issuer URL while locked")
 		unlockFlag     = flag.String("unlock", "", "optional comma-separated principals (user:<name>,idp:<group>) allowed to unlock while locked")
 		uiAgeRecips    = flag.String("ui-age-recipients", "", "comma-separated age recipients permitted via pasted key on the unlock page")
-		dataDirFlag    = flag.String("data-dir", defaultDataDir, "directory for bare git mirrors and hooks")
 		ageKeyFiles    stringSliceFlag
 	)
+	flag.Var(removedDataDirFlag{}, "data-dir", "removed: git gateway is stateless and no longer stores local mirrors")
 	flag.Var(&ageKeyFiles, "age-key-file", "path to a plain age identity file (repeatable)")
 	flag.Parse()
 	if *showVersion {
@@ -250,10 +255,6 @@ func main() {
 
 	if strings.TrimSpace(*configPath) == "" {
 		fmt.Fprintln(os.Stderr, "gateway: -config is required")
-		os.Exit(1)
-	}
-	if strings.TrimSpace(*dataDirFlag) == "" {
-		fmt.Fprintln(os.Stderr, "gateway: -data-dir is required")
 		os.Exit(1)
 	}
 
@@ -285,7 +286,6 @@ func main() {
 		uiClientIDOverride:       *uiClientIDFlag,
 		issuerOverride:           *issuerFlag,
 		unlockPrincipalsOverride: splitCSV(*unlockFlag),
-		dataDir:                  *dataDirFlag,
 		log:                      log,
 	})
 	if err != nil {
@@ -538,7 +538,6 @@ func startGateway(opts gatewayOptions) (*runningGateway, error) {
 		agentHandler:   agentHandler,
 		statusAddr:     addrString(statusLn),
 		agentAddr:      addrString(agentLn),
-		dataDir:        opts.dataDir,
 		maxSSHConns:    opts.maxSSHConns,
 		doneCh:         make(chan struct{}),
 		reloadCh:       make(chan struct{}, 1),

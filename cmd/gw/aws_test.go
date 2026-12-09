@@ -37,7 +37,6 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
-	"github.com/rot256/agent-oidc-gateway/internal/gitgw"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"golang.org/x/sys/unix"
@@ -52,9 +51,6 @@ const (
 )
 
 func TestMain(m *testing.M) {
-	if code, handled := gitgw.MaybeRunHelper(os.Args); handled {
-		os.Exit(code)
-	}
 	if os.Getenv("GW_TEST_RUN_EXEC") == "1" {
 		recordRunChild()
 	}

@@ -93,7 +93,6 @@ func startReloadFixture(t *testing.T, watch bool, edits ...func(*gatewayOptions,
 		allowedRecipients: []string{recipient, f.replacementKey.Recipient().String()},
 		ageKeyFiles:       append([]string{keyPath}, options.ageKeyFiles...),
 		uiAuthOverride:    f.uiAuth,
-		dataDir:           options.dataDir,
 		log:               f.log,
 		managerOpts:       options.managerOpts,
 	}
