@@ -232,3 +232,70 @@ func TestCLIInitEndToEndAndOutputHygiene(t *testing.T) {
 	}
 	assertNoSecrets("second gw init", stdout.String(), stderr.String())
 }
+
+func TestCLIInitMissingBootstrapTokenGuidance(t *testing.T) {
+	dir := t.TempDir()
+	srvKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	srvTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(11),
+		Subject:               pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	srvDER, err := x509.CreateCertificate(rand.Reader, srvTmpl, srvTmpl, srvKey.Public(), srvKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinFile := filepath.Join(dir, "pin.pem")
+	if err := os.WriteFile(pinFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srvDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	workDir := filepath.Join(dir, "workspace")
+	if err := os.Mkdir(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{
+			name: "both_unset",
+			env: map[string]string{
+				gwclient.EnvOrigin:     "https://127.0.0.1:8443",
+				gwclient.EnvServerCert: pinFile,
+			},
+			want: "gw init: set GW_CLIENT_TOKEN or GW_CLIENT_TOKEN_FILE to enroll",
+		},
+		{
+			name: "both_set",
+			env: map[string]string{
+				gwclient.EnvOrigin:          "https://127.0.0.1:8443",
+				gwclient.EnvServerCert:      pinFile,
+				gwclient.EnvClientToken:     "gwc_x",
+				gwclient.EnvClientTokenFile: "/tmp/token",
+			},
+			want: "gw init: set only one of GW_CLIENT_TOKEN or GW_CLIENT_TOKEN_FILE, not both",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run(context.Background(), []string{"init"}, workDir, func(k string) string { return tc.env[k] }, &stdout, &stderr, time.Now)
+			if code != exitError {
+				t.Fatalf("gw init exit=%d, want %d (stderr=%q)", code, exitError, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), tc.want) {
+				t.Fatalf("stderr = %q, want substring %q", stderr.String(), tc.want)
+			}
+		})
+	}
+}

@@ -317,7 +317,7 @@ func gatewaySSHHostSelector(getenv GetenvFunc) (string, error) {
 	if raw := getenv(EnvSSHHost); raw != "" {
 		host, err := CanonicalizeSSHHost(raw)
 		if err != nil {
-			return "", fmt.Errorf("%s is invalid: %w", EnvSSHHost, err)
+			return "", safeWrap(fmt.Sprintf("%s is invalid", EnvSSHHost), err)
 		}
 		return host, nil
 	}

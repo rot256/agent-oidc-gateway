@@ -49,13 +49,13 @@ func (s *GatewaySession) Tokenize(ctx context.Context, value string) (TokenizeRe
 		return TokenizeResult{}, err
 	}
 	if len(value) == 0 {
-		return TokenizeResult{}, errors.New("secret must not be empty")
+		return TokenizeResult{}, safeError("secret must not be empty")
 	}
 	if len(value) > secretpolicy.MaxOwnTokenValueBytes {
-		return TokenizeResult{}, errors.New("secret exceeds 64 KiB limit")
+		return TokenizeResult{}, safeError("secret exceeds 64 KiB limit")
 	}
 	if !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
-		return TokenizeResult{}, errors.New("secret must be valid UTF-8 without NUL bytes")
+		return TokenizeResult{}, safeError("secret must be valid UTF-8 without NUL bytes")
 	}
 
 	payload, err := json.Marshal(struct {
@@ -124,7 +124,7 @@ func (s *GatewaySession) DeleteTokenized(ctx context.Context, ref string) error 
 	}
 	id, err := ParseOwnReference(ref)
 	if err != nil {
-		return errors.New("invalid secret reference")
+		return safeError("invalid secret reference")
 	}
 	targetURL, err := s.buildPathURL(RouteTokenize+"/"+id, nil)
 	if err != nil {

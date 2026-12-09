@@ -142,23 +142,23 @@ func (s *GatewaySession) MintSSHCertificate(ctx context.Context) (ssh.Signer, SS
 func ResolveSSHEndpoint(caps CapabilitiesResponse, expectedHost string, requestedPort int, getenv GetenvFunc) (SSHEndpoint, error) {
 	getenv = defaultGetenv(getenv)
 	if caps.Agent == nil || caps.Agent.SSHHost == "" || caps.Agent.SSHPort < 1 || caps.Agent.SSHPort > 65535 {
-		return SSHEndpoint{}, errors.New("gateway does not advertise an SSH endpoint")
+		return SSHEndpoint{}, safeError("gateway does not advertise an SSH endpoint")
 	}
 	advHost, err := CanonicalizeSSHHost(caps.Agent.SSHHost)
 	if err != nil {
-		return SSHEndpoint{}, errors.New("gateway advertised an invalid SSH host")
+		return SSHEndpoint{}, safeError("gateway advertised an invalid SSH host")
 	}
 	if expectedHost != "" {
 		wantHost, err := CanonicalizeSSHHost(expectedHost)
 		if err != nil {
-			return SSHEndpoint{}, fmt.Errorf("invalid SSH destination host: %w", err)
+			return SSHEndpoint{}, safeWrap("invalid SSH destination host", err)
 		}
 		if wantHost != advHost {
-			return SSHEndpoint{}, fmt.Errorf("SSH destination host does not match gateway SSH host; use the gateway SSH hostname in both the destination and %s", EnvSSHHost)
+			return SSHEndpoint{}, safeError(fmt.Sprintf("SSH destination host does not match gateway SSH host; use the gateway SSH hostname in both the destination and %s", EnvSSHHost))
 		}
 	}
 	if requestedPort != 0 && requestedPort != caps.Agent.SSHPort {
-		return SSHEndpoint{}, fmt.Errorf("requested port %d does not match gateway SSH port %d", requestedPort, caps.Agent.SSHPort)
+		return SSHEndpoint{}, safeError(fmt.Sprintf("requested port %d does not match gateway SSH port %d", requestedPort, caps.Agent.SSHPort))
 	}
 
 	khPath := getenv(EnvKnownHostsFile)
@@ -166,7 +166,7 @@ func ResolveSSHEndpoint(caps CapabilitiesResponse, expectedHost string, requeste
 		khPath = caps.Agent.KnownHostsPath
 	}
 	if khPath == "" {
-		return SSHEndpoint{}, fmt.Errorf("no SSH known_hosts file configured; set %s", EnvKnownHostsFile)
+		return SSHEndpoint{}, safeError(fmt.Sprintf("no SSH known_hosts file configured; set %s", EnvKnownHostsFile))
 	}
 	return SSHEndpoint{
 		Host:           advHost,
@@ -191,7 +191,7 @@ func DialGatewaySSH(
 		return nil, err
 	}
 	if user == "" {
-		return nil, errors.New("SSH username is required")
+		return nil, safeError("SSH username is required")
 	}
 	if network == "" {
 		network = "tcp"

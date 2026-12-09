@@ -94,12 +94,12 @@ func LoadEndpointConfig(getenv GetenvFunc) (EndpointConfig, error) {
 	}
 	pins, err := tlsutil.LoadPinnedServerCerts(pinPath)
 	if err != nil {
-		return EndpointConfig{}, fmt.Errorf("load %s: %w", EnvServerCert, err)
+		return EndpointConfig{}, safeWrap(fmt.Sprintf("invalid or unreadable %s", EnvServerCert), err)
 	}
 
 	proxyDialer, err := newProxyDialer(getenv, 0)
 	if err != nil {
-		return EndpointConfig{}, fmt.Errorf("configure proxy: %w", err)
+		return EndpointConfig{}, safeWrap("invalid proxy configuration", err)
 	}
 	return EndpointConfig{
 		Origin:      origin,
@@ -134,10 +134,10 @@ func LoadBootstrapToken(getenv GetenvFunc) (string, error) {
 	inline := getenv(EnvClientToken)
 	filePath := getenv(EnvClientTokenFile)
 	if inline != "" && filePath != "" {
-		return "", fmt.Errorf("set only one of %s or %s, not both", EnvClientToken, EnvClientTokenFile)
+		return "", safeError(fmt.Sprintf("set only one of %s or %s, not both", EnvClientToken, EnvClientTokenFile))
 	}
 	if inline == "" && filePath == "" {
-		return "", fmt.Errorf("set %s or %s to enroll", EnvClientToken, EnvClientTokenFile)
+		return "", safeError(fmt.Sprintf("set %s or %s to enroll", EnvClientToken, EnvClientTokenFile))
 	}
 
 	var token string
@@ -145,23 +145,23 @@ func LoadBootstrapToken(getenv GetenvFunc) (string, error) {
 		// Open nonblocking so a FIFO or special device cannot hang before Stat.
 		fd, err := syscall.Open(filePath, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
 		if err != nil {
-			return "", fmt.Errorf("open %s: %w", EnvClientTokenFile, err)
+			return "", safeWrap(fmt.Sprintf("could not open %s", EnvClientTokenFile), err)
 		}
 		f := os.NewFile(uintptr(fd), filePath)
 		defer f.Close()
 		var st syscall.Stat_t
 		if err := syscall.Fstat(fd, &st); err != nil {
-			return "", fmt.Errorf("stat %s: %w", EnvClientTokenFile, err)
+			return "", safeWrap(fmt.Sprintf("could not inspect %s", EnvClientTokenFile), err)
 		}
 		if st.Mode&syscall.S_IFMT != syscall.S_IFREG {
-			return "", fmt.Errorf("%s must be a regular file", EnvClientTokenFile)
+			return "", safeError(fmt.Sprintf("%s must be a regular file", EnvClientTokenFile))
 		}
 		raw, err := io.ReadAll(io.LimitReader(f, maxTokenFileBytes+1))
 		if err != nil {
-			return "", fmt.Errorf("read %s: %w", EnvClientTokenFile, err)
+			return "", safeWrap(fmt.Sprintf("could not read %s", EnvClientTokenFile), err)
 		}
 		if len(raw) > maxTokenFileBytes {
-			return "", fmt.Errorf("%s exceeds maximum token size", EnvClientTokenFile)
+			return "", safeError(fmt.Sprintf("%s exceeds maximum token size", EnvClientTokenFile))
 		}
 		// Strip a single trailing line ending when read from a file.
 		s := string(raw)
@@ -176,7 +176,7 @@ func LoadBootstrapToken(getenv GetenvFunc) (string, error) {
 	}
 
 	if !bearer.ValidBootstrap(token) {
-		return "", fmt.Errorf("bootstrap token must be %d characters with prefix %q and a canonical base64url suffix", bearer.BootstrapLength, bearer.BootstrapPrefix)
+		return "", safeError(fmt.Sprintf("bootstrap token must be %d characters with prefix %q and a canonical base64url suffix", bearer.BootstrapLength, bearer.BootstrapPrefix))
 	}
 	return token, nil
 }

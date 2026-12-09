@@ -7,7 +7,6 @@ import (
 	"crypto/sha1"
 	"crypto/subtle"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -36,41 +35,41 @@ const maxKnownHostsBytes = 256 << 10
 // substitute host keys.
 func LoadKnownHostsCallback(path, targetHost string, targetPort int) (ssh.HostKeyCallback, []string, error) {
 	if path == "" {
-		return nil, nil, errors.New("known_hosts path is required")
+		return nil, nil, safeError("known_hosts path is required")
 	}
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return nil, nil, errors.New("known_hosts path must be a clean absolute path")
+		return nil, nil, safeError("known_hosts path must be a clean absolute path")
 	}
 	canonHost, err := CanonicalizeSSHHost(targetHost)
 	if err != nil {
-		return nil, nil, fmt.Errorf("invalid SSH target host: %w", err)
+		return nil, nil, safeWrap("invalid SSH target host", err)
 	}
 	if targetPort < 1 || targetPort > 65535 {
-		return nil, nil, errors.New("invalid SSH target port")
+		return nil, nil, safeError("invalid SSH target port")
 	}
 
 	// Single bounded nonblocking read of a regular file (no double-open TOCTOU).
 	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, nil, fmt.Errorf("open known_hosts: %w", err)
+		return nil, nil, safeWrap("could not open known_hosts file", err)
 	}
 	f := os.NewFile(uintptr(fd), path)
 	var st syscall.Stat_t
 	if err := syscall.Fstat(fd, &st); err != nil {
 		_ = f.Close()
-		return nil, nil, fmt.Errorf("stat known_hosts: %w", err)
+		return nil, nil, safeWrap("could not inspect known_hosts file", err)
 	}
 	if st.Mode&syscall.S_IFMT != syscall.S_IFREG {
 		_ = f.Close()
-		return nil, nil, errors.New("known_hosts must be a regular file")
+		return nil, nil, safeError("known_hosts must be a regular file")
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxKnownHostsBytes+1))
 	_ = f.Close()
 	if err != nil {
-		return nil, nil, fmt.Errorf("read known_hosts: %w", err)
+		return nil, nil, safeWrap("could not read known_hosts file", err)
 	}
 	if len(raw) > maxKnownHostsBytes {
-		return nil, nil, errors.New("known_hosts exceeds maximum size")
+		return nil, nil, safeError("known_hosts exceeds maximum size")
 	}
 
 	return parseKnownHostsBytes(raw, canonHost, targetPort)
@@ -95,7 +94,7 @@ func parseKnownHostsBytes(raw []byte, canonHost string, targetPort int) (ssh.Hos
 		}
 		marker, hosts, pubKey, _, _, err := ssh.ParseKnownHosts(line)
 		if err != nil {
-			return nil, nil, fmt.Errorf("parse known_hosts line %d: invalid entry", lineNum)
+			return nil, nil, safeError(fmt.Sprintf("parse known_hosts line %d: invalid entry", lineNum))
 		}
 		validLines++
 
@@ -104,12 +103,12 @@ func parseKnownHostsBytes(raw []byte, canonHost string, targetPort int) (ssh.Hos
 			revokedKeys[string(pubKey.Marshal())] = struct{}{}
 		case "cert-authority":
 			if matchKnownHostPatterns(hosts, canonHost, targetPort) {
-				return nil, nil, errors.New("@cert-authority entries are not permitted for the gateway host; pin the gateway host key directly")
+				return nil, nil, safeError("@cert-authority entries are not permitted for the gateway host; pin the gateway host key directly")
 			}
 		case "":
 			if _, isCert := pubKey.(*ssh.Certificate); isCert {
 				if matchKnownHostPatterns(hosts, canonHost, targetPort) {
-					return nil, nil, errors.New("SSH certificate entries are not permitted as gateway host pins")
+					return nil, nil, safeError("SSH certificate entries are not permitted as gateway host pins")
 				}
 				continue
 			}
@@ -117,14 +116,14 @@ func parseKnownHostsBytes(raw []byte, canonHost string, targetPort int) (ssh.Hos
 				matchedKeys = append(matchedKeys, pubKey)
 			}
 		default:
-			return nil, nil, fmt.Errorf("parse known_hosts line %d: unsupported marker", lineNum)
+			return nil, nil, safeError(fmt.Sprintf("parse known_hosts line %d: unsupported marker", lineNum))
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return nil, nil, fmt.Errorf("scan known_hosts: %w", err)
+		return nil, nil, safeWrap("could not scan known_hosts file", err)
 	}
 	if validLines == 0 {
-		return nil, nil, errors.New("known_hosts contains no host key entries")
+		return nil, nil, safeError("known_hosts contains no host key entries")
 	}
 
 	var pinnedKeys []ssh.PublicKey
@@ -136,9 +135,9 @@ func parseKnownHostsBytes(raw []byte, canonHost string, targetPort int) (ssh.Hos
 	}
 	if len(pinnedKeys) == 0 {
 		if len(matchedKeys) > 0 {
-			return nil, nil, errors.New("SSH host key is revoked in known_hosts")
+			return nil, nil, safeError("SSH host key is revoked in known_hosts")
 		}
-		return nil, nil, errors.New("SSH host key is not pinned in known_hosts")
+		return nil, nil, safeError("SSH host key is not pinned in known_hosts")
 	}
 
 	var algos []string
@@ -154,21 +153,21 @@ func parseKnownHostsBytes(raw []byte, canonHost string, targetPort int) (ssh.Hos
 
 	cb := func(_ string, _ net.Addr, key ssh.PublicKey) error {
 		if key == nil {
-			return errors.New("SSH server presented no host key")
+			return safeError("SSH server presented no host key")
 		}
 		if _, isCert := key.(*ssh.Certificate); isCert {
-			return errors.New("SSH host certificates are not accepted for pinned gateway hosts")
+			return safeError("SSH host certificates are not accepted for pinned gateway hosts")
 		}
 		presented := key.Marshal()
 		if _, revoked := revokedKeys[string(presented)]; revoked {
-			return errors.New("SSH host key is revoked in known_hosts")
+			return safeError("SSH host key is revoked in known_hosts")
 		}
 		for _, want := range pinnedBlobs {
 			if len(presented) == len(want) && subtle.ConstantTimeCompare(presented, want) == 1 {
 				return nil
 			}
 		}
-		return errors.New("SSH host key mismatch against known_hosts")
+		return safeError("SSH host key mismatch against known_hosts")
 	}
 
 	return cb, algos, nil

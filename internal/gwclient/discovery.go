@@ -52,7 +52,7 @@ func ParseCeilingDirs(raw string) (map[string]bool, error) {
 			continue
 		}
 		if !filepath.IsAbs(entry) || strings.ContainsAny(entry, "\x00\r\n") {
-			return nil, fmt.Errorf("%s entries must be clean absolute paths", EnvCeilingDirs)
+			return nil, safeError(fmt.Sprintf("%s entries must be clean absolute paths", EnvCeilingDirs))
 		}
 		ceilings[filepath.Clean(entry)] = true
 	}
@@ -122,7 +122,7 @@ func DiscoverExisting(ctx context.Context, cwd string, getenv GetenvFunc) (*Work
 	getenv = defaultGetenv(getenv)
 	if envDir := getenv(EnvDir); envDir != "" {
 		if err := validateCleanAbsPath(envDir); err != nil {
-			return nil, fmt.Errorf("%s: %w", EnvDir, err)
+			return nil, safeWrap(fmt.Sprintf("%s must be a clean absolute path", EnvDir), err)
 		}
 		return openValidatedExistingWorkspace(envDir)
 	}
@@ -168,7 +168,7 @@ func ResolveForInit(ctx context.Context, cwd string, getenv GetenvFunc) (*Worksp
 	getenv = defaultGetenv(getenv)
 	if envDir := getenv(EnvDir); envDir != "" {
 		if err := validateCleanAbsPath(envDir); err != nil {
-			return nil, fmt.Errorf("%s: %w", EnvDir, err)
+			return nil, safeWrap(fmt.Sprintf("%s must be a clean absolute path", EnvDir), err)
 		}
 		return openOrInitWorkspace(ctx, envDir)
 	}
