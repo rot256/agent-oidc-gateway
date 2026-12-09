@@ -151,7 +151,19 @@ func evaluatePolicy(
 	rawBody []byte,
 	client upstreamClient,
 ) ([]byte, *policyError) {
-	resolver := newScopeResolver(client)
+	return evaluatePolicyWithResolver(ctx, pairs, scopeLabelKeys, project, agentLabelKeys, matched, rawBody, newScopeResolver(client))
+}
+
+func evaluatePolicyWithResolver(
+	ctx context.Context,
+	pairs []grants.Pair,
+	scopeLabelKeys []string,
+	project string,
+	agentLabelKeys []string,
+	matched *MatchedRoute,
+	rawBody []byte,
+	resolver *scopeResolver,
+) ([]byte, *policyError) {
 	out, pErr := decidePolicy(ctx, pairs, project, agentLabelKeys, matched, rawBody, resolver)
 	if pErr != nil || len(out) == 0 {
 		return out, pErr
@@ -640,6 +652,9 @@ func checkManagedCertificateDNS(ctx context.Context, caps grantCapabilities, res
 			reason:  "dns_not_granted",
 			message: "managed certificate requires hcloud:dns grant covering every domain name",
 		}
+	}
+	if resolver.onManagedCertDomains != nil {
+		resolver.onManagedCertDomains(domains)
 	}
 	zones, pErr := resolver.projectZoneNames(ctx)
 	if pErr != nil {

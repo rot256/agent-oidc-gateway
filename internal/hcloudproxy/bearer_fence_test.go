@@ -512,43 +512,144 @@ func TestConcurrencyPreflightRevokeCancelsFetchAndReleasesLock(t *testing.T) {
 		name           string
 		method         string
 		path           string
-		authPair       credservice.PairInput
-		keepPair       credservice.PairInput
+		body           string
+		preflightPath  string
+		pairs          []credservice.PairInput
+		revokeIdx      int
 		revokeKeepOnly bool
 		wantStatus     int
 	}{
 		{
-			name:       "mutation_authorizing_grant_revoked",
-			method:     http.MethodPost,
-			path:       "/hcloud/staging/v1/servers/10/actions/poweroff",
-			authPair:   credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"},
-			keepPair:   credservice.PairInput{Permission: "hcloud:read", Target: "staging"},
+			name:          "mutation_authorizing_grant_revoked",
+			method:        http.MethodPost,
+			path:          "/hcloud/staging/v1/servers/10/actions/poweroff",
+			preflightPath: "/v1/servers/10",
+			pairs: []credservice.PairInput{
+				{Permission: "hcloud:write", Target: "staging[env=dev]"},
+				{Permission: "hcloud:read", Target: "staging"},
+			},
+			revokeIdx:  0,
 			wantStatus: http.StatusForbidden,
 		},
 		{
-			name:           "mutation_unrelated_grant_revoked_completes",
-			method:         http.MethodPost,
-			path:           "/hcloud/staging/v1/servers/10/actions/poweroff",
-			authPair:       credservice.PairInput{Permission: "hcloud:write", Target: "staging[env=dev]"},
-			keepPair:       credservice.PairInput{Permission: "hetzner:storage:read", Target: "staging"},
+			name:          "mutation_unrelated_grant_revoked_completes",
+			method:        http.MethodPost,
+			path:          "/hcloud/staging/v1/servers/10/actions/poweroff",
+			preflightPath: "/v1/servers/10",
+			pairs: []credservice.PairInput{
+				{Permission: "hcloud:write", Target: "staging[env=dev]"},
+				{Permission: "hetzner:storage:read", Target: "staging"},
+			},
+			revokeIdx:      1,
 			revokeKeepOnly: true,
 			wantStatus:     http.StatusCreated,
 		},
 		{
-			name:       "dns_read_preflight_authorizing_grant_revoked",
-			method:     http.MethodGet,
-			path:       "/hcloud/staging/v1/zones/42",
-			authPair:   credservice.PairInput{Permission: "hcloud:dns", Target: "staging/example.com"},
-			keepPair:   credservice.PairInput{Permission: "hetzner:storage:read", Target: "staging"},
+			name:          "dns_read_preflight_authorizing_grant_revoked",
+			method:        http.MethodGet,
+			path:          "/hcloud/staging/v1/zones/42",
+			preflightPath: "/v1/zones/42",
+			pairs: []credservice.PairInput{
+				{Permission: "hcloud:dns", Target: "staging/example.com"},
+				{Permission: "hetzner:storage:read", Target: "staging"},
+			},
+			revokeIdx:  0,
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:          "dns_zone_wide_change_revoked_while_record_grant_survives",
+			method:        http.MethodPost,
+			path:          "/hcloud/staging/v1/zones/example.com/actions/change_ttl",
+			body:          `{"ttl":600}`,
+			preflightPath: "/v1/zones/example.com",
+			pairs: []credservice.PairInput{
+				{Permission: "hcloud:dns", Target: "staging/example.com"},
+				{Permission: "hcloud:dns", Target: "staging/example.com/www"},
+			},
+			revokeIdx:  0,
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:          "dns_zone_wide_change_by_id_revoked_while_record_grant_survives",
+			method:        http.MethodPost,
+			path:          "/hcloud/staging/v1/zones/200/actions/change_ttl",
+			body:          `{"ttl":600}`,
+			preflightPath: "/v1/zones/200",
+			pairs: []credservice.PairInput{
+				{Permission: "hcloud:dns", Target: "staging/example.com"},
+				{Permission: "hcloud:dns", Target: "staging/example.com/www"},
+			},
+			revokeIdx:  0,
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:          "managed_cert_create_covering_dns_revoked_while_other_zone_survives",
+			method:        http.MethodPost,
+			path:          "/hcloud/staging/v1/certificates",
+			body:          `{"name":"managed","type":"managed","domain_names":["app.example.com"]}`,
+			preflightPath: "/v1/zones",
+			pairs: []credservice.PairInput{
+				{Permission: "hcloud:write", Target: "staging"},
+				{Permission: "hcloud:dns", Target: "staging/example.com"},
+				{Permission: "hcloud:dns", Target: "staging/other.org"},
+			},
+			revokeIdx:  1,
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:          "managed_cert_wildcard_zone_grant_revoked_while_record_grant_survives",
+			method:        http.MethodPost,
+			path:          "/hcloud/staging/v1/certificates",
+			body:          `{"name":"managed-wild","type":"managed","domain_names":["*.example.com"]}`,
+			preflightPath: "/v1/zones",
+			pairs: []credservice.PairInput{
+				{Permission: "hcloud:write", Target: "staging"},
+				{Permission: "hcloud:dns", Target: "staging/example.com"},
+				{Permission: "hcloud:dns", Target: "staging/example.com/@"},
+			},
+			revokeIdx:  1,
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:          "managed_cert_create_unrelated_dns_revoked_completes",
+			method:        http.MethodPost,
+			path:          "/hcloud/staging/v1/certificates",
+			body:          `{"name":"managed","type":"managed","domain_names":["app.example.com"]}`,
+			preflightPath: "/v1/zones",
+			pairs: []credservice.PairInput{
+				{Permission: "hcloud:write", Target: "staging"},
+				{Permission: "hcloud:dns", Target: "staging/example.com"},
+				{Permission: "hcloud:dns", Target: "staging/other.org"},
+			},
+			revokeIdx:      2,
+			revokeKeepOnly: true,
+			wantStatus:     http.StatusCreated,
+		},
+		{
+			name:          "managed_cert_retry_covering_dns_revoked_while_other_zone_survives",
+			method:        http.MethodPost,
+			path:          "/hcloud/staging/v1/certificates/112/actions/retry",
+			preflightPath: "/v1/zones",
+			pairs: []credservice.PairInput{
+				{Permission: "hcloud:write", Target: "staging"},
+				{Permission: "hcloud:dns", Target: "staging/example.com"},
+				{Permission: "hcloud:dns", Target: "staging/other.org"},
+			},
+			revokeIdx:  1,
 			wantStatus: http.StatusForbidden,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newTestHarness(t)
+			h.api.seed("staging", "/zones", 201, "other.org", map[string]string{}, nil)
+			h.api.seed("staging", "/certificates", 112, "managed-cert", map[string]string{"env": "dev"}, map[string]any{
+				"type":         "managed",
+				"domain_names": []any{"app.example.com"},
+			})
 			proxy := NewHandler(h.svc, nil, WithCloudBaseURL(h.api.cloudBaseURL()), WithUpstreamCA(h.api.caPEM))
 			defer proxy.CloseIdleConnections()
 
-			tok, grants := issueRealProjectBearer(t, h.svc, "staging", tc.authPair, tc.keepPair)
+			tok, grants := issueRealProjectBearer(t, h.svc, "staging", tc.pairs...)
 			otherTok, _ := issueRealProjectBearer(t, h.svc, "staging", credservice.PairInput{Permission: "hcloud:write", Target: "staging"})
 
 			preflightEntered := make(chan struct{})
@@ -558,7 +659,7 @@ func TestConcurrencyPreflightRevokeCancelsFetchAndReleasesLock(t *testing.T) {
 			release := func() { releaseOnce.Do(func() { close(releasePreflight) }) }
 			h.api.mu.Lock()
 			h.api.onRequest = func(r *http.Request, _ *MatchedRoute) {
-				if r.Method == http.MethodGet && (r.URL.Path == "/v1/servers/10" || r.URL.Path == "/v1/zones/42") {
+				if r.Method == http.MethodGet && r.URL.Path == tc.preflightPath {
 					enteredOnce.Do(func() { close(preflightEntered) })
 					select {
 					case <-r.Context().Done():
@@ -574,17 +675,18 @@ func TestConcurrencyPreflightRevokeCancelsFetchAndReleasesLock(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				req := httptest.NewRequest(tc.method, enrolled.Origin+tc.path, nil)
+				var bodyReader io.Reader
+				if tc.body != "" {
+					bodyReader = strings.NewReader(tc.body)
+				}
+				req := httptest.NewRequest(tc.method, enrolled.Origin+tc.path, bodyReader)
 				req.Header.Set("Authorization", "Bearer "+tok)
 				enrolled.WithTLSPeer(proxy).ServeHTTP(rec, req)
 			}()
 
 			awaitHetznerFence(t, preflightEntered, "preflight GET to reach upstream")
 
-			target := grants[0]
-			if tc.revokeKeepOnly {
-				target = grants[1]
-			}
+			target := grants[tc.revokeIdx]
 			if err := h.svc.RevokeGrant(t.Context(), target.SessionID, target.GrantID, "approver", nil); err != nil {
 				t.Fatalf("RevokeGrant: %v", err)
 			}
@@ -595,7 +697,7 @@ func TestConcurrencyPreflightRevokeCancelsFetchAndReleasesLock(t *testing.T) {
 				h.api.mu.Unlock()
 				release()
 			} else {
-				// Preflight GET must be cancelled promptly even though keepPair keeps the project bearer live.
+				// Preflight GET must be cancelled promptly even though surviving grants keep the project bearer live.
 				awaitHetznerFence(t, preflightCanceled, "preflight GET context cancellation after revoke")
 			}
 

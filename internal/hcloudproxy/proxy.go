@@ -480,7 +480,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		policyClient = evidence
 	}
-	forwardBody, pErr := evaluatePolicy(upstreamCtx, authRes.Pairs, authRes.ScopeLabelKeys, project, authRes.AgentLabelKeys, matched, rawBody, policyClient)
+	policyResolver := newScopeResolver(policyClient)
+	policyResolver.onManagedCertDomains = preflightWatch.requireManagedCertDomains
+	forwardBody, pErr := evaluatePolicyWithResolver(upstreamCtx, authRes.Pairs, authRes.ScopeLabelKeys, project, authRes.AgentLabelKeys, matched, rawBody, policyResolver)
 	if pErr != nil {
 		if grantRevoked.Load() || deadlineExpired.Load() || isGrantCanceled(authRes) {
 			h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
@@ -1255,8 +1257,12 @@ type preflightRequirements struct {
 	method              string
 	zoneName            string
 	rrName              string
+	rrType              string
+	zoneWideOnly        bool
+	hasZoneLabels       bool
 	needsVSwitch        bool
 	needsManagedCertDNS bool
+	managedCertDomains  []string
 }
 
 func buildPreflightRequirements(project string, matched *MatchedRoute, rawBody []byte) preflightRequirements {
@@ -1268,7 +1274,18 @@ func buildPreflightRequirements(project string, matched *MatchedRoute, rawBody [
 		dnsRoute: rt.DNSRoute,
 		template: rt.Template,
 		method:   rt.Method,
-		rrName:   strings.ToLower(matched.Params["rr_name"]),
+		rrType:   matched.Params["rr_type"],
+	}
+	if rawRRName := matched.Params["rr_name"]; rawRRName != "" {
+		if rt.DNSRoute {
+			if canon, err := hetznerpolicy.CanonicalDNSRecordName(rawRRName); err == nil {
+				req.rrName = canon
+			} else {
+				req.zoneWideOnly = true
+			}
+		} else {
+			req.rrName = strings.ToLower(rawRRName)
+		}
 	}
 	if idOrName := matched.Params["id_or_name"]; idOrName != "" && !isPositiveInt64(idOrName) {
 		if canon, err := hetznerpolicy.CanonicalDNSZoneName(idOrName); err == nil {
@@ -1283,11 +1300,30 @@ func buildPreflightRequirements(project string, matched *MatchedRoute, rawBody [
 						req.zoneName = canon
 					}
 				}
+				if labels, _ := extractLabelsMap(bodyObj["labels"]); len(labels) > 0 {
+					req.hasZoneLabels = true
+				}
+			}
+		} else if rt.DNSRoute && rt.Template == "/zones/{id_or_name}/rrsets" && rt.Method == http.MethodPost {
+			if bodyObj, _, _, pErr := decodeAndValidateRouteBody(rt, rawBody); pErr == nil && bodyObj != nil {
+				if rawName, ok, err := extractOptionalString(bodyObj, "name"); err == nil && ok {
+					if canon, err := hetznerpolicy.CanonicalDNSRecordName(rawName); err == nil {
+						req.rrName = canon
+					} else {
+						req.zoneWideOnly = true
+					}
+				}
+				if rawType, ok, err := extractOptionalString(bodyObj, "type"); err == nil && ok {
+					req.rrType = rawType
+				}
 			}
 		} else if !rt.DNSRoute && (rt.Class == ClassCreate || rt.Class == ClassModify || rt.Class == ClassDelete || rt.Class == ClassAction) {
 			if _, _, col, pErr := decodeAndValidateRouteBody(rt, rawBody); pErr == nil && col != nil {
 				req.needsVSwitch = col.hasVSwitch
 				req.needsManagedCertDNS = rt.ResourceType == "certificate" && rt.Class == ClassCreate && col.isManagedCert
+				if req.needsManagedCertDNS {
+					req.managedCertDomains = slices.Clone(col.managedCertDomains)
+				}
 			}
 		}
 	}
@@ -1306,18 +1342,29 @@ func canAuthorizePreflight(pairs []grants.Pair, req preflightRequirements) bool 
 		if !caps.hasAnyDNS() {
 			return false
 		}
-		if req.zoneName != "" {
-			if req.rrName != "" {
-				if !caps.allowsDNSRecord(req.zoneName, req.rrName) {
-					return false
-				}
-			} else if !caps.allowsDNSZoneRead(req.zoneName) {
+		if req.class == ClassDangerous {
+			dangerAll, _, ok := effectiveDangerousScope(caps)
+			if !ok {
+				return false
+			}
+			if req.template == "/zones" && req.hasZoneLabels && dangerAll && !caps.writeAll {
 				return false
 			}
 		}
-		if req.class == ClassDangerous {
-			_, _, ok := effectiveDangerousScope(caps)
-			return ok
+		if isZoneWideDNSWriteRoute(req.template, req.method) || isForbiddenRecordScopedRRType(req.rrType) || req.zoneWideOnly {
+			if req.zoneName != "" {
+				return caps.allowsDNSZoneWide(req.zoneName)
+			}
+			return caps.hasAnyDNSZoneWide()
+		}
+		if req.zoneName != "" {
+			if req.rrName != "" {
+				return caps.allowsDNSRecord(req.zoneName, req.rrName)
+			}
+			return caps.allowsDNSZoneRead(req.zoneName)
+		}
+		if req.rrName != "" {
+			return caps.allowsAnyDNSRecord(req.rrName)
 		}
 		return true
 	}
@@ -1334,9 +1381,15 @@ func canAuthorizePreflight(pairs []grants.Pair, req preflightRequirements) bool 
 			return req.zoneName == "" || caps.allowsDNSZoneRead(req.zoneName)
 		case "/zones/{id_or_name}/actions", "/zones/{id_or_name}/actions/{action_id}",
 			"/zones/{id_or_name}/rrsets", "/zones/{id_or_name}/zonefile":
-			return req.zoneName == "" || caps.allowsDNSZoneWide(req.zoneName)
+			if req.zoneName != "" {
+				return caps.allowsDNSZoneWide(req.zoneName)
+			}
+			return caps.hasAnyDNSZoneWide()
 		case "/zones/{id_or_name}/rrsets/{rr_name}/{rr_type}":
-			return req.zoneName == "" || caps.allowsDNSRecord(req.zoneName, req.rrName)
+			if req.zoneName != "" {
+				return caps.allowsDNSRecord(req.zoneName, req.rrName)
+			}
+			return caps.allowsAnyDNSRecord(req.rrName)
 		default:
 			return false
 		}
@@ -1353,8 +1406,15 @@ func canAuthorizePreflight(pairs []grants.Pair, req preflightRequirements) bool 
 				return false
 			}
 		}
-		if req.needsManagedCertDNS && !caps.hasAnyDNS() {
-			return false
+		if req.needsManagedCertDNS {
+			if len(req.managedCertDomains) == 0 {
+				return false
+			}
+			for _, domain := range req.managedCertDomains {
+				if !caps.mayCoverCertificateDomain(domain) {
+					return false
+				}
+			}
 		}
 		return true
 	default:
@@ -1411,6 +1471,16 @@ func (w *preflightGrantWatch) update(next preflightRequirements) {
 	}
 	w.req.Store(&next)
 	w.check()
+}
+
+func (w *preflightGrantWatch) requireManagedCertDomains(domains []string) {
+	if w == nil {
+		return
+	}
+	next := *w.req.Load()
+	next.needsManagedCertDNS = true
+	next.managedCertDomains = slices.Clone(domains)
+	w.update(next)
 }
 
 func (w *preflightGrantWatch) check() {

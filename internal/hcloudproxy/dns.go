@@ -31,6 +31,15 @@ func (c grantCapabilities) allowsDNSZoneWide(zone string) bool {
 	return false
 }
 
+func (c grantCapabilities) hasAnyDNSZoneWide() bool {
+	for _, g := range c.dnsGrants {
+		if g.recordName == "" {
+			return true
+		}
+	}
+	return false
+}
+
 func (c grantCapabilities) allowsDNSZoneRead(zone string) bool {
 	for _, g := range c.dnsGrants {
 		if g.zone == zone {
@@ -50,6 +59,32 @@ func (c grantCapabilities) allowsDNSRecord(zone, recordName string) bool {
 		}
 	}
 	return false
+}
+
+func (c grantCapabilities) allowsAnyDNSRecord(recordName string) bool {
+	for _, g := range c.dnsGrants {
+		if g.recordName == "" || g.recordName == recordName {
+			return true
+		}
+	}
+	return false
+}
+
+// isZoneWideDNSWriteRoute reports whether a DNS write route requires a
+// zone-wide hcloud:dns grant (as enforced by evaluateDNSWrite).
+func isZoneWideDNSWriteRoute(template, method string) bool {
+	switch template {
+	case "/zones",
+		"/zones/{id_or_name}/actions/change_ttl",
+		"/zones/{id_or_name}/actions/change_primary_nameservers",
+		"/zones/{id_or_name}/actions/change_protection",
+		"/zones/{id_or_name}/actions/import_zonefile":
+		return true
+	case "/zones/{id_or_name}":
+		return method != http.MethodPut
+	default:
+		return false
+	}
 }
 
 // isForbiddenRecordScopedRRType reports whether rrType is refused for
@@ -99,6 +134,69 @@ func (c grantCapabilities) coversZoneApex(zone string) bool {
 	return false
 }
 
+func parseCertificateDomain(rawDomain string) (canonBase string, isWildcard bool, ok bool) {
+	d := strings.ToLower(rawDomain)
+	if d == "" || strings.HasSuffix(d, ".") || strings.HasPrefix(d, ".") || strings.Contains(d, "..") {
+		return "", false, false
+	}
+	for i := 0; i < len(d); i++ {
+		if d[i] <= 0x20 || d[i] >= 0x7f {
+			return "", false, false
+		}
+	}
+
+	baseDomain := d
+	if strings.HasPrefix(d, "*.") {
+		isWildcard = true
+		baseDomain = strings.TrimPrefix(d, "*.")
+		if baseDomain == "" || strings.Contains(baseDomain, "*") {
+			return "", false, false
+		}
+	} else if strings.Contains(d, "*") {
+		return "", false, false
+	}
+
+	canonBase, err := hetznerpolicy.CanonicalDNSZoneName(baseDomain)
+	if err != nil {
+		return "", false, false
+	}
+	return canonBase, isWildcard, true
+}
+
+func (g dnsGrant) coversCertificateName(canonBase string, isWildcard bool) bool {
+	if g.recordName == "" {
+		// Zone-wide grant covers the apex, any name in the zone, and wildcards.
+		return canonBase == g.zone || strings.HasSuffix(canonBase, "."+g.zone)
+	}
+	// Wildcards always require a zone-wide DNS grant.
+	if isWildcard {
+		return false
+	}
+	if g.recordName == "@" {
+		return canonBase == g.zone
+	}
+	return canonBase == g.recordName+"."+g.zone
+}
+
+// mayCoverCertificateDomain reports whether any DNS grant in c can cover
+// rawDomain under some project zone layout, before the project's zone list
+// has been fetched.
+func (c grantCapabilities) mayCoverCertificateDomain(rawDomain string) bool {
+	if !c.hasAnyDNS() {
+		return false
+	}
+	canonBase, isWildcard, ok := parseCertificateDomain(rawDomain)
+	if !ok {
+		return false
+	}
+	for _, g := range c.dnsGrants {
+		if g.coversCertificateName(canonBase, isWildcard) {
+			return true
+		}
+	}
+	return false
+}
+
 // coversCertificateDomain reports whether the grant's hcloud:dns capabilities
 // cover the requested managed TLS certificate domain (F8 / Astra 5). The
 // provider validates a name through the most specific zone hosting it, so
@@ -109,30 +207,8 @@ func (c grantCapabilities) coversCertificateDomain(rawDomain string, zones []str
 	if !c.hasAnyDNS() {
 		return false
 	}
-	d := strings.ToLower(rawDomain)
-	if d == "" || strings.HasSuffix(d, ".") || strings.HasPrefix(d, ".") || strings.Contains(d, "..") {
-		return false
-	}
-	for i := 0; i < len(d); i++ {
-		if d[i] <= 0x20 || d[i] >= 0x7f {
-			return false
-		}
-	}
-
-	isWildcard := false
-	baseDomain := d
-	if strings.HasPrefix(d, "*.") {
-		isWildcard = true
-		baseDomain = strings.TrimPrefix(d, "*.")
-		if baseDomain == "" || strings.Contains(baseDomain, "*") {
-			return false
-		}
-	} else if strings.Contains(d, "*") {
-		return false
-	}
-
-	canonBase, err := hetznerpolicy.CanonicalDNSZoneName(baseDomain)
-	if err != nil {
+	canonBase, isWildcard, ok := parseCertificateDomain(rawDomain)
+	if !ok {
 		return false
 	}
 
@@ -160,22 +236,7 @@ func (c grantCapabilities) coversCertificateDomain(rawDomain string, zones []str
 	}
 
 	for _, g := range c.dnsGrants {
-		if g.zone != zone {
-			continue
-		}
-		if g.recordName == "" {
-			// Zone-wide grant covers the apex, any name in the zone, and wildcards.
-			return true
-		}
-		// Wildcards always require a zone-wide DNS grant.
-		if isWildcard {
-			continue
-		}
-		if g.recordName == "@" {
-			if canonBase == zone {
-				return true
-			}
-		} else if canonBase == g.recordName+"."+zone {
+		if g.zone == zone && g.coversCertificateName(canonBase, isWildcard) {
 			return true
 		}
 	}

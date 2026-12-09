@@ -46,14 +46,15 @@ var cloudResourceMeta = map[string]resourceMeta{
 type scopeResolver struct {
 	client upstreamClient
 
-	singleCache      map[string]map[string]map[string]any // collectionPath -> idStr -> obj
-	scopedListLoaded map[string]bool                      // collectionPath -> loaded for granted
-	scopedByID       map[string]map[int64]map[string]any  // collectionPath -> id -> obj
-	scopedByName     map[string]map[string]map[string]any // collectionPath -> name -> obj
-	imagesByName     map[string][]map[string]any          // name -> images
-	sshKeysByName    map[string][]map[string]any          // name -> ssh keys
-	zoneNames        []string                             // canonical names of every zone in the project
-	zoneNamesLoaded  bool
+	singleCache          map[string]map[string]map[string]any // collectionPath -> idStr -> obj
+	scopedListLoaded     map[string]bool                      // collectionPath -> loaded for granted
+	scopedByID           map[string]map[int64]map[string]any  // collectionPath -> id -> obj
+	scopedByName         map[string]map[string]map[string]any // collectionPath -> name -> obj
+	imagesByName         map[string][]map[string]any          // name -> images
+	sshKeysByName        map[string][]map[string]any          // name -> ssh keys
+	zoneNames            []string                             // canonical names of every zone in the project
+	zoneNamesLoaded      bool
+	onManagedCertDomains func([]string)
 }
 
 func newScopeResolver(client upstreamClient) *scopeResolver {
