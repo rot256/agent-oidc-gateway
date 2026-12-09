@@ -76,11 +76,21 @@ func ValidateListFilters(slug string, f ListFilters, pr bool) (states []string, 
 	if len(states) == 0 || limit < 1 || limit > MaxListPageSize {
 		return nil, "", 0, false, errors.New("invalid list state or limit")
 	}
-	if f.Head != "" && (len(f.Head) > 256 || ValidateBranchName(f.Head) != nil) {
-		return nil, "", 0, false, errors.New("invalid head branch filter")
+	if f.Head != "" {
+		if err := ValidateUTF8BranchName(f.Head); err != nil {
+			return nil, "", 0, false, err
+		}
+		if len(f.Head) > 256 {
+			return nil, "", 0, false, errors.New("invalid head branch filter")
+		}
 	}
-	if f.Base != "" && (len(f.Base) > 256 || ValidateBranchName(f.Base) != nil) {
-		return nil, "", 0, false, errors.New("invalid base branch filter")
+	if f.Base != "" {
+		if err := ValidateUTF8BranchName(f.Base); err != nil {
+			return nil, "", 0, false, err
+		}
+		if len(f.Base) > 256 {
+			return nil, "", 0, false, errors.New("invalid base branch filter")
+		}
 	}
 	search, err = ScopedListSearch(slug, f, pr)
 	if err != nil {
@@ -191,7 +201,7 @@ func ValidateCIRunsFilters(in githubapi.CIRunsInput) error {
 		return errors.New("invalid run list limit")
 	}
 	if in.Branch != "" {
-		if err := ValidateBranchName(in.Branch); err != nil {
+		if err := ValidateUTF8BranchName(in.Branch); err != nil {
 			return err
 		}
 	}

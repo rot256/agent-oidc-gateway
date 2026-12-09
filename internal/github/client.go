@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -270,9 +272,9 @@ func ValidateRepo(raw string) (owner, repo string, err error) {
 	return owner, repo, nil
 }
 
-// ValidateBranch validates a git branch name against git-check-ref-format rules.
+// ValidateBranch validates a git branch name for GitHub JSON/HTTP APIs.
 func ValidateBranch(branch string) error {
-	if err := githubpolicy.ValidateBranchName(branch); err != nil {
+	if err := githubpolicy.ValidateUTF8BranchName(branch); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
 	return nil
@@ -416,8 +418,11 @@ func (s *Service) doAPI(
 
 	var bodyReader io.Reader
 	if reqBody != nil {
-		b, err := json.Marshal(reqBody)
+		b, err := jsonv2.Marshal(reqBody, json.DefaultOptionsV1(), jsontext.AllowInvalidUTF8(false))
 		if err != nil {
+			if _, okErr := jsonv2.Marshal(reqBody, json.DefaultOptionsV1(), jsontext.AllowInvalidUTF8(true)); okErr == nil {
+				return 0, fmt.Errorf("%w: request contains invalid UTF-8: %w", ErrInvalidInput, err)
+			}
 			return 0, fmt.Errorf("marshal request: %w", err)
 		}
 		bodyReader = bytes.NewReader(b)

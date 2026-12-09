@@ -108,8 +108,14 @@ func validateFileCount(changedFiles, total *int) error {
 
 func (s *Service) RepoView(ctx context.Context, identity credservice.Identity, in api.RepoViewInput) (*api.RepoViewResult, error) {
 	if in.Branch != "" {
-		if _, _, err := ValidateRepo(in.Repo); err != nil || !in.IncludeReadme || ValidateBranch(in.Branch) != nil {
+		if _, _, err := ValidateRepo(in.Repo); err != nil {
+			return nil, err
+		}
+		if !in.IncludeReadme {
 			return nil, ErrInvalidInput
+		}
+		if err := ValidateBranch(in.Branch); err != nil {
+			return nil, err
 		}
 	}
 	r, err := s.authorizeRepositoryRead(ctx, identity, githubpolicy.PermContentsRead, "repo_view", in.Repo, 0)

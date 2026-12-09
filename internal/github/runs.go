@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -47,7 +48,7 @@ func (s *Service) CIRuns(ctx context.Context, in CIRunsInput) (*api.CIRunsResult
 		Commit:   in.Commit,
 		Limit:    limit,
 	}); err != nil {
-		return nil, ErrInvalidInput
+		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
 	target := grants.Target{Kind: grants.TargetRepo, Owner: owner, Repo: repo}
 	filters := url.Values{"per_page": {strconv.Itoa(limit)}, "exclude_pull_requests": {"true"}}

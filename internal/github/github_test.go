@@ -22,6 +22,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
+	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
@@ -1333,6 +1334,65 @@ func TestPRCreateWrapsTypedRefErrors(t *testing.T) {
 			}
 			if refErr.Kind != githubpolicy.RefKindBranch || refErr.Reason != tc.wantReason || refErr.Value != tc.wantValue {
 				t.Fatalf("RefNameError = %+v, want {Kind:branch Reason:%s Value:%q}", refErr, tc.wantReason, tc.wantValue)
+			}
+		})
+	}
+}
+
+func TestRejectsNonUTF8JSONBranchValues(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected upstream request: %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	svc, _ := newTestService(t, srv, nil,
+		[2]string{"github:pull-requests:write", "acme/widgets"},
+		[2]string{"github:actions:read", "acme/widgets"},
+		[2]string{"github:contents:read", "acme/widgets"},
+	)
+
+	const raw = "work-\xff"
+	for _, tc := range []struct {
+		name string
+		call func() error
+	}{
+		{"pr_create_head", func() error {
+			_, err := svc.PRCreate(context.Background(), PRCreateInput{Repo: "acme/widgets", Title: "T", Head: raw})
+			return err
+		}},
+		{"pr_create_base", func() error {
+			_, err := svc.PRCreate(context.Background(), PRCreateInput{Repo: "acme/widgets", Title: "T", Head: "feat", Base: raw})
+			return err
+		}},
+		{"pr_list_head", func() error {
+			_, err := svc.PRList(context.Background(), credservice.Identity{}, api.PRListInput{Repo: "acme/widgets", Head: raw})
+			return err
+		}},
+		{"pr_list_base", func() error {
+			_, err := svc.PRList(context.Background(), credservice.Identity{}, api.PRListInput{Repo: "acme/widgets", Base: raw})
+			return err
+		}},
+		{"ci_runs_branch", func() error {
+			_, err := svc.CIRuns(context.Background(), CIRunsInput{Repo: "acme/widgets", Branch: raw})
+			return err
+		}},
+		{"repo_view_branch", func() error {
+			_, err := svc.RepoView(context.Background(), credservice.Identity{}, api.RepoViewInput{Repo: "acme/widgets", IncludeReadme: true, Branch: raw})
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.call()
+			if !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("%s err = %v, want errors.Is(ErrInvalidInput)", tc.name, err)
+			}
+			if !errors.Is(err, githubpolicy.ErrInvalidRefName) {
+				t.Fatalf("%s err = %v, want errors.Is(ErrInvalidRefName)", tc.name, err)
+			}
+			var refErr *githubpolicy.RefNameError
+			if !errors.As(err, &refErr) || refErr.Kind != githubpolicy.RefKindBranch || refErr.Reason != githubpolicy.RefNameInvalidUTF8 || refErr.Value != raw {
+				t.Fatalf("%s RefNameError = %+v, want {Kind:branch Reason:invalid_utf8 Value:%q}", tc.name, refErr, raw)
 			}
 		})
 	}

@@ -5300,6 +5300,18 @@ func TestGHPRCreateValidatesBranchesBeforeReadingStdin(t *testing.T) {
 			name: "empty_explicit_base",
 			args: []string{"gh", "pr", "create", "-R", "Acme/widgets", "-t", "Title", "-H", "feature/ok", "-B", "", "-F", "-"},
 		},
+		{
+			name: "invalid_utf8_head",
+			args: []string{"gh", "pr", "create", "-R", "Acme/widgets", "-t", "Title", "-H", "work-\xff", "-F", "-"},
+		},
+		{
+			name: "invalid_utf8_same_owner_head",
+			args: []string{"gh", "pr", "create", "-R", "Acme/widgets", "-t", "Title", "-H", "Acme:work-\xff", "-F", "-"},
+		},
+		{
+			name: "invalid_utf8_base",
+			args: []string{"gh", "pr", "create", "-R", "Acme/widgets", "-t", "Title", "-H", "feature/ok", "-B", "work-\xff", "-F", "-"},
+		},
 	}
 
 	dir := t.TempDir()

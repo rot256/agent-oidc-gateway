@@ -386,3 +386,34 @@ func TestBranchOwnerFromPattern(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateUTF8RefNames(t *testing.T) {
+	rawName := "work-\xff"
+
+	// Raw Git validators keep accepting raw non-UTF-8 git ref names.
+	if err := ValidateBranchName(rawName); err != nil {
+		t.Fatalf("ValidateBranchName(%q) unexpected error: %v", rawName, err)
+	}
+	if err := ValidateTagName(rawName); err != nil {
+		t.Fatalf("ValidateTagName(%q) unexpected error: %v", rawName, err)
+	}
+
+	// UTF-8/JSON validators reject non-UTF-8 with a typed *RefNameError.
+	for _, tc := range []struct {
+		name string
+		fn   func(string) error
+		kind RefKind
+	}{
+		{"branch", ValidateUTF8BranchName, RefKindBranch},
+		{"tag", ValidateUTF8TagName, RefKindTag},
+	} {
+		err := tc.fn(rawName)
+		if !errors.Is(err, ErrInvalidRefName) {
+			t.Fatalf("%s(%q) = %v, want errors.Is(ErrInvalidRefName)", tc.name, rawName, err)
+		}
+		var refErr *RefNameError
+		if !errors.As(err, &refErr) || refErr.Kind != tc.kind || refErr.Reason != RefNameInvalidUTF8 || refErr.Value != rawName {
+			t.Fatalf("%s(%q) = %+v, want *RefNameError{Kind:%q Reason:%q Value:%q}", tc.name, rawName, refErr, tc.kind, RefNameInvalidUTF8, rawName)
+		}
+	}
+}

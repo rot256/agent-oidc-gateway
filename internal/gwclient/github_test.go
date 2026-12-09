@@ -650,3 +650,25 @@ func TestCallGitHubRawEnforces1MiBResultCap(t *testing.T) {
 		t.Fatal("expected 1 MiB + 1 byte response to be rejected")
 	}
 }
+
+func TestEncodeGitHubRequestRejectsInvalidUTF8(t *testing.T) {
+	body := ""
+	raw := "work-\xff"
+	for _, tc := range []struct {
+		name string
+		in   any
+	}{
+		{"pr_create_head", githubapi.PRCreateInput{Repo: "Acme/widgets", Title: "T", Body: &body, Head: raw}},
+		{"pr_create_base", githubapi.PRCreateInput{Repo: "Acme/widgets", Title: "T", Body: &body, Head: "feat", Base: raw}},
+		{"pr_list_head", githubapi.PRListInput{Repo: "Acme/widgets", Head: raw}},
+		{"pr_list_base", githubapi.PRListInput{Repo: "Acme/widgets", Base: raw}},
+		{"ci_runs_branch", githubapi.CIRunsInput{Repo: "Acme/widgets", Branch: raw}},
+		{"repo_view_branch", githubapi.RepoViewInput{Repo: "Acme/widgets", IncludeReadme: true, Branch: raw}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if payload, err := EncodeGitHubRequest(tc.in); !errors.Is(err, ErrInvalidUTF8) {
+				t.Fatalf("EncodeGitHubRequest(%s) = (%q, %v), want ErrInvalidUTF8", tc.name, string(payload), err)
+			}
+		})
+	}
+}

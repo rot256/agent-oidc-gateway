@@ -1,6 +1,7 @@
 package githubpolicy
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -102,6 +103,31 @@ func TestValidateListAndRunFilters(t *testing.T) {
 	for i, in := range badRuns {
 		if err := ValidateCIRunsFilters(in); err == nil {
 			t.Fatalf("badRuns[%d] (%+v) unexpectedly succeeded", i, in)
+		}
+	}
+
+	// Non-UTF-8 branch filter values return a typed invalid_utf8 *RefNameError.
+	rawName := "work-\xff"
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"pr_list_head", func() error {
+			_, _, _, _, err := ValidateListFilters("Acme/widgets", ListFilters{Head: rawName}, true)
+			return err
+		}()},
+		{"pr_list_base", func() error {
+			_, _, _, _, err := ValidateListFilters("Acme/widgets", ListFilters{Base: rawName}, true)
+			return err
+		}()},
+		{"ci_runs_branch", ValidateCIRunsFilters(githubapi.CIRunsInput{Branch: rawName})},
+	} {
+		if !errors.Is(tc.err, ErrInvalidRefName) {
+			t.Fatalf("%s(%q) = %v, want ErrInvalidRefName", tc.name, rawName, tc.err)
+		}
+		var refErr *RefNameError
+		if !errors.As(tc.err, &refErr) || refErr.Reason != RefNameInvalidUTF8 || refErr.Value != rawName {
+			t.Fatalf("%s(%q) = %+v, want *RefNameError{Reason:%q Value:%q}", tc.name, rawName, refErr, RefNameInvalidUTF8, rawName)
 		}
 	}
 }

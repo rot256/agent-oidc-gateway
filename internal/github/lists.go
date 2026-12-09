@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -137,7 +138,7 @@ func (s *Service) readList(ctx context.Context, identity credservice.Identity, s
 	}
 	states, search, milestoneNumber, hasMilestoneNum, err := githubpolicy.ValidateListFilters(slug, f.policyFilters(), pr)
 	if err != nil {
-		return nil, 0, ErrInvalidInput
+		return nil, 0, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
 
 	tool, item, perm := "issue_list", "issue", githubpolicy.PermIssuesRead

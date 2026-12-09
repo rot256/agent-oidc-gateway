@@ -230,6 +230,7 @@ type RefNameReason string
 const (
 	RefNameEmpty              RefNameReason = "empty"
 	RefNameReserved           RefNameReason = "reserved"
+	RefNameInvalidUTF8        RefNameReason = "invalid_utf8"
 	RefNameLeadingSlash       RefNameReason = "leading_slash"
 	RefNameTrailingSlash      RefNameReason = "trailing_slash"
 	RefNameTrailingDot        RefNameReason = "trailing_dot"
@@ -339,6 +340,24 @@ func ValidateBranchName(b string) error {
 		return &RefNameError{Kind: RefKindBranch, Reason: RefNameReserved, Value: b}
 	}
 	return validateRefComponents(RefKindBranch, b)
+}
+
+// ValidateUTF8BranchName enforces `git check-ref-format --branch <branch>`
+// rules and requires valid UTF-8 for branch names carried in JSON/UTF-8 APIs.
+func ValidateUTF8BranchName(b string) error {
+	if !utf8.ValidString(b) {
+		return &RefNameError{Kind: RefKindBranch, Reason: RefNameInvalidUTF8, Value: b}
+	}
+	return ValidateBranchName(b)
+}
+
+// ValidateUTF8TagName enforces `git check-ref-format refs/tags/<tag>` rules
+// and requires valid UTF-8 for tag names carried in JSON/UTF-8 APIs.
+func ValidateUTF8TagName(tag string) error {
+	if !utf8.ValidString(tag) {
+		return &RefNameError{Kind: RefKindTag, Reason: RefNameInvalidUTF8, Value: tag}
+	}
+	return ValidateTagName(tag)
 }
 
 // Covers reports whether a held GitHub grant pair covers req, including:

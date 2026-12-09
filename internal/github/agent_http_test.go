@@ -296,3 +296,40 @@ func TestGitHubViewNeverReturnsPartialResults(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentHTTPRejectsNonUTF8JSON(t *testing.T) {
+	mgr := newLiveManager(t)
+	peer, _ := enrolled.Request(t, mgr.AgentHandler(), enrolled.Origin, enrolled.Token, "utf8")
+	identity, err := mgr.Admit(peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grantLive(t, mgr, identity, [2]string{"github:pull-requests:write", "acme/widgets"})
+
+	upstream := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return nil, fmt.Errorf("unexpected upstream call %s %s", r.Method, r.URL.Path)
+	})
+	svc := NewService(mgr, nil, WithBaseURL(liveAPIBase), WithHTTPClient(&http.Client{Transport: upstream}))
+	h := mgr.AgentHandler(svc.AgentOperations())
+
+	for _, tc := range []struct {
+		op   string
+		body string
+	}{
+		{api.PRCreate, "{\"repo\":\"acme/widgets\",\"title\":\"T\",\"body\":\"\",\"head\":\"work-\xff\"}"},
+		{api.PRList, "{\"repo\":\"acme/widgets\",\"head\":\"work-\xff\"}"},
+		{api.CIRuns, "{\"repo\":\"acme/widgets\",\"branch\":\"work-\xff\"}"},
+		{api.RepoView, "{\"repo\":\"acme/widgets\",\"include_readme\":true,\"branch\":\"work-\xff\"}"},
+	} {
+		t.Run(tc.op, func(t *testing.T) {
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, enrolled.Origin+api.Prefix+tc.op, strings.NewReader(tc.body))
+			r.TLS = peer.TLS
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			var out struct{ Error struct{ Code string } }
+			if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusBadRequest || out.Error.Code != "invalid_json" {
+				t.Fatalf("%s returned HTTP %d code=%q err=%v body=%s", tc.op, w.Code, out.Error.Code, err, w.Body.String())
+			}
+		})
+	}
+}

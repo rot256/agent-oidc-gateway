@@ -1576,14 +1576,14 @@ func execGHPRCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 			return exitGHError
 		}
 	}
-	if err := githubpolicy.ValidateBranchName(head); err != nil {
+	if err := githubpolicy.ValidateUTF8BranchName(head); err != nil {
 		fmt.Fprintln(opts.stderr, "gw gh: invalid --head branch")
 		return exitGHError
 	}
 
 	base := pf.base
 	if pf.changed("base") {
-		if err := githubpolicy.ValidateBranchName(base); err != nil {
+		if err := githubpolicy.ValidateUTF8BranchName(base); err != nil {
 			fmt.Fprintln(opts.stderr, "gw gh: invalid --base branch")
 			return exitGHError
 		}
@@ -2838,7 +2838,7 @@ func execGHRepoView(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 
 	jsonFields := pf.resolvedJSON
 	if len(jsonFields) == 0 && pf.branch != "" {
-		if githubpolicy.ValidateBranchName(pf.branch) != nil {
+		if githubpolicy.ValidateUTF8BranchName(pf.branch) != nil {
 			return ghFallbackNative
 		}
 	}

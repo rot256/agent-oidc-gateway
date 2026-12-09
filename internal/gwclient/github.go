@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/http"
@@ -22,6 +24,8 @@ var (
 	// ErrGitHubRequestTooLarge indicates the JSON-encoded request body exceeds
 	// the gateway's 256 KiB limit (including JSON escaping).
 	ErrGitHubRequestTooLarge = errors.New("encoded request exceeds 256 KiB limit")
+	// ErrInvalidUTF8 indicates a JSON request payload contains invalid UTF-8 bytes.
+	ErrInvalidUTF8 = errors.New("request contains invalid UTF-8")
 	// ErrRepoSelection indicates invalid or ambiguous repository selection input
 	// (distinct from operational working-directory or git execution errors).
 	ErrRepoSelection = errors.New("repository selection failed")
@@ -164,12 +168,16 @@ func FormatGitHubAPIError(err error) string {
 	return FormatClientError(err)
 }
 
-// EncodeGitHubRequest marshals a typed GitHub operation input to JSON and
-// verifies that the exact encoded wire payload (including JSON escaping such
-// as \u003c) fits within githubapi.MaxRequestBytes (256 KiB).
+// EncodeGitHubRequest marshals a typed GitHub operation input to JSON,
+// rejecting invalid UTF-8 bytes instead of substituting U+FFFD, and verifies
+// that the exact encoded wire payload (including JSON escaping such as \u003c)
+// fits within githubapi.MaxRequestBytes (256 KiB).
 func EncodeGitHubRequest(in any) ([]byte, error) {
-	payload, err := json.Marshal(in)
+	payload, err := jsonv2.Marshal(in, json.DefaultOptionsV1(), jsontext.AllowInvalidUTF8(false))
 	if err != nil {
+		if _, okErr := jsonv2.Marshal(in, json.DefaultOptionsV1(), jsontext.AllowInvalidUTF8(true)); okErr == nil {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidUTF8, err)
+		}
 		return nil, fmt.Errorf("encode GitHub request: %w", err)
 	}
 	if len(payload) > githubapi.MaxRequestBytes {
@@ -710,8 +718,8 @@ func CurrentGitBranch(ctx context.Context, cwd string, getenv GetenvFunc) (strin
 		return "", errors.New("could not determine current branch (not on a local branch); pass --head <branch>")
 	}
 	branch := strings.TrimRight(string(out), "\r\n")
-	if branch == "" || !utf8.ValidString(branch) || strings.IndexFunc(branch, unicode.IsControl) >= 0 {
-		return "", errors.New("invalid current branch name; pass --head <branch>")
+	if err := githubpolicy.ValidateUTF8BranchName(branch); err != nil {
+		return "", fmt.Errorf("invalid current branch name; pass --head <branch>: %w", err)
 	}
 	return branch, nil
 }

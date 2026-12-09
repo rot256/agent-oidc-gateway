@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	api "github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
@@ -87,7 +88,7 @@ func (s *Service) AgentOperations() map[string]credservice.AgentOperation {
 					return nil, ErrInvalidInput
 				}
 				for _, label := range i.Labels {
-					if strings.TrimSpace(label) == "" || len(label) > 256 || strings.IndexFunc(label, unicode.IsControl) >= 0 {
+					if !utf8.ValidString(label) || strings.TrimSpace(label) == "" || len(label) > 256 || strings.IndexFunc(label, unicode.IsControl) >= 0 {
 						return nil, ErrInvalidInput
 					}
 				}
@@ -148,7 +149,7 @@ func (s *Service) AgentOperations() map[string]credservice.AgentOperation {
 
 func validNumber(n int) bool { return n > 0 && n <= 2147483647 }
 func validTitle(s string) bool {
-	return strings.TrimSpace(s) != "" && len(s) <= 1024 && strings.IndexFunc(s, unicode.IsControl) < 0
+	return utf8.ValidString(s) && strings.TrimSpace(s) != "" && len(s) <= 1024 && strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
 func commentResponse(out *api.CommentResult, err error) (*api.CommentResult, error) {
