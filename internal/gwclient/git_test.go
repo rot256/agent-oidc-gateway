@@ -1,6 +1,11 @@
 package gwclient
 
 import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -134,5 +139,142 @@ func TestAppendGitConfigEnvPreservesCallerEntries(t *testing.T) {
 	}
 	if _, err := AppendGitConfigEnv([]string{"GIT_CONFIG_COUNT=2147483647"}, []GitConfigEntry{{Key: "a.b", Value: "1"}}); err == nil {
 		t.Error("expected overflow error for GIT_CONFIG_COUNT=INT_MAX")
+	}
+}
+
+func TestResolveGitBinPreservesDotDotWithoutClean(t *testing.T) {
+	// Absolute path with ".." after a symlink component must not be cleaned.
+	absRaw := "/tmp/other/link/../git"
+	if got := resolveAbsoluteGitBin(absRaw, "/ignored"); got != absRaw {
+		t.Fatalf("resolveAbsoluteGitBin(%q) = %q, want %q", absRaw, got, absRaw)
+	}
+
+	// Relative path prefixes cwd without Clean.
+	if got := resolveAbsoluteGitBin("link/../git", "/tmp/other"); got != "/tmp/other/link/../git" {
+		t.Fatalf("resolveAbsoluteGitBin(rel) = %q, want /tmp/other/link/../git", got)
+	}
+	if got := resolveAbsoluteGitBin("link/../git", "/"); got != "/link/../git" {
+		t.Fatalf("resolveAbsoluteGitBin(rel, /) = %q, want /link/../git", got)
+	}
+
+	// resolveHelperGitBinary returns the exact string without Clean.
+	env := []string{
+		envGitRouted + "=1",
+		envGitBin + "=" + absRaw,
+	}
+	got, err := resolveHelperGitBinary(env, nil)
+	if err != nil || got != absRaw {
+		t.Fatalf("resolveHelperGitBinary(%q) = (%q, %v), want (%q, nil)", absRaw, got, err, absRaw)
+	}
+}
+
+func TestRunGitSSHShimForeignStripsGitBinUnconditionally(t *testing.T) {
+	cases := []struct {
+		name     string
+		extraEnv []string
+	}{
+		{
+			name:     "unrouted-unset",
+			extraEnv: []string{envGitBin + "=/usr/bin/git"},
+		},
+		{
+			name:     "routed-empty",
+			extraEnv: []string{envGitRouted + "=", envGitBin + "=/usr/bin/git"},
+		},
+		{
+			name:     "routed-zero",
+			extraEnv: []string{envGitRouted + "=0", envGitBin + "=/usr/bin/git"},
+		},
+		{
+			name: "routed-one",
+			extraEnv: []string{
+				envGitRouted + "=1",
+				envGitBin + "=/usr/bin/git",
+				envGitHasSSHCmd + "=1",
+				envGitOrigSSHCmd + "=ssh",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := append([]string{"PATH=/usr/bin:/bin"}, tc.extraEnv...)
+			res, err := RunGitSSHShim(context.Background(), []string{"git@example.com", "git-upload-pack", "org/repo.git"}, GitSSHShimOptions{
+				Cwd:     t.TempDir(),
+				Environ: env,
+			})
+			if err != nil {
+				t.Fatalf("RunGitSSHShim: %v", err)
+			}
+			if res.Action != GitSSHActionForeignExec {
+				t.Fatalf("Action = %v, want GitSSHActionForeignExec", res.Action)
+			}
+			if got, leaked := lookupEnvSlice(res.ForeignEnv, envGitBin); leaked {
+				t.Fatalf("%s=%q leaked into ForeignEnv", envGitBin, got)
+			}
+		})
+	}
+}
+
+func TestRunGitSSHShimRoutedInvalidGitBinFailsTyped(t *testing.T) {
+	dir := t.TempDir()
+	selfExe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakePathDir := filepath.Join(dir, "fake-path")
+	if err := os.Mkdir(fakePathDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "ssh-fallback-git-ran")
+	if err := os.WriteFile(filepath.Join(fakePathDir, "git"), []byte("#!/bin/sh\necho FALLBACK > "+strconv.Quote(marker)+"\nexit 99\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name       string
+		extraEnv   []string
+		wantReason GitBinErrorReason
+	}{
+		{
+			name:       "missing",
+			extraEnv:   []string{envGitRouted + "=1"},
+			wantReason: GitBinReasonMissing,
+		},
+		{
+			name:       "empty",
+			extraEnv:   []string{envGitRouted + "=1", envGitBin + "="},
+			wantReason: GitBinReasonEmpty,
+		},
+		{
+			name:       "relative",
+			extraEnv:   []string{envGitRouted + "=1", envGitBin + "=./git"},
+			wantReason: GitBinReasonNotAbsolute,
+		},
+		{
+			name:       "self",
+			extraEnv:   []string{envGitRouted + "=1", envGitBin + "=" + selfExe},
+			wantReason: GitBinReasonResolvesToSelf,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := append([]string{"PATH=" + fakePathDir}, tc.extraEnv...)
+			res, err := RunGitSSHShim(context.Background(), []string{"git@example.com", "git-upload-pack", "org/repo.git"}, GitSSHShimOptions{
+				Cwd:     dir,
+				Environ: env,
+			})
+			if res.Action != GitSSHActionDone || res.ExitCode != sshExitTransportError {
+				t.Fatalf("res = %+v, want Action=Done ExitCode=%d", res, sshExitTransportError)
+			}
+			var gitBinErr *InvalidGitBinError
+			if !errors.Is(err, ErrInvalidGitBin) || !errors.As(err, &gitBinErr) || gitBinErr.Reason != tc.wantReason {
+				t.Fatalf("err = %v, want *InvalidGitBinError(reason=%d)", err, tc.wantReason)
+			}
+			if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("SSH helper fell back to PATH git (stat err=%v)", statErr)
+			}
+		})
 	}
 }

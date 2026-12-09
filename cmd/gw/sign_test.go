@@ -2435,6 +2435,189 @@ func TestGitDashCWithFakeRepoGitAndDotPATH(t *testing.T) {
 	mustRunGitBin(t, gitBin, repo, initEnv, "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
 }
 
+// TestGitSymlinkDotDotPATHPreservesTarget verifies that gw git does not
+// lexically collapse ".." across symlinks (filepath.Abs/Clean) when resolving
+// or forwarding GW_INTERNAL_GIT_BIN, so both the main git exec and the sign
+// helper execute the same target /bin/sh would run.
+func TestGitSymlinkDotDotPATHPreservesTarget(t *testing.T) {
+	gitBin, _ := requireGitBinary(t)
+	sshKeygen := requireSSHKeygenBinary(t)
+	fullPATH := oracleToolPATH(t, gitBin, sshKeygen)
+
+	root := t.TempDir()
+	gwBin := buildAWSFixtureGW(t, root)
+	homeDir := filepath.Join(root, "home")
+	realDir := filepath.Join(root, "real")
+	realSub := filepath.Join(realDir, "sub")
+	otherDir := filepath.Join(root, "other")
+	for _, d := range []string{homeDir, realSub, otherDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// other/link -> real/sub so other/link/../git resolves to real/git, whereas
+	// filepath.Clean("other/link/../git") would lexically collapse to other/git.
+	if err := os.Symlink(realSub, filepath.Join(otherDir, "link")); err != nil {
+		t.Fatal(err)
+	}
+
+	_, personalPEM, personalPub := sshTestKeyPair(t)
+	personalKey := filepath.Join(root, "personal_ed25519")
+	if err := os.WriteFile(personalKey, []byte(personalPEM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	allowedSigners := filepath.Join(root, "allowed_signers")
+	if err := os.WriteFile(allowedSigners, []byte("personal@example.com "+personalPub+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	globalCfg := filepath.Join(homeDir, "personal.gitconfig")
+	if err := os.WriteFile(globalCfg, []byte(
+		"[user]\n\tname = Personal Dev\n\temail = personal@example.com\n\tsigningKey = "+personalKey+"\n"+
+			"[gpg]\n\tformat = ssh\n"+
+			"[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := filepath.Join(root, "repo")
+	initEnv := signBaseEnv(homeDir, fullPATH, globalCfg, "GW_CEILING_DIRECTORIES="+root)
+	mustRunGitBin(t, gitBin, root, initEnv, "init", "-b", "main", repo)
+
+	realLog := filepath.Join(root, "real-git.log")
+	realWrapper := "#!/bin/sh\n" +
+		"printf '%s\\n' \"${GW_INTERNAL_GIT_BIN:-<unset>}\" >> " + strconv.Quote(realLog) + "\n" +
+		"exec " + strconv.Quote(gitBin) + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(realDir, "git"), []byte(realWrapper), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	decoyMarker := filepath.Join(root, "decoy-git-ran")
+	decoyScript := "#!/bin/sh\necho DECOY > " + strconv.Quote(decoyMarker) + "\nexit 99\n"
+	if err := os.WriteFile(filepath.Join(otherDir, "git"), []byte(decoyScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	wantGitBin := otherDir + "/link/../git"
+	for _, tc := range []struct {
+		name    string
+		pathEnv string
+	}{
+		{name: "relative-symlink-dotdot", pathEnv: "link/..:" + fullPATH},
+		{name: "absolute-symlink-dotdot", pathEnv: otherDir + "/link/..:" + fullPATH},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_ = os.Remove(realLog)
+			env := signBaseEnv(homeDir, tc.pathEnv, globalCfg, "GW_CEILING_DIRECTORIES="+root)
+			if code, _, errOut := runSubprocess(t, otherDir, env, nil, gwBin, "git", "-C", repo, "commit", "--allow-empty", "-m", tc.name); code != 0 {
+				t.Fatalf("gw git -C repo commit (%s) failed: code=%d err=%s", tc.name, code, errOut)
+			}
+			if _, err := os.Stat(decoyMarker); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("decoy other/git ran after lexical path collapse (stat err=%v)", err)
+			}
+			logBytes, err := os.ReadFile(realLog)
+			if err != nil {
+				t.Fatalf("read real-git log: %v", err)
+			}
+			lines := strings.Split(strings.TrimSpace(string(logBytes)), "\n")
+			if len(lines) != 2 {
+				t.Fatalf("real-git invocations = %q (len %d), want 2 (main git + sign helper git config)", lines, len(lines))
+			}
+			if lines[0] != wantGitBin {
+				t.Fatalf("main git GW_INTERNAL_GIT_BIN = %q, want %q", lines[0], wantGitBin)
+			}
+			if lines[1] != "<unset>" {
+				t.Fatalf("sign helper git config saw GW_INTERNAL_GIT_BIN=%q, want unset", lines[1])
+			}
+			mustRunGitBin(t, gitBin, repo, initEnv, "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
+		})
+	}
+}
+
+// TestNestedGwGitUpdatesGitBinEnv verifies that a nested `gw git` invocation
+// updates GW_INTERNAL_GIT_BIN to the git binary selected by the nested
+// invocation instead of keeping the outer invocation's GW_INTERNAL_GIT_BIN.
+func TestNestedGwGitUpdatesGitBinEnv(t *testing.T) {
+	gitBin, _ := requireGitBinary(t)
+	sshKeygen := requireSSHKeygenBinary(t)
+	fullPATH := oracleToolPATH(t, gitBin, sshKeygen)
+
+	root := t.TempDir()
+	gwBin := buildAWSFixtureGW(t, root)
+	homeDir := filepath.Join(root, "home")
+	outerBinDir := filepath.Join(root, "outer-bin")
+	innerBinDir := filepath.Join(root, "inner-bin")
+	for _, d := range []string{homeDir, outerBinDir, innerBinDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	_, personalPEM, personalPub := sshTestKeyPair(t)
+	personalKey := filepath.Join(root, "personal_ed25519")
+	if err := os.WriteFile(personalKey, []byte(personalPEM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	allowedSigners := filepath.Join(root, "allowed_signers")
+	if err := os.WriteFile(allowedSigners, []byte("personal@example.com "+personalPub+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	globalCfg := filepath.Join(homeDir, "personal.gitconfig")
+	if err := os.WriteFile(globalCfg, []byte(
+		"[user]\n\tname = Personal Dev\n\temail = personal@example.com\n\tsigningKey = "+personalKey+"\n"+
+			"[gpg]\n\tformat = ssh\n"+
+			"[commit]\n\tgpgSign = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := filepath.Join(root, "repo")
+	initEnv := signBaseEnv(homeDir, fullPATH, globalCfg, "GW_CEILING_DIRECTORIES="+root)
+	mustRunGitBin(t, gitBin, root, initEnv, "init", "-b", "main", repo)
+
+	outerLog := filepath.Join(root, "outer-git.log")
+	innerLog := filepath.Join(root, "inner-git.log")
+	writeWrapper := func(dir, logPath string) string {
+		p := filepath.Join(dir, "git")
+		body := "#!/bin/sh\n" +
+			"printf '%s\\n' \"${GW_INTERNAL_GIT_BIN:-<unset>}\" >> " + strconv.Quote(logPath) + "\n" +
+			"exec " + strconv.Quote(gitBin) + " \"$@\"\n"
+		if err := os.WriteFile(p, []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	outerGit := writeWrapper(outerBinDir, outerLog)
+	innerGit := writeWrapper(innerBinDir, innerLog)
+
+	// Git alias invoked under outer gw git runs a nested gw git with innerBinDir
+	// ahead of outerBinDir on PATH.
+	nestedCmd := "!PATH=" + strconv.Quote(innerBinDir+":"+fullPATH) + " " +
+		strconv.Quote(gwBin) + " git -C " + strconv.Quote(repo) + " commit --allow-empty -m nested-commit"
+	mustRunGitBin(t, gitBin, repo, initEnv, "config", "alias.nested-commit", nestedCmd)
+
+	outerEnv := signBaseEnv(homeDir, outerBinDir+":"+fullPATH, globalCfg, "GW_CEILING_DIRECTORIES="+root)
+	if code, _, errOut := runSubprocess(t, root, outerEnv, nil, gwBin, "git", "-C", repo, "nested-commit"); code != 0 {
+		t.Fatalf("outer gw git nested-commit failed: code=%d err=%s", code, errOut)
+	}
+
+	outerBytes, err := os.ReadFile(outerLog)
+	if err != nil {
+		t.Fatalf("read outer-git log: %v", err)
+	}
+	outerLines := strings.Split(strings.TrimSpace(string(outerBytes)), "\n")
+	if len(outerLines) != 1 || outerLines[0] != outerGit {
+		t.Fatalf("outer-git invocations = %q, want single outer launch [%q] (sign helper must not use stale outer git)", outerLines, outerGit)
+	}
+
+	innerBytes, err := os.ReadFile(innerLog)
+	if err != nil {
+		t.Fatalf("read inner-git log: %v", err)
+	}
+	innerLines := strings.Split(strings.TrimSpace(string(innerBytes)), "\n")
+	if len(innerLines) != 2 || innerLines[0] != innerGit || innerLines[1] != "<unset>" {
+		t.Fatalf("inner-git invocations = %q, want [%q, \"<unset>\"]", innerLines, innerGit)
+	}
+	mustRunGitBin(t, gitBin, repo, initEnv, "-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-commit", "HEAD")
+}
+
 // extractCommitSigParts separates a raw Git commit object with a gpgsig header
 // into the unsigned commit payload bytes and the unindented armored SSHSIG.
 func extractCommitSigParts(t *testing.T, raw string) (payload, sig string) {

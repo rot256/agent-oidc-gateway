@@ -477,8 +477,8 @@ func stripInjectedSignProgramEnvMatch(environ []string, isSelf func(string) bool
 // exports -c options via GIT_CONFIG_PARAMETERS, so git config sees the exact
 // same config as the parent git. Only exit status 1 from `git config --get`
 // means unset; any other failure returns a typed *SignProgramLookupError.
-func lookupUserSSHSignProgram(ctx context.Context, cwd string, getenv GetenvFunc, env []string) (string, error) {
-	gitBin, err := resolveHelperGitBinary(getenv)
+func lookupUserSSHSignProgram(ctx context.Context, cwd string, callerEnv []string, getenv GetenvFunc, env []string) (string, error) {
+	gitBin, err := resolveHelperGitBinary(callerEnv, getenv)
 	if err != nil {
 		return "", &SignProgramLookupError{Cause: err}
 	}
@@ -648,7 +648,7 @@ func nativeSignHelperResult(ctx context.Context, opts SignHelperOptions) (SignHe
 		}
 	}
 	nativeEnv := stripInjectedSignProgramEnv(opts.Environ)
-	prog, err := lookupUserSSHSignProgram(ctx, opts.Cwd, getenv, nativeEnv)
+	prog, err := lookupUserSSHSignProgram(ctx, opts.Cwd, opts.Environ, getenv, nativeEnv)
 	if err != nil {
 		return SignHelperResult{Action: SignHelperActionDone, ExitCode: 1}, err
 	}

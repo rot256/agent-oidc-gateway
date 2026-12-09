@@ -22,6 +22,10 @@ func findExecutable(tool string, getenv gwclient.GetenvFunc) (string, int) {
 	return paths[0], exitOK
 }
 
+// findNativeExecutable returns the first PATH candidate that is a regular
+// executable file and does not resolve to gw itself. Candidates that aren't
+// regular executable files are skipped; callers do not try to emulate shell
+// ENOEXEC or bad-interpreter retries across later PATH entries beyond that.
 func findNativeExecutable(tool string, getenv gwclient.GetenvFunc) (string, int) {
 	paths, code := findNativeExecutablePaths(tool, getenv)
 	if len(paths) == 0 {

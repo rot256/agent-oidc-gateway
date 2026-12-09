@@ -67,11 +67,18 @@ func runGit(ctx context.Context, args []string, opts cliOptions) int {
 	}
 	absGitBin := gitBin
 	if !filepath.IsAbs(absGitBin) {
-		abs, err := filepath.Abs(absGitBin)
+		wd, err := os.Getwd()
 		if err != nil {
 			return launchFailure(opts.stderr, "gw git", err)
 		}
-		absGitBin = abs
+		// Prefix cwd without filepath.Clean so ".." components after symlinks
+		// retain their kernel/shell path meaning, and use the exact same string
+		// for both exec and GW_INTERNAL_GIT_BIN.
+		if strings.HasSuffix(wd, "/") {
+			absGitBin = wd + absGitBin
+		} else {
+			absGitBin = wd + "/" + absGitBin
+		}
 	}
 
 	plan, err := gwclient.PrepareGitExec(ctx, args, gwclient.GitExecOptions{
@@ -88,6 +95,9 @@ func runGit(ctx context.Context, args []string, opts cliOptions) int {
 		return launchFailure(opts.stderr, "gw git", err)
 	}
 
+	// Exec the single selected regular executable file directly; do not try to
+	// emulate shell ENOEXEC/bad-interpreter fallback across later PATH entries
+	// so the launched binary always matches GW_INTERNAL_GIT_BIN.
 	return execNativeTool(absGitBin, "git", plan.Args, plan.Env, opts.stderr)
 }
 

@@ -136,10 +136,20 @@ func splitPOSIXSingleQuotedWords(s string) ([]string, bool) {
 	return words, true
 }
 
+func resolveGitSSHGetenv(opts GitSSHShimOptions) GetenvFunc {
+	if opts.Getenv != nil {
+		return opts.Getenv
+	}
+	if opts.Environ != nil {
+		return func(k string) string { v, _ := lookupEnvSlice(opts.Environ, k); return v }
+	}
+	return defaultGetenv(nil)
+}
+
 // RunGitSSHShim implements the `'<abs path to gw>' --gw-ssh` transport entry
 // point invoked by Git via `GIT_SSH_COMMAND` under `gw git`.
 func RunGitSSHShim(ctx context.Context, sshArgs []string, opts GitSSHShimOptions) (GitSSHShimResult, error) {
-	getenv := defaultGetenv(opts.Getenv)
+	getenv := resolveGitSSHGetenv(opts)
 	isTransient := getenv(envGitRouted) == "1"
 
 	foreignResult := func() (GitSSHShimResult, error) {
@@ -324,8 +334,8 @@ func resolveForeignGitSSH(
 	isTransient bool,
 	opts GitSSHShimOptions,
 ) (GitSSHShimResult, error) {
-	getenv := defaultGetenv(opts.Getenv)
-	env := StripBootstrapEnv(opts.Environ)
+	getenv := resolveGitSSHGetenv(opts)
+	env := unsetEnvVars(StripBootstrapEnv(opts.Environ), envGitBin)
 
 	var launcher GitForeignSSHLauncher
 	if isTransient {
@@ -352,7 +362,7 @@ func resolveForeignGitSSH(
 			env = unsetEnvVars(env, "GIT_SSH")
 		}
 		env = unsetEnvVars(env,
-			envGitRouted, envGitCwd, envGitBin,
+			envGitRouted, envGitCwd,
 			envGitHasSSHCmd, envGitOrigSSHCmd,
 			envGitHasSSH, envGitOrigSSH,
 			envGitHasSSHVariant, envGitOrigSSHVariant,
@@ -369,7 +379,11 @@ func resolveForeignGitSSH(
 		case origCmd != "" && !isOwnGitSSHCommand(origCmd):
 			launcher = GitForeignSSHLauncher{Kind: "command", Command: origCmd}
 		default:
-			if coreCmd := lookupFileCoreSSHCommand(ctx, opts.Cwd, getenv, env); coreCmd != "" && !isOwnGitSSHCommand(coreCmd) {
+			coreCmd, err := lookupFileCoreSSHCommand(ctx, opts.Cwd, opts.Environ, getenv, env)
+			if err != nil {
+				return GitSSHShimResult{Action: GitSSHActionDone, ExitCode: sshExitTransportError}, err
+			}
+			if coreCmd != "" && !isOwnGitSSHCommand(coreCmd) {
 				launcher = GitForeignSSHLauncher{Kind: "command", Command: coreCmd}
 			} else if origSSH != "" {
 				launcher = GitForeignSSHLauncher{Kind: "exec", Command: origSSH}
@@ -393,14 +407,17 @@ func resolveForeignGitSSH(
 	}, nil
 }
 
-func lookupFileCoreSSHCommand(ctx context.Context, cwd string, getenv GetenvFunc, env []string) string {
-	gitBin, err := resolveHelperGitBinary(getenv)
+func lookupFileCoreSSHCommand(ctx context.Context, cwd string, callerEnv []string, getenv GetenvFunc, env []string) (string, error) {
+	gitBin, err := resolveHelperGitBinary(callerEnv, getenv)
 	if err != nil {
-		return ""
+		if errors.Is(err, ErrInvalidGitBin) {
+			return "", err
+		}
+		return "", nil
 	}
 	out, _, err := runGitConfigCmd(ctx, gitBin, cwd, env, "config", "--get", "--null", "core.sshCommand")
 	if err != nil {
-		return ""
+		return "", nil
 	}
-	return strings.TrimSuffix(string(out), "\x00")
+	return strings.TrimSuffix(string(out), "\x00"), nil
 }

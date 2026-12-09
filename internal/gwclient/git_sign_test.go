@@ -1555,7 +1555,7 @@ func TestLookupUserSSHSignProgramTypedErrors(t *testing.T) {
 			"GIT_CONFIG_NOSYSTEM=1",
 			"GIT_CONFIG_GLOBAL=/dev/null",
 		}
-		prog, err := lookupUserSSHSignProgram(context.Background(), dir, func(k string) string { v, _ := lookupEnvSlice(env, k); return v }, env)
+		prog, err := lookupUserSSHSignProgram(context.Background(), dir, env, func(k string) string { v, _ := lookupEnvSlice(env, k); return v }, env)
 		if err != nil || prog != "" {
 			t.Fatalf("lookupUserSSHSignProgram unset = (%q, %v), want (\"\", nil)", prog, err)
 		}
@@ -1599,7 +1599,7 @@ func TestLookupUserSSHSignProgramTypedErrors(t *testing.T) {
 			"GIT_CONFIG_NOSYSTEM=1",
 			"GIT_CONFIG_GLOBAL=/dev/null",
 		}
-		got, err := lookupUserSSHSignProgram(context.Background(), relDir, func(k string) string { v, _ := lookupEnvSlice(env, k); return v }, env)
+		got, err := lookupUserSSHSignProgram(context.Background(), relDir, env, func(k string) string { v, _ := lookupEnvSlice(env, k); return v }, env)
 		if err != nil || got != "" {
 			t.Fatalf("lookupUserSSHSignProgram(PATH=.) = (%q, %v), want (\"\", nil)", got, err)
 		}
@@ -1646,10 +1646,101 @@ func TestLookupUserSSHSignProgramTypedErrors(t *testing.T) {
 			"PATH=" + filepath.Dir(gitBin),
 			envGitBin + "=./git",
 		}
-		_, err := lookupUserSSHSignProgram(context.Background(), dir, func(k string) string { v, _ := lookupEnvSlice(env, k); return v }, env)
+		_, err := lookupUserSSHSignProgram(context.Background(), dir, env, func(k string) string { v, _ := lookupEnvSlice(env, k); return v }, env)
 		var lookupErr *SignProgramLookupError
-		if !errors.As(err, &lookupErr) || !errors.Is(err, ErrSignProgramLookup) {
-			t.Fatalf("err = %v, want *SignProgramLookupError", err)
+		var gitBinErr *InvalidGitBinError
+		if !errors.As(err, &lookupErr) || !errors.Is(err, ErrSignProgramLookup) ||
+			!errors.Is(err, ErrInvalidGitBin) || !errors.As(err, &gitBinErr) || gitBinErr.Reason != GitBinReasonNotAbsolute {
+			t.Fatalf("err = %v, want *SignProgramLookupError wrapping *InvalidGitBinError(NotAbsolute)", err)
+		}
+	})
+
+	t.Run("routed-invalid-git-bin-fails-typed-without-path-fallback", func(t *testing.T) {
+		selfExe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		selfLinkDir := filepath.Join(dir, "self-link-dir")
+		if err := os.Mkdir(selfLinkDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		selfLink := filepath.Join(selfLinkDir, "git")
+		if err := os.Symlink(selfExe, selfLink); err != nil {
+			t.Fatal(err)
+		}
+
+		fakePathDir := filepath.Join(dir, "routed-fake-path")
+		if err := os.Mkdir(fakePathDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		marker := filepath.Join(dir, "routed-fallback-git-ran")
+		fakeGit := filepath.Join(fakePathDir, "git")
+		if err := os.WriteFile(fakeGit, []byte("#!/bin/sh\necho FALLBACK > "+strconv.Quote(marker)+"\nexit 99\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		cases := []struct {
+			name       string
+			extraEnv   []string
+			wantReason GitBinErrorReason
+		}{
+			{
+				name:       "missing",
+				extraEnv:   []string{envGitRouted + "=1"},
+				wantReason: GitBinReasonMissing,
+			},
+			{
+				name:       "missing-empty-routed-marker",
+				extraEnv:   []string{envGitRouted + "="},
+				wantReason: GitBinReasonMissing,
+			},
+			{
+				name:       "empty",
+				extraEnv:   []string{envGitRouted + "=1", envGitBin + "="},
+				wantReason: GitBinReasonEmpty,
+			},
+			{
+				name:       "not-absolute",
+				extraEnv:   []string{envGitRouted + "=1", envGitBin + "=./git"},
+				wantReason: GitBinReasonNotAbsolute,
+			},
+			{
+				name:       "self-exe",
+				extraEnv:   []string{envGitRouted + "=1", envGitBin + "=" + selfExe},
+				wantReason: GitBinReasonResolvesToSelf,
+			},
+			{
+				name:       "self-symlink",
+				extraEnv:   []string{envGitRouted + "=1", envGitBin + "=" + selfLink},
+				wantReason: GitBinReasonResolvesToSelf,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				env := append([]string{
+					"PATH=" + fakePathDir + ":" + filepath.Dir(gitBin),
+					"GIT_CONFIG_NOSYSTEM=1",
+					"GIT_CONFIG_GLOBAL=/dev/null",
+				}, tc.extraEnv...)
+				res, err := RunSignHelper(context.Background(), []string{"-Y", "sign", "-n", "git", "-f", personalKey, buf}, SignHelperOptions{
+					Cwd:     dir,
+					Environ: env,
+				})
+				if res.Action != SignHelperActionDone || res.ExitCode == 0 {
+					t.Fatalf("res = %+v, want Action=Done ExitCode!=0", res)
+				}
+				var lookupErr *SignProgramLookupError
+				var gitBinErr *InvalidGitBinError
+				if !errors.As(err, &lookupErr) || !errors.Is(err, ErrSignProgramLookup) ||
+					!errors.Is(err, ErrInvalidGitBin) || !errors.As(err, &gitBinErr) ||
+					gitBinErr.Reason != tc.wantReason {
+					t.Fatalf("err = %v, want *SignProgramLookupError wrapping *InvalidGitBinError(reason=%d)", err, tc.wantReason)
+				}
+				if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
+					t.Fatalf("helper searched PATH fallback git (stat err=%v)", statErr)
+				}
+			})
 		}
 	})
 
@@ -1692,7 +1783,7 @@ func TestLookupUserSSHSignProgramTypedErrors(t *testing.T) {
 		env := []string{"PATH=" + slowBin + ":/usr/bin:/bin"}
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		defer cancel()
-		_, err := lookupUserSSHSignProgram(ctx, dir, func(k string) string { v, _ := lookupEnvSlice(env, k); return v }, env)
+		_, err := lookupUserSSHSignProgram(ctx, dir, env, func(k string) string { v, _ := lookupEnvSlice(env, k); return v }, env)
 		var lookupErr *SignProgramLookupError
 		if !errors.As(err, &lookupErr) || !errors.Is(err, ErrSignProgramLookup) || !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("err = %v, want *SignProgramLookupError wrapping DeadlineExceeded", err)

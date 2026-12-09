@@ -3,6 +3,7 @@ package gwclient
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -131,21 +132,68 @@ func resolveGitSSHCommand() (string, error) {
 	return shellQuote(exe) + " " + GitSSHInternalFlag, nil
 }
 
+// ErrInvalidGitBin indicates GW_INTERNAL_GIT_BIN is missing, empty, not an
+// absolute path, or resolves to the gw executable itself.
+var ErrInvalidGitBin = errors.New("invalid " + envGitBin)
+
+// GitBinErrorReason classifies why GW_INTERNAL_GIT_BIN was rejected.
+type GitBinErrorReason int
+
+const (
+	// GitBinReasonMissing indicates GW_INTERNAL_GIT_BIN was absent in a routed git environment.
+	GitBinReasonMissing GitBinErrorReason = iota
+	// GitBinReasonEmpty indicates GW_INTERNAL_GIT_BIN was empty in a routed git environment.
+	GitBinReasonEmpty
+	// GitBinReasonNotAbsolute indicates GW_INTERNAL_GIT_BIN was not an absolute path.
+	GitBinReasonNotAbsolute
+	// GitBinReasonResolvesToSelf indicates GW_INTERNAL_GIT_BIN resolves to gw itself.
+	GitBinReasonResolvesToSelf
+)
+
+// InvalidGitBinError is returned when a git helper cannot accept GW_INTERNAL_GIT_BIN.
+type InvalidGitBinError struct {
+	Reason GitBinErrorReason
+}
+
+func (e *InvalidGitBinError) Error() string {
+	switch e.Reason {
+	case GitBinReasonMissing:
+		return fmt.Sprintf("missing %s in routed git environment", envGitBin)
+	case GitBinReasonEmpty:
+		return fmt.Sprintf("empty %s in routed git environment", envGitBin)
+	case GitBinReasonNotAbsolute:
+		return fmt.Sprintf("invalid %s: must be an absolute path", envGitBin)
+	case GitBinReasonResolvesToSelf:
+		return fmt.Sprintf("invalid %s: resolves to gw itself", envGitBin)
+	default:
+		return ErrInvalidGitBin.Error()
+	}
+}
+
+func (e *InvalidGitBinError) Unwrap() error { return ErrInvalidGitBin }
+
 // PrepareGitExec builds the transient GitHub and commit-signing routing
 // environment for `gw git <args>` without contacting the gateway, opening the
 // workspace, parsing Git arguments, or writing into repository config.
 // Whether to sign is left to Git's own configuration (commit.gpgSign,
 // tag.gpgSign, push.gpgSign, -S, --no-gpg-sign).
 // When GW_INTERNAL_GIT_ROUTED is already present in the environment (with any
-// value, including empty), it passes through to native git unchanged (bootstrap
-// credentials still scrubbed); a child that unsets the marker while keeping
+// value, including empty), it passes through to native git with bootstrap
+// credentials scrubbed and GW_INTERNAL_GIT_BIN updated to the git binary
+// selected by this invocation; a child that unsets the marker while keeping
 // gw's transient settings gets whatever git does with that environment, the
 // same as plain git.
 func PrepareGitExec(ctx context.Context, args []string, opts GitExecOptions) (GitExecPlan, error) {
 	if _, ok := lookupEnvSlice(opts.Environ, envGitRouted); ok {
+		env := StripBootstrapEnv(opts.Environ)
+		if absGit := resolveAbsoluteGitBin(opts.GitBin, opts.Cwd); absGit != "" {
+			env = setEnvVar(env, envGitBin, absGit)
+		} else {
+			env = unsetEnvVars(env, envGitBin)
+		}
 		return GitExecPlan{
 			Args: append([]string(nil), args...),
-			Env:  StripBootstrapEnv(opts.Environ),
+			Env:  env,
 		}, nil
 	}
 	if ctx != nil {
@@ -165,32 +213,87 @@ func PrepareGitExec(ctx context.Context, args []string, opts GitExecOptions) (Gi
 	}, nil
 }
 
+// resolveAbsoluteGitBin makes a relative gitBin absolute by prefixing cwd (or
+// os.Getwd) WITHOUT filepath.Clean, and returns already-absolute paths
+// verbatim, so ".." components after symlinks keep their filesystem meaning.
 func resolveAbsoluteGitBin(gitBin, cwd string) string {
 	if gitBin == "" {
 		return ""
 	}
 	if filepath.IsAbs(gitBin) {
-		return filepath.Clean(gitBin)
+		return gitBin
 	}
-	if cwd != "" && filepath.IsAbs(cwd) {
-		return filepath.Join(cwd, gitBin)
+	base := cwd
+	if base == "" || !filepath.IsAbs(base) {
+		wd, err := os.Getwd()
+		if err != nil || !filepath.IsAbs(wd) {
+			return ""
+		}
+		base = wd
 	}
-	if abs, err := filepath.Abs(gitBin); err == nil {
-		return abs
+	if strings.HasSuffix(base, "/") {
+		return base + gitBin
 	}
-	return ""
+	return base + "/" + gitBin
+}
+
+// lookupHelperEnv reports whether key is set in environ (when non-nil) or via
+// getenv, preserving empty-but-present entries when environ is supplied.
+func lookupHelperEnv(environ []string, getenv GetenvFunc, key string) (string, bool) {
+	if environ != nil {
+		if v, ok := lookupEnvSlice(environ, key); ok {
+			return v, true
+		}
+	}
+	if getenv != nil {
+		if v := getenv(key); v != "" {
+			return v, true
+		}
+		return "", false
+	}
+	if environ == nil {
+		return os.LookupEnv(key)
+	}
+	return "", false
 }
 
 // resolveHelperGitBinary returns the absolute git path selected by `gw git`
-// when invoked as its child (via envGitBin), falling back to a PATH lookup
-// excluding self only when invoked outside `gw git`.
-func resolveHelperGitBinary(getenv GetenvFunc) (string, error) {
-	getenv = defaultGetenv(getenv)
-	if gitBin := getenv(envGitBin); gitBin != "" {
-		if !filepath.IsAbs(gitBin) {
-			return "", fmt.Errorf("invalid %s: must be an absolute path", envGitBin)
+// when invoked as its child (via envGitBin). When GW_INTERNAL_GIT_ROUTED is
+// present, a missing, empty, non-absolute, or self-resolving value fails with
+// *InvalidGitBinError instead of re-searching PATH. Outside `gw git`, it falls
+// back to a PATH lookup excluding self when envGitBin is unset.
+func resolveHelperGitBinary(environ []string, getenv GetenvFunc) (string, error) {
+	_, routed := lookupHelperEnv(environ, getenv, envGitRouted)
+	gitBin, hasGitBin := lookupHelperEnv(environ, getenv, envGitBin)
+	if routed {
+		if !hasGitBin {
+			return "", &InvalidGitBinError{Reason: GitBinReasonMissing}
 		}
-		return filepath.Clean(gitBin), nil
+		if gitBin == "" {
+			return "", &InvalidGitBinError{Reason: GitBinReasonEmpty}
+		}
+	}
+	if gitBin != "" {
+		if !filepath.IsAbs(gitBin) {
+			return "", &InvalidGitBinError{Reason: GitBinReasonNotAbsolute}
+		}
+		if isSelfExecutablePath(gitBin) {
+			return "", &InvalidGitBinError{Reason: GitBinReasonResolvesToSelf}
+		}
+		return gitBin, nil
+	}
+	if getenv == nil && environ != nil {
+		if _, hasPATH := lookupEnvSlice(environ, "PATH"); hasPATH {
+			getenv = func(k string) string { v, _ := lookupEnvSlice(environ, k); return v }
+		} else {
+			getenv = func(k string) string {
+				if k == "PATH" {
+					return "/bin:/usr/bin"
+				}
+				v, _ := lookupEnvSlice(environ, k)
+				return v
+			}
+		}
 	}
 	return lookPathExcludingSelf("git", getenv)
 }

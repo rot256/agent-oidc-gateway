@@ -249,13 +249,15 @@ func TestPrepareGitExecNestedPassthrough(t *testing.T) {
 	}
 	routed := buildRoutedGitEnv(baseEnv, "/work", func(string) string { return "" }, ownShimCmd, "/usr/local/bin/gw", "/usr/bin/git")
 
-	// 1. Marker set (GW_INTERNAL_GIT_ROUTED=1) -> pure passthrough, scrubbing
-	// bootstrap credentials.
+	// 1. Marker set (GW_INTERNAL_GIT_ROUTED=1) -> passthrough, scrubbing
+	// bootstrap credentials and updating GW_INTERNAL_GIT_BIN to the git binary
+	// selected by this nested invocation.
 	withBootstrap := append(slices.Clone(routed), EnvClientToken+"=secret-bootstrap")
 	plan, err := PrepareGitExec(context.Background(), []string{"status"}, GitExecOptions{
 		Cwd:     "/work/sub",
 		Environ: withBootstrap,
 		Getenv:  func(string) string { return "" },
+		GitBin:  "/usr/bin/git",
 	})
 	if err != nil {
 		t.Fatalf("nested PrepareGitExec: %v", err)
@@ -270,30 +272,67 @@ func TestPrepareGitExecNestedPassthrough(t *testing.T) {
 		t.Fatalf("nested plan.Env leaked %s", EnvClientToken)
 	}
 
-	// 2. Marker set with empty value (GW_INTERNAL_GIT_ROUTED=) -> pure passthrough.
+	// Nested gw git selecting a different git binary updates GW_INTERNAL_GIT_BIN
+	// rather than keeping the inherited outer value (preserving symlink/.. paths).
+	nestedOverride, err := PrepareGitExec(context.Background(), []string{"status"}, GitExecOptions{
+		Cwd:     "/work/sub",
+		Environ: routed,
+		Getenv:  func(string) string { return "" },
+		GitBin:  "link/../git",
+	})
+	if err != nil {
+		t.Fatalf("nested PrepareGitExec with new GitBin: %v", err)
+	}
+	wantNestedGit := "/work/sub/link/../git"
+	if got, ok := lookupEnvSlice(nestedOverride.Env, envGitBin); !ok || got != wantNestedGit {
+		t.Fatalf("nested %s = (%q, %v), want (%q, true)", envGitBin, got, ok, wantNestedGit)
+	}
+	if !slices.Equal(nestedOverride.Env, setEnvVar(routed, envGitBin, wantNestedGit)) {
+		t.Fatalf("nested PrepareGitExec altered unexpected env entries")
+	}
+
+	// Nested gw git with empty GitBin clears inherited GW_INTERNAL_GIT_BIN.
+	nestedNoGit, err := PrepareGitExec(context.Background(), []string{"status"}, GitExecOptions{
+		Cwd:     "/work/sub",
+		Environ: routed,
+		Getenv:  func(string) string { return "" },
+	})
+	if err != nil {
+		t.Fatalf("nested PrepareGitExec without GitBin: %v", err)
+	}
+	if got, ok := lookupEnvSlice(nestedNoGit.Env, envGitBin); ok {
+		t.Fatalf("nested PrepareGitExec without GitBin kept %s=%q", envGitBin, got)
+	}
+
+	// 2. Marker set with empty value (GW_INTERNAL_GIT_ROUTED=) -> passthrough
+	// with GW_INTERNAL_GIT_BIN updated to selected git.
 	emptyMarker := setEnvVar(routed, envGitRouted, "")
 	plan, err = PrepareGitExec(context.Background(), []string{"status"}, GitExecOptions{
 		Cwd:     "/work/sub",
 		Environ: append(slices.Clone(emptyMarker), EnvClientToken+"=secret-bootstrap"),
 		Getenv:  func(string) string { return "" },
+		GitBin:  "/usr/bin/git",
 	})
 	if err != nil || !slices.Equal(plan.Env, emptyMarker) {
 		t.Fatalf("empty-marker PrepareGitExec: err=%v, env changed=%v", err, !slices.Equal(plan.Env, emptyMarker))
 	}
 
-	// 3. Marker present with altered GIT_SSH_COMMAND -> pure passthrough.
+	// 3. Marker present with altered GIT_SSH_COMMAND -> passthrough with
+	// GW_INTERNAL_GIT_BIN updated to selected git.
 	alteredSSH := setEnvVar(routed, "GIT_SSH_COMMAND", "ssh -i /child/key")
 	plan, err = PrepareGitExec(context.Background(), []string{"status"}, GitExecOptions{
 		Cwd:     "/work/sub",
 		Environ: alteredSSH,
 		Getenv:  func(string) string { return "" },
+		GitBin:  "/usr/bin/git",
 	})
 	if err != nil || !slices.Equal(plan.Env, alteredSSH) {
 		t.Fatalf("alteredSSH PrepareGitExec: err=%v, env changed=%v", err, !slices.Equal(plan.Env, alteredSSH))
 	}
 
 	// 4. Marker absent -> fresh outer invocation (routes normally), resolves
-	// relative GitBin against Cwd, and overwrites any stale GW_INTERNAL_GIT_BIN.
+	// relative GitBin against Cwd without Clean (preserving ".." after symlinks),
+	// and overwrites any stale GW_INTERNAL_GIT_BIN.
 	freshDir := t.TempDir()
 	freshEnv := []string{
 		"PATH=/usr/bin:/bin",
@@ -312,7 +351,7 @@ func TestPrepareGitExecNestedPassthrough(t *testing.T) {
 	if got, ok := lookupEnvSlice(freshPlan.Env, envGitRouted); !ok || got != "1" {
 		t.Fatalf("fresh PrepareGitExec did not set %s=1: (%q, %v)", envGitRouted, got, ok)
 	}
-	wantGitBin := filepath.Join(freshDir, "bin", "git")
+	wantGitBin := freshDir + "/./bin/git"
 	if got, ok := lookupEnvSlice(freshPlan.Env, envGitBin); !ok || got != wantGitBin {
 		t.Fatalf("fresh %s = (%q, %v), want (%q, true)", envGitBin, got, ok, wantGitBin)
 	}
