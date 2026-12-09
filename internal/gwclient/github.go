@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
@@ -114,54 +115,83 @@ func IsAuthenticationError(err error) bool {
 	return false
 }
 
-func shellQuoteHintArg(value string) string {
-	if !strings.ContainsFunc(value, isInvisibleOrControlDisplayRune) {
-		return shellQuote(value)
-	}
+func posixSingleQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+}
+
+func isControlOrFormatRune(r rune) bool {
+	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+}
+
+func escapeJSONControlAndFormat(raw []byte) string {
 	var b strings.Builder
-	b.Grow(len(value) + 8)
-	b.WriteString("$'")
-	for _, r := range value {
-		switch {
-		case r == '\\':
-			b.WriteString(`\\`)
-		case r == '\'':
-			b.WriteString(`\'`)
-		case isInvisibleOrControlDisplayRune(r):
+	b.Grow(len(raw))
+	for _, r := range string(raw) {
+		if isControlOrFormatRune(r) {
 			if r <= 0xFFFF {
 				fmt.Fprintf(&b, "\\u%04x", r)
 			} else {
-				fmt.Fprintf(&b, "\\U%08x", r)
+				r1, r2 := utf16.EncodeRune(r)
+				fmt.Fprintf(&b, "\\u%04x\\u%04x", r1, r2)
 			}
-		default:
-			b.WriteRune(r)
+			continue
 		}
+		b.WriteRune(r)
 	}
-	b.WriteByte('\'')
 	return b.String()
 }
 
-// FormatGrantHint formats a safe, shell-quoted `gw request` command hint when
-// err is a gateway 403 grant_missing error carrying validated GitHub Need
-// selectors. Control, format/joiner, and non-ASCII whitespace characters are
-// escaped visibly with ANSI-C $'...' quoting so valid targets are never dropped
-// or rendered invisibly.
+func formatGrantHintNeeds(needs []GrantNeed) string {
+	if len(needs) == 0 {
+		return ""
+	}
+	hasUnsafe := false
+	for _, n := range needs {
+		if strings.ContainsFunc(n.Permission, isControlOrFormatRune) || strings.ContainsFunc(n.Target, isControlOrFormatRune) {
+			hasUnsafe = true
+			break
+		}
+	}
+	if !hasUnsafe {
+		parts := make([]string, len(needs))
+		for i, n := range needs {
+			parts[i] = posixSingleQuote(n.Permission + "=" + n.Target)
+		}
+		return "run: gw request " + strings.Join(parts, " ")
+	}
+	escaped := make([]string, len(needs))
+	for i, n := range needs {
+		escaped[i] = EscapeDisplayName(n.Permission + "=" + n.Target)
+	}
+	hint := "target contains invisible characters (no shell command): " + strings.Join(escaped, ", ")
+	if raw, err := strictjson.Marshal(struct {
+		Pairs []GrantNeed `json:"pairs"`
+	}{Pairs: needs}, jsontext.EscapeForHTML(false)); err == nil {
+		hint += "; use gw request --json - with " + escapeJSONControlAndFormat(raw)
+	}
+	return hint
+}
+
+// FormatGrantHint formats a safe `gw request` hint when err is a gateway 403
+// grant_missing error carrying validated GitHub Need selectors. Printable
+// targets use POSIX single-quote quoting ('...', with '\'' for embedded single
+// quotes) so the command is byte-exact in every POSIX shell regardless of
+// locale. Targets containing control or Unicode format runes do not emit a
+// shell command; instead they render visible escapes, warn about invisible
+// characters, and provide the exact JSON payload for `gw request --json -`.
 func FormatGrantHint(err error) string {
 	var apiErr *RemoteAPIError
 	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden || apiErr.Code != "grant_missing" || len(apiErr.Need) == 0 {
 		return ""
 	}
-	parts := make([]string, 0, len(apiErr.Need))
+	valid := make([]GrantNeed, 0, len(apiErr.Need))
 	for _, n := range apiErr.Need {
 		if !isValidGrantNeed(n) {
 			continue
 		}
-		parts = append(parts, shellQuoteHintArg(n.Permission+"="+n.Target))
+		valid = append(valid, n)
 	}
-	if len(parts) == 0 {
-		return ""
-	}
-	return "run: gw request " + strings.Join(parts, " ")
+	return formatGrantHintNeeds(valid)
 }
 
 // FormatGitHubAPIError formats a safe diagnostic for errors returned by

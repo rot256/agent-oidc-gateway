@@ -16,6 +16,7 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
+	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -546,7 +547,7 @@ func TestEncodeGitHubRequestEscapedCapAndErrorClassification(t *testing.T) {
 	if !IsMissingGrantError(grantErr) {
 		t.Fatal("expected IsMissingGrantError true")
 	}
-	wantHint := `run: gw request 'github:pull-requests:write=Acme/widgets' 'github:contents:write=Acme/widgets@agent/app/fix$(id);it'"'"'s&ok' 'github:contents:write=Acme/widgets@tag:v1 delete'`
+	wantHint := `run: gw request 'github:pull-requests:write=Acme/widgets' 'github:contents:write=Acme/widgets@agent/app/fix$(id);it'\''s&ok' 'github:contents:write=Acme/widgets@tag:v1 delete'`
 	gotHint := FormatGrantHint(grantErr)
 	if gotHint != wantHint {
 		t.Fatalf("unexpected grant hint:\n got: %s\nwant: %s", gotHint, wantHint)
@@ -745,41 +746,119 @@ func TestCurrentGitBranchAmbiguousTagAndNonBranchHead(t *testing.T) {
 	}
 }
 
-func TestFormatGrantHintPreservesNBSPAndZWJTargets(t *testing.T) {
-	nbspTarget := "Acme/widgets@main\u00a0"
-	zwjTarget := "Acme/widgets@a\u200db"
-	grantErr := parseRemoteAPIError(&http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header)}, []byte(
-		`{"error":{"code":"grant_missing","message":"missing","need":[`+
-			`{"permission":"github:contents:write","target":"Acme/widgets@main\u00a0"},`+
-			`{"permission":"github:contents:write","target":"Acme/widgets@a\u200db"}]}}`,
-	))
-	if len(grantErr.Need) != 2 || grantErr.Need[0].Target != nbspTarget || grantErr.Need[1].Target != zwjTarget {
-		t.Fatalf("parseRemoteAPIError dropped valid NBSP/ZWJ needs: %+v", grantErr.Need)
+func TestFormatGrantHintShellPortabilityCorpus(t *testing.T) {
+	corpus := []struct {
+		name        string
+		target      string
+		validGitHub bool
+		noCommand   bool
+		wantEscape  string
+	}{
+		{name: "ascii", target: "Acme/widgets@main", validGitHub: true},
+		{name: "nbsp", target: "Acme/widgets@main\u00a0", validGitHub: true},
+		{name: "zwj", target: "Acme/widgets@a\u200db", validGitHub: true, noCommand: true, wantEscape: `Acme/widgets@a\u200db`},
+		{name: "tag_rune_e0001", target: "Acme/widgets@a\U000e0001b", validGitHub: true, noCommand: true, wantEscape: `Acme/widgets@a\U000e0001b`},
+		{name: "single_quote", target: "Acme/widgets@it's", validGitHub: true},
+		{name: "backslash", target: `Acme/widgets@a\b`, validGitHub: false},
+		{name: "dollar", target: "Acme/widgets@a$HOME", validGitHub: true},
+		{name: "newline", target: "Acme/widgets@a\nb", validGitHub: false, noCommand: true, wantEscape: `Acme/widgets@a\u000ab`},
 	}
 
-	gotHint := FormatGrantHint(grantErr)
-	wantHint := `run: gw request $'github:contents:write=Acme/widgets@main\u00a0' $'github:contents:write=Acme/widgets@a\u200db'`
-	if gotHint != wantHint {
-		t.Fatalf("FormatGrantHint:\n got: %s\nwant: %s", gotHint, wantHint)
-	}
+	shells := []string{"sh", "bash"}
+	locales := []string{"C", "C.UTF-8"}
 
-	formatted := FormatGitHubAPIError(grantErr)
-	if !strings.Contains(formatted, wantHint) {
-		t.Fatalf("FormatGitHubAPIError dropped or altered hint:\n got: %s\nwant substring: %s", formatted, wantHint)
-	}
+	for _, tc := range corpus {
+		t.Run(tc.name, func(t *testing.T) {
+			need := GrantNeed{Permission: "github:contents:write", Target: tc.target}
+			hint := formatGrantHintNeeds([]GrantNeed{need})
+			if hint == "" {
+				t.Fatalf("formatGrantHintNeeds(%q) returned empty hint", tc.target)
+			}
 
-	// Verify bash in UTF-8 locale evaluates the hint arguments to the exact targets.
-	if bashBin, err := exec.LookPath("bash"); err == nil {
-		shCmd := strings.TrimPrefix(gotHint, "run: gw request ")
-		cmd := exec.Command(bashBin, "-c", "for a in "+shCmd+"; do printf '%s\\n' \"$a\"; done")
-		cmd.Env = []string{"LC_ALL=C.UTF-8"}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("bash eval failed: %v (%s)", err, out)
-		}
-		wantOut := "github:contents:write=" + nbspTarget + "\ngithub:contents:write=" + zwjTarget + "\n"
-		if string(out) != wantOut {
-			t.Fatalf("bash evaluated hint = %q, want %q", string(out), wantOut)
-		}
+			if tc.validGitHub {
+				rawBody, err := strictjson.Marshal(map[string]any{
+					"error": map[string]any{
+						"code":    "grant_missing",
+						"message": "missing",
+						"need":    []GrantNeed{need},
+					},
+				})
+				if err != nil {
+					t.Fatalf("marshal error envelope: %v", err)
+				}
+				grantErr := parseRemoteAPIError(&http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header)}, rawBody)
+				if len(grantErr.Need) != 1 || grantErr.Need[0] != need {
+					t.Fatalf("parseRemoteAPIError Need = %+v, want [%+v]", grantErr.Need, need)
+				}
+				gotHint := FormatGrantHint(grantErr)
+				if gotHint != hint {
+					t.Fatalf("FormatGrantHint = %q, want %q", gotHint, hint)
+				}
+				if formatted := FormatGitHubAPIError(grantErr); !strings.Contains(formatted, gotHint) {
+					t.Fatalf("FormatGitHubAPIError missing hint:\n got: %s\nwant substring: %s", formatted, gotHint)
+				}
+			}
+
+			if tc.noCommand {
+				if strings.Contains(hint, "run: gw request") {
+					t.Fatalf("control/format target emitted a shell command: %q", hint)
+				}
+				if !strings.Contains(hint, "invisible characters") {
+					t.Fatalf("no-command hint does not mention invisible characters: %q", hint)
+				}
+				if !strings.Contains(hint, tc.wantEscape) {
+					t.Fatalf("no-command hint missing visible escape %q: %q", tc.wantEscape, hint)
+				}
+				for _, r := range hint {
+					if isControlOrFormatRune(r) {
+						t.Fatalf("no-command hint emitted raw control/format rune U+%04X in %q", r, hint)
+					}
+				}
+				const jsonMarker = "use gw request --json - with "
+				idx := strings.Index(hint, jsonMarker)
+				if idx < 0 {
+					t.Fatalf("no-command hint missing JSON payload marker: %q", hint)
+				}
+				var parsed struct {
+					Pairs []GrantNeed `json:"pairs"`
+				}
+				if err := strictjson.Unmarshal([]byte(hint[idx+len(jsonMarker):]), &parsed); err != nil {
+					t.Fatalf("unmarshal hint JSON payload: %v (hint=%q)", err, hint)
+				}
+				if len(parsed.Pairs) != 1 || parsed.Pairs[0] != need {
+					t.Fatalf("decoded hint JSON pairs = %+v, want [%+v]", parsed.Pairs, need)
+				}
+				return
+			}
+
+			const prefix = "run: gw request "
+			if !strings.HasPrefix(hint, prefix) {
+				t.Fatalf("printable target hint = %q, want prefix %q", hint, prefix)
+			}
+			if strings.Contains(hint, "$'") {
+				t.Fatalf("hint must use POSIX single-quoting, not ANSI-C $'...': %q", hint)
+			}
+			shArg := strings.TrimPrefix(hint, prefix)
+			wantArg := need.Permission + "=" + need.Target
+			for _, shellName := range shells {
+				shellBin, err := exec.LookPath(shellName)
+				if err != nil {
+					t.Logf("skipping %s: %v", shellName, err)
+					continue
+				}
+				for _, locale := range locales {
+					cmd := exec.Command(shellBin, "-c", "set -- "+shArg+"; [ $# -eq 1 ] && printf '%s' \"$1\"")
+					cmd.Env = []string{"LC_ALL=" + locale, "HOME=/should-not-expand"}
+					out, err := cmd.CombinedOutput()
+					if err != nil {
+						t.Fatalf("%s (%s) eval of %q failed: %v (%q)", shellName, locale, hint, err, out)
+					}
+					if string(out) != wantArg {
+						t.Fatalf("%s (%s) evaluated %q to %q (%x), want %q (%x)",
+							shellName, locale, hint, string(out), out, wantArg, []byte(wantArg))
+					}
+				}
+			}
+		})
 	}
 }
