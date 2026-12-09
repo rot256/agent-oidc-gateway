@@ -445,7 +445,12 @@ func TestAgentRequestStatusOwnerCursorPollAndCancel(t *testing.T) {
 			}
 			return res
 		}
-		first, second := makePending("example/first"), makePending("example/second")
+		earlier := makePending("example/earlier")
+		if err := m.DeclineRequest(requestNonceCtx(ctx, m, earlier.RequestID), earlier.RequestID, concApprover, nil); err != nil {
+			t.Fatalf("decline earlier request: %v", err)
+		}
+		time.Sleep(time.Millisecond)
+		first := makePending("example/first")
 		controlProblem(t, control(m, ctx, other, http.MethodGet, routeRequests+"/"+first.RequestID, ""), http.StatusNotFound)
 		otherPage := controlResult[requestPage](t, control(m, ctx, other, http.MethodGet, routeRequests, ""), http.StatusOK)
 		if len(otherPage.Requests) != 0 {
@@ -457,9 +462,9 @@ func TestAgentRequestStatusOwnerCursorPollAndCancel(t *testing.T) {
 		p1 := page("")
 		p2 := page("&cursor=" + p1.NextCursor)
 		if len(p1.Requests) != 1 || len(p2.Requests) != 1 || p1.NextCursor == "" || p2.NextCursor != "" ||
-			p1.Requests[0].RequestID <= p2.Requests[0].RequestID ||
+			p1.Requests[0].RequestID != first.RequestID || p2.Requests[0].RequestID != earlier.RequestID ||
 			p1.Requests[0].ApprovalURL != m.Config().StatusPage.EffectiveBaseURL()+"/approve/"+p1.Requests[0].RequestID {
-			t.Fatalf("time/ID pagination not stable for same-time submissions: %+v, %+v", p1, p2)
+			t.Fatalf("pagination not stable across pending and terminal requests: %+v, %+v", p1, p2)
 		}
 		get := func(id string) *httptest.ResponseRecorder {
 			return control(m, ctx, peer, http.MethodGet, routeRequests+"/"+id+"?wait=60", "")
@@ -469,7 +474,7 @@ func TestAgentRequestStatusOwnerCursorPollAndCancel(t *testing.T) {
 			go func() { waiters <- get(first.RequestID) }()
 		}
 		synctest.Wait()
-		controlProblem(t, get(second.RequestID), http.StatusTooManyRequests)
+		controlProblem(t, get(first.RequestID), http.StatusTooManyRequests)
 
 		r := controlResult[releaseResult](t, control(m, ctx, peer, http.MethodPost, routeRelease,
 			`{"pairs":[{"permission":"github:contents:read","target":"example/first"}]}`), http.StatusOK)
@@ -491,6 +496,7 @@ func TestAgentRequestStatusOwnerCursorPollAndCancel(t *testing.T) {
 			t.Fatalf("canceled request remained approvable: %v", err)
 		}
 
+		second := makePending("example/second")
 		go func() { waiters <- get(second.RequestID) }()
 		synctest.Wait()
 		next := *m.Config()

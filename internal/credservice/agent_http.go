@@ -98,8 +98,11 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 			route = routeCapabilities
 		case path == routeRequests:
 			route = routeRequests
-			if r.Method == http.MethodPost {
+			switch r.Method {
+			case http.MethodPost:
 				method = http.MethodPost
+			case http.MethodDelete:
+				method = http.MethodDelete
 			}
 		case strings.HasPrefix(path, routeRequests+"/"):
 			route = routeRequests + "/{id}"
@@ -138,7 +141,7 @@ func (m *Manager) AgentHandler(operations ...map[string]AgentOperation) http.Han
 		if r.Method != method {
 			allow := method
 			if route == routeRequests {
-				allow = "GET, POST"
+				allow = "GET, POST, DELETE"
 			} else if route == routeBearers+"/{id}" {
 				allow = "GET, DELETE"
 			} else if route == routeTokenize {
@@ -256,6 +259,13 @@ func (m *Manager) serveControl(w http.ResponseWriter, r *http.Request, identity 
 		_, _ = w.Write(body)
 		return http.StatusOK
 	case routeRequests:
+		if r.Method == http.MethodDelete {
+			res, err := c.clearPending(r.Context(), identity)
+			if err != nil {
+				return writeOperationError(w, err)
+			}
+			return jsonResponse(w, http.StatusOK, res)
+		}
 		if r.Method == http.MethodPost {
 			var in requestBody
 			if status := readBoundedControlJSON(w, r, &in, maxControlBody, true); status != 0 {
@@ -450,8 +460,6 @@ func writeOperationError(w http.ResponseWriter, err error) int {
 		return writeControlError(w, http.StatusTooManyRequests, "limit_reached", "This identity already has four submissions in progress. Try again when one finishes.", nil)
 	case errors.Is(err, errLiveGrantLimit):
 		return writeControlError(w, http.StatusTooManyRequests, "limit_reached", "This identity has too many live grants. Release unused grants and try again.", nil)
-	case errors.Is(err, errPendingLimit):
-		return writeControlError(w, http.StatusTooManyRequests, "limit_reached", "This identity has too many pending requests. Wait for a decision or release a pending pair.", nil)
 	case errors.Is(err, errActiveLimit):
 		return writeControlError(w, http.StatusTooManyRequests, "limit_reached", "This client has too many active identities. Release unused access and try again.", nil)
 	case errors.Is(err, errEmptyRequest):

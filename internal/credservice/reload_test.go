@@ -182,7 +182,8 @@ func TestAWSAgentSourceIPApprovalTermsDigest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reqB, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identity,
+	identityB := newTestIdentity(t, mgr)
+	reqB, err := mgr.RequestAccess(ctx, RequestAccessInput{Identity: identityB,
 		Pairs: []PairInput{{Permission: "aws:assume", Target: "role", SourceIP: "93.184.216.35"}},
 	})
 	if err != nil {

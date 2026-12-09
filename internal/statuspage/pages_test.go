@@ -1037,21 +1037,17 @@ func TestApprovalTermsChangeRerendersWithWarning(t *testing.T) {
 	expectPage(t, initial, http.StatusOK, []string{"acme/terms-repo", "2h Idle"}, []string{"Extends existing grant"})
 	staleForm := statusform.Approval(t, initial.Body.String())
 
-	// Approve a shorter overlapping grant so the pending request now becomes an extension, changing its terms.
-	shortReq, err := mgr.RequestAccess(ctx, credservice.RequestAccessInput{
+	// Append another pair to the pending request, changing its terms digest while keeping the same ID and nonce.
+	appended, err := mgr.RequestAccess(ctx, credservice.RequestAccessInput{
 		Identity: identity,
-		Lifetime: "1h",
-		Pairs:    []credservice.PairInput{{Permission: "github:read", Target: "acme/terms-repo"}},
+		Lifetime: "2h",
+		Pairs:    []credservice.PairInput{{Permission: "github:write", Target: "acme/terms-repo"}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	shortView, err := mgr.ApprovePageView(ctx, shortReq.RequestID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := mgr.ApproveRequest(approveCtx(ctx, shortView), shortReq.RequestID, "approver-1", nil); err != nil {
-		t.Fatal(err)
+	if appended.RequestID != req.RequestID {
+		t.Fatalf("appended.RequestID = %q, want %q", appended.RequestID, req.RequestID)
 	}
 
 	// Submitting the stale form for the SAME request (matching request_nonce, stale approval_terms)

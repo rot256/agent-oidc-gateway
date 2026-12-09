@@ -1268,6 +1268,7 @@ var uiExcludedLogEvents = map[string]string{
 	"request_created":                       "pending-request discovery channel (§5.2)",
 	"request_declined":                      "pending-request discovery channel (§5.2)",
 	"request_expired":                       "pending-request discovery channel (§5.2)",
+	"request_updated":                       "pending-request discovery channel (§5.2)",
 	"ssh_channel_idle_timeout":              "per-channel pre-exec idle timeout diagnostic",
 	"ssh_channel_limit_reached":             "per-connection/session SSH channel cap diagnostic",
 	"ssh_conn_limit_reached":                "per-session SSH connection cap diagnostic",

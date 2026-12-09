@@ -331,8 +331,9 @@ func TestApprovePageViewBranchOwnerDefaultAndWildcardFlags(t *testing.T) {
 
 	// If the repo's default branch changes to main while a request for main is pending,
 	// approving with stale terms fails with ErrApprovalTermsChanged and the refreshed view marks DefaultBranch.
+	mainIdentity := newTestIdentity(t, mgr)
 	mainReq, err := mgr.RequestAccess(ctx, RequestAccessInput{
-		Identity: identity,
+		Identity: mainIdentity,
 		Pairs:    []PairInput{{Permission: "github:contents:write", Target: "acme/widgets@main"}},
 	})
 	if err != nil {

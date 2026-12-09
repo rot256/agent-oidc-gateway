@@ -286,6 +286,7 @@ func TestReviewRechecksLiveExtension(t *testing.T) {
 		}
 		return req
 	}
+	newlyLive := approveRequest(t, m, submit("1h").RequestID)
 	pending := submit("2h")
 	checkReview := func(wantExtension bool, wantGrants int) *ApprovePageView {
 		t.Helper()
@@ -295,19 +296,14 @@ func TestReviewRechecksLiveExtension(t *testing.T) {
 		}
 		return view
 	}
-	original := checkReview(false, 0)
-	newlyLive := approveRequest(t, m, submit("1h").RequestID)
 	extended := checkReview(true, 1)
-	if original.Terms == extended.Terms {
-		t.Fatal("new overlap did not change the review terms")
-	}
-	if _, err := m.ApproveRequest(viewApproveCtx(ctx, original), pending.RequestID, concApprover, nil); !errors.Is(err, ErrApprovalTermsChanged) {
-		t.Fatalf("stale new-grant decision: %v", err)
-	}
 	if err := m.RevokeGrant(ctx, pending.SessionID, newlyLive.GrantID, concApprover, nil); err != nil {
 		t.Fatal(err)
 	}
 	fresh := checkReview(false, 0)
+	if extended.Terms == fresh.Terms {
+		t.Fatal("revoking overlap did not change the review terms")
+	}
 	if _, err := m.ApproveRequest(viewApproveCtx(ctx, extended), pending.RequestID, concApprover, nil); !errors.Is(err, ErrApprovalTermsChanged) {
 		t.Fatalf("stale extension after revoke: %v", err)
 	}

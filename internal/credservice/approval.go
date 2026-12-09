@@ -310,8 +310,10 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 			Reason:    "not_authorized",
 		}, ErrNotAuthorized
 	}
-	// Recheck provider bindings without holding the core lock. The
-	// pending inputs are immutable until the request reaches a decision.
+	// Recheck provider bindings without holding the core lock. Appending pairs
+	// to a pending request replaces pr.pairSpecs and pr.repoBindings with fresh
+	// copies, so these snapshots stay immutable and any concurrent addition is
+	// caught by the terms-digest check after reacquiring c.mu.
 	hasCloudflare := slices.ContainsFunc(pr.pairSpecs, func(ps pairWithSpec) bool {
 		return ps.cloudflareResource != ""
 	})

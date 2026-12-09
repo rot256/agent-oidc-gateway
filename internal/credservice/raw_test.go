@@ -266,13 +266,13 @@ func TestRawBackingReloadWithdrawsPendingAndActive(t *testing.T) {
 	rawPair := `{"permission":"token:raw","target":"deploy","max_redemptions":2}`
 	forwardPair := `{"permission":"token:use","target":"deploy@https://api.example.com"}`
 	rawRequest(t, m, p, rawPair, http.StatusOK)
-	pending := rawRequest(t, m, p, `{"permission":"token:raw","target":"deploy"}`, http.StatusOK)
 	forward := rawRequest(t, m, p, forwardPair, http.StatusOK)
 	view, err := m.ReviewRequest(t.Context(), forward.RequestID, "approver-1", nil)
 	if err != nil || !view.PairViews[0].RawDeliverable {
 		t.Fatal("forward-only review hid raw deliverability")
 	}
 	forwardID := approveRequest(t, m, forward.RequestID).GrantID
+	pending := rawRequest(t, m, p, `{"permission":"token:raw","target":"deploy"}`, http.StatusOK)
 
 	next := *c.cfg
 	next.Secrets = maps.Clone(next.Secrets)

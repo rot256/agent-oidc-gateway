@@ -564,6 +564,9 @@ func TestAlreadyGrantedChecksLifetimeAndRefreshAndReportsRealValues(t *testing.T
 	if err != nil || rNeedRefresh.AlreadyGranted || rNeedRefresh.ApproveURL == "" {
 		t.Fatalf("expected new approval when requesting refresh=true over refresh=false grant: res=%+v err=%v", rNeedRefresh, err)
 	}
+	if err := mgr.DeclineRequest(requestNonceCtx(context.Background(), mgr, rNeedRefresh.RequestID), rNeedRefresh.RequestID, "approver-1", nil); err != nil {
+		t.Fatal(err)
+	}
 
 	rNeed7d, err := mgr.RequestAccess(context.Background(), RequestAccessInput{Identity: identity,
 		Pairs:    []PairInput{{Permission: "github:contents:write", Target: "acme/infra"}},
@@ -572,6 +575,9 @@ func TestAlreadyGrantedChecksLifetimeAndRefreshAndReportsRealValues(t *testing.T
 	})
 	if err != nil || rNeed7d.AlreadyGranted || rNeed7d.ApproveURL == "" {
 		t.Fatalf("expected new approval when requesting 7d over default grant: res=%+v err=%v", rNeed7d, err)
+	}
+	if err := mgr.DeclineRequest(requestNonceCtx(context.Background(), mgr, rNeed7d.RequestID), rNeed7d.RequestID, "approver-1", nil); err != nil {
+		t.Fatal(err)
 	}
 
 	// Approve a 3d refresh=true grant, then request default refresh=false:

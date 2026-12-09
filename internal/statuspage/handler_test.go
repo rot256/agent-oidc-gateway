@@ -932,8 +932,9 @@ func TestApproverRoleRestrictionsAndDisallowedRows(t *testing.T) {
 	}
 
 	// 3. Allowed-only request renders enabled Approve button and approves directly.
+	okReqIdentity := newUIIdentity(t, svc)
 	okReq, err := svc.RequestAccess(context.Background(), credservice.RequestAccessInput{
-		Identity: mixedReqIdentity,
+		Identity: okReqIdentity,
 		Pairs:    []credservice.PairInput{{Permission: "github:contents:read", Target: "acme/infra"}},
 	})
 	if err != nil {

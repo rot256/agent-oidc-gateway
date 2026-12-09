@@ -234,16 +234,14 @@ func TestAgentLiveGrantAndPendingCaps(t *testing.T) {
 	}
 
 	manual := RequestAccessInput{Identity: owner, Pairs: []PairInput{{Permission: "sign:commit"}}}
-	var req *RequestAccessResult
-	for range maxPendingPerIdentity {
-		var err error
-		req, err = m.RequestAccess(ctx, manual)
-		if err != nil {
-			t.Fatal(err)
-		}
+	req, err := m.RequestAccess(ctx, manual)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := m.RequestAccess(ctx, manual); !errors.Is(err, errPendingLimit) {
-		t.Fatalf("pending cap: %v", err)
+	// Repeating the same manual pair appends idempotently to the single pending request.
+	req2, err := m.RequestAccess(ctx, manual)
+	if err != nil || req2.RequestID != req.RequestID {
+		t.Fatalf("repeat pending request = %+v, %v; want same ID %s", req2, err, req.RequestID)
 	}
 	view, err := m.ApprovePageView(ctx, req.RequestID)
 	if err != nil {
@@ -253,8 +251,8 @@ func TestAgentLiveGrantAndPendingCaps(t *testing.T) {
 		t.Fatalf("manual approval bypassed live grant cap: %v", err)
 	}
 	page := controlResult[requestPage](t, control(m, ctx, peer, http.MethodGet, routeRequests, ""), http.StatusOK)
-	if len(page.Requests) != maxPendingPerIdentity {
-		t.Fatalf("pending request count = %d", len(page.Requests))
+	if len(page.Requests) != 1 {
+		t.Fatalf("pending request count = %d, want 1", len(page.Requests))
 	}
 }
 

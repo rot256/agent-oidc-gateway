@@ -344,18 +344,19 @@ func TestTimingSweeperReclaimsTerminalRequests(t *testing.T) {
 		defer mgr.Close()
 		ctx := t.Context()
 		identity := newTestIdentity(t, mgr)
+		identity2 := newTestIdentity(t, mgr)
 
 		// Sweeper ticks land on t0+k*interval.
 		t0 := time.Now().Truncate(time.Minute)
 		declined := timingRequest(t, mgr, identity, "", nil)
-		expired := timingRequest(t, mgr, identity, "", nil)
 		if err := mgr.DeclineRequest(requestNonceCtx(ctx, mgr, declined.RequestID), declined.RequestID, "approver-1", nil); err != nil {
 			t.Fatalf("DeclineRequest: %v", err)
 		}
+		expired := timingRequest(t, mgr, identity, "", nil)
 		// Declined after a non-tick offset: eligible at t0+grace+30s, first
 		// tick at or after that is t0+grace+interval.
 		sleepUntil(t, t0.Add(30*time.Second))
-		lateDeclined := timingRequest(t, mgr, identity, "", nil)
+		lateDeclined := timingRequest(t, mgr, identity2, "", nil)
 		if err := mgr.DeclineRequest(requestNonceCtx(ctx, mgr, lateDeclined.RequestID), lateDeclined.RequestID, "approver-1", nil); err != nil {
 			t.Fatalf("DeclineRequest: %v", err)
 		}

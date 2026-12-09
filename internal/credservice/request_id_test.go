@@ -40,7 +40,8 @@ func TestRequestIDFormatAndCollisionRetry(t *testing.T) {
 
 	t.Run("regenerates on collision with pending and retained terminal requests", func(t *testing.T) {
 		m := newConcManager(t, concConfig(t))
-		_, id := enrollTestPeer(t, m)
+		_, id1 := enrollTestPeer(t, m)
+		_, id2 := enrollTestPeer(t, m)
 
 		seq := []string{
 			"aaaaaaaa", // first request (will remain pending)
@@ -62,7 +63,7 @@ func TestRequestIDFormatAndCollisionRetry(t *testing.T) {
 		}
 		m.core.mu.Unlock()
 
-		submit := func() *RequestAccessResult {
+		submit := func(id Identity) *RequestAccessResult {
 			t.Helper()
 			res, err := m.RequestAccess(ctx, RequestAccessInput{
 				Identity: id,
@@ -74,18 +75,18 @@ func TestRequestIDFormatAndCollisionRetry(t *testing.T) {
 			return res
 		}
 
-		r1 := submit()
+		r1 := submit(id1)
 		if r1.RequestID != "aaaaaaaa" {
 			t.Fatalf("r1.RequestID = %q, want aaaaaaaa", r1.RequestID)
 		}
-		r2 := submit()
+		r2 := submit(id2)
 		if r2.RequestID != "bbbbbbbb" {
 			t.Fatalf("r2.RequestID = %q, want bbbbbbbb", r2.RequestID)
 		}
 		if err := m.DeclineRequest(requestNonceCtx(ctx, m, r2.RequestID), r2.RequestID, concApprover, nil); err != nil {
 			t.Fatalf("DeclineRequest: %v", err)
 		}
-		r3 := submit()
+		r3 := submit(id2)
 		if r3.RequestID != "cccccccc" {
 			t.Fatalf("r3.RequestID = %q, want cccccccc", r3.RequestID)
 		}
@@ -373,11 +374,11 @@ func TestLongPollRejectsReusedRequestIDAfterEviction(t *testing.T) {
 				}()
 				synctest.Wait()
 
-				// Create a genuine second request Y, then atomically end and evict X
-				// and place Y under the reused ID while the waiter is waking up to
-				// re-acquire core.mu, directly exercising the pr != orig re-check.
+				// Create a genuine second request Y on idB, then atomically end and evict X
+				// and place Y under the reused ID (owned by ownerY) while the waiter is waking
+				// up to re-acquire core.mu, directly exercising the pr != orig re-check.
 				reqY, err := m.RequestAccess(ctx, RequestAccessInput{
-					Identity: ownerY,
+					Identity: idB,
 					Reason:   "replacement request Y",
 					Pairs:    []PairInput{{Permission: "github:read", Target: concRepo}},
 				})
@@ -389,15 +390,20 @@ func TestLongPollRejectsReusedRequestIDAfterEviction(t *testing.T) {
 				now := m.core.now().UTC()
 				prX := m.core.pendingByID[reusedID]
 				prY := m.core.pendingByID[reqY.RequestID]
+				sX := m.core.sessionsByID[prX.sessionID]
 				m.core.markPendingTerminalLocked(prX, RequestDeclined, "request_declined", now)
 				m.core.removeTerminalLocked(prX)
 				delete(m.core.pendingByID, prY.id)
 				if sY := m.core.sessionsByID[prY.sessionID]; sY != nil {
 					delete(sY.pending, prY.id)
-					prY.id = reusedID
+				}
+				prY.id = reusedID
+				if sameIdentity && sX != nil {
+					prY.principalID = ownerY.ID()
+					prY.sessionID = sX.id
+					sX.pending[reusedID] = prY
+				} else if sY := m.core.sessionsByID[prY.sessionID]; sY != nil {
 					sY.pending[reusedID] = prY
-				} else {
-					prY.id = reusedID
 				}
 				m.core.pendingByID[reusedID] = prY
 				m.core.mu.Unlock()
