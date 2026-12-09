@@ -44,9 +44,9 @@ For `github:contents:write`, specify a branch pattern (`OWNER/REPO@agent/<your-n
 with at most a single trailing `*`. To delete matching branches or tags, include
 the `delete` option (for example `'github:contents:write=OWNER/REPO@agent/<your-name>/* delete'`).
 To overwrite existing tags, include `update` (for example
-`'github:contents:write=OWNER/REPO@tag:v* update'`). Pull
-request creation and merge still require the PR base branch to be an allowed
-base branch (defaulting to the repository's default branch), and merging also
+`'github:contents:write=OWNER/REPO@tag:v* update'`). Pull request creation and
+merge require the PR base branch to be the repository's default branch (and
+listed in `allowed_bases` when configured for the repository), and merging also
 requires `github:contents:write` covering that base branch.
 
 Before reading `stdin` or `--body-file`, validating gateway-only constraints, or

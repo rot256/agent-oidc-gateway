@@ -240,7 +240,7 @@ github:
   # rulesets ("Block force pushes", "Restrict file paths").
   repos:
     acme/widgets:
-      # If set, this list must include the default branch for PR creation and edits.
+      # If set, this list must include the default branch for PR creation and merges.
       allowed_bases: [main]
 
 # Optional dedicated SSH key for git commit signing via sign@.
