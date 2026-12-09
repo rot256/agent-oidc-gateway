@@ -67,6 +67,10 @@ func safeWrap(msg string, cause error) error {
 	return &safeClientError{msg: msg, cause: cause}
 }
 
+func safeSentinel(sentinel error, suffix string) error {
+	return &safeClientError{msg: sentinel.Error() + suffix, cause: sentinel}
+}
+
 // FormatClientError renders a safe, single-line diagnostic for the agent:
 // RemoteAPIError status/code plus its gateway-authored message, known
 // gwclient-authored diagnostics, or a fixed category for transport/exec/OS

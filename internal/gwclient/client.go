@@ -816,7 +816,7 @@ func checkReplacementEligibleLocked(
 			}
 		}
 		_ = ws.saveCapabilitiesCacheLocked(existing.ID, ServicesFromCapabilities(capsResp))
-		return "", fmt.Errorf("%w (%s) for %s; use a different %s for another identity", ErrActiveEnrollment, existing.Record.Name, existing.Record.Origin, EnvDir)
+		return "", safeSentinel(ErrActiveEnrollment, fmt.Sprintf(" (%s) for %s; use a different %s for another identity", existing.Record.Name, existing.Record.Origin, EnvDir))
 	}
 
 	var apiErr *RemoteAPIError
@@ -1075,7 +1075,7 @@ func openGatewaySession(ctx context.Context, opts SessionOptions, ws *Workspace)
 		return nil, withHint(fmt.Errorf("%w at %s; run \"gw init\" to enroll a new identity", ErrCertificateExpired, gen.NotAfter.Format(time.RFC3339)))
 	}
 	if now.Before(gen.NotBefore) {
-		return nil, fmt.Errorf("%w until %s", ErrCertificateNotYetValid, gen.NotBefore.Format(time.RFC3339))
+		return nil, safeSentinel(ErrCertificateNotYetValid, fmt.Sprintf(" until %s", gen.NotBefore.Format(time.RFC3339)))
 	}
 
 	httpClient, err := newSessionMTLSClient(
@@ -1178,7 +1178,7 @@ func performRenewal(
 		return gen, curClient, false, false, withHint(fmt.Errorf("%w at %s; run \"gw init\" to enroll a new identity", ErrCertificateExpired, fresh.NotAfter.Format(time.RFC3339))), nil
 	}
 	if now.Before(fresh.NotBefore) {
-		return gen, curClient, false, false, fmt.Errorf("%w until %s", ErrCertificateNotYetValid, fresh.NotBefore.Format(time.RFC3339)), nil
+		return gen, curClient, false, false, safeSentinel(ErrCertificateNotYetValid, fmt.Sprintf(" until %s", fresh.NotBefore.Format(time.RFC3339))), nil
 	}
 
 	// Same generation, leaf refreshed concurrently by another invocation: adopt

@@ -92,12 +92,12 @@ func preflightRawRequest(refs []rawReference, getenv GetenvFunc) (rawRedeemReque
 	case "1":
 		in.AllowMissing = true
 	default:
-		return rawRedeemRequest{}, fmt.Errorf("%w: %s must be 0 or 1", ErrRunUsage, EnvAllowMissing)
+		return rawRedeemRequest{}, safeSentinel(ErrRunUsage, fmt.Sprintf(": %s must be 0 or 1", EnvAllowMissing))
 	}
 	for _, ref := range refs {
 		limit := 32*os.Getpagesize() - len(ref.name) - len("=\x00")
 		if limit <= 0 {
-			return rawRedeemRequest{}, fmt.Errorf("%w: no room for a raw value in %q", ErrRunUsage, ref.name)
+			return rawRedeemRequest{}, safeSentinel(ErrRunUsage, fmt.Sprintf(": no room for a raw value in %q", ref.name))
 		}
 		item := ref.item
 		item.MaxValueBytes = min(limit, secretpolicy.MaxRawValueBytes)
@@ -136,7 +136,7 @@ func (in *rawRedeemRequest) encode() error {
 		return errors.New("could not encode raw references")
 	}
 	if len(payload) > maxRawRequestBytes {
-		return fmt.Errorf("%w: raw references exceed the gateway's batch size limit", ErrRunUsage)
+		return safeSentinel(ErrRunUsage, ": raw references exceed the gateway's batch size limit")
 	}
 	in.payload = payload
 	return nil

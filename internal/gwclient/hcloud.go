@@ -43,7 +43,7 @@ func HCloudLocalCommand(args []string) bool {
 
 func validateHCloudProject(project string) error {
 	if !hetznerpolicy.ValidHetznerProjectName(project) {
-		return fmt.Errorf("%w: use a project name of 1–63 lowercase letters, digits, dots, underscores or hyphens, beginning with a letter or digit", ErrHCloudUsage)
+		return safeSentinel(ErrHCloudUsage, ": use a project name of 1–63 lowercase letters, digits, dots, underscores or hyphens, beginning with a letter or digit")
 	}
 	return nil
 }
@@ -52,7 +52,7 @@ func hcloudGrantMissing(project string) error {
 	if project == "" {
 		project = "PROJECT"
 	}
-	return fmt.Errorf("%w; use \"gw request hcloud:read=%s\" or \"gw request hetzner:storage:read=%s\"", ErrHCloudGrant, project, project)
+	return safeSentinel(ErrHCloudGrant, fmt.Sprintf("; use \"gw request hcloud:read=%s\" or \"gw request hetzner:storage:read=%s\"", project, project))
 }
 
 func matchHCloudProject(project string, grants []RequestPairResult, now time.Time) (string, [32]byte, error) {
@@ -81,7 +81,7 @@ func matchHCloudProject(project string, grants []RequestPairResult, now time.Tim
 				projects = append(projects, name)
 			}
 			slices.Sort(projects)
-			return "", [32]byte{}, fmt.Errorf("%w: set GW_HCLOUD_PROJECT (%s)", ErrHCloudUsage, strings.Join(projects, ", "))
+			return "", [32]byte{}, safeSentinel(ErrHCloudUsage, fmt.Sprintf(": set GW_HCLOUD_PROJECT (%s)", strings.Join(projects, ", ")))
 		}
 	}
 	grantIDs := matches[project]

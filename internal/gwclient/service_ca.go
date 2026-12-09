@@ -44,7 +44,7 @@ func serviceCABundle(getenv GetenvFunc) ([]byte, error) {
 	}
 	service, err := readCAPEM(servicePath)
 	if err != nil || len(service) == 0 {
-		return nil, fmt.Errorf("%w: %s must contain a readable PEM certificate", ErrServiceCAUsage, EnvServiceCAFile)
+		return nil, safeSentinel(ErrServiceCAUsage, fmt.Sprintf(": %s must contain a readable PEM certificate", EnvServiceCAFile))
 	}
 	if getenv("SSL_CERT_FILE") == "/dev/null" {
 		return appendServiceRoots(nil, service), nil
@@ -65,7 +65,7 @@ func serviceCABundle(getenv GetenvFunc) ([]byte, error) {
 }
 
 func serviceCAUsage() error {
-	return fmt.Errorf("%w: set %s to a clean absolute CA file path or system", ErrServiceCAUsage, EnvServiceCAFile)
+	return safeSentinel(ErrServiceCAUsage, fmt.Sprintf(": set %s to a clean absolute CA file path or system", EnvServiceCAFile))
 }
 
 func appendServiceRoots(roots, service []byte) []byte {

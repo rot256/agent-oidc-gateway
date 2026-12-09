@@ -40,12 +40,12 @@ type AWSSelection struct {
 func ParseAWSSelection(target, ip string) (AWSSelection, error) {
 	t, err := aws.ParseTarget(target)
 	if err != nil {
-		return AWSSelection{}, fmt.Errorf("%w: use a template or template@arn", ErrAWSUsage)
+		return AWSSelection{}, safeSentinel(ErrAWSUsage, ": use a template or template@arn")
 	}
 	if ip != "" {
 		addr, err := aws.ParseAgentSourceIP(ip)
 		if err != nil {
-			return AWSSelection{}, fmt.Errorf("%w: use a public IPv4 or IPv6 source address", ErrAWSUsage)
+			return AWSSelection{}, safeSentinel(ErrAWSUsage, ": use a public IPv4 or IPv6 source address")
 		}
 		ip = addr.String()
 	}
@@ -56,7 +56,7 @@ func awsEnvSelection(getenv GetenvFunc) (AWSSelection, error) {
 	target, ip := getenv(EnvAWSTarget), getenv(EnvAWSSourceIP)
 	if target == "" {
 		if ip != "" {
-			return AWSSelection{}, fmt.Errorf("%w: %s requires %s", ErrAWSUsage, EnvAWSSourceIP, EnvAWSTarget)
+			return AWSSelection{}, safeSentinel(ErrAWSUsage, fmt.Sprintf(": %s requires %s", EnvAWSSourceIP, EnvAWSTarget))
 		}
 		return AWSSelection{}, nil
 	}
@@ -105,7 +105,7 @@ func matchAWSSelection(requested AWSSelection, grants []RequestPairResult, now t
 			options = append(options, strings.TrimSpace(sel.Target+" "+sel.SourceIP))
 		}
 		slices.Sort(options)
-		return AWSSelection{}, fmt.Errorf("%w: set GW_AWS_TARGET and, if needed, GW_AWS_SOURCE_IP (%s)", ErrAWSUsage, strings.Join(options, ", "))
+		return AWSSelection{}, safeSentinel(ErrAWSUsage, fmt.Sprintf(": set GW_AWS_TARGET and, if needed, GW_AWS_SOURCE_IP (%s)", strings.Join(options, ", ")))
 	}
 	return matches[0], nil
 }

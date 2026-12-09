@@ -41,14 +41,14 @@ func parseRunReferences(env []string) ([]forwardReference, []rawReference, error
 			continue
 		}
 		if name == "" {
-			return nil, nil, fmt.Errorf("%w: reference has an empty variable name", ErrRunUsage)
+			return nil, nil, safeSentinel(ErrRunUsage, ": reference has an empty variable name")
 		}
 		kind, target, _ := strings.Cut(raw, "/")
 		ref := runReference{name: name, original: pair}
 		if kind == "raw" {
 			item, err := parseRawSelector(target)
 			if err != nil {
-				return nil, nil, fmt.Errorf("%w: malformed reference in %q", ErrRunUsage, name)
+				return nil, nil, safeSentinel(ErrRunUsage, fmt.Sprintf(": malformed reference in %q", name))
 			}
 			rawRefs = append(rawRefs, rawReference{runReference: ref, item: item})
 			continue
@@ -56,32 +56,32 @@ func parseRunReferences(env []string) ([]forwardReference, []rawReference, error
 		if kind == "own" {
 			item, err := parseOwnSelector(target)
 			if err != nil {
-				return nil, nil, fmt.Errorf("%w: malformed reference in %q", ErrRunUsage, name)
+				return nil, nil, safeSentinel(ErrRunUsage, fmt.Sprintf(": malformed reference in %q", name))
 			}
 			rawRefs = append(rawRefs, rawReference{runReference: ref, item: item})
 			continue
 		}
 		f, err := parseForwardSelector(kind, target)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%w: malformed reference in %q", ErrRunUsage, name)
+			return nil, nil, safeSentinel(ErrRunUsage, fmt.Sprintf(": malformed reference in %q", name))
 		}
 		refs = append(refs, forwardReference{runReference: ref, selector: f})
 	}
 	for _, ref := range refs {
 		if names[ref.name] != 1 {
-			return nil, nil, fmt.Errorf("%w: duplicate environment variable %q", ErrRunUsage, ref.name)
+			return nil, nil, safeSentinel(ErrRunUsage, fmt.Sprintf(": duplicate environment variable %q", ref.name))
 		}
 		if names[ref.name+"_GW_URL"] > 0 || names[ref.name+"_GW_CA_FILE"] > 0 {
-			return nil, nil, fmt.Errorf("%w: companion variable already set for %q", ErrRunUsage, ref.name)
+			return nil, nil, safeSentinel(ErrRunUsage, fmt.Sprintf(": companion variable already set for %q", ref.name))
 		}
 	}
 	for _, ref := range rawRefs {
 		if names[ref.name] != 1 {
-			return nil, nil, fmt.Errorf("%w: duplicate environment variable %q", ErrRunUsage, ref.name)
+			return nil, nil, safeSentinel(ErrRunUsage, fmt.Sprintf(": duplicate environment variable %q", ref.name))
 		}
 	}
 	if len(rawRefs) > maxRawItems {
-		return nil, nil, fmt.Errorf("%w: at most %d raw references are allowed", ErrRunUsage, maxRawItems)
+		return nil, nil, safeSentinel(ErrRunUsage, fmt.Sprintf(": at most %d raw references are allowed", maxRawItems))
 	}
 	return refs, rawRefs, nil
 }
@@ -315,7 +315,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		}
 		if err := checkAWSGrant(); err != nil {
 			if hasRawGrantRef(rawRefs) {
-				return nil, nil, fmt.Errorf("%w. Check remaining redemptions with \"gw status\"", err)
+				return nil, nil, safeWrap(FormatClientError(err)+". Check remaining redemptions with \"gw status\"", err)
 			}
 			return nil, nil, err
 		}
@@ -346,7 +346,7 @@ func planForwardEnvironment(origin string, capabilities *CloudflareCapability, c
 		_, hasURL := positions[ref.name+"_GW_URL"]
 		_, hasCA := positions[ref.name+"_GW_CA_FILE"]
 		if hasURL || hasCA {
-			return nil, fmt.Errorf("%w: companion variable already set for %q", ErrRunUsage, ref.name)
+			return nil, safeSentinel(ErrRunUsage, fmt.Sprintf(": companion variable already set for %q", ref.name))
 		}
 		baseURL, err := ref.selector.baseURL(origin, capabilities)
 		if err != nil {
@@ -373,7 +373,7 @@ func environmentPositions(env []string) map[string]int {
 func (ref *runReference) bind(env []string, positions map[string]int) error {
 	pos, ok := positions[ref.name]
 	if !ok || env[pos] != ref.original {
-		return fmt.Errorf("%w: service wiring also sets or clears %q", ErrRunUsage, ref.name)
+		return safeSentinel(ErrRunUsage, fmt.Sprintf(": service wiring also sets or clears %q", ref.name))
 	}
 	ref.envIndex = pos
 	return nil
@@ -394,13 +394,13 @@ func remainingExecBytes(path string, argv, env []string) (int, error) {
 	for _, list := range [][]string{argv, env} {
 		for _, item := range list {
 			if len(item) >= maxString || strings.ContainsRune(item, 0) {
-				return 0, fmt.Errorf("%w: argument or environment entry exceeds exec limits", ErrRunUsage)
+				return 0, safeSentinel(ErrRunUsage, ": argument or environment entry exceeds exec limits")
 			}
 			total += uint64(len(item) + 1)
 		}
 	}
 	if total > limit {
-		return 0, fmt.Errorf("%w: arguments and environment exceed exec limits", ErrRunUsage)
+		return 0, safeSentinel(ErrRunUsage, ": arguments and environment exceed exec limits")
 	}
 	return int(limit - total), nil
 }

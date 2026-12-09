@@ -124,7 +124,7 @@ func (w *Workspace) putGeneratedConfig(ctx context.Context, genID, configType st
 	}
 	maxFiles, maxBytes := limits.effective()
 	if int64(len(content)) > maxBytes {
-		return "", fmt.Errorf("%w: single config (%d bytes) exceeds limit (%d bytes)", ErrConfigCapacityExceeded, len(content), maxBytes)
+		return "", safeSentinel(ErrConfigCapacityExceeded, fmt.Sprintf(": single config (%d bytes) exceeds limit (%d bytes)", len(content), maxBytes))
 	}
 	absPath := filepath.Join(w.Path, gensDirName, genID, cfgDirName, filename)
 
@@ -169,7 +169,7 @@ func (w *Workspace) putGeneratedConfig(ctx context.Context, genID, configType st
 		return "", err
 	}
 	if totalFiles+1 > maxFiles || totalBytes+int64(len(content)) > maxBytes {
-		return "", fmt.Errorf("%w: %d/%d files, %d/%d bytes", ErrConfigCapacityExceeded, totalFiles, maxFiles, totalBytes, maxBytes)
+		return "", safeSentinel(ErrConfigCapacityExceeded, fmt.Sprintf(": %d/%d files, %d/%d bytes", totalFiles, maxFiles, totalBytes, maxBytes))
 	}
 
 	tmpName, err := writeExclusiveTempAtMode(cfgFD, ".tmp.", content, generatedConfigMode(filename))
