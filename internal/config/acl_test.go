@@ -148,7 +148,7 @@ func TestACLValidationErrors(t *testing.T) {
 			wantErr: `cannot redefine built-in`,
 		},
 		{
-			name:    "invalid ssh mode rule",
+			name:    "unknown ssh mode rule",
 			replace: `  boxes: ["ssh:box1:agent"]`,
 			with:    `  boxes: ["ssh:box1:agent:sftp"]`,
 			wantErr: `invalid ssh permission mode`,
