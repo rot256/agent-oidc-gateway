@@ -1,6 +1,7 @@
 package githubpolicy
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -49,5 +50,42 @@ func TestValidateGitHubIdentityOnlyNonBlank(t *testing.T) {
 		if err := ValidateGitHub(&cfg); (err == nil) != tc.ok {
 			t.Errorf("identity (%q, %q): err = %v, want ok=%v", tc.name, tc.email, err, tc.ok)
 		}
+	}
+}
+
+func TestValidateGitHubEmptyAllowedBases(t *testing.T) {
+	baseCfg := func(repos map[string]RepoPolicy) GitHubConfig {
+		return GitHubConfig{
+			Token:    secret.New("fixture-token"),
+			SSHKey:   secret.New("fixture-key"),
+			Identity: GitIdentity{Name: "Fixture", Email: "fixture@example.com"},
+			Repos:    repos,
+		}
+	}
+
+	cfg := baseCfg(map[string]RepoPolicy{
+		"Acme/Widgets": {AllowedBases: []string{}},
+	})
+	err := ValidateGitHub(&cfg)
+	var emptyErr *EmptyAllowedBasesError
+	if !errors.As(err, &emptyErr) {
+		t.Fatalf("ValidateGitHub(empty allowed_bases) = %v, want *EmptyAllowedBasesError", err)
+	}
+	if emptyErr.Repo != "acme/widgets" {
+		t.Fatalf("EmptyAllowedBasesError.Repo = %q, want %q", emptyErr.Repo, "acme/widgets")
+	}
+
+	// Unset (nil) and non-empty lists remain valid.
+	cfgUnset := baseCfg(map[string]RepoPolicy{
+		"Acme/Widgets": {},
+	})
+	if err := ValidateGitHub(&cfgUnset); err != nil {
+		t.Fatalf("ValidateGitHub(unset allowed_bases) = %v, want nil", err)
+	}
+	cfgNonEmpty := baseCfg(map[string]RepoPolicy{
+		"Acme/Widgets": {AllowedBases: []string{"main"}},
+	})
+	if err := ValidateGitHub(&cfgNonEmpty); err != nil {
+		t.Fatalf("ValidateGitHub(non-empty allowed_bases) = %v, want nil", err)
 	}
 }

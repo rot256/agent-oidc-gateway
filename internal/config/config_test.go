@@ -1378,3 +1378,43 @@ func TestParseStrictErrorsNeverEchoDecryptedValues(t *testing.T) {
 		})
 	}
 }
+
+func TestParseStrictEmptyAllowedBasesRejected(t *testing.T) {
+	ghKey, _ := testSSHPrivateKeyPEM(t)
+	signKey, _ := testSSHPrivateKeyPEM(t)
+	base := string(sampleConfigYAML(t, ghKey, signKey))
+
+	for _, tc := range []struct {
+		name        string
+		replacement string
+	}{
+		{name: "empty_list", replacement: "    Acme/Infra:\n      allowed_bases: []\n"},
+		{name: "null_value", replacement: "    Acme/Infra:\n      allowed_bases: null\n"},
+		{name: "bare_null", replacement: "    Acme/Infra:\n      allowed_bases:\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mutated := strings.Replace(base, "    acme/infra:\n      allowed_bases: [main]\n", tc.replacement, 1)
+			if mutated == base {
+				t.Fatal("mutation did not change base config")
+			}
+			_, err := ParseStrict([]byte(mutated))
+			var emptyErr *githubpolicy.EmptyAllowedBasesError
+			if !errors.As(err, &emptyErr) {
+				t.Fatalf("ParseStrict(%s) = %v, want *githubpolicy.EmptyAllowedBasesError", tc.name, err)
+			}
+			if emptyErr.Repo != "acme/infra" {
+				t.Fatalf("EmptyAllowedBasesError.Repo = %q, want %q", emptyErr.Repo, "acme/infra")
+			}
+		})
+	}
+
+	// Omitting allowed_bases remains valid and leaves AllowedBases nil.
+	omitted := strings.Replace(base, "    acme/infra:\n      allowed_bases: [main]\n", "    acme/infra: {}\n", 1)
+	cfg, err := ParseStrict([]byte(omitted))
+	if err != nil {
+		t.Fatalf("ParseStrict(omitted allowed_bases) = %v, want nil", err)
+	}
+	if cfg.GitHub.Repos["acme/infra"].AllowedBases != nil {
+		t.Fatalf("AllowedBases = %#v, want nil", cfg.GitHub.Repos["acme/infra"].AllowedBases)
+	}
+}

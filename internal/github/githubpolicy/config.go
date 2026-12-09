@@ -44,6 +44,16 @@ type RepoPolicy struct {
 	AllowedBases []string `yaml:"allowed_bases"`
 }
 
+// EmptyAllowedBasesError reports a github.repos entry that explicitly sets
+// allowed_bases to an empty list instead of omitting it.
+type EmptyAllowedBasesError struct {
+	Repo string
+}
+
+func (e *EmptyAllowedBasesError) Error() string {
+	return fmt.Sprintf("config: github.repos.%s.allowed_bases must not be empty; omit allowed_bases to allow any valid base branch", e.Repo)
+}
+
 // ValidateCommitIdentity checks that the identity can appear in a commit the
 // gateway signs. Call it only when commit signing is configured: without a
 // signing key the identity is never used and ValidateGitHub's non-blank check
@@ -97,6 +107,9 @@ func ValidateGitHub(g *GitHubConfig) error {
 			}
 			if _, dup := normalizedRepos[canon]; dup {
 				return fmt.Errorf("config: duplicate github.repos policy for %q", canon)
+			}
+			if policy.AllowedBases != nil && len(policy.AllowedBases) == 0 {
+				return &EmptyAllowedBasesError{Repo: canon}
 			}
 			normalizedRepos[canon] = policy
 		}

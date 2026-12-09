@@ -567,7 +567,7 @@ func (s *Service) checkPRBaseAllowed(auth *credservice.AuthorizationResult, tool
 	if cfgErr != nil {
 		return cfgErr
 	}
-	if rp, ok := ghCfg.Repos[canonRepo]; ok && len(rp.AllowedBases) > 0 {
+	if rp, ok := ghCfg.Repos[canonRepo]; ok && rp.AllowedBases != nil {
 		if !slices.Contains(rp.AllowedBases, base) {
 			s.logWarn(auth.Client, "github_tool_denied", "session", auth.SessionID, "grant", auth.GrantID, "tool", tool, "reason", "base_not_allowed")
 			return fmt.Errorf("%w: base branch %q is not allowed for %s", ErrPolicyDenied, base, canonRepo)

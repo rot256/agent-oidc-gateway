@@ -213,6 +213,10 @@ func checkNoDuplicateKeys(node *yaml.Node, path string) error {
 			if childPath == "lifetimes.derived_ttl" && v.Tag == "!!null" {
 				return errors.New("config: lifetimes.derived_ttl must be a positive duration")
 			}
+			if repo, ok := strings.CutPrefix(path, "github.repos."); ok && keyName == "allowed_bases" && v.Kind == yaml.ScalarNode && v.Tag == "!!null" {
+				canon := strings.ToLower(strings.TrimSpace(repo))
+				return cfgval.Check("invalid github configuration", &githubpolicy.EmptyAllowedBasesError{Repo: canon})
+			}
 			if err := checkNoDuplicateKeys(v, childPath); err != nil {
 				return err
 			}
