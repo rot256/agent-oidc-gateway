@@ -109,7 +109,7 @@ func RawBackingChanged(old, next map[string]SecretConfig, name string) bool {
 	before, beforeOK := old[name]
 	after, afterOK := next[name]
 	if !beforeOK || !afterOK || !before.Raw || !after.Raw ||
-		before.Value != after.Value || before.Inject != after.Inject ||
+		!before.Value.Equal(after.Value) || before.Inject != after.Inject ||
 		before.Upgrade != after.Upgrade || before.UpstreamCA != after.UpstreamCA ||
 		!maps.Equal(before.DestinationCAs, after.DestinationCAs) {
 		return true

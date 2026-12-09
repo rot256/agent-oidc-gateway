@@ -193,7 +193,7 @@ func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBoot
 
 	catalog := buildCatalog(cfg)
 	providerLog := c.audit.asyncLogger()
-	if m.opts.repoResolver == nil && old.GitHub.Token != cfg.GitHub.Token {
+	if m.opts.repoResolver == nil && !old.GitHub.Token.Equal(cfg.GitHub.Token) {
 		resolver = githubpolicy.NewRepoIdentityResolver(cfg.GitHub, providerLog)
 	}
 	cfChanged := !reflect.DeepEqual(old.Cloudflare, cfg.Cloudflare)
@@ -256,13 +256,13 @@ func checkRestartFields(old, next *config.Config) error {
 	switch {
 	case old.Instance != next.Instance:
 		return errors.New("instance change requires restart")
-	case old.Listen != next.Listen:
+	case !reflect.DeepEqual(old.Listen, next.Listen):
 		return errors.New("listen address or TLS configuration change requires restart")
-	case old.StatusPage != next.StatusPage:
+	case !reflect.DeepEqual(old.StatusPage, next.StatusPage):
 		return errors.New("status_page configuration change requires restart")
-	case old.IDP != next.IDP:
+	case !reflect.DeepEqual(old.IDP, next.IDP):
 		return errors.New("idp configuration change requires restart")
-	case old.SSH != next.SSH:
+	case !reflect.DeepEqual(old.SSH, next.SSH):
 		return errors.New("SSH listener address or host/CA key change requires restart")
 	case old.AgeIdentity != next.AgeIdentity:
 		return errors.New("age_identity change requires restart")
@@ -282,25 +282,25 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 	switch pair.Target.Kind {
 	case grants.TargetRepo, grants.TargetRepoBranch, grants.TargetRepoPR:
 		before, after := old.GitHub, next.GitHub
-		if before.Token != after.Token {
+		if !before.Token.Equal(after.Token) {
 			return true
 		}
 		repo := repoSlug(pair)
 		switch pair.Permission {
 		case "github:write", "github:read":
-			return before.SSHKey != after.SSHKey || !slices.Equal(before.HostKeys, after.HostKeys)
+			return !before.SSHKey.Equal(after.SSHKey) || !slices.Equal(before.HostKeys, after.HostKeys)
 		case "github:pr":
 			return !slices.Equal(before.Repos[repo].AllowedBases, after.Repos[repo].AllowedBases)
 		}
 		return false
 	case grants.TargetNone:
 		return pair.Permission == sshpolicy.PermSignCommit &&
-			(old.Signing != next.Signing || old.GitHub.Identity != next.GitHub.Identity)
+			(!reflect.DeepEqual(old.Signing, next.Signing) || old.GitHub.Identity != next.GitHub.Identity)
 	case grants.TargetBox:
 		box, account, _, err := sshpolicy.ParsePermission(pair.Permission, nil)
 		before, after := old.Boxes[box], next.Boxes[box]
 		return err != nil || before.DialAddr() != after.DialAddr() ||
-			before.HostKey != after.HostKey || before.Accounts[account] != after.Accounts[account]
+			before.HostKey != after.HostKey || !reflect.DeepEqual(before.Accounts[account], after.Accounts[account])
 	case grants.TargetRawSecret:
 		return secretpolicy.RawBackingChanged(old.Secrets, next.Secrets, pair.Target.Secret)
 	case grants.TargetDestination:
@@ -317,14 +317,14 @@ func pairBackingChanged(pair grants.Pair, old, next *config.Config) bool {
 		oldTemplate.SourceIPs = oldTemplate.CanonicalSourceIPs()
 		newTemplate.SourceIPs = newTemplate.CanonicalSourceIPs()
 		return before.Region != after.Region || before.AccessKeyID != after.AccessKeyID ||
-			before.SecretAccessKey != after.SecretAccessKey || !reflect.DeepEqual(oldTemplate, newTemplate)
+			!before.SecretAccessKey.Equal(after.SecretAccessKey) || !reflect.DeepEqual(oldTemplate, newTemplate)
 	case grants.TargetCloudflare:
 		before, after := old.Cloudflare, next.Cloudflare
 		if before == nil || after == nil {
 			return true
 		}
 		scope := strings.TrimPrefix(pair.Permission, cloudflare.PermissionPrefix)
-		return before.AccountID != after.AccountID || before.APIToken != after.APIToken ||
+		return before.AccountID != after.AccountID || !before.APIToken.Equal(after.APIToken) ||
 			!slices.Equal(before.EgressIPs, after.EgressIPs) ||
 			!slices.Equal(before.Scopes[scope].PermissionGroups, after.Scopes[scope].PermissionGroups)
 	case grants.TargetHetznerProject, grants.TargetHCloudDNS:

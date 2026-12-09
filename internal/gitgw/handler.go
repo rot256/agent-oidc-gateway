@@ -191,8 +191,8 @@ func (h *Handler) configStillCurrent() bool {
 		return true
 	}
 	old, current := h.operationConfig, h.liveConfig()
-	if old == nil || current == nil || old.Token != current.Token ||
-		old.SSHKey != current.SSHKey || old.SSHUpstreamAddr != current.SSHUpstreamAddr ||
+	if old == nil || current == nil || !old.Token.Equal(current.Token) ||
+		!old.SSHKey.Equal(current.SSHKey) || old.SSHUpstreamAddr != current.SSHUpstreamAddr ||
 		!slices.Equal(old.HostKeys, current.HostKeys) {
 		return false
 	}

@@ -278,7 +278,7 @@ func TestAgentAWSVendExactTargetAndIP(t *testing.T) {
 			res.Token.Reveal() != want.SessionToken || !res.Expiration.Equal(expiry) {
 			t.Fatalf("vend %d: wrong credential stage or expiry", i+1)
 		}
-		if again := controlResult[aws.Credentials](t, f.vend(tc.peer, tc.target, tc.ip), http.StatusOK); again != res {
+		if again := controlResult[aws.Credentials](t, f.vend(tc.peer, tc.target, tc.ip), http.StatusOK); !sameAWSCredentials(again, res) {
 			t.Fatalf("vend %d did not use its own cached credentials", i+1)
 		}
 		if f.callCount() != 3*(i+1) {
@@ -303,7 +303,7 @@ func TestAgentAWSVendUnionDeadlineIPAndCache(t *testing.T) {
 
 	out := controlResult[aws.Credentials](t,
 		control(f.m, t.Context(), f.peer, http.MethodPost, routeAWSCredentials, `{}`), http.StatusOK)
-	if again := controlResult[aws.Credentials](t, f.vend(f.peer, "", ""), http.StatusOK); again != out {
+	if again := controlResult[aws.Credentials](t, f.vend(f.peer, "", ""), http.StatusOK); !sameAWSCredentials(again, out) {
 		t.Fatal("identical live members did not reuse the credential")
 	}
 	f.mu.Lock()
@@ -344,7 +344,7 @@ func TestAgentAWSVendUnionDeadlineIPAndCache(t *testing.T) {
 	}
 	controlResult[releaseResult](t, control(f.m, t.Context(), f.peer, http.MethodPost, routeRelease,
 		fmt.Sprintf(`{"grant_ids":[%q]}`, short.GrantID)), http.StatusOK)
-	if after := controlResult[aws.Credentials](t, f.vend(f.peer, "", ""), http.StatusOK); after != exact {
+	if after := controlResult[aws.Credentials](t, f.vend(f.peer, "", ""), http.StatusOK); !sameAWSCredentials(after, exact) {
 		t.Fatal("targetless vend after release did not use only the remaining grant")
 	}
 	if f.callCount() != 6 {
@@ -408,7 +408,7 @@ func TestAgentAWSVendUnionPrefersRenewedGrant(t *testing.T) {
 	renewal := f.grant(t, f.peer, first, "", "5m")
 	f.elapsed.Store(int64(9 * time.Second))
 	exact := controlResult[aws.Credentials](t, f.vend(f.peer, first, ""), http.StatusOK)
-	if again := controlResult[aws.Credentials](t, f.vend(f.peer, "", ""), http.StatusOK); again != exact || f.callCount() != 3 {
+	if again := controlResult[aws.Credentials](t, f.vend(f.peer, "", ""), http.StatusOK); !sameAWSCredentials(again, exact) || f.callCount() != 3 {
 		t.Fatal("duplicate target did not reuse its preferred grant's exact credentials")
 	}
 	f.grant(t, f.peer, second, "", "5m")
@@ -723,7 +723,7 @@ func TestAgentAWSVendRefreshesOnlyBackingGrant(t *testing.T) {
 	}
 	f.elapsed.Store(int64(2 * time.Minute))
 	controlProblem(t, f.vend(f.peer, awsBound, awsTestIPv6), http.StatusForbidden)
-	if again := controlResult[aws.Credentials](t, f.vend(f.peer, awsBound, awsTestIPv4), http.StatusOK); again != res {
+	if again := controlResult[aws.Credentials](t, f.vend(f.peer, awsBound, awsTestIPv4), http.StatusOK); !sameAWSCredentials(again, res) {
 		t.Fatal("expiry of the other IP affected the backing grant")
 	}
 	if f.callCount() != 3 {
@@ -820,13 +820,20 @@ func TestAgentAWSVendKeepsCachedCredentialNearFixedDeadline(t *testing.T) {
 	f.elapsed.Store(int64(95 * time.Second))
 	for range 2 {
 		got := controlResult[aws.Credentials](t, f.vend(f.peer, awsFixed, ""), http.StatusOK)
-		if got != out {
+		if !sameAWSCredentials(got, out) {
 			t.Fatal("vend replaced a usable fixed-deadline credential")
 		}
 	}
 	if f.callCount() != 3 {
 		t.Fatal("vend refreshed inside a fixed deadline without extending the credential")
 	}
+}
+
+func sameAWSCredentials(a, b aws.Credentials) bool {
+	return a.AccessKeyID == b.AccessKeyID &&
+		a.SecretAccessKey.Equal(b.SecretAccessKey) &&
+		a.Token.Equal(b.Token) &&
+		a.Expiration.Equal(b.Expiration)
 }
 
 type awsAuditBarrier struct {

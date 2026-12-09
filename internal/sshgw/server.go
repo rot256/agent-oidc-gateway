@@ -944,7 +944,11 @@ func (bc *bastionConn) getUpstream() (*ssh.Client, error) {
 		return nil, net.ErrClosed
 	}
 	previous := bc.upstream
-	if previous != nil && bc.upstreamConfig == *creds {
+	if previous != nil &&
+		bc.upstreamConfig.Addr == creds.Addr &&
+		bc.upstreamConfig.Account == creds.Account &&
+		bc.upstreamConfig.HostKey == creds.HostKey &&
+		bc.upstreamConfig.PrivateKey.Equal(creds.PrivateKey) {
 		bc.mu.Unlock()
 		return previous, nil
 	}
