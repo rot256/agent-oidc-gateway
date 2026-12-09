@@ -185,20 +185,15 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, allo
 
 	specs := c.approvalSpecsLocked(pr)
 	pairViews := make([]ApprovePairView, 0, len(specs))
-	outcomes := make(map[[2]string]RequestPairResult, len(pr.outcomes))
-	for _, outcome := range pr.outcomes {
-		outcomes[[2]string{outcome.Permission, outcome.Target}] = outcome
-	}
 	approvedGrantsActive := pr.state == RequestApproved && active != nil
 	extensions := make([]bool, len(specs))
 	if pr.state == RequestPending {
 		extensions = c.reviewExtensionsLocked(pr, specs, active, now)
 	}
 	for i, ps := range specs {
-		outcome := outcomes[[2]string{ps.pair.Permission, ps.pair.Target.String()}]
-		approvedGrantsActive = approvedGrantsActive && active.grants[outcome.GrantID] != nil
+		approvedGrantsActive = approvedGrantsActive && ps.approvedGrantID != "" && active.grants[ps.approvedGrantID] != nil
 		if pr.state != RequestPending {
-			extensions[i] = outcome.Outcome == "extension"
+			extensions[i] = ps.approvedExtension
 		}
 		pv := ApprovePairView{
 			CloudflareResource: ps.cloudflareResource,
@@ -454,10 +449,14 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 	}
 
 	s.lastUsedAt.record(now)
+	for i := range specs {
+		specs[i].approvedGrantID = grantIDs[i]
+		specs[i].approvedExtension = extensions[i]
+	}
 	pr.pairSpecs = specs
 	for i, ps := range specs {
 		for j := range pr.outcomes {
-			if pr.outcomes[j].Permission == ps.pair.Permission && pr.outcomes[j].Target == ps.pair.Target.String() {
+			if pr.outcomes[j].GrantID == "" && pr.outcomes[j].Permission == ps.pair.Permission && pr.outcomes[j].Target == ps.pair.Target.String() {
 				result := liveGrantResult(s, s.grants[grantIDs[i]], ps.pair)
 				result.Outcome = "new"
 				if extensions[i] {

@@ -437,19 +437,162 @@ func (c *memoryCore) activePendingLocked(s *sessionState, now time.Time) *pendin
 	return nil
 }
 
-func mergePendingSpecs(cfg *config.Config, existing *pendingRequest, incoming []requestPair, bad *batchError) ([]pairWithSpec, []requestPair, error) {
+// pairTermsWidened reports whether after grants strictly broader or different
+// effective terms than before. Appending to a pending request must never widen
+// any existing pending pair.
+func pairTermsWidened(before, after pairWithSpec) bool {
+	if before.pair != after.pair || !samePairTerms(before, after) ||
+		before.rawDeliverable != after.rawDeliverable ||
+		before.cloudflareResource != after.cloudflareResource ||
+		before.branchPrefix != after.branchPrefix ||
+		!slices.Equal(before.awsSourceIPs, after.awsSourceIPs) {
+		return true
+	}
+	if before.scope != nil {
+		if after.scope == nil {
+			return true
+		}
+		for _, p := range after.scope {
+			if !slices.Contains(before.scope, p) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func mergeScopePairs(existing []pairWithSpec, incoming []requestPair) []pairWithSpec {
+	seen := make(map[grants.Pair]struct{}, len(existing)+len(incoming))
+	merged := make([]pairWithSpec, 0, len(existing)+len(incoming))
+	for _, ps := range existing {
+		if _, dup := seen[ps.pair]; dup {
+			continue
+		}
+		seen[ps.pair] = struct{}{}
+		merged = append(merged, ps)
+	}
+	for _, item := range incoming {
+		if _, dup := seen[item.pair]; dup {
+			continue
+		}
+		seen[item.pair] = struct{}{}
+		merged = append(merged, item.pairWithSpec)
+	}
+	slices.SortFunc(merged, comparePairSpecs)
+	return merged
+}
+
+func checkPendingRepoBindings(existing *pendingRequest, specs []requestPair, bindings map[string]repoBinding) error {
+	if existing == nil {
+		return nil
+	}
+	for _, item := range specs {
+		if item.slug == "" {
+			continue
+		}
+		key := repoSlug(item.pair)
+		prev, ok := existing.repoBindings[key]
+		if !ok || prev.id <= 0 {
+			continue
+		}
+		if b, resolved := bindings[key]; resolved && b.id != prev.id {
+			return &RepositoryIdentityChangedError{
+				Repository: key,
+				ExpectedID: prev.id,
+				ActualID:   b.id,
+			}
+		}
+	}
+	return nil
+}
+
+func (c *memoryCore) mergeOutcomesLocked(
+	s *sessionState,
+	existing *pendingRequest,
+	mergedSpecs []pairWithSpec,
+	repoBindings map[string]repoBinding,
+	incoming []RequestPairResult,
+	now time.Time,
+) []RequestPairResult {
+	type pairKey struct {
+		permission string
+		target     string
+	}
+	type grantedKey struct {
+		permission string
+		target     string
+		grantID    string
+	}
+
+	pendingByKey := make(map[pairKey]RequestPairResult, len(mergedSpecs))
+	for _, ps := range mergedSpecs {
+		out := pairResult(ps)
+		b := repoBindings[repoSlug(ps.pair)]
+		out.RepoFullName, out.RepoID = b.slug, b.id
+		out.Outcome = "new"
+		if s != nil {
+			if held, shortfall := c.requestCoverageLocked(s, ps, now, b.id); held != nil || shortfall != nil {
+				out.Outcome = "extension"
+			}
+		}
+		pendingByKey[pairKey{ps.pair.Permission, ps.pair.Target.String()}] = out
+	}
+
+	next := make([]RequestPairResult, 0, len(existing.outcomes)+len(incoming))
+	seenPending := make(map[pairKey]struct{}, len(mergedSpecs))
+	seenGranted := make(map[grantedKey]int, len(existing.outcomes)+len(incoming))
+
+	addOutcome := func(out RequestPairResult) {
+		if out.GrantID != "" {
+			gk := grantedKey{out.Permission, out.Target, out.GrantID}
+			if idx, dup := seenGranted[gk]; dup {
+				next[idx] = out
+				return
+			}
+			seenGranted[gk] = len(next)
+			next = append(next, out)
+			return
+		}
+		pk := pairKey{out.Permission, out.Target}
+		if _, dup := seenPending[pk]; dup {
+			return
+		}
+		if fresh, ok := pendingByKey[pk]; ok {
+			seenPending[pk] = struct{}{}
+			next = append(next, fresh)
+		}
+	}
+
+	for _, out := range existing.outcomes {
+		addOutcome(out)
+	}
+	for _, out := range incoming {
+		addOutcome(out)
+	}
+	for _, ps := range mergedSpecs {
+		pk := pairKey{ps.pair.Permission, ps.pair.Target.String()}
+		if _, ok := seenPending[pk]; !ok {
+			seenPending[pk] = struct{}{}
+			next = append(next, pendingByKey[pk])
+		}
+	}
+	return next
+}
+
+func mergePendingSpecs(cfg *config.Config, existing *pendingRequest, incoming, allIncoming []requestPair, bad *batchError) ([]pairWithSpec, []pairWithSpec, []requestPair, error) {
 	existingByPair := make(map[grants.Pair]pairWithSpec, len(existing.pairSpecs))
 	for _, ps := range existing.pairSpecs {
 		existingByPair[ps.pair] = ps
 	}
-	var added []requestPair
-	for _, item := range incoming {
+	for _, item := range allIncoming {
 		if item.slug != "" {
 			if prev, ok := existing.repoBindings[repoSlug(item.pair)]; ok && prev.slug != "" && prev.slug != item.slug {
 				bad.add(item.index, item.pair.Permission, "conflicting_repo", "The request spells this repository more than one way.", "Use the exact GitHub repository name in every pair.")
-				continue
 			}
 		}
+	}
+	var added []requestPair
+	for _, item := range incoming {
 		if old, dup := existingByPair[item.pair]; dup {
 			if !samePairTerms(old, item.pairWithSpec) {
 				bad.add(item.index, item.pair.Permission, "conflicting_pair", "This pair conflicts with a pending pair in the current request.", "Clear the pending request with \"gw clear\" or match the pending pair's terms.")
@@ -459,7 +602,7 @@ func mergePendingSpecs(cfg *config.Config, existing *pendingRequest, incoming []
 		added = append(added, item)
 	}
 	if len(bad.issues) != 0 {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	merged := make([]pairWithSpec, 0, len(existing.pairSpecs)+len(added))
 	merged = append(merged, existing.pairSpecs...)
@@ -467,16 +610,27 @@ func mergePendingSpecs(cfg *config.Config, existing *pendingRequest, incoming []
 		merged = append(merged, item.pairWithSpec)
 	}
 	if len(merged) > maxPairsPerRequest {
-		return nil, nil, ErrTooManyPairs
+		return nil, nil, nil, ErrTooManyPairs
 	}
 	slices.SortFunc(merged, comparePairSpecs)
+	baseScope := existing.scopePairs
+	if len(baseScope) == 0 {
+		baseScope = existing.pairSpecs
+	}
+	scopeContext := mergeScopePairs(baseScope, allIncoming)
 	for i := range merged {
-		merged[i].scope = hetznerGrantScope(merged[i].pair, merged)
+		merged[i].scope = hetznerGrantScope(merged[i].pair, scopeContext)
 		if merged[i].scope != nil && len(merged[i].scope) == 0 {
 			for _, item := range incoming {
 				bad.add(item.index, item.pair.Permission, "conflicting_scope", "This dangerous permission does not overlap the write scope in the pending request.", "Use the same project and scope label for the write and dangerous permissions.")
 			}
-			return nil, nil, nil
+			return nil, nil, nil, nil
+		}
+		if old, existed := existingByPair[merged[i].pair]; existed && pairTermsWidened(old, merged[i]) {
+			for _, item := range allIncoming {
+				bad.add(item.index, item.pair.Permission, "conflicting_scope", "Adding these pairs would widen an existing pending permission.", "Clear the pending request with \"gw clear\" and submit a new request.")
+			}
+			return nil, nil, nil, nil
 		}
 	}
 	approvalPairs := make([]config.ApprovalPair, 0, len(merged))
@@ -487,9 +641,9 @@ func mergePendingSpecs(cfg *config.Config, existing *pendingRequest, incoming []
 		for _, item := range incoming {
 			bad.add(item.index, item.pair.Permission, "no_batch_approver", "No one can approve all the pairs in this request.", "Clear the pending request with \"gw clear\" or ask the gateway owner to update access.")
 		}
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
-	return merged, added, nil
+	return merged, scopeContext, added, nil
 }
 
 func checkBatchApprover(cfg *config.Config, manual []requestPair, bad *batchError) {
@@ -599,7 +753,7 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			manual = append(manual, item)
 		}
 		if len(manual) > 0 && existing != nil {
-			if _, _, err := mergePendingSpecs(cfg, existing, manual, bad); err != nil {
+			if _, _, _, err := mergePendingSpecs(cfg, existing, manual, specs, bad); err != nil {
 				c.unlock()
 				return nil, err
 			}
@@ -631,6 +785,10 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 	s := c.active[id]
 	if s != nil && !c.pruneSessionLocked(s, now) {
 		s = nil
+	}
+	existing := c.activePendingLocked(s, now)
+	if err := checkPendingRepoBindings(existing, specs, bindings); err != nil {
+		return nil, err
 	}
 
 	res := &RequestAccessResult{Status: RequestApproved, Outcomes: make([]RequestPairResult, len(specs))}
@@ -671,7 +829,17 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		if err := gwcompat.Check(ctx); err != nil {
 			return nil, err
 		}
-		res.SessionID, res.AlreadyGranted = s.id, true
+		res.SessionID = s.id
+		if existing != nil {
+			nextOutcomes := c.mergeOutcomesLocked(s, existing, existing.pairSpecs, existing.repoBindings, res.Outcomes, now)
+			existing.outcomes = nextOutcomes
+			res.Status, res.RequestID = RequestPending, existing.id
+			res.ApproveURL = c.approvalURLLocked(existing.id)
+			res.Pairs, res.Lifetime, res.Refresh, res.ExpiresAt = existing.pairs, existing.lifetime, existing.refresh, existing.expiresAt
+			res.Outcomes = slices.Clone(nextOutcomes)
+			return res, nil
+		}
+		res.AlreadyGranted = true
 		return res, nil
 	}
 	byCanonicalPair := func(i, j int) int {
@@ -689,12 +857,11 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		approvalPairs = append(approvalPairs, specs[i].pair)
 		manualItems = append(manualItems, specs[i])
 	}
-	existing := c.activePendingLocked(s, now)
-	var mergedSpecs []pairWithSpec
+	var mergedSpecs, mergedScopePairs []pairWithSpec
 	var addedManual []requestPair
 	if len(manual) > 0 && existing != nil {
 		var err error
-		mergedSpecs, addedManual, err = mergePendingSpecs(cfg, existing, manualItems, bad)
+		mergedSpecs, mergedScopePairs, addedManual, err = mergePendingSpecs(cfg, existing, manualItems, specs, bad)
 		if err != nil {
 			return nil, err
 		}
@@ -802,6 +969,15 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		c.queueInfoLocked("grant_auto_approved", "session", s.id, "grant", gid, "client", s.client)
 	}
 	if len(manual) == 0 {
+		if existing != nil {
+			nextOutcomes := c.mergeOutcomesLocked(s, existing, existing.pairSpecs, existing.repoBindings, res.Outcomes, now)
+			existing.outcomes = nextOutcomes
+			res.Status, res.RequestID = RequestPending, existing.id
+			res.ApproveURL = c.approvalURLLocked(existing.id)
+			res.Pairs, res.Lifetime, res.Refresh, res.ExpiresAt = existing.pairs, existing.lifetime, existing.refresh, existing.expiresAt
+			res.Outcomes = slices.Clone(nextOutcomes)
+			return res, nil
+		}
 		res.GrantedImmediately = true
 		res.Pairs = res.AutoGrantedPairs
 		return res, nil
@@ -827,14 +1003,8 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		lifetime := mergedSpecs[0].spec.lifetimeLabel
 		refresh := false
 		privateRead := false
-		type pairKey struct {
-			permission string
-			target     string
-		}
-		mergedByKey := make(map[pairKey]pairWithSpec, len(mergedSpecs))
 		for i, ps := range mergedSpecs {
 			nextPairs[i] = ps.pair
-			mergedByKey[pairKey{ps.pair.Permission, ps.pair.Target.String()}] = ps
 			privateRead = privateRead || githubpolicy.IsPrivateRead(ps.pair.Permission)
 			refresh = refresh || ps.spec.refresh
 			if lifetime != ps.spec.lifetimeLabel {
@@ -842,45 +1012,11 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 			}
 		}
 
-		nextOutcomes := make([]RequestPairResult, 0, len(existing.outcomes)+len(res.Outcomes))
-		seenOutcome := make(map[pairKey]int, len(existing.outcomes)+len(res.Outcomes))
-		for _, out := range existing.outcomes {
-			k := pairKey{out.Permission, out.Target}
-			if out.GrantID == "" {
-				if ps, ok := mergedByKey[k]; ok {
-					updated := pairResult(ps)
-					b := nextBindings[repoSlug(ps.pair)]
-					updated.RepoFullName, updated.RepoID = b.slug, b.id
-					updated.Outcome = out.Outcome
-					out = updated
-				}
-			}
-			seenOutcome[k] = len(nextOutcomes)
-			nextOutcomes = append(nextOutcomes, out)
-		}
-		for _, out := range res.Outcomes {
-			k := pairKey{out.Permission, out.Target}
-			if idx, dup := seenOutcome[k]; dup {
-				if nextOutcomes[idx].GrantID == "" && out.GrantID != "" {
-					nextOutcomes[idx] = out
-				}
-				continue
-			}
-			if out.GrantID == "" {
-				if ps, ok := mergedByKey[k]; ok {
-					updated := pairResult(ps)
-					b := nextBindings[repoSlug(ps.pair)]
-					updated.RepoFullName, updated.RepoID = b.slug, b.id
-					updated.Outcome = out.Outcome
-					out = updated
-				}
-			}
-			seenOutcome[k] = len(nextOutcomes)
-			nextOutcomes = append(nextOutcomes, out)
-		}
+		nextOutcomes := c.mergeOutcomesLocked(s, existing, mergedSpecs, nextBindings, res.Outcomes, now)
 
 		existing.pairs = nextPairs
 		existing.pairSpecs = mergedSpecs
+		existing.scopePairs = mergedScopePairs
 		existing.repoBindings = nextBindings
 		existing.outcomes = nextOutcomes
 		existing.lifetime = lifetime
@@ -905,7 +1041,8 @@ func (c *memoryCore) requestAccess(ctx context.Context, req RequestAccessInput, 
 		principalID:  id,
 		sessionID:    s.id,
 		repoBindings: bindingsForPairs(bindings, approvalPairs), pairs: approvalPairs,
-		lifetime: specs[manual[0]].spec.lifetimeLabel, state: RequestPending, agentReason: req.Reason,
+		scopePairs: mergeScopePairs(nil, specs),
+		lifetime:   specs[manual[0]].spec.lifetimeLabel, state: RequestPending, agentReason: req.Reason,
 		createdAt: now, expiresAt: now.Add(requestExpiryDuration), done: make(chan struct{}),
 		outcomes: slices.Clone(res.Outcomes),
 	}

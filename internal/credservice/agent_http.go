@@ -415,6 +415,7 @@ func writeControlProblem(w http.ResponseWriter, status int, problem apiProblem) 
 func writeOperationError(w http.ResponseWriter, err error) int {
 	var auth *enroll.APIError
 	var batch *batchError
+	var repoChanged *RepositoryIdentityChangedError
 	switch {
 	case errors.Is(err, gwcompat.ErrUpgradeRequired):
 		return gwcompat.Reject(w)
@@ -452,6 +453,9 @@ func writeOperationError(w http.ResponseWriter, err error) int {
 		return writeControlError(w, http.StatusNotFound, "request_not_found", "Request not found.", nil)
 	case errors.Is(err, ErrGrantNotFound):
 		return writeControlError(w, http.StatusNotFound, "grant_not_found", "No live grant matches that ID.", nil)
+	case errors.As(err, &repoChanged):
+		return writeControlError(w, http.StatusConflict, "repository_identity_changed",
+			"A GitHub repository's identity changed since the pending request was created. Clear the pending request with \"gw clear\" and submit a new request.", nil)
 	case errors.Is(err, errOperationFenced), errors.Is(err, ErrConfigChanged):
 		return writeControlError(w, http.StatusConflict, "access_changed", "Access changed during the request. Check capabilities and try again.", nil)
 	case errors.Is(err, errPollLimit):

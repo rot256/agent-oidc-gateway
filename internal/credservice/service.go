@@ -228,6 +228,8 @@ type pairWithSpec struct {
 	cloudflareResource string
 	maxRedemptions     int
 	rawDeliverable     bool
+	approvedGrantID    string
+	approvedExtension  bool
 }
 
 func (ps pairWithSpec) approvalPair() config.ApprovalPair {
@@ -296,6 +298,7 @@ type pendingRequest struct {
 	sessionID    string
 	pairs        []grants.Pair
 	pairSpecs    []pairWithSpec
+	scopePairs   []pairWithSpec
 	lifetime     string
 	refresh      bool
 	privateRead  bool

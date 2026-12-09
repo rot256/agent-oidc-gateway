@@ -16,6 +16,22 @@ import (
 // bound to the grant or pending request.
 var ErrRepositoryIdentity = errors.New("GitHub repository identity not verified")
 
+// RepositoryIdentityChangedError reports that a GitHub repository resolved to a
+// different repository ID than the one already bound to the pending request.
+type RepositoryIdentityChangedError struct {
+	Repository string
+	ExpectedID int64
+	ActualID   int64
+}
+
+func (e *RepositoryIdentityChangedError) Error() string {
+	return fmt.Sprintf("GitHub repository %s identity changed (pending request is bound to %d, now resolves to %d)", e.Repository, e.ExpectedID, e.ActualID)
+}
+
+func (e *RepositoryIdentityChangedError) Unwrap() error {
+	return ErrRepositoryIdentity
+}
+
 // ErrRepositoryLookup marks a provider failure while resolving a GitHub repository.
 var ErrRepositoryLookup = errors.New("GitHub repository lookup failed")
 
