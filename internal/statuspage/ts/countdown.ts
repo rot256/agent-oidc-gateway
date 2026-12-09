@@ -17,11 +17,19 @@
     return;
   }
 
+  const rawRefreshUrl = container.dataset["refreshUrl"] ?? "";
+  const refreshUrl =
+    rawRefreshUrl.startsWith("/") && !rawRefreshUrl.startsWith("//")
+      ? rawRefreshUrl
+      : "";
+
   const clock = container.querySelector<HTMLElement>(".countdown-clock") ?? container;
   const loadedAt = performance.now();
   const totalMs = initialSeconds * 1000;
   const warnMs = 2 * 60 * 1000;
+  const submitPauseMs = 5 * 1000;
   let timer: number | undefined;
+  let submitTimer: number | undefined;
   let submitting = false;
 
   const pad = (value: number): string => String(value).padStart(2, "0");
@@ -43,15 +51,24 @@
     }
   };
 
+  const clearSubmitPause = (): void => {
+    submitting = false;
+    if (submitTimer !== undefined) {
+      window.clearTimeout(submitTimer);
+      submitTimer = undefined;
+    }
+  };
+
   const tick = (): void => {
     timer = undefined;
-    if (submitting) {
-      return;
-    }
     const remainingMs = totalMs - (performance.now() - loadedAt);
     if (remainingMs <= 0) {
       clock.textContent = "0:00";
-      window.location.reload();
+      container.classList.toggle("warning-text", true);
+      container.classList.toggle("muted", false);
+      if (!submitting && refreshUrl !== "") {
+        window.location.replace(refreshUrl);
+      }
       return;
     }
 
@@ -66,13 +83,28 @@
     timer = window.setTimeout(tick, Math.min(nextDelay, remainingMs));
   };
 
-  document.addEventListener("submit", () => {
+  document.addEventListener("submit", (e: SubmitEvent) => {
+    if (e.defaultPrevented) {
+      return;
+    }
+    clearSubmitPause();
     submitting = true;
+    submitTimer = window.setTimeout(() => {
+      submitting = false;
+      submitTimer = undefined;
+      clearTimer();
+      tick();
+    }, submitPauseMs);
+  });
+
+  window.addEventListener("pageshow", () => {
+    clearSubmitPause();
     clearTimer();
+    tick();
   });
 
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && !submitting) {
+    if (!document.hidden) {
       clearTimer();
       tick();
     }

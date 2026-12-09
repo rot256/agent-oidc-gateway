@@ -1,4 +1,4 @@
-// Code generated from ts/countdown.ts (src:sha256:9fdfb2f761d125fbeaa3ee6c6d3035b510061a5f38c4cacc6430fec70a87af68 out:sha256:ada0eec4e24051cdd6f7e5174208f46c5876dfc00cf44aa3f15b850eab5e67a1); DO NOT EDIT.
+// Code generated from ts/countdown.ts (src:sha256:3ed304cabdf60edab79ba625745ba981f50075f2f4d55b5229be02d4e5d559fc out:sha256:b1f9e809c7c705dc215a852ba43bb9f106198bc47ad29678c8613f2c2c102b43); DO NOT EDIT.
 "use strict";
 (() => {
     if (document.querySelector("[data-close-tab]") !== null) {
@@ -17,11 +17,17 @@
     if (!Number.isFinite(initialSeconds) || initialSeconds < 0) {
         return;
     }
+    const rawRefreshUrl = container.dataset["refreshUrl"] ?? "";
+    const refreshUrl = rawRefreshUrl.startsWith("/") && !rawRefreshUrl.startsWith("//")
+        ? rawRefreshUrl
+        : "";
     const clock = container.querySelector(".countdown-clock") ?? container;
     const loadedAt = performance.now();
     const totalMs = initialSeconds * 1000;
     const warnMs = 2 * 60 * 1000;
+    const submitPauseMs = 5 * 1000;
     let timer;
+    let submitTimer;
     let submitting = false;
     const pad = (value) => String(value).padStart(2, "0");
     const formatClock = (totalSeconds) => {
@@ -39,15 +45,23 @@
             timer = undefined;
         }
     };
+    const clearSubmitPause = () => {
+        submitting = false;
+        if (submitTimer !== undefined) {
+            window.clearTimeout(submitTimer);
+            submitTimer = undefined;
+        }
+    };
     const tick = () => {
         timer = undefined;
-        if (submitting) {
-            return;
-        }
         const remainingMs = totalMs - (performance.now() - loadedAt);
         if (remainingMs <= 0) {
             clock.textContent = "0:00";
-            window.location.reload();
+            container.classList.toggle("warning-text", true);
+            container.classList.toggle("muted", false);
+            if (!submitting && refreshUrl !== "") {
+                window.location.replace(refreshUrl);
+            }
             return;
         }
         const totalSeconds = Math.ceil(remainingMs / 1000);
@@ -58,12 +72,26 @@
         const nextDelay = remainingMs % 1000 || 1000;
         timer = window.setTimeout(tick, Math.min(nextDelay, remainingMs));
     };
-    document.addEventListener("submit", () => {
+    document.addEventListener("submit", (e) => {
+        if (e.defaultPrevented) {
+            return;
+        }
+        clearSubmitPause();
         submitting = true;
+        submitTimer = window.setTimeout(() => {
+            submitting = false;
+            submitTimer = undefined;
+            clearTimer();
+            tick();
+        }, submitPauseMs);
+    });
+    window.addEventListener("pageshow", () => {
+        clearSubmitPause();
         clearTimer();
+        tick();
     });
     document.addEventListener("visibilitychange", () => {
-        if (!document.hidden && !submitting) {
+        if (!document.hidden) {
             clearTimer();
             tick();
         }

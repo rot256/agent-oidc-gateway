@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -415,6 +416,7 @@ type approveViewData struct {
 	ExpiresAt        string
 	HasRemaining     bool
 	RemainingSeconds int
+	RefreshURL       string
 	CloseTab         bool
 	AllVerified      bool
 	Notice           string
@@ -778,6 +780,9 @@ func (h *Handler) writeReview(w http.ResponseWriter, r *http.Request, sess *uiSe
 	if ok {
 		if data.View.State == credservice.RequestPending {
 			page.Script = countdownAssetURL
+			if data.View.RequestID != "" {
+				data.RefreshURL = "/approve/" + url.PathEscape(data.View.RequestID)
+			}
 			remaining := data.View.ExpiresIn
 			deadline := data.View.ExpiresAt
 			if remaining <= 0 && !deadline.IsZero() {

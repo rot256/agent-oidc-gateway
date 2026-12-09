@@ -423,7 +423,7 @@ const approvePageHTML = `
   <div class="page-heading">
     <h1>{{.Title}}</h1>
     {{if eq .View.State "pending"}}
-    <span class="{{if soon .View.ExpiresIn}}warning-text{{else}}muted{{end}}"{{if .HasRemaining}} data-remaining-seconds="{{.RemainingSeconds}}"{{end}}>Request expires in <time class="countdown-clock"{{if .ExpiresAt}} datetime="{{.ExpiresAt}}"{{end}}>{{remaining .View.ExpiresIn}}</time></span>
+    <span class="{{if soon .View.ExpiresIn}}warning-text{{else}}muted{{end}}"{{if .HasRemaining}} data-remaining-seconds="{{.RemainingSeconds}}"{{if .RefreshURL}} data-refresh-url="{{.RefreshURL}}"{{end}}{{end}}>Request expires in <time class="countdown-clock"{{if .ExpiresAt}} datetime="{{.ExpiresAt}}"{{end}}>{{remaining .View.ExpiresIn}}</time></span>
     {{end}}
   </div>
   {{if .Notice}}<p class="notice {{.NoticeClass}}" role="alert">{{.Notice}}</p>{{end}}

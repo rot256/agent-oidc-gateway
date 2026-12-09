@@ -50,6 +50,9 @@ func TestCountdownScriptUpToDate(t *testing.T) {
 	if len(countdownJS) == 0 {
 		t.Fatal("embedded countdownJS is empty")
 	}
+	if !bytes.Equal(countdownJS, jsSrc) {
+		t.Fatal("embedded countdownJS does not match countdown.js on disk")
+	}
 }
 
 func TestCountdownAssetRouteAndCSP(t *testing.T) {
@@ -83,12 +86,21 @@ func TestCountdownAssetRouteAndCSP(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://ui.example"+countdownAssetURL, nil))
 	body := w.Body.String()
-	for _, want := range []string{"data-remaining-seconds", "performance.now()", "window.location.reload()", "window.close()", `"submit"`} {
+	for _, want := range []string{
+		"data-remaining-seconds",
+		`dataset["refreshUrl"]`,
+		"performance.now()",
+		"window.location.replace(refreshUrl)",
+		"window.close()",
+		`"submit"`,
+		`"pageshow"`,
+		"submitPauseMs",
+	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("countdown.js missing %q:\n%s", want, body)
 		}
 	}
-	for _, forbid := range []string{"window.open", "Date.now()", "Date.parse", `location.replace("/")`, "aria-label"} {
+	for _, forbid := range []string{"window.open", "Date.now()", "Date.parse", "window.location.reload()", `location.replace("/")`, "aria-label"} {
 		if strings.Contains(body, forbid) {
 			t.Fatalf("countdown.js must not contain %q:\n%s", forbid, body)
 		}
@@ -123,8 +135,22 @@ func TestApprovePageCountdownAttributeAndPendingOnly(t *testing.T) {
 		`<link rel="stylesheet" href="` + styleAssetURL + `">`,
 		`<script defer src="` + countdownAssetURL + `"></script>`,
 		`data-remaining-seconds="660"`,
+		`data-refresh-url="/approve/deadbeef"`,
 		`<time class="countdown-clock" datetime="` + wantTS + `">11 min</time>`,
 	}, []string{"aria-live", "aria-label=\"Request expires", "data-expires-at"})
+
+	// A failed Approve POST still points expiry navigation at the canonical GET URL.
+	svc.approveErr = credservice.ErrApprovalTermsChanged
+	failedPost := request(http.MethodPost, "/approve/deadbeef/continue", url.Values{
+		"csrf_token":     {extractCSRF(t, pending.Body.String())},
+		"approval_terms": {svc.view.Terms},
+		"request_nonce":  {svc.view.RequestNonce},
+	})
+	expectPage(t, failedPost, http.StatusConflict, []string{
+		`data-remaining-seconds="660"`,
+		`data-refresh-url="/approve/deadbeef"`,
+	}, []string{`data-refresh-url="/approve/deadbeef/continue"`})
+	svc.approveErr = nil
 
 	for _, state := range []credservice.RequestState{
 		credservice.RequestApproved,
@@ -135,7 +161,7 @@ func TestApprovePageCountdownAttributeAndPendingOnly(t *testing.T) {
 		t.Run(string(state), func(t *testing.T) {
 			svc.view.State = state
 			page := request(http.MethodGet, "/approve/deadbeef", nil)
-			expectPage(t, page, http.StatusOK, nil, []string{"data-remaining-seconds", "data-close-tab", "You can close this tab.", "<script", "countdown.js"})
+			expectPage(t, page, http.StatusOK, nil, []string{"data-remaining-seconds", "data-refresh-url", "data-close-tab", "You can close this tab.", "<script", "countdown.js"})
 		})
 	}
 }
