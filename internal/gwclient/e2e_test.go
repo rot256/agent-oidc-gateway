@@ -449,7 +449,9 @@ func TestE2EEnrollRenewWarningsAndTransportSwitch(t *testing.T) {
 		t.Fatalf("expected ErrOriginMismatch, got %v", err)
 	}
 
-	// 3. Fresh cert (<24h old): OpenGatewaySession does NOT renew and emits no warning.
+	// 3. Fresh cert (<24h old): OpenGatewaySession does NOT renew, makes no
+	// /gw/v1/capabilities call, and emits no warning.
+	freshCapsBefore := gw.capsHits.Load()
 	var warnBuf bytes.Buffer
 	sess, err := OpenGatewaySession(context.Background(), SessionOptions{
 		Cwd:      workDir,
@@ -466,6 +468,9 @@ func TestE2EEnrollRenewWarningsAndTransportSwitch(t *testing.T) {
 	}
 	if gw.renewHits.Load() != 0 {
 		t.Fatalf("expected 0 renew hits, got %d", gw.renewHits.Load())
+	}
+	if got := gw.capsHits.Load() - freshCapsBefore; got != 0 {
+		t.Fatalf("fresh leaf expected 0 /capabilities calls, got %d", got)
 	}
 	if warnBuf.Len() != 0 {
 		t.Fatalf("unexpected warning on fresh enrollment: %q", warnBuf.String())
@@ -575,8 +580,8 @@ func TestE2EEnrollRenewWarningsAndTransportSwitch(t *testing.T) {
 		t.Fatalf("expected <=3d enrollment warning directing re-enroll after expiry, got %q", warnBuf.String())
 	}
 
-	// A control verb that calls GetCapabilities (e.g. gw caps) when renewal is
-	// not due fetches /gw/v1/capabilities exactly once and emits the warning once.
+	// A control verb that calls GetCapabilities (e.g. gw caps) near enrollment
+	// expiry fetches /gw/v1/capabilities exactly once and emits the warning once.
 	gw.Advance(10 * time.Minute)
 	capsBefore = gw.capsHits.Load()
 	warnBuf.Reset()
