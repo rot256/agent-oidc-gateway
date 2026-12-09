@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -122,12 +121,13 @@ func approvalTerms(requestID string, specs []pairWithSpec) string {
 
 // reviewTerms binds the displayed pair terms and provider evidence to the
 // requesting enrollment and the configuration under which they were reviewed.
-func (c *memoryCore) reviewTermsLocked(pr *pendingRequest, specs []pairWithSpec, coverage []reviewCoverage, enrollmentExpires time.Time) string {
+func (c *memoryCore) reviewTermsLocked(pr *pendingRequest, specs []pairWithSpec, coverage []reviewCoverage, enrollmentExpires time.Time, defaultBranches map[string]string) string {
 	digest := sha256.New()
 	fmt.Fprintf(digest, "%q %q %q %q %d\n", approvalTerms(pr.id, specs), pr.principalID, pr.identity.Client, pr.identity.Name, enrollmentExpires.UnixNano())
 	for i, ps := range specs {
-		binding := pr.repoBindings[repoSlug(ps.pair)]
-		flags := computeGitHubWriteFlags(ps.pair, ps.agentName, binding)
+		key := repoSlug(ps.pair)
+		binding := pr.repoBindings[key]
+		flags := computeGitHubWriteFlags(ps.pair, ps.agentName, defaultBranches[key])
 		fmt.Fprintf(digest, "%q %d %q %t %t", binding.slug, binding.id, c.cfg.ApprovalPaths(ps.approvalPair()), ps.scope != nil, coverage[i].extension)
 		if coverage[i].remainingRedemptions != nil {
 			fmt.Fprintf(digest, " remaining:%d", *coverage[i].remainingRedemptions)
@@ -203,30 +203,81 @@ func (c *memoryCore) reviewCoverageLocked(pr *pendingRequest, specs []pairWithSp
 	return coverage
 }
 
+func defaultBranchBindingsForSpecs(bindings map[string]repoBinding, specs []pairWithSpec) map[string]repoBinding {
+	var needed map[string]repoBinding
+	for _, ps := range specs {
+		if !computeGitHubWriteFlags(ps.pair, ps.agentName, "").outsideAgentPrefix {
+			continue
+		}
+		key := repoSlug(ps.pair)
+		b, ok := bindings[key]
+		if !ok || b.slug == "" {
+			continue
+		}
+		if needed == nil {
+			needed = make(map[string]repoBinding)
+		}
+		needed[key] = b
+	}
+	return needed
+}
+
 func (c *memoryCore) ApprovePageView(ctx context.Context, requestID string) (*ApprovePageView, error) {
 	return c.approvePageView(ctx, requestID, nil)
 }
 
 func (c *memoryCore) approvePageView(ctx context.Context, requestID string, allowed func([]pairWithSpec) bool) (*ApprovePageView, error) {
 	c.mu.Lock()
-	defer c.unlock()
 	if c.closed {
+		c.unlock()
 		return nil, ErrClosed
 	}
 	now := c.now().UTC()
-
 	pr := c.findRequestLocked(requestID, now)
 	if pr == nil {
+		c.unlock()
 		return nil, ErrRequestNotFound
 	}
 	if _, ok := RequestNonceFromContext(ctx); ok {
 		if err := checkRequestNonce(ctx, pr); err != nil {
+			c.unlock()
 			return nil, err
 		}
 	}
 	if allowed != nil && !allowed(pr.pairSpecs) {
+		c.unlock()
 		return nil, ErrNotAuthorized
 	}
+	needed := defaultBranchBindingsForSpecs(pr.repoBindings, pr.pairSpecs)
+	resolver := c.repoResolver
+
+	var defaultBranches map[string]string
+	if len(needed) > 0 && resolver != nil {
+		c.unlock()
+		defaultBranches = c.resolveDefaultBranches(ctx, needed, resolver)
+		c.mu.Lock()
+		if c.closed {
+			c.unlock()
+			return nil, ErrClosed
+		}
+		now = c.now().UTC()
+		pr = c.findRequestLocked(requestID, now)
+		if pr == nil {
+			c.unlock()
+			return nil, ErrRequestNotFound
+		}
+		if _, ok := RequestNonceFromContext(ctx); ok {
+			if err := checkRequestNonce(ctx, pr); err != nil {
+				c.unlock()
+				return nil, err
+			}
+		}
+		if allowed != nil && !allowed(pr.pairSpecs) {
+			c.unlock()
+			return nil, ErrNotAuthorized
+		}
+	}
+	defer c.unlock()
 	identity := pr.identity
 	active := c.active[pr.principalID]
 	if active != nil && !c.pruneSessionLocked(active, now) {
@@ -266,11 +317,12 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, allo
 	}
 
 	for i := range pairViews {
-		b := pr.repoBindings[repoSlug(pairViews[i].Pair)]
+		key := repoSlug(pairViews[i].Pair)
+		b := pr.repoBindings[key]
 		if b.id > 0 || b.slug != "" {
 			pairViews[i].RepoFullName, pairViews[i].RepoID = b.slug, b.id
 		}
-		flags := computeGitHubWriteFlags(pairViews[i].Pair, specs[i].agentName, b)
+		flags := computeGitHubWriteFlags(pairViews[i].Pair, specs[i].agentName, defaultBranches[key])
 		pairViews[i].OutsideAgentPrefix = flags.outsideAgentPrefix
 		pairViews[i].DefaultBranch = flags.defaultBranch
 		pairViews[i].DefaultBranchName = flags.defaultBranchName
@@ -282,7 +334,7 @@ func (c *memoryCore) approvePageView(ctx context.Context, requestID string, allo
 	return &ApprovePageView{
 		Identity:             identity,
 		ApprovedGrantsActive: approvedGrantsActive,
-		Terms:                c.reviewTermsLocked(pr, specs, coverage, identity.EnrollmentExpires),
+		Terms:                c.reviewTermsLocked(pr, specs, coverage, identity.EnrollmentExpires, defaultBranches),
 		Instance:             c.cfg.Instance,
 		RequestID:            pr.id,
 		RequestNonce:         pr.nonce,
@@ -358,10 +410,12 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 	hasCloudflare := slices.ContainsFunc(pr.pairSpecs, func(ps pairWithSpec) bool {
 		return ps.cloudflareResource != ""
 	})
+	var defaultBranches map[string]string
 	if len(pr.repoBindings) > 0 || hasCloudflare {
 		resolver, cf, specs, bindings := c.repoResolver, c.cf, pr.pairSpecs, pr.repoBindings
 		c.unlock()
-		updatedDefaults, err := c.approveRepoBindings(ctx, bindings, resolver)
+		var err error
+		defaultBranches, err = c.approveRepoBindings(ctx, bindings, resolver)
 		if err == nil && hasCloudflare {
 			for _, ps := range specs {
 				if ps.cloudflareResource != "" {
@@ -386,16 +440,6 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 		}
 		if err != nil {
 			return nil, err
-		}
-		if len(updatedDefaults) > 0 {
-			nextBindings := maps.Clone(pr.repoBindings)
-			for key, defBranch := range updatedDefaults {
-				if b, ok := nextBindings[key]; ok {
-					b.defaultBranch = defBranch
-					nextBindings[key] = b
-				}
-			}
-			pr.repoBindings = nextBindings
 		}
 		if hasCloudflare && cf != c.cf {
 			return nil, ErrApprovalTermsChanged
@@ -440,7 +484,7 @@ func (c *memoryCore) ApproveRequest(ctx context.Context, requestID, actorUsernam
 	}
 
 	coverage := c.reviewCoverageLocked(pr, specs, s, now)
-	if submitted != c.reviewTermsLocked(pr, specs, coverage, c.identityDeadlineLocked(s.principal, now)) {
+	if submitted != c.reviewTermsLocked(pr, specs, coverage, c.identityDeadlineLocked(s.principal, now), defaultBranches) {
 		return nil, ErrApprovalTermsChanged
 	}
 

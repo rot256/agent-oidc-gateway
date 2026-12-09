@@ -53,9 +53,8 @@ func (e *ApprovalEvidenceError) Matches(pair grants.Pair) bool {
 }
 
 type repoBinding struct {
-	slug          string // exact GitHub full_name
-	id            int64
-	defaultBranch string
+	slug string // exact GitHub full_name
+	id   int64
 }
 
 type gitHubWriteFlags struct {
@@ -67,7 +66,7 @@ type gitHubWriteFlags struct {
 	allowUpdate        bool
 }
 
-func computeGitHubWriteFlags(pair grants.Pair, agentName string, binding repoBinding) gitHubWriteFlags {
+func computeGitHubWriteFlags(pair grants.Pair, agentName, defaultBranch string) gitHubWriteFlags {
 	if pair.Permission != githubpolicy.PermContentsWrite {
 		return gitHubWriteFlags{}
 	}
@@ -84,12 +83,32 @@ func computeGitHubWriteFlags(pair grants.Pair, agentName string, binding repoBin
 				flags.branchOwner = owner
 			}
 		}
-		if pair.Target.Branch == "*" || (binding.defaultBranch != "" && githubpolicy.MatchRefPattern(pair.Target.Branch, binding.defaultBranch)) {
+		if pair.Target.Branch == "*" || (defaultBranch != "" && githubpolicy.MatchRefPattern(pair.Target.Branch, defaultBranch)) {
 			flags.defaultBranch = true
-			flags.defaultBranchName = binding.defaultBranch
+			flags.defaultBranchName = defaultBranch
 		}
 	}
 	return flags
+}
+
+func (c *memoryCore) resolveDefaultBranches(ctx context.Context, bindings map[string]repoBinding, resolver githubpolicy.RepoIdentityResolver) map[string]string {
+	if len(bindings) == 0 || resolver == nil {
+		return nil
+	}
+	defaults := make(map[string]string, len(bindings))
+	for key, b := range bindings {
+		if b.slug == "" {
+			continue
+		}
+		resolved, err := c.resolveRepo(ctx, b.slug, resolver)
+		if err != nil || (b.id > 0 && resolved.ID != b.id) {
+			continue
+		}
+		if resolved.DefaultBranch != "" {
+			defaults[key] = resolved.DefaultBranch
+		}
+	}
+	return defaults
 }
 
 func repoSlug(pair grants.Pair) string {
@@ -132,7 +151,7 @@ func bindingsForPairs(bindings map[string]repoBinding, pairs []grants.Pair) map[
 }
 
 func (c *memoryCore) approveRepoBindings(ctx context.Context, bindings map[string]repoBinding, resolver githubpolicy.RepoIdentityResolver) (map[string]string, error) {
-	var updatedDefaults map[string]string
+	var defaults map[string]string
 	for key, b := range bindings {
 		if b.id <= 0 {
 			return nil, &ApprovalEvidenceError{Repository: key, Cause: ErrRepositoryIdentity}
@@ -141,14 +160,14 @@ func (c *memoryCore) approveRepoBindings(ctx context.Context, bindings map[strin
 		if err != nil || resolved.ID != b.id {
 			return nil, &ApprovalEvidenceError{Repository: key, Cause: ErrRepositoryIdentity}
 		}
-		if resolved.DefaultBranch != b.defaultBranch {
-			if updatedDefaults == nil {
-				updatedDefaults = make(map[string]string)
+		if resolved.DefaultBranch != "" {
+			if defaults == nil {
+				defaults = make(map[string]string)
 			}
-			updatedDefaults[key] = resolved.DefaultBranch
+			defaults[key] = resolved.DefaultBranch
 		}
 	}
-	return updatedDefaults, nil
+	return defaults, nil
 }
 
 // findGitPushGrantLocked is only for SSH receive-pack admission, before the

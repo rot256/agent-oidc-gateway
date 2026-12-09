@@ -354,6 +354,23 @@ func TestApprovePageViewBranchOwnerDefaultAndWildcardFlags(t *testing.T) {
 	if _, err := mgr.ApproveRequest(viewApproveCtx(ctx, after), mainReq.RequestID, "approver-1", nil); err != nil {
 		t.Fatalf("ApproveRequest with refreshed terms: %v", err)
 	}
+
+	// StatusSnapshot looks up the live default branch instead of reading a pinned copy from the grant.
+	snapMain, err := mgr.StatusSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("StatusSnapshot(main): %v", err)
+	}
+	if !snapMain.Sessions[0].Grants[0].ReviewPairs[0].DefaultBranch {
+		t.Fatal("StatusSnapshot with default=main did not mark main grant as DefaultBranch")
+	}
+	defaultBranch.Store("develop")
+	snapDevelop, err := mgr.StatusSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("StatusSnapshot(develop): %v", err)
+	}
+	if snapDevelop.Sessions[0].Grants[0].ReviewPairs[0].DefaultBranch {
+		t.Fatal("StatusSnapshot kept stale DefaultBranch=true after repo default branch changed")
+	}
 }
 
 func TestForeignAgentBranchTakeoverAllowedByPolicyAndGitHubReadExpansion(t *testing.T) {

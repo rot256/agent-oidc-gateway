@@ -389,7 +389,6 @@ func (c *memoryCore) requestEvidence(ctx context.Context, specs []requestPair, c
 				var resolved githubpolicy.RepoIdentity
 				resolved, failures[key] = c.resolveRepo(ctx, b.slug, resolver)
 				b.id = resolved.ID
-				b.defaultBranch = resolved.DefaultBranch
 				bindings[key] = b
 			}
 			if b.id <= 0 {
