@@ -122,6 +122,7 @@ type Manager struct {
 	core          *memoryCore
 	closed        bool // set by Close; no core is activated afterwards
 	closing       atomic.Bool
+	onReload      []func()
 	encryptedYAML []byte
 	loadOpts      config.LoadOptions
 	unlockPlan    *config.UnlockPlan
@@ -362,6 +363,17 @@ func (m *Manager) IsAgentFenced() bool {
 // IsClosing reports whether shutdown has begun, without taking any mutex.
 func (m *Manager) IsClosing() bool {
 	return m.closing.Load()
+}
+
+// OnReload registers a callback invoked after a config reload publishes a new
+// configuration snapshot.
+func (m *Manager) OnReload(fn func()) {
+	if fn == nil {
+		return
+	}
+	m.mu.Lock()
+	m.onReload = append(m.onReload, fn)
+	m.mu.Unlock()
 }
 
 // HasUnlock reports whether an interactive UI unlock key (passphrase or pasted

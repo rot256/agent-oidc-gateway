@@ -252,6 +252,12 @@ func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBoot
 	if cfChanged && nextCF != nil && cfg.AgentIdentity != nil {
 		nextCF.Start()
 	}
+	m.mu.RLock()
+	callbacks := slices.Clone(m.onReload)
+	m.mu.RUnlock()
+	for _, fn := range callbacks {
+		fn()
+	}
 	return nil
 }
 

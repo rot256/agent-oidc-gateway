@@ -165,6 +165,18 @@ func (h *Handler) CloseIdleConnections() {
 	}
 }
 
+// ResetTransports drops the cached upstream transport and closes its idle
+// connections so the next request builds a fresh one.
+func (h *Handler) ResetTransports() {
+	h.mu.Lock()
+	old := h.transport
+	h.transport = nil
+	h.mu.Unlock()
+	if old != nil {
+		old.CloseIdleConnections()
+	}
+}
+
 func writeLockedError(w http.ResponseWriter) {
 	writeServiceUnavailableJSON(w, `{"error":{"code":"locked","message":"The gateway is locked."}}`)
 }

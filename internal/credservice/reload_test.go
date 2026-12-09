@@ -661,3 +661,29 @@ func TestReloadRebuildsGitHubRepoResolverOnAPIBaseURLChange(t *testing.T) {
 		t.Fatal("pairBackingChanged did not flag github.api_base_url change")
 	}
 }
+
+func TestOnReloadInvokedOnlyWhenConfigPublishes(t *testing.T) {
+	cfg := testConfig()
+	mgr, core := reloadTestCore(t, cfg)
+	var calls atomic.Int32
+	mgr.OnReload(func() { calls.Add(1) })
+
+	// Unchanged config is a no-op.
+	same := *core.cfg
+	if err := mgr.applyConfig(core, &same, nil); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("OnReload called %d times on no-op reload, want 0", calls.Load())
+	}
+
+	// Changing a reloadable field invokes OnReload once.
+	next := *core.cfg
+	next.GitHub.Token = secret.New("rotated-token")
+	if err := mgr.applyConfig(core, &next, nil); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("OnReload called %d times after reload, want 1", calls.Load())
+	}
+}

@@ -1601,3 +1601,27 @@ func TestHetznerDenialsOmitUnconfirmedProject(t *testing.T) {
 		})
 	}
 }
+
+func TestResetTransportsRebuildsTransport(t *testing.T) {
+	p := NewHandler(nil, auditlog.New(io.Discard, 8))
+	defer p.CloseIdleConnections()
+
+	tr1, err := p.getTransport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.ResetTransports()
+	p.mu.Lock()
+	cleared := p.transport == nil
+	p.mu.Unlock()
+	if !cleared {
+		t.Fatal("ResetTransports did not clear cached transport")
+	}
+	tr2, err := p.getTransport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr2 == tr1 {
+		t.Fatal("getTransport returned stale transport after ResetTransports")
+	}
+}

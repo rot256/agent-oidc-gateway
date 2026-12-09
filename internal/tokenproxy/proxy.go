@@ -118,6 +118,19 @@ func (h *Handler) CloseIdleConnections() {
 	}
 }
 
+// ResetTransports drops all cached upstream transports and closes their idle
+// connections so removed or rotated upstream CAs do not accumulate across
+// config reloads. In-flight requests using previous transports continue.
+func (h *Handler) ResetTransports() {
+	h.mu.Lock()
+	old := h.transports
+	h.transports = make(map[transportKey]*http.Transport)
+	h.mu.Unlock()
+	for _, tr := range old {
+		tr.CloseIdleConnections()
+	}
+}
+
 func writeLockedError(w http.ResponseWriter) {
 	writeServiceUnavailableJSON(w, `{"error":{"code":"locked","message":"The gateway is locked."}}`)
 }

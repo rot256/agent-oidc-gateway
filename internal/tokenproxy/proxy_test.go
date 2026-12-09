@@ -940,3 +940,39 @@ func TestForwardDenialsOmitUnconfirmedDestination(t *testing.T) {
 		})
 	}
 }
+
+func TestResetTransportsPrunesCachedTransports(t *testing.T) {
+	proxy := NewHandler(nil, auditlog.New(io.Discard, 8))
+	defer proxy.CloseIdleConnections()
+
+	tr1, err := proxy.transportForCA("", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr2, err := proxy.transportForCA("", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy.mu.Lock()
+	nBefore := len(proxy.transports)
+	proxy.mu.Unlock()
+	if nBefore != 2 {
+		t.Fatalf("cached transports before reset = %d, want 2", nBefore)
+	}
+
+	proxy.ResetTransports()
+	proxy.mu.Lock()
+	nAfter := len(proxy.transports)
+	proxy.mu.Unlock()
+	if nAfter != 0 {
+		t.Fatalf("cached transports after reset = %d, want 0", nAfter)
+	}
+
+	tr1Next, err := proxy.transportForCA("", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr1Next == tr1 || tr1Next == tr2 {
+		t.Fatal("transportForCA returned a stale transport after ResetTransports")
+	}
+}

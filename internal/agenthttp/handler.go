@@ -34,7 +34,7 @@ func (a agentProxyAuth) IsLocked() bool {
 func New(svc *credservice.Manager, log *auditlog.Logger, hetznerOptions ...hcloudproxy.Option) *Handler {
 	gh := github.NewService(svc, log)
 	proxyAuth := agentProxyAuth{Manager: svc}
-	return &Handler{
+	h := &Handler{
 		svc:     svc,
 		log:     log,
 		control: svc.AgentHandler(gh.AgentOperations()),
@@ -42,6 +42,10 @@ func New(svc *credservice.Manager, log *auditlog.Logger, hetznerOptions ...hclou
 		forward: tokenproxy.NewHandler(proxyAuth, log),
 		hetzner: hcloudproxy.NewHandler(proxyAuth, log, hetznerOptions...),
 	}
+	if svc != nil {
+		svc.OnReload(h.ResetTransports)
+	}
+	return h
 }
 
 // NewServer applies the production defaults for the agent listener. Authorized
@@ -123,4 +127,11 @@ func (h *Handler) CloseIdleConnections() {
 	h.github.CloseIdleConnections()
 	h.forward.CloseIdleConnections()
 	h.hetzner.CloseIdleConnections()
+}
+
+// ResetTransports drops cached upstream transports so removed or rotated CAs
+// do not accumulate across config reloads.
+func (h *Handler) ResetTransports() {
+	h.forward.ResetTransports()
+	h.hetzner.ResetTransports()
 }
