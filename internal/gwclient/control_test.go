@@ -24,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 	"unicode"
@@ -1302,5 +1303,41 @@ func TestSubmitRequestAndReleaseRejectInvalidUTF8Target(t *testing.T) {
 	}
 	if len(caps.LiveGrants) != 1 || caps.LiveGrants[0].GrantID != grantID || caps.LiveGrants[0].Target != fffdTarget {
 		t.Fatalf("U+FFFD grant was disturbed: %+v", caps.LiveGrants)
+	}
+}
+
+func TestInitTransportProbeErrorPreservesTypedCause(t *testing.T) {
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	gw := startTestGateway(t, baseNow)
+
+	workDir := t.TempDir()
+	env := map[string]string{
+		EnvOrigin:      gw.origin,
+		EnvServerCert:  gw.pinFile,
+		EnvClientToken: gw.token,
+	}
+	if _, err := Init(t.Context(), InitOptions{
+		Cwd:    workDir,
+		Slug:   "probe-wrap",
+		Getenv: makeMapGetenv(env),
+		Now:    gw.Now,
+	}); err != nil {
+		t.Fatalf("first Init: %v", err)
+	}
+
+	// Shut down the gateway so re-Init's mTLS probe fails with a transport dial error (ECONNREFUSED).
+	gw.server.Close()
+
+	_, err := Init(t.Context(), InitOptions{
+		Cwd:    workDir,
+		Slug:   "probe-wrap",
+		Getenv: makeMapGetenv(env),
+		Now:    gw.Now,
+	})
+	if err == nil {
+		t.Fatal("re-Init with stopped gateway succeeded, want transport probe error")
+	}
+	if !errors.Is(err, syscall.ECONNREFUSED) {
+		t.Fatalf("re-Init transport probe error = %v; errors.Is(err, syscall.ECONNREFUSED) = false, want true", err)
 	}
 }

@@ -832,13 +832,13 @@ func checkReplacementEligibleLocked(
 		case apiErr.Status == http.StatusServiceUnavailable:
 			// Locked, store_fenced, unavailable, issuer_unavailable, or 503
 			// certificate_expired are NEVER proof that the existing identity is dead.
-			return "", fmt.Errorf("cannot verify existing enrollment while gateway is unavailable (%s); keeping current workspace state", apiErr.Error())
+			return "", fmt.Errorf("cannot verify existing enrollment while gateway is unavailable (%w); keeping current workspace state", apiErr)
 		case apiErr.Status == http.StatusUnauthorized && (apiErr.Code == "unauthorized" || apiErr.Code == "issuer_changed"):
 			// Pinned 401 (no acceptable client cert requested or issuer changed):
 			// permits separate server-only bootstrap issuer check.
 			return runIssuerRotationBootstrapCheck(ctx, existing, endpoint, bootstrapToken, nowFn)
 		default:
-			return "", fmt.Errorf("cannot verify existing enrollment (%s); keeping current workspace state", apiErr.Error())
+			return "", fmt.Errorf("cannot verify existing enrollment (%w); keeping current workspace state", apiErr)
 		}
 	}
 
