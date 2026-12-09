@@ -1742,7 +1742,7 @@ assert c.access_key == "` + awsFixtureKey + `"
 				got := runAWSFixture(t, gw, badWork, badEnv, cmdArgs, "")
 				trimmed := strings.TrimSuffix(got.stderr, "\n")
 				if got.code != 1 || got.stdout != "" || strings.Contains(trimmed, "\n") ||
-					!strings.Contains(trimmed, tc.badChar) || !strings.Contains(trimmed, strconv.QuoteToASCII(badWS)) {
+					!strings.Contains(trimmed, gwclient.SanitizeDisplayText(tc.badChar)) || !strings.Contains(trimmed, gwclient.SanitizeDisplayText(strconv.QuoteToASCII(badWS))) {
 					t.Fatalf("%s (%v): expected single-line refusal naming %s and %s, got %+v",
 						tc.dirName, cmdArgs, tc.badChar, strconv.QuoteToASCII(badWS), got)
 				}

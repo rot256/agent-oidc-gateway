@@ -168,6 +168,7 @@ func FormatGitHubAPIError(err error) string {
 		if apiErr.Status == http.StatusTooManyRequests && apiErr.RetryAfter > 0 {
 			msg = fmt.Sprintf("%s (retry after %ds)", msg, apiErr.RetryAfter)
 		}
+		msg = SanitizeDisplayText(msg)
 		if hint := FormatGrantHint(apiErr); hint != "" {
 			msg = msg + "; " + hint
 		}

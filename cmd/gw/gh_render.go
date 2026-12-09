@@ -785,7 +785,7 @@ func escapeJSONTerminalRunes(raw []byte, keepNewline bool) []byte {
 			escaped.WriteByte('\n')
 			continue
 		}
-		if r == 0x7f || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+		if r == 0x7f || !unicode.IsPrint(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Variation_Selector, r) || unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) {
 			if r <= 0xFFFF {
 				fmt.Fprintf(&escaped, "\\u%04x", r)
 			} else {

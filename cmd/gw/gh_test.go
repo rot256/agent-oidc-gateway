@@ -3530,13 +3530,13 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 	if code != 0 || errOut != "" {
 		t.Fatalf("sanitized pr view: code=%d err=%q", code, errOut)
 	}
-	for _, forbidden := range []string{"\x1b", "\u202e"} {
+	for _, forbidden := range []string{"\x1b", "\u009b", "\u009d", "\u202e", "\U000e0001"} {
 		if strings.Contains(out, forbidden) {
 			t.Fatalf("pr view leaked %q in output:\n%s", forbidden, out)
 		}
 	}
-	if !strings.Contains(out, "PR title Error C1") {
-		t.Fatalf("expected intact Error after CAN in pr view:\n%s", out)
+	if !strings.Contains(out, `PR \x1b[31mtitle\x1b[0m \x1b[31\x18Error \u009b32mC1`) {
+		t.Fatalf("expected visibly escaped title in pr view:\n%s", out)
 	}
 
 	code, out, errOut = runCLI(t.Context(), "", nil, "gh", "issue", "view", "7")
@@ -3548,8 +3548,8 @@ func TestGHInputMutationsStatusesAndSanitizationGroup5(t *testing.T) {
 			t.Fatalf("issue view leaked %q in output:\n%s", forbidden, out)
 		}
 	}
-	if !strings.Contains(out, "Intro before key") || !strings.Contains(out, "Issue warn Error") {
-		t.Fatalf("expected leading prose and intact Error after SUB in issue view:\n%s", out)
+	if !strings.Contains(out, "Intro before key") || !strings.Contains(out, `Issue \x1b[33mwarn\x1b[0m \u009b31\x1aError`) {
+		t.Fatalf("expected leading prose and visibly escaped title in issue view:\n%s", out)
 	}
 
 	code, out, errOut = runCLI(t.Context(), "", nil, "gh", "issue", "view", "7", "--comments")

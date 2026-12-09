@@ -38,6 +38,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/credservice"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
+	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
@@ -105,8 +106,8 @@ func TestGrantLineRendering(t *testing.T) {
 				RemainingRedemptions: new(3),
 			},
 			reqStatus: gwclient.RequestStateApproved,
-			wantPair:  "new token:raw deploy-key scope=s3:GetObject,s3:Put Object grant_id=gr_123 lifetime=1h refresh=false expires_at=2026-05-01T12:30:00Z max_redemptions=5 remaining_redemptions=3",
-			wantLive:  "gr_123 token:raw deploy-key scope=s3:GetObject,s3:Put Object lifetime=1h refresh=false expires_at=2026-05-01T12:30:00Z max_redemptions=5 remaining_redemptions=3",
+			wantPair:  `new token:raw deploy-key scope=s3:GetObject,s3:Put\nObject grant_id=gr_123 lifetime=1h refresh=false expires_at=2026-05-01T12:30:00Z max_redemptions=5 remaining_redemptions=3`,
+			wantLive:  `gr_123 token:raw deploy-key scope=s3:GetObject,s3:Put\nObject lifetime=1h refresh=false expires_at=2026-05-01T12:30:00Z max_redemptions=5 remaining_redemptions=3`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -871,9 +872,14 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 	if !strings.Contains(docsOut, "# Docs Heading\n\tindented_code()\n") {
 		t.Fatalf("gw docs did not preserve Markdown newlines and tab indentation:\n%q", docsOut)
 	}
-	for _, bad := range []string{"\x1b", "[31m", "Z3djX3NlY3JldA==", "\u009b", "32m", "\u009d", "\r", "\u202e", "\u2028"} {
+	for _, bad := range []string{"\x1b", "\u009b", "\u009d", "\r", "\u202e", "\u2028"} {
 		if strings.Contains(docsOut, bad) {
 			t.Fatalf("gw docs retained unsafe sequence %q in:\n%q", bad, docsOut)
+		}
+	}
+	for _, want := range []string{`\x1b[31mRED\x1b[0m`, `\u009b32mC1CSI`, `\u009d0;title\u009c`, `\rcarriage`, `\u202eBIDI`, `\u2028LSEP`} {
+		if !strings.Contains(docsOut, want) {
+			t.Fatalf("gw docs missing visibly escaped %q in:\n%q", want, docsOut)
 		}
 	}
 
@@ -925,9 +931,9 @@ func TestCLIOutputSanitizationDocsCapsAndErrors(t *testing.T) {
 	if err := json.Unmarshal([]byte(capsJSON), &decodedCaps); err != nil {
 		t.Fatalf("gw caps --json produced invalid JSON: %v\n%s", err, capsJSON)
 	}
-	for _, bad := range []string{"[31m", "33m"} {
-		if strings.Contains(capsJSON, bad) {
-			t.Fatalf("gw caps --json leaked %q:\n%s", bad, capsJSON)
+	for _, want := range []string{`\\x1b[31m`, `\\u009b33m`, `\\u202e`} {
+		if !strings.Contains(capsJSON, want) {
+			t.Fatalf("gw caps --json missing escaped %q:\n%s", want, capsJSON)
 		}
 	}
 	for _, r := range capsJSON {
@@ -1911,9 +1917,9 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 	// offline commands (--help, --version) never emit warnings.
 	cg.Advance(3 * 24 * time.Hour)
 
-	// Once terminal grace expires, gw wait has no pending or recent request and exits 1.
+	// Even after terminal grace, an identity's newest record remains retained so gw wait still answers it.
 	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "wait")
-	if code != exitError || out != "" || !strings.Contains(errOut, "no pending request") {
+	if code != exitExpired || !strings.Contains(out, "request_id: "+expReqID) || !strings.Contains(out, "status: expired") {
 		t.Fatalf("gw wait after terminal grace: code=%d out=%q err=%q", code, out, errOut)
 	}
 
@@ -2286,5 +2292,79 @@ func TestCapsPreservesZWJAndNBSPInJSONAndEscapesVisiblyInText(t *testing.T) {
 		if !strings.Contains(capsText, want) {
 			t.Fatalf("gw caps text missing visibly escaped %q:\n%s", want, capsText)
 		}
+	}
+}
+
+func TestCLIDisplayNamesAndLabelsStayDistinct(t *testing.T) {
+	names := []string{
+		"alphabeta",
+		"alpha\u200dbeta",
+		`alpha\u200dbeta`,
+		"alpha\x1b[31mbeta",
+	}
+	assertNoRawUnsafe := func(t *testing.T, label, s string) {
+		t.Helper()
+		for _, r := range s {
+			if r == '\n' || r == '\t' {
+				continue
+			}
+			if !unicode.IsPrint(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Variation_Selector, r) || unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) {
+				t.Fatalf("%s emitted raw unsafe rune U+%04X in %q", label, r, s)
+			}
+		}
+	}
+
+	// Labels: distinct inputs must render distinctly and without raw control/format runes.
+	seenLabels := make(map[string]string, len(names))
+	for _, name := range names {
+		out := formatSortedLabels([]githubapi.Label{{Name: name}})
+		assertNoRawUnsafe(t, "label", out)
+		if prev, dup := seenLabels[out]; dup {
+			t.Fatalf("formatSortedLabels collapsed %q and %q to %q", prev, name, out)
+		}
+		seenLabels[out] = name
+	}
+
+	// PR view titles, authors, and labels.
+	seenPRs := make(map[string]string, len(names))
+	for _, name := range names {
+		pr := &githubapi.PRViewResult{
+			ItemView: githubapi.ItemView{
+				Title:  name,
+				State:  "OPEN",
+				Author: &githubapi.Actor{Login: name},
+				Labels: []githubapi.Label{{Name: name}},
+				Number: 1,
+				URL:    "https://github.com/org/repo/pull/1",
+			},
+		}
+		out := renderPRViewText(pr)
+		assertNoRawUnsafe(t, "renderPRViewText", out)
+		if prev, dup := seenPRs[out]; dup {
+			t.Fatalf("renderPRViewText collapsed %q and %q", prev, name)
+		}
+		seenPRs[out] = name
+	}
+
+	// Targets in gw add/status submission output.
+	seenTargets := make(map[string]string, len(names))
+	for _, name := range names {
+		var buf bytes.Buffer
+		printRequestSubmission(&buf, gwclient.RequestSubmission{
+			Status:    gwclient.RequestStateApproved,
+			RequestID: "aaaaaaaa",
+			Pairs: []gwclient.RequestPairResult{{
+				Permission: "token:raw",
+				Target:     name,
+				Outcome:    "new",
+				GrantID:    "gr_1",
+			}},
+		})
+		out := buf.String()
+		assertNoRawUnsafe(t, "printRequestSubmission", out)
+		if prev, dup := seenTargets[out]; dup {
+			t.Fatalf("printRequestSubmission collapsed %q and %q to %q", prev, name, out)
+		}
+		seenTargets[out] = name
 	}
 }

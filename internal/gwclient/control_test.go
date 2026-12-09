@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode"
 
 	"golang.org/x/crypto/ssh"
 
@@ -44,68 +45,47 @@ import (
 )
 
 func TestSanitizeDisplayAndMultilineAndCapabilities(t *testing.T) {
-	// 1. Single-line SanitizeDisplayText: strips 7-bit & 8-bit CSI/OSC escapes
-	// (including their parameter payloads), C0/C1 controls, bare CR, U+2028/U+2029,
-	// and Unicode Cf/BiDi overrides.
-	rawSingle := "prefix " +
+	// 1. Single-line SanitizeDisplayText: visibly escapes 7-bit & 8-bit control
+	// characters, line breaks, tabs, Unicode Cf/BiDi overrides, and literal
+	// backslashes so no raw control/format runes reach terminal output.
+	rawSingle := "err " +
 		"\x1b[31mRED\x1b[0m \u009b32mGREEN\u009b0m " +
 		"\x1b]8;;https://evil.example\x07CLICK\x1b]8;;\x07 " +
 		"\u009d0;EVIL_TITLE\u009c\u202eRTL\u2066LRI\r\nok\tline2\rcr\u2028sep"
 	gotSingle := SanitizeDisplayText(rawSingle)
-	for _, forbidden := range []string{
-		"\x1b",
-		"[31m",
-		"32m",
-		"evil.example",
-		"EVIL_TITLE",
-		"\u009b",
-		"\u009d",
-		"\u009c",
-		"\u202e",
-		"\u2066",
-		"\r",
-		"\n",
-		"\t",
-		"\u2028",
-	} {
-		if strings.Contains(gotSingle, forbidden) {
-			t.Fatalf("SanitizeDisplayText leaked %q in %q", forbidden, gotSingle)
+	for _, r := range gotSingle {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\r' || r == '\n' || r == '\t' || r == '\u2028' || r == '\u2029' {
+			t.Fatalf("SanitizeDisplayText emitted raw unsafe rune U+%04X in %q", r, gotSingle)
 		}
 	}
-	for _, want := range []string{"RED GREEN CLICK", "RTL", "ok line2 cr sep"} {
+	for _, want := range []string{`\x1b[31mRED\x1b[0m`, `\u009b32mGREEN\u009b0m`, `\x07CLICK`, `\u009d0;EVIL_TITLE\u009c`, `\u202eRTL\u2066LRI`, `\r\nok\tline2\rcr\u2028sep`} {
 		if !strings.Contains(gotSingle, want) {
 			t.Fatalf("SanitizeDisplayText missing %q in %q", want, gotSingle)
 		}
 	}
 
-	// 2. Multiline SanitizeMultilineDisplayText: preserves LF and TAB for
-	// Markdown while stripping CRLF->LF, bare CR, U+2028/U+2029, 7-bit/8-bit
-	// escapes, C0/C1 controls, and BiDi overrides (with unclosed OSC bounded
-	// at line end).
+	// 2. Multiline SanitizeMultilineDisplayText: normalizes CRLF->LF, preserves
+	// LF and TAB for Markdown, and visibly escapes bare CR, U+2028/U+2029,
+	// C0/C1 controls, BiDi overrides, and literal backslashes.
 	rawDoc := "# Heading\r\n\t- item\n" +
 		"unclosed \x1b]0;spoofed title\n" +
 		"next \x1b[31mred\x1b[0m \u009b1mbold\u009b0m \u202ebidi\roverwrite\u2029end\n"
 	gotDoc := SanitizeMultilineDisplayText(rawDoc)
-	for _, forbidden := range []string{
-		"\x1b",
-		"[31m",
-		"spoofed title",
-		"\u009b",
-		"\u202e",
-		"\r",
-		"\u2029",
-	} {
-		if strings.Contains(gotDoc, forbidden) {
-			t.Fatalf("SanitizeMultilineDisplayText leaked %q in %q", forbidden, gotDoc)
+	for _, r := range gotDoc {
+		if r == '\n' || r == '\t' {
+			continue
+		}
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\r' || r == '\u2028' || r == '\u2029' {
+			t.Fatalf("SanitizeMultilineDisplayText emitted raw unsafe rune U+%04X in %q", r, gotDoc)
 		}
 	}
-	for _, want := range []string{"# Heading\n\t- item\n", "next red bold bidioverwriteend\n"} {
+	for _, want := range []string{"# Heading\n\t- item\n", `unclosed \x1b]0;spoofed title` + "\n", `next \x1b[31mred\x1b[0m \u009b1mbold\u009b0m \u202ebidi\roverwrite\u2029end` + "\n"} {
 		if !strings.Contains(gotDoc, want) {
 			t.Fatalf("SanitizeMultilineDisplayText missing %q in %q", want, gotDoc)
 		}
 	}
 
-	// 3. SanitizeCapabilities strips controls and BiDi across all fields.
+	// 3. SanitizeCapabilities escapes controls and BiDi overrides across all fields.
 	scopeSlice := []string{"staging[env=dev]\u202e"}
 	caps := CapabilitiesResponse{
 		GatewayVersion: "v0.1.0",
@@ -141,38 +121,60 @@ func TestSanitizeDisplayAndMultilineAndCapabilities(t *testing.T) {
 		t.Fatalf("json.Marshal(cleanCaps): %v", err)
 	}
 	jsonStr := string(encoded)
-	for _, forbidden := range []string{
-		"\x1b",
-		"[31m",
-		"\u009b",
-		"\u202e",
-		"\x07",
-		`\r`,
-	} {
-		if strings.Contains(jsonStr, forbidden) {
-			t.Fatalf("SanitizeCapabilities JSON leaked %q:\n%s", forbidden, jsonStr)
+	for _, r := range jsonStr {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			t.Fatalf("SanitizeCapabilities JSON emitted raw unsafe rune U+%04X:\n%s", r, jsonStr)
 		}
 	}
-
-	certAndProse := "header\n-----BEGIN CERTIFICATE-----\nCERT_OK\n-----END CERTIFICATE-----\nordinary prose after cert"
-	if got := SanitizeMultilineDisplayText(certAndProse); got != certAndProse {
-		t.Fatalf("SanitizeMultilineDisplayText altered public cert + prose: %q", got)
+	for _, want := range []string{`\\x1b[31m`, `\\u202e`, `\\r`, `\\x07`, `\\u009b31m`} {
+		if !strings.Contains(jsonStr, want) {
+			t.Fatalf("SanitizeCapabilities JSON missing %q:\n%s", want, jsonStr)
+		}
 	}
+}
 
-	// 4. CAN (0x18) and SUB (0x1A) cancel an in-progress CSI sequence without
-	// consuming the following printable character ("Error" stays intact).
-	for _, canceled := range []string{
-		"prefix \x1b[31\x18Error suffix",
-		"prefix \x1b[31\x1aError suffix",
-		"prefix \u009b31\x18Error suffix",
-		"prefix \u009b31\x1aError suffix",
-	} {
-		if got := SanitizeDisplayText(canceled); got != "prefix Error suffix" {
-			t.Fatalf("SanitizeDisplayText(%q) = %q, want %q", canceled, got, "prefix Error suffix")
+func TestDisplayEscapingPreservesDistinctNames(t *testing.T) {
+	inputs := []string{
+		"alphabeta",
+		"alpha\u200dbeta",
+		"alpha\u200bbeta",
+		`alpha\u200dbeta`,
+		"alpha\x1b[31mbeta",
+		`alpha\x1b[31mbeta`,
+		"alpha\u009b31mbeta",
+		"alpha\u202ebeta",
+		"alpha\u3164beta",
+		"alpha\ufe0fbeta",
+		"alpha\U000e0001beta",
+		"alpha beta",
+		"alpha\nbeta",
+		"alpha\tbeta",
+		"alpha\rbeta",
+		"alpha\u00a0beta",
+		`alpha\\beta`,
+		`alpha\beta`,
+	}
+	seen := make(map[string]string, len(inputs))
+	for _, in := range inputs {
+		out := SanitizeDisplayText(in)
+		for _, r := range out {
+			if !unicode.IsPrint(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Variation_Selector, r) || unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) {
+				t.Fatalf("SanitizeDisplayText(%q) = %q contains raw unsafe rune U+%04X", in, out, r)
+			}
 		}
-		if got := SanitizeMultilineDisplayText(canceled); got != "prefix Error suffix" {
-			t.Fatalf("SanitizeMultilineDisplayText(%q) = %q, want %q", canceled, got, "prefix Error suffix")
+		if prev, dup := seen[out]; dup {
+			t.Fatalf("SanitizeDisplayText collapsed distinct inputs %q and %q to %q", prev, in, out)
 		}
+		seen[out] = in
+	}
+	if got := SanitizeDisplayText("alpha\u200dbeta"); got != `alpha\u200dbeta` {
+		t.Fatalf("SanitizeDisplayText(ZWJ) = %q, want %q", got, `alpha\u200dbeta`)
+	}
+	if got := SanitizeDisplayText("alpha\x1b[31mbeta"); got != `alpha\x1b[31mbeta` {
+		t.Fatalf("SanitizeDisplayText(ESC) = %q, want %q", got, `alpha\x1b[31mbeta`)
+	}
+	if got := SanitizeDisplayText(`alpha\u200dbeta`); got != `alpha\\u200dbeta` {
+		t.Fatalf("SanitizeDisplayText(backslash) = %q, want %q", got, `alpha\\u200dbeta`)
 	}
 }
 

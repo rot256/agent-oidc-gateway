@@ -861,10 +861,8 @@ func runCaps(ctx context.Context, args []string, opts cliOptions) int {
 		printControlAPIError(opts.stderr, "gw caps", err, false)
 		return exitError
 	}
-	sanitized := gwclient.SanitizeCapabilities(caps)
-
 	if pf.bools["json"] {
-		encoded, err := strictjson.Marshal(sanitized, jsontext.WithIndent("  "))
+		encoded, err := strictjson.Marshal(gwclient.SanitizeCapabilities(caps), jsontext.WithIndent("  "))
 		if err != nil {
 			fmt.Fprintf(opts.stderr, "gw caps: encode JSON: %s\n", gwclient.SanitizeDisplayText(err.Error()))
 			return exitError
@@ -877,7 +875,7 @@ func runCaps(ctx context.Context, args []string, opts cliOptions) int {
 		return exitOK
 	}
 	var buf bytes.Buffer
-	printCapabilities(&buf, sanitized)
+	printCapabilities(&buf, caps)
 	if !writeCheckedOutput(opts.stdout, opts.stderr, "gw caps", buf.Bytes(), "") {
 		return exitError
 	}

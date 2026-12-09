@@ -16,7 +16,6 @@ import (
 
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubapi"
 	"github.com/rot256/agent-oidc-gateway/internal/gwclient"
-	"github.com/rot256/agent-oidc-gateway/internal/termtext"
 	"golang.org/x/sys/unix"
 )
 
@@ -348,9 +347,8 @@ func ghRuneWidth(r rune) int {
 }
 
 func ghDisplayWidth(s string) int {
-	clean := termtext.StripTerminalEscapes(s)
 	w := 0
-	for _, r := range clean {
+	for _, r := range s {
 		w += ghRuneWidth(r)
 	}
 	return w
@@ -376,11 +374,9 @@ func ghTruncate(maxWidth int, s string) string {
 		tail = ellipsis
 	}
 	limit := maxWidth - len(tail)
-	// Strip any ANSI sequences before rune slicing; tableprinter colors after truncation.
-	clean := termtext.StripTerminalEscapes(s)
 	var b strings.Builder
 	used := 0
-	for _, r := range clean {
+	for _, r := range s {
 		rw := ghRuneWidth(r)
 		if used+rw > limit {
 			break
@@ -1393,14 +1389,24 @@ func sanitizeDiffForTTY(raw []byte) []byte {
 	for i := 0; i < len(raw); {
 		r, size := utf8.DecodeRune(raw[i:])
 		if r == utf8.RuneError && size == 1 {
-			fmt.Fprintf(&out, "\\u{%02x}", raw[i])
+			fmt.Fprintf(&out, "\\x%02x", raw[i])
 			i++
 			continue
 		}
-		if (r == '\n' || r == '\r' || r == '\t' || unicode.IsPrint(r)) && !unicode.Is(unicode.Cf, r) {
+		if r == '\\' {
+			out.WriteString(`\\`)
+			i += size
+			continue
+		}
+		if r == '\n' || r == '\r' || r == '\t' ||
+			(unicode.IsPrint(r) && !unicode.Is(unicode.Cf, r) && !unicode.Is(unicode.Variation_Selector, r) && !unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r)) {
 			out.Write(raw[i : i+size])
+		} else if r < 0x80 {
+			fmt.Fprintf(&out, `\x%02x`, r)
+		} else if r <= 0xFFFF {
+			fmt.Fprintf(&out, `\u%04x`, r)
 		} else {
-			fmt.Fprintf(&out, "\\u{%02x}", r)
+			fmt.Fprintf(&out, `\U%08x`, r)
 		}
 		i += size
 	}
@@ -1424,9 +1430,11 @@ func colorizeGHDiff(raw []byte) []byte {
 			}
 			break
 		}
-		// Strip any untrusted escape introducers before wrapping trusted SGR codes.
-		if bytes.IndexByte(line, 0x1b) >= 0 || bytes.ContainsRune(line, '\u009b') {
-			line = []byte(termtext.StripTerminalEscapes(string(line)))
+		// Escape any untrusted control/format/invisible runes before wrapping trusted SGR codes.
+		if bytes.ContainsFunc(line, func(r rune) bool {
+			return r != '\t' && (!unicode.IsPrint(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Variation_Selector, r) || unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r))
+		}) {
+			line = sanitizeDiffForTTY(line)
 		}
 
 		var color []byte

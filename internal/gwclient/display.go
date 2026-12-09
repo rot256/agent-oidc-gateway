@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net"
 	"net/url"
 	"os"
@@ -18,31 +19,75 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
-func filterDisplayRunes(s string, multiline bool) string {
+func isDisplaySafeRune(r rune) bool {
+	return unicode.IsPrint(r) &&
+		!unicode.Is(unicode.Cf, r) &&
+		!unicode.Is(unicode.Variation_Selector, r) &&
+		!unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r)
+}
+
+func writeEscapedByte(b *strings.Builder, v byte) {
+	const hex = "0123456789abcdef"
+	b.WriteString(`\x`)
+	b.WriteByte(hex[v>>4])
+	b.WriteByte(hex[v&0x0f])
+}
+
+func writeEscapedRune(b *strings.Builder, r rune) {
+	switch r {
+	case '\\':
+		b.WriteString(`\\`)
+	case '\n':
+		b.WriteString(`\n`)
+	case '\r':
+		b.WriteString(`\r`)
+	case '\t':
+		b.WriteString(`\t`)
+	default:
+		if r < 0x80 {
+			writeEscapedByte(b, byte(r))
+		} else if r <= 0xFFFF {
+			fmt.Fprintf(b, `\u%04x`, r)
+		} else {
+			fmt.Fprintf(b, `\U%08x`, r)
+		}
+	}
+}
+
+func escapeDisplayRunes(s string, multiline bool) string {
 	if s == "" {
 		return ""
 	}
-	norm := strings.ReplaceAll(s, "\r\n", "\n")
 	var b strings.Builder
-	b.Grow(len(norm))
-	for i := 0; i < len(norm); {
-		r, width := utf8.DecodeRuneInString(norm[i:])
-		if nextPos, ok := termtext.SkipTerminalEscape(norm, i, r, width); ok {
-			i = nextPos
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		r, width := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && width == 1 {
+			writeEscapedByte(&b, s[i])
+			i++
+			continue
+		}
+		if r == '\\' {
+			b.WriteString(`\\`)
+			i += width
 			continue
 		}
 		if multiline {
+			if r == '\r' && i+1 < len(s) && s[i+1] == '\n' {
+				b.WriteByte('\n')
+				i += 2
+				continue
+			}
 			if r == '\n' || r == '\t' {
 				b.WriteRune(r)
-			} else if r != '\r' && r != '\u2028' && r != '\u2029' && !unicode.IsControl(r) && !unicode.Is(unicode.Cf, r) {
-				b.WriteRune(r)
+				i += width
+				continue
 			}
+		}
+		if isDisplaySafeRune(r) {
+			b.WriteRune(r)
 		} else {
-			if r == '\t' || r == '\n' || r == '\r' || r == '\u2028' || r == '\u2029' {
-				b.WriteByte(' ')
-			} else if !unicode.IsControl(r) && !unicode.Is(unicode.Cf, r) {
-				b.WriteRune(r)
-			}
+			writeEscapedRune(&b, r)
 		}
 		i += width
 	}
@@ -308,20 +353,21 @@ func safeGatewayAuthoredMessage(err error) (string, bool) {
 	return "", false
 }
 
-// SanitizeDisplayText removes ANSI/C1 terminal escape sequences, normalizes
-// line breaks and tabs to single spaces, and strips all C0/C1 control
-// characters, line/paragraph separators, and Unicode format/BiDi characters
-// (unicode.Cf).
+// SanitizeDisplayText visibly escapes literal backslashes, line breaks, tabs,
+// C0/C1 control characters, Unicode format/BiDi characters (unicode.Cf),
+// variation selectors, and other non-printable or invisible runes so distinct
+// inputs always render distinctly without raw control or format runes reaching
+// terminal output.
 func SanitizeDisplayText(s string) string {
-	return filterDisplayRunes(s, false)
+	return escapeDisplayRunes(s, false)
 }
 
-// SanitizeMultilineDisplayText normalizes CRLF to LF, removes ANSI/C1 terminal
-// escape sequences, preserves LF and TAB for Markdown layout/indentation, and
-// strips bare CR, U+2028/U+2029, C0/C1 controls, and Unicode format/BiDi
-// characters (unicode.Cf).
+// SanitizeMultilineDisplayText normalizes CRLF to LF, preserves LF and TAB for
+// Markdown layout/indentation, and visibly escapes literal backslashes, bare
+// CR, C0/C1 controls, Unicode format/BiDi characters (unicode.Cf), variation
+// selectors, and other non-printable or invisible runes.
 func SanitizeMultilineDisplayText(s string) string {
-	return filterDisplayRunes(s, true)
+	return escapeDisplayRunes(s, true)
 }
 
 // EscapeDisplayName formats an identifier (such as a branch name or grant
