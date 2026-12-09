@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -738,4 +739,115 @@ func TestAuditLoggingNeverLeaksSecrets(t *testing.T) {
 			t.Errorf("audit log leaked secret %q", secret)
 		}
 	}
+}
+
+type countingBodyReader struct {
+	r     io.Reader
+	readN atomic.Int64
+}
+
+func (c *countingBodyReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.readN.Add(int64(n))
+	return n, err
+}
+
+func (c *countingBodyReader) Close() error { return nil }
+
+func TestRequestBodyByteCap(t *testing.T) {
+	if maxRequestBodyBytes != 64<<20 {
+		t.Fatalf("maxRequestBodyBytes = %d, want %d", maxRequestBodyBytes, 64<<20)
+	}
+
+	h := newTestHarness(t)
+	if h.proxy.maxBodyBytes != maxRequestBodyBytes {
+		t.Fatalf("default Handler.maxBodyBytes = %d, want %d", h.proxy.maxBodyBytes, maxRequestBodyBytes)
+	}
+
+	tok, sessID, grantID := h.grantToken(credservice.PairInput{Permission: "hcloud:write", Target: "staging"})
+
+	t.Run("exact_at_cap_forwarded", func(t *testing.T) {
+		body := `{"name":"exact-cap-srv"}` + strings.Repeat(" ", 232)
+		h.proxy.maxBodyBytes = int64(len(body))
+		h.api.resetRequests()
+
+		rec := h.do(http.MethodPost, "/hcloud/staging/v1/servers", tok, body)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("exact-at-cap POST = %d (%s), want 201", rec.Code, rec.Body.String())
+		}
+		if writes := h.api.nonPreflightRequests(); len(writes) != 1 {
+			t.Fatalf("expected 1 upstream POST, got %d", len(writes))
+		}
+	})
+
+	t.Run("cap_plus_one_returns_413_and_logs_decision", func(t *testing.T) {
+		const limit = 256
+		h.proxy.maxBodyBytes = limit
+		body := `{"name":"over-cap-srv"}` + strings.Repeat(" ", limit-len(`{"name":"over-cap-srv"}`)+1)
+		if len(body) != limit+1 {
+			t.Fatalf("test body len = %d, want %d", len(body), limit+1)
+		}
+		h.api.resetRequests()
+
+		rec := h.do(http.MethodPost, "/hcloud/staging/v1/servers", tok, body)
+		if rec.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("cap+1 POST = %d (%s), want 413", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), ErrRequestBodyTooLarge.Error()) {
+			t.Fatalf("413 body = %q, want %q", rec.Body.String(), ErrRequestBodyTooLarge.Error())
+		}
+		if got := h.api.requests(); len(got) != 0 {
+			t.Fatalf("over-cap request reached upstream: %+v", got)
+		}
+		logs := h.logBuf.String()
+		for _, want := range []string{
+			`"msg":"hcloud_proxy_denied"`,
+			sessID,
+			grantID,
+			`"project":"staging"`,
+			`"route":"/servers"`,
+			`"decision":"deny"`,
+			`"reason":"` + DecisionReasonBodyTooLarge + `"`,
+			`"status":413`,
+		} {
+			if !strings.Contains(logs, want) {
+				t.Errorf("audit log missing %s:\n%s", want, logs)
+			}
+		}
+	})
+
+	t.Run("oversized_reader_not_drained_past_cap_plus_one", func(t *testing.T) {
+		const limit = 512
+		h.proxy.maxBodyBytes = limit
+		h.api.resetRequests()
+
+		huge := `{"name":"huge","user_data":"` + strings.Repeat("a", 4<<20) + `"}`
+		cr := &countingBodyReader{r: strings.NewReader(huge)}
+		req := httptest.NewRequest(http.MethodPost, "https://gateway.internal/hcloud/staging/v1/servers", cr)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		enrolled.WithTLSPeer(h.proxy).ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("huge POST = %d (%s), want 413", rec.Code, rec.Body.String())
+		}
+		if readN := cr.readN.Load(); readN > limit+1 {
+			t.Fatalf("proxy drained %d bytes from request body, exceeds cap+1 (%d)", readN, limit+1)
+		}
+		if got := h.api.requests(); len(got) != 0 {
+			t.Fatalf("huge request reached upstream: %+v", got)
+		}
+	})
+
+	t.Run("responses_larger_than_request_cap_stream_unbounded", func(t *testing.T) {
+		h.proxy.maxBodyBytes = 64
+		rec := h.do(http.MethodGet, "/hcloud/staging/v1/servers", tok, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /servers with tiny request cap = %d (%s), want 200", rec.Code, rec.Body.String())
+		}
+		if rec.Body.Len() <= 64 {
+			t.Fatalf("expected response body > 64 bytes, got %d", rec.Body.Len())
+		}
+	})
 }

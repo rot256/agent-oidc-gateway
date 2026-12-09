@@ -34,7 +34,19 @@ const (
 	cloudPrefix          = "/hcloud/"
 	hetznerPrefix        = "/hetzner/"
 	defaultPreflightWait = 15 * time.Second
+
+	// maxRequestBodyBytes is the fixed cap on request bodies buffered in memory
+	// for policy inspection before dispatching to Hetzner.
+	maxRequestBodyBytes int64 = 64 << 20
+
+	// DecisionReasonBodyTooLarge is the audit decision reason logged when a
+	// proxied Hetzner request body exceeds maxRequestBodyBytes.
+	DecisionReasonBodyTooLarge = "body_too_large"
 )
+
+// ErrRequestBodyTooLarge indicates a proxied Hetzner request body exceeds the
+// gateway's 64 MiB buffering limit.
+var ErrRequestBodyTooLarge = errors.New("request body exceeds size limit")
 
 // HetznerAuthorizer is the credential-service subset needed by the Hetzner proxy.
 type HetznerAuthorizer interface {
@@ -79,6 +91,7 @@ type Handler struct {
 	hetznerBaseURL string
 	upstreamCA     string
 	matcher        *routeMatcher
+	maxBodyBytes   int64
 
 	mu        sync.Mutex
 	transport *http.Transport
@@ -109,6 +122,7 @@ func NewHandler(auth HetznerAuthorizer, log *auditlog.Logger, opts ...Option) *H
 		cloudBaseURL:   DefaultCloudBaseURL,
 		hetznerBaseURL: DefaultHetznerBaseURL,
 		matcher:        defaultRouteMatcher,
+		maxBodyBytes:   maxRequestBodyBytes,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -167,7 +181,15 @@ func safeLogMethod(method string) string {
 	return logtext.EscapeHashed(method, maxLoggedMethodLen)
 }
 
+func (h *Handler) requestBodyLimit() int64 {
+	if h.maxBodyBytes > 0 {
+		return h.maxBodyBytes
+	}
+	return maxRequestBodyBytes
+}
+
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	origW := w
 	tw := auditlog.NewResponseTracker(w)
 	w = tw
 	logMethod := safeLogMethod(r.Method)
@@ -398,17 +420,24 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	preflightWatch := startPreflightGrantWatch(authRes, buildPreflightRequirements(project, matched, nil), triggerGrantEnd)
 	defer preflightWatch.stop()
 
-	// Read the request body for policy inspection. No arbitrary gateway size cap
-	// is imposed; Hetzner's own API limits apply.
+	// Read the request body for policy inspection, capped at maxRequestBodyBytes.
+	// Upstream responses continue streaming unbounded.
 	var rawBody []byte
 	if r.Body != nil && r.Body != http.NoBody {
 		setOnRevoke(func() { _ = rc.SetReadDeadline(time.Now()) })
+		r.Body = http.MaxBytesReader(origW, r.Body, h.requestBodyLimit())
 		bodyBytes, readErr := io.ReadAll(r.Body)
 		setOnRevoke(nil)
 		if readErr != nil {
 			if grantRevoked.Load() || deadlineExpired.Load() || isGrantCanceled(authRes) {
 				h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "grant_ended", http.StatusForbidden)
 				http.Error(w, "access denied", http.StatusForbidden)
+				return
+			}
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(readErr, &maxBytesErr) {
+				h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", DecisionReasonBodyTooLarge, http.StatusRequestEntityTooLarge)
+				http.Error(w, ErrRequestBodyTooLarge.Error(), http.StatusRequestEntityTooLarge)
 				return
 			}
 			h.logDecision(authRes.Client, authRes.SessionID, authRes.GrantID, project, r.Method, matched.Route.Template, matched.PrimaryID, "deny", "body_read_error", http.StatusBadRequest)
