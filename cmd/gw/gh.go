@@ -1554,10 +1554,6 @@ func execGHPRCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 
 	head := pf.head
 	if pf.changed("head") {
-		if strings.TrimSpace(head) == "" || !utf8.ValidString(head) || strings.IndexFunc(head, unicode.IsControl) >= 0 {
-			fmt.Fprintln(opts.stderr, "gw gh: invalid --head branch")
-			return exitGHError
-		}
 		if ownerPrefix, branchPart, hasColon := strings.Cut(head, ":"); hasColon {
 			if strings.TrimSpace(ownerPrefix) == "" || strings.TrimSpace(branchPart) == "" {
 				fmt.Fprintln(opts.stderr, "gw gh: invalid --head branch")
@@ -1580,11 +1576,17 @@ func execGHPRCreate(ctx context.Context, pf *ghCommandFlags, opts cliOptions) in
 			return exitGHError
 		}
 	}
+	if err := githubpolicy.ValidateBranchName(head); err != nil {
+		fmt.Fprintln(opts.stderr, "gw gh: invalid --head branch")
+		return exitGHError
+	}
 
 	base := pf.base
-	if pf.changed("base") && (strings.TrimSpace(base) == "" || !utf8.ValidString(base) || strings.IndexFunc(base, unicode.IsControl) >= 0) {
-		fmt.Fprintln(opts.stderr, "gw gh: invalid --base branch")
-		return exitGHError
+	if pf.changed("base") {
+		if err := githubpolicy.ValidateBranchName(base); err != nil {
+			fmt.Fprintln(opts.stderr, "gw gh: invalid --base branch")
+			return exitGHError
+		}
 	}
 
 	body, _, bCode := readGHBodyInput(ctx, pf, opts)

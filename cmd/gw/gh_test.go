@@ -5261,3 +5261,66 @@ func TestMarshalCompactJSONLineKeepsJSONValidAroundCredentialPrefixes(t *testing
 		}
 	}
 }
+
+type failOnReadStdin struct {
+	readCalled bool
+}
+
+func (f *failOnReadStdin) Read([]byte) (int, error) {
+	f.readCalled = true
+	return 0, errors.New("unexpected stdin read")
+}
+
+func TestGHPRCreateValidatesBranchesBeforeReadingStdin(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{
+			name: "invalid_head_double_dot",
+			args: []string{"gh", "pr", "create", "-R", "Acme/widgets", "-t", "Title", "-H", "foo..bar", "-F", "-"},
+		},
+		{
+			name: "reserved_head_HEAD",
+			args: []string{"gh", "pr", "create", "-R", "Acme/widgets", "-t", "Title", "-H", "HEAD", "-F", "-"},
+		},
+		{
+			name: "invalid_same_owner_head",
+			args: []string{"gh", "pr", "create", "-R", "Acme/widgets", "-t", "Title", "-H", "Acme:foo..bar", "-F", "-"},
+		},
+		{
+			name: "invalid_base_double_dot",
+			args: []string{"gh", "pr", "create", "-R", "Acme/widgets", "-t", "Title", "-H", "feature/ok", "-B", "foo..bar", "-F", "-"},
+		},
+		{
+			name: "reserved_base_leading_dash",
+			args: []string{"gh", "pr", "create", "-R", "Acme/widgets", "-t", "Title", "-H", "feature/ok", "-B", "-main", "-F", "-"},
+		},
+		{
+			name: "empty_explicit_base",
+			args: []string{"gh", "pr", "create", "-R", "Acme/widgets", "-t", "Title", "-H", "feature/ok", "-B", "", "-F", "-"},
+		},
+	}
+
+	dir := t.TempDir()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stdin := &failOnReadStdin{}
+			var out, errOut bytes.Buffer
+			code := runWithOptions(t.Context(), tc.args, cliOptions{
+				cwd:    dir,
+				getenv: func(string) string { return "" },
+				stdin:  stdin,
+				stdout: &out,
+				stderr: &errOut,
+				nowFn:  time.Now,
+			})
+			if code != exitGHError {
+				t.Fatalf("code = %d, want %d (out=%q err=%q)", code, exitGHError, out.String(), errOut.String())
+			}
+			if stdin.readCalled {
+				t.Fatalf("stdin was read before validating branch names")
+			}
+		})
+	}
+}
