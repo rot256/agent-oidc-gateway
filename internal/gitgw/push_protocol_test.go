@@ -371,7 +371,6 @@ func TestEvaluatePushUpdates(t *testing.T) {
 
 	cases := []struct {
 		name       string
-		rules      pushPolicyRules
 		updates    []RefUpdate
 		wantOK     bool
 		wantReason string
@@ -379,25 +378,21 @@ func TestEvaluatePushUpdates(t *testing.T) {
 	}{
 		{
 			name:    "own_prefix_create_allowed",
-			rules:   pushPolicyRules{BranchPrefix: prefix},
 			updates: []RefUpdate{{OldOID: zero, NewOID: newOID, Ref: "refs/heads/agent/alice-00000000/feat"}},
 			wantOK:  true,
 		},
 		{
 			name:    "own_prefix_update_allowed",
-			rules:   pushPolicyRules{BranchPrefix: prefix},
 			updates: []RefUpdate{{OldOID: oldOID, NewOID: newOID, Ref: "refs/heads/agent/alice-00000000/feat"}},
 			wantOK:  true,
 		},
 		{
 			name:    "non_agent_branch_passes_stream_check_for_grant_check",
-			rules:   pushPolicyRules{BranchPrefix: prefix},
 			updates: []RefUpdate{{OldOID: oldOID, NewOID: newOID, Ref: "refs/heads/main"}},
 			wantOK:  true,
 		},
 		{
 			name:       "foreign_agent_prefix_refused",
-			rules:      pushPolicyRules{BranchPrefix: prefix},
 			updates:    []RefUpdate{{OldOID: zero, NewOID: newOID, Ref: "refs/heads/agent/bob-00000000/feat"}},
 			wantOK:     false,
 			wantReason: "disallowed_ref",
@@ -405,71 +400,41 @@ func TestEvaluatePushUpdates(t *testing.T) {
 		},
 		{
 			name:       "own_prefix_reserved_suffix_refused",
-			rules:      pushPolicyRules{BranchPrefix: prefix},
 			updates:    []RefUpdate{{OldOID: zero, NewOID: newOID, Ref: "refs/heads/agent/alice-00000000/HEAD"}},
 			wantOK:     false,
 			wantReason: "disallowed_ref",
 			wantSubstr: "reserved branch name",
 		},
 		{
-			name:       "branch_delete_refused_by_default",
-			rules:      pushPolicyRules{BranchPrefix: prefix},
+			name:       "branch_delete_refused",
 			updates:    []RefUpdate{{OldOID: oldOID, NewOID: zero, Ref: "refs/heads/agent/alice-00000000/feat"}},
 			wantOK:     false,
 			wantReason: "delete_denied",
 			wantSubstr: "branch deletion is not allowed",
 		},
 		{
-			name:    "branch_delete_allowed_with_rule_option",
-			rules:   pushPolicyRules{BranchPrefix: prefix, AllowBranchDelete: true},
-			updates: []RefUpdate{{OldOID: oldOID, NewOID: zero, Ref: "refs/heads/agent/alice-00000000/feat"}},
-			wantOK:  true,
-		},
-		{
-			name:       "tag_create_refused_without_tag_rule",
-			rules:      pushPolicyRules{BranchPrefix: prefix},
+			name:       "tag_create_refused",
 			updates:    []RefUpdate{{OldOID: zero, NewOID: newOID, Ref: "refs/tags/v1.0.0"}},
 			wantOK:     false,
 			wantReason: "tag_denied",
 			wantSubstr: "pushing tags is not allowed",
 		},
 		{
-			name:    "tag_create_allowed_with_tag_rule",
-			rules:   pushPolicyRules{BranchPrefix: prefix, AllowTagCreate: true},
-			updates: []RefUpdate{{OldOID: zero, NewOID: newOID, Ref: "refs/tags/v1.0.0"}},
-			wantOK:  true,
-		},
-		{
-			name:       "tag_update_refused_without_update_option",
-			rules:      pushPolicyRules{BranchPrefix: prefix, AllowTagCreate: true},
+			name:       "tag_update_refused",
 			updates:    []RefUpdate{{OldOID: oldOID, NewOID: newOID, Ref: "refs/tags/v1.0.0"}},
 			wantOK:     false,
 			wantReason: "tag_update_denied",
 			wantSubstr: "updating existing tags is not allowed",
 		},
 		{
-			name:    "tag_update_allowed_with_update_option",
-			rules:   pushPolicyRules{BranchPrefix: prefix, AllowTagCreate: true, AllowTagUpdate: true},
-			updates: []RefUpdate{{OldOID: oldOID, NewOID: newOID, Ref: "refs/tags/v1.0.0"}},
-			wantOK:  true,
-		},
-		{
-			name:       "tag_delete_refused_without_delete_option",
-			rules:      pushPolicyRules{BranchPrefix: prefix, AllowTagCreate: true},
+			name:       "tag_delete_refused",
 			updates:    []RefUpdate{{OldOID: oldOID, NewOID: zero, Ref: "refs/tags/v1.0.0"}},
 			wantOK:     false,
 			wantReason: "delete_denied",
 			wantSubstr: "tag deletion is not allowed",
 		},
 		{
-			name:    "tag_delete_allowed_with_delete_option",
-			rules:   pushPolicyRules{BranchPrefix: prefix, AllowTagCreate: true, AllowTagDelete: true},
-			updates: []RefUpdate{{OldOID: oldOID, NewOID: zero, Ref: "refs/tags/v1.0.0"}},
-			wantOK:  true,
-		},
-		{
 			name:       "notes_namespace_refused",
-			rules:      pushPolicyRules{BranchPrefix: prefix},
 			updates:    []RefUpdate{{OldOID: zero, NewOID: newOID, Ref: "refs/notes/commits"}},
 			wantOK:     false,
 			wantReason: "disallowed_ref",
@@ -477,15 +442,13 @@ func TestEvaluatePushUpdates(t *testing.T) {
 		},
 		{
 			name:       "bare_head_refused",
-			rules:      pushPolicyRules{BranchPrefix: prefix},
 			updates:    []RefUpdate{{OldOID: oldOID, NewOID: newOID, Ref: "HEAD"}},
 			wantOK:     false,
 			wantReason: "disallowed_ref",
 			wantSubstr: "not under refs/heads/ or refs/tags/",
 		},
 		{
-			name:  "multi_ref_fails_when_second_ref_denied",
-			rules: pushPolicyRules{BranchPrefix: prefix},
+			name: "multi_ref_fails_when_second_ref_denied",
 			updates: []RefUpdate{
 				{OldOID: zero, NewOID: newOID, Ref: "refs/heads/agent/alice-00000000/ok"},
 				{OldOID: oldOID, NewOID: zero, Ref: "refs/heads/agent/alice-00000000/del"},
@@ -498,7 +461,7 @@ func TestEvaluatePushUpdates(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, decisions, reason, ok := evaluatePushUpdates(tc.updates, tc.rules)
+			_, decisions, reason, ok := evaluatePushUpdates(tc.updates, prefix)
 			if ok != tc.wantOK {
 				t.Fatalf("ok = %v, want %v (reason=%q decisions=%+v)", ok, tc.wantOK, reason, decisions)
 			}

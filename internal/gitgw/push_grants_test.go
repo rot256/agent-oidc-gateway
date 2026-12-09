@@ -279,7 +279,7 @@ func TestOwnPrefixReservedSuffixesRejected(t *testing.T) {
 		}
 		_, _, reason, ok := evaluatePushUpdates(
 			[]RefUpdate{{OldOID: zeroOID, NewOID: oid, Ref: badRef}},
-			pushPolicyRules{BranchPrefix: identity.BranchPrefix()},
+			identity.BranchPrefix(),
 		)
 		if ok || reason != "disallowed_ref" {
 			t.Fatalf("evaluatePushUpdates(%q) = (ok=%v, reason=%q), want false/disallowed_ref", badRef, ok, reason)

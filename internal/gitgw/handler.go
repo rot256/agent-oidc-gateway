@@ -788,9 +788,7 @@ func (h *Handler) handlePush(ctx context.Context, req sshgw.GitExecRequest, pars
 
 	// 1. Stream-level policy checks (ref namespaces, valid names, own/foreign
 	// agent prefix, deletes, and tags).
-	branches, decisions, firstReason, allAllowed := evaluatePushUpdates(parsedPush.Updates, pushPolicyRules{
-		BranchPrefix: auth.BranchPrefix,
-	})
+	branches, decisions, firstReason, allAllowed := evaluatePushUpdates(parsedPush.Updates, auth.BranchPrefix)
 	if !allAllowed {
 		refusePush("rejected", firstReason, parsedPush.Updates, parsedPush.Caps, decisions, firstDeniedMessage(decisions))
 		return

@@ -357,7 +357,7 @@ func TestExecRejectionPaths(t *testing.T) {
 			wantStdout: "ng refs/heads/" + prefix.String() + "feat gateway: branch deletion is not allowed",
 		},
 		{
-			name: "push_tag_without_rule",
+			name: "push_tag_denied",
 			setup: func(t *testing.T) (*Handler, *sshtest.SyncBuffer, sshgw.GitExecRequest, bool, []byte) {
 				h, buf := newHandler(t, newLiveAuth())
 				return h, buf, sshgw.GitExecRequest{

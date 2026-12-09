@@ -313,14 +313,6 @@ func ValidateTagRef(ref string) (string, error) {
 	return tag, nil
 }
 
-type pushPolicyRules struct {
-	BranchPrefix      agentpki.BranchPrefix
-	AllowBranchDelete bool
-	AllowTagCreate    bool
-	AllowTagUpdate    bool
-	AllowTagDelete    bool
-}
-
 type pushRefDecision struct {
 	Ref     string
 	Allowed bool
@@ -330,8 +322,9 @@ type pushRefDecision struct {
 
 // evaluatePushUpdates checks each ref update using only fields present in the
 // receive-pack command list (ref namespace, ref name syntax, own/foreign agent
-// prefix, delete, and tag rules). Per-branch grant authorization runs next.
-func evaluatePushUpdates(updates []RefUpdate, rules pushPolicyRules) (branches []string, decisions []pushRefDecision, firstReason string, allAllowed bool) {
+// prefix, deletes, and tags). Deletes and tags are always refused; per-branch
+// grant authorization runs next.
+func evaluatePushUpdates(updates []RefUpdate, branchPrefix agentpki.BranchPrefix) (branches []string, decisions []pushRefDecision, firstReason string, allAllowed bool) {
 	decisions = make([]pushRefDecision, len(updates))
 	allAllowed = true
 
@@ -356,16 +349,16 @@ func evaluatePushUpdates(updates []RefUpdate, rules pushPolicyRules) (branches [
 				deny(i, u.Ref, "disallowed_ref", "gateway: "+err.Error())
 				continue
 			}
-			if rules.BranchPrefix.OwnsBranch(branch) {
-				if err := ValidateAgentBranchRef(rules.BranchPrefix, u.Ref); err != nil {
+			if branchPrefix.OwnsBranch(branch) {
+				if err := ValidateAgentBranchRef(branchPrefix, u.Ref); err != nil {
 					deny(i, u.Ref, "disallowed_ref", "gateway: "+err.Error())
 					continue
 				}
-			} else if rules.BranchPrefix.IsForeignAgentBranch(branch) {
-				deny(i, u.Ref, "disallowed_ref", fmt.Sprintf("gateway: ref %q is outside allowed prefix %q", u.Ref, rules.BranchPrefix.RefsPrefix()))
+			} else if branchPrefix.IsForeignAgentBranch(branch) {
+				deny(i, u.Ref, "disallowed_ref", fmt.Sprintf("gateway: ref %q is outside allowed prefix %q", u.Ref, branchPrefix.RefsPrefix()))
 				continue
 			}
-			if IsZeroOID(u.NewOID) && !rules.AllowBranchDelete {
+			if IsZeroOID(u.NewOID) {
 				deny(i, u.Ref, "delete_denied", "gateway: branch deletion is not allowed")
 				continue
 			}
@@ -378,20 +371,12 @@ func evaluatePushUpdates(updates []RefUpdate, rules pushPolicyRules) (branches [
 				continue
 			}
 			if IsZeroOID(u.NewOID) {
-				if !rules.AllowTagDelete {
-					deny(i, u.Ref, "delete_denied", "gateway: tag deletion is not allowed")
-					continue
-				}
+				deny(i, u.Ref, "delete_denied", "gateway: tag deletion is not allowed")
 			} else if !IsZeroOID(u.OldOID) {
-				if !rules.AllowTagUpdate {
-					deny(i, u.Ref, "tag_update_denied", "gateway: updating existing tags is not allowed")
-					continue
-				}
-			} else if !rules.AllowTagCreate {
+				deny(i, u.Ref, "tag_update_denied", "gateway: updating existing tags is not allowed")
+			} else {
 				deny(i, u.Ref, "tag_denied", "gateway: pushing tags is not allowed")
-				continue
 			}
-			decisions[i] = pushRefDecision{Ref: u.Ref, Allowed: true}
 
 		default:
 			deny(i, u.Ref, "disallowed_ref", fmt.Sprintf("gateway: ref %q is not under refs/heads/ or refs/tags/", u.Ref))
