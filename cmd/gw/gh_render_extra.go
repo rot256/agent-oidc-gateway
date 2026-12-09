@@ -288,12 +288,6 @@ func hasGHTerminalOverrideEnv(opts cliOptions, ioState ghIO) bool {
 	return false
 }
 
-var ghExcessiveWSRE = regexp.MustCompile(`\s+`)
-
-func ghCollapseWhitespace(s string) string {
-	return ghExcessiveWSRE.ReplaceAllString(strings.TrimSpace(s), " ")
-}
-
 func ghPluralize(num int, thing string) string {
 	if num == 1 {
 		return fmt.Sprintf("%d %s", num, thing)
@@ -667,7 +661,7 @@ func renderPRListOutput(prs []githubapi.PRListItem, totalCount int, repo string,
 		if ioState.stdoutTTY {
 			idStr = "#" + idStr
 		}
-		title := ghCollapseWhitespace(gwclient.SanitizeDisplayText(pr.Title))
+		title := gwclient.SanitizeDisplayText(pr.Title)
 		branch := gwclient.SanitizeDisplayText(pr.HeadRefName)
 		if pr.IsCrossRepository {
 			ownerLogin := ""
@@ -711,7 +705,7 @@ func renderIssueListOutput(issues []githubapi.IssueViewResult, totalCount int, r
 		if ioState.stdoutTTY {
 			idStr = "#" + idStr
 		}
-		title := ghCollapseWhitespace(gwclient.SanitizeDisplayText(iss.Title))
+		title := gwclient.SanitizeDisplayText(iss.Title)
 		labelParts := make([]string, len(iss.Labels))
 		for i, l := range iss.Labels {
 			cleanName := gwclient.SanitizeDisplayText(l.Name)

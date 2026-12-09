@@ -5395,3 +5395,48 @@ func TestSanitizeDiffForTTYEscapesBareCRAndDistinguishesCRLF(t *testing.T) {
 		t.Fatalf("sanitizeDiffForTTY collided CRLF with literal \\r+LF: %q", crlf)
 	}
 }
+
+func TestRenderPRAndIssueListTitlesPreserveDistinctWhitespace(t *testing.T) {
+	now := time.Date(2026, 7, 10, 9, 0, 0, 0, time.UTC)
+	ioState := ghIO{stdoutTTY: false, cs: ghColorScheme{enabled: false}}
+	titles := []string{"fix a b", "fix  a b", " fix a b ", "fix\ta b"}
+
+	prSeen := make(map[string]string)
+	for i, title := range titles {
+		out := renderPRListOutput([]githubapi.PRListItem{{
+			Number:      i + 1,
+			Title:       title,
+			HeadRefName: "branch",
+			State:       "OPEN",
+			CreatedAt:   now.Format(time.RFC3339),
+		}}, 1, "acme/widgets", false, now, ioState)
+		fields := strings.Split(strings.TrimSuffix(out, "\n"), "\t")
+		if len(fields) < 2 {
+			t.Fatalf("unexpected PR list row %q", out)
+		}
+		rendered := fields[1]
+		if prev, dup := prSeen[rendered]; dup {
+			t.Fatalf("PR list collapsed distinct titles %q and %q to %q", prev, title, rendered)
+		}
+		prSeen[rendered] = title
+	}
+
+	issSeen := make(map[string]string)
+	for i, title := range titles {
+		out := renderIssueListOutput([]githubapi.IssueViewResult{{
+			Number:    i + 1,
+			Title:     title,
+			State:     "OPEN",
+			UpdatedAt: now.Format(time.RFC3339),
+		}}, 1, "acme/widgets", false, now, ioState)
+		fields := strings.Split(strings.TrimSuffix(out, "\n"), "\t")
+		if len(fields) < 3 {
+			t.Fatalf("unexpected issue list row %q", out)
+		}
+		rendered := fields[2]
+		if prev, dup := issSeen[rendered]; dup {
+			t.Fatalf("issue list collapsed distinct titles %q and %q to %q", prev, title, rendered)
+		}
+		issSeen[rendered] = title
+	}
+}
