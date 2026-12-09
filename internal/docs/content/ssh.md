@@ -19,10 +19,10 @@ gw git -C REPO push -u origin HEAD
   A repo-wide `github:write=OWNER/REPO` grant allows pushes only within your
   `branch_prefix` (`agent/<name>/`). Pushing to a non-agent branch requires an
   exact branch grant (`gw request github:write=OWNER/REPO@BRANCH`); branches
-  under `agent/` outside your `branch_prefix` are always refused. Every push rejects branch
-  deletions, tags, non-`refs/heads/` refs, protected paths, and new branches
-  that do not descend from the default branch; non-fast-forward pushes outside
-  your `branch_prefix` are always rejected.
+  under `agent/` outside your `branch_prefix` are always refused. Every push
+  rejects branch deletions, tags, and refs outside `refs/heads/` and
+  `refs/tags/`; history and file-path restrictions (such as blocking force
+  pushes or protecting paths) are enforced by GitHub repository rulesets.
 - Plain `git` on a cloned repository has no gateway routing or gateway
   credentials; it uses Git's normal transport and your own credentials (so
   public repositories can still be read anonymously, and private operations use

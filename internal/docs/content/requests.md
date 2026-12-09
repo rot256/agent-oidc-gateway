@@ -12,7 +12,7 @@ Request one or more `permission[=target]` pairs with `gw request`:
 ```sh
 gw request github:read=OWNER/REPO --lifetime 30m --refresh=false
 gw request github:write=OWNER/REPO github:pr=OWNER/REPO --reason "push fix and open PR" --wait
-gw request github:write=OWNER/REPO@BRANCH --reason "push fast-forward update to branch" --wait
+gw request github:write=OWNER/REPO@BRANCH --reason "push update to branch" --wait
 gw request aws:assume=readonly --wait
 gw request token:raw=deploy-key --max-redemptions 2 --wait
 ```
