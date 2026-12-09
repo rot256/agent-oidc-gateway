@@ -308,7 +308,12 @@ func (c *memoryCore) serveIssueBearer(w http.ResponseWriter, r *http.Request, id
 		c.queueWarnLocked("bearer_issue_denied", "reason", "grant_missing", "principal_id", identity.ID(), "client", identity.principal().Client())
 	case err == nil && retry == 0:
 		out = bearerOutput{ID: b.id, Token: b.token.Reveal(), ExpiresAt: b.expiresAt}
-		fields := []any{"bearer_id", b.id, "principal_id", identity.ID(), "client", identity.principal().Client()}
+		fields := []any{
+			"bearer_id", b.id,
+			"principal_id", identity.ID(),
+			"client", identity.principal().Client(),
+			"expires_at", b.expiresAt.UTC().Format(time.RFC3339),
+		}
 		if b.grant != nil {
 			fields = append(fields, "grant", b.grant.id)
 		}

@@ -1392,7 +1392,8 @@ func TestUILogBackendFieldAllowlists(t *testing.T) {
 	log.Error("hcloud_project_mismatch", "alert", true, "session", "sess-hc", "grant", "gr-hc", "project", "wrong-proj", "approved_project", "private-hcloud-proj", "status", 403)
 	log.Info("cloudflare_token_minted", "grant", "gr-cf", "scope", "dns", "target", "secret-zone.example", "cloudflare_id", "cf-id-1", "expires_on", "2026-12-08T02:00:00Z")
 	log.Warn("cloudflare_resource_mismatch", "alert", true, "session", "sess-cf", "principal_id", "pid-cf", "grant", "gr-cf", "bearer_id", "br-cf")
-	log.Info("bearer_issued", "principal_id", "pid-br", "grant", "gr-br", "bearer_id", "br-1", "project", "private-hcloud-proj")
+	log.Info("bearer_issued", "principal_id", "pid-br", "grant", "gr-br", "bearer_id", "br-1", "expires_at", "2026-12-08T04:00:00Z", "project", "private-hcloud-proj")
+	log.Info("bearer_reused", "principal_id", "pid-br", "grant", "gr-br", "bearer_id", "br-1", "expires_at", "2026-12-08T05:00:00Z", "project", "private-hcloud-proj")
 	log.Warn("bearer_peer_mismatch", "principal_id", "pid-br", "bearer_id", "br-1")
 	log.Info("grant_released", "principal_id", "pid-rel", "grant", "gr-rel")
 
@@ -1409,7 +1410,8 @@ func TestUILogBackendFieldAllowlists(t *testing.T) {
 			"Hetzner Project Mismatch",
 			"Cloudflare Token Minted", "gr-cf",
 			"Cloudflare Resource Mismatch", "sess-cf", "pid-cf", "br-cf",
-			"Bearer Issued", "pid-br", "gr-br", "br-1",
+			"Bearer Issued", "pid-br", "gr-br", "br-1", "2026-12-08 04:00 UTC",
+			"Bearer Reused", "2026-12-08 05:00 UTC",
 			"Bearer Peer Mismatch",
 			"Grant Released", "pid-rel", "gr-rel",
 		},
@@ -1430,8 +1432,8 @@ func TestUILogBackendFieldAllowlists(t *testing.T) {
 	)
 
 	got := filterLogForUI(log.Tail())
-	if len(got) != 12 {
-		t.Fatalf("filtered count = %d, want 12", len(got))
+	if len(got) != 13 {
+		t.Fatalf("filtered count = %d, want 13", len(got))
 	}
 	for _, e := range got {
 		if slices.Equal(uiLogFields[e.Message], []string{}) {
