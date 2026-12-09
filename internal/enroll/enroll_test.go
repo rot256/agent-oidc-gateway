@@ -31,6 +31,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
@@ -225,7 +226,7 @@ func makeTLSCertFromPEM(t *testing.T, certPEM string, priv *mldsa.PrivateKey) tl
 	return tls.Certificate{Certificate: [][]byte{block.Bytes}, PrivateKey: priv, Leaf: parsed}
 }
 
-func claimsFromEnrollResp(t *testing.T, e EnrollResponse) agentpki.IdentityClaims {
+func claimsFromEnrollResp(t *testing.T, e enrollproto.EnrollResponse) agentpki.IdentityClaims {
 	t.Helper()
 	nonce, err := agentpki.ParseNonceHex(e.Nonce)
 	if err != nil {
@@ -275,11 +276,11 @@ func TestEnrollCheckAndClientVerification(t *testing.T) {
 	}
 
 	revBeforeCheck := h.svc.store.Inspect().Revision
-	resp, raw := h.postJSON(cli, RouteEnrollCheck, tok, CheckRequest{Origin: h.origin.Canonical})
+	resp, raw := h.postJSON(cli, RouteEnrollCheck, tok, enrollproto.CheckRequest{Origin: h.origin.Canonical})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("enroll/check = %d %s", resp.StatusCode, string(raw))
 	}
-	var chk CheckResponse
+	var chk enrollproto.CheckResponse
 	_ = json.Unmarshal(raw, &chk)
 	if chk.Origin != h.origin.Canonical || chk.Client != "client-a" || chk.IssuerSPKI != h.ca.SPKIDigest {
 		t.Fatalf("unexpected check response: %+v", chk)
@@ -292,11 +293,11 @@ func TestEnrollCheckAndClientVerification(t *testing.T) {
 	csrPEM, _ := agentpki.CreateCSR(priv)
 
 	// Origin mismatch & issuer precondition mismatch fail BEFORE reserving.
-	resp, raw = h.postJSON(cli, RouteEnroll, tok, EnrollRequest{Origin: "https://wrong.internal:8443", Slug: "repo", CSR: string(csrPEM)})
+	resp, raw = h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: "https://wrong.internal:8443", Slug: "repo", CSR: string(csrPEM)})
 	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(raw), `"origin_mismatch"`) {
 		t.Fatalf("origin mismatch = %d %s", resp.StatusCode, string(raw))
 	}
-	resp, raw = h.postJSON(cli, RouteEnroll, tok, EnrollRequest{
+	resp, raw = h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{
 		Origin:             h.origin.Canonical,
 		Slug:               "repo",
 		CSR:                string(csrPEM),
@@ -311,7 +312,7 @@ func TestEnrollCheckAndClientVerification(t *testing.T) {
 
 	// Successful enrollment.
 	h.clk.Advance(time.Millisecond)
-	resp, raw = h.postJSON(cli, RouteEnroll, tok, EnrollRequest{
+	resp, raw = h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{
 		Origin:             h.origin.Canonical,
 		Slug:               "repo",
 		CSR:                string(csrPEM),
@@ -320,7 +321,7 @@ func TestEnrollCheckAndClientVerification(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("enroll 1 = %d %s", resp.StatusCode, string(raw))
 	}
-	var e1 EnrollResponse
+	var e1 enrollproto.EnrollResponse
 	_ = json.Unmarshal(raw, &e1)
 	if e1.Name != "repo" || e1.Client != "client-a" {
 		t.Fatalf("unexpected enroll 1: %+v", e1)
@@ -335,11 +336,11 @@ func TestEnrollCheckAndClientVerification(t *testing.T) {
 
 	// Re-enrolling same SPKI gets new name and distinct Principal ID.
 	h.clk.Advance(time.Millisecond)
-	resp, raw = h.postJSON(cli, RouteEnroll, tok, EnrollRequest{Origin: h.origin.Canonical, Slug: "repo", CSR: string(csrPEM)})
+	resp, raw = h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "repo", CSR: string(csrPEM)})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("enroll 2 = %d %s", resp.StatusCode, string(raw))
 	}
-	var e2 EnrollResponse
+	var e2 enrollproto.EnrollResponse
 	_ = json.Unmarshal(raw, &e2)
 	if e2.Name != "repo-2" || e2.PrincipalID == e1.PrincipalID {
 		t.Fatalf("same-SPKI re-enroll aliased: e1=(%s,%s) e2=(%s,%s)", e1.Name, e1.PrincipalID, e2.Name, e2.PrincipalID)
@@ -349,7 +350,7 @@ func TestEnrollCheckAndClientVerification(t *testing.T) {
 	cc1 := makeTLSCertFromPEM(t, e1.Certificate, priv)
 	mtlsCli := h.httpClient(&cc1)
 	defer mtlsCli.CloseIdleConnections()
-	resp, raw = h.postJSON(mtlsCli, RouteEnrollCheck, tok, CheckRequest{Origin: h.origin.Canonical})
+	resp, raw = h.postJSON(mtlsCli, RouteEnrollCheck, tok, enrollproto.CheckRequest{Origin: h.origin.Canonical})
 	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(raw), `"client_cert_forbidden"`) {
 		t.Fatalf("enroll/check with client cert = %d %s", resp.StatusCode, string(raw))
 	}
@@ -423,7 +424,7 @@ func TestDuplicateClientTokenDigestRejectedAtUnlockAndReload(t *testing.T) {
 
 	cli := h.httpClient(nil)
 	defer cli.CloseIdleConnections()
-	resp, raw := h.postJSON(cli, RouteEnrollCheck, tokB, CheckRequest{Origin: h.origin.Canonical})
+	resp, raw := h.postJSON(cli, RouteEnrollCheck, tokB, enrollproto.CheckRequest{Origin: h.origin.Canonical})
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"beta"`) {
 		t.Fatalf("beta check after rejected reload = %d %s", resp.StatusCode, string(raw))
 	}
@@ -456,18 +457,18 @@ func TestEnrollAndCheckRateLimit(t *testing.T) {
 	defer cli.CloseIdleConnections()
 
 	for i := range 2 {
-		if resp, raw := h.postJSON(cli, RouteEnrollCheck, tokA, CheckRequest{Origin: h.origin.Canonical}); resp.StatusCode != http.StatusOK {
+		if resp, raw := h.postJSON(cli, RouteEnrollCheck, tokA, enrollproto.CheckRequest{Origin: h.origin.Canonical}); resp.StatusCode != http.StatusOK {
 			t.Fatalf("check %d = %d %s", i, resp.StatusCode, string(raw))
 		}
 	}
-	if resp, raw := h.postJSON(cli, RouteEnrollCheck, tokA, CheckRequest{Origin: h.origin.Canonical}); resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") == "" {
+	if resp, raw := h.postJSON(cli, RouteEnrollCheck, tokA, enrollproto.CheckRequest{Origin: h.origin.Canonical}); resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") == "" {
 		t.Fatalf("3rd check = %d Retry-After=%q %s", resp.StatusCode, resp.Header.Get("Retry-After"), string(raw))
 	}
-	if resp, _ := h.postJSON(cli, RouteEnrollCheck, tokB, CheckRequest{Origin: h.origin.Canonical}); resp.StatusCode != http.StatusOK {
+	if resp, _ := h.postJSON(cli, RouteEnrollCheck, tokB, enrollproto.CheckRequest{Origin: h.origin.Canonical}); resp.StatusCode != http.StatusOK {
 		t.Fatalf("beta check = %d, want 200", resp.StatusCode)
 	}
 	h.clk.Advance(61 * time.Second)
-	if resp, _ := h.postJSON(cli, RouteEnrollCheck, tokA, CheckRequest{Origin: h.origin.Canonical}); resp.StatusCode != http.StatusOK {
+	if resp, _ := h.postJSON(cli, RouteEnrollCheck, tokA, enrollproto.CheckRequest{Origin: h.origin.Canonical}); resp.StatusCode != http.StatusOK {
 		t.Fatalf("alpha after window = %d, want 200", resp.StatusCode)
 	}
 }
@@ -498,11 +499,11 @@ func TestRenewThrottleExpiryCrossingLastDayNoOpAndKeyBoundIdentity(t *testing.T)
 	anonCli := h.httpClient(nil)
 	defer anonCli.CloseIdleConnections()
 
-	resp, raw := h.postJSON(anonCli, RouteEnroll, tok, EnrollRequest{Origin: h.origin.Canonical, Slug: "renewer", CSR: string(csrPEM)})
+	resp, raw := h.postJSON(anonCli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "renewer", CSR: string(csrPEM)})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("enroll: %d %s", resp.StatusCode, string(raw))
 	}
-	var enrolled EnrollResponse
+	var enrolled enrollproto.EnrollResponse
 	_ = json.Unmarshal(raw, &enrolled)
 	cc := makeTLSCertFromPEM(t, enrolled.Certificate, priv)
 	mtlsCli := h.httpClient(&cc)
@@ -520,7 +521,7 @@ func TestRenewThrottleExpiryCrossingLastDayNoOpAndKeyBoundIdentity(t *testing.T)
 	if r1.StatusCode != http.StatusOK {
 		t.Fatalf("first renewal = %d %s, want 200", r1.StatusCode, string(b1))
 	}
-	var renewed1 RenewResponse
+	var renewed1 enrollproto.RenewResponse
 	_ = json.Unmarshal(b1, &renewed1)
 	if !renewed1.Renewed || renewed1.PrincipalID != enrolled.PrincipalID || renewed1.Name != enrolled.Name {
 		t.Fatalf("unexpected renewed1: %+v", renewed1)
@@ -579,11 +580,11 @@ func TestRenewThrottleExpiryCrossingLastDayNoOpAndKeyBoundIdentity(t *testing.T)
 	h.clk.Set(base.Add(time.Minute))
 	privLast, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 	csrLast, _ := agentpki.CreateCSR(privLast)
-	respLast, rawLast := h.postJSON(anonCli, RouteEnroll, tok, EnrollRequest{Origin: h.origin.Canonical, Slug: "lastday", CSR: string(csrLast)})
+	respLast, rawLast := h.postJSON(anonCli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "lastday", CSR: string(csrLast)})
 	if respLast.StatusCode != http.StatusOK {
 		t.Fatalf("enroll lastday = %d %s", respLast.StatusCode, string(rawLast))
 	}
-	var enrLast EnrollResponse
+	var enrLast enrollproto.EnrollResponse
 	_ = json.Unmarshal(rawLast, &enrLast)
 	curCC := makeTLSCertFromPEM(t, enrLast.Certificate, privLast)
 	enrLastBase := base.Add(time.Minute)
@@ -601,7 +602,7 @@ func TestRenewThrottleExpiryCrossingLastDayNoOpAndKeyBoundIdentity(t *testing.T)
 		if r.StatusCode != http.StatusOK {
 			t.Fatalf("offset %v renew = %d %s", offset, r.StatusCode, string(b))
 		}
-		var rr RenewResponse
+		var rr enrollproto.RenewResponse
 		_ = json.Unmarshal(b, &rr)
 		if !rr.Renewed {
 			t.Fatalf("offset %v renew unexpectedly no-op: %+v", offset, rr)
@@ -615,7 +616,7 @@ func TestRenewThrottleExpiryCrossingLastDayNoOpAndKeyBoundIdentity(t *testing.T)
 	if rNoop.StatusCode != http.StatusOK {
 		t.Fatalf("last-day no-op after throttle = %d %s, want 200", rNoop.StatusCode, string(bNoop))
 	}
-	var rrNoop RenewResponse
+	var rrNoop enrollproto.RenewResponse
 	_ = json.Unmarshal(bNoop, &rrNoop)
 	if rrNoop.Renewed || rrNoop.Certificate != "" || rrNoop.EnrollmentExpiresAt != enrLast.EnrollmentExpiresAt {
 		t.Fatalf("unexpected last-day no-op: %+v", rrNoop)
@@ -668,14 +669,14 @@ func TestCutoffSameSecondKeepAliveVerifiedReuseTokenRotationAndLock(t *testing.T
 	anonCli := h.httpClient(nil)
 	defer anonCli.CloseIdleConnections()
 
-	enrollOne := func(tok string) (EnrollResponse, tls.Certificate) {
+	enrollOne := func(tok string) (enrollproto.EnrollResponse, tls.Certificate) {
 		priv, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 		csrPEM, _ := agentpki.CreateCSR(priv)
-		resp, raw := h.postJSON(anonCli, RouteEnroll, tok, EnrollRequest{Origin: h.origin.Canonical, Slug: "cut", CSR: string(csrPEM)})
+		resp, raw := h.postJSON(anonCli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "cut", CSR: string(csrPEM)})
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("enroll failed: %d %s", resp.StatusCode, string(raw))
 		}
-		var out EnrollResponse
+		var out enrollproto.EnrollResponse
 		_ = json.Unmarshal(raw, &out)
 		return out, makeTLSCertFromPEM(t, out.Certificate, priv)
 	}
@@ -834,7 +835,7 @@ func TestEmergencyLockDuringReloadCheckBodyRaceAndSameKeySubjectCheck(t *testing
 	defer cli.CloseIdleConnections()
 	chkStatus := make(chan int, 1)
 	go func() {
-		r, _ := h.postJSON(cli, RouteEnrollCheck, tok, CheckRequest{Origin: h.origin.Canonical})
+		r, _ := h.postJSON(cli, RouteEnrollCheck, tok, enrollproto.CheckRequest{Origin: h.origin.Canonical})
 		chkStatus <- r.StatusCode
 	}()
 	<-chkEntered
@@ -1083,7 +1084,7 @@ func TestDelayedEnrollFencedAcrossIssuerRetirementAndRestartOnly(t *testing.T) {
 	}
 	ch := make(chan resT, 1)
 	go func() {
-		r, b := h.postJSON(cli, RouteEnroll, tok, EnrollRequest{Origin: h.origin.Canonical, Slug: "fenced", CSR: string(csrPEM)})
+		r, b := h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "fenced", CSR: string(csrPEM)})
 		ch <- resT{r.StatusCode, string(b)}
 	}()
 	<-entered
@@ -1121,7 +1122,7 @@ func TestDelayedEnrollFencedAcrossIssuerRetirementAndRestartOnly(t *testing.T) {
 	}
 	ch2 := make(chan resT, 1)
 	go func() {
-		r, b := h.postJSON(cli, RouteEnroll, tok, EnrollRequest{Origin: h.origin.Canonical, Slug: "fenced", CSR: string(csrPEM)})
+		r, b := h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "fenced", CSR: string(csrPEM)})
 		ch2 <- resT{r.StatusCode, string(b)}
 	}()
 	<-expEntered
@@ -1134,11 +1135,11 @@ func TestDelayedEnrollFencedAcrossIssuerRetirementAndRestartOnly(t *testing.T) {
 	}
 
 	h.clk.Advance(time.Millisecond)
-	r2, b2 := h.postJSON(cli, RouteEnroll, tok, EnrollRequest{Origin: h.origin.Canonical, Slug: "fenced", CSR: string(csrPEM)})
+	r2, b2 := h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "fenced", CSR: string(csrPEM)})
 	if r2.StatusCode != http.StatusOK {
 		t.Fatalf("enroll after burned reservation = %d %s", r2.StatusCode, string(b2))
 	}
-	var e2 EnrollResponse
+	var e2 enrollproto.EnrollResponse
 	_ = json.Unmarshal(b2, &e2)
 	if e2.Name != "fenced-2" {
 		t.Fatalf("expected burned reservation (want fenced-2), got %q", e2.Name)
@@ -1183,11 +1184,11 @@ func TestLoweredMaxIdentityAgeImmediatelyRejectsExistingIdentity(t *testing.T) {
 	csrPEM, _ := agentpki.CreateCSR(priv)
 	anonCli := h.httpClient(nil)
 	defer anonCli.CloseIdleConnections()
-	resp, raw := h.postJSON(anonCli, RouteEnroll, tok, EnrollRequest{Origin: h.origin.Canonical, Slug: "age", CSR: string(csrPEM)})
+	resp, raw := h.postJSON(anonCli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "age", CSR: string(csrPEM)})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("enroll = %d %s", resp.StatusCode, string(raw))
 	}
-	var e1 EnrollResponse
+	var e1 enrollproto.EnrollResponse
 	_ = json.Unmarshal(raw, &e1)
 	cc := makeTLSCertFromPEM(t, e1.Certificate, priv)
 	mtlsCli := h.httpClient(&cc)
@@ -1257,11 +1258,11 @@ func TestNoOpRenewReloadAndLockNoDeadlockAndRejectedReloadConsistency(t *testing
 	csrPEM, _ := agentpki.CreateCSR(priv)
 	anonCli := h.httpClient(nil)
 	defer anonCli.CloseIdleConnections()
-	resp, raw := h.postJSON(anonCli, RouteEnroll, tokA, EnrollRequest{Origin: h.origin.Canonical, Slug: "noop", CSR: string(csrPEM)})
+	resp, raw := h.postJSON(anonCli, RouteEnroll, tokA, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "noop", CSR: string(csrPEM)})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("enroll = %d %s", resp.StatusCode, string(raw))
 	}
-	var enr EnrollResponse
+	var enr enrollproto.EnrollResponse
 	_ = json.Unmarshal(raw, &enr)
 	cc := makeTLSCertFromPEM(t, enr.Certificate, priv)
 
@@ -1305,7 +1306,7 @@ func TestNoOpRenewReloadAndLockNoDeadlockAndRejectedReloadConsistency(t *testing
 	}
 	// Beta can still enroll cleanly!
 	h.clk.Advance(time.Millisecond)
-	rBeta, bBeta := h.postJSON(anonCli, RouteEnroll, tokB2, EnrollRequest{Origin: h.origin.Canonical, Slug: "betaws", CSR: string(csrPEM)})
+	rBeta, bBeta := h.postJSON(anonCli, RouteEnroll, tokB2, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "betaws", CSR: string(csrPEM)})
 	if rBeta.StatusCode != http.StatusOK {
 		t.Fatalf("beta enroll after rejected reload = %d %s, want 200", rBeta.StatusCode, string(bBeta))
 	}
@@ -1376,11 +1377,11 @@ func TestFailedCutoffCommitFailsClosedImmediately(t *testing.T) {
 	anonCli := h.httpClient(nil)
 	defer anonCli.CloseIdleConnections()
 
-	resp, raw := h.postJSON(anonCli, RouteEnroll, tok, EnrollRequest{Origin: h.origin.Canonical, Slug: "live", CSR: string(csrPEM)})
+	resp, raw := h.postJSON(anonCli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "live", CSR: string(csrPEM)})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("enroll = %d %s", resp.StatusCode, string(raw))
 	}
-	var enr EnrollResponse
+	var enr enrollproto.EnrollResponse
 	_ = json.Unmarshal(raw, &enr)
 	cc := makeTLSCertFromPEM(t, enr.Certificate, priv)
 	mtlsCli := h.httpClient(&cc)
@@ -1433,10 +1434,10 @@ func TestFailedCutoffCommitFailsClosedImmediately(t *testing.T) {
 	if r, b := h.postJSON(mtlsCli, RouteRenew, "", nil); r.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("renew after failed cutoff = %d %s, want 503", r.StatusCode, string(b))
 	}
-	if r, b := h.postJSON(anonCli, RouteEnrollCheck, tok, CheckRequest{Origin: h.origin.Canonical}); r.StatusCode != http.StatusServiceUnavailable {
+	if r, b := h.postJSON(anonCli, RouteEnrollCheck, tok, enrollproto.CheckRequest{Origin: h.origin.Canonical}); r.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("enroll/check after failed cutoff = %d %s, want 503", r.StatusCode, string(b))
 	}
-	if r, b := h.postJSON(anonCli, RouteEnroll, tok, EnrollRequest{Origin: h.origin.Canonical, Slug: "live", CSR: string(csrPEM)}); r.StatusCode != http.StatusServiceUnavailable {
+	if r, b := h.postJSON(anonCli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "live", CSR: string(csrPEM)}); r.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("enroll after failed cutoff = %d %s, want 503", r.StatusCode, string(b))
 	}
 
@@ -1490,11 +1491,11 @@ func TestMaxIdentityAgeRaiseThenPruneLowerThenRenewAndIssuerTimeChecks(t *testin
 	defer anonCli.CloseIdleConnections()
 
 	// 1. Enroll alpha under 2-day max_identity_age.
-	resp, raw := h.postJSON(anonCli, RouteEnroll, tokA, EnrollRequest{Origin: h.origin.Canonical, Slug: "raised", CSR: string(csrA)})
+	resp, raw := h.postJSON(anonCli, RouteEnroll, tokA, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "raised", CSR: string(csrA)})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("enroll alpha = %d %s", resp.StatusCode, string(raw))
 	}
-	var enrA EnrollResponse
+	var enrA enrollproto.EnrollResponse
 	_ = json.Unmarshal(raw, &enrA)
 	ccA1 := makeTLSCertFromPEM(t, enrA.Certificate, privA)
 
@@ -1517,7 +1518,7 @@ func TestMaxIdentityAgeRaiseThenPruneLowerThenRenewAndIssuerTimeChecks(t *testin
 	if rRen.StatusCode != http.StatusOK {
 		t.Fatalf("renew alpha after raising max_identity_age = %d %s", rRen.StatusCode, string(bRen))
 	}
-	var renA RenewResponse
+	var renA enrollproto.RenewResponse
 	_ = json.Unmarshal(bRen, &renA)
 	if !renA.Renewed {
 		t.Fatalf("expected renewed leaf, got %+v", renA)
@@ -1531,7 +1532,7 @@ func TestMaxIdentityAgeRaiseThenPruneLowerThenRenewAndIssuerTimeChecks(t *testin
 	h.clk.Set(base.Add(72 * time.Hour))
 	privB, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 	csrB, _ := agentpki.CreateCSR(privB)
-	if rB, bB := h.postJSON(anonCli, RouteEnroll, tokB, EnrollRequest{Origin: h.origin.Canonical, Slug: "unrelated", CSR: string(csrB)}); rB.StatusCode != http.StatusOK {
+	if rB, bB := h.postJSON(anonCli, RouteEnroll, tokB, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "unrelated", CSR: string(csrB)}); rB.StatusCode != http.StatusOK {
 		t.Fatalf("unrelated beta enroll = %d %s", rB.StatusCode, string(bB))
 	}
 	if who, err := cliA2.Get(h.origin.Canonical + "/test/whoami"); err != nil || who.StatusCode != http.StatusOK {
@@ -1580,7 +1581,7 @@ func TestMaxIdentityAgeRaiseThenPruneLowerThenRenewAndIssuerTimeChecks(t *testin
 	h.clk.Advance(time.Second)
 	privC, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 	csrC, _ := agentpki.CreateCSR(privC)
-	unrelBody, _ := json.Marshal(EnrollRequest{Origin: h.origin.Canonical, Slug: "during-lower", CSR: string(csrC)})
+	unrelBody, _ := json.Marshal(enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "during-lower", CSR: string(csrC)})
 	unrelRec := &responseRecorder{header: make(http.Header)}
 	unrelReq, _ := http.NewRequest(http.MethodPost, RouteEnroll, bytes.NewReader(unrelBody))
 	unrelReq.Header.Set("Authorization", "Bearer "+tokB)
@@ -1654,7 +1655,7 @@ func TestRefusedEnrollmentWriteLocksService(t *testing.T) {
 	if err := os.Chmod(h.dir, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	resp, raw := h.postJSON(cli, RouteEnroll, tok, EnrollRequest{Origin: h.origin.Canonical, Slug: "refused", CSR: string(csrPEM)})
+	resp, raw := h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "refused", CSR: string(csrPEM)})
 	_ = os.Chmod(h.dir, 0o700)
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("enroll on read-only store = %d %s, want 503", resp.StatusCode, string(raw))
@@ -1665,7 +1666,7 @@ func TestRefusedEnrollmentWriteLocksService(t *testing.T) {
 	if h.svc.store.IsFenced() {
 		t.Fatal("a refused write must not fence the store")
 	}
-	if r, b := h.postJSON(cli, RouteEnroll, tok, EnrollRequest{Origin: h.origin.Canonical, Slug: "refused", CSR: string(csrPEM)}); r.StatusCode != http.StatusServiceUnavailable {
+	if r, b := h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "refused", CSR: string(csrPEM)}); r.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("enroll after refused write = %d %s, want 503", r.StatusCode, string(b))
 	}
 }
@@ -1694,8 +1695,8 @@ func TestRenewalPublicationWaitRejectsExpiredPresentedLeaf(t *testing.T) {
 	}
 	anon := h.httpClient(nil)
 	defer anon.CloseIdleConnections()
-	resp, raw := h.postJSON(anon, RouteEnroll, bearer, EnrollRequest{Origin: h.origin.Canonical, Slug: "gate", CSR: string(csr)})
-	var enrolled EnrollResponse
+	resp, raw := h.postJSON(anon, RouteEnroll, bearer, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "gate", CSR: string(csr)})
+	var enrolled enrollproto.EnrollResponse
 	if err := json.Unmarshal(raw, &enrolled); err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("enrollment = %d, %v", resp.StatusCode, err)
 	}
@@ -1786,7 +1787,7 @@ func TestDecodeStrictJSONInputs(t *testing.T) {
 			if tc.body != nil {
 				req.Body = io.NopCloser(tc.body)
 			}
-			var dst CheckRequest
+			var dst enrollproto.CheckRequest
 			apiErr := decodeStrictJSON(req, limit, &dst, tc.allowEmpty)
 			if tc.wantStatus == 0 {
 				if apiErr != nil {
@@ -1835,7 +1836,7 @@ func TestEnrollCompactsRetiredRecordsAndMapsClientCap(t *testing.T) {
 
 	cli := h.httpClient(nil)
 	defer cli.CloseIdleConnections()
-	enrollOnce := func(tok, slug string) EnrollResponse {
+	enrollOnce := func(tok, slug string) enrollproto.EnrollResponse {
 		t.Helper()
 		h.clk.Advance(time.Second)
 		priv, err := mldsa.GenerateKey(mldsa.MLDSA65())
@@ -1846,11 +1847,11 @@ func TestEnrollCompactsRetiredRecordsAndMapsClientCap(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		resp, body := h.postJSON(cli, RouteEnroll, tok, EnrollRequest{Origin: h.origin.Canonical, Slug: slug, CSR: string(csr)})
+		resp, body := h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: slug, CSR: string(csr)})
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("enroll %s = %d %s", slug, resp.StatusCode, string(body))
 		}
-		var out EnrollResponse
+		var out enrollproto.EnrollResponse
 		if err := json.Unmarshal(body, &out); err != nil {
 			t.Fatal(err)
 		}
@@ -1908,7 +1909,7 @@ func TestWithdrawAuthorityInterleavedWithActivateCannotRestoreAuthority(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, _ := json.Marshal(EnrollRequest{Origin: h.origin.Canonical, Slug: "alpha", CSR: string(csrPEM)})
+	body, _ := json.Marshal(enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "alpha", CSR: string(csrPEM)})
 	rec := &responseRecorder{header: make(http.Header)}
 	req, _ := http.NewRequest(http.MethodPost, RouteEnroll, bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+tok)
@@ -1916,7 +1917,7 @@ func TestWithdrawAuthorityInterleavedWithActivateCannotRestoreAuthority(t *testi
 	if rec.code != http.StatusOK {
 		t.Fatalf("ServeEnroll = %d %s", rec.code, rec.body.String())
 	}
-	var enr EnrollResponse
+	var enr enrollproto.EnrollResponse
 	if err := json.Unmarshal(rec.body.Bytes(), &enr); err != nil {
 		t.Fatal(err)
 	}
@@ -2163,7 +2164,7 @@ func TestBootstrapCACertLockedHandshakeUnlockAndRelock(t *testing.T) {
 	defer anonCli.CloseIdleConnections()
 	eKey, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 	csr, _ := agentpki.CreateCSR(eKey)
-	enrollBody, _ := json.Marshal(EnrollRequest{Origin: origin, Slug: "live", CSR: string(csr)})
+	enrollBody, _ := json.Marshal(enrollproto.EnrollRequest{Origin: origin, Slug: "live", CSR: string(csr)})
 	req, _ := http.NewRequest(http.MethodPost, origin+RouteEnroll, bytes.NewReader(enrollBody))
 	req.Header.Set("Authorization", "Bearer "+tok)
 	resp, err := anonCli.Do(req)
@@ -2175,7 +2176,7 @@ func TestBootstrapCACertLockedHandshakeUnlockAndRelock(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("unlocked enroll = %d %s", resp.StatusCode, string(raw))
 	}
-	var enrolledResp EnrollResponse
+	var enrolledResp enrollproto.EnrollResponse
 	if err := json.Unmarshal(raw, &enrolledResp); err != nil {
 		t.Fatal(err)
 	}
@@ -2410,7 +2411,7 @@ func TestShuttingDownAndStoreFencedReturnDistinctCodes(t *testing.T) {
 	h.clk.Advance(time.Second)
 	key, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 	csr, _ := agentpki.CreateCSR(key)
-	enrollBody, _ := json.Marshal(EnrollRequest{Origin: h.origin.Canonical, Slug: "distinct", CSR: string(csr)})
+	enrollBody, _ := json.Marshal(enrollproto.EnrollRequest{Origin: h.origin.Canonical, Slug: "distinct", CSR: string(csr)})
 	enrollRec := httptest.NewRecorder()
 	enrollReq := httptest.NewRequest(http.MethodPost, h.origin.Canonical+RouteEnroll, bytes.NewReader(enrollBody))
 	enrollReq.Header.Set("Authorization", "Bearer "+tok)
@@ -2418,7 +2419,7 @@ func TestShuttingDownAndStoreFencedReturnDistinctCodes(t *testing.T) {
 	if enrollRec.Code != http.StatusOK {
 		t.Fatalf("enroll = %d %s", enrollRec.Code, enrollRec.Body.String())
 	}
-	var er EnrollResponse
+	var er enrollproto.EnrollResponse
 	if err := json.Unmarshal(enrollRec.Body.Bytes(), &er); err != nil {
 		t.Fatal(err)
 	}
@@ -2531,7 +2532,7 @@ func TestEnrollRejectsDigitSuffixAndSerializesConcurrentSameSlug(t *testing.T) {
 	// Digit-suffixed and malformed-hyphen slugs are rejected with 400 invalid_slug
 	// and the shared slug grammar hint.
 	for _, bad := range []string{"topic-0", "topic-1", "topic-2", "topic-00000000", "api--blue", "-api", "api-"} {
-		resp, raw := h.postJSON(cli, RouteEnroll, tok, EnrollRequest{
+		resp, raw := h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{
 			Origin: h.origin.Canonical,
 			Slug:   bad,
 			CSR:    string(csrPEM),
@@ -2567,7 +2568,7 @@ func TestEnrollRejectsDigitSuffixAndSerializesConcurrentSameSlug(t *testing.T) {
 				errCh <- err
 				return
 			}
-			resp, raw := h.postJSON(cli, RouteEnroll, tok, EnrollRequest{
+			resp, raw := h.postJSON(cli, RouteEnroll, tok, enrollproto.EnrollRequest{
 				Origin: h.origin.Canonical,
 				Slug:   "topic",
 				CSR:    string(csr),
@@ -2576,7 +2577,7 @@ func TestEnrollRejectsDigitSuffixAndSerializesConcurrentSameSlug(t *testing.T) {
 				errCh <- fmt.Errorf("enroll status %d: %s", resp.StatusCode, string(raw))
 				return
 			}
-			var out EnrollResponse
+			var out enrollproto.EnrollResponse
 			if err := json.Unmarshal(raw, &out); err != nil {
 				errCh <- err
 				return
@@ -2637,7 +2638,7 @@ func TestEnrollRejectsOldGWBeforeReservingName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, err := json.Marshal(EnrollRequest{
+	body, err := json.Marshal(enrollproto.EnrollRequest{
 		Origin: h.origin.Canonical,
 		Slug:   "topic",
 		CSR:    string(csrPEM),
@@ -2703,7 +2704,7 @@ func TestEnrollRejectsOldGWBeforeReservingName(t *testing.T) {
 	if curResp.StatusCode != http.StatusOK {
 		t.Fatalf("current gw enroll = %d body=%s, want 200", curResp.StatusCode, string(curRaw))
 	}
-	var out EnrollResponse
+	var out enrollproto.EnrollResponse
 	if err := json.Unmarshal(curRaw, &out); err != nil {
 		t.Fatalf("decode current enroll: %v", err)
 	}

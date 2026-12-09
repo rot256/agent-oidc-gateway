@@ -19,8 +19,6 @@ import (
 	"syscall"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
@@ -224,10 +222,9 @@ func isInitTempName(name string) bool {
 
 // validateRecoverablePartialLayout returns nil only if w contains solely a
 // subset of an empty or interrupted initial gw layout: valid 0600 lock, valid
-// empty 0700 gens directory, strictly validated 0600 initialization temp files
-// (.tmp.format.<16hex>), and/or a regular .gitignore file from older versions
-// (never read, modified or deleted). Any other entry causes
-// refusal without modifying the directory.
+// empty 0700 gens directory, and/or strictly validated 0600 initialization temp
+// files (.tmp.format.<16hex>). Any other entry causes refusal without modifying
+// the directory.
 func (w *Workspace) validateRecoverablePartialLayout() error {
 	entries, err := listDirNamesAt(w.dirFD)
 	if err != nil {
@@ -239,13 +236,6 @@ func (w *Workspace) validateRecoverablePartialLayout() error {
 			raw, rerr := readPrivateFileAt(w.dirFD, lockFilename, 0)
 			if rerr != nil || len(raw) != 0 {
 				return errors.New("unexpected lock file in partial layout")
-			}
-		case name == ".gitignore":
-			// Older versions wrote .gitignore here. Accept it only as a
-			// regular file, and never read, modify or delete it.
-			var st unix.Stat_t
-			if serr := unix.Fstatat(w.dirFD, name, &st, unix.AT_SYMLINK_NOFOLLOW); serr != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
-				return errors.New("unexpected .gitignore in partial layout")
 			}
 		case name == gensDirName:
 			gensFD, oerr := openPrivateSubdir(w.dirFD, gensDirName)

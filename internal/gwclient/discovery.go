@@ -307,8 +307,7 @@ func stageInitialWorkspaceDir(parentFD int, stageName string) error {
 //   - If it has our valid format marker: ensures lock and gens/.
 //   - If it lacks a format marker: accepts ONLY a completely empty directory or
 //     a strictly validated interrupted-init partial layout (containing only
-//     valid private lock, gens, and/or a regular .gitignore file from older
-//     versions, left untouched),
+//     valid private lock, gens, and/or init temp files),
 //     completing initialization under the lock. Any unrecognized file causes
 //     immediate refusal without deleting or modifying anything.
 func finishExistingOrPartialWorkspace(ctx context.Context, stateDir string, dirFD int) (*Workspace, error) {

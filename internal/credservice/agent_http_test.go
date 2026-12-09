@@ -24,6 +24,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
+	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/hcloudproxy/hetznerpolicy"
@@ -142,7 +143,7 @@ func TestAgentGWVersionPreservesDenials(t *testing.T) {
 	denial(http.MethodPost, routeRawRedeem, `{"items":[{"secret":"absent","max_value_bytes":128}],"available_value_bytes":128}`, "", true, http.StatusForbidden)
 
 	_, csr := enrolled.CSR(t)
-	enrollment, err := json.Marshal(enroll.EnrollRequest{Origin: enrolled.Origin, Slug: "old", CSR: csr})
+	enrollment, err := json.Marshal(enrollproto.EnrollRequest{Origin: enrolled.Origin, Slug: "old", CSR: csr})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +159,7 @@ func TestAgentGWVersionPreservesDenials(t *testing.T) {
 	if okEnroll.Code != http.StatusOK {
 		t.Fatalf("current enrollment after old rejection: HTTP %d %q", okEnroll.Code, okEnroll.Body.String())
 	}
-	var enrolledResp enroll.EnrollResponse
+	var enrolledResp enrollproto.EnrollResponse
 	if err := json.Unmarshal(okEnroll.Body.Bytes(), &enrolledResp); err != nil || enrolledResp.Name != "old" {
 		t.Fatalf("current enrollment name = (%q, %v), want \"old\"", enrolledResp.Name, err)
 	}

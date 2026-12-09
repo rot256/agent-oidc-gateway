@@ -213,9 +213,6 @@ func checkNoDuplicateKeys(node *yaml.Node, path string) error {
 			if childPath == "lifetimes.derived_ttl" && v.Tag == "!!null" {
 				return errors.New("config: lifetimes.derived_ttl must be a positive duration")
 			}
-			if childPath == "lifetimes.refresh_window" {
-				return errors.New("config: lifetimes.refresh_window was removed; refresh now extends idle expiry on use")
-			}
 			if err := checkNoDuplicateKeys(v, childPath); err != nil {
 				return err
 			}

@@ -20,6 +20,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
+	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 )
 
@@ -94,10 +95,10 @@ func Certificate(t testing.TB, certificate string) *x509.Certificate {
 	return cert
 }
 
-func Request(t testing.TB, h http.Handler, origin, token, slug string) (*http.Request, enroll.EnrollResponse) {
+func Request(t testing.TB, h http.Handler, origin, token, slug string) (*http.Request, enrollproto.EnrollResponse) {
 	t.Helper()
 	_, csr := CSR(t)
-	body, err := json.Marshal(enroll.EnrollRequest{Origin: origin, Slug: slug, CSR: csr})
+	body, err := json.Marshal(enrollproto.EnrollRequest{Origin: origin, Slug: slug, CSR: csr})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +109,7 @@ func Request(t testing.TB, h http.Handler, origin, token, slug string) (*http.Re
 	if rec.Code != http.StatusOK {
 		t.Fatalf("enrollment failed with status %d: %s", rec.Code, rec.Body)
 	}
-	var result enroll.EnrollResponse
+	var result enrollproto.EnrollResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}

@@ -58,9 +58,6 @@ func (s *SecretConfig) UnmarshalYAML(value *yaml.Node) error {
 	var inlineCAs map[string]string
 	for i := 0; i+1 < len(rewritten.Content); i += 2 {
 		field := rewritten.Content[i].Value
-		if field == "lifetime" || field == "refresh" {
-			return fmt.Errorf("secret %s was removed; set it per pair in request_access", field)
-		}
 		if field == "raw" && rewritten.Content[i+1].Tag != "!!bool" {
 			return errors.New("secret raw must be a boolean")
 		}

@@ -148,10 +148,10 @@ func TestACLValidationErrors(t *testing.T) {
 			wantErr: `cannot redefine built-in`,
 		},
 		{
-			name:    "removed ssh sftp rule",
+			name:    "invalid ssh mode rule",
 			replace: `  boxes: ["ssh:box1:agent"]`,
 			with:    `  boxes: ["ssh:box1:agent:sftp"]`,
-			wantErr: `sftp mode is no longer supported`,
+			wantErr: `invalid ssh permission mode`,
 		},
 		{
 			name:    "forbidden OIDC scope in credential_groups",

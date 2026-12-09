@@ -20,6 +20,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/auditlog"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
+	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"github.com/rot256/agent-oidc-gateway/internal/tokenproxy/secretpolicy"
@@ -824,7 +825,7 @@ func TestTokenizeRenewalThenOlderLeafRequest(t *testing.T) {
 		renewReq.TLS = oldPeer.TLS
 		rec := httptest.NewRecorder()
 		m.AgentHandler().ServeHTTP(rec, renewReq)
-		var resp enroll.RenewResponse
+		var resp enrollproto.RenewResponse
 		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || rec.Code != http.StatusOK || !resp.Renewed {
 			t.Fatalf("POST /gw/v1/renew = %d %s (err=%v)", rec.Code, rec.Body.String(), err)
 		}

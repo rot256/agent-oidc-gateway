@@ -213,13 +213,8 @@ func TestPreCreatedDirRecoversFromInterruptedInitTempFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Simulate an interrupted in-place init on a pre-created GW_DIR after syncing
-	// .tmp.format.<16hex> before renaming it, with a legacy .gitignore present.
+	// .tmp.format.<16hex> before renaming it.
 	if err := os.WriteFile(filepath.Join(preCreated, lockFilename), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	legacyGI := "# custom legacy gitignore\n"
-	legacyGIPath := filepath.Join(preCreated, ".gitignore")
-	if err := os.WriteFile(legacyGIPath, []byte(legacyGI), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Mkdir(filepath.Join(preCreated, gensDirName), 0o700); err != nil {
@@ -234,7 +229,7 @@ func TestPreCreatedDirRecoversFromInterruptedInitTempFiles(t *testing.T) {
 		EnvDir: preCreated,
 	}))
 	if err != nil {
-		t.Fatalf("ResolveForInit failed to recover pre-created dir with init temp and legacy .gitignore: %v", err)
+		t.Fatalf("ResolveForInit failed to recover pre-created dir with init temp: %v", err)
 	}
 	defer ws.Close()
 
@@ -243,35 +238,6 @@ func TestPreCreatedDirRecoversFromInterruptedInitTempFiles(t *testing.T) {
 	}
 	if _, err := os.Stat(tmpFmt); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("abandoned init temp %s was not cleaned up: %v", tmpFmt, err)
-	}
-	// Existing .gitignore must be left untouched (contents and permissions preserved).
-	gotGI, err := os.ReadFile(legacyGIPath)
-	if err != nil || string(gotGI) != legacyGI {
-		t.Fatalf("legacy .gitignore was altered: got (%q, %v), want %q", gotGI, err, legacyGI)
-	}
-	infoGI, err := os.Lstat(legacyGIPath)
-	if err != nil || infoGI.Mode().Perm() != 0o644 {
-		t.Fatalf("legacy .gitignore mode = (%04o, %v), want 0644", infoGI.Mode().Perm(), err)
-	}
-
-	// Re-opening and re-running ResolveForInit on the initialized workspace also
-	// leaves the existing .gitignore untouched.
-	wsAgain, err := ResolveForInit(context.Background(), "", makeMapGetenv(map[string]string{
-		EnvDir: preCreated,
-	}))
-	if err != nil {
-		t.Fatalf("second ResolveForInit with legacy .gitignore: %v", err)
-	}
-	_ = wsAgain.Close()
-	wsDisc, err := DiscoverExisting(context.Background(), "", makeMapGetenv(map[string]string{
-		EnvDir: preCreated,
-	}))
-	if err != nil {
-		t.Fatalf("DiscoverExisting with legacy .gitignore: %v", err)
-	}
-	_ = wsDisc.Close()
-	if gotGI, err := os.ReadFile(legacyGIPath); err != nil || string(gotGI) != legacyGI {
-		t.Fatalf("legacy .gitignore changed after re-open: got (%q, %v), want %q", gotGI, err, legacyGI)
 	}
 
 	// Unrelated temp files without a recognized format marker must still be refused untouched.
@@ -779,8 +745,9 @@ func TestPruneRefusesNestedBindMount(t *testing.T) {
 	}
 }
 
-func TestLegacyGitignoreMustBeRegularFile(t *testing.T) {
-	for name, make := range map[string]func(path string) error{
+func TestPartialLayoutRejectsGitignore(t *testing.T) {
+	for name, makeEntry := range map[string]func(path string) error{
+		"regular":   func(p string) error { return os.WriteFile(p, []byte("*\n"), 0o600) },
 		"symlink":   func(p string) error { return os.Symlink("/etc/passwd", p) },
 		"directory": func(p string) error { return os.Mkdir(p, 0o700) },
 		"fifo":      func(p string) error { return syscall.Mkfifo(p, 0o600) },
@@ -793,13 +760,15 @@ func TestLegacyGitignoreMustBeRegularFile(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, lockFilename), nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if err := make(filepath.Join(dir, ".gitignore")); err != nil {
+			if err := makeEntry(filepath.Join(dir, ".gitignore")); err != nil {
 				t.Fatal(err)
 			}
 			ws, err := ResolveForInit(context.Background(), "", makeMapGetenv(map[string]string{EnvDir: dir}))
-			if err == nil {
-				ws.Close()
-				t.Fatalf("partial layout with a %s .gitignore was accepted", name)
+			if !errors.Is(err, ErrPathRejected) {
+				if ws != nil {
+					ws.Close()
+				}
+				t.Fatalf("partial layout with a %s .gitignore: err = %v, want ErrPathRejected", name, err)
 			}
 		})
 	}

@@ -25,6 +25,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
+	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	cffake "github.com/rot256/agent-oidc-gateway/internal/testfixture/cloudflare"
@@ -225,7 +226,7 @@ func TestRenewalExtendsActiveAuthorityDeadline(t *testing.T) {
 	renew.TLS = client.TLS
 	out := httptest.NewRecorder()
 	mgr.AgentHandler().ServeHTTP(out, renew)
-	var response enroll.RenewResponse
+	var response enrollproto.RenewResponse
 	if err := json.Unmarshal(out.Body.Bytes(), &response); err != nil || out.Code != http.StatusOK || !response.Renewed || response.PrincipalID != issued.PrincipalID {
 		t.Fatalf("renewal returned %d and %v", out.Code, err)
 	}
@@ -1882,7 +1883,7 @@ func TestCloseHonorsDeadlineWhenEnrollmentHoldsLock(t *testing.T) {
 	enrollDone := make(chan struct{})
 	go func() {
 		defer close(enrollDone)
-		body, _ := json.Marshal(enroll.EnrollRequest{
+		body, _ := json.Marshal(enrollproto.EnrollRequest{
 			Origin: enrolled.Origin,
 			Slug:   "lock-hold",
 			CSR:    string(csrPEM),

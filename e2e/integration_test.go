@@ -31,6 +31,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
+	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	stsfake "github.com/rot256/agent-oidc-gateway/internal/testfixture/sts"
@@ -201,11 +202,11 @@ func (f lifecycle) expect(t *testing.T, c *http.Client, route, bearer string, bo
 	return resp
 }
 
-func (f lifecycle) enroll(t *testing.T, bootstrap *http.Client, bearer string) (enroll.EnrollResponse, *tls.Certificate) {
+func (f lifecycle) enroll(t *testing.T, bootstrap *http.Client, bearer string) (enrollproto.EnrollResponse, *tls.Certificate) {
 	t.Helper()
 	key, csr := enrolled.CSR(t)
-	var issued enroll.EnrollResponse
-	resp := f.expect(t, bootstrap, enroll.RouteEnroll, bearer, enroll.EnrollRequest{Origin: f.agentOrigin, Slug: "workspace", CSR: csr}, http.StatusOK, &issued)
+	var issued enrollproto.EnrollResponse
+	resp := f.expect(t, bootstrap, enroll.RouteEnroll, bearer, enrollproto.EnrollRequest{Origin: f.agentOrigin, Slug: "workspace", CSR: csr}, http.StatusOK, &issued)
 	if resp.TLS.Version != tls.VersionTLS13 || resp.TLS.CurveID != tls.X25519MLKEM768 || resp.TLS.DidResume {
 		t.Fatal("unexpected enrollment TLS profile")
 	}
@@ -254,11 +255,11 @@ func TestIntegration(t *testing.T) {
 	proc := startGatewayProcess(t, bin, pki, path, []string{symRecipient}, "")
 	f.wait(t)
 	bootstrap := f.agent(t, nil)
-	check := enroll.CheckRequest{Origin: f.agentOrigin}
+	check := enrollproto.CheckRequest{Origin: f.agentOrigin}
 	f.expect(t, bootstrap, enroll.RouteEnrollCheck, token, check, http.StatusServiceUnavailable, nil)
 	// Renewal needs a client certificate; without one the locked gateway
 	// answers 401, and 503 locked only to authenticated agents.
-	f.expect(t, bootstrap, enroll.RouteRenew, "", enroll.RenewRequest{}, http.StatusUnauthorized, nil)
+	f.expect(t, bootstrap, enroll.RouteRenew, "", enrollproto.RenewRequest{}, http.StatusUnauthorized, nil)
 
 	ui := pki.httpClient(t, "localhost")
 	ui.Jar, _ = cookiejar.New(nil)
@@ -273,10 +274,10 @@ func TestIntegration(t *testing.T) {
 	submitForm(t, ui, f.uiOrigin, unlock, http.StatusOK)
 	runUnauthenticatedProbes(t, f, token, []string{token, lifecyclePassphrase, "BEGIN PRIVATE KEY"})
 
-	var checked enroll.CheckResponse
+	var checked enrollproto.CheckResponse
 	f.expect(t, bootstrap, enroll.RouteEnrollCheck, token, check, http.StatusOK, &checked)
-	f.expect(t, bootstrap, enroll.RouteEnrollCheck, token, enroll.CheckRequest{Origin: "https://other.example"}, http.StatusBadRequest, nil)
-	f.expect(t, bootstrap, enroll.RouteRenew, token, enroll.RenewRequest{}, http.StatusUnauthorized, nil)
+	f.expect(t, bootstrap, enroll.RouteEnrollCheck, token, enrollproto.CheckRequest{Origin: "https://other.example"}, http.StatusBadRequest, nil)
+	f.expect(t, bootstrap, enroll.RouteRenew, token, enrollproto.RenewRequest{}, http.StatusUnauthorized, nil)
 	for _, route := range []string{"/mcp", "/aws/creds/example"} {
 		f.expect(t, bootstrap, route, token, struct{}{}, http.StatusNotFound, nil)
 	}
@@ -339,8 +340,8 @@ func TestIntegration(t *testing.T) {
 	awsCreds := assertIntegrationAWS(t, f, ui, bootstrap, authenticated, stsCalls)
 	exerciseRawApproval(t, f, ui, bootstrap, authenticated)
 	f.expect(t, authenticated, enroll.RouteEnrollCheck, token, check, http.StatusBadRequest, nil)
-	var renewed enroll.RenewResponse
-	f.expect(t, authenticated, enroll.RouteRenew, "", enroll.RenewRequest{}, http.StatusOK, &renewed)
+	var renewed enrollproto.RenewResponse
+	f.expect(t, authenticated, enroll.RouteRenew, "", enrollproto.RenewRequest{}, http.StatusOK, &renewed)
 	if renewed.Renewed || renewed.PrincipalID != initial.PrincipalID || renewed.EnrollmentExpiresAt != initial.EnrollmentExpiresAt {
 		t.Fatal("renewal at the enrollment ceiling changed the identity")
 	}
@@ -362,7 +363,7 @@ func TestIntegration(t *testing.T) {
 	}
 	waitForCheck(t, f, bootstrap, replacementBearer, checked.IssuerSPKI)
 	f.expect(t, bootstrap, enroll.RouteEnrollCheck, token, check, http.StatusUnauthorized, nil)
-	f.expect(t, authenticated, enroll.RouteRenew, "", enroll.RenewRequest{}, http.StatusOK, nil)
+	f.expect(t, authenticated, enroll.RouteRenew, "", enrollproto.RenewRequest{}, http.StatusOK, nil)
 	grantID := granted.Pairs[0].GrantID
 	batch["defaults"] = map[string]string{"lifetime": "30m"}
 	held := granted
@@ -388,11 +389,11 @@ func TestIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForCheck(t, f, bootstrap, finalBearer, checked.IssuerSPKI)
-	f.expect(t, authenticated, enroll.RouteRenew, "", enroll.RenewRequest{}, http.StatusOK, &renewed)
+	f.expect(t, authenticated, enroll.RouteRenew, "", enrollproto.RenewRequest{}, http.StatusOK, &renewed)
 	if !renewed.Renewed || renewed.PrincipalID != initial.PrincipalID || renewed.Name != initial.Name {
 		t.Fatal("renewal changed enrollment")
 	}
-	f.expect(t, authenticated, enroll.RouteRenew, "", enroll.RenewRequest{}, http.StatusTooManyRequests, nil)
+	f.expect(t, authenticated, enroll.RouteRenew, "", enrollproto.RenewRequest{}, http.StatusTooManyRequests, nil)
 	leaf := enrolled.Certificate(t, renewed.Certificate)
 	if leaf.SerialNumber.Cmp(cert.Leaf.SerialNumber) == 0 || !leaf.NotAfter.After(cert.Leaf.NotAfter) {
 		t.Fatal("renewal did not issue a distinct leaf with a later expiry")
@@ -416,7 +417,7 @@ func TestIntegration(t *testing.T) {
 	}
 	waitForCheck(t, f, bootstrap, finalBearer, rotated.SPKIDigest())
 	stale := f.agent(t, currentCert)
-	if _, _, err := f.post(t, stale, enroll.RouteRenew, "", enroll.RenewRequest{}); err == nil {
+	if _, _, err := f.post(t, stale, enroll.RouteRenew, "", enrollproto.RenewRequest{}); err == nil {
 		t.Fatal("fresh TLS connection accepted a retired issuer")
 	}
 	replacement, _ := f.enroll(t, bootstrap, finalBearer)
@@ -612,8 +613,8 @@ func verifyNamespaceRecovery(t *testing.T, bin, dir string) {
 func waitForCheck(t *testing.T, f lifecycle, client *http.Client, bearer, issuer string) {
 	t.Helper()
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
-		resp, body, err := f.post(t, client, enroll.RouteEnrollCheck, bearer, enroll.CheckRequest{Origin: f.agentOrigin})
-		var out enroll.CheckResponse
+		resp, body, err := f.post(t, client, enroll.RouteEnrollCheck, bearer, enrollproto.CheckRequest{Origin: f.agentOrigin})
+		var out enrollproto.CheckResponse
 		if err == nil && resp.StatusCode == http.StatusOK && json.Unmarshal(body, &out) == nil && out.IssuerSPKI == issuer {
 			return
 		}
@@ -624,7 +625,7 @@ func waitForCheck(t *testing.T, f lifecycle, client *http.Client, bearer, issuer
 func waitForRenewStatus(t *testing.T, f lifecycle, client *http.Client, want int) {
 	t.Helper()
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
-		resp, _, err := f.post(t, client, enroll.RouteRenew, "", enroll.RenewRequest{})
+		resp, _, err := f.post(t, client, enroll.RouteRenew, "", enrollproto.RenewRequest{})
 		if err == nil && resp.StatusCode == want {
 			reused := false
 			traced := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
@@ -696,7 +697,7 @@ func loadForm(t *testing.T, client *http.Client, endpoint, action string) uiForm
 	return uiForm{}
 }
 
-func exerciseApproval(t *testing.T, f lifecycle, ui, agent *http.Client, identity enroll.EnrollResponse) {
+func exerciseApproval(t *testing.T, f lifecycle, ui, agent *http.Client, identity enrollproto.EnrollResponse) {
 	t.Helper()
 	const reason = "review a temporary deployment"
 	batch := map[string]any{

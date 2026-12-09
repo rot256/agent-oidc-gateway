@@ -33,9 +33,6 @@ func ValidateRule(perm string) error {
 		return fmt.Errorf("invalid ssh permission pattern %q", perm)
 	}
 	if len(parts) == 4 {
-		if parts[3] == "sftp" {
-			return errors.New("sftp mode is no longer supported; use :exec or whole-account ssh:<box>:<account>")
-		}
 		if parts[3] != "exec" && parts[3] != "*" {
 			return fmt.Errorf("invalid ssh permission mode %q in %q", parts[3], perm)
 		}

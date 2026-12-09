@@ -460,9 +460,22 @@ func TestParseStrict_RejectsUnknownDuplicateAndMissingFields(t *testing.T) {
 		t.Fatalf("unknown field unexpectedly passed ParseStrict")
 	}
 
-	removed := strings.Replace(valid, "lifetimes:\n", "lifetimes:\n  refresh_window: 24h\n", 1)
-	if _, err := ParseStrict([]byte(removed)); err == nil || !strings.Contains(err.Error(), "lifetimes.refresh_window was removed; refresh now extends idle expiry on use") {
-		t.Fatalf("removed refresh_window: %v", err)
+	unknownLifetime := strings.Replace(valid, "lifetimes:\n", "lifetimes:\n  refresh_window: 24h\n", 1)
+	if _, err := ParseStrict([]byte(unknownLifetime)); err == nil {
+		t.Fatalf("unknown lifetimes.refresh_window unexpectedly passed ParseStrict")
+	}
+
+	unknownSecretLifetime := strings.Replace(valid, "  openai:\n", "  openai:\n    lifetime: 1h\n", 1)
+	if _, err := ParseStrict([]byte(unknownSecretLifetime)); err == nil {
+		t.Fatalf("unknown secret lifetime unexpectedly passed ParseStrict")
+	}
+	unknownSecretRefresh := strings.Replace(valid, "  openai:\n", "  openai:\n    refresh: true\n", 1)
+	if _, err := ParseStrict([]byte(unknownSecretRefresh)); err == nil {
+		t.Fatalf("unknown secret refresh unexpectedly passed ParseStrict")
+	}
+	unknownHetznerTimeout := valid + "\nhetzner:\n  dispatch_timeout: 1m\n"
+	if _, err := ParseStrict([]byte(unknownHetznerTimeout)); err == nil {
+		t.Fatalf("unknown hetzner.dispatch_timeout unexpectedly passed ParseStrict")
 	}
 
 	// Duplicate key keeps line number in safe diagnostic without echoing key name.

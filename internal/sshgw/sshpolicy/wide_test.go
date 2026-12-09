@@ -21,14 +21,14 @@ func TestWidePair(t *testing.T) {
 	}
 }
 
-func TestSFTPModeRejected(t *testing.T) {
-	if _, _, _, err := ParsePermission("ssh:box1:agent:sftp", nil); err == nil || !strings.Contains(err.Error(), "sftp mode is no longer supported") {
-		t.Fatalf("ParsePermission(:sftp) = %v, want unsupported sftp error", err)
+func TestInvalidSSHModesRejected(t *testing.T) {
+	if _, _, _, err := ParsePermission("ssh:box1:agent:sftp", nil); err == nil || !strings.Contains(err.Error(), "invalid ssh permission suffix") {
+		t.Fatalf("ParsePermission(:sftp) = %v, want invalid suffix error", err)
 	}
-	if err := ValidateRule("ssh:box1:agent:sftp"); err == nil || !strings.Contains(err.Error(), "sftp mode is no longer supported") {
-		t.Fatalf("ValidateRule(:sftp) = %v, want unsupported sftp error", err)
+	if err := ValidateRule("ssh:box1:agent:sftp"); err == nil || !strings.Contains(err.Error(), "invalid ssh permission mode") {
+		t.Fatalf("ValidateRule(:sftp) = %v, want invalid mode error", err)
 	}
-	if err := ValidateRule("ssh:*:*:sftp"); err == nil || !strings.Contains(err.Error(), "sftp mode is no longer supported") {
-		t.Fatalf("ValidateRule(wildcard :sftp) = %v, want unsupported sftp error", err)
+	if err := ValidateRule("ssh:*:*:sftp"); err == nil || !strings.Contains(err.Error(), "invalid ssh permission mode") {
+		t.Fatalf("ValidateRule(wildcard :sftp) = %v, want invalid mode error", err)
 	}
 }

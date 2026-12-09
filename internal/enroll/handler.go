@@ -35,17 +35,6 @@ const (
 	maxRenewBodyBytes  = 4 << 10
 )
 
-// Type aliases keep internal/enroll source-compatible while sharing wire
-// definitions with internal/gwclient via internal/enrollproto.
-type (
-	EnrollRequest  = enrollproto.EnrollRequest
-	EnrollResponse = enrollproto.EnrollResponse
-	CheckRequest   = enrollproto.CheckRequest
-	CheckResponse  = enrollproto.CheckResponse
-	RenewRequest   = enrollproto.RenewRequest
-	RenewResponse  = enrollproto.RenewResponse
-)
-
 type errorEnvelope struct {
 	Error errorBody `json:"error"`
 }
@@ -248,7 +237,7 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Body decoding, CSR verification, and randomness generation outside s.mu.
-	var req EnrollRequest
+	var req enrollproto.EnrollRequest
 	if apiErr := decodeStrictJSON(r, maxEnrollBodyBytes, &req, false); apiErr != nil {
 		s.logOutcome(r.Method, RouteEnroll, client, "", apiErr.Code, start)
 		writeAPIError(w, apiErr)
@@ -311,7 +300,7 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 	// verification, durable reservation, signing, and post-persistence validity
 	// checks immediately before publishing the response.
 	var (
-		resp        EnrollResponse
+		resp        enrollproto.EnrollResponse
 		principalID string
 		apiErr      *APIError
 	)
@@ -436,7 +425,7 @@ func (s *Service) ServeEnroll(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		resp = EnrollResponse{
+		resp = enrollproto.EnrollResponse{
 			Origin:              canonOrigin.Canonical,
 			Name:                principal.Name(),
 			Client:              principal.Client(),
@@ -555,7 +544,7 @@ func (s *Service) ServeEnrollCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req CheckRequest
+	var req enrollproto.CheckRequest
 	if apiErr := decodeStrictJSON(r, maxCheckBodyBytes, &req, false); apiErr != nil {
 		s.logOutcome(r.Method, RouteEnrollCheck, client, "", apiErr.Code, start)
 		writeAPIError(w, apiErr)
@@ -604,7 +593,7 @@ func (s *Service) ServeEnrollCheck(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.logOutcome(r.Method, RouteEnrollCheck, client, "", "ok", start)
-	writeJSON(w, http.StatusOK, CheckResponse{
+	writeJSON(w, http.StatusOK, enrollproto.CheckResponse{
 		Origin:     canonOrigin.Canonical,
 		Client:     client,
 		IssuerSPKI: issuerSPKI,
@@ -639,7 +628,7 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Decode optional small body outside s.mu so slow clients never block state transitions.
-	var req RenewRequest
+	var req enrollproto.RenewRequest
 	if decErr := decodeStrictJSON(r, maxRenewBodyBytes, &req, true); decErr != nil {
 		s.logOutcome(r.Method, RouteRenew, "", "", decErr.Code, start)
 		writeAPIError(w, decErr)
@@ -647,7 +636,7 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var (
-		resp        RenewResponse
+		resp        enrollproto.RenewResponse
 		client      string
 		principalID string
 		outcome     string
@@ -701,7 +690,7 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			outcome = "noop"
-			resp = RenewResponse{
+			resp = enrollproto.RenewResponse{
 				Renewed:             false,
 				Name:                principal.Name(),
 				Client:              principal.Client(),
@@ -776,7 +765,7 @@ func (s *Service) ServeRenew(w http.ResponseWriter, r *http.Request) {
 
 			s.renewLast[principal.ID()] = pubNow
 			outcome = "renewed"
-			resp = RenewResponse{
+			resp = enrollproto.RenewResponse{
 				Renewed:             true,
 				Name:                principal.Name(),
 				Client:              principal.Client(),

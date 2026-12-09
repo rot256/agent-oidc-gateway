@@ -93,13 +93,8 @@ func (s *GatewaySession) getFixedBearer(ctx context.Context, id string, req fixe
 	endpoint := s.Endpoint.Origin.Canonical + fixedBearerRoute + "/" + id + "?" + query.Encode()
 	if err := doJSONRequest(ctx, s.HTTPClient, http.MethodGet, endpoint, "", nil, maxControlResponseBytes, &out); err != nil {
 		var remote *RemoteAPIError
-		if errors.As(err, &remote) {
-			switch {
-			case remote.Status == http.StatusNotFound && remote.Code == "bearer_not_found":
-				return fixedBearer{}, false, nil
-			case remote.Status == http.StatusBadRequest && remote.Code == "invalid_query":
-				return fixedBearer{}, false, safeError("upgrade the gateway before using cached bearers with this gw client")
-			}
+		if errors.As(err, &remote) && remote.Status == http.StatusNotFound && remote.Code == "bearer_not_found" {
+			return fixedBearer{}, false, nil
 		}
 		return fixedBearer{}, false, fmt.Errorf("check cached bearer: %w", err)
 	}

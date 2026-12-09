@@ -21,6 +21,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
+	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
 	"github.com/rot256/agent-oidc-gateway/internal/secret"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
@@ -542,7 +543,7 @@ func TestAgentAWSVendLeafAndEnrollmentCacheBound(t *testing.T) {
 	held := f.grant(t, f.peer, awsFixed, "", "never")
 	older := f.peer.TLS.PeerCertificates[0]
 	f.elapsed.Store(int64(48*time.Hour - 5*time.Minute))
-	renew := controlResult[enroll.RenewResponse](t,
+	renew := controlResult[enrollproto.RenewResponse](t,
 		control(f.m, t.Context(), f.peer, http.MethodPost, enroll.RouteRenew, `{}`), http.StatusOK)
 	leaf := enrolled.Certificate(t, renew.Certificate)
 	if !renew.Renewed || !leaf.NotAfter.After(older.NotAfter) {

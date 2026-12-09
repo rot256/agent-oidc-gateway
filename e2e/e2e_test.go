@@ -13,6 +13,7 @@ import (
 
 	"github.com/chromedp/chromedp"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
+	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/agekey"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 )
@@ -49,7 +50,7 @@ func TestE2E_PocketID_And_Keycloak(t *testing.T) {
 		proc := startGatewayProcess(t, bin, pki, path, []string{testSymRecipient}, "")
 		f.wait(t)
 		bootstrap := f.agent(t, nil)
-		check := enroll.CheckRequest{Origin: f.agentOrigin}
+		check := enrollproto.CheckRequest{Origin: f.agentOrigin}
 		f.expect(t, bootstrap, enroll.RouteEnrollCheck, enrolled.Token, check, http.StatusServiceUnavailable, nil)
 
 		signInViaPocketID(t, pocket.bobCtx, f.uiOrigin+"/unlock", f.uiOrigin, false)
@@ -70,7 +71,7 @@ func TestE2E_PocketID_And_Keycloak(t *testing.T) {
 		}
 		waitForCheck(t, f, bootstrap, enrolled.Token, parsed.SPKIDigest)
 		_, cert := f.enroll(t, bootstrap, enrolled.Token)
-		f.expect(t, f.agent(t, cert), enroll.RouteRenew, "", enroll.RenewRequest{}, http.StatusOK, nil)
+		f.expect(t, f.agent(t, cert), enroll.RouteRenew, "", enrollproto.RenewRequest{}, http.StatusOK, nil)
 		if strings.Contains(proc.logs.String(), lifecyclePassphrase) {
 			t.Fatal("unlock passphrase appeared in logs")
 		}
@@ -95,8 +96,8 @@ func TestE2E_PocketID_And_Keycloak(t *testing.T) {
 		signInViaKeycloak(t, ctx, f.uiOrigin+"/", f.uiOrigin, kc.username, kc.password)
 		waitForBodyText(t, ctx, "Active Agents", 10*time.Second)
 		issued, cert := f.enroll(t, f.agent(t, nil), enrolled.Token)
-		var renewed enroll.RenewResponse
-		f.expect(t, f.agent(t, cert), enroll.RouteRenew, "", enroll.RenewRequest{}, http.StatusOK, &renewed)
+		var renewed enrollproto.RenewResponse
+		f.expect(t, f.agent(t, cert), enroll.RouteRenew, "", enrollproto.RenewRequest{}, http.StatusOK, &renewed)
 		if renewed.PrincipalID != issued.PrincipalID {
 			t.Fatal(fmt.Errorf("renewal returned a different principal"))
 		}

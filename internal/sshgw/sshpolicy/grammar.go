@@ -48,9 +48,6 @@ func ParsePermission(perm string, cat *grantval.Catalog) (box, account, mode str
 	}
 	if len(parts) == 4 {
 		mode = parts[3]
-		if mode == "sftp" {
-			return "", "", "", fmt.Errorf("sftp mode is no longer supported; use :exec or whole-account ssh:<box>:<account>")
-		}
 		if mode != "exec" {
 			return "", "", "", fmt.Errorf("invalid ssh permission suffix %q in %q", mode, perm)
 		}

@@ -24,8 +24,7 @@ For each `gwref:token/...` or `gwref:cloudflare/...` environment variable
 the generated CA bundle path in `<NAME>_GW_CA_FILE`. The workspace caches only
 non-secret bearer IDs and expiries and retrieves live values over mTLS on reuse.
 See [Run programs](/gw/v1/docs/run) and [Hetzner tools](/gw/v1/docs/hcloud) for
-complete `gw run` details. Upgrade the gateway before updating clients to a
-version that retrieves cached bearer values.
+complete `gw run` details.
 
 ## HTTP API
 

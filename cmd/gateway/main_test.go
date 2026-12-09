@@ -39,6 +39,7 @@ import (
 	"github.com/rot256/age-plugin-sym/sym"
 	"github.com/rot256/agent-oidc-gateway/internal/agentpki"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
+	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
 	"github.com/rot256/agent-oidc-gateway/internal/testfixture/enrolled"
 	"golang.org/x/crypto/ssh"
@@ -1260,7 +1261,7 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 	defer anonCli.CloseIdleConnections()
 	eKey, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 	csrPEM, _ := agentpki.CreateCSR(eKey)
-	enrollReqBody, _ := json.Marshal(enroll.EnrollRequest{Origin: "https://gateway.internal", Slug: "unlocked", CSR: string(csrPEM)})
+	enrollReqBody, _ := json.Marshal(enrollproto.EnrollRequest{Origin: "https://gateway.internal", Slug: "unlocked", CSR: string(csrPEM)})
 	enrollReq, _ := http.NewRequest(http.MethodPost, "https://"+gw.agentAddr+enroll.RouteEnroll, bytes.NewReader(enrollReqBody))
 	enrollReq.Header.Set("Authorization", "Bearer "+testBootstrapToken)
 	enrollResp, err := anonCli.Do(enrollReq)
@@ -1272,7 +1273,7 @@ func TestLockedStartupMTLSAllRoutesUnlockAndRelock(t *testing.T) {
 	if enrollResp.StatusCode != http.StatusOK {
 		t.Fatalf("unlocked enroll = %d %s", enrollResp.StatusCode, string(enrollRaw))
 	}
-	var er enroll.EnrollResponse
+	var er enrollproto.EnrollResponse
 	if err := json.Unmarshal(enrollRaw, &er); err != nil {
 		t.Fatal(err)
 	}
@@ -1497,7 +1498,7 @@ func TestKeepAliveConnectionAcrossUnlockRefusesDisabledAndCutoff(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		body, _ := json.Marshal(enroll.EnrollRequest{Origin: "https://gateway.internal", Slug: slug, CSR: string(csr)})
+		body, _ := json.Marshal(enrollproto.EnrollRequest{Origin: "https://gateway.internal", Slug: slug, CSR: string(csr)})
 		req, _ := http.NewRequest(http.MethodPost, "https://"+gw1.agentAddr+enroll.RouteEnroll, bytes.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+tok)
 		resp, err := anonCli.Do(req)
@@ -1509,7 +1510,7 @@ func TestKeepAliveConnectionAcrossUnlockRefusesDisabledAndCutoff(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("enroll %s = %d %s", slug, resp.StatusCode, string(raw))
 		}
-		var er enroll.EnrollResponse
+		var er enrollproto.EnrollResponse
 		if err := json.Unmarshal(raw, &er); err != nil {
 			t.Fatal(err)
 		}
