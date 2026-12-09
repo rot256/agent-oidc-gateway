@@ -1,32 +1,70 @@
 package gwclient
 
 import (
+	"context"
 	"fmt"
-	"os"
 	"path/filepath"
+	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
-// writeRunTempFile writes a private read-only per-run file (such as an AWS
-// credential_process config or additive CA bundle) inside a dedicated 0500
-// temporary directory and returns its path together with a cleanup function
-// that removes both the file and directory.
-func writeRunTempFile(prefix, filename string, content []byte) (string, func(), error) {
-	dir, err := os.MkdirTemp("", "gw-"+prefix+"-*")
+const (
+	cfgDirName        = "cfg"
+	awsConfigFilename = "aws-config"
+	serviceCAFilename = "hcloud-ca.pem"
+)
+
+// writeGeneratedConfig atomically writes one generated config file at a fixed
+// path inside .gw/gens/<gen>/cfg/<name> (0700 dir, 0600 file), regenerating it
+// on every run so config files never accumulate. Any legacy accumulated files
+// left in cfg/ by older versions are best-effort removed without failing.
+func (w *Workspace) writeGeneratedConfig(ctx context.Context, genID, name string, content []byte) (string, error) {
+	if err := validateGenerationID(genID); err != nil {
+		return "", err
+	}
+	if name != awsConfigFilename && name != serviceCAFilename {
+		return "", fmt.Errorf("invalid generated config filename %q", name)
+	}
+	lock, err := w.LockExclusiveContext(ctx)
 	if err != nil {
-		return "", nil, fmt.Errorf("create temp directory for %s: %w", prefix, err)
+		return "", err
 	}
-	cleanup := func() {
-		_ = os.Chmod(dir, 0o700)
-		_ = os.RemoveAll(dir)
+	defer lock.Unlock()
+
+	current, err := w.CurrentGenerationID()
+	if err != nil {
+		return "", err
 	}
-	path := filepath.Join(dir, filename)
-	if err := os.WriteFile(path, content, 0o400); err != nil {
-		cleanup()
-		return "", nil, fmt.Errorf("write temp file for %s: %w", prefix, err)
+	if current != genID {
+		return "", ErrGenerationRetired
 	}
-	if err := os.Chmod(dir, 0o500); err != nil {
-		cleanup()
-		return "", nil, fmt.Errorf("seal temp directory for %s: %w", prefix, err)
+	genFD, err := w.openGenerationDir(genID)
+	if err != nil {
+		return "", fmt.Errorf("open generation directory for %s: %w", name, err)
 	}
-	return path, cleanup, nil
+	defer syscall.Close(genFD)
+
+	cfgFD, err := ensurePrivateSubdir(genFD, cfgDirName)
+	if err != nil {
+		return "", fmt.Errorf("prepare config directory for %s: %w", name, err)
+	}
+	defer syscall.Close(cfgFD)
+	if err := syscall.Fsync(genFD); err != nil {
+		return "", fmt.Errorf("fsync generation directory for %s: %w", name, err)
+	}
+
+	if entries, err := listDirNamesAt(cfgFD); err == nil {
+		for _, entry := range entries {
+			if entry == awsConfigFilename || entry == serviceCAFilename {
+				continue
+			}
+			_ = unix.Unlinkat(cfgFD, entry, 0)
+		}
+	}
+
+	if err := writeFileAtomicAt(cfgFD, name, content); err != nil {
+		return "", fmt.Errorf("write generated config %s: %w", name, err)
+	}
+	return filepath.Join(w.Path, gensDirName, genID, cfgDirName, name), nil
 }

@@ -87,27 +87,27 @@ func parseRunReferences(env []string) ([]forwardReference, []rawReference, error
 }
 
 // PrepareRun applies requested provider wiring and whole-value references to a
-// new child environment. The caller must invoke cleanup if exec returns.
-func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, parent []string) (_ []string, cleanup func(), err error) {
+// new child environment ready for syscall.Exec.
+func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, parent []string) ([]string, error) {
 	env := StripBootstrapEnv(parent)
 	if err := checkExecSize(path, argv, env); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	refs, rawRefs, err := parseRunReferences(env)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	noRefs := len(refs) == 0 && len(rawRefs) == 0
 
 	getenv := defaultGetenv(opts.Getenv)
 	rawBatch, err := preflightRawRequest(rawRefs, getenv)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	program := filepath.Base(argv[0])
 	awsSelection, err := awsEnvSelection(getenv)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	explicitAWS := awsSelection.Target != ""
 	isolateAWSHome := program == "aws"
@@ -115,7 +115,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	explicitHCloud := project != ""
 	if explicitHCloud {
 		if err := validateHCloudProject(project); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
 	var hcloud HCloudWiring
@@ -130,27 +130,11 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		err = nil
 		wantHCloudBearer = false
 	} else if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer func() {
 		if ws != nil {
 			_ = ws.Close()
-		}
-	}()
-	var cleanups []func()
-	addCleanup := func(fn func()) {
-		if fn != nil {
-			cleanups = append(cleanups, fn)
-		}
-	}
-	cleanupAll := func() {
-		for i := len(cleanups) - 1; i >= 0; i-- {
-			cleanups[i]()
-		}
-	}
-	defer func() {
-		if err != nil {
-			cleanupAll()
 		}
 	}()
 
@@ -164,10 +148,9 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 			wiring = offlineAWSWiring(false)
 			err = nil
 		} else {
-			return nil, nil, err
+			return nil, err
 		}
 	}
-	addCleanup(wiring.cleanup)
 	env = wiring.Environ(env)
 	if ws != nil {
 		_, genErr := ws.CurrentGenerationID()
@@ -176,26 +159,23 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 				wantHCloudBearer = false
 			}
 		} else if genErr != nil {
-			return nil, nil, genErr
+			return nil, genErr
 		} else if wantHCloudBearer && !explicitHCloud && getenv(EnvServiceCAFile) == "" {
 			wantHCloudBearer = false
 		}
 	}
 	if !explicitAWS && !wantHCloudBearer && noRefs {
 		if err = checkExecSize(path, argv, env); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		if len(cleanups) == 0 {
-			return env, nil, nil
-		}
-		return env, cleanupAll, nil
+		return env, nil
 	}
 
 	opts.Mode = CallModeWrapper
 	s, err := openGatewaySession(ctx, opts, ws)
 	ws = nil // The session owns the workspace, including on failure.
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer func() { _ = s.Close() }()
 
@@ -203,7 +183,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	if explicitAWS || wantHCloudBearer || hasCloudflareReference(refs) {
 		caps, err = s.GetCapabilities(ctx)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
 	checkAWSGrant := func() error {
@@ -214,7 +194,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		return err
 	}
 	if err := checkAWSGrant(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if wantHCloudBearer {
 		project, err = matchHCloudProject(project, caps.LiveGrants, s.now())
@@ -222,35 +202,30 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 			wantHCloudBearer = false
 			err = nil
 		} else if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
 	useBearers := wantHCloudBearer || len(refs) != 0
 	if !useBearers && len(rawRefs) == 0 {
 		if err = checkExecSize(path, argv, env); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		if len(cleanups) == 0 {
-			return env, nil, nil
-		}
-		return env, cleanupAll, nil
+		return env, nil
 	}
 	if err := DisableCoreDumps(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	var caFile string
 	if useBearers {
 		caBundle, err := serviceCABundle(getenv)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		var caCleanup func()
-		caFile, caCleanup, err = publishServiceCA(caBundle)
+		caFile, err = s.publishServiceCA(ctx, caBundle)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		addCleanup(caCleanup)
 	}
 	if wantHCloudBearer {
 		hcloud = newHCloudWiring(s.Endpoint.Origin.Canonical, project, caFile)
@@ -260,10 +235,10 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 
 	env, err = planForwardEnvironment(s.Endpoint.Origin.Canonical, caps.Cloudflare, caFile, refs, env)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err := planRawEnvironment(path, argv, env, rawRefs, &rawBatch); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	issued := make(map[string]fixedBearer)
@@ -272,7 +247,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		if !ok {
 			b, err = s.acquireFixedBearer(ctx, ref.selector.bearerRequest())
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			issued[ref.selector.audience] = b
 		}
@@ -280,7 +255,7 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 	}
 	if wantHCloudBearer {
 		if err := hcloud.prepareBearer(ctx, s, project); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		for i, entry := range env {
 			if strings.HasPrefix(entry, "HCLOUD_TOKEN=") {
@@ -296,16 +271,16 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		}
 	}
 	if !deadline.IsZero() && !s.now().Before(deadline) {
-		return nil, nil, fmt.Errorf("%s expired before launch", expiring)
+		return nil, fmt.Errorf("%s expired before launch", expiring)
 	}
 	if err := checkAWSGrant(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	// Raw redemption spends quota. Finish every other preparation before
 	// sending the batch, then hand the values directly to exec.
 	if len(rawRefs) != 0 {
 		if err := ctx.Err(); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		rawCtx, cancel := ctx, func() {}
 		if !deadline.IsZero() {
@@ -314,26 +289,23 @@ func PrepareRun(ctx context.Context, opts SessionOptions, path string, argv, par
 		values, err := s.redeemRawForRun(rawCtx, rawBatch, rawRefs)
 		cancel()
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		env = applyRawValues(env, rawRefs, values)
 		if !deadline.IsZero() && !s.now().Before(deadline) {
 			if hasRawGrantRef(rawRefs) {
-				return nil, nil, fmt.Errorf("%s expired before launch. Check remaining redemptions with \"gw status\"", expiring)
+				return nil, fmt.Errorf("%s expired before launch. Check remaining redemptions with \"gw status\"", expiring)
 			}
-			return nil, nil, fmt.Errorf("%s expired before launch", expiring)
+			return nil, fmt.Errorf("%s expired before launch", expiring)
 		}
 		if err := checkAWSGrant(); err != nil {
 			if hasRawGrantRef(rawRefs) {
-				return nil, nil, safeWrap(FormatClientError(err)+". Check remaining redemptions with \"gw status\"", err)
+				return nil, safeWrap(FormatClientError(err)+". Check remaining redemptions with \"gw status\"", err)
 			}
-			return nil, nil, err
+			return nil, err
 		}
 	}
-	if len(cleanups) == 0 {
-		return env, nil, nil
-	}
-	return env, cleanupAll, nil
+	return env, nil
 }
 
 func hasCloudflareReference(refs []forwardReference) bool {

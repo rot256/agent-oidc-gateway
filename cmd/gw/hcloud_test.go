@@ -142,7 +142,6 @@ func TestHCloudClientLeafStatesAndCacheRefresh(t *testing.T) {
 		if err != nil {
 			t.Fatalf("PrepareHCloud failed: %v", err)
 		}
-		wiring.FinishHandoff(t.Context(), true)
 		for _, kv := range wiring.Environ(nil) {
 			if tok, ok := strings.CutPrefix(kv, "HCLOUD_TOKEN="); ok {
 				return tok
@@ -166,7 +165,8 @@ func TestHCloudClientLeafStatesAndCacheRefresh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacyBearerCache := filepath.Join(dir, ".gw", "gens", strings.TrimSpace(string(genBytes)), "fixed-bearers.json")
+	genID := strings.TrimSpace(string(genBytes))
+	legacyBearerCache := filepath.Join(dir, ".gw", "gens", genID, "fixed-bearers.json")
 	if _, err := os.Stat(legacyBearerCache); !os.IsNotExist(err) {
 		t.Fatalf("unexpected fixed-bearers.json created: err=%v", err)
 	}
@@ -176,7 +176,7 @@ func TestHCloudClientLeafStatesAndCacheRefresh(t *testing.T) {
 	if third := prepareToken(); third != first {
 		t.Fatalf("PrepareHCloud with legacy fixed-bearers.json returned %q, want reused bearer", third)
 	}
-	// Verify per-run service CA temp file is written outside .gw and removed on FinishHandoff.
+	// Verify service CA is written to one fixed path per generation (0700 dir, 0600 file).
 	caGetenv := func(key string) string {
 		if key == gwclient.EnvServiceCAFile {
 			return gateway.pinFile
@@ -193,15 +193,12 @@ func TestHCloudClientLeafStatesAndCacheRefresh(t *testing.T) {
 			caPath = v
 		}
 	}
-	if caPath == "" || strings.HasPrefix(caPath, filepath.Join(dir, ".gw")+string(filepath.Separator)) {
-		t.Fatalf("expected temp SSL_CERT_FILE outside .gw, got %q", caPath)
+	wantCA := filepath.Join(dir, ".gw", "gens", genID, "cfg", "hcloud-ca.pem")
+	if caPath != wantCA {
+		t.Fatalf("SSL_CERT_FILE = %q, want %q", caPath, wantCA)
 	}
-	if _, err := os.Stat(caPath); err != nil {
-		t.Fatalf("temp SSL_CERT_FILE missing before FinishHandoff: %v", err)
-	}
-	caWiring.FinishHandoff(t.Context(), false)
-	if _, err := os.Stat(caPath); !os.IsNotExist(err) {
-		t.Fatalf("temp SSL_CERT_FILE survived FinishHandoff: %v", err)
+	if info, err := os.Lstat(caPath); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("hcloud-ca.pem stat = %v (err=%v), want 0600", info, err)
 	}
 
 	gateway.Advance(7 * 24 * time.Hour)
@@ -211,12 +208,12 @@ func TestHCloudClientLeafStatesAndCacheRefresh(t *testing.T) {
 		}
 		return getenv(key)
 	}
-	child, cleanup, err := gwclient.PrepareRun(t.Context(), gwclient.SessionOptions{Cwd: dir, Getenv: env, Now: gateway.Now},
+	child, err := gwclient.PrepareRun(t.Context(), gwclient.SessionOptions{Cwd: dir, Getenv: env, Now: gateway.Now},
 		"/bin/true", []string{"/bin/true"}, []string{"KEEP=value", "HOME=/caller/home", "AWS_ACCESS_KEY_ID=ambient"})
-	if err != nil || cleanup == nil || !slices.Contains(child, "KEEP=value") ||
+	if err != nil || !slices.Contains(child, "KEEP=value") ||
 		!slices.Contains(child, "HOME=/caller/home") || !slices.Contains(child, "AWS_SHARED_CREDENTIALS_FILE=/dev/null") ||
 		slices.Contains(child, "AWS_ACCESS_KEY_ID=ambient") {
-		t.Fatalf("plain run with expired leaf: err=%v cleanup=%t child=%v", err, cleanup != nil, child)
+		t.Fatalf("plain run with expired leaf: err=%v child=%v", err, child)
 	}
 	var awsCfg string
 	for _, kv := range child {
@@ -224,15 +221,12 @@ func TestHCloudClientLeafStatesAndCacheRefresh(t *testing.T) {
 			awsCfg = v
 		}
 	}
-	if awsCfg == "" {
-		t.Fatal("missing AWS_CONFIG_FILE in plain run child env")
+	wantAWS := filepath.Join(dir, ".gw", "gens", genID, "cfg", "aws-config")
+	if awsCfg != wantAWS {
+		t.Fatalf("AWS_CONFIG_FILE = %q, want %q", awsCfg, wantAWS)
 	}
-	if _, err := os.Stat(awsCfg); err != nil {
-		t.Fatalf("temp AWS_CONFIG_FILE missing before cleanup: %v", err)
-	}
-	cleanup()
-	if _, err := os.Stat(awsCfg); !os.IsNotExist(err) {
-		t.Fatalf("temp AWS_CONFIG_FILE survived cleanup: %v", err)
+	if info, err := os.Lstat(awsCfg); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("aws-config stat = %v (err=%v), want 0600", info, err)
 	}
 	for _, args := range [][]string{{"hcloud", "server", "list"}, {"run", "/bin/true"}} {
 		var stdout, stderr bytes.Buffer
@@ -240,5 +234,90 @@ func TestHCloudClientLeafStatesAndCacheRefresh(t *testing.T) {
 			!strings.Contains(stderr.String(), "client certificate expired") {
 			t.Fatalf("expired leaf should stop before handoff: exit=%d, out=%q, err=%q", code, &stdout, &stderr)
 		}
+	}
+}
+
+func TestExecPreservesSignalDeath(t *testing.T) {
+	gateway := startCLIRealGateway(t, time.Now(), 30*24*time.Hour)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := gateway.execCLI(t, t.Context(), dir, true, "", "init", "--name", "execsig"); code != 0 {
+		t.Fatalf("enrollment failed: %s", stderr)
+	}
+	if code, _, stderr := gateway.execCLI(t, t.Context(), dir, false, "", "request", "hcloud:write=staging"); code != 0 {
+		t.Fatalf("grant request failed: %s", stderr)
+	}
+	gwBin := buildAWSFixtureGW(t, t.TempDir())
+	binDir := t.TempDir()
+	// Script prints its PID and sleeps so we can verify both exec (same PID)
+	// and signal death (SIGINT kills the process directly instead of exit 130).
+	const probeScript = "#!/bin/sh\necho $$\nexec sleep 30\n"
+	for _, name := range []string{"aws", "hcloud", "probe"} {
+		p := filepath.Join(binDir, name)
+		if err := os.WriteFile(p, []byte(probeScript), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	baseEnv := []string{
+		"PATH=" + binDir + ":/usr/bin:/bin",
+		gwclient.EnvOrigin + "=" + gateway.origin,
+		gwclient.EnvServerCert + "=" + gateway.pinFile,
+		gwclient.EnvServiceCAFile + "=" + gateway.pinFile,
+		gwclient.EnvHCloudProject + "=staging",
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"gw run", []string{"run", "probe"}},
+		{"gw aws", []string{"aws", "sts", "get-caller-identity"}},
+		{"gw hcloud", []string{"hcloud", "server", "list"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command(gwBin, tc.args...)
+			cmd.Dir = dir
+			cmd.Env = baseEnv
+			stdout, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			pidLine := make([]byte, 32)
+			n, err := stdout.Read(pidLine)
+			if err != nil || n == 0 {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				t.Fatalf("failed reading child PID: err=%v stderr=%q", err, stderr.String())
+			}
+			childPID, err := strconv.Atoi(strings.TrimSpace(string(pidLine[:n])))
+			if err != nil {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				t.Fatalf("parse child PID %q: %v", string(pidLine[:n]), err)
+			}
+			if childPID != cmd.Process.Pid {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				t.Fatalf("expected syscall.Exec (PID %d), got child PID %d", cmd.Process.Pid, childPID)
+			}
+			if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
+				t.Fatal(err)
+			}
+			err = cmd.Wait()
+			var exitErr *exec.ExitError
+			if err == nil || !errors.As(err, &exitErr) {
+				t.Fatalf("expected ExitError after SIGINT, got %v (stderr=%q)", err, stderr.String())
+			}
+			ws, ok := exitErr.Sys().(syscall.WaitStatus)
+			if !ok || !ws.Signaled() || ws.Signal() != syscall.SIGINT {
+				t.Fatalf("expected death by SIGINT, got wait status %v (exit=%d, stderr=%q)", ws, exitErr.ExitCode(), stderr.String())
+			}
+		})
 	}
 }

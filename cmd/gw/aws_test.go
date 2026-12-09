@@ -987,22 +987,29 @@ func TestAWSOracle(t *testing.T) {
 		}
 	})
 
-	t.Run("configure cannot mutate generated config", func(t *testing.T) {
+	t.Run("configure changes are overwritten on next run", func(t *testing.T) {
 		writeAWSFixture(t, configFile, baseConfig)
 		out := runAWSFixture(t, gw, work, gwEnv, []string{"run", "/bin/sh", "-c", `printf '%s' "$AWS_CONFIG_FILE"`}, "")
 		if out.code != 0 || out.stderr != "" || out.stdout == "" {
 			t.Fatalf("run probe: %+v", out)
 		}
-		if _, err := os.Stat(out.stdout); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("temp AWS_CONFIG_FILE %q was not deleted on exit: %v", out.stdout, err)
+		cfg := out.stdout
+		want, err := os.ReadFile(cfg)
+		if err != nil {
+			t.Fatal(err)
 		}
 		for _, args := range [][]string{
 			{"aws", "configure", "set", "region", "us-west-1"},
 			{"run", "aws", "configure", "set", "region", "us-west-1"},
 		} {
-			got := runAWSFixture(t, gw, work, gwEnv, args, "")
-			if got.code == 0 {
-				t.Fatalf("%v unexpectedly wrote config: %+v", args, got)
+			_ = runAWSFixture(t, gw, work, gwEnv, args, "")
+			// The next invocation regenerates the fixed config file cleanly.
+			regen := runAWSFixture(t, gw, work, gwEnv, []string{"run", "/bin/true"}, "")
+			if regen.code != 0 {
+				t.Fatalf("regen after %v failed: %+v", args, regen)
+			}
+			if got, err := os.ReadFile(cfg); err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("regenerated config after %v did not reset: err=%v got=%q", args, err, got)
 			}
 		}
 		if got, err := os.ReadFile(configFile); err != nil || string(got) != baseConfig {
@@ -1270,21 +1277,11 @@ exec /bin/sh -c "$(sed -n 's/^credential_process = //p' "$AWS_CONFIG_FILE")"
 			t.Fatalf("targetless gw run HOME=%q (want %q), AWS_CREDENTIAL_PROFILES_FILE=%q, AWS_SDK_LOAD_CONFIG=%q",
 				gotHome, root, gotCredProfiles, gotLoadConfig)
 		}
-		if gotCfgPath == "" || gotCfgPath == "/ambient/sentinel" {
+		if gotCfgPath == "" || gotCfgPath == "/ambient/sentinel" ||
+			!strings.HasPrefix(gotCfgPath, filepath.Join(work, ".gw")+string(filepath.Separator)) {
 			t.Fatalf("unexpected AWS_CONFIG_FILE=%q", gotCfgPath)
 		}
-		if _, err := os.Stat(gotCfgPath); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("temp AWS_CONFIG_FILE %q survived child exit: %v", gotCfgPath, err)
-		}
-		cfgCapture := runAWSFixture(t, gw, work, ambientEnv, []string{"run", "/bin/sh", "-c", `cat "$AWS_CONFIG_FILE"`}, "")
-		if cfgCapture.code != 0 || cfgCapture.stderr != "" {
-			t.Fatalf("capture targetless gw run config: %+v", cfgCapture)
-		}
-		sdkCfgFile := filepath.Join(t.TempDir(), "aws.cfg")
-		if err := os.WriteFile(sdkCfgFile, []byte(cfgCapture.stdout), 0o400); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("AWS_CONFIG_FILE", sdkCfgFile)
+		t.Setenv("AWS_CONFIG_FILE", gotCfgPath)
 		sdkCfg, err := awsconfig.LoadDefaultConfig(t.Context())
 		if err != nil {
 			t.Fatalf("Go SDK LoadDefaultConfig under targetless gw run: %v", err)
@@ -1338,12 +1335,8 @@ AWS.config.getCredentials((err, creds) => {
 		}
 		parts := strings.Split(shRes.stdout, "|")
 		if len(parts) != 5 || parts[0] != root || parts[1] != "unset" || parts[2] != "unset" ||
-			parts[3] != "/dev/null" || parts[4] == "" || parts[4] == "/ambient/sentinel" || parts[4] == "/dev/null" ||
-			strings.HasPrefix(parts[4], filepath.Join(work, ".gw")+string(filepath.Separator)) {
+			parts[3] != "/dev/null" || !strings.HasPrefix(parts[4], filepath.Join(work, ".gw")+string(filepath.Separator)) {
 			t.Fatalf("targetless gw run env during capabilities 503: %q", shRes.stdout)
-		}
-		if _, err := os.Stat(parts[4]); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("temp AWS_CONFIG_FILE %q survived child exit: %v", parts[4], err)
 		}
 		// During a gateway 503 outage, an AWS consumer fails clearly via the
 		// helper instead of falling back to ambient credentials.
@@ -1500,8 +1493,8 @@ exec aws eks get-token
 	if err != nil || !isolated.IsDir() || isolated.Mode().Perm() != 0o700 {
 		t.Fatalf("isolated home: path=%q info=%v err=%v", wantHome, isolated, err)
 	}
-	// Inspect the per-run config while the child is live: mode 0400, valid
-	// credential_process targeting the workspace with spaces, and deleted on exit.
+	// Inspect the fixed generated config: mode 0600, same fixed path per run,
+	// valid credential_process targeting the workspace with spaces.
 	liveProbe := runAWSFixture(t, gw, work, env, []string{"run", "/bin/sh", "-c",
 		`printf '%s\n' "$AWS_CONFIG_FILE"; stat -c '%a' "$AWS_CONFIG_FILE"; cat "$AWS_CONFIG_FILE"`}, "")
 	if liveProbe.code != 0 || liveProbe.stderr != "" {
@@ -1509,20 +1502,13 @@ exec aws eks get-token
 	}
 	livePath, liveRest, ok := strings.Cut(liveProbe.stdout, "\n")
 	liveMode, cfgText, ok2 := strings.Cut(liveRest, "\n")
-	if !ok || !ok2 || livePath == cfg || liveMode != "400" ||
+	if !ok || !ok2 || livePath != cfg || liveMode != "600" ||
 		!strings.Contains(cfgText, "work space") ||
 		!strings.Contains(cfgText, gwclient.AWSCredentialProcessInternalFlag) ||
 		strings.Contains(cfgText, "/usr/bin/env") {
-		t.Fatalf("unexpected per-run generated config: path=%q mode=%q\n%s", livePath, liveMode, cfgText)
+		t.Fatalf("unexpected generated config: path=%q (want %q) mode=%q\n%s", livePath, cfg, liveMode, cfgText)
 	}
-	if _, err := os.Stat(livePath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("second temp AWS_CONFIG_FILE %q was not deleted on exit: %v", livePath, err)
-	}
-	sdkCfg := filepath.Join(t.TempDir(), "aws.cfg")
-	if err := os.WriteFile(sdkCfg, []byte(cfgText), 0o400); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("AWS_CONFIG_FILE", sdkCfg)
+	t.Setenv("AWS_CONFIG_FILE", cfg)
 
 	// Verify helper binds strictly to its explicit workspace+generation and
 	// ignores both inherited cwd (containing a different enrolled workspace)
@@ -1712,21 +1698,12 @@ assert creds.get_frozen_credentials().access_key.endswith("FIXTURE")
 		for kv := range strings.SplitSeq(specialSourced.stdout, "\x00") {
 			if k, v, ok := strings.Cut(kv, "="); ok {
 				switch k {
-				case "HOME", "AWS_SHARED_CREDENTIALS_FILE", "AWS_EC2_METADATA_DISABLED", "BOTO_CONFIG",
+				case "HOME", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "AWS_EC2_METADATA_DISABLED", "BOTO_CONFIG",
 					"GW_ORIGIN", "GW_SERVER_CERT", "GW_AWS_TARGET", "GW_AWS_SOURCE_IP":
 					t.Setenv(k, v)
 				}
 			}
 		}
-		specialCfgCap := runAWSFixture(t, specialGW, specialWork, env, []string{"run", "/bin/sh", "-c", `cat "$AWS_CONFIG_FILE"`}, "")
-		if specialCfgCap.code != 0 || specialCfgCap.stderr != "" {
-			t.Fatalf("capture special workspace AWS config: %+v", specialCfgCap)
-		}
-		specialCfgFile := filepath.Join(t.TempDir(), "aws.cfg")
-		if err := os.WriteFile(specialCfgFile, []byte(specialCfgCap.stdout), 0o400); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("AWS_CONFIG_FILE", specialCfgFile)
 		specialCfg, err := awsconfig.LoadDefaultConfig(t.Context())
 		if err != nil {
 			t.Fatalf("Go SDK LoadDefaultConfig on conservative path: %v", err)

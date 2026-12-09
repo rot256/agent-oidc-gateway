@@ -572,12 +572,10 @@ hetzner_endpoint = "https://127.0.0.1:1/v1"
 
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		wiring, err := gwclient.PrepareHCloud(ctx, options)
-		if err != nil {
+		if _, err := gwclient.PrepareHCloud(ctx, options); err != nil {
 			t.Fatal(err)
 		}
 		cancel()
-		wiring.FinishHandoff(ctx, false)
 		if issuedBearers() != 1 || f.deletes.Load() != 0 {
 			t.Fatalf("failed handoffs issued %d bearers and deleted %d", issuedBearers(), f.deletes.Load())
 		}

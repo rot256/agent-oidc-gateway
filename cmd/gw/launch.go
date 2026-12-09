@@ -40,25 +40,15 @@ func runProgram(ctx context.Context, argv []string, opts cliOptions) int {
 		fmt.Fprintf(opts.stderr, "gw run: %s\n", err)
 		return exitError
 	}
-	env, cleanup, err := gwclient.PrepareRun(ctx, opts.sessionOptions(), path, argv, parent)
+	env, err := gwclient.PrepareRun(ctx, opts.sessionOptions(), path, argv, parent)
 	if err != nil {
 		if filepath.Base(argv[0]) == "hcloud" {
 			return hcloudLaunchFailure(opts.stderr, "gw run", argv[1:], err)
 		}
 		return launchFailure(opts.stderr, "gw run", err)
 	}
-	if cleanup != nil {
-		defer cleanup()
-	}
 	if err := ctx.Err(); err != nil {
 		return launchFailure(opts.stderr, "gw run", err)
-	}
-	if cleanup != nil {
-		childCode, started := runChildProgramPaths(paths, code, argv, env)
-		if started {
-			return childCode
-		}
-		return runExecFailure(opts.stderr, childCode)
 	}
 	code = execProgramPaths(paths, code, argv, env)
 	return runExecFailure(opts.stderr, code)

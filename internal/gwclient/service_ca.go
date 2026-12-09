@@ -2,6 +2,7 @@ package gwclient
 
 import (
 	"bytes"
+	"context"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -26,11 +27,11 @@ var systemCAFiles = []string{
 	"/etc/ssl/cert.pem",
 }
 
-func publishServiceCA(bundle []byte) (string, func(), error) {
+func (s *GatewaySession) publishServiceCA(ctx context.Context, bundle []byte) (string, error) {
 	if bundle == nil {
-		return "", nil, nil
+		return "", nil
 	}
-	return writeRunTempFile("ca", "ca-bundle.pem", bundle)
+	return s.Workspace.writeGeneratedConfig(ctx, s.generation().ID, serviceCAFilename, bundle)
 }
 
 func serviceCABundle(getenv GetenvFunc) ([]byte, error) {

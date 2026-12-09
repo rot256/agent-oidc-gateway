@@ -96,17 +96,9 @@ type HCloudWiring struct {
 	token           secret.String
 	caFile          string
 	expiresAt       time.Time
-	caCleanup       func()
 }
 
-// HasHandoff reports whether this wiring holds per-run resources (temp CA file)
-// that must be cleaned up after the child finishes.
-func (w HCloudWiring) HasHandoff() bool {
-	return w.caCleanup != nil
-}
-
-// PrepareHCloud acquires a project bearer and the matching environment. Call
-// FinishHandoff when publication or launch returns to release its resources.
+// PrepareHCloud acquires a project bearer and the matching environment.
 func PrepareHCloud(ctx context.Context, opts SessionOptions) (HCloudWiring, error) {
 	getenv := defaultGetenv(opts.Getenv)
 	project := getenv(EnvHCloudProject)
@@ -145,18 +137,14 @@ func PrepareHCloud(ctx context.Context, opts SessionOptions) (HCloudWiring, erro
 	if err != nil {
 		return HCloudWiring{}, err
 	}
-	caFile, caCleanup, err := publishServiceCA(caBundle)
+	caFile, err := s.publishServiceCA(ctx, caBundle)
 	if err != nil {
 		return HCloudWiring{}, err
 	}
 	wiring := newHCloudWiring(s.Endpoint.Origin.Canonical, project, caFile)
 	if err := wiring.prepareBearer(ctx, s, project); err != nil {
-		if caCleanup != nil {
-			caCleanup()
-		}
 		return HCloudWiring{}, err
 	}
-	wiring.caCleanup = caCleanup
 	return wiring, nil
 }
 
@@ -179,12 +167,4 @@ func (w *HCloudWiring) prepareBearer(ctx context.Context, s *GatewaySession, pro
 	w.token = result.Token
 	w.expiresAt = result.ExpiresAt
 	return nil
-}
-
-// FinishHandoff releases per-run temp files when publication or launch returns.
-func (w *HCloudWiring) FinishHandoff(_ context.Context, delivered bool) {
-	if !delivered && w.caCleanup != nil {
-		w.caCleanup()
-	}
-	w.caCleanup = nil
 }
