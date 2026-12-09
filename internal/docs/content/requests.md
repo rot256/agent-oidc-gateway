@@ -112,7 +112,6 @@ active grants and returns `{"canceled_request_ids":[...]}`.
 - `{"grant_ids":["gr_…"]}`
 - `{"all":true}`
 
-The response returns `released_grant_ids`, `canceled_request_ids` (always empty;
-use `DELETE /gw/v1/requests` to cancel the pending request), and
-`remaining` coverage for released pair selectors (checked by `repo_id` for
-GitHub pairs; inspect `GET /gw/v1/capabilities` when no `repo_id` was known).
+The response returns `released_grant_ids` and `remaining` coverage for released
+pair selectors (checked by `repo_id` for GitHub pairs; inspect
+`GET /gw/v1/capabilities` when no `repo_id` was known).

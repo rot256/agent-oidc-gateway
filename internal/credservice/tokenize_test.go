@@ -315,7 +315,7 @@ func TestTokenizePreservedAcrossReleaseAllAndSessionLimitReduction(t *testing.T)
 	// Grants end without touching the pending request; gw clear cancels the pending
 	// request and ends the old session generation while A's tokenized secret survives.
 	rel := controlResult[releaseResult](t, control(m, t.Context(), pA, http.MethodPost, routeRelease, `{"all":true}`), http.StatusOK)
-	if len(rel.ReleasedGrantIDs) != 1 || rel.ReleasedGrantIDs[0] != rawGrantA.GrantID || len(rel.CanceledRequestIDs) != 0 {
+	if len(rel.ReleasedGrantIDs) != 1 || rel.ReleasedGrantIDs[0] != rawGrantA.GrantID {
 		t.Fatalf("unexpected release --all result: %+v", rel)
 	}
 	cleared := controlResult[clearPendingResult](t, control(m, t.Context(), pA, http.MethodDelete, routeRequests, ""), http.StatusOK)

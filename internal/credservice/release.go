@@ -31,9 +31,8 @@ type releasePair struct {
 }
 
 type releaseResult struct {
-	ReleasedGrantIDs   []string            `json:"released_grant_ids"`
-	CanceledRequestIDs []string            `json:"canceled_request_ids"`
-	Remaining          []RequestPairResult `json:"remaining"`
+	ReleasedGrantIDs []string            `json:"released_grant_ids"`
+	Remaining        []RequestPairResult `json:"remaining"`
 }
 
 type pairSelector struct {
@@ -133,7 +132,7 @@ func (c *memoryCore) release(ctx context.Context, identity Identity, in releaseI
 	}
 	owner := identity.ID()
 	res := releaseResult{
-		ReleasedGrantIDs: []string{}, CanceledRequestIDs: []string{}, Remaining: []RequestPairResult{},
+		ReleasedGrantIDs: []string{}, Remaining: []RequestPairResult{},
 	}
 	s := c.active[owner]
 	if s == nil || !c.pruneSessionLocked(s, now) {

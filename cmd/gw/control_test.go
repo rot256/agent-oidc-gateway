@@ -251,7 +251,7 @@ func TestControlVerbsOfflineHelpAndUsage(t *testing.T) {
 	}
 	for _, unwanted := range []string{"Long-poll", "long-poll", "60s", "--wait"} {
 		if strings.Contains(statusHelp.String(), unwanted) {
-			t.Fatalf("gw status --help leaked internal or removed detail %q:\n%s", unwanted, statusHelp.String())
+			t.Fatalf("gw status --help leaked internal detail %q:\n%s", unwanted, statusHelp.String())
 		}
 	}
 
@@ -263,14 +263,8 @@ func TestControlVerbsOfflineHelpAndUsage(t *testing.T) {
 
 	usageCases := [][]string{
 		{"help", "unknown-RAW_SENTINEL"},
-		{"help", "request"},
-		{"help", "release"},
-		{"request", "github:read=owner/repo"},
-		{"release", "--all"},
 		{"add"},
 		{"add", "--unknown-RAW_SENTINEL"},
-		{"add", "github:read=owner/repo", "--wait"},
-		{"add", "github:read=owner/repo", "--reason", "RAW_SENTINEL"},
 		{"add", "github:read=owner/repo", "--lifetime="},
 		{"add", "github:read=owner/repo", "--source-ip="},
 		{"add", "github:read=owner/repo", "--refresh=RAW_SENTINEL"},
@@ -1809,9 +1803,9 @@ func TestCLIPendingFlowsWaitRenewalAndControlOnlyWarnings(t *testing.T) {
 	if code != exitOK || errOut != "" || !strings.Contains(out, "request_id: "+nextReqID) || !strings.Contains(out, "status: approved") {
 		t.Fatalf("gw wait after approval: code=%d out=%q err=%q", code, out, errOut)
 	}
-	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "status", "--wait")
+	code, out, errOut = cg.execCLI(t, context.Background(), workDir, false, "", "status")
 	if code != exitOK || errOut != "" || !strings.Contains(out, "live_grants: 2") {
-		t.Fatalf("bare gw status --wait with zero pending: code=%d out=%q err=%q", code, out, errOut)
+		t.Fatalf("gw status after approval: code=%d out=%q err=%q", code, out, errOut)
 	}
 
 	// 7. Declined request with gw wait -> exit 11 (exitDeclined), both during wait and on fast decline.

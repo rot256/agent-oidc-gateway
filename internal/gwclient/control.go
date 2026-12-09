@@ -152,9 +152,8 @@ type ReleaseInput struct {
 
 // ReleaseResponse is the JSON response returned by POST /gw/v1/release.
 type ReleaseResponse struct {
-	ReleasedGrantIDs   []string            `json:"released_grant_ids"`
-	CanceledRequestIDs []string            `json:"canceled_request_ids"`
-	Remaining          []RequestPairResult `json:"remaining"`
+	ReleasedGrantIDs []string            `json:"released_grant_ids"`
+	Remaining        []RequestPairResult `json:"remaining"`
 }
 
 // PermissionCapability describes one requestable permission in the catalog.

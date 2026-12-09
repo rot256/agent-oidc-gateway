@@ -350,19 +350,19 @@ func TestAgentReleaseNeverCancelsPendingRequest(t *testing.T) {
 			}
 			x := release(`{"pairs":[{"permission":"github:contents:read","target":"example/auto-repo"}]}`)
 			v := controlResult[requestView](t, control(m, ctx, peer, http.MethodGet, routeRequests+"/"+res.RequestID, ""), http.StatusOK)
-			if len(x.ReleasedGrantIDs) != 1 || len(x.CanceledRequestIDs) != 0 || v.Status != RequestPending || v.ApprovalURL != res.ApproveURL {
+			if len(x.ReleasedGrantIDs) != 1 || v.Status != RequestPending || v.ApprovalURL != res.ApproveURL {
 				t.Fatalf("release of non-manual pair canceled pending review: %+v %+v", x, v)
 			}
 			// Releasing a pair that matches a pending manual pair must leave the pending request untouched.
 			x = release(`{"pairs":[{"permission":"sign:commit"}]}`)
 			v = controlResult[requestView](t, control(m, ctx, peer, http.MethodGet, routeRequests+"/"+res.RequestID, ""), http.StatusOK)
-			if len(x.CanceledRequestIDs) != 0 || v.Status != RequestPending || v.ApprovalURL != res.ApproveURL {
+			if len(x.ReleasedGrantIDs) != 0 || v.Status != RequestPending || v.ApprovalURL != res.ApproveURL {
 				t.Fatalf("manual pair release touched pending request: %+v %+v", x, v)
 			}
 			// Releasing --all must also leave the pending request untouched.
 			x = release(`{"all":true}`)
 			v = controlResult[requestView](t, control(m, ctx, peer, http.MethodGet, routeRequests+"/"+res.RequestID, ""), http.StatusOK)
-			if len(x.CanceledRequestIDs) != 0 || v.Status != RequestPending || v.ApprovalURL != res.ApproveURL {
+			if v.Status != RequestPending || v.ApprovalURL != res.ApproveURL {
 				t.Fatalf("release --all touched pending request: %+v %+v", x, v)
 			}
 			// Only DELETE /gw/v1/requests (gw clear) cancels the pending request.

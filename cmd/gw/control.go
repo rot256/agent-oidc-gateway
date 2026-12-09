@@ -683,9 +683,7 @@ func invalidRedemptionLimit(limit *int) bool {
 }
 
 func runStatus(ctx context.Context, args []string, opts cliOptions) int {
-	pf, errMsg, ok := parseInterspersedFlags(args, []flagSpec{
-		{name: "wait", kind: flagBool},
-	})
+	pf, errMsg, ok := parseInterspersedFlags(args, nil)
 	if !ok {
 		fmt.Fprintf(opts.stderr, "gw status: %s; run \"gw status --help\" for usage\n", errMsg)
 		return exitUsage
@@ -706,15 +704,8 @@ func runStatus(ctx context.Context, args []string, opts cliOptions) int {
 	}
 	defer sess.Close()
 
-	wait := pf.bools["wait"]
 	if len(pf.positional) == 1 {
-		reqID := pf.positional[0]
-		var view gwclient.RequestView
-		if wait {
-			view, err = sess.WaitRequestStatus(ctx, reqID, gwclient.MaxWaitPollSeconds)
-		} else {
-			view, err = sess.GetRequestStatus(ctx, reqID, 0)
-		}
+		view, err := sess.GetRequestStatus(ctx, pf.positional[0], 0)
 		if err != nil {
 			printControlAPIError(opts.stderr, "gw status", err, false)
 			return exitError
@@ -732,32 +723,6 @@ func runStatus(ctx context.Context, args []string, opts cliOptions) int {
 	if err != nil {
 		printControlAPIError(opts.stderr, "gw status", err, false)
 		return exitError
-	}
-
-	if wait {
-		var pendingIDs []string
-		for _, r := range reqs {
-			if r.Status == gwclient.RequestStatePending {
-				pendingIDs = append(pendingIDs, r.RequestID)
-			}
-		}
-		if len(pendingIDs) > 1 {
-			fmt.Fprintln(opts.stderr, "gw status: multiple pending requests; pass a request_id with --wait")
-			return exitUsage
-		}
-		if len(pendingIDs) == 1 {
-			view, waitErr := sess.WaitRequestStatus(ctx, pendingIDs[0], gwclient.MaxWaitPollSeconds)
-			if waitErr != nil {
-				printControlAPIError(opts.stderr, "gw status", waitErr, false)
-				return exitError
-			}
-			var outBuf bytes.Buffer
-			printRequestView(&outBuf, view, true)
-			if !writeCheckedOutput(opts.stdout, opts.stderr, "gw status", outBuf.Bytes(), "") {
-				return exitError
-			}
-			return exitCodeForRequestState(view.Status)
-		}
 	}
 
 	caps, err := sess.GetCapabilities(ctx)

@@ -753,8 +753,8 @@ func TestReleaseAllRemovesGrantsOnlyAndLeavesPendingApprovable(t *testing.T) {
 	}
 
 	rel := controlResult[releaseResult](t, control(m, ctx, peer, http.MethodPost, routeRelease, `{"all":true}`), http.StatusOK)
-	if !slices.Equal(rel.ReleasedGrantIDs, []string{auto.Pairs[0].GrantID}) || len(rel.CanceledRequestIDs) != 0 {
-		t.Fatalf("release --all = %+v, want only grant released and no request canceled", rel)
+	if !slices.Equal(rel.ReleasedGrantIDs, []string{auto.Pairs[0].GrantID}) {
+		t.Fatalf("release --all = %+v, want grant released", rel)
 	}
 
 	// Auto grant is gone, pending request is still pending and approvable.

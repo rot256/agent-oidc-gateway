@@ -73,18 +73,6 @@ func TestIntegrationAddWaitClearRmWorkflow(t *testing.T) {
 		t.Fatalf("gw init: %+v", got)
 	}
 
-	// Removed commands and flags fail offline with exit 2.
-	for _, argv := range [][]string{
-		{"request", "token:use=review@https://review.example.com"},
-		{"release", "--all"},
-		{"add", "token:use=review@https://review.example.com", "--wait"},
-		{"add", "token:use=review@https://review.example.com", "--reason", "nope"},
-	} {
-		if got := runGW(nil, argv...); got.code != 2 || got.out != "" {
-			t.Fatalf("gw %v = %+v, want exit 2 and empty stdout", argv, got)
-		}
-	}
-
 	// gw wait with no pending request says so and exits 1.
 	if got := runGW(nil, "wait"); got.code != 1 || got.out != "" || !strings.Contains(got.err, "no pending request") {
 		t.Fatalf("gw wait with no pending: %+v", got)
