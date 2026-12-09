@@ -1596,6 +1596,98 @@ func testResponseEndsWhileUploadStalled(t *testing.T, h2Upstream, h2Front bool) 
 	}
 }
 
+// TestEarly4xxUpstreamWithStalledClientUpload verifies that when an upstream
+// (notably HTTP/2) answers an early 4xx while the client's upload is completely
+// stalled (holding the request body's read lock), trackedBody.Close does not
+// prematurely mark the upload done and skip the read-deadline unblock.
+func TestEarly4xxUpstreamWithStalledClientUpload(t *testing.T) {
+	t.Parallel()
+	for _, h2Front := range []bool{false, true} {
+		for _, h2Upstream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("h2front=%v/h2upstream=%v", h2Front, h2Upstream), func(t *testing.T) {
+				t.Parallel()
+				const firstBytes = 16
+				tok := concToken(1)
+				f := newConcFixtureFront(t, h2Upstream, h2Front, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					_ = http.NewResponseController(w).EnableFullDuplex()
+					var buf [firstBytes]byte
+					if _, err := io.ReadFull(r.Body, buf[:]); err != nil {
+						return
+					}
+					w.Header().Set("Content-Type", "text/plain")
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = io.WriteString(w, "rejected early\n")
+				}))
+				f.grant(tok, "early-4xx-secret")
+
+				type result struct {
+					status int
+					body   string
+					err    error
+				}
+				resCh := make(chan result, 1)
+
+				if h2Front {
+					pr, pw := io.Pipe()
+					defer pw.Close()
+					go func() {
+						_, _ = pw.Write(bytes.Repeat([]byte("x"), firstBytes))
+						// Stall completely without writing more or closing pw.
+					}()
+					go func() {
+						req, err := http.NewRequest(http.MethodPost, f.front.URL+"/fwd/https/"+f.hostPort+"/upload", pr)
+						if err != nil {
+							resCh <- result{err: err}
+							return
+						}
+						req.Header.Set("Authorization", "Bearer "+tok)
+						req.ContentLength = stalledDeclared
+						resp, err := f.front.Client().Do(req)
+						if err != nil {
+							resCh <- result{err: err}
+							return
+						}
+						defer resp.Body.Close()
+						body, err := io.ReadAll(resp.Body)
+						resCh <- result{status: resp.StatusCode, body: string(body), err: err}
+					}()
+				} else {
+					c, err := net.DialTimeout("tcp", strings.TrimPrefix(f.front.URL, "http://"), 5*time.Second)
+					if err != nil {
+						t.Fatalf("dial front: %v", err)
+					}
+					defer c.Close()
+					_, err = fmt.Fprintf(c,
+						"POST /fwd/https/%s/upload HTTP/1.1\r\nHost: gw\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n%s",
+						f.hostPort, tok, stalledDeclared, strings.Repeat("x", firstBytes))
+					if err != nil {
+						t.Fatalf("write partial request: %v", err)
+					}
+					go func() {
+						resp, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: http.MethodPost})
+						if err != nil {
+							resCh <- result{err: err}
+							return
+						}
+						defer resp.Body.Close()
+						body, err := io.ReadAll(resp.Body)
+						resCh <- result{status: resp.StatusCode, body: string(body), err: err}
+					}()
+				}
+
+				select {
+				case res := <-resCh:
+					if res.err != nil || res.status != http.StatusBadRequest || res.body != "rejected early\n" {
+						t.Fatalf("got status=%d body=%q err=%v, want 400 %q", res.status, res.body, res.err, "rejected early\n")
+					}
+				case <-time.After(promptBound + 2*time.Second):
+					t.Fatal("early 4xx response stalled while client upload was blocked")
+				}
+			})
+		}
+	}
+}
+
 // grantUntil is grant with a fixed expiry: the watcher ends streams and
 // upgrades at exp, and the authorizer refuses the token from then on.
 func (f *concFixture) grantUntil(tok, secret string, exp time.Time) {

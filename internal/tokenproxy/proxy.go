@@ -48,8 +48,9 @@ func (b *trackedBody) Read(p []byte) (int, error) {
 }
 
 func (b *trackedBody) Close() error {
+	err := b.rc.Close()
 	b.done.Store(true)
-	return b.rc.Close()
+	return err
 }
 
 // TokenAuthorizer is the credential-service subset needed by the token proxy.
@@ -509,6 +510,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if grantRevoked.Load() || h.useEnded(authRes) {
 		deny("grant_ended", http.StatusForbidden, "access denied")
 		return
+	}
+	if hasBody && !isUpgrade {
+		// Allow writing an early upstream response (such as 4xx) on HTTP/1.1
+		// while the transport is still blocked reading a stalled client upload.
+		_ = rc.EnableFullDuplex()
 	}
 	// RoundTrip never follows redirects; 3xx responses are returned as-is.
 	resp, err := tr.RoundTrip(outReq)
