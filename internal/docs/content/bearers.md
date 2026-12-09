@@ -41,8 +41,9 @@ workspace client certificate and JSON `audience` set to one of:
 
 The response contains `id`, `token`, and `expires_at`. Pass `"reuse": true` to
 return an existing live bearer owned by the same identity and peer IP for that
-audience, extending its expiry up to what a fresh mint would receive (capped by
-the grant and session deadlines), minting a new bearer only if none matches. Delete an unused bearer
+audience, extending its expiry to `now + derived_ttl` (capped by the grant,
+enrollment, and client certificate deadlines), minting a new bearer only if none
+matches. Delete an unused bearer
 with `DELETE /gw/v1/bearers/{id}` using the same enrolled identity. Up to 64
 bearers may be live at once per identity; on HTTP 429, honor `Retry-After` or
 delete an unused bearer.
@@ -60,8 +61,11 @@ consuming HTTP client to trust the gateway service TLS CA:
 - Forwarding requests go to `/fwd/https/<upstream-host[:port]>/<upstream-path>` with the bearer in the secret's configured injection header. Uploads and responses stream concurrently on HTTP/1.x and HTTP/2. If the response finishes first, the unfinished upload stops. On HTTP/1.x, a response sent before the upload ends closes the connection after the response. With `Expect: 100-continue` on HTTP/1.x, Go cannot send early final headers while reading the upload, so the proxy stops the upload before sending the response. If the origin sends early headers but still needs the rest of the upload, omit `Expect` or use HTTP/2. Cloudflare requests use the advertised Cloudflare API base URL with `Authorization: Bearer <token>`.
 - Hetzner Cloud requests go to `/hcloud/<project>/v1` and Hetzner Storage Boxes requests go to `/hetzner/<project>/v1` with `Authorization: Bearer <token>`.
 
-Each bearer expires at the earliest of the server `derived_ttl` (default 2 hours),
-the issuing client certificate's expiry, the enrollment deadline, and (when
-restricted to one grant) that grant's deadline at issuance. Deleting the bearer,
+`derived_ttl` (default and maximum 2 hours) is an idle timeout, not a maximum
+bearer lifetime: a bearer initially expires at the earliest of
+`now + derived_ttl`, the issuing client certificate's expiry, the enrollment
+deadline, and (when restricted to one grant) that grant's current deadline, and
+each `"reuse": true` call slides that expiry forward to `now + derived_ttl`
+within those same caps (proxy use does not extend it). Deleting the bearer,
 releasing or revoking its backing grants, or ending the identity's authority
 stops active proxy use immediately.

@@ -23,9 +23,10 @@ contacting the gateway. An explicit project requires a live grant for service
 commands. If you leave the project unset and have no live grant, the native
 CLI reports that it needs a token.
 
-The workspace caches the project bearer ID and expiry. Before reuse, the
-gateway checks the bearer and returns its value to the same identity and
-egress IP. Use `gw run` to pass that value directly to a program.
+`gw` does not cache bearers on disk. On each run, it asks the gateway to
+reuse the live project bearer for the same identity and egress IP (extending
+its idle timeout) and mints one only if none is live. Use `gw run` to pass
+that value directly to a program.
 
 Explicit `--endpoint`, `--hetzner-endpoint` and `--config` flags keep their
 native precedence. Use the gateway endpoints for gateway operations. An
@@ -44,10 +45,12 @@ Leave the Terraform hcloud provider's `token`, `endpoint` and
 `gw run`. Provider v1.71.0 can try the public Storage endpoint when
 `endpoint_hetzner` is set and `endpoint` is empty.
 
-The bearer expires within two hours of issue (or sooner if the grant
-ends) and cannot refresh during an operation. Re-running `gw run`
-obtains a fresh bearer once the cached one is expired or close to
-expiry. An issued bearer remains usable from its issuing egress IP
+A bearer expires after the gateway's `derived_ttl` idle timeout (default two
+hours) without reuse—or sooner if the enrollment, client certificate, or
+backing grants end—and does not refresh during a running operation.
+Re-running `gw run` or `gw hcloud` reuses the live bearer and slides its
+expiry forward to `now + derived_ttl` (within those caps), or mints a fresh
+one if it has expired. A bearer remains usable from its issuing egress IP
 until expiry or loss of access.
 
 ## HTTP API

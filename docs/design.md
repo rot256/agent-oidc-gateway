@@ -102,7 +102,7 @@ Each entry in `credential_groups:` has the form `<permission>`, `<permission> <t
 
   On an HTTP/1.x front, Go cannot flush final headers for an `Expect: 100-continue` request while a body read is pending. If upstream responds early, the proxy stops reading the upload before forwarding the response. An origin that sends early headers and still needs the rest of the upload will not receive it. Omit `Expect` or use HTTP/2 for those requests. After the proxy stops reading, a client disconnect can go unnoticed until the next response write.
 
-  Derived bearers are indexed by hash and bound to the mTLS identity, audience, and peer IP, while retaining the bearer value in gateway memory so clients keep only bearer IDs on disk.
+  Derived bearers are indexed by hash and bound to the mTLS identity, audience, and peer IP, with values retained in gateway memory so clients do not store bearers on disk; `lifetimes.derived_ttl` (default and maximum 2h) acts as an idle timeout extended on reuse, capped by grant, enrollment, and certificate deadlines.
 - **Raw secret rules** use `token:raw <secret>` (for secrets with `raw: true`). Automatic approval (`access: none`) requires a positive `max_redemptions` cap.
 
 | Rule | Covers | Does not cover |

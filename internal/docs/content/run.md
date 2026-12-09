@@ -46,9 +46,9 @@ AWS SDKs at the gateway via standard environment variables while keeping
 credentials in the agent's home directory. Hetzner tools use the gateway’s
 Cloud and Storage endpoints when a project grant is available.
 
-Use `gw run` to pass a bearer directly to the program. The workspace
-caches the bearer ID and expiry. The gateway supplies the bearer value
-when the program starts.
+Use `gw run` to pass a bearer directly to the program. `gw` does not cache
+bearers on disk; on each launch the gateway reuses the caller's live bearer
+(extending its idle timeout) or mints one if none is live.
 
 ## Forwarding references
 
