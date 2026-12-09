@@ -527,17 +527,17 @@ func decryptForStartup(encryptedYAML []byte, identities []age.Identity, deferred
 func (r *ReloadIdentities) Reload(encryptedYAML []byte, opts LoadOptions) (*Config, bool, error) {
 	if err := ValidateSOPSMetadata(encryptedYAML, opts.Policy); err != nil {
 		if errors.Is(err, ErrCleartextValue) || errors.Is(err, ErrYAMLReference) || errors.Is(err, ErrNonScalarYAMLKey) {
-			return nil, false, fmt.Errorf("%w: %w", ErrReloadMetadata, err)
+			return nil, false, cfgval.Check(err.Error(), fmt.Errorf("%w: %w", ErrReloadMetadata, err))
 		}
-		return nil, false, fmt.Errorf("%w: %v", ErrReloadMetadata, cfgval.Diagnostic(err, "SOPS metadata failed YAML or key policy validation"))
+		return nil, false, cfgval.Check(cfgval.Diagnostic(err, "SOPS metadata failed YAML or key policy validation").Error(), ErrReloadMetadata)
 	}
 	opts, err := StartupLoadOptions(encryptedYAML, opts)
 	if err != nil {
-		return nil, false, fmt.Errorf("%w: %v", ErrReloadMetadata, cfgval.Diagnostic(err, "invalid age identity or SOPS unlock metadata"))
+		return nil, false, cfgval.Check(cfgval.Diagnostic(err, "invalid age identity or SOPS unlock metadata").Error(), ErrReloadMetadata)
 	}
 	fresh, providerFailed, err := loadNonInteractiveIdentities(opts)
 	if err != nil {
-		return nil, false, fmt.Errorf("%w: a configured identity provider could not load its key", ErrReloadDecrypt)
+		return nil, false, cfgval.Check("a configured identity provider could not load its key", ErrReloadDecrypt)
 	}
 	defer wipeIdentities(fresh)
 
@@ -549,17 +549,17 @@ func (r *ReloadIdentities) Reload(encryptedYAML []byte, opts LoadOptions) (*Conf
 	}
 	if err != nil {
 		if providerFailed {
-			return nil, false, fmt.Errorf("%w: an identity provider could not load its key", ErrReloadDecrypt)
+			return nil, false, cfgval.Check("an identity provider could not load its key", ErrReloadDecrypt)
 		}
 		if errors.Is(err, ErrPassphraseRequired) {
-			return nil, false, fmt.Errorf("%w: SOPS config requires interactive unlock and no unlock identity is available for reload", ErrPassphraseRequired)
+			return nil, false, cfgval.Check("SOPS config requires interactive unlock and no unlock identity is available for reload", ErrPassphraseRequired)
 		}
 		return nil, false, ErrReloadDecrypt
 	}
 	defer clear(plaintext)
 	if err := validateSOPSDecryptedScalars(plaintext); err != nil {
 		if errors.Is(err, ErrCleartextValue) || errors.Is(err, ErrYAMLReference) || errors.Is(err, ErrNonScalarYAMLKey) {
-			return nil, false, fmt.Errorf("%w: %w", ErrReloadValidation, err)
+			return nil, false, cfgval.Check(err.Error(), fmt.Errorf("%w: %w", ErrReloadValidation, err))
 		}
 		return nil, false, cfgval.Check(cfgval.Diagnostic(err, "SOPS decrypted config failed validation").Error(), ErrReloadValidation)
 	}

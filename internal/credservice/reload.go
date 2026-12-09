@@ -11,6 +11,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
 	"github.com/rot256/agent-oidc-gateway/internal/cloudflare"
 	"github.com/rot256/agent-oidc-gateway/internal/config"
+	"github.com/rot256/agent-oidc-gateway/internal/config/cfgval"
 	"github.com/rot256/agent-oidc-gateway/internal/enroll"
 	"github.com/rot256/agent-oidc-gateway/internal/github/githubpolicy"
 	"github.com/rot256/agent-oidc-gateway/internal/grants"
@@ -131,8 +132,9 @@ func (m *Manager) reload(read func() ([]byte, error)) error {
 	c.reloadStatus = ReloadStatus{At: m.opts.now().UTC()}
 	if err != nil {
 		failure := classifyReloadFailure(err)
-		c.reloadStatus.Error = failure.Message()
-		c.queueWarnLocked("config_reload_failed", "reason", string(failure))
+		msg := cfgval.Diagnostic(err, failure.Message()).Error()
+		c.reloadStatus.Error = msg
+		c.queueWarnLocked("config_reload_failed", "reason", string(failure), "message", msg)
 	} else {
 		c.queueInfoLocked("config_reloaded")
 	}
@@ -155,7 +157,7 @@ func (m *Manager) applyReload(c *memoryCore, read func() ([]byte, error)) error 
 	return m.applyConfigQueued(c, cfg, func() error {
 		if validate := m.opts.validateReload; validate != nil {
 			if err := validate(raw, cfg, !unattended); err != nil {
-				return fmt.Errorf("%w: %w", errReloadRestartRequired, err)
+				return cfgval.Check(err.Error(), fmt.Errorf("%w: %w", errReloadRestartRequired, err))
 			}
 		}
 		return nil
@@ -173,7 +175,7 @@ func (m *Manager) applyConfigQueued(c *memoryCore, cfg *config.Config, checkBoot
 	old, oldCF, resolver, vendor := c.cfg, c.cf, c.repoResolver, c.awsVendor
 	c.mu.Unlock()
 	if err := checkRestartFields(old, cfg); err != nil {
-		return fmt.Errorf("%w: %w", errReloadRestartRequired, err)
+		return cfgval.Check(err.Error(), fmt.Errorf("%w: %w", errReloadRestartRequired, err))
 	}
 	if checkBootstrap != nil {
 		if err := checkBootstrap(); err != nil {

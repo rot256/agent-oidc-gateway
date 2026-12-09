@@ -1,6 +1,7 @@
 package credservice
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"github.com/rot256/agent-oidc-gateway/internal/aws"
@@ -527,5 +528,71 @@ func TestReloadForwardingChangeRequiresFreshHumanApproval(t *testing.T) {
 	approveRequest(t, mgr, request.RequestID)
 	if _, err := mgr.Authorize(ctx, input.Identity, req.Pairs[0]); err != nil {
 		t.Fatalf("new approval did not authorize changed forwarding policy: %v", err)
+	}
+}
+
+func TestReloadFailureLogsEnumAndGatewayMessage(t *testing.T) {
+	fx := newLockedTestFixture(t)
+	var logBuf bytes.Buffer
+	log := auditlog.New(&logBuf, 20)
+	mgr, err := NewManager(fx.encYAML, fx.loadOptions(true), log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	if err := mgr.Unlock(context.Background(), config.UnlockInput{Passphrase: secret.New(fx.passphrase)}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Restart-required change preserves the ReloadFailure enum AND the fixed
+	// gateway-authored message in both ReloadStatus.Error and the audit log.
+	plainStr := string(fx.plainYAML)
+	changedIDP := strings.Replace(plainStr, "https://idp.example.com", "https://idp-other.example.com", 1)
+	if changedIDP == plainStr {
+		t.Fatal("fixture YAML did not contain expected issuer")
+	}
+	encChanged := fx.encryptYAML(t, []byte(changedIDP))
+	if err := mgr.Reload(encChanged); err == nil {
+		t.Fatal("expected reload failure on idp change")
+	}
+	mgr.core.audit.wait()
+
+	snap, err := mgr.StatusSnapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const wantIDPMsg = "idp configuration change requires restart"
+	if snap.Reload.Error != wantIDPMsg {
+		t.Fatalf("Reload.Error = %q, want %q", snap.Reload.Error, wantIDPMsg)
+	}
+	out := logBuf.String()
+	if !strings.Contains(out, `"msg":"config_reload_failed"`) ||
+		!strings.Contains(out, `"reason":"restart_required"`) ||
+		!strings.Contains(out, `"message":"`+wantIDPMsg+`"`) {
+		t.Fatalf("expected restart_required enum and fixed message in log, got:\n%s", out)
+	}
+
+	// 2. Non-checkError failures (like raw OS read errors) fall back to
+	// ReloadFailure.Message() and never leak raw paths.
+	const canaryPath = "/secret/internal/path/config.enc.yaml"
+	if err := mgr.ReloadReadResult(nil, errors.New("open "+canaryPath+": permission denied")); err == nil {
+		t.Fatal("expected read failure")
+	}
+	mgr.core.audit.wait()
+
+	snap, err = mgr.StatusSnapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Reload.Error != ReloadFailureRead.Message() {
+		t.Fatalf("Reload.Error = %q, want %q", snap.Reload.Error, ReloadFailureRead.Message())
+	}
+	out = logBuf.String()
+	if strings.Contains(out, canaryPath) {
+		t.Fatalf("audit log leaked raw path %q:\n%s", canaryPath, out)
+	}
+	if !strings.Contains(out, `"reason":"read_failed"`) ||
+		!strings.Contains(out, `"message":"`+ReloadFailureRead.Message()+`"`) {
+		t.Fatalf("expected read_failed enum and fallback message in log, got:\n%s", out)
 	}
 }
