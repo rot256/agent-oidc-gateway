@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"log/slog"
@@ -19,6 +20,7 @@ import (
 	"github.com/rot256/agent-oidc-gateway/internal/enrollproto"
 	"github.com/rot256/agent-oidc-gateway/internal/gwcompat"
 	"github.com/rot256/agent-oidc-gateway/internal/namestore"
+	"github.com/rot256/agent-oidc-gateway/internal/strictjson"
 	"github.com/rot256/agent-oidc-gateway/internal/tlsutil"
 )
 
@@ -100,14 +102,11 @@ func decodeStrictJSON(r *http.Request, maxBytes int64, dst any, allowEmpty bool)
 		}
 		return &APIError{Status: http.StatusBadRequest, Code: "invalid_json", Message: "request body is required"}
 	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
+	if trimmed[0] != '{' {
 		return &APIError{Status: http.StatusBadRequest, Code: "invalid_json", Message: "malformed JSON request"}
 	}
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
-		return &APIError{Status: http.StatusBadRequest, Code: "invalid_json", Message: "unexpected trailing JSON data"}
+	if err := strictjson.Unmarshal(trimmed, dst, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return &APIError{Status: http.StatusBadRequest, Code: "invalid_json", Message: "malformed JSON request"}
 	}
 	return nil
 }

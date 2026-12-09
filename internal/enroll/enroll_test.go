@@ -1778,7 +1778,7 @@ func TestDecodeStrictJSONInputs(t *testing.T) {
 		{name: "oversized_whitespace_allowed", body: strings.NewReader(strings.Repeat(" ", limit+1)), allowEmpty: true, wantStatus: http.StatusRequestEntityTooLarge, wantCode: "body_too_large", wantMsg: "request body exceeds size limit"},
 		{name: "malformed_json", body: strings.NewReader(`{"origin":`), allowEmpty: false, wantStatus: http.StatusBadRequest, wantCode: "invalid_json", wantMsg: "malformed JSON request"},
 		{name: "unknown_field", body: strings.NewReader(`{"origin":"https://gw.internal","extra":1}`), allowEmpty: false, wantStatus: http.StatusBadRequest, wantCode: "invalid_json", wantMsg: "malformed JSON request"},
-		{name: "trailing_json", body: strings.NewReader(`{"origin":"https://gw.internal"} {}`), allowEmpty: false, wantStatus: http.StatusBadRequest, wantCode: "invalid_json", wantMsg: "unexpected trailing JSON data"},
+		{name: "trailing_json", body: strings.NewReader(`{"origin":"https://gw.internal"} {}`), allowEmpty: false, wantStatus: http.StatusBadRequest, wantCode: "invalid_json", wantMsg: "malformed JSON request"},
 	}
 
 	for _, tc := range cases {
@@ -1800,6 +1800,32 @@ func TestDecodeStrictJSONInputs(t *testing.T) {
 			}
 			if apiErr == nil || apiErr.Status != tc.wantStatus || apiErr.Code != tc.wantCode || apiErr.Message != tc.wantMsg {
 				t.Fatalf("got %+v, want (%d, %q, %q)", apiErr, tc.wantStatus, tc.wantCode, tc.wantMsg)
+			}
+		})
+	}
+}
+
+func TestDecodeStrictJSONRejectsStrictViolations(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{name: "duplicate_key", body: `{"origin":"https://gw.internal","origin":"https://other.internal"}`},
+		{name: "case_mismatched_key", body: `{"Origin":"https://gw.internal"}`},
+		{name: "raw_invalid_utf8", body: "{\"origin\":\"https://gw.internal/\xff\"}"},
+		{name: "unpaired_surrogate", body: `{"origin":"https://gw.internal/\ud800"}`},
+		{name: "json_null", body: `null`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := &http.Request{
+				Method: http.MethodPost,
+				Body:   io.NopCloser(strings.NewReader(tc.body)),
+			}
+			var dst enrollproto.CheckRequest
+			apiErr := decodeStrictJSON(req, maxCheckBodyBytes, &dst, false)
+			if apiErr == nil || apiErr.Status != http.StatusBadRequest || apiErr.Code != "invalid_json" {
+				t.Fatalf("decodeStrictJSON(%s) = %+v (dst=%+v), want 400 invalid_json", tc.name, apiErr, dst)
 			}
 		})
 	}
