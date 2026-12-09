@@ -273,10 +273,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rc := http.NewResponseController(w)
-	operationDeadline := authRes.ExpiresAt
-	if !operationDeadline.IsZero() {
-		_ = rc.SetReadDeadline(operationDeadline)
-		_ = rc.SetWriteDeadline(operationDeadline)
+	if !authRes.ExpiresAt.IsZero() {
+		_ = rc.SetReadDeadline(authRes.ExpiresAt)
+		_ = rc.SetWriteDeadline(authRes.ExpiresAt)
 	}
 
 	// Tie upstream work (pre-flight fetches, forwarded request, response stream)
@@ -285,17 +284,36 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancelUpstream()
 
 	var (
-		grantRevoked atomic.Bool
-		onRevokeMu   sync.Mutex
-		onRevokeFn   func()
-		watchStopCh  = make(chan struct{})
-		watchStopped sync.Once
-		watchWG      sync.WaitGroup
+		grantRevoked      atomic.Bool
+		deadlineExpired   atomic.Bool
+		onRevokeMu        sync.Mutex
+		onRevokeFn        func()
+		onUpstreamEndFn   func()
+		operationDeadline = authRes.ExpiresAt
+		deadlineNotify    = make(chan struct{}, 1)
+		watchStopCh       = make(chan struct{})
+		watchStopped      sync.Once
+		watchWG           sync.WaitGroup
 	)
+	currentDeadline := func() time.Time {
+		onRevokeMu.Lock()
+		d := operationDeadline
+		onRevokeMu.Unlock()
+		return d
+	}
 	setOnRevoke := func(fn func()) {
 		onRevokeMu.Lock()
 		onRevokeFn = fn
 		already := grantRevoked.Load()
+		onRevokeMu.Unlock()
+		if already && fn != nil {
+			fn()
+		}
+	}
+	setOnUpstreamEnd := func(fn func()) {
+		onRevokeMu.Lock()
+		onUpstreamEndFn = fn
+		already := grantRevoked.Load() || deadlineExpired.Load()
 		onRevokeMu.Unlock()
 		if already && fn != nil {
 			fn()
@@ -309,29 +327,68 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		onRevokeMu.Lock()
 		grantRevoked.Store(true)
 		fn := onRevokeFn
+		upFn := onUpstreamEndFn
 		onRevokeMu.Unlock()
 		cancelUpstream()
 		if fn != nil {
 			fn()
 		}
+		if upFn != nil {
+			upFn()
+		}
 	})
-	applyOperationDeadline := func(end time.Time) bool {
+	triggerDeadlineEnd := sync.OnceFunc(func() {
+		onRevokeMu.Lock()
+		deadlineExpired.Store(true)
+		upFn := onUpstreamEndFn
+		onRevokeMu.Unlock()
+		cancelUpstream()
+		if upFn != nil {
+			upFn()
+		}
+	})
+	tryExpire := func() (time.Time, bool) {
 		onRevokeMu.Lock()
 		defer onRevokeMu.Unlock()
-		if grantRevoked.Load() {
+		if grantRevoked.Load() || deadlineExpired.Load() {
+			return time.Time{}, true
+		}
+		if operationDeadline.IsZero() || time.Now().Before(operationDeadline) {
+			return operationDeadline, false
+		}
+		deadlineExpired.Store(true)
+		return time.Time{}, true
+	}
+	applyOperationDeadline := func(end time.Time) bool {
+		onRevokeMu.Lock()
+		if grantRevoked.Load() || deadlineExpired.Load() {
+			onRevokeMu.Unlock()
 			return false
 		}
 		if !end.IsZero() && !end.Equal(operationDeadline) {
 			_ = rc.SetReadDeadline(end)
 			_ = rc.SetWriteDeadline(end)
 			operationDeadline = end
+			select {
+			case deadlineNotify <- struct{}{}:
+			default:
+			}
+		}
+		expired := !operationDeadline.IsZero() && !time.Now().Before(operationDeadline)
+		if expired {
+			deadlineExpired.Store(true)
+		}
+		onRevokeMu.Unlock()
+		if expired {
+			triggerDeadlineEnd()
+			return false
 		}
 		return true
 	}
 	watchWG.Add(1)
 	go func(initial *hetznerpolicy.HetznerAuthResult) {
 		defer watchWG.Done()
-		h.watchGrant(upstreamCtx, watchStopCh, initial, triggerGrantEnd)
+		h.watchGrant(upstreamCtx, watchStopCh, deadlineNotify, initial, currentDeadline, tryExpire, triggerGrantEnd, triggerDeadlineEnd)
 	}(authRes)
 	defer stopGrantWatch()
 
@@ -487,8 +544,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// revoked during pre-flight evaluation never dispatches the upstream call.
 	var selected []context.Context
 	ended := func() bool {
-		return grantRevoked.Load() || h.isGrantEnded(authRes) ||
-			(!operationDeadline.IsZero() && !time.Now().Before(operationDeadline)) || slices.ContainsFunc(selected, func(ctx context.Context) bool {
+		deadline := currentDeadline()
+		return grantRevoked.Load() || deadlineExpired.Load() || isGrantCanceled(authRes) ||
+			(!deadline.IsZero() && !time.Now().Before(deadline)) || slices.ContainsFunc(selected, func(ctx context.Context) bool {
 			return ctx.Err() != nil
 		})
 	}
@@ -523,6 +581,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					}
 				}()
 			}
+		} else {
+			confirmed = false
 		}
 	} else {
 		recheck, err := h.auth.AuthorizeHetznerToken(upstreamCtx, rawToken, project)
@@ -531,6 +591,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			contextDone(recheck.Ctx) == contextDone(authRes.Ctx) && recheck.Done == authRes.Done
 		if confirmed {
 			authRes = recheck
+			confirmed = applyOperationDeadline(recheck.ExpiresAt)
 		}
 	}
 	if !confirmed || ended() {
@@ -538,11 +599,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "access denied", http.StatusForbidden)
 		return
 	}
-	if !operationDeadline.IsZero() {
-		operationCtx, cancelOperation := context.WithDeadline(dispatchCtx, operationDeadline)
-		defer cancelOperation()
-		outReq = outReq.WithContext(operationCtx)
-	}
+	// outReq stays on dispatchCtx (derived from upstreamCtx) rather than a
+	// fixed context.WithDeadline so FinishUse can extend operationDeadline for
+	// refreshable grants while watchGrant still cancels upstreamCtx promptly
+	// at the active deadline or on revocation.
 	// Never log request headers or credentials injected here.
 	outReq.Header.Set("Authorization", "Bearer "+authRes.TokenValue.Reveal())
 	// RoundTrip never follows redirects; 3xx responses are returned as-is.
@@ -592,7 +652,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	setOnRevoke(func() { _ = resp.Body.Close() })
+	setOnUpstreamEnd(func() { _ = resp.Body.Close() })
+	defer setOnUpstreamEnd(nil)
 	defer setOnRevoke(nil)
 
 	beginDisclosure := func() bool {
@@ -601,7 +662,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		setOnRevoke(func() {
 			_ = rc.SetWriteDeadline(time.Now())
-			_ = resp.Body.Close()
 		})
 		if authRes.FinishUse != nil {
 			end, ok := authRes.FinishUse(upstreamCtx, resp.StatusCode >= 200 && resp.StatusCode < 300)
@@ -1060,44 +1120,92 @@ func (h *Handler) fetchResource(
 	return wrapped, nil
 }
 
-func (h *Handler) watchGrant(ctx context.Context, stopCh <-chan struct{}, authRes *hetznerpolicy.HetznerAuthResult, onEnd func()) {
+func (h *Handler) watchGrant(
+	ctx context.Context,
+	stopCh <-chan struct{},
+	deadlineCh <-chan struct{},
+	authRes *hetznerpolicy.HetznerAuthResult,
+	currentDeadline func() time.Time,
+	tryExpire func() (time.Time, bool),
+	onRevoke func(),
+	onExpire func(),
+) {
 	if authRes == nil {
 		return
 	}
 	var expiryCh <-chan time.Time
 	var expiryTimer *time.Timer
-	if !authRes.ExpiresAt.IsZero() {
-		d := authRes.ExpiresAt.Sub(time.Now().UTC())
-		if d <= 0 {
-			onEnd()
-			return
+	stopTimer := func() {
+		if expiryTimer != nil {
+			if !expiryTimer.Stop() {
+				select {
+				case <-expiryTimer.C:
+				default:
+				}
+			}
+			expiryTimer = nil
+			expiryCh = nil
 		}
-		expiryTimer = time.NewTimer(d)
-		defer expiryTimer.Stop()
-		expiryCh = expiryTimer.C
 	}
+	defer stopTimer()
+
+	armOrExpire := func() bool {
+		for {
+			end := currentDeadline()
+			stopTimer()
+			if end.IsZero() {
+				return false
+			}
+			if d := time.Until(end); d > 0 {
+				expiryTimer = time.NewTimer(d)
+				expiryCh = expiryTimer.C
+				return false
+			}
+			if _, expired := tryExpire(); expired {
+				onExpire()
+				return true
+			}
+		}
+	}
+	if armOrExpire() {
+		return
+	}
+
 	var tokenDone <-chan struct{}
 	if authRes.Ctx != nil {
 		tokenDone = authRes.Ctx.Done()
 	}
-	select {
-	case <-stopCh:
-		return
-	case <-tokenDone:
-		onEnd()
-		return
-	case <-ctx.Done():
-		return
-	case <-authRes.Done:
-		onEnd()
-		return
-	case <-expiryCh:
-		onEnd()
-		return
+	for {
+		select {
+		case <-stopCh:
+			return
+		case <-tokenDone:
+			onRevoke()
+			return
+		case <-ctx.Done():
+			return
+		case <-authRes.Done:
+			onRevoke()
+			return
+		case <-deadlineCh:
+			if armOrExpire() {
+				return
+			}
+		case <-expiryCh:
+			expiryTimer = nil
+			expiryCh = nil
+			if _, expired := tryExpire(); expired {
+				onExpire()
+				return
+			}
+			if armOrExpire() {
+				return
+			}
+		}
 	}
 }
 
-func (h *Handler) isGrantEnded(authRes *hetznerpolicy.HetznerAuthResult) bool {
+func isGrantCanceled(authRes *hetznerpolicy.HetznerAuthResult) bool {
 	if authRes == nil {
 		return true
 	}
@@ -1110,6 +1218,13 @@ func (h *Handler) isGrantEnded(authRes *hetznerpolicy.HetznerAuthResult) bool {
 			return true
 		default:
 		}
+	}
+	return false
+}
+
+func (h *Handler) isGrantEnded(authRes *hetznerpolicy.HetznerAuthResult) bool {
+	if isGrantCanceled(authRes) {
+		return true
 	}
 	if !authRes.ExpiresAt.IsZero() && !time.Now().UTC().Before(authRes.ExpiresAt) {
 		return true

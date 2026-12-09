@@ -3,6 +3,7 @@ package hcloudproxy
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"encoding/pem"
 	"io"
 	"net/http"
@@ -373,5 +374,152 @@ func TestConcurrencyStreamsCompleteWhileOthersRevoked(t *testing.T) {
 		if s.revoke {
 			close(s.up.release)
 		}
+	}
+}
+
+// TestConcurrencyRefreshedGrantExtendsUpstreamBody verifies that when FinishUse
+// extends a refreshable grant upon receiving response headers, an in-flight
+// slow upstream body continues past the initial deadline while still cutting
+// off promptly on revocation or at the refreshed deadline.
+func TestConcurrencyRefreshedGrantExtendsUpstreamBody(t *testing.T) {
+	for _, mode := range []string{"complete", "revoke", "expire_refreshed"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newTestHarness(t)
+			up := startStreamingUpstream(t, false)
+			var logBuf syncBuffer
+			proxy := NewHandler(h.svc, auditlog.New(&logBuf, 100),
+				WithCloudBaseURL(up.srv.URL+"/v1"),
+				WithUpstreamCA(up.caPEM),
+			)
+			t.Cleanup(proxy.CloseIdleConnections)
+			front := httptest.NewServer(enrolled.WithTLSPeer(proxy))
+			t.Cleanup(front.Close)
+
+			agentHandler := h.svc.AgentHandler()
+			peer, _ := enrolled.Request(t, agentHandler, enrolled.Origin, enrolled.Token, "hetzner")
+			identity, err := h.svc.Admit(peer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			refresh := true
+			grantRes, err := h.svc.RequestAccess(t.Context(), credservice.RequestAccessInput{
+				Identity: identity,
+				Pairs: []credservice.PairInput{
+					{Permission: "hcloud:read", Target: "staging", Lifetime: "2s", Refresh: &refresh},
+				},
+			})
+			if err != nil || !grantRes.GrantedImmediately || grantRes.ExpiresAt.IsZero() {
+				t.Fatalf("issue refreshable grant: %+v, %v", grantRes, err)
+			}
+			initialEnd := grantRes.ExpiresAt
+
+			issue := httptest.NewRequest(http.MethodPost, enrolled.Origin+"/gw/v1/bearers", strings.NewReader(`{"audience":"hetzner/staging"}`))
+			issue.TLS = peer.TLS
+			issue.RemoteAddr = front.Listener.Addr().String()
+			out := httptest.NewRecorder()
+			agentHandler.ServeHTTP(out, issue)
+			var issued struct {
+				Token     string    `json:"token"`
+				ExpiresAt time.Time `json:"expires_at"`
+			}
+			if err := json.Unmarshal(out.Body.Bytes(), &issued); err != nil || out.Code != http.StatusOK || issued.Token == "" {
+				t.Fatalf("issue bearer: status=%d body=%q err=%v", out.Code, out.Body.String(), err)
+			}
+			if !issued.ExpiresAt.After(initialEnd) {
+				t.Fatalf("bearer expiry %v not after initial grant deadline %v", issued.ExpiresAt, initialEnd)
+			}
+
+			// Wait ~1.1s before dispatching so FinishUse refreshes the 2s grant
+			// well past initialEnd (~+1.1s extension).
+			time.Sleep(1100 * time.Millisecond)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, front.URL+"/hcloud/staging/v1/servers", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+issued.Token)
+			resp, err := front.Client().Do(req)
+			if err != nil {
+				t.Fatalf("Do: %v", err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d, want 200", resp.StatusCode)
+			}
+
+			first := make([]byte, len(streamFirstChunk))
+			if _, err := io.ReadFull(resp.Body, first); err != nil {
+				t.Fatalf("read first chunk: %v", err)
+			}
+			if string(first) != streamFirstChunk {
+				t.Fatalf("first chunk = %q, want %q", first, streamFirstChunk)
+			}
+
+			// Advance past the initial (pre-refresh) deadline while upstream holds the body open.
+			if wait := time.Until(initialEnd) + 250*time.Millisecond; wait > 0 {
+				time.Sleep(wait)
+			}
+
+			switch mode {
+			case "complete":
+				close(up.release)
+				rest, err := io.ReadAll(resp.Body)
+				if err != nil {
+					t.Fatalf("slow body past initial deadline failed: %v (got %q)", err, rest)
+				}
+				if got, want := string(first)+string(rest), streamFirstChunk+streamSecondChunk; got != want {
+					t.Fatalf("body = %q, want %q", got, want)
+				}
+
+			case "revoke":
+				if err := h.svc.RevokeGrant(context.Background(), grantRes.SessionID, grantRes.GrantID, "approver", nil); err != nil {
+					t.Fatalf("RevokeGrant: %v", err)
+				}
+				revokedAt := time.Now()
+				rest, err := io.ReadAll(resp.Body)
+				close(up.release)
+				if err == nil {
+					t.Fatalf("revoked stream past initial deadline ended cleanly (tail=%q); want read error", rest)
+				}
+				if strings.Contains(string(rest), streamSecondChunk) {
+					t.Fatalf("received post-revocation bytes: %q", rest)
+				}
+				if took := time.Since(revokedAt); took > 2*time.Second {
+					t.Fatalf("revoked stream took %v to close; want < 2s", took)
+				}
+				if !strings.Contains(logBuf.String(), `"msg":"hcloud_proxy_stream_aborted"`) {
+					t.Fatalf("expected hcloud_proxy_stream_aborted log:\n%s", logBuf.String())
+				}
+
+			case "expire_refreshed":
+				type tailResult struct {
+					data []byte
+					err  error
+				}
+				tailCh := make(chan tailResult, 1)
+				go func() {
+					b, rerr := io.ReadAll(resp.Body)
+					tailCh <- tailResult{data: b, err: rerr}
+				}()
+				select {
+				case tail := <-tailCh:
+					close(up.release)
+					if tail.err == nil {
+						t.Fatalf("expired refreshed stream ended cleanly (tail=%q); want read error", tail.data)
+					}
+					if strings.Contains(string(tail.data), streamSecondChunk) {
+						t.Fatalf("received post-expiry bytes: %q", tail.data)
+					}
+				case <-time.After(4 * time.Second):
+					close(up.release)
+					t.Fatal("refreshed grant expiry did not cut off slow upstream body")
+				}
+				if !strings.Contains(logBuf.String(), `"msg":"hcloud_proxy_stream_aborted"`) {
+					t.Fatalf("expected hcloud_proxy_stream_aborted log:\n%s", logBuf.String())
+				}
+			}
+		})
 	}
 }
